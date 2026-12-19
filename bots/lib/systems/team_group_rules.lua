@@ -76,7 +76,8 @@ TeamGroupRules.LOG_SECONDS = 5
 -- short, no death) keep their rule, except a bot alone against 4+ (TOWER_FALLING_MIN_GROUPED, game 121); three
 -- against five on "stronger" holds since game 120 (StrongerNeeded), a kept (committed) three-against-five fight goes
 -- on. The one exception is "join-fight" (JOIN_ENGAGED, live game 138): enough of us at the tower and others already
--- fighting there, so a bot with fewer grouped joins them. Map-scale choices, not game data.
+-- fighting there, so a bot with two grouped joins them (not one alone, JOIN_MIN_GROUPED, game 212). Map-scale
+-- choices, not game data.
 TeamGroupRules.BIG_PUSH_ENEMIES = 4
 TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
 -- The fog guard for a lone bot: no other of ours at the tower and none grouped with it (Lone; games 114-115: game 114
@@ -100,11 +101,24 @@ TeamGroupRules.FOG_CREEP_FRONT = 150
 -- team fight"; Dazzle died at t=850). With enough of us at the tower (present >= need) and at least JOIN_ENGAGED other
 -- allies there engaged (IsEngaged: attacking an enemy hero, or hit by a hero in the last ENGAGED_SECONDS while neither
 -- retreating nor holding behind the tower itself), a bot not grouped with them goes to the fight instead of waiting for
--- them to come to it. This goes in with fewer than BIG_PUSH_MIN_GROUPED grouped against 4+, and a bot alone at a
--- falling tower against 4+ (the game 121 hold) joins too when enough of us are there and others fight: the others at
--- the tower are already in. Map-scale choices, not game data; the engaged read is unverified until a game.
+-- them to come to it. This goes in with fewer than BIG_PUSH_MIN_GROUPED grouped against 4+ (the others at the tower
+-- are already in), but not with fewer than JOIN_MIN_GROUPED (below): a bot alone against 4+ holds, at a falling tower
+-- too (the game 121 hold). Map-scale choices, not game data; the engaged read is unverified until a game.
 TeamGroupRules.JOIN_ENGAGED = 1
 TeamGroupRules.ENGAGED_SECONDS = 2
+-- Since game 212 a bot alone (fewer than JOIN_MIN_GROUPED grouped, the bot included) does not join against
+-- BIG_PUSH_ENEMIES or more: it holds (why=waiting-for-group, floor=join-alone, or floor=tower-falling at a falling
+-- tower). Game 212 (build 5037a70): Puck t=868 (top T1, tower_hp=0.23) and Primal Beast t=2534 (mid T2, tower_hp=0.17),
+-- each `lane-initiate why=join-fight enemies=4 grouped=1 need=3`, walked alone into four. Two grouped still join
+-- (the live game 138 Bex case, grouped=2). Map-scale choice, not game data.
+TeamGroupRules.JOIN_MIN_GROUPED = 2
+-- The forecast's enemy count at a tower, read here again (#303, game 212): the enemy heroes last seen within
+-- FORECAST_RADIUS of the tower in the last FORECAST_SEEN seconds. These are the numbers of the defend forecast's own
+-- count (defend_forecast_rules.lua NEAR_RADIUS / SEEN_AGE, #388; that module has no reader for its count, and this PR
+-- does not depend on it). Game 212 t=1349: the forecast read 5 at the Radiant top T2 while the lane fog count
+-- (FOG_COUNT_SEEN, the danger map's 1200 radius) read 4 at t=1352. LaneEnemies takes the larger.
+TeamGroupRules.FORECAST_RADIUS = 2500
+TeamGroupRules.FORECAST_SEEN = 10
 
 -- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
 function TeamGroupRules.IsPresent(isHuman, dist, radius)
@@ -180,6 +194,8 @@ end
 --   committed  a fight this bot started is still on
 --   order      a human's defend order is on (#222): it goes in against a grouped push too
 --   engaged    other allies at the tower already in the fight (EngagedAllies; nil = 0)
+--   weaker     the power read (Fu.WeAreStronger) saw the enemies and reads the fight as theirs (LaneStronger's 4th
+--              value: power=no, not blind)
 -- }
 -- Returns action, why, need, floor. action is "hold" or "initiate"; nil (why "small") when fewer than GROUP_ENEMIES
 -- enemy heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too
@@ -191,7 +207,14 @@ end
 -- TOWER_FALLING_MIN_GROUPED or more grouped, short of the need and not stronger, that hold's why is
 -- "tower-falling-outnumbered" (game 133; it waits FAR_HOLD_BEHIND back like a far-hold). Where it would be
 -- "waiting-for-group" (enough of us at the tower, not grouped) and JOIN_ENGAGED or more of the others there are already
--- in the fight, it is an initiate with why "join-fight" (live game 138); the other holds do not change.
+-- in the fight, it is an initiate with why "join-fight" (live game 138); the other holds do not change. Against
+-- BIG_PUSH_ENEMIES or more a bot with fewer than JOIN_MIN_GROUPED grouped does not join (game 212): it stays
+-- "waiting-for-group", floor "join-alone" (or "tower-falling"). Against BIG_PUSH_ENEMIES or more, a power read that saw
+-- them and reads the fight as theirs (weaker) holds with why "power-no" (FAR_HOLD_BEHIND back) before any initiate:
+-- stronger (the head count), allies-grouped and join-fight (game 212 t=1352: Techies and Puck went in on
+-- stronger_src=count power=no allyRaw=759 enemyRaw=780 enemies=4 grouped=4 need=3; four of ours died at t=1354-1360).
+-- Not while the tower is falling (the tower-falling rule above decides), not on a human's order, and not for a fight
+-- the bot already started (committed: a kept fight goes on, so a read near even does not flip it out mid-fight).
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -210,6 +233,9 @@ function TeamGroupRules.LaneDecision(s)
 		-- present=3 grouped=2 need=4, then 8 deaths in 3 minutes and the tower fell anyway): the stronger read and
 		-- the grouped need below decide, else it holds out of the tower's reach (tower-falling-outnumbered).
 		floor = "tower-falling"
+	end
+	if s.weaker and not s.committed and floor == nil and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
+		return "hold", "power-no", need
 	end
 	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
 		return "initiate", "stronger", need
@@ -236,7 +262,10 @@ function TeamGroupRules.LaneDecision(s)
 		return "hold", "outnumbered", need, floor
 	end
 	if (s.engaged or 0) >= TeamGroupRules.JOIN_ENGAGED then
-		return "initiate", "join-fight", need
+		if enemies < TeamGroupRules.BIG_PUSH_ENEMIES or (s.grouped or 0) >= TeamGroupRules.JOIN_MIN_GROUPED then
+			return "initiate", "join-fight", need
+		end
+		floor = floor or "join-alone"
 	end
 	return "hold", "waiting-for-group", need, floor
 end
@@ -268,12 +297,23 @@ end
 -- heroes in sight, 4s after five killed Dazzle there, t=1893 `death ... enemies=5`). Caveat from that case: two of the
 -- five (Techies, Viper) had teleported home by then, so it was 3 against 3, lost to a team ahead on net worth. The count
 -- keeps an enemy where it was last seen for up to FOG_COUNT_SEEN seconds, so it holds a group a few seconds too long
--- against an enemy that left (a teleport) and protects it against one that stepped into the fog.
-function TeamGroupRules.LaneEnemies(visible, fog)
-	if (fog or 0) > (visible or 0) then
-		return fog
+-- against an enemy that left (a teleport) and protects it against one that stepped into the fog. forecast: the
+-- forecast's count (ForecastCount, game 212); the largest of the three is used.
+function TeamGroupRules.LaneEnemies(visible, fog, forecast)
+	return math.max(visible or 0, fog or 0, forecast or 0)
+end
+
+-- The forecast's count at a tower (FORECAST_RADIUS, FORECAST_SEEN): enemies = the danger map's entries { x =, y =,
+-- unseen = seconds since seen, at the last-seen spot }, x / y the tower.
+function TeamGroupRules.ForecastCount(enemies, x, y)
+	local count, radius2 = 0, TeamGroupRules.FORECAST_RADIUS * TeamGroupRules.FORECAST_RADIUS
+	for _, e in ipairs(enemies or {}) do
+		local dx, dy = (e.x or 0) - (x or 0), (e.y or 0) - (y or 0)
+		if (e.unseen or 0) <= TeamGroupRules.FORECAST_SEEN and dx * dx + dy * dy <= radius2 then
+			count = count + 1
+		end
 	end
-	return visible or 0
+	return count
 end
 
 -- Does the lane read the fight at the tower as ours? s = {
@@ -283,11 +323,14 @@ end
 --   power       Fu.WeAreStronger(bot, 2500)
 --   read        its raws (bot._weAreStrongerRead): enemies = enemy heroes it counted, enemyRaw = their power
 -- }
--- Returns stronger, src and the power read as used: src is count (present >= enemies), ancient, power, power-blind (a
--- power read that counted no enemy hero while enemies are at the tower: Fu.WeAreStronger counts only the enemies in
--- sight around the bot, not the tower; game 122: 40 of 64 lane-initiate lines had stronger_src=power raw_enemies=0) or
--- no; power is "yes", "no" or "blind". With 3+ enemies at the tower this changes only labels (LaneDecision's "stronger"
--- needs as many grouped as "allies-grouped" does); it decides with 1-2 there (the old rules: walk in or step back).
+-- Returns stronger, src, the power read as used and weaker: src is count (present >= enemies), ancient, power,
+-- power-blind (a power read that counted no enemy hero while enemies are at the tower: Fu.WeAreStronger counts only the
+-- enemies in sight around the bot, not the tower; game 122: 40 of 64 lane-initiate lines had stronger_src=power
+-- raw_enemies=0) or no; power is "yes", "no" or "blind". With 3+ enemies at the tower this changes only labels
+-- (LaneDecision's "stronger" needs as many grouped as "allies-grouped" does); it decides with 1-2 there (the old rules:
+-- walk in or step back).
+-- weaker (game 212): the power read is false and saw the enemies (read.enemies >= 1 and enemyRaw > 0, with enemies at
+-- the tower): a real "no", not one that counted nobody. LaneDecision holds on it against BIG_PUSH_ENEMIES or more.
 function TeamGroupRules.LaneStronger(s)
 	local enemies = s.enemies or 0
 	local power = s.power == true
@@ -297,16 +340,21 @@ function TeamGroupRules.LaneStronger(s)
 		blind = (read.enemies or 0) < 1 or (read.enemyRaw or 0) <= 0
 	end
 	local powerTag = blind and "blind" or (power and "yes" or "no")
+	local weaker = false
+	if s.power == false and enemies >= 1 then
+		local read = s.read or {}
+		weaker = (read.enemies or 0) >= 1 and (read.enemyRaw or 0) > 0
+	end
 	if (s.present or 0) >= enemies then
-		return true, "count", powerTag
+		return true, "count", powerTag, weaker
 	end
 	if s.ancientLow then
-		return true, "ancient", powerTag
+		return true, "ancient", powerTag, weaker
 	end
 	if power and not blind then
-		return true, "power", powerTag
+		return true, "power", powerTag, weaker
 	end
-	return false, blind and "power-blind" or "no", powerTag
+	return false, blind and "power-blind" or "no", powerTag, weaker
 end
 
 -- The fog guard (no enemy hero in sight at the tower): on for a lone bot while FOG_ENEMIES or more could reach it.
@@ -341,7 +389,7 @@ end
 
 -- How far behind the tower a holding bot waits, for the hold's why.
 function TeamGroupRules.HoldBehind(why)
-	if why == "far-hold" or why == "tower-falling-outnumbered" then
+	if why == "far-hold" or why == "tower-falling-outnumbered" or why == "power-no" then
 		return TeamGroupRules.FAR_HOLD_BEHIND
 	end
 	return TeamGroupRules.HOLD_BEHIND

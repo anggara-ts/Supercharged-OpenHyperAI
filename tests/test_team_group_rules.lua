@@ -495,10 +495,14 @@ T.test("defend.lua uses the fog guard and logs it", function()
 	T.ok(string.find(src, "Fu.TeamGroup.Lone(othersPresent, grouped)", 1, true) ~= nil, "lone check")
 	T.ok(string.find(src, "Fu.TeamGroup.FogGuard(lone, fog)", 1, true) ~= nil, "fog guard in the creep step")
 	T.ok(string.find(src, 'TeamGroup.Log(bot, "fog", act', 1, true) ~= nil, "lane-fog log")
-	T.ok(string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog)", 1, true) ~= nil, "fog count")
+	T.ok(
+		string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog, forecast)", 1, true) ~= nil,
+		"fog and forecast count"
+	)
 	-- Game 122: the fog count is read for every bot at the tower, not only a lone one.
 	T.ok(
-		string.find(src, "local fog = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)", 1, true) ~= nil,
+		string.find(src, "local fog, forecast = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)", 1, true)
+			~= nil,
 		"fog count read"
 	)
 	T.ok(
@@ -585,9 +589,16 @@ T.test(
 		T.eq(why, "waiting-for-group")
 		action, why = decide(R, bex)
 		T.eq(why, "waiting-for-group", "no engaged count given: as before")
-		-- Templar Assassin at t=847, alone (grouped=1) with the others at the tower fighting.
-		action, why = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.71, engaged = 1 })
-		T.eq(action, "initiate", "one ally in the fight is enough")
+		-- Templar Assassin at t=847, alone (grouped=1) with the others at the tower fighting: since game 212 a bot alone
+		-- does not join against four (JOIN_MIN_GROUPED).
+		local _, floor
+		action, why, _, floor = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.71, engaged = 1 })
+		T.eq(action, "hold", "alone against four: holds (game 212)")
+		T.eq(why, "waiting-for-group")
+		T.eq(floor, "join-alone")
+		-- Against three a bot alone still joins (game 212 t=1089 Bloodseeker, t=2379 Huskar).
+		action, why = decide(R, { enemies = 3, present = 2, grouped = 1, towerHp = 0.61, engaged = 1 })
+		T.eq(action, "initiate", "one ally in the fight is enough against three")
 		T.eq(why, "join-fight")
 	end
 )
@@ -604,13 +615,15 @@ T.test("join fight: too few of us at the tower still hold, engaged or not (#303,
 	action, why = decide(R, { enemies = 5, present = 5, grouped = 2, towerHp = 0.3, engaged = 2 })
 	T.eq(action, "hold", "tower falling, outnumbered")
 	T.eq(why, "tower-falling-outnumbered")
-	-- A bot alone at a falling tower against 4+ (game 121) with enough of ours there: waits while nobody fights, joins
-	-- once others fight (a choice of this fix, flagged on the PR).
+	-- A bot alone at a falling tower against 4+ (game 121) with enough of ours there: holds whether or not others fight
+	-- (game 212: the live game 138 choice to join is reversed).
 	action, why = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.3 })
 	T.eq(why, "waiting-for-group", "alone at a falling tower, nobody engaged")
-	action, why = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.3, engaged = 1 })
-	T.eq(action, "initiate", "alone at a falling tower, others fighting")
-	T.eq(why, "join-fight")
+	local _, floor
+	action, why, _, floor = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.3, engaged = 1 })
+	T.eq(action, "hold", "alone at a falling tower, others fighting")
+	T.eq(why, "waiting-for-group")
+	T.eq(floor, "tower-falling")
 end)
 
 T.test("join fight: an ally is engaged when it attacks a hero, or is hit and neither retreating nor holding", function()
@@ -680,4 +693,115 @@ T.test("defend.lua reads the engaged allies, joins the fight and logs engaged=",
 	T.ok(string.find(src, '"lane-fight", "join-fight", "attack", joinTarget', 1, true) ~= nil, "attack step")
 	local _, count = string.gsub(src, '{ "engaged", group.engaged or 0 }', "")
 	T.eq(count, 2, "engaged= on the lane-initiate and lane-hold lines")
+end)
+
+-- Game 212 (build 5037a70), t=868 Puck (Radiant top T1) and t=2534 Primal Beast (Radiant mid T2): `lane-initiate
+-- why=join-fight enemies=4 present=3 grouped=1 need=3` at tower_hp=0.23 / 0.17, each walking alone into four.
+T.test("join fight: a bot alone does not join against four, at a falling tower or not (#303, game 212)", function()
+	local R = rules()
+	T.eq(R.JOIN_MIN_GROUPED, 2)
+	for _, towerHp in ipairs({ 0.23, 0.17 }) do
+		local action, why, need, floor =
+			decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = towerHp, engaged = 1, stronger = false })
+		T.eq(action, "hold", "alone at tower_hp=" .. towerHp)
+		T.eq(why, "waiting-for-group")
+		T.eq(need, 3)
+		T.eq(floor, "tower-falling", "the lane-hold line names the floor")
+	end
+	-- Two grouped still join (live game 138, Bex: enemies=4 present=3 grouped=2).
+	local action, why = decide(R, { enemies = 4, present = 3, grouped = 2, towerHp = 0.71, engaged = 2 })
+	T.eq(action, "initiate")
+	T.eq(why, "join-fight")
+end)
+
+-- Game 212 (build 5037a70) t=1352, Radiant top T2 at full HP: Techies and Puck `lane-initiate why=stronger
+-- stronger_src=count power=no enemies=4 present=4 grouped=4 need=3 seen=1 fog=4 engaged=2|3 allyRaw=759|752
+-- enemyRaw=780|790 raw_enemies=4`. The forecast had read 5 there at t=1349 (`forecast-lane enemies=5`). Techies, Puck and
+-- Largo died at t=1354-1356 (Bloodseeker later), the T2 fell at t=1374.
+T.test("power: a real power=no holds against four or more (#303, game 212 t=1352)", function()
+	local R = rules()
+	local read = { allyRaw = 759, enemyRaw = 780, allies = 4, enemies = 4, radius = 1600 }
+	local stronger, src, power, weaker = R.LaneStronger({ present = 4, enemies = 4, power = false, read = read })
+	T.eq(stronger, true, "the head count still reads even")
+	T.eq(src, "count")
+	T.eq(power, "no")
+	T.eq(weaker, true, "a power read that saw the four and reads them stronger")
+	local action, why, need, floor = decide(
+		R,
+		{ enemies = 4, present = 4, grouped = 4, towerHp = 1, stronger = stronger, engaged = 2, weaker = weaker }
+	)
+	T.eq(action, "hold", "four grouped against four on a head count with power=no")
+	T.eq(why, "power-no")
+	T.eq(need, 3)
+	T.eq(floor, nil)
+	T.eq(R.HoldBehind(why), R.FAR_HOLD_BEHIND, "waits out of their reach")
+	-- allies-grouped (no stronger read) and join-fight hold the same way.
+	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 1, weaker = true })
+	T.eq(why, "power-no", "allies-grouped holds on power=no")
+	action, why = decide(R, { enemies = 4, present = 4, grouped = 2, towerHp = 1, engaged = 2, weaker = true })
+	T.eq(why, "power-no", "join-fight holds on power=no")
+	-- The forecast's 5: grouped 4 meets the need of 4 for five, and power=no still holds.
+	local enemies = R.LaneEnemies(1, 4, 5)
+	T.eq(enemies, 5, "the larger of seen, fog and forecast")
+	action, why, need = decide(R, { enemies = enemies, present = 4, grouped = 4, towerHp = 1, weaker = true })
+	T.eq(action, "hold")
+	T.eq(why, "power-no")
+	T.eq(need, 4)
+	-- Before the fix (no weaker input), the same numbers went in.
+	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 1, stronger = true, engaged = 2 })
+	T.eq(why, "stronger", "unchanged without a power=no")
+	action, why = decide(R, { enemies = 5, present = 4, grouped = 4, towerHp = 1 })
+	T.eq(why, "allies-grouped", "unchanged without a power=no")
+end)
+
+T.test("power: what a power=no does not hold (#303, game 212)", function()
+	local R = rules()
+	-- A blind read (it counted no enemy) or a power=yes is not weaker.
+	local blindRead = { allyRaw = 700, enemyRaw = 0, allies = 4, enemies = 0 }
+	T.eq(select(4, R.LaneStronger({ present = 4, enemies = 4, power = false, read = blindRead })), false, "blind no")
+	T.eq(select(4, R.LaneStronger({ present = 4, enemies = 4, power = false, read = nil })), false, "no read")
+	local seen = { allyRaw = 900, enemyRaw = 600, allies = 4, enemies = 4 }
+	T.eq(select(4, R.LaneStronger({ present = 4, enemies = 4, power = true, read = seen })), false, "power=yes")
+	T.eq(select(4, R.LaneStronger({ present = 0, enemies = 0, power = false, read = seen })), false, "nobody at tower")
+	-- Against three the old rules stand.
+	local action, why = decide(R, { enemies = 3, present = 3, grouped = 3, towerHp = 1, weaker = true })
+	T.eq(action, "initiate", "against three")
+	T.eq(why, "allies-grouped")
+	-- A falling tower: the tower-falling rule decides (grouped to the need goes in).
+	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 0.3, weaker = true })
+	T.eq(why, "allies-grouped", "tower falling")
+	-- A fight the bot already started goes on; a human's order goes in.
+	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 1, committed = true, weaker = true })
+	T.eq(action, "initiate", "committed")
+	action, why = decide(R, { enemies = 5, present = 1, grouped = 1, towerHp = 1, order = true, weaker = true })
+	T.eq(why, "order")
+end)
+
+T.test("forecast count: last seen within 2500 of the tower in the last 10s (#303, game 212)", function()
+	local R = rules()
+	T.eq(R.FORECAST_RADIUS, 2500)
+	T.eq(R.FORECAST_SEEN, 10)
+	local enemies = {
+		{ x = 100, y = 0, unseen = 0 },
+		{ x = 2400, y = 0, unseen = 9 },
+		{ x = 2600, y = 0, unseen = 0 },
+		{ x = 0, y = 200, unseen = 11 },
+		{ x = 0, y = -1700, unseen = 10 },
+	}
+	T.eq(R.ForecastCount(enemies, 0, 0), 3, "in range and fresh")
+	T.eq(R.ForecastCount({}, 0, 0), 0)
+	T.eq(R.ForecastCount(nil, 0, 0), 0)
+	T.eq(R.LaneEnemies(2, 3, nil), 3, "no forecast count")
+	T.eq(R.LaneEnemies(4, 1, 2), 4, "the heroes in sight when more")
+end)
+
+T.test("defend.lua passes the power read and the forecast count to the lane decision (game 212)", function()
+	local src = T.read("bots/lib/systems/defend.lua")
+	T.ok(
+		string.find(src, "local even, strongerSrc, powerTag, weaker = Fu.TeamGroup.LaneStronger({", 1, true) ~= nil,
+		"weaker read"
+	)
+	T.ok(string.find(src, "weaker = weaker,", 1, true) ~= nil, "passed to LaneDecision")
+	T.ok(string.find(src, '{ "forecast", forecast },', 1, true) ~= nil, "forecast= on the lane-initiate line")
+	T.ok(string.find(src, 'if group.why == "power-no" then', 1, true) ~= nil, "the power-no hold prints the read")
 end)

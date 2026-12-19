@@ -2623,18 +2623,40 @@ end
 -- until it TPs, so the others don't drop back to a hold. bot._defendTpGroupUntil / _defendTpGroupSpot let the TP rule's
 -- own lone-into check (ability_item_usage_generic.lua TpHoldReason) pass for that spot.
 -- [SHy-TP] defend-tp hold ... noted= (every 5s while held), defend-tp group n= (on each release).
+-- Game 212: of five releases only one landed 3; the released bots that walked had been noted while the TP rule itself
+-- would not teleport them (4000-5000 from the tower, near the lane, an enemy hero near). DefendTpCanGo now asks the TP
+-- rule's own gates too (DefendLaneRules.DefendTpReach) and says why not: the hold and group lines print self=.
 local tpGroupNotes = {}
-local function DefendTpCanGo(bot, lane, now)
+local function DefendTpCanGo(bot, lane, spot, now)
 	if bot:IsChanneling() or bot:IsUsingAbility() or bot:HasModifier("modifier_teleporting") then
-		return false
+		return false, "busy"
 	end
 	-- The TP rule refuses a second defend TP to the same lane within 20s (DefendLaneRules.DefendTpBlock "recent").
 	if DefendLaneRules.DefendTpBlock(now, bot._defendTpLane, bot._defendTpAt, lane, false, 0, 0) ~= nil then
-		return false
+		return false, "recent"
 	end
-	return Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll"))
-		or Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots"))
-		or Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots_2"))
+	if
+		not Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll"))
+		and not Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots"))
+		and not Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots_2"))
+	then
+		return false, "no-tp"
+	end
+	local botLocation = bot:GetLocation()
+	local along = GetAmountAlongLane(lane, botLocation)
+	local why = DefendLaneRules.DefendTpReach({
+		enemyTowers = #(bot:GetNearbyTowers(DefendLaneRules.TP_REACH_TOWER_RADIUS, true) or {}),
+		enemiesNear = #Fu.GetLastSeenEnemiesNearLoc(botLocation, DefendLaneRules.TP_REACH_ENEMY_RADIUS),
+		laneDist = along ~= nil and along.distance or 0,
+		laneAmount = along ~= nil and along.amount or 0,
+		frontAmount = GetLaneFrontAmount(GetTeam(), lane, false),
+		spotDist = GetUnitToLocationDistance(bot, spot),
+		atFountainLate = bot:GetLevel() > 12 and bot:DistanceFromFountain() < 600,
+	})
+	if why ~= nil then
+		return false, why
+	end
+	return true, "ready"
 end
 local function DefendTpHold(bot, lane, spot)
 	if spot == nil or GetUnitToLocationDistance(bot, spot) <= 4000 then
@@ -2651,7 +2673,8 @@ local function DefendTpHold(bot, lane, spot)
 	local notes = tpGroupNotes[team]
 	-- No note when it can't TP now; an old note runs out after TP_GROUP_WINDOW (not cleared here: the Spirit Bear shares
 	-- Lone Druid's player ID).
-	if DefendTpCanGo(bot, lane, now) then
+	local canGo, selfWhy = DefendTpCanGo(bot, lane, spot, now)
+	if canGo then
 		notes[selfId] = { x = spot.x, y = spot.y, at = now }
 	end
 	local thereIds = {}
@@ -2676,7 +2699,7 @@ local function DefendTpHold(bot, lane, spot)
 				pcall(
 					print,
 					string.format(
-						"[SHy-TP] t=%.0f %s defend-tp group n=%d lane=%s enemies=%d noted=%d to=%.0f,%.0f",
+						"[SHy-TP] t=%.0f %s defend-tp group n=%d lane=%s enemies=%d noted=%d to=%.0f,%.0f self=%s dist=%d",
 						now,
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 						others + 1,
@@ -2684,7 +2707,9 @@ local function DefendTpHold(bot, lane, spot)
 						enemiesThere,
 						noted,
 						spot.x,
-						spot.y
+						spot.y,
+						selfWhy,
+						math.floor(GetUnitToLocationDistance(bot, spot))
 					)
 				)
 			end
@@ -2698,7 +2723,7 @@ local function DefendTpHold(bot, lane, spot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f noted=%d",
+				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f noted=%d self=%s dist=%d",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[lane]),
@@ -2706,7 +2731,9 @@ local function DefendTpHold(bot, lane, spot)
 				others - noted,
 				spot.x,
 				spot.y,
-				noted
+				noted,
+				selfWhy,
+				math.floor(GetUnitToLocationDistance(bot, spot))
 			)
 		)
 	end
@@ -2829,6 +2856,14 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 	end
 	if group.floor ~= nil then
 		fields[#fields + 1] = { "floor", group.floor }
+	end
+	-- A power-no hold (game 212): the power read's raws it held on.
+	if group.why == "power-no" then
+		local read = bot._weAreStrongerRead or {}
+		fields[#fields + 1] = { "power", "no" }
+		fields[#fields + 1] = { "allyRaw", math.floor((read.allyRaw or 0) + 0.5) }
+		fields[#fields + 1] = { "enemyRaw", math.floor((read.enemyRaw or 0) + 0.5) }
+		fields[#fields + 1] = { "raw_enemies", read.enemies or 0 }
 	end
 	-- The throttle key: a change of floor or fog prints at once (a far-hold followed by a floored far-hold would not).
 	local logWhy = group.why .. "|" .. tostring(group.floor) .. "|" .. tostring(group.fog)
@@ -2976,13 +3011,16 @@ local function GroupUpWalk(bot, point)
 end
 -- Enemies seen in the last maxUnseen seconds that could reach a point soon (the danger map's radius and look-ahead),
 -- for the fog guard (#303, games 114-115). 0 before the team's first danger snapshot.
+-- The second value is the forecast's count at the spot from the same snapshot (Fu.TeamGroup.ForecastCount: last seen
+-- within 2500 in the last 10s, game 212); no extra engine call.
 local function LaneFogCount(location, maxUnseen)
 	local snap = DangerMap.Snapshot()
 	if snap == nil or snap.enemies == nil or location == nil then
-		return 0
+		return 0, 0
 	end
 	local Rules = DangerMap.Rules
-	return Rules.Danger(snap.enemies, location.x, location.y, Rules.RADIUS, Rules.HORIZON, maxUnseen)
+	return Rules.Danger(snap.enemies, location.x, location.y, Rules.RADIUS, Rules.HORIZON, maxUnseen),
+		Fu.TeamGroup.ForecastCount(snap.enemies, location.x, location.y)
 end
 -- The fog guard's creep step (#303, games 114-115: game 114 t=1513 Spirit Breaker walked alone to the wave in front of
 -- the mid T2, four heroes came out of the fog at t=1516). Clears the wave only from behind the tower: a bot in front of
@@ -3067,11 +3105,11 @@ local function LaneDefendThink(bot, lane, building, info)
 		local now = DotaTime()
 		-- The enemies at the tower: the heroes in sight, or those seen there in the last FOG_COUNT_SEEN seconds when
 		-- more, for every bot, not only a lone one (#303, game 122 t=1897).
-		local fog = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)
-		local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog)
+		local fog, forecast = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)
+		local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog, forecast)
 		-- What made "stronger" true, for the lane-initiate line (game 120). A power read that counted no enemy hero
 		-- while enemies are at the tower does not count (power=blind, game 122).
-		local even, strongerSrc, powerTag = Fu.TeamGroup.LaneStronger({
+		local even, strongerSrc, powerTag, weaker = Fu.TeamGroup.LaneStronger({
 			present = #allies,
 			enemies = laneEnemies,
 			ancientLow = ancientLow,
@@ -3093,6 +3131,7 @@ local function LaneDefendThink(bot, lane, building, info)
 				committed = now < (bot._teamGroupCommitUntil or -999),
 				order = bot._defendWhy == "order",
 				engaged = engaged,
+				weaker = weaker,
 			})
 			if action ~= nil then
 				group = {
@@ -3134,6 +3173,7 @@ local function LaneDefendThink(bot, lane, building, info)
 					{ "why", group.why },
 					{ "seen", #enemies },
 					{ "fog", fog },
+					{ "forecast", forecast },
 					{ "src", laneEnemies > #enemies and "fog" or "seen" },
 					{ "engaged", group.engaged or 0 },
 				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead)
