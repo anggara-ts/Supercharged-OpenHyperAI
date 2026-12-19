@@ -1478,6 +1478,23 @@ function GetDesireHelper()
 	then
 		withdrawWhy = "finish"
 	end
+	-- No walk home that cuts a channel or a Bex Shriek (#406, game 186 35:28: a Mass Shriek ended at 1.8s the second the
+	-- withdraw took the mode; the Shriek has no CHANNELLED behavior, so IsChannelling() does not see it: hero_bex.lua's
+	-- bot._bexShriek does). The withdraw comes back on the next think after it ends.
+	if withdrawWhy ~= nil and bot:IsAlive() and (bot:IsChannelling() or bot._bexShriek ~= nil) then
+		if DotaTime() >= (bot._farmWithdrawSkipLogAt or -99) then
+			bot._farmWithdrawSkipLogAt = DotaTime() + 3
+			FarmLog(
+				"[SHy-FARM] t=%.0f %s withdraw-skip why=channel withdraw=%s mode=%s bexShriek=%s",
+				DotaTime(),
+				ShortName(bot),
+				withdrawWhy,
+				tostring(bot:GetActiveMode()),
+				tostring(bot._bexShriek ~= nil)
+			)
+		end
+		return BOT_MODE_DESIRE_NONE
+	end
 	if withdrawWhy ~= nil and bot:IsAlive() then
 		SetPreferredCamp(nil, "withdraw")
 		if bot._farmWithdrawTo == nil or DotaTime() - (bot._farmWithdrawStart or -99) > 25 then
