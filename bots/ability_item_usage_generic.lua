@@ -428,8 +428,12 @@ local function LevelUpAbilities()
 			bot.ohaTalentOrder = nil
 		elseif orderedTalent:GetLevel() >= 1 then
 			bot.ohaTalentOrder = nil
-			if abilityLevelUpList[1] == talentOrder.name then
-				table.remove(abilityLevelUpList, 1)
+			-- A talent ordered without a point (#488) is not the list's first entry.
+			for index = 1, #abilityLevelUpList do
+				if abilityLevelUpList[index] == talentOrder.name then
+					table.remove(abilityLevelUpList, index)
+					break
+				end
 			end
 			print(
 				string.format(
@@ -448,6 +452,10 @@ local function LevelUpAbilities()
 			)
 		elseif not talentOrder.rejected and DotaTime() > talentOrder.time + 3 then
 			talentOrder.rejected = true
+			if talentOrder.points == 0 then
+				-- The game wants a point for a talent after all (#488): no more orders without one this game.
+				bot.ohaFreeTalentRefused = true
+			end
 			print(
 				string.format(
 					"[SHy-TALENT] t=%.0f %s rejected talent=%s level=%d required=%s canUpgrade=%s points=%d attr=%d",
@@ -461,6 +469,53 @@ local function LevelUpAbilities()
 					talentOrder.attributes
 				)
 			)
+		end
+	end
+	-- A due talent without a point (#488, Skill.GetDueTalentIndex): a tier's first talent whose level is reached,
+	-- ordered once per hero level while the bot has no point (levels 15-17 and 19-22 give a bot none). The order
+	-- is checked like any other above: learned= / rejected= with points=0. One refusal ends it for the game, and
+	-- the old way (the talent with the next point: 23 / 24) still follows.
+	if
+		bot.ohaFreeTalentLevel ~= level
+		and not bot.ohaFreeTalentRefused
+		and level >= 10
+		and level <= 25
+		and #abilityLevelUpList >= 1
+		and bot:GetAbilityPoints() == 0
+		and (bot.ohaTalentOrder == nil or bot.ohaTalentOrder.rejected)
+		and GetGameMode() ~= GAMEMODE_ARDM
+		and botName ~= "npc_dota_hero_meepo"
+		and not Fu.IsTryingtoUseAbility(bot)
+	then
+		bot.ohaFreeTalentLevel = level
+		local talentList = nil
+		local dueIndex, dueLevel = Fu.Skill.GetDueTalentIndex(abilityLevelUpList, level, function(name)
+			local listed = name ~= nil and bot:GetAbilityByName(name) or nil
+			if listed == nil or listed:IsNull() or not listed:IsTalent() or listed:GetLevel() >= 1 then
+				return nil
+			end
+			talentList = talentList or Fu.Skill.GetTalentList(bot)
+			return Fu.Skill.GetTalentHeroLevel(talentList, name, function(otherName)
+				local otherTalent = bot:GetAbilityByName(otherName)
+				return otherTalent ~= nil and otherTalent:GetLevel() >= 1
+			end)
+		end)
+		if dueIndex ~= nil then
+			local dueName = abilityLevelUpList[dueIndex]
+			local dueTalent = bot:GetAbilityByName(dueName)
+			local attributes = bot:GetAbilityByName("special_bonus_attributes")
+			bot.ohaTalentOrder = {
+				name = dueName,
+				level = level,
+				time = DotaTime(),
+				talentLevel = dueLevel,
+				firstPick = true,
+				required = dueTalent:GetHeroLevelRequiredToUpgrade(),
+				canUpgrade = dueTalent:CanAbilityBeUpgraded(),
+				points = 0,
+				attributes = attributes ~= nil and attributes:GetLevel() or -1,
+			}
+			bot:ActionImmediate_LevelAbility(dueName)
 		end
 	end
 	if #abilityLevelUpList >= 1 and bot:GetAbilityPoints() > 0 then
