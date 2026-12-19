@@ -156,16 +156,15 @@ end)
 
 -- #9: Io's item table had only pos 1, 4 and 5, so a pos 2 or pos 3 Io got whichever list pairs() met first
 -- (bots/lib/hero/hero_builder.lua). Each position now has its own list from the Stratz data. The marker items follow
--- the data (7.42, week of 19 Nov 2026: pos 3 ends with Mekansm, so a support list is told apart by Holy Locket and
--- Glimmer Cape, which only the pos 4/5 lists buy).
+-- the data (7.42a, week of 8 Dec 2026; a support list is told apart by Holy Locket and Glimmer Cape, which only the
+-- pos 4/5 lists buy).
 T.test("Io has its own buy list in every position", function()
 	local own = {
-		[1] = { has = "item_maelstrom", lacks = "item_mekansm" },
-		[2] = { has = "item_wind_waker", lacks = "item_helm_of_the_dominator" },
-		[3] = { has = "item_octarine_core", lacks = "item_maelstrom" },
-		-- #15: one Mekansm per team, the pos 5 bot's (pos 4 Io leaves it to Lion in the stub team).
-		[4] = { has = "item_holy_locket", lacks = "item_mekansm" },
-		[5] = { has = "item_mekansm", lacks = "item_black_king_bar" },
+		[1] = { has = "item_travel_boots", lacks = "item_lotus_orb" },
+		[2] = { has = "item_lotus_orb", lacks = "item_helm_of_the_dominator" },
+		[3] = { has = "item_helm_of_the_dominator", lacks = "item_lotus_orb" },
+		[4] = { has = "item_ring_of_regen", lacks = "item_heart" },
+		[5] = { has = "item_heart", lacks = "item_ring_of_regen" },
 	}
 	for slot = 1, 5 do
 		local list = buyList("hero_wisp", slot)
@@ -174,6 +173,43 @@ T.test("Io has its own buy list in every position", function()
 		if slot == 2 or slot == 3 then
 			T.eq(indexOf(list, "item_holy_locket"), nil, "Io pos " .. slot .. " is not the support list")
 			T.eq(indexOf(list, "item_glimmer_cape"), nil, "Io pos " .. slot .. " is not the support list")
+		end
+	end
+end)
+
+-- #114, maintainer in game 204: Pudge pos 3 builds Shiva's Guard, then Sabatons of Mordiggian (from his Phase Boots)
+-- before the Moon Shard, and his Vanguard becomes Crimson Guard.
+T.test("Pudge pos 3: Shiva's Guard, then Sabatons before the Moon Shard; Vanguard upgraded to Crimson Guard", function()
+	local list = buyList("hero_pudge", 3)
+	local shivas, sabatons = indexOf(list, "item_shivas_guard"), indexOf(list, "item_berserkers_sabatons")
+	T.ok(shivas ~= nil and sabatons ~= nil and shivas < sabatons, "Shiva's Guard before Sabatons")
+	T.ok(sabatons < indexOf(list, "item_moon_shard"), "Sabatons before the Moon Shard")
+	local vanguard = indexOf(list, "item_vanguard")
+	T.ok(
+		vanguard == nil or (indexOf(list, "item_crimson_guard") or 0) > vanguard,
+		"a Vanguard is followed by Crimson Guard"
+	)
+end)
+
+-- #114, maintainer in game 204: "abaddon to upgrade phylactery + force staff to caduceus".
+T.test("Abaddon pos 3/4/5 buy Caduceus", function()
+	for slot = 3, 5 do
+		T.ok(indexOf(buyList("hero_abaddon", slot), "item_caduceus") ~= nil, "pos " .. slot .. " has item_caduceus")
+	end
+end)
+
+-- #114, maintainer in game 204: "riki to upgrade boots of travel to boots of travel 2. also check all builds that has
+-- travel but not upgraded" (77 lists on main stopped at Boots of Travel).
+-- Lists another open PR rewrites by hand get Travel 2 there (#396: Techies).
+local handWritten = { hero_techies = true }
+T.test("Every list with Boots of Travel upgrades them to Boots of Travel 2", function()
+	for _, path in ipairs(T.files("^bots/heroes/hero_[%w_]+%.lua$")) do
+		local file = path:match("(hero_[%w_]+)%.lua$")
+		for slot = 1, 5 do
+			local ok, list = pcall(buyList, file, slot)
+			if ok and not handWritten[file] and indexOf(list, "item_travel_boots") ~= nil then
+				T.ok(indexOf(list, "item_travel_boots_2") ~= nil, file .. " pos " .. slot .. " has item_travel_boots_2")
+			end
 		end
 	end
 end)
