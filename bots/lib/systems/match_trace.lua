@@ -374,6 +374,9 @@ end
 -- reach it within 5s, missing = enemies unseen 10s+), read when the snapshot is taken (the death line prints at the
 -- respawn). alone=yes: no ally within 1200, the [SHy-DEATH] allies=0 of game 073 (29 of 86 deaths).
 local dangerOk, DangerMap = pcall(require, GetScriptDirectory() .. "/lib/systems/danger_map")
+-- #517: the team's spread pass (once a second per team) and the death line's aoe= tag (a listed area spell cast near
+-- the bot just before it died; the bot API gives no damage source, so this is the cast, not the last hit).
+local spreadOk, Spread = pcall(require, GetScriptDirectory() .. "/lib/systems/spread")
 local function DeathSnap(bot, now)
 	local enemies = bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}
 	local names = {}
@@ -448,13 +451,14 @@ local function DeathWatch(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEATH] t=%.0f %s deaths=%d respawned=%.0f last: %s | before: %s",
+				"[SHy-DEATH] t=%.0f %s deaths=%d respawned=%.0f last: %s | before: %s%s",
 				diedAt,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				count,
 				now,
 				SnapText(last, diedAt),
-				SnapText(before, diedAt)
+				SnapText(before, diedAt),
+				spreadOk and Spread.DeathTag(last, diedAt) or ""
 			)
 		)
 		if last ~= nil then
@@ -490,6 +494,9 @@ function MatchTrace.Tick(bot)
 		MatchTrace.Markers()
 		if not bot:IsIllusion() then
 			pcall(DeathWatch, bot)
+		end
+		if spreadOk then
+			pcall(Spread.Tick, bot)
 		end
 	end
 	if not enabled or bot == nil or not bot:IsHero() then

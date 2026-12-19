@@ -1885,7 +1885,9 @@ function Push.PushThink(bot, lane)
 			then
 				bot:Action_AttackUnit(enemyCreeps[1], true)
 			else
-				bot:Action_MoveToLocation(add(retreatLocation, RandomVector(200)))
+				-- #517: side by side across the lane with the other bots waiting out this Glyph (spread.lua).
+				local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+				bot:Action_MoveToLocation(Spread.WaitGoal(bot, retreatLocation, lane, "glyph", 200))
 			end
 			return
 		end
@@ -2109,7 +2111,14 @@ function Push.PushThink(bot, lane)
 						)
 					)
 				end
-				local waitLocation = Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), towerRange + 250)
+				-- #517: side by side across the lane with the other bots waiting here (spread.lua).
+				local waitLocation = require(GetScriptDirectory() .. "/lib/systems/spread").WaitGoal(
+					bot,
+					Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), towerRange + 250),
+					lane,
+					"backdoor",
+					0
+				)
 				bot:Action_MoveToLocation(add(waitLocation, RandomVector(80)))
 				return
 			end
