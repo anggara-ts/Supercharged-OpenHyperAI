@@ -10,14 +10,15 @@
 --
 -- Not while the bot casts, channels, attacks an enemy hero, stands under #511's hold (Rupture / Minefield), is
 -- Ruptured (walking costs Rupture damage: hold_still's rule decides, this one never moves a Ruptured bot), retreats
--- (the retreat already walks it away) or is debuff immune (Rules.MayStep).
+-- (the retreat already walks it away), is debuff immune, or hits an enemy building in range (Rules.MayStep); the
+-- same gate ends a running step.
 --
 -- Cost: the enemy lineup is read once per bot; with no enemy (or Rubick) that casts one of the areas, nothing per
 -- think. With one, one HasModifier per such area per think; the rest (caster, zones, towers) only when the bot has the
 -- modifier.
 --
 -- Log (once per step, so once per area): [SHy-AOE] t= <hero> step-out why=<modifier> mode= from=x,y to=x,y
---   src=zone|caster|back radius= dist=; and [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= (once per 5s per bot).
+--   src=zone|caster-centre|caster|back radius= dist= (src=zone: GetAvoidanceZones listed the area); and [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= (once per 5s per bot).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/ground_aoe_rules")
 
@@ -173,9 +174,14 @@ local function logSkip(bot, now, modifier, reason)
 	)
 end
 
-local function startStep(bot, now, modifier, area)
-	local mode = bot:GetActiveMode()
-	local ok, why = Rules.MayStep({
+-- Rules.MayStep's facts. sieging: the attack target is an enemy building within attack range + 200.
+local function mayStep(bot, now, mode)
+	local target = bot:GetAttackTarget()
+	local sieging = false
+	if target ~= nil and not target:IsNull() and target:IsBuilding() and target:GetTeam() ~= bot:GetTeam() then
+		sieging = GetUnitToUnitDistance(bot, target) <= bot:GetAttackRange() + 200
+	end
+	return Rules.MayStep({
 		casting = bot:IsCastingAbility() or bot:IsUsingAbility(),
 		channelling = bot:IsChanneling(),
 		holdStill = holdStillOn(bot, now),
@@ -183,7 +189,13 @@ local function startStep(bot, now, modifier, area)
 		attackingHero = attackingHero(bot),
 		retreating = mode == BOT_MODE_RETREAT or mode == BOT_MODE_EVASIVE_MANEUVERS,
 		magicImmune = bot:IsMagicImmune(),
+		sieging = sieging,
 	})
+end
+
+local function startStep(bot, now, modifier, area)
+	local mode = bot:GetActiveMode()
+	local ok, why = mayStep(bot, now, mode)
 	if not ok then
 		logSkip(bot, now, modifier, why)
 		return
@@ -192,11 +204,12 @@ local function startStep(bot, now, modifier, area)
 	local caster = findCaster(bot, area)
 	local radius = areaRadius(caster, area)
 	local centre, zoneRadius = findZone(bot, area)
+	local centreFrom = nil
 	if centre ~= nil then
 		radius = zoneRadius or radius
 	elseif area.centred and caster ~= nil then
 		local casterLoc = caster:GetLocation()
-		centre = { x = casterLoc.x, y = casterLoc.y }
+		centre, centreFrom = { x = casterLoc.x, y = casterLoc.y }, "caster-centre"
 	end
 	local casterPoint = nil
 	if centre == nil and caster ~= nil then
@@ -208,6 +221,7 @@ local function startStep(bot, now, modifier, area)
 		bot = { x = botLoc.x, y = botLoc.y },
 		radius = radius,
 		centre = centre,
+		centreFrom = centreFrom,
 		caster = casterPoint,
 		back = fountain ~= nil and { x = fountain.x, y = fountain.y } or nil,
 		towers = enemyTowers(bot),
@@ -269,7 +283,8 @@ function X.Tick(bot)
 	local now = DotaTime()
 	local step = bot._aoeStep
 	if step ~= nil then
-		if bot:IsCastingAbility() or bot:IsChanneling() or holdStillOn(bot, now) then
+		-- The step's gate on every think (a cast, a fight, a retreat or #511's stand that starts mid-step ends it).
+		if not mayStep(bot, now, bot:GetActiveMode()) then
 			endStep(bot, now, step, false)
 			return
 		end

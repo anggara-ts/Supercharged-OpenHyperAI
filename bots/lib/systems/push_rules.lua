@@ -863,7 +863,8 @@ end
 -- towerHp, groupDps (our attack damage on the tower per second), towerDps (the tower's damage per second on this bot),
 -- health (this bot's HP), stepOutSince (seconds since this bot's step-out on this tower, nil: none); and for a window
 -- (PushRules.TowerNoCreepWindowGo, checked after the step-out hold): windowLeft, windowDps, heroes, backdoor.
--- Returns "go" or "hold", fallSecs (nil when the group does no damage) and "window" when the window let it go.
+-- Returns "go" or "hold", fallSecs (nil when the group does no damage) and why: "window" when the window let it go;
+-- on a step-out hold "step-out-window" (the window would let it go once the hold ends) or "step-out".
 -- Choices, not game data.
 PushRules.TOWER_NO_CREEP_CREEP_RANGE = 700
 PushRules.TOWER_NO_CREEP_FRONT_RANGE = 600
@@ -878,7 +879,8 @@ function PushRules.TowerNoCreepHold(s)
 		return "go", fallSecs
 	end
 	if s.stepOutSince ~= nil and s.stepOutSince <= PushRules.FRONT_HOLD_SECONDS then
-		return "hold", fallSecs
+		-- "step-out-window": the window would take the tower; the caller keeps the bot just out of reach for it.
+		return "hold", fallSecs, PushRules.TowerNoCreepWindowGo(s) and "step-out-window" or "step-out"
 	end
 	local windowGo, windowFall = PushRules.TowerNoCreepWindowGo(s)
 	if windowGo then
@@ -900,15 +902,15 @@ end
 -- and the tower's hits, shared over the heroes, stay under TOWER_NO_CREEP_HP_SHARE of this bot's HP.
 -- s (besides TowerNoCreepHold's): windowLeft (seconds left in the advantage window on this lane, nil: none),
 -- windowDps (the heroes' attack damage on the tower per second, read wherever they stand), heroes (how many of ours
--- that is), backdoor (the tower has backdoor protection: game data npc_units.txt gives `backdoor_protection` to the
+-- that is), walk (their mean seconds to walk into attack range; nil: TOWER_NO_CREEP_WINDOW_WALK), backdoor (the tower has backdoor protection: game data npc_units.txt gives `backdoor_protection` to the
 -- T2s and `backdoor_protection_in_base` to the T3s, T4s, barracks and Ancient, none to the T1s; with no creep of ours
 -- near, it is on).
 -- Backdoor protection (npc_abilities.txt, 2026-12-11): radius 900, activation_time 15, regen_rate 90; the tooltip
 -- says the structure "takes reduced damage" but no value is in the game data (unverified). TOWER_NO_CREEP_BACKDOOR_SHARE
 -- is the share of the heroes' damage that stays, read from #501's own measurement (live game 5282e6b 60:14: estimate
 -- 1964 per 5s, and the T4s lost 1201 HP in 19s with no creep at them: (1201 / 19 + 90) / (1964 / 5) = 0.39). That read
--- also holds heroes who were not hitting, so it errs low (safe). TOWER_NO_CREEP_WINDOW_WALK: seconds to walk in (as
--- TempoRules.BASE_FIRST_WALK). Share and walk are choices, not game data. Returns go, fallSecs (walk included; nil when
+-- also holds heroes who were not hitting, so it errs low (safe). TOWER_NO_CREEP_WINDOW_WALK: seconds to walk in when the caller
+-- has no read (as TempoRules.BASE_FIRST_WALK). Share and walk are choices, not game data. Returns go, fallSecs (walk included; nil when
 -- not checked or the regen beats the damage).
 PushRules.TOWER_NO_CREEP_BACKDOOR_SHARE = 0.4
 PushRules.TOWER_NO_CREEP_BACKDOOR_REGEN = 90
@@ -925,7 +927,8 @@ function PushRules.TowerNoCreepWindowGo(s)
 	if rate <= 0 then
 		return false, nil
 	end
-	local fallSecs = (s.towerHp or 0) / rate + PushRules.TOWER_NO_CREEP_WINDOW_WALK
+	local walk = type(s.walk) == "number" and s.walk or PushRules.TOWER_NO_CREEP_WINDOW_WALK
+	local fallSecs = (s.towerHp or 0) / rate + walk
 	if fallSecs > PushRules.TOWER_NO_CREEP_WINDOW_SHARE * s.windowLeft then
 		return false, fallSecs
 	end

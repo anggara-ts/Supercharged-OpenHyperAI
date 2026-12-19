@@ -65,7 +65,9 @@ end
 -- May the bot step out now? s: casting, channelling, attackingHero (its attack target is an enemy hero), holdStill
 -- (#511's stand is on), ruptured (walking under Rupture costs HP: hold_still decides, never this rule), retreating
 -- (the retreat already walks it away), magicImmune (the three areas do magical damage and slow; under debuff immunity
--- unverified, so not stepped out). Returns ok, why (the first reason it may not).
+-- unverified, so not stepped out), sieging (it hits an enemy building in its attack range: Shrapnel on the high ground
+-- is Sniper's siege defence, and walking out every few seconds would end the siege, so the push's own rules decide).
+-- Asked on every think of a running step too: a step ends when one turns true. Returns ok, why (the first reason).
 function Rules.MayStep(s)
 	if s.casting then
 		return false, "casting"
@@ -87,6 +89,9 @@ function Rules.MayStep(s)
 	end
 	if s.magicImmune then
 		return false, "immune"
+	end
+	if s.sieging then
+		return false, "siege"
 	end
 	return true, nil
 end
@@ -110,12 +115,12 @@ local function inReach(x, y, towers)
 end
 
 -- Where to step. s: bot { x, y }; radius; margin (nil: Rules.MARGIN); centre { x, y } (the area's centre when known:
--- an avoidance zone, or a centred area's caster), caster { x, y } (a seen caster of a ground-point area), back { x, y }
+-- an avoidance zone, or a centred area's caster), centreFrom (the from answer for a centre, nil: "zone"), caster { x, y } (a seen caster of a ground-point area), back { x, y }
 -- (our fountain); towers { { x, y, reach } } (enemy towers: never step into one's reach); passable(x, y) (nil: all).
 -- With a centre: the nearest point outside it (radius + margin from the centre, on the bot's side). With a caster:
 -- radius + margin straight away from it (the area is cast toward the bot, so its centre is mostly on the caster's
 -- side). Else: radius + margin toward our fountain. A blocked point (a tower's reach, not passable) turns 45, 90 and
--- 135 degrees either way, then tries the fountain direction. Returns x, y, from (zone|caster|back), or nil.
+-- 135 degrees either way, then tries the fountain direction. Returns x, y, from (zone|centreFrom|caster|back), or nil.
 local TURNS = { 0, 45, -45, 90, -90, 135, -135 }
 function Rules.StepOutPoint(s)
 	local margin = s.margin or Rules.MARGIN
@@ -124,7 +129,7 @@ function Rules.StepOutPoint(s)
 	if s.centre ~= nil then
 		originX, originY = s.centre.x, s.centre.y
 		dirX, dirY = unit(s.bot.x - s.centre.x, s.bot.y - s.centre.y)
-		from = "zone"
+		from = s.centreFrom or "zone"
 	elseif s.caster ~= nil then
 		originX, originY = s.bot.x, s.bot.y
 		dirX, dirY = unit(s.bot.x - s.caster.x, s.bot.y - s.caster.y)

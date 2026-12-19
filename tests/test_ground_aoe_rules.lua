@@ -31,6 +31,7 @@ T.test("ground aoe: never steps while casting, fighting a hero, holding still or
 	T.eq(select(2, R.MayStep({ attackingHero = true })), "fight")
 	T.eq(select(2, R.MayStep({ retreating = true })), "retreat")
 	T.eq(select(2, R.MayStep({ magicImmune = true })), "immune")
+	T.eq(select(2, R.MayStep({ sieging = true })), "siege", "hitting a tower in range: the push decides")
 end)
 
 T.test("ground aoe: step away from the caster by radius + 100 (live game 5037a70 t=3798)", function()
@@ -49,6 +50,13 @@ T.test("ground aoe: with the centre known, the nearest point outside it", functi
 	local x, y, from = R.StepOutPoint({ bot = { x = 100, y = 0 }, radius = 810, centre = { x = 0, y = 0 } })
 	T.eq(from, "zone")
 	T.near(x, 910, 0.01, "radius + 100 from the centre, on the bot's side")
+	local _, _, casterFrom = R.StepOutPoint({
+		bot = { x = 100, y = 0 },
+		radius = 810,
+		centre = { x = 0, y = 0 },
+		centreFrom = "caster-centre",
+	})
+	T.eq(casterFrom, "caster-centre", "Freezing Field: the centre is Crystal Maiden, not a listed zone")
 	T.near(y, 0, 0.01)
 end)
 

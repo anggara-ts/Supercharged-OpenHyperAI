@@ -1915,7 +1915,15 @@ T.test("tower with no creeps: a big window takes a backdoored tower (live game 5
 	T.eq((R.TowerNoCreepHold(s)), "hold", "200 x 0.4 = 80 is under the 90 regen: never falls, hold")
 	s.backdoor = true
 	s.windowDps, s.stepOutSince = 530, 3
-	T.eq((R.TowerNoCreepHold(s)), "hold", "a step-out 3 s ago still holds first")
+	local held, _, heldWhy = R.TowerNoCreepHold(s)
+	T.eq(held, "hold", "a step-out 3 s ago still holds first")
+	T.eq(heldWhy, "step-out-window", "but the window would take it: the caller keeps the bot just out of reach")
+	s.windowLeft = 20
+	T.eq(select(3, R.TowerNoCreepHold(s)), "step-out", "a short window: a plain step-out hold")
+	s.windowLeft = 59
+	s.stepOutSince, s.walk = nil, 25
+	T.eq((R.TowerNoCreepHold(s)), "hold", "a 25 s walk: 9.4 + 25 = 34.4 s, over half of 59 s: hold")
+	s.walk = nil
 	s.stepOutSince, s.health = nil, 300
 	T.eq((R.TowerNoCreepHold(s)), "hold", "150 x 15.4 s over 4 heroes = 579 is over 60% of 300 HP: hold")
 	local go = R.TowerNoCreepWindowGo({ windowLeft = 59, windowDps = 200, towerHp = 1152, health = 1600, heroes = 4 })
