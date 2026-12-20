@@ -14,7 +14,7 @@
 --   group  bank (mid lane rune banks), lotus, antigank, rosh, hunt, push (T2 / outpost / lane / mid push)
 --   from   game seconds from which the spot is offered (the phase of the note; recording time rounded down)
 --   lane   push spots: the lane whose T1 decides when it opens (Check)
---   low    the note warns ("danger", "easy to deward"): offered only while no other early mid spot is (DropLowOrder)
+--   low    the note warns ("danger", "easy to deward"): offered only while no other mid bank is (DropLowOrder)
 -- Not here: spots 16-19 (the four eye cliffs, already in UberWardSpots within 26), 21 (no note, 90 from spot 22, a first
 -- ping) and 33 (no note).
 local X = {}
@@ -43,15 +43,16 @@ local function Spot(n, x, y, label, team, group, from, extra)
 		group = group,
 		from = from,
 		recorded = true,
-		-- A real plant point: keep it as the target (no walkable-point move, #154's plant retry tries around it).
+		-- The maintainer's ping is the target: no move to the nearest walkable point (with #154, its plant retry tries
+		-- points around it instead; main has no keep and moves a spot it finds not walkable, up to 250).
 		keep = true,
 		plant_time_obs = 0,
 		plant_time_sentry = 0,
 	}
 	-- Roles of ward.lua: early = a mid bank in the laning phase (MarkEarlyWard, never "too deep"), contest = a river /
-	-- lotus / own-lane spot, hunt = an enemy jungle spot, lane = a push spot (lane_ward_rules.lua drops it while an
-	-- enemy push stands on it).
-	spot.role = group == "bank" and "early" or group == "hunt" and "hunt" or group == "push" and "lane" or "contest"
+	-- lotus / own-lane spot, hunt = an enemy jungle spot. push is new (no rule of ward.lua reads it): not "lane", whose
+	-- lane-front rules (lane_ward_rules.lua, #154's own-tower gap check of lane observers) are about the moving spot.
+	spot.role = group == "bank" and "early" or group == "hunt" and "hunt" or group == "push" and "push" or "contest"
 	spot.side = spot.half
 	for key, value in pairs(extra or {}) do
 		spot[key] = value
@@ -136,15 +137,19 @@ function X.Check(spot, ctx)
 			if not (down[spot.half] and down[spot.half][spot.lane]) then
 				return "t1-up"
 			end
-		elseif not ((down.radiant and down.radiant[spot.lane]) or (down.dire and down.dire[spot.lane])) then
-			-- Our half ("both" spots): once a tier-1 of that lane, either team's, is gone (as ward.lua's lane spots).
-			return "lane-closed"
+		elseif not (down[ctx.team] and down[ctx.team][spot.lane]) then
+			-- Our half ("both" spots): once our tier-1 of that lane is gone; before that the tower sees the spot.
+			return "own-t1-up"
 		end
 	end
 	return nil
 end
 
 -- Spots on the enemy half need teammates or our wave there (ward.lua's EnemySideCovered), except the mid banks.
+-- A push spot also stays this far from every living tower (700 attack range, scripts/npc/npc_units.txt, as
+-- glyph_rules.lua cites it, plus 200): ward.lua's too-deep filter only covers a tower with its outer tower still up,
+-- so spot 30 ("reuse t1/t2 spot", by the Dire mid T2) would otherwise send a support to a living T2's foot.
+X.TOWER_GAP = 900
 function X.NeedsCover(spot, team)
 	return spot.group ~= "bank" and spot.half ~= team
 end
@@ -186,11 +191,12 @@ function X.DropReplaced(list, dist)
 	return kept, dropped
 end
 
--- The "danger" / "easy to deward" banks come last: dropped while another early mid spot is offered.
+-- The "danger" / "easy to deward" banks come last: dropped while another mid bank is offered (a recorded bank, or an
+-- old early spot marked safe: ward.lua's mid spots on our side of the river; not the side-lane early spots).
 function X.DropLowOrder(list)
 	local other = false
 	for _, spot in ipairs(list) do
-		if spot.role == "early" and not spot.low then
+		if not spot.low and (spot.group == "bank" or (spot.role == "early" and spot.safe)) then
 			other = true
 			break
 		end

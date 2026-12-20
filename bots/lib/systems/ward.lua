@@ -714,9 +714,10 @@ end
 local AvailableObserverSpots = Ward.GetAvailabeObserverWardSpots
 local LaneWardRules = require(GetScriptDirectory() .. "/lib/systems/lane_ward_rules")
 -- #528: the maintainer's recorded observer spots (game 215), bots/lib/systems/ward_recorded.lua (data and pure rules).
--- Each spot of our team that passes its phase / tower rules (WardRecorded.Check), is free (ObsFree), has cover on the
--- enemy half (EnemySideCovered) and is not too deep (EnemyWardTooDeep) joins the observer list; an old spot within
--- REPLACE_DIST of one that joined leaves it, and the "danger" / "easy to deward" banks wait for the other mid spots.
+-- Each spot of our team that passes its phase / tower rules (WardRecorded.Check), stands clear of living towers (push
+-- spots), is free (ObsFree), has cover on the enemy half (EnemySideCovered) and is not too deep (EnemyWardTooDeep) joins
+-- the observer list; an old spot within REPLACE_DIST of one that joined leaves it, and the "danger" / "easy to deward"
+-- banks wait for the other mid banks.
 local WardRecorded = require(GetScriptDirectory() .. "/lib/systems/ward_recorded")
 local function RecordedContext()
 	local down = { radiant = {}, dire = {} }
@@ -734,15 +735,41 @@ local function RecordedContext()
 		t1Down = down,
 	}
 end
+local RECORDED_TOWERS = {
+	TOWER_TOP_1,
+	TOWER_TOP_2,
+	TOWER_TOP_3,
+	TOWER_MID_1,
+	TOWER_MID_2,
+	TOWER_MID_3,
+	TOWER_BOT_1,
+	TOWER_BOT_2,
+	TOWER_BOT_3,
+}
+-- "enemy-tower" / "own-tower": a living tower of that team within WardRecorded.TOWER_GAP of the spot, else nil.
+local function RecordedTowerNear(loc)
+	for _, team in ipairs({ GetOpposingTeam(), GetTeam() }) do
+		for _, id in ipairs(RECORDED_TOWERS) do
+			local tower = GetTower(team, id)
+			if tower ~= nil and GetUnitToLocationDistance(tower, loc) <= WardRecorded.TOWER_GAP then
+				return team == GetTeam() and "own-tower" or "enemy-tower"
+			end
+		end
+	end
+	return nil
+end
 -- `[SHy-WARD] t= <hero> recorded offer=<labels> skip=<n:why,...> replaced=<old spots dropped>`, per bot when the
 -- offer or a reason changes (at most every 30s) or every 120s. why: before (phase), late (a bank after the laning
--- phase), defending, t1-up / lane-closed (push spots), blocked (a ward of ours near, an ally going, an enemy sentry, or
--- planted / given up in the last 6 min), no-cover, too-deep.
+-- phase), defending, t1-up / own-t1-up / enemy-tower / own-tower (push spots), blocked (a ward of ours near, an ally
+-- going, an enemy sentry, or planted / given up in the last 6 min), no-cover, too-deep.
 local function RecordedLog(bot, offered, skipped, dropped)
-	local text, sig = WardRecorded.Summary(offered, skipped, dropped)
 	local now = DotaTime()
 	local last = bot._wardRecordedLog
-	if last ~= nil and (now < last.at + 30 or (sig == last.sig and now < last.at + 120)) then
+	if last ~= nil and now < last.at + 30 then
+		return
+	end
+	local text, sig = WardRecorded.Summary(offered, skipped, dropped)
+	if last ~= nil and sig == last.sig and now < last.at + 120 then
 		return
 	end
 	bot._wardRecordedLog = { at = now, sig = sig }
@@ -765,6 +792,9 @@ local function AddRecordedSpots(bot, spots)
 	for _, spot in ipairs(WardRecorded.Spots) do
 		if spot.location ~= nil and WardRecorded.ForTeam(spot, ctx.team) then
 			local why = WardRecorded.Check(spot, ctx)
+			if why == nil and spot.group == "push" then
+				why = RecordedTowerNear(spot.location)
+			end
 			if why == nil and not ObsFree(spot) then
 				why = "blocked"
 			end
