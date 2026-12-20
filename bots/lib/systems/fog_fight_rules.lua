@@ -20,9 +20,14 @@
 --             and either last seen within PIT_GATHER_RADIUS of it in the last PIT_SECONDS, or Roshan was killed there
 --             by the enemy in the last PIT_SECONDS (roshan.byEnemy: none of our heroes near the pit when the kill was
 --             read) and the hero was not seen elsewhere in the last LASTSEEN_SECONDS
--- A recent cast whose spot reads nil (or 0,0: a no-target spell) and whose caster position is unknown cannot be
--- placed: it does not count (unplaced=N). Each hero counts once, with the first source that fits, in the order above.
--- The radii and times are choices, not game data.
+-- A cast's spot places its caster only when the spell's cast range is short (game 216 t=1701: Zeus' Nimbus, cast
+-- range 0 = anywhere on the map, landed 468 from Bloodseeker's fight and counted Zeus there, unseen for 13.7 s; the
+-- duel left Sniper at 0.32 HP). The spot counts when the spell is not in GLOBAL_SPELLS and its cast range (read with
+-- the cast) is a number in (0, CAST_PLACE_RANGE]. A range of 0 (global), a longer range or an unknown one does not
+-- place the caster by the spot; its position (casterPos, when the handle read one) still does.
+-- A recent cast that is not placed does not count: far=N when its spot was disqualified by the range, unplaced=N when
+-- there was no spot at all (nil or 0,0: a no-target spell) and no caster position. Each hero counts once, with the
+-- first source that fits, in the order above. The radii and times are choices, not game data.
 local FogFightRules = {}
 
 FogFightRules.VISIBLE_SECONDS = 0.5 -- time_since_seen up to this: in sight (the duel's lane-missing read uses 0.5 too)
@@ -31,6 +36,24 @@ FogFightRules.LASTSEEN_RADIUS = 1500
 FogFightRules.LASTSEEN_SECONDS = 8
 FogFightRules.CAST_RADIUS = 1200
 FogFightRules.CAST_SECONDS = 5
+-- A cast spot places its caster up to this cast range: normal spells plus a cast-range bonus the caster may carry
+-- (a choice, not game data).
+FogFightRules.CAST_PLACE_RANGE = 1600
+-- Spells whose spot never places the caster, whatever the range reads: the read goes through global_overrides.lua's
+-- GetCastRange, which adds the cast-range items of our own bot (GetBot()), so a range-0 spell can read as a small
+-- positive number. Valve datafeed (herodata, 2026-12-20) cast range: 0 for zuus_cloud, zuus_thundergods_wrath (hero
+-- 22), invoker_sun_strike (74), ancient_apparition_ice_blast (68), spectre_haunt (67), silencer_global_silence (75),
+-- furion_wrath_of_nature (53); 3000 for sniper_assassinate (35).
+FogFightRules.GLOBAL_SPELLS = {
+	zuus_cloud = true,
+	zuus_thundergods_wrath = true,
+	invoker_sun_strike = true,
+	ancient_apparition_ice_blast = true,
+	spectre_haunt = true,
+	silencer_global_silence = true,
+	furion_wrath_of_nature = true,
+	sniper_assassinate = true,
+}
 FogFightRules.PIT_RADIUS = 2500
 FogFightRules.PIT_GATHER_RADIUS = 1200
 FogFightRules.PIT_SECONDS = 30
@@ -59,19 +82,29 @@ function FogFightRules.Placed(loc)
 	return math.abs(loc.x) >= 1 or math.abs(loc.y) >= 1
 end
 
--- The source that counts one enemy toward `spot` (nil: it does not count), and whether a recent cast of it could not
--- be placed. e: { name, alive, visible, loc (last seen spot), ago (seconds since seen), cast = { at, loc, locVisible,
--- casterPos } (its last cast while out of sight, nil when none) }. pits: the pits to read (default both);
+-- Whether a cast's spot places its caster: a short cast range (see the header), not a global spell.
+function FogFightRules.SpotPlaces(cast)
+	if cast == nil or (cast.spell ~= nil and FogFightRules.GLOBAL_SPELLS[cast.spell]) then
+		return false
+	end
+	local range = cast.castRange
+	return type(range) == "number" and range > 0 and range <= FogFightRules.CAST_PLACE_RANGE
+end
+
+-- The source that counts one enemy toward `spot` (nil: it does not count), whether a recent cast of it could not be
+-- placed (no spot, no caster position), and whether its spot was not used because of the spell's range (far).
+-- e: { name, alive, visible, loc (last seen spot), ago (seconds since seen), cast = { at, spell, loc, locVisible,
+-- casterPos, castRange } (its last cast while out of sight, nil when none) }. pits: the pits to read (default both);
 -- roshan: { at, pit, byEnemy } the last Roshan kill (nil when none).
 function FogFightRules.Source(spot, now, e, pits, roshan)
 	if not e.alive then
-		return nil, false
+		return nil, false, false
 	end
 	if e.visible then
 		if e.loc ~= nil and Dist(e.loc, spot) <= FogFightRules.SEEN_RADIUS then
-			return "seen", false
+			return "seen", false, false
 		end
-		return nil, false
+		return nil, false, false
 	end
 	if
 		e.loc ~= nil
@@ -79,21 +112,26 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 		and e.ago <= FogFightRules.LASTSEEN_SECONDS
 		and Dist(e.loc, spot) <= FogFightRules.LASTSEEN_RADIUS
 	then
-		return "lastseen", false
+		return "lastseen", false, false
 	end
-	local unplaced = false
+	local unplaced, far = false, false
 	local cast = e.cast
 	if cast ~= nil and cast.at ~= nil and now - cast.at <= FogFightRules.CAST_SECONDS then
 		local place, visible = nil, false
-		if FogFightRules.Placed(cast.loc) then
+		local spotPlaced = FogFightRules.Placed(cast.loc)
+		if spotPlaced and FogFightRules.SpotPlaces(cast) then
 			place, visible = cast.loc, cast.locVisible == true
 		elseif FogFightRules.Placed(cast.casterPos) then
 			place = cast.casterPos
 		end
 		if place == nil then
-			unplaced = true
+			if spotPlaced then
+				far = true
+			else
+				unplaced = true
+			end
 		elseif Dist(place, spot) <= FogFightRules.CAST_RADIUS then
-			return visible and "cast-vis" or "cast-fog", false
+			return visible and "cast-vis" or "cast-fog", false, false
 		end
 	end
 	if
@@ -110,37 +148,40 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 			or Dist(e.loc, roshan.pit) <= FogFightRules.PIT_GATHER_RADIUS
 		)
 	then
-		return "pit", false
+		return "pit", false, false
 	end
 	if e.loc ~= nil and e.ago ~= nil and e.ago <= FogFightRules.PIT_SECONDS then
 		for _, pit in ipairs(pits or FogFightRules.PITS) do
 			if Dist(spot, pit) <= FogFightRules.PIT_RADIUS and Dist(e.loc, pit) <= FogFightRules.PIT_GATHER_RADIUS then
-				return "pit", false
+				return "pit", false, false
 			end
 		end
 	end
-	return nil, unplaced
+	return nil, unplaced, far
 end
 
 -- Counts the enemies near `spot`. enemies: a list of records as FogFightRules.Source takes; exclude: a set of hero
--- names already counted by the caller (the duel's target); pits, roshan: as Source. Returns { seen, unseen, total, unplaced, src, heroes }:
--- seen / unseen the counts by source kind, src the distinct sources joined with "+" ("-" when none), heroes
--- "name:source,..." ("-" when none).
+-- names already counted by the caller (the duel's target); pits, roshan: as Source. Returns { seen, unseen, total,
+-- unplaced, far, src, heroes }: seen / unseen the counts by source kind, unplaced / far the recent casts not placed
+-- (see the header), src the distinct sources joined with "+" ("-" when none), heroes "name:source,..." ("-" when
+-- none).
 function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan)
-	local out = { seen = 0, unseen = 0, total = 0, unplaced = 0, src = "-", heroes = "-" }
+	local out = { seen = 0, unseen = 0, total = 0, unplaced = 0, far = 0, src = "-", heroes = "-" }
 	if spot == nil then
 		return out
 	end
 	local sources, heroes, used = {}, {}, {}
 	for _, e in ipairs(enemies or {}) do
 		if e ~= nil and not (exclude ~= nil and e.name ~= nil and exclude[e.name]) then
-			local source, unplaced = FogFightRules.Source(spot, now, e, pits, roshan)
+			local source, unplaced, far = FogFightRules.Source(spot, now, e, pits, roshan)
 			if source == "seen" then
 				out.seen = out.seen + 1
 			elseif source ~= nil then
 				out.unseen = out.unseen + 1
 			elseif unplaced then
 				out.unplaced = out.unplaced + 1
+			elseif far then
+				out.far = out.far + 1
 			end
 			if source ~= nil then
 				if not used[source] then

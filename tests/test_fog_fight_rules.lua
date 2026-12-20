@@ -40,7 +40,7 @@ T.test("fog fight: a reported cast counts in our vision and in the fog (maintain
 	local R = rules()
 	local spot = at(1000, 1000)
 	local e = { name = "npc_dota_hero_zuus", alive = true, visible = false, loc = at(6000, 6000), ago = 60 }
-	e.cast = { at = 98, loc = at(1500, 1200), locVisible = true }
+	e.cast = { at = 98, loc = at(1500, 1200), locVisible = true, castRange = 800 }
 	T.eq((R.Source(spot, 100, e)), "cast-vis", "landed in our vision 540 away")
 	e.cast.locVisible = false
 	T.eq((R.Source(spot, 100, e)), "cast-fog", "a fogged spot counts too")
@@ -57,8 +57,44 @@ T.test("fog fight: a reported cast counts in our vision and in the fog (maintain
 	T.eq(out.total, 0)
 	T.eq(out.unplaced, 1)
 	-- A cast 1300 away: out.
-	e.cast = { at = 99, loc = at(2300, 1000), locVisible = true }
+	e.cast = { at = 99, loc = at(2300, 1000), locVisible = true, castRange = 800 }
 	T.eq((R.Source(spot, 100, e)), nil, "1300 away: out")
+end)
+
+T.test("fog fight: a global cast's spot does not place its caster (game 216, t=1701)", function()
+	local R = rules()
+	-- Zeus' Nimbus (cast range 0, anywhere on the map) landed 468 from Bloodseeker's fight; Zeus unseen for 13.7s.
+	local spot = at(1551 - 468, 1008)
+	local e = { name = "npc_dota_hero_zuus", alive = true, visible = false, loc = at(6000, 6000), ago = 13.7 }
+	e.cast = { at = 1700, spell = "zuus_cloud", loc = at(1551, 1008), locVisible = true, castRange = 0 }
+	local source, unplaced, far = R.Source(spot, 1701, e)
+	T.eq(source, nil, "range 0: the spot does not place Zeus")
+	T.eq(unplaced, false)
+	T.eq(far, true)
+	local out = R.Count(spot, 1701, { e })
+	T.eq(out.total, 0)
+	T.eq(out.far, 1, "counted as far")
+	T.eq(out.unplaced, 0, "not as unplaced")
+	-- An 800-range spell at the same spot counts.
+	e.cast = { at = 1700, spell = "zuus_lightning_bolt", loc = at(1551, 1008), locVisible = true, castRange = 800 }
+	T.eq((R.Source(spot, 1701, e)), "cast-vis", "800 range: placed")
+	-- A range over CAST_PLACE_RANGE or an unknown range: not placed.
+	e.cast.castRange = 3000
+	T.eq((R.Source(spot, 1701, e)), nil, "3000 range: out")
+	e.cast.castRange = nil
+	source, unplaced, far = R.Source(spot, 1701, e)
+	T.eq(source, nil, "unknown range: out")
+	T.eq(far, true)
+	-- The caster's position still counts with range 0.
+	e.cast = { at = 1700, spell = "zuus_cloud", loc = at(1551, 1008), castRange = 0, casterPos = at(1200, 1100) }
+	T.eq((R.Source(spot, 1701, e)), "cast-fog", "placed by the caster's position")
+	-- A listed global spell whose range reads small (our bot's cast-range items added by the wrapper): out.
+	e.cast = { at = 1700, spell = "zuus_cloud", loc = at(1551, 1008), locVisible = true, castRange = 225 }
+	T.eq((R.Source(spot, 1701, e)), nil, "a global spell: out whatever the range reads")
+	T.eq(R.GLOBAL_SPELLS.sniper_assassinate, true)
+	T.eq(R.SpotPlaces({ spell = "lion_impale", castRange = 1600 }), true, "the edge is in")
+	T.eq(R.SpotPlaces({ spell = "lion_impale", castRange = 1601 }), false)
+	T.eq(R.SpotPlaces(nil), false)
 end)
 
 T.test("fog fight: enemies gathered at the Roshan pit (game 215, t=4582)", function()
@@ -111,6 +147,29 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 	-- A fogged cast of an enemy hero is kept for the count.
 	F.OnCast({ spell = "zuus_thundergods_wrath", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam() })
 	T.ok(F.casts.npc_dota_hero_zuus ~= nil, "kept")
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "no ability handle: no range")
+	-- The range is read from the ability handle; a failing read or a spell name gives none.
+	local ability = {
+		GetCastRange = function()
+			return 800
+		end,
+	}
+	F.OnCast({
+		spell = "zuus_lightning_bolt",
+		heroName = "npc_dota_hero_zuus",
+		team = GetOpposingTeam(),
+		ability = ability,
+	})
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, 800, "read from the handle")
+	local broken = {
+		GetCastRange = function()
+			error("null handle")
+		end,
+	}
+	F.OnCast({ spell = "zuus_cloud", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam(), ability = broken })
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a failed read: none")
+	F.OnCast({ spell = "zuus_cloud", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam(), ability = "zuus_cloud" })
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a spell name: none")
 	F.OnCast({ spell = "item_tango", heroName = "npc_dota_hero_wisp", team = GetTeam() })
 	T.eq(F.casts.npc_dota_hero_wisp, nil, "our own team's cast is not")
 end)

@@ -6,7 +6,11 @@
 -- in our team's sight (its handle nil / null, or CanBeSeen() false), one line per caster every FOGCAST_EVERY seconds:
 --   [SHy-FOGCAST] t= <our team> caster= spell= loc=<x,y|-> locVisible=yes|no|- casterPos=<x,y|-> casterRead=ok|null|err
 --                 nearOurs=<distance from loc (else casterPos) to our nearest hero|-> lastSeen=<s ago|-> skipped=N
---   skipped: fogged casts of that caster not printed since its last line.
+--                 range=<the spell's cast range|->
+--   skipped: fogged casts of that caster not printed since its last line. range: the ability handle's GetCastRange()
+--   (nil when it is not a handle or the read fails); it goes through global_overrides.lua's wrapper, which adds our own
+--   bot's cast-range items, and whether a fogged enemy's handle reads it at all is unverified: this line shows it.
+--   A cast spot places its caster only for a short range (FogFightRules.SpotPlaces; game 216 t=1701, Nimbus).
 -- The same cast is kept (FogFight.casts) for the fight count (FogFight.Known, the cast-vis / cast-fog sources).
 -- A Roshan kill (Fu.GetRoshanKillTime, read once a second in FogFight.Tick) is kept with whether one of our heroes
 -- was near the pit then (the pit source):
@@ -19,7 +23,7 @@ FogFight.FOGCAST_EVERY = 3
 
 local installed = false
 local ourTeam = nil
-FogFight.casts = {} -- hero name -> { at, spell, loc, locVisible, casterPos }
+FogFight.casts = {} -- hero name -> { at, spell, loc, locVisible, casterPos, castRange }
 local logState = {} -- hero name -> { at, skipped }
 FogFight.roshan = nil -- { at, pit, byEnemy }: the last Roshan kill
 FogFight.OURS_AT_PIT = 2000 -- one of our heroes this near the pit when the kill is read: our kill (a choice)
@@ -53,6 +57,20 @@ local function LastSeen(pid)
 		return nil, nil
 	end
 	return last.time_since_seen, last.location
+end
+
+-- The cast range of a cast's ability handle: a number, else nil (a spell name string, a nil handle, a failed read).
+local function CastRange(ability)
+	if ability == nil or type(ability) == "string" then
+		return nil
+	end
+	local ok, range = pcall(function()
+		return ability:GetCastRange()
+	end)
+	if ok and type(range) == "number" then
+		return range
+	end
+	return nil
 end
 
 local function NearestOurs(loc)
@@ -118,12 +136,14 @@ function FogFight.OnCast(cast)
 		local ok, visible = pcall(IsLocationVisible, loc)
 		locVisible = ok and visible == true or false
 	end
+	local castRange = CastRange(cast.ability)
 	FogFight.casts[heroName] = {
 		at = now,
 		spell = cast.spell,
 		loc = loc,
 		locVisible = locVisible,
 		casterPos = FogFightRules.Placed(casterPos) and casterPos or nil,
+		castRange = castRange,
 	}
 	local state = logState[heroName]
 	if state == nil then
@@ -138,7 +158,7 @@ function FogFight.OnCast(cast)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FOGCAST] t=%.0f %s caster=%s spell=%s loc=%s locVisible=%s casterPos=%s casterRead=%s nearOurs=%s lastSeen=%s skipped=%d",
+			"[SHy-FOGCAST] t=%.0f %s caster=%s spell=%s loc=%s locVisible=%s casterPos=%s casterRead=%s nearOurs=%s lastSeen=%s skipped=%d range=%s",
 			now,
 			ourTeam == TEAM_RADIANT and "radiant" or "dire",
 			(string.gsub(heroName, "npc_dota_hero_", "")),
@@ -149,7 +169,8 @@ function FogFight.OnCast(cast)
 			casterRead,
 			near ~= nil and string.format("%d", math.floor(near)) or "-",
 			ago ~= nil and string.format("%.1f", ago) or "-",
-			state.skipped
+			state.skipped,
+			castRange ~= nil and string.format("%d", math.floor(castRange)) or "-"
 		)
 	)
 	state.at = now

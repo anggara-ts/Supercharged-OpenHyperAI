@@ -1268,13 +1268,13 @@ function DuelRules.Read(bot)
 	end
 	-- A take read the fog count turned into no verdict (why=fog-even, see FOG_LEAVES): every 3s per bot.
 	-- [SHy-FIGHT] t= <hero> duel-fog-skip why=fog-even target= hp= toKill= toDie= allies= kept= unseen= seen= src= fog=
-	-- unplaced=
+	-- unplaced= far=
 	if why == "fog-even" and now >= (bot._duelFogLogAt or -999) then
 		bot._duelFogLogAt = now + 3
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -1287,7 +1287,8 @@ function DuelRules.Read(bot)
 				fog ~= nil and fog.seen or 0,
 				fog ~= nil and fog.src or "-",
 				fog ~= nil and fog.heroes or "-",
-				fog ~= nil and fog.unplaced or 0
+				fog ~= nil and fog.unplaced or 0,
+				fog ~= nil and fog.far or 0
 			)
 		)
 	end
@@ -1297,7 +1298,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -1315,7 +1316,8 @@ function DuelRules.Read(bot)
 				fog ~= nil and fog.seen or 0,
 				fog ~= nil and fog.src or "-",
 				fog ~= nil and fog.heroes or "-",
-				fog ~= nil and fog.unplaced or 0
+				fog ~= nil and fog.unplaced or 0,
+				fog ~= nil and fog.far or 0
 			)
 		)
 	end
@@ -1412,7 +1414,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d",
 					now,
 					Short(bot),
 					kept,
@@ -1436,7 +1438,8 @@ function DuelRules.Read(bot)
 					fog ~= nil and fog.seen or 0,
 					fog ~= nil and fog.src or "-",
 					fog ~= nil and fog.heroes or "-",
-					fog ~= nil and fog.unplaced or 0
+					fog ~= nil and fog.unplaced or 0,
+					fog ~= nil and fog.far or 0
 				)
 			)
 		end
