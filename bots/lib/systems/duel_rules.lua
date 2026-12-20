@@ -56,6 +56,23 @@ function DuelRules.AllyFights(mode, attacksTarget)
 		)
 end
 
+-- An ally that has just left the same target still counts toward the team (game 216 fix, t=1168): Primal Beast read
+-- `duel-take why=team-wins target=pudge` and flipped to `duel-leave ... prev=take revisit=fog-outnumbered allies=1`
+-- in the same second as Puck's leave on Pudge, because Puck's retreat mode no longer counted as fighting. Counted as a
+-- body (not its damage: it is walking out) until its own leave has held LEAVING_ALLY_SECONDS since it began
+-- (held.since; an agreeing read renews held.at, not since). held: the ally's bot._duelHeld (nil for a human).
+DuelRules.LEAVING_ALLY_SECONDS = 1
+function DuelRules.AllyLeaving(held, now, target)
+	if held == nil or held.verdict ~= "leave" or held.target == nil or target == nil then
+		return false
+	end
+	local since = held.since or held.at
+	if since == nil or now - since >= DuelRules.LEAVING_ALLY_SECONDS then
+		return false
+	end
+	return DuelRules.SameHero(held.target, target)
+end
+
 -- A read of the target that cannot be trusted (game 101, Dark Willow t=139: `targetHp=666.00 toDie=518.0`): an unseen
 -- hero's GetHealth is our wrapper's 666 (bots/lib/systems/global_overrides.lua) and its max HP and damage read as
 -- about 0, which gave "wins". Returns the reason to skip, or nil.
@@ -1110,6 +1127,8 @@ function DuelRules.Read(bot)
 	-- itself is not relied on). DuelRules.AllyFights: an ally that only stands near (last-hitting in lane) is left out.
 	-- teamAtk: their attack rates summed with ours (nil when one of them is unknown: then the team reads as before).
 	local allies, teamDps, idle, teamAtk = 1, myDps, 0, myAtk
+	-- leaving: allies counted by DuelRules.AllyLeaving (their leave on this target began under 1 s ago).
+	local leaving = 0
 	for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}) do
 		if
 			ally ~= nil
@@ -1127,6 +1146,9 @@ function DuelRules.Read(bot)
 				teamDps = teamDps + EstimatedDps(ally, target)
 				local allyAtk = DuelRules.AttackDps(ally, target)
 				teamAtk = teamAtk ~= nil and allyAtk ~= nil and teamAtk + allyAtk or nil
+			elseif DuelRules.AllyLeaving(ally._duelHeld, now, target) then
+				allies = allies + 1
+				leaving = leaving + 1
 			else
 				idle = idle + 1
 			end
@@ -1187,7 +1209,8 @@ function DuelRules.Read(bot)
 	-- The fog count (FOG_LEAVES): enemy heroes known near the target but not in the list above (fog_fight.lua).
 	local fog = nil
 	if laneBy == nil then
-		local okFog, known = pcall(FogFight.Known, target:GetLocation(), { [target:GetUnitName()] = true })
+		local okFog, known =
+			pcall(FogFight.Known, target:GetLocation(), { [target:GetUnitName()] = true }, bot:GetLocation())
 		fog = okFog and known or nil
 	end
 	local verdict, why, toKill, toDie, burst, atk = DuelRules.Verdict({
@@ -1274,7 +1297,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -1288,7 +1311,9 @@ function DuelRules.Read(bot)
 				fog ~= nil and fog.src or "-",
 				fog ~= nil and fog.heroes or "-",
 				fog ~= nil and fog.unplaced or 0,
-				fog ~= nil and fog.far or 0
+				fog ~= nil and fog.far or 0,
+				fog ~= nil and fog.dropped or "-",
+				leaving
 			)
 		)
 	end
@@ -1298,7 +1323,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -1317,7 +1342,9 @@ function DuelRules.Read(bot)
 				fog ~= nil and fog.src or "-",
 				fog ~= nil and fog.heroes or "-",
 				fog ~= nil and fog.unplaced or 0,
-				fog ~= nil and fog.far or 0
+				fog ~= nil and fog.far or 0,
+				fog ~= nil and fog.dropped or "-",
+				leaving
 			)
 		)
 	end
@@ -1392,7 +1419,16 @@ function DuelRules.Read(bot)
 	end
 	if not wasHeld then
 		bot._duelHeld = kept ~= nil
-				and { verdict = kept, at = now, hp = hp, target = target, why = why, toKill = toKill, toDie = toDie }
+				and {
+					verdict = kept,
+					at = now,
+					since = now,
+					hp = hp,
+					target = target,
+					why = why,
+					toKill = toKill,
+					toDie = toDie,
+				}
 			or nil
 		if kept ~= nil then
 			-- prev= / revisit=: the verdict held before and why it gave way (expired, hp, target, danger, kill-near,
@@ -1414,7 +1450,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d",
 					now,
 					Short(bot),
 					kept,
@@ -1439,7 +1475,9 @@ function DuelRules.Read(bot)
 					fog ~= nil and fog.src or "-",
 					fog ~= nil and fog.heroes or "-",
 					fog ~= nil and fog.unplaced or 0,
-					fog ~= nil and fog.far or 0
+					fog ~= nil and fog.far or 0,
+					fog ~= nil and fog.dropped or "-",
+					leaving
 				)
 			)
 		end

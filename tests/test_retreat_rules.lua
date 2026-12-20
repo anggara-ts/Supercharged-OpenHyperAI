@@ -262,6 +262,35 @@ T.test("hard retreat: outnumbered leaves over attack unless a kill is in reach (
 	T.ok(string.find(src, "return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201", 1, true) ~= nil, "leave returns 0.98")
 end)
 
+T.test("outnumbered: no kill-in-reach stay deep in their side (game 216 fix, t=2751)", function()
+	local R = rules()
+	-- Templar Assassin by the Radiant T4: allies=1 visible=3 toKill=0.9 toDie=2.4, dead 2 s later.
+	local deep = { enemyHalf = true, inBase = true, visible = 3, allies = 1 }
+	local leave, why = R.OutnumberedLeave(0.9, 2.4, deep)
+	T.eq(leave, true, "TA t=2751 leaves")
+	T.eq(why, "deep-base")
+	-- In their half outside the base: the stay needs toKill under half of toDie.
+	deep.inBase = false
+	leave, why = R.OutnumberedLeave(0.9, 2.4, deep)
+	T.eq(leave, false, "0.9 under 1.2: stays")
+	T.eq(why, "kill-in-reach")
+	leave, why = R.OutnumberedLeave(1.3, 2.4, deep)
+	T.eq(leave, true, "1.3 over 1.2: leaves")
+	T.eq(why, "deep-slow")
+	-- Only two more of them than us; one more stays.
+	deep.inBase, deep.visible = true, 2
+	T.eq((R.OutnumberedLeave(0.9, 2.4, deep)), false, "visible 2 against 1: the old rule")
+	-- Our half: the old rule.
+	T.eq((R.OutnumberedLeave(1.3, 2.4, { enemyHalf = false, inBase = false, visible = 3, allies = 1 })), false)
+	-- No deep read: the old rule.
+	T.eq((R.OutnumberedLeave(0.9, 2.4)), false)
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(
+		string.find(src, "RetreatRules.OutnumberedLeave(toKill, toDie, deep)", 1, true) ~= nil,
+		"the retreat passes deep"
+	)
+end)
+
 T.test("finish exemption: no finish when the bot dies first (game 064, Alchemist 22:23)", function()
 	local R = rules()
 	-- t=1343: 18% HP, 5 enemy heroes hitting him: no exemption, whatever the damage estimate says.

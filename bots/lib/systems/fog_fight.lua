@@ -6,7 +6,10 @@
 -- in our team's sight (its handle nil / null, or CanBeSeen() false), one line per caster every FOGCAST_EVERY seconds:
 --   [SHy-FOGCAST] t= <our team> caster= spell= loc=<x,y|-> locVisible=yes|no|- casterPos=<x,y|-> casterRead=ok|null|err
 --                 nearOurs=<distance from loc (else casterPos) to our nearest hero|-> lastSeen=<s ago|-> skipped=N
---                 range=<the spell's cast range|->
+--                 range=<the spell's cast range|-> beh=no-target|target|-
+--   beh: the ability handle's GetBehavior() read (FogFightRules.NoTarget; "-" when it does not read). A no-target cast
+--   keeps no spot for the count (game 216: 3 of 459 no-target item casts carried a stale loc); loc= still prints the
+--   reported one, so the line shows what was dropped.
 --   skipped: fogged casts of that caster not printed since its last line. range: the ability handle's GetCastRange()
 --   (nil when it is not a handle or the read fails); it goes through global_overrides.lua's wrapper, which adds our own
 --   bot's cast-range items, and whether a fogged enemy's handle reads it at all is unverified: this line shows it.
@@ -16,6 +19,8 @@
 -- (FogFight.reach, so a later cast does not replace it), in sight or not, with one line per cast (long cooldowns):
 --   [SHy-FOGCAST] t= <our team> reach caster= spell= kind=haunt|reach|arrive loc=<x,y|-> inSight=yes|no
 --                 nearOurs=<distance from loc to our nearest hero|->
+-- The enemy heroes in sight are sampled every TRACK_EVERY seconds (FogFight.track: HP share, spot, the spot before) for
+-- FogFightRules.Leaving (a lastseen hero that was leaving does not count; game 216 t=1361).
 -- A Roshan kill (Fu.GetRoshanKillTime, read once a second in FogFight.Tick) is kept with whether one of our heroes
 -- was near the pit then (the pit source):
 --   [SHy-FOGCAST] t= <our team> rosh-kill pit=<x,y> by=enemy|ours ours=<our nearest hero's distance|->
@@ -33,6 +38,9 @@ local logState = {} -- hero name -> { at, skipped }
 FogFight.roshan = nil -- { at, pit, byEnemy }: the last Roshan kill
 FogFight.OURS_AT_PIT = 2000 -- one of our heroes this near the pit when the kill is read: our kill (a choice)
 local roshanReadAt = -999
+FogFight.TRACK_EVERY = 0.5
+FogFight.track = {} -- hero name -> { at, hp, loc, prevLoc }
+local trackReadAt = -999
 
 local function Xy(loc)
 	if not FogFightRules.Placed(loc) then
@@ -62,6 +70,20 @@ local function LastSeen(pid)
 		return nil, nil
 	end
 	return last.time_since_seen, last.location
+end
+
+-- The behaviour of a cast's ability handle: a number, else nil.
+local function Behavior(ability)
+	if ability == nil or type(ability) == "string" then
+		return nil
+	end
+	local ok, behavior = pcall(function()
+		return ability:GetBehavior()
+	end)
+	if ok and type(behavior) == "number" then
+		return behavior
+	end
+	return nil
 end
 
 -- The cast range of a cast's ability handle: a number, else nil (a spell name string, a nil handle, a failed read).
@@ -157,7 +179,10 @@ function FogFight.OnCast(cast)
 	end
 	local now = DotaTime()
 	local ago = LastSeen(EnemyPid(heroName))
-	local loc = FogFightRules.Placed(cast.location) and cast.location or nil
+	local reported = FogFightRules.Placed(cast.location) and cast.location or nil
+	local noTarget = FogFightRules.NoTarget(Behavior(cast.ability))
+	-- A no-target cast gives no spot (it can be stale); an unreadable behaviour keeps the spot and the range gate.
+	local loc = noTarget ~= true and reported or nil
 	local locVisible = nil
 	if loc ~= nil then
 		local ok, visible = pcall(IsLocationVisible, loc)
@@ -181,23 +206,24 @@ function FogFight.OnCast(cast)
 		state.skipped = state.skipped + 1
 		return
 	end
-	local near = NearestOurs(loc or casterPos)
+	local near = NearestOurs(reported or casterPos)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FOGCAST] t=%.0f %s caster=%s spell=%s loc=%s locVisible=%s casterPos=%s casterRead=%s nearOurs=%s lastSeen=%s skipped=%d range=%s",
+			"[SHy-FOGCAST] t=%.0f %s caster=%s spell=%s loc=%s locVisible=%s casterPos=%s casterRead=%s nearOurs=%s lastSeen=%s skipped=%d range=%s beh=%s",
 			now,
 			ourTeam == TEAM_RADIANT and "radiant" or "dire",
 			(string.gsub(heroName, "npc_dota_hero_", "")),
 			tostring(cast.spell),
-			Xy(loc),
+			Xy(reported),
 			locVisible == nil and "-" or locVisible and "yes" or "no",
 			Xy(casterPos),
 			casterRead,
 			near ~= nil and string.format("%d", math.floor(near)) or "-",
 			ago ~= nil and string.format("%.1f", ago) or "-",
 			state.skipped,
-			castRange ~= nil and string.format("%d", math.floor(castRange)) or "-"
+			castRange ~= nil and string.format("%d", math.floor(castRange)) or "-",
+			noTarget == nil and "-" or noTarget and "no-target" or "target"
 		)
 	)
 	state.at = now
@@ -218,10 +244,52 @@ function FogFight.Ensure()
 	end
 end
 
--- Ensure, then once a second per team's Lua state: a new Roshan kill and who was at the pit.
+-- Samples the enemy heroes in sight (FogFight.track, see the header): only a real hero in sight with a max HP read (an
+-- unseen hero's HP reads as our wrapper's 666, DuelRules.SkipRead), no illusion.
+function FogFight.Sample(now)
+	local ok, enemies = pcall(GetUnitList, UNIT_LIST_ENEMY_HEROES)
+	local okFu, Fu = pcall(require, GetScriptDirectory() .. "/lib/func_utils")
+	for _, enemy in ipairs(ok and enemies or {}) do
+		pcall(function()
+			if enemy == nil or enemy:IsNull() or not enemy:IsAlive() or enemy:IsIllusion() or not enemy:CanBeSeen() then
+				return
+			end
+			if okFu and Fu ~= nil and Fu.IsSuspiciousIllusion ~= nil then
+				local okIllusion, illusion = pcall(Fu.IsSuspiciousIllusion, enemy)
+				if okIllusion and illusion then
+					return
+				end
+			end
+			local maxHealth = enemy:GetMaxHealth()
+			if type(maxHealth) ~= "number" or maxHealth <= 1 then
+				return
+			end
+			local name = enemy:GetUnitName()
+			local at = enemy:GetLocation()
+			local old = FogFight.track[name]
+			local prevLoc = nil
+			if old ~= nil and now - old.at <= FogFightRules.TRACK_GAP_MAX then
+				prevLoc = old.loc
+			end
+			FogFight.track[name] = {
+				at = now,
+				hp = enemy:GetHealth() / maxHealth,
+				loc = { x = at.x, y = at.y },
+				prevLoc = prevLoc,
+			}
+		end)
+	end
+end
+
+-- Ensure, the samples of the enemy heroes in sight every TRACK_EVERY, then once a second per team's Lua state: a new
+-- Roshan kill and who was at the pit.
 function FogFight.Tick()
 	FogFight.Ensure()
 	local now = DotaTime()
+	if now >= trackReadAt + FogFight.TRACK_EVERY then
+		trackReadAt = now
+		FogFight.Sample(now)
+	end
 	if now < roshanReadAt + 1 then
 		return
 	end
@@ -270,14 +338,16 @@ function FogFight.Enemies()
 				ago = ago,
 				cast = FogFight.casts[name],
 				reach = FogFight.reach[name],
+				track = FogFight.track[name],
 			}
 		end
 	end
 	return enemies
 end
 
--- Enemies near `spot` that are not in `exclude` (a set of hero names): FogFightRules.Count's answer.
-function FogFight.Known(spot, exclude)
+-- Enemies near `spot` that are not in `exclude` (a set of hero names): FogFightRules.Count's answer. from: our hero's
+-- spot (FogFightRules.Leaving).
+function FogFight.Known(spot, exclude, from)
 	local now = DotaTime()
 	return FogFightRules.Count(
 		spot,
@@ -285,7 +355,8 @@ function FogFight.Known(spot, exclude)
 		FogFight.Enemies(),
 		exclude,
 		{ FogFightRules.CurrentPit(now) },
-		FogFight.roshan
+		FogFight.roshan,
+		from
 	)
 end
 

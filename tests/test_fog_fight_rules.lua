@@ -267,3 +267,131 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 	F.OnCast({ spell = "wisp_relocate", heroName = "npc_dota_hero_wisp", team = GetTeam() })
 	T.eq(F.reach.npc_dota_hero_wisp, nil, "our own team's reach cast is not kept")
 end)
+
+T.test("fog fight: a lastseen hero that was leaving does not count (game 216, t=1361)", function()
+	local R = rules()
+	-- Primal Beast on Pudge (0.12 HP); Templar Assassin (0.41 HP, running off) and Sniper (0.23 HP) had just left that
+	-- fight; Riki last seen near with no sample (invisible).
+	local spot, from = at(-2000, -1500), at(-2400, -1700)
+	local now = 1361
+	local ta =
+		{ name = "npc_dota_hero_templar_assassin", alive = true, visible = false, loc = at(-1500, -1200), ago = 2 }
+	ta.track = { at = now - 2.2, hp = 0.41, loc = at(-1500, -1200), prevLoc = at(-1700, -1350) }
+	local sniper = { name = "npc_dota_hero_sniper", alive = true, visible = false, loc = at(-1300, -1000), ago = 3 }
+	sniper.track = { at = now - 3, hp = 0.23, loc = at(-1300, -1000) }
+	local riki = { name = "npc_dota_hero_riki", alive = true, visible = false, loc = at(-1800, -1300), ago = 4 }
+	local pudge = { name = "npc_dota_hero_pudge", alive = true, visible = true, loc = spot, ago = 0 }
+	local enemies = { pudge, ta, sniper, riki }
+	local out = R.Count(spot, now, enemies, { npc_dota_hero_pudge = true }, nil, nil, from)
+	T.eq(out.unseen, 1, "only Riki counts")
+	T.eq(out.heroes, "riki:lastseen")
+	T.eq(out.dropped, "templar_assassin:away,sniper:low")
+	-- The duel read at t=1361 (toKill 3.8, toDie 7.4, allies 1): fog-outnumbered before, no verdict now.
+	package.loaded[GetScriptDirectory() .. "/lib/systems/duel_rules"] = nil
+	local D = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+	local s = { enemiesNear = 1, myHealth = 740, enemyDps = 100, enemyHealth = 380, myDps = 100, allies = 1, hp = 0.51 }
+	s.fogOthers = 3
+	T.eq(select(2, D.Verdict(s)), "fog-outnumbered", "as logged")
+	s.fogOthers = out.total
+	local verdict, why = D.Verdict(s)
+	T.eq(verdict, nil, "no leave")
+	T.eq(why, "fog-even")
+	-- Not leaving: counted as before.
+	ta.track.prevLoc = at(-1400, -1150)
+	T.eq((R.Source(spot, now, ta, nil, nil, from)), "lastseen", "coming toward us")
+	ta.track = { at = now - 2.2, hp = 0.41, loc = at(-1500, -1200) }
+	T.eq((R.Source(spot, now, ta, nil, nil, from)), "lastseen", "one sample: counts")
+	-- A sample from an older sighting (2.2 s apart from the last sighting's age): counts as before.
+	sniper.track.at = now - 6
+	T.eq((R.Source(spot, now, sniper)), "lastseen", "an older sample")
+	sniper.track.at = now - 3
+	-- A record with no HP read counts as before.
+	sniper.track.hp = nil
+	T.eq((R.Source(spot, now, sniper)), "lastseen", "no HP read")
+	sniper.track.hp = 0.23
+	-- A dropped Sniper still counts by his Assassinate on the fight.
+	sniper.reach = { at = now - 1, spell = "sniper_assassinate", loc = at(-2100, -1500) }
+	T.eq((R.Source(spot, now, sniper)), "cast-reach", "Assassinate from the fog")
+	sniper.reach = nil
+	-- ... and not as gathered at the pit.
+	local pitSpot = R.PITS[1]
+	local atPit = { name = "npc_dota_hero_sniper", alive = true, visible = false, loc = at(-2900, 2300), ago = 3 }
+	atPit.track = { at = now - 3, hp = 0.23, loc = at(-2900, 2300) }
+	local source, _, _, dropped = R.Source(at(pitSpot.x + 300, pitSpot.y), now, atPit, { pitSpot })
+	T.eq(source, nil, "a fled hero is not counted at the pit")
+	T.eq(dropped, "low")
+	atPit.track.hp = 0.9
+	T.eq((R.Source(at(pitSpot.x + 300, pitSpot.y), now, atPit, { pitSpot })), "lastseen", "a healthy one is")
+	-- The away test uses the spot when there is no from.
+	ta.track = { at = now - 2.2, hp = 0.9, loc = at(-1500, -1200), prevLoc = at(-1700, -1350) }
+	T.eq(R.Leaving(now, ta, spot), "away", "away from the spot")
+end)
+
+T.test("fog fight: a no-target cast gives no spot (game 216, t=2746)", function()
+	local R = rules()
+	T.eq(R.NoTarget(4), true, "no target")
+	T.eq(R.NoTarget(4 + 512 + 256), true, "a toggled no-target item (Power Treads)")
+	T.eq(R.NoTarget(0), true, "no target bit at all")
+	T.eq(R.NoTarget(8), false, "unit target")
+	T.eq(R.NoTarget(16 + 32), false, "point AOE")
+	T.eq(R.NoTarget(4 + 8192), false, "optional unit target")
+	T.eq(R.NoTarget(4 + 16384), false, "optional point")
+	T.eq(R.NoTarget(2 ^ 34 + 16), false, "a high bit set: the low bits still read")
+	T.eq(R.NoTarget(nil), nil, "no read")
+	package.loaded[GetScriptDirectory() .. "/lib/systems/fog_fight"] = nil
+	local F = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
+	F.Ensure()
+	local function ability(behavior)
+		return {
+			GetBehavior = function()
+				if behavior == "err" then
+					error("null handle")
+				end
+				return behavior
+			end,
+			GetCastRange = function()
+				return 0
+			end,
+		}
+	end
+	local enemy = GetOpposingTeam()
+	-- Puck's Power Treads at the spot of a watcher lit long before.
+	local cast = { spell = "item_power_treads", heroName = "npc_dota_hero_puck", team = enemy }
+	cast.location, cast.ability = Vector(-3484, 34, 0), ability(4 + 512)
+	F.OnCast(cast)
+	T.eq(F.casts.npc_dota_hero_puck.loc, nil, "no-target: the stale spot is dropped")
+	cast.spell, cast.ability = "puck_illusory_orb", ability(16)
+	F.OnCast(cast)
+	T.eq(F.casts.npc_dota_hero_puck.loc.x, -3484, "a point spell keeps its spot")
+	cast.spell, cast.ability = "item_power_treads", ability("err")
+	F.OnCast(cast)
+	T.eq(F.casts.npc_dota_hero_puck.loc.x, -3484, "an unreadable behaviour keeps the spot (and the range gate)")
+	local src = T.read("bots/lib/systems/fog_fight.lua")
+	T.ok(string.find(src, "skipped=%d range=%s beh=%s", 1, true) ~= nil, "the behaviour read is logged")
+end)
+
+T.test("fog fight: the enemy heroes in sight are sampled for the leaving read", function()
+	rules()
+	package.loaded[GetScriptDirectory() .. "/lib/systems/fog_fight"] = nil
+	local F = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	T.ok(#enemies > 0, "the stub has enemy heroes")
+	local enemy = enemies[1]
+	local name = enemy:GetUnitName()
+	F.Sample(100)
+	T.ok(F.track[name] ~= nil, "sampled")
+	T.eq(F.track[name].prevLoc, nil, "one sample: no spot before")
+	local first = F.track[name].loc
+	F.Sample(100.5)
+	T.eq(F.track[name].prevLoc.x, first.x, "the spot before is kept")
+	F.Sample(103)
+	T.eq(F.track[name].prevLoc, nil, "a gap over TRACK_GAP_MAX: no spot before")
+	T.near(F.track[name].hp, enemy:GetHealth() / enemy:GetMaxHealth(), 1e-6, "the HP share")
+	local record = nil
+	for _, e in ipairs(F.Enemies()) do
+		if e.name == name then
+			record = e
+		end
+	end
+	T.ok(record ~= nil and record.track == F.track[name], "the count's record carries the sample")
+end)

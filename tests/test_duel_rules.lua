@@ -1136,3 +1136,31 @@ T.test("duel: the duel lines carry the fog count, the read installs the fogged-c
 	T.ok(string.find(fog, "AddCastListener", 1, true) ~= nil, "the shared cast callback")
 	T.ok(string.find(fog, "InstallCastCallback", 1, true) == nil, "no second cast callback")
 end)
+
+T.test("duel: an ally that has just left the same target still counts (game 216 fix, t=1168)", function()
+	local R = rules()
+	local pudge = "pudge" -- the same handle compares equal (SameHero: a == b)
+	local held = { verdict = "leave", at = 1168, since = 1168, target = pudge, why = "fog-outnumbered" }
+	T.eq(R.AllyLeaving(held, 1168.5, pudge), true, "0.5 s into Puck's leave on Pudge")
+	T.eq(R.AllyLeaving(held, 1169, pudge), false, "held 1 s: no longer")
+	-- An agreeing read renews held.at, not since.
+	held.at = 1168.9
+	T.eq(R.AllyLeaving(held, 1169.2, pudge), false, "since, not the renewed at")
+	-- Without since (a hold made elsewhere): at.
+	T.eq(R.AllyLeaving({ verdict = "leave", at = 1168, target = pudge }, 1168.4, pudge), true)
+	T.eq(
+		R.AllyLeaving({ verdict = "leave", at = 1168, since = 1168, target = "riki" }, 1168.4, pudge),
+		false,
+		"another target"
+	)
+	T.eq(R.AllyLeaving({ verdict = "take", at = 1168, since = 1168, target = pudge }, 1168.4, pudge), false, "a take")
+	T.eq(R.AllyLeaving(nil, 1168.4, pudge), false, "a human ally")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(
+		string.find(src, "DuelRules.AllyLeaving(ally._duelHeld, now, target)", 1, true) ~= nil,
+		"read in the ally count"
+	)
+	T.ok(string.find(src, "since = now,", 1, true) ~= nil, "a new hold records since")
+	local _, n = string.gsub(src, "far=%%d dropped=%%s leaving=%%d", "")
+	T.eq(n, 3, "the duel lines carry dropped= and leaving=")
+end)

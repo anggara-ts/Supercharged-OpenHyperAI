@@ -321,10 +321,22 @@ end
 --   toDie   seconds for the visible enemy heroes near to kill the bot (same estimate)
 -- Stay (the old 0.70, under attack) only for a kill in reach: the target dies within OUTNUMBERED_KILL_SECONDS and
 -- before the bot does. Otherwise leave at 0.98, over attack.
--- Returns: leave, why ("kill-in-reach", "no-target", "dies-first", "slow-kill").
+-- Deep in their side (game 216 fix, t=2751): Templar Assassin at full HP by the Radiant T4 printed
+-- `hard-retreat healthy-outnumbered allies=1 visible=3 leave=false why=kill-in-reach toKill=0.9 toDie=2.4` and died
+-- 2 s later to four heroes; Techies lived (the toKill read on him was wrong). deep: { enemyHalf (nearer their Ancient
+-- than ours), inBase (within DEEP_BASE_RADIUS of their Ancient), visible, allies } (nil: the old rule). With visible
+-- at allies + DEEP_MORE or more:
+--   deep-base  inside their base: no stay at all (the plan's half-of-toDie bar alone would still stay at 0.9 / 2.4)
+--   deep-slow  in their half: the stay needs toKill under DEEP_KILL_SHARE of toDie
+-- 3000 from the Ancient holds the T3s, T4s and barracks (TA died about 1980 from Site.radiant_ancient); the radius
+-- and the share are choices, not game data.
+-- Returns: leave, why ("kill-in-reach", "no-target", "dies-first", "slow-kill", "deep-base", "deep-slow").
 RetreatRules.OUTNUMBERED_KILL_SECONDS = 2.5
 RetreatRules.OUTNUMBERED_LEAVE_DESIRE = 0.98
-function RetreatRules.OutnumberedLeave(toKill, toDie)
+RetreatRules.DEEP_MORE = 2
+RetreatRules.DEEP_KILL_SHARE = 0.5
+RetreatRules.DEEP_BASE_RADIUS = 3000
+function RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 	if toKill == nil then
 		return true, "no-target"
 	end
@@ -333,6 +345,14 @@ function RetreatRules.OutnumberedLeave(toKill, toDie)
 	end
 	if toKill > RetreatRules.OUTNUMBERED_KILL_SECONDS then
 		return true, "slow-kill"
+	end
+	if deep ~= nil and (deep.visible or 0) >= (deep.allies or 1) + RetreatRules.DEEP_MORE then
+		if deep.inBase then
+			return true, "deep-base"
+		end
+		if deep.enemyHalf and toDie ~= nil and toKill >= toDie * RetreatRules.DEEP_KILL_SHARE then
+			return true, "deep-slow"
+		end
 	end
 	return false, "kill-in-reach"
 end

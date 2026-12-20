@@ -711,7 +711,21 @@ local function HardRetreatDesire(lastStand)
 		end
 		toDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
 	end
-	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie)
+	-- Game 216 fix (RetreatRules.OutnumberedLeave deep-base / deep-slow): where the bot stands against their Ancient.
+	local deep = nil
+	local okDeep, ourAncient, theirAncient = pcall(function()
+		return GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
+	end)
+	if okDeep and ourAncient ~= nil and theirAncient ~= nil then
+		local toTheirs = GetUnitToUnitDistance(bot, theirAncient)
+		deep = {
+			enemyHalf = toTheirs < GetUnitToUnitDistance(bot, ourAncient),
+			inBase = toTheirs <= RetreatRules.DEEP_BASE_RADIUS,
+			visible = math.max(enemiesNearby, farVisible),
+			allies = alliesNearby,
+		}
+	end
+	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 	-- #503: the Aegis carrier counts its second life (RetreatRules.AegisFight: toDie x 2 + 5) before it leaves; it
 	-- stays when the kill fits that time and it is not alone against 3+ (the enemy heroes the leave counted). No hero
 	-- target in reach (toKill nil) still leaves. [SHy-RETREAT] aegis-fight why=fast-death|pre-hit|dies-first|slow-kill.

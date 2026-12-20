@@ -36,6 +36,18 @@
 --                CAST_RADIUS in the last CAST_SECONDS; he is within its range and his shot does the damage from there
 --   cast-arrive  Nature's Prophet's Teleportation, Io's Relocate: the spot is where they arrive, within CAST_RADIUS in
 --                the last ARRIVE_SECONDS
+-- A lastseen hero that was leaving does not count (game 216 t=1361: Primal Beast left Pudge at 0.12 HP on
+-- templar_assassin:lastseen,sniper:lastseen though both had just left that fight themselves at 0.40 and 0.23 HP;
+-- t=1168 the same with Puck): its last sample in sight (e.track, FogFight's samples of the enemy heroes in sight) read
+--   low    HP under LASTSEEN_LOW_HP
+--   away   its distance from our hero (from, else the spot) grew by AWAY_MIN or more between its last two samples
+--          (the target may flee with it, so the spot is not the reference)
+-- Skipped, not counted half: the duel compares whole heroes (DuelRules.Verdict: allies == foes - 1), and a hero that
+-- fled at low HP does not come back inside the leave's hold. It still counts by a later cast (cast-reach / cast-vis /
+-- cast-fog: Sniper's Assassinate from the fog), not by the pit. A record with no sample (or a sample from an older
+-- sighting, TRACK_MATCH_SECONDS) counts as before. dropped= on the duel lines names them.
+-- A no-target cast (behaviour with no point and no unit target, FogFightRules.NoTarget) gives no spot (game 216: 3 of
+-- 459 no-target item casts carried a stale one, t=2746 Puck's Power Treads at a watcher Techies lit at t=8).
 -- Each hero counts once, with the first source that fits, in the order above. The radii and times are choices, not
 -- game data, unless a comment names the source.
 local FogFightRules = {}
@@ -80,6 +92,20 @@ FogFightRules.HAUNT_SECONDS = 6
 -- Teleportation's cast point 3 s; datafeed heroes 91 and 53) plus CAST_SECONDS. Whether the callback fires at the
 -- start of that delay or at the arrival is unverified.
 FogFightRules.ARRIVE_SECONDS = 8.5
+-- A lastseen hero leaving (see the header): its last sample under this HP, or AWAY_MIN farther from our hero than the
+-- sample before (two samples at most TRACK_GAP_MAX apart; a hero runs 150 in about half a second). The sample must be
+-- from the last sighting: its age within TRACK_MATCH_SECONDS of time_since_seen. Choices, not game data.
+FogFightRules.LASTSEEN_LOW_HP = 0.4
+FogFightRules.AWAY_MIN = 150
+FogFightRules.TRACK_GAP_MAX = 1.6
+FogFightRules.TRACK_MATCH_SECONDS = 1.5
+-- Ability behaviour bits (docs/BOT_API_RUNTIME.md enum dump): a spell with any of them targets a unit or a point.
+FogFightRules.TARGET_BITS = {
+	ABILITY_BEHAVIOR_UNIT_TARGET or DOTA_ABILITY_BEHAVIOR_UNIT_TARGET or 8,
+	ABILITY_BEHAVIOR_POINT or DOTA_ABILITY_BEHAVIOR_POINT or 16,
+	ABILITY_BEHAVIOR_OPTIONAL_UNIT_TARGET or 8192,
+	ABILITY_BEHAVIOR_OPTIONAL_POINT or 16384,
+}
 FogFightRules.PIT_RADIUS = 2500
 FogFightRules.PIT_GATHER_RADIUS = 1200
 FogFightRules.PIT_SECONDS = 30
@@ -106,6 +132,42 @@ function FogFightRules.Placed(loc)
 		return false
 	end
 	return math.abs(loc.x) >= 1 or math.abs(loc.y) >= 1
+end
+
+-- Whether a behaviour (GetBehavior()) has no unit and no point target: true / false, nil when it is not a number. The
+-- flags are low bits, so bit.band on the low 32 bits reads them.
+function FogFightRules.NoTarget(behavior)
+	if type(behavior) ~= "number" then
+		return nil
+	end
+	for _, flag in ipairs(FogFightRules.TARGET_BITS) do
+		if bit.band(behavior, flag) ~= 0 then
+			return false
+		end
+	end
+	return true
+end
+
+-- Why a lastseen enemy is not counted ("low" | "away"), nil when it counts (see the header). e.track: { at (DotaTime of
+-- the sample), hp, loc, prevLoc (the sample before, nil when none within TRACK_GAP_MAX) }; from: our hero's spot.
+function FogFightRules.Leaving(now, e, spot, from)
+	local track = e.track
+	if track == nil or track.at == nil or e.ago == nil then
+		return nil
+	end
+	if math.abs((now - track.at) - e.ago) > FogFightRules.TRACK_MATCH_SECONDS then
+		return nil
+	end
+	if type(track.hp) == "number" and track.hp < FogFightRules.LASTSEEN_LOW_HP then
+		return "low"
+	end
+	local ref = from or spot
+	if track.loc ~= nil and track.prevLoc ~= nil and ref ~= nil then
+		if Dist(track.loc, ref) - Dist(track.prevLoc, ref) >= FogFightRules.AWAY_MIN then
+			return "away"
+		end
+	end
+	return nil
 end
 
 -- Whether a cast's spot places its caster: a short cast range (see the header), not a global spell.
@@ -144,15 +206,18 @@ function FogFightRules.ReachSource(spot, now, reach)
 end
 
 -- The source that counts one enemy toward `spot` (nil: it does not count), whether a recent cast of it could not be
--- placed (no spot, no caster position), and whether its spot was not used because of the spell's range (far).
+-- placed (no spot, no caster position), whether its spot was not used because of the spell's range (far), and why a
+-- lastseen hero was dropped (FogFightRules.Leaving: "low" | "away", nil when not).
 -- e: { name, alive, visible, loc (last seen spot), ago (seconds since seen), cast = { at, spell, loc, locVisible,
 -- casterPos, castRange } (its last cast while out of sight that is not a reach spell, nil when none), reach = { at,
--- spell, loc } (its last REACH_SPELLS cast, in sight or not, nil when none) }. pits: the pits to read (default both);
--- roshan: { at, pit, byEnemy } the last Roshan kill (nil when none).
-function FogFightRules.Source(spot, now, e, pits, roshan)
+-- spell, loc } (its last REACH_SPELLS cast, in sight or not, nil when none), track (FogFightRules.Leaving) }. pits: the
+-- pits to read (default both); roshan: { at, pit, byEnemy } the last Roshan kill (nil when none); from: our hero's
+-- spot (FogFightRules.Leaving; default the spot).
+function FogFightRules.Source(spot, now, e, pits, roshan, from)
 	if not e.alive then
 		return nil, false, false
 	end
+	local dropped = nil
 	if e.visible then
 		if e.loc ~= nil and Dist(e.loc, spot) <= FogFightRules.SEEN_RADIUS then
 			return "seen", false, false
@@ -166,7 +231,10 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 		and e.ago <= FogFightRules.LASTSEEN_SECONDS
 		and Dist(e.loc, spot) <= FogFightRules.LASTSEEN_RADIUS
 	then
-		return "lastseen", false, false
+		dropped = FogFightRules.Leaving(now, e, spot, from)
+		if dropped == nil then
+			return "lastseen", false, false
+		end
 	end
 	local reachSource, unplaced = FogFightRules.ReachSource(spot, now, e.reach)
 	if reachSource ~= nil then
@@ -197,6 +265,10 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 			return visible and "cast-vis" or "cast-fog", false, false
 		end
 	end
+	-- A hero dropped as leaving does not come back as gathered at the pit.
+	if dropped ~= nil then
+		return nil, unplaced, far, dropped
+	end
 	if
 		roshan ~= nil
 		and roshan.byEnemy
@@ -224,19 +296,23 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 end
 
 -- Counts the enemies near `spot`. enemies: a list of records as FogFightRules.Source takes; exclude: a set of hero
--- names already counted by the caller (the duel's target); pits, roshan: as Source. Returns { seen, unseen, total,
--- unplaced, far, src, heroes }: seen / unseen the counts by source kind, unplaced / far the recent casts not placed
--- (see the header), src the distinct sources joined with "+" ("-" when none), heroes "name:source,..." ("-" when
+-- names already counted by the caller (the duel's target); pits, roshan, from: as Source. Returns { seen, unseen,
+-- total, unplaced, far, src, heroes, dropped }: seen / unseen the counts by source kind, unplaced / far the recent
+-- casts not placed (see the header), src the distinct sources joined with "+" ("-" when none), heroes
+-- "name:source,..." ("-" when none), dropped the lastseen heroes left out as leaving, "name:low|away,..." ("-" when
 -- none).
-function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan)
-	local out = { seen = 0, unseen = 0, total = 0, unplaced = 0, far = 0, src = "-", heroes = "-" }
+function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan, from)
+	local out = { seen = 0, unseen = 0, total = 0, unplaced = 0, far = 0, src = "-", heroes = "-", dropped = "-" }
 	if spot == nil then
 		return out
 	end
-	local sources, heroes, used = {}, {}, {}
+	local sources, heroes, used, dropped = {}, {}, {}, {}
 	for _, e in ipairs(enemies or {}) do
 		if e ~= nil and not (exclude ~= nil and e.name ~= nil and exclude[e.name]) then
-			local source, unplaced, far = FogFightRules.Source(spot, now, e, pits, roshan)
+			local source, unplaced, far, leaving = FogFightRules.Source(spot, now, e, pits, roshan, from)
+			if leaving ~= nil then
+				dropped[#dropped + 1] = (string.gsub(tostring(e.name), "npc_dota_hero_", "")) .. ":" .. leaving
+			end
 			if source == "seen" then
 				out.seen = out.seen + 1
 			elseif source ~= nil then
@@ -259,6 +335,9 @@ function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan)
 	if #sources > 0 then
 		out.src = table.concat(sources, "+")
 		out.heroes = table.concat(heroes, ",")
+	end
+	if #dropped > 0 then
+		out.dropped = table.concat(dropped, ",")
 	end
 	return out
 end
