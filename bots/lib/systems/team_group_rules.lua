@@ -124,6 +124,9 @@ TeamGroupRules.FORECAST_SEEN = 10
 -- counts nobody is not a "yes", so the group would walk straight back in on the head count. Choice, not game data
 -- (the 5s the lane fog count keeps an enemy).
 TeamGroupRules.POWER_NO_SECONDS = 5
+-- LaneStronger (game 213 fix): an estimate within this of our power is a tie, and a tie is theirs (float rounding of a
+-- blind read with as many of ours as counted, 4v4 at t=1427: allyRaw=661 against 4 x 661 / 4).
+TeamGroupRules.EST_TIE = 0.001
 
 -- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
 function TeamGroupRules.IsPresent(isHuman, dist, radius)
@@ -215,11 +218,14 @@ end
 -- in the fight, it is an initiate with why "join-fight" (live game 138); the other holds do not change. Against
 -- BIG_PUSH_ENEMIES or more a bot with fewer than JOIN_MIN_GROUPED grouped does not join (game 212): it stays
 -- "waiting-for-group", floor "join-alone" (or "tower-falling"). Against BIG_PUSH_ENEMIES or more, a power read that saw
--- them and reads the fight as theirs (weaker) holds with why "power-no" (FAR_HOLD_BEHIND back) before any initiate:
+-- them and reads the fight as theirs (weaker; since game 213 also a read that saw fewer than counted and whose estimate,
+-- LaneStronger's estRaw, is theirs) holds with why "power-no" (FAR_HOLD_BEHIND back) before any initiate:
 -- stronger (the head count), allies-grouped and join-fight (game 212 t=1352: Techies and Puck went in on
 -- stronger_src=count power=no allyRaw=759 enemyRaw=780 enemies=4 grouped=4 need=3; four of ours died at t=1354-1360).
--- Not while the tower is falling (the tower-falling rule above decides) and not on a human's order; a fight the bot
--- already started (committed) holds too, or one initiate think would keep it in for COMMIT_SECONDS whatever the read.
+-- At a falling tower too since game 213 (the hold line then names floor=tower-falling): t=2067-2068 at the top T1
+-- (tower_hp=0.22, enemies=5, grouped=4 need=4) the floor skipped the power hold and four went in on allies-grouped /
+-- stronger; Techies, Io, Primal Beast and Puck died at t=2071-2090. Not on a human's order; a fight the bot already
+-- started (committed) holds too, or one initiate think would keep it in for COMMIT_SECONDS whatever the read.
 -- weaker stays on POWER_NO_SECONDS after the last real no (PowerNoHeld), so a flicker near even does not flip it.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
@@ -240,8 +246,8 @@ function TeamGroupRules.LaneDecision(s)
 		-- the grouped need below decide, else it holds out of the tower's reach (tower-falling-outnumbered).
 		floor = "tower-falling"
 	end
-	if s.weaker and floor == nil and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
-		return "hold", "power-no", need
+	if s.weaker and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
+		return "hold", "power-no", need, floor
 	end
 	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
 		return "initiate", "stronger", need
@@ -362,6 +368,24 @@ function TeamGroupRules.ForecastCount(enemies, x, y)
 	return count
 end
 
+-- The enemy power of a read that counted fewer enemy heroes than the tower count (game 213 fix): its enemyRaw plus, for
+-- each enemy counted at the tower but not in the read, the average of those it saw, or our average hero (allyRaw /
+-- allies, the tower's share included) when it saw none: a guess, as the team board's EnemyPower (#466). counted: the
+-- enemies at the tower (LaneEnemies). Returns the estimate and the unseen count (0: the read saw them all).
+function TeamGroupRules.UnseenEnemyRaw(read, counted)
+	read = read or {}
+	local seen, enemyRaw = read.enemies or 0, read.enemyRaw or 0
+	local unseen = math.max(0, (counted or 0) - seen)
+	if unseen == 0 then
+		return enemyRaw, 0
+	end
+	-- A blind read with as many of ours as counted gives allyRaw back (a tie, within EST_TIE of rounding).
+	if seen >= 1 and enemyRaw > 0 then
+		return enemyRaw + enemyRaw * unseen / seen, unseen
+	end
+	return enemyRaw + (read.allyRaw or 0) * unseen / math.max(1, read.allies or 1), unseen
+end
+
 -- Does the lane read the fight at the tower as ours? s = {
 --   present     our heroes at the tower (the bot included)
 --   enemies     the enemy heroes at the tower (LaneEnemies: in sight, or seen there in the last FOG_COUNT_SEEN s)
@@ -369,38 +393,61 @@ end
 --   power       Fu.WeAreStronger(bot, 2500)
 --   read        its raws (bot._weAreStrongerRead): enemies = enemy heroes it counted, enemyRaw = their power
 -- }
--- Returns stronger, src, the power read as used and weaker: src is count (present >= enemies), ancient, power,
+-- Returns stronger, src, the power read as used, weaker and estRaw: src is count (present >= enemies), ancient, power,
 -- power-blind (a power read that counted no enemy hero while enemies are at the tower: Fu.WeAreStronger counts only the
 -- enemies in sight around the bot, not the tower; game 122: 40 of 64 lane-initiate lines had stronger_src=power
--- raw_enemies=0) or no; power is "yes", "no" or "blind". With 3+ enemies at the tower this changes only labels
--- (LaneDecision's "stronger" needs as many grouped as "allies-grouped" does); it decides with 1-2 there (the old rules:
--- walk in or step back).
+-- raw_enemies=0) or no; power is "yes", "no", "blind" or "blind-partial". With 3+ enemies at the tower this changes only
+-- labels (LaneDecision's "stronger" needs as many grouped as "allies-grouped" does); it decides with 1-2 there (the old
+-- rules: walk in or step back).
 -- weaker (game 212): the power read is false and saw the enemies (read.enemies >= 1 and enemyRaw > 0, with enemies at
 -- the tower): a real "no", not one that counted nobody. LaneDecision holds on it against BIG_PUSH_ENEMIES or more.
+-- A read that counted fewer than BIG_PUSH_ENEMIES or more at the tower (game 213 fix): its enemy side is UnseenEnemyRaw
+-- (estRaw, nil otherwise). Not above allyRaw: weaker, and power "blind-partial" (it saw some) or "blind" (none). Above:
+-- a yes stays a yes (it saw some), a blind read stays blind and not weaker. Against 4+ a weaker read also beats the head
+-- count (present >= enemies), so src is "power-blind" or "no", not "count". Game 213 (build 437cde2): t=2067-2068, top
+-- T1, enemies=5: Primal Beast and Puck initiated on `stronger_src=power power=yes allyRaw=852 enemyRaw=226
+-- raw_enemies=1 raw_r=1600` (est 1130); t=1427, mid T2, four at 4v4 on `stronger_src=count power=blind allyRaw=661
+-- raw_allies=4 raw_enemies=0` (est 661), held on `power=no allyRaw=692 enemyRaw=843 raw_enemies=4` at t=1430. Both
+-- fights lost three or four of ours. A read with no ally side (allyRaw 0, no read) is left as before.
 function TeamGroupRules.LaneStronger(s)
 	local enemies = s.enemies or 0
 	local power = s.power == true
+	local read = s.read or {}
 	local blind = false
 	if power and enemies >= 1 then
-		local read = s.read or {}
 		blind = (read.enemies or 0) < 1 or (read.enemyRaw or 0) <= 0
 	end
 	local powerTag = blind and "blind" or (power and "yes" or "no")
 	local weaker = false
 	if s.power == false and enemies >= 1 then
-		local read = s.read or {}
 		weaker = (read.enemies or 0) >= 1 and (read.enemyRaw or 0) > 0
 	end
-	if (s.present or 0) >= enemies then
-		return true, "count", powerTag, weaker
+	local estRaw = nil
+	if enemies >= TeamGroupRules.BIG_PUSH_ENEMIES and (read.allyRaw or 0) > 0 then
+		local est, unseen = TeamGroupRules.UnseenEnemyRaw(read, enemies)
+		if unseen > 0 then
+			estRaw = est
+			if read.allyRaw <= est + TeamGroupRules.EST_TIE then
+				weaker = true
+				if (read.enemies or 0) < 1 or (read.enemyRaw or 0) <= 0 then
+					blind, powerTag = true, "blind"
+				elseif power then
+					blind, powerTag = true, "blind-partial"
+				end
+			end
+		end
+	end
+	local headCount = (s.present or 0) >= enemies
+	if headCount and not (weaker and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES) then
+		return true, "count", powerTag, weaker, estRaw
 	end
 	if s.ancientLow then
-		return true, "ancient", powerTag, weaker
+		return true, "ancient", powerTag, weaker, estRaw
 	end
 	if power and not blind then
-		return true, "power", powerTag, weaker
+		return true, "power", powerTag, weaker, estRaw
 	end
-	return false, blind and "power-blind" or "no", powerTag, weaker
+	return false, blind and "power-blind" or "no", powerTag, weaker, estRaw
 end
 
 -- The fog guard (no enemy hero in sight at the tower): on for a lone bot while FOG_ENEMIES or more could reach it.
@@ -741,6 +788,18 @@ local function rounded(value)
 	return math.floor(value + 0.5)
 end
 
+-- The estimate of a read that counted fewer than the 4+ at the tower (LaneStronger's estRaw, game 213 fix), appended to a
+-- lane-initiate or lane-hold line: unseen= (enemies at the tower the read did not count) and estRaw=. Nothing when estRaw
+-- is nil (the read saw them all, or fewer than BIG_PUSH_ENEMIES at the tower).
+function TeamGroupRules.AppendEstimate(fields, enemies, read, estRaw)
+	if estRaw == nil then
+		return fields
+	end
+	fields[#fields + 1] = { "unseen", math.max(0, (enemies or 0) - ((read or {}).enemies or 0)) }
+	fields[#fields + 1] = { "estRaw", rounded(estRaw) }
+	return fields
+end
+
 -- The inputs behind a lane initiate, appended to its log fields (#303, game 120: 19 "stronger" initiates, 6-7 ended with
 -- the initiator dead within 15s, and the line did not say what made the read). src is what made "stronger" true in
 -- defend.lua (LaneStronger): count (present >= enemies at the tower), ancient (our Ancient under half), power
@@ -748,8 +807,9 @@ end
 -- read its raws (bot._weAreStrongerRead): allyRaw / enemyRaw, the heroes it counted (raw_allies / raw_enemies; enemies
 -- only while seen) and raw_r, the radius of that read (the answer is cached for 0.5s whatever the radius, so a 1600
 -- read can stand in). nwLead / lvlLead: the team's lead (TeamLead). short: grouped
--- allies missing to the uncommitted need (Short; 0 or less = enough).
-function TeamGroupRules.AppendInitiateRead(fields, enemies, grouped, src, power, read)
+-- allies missing to the uncommitted need (Short; 0 or less = enough). estRaw (LaneStronger's 5th value, game 213 fix):
+-- when the read counted fewer than the 4+ at the tower, its estimate of their power and unseen= (enemies - raw_enemies).
+function TeamGroupRules.AppendInitiateRead(fields, enemies, grouped, src, power, read, estRaw)
 	fields[#fields + 1] = { "short", TeamGroupRules.Short(enemies, grouped) }
 	fields[#fields + 1] = { "stronger_src", src or "no" }
 	fields[#fields + 1] = { "power", type(power) == "string" and power or (power == true and "yes" or "no") }
@@ -762,6 +822,7 @@ function TeamGroupRules.AppendInitiateRead(fields, enemies, grouped, src, power,
 	local nwPct, lvlLead = TeamGroupRules.TeamLead()
 	fields[#fields + 1] = { "nwLead", nwPct ~= nil and string.format("%.2f", nwPct) or "-" }
 	fields[#fields + 1] = { "lvlLead", lvlLead ~= nil and string.format("%.1f", lvlLead) or "-" }
+	TeamGroupRules.AppendEstimate(fields, enemies, read, estRaw)
 	return fields
 end
 

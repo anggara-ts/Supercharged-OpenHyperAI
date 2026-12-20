@@ -2852,14 +2852,17 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 	if group.floor ~= nil then
 		fields[#fields + 1] = { "floor", group.floor }
 	end
-	-- A power-no hold (game 212): the power read's raws it held on.
+	-- A power-no hold (game 212): the power read's raws it held on. power: no (a real no), blind-partial / blind (a read
+	-- that counted fewer than the 4+ at the tower, judged on its estimate: unseen= and estRaw=, game 213 fix), or the
+	-- read now (yes) while an earlier one keeps it (power_src=held).
 	if group.why == "power-no" then
 		local read = bot._weAreStrongerRead or {}
-		fields[#fields + 1] = { "power", "no" }
+		fields[#fields + 1] = { "power", group.power or "no" }
 		fields[#fields + 1] = { "allyRaw", math.floor((read.allyRaw or 0) + 0.5) }
 		fields[#fields + 1] = { "enemyRaw", math.floor((read.enemyRaw or 0) + 0.5) }
 		fields[#fields + 1] = { "raw_enemies", read.enemies or 0 }
 		fields[#fields + 1] = { "power_src", (bot._lanePowerNo or {}).held and "held" or "read" }
+		TeamGroup.AppendEstimate(fields, group.enemies or #enemies, read, group.estRaw)
 	end
 	-- The throttle key: a change of floor or fog prints at once (a far-hold followed by a floored far-hold would not).
 	local logWhy = group.why .. "|" .. tostring(group.floor) .. "|" .. tostring(group.fog)
@@ -3105,7 +3108,8 @@ local function LaneDefendThink(bot, lane, building, info)
 		local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog, forecast)
 		-- What made "stronger" true, for the lane-initiate line (game 120). A power read that counted no enemy hero
 		-- while enemies are at the tower does not count (power=blind, game 122).
-		local even, strongerSrc, powerTag, weaker = Fu.TeamGroup.LaneStronger({
+		-- A read that counted fewer than the 4+ at the tower is judged on its estimate (estRaw, game 213 fix).
+		local even, strongerSrc, powerTag, weaker, estRaw = Fu.TeamGroup.LaneStronger({
 			present = #allies,
 			enemies = laneEnemies,
 			ancientLow = ancientLow,
@@ -3141,6 +3145,8 @@ local function LaneDefendThink(bot, lane, building, info)
 					src = Fu.TeamGroup.LaneSrc(#enemies, fog, forecast),
 					floor = floor,
 					engaged = engaged,
+					power = powerTag,
+					estRaw = estRaw,
 				}
 			end
 		end
@@ -3173,7 +3179,7 @@ local function LaneDefendThink(bot, lane, building, info)
 					{ "forecast", forecast },
 					{ "src", Fu.TeamGroup.LaneSrc(#enemies, fog, forecast) },
 					{ "engaged", group.engaged or 0 },
-				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead)
+				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead, estRaw)
 			)
 			-- Join a fight already on: hit the hero our engaged allies fight, else walk to the nearest of them (not to
 			-- the tower or the hold point, where Bex stood at t=846 of live game 138). Only a hero at the tower: an ally's

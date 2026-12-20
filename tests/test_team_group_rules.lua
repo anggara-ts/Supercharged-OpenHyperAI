@@ -722,8 +722,8 @@ T.test("power: a real power=no holds against four or more (#303, game 212 t=1352
 	local R = rules()
 	local read = { allyRaw = 759, enemyRaw = 780, allies = 4, enemies = 4, radius = 1600 }
 	local stronger, src, power, weaker = R.LaneStronger({ present = 4, enemies = 4, power = false, read = read })
-	T.eq(stronger, true, "the head count still reads even")
-	T.eq(src, "count")
+	T.eq(stronger, false, "against 4+ the head count does not beat a real no (game 213 fix)")
+	T.eq(src, "no")
 	T.eq(power, "no")
 	T.eq(weaker, true, "a power read that saw the four and reads them stronger")
 	local action, why, need, floor = decide(
@@ -756,9 +756,14 @@ end)
 
 T.test("power: what a power=no does not hold (#303, game 212)", function()
 	local R = rules()
-	-- A blind read (it counted no enemy) or a power=yes is not weaker.
-	local blindRead = { allyRaw = 700, enemyRaw = 0, allies = 4, enemies = 0 }
-	T.eq(select(4, R.LaneStronger({ present = 4, enemies = 4, power = false, read = blindRead })), false, "blind no")
+	-- A blind read (it counted no enemy) with more of ours in it than counted, no read at all, or a power=yes that saw
+	-- them all is not weaker. (A blind read with as many of ours as counted is, since game 213: the next test.)
+	local blindRead = { allyRaw = 875, enemyRaw = 0, allies = 5, enemies = 0 }
+	T.eq(
+		select(4, R.LaneStronger({ present = 4, enemies = 4, power = false, read = blindRead })),
+		false,
+		"blind, 5 of ours"
+	)
 	T.eq(select(4, R.LaneStronger({ present = 4, enemies = 4, power = false, read = nil })), false, "no read")
 	local seen = { allyRaw = 900, enemyRaw = 600, allies = 4, enemies = 4 }
 	T.eq(select(4, R.LaneStronger({ present = 4, enemies = 4, power = true, read = seen })), false, "power=yes")
@@ -767,9 +772,16 @@ T.test("power: what a power=no does not hold (#303, game 212)", function()
 	local action, why = decide(R, { enemies = 3, present = 3, grouped = 3, towerHp = 1, weaker = true })
 	T.eq(action, "initiate", "against three")
 	T.eq(why, "allies-grouped")
-	-- A falling tower: the tower-falling rule decides (grouped to the need goes in).
-	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 0.3, weaker = true })
-	T.eq(why, "allies-grouped", "tower falling")
+	-- A falling tower holds too since game 213 (it went in on allies-grouped before), and names the floor.
+	local need, floor
+	action, why, need, floor = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 0.3, weaker = true })
+	T.eq(action, "hold", "tower falling")
+	T.eq(why, "power-no")
+	T.eq(need, 3)
+	T.eq(floor, "tower-falling")
+	-- Against three a falling tower still sends them in.
+	action, why = decide(R, { enemies = 3, present = 3, grouped = 3, towerHp = 0.3, weaker = true })
+	T.eq(why, "tower-falling", "against three")
 	-- A fight the bot already started holds too (one initiate would otherwise keep it in for 6s); a human's order goes in.
 	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 1, committed = true, weaker = true })
 	T.eq(action, "hold", "committed")
@@ -834,8 +846,16 @@ end)
 T.test("defend.lua passes the power read and the forecast count to the lane decision (game 212)", function()
 	local src = T.read("bots/lib/systems/defend.lua")
 	T.ok(
-		string.find(src, "local even, strongerSrc, powerTag, weaker = Fu.TeamGroup.LaneStronger({", 1, true) ~= nil,
+		string.find(src, "local even, strongerSrc, powerTag, weaker, estRaw = Fu.TeamGroup.LaneStronger({", 1, true)
+			~= nil,
 		"weaker read"
+	)
+	T.ok(string.find(src, "bot._weAreStrongerRead, estRaw)", 1, true) ~= nil, "estimate on the lane-initiate line")
+	T.ok(string.find(src, '{ "power", group.power or "no" }', 1, true) ~= nil, "the hold line prints the power tag")
+	T.ok(
+		string.find(src, "TeamGroup.AppendEstimate(fields, group.enemies or #enemies, read, group.estRaw)", 1, true)
+			~= nil,
+		"the hold line prints the estimate"
 	)
 	T.ok(
 		string.find(src, "weaker = Fu.TeamGroup.PowerNo(bot, weaker, lane),", 1, true) ~= nil,
@@ -843,4 +863,141 @@ T.test("defend.lua passes the power read and the forecast count to the lane deci
 	)
 	T.ok(string.find(src, '{ "forecast", forecast },', 1, true) ~= nil, "forecast= on the lane-initiate line")
 	T.ok(string.find(src, 'if group.why == "power-no" then', 1, true) ~= nil, "the power-no hold prints the read")
+end)
+
+-- Game 213 (build 437cde2) t=2067-2068, Radiant top T1 (tower_hp=0.22, enemies=5 present=4 grouped=4 need=4): Primal
+-- Beast and Puck initiated on `stronger_src=power power=yes allyRaw=852 enemyRaw=226 raw_enemies=1 raw_r=1600`, Io on
+-- `power=yes allyRaw=852 enemyRaw=811 raw_enemies=4`, Puck and Techies on `why=allies-grouped power=blind enemyRaw=0
+-- raw_allies=4`. Techies, Io, Primal Beast and Puck died at t=2071-2090.
+T.test(
+	"power: a read that saw fewer than the five at the tower is judged on its estimate (#303, game 213 t=2067)",
+	function()
+		local R = rules()
+		local oneOfFive = { allyRaw = 852, enemyRaw = 226, allies = 4, enemies = 1, radius = 1600 }
+		local stronger, src, power, weaker, estRaw =
+			R.LaneStronger({ present = 4, enemies = 5, power = true, read = oneOfFive })
+		T.eq(stronger, false, "1 of 5 seen is not a yes")
+		T.eq(src, "power-blind")
+		T.eq(power, "blind-partial")
+		T.eq(weaker, true)
+		T.near(estRaw, 1130, 0.01, "226 + 4 x 226")
+		local action, why, need, floor =
+			decide(R, { enemies = 5, present = 4, grouped = 4, towerHp = 0.22, stronger = stronger, weaker = weaker })
+		T.eq(action, "hold", "four grouped hold against five at a falling T1")
+		T.eq(why, "power-no")
+		T.eq(need, 4)
+		T.eq(floor, "tower-falling")
+		-- Before the fix (power=yes, no weaker) the same numbers went in.
+		action, why = decide(R, { enemies = 5, present = 4, grouped = 4, towerHp = 0.22, stronger = true })
+		T.eq(action, "initiate", "unchanged without the estimate")
+		T.eq(why, "stronger")
+		-- Io: 4 of 5 seen, 852 against 811 + 811 / 4 = 1013.75.
+		local fourOfFive = { allyRaw = 852, enemyRaw = 811, allies = 4, enemies = 4, radius = 2500 }
+		stronger, src, power, weaker, estRaw =
+			R.LaneStronger({ present = 4, enemies = 5, power = true, read = fourOfFive })
+		T.eq(power, "blind-partial", "4 of 5 seen")
+		T.eq(weaker, true)
+		T.near(estRaw, 1013.75, 0.01)
+		-- Puck: a blind read, each unseen one our average hero (852 / 4): 5 x 213 = 1065.
+		local blind = { allyRaw = 852, enemyRaw = 0, allies = 4, enemies = 0, radius = 1600 }
+		stronger, src, power, weaker, estRaw = R.LaneStronger({ present = 4, enemies = 5, power = true, read = blind })
+		T.eq(src, "power-blind")
+		T.eq(power, "blind")
+		T.eq(weaker, true, "blind against five with four of ours")
+		T.near(estRaw, 1065, 0.01)
+		-- The lines print the estimate.
+		local line = R.Format(
+			2067,
+			"primal_beast",
+			"initiate",
+			R.AppendInitiateRead({}, 5, 4, "power-blind", "blind-partial", oneOfFive, 1130)
+		)
+		T.ok(
+			string.find(line, "stronger_src=power-blind power=blind-partial allyRaw=852 enemyRaw=226", 1, true) ~= nil,
+			line
+		)
+		T.ok(string.find(line, "raw_enemies=1", 1, true) ~= nil, line)
+		T.ok(string.find(line, "unseen=4 estRaw=1130", 1, true) ~= nil, line)
+		line = R.Format(1, "lion", "initiate", R.AppendInitiateRead({}, 5, 4, "power", "yes", fourOfFive, nil))
+		T.ok(string.find(line, "unseen=", 1, true) == nil, "no estimate, no fields: " .. line)
+	end
+)
+
+-- Game 213 t=1427, Radiant mid T2 (tower_hp=0.42): four bots initiated at 4v4 on `why=stronger stronger_src=count
+-- power=blind allyRaw=661 enemyRaw=0 raw_allies=4 raw_enemies=0`; at t=1430-1431 the read saw the four and held
+-- (`power=no allyRaw=692 enemyRaw=843 raw_enemies=4`). Puck, Techies and Io died at t=1438-1444.
+T.test("power: against four a blind read does not let the head count win (#303, game 213 t=1427)", function()
+	local R = rules()
+	local blind = { allyRaw = 661, enemyRaw = 0, allies = 4, enemies = 0, radius = 1600 }
+	local stronger, src, power, weaker, estRaw =
+		R.LaneStronger({ present = 4, enemies = 4, power = true, read = blind })
+	T.eq(stronger, false, "4 present against 4 on a blind read")
+	T.eq(src, "power-blind")
+	T.eq(power, "blind")
+	T.eq(weaker, true, "a tie is theirs")
+	T.near(estRaw, 661, 0.01)
+	local action, why, need =
+		decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 0.42, stronger = stronger, weaker = weaker })
+	T.eq(action, "hold")
+	T.eq(why, "power-no")
+	T.eq(need, 3)
+	-- Ties of other sizes too (float rounding of allyRaw * n / n).
+	for n = 4, 7 do
+		local read = { allyRaw = 700.1 + n / 3, enemyRaw = 0, allies = n, enemies = 0 }
+		T.eq(select(4, R.LaneStronger({ present = n, enemies = n, power = true, read = read })), true, "tie " .. n)
+	end
+	-- One more of ours in the read than counted: not weaker, the head count stands.
+	local five = { allyRaw = 875, enemyRaw = 0, allies = 5, enemies = 0 }
+	stronger, src, power, weaker = R.LaneStronger({ present = 5, enemies = 4, power = true, read = five })
+	T.eq(stronger, true)
+	T.eq(src, "count")
+	T.eq(power, "blind")
+	T.eq(weaker, false)
+end)
+
+T.test("power: what the estimate leaves alone (#303, game 213)", function()
+	local R = rules()
+	-- A read that saw them all: no estimate.
+	local all = { allyRaw = 900, enemyRaw = 600, allies = 4, enemies = 4 }
+	local stronger, src, power, weaker, estRaw = R.LaneStronger({ present = 3, enemies = 4, power = true, read = all })
+	T.eq(stronger, true)
+	T.eq(src, "power")
+	T.eq(power, "yes")
+	T.eq(weaker, false)
+	T.eq(estRaw, nil)
+	-- A partial read that is still ours with the unseen ones added: a yes (900 against 500 + 500 / 3).
+	local partial = { allyRaw = 900, enemyRaw = 500, allies = 4, enemies = 3 }
+	stronger, src, power, weaker, estRaw = R.LaneStronger({ present = 3, enemies = 4, power = true, read = partial })
+	T.eq(stronger, true)
+	T.eq(src, "power")
+	T.eq(power, "yes")
+	T.eq(weaker, false)
+	T.near(estRaw, 666.67, 0.01)
+	-- Under four at the tower the old rules stand (no estimate): 1 of 3 seen is still a yes.
+	local oneOfThree = { allyRaw = 852, enemyRaw = 226, allies = 4, enemies = 1 }
+	stronger, src, power, weaker, estRaw = R.LaneStronger({ present = 2, enemies = 3, power = true, read = oneOfThree })
+	T.eq(src, "power")
+	T.eq(power, "yes")
+	T.eq(weaker, false)
+	T.eq(estRaw, nil)
+	-- No ally side in the read (no read at all): as before.
+	stronger, src, power, weaker, estRaw = R.LaneStronger({ present = 4, enemies = 4, power = true, read = nil })
+	T.eq(src, "count")
+	T.eq(weaker, false)
+	T.eq(estRaw, nil)
+	-- A real no that saw some of them stays a no (not blind-partial).
+	local partNo = { allyRaw = 500, enemyRaw = 600, allies = 3, enemies = 2 }
+	stronger, src, power, weaker = R.LaneStronger({ present = 3, enemies = 4, power = false, read = partNo })
+	T.eq(power, "no")
+	T.eq(src, "no")
+	T.eq(weaker, true)
+	-- UnseenEnemyRaw itself.
+	local est, unseen = R.UnseenEnemyRaw(all, 4)
+	T.eq(est, 600)
+	T.eq(unseen, 0)
+	est, unseen = R.UnseenEnemyRaw({ allyRaw = 600, allies = 3, enemyRaw = 0, enemies = 0 }, 4)
+	T.near(est, 800, 0.01, "4 x our average 200")
+	T.eq(unseen, 4)
+	T.eq(select(2, R.UnseenEnemyRaw(nil, 0)), 0)
+	T.eq(#R.AppendEstimate({}, 4, all, nil), 0, "nothing without an estimate")
 end)
