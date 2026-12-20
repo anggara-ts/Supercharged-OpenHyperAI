@@ -6897,10 +6897,44 @@ Usage.ConsiderItemDesire["item_tango_single"] = function(item)
 		local enemyTowers = bot:GetNearbyTowers(1400, true)
 		local nearestEnemyTower = enemyTowers[1]
 		local hpRatio = Fu.GetHP(bot)
+		-- Set when the retreat Tango is skipped (an enemy hero within 800): no walk to a tree for the heal below.
+		local retreatTangoSkipped = false
 		if bot:GetActiveMode() == BOT_MODE_RETREAT and hpRatio > 0.35 and hpRatio < 0.95 and nearestTree ~= nil then
 			local treeLocation = GetTreeLocation(nearestTree)
+			-- Game 215, -0:06: Io at hp 0.53 with Riki, Pudge and Sniper on him walked to a tree within 800 to eat, and
+			-- died at 0:02 (first blood). With an enemy hero within 800 only a tree a step away (300) that is not
+			-- away from the fountain is eaten.
+			local enemyClose = false
+			for _, enemy in ipairs(enemyHeroes) do
+				if Fu.IsValidHero(enemy) and Fu.IsInRange(bot, enemy, 800) then
+					enemyClose = true
+				end
+			end
+			local treeDist = GetUnitToLocationDistance(bot, treeLocation)
+			local onWayHome = treeDist <= 300
+				and Fu.GetTeamFountain() ~= nil
+				and Fu.GetLocationToLocationDistance(treeLocation, Fu.GetTeamFountain())
+					<= bot:DistanceFromFountain() + 100
+			local tangoOk = not enemyClose or onWayHome
+			retreatTangoSkipped = not tangoOk
+			if enemyClose and DotaTime() >= (bot._retreatTangoLogAt or -999) then
+				bot._retreatTangoLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s retreat-tango %s hp=%.2f enemies=%d tree-dist=%.0f",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tangoOk and "eat-on-way" or "skip-enemy",
+						hpRatio,
+						#enemyHeroes,
+						treeDist
+					)
+				)
+			end
 			if
-				IsLocationVisible(treeLocation)
+				tangoOk
+				and IsLocationVisible(treeLocation)
 				and IsLocationPassable(treeLocation)
 				and (#enemyTowers == 0 or GetUnitToLocationDistance(nearestEnemyTower, treeLocation) > 920)
 			then
@@ -6910,7 +6944,7 @@ Usage.ConsiderItemDesire["item_tango_single"] = function(item)
 			end
 		end
 		local noEnemyClose = #enemyHeroes == 0 or nearestEnemy ~= nil and not Fu.IsInRange(bot, nearestEnemy, 400)
-		if nearestTree ~= nil and missingHealth >= 350 and noEnemyClose then
+		if nearestTree ~= nil and missingHealth >= 350 and noEnemyClose and not retreatTangoSkipped then
 			local treeLocation = GetTreeLocation(nearestTree)
 			if
 				IsLocationVisible(treeLocation)
