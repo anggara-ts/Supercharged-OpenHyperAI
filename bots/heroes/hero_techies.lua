@@ -2052,9 +2052,9 @@ function X.ConsiderBlastOff(ignoreMana)
 				end
 			end
 			if kills then
-				-- Game 216 fix: the landing check (BlastRules.Fight). 7 of 11 team-fight blasts were followed by his
-				-- death within 10 s; t=1413 from retreat mode under a 26% T1 with no ally near. A skip goes on to the
-				-- other branches (their own gates) and the escape.
+				-- Game 216 fix: the landing check (BlastRules.Fight). 9 of 11 team-fight and engage blasts were
+				-- followed by his death within 10 s, 7 of them team-fight blasts; t=1413 from retreat mode under a 26%
+				-- T1 with no ally near. A skip goes on to the other branches (their own gates) and the escape.
 				local landing = Fu.GetCenterOfUnits(enemiesInRadius)
 				local alone = false
 				for _, enemy in pairs(enemiesInRadius) do
