@@ -395,6 +395,10 @@ function OhaCastGuard(bot)
 	if bot == nil or not bot:IsAlive() then
 		return false
 	end
+	-- Denying our own low tower (#521, bots/lib/systems/tower_deny.lua): no mode replaces the attack order.
+	if bot._towerDenyUntil ~= nil and DotaTime() < bot._towerDenyUntil then
+		return true
+	end
 	-- A hero file's own hold (Puck's Phase Shift: the API shows neither the channel nor the modifier, #36).
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
 		return true
@@ -402,10 +406,6 @@ function OhaCastGuard(bot)
 	-- Standing still under Rupture / in an active minefield (#510, bots/lib/systems/hold_still.lua): no mode moves it.
 	local holdStill = bot._holdStill
 	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
-		return true
-	end
-	-- Denying our own low tower (#521, bots/lib/systems/tower_deny.lua): no mode replaces the attack order.
-	if bot._towerDenyUntil ~= nil and DotaTime() < bot._towerDenyUntil then
 		return true
 	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
