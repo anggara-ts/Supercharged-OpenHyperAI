@@ -162,6 +162,43 @@ function DiveRules.FinishAllyCounts(isBot, pushing)
 	return not isBot or pushing == true
 end
 
+-- The hold's tower falls to this bot's own hits (#12, live game 213 22:52-23:03, maintainer 30:00: "tower hp is low and
+-- we can finish fast, keep attacking even if no ally creep nearby"): Dire's mid T1 at 41 HP (2%), and the stopped dive
+-- walked Bloodseeker (dist 612) and Primal Beast (dist 866) out for 8.7s (`tower-hold-run why=not-killable finish=0`);
+-- the tower stood at 41 HP. The walk-out (bots/lib/systems/tower_hold_walk.lua) attacks the tower instead when:
+-- it can be hit (no Glyph, not invulnerable), it falls to TOWER_FINISH_HITS of this bot's hits or is under
+-- TOWER_FINISH_RATIO of its HP, those hits land within TOWER_FINISH_SECONDS (the walk into attack range included), the
+-- bot is at TOWER_FINISH_MIN_HP or more, and fewer enemy heroes than ours (the bot included) are near it.
+-- s: attackable, towerHp, towerHpRatio, hitDamage (this bot's damage per hit on the tower), walkSecs (seconds to walk
+-- into attack range), windup (seconds to the first hit landing: attack point, plus the flight for a projectile), spa
+-- (seconds per attack), hp (the bot's HP ratio), enemies, allies (heroes within 1200 of the bot, it included).
+-- Returns go, why (finish | closed | hits | slow | hp | enemies), hits needed and seconds to land them. Choices, not
+-- game data.
+DiveRules.TOWER_FINISH_HITS = 2
+DiveRules.TOWER_FINISH_RATIO = 0.05
+DiveRules.TOWER_FINISH_SECONDS = 3
+DiveRules.TOWER_FINISH_MIN_HP = 0.35
+function DiveRules.TowerHoldFinish(s)
+	if not s.attackable or (s.towerHp or 0) <= 0 or (s.hitDamage or 0) <= 0 then
+		return false, "closed"
+	end
+	local hits = math.ceil(s.towerHp / s.hitDamage)
+	local secs = (s.walkSecs or 0) + (s.windup or 0) + (hits - 1) * (s.spa or 1.7)
+	if hits > DiveRules.TOWER_FINISH_HITS and (s.towerHpRatio or 1) >= DiveRules.TOWER_FINISH_RATIO then
+		return false, "hits", hits, secs
+	end
+	if secs > DiveRules.TOWER_FINISH_SECONDS then
+		return false, "slow", hits, secs
+	end
+	if (s.hp or 0) < DiveRules.TOWER_FINISH_MIN_HP then
+		return false, "hp", hits, secs
+	end
+	if (s.enemies or 0) >= math.max(1, s.allies or 1) then
+		return false, "enemies", hits, secs
+	end
+	return true, "finish", hits, secs
+end
+
 -- What the hold does at this check. A push pauses it instead of ending it: PushThink steps out of tower aggro itself,
 -- and retreat must not pull a bot out of a team siege. Game 064, 12:24-12:31: Alchemist was stopped at Dire's mid T1
 -- (tower-entry-stop), one push-mode think during the hold cleared it, and attack mode walked him back under the

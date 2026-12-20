@@ -128,6 +128,101 @@ function TowerHoldWalk.End(bot, why, dist)
 	)
 end
 
+-- The hold's tower falls to this bot's own hit or two (DiveRules.TowerHoldFinish; #12, live game 213 22:52: Dire's mid
+-- T1 at 41 HP while Bloodseeker and Primal Beast walked out): the bot attacks it instead of walking out. One try per
+-- hold, at most FINISH_TRY_SECONDS long, so a hit that does less than read (the backdoor protection's reduction has no
+-- value in the game data, unverified) does not keep the bot under the tower. The per-hit damage is the tower's
+-- GetActualIncomingDamage of the bot's attack damage, else the Dota armor formula (as push.lua's
+-- Push.TowerLastHitDamage). Returns true when it ordered the attack (or the bot already attacks the tower). Line, once
+-- per 3s per bot: [SHy-RETREAT] t= <hero> finish-over=tower-hold tower= towerHp= hits= secs= hitDmg= dist= hp=
+-- enemies= allies= stop=
+TowerHoldWalk.FINISH_TRY_SECONDS = 4
+function TowerHoldWalk.TryFinish(bot, hold, tower)
+	local now = DotaTime()
+	if hold.finishTryUntil ~= nil and now > hold.finishTryUntil then
+		return false
+	end
+	if not CanMove(bot) then
+		return false
+	end
+	local ok, s, distance = pcall(function()
+		local raw = bot:GetAttackDamage() or 0
+		local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+		if type(perHit) ~= "number" or perHit <= 0 then
+			local armor = tower:GetArmor() or 0
+			perHit = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+		end
+		local attackRange = bot:GetAttackRange() or 150
+		local reach = attackRange + bot:GetBoundingRadius() + tower:GetBoundingRadius()
+		local dist = GetUnitToUnitDistance(bot, tower)
+		local windup = (bot:GetAttackPoint() or 0.3) / math.max(0.1, bot:GetAttackSpeed() or 1)
+		local projectile = bot:GetAttackProjectileSpeed() or 0
+		if attackRange > 300 and projectile > 0 then
+			windup = windup + math.min(dist, reach) / projectile
+		end
+		local enemies, allies = 0, 1
+		for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}) do
+			if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+				enemies = enemies + 1
+			end
+		end
+		for _, ally in pairs(Fu.GetNearbyHeroes(bot, 1200, false, BOT_MODE_NONE) or {}) do
+			if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+				allies = allies + 1
+			end
+		end
+		local finish = {
+			attackable = Fu.CanBeAttacked(tower) and not tower:HasModifier("modifier_fountain_glyph"),
+			towerHp = tower:GetHealth(),
+			towerHpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
+			hitDamage = perHit,
+			walkSecs = math.max(0, dist - reach) / math.max(100, bot:GetCurrentMovementSpeed() or 0),
+			windup = windup,
+			spa = bot:GetSecondsPerAttack(),
+			hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+			enemies = enemies,
+			allies = allies,
+		}
+		return finish, dist
+	end)
+	if not ok or type(s) ~= "table" then
+		return false
+	end
+	local go, _, hits, secs = DiveRules.TowerHoldFinish(s)
+	if not go then
+		return false
+	end
+	hold.finishTryUntil = hold.finishTryUntil or now + TowerHoldWalk.FINISH_TRY_SECONDS
+	if bot._towerHoldWalk ~= nil then
+		TowerHoldWalk.End(bot, "finish", distance)
+	end
+	if bot:GetAttackTarget() ~= tower then
+		bot:Action_AttackUnit(tower, true)
+	end
+	if now >= (bot._towerHoldFinishLogAt or -999) then
+		bot._towerHoldFinishLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s finish-over=tower-hold tower=%s towerHp=%d hits=%d secs=%.1f hitDmg=%d dist=%d hp=%.2f enemies=%d allies=%d stop=%s",
+				now,
+				HeroName(bot),
+				tostring(hold.name),
+				s.towerHp,
+				hits,
+				secs,
+				math.floor(s.hitDamage),
+				math.floor(distance or 0),
+				s.hp,
+				s.enemies,
+				s.allies,
+				tostring(hold.why)
+			)
+		)
+	end
+	return true
+end
+
 -- One call per item think. Returns true when it ordered the walk-out this frame.
 function TowerHoldWalk.Step(bot)
 	local walk = bot._towerHoldWalk
@@ -161,6 +256,10 @@ function TowerHoldWalk.Step(bot)
 	if walk ~= nil and walk.name ~= hold.name then
 		TowerHoldWalk.End(bot, "replaced")
 		walk = nil
+	end
+	-- The tower falls to this bot's own hit or two (DiveRules.TowerHoldFinish, live game 213): hit it, not walk out.
+	if TowerHoldWalk.TryFinish(bot, hold, tower) then
+		return true
 	end
 	local dist = GetUnitToLocationDistance(bot, hold.loc)
 	local okRadius, towerRadius = pcall(function()
