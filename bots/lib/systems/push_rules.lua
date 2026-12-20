@@ -1264,15 +1264,51 @@ end
 -- it, "no-real-hits". Choices, not game data.
 PushRules.FINISH_REAL_HITS_GRACE = 2
 PushRules.FINISH_HOLD_SECONDS = 15
+-- Returns drop and, when the quick-finish wait (PushRules.FinishHitsWait) kept a hold this check would have dropped,
+-- a second value true (the caller's [SHy-PUSH] finish-over=no-real-hits line).
 function PushRules.FinishNoRealHits(s)
 	if s.hitting == nil or s.glyphed or (s.age or 0) < PushRules.FINISH_REAL_HITS_GRACE then
 		return false
 	end
+	local drop
 	if s.real5s == nil then
-		return s.hitting < 1
+		drop = s.hitting < 1
+	else
+		local left = math.max(PushRules.FINISH_KILL_SOON_SECONDS, PushRules.FINISH_HOLD_SECONDS - (s.age or 0))
+		drop = s.real5s / 5 * left < (s.towerHp or 0)
 	end
-	local left = math.max(PushRules.FINISH_KILL_SOON_SECONDS, PushRules.FINISH_HOLD_SECONDS - (s.age or 0))
-	return s.real5s / 5 * left < (s.towerHp or 0)
+	if drop and PushRules.FinishHitsWait(s) then
+		return false, true
+	end
+	return drop
+end
+-- A finish the group ends at once waits for its real hits (#12, live game 213 30:00, maintainer: "it seems that 'get
+-- back when the ally creep is <3' rule take over 'tower hp is low and we can finish fast, keep attacking even if no
+-- ally creep nearby'"). Radiant's four armed Dire's bottom T1 at 448 HP on dmg5s=1373-2491, and 2s later each one
+-- dropped `finish-hold-skip why=no-real-hits`: t=1791 `real=86 hitting=3` and t=1792 `real=120 hitting=2` (the 3s of
+-- samples still held the walk in), Puck the moment the Glyph ended (t=1799 `held=9 real=- hitting=0`: the grace was
+-- spent before the Glyph, which clears the samples), Primal Beast at t=1804 (`real=52 hitting=1`, his hits cut by the
+-- deflect walk-out). The tower stood 21s. While our 5s estimate is FINISH_QUICK_FACTOR times the tower's HP, the
+-- no-real-hits drop waits until our heroes have hit it for FINISH_REAL_WINDOW seconds (the samples then hold only
+-- hits), at most FINISH_QUICK_WAIT seconds from when the tower could be hit (the hold's start, or the Glyph's end).
+-- Game 131's Huskar (1932 against 267, 7x, hitting for 6s) still drops: the wait is over by then, and his tanking
+-- alone is the tank-alone drop before it. s.sinceGo: seconds since the tower could be hit (nil: not read, no wait);
+-- s.hitFor: seconds our heroes hit it since then. Returns true while the drop waits. Choices, not game data.
+PushRules.FINISH_QUICK_FACTOR = 3
+PushRules.FINISH_QUICK_WAIT = 6
+-- The group ends it at once: not Glyphed, and our 5s estimate is FINISH_QUICK_FACTOR times its HP. Such a hold also
+-- ends this bot's tower-deflect walk-out on that tower (Push.LogFinishOver), so the finish's attack order runs.
+function PushRules.FinishQuick(s)
+	return not s.glyphed and (s.towerHp or 0) > 0 and (s.damage5s or 0) >= s.towerHp * PushRules.FINISH_QUICK_FACTOR
+end
+function PushRules.FinishHitsWait(s)
+	if s.sinceGo == nil or not PushRules.FinishQuick(s) then
+		return false
+	end
+	if s.sinceGo >= PushRules.FINISH_QUICK_WAIT then
+		return false
+	end
+	return (s.hitFor or 0) < PushRules.FINISH_REAL_WINDOW
 end
 -- After a held finish dropped while staying was safe (alone, tanking, slow), the bot may arm it again on that tower
 -- for FINISH_REARM_SECONDS past the lane gates (not-team-lane, the lane front 2500 away; game 106 fix A.1, 24:03: the
@@ -1382,6 +1418,13 @@ PushRules.FINISH_LAST_HIT_GLYPH_LEFT = 2
 -- enemies wear it down. It expires FINISH_LAST_HIT_SLACK seconds after the window it first fired for (glyphLeft + the
 -- window at that moment; the caller stamps it and passes s.lastHitExpired). A choice.
 PushRules.FINISH_LAST_HIT_SLACK = 0.5
+-- The expiry is not for a tower whose measured loss (s.real5s) takes its HP within FINISH_LAST_HIT_SECONDS (#12, live
+-- game 213 t=1350-1351: all four Radiant dropped `finish-drop why=stronger` on Dire's mid T1 at 41 HP with
+-- `real=360-486 hitting=2-3 ourHits1s=46-350`; the override from t=1348 had run out, and the tower stood at 41 HP for
+-- 25s more). The hits are landing, so it falls in the window; the "dies" check still applies.
+function PushRules.FinishRealKills(s)
+	return s.real5s ~= nil and (s.towerHp or 0) > 0 and s.real5s / 5 * PushRules.FINISH_LAST_HIT_SECONDS >= s.towerHp
+end
 -- How many attacks one hero lands in [startAt, startAt + window]: it walks in for `travel` seconds (it may walk while
 -- the Glyph is up), then each attack lands `windup` (+ `flight` for a projectile) after it starts, one every `spa`.
 function PushRules.HitsInWindow(startAt, window, travel, windup, spa, flight)
@@ -1401,7 +1444,7 @@ function PushRules.FinishLastHit(s)
 	if s.ourHits == nil or s.health == nil or (s.towerHp or 0) <= 0 then
 		return false, "no-data"
 	end
-	if s.lastHitExpired then
+	if s.lastHitExpired and not PushRules.FinishRealKills(s) then
 		return false, "expired"
 	end
 	local glyphLeft = s.glyphLeft or 0

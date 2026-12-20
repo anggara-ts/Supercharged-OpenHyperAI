@@ -4323,6 +4323,53 @@ function Push.FinishExemptArm(bot, lane)
 	end
 	return true
 end
+-- A kept finish hold that beat another rule (#12, live game 213; the maintainer, 30:00: "tower hp is low and we can
+-- finish fast, keep attacking even if no ally creep nearby"). over=:
+--   no-real-hits  the quick-finish wait kept a hold the no-real-hits check would have dropped (PushRules.FinishHitsWait)
+--   last-hit-expiry  the last-hit override past its first window, kept by the measured loss (PushRules.FinishRealKills)
+--   deflect-walk  a quick finish (PushRules.FinishQuick) ended this bot's tower-deflect walk-out on that tower
+--                 (bot._deaggroWalk, ability_item_usage_generic.lua): the walk-out holds the mode Thinks, so the
+--                 finish's attack order never ran (game 213 t=1801-1805, Primal Beast and Io walked out at 247 HP)
+-- Line, once per 3s per bot and over=: [SHy-PUSH] t= <hero> finish-over=<over> towerHp= dmg5s= real= hitting=
+-- hitFor= sinceGo= lane=
+function Push.LogFinishOver(bot, hold, s, why, now)
+	local over = nil
+	if why == "ok" and select(2, PushRules.FinishNoRealHits(s)) then
+		over = "no-real-hits"
+	elseif why == "last-hit" and s.lastHitExpired then
+		over = "last-hit-expiry"
+	end
+	local walk = bot._deaggroWalk
+	if type(walk) == "table" and walk.tower == hold.tower and PushRules.FinishQuick(s) then
+		bot._deaggroWalk = nil
+		over = "deflect-walk"
+	end
+	if over == nil or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local logAt = hold.overLogAt or {}
+	hold.overLogAt = logAt
+	if now < (logAt[over] or -999) then
+		return
+	end
+	logAt[over] = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s finish-over=%s towerHp=%d dmg5s=%d real=%s hitting=%s hitFor=%.1f sinceGo=%.1f lane=%s",
+			now,
+			ShortHeroName(bot),
+			over,
+			s.towerHp or 0,
+			math.floor(s.damage5s or 0),
+			s.real5s ~= nil and tostring(math.floor(s.real5s)) or "-",
+			tostring(s.hitting or "-"),
+			s.hitFor or 0,
+			s.sinceGo or 0,
+			tostring(hold.lane)
+		)
+	)
+end
 local function FinishHoldDesire(bot, lane, desire)
 	local hold = bot._finishHold
 	if hold == nil or hold.lane ~= lane then
@@ -4395,8 +4442,17 @@ local function FinishHoldDesire(bot, lane, desire)
 	if glyphed and hold.lastAt ~= nil then
 		hold.paused = (hold.paused or 0) + math.max(0, now - hold.lastAt)
 	end
+	-- The quick-finish wait (PushRules.FinishHitsWait, live game 213 30:00): since when the tower could be hit (the
+	-- hold's start, else the Glyph's end; the Glyph clears the HP samples) and how long our heroes hit it since then.
+	if glyphed then
+		hold.goAt, hold.hitFor = now, 0
+	elseif hold.goAt == nil then
+		hold.goAt, hold.hitFor = hold.start or now, 0
+	elseif (hitting or 0) >= 1 and hold.lastAt ~= nil then
+		hold.hitFor = (hold.hitFor or 0) + math.min(0.5, math.max(0, now - hold.lastAt))
+	end
 	hold.lastAt = now
-	local keep, why, overrode = PushRules.FinishHold({
+	local finishInputs = {
 		towerAlive = towerAlive,
 		towerSeen = towerSeen,
 		glyphed = glyphed,
@@ -4426,10 +4482,17 @@ local function FinishHoldDesire(bot, lane, desire)
 		-- Our heroes attacking the tower now, this bot among them or not (PushRules.FinishNoRealHits, game 131 fix).
 		hitting = hitting,
 		selfHitting = towerSeen and bot:GetAttackTarget() == tower,
-	})
+		-- PushRules.FinishHitsWait (live game 213 30:00).
+		sinceGo = now - hold.goAt,
+		hitFor = hold.hitFor,
+	}
+	local keep, why, overrode = PushRules.FinishHold(finishInputs)
 	-- The override's deadline: its first window on this hold, plus slack (PushRules.FINISH_LAST_HIT_SLACK).
 	if why == "last-hit" and hold.lastHitUntil == nil then
 		hold.lastHitUntil = now + glyphLeft + PushRules.FINISH_LAST_HIT_SECONDS + PushRules.FINISH_LAST_HIT_SLACK
+	end
+	if keep then
+		Push.LogFinishOver(bot, hold, finishInputs, why, now)
 	end
 	if not keep then
 		bot._finishHold = nil
