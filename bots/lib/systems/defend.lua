@@ -795,6 +795,8 @@ local function EnemyCreepLanes()
 				origin = lane == "base" and (origin[unit] or DefendLaneRules.CreepLane(distances, creepLaneIds, nil))
 					or lane,
 				zonePlace = DefendLaneRules.HgZonePlace(zone, location),
+				-- A lane creep, not a summon (DefendLaneRules.IsLaneCreepName; the rim's wave, #294 live game 213).
+				laneCreep = DefendLaneRules.IsLaneCreepName(unit:GetUnitName()),
 			}
 			list[#list].inZone = list[#list].zonePlace == "inside" or list[#list].zonePlace == "front"
 		end
@@ -3738,6 +3740,7 @@ function Defend.DefendThink(bot, lane)
 			local creep = entry.unit
 			if
 				entry.lane == spotLane
+				and entry.laneCreep
 				and Fu.IsValid(creep)
 				and DefendLaneRules.InAllyFightBand(GetUnitToLocationDistance(creep, rim))
 			then
@@ -3760,6 +3763,9 @@ function Defend.DefendThink(bot, lane)
 	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
 	-- The best / nearest creep's distance to the rim when only the widened radius counts it (nil: inside the step-down).
 	local bestOut, nearestOut = nil, nil
+	-- The best / nearest creep's distance to the rim (nil: a base creep or the zone), for the step-down rule, and the
+	-- summons the rim's wave left out (#294, live game 213: DefendLaneRules.IsLaneCreepName / RimWaveStepDown).
+	local bestRimDist, nearestRimDist, summons = nil, nil, 0
 	if zoneHeroes then
 		-- The heroes state's wave: the zone creeps within HG_GROUP_RADIUS of the bot, nearest first (siege first).
 		local pick, count, kept = ZoneCreepPick(bot, hg, DefendLaneRules.HG_GROUP_RADIUS)
@@ -3775,17 +3781,22 @@ function Defend.DefendThink(bot, lane)
 				local isBase = entry.lane == "base"
 				local rimDist = not isBase and GetUnitToLocationDistance(creep, rim) or nil
 				local inWave, widened = DefendLaneRules.InRimWave(isBase, rimDist, waveRadius)
+				-- A lane rim's wave is lane creeps only: no walk down the ramp to a summon (game 213 39:25, Warlock's
+				-- imp). The hg-spot attack-move still hits one that walks onto the rim.
+				if inWave and not isBase and not entry.laneCreep then
+					inWave, summons = false, summons + 1
+				end
 				if inWave then
 					info.wave = info.wave + 1
 					local d = GetUnitToUnitDistance(bot, creep)
 					if d <= 1200 then
 						local score = CreepScore(creep)
 						if score > bestScore then
-							best, bestScore, bestOut = creep, score, widened and rimDist or nil
+							best, bestScore, bestOut, bestRimDist = creep, score, widened and rimDist or nil, rimDist
 						end
 					end
 					if d < nearestDist then
-						nearest, nearestDist, nearestOut = creep, d, widened and rimDist or nil
+						nearest, nearestDist, nearestOut, nearestRimDist = creep, d, widened and rimDist or nil, rimDist
 					end
 				end
 			end
@@ -3803,6 +3814,54 @@ function Defend.DefendThink(bot, lane)
 	local heroesAtRim = #Fu.GetLastSeenEnemiesNearLoc(rim, 1600)
 	local alliesAtRim = AlliesWithin(bot, rim, 2500)
 	info.heroes, info.allies, info.spotLoc = heroesAtRim, alliesAtRim, rim
+	-- No step down to a wave the enemy heroes walk up with unless we are more (DefendLaneRules.RimWaveStepDown, #294 live
+	-- game 213 39:25: `heroesSeen=4 heroEta=8` on the top rim, three bots walked down). Log: hg-wave-skip why=
+	-- heroes-behind (the wave creep left for the rim), or why=summon (only summons in the wave: no step down at all).
+	local waveSkipWhy, waveSkipHeroes, waveSkipRimDist = nil, 0, nil
+	if waveTarget ~= nil and waveSafe and heroesAtRim == 0 then
+		local targetRimDist = nearestRimDist
+		if best ~= nil then
+			targetRimDist = bestRimDist
+		end
+		local rimRead = assignment ~= nil and assignment.rims ~= nil and assignment.rims[spotLane] or nil
+		local stepOk, behind = DefendLaneRules.RimWaveStepDown({
+			rimDist = (not zoneHeroes and spotLane ~= "base") and targetRimDist or nil,
+			heroesByWave = #Fu.GetLastSeenEnemiesNearLoc(
+				waveTarget:GetLocation(),
+				DefendLaneRules.RIM_WAVE_HEROES_RADIUS
+			),
+			heroesOnWay = rimRead ~= nil and rimRead.heroesOnWay or nil,
+			heroEta = rimRead ~= nil and rimRead.heroEta or nil,
+			allies = alliesAtRim,
+		})
+		if not stepOk then
+			waveSafe, waveSkipWhy, waveSkipHeroes, waveSkipRimDist = false, "heroes-behind", behind, targetRimDist
+		end
+	elseif waveTarget == nil and summons > 0 and heroesAtRim == 0 then
+		waveSkipWhy = "summon"
+	end
+	if waveSkipWhy ~= bot._hgWaveSkipWhy or (waveSkipWhy ~= nil and now - (bot._hgWaveSkipAt or -999) >= 5) then
+		if waveSkipWhy ~= nil then
+			bot._hgWaveSkipAt = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s hg-wave-skip why=%s lane=%s wave=%d summons=%d heroes=%d allies=%d rimDist=%s target=%s",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					waveSkipWhy,
+					tostring(laneNames[spotLane] or spotLane),
+					info.wave,
+					summons,
+					waveSkipHeroes,
+					alliesAtRim,
+					waveSkipRimDist ~= nil and string.format("%.0f", waveSkipRimDist) or "-",
+					waveTarget ~= nil and (string.gsub(waveTarget:GetUnitName() or "?", "npc_dota_", "")) or "-"
+				)
+			)
+		end
+		bot._hgWaveSkipWhy = waveSkipWhy
+	end
 	local step = DefendLaneRules.HighGroundStep({
 		heroesAtAncient = 0,
 		heroesAtRim = heroesAtRim,

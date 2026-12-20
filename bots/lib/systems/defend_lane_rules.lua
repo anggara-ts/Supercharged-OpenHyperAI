@@ -644,6 +644,47 @@ function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay, heroEta)
 	end
 	return need
 end
+-- The rim's wave is lane creeps only (#294, live game 213, 39:25): `hg-step step=hg-wave ... wave=1 heroes=0
+-- order=attack target=warlock_minor_imp` walked Bloodseeker, Primal Beast and Techies down off the top high ground to
+-- Warlock's imp while four enemy heroes walked up behind it (`base-assign lane=top ... heroesSeen=4 heroEta=8`); dead at
+-- 39:29. The enemy creep list also holds summons (imps, treants, wolves, spiderlings). Lane creeps are
+-- npc_dota_creep_goodguys_* / npc_dota_creep_badguys_* and the siege npc_dota_goodguys_siege / npc_dota_badguys_siege
+-- (the names bots/lib/systems/wave_watch.lua and lane_pull.lua already read).
+function DefendLaneRules.IsLaneCreepName(name)
+	if type(name) ~= "string" then
+		return false
+	end
+	return string.find(name, "creep_goodguys", 1, true) ~= nil
+		or string.find(name, "creep_badguys", 1, true) ~= nil
+		or string.find(name, "goodguys_siege", 1, true) ~= nil
+		or string.find(name, "badguys_siege", 1, true) ~= nil
+end
+-- A rim's bots step down to a wave creep (hg-near / hg-wave) only when the enemy heroes with that wave are fewer than
+-- the bots there (#294, live game 213, 39:25; plan: "do not step down to a wave when enemy heroes seen on that lane
+-- stand with it and we are not more"). The heroes: the larger of those seen (last 5s) within RIM_WAVE_HEROES_RADIUS of
+-- the wave creep and the rim's heroes on the way up its lane path (RimHeroesOnWay, its heroEta within
+-- LONE_HOLD_HERO_ETA). A count, not Fu.WeAreStronger: with the heroes in the fog the strength read is blind (game 213
+-- 39:04 `lane-initiate ... power=blind`). A creep within RIM_ON_RIM of the rim is not a step down (the bot hits it from
+-- the rim, by the tower). Map-scale choices, not game data: 1600 the rim's own hero radius; 700 about a tower's reach.
+DefendLaneRules.RIM_WAVE_HEROES_RADIUS = 1600
+DefendLaneRules.RIM_ON_RIM = 700
+--   s.rimDist       the wave creep's distance to the rim (nil: a base creep or the zone: no step down)
+--   s.heroesByWave  enemy heroes seen within RIM_WAVE_HEROES_RADIUS of that creep
+--   s.heroesOnWay   the rim's heroes on the way (base-assign heroesSeen; nil: no rim read)
+--   s.heroEta       the nearest of them, seconds (nil: counts as near)
+--   s.allies        our heroes at the rim, this bot included
+-- Returns true when the bot may step down, and the enemy heroes it counted.
+function DefendLaneRules.RimWaveStepDown(s)
+	if s.rimDist == nil or s.rimDist <= DefendLaneRules.RIM_ON_RIM then
+		return true, 0
+	end
+	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
+	local heroes = math.max(s.heroesByWave or 0, onWay)
+	if heroes > 0 and (s.allies or 1) <= heroes then
+		return false, heroes
+	end
+	return true, heroes
+end
 -- Bots a rim keeps from the last second, before AssignRims (#294, live game on 77ed2d5, 40:55, maintainer: "dire bots
 -- still idle behind ancient when mid tower is under attack"). AssignRims keeps a bot on its rim while that rim is alive,
 -- also after its threat is over (RimAlive's RELEASE_SECONDS) and beyond its need: t=2441-2442

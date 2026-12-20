@@ -170,3 +170,96 @@ T.test("rim wave: game 122, the rim's bots join an ally fighting the wave past t
 	order = think(g, 3)
 	T.ok(order[1] ~= "attack", "2300 out: the bot holds the rim")
 end)
+
+-- #294, live game 213 39:25: `hg-step step=hg-wave ... wave=1 heroes=0 target=warlock_minor_imp` walked Bloodseeker,
+-- Primal Beast and Techies down off the top rim to Warlock's imp, with `base-assign lane=top ... heroesSeen=4
+-- heroEta=8`; Bloodseeker died outside the T3. The rim's wave is lane creeps only (DefendLaneRules.IsLaneCreepName),
+-- and a step down waits while the heroes with the wave are not fewer than us (DefendLaneRules.RimWaveStepDown).
+T.test("rim wave: lane creeps are the wave, summons are not", function()
+	local R = rules()
+	T.eq(R.IsLaneCreepName("npc_dota_creep_badguys_melee"), true)
+	T.eq(R.IsLaneCreepName("npc_dota_creep_badguys_ranged_upgraded"), true)
+	T.eq(R.IsLaneCreepName("npc_dota_creep_goodguys_melee_upgraded_mega"), true)
+	T.eq(R.IsLaneCreepName("npc_dota_badguys_siege"), true, "siege has no creep_ in its name")
+	T.eq(R.IsLaneCreepName("npc_dota_goodguys_siege_upgraded"), true)
+	T.eq(R.IsLaneCreepName("npc_dota_warlock_minor_imp"), false, "game 213: Warlock's imp")
+	T.eq(R.IsLaneCreepName("npc_dota_furion_treant"), false)
+	T.eq(R.IsLaneCreepName("npc_dota_lycan_wolf1"), false)
+	T.eq(R.IsLaneCreepName("npc_dota_neutral_kobold"), false)
+	T.eq(R.IsLaneCreepName(nil), false)
+end)
+
+T.test("rim wave: no step down to a wave the enemy heroes walk up with unless we are more", function()
+	local R = rules()
+	-- Game 213 t=2365: four on the way up top (heroEta 8), three bots at the rim, the wave ~1000 out.
+	local ok, heroes = R.RimWaveStepDown({ rimDist = 1000, heroesByWave = 0, heroesOnWay = 4, heroEta = 8, allies = 3 })
+	T.eq(ok, false, "game 213: 3 against 4")
+	T.eq(heroes, 4)
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesOnWay = 4, heroEta = 8, allies = 4 })), false, "even: wait")
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesOnWay = 4, heroEta = 8, allies = 5 })), true, "five: go")
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesOnWay = 4, heroEta = 25, allies = 1 })), true, "far: go")
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesOnWay = 4, allies = 1 })), false, "no eta: counts as near")
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesByWave = 1, allies = 1 })), false, "one by the wave, alone")
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesByWave = 1, allies = 2 })), true, "two against one")
+	T.eq((R.RimWaveStepDown({ rimDist = 1000, heroesByWave = 0, heroesOnWay = 0, allies = 1 })), true, "no heroes")
+	T.eq((R.RimWaveStepDown({ rimDist = 500, heroesOnWay = 4, heroEta = 8, allies = 1 })), true, "on the rim")
+	T.eq((R.RimWaveStepDown({ rimDist = nil, heroesOnWay = 4, allies = 1 })), true, "a base creep")
+end)
+
+-- The rim spot of setup(): the mid T3 spot, 250 toward the Ancient. dir: out along the mid lane.
+local function rimOut(out)
+	local rim = { x = MID_T3.x - 250 / math.sqrt(2), y = MID_T3.y - 250 / math.sqrt(2) }
+	return Vector(rim.x + out / math.sqrt(2), rim.y + out / math.sqrt(2), 0), rim
+end
+
+T.test("rim wave: game 213, the rim's bots do not walk down to a summon", function()
+	local g = setup()
+	think(g, 3) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local _, rim = rimOut(0)
+	g.bot._loc = Vector(rim.x - 100, rim.y - 100, 0)
+	-- 1300 out: past the zone's front (HG_ZONE_FRONT), inside the step-down.
+	local imp = Stub.newUnit({ name = "npc_dota_warlock_minor_imp", team = TEAM_DIRE, loc = rimOut(1300) })
+	g.creeps[#g.creeps + 1] = imp
+	local mark = #Stub.printed
+	local order = think(g, 3)
+	T.ok(order[1] ~= "attack", "the imp alone: the bot holds the rim (" .. tostring(order[1]) .. ")")
+	local line = printedSince(mark, "hg%-wave%-skip")
+	T.ok(line ~= nil and string.find(line, "why=summon", 1, true) ~= nil, "logs why=summon: " .. tostring(line))
+	-- A lane creep next to it: the wave, and the target.
+	local creep = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = rimOut(1250) })
+	g.creeps[#g.creeps + 1] = creep
+	order = think(g, 3)
+	T.eq(order[1], "attack", "a lane creep: the bot meets the wave")
+	T.eq(order[3], creep, "the lane creep, not the imp")
+end)
+
+T.test("rim wave: game 213, no step down with the enemy heroes behind the wave, even when 'stronger'", function()
+	local g = setup()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.WeAreStronger = function()
+		return true
+	end
+	think(g, 3) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local _, rim = rimOut(0)
+	g.bot._loc = Vector(rim.x - 100, rim.y - 100, 0)
+	local creep = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = rimOut(1300) })
+	g.creeps[#g.creeps + 1] = creep
+	-- An enemy hero 1300 behind the creep (2600 from the rim: not at the rim; out of the old 1200 read).
+	Stub.teams[TEAM_DIRE][1]._loc = rimOut(2600)
+	local mark = #Stub.printed
+	local order = think(g, 3)
+	T.ok(order[1] ~= "attack", "alone against the hero behind the wave: the bot holds the rim")
+	local line = printedSince(mark, "hg%-wave%-skip")
+	T.ok(
+		line ~= nil and string.find(line, "why=heroes-behind", 1, true) ~= nil,
+		"logs heroes-behind: " .. tostring(line)
+	)
+	T.ok(line ~= nil and string.find(line, "heroes=1 allies=1", 1, true) ~= nil, "the count: " .. tostring(line))
+	-- An ally on the rim: two against one, the bot meets the wave.
+	Stub.teams[TEAM_RADIANT][2]._loc = Vector(rim.x - 50, rim.y - 150, 0)
+	order = think(g, 3)
+	T.eq(order[1], "attack", "two against one: the bot meets the wave")
+	T.eq(order[3], creep)
+end)
