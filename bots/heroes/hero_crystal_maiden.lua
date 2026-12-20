@@ -4,6 +4,8 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CrystalNovaWaveRules = require(GetScriptDirectory() .. "/lib/systems/crystal_nova_wave_rules")
+local CmRoshRules = require(GetScriptDirectory() .. "/lib/systems/crystal_maiden_rosh_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -128,6 +130,8 @@ function X.MinionThink(minion)
 	Minion.MinionThink(minion)
 end
 local lastShadowAmuletTime = 0
+local lastNovaWaveSkipLog = -100
+local lastRoshSkipLog = -100
 local aetherRange = 0
 local crystalNovaAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "sAbilityList[1]", "crystal_maiden")
 local frostbiteAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "crystal_maiden")
@@ -376,26 +380,29 @@ function X.ConsiderQ()
 			end
 		end
 	end
-	if Fu.IsFarming(bot) and abilityLevel >= 3 then
-		if killCreepAoe.count >= 2 and Fu.IsValid(weakestCreep) then
-			return BOT_ACTION_DESIRE_HIGH, killCreepAoe.targetloc
-		end
-		if creepAoe.count >= 4 and Fu.IsValid(weakestCreep) then
-			return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
-		end
+	-- #476 (game 186): wave clear in push, defend and farm (and laning at our tower), gated on what the Nova does to
+	-- the wave instead of rank 3+ and at most 2 allies (crystal_nova_wave_rules.lua).
+	local novaWaveDesire, novaWaveLocation =
+		X.ConsiderNovaWave(radius, castRange, manaCost, damage, abilityLevel, killCreepAoe, creepAoe, nearbyAllyHeroes)
+	if novaWaveDesire > 0 then
+		return novaWaveDesire, novaWaveLocation
 	end
-	if #nearbyAllyHeroes <= 2 and abilityLevel >= 3 and (Fu.IsPushing(bot) or Fu.IsDefending(bot)) then
-		if creepAoe.count >= 4 and Fu.IsValid(weakestCreep) then
-			return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
+	-- Roshan (#476, live game 188): Frostbite first (its disarm stops his hits), a Nova only with Frostbite on cooldown
+	-- or not castable and mana for the next Frostbite (crystal_maiden_rosh_rules.lua).
+	local roshan = X.RoshanTarget()
+	if roshan ~= nil and Fu.IsInRange(bot, roshan, castRange) then
+		local frostbiteNow = X.RoshanFrostbite(roshan)
+		local cast, why = CmRoshRules.Nova({
+			frostbiteNow = frostbiteNow,
+			mana = bot:GetMana(),
+			novaCost = manaCost,
+			frostbiteCost = frostbiteAbility:GetManaCost(),
+			fieldKeep = X.FieldKeep(),
+		})
+		if cast then
+			return BOT_ACTION_DESIRE_HIGH, roshan:GetLocation()
 		end
-		if killCreepAoe.count >= 2 and Fu.IsValid(weakestCreep) then
-			return BOT_ACTION_DESIRE_HIGH, killCreepAoe.targetloc
-		end
-	end
-	if bot:GetActiveMode() == BOT_MODE_ROSHAN and bot:GetMana() >= 400 then
-		if Fu.IsRoshan(botTarget) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
-		end
+		X.RoshSkipLog("rosh-nova-skip", why)
 	end
 	local neutralCreeps = bot:GetNearbyNeutralCreeps(castRange + radius)
 	if Fu.IsValid(neutralCreeps[1]) then
@@ -423,11 +430,6 @@ function X.ConsiderQ()
 		end
 		if creepAoe.count >= 4 and weakestExtendedCreep ~= nil then
 			return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
-		end
-	end
-	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsAttacking(bot) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
@@ -634,17 +636,80 @@ function X.ConsiderW()
 			end
 		end
 	end
-	if bot:GetActiveMode() == BOT_MODE_ROSHAN and bot:GetMana() >= 400 then
-		if
-			Fu.IsRoshan(botTarget)
-			and not Fu.IsDisabled(botTarget)
-			and not botTarget:IsDisarmed()
-			and Fu.IsInRange(botTarget, bot, castRange)
-		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget
-		end
+	-- Roshan (#476, live game 188): in the Roshan mode or hitting him from another mode, with mana for Freezing Field
+	-- kept when it is ready soon, and only when the spell block lets it through.
+	local roshan = X.RoshanTarget()
+	if roshan ~= nil and X.RoshanFrostbite(roshan) then
+		print(
+			string.format(
+				"[SHy-CM] t=%.0f crystal_maiden rosh-frostbite mode=%d mana=%.0f cost=%.0f keep=%.0f roshHp=%.2f",
+				DotaTime(),
+				bot:GetActiveMode(),
+				bot:GetMana(),
+				frostbiteAbility:GetManaCost(),
+				X.FieldKeep(),
+				roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
+			)
+		)
+		return BOT_ACTION_DESIRE_HIGH, roshan
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- The Roshan she is on (#476): her target, else her attack target, when it is Roshan; nil otherwise.
+function X.RoshanTarget()
+	if Fu.IsRoshan(botTarget) then
+		return botTarget
+	end
+	local attackTarget = bot:GetAttackTarget()
+	if Fu.IsRoshan(attackTarget) then
+		return attackTarget
+	end
+	return nil
+end
+-- Freezing Field's mana to keep (#476): its cost when learned and ready within CmRoshRules.FIELD_SOON.
+function X.FieldKeep()
+	if not freezingFieldAbility:IsTrained() then
+		return 0
+	end
+	return CmRoshRules.FieldKeep(freezingFieldAbility:GetManaCost(), freezingFieldAbility:GetCooldownTimeRemaining())
+end
+-- Would Frostbite go on Roshan this think (#476)? Logs a skip for mana or the spell block at most every 10s.
+function X.RoshanFrostbite(roshan)
+	if roshan == nil or not frostbiteAbility:IsFullyCastable() then
+		return false
+	end
+	local castRange = frostbiteAbility:GetCastRange() + 30 + aetherRange
+	local cast, why = CmRoshRules.Frostbite({
+		disabled = Fu.IsDisabled(roshan),
+		disarmed = roshan:IsDisarmed(),
+		inRange = Fu.IsInRange(roshan, bot, castRange),
+		canCast = Fu.CanCastOnTargetAdvanced(roshan),
+		mana = bot:GetMana(),
+		frostbiteCost = frostbiteAbility:GetManaCost(),
+		fieldKeep = X.FieldKeep(),
+	})
+	if not cast and (why == "mana" or why == "block") then
+		X.RoshSkipLog("rosh-frostbite-skip", why)
+	end
+	return cast
+end
+-- One skip line for the Roshan spells (#476), at most every 10s.
+function X.RoshSkipLog(what, why)
+	if DotaTime() < lastRoshSkipLog + 10 then
+		return
+	end
+	lastRoshSkipLog = DotaTime()
+	print(
+		string.format(
+			"[SHy-CM] t=%.0f crystal_maiden %s why=%s mode=%d mana=%.0f keep=%.0f",
+			DotaTime(),
+			what,
+			why,
+			bot:GetActiveMode(),
+			bot:GetMana(),
+			X.FieldKeep()
+		)
+	)
 end
 function X.ConsiderR()
 	if not freezingFieldAbility:IsFullyCastable() or bot:DistanceFromFountain() < 300 then
@@ -747,6 +812,108 @@ function X.ConsiderCrystalClone()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Crystal Nova on a creep wave (#476). Picks the spot (a 2-kill spot first, else the biggest group), reads the creeps
+-- in it and asks CrystalNovaWaveRules; logs every cast and, at most every 10s, a skip for weak damage or mana.
+function X.ConsiderNovaWave(radius, castRange, manaCost, damage, abilityLevel, killCreepAoe, creepAoe, nearbyAllyHeroes)
+	local mode = nil
+	if Fu.IsPushing(bot) then
+		mode = "push"
+	elseif Fu.IsDefending(bot) then
+		mode = "defend"
+	elseif Fu.IsFarming(bot) then
+		mode = "farm"
+	elseif bot:GetActiveMode() == BOT_MODE_LANING then
+		mode = "lane"
+	end
+	if mode == nil then
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
+	local spot = nil
+	if killCreepAoe ~= nil and (killCreepAoe.count or 0) >= CrystalNovaWaveRules.MIN_KILLS then
+		spot = killCreepAoe.targetloc
+	elseif creepAoe ~= nil and (creepAoe.count or 0) > 0 then
+		spot = creepAoe.targetloc
+	end
+	if spot == nil then
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
+	local healths = {}
+	for _, creep in pairs(bot:GetNearbyCreeps(castRange + radius + 200, true)) do
+		if
+			Fu.IsValid(creep)
+			and not creep:IsMagicImmune()
+			and not creep:IsInvulnerable()
+			and GetUnitToLocationDistance(creep, spot) <= radius
+		then
+			healths[#healths + 1] = creep:GetHealth()
+		end
+	end
+	local towerDist = nil
+	if mode == "lane" then
+		for _, tower in pairs(bot:GetNearbyTowers(1600, false)) do
+			if Fu.IsValidBuilding(tower) then
+				local dist = GetUnitToLocationDistance(tower, spot)
+				if towerDist == nil or dist < towerDist then
+					towerDist = dist
+				end
+			end
+		end
+	end
+	local fieldCost, fieldCooldown = nil, nil
+	if freezingFieldAbility:IsTrained() then
+		fieldCost = freezingFieldAbility:GetManaCost()
+		fieldCooldown = freezingFieldAbility:GetCooldownTimeRemaining()
+	end
+	local reserve = CrystalNovaWaveRules.Reserve(retainMana, frostbiteAbility:GetManaCost(), fieldCost, fieldCooldown)
+	local mana = bot:GetMana()
+	-- The ally list holds her too (lane_going_on_rules.lua).
+	local otherAllies = math.max(0, #nearbyAllyHeroes - 1)
+	local cast, why = CrystalNovaWaveRules.Decide({
+		mode = mode,
+		towerDist = towerDist,
+		allies = otherAllies,
+		damage = damage,
+		healths = healths,
+		mana = mana,
+		cost = manaCost,
+		reserve = reserve,
+	})
+	local share = CrystalNovaWaveRules.Share(damage, healths)
+	if cast then
+		print(
+			string.format(
+				"[SHy-CM] t=%.0f crystal_maiden nova-wave why=%s rank=%d creeps=%d kills=%d share=%.2f mana=%.0f reserve=%.0f allies=%d",
+				DotaTime(),
+				why,
+				abilityLevel,
+				#healths,
+				CrystalNovaWaveRules.Kills(damage, healths),
+				share,
+				mana,
+				reserve,
+				otherAllies
+			)
+		)
+		return BOT_ACTION_DESIRE_HIGH, spot
+	end
+	if (why == "weak" or why == "mana") and DotaTime() >= lastNovaWaveSkipLog + 10 then
+		lastNovaWaveSkipLog = DotaTime()
+		print(
+			string.format(
+				"[SHy-CM] t=%.0f crystal_maiden nova-skip why=%s mode=%s rank=%d creeps=%d share=%.2f mana=%.0f reserve=%.0f",
+				DotaTime(),
+				why,
+				mode,
+				abilityLevel,
+				#healths,
+				share,
+				mana,
+				reserve
+			)
+		)
+	end
+	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.cm_GetWeakestUnit(units)
 	local weakestUnit = nil

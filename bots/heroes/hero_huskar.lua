@@ -135,7 +135,21 @@ local pikeSpearDesire, pikeSpearTarget
 local aetherRange = 0
 local bonusCastRange = 0
 local botLevel, hpRatio, nearbyEnemies, nearbyAllies
+-- #410: stay or leave on absolute HP (bots/lib/systems/huskar_rules.lua). The retreat mode asks the same read, so a
+-- Life Break or an Inner Fire and the stay / leave decision no longer disagree about his HP.
+local HuskarFight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+local innerFireCost = 0
 function X.SkillsComplement()
+	-- Live game 132: the result of a spear on a hero, and the end of its hold (huskar_fight.lua SpearTick).
+	HuskarFight.SpearTick(bot)
+	-- #410 (maintainer, 2026-12-12: "make huskar's last will is to fight to death instead of running"): in a stand
+	-- he hits the hero he kills fastest in reach, and in a trade he hits the enemy creeps back when no creep of ours
+	-- is near. Before the ability guard below: the order is an attack. [SHy-HUSKAR] hit-back.
+	HuskarFight.HitBack(bot)
+	-- #410 (game 130 t=493-502): a leave, or the retreat mode with something on him, that does not walk gets his own
+	-- walk to the fountain. His spells below may still take the frame (Inner Fire's knockback and disarm help the
+	-- walk). [SHy-HUSKAR] leave-stuck, leave-walk-result.
+	HuskarFight.LeaveWalk(bot)
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end
@@ -166,8 +180,10 @@ function X.SkillsComplement()
 		bot:SetTarget(pikeSpearTarget)
 		return
 	end
-	innerFireDesire = X.ConsiderQ()
+	local innerFireReason
+	innerFireDesire, innerFireReason = X.ConsiderQ()
 	if innerFireDesire > 0 then
+		HuskarFight.LogInnerFire(bot, innerFireCost, innerFireReason)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbility(innerFireAbility)
 		return
@@ -181,11 +197,34 @@ function X.SkillsComplement()
 	local spearWhy
 	burningSpearDesire, burningSpearTarget, spearWhy = X.ConsiderW()
 	if burningSpearDesire > 0 then
+		local spearName = X.SpearWhy(spearWhy)
+		-- Live game 132: the spear on this hero is still in the air or its swing a frame late: no new order (its clear
+		-- would cut the swing), the result line reads it first.
+		if HuskarFight.SpearPending(bot, burningSpearTarget) then
+			return
+		end
+		-- Live game 132: no harass spear while the fight read says leave (the spear walk replaced the walk out), nor
+		-- for 2 s on a hero whose last spear timed out without a hit (no chase). [SHy-HUSKAR] spear-skip why=leave|missed.
+		if spearName == "harass" and Fu.IsValidHero(burningSpearTarget) then
+			local skipWhy = HuskarFight.SpearHarassSkip(bot, burningSpearTarget)
+			if skipWhy ~= nil then
+				X.LogSpearSkip(skipWhy, #bot:GetNearbyCreeps(500, false), burningSpearTarget)
+				return
+			end
+		end
 		X.LogSpear(burningSpearTarget, spearWhy)
 		bot:Action_ClearActions(true)
 		bot:ActionQueue_UseAbilityOnEntity(burningSpearAbility, burningSpearTarget)
+		-- On a hero: hold his other orders until the swing is out, and read whether it landed (live game 132).
+		-- [SHy-HUSKAR] spear-result.
+		HuskarFight.SpearOrdered(bot, burningSpearTarget, spearName)
 		return
 	end
+end
+-- While the spear hold is on (bot._castHoldUntil) the item think runs only this, not SkillsComplement: the hold's
+-- release checks and the spear's result line (huskar_fight.lua SpearTick).
+function X.CastHoldTick()
+	HuskarFight.SpearTick(bot)
 end
 function X.ConsiderHW()
 	if
@@ -205,7 +244,9 @@ function X.ConsiderHW()
 			and Fu.GetHP(botTarget) > 0.25
 			and not botTarget:IsAttackImmune()
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "飓风之力:" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				botTarget,
+				"force-staff:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
@@ -220,19 +261,32 @@ function X.ConsiderQ()
 	local damage = innerFireAbility:GetSpecialValueInt("damage")
 	local radius = innerFireAbility:GetSpecialValueInt("radius")
 	local damageType = DAMAGE_TYPE_MAGICAL
+	-- #410: Inner Fire costs HP, not mana (datafeed hero_id=59: health_cost 75 / 100 / 125 / 150, mana cost 0). It is
+	-- cast only when his HP after the cost stays above the fight read's floor (maintainer, 2026-12-12: "make mana
+	-- always full but we must gate low HP rule"); in a stand it goes on a hero that is hitting him (the disarm).
+	innerFireCost = innerFireAbility:GetSpecialValueInt("health_cost") or 0
+	local canPay, standCast = HuskarFight.InnerFireGate(bot, innerFireCost, radius)
+	if not canPay then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if standCast then
+		return BOT_ACTION_DESIRE_HIGH, "stand"
+	end
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, radius - 32, true, BOT_MODE_NONE)
 	local enemyCount = 0
 	for _, enemyHero in pairs(enemyHeroes) do
 		if Fu.IsValidHero(enemyHero) and Fu.CanCastOnNonMagicImmune(enemyHero) then
 			enemyCount = enemyCount + 1
 			if enemyCount >= 2 then
-				return BOT_ACTION_DESIRE_HIGH, "Q缴械两人:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH,
+					"q-disarm-two:" .. (string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""))
 			end
 			if Fu.WillMagicKillTarget(bot, enemyHero, damage, castPoint) then
-				return BOT_ACTION_DESIRE_HIGH, "Q击杀:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH, "q-kill:" .. (string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""))
 			end
 			if Fu.IsRetreating(bot) and not Fu.IsDisabled(enemyHero) and not enemyHero:IsDisarmed() then
-				return BOT_ACTION_DESIRE_HIGH, "Q撤退:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH,
+					"q-retreat:" .. (string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""))
 			end
 		end
 	end
@@ -245,7 +299,7 @@ function X.ConsiderQ()
 			and not Fu.IsDisabled(botTarget)
 			and not botTarget:IsDisarmed()
 		then
-			return BOT_ACTION_DESIRE_HIGH, "Q进攻:" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH, "q-attack:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 	end
 	if Fu.IsLaning(bot) then
@@ -261,10 +315,12 @@ function X.ConsiderQ()
 			end
 		end
 		if killableCount >= 2 then
-			return BOT_ACTION_DESIRE_HIGH, "Q对线补刀:" .. killableCount
+			return BOT_ACTION_DESIRE_HIGH, "q-lane-lasthit:" .. killableCount
 		end
 	end
-	if Fu.IsFarming(bot) and botLevel >= 8 and Fu.IsAllowedToSpam(bot, manaCost) then
+	-- #410: the creep casts below asked the mana spam rule, which never passed for a hero without a mana pool
+	-- (0 / 0); they ask for the HP share left after the cost instead (HuskarRules.SpamGate).
+	if Fu.IsFarming(bot) and botLevel >= 8 and HuskarFight.CanSpam(bot, innerFireCost) then
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(radius)
 		local firstNeutral = neutralCreeps[1]
 		if
@@ -272,7 +328,7 @@ function X.ConsiderQ()
 			and Fu.IsValid(firstNeutral)
 			and not Fu.CanKillTarget(firstNeutral, bot:GetAttackDamage() * 2.2, DAMAGE_TYPE_PHYSICAL)
 		then
-			return BOT_ACTION_DESIRE_HIGH, "Q打钱:" .. #neutralCreeps
+			return BOT_ACTION_DESIRE_HIGH, "q-farm:" .. #neutralCreeps
 		end
 	end
 	if
@@ -280,7 +336,7 @@ function X.ConsiderQ()
 		and #nearbyAllies <= 2
 		and abilityLevel >= 3
 		and botLevel >= 8
-		and Fu.IsAllowedToSpam(bot, manaCost)
+		and HuskarFight.CanSpam(bot, innerFireCost)
 		and (Fu.IsPushing(bot) or Fu.IsDefending(bot) or Fu.IsFarming(bot))
 	then
 		local laneCreeps = bot:GetNearbyLaneCreeps(radius, true)
@@ -295,10 +351,10 @@ function X.ConsiderQ()
 			end
 		end
 		if killableCount >= 2 then
-			return BOT_ACTION_DESIRE_HIGH, "Q带线补兵:" .. killableCount
+			return BOT_ACTION_DESIRE_HIGH, "q-push-lasthit:" .. killableCount
 		end
 		if creepCount >= 4 then
-			return BOT_ACTION_DESIRE_HIGH, "Q带线清兵:" .. creepCount
+			return BOT_ACTION_DESIRE_HIGH, "q-push-clear:" .. creepCount
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
@@ -329,25 +385,28 @@ end
 -- why or the target changes, else at most every 5s (maintainer, game 103: "did huskar do the harass?" - no line
 -- told).
 local SPEAR_WHY = {
-	["W对线进攻"] = "harass",
-	["W对线补刀"] = "lasthit",
-	["W修改目标"] = "retarget",
-	["W打野buff"] = "jungle",
-	["W打野消耗"] = "jungle",
-	["W带线"] = "push",
+	["w-lane-harass"] = "harass",
+	["w-lane-lasthit"] = "lasthit",
+	["w-retarget"] = "retarget",
+	["w-jungle-buff"] = "jungle",
+	["w-jungle-harass"] = "jungle",
+	["w-push"] = "push",
 }
-function X.LogSpear(target, reason)
-	local why = "fight"
-	if type(reason) == "string" then
-		why = "other"
-		for prefix, name in pairs(SPEAR_WHY) do
-			-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123W对线补刀:45")
-			if reason:find(prefix, 1, true) ~= nil then
-				why = name
-				break
-			end
+-- The reason name of a spear (the log's why=): a cast without a reason string is a fight spear.
+function X.SpearWhy(reason)
+	if type(reason) ~= "string" then
+		return "fight"
+	end
+	for prefix, name in pairs(SPEAR_WHY) do
+		-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123w-lane-lasthit:45")
+		if reason:find(prefix, 1, true) ~= nil then
+			return name
 		end
 	end
+	return "other"
+end
+function X.LogSpear(target, reason)
+	local why = X.SpearWhy(reason)
 	local now = DotaTime()
 	local log = X._spearLog
 	-- One line per cast (game 105: each harass spear also printed why=fight in the same second, at 4:25, 4:28, 6:15
@@ -380,7 +439,8 @@ function X.LogSpear(target, reason)
 	)
 end
 -- Lane harass spear held back (game 104: only 3 harass spears in lane, and no line told which gate held them):
--- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target hp= allyCreeps= enemy= enemyDist=,
+-- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target|leave|missed hp= allyCreeps= enemy=
+-- enemyDist= (leave / missed: live game 132, HuskarRules.SpearHarassSkip),
 -- when the why changes (at most every 1s), else at most every 8s. Only while laning (level 6 or less) with an enemy
 -- hero near. enemyDist: the nearest enemy hero (-1: none), so a no-target skip shows how far past the harass radius
 -- the enemy stood.
@@ -466,7 +526,9 @@ function X.ConsiderW()
 		-- In the lane this is the harass spear again (the harass branch below set the target): labelled as such, so the
 		-- log shows one reason per cast (game 105: harass and fight lines alternated on the same spear).
 		if Fu.IsLaning(bot) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "W对线进攻:" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				botTarget,
+				"w-lane-harass:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 		return BOT_ACTION_DESIRE_HIGH, botTarget
 	end
@@ -489,7 +551,7 @@ function X.ConsiderW()
 					local attackDelay = Fu.GetAttackProDelayTime(bot, creep) * 1.12 + 0.05
 					local hitDamage = attackDamage * 1.0
 					if Fu.WillKillTarget(creep, hitDamage, DAMAGE_TYPE_PHYSICAL, attackDelay) then
-						return BOT_ACTION_DESIRE_HIGH, creep, hitDamage .. "W对线补刀:" .. creep:GetHealth()
+						return BOT_ACTION_DESIRE_HIGH, creep, hitDamage .. "w-lane-lasthit:" .. creep:GetHealth()
 					end
 				end
 			end
@@ -505,7 +567,9 @@ function X.ConsiderW()
 			and not harassTarget:IsMagicImmune()
 			and not bot:WasRecentlyDamagedByCreep(1.5)
 		then
-			return BOT_ACTION_DESIRE_HIGH, harassTarget, "W对线进攻:" .. Fu.Chat.GetNormName(harassTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				harassTarget,
+				"w-lane-harass:" .. (string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 		if laneHarassWatch then
 			local skipWhy = "no-target"
@@ -528,7 +592,7 @@ function X.ConsiderW()
 		and not weakestUnit:IsMagicImmune()
 	then
 		bot:SetTarget(weakestUnit)
-		return BOT_ACTION_DESIRE_HIGH, weakestUnit, "W修改目标"
+		return BOT_ACTION_DESIRE_HIGH, weakestUnit, "w-retarget"
 	end
 	if Fu.IsGoingOnSomeone(bot) and not burningSpearAbility:GetAutoCastState() then
 		if
@@ -556,10 +620,10 @@ function X.ConsiderW()
 			end
 		end
 		if bestCreep ~= nil then
-			return BOT_ACTION_DESIRE_HIGH, bestCreep, "W打野buff"
+			return BOT_ACTION_DESIRE_HIGH, bestCreep, "w-jungle-buff"
 		end
 		if mostHpCreep ~= nil and not Fu.CanKillTarget(mostHpCreep, attackDamage * 2.6, DAMAGE_TYPE_PHYSICAL) then
-			return BOT_ACTION_DESIRE_HIGH, mostHpCreep, "W打野消耗"
+			return BOT_ACTION_DESIRE_HIGH, mostHpCreep, "w-jungle-harass"
 		end
 	end
 	if
@@ -592,13 +656,13 @@ function X.ConsiderW()
 				end
 			end
 			if bestCreep ~= nil then
-				return BOT_ACTION_DESIRE_HIGH, bestCreep, "W带线"
+				return BOT_ACTION_DESIRE_HIGH, bestCreep, "w-push"
 			end
 		end
 	end
 	if Fu.IsDoingRoshan(bot) and not burningSpearAbility:GetAutoCastState() then
 		if Fu.IsRoshan(bot:GetAttackTarget()) and Fu.IsInRange(bot, botTarget, attackRange - 40) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "W肉山"
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "w-roshan"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
@@ -613,17 +677,35 @@ function X.ConsiderR()
 	local manaCost = lifeBreakAbility:GetManaCost()
 	local damage = lifeBreakAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_MAGICAL
+	-- #410 (game 129): in a stand (he cannot walk out and fights to the death) the jump is part of the fight. A
+	-- stand is no attack mode, so it is asked here ([SHy-HUSKAR] life-break cast why=stand).
+	local standTarget = HuskarFight.StandTarget(bot)
+	if
+		standTarget ~= nil
+		and Fu.CanCastOnMagicImmune(standTarget)
+		and Fu.IsInRange(bot, standTarget, castRange)
+		and HuskarFight.LifeBreakGate(bot, standTarget, lifeBreakAbility)
+	then
+		return BOT_ACTION_DESIRE_HIGH,
+			standTarget,
+			"r-last-stand:" .. (string.gsub(standTarget:GetUnitName(), "npc_dota_hero_", ""))
+	end
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)
 			-- Life Break pierces spell immunity (game files: SPELL_IMMUNITY_ENEMIES_YES and
 			-- FLAG_MAGIC_IMMUNE_ENEMIES); it was held whenever the target popped BKB.
 			and Fu.CanCastOnMagicImmune(botTarget)
-			and (
-				Fu.IsInRange(bot, botTarget, castRange + 88) or Fu.IsInRange(bot, botTarget, bot:GetAttackRange() + 99)
-			)
+			and (Fu.IsInRange(bot, botTarget, castRange + 88) or Fu.IsInRange(bot, botTarget, bot:GetAttackRange() + 99))
+			-- #410: Life Break costs 32 / 38 / 44% of his current HP (datafeed hero_id=59). It had no fight read:
+			-- from full HP it left him on or under the 60% line of the hard retreat, which then sent him out of the
+			-- fight he had just jumped into. Now it goes only when his HP after the cost stays above the floor he
+			-- will have at the target, or when it kills ([SHy-HUSKAR] life-break cast|skip).
+			and HuskarFight.LifeBreakGate(bot, botTarget, lifeBreakAbility)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "R进攻" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				botTarget,
+				"r-attack:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 	end
 	if
@@ -641,7 +723,7 @@ function X.ConsiderR()
 			and not botTarget:IsHero()
 			and not Fu.IsRoshan(botTarget)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "R跳跃"
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "r-leap"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE

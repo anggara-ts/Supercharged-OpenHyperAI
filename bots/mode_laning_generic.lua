@@ -1048,6 +1048,13 @@ local function LaneStandOff()
 	if LaneTowerRules.CloseStandOff(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange) then
 		standOff = math.min(standOff, LaneTowerRules.CLOSE_STANDOFF)
 	end
+	-- A ranged laner at 60%+ HP waits 150 inside its own range from the front, so our front creep is in range for a
+	-- deny (maintainer, live game 173; lane_standoff_rules.lua). Printed as standoff= on the [SHy-LANE] pos= line.
+	local closer =
+		require(GetScriptDirectory() .. "/lib/systems/lane_standoff_rules").Ranged(attackRange, Fu.GetHP(bot))
+	if closer ~= nil then
+		standOff = math.min(standOff, closer)
+	end
 	return standOff
 end
 -- The allied core (bot or human) within 1000 of this support, or nil. A support next to it takes backup last hits
@@ -1324,6 +1331,13 @@ do
 		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
 		-- whose orders would keep it in the wave. lane_aggro_step.lua; [SHy-LANE] creep-aggro-step / creep-aggro-end.
 		do
+			-- #410 (live game df7ed7d 5:00-5:09): Huskar hits back first. In a stand, and in a trade while enemy
+			-- creeps hit him with no creep of ours near, the step below and the wait spot walked him off or left
+			-- him standing (no attack for 26 s, dead at 5:09). HuskarFight.HitBack; [SHy-HUSKAR] hit-back.
+			local okHit, hitsBack = pcall(require(GetScriptDirectory() .. "/lib/systems/huskar_fight").HitBack, bot)
+			if okHit and hitsBack then
+				return
+			end
 			local AggroStep = require(GetScriptDirectory() .. "/lib/systems/lane_aggro_step")
 			local okStep, stepped = pcall(AggroStep.Think, bot, GetLaneT1(GetTeam(), botLane))
 			if not okStep and not bot._aggroStepErr then
@@ -1982,9 +1996,12 @@ do
 		local allyFrontAmount = GetLaneFrontAmount(GetTeam(), botLane, false)
 		local enemyFrontAmount = GetLaneFrontAmount(GetOpposingTeam(), botLane, false)
 		local standOff = LaneStandOff()
-		local waitLocation = GetLaneFrontLocation(GetTeam(), botLane, -standOff)
+		-- Not inside the enemy tower's range (#71, live game 179: our front at the Dire mid T1 put Sniper's wait spot
+		-- inside it, and he flip-flopped between laning and tower-escape). lane_tower_clamp.lua; [SHy-LANE] tower-clamp.
+		local TowerClamp = require(GetScriptDirectory() .. "/lib/systems/lane_tower_clamp")
+		local waitLocation = TowerClamp.Clamp(bot, GetLaneFrontLocation(GetTeam(), botLane, -standOff))
 		if enemyFrontAmount < allyFrontAmount then
-			waitLocation = GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff)
+			waitLocation = TowerClamp.Clamp(bot, GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff))
 		end
 		if InTowerExitZone(waitLocation) then
 			waitLocation = bot._towerExitZone.spot
