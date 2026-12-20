@@ -222,10 +222,11 @@ end
 -- LaneStronger's estRaw, is theirs) holds with why "power-no" (FAR_HOLD_BEHIND back) before any initiate:
 -- stronger (the head count), allies-grouped and join-fight (game 212 t=1352: Techies and Puck went in on
 -- stronger_src=count power=no allyRaw=759 enemyRaw=780 enemies=4 grouped=4 need=3; four of ours died at t=1354-1360).
--- At a falling tower too since game 213 (the hold line then names floor=tower-falling): t=2067-2068 at the top T1
--- (tower_hp=0.22, enemies=5, grouped=4 need=4) the floor skipped the power hold and four went in on allies-grouped /
--- stronger; Techies, Io, Primal Beast and Puck died at t=2071-2090. Not on a human's order; a fight the bot already
--- started (committed) holds too, or one initiate think would keep it in for COMMIT_SECONDS whatever the read.
+-- At a falling tower too since game 213 (floor "power-falling" on the hold line; "tower-falling" stays the name of the
+-- game 121 and 133 holds): t=2067-2068 at the top T1 (tower_hp=0.22, enemies=5, grouped=4 need=4) the floor skipped
+-- the power hold and four went in on allies-grouped / stronger; Techies, Io, Primal Beast and Puck died at t=2071-2090.
+-- Not on a human's order; a fight the bot already started (committed) holds too, or one initiate think would keep it in
+-- for COMMIT_SECONDS whatever the read.
 -- weaker stays on POWER_NO_SECONDS after the last real no (PowerNoHeld), so a flicker near even does not flip it.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
@@ -247,7 +248,7 @@ function TeamGroupRules.LaneDecision(s)
 		floor = "tower-falling"
 	end
 	if s.weaker and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
-		return "hold", "power-no", need, floor
+		return "hold", "power-no", need, floor == "tower-falling" and "power-falling" or nil
 	end
 	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
 		return "initiate", "stronger", need

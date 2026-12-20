@@ -778,7 +778,7 @@ T.test("power: what a power=no does not hold (#303, game 212)", function()
 	T.eq(action, "hold", "tower falling")
 	T.eq(why, "power-no")
 	T.eq(need, 3)
-	T.eq(floor, "tower-falling")
+	T.eq(floor, "power-falling", "not the game 121 floor name")
 	-- Against three a falling tower still sends them in.
 	action, why = decide(R, { enemies = 3, present = 3, grouped = 3, towerHp = 0.3, weaker = true })
 	T.eq(why, "tower-falling", "against three")
@@ -886,7 +886,7 @@ T.test(
 		T.eq(action, "hold", "four grouped hold against five at a falling T1")
 		T.eq(why, "power-no")
 		T.eq(need, 4)
-		T.eq(floor, "tower-falling")
+		T.eq(floor, "power-falling")
 		-- Before the fix (power=yes, no weaker) the same numbers went in.
 		action, why = decide(R, { enemies = 5, present = 4, grouped = 4, towerHp = 0.22, stronger = true })
 		T.eq(action, "initiate", "unchanged without the estimate")
