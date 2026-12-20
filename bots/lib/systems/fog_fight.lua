@@ -12,6 +12,10 @@
 --   bot's cast-range items, and whether a fogged enemy's handle reads it at all is unverified: this line shows it.
 --   A cast spot places its caster only for a short range (FogFightRules.SpotPlaces; game 216 t=1701, Nimbus).
 -- The same cast is kept (FogFight.casts) for the fight count (FogFight.Known, the cast-vis / cast-fog sources).
+-- A REACH_SPELLS cast (Haunt, Assassinate, Teleportation, Relocate; FogFightRules header) is kept apart instead
+-- (FogFight.reach, so a later cast does not replace it), in sight or not, with one line per cast (long cooldowns):
+--   [SHy-FOGCAST] t= <our team> reach caster= spell= kind=haunt|reach|arrive loc=<x,y|-> inSight=yes|no
+--                 nearOurs=<distance from loc to our nearest hero|->
 -- A Roshan kill (Fu.GetRoshanKillTime, read once a second in FogFight.Tick) is kept with whether one of our heroes
 -- was near the pit then (the pit source):
 --   [SHy-FOGCAST] t= <our team> rosh-kill pit=<x,y> by=enemy|ours ours=<our nearest hero's distance|->
@@ -24,6 +28,7 @@ FogFight.FOGCAST_EVERY = 3
 local installed = false
 local ourTeam = nil
 FogFight.casts = {} -- hero name -> { at, spell, loc, locVisible, casterPos, castRange }
+FogFight.reach = {} -- hero name -> { at, spell, loc }: its last REACH_SPELLS cast
 local logState = {} -- hero name -> { at, skipped }
 FogFight.roshan = nil -- { at, pit, byEnemy }: the last Roshan kill
 FogFight.OURS_AT_PIT = 2000 -- one of our heroes this near the pit when the kill is read: our kill (a choice)
@@ -124,6 +129,28 @@ function FogFight.OnCast(cast)
 			end)
 			canSee = okSee and see or nil
 		end
+	end
+	local kind = cast.spell ~= nil and FogFightRules.REACH_SPELLS[cast.spell] or nil
+	if kind ~= nil then
+		local now = DotaTime()
+		local loc = FogFightRules.Placed(cast.location) and cast.location or nil
+		FogFight.reach[heroName] = { at = now, spell = cast.spell, loc = loc }
+		local near = NearestOurs(loc)
+		pcall(
+			print,
+			string.format(
+				"[SHy-FOGCAST] t=%.0f %s reach caster=%s spell=%s kind=%s loc=%s inSight=%s nearOurs=%s",
+				now,
+				ourTeam == TEAM_RADIANT and "radiant" or "dire",
+				(string.gsub(heroName, "npc_dota_hero_", "")),
+				tostring(cast.spell),
+				kind,
+				Xy(loc),
+				(casterRead == "ok" and canSee == true) and "yes" or "no",
+				near ~= nil and string.format("%d", math.floor(near)) or "-"
+			)
+		)
+		return
 	end
 	if casterRead == "ok" and canSee == true then
 		return
@@ -242,6 +269,7 @@ function FogFight.Enemies()
 				loc = loc,
 				ago = ago,
 				cast = FogFight.casts[name],
+				reach = FogFight.reach[name],
 			}
 		end
 	end

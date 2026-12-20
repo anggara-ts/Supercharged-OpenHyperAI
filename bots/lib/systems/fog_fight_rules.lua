@@ -26,8 +26,18 @@
 -- the cast) is a number in (0, CAST_PLACE_RANGE]. A range of 0 (global), a longer range or an unknown one does not
 -- place the caster by the spot; its position (casterPos, when the handle read one) still does.
 -- A recent cast that is not placed does not count: far=N when its spot was disqualified by the range, unplaced=N when
--- there was no spot at all (nil or 0,0: a no-target spell) and no caster position. Each hero counts once, with the
--- first source that fits, in the order above. The radii and times are choices, not game data.
+-- there was no spot at all (nil or 0,0: a no-target spell) and no caster position.
+-- Some long-range or global spells bring their caster into the fight all the same (maintainer, live game 216: "haunt
+-- and assassinate still threatening though"). REACH_SPELLS are kept apart from the other casts (e.reach: a later cast
+-- does not replace them) and are read whether the caster is in sight or not, after seen and lastseen:
+--   cast-haunt   Spectre's Haunt: an illusion on every one of our heroes, and Reality teleports her to any of them,
+--                so she counts toward every spot for HAUNT_SECONDS after the cast
+--   cast-reach   Sniper's Assassinate: its spot (the target's position, game 216 [SHy-FOGCAST] nearOurs=0) within
+--                CAST_RADIUS in the last CAST_SECONDS; he is within its range and his shot does the damage from there
+--   cast-arrive  Nature's Prophet's Teleportation, Io's Relocate: the spot is where they arrive, within CAST_RADIUS in
+--                the last ARRIVE_SECONDS
+-- Each hero counts once, with the first source that fits, in the order above. The radii and times are choices, not
+-- game data, unless a comment names the source.
 local FogFightRules = {}
 
 FogFightRules.VISIBLE_SECONDS = 0.5 -- time_since_seen up to this: in sight (the duel's lane-missing read uses 0.5 too)
@@ -42,18 +52,34 @@ FogFightRules.CAST_PLACE_RANGE = 1600
 -- Spells whose spot never places the caster, whatever the range reads: the read goes through global_overrides.lua's
 -- GetCastRange, which adds the cast-range items of our own bot (GetBot()), so a range-0 spell can read as a small
 -- positive number. Valve datafeed (herodata, 2026-12-20) cast range: 0 for zuus_cloud, zuus_thundergods_wrath (hero
--- 22), invoker_sun_strike (74), ancient_apparition_ice_blast (68), spectre_haunt (67), silencer_global_silence (75),
--- furion_wrath_of_nature (53); 3000 for sniper_assassinate (35).
+-- 22), invoker_sun_strike (74), ancient_apparition_ice_blast (68), silencer_global_silence (75),
+-- furion_wrath_of_nature (53). These land anywhere while the caster stays away.
 FogFightRules.GLOBAL_SPELLS = {
 	zuus_cloud = true,
 	zuus_thundergods_wrath = true,
 	invoker_sun_strike = true,
 	ancient_apparition_ice_blast = true,
-	spectre_haunt = true,
 	silencer_global_silence = true,
 	furion_wrath_of_nature = true,
-	sniper_assassinate = true,
 }
+-- Long-range or global spells that bring their caster into the fight (see the header), spell -> kind. Valve datafeed
+-- (herodata, 2026-12-20): spectre_haunt (hero 67) cast range 0, "haunt all enemy Heroes ... The Reality sub-ability
+-- may be used to teleport to the illusion"; sniper_assassinate (35) cast range 3000; furion_teleportation (53) cast
+-- range 0, "Teleports to any point on the map"; wisp_relocate (91) cast range 0, "Teleports Io and a tethered ally to
+-- any location". What the cast callback's location holds for Haunt and Teleportation is unverified (no such cast in
+-- game 216); Assassinate's is the target's position and Relocate's a real spot (game 216 [SHy-FOGCAST]).
+FogFightRules.REACH_SPELLS = {
+	spectre_haunt = "haunt",
+	sniper_assassinate = "reach",
+	furion_teleportation = "arrive",
+	wisp_relocate = "arrive",
+}
+-- Haunt's duration: 6 s (datafeed, hero 67, special value duration).
+FogFightRules.HAUNT_SECONDS = 6
+-- An arrival counts this long after the cast: the longest delay before it (Relocate's cast_delay 3.5 s at level 1,
+-- Teleportation's cast point 3 s; datafeed heroes 91 and 53) plus CAST_SECONDS. Whether the callback fires at the
+-- start of that delay or at the arrival is unverified.
+FogFightRules.ARRIVE_SECONDS = 8.5
 FogFightRules.PIT_RADIUS = 2500
 FogFightRules.PIT_GATHER_RADIUS = 1200
 FogFightRules.PIT_SECONDS = 30
@@ -91,10 +117,37 @@ function FogFightRules.SpotPlaces(cast)
 	return type(range) == "number" and range > 0 and range <= FogFightRules.CAST_PLACE_RANGE
 end
 
+-- The source a reach cast (e.reach, see REACH_SPELLS) gives toward `spot` (nil: none), and whether it had no spot.
+-- reach: { at, spell, loc }.
+function FogFightRules.ReachSource(spot, now, reach)
+	if reach == nil or reach.at == nil then
+		return nil, false
+	end
+	local kind = FogFightRules.REACH_SPELLS[reach.spell]
+	if kind == "haunt" then
+		if now - reach.at <= FogFightRules.HAUNT_SECONDS then
+			return "cast-haunt", false
+		end
+		return nil, false
+	end
+	local seconds = kind == "arrive" and FogFightRules.ARRIVE_SECONDS or FogFightRules.CAST_SECONDS
+	if kind == nil or now - reach.at > seconds then
+		return nil, false
+	end
+	if not FogFightRules.Placed(reach.loc) then
+		return nil, true
+	end
+	if Dist(reach.loc, spot) <= FogFightRules.CAST_RADIUS then
+		return kind == "arrive" and "cast-arrive" or "cast-reach", false
+	end
+	return nil, false
+end
+
 -- The source that counts one enemy toward `spot` (nil: it does not count), whether a recent cast of it could not be
 -- placed (no spot, no caster position), and whether its spot was not used because of the spell's range (far).
 -- e: { name, alive, visible, loc (last seen spot), ago (seconds since seen), cast = { at, spell, loc, locVisible,
--- casterPos, castRange } (its last cast while out of sight, nil when none) }. pits: the pits to read (default both);
+-- casterPos, castRange } (its last cast while out of sight that is not a reach spell, nil when none), reach = { at,
+-- spell, loc } (its last REACH_SPELLS cast, in sight or not, nil when none) }. pits: the pits to read (default both);
 -- roshan: { at, pit, byEnemy } the last Roshan kill (nil when none).
 function FogFightRules.Source(spot, now, e, pits, roshan)
 	if not e.alive then
@@ -104,7 +157,8 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 		if e.loc ~= nil and Dist(e.loc, spot) <= FogFightRules.SEEN_RADIUS then
 			return "seen", false, false
 		end
-		return nil, false, false
+		-- In sight far away: only a reach cast brings it here.
+		return (FogFightRules.ReachSource(spot, now, e.reach)), false, false
 	end
 	if
 		e.loc ~= nil
@@ -114,9 +168,18 @@ function FogFightRules.Source(spot, now, e, pits, roshan)
 	then
 		return "lastseen", false, false
 	end
-	local unplaced, far = false, false
+	local reachSource, unplaced = FogFightRules.ReachSource(spot, now, e.reach)
+	if reachSource ~= nil then
+		return reachSource, false, false
+	end
+	local far = false
 	local cast = e.cast
-	if cast ~= nil and cast.at ~= nil and now - cast.at <= FogFightRules.CAST_SECONDS then
+	if
+		cast ~= nil
+		and cast.at ~= nil
+		and now - cast.at <= FogFightRules.CAST_SECONDS
+		and not (cast.spell ~= nil and FogFightRules.REACH_SPELLS[cast.spell])
+	then
 		local place, visible = nil, false
 		local spotPlaced = FogFightRules.Placed(cast.loc)
 		if spotPlaced and FogFightRules.SpotPlaces(cast) then

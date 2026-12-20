@@ -91,10 +91,76 @@ T.test("fog fight: a global cast's spot does not place its caster (game 216, t=1
 	-- A listed global spell whose range reads small (our bot's cast-range items added by the wrapper): out.
 	e.cast = { at = 1700, spell = "zuus_cloud", loc = at(1551, 1008), locVisible = true, castRange = 225 }
 	T.eq((R.Source(spot, 1701, e)), nil, "a global spell: out whatever the range reads")
-	T.eq(R.GLOBAL_SPELLS.sniper_assassinate, true)
+	T.eq(R.GLOBAL_SPELLS.sniper_assassinate, nil, "Assassinate is a reach spell (live game 216)")
+	T.eq(R.GLOBAL_SPELLS.spectre_haunt, nil, "Haunt is a reach spell (live game 216)")
 	T.eq(R.SpotPlaces({ spell = "lion_impale", castRange = 1600 }), true, "the edge is in")
 	T.eq(R.SpotPlaces({ spell = "lion_impale", castRange = 1601 }), false)
 	T.eq(R.SpotPlaces(nil), false)
+end)
+
+T.test("fog fight: Haunt, Assassinate and the teleports bring their caster (maintainer, live game 216)", function()
+	local R = rules()
+	for spell, kind in pairs(R.REACH_SPELLS) do
+		T.eq(R.GLOBAL_SPELLS[spell], nil, spell .. " is not also a global spell (" .. kind .. ")")
+	end
+	T.eq(R.HAUNT_SECONDS, 6, "Haunt's duration, datafeed hero 67")
+	local spot = at(1000, 1000)
+	-- Haunt: Spectre counts toward any spot for its 6 s, with no spot of its own, and not after.
+	local spectre = { name = "npc_dota_hero_spectre", alive = true, visible = false, loc = at(-6000, -6000), ago = 30 }
+	spectre.reach = { at = 100, spell = "spectre_haunt" }
+	T.eq((R.Source(spot, 105.9, spectre)), "cast-haunt", "5.9 s after Haunt")
+	T.eq((R.Source(at(-5000, 5000), 103, spectre)), "cast-haunt", "any spot")
+	local source, unplaced, far = R.Source(spot, 106.1, spectre)
+	T.eq(source, nil, "6.1 s after Haunt: out")
+	T.eq(unplaced, false, "a Haunt with no spot is not unplaced")
+	T.eq(far, false)
+	-- A later ordinary cast (kept in e.cast) does not hide the Haunt.
+	spectre.cast = { at = 102, spell = "spectre_spectral_dagger", loc = at(-6000, -5500), castRange = 1800 }
+	T.eq((R.Source(spot, 104, spectre)), "cast-haunt", "a Dagger after the Haunt")
+	-- In sight far away, Haunt still counts; without it she does not.
+	spectre.visible, spectre.ago, spectre.cast = true, 0, nil
+	T.eq((R.Source(spot, 104, spectre)), "cast-haunt", "in sight far away, haunting")
+	spectre.reach = nil
+	T.eq((R.Source(spot, 104, spectre)), nil, "in sight far away, no Haunt")
+	-- Assassinate: by its spot (the target's position) within CAST_RADIUS.
+	local sniper = { name = "npc_dota_hero_sniper", alive = true, visible = false, loc = at(-6000, 6000), ago = 30 }
+	sniper.reach = { at = 100, spell = "sniper_assassinate", loc = at(1900, 1000) }
+	T.eq((R.Source(spot, 102, sniper)), "cast-reach", "spot 900 from the fight")
+	sniper.reach.loc = at(3000, 1000)
+	T.eq((R.Source(spot, 102, sniper)), nil, "spot 2000 from the fight: out")
+	sniper.reach.loc = at(1900, 1000)
+	T.eq((R.Source(spot, 105.5, sniper)), nil, "after CAST_SECONDS: out")
+	sniper.reach.loc = nil
+	source, unplaced = R.Source(spot, 102, sniper)
+	T.eq(source, nil, "no spot")
+	T.eq(unplaced, true, "no spot: unplaced")
+	-- The same cast in e.cast (no e.reach) is not read by range: no far.
+	sniper.reach = nil
+	sniper.cast = { at = 100, spell = "sniper_assassinate", loc = at(1900, 1000), castRange = 3000 }
+	source, unplaced, far = R.Source(spot, 102, sniper)
+	T.eq(source, nil)
+	T.eq(far, false, "a reach spell is never far")
+	-- Teleportation / Relocate: the arrival spot, for ARRIVE_SECONDS.
+	local furion = { name = "npc_dota_hero_furion", alive = true, visible = false, loc = at(-6000, 6000), ago = 30 }
+	furion.reach = { at = 100, spell = "furion_teleportation", loc = at(1300, 1300) }
+	T.eq((R.Source(spot, 102, furion)), "cast-arrive", "lands 424 from the fight")
+	T.eq((R.Source(spot, 100 + R.ARRIVE_SECONDS - 0.1, furion)), "cast-arrive", "landed, still there")
+	T.eq((R.Source(spot, 100 + R.ARRIVE_SECONDS + 0.1, furion)), nil, "after ARRIVE_SECONDS: out")
+	local wisp = { name = "npc_dota_hero_wisp", alive = true, visible = false, loc = at(-6000, 6000), ago = 30 }
+	wisp.reach = { at = 100, spell = "wisp_relocate", loc = at(-6272, 3748) }
+	T.eq((R.Source(spot, 102, wisp)), nil, "Relocate to another spot: out")
+	-- Count: the sources by name.
+	spectre.visible, spectre.ago, spectre.reach = false, 30, { at = 100, spell = "spectre_haunt" }
+	sniper.cast, sniper.reach = nil, { at = 100, spell = "sniper_assassinate", loc = at(1900, 1000) }
+	local out = R.Count(spot, 102, { spectre, sniper, furion, wisp })
+	T.eq(out.unseen, 3)
+	T.eq(out.src, "cast-haunt+cast-reach+cast-arrive")
+	-- Nimbus is still far.
+	local zeus = { name = "npc_dota_hero_zuus", alive = true, visible = false, loc = at(6000, 6000), ago = 13.7 }
+	zeus.cast = { at = 101, spell = "zuus_cloud", loc = at(1468, 1000), locVisible = true, castRange = 0 }
+	out = R.Count(spot, 102, { zeus })
+	T.eq(out.total, 0)
+	T.eq(out.far, 1, "Nimbus: far=1")
 end)
 
 T.test("fog fight: enemies gathered at the Roshan pit (game 215, t=4582)", function()
@@ -172,4 +238,32 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a spell name: none")
 	F.OnCast({ spell = "item_tango", heroName = "npc_dota_hero_wisp", team = GetTeam() })
 	T.eq(F.casts.npc_dota_hero_wisp, nil, "our own team's cast is not")
+	-- A reach cast is kept apart, in sight too, and a later cast does not replace it.
+	local inSight = {
+		IsNull = function()
+			return false
+		end,
+		GetLocation = function()
+			return Vector(-6000, -6000, 0)
+		end,
+		CanBeSeen = function()
+			return true
+		end,
+	}
+	local enemy = GetOpposingTeam()
+	F.OnCast({ spell = "spectre_haunt", heroName = "npc_dota_hero_spectre", team = enemy, caster = inSight })
+	T.eq(F.reach.npc_dota_hero_spectre.spell, "spectre_haunt", "a Haunt in sight is kept")
+	T.eq(F.casts.npc_dota_hero_spectre, nil, "not as an ordinary cast")
+	F.OnCast({ spell = "spectre_spectral_dagger", heroName = "npc_dota_hero_spectre", team = enemy })
+	T.eq(F.reach.npc_dota_hero_spectre.spell, "spectre_haunt", "a later Dagger does not replace it")
+	T.eq(F.casts.npc_dota_hero_spectre.spell, "spectre_spectral_dagger")
+	F.OnCast({
+		spell = "sniper_assassinate",
+		heroName = "npc_dota_hero_sniper",
+		team = enemy,
+		location = Vector(1900, 1000, 0),
+	})
+	T.eq(F.reach.npc_dota_hero_sniper.loc.x, 1900, "Assassinate keeps its spot")
+	F.OnCast({ spell = "wisp_relocate", heroName = "npc_dota_hero_wisp", team = GetTeam() })
+	T.eq(F.reach.npc_dota_hero_wisp, nil, "our own team's reach cast is not kept")
 end)
