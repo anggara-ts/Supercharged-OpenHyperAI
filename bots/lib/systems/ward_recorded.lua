@@ -1,0 +1,226 @@
+-- Shared bot system: the observer spots the maintainer recorded with `!wardrec` in game 215 (#528; human Zeus, Dire
+-- pos 5), each with the chat note that says what the spot is for. `node tools/ward-spots.js <log> --lua` lists them.
+-- The data and the rules here are pure (no bot API at call time; tests/test_ward_recorded.lua). The runtime part is the
+-- wrapper at the end of bots/lib/systems/ward.lua: it adds the spots that pass to the observer list, drops an old spot
+-- within REPLACE_DIST of an offered recorded one (the recorded position wins) and prints `[SHy-WARD] recorded`.
+--
+-- Fields:
+--   n      the spot's number in the recording (game 215)
+--   label  a bare word for the [SHy-WARD] goal / recorded lines: rec<n>-<the note, short>
+--   half   the map half the spot is on (x + y > 0: Dire), as `side` means in ward.lua
+--   team   the team that uses it: the team the note names ("for radiant", "both side" = "both"); with no team named,
+--          the team whose half it is (bank, lotus and Roshan wards), the enemy of that half for hunt wards (the
+--          issue's hunt group: spots in the enemy jungle), and "both" for the mid push spots (judgement, #528)
+--   group  bank (mid lane rune banks), lotus, antigank, rosh, hunt, push (T2 / outpost / lane / mid push)
+--   from   game seconds from which the spot is offered (the phase of the note; recording time rounded down)
+--   lane   push spots: the lane whose T1 decides when it opens (Check)
+--   low    the note warns ("danger", "easy to deward"): offered only while no other early mid spot is (DropLowOrder)
+-- Not here: spots 16-19 (the four eye cliffs, already in UberWardSpots within 26), 21 (no note, 90 from spot 22, a first
+-- ping) and 33 (no note).
+local X = {}
+
+-- An old spot this close to an offered recorded one is dropped from the list (lead's call ~300; 400 so the bottom lotus
+-- pool, 354 from the old GateSpots entry, and the Dire bottom bank, 375 from #154's mid-dire-2, take the old spot's
+-- place too).
+X.REPLACE_DIST = 400
+-- Turbo: phases scale as Fu.IsEarlyGame does (7 of 12 minutes).
+X.TURBO_SCALE = 0.6
+
+local MIN = 60
+
+function X.Half(x, y)
+	return x + y > 0 and "dire" or "radiant"
+end
+
+local function Spot(n, x, y, label, team, group, from, extra)
+	local spot = {
+		n = n,
+		label = label,
+		x = x,
+		y = y,
+		half = X.Half(x, y),
+		team = team,
+		group = group,
+		from = from,
+		recorded = true,
+		-- A real plant point: keep it as the target (no walkable-point move, #154's plant retry tries around it).
+		keep = true,
+		plant_time_obs = 0,
+		plant_time_sentry = 0,
+	}
+	-- Roles of ward.lua: early = a mid bank in the laning phase (MarkEarlyWard, never "too deep"), contest = a river /
+	-- lotus / own-lane spot, hunt = an enemy jungle spot, lane = a push spot (lane_ward_rules.lua drops it while an
+	-- enemy push stands on it).
+	spot.role = group == "bank" and "early" or group == "hunt" and "hunt" or group == "push" and "lane" or "contest"
+	spot.side = spot.half
+	for key, value in pairs(extra or {}) do
+		spot[key] = value
+	end
+	if Vector ~= nil then
+		spot.location = Vector(x, y, 0)
+	end
+	return spot
+end
+
+X.Spots = {
+	-- Laning (2:07-7:11): the mid lane rune banks, each team its own half.
+	Spot(1, -675, 910, "rec01-dire-mid-top-bank", "dire", "bank", 0),
+	Spot(2, -1252, 29, "rec02-rad-mid-top-bank", "radiant", "bank", 0),
+	Spot(3, -223, -1569, "rec03-rad-mid-bot-bank-danger", "radiant", "bank", 0, { low = true }),
+	Spot(4, 751, 168, "rec04-dire-mid-bot-bank", "dire", "bank", 0),
+	Spot(5, -1055, -223, "rec05-rad-mid-top-bank-easy-deward", "radiant", "bank", 0, { low = true }),
+	Spot(6, -480, 861, "rec06-dire-mid-top-bank", "dire", "bank", 0),
+	-- Lotus pools (8:44-10:27).
+	Spot(7, 7015, -4617, "rec07-bot-lotus", "both", "lotus", 8 * MIN),
+	Spot(8, -6826, 4115, "rec08-top-lotus-dire", "dire", "lotus", 8 * MIN),
+	Spot(9, -7005, 4770, "rec09-top-lotus-rad", "radiant", "lotus", 8 * MIN),
+	-- Lane anti-gank (11 min).
+	Spot(10, 5090, -4338, "rec10-bot-antigank-dire", "dire", "antigank", 10 * MIN),
+	Spot(11, -5291, 4192, "rec11-top-antigank-rad", "radiant", "antigank", 10 * MIN),
+	-- Roshan banks (13:43-15:38), each team its own half.
+	Spot(12, 1220, -3054, "rec12-rad-bot-rosh-bank", "radiant", "rosh", 13 * MIN),
+	Spot(13, 2818, -1523, "rec13-dire-bot-rosh-bank", "dire", "rosh", 13 * MIN),
+	Spot(14, -3387, 728, "rec14-rad-top-rosh-bank", "radiant", "rosh", 13 * MIN),
+	Spot(15, -1638, 2673, "rec15-dire-top-rosh-bank", "dire", "rosh", 13 * MIN),
+	-- Hunting (17:53-19:00, 26:33-27:34, 41:42): the enemy jungle.
+	Spot(20, -2285, 4887, "rec20-dire-top-jungle-hunt", "radiant", "hunt", 18 * MIN),
+	Spot(22, 1562, -4803, "rec22-rad-bot-jungle-hunt", "dire", "hunt", 18 * MIN),
+	Spot(28, -4801, 749, "rec28-rad-shop-outpost-hunt", "dire", "hunt", 18 * MIN),
+	Spot(29, 3920, -1105, "rec29-dire-shop-outpost-hunt", "radiant", "hunt", 18 * MIN),
+	-- "for radiant early": the first hunt spot, from the end of the laning phase.
+	Spot(31, -3341, 4230, "rec31-dire-jungle-hunt-early", "radiant", "hunt", 12 * MIN),
+	-- Push (19:48-24:44): T2 / outpost push wards, then the lane push wards of both teams.
+	Spot(23, 1818, -6336, "rec23-rad-bot-t2-push", "dire", "push", 19 * MIN, { lane = "bot" }),
+	Spot(24, -2990, -1180, "rec24-rad-mid-t2-outpost-push", "dire", "push", 19 * MIN, { lane = "mid" }),
+	Spot(25, 5005, -267, "rec25-dire-bot-t2-outpost-push", "radiant", "push", 19 * MIN, { lane = "bot" }),
+	Spot(26, 5911, -2906, "rec26-bot-lane-push", "both", "push", 22 * MIN, { lane = "bot" }),
+	Spot(27, -5784, 2940, "rec27-top-lane-push", "both", "push", 22 * MIN, { lane = "top" }),
+	-- Mid push (34:22-51:27): the late game; 30 is "mid lane ward" / "reuse t1/t2 spot".
+	Spot(30, 2571, 2023, "rec30-dire-mid-t2-spot", "both", "push", 25 * MIN, { lane = "mid" }),
+	Spot(32, -697, -876, "rec32-rad-mid-push", "both", "push", 25 * MIN, { lane = "mid" }),
+	Spot(34, 557, 495, "rec34-dire-mid-push", "both", "push", 25 * MIN, { lane = "mid" }),
+}
+
+function X.ForTeam(spot, team)
+	return spot ~= nil and (spot.team == "both" or spot.team == team)
+end
+
+-- Why the spot is not offered now, or nil (it is, as far as these rules go; ward.lua adds the free / cover / depth
+-- checks). ctx:
+--   team       "radiant" | "dire" (ours)
+--   now        DotaTime()
+--   scale      1, or TURBO_SCALE in turbo
+--   early      the laning phase (DotaTime() < 0 or Fu.IsEarlyGame())
+--   defending  enemies near our Ancient or on our high ground
+--   t1Down     { radiant = { top =, mid =, bot = }, dire = { ... } }: that team's tier-1 tower of that lane is gone
+function X.Check(spot, ctx)
+	if not X.ForTeam(spot, ctx.team) then
+		return "team"
+	end
+	-- from = 0: from before the horn (the bank wards).
+	if spot.from > 0 and (ctx.now or 0) < spot.from * (ctx.scale or 1) then
+		return "before"
+	end
+	if spot.group == "bank" then
+		return not ctx.early and "late" or nil
+	end
+	local enemyHalf = spot.half ~= ctx.team
+	-- As ward.lua's roles: defending our high ground, no ward on their half.
+	if enemyHalf and ctx.defending then
+		return "defending"
+	end
+	if spot.lane ~= nil then
+		local down = ctx.t1Down or {}
+		if enemyHalf then
+			-- A push ward on their half: once their tier-1 of that lane is gone.
+			if not (down[spot.half] and down[spot.half][spot.lane]) then
+				return "t1-up"
+			end
+		elseif not ((down.radiant and down.radiant[spot.lane]) or (down.dire and down.dire[spot.lane])) then
+			-- Our half ("both" spots): once a tier-1 of that lane, either team's, is gone (as ward.lua's lane spots).
+			return "lane-closed"
+		end
+	end
+	return nil
+end
+
+-- Spots on the enemy half need teammates or our wave there (ward.lua's EnemySideCovered), except the mid banks.
+function X.NeedsCover(spot, team)
+	return spot.group ~= "bank" and spot.half ~= team
+end
+
+local function Dist(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+-- Drops every spot that is not a recorded one and stands within dist of a recorded spot in the list: the recorded
+-- position replaces it. Returns the kept list and how many were dropped.
+function X.DropReplaced(list, dist)
+	dist = dist or X.REPLACE_DIST
+	local recorded = {}
+	for _, spot in ipairs(list) do
+		if spot.recorded and spot.location ~= nil then
+			recorded[#recorded + 1] = spot
+		end
+	end
+	if #recorded == 0 then
+		return list, 0
+	end
+	local kept, dropped = {}, 0
+	for _, spot in ipairs(list) do
+		local replaced = false
+		if not spot.recorded and spot.location ~= nil then
+			for i = 1, #recorded do
+				if Dist(spot.location, recorded[i].location) <= dist then
+					replaced = true
+					break
+				end
+			end
+		end
+		if replaced then
+			dropped = dropped + 1
+		else
+			kept[#kept + 1] = spot
+		end
+	end
+	return kept, dropped
+end
+
+-- The "danger" / "easy to deward" banks come last: dropped while another early mid spot is offered.
+function X.DropLowOrder(list)
+	local other = false
+	for _, spot in ipairs(list) do
+		if spot.role == "early" and not spot.low then
+			other = true
+			break
+		end
+	end
+	if not other then
+		return list
+	end
+	local kept = {}
+	for _, spot in ipairs(list) do
+		if not spot.low then
+			kept[#kept + 1] = spot
+		end
+	end
+	return kept
+end
+
+-- The `[SHy-WARD] recorded` line's text: offered labels, then the held-back spots as n:why. sig changes only when a
+-- spot's state does (the throttle compares it).
+function X.Summary(offered, skipped, dropped)
+	local names = {}
+	for i = 1, #offered do
+		names[i] = offered[i].label
+	end
+	local skips = {}
+	for i = 1, #skipped do
+		skips[i] = skipped[i].spot.n .. ":" .. skipped[i].why
+	end
+	local offer = #names > 0 and table.concat(names, ",") or "-"
+	local skip = #skips > 0 and table.concat(skips, ",") or "-"
+	return string.format("offer=%s skip=%s replaced=%d", offer, skip, dropped or 0), offer .. "|" .. skip
+end
+
+return X

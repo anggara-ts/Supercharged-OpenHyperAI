@@ -713,7 +713,87 @@ end
 -- every think, so a bot already walking there turns away. Kept as a wrapper at the end of the file.
 local AvailableObserverSpots = Ward.GetAvailabeObserverWardSpots
 local LaneWardRules = require(GetScriptDirectory() .. "/lib/systems/lane_ward_rules")
+-- #528: the maintainer's recorded observer spots (game 215), bots/lib/systems/ward_recorded.lua (data and pure rules).
+-- Each spot of our team that passes its phase / tower rules (WardRecorded.Check), is free (ObsFree), has cover on the
+-- enemy half (EnemySideCovered) and is not too deep (EnemyWardTooDeep) joins the observer list; an old spot within
+-- REPLACE_DIST of one that joined leaves it, and the "danger" / "easy to deward" banks wait for the other mid spots.
+local WardRecorded = require(GetScriptDirectory() .. "/lib/systems/ward_recorded")
+local function RecordedContext()
+	local down = { radiant = {}, dire = {} }
+	for name, team in pairs({ radiant = TEAM_RADIANT, dire = TEAM_DIRE }) do
+		down[name].top = GetTower(team, TOWER_TOP_1) == nil
+		down[name].mid = GetTower(team, TOWER_MID_1) == nil
+		down[name].bot = GetTower(team, TOWER_BOT_1) == nil
+	end
+	return {
+		team = TeamSide(),
+		now = DotaTime(),
+		scale = Fu.IsModeTurbo() and WardRecorded.TURBO_SCALE or 1,
+		early = DotaTime() < 0 or Fu.IsEarlyGame(),
+		defending = DefendingHighGround(),
+		t1Down = down,
+	}
+end
+-- `[SHy-WARD] t= <hero> recorded offer=<labels> skip=<n:why,...> replaced=<old spots dropped>`, per bot when the
+-- offer or a reason changes (at most every 30s) or every 120s. why: before (phase), late (a bank after the laning
+-- phase), defending, t1-up / lane-closed (push spots), blocked (a ward of ours near, an ally going, an enemy sentry, or
+-- planted / given up in the last 6 min), no-cover, too-deep.
+local function RecordedLog(bot, offered, skipped, dropped)
+	local text, sig = WardRecorded.Summary(offered, skipped, dropped)
+	local now = DotaTime()
+	local last = bot._wardRecordedLog
+	if last ~= nil and (now < last.at + 30 or (sig == last.sig and now < last.at + 120)) then
+		return
+	end
+	bot._wardRecordedLog = { at = now, sig = sig }
+	pcall(
+		print,
+		string.format(
+			"[SHy-WARD] t=%.0f %s recorded %s",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			text
+		)
+	)
+end
+local function AddRecordedSpots(bot, spots)
+	if bot == nil or type(spots) ~= "table" then
+		return spots
+	end
+	local ctx = RecordedContext()
+	local offered, skipped = {}, {}
+	for _, spot in ipairs(WardRecorded.Spots) do
+		if spot.location ~= nil and WardRecorded.ForTeam(spot, ctx.team) then
+			local why = WardRecorded.Check(spot, ctx)
+			if why == nil and not ObsFree(spot) then
+				why = "blocked"
+			end
+			local enemyHalf = spot.group ~= "bank" and spot.half ~= ctx.team
+			if why == nil and WardRecorded.NeedsCover(spot, ctx.team) and not EnemySideCovered(bot, spot.location) then
+				why = "no-cover"
+			end
+			if why == nil and enemyHalf and EnemyWardTooDeep(spot.location) then
+				why = "too-deep"
+			end
+			if why == nil then
+				offered[#offered + 1] = spot
+			else
+				skipped[#skipped + 1] = { spot = spot, why = why }
+			end
+		end
+	end
+	local list = {}
+	for _, spot in ipairs(spots) do
+		list[#list + 1] = spot
+	end
+	for i = 1, #offered do
+		list[#list + 1] = offered[i]
+	end
+	local kept, dropped = WardRecorded.DropReplaced(list)
+	RecordedLog(bot, offered, skipped, dropped)
+	return WardRecorded.DropLowOrder(kept)
+end
 function Ward.GetAvailabeObserverWardSpots(bot)
-	return LaneWardRules.DropPushedLaneSpots(bot, AvailableObserverSpots(bot))
+	return LaneWardRules.DropPushedLaneSpots(bot, AddRecordedSpots(bot, AvailableObserverSpots(bot)))
 end
 return Ward
