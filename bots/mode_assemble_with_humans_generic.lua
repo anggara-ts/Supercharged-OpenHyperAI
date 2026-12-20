@@ -45,7 +45,6 @@ function GetDesire()
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
-	X.SampleDamage()
 	local desire, reason = GetDesireHelper()
 	if IsDebug and DotaTime() > 60 and DotaTime() > lastDebugLogTime + 15 then
 		lastDebugLogTime = DotaTime()
@@ -80,6 +79,8 @@ function GetDesireHelper()
 	coresNearTormentor = 0
 	supportsNearTormentor = 0
 	X.levelCount = 0
+	-- The cores' damage readings, before any gate below returns (X.SampleDamage, #495 game 216).
+	X.SampleDamage()
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if member ~= nil then
@@ -581,7 +582,7 @@ function X.IsTeamHealthy()
 end
 local bestRightClickDamage = {}
 local lastThresholdChatTime = 0
--- The cores' readings (#495, game 216): taken at most once a second from GetDesire, before any of GetDesireHelper's
+-- The cores' readings (#495, game 216): taken at most once a second at the top of GetDesireHelper, before any of its
 -- gates, so the number moves even while a gate (the late gate, a threatened lane) returns first; it used to be read
 -- only when the mode got as far as the call check, so each bot's view held whatever reading it once got (game 216:
 -- Puck 53, Techies 408, Bloodseeker 453 for the same team). A reading counts unless a damage or attack-speed buff is

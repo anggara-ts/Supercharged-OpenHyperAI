@@ -130,9 +130,11 @@ TormentorRules.DAMAGE_WEIGHT = { [1] = 0.5, [2] = 0.25, [3] = 0.25 }
 -- A reading is skipped (not stored as the core's best) while one of these timed buffs raises the core's damage or
 -- attack speed, so one Bloodrage or Double Damage frame does not latch into the best for the rest of the game. The
 -- names and what they raise are from the game's tooltips (local/game-data/2026-12-11, abilities_english.txt,
--- DOTA_Tooltip_<name>_Description: "attack speed", "base damage", "base attack time"). Game 216: the old check skipped
--- a core with any timed modifier at all (a Tango, a Bottle, a slow, Phase Boots), so Radiant's number stayed 408-453
--- for 10 minutes (Puck's view 53) and never reached the bar.
+-- DOTA_Tooltip_<name>_Description: "attack speed", "base damage", "attack damage", "base attack time"). Not on it:
+-- modifier_pudge_rotten_core ("base damage increased"; whether it is timed is unverified) and buffs that are not
+-- timed (auras, passives, talents). Game 216: the old check skipped a core with any timed modifier at all (a Tango, a
+-- Bottle, a slow, Phase Boots), so Radiant's number stayed 408-453 for 10 minutes (Puck's view 53) and never reached
+-- the bar.
 TormentorRules.DAMAGE_BUFFS = {
 	"modifier_bloodseeker_bloodrage",
 	"modifier_troll_warlord_battle_trance",
@@ -146,6 +148,10 @@ TormentorRules.DAMAGE_BUFFS = {
 	"modifier_windrunner_focusfire",
 	"modifier_clinkz_strafe",
 	"modifier_rune_doubledamage",
+	"modifier_sniper_take_aim_bonus",
+	"modifier_templar_assassin_refraction_damage",
+	"modifier_wisp_overcharge",
+	"modifier_primal_beast_roared_self",
 }
 -- Huskar's Berserker's Blood is a passive (no modifier to name): his attack speed rises as his HP falls, so a reading
 -- under this HP is skipped too (the old check's rule, kept).
