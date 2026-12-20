@@ -223,15 +223,15 @@ end
 local function isVector(v)
 	return getmetatable(v) == VectorMeta
 end
--- The game's Vector also reads as v[1], v[2], v[3] (Fu.GetDistance, bots/lib/general_utils/positioning.lua).
-local VECTOR_INDEX = { "x", "y", "z" }
 VectorMeta.__index = function(v, key)
 	local data = vectorData[v]
 	if data ~= nil and data[key] ~= nil then
 		return data[key]
 	end
-	if data ~= nil and VECTOR_INDEX[key] ~= nil then
-		return data[VECTOR_INDEX[key]]
+	-- The game's Vector also reads as v[1], v[2], v[3] (Fu.GetDistance does).
+	local axis = key == 1 and "x" or (key == 2 and "y" or (key == 3 and "z" or nil))
+	if data ~= nil and axis ~= nil then
+		return data[axis]
 	end
 	local method = VectorMethods[key]
 	if method == nil then
