@@ -2285,31 +2285,16 @@ function X.SkillsComplement()
 	isAttacking = Fu.IsAttacking(bot)
 	mpRatio = Fu.GetMP(bot)
 	phaseShiftDesire = X.ConsiderPhaseShift()
+	-- No shift wanted: no hold asked for either (it would hold her still with no order).
+	if phaseShiftDesire <= 0 then
+		bot._phaseWantHoldUntil = nil
+	end
 	-- Hold first, cast one frame later (game 055: 12 of 33 shifts held the full duration; 20 ended after
 	-- 0.03-0.17s, in retreat or attack mode). For Puck both modes are Valve's own: our retreat file has no Think
 	-- and our attack mode only replaces Valve's for a few heroes, so neither can be paused by the cast hold, and
 	-- their Think replaced the cast order. The outpost mode's hold (desire 1.5, Think gives no order) is asked for
 	-- first; the cast goes out once it is the active mode, or when the wait (EscapeRules.PhaseMaxWait) runs out.
 	local outpostMode = BOT_MODE_OUTPOST or 26
-	-- A why=hero wait from Valve's retreat mode keeps its decision once the hold it asked for is the active mode: the
-	-- hold turns Fu.IsRetreating off, and with it the reason (EscapeRules.KeepPhaseWant, game 215 t=3366/3871/4974).
-	local keptWant = false
-	if
-		phaseShiftDesire <= 0
-		and bot._phaseWantAt ~= nil
-		and phaseShiftAbility:IsFullyCastable()
-		and EscapeRules.KeepPhaseWant(
-			bot._phaseWantWhy,
-			bot._phaseWantMode,
-			BOT_MODE_RETREAT,
-			EscapeRules.PhaseWantFresh(DotaTime() - bot._phaseWantAt, bot._phaseWantMaxWait),
-			bot:GetActiveMode() == outpostMode
-		)
-	then
-		phaseShiftDesire = BOT_ACTION_DESIRE_HIGH
-		X.phaseWhy = bot._phaseWantWhy
-		keptWant = true
-	end
 	-- Game 064: two casts went out after the 0.2s wait in attack mode and broke at 0.1s; the outpost GetDesire had
 	-- last run 0.27-0.3s earlier (hold-left age=0.30/0.33, hold-desire=0.00), so the hold had not been asked yet.
 	-- The wait is EscapeRules.PhaseMaxWait: a dodge can't wait (the disjoint on cast is the point, 0.2s); a low-HP
@@ -2332,6 +2317,8 @@ function X.SkillsComplement()
 	-- A close dodge casts in this think only once the hold is up, or when the hit is too close to wait
 	-- (EscapeRules.PhaseDodgeNow); the hold was asked for when the stun was first seen (X.AskDodgeHold).
 	local castNow = EscapeRules.PhaseDodgeNow(dodgeTti, bot:GetActiveMode() == outpostMode)
+	-- What was left of the last think's hold ask, before this think renews it (the cast line's ask-left=).
+	local askLeft = bot._phaseWantHoldUntil ~= nil and bot._phaseWantHoldUntil - DotaTime() or -1
 	if phaseShiftDesire > 0 and not castNow then
 		local now = DotaTime()
 		-- The hold is asked for on every think of the wait (mode_outpost_generic.lua reads bot._phaseWantHoldUntil),
@@ -2420,10 +2407,10 @@ function X.SkillsComplement()
 				orbFirst,
 				-- Seconds since the dodge hold was asked for (X.AskDodgeHold), -1 when it was not.
 				DotaTime() < (bot._phaseHoldAskUntil or -1) and DotaTime() - (bot._phaseHoldAskAt or DotaTime()) or -1,
-				-- What was left of the wait's hold ask (bot._phaseWantHoldUntil) as the order went out, -1 when none.
-				bot._phaseWantHoldUntil ~= nil and bot._phaseWantHoldUntil - DotaTime() or -1,
-				-- The wait's decision kept under the hold (EscapeRules.KeepPhaseWant).
-				tostring(keptWant)
+				-- What was left of the last think's hold ask (bot._phaseWantHoldUntil), -1 when none.
+				askLeft,
+				-- A retreat reason read under the hold its wait asked for (X.PhaseWantKept).
+				tostring(X.phaseKept == true)
 			)
 		)
 		-- The dodge's result= is printed once the order is seen to start or fail (X.ConfirmPhaseOrder).
@@ -3304,6 +3291,7 @@ function X.ConsiderWaningRift()
 end
 function X.ConsiderPhaseShift()
 	X.phaseWhy = "hero"
+	X.phaseKept = false
 	if not phaseShiftAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -3428,7 +3416,11 @@ function X.ConsiderPhaseShift()
 		end
 		return BOT_ACTION_DESIRE_HIGH
 	end
-	if isRetreating then
+	-- The retreat reasons are read under the hold too when a retreat wait asked for it (X.PhaseWantKept): the hold
+	-- is not Valve's retreat mode, so Fu.IsRetreating is off there (game 215, t=3366 / 3871 / 4974). The vetoes above
+	-- (Assassinate hold, move out) still come first.
+	local keptWant = not isRetreating and X.PhaseWantKept()
+	if isRetreating or keptWant then
 		-- Phase only to wait out a short blink lockout (damage puts Blink on a 3s cooldown) with an enemy
 		-- near: a READY blink (cooldown 0) also passed "< duration", so Puck stood in Phase Shift
 		-- instead of blinking away. The build buys Overwhelming Blink, so look for it too.
@@ -3443,6 +3435,7 @@ function X.ConsiderPhaseShift()
 			and blinkItem:GetCooldownTimeRemaining() < duration
 			and bot:WasRecentlyDamagedByAnyHero(1.0)
 		then
+			X.phaseKept = keptWant
 			return BOT_ACTION_DESIRE_HIGH
 		end
 		local linearProjectiles = GetLinearProjectiles()
@@ -3454,6 +3447,7 @@ function X.ConsiderPhaseShift()
 				and projectile.ability:GetName() == "puck_illusory_orb"
 			then
 				if GetUnitToLocationDistance(bot, projectile.location) < 300 then
+					X.phaseKept = keptWant
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -3471,6 +3465,21 @@ function X.ConsiderPhaseShift()
 		return BOT_ACTION_DESIRE_HIGH
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- A why=hero Phase Shift wait started in Valve's retreat mode, still fresh, with the hold it asked for now the active
+-- mode (EscapeRules.KeepPhaseWant): ConsiderPhaseShift reads its retreat reasons there too.
+function X.PhaseWantKept()
+	local wantAt = bot._phaseWantAt
+	if wantAt == nil then
+		return false
+	end
+	return EscapeRules.KeepPhaseWant(
+		bot._phaseWantWhy,
+		bot._phaseWantMode,
+		BOT_MODE_RETREAT,
+		EscapeRules.PhaseWantFresh(DotaTime() - wantAt, bot._phaseWantMaxWait),
+		bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
+	)
 end
 function X.ConsiderEtherealJaunt()
 	if not etherealJauntAbility:IsFullyCastable() then

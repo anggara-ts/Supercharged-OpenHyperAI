@@ -632,15 +632,16 @@ EscapeRules.HOLD_ASK_KINDS = { stun = true, hook = true }
 function EscapeRules.AsksDodgeHold(why)
 	return EscapeRules.HOLD_ASK_KINDS[why] == true
 end
--- Keep a Phase Shift wait's decision once the hold it asked for is the active mode (game 215: t=3366, 3871, 4974).
+-- How long one think of a wait keeps the hold asked for: past the next desire read (about every 0.33s, game 085
+-- [SHy-PERFSUM]: 961 outpost.GetDesire calls in 300s).
+EscapeRules.PHASE_WANT_ASK = 0.5
+-- Read a Phase Shift wait's retreat reasons (Blink on its damage lockout, her own Orb within 300) under the hold it
+-- asked for too, once that hold is the active mode (game 215: t=3366, 3871, 4974). The reasons are checked again.
 -- A why=hero shift wanted in Valve's retreat mode (her own Orb within 300, or Blink on its damage lockout) reads
 -- Fu.IsRetreating, which only Valve's retreat mode makes true. The hold took the frame, the reason went off, nothing
 -- cast; the ask ran out, the retreat mode came back and the wait's timeout cast the shift there (waited=0.57-0.67,
 -- via=timeout), which the retreat Think broke after 0.03-0.10s. A dodge or low-HP want reads the threat or her HP,
--- not the mode, so it is not kept.
--- How long one think of a wait keeps the hold asked for: past the next desire read (about every 0.33s, game 085
--- [SHy-PERFSUM]: 961 outpost.GetDesire calls in 300s).
-EscapeRules.PHASE_WANT_ASK = 0.5
+-- not the mode, so it needs no keeping.
 function EscapeRules.KeepPhaseWant(wantWhy, wantMode, retreatMode, fresh, holdActive)
 	return fresh == true and holdActive == true and tostring(wantWhy) == "hero" and wantMode == retreatMode
 end

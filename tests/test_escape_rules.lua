@@ -462,6 +462,7 @@ T.test("puck: the escape helpers run on the stub", function()
 		"EscapeRiftWanted",
 		"AskDodgeHold",
 		"ConfirmPhaseOrder",
+		"PhaseWantKept",
 		"ExitOrbJaunt",
 		"ConsiderIllusoryOrbRaw",
 		"CastHoldTick",
