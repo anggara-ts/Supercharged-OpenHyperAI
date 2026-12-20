@@ -134,39 +134,6 @@ function MapObjectives.GetWisdomShrineLocations()
 	}, nil
 end
 
--- The shrine nearest loc and its ability_xp_fountain state (#32, game 039: does the XP wait at the shrine after the
--- mark until someone takes it?). Game data (7.42 pak01 npc_abilities.txt): ability_xp_fountain has AbilityCharges 1,
--- radius 300, countdown_time 3. Whether the bot API reads the charge has not been tested: "?" when it can't.
--- Returns "charges=<n|?> cd=<s|?>".
-function MapObjectives.WisdomShrineState(loc)
-	local best, bestDist = nil, 1200
-	for _, unit in ipairs(ScanUnits(cachedWisdom, "npc_dota_xp_fountain")) do
-		if unit ~= nil and not unit:IsNull() then
-			local d = GetUnitToLocationDistance(unit, loc)
-			if d < bestDist then
-				best, bestDist = unit, d
-			end
-		end
-	end
-	local charges, cooldown = "?", "?"
-	if best ~= nil then
-		local okA, ability = pcall(function()
-			return best:GetAbilityByName("ability_xp_fountain")
-		end)
-		if okA and ability ~= nil then
-			local okC, c = pcall(function()
-				return ability:GetCurrentCharges()
-			end)
-			local okD, cd = pcall(function()
-				return ability:GetCooldownTimeRemaining()
-			end)
-			charges = okC and tostring(c) or "?"
-			cooldown = okD and type(cd) == "number" and string.format("%.0f", cd) or "?"
-		end
-	end
-	return string.format("charges=%s cd=%s", charges, cooldown)
-end
-
 function MapObjectives.PickClosestLocation(bot, locations)
 	local best = nil
 	local bestDist = 99999
@@ -2285,7 +2252,7 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 				pcall(
 					print,
 					string.format(
-						"[SHy-WISDOM] t=%.0f %s %s xp=+%d min=%d lvlup=%s stood=%.1f late=%.0f %s",
+						"[SHy-WISDOM] t=%.0f %s %s xp=+%d min=%d lvlup=%s stood=%.1f late=%.0f",
 						now,
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 						-- covered: stood the countdown out with a gain under min (the shrine's payout can't be read)
@@ -2294,8 +2261,7 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 						RuneRules.WISDOM_BIG_XP,
 						leveled and "yes" or "no",
 						now - bot._wisdomStandSince,
-						now - mark,
-						MapObjectives.WisdomShrineState(loc)
+						now - mark
 					)
 				)
 				bot._wisdomStandSince = nil
