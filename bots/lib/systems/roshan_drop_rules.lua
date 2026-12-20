@@ -296,4 +296,41 @@ function RoshanDropRules.AsideHoldWhy(o)
 	return nil
 end
 
+-- Game 215, 77:04 and 63:44: two bots put down a Magic Wand next to each other at the pit (one for a Cheese, one for
+-- the Aegis). The fetch matched the ground by name and place only, so Techies picked up Bloodseeker's Wand as well as
+-- his own (`drop-foreign item=item_magic_wand owner=bloodseeker slot=8`), and Bloodseeker's was lost
+-- (`room lost magic_wand why=no-room`). A ground item is this bot's to fetch when it is the very handle it put down,
+-- or its owner is this bot or unknown; another player's item of the same name is left alone.
+-- o: { sameHandle, ownerPid (number or nil), botPid }.
+function RoshanDropRules.OwnDrop(o)
+	o = o or {}
+	if o.sameHandle then
+		return true
+	end
+	if type(o.ownerPid) ~= "number" or type(o.botPid) ~= "number" or o.ownerPid < 0 then
+		return true
+	end
+	return o.ownerPid == o.botPid
+end
+
+-- Is an item put down at the pit back in the bag? By count, not by name: a bot that still holds (or picked up)
+-- another copy of that name read "back" while its own lay on the ground (game 215, Techies' two Wands).
+-- countBefore: copies of the name in slots 0-8 before the drop (nil reads as 1); countNow: copies now.
+function RoshanDropRules.BackInBag(countBefore, countNow)
+	return (countNow or 0) >= math.max(1, countBefore or 1)
+end
+
+-- Who takes a Cheese or a Refresher Shard: 1 a core with a free main slot, 2 a support with one, 3 anyone with a
+-- full main row (an item goes down for it), 4 last: the Aegis holder or a bot with items still on the ground from
+-- the put-aside (game 215, 77:07-77:12: Bloodseeker took the Aegis, then the Shard and the Cheese, put down Blade
+-- Mail and Sange and Yasha for them, and lost his Wand: four items shuffled in 12 s).
+-- o: { mainFree (bool), pos (1-5), busy (bool) }.
+function RoshanDropRules.ConsumableTier(o)
+	o = o or {}
+	if not o.mainFree then
+		return o.busy and 4 or 3
+	end
+	return (o.pos or 3) <= 3 and 1 or 2
+end
+
 return RoshanDropRules

@@ -616,3 +616,46 @@ T.test("roshan drop: an ally with no room is left out of the Banner claim", func
 	team[1]._items[8] = nil
 	T.eq(Item.RoshanHasRoom(team[1]), true, "slot 8 free")
 end)
+
+T.test("roshan drop: another player's item of the same name at the pit is not fetched", function()
+	-- Game 215, 77:04-77:15: Techies and Bloodseeker each put a Magic Wand down at the pit; Techies' fetch matched
+	-- by name and place, took Bloodseeker's too, and Bloodseeker lost his (`room lost magic_wand why=no-room`).
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_aegis")
+	Stub.time = 2294
+	Item.TryPickupRoshanDrop(unit)
+	world.land()
+	Item.TryPickupRoshanDrop(unit)
+	world.land()
+	T.eq(unit:FindItemSlot("item_aegis") >= 0, true, "the Aegis is in the bag")
+	-- An ally's Wand lands next to ours, listed first.
+	local ally = { _pid = 7 }
+	function ally:GetPlayerID()
+		return self._pid
+	end
+	function ally:GetUnitName()
+		return "npc_dota_hero_bloodseeker"
+	end
+	local foreign = {
+		GetName = function()
+			return "item_magic_wand"
+		end,
+		IsNull = function()
+			return false
+		end,
+	}
+	table.insert(world.ground, 1, { item = foreign, owner = ally, location = unit:GetLocation() })
+	Stub.time = Stub.time + 1.5
+	for _ = 1, 3 do
+		Item.TryPickupRoshanDrop(unit)
+		Stub.time = Stub.time + 0.1
+	end
+	T.eq(world.orders[#world.orders], "pick item_magic_wand", "picks up a Wand")
+	T.ok(world.pending ~= nil and world.pending.item ~= foreign, "its own, not the ally's")
+	T.eq(world.printed("room skip%-other magic_wand owner=bloodseeker"), 1, "the skip is logged once")
+	world.land()
+	Stub.time = Stub.time + 1.5
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.printed("room picked%-up magic_wand why=gone"), 1, "and it is back")
+	T.eq(world.ground[1].item, foreign, "the ally's Wand stays on the ground")
+end)

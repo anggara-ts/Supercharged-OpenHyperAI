@@ -353,3 +353,32 @@ T.test("aegis rules: aside return holds until the Aegis was held or the claim en
 	)
 	T.eq(R.AsideHoldWhy({ forAegis = false, hadAegis = false, slot = 4, claiming = true }), nil, "not an Aegis aside")
 end)
+
+T.test("aegis rules: a ground item is fetched when it is the handle put down, ours, or of unknown owner", function()
+	-- Game 215: Techies and Bloodseeker put down a Magic Wand each at the pit; Techies took both.
+	local R = rules()
+	T.eq(R.OwnDrop({ sameHandle = true, ownerPid = 7, botPid = 3 }), true, "the very handle it put down")
+	T.eq(R.OwnDrop({ ownerPid = 3, botPid = 3 }), true, "owned by this bot")
+	T.eq(R.OwnDrop({ ownerPid = 7, botPid = 3 }), false, "another player's Wand next to it")
+	T.eq(R.OwnDrop({ ownerPid = nil, botPid = 3 }), true, "owner unknown")
+	T.eq(R.OwnDrop({ ownerPid = -1, botPid = 3 }), true, "no owner")
+end)
+
+T.test("aegis rules: back in the bag counts the copies of the name", function()
+	local R = rules()
+	T.eq(R.BackInBag(1, 1), true, "one Wand put down, one in the bag again")
+	T.eq(R.BackInBag(2, 1), false, "two before, one still on the ground")
+	T.eq(R.BackInBag(2, 2), true, "both back")
+	T.eq(R.BackInBag(nil, 1), true, "no count recorded: one is enough (old entries)")
+	T.eq(R.BackInBag(1, 0), false, "not in the bag")
+end)
+
+T.test("aegis rules: Cheese and Shard go to a free main slot first, the Aegis holder last", function()
+	-- Game 215, 77:07-77:12: Bloodseeker took the Aegis, then the Shard and the Cheese, and lost his Wand.
+	local R = rules()
+	T.eq(R.ConsumableTier({ mainFree = true, pos = 1 }), 1, "a core with a free main slot")
+	T.eq(R.ConsumableTier({ mainFree = true, pos = 5 }), 2, "a support with one")
+	T.eq(R.ConsumableTier({ mainFree = false, pos = 2 }), 3, "a full main row")
+	T.eq(R.ConsumableTier({ mainFree = false, pos = 1, busy = true }), 4, "the Aegis holder with a full main row")
+	T.eq(R.ConsumableTier({ mainFree = true, pos = 1, busy = true }), 1, "a free main slot still goes first")
+end)

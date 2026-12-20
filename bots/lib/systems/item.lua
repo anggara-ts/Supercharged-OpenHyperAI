@@ -1638,10 +1638,12 @@ end
 local function RoshanDropTier(hero, kind)
 	local pos = Role.GetPosition(hero) or 3
 	if kind == "consumable" then
-		if Item.GetEmptyNonBackpackInventoryAmount(hero) <= 0 then
-			return 3
-		end
-		return pos <= 3 and 1 or 2
+		-- The Aegis holder and a bot still fetching what it put down go last (RoshanDropRules.ConsumableTier).
+		return RoshanDropRules.ConsumableTier({
+			mainFree = Item.GetEmptyNonBackpackInventoryAmount(hero) > 0,
+			pos = pos,
+			busy = Item.HasItem(hero, "item_aegis") or (hero._roshReturn ~= nil and #hero._roshReturn > 0),
+		})
 	end
 	if pos >= 4 then
 		return 1
@@ -1917,7 +1919,7 @@ function Item.ShouldClaimRoshanDrop(bot, loc, itemName)
 	if kind == "aegis" then
 		return Item.AegisClaim(loc) == bot
 	end
-	local tiers = kind == "consumable" and { 1, 2, 3 } or { 1, 2 }
+	local tiers = kind == "consumable" and { 1, 2, 3, 4 } or { 1, 2 }
 	local function closest(tier, maxDist)
 		local best, bestDist, bestId = nil, maxDist, math.huge
 		local players = GetTeamPlayers(GetTeam())
@@ -2044,6 +2046,42 @@ local function AegisStillInPlay(bot)
 	end
 	return DotaTime() - (state.lastSeen or -99) <= 5
 end
+-- Copies of an item name in slots 0-8.
+function Item.CountNameInBag(bot, name)
+	local count = 0
+	for slot = 0, 8 do
+		local item = bot:GetItemInSlot(slot)
+		if item ~= nil and item:GetName() == name then
+			count = count + 1
+		end
+	end
+	return count
+end
+-- May the bot fetch this ground item as the one it put down (RoshanDropRules.OwnDrop)? Another player's item is
+-- skipped, with one [SHy-ROSH] room skip-other line per entry.
+function Item.RoshanOwnDrop(bot, entry, drop)
+	local ownerPid = type(drop.playerid) == "number" and drop.playerid or nil
+	if ownerPid == nil and drop.owner ~= nil and (drop.owner.IsNull == nil or not drop.owner:IsNull()) then
+		local ok, pid = pcall(function()
+			return drop.owner:GetPlayerID()
+		end)
+		ownerPid = ok and pid or nil
+	end
+	local own = RoshanDropRules.OwnDrop({
+		sameHandle = entry.item ~= nil and drop.item == entry.item,
+		ownerPid = ownerPid,
+		botPid = bot:GetPlayerID(),
+	})
+	if not own and not entry.skipOtherLogged then
+		entry.skipOtherLogged = true
+		local ownerName = "-"
+		if drop.owner ~= nil and (drop.owner.IsNull == nil or not drop.owner:IsNull()) then
+			ownerName = HeroShort(drop.owner)
+		end
+		RoshanRoomLog(bot, "skip-other", entry.name, string.format(" owner=%s", ownerName))
+	end
+	return own
+end
 -- The dropped item to fetch next, as an entry of GetDroppedItemList, or nil. Entries that are done leave the
 -- list here: back in the bag (picked-up), gone from the ground, out of time, or no room for it (why=no-room).
 -- An Aegis aside that never left a main slot is not "picked-up" (match 9142687804): keep it for drop-again.
@@ -2069,8 +2107,13 @@ local function RoshanReturnTarget(bot)
 				and math.abs(drop.location.x - entry.location.x) <= 300
 				and math.abs(drop.location.y - entry.location.y) <= 300
 			then
-				found = drop
-				break
+				-- Not another player's item of the same name next to it (game 215: two Wands at the pit).
+				if Item.RoshanOwnDrop(bot, entry, drop) then
+					found = drop
+					if drop.item == entry.item then
+						break
+					end
+				end
 			end
 		end
 		local age = DotaTime() - entry.at
@@ -2082,7 +2125,10 @@ local function RoshanReturnTarget(bot)
 			aegisOnGround = aegisOnGround,
 			claiming = claiming,
 		})
-		local back = found == nil and age > 1 and slot >= 0
+		local back = found == nil
+			and age > 1
+			and slot >= 0
+			and RoshanDropRules.BackInBag(entry.countBefore, Item.CountNameInBag(bot, entry.name))
 		if holdWhy ~= nil then
 			-- Still making room for the Aegis: do not clear (failed drop looks like "back in the bag"), and do not
 			-- fetch the aside item until the Aegis is held (pick Aegis first).
@@ -2413,7 +2459,9 @@ local function RoshanFetchRoom(bot, itemName)
 	return "wait"
 end
 local function RoshanRemember(bot, item, fields)
-	local entry = { name = item:GetName(), at = DotaTime(), location = bot:GetLocation() }
+	local entry = { name = item:GetName(), at = DotaTime(), location = bot:GetLocation(), item = item }
+	-- Copies of the name before the drop: "back in the bag" counts them (RoshanDropRules.BackInBag).
+	entry.countBefore = Item.CountNameInBag(bot, entry.name)
 	-- The main slot it leaves: a backpack item the engine moves into it is dropped next, not another main item
 	-- (TryPickupRoshanDrop, drop-again why=refilled).
 	local slot = bot:FindItemSlot(entry.name)
@@ -2649,7 +2697,7 @@ function Item.TryPickupRoshanDrop(bot)
 				bestDist,
 				(bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1),
 				bot:GetActiveMode() or -1
-			)
+			) .. (kind == "consumable" and string.format(" tier=%d", RoshanDropTier(bot, kind)) or "")
 		)
 		if kind == "aegis" then
 			-- Never sold while it waits for the Aegis to end (CDOTA_Bot_Script:ActionImmediate_SellItem in
