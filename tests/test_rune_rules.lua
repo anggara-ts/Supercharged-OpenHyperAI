@@ -1095,6 +1095,8 @@ T.test("rune mode: the contest rule, the river memory and the power check are wi
 	T.ok(src:find("rune-check-skip spot=%d why=checked-by=%s", 1, true) ~= nil, "checked-by skip log")
 	T.ok(src:find("rune-check-walk spot=%d", 1, true) ~= nil, "walk-on-missing log")
 	T.ok(src:find('doing("spot-check")', 1, true) ~= nil, "Think walks the spot check")
+	T.ok(src:find('doing("spot-check-hold")', 1, true) ~= nil, "Think stands on the spot for the item mode")
+	T.ok(src:find("RuneRules.SPOT_CHECK_HOLD_DESIRE", 1, true) ~= nil, "the hold desire")
 	T.ok(src:find("or powerCheckHere)", 1, true) ~= nil, "Think walks onto the spot during a power check")
 	T.ok(src:find("river-memory spot=%d", 1, true) ~= nil, "river memory log")
 	local checkAt = src:find("pcall(RuneMode.PowerCheckDesire)", 1, true)

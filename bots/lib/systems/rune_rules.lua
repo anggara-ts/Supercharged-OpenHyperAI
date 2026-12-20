@@ -1116,6 +1116,10 @@ function RuneRules.KeepWalkOnMissing(isRiver, missing, dist, check)
 end
 RuneRules.SPOT_CHECK_FOR = 8
 RuneRules.SPOT_CHECK_DESIRE = 0.7
+-- A river bounty or water rune found up on the check: stand on it SPOT_CHECK_HOLD s at SPOT_CHECK_HOLD_DESIRE for
+-- Valve's item mode (0.90 beats it), as the river-return hold (0.60) does.
+RuneRules.SPOT_CHECK_HOLD = 4
+RuneRules.SPOT_CHECK_HOLD_DESIRE = 0.6
 RuneRules.SPOT_CHECK_RANGE = 1600
 
 -- A river rune our team saw lying and walked away from (#32, game 213: the Dire left the horn bounty up at 0:08 to

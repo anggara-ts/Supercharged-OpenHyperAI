@@ -1022,7 +1022,12 @@ function RuneMode.RiverBountyReturn()
 	if now > spawn + RIVER_RETURN_GIVE_UP then
 		return nil
 	end
-	-- Every bot's sighting counts for the team's memory, a fighting one's too (it left the rune to fight).
+	-- Every bot's sighting counts for the team's memory, a fighting one's too (it left the rune to fight); twice a
+	-- second per bot, and a return starts on such a think.
+	if now < (bot._riverSightAt or -999) then
+		return nil
+	end
+	bot._riverSightAt = now + 0.5
 	local knownUp = {}
 	for _, id in ipairs({ RUNE_POWERUP_1, RUNE_POWERUP_2 }) do
 		knownUp[id] = RiverRuneSeenUp(id, spawn)
@@ -2403,9 +2408,20 @@ function Think()
 		doing("water-hold")
 		return
 	end
+	-- A spot check walk (RuneMode.SpotCheckDesire); one GetDesire did not see for a while is dropped.
+	if
+		bot._spotCheck ~= nil
+		and DotaTime() - bot._spotCheck.t0 > RuneRules.SPOT_CHECK_FOR + RuneRules.SPOT_CHECK_HOLD + 1
+	then
+		bot._spotCheck = nil
+	end
 	if bot._spotCheck ~= nil then
-		bot:Action_MoveToLocation(bot._spotCheck.loc)
-		doing("spot-check")
+		if GetUnitToLocationDistance(bot, bot._spotCheck.loc) > 60 then
+			bot:Action_MoveToLocation(bot._spotCheck.loc)
+			doing("spot-check")
+		else
+			doing("spot-check-hold")
+		end
 		return
 	end
 	if bot._riverReturn ~= nil then
@@ -3273,8 +3289,14 @@ function RuneMode.NoteLaneDefer()
 	bot._laneDeferLogAt = now + 10
 	pcall(print, string.format("[SHy-RUNE] %s t=%.0f lane-busy defer", HeroTag(), now))
 end
+RuneMode.checkKeys = {}
 function RuneMode.CheckKey(id)
-	return GetTeam() .. ":" .. id
+	local key = RuneMode.checkKeys[id]
+	if key == nil then
+		key = GetTeam() .. ":" .. id
+		RuneMode.checkKeys[id] = key
+	end
+	return key
 end
 function RuneMode.HeroName()
 	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
@@ -3306,13 +3328,15 @@ function RuneMode.NoteRuneChecks()
 				pcall(
 					print,
 					string.format(
-						"[SHy-RUNE] t=%.0f %s rune-check spot=%d cycle=%d found=%s by=%s",
+						"[SHy-RUNE] t=%.0f %s rune-check spot=%d cycle=%d found=%s by=%s type=%s vis=%d",
 						now,
 						RuneMode.HeroName(),
 						id,
 						cycle,
 						tostring(found),
-						RuneMode.HeroName()
+						RuneMode.HeroName(),
+						tostring(GetRuneType(id)),
+						IsLocationVisible(GetRuneSpawnLocation(id)) and 1 or 0
 					)
 				)
 			end
@@ -3347,6 +3371,7 @@ end
 -- made there (its own on arrival or an ally's), the spot reads up again from afar (the pick-up rules take over), or
 -- it is in danger.
 --   [SHy-RUNE] t= <hero> rune-check-walk spot= dist= cycle=   /   rune-check-walk-end why= spot= dist= took=
+--   (why=found-up|found-empty|found-taken|held|reads-up|enemy-closer|timeout|danger)
 function RuneMode.SpotCheckDesire()
 	local now = DotaTime()
 	local walk = bot._spotCheck
@@ -3360,10 +3385,12 @@ function RuneMode.SpotCheckDesire()
 		local dist = GetUnitToLocationDistance(bot, loc)
 		local cycle = math.floor(now / RuneCycle(target.id)) * RuneCycle(target.id)
 		local check = RuneRules.CheckThisCycle(RuneRules.runeChecks, RuneMode.CheckKey(target.id), cycle)
+		-- Not when a visible enemy hero is closer to the spot: he most likely just took it.
 		if
 			dist > RuneRules.SPOT_CHECK_RANGE
 			or RuneMode.InDanger()
 			or not RuneRules.KeepWalkOnMissing(true, true, dist, check)
+			or RuneRules.EnemyCloser(dist, RuneMode.EnemyDistsTo(loc))
 		then
 			return nil
 		end
@@ -3383,18 +3410,28 @@ function RuneMode.SpotCheckDesire()
 	end
 	local dist = GetUnitToLocationDistance(bot, walk.loc)
 	local check = RuneRules.CheckThisCycle(RuneRules.runeChecks, RuneMode.CheckKey(walk.id), walk.cycle)
+	-- A river bounty or water rune can't be ordered picked up (UnpickableRiverRune): on finding one, stand on the spot
+	-- for Valve's item mode (as the river-return hold does) until it is taken or SPOT_CHECK_HOLD s pass.
+	local unpickable = UnpickableRiverRune(walk.id)
 	local why = nil
 	if RuneMode.InDanger() then
 		why = "danger"
-	elseif now - walk.t0 > RuneRules.SPOT_CHECK_FOR then
+	elseif now - walk.t0 > RuneRules.SPOT_CHECK_FOR + (walk.holdAt ~= nil and RuneRules.SPOT_CHECK_HOLD or 0) then
 		why = "timeout"
-	elseif check ~= nil and check.at >= walk.t0 then
+	elseif check ~= nil and check.at >= walk.t0 and not (check.found == "up" and unpickable) then
 		why = "found-" .. tostring(check.found)
-	elseif dist > RuneRules.SPOT_CHECK_NEAR and GetRuneStatus(walk.id) == RUNE_STATUS_AVAILABLE then
+	elseif check ~= nil and check.at >= walk.t0 then
+		walk.holdAt = walk.holdAt or now
+		if now - walk.holdAt > RuneRules.SPOT_CHECK_HOLD then
+			why = "held"
+		end
+	elseif dist > RuneRules.SPOT_CHECK_NEAR and GetRuneStatus(walk.id) == RUNE_STATUS_AVAILABLE and not unpickable then
 		why = "reads-up"
+	elseif RuneRules.EnemyCloser(dist, RuneMode.EnemyDistsTo(walk.loc)) then
+		why = "enemy-closer"
 	end
 	if why == nil then
-		return RuneRules.SPOT_CHECK_DESIRE
+		return walk.holdAt ~= nil and RuneRules.SPOT_CHECK_HOLD_DESIRE or RuneRules.SPOT_CHECK_DESIRE
 	end
 	bot._spotCheck = nil
 	pcall(
