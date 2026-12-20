@@ -111,6 +111,8 @@ end
 -- both teams (TormentorRules.lateLogAt: `require` caches this module once for every bot). Returns true when due.
 TormentorRules.LATE_LOG_GAP = 20
 TormentorRules.lateLogAt = {}
+-- The same stamps for the assume-wait line (X.AssumeUp).
+TormentorRules.assumeLogAt = {}
 function TormentorRules.LateLogDue(stamps, team, key, now)
 	local last = stamps[team]
 	if last ~= nil and (last.key == key or now - last.at < TormentorRules.LATE_LOG_GAP) then
@@ -123,17 +125,53 @@ end
 -- Assume the Tormentor is up without a sighting (#495, game 215). The call starts only once a teammate has seen it
 -- alive (within 350 of the spot), and the lone scout that goes to look needs the closest bot to be free (game 215:
 -- 31-39 min `not-ready why=unseen`, games 200-215: `scout=far|not-closest|none`), so it could stay unseen all game.
--- upAt: when it should be back (first spawn, or our last kill / empty sighting plus the respawn time). Once it has been
--- unseen for one more respawn interval after that, it is assumed up: even if the enemy killed it meanwhile, it is
--- back by then unless killed again. A wrong guess ends at the spot: the first bot there that sees no Tormentor writes
--- the kill time, which ends the call for the team (X.IsTormentorAlive). The minutes are the mode's own values (first
--- spawn 20, 10 in Turbo; respawn 10, 5 in Turbo; unverified against the game data).
-function TormentorRules.AssumedUp(now, killTime, firstSpawnMinutes, respawnMinutes)
+-- upAt: when it should be back (first spawn, or our last kill / empty sighting plus the respawn time). ASSUME_GRACE
+-- seconds after that (the scout's chance to look first) it is assumed up; only an enemy take since then makes the
+-- guess wrong. A wrong guess ends at the spot: the first bot there that sees no Tormentor writes the kill time, which
+-- ends the call for the team (X.IsTormentorAlive). lastBlankEnd: the team's last assumed call that ended without a
+-- sighting (nil: none); no new guess for ASSUME_RETRY seconds after it, so a call that times out on the walk does not
+-- restart at every retry. The minutes are the mode's own values (first spawn 20, 10 in Turbo; respawn 10, 5 in Turbo;
+-- unverified against the game data); ASSUME_GRACE and ASSUME_RETRY are choices.
+TormentorRules.ASSUME_GRACE = 60
+TormentorRules.ASSUME_RETRY = 180
+function TormentorRules.AssumedUp(now, killTime, firstSpawnMinutes, respawnMinutes, lastBlankEnd)
+	if lastBlankEnd ~= nil and now - lastBlankEnd < TormentorRules.ASSUME_RETRY then
+		return false
+	end
 	local upAt = firstSpawnMinutes * 60
 	if (killTime or 0) > 0 then
 		upAt = math.max(upAt, killTime + respawnMinutes * 60)
 	end
-	return now >= upAt + respawnMinutes * 60
+	return now >= upAt + TormentorRules.ASSUME_GRACE
+end
+
+-- What keeps an assumed call from starting (nil: nothing): the checks the call makes next (the mode's do_tormentor
+-- branch), so a guess is not made when nobody could go, which would end in the 60s timeout:
+--   levels / damage  the team level bar (TormentorRules.LevelsReady) / right-click damage (X.IsGoodRighClickDamage)
+--   human            a human ally: the call waits for his ping or his sighting, so nothing is assumed for his team
+--   allies           the first take needs all 5 alive; a later one 3 alive with 2 cores (the mode's ally bar)
+--   health           an alive bot under half HP (X.IsTeamHealthy)
+function TormentorRules.AssumeBlockWhy(levelsOk, damageOk, humanAlly, killTime, aliveAllies, aliveCores, teamHealthy)
+	if not levelsOk then
+		return "levels"
+	end
+	if not damageOk then
+		return "damage"
+	end
+	if humanAlly then
+		return "human"
+	end
+	if (killTime or 0) == 0 then
+		if (aliveAllies or 0) < 5 then
+			return "allies"
+		end
+	elseif (aliveAllies or 0) < 3 or (aliveCores or 0) < 2 then
+		return "allies"
+	end
+	if not teamHealthy then
+		return "health"
+	end
+	return nil
 end
 
 -- How an assumed call ended, for the assumed-end line: "taken" (a take line printed after the assumption), "seen" (a

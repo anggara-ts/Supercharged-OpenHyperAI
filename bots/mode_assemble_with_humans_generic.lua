@@ -741,13 +741,52 @@ function X.LogLate(reason)
 	)
 end
 -- Assume the Tormentor is up (#495, TakeRules.AssumedUp): called in the spawn branch of GetDesireHelper, after the level
--- bar and the right-click damage are known. No sighting since one respawn interval after it should be back: the call
--- starts as if a teammate had seen it (`bot.tormentor_state`, which the team copies). Logs `assumed-up` once.
+-- bar and the right-click damage are known. No sighting by TakeRules.ASSUME_GRACE seconds after it should be back, and
+-- nothing that stops the call next (TakeRules.AssumeBlockWhy): the call starts as if a teammate had seen it
+-- (`bot.tormentor_state`, which the team copies). Logs `assumed-up` once, and `assume-wait why=` once per team when the
+-- time has come but a check stops it (when the why changes, at most every 20s).
 function X.AssumeUp(coreLevel, suppLevel, damageOk, firstSpawnMinutes, respawnMinutes)
-	if bot.tormentor_state == true or not damageOk or not X.TakeRules.LevelsReady(coreLevel, suppLevel) then
+	if bot.tormentor_state == true then
 		return
 	end
-	if not X.TakeRules.AssumedUp(DotaTime(), bot.tormentor_kill_time, firstSpawnMinutes, respawnMinutes) then
+	local lastBlankEnd = nil
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member.tormentor_assume_blank_end ~= nil then
+			lastBlankEnd = math.max(lastBlankEnd or -math.huge, member.tormentor_assume_blank_end)
+		end
+	end
+	if
+		not X.TakeRules.AssumedUp(DotaTime(), bot.tormentor_kill_time, firstSpawnMinutes, respawnMinutes, lastBlankEnd)
+	then
+		return
+	end
+	local why = X.TakeRules.AssumeBlockWhy(
+		X.TakeRules.LevelsReady(coreLevel, suppLevel),
+		damageOk,
+		hasHumanAlly,
+		bot.tormentor_kill_time,
+		Fu.GetNumOfAliveHeroes(false),
+		Fu.GetAliveAllyCoreCount(),
+		X.IsTeamHealthy()
+	)
+	if why ~= nil then
+		if X.TakeRules.LateLogDue(X.TakeRules.assumeLogAt, GetTeam(), why, DotaTime()) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s assume-wait why=%s coreAvg=%.1f suppAvg=%.1f damage=%.0f alive=%d killTime=%.0f",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					why,
+					coreLevel or 0,
+					suppLevel or 0,
+					X.DamageTotal(),
+					Fu.GetNumOfAliveHeroes(false),
+					bot.tormentor_kill_time or 0
+				)
+			)
+		end
 		return
 	end
 	bot.tormentor_state = true
@@ -786,15 +825,23 @@ function X.TrackAssumed()
 			takenAt = member.tormentor_taken_at
 		end
 	end
+	local why = X.TakeRules.AssumedEndWhy(X.assumedAt, takenAt, X.assumedSeen, bot.tormentor_kill_time)
+	if why == "empty" or why == "ended" then
+		-- Nothing seen: the team makes no new guess for TakeRules.ASSUME_RETRY seconds (X.AssumeUp).
+		bot.tormentor_assume_blank_end = DotaTime()
+	end
+	local spot = Fu.GetTormentorLocation(GetTeam())
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s assumed-end why=%s secs=%.0f killTime=%.0f",
+			"[SHy-TORMENTOR] t=%.0f %s assumed-end why=%s secs=%.0f killTime=%.0f dist=%.0f atSpot=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-			X.TakeRules.AssumedEndWhy(X.assumedAt, takenAt, X.assumedSeen, bot.tormentor_kill_time),
+			why,
 			DotaTime() - X.assumedAt,
-			bot.tormentor_kill_time or 0
+			bot.tormentor_kill_time or 0,
+			GetUnitToLocationDistance(bot, spot),
+			#Fu.GetAlliesNearLoc(spot, 900)
 		)
 	)
 	X.assumedAt, X.assumedSeen = nil, nil

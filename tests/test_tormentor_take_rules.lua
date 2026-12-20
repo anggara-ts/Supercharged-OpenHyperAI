@@ -213,19 +213,36 @@ T.test("tormentor rules: a late call counts the allies who can come, not the one
 	T.ok(not R.LateAllyCanCome(true, 0.9, false, 12000 / 300), "walk 12000")
 end)
 
-T.test("tormentor rules: an unseen Tormentor is assumed up one respawn interval after it should be back", function()
+T.test("tormentor rules: an unseen Tormentor is assumed up a grace minute after it should be back", function()
 	local _, R = load()
-	-- No kill yet: up at 20:00, assumed up from 30:00 (Turbo 10:00 and 5:00 -> 15:00).
-	T.ok(not R.AssumedUp(29 * 60, 0, 20, 10), "29:00, never seen")
-	T.ok(R.AssumedUp(30 * 60, 0, 20, 10), "30:00, never seen")
-	T.ok(not R.AssumedUp(14 * 60, 0, 10, 5), "Turbo 14:00")
-	T.ok(R.AssumedUp(15 * 60, 0, 10, 5), "Turbo 15:00")
-	-- Our last kill (or the spot seen empty) at 35:00: back at 45:00, assumed up from 55:00.
-	T.ok(not R.AssumedUp(54 * 60, 35 * 60, 20, 10), "54:00 after a kill at 35:00")
-	T.ok(R.AssumedUp(55 * 60, 35 * 60, 20, 10), "55:00 after a kill at 35:00")
-	-- The spot seen empty at 22:00 (the enemy took it): back by 32:00, assumed up from 42:00, not at 30:00.
-	T.ok(not R.AssumedUp(30 * 60, 22 * 60, 20, 10), "30:00 after the spot was empty at 22:00")
-	T.ok(R.AssumedUp(42 * 60, 22 * 60, 20, 10), "42:00 after the spot was empty at 22:00")
+	local grace = R.ASSUME_GRACE
+	-- No kill yet: up at 20:00, assumed up a grace after (Turbo: up at 10:00).
+	T.ok(not R.AssumedUp(20 * 60, 0, 20, 10), "20:00, never seen: the scout looks first")
+	T.ok(not R.AssumedUp(20 * 60 + grace - 1, 0, 20, 10), "just before the grace ends")
+	T.ok(R.AssumedUp(20 * 60 + grace, 0, 20, 10), "the grace is over")
+	T.ok(not R.AssumedUp(10 * 60, 0, 10, 5), "Turbo 10:00")
+	T.ok(R.AssumedUp(10 * 60 + grace, 0, 10, 5), "Turbo after the grace")
+	-- Our last kill (or the spot seen empty) at 35:00: back at 45:00, assumed up a grace after.
+	T.ok(not R.AssumedUp(45 * 60, 35 * 60, 20, 10), "45:00 after a kill at 35:00")
+	T.ok(R.AssumedUp(45 * 60 + grace, 35 * 60, 20, 10), "after the grace, kill at 35:00")
+	T.ok(not R.AssumedUp(31 * 60, 22 * 60, 20, 10), "31:00 after the spot was empty at 22:00")
+	-- An assumed call that ended without a sighting: no new guess for ASSUME_RETRY seconds.
+	local now = 50 * 60
+	T.ok(not R.AssumedUp(now, 0, 20, 10, now - R.ASSUME_RETRY + 1), "a blank guess just ended")
+	T.ok(R.AssumedUp(now, 0, 20, 10, now - R.ASSUME_RETRY), "the retry wait is over")
+end)
+
+T.test("tormentor rules: no guess when the call could not start", function()
+	local _, R = load()
+	T.eq(R.AssumeBlockWhy(true, true, false, 0, 5, 3, true), nil, "first take: all ready")
+	T.eq(R.AssumeBlockWhy(false, true, false, 0, 5, 3, true), "levels")
+	T.eq(R.AssumeBlockWhy(true, false, false, 0, 5, 3, true), "damage", "game 215, 31-39 min: damage=false")
+	T.eq(R.AssumeBlockWhy(true, true, true, 0, 5, 3, true), "human", "a human ally calls it himself")
+	T.eq(R.AssumeBlockWhy(true, true, false, 0, 4, 3, true), "allies", "first take needs all 5 alive")
+	T.eq(R.AssumeBlockWhy(true, true, false, 2400, 3, 2, true), nil, "a later take: 3 alive with 2 cores")
+	T.eq(R.AssumeBlockWhy(true, true, false, 2400, 3, 1, true), "allies", "a later take: one core alive")
+	T.eq(R.AssumeBlockWhy(true, true, false, 2400, 2, 2, true), "allies", "a later take: 2 alive")
+	T.eq(R.AssumeBlockWhy(true, true, false, 0, 5, 3, false), "health", "a bot under half HP")
 end)
 
 T.test("tormentor rules: an assumed call names how it ended", function()
