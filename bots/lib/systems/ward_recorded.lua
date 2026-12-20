@@ -158,13 +158,20 @@ local function Dist(a, b)
 	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
 end
 
--- Drops every spot that is not a recorded one and stands within dist of a recorded spot in the list: the recorded
--- position replaces it. Returns the kept list and how many were dropped.
-function X.DropReplaced(list, dist)
+-- Drops every spot that is not a recorded one and stands within dist of a recorded spot in the list, or of one in
+-- also (recorded spots not offered now: game 216, t=1511 rec14 was skipped as "blocked" after Techies planted it, and
+-- at t=1523 he planted the old spot 17 away). The recorded position replaces it. Returns the kept list and how many
+-- were dropped.
+function X.DropReplaced(list, dist, also)
 	dist = dist or X.REPLACE_DIST
 	local recorded = {}
 	for _, spot in ipairs(list) do
 		if spot.recorded and spot.location ~= nil then
+			recorded[#recorded + 1] = spot
+		end
+	end
+	for _, spot in ipairs(also or {}) do
+		if spot.location ~= nil then
 			recorded[#recorded + 1] = spot
 		end
 	end

@@ -716,7 +716,8 @@ local LaneWardRules = require(GetScriptDirectory() .. "/lib/systems/lane_ward_ru
 -- #528: the maintainer's recorded observer spots (game 215), bots/lib/systems/ward_recorded.lua (data and pure rules).
 -- Each spot of our team that passes its phase / tower rules (WardRecorded.Check), stands clear of living towers (push
 -- spots), is free (ObsFree), has cover on the enemy half (EnemySideCovered) and is not too deep (EnemyWardTooDeep) joins
--- the observer list; an old spot within REPLACE_DIST of one that joined leaves it, and the "danger" / "easy to deward"
+-- the observer list; an old spot within REPLACE_DIST of one that joined, or of one skipped as "blocked", leaves it,
+-- and the "danger" / "easy to deward"
 -- banks wait for the other mid banks.
 local WardRecorded = require(GetScriptDirectory() .. "/lib/systems/ward_recorded")
 local function RecordedContext()
@@ -904,7 +905,15 @@ local function AddRecordedSpots(bot, spots)
 	for i = 1, #offered do
 		list[#list + 1] = offered[i]
 	end
-	local kept, dropped = WardRecorded.DropReplaced(list)
+	-- #529 (game 216): a recorded spot skipped as "blocked" (our ward there, an ally going, planted or given up in the
+	-- last 6 min) still replaces the old spots next to it, so the old spot does not put a second ward on that point.
+	local blocked = {}
+	for _, skip in ipairs(skipped) do
+		if skip.why == "blocked" then
+			blocked[#blocked + 1] = skip.spot
+		end
+	end
+	local kept, dropped = WardRecorded.DropReplaced(list, nil, blocked)
 	RecordedLog(bot, offered, skipped, dropped)
 	return WardRecorded.DropLowOrder(kept)
 end

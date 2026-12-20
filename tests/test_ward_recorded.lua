@@ -131,6 +131,23 @@ T.test("ward recorded: an old spot within 400 of an offered recorded one leaves 
 	T.eq(#both, 2, "both kept")
 end)
 
+T.test("ward recorded: a blocked recorded spot still replaces the old spot next to it (game 216)", function()
+	local R = rec()
+	-- t=1511: rec14 (-3387,728) skipped as blocked; t=1523 Techies planted the old spot (-3379,743), 17 away.
+	local blocked = { recorded = true, location = { x = -3387, y = 728 } }
+	local old = { location = { x = -3379, y = 743 } }
+	local far = { location = { x = 6206, y = -6958 } }
+	local kept, dropped = R.DropReplaced({ old, far }, nil, { blocked })
+	T.eq(dropped, 1, "the old spot leaves")
+	T.ok(#kept == 1 and kept[1] == far, "only the far spot stays, the blocked one is not added")
+	local same, none = R.DropReplaced({ old, far }, nil, {})
+	T.eq(none, 0, "no blocked spot: nothing dropped")
+	T.eq(#same, 2, "list unchanged")
+	local noLoc, zero = R.DropReplaced({ old }, nil, { { label = "dead-top" } })
+	T.eq(zero, 0, "a skipped spot without a location replaces nothing")
+	T.eq(#noLoc, 1, "old kept")
+end)
+
 T.test("ward recorded: danger / easy-to-deward banks wait for the other mid spots", function()
 	local R = rec()
 	local danger = byN(R, 3)
