@@ -248,6 +248,12 @@ T.test("rim wave: game 213, no step down with the enemy heroes behind the wave, 
 	g.creeps[#g.creeps + 1] = creep
 	-- An enemy hero 1300 behind the creep (2600 from the rim: not at the rim; out of the old 1200 read).
 	Stub.teams[TEAM_DIRE][1]._loc = rimOut(2600)
+	-- Our other four far off (the stub puts them by our Ancient, within 2500 of the rim).
+	for _, ally in ipairs(Stub.teams[TEAM_RADIANT]) do
+		if ally ~= g.bot then
+			ally._loc = Vector(-6000, 3000, 0)
+		end
+	end
 	local mark = #Stub.printed
 	local order = think(g, 3)
 	T.ok(order[1] ~= "attack", "alone against the hero behind the wave: the bot holds the rim")
