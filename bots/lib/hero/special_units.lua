@@ -3,11 +3,73 @@ local X = {}
 local bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_unit_rules")
--- [SHy-ROAM] t= <hero> special-unit-cloud why=in-range|near|no-enemy|even desire= dist= range= hp=<left>/<max>
--- allies= enemies=: the bot picked an enemy Zeus's Nimbus (#526), once per 5 s or when the rule changes.
+-- [SHy-ROAM] t= <hero> special-unit-cloud why=in-range|near|no-enemy|even|fight|retreat-hold desire= dist= range=
+-- hp=<left>/<max> allies= enemies= base=<the distance rule> ownHp=: the bot picked an enemy Zeus's Nimbus (#526), once
+-- per 5 s or when the rule changes. why=fight|retreat-hold: that cap lowered the desire (SpecialUnitRules.CloudDesire);
+-- desire= is before team roam's own HP scaling (mode_team_roam_generic.lua scales a desire under 0.95 again).
+-- [SHy-ROAM] t= <hero> special-unit-cloud-skip why=low-hp|fight|retreat-hold base= ownHp= allies= enemies= fight=
+-- enemyHp= hold= dist=: a cap took the desire to 0 (game 216 fix), once per 5 s or when the reason changes.
 -- [SHy-ROAM] t= <hero> cloud-result gone=yes|no secs= hpFirst= hpLast= hpMax=: when that Nimbus is gone, or 10 s after
 -- the first pick. hpLast below hpFirst shows our hits landed; gone=yes well before its 30 s shows it was killed.
-function X.LogCloudPick(unit, desire, why, allies, enemies)
+-- The inputs of SpecialUnitRules.CloudDesire. fightEnemies / fightEnemyHp: enemy heroes within attack range +
+-- CLOUD_FIGHT_REACH of the bot, and the highest HP ratio among them. holdDesire: retreat's published desire
+-- (mode_retreat_generic.lua bot._retreatFinalDesire) while a retreat hold runs: bot._retreatHeldDesire.startedAt,
+-- set by DuelRules.WrapRetreat for DuelRules.HOLD_SECONDS (2 s). Without that hold code the field is nil and no hold
+-- cap applies.
+function X.CloudContext(hpRatio, attackRange, alliesNearLoc, enemiesNearLoc)
+	local reach = attackRange + SpecialUnitRules.CLOUD_FIGHT_REACH
+	local fightEnemies, fightEnemyHp = 0, 0
+	for _, enemyHero in pairs(enemiesNearLoc) do
+		if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= reach then
+			fightEnemies = fightEnemies + 1
+			fightEnemyHp = math.max(fightEnemyHp, Fu.GetHP(enemyHero))
+		end
+	end
+	local holdDesire
+	local held, last, now = bot._retreatHeldDesire, bot._retreatFinalDesire, DotaTime()
+	if
+		type(held) == "table"
+		and held.startedAt ~= nil
+		and now - held.startedAt <= 2
+		and last ~= nil
+		and now - last.t <= 1
+	then
+		holdDesire = last.d
+	end
+	return {
+		hp = hpRatio,
+		allies = #alliesNearLoc,
+		enemies = #enemiesNearLoc,
+		fightEnemies = fightEnemies,
+		fightEnemyHp = fightEnemyHp,
+		holdDesire = holdDesire,
+	}
+end
+function X.LogCloudSkip(unit, why, base, ctx)
+	local now = DotaTime()
+	if why == bot._cloudSkipWhy and now < (bot._cloudSkipAt or -99) then
+		return
+	end
+	bot._cloudSkipWhy = why
+	bot._cloudSkipAt = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-cloud-skip why=%s base=%s ownHp=%.2f allies=%d enemies=%d fight=%d enemyHp=%.2f hold=%.2f dist=%.0f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			base,
+			ctx.hp,
+			ctx.allies,
+			ctx.enemies,
+			ctx.fightEnemies,
+			ctx.fightEnemyHp,
+			ctx.holdDesire or -1,
+			GetUnitToUnitDistance(bot, unit)
+		)
+	)
+end
+function X.LogCloudPick(unit, desire, why, allies, enemies, base, ownHp)
 	local now = DotaTime()
 	local pick = bot._cloudPick
 	if pick == nil or pick.unit ~= unit then
@@ -22,7 +84,7 @@ function X.LogCloudPick(unit, desire, why, allies, enemies)
 	bot._cloudLogAt = now + 5
 	print(
 		string.format(
-			"[SHy-ROAM] t=%.0f %s special-unit-cloud why=%s desire=%.2f dist=%.0f range=%d hp=%d/%d allies=%d enemies=%d",
+			"[SHy-ROAM] t=%.0f %s special-unit-cloud why=%s desire=%.2f dist=%.0f range=%d hp=%d/%d allies=%d enemies=%d base=%s ownHp=%.2f",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			why,
@@ -32,7 +94,9 @@ function X.LogCloudPick(unit, desire, why, allies, enemies)
 			unit:GetHealth(),
 			unit:GetMaxHealth(),
 			allies,
-			enemies
+			enemies,
+			base or why,
+			ownHp or -1
 		)
 	)
 end
@@ -209,19 +273,36 @@ function X.GetDesire(thinkingBot)
 				-- 2.5 s on enemies within 450, 8 hit pips, 125 gold. The Banner's desires below; the old rule (0.7 at
 				-- most, only when not outnumbered) left it alone. A melee bot walks into the 450 radius to hit it.
 				if string.find(unitName, "zeus_cloud") then
-					local cloudDesire, cloudWhy = 0, nil
+					-- Game 216 fix: own HP, the fight and a retreat hold cap it (SpecialUnitRules.CloudDesire).
+					local cloudBase
 					if Fu.IsInRange(bot, unit, attackRange) then
-						cloudDesire, cloudWhy = 1, "in-range"
+						cloudBase = "in-range"
 					elseif Fu.IsInRange(bot, unit, attackRange + 200) then
-						cloudDesire, cloudWhy = RemapValClamped(hpRatio, 0.1, 0.9, 0, 0.96), "near"
+						cloudBase = "near"
 					elseif #nearbyEnemies == 0 then
-						cloudDesire, cloudWhy = RemapValClamped(hpRatio, 0.2, 0.9, 0, 0.9), "no-enemy"
+						cloudBase = "no-enemy"
 					elseif #alliesNearLoc >= #enemiesNearLoc then
-						cloudDesire, cloudWhy = RemapValClamped(hpRatio, 0.2, 0.9, 0, 0.7), "even"
+						cloudBase = "even"
 					end
-					if cloudDesire > 0 then
-						pcall(X.LogCloudPick, unit, cloudDesire, cloudWhy, #alliesNearLoc, #enemiesNearLoc)
-						return cloudDesire
+					if cloudBase ~= nil then
+						local cloudCtx = X.CloudContext(hpRatio, attackRange, alliesNearLoc, enemiesNearLoc)
+						local cloudDesire, cloudWhy, cloudCut = SpecialUnitRules.CloudDesire(cloudBase, cloudCtx)
+						if cloudDesire > 0 then
+							pcall(
+								X.LogCloudPick,
+								unit,
+								cloudDesire,
+								cloudWhy,
+								#alliesNearLoc,
+								#enemiesNearLoc,
+								cloudBase,
+								hpRatio
+							)
+							return cloudDesire
+						end
+						if cloudCut then
+							pcall(X.LogCloudSkip, unit, cloudWhy, cloudBase, cloudCtx)
+						end
 					end
 				end
 				if
