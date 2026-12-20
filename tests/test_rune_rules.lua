@@ -1103,3 +1103,36 @@ T.test("rune mode: the contest rule, the river memory and the power check are wi
 	local deferAt = src:find("local laneBusy = RuneMode.LaneBusy()", 1, true)
 	T.ok(checkAt ~= nil and deferAt ~= nil and checkAt < deferAt, "the check runs before the lane-busy defer")
 end)
+
+T.test("rune rules: the mid walks on to the other power-rune spot only with a pushing wave and a safe way", function()
+	local R = load()
+	-- Maintainer, game 213: only during laning and while our wave pushes; check the route.
+	T.eq(R.PowerFarDecision(true, 6, false, true, true), "go", "laning, pushing, safe")
+	T.eq(select(2, R.PowerFarDecision(false, 6, false, true, true)), "late", "laning over")
+	T.eq(select(2, R.PowerFarDecision(true, 21, false, true, true)), "late", "too long after the spawn")
+	T.eq(select(2, R.PowerFarDecision(true, 6, true, true, true)), "checked", "an ally checked it this cycle")
+	T.eq(select(2, R.PowerFarDecision(true, 6, false, false, true)), "wave", "our wave is not pushing")
+	T.eq(select(2, R.PowerFarDecision(true, 6, false, true, false)), "route", "the way is not safe")
+	-- WavePushing: theirs, ours, front to their T1, front to our T1.
+	T.eq(R.WavePushing(3, 4, 1200, 4000), true, "pushed to their T1")
+	T.eq(R.WavePushing(1, 4, 3000, 3000), true, "winning")
+	T.eq(R.WavePushing(4, 4, 3000, 3000), false, "even at the river")
+	T.eq(R.WavePushing(0, 3, 3000, 3000), true, "no enemy creep, ours there")
+	T.eq(R.WavePushing(0, 0, 3000, 3000), false, "nothing at the front")
+	-- FarRouteSafe: from mid to the top spot.
+	local from, to = { x = 0, y = 0 }, { x = -1650, y = 1100 }
+	T.eq(R.FarRouteSafe(from, to, {}, 0, 1), true, "nobody seen")
+	T.eq(R.FarRouteSafe(from, to, { { x = -900, y = 1300 } }, 0, 1), false, "an enemy seen beside the way")
+	T.eq(R.FarRouteSafe(from, to, { { x = 3000, y = -3000 } }, 0, 1), true, "an enemy far off")
+	T.eq(R.FarRouteSafe(from, to, {}, 2, 1), false, "more enemies at the spot")
+	-- The far leg has its own limits.
+	T.eq(R.PowerCheckStep(20, 3700, nil, false, "puck", true), "go", "far leg: 3700 away 20s after the spawn")
+	T.eq(select(2, R.PowerCheckStep(31, 900, nil, false, "puck", true)), "timeout", "far leg: 30s cap")
+end)
+
+T.test("rune mode: the far power-rune spot is wired (game 213)", function()
+	local src = T.read("bots/mode_rune_generic.lua")
+	T.ok(src:find("power-window-far spot=%d %s why=%s", 1, true) ~= nil, "far decision log")
+	T.ok(src:find("RuneRules.PowerFarDecision(", 1, true) ~= nil, "uses the rule")
+	T.ok(src:find('"far-wave"', 1, true) ~= nil and src:find('"far-route"', 1, true) ~= nil, "drop reasons")
+end)

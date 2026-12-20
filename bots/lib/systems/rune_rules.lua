@@ -1170,14 +1170,15 @@ end
 -- spot; checked: this spawn's check of the spot (the team record) or nil; danger: outnumbered or low HP.
 -- A missing read from afar is not trusted (game 213); the check ends when a bot on the spot found it empty or taken
 -- (the rune picked up, by this bot too), or when another ally found it up there (that ally takes it).
-function RuneRules.PowerCheckStep(sinceSpawn, dist, checked, danger, me)
+-- far: the walk to the other spot (PowerFarDecision) has its own limits, POWER_FAR_FOR s more and POWER_FAR_MAX_DIST.
+function RuneRules.PowerCheckStep(sinceSpawn, dist, checked, danger, me, far)
 	if danger then
 		return "end", "danger"
 	end
-	if sinceSpawn > RuneRules.POWER_CHECK_FOR then
+	if sinceSpawn > RuneRules.POWER_CHECK_FOR + (far and RuneRules.POWER_FAR_FOR or 0) then
 		return "end", "timeout"
 	end
-	if dist > RuneRules.POWER_CHECK_RANGE + 1000 then
+	if dist > (far and RuneRules.POWER_FAR_MAX_DIST or RuneRules.POWER_CHECK_RANGE + 1000) then
 		return "end", "far"
 	end
 	if checked ~= nil and checked.found ~= "up" then
@@ -1187,6 +1188,54 @@ function RuneRules.PowerCheckStep(sinceSpawn, dist, checked, danger, me)
 		return "end", "ally-on-it"
 	end
 	return "go"
+end
+
+-- The other river spot (maintainer, game 213: "the mid should check for the other spot only during laning and when the
+-- ally creep wave still pushing, buying the time to check. otherwise defend mid lane when pushed. make sure to check
+-- the route to not be ambushed"). A power rune spawns at one of the two spots (unverified in game data; the game 212-213
+-- watch lines never showed one at both), and the other one is ~3650 from mid. After the near spot was found empty,
+-- the mid walks on to the other one only in the laning stage, within POWER_FAR_LATE s of the spawn, when no ally
+-- checked that spot this cycle, while our wave pushes (WavePushing) and the route is safe (FarRouteSafe). The walk is
+-- dropped at once when either of the last two fails.
+RuneRules.POWER_FAR_LATE = 20
+RuneRules.POWER_FAR_FOR = 15
+RuneRules.POWER_FAR_MAX_DIST = 5000
+RuneRules.POWER_FAR_ROUTE_PAD = 1200
+-- Returns "go", or "skip" and why: late | checked | wave | route.
+function RuneRules.PowerFarDecision(inLaning, sinceSpawn, checked, wavePushing, routeSafe)
+	if not inLaning or sinceSpawn > RuneRules.POWER_FAR_LATE then
+		return "skip", "late"
+	end
+	if checked then
+		return "skip", "checked"
+	end
+	if not wavePushing then
+		return "skip", "wave"
+	end
+	if not routeSafe then
+		return "skip", "route"
+	end
+	return "go"
+end
+-- Our wave pushes: the lane read is safe to leave (WaveSafeToLeave: pushed or winning), or no enemy creep is at the
+-- front while ours are there. Their next wave meeting ours at the river counts as not pushing.
+function RuneRules.WavePushing(theirs, ours, toTheirT1, toOurT1)
+	local safe, why = RuneRules.WaveSafeToLeave(theirs, ours, toTheirT1, toOurT1)
+	return safe and (why ~= "no-wave" or (ours or 0) >= 1)
+end
+-- from / to: points; enemies: points of enemy heroes seen in the last few seconds; enemiesAtSpot / alliesAtSpot: heroes
+-- near the far spot (the bot counted as an ally). Safe when no enemy is within POWER_FAR_ROUTE_PAD of the way and they
+-- are not more than we are at the spot.
+function RuneRules.FarRouteSafe(from, to, enemies, enemiesAtSpot, alliesAtSpot)
+	if (enemiesAtSpot or 0) > (alliesAtSpot or 0) then
+		return false
+	end
+	for _, e in ipairs(enemies or {}) do
+		if SegDist(e, from, to) <= RuneRules.POWER_FAR_ROUTE_PAD then
+			return false
+		end
+	end
+	return true
 end
 
 return RuneRules

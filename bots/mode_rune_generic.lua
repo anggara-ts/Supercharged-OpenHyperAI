@@ -3452,7 +3452,8 @@ end
 -- PowerCheckStep, #32 game 213). Returns its desire while a check runs, nil otherwise. Think walks to the spot through
 -- bot.rune.normal (standing 280 off it while it reads missing or unknown) and takes the rune once it shows.
 --   [SHy-RUNE] t= <hero> power-window spot= spawn= status= dist= lane=busy|free des=   once per spawn
---   [SHy-RUNE] t= <hero> power-window-end why=danger|timeout|far|empty|taken|ally-on-it spot= status= dist= took=
+--   [SHy-RUNE] t= <hero> power-window-end why=danger|timeout|far|empty|taken|ally-on-it|far-wave|far-route spot= ...
+--   [SHy-RUNE] t= <hero> power-window-far spot= go|skip why=late|checked|wave|route dist=   when the near spot was empty
 function RuneMode.PowerCheckDesire()
 	local now = DotaTime()
 	local danger = RuneMode.InDanger()
@@ -3502,7 +3503,44 @@ function RuneMode.PowerCheckDesire()
 	local checked = now >= check.spawn
 			and RuneRules.CheckThisCycle(RuneRules.runeChecks, RuneMode.CheckKey(check.id), check.spawn)
 		or nil
-	local step, why = RuneRules.PowerCheckStep(now - check.spawn, dist, checked, danger, RuneMode.HeroName())
+	local step, why = RuneRules.PowerCheckStep(now - check.spawn, dist, checked, danger, RuneMode.HeroName(), check.far)
+	-- On the way to the other spot: dropped as soon as our wave stops pushing or an enemy shows near the way.
+	if step == "go" and check.far and now >= (check.farReadAt or -999) then
+		check.farReadAt = now + 0.5
+		if not RuneMode.LaneWavePushing() then
+			step, why = "end", "far-wave"
+		elseif not RuneMode.FarRouteSafe(check.loc) then
+			step, why = "end", "far-route"
+		end
+	end
+	-- The near spot found empty: maybe on to the other one (RuneRules.PowerFarDecision).
+	if step == "end" and why == "empty" and not check.far then
+		local farId = check.id == RUNE_POWERUP_1 and RUNE_POWERUP_2 or RUNE_POWERUP_1
+		local farLoc = GetRuneSpawnLocation(farId)
+		local farCheck = RuneRules.CheckThisCycle(RuneRules.runeChecks, RuneMode.CheckKey(farId), check.spawn)
+		local inLaning = Fu.IsInLaningPhase()
+		local sinceSpawn = now - check.spawn
+		local pushing = inLaning and RuneMode.LaneWavePushing()
+		local routeSafe = pushing and RuneMode.FarRouteSafe(farLoc)
+		local go, farWhy = RuneRules.PowerFarDecision(inLaning, sinceSpawn, farCheck ~= nil, pushing, routeSafe)
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] t=%.0f %s power-window-far spot=%d %s why=%s dist=%d",
+				now,
+				RuneMode.HeroName(),
+				farId,
+				go,
+				tostring(farWhy or "-"),
+				GetUnitToLocationDistance(bot, farLoc)
+			)
+		)
+		if go == "go" then
+			check.id, check.loc, check.far = farId, farLoc, true
+			check.farReadAt = now + 0.5
+			step, why = "go", nil
+		end
+	end
 	if step == "end" then
 		bot._powerCheck = nil
 		pcall(
@@ -3530,6 +3568,44 @@ function RuneMode.PowerCheckDesire()
 		bot.rune.normal.type = GetRuneType(check.id)
 	end
 	return RuneRules.POWER_CHECK_DESIRE
+end
+-- Our lane's wave pushes (RuneRules.WavePushing), read at the lane front wherever the bot is.
+function RuneMode.LaneWavePushing()
+	local lane = assignedLane or bot:GetAssignedLane()
+	local front = GetLaneFrontLocation(GetTeam(), lane, 0)
+	if front == nil then
+		return false
+	end
+	local t1 = LANE_T1[lane] and GetTower(GetOpposingTeam(), LANE_T1[lane]) or nil
+	local ourT1 = LANE_T1[lane] and GetTower(GetTeam(), LANE_T1[lane]) or nil
+	return RuneRules.WavePushing(
+		RuneMode.LaneCreepsNear(UNIT_LIST_ENEMY_CREEPS, front, 1000),
+		RuneMode.LaneCreepsNear(UNIT_LIST_ALLIED_CREEPS, front, 1000),
+		t1 ~= nil and GetUnitToLocationDistance(t1, front) or nil,
+		ourT1 ~= nil and GetUnitToLocationDistance(ourT1, front) or nil
+	)
+end
+-- The way from the bot to loc is safe (RuneRules.FarRouteSafe): enemy heroes seen in the last 5 s, from their last
+-- seen spots.
+function RuneMode.FarRouteSafe(loc)
+	local enemies = {}
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local lastSeen = info ~= nil and info[1] or nil
+			if lastSeen ~= nil and lastSeen.location ~= nil and lastSeen.time_since_seen < 5 then
+				enemies[#enemies + 1] = { x = lastSeen.location.x, y = lastSeen.location.y }
+			end
+		end
+	end
+	local me = bot:GetLocation()
+	return RuneRules.FarRouteSafe(
+		{ x = me.x, y = me.y },
+		{ x = loc.x, y = loc.y },
+		enemies,
+		#(Fu.GetEnemiesNearLoc(loc, RuneRules.POWER_FAR_ROUTE_PAD) or {}),
+		#(Fu.GetAlliesNearLoc(loc, RuneRules.POWER_FAR_ROUTE_PAD) or {}) + 1
+	)
 end
 function RuneMode.ClosestAvailableRune(maxDist)
 	local best, bestDist = nil, maxDist or 700
