@@ -686,6 +686,9 @@ local function ReadAdvantage(gameState, bot)
 		-- Every end, with or without a lane: the window-end withdraw (Push.WindowEndWithdrawTick, game 131 fix).
 		if desire == nil then
 			advantage.windowEndAt, advantage.windowEndStartAt = now, advantage.startAt
+		else
+			-- A new window: the strength push's window-end hold is off (StrengthPush.NoteWindowEnd, game 213 fix).
+			Push.NoteStrengthWindowEnd(nil, "start")
 		end
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
@@ -736,6 +739,8 @@ local function ReadAdvantage(gameState, bot)
 		if desire == nil then
 			advantage.windowEndWhy = endWhy
 			Push.WipeRoshSafe(Push.WipeVsRoshanEnd, advantage, endWhy, now)
+			-- No new strength window while the window-end walk runs (StrengthPush.NoteWindowEnd, game 213 fix).
+			Push.NoteStrengthWindowEnd(now, endWhy)
 		end
 	end
 	-- The small-threat answer lasts only while a window runs (Push.SmallThreatLog prints it on change).
@@ -1357,6 +1362,13 @@ function Push.NoteStrengthHgGo(lane)
 	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
 	if ok and type(StrengthPush) == "table" and StrengthPush.NoteHgGo ~= nil then
 		StrengthPush.NoteHgGo(GetTeam(), lane, DotaTime())
+	end
+end
+-- An advantage window ended (StrengthPush.NoteWindowEnd, game 213 fix); required here for the same reason as above.
+function Push.NoteStrengthWindowEnd(now, why)
+	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	if ok and type(StrengthPush) == "table" and StrengthPush.NoteWindowEnd ~= nil then
+		StrengthPush.NoteWindowEnd(GetTeam(), now, why)
 	end
 end
 -- The advantage window's lane (#12, game 087 27:32-28:26: the Aegis window went lane 3, then 1 at 1669, then mid from
@@ -8781,6 +8793,8 @@ function Push.WindowEndWithdrawTick(bot)
 		finishing = now - (bot._finishHoldActiveAt or -999) <= 1,
 		inFight = inFight,
 		stronger = inFight and Fu.WeAreStronger(bot, radius) or false,
+		-- A hurt bot alone gets no fight-wins stay (game 213 fix, why=low-alone).
+		hp = Fu.GetHP(bot),
 		-- The allies stay only while we are not fewer (game 132 fix, t=1755-1769: alive=4/5 under Dire's mid T2).
 		alliesAlive = alliesAlive,
 		enemiesAlive = enemiesAlive,
@@ -8830,7 +8844,8 @@ function Push.WindowEndWithdrawTick(bot)
 	end
 	-- The allies stay is logged too, once per window end and why (game 132: it was silent, so the log could not show
 	-- why four bots stayed).
-	local logKey = withdraw and "loggedWithdraw"
+	-- A low-alone walk prints apart (game 213 fix), also after an earlier withdraw line of the same window end.
+	local logKey = withdraw and (why == "low-alone" and "loggedLowAlone" or "loggedWithdraw")
 		or (why == "fight-wins" or why == "finishing" or why == "allies" or why == "join") and ("loggedStay-" .. why)
 		or nil
 	if logKey ~= nil and state[logKey] ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then

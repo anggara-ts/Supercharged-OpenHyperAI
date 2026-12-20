@@ -2349,3 +2349,33 @@ T.test("high ground: the ordinary push's go reads the same readiness (#12, game 
 	s.why, s.targetHg = "dead2", true
 	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "same answer in a dead window")
 end)
+
+-- #12, game 213 t=2483-2496: Pudge `window-end-withdraw ... allies=0 hp=0.74`, then `window-end-stay why=fight-wins
+-- allies=0 hp=0.30` at t=2488 ended the walk home, and he died at t=2496 (tracker #87 item 198).
+T.test("window end: a hurt bot alone gets no fight-wins stay (game 213 t=2488, Pudge)", function()
+	local R = rules()
+	local s = {
+		windowOn = false,
+		sinceEnd = 5,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 1,
+		inFight = true,
+		stronger = true,
+		hp = 0.30,
+		alliesAlive = 3,
+		enemiesAlive = 2,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/low-alone", "30% HP, nobody near: walks home")
+	s.hp = 0.65
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "65% HP: the won fight still stays")
+	s.hp, s.alliesNear = 0.30, 2
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "an ally near: the won fight still stays")
+	s.alliesNear, s.hp = 1, nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "HP not read: as before")
+	-- The latch: low-alone is not a soft answer, so it applies at once after a fight-wins stay.
+	local w, why =
+		R.WindowEndLatch({ active = false, why = "fight-wins", changedAt = 2488 }, 2489, true, "low-alone", false)
+	T.eq(pair(w, why), "true/low-alone", "applies at once")
+end)

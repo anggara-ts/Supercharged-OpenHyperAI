@@ -2502,18 +2502,22 @@ end
 --   enemyHalf  the bot is in their half (Fu.IsInEnemyArea); towerNear: an enemy tower within WINDOW_END_TOWER_RANGE
 --   alliesNear our heroes within WINDOW_END_WITHDRAW_RADIUS, the bot counted
 --   finishing  a finish hold runs; inFight: hit by a hero lately or attacking one; stronger: the fight read wins
+--   hp         the bot's HP ratio (optional): a fight-wins stay under WINDOW_END_FIGHT_MIN_HP with no ally near
+--              (alliesNear 1: itself) walks home instead (why=low-alone, game 213 fix)
 --   alliesAlive, enemiesAlive  heroes alive on each team (optional): the allies stay holds only while we are not
 --              fewer (game 132 fix, t=1755-1769: Shadow Demon, Lina, Muerta and Visage stood 3-4 together under
 --              Dire's mid T2 with alive=4/5, all on the allies stay; Shadow Demon tanked the tower 0.99 -> 0.47 and
 --              Visage died there at t=1769)
--- Returns withdraw, why: enemy-half / tower, or window / no-end / late / not-in / our-half / allies / finishing /
--- fight-wins. Numbers are choices (the maintainer's "about 3 allies within 1200"), not game data.
+-- Returns withdraw, why: enemy-half / tower / low-alone, or window / no-end / late / not-in / our-half / allies /
+-- finishing / fight-wins. Numbers are choices (the maintainer's "about 3 allies within 1200"), not game data.
 PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
 PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
 PushRules.WINDOW_END_WITHDRAW_RADIUS = 1200
 PushRules.WINDOW_END_TOWER_RANGE = 1300
 PushRules.WINDOW_END_WITHDRAW_DESIRE = 0.7
 PushRules.WINDOW_END_PUSH_CAP = 0.25
+-- A choice (the strength push's own join HP, strength_push.lua MIN_HP), not game data.
+PushRules.WINDOW_END_FIGHT_MIN_HP = 0.45
 function PushRules.WindowEndWithdraw(s)
 	if s.windowOn then
 		return false, "window"
@@ -2550,6 +2554,11 @@ function PushRules.WindowEndWithdraw(s)
 		return false, "finishing"
 	end
 	if s.inFight and s.stronger and not s.losing then
+		-- Not for a hurt bot alone (game 213 t=2488: Pudge, `window-end-stay why=fight-wins allies=0 hp=0.30`, died at
+		-- t=2496): it walks home (why=low-alone). hp nil (not read): the stay holds as before.
+		if s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1 then
+			return true, "low-alone"
+		end
 		return false, "fight-wins"
 	end
 	return true, s.enemyHalf and "enemy-half" or "tower"

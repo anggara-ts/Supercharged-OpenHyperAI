@@ -532,3 +532,68 @@ T.test("strength push: a target inside their base starts its hold clock at the h
 	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
 	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
 end)
+
+-- #12, game 213 28:43-29:12: `advantage-end why=respawn` at t=1709, `strength-end why=building-down` at t=1718 and a new
+-- lead window at t=1723 (5s re-arm) on the bottom T3 while Huskar and Pudge walked home; four of ours died 1736-1752.
+T.test("strength: no new window while the walk home after an advantage window runs (game 213)", function()
+	local R = rules()
+	local seconds = 25 -- PushRules.WINDOW_END_WITHDRAW_SECONDS
+	T.eq(R.WindowEndHold(1723, 1709, seconds, false), true, "t=1723: 14s after the advantage end, held")
+	T.near(select(2, R.WindowEndHold(1723, 1709, seconds, false)), 11, 0.001, "11s left")
+	T.eq(R.WindowEndHold(1735, 1709, seconds, false), false, "26s after the end: may start")
+	T.eq(R.WindowEndHold(1723, nil, seconds, false), false, "no advantage window ended: as before")
+	T.eq(R.WindowEndHold(1723, 1709, seconds, true), false, "the Aegis of a Roshan first starts at once")
+	T.eq(R.WindowEndHold(1723, 1709, nil, false), false, "no walk length: as before")
+end)
+
+-- #12, game 213 t=1713 / t=1730: `window-end-withdraw` and `yield-group-push farm=0.70 push=0.78 why=strength` in the
+-- same second (the floor lifted push's 0.25 window-end cap).
+T.test("strength: the floor skips a bot on the window-end walk home (game 213)", function()
+	local R = rules()
+	T.eq(R.FloorSkip(true, 0.2), true, "walking, read 0.2s ago: skip")
+	T.eq(R.FloorSkip(true, 1.5), false, "a stale answer: the floor as before")
+	T.eq(R.FloorSkip(false, 0.2), false, "not walking")
+	T.eq(R.FloorSkip(true, nil), false, "never read")
+end)
+
+T.test("strength push: a bot on the window-end walk keeps its capped push, no group-join mark (game 213)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_huskar" })
+	T.stub.time = 1723
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	state.active, state.lane, state.startedAt, state.lastTick = true, 3, 1723, 1723
+	state.kind, state.targetName = "lead", "goodguys_tower3_bot"
+	bot._level = 20
+	Fu.IsCore = function()
+		return true
+	end
+	bot._retreatFinalDesire = nil
+	bot._groupPushJoin, bot._strengthPushAt = nil, nil
+	bot._windowEndWithdraw = { at = 1723, active = true, why = "enemy-half", endAt = 1709 }
+	T.eq(S.LaneDesire(bot, 3, 0.25), 0.25, "t=1723 Huskar: the window-end cap stays")
+	T.eq(bot._groupPushJoin, nil, "no group-join mark: farm's walk is not yielded")
+	T.eq(S.FarmCap(bot, 0.85), 0.85, "farm not capped for the walking bot")
+	bot._windowEndWithdraw.active = false
+	T.eq(S.LaneDesire(bot, 3, 0.25), S.FLOOR, "the walk over: raised as before")
+	bot._windowEndWithdraw = { at = 1700, active = true, why = "enemy-half", endAt = 1690 }
+	T.eq(S.LaneDesire(bot, 3, 0.25), S.FLOOR, "a stale walk answer: raised as before")
+	state.active = false
+	bot._windowEndWithdraw, bot._groupPushJoin, bot._strengthPushAt = nil, nil, nil
+end)
+
+T.test("strength push: the team tick holds a new window after an advantage window end (game 213)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_huskar" })
+	T.stub.time = 1723
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	state.active = false
+	S.NoteWindowEnd(GetTeam(), 1709, "respawn")
+	T.eq(state.advEndAt, 1709, "the end noted")
+	T.eq(state.advEndWhy, "respawn", "and its why")
+	state.lastTick = -999
+	local okTick, err = pcall(S._Tick, bot)
+	T.ok(okTick, "tick: " .. tostring(err))
+	T.ok(not state.active, "no window starts at t=1723")
+	state.advEndAt, state.advEndWhy = nil, nil
+end)

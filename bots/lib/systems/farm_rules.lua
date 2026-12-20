@@ -304,6 +304,25 @@ function FarmRules.ReuseDroppedCamp(now, why, dropWhy, keptAt, keptDist, nearest
 	return nearestDist == nil or keptDist <= nearestDist + FarmRules.CAMP_REMEMBER_MARGIN
 end
 
+-- The window-end goal camp stays the farm's camp for WINDOW_END_GOAL_KEEP after the goal was picked (#12, game 213
+-- fix; tracker #87 item 204): Sniper's goal (t=2483) was dropped on a mode end and the next pick took another own-half
+-- camp (t=2513 `camp-switch why=mode-end>own-half`: the goal was taken once only), and Warlock's goal camp (set t=2507)
+-- lost to the 3s closer-camp switch at t=2522 (`why=closer`).
+-- GoalCampRetake: the goal camp may be picked (again): not used yet, or used and its last drop was a soft one
+-- (SOFT_DROP) of that same camp. used: the goal camp was set before; dropKey / dropWhy: the camp memory (the last soft
+-- drop's camp and reason; nil when a hard drop or a new camp cleared it); goalKey: the goal's camp key.
+function FarmRules.GoalCampRetake(used, dropKey, dropWhy, goalKey)
+	if not used then
+		return true
+	end
+	return goalKey ~= nil and dropKey == goalKey and FarmRules.SOFT_DROP[dropWhy] == true
+end
+-- GoalCampKeep: the camp now held (campKey) is the goal camp, picked goalAt (DotaTime), within WINDOW_END_GOAL_KEEP:
+-- the closer-camp switch leaves it.
+function FarmRules.GoalCampKeep(now, goalAt, goalKey, campKey)
+	return goalKey ~= nil and campKey == goalKey and goalAt ~= nil and now - goalAt <= FarmRules.WINDOW_END_GOAL_KEEP
+end
+
 -- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be
 -- soloed earlier. can we also make bot choose which camp to farm?"). Site.IsModeSuitableToFarm let a hero farm only
 -- from level 8: a level-7 Wraith King at 12:45-13:00 still had farm as his best mode (0.06, no other mode wanted him),

@@ -1257,13 +1257,33 @@ function FarmMode.PickWindowEndGoal()
 	end
 	return best ~= nil and goal or nil
 end
--- The goal camp, once, after the walk (PickCamp): still in the team's camp table and allowed.
+-- The goal camp after the walk (PickCamp): still in the team's camp table and allowed. Taken again after a soft drop
+-- of it (FarmRules.GoalCampRetake, game 213 fix: was once only). Lines (once per goal and why): [SHy-FARM]
+-- window-end-goal-kept why=retake drop= / why=closer dist=.
+function FarmMode.LogGoalKept(goal, why, detail)
+	if goal["logged-" .. why] or Fu.IsMeepoClone(bot) then
+		return
+	end
+	goal["logged-" .. why] = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s window-end-goal-kept why=%s key=%s age=%.0f %s",
+			DotaTime(),
+			ShortName(bot),
+			why,
+			tostring(goal.key),
+			DotaTime() - (goal.at or DotaTime()),
+			detail
+		)
+	)
+end
 function FarmMode.WindowEndGoalCamp()
 	local goal = bot._windowEndGoal
 	if
 		goal == nil
 		or goal.camp == nil
-		or goal.used
+		or not FarmRules.GoalCampRetake(goal.used, keptCamp.key, keptCamp.why, goal.key)
 		or (bot._farmWithdrawUntil or -1) > DotaTime()
 		or DotaTime() - goal.at > FarmRules.WINDOW_END_GOAL_KEEP
 	then
@@ -1271,10 +1291,22 @@ function FarmMode.WindowEndGoalCamp()
 	end
 	for _, camp in ipairs(Fu.Role["availableCampTable"] or {}) do
 		if CampKey(camp) == goal.key then
+			if goal.used and CampAllowed(camp) then
+				FarmMode.LogGoalKept(goal, "retake", "drop=" .. tostring(keptCamp.why))
+			end
 			return CampAllowed(camp) and camp or nil
 		end
 	end
 	return nil
+end
+-- The closer-camp switch leaves the goal camp (FarmRules.GoalCampKeep, game 213 t=2522 fix). Returns kept.
+function FarmMode.GoalCampKept(campKey, campDist)
+	local goal = bot._windowEndGoal
+	if goal == nil or not FarmRules.GoalCampKeep(DotaTime(), goal.at, goal.key, campKey) then
+		return false
+	end
+	FarmMode.LogGoalKept(goal, "closer", string.format("dist=%.0f", campDist or -1))
+	return true
 end
 -- Returns farm's desire while the idle fallback runs, or nil. rawDesire: farm's own desire this think.
 local function IdleFallback(rawDesire)
@@ -2694,7 +2726,12 @@ function Think()
 				local closerCamp = Fu.Site.GetClosestNeutralSpwan(bot, availableCamps)
 				if closerCamp and CampKey(closerCamp) ~= CampKey(preferredCamp) then
 					local closerCampDistance = GetUnitToLocationDistance(bot, closerCamp.cattr.location)
-					if closerCampDistance + 1000 < campDistance and not Fu.Site.IsCampDangerous(bot, closerCamp) then
+					if
+						closerCampDistance + 1000 < campDistance
+						and not Fu.Site.IsCampDangerous(bot, closerCamp)
+						-- The window-end goal camp is kept (FarmRules.GoalCampKeep, game 213 t=2522 fix).
+						and not FarmMode.GoalCampKept(CampKey(preferredCamp), campDistance)
+					then
 						SetPreferredCamp(closerCamp, "closer")
 					end
 				end

@@ -486,3 +486,27 @@ T.test("farm camp gate: a caller's laning-phase distance limit (pushed-lane outi
 	camp.laneDist = 2000
 	T.eq((R.CampAllowed(camp)), true, "the outing's own 2000 limit")
 end)
+
+-- #12, game 213 (tracker #87 item 204): Sniper's window-end goal camp dropped on a mode end and replaced by another
+-- own-half camp (t=2513 `camp-switch why=mode-end>own-half`), Warlock's goal camp replaced by the closer-camp switch
+-- (t=2522 `why=closer`).
+T.test(
+	"farm: the window-end goal camp is taken again after a soft drop and kept from the closer switch (game 213)",
+	function()
+		local R = rules()
+		T.eq(R.GoalCampRetake(false, nil, nil, "-4824,3915"), true, "not used yet: taken")
+		T.eq(
+			R.GoalCampRetake(true, "-4824,3915", "mode-end", "-4824,3915"),
+			true,
+			"t=2513 Sniper: a mode end, taken again"
+		)
+		T.eq(R.GoalCampRetake(true, "-4824,3915", "withdraw", "-4824,3915"), true, "a withdraw drop: taken again")
+		T.eq(R.GoalCampRetake(true, nil, nil, "-4824,3915"), false, "a hard drop (cleared, low HP): not again")
+		T.eq(R.GoalCampRetake(true, "4352,48", "mode-end", "-4824,3915"), false, "another camp was dropped: not again")
+		T.eq(R.GoalCampKeep(2522, 2493, "-2596,3850", "-2596,3850"), true, "t=2522 Warlock: 29s after the goal, kept")
+		T.eq(R.GoalCampKeep(2560, 2493, "-2596,3850", "-2596,3850"), false, "past WINDOW_END_GOAL_KEEP: switch allowed")
+		T.eq(R.GoalCampKeep(2522, 2493, "-2596,3850", "-852,4940"), false, "not the goal camp: switch allowed")
+		T.eq(R.GoalCampKeep(2522, nil, nil, "-852,4940"), false, "no goal")
+		T.eq(R.GoalCampKeep(2522, 2493, "lane2", "-852,4940"), false, "a wave goal: switch allowed")
+	end
+)

@@ -302,6 +302,32 @@ function StrengthRules.Cooldown(endWhy, kind)
 	return D.cooldown
 end
 
+-- No new window while the walk home after an advantage window runs (#12, game 213 28:43-29:12): the advantage window
+-- ended at t=1709 (`advantage-end why=respawn`), the strength window's tower fell at t=1718 (`strength-end
+-- why=building-down`, 5s re-arm) and a new window took the bottom T3 at t=1723 with alive=5/4: three bots joined it at
+-- 0.78 while Huskar and Pudge were on the window-end walk, and Warlock, Riki, Sniper (Aegis) and Pudge died there
+-- 1736-1752. advEndAt: when our last advantage window ended (nil: none); seconds: how long the
+-- walk home runs (PushRules.WINDOW_END_WITHDRAW_SECONDS); afterAegis: the Aegis of a Roshan first (it starts at once).
+-- Returns hold, left (seconds until a window may start).
+function StrengthRules.WindowEndHold(now, advEndAt, seconds, afterAegis)
+	if afterAegis or advEndAt == nil or seconds == nil then
+		return false, 0
+	end
+	local left = advEndAt + seconds - now
+	if left > 0 then
+		return true, left
+	end
+	return false, 0
+end
+
+-- The window's floor (StrengthPush.FLOOR) skips a bot on the window-end walk home (game 213 t=1713-1730: the floor
+-- lifted push's 0.25 cap, PushRules.WINDOW_END_PUSH_CAP, to 0.78 and farm's walk yielded to it). walking: push.lua's
+-- window-end withdraw is on for the bot; age: seconds since that answer was read (nil: never). Returns skip.
+StrengthRules.FLOOR_SKIP_FRESH = 1
+function StrengthRules.FloorSkip(walking, age)
+	return walking == true and age ~= nil and age <= StrengthRules.FLOOR_SKIP_FRESH
+end
+
 -- Roshan first (maintainer: "would they take aegis first when available?"; on #87: "Aegis first rather than forcing a
 -- 5v5 high-ground push"). When a strength window would open (or is open) and Roshan is up and takeable by our side,
 -- the push waits for the Aegis; with the Aegis it starts at once (the Aegis thresholds apply).

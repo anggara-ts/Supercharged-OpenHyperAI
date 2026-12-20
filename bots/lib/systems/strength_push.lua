@@ -15,7 +15,8 @@
 -- window (strength-push why=late-even), for the whole team; it ends on a lost fight and re-arms after 90s.
 --
 -- Logs: [SHy-PUSH] strength-push why=lead|late-even (start), strength-end why= kind=, strength-skip why= / strength-compare (the compare once
--- per 30s per team, always), strength-join (a bot raised by a window), strength-nw-probe; [SHy-FARM]
+-- per 30s per team, always; why=window-end: the walk home after an advantage window, game 213 fix), strength-join (a bot
+-- raised by a window), strength-floor-skip why=window-end (a bot on that walk keeps its push), strength-nw-probe; [SHy-FARM]
 -- yield-strength-push.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -519,6 +520,10 @@ local function TickTeam(bot)
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
 	end
+	-- The walk home after an advantage window (StrengthRules.WindowEndHold, game 213 fix): strength-skip why=window-end.
+	if ok and Rules.WindowEndHold(now, state.advEndAt, PushRules.WINDOW_END_WITHDRAW_SECONDS, afterAegis) then
+		ok, why = false, "window-end"
+	end
 	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
 	if ok and pick == nil then
 		ok, why = false, "no-target"
@@ -635,6 +640,30 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	if floor <= base then
 		return baseDesire
 	end
+	-- No floor on the window-end walk home (push.lua Push.WindowEndWithdrawTick stamps bot._windowEndWithdraw; game 213
+	-- t=1713-1730: Huskar and Pudge got `window-end-withdraw` and `yield-group-push farm=0.70 push=0.78 why=strength` in
+	-- the same second, the floor lifting push's 0.25 cap). No group-join mark either, so farm's walk is not yielded.
+	-- Line (once per window end per bot): [SHy-PUSH] strength-floor-skip why=window-end.
+	local walk = bot._windowEndWithdraw
+	if Rules.FloorSkip(walk ~= nil and walk.active == true, walk ~= nil and now - (walk.at or -999) or nil) then
+		if bot._strengthFloorSkipEnd ~= walk.endAt and not Fu.IsMeepoClone(bot) then
+			bot._strengthFloorSkipEnd = walk.endAt
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-floor-skip why=window-end lane=%d floor=%.2f was=%.2f walk=%s hp=%.2f target=%s",
+					now,
+					ShortName(bot),
+					lane,
+					floor,
+					base,
+					tostring(walk.why),
+					Fu.GetHP(bot),
+					state.targetName or "-"
+				)
+			)
+		end
+		return baseDesire
+	end
 	-- #87's group-push mark (farm stays under it there) and our own one for StrengthPush.FarmCap.
 	bot._groupPushJoin = { at = now, desire = floor, why = "strength" }
 	bot._strengthPushAt = now
@@ -748,6 +777,14 @@ function StrengthPush.NoteHgGo(team, lane, now)
 			state.arrivedAt ~= nil and string.format("%.0f", now - state.arrivedAt) or "-"
 		)
 	)
+end
+
+-- An advantage window of this team ended (called by bots/lib/systems/push.lua, Push.NoteStrengthWindowEnd): no new
+-- window starts while the walk home after it runs (StrengthRules.WindowEndHold, game 213 fix). A running window goes on.
+-- now nil: a new advantage window started (the walk home is off, so is the hold).
+function StrengthPush.NoteWindowEnd(team, now, why)
+	local state = TeamState(team)
+	state.advEndAt, state.advEndWhy = now, why
 end
 
 -- For tests: the team tick.
