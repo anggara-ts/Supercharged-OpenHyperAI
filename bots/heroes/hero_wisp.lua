@@ -275,12 +275,16 @@ local function considerRelocateSave()
 	end
 	local delay = relocateDelay()
 	local unit, who = ally, "ally"
+	-- The short-window loss (RelocateRules.ShortLoss) reads a burst sooner than the 1.25s rate (game 216, #199).
 	local rate = RelocateRules.LossRate(allySamples.samples)
-	local needed, why, ttd = RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, enemyHeroCount(ally, 1200))
+	local short = RelocateRules.ShortLoss(allySamples.samples)
+	local needed, why, ttd, ramp =
+		RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, enemyHeroCount(ally, 1200), short)
 	if not needed then
 		unit, who = bot, "self"
 		rate = RelocateRules.LossRate(selfSamples)
-		needed, why, ttd = RelocateRules.SaveNeeded(Fu.GetHP(bot), rate, delay, enemyHeroCount(bot, 1200))
+		short = RelocateRules.ShortLoss(selfSamples)
+		needed, why, ttd, ramp = RelocateRules.SaveNeeded(Fu.GetHP(bot), rate, delay, enemyHeroCount(bot, 1200), short)
 	end
 	if not needed then
 		return nil
@@ -291,6 +295,8 @@ local function considerRelocateSave()
 		ally = ally,
 		hp = Fu.GetHP(unit),
 		dps = rate * unit:GetMaxHealth(),
+		-- The short-window HP/s and its loss steps when SaveNeeded used it (the cast line's ramp=).
+		ramp = ramp and string.format("%.0f/%d", short.rate * unit:GetMaxHealth(), short.drops) or nil,
 		ttd = ttd,
 		delay = delay,
 		target = GetTeamFountainTpPoint(),
@@ -719,7 +725,8 @@ local function pendingVerdict(state, now)
 			Fu.GetHP(bot),
 			RelocateRules.LossRate(selfSamples),
 			state.delay,
-			enemyHeroCount(bot, 1200)
+			enemyHeroCount(bot, 1200),
+			RelocateRules.ShortLoss(selfSamples)
 		)
 	end
 	local verdict = RelocateRules.PendingVerdict({
@@ -806,7 +813,7 @@ local function relocateTick()
 			end
 			print(
 				string.format(
-					"[SHy-WISP] t=%.0f wisp relocate-cast why=%s ally=%s hp=%.2f dps=%.0f ttd=%s delay=%.2f ours=%s enemies=%s partner=%s to=%s sends=%d waited=%.1f free=%.1f held=%.1f blocked=%s acts=%s actsHeld=%s",
+					"[SHy-WISP] t=%.0f wisp relocate-cast why=%s ally=%s hp=%.2f dps=%.0f ttd=%s delay=%.2f ours=%s enemies=%s partner=%s to=%s sends=%d waited=%.1f free=%.1f held=%.1f blocked=%s acts=%s actsHeld=%s ramp=%s",
 					now,
 					state.why,
 					state.allyName,
@@ -824,7 +831,8 @@ local function relocateTick()
 					state.held or 0,
 					countText(state.blocked),
 					countText(state.acts),
-					countText(state.actsHeld)
+					countText(state.actsHeld),
+					state.ramp or "-"
 				)
 			)
 			if state.kind == "save" then

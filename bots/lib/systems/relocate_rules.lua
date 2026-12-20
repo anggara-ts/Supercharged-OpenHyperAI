@@ -19,6 +19,19 @@ RelocateRules.MARGIN = 0.5
 -- The damage-rate path only below this HP: one 20% nuke inside the window reads as ~16%/s and would spend a 70-90s
 -- ultimate on a healthy hero.
 RelocateRules.DPS_MAX_HP = 0.7
+-- A burst read early (game 216: 8 damage-rate saves, Techies saved 0 of 4). Techies lost ~0.3 of his HP a second
+-- under 3-4 heroes, from full to dead in about the cast delay, and the 1.25s average reads such a burst late: from
+-- full HP it first says ttd <= delay + MARGIN at ~0.76 HP, and the 0.7 cap above held the casts to 0.63-0.69 with ttd
+-- 2.1-3.0 already under the delay. The newest SHORT_WINDOW s give the rate sooner (ttd <= delay + MARGIN at 0.85-0.89
+-- HP for the same burst). A short window also reads one nuke as a steep rate (20% in one step = 0.4/s), so the short
+-- rate counts only when the HP fell in RAMP_DROPS or more separate steps of DROP_MIN+ (a loss that keeps going,
+-- not one spell), and the HP cap rises to DPS_EARLY_MAX_HP only with that and EARLY_ENEMIES+ enemy heroes near (a
+-- gank, not one hero's nuke). These numbers are a choice from game 216, not from game data.
+RelocateRules.SHORT_WINDOW = 0.5
+RelocateRules.DROP_MIN = 0.01
+RelocateRules.RAMP_DROPS = 2
+RelocateRules.DPS_EARLY_MAX_HP = 0.9
+RelocateRules.EARLY_ENEMIES = 2
 RelocateRules.FOCUS_HP = 0.45
 RelocateRules.LOW_HP = 0.2
 -- After the return the ally goes back with Io only when healed this far.
@@ -109,19 +122,24 @@ end
 -- HP ratio lost per second over the last `window` seconds (default 1.25): the newest sample against the newest one at
 -- least `window` old (else the oldest). 0 when the span is under 0.5s (too little history) or over 2s (a gap).
 -- Healing in between lowers it: the net loss is what decides whether the HP lasts.
+-- The index of the sample LossRate measures from: the newest one at least `window` old, else the oldest.
+local function refIndex(samples, window)
+	local last = samples[#samples]
+	for i = #samples, 1, -1 do
+		if last.t - samples[i].t >= window then
+			return i
+		end
+	end
+	return 1
+end
+
 function RelocateRules.LossRate(samples, window)
 	window = window or 1.25
 	local last = samples[#samples]
 	if last == nil then
 		return 0
 	end
-	local ref = samples[1]
-	for i = #samples, 1, -1 do
-		if last.t - samples[i].t >= window then
-			ref = samples[i]
-			break
-		end
-	end
+	local ref = samples[refIndex(samples, window)]
 	local span = last.t - ref.t
 	if span < 0.5 or span > 2.0 then
 		return 0
@@ -129,30 +147,59 @@ function RelocateRules.LossRate(samples, window)
 	return math.max(0, (ref.hp - last.hp) / span)
 end
 
+-- The rate over the newest SHORT_WINDOW s (LossRate's rules) and in how many sample steps of that span the HP fell by
+-- DROP_MIN or more (one nuke is one step). Returns { rate = ratio/s, drops = n } for SaveNeeded's `short`.
+function RelocateRules.ShortLoss(samples)
+	local rate = RelocateRules.LossRate(samples, RelocateRules.SHORT_WINDOW)
+	local drops = 0
+	if rate > 0 then
+		for i = refIndex(samples, RelocateRules.SHORT_WINDOW) + 1, #samples do
+			if samples[i - 1].hp - samples[i].hp >= RelocateRules.DROP_MIN then
+				drops = drops + 1
+			end
+		end
+	end
+	return { rate = rate, drops = drops }
+end
+
 -- Does the hero need the save now? hp: HP ratio (0..1); dps: HP ratio lost per second (LossRate); delay: the cast
--- delay in seconds; enemiesNear: enemy heroes within 1200 of the hero. Returns needed, why, ttd (seconds of HP left
--- at that rate, nil when it is not losing HP):
---   "dps"   the HP runs out within delay + MARGIN (only at or under DPS_MAX_HP)
+-- delay in seconds; enemiesNear: enemy heroes within 1200 of the hero; short (optional): ShortLoss's answer. Returns
+-- needed, why, ttd (seconds of HP left at the rate used, nil when it is not losing HP), ramp (true when the short
+-- rate was used):
+--   "dps"   the HP runs out within delay + MARGIN (only at or under DPS_MAX_HP; DPS_EARLY_MAX_HP for a spread loss
+--           with EARLY_ENEMIES+ enemy heroes near). A spread short-window loss above the 1.25s rate is used instead
+--           of it (a burst that is speeding up).
 --   "focus" at or under FOCUS_HP with 2+ enemy heroes on it
 --   "low"   at or under LOW_HP with an enemy hero near (the old rule)
-function RelocateRules.SaveNeeded(hp, dps, delay, enemiesNear)
+function RelocateRules.SaveNeeded(hp, dps, delay, enemiesNear, short)
+	local rate = dps or 0
+	local spread = short ~= nil and (short.drops or 0) >= RelocateRules.RAMP_DROPS
+	local ramp = false
+	if spread and (short.rate or 0) > rate then
+		rate = short.rate
+		ramp = true
+	end
 	local ttd = nil
-	if dps ~= nil and dps > 0 then
-		ttd = hp / dps
+	if rate > 0 then
+		ttd = hp / rate
 	end
 	if (enemiesNear or 0) < 1 then
-		return false, nil, ttd
+		return false, nil, ttd, ramp
 	end
-	if ttd ~= nil and hp <= RelocateRules.DPS_MAX_HP and ttd <= delay + RelocateRules.MARGIN then
-		return true, "dps", ttd
+	local hpCap = RelocateRules.DPS_MAX_HP
+	if spread and enemiesNear >= RelocateRules.EARLY_ENEMIES then
+		hpCap = RelocateRules.DPS_EARLY_MAX_HP
+	end
+	if ttd ~= nil and hp <= hpCap and ttd <= delay + RelocateRules.MARGIN then
+		return true, "dps", ttd, ramp
 	end
 	if hp <= RelocateRules.FOCUS_HP and enemiesNear >= 2 then
-		return true, "focus", ttd
+		return true, "focus", ttd, ramp
 	end
 	if hp <= RelocateRules.LOW_HP then
-		return true, "low", ttd
+		return true, "low", ttd, ramp
 	end
-	return false, nil, ttd
+	return false, nil, ttd, ramp
 end
 
 -- Shortly before the return: does the tethered ally go back with Io? o.allyAlive, o.tetherUp, o.allyHp (ratio),

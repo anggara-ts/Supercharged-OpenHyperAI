@@ -75,6 +75,95 @@ T.test("relocate: no save when it is not needed", function()
 	T.eq(why, "low")
 end)
 
+-- HP samples every 0.125s (exact in binary, so AddSample's 0.1s spacing never drops one): full for 2s, then
+-- hpAt(i) for i = 1, 2, ... Returns one copy of the samples per step.
+local STEP = 0.125
+local function burst(R, steps, hpAt)
+	local samples = {}
+	for i = 0, 16 do
+		R.AddSample(samples, i * STEP, 1.0)
+	end
+	local out = {}
+	for i = 1, steps do
+		R.AddSample(samples, 2.0 + i * STEP, hpAt(i))
+		local copy = {}
+		for j, sample in ipairs(samples) do
+			copy[j] = sample
+		end
+		out[i] = copy
+	end
+	return out
+end
+
+-- The first HP at which the save fires over the burst and its step (nil: never), with or without the short rate.
+local function firstFire(R, frames, delay, enemies, useShort)
+	for i, samples in ipairs(frames) do
+		local short = useShort and R.ShortLoss(samples) or nil
+		local hp = samples[#samples].hp
+		if R.SaveNeeded(hp, R.LossRate(samples), delay, enemies, short) then
+			return hp, i
+		end
+	end
+	return nil
+end
+
+-- 0.3 of the HP a second: 0.0375 a step.
+local function techies(i)
+	return 1.0 - 0.0375 * i
+end
+
+T.test("relocate: short-window loss and its steps", function()
+	local R = load()
+	local frames = burst(R, 10, techies)
+	local short = R.ShortLoss(frames[10])
+	T.near(short.rate, 0.3, 1e-6, "0.3/s over the newest 0.5s")
+	T.eq(short.drops, 4, "four steps in 0.5s")
+	-- One nuke: a single step.
+	local nuke = burst(R, 3, function()
+		return 0.75
+	end)
+	T.eq(R.ShortLoss(nuke[2]).drops, 1, "one nuke is one step")
+	T.eq(R.ShortLoss({}).rate, 0, "no samples")
+end)
+
+T.test("relocate: a burst is read sooner (game 216 Techies)", function()
+	local R = load()
+	-- Game 216 t=1351 / 1981 / 2660: Techies lost ~0.3 of his HP a second under 3-4 heroes; the 1.25s rate and the
+	-- 0.7 cap cast at 0.63-0.69 with ttd 2.1-3.0, under the 3.25-3.5s delay. At that rate he dies in about the delay
+	-- from full HP, so the earlier cast helps only when the damage stops or he walks out of it.
+	local frames = burst(R, 30, techies)
+	for _, delay in ipairs({ 3.5, 3.25 }) do
+		local old = firstFire(R, frames, delay, 3, false)
+		local new, step = firstFire(R, frames, delay, 3, true)
+		T.ok(old ~= nil and old <= R.DPS_MAX_HP + 1e-9, "old rule waits for the 0.7 cap, delay " .. delay)
+		T.ok(new ~= nil and new >= 0.84, "new rule fires at 0.85+, delay " .. delay .. ": " .. tostring(new))
+		T.ok(new > old + 0.1, "at least 0.1 HP sooner")
+		local samples = frames[step]
+		local needed, why, _, ramp = R.SaveNeeded(new, R.LossRate(samples), delay, 3, R.ShortLoss(samples))
+		T.ok(needed and why == "dps" and ramp, "fired on the short rate")
+	end
+	-- The same burst with one enemy hero: the cap stays 0.7 (the short rate still counts under it).
+	local one = firstFire(R, frames, 3.5, 1, true)
+	T.ok(one ~= nil and one <= R.DPS_MAX_HP + 1e-9, "one enemy: not above 0.7")
+end)
+
+T.test("relocate: one nuke or a slow loss does not cast early", function()
+	local R = load()
+	-- 1.0 -> 0.72 in one step (a big nuke), then nothing: one step, so no short rate and no early cap.
+	local nuke = burst(R, 8, function()
+		return 0.72
+	end)
+	T.eq(firstFire(R, nuke, 3.5, 1, true), nil, "one nuke, one enemy")
+	T.eq(firstFire(R, nuke, 3.5, 3, true), nil, "one nuke, three enemies")
+	-- 4%/s under 3 heroes: ttd far over the delay.
+	local slow = burst(R, 30, function(i)
+		return 1.0 - 0.005 * i
+	end)
+	T.eq(firstFire(R, slow, 3.5, 3, true), nil, "slow loss")
+	-- No short argument: the old rule (the game 068 cases above call it so).
+	T.ok(not R.SaveNeeded(0.85, 0.3, 3.5, 3), "no short: 0.7 cap")
+end)
+
 T.test("relocate: return keep or break", function()
 	local R = load()
 	local function decide(over)
