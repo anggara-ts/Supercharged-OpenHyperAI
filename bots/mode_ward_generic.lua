@@ -615,9 +615,16 @@ function GetDesireHelper()
 		and DotaTime() > wardModeOffUntil + 1.0
 	then
 		local obj, kind = Ward.GetObjectiveWardSpot(bot)
+		-- The walk limit as the other picks, with the held-goal margin for the objective spot already walked (#15, game
+		-- 215: Techies `objective-ward for=enemy-outpost dist=11144` at 10:57, Wisp 10497 and 12453 away).
+		if obj and WardMode.ObjectiveTooFar(obj, kind) then
+			obj = nil
+		end
 		if obj and (not WardMode.IsEnemyCloserToWardLocation(obj.location) or Fu.IsRealInvisible(bot)) then
 			wardSpot = obj
 			wardSpotKind = "objective"
+			-- No stale miss from an earlier desire on this goal's line.
+			bot._wardKindMiss = nil
 			if DotaTime() >= (bot._objWardLogAt or -999) + 20 then
 				bot._objWardLogAt = DotaTime()
 				pcall(
@@ -664,6 +671,39 @@ function GetDesireHelper()
 		WardMode.LogNoGoal(bot._wardKindMiss, secondKind .. ":" .. tostring(WardMode.lastMiss or "?"))
 	end
 	return BOT_MODE_DESIRE_NONE
+end
+-- Past the walk limit for the objective ward (#15, game 215): Ward.WalkLimit, plus WardGoal.WALK_HOLD_MARGIN when the
+-- bot already walks this objective spot. [SHy-WARD] objective-skip why=walk-limit, at most every 20 s per bot.
+function WardMode.ObjectiveTooFar(obj, kind)
+	if DotaTime() <= 0 or obj.location == nil then
+		return false
+	end
+	local dist = GetUnitToLocationDistance(bot, obj.location)
+	local held = wardSpotKind == "objective"
+		and wardSpot ~= nil
+		and wardSpot.location ~= nil
+		and Fu.GetDistance(wardSpot.location, obj.location) <= Ward.SAME_GOAL_DIST
+	local limit = WardGoal.WalkLimitFor(Ward.WalkLimit(obj), held)
+	if dist <= limit then
+		return false
+	end
+	if DotaTime() >= (bot._objWardSkipLogAt or -999) + 20 then
+		bot._objWardSkipLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-WARD] t=%.0f %s objective-skip why=walk-limit for=%s spot=%d,%d dist=%d limit=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(kind),
+				math.floor(obj.location.x),
+				math.floor(obj.location.y),
+				math.floor(dist),
+				math.floor(limit)
+			)
+		)
+	end
+	return true
 end
 -- [SHy-WARD] no-goal: neither kind has a spot it can walk to and one missed for the walk limit (first= / second=: each
 -- kind and why) and the goal is left as it was (kept=). At most every 10 s per bot.
@@ -845,8 +885,10 @@ local function LogWardGoal()
 		return
 	end
 	local loc = wardSpot.location
-	-- The spot this bot walks, for the other supports' Ward.AllyGoingTo (#15, game 213).
+	-- The spot this bot walks, for the other supports' Ward.AllyGoingTo (#15, game 213); the stamp keeps the claim fresh
+	-- (game 215, WardGoal.ClaimFresh).
 	bot._wardGoalLoc = loc
+	bot._wardGoalAt = DotaTime()
 	bot._wardGoal = bot._wardGoal or {}
 	-- The kind walked goes first in the next desire (WardGoal.KindOrder).
 	bot._wardKindGoal = WardGoal.NoteKind(bot._wardKindGoal, wardSpotKind, DotaTime(), WardGoal.SpotKey(wardSpot))

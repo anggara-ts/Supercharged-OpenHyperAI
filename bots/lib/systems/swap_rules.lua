@@ -57,30 +57,10 @@ function SwapRules.MainSlotFor(mainFree, stashed)
 	return (mainFree or 0) > (stashed or 0)
 end
 
--- A trial (#15, game 213), not proven: to bring a Clarity, Dust or a lotus out of the backpack into a full main
--- inventory, first move the main item it replaces to a free backpack slot. The main slot is then empty, and a pull into
--- an empty main slot stays; the engine also refills an empty main slot from the backpack by itself (games 133/134:
--- `grenade-guard ... result=branch-back after=0.5` with only that branch in the backpack), so it may bring the pulled
--- item without the second order, or bring the parked item back. The caller checks the result 1.5 s later
--- (`pull-check park-* result=stuck|reverted`).
--- packSlot/packName: the backpack item to pull; destSlot/destName: the main slot it goes to; packNames[6..8]: the
--- backpack. Returns the backpack slot to park destName in (the highest free one, so the pulled item sits in a lower
--- slot than the parked one), or nil and why: "no-park" (the plain swap works: an empty main slot or an item the engine
--- does not undo), "branch" (the swap wrapper never parks an Iron Branch), "pack-full".
-function SwapRules.ParkSlot(packSlot, packName, destSlot, destName, packNames)
-	if SwapRules.UndonePull(packSlot, packName, destSlot, destName) == nil then
-		return nil, "no-park"
-	end
-	if destName == "item_branches" then
-		return nil, "branch"
-	end
-	for slot = 8, 6, -1 do
-		if slot ~= packSlot and (packNames == nil or packNames[slot] == nil) then
-			return slot
-		end
-	end
-	return nil, "pack-full"
-end
+-- The park trial of game 213 (move the main item to a free backpack slot first, then pull) is answered: the engine
+-- undoes the park too (#15, game 215: `pull-check park-lotus result=reverted`, Techies 12:18, Bloodseeker 18:17), as
+-- games 133/134 predicted (an empty main slot is refilled from the backpack within 0.5 s). It was removed; a pull that
+-- UndonePull names waits for a free main slot (Item.PullUndone).
 
 -- Blood Grenade against Iron Branch (#15, games 130-132). An item that lands in a full main inventory (a purchase
 -- at the shop, a courier delivery) sent the grenade to the backpack, where it cannot be thrown, while two branches

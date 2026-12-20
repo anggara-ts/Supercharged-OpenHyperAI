@@ -1230,27 +1230,16 @@ end
 function Item.MainSlotForBuy(hero)
 	return GrenadeGuard.Rules.MainSlotFor(Item.GetEmptyNonBackpackInventoryAmount(hero), Item.GetStashItemCount(hero))
 end
--- The park trial for a pull the engine undoes (#15, game 213; swap_rules.lua ParkSlot): the backpack slot to move the
--- main item in destSlot to, or nil and why. Besides ParkSlot's answers: "failed" (a park of this bot was undone this
--- game: pull-check park-* result=reverted sets bot._parkPullFailed) and "wait" (one try per PARK_RETRY s per bot).
-Item.PARK_RETRY = 120
-function Item.ParkSlotForPull(hero, packSlot, destSlot)
+-- The pull of the backpack item in packSlot into destSlot is one the engine undoes (swap_rules.lua UndonePull: a
+-- Clarity, Dust or lotus into an occupied main slot). Parking the main item in the backpack first does not help: the
+-- game 213 trial moved it there and the engine put it back (#15, game 215: `pull-check park-lotus result=reverted`,
+-- Techies 12:18 and Bloodseeker 18:17), so the callers wait for a free main slot instead.
+function Item.PullUndone(hero, packSlot, destSlot)
 	local function NameIn(slot)
 		local item = hero:GetItemInSlot(slot)
 		return item ~= nil and not item:IsNull() and item:GetName() or nil
 	end
-	local packNames = { [6] = NameIn(6), [7] = NameIn(7), [8] = NameIn(8) }
-	local slot, why = GrenadeGuard.Rules.ParkSlot(packSlot, NameIn(packSlot), destSlot, NameIn(destSlot), packNames)
-	if slot == nil then
-		return nil, why
-	end
-	if hero._parkPullFailed then
-		return nil, "failed"
-	end
-	if DotaTime() < (hero._parkPullTried or -999) + Item.PARK_RETRY then
-		return nil, "wait"
-	end
-	return slot
+	return GrenadeGuard.Rules.UndonePull(packSlot, NameIn(packSlot), destSlot, NameIn(destSlot)) ~= nil
 end
 function Item.GetMainInvLessValItemSlot(hero)
 	local lowestCost = 10000

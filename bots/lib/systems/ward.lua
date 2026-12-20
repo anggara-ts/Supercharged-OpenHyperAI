@@ -1,6 +1,7 @@
 -- Shared bot system: ward.
 local Ward = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local WardGoal = require(GetScriptDirectory() .. "/lib/systems/ward_goal")
 -- Eye cliffs pinged in the current map. Ground point under the cliff, used after that lane's T1 falls.
 local UBER_WALK = 7000
 local OBS_GAP = 1500
@@ -1061,12 +1062,44 @@ end
 -- Another support already heading here would plant a second observer before the first exists.
 -- Two bots walking to the SAME spot (#15, game 213, 30:30-30:33): Warlock and Riki both took the bot lane spot
 -- 6634,-2533 (3215 and 3147 away), each then read the other as going there and dropped it, and both went for a spot past
--- the walk limit. When the ally's own goal (ally._wardGoalLoc, set by the ward Think; the team's bots share one Lua
--- state) is this spot, only the ally closer to it counts (equal: the lower player ID), so one of them keeps it. An ally
--- walking to another spot near this one still blocks it, as before.
+-- the walk limit. Game 215 (31:41, 41:05, 49:07): Techies and Wisp still took the same spots, because an ally only
+-- counted once its position in 3 s was within the gap of the spot, and an ally walking elsewhere that stood near it
+-- still blocked it, so both dropped it. Now an ally in the ward mode with a fresh goal (ally._wardGoalLoc and
+-- _wardGoalAt, stamped by the ward Think; the team's bots share one Lua state) claims the spots within the gap of that
+-- goal, wherever it stands, and of the two the one closer to its own spot keeps it (WardGoal.YieldsTo); an ally whose
+-- goal is elsewhere does not block. An ally with no fresh goal counts by its position, as before.
+-- [SHy-WARD] claim-yield: this bot gave up its own goal to an ally (at most every 5 s per bot).
 Ward.SAME_GOAL_DIST = 300
+local function ClaimYieldLog(me, ally, loc, myDist, allyDist)
+	local goal = me._wardGoalLoc
+	if goal == nil or Fu.GetDistance(goal, loc) > Ward.SAME_GOAL_DIST then
+		return
+	end
+	local now = DotaTime()
+	if now < (me._wardClaimLogAt or -999) + 5 then
+		return
+	end
+	me._wardClaimLogAt = now
+	local allyGoal = ally._wardGoalLoc
+	pcall(
+		print,
+		string.format(
+			"[SHy-WARD] t=%.0f %s claim-yield spot=%d,%d to=%s allyGoal=%d,%d myDist=%d allyDist=%d",
+			now,
+			(string.gsub(me:GetUnitName(), "npc_dota_hero_", "")),
+			math.floor(loc.x),
+			math.floor(loc.y),
+			(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+			math.floor(allyGoal.x),
+			math.floor(allyGoal.y),
+			math.floor(myDist),
+			math.floor(allyDist)
+		)
+	)
+end
 function Ward.AllyGoingTo(loc, gap)
 	local me = GetBot()
+	local now = DotaTime()
 	for i = 1, 5 do
 		local ally = GetTeamMember(i)
 		if
@@ -1074,15 +1107,22 @@ function Ward.AllyGoingTo(loc, gap)
 			and ally ~= me
 			and ally:GetActiveMode() == BOT_MODE_WARD
 			and ally._stack == nil -- stacking a camp in the ward mode (#229), not walking to a ward spot
-			and Fu.GetDistance(ally:GetExtrapolatedLocation(3), loc) <= gap
 		then
 			local goal = ally._wardGoalLoc
-			if me == nil or goal == nil or Fu.GetDistance(goal, loc) > Ward.SAME_GOAL_DIST then
-				return true
-			end
-			local allyDist, myDist = GetUnitToLocationDistance(ally, loc), GetUnitToLocationDistance(me, loc)
-			if allyDist < myDist or allyDist == myDist and ally:GetPlayerID() < me:GetPlayerID() then
-				return true
+			if goal == nil or not WardGoal.ClaimFresh(now, ally._wardGoalAt) then
+				if Fu.GetDistance(ally:GetExtrapolatedLocation(3), loc) <= gap then
+					return true
+				end
+			elseif Fu.GetDistance(goal, loc) <= gap then
+				if me == nil then
+					return true
+				end
+				local myDist = GetUnitToLocationDistance(me, loc)
+				local allyDist = GetUnitToLocationDistance(ally, goal)
+				if WardGoal.YieldsTo(myDist, me:GetPlayerID(), allyDist, ally:GetPlayerID()) then
+					pcall(ClaimYieldLog, me, ally, loc, myDist, allyDist)
+					return true
+				end
 			end
 		end
 	end

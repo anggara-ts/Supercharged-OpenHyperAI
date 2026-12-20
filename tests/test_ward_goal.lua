@@ -249,3 +249,20 @@ T.test("ward goal: the first sentry spot walked keeps the sentry first past the 
 	-- Not walked for over 5 s: observer first.
 	T.eq((Goal.KindOrder(state, 466)), "observer", "idle")
 end)
+
+-- Game 215: Techies and Wisp both took one spot, then both dropped it. Of a pair, exactly one keeps.
+T.test("ward goal: of two supports claiming one spot, exactly one keeps it (game 215)", function()
+	local Goal = Load()
+	-- Techies (pid 3) 2200 from the spot, Wisp (pid 4) 2097: Techies yields, Wisp keeps.
+	T.eq(Goal.YieldsTo(2200, 3, 2097, 4), true, "Techies yields to the closer Wisp")
+	T.eq(Goal.YieldsTo(2097, 4, 2200, 3), false, "Wisp keeps")
+	for _, pair in ipairs({ { 1000, 1500 }, { 1500, 1000 }, { 1200, 1200 }, { 0, 1 } }) do
+		local a, b = pair[1], pair[2]
+		T.ok(Goal.YieldsTo(a, 1, b, 2) ~= Goal.YieldsTo(b, 2, a, 1), "one of the pair keeps " .. a .. "/" .. b)
+	end
+	T.eq(Goal.YieldsTo(1200, 2, 1200, 1), true, "equal: the lower player ID keeps")
+	-- A claim lasts while the ally's ward Think stamps it.
+	T.eq(Goal.ClaimFresh(100, 99), true, "1 s old")
+	T.eq(Goal.ClaimFresh(100, 100 - Goal.CLAIM_FRESH - 0.1), false, "stale")
+	T.eq(Goal.ClaimFresh(100, nil), false, "never stamped")
+end)

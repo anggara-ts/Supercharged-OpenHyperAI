@@ -204,22 +204,17 @@ T.test("swap rules: a Clarity or Dust is bought only for a main slot still free 
 	T.eq(R.MainSlotFor(nil, nil), false, "no answer: no buy")
 end)
 
-T.test("swap rules: the park plan for a pull the engine undoes (game 213 trial)", function()
+-- Game 215: the game 213 park trial was undone by the engine (`pull-check park-lotus result=reverted`) and is gone. A
+-- pull UndonePull names waits for a free main slot (Item.PullUndone); the others are ordered.
+T.test("swap rules: a pull the engine undoes waits, the park trial is gone (game 215)", function()
 	local R = rules()
-	-- Puck 6:55: Clarity in slot 6, Tango in slot 0, the other two backpack slots free: park the Tango in slot 8.
-	local slot, why = R.ParkSlot(6, "item_clarity", 0, "item_tango", { [6] = "item_clarity" })
-	T.eq(slot, 8, "the highest free backpack slot")
-	T.eq(why, nil, "no reason when it parks")
-	T.eq(R.ParkSlot(6, "item_clarity", 0, "item_tango", { [6] = "item_clarity", [8] = "item_branches" }), 7, "slot 7")
-	-- The pulled item's own slot is never the park slot.
-	T.eq(R.ParkSlot(8, "item_famango", 2, "item_gauntlets", { [8] = "item_famango" }), 7, "Huskar's lotus in 8")
-	-- No park: the backpack is full, or the out item is a branch (the swap wrapper refuses to park one).
-	local full = { [6] = "item_clarity", [7] = "item_dust", [8] = "item_famango" }
-	T.eq(select(2, R.ParkSlot(6, "item_clarity", 0, "item_tango", full)), "pack-full", "backpack full")
-	T.eq(select(2, R.ParkSlot(6, "item_clarity", 3, "item_branches", {})), "branch", "never a branch")
-	-- The plain swap works: an empty main slot, or an item the engine does not undo (a Mango).
-	T.eq(select(2, R.ParkSlot(6, "item_clarity", 4, nil, {})), "no-park", "empty main slot")
-	T.eq(select(2, R.ParkSlot(6, "item_enchanted_mango", 0, "item_tango", {})), "no-park", "mango")
+	T.eq(R.ParkSlot, nil, "no park trial")
+	-- Puck 6:55: Clarity in slot 6, Tango in slot 0: the pull is undone, so the bot waits.
+	T.ok(R.UndonePull(6, "item_clarity", 0, "item_tango") ~= nil, "Clarity into the Tango's slot: wait")
+	T.ok(R.UndonePull(8, "item_famango", 2, "item_gauntlets") ~= nil, "Huskar's lotus into the Gauntlets: wait")
+	-- The plain swap stays: an empty main slot, or an item the engine does not undo (a Mango).
+	T.eq(R.UndonePull(6, "item_clarity", 4, nil), nil, "empty main slot: pull")
+	T.eq(R.UndonePull(6, "item_enchanted_mango", 0, "item_tango"), nil, "mango: pull")
 end)
 
 -- Game 213: Techies -1:29 and Warlock bought the Magic Wand's branch into the sixth main slot; the pregame ward then

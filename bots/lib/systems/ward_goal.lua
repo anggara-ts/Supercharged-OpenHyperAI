@@ -30,6 +30,27 @@ function WardGoal.SpotKey(spot)
 	return WardGoal.Key(at.x, at.y)
 end
 
+-- Two supports, one ward spot (#15, games 213 and 215). An ally's goal (the spot its ward Think walks, stamped every
+-- think) is its claim on that spot and on every spot within the observer gap of it. Of the two bots, the one closer to
+-- its own spot keeps it: this bot yields when the ally is closer to the ally's goal than this bot is to the spot it
+-- weighs (equal: the lower player ID keeps). Both bots run the same test with the same distances, so exactly one of
+-- them keeps. Game 215, 31:41: Techies (2200 away) and Wisp (2097) both took -1700,2728, then both took -4826,624, then
+-- both walked away from it; the old test only counted an ally whose position in 3 s was within 1500 of the spot.
+-- A claim older than CLAIM_FRESH seconds (the ally's ward Think stopped) no longer counts. The 2 s is this rule's own
+-- choice, not game data.
+WardGoal.CLAIM_FRESH = 2
+function WardGoal.ClaimFresh(now, stampedAt)
+	return stampedAt ~= nil and now - stampedAt <= WardGoal.CLAIM_FRESH
+end
+-- myDist: this bot to the spot it weighs; allyDist: the ally to the ally's own goal; myId / allyId: player IDs.
+-- Returns true when this bot gives the spot up.
+function WardGoal.YieldsTo(myDist, myId, allyDist, allyId)
+	if allyDist ~= myDist then
+		return allyDist < myDist
+	end
+	return (allyId or 0) < (myId or 0)
+end
+
 -- The walk limit for one spot (#15, game 213). A held goal (the spot the bot already walks, kept by the hold) gets
 -- WALK_HOLD_MARGIN more, so a goal taken near the limit is not dropped and taken again as the path bends (Riki's
 -- sentry goals at 7:09 and 9:37 were 3998 and 3983 away; a held goal up to 4600 away stays). A new pick still has to be within the

@@ -112,24 +112,46 @@ T.test("ward: sentry list while defending or pushing keeps one side, home check 
 end)
 
 -- Game 213, 30:30-30:33: Warlock and Riki both took the bot lane spot 6634,-2533 and each dropped it for the other.
-T.test("ward: of two supports walking to the same spot, the closer one keeps it (game 213)", function()
+-- Game 215, 31:41: Techies (2200 away) and Wisp (2097) both took -1700,2728: the ally only counted once its position in
+-- 3 s was within the 1500 gap, so neither saw the other's claim.
+T.test("ward: an ally's fresh goal claims the spot, and the closer of the two keeps it (games 213, 215)", function()
 	local Ward = ward()
 	local me = GetBot()
 	local ally = T.stub.teams[me:GetTeam()][me == T.stub.teams[me:GetTeam()][5] and 4 or 5]
-	local spot = Vector(6634, -2533, 0)
+	local spot = Vector(-1700, 2728, 0)
+	local mode = BOT_MODE_WARD
 	ally.GetActiveMode = function()
-		return BOT_MODE_WARD
+		return mode
 	end
-	ally._loc = Vector(6356, 602, 0) -- 3147 away
-	me._loc = Vector(6407, 674, 0) -- 3215 away
+	me._loc = Vector(-2116, 567, 0) -- Techies, 2200 away
+	ally._loc = Vector(-3176, 1237, 0) -- Wisp, 2097 away
 	ally._wardGoalLoc = spot
-	-- The gap is wide enough here for the ally's (stubbed, not moving) position.
-	T.eq(Ward.AllyGoingTo(spot, 3500), true, "the ally is closer: this bot gives the spot up")
-	ally._loc = Vector(6600, 900, 0) -- 3433 away
-	T.eq(Ward.AllyGoingTo(spot, 3500), false, "this bot is closer: it keeps the spot")
-	-- An ally walking to another spot near this one still blocks it.
-	ally._wardGoalLoc = Vector(6000, -2000, 0)
-	T.eq(Ward.AllyGoingTo(spot, 3500), true, "another spot nearby")
+	ally._wardGoalAt = DotaTime()
+	T.eq(Ward.AllyGoingTo(spot, 1500), true, "the ally is closer: this bot gives the spot up, both outside the gap")
+	ally._loc = Vector(-3700, 1000, 0) -- 2643 away
+	T.eq(Ward.AllyGoingTo(spot, 1500), false, "this bot is closer: it keeps the spot")
+	-- Another spot within the gap of the ally's goal: the ally's distance to its own goal decides.
+	ally._wardGoalLoc = Vector(-1000, 2200, 0) -- 877 from the spot
+	ally._loc = Vector(-1000, 1000, 0) -- 1200 from its goal
+	T.eq(Ward.AllyGoingTo(spot, 1500), true, "a spot near the ally's goal, the ally closer to its goal")
+	ally._loc = Vector(-1000, -1000, 0) -- 3200 from its goal
+	T.eq(Ward.AllyGoingTo(spot, 1500), false, "a spot near the ally's goal, this bot closer to the spot")
+	-- An ally walking to a spot out of the gap does not block this one, however close it stands (game 215, 49:09).
+	ally._wardGoalLoc = Vector(-4826, 624, 0)
+	ally._loc = Vector(-1700, 2500, 0)
+	T.eq(Ward.AllyGoingTo(spot, 1500), false, "the ally passes by on its way elsewhere")
+	-- No fresh goal (the ally's ward Think stopped, or it never set one): by its position, as before.
+	ally._wardGoalAt = DotaTime() - 3
+	T.eq(Ward.AllyGoingTo(spot, 1500), true, "stale claim, the ally stands near the spot")
+	ally._loc = Vector(-3176, 1237, 0)
+	ally._wardGoalLoc = spot
+	T.eq(Ward.AllyGoingTo(spot, 1500), false, "stale claim, the ally far away")
 	ally._wardGoalLoc = nil
-	T.eq(Ward.AllyGoingTo(spot, 3500), true, "goal unknown: as before")
+	ally._loc = Vector(-1700, 2500, 0)
+	T.eq(Ward.AllyGoingTo(spot, 1500), true, "goal unknown, the ally near: as before")
+	-- An ally out of the ward mode claims nothing.
+	ally._wardGoalLoc = spot
+	ally._wardGoalAt = DotaTime()
+	mode = BOT_MODE_LANING
+	T.eq(Ward.AllyGoingTo(spot, 1500), false, "not in the ward mode")
 end)

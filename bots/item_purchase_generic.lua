@@ -665,10 +665,6 @@ local function CheckPulls()
 			if result == "reverted" then
 				bot._pullBackoff = bot._pullBackoff or {}
 				bot._pullBackoff[watch.name] = now + PULL_BACKOFF
-				-- The park trial (Item.ParkSlotForPull) did not bring the item in: no more tries this game.
-				if string.find(watch.tag, "park", 1, true) == 1 then
-					bot._parkPullFailed = true
-				end
 			end
 			local found = slot >= 0 and bot:GetItemInSlot(slot) or nil
 			pcall(
@@ -2672,25 +2668,10 @@ function ItemPurchaseThink()
 			local manaItem = bot:GetItemInSlot(manaSlot)
 			local issued = false
 			-- A Clarity into an occupied main slot is undone by the engine and refused by the swap wrapper (#15, game
-			-- 213: Puck's pulls at 6:55-7:40 all `issued=false`). Park the main item in a free backpack slot first
-			-- (a trial, Item.ParkSlotForPull), else give no order and wait.
-			local parkTo, parkWhy = nil, "-"
-			if dest ~= nil then
-				parkTo, parkWhy = Item.ParkSlotForPull(bot, manaSlot, dest)
-			end
-			if parkTo ~= nil then
-				bot:ActionImmediate_SwapItems(dest, parkTo)
-				issued = SwapIssued(dest, parkTo)
-				if issued then
-					bot._parkPullTried = now
-					WatchPull("park-mana", manaItem, dest)
-					-- The main slot is empty now unless the engine refilled it: then the pull is a plain one.
-					if bot:GetItemInSlot(dest) == nil then
-						bot:ActionImmediate_SwapItems(manaSlot, dest)
-					end
-				end
-				parkWhy = tostring(parkTo)
-			elseif dest ~= nil and parkWhy == "no-park" then
+			-- 213: Puck's pulls at 6:55-7:40 all `issued=false`), and so is parking the main item in the backpack
+			-- first (game 215, Item.PullUndone): give no order and wait for a free main slot (wait=main-full).
+			local waitWhy = "-"
+			if dest ~= nil and not Item.PullUndone(bot, manaSlot, dest) then
 				bot:ActionImmediate_SwapItems(manaSlot, dest)
 				issued = SwapIssued(manaSlot, dest)
 				if issued then
@@ -2700,6 +2681,7 @@ function ItemPurchaseThink()
 			elseif dest ~= nil then
 				bot._pullBackoff = bot._pullBackoff or {}
 				bot._pullBackoff[manaName] = now + PULL_BACKOFF
+				waitWhy = "main-full"
 			end
 			-- moved= shows what sits in the main slot right after the order; issued=false means the
 			-- swap wrapper held it (pair gap or fight), which game 037 printed as a repeat every 4s.
@@ -2707,7 +2689,7 @@ function ItemPurchaseThink()
 			pcall(
 				print,
 				string.format(
-					"[SHy-MANA] t=%.0f %s backpack %s slot%d->%s out=%s moved=%s issued=%s mp=%.2f park=%s",
+					"[SHy-MANA] t=%.0f %s backpack %s slot%d->%s out=%s moved=%s issued=%s mp=%.2f wait=%s",
 					now,
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					(string.gsub(manaName, "item_", "")),
@@ -2717,7 +2699,7 @@ function ItemPurchaseThink()
 					moved ~= nil and not moved:IsNull() and (string.gsub(moved:GetName(), "item_", "")) or "-",
 					tostring(issued),
 					Fu.GetMP(bot),
-					tostring(parkWhy)
+					waitWhy
 				)
 			)
 		end
@@ -2742,18 +2724,9 @@ function ItemPurchaseThink()
 			local dest = Item.GetMainInvLessValItemSlot(bot)
 			if dest ~= nil and dest >= 0 then
 				-- Into an occupied main slot the engine undoes the pull (#15, game 213: Huskar's lotus refused 34
-				-- times, `pull-skip item=famango out=gauntlets`): park the main item first (a trial), else wait.
-				local parkTo, parkWhy = Item.ParkSlotForPull(bot, lotusSlot, dest)
-				if parkTo ~= nil then
-					bot:ActionImmediate_SwapItems(dest, parkTo)
-					if SwapIssued(dest, parkTo) then
-						bot._parkPullTried = now
-						WatchPull("park-lotus", lotusItem, dest)
-						if bot:GetItemInSlot(dest) == nil then
-							bot:ActionImmediate_SwapItems(lotusSlot, dest)
-						end
-					end
-				elseif parkWhy == "no-park" then
+				-- times, `pull-skip item=famango out=gauntlets`), and parking the main item first is undone too (game
+				-- 215, Item.PullUndone): wait for a free main slot.
+				if not Item.PullUndone(bot, lotusSlot, dest) then
 					bot:ActionImmediate_SwapItems(lotusSlot, dest)
 					if SwapIssued(lotusSlot, dest) then
 						WatchPull("lotus", lotusItem, dest)
@@ -2766,12 +2739,11 @@ function ItemPurchaseThink()
 						local outItem = bot:GetItemInSlot(dest)
 						print(
 							string.format(
-								"[SHy-ITEM] t=%.0f %s lotus-wait item=%s out=%s why=main-full park=%s",
+								"[SHy-ITEM] t=%.0f %s lotus-wait item=%s out=%s why=main-full",
 								now,
 								(string.gsub(botName, "npc_dota_hero_", "")),
 								(string.gsub(lotusName, "^item_", "")),
-								outItem ~= nil and (string.gsub(outItem:GetName(), "^item_", "")) or "-",
-								tostring(parkWhy)
+								outItem ~= nil and (string.gsub(outItem:GetName(), "^item_", "")) or "-"
 							)
 						)
 					end
