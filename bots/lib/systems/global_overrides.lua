@@ -1003,7 +1003,50 @@ for _, spec in ipairs({
 	GuardCast(spec[1], spec[2])
 end
 local originalActionAttackUnit = CDOTA_Bot_Script.Action_AttackUnit
+-- #348 (rc/v0.14 free game, t=1389): the engine refused attack orders on another bot's hero ("'CDOTA_Bot_Script::
+-- Action_AttackUnit' called on an entity (npc_dota_hero_phantom_lancer ...) that isn't the currently running bot or
+-- its minions!", twice, in-game console only), so some code path orders a hero it does not run. A hero or hero
+-- illusion of another player is not ordered: the engine would refuse it anyway. Minions keep their own owner's
+-- player ID (illusions, Meepo clones, Tempest Double), and non-hero units are not checked. One line per running
+-- bot, unit and mode per 30 s names the path: `[SHy-API] foreign-order fn= bot= mode= unit= illusion= target=`.
+local foreignOrderLogAt = {}
+local function ForeignHeroOrder(self, fn, target)
+	local ok, foreign, running = pcall(function()
+		local bot = GetBot()
+		if bot == nil or self == bot or not self:IsHero() then
+			return false, bot
+		end
+		local own, mine = self:GetPlayerID(), bot:GetPlayerID()
+		return type(own) == "number" and type(mine) == "number" and own ~= mine, bot
+	end)
+	if not ok or not foreign then
+		return false
+	end
+	pcall(function()
+		local mode = running:GetActiveMode()
+		local key = running:GetUnitName() .. "|" .. self:GetUnitName() .. "|" .. tostring(mode)
+		if (foreignOrderLogAt[key] or -999) + 30 <= DotaTime() then
+			foreignOrderLogAt[key] = DotaTime()
+			print(
+				string.format(
+					"[SHy-API] t=%.0f %s foreign-order fn=%s mode=%s unit=%s illusion=%s target=%s",
+					DotaTime(),
+					(string.gsub(running:GetUnitName(), "npc_dota_hero_", "")),
+					fn,
+					tostring(mode),
+					(string.gsub(self:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(self:IsIllusion()),
+					target ~= nil and tostring(target:GetUnitName()) or "-"
+				)
+			)
+		end
+	end)
+	return true
+end
 function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
+	if ForeignHeroOrder(self, "Action_AttackUnit", target) then
+		return
+	end
 	if target == nil then
 		log(
 			"[OVERRIDE] Action_AttackUnit nil target for %s\n%s",
