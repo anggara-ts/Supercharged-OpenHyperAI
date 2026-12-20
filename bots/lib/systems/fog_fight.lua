@@ -8,6 +8,9 @@
 --                 nearOurs=<distance from loc (else casterPos) to our nearest hero|-> lastSeen=<s ago|-> skipped=N
 --   skipped: fogged casts of that caster not printed since its last line.
 -- The same cast is kept (FogFight.casts) for the fight count (FogFight.Known, the cast-vis / cast-fog sources).
+-- A Roshan kill (Fu.GetRoshanKillTime, read once a second in FogFight.Tick) is kept with whether one of our heroes
+-- was near the pit then (the pit source):
+--   [SHy-FOGCAST] t= <our team> rosh-kill pit=<x,y> by=enemy|ours ours=<our nearest hero's distance|->
 local FogFightRules = require(GetScriptDirectory() .. "/lib/systems/fog_fight_rules")
 
 local FogFight = {}
@@ -18,6 +21,9 @@ local installed = false
 local ourTeam = nil
 FogFight.casts = {} -- hero name -> { at, spell, loc, locVisible, casterPos }
 local logState = {} -- hero name -> { at, skipped }
+FogFight.roshan = nil -- { at, pit, byEnemy }: the last Roshan kill
+FogFight.OURS_AT_PIT = 2000 -- one of our heroes this near the pit when the kill is read: our kill (a choice)
+local roshanReadAt = -999
 
 local function Xy(loc)
 	if not FogFightRules.Placed(loc) then
@@ -60,7 +66,10 @@ local function NearestOurs(loc)
 			if ally:IsNull() or not ally:IsAlive() or ally:IsIllusion() then
 				return nil
 			end
-			return GetUnitToLocationDistance(ally, loc)
+			-- By hand: loc may be a plain { x, y } table (a pit), not a Vector.
+			local at = ally:GetLocation()
+			local dx, dy = at.x - loc.x, at.y - loc.y
+			return math.sqrt(dx * dx + dy * dy)
 		end)
 		if okRead and dist ~= nil and (best == nil or dist < best) then
 			best = dist
@@ -161,6 +170,41 @@ function FogFight.Ensure()
 	end
 end
 
+-- Ensure, then once a second per team's Lua state: a new Roshan kill and who was at the pit.
+function FogFight.Tick()
+	FogFight.Ensure()
+	local now = DotaTime()
+	if now < roshanReadAt + 1 then
+		return
+	end
+	roshanReadAt = now
+	local ok, Fu = pcall(require, GetScriptDirectory() .. "/lib/func_utils")
+	if not ok or Fu == nil or Fu.GetRoshanKillTime == nil then
+		return
+	end
+	local okKill, killAt = pcall(Fu.GetRoshanKillTime)
+	if not okKill or type(killAt) ~= "number" or killAt <= 0 then
+		return
+	end
+	if FogFight.roshan ~= nil and FogFight.roshan.at == killAt then
+		return
+	end
+	local pit = FogFightRules.CurrentPit(killAt)
+	local near = NearestOurs(pit)
+	FogFight.roshan = { at = killAt, pit = pit, byEnemy = near == nil or near > FogFight.OURS_AT_PIT }
+	pcall(
+		print,
+		string.format(
+			"[SHy-FOGCAST] t=%.0f %s rosh-kill pit=%s by=%s ours=%s",
+			now,
+			ourTeam == TEAM_RADIANT and "radiant" or "dire",
+			Xy(pit),
+			FogFight.roshan.byEnemy and "enemy" or "ours",
+			near ~= nil and string.format("%d", math.floor(near)) or "-"
+		)
+	)
+end
+
 -- The enemy records FogFightRules.Count takes, read from the API.
 function FogFight.Enemies()
 	local enemies = {}
@@ -185,7 +229,15 @@ end
 
 -- Enemies near `spot` that are not in `exclude` (a set of hero names): FogFightRules.Count's answer.
 function FogFight.Known(spot, exclude)
-	return FogFightRules.Count(spot, DotaTime(), FogFight.Enemies(), exclude)
+	local now = DotaTime()
+	return FogFightRules.Count(
+		spot,
+		now,
+		FogFight.Enemies(),
+		exclude,
+		{ FogFightRules.CurrentPit(now) },
+		FogFight.roshan
+	)
 end
 
 return FogFight

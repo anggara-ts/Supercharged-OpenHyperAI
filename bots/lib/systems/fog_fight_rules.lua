@@ -16,8 +16,10 @@
 --   cast-fog  the same with the cast's spot (or the caster's position, when its handle read one) out of our vision:
 --             the callback reports casts in the fog too (docs/BOT_API_RUNTIME.md), and the decision above lets the
 --             bots use it
---   pit       out of sight, last seen within PIT_GATHER_RADIUS of a Roshan pit in the last PIT_SECONDS, and the spot
---             within PIT_RADIUS of that pit (they took Roshan or were gathered there)
+--   pit       out of sight, the spot within PIT_RADIUS of Roshan's pit (the one in use now, FogFightRules.CurrentPit),
+--             and either last seen within PIT_GATHER_RADIUS of it in the last PIT_SECONDS, or Roshan was killed there
+--             by the enemy in the last PIT_SECONDS (roshan.byEnemy: none of our heroes near the pit when the kill was
+--             read) and the hero was not seen elsewhere in the last LASTSEEN_SECONDS
 -- A recent cast whose spot reads nil (or 0,0: a no-target spell) and whose caster position is unknown cannot be
 -- placed: it does not count (unplaced=N). Each hero counts once, with the first source that fits, in the order above.
 -- The radii and times are choices, not game data.
@@ -35,6 +37,15 @@ FogFightRules.PIT_SECONDS = 30
 -- Roshan's pits: Utils.RadiantRoshanLoc / Utils.DireRoshanLoc (bots/lib/systems/utils.lua).
 FogFightRules.PITS = { { x = -2984, y = 2349 }, { x = 2980, y = -2816 } }
 
+-- The pit Roshan is in at DotaTime() `now`: Fu.GetCurrentRoshanLocation's rule (map_info.lua): the Radiant-side pit
+-- before 15:00 and by day (the first 300 s of each 600 s cycle, Fu.CheckTimeOfDay), else the Dire-side pit.
+function FogFightRules.CurrentPit(now)
+	if now < 15 * 60 or now % 600 < 300 then
+		return FogFightRules.PITS[1]
+	end
+	return FogFightRules.PITS[2]
+end
+
 local function Dist(a, b)
 	local dx, dy = a.x - b.x, a.y - b.y
 	return math.sqrt(dx * dx + dy * dy)
@@ -50,8 +61,9 @@ end
 
 -- The source that counts one enemy toward `spot` (nil: it does not count), and whether a recent cast of it could not
 -- be placed. e: { name, alive, visible, loc (last seen spot), ago (seconds since seen), cast = { at, loc, locVisible,
--- casterPos } (its last cast while out of sight, nil when none) }.
-function FogFightRules.Source(spot, now, e, pits)
+-- casterPos } (its last cast while out of sight, nil when none) }. pits: the pits to read (default both);
+-- roshan: { at, pit, byEnemy } the last Roshan kill (nil when none).
+function FogFightRules.Source(spot, now, e, pits, roshan)
 	if not e.alive then
 		return nil, false
 	end
@@ -84,6 +96,22 @@ function FogFightRules.Source(spot, now, e, pits)
 			return visible and "cast-vis" or "cast-fog", false
 		end
 	end
+	if
+		roshan ~= nil
+		and roshan.byEnemy
+		and roshan.at ~= nil
+		and roshan.pit ~= nil
+		and now - roshan.at <= FogFightRules.PIT_SECONDS
+		and Dist(spot, roshan.pit) <= FogFightRules.PIT_RADIUS
+		and (
+			e.loc == nil
+			or e.ago == nil
+			or e.ago > FogFightRules.LASTSEEN_SECONDS
+			or Dist(e.loc, roshan.pit) <= FogFightRules.PIT_GATHER_RADIUS
+		)
+	then
+		return "pit", false
+	end
 	if e.loc ~= nil and e.ago ~= nil and e.ago <= FogFightRules.PIT_SECONDS then
 		for _, pit in ipairs(pits or FogFightRules.PITS) do
 			if Dist(spot, pit) <= FogFightRules.PIT_RADIUS and Dist(e.loc, pit) <= FogFightRules.PIT_GATHER_RADIUS then
@@ -95,10 +123,10 @@ function FogFightRules.Source(spot, now, e, pits)
 end
 
 -- Counts the enemies near `spot`. enemies: a list of records as FogFightRules.Source takes; exclude: a set of hero
--- names already counted by the caller (the duel's target). Returns { seen, unseen, total, unplaced, src, heroes }:
+-- names already counted by the caller (the duel's target); pits, roshan: as Source. Returns { seen, unseen, total, unplaced, src, heroes }:
 -- seen / unseen the counts by source kind, src the distinct sources joined with "+" ("-" when none), heroes
 -- "name:source,..." ("-" when none).
-function FogFightRules.Count(spot, now, enemies, exclude, pits)
+function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan)
 	local out = { seen = 0, unseen = 0, total = 0, unplaced = 0, src = "-", heroes = "-" }
 	if spot == nil then
 		return out
@@ -106,7 +134,7 @@ function FogFightRules.Count(spot, now, enemies, exclude, pits)
 	local sources, heroes, used = {}, {}, {}
 	for _, e in ipairs(enemies or {}) do
 		if e ~= nil and not (exclude ~= nil and e.name ~= nil and exclude[e.name]) then
-			local source, unplaced = FogFightRules.Source(spot, now, e, pits)
+			local source, unplaced = FogFightRules.Source(spot, now, e, pits, roshan)
 			if source == "seen" then
 				out.seen = out.seen + 1
 			elseif source ~= nil then

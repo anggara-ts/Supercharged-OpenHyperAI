@@ -1075,6 +1075,12 @@ T.test("duel: game 213 Sniper t=1733, 3 of us and 2 more enemies last seen near:
 	verdict, why = R.Verdict(s)
 	T.eq(verdict, "leave")
 	T.eq(why, "fog-outnumbered")
+	-- A winning read one short (3 against 4): no take, no leave; two short (3 against 5): leave.
+	s.teamDps = 300
+	T.eq(select(2, R.Verdict(s)), "fog-even", "3 against 4, winning read: no verdict")
+	s.fogOthers = 4
+	T.eq(select(2, R.Verdict(s)), "fog-outnumbered", "3 against 5: leave")
+	s.teamDps = 100
 	-- A won team read with 3 against 3: no take.
 	s.fogOthers, s.teamDps = 2, 300
 	verdict, why = R.Verdict(s)
@@ -1123,7 +1129,7 @@ T.test("duel: the duel lines carry the fog count, the read installs the fogged-c
 	T.ok(string.find(src, "duel-team-stay target=%s", 1, true) ~= nil)
 	local _, n = string.gsub(src, "unseen=%%d seen=%%d src=%%s fog=%%s unplaced=%%d", "")
 	T.eq(n, 3, "duel-team-stay, duel-take/leave and duel-fog-skip")
-	T.ok(string.find(src, "pcall(FogFight.Ensure)", 1, true) ~= nil, "the probe is installed from the read")
+	T.ok(string.find(src, "pcall(FogFight.Tick)", 1, true) ~= nil, "the probe is installed from the read")
 	local fog = T.read("bots/lib/systems/fog_fight.lua")
 	T.ok(string.find(fog, "[SHy-FOGCAST]", 1, true) ~= nil)
 	T.ok(string.find(fog, "AddCastListener", 1, true) ~= nil, "the shared cast callback")

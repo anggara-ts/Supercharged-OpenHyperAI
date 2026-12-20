@@ -351,8 +351,11 @@ DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-
 -- alive and four in sight at t=1735; Riki 0.69 -> 0.16 HP in a second, all three dead by t=1741. Game 215 t=4582:
 -- Pudge `duel-take why=team-wins target=wisp allies=2 toDie=39.7` beside Radiant's five at the Roshan pit, dead at
 -- t=4588. After the laning stage (the lane has its own lane-missing read), with fogOthers such heroes:
---   fog-outnumbered  our fighting heroes (allies) fewer than the target and them: a leave, whatever the read
---   fog-even         as many: a take read gives no verdict (no attack order into an even fight the read did not see)
+--   fog-outnumbered  our fighting heroes (allies) two or more fewer than the target and them: a leave, whatever the
+--                    read; one fewer: a leave unless the read is a take
+--   fog-even         as many, or one fewer with a take read: no verdict (no attack order into a fight the read did not
+--                    see; our side counts only the allies fighting within ALLY_RADIUS of the target, theirs everyone
+--                    known near, so one fewer may be a real even fight)
 --   fog-loses        as many, and the read is lost: a leave (where it was a team stay)
 -- Not when the target dies within FOG_KILL_SECONDS (a kill that lands before the others can matter). Both leaves end a
 -- held take at once (Keep) and are lifted to LOW_DESIRE for their LEAVE_KEEP (LeaveLift): the bots that died in
@@ -416,16 +419,16 @@ function DuelRules.Verdict(s)
 	local fogOthers = not s.laning and (s.fogOthers or 0) or 0
 	if fogOthers > 0 and toKill > DuelRules.FOG_KILL_SECONDS then
 		local foes = 1 + fogOthers
-		if (s.allies or 1) < foes then
+		local allies = s.allies or 1
+		local wins = toKill <= toDie * DuelRules.TAKE_MARGIN
+		if allies < foes - 1 or allies == foes - 1 and not wins then
 			return "leave", "fog-outnumbered", toKill, toDie, burst, killAtk
 		end
-		if (s.allies or 1) == foes then
-			if toKill <= toDie * DuelRules.TAKE_MARGIN then
-				return nil, "fog-even", toKill, toDie, burst, killAtk
-			end
-			if toDie < toKill then
-				return "leave", "fog-loses", toKill, toDie, burst, killAtk
-			end
+		if allies == foes - 1 or allies == foes and wins then
+			return nil, "fog-even", toKill, toDie, burst, killAtk
+		end
+		if allies == foes and toDie < toKill then
+			return "leave", "fog-loses", toKill, toDie, burst, killAtk
 		end
 	end
 	if toKill <= toDie * DuelRules.TAKE_MARGIN then
@@ -920,8 +923,9 @@ function DuelRules.Read(bot)
 	end
 	cache = { at = now }
 	bot._duelRead = cache
-	-- The fogged-cast listener (fog_fight.lua, [SHy-FOGCAST]): installed once per team's Lua state.
-	pcall(FogFight.Ensure)
+	-- The fogged-cast listener (fog_fight.lua, [SHy-FOGCAST]): installed once per team's Lua state; the Roshan kill
+	-- read once a second.
+	pcall(FogFight.Tick)
 	if not bot:IsAlive() or bot:IsIllusion() then
 		bot._duelHeld = nil
 		return nil, nil

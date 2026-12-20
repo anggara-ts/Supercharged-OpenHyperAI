@@ -71,6 +71,22 @@ T.test("fog fight: enemies gathered at the Roshan pit (game 215, t=4582)", funct
 	T.eq((R.Source(spot, 4582, e)), nil, "35s ago: out")
 	e.ago = 20
 	T.eq((R.Source(at(-2000, -2000), 4582, e)), nil, "a spot far from the pit: out")
+	-- Roshan killed there by the enemy 10s ago: an unseen hero not seen elsewhere in 8s counts.
+	local far = { name = "npc_dota_hero_wisp", alive = true, visible = false, loc = at(-6000, -6000), ago = 20 }
+	local roshan = { at = 4572, pit = pit, byEnemy = true }
+	T.eq((R.Source(spot, 4582, far, { pit }, roshan)), "pit", "enemy Roshan kill, hero unseen for 20s")
+	far.ago = 3
+	T.eq((R.Source(spot, 4582, far, { pit }, roshan)), nil, "seen 3s ago across the map: out")
+	far.ago = 20
+	roshan.byEnemy = false
+	T.eq((R.Source(spot, 4582, far, { pit }, roshan)), nil, "our own kill: out")
+	roshan.byEnemy = true
+	T.eq((R.Source(spot, 4620, far, { pit }, roshan)), nil, "48s after the kill: out")
+	-- Only the pit in use is read: the other pit gives nothing.
+	T.eq((R.Source(spot, 4582, e, { R.PITS[1] })), nil, "the empty pit: out")
+	T.eq(R.CurrentPit(600), R.PITS[1], "before 15:00: the Radiant-side pit")
+	T.eq(R.CurrentPit(1200), R.PITS[1], "day")
+	T.eq(R.CurrentPit(4582), R.PITS[2], "4582 % 600 = 382: night")
 	T.eq(R.Placed(at(0, 0)), false)
 	T.eq(R.Placed(nil), false)
 	T.eq(R.Placed(at(5, 0)), true)
@@ -89,7 +105,7 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 	rules()
 	package.loaded[GetScriptDirectory() .. "/lib/systems/fog_fight"] = nil
 	local F = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
-	F.Ensure()
+	F.Tick()
 	local out = F.Known(GetBot():GetLocation(), {})
 	T.eq(out.unseen, 0, "the stub's last-seen time is 0: all in sight")
 	-- A fogged cast of an enemy hero is kept for the count.
