@@ -3,6 +3,8 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
+	-- #421: the buyback reserve hold (187 lines in game 212; effect: huskar and puck held gold for buyback again once the cooldown ran out).
+	"^%[SHy%-BUY%] t=%S+ %S+ hold%-for%-buyback",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
@@ -395,6 +397,11 @@ function OhaCastGuard(bot)
 	end
 	-- A hero file's own hold (Puck's Phase Shift: the API shows neither the channel nor the modifier, #36).
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
+		return true
+	end
+	-- Standing still under Rupture / in an active minefield (#510, bots/lib/systems/hold_still.lua): no mode moves it.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
 		return true
 	end
 	return bot:IsCastingAbility() or bot:IsChanneling()

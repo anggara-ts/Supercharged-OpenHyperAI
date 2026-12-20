@@ -858,6 +858,7 @@ local Talk = {
 	lastGold = 9999,
 	lastKills = 999,
 	saidFirstBloodAt = nil,
+	begDeaths = nil,
 	lastDeaths = 0,
 	killStreak = 0,
 	replyCount = 0,
@@ -1014,6 +1015,34 @@ function Usage.SetTalkMessage()
 			local chatLine = Localization.Get("got_first_blood")[RandomInt(1, #Localization.Get("got_first_blood"))]
 			bot:ActionImmediate_Chat(chatLine, true)
 			Talk.saidFirstBloodAt = kills
+		end
+		if
+			bot:IsAlive()
+			and bot:GetHealth() / bot:GetMaxHealth() < 0.15
+			and bot:WasRecentlyDamagedByAnyHero(1.0)
+			and #Fu.GetNearbyHeroes(bot, 700, true, BOT_MODE_NONE) >= 1
+			and #Fu.GetNearbyHeroes(bot, 1200, false, BOT_MODE_NONE) <= 1
+			and Talk.begDeaths ~= deaths
+		then
+			Talk.begDeaths = deaths
+			local hpRatio = bot:GetHealth() / bot:GetMaxHealth()
+			local enemyCount = #Fu.GetNearbyHeroes(bot, 700, true, BOT_MODE_NONE)
+			local said = false
+			local lines = Localization.Get("doomed_beg")
+			if lines ~= nil and #lines > 0 and RandomInt(1, 3) == 1 then
+				bot:ActionImmediate_Chat(lines[RandomInt(1, #lines)], true)
+				said = true
+			end
+			print(
+				string.format(
+					"[SHy-CHAT] t=%.0f %s doomed-beg said=%s hp=%.2f enemies=%d",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					said and "yes" or "no",
+					hpRatio,
+					enemyCount
+				)
+			)
 		end
 		-- One chat line per kill: first blood's bonus gold also passed the kill-gold check below, so the first blood got
 		-- two lines (maintainer, 2026-11-23).
@@ -13478,6 +13507,8 @@ function ItemUsageThink()
 	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
 	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
+	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()
