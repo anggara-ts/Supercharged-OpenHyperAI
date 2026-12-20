@@ -5,9 +5,12 @@
 //
 // <log>       A match log or console log. Default: --game NNN's local/match-logs/game-NNN_*.log, else the newest
 //             match log there. A console log can hold several games: only the last one is read (last [SHy-BUILD] on).
-// --lua       Also print the spots as entries in the format of the spot tables in bots/lib/systems/ward.lua, ready to
-//             paste. `side` is the map half by the river diagonal (check it near the corners), `role` is --role
-//             ("early" by default); the comment says the kind (obs / sentry), who pinged it and the nearest known spot.
+// --lua       Also print the spots as entries in the format of the spot tables in bots/lib/systems/ward.lua. Two
+//             fields need a decision before they go in: `role` is --role, "TODO" by default (ward.lua reads early /
+//             uber / contest / hunt / lane, and an "early" spot skips the too-deep filter), and `side` is the map half
+//             by the river diagonal, while ward.lua's tables set it by hand (e.g. direEarlyWardSpots[4] at -5305,4281
+//             says "dire" on the Radiant half of the diagonal). The comment says the kind (obs / sentry), the time,
+//             who pinged it and the nearest known spot.
 // --no-write  Do not write local/ward-spots/game-NNN.json (default: write it when the game has spots).
 // Spots on the enemy half are listed as pinged (half=, side=enemy): nothing is mirrored.
 "use strict";
@@ -16,7 +19,7 @@ const path = require("path");
 const { LOCAL_DIR, normTags } = require("./shared");
 
 function parseArgs(argv) {
-	const o = { role: "early", write: true };
+	const o = { role: "TODO", write: true };
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		const next = () => {
@@ -164,10 +167,10 @@ function selfTest() {
 	check(spots[0].kind === "observer" && spots[0].x === -1386 && spots[0].y === -171, "first spot");
 	check(spots[1].kind === "sentry" && spots[1].side === "enemy" && spots[1].nearDist === 4, "second spot (old tag)");
 	check(clock(125) === "2:05" && clock(-30) === "-0:30", "clock");
-	const out = lua(spots, "early");
+	const out = lua(spots, "TODO");
 	check(
 		out.split("\n")[1].startsWith(
-			'\t{ location = Vector(632, -281, 0), plant_time_obs = 0, plant_time_sentry = 0, role = "early", side = "dire" },'
+			'\t{ location = Vector(632, -281, 0), plant_time_obs = 0, plant_time_sentry = 0, role = "TODO", side = "dire" },'
 		),
 		"lua entry"
 	);
@@ -178,7 +181,7 @@ function selfTest() {
 function main() {
 	const o = parseArgs(process.argv.slice(2));
 	if (o.help) {
-		console.log(fs.readFileSync(__filename, "utf8").split("\n").slice(1, 13).join("\n"));
+		console.log(fs.readFileSync(__filename, "utf8").split("\n").slice(1, 15).join("\n"));
 		return;
 	}
 	if (o.selfTest) return selfTest();
@@ -188,7 +191,7 @@ function main() {
 	console.log(`${path.basename(file)}: ${spots.length} ward spot(s)`);
 	console.log(table(spots));
 	if (o.lua && spots.length > 0) {
-		console.log("\n-- Paste into a spot table in bots/lib/systems/ward.lua:");
+		console.log("\n-- For a spot table in bots/lib/systems/ward.lua. Set role (--role) and check side (map half by x + y) first:");
 		console.log(lua(spots, o.role));
 	}
 	if (o.write && spots.length > 0) {
