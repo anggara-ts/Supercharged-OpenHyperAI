@@ -1719,6 +1719,62 @@ T.test("window end: allies near hold the bots there only while we are not fewer 
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a fight the group wins still stays")
 end)
 
+T.test("window end: enemies back soon count as alive; no allies stay deep after end=respawn (game 215)", function()
+	local R = rules()
+	-- t=4424: four Radiant bots under Dire's mid high ground (about 3190 from Dire's Ancient), alive=5/4, one enemy
+	-- back in 9 s; all four died at t=4435-4446.
+	local s = {
+		windowOn = false,
+		sinceEnd = 0,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 5,
+		alliesAlive = 5,
+		enemiesAlive = 4,
+		respawnSoon = 1,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "5 against 4+1, not deep: the stay holds")
+	s.alliesAlive = 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "4 against 4+1 back in 9 s: home")
+	s.respawnSoon = nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "respawnSoon not read: as before (4/4)")
+	s.alliesAlive, s.respawnSoon, s.respawnEnd, s.deepBase = 5, 1, true, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "t=4424: deep after end=respawn: home")
+	s.respawnEnd = false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "deep, but another end (our deaths, buyback): the stay holds")
+	-- t=4950: Pudge, Huskar and Sniper in Radiant's base, alive=5/1, Techies and Primal Beast back in 2-5 s.
+	s = {
+		windowOn = false,
+		sinceEnd = 0,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = false,
+		alliesNear = 3,
+		alliesAlive = 5,
+		enemiesAlive = 1,
+		respawnSoon = 3,
+		respawnEnd = true,
+		deepBase = true,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "t=4950: 5 against 1+3, deep: home")
+	s.deepBase = false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "the same out of their base: the stay holds")
+	s.deepBase, s.alliesNear, s.joiners = true, 1, 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "no join stay deep after end=respawn either")
+	s.inFight, s.stronger, s.hp = true, true, 0.9
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a fight it wins still stays")
+	s.inFight, s.finishing = false, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/finishing", "a finish hold still stays")
+	T.eq(R.WindowEndEnemies({ enemiesAlive = 2, respawnSoon = 2 }), 4, "alive plus back soon")
+	T.eq(R.WindowEndEnemies({}), nil, "alive not read")
+	-- The deep-base walk is not a soft answer: it starts at once after an allies stay.
+	local _, why, _, held =
+		R.WindowEndLatch({ active = false, why = "allies", changedAt = 100 }, 101, true, "deep-base")
+	T.eq(why .. "/" .. tostring(held), "deep-base/false", "after an allies stay: home at once")
+	T.ok(R.WINDOW_END_DEEP_RADIUS >= 3300, "covers the game 215 stays (3190-3300 from the Ancient)")
+end)
+
 T.test("window end: a group-join wins over the walk home, which holds 6s (game 186 t=1629-1652)", function()
 	local R = rules()
 	-- Bex at Radiant's push of Dire's top T2, 5/5 alive, one ally within 1200, `group-join ... rank=1/4`.

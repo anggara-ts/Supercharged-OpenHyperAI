@@ -8728,7 +8728,9 @@ end
 -- window end per bot): [SHy-PUSH] window-end-withdraw why=enemy-half|tower allies= enemyHalf= dist= since= end= hp=
 -- (allies: our other heroes within PushRules.WINDOW_END_WITHDRAW_RADIUS; dist: to the nearest enemy tower, -1: none
 -- within range; alive: heroes alive, ours/theirs), and window-end-stay why=fight-wins|finishing|allies (once per window
--- end and why). The allies stay needs us not fewer alive (game 132 fix).
+-- end and why). The allies stay needs us not fewer alive (game 132 fix), counting the enemies back within
+-- PushRules.WINDOW_END_RESPAWN_SOON as alive (respawnSoon=), and is off deep in their base after end=respawn
+-- (why=deep-base, deep=1; game 215 fix).
 function Push.WindowEndWithdrawTick(bot)
 	local now = DotaTime()
 	local state = bot._windowEndWithdraw
@@ -8778,6 +8780,18 @@ function Push.WindowEndWithdrawTick(bot)
 	end
 	local enemyHalf = Fu.IsInEnemyArea(bot)
 	local alliesAlive, enemiesAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
+	-- Enemies back within WINDOW_END_RESPAWN_SOON count as alive for the allies / join stays (game 215 fix, t=4950).
+	local respawnSoon = KillWindow.EnemiesBackWithin(PushRules.WINDOW_END_RESPAWN_SOON)
+	-- Deep in their base (near their Ancient) after their respawn ended the window: kept for this window end, so a bot
+	-- walking out does not stay again at the radius' edge (game 215 fix, t=4424).
+	local respawnEnd = adv.windowEndWhy == "respawn"
+	if respawnEnd and state.deepEnd ~= adv.windowEndAt then
+		local enemyAncient = GetAncient(GetOpposingTeam())
+		if enemyAncient ~= nil and GetUnitToUnitDistance(bot, enemyAncient) <= PushRules.WINDOW_END_DEEP_RADIUS then
+			state.deepEnd = adv.windowEndAt
+		end
+	end
+	local deepBase = state.deepEnd == adv.windowEndAt
 	-- A group push this bot was asked into lately (the group-join in Push.GetPushDesireHelper), game 186 fix.
 	local join = bot._groupJoinSeen
 	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
@@ -8798,6 +8812,9 @@ function Push.WindowEndWithdrawTick(bot)
 		-- The allies stay only while we are not fewer (game 132 fix, t=1755-1769: alive=4/5 under Dire's mid T2).
 		alliesAlive = alliesAlive,
 		enemiesAlive = enemiesAlive,
+		respawnSoon = respawnSoon,
+		respawnEnd = respawnEnd,
+		deepBase = deepBase,
 		-- The losing-fight exit takes the whole group home (the allies / fight-wins stays are off).
 		losing = losing,
 	})
@@ -8817,7 +8834,9 @@ function Push.WindowEndWithdrawTick(bot)
 				whyWon = "held"
 			elseif losing then
 				whyWon = "losing"
-			elseif alliesAlive < enemiesAlive then
+			elseif why == "deep-base" then
+				whyWon = "deep-base"
+			elseif alliesAlive < enemiesAlive + respawnSoon then
 				whyWon = "fewer-alive"
 			else
 				whyWon = "few-joiners"
@@ -8845,7 +8864,9 @@ function Push.WindowEndWithdrawTick(bot)
 	-- The allies stay is logged too, once per window end and why (game 132: it was silent, so the log could not show
 	-- why four bots stayed).
 	-- A low-alone walk prints apart (game 213 fix), also after an earlier withdraw line of the same window end.
-	local logKey = withdraw and (why == "low-alone" and "loggedLowAlone" or "loggedWithdraw")
+	-- A deep-base walk prints apart too (game 215 fix): the bot may have printed an allies stay at the end.
+	local logKey = withdraw
+			and (why == "low-alone" and "loggedLowAlone" or why == "deep-base" and "loggedDeep" or "loggedWithdraw")
 		or (why == "fight-wins" or why == "finishing" or why == "allies" or why == "join") and ("loggedStay-" .. why)
 		or nil
 	if logKey ~= nil and state[logKey] ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
@@ -8853,7 +8874,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d",
+				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d",
 				now,
 				ShortHeroName(bot),
 				withdraw and "window-end-withdraw" or "window-end-stay",
@@ -8865,7 +8886,9 @@ function Push.WindowEndWithdrawTick(bot)
 				tostring(adv.windowEndWhy or "-"),
 				Fu.GetHP(bot),
 				alliesAlive,
-				enemiesAlive
+				enemiesAlive,
+				respawnSoon,
+				deepBase and 1 or 0
 			)
 		)
 	end

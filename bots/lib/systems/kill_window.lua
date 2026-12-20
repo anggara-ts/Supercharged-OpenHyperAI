@@ -506,6 +506,23 @@ function KillWindow.RespawningWithin(seconds)
 	end
 	return count
 end
+-- This team's dead enemies that will be back within `seconds` (respawn timer only; one past its estimate counts too).
+-- IsHeroAlive must still read false, so a hero already back is not counted twice. The window-end allies stay counts
+-- them as alive (push.lua Push.WindowEndWithdrawTick, #12 game 215 fix). RespawningWithin above reads both teams' slots.
+function KillWindow.EnemiesBackWithin(seconds)
+	local now = Now()
+	local enemyTeam = GetOpposingTeam()
+	local count = 0
+	for pid, slot in pairs(enemies) do
+		if slot.team == enemyTeam and not slot.alive and slot.deathAt ~= nil and not IsHeroAlive(pid) then
+			local rest = slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now
+			if rest <= seconds then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
 function KillWindow.WindowLeft()
 	local now = Now()
 	local left = nil

@@ -2508,7 +2508,15 @@ end
 --              fewer (game 132 fix, t=1755-1769: Shadow Demon, Lina, Muerta and Visage stood 3-4 together under
 --              Dire's mid T2 with alive=4/5, all on the allies stay; Shadow Demon tanked the tower 0.99 -> 0.47 and
 --              Visage died there at t=1769)
--- Returns withdraw, why: enemy-half / tower / low-alone, or window / no-end / late / not-in / our-half / allies /
+--   respawnSoon dead enemies back within WINDOW_END_RESPAWN_SOON seconds (optional): counted as alive for the allies
+--              and join stays (game 215 fix, t=4950: Pudge, Huskar and Sniper stayed in Radiant's base on
+--              `alive=5/1 end=respawn` while three Radiant heroes respawned in 2-5 s; Huskar and Pudge died at
+--              t=4968-4970)
+--   respawnEnd, deepBase  the window ended on the enemy's respawn (end=respawn) and the bot was within
+--              WINDOW_END_DEEP_RADIUS of their Ancient at some point after the end (push.lua keeps it for that end,
+--              so a bot walking out does not stay again at the edge): no allies or join stay (why=deep-base; game 215
+--              t=4424: four Radiant bots under Dire's mid high ground, `alive=5/4 end=respawn`, died at t=4435-4446)
+-- Returns withdraw, why: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in / our-half / allies /
 -- finishing / fight-wins. Numbers are choices (the maintainer's "about 3 allies within 1200"), not game data.
 PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
 PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
@@ -2518,6 +2526,19 @@ PushRules.WINDOW_END_WITHDRAW_DESIRE = 0.7
 PushRules.WINDOW_END_PUSH_CAP = 0.25
 -- A choice (the strength push's own join HP, strength_push.lua MIN_HP), not game data.
 PushRules.WINDOW_END_FIGHT_MIN_HP = 0.45
+-- Choices, not game data: an enemy back within 10 s reaches a bot in his base before the walk home is done; 3500 from
+-- their Ancient covers their T3 ring and its ramps (game 215: the staying bots stood 3190-3300 from it; the mid T3 is
+-- about 2000 from it) and stays short of their T2 towers (the mid T2 about 4200, the others 4700 and more; read from
+-- the game 215 push approach points, not exact).
+PushRules.WINDOW_END_RESPAWN_SOON = 10
+PushRules.WINDOW_END_DEEP_RADIUS = 3500
+-- Enemies the allies / join stays count: alive now plus those back within WINDOW_END_RESPAWN_SOON (game 215 fix).
+function PushRules.WindowEndEnemies(s)
+	if s.enemiesAlive == nil then
+		return nil
+	end
+	return s.enemiesAlive + (s.respawnSoon or 0)
+end
 function PushRules.WindowEndWithdraw(s)
 	if s.windowOn then
 		return false, "window"
@@ -2534,10 +2555,14 @@ function PushRules.WindowEndWithdraw(s)
 	if not s.enemyHalf and not s.towerNear then
 		return false, "our-half"
 	end
+	local enemies = PushRules.WindowEndEnemies(s)
+	-- Deep in their base after their respawn ended the window: no allies or join stay (game 215 fix).
+	local deep = s.respawnEnd and s.deepBase
 	if
 		not s.losing
+		and not deep
 		and (s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
-		and (s.alliesAlive == nil or s.enemiesAlive == nil or s.alliesAlive >= s.enemiesAlive)
+		and (s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies)
 	then
 		return false, "allies"
 	end
@@ -2545,8 +2570,9 @@ function PushRules.WindowEndWithdraw(s)
 	-- WINDOW_END_WITHDRAW_ALLIES or more joiners, so the others are on their way.
 	if
 		not s.losing
+		and not deep
 		and (s.joiners or 0) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
-		and (s.alliesAlive == nil or s.enemiesAlive == nil or s.alliesAlive >= s.enemiesAlive)
+		and (s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies)
 	then
 		return false, "join"
 	end
@@ -2560,6 +2586,9 @@ function PushRules.WindowEndWithdraw(s)
 			return true, "low-alone"
 		end
 		return false, "fight-wins"
+	end
+	if deep then
+		return true, "deep-base"
 	end
 	return true, s.enemyHalf and "enemy-half" or "tower"
 end

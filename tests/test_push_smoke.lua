@@ -731,6 +731,11 @@ T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, 
 	local left = KillWindow.NthLongestLeft(2)
 	T.ok(type(left) == "number" and left > 5, "two dead: a time")
 	T.eq(KillWindow.NthLongestLeft(4), nil, "three dead: no 4th")
+	-- The window-end allies stay counts those back soon as alive (#12, game 215 fix).
+	T.eq(KillWindow.EnemiesBackWithin(1e9), 3, "three dead, all back some time")
+	T.eq(KillWindow.EnemiesBackWithin(-1e9), 0, "none back before now")
+	enemyTeam[1]._alive = true
+	T.eq(KillWindow.EnemiesBackWithin(1e9), 2, "one already back (not ticked yet): not counted twice")
 end)
 
 T.test("push: the ordinary push's high-ground go holds while the group is hurt (#12, game 122 second task)", function()
