@@ -224,13 +224,13 @@ T.test("techies blast: team-fight and engage landing check", function()
 		return pair(R.Fight(o))
 	end
 	T.eq(engage(), "true initiate", "1v1 kill on a lone target")
-	T.eq(engage({ near = 0, enemies = 3 }), "false initiate-outnumbered", "t=1351: near=0 against 3, dead at 1353")
+	T.eq(engage({ near = 0, enemies = 3 }), "false engage-outnumbered", "t=1351: near=0 against 3, dead at 1353")
 	T.eq(
 		engage({ near = 0, enemies = 3, killsAlone = true }),
-		"false initiate-outnumbered",
+		"false engage-outnumbered",
 		"only the team-fight branch lifts the numbers on a solo kill"
 	)
-	T.eq(engage({ branch = "chase", towerDist = 500, towerHp = 0.8 }), "false chase-tower", "chase under a tower")
+	T.eq(engage({ branch = "chase", towerDist = 500, towerHp = 0.8 }), "false engage-tower", "chase under a tower")
 	T.eq(engage({ towerDist = 500, towerHp = 0.8, near = 2, enemies = 2 }), "true initiate", "3 of ours within 600")
 end)
 

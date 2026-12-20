@@ -1525,7 +1525,7 @@ function X.ConsiderSoulRingForBlast()
 				mana,
 				cost,
 				need,
-				need - mana
+				math.ceil(need - mana)
 			)
 		)
 	end
@@ -1616,7 +1616,8 @@ end
 -- The landing check of the two kill branches (BlastRules.Fight, game 216 fix): not while retreating, no healthy enemy
 -- tower, and our side within 600 of the landing (Techies counted) at least theirs within 1200. branch: fight, chase or
 -- initiate. Returns true and sets the blast line's note (near= enemies= side= alone= towerDist=); a skip logs
--- [SHy-TECHIES] techies blast-skip why=<branch>-retreat|-tower|-outnumbered once per 10 s per reason.
+-- [SHy-TECHIES] techies blast-skip why=fight-* | engage-* (retreat, tower, outnumbered) kind=<branch> once per 10 s
+-- per reason.
 function X.FightGate(landing, branch, killsAlone)
 	local _, enemies = X.BlastSideCounts(landing)
 	local near = X.AlliesNearLanding(landing, BlastRules.FIGHT_ALLY_RADIUS)
@@ -1646,7 +1647,10 @@ function X.FightGate(landing, branch, killsAlone)
 	bot._blastFightLogAt = bot._blastFightLogAt or {}
 	if DotaTime() >= (bot._blastFightLogAt[why] or -99) + 10 then
 		bot._blastFightLogAt[why] = DotaTime()
-		pcall(print, string.format("[SHy-TECHIES] t=%.0f techies blast-skip why=%s%s", DotaTime(), why, note))
+		pcall(
+			print,
+			string.format("[SHy-TECHIES] t=%.0f techies blast-skip why=%s kind=%s%s", DotaTime(), why, branch, note)
+		)
 	end
 	return false
 end
@@ -1725,8 +1729,9 @@ function X.NearestEnemyTower(landing)
 	return nearest, nearestDist
 end
 -- True when a landing is within 900 of a healthy enemy tower (BlastRules.TowerBlocks): the save and initiate-2
--- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block; with lowOnly
--- (initiate-2, game 138 fix) only the low tower does.
+-- branches skip it. The tower below 25% HP or 3+ of our heroes near the landing (allies, Techies counted: the save
+-- branch counts them within 600 since game 216) lift the block; with lowOnly (initiate-2, game 138 fix) only the low
+-- tower does.
 -- Logs [SHy-TECHIES] blast-skip why=enemy-tower branch=... towerDist=... (throttled like the other blast-skip lines).
 function X.BlastUnderEnemyTower(landing, allies, branch, lowOnly)
 	local nearest, nearestDist = X.NearestEnemyTower(landing)

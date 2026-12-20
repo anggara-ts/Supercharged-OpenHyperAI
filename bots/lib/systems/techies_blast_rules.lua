@@ -101,7 +101,9 @@ TechiesBlastRules.FIGHT_ALLY_RADIUS = 600
 -- retreating (he is in retreat mode), towerDist / towerHp (the nearest alive enemy tower to the landing, as
 -- TowerBlocks), near (our other heroes within FIGHT_ALLY_RADIUS of the landing, Techies not counted), enemies (enemy
 -- heroes seen within 1200 of the landing), killsAlone (the combo alone kills one of them, with no follow-up share).
--- Returns ok, why: branch, or branch .. "-retreat" | "-tower" | "-outnumbered".
+-- Returns ok, why: branch, or a skip: fight-retreat | fight-tower | fight-outnumbered for the team-fight branch,
+-- engage-retreat | engage-tower | engage-outnumbered for chase and initiate (not "initiate-...": the log line's
+-- `why=initiate` must not be a prefix of a skip's why=, the verify matcher reads words as substrings).
 -- - Never while retreating (game 216 t=1413: a team-fight blast from retreat mode under the Dire mid T1, dead 3 s
 --   later).
 -- - The team-fight branch: only a low tower lifts the tower block (lowOnly, as initiate-2). The engage branch: a low
@@ -111,8 +113,9 @@ TechiesBlastRules.FIGHT_ALLY_RADIUS = 600
 --   numbers check when the combo kills on its own (a trade at least).
 function TechiesBlastRules.Fight(o)
 	local branch = o.branch or "fight"
+	local skip = branch == "fight" and "fight" or "engage"
 	if o.retreating then
-		return false, branch .. "-retreat"
+		return false, skip .. "-retreat"
 	end
 	local lowOnly = branch == "fight"
 	if
@@ -123,10 +126,10 @@ function TechiesBlastRules.Fight(o)
 			lowOnly = lowOnly,
 		})
 	then
-		return false, branch .. "-tower"
+		return false, skip .. "-tower"
 	end
 	if (o.near or 0) + 1 < (o.enemies or 0) and not (branch == "fight" and o.killsAlone) then
-		return false, branch .. "-outnumbered"
+		return false, skip .. "-outnumbered"
 	end
 	return true, branch
 end
