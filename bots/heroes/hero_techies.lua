@@ -617,7 +617,7 @@ function X.SkillsComplement()
 	if X.ConsiderPostBlastEscape() then
 		return
 	end
-	-- Short on mana for a Blast Off that is otherwise ready: Soul Ring now, Blast Off next think.
+	-- Short on mana for a Blast Off and its follow-up (Tazer, one mine): Soul Ring now, Blast Off next think.
 	if X.ConsiderSoulRingForBlast() then
 		return
 	end
@@ -1477,9 +1477,10 @@ function X.ConsiderDetonateMad()
 	return BOT_ACTION_DESIRE_NONE
 end
 -- Returns desire, location, and why: channel, fight, chase, initiate, last-stand, escape.
--- Soul Ring (costs 170 HP, gives 170 mana for 10s) right before every engaging Blast Off
--- (never to escape), and only if HP stays safe after both the ring and Blast
--- Off's own cost (a share of current HP): early on that pair would drop him into a TP home.
+-- Soul Ring (costs 170 HP, gives 170 mana for 10s) right before an engaging Blast Off (never to escape) when his
+-- mana is short of Blast Off + Tazer + one mine (BlastRules.SoulRingNeeded, game 216 fix), and only if HP stays safe
+-- after both the ring and Blast Off's own cost (a share of current HP): early on that pair would drop him into a TP
+-- home.
 function X.ConsiderSoulRingForBlast()
 	local slot = bot:FindItemSlot("item_soul_ring")
 	if slot < 0 or slot > 5 then
@@ -1489,11 +1490,15 @@ function X.ConsiderSoulRingForBlast()
 	if ring == nil or not ring:IsFullyCastable() then
 		return false
 	end
-	-- Before every engaging Blast Off, not only when short on mana: the extra 170 pays for the
-	-- Tazer and the mine triangle that follow. Still only if the ring makes Blast Off affordable.
+	-- Only when the ring makes Blast Off affordable, and only when the mana is short of the blast and its follow-up
+	-- (game 216: a ring before every engaging blast, at any mana, cost him 170 HP right before he landed).
 	local cost = blastOffAbility:GetManaCost()
 	local mana = bot:GetMana()
 	if mana + 170 < cost then
+		return false
+	end
+	local short, need = X.SoulRingManaShort(cost)
+	if not short then
 		return false
 	end
 	local desire, loc, why = X.ConsiderBlastOff(true)
@@ -1511,14 +1516,16 @@ function X.ConsiderSoulRingForBlast()
 		pcall(
 			print,
 			string.format(
-				"[SHy-TECHIES] t=%.0f soul-ring %s for=blast-%s hpAfter=%.0f max=%.0f mana=%.0f cost=%.0f",
+				"[SHy-TECHIES] t=%.0f techies soul-ring %s for=blast-%s hpAfter=%.0f max=%.0f mana=%.0f cost=%.0f need=%.0f short=%.0f",
 				DotaTime(),
 				ok and "used" or "skipped-hp",
 				tostring(why),
 				after,
 				bot:GetMaxHealth(),
 				mana,
-				cost
+				cost,
+				need,
+				need - mana
 			)
 		)
 	end
@@ -1527,6 +1534,24 @@ function X.ConsiderSoulRingForBlast()
 	end
 	bot:Action_UseAbility(ring)
 	return true
+end
+-- Whether his mana is short of Blast Off (cost) + the Tazer (when trained, shown and off cooldown) + one Proximity Mine
+-- (when trained with a charge): BlastRules.SoulRingNeeded. The Tazer is read without IsFullyCastable, which is false
+-- when the mana is short. Returns short, need.
+function X.SoulRingManaShort(cost)
+	local tazer = 0
+	if
+		reactiveTazerAbility:IsTrained()
+		and not reactiveTazerAbility:IsHidden()
+		and reactiveTazerAbility:GetCooldownTimeRemaining() <= 0
+	then
+		tazer = reactiveTazerAbility:GetManaCost()
+	end
+	local mine = 0
+	if proximityMinesAbility:IsTrained() and not proximityMinesAbility:IsHidden() and X.MineCharges() >= 1 then
+		mine = proximityMinesAbility:GetManaCost()
+	end
+	return BlastRules.SoulRingNeeded({ mana = bot:GetMana(), blast = cost, tazer = tazer, mine = mine })
 end
 -- ignoreMana: judge the situation as if the mana were there (used to decide on Soul Ring).
 -- What the Blast Off combo deals to one hero (all magical, game files): Blast Off, plus Sticky Bomb
@@ -1579,6 +1604,51 @@ function X.ComboKills(target)
 	local dealt = target:GetActualIncomingDamage(X.ComboDamage(), DAMAGE_TYPE_MAGICAL)
 	local followUp = X.FollowUpAllies(target) * FOLLOW_UP_SHARE * target:GetMaxHealth()
 	return dealt + followUp >= target:GetHealth()
+end
+-- The combo kills the target on its own, with no follow-up share (BlastRules.Fight: the team-fight blast may go
+-- outnumbered then, a trade at least).
+function X.ComboKillsAlone(target)
+	if not Fu.IsValidHero(target) then
+		return false
+	end
+	return target:GetActualIncomingDamage(X.ComboDamage(), DAMAGE_TYPE_MAGICAL) >= target:GetHealth()
+end
+-- The landing check of the two kill branches (BlastRules.Fight, game 216 fix): not while retreating, no healthy enemy
+-- tower, and our side within 600 of the landing (Techies counted) at least theirs within 1200. branch: fight, chase or
+-- initiate. Returns true and sets the blast line's note (near= enemies= side= alone= towerDist=); a skip logs
+-- [SHy-TECHIES] techies blast-skip why=<branch>-retreat|-tower|-outnumbered once per 10 s per reason.
+function X.FightGate(landing, branch, killsAlone)
+	local _, enemies = X.BlastSideCounts(landing)
+	local near = X.AlliesNearLanding(landing, BlastRules.FIGHT_ALLY_RADIUS)
+	local tower, towerDist = X.NearestEnemyTower(landing)
+	local ok, why = BlastRules.Fight({
+		branch = branch,
+		retreating = isRetreating == true,
+		towerDist = tower ~= nil and towerDist or nil,
+		towerHp = tower ~= nil and Fu.GetHP(tower) or nil,
+		near = near,
+		enemies = enemies,
+		killsAlone = killsAlone == true,
+	})
+	local note = string.format(
+		" near=%d enemies=%d side=%d alone=%s towerDist=%.0f towerHp=%.2f",
+		near,
+		enemies,
+		near + 1 - enemies,
+		tostring(killsAlone == true),
+		tower ~= nil and towerDist or -1,
+		tower ~= nil and Fu.GetHP(tower) or -1
+	)
+	if ok then
+		bot._blastNote = note
+		return true
+	end
+	bot._blastFightLogAt = bot._blastFightLogAt or {}
+	if DotaTime() >= (bot._blastFightLogAt[why] or -99) + 10 then
+		bot._blastFightLogAt[why] = DotaTime()
+		pcall(print, string.format("[SHy-TECHIES] t=%.0f techies blast-skip why=%s%s", DotaTime(), why, note))
+	end
+	return false
 end
 -- Enemies under our Winter Wyvern's Winter's Curse take no damage from us. Valve datafeed hero_id=112
 -- (winter_wyvern_winters_curse): "The frozen ally and those cursed to attack their ally are immune to all damage
@@ -1745,7 +1815,10 @@ function X.ConsiderBlastSave(castRange, radius)
 						end
 					end
 					local allies, enemies = X.BlastSideCounts(landing)
-					local ok = not X.BlastUnderEnemyTower(landing, allies, "save")
+					-- Game 216 fix: only our heroes within 600 of the landing (Techies counted) lift the tower block;
+					-- t=1250 five within 1200 lifted it under a 34% T1, and Puck and Techies died.
+					local towerAllies = X.AlliesNearLanding(landing, BlastRules.FIGHT_ALLY_RADIUS) + 1
+					local ok = not X.BlastUnderEnemyTower(landing, towerAllies, "save")
 					ok = ok
 						and BlastRules.Save({
 							techiesHp = hpRatio or Fu.GetHP(bot),
@@ -1759,11 +1832,12 @@ function X.ConsiderBlastSave(castRange, radius)
 						})
 					if ok then
 						bot._blastNote = string.format(
-							" ally=%s enemiesIn=%d allies=%d enemies=%d",
+							" ally=%s enemiesIn=%d allies=%d enemies=%d towerAllies=%d",
 							(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
 							caught,
 							allies,
-							enemies
+							enemies,
+							towerAllies
 						)
 						return landing
 					end
@@ -1978,9 +2052,23 @@ function X.ConsiderBlastOff(ignoreMana)
 				end
 			end
 			if kills then
-				return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesInRadius), "fight"
+				-- Game 216 fix: the landing check (BlastRules.Fight). 7 of 11 team-fight blasts were followed by his
+				-- death within 10 s; t=1413 from retreat mode under a 26% T1 with no ally near. A skip goes on to the
+				-- other branches (their own gates) and the escape.
+				local landing = Fu.GetCenterOfUnits(enemiesInRadius)
+				local alone = false
+				for _, enemy in pairs(enemiesInRadius) do
+					if X.ComboKillsAlone(enemy) then
+						alone = true
+						break
+					end
+				end
+				if X.FightGate(landing, "fight", alone) then
+					return BOT_ACTION_DESIRE_HIGH, landing, "fight"
+				end
+			else
+				X.LogBlastSkip(enemiesInRadius[1], "fight-no-kill")
 			end
-			X.LogBlastSkip(enemiesInRadius[1], "fight-no-kill")
 		end
 	end
 	-- Two heroes in the radius and our side not outnumbered: blast even without a kill.
@@ -2008,35 +2096,24 @@ function X.ConsiderBlastOff(ignoreMana)
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 			and X.ComboKills(botTarget)
 		then
-			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
-			local enemiesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, false, BOT_MODE_NONE)
-			if alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget then
-				local targetUnderTower = false
-				local delay = castPoint + flightDuration
-				local targetTowers = botTarget:GetNearbyTowers(700, false)
+			-- In the laning stage any enemy tower within 700 of the target blocks. Then the landing check
+			-- (BlastRules.Fight, game 216 fix): it replaced a count of our heroes within 1200 of the target (t=1351: he
+			-- blasted in with nobody of ours within 600, against 3, and died at 1353), and adds the tower check
+			-- outside the laning stage.
+			local delay = castPoint + flightDuration
+			local targetTowers = botTarget:GetNearbyTowers(700, false)
+			local targetUnderTower = Fu.IsInLaningPhase() and enemiesInRange ~= nil and #targetTowers >= 1
+			if not targetUnderTower then
+				local landing, why
 				if Fu.IsChasingTarget(bot, botTarget) then
-					if Fu.IsInLaningPhase() then
-						if enemiesInRange ~= nil and #targetTowers >= 1 then
-							targetUnderTower = true
-						end
-					end
-					if not targetUnderTower then
-						return BOT_ACTION_DESIRE_HIGH, botTarget:GetExtrapolatedLocation(delay), "chase"
-					end
+					landing, why = botTarget:GetExtrapolatedLocation(delay), "chase"
 				else
-					if Fu.IsInLaningPhase() then
-						if enemiesInRange ~= nil and #targetTowers >= 1 then
-							targetUnderTower = true
-						end
-					end
-					if not targetUnderTower then
-						local nearby = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius))
-						if #nearby >= 1 then
-							return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(nearby), "initiate"
-						else
-							return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "initiate"
-						end
-					end
+					local nearby = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius))
+					landing = #nearby >= 1 and Fu.GetCenterOfUnits(nearby) or botTarget:GetLocation()
+					why = "initiate"
+				end
+				if X.FightGate(landing, why, false) then
+					return BOT_ACTION_DESIRE_HIGH, landing, why
 				end
 			end
 		end

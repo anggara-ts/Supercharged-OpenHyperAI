@@ -192,3 +192,65 @@ T.test("techies blast: post-blast steps count from the landing seen, not the ord
 		"never cast after the grace: the nominal landing"
 	)
 end)
+
+-- Game 216: 9 of 11 team-fight / engage Blast Offs were followed by his death within 10 s.
+T.test("techies blast: team-fight and engage landing check", function()
+	local R = load()
+	local function fight(over)
+		local o = { branch = "fight", near = 2, enemies = 2, towerDist = nil, killsAlone = false }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return pair(R.Fight(o))
+	end
+	T.eq(fight(), "true fight", "3v2 with Techies counted, no tower")
+	T.eq(
+		fight({ retreating = true, near = 0, enemies = 5, towerDist = 263, towerHp = 0.26 }),
+		"false fight-retreat",
+		"t=1413: from retreat mode under the Dire mid T1, dead at 1416"
+	)
+	T.eq(fight({ towerDist = 263, towerHp = 0.26 }), "false fight-tower", "t=1413 if not retreating: T1 at 0.26")
+	T.eq(fight({ towerDist = 263, towerHp = 0.26, near = 4 }), "false fight-tower", "our numbers never lift it")
+	T.eq(fight({ towerDist = 263, towerHp = 0.2 }), "true fight", "a tower below 25% does not block")
+	T.eq(fight({ near = 0, enemies = 3 }), "false fight-outnumbered", "t=2934: alone against 3, dead at 2936")
+	T.eq(fight({ near = 0, enemies = 3, killsAlone = true }), "true fight", "the combo kills on its own: a trade")
+	T.eq(fight({ near = 1, enemies = 2 }), "true fight", "2v2 with Techies counted")
+
+	local function engage(over)
+		local o = { branch = "initiate", near = 0, enemies = 1, towerDist = nil }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return pair(R.Fight(o))
+	end
+	T.eq(engage(), "true initiate", "1v1 kill on a lone target")
+	T.eq(engage({ near = 0, enemies = 3 }), "false initiate-outnumbered", "t=1351: near=0 against 3, dead at 1353")
+	T.eq(
+		engage({ near = 0, enemies = 3, killsAlone = true }),
+		"false initiate-outnumbered",
+		"only the team-fight branch lifts the numbers on a solo kill"
+	)
+	T.eq(engage({ branch = "chase", towerDist = 500, towerHp = 0.8 }), "false chase-tower", "chase under a tower")
+	T.eq(engage({ towerDist = 500, towerHp = 0.8, near = 2, enemies = 2 }), "true initiate", "3 of ours within 600")
+end)
+
+T.test("techies blast: save tower lift counts our heroes within 600", function()
+	local R = load()
+	-- t=1250: five of ours within 1200 lifted the block under the 34% Dire mid T1; Puck and Techies died.
+	T.eq(R.TowerBlocks({ towerDist = 164, towerHp = 0.34, allies = 5 }), false, "old count: 5 within 1200 lifted it")
+	T.eq(R.TowerBlocks({ towerDist = 164, towerHp = 0.34, allies = 2 }), true, "two within 600: blocked")
+	T.eq(R.FIGHT_ALLY_RADIUS, 600, "the initiate-2 radius")
+end)
+
+T.test("techies blast: Soul Ring only when the mana is short", function()
+	local R = load()
+	local function need(mana, blast, tazer, mine)
+		local short, n = R.SoulRingNeeded({ mana = mana, blast = blast, tazer = tazer, mine = mine })
+		return tostring(short) .. " " .. tostring(n)
+	end
+	T.eq(need(1077, 175, 60, 225), "false 460", "t=2121: 1077 mana for a 175 blast")
+	T.eq(need(1041, 150, 60, 175), "false 385", "t=1653")
+	T.eq(need(722, 125, 60, 175), "false 360", "t=1351")
+	T.eq(need(300, 150, 60, 175), "true 385", "short of blast + Tazer + mine")
+	T.eq(need(200, 150, 0, 0), "false 150", "Tazer on cooldown, no mine charge: the blast alone")
+end)

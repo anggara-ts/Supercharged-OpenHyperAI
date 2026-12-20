@@ -70,9 +70,12 @@ TechiesBlastRules.TOWER_LOW_HP = 0.25
 TechiesBlastRules.TOWER_ALLIES = 3
 
 -- The save and initiate-2 branches skip a landing under an enemy tower. o: towerDist (landing to the nearest alive
--- enemy tower, nil when none), towerHp (that tower's HP ratio), allies (our heroes within 1200 of the landing,
--- Techies counted), lowOnly (only a low tower lifts the block, never our numbers: the initiate-2 branch). Returns true
+-- enemy tower, nil when none), towerHp (that tower's HP ratio), allies (our heroes near the landing, Techies counted:
+-- the channel branch counts them within 1200; the save and engage branches within FIGHT_ALLY_RADIUS 600, game 216 fix),
+-- lowOnly (only a low tower lifts the block, never our numbers: the initiate-2 and team-fight branches). Returns true
 -- when the blast must be skipped.
+-- Game 216 (save): t=1250 `blast why=save ally=puck allies=5` under the Dire mid T1 at 0.34 HP: five of ours within
+-- 1200 lifted the block, but they were not by the landing; Puck died at 1252 and Techies at 1254.
 -- Game 138 (initiate-2): t=1443 `blast-skip why=enemy-tower towerDist=167 towerHp=1.00 allies=1`, then at t=1444 three
 -- of ours within 1200 (Techies counted) lifted the block; he blasted under the full-HP Dire mid T2 and died at 1447
 -- (the same at t=1349-1353, tower at 0.53 HP).
@@ -87,6 +90,56 @@ function TechiesBlastRules.TowerBlocks(o)
 		return true
 	end
 	return (o.allies or 0) < TechiesBlastRules.TOWER_ALLIES
+end
+
+-- Our other heroes this close to the landing are in the fight when he lands (the initiate-2 radius). Game 216 fix: the
+-- team-fight and engage branches count them, and so does the save branch's tower lift.
+TechiesBlastRules.FIGHT_ALLY_RADIUS = 600
+
+-- The two kill branches: the team-fight blast onto 2+ heroes and the engage blast (chase or initiate) on his target.
+-- Both need a combo kill already; this is the landing check on top. o: branch ("fight", "chase" or "initiate"),
+-- retreating (he is in retreat mode), towerDist / towerHp (the nearest alive enemy tower to the landing, as
+-- TowerBlocks), near (our other heroes within FIGHT_ALLY_RADIUS of the landing, Techies not counted), enemies (enemy
+-- heroes seen within 1200 of the landing), killsAlone (the combo alone kills one of them, with no follow-up share).
+-- Returns ok, why: branch, or branch .. "-retreat" | "-tower" | "-outnumbered".
+-- - Never while retreating (game 216 t=1413: a team-fight blast from retreat mode under the Dire mid T1, dead 3 s
+--   later).
+-- - The team-fight branch: only a low tower lifts the tower block (lowOnly, as initiate-2). The engage branch: a low
+--   tower or 3 of ours within 600 of the landing (Techies counted) lift it.
+-- - Our side at the landing, Techies counted, at least theirs: near + 1 >= enemies. So a 1v1 kill goes. Game 216
+--   t=1351: engage blast with near=0 against 3, dead at 1353 with no Dire death. Only the team-fight branch lifts the
+--   numbers check when the combo kills on its own (a trade at least).
+function TechiesBlastRules.Fight(o)
+	local branch = o.branch or "fight"
+	if o.retreating then
+		return false, branch .. "-retreat"
+	end
+	local lowOnly = branch == "fight"
+	if
+		TechiesBlastRules.TowerBlocks({
+			towerDist = o.towerDist,
+			towerHp = o.towerHp,
+			allies = (o.near or 0) + 1,
+			lowOnly = lowOnly,
+		})
+	then
+		return false, branch .. "-tower"
+	end
+	if (o.near or 0) + 1 < (o.enemies or 0) and not (branch == "fight" and o.killsAlone) then
+		return false, branch .. "-outnumbered"
+	end
+	return true, branch
+end
+
+-- Soul Ring (170 HP for 170 mana, datafeed item 178) before a Blast Off only when his mana is short of what the blast
+-- and its follow-up cost: Blast Off, the Reactive Tazer when it is up, and one Proximity Mine when he has a charge.
+-- Datafeed hero_id=105 (7.42): techies_suicide mana 100/125/150/175, techies_reactive_tazer 60, techies_land_mines
+-- 125/175/225. Game 216: 9 rings before engaging blasts at any mana (t=2121 mana=1077 for a 175 cost) left him at
+-- 0.48-0.69 HP, and 7 of them were followed by his death within 10 s. o: mana, blast, tazer, mine (costs, 0 when not
+-- up). Returns need (true to ring) and the mana needed.
+function TechiesBlastRules.SoulRingNeeded(o)
+	local need = (o.blast or 0) + (o.tazer or 0) + (o.mine or 0)
+	return (o.mana or 0) < need, need
 end
 
 -- Blast Off onto a channelling enemy hero (#376, game 132: he jumped on Keeper of the Light's farming Illuminate
