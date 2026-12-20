@@ -18,6 +18,9 @@
 --   attackGets  her own next attack kills it (in attack range, attack damage >= hp)
 --   timed       the last-hit timing is winding up / holding her attack on it now
 --   lost        she would lose it with her attack: an enemy hero contests it, or it is out of her reach
+--   taken       an enemy hero denies it before the Orb gets there (OrbLastHit.EnemyTakes): the Orb does not kill it
+local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
+
 local OrbLastHit = {}
 
 -- Score per killed creep, by bounty: ranged and flagbearer are worth more than a melee creep; a siege creep counts only
@@ -66,9 +69,48 @@ function OrbLastHit.Damage(raw, kind, actual)
 	return (raw or 0) * (1 - (OrbLastHit.BASE_RESIST[kind] or 0))
 end
 
--- The Orb kills it: alive when the Orb gets there, and the Orb's damage covers the rest.
+-- Seconds until an enemy hero's next hit on a creep lands: the walk into its attack range, its attack point (the
+-- wind-up at its attack speed) and, for a ranged hero, its projectile's flight. Its attack cooldown is left out (an
+-- enemy's last attack time is not checked on the bot API, docs/BOT_API_RUNTIME.md "Attack timing"): the hit could
+-- come later, never sooner. Game 213: Sniper's denies on Puck's Orb creeps had T=0.35-0.47 in his [SHy-LH] eta-check
+-- lines (attack point 0.17, projectile 3000, npc_dota_hero_sniper.txt), the Orbs 0.6-2.2s (cast point 0.1 +
+-- distance / 750).
+function OrbLastHit.EnemyHitTime(dist, range, attackPoint, attackSpeed, projectileSpeed, moveSpeed)
+	local walk = math.max(0, (dist or 0) - (range or 0))
+	local t = (attackPoint or 0) / math.max(attackSpeed or 1, 0.1)
+	if walk > 0 then
+		t = t + walk / math.max(moveSpeed or 300, 100)
+	end
+	if (range or 0) > 320 and (projectileSpeed or 0) > 0 then
+		t = t + math.min(dist or 0, range) / projectileSpeed
+	end
+	return t
+end
+-- An enemy hero within its attack range + CONTEST_MARGIN takes the creep before the Orb (game 213: 8 of 19
+-- orb-lasthit-result got=0, Sniper denied the creep first at t=102-104, 210-212, 300-301): its hit lands before the Orb
+-- (hitTime < orbDelay), and kills: its damage covers the creep's HP by the Orb's arrival (the lowest HP before the
+-- Orb; above that, no hit of his before the Orb kills it), which is under the deny bar (DenyRules.DENY_HP of its max
+-- HP: Puck's Orb creeps are the enemy hero's own, so he can only deny them).
+function OrbLastHit.EnemyTakes(dist, range, hitTime, orbDelay, enemyDamage, hp, maxHp)
+	if type(hp) ~= "number" or type(enemyDamage) ~= "number" or type(hitTime) ~= "number" then
+		return false
+	end
+	if (dist or math.huge) > (range or 0) + OrbLastHit.CONTEST_MARGIN then
+		return false
+	end
+	if hitTime >= (orbDelay or 0) then
+		return false
+	end
+	if hp > enemyDamage then
+		return false
+	end
+	return type(maxHp) == "number" and maxHp > 0 and hp / maxHp < DenyRules.DENY_HP
+end
+
+-- The Orb kills it: alive when the Orb gets there, nobody takes it first, and the Orb's damage covers the rest.
 function OrbLastHit.Kills(creep)
 	return creep ~= nil
+		and not creep.taken
 		and type(creep.hp) == "number"
 		and type(creep.dmg) == "number"
 		and creep.hp > 0

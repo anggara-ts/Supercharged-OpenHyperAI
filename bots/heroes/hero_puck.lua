@@ -986,6 +986,7 @@ end
 -- (game 051: every probe printed only after the hold, 1.1s to 3.3s after the order).
 function X.CastHoldTick()
 	pcall(X.SampleHp)
+	pcall(X.TrackAssassinateMark)
 	pcall(X.TrackOrbPath)
 	local okHold, errHold = pcall(X.HoldTpInDanger)
 	if not okHold then
@@ -1434,11 +1435,69 @@ function X.PhaseDodgeThreat()
 	end
 	return tti, spell, src
 end
+-- When Sniper's Assassinate mark appeared on her (bot._assassinateMarkAt; nil without it), from every think
+-- (SkillsComplement, CastHoldTick), so the shot's time left counts from the cast start even while Phase Shift was
+-- on cooldown.
+function X.TrackAssassinateMark()
+	if bot:HasModifier("modifier_sniper_assassinate") then
+		bot._assassinateMarkAt = bot._assassinateMarkAt or DotaTime()
+	else
+		bot._assassinateMarkAt = nil
+	end
+end
+-- Seconds until the Assassinate lands (EscapeRules.AssassinateShotLeft), the distance used (-1: no Sniper seen, the
+-- farthest cast) and the cast point. The nearest seen enemy Sniper is the caster; with Aghanim's Scepter the cast
+-- point is 0.5 (npc_dota_hero_sniper.txt, scepter_cast_point).
+function X.AssassinateShotLeft()
+	local sniper, sniperDist = nil, nil
+	for _, enemyHero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:GetUnitName() == "npc_dota_hero_sniper" then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if sniperDist == nil or dist < sniperDist then
+				sniper, sniperDist = enemyHero, dist
+			end
+		end
+	end
+	local castPoint = EscapeRules.ASSASSINATE_CAST_POINT
+	if sniper ~= nil and sniper:HasScepter() then
+		castPoint = EscapeRules.ASSASSINATE_SCEPTER_CAST_POINT
+	end
+	local markAt = bot._assassinateMarkAt or DotaTime()
+	local left = EscapeRules.AssassinateShotLeft(DotaTime() - markAt, castPoint, sniperDist, nil)
+	return left, sniperDist or -1, castPoint
+end
 -- (live game 5037a70) Sniper's Assassinate is on her (its 2s cast point; the modifier the dodge-will-cast rule
 -- reads): Phase Shift is kept for the shot (why=dodge-projectile), so no other shift and no Phase-Orb escape spends
--- it first. [SHy-PUCK] phase hold-for=assassinate skip=shift|phase-orb hp=, once per 3s.
+-- it first. [SHy-PUCK] phase hold-for=assassinate skip=shift|phase-orb hp= left= ttd= dist=, once per 3s.
+-- (game 213, t=776 and t=1434) Only while she lives until the shot lands (EscapeRules.HoldPhaseForShot: her HP over
+-- the loss of the last second against the shot's time left): at t=776 she held at 16% HP losing 16% a second with
+-- 3.19s to go and died first. Otherwise the other shift goes: [SHy-PUCK] puck phase hold-release
+-- why=dies-first|landed skip= hp= loss= ttd= left= dist=, once per 3s.
 function X.HoldPhaseForAssassinate(skip)
 	if not bot:HasModifier("modifier_sniper_assassinate") then
+		return false
+	end
+	local left, dist = X.AssassinateShotLeft()
+	local hp, loss = Fu.GetHP(bot), X.HpLoss()
+	local hold, why, ttd = EscapeRules.HoldPhaseForShot(hp, loss, left)
+	if not hold then
+		if DotaTime() >= (bot._assassinateReleaseLogAt or -99) then
+			bot._assassinateReleaseLogAt = DotaTime() + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUCK] t=%.0f puck phase hold-release why=%s skip=%s hp=%.2f loss=%.2f ttd=%.1f left=%.2f dist=%d",
+					DotaTime(),
+					why,
+					tostring(skip),
+					hp,
+					loss,
+					math.min(ttd, 99),
+					left,
+					dist
+				)
+			)
+		end
 		return false
 	end
 	if DotaTime() >= (bot._assassinateHoldLogAt or -99) then
@@ -1446,10 +1505,13 @@ function X.HoldPhaseForAssassinate(skip)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUCK] t=%.0f puck phase hold-for=assassinate skip=%s hp=%.2f",
+				"[SHy-PUCK] t=%.0f puck phase hold-for=assassinate skip=%s hp=%.2f left=%.2f ttd=%.1f dist=%d",
 				DotaTime(),
 				tostring(skip),
-				Fu.GetHP(bot)
+				hp,
+				left,
+				math.min(ttd, 99),
+				dist
 			)
 		)
 	end
@@ -2069,6 +2131,7 @@ function X.AskDodgeHold()
 end
 function X.SkillsComplement()
 	pcall(X.SampleHp)
+	pcall(X.TrackAssassinateMark)
 	pcall(X.TrackOrbPath)
 	pcall(X.CheckOrbLastHitResult)
 	-- The escape-low Rift goes out here, before a Phase Shift wait returns and never reaches ConsiderWaningRift
@@ -2489,7 +2552,9 @@ end
 local function heroShort(unit)
 	return unit ~= nil and (string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")) or "-"
 end
--- [SHy-PUCK] orb-lasthit-skip why=few|mana|hp|threat|tower|swing kills= ..., at most once per 5s per why.
+-- [SHy-PUCK] orb-lasthit-skip why=few|mana|hp|threat|tower|swing|taken kills= ..., at most once per 5s per why.
+-- why=taken: every creep the Orb would kill is denied first by an enemy hero (by= n= kind= hit= orb= creep-hp=
+-- enemy-dmg=).
 function X.LogOrbLastHitSkip(why, line, extra)
 	bot._orbLastHitSkipAt = bot._orbLastHitSkipAt or {}
 	if DotaTime() < (bot._orbLastHitSkipAt[why] or -999) then
@@ -2551,6 +2616,8 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 	end
 	local timedCreep = LastHitTiming.TimedHit(bot)
 	local creeps, timedListed = {}, false
+	-- The creeps an enemy hero denies before the Orb gets there (OrbLastHit.EnemyTakes), for the skip line.
+	local taken = {}
 	local maxDelay = castPoint
 	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
 		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
@@ -2564,15 +2631,43 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 			local dmg = OrbLastHit.Damage(damage, kind, creep:GetActualIncomingDamage(damage, DAMAGE_TYPE_MAGICAL))
 			local timed = creep == timedCreep
 			if timed or (hp > 0 and dmg >= hp) then
-				local contested = false
+				-- contested: an enemy hero is near enough to hit it (her attack would lose it); taken: one of them
+				-- denies it before the Orb gets there (OrbLastHit.EnemyTakes), so the Orb does not count it.
+				local contested, takenBy = false, nil
 				for _, enemyHero in ipairs(enemyHeroes) do
-					if
-						GetUnitToUnitDistance(enemyHero, creep)
-						<= enemyHero:GetAttackRange() + OrbLastHit.CONTEST_MARGIN
-					then
+					local enemyDist = GetUnitToUnitDistance(enemyHero, creep)
+					local enemyRange = enemyHero:GetAttackRange()
+					if enemyDist <= enemyRange + OrbLastHit.CONTEST_MARGIN then
 						contested = true
-						break
+						local hitTime = OrbLastHit.EnemyHitTime(
+							enemyDist,
+							enemyRange,
+							enemyHero:GetAttackPoint(),
+							enemyHero:GetAttackSpeed(),
+							enemyHero:GetAttackProjectileSpeed(),
+							enemyHero:GetCurrentMovementSpeed()
+						)
+						local enemyDamage =
+							creep:GetActualIncomingDamage(enemyHero:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+						if
+							takenBy == nil
+							and OrbLastHit.EnemyTakes(
+								enemyDist,
+								enemyRange,
+								hitTime,
+								delay,
+								enemyDamage,
+								hp,
+								creep:GetMaxHealth()
+							)
+						then
+							takenBy = { hero = enemyHero, hit = hitTime, orb = delay, hp = hp, dmg = enemyDamage }
+						end
 					end
+				end
+				if takenBy ~= nil and not timed then
+					takenBy.kind = kind
+					taken[#taken + 1] = takenBy
 				end
 				local loc = creep:GetLocation()
 				creeps[#creeps + 1] = {
@@ -2585,6 +2680,7 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 					attackGets = dist <= attackRange + 100
 						and creep:GetActualIncomingDamage(attackDamage, DAMAGE_TYPE_PHYSICAL) >= hp,
 					lost = contested or dist > attackRange + OrbLastHit.REACH_MARGIN,
+					taken = takenBy ~= nil and not timed,
 					handle = creep,
 				}
 				timedListed = timedListed or timed
@@ -2596,6 +2692,23 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 		end
 	end
 	if #killable == 0 then
+		if #taken > 0 then
+			local first = taken[1]
+			X.LogOrbLastHitSkip(
+				"taken",
+				nil,
+				string.format(
+					" by=%s n=%d kind=%s hit=%.2f orb=%.2f creep-hp=%d enemy-dmg=%d",
+					heroShort(first.hero),
+					#taken,
+					first.kind,
+					first.hit,
+					first.orb,
+					first.hp,
+					first.dmg
+				)
+			)
+		end
 		return nil, killable
 	end
 	-- The enemy hero the line may also hit: the nearest one the Orb can damage, where it will be when the Orb gets there.
@@ -2647,10 +2760,12 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 		score = line.score,
 		why = why,
 		arrive = maxDelay,
+		taken = #taken,
 	}
 	return Vector(line.ax, line.ay, here.z), killable
 end
--- At the cast (SkillsComplement): [SHy-PUCK] orb-lasthit cast why= kills= kinds= hero= score= mana=, and a check
+-- At the cast (SkillsComplement): [SHy-PUCK] orb-lasthit cast why= kills= kinds= hero= score= mana= taken= (creeps an
+-- enemy hero denies first, not counted in kills=), and a check
 -- OrbLastHit.RESULT_WAIT s after the last creep's arrival: [SHy-PUCK] orb-lasthit-result got= expected= (last hits
 -- gained in that window; any other last hit then counts too).
 function X.NoteOrbLastHit()
@@ -2662,14 +2777,15 @@ function X.NoteOrbLastHit()
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f puck orb-lasthit cast why=%s kills=%d kinds=%s hero=%s score=%.1f mana=%.2f",
+			"[SHy-PUCK] t=%.0f puck orb-lasthit cast why=%s kills=%d kinds=%s hero=%s score=%.1f mana=%.2f taken=%d",
 			DotaTime(),
 			info.why,
 			info.kills,
 			info.kinds ~= "" and info.kinds or "-",
 			info.hero,
 			info.score,
-			Fu.GetMP(bot)
+			Fu.GetMP(bot),
+			info.taken or 0
 		)
 	)
 	bot._orbLastHitCheck = {

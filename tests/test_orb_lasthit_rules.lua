@@ -140,3 +140,45 @@ T.test("orb last hit: mana keeps the Rift", function()
 	T.eq(cast, false, "no line")
 	T.eq(why, "few", "why")
 end)
+
+T.test("orb last hit: a creep the enemy hero denies first is not counted (game 213)", function()
+	local R = load()
+	-- Sniper at 450 from the creep (range 550, attack point 0.17 at attack speed 1.2, projectile 3000): his hit lands
+	-- in 0.29s, the Orb in 0.1 + 800 / 750 = 1.17s.
+	local hit = R.EnemyHitTime(450, 550, 0.17, 1.2, 3000, 285)
+	T.near(hit, 0.17 / 1.2 + 450 / 3000, 0.001, "attack point + projectile")
+	-- Game 213, t=300-301: creep HP 97, 42 when his hit lands, his hit 55 (max HP 550 melee creep).
+	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, 42, 550), true, "he denies it first")
+	-- His hit does not cover the creep's HP by the Orb's arrival: no hit of his before the Orb kills it.
+	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, 80, 550), false, "his hit leaves it alive")
+	-- The Orb gets there first.
+	T.eq(R.EnemyTakes(450, 550, 1.3, 1.17, 55, 42, 550), false, "Orb first")
+	-- Out of his reach (range + CONTEST_MARGIN).
+	T.eq(R.EnemyTakes(550 + R.CONTEST_MARGIN + 1, 550, hit, 1.17, 55, 42, 550), false, "too far")
+	-- Above the deny bar (half its max HP) he cannot attack it.
+	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, 42, 80), false, "not deniable")
+	T.eq(R.EnemyTakes(450, 550, hit, 1.17, nil, 42, 550), false, "no damage read")
+	-- A walk adds its time: 100 past the range at 300 speed.
+	T.near(R.EnemyHitTime(650, 550, 0.17, 1.2, 3000, 300), 0.17 / 1.2 + 100 / 300 + 550 / 3000, 0.001, "walk")
+	-- Melee hero: no projectile.
+	T.near(R.EnemyHitTime(100, 150, 0.4, 1.0, 900, 300), 0.4, 0.001, "melee")
+
+	-- A taken creep is not a kill: the hero line with only that creep does not cast (t=102, 210, 300: why=hero got=0).
+	local hero = { x = 1000, y = 0 }
+	local line, cast, why = best(R, { creep(600, 0, 42, "melee", { lost = true, taken = true }) }, hero)
+	T.eq(line.kills, 0, "taken creep not counted")
+	T.eq(cast, false, "no cast")
+	T.eq(why, "few", "why")
+	-- The same creep untaken: the hero line casts.
+	line, cast, why = best(R, { creep(600, 0, 42, "melee", { lost = true }) }, hero)
+	T.eq(line.kills, 1, "kill")
+	T.eq(cast, true, "cast")
+	T.eq(why, "hero", "why")
+	-- A taken ranged creep is no "valuable" cast either; another creep on the line still counts.
+	local _, castTaken = best(R, { creep(600, 100, 42, "ranged", { lost = true, taken = true }) }, nil)
+	T.eq(castTaken, false, "taken ranged: no cast")
+	line, cast, why =
+		best(R, { creep(600, 0, 42, "ranged", { taken = true }), creep(800, 0, 60), creep(900, 50, 50) }, nil)
+	T.eq(line.kills, 2, "the two others")
+	T.eq(why, "multi", "why")
+end)

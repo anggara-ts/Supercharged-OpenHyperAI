@@ -439,6 +439,8 @@ T.test("puck: the escape helpers run on the stub", function()
 		"TrackingDodgeMaxTti",
 		"TrackingDodgeThreat",
 		"HoldPhaseForAssassinate",
+		"TrackAssassinateMark",
+		"AssassinateShotLeft",
 		"OrbFlightTime",
 		"OffensiveRiftBlocked",
 		"SafePoint",
@@ -483,4 +485,34 @@ T.test("puck: the escape helpers run on the stub", function()
 	T.ok(okTick, "LowRiftTick: " .. tostring(errTick))
 	local okEnd, errEnd = pcall(X.FinishLowRift, "no-cast", "test")
 	T.ok(okEnd, "FinishLowRift: " .. tostring(errEnd))
+end)
+
+T.test("escape rules: Phase Shift is held for Assassinate only while she outlives the shot (game 213)", function()
+	local R = load()
+	-- Game 213, t=776: Sniper at 2965, the mark just on her: 2 + 2965 / 2500 = 3.19s (his own delay=3.19).
+	local left = R.AssassinateShotLeft(0, nil, 2965, nil)
+	T.near(left, 3.186, 0.001, "time left at the cast start")
+	T.near(R.AssassinateShotLeft(1.0, 2.0, 2965, 2500), 2.186, 0.001, "a second into the cast")
+	T.near(R.AssassinateShotLeft(2.5, 2.0, 2965, 2500), 0.686, 0.001, "in flight")
+	T.near(R.AssassinateShotLeft(0, 0.5, 1000, 2500), 0.9, 0.001, "Aghanim's Scepter cast point")
+	T.near(R.AssassinateShotLeft(0, 2.0, nil, nil), 2 + 3600 / 2500, 0.001, "Sniper not seen: the farthest cast")
+	T.ok(R.AssassinateShotLeft(5, 2.0, 2965, 2500) < 0, "past the landing")
+	-- t=776: 16% HP, 16% lost in the last second: dead in 1s, the shot in 3.19s. Let the low-HP shift go.
+	local hold, why, ttd = R.HoldPhaseForShot(0.16, 0.16, left)
+	T.eq(hold, false, "she dies first")
+	T.eq(why, "dies-first", "why")
+	T.near(ttd, 1.0, 0.001, "ttd")
+	-- Full HP, nothing hitting her: keep it for the dodge.
+	hold, why = R.HoldPhaseForShot(1.0, 0, 3.0)
+	T.eq(hold, true, "full HP holds")
+	T.eq(why, "survives", "why")
+	-- Losing 10% a second at 80%: 8s against 3s, hold.
+	T.eq((R.HoldPhaseForShot(0.8, 0.1, 3.0)), true, "outlives the shot")
+	-- Within the margin: 3.4s to die against 3.0s left.
+	T.eq((R.HoldPhaseForShot(0.34, 0.1, 3.0)), false, "inside the margin")
+	-- The shot should have landed (grace run out): no more hold.
+	hold, why = R.HoldPhaseForShot(1.0, 0, -R.ASSASSINATE_HOLD_GRACE)
+	T.eq(hold, false, "landed")
+	T.eq(why, "landed", "why")
+	T.eq((R.HoldPhaseForShot(1.0, 0, -0.2)), true, "inside the grace")
 end)

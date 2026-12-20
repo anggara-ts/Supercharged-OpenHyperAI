@@ -633,4 +633,39 @@ function EscapeRules.PhaseDodgeResult(waited, tti)
 	return "late"
 end
 
+-- Sniper's Assassinate on her (game 213, PR #191): Phase Shift is kept for the shot only while she lives until it
+-- lands. Game data (local/game-data/2026-12-11, npc_dota_hero_sniper.txt, sniper_assassinate): AbilityCastPoint 2
+-- (scepter_cast_point 0.5), projectile_speed 2500, AbilityCastRange 3000 + AbilityCastRangeBuffer 600 (the farthest
+-- Sniper she can't see). Game 213, t=776: Sniper's own line said dist=2965 delay=3.19 (2 + 2965 / 2500); she was at
+-- 16% HP losing 16% a second, held the Phase Shift for the shot and died at t=778, before it landed.
+EscapeRules.ASSASSINATE_CAST_POINT = 2.0
+EscapeRules.ASSASSINATE_SCEPTER_CAST_POINT = 0.5
+EscapeRules.ASSASSINATE_SPEED = 2500
+EscapeRules.ASSASSINATE_UNSEEN_DIST = 3000 + 600
+-- She must live this much longer than the shot's time left for the hold (a hit or two of the HP loss estimate).
+EscapeRules.ASSASSINATE_HOLD_MARGIN = 0.5
+-- The hold stays this long after the shot's estimated landing (Puck walking away makes the flight longer).
+EscapeRules.ASSASSINATE_HOLD_GRACE = 0.5
+-- Seconds until the shot lands: elapsed since the mark appeared on her, the cast point, Sniper's distance (nil: not
+-- seen, ASSASSINATE_UNSEEN_DIST) and the projectile speed. Below 0 once it should have landed (by that much).
+function EscapeRules.AssassinateShotLeft(elapsed, castPoint, dist, speed)
+	castPoint = castPoint or EscapeRules.ASSASSINATE_CAST_POINT
+	speed = (speed ~= nil and speed > 0) and speed or EscapeRules.ASSASSINATE_SPEED
+	return castPoint + (dist or EscapeRules.ASSASSINATE_UNSEEN_DIST) / speed - math.max(0, elapsed or 0)
+end
+-- Hold the Phase Shift for the shot? hp: her HP share; loss: the share lost over the last second (a rate per
+-- second); left: AssassinateShotLeft (below 0 after the landing). Returns hold, why, ttd:
+-- why "survives" (hold), "dies-first" (she dies before the shot lands: let the other shift go), "landed" (the shot
+-- should have landed ASSASSINATE_HOLD_GRACE ago). ttd: seconds to die at that loss (math.huge with no loss).
+function EscapeRules.HoldPhaseForShot(hp, loss, left)
+	local ttd = (loss or 0) > 0 and (hp or 0) / loss or math.huge
+	if left ~= nil and left + EscapeRules.ASSASSINATE_HOLD_GRACE <= 0 then
+		return false, "landed", ttd
+	end
+	if ttd <= math.max(0, left or 0) + EscapeRules.ASSASSINATE_HOLD_MARGIN then
+		return false, "dies-first", ttd
+	end
+	return true, "survives", ttd
+end
+
 return EscapeRules
