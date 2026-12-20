@@ -584,7 +584,7 @@ local function installHeroState(Fu)
 		if unitName == "npc_dota_hero_huskar" and Fu.GetHP(unit) < 0.6 then
 			return true
 		end
-		for i = 0, unit:NumModifiers() do
+		for i = 0, unit:NumModifiers() - 1 do
 			local remainingDuration = unit:GetModifierRemainingDuration(i)
 			if remainingDuration > 0.5 or remainingDuration > -1 and remainingDuration < 0.5 then
 				return true

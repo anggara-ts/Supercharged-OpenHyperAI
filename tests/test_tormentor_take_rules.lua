@@ -263,3 +263,53 @@ T.test("tormentor rules: the late-gate line prints when the answer changes, at m
 	T.ok(R.LateLogDue(stamps, 2, "open:base_threatened", 2421), "changed after 20s")
 	T.ok(R.LateLogDue(stamps, 3, "closed:late_few_allies", 2421), "the other team has its own stamp")
 end)
+
+T.test("tormentor rules: a damage reading is skipped only for a damage or attack-speed buff (game 216)", function()
+	local _, R = load()
+	local function has(set)
+		return function(name)
+			return set[name] == true
+		end
+	end
+	T.eq(R.DamageSkip("npc_dota_hero_bloodseeker", 0.9, has({})), nil, "no modifier: counts")
+	T.eq(
+		R.DamageSkip(
+			"npc_dota_hero_bloodseeker",
+			0.9,
+			has({ modifier_tango_heal = true, modifier_item_phase_boots_active = true })
+		),
+		nil,
+		"a Tango or Phase Boots no longer skips the core"
+	)
+	T.eq(
+		R.DamageSkip("npc_dota_hero_bloodseeker", 0.9, has({ modifier_bloodseeker_bloodrage = true })),
+		"bloodseeker_bloodrage",
+		"Bloodrage skips"
+	)
+	T.eq(R.DamageSkip("npc_dota_hero_sven", 0.9, has({ modifier_rune_doubledamage = true })), "rune_doubledamage")
+	T.eq(R.DamageSkip("npc_dota_hero_huskar", 0.5, has({})), "huskar-low-hp", "Berserker's Blood is a passive")
+	T.eq(R.DamageSkip("npc_dota_hero_huskar", 0.7, has({})), nil, "a healthy Huskar counts")
+end)
+
+T.test("tormentor rules: a core's reading is weighted by its position", function()
+	local _, R = load()
+	T.near(R.CoreDamage(200, 2, 1), 200, 1e-9, "pos 1 x0.5")
+	T.near(R.CoreDamage(200, 2, 2), 100, 1e-9, "pos 2 x0.25")
+	T.near(R.CoreDamage(200, 2, 3), 100, 1e-9, "pos 3 x0.25")
+	T.near(R.CoreDamage(200, 2, 4), 400, 1e-9, "another position x1")
+	T.near(R.CoreDamage(nil, 2, 1), 0, 1e-9, "no reading")
+end)
+
+T.test(
+	"tormentor rules: the damage-parts line prints once a minute per team, from 5 min before the first spawn",
+	function()
+		local _, R = load()
+		local stamps = {}
+		T.ok(not R.DamageLogDue(stamps, 2, 899, 20), "before 15:00: no line")
+		T.ok(R.DamageLogDue(stamps, 2, 900, 20), "15:00: first line")
+		T.ok(not R.DamageLogDue(stamps, 2, 950, 20), "within a minute: no line")
+		T.ok(R.DamageLogDue(stamps, 3, 950, 20), "the other team has its own stamp")
+		T.ok(R.DamageLogDue(stamps, 2, 960, 20), "a minute later")
+		T.ok(R.DamageLogDue({}, 2, 300, 10), "Turbo: from 5:00")
+	end
+)

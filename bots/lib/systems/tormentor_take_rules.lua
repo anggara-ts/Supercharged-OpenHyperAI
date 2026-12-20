@@ -122,6 +122,71 @@ function TormentorRules.LateLogDue(stamps, team, key, now)
 	return true
 end
 
+-- The team's right-click damage for the first take (X.IsGoodRighClickDamage in mode_assemble_with_humans_generic.lua):
+-- the sum over the cores of each one's best reading of attack damage x attack speed, weighted by position. The bar
+-- (500) and the weights are the mode's own values, unchanged; the maintainer picks the bar from the next game's numbers.
+TormentorRules.DAMAGE_BAR = 500
+TormentorRules.DAMAGE_WEIGHT = { [1] = 0.5, [2] = 0.25, [3] = 0.25 }
+-- A reading is skipped (not stored as the core's best) while one of these timed buffs raises the core's damage or
+-- attack speed, so one Bloodrage or Double Damage frame does not latch into the best for the rest of the game. The
+-- names and what they raise are from the game's tooltips (local/game-data/2026-12-11, abilities_english.txt,
+-- DOTA_Tooltip_<name>_Description: "attack speed", "base damage", "base attack time"). Game 216: the old check skipped
+-- a core with any timed modifier at all (a Tango, a Bottle, a slow, Phase Boots), so Radiant's number stayed 408-453
+-- for 10 minutes (Puck's view 53) and never reached the bar.
+TormentorRules.DAMAGE_BUFFS = {
+	"modifier_bloodseeker_bloodrage",
+	"modifier_troll_warlord_battle_trance",
+	"modifier_item_mask_of_madness_berserk",
+	"modifier_ogre_magi_bloodlust",
+	"modifier_sven_gods_strength",
+	"modifier_ursa_overpower",
+	"modifier_item_ancient_janggo_active",
+	"modifier_item_boots_of_bearing_active",
+	"modifier_alchemist_chemical_rage",
+	"modifier_windrunner_focusfire",
+	"modifier_clinkz_strafe",
+	"modifier_rune_doubledamage",
+}
+-- Huskar's Berserker's Blood is a passive (no modifier to name): his attack speed rises as his HP falls, so a reading
+-- under this HP is skipped too (the old check's rule, kept).
+TormentorRules.DAMAGE_HUSKAR_HP = 0.6
+
+-- Why a core's reading is skipped now, or nil when it counts. hasModifier(name) answers for the core.
+function TormentorRules.DamageSkip(unitName, hpRatio, hasModifier)
+	if unitName == "npc_dota_hero_huskar" and (hpRatio or 1) < TormentorRules.DAMAGE_HUSKAR_HP then
+		return "huskar-low-hp"
+	end
+	for _, name in ipairs(TormentorRules.DAMAGE_BUFFS) do
+		if hasModifier(name) then
+			return (string.gsub(name, "^modifier_", ""))
+		end
+	end
+	return nil
+end
+
+-- One core's weighted reading: attack damage x attack speed, times the position's weight (1 for any other position).
+function TormentorRules.CoreDamage(attackDamage, attackSpeed, position)
+	return (attackDamage or 0) * (attackSpeed or 0) * (TormentorRules.DAMAGE_WEIGHT[position] or 1)
+end
+
+-- The damage reading is taken at most once a second (X.SampleDamage), and the damage-parts line prints once a minute
+-- per team (stamps: { [team] = at }, shared by every bot), from DAMAGE_LOG_FROM minutes before the first spawn.
+TormentorRules.DAMAGE_SAMPLE_GAP = 1
+TormentorRules.DAMAGE_LOG_GAP = 60
+TormentorRules.DAMAGE_LOG_FROM = 5
+TormentorRules.damageLogAt = {}
+function TormentorRules.DamageLogDue(stamps, team, now, firstSpawnMinutes)
+	if now < ((firstSpawnMinutes or 20) - TormentorRules.DAMAGE_LOG_FROM) * 60 then
+		return false
+	end
+	local last = stamps[team]
+	if last ~= nil and now - last < TormentorRules.DAMAGE_LOG_GAP and now >= last then
+		return false
+	end
+	stamps[team] = now
+	return true
+end
+
 -- Assume the Tormentor is up without a sighting (#495, game 215). The call starts only once a teammate has seen it
 -- alive (within 350 of the spot), and the lone scout that goes to look needs the closest bot to be free (game 215:
 -- 31-39 min `not-ready why=unseen`, games 200-215: `scout=far|not-closest|none`), so it could stay unseen all game.

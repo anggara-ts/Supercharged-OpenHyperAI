@@ -45,6 +45,7 @@ function GetDesire()
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
+	X.SampleDamage()
 	local desire, reason = GetDesireHelper()
 	if IsDebug and DotaTime() > 60 and DotaTime() > lastDebugLogTime + 15 then
 		lastDebugLogTime = DotaTime()
@@ -580,46 +581,96 @@ function X.IsTeamHealthy()
 end
 local bestRightClickDamage = {}
 local lastThresholdChatTime = 0
-function X.IsGoodRighClickDamage()
-	if bot.tormentor_kill_time > 0 then
-		return true
+-- The cores' readings (#495, game 216): taken at most once a second from GetDesire, before any of GetDesireHelper's
+-- gates, so the number moves even while a gate (the late gate, a threatened lane) returns first; it used to be read
+-- only when the mode got as far as the call check, so each bot's view held whatever reading it once got (game 216:
+-- Puck 53, Techies 408, Bloodseeker 453 for the same team). A reading counts unless a damage or attack-speed buff is
+-- on (TakeRules.DamageSkip); it used to skip a core with any timed modifier (Fu.DoesUnitHaveTemporaryBuff). Each core
+-- keeps its best clean reading. X.damageParts[playerId] = { name, pos, now, skip } for the damage-parts line.
+X.damageParts = {}
+function X.SampleDamage()
+	local now = DotaTime()
+	if
+		X.damageSampleAt ~= nil
+		and now - X.damageSampleAt < X.TakeRules.DAMAGE_SAMPLE_GAP
+		and now >= X.damageSampleAt
+	then
+		return
 	end
+	X.damageSampleAt = now
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
-		if member ~= nil and member:CanBeSeen() and Fu.IsCore(member) and not Fu.DoesUnitHaveTemporaryBuff(member) then
+		if member ~= nil and member:IsAlive() and member:CanBeSeen() and Fu.IsCore(member) then
 			local position = Fu.GetPosition(member)
-			local rightClickDamage = member:GetAttackDamage() * member:GetAttackSpeed()
-			if position == 1 then
-				rightClickDamage = rightClickDamage * 0.50
-			elseif position == 2 then
-				rightClickDamage = rightClickDamage * 0.25
-			elseif position == 3 then
-				rightClickDamage = rightClickDamage * 0.25
-			end
+			local rightClickDamage = X.TakeRules.CoreDamage(member:GetAttackDamage(), member:GetAttackSpeed(), position)
+			local skip = X.TakeRules.DamageSkip(member:GetUnitName(), Fu.GetHP(member), function(name)
+				return member:HasModifier(name)
+			end)
 			local playerId = member:GetPlayerID()
 			if bestRightClickDamage[playerId] == nil then
 				bestRightClickDamage[playerId] = 0
 			end
-			if bestRightClickDamage[playerId] < rightClickDamage then
+			if skip == nil and bestRightClickDamage[playerId] < rightClickDamage then
 				bestRightClickDamage[playerId] = rightClickDamage
 			end
+			X.damageParts[playerId] = {
+				name = string.sub((string.gsub(member:GetUnitName(), "npc_dota_hero_", "")), 1, 8),
+				pos = position,
+				now = rightClickDamage,
+				skip = skip,
+			}
 		end
 	end
-	local totalDamage = 0
-	for _, damage in pairs(bestRightClickDamage) do
-		totalDamage = totalDamage + damage
+	X.LogDamageParts()
+end
+-- [SHy-TORMENTOR] damage-parts (#495, game 216): once a minute per team from 15:00 (5:00 in Turbo), this bot's
+-- view: total= (the sum of the best readings, the number the bar reads), bar=, and per core name:pN:now=:best=, with
+-- skip=<buff> when this second's reading did not count.
+function X.LogDamageParts()
+	if not X.TakeRules.DamageLogDue(X.TakeRules.damageLogAt, GetTeam(), DotaTime(), Fu.IsModeTurbo() and 10 or 20) then
+		return
 	end
+	local parts = {}
+	for playerId, part in pairs(X.damageParts) do
+		parts[#parts + 1] = string.format(
+			"%s:p%d:now=%.0f:best=%.0f%s",
+			part.name,
+			part.pos or 0,
+			part.now,
+			bestRightClickDamage[playerId] or 0,
+			part.skip and (":skip=" .. part.skip) or ""
+		)
+	end
+	table.sort(parts)
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s damage-parts total=%.0f bar=%.0f killTime=%.0f parts=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			X.DamageTotal(),
+			X.TakeRules.DAMAGE_BAR,
+			bot.tormentor_kill_time or 0,
+			table.concat(parts, ",")
+		)
+	)
+end
+function X.IsGoodRighClickDamage()
+	if bot.tormentor_kill_time > 0 then
+		return true
+	end
+	local totalDamage = X.DamageTotal()
 	if
 		not Fu.IsDoingTormentor(bot)
 		and Fu.GetFirstBotInTeam() == bot
 		and bot.tormentor_state == true
 		and DotaTime() - lastThresholdChatTime < 30
-		and totalDamage >= 500.0
+		and totalDamage >= X.TakeRules.DAMAGE_BAR
 	then
 		ChatRules.SayDecision(bot, Localization.Get("say_tormentor_ready"), "tormentor_threshold")
 		lastThresholdChatTime = DotaTime()
 	end
-	return totalDamage >= 500.0
+	return totalDamage >= X.TakeRules.DAMAGE_BAR
 end
 local humanPinged = false
 function X.DidHumanPingedOrAtLocation()
