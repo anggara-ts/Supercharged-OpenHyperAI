@@ -15,8 +15,9 @@
 --   go           the opener goes first; the followers commit when it cast, or FOLLOW_MAX seconds after the go.
 -- A call is latched LATCH_SECONDS: it changes before that only to go from a ready-check (ready, or its timeout), at the
 -- ready-check timeout, on an override, and between hold and chip (the same "do not engage" call). Override: our tower
--- under TOWER_FALLING_HP or an ally caught (disabled while heroes hit it) goes with whoever is ready, unless the read is
--- clearly losing (LOSING_RATIO): then hold.
+-- under TOWER_FALLING_HP or an ally caught (disabled while heroes hit it) goes with whoever is ready when enough are
+-- (need, at least GO_MIN_READY) and the read is not against us; a falling T1 against FAR_HOLD_ENEMIES or more holds
+-- (game 213 fix; Step).
 --
 -- The numbers are map-scale choices of the maintainer's decision (issue #466, 2026-12-19), not game data.
 local TeamBoardRules = {}
@@ -39,6 +40,15 @@ TeamBoardRules.FOLLOW_MAX = 1
 -- old lane rules decide (the grouped push of #303: GROUP_ENEMIES).
 TeamBoardRules.MIN_ENEMIES = 3
 TeamBoardRules.FOG_SEEN = 5
+-- The spot's enemy count is the lane read's (#303 TeamGroupRules.LaneEnemies, the same numbers; team_board.lua uses
+-- Fu.TeamGroup's when it is loaded): the most of the heroes in sight, the fog count (the danger map's enemies seen in the
+-- last FOG_COUNT_SEEN s that could be within its 1200 of the tower in its 5 s horizon) and the forecast count (enemies
+-- last seen within FORECAST_RADIUS of the tower in the last FORECAST_SEEN s). Game 213: the board counted 3 (in sight,
+-- or last seen within 1600 in 5 s) where the lane read had fog=4-5 forecast=4-5, so it went in at t=1051, 1436 and 2069
+-- while the lane rule held; an invisible Riki and a Sniper standing back drop out of the 1600 read.
+TeamBoardRules.FOG_COUNT_SEEN = 5
+TeamBoardRules.FORECAST_RADIUS = 2500
+TeamBoardRules.FORECAST_SEEN = 10
 -- Our heroes within this distance of the spot are at it (defend.lua's defendRadius).
 TeamBoardRules.PRESENT_RADIUS = 1600
 -- A hero counts as ready (and may open) only this close to the spot: within reach of the fight. A hero 1500 out
@@ -66,8 +76,11 @@ TeamBoardRules.LOSING_RATIO = 0.6
 TeamBoardRules.FOR_RATIO = 1.1
 -- A hero under this HP ratio does not count as fight-ready.
 TeamBoardRules.READY_HP = 0.3
--- A go at the ready-check timeout needs at least this many fight-ready heroes at the spot.
+-- A go at the ready-check timeout needs at least this many fight-ready heroes at the spot; an override's go too.
 TeamBoardRules.GO_MIN_READY = 2
+-- Against this many enemy heroes or more: a hold waits at the far spot (FarHold), an even read with some of them unseen
+-- is against us (Against), and a falling T1 is not defended (Step's override).
+TeamBoardRules.FAR_HOLD_ENEMIES = 4
 -- The board line repeats at most this often while the call is not hold (seconds).
 TeamBoardRules.LOG_EVERY = 5
 
@@ -152,6 +165,32 @@ end
 function TeamBoardRules.HeroPower(rawOffensive, attackDamage, attackSpeed, hp)
 	local swing = math.max(0, (attackDamage or 0) * (attackSpeed or 0) * 5)
 	return math.log(1 + math.max(0, rawOffensive or 0)) * math.sqrt(swing) * TeamBoardRules.HpWeight(hp)
+end
+
+-- The forecast's count at a tower (#303 TeamGroupRules.ForecastCount): enemies = the danger map's entries { x =, y =,
+-- unseen = seconds since seen, at the last-seen spot }, x / y the tower.
+function TeamBoardRules.ForecastCount(enemies, x, y)
+	local count, radius2 = 0, TeamBoardRules.FORECAST_RADIUS * TeamBoardRules.FORECAST_RADIUS
+	for _, e in ipairs(enemies or {}) do
+		local dx, dy = (e.x or 0) - (x or 0), (e.y or 0) - (y or 0)
+		if (e.unseen or 0) <= TeamBoardRules.FORECAST_SEEN and dx * dx + dy * dy <= radius2 then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- The enemy count at the spot and what made it: the most of seen (in sight), fog and forecast; src "seen", "fog" or
+-- "forecast" (seen on a tie with it, then fog), as the lane read's LaneSrc.
+function TeamBoardRules.SpotCount(seen, fog, forecast)
+	seen, fog, forecast = seen or 0, fog or 0, forecast or 0
+	local counted = math.max(seen, fog, forecast)
+	if seen >= counted then
+		return counted, "seen"
+	elseif fog >= counted then
+		return counted, "fog"
+	end
+	return counted, "forecast"
 end
 
 -- The enemy side of the read: the power of the heroes in sight plus, for each enemy counted at the spot but not in
@@ -279,6 +318,24 @@ local function newCall(prev, state, why, now, s)
 	return call
 end
 
+-- Is the power read against us? s.power "against", "losing" or "blind" is; an "even" one is too against FAR_HOLD_ENEMIES
+-- or more when some of them are not in sight (s.seen < s.enemies): EnemyPower gave each unseen one the average power of
+-- those in sight, a guess. Live game 213 t=1436, Radiant mid T2: the board saw 3 of the 4 the lane read counted
+-- (`fog=4 forecast=4`) and the lane rule held on `power=no allyRaw=692 enemyRaw=843 raw_enemies=4`; counted as 4, the
+-- board's read is 715 against 516 * 4 / 3 = 688, r=1.04 "even", and it went in (`go why=ready ready=3/4`): Puck, Techies
+-- and Io died within 8 s. Returns against and the hold's why: "power", or "power-fog" for the guessed even read.
+function TeamBoardRules.Against(s)
+	local power = s.power
+	if power == "against" or power == "losing" or power == "blind" then
+		return true, "power"
+	end
+	local enemies = s.enemies or 0
+	if power == "even" and enemies >= TeamBoardRules.FAR_HOLD_ENEMIES and (s.seen or enemies) < enemies then
+		return true, "power-fog"
+	end
+	return false, nil
+end
+
 -- The next call at a spot. call = the current one (nil: none yet); s = {
 --   need       heroes of ours the call needs at the spot (FollowersNeeded of the enemies there)
 --   present    our heroes at the spot (Count)
@@ -286,14 +343,21 @@ end
 --   opener     the opener entry (Count), or nil
 --   caught     an ally at the spot caught (Count)
 --   power      PowerTag's tag
+--   enemies    enemy heroes counted at the spot (SpotCount); seen: those in sight (both for Against)
+--   tier       the tower's tier (1 or 2: the override does not defend a falling T1 against FAR_HOLD_ENEMIES or more)
 --   towerHp    the tower's HP ratio (nil: unknown)
 --   inTower    enemy heroes inside our tower's attack range
 -- }. Returns the call and whether its state changed.
+-- The override (a falling tower or a caught ally) goes only with ready >= need (at least GO_MIN_READY) and the read not
+-- against us (Against). Live game 213: t=916 `go why=ally-caught ready=1/4`, and t=2069 `go why=tower-falling ready=2/4`
+-- at a top T1 the lane read counted five at (`fog=5 forecast=5`; `lane-hold why=tower-falling-outnumbered` the same
+-- second), each lost three or four of ours. Its holds: <reason>-losing (a losing or blind read), -power (against, or the
+-- guessed even read), -outnumbered (a T1 against FAR_HOLD_ENEMIES or more), -short (too few ready).
 function TeamBoardRules.Step(call, s, now)
 	local prev = call
 	local prevState = prev ~= nil and prev.state or nil
 	local power = s.power
-	local against = power == "against" or power == "losing" or power == "blind"
+	local against, againstWhy = TeamBoardRules.Against(s)
 	local present, ready, need = s.present or 0, s.ready or 0, s.need or 1
 	local want, why, free = nil, nil, prev == nil
 	local falling = s.towerHp ~= nil and s.towerHp <= TeamBoardRules.TOWER_FALLING_HP
@@ -302,8 +366,14 @@ function TeamBoardRules.Step(call, s, now)
 	end
 	if falling or s.caught then
 		local reason = falling and "tower-falling" or "ally-caught"
-		if power == "losing" or power == "blind" or ready < 1 then
+		if power == "losing" or power == "blind" then
 			want, why = "hold", reason .. "-losing"
+		elseif against then
+			want, why = "hold", reason .. "-power"
+		elseif s.tier == 1 and (s.enemies or 0) >= TeamBoardRules.FAR_HOLD_ENEMIES then
+			want, why = "hold", reason .. "-outnumbered"
+		elseif ready < math.max(need, TeamBoardRules.GO_MIN_READY) then
+			want, why = "hold", reason .. "-short"
 		else
 			want, why = "go", reason
 		end
@@ -330,7 +400,7 @@ function TeamBoardRules.Step(call, s, now)
 	elseif present < need then
 		want, why = "hold", "short"
 	elseif against then
-		want, why = "hold", "power"
+		want, why = "hold", againstWhy
 	elseif prevState == "go" then
 		want, why = "go", "kept"
 	elseif s.opener ~= nil and ready >= need then
@@ -366,9 +436,9 @@ end
 -- losing or blind. Live game 213, t=1004 (16:44), Dire mid T1: `state=chip why=power ready=3/3 power=losing enemies=4
 -- in_tower=4`; present = need = 3, so Huskar waited 700 behind a tower four heroes stood under, was Ruptured and died at
 -- t=1011, while the lane rule seconds before had said `lane-hold why=power-no hold_behind=1500`. A ready-check (and a
--- go's wait) stays near: the team is about to go in. Returns far (bool) and why ("short", "power", "power-losing",
--- "power-blind", or nil when near).
-TeamBoardRules.FAR_HOLD_ENEMIES = 4
+-- go's wait) stays near: the team is about to go in. An override's hold (tower-falling-* / ally-caught-*, game 213 fix)
+-- against 4+ is far too: the call does not go in there. Returns far (bool) and why ("short", "power", "power-losing",
+-- "power-blind", "override", or nil when near).
 function TeamBoardRules.FarHold(state, why, s)
 	s = s or {}
 	if state ~= "hold" and state ~= "chip" then
@@ -380,11 +450,17 @@ function TeamBoardRules.FarHold(state, why, s)
 	if (s.present or 0) < (s.need or 0) then
 		return true, "short"
 	end
-	if why == "power" or why == "timeout-power" then
+	if why == "power" or why == "timeout-power" or why == "power-fog" then
 		return true, "power"
 	end
 	if s.power == "losing" or s.power == "blind" then
 		return true, "power-" .. s.power
+	end
+	if
+		type(why) == "string"
+		and (string.sub(why, 1, 14) == "tower-falling-" or string.sub(why, 1, 12) == "ally-caught-")
+	then
+		return true, "override"
 	end
 	return false, nil
 end
@@ -401,6 +477,27 @@ function TeamBoardRules.GoHolds(call, readAt, now, dist, fresh)
 		return false
 	end
 	return (dist or math.huge) <= TeamBoardRules.GO_REACH
+end
+
+-- Why a go does not hold for a bot (GoHolds false on a go call): "latch" (it ran out), "stale" (no defender refreshed
+-- it in the last fresh seconds) or "reach" (the bot is more than GO_REACH from the spot); nil when it holds or the call
+-- is not a go. For the [SHy-BOARD] go-miss line (game 213, tracker item 12: pudge t=1181 and warlock t=1188 printed
+-- `forecast-hold` within 5 s of a go at the Dire mid T1; Warlock's go step the same second had toSpot=1542, at the edge
+-- of GO_REACH, so the cause is likely the reach, not proven).
+function TeamBoardRules.GoMiss(call, readAt, now, dist, fresh)
+	if call == nil or call.state ~= "go" then
+		return nil
+	end
+	if now >= (call.latchUntil or -math.huge) then
+		return "latch"
+	end
+	if now - (readAt or -math.huge) > (fresh or 2) then
+		return "stale"
+	end
+	if (dist or math.huge) > TeamBoardRules.GO_REACH then
+		return "reach"
+	end
+	return nil
 end
 
 -- Did the go take the think from the defend forecast? The bot's previous defend step was a forecast one (forecast-hold,

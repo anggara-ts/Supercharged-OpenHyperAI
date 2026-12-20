@@ -112,23 +112,30 @@ T.test("team board rules: the ready-check waits at most 4 s", function()
 	T.eq(R.Step(call, spot955(R, { opener = false }), 957).state, "ready-check")
 end)
 
-T.test("team board rules: a falling tower or a caught ally overrides the hold, unless clearly losing", function()
-	local R = rules()
-	local hold = R.Step(nil, spot955(R), 955)
-	T.eq(hold.state, "hold")
-	-- Within the hold's latch, the tower falls under 25%: go with who is ready (0.88 is against us, not losing).
-	local go = R.Step(hold, spot955(R, { towerHp = 0.2 }), 957)
-	T.eq(go.state, "go")
-	T.eq(go.why, "tower-falling")
-	-- Clearly losing: hold.
-	local losing = R.Step(hold, spot955(R, { towerHp = 0.2, power = R.PowerTag(300, 646, 4) }), 957)
-	T.eq(losing.state, "hold")
-	T.eq(losing.why, "tower-falling-losing")
-	-- An ally caught (disabled while heroes hit it).
-	local caught = R.Step(hold, spot955(R, { caught = true }), 957)
-	T.eq(caught.state, "go")
-	T.eq(caught.why, "ally-caught")
-end)
+T.test(
+	"team board rules: a falling tower or a caught ally overrides the hold, unless the read is against us",
+	function()
+		local R = rules()
+		local hold = R.Step(nil, spot955(R), 955)
+		T.eq(hold.state, "hold")
+		-- Within the hold's latch, the tower falls under 25% on an even read with four ready: go.
+		local go = R.Step(hold, spot955(R, { towerHp = 0.2, power = "even" }), 957)
+		T.eq(go.state, "go")
+		T.eq(go.why, "tower-falling")
+		-- 0.88 is against us (game 213 fix: the override no longer goes on an against read).
+		local against = R.Step(hold, spot955(R, { towerHp = 0.2 }), 957)
+		T.eq(against.state, "hold")
+		T.eq(against.why, "tower-falling-power")
+		-- Clearly losing: hold.
+		local losing = R.Step(hold, spot955(R, { towerHp = 0.2, power = R.PowerTag(300, 646, 4) }), 957)
+		T.eq(losing.state, "hold")
+		T.eq(losing.why, "tower-falling-losing")
+		-- An ally caught (disabled while heroes hit it).
+		local caught = R.Step(hold, spot955(R, { caught = true, power = "even" }), 957)
+		T.eq(caught.state, "go")
+		T.eq(caught.why, "ally-caught")
+	end
+)
 
 T.test("team board rules: a call is latched about 5 s", function()
 	local R = rules()
@@ -296,11 +303,12 @@ end)
 -- Live game 5037a70, 14:40, Radiant top T1 (tower at 23%) against Huskar, Riki and Sniper. t=872 Largo's refresh called
 -- `state=go why=tower-falling ready=1/4 opener=primal_beast`; the call went `off why=small` at t=877 (two enemies) and a
 -- new go came at t=878 (`ready=3/4`). Puck's `role=follower release=cast after=2.4` at t=881 counts from that new go.
+-- ready = 2 here: since the game 213 fix an override goes only with ready >= need (2 against 3), so the live 1/4 holds.
 local function spot872(R, over)
 	local s = {
 		need = R.FollowersNeeded(3),
 		present = 4,
-		ready = 1,
+		ready = 2,
 		opener = PB,
 		caught = false,
 		power = "for",
@@ -737,4 +745,171 @@ T.test("team board: a ranged defender out of chip range holds 1500 back against 
 	local line = printedMatch("hold%-spot spot=top2")
 	T.ok(line ~= nil, "the hold-spot line")
 	T.ok(string.find(line, "order=hold hold_behind=1500 far=power", 1, true) ~= nil, line)
+end)
+
+-- Game 213 fix round (F1): the spot counts the enemies as the lane read does (in sight, fog, forecast).
+-- Two return values against two expected ones.
+local function same2(e1, e2, what, a1, a2)
+	T.eq(a1, e1, what)
+	T.eq(a2, e2, what)
+end
+
+T.test("team board rules: the spot count is the most of seen, fog and forecast, and names its source", function()
+	local R = rules()
+	same2(4, "fog", "t=1436: 3 in sight, fog=4 forecast=4", R.SpotCount(3, 4, 4))
+	same2(5, "fog", "t=2069 top T1: fog=5 forecast=5", R.SpotCount(2, 5, 5))
+	same2(3, "forecast", "t=1108 (item 5): seen=1 fog=1 forecast=3", R.SpotCount(1, 1, 3))
+	same2(3, "seen", "a tie goes to seen", R.SpotCount(3, 2, 3))
+	same2(0, "seen", nil, R.SpotCount(nil, nil, nil))
+	-- The forecast count: last seen within 2500 of the tower in the last 10 s.
+	local enemies = {
+		{ x = 100, y = 0, unseen = 0 },
+		{ x = 2400, y = 0, unseen = 9 },
+		{ x = 2600, y = 0, unseen = 0 },
+		{ x = 500, y = 0, unseen = 11 },
+	}
+	T.eq(R.ForecastCount(enemies, 0, 0), 2, "in sight at 100, and 9 s ago at 2400")
+	T.eq(R.ForecastCount(nil, 0, 0), 0)
+end)
+
+T.test("team board rules: an even read against 4+ with some unseen is against us (game 213 t=1436)", function()
+	local R = rules()
+	-- The board's numbers at t=1436: ally 715, three in sight with 516, four counted.
+	local enemy = R.EnemyPower(516, 3, 4)
+	T.near(enemy, 688, 1)
+	local power, ratio = R.PowerTag(715, enemy, 3)
+	T.eq(power, "even")
+	T.near(ratio, 1.04, 0.01)
+	same2(true, "power-fog", nil, R.Against({ power = power, enemies = 4, seen = 3 }))
+	T.eq((R.Against({ power = "even", enemies = 4, seen = 4 })), false, "all four in sight: an even read stands")
+	T.eq((R.Against({ power = "even", enemies = 3, seen = 2 })), false, "against three the head count decides")
+	T.eq((R.Against({ power = "for", enemies = 5, seen = 1 })), false)
+	same2(true, "power", nil, R.Against({ power = "blind", enemies = 3, seen = 0 }))
+	-- The t=1436 call: four of ours, three ready, Puck's opener up, a hero under the tower: chip, not go, and far back.
+	local s = {
+		need = R.FollowersNeeded(4),
+		present = 4,
+		ready = 3,
+		opener = PB,
+		power = power,
+		enemies = 4,
+		seen = 3,
+		tier = 2,
+		towerHp = 0.42,
+		inTower = 1,
+	}
+	local call = R.Step(nil, s, 1436)
+	T.eq(call.state, "chip", "the old call: go why=ready")
+	T.eq(call.why, "power-fog")
+	same2(true, "power", nil, R.FarHold(call.state, call.why, s))
+	-- t=1051: counted as the forecast's 4, the even 0.94 read turns against (503 vs 535 * 4 / 3).
+	local power1051 = R.PowerTag(503, R.EnemyPower(535, 3, 4), 3)
+	T.eq(power1051, "against")
+	local hold = R.Step(nil, {
+		need = R.FollowersNeeded(4),
+		present = 3,
+		ready = 3,
+		opener = PB,
+		power = power1051,
+		enemies = 4,
+		seen = 3,
+		tier = 2,
+		towerHp = 0.66,
+		inTower = 0,
+	}, 1051)
+	T.eq(hold.state, "hold", "the old call: go why=ready ready=3/3")
+	T.eq(hold.why, "power")
+end)
+
+T.test("team board rules: the override goes only with enough ready and the read not against us (game 213)", function()
+	local R = rules()
+	-- t=916, mid T2: an ally caught, one of four ready, no opener.
+	local s916 = {
+		need = R.FollowersNeeded(3),
+		present = 4,
+		ready = 1,
+		caught = true,
+		power = "for",
+		enemies = 3,
+		seen = 2,
+		tier = 2,
+		towerHp = 1,
+		inTower = 0,
+	}
+	local held = R.Step(nil, s916, 916)
+	T.eq(held.state, "hold", "the old call: go why=ally-caught ready=1/4")
+	T.eq(held.why, "ally-caught-short")
+	s916.ready = 2
+	T.eq(R.Step(nil, s916, 916).state, "go", "two ready against three: go")
+	-- One needed (a test value) still needs GO_MIN_READY.
+	T.eq(R.Step(nil, { need = 1, present = 1, ready = 1, caught = true, power = "for" }, 916).why, "ally-caught-short")
+	-- t=2069, top T1 at 22%: five counted, two of four ready, the read for us on the three in sight.
+	local s2069 = {
+		need = R.FollowersNeeded(5),
+		present = 4,
+		ready = 2,
+		caught = true,
+		power = "for",
+		enemies = 5,
+		seen = 3,
+		tier = 1,
+		towerHp = 0.22,
+		inTower = 0,
+	}
+	local t1 = R.Step(nil, s2069, 2069)
+	T.eq(t1.state, "hold", "the old call: go why=tower-falling ready=2/4")
+	T.eq(t1.why, "tower-falling-outnumbered")
+	same2(true, "override", "and it waits far back", R.FarHold(t1.state, t1.why, s2069))
+	-- Counted as five, the read itself is against us (853 vs 683 * 5 / 3): that reason first.
+	s2069.power = R.PowerTag(853, R.EnemyPower(683, 3, 5), 3)
+	T.eq(R.Step(nil, s2069, 2069).why, "tower-falling-power")
+	-- The same at a T2 with four ready and the read for us: go.
+	local t2 = R.Step(
+		nil,
+		{ need = 4, present = 4, ready = 4, power = "for", enemies = 5, seen = 5, tier = 2, towerHp = 0.2 },
+		2069
+	)
+	T.eq(t2.state, "go")
+	T.eq(t2.why, "tower-falling")
+	-- Three enemies: an override hold stays near.
+	T.eq(R.FarHold("hold", "ally-caught-short", { enemies = 3, present = 4, need = 2, power = "for" }), false)
+end)
+
+T.test("team board rules: why a go does not hold for a bot (item 12's go-miss line)", function()
+	local R = rules()
+	local go = R.Step(nil, spot872(R), 878.6)
+	T.eq(R.GoMiss(go, 880.8, 881, 351, 2), nil, "it holds")
+	T.eq(R.GoMiss(go, 880.8, 881, 1700, 2), "reach")
+	T.eq(R.GoMiss(go, 878.6, 881.5, 351, 2), "stale")
+	T.eq(R.GoMiss(go, 878.6, go.latchUntil, 351, 6), "latch")
+	T.eq(R.GoMiss({ state = "hold" }, 880, 881, 351, 2), nil, "not a go")
+	T.eq(R.GoMiss(nil, 880, 881, 351, 2), nil)
+end)
+
+T.test("team board: the spot counts an enemy outside the list as the lane read does (game 213 F1, item 5)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 1108 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_mid", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	at(ours[1], TOP_T2.x - 100, TOP_T2.y - 600)
+	at(ours[2], TOP_T2.x - 200, TOP_T2.y - 600)
+	-- One in sight at the tower, two more 2000 out (outside the 1600 spot, inside the fog and forecast reads).
+	at(theirs[1], TOP_T2.x + 200, TOP_T2.y + 300)
+	at(theirs[2], TOP_T2.x + 2000, TOP_T2.y)
+	at(theirs[3], TOP_T2.x, TOP_T2.y + 2000)
+	local steps = {}
+	local function stepFn(_, _, step, why)
+		steps[#steps + 1] = { step = step, why = why }
+	end
+	T.ok(
+		B.LaneStep(bot, LANE_MID, "mid", tower, { theirs[1] }, { tier = 2 }, stepFn),
+		"three counted: the board decides, not the old lane rules"
+	)
+	local line = printedMatch("engage spot=mid2")
+	T.ok(line ~= nil, "the board line")
+	T.ok(string.find(line, "enemies=3 seen=1", 1, true) ~= nil, line)
+	T.ok(string.find(line, "src=fog fog=3 forecast=3 tier=2", 1, true) ~= nil, line)
+	T.eq(steps[1].step, "lane-hold", "nobody fight-ready: the call waits (hold or ready-check)")
 end)

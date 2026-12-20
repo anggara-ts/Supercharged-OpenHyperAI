@@ -13,13 +13,16 @@
 -- (LaneStep, from defend.lua's LaneDefendThink). The help requests and focus calls of #466 are later kinds on this
 -- board.
 --
--- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold), the followers'
+-- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold; src= fog= forecast=
+-- tier= say what made enemies=), [SHy-BOARD] hold-spot, [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot
+-- near it, and why), the followers'
 -- [SHy-DEFEND] lane-initiate why=board (once per go per bot), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
 -- go per bot: the go took the think from the defend forecast's pre-defend hold, defend.lua).
 local TeamBoard = {}
 
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/team_board_rules")
+local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 TeamBoard.Rules = Rules
 
 -- Where a bot waits on a hold / ready-check: this far behind the tower, toward our fountain; FAR_HOLD_BEHIND on a hold
@@ -193,7 +196,8 @@ local function Dist2(a, b)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
--- Enemy heroes seen near the spot in the last FOG_SEEN seconds (in sight now included).
+-- Enemy heroes seen near the spot in the last FOG_SEEN seconds (in sight now included). Since the game 213 fix only a
+-- floor under LaneCounts' fog count (which covers it while the danger map has a snapshot).
 local function FogCount(spotLoc)
 	local count = 0
 	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
@@ -210,6 +214,29 @@ local function FogCount(spotLoc)
 		end
 	end
 	return count
+end
+
+-- The lane read's fog and forecast counts at the spot (#303's defend.lua LaneFogCount, the same danger map snapshot and
+-- numbers): fog = the enemies seen in the last FOG_COUNT_SEEN s that could be within the danger map's RADIUS of the spot
+-- in its HORIZON; forecast = TeamBoardRules.ForecastCount. Fu.TeamGroup's (#303) numbers and ForecastCount when it is
+-- loaded, so both reads count alike. 0, 0 without a snapshot.
+local function LaneCounts(spotLoc)
+	local snap = DangerMap.Snapshot()
+	if snap == nil or snap.enemies == nil then
+		return 0, 0
+	end
+	local TeamGroup = Fu.TeamGroup
+	local maxUnseen = TeamGroup ~= nil and TeamGroup.FOG_COUNT_SEEN or Rules.FOG_COUNT_SEEN
+	local DangerRules = DangerMap.Rules
+	local fog =
+		DangerRules.Danger(snap.enemies, spotLoc.x, spotLoc.y, DangerRules.RADIUS, DangerRules.HORIZON, maxUnseen)
+	local forecast
+	if TeamGroup ~= nil and TeamGroup.ForecastCount ~= nil then
+		forecast = TeamGroup.ForecastCount(snap.enemies, spotLoc.x, spotLoc.y)
+	else
+		forecast = Rules.ForecastCount(snap.enemies, spotLoc.x, spotLoc.y)
+	end
+	return fog, forecast
 end
 
 -- The distance from a unit to the nearest enemy hero seen at the spot (nil: none seen).
@@ -239,8 +266,10 @@ local function Need(enemies)
 	return Rules.FollowersNeeded(enemies)
 end
 
--- The inputs of a spot's call (TeamBoardRules.Step's s), read once per CALL_EVERY.
-local function ReadSpot(bot, building, enemies, now)
+-- The inputs of a spot's call (TeamBoardRules.Step's s), read once per CALL_EVERY. The enemy count is the lane read's
+-- (TeamBoardRules.SpotCount: the most of in sight, fog and forecast; game 213 fix), so the MIN_ENEMIES gate, the head
+-- count (need) and the power read's unseen part all use it.
+local function ReadSpot(bot, building, enemies, now, tier)
 	local spotLoc = building:GetLocation()
 	local towerRange = TowerRange(building)
 	local seen, seenPower, inTower = 0, 0, 0
@@ -259,7 +288,9 @@ local function ReadSpot(bot, building, enemies, now)
 			end
 		end
 	end
-	local counted = math.max(seen, FogCount(spotLoc))
+	local fog, forecast = LaneCounts(spotLoc)
+	fog = math.max(fog, FogCount(spotLoc))
+	local counted, src = Rules.SpotCount(seen, fog, forecast)
 	local entries, allyPower = {}, 0
 	local defendAt = Board(bot:GetTeam()).defendAt
 	for slot = 1, 5 do
@@ -287,6 +318,10 @@ local function ReadSpot(bot, building, enemies, now)
 		skipped = skipped,
 		enemies = counted,
 		seen = seen,
+		src = src,
+		fog = fog,
+		forecast = forecast,
+		tier = tier,
 		need = Need(counted),
 		present = present,
 		ready = ready,
@@ -312,7 +347,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d",
 			now,
 			ShortName(bot),
 			spot,
@@ -334,14 +369,18 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.towerHp or -1,
 			s.inTower or 0,
 			tostring(s.caught == true),
-			tostring(changed)
+			tostring(changed),
+			tostring(s.src or "seen"),
+			s.fog or 0,
+			s.forecast or 0,
+			s.tier or 0
 		)
 	)
 end
 
 -- The spot's call record { spot, call, inputs }, refreshed at most every CALL_EVERY s; nil call while fewer than
--- MIN_ENEMIES enemy heroes are at the spot.
-function TeamBoard.EngageCall(bot, spot, building, enemies, now)
+-- MIN_ENEMIES enemy heroes are at the spot. tier: the tower's tier (Step's override reads it).
+function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 	now = now or DotaTime()
 	local board = Board(bot:GetTeam())
 	local rec = board.calls[spot]
@@ -359,7 +398,7 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now)
 		rec.call = nil
 	end
 	rec.readAt = now
-	local s = ReadSpot(bot, building, enemies, now)
+	local s = ReadSpot(bot, building, enemies, now, tier)
 	rec.inputs = s
 	if s.enemies < Rules.MIN_ENEMIES then
 		-- Fewer than MIN_ENEMIES: the old lane rules decide, once the call's latch is over (an enemy at the edge of the
@@ -448,13 +487,52 @@ end
 
 -- Does the team's go at a spot key ("top1", ...) hold for the bot (TeamBoardRules.GoHolds)? defend.lua asks it before
 -- the defend forecast's pre-defend hold (#388), so a go's step wins. A read only (no refresh). Returns true or false.
+-- When it does not hold on a go call, `[SHy-BOARD] t= <hero> go-miss spot= why=latch|stale|reach dist= committed=
+-- go_age= read_age=` (TeamBoardRules.GoMiss), once per go and reason per bot, only for a bot that committed to that go
+-- or is within GO_MISS_NEAR past GO_REACH (game 213 item 12: the forecast holds after a go).
+TeamBoard.GO_MISS_NEAR = 1000
+local function LogGoMiss(bot, spot, rec, miss, dist, now)
+	local call = rec.call
+	local committed = bot._boardGoAt ~= nil and bot._boardGoAt == call.goAt
+	if not committed and dist > Rules.GO_REACH + TeamBoard.GO_MISS_NEAR then
+		return
+	end
+	local key = tostring(spot) .. ":" .. tostring(call.goAt) .. ":" .. miss
+	if bot._boardMissKey == key then
+		return
+	end
+	bot._boardMissKey = key
+	pcall(
+		print,
+		string.format(
+			"[SHy-BOARD] t=%.0f %s go-miss spot=%s why=%s dist=%d committed=%s go_age=%.1f read_age=%.1f",
+			now,
+			ShortName(bot),
+			tostring(spot),
+			miss,
+			math.floor(dist),
+			tostring(committed),
+			now - (call.goAt or now),
+			now - (rec.readAt or now)
+		)
+	)
+end
+
 function TeamBoard.GoHere(bot, spot, now)
 	now = now or DotaTime()
 	local rec = Board(bot:GetTeam()).calls[spot]
 	if rec == nil or rec.call == nil or rec.loc == nil then
 		return false
 	end
-	return Rules.GoHolds(rec.call, rec.readAt, now, GetUnitToLocationDistance(bot, rec.loc), TeamBoard.FRESH_SECONDS)
+	local dist = GetUnitToLocationDistance(bot, rec.loc)
+	if Rules.GoHolds(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS) then
+		return true
+	end
+	local miss = Rules.GoMiss(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS)
+	if miss ~= nil then
+		LogGoMiss(bot, spot, rec, miss, dist, now)
+	end
+	return false
 end
 
 -- The nearest attackable enemy hero (to the bot) within PRESENT_RADIUS of the spot.
@@ -600,7 +678,7 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	-- The defender writes its own readiness first (cached within the second) and stamps that it runs the defend Think.
 	TeamBoard.Readiness(bot, spotLoc, bot, now)
 	Board(bot:GetTeam()).defendAt[bot:GetPlayerID()] = now
-	local rec = TeamBoard.EngageCall(bot, spot, building, enemies, now)
+	local rec = TeamBoard.EngageCall(bot, spot, building, enemies, now, info.tier)
 	local call, s = rec.call, rec.inputs
 	if call == nil then
 		return false
