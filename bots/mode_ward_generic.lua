@@ -617,7 +617,7 @@ function GetDesireHelper()
 		local obj, kind = Ward.GetObjectiveWardSpot(bot)
 		-- The walk limit as the other picks, with the held-goal margin for the objective spot already walked (#15, game
 		-- 215: Techies `objective-ward for=enemy-outpost dist=11144` at 10:57, Wisp 10497 and 12453 away).
-		if obj and WardMode.ObjectiveTooFar(obj, kind) then
+		if obj and (WardMode.ObjectiveTooFar(obj, kind) or WardMode.TetherMiss(obj)) then
 			obj = nil
 		end
 		if obj and (not WardMode.IsEnemyCloserToWardLocation(obj.location) or Fu.IsRealInvisible(bot)) then
@@ -784,6 +784,9 @@ function WardMode.SpotMiss(spot, isHighGroundThreatened)
 	end
 	if isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(spot.location) then
 		return "high-ground"
+	end
+	if WardMode.TetherMiss(spot) then
+		return "tether"
 	end
 	if DotaTime() > 0 then
 		local dist = GetUnitToLocationDistance(bot, spot.location)
@@ -958,6 +961,7 @@ local function GiveUpWardSpot(why)
 	)
 end
 function Think()
+	WardMode.SkipAwayTime(DotaTime())
 	if OhaCastGuard ~= nil and OhaCastGuard(GetBot()) then
 		return
 	end
@@ -1022,6 +1026,87 @@ function Think()
 			GiveUpWardSpot("nothing-to-do")
 		end
 	end
+end
+-- The ward clocks count only the ward mode's own think time (#154, game 216): Think runs only while the ward mode is
+-- the active mode, so a gap longer than WardMode.AWAY_GAP since its last run is time another mode held the bot. Wisp's
+-- tether follow (outpost 0.60) and ward 0.36 swapped every second, the no-progress clock kept counting through the
+-- outpost seconds, and the first ward think after 4 s gave up (12 of the game's 17 no-progress give-ups, rec32 picked
+-- 8 times, planted 0). After a gap the no-progress clock is moved forward by the gap and its best distance starts again
+-- from where the bot stands (another mode may have walked it away), and the idle and in-range clocks move forward by
+-- the gap too. Truly stuck walks still give up after 4 s of ward time. [SHy-WARD] clock-away, at most every 10 s.
+WardMode.AWAY_GAP = 0.5
+function WardMode.SkipAwayTime(now)
+	local last = bot._wardLastThinkAt
+	bot._wardLastThinkAt = now
+	if last == nil or now - last <= WardMode.AWAY_GAP then
+		return
+	end
+	local gap = now - last
+	local progress = bot._wardProgress
+	local dist = nil
+	if progress ~= nil and progress.spot ~= nil and progress.spot.location ~= nil then
+		dist = GetUnitToLocationDistance(bot, progress.spot.location)
+		progress.at = progress.at + gap
+		progress.best = dist
+	end
+	if bot._wardIdleSince ~= nil then
+		bot._wardIdleSince = bot._wardIdleSince + gap
+	end
+	if bot._wardAtSpotSince ~= nil then
+		bot._wardAtSpotSince = bot._wardAtSpotSince + gap
+	end
+	if now >= (bot._wardAwayLogAt or -999) + 10 then
+		bot._wardAwayLogAt = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-WARD] t=%.0f %s clock-away gap=%.1f spot=%s dist=%s wardTime=%.1f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				gap,
+				progress ~= nil
+						and progress.spot ~= nil
+						and progress.spot.location ~= nil
+						and WardGoal.SpotKey(progress.spot)
+					or "-",
+				dist ~= nil and tostring(math.floor(dist)) or "-",
+				progress ~= nil and now - progress.at or 0
+			)
+		)
+	end
+end
+-- A tethered Io takes no ward spot farther than its tether can follow (#154, game 216): Tether breaks past radius 1000
+-- (datafeed hero_id=91, wisp_tether radius), and the outpost mode's tether follow (0.60) takes over once Io is farther
+-- than radius - 200 from the tethered ally, so a ward walk past that only swaps modes every second. The spot misses
+-- with why=tether while the ally stands farther than WardMode.TETHER_REACH from it.
+WardMode.TETHER_REACH = 1000 - 200
+function WardMode.TetherMiss(spot)
+	if spot == nil or spot.location == nil or not bot:HasModifier("modifier_wisp_tether") then
+		return false
+	end
+	local ally = bot.stateTetheredHero
+	if not Fu.IsValid(ally) then
+		return false
+	end
+	local allyDist = GetUnitToLocationDistance(ally, spot.location)
+	if allyDist <= WardMode.TETHER_REACH then
+		return false
+	end
+	if DotaTime() >= (bot._wardTetherLogAt or -999) + 10 then
+		bot._wardTetherLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-WARD] t=%.0f %s spot-skip why=tether spot=%s ally=%s allyDist=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				WardGoal.SpotKey(spot),
+				(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+				math.floor(allyDist)
+			)
+		)
+	end
+	return true
 end
 -- A ward spot that is not walkable (cliff edge, tree line) cannot take a ward: the bot stood in
 -- range casting and nothing was planted (bottom-rune spot: Lina in game 014, Techies in games
