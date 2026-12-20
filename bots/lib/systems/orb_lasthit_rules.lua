@@ -86,9 +86,16 @@ function OrbLastHit.EnemyHitTime(dist, range, attackPoint, attackSpeed, projecti
 	end
 	return t
 end
+-- The creep's lowest HP before the Orb gets there, for the race with an enemy hero: hp (the Orb's forecast, which
+-- counts only the hits already on their way) less the damage per second of our lane creeps and towers on it (dps)
+-- over the Orb's delay. The hits in flight are in both, so this can read low (a race the hero may not win).
+function OrbLastHit.RaceHp(hp, dps, delay)
+	return (hp or 0) - math.max(0, dps or 0) * math.max(0, delay or 0)
+end
 -- An enemy hero within its attack range + CONTEST_MARGIN takes the creep before the Orb (game 213: 8 of 19
--- orb-lasthit-result got=0, Sniper denied the creep first at t=102-104, 210-212, 300-301): its hit lands before the Orb
--- (hitTime < orbDelay), and kills: its damage covers the creep's HP by the Orb's arrival (the lowest HP before the
+-- orb-lasthit-result got=0; around 4 of them Sniper denied a creep, t=102-104, 210-212, 266-267, 300-301; the logs'
+-- whole seconds can't tell a deny first from an Orb that missed): its hit lands before the Orb (hitTime < orbDelay),
+-- and kills: its damage covers the creep's HP by the Orb's arrival (hp: OrbLastHit.RaceHp, the lowest HP before the
 -- Orb; above that, no hit of his before the Orb kills it), which is under the deny bar (DenyRules.DENY_HP of its max
 -- HP: Puck's Orb creeps are the enemy hero's own, so he can only deny them).
 function OrbLastHit.EnemyTakes(dist, range, hitTime, orbDelay, enemyDamage, hp, maxHp)

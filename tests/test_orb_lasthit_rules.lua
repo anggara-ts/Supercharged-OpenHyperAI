@@ -147,8 +147,13 @@ T.test("orb last hit: a creep the enemy hero denies first is not counted (game 2
 	-- in 0.29s, the Orb in 0.1 + 800 / 750 = 1.17s.
 	local hit = R.EnemyHitTime(450, 550, 0.17, 1.2, 3000, 285)
 	T.near(hit, 0.17 / 1.2 + 450 / 3000, 0.001, "attack point + projectile")
-	-- Game 213, t=300-301: creep HP 97, 42 when his hit lands, his hit 55 (max HP 550 melee creep).
+	-- Game 213, t=300-301 (Sniper's side): creep HP 97, 42 when his hit lands, his hit 55 (max HP 550 melee creep).
 	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, 42, 550), true, "he denies it first")
+	-- The Orb's forecast counts only the hits in flight: 97 HP, our creeps on it at 47 a second over the 1.17s.
+	T.near(R.RaceHp(97, 47, 1.17), 97 - 47 * 1.17, 0.001, "race HP")
+	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, R.RaceHp(97, 47, 1.17), 550), true, "taken with our creeps' damage")
+	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, R.RaceHp(97, 0, 1.17), 550), false, "nobody else on it: not taken")
+	T.eq(R.RaceHp(50, nil, nil), 50, "no damage read")
 	-- His hit does not cover the creep's HP by the Orb's arrival: no hit of his before the Orb kills it.
 	T.eq(R.EnemyTakes(450, 550, hit, 1.17, 55, 80, 550), false, "his hit leaves it alive")
 	-- The Orb gets there first.

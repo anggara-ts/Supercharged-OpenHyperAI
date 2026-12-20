@@ -2633,12 +2633,18 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 			if timed or (hp > 0 and dmg >= hp) then
 				-- contested: an enemy hero is near enough to hit it (her attack would lose it); taken: one of them
 				-- denies it before the Orb gets there (OrbLastHit.EnemyTakes), so the Orb does not count it.
-				local contested, takenBy = false, nil
+				local contested, takenBy, raceHp = false, nil, nil
 				for _, enemyHero in ipairs(enemyHeroes) do
 					local enemyDist = GetUnitToUnitDistance(enemyHero, creep)
 					local enemyRange = enemyHero:GetAttackRange()
 					if enemyDist <= enemyRange + OrbLastHit.CONTEST_MARGIN then
 						contested = true
+						if raceHp == nil then
+							-- hp counts only the hits already on their way; our lane creeps and towers keep hitting it
+							-- until the Orb gets there (LastHitTiming.DeathEta's damage per second).
+							local okEta, _, creepDps = pcall(LastHitTiming.DeathEta, bot, creep)
+							raceHp = OrbLastHit.RaceHp(hp, okEta and creepDps or 0, delay)
+						end
 						local hitTime = OrbLastHit.EnemyHitTime(
 							enemyDist,
 							enemyRange,
@@ -2657,11 +2663,11 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 								hitTime,
 								delay,
 								enemyDamage,
-								hp,
+								raceHp,
 								creep:GetMaxHealth()
 							)
 						then
-							takenBy = { hero = enemyHero, hit = hitTime, orb = delay, hp = hp, dmg = enemyDamage }
+							takenBy = { hero = enemyHero, hit = hitTime, orb = delay, hp = raceHp, dmg = enemyDamage }
 						end
 					end
 				end

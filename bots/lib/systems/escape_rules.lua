@@ -635,7 +635,8 @@ end
 
 -- Sniper's Assassinate on her (game 213, PR #191): Phase Shift is kept for the shot only while she lives until it
 -- lands. Game data (local/game-data/2026-12-11, npc_dota_hero_sniper.txt, sniper_assassinate): AbilityCastPoint 2
--- (scepter_cast_point 0.5), projectile_speed 2500, AbilityCastRange 3000 + AbilityCastRangeBuffer 600 (the farthest
+-- (scepter_cast_point 0.5, read as the cast point with the scepter: unverified whether it replaces the 2 or is taken
+-- off it), projectile_speed 2500, AbilityCastRange 3000 + AbilityCastRangeBuffer 600 (the farthest
 -- Sniper she can't see). Game 213, t=776: Sniper's own line said dist=2965 delay=3.19 (2 + 2965 / 2500); she was at
 -- 16% HP losing 16% a second, held the Phase Shift for the shot and died at t=778, before it landed.
 EscapeRules.ASSASSINATE_CAST_POINT = 2.0
