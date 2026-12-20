@@ -213,6 +213,90 @@ function X.DropLowOrder(list)
 	return kept
 end
 
+-- Dead enemy towers as push ward spots (#528, maintainer: "when pushing lanes, please reuse t1/t2 old position to place
+-- ward when the towers are already down and they are bypassing"; recorded spot 30 is one). Pure parts; ward.lua reads
+-- the towers, the push modes and the enemy heroes.
+-- An enemy hero seen this close to the dead tower's spot holds it back.
+X.DEAD_TOWER_ENEMY_RADIUS = 1600
+-- Passable point next to the dead tower: its own spot first, then 8 directions at each radius (a tower's footprint is
+-- not walkable while it stands; unverified whether the rubble is).
+X.DEAD_TOWER_RINGS = { 150, 250 }
+
+-- The dead tower our wave has passed in one lane, deepest first (T2 before T1), or nil and why.
+--   towers   { { tier = 1 | 2, x =, y =, dead = bool }, ... }: the enemy T1 / T2 of the lane; x / y where the tower
+--            stood (read from it while it stood), nil when never read
+--   front    { x =, y = }: our lane front
+--   home     { x =, y = }: our fountain
+--   pushing  a bot of ours is in the push mode of this lane
+function X.DeadTowerPick(towers, front, home, pushing)
+	if not pushing then
+		return nil, "not-pushing"
+	end
+	if front == nil or home == nil then
+		return nil, "no-front"
+	end
+	local frontDist = Dist(front, home)
+	local best = nil
+	local why = "none"
+	for _, tower in ipairs(towers or {}) do
+		if tower.dead and tower.x ~= nil then
+			-- Behind our lane front: no farther from our fountain than the front.
+			if Dist(tower, home) <= frontDist then
+				if best == nil or tower.tier > best.tier then
+					best = tower
+				end
+			else
+				why = "ahead-of-front"
+			end
+		end
+	end
+	if best == nil then
+		return nil, why
+	end
+	return best
+end
+
+-- The first point { x, y } around (x, y) that passable(x, y) accepts: the spot itself, then the rings. nil if none.
+function X.PassablePoint(x, y, passable)
+	if passable(x, y) then
+		return { x, y }
+	end
+	for _, radius in ipairs(X.DEAD_TOWER_RINGS) do
+		for step = 0, 7 do
+			local angle = step * math.pi / 4
+			local px, py = x + math.cos(angle) * radius, y + math.sin(angle) * radius
+			if passable(px, py) then
+				return { px, py }
+			end
+		end
+	end
+	return nil
+end
+
+-- A dead tower spot's table (kept per lane and tier by ward.lua, so a planted / given-up mark stays).
+function X.DeadTowerSpot(lane, tier, x, y, team)
+	local spot = {
+		label = string.format("deadT%d-%s", tier, lane),
+		x = x,
+		y = y,
+		half = X.Half(x, y),
+		team = team,
+		group = "push",
+		role = "push",
+		lane = lane,
+		from = 0,
+		recorded = true,
+		dead = true,
+		plant_time_obs = 0,
+		plant_time_sentry = 0,
+	}
+	spot.side = spot.half
+	if Vector ~= nil then
+		spot.location = Vector(x, y, 0)
+	end
+	return spot
+end
+
 -- The `[SHy-WARD] recorded` line's text: offered labels, then the held-back spots as n:why. sig changes only when a
 -- spot's state does (the throttle compares it).
 function X.Summary(offered, skipped, dropped)
@@ -222,7 +306,7 @@ function X.Summary(offered, skipped, dropped)
 	end
 	local skips = {}
 	for i = 1, #skipped do
-		skips[i] = skipped[i].spot.n .. ":" .. skipped[i].why
+		skips[i] = tostring(skipped[i].spot.n or skipped[i].spot.label) .. ":" .. skipped[i].why
 	end
 	local offer = #names > 0 and table.concat(names, ",") or "-"
 	local skip = #skips > 0 and table.concat(skips, ",") or "-"

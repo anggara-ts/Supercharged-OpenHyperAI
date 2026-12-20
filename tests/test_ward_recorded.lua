@@ -155,3 +155,51 @@ T.test("ward recorded: the log text", function()
 	local empty = R.Summary({}, {}, 0)
 	T.eq(empty, "offer=- skip=- replaced=0", "empty")
 end)
+
+-- Dead enemy towers as push spots (#528, maintainer: reuse a destroyed T1 / T2 position while pushing past it).
+T.test("ward recorded: the deepest dead tower behind our lane front, only while pushing that lane", function()
+	local R = rec()
+	local home = { x = -7000, y = -6500 }
+	local towers = {
+		{ tier = 1, dead = true, x = 6150, y = -2300 },
+		{ tier = 2, dead = true, x = 6400, y = 200 },
+	}
+	local farFront = { x = 6500, y = 1500 }
+	T.eq(select(2, R.DeadTowerPick(towers, farFront, home, false)), "not-pushing", "no push mode on the lane")
+	T.eq(R.DeadTowerPick(towers, farFront, home, true).tier, 2, "the T2 when our wave is past it")
+	local midFront = { x = 6300, y = -1000 }
+	T.eq(R.DeadTowerPick(towers, midFront, home, true).tier, 1, "the T1 while the wave is between them")
+	local pick, why = R.DeadTowerPick(towers, { x = 5000, y = -5000 }, home, true)
+	T.eq(pick, nil, "front behind both")
+	T.eq(why, "ahead-of-front", "why")
+	local alive = { { tier = 1, dead = false, x = 6150, y = -2300 }, { tier = 2, dead = true } }
+	T.eq(select(2, R.DeadTowerPick(alive, farFront, home, true)), "none", "living T1, T2 never read")
+end)
+
+T.test("ward recorded: a dead tower spot is the tower's place or the nearest passable point around it", function()
+	local R = rec()
+	local p = R.PassablePoint(100, 200, function()
+		return true
+	end)
+	T.eq(p[1], 100, "own spot x")
+	T.eq(p[2], 200, "own spot y")
+	local ring = R.PassablePoint(0, 0, function(x, y)
+		return math.sqrt(x * x + y * y) > 100
+	end)
+	T.near(ring[1], 150, 1e-6, "first ring, east")
+	T.near(ring[2], 0, 1e-6, "first ring, y")
+	T.eq(
+		R.PassablePoint(0, 0, function()
+			return false
+		end),
+		nil,
+		"no ground"
+	)
+	local spot = R.DeadTowerSpot("mid", 2, 2550, 1350, "radiant")
+	T.eq(spot.label, "deadT2-mid", "label")
+	T.eq(spot.role, "push", "push role")
+	T.eq(spot.half, "dire", "half")
+	T.eq(R.Check(spot, ctx({ t1Down = { radiant = {}, dire = { mid = true } } })), nil, "offered past their dead T1")
+	local text = R.Summary({ spot }, { { spot = { label = "dead-top" }, why = "not-pushing" } }, 0)
+	T.eq(text, "offer=deadT2-mid skip=dead-top:not-pushing replaced=0", "log text")
+end)

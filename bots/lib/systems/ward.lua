@@ -761,7 +761,8 @@ end
 -- `[SHy-WARD] t= <hero> recorded offer=<labels> skip=<n:why,...> replaced=<old spots dropped>`, per bot when the
 -- offer or a reason changes (at most every 30s) or every 120s. why: before (phase), late (a bank after the laning
 -- phase), defending, t1-up / own-t1-up / enemy-tower / own-tower (push spots), blocked (a ward of ours near, an ally
--- going, an enemy sentry, or planted / given up in the last 6 min), no-cover, too-deep.
+-- going, an enemy sentry, or planted / given up in the last 6 min), no-cover, too-deep; dead-tower spots (deadT<tier>-<lane>,
+-- or dead-<lane> before one is picked): not-pushing, ahead-of-front, enemy-near, no-ground.
 local function RecordedLog(bot, offered, skipped, dropped)
 	local now = DotaTime()
 	local last = bot._wardRecordedLog
@@ -783,13 +784,97 @@ local function RecordedLog(bot, offered, skipped, dropped)
 		)
 	)
 end
+-- Dead enemy T1 / T2 as push spots (#528, maintainer: reuse a destroyed tower's old position while our team pushes
+-- past it). Where each enemy tower stood is read from the tower itself while it stands (GetTower(...):GetLocation();
+-- a destroyed tower's GetTower is nil, so its place is the one remembered from before). Offered while a bot of ours is
+-- in that lane's push mode, the spot is behind our lane front (WardRecorded.DeadTowerPick, the deepest dead tower
+-- first) and no enemy hero is seen within DEAD_TOWER_ENEMY_RADIUS; then the same checks as the recorded spots.
+local DEAD_TOWER_LANES = {
+	{ name = "top", lane = LANE_TOP, mode = BOT_MODE_PUSH_TOWER_TOP, ids = { TOWER_TOP_1, TOWER_TOP_2 } },
+	{ name = "mid", lane = LANE_MID, mode = BOT_MODE_PUSH_TOWER_MID, ids = { TOWER_MID_1, TOWER_MID_2 } },
+	{ name = "bot", lane = LANE_BOT, mode = BOT_MODE_PUSH_TOWER_BOT, ids = { TOWER_BOT_1, TOWER_BOT_2 } },
+}
+local enemyTowerSeen = {}
+local deadTowerSpots = {}
+local function DeadTowerPassable(x, y)
+	return IsLocationPassable(Vector(x, y, 0))
+end
+local function DeadTowerCandidates(skipped)
+	local out = {}
+	local enemy = GetOpposingTeam()
+	local home = Fu.GetTeamFountain and Fu.GetTeamFountain() or nil
+	for _, info in ipairs(DEAD_TOWER_LANES) do
+		local towers, anyDead = {}, false
+		for tier, id in ipairs(info.ids) do
+			local tower = GetTower(enemy, id)
+			if tower ~= nil then
+				local loc = tower:GetLocation()
+				enemyTowerSeen[id] = { x = loc.x, y = loc.y }
+			end
+			local seen = enemyTowerSeen[id]
+			anyDead = anyDead or (tower == nil and seen ~= nil)
+			towers[#towers + 1] = { tier = tier, dead = tower == nil, x = seen and seen.x, y = seen and seen.y }
+		end
+		if anyDead then
+			local pushing = false
+			for i = 1, 5 do
+				local ally = GetTeamMember(i)
+				if Fu.IsValidHero(ally) and ally:GetActiveMode() == info.mode then
+					pushing = true
+					break
+				end
+			end
+			local front = pushing and GetLaneFrontLocation(GetTeam(), info.lane, 0) or nil
+			local pick, why = WardRecorded.DeadTowerPick(
+				towers,
+				front and { x = front.x, y = front.y },
+				home and { x = home.x, y = home.y },
+				pushing
+			)
+			local spot = nil
+			if pick ~= nil then
+				local key = info.name .. pick.tier
+				spot = deadTowerSpots[key]
+				if spot == nil then
+					local point = WardRecorded.PassablePoint(pick.x, pick.y, DeadTowerPassable)
+					if point ~= nil then
+						spot = WardRecorded.DeadTowerSpot(info.name, pick.tier, point[1], point[2], TeamSide())
+						deadTowerSpots[key] = spot
+					end
+				end
+				why = spot == nil and "no-ground" or nil
+			end
+			if
+				spot ~= nil
+				and Fu.Utils.CountEnemyHeroesNear(spot.location, WardRecorded.DEAD_TOWER_ENEMY_RADIUS) >= 1
+			then
+				why = "enemy-near"
+			end
+			if why ~= nil then
+				skipped[#skipped + 1] = { spot = spot or { label = "dead-" .. info.name }, why = why }
+			else
+				out[#out + 1] = spot
+			end
+		end
+	end
+	return out
+end
 local function AddRecordedSpots(bot, spots)
 	if bot == nil or type(spots) ~= "table" then
 		return spots
 	end
 	local ctx = RecordedContext()
 	local offered, skipped = {}, {}
+	local candidates = {}
 	for _, spot in ipairs(WardRecorded.Spots) do
+		candidates[#candidates + 1] = spot
+	end
+	if DotaTime() > 0 then
+		for _, spot in ipairs(DeadTowerCandidates(skipped)) do
+			candidates[#candidates + 1] = spot
+		end
+	end
+	for _, spot in ipairs(candidates) do
 		if spot.location ~= nil and WardRecorded.ForTeam(spot, ctx.team) then
 			local why = WardRecorded.Check(spot, ctx)
 			if why == nil and spot.group == "push" then
