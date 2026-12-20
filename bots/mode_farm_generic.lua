@@ -2507,9 +2507,12 @@ function Think()
 	if HumanOrders.FarmThink(bot) then
 		return
 	end
-	-- Enemy-half withdraw (GetDesireHelper): walk to our nearest tower, no stopping for creeps.
+	-- Enemy-half withdraw (GetDesireHelper): walk to our nearest tower, no stopping for creeps, around enemy heroes on
+	-- the way (#12, live game 187 21:01: Bex walked home into Lion, Crystal Maiden and Sniper; withdraw_route.lua).
 	if (bot._farmWithdrawUntil or -1) > DotaTime() and bot._farmWithdrawTo ~= nil then
-		bot:Action_MoveToLocation(bot._farmWithdrawTo)
+		bot:Action_MoveToLocation(
+			require(GetScriptDirectory() .. "/lib/systems/withdraw_route").Next(bot, bot._farmWithdrawTo)
+		)
 		return
 	end
 	if Fu.GetHP(bot) < 0.35 and bot:WasRecentlyDamagedByAnyHero(3.0) then
