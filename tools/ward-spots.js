@@ -105,13 +105,38 @@ function parseSpot(line) {
 	};
 }
 
+// One [SHy-WARDREC] note line (a chat line typed while recording) -> { n, t, by, chat, text }, else null.
+function parseNote(line) {
+	const m = /\[SHy-WARDREC\] t=(-?\d+) (\S+) note n=(\d+) chat=(\S+) text=(.*)$/.exec(normTags(line));
+	if (!m) return null;
+	return { t: Number(m[1]), by: m[2], n: Number(m[3]), chat: m[4], text: m[5].trim() };
+}
+
+// Spots with the notes typed after each one (a note carries the number of the last spot recorded before it; n=0
+// notes, typed before the first ping, go to spots.looseNotes).
 function readSpots(text) {
 	const spots = [];
+	const loose = [];
 	for (const line of lastGame(text.split(/\r?\n/))) {
 		const spot = parseSpot(line);
-		if (spot) spots.push(spot);
+		if (spot) {
+			spot.notes = [];
+			spots.push(spot);
+			continue;
+		}
+		const note = parseNote(line);
+		if (!note) continue;
+		let owner = null;
+		for (let i = spots.length - 1; i >= 0 && owner === null; i--) if (spots[i].n === note.n) owner = spots[i];
+		if (owner) owner.notes.push(note);
+		else loose.push(note);
 	}
+	spots.looseNotes = loose;
 	return spots;
+}
+
+function noteText(s) {
+	return (s.notes || []).map((x) => `${clock(x.t)} ${x.text}`).join(" | ");
 }
 
 function clock(t) {
@@ -133,7 +158,13 @@ function table(spots) {
 			`${s.by} (${s.team})`,
 		].join("  ")
 	);
-	return ["  n    time  kind    at             half/side       near                  by", ...rows].join("\n");
+	const out = ["  n    time  kind    at             half/side       near                  by"];
+	spots.forEach((s, i) => {
+		out.push(rows[i]);
+		for (const x of s.notes || []) out.push(`         note ${clock(x.t)} (${x.chat}): ${x.text}`);
+	});
+	for (const x of spots.looseNotes || []) out.push(`  note before any spot ${clock(x.t)} (${x.chat}): ${x.text}`);
+	return out.join("\n");
 }
 
 // Entries in the format of the spot tables in bots/lib/systems/ward.lua.
@@ -143,7 +174,8 @@ function lua(spots, role) {
 			(s) =>
 				`\t{ location = Vector(${s.x}, ${s.y}, 0), plant_time_obs = 0, plant_time_sentry = 0, role = "${role}", ` +
 				`side = "${s.half}" }, -- spot ${s.n} (${s.kind === "sentry" ? "sentry" : "obs"}) ${clock(s.t)} by ` +
-				`${s.by} (${s.team}, ${s.side} half), near ${s.near}:${s.nearDist === null ? "-" : s.nearDist}`
+				`${s.by} (${s.team}, ${s.side} half), near ${s.near}:${s.nearDist === null ? "-" : s.nearDist}` +
+				((s.notes || []).length > 0 ? ` -- note: ${noteText(s)}` : "")
 		)
 		.join("\n");
 }
@@ -157,6 +189,7 @@ function selfTest() {
 		"12/20 07:01:00 [VScript] [SHy-WARDREC] t=40 juggernaut mode=on spots=0 team=radiant",
 		"12/20 07:01:05 [VScript] [SHy-WARDREC] t=45 lion spot n=1 by=juggernaut kind=observer at=-1386,-171,128 near=radiantEarly1:0 half=radiant side=own team=radiant",
 		"12/20 07:01:06 [VScript] [SHy-WARDREC] t=46 lion dup n=1 kind=observer at=-1380,-171",
+		"12/20 07:01:07 [VScript] [SHy-WARDREC] t=47 juggernaut note n=1 chat=all text=own side, before 3:00 = early",
 		"12/20 07:01:09 [VScript] [OHA-WARDREC] t=125 lion spot n=2 by=juggernaut kind=sentry at=632,-281,128 near=direEarly3:4 half=dire side=enemy team=radiant",
 	].join("\n");
 	const spots = readSpots(text);
@@ -165,6 +198,8 @@ function selfTest() {
 	};
 	check(spots.length === 2, `two spots of the last game, got ${spots.length}`);
 	check(spots[0].kind === "observer" && spots[0].x === -1386 && spots[0].y === -171, "first spot");
+	check(spots[0].notes.length === 1 && spots[0].notes[0].text === "own side, before 3:00 = early", "note on spot 1");
+	check(spots[0].notes[0].chat === "all" && spots[1].notes.length === 0, "note chat and spot 2 without a note");
 	check(spots[1].kind === "sentry" && spots[1].side === "enemy" && spots[1].nearDist === 4, "second spot (old tag)");
 	check(clock(125) === "2:05" && clock(-30) === "-0:30", "clock");
 	const out = lua(spots, "TODO");
@@ -199,7 +234,7 @@ function main() {
 		fs.mkdirSync(dir, { recursive: true });
 		const name = gameMatch ? `game-${gameMatch[1]}.json` : `${path.basename(file).replace(/\.[^.]*$/, "")}.json`;
 		const out = path.join(dir, name);
-		const data = { log: path.basename(file), game: gameMatch ? Number(gameMatch[1]) : null, spots };
+		const data = { log: path.basename(file), game: gameMatch ? Number(gameMatch[1]) : null, spots, looseNotes: spots.looseNotes };
 		fs.writeFileSync(out, JSON.stringify(data, null, "\t") + "\n");
 		console.log(`\nwrote ${path.relative(path.join(__dirname, ".."), out)}`);
 	}

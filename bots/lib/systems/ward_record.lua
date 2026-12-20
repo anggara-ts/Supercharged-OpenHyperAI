@@ -4,7 +4,7 @@
 -- claims and danger pings in mode_rune_generic.lua, the attack follow in mode_attack_generic.lua) ignore pings.
 -- Logs: [SHy-WARDREC] t= <human hero> mode=on|off spots= (each toggle); t= <bot> spot n= by= kind=observer|sentry
 -- at=x,y,z near=<ward.lua spot label>:<dist> half=radiant|dire side=own|enemy team= (each spot); t= <bot> dup n= ...
--- (the same spot clicked again within 3s, not recorded).
+-- (the same spot clicked again within 3s, not recorded); t= <human hero> note n= chat=team|all text= (WardRecord.Note).
 local Rules = require(GetScriptDirectory() .. "/lib/systems/ward_record_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 
@@ -102,6 +102,31 @@ function WardRecord.Record(bot, human, ping)
 		})
 	)
 	return Rules.SpotReply(state.count, spot.kind)
+end
+
+-- A chat line from the recording human (team or all chat, not a `!` command) while recording: a note on the last spot
+-- (#523: "which side, and when to put it"). Logged as [SHy-WARDREC] t= <human hero> note n=<last spot> chat=team|all
+-- text=<the line, last on the line so tools/ward-spots.js reads it whole>.
+function WardRecord.Note(senderId, text, teamOnly)
+	if type(text) ~= "string" then
+		return
+	end
+	local clean = Rules.NoteText(text)
+	if clean == nil then
+		return
+	end
+	local ok, heroName = pcall(GetSelectedHeroName, senderId)
+	pcall(
+		print,
+		string.format(
+			"[SHy-WARDREC] t=%.0f %s note n=%d chat=%s text=%s",
+			DotaTime(),
+			Short(ok and heroName or senderId),
+			state.count,
+			teamOnly and "team" or "all",
+			clean
+		)
+	)
 end
 
 return WardRecord

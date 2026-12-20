@@ -99,4 +99,18 @@ function Rules.SpotLine(s)
 	)
 end
 
+-- A chat line as a spot note: control characters become spaces, outer spaces go, at most 200 characters. nil for an
+-- empty line or a `!` command (those are commands, not notes).
+function Rules.NoteText(text)
+	if type(text) ~= "string" then
+		return nil
+	end
+	local clean = (string.gsub(text, "%c+", " "))
+	clean = clean:match("^%s*(.-)%s*$")
+	if clean == "" or clean:sub(1, 1) == "!" then
+		return nil
+	end
+	return clean:sub(1, 200)
+end
+
 return Rules

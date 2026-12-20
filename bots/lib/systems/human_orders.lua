@@ -880,6 +880,13 @@ function Orders.OnChat(chatEvent)
 		end
 		return true
 	end
+	-- While recording, an ally human's chat line (team or all chat) is a note on the last spot (#523).
+	if WardRecord.IsOn() then
+		local senderId = chatEvent.player_id
+		if senderId ~= nil and not IsPlayerBot(senderId) and Fu.Role.IsAllyMemberID(senderId) then
+			WardRecord.Note(senderId, chatEvent.string, chatEvent.team_only)
+		end
+	end
 	local command = Rules.ParseChat(chatEvent.string)
 	if command == nil then
 		return false
