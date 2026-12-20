@@ -68,15 +68,34 @@ function TormentorRules.IsLate(time, turbo)
 	return time > (turbo and 25 or 40) * 60
 end
 
--- A late call needs this many allied heroes, alive, at this HP or more, within this distance of the Tormentor.
+-- A late call needs this many allied heroes who can come: alive, at this HP or more, not in a fight, and able to reach
+-- the Tormentor within LATE_ALLY_ETA seconds (walk, or TP to our tower nearest it: ObjectiveTravel.Eta).
+-- LATE_ALLY_RADIUS is only the call-ok line's alliesNear4000= field now: the old count (allies already within 4000)
+-- never reached 3 in 44 late minutes of game 215 (85 `not-ready why=late_few_allies coresNear=0 suppsNear=0`), since
+-- the team stands at a lane or the enemy base, not next to its Tormentor, until a call is made.
+-- LATE_ALLY_ETA: 30s walks ~9000-10000 at 300-330 speed, and a ready TP (3s channel) counts from anywhere; a choice.
+-- LATE_FIGHT_RADIUS / LATE_FIGHT_HIT: an enemy hero this close, or a hit by one this recently, is a fight; choices.
 TormentorRules.LATE_ALLY_MIN = 3
 TormentorRules.LATE_ALLY_HP = 0.5
 TormentorRules.LATE_ALLY_RADIUS = 4000
+TormentorRules.LATE_ALLY_ETA = 30
+TormentorRules.LATE_FIGHT_RADIUS = 1200
+TormentorRules.LATE_FIGHT_HIT = 3
+
+-- Can this ally come to a late call? etaSeconds: its time to the Tormentor (nil: unknown, does not count).
+function TormentorRules.LateAllyCanCome(alive, hpRatio, inFight, etaSeconds)
+	return alive == true
+		and (hpRatio or 0) >= TormentorRules.LATE_ALLY_HP
+		and not inFight
+		and etaSeconds ~= nil
+		and etaSeconds <= TormentorRules.LATE_ALLY_ETA
+end
 
 -- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running
 -- call (callOn false). It used to return for every bot when at most one ally stood within 900 of the Tormentor: nobody
 -- stands there before a call, so after 40:00 no call could start (game 207: 106 `not-ready why=late_no_allies`), and a
 -- running call stopped for every bot still on the walk. A human near the Tormentor still lets a call start.
+-- healthyAlliesNear: the allies who can come (LateAllyCanCome), the bot included.
 function TormentorRules.LateGateWhy(isLate, callOn, humansNear, healthyAlliesNear)
 	if not isLate or callOn or (humansNear or 0) > 0 then
 		return nil
@@ -85,6 +104,52 @@ function TormentorRules.LateGateWhy(isLate, callOn, humansNear, healthyAlliesNea
 		return nil
 	end
 	return "late_few_allies"
+end
+
+-- The late-gate line ([SHy-TORMENTOR] late-gate): once per team when the answer (open / closed, and the reason after
+-- the gate) changes, and at most once per LATE_LOG_GAP seconds. stamps: { [team] = { key =, at = } }, one table for
+-- both teams (TormentorRules.lateLogAt: `require` caches this module once for every bot). Returns true when due.
+TormentorRules.LATE_LOG_GAP = 20
+TormentorRules.lateLogAt = {}
+function TormentorRules.LateLogDue(stamps, team, key, now)
+	local last = stamps[team]
+	if last ~= nil and (last.key == key or now - last.at < TormentorRules.LATE_LOG_GAP) then
+		return false
+	end
+	stamps[team] = { key = key, at = now }
+	return true
+end
+
+-- Assume the Tormentor is up without a sighting (#495, game 215). The call starts only once a teammate has seen it
+-- alive (within 350 of the spot), and the lone scout that goes to look needs the closest bot to be free (game 215:
+-- 31-39 min `not-ready why=unseen`, games 200-215: `scout=far|not-closest|none`), so it could stay unseen all game.
+-- upAt: when it should be back (first spawn, or our last kill / empty sighting plus the respawn time). Once it has been
+-- unseen for one more respawn interval after that, it is assumed up: even if the enemy killed it meanwhile, it is
+-- back by then unless killed again. A wrong guess ends at the spot: the first bot there that sees no Tormentor writes
+-- the kill time, which ends the call for the team (X.IsTormentorAlive). The minutes are the mode's own values (first
+-- spawn 20, 10 in Turbo; respawn 10, 5 in Turbo; unverified against the game data).
+function TormentorRules.AssumedUp(now, killTime, firstSpawnMinutes, respawnMinutes)
+	local upAt = firstSpawnMinutes * 60
+	if (killTime or 0) > 0 then
+		upAt = math.max(upAt, killTime + respawnMinutes * 60)
+	end
+	return now >= upAt + respawnMinutes * 60
+end
+
+-- How an assumed call ended, for the assumed-end line: "taken" (a take line printed after the assumption), "seen" (a
+-- bot saw the Tormentor during it, no take), "empty" (the kill time was written without a sighting: the spot was
+-- empty, or a timeout) or "ended" (the call ended otherwise: a gate, a give-up).
+function TormentorRules.AssumedEndWhy(assumedAt, takenAt, seen, killTime)
+	if (takenAt or -math.huge) >= assumedAt then
+		return "taken"
+	end
+	if seen then
+		return "seen"
+	end
+	if (killTime or 0) >= assumedAt then
+		return "empty"
+	end
+	return "ended"
 end
 
 -- The old late gate, for the call-ok line only: late, at most one ally within 900 of the Tormentor, no human near.

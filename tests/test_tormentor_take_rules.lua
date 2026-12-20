@@ -195,3 +195,54 @@ T.test(
 		T.eq(R.TakeOutcome(0.80, now - R.TAKEN_WINDOW - 0.1, now, true, 3, true), "drop", "old read, still alive")
 	end
 )
+
+-- Game 215: after 40:00 the team never had 3 healthy allies within 4000 of the Tormentor before a call (85
+-- `not-ready why=late_few_allies coresNear=0 suppsNear=0`). The gate now counts the allies who can come soon.
+T.test("tormentor rules: a late call counts the allies who can come, not the ones already near", function()
+	local _, R = load()
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 12), "healthy, free, 12s away")
+	T.ok(R.LateAllyCanCome(true, R.LATE_ALLY_HP, false, R.LATE_ALLY_ETA), "at both bars exactly")
+	T.ok(not R.LateAllyCanCome(false, 0.9, false, 12), "dead")
+	T.ok(not R.LateAllyCanCome(true, 0.3, false, 12), "hurt")
+	T.ok(not R.LateAllyCanCome(true, 0.9, true, 12), "in a fight")
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, R.LATE_ALLY_ETA + 1), "too far to come soon")
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, nil), "no time known")
+	-- Across the map with a TP (3s channel + walk from our nearest tower) is soon; walking 9000 at 300 speed is 30s.
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 3 + 1 + 2500 / 300), "TP to the nearest tower")
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 9000 / 300), "walk 9000")
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, 12000 / 300), "walk 12000")
+end)
+
+T.test("tormentor rules: an unseen Tormentor is assumed up one respawn interval after it should be back", function()
+	local _, R = load()
+	-- No kill yet: up at 20:00, assumed up from 30:00 (Turbo 10:00 and 5:00 -> 15:00).
+	T.ok(not R.AssumedUp(29 * 60, 0, 20, 10), "29:00, never seen")
+	T.ok(R.AssumedUp(30 * 60, 0, 20, 10), "30:00, never seen")
+	T.ok(not R.AssumedUp(14 * 60, 0, 10, 5), "Turbo 14:00")
+	T.ok(R.AssumedUp(15 * 60, 0, 10, 5), "Turbo 15:00")
+	-- Our last kill (or the spot seen empty) at 35:00: back at 45:00, assumed up from 55:00.
+	T.ok(not R.AssumedUp(54 * 60, 35 * 60, 20, 10), "54:00 after a kill at 35:00")
+	T.ok(R.AssumedUp(55 * 60, 35 * 60, 20, 10), "55:00 after a kill at 35:00")
+	-- The spot seen empty at 22:00 (the enemy took it): back by 32:00, assumed up from 42:00, not at 30:00.
+	T.ok(not R.AssumedUp(30 * 60, 22 * 60, 20, 10), "30:00 after the spot was empty at 22:00")
+	T.ok(R.AssumedUp(42 * 60, 22 * 60, 20, 10), "42:00 after the spot was empty at 22:00")
+end)
+
+T.test("tormentor rules: an assumed call names how it ended", function()
+	local _, R = load()
+	local at = 1800
+	T.eq(R.AssumedEndWhy(at, at + 40, true, at + 41), "taken", "take line after the assumption")
+	T.eq(R.AssumedEndWhy(at, at - 600, true, 0), "seen", "seen, an older take does not count")
+	T.eq(R.AssumedEndWhy(at, nil, false, at + 30), "empty", "kill time written, nothing seen")
+	T.eq(R.AssumedEndWhy(at, nil, false, 0), "ended", "a gate or a give-up")
+end)
+
+T.test("tormentor rules: the late-gate line prints when the answer changes, at most every 20s per team", function()
+	local _, R = load()
+	local stamps = {}
+	T.ok(R.LateLogDue(stamps, 2, "closed:late_few_allies", 2401), "first line")
+	T.ok(not R.LateLogDue(stamps, 2, "closed:late_few_allies", 2500), "same answer: no line")
+	T.ok(not R.LateLogDue(stamps, 2, "open:base_threatened", 2410), "changed within 20s: no line")
+	T.ok(R.LateLogDue(stamps, 2, "open:base_threatened", 2421), "changed after 20s")
+	T.ok(R.LateLogDue(stamps, 3, "closed:late_few_allies", 2421), "the other team has its own stamp")
+end)

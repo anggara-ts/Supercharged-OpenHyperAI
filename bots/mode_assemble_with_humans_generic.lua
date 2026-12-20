@@ -60,6 +60,8 @@ function GetDesire()
 		)
 	end
 	X.TrackTake()
+	X.TrackAssumed()
+	X.LogLate(reason)
 	return RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)
 end
 function GetDesireHelper()
@@ -243,6 +245,7 @@ function GetDesireHelper()
 	end
 	local isGoodRightClickDamage = X.IsGoodRighClickDamage()
 	if DotaTime() >= firstSpawnMinutes * 60 and DotaTime() - bot.tormentor_kill_time >= respawnMinutes * 60 then
+		X.AssumeUp(coreLevelSum, supportLevelSum, isGoodRightClickDamage, firstSpawnMinutes, respawnMinutes)
 		if not X.IsTormentorAlive() and bot.tormentor_state ~= true then
 			if
 				coreLevelSum >= 13
@@ -638,9 +641,48 @@ function X.DidHumanPingedOrAtLocation()
 	end
 	return false
 end
--- Allied heroes alive with TakeRules.LATE_ALLY_HP or more, within TakeRules.LATE_ALLY_RADIUS of our Tormentor (the
--- late gate, #495). This bot counts too.
+-- The allies who can come to a late call (the late gate, #495; TakeRules.LateAllyCanCome): alive, with
+-- TakeRules.LATE_ALLY_HP or more, not in a fight, and at the Tormentor within TakeRules.LATE_ALLY_ETA seconds
+-- (ObjectiveTravel.Eta: walk, or a ready TP to our tower nearest it). This bot counts too. It used to count the allies
+-- already within 4000 of the Tormentor, which never reached 3 after 40:00 in game 215. Kept for one second
+-- (ObjectiveTravel.Best reads each ally's items and our towers); X.canComeDetail lists hero:eta for the late-gate line,
+-- with "!" for an ally in a fight and "-" for one that is dead or hurt.
 function X.HealthyAlliesNear()
+	local now = DotaTime()
+	if X.canComeAt ~= nil and now - X.canComeAt < 1 and now >= X.canComeAt then
+		return X.canComeCount
+	end
+	local location = Fu.GetTormentorLocation(GetTeam())
+	local count, detail = 0, {}
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil then
+			local name = string.sub((string.gsub(member:GetUnitName(), "npc_dota_hero_", "")), 1, 8)
+			local alive = member:IsAlive() and Fu.IsValidHero(member)
+			local hp = alive and Fu.GetHP(member) or 0
+			local inFight = false
+			local eta = nil
+			if alive then
+				inFight = #Fu.GetEnemiesNearLoc(member:GetLocation(), X.TakeRules.LATE_FIGHT_RADIUS) > 0
+					or member:WasRecentlyDamagedByAnyHero(X.TakeRules.LATE_FIGHT_HIT)
+				eta = ObjectiveTravel.Eta(member, location)
+			end
+			if X.TakeRules.LateAllyCanCome(alive, hp, inFight, eta) then
+				count = count + 1
+			end
+			if not alive or hp < X.TakeRules.LATE_ALLY_HP then
+				detail[#detail + 1] = name .. ":-"
+			else
+				detail[#detail + 1] = string.format("%s:%.0f%s", name, eta or -1, inFight and "!" or "")
+			end
+		end
+	end
+	X.canComeAt, X.canComeCount, X.canComeDetail = now, count, table.concat(detail, ",")
+	return count
+end
+-- Allied heroes alive with TakeRules.LATE_ALLY_HP or more within TakeRules.LATE_ALLY_RADIUS of our Tormentor (the
+-- old late-gate count, now only the call-ok line's alliesNear4000= field).
+function X.HealthyAlliesNear4000()
 	local location = Fu.GetTormentorLocation(GetTeam())
 	local count = 0
 	for i = 1, 5 do
@@ -655,6 +697,107 @@ function X.HealthyAlliesNear()
 		end
 	end
 	return count
+end
+-- The team's right-click damage read by X.IsGoodRighClickDamage (its bar is 500), for the late-gate and assumed-up lines.
+function X.DamageTotal()
+	local total = 0
+	for _, damage in pairs(bestRightClickDamage) do
+		total = total + damage
+	end
+	return total
+end
+-- [SHy-TORMENTOR] late-gate (#495): after 40:00 (25:00 Turbo), while no call runs, once per team when the gate's answer
+-- or the reason after it changes (TakeRules.LateLogDue). open: allies who can come reach TakeRules.LATE_ALLY_MIN;
+-- next=: the mode's reason this frame (late_few_allies when closed; the next gate or do_tormentor when open).
+function X.LogLate(reason)
+	if
+		bot.tormentor_state == true
+		or not X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo())
+		or X.canComeAt == nil
+		or DotaTime() - X.canComeAt > 1.5
+	then
+		return
+	end
+	local open = reason ~= "late_few_allies"
+	local key = (open and "open:" or "closed:") .. tostring(reason)
+	if not X.TakeRules.LateLogDue(X.TakeRules.lateLogAt, GetTeam(), key, DotaTime()) then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s late-gate %s canCome=%d need=%d alliesNear4000=%d next=%s damage=%.0f killTime=%.0f allies=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			open and "open" or "closed",
+			X.canComeCount or 0,
+			X.TakeRules.LATE_ALLY_MIN,
+			X.HealthyAlliesNear4000(),
+			tostring(reason),
+			X.DamageTotal(),
+			bot.tormentor_kill_time or 0,
+			X.canComeDetail or "-"
+		)
+	)
+end
+-- Assume the Tormentor is up (#495, TakeRules.AssumedUp): called in the spawn branch of GetDesireHelper, after the level
+-- bar and the right-click damage are known. No sighting since one respawn interval after it should be back: the call
+-- starts as if a teammate had seen it (`bot.tormentor_state`, which the team copies). Logs `assumed-up` once.
+function X.AssumeUp(coreLevel, suppLevel, damageOk, firstSpawnMinutes, respawnMinutes)
+	if bot.tormentor_state == true or not damageOk or not X.TakeRules.LevelsReady(coreLevel, suppLevel) then
+		return
+	end
+	if not X.TakeRules.AssumedUp(DotaTime(), bot.tormentor_kill_time, firstSpawnMinutes, respawnMinutes) then
+		return
+	end
+	bot.tormentor_state = true
+	X.assumedAt, X.assumedSeen = DotaTime(), false
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s assumed-up killTime=%.0f coreAvg=%.1f suppAvg=%.1f damage=%.0f late=%s canCome=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			bot.tormentor_kill_time or 0,
+			coreLevel or 0,
+			suppLevel or 0,
+			X.DamageTotal(),
+			tostring(X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo())),
+			X.canComeAt ~= nil and tostring(X.canComeCount) or "-"
+		)
+	)
+end
+-- [SHy-TORMENTOR] assumed-end (#495): the call this bot assumed has ended; why= TakeRules.AssumedEndWhy (taken, seen,
+-- empty: the spot was empty or the call timed out with nothing seen, ended: a gate or a give-up).
+function X.TrackAssumed()
+	if X.assumedAt == nil then
+		return
+	end
+	if bot.tormentor_state == true then
+		if X.takeAt ~= nil or Fu.IsTormentor(tormentorUnit) then
+			X.assumedSeen = true
+		end
+		return
+	end
+	local takenAt = nil
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and (member.tormentor_taken_at or -math.huge) > (takenAt or -math.huge) then
+			takenAt = member.tormentor_taken_at
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s assumed-end why=%s secs=%.0f killTime=%.0f",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			X.TakeRules.AssumedEndWhy(X.assumedAt, takenAt, X.assumedSeen, bot.tormentor_kill_time),
+			DotaTime() - X.assumedAt,
+			bot.tormentor_kill_time or 0
+		)
+	)
+	X.assumedAt, X.assumedSeen = nil, nil
 end
 -- [SHy-TORMENTOR] call-ok: once per call per bot, when the call goes on only through the new rules (#495): the team's
 -- levels pass on average but not by the old running sums, and/or it is late with at most one ally at the Tormentor.
@@ -673,12 +816,13 @@ function X.LogCallOk(alliesAtTormentor, humansNear)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s call-ok why=%s coreAvg=%.1f suppAvg=%.1f alliesNear4000=%d",
+			"[SHy-TORMENTOR] t=%.0f %s call-ok why=%s coreAvg=%.1f suppAvg=%.1f alliesNear4000=%d canCome=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			why,
 			X.coreAvg or 0,
 			X.suppAvg or 0,
+			X.HealthyAlliesNear4000(),
 			X.HealthyAlliesNear()
 		)
 	)
