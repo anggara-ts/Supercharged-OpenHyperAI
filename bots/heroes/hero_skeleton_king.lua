@@ -179,7 +179,14 @@ function X.ConsiderQ()
 	local castPoint = hellfireBlastAbility:GetCastPoint()
 	local manaCost = hellfireBlastAbility:GetManaCost()
 	local abilityLevel = hellfireBlastAbility:GetLevel()
-	local damage = 40 * (abilityLevel - 1) + 100
+	-- Game files 7.42: impact "damage" 80/100/120/140, then "blast_dot_damage" 20/40/60/80 per second (datafeed
+	-- heading "DAMAGE PER SECOND") for "blast_dot_duration" 2s: 120/180/240/300 in total. Was 100/140/180/220.
+	local damage = hellfireBlastAbility:GetSpecialValueInt("damage")
+		+ hellfireBlastAbility:GetSpecialValueInt("blast_dot_damage")
+			* hellfireBlastAbility:GetSpecialValueFloat("blast_dot_duration")
+	if damage <= 0 then
+		damage = 40 * (abilityLevel - 1) + 100
+	end
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local nearbyAllies = Fu.GetNearbyHeroes(bot, 1200, false, BOT_MODE_NONE)
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
@@ -208,11 +215,49 @@ function X.ConsiderQ()
 				GetUnitToUnitDistance(bot, enemyHero) <= castRange + 80
 				and Fu.CanKillTarget(enemyHero, damage * 1.68, damageType)
 			then
+				-- [SHy-WK] blast-kill: the kill estimate with the game-data damage, at most once per 3s.
+				if DotaTime() >= (bot._blastKillLogAt or -999) then
+					bot._blastKillLogAt = DotaTime() + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-WK] t=%.0f blast-kill target=%s hp=%.0f dmg=%.0f level=%d",
+							DotaTime(),
+							(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
+							enemyHero:GetHealth(),
+							damage,
+							abilityLevel
+						)
+					)
+				end
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
 			end
 		end
 	end
+	-- Stun picks skip only a stunned / hexed hero (Fu.IsHardDisabled): a rooted or disarmed one (Frostbite) can still
+	-- cast, and the cast guard times the stun to land as the root ends (#228, game 174 7:52). The retreat and Roshan
+	-- picks keep Fu.IsDisabled: a rooted chaser no longer chases.
 	if Fu.IsInTeamFight(bot, 1200) then
+		-- Kill focus first (Chain.KillFocus): the hero Wraith King is going on, or the lowest HP our nearby team's burst
+		-- kills; the most dangerous hero only when there is none (#228, game 174: went on Lion, stunned Mars).
+		local focusTarget, focusWhy, focusBurst = X.KillFocusTarget(enemiesInCastRange, nearbyAllies)
+		if focusTarget ~= nil then
+			if DotaTime() >= (bot._killFocusLogAt or -999) then
+				bot._killFocusLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-CHAIN] t=%.0f skeleton_king kill-focus hero=%s hp=%d burst=%d why=%s",
+						DotaTime(),
+						(string.gsub(focusTarget:GetUnitName(), "npc_dota_hero_", "")),
+						focusTarget:GetHealth(),
+						focusBurst or 0,
+						focusWhy
+					)
+				)
+			end
+			return BOT_ACTION_DESIRE_HIGH, focusTarget
+		end
 		local bestTarget = nil
 		local highestDamage = 0
 		for _, enemyHero in pairs(enemiesInCastRange) do
@@ -220,8 +265,7 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
-				and not enemyHero:IsDisarmed()
+				and not Fu.IsHardDisabled(enemyHero)
 			then
 				local estimatedDamage = enemyHero:GetEstimatedDamageToTarget(false, bot, 3.0, DAMAGE_TYPE_PHYSICAL)
 				if estimatedDamage > highestDamage then
@@ -240,7 +284,7 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
+				and not Fu.IsHardDisabled(enemyHero)
 				and Fu.GetAttackEnemysAllyCreepCount(enemyHero, 1400) >= 4
 			then
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
@@ -254,8 +298,7 @@ function X.ConsiderQ()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange + 80)
-			and not Fu.IsDisabled(botTarget)
-			and not botTarget:IsDisarmed()
+			and not Fu.IsHardDisabled(botTarget)
 		then
 			if abilityLevel >= 3 or mpRatio > 0.68 or Fu.GetHP(botTarget) < 0.38 or hpRatio < 0.25 then
 				return BOT_ACTION_DESIRE_HIGH, botTarget
@@ -324,8 +367,7 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
-				and not enemyHero:IsDisarmed()
+				and not Fu.IsHardDisabled(enemyHero)
 				and bot:IsFacingLocation(enemyHero:GetLocation(), 45)
 			then
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
@@ -343,13 +385,47 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
+				and not Fu.IsHardDisabled(enemyHero)
 			then
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
 			end
 		end
 	end
 	return 0
+end
+-- The team-fight stun's kill target (Chain.KillFocus): the hero the bot is going on, else the lowest HP hero our nearby
+-- team's 3 s burst (GetEstimatedDamageToTarget of each ally within 1200 and the bot) covers. Returns hero, why, burst.
+function X.KillFocusTarget(enemiesInCastRange, nearbyAllies)
+	local Chain = require(GetScriptDirectory() .. "/lib/systems/chain_rules")
+	local goingOn = Fu.IsGoingOnSomeone(bot) and Fu.GetProperTarget(bot) or nil
+	local heroes, list = {}, {}
+	for _, enemyHero in pairs(enemiesInCastRange or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and Fu.CanCastOnTargetAdvanced(enemyHero)
+			and not Fu.IsHardDisabled(enemyHero)
+		then
+			local burst = 0
+			for _, ally in pairs(nearbyAllies or {}) do
+				if Fu.IsValidHero(ally) and not Fu.IsSuspiciousIllusion(ally) then
+					local ok, damage =
+						pcall(ally.GetEstimatedDamageToTarget, ally, true, enemyHero, 3.0, DAMAGE_TYPE_ALL)
+					if ok and type(damage) == "number" then
+						burst = burst + damage
+					end
+				end
+			end
+			heroes[#heroes + 1] = enemyHero
+			list[#list + 1] = { hp = enemyHero:GetHealth(), burst = burst, target = goingOn == enemyHero }
+		end
+	end
+	local index, why = Chain.KillFocus(list)
+	if index == nil then
+		return nil
+	end
+	return heroes[index], why, list[index].burst
 end
 function X.ConsiderW()
 	if
