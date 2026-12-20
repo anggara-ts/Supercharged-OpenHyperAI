@@ -3,6 +3,8 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
+	-- #421: the buyback reserve hold (187 lines in game 212; effect: huskar and puck held gold for buyback again once the cooldown ran out).
+	"^%[SHy%-BUY%] t=%S+ %S+ hold%-for%-buyback",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
@@ -71,6 +73,10 @@ local OHA_MUTED = {
 	-- Proven in games 075-095 (PR #233, all items pass); muted 2026-11-30. Death, isolated-pick, farm-keep and camp-switch
 	-- lines still print (rare decisions / read by open issues #165, #307).
 	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
+	-- Proven in games 134-203 (PR #407, all items pass); muted 2026-12-19. The cast, combo, steer and result lines
+	-- still print.
+	"^%[SHy%-BEX%] t=%S+ %S+ madness%-read ", -- 212 lines in game 203
+	"^%[SHy%-BEX%] t=%S+ %S+ horrors%-hold why=far%-past", -- 78 lines in game 203
 }
 -- A team with the same hero more than once (a mirror lineup, Allow_Repeated_Heroes): the bot's own hero name right
 -- after t= in its [SHy-*] lines gets its position, "juggernaut" -> "juggernaut.p2" (maintainer, 2026-12-15: game
@@ -365,6 +371,50 @@ local function LoadSafeCallPerf()
 	end
 	return SafeCallPerf
 end
+-- Every Lua mode Think is also skipped while a tower-deflect walk-out moves the bot (#371, game 206 t=1503-1515: Sniper's walk-out under the
+-- Radiant top T2 ran while push_tower_top, then attack, was the mode; the walk's move goes out from ItemUsageThink).
+-- LaneTowerRules.DeflectWalkModeHold reads bot._deaggroWalk, the walk-out's state. One line per walk:
+-- [SHy-AGGRO] t= <hero> tower-deflect-walk-yield mode=<the active mode, whose Think waits>. Loaded on first use.
+-- Checked in OhaCastGuard (below) after the alive check, so it sits apart from the other guard edits.
+local DeflectWalkRules = nil
+local DeflectModeNames = nil
+local function DeflectWalkHold(bot)
+	if bot._deaggroWalk == nil then
+		return false
+	end
+	if DeflectWalkRules == nil then
+		local ok, rules = pcall(require, GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+		DeflectWalkRules = ok and rules or false
+	end
+	if DeflectWalkRules == false then
+		return false
+	end
+	local hold, first = DeflectWalkRules.DeflectWalkModeHold(bot._deaggroWalk, DotaTime())
+	if first then
+		if DeflectModeNames == nil then
+			DeflectModeNames = {}
+			for name, id in pairs(_G) do
+				if type(name) == "string" and type(id) == "number" and string.sub(name, 1, 9) == "BOT_MODE_" then
+					if string.sub(name, 1, 16) ~= "BOT_MODE_DESIRE_" then
+						DeflectModeNames[id] = string.lower(string.sub(name, 10))
+					end
+				end
+			end
+		end
+		local activeMode = bot:GetActiveMode()
+		local mode = DeflectModeNames[activeMode] or tostring(activeMode)
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-yield mode=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				mode
+			)
+		)
+	end
+	return hold
+end
 -- A mode Think that runs during a cast point or a channel replaces it with its own order. Game 029,
 -- 27:48: Techies' escape Blast Off (1s cast point) was cancelled while he was in a defend mode.
 -- Every mode Think wrapped here (name ending in _Think) is skipped while the bot casts or
@@ -390,8 +440,16 @@ function OhaCastGuard(bot)
 	if bot == nil or not bot:IsAlive() then
 		return false
 	end
+	if DeflectWalkHold(bot) then
+		return true
+	end
 	-- A hero file's own hold (Puck's Phase Shift: the API shows neither the channel nor the modifier, #36).
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
+		return true
+	end
+	-- Standing still under Rupture / in an active minefield (#510, bots/lib/systems/hold_still.lua): no mode moves it.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
 		return true
 	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
