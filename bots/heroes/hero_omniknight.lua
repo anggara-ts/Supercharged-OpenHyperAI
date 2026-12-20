@@ -42,7 +42,7 @@ else
 end
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 15,972 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 48,523 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
@@ -54,39 +54,54 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_phase_boots",
 	"item_harpoon",
 	"item_blink",
-	"item_aghanims_shard",
 	sUtility,
+	"item_heart",
 	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
 	"item_shivas_guard",
-	"item_overwhelming_blink",
-	"item_assault",
+	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 616 matches, built from pos 3 (15,972) (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 1,541 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 2,549 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_double_gauntlets",
+	"item_quelling_blade",
+	"item_bracer",
+	"item_magic_wand",
+	"item_soul_ring",
+	"item_phase_boots",
+	"item_radiance",
+	"item_harpoon",
+	sUtility,
+	"item_black_king_bar",
+	"item_overwhelming_blink",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 10,172 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_gauntlets",
+	"item_double_gauntlets",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_phase_boots",
 	"item_harpoon",
 	"item_blink",
-	"item_aghanims_shard",
-	"item_black_king_bar",
 	sUtility,
-	"item_ultimate_scepter_2",
+	"item_black_king_bar",
 	"item_overwhelming_blink",
-	"item_shivas_guard",
+	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 9,071 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 12,373 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -98,37 +113,37 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_arcane_boots",
 	"item_headdress",
 	"item_mekansm",
+	"item_holy_locket",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
 	"item_ultimate_scepter",
-	"item_lotus_orb",
-	"item_glimmer_cape",
-	"item_echo_sabre",
-	"item_aether_lens",
+	"item_pipe",
+	"item_force_staff",
+	"item_harpoon",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 12,166 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 15,083 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	-- Arcane Boots into Guardian Greaves and a Blink Dagger instead of Tranquil ->
 	-- Boots of Bearing (Drum): Arcane 47%, Greaves 46%, Blink 55% of his matches (Dotabuff, last patch).
 	"item_tango",
 	"item_blood_grenade",
-	"item_magic_stick",
 	"item_double_branches",
+	"item_magic_stick",
 	"item_enchanted_mango",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
 	"item_headdress",
 	"item_mekansm",
-	"item_aghanims_shard",
+	"item_holy_locket",
 	"item_guardian_greaves",
 	"item_ultimate_scepter",
+	"item_blink",
+	"item_force_staff",
 	"item_pipe",
-	"item_glimmer_cape",
-	"item_lotus_orb",
-	"item_aether_lens",
+	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
@@ -140,8 +155,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -181,6 +195,7 @@ function X.SkillsComplement()
 			hammerOfPurityAbility:ToggleAutoCast()
 		end
 	end
+	X.LogMartyrResult()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end
@@ -208,6 +223,9 @@ function X.SkillsComplement()
 	if martyrDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(martyrAbility, martyrTarget)
+		if bot._martyrCheck == nil then
+			bot._martyrCheck = { target = martyrTarget, orderAt = DotaTime() }
+		end
 		return
 	end
 	hammerOfPurityDesire, hammerOfPurityTarget = X.ConsiderE()
@@ -230,7 +248,6 @@ function X.ConsiderQ()
 		heal = heal + talent7:GetSpecialValueInt("value")
 	end
 	local damageType = DAMAGE_TYPE_PURE
-	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange + radius)
 	local enemiesNearby = Fu.GetAroundEnemyHeroList(castRange + 200 + radius)
 	local allyHeroes = Fu.GetNearbyHeroes(bot, castRange + 350, false, BOT_MODE_NONE)
 	local allyCreeps = bot:GetNearbyCreeps(castRange + 200, false)
@@ -429,6 +446,45 @@ function X.ConsiderQ()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- [SHy-OMNI] martyr-result: once per Martyr cast, 0.3s after it went on cooldown: which buff the target has.
+-- The buff's tooltip in the game's abilities_english.txt is DOTA_Tooltip_modifier_omniknight_martyr ("Repel");
+-- the older name modifier_omniknight_repel is still in the game binary, so both are printed.
+function X.LogMartyrResult()
+	local pending = bot._martyrCheck
+	if pending == nil then
+		return
+	end
+	if DotaTime() > pending.orderAt + 6 then
+		bot._martyrCheck = nil
+		return
+	end
+	if martyrAbility == nil or martyrAbility:GetCooldownTimeRemaining() <= 0 then
+		return
+	end
+	if pending.castSeenAt == nil then
+		pending.castSeenAt = DotaTime()
+		return
+	end
+	if DotaTime() < pending.castSeenAt + 0.3 then
+		return
+	end
+	bot._martyrCheck = nil
+	local target = pending.target
+	if not Fu.IsValidHero(target) then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-OMNI] t=%.0f martyr-result target=%s hp=%.2f martyr=%s repel=%s",
+			DotaTime(),
+			(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			Fu.GetHP(target),
+			target:HasModifier("modifier_omniknight_martyr") and "yes" or "no",
+			target:HasModifier("modifier_omniknight_repel") and "yes" or "no"
+		)
+	)
+end
 function X.ConsiderW()
 	if not martyrAbility:IsFullyCastable() then
 		return 0
@@ -449,6 +505,7 @@ function X.ConsiderW()
 		if
 			Fu.IsValidHero(allyHero)
 			and Fu.IsInRange(bot, allyHero, castRange + 300)
+			and not allyHero:HasModifier("modifier_omniknight_martyr")
 			and not allyHero:HasModifier("modifier_omniknight_repel")
 			and not allyHero:IsMagicImmune()
 			and not allyHero:IsInvulnerable()
@@ -515,8 +572,6 @@ function X.ConsiderE()
 	local abilityLevel = hammerOfPurityAbility:GetLevel()
 	local damage = 25 * abilityLevel + 25 + bot:GetAttackDamage() * (0.5 + abilityLevel * 0.1)
 	local damageType = DAMAGE_TYPE_PURE
-	local allyHeroes = Fu.GetNearbyHeroes(bot, 1200, false, BOT_MODE_NONE)
-	local enemyHeroesFar = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange + 43, true, BOT_MODE_NONE)
 	local enemiesNearRange = Fu.GetNearbyHeroes(bot, castRange + 330, true, BOT_MODE_NONE)
 	for _, enemyHero in pairs(enemiesNearRange) do

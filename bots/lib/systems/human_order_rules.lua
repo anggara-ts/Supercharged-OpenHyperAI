@@ -765,4 +765,16 @@ function Rules.InOwnFountainArea(loc, fountain, building)
 	return false
 end
 
+-- A forced order's walk stops while enemy heroes wait on its way (#307, game 095 t=3641: Dawnbreaker walked a
+-- force-all mid push from 14,500 away through our jungle into four Dire heroes and died). WALK_AHEAD: how far ahead
+-- of the bot the path is read; WALK_FOES_RADIUS: last-seen enemy heroes this close to that point count. Map estimates.
+Rules.WALK_AHEAD = 1500
+Rules.WALK_FOES_RADIUS = 1600
+Rules.WALK_FOES_MIN = 3
+-- foesAhead: enemy heroes near the point ahead; alliesWithBot: our heroes within 1200 of the bot, itself included.
+function Rules.WalkBlocked(foesAhead, alliesWithBot)
+	local foes = foesAhead or 0
+	return foes >= Rules.WALK_FOES_MIN and foes > (alliesWithBot or 1)
+end
+
 return Rules

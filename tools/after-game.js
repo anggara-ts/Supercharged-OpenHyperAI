@@ -30,7 +30,7 @@ const TEST_BUILD = path.join(LOCAL_DIR, "verify", "test-build.json");
 // customize/version.lua before and after the layout change of #221 (old builds name their version there).
 const VERSION_FILES = ["bots/customize/version.lua", "Customize/version.lua"]; // restructure:keep
 const DEFAULT_DOTA = "C:/Program Files (x86)/Steam/steamapps/common/dota 2 beta/game/dota";
-const GH = process.env.GH || (process.platform === "win32" ? "C:\\Program Files\\GitHub CLI\\gh.exe" : "gh");
+const GH = require("./github_cli")();
 // "attempt to" is case-sensitive: Lua errors are lower case, the engine's "Attempt to set 'item' in slot" is noise.
 const ERROR_LINE = /attempt to|stack traceback|\[SHy-ERROR\]|[Ss]cript (Runtime )?[Ee]rror/;
 const TAG = /\[(SHy-[A-Z0-9_]+)\]/;
@@ -285,7 +285,8 @@ function deathsSection(summary) {
 		const m = lines[i].match(/^\s+-?\d+:\d+\s+(\S+) #(\d+)/);
 		if (seen.has(m[1] + "#" + m[2])) continue;
 		seen.add(m[1] + "#" + m[2]);
-		const side = team[m[1]] || "?";
+		// A mirror lineup tags heroes with their position (global_overrides.lua: "juggernaut.p2").
+		const side = team[m[1]] || team[m[1].replace(/\.p\d$/, "")] || "?";
 		per[side][m[1]] = (per[side][m[1]] || 0) + 1;
 	}
 	for (const side of ["radiant", "dire", "?"]) {

@@ -142,7 +142,10 @@ end
 -- Which entry of the level-up list to learn now, when it is not the first one (#45). Games 050 and 051 (20
 -- heroes): a bot's script gets no point at hero levels 15-17 and 19-22. The game puts those seven levels into
 -- the attribute bonus by itself, before the script runs ([SHy-TALENT] attr=3 at level 18 and attr=7 at 25 on
--- every hero, and the script never saw an unspent point there). So only one point comes between 14 and 23, at
+-- every hero, and the script never saw an unspent point there). Games 202-205 again, on all 19 heroes that got
+-- there. A bot that still holds unspent points then keeps them (wisp, game 094: level=14 points=1, then
+-- level=15 points=1 attr=1; spirit_breaker, game 104: level=15 points=3 attr=1).
+-- Invoker, who has no attribute bonus, gets a point at every one of those levels. So only one point comes between 14 and 23, at
 -- level 18, and the list's 15th entry (the level 15 talent) used to take it: the ultimate's third rank waited
 -- until level 24.
 -- - From level 15: an ultimate rank that can be learned now goes first.
@@ -174,6 +177,26 @@ function Skill.GetLatePriorityIndex(skillList, heroLevel, isUltimateReady, talen
 		end
 	end
 	return 1, nil
+end
+-- A talent that is due without an ability point (#488). Since 7.40 talents "no longer require a skill point to
+-- level": they use their own talent points, given at hero levels 10, 15, 20, 25, 27, 28, 29 and 30 (Valve
+-- datafeed, https://www.dota2.com/datafeed/patchnotes?version=7.40&language=english, General Changes). A bot
+-- still sees no point at levels 15-17 and 19-22 (the game puts them into the attribute bonus, see
+-- GetLatePriorityIndex), and the level-up code only ran with a point, so the level 15 / 20 talents waited until
+-- 23 / 24 (games 202 and 204: late=8 / late=4 on every hero). The level-up code now orders the talent this
+-- returns once per hero level while the bot has no point. Whether the engine takes such an order is not
+-- confirmed yet: [SHy-TALENT] learned= ... points=0 says it did, rejected ... points=0 that it did not.
+-- The first entry of the list that talentLevelOf (as in GetLatePriorityIndex: nil for a non-talent or a learned
+-- one) gives a tier level below 27 (a tier's first pick) that heroLevel has reached. Returns the index and that
+-- level, or nil.
+function Skill.GetDueTalentIndex(skillList, heroLevel, talentLevelOf)
+	for index = 1, #skillList do
+		local talentLevel = talentLevelOf(skillList[index])
+		if talentLevel ~= nil and talentLevel < SECOND_TALENT_LEVEL and talentLevel <= heroLevel then
+			return index, talentLevel
+		end
+	end
+	return nil
 end
 -- The part of a level-up list the hero has not learned yet, in order: the Nth entry of an ability is
 -- dropped when the ability already has N ranks. getAbilityLevel(name) is the ability's current level.

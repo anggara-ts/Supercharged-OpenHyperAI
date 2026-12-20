@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastRules = require(GetScriptDirectory() .. "/lib/systems/hero_cast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -14,7 +15,7 @@ local tAllAbilityBuildList = { { 1, 3, 1, 2, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 37,515 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 69,601 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -28,14 +29,13 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_travel_boots",
-	"item_ultimate_scepter_2",
 	"item_aeon_disk",
+	"item_ultimate_scepter_2",
 	"item_cyclone",
-	"item_force_staff",
 	"item_wind_waker",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 34,015 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 62,325 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -44,17 +44,17 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_faerie_fire",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_glimmer_cape",
 	"item_aether_lens",
+	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_aeon_disk",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_force_staff",
+	"item_aeon_disk",
 	"item_cyclone",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 407 matches, built from pos 2 (16,881) (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1 has 566 matches, built from pos 2 (30,757) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -65,18 +65,16 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_aether_lens",
+	"item_meteor_hammer",
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_meteor_hammer",
 	"item_glimmer_cape",
-	"item_sphere",
+	"item_cyclone",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 16,881 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 30,757 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -87,18 +85,16 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_aether_lens",
+	"item_meteor_hammer",
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_meteor_hammer",
 	"item_glimmer_cape",
-	"item_sphere",
+	"item_cyclone",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 2,125 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 3,396 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -108,14 +104,14 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_aether_lens",
-	"item_glimmer_cape",
-	"item_blink",
-	"item_aghanims_shard",
+	"item_meteor_hammer",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_meteor_hammer",
-	"item_sphere",
+	"item_black_king_bar",
+	"item_dagon_5",
+	"item_force_staff",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
@@ -127,8 +123,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 -- Declared before MinionThink: it was declared below it, so MinionThink set a global and the
 -- Decrepify-the-ward check in ConsiderW read a local that was always nil (datafeed notes:
 -- Decrepify "Can be used on your Nether Ward").
@@ -146,29 +141,27 @@ local netherBlastAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "s
 local decrepifyAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "pugna")
 local netherWardAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "pugna")
 local lifeDrainAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "pugna")
-local talent7 = SafeAbility(bot:GetAbilityByName(sTalentList[7]), "sTalentList[7]", "pugna")
 local netherBlastDesire, netherBlastLocation
 local decrepifyDesire, decrepifyTarget
 local netherWardDesire, netherWardLocation
 local lifeDrainDesire, lifeDrainTarget
 local aetherRange = 0
-local bonusBlastDamage = 0
 local botLevel, mpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
+	if X.ConsiderStopLifeDrainAlly() then
+		bot:Action_ClearActions(true)
+		return
+	end
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end
 	local context = AbilityContext.Build(bot)
 	aetherRange = context.aetherRange
-	bonusBlastDamage = 0
 	botLevel = context.level
 	mpRatio = context.mp
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
-	if talent7:IsTrained() then
-		bonusBlastDamage = talent7:GetSpecialValueInt("value")
-	end
 	netherBlastDesire, netherBlastLocation = X.ConsiderQ()
 	if netherBlastDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
@@ -187,8 +180,25 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(netherWardAbility, netherWardLocation)
 		return
 	end
-	lifeDrainDesire, lifeDrainTarget = X.ConsiderR()
+	local lifeDrainWhy
+	lifeDrainDesire, lifeDrainTarget, lifeDrainWhy = X.ConsiderR()
 	if lifeDrainDesire > 0 then
+		-- A drain on an enemy or the ward must not be cancelled by an older ally drain left in the handle.
+		bot._ohaDrainAlly = nil
+		if lifeDrainWhy == "ally" then
+			bot._ohaDrainAlly = lifeDrainTarget
+			bot._ohaDrainAllyAt = DotaTime()
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUGNA] t=%.0f pugna drain-ally-start ally=%s allyHp=%.2f hp=%.2f",
+					DotaTime(),
+					(string.gsub(lifeDrainTarget:GetUnitName(), "npc_dota_hero_", "")),
+					Fu.GetHP(lifeDrainTarget),
+					Fu.GetHP(bot)
+				)
+			)
+		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(lifeDrainAbility, lifeDrainTarget)
 		return
@@ -204,7 +214,9 @@ function X.ConsiderQ()
 	-- datafeed: Nether Blast delay is 0.8s; GetSpecialValueInt truncated it to 0.
 	local castDelay = netherBlastAbility:GetCastPoint() + netherBlastAbility:GetSpecialValueFloat("delay")
 	local manaCost = netherBlastAbility:GetManaCost()
-	local damage = netherBlastAbility:GetSpecialValueInt("blast_damage") + bonusBlastDamage
+	-- Includes the talent once learned: special_bonus_unique_pugna_2 "+200" is linked into "blast_damage"
+	-- (7.42 npc_dota_hero_pugna.txt); the talent's own "value" read 0 (#46).
+	local damage = netherBlastAbility:GetSpecialValueInt("blast_damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange + radius * 0.8, true, BOT_MODE_NONE)
 	local castLocation = nil
@@ -528,6 +540,10 @@ function X.ConsiderR()
 			end
 		end
 	end
+	local drainAllyDesire, drainAlly = X.ConsiderLifeDrainAlly(castRange)
+	if drainAllyDesire > 0 then
+		return drainAllyDesire, drainAlly, "ally"
+	end
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)
@@ -555,5 +571,78 @@ function X.ConsiderR()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Life Drain on an ally (#47): 7.42 pugna_life_drain targets BOTH teams; on an ally "Pugna heals his ally and
+-- takes magical damage equal to the amount healed. This damage cannot kill Pugna" (datafeed). It was only
+-- ever cast on enemies. Heal a hurt ally who is being hit, while Pugna is healthy (CastRules.LifeDrainAllyWorth).
+function X.ConsiderLifeDrainAlly(castRange)
+	-- At most one ally drain try every 3s, so a refused cast is not repeated every think.
+	if Fu.GetHP(bot) < CastRules.DRAIN_SELF_MIN_HP or DotaTime() < (bot._ohaDrainAllyAt or -999) + 3 then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local best, bestHp = nil, math.huge
+	for _, allyHero in pairs(Fu.GetNearbyHeroes(bot, castRange, false, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(allyHero)
+			and allyHero ~= bot
+			and not allyHero:IsIllusion()
+			and not allyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+			and not allyHero:HasModifier("modifier_ice_blast")
+		then
+			local allyHp = Fu.GetHP(allyHero)
+			local enemiesNearAlly = Fu.GetEnemiesNearLoc(allyHero:GetLocation(), 900) or {}
+			if
+				allyHp < bestHp
+				and CastRules.LifeDrainAllyWorth(
+					allyHp,
+					Fu.GetHP(bot),
+					allyHero:WasRecentlyDamagedByAnyHero(2),
+					#enemiesNearAlly
+				)
+			then
+				best, bestHp = allyHero, allyHp
+			end
+		end
+	end
+	if best ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, best
+	end
+	return BOT_ACTION_DESIRE_NONE
+end
+-- While draining an ally: stop once the ally is healed, gone or out of range, or Pugna is low.
+function X.ConsiderStopLifeDrainAlly()
+	local ally = bot._ohaDrainAlly
+	if ally == nil then
+		return false
+	end
+	if not bot:IsChanneling() then
+		if DotaTime() > (bot._ohaDrainAllyAt or -999) + 1 then
+			bot._ohaDrainAlly = nil
+		end
+		return false
+	end
+	local why = nil
+	if not Fu.IsValidHero(ally) then
+		why = "ally-gone"
+	elseif not Fu.IsInRange(bot, ally, 1100) then
+		why = "ally-far"
+	elseif CastRules.LifeDrainAllyStop(Fu.GetHP(ally), Fu.GetHP(bot)) then
+		why = "healed-or-low"
+	end
+	if why ~= nil then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUGNA] t=%.0f pugna drain-ally-stop why=%s allyHp=%.2f hp=%.2f",
+				DotaTime(),
+				why,
+				Fu.IsValidHero(ally) and Fu.GetHP(ally) or -1,
+				Fu.GetHP(bot)
+			)
+		)
+		bot._ohaDrainAlly = nil
+		return true
+	end
+	return false
 end
 return X
