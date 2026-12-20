@@ -6730,7 +6730,28 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		windowDps, windowHeroes, windowWalk = Push.NoCreepWindowDps(tower)
 	end
 	local towerName = tower:GetUnitName()
-	local verdict, fallSecs, goWhy = PushRules.TowerNoCreepHold({
+	-- This bot's own hits on the tower (PushRules.TowerNoCreepOwnHits, live game 213 22:47): the per-hit damage as
+	-- Push.TowerLastHitDamage reads it (the tower's GetActualIncomingDamage, else the Dota armor formula).
+	local ownHit, ownWindup, ownSpa, ownInside = 0, 0.3, 1.7, 0
+	pcall(function()
+		local raw = bot:GetAttackDamage() or 0
+		local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+		if type(perHit) ~= "number" or perHit <= 0 then
+			local armor = tower:GetArmor() or 0
+			perHit = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+		end
+		local attackRange = bot:GetAttackRange() or 150
+		local attackReach = attackRange + bot:GetBoundingRadius() + tower:GetBoundingRadius()
+		local windup = (bot:GetAttackPoint() or 0.3) / math.max(0.1, bot:GetAttackSpeed() or 1)
+		local projectile = bot:GetAttackProjectileSpeed() or 0
+		if attackRange > 300 and projectile > 0 then
+			windup = windup + attackReach / projectile
+		end
+		ownInside = math.max(0, TowerReach(bot, tower) - attackReach)
+			/ math.max(100, bot:GetCurrentMovementSpeed() or 0)
+		ownWindup, ownSpa, ownHit = windup, bot:GetSecondsPerAttack() or 1.7, perHit
+	end)
+	local verdict, fallSecs, goWhy, ownHits = PushRules.TowerNoCreepHold({
 		creepsNear = creepsNear,
 		frontToTower = frontToTower,
 		towerHp = tower:GetHealth(),
@@ -6743,7 +6764,31 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		heroes = windowHeroes,
 		walk = windowWalk,
 		backdoor = string.find(towerName, "tower1", 1, true) == nil,
+		ownHitDamage = ownHit,
+		ownInsideWalk = ownInside,
+		ownWindup = ownWindup,
+		ownSpa = ownSpa,
 	})
+	-- This bot's own hits let it in (game 213 fix). Once per 3s per bot.
+	if goWhy == "own-hits" and now >= (bot._noCreepOwnLogAt or -999) then
+		bot._noCreepOwnLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s finish-over=tower-no-creep-hold tower=%s towerHp=%d hits=%s secs=%s hitDmg=%d groupDps=%d dist=%d backdoor=%d",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(towerName, "npc_dota_", "")),
+				tower:GetHealth(),
+				tostring(ownHits or "-"),
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(ownHit),
+				math.floor(groupDps),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				string.find(towerName, "tower1", 1, true) == nil and 1 or 0
+			)
+		)
+	end
 	if verdict ~= "hold" then
 		-- The window let the group in (PushRules.TowerNoCreepWindowGo). Once per 3s per bot.
 		if goWhy == "window" and now >= (bot._noCreepHoldLogAt or -999) then

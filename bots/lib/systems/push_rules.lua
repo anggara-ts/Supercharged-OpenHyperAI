@@ -863,7 +863,8 @@ end
 -- towerHp, groupDps (our attack damage on the tower per second), towerDps (the tower's damage per second on this bot),
 -- health (this bot's HP), stepOutSince (seconds since this bot's step-out on this tower, nil: none); and for a window
 -- (PushRules.TowerNoCreepWindowGo, checked after the step-out hold): windowLeft, windowDps, heroes, backdoor.
--- Returns "go" or "hold", fallSecs (nil when the group does no damage) and why: "window" when the window let it go;
+-- Returns "go" or "hold", fallSecs (nil when the group does no damage) and why: "own-hits" when this bot's own hits
+-- take it (PushRules.TowerNoCreepOwnHits, then also the hits as a 4th value), "window" when the window let it go;
 -- on a step-out hold "step-out-window" (the window would let it go once the hold ends) or "step-out".
 -- Choices, not game data.
 PushRules.TOWER_NO_CREEP_CREEP_RANGE = 700
@@ -877,6 +878,12 @@ function PushRules.TowerNoCreepHold(s)
 	end
 	if (s.creepsNear or 0) > 0 or (s.frontToTower or math.huge) <= PushRules.TOWER_NO_CREEP_FRONT_RANGE then
 		return "go", fallSecs
+	end
+	-- This bot's own hit or two take it (PushRules.TowerNoCreepOwnHits): go, before the step-out hold (the tower falls,
+	-- so the numbers cannot flip back). The 4th value: the hits it needs.
+	local ownGo, ownHits, ownSecs = PushRules.TowerNoCreepOwnHits(s)
+	if ownGo then
+		return "go", ownSecs, "own-hits", ownHits
 	end
 	if s.stepOutSince ~= nil and s.stepOutSince <= PushRules.FRONT_HOLD_SECONDS then
 		-- "step-out-window": the window would take the tower; the caller keeps the bot just out of reach for it.
@@ -934,6 +941,46 @@ function PushRules.TowerNoCreepWindowGo(s)
 	end
 	local taken = (s.towerDps or 0) * fallSecs / math.max(1, s.heroes or 1)
 	return taken <= PushRules.TOWER_NO_CREEP_HP_SHARE * (s.health or 0), fallSecs
+end
+
+-- The no-creep hold gives way to a tower this bot finishes with its own hits (#12, live game 213 22:47-23:03): Dire's
+-- mid T1 stood at 41 HP for 28s while Bloodseeker, Primal Beast and Techies held about 2000 out printing
+-- `tower-no-creep-hold towerHp=41 groupDps=0 act=hold` (the group's damage is read only near the tower). Maintainer,
+-- 30:00: "tower hp is low and we can finish fast, keep attacking even if no ally creep nearby". Go when this bot's
+-- hits take the tower in at most TOWER_NO_CREEP_OWN_HITS hits and TOWER_NO_CREEP_OWN_SECONDS from entering the
+-- tower's reach (the walk from the reach's edge into attack range, the wind-up, the hits), and the tower's damage on it
+-- over that time stays under TOWER_NO_CREEP_HP_SHARE of its HP. The walk up to the reach's edge is outside the tower's
+-- fire and is not counted. Any tier: on a backdoor-protected tower the hit keeps TOWER_NO_CREEP_BACKDOOR_SHARE and the
+-- tower regenerates TOWER_NO_CREEP_BACKDOOR_REGEN per second over the hits (see TowerNoCreepWindowGo). s (besides
+-- TowerNoCreepHold's): ownHitDamage (this bot's damage per hit on the tower, after armor), ownInsideWalk (seconds
+-- from the tower's reach into attack range), ownWindup (seconds to the first hit landing), ownSpa (seconds per attack).
+-- Returns go, hits and seconds (nil when there is no hit read). Choices, not game data.
+PushRules.TOWER_NO_CREEP_OWN_HITS = 2
+PushRules.TOWER_NO_CREEP_OWN_SECONDS = 3
+function PushRules.TowerNoCreepOwnHits(s)
+	local perHit = s.ownHitDamage or 0
+	if s.backdoor then
+		perHit = perHit * PushRules.TOWER_NO_CREEP_BACKDOOR_SHARE
+	end
+	if perHit <= 0 or (s.towerHp or 0) <= 0 then
+		return false, nil, nil
+	end
+	local lead = (s.ownInsideWalk or 0) + (s.ownWindup or 0)
+	local spa = s.ownSpa or 1.7
+	local hits = math.ceil(s.towerHp / perHit)
+	local secs = lead + (hits - 1) * spa
+	-- The regen over the hits needs more hits, which take longer: a few rounds settle it (or pass the limit).
+	for _ = 1, 3 do
+		if not s.backdoor or hits > PushRules.TOWER_NO_CREEP_OWN_HITS then
+			break
+		end
+		hits = math.ceil((s.towerHp + PushRules.TOWER_NO_CREEP_BACKDOOR_REGEN * secs) / perHit)
+		secs = lead + (hits - 1) * spa
+	end
+	if hits > PushRules.TOWER_NO_CREEP_OWN_HITS or secs > PushRules.TOWER_NO_CREEP_OWN_SECONDS then
+		return false, hits, secs
+	end
+	return (s.towerDps or 0) * secs <= PushRules.TOWER_NO_CREEP_HP_SHARE * (s.health or 0), hits, secs
 end
 
 -- No creep of ours on the enemy high ground (maintainer, live game 5037a70 63:19: "if no ally creep in enemy high
