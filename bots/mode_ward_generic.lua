@@ -1027,33 +1027,22 @@ function Think()
 		end
 	end
 end
--- The ward clocks count only the ward mode's own think time (#154, game 216): Think runs only while the ward mode is
--- the active mode, so a gap longer than WardMode.AWAY_GAP since its last run is time another mode held the bot. Wisp's
--- tether follow (outpost 0.60) and ward 0.36 swapped every second, the no-progress clock kept counting through the
--- outpost seconds, and the first ward think after 4 s gave up (12 of the game's 17 no-progress give-ups, rec32 picked
--- 8 times, planted 0). After a gap the no-progress clock is moved forward by the gap and its best distance starts again
--- from where the bot stands (another mode may have walked it away), and the idle and in-range clocks move forward by
--- the gap too. Truly stuck walks still give up after 4 s of ward time. [SHy-WARD] clock-away, at most every 10 s.
-WardMode.AWAY_GAP = 0.5
+-- The ward clocks count only the ward mode's own think time (#154, game 216): WardGoal.SkipAway moves them past the
+-- time another mode held the bot. [SHy-WARD] clock-away, at most every 10 s per bot.
 function WardMode.SkipAwayTime(now)
 	local last = bot._wardLastThinkAt
 	bot._wardLastThinkAt = now
-	if last == nil or now - last <= WardMode.AWAY_GAP then
+	if last == nil or now - last <= WardGoal.AWAY_GAP then
 		return
 	end
-	local gap = now - last
 	local progress = bot._wardProgress
 	local dist = nil
 	if progress ~= nil and progress.spot ~= nil and progress.spot.location ~= nil then
 		dist = GetUnitToLocationDistance(bot, progress.spot.location)
-		progress.at = progress.at + gap
-		progress.best = dist
 	end
-	if bot._wardIdleSince ~= nil then
-		bot._wardIdleSince = bot._wardIdleSince + gap
-	end
-	if bot._wardAtSpotSince ~= nil then
-		bot._wardAtSpotSince = bot._wardAtSpotSince + gap
+	local gap = WardGoal.SkipAway(bot, last, now, dist)
+	if gap == nil then
+		return
 	end
 	if now >= (bot._wardAwayLogAt or -999) + 10 then
 		bot._wardAwayLogAt = now

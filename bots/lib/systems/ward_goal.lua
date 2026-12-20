@@ -233,4 +233,35 @@ function WardGoal.InTowerReach(botX, botY, towers)
 	return nil
 end
 
+-- The ward clocks count only the ward mode's own think time (#154, game 216). The ward Think runs only while the ward
+-- mode is the active mode, so a gap longer than AWAY_GAP since its last run (last) is time another mode held the bot.
+-- Wisp's tether follow (outpost 0.60) and ward 0.36 swapped every second, the no-progress clock kept counting through
+-- the outpost seconds, and the first ward think after 4 s gave the spot up (12 of the game's 17 no-progress give-ups,
+-- rec32 picked 8 times, planted 0). After a gap: the no-progress clock (clocks._wardProgress.at) moves forward by the
+-- gap and its best distance starts again from dist (where the bot stands now: another mode may have walked it away);
+-- the idle and in-range clocks (_wardIdleSince, _wardAtSpotSince) move forward by the gap. clocks is the bot (or any
+-- table with those fields). Returns the gap, or nil when there was none. The 0.5 s is this rule's choice (well above a
+-- think, 1/30 s), not game data.
+WardGoal.AWAY_GAP = 0.5
+function WardGoal.SkipAway(clocks, last, now, dist)
+	if last == nil or now - last <= WardGoal.AWAY_GAP then
+		return nil
+	end
+	local gap = now - last
+	local progress = clocks._wardProgress
+	if progress ~= nil then
+		progress.at = progress.at + gap
+		if dist ~= nil then
+			progress.best = dist
+		end
+	end
+	if clocks._wardIdleSince ~= nil then
+		clocks._wardIdleSince = clocks._wardIdleSince + gap
+	end
+	if clocks._wardAtSpotSince ~= nil then
+		clocks._wardAtSpotSince = clocks._wardAtSpotSince + gap
+	end
+	return gap
+end
+
 return WardGoal

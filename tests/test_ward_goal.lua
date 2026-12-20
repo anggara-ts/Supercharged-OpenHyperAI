@@ -266,3 +266,27 @@ T.test("ward goal: of two supports claiming one spot, exactly one keeps it (game
 	T.eq(Goal.ClaimFresh(100, 100 - Goal.CLAIM_FRESH - 0.1), false, "stale")
 	T.eq(Goal.ClaimFresh(100, nil), false, "never stamped")
 end)
+
+T.test("ward goal: the ward clocks skip the time another mode held the bot (game 216)", function()
+	local Goal = Load()
+	-- One think apart, or the first think: nothing moves.
+	local clocks = { _wardProgress = { best = 900, at = 10 }, _wardIdleSince = 11, _wardAtSpotSince = 12 }
+	T.eq(Goal.SkipAway(clocks, nil, 13, 1500), nil, "first think: no gap")
+	T.eq(Goal.SkipAway(clocks, 13 - 1 / 30, 13, 1500), nil, "one think apart: no gap")
+	T.eq(Goal.SkipAway(clocks, 13 - Goal.AWAY_GAP, 13, 1500), nil, "at the bar: no gap")
+	T.eq(clocks._wardProgress.at, 10, "progress clock unchanged")
+	T.eq(clocks._wardProgress.best, 900, "best unchanged")
+	-- Io, game 216: 3 s in the outpost mode's tether follow, pulled back to 1500 from the spot.
+	local gap = Goal.SkipAway(clocks, 13, 16, 1500)
+	T.near(gap, 3, 1e-9, "the gap")
+	T.near(clocks._wardProgress.at, 13, 1e-9, "progress clock moved by the gap")
+	T.eq(clocks._wardProgress.best, 1500, "best distance starts again where the bot stands")
+	T.near(clocks._wardIdleSince, 14, 1e-9, "idle clock moved")
+	T.near(clocks._wardAtSpotSince, 15, 1e-9, "in-range clock moved")
+	-- Ward time only: 1 s of ward time before the gap plus 1 s after is 2 s, not 6 s, so no 4 s give-up yet.
+	local stuck = { _wardProgress = { best = 900, at = 20 } }
+	Goal.SkipAway(stuck, 21, 25, 900)
+	T.ok(26 - stuck._wardProgress.at < 4, "2 s of ward time")
+	-- No clocks set: nothing to move, the gap is still told.
+	T.near(Goal.SkipAway({}, 30, 31, nil), 1, 1e-9, "empty clocks")
+end)
