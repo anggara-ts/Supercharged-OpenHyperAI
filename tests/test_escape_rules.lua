@@ -441,6 +441,7 @@ T.test("puck: the escape helpers run on the stub", function()
 		"HoldPhaseForAssassinate",
 		"TrackAssassinateMark",
 		"AssassinateShotLeft",
+		"AssassinateShiftStep",
 		"OrbFlightTime",
 		"OffensiveRiftBlocked",
 		"SafePoint",
@@ -554,4 +555,36 @@ T.test("escape rules: Phase Shift is held for Assassinate only while she outlive
 	T.eq(hold, false, "landed")
 	T.eq(why, "landed", "why")
 	T.eq((R.HoldPhaseForShot(1.0, 0, -0.2)), true, "inside the grace")
+end)
+
+T.test("escape rules: the Assassinate shift goes by the shot's landing time (game 216, t=882)", function()
+	local R = load()
+	-- Game 216, t=880: left=1.97 with Sniper at 423 (0.17s of flight): nothing yet.
+	T.eq(R.AssassinateShift(1.97, true, false), nil, "too early")
+	-- One outpost desire read ahead of the send: ask for the hold.
+	T.eq(R.AssassinateShift(0.7, true, false), "ask", "ask the hold")
+	T.eq(R.AssassinateShift(R.ASSASSINATE_SHIFT_LEAD + R.ASSASSINATE_ASK_AHEAD, true, false), "ask", "ask edge")
+	-- The hold is up: cast at the dodge-now time; without it, at the lead in any mode (Valve's retreat mode 4).
+	T.eq(R.AssassinateShift(0.3, true, true), "cast", "held: cast")
+	T.eq(R.AssassinateShift(0.3, true, false), "ask", "no hold: wait for the lead")
+	T.eq(R.AssassinateShift(R.ASSASSINATE_SHIFT_LEAD, true, false), "cast", "lead: cast in any mode")
+	T.eq(R.AssassinateShift(0.06, true, false), "cast", "late but still on: cast")
+	-- Sniper unseen or a Scepter cast point: the time is not known, the projectile dodge stays.
+	T.eq(R.AssassinateShift(0.1, false, true), nil, "not known")
+	T.eq(R.AssassinateShift(nil, true, true), nil, "no time")
+	-- Past the landing by the grace: nothing.
+	T.eq(R.AssassinateShift(-R.ASSASSINATE_HOLD_GRACE, true, true), nil, "landed")
+	T.eq(R.AssassinateShift(-0.2, true, false), "cast", "inside the grace")
+	-- Every rank's shift (1 / 1.75 / 2.5 / 3.25s, datafeed hero 13) outlasts the held lead.
+	T.ok(R.PHASE_NOW_TTI < 1.0, "a rank 1 shift covers the lead")
+end)
+
+T.test("escape rules: a Phase Shift confirm from before her death is dropped (game 216, t=1916)", function()
+	local R = load()
+	T.eq(R.PhaseConfirmStale(53.17, true), true, "game 216: after=53.17 at respawn")
+	T.eq(R.PhaseConfirmStale(0.5, false), true, "dead")
+	T.eq(R.PhaseConfirmStale(R.PHASE_CONFIRM_AFTER, true), false, "the normal confirm time")
+	T.eq(R.PhaseConfirmStale(R.PHASE_CONFIRM_AFTER + 0.9, true), false, "a slow confirm still counts")
+	T.eq(R.PhaseConfirmStale(R.PHASE_CONFIRM_AFTER + R.PHASE_CONFIRM_STALE + 0.01, true), true, "stale")
+	T.eq(R.PhaseConfirmStale(nil, nil), false, "nothing read")
 end)

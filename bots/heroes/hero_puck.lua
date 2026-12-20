@@ -111,6 +111,22 @@ function X.ConfirmPhaseOrder()
 		return
 	end
 	local now = DotaTime()
+	-- A confirm from before her death (EscapeRules.PhaseConfirmStale) is dropped: no order-failed, no dodge result=,
+	-- no hold released. [SHy-PUCK] phase order-confirm-drop why=stale|dead after= cast-why=, once per dropped order.
+	if EscapeRules.PhaseConfirmStale(now - pending.at, bot:IsAlive()) then
+		bot._phaseConfirm = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUCK] t=%.0f puck phase order-confirm-drop why=%s after=%.2f cast-why=%s",
+				now,
+				bot:IsAlive() and "stale" or "dead",
+				now - pending.at,
+				tostring(pending.why)
+			)
+		)
+		return
+	end
 	local active = bot:IsChanneling() and bot:GetCurrentActiveAbility() or nil
 	local shifted = bot:HasModifier("modifier_puck_phase_shift")
 		or active ~= nil and not active:IsNull() and active:GetName() == "puck_phase_shift"
@@ -1482,6 +1498,10 @@ function X.PhaseDodgeThreat()
 	if tracking ~= nil and (tti == nil or tracking.tti < tti) then
 		tti, spell, src = tracking.tti, tostring(tracking.name), tostring(tracking.src)
 	end
+	-- The timed Assassinate shift (X.ConsiderPhaseShift, why=dodge-assassinate): the shot's time left from the mark.
+	if X.phaseWhy == "dodge-assassinate" and X.phaseShotLeft ~= nil and (tti == nil or X.phaseShotLeft < tti) then
+		tti, spell, src = X.phaseShotLeft, "sniper_assassinate", "mark"
+	end
 	return tti, spell, src
 end
 -- When Sniper's Assassinate mark appeared on her (bot._assassinateMarkAt; nil without it), from every think
@@ -1514,6 +1534,17 @@ function X.AssassinateShotLeft()
 	local markAt = bot._assassinateMarkAt or DotaTime()
 	local left = EscapeRules.AssassinateShotLeft(DotaTime() - markAt, castPoint, sniperDist, nil)
 	return left, sniperDist or -1, castPoint
+end
+-- The timed Assassinate shift's step (EscapeRules.AssassinateShift: "cast", "ask" or nil), the shot's time left and
+-- Sniper's distance (-1: not seen). Known only with Sniper seen and the plain 2s cast point (no Scepter).
+function X.AssassinateShiftStep()
+	if not bot:HasModifier("modifier_sniper_assassinate") then
+		return nil, nil, -1
+	end
+	local left, dist, castPoint = X.AssassinateShotLeft()
+	local known = dist >= 0 and castPoint == EscapeRules.ASSASSINATE_CAST_POINT
+	local held = bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
+	return EscapeRules.AssassinateShift(left, known, held), left, dist
 end
 -- (live game 5037a70) Sniper's Assassinate is on her (its 2s cast point; the modifier the dodge-will-cast rule
 -- reads): Phase Shift is kept for the shot (why=dodge-projectile), so no other shift and no Phase-Orb escape spends
@@ -2168,8 +2199,15 @@ function X.AskDodgeHold()
 			tti, spell = threat.tti, tostring(threat.name)
 		end
 	end
+	local askWhy = casting and "cast" or "projectile"
 	if not EscapeRules.AskDodgeHold(casting, tti) then
-		return
+		-- (game 216, t=882) Assassinate due within ASSASSINATE_ASK_AHEAD of its timed shift (EscapeRules.AssassinateShift):
+		-- the hold is asked for so the shift goes out under it (why=assassinate, tti= the shot's time left).
+		local okShot, shotStep, shotLeft, shotDist = pcall(X.AssassinateShiftStep)
+		if not okShot or shotStep == nil then
+			return
+		end
+		askWhy, spell, tti, dist = "assassinate", "sniper_assassinate", shotLeft, shotDist
 	end
 	if bot._phaseHoldAskUntil == nil or now > bot._phaseHoldAskUntil then
 		bot._phaseHoldAskAt = now
@@ -2178,7 +2216,7 @@ function X.AskDodgeHold()
 			string.format(
 				"[SHy-PUCK] t=%.0f phase hold-ask why=%s spell=%s dist=%d tti=%.2f mode=%d",
 				now,
-				casting and "cast" or "projectile",
+				askWhy,
 				spell,
 				dist,
 				tti or -1,
@@ -2245,40 +2283,49 @@ function X.SkillsComplement()
 	if dodgeWant ~= nil and (not canCast or DotaTime() - dodgeWant.at > 0.6) then
 		pcall(X.LogPhaseDodge, dodgeWant, "late", canCast and "expired" or "cant-cast")
 	end
+	-- The timed Assassinate shift is due (EscapeRules.AssassinateShift "cast"): it goes before the tower walk, the
+	-- tower hops and the jaunts below, each of which returns with its own order and would push the shift past the
+	-- shot (game 216, t=881-882: she was under the Dire top T1 when the shot came).
+	local okDue, dueStep = pcall(X.AssassinateShiftStep)
+	local shotDue = canCast and okDue and dueStep == "cast" and phaseShiftAbility:IsFullyCastable()
 	-- An enemy tower hitting her: out of its range first, even silenced (a walk needs no spell).
-	local okT, towerActed = pcall(X.TowerEscape, canCast)
-	if not okT then
-		X.LogStepError("TowerEscape", towerActed)
-	elseif towerActed then
-		return
+	if not shotDue then
+		local okT, towerActed = pcall(X.TowerEscape, canCast)
+		if not okT then
+			X.LogStepError("TowerEscape", towerActed)
+		elseif towerActed then
+			return
+		end
 	end
 	if not canCast then
 		return
 	end
 	pcall(X.AskDodgeHold)
-	local okTj, towerJaunted = pcall(X.TowerOrbJaunt)
-	if not okTj then
-		X.LogStepError("TowerOrbJaunt", towerJaunted)
-	elseif towerJaunted then
-		return
-	end
-	local okHop, hopped = pcall(X.TowerHop, canCast)
-	if not okHop then
-		X.LogStepError("TowerHop", hopped)
-	elseif hopped then
-		return
-	end
-	local okE, exitJaunted = pcall(X.ExitOrbJaunt)
-	if okE and exitJaunted then
-		return
-	end
-	local okJ, jaunted = pcall(X.DangerJaunt)
-	if okJ and jaunted then
-		return
-	end
-	local okS, siphonOrder = pcall(X.ConsiderSiphonEscape)
-	if okS and siphonOrder then
-		return
+	if not shotDue then
+		local okTj, towerJaunted = pcall(X.TowerOrbJaunt)
+		if not okTj then
+			X.LogStepError("TowerOrbJaunt", towerJaunted)
+		elseif towerJaunted then
+			return
+		end
+		local okHop, hopped = pcall(X.TowerHop, canCast)
+		if not okHop then
+			X.LogStepError("TowerHop", hopped)
+		elseif hopped then
+			return
+		end
+		local okE, exitJaunted = pcall(X.ExitOrbJaunt)
+		if okE and exitJaunted then
+			return
+		end
+		local okJ, jaunted = pcall(X.DangerJaunt)
+		if okJ and jaunted then
+			return
+		end
+		local okS, siphonOrder = pcall(X.ConsiderSiphonEscape)
+		if okS and siphonOrder then
+			return
+		end
 	end
 	isGoingOnSomeone = Fu.IsGoingOnSomeone(bot)
 	isRetreating = Fu.IsRetreating(bot)
@@ -2316,7 +2363,9 @@ function X.SkillsComplement()
 	end
 	-- A close dodge casts in this think only once the hold is up, or when the hit is too close to wait
 	-- (EscapeRules.PhaseDodgeNow); the hold was asked for when the stun was first seen (X.AskDodgeHold).
+	-- The timed Assassinate shift goes in this think: its rule already waited for the lead or the hold.
 	local castNow = EscapeRules.PhaseDodgeNow(dodgeTti, bot:GetActiveMode() == outpostMode)
+		or phaseShiftDesire > 0 and X.phaseWhy == "dodge-assassinate"
 	-- What was left of the last think's hold ask, before this think renews it (the cast line's ask-left=).
 	local askLeft = bot._phaseWantHoldUntil ~= nil and bot._phaseWantHoldUntil - DotaTime() or -1
 	if phaseShiftDesire > 0 and not castNow then
@@ -3342,6 +3391,16 @@ function X.ConsiderPhaseShift()
 			X.phaseWhy = "dodge-will-cast"
 			return BOT_ACTION_DESIRE_HIGH
 		end
+	end
+	-- (game 216, t=882) Assassinate on her, its landing time known: the shift goes ASSASSINATE_SHIFT_LEAD before it
+	-- (EscapeRules.AssassinateShift), not when the projectile is first seen (at 423 units it flies 0.17s).
+	-- X.phaseShotLeft is the dodge's tti (X.PhaseDodgeThreat, src=mark).
+	X.phaseShotLeft = nil
+	local okShot, shotStep, shotLeft = pcall(X.AssassinateShiftStep)
+	if okShot and shotStep == "cast" then
+		X.phaseWhy = "dodge-assassinate"
+		X.phaseShotLeft = shotLeft
+		return BOT_ACTION_DESIRE_HIGH
 	end
 	if X.HoldPhaseForAssassinate("shift") then
 		return BOT_ACTION_DESIRE_NONE

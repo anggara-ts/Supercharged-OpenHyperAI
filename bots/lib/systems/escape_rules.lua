@@ -709,5 +709,38 @@ function EscapeRules.HoldPhaseForShot(hp, loss, left)
 	end
 	return true, "survives", ttd
 end
+-- The timed Assassinate shift (game 216, t=880-882): the hold said left=1.97 with Sniper at 423, so the shot flew
+-- 423 / 2500 = 0.17s, and the projectile dodge (seen in flight) first saw it at tti=0.06, in Valve's retreat mode
+-- with no hold. The mark tells when the shot lands (AssassinateShotLeft), so the shift goes by that time instead:
+-- "cast" once left is ASSASSINATE_SHIFT_LEAD or less (any mode), or PHASE_NOW_TTI or less with the outpost hold up;
+-- "ask" (ask for the hold) from ASSASSINATE_ASK_AHEAD before that, about one outpost desire read (every ~0.33s);
+-- nil otherwise. known: Sniper is seen (his distance is read) and the cast point is the plain 2s. With Aghanim's
+-- Scepter the game files give scepter_cast_point 0.5 (npc_dota_hero_sniper.txt, 2026-12-11) without saying whether
+-- it replaces the 2s or comes off it; a wrong guess would shift a second early and a rank 1 shift (1s) would end
+-- before the shot, so a Scepter Sniper keeps the projectile dodge only. A shift lasts 1 / 1.75 / 2.5 / 3.25s
+-- (datafeed hero 13), so a 0.25-0.35s lead is covered at every rank. Nothing once the shot should have landed
+-- (ASSASSINATE_HOLD_GRACE ago).
+EscapeRules.ASSASSINATE_SHIFT_LEAD = 0.25
+EscapeRules.ASSASSINATE_ASK_AHEAD = 0.5
+function EscapeRules.AssassinateShift(left, known, held)
+	if known ~= true or left == nil or left + EscapeRules.ASSASSINATE_HOLD_GRACE <= 0 then
+		return nil
+	end
+	if left <= EscapeRules.ASSASSINATE_SHIFT_LEAD or (held == true and left <= EscapeRules.PHASE_NOW_TTI) then
+		return "cast"
+	end
+	if left <= EscapeRules.ASSASSINATE_SHIFT_LEAD + EscapeRules.ASSASSINATE_ASK_AHEAD then
+		return "ask"
+	end
+	return nil
+end
+-- A Phase Shift order's confirm (hero_puck.lua X.ConfirmPhaseOrder) that is older than PHASE_CONFIRM_AFTER + this is
+-- from before a death (her think does not run while she is dead): dropped, not read as a failed order. Game 216,
+-- t=1863: the order went out, she died to Roshan in that second, and at t=1916 (respawned) the confirm printed
+-- `order-failed why=other after=53.17`.
+EscapeRules.PHASE_CONFIRM_STALE = 1.0
+function EscapeRules.PhaseConfirmStale(age, alive)
+	return alive == false or (age or 0) > EscapeRules.PHASE_CONFIRM_AFTER + EscapeRules.PHASE_CONFIRM_STALE
+end
 
 return EscapeRules
