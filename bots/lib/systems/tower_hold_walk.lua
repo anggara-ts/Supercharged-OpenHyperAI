@@ -14,8 +14,10 @@
 -- Lines ([SHy-RETREAT]):
 --   tower-hold-skip why=enemy-tower   once per walk-out: Valve's retreat path is not used inside the reach
 --   tower-hold-walk-stall             when the walk switches to the direct move
---   tower-hold-walk-end why=out|hold-end|mode|fell|death|replaced   closer= is how far the bot got closer to the
---                                     tower after the start (startDist - minDist): near 0 when the walk-out works
+--   tower-hold-walk-end why=out|hold-end|mode|fell|death|replaced|finish   closer= is how far the bot got closer to
+--                                     the tower after the start (startDist - minDist): near 0 when the walk-out works;
+--                                     finish: the bot hits the tower instead (TowerHoldWalk.TryFinish)
+--   finish-over=tower-hold            the tower falls to this bot's own hit or two (TowerHoldWalk.TryFinish)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
@@ -171,8 +173,14 @@ function TowerHoldWalk.TryFinish(bot, hold, tower)
 				allies = allies + 1
 			end
 		end
+		-- No Glyph and no backdoor protection (its damage cut has no value in the game data, so the hit count would be
+		-- wrong; the same modifiers as push.lua's Push.HasBackdoorProtect and lane_strategy.lua).
 		local finish = {
-			attackable = Fu.CanBeAttacked(tower) and not tower:HasModifier("modifier_fountain_glyph"),
+			attackable = Fu.CanBeAttacked(tower)
+				and not tower:HasModifier("modifier_fountain_glyph")
+				and not tower:HasModifier("modifier_backdoor_protection")
+				and not tower:HasModifier("modifier_backdoor_protection_in_base")
+				and not tower:HasModifier("modifier_backdoor_protection_active"),
 			towerHp = tower:GetHealth(),
 			towerHpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
 			hitDamage = perHit,
