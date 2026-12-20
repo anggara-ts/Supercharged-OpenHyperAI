@@ -13934,6 +13934,9 @@ function ItemUsageThink()
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
 	pcall(Usage.DumpBotApi)
+	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
+	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/human_objective_probe").Tick, bot)
 	pcall(Usage.DumpHeroAbilities)
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
@@ -13949,6 +13952,14 @@ function ItemUsageThink()
 	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
 	if okWatcher and watcherHold then
+		PartEnd("watchers", tWatch)
+		_perfDone()
+		return
+	end
+	-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial; nothing while it is off): [SHy-OUTPOST]
+	-- native-* logs and the stalled-visit rescue. No item order while the bot channels a capture.
+	local okOutpost, outpostHold = pcall(require(GetScriptDirectory() .. "/lib/systems/outpost_native").Observe, bot)
+	if okOutpost and outpostHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()
 		return
