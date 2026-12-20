@@ -99,9 +99,57 @@ local isGoingOnSomeone
 local isRetreating
 local isAttacking
 local mpRatio
+-- The Phase Shift order's outcome, read a frame or more after it (EscapeRules.PhaseOrderStarted: its cooldown runs,
+-- or she is invulnerable or channelling). A dodge's [SHy-PUCK] phase dodge result= line is printed then, not at the
+-- order (game 215, t=3695: result=cast at the order, but Riki's Smoke Screen silenced her right after it, the probe
+-- read cd=0.0 invuln=false, and she was hooked and died 4s later). An order not started PHASE_CONFIRM_AFTER after it
+-- failed: [SHy-PUCK] phase order-failed why=silenced|stunned|hexed|other after= cast-why= mode= hp=, the dodge
+-- prints result=failed, and the holds are released, so no mode is held still for a shift that is not on.
+function X.ConfirmPhaseOrder()
+	local pending = bot._phaseConfirm
+	if pending == nil then
+		return
+	end
+	local now = DotaTime()
+	local active = bot:IsChanneling() and bot:GetCurrentActiveAbility() or nil
+	local shifted = bot:HasModifier("modifier_puck_phase_shift")
+		or active ~= nil and not active:IsNull() and active:GetName() == "puck_phase_shift"
+	if EscapeRules.PhaseOrderStarted(phaseShiftAbility:GetCooldownTimeRemaining(), bot:IsInvulnerable(), shifted) then
+		bot._phaseConfirm = nil
+		if pending.dodge ~= nil then
+			X.LogPhaseDodge(pending.dodge, nil, pending.how, pending.waited)
+		end
+		return
+	end
+	if now - pending.at < EscapeRules.PHASE_CONFIRM_AFTER then
+		return
+	end
+	bot._phaseConfirm = nil
+	local why = EscapeRules.PhaseOrderFailWhy(bot:IsSilenced(), bot:IsStunned(), bot:IsHexed())
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f phase order-failed why=%s after=%.2f cast-why=%s mode=%d hp=%.2f",
+			now,
+			why,
+			now - pending.at,
+			tostring(pending.why),
+			bot:GetActiveMode(),
+			Fu.GetHP(bot)
+		)
+	)
+	if pending.dodge ~= nil then
+		X.LogPhaseDodge(pending.dodge, "failed", tostring(pending.how) .. "/" .. why, pending.waited)
+	end
+	-- Only this order's hold: a newer order has its own confirm.
+	if bot._phaseOrderAt == pending.at then
+		X.ReleasePhaseHold()
+	end
+end
 -- Diagnostic (#15): Phase Shift is channelled (game files: DOTA_ABILITY_BEHAVIOR_CHANNELLED), so any new order ends
 -- it. Does Puck stay shifted for the full duration, or does the next mode order cut it short? One line per shift.
 function X.TrackPhaseShift()
+	pcall(X.ConfirmPhaseOrder)
 	if bot._phaseProbeAt ~= nil and DotaTime() >= bot._phaseProbeAt then
 		local since = DotaTime() - (bot._phaseOrderAt or DotaTime())
 		-- Two probes inside the shift: 0.3s after the order and 0.15s before its end (duration 1 / 1.75 / 2.5 /
@@ -712,6 +760,7 @@ function X.ReleasePhaseHold()
 	bot._castHoldUntil = nil
 	bot._phaseOrderAt = nil
 	bot._phaseWantAt = nil
+	bot._phaseWantHoldUntil = nil
 	bot._phaseProbeAt = nil
 end
 -- Inside the shift (only CastHoldTick runs then). Two ways out, each once per shift:
@@ -1521,9 +1570,13 @@ end
 -- dodge. src: where the time to hit came from (measured | ability | default for a tracking projectile,
 -- linear-<src> for a skillshot, - when none).
 -- result=late: the cast went out after the hit time, or never (stunned first: cant-cast; threat gone: expired).
-function X.LogPhaseDodge(want, result, how)
-	bot._phaseDodgeWant = nil
-	local waited = DotaTime() - want.at
+-- result=failed: the order went out but the shift never started (X.ConfirmPhaseOrder; how=<how>/<why>).
+function X.LogPhaseDodge(want, result, how, waitedAtOrder)
+	if bot._phaseDodgeWant == want then
+		bot._phaseDodgeWant = nil
+	end
+	-- waitedAtOrder: the wait when the order went out (X.ConfirmPhaseOrder prints this a frame or more later).
+	local waited = waitedAtOrder or (DotaTime() - want.at)
 	result = result or EscapeRules.PhaseDodgeResult(waited, want.tti)
 	pcall(
 		print,
@@ -2073,10 +2126,11 @@ function X.TowerOrbJaunt()
 	return true
 end
 -- Ask for the outpost hold before a dodge Phase Shift (EscapeRules.AskDodgeHold): an enemy hero within the spell's
--- range + 200 casting a linear stun from DodgeRules.LINEAR while facing her (its cast point: Impale 0.3s, datafeed
--- hero 88), or a linear stun flying at her with tti under 1s. The hold (mode_outpost_generic.lua reads
--- bot._phaseHoldAskUntil) is then the active mode when the dodge casts (game 069, t=761 / 830: the dodge cast at
--- once in attack mode, the shift broke at 0.10s, Impale landed). The ask runs 0.3s past the last sight.
+-- range + 200 casting a linear stun or Meat Hook from DodgeRules.LINEAR (EscapeRules.AsksDodgeHold) while facing her
+-- (its cast point: Impale 0.3s, datafeed hero 88), or one flying at her with tti under 1s. The hold
+-- (mode_outpost_generic.lua reads bot._phaseHoldAskUntil) is then the active mode when the dodge casts (game 069,
+-- t=761 / 830: the dodge cast at once in attack mode, the shift broke at 0.10s, Impale landed). The ask runs 0.3s
+-- past the last sight.
 -- [SHy-PUCK] phase hold-ask why=cast|projectile spell= dist= tti= mode=, once per ask.
 function X.AskDodgeHold()
 	if not phaseShiftAbility:IsFullyCastable() then
@@ -2092,7 +2146,7 @@ function X.AskDodgeHold()
 			local enemyDist = GetUnitToUnitDistance(bot, enemyHero)
 			if
 				spec ~= nil
-				and spec.why == "stun"
+				and EscapeRules.AsksDodgeHold(spec.why)
 				and DodgeRules.ToolAnswers(spec, "cyclone")
 				and enemyDist <= spec.range + 200
 				and enemyHero:IsFacingLocation(bot:GetLocation(), 30)
@@ -2105,7 +2159,12 @@ function X.AskDodgeHold()
 	local tti = nil
 	if not casting then
 		local ok, threat = pcall(Fu.FindLinearProjectileIncoming, bot, phaseShiftAbility:GetCastPoint(), "cyclone")
-		if ok and type(threat) == "table" and type(threat.tti) == "number" and threat.spec.why == "stun" then
+		if
+			ok
+			and type(threat) == "table"
+			and type(threat.tti) == "number"
+			and EscapeRules.AsksDodgeHold(threat.spec.why)
+		then
 			tti, spell = threat.tti, tostring(threat.name)
 		end
 	end
@@ -2232,6 +2291,25 @@ function X.SkillsComplement()
 	-- their Think replaced the cast order. The outpost mode's hold (desire 1.5, Think gives no order) is asked for
 	-- first; the cast goes out once it is the active mode, or when the wait (EscapeRules.PhaseMaxWait) runs out.
 	local outpostMode = BOT_MODE_OUTPOST or 26
+	-- A why=hero wait from Valve's retreat mode keeps its decision once the hold it asked for is the active mode: the
+	-- hold turns Fu.IsRetreating off, and with it the reason (EscapeRules.KeepPhaseWant, game 215 t=3366/3871/4974).
+	local keptWant = false
+	if
+		phaseShiftDesire <= 0
+		and bot._phaseWantAt ~= nil
+		and phaseShiftAbility:IsFullyCastable()
+		and EscapeRules.KeepPhaseWant(
+			bot._phaseWantWhy,
+			bot._phaseWantMode,
+			BOT_MODE_RETREAT,
+			EscapeRules.PhaseWantFresh(DotaTime() - bot._phaseWantAt, bot._phaseWantMaxWait),
+			bot:GetActiveMode() == outpostMode
+		)
+	then
+		phaseShiftDesire = BOT_ACTION_DESIRE_HIGH
+		X.phaseWhy = bot._phaseWantWhy
+		keptWant = true
+	end
 	-- Game 064: two casts went out after the 0.2s wait in attack mode and broke at 0.1s; the outpost GetDesire had
 	-- last run 0.27-0.3s earlier (hold-left age=0.30/0.33, hold-desire=0.00), so the hold had not been asked yet.
 	-- The wait is EscapeRules.PhaseMaxWait: a dodge can't wait (the disjoint on cast is the point, 0.2s); a low-HP
@@ -2256,6 +2334,10 @@ function X.SkillsComplement()
 	local castNow = EscapeRules.PhaseDodgeNow(dodgeTti, bot:GetActiveMode() == outpostMode)
 	if phaseShiftDesire > 0 and not castNow then
 		local now = DotaTime()
+		-- The hold is asked for on every think of the wait (mode_outpost_generic.lua reads bot._phaseWantHoldUntil),
+		-- not only for 0.5s from its start: game 215, t=3366 / 3871 / 4974, the waits ran 0.57-0.67s and the last
+		-- desire read before each cast found the old 0.5s ask over (hold-desire=0.00).
+		bot._phaseWantHoldUntil = now + EscapeRules.PHASE_WANT_ASK
 		if
 			not EscapeRules.PhaseWantFresh(
 				bot._phaseWantAt ~= nil and now - bot._phaseWantAt or nil,
@@ -2321,7 +2403,7 @@ function X.SkillsComplement()
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUCK] t=%.0f phase cast hp=%.2f enemies=%d retreating=%s why=%s from-mode=%s mode=%d waited=%.2f outpost-age=%.2f via=%s max-wait=%.2f escape=%s orb-first=%s asked=%.2f",
+				"[SHy-PUCK] t=%.0f phase cast hp=%.2f enemies=%d retreating=%s why=%s from-mode=%s mode=%d waited=%.2f outpost-age=%.2f via=%s max-wait=%.2f escape=%s orb-first=%s asked=%.2f ask-left=%.2f kept=%s",
 				DotaTime(),
 				Fu.GetHP(bot),
 				#Fu.GetEnemiesNearLoc(bot:GetLocation(), 1000),
@@ -2337,13 +2419,25 @@ function X.SkillsComplement()
 				tostring(escapeShift),
 				orbFirst,
 				-- Seconds since the dodge hold was asked for (X.AskDodgeHold), -1 when it was not.
-				DotaTime() < (bot._phaseHoldAskUntil or -1) and DotaTime() - (bot._phaseHoldAskAt or DotaTime()) or -1
+				DotaTime() < (bot._phaseHoldAskUntil or -1) and DotaTime() - (bot._phaseHoldAskAt or DotaTime()) or -1,
+				-- What was left of the wait's hold ask (bot._phaseWantHoldUntil) as the order went out, -1 when none.
+				bot._phaseWantHoldUntil ~= nil and bot._phaseWantHoldUntil - DotaTime() or -1,
+				-- The wait's decision kept under the hold (EscapeRules.KeepPhaseWant).
+				tostring(keptWant)
 			)
 		)
-		if bot._phaseDodgeWant ~= nil then
-			pcall(X.LogPhaseDodge, bot._phaseDodgeWant, nil, castNow and "now" or "waited")
-		end
+		-- The dodge's result= is printed once the order is seen to start or fail (X.ConfirmPhaseOrder).
+		local castDodge = bot._phaseDodgeWant
+		bot._phaseDodgeWant = nil
+		bot._phaseConfirm = {
+			at = DotaTime(),
+			why = X.phaseWhy,
+			dodge = castDodge,
+			how = castNow and "now" or "waited",
+			waited = castDodge ~= nil and DotaTime() - castDodge.at or nil,
+		}
 		bot._phaseWantAt = nil
+		bot._phaseWantHoldUntil = nil
 		bot._phaseWantMode = nil
 		bot._phaseWantWhy = nil
 		bot._phaseWantEscape = nil

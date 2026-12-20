@@ -625,7 +625,47 @@ EscapeRules.DODGE_HOLD_TTI = 1.0
 function EscapeRules.AskDodgeHold(castingAtHer, tti)
 	return castingAtHer == true or (tti ~= nil and tti < EscapeRules.DODGE_HOLD_TTI)
 end
--- cast: the order went out before the hit time (or the time was unknown); late: after it.
+-- The linear spells (DodgeRules.LINEAR why=) whose dodge asks for the hold first: stuns, and Pudge's Meat Hook (why=hook,
+-- a pull into his team). Game 215: t=4897 and t=4960, two hook dodges cast at once with no hold asked (asked=-1.00),
+-- broken after 0.03-0.07s in farm and attack mode; only why=stun asked before.
+EscapeRules.HOLD_ASK_KINDS = { stun = true, hook = true }
+function EscapeRules.AsksDodgeHold(why)
+	return EscapeRules.HOLD_ASK_KINDS[why] == true
+end
+-- Keep a Phase Shift wait's decision once the hold it asked for is the active mode (game 215: t=3366, 3871, 4974).
+-- A why=hero shift wanted in Valve's retreat mode (her own Orb within 300, or Blink on its damage lockout) reads
+-- Fu.IsRetreating, which only Valve's retreat mode makes true. The hold took the frame, the reason went off, nothing
+-- cast; the ask ran out, the retreat mode came back and the wait's timeout cast the shift there (waited=0.57-0.67,
+-- via=timeout), which the retreat Think broke after 0.03-0.10s. A dodge or low-HP want reads the threat or her HP,
+-- not the mode, so it is not kept.
+-- How long one think of a wait keeps the hold asked for: past the next desire read (about every 0.33s, game 085
+-- [SHy-PERFSUM]: 961 outpost.GetDesire calls in 300s).
+EscapeRules.PHASE_WANT_ASK = 0.5
+function EscapeRules.KeepPhaseWant(wantWhy, wantMode, retreatMode, fresh, holdActive)
+	return fresh == true and holdActive == true and tostring(wantWhy) == "hero" and wantMode == retreatMode
+end
+-- Did the Phase Shift order start? Its cooldown runs from the cast (cast point 0.01, datafeed hero 13), and she is
+-- invulnerable or channelling inside it. Game 215, t=3695: the dodge printed result=cast at the order, but 0.3s later
+-- cd=0.0 invuln=false with Riki's Smoke Screen on her (it silenced her after the order), and she died 4s later.
+EscapeRules.PHASE_CONFIRM_AFTER = 0.15
+function EscapeRules.PhaseOrderStarted(cooldownLeft, invulnerable, shifted)
+	return (cooldownLeft or 0) > 0 or invulnerable == true or shifted == true
+end
+-- Why an order that did not start failed: silenced, stunned, hexed or other (replaced by another order).
+function EscapeRules.PhaseOrderFailWhy(silenced, stunned, hexed)
+	if silenced == true then
+		return "silenced"
+	end
+	if stunned == true then
+		return "stunned"
+	end
+	if hexed == true then
+		return "hexed"
+	end
+	return "other"
+end
+-- cast: the order went out before the hit time (or the time was unknown); late: after it. Printed once the order is
+-- seen to start (EscapeRules.PhaseOrderStarted); an order that did not start prints result=failed.
 function EscapeRules.PhaseDodgeResult(waited, tti)
 	if tti == nil or waited < tti then
 		return "cast"

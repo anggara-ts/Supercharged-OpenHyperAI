@@ -461,6 +461,7 @@ T.test("puck: the escape helpers run on the stub", function()
 		"ExitJauntReady",
 		"EscapeRiftWanted",
 		"AskDodgeHold",
+		"ConfirmPhaseOrder",
 		"ExitOrbJaunt",
 		"ConsiderIllusoryOrbRaw",
 		"CastHoldTick",
@@ -485,6 +486,43 @@ T.test("puck: the escape helpers run on the stub", function()
 	T.ok(okTick, "LowRiftTick: " .. tostring(errTick))
 	local okEnd, errEnd = pcall(X.FinishLowRift, "no-cast", "test")
 	T.ok(okEnd, "FinishLowRift: " .. tostring(errEnd))
+	-- Game 215 fix: an order's outcome is read once, whichever way it went.
+	local bot = GetBot()
+	local at = DotaTime() - 1
+	local dodge = { at = at, spell = "pudge_meat_hook", tti = 0.32, why = "dodge-linear", src = "linear-api" }
+	bot._phaseConfirm = { at = at, why = "dodge-linear", dodge = dodge, how = "now", waited = 0.17 }
+	local okConfirm, errConfirm = pcall(X.ConfirmPhaseOrder)
+	T.ok(okConfirm, "ConfirmPhaseOrder: " .. tostring(errConfirm))
+	T.eq(bot._phaseConfirm, nil, "read once")
+end)
+
+T.test("escape rules: the Phase Shift wait keeps its hold and its decision (game 215)", function()
+	local R = load()
+	T.eq(R.AsksDodgeHold("stun"), true, "a linear stun asks for the hold")
+	T.eq(R.AsksDodgeHold("hook"), true, "game 215 t=4897 / 4960: Meat Hook asks too")
+	T.eq(R.AsksDodgeHold("nuke"), false, "a nuke does not")
+	T.eq(R.AsksDodgeHold(nil), false, "no kind")
+	-- t=3366: a why=hero wait from the retreat mode (4), the hold (26) now the active mode.
+	T.eq(R.KeepPhaseWant("hero", 4, 4, true, true), true, "game 215 t=3366: kept under the hold")
+	T.eq(R.KeepPhaseWant("hero", 4, 4, true, false), false, "the hold not up: the wait goes on")
+	T.eq(R.KeepPhaseWant("hero", 4, 4, false, true), false, "an old wait is not kept")
+	T.eq(R.KeepPhaseWant("hero", 2, 4, true, true), false, "a wait from attack mode reads no retreat")
+	T.eq(R.KeepPhaseWant("dodge-linear", 4, 4, true, true), false, "a dodge reads the threat")
+	T.eq(R.KeepPhaseWant("low-hp-hit", 4, 4, true, true), false, "a low-HP shift reads her HP")
+	T.ok(R.PHASE_WANT_ASK > 0.34, "the ask outlives one desire read gap")
+end)
+
+T.test("escape rules: a Phase Shift order is confirmed before its dodge counts (game 215, t=3695)", function()
+	local R = load()
+	T.eq(R.PhaseOrderStarted(6.3, false, false), true, "the cooldown runs: cast")
+	T.eq(R.PhaseOrderStarted(0, true, false), true, "invulnerable: in the shift")
+	T.eq(R.PhaseOrderStarted(0, false, true), true, "channelling")
+	T.eq(R.PhaseOrderStarted(0.0, false, false), false, "game 215 t=3695: cd=0.0 invuln=false")
+	T.eq(R.PhaseOrderStarted(nil, nil, nil), false, "nothing read")
+	T.eq(R.PhaseOrderFailWhy(true, false, false), "silenced", "game 215 t=3695: Smoke Screen")
+	T.eq(R.PhaseOrderFailWhy(false, true, false), "stunned", "stunned")
+	T.eq(R.PhaseOrderFailWhy(false, false, true), "hexed", "hexed")
+	T.eq(R.PhaseOrderFailWhy(false, false, false), "other", "replaced by another order")
 end)
 
 T.test("escape rules: Phase Shift is held for Assassinate only while she outlives the shot (game 213)", function()

@@ -2355,8 +2355,11 @@ heroSpecificDesire["npc_dota_hero_puck"] = function()
 		-- active, so Valve's retreat / attack Think can no longer replace the order (game 055).
 		-- Also while a dodge hold is asked for (bot._phaseHoldAskUntil: a linear stun is being cast at her or flying at
 		-- her, hero_puck.lua X.AskDodgeHold), so the hold is up when the dodge casts (#36, game 069 t=761 / 830).
+		-- And on every think of the wait (bot._phaseWantHoldUntil, renewed by hero_puck.lua while the shift is still
+		-- wanted; game 215: waits of 0.57-0.67s outlived the 0.5s from the start, the read before the cast gave 0.00).
 		local wanted = bot._phaseWantAt ~= nil and DotaTime() - bot._phaseWantAt < 0.5
 			or DotaTime() < (bot._phaseHoldAskUntil or -1)
+			or bot._phaseWantHoldUntil ~= nil and DotaTime() < bot._phaseWantHoldUntil
 		if
 			wanted
 			or not hurt and orderAt ~= nil and DotaTime() - orderAt < holdFor
