@@ -3,9 +3,74 @@ local X = {}
 local bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_unit_rules")
+-- [SHy-ROAM] t= <hero> special-unit-cloud why=in-range|near|no-enemy|even desire= dist= range= hp=<left>/<max>
+-- allies= enemies=: the bot picked an enemy Zeus's Nimbus (#526), once per 5 s or when the rule changes.
+-- [SHy-ROAM] t= <hero> cloud-result gone=yes|no secs= hpFirst= hpLast= hpMax=: when that Nimbus is gone, or 10 s after
+-- the first pick. hpLast below hpFirst shows our hits landed; gone=yes well before its 30 s shows it was killed.
+function X.LogCloudPick(unit, desire, why, allies, enemies)
+	local now = DotaTime()
+	local pick = bot._cloudPick
+	if pick == nil or pick.unit ~= unit then
+		pick = { unit = unit, at = now, hpFirst = unit:GetHealth(), hpMax = unit:GetMaxHealth() }
+		bot._cloudPick = pick
+	end
+	pick.hpLast = unit:GetHealth()
+	if why == bot._cloudLogWhy and now < (bot._cloudLogAt or -99) then
+		return
+	end
+	bot._cloudLogWhy = why
+	bot._cloudLogAt = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-cloud why=%s desire=%.2f dist=%.0f range=%d hp=%d/%d allies=%d enemies=%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			desire,
+			GetUnitToUnitDistance(bot, unit),
+			bot:GetAttackRange(),
+			unit:GetHealth(),
+			unit:GetMaxHealth(),
+			allies,
+			enemies
+		)
+	)
+end
+function X.ThinkCloudResult()
+	local pick = bot._cloudPick
+	if pick == nil then
+		return
+	end
+	local unit = pick.unit
+	-- A handle of a removed unit may throw instead of reading dead: that counts as gone too.
+	local okAlive, alive = pcall(function()
+		return not unit:IsNull() and unit:IsAlive()
+	end)
+	local gone = unit == nil or not okAlive or not alive
+	if not gone and DotaTime() < pick.at + 10 then
+		return
+	end
+	bot._cloudPick = nil
+	if not gone then
+		pick.hpLast = unit:GetHealth()
+	end
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s cloud-result gone=%s secs=%.1f hpFirst=%d hpLast=%d hpMax=%d",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			gone and "yes" or "no",
+			DotaTime() - pick.at,
+			pick.hpFirst or -1,
+			pick.hpLast or -1,
+			pick.hpMax or -1
+		)
+	)
+end
 function X.GetDesire(thinkingBot)
 	-- bot was set after these four reads, so they described the previous caller (nil at first).
 	bot = thinkingBot
+	pcall(X.ThinkCloudResult)
 	-- Which rule set the desire, for team roam's outnumbered cap (the serpent ward escape is exempt: it is an escape).
 	bot._specialUnitWhy = nil
 	local hpRatio = Fu.GetHP(bot)
@@ -139,6 +204,26 @@ function X.GetDesire(thinkingBot)
 				end
 			end
 			if bot:GetTeam() ~= unit:GetTeam() then
+				-- Zeus's Nimbus (#526; maintainer, 2026-12-20: "bots do not try to destroy zeus nimbus. the priority is
+				-- similar to roshan banner"). Game data (datafeed hero_id=22, zuus_cloud): 30 s, a Lightning Bolt every
+				-- 2.5 s on enemies within 450, 8 hit pips, 125 gold. The Banner's desires below; the old rule (0.7 at
+				-- most, only when not outnumbered) left it alone. A melee bot walks into the 450 radius to hit it.
+				if string.find(unitName, "zeus_cloud") then
+					local cloudDesire, cloudWhy = 0, nil
+					if Fu.IsInRange(bot, unit, attackRange) then
+						cloudDesire, cloudWhy = 1, "in-range"
+					elseif Fu.IsInRange(bot, unit, attackRange + 200) then
+						cloudDesire, cloudWhy = RemapValClamped(hpRatio, 0.1, 0.9, 0, 0.96), "near"
+					elseif #nearbyEnemies == 0 then
+						cloudDesire, cloudWhy = RemapValClamped(hpRatio, 0.2, 0.9, 0, 0.9), "no-enemy"
+					elseif #alliesNearLoc >= #enemiesNearLoc then
+						cloudDesire, cloudWhy = RemapValClamped(hpRatio, 0.2, 0.9, 0, 0.7), "even"
+					end
+					if cloudDesire > 0 then
+						pcall(X.LogCloudPick, unit, cloudDesire, cloudWhy, #alliesNearLoc, #enemiesNearLoc)
+						return cloudDesire
+					end
+				end
 				if
 					string.find(unitName, "juggernaut_healing_ward")
 					or string.find(unitName, "roshans_banner")
@@ -246,14 +331,6 @@ function X.GetDesire(thinkingBot)
 						if not Fu.IsRunning(unit) or not Fu.IsInRange(bot, unit, 250) then
 							return 0.9
 						end
-					end
-				end
-				if string.find(unitName, "zeus_cloud") then
-					if #alliesNearLoc >= #enemiesNearLoc or #nearbyEnemies == 0 then
-						if isInAttackRange then
-							return 0.7
-						end
-						return RemapValClamped(hpRatio, 0.3, 0.9, 0, 0.65)
 					end
 				end
 				if string.find(unitName, "lone_druid_bear") or string.find(unitName, "npc_dota_brewmaster") then
