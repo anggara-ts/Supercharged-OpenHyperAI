@@ -24,12 +24,28 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   (+10 Eidolon attack speed) and Riki (+50 Smoke Screen radius). The talent's own `"value"` and `"bonus_<key>"` read 0
   (`talentValue=0.00 talentBonus=0.00` in every line), so a hero script adds nothing for the talent. Proven for flat
   links only; a percent link (Dawnbreaker's `"+80%"` hammer range and speed) is watched by `talent_watch.lua`.
+- **A bot's points from level 15** (#45, #488). Every hero with the attribute bonus (`special_bonus_attributes`) gets
+  no point at hero levels 15-17 and 19-22: the game puts those seven levels into the attribute bonus by itself, before
+  the script's next think (`[SHy-SKILL] level-up level=15 points=0 attr=1` ... `level=22 points=0 attr=7`, the same on
+  every hero in games 050-051 and 202-205). Points a bot still holds stay (`level=15 points=3 attr=1`). Invoker, who has
+  no attribute bonus, gets a point at each of those levels. So a bot sees 23 points: 1-14, 18 and 23-30.
+  Since 7.40 talents use their own talent points, at levels 10, 15, 20, 25 and 27-30 (patch notes, General Changes;
+  `https://www.dota2.com/datafeed/patchnoteslist?language=english` lists the versions). The game caps learned talents
+  at that count: a 7th talent at level 28 was refused with `points=1 canUpgrade=true` and learned at 29 (game 085).
+  **A bot cannot learn a talent without an ability point** (game 206): every one of the ten bots that reached level 15
+  ordered its due talent there with `GetAbilityPoints() == 0`, and the game refused all ten
+  (`[SHy-TALENT] rejected talent=... level=15 canUpgrade=true points=0`; Riki the same at 16). The same talents were
+  learned at once when a point came (level 23, `points=1`). So a bot pays an ability point for every talent, and the
+  level 15 and 20 talents wait for the next point (18, or 23-24) unless a point is held for them.
 - **`GetRoshanKillTime()` is not on the `DotaTime()` clock** (game 084, #12): it read about 195s ahead for both kills. The kill at t~2097 (Aegis claimed at t=2099) was counted from 2292, so the "11 minutes after the kill" call came at t=2952 (2292 + 660). The kill at t~3016 (Aegis claimed at t=3018) gave `[SHy-ROSH] seen-alive since-kill=406` at t=3617, so a kill time of 3211. That fits `GameTime()`, which also counts the time before the horn, but it is unverified. `Fu.GetRoshanKillTime()` (`bots/lib/general_utils/map_info.lua`) keeps the `DotaTime()` of the first read of a new value instead, and logs `[SHy-ROSH] kill-time raw= dota= game= rawAhead=` once per kill to settle it.
 - Item management beyond buy/sell: `ActionImmediate_DisassembleItem`, `ActionImmediate_SetItemCombineLock`, `ActionImmediate_SwapItems`.
 - Shrines and runes have their own orders: `Action_UseShrine`, `Action_PickUpRune` (plus Push/Queue). `GetOutpost`, `GetShrine`, `GetShrineCooldown`, `IsShrineHealing`, `GetNearbyShrines` are available.
+- **`GetBuybackCooldown()` is a ready-at time, not seconds left** (game 138, #420): it reads 0 before a hero's first buyback, then stays at one value until the next buyback: the `GameTime()` the buyback is ready (Necrophos bought back at t=3156 and read 3819 = 3156 + 480 s cooldown + 183 s `GameTime()` ahead of `DotaTime()`; three more heroes fit the same sum). Seconds left = max(0, value - `GameTime()`): `PurchaseRules.BuybackCooldownLeft` (`bots/lib/systems/purchase_rules.lua`); `[SHy-BUY] buyback-cd raw= game= left=` logs the reading.
 - **A mode file replaces Valve's mode whole, even without `Think`.** Game 063 (#141): a `mode_item_generic.lua` that defined only `GetDesire` won the item mode 3.5-5.3s at a time on the river bounties and water runes, and nothing was picked up (`[SHy-ITEMMODE] result ... picked=no`); Valve's item `Think` did not run behind it. The file was removed.
+- **The item think acts after the active mode's Think on a frame (inferred, not documented by Valve).** Code that moves a bot from `ItemUsageThink` overrides the mode's order of the same frame: game 206 (#371), Sniper's tower-deflect walk-out stood still for 12 s while push_tower_top logged `step=to-front` moves about 4000 north, and his distance from the tower never rose, so the mode's move did not win; the stall was the walk's own direct move into the trees. Game 064 (#165) is the counter-case: the last-hit overlay's attack from the item think was still replaced by the mode's next orders before the swing landed, so code that needs a few frames holds the mode Thinks (`OhaCastGuard` in `bots/lib/systems/global_overrides.lua`). A Valve-run mode Think (Valve's attack mode for heroes without our attack override, evasive maneuvers, item, roam) cannot be held from Lua.
 - **One script state per team, shared by `hero_selection.lua` and that team's bots.** Each team runs its own copy (both print `[SHy-MATCH] start` and each prints `game` once), so module tables are per team. Within a team, `hero_selection.lua` and the bot scripts get the same `require`d modules: in game 068 Radiant slot 1 (Puck) played pos 2 and slot 4 (Alchemist) pos 1, values that only `hero_selection.lua` writes into `Role.RoleAssignment` (the default is 1..5 by slot). The `!pos` swaps (#210) rely on this. A chat callback can get the other team's all-chat lines too, so a command handler must check the sender's team. Unverified: whether the `hero_selection.lua` chat callback still fires after the horn, and what one `InstallChatCallback` does to an earlier one in the same state.
 - **On a Dire team with a human, the `GetTeamPlayers` order is not the `GetTeamMember` slot order** (games 086 and 087, #222). The human had player ID 1 on Dire (bots 6-9). Our wrapped `GetTeamPlayers` (`bots/lib/systems/global_overrides.lua`) read `6,1,7,8,9`, the human second (`[SHy-MATCH] ... dire=zuus,marci,...`), while a `GetTeamMember(1..5)` loop listed the human first (`[SHy-DEFEND] tower-undefended ... bots=marci:...,zuus:...`). So `GetTeamMember(i)` is not the hero of `GetTeamPlayers(team)[i]` there: find a member by its own `IsBot()` / `GetPlayerID()`, as `human_orders.lua` does. Unverified: the engine's own `GetTeamPlayers` order before our wrapper reorders it, and whether code that keys `Role.RoleAssignment` or `!Xpos` by the `GetTeamPlayers` index pairs it with `GetTeamMember` anywhere.
+- **A handle method called with one argument more than it takes does not read** (#111, test game on test/next 63eb5ea). The human objective probe called every method as `unit[method](unit, nil)` and found no human, while plain `member:IsBot()` reads in the same game did (`[SHy-GLYPH] ... humans=1`). Its fallback then called `IsPlayerBot(nil)`, and the console printed `IsPlayerBot parameter 1: expected integer but got void.` 10 times every 5 s (2 teams x 5 slots per probe refresh), so `IsBot()` and `GetPlayerID()` both failed with the extra `nil`. Pass a method only the arguments it takes. `IsPlayerBot(nil)` prints that warning instead of raising, and does not read false. The failure of the extra argument is inferred from the warning rate; `[SHy-HUMAN] objective-probe-scan ... extraArg=` reads it directly in the next game with that build.
 - **Tested in 7.42 games (063-064):**
   - `Action_ClearActions(true)` stops an attack wind-up: 70 of 70 stops held (`[SHy-LH] cancel-result stopped=yes method=clear`, #157).
   - The time left on an enemy hero's `modifier_teleporting` counts down with the clock (`[SHy-ALCHEMIST] tp-left ... real=yes`, 4 of 4, #122/#166), so it is the real remaining TP time.
@@ -90,8 +106,13 @@ since #110. Issue #109.
   mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
   watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
   castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
-  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
-  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
+  replacement mode never sees it. **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
+  `Customize.Outpost_Native_Trial = true`).** It walked bots to the outposts (game 130: 163 visits, closest ~120),
+  but `GetAbilityByName("ability_capture")` was nil on every visit (`[SHy-OUTPOST] native-exit ... capture=nil
+  captureMax=nil`), the only `native-channel` lines were TP scrolls, and the end-of-match count was 0 outposts. So,
+  unlike the watcher's lamp, the capture ability never appears, and replacing the mode loses nothing.
+  Game files: `ability_capture` is a channelled unit-target ability, cast range 300, `base_capture_time` 6.0.
+  Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games
@@ -311,7 +332,8 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
 - An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
   the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
   hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
-  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to an out-of-range creep
+  creep in the tower's reach except siege creeps (#371: with only a siege creep the tower went back to the hero;
+  the bot walks out instead) and `Usage.StopDeflectChase` cancels the walk to an out-of-range creep
   0.15s after the order by timer + `creepDist` vs attack range (`Action_ClearActions`), not by `GetAttackTarget`:
   game 111 printed 107 `[SHy-AGGRO] tower-deflect-stop` lines, all `stopped=0` with `target=none` or `other` — the
   API does not expose that creep as the attack target during the brief walk. Lines: `[SHy-AGGRO] tower-deflect ...
