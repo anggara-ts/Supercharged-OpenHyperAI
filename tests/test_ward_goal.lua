@@ -203,3 +203,49 @@ T.test("ward goal: inside an enemy tower's reach", function()
 	T.eq(Goal.InTowerReach(5500, -3300, towers), 1, "inside")
 	T.eq(Goal.InTowerReach(6500, -3800, towers), nil, "outside")
 end)
+
+T.test("ward goal: a lane spot keeps its key while the lane front moves (game 213)", function()
+	-- Game 213, 43:40-43:46: Techies' mid lane spot moved from -2542,-2257 to -1745,-1528 and the hold read it as gone.
+	local Goal = Load()
+	local before = { location = { x = -2542, y = -2257 }, role = "lane", lane = "mid" }
+	local after = { location = { x = -1745, y = -1528 }, role = "lane", lane = "mid" }
+	T.eq(Goal.SpotKey(before), Goal.SpotKey(after), "one goal")
+	T.eq(Goal.SpotKey(after), "lane:mid", "keyed by the lane")
+	T.ok(Goal.SpotKey({ location = { x = 6634, y = -2533 }, role = "lane", lane = "bot" }) ~= "lane:mid", "other lane")
+	local hunt = { location = { x = 86, y = -3778 }, role = "hunt" }
+	T.eq(Goal.SpotKey(hunt), "86,-3778", "other spots by their point")
+end)
+
+T.test("ward goal: a held goal gets the walk margin, a new pick does not (game 213)", function()
+	local Goal = Load()
+	T.eq(Goal.WalkLimitFor(4000, false), 4000, "a new pick: the limit")
+	T.eq(Goal.WalkLimitFor(4000, true), 4000 + Goal.WALK_HOLD_MARGIN, "the goal walked: the margin")
+	T.ok(Goal.WALK_HOLD_MARGIN > 0 and Goal.WALK_HOLD_MARGIN <= 1000, "a small margin")
+end)
+
+T.test("ward goal: the first sentry spot walked keeps the sentry first past the 8 s hold (game 213)", function()
+	-- Game 213, Riki: sentry 2588,-1248 taken at 7:09 (observer past the walk limit), observer first again at 7:17.
+	local Goal = Load()
+	local state = Goal.NoteKind(nil, "sentry", 429, "2588,-1248")
+	for now = 430, 437 do
+		state = Goal.NoteKind(state, "sentry", now, "2588,-1248")
+	end
+	T.eq((Goal.KindOrder(state, 437)), "sentry", "7:17, the same sentry spot: sentry first")
+	for now = 438, 450 do
+		state = Goal.NoteKind(state, "sentry", now, "2588,-1248")
+	end
+	T.eq((Goal.KindOrder(state, 450)), "sentry", "still walking it at 7:30")
+	for now = 451, 459 do
+		state = Goal.NoteKind(state, "sentry", now, "2588,-1248")
+	end
+	T.eq((Goal.KindOrder(state, 458)), "sentry", "29 s")
+	T.eq((Goal.KindOrder(state, 459)), "observer", "the 30 s cap")
+	-- A run of sentry spots: the second one does not hold the observers off past 8 s.
+	local run = Goal.NoteKind(nil, "sentry", 100, "a")
+	run = Goal.NoteKind(run, "sentry", 104, "b")
+	T.eq((Goal.KindOrder(run, 106)), "sentry", "within 8 s")
+	run = Goal.NoteKind(run, "sentry", 109, "b")
+	T.eq((Goal.KindOrder(run, 109)), "observer", "a second sentry spot after 8 s: observer first")
+	-- Not walked for over 5 s: observer first.
+	T.eq((Goal.KindOrder(state, 466)), "observer", "idle")
+end)

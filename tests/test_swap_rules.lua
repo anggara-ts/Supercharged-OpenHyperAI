@@ -193,3 +193,69 @@ T.test("purchase: a missing Urn for a held Spirit Vessel recipe is bought as its
 	T.eq(#diadem, 1, "one entry for a Diadem")
 	T.eq(diadem[1], "item_diadem", "the Diadem")
 end)
+
+-- Game 213: Puck bought a low-mana Clarity into six main items and every pull of it was refused.
+T.test("swap rules: a Clarity or Dust is bought only for a main slot still free when it arrives (game 213)", function()
+	local R = rules()
+	T.eq(R.MainSlotFor(0, 0), false, "Puck 6:31: six main items, nothing stashed")
+	T.eq(R.MainSlotFor(1, 0), true, "one free main slot")
+	T.eq(R.MainSlotFor(1, 1), false, "the stashed item takes the free slot first")
+	T.eq(R.MainSlotFor(2, 1), true, "room for both")
+	T.eq(R.MainSlotFor(nil, nil), false, "no answer: no buy")
+end)
+
+T.test("swap rules: the park plan for a pull the engine undoes (game 213 trial)", function()
+	local R = rules()
+	-- Puck 6:55: Clarity in slot 6, Tango in slot 0, the other two backpack slots free: park the Tango in slot 8.
+	local slot, why = R.ParkSlot(6, "item_clarity", 0, "item_tango", { [6] = "item_clarity" })
+	T.eq(slot, 8, "the highest free backpack slot")
+	T.eq(why, nil, "no reason when it parks")
+	T.eq(R.ParkSlot(6, "item_clarity", 0, "item_tango", { [6] = "item_clarity", [8] = "item_branches" }), 7, "slot 7")
+	-- The pulled item's own slot is never the park slot.
+	T.eq(R.ParkSlot(8, "item_famango", 2, "item_gauntlets", { [8] = "item_famango" }), 7, "Huskar's lotus in 8")
+	-- No park: the backpack is full, or the out item is a branch (the swap wrapper refuses to park one).
+	local full = { [6] = "item_clarity", [7] = "item_dust", [8] = "item_famango" }
+	T.eq(select(2, R.ParkSlot(6, "item_clarity", 0, "item_tango", full)), "pack-full", "backpack full")
+	T.eq(select(2, R.ParkSlot(6, "item_clarity", 3, "item_branches", {})), "branch", "never a branch")
+	-- The plain swap works: an empty main slot, or an item the engine does not undo (a Mango).
+	T.eq(select(2, R.ParkSlot(6, "item_clarity", 4, nil, {})), "no-park", "empty main slot")
+	T.eq(select(2, R.ParkSlot(6, "item_enchanted_mango", 0, "item_tango", {})), "no-park", "mango")
+end)
+
+-- Game 213: Techies -1:29 and Warlock bought the Magic Wand's branch into the sixth main slot; the pregame ward then
+-- sent the grenade to the backpack.
+T.test("swap rules: a support's branch waits for the ward's slot while the grenade is in main (game 213)", function()
+	local R = rules()
+	-- Techies at -1:29: tango, grenade, branch, stick, faerie fire in main, one slot free, the wand's branch next.
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 1, 0, false), true, "pregame: waits")
+	T.eq(R.HoldBranchForGrenade(300, "item_branches", true, 5, 1, 0, false), true, "5:00: waits")
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 2, 0, false), false, "two free slots: buys")
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 2, 1, false), true, "one of them is the stash's")
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 1, 0, true), false, "the last part combines: buys")
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", false, 4, 1, 0, false), false, "grenade thrown: buys")
+	T.eq(R.HoldBranchForGrenade(720, "item_branches", true, 4, 1, 0, false), false, "from 12:00: buys")
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 2, 1, 0, false), false, "a core buys no wards")
+	T.eq(R.HoldBranchForGrenade(-89, "item_boots", true, 4, 1, 0, false), false, "other items are not held")
+end)
+
+T.test("grenade slot: the hold says why once a minute", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies", slot = 4 })
+	local Item = require(GetScriptDirectory() .. "/lib/systems/item")
+	local bot = GetBot()
+	bot.FindItemSlot = function(_, name)
+		return name == "item_blood_grenade" and 1 or -1
+	end
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, "item_branches", false, 4, 1, 0), true, "waits")
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, "item_branches", false, 4, 1, 0), true, "still waits")
+	local lines = 0
+	for _, printed in ipairs(T.stub.printed) do
+		if string.find(printed, "grenade-slot why=hold-branch item=branches free=1 stash=0 grenade=1", 1, true) then
+			lines = lines + 1
+		end
+	end
+	T.eq(lines, 1, "one line")
+	bot.FindItemSlot = function()
+		return 6
+	end
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, "item_branches", false, 4, 1, 0), false, "grenade in the backpack: buys")
+end)

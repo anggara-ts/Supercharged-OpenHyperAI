@@ -1226,6 +1226,32 @@ Item.GrenadeGuard = GrenadeGuard
 function Item.SwapOutValue(name)
 	return GrenadeGuard.Rules.SwapOutValue(name, DotaTime(), GetItemCost(name) or 0)
 end
+-- A Clarity or Dust buy has a main slot when it arrives (#15, game 213; swap_rules.lua MainSlotFor).
+function Item.MainSlotForBuy(hero)
+	return GrenadeGuard.Rules.MainSlotFor(Item.GetEmptyNonBackpackInventoryAmount(hero), Item.GetStashItemCount(hero))
+end
+-- The park trial for a pull the engine undoes (#15, game 213; swap_rules.lua ParkSlot): the backpack slot to move the
+-- main item in destSlot to, or nil and why. Besides ParkSlot's answers: "failed" (a park of this bot was undone this
+-- game: pull-check park-* result=reverted sets bot._parkPullFailed) and "wait" (one try per PARK_RETRY s per bot).
+Item.PARK_RETRY = 120
+function Item.ParkSlotForPull(hero, packSlot, destSlot)
+	local function NameIn(slot)
+		local item = hero:GetItemInSlot(slot)
+		return item ~= nil and not item:IsNull() and item:GetName() or nil
+	end
+	local packNames = { [6] = NameIn(6), [7] = NameIn(7), [8] = NameIn(8) }
+	local slot, why = GrenadeGuard.Rules.ParkSlot(packSlot, NameIn(packSlot), destSlot, NameIn(destSlot), packNames)
+	if slot == nil then
+		return nil, why
+	end
+	if hero._parkPullFailed then
+		return nil, "failed"
+	end
+	if DotaTime() < (hero._parkPullTried or -999) + Item.PARK_RETRY then
+		return nil, "wait"
+	end
+	return slot
+end
 function Item.GetMainInvLessValItemSlot(hero)
 	local lowestCost = 10000
 	local lowestSlot = -1

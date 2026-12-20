@@ -640,6 +640,11 @@ function GetDesireHelper()
 	-- kind's branch only gets the goal when this one has no spot, or its spot fails a check below.
 	local firstKind, secondKind = WardGoal.KindOrder(bot._wardKindGoal, DotaTime())
 	bot._wardKindMiss = nil
+	-- The goal before this desire: put back when neither kind takes a spot (#15, game 213, 30:32: Warlock's observer
+	-- missed for the walk limit and the sentry branch left its rejected pick, 6103 away, as the spot; the ward Think
+	-- still ran and walked it as `goal ... kind=sentry dist=6103`, and that kind went first in the next desire).
+	local spotBefore, kindBefore, switchBefore = wardSpot, wardSpotKind, bot._wardSwitch
+	local walkMiss = false
 	for _, tryKind in ipairs({ firstKind, secondKind }) do
 		local desire = nil
 		if tryKind == "observer" then
@@ -652,8 +657,33 @@ function GetDesireHelper()
 		end
 		-- Why the first kind tried gave nothing (the goal line's `miss=`).
 		bot._wardKindMiss = bot._wardKindMiss or (tryKind .. ":" .. tostring(WardMode.lastMiss or "?"))
+		walkMiss = walkMiss or WardMode.lastMiss == "walk-limit"
+	end
+	wardSpot, wardSpotKind, bot._wardSwitch = spotBefore, kindBefore, switchBefore
+	if walkMiss then
+		WardMode.LogNoGoal(bot._wardKindMiss, secondKind .. ":" .. tostring(WardMode.lastMiss or "?"))
 	end
 	return BOT_MODE_DESIRE_NONE
+end
+-- [SHy-WARD] no-goal: neither kind has a spot it can walk to and one missed for the walk limit (first= / second=: each
+-- kind and why) and the goal is left as it was (kept=). At most every 10 s per bot.
+function WardMode.LogNoGoal(firstMiss, secondMiss)
+	local now = DotaTime()
+	if now < (bot._wardNoGoalLogAt or -999) + 10 then
+		return
+	end
+	bot._wardNoGoalLogAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-WARD] t=%.0f %s no-goal first=%s second=%s kept=%s",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(firstMiss or "-"),
+			tostring(secondMiss or "-"),
+			wardSpot ~= nil and wardSpot.location ~= nil and WardGoal.SpotKey(wardSpot) or "-"
+		)
+	)
 end
 -- The observer branch of the ward desire: ABSOLUTE before the horn, VERYHIGH, or nil with WardMode.lastMiss saying why.
 function WardMode.ObserverDesire(observerInInventory, isHighGroundThreatened)
@@ -666,6 +696,9 @@ function WardMode.ObserverDesire(observerInInventory, isHighGroundThreatened)
 		wardSpot = WardMode.StickySpot("observer", observerSpots, Ward.GetClosestObserverWardSpot(bot, observerSpots))
 		wardSpotKind = "observer"
 		WardMode.lastMiss = WardMode.SpotMiss(wardSpot, isHighGroundThreatened)
+		if WardMode.lastMiss ~= nil then
+			WardMode.DropHold("observer", WardMode.lastMiss)
+		end
 		if WardMode.lastMiss == nil then
 			if DotaTime() < 0 and DotaTime() > (Fu.IsModeTurbo() and -45 or -60) then
 				return BOT_MODE_DESIRE_ABSOLUTE
@@ -688,6 +721,9 @@ function WardMode.SentryDesire(sentryInInventory, isHighGroundThreatened)
 		wardSpot = WardMode.StickySpot("sentry", sentrySpots, Ward.GetClosestSentryWardSpot(bot, sentrySpots))
 		wardSpotKind = "sentry"
 		WardMode.lastMiss = WardMode.SpotMiss(wardSpot, isHighGroundThreatened)
+		if WardMode.lastMiss ~= nil then
+			WardMode.DropHold("sentry", WardMode.lastMiss)
+		end
 		if WardMode.lastMiss == nil then
 			if DotaTime() > wardModeOffUntil + 1.0 then
 				return BOT_MODE_DESIRE_VERYHIGH
@@ -709,8 +745,28 @@ function WardMode.SpotMiss(spot, isHighGroundThreatened)
 	if isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(spot.location) then
 		return "high-ground"
 	end
-	if DotaTime() > 0 and GetUnitToLocationDistance(bot, spot.location) > Ward.WalkLimit(spot) then
-		return "walk-limit"
+	if DotaTime() > 0 then
+		local dist = GetUnitToLocationDistance(bot, spot.location)
+		local limit = Ward.WalkLimit(spot)
+		-- A held goal gets WardGoal.WALK_HOLD_MARGIN more (#15, game 213); StickySpot set holdKept for this spot.
+		local held = WardMode.holdKept == true and WardMode.holdSpot == spot
+		if dist > WardGoal.WalkLimitFor(limit, held) then
+			return "walk-limit"
+		end
+		if dist > limit and DotaTime() >= (bot._wardMarginLogAt or -999) + 10 then
+			bot._wardMarginLogAt = DotaTime()
+			pcall(
+				print,
+				string.format(
+					"[SHy-WARD] t=%.0f %s walk-margin kept spot=%s dist=%d limit=%d",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					WardGoal.SpotKey(spot),
+					math.floor(dist),
+					math.floor(limit)
+				)
+			)
+		end
 	end
 	return nil
 end
@@ -785,12 +841,15 @@ end
 -- changed = target changes in the last 10s (2 or more: the target flips).
 local function LogWardGoal()
 	if wardSpot == nil or wardSpot.location == nil then
+		bot._wardGoalLoc = nil
 		return
 	end
 	local loc = wardSpot.location
+	-- The spot this bot walks, for the other supports' Ward.AllyGoingTo (#15, game 213).
+	bot._wardGoalLoc = loc
 	bot._wardGoal = bot._wardGoal or {}
 	-- The kind walked goes first in the next desire (WardGoal.KindOrder).
-	bot._wardKindGoal = WardGoal.NoteKind(bot._wardKindGoal, wardSpotKind, DotaTime())
+	bot._wardKindGoal = WardGoal.NoteKind(bot._wardKindGoal, wardSpotKind, DotaTime(), WardGoal.SpotKey(wardSpot))
 	-- Keyed on the spot as written: ValidateSpot's walkable shift is not a change (game 128 t=723).
 	local due, changed = WardGoal.Step(bot._wardGoal, WardGoal.SpotKey(wardSpot), DotaTime())
 	if not due then
@@ -1350,6 +1409,9 @@ function WardMode.StickySpot(kind, spots, picked)
 	local now = DotaTime()
 	bot._wardHolds = bot._wardHolds or {}
 	local hold = bot._wardHolds[kind]
+	-- For SpotMiss (the walk margin) and DropHold: whether the spot returned is the hold kept from before, and the
+	-- hold this call replaced.
+	WardMode.holdKept, WardMode.holdSpot, WardMode.holdBefore = false, nil, hold
 	if picked == nil or picked.location == nil then
 		bot._wardHolds[kind] = nil
 		return picked
@@ -1394,9 +1456,31 @@ function WardMode.StickySpot(kind, spots, picked)
 		bot._wardHolds[kind] = hold
 	else
 		hold.seen = now
+		WardMode.holdKept = true
 	end
+	WardMode.holdSpot = use
 	bot._wardSwitch = hold.why
 	return use
+end
+-- The spot StickySpot returned failed a desire check (why: SpotMiss's answer; #15, game 213). A pick taken this think
+-- must not stay held, or a rejected pick holds off a closer valid one for HOLD_MIN (and would get the walk margin next
+-- think): a switch to a better spot goes back to the hold it replaced, a new or replacing pick is dropped. A kept hold
+-- is dropped only when it is now past the walk limit with the margin; an enemy closer to it or the high ground keeps
+-- it, as before.
+function WardMode.DropHold(kind, why)
+	local holds = bot._wardHolds
+	if holds == nil or holds[kind] == nil then
+		return
+	end
+	if WardMode.holdKept then
+		if why == "walk-limit" then
+			holds[kind] = nil
+		end
+	elseif holds[kind].why == "better" then
+		holds[kind] = WardMode.holdBefore
+	else
+		holds[kind] = nil
+	end
 end
 -- Drop the spots whose pre-horn walk passes a river power rune (#15, games 106 and 107; the rule and the evidence are in
 -- bots/lib/systems/ward_goal.lua PreHornRisk). Another spot may still be picked; with none left the bot stays out of

@@ -18,9 +18,29 @@ end
 
 -- A spot's key as written: spot.ping is the point before ValidateSpot's walkable shift (bots/mode_ward_generic.lua),
 -- so the shift (game 128, t=723: `spot-moved from=-4876,624 to=-4826,624`) is not counted as a new target.
+-- A lane spot (role "lane", bots/lib/systems/ward.lua LaneSpots) is keyed by its lane: it is a new table at a new point
+-- each time the lane front moves 900 or more, and that is the same goal moving, not a new one (#15, game 213, 43:40-43:46:
+-- Techies' lane spot moved from -2542,-2257 to -1745,-1528, its hold read as gone, and the goal flipped between the lane
+-- and a hunt spot 4 times in 6 s with switch=invalid).
 function WardGoal.SpotKey(spot)
+	if spot.role == "lane" and spot.lane ~= nil then
+		return "lane:" .. tostring(spot.lane)
+	end
 	local at = spot.ping or spot.location
 	return WardGoal.Key(at.x, at.y)
+end
+
+-- The walk limit for one spot (#15, game 213). A held goal (the spot the bot already walks, kept by the hold) gets
+-- WALK_HOLD_MARGIN more, so a goal taken near the limit is not dropped and taken again as the path bends (Riki's
+-- sentry goals at 7:09 and 9:37 were 3998 and 3983 away; a held goal up to 4600 away stays). A new pick still has to be within the
+-- limit, so the margin never takes a goal farther than the one dropped. The 600 is this rule's own choice (about 2 s
+-- of walking), not game data.
+WardGoal.WALK_HOLD_MARGIN = 600
+function WardGoal.WalkLimitFor(limit, held)
+	if held then
+		return limit + WardGoal.WALK_HOLD_MARGIN
+	end
+	return limit
 end
 
 -- Which ward kind the desire tries first (#15, game 128, t=723-730: Techies' goal went observer -4876,624 > sentry
@@ -31,24 +51,32 @@ end
 -- the observer goes first again (observers stay the first pick; a run of sentry spots can't hold it off). Inside one
 -- kind the spot hold (ShouldSwitch: HOLD_MIN, SWITCH_GAIN) decides. state: { kind, since, seen } from NoteKind.
 -- Returns the two kinds in order.
+-- Game 213: Riki took a sentry at 7:09 (observer spot past the walk limit) and the observer branch went first again 8 s
+-- later at 7:17, so the goal swapped kinds (the same at 9:37-9:45). Now the first sentry spot of the walk (state.firstKey)
+-- keeps the sentry first until KIND_HOLD_MAX while the bot walks that same spot; a second sentry spot does not, so a run
+-- of sentry spots still can't hold the observers off past HOLD_MIN. The 30 s cap is this rule's own choice (a 4000 walk
+-- takes about 13 s), not game data.
 WardGoal.KIND_GAP = 5
+WardGoal.KIND_HOLD_MAX = 30
 function WardGoal.KindOrder(state, now)
-	if
-		state ~= nil
-		and state.kind == "sentry"
-		and now - state.seen <= WardGoal.KIND_GAP
-		and now - state.since < WardGoal.HOLD_MIN
-	then
-		return "sentry", "observer"
+	if state ~= nil and state.kind == "sentry" and now - state.seen <= WardGoal.KIND_GAP then
+		local age = now - state.since
+		if
+			age < WardGoal.HOLD_MIN
+			or age < WardGoal.KIND_HOLD_MAX and state.key ~= nil and state.key == state.firstKey
+		then
+			return "sentry", "observer"
+		end
 	end
 	return "observer", "sentry"
 end
--- The kind walked this think (the ward Think); returns the state.
-function WardGoal.NoteKind(state, kind, now)
+-- The kind walked this think (the ward Think); key: SpotKey of the spot walked (optional). Returns the state.
+function WardGoal.NoteKind(state, kind, now, key)
 	if state == nil or state.kind ~= kind or now - state.seen > WardGoal.KIND_GAP then
-		return { kind = kind, since = now, seen = now }
+		return { kind = kind, since = now, seen = now, key = key, firstKey = key }
 	end
 	state.seen = now
+	state.key = key
 	return state
 end
 

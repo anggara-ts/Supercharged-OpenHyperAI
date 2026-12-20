@@ -48,6 +48,40 @@ function SwapRules.UndonePull(slotA, nameA, slotB, nameB)
 	return packName, mainName
 end
 
+-- A Clarity or Dust is bought only for a main slot that is still free when it arrives (#15, game 213): mainFree main
+-- slots are empty and stashed items ride out first on the courier and take them. Puck bought a low-mana Clarity into
+-- six main items at 6:31 (`bought clarity via=low-mana`); it went to the backpack and every pull was undone
+-- (`pull-skip item=clarity out=tango why=main-full` at 6:55, 7:25; `[SHy-MANA] ... issued=false` with mana 17-25%), and
+-- Sniper, Warlock and Riki repeated it 13-43 times. Returns true when the buy has a main slot.
+function SwapRules.MainSlotFor(mainFree, stashed)
+	return (mainFree or 0) > (stashed or 0)
+end
+
+-- A trial (#15, game 213), not proven: to bring a Clarity, Dust or a lotus out of the backpack into a full main
+-- inventory, first move the main item it replaces to a free backpack slot. The main slot is then empty, and a pull into
+-- an empty main slot stays; the engine also refills an empty main slot from the backpack by itself (games 133/134:
+-- `grenade-guard ... result=branch-back after=0.5` with only that branch in the backpack), so it may bring the pulled
+-- item without the second order, or bring the parked item back. The caller checks the result 1.5 s later
+-- (`pull-check park-* result=stuck|reverted`).
+-- packSlot/packName: the backpack item to pull; destSlot/destName: the main slot it goes to; packNames[6..8]: the
+-- backpack. Returns the backpack slot to park destName in (the highest free one, so the pulled item sits in a lower
+-- slot than the parked one), or nil and why: "no-park" (the plain swap works: an empty main slot or an item the engine
+-- does not undo), "branch" (the swap wrapper never parks an Iron Branch), "pack-full".
+function SwapRules.ParkSlot(packSlot, packName, destSlot, destName, packNames)
+	if SwapRules.UndonePull(packSlot, packName, destSlot, destName) == nil then
+		return nil, "no-park"
+	end
+	if destName == "item_branches" then
+		return nil, "branch"
+	end
+	for slot = 8, 6, -1 do
+		if slot ~= packSlot and (packNames == nil or packNames[slot] == nil) then
+			return slot
+		end
+	end
+	return nil, "pack-full"
+end
+
 -- Blood Grenade against Iron Branch (#15, games 130-132). An item that lands in a full main inventory (a purchase
 -- at the shop, a courier delivery) sent the grenade to the backpack, where it cannot be thrown, while two branches
 -- stayed in main: [SHy-ITEM] grenade-moved from=1 to=6 main=tango,ward_dispenser,branches,branches,magic_stick,...
@@ -112,6 +146,23 @@ function SwapRules.OneFewerBranch(list, isComposite)
 		end
 	end
 	return out, { slots = slots, branches = branches }
+end
+
+-- A support's Iron Branch waits for the ward's slot (#15, game 213). One branch fewer was not enough: the Magic Wand's
+-- branch was bought next (Techies -1:29 `bought branches via=plan for=magic_wand left=1`, Warlock the same), the main
+-- inventory was full with the grenade in it, and the pregame ward that came 30 s later sent the grenade to the
+-- backpack (Warlock -0:30 to 2:22, Techies -0:31 to 0:03 and again 0:40 to 1:30 with the second sentry). Before
+-- 12:00, a pos 4/5 holding the grenade in main does not buy a branch into its last free main slot (mainFree minus the
+-- stashed items that take one first), unless the branch is the last part of its item (lastPart: it combines at once
+-- and frees slots). The branch comes once the grenade is thrown or a slot frees. Returns true to wait.
+function SwapRules.HoldBranchForGrenade(now, itemName, grenadeInMain, position, mainFree, stashed, lastPart)
+	if itemName ~= "item_branches" or not grenadeInMain or lastPart then
+		return false
+	end
+	if (now or 0) >= SwapRules.GRENADE_KEEP_UNTIL or (position or 0) < 4 then
+		return false
+	end
+	return (mainFree or 0) - (stashed or 0) <= 1
 end
 
 return SwapRules

@@ -33,4 +33,34 @@ function GrenadeGuard.OpeningBuyList(buyList, isComposite, heroName)
 	return list
 end
 
+-- The buy routine's check before it buys itemName (SwapRules.HoldBranchForGrenade, game 213): true while a support's
+-- Iron Branch waits so the last free main slot stays for the ward. lastPart: the branch completes its item.
+-- position, mainFree, stashed: Fu.GetPosition, the empty main slots, the stash items (the caller reads them).
+-- [SHy-BUY] grenade-slot why=hold-branch once per 60 s per bot while it waits.
+function GrenadeGuard.HoldBranch(bot, itemName, lastPart, position, mainFree, stashed)
+	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
+	local grenadeInMain = grenadeSlot ~= nil and grenadeSlot >= 0 and grenadeSlot <= 5
+	if
+		not SwapRules.HoldBranchForGrenade(DotaTime(), itemName, grenadeInMain, position, mainFree, stashed, lastPart)
+	then
+		return false
+	end
+	if DotaTime() >= (bot._grenadeBranchHoldLogAt or -999) then
+		bot._grenadeBranchHoldLogAt = DotaTime() + 60
+		pcall(
+			print,
+			string.format(
+				"[SHy-BUY] t=%.0f %s grenade-slot why=hold-branch item=%s free=%d stash=%d grenade=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				(string.gsub(tostring(itemName), "^item_", "")),
+				mainFree or -1,
+				stashed or -1,
+				grenadeSlot or -1
+			)
+		)
+	end
+	return true
+end
+
 return GrenadeGuard

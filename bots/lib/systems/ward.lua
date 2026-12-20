@@ -1059,6 +1059,12 @@ function Ward.GetClosestSentryWardSpot(bot, spots)
 	return closestSpot
 end
 -- Another support already heading here would plant a second observer before the first exists.
+-- Two bots walking to the SAME spot (#15, game 213, 30:30-30:33): Warlock and Riki both took the bot lane spot
+-- 6634,-2533 (3215 and 3147 away), each then read the other as going there and dropped it, and both went for a spot past
+-- the walk limit. When the ally's own goal (ally._wardGoalLoc, set by the ward Think; the team's bots share one Lua
+-- state) is this spot, only the ally closer to it counts (equal: the lower player ID), so one of them keeps it. An ally
+-- walking to another spot near this one still blocks it, as before.
+Ward.SAME_GOAL_DIST = 300
 function Ward.AllyGoingTo(loc, gap)
 	local me = GetBot()
 	for i = 1, 5 do
@@ -1070,7 +1076,14 @@ function Ward.AllyGoingTo(loc, gap)
 			and ally._stack == nil -- stacking a camp in the ward mode (#229), not walking to a ward spot
 			and Fu.GetDistance(ally:GetExtrapolatedLocation(3), loc) <= gap
 		then
-			return true
+			local goal = ally._wardGoalLoc
+			if me == nil or goal == nil or Fu.GetDistance(goal, loc) > Ward.SAME_GOAL_DIST then
+				return true
+			end
+			local allyDist, myDist = GetUnitToLocationDistance(ally, loc), GetUnitToLocationDistance(me, loc)
+			if allyDist < myDist or allyDist == myDist and ally:GetPlayerID() < me:GetPlayerID() then
+				return true
+			end
 		end
 	end
 	return false

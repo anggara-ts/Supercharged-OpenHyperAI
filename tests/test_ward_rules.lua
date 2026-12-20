@@ -110,3 +110,26 @@ T.test("ward: sentry list while defending or pushing keeps one side, home check 
 	T.eq((Ward.SentryWant("hunt", false, false, true, false)), true, "pushing: their side")
 	T.eq((Ward.SentryWant("uber", true, false, true, false)), false, "pushing: not ours")
 end)
+
+-- Game 213, 30:30-30:33: Warlock and Riki both took the bot lane spot 6634,-2533 and each dropped it for the other.
+T.test("ward: of two supports walking to the same spot, the closer one keeps it (game 213)", function()
+	local Ward = ward()
+	local me = GetBot()
+	local ally = T.stub.teams[me:GetTeam()][me == T.stub.teams[me:GetTeam()][5] and 4 or 5]
+	local spot = Vector(6634, -2533, 0)
+	ally.GetActiveMode = function()
+		return BOT_MODE_WARD
+	end
+	ally._loc = Vector(6356, 602, 0) -- 3147 away
+	me._loc = Vector(6407, 674, 0) -- 3215 away
+	ally._wardGoalLoc = spot
+	-- The gap is wide enough here for the ally's (stubbed, not moving) position.
+	T.eq(Ward.AllyGoingTo(spot, 3500), true, "the ally is closer: this bot gives the spot up")
+	ally._loc = Vector(6600, 900, 0) -- 3433 away
+	T.eq(Ward.AllyGoingTo(spot, 3500), false, "this bot is closer: it keeps the spot")
+	-- An ally walking to another spot near this one still blocks it.
+	ally._wardGoalLoc = Vector(6000, -2000, 0)
+	T.eq(Ward.AllyGoingTo(spot, 3500), true, "another spot nearby")
+	ally._wardGoalLoc = nil
+	T.eq(Ward.AllyGoingTo(spot, 3500), true, "goal unknown: as before")
+end)
