@@ -16,6 +16,7 @@
 -- "take" (attack that hero). After a retreat of 0.5+ drops while a hero hits us or the read says leave, it is kept 2s
 -- (RetreatHold), so the bot does not walk back in every think.
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+local FogFight = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
 
 local DuelRules = {}
 
@@ -344,6 +345,21 @@ end
 -- whole LEAVE_KEEP (DuelRules.LeaveLift): the bot dies before the hold would run out.
 DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-loses"] = true }
 
+-- The fog count (#330, games 213 / 215; fog_fight_rules.lua): enemy heroes the team knows are near the target but
+-- that are not in the bot's duel list (seen farther out, last seen near, a cast reported near, gathered at the Roshan
+-- pit). Game 213 t=1733: Sniper `duel-team-stay target=bloodseeker toDie=4.7 allies=3` with all five Radiant heroes
+-- alive and four in sight at t=1735; Riki 0.69 -> 0.16 HP in a second, all three dead by t=1741. Game 215 t=4582:
+-- Pudge `duel-take why=team-wins target=wisp allies=2 toDie=39.7` beside Radiant's five at the Roshan pit, dead at
+-- t=4588. After the laning stage (the lane has its own lane-missing read), with fogOthers such heroes:
+--   fog-outnumbered  our fighting heroes (allies) fewer than the target and them: a leave, whatever the read
+--   fog-even         as many: a take read gives no verdict (no attack order into an even fight the read did not see)
+--   fog-loses        as many, and the read is lost: a leave (where it was a team stay)
+-- Not when the target dies within FOG_KILL_SECONDS (a kill that lands before the others can matter). Both leaves end a
+-- held take at once (Keep) and are lifted to LOW_DESIRE for their LEAVE_KEEP (LeaveLift): the bots that died in
+-- game 213 were in push_bot at 0.86, over the plain leave lift of 0.75. 2s is a choice, not game data.
+DuelRules.FOG_LEAVES = { ["fog-outnumbered"] = true, ["fog-loses"] = true }
+DuelRules.FOG_KILL_SECONDS = 2
+
 -- A gap frame (no hero hit in 2s, the held hero the only one near) that keeps a held take while the bot's measured
 -- toDie is under MEAS_DYING_SECONDS, outside the laning stage: a leave (why=meas-dying). Game 114 t=2269-2271: Outworld
 -- Destroyer (0.95 -> 0.82), Spirit Breaker (0.97 -> 0.86) and Ogre Magi printed `duel-gap held=take kept=take hit=false`
@@ -395,6 +411,22 @@ function DuelRules.Verdict(s)
 	end
 	if s.towerOnUs and not (toDie < toKill and not teamRead) then
 		return nil, "tower", toKill, toDie, burst, killAtk
+	end
+	-- The fog count (FOG_LEAVES above): outside the laning stage only.
+	local fogOthers = not s.laning and (s.fogOthers or 0) or 0
+	if fogOthers > 0 and toKill > DuelRules.FOG_KILL_SECONDS then
+		local foes = 1 + fogOthers
+		if (s.allies or 1) < foes then
+			return "leave", "fog-outnumbered", toKill, toDie, burst, killAtk
+		end
+		if (s.allies or 1) == foes then
+			if toKill <= toDie * DuelRules.TAKE_MARGIN then
+				return nil, "fog-even", toKill, toDie, burst, killAtk
+			end
+			if toDie < toKill then
+				return "leave", "fog-loses", toKill, toDie, burst, killAtk
+			end
+		end
 	end
 	if toKill <= toDie * DuelRules.TAKE_MARGIN then
 		return "take", team and "team-wins" or "wins", toKill, toDie, burst, killAtk
@@ -487,13 +519,18 @@ DuelRules.READ_MOVE = 0.3
 -- Keep a verdict: held { verdict, at, hp, target, toKill, toDie } from earlier, the new read (verdict, its why, its
 -- toKill and toDie; nil when there is no read). Returns the verdict to use, whether it is the held one, and why the
 -- held one was replaced (nil when kept or none was held): team-dying | meas-dying | meas-loses | expired | hp | target |
--- danger | kill-near. A new why=team-dying, meas-dying or meas-loses leave (DYING_LEAVES) replaces a held take or nil at
--- once: the hold would outlast the time the bot has left.
+-- danger | kill-near | fog-even. A new why=team-dying, meas-dying or meas-loses leave (DYING_LEAVES), or a
+-- fog-outnumbered or fog-loses leave (FOG_LEAVES), replaces a held take or nil at once: the hold would outlast the time
+-- the bot has left. A fog-even read (no verdict) ends a held take.
 function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
 	if held == nil or held.verdict == nil then
 		return verdict, false, nil
 	end
-	if DuelRules.DYING_LEAVES[why] and held.verdict ~= "leave" then
+	if (DuelRules.DYING_LEAVES[why] or DuelRules.FOG_LEAVES[why]) and held.verdict ~= "leave" then
+		return verdict, false, why
+	end
+	-- A fog-even read (see FOG_LEAVES) ends a held take at once: the take was read before the others were known.
+	if why == "fog-even" and held.verdict == "take" then
 		return verdict, false, why
 	end
 	if now - held.at > DuelRules.VERDICT_HOLD_SECONDS then
@@ -699,7 +736,7 @@ function DuelRules.LeaveLift(s)
 		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
-		if DuelRules.DYING_LEAVES[s.why] or DuelRules.LANE_LEAVES[s.why] then
+		if DuelRules.DYING_LEAVES[s.why] or DuelRules.FOG_LEAVES[s.why] or DuelRules.LANE_LEAVES[s.why] then
 			untilAt = s.now + DuelRules.LEAVE_KEEP
 			highUntil = untilAt
 		elseif (s.now or 0) < DuelRules.LANING_SECONDS then
@@ -883,6 +920,8 @@ function DuelRules.Read(bot)
 	end
 	cache = { at = now }
 	bot._duelRead = cache
+	-- The fogged-cast listener (fog_fight.lua, [SHy-FOGCAST]): installed once per team's Lua state.
+	pcall(FogFight.Ensure)
 	if not bot:IsAlive() or bot:IsIllusion() then
 		bot._duelHeld = nil
 		return nil, nil
@@ -1141,7 +1180,14 @@ function DuelRules.Read(bot)
 			end
 		end
 	end
+	-- The fog count (FOG_LEAVES): enemy heroes known near the target but not in the list above (fog_fight.lua).
+	local fog = nil
+	if laneBy == nil then
+		local okFog, known = pcall(FogFight.Known, target:GetLocation(), { [target:GetUnitName()] = true })
+		fog = okFog and known or nil
+	end
 	local verdict, why, toKill, toDie, burst, atk = DuelRules.Verdict({
+		fogOthers = fog ~= nil and fog.total or 0,
 		laning = laneBy ~= nil,
 		laneOthers = laneOthers,
 		enemiesNear = #enemies,
@@ -1216,13 +1262,38 @@ function DuelRules.Read(bot)
 			)
 		)
 	end
+	-- A take read the fog count turned into no verdict (why=fog-even, see FOG_LEAVES): every 3s per bot.
+	-- [SHy-FIGHT] t= <hero> duel-fog-skip why=fog-even target= hp= toKill= toDie= allies= kept= unseen= seen= src= fog=
+	-- unplaced=
+	if why == "fog-even" and now >= (bot._duelFogLogAt or -999) then
+		bot._duelFogLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d",
+				now,
+				Short(bot),
+				Short(target),
+				hp,
+				toKill or -1,
+				toDie or -1,
+				allies,
+				tostring(kept or "-"),
+				fog ~= nil and fog.unseen or 0,
+				fog ~= nil and fog.seen or 0,
+				fog ~= nil and fog.src or "-",
+				fog ~= nil and fog.heroes or "-",
+				fog ~= nil and fog.unplaced or 0
+			)
+		)
+	end
 	-- A lost read that the allies near the target turned into no verdict (would have been duel-leave): every 3s.
 	if why == "team" and kept == nil and now >= (bot._duelTeamLogAt or -999) then
 		bot._duelTeamLogAt = now + 3
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -1235,7 +1306,12 @@ function DuelRules.Read(bot)
 				toDieMeas or -1,
 				teamDpsMeas or -1,
 				burst or -1,
-				atk or -1
+				atk or -1,
+				fog ~= nil and fog.unseen or 0,
+				fog ~= nil and fog.seen or 0,
+				fog ~= nil and fog.src or "-",
+				fog ~= nil and fog.heroes or "-",
+				fog ~= nil and fog.unplaced or 0
 			)
 		)
 	end
@@ -1332,7 +1408,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d",
 					now,
 					Short(bot),
 					kept,
@@ -1351,7 +1427,12 @@ function DuelRules.Read(bot)
 					toDieMeas or -1,
 					teamDpsMeas or -1,
 					burst or -1,
-					atk or -1
+					atk or -1,
+					fog ~= nil and fog.unseen or 0,
+					fog ~= nil and fog.seen or 0,
+					fog ~= nil and fog.src or "-",
+					fog ~= nil and fog.heroes or "-",
+					fog ~= nil and fog.unplaced or 0
 				)
 			)
 		end

@@ -1046,3 +1046,86 @@ T.test("duel: the Aegis carrier keeps a near-even lost duel (Bloodseeker 70:25)"
 	local keepAt = string.find(src, "DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)", 1, true)
 	T.ok(aegisAt ~= nil and keepAt ~= nil and aegisAt < keepAt, "Read asks before the hold")
 end)
+
+-- #330 game 213/215 fix: the fog count (fog_fight_rules.lua). Enemy heroes known near the target but not in the
+-- bot's duel list end a team stay and a take.
+T.test("duel: game 213 Sniper t=1733, 3 of us and 2 more enemies last seen near: no team stay, no team take", function()
+	local R = rules()
+	-- Sniper on Bloodseeker: toKill 9.6, toDie 4.7 with 3 allies (the logged duel-team-stay).
+	local s = {
+		enemiesNear = 1,
+		myHealth = 470,
+		enemyDps = 100,
+		enemyHealth = 960,
+		myDps = 50,
+		allies = 3,
+		teamDps = 100,
+		hp = 0.98,
+	}
+	local verdict, why = R.Verdict(s)
+	T.eq(verdict, nil, "without the fog count: the logged team stay")
+	T.eq(why, "team")
+	-- Wisp and Puck last seen near 3s ago: 3 of us against 3.
+	s.fogOthers = 2
+	verdict, why = R.Verdict(s)
+	T.eq(verdict, "leave", "3 against 3, lost read: leave")
+	T.eq(why, "fog-loses")
+	-- Techies in sight farther out too: 3 against 4.
+	s.fogOthers = 3
+	verdict, why = R.Verdict(s)
+	T.eq(verdict, "leave")
+	T.eq(why, "fog-outnumbered")
+	-- A won team read with 3 against 3: no take.
+	s.fogOthers, s.teamDps = 2, 300
+	verdict, why = R.Verdict(s)
+	T.eq(verdict, nil, "3 against 3: no take")
+	T.eq(why, "fog-even")
+	s.fogOthers = nil
+	T.eq(select(2, R.Verdict(s)), "team-wins", "without the fog count: the take as before")
+	-- A target that dies within FOG_KILL_SECONDS is still taken.
+	s.fogOthers, s.enemyHealth, s.teamDps = 3, 100, 600
+	T.eq(select(2, R.Verdict(s)), "team-wins", "a kill in under 2s: take")
+	-- In the laning stage the fog count is not used (the lane has its own lane-missing read).
+	s.enemyHealth, s.teamDps, s.laning = 960, 100, true
+	T.ok(select(2, R.Verdict(s)) ~= "fog-loses" and select(2, R.Verdict(s)) ~= "fog-outnumbered", "lane: no fog")
+end)
+
+T.test("duel: game 215 Pudge t=4582, 2 of us beside Radiant's five: leave, lifted over the push", function()
+	local R = rules()
+	-- duel-take why=team-wins target=wisp toKill=11.5 toDie=39.7 allies=2.
+	local s = {
+		enemiesNear = 1,
+		myHealth = 3970,
+		enemyDps = 100,
+		enemyHealth = 1150,
+		myDps = 50,
+		allies = 2,
+		teamDps = 100,
+		hp = 1.0,
+	}
+	T.eq(select(2, R.Verdict(s)), "team-wins", "as logged")
+	s.fogOthers = 4
+	local verdict, why = R.Verdict(s)
+	T.eq(verdict, "leave")
+	T.eq(why, "fog-outnumbered")
+	-- The leave replaces a held take at once, and is lifted over push_bot 0.86.
+	local held = { verdict = "take", at = 4582, hp = 1.0, target = "wisp", toKill = 11.5, toDie = 39.7 }
+	T.eq(R.Keep(held, 4582.5, 1.0, "leave", "wisp", "fog-outnumbered", 11.5, 39.7), "leave", "held take replaced")
+	local lift =
+		R.LeaveLift({ verdict = "leave", why = "fog-outnumbered", now = 4582, hp = 1.0, toKill = 11.5, toDie = 39.7 })
+	T.ok(lift ~= nil and lift > 0.86, "lifted over push 0.86")
+	-- A fog-even read ends a held take too.
+	T.eq(R.Keep(held, 4582.5, 1.0, nil, "wisp", "fog-even", 11.5, 39.7), nil, "fog-even: the held take ends")
+end)
+
+T.test("duel: the duel lines carry the fog count, the read installs the fogged-cast probe", function()
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "duel-team-stay target=%s", 1, true) ~= nil)
+	local _, n = string.gsub(src, "unseen=%%d seen=%%d src=%%s fog=%%s unplaced=%%d", "")
+	T.eq(n, 3, "duel-team-stay, duel-take/leave and duel-fog-skip")
+	T.ok(string.find(src, "pcall(FogFight.Ensure)", 1, true) ~= nil, "the probe is installed from the read")
+	local fog = T.read("bots/lib/systems/fog_fight.lua")
+	T.ok(string.find(fog, "[SHy-FOGCAST]", 1, true) ~= nil)
+	T.ok(string.find(fog, "AddCastListener", 1, true) ~= nil, "the shared cast callback")
+	T.ok(string.find(fog, "InstallCastCallback", 1, true) == nil, "no second cast callback")
+end)

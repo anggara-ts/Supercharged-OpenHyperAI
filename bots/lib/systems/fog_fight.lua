@@ -1,0 +1,191 @@
+-- The bot API side of fog_fight_rules.lua (#330, #325): enemy heroes near a fight that the team knows of but does not
+-- see in its hero list, and a probe of the enemy casts the cast callback reports while the caster is out of sight.
+--
+-- Probe (log only, answers "does the API place a fogged caster?"): for each enemy hero cast reported by the shared cast
+-- callback (EnemySpells.AddCastListener; one callback per team's Lua state, never a second one) while that hero is not
+-- in our team's sight (its handle nil / null, or CanBeSeen() false), one line per caster every FOGCAST_EVERY seconds:
+--   [SHy-FOGCAST] t= <our team> caster= spell= loc=<x,y|-> locVisible=yes|no|- casterPos=<x,y|-> casterRead=ok|null|err
+--                 nearOurs=<distance from loc (else casterPos) to our nearest hero|-> lastSeen=<s ago|-> skipped=N
+--   skipped: fogged casts of that caster not printed since its last line.
+-- The same cast is kept (FogFight.casts) for the fight count (FogFight.Known, the cast-vis / cast-fog sources).
+local FogFightRules = require(GetScriptDirectory() .. "/lib/systems/fog_fight_rules")
+
+local FogFight = {}
+
+FogFight.FOGCAST_EVERY = 3
+
+local installed = false
+local ourTeam = nil
+FogFight.casts = {} -- hero name -> { at, spell, loc, locVisible, casterPos }
+local logState = {} -- hero name -> { at, skipped }
+
+local function Xy(loc)
+	if not FogFightRules.Placed(loc) then
+		return "-"
+	end
+	return string.format("%d,%d", math.floor(loc.x), math.floor(loc.y))
+end
+
+local function EnemyPid(heroName)
+	local ok, players = pcall(GetTeamPlayers, GetOpposingTeam())
+	for _, pid in ipairs(ok and players or {}) do
+		local okName, name = pcall(GetSelectedHeroName, pid)
+		if okName and name == heroName then
+			return pid
+		end
+	end
+	return nil
+end
+
+local function LastSeen(pid)
+	if pid == nil then
+		return nil, nil
+	end
+	local ok, info = pcall(GetHeroLastSeenInfo, pid)
+	local last = ok and type(info) == "table" and info[1] or nil
+	if last == nil then
+		return nil, nil
+	end
+	return last.time_since_seen, last.location
+end
+
+local function NearestOurs(loc)
+	if not FogFightRules.Placed(loc) then
+		return nil
+	end
+	local ok, allies = pcall(GetUnitList, UNIT_LIST_ALLIED_HEROES)
+	local best = nil
+	for _, ally in ipairs(ok and allies or {}) do
+		local okRead, dist = pcall(function()
+			if ally:IsNull() or not ally:IsAlive() or ally:IsIllusion() then
+				return nil
+			end
+			return GetUnitToLocationDistance(ally, loc)
+		end)
+		if okRead and dist ~= nil and (best == nil or dist < best) then
+			best = dist
+		end
+	end
+	return best
+end
+
+-- The shared cast listener: cast = { spell, caster, heroName, team, ability, location } (enemy_spell_tracker.lua).
+function FogFight.OnCast(cast)
+	if ourTeam == nil or cast == nil or cast.team == nil or cast.team == ourTeam then
+		return
+	end
+	local heroName = cast.heroName
+	if type(heroName) ~= "string" or string.find(heroName, "^npc_dota_hero_") == nil then
+		return
+	end
+	local caster = cast.caster
+	local casterRead, casterPos, canSee = "null", nil, nil
+	if caster ~= nil then
+		local ok, isNull = pcall(function()
+			return caster:IsNull()
+		end)
+		if not ok then
+			casterRead = "err"
+		elseif not isNull then
+			local okLoc, loc = pcall(function()
+				return caster:GetLocation()
+			end)
+			casterRead = okLoc and "ok" or "err"
+			casterPos = okLoc and loc or nil
+			local okSee, see = pcall(function()
+				return caster:CanBeSeen()
+			end)
+			canSee = okSee and see or nil
+		end
+	end
+	if casterRead == "ok" and canSee == true then
+		return
+	end
+	local now = DotaTime()
+	local ago = LastSeen(EnemyPid(heroName))
+	local loc = FogFightRules.Placed(cast.location) and cast.location or nil
+	local locVisible = nil
+	if loc ~= nil then
+		local ok, visible = pcall(IsLocationVisible, loc)
+		locVisible = ok and visible == true or false
+	end
+	FogFight.casts[heroName] = {
+		at = now,
+		spell = cast.spell,
+		loc = loc,
+		locVisible = locVisible,
+		casterPos = FogFightRules.Placed(casterPos) and casterPos or nil,
+	}
+	local state = logState[heroName]
+	if state == nil then
+		state = { at = -999, skipped = 0 }
+		logState[heroName] = state
+	end
+	if now < state.at + FogFight.FOGCAST_EVERY then
+		state.skipped = state.skipped + 1
+		return
+	end
+	local near = NearestOurs(loc or casterPos)
+	pcall(
+		print,
+		string.format(
+			"[SHy-FOGCAST] t=%.0f %s caster=%s spell=%s loc=%s locVisible=%s casterPos=%s casterRead=%s nearOurs=%s lastSeen=%s skipped=%d",
+			now,
+			ourTeam == TEAM_RADIANT and "radiant" or "dire",
+			(string.gsub(heroName, "npc_dota_hero_", "")),
+			tostring(cast.spell),
+			Xy(loc),
+			locVisible == nil and "-" or locVisible and "yes" or "no",
+			Xy(casterPos),
+			casterRead,
+			near ~= nil and string.format("%d", math.floor(near)) or "-",
+			ago ~= nil and string.format("%.1f", ago) or "-",
+			state.skipped
+		)
+	)
+	state.at = now
+	state.skipped = 0
+end
+
+-- Installs the listener once per team's Lua state; called from a bot's think (our team read there, not in the
+-- callback).
+function FogFight.Ensure()
+	if installed then
+		return
+	end
+	installed = true
+	ourTeam = GetTeam()
+	local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	if ok and EnemySpells ~= nil and EnemySpells.AddCastListener ~= nil then
+		pcall(EnemySpells.AddCastListener, FogFight.OnCast)
+	end
+end
+
+-- The enemy records FogFightRules.Count takes, read from the API.
+function FogFight.Enemies()
+	local enemies = {}
+	local ok, players = pcall(GetTeamPlayers, GetOpposingTeam())
+	for _, pid in ipairs(ok and players or {}) do
+		local okName, name = pcall(GetSelectedHeroName, pid)
+		local okAlive, alive = pcall(IsHeroAlive, pid)
+		if okName and name ~= nil then
+			local ago, loc = LastSeen(pid)
+			enemies[#enemies + 1] = {
+				name = name,
+				alive = okAlive and alive == true,
+				visible = ago ~= nil and ago <= FogFightRules.VISIBLE_SECONDS,
+				loc = loc,
+				ago = ago,
+				cast = FogFight.casts[name],
+			}
+		end
+	end
+	return enemies
+end
+
+-- Enemies near `spot` that are not in `exclude` (a set of hero names): FogFightRules.Count's answer.
+function FogFight.Known(spot, exclude)
+	return FogFightRules.Count(spot, DotaTime(), FogFight.Enemies(), exclude)
+end
+
+return FogFight
