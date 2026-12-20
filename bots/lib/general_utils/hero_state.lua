@@ -125,33 +125,15 @@ local function installHeroState(Fu)
 		end
 		return false
 	end
+	-- Push mode's tower deny goes through the every-mode rule (#521, bots/lib/systems/tower_deny.lua: any tier, the
+	-- enemy at the tower or a tier 1 below 5%, [SHy-DENY]). Loaded on first use (it requires func_utils itself).
+	local TowerDeny = nil
 	function Fu.TryDenyTower(bot)
-		if IsOnCooldown(denyCooldowns, bot, 0) then
-			return false
+		if TowerDeny == nil then
+			local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/tower_deny")
+			TowerDeny = ok and module or false
 		end
-		local nearbyTowers = bot:GetNearbyTowers(700, false)
-		if nearbyTowers == nil then
-			return false
-		end
-		local team = GetTeam()
-		for _, tower in pairs(nearbyTowers) do
-			if
-				Fu.IsValidBuilding(tower)
-				and Fu.CanBeAttacked(tower)
-				and tower ~= GetTower(team, TOWER_TOP_3)
-				and tower ~= GetTower(team, TOWER_MID_3)
-				and tower ~= GetTower(team, TOWER_BOT_3)
-				and tower ~= GetTower(team, TOWER_BASE_1)
-				and tower ~= GetTower(team, TOWER_BASE_2)
-				and not tower:HasModifier("modifier_backdoor_protection")
-				and not tower:HasModifier("modifier_backdoor_protection_in_base")
-				and tower:GetHealth() < tower:GetMaxHealth() * 0.07
-			then
-				bot:Action_AttackUnit(tower, false)
-				return true
-			end
-		end
-		return false
+		return TowerDeny ~= false and TowerDeny.Tick(bot)
 	end
 	function Fu.TryDenyAllyHero(bot)
 		if IsOnCooldown(denyCooldowns, bot, 0) then
