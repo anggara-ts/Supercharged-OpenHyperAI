@@ -213,3 +213,23 @@ T.test("hold point: the walk to the T4s goes round siege heroes before it, not p
 	-- From behind the Ancient (after a respawn): the siege is past the point, the walk is direct.
 	T.eq((R.GroupUpRoute({ x = 6600, y = 6000 }, point, siege, rims, false)), "direct")
 end)
+
+-- #294, live game 213 39:31-40:05 (maintainer: "primal beast and techies waited too far, no t3 were down"): the siege
+-- group-up waited at the T4s (`group-up lane=top siege=4 at=-6592,-3408 ... spot=t4`, `ancDist=341-371`) while the top
+-- T3 at -6592,-3408 still stood. While the sieged lane's T3 stands the point is T3_HOLD_BEHIND behind it toward our
+-- Ancient (bots/lib/data/site.lua: Radiant Ancient -5860,-5328).
+T.test("hold point: behind the sieged lane's standing T3 (live game 213)", function()
+	local R = rules()
+	local t3 = { x = -6592, y = -3408 }
+	local ancient = { x = -5860, y = -5328 }
+	local x, y = R.T3HoldPoint(t3, ancient)
+	T.near(math.sqrt((x - t3.x) ^ 2 + (y - t3.y) ^ 2), R.T3_HOLD_BEHIND, 1, "650 behind the T3")
+	T.near(x, -6360, 3, "x")
+	T.near(y, -4015, 3, "y")
+	-- Toward the Ancient: ~1400 from it, not the T4s' ~350.
+	T.near(math.sqrt((x - ancient.x) ^ 2 + (y - ancient.y) ^ 2), 2055 - 650, 5, "on the high ground, by the T3")
+	T.eq(R.T3HoldPoint(nil, ancient), nil, "T3 down: the caller uses the T4 point")
+	local cx, cy = R.T3HoldPoint({ x = -5900, y = -5300 }, ancient)
+	T.near(cx, -5860, 1, "closer than 650: no step past the Ancient")
+	T.near(cy, -5328, 1)
+end)

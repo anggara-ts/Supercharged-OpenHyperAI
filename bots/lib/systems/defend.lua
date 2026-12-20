@@ -494,13 +494,26 @@ local HoldRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rule
 -- Where heroes gather before taking on a siege: at the standing T4s, just behind them (DefendLaneRules.T4HoldPoint,
 -- #294 game 122 49:04-50:20: the old point, 900 from our Ancient toward the fountain, was ~350 from the fountain, and
 -- Lone Druid and Keeper of the Light waited there while the T4s fell). With both T4s down: the old point.
--- Returns the point and "t4" | "fountain".
-local function GroupUpPoint(team)
+-- siegeLane (optional): the sieged lane; while its T3 stands the point is just behind that T3 on our high ground
+-- (DefendLaneRules.T3HoldPoint, #294 live game 213 39:31: the bots waited at the T4s while the top T3 was hit).
+-- Returns the point and "t3" | "t4" | "fountain".
+local function GroupUpPoint(team, siegeLane)
 	local ancient = GetAncient(team)
 	if ancient == nil then
 		return nil
 	end
 	local ancientLoc = ancient:GetLocation()
+	local t3Id = siegeLane ~= nil
+			and ({ [Lane.Top] = Tower.Top3, [Lane.Mid] = Tower.Mid3, [Lane.Bot] = Tower.Bot3 })[siegeLane]
+		or nil
+	local t3 = t3Id ~= nil and GetTower(team, t3Id) or nil
+	if isAliveBuilding(t3) then
+		local t3Loc = t3:GetLocation()
+		local hx, hy = HoldRules.T3HoldPoint({ x = t3Loc.x, y = t3Loc.y }, { x = ancientLoc.x, y = ancientLoc.y })
+		if hx ~= nil then
+			return Vector(hx, hy, ancientLoc.z), "t3"
+		end
+	end
 	local t4s = {}
 	for _, tower in ipairs({ GetTower(team, Tower.Base1), GetTower(team, Tower.Base2) }) do
 		if isAliveBuilding(tower) then
@@ -520,7 +533,7 @@ end
 -- waits at the group point until 3 allies are with him (him included, within 1600 of him or of the
 -- point), or 2 allies are already at the siege or teleporting to it.
 local function SiegeGroupUp(bot, siege)
-	local point, spot = GroupUpPoint(GetTeam())
+	local point, spot = GroupUpPoint(GetTeam(), siege.lane)
 	if
 		point == nil
 		or HoldRules.AtSiege(GetUnitToLocationDistance(bot, siege.loc), GetUnitToLocationDistance(bot, point))
@@ -3840,27 +3853,27 @@ function Defend.DefendThink(bot, lane)
 	elseif waveTarget == nil and summons > 0 and heroesAtRim == 0 then
 		waveSkipWhy = "summon"
 	end
-	if waveSkipWhy ~= bot._hgWaveSkipWhy or (waveSkipWhy ~= nil and now - (bot._hgWaveSkipAt or -999) >= 5) then
-		if waveSkipWhy ~= nil then
-			bot._hgWaveSkipAt = now
-			pcall(
-				print,
-				string.format(
-					"[SHy-DEFEND] t=%.0f %s hg-wave-skip why=%s lane=%s wave=%d summons=%d heroes=%d allies=%d rimDist=%s target=%s",
-					now,
-					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-					waveSkipWhy,
-					tostring(laneNames[spotLane] or spotLane),
-					info.wave,
-					summons,
-					waveSkipHeroes,
-					alliesAtRim,
-					waveSkipRimDist ~= nil and string.format("%.0f", waveSkipRimDist) or "-",
-					waveTarget ~= nil and (string.gsub(waveTarget:GetUnitName() or "?", "npc_dota_", "")) or "-"
-				)
+	-- Printed at most every 5s per bot, or 1s after a switch between the two reasons; a think with no skip does not reset
+	-- it (the strength read in waveSafe can waver within a second, game 095).
+	local sinceSkipLog = now - (bot._hgWaveSkipAt or -999)
+	if waveSkipWhy ~= nil and (sinceSkipLog >= 5 or (waveSkipWhy ~= bot._hgWaveSkipWhy and sinceSkipLog >= 1)) then
+		bot._hgWaveSkipAt, bot._hgWaveSkipWhy = now, waveSkipWhy
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s hg-wave-skip why=%s lane=%s wave=%d summons=%d heroes=%d allies=%d rimDist=%s target=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				waveSkipWhy,
+				tostring(laneNames[spotLane] or spotLane),
+				info.wave,
+				summons,
+				waveSkipHeroes,
+				alliesAtRim,
+				waveSkipRimDist ~= nil and string.format("%.0f", waveSkipRimDist) or "-",
+				waveTarget ~= nil and (string.gsub(waveTarget:GetUnitName() or "?", "npc_dota_", "")) or "-"
 			)
-		end
-		bot._hgWaveSkipWhy = waveSkipWhy
+		)
 	end
 	local step = DefendLaneRules.HighGroundStep({
 		heroesAtAncient = 0,

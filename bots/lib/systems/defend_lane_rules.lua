@@ -1954,6 +1954,32 @@ function DefendLaneRules.T4HoldPoint(t4s, ancient)
 	end
 	return x, y
 end
+-- While the sieged lane's T3 stands, the team waits on our high ground just behind it, not at the T4s (#294, live game
+-- 213 39:31-40:05, maintainer: "the wait rule is correct. but primal beast and techies waited too far, no t3 were down
+-- so they can't defend top t3 by chipping when that happened": `group-up lane=top siege=4 ... spot=t4` and
+-- `hg-step step=group-up why=hold ancDist=341-371` while Huskar still hit the top T3 at 381 HP). T3_HOLD_BEHIND from the
+-- T3 toward our Ancient: the high-ground hg-back spot (the rim, 250 behind the T3, plus 400), so a hero hitting the
+-- T3 is one step away for the group-up's hit (its reach: max(700, attack range + 150)) and the tower covers the spot.
+-- A choice from the existing hold-behind distances, not game data. nil without a T3 (the caller uses the T4 point).
+DefendLaneRules.T3_HOLD_BEHIND = 650
+--   t3       { x, y } of the sieged lane's standing T3 (nil: none)
+--   ancient  { x, y }
+-- Returns x, y or nil.
+function DefendLaneRules.T3HoldPoint(t3, ancient)
+	if t3 == nil then
+		return nil
+	end
+	if ancient == nil then
+		return t3.x, t3.y
+	end
+	local dx, dy = ancient.x - t3.x, ancient.y - t3.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length <= 0 then
+		return t3.x, t3.y
+	end
+	local step = math.min(DefendLaneRules.T3_HOLD_BEHIND, length)
+	return t3.x + dx / length * step, t3.y + dy / length * step
+end
 -- Is a bot already at the siege (it fights there instead of grouping up)? Within SIEGE_REACH of the siege building
 -- and not at the group point: a group point at the T4s can be within that reach of a T3 or barracks siege
 -- (game 122: the siege at 4336,4183 and 4702,3824), and a bot holding there is grouping, not fighting.
