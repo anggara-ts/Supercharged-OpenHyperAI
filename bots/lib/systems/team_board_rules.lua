@@ -352,7 +352,8 @@ end
 -- against us (Against). Live game 213: t=916 `go why=ally-caught ready=1/4`, and t=2069 `go why=tower-falling ready=2/4`
 -- at a top T1 the lane read counted five at (`fog=5 forecast=5`; `lane-hold why=tower-falling-outnumbered` the same
 -- second), each lost three or four of ours. Its holds: <reason>-losing (a losing or blind read), -power (against, or the
--- guessed even read), -outnumbered (a T1 against FAR_HOLD_ENEMIES or more), -short (too few ready).
+-- guessed even read), -outnumbered (a T1 against FAR_HOLD_ENEMIES or more), -short (too few ready; for a go already on,
+-- too few of us there, as on the plain path).
 function TeamBoardRules.Step(call, s, now)
 	local prev = call
 	local prevState = prev ~= nil and prev.state or nil
@@ -372,7 +373,11 @@ function TeamBoardRules.Step(call, s, now)
 			want, why = "hold", reason .. "-power"
 		elseif s.tier == 1 and (s.enemies or 0) >= TeamBoardRules.FAR_HOLD_ENEMIES then
 			want, why = "hold", reason .. "-outnumbered"
-		elseif ready < math.max(need, TeamBoardRules.GO_MIN_READY) then
+		elseif prevState ~= "go" and ready < math.max(need, TeamBoardRules.GO_MIN_READY) then
+			want, why = "hold", reason .. "-short"
+		elseif prevState == "go" and present < need then
+			-- A go already on keeps on the head count as the plain path does: five seconds into the fight its spells are
+			-- used and its HP is down, so the ready count would end it in the middle.
 			want, why = "hold", reason .. "-short"
 		else
 			want, why = "go", reason

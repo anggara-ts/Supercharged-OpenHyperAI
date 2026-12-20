@@ -913,3 +913,46 @@ T.test("team board: the spot counts an enemy outside the list as the lane read d
 	T.ok(string.find(line, "src=fog fog=3 forecast=3 tier=2", 1, true) ~= nil, line)
 	T.eq(steps[1].step, "lane-hold", "nobody fight-ready: the call waits (hold or ready-check)")
 end)
+
+T.test("team board rules: a go already on is not ended by the override's ready count after its latch", function()
+	local R = rules()
+	-- A go at a T2 with three of four ready against three.
+	local s = { need = 2, present = 4, ready = 3, power = "for", enemies = 3, seen = 3, tier = 2, towerHp = 0.22 }
+	local go = R.Step(nil, s, 1000)
+	T.eq(go.state, "go")
+	-- 5.5 s later the tower is still under 25%, the spells are used: one ready, four still there, the read for us.
+	local kept, changed = R.Step(
+		go,
+		{ need = 2, present = 4, ready = 1, power = "for", enemies = 3, seen = 3, tier = 2, towerHp = 0.2 },
+		1005.5
+	)
+	T.eq(kept.state, "go", "the fight goes on")
+	T.eq(changed, false)
+	-- The same with an ally caught on a healthy tower.
+	kept = R.Step(go, {
+		need = 2,
+		present = 4,
+		ready = 0,
+		caught = true,
+		power = "for",
+		enemies = 3,
+		seen = 3,
+		tier = 2,
+		towerHp = 0.8,
+	}, 1011)
+	T.eq(kept.state, "go")
+	-- Too few of us left there, or the read turned against us: it ends.
+	local short = R.Step(
+		go,
+		{ need = 2, present = 1, ready = 1, power = "for", enemies = 3, seen = 3, tier = 2, towerHp = 0.2 },
+		1017
+	)
+	T.eq(short.state, "hold")
+	T.eq(short.why, "tower-falling-short")
+	local against = R.Step(
+		go,
+		{ need = 2, present = 4, ready = 1, power = "against", enemies = 3, seen = 3, tier = 2, towerHp = 0.2 },
+		1017
+	)
+	T.eq(against.why, "tower-falling-power")
+end)
