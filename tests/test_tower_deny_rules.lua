@@ -43,10 +43,11 @@ T.test("tower deny: tiers from the tower ids (TOWER_TOP_1 = 0 .. TOWER_BASE_2 = 
 	T.eq(R.Tier(10), 4)
 end)
 
-T.test("tower deny: reach is the attack range plus a short walk, at least 700 (no long walk, no TP)", function()
+T.test("tower deny: reach is the attack range plus a short walk, 700 to 1100 (no long walk, no TP)", function()
 	local R = rules()
 	T.eq(R.Reach(150), 700, "melee: the old push-mode 700")
 	T.eq(R.Reach(600), 1000, "ranged: 600 + 400")
+	T.eq(R.Reach(1000), 1100, "a long-range hero: capped")
 	T.eq(R.Reach(nil), 700)
 end)
 
@@ -124,9 +125,11 @@ T.test("tower deny: a running deny ends when the tower falls, after the cap, or 
 	T.eq(R.HoldEnd(h, 101, true, "low", nil), nil, "keeps going")
 	T.eq(R.HoldEnd(h, 100 + R.MAX_HOLD + 0.1, true, "low", nil), "timeout")
 	T.eq(R.HoldEnd(h, 101, true, nil, "mode"), "mode", "the bot switched to a mode we cannot hold")
-	local refused = { startAt = 100, attacked = false }
-	T.eq(R.HoldEnd(refused, 101, true, "low", nil), nil, "still walking")
-	T.eq(R.HoldEnd(refused, 100 + R.REFUSE_AFTER + 0.1, true, "low", nil), "refused")
+	local walking = { startAt = 100, attacked = false, inRangeAt = nil }
+	T.eq(R.HoldEnd(walking, 103, true, "low", nil), nil, "still walking: not refused")
+	local refused = { startAt = 100, attacked = false, inRangeAt = 101 }
+	T.eq(R.HoldEnd(refused, 102, true, "low", nil), nil, "in range, the first swing is still coming")
+	T.eq(R.HoldEnd(refused, 101 + R.REFUSE_AFTER + 0.1, true, "low", nil), "refused")
 	T.eq(R.Cooldown("dead"), 0)
 	T.eq(R.Cooldown("refused"), R.REFUSED_COOLDOWN)
 	T.eq(R.Cooldown("timeout"), R.COOLDOWN)
@@ -145,10 +148,6 @@ T.test("tower deny tick: a bot next to our tier 1 at 2% attacks it and logs why=
 		hero = false,
 	})
 	Stub.towers[bot:GetTeam()][1] = tower
-	-- Nobody hit it lately (the stub's default 0 would read as "just hit").
-	tower.TimeSinceDamagedByAnyHero = function()
-		return 99
-	end
 	local attacked = nil
 	bot.Action_AttackUnit = function(_, target)
 		attacked = target
@@ -171,11 +170,11 @@ T.test("tower deny tick: a bot next to our tier 1 at 2% attacks it and logs why=
 	T.ok(not TowerDeny.Holding(bot), "hold released")
 	local ended = false
 	for _, line in ipairs(Stub.printed) do
-		if string.find(line, "tower-deny-end", 1, true) and string.find(line, "result=dead", 1, true) then
+		if string.find(line, "deny-end", 1, true) and string.find(line, "result=dead", 1, true) then
 			ended = true
 		end
 	end
-	T.ok(ended, "the tower-deny-end line")
+	T.ok(ended, "the deny-end line")
 end)
 
 T.test("tower deny tick: no low tower costs nothing and orders nothing", function()
@@ -187,4 +186,35 @@ T.test("tower deny tick: no low tower costs nothing and orders nothing", functio
 	local TowerDeny = require(GetScriptDirectory() .. "/lib/systems/tower_deny")
 	T.eq(TowerDeny.Tick(bot), false)
 	T.eq(attacked, nil)
+end)
+
+T.test("tower deny tick: our tier 2 at 4% is denied only once its HP falls (the enemy is at it)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich" })
+	local tower = Stub.newUnit({
+		name = "npc_dota_goodguys_tower2_mid",
+		team = bot:GetTeam(),
+		loc = bot:GetLocation() + Vector(300, 0, 0),
+		maxHp = 2500,
+		hp = 100,
+		hero = false,
+	})
+	Stub.towers[bot:GetTeam()][4] = tower
+	local attacked = nil
+	bot.Action_AttackUnit = function(_, target)
+		attacked = target
+	end
+	local TowerDeny = require(GetScriptDirectory() .. "/lib/systems/tower_deny")
+	T.eq(TowerDeny.Tick(bot), false, "nobody hits it: a tier 2 keeps shooting")
+	T.eq(attacked, nil)
+	tower._hp = 80
+	Stub.time = Stub.time + 0.6
+	T.eq(TowerDeny.Tick(bot), true, "its HP fell: denied")
+	T.eq(attacked, tower)
+	local why = nil
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "tower-deny tower=", 1, true) then
+			why = string.match(line, "why=(%S+)")
+		end
+	end
+	T.eq(why, "low")
 end)

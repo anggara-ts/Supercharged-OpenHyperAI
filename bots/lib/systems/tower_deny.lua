@@ -15,8 +15,8 @@
 --
 -- Logs:
 -- [SHy-DENY] t= <hero> tower-deny tower= hp= dist= mode= why=low|t1-free
--- [SHy-DENY] t= <hero> tower-deny-skip tower= hp= dist= mode= why=<Rules.Decide reason> (on change, at most every 3 s)
--- [SHy-DENY] t= <hero> tower-deny-end tower= result=dead|timeout|refused|death|<skip reason> held= orders= hits=
+-- [SHy-DENY] t= <hero> deny-skip tower= hp= dist= mode= why=<Rules.Decide reason> (on change, at most every 3 s)
+-- [SHy-DENY] t= <hero> deny-end tower= result=dead|timeout|refused|death|<skip reason> held= orders= hits=
 --   hp= denies=  (hits: attacks landed on the tower; denies: the change of the bot's deny count, GetDenies, while held)
 -- [SHy-DENY] t= <hero> error=<message> (the first 3 tick errors)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -30,7 +30,8 @@ local REORDER_GAP = 0.4 -- seconds before the attack on the tower is ordered aga
 local HOLD_AHEAD = 0.5 -- the mode-Think hold runs this far ahead of the last tick
 local SKIP_LOG_GAP = 3
 local ENEMY_NEAR_BOT = 900
-local HIT_WINDOW = 2.0 -- the tower counts as hit when damaged in the last seconds
+local HIT_WINDOW = 2.0 -- the tower counts as hit when its HP fell in the last seconds
+local CREEPS_AT_TOWER = 900 -- enemy lane creeps this close to the tower are at it
 
 -- The active mode's name for Rules.ModeHoldable and the logs, from the BOT_MODE_* constants (a constant the API lacks
 -- reads as nil and is skipped).
@@ -93,33 +94,66 @@ local function towerHp(tower)
 end
 
 -- The team's own towers below the deny threshold, read once per LIST_GAP for the whole team (the team's bots share
--- this module).
+-- this module). "Hit" is the tower's own HP falling between two reads: no damage-history read on a building is used in
+-- this repo, and global_overrides.lua makes WasRecentlyDamagedByAnyHero return nil for a unit that is not a hero.
 local teamLists = {}
+local teamHp = {}
 local function lowTowers(team, now)
 	local cached = teamLists[team]
 	if cached ~= nil and now - cached.at < LIST_GAP then
 		return cached.list
 	end
+	local history = teamHp[team]
+	if history == nil then
+		history = {}
+		teamHp[team] = history
+	end
 	local list = {}
 	for towerId = 0, 10 do
 		local tower = GetTower(team, towerId)
-		if towerAlive(tower) and Rules.IsLow(towerHp(tower)) then
-			list[#list + 1] = { tower = tower, id = towerId, tier = Rules.Tier(towerId) }
+		if towerAlive(tower) then
+			local health = tower:GetHealth()
+			local seen = history[towerId]
+			if seen == nil or seen.tower ~= tower then
+				seen = { tower = tower, hp = health, dropAt = -99 }
+				history[towerId] = seen
+			elseif health < seen.hp then
+				seen.dropAt = now
+			end
+			seen.hp = health
+			if Rules.IsLow(towerHp(tower)) then
+				list[#list + 1] = { tower = tower, id = towerId, tier = Rules.Tier(towerId) }
+			end
+		else
+			history[towerId] = nil
 		end
 	end
 	teamLists[team] = { at = now, list = list }
 	return list
 end
 
-local function facts(bot, tower, tier, dist, reach)
-	local range = bot:GetAttackRange()
-	local creepHit = tower:WasRecentlyDamagedByCreep(HIT_WINDOW) == true
-	-- Not WasRecentlyDamagedByAnyHero: global_overrides.lua makes it return nil for a unit that is not a hero.
-	local sinceHero = tower:TimeSinceDamagedByAnyHero()
-	local threatened = creepHit or (type(sinceHero) == "number" and sinceHero <= HIT_WINDOW)
-	if not threatened then
-		threatened = #Fu.GetEnemiesNearLoc(tower:GetLocation(), Rules.ENEMY_NEAR_TOWER) > 0
+-- Did the tower lose HP in the last HIT_WINDOW seconds (seen by the list reads)?
+local function towerHit(team, towerId, now)
+	local seen = teamHp[team] ~= nil and teamHp[team][towerId] or nil
+	return seen ~= nil and now - seen.dropAt <= HIT_WINDOW
+end
+
+-- Enemy lane creeps at the tower (backdoor protection is off while they are there).
+local function creepsAtTower(bot, tower)
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+		if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= CREEPS_AT_TOWER then
+			return true
+		end
 	end
+	return false
+end
+
+local function facts(bot, tower, towerId, tier, dist, reach, now)
+	local range = bot:GetAttackRange()
+	local backdoor = tower:HasModifier("modifier_backdoor_protection")
+		or tower:HasModifier("modifier_backdoor_protection_in_base")
+	local threatened = towerHit(bot:GetTeam(), towerId, now)
+		or #Fu.GetEnemiesNearLoc(tower:GetLocation(), Rules.ENEMY_NEAR_TOWER) > 0
 	local enemiesNearBot = 0
 	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, ENEMY_NEAR_BOT, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
@@ -133,9 +167,9 @@ local function facts(bot, tower, tier, dist, reach)
 		reach = reach,
 		inRange = dist <= range + tower:GetBoundingRadius() + bot:GetBoundingRadius(),
 		attackable = Fu.CanBeAttacked(tower),
-		backdoor = tower:HasModifier("modifier_backdoor_protection")
-			or tower:HasModifier("modifier_backdoor_protection_in_base"),
-		creepHit = creepHit,
+		backdoor = backdoor,
+		-- Only read when it matters (backdoor protection on).
+		creepHit = backdoor and creepsAtTower(bot, tower),
 		threatened = threatened,
 		botHp = Fu.GetHP(bot),
 		enemiesNearBot = enemiesNearBot,
@@ -171,7 +205,7 @@ local function logSkip(bot, now, tower, dist, why)
 	end
 	bot._towerDenySkipKey = key
 	bot._towerDenySkipAt = now
-	logLine(bot, now, "tower-deny-skip", tower, dist, why)
+	logLine(bot, now, "deny-skip", tower, dist, why)
 end
 
 local function denies(bot)
@@ -191,7 +225,7 @@ local function endHold(bot, now, h, result)
 	pcall(
 		print,
 		string.format(
-			"[SHy-DENY] t=%.0f %s tower-deny-end tower=%s result=%s held=%.1f orders=%d hits=%d hp=%.3f denies=%d",
+			"[SHy-DENY] t=%.0f %s deny-end tower=%s result=%s held=%.1f orders=%d hits=%d hp=%.3f denies=%d",
 			now,
 			heroName(bot),
 			h.name,
@@ -218,21 +252,28 @@ local function holdTick(bot, now, h)
 	local alive = towerAlive(tower)
 	if alive then
 		local onTower = bot:GetAttackTarget() == tower
-		if onTower or bot:GetCurrentActionType() == BOT_ACTION_TYPE_ATTACK then
-			h.attacked = true
-		end
 		local lastAttack = bot:GetLastAttackTime()
 		if onTower and lastAttack > h.lastAttack then
 			h.hits = h.hits + 1
 		end
 		h.lastAttack = lastAttack
+		-- "Attacked": the engine took the order (the bot's attack target is the tower) or a hit landed. Our own order
+		-- sets the action type whether or not the engine accepts it, so that is not used.
+		if onTower or h.hits > 0 then
+			h.attacked = true
+		end
 	end
 	if not alive or now - h.checkAt >= CHECK_GAP then
 		h.checkAt = now
 		local why, skip = nil, nil
 		if alive then
+			-- Keeps the team's HP reads (the "hit" history) going while every bot near it holds.
+			lowTowers(bot:GetTeam(), now)
 			local dist = GetUnitToUnitDistance(bot, tower)
-			local s = facts(bot, tower, h.tier, dist, Rules.Reach(bot:GetAttackRange()))
+			local s = facts(bot, tower, h.id, h.tier, dist, Rules.Reach(bot:GetAttackRange()), now)
+			if s.inRange and h.inRangeAt == nil then
+				h.inRangeAt = now
+			end
 			-- A spell cast during the deny pauses it (no re-order below), it does not end it.
 			s.busy = false
 			why, skip = Rules.Decide(s)
@@ -290,7 +331,8 @@ local function tick(bot)
 		if towerAlive(tower) and (cooldownAt == nil or now >= cooldownAt) then
 			local dist = GetUnitToUnitDistance(bot, tower)
 			if dist <= reach then
-				local why, skip = Rules.Decide(facts(bot, tower, entry.tier, dist, reach))
+				local s = facts(bot, tower, entry.id, entry.tier, dist, reach, now)
+				local why, skip = Rules.Decide(s)
 				if why ~= nil then
 					h = {
 						tower = tower,
@@ -304,6 +346,7 @@ local function tick(bot)
 						orders = 0,
 						hits = 0,
 						attacked = false,
+						inRangeAt = s.inRange and now or nil,
 						lastAttack = bot:GetLastAttackTime(),
 						denies = denies(bot),
 					}

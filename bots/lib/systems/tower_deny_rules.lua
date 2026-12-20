@@ -14,9 +14,11 @@ local Rules = {}
 Rules.DENY_PCT = 0.07
 -- A tier 1 below this is denied with no enemy at it (maintainer, live game 213).
 Rules.T1_FREE_PCT = 0.05
--- How far a bot walks to deny: its attack range plus this, at least MIN_REACH (the old push-mode value).
+-- How far a bot walks to deny: its attack range plus this, at least MIN_REACH (the old push-mode value), at most
+-- MAX_REACH (a long-range hero still only denies a tower close by).
 Rules.WALK = 400
 Rules.MIN_REACH = 700
+Rules.MAX_REACH = 1100
 -- An enemy hero this close to the tower means the enemy is at it.
 Rules.ENEMY_NEAR_TOWER = 1200
 -- Bot HP below this: no deny (the bot has its own life to save).
@@ -24,8 +26,8 @@ Rules.LOW_HP = 0.25
 -- A deny that needs a walk is skipped when this many enemy heroes are near the bot and its HP is below WALK_HP.
 Rules.WALK_DANGER_ENEMIES = 2
 Rules.WALK_HP = 0.5
--- The hold: a deny attempt ends after MAX_HOLD seconds; with no attack on the tower REFUSE_AFTER seconds after the
--- first order it counts as refused (the game would not take the order).
+-- The hold: a deny attempt ends after MAX_HOLD seconds; with no attack on the tower REFUSE_AFTER seconds after the bot
+-- came within attack range of it, it counts as refused (the game would not take the order).
 Rules.MAX_HOLD = 5
 Rules.REFUSE_AFTER = 1.5
 Rules.COOLDOWN = 8
@@ -44,7 +46,7 @@ function Rules.Tier(towerId)
 end
 
 function Rules.Reach(attackRange)
-	return math.max(Rules.MIN_REACH, (attackRange or 0) + Rules.WALK)
+	return math.min(Rules.MAX_REACH, math.max(Rules.MIN_REACH, (attackRange or 0) + Rules.WALK))
 end
 
 -- Is the tower low enough to be on the team's list?
@@ -123,8 +125,10 @@ function Rules.Decide(s)
 end
 
 -- How a running deny ends this think, or nil to keep it: "dead" (the tower fell), "timeout", "refused" (no attack on
--- the tower REFUSE_AFTER s after the first order), or the skip reason of Rules.Decide (the facts changed).
---   h: { startAt, attacked (the bot attacked the tower since the start) }; towerAlive; decideWhy, skipWhy from Decide
+-- the tower REFUSE_AFTER s after the bot came within attack range), or the skip reason of Rules.Decide (the facts
+-- changed).
+--   h: { startAt, attacked (the engine took the attack, or a hit landed), inRangeAt (first time within attack range,
+--   nil while walking) }; towerAlive; decideWhy, skipWhy from Decide
 function Rules.HoldEnd(h, now, towerAlive, decideWhy, skipWhy)
 	if not towerAlive then
 		return "dead"
@@ -132,7 +136,7 @@ function Rules.HoldEnd(h, now, towerAlive, decideWhy, skipWhy)
 	if now - h.startAt > Rules.MAX_HOLD then
 		return "timeout"
 	end
-	if not h.attacked and now - h.startAt > Rules.REFUSE_AFTER then
+	if not h.attacked and h.inRangeAt ~= nil and now - h.inRangeAt > Rules.REFUSE_AFTER then
 		return "refused"
 	end
 	if decideWhy == nil then
