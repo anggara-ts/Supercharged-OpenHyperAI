@@ -153,10 +153,11 @@ end
 -- inventory was full with the grenade in it, and the pregame ward that came 30 s later sent the grenade to the
 -- backpack (Warlock -0:30 to 2:22, Techies -0:31 to 0:03 and again 0:40 to 1:30 with the second sentry). Before
 -- 12:00, a pos 4/5 holding the grenade in main does not buy a branch into its last free main slot (mainFree minus the
--- stashed items that take one first), unless the branch is the last part of its item (lastPart: it combines at once
--- and frees slots). The branch comes once the grenade is thrown or a slot frees. Returns true to wait.
-function SwapRules.HoldBranchForGrenade(now, itemName, grenadeInMain, position, mainFree, stashed, lastPart)
-	if itemName ~= "item_branches" or not grenadeInMain or lastPart then
+-- stashed items that take one first), unless the branch finishes its item now (finishes: the last part, or the gold
+-- pays for the parts left, so it combines at once and frees slots; the Magic Wand's branch at -1:29 left 85 gold).
+-- The branch comes once the gold pays for the rest of the item, the grenade is thrown or a slot frees. True: wait.
+function SwapRules.HoldBranchForGrenade(now, itemName, grenadeInMain, position, mainFree, stashed, finishes)
+	if itemName ~= "item_branches" or not grenadeInMain or finishes then
 		return false
 	end
 	if (now or 0) >= SwapRules.GRENADE_KEEP_UNTIL or (position or 0) < 4 then

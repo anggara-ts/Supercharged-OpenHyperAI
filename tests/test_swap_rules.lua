@@ -231,7 +231,7 @@ T.test("swap rules: a support's branch waits for the ward's slot while the grena
 	T.eq(R.HoldBranchForGrenade(300, "item_branches", true, 5, 1, 0, false), true, "5:00: waits")
 	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 2, 0, false), false, "two free slots: buys")
 	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 2, 1, false), true, "one of them is the stash's")
-	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 1, 0, true), false, "the last part combines: buys")
+	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 4, 1, 0, true), false, "the item finishes at once: buys")
 	T.eq(R.HoldBranchForGrenade(-89, "item_branches", false, 4, 1, 0, false), false, "grenade thrown: buys")
 	T.eq(R.HoldBranchForGrenade(720, "item_branches", true, 4, 1, 0, false), false, "from 12:00: buys")
 	T.eq(R.HoldBranchForGrenade(-89, "item_branches", true, 2, 1, 0, false), false, "a core buys no wards")
@@ -245,8 +245,13 @@ T.test("grenade slot: the hold says why once a minute", function()
 	bot.FindItemSlot = function(_, name)
 		return name == "item_blood_grenade" and 1 or -1
 	end
-	T.eq(Item.GrenadeGuard.HoldBranch(bot, "item_branches", false, 4, 1, 0), true, "waits")
-	T.eq(Item.GrenadeGuard.HoldBranch(bot, "item_branches", false, 4, 1, 0), true, "still waits")
+	bot.GetGold = function()
+		return 85
+	end
+	-- Techies at -1:29: the wand's branch, then its recipe, with 85 gold.
+	local wand = { "item_recipe_magic_wand", "item_branches" }
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, wand, 4, 1, 0), true, "waits")
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, wand, 4, 1, 0), true, "still waits")
 	local lines = 0
 	for _, printed in ipairs(T.stub.printed) do
 		if string.find(printed, "grenade-slot why=hold-branch item=branches free=1 stash=0 grenade=1", 1, true) then
@@ -254,8 +259,16 @@ T.test("grenade slot: the hold says why once a minute", function()
 		end
 	end
 	T.eq(lines, 1, "one line")
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, { "item_branches" }, 4, 1, 0), false, "a lone branch entry: buys")
+	bot.GetGold = function()
+		return 5000
+	end
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, wand, 4, 1, 0), false, "gold for the whole wand: buys, it combines")
+	bot.GetGold = function()
+		return 85
+	end
 	bot.FindItemSlot = function()
 		return 6
 	end
-	T.eq(Item.GrenadeGuard.HoldBranch(bot, "item_branches", false, 4, 1, 0), false, "grenade in the backpack: buys")
+	T.eq(Item.GrenadeGuard.HoldBranch(bot, wand, 4, 1, 0), false, "grenade in the backpack: buys")
 end)

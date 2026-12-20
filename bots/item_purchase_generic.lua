@@ -1221,8 +1221,7 @@ local function BuyBasicItem()
 		bot.currBuyingBasicItem == "item_branches"
 		and Item.GrenadeGuard.HoldBranch(
 			bot,
-			bot.currBuyingBasicItem,
-			#bot.currBuyingBasicItemList == 1,
+			bot.currBuyingBasicItemList,
 			Fu.GetPosition(bot),
 			Item.GetEmptyNonBackpackInventoryAmount(bot),
 			Item.GetStashItemCount(bot)
@@ -1460,8 +1459,7 @@ local function BuyBasicItemTurbo()
 		bot.currBuyingBasicItem == "item_branches"
 		and Item.GrenadeGuard.HoldBranch(
 			bot,
-			bot.currBuyingBasicItem,
-			#bot.currBuyingBasicItemList == 1,
+			bot.currBuyingBasicItemList,
 			Fu.GetPosition(bot),
 			Item.GetEmptyNonBackpackInventoryAmount(bot),
 			Item.GetStashItemCount(bot)

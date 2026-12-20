@@ -33,15 +33,26 @@ function GrenadeGuard.OpeningBuyList(buyList, isComposite, heroName)
 	return list
 end
 
--- The buy routine's check before it buys itemName (SwapRules.HoldBranchForGrenade, game 213): true while a support's
--- Iron Branch waits so the last free main slot stays for the ward. lastPart: the branch completes its item.
+-- The buy routine's check before it buys the last entry of list, the basic parts still to buy for one item (the buy
+-- routine's currBuyingBasicItemList) (SwapRules.HoldBranchForGrenade, game 213): true while a support's Iron Branch
+-- waits so the last free main slot stays for the ward. The branch finishes its item when it is the last part, or when
+-- the gold pays for every part left now (bought together they combine at once, as the Magic Wand's branch and recipe).
 -- position, mainFree, stashed: Fu.GetPosition, the empty main slots, the stash items (the caller reads them).
 -- [SHy-BUY] grenade-slot why=hold-branch once per 60 s per bot while it waits.
-function GrenadeGuard.HoldBranch(bot, itemName, lastPart, position, mainFree, stashed)
+function GrenadeGuard.HoldBranch(bot, list, position, mainFree, stashed)
+	local itemName = list ~= nil and list[#list] or nil
+	if itemName ~= "item_branches" then
+		return false
+	end
 	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
 	local grenadeInMain = grenadeSlot ~= nil and grenadeSlot >= 0 and grenadeSlot <= 5
+	local cost = 0
+	for _, name in ipairs(list) do
+		cost = cost + (GetItemCost(name) or 0)
+	end
+	local finishes = #list == 1 or (bot:GetGold() or 0) >= cost
 	if
-		not SwapRules.HoldBranchForGrenade(DotaTime(), itemName, grenadeInMain, position, mainFree, stashed, lastPart)
+		not SwapRules.HoldBranchForGrenade(DotaTime(), itemName, grenadeInMain, position, mainFree, stashed, finishes)
 	then
 		return false
 	end
