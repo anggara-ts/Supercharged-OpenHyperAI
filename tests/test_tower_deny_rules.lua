@@ -1,0 +1,190 @@
+-- bots/lib/systems/tower_deny_rules.lua and tower_deny.lua: deny our own low tower from any mode when near (#521, live
+-- game 213: Dire's mid T1 sat at 2% for about 28 s with Dire heroes near and nobody denied it).
+local T = ...
+local Stub = T.stub
+
+local function rules()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	return require(GetScriptDirectory() .. "/lib/systems/tower_deny_rules")
+end
+
+-- A tier 2 at 4% with the enemy at it, a healthy bot in range, in a mode we can hold.
+local function facts(extra)
+	local s = {
+		tier = 2,
+		hp = 0.04,
+		dist = 400,
+		reach = 1000,
+		inRange = true,
+		attackable = true,
+		backdoor = false,
+		creepHit = true,
+		threatened = true,
+		botHp = 0.8,
+		enemiesNearBot = 0,
+		busy = false,
+		holdable = true,
+	}
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("tower deny: tiers from the tower ids (TOWER_TOP_1 = 0 .. TOWER_BASE_2 = 10)", function()
+	local R = rules()
+	T.eq(R.Tier(0), 1)
+	T.eq(R.Tier(2), 1)
+	T.eq(R.Tier(3), 2)
+	T.eq(R.Tier(5), 2)
+	T.eq(R.Tier(6), 3)
+	T.eq(R.Tier(8), 3)
+	T.eq(R.Tier(9), 4)
+	T.eq(R.Tier(10), 4)
+end)
+
+T.test("tower deny: reach is the attack range plus a short walk, at least 700 (no long walk, no TP)", function()
+	local R = rules()
+	T.eq(R.Reach(150), 700, "melee: the old push-mode 700")
+	T.eq(R.Reach(600), 1000, "ranged: 600 + 400")
+	T.eq(R.Reach(nil), 700)
+end)
+
+T.test("tower deny: any tier below the threshold while the enemy is at it", function()
+	local R = rules()
+	for tier = 1, 4 do
+		T.eq(R.Decide(facts({ tier = tier })), "low", "tier " .. tier)
+	end
+	T.eq(R.Decide(facts({ creepHit = false, threatened = true })), "low", "enemy heroes at it, no creeps")
+end)
+
+T.test("tower deny: a tier 1 below 5% is denied with nobody at it; higher tiers are not", function()
+	local R = rules()
+	local alone = { creepHit = false, threatened = false }
+	T.eq(R.Decide(facts({ tier = 1, hp = 0.02, creepHit = false, threatened = false })), "t1-free")
+	local why, skip = R.Decide(facts({ tier = 1, hp = 0.06, creepHit = false, threatened = false }))
+	T.eq(why, nil, "6%: above the free-deny line")
+	T.eq(skip, "safe")
+	alone.tier = 2
+	alone.hp = 0.02
+	why, skip = R.Decide(facts(alone))
+	T.eq(why, nil, "a tier 2 nobody hits keeps shooting")
+	T.eq(skip, "safe")
+end)
+
+T.test("tower deny: no deny above the threshold, out of reach, or on an untargetable tower", function()
+	local R = rules()
+	local _, skip = R.Decide(facts({ hp = 0.08 }))
+	T.eq(skip, "hp")
+	_, skip = R.Decide(facts({ hp = 0 }))
+	T.eq(skip, "hp", "a dead tower")
+	_, skip = R.Decide(facts({ dist = 1200, reach = 1000 }))
+	T.eq(skip, "far")
+	_, skip = R.Decide(facts({ attackable = false }))
+	T.eq(skip, "immune", "Glyph or invulnerable")
+end)
+
+T.test("tower deny: the bot's own state comes first (cast, unholdable mode, low HP, a walk into enemies)", function()
+	local R = rules()
+	local _, skip = R.Decide(facts({ busy = true }))
+	T.eq(skip, "busy")
+	_, skip = R.Decide(facts({ holdable = false }))
+	T.eq(skip, "mode")
+	_, skip = R.Decide(facts({ botHp = 0.2 }))
+	T.eq(skip, "low-hp")
+	_, skip = R.Decide(facts({ inRange = false, enemiesNearBot = 2, botHp = 0.4 }))
+	T.eq(skip, "walk-danger")
+	T.eq(R.Decide(facts({ inRange = true, enemiesNearBot = 3, botHp = 0.4 })), "low", "in range: one hit, no walk")
+	T.eq(R.Decide(facts({ inRange = false, enemiesNearBot = 2, botHp = 0.7 })), "low", "healthy: walks the short way")
+end)
+
+T.test("tower deny: backdoor protection with no enemy creeps at the tower: no deny (old push rule)", function()
+	local R = rules()
+	local _, skip = R.Decide(facts({ backdoor = true, creepHit = false }))
+	T.eq(skip, "backdoor")
+	T.eq(R.Decide(facts({ backdoor = true, creepHit = true })), "low")
+end)
+
+T.test("tower deny: modes whose Think we can hold; Valve's attack, retreat and evasive are not", function()
+	local R = rules()
+	for _, name in ipairs({ "none", "laning", "farm", "push_tower_mid", "defend_tower_mid", "team_roam", "rune" }) do
+		T.ok(R.ModeHoldable(name, nil), name)
+	end
+	for _, name in ipairs({ "retreat", "evasive_maneuvers", "item", "roam", "side_shop", "defend_ally", "?" }) do
+		T.ok(not R.ModeHoldable(name, nil), name)
+	end
+	T.ok(not R.ModeHoldable("attack", nil), "Valve's attack mode")
+	T.ok(R.ModeHoldable("attack", true), "our attack override")
+end)
+
+T.test("tower deny: a running deny ends when the tower falls, after the cap, or when refused", function()
+	local R = rules()
+	local h = { startAt = 100, attacked = true }
+	T.eq(R.HoldEnd(h, 101, false, "low", nil), "dead")
+	T.eq(R.HoldEnd(h, 101, true, "low", nil), nil, "keeps going")
+	T.eq(R.HoldEnd(h, 100 + R.MAX_HOLD + 0.1, true, "low", nil), "timeout")
+	T.eq(R.HoldEnd(h, 101, true, nil, "mode"), "mode", "the bot switched to a mode we cannot hold")
+	local refused = { startAt = 100, attacked = false }
+	T.eq(R.HoldEnd(refused, 101, true, "low", nil), nil, "still walking")
+	T.eq(R.HoldEnd(refused, 100 + R.REFUSE_AFTER + 0.1, true, "low", nil), "refused")
+	T.eq(R.Cooldown("dead"), 0)
+	T.eq(R.Cooldown("refused"), R.REFUSED_COOLDOWN)
+	T.eq(R.Cooldown("timeout"), R.COOLDOWN)
+end)
+
+-- The engine side with the stub: our tier 1 mid tower at 2% next to the bot, no enemy near.
+T.test("tower deny tick: a bot next to our tier 1 at 2% attacks it and logs why=t1-free", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich" })
+	local loc = bot:GetLocation()
+	local tower = Stub.newUnit({
+		name = "npc_dota_goodguys_tower1_mid",
+		team = bot:GetTeam(),
+		loc = loc + Vector(300, 0, 0),
+		maxHp = 1800,
+		hp = 40,
+		hero = false,
+	})
+	Stub.towers[bot:GetTeam()][1] = tower
+	-- Nobody hit it lately (the stub's default 0 would read as "just hit").
+	tower.TimeSinceDamagedByAnyHero = function()
+		return 99
+	end
+	local attacked = nil
+	bot.Action_AttackUnit = function(_, target)
+		attacked = target
+	end
+	local TowerDeny = require(GetScriptDirectory() .. "/lib/systems/tower_deny")
+	T.eq(TowerDeny.Tick(bot), true, "ordered this think")
+	T.eq(attacked, tower)
+	T.ok(TowerDeny.Holding(bot), "mode Thinks held")
+	local logged = false
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "[SHy-DENY]", 1, true) and string.find(line, "why=t1-free", 1, true) then
+			logged = true
+		end
+	end
+	T.ok(logged, "the [SHy-DENY] tower-deny line")
+	-- The tower falls: the hold ends with result=dead and lets the modes run again.
+	tower._alive = false
+	Stub.time = Stub.time + 1
+	T.eq(TowerDeny.Tick(bot), false)
+	T.ok(not TowerDeny.Holding(bot), "hold released")
+	local ended = false
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "tower-deny-end", 1, true) and string.find(line, "result=dead", 1, true) then
+			ended = true
+		end
+	end
+	T.ok(ended, "the tower-deny-end line")
+end)
+
+T.test("tower deny tick: no low tower costs nothing and orders nothing", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich" })
+	local attacked = nil
+	bot.Action_AttackUnit = function(_, target)
+		attacked = target
+	end
+	local TowerDeny = require(GetScriptDirectory() .. "/lib/systems/tower_deny")
+	T.eq(TowerDeny.Tick(bot), false)
+	T.eq(attacked, nil)
+end)

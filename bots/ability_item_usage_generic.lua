@@ -13626,6 +13626,15 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	-- #521 Deny our own low tower from any mode when near ([SHy-DENY], bots/lib/systems/tower_deny.lua); before the
+	-- last-hit step, which would put a creep before the tower. The frame of the attack order ends here.
+	do
+		local okDeny, denying = pcall(require(GetScriptDirectory() .. "/lib/systems/tower_deny").Tick, bot)
+		if okDeny and denying then
+			_perfDone()
+			return
+		end
+	end
 	PerfParts.Lap("last-hit")
 	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
 	-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the

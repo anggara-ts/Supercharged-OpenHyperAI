@@ -404,6 +404,10 @@ function OhaCastGuard(bot)
 	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
 		return true
 	end
+	-- Denying our own low tower (#521, bots/lib/systems/tower_deny.lua): no mode replaces the attack order.
+	if bot._towerDenyUntil ~= nil and DotaTime() < bot._towerDenyUntil then
+		return true
+	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
 end
 function SafeCall(fn, fallback, name)
