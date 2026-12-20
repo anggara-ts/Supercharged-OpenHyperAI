@@ -507,8 +507,17 @@ end
 
 -- level / apiCooldown: read by the caller, else read from the hero now. castAt / remaining: from the modifier's time
 -- left (via=modifier).
+-- True when the unit is in our vision. #348: GetLevel() on the ability of an enemy we can't see is refused
+-- ("'CDOTABaseAbility_BotScript::GetLevel' called on an ability that cannot be seen!", in-game console only) and
+-- reads -1, so the level then comes from the last sighting (EnemySpells.KnownLevel).
+local function CanSee(unit)
+	local ok, seen = pcall(function()
+		return unit:CanBeSeen()
+	end)
+	return ok and seen == true
+end
 local function RecordAndLog(observer, hero, heroName, spell, via, now, level, apiCooldown, castAt, remaining)
-	if level == nil and hero ~= nil then
+	if level == nil and hero ~= nil and CanSee(hero) then
 		local okSpell, readLevel = pcall(SpellOf, hero, spell)
 		if okSpell then
 			level = readLevel
@@ -736,7 +745,8 @@ local function OnCast(info)
 		local isHero = string.find(heroName, "^npc_dota_hero_") ~= nil
 		if isHero then
 			local level = nil
-			if ability ~= nil and type(ability) ~= "string" then
+			-- A cast from the fog: no level read (CanSee), the last sighting's level is used.
+			if ability ~= nil and type(ability) ~= "string" and caster ~= nil and CanSee(caster) then
 				local okLevel, readLevel = pcall(function()
 					return ability:GetLevel()
 				end)
