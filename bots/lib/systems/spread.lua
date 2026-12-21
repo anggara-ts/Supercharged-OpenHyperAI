@@ -5,10 +5,13 @@
 --   * The work runs once a second per team (Spread.Tick, from MatchTrace.Tick): one Lua state per team
 --     (docs/BOT_API_RUNTIME.md), so the module table is the team's. It reads the five team members (GetTeamMember),
 --     at most one IsLocationPassable per slot and two lane points per new wait group; the enemy draft once; per
---     second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell heroes in it. No unit list scan.
+--     second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell heroes in it, and their spell's state from
+--     enemy_spell_tracker.lua (a table read). No unit list scan.
 --   * A waiting bot's think only writes its wait (Spread.WaitGoal, Spread.NoteDefendStep) and reads its slot.
---   * The death tag and the "seen casting" release come from the cast callback the team already has installed
+--   * The death tag, the cast release and the spell's state come from the cast callback the team already has installed
 --     (enemy_spell_tracker.lua AddCastListener; bramble_probe.lua installs it for every bot): a name lookup per cast.
+--     A listed hero's listed spell is recorded in the tracker (EnemySpells.Record, the game-data cooldown) by this
+--     listener: the tracker records on its own only in a team with an Alchemist, Dark Willow or Rubick.
 --
 -- Where it applies (hooks):
 --   push.lua PushThink: main's Glyph wait (`glyph`), WaitGoal. (#87's Glyph lane wait, GlyphWaitThink, runs before it in
@@ -16,6 +19,9 @@
 --   defend.lua: DefendStep reports the step (NoteDefendStep), StableOffset gives the slot (DefendOffset) for the lane
 --   hold, the step back, the group-up and the rim spot, and #303's lane-hold / lane-fog holds, which add StableOffset
 --   too (SpreadRules.IsDefendWait).
+--   mode_roshan_generic.lua Think: a bot about to hit Roshan (the join and the go-in) reports a wait at the pit
+--   (RoshanHold, kind "roshan"); only the hold-back follower gets a spot, ROSHAN_BACK from the pit toward our fountain
+--   (the gather's rally point).
 -- Nothing changes while a bot walks into a fight, hits something, or is in another mode.
 --
 -- Logs:
@@ -26,9 +32,13 @@
 --     such bot (-1: none).
 --   [SHy-SPREAD] t= <hero> error where=tick err= : the team pass failed (at most every 30s).
 --   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= : the bot's slot changed (at most every 3s per bot).
---   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= / holdback-end hero= vs= why= held= back=
---     maxBack= (the follower's distance behind the group's centre along the lane, at the end and the most seen)
---   [SHy-SPREAD] t= area-cast by= spell= caught= radius= : a listed enemy area spell, with our heroes within its radius.
+--   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= ult= (ready | unknown) / holdback-end hero=
+--     vs= why= (dead | cast | fight | quiet) held= back= maxBack= (the follower's distance behind the group's centre
+--     along the lane, at the end and the most seen) spell= (the held hero's last reported cast during the hold, -: none)
+--     ult= (its listed spell's state now)
+--   [SHy-SPREAD] t= <caster> area-cast spell= caught= radius= cd= hold= (on | ended: within 10s of a hold's end | off)
+--     follower= out= (the follower stood outside the radius: yes | no | -) endWhy= endAgo= : a listed enemy area
+--     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded).
 --   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
 local Spread = {}
 
@@ -49,6 +59,13 @@ Spread.CAST_KEEP = 20
 -- The hold-back's fight read: an ally this close to the group's centre hit by a hero within FIGHT_WINDOW seconds.
 Spread.FIGHT_RADIUS = 1200
 Spread.FIGHT_WINDOW = 1.5
+-- The Roshan follower's distance from the pit toward our fountain: mode_roshan_generic.lua's rallyOffset (900), where
+-- the gather already stands. It clears Rain of Chaos (600) + HOLD_MARGIN.
+Spread.ROSHAN_BACK = 900
+-- An area cast this soon after a hold ended (seconds) prints hold=ended with the follower and the end's why.
+Spread.END_RECENT = 10
+-- Refresher (items.txt): it ends every cooldown, so the held hero's listed spell reads ready again.
+Spread.REFRESH = { item_refresher = true, item_refresher_shard = true }
 
 local states = {}
 
@@ -64,8 +81,10 @@ local function State(team)
 			packLogAt = {},
 			slotLogAt = {},
 			casts = {},
-			castSeen = {},
+			lastCast = {},
+			refreshAt = {},
 			hold = nil,
+			lastEnd = nil,
 			rearmAt = -1,
 			draft = nil,
 		}
@@ -207,9 +226,33 @@ local function Passable(x, y, z)
 	return not ok or passable ~= false
 end
 
--- The enemy draft's listed area-spell heroes (read once), each { pid =, hero =, vs =, spell =, radius =, alive = };
--- refreshes alive and returns the first alive one out of sight, or nil.
-local function ReadThreat(state)
+-- enemy_spell_tracker.lua (required once; nil when it does not load).
+local tracker = nil
+local function Tracker()
+	if tracker == nil then
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+		tracker = ok and module or false
+	end
+	return tracker or nil
+end
+
+-- The listed spell of a draft entry: its state (SpreadRules.UltState) and when it was last reported cast (nil: never).
+local function UltOf(state, entry, now)
+	local EnemySpells = Tracker()
+	local castAt, cooldown = nil, nil
+	if EnemySpells ~= nil then
+		local ok, _, record = pcall(EnemySpells.State, entry.hero, entry.spell, now)
+		if ok and record ~= nil then
+			castAt, cooldown = record.at, record.cooldown
+		end
+	end
+	return SpreadRules.UltState(castAt, cooldown, now, state.refreshAt[entry.hero]), castAt
+end
+
+-- The enemy draft's listed area-spell heroes (read once), each { pid =, hero =, vs =, spell =, radius =, alive =,
+-- ult = }; refreshes alive and ult, and returns the first alive one out of sight whose spell is not known on cooldown
+-- (a second listed hero still gets a hold while the first one's spell is down), or nil.
+local function ReadThreat(state, now)
 	if state.draft == nil then
 		local draft = {}
 		local ok = pcall(function()
@@ -237,7 +280,8 @@ local function ReadThreat(state)
 	for _, entry in ipairs(state.draft) do
 		local okAlive, alive = pcall(IsHeroAlive, entry.pid)
 		entry.alive = not okAlive or alive ~= false
-		if entry.alive and first == nil then
+		entry.ult = UltOf(state, entry, now)
+		if entry.alive and first == nil and entry.ult ~= "cooldown" then
 			local okSeen, info = pcall(GetHeroLastSeenInfo, entry.pid)
 			local last = okSeen and type(info) == "table" and info[1] or nil
 			local unseen = last == nil or (last.time_since_seen or 999) > SpreadRules.UNSEEN_AFTER
@@ -280,29 +324,35 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s",
+				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s ult=%s",
 				now,
 				name,
 				hold.vs,
 				why,
 				hold.spell,
-				SpreadRules.HoldDistance(hold.radius),
+				extra.kind == "roshan" and Spread.ROSHAN_BACK or SpreadRules.HoldDistance(hold.radius),
 				extra.groupN or 0,
-				tostring(extra.kind)
+				tostring(extra.kind),
+				tostring(extra.ult)
 			)
 		)
 	else
+		-- spell=: the held hero's last reported cast since the hold started (the cast that ended it, for why=cast).
+		local last = extra.lastCast
+		local spell = last ~= nil and last.at >= hold.since and last.spell or "-"
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s",
 				now,
 				name,
 				hold.vs,
 				why,
 				now - hold.since,
 				math.floor(hold.back or -1),
-				math.floor(hold.maxBack or -1)
+				math.floor(hold.maxBack or -1),
+				spell,
+				tostring(extra.ult)
 			)
 		)
 	end
@@ -363,7 +413,7 @@ TickTeam = function(state, now)
 
 	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
 	if state.hold ~= nil or (now >= SpreadRules.HOLD_AFTER and groupN >= SpreadRules.HOLD_MIN_GROUP) then
-		local threat = ReadThreat(state)
+		local threat = ReadThreat(state, now)
 		local follower = nil
 		if state.hold == nil and threat ~= nil and now >= state.rearmAt and biggest ~= nil then
 			local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -384,6 +434,10 @@ TickTeam = function(state, now)
 		end
 		local held = state.hold
 		local entry = held ~= nil and DraftEntry(state, held.vs) or nil
+		local castAt = nil
+		if entry ~= nil then
+			entry.ult, castAt = UltOf(state, entry, now)
+		end
 		local hold, event, why = SpreadRules.HoldStep(state.hold, {
 			now = now,
 			gameTime = now,
@@ -392,14 +446,25 @@ TickTeam = function(state, now)
 			groupN = groupN,
 			follower = follower,
 			vsAlive = entry == nil or entry.alive,
-			castSeenAt = entry ~= nil and state.castSeen[entry.hero] or nil,
+			castAt = castAt,
 			fight = biggest ~= nil and FightAt(members, biggest.cx, biggest.cy) or false,
 		})
 		if event == "start" then
-			LogHold(now, hold, event, why, byId, { groupN = groupN, kind = biggest and biggest.kind })
+			LogHold(
+				now,
+				hold,
+				event,
+				why,
+				byId,
+				{ groupN = groupN, kind = biggest and biggest.kind, ult = threat and threat.ult }
+			)
 		elseif event == "end" then
-			LogHold(now, held, event, why, byId, {})
+			LogHold(now, held, event, why, byId, {
+				lastCast = entry ~= nil and state.lastCast[entry.hero] or nil,
+				ult = entry ~= nil and entry.ult or nil,
+			})
 			state.rearmAt = now + SpreadRules.REARM
+			state.lastEnd = { why = why, at = now, follower = held.follower }
 		end
 		state.hold = hold
 	end
@@ -414,7 +479,7 @@ TickTeam = function(state, now)
 		for _, wait in ipairs(group.members) do
 			if hold ~= nil and wait.id == hold.follower and #group.members >= SpreadRules.HOLD_MIN_GROUP then
 				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
-				local back = SpreadRules.HoldDistance(hold.radius)
+				local back = group.kind == "roshan" and Spread.ROSHAN_BACK or SpreadRules.HoldDistance(hold.radius)
 				local gx, gy = group.cx - ax * back, group.cy - ay * back
 				if not Passable(gx, gy, cz) then
 					back = SpreadRules.HOLD_MIN
@@ -438,7 +503,7 @@ TickTeam = function(state, now)
 				others[#others + 1] = { id = wait.id, x = member.x, y = member.y, sx = wait.sx, sy = wait.sy }
 			end
 		end
-		if #others >= SpreadRules.MIN_SLOTTED then
+		if #others >= SpreadRules.MIN_SLOTTED and not SpreadRules.FOLLOWER_ONLY[group.kind] then
 			if ax == nil then
 				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
 			end
@@ -563,8 +628,25 @@ TickTeam = function(state, now)
 	end
 end
 
--- The cast listener (enemy_spell_tracker.lua, both teams' casts): an enemy listed hero's cast while it can be seen
--- releases a hold-back on it; a listed area spell is kept for the death tag, with our heroes within its radius.
+-- The level of the cast ability when the caster is in sight (nil otherwise: GetLevel on an unseen enemy's ability is
+-- refused, #348; the tracker then uses the last sighting's level, else the shortest cooldown).
+local function CastLevel(cast)
+	if cast.caster == nil or cast.ability == nil or type(cast.ability) == "string" then
+		return nil
+	end
+	local ok, level = pcall(function()
+		if not cast.caster:CanBeSeen() then
+			return nil
+		end
+		return cast.ability:GetLevel()
+	end)
+	return ok and type(level) == "number" and level > 0 and level or nil
+end
+
+-- The cast listener (enemy_spell_tracker.lua, both teams' casts). A listed enemy hero's cast, seen or in the fog:
+-- noted as his last cast (holdback-end spell=); a Refresher makes his listed spell ready; his listed spell is recorded
+-- in the tracker (its state, and it ends a hold-back on him). A listed area spell is kept for the death tag, with our
+-- heroes within its radius.
 function Spread.OnCast(cast)
 	if type(cast) ~= "table" or cast.spell == nil or cast.team == nil then
 		return
@@ -581,12 +663,17 @@ function Spread.OnCast(cast)
 	local state = State(team)
 	local now = DotaTime()
 	local caster = cast.caster
-	if threat ~= nil and caster ~= nil then
-		local okSeen, seen = pcall(function()
-			return caster:CanBeSeen()
-		end)
-		if okSeen and seen then
-			state.castSeen[cast.heroName] = now
+	local cooldown = -1
+	if threat ~= nil then
+		state.lastCast[cast.heroName] = { spell = cast.spell, at = now }
+		if Spread.REFRESH[cast.spell] then
+			state.refreshAt[cast.heroName] = now
+		end
+		local EnemySpells = cast.spell == threat.spell and Tracker() or nil
+		if EnemySpells ~= nil then
+			pcall(EnemySpells.Record, cast.heroName, cast.spell, now, CastLevel(cast), nil, "callback")
+			local okState, _, record = pcall(EnemySpells.State, cast.heroName, cast.spell, now)
+			cooldown = okState and record ~= nil and record.cooldown or -1
 		end
 	end
 	if area == nil then
@@ -604,13 +691,27 @@ function Spread.OnCast(cast)
 	if location == nil then
 		return
 	end
+	-- The hold-back at the cast: running (on), ended within END_RECENT (ended), or none (off); out= whether its
+	-- follower stood outside the radius.
+	local hold, lastEnd = state.hold, state.lastEnd
+	local holdText, followerId, endWhy, endAgo = "off", nil, "-", -1
+	if hold ~= nil then
+		holdText, followerId = "on", hold.follower
+	elseif lastEnd ~= nil and now - lastEnd.at <= Spread.END_RECENT then
+		holdText, followerId, endWhy, endAgo = "ended", lastEnd.follower, lastEnd.why, now - lastEnd.at
+	end
+	local followerName, out = "-", "-"
 	local caught = 0
 	for i = 1, 5 do
 		local unit = GetTeamMember(i)
 		if unit ~= nil and unit:IsAlive() then
 			local loc = unit:GetLocation()
-			if (loc.x - location.x) ^ 2 + (loc.y - location.y) ^ 2 <= area.radius * area.radius then
+			local inside = (loc.x - location.x) ^ 2 + (loc.y - location.y) ^ 2 <= area.radius * area.radius
+			if inside then
 				caught = caught + 1
+			end
+			if followerId ~= nil and unit:GetPlayerID() == followerId then
+				followerName, out = ShortName(unit), inside and "no" or "yes"
 			end
 		end
 	end
@@ -635,12 +736,18 @@ function Spread.OnCast(cast)
 	pcall(
 		print,
 		string.format(
-			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d",
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f",
 			now,
 			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
 			cast.spell,
 			caught,
-			area.radius
+			area.radius,
+			cooldown,
+			holdText,
+			followerName,
+			out,
+			endWhy,
+			endAgo
 		)
 	)
 end
@@ -655,6 +762,20 @@ InstallListener = function()
 	if ok and EnemySpells ~= nil and EnemySpells.AddCastListener ~= nil then
 		EnemySpells.AddCastListener(Spread.OnCast)
 	end
+end
+
+-- mode_roshan_generic.lua: a bot about to hit Roshan at pit reports a "roshan" wait there. Returns the spot to stand
+-- on when it is the hold-back follower (ROSHAN_BACK from the pit toward our fountain), else nil (go on hitting).
+function Spread.RoshanHold(bot, pit)
+	if pit == nil then
+		return nil
+	end
+	local goal = Spread.WaitGoal(bot, pit, "roshan", "roshan", 0)
+	local slot = State(GetTeam()).slots[bot:GetPlayerID()]
+	if slot ~= nil and slot.follower and slot.kind == "roshan" then
+		return goal
+	end
+	return nil
 end
 
 -- The [SHy-DEATH] tag for a death at diedAt with the last snapshot snap ({ x =, y = }): " aoe=<spell> caught=<n>

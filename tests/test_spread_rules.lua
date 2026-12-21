@@ -131,9 +131,9 @@ T.test("hold-back: starts against an unseen listed hero past 6:00 with 3+ waitin
 	local kept, keptEvent = R.HoldStep(hold, with({ now = 605 }))
 	T.eq(keptEvent, nil, "kept")
 	T.eq(kept.lastThreat, 605, "threat refreshed")
-	-- Released: seen casting, a fight, dead, or 10s with no threat.
-	local _, e1, w1 = R.HoldStep(kept, with({ now = 606, castSeenAt = 606 }))
-	T.eq(e1 .. ":" .. w1, "end:seen-cast", "the caster seen casting")
+	-- Released: the listed spell cast (seen or not), a fight, dead, or 10s with no threat.
+	local _, e1, w1 = R.HoldStep(kept, with({ now = 606, castAt = 606 }))
+	T.eq(e1 .. ":" .. w1, "end:cast", "the listed spell cast")
 	local _, e2, w2 = R.HoldStep(kept, with({ now = 606, fight = true }))
 	T.eq(e2 .. ":" .. w2, "end:fight", "a fight starts")
 	local _, e3, w3 = R.HoldStep(kept, with({ now = 606, vsAlive = false }))
@@ -142,9 +142,30 @@ T.test("hold-back: starts against an unseen listed hero past 6:00 with 3+ waitin
 	T.eq(e4, nil, "9s with no threat: still held")
 	local _, e5, w5 = R.HoldStep(kept, with({ now = 615, threat = NONE }))
 	T.eq(e5 .. ":" .. w5, "end:quiet", "10s with no threat")
-	local _, e6 = R.HoldStep(kept, with({ now = 606, castSeenAt = 590 }))
-	T.eq(e6, nil, "a cast seen before the hold started does not release it")
+	local _, e6 = R.HoldStep(kept, with({ now = 606, castAt = 590 }))
+	T.eq(e6, nil, "a cast before the hold started does not release it")
+	-- #517 (game 231, maintainer 2026-12-21 on #478): no hold while the spell is known on cooldown.
+	local down = { vs = "enigma", spell = "enigma_black_hole", radius = 420, ult = "cooldown" }
+	T.eq(select(2, R.HoldStep(nil, with({ threat = down }))), nil, "known on cooldown: no hold")
+	local unknown = { vs = "enigma", spell = "enigma_black_hole", radius = 420, ult = "unknown" }
+	T.eq(select(2, R.HoldStep(nil, with({ threat = unknown }))), "start", "unknown: hold")
+	local ready = { vs = "enigma", spell = "enigma_black_hole", radius = 420, ult = "ready" }
+	T.eq(select(2, R.HoldStep(nil, with({ threat = ready }))), "start", "ready: hold")
 end)
+
+T.test(
+	"ult state: unknown with no cast, cooldown for 3/4 of the game-data cooldown, ready after or after a Refresher",
+	function()
+		local R = rules()
+		T.eq(R.UltState(nil, 165, 1000), "unknown", "no cast reported")
+		T.eq(R.UltState(900, nil, 1000), "unknown", "no cooldown known")
+		-- Rain of Chaos 165 (npc_dota_hero_warlock.txt): on cooldown for 165 * 0.75 = 123.75s.
+		T.eq(R.UltState(1000, 165, 1100), "cooldown", "100s after the cast")
+		T.eq(R.UltState(1000, 165, 1124), "ready", "124s after: may be ready (cooldown reduction not known)")
+		T.eq(R.UltState(1000, 165, 1010, 1005), "ready", "a Refresher after the cast")
+		T.eq(R.UltState(1000, 165, 1010, 990), "cooldown", "a Refresher before the cast does not count")
+	end
+)
 
 T.test("hold-back list: game data names; Ravage only for the death tag", function()
 	local R = rules()
@@ -304,6 +325,96 @@ T.test("spread pass: hold-back against an unseen Earthshaker, released when he d
 	g.hold()
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "vs=earthshaker", "why=dead"), 1, "released: dead")
+end)
+
+-- An enemy cast as the cast callback reports it (enemy_spell_tracker.lua listeners), Earthshaker in the fog.
+local function earthshakerCast(Spread, spell)
+	Spread.OnCast({
+		spell = spell,
+		team = TEAM_DIRE,
+		heroName = "npc_dota_hero_earthshaker",
+		caster = {
+			CanBeSeen = function()
+				return false
+			end,
+			GetLocation = function()
+				return Vector(5000, 5000, 0)
+			end,
+		},
+		location = Vector(0, 0, 0),
+	})
+end
+
+T.test("spread pass: only Echo Slam ends the hold-back, and no new hold while it is on cooldown", function()
+	local g = spreadGame({ unseen = true })
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback ", "vs=earthshaker", "ult=unknown"), 1, "held: Echo Slam not seen yet")
+	-- Fissure (game 231 t=1566: Fatal Bonds) keeps the hold.
+	T.stub.time = T.stub.time + 1
+	earthshakerCast(g.Spread, "earthshaker_fissure")
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "another spell does not end it")
+	-- Echo Slam in the fog ends it, and the end line names the spell.
+	T.stub.time = T.stub.time + 1
+	earthshakerCast(g.Spread, "earthshaker_echo_slam")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "area-cast", "spell=earthshaker_echo_slam", "cd=105", "hold=on", "out=yes"),
+		1,
+		"area-cast line: the follower out"
+	)
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback-end", "why=cast", "spell=earthshaker_echo_slam", "ult=cooldown"),
+		1,
+		"ended by Echo Slam"
+	)
+	-- Past the re-arm time but Echo Slam is down (105 * 0.75 = 78.75s, level not seen: the shortest cooldown).
+	T.stub.time = T.stub.time + 20
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback ", "vs=earthshaker"), 1, "no new hold while on cooldown")
+	-- Ready again: held again.
+	T.stub.time = T.stub.time + 60
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback ", "vs=earthshaker", "ult=ready"), 1, "held again once it may be ready")
+end)
+
+T.test("spread pass: at the Roshan pit one support waits at the rally point, the hitters get no slot", function()
+	local g = spreadGame({ unseen = true })
+	local pit = Vector(-2000, 1500, 0)
+	for _, unit in ipairs(g.bots) do
+		unit._loc = Vector(pit.x, pit.y, 0)
+	end
+	local function report()
+		local spots = {}
+		for i, unit in ipairs(g.bots) do
+			spots[i] = g.Spread.RoshanHold(unit, pit)
+		end
+		return spots
+	end
+	local first = report()
+	for i = 1, 4 do
+		T.eq(first[i], nil, "no spot before the team pass, bot " .. i)
+	end
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback ", "kind=roshan", "dist=900"), 1, "hold-back at the pit")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=roshan"), 0, "no side slots at Roshan")
+	local spots = report()
+	local followers = 0
+	local fountain = Vector(-7000, -6500, 0) -- the stub's Radiant fountain (tests/stub_api.lua)
+	for i = 1, 4 do
+		if spots[i] ~= nil then
+			followers = followers + 1
+			local dx, dy = spots[i].x - pit.x, spots[i].y - pit.y
+			T.near(math.sqrt(dx * dx + dy * dy), 900, 1e-6, "900 from the pit")
+			T.ok((fountain.x - pit.x) * dx + (fountain.y - pit.y) * dy > 0, "toward our fountain")
+		end
+	end
+	T.eq(followers, 1, "one follower outside the pit")
 end)
 
 T.test("spread pass: no hold-back before 6:00 or while Earthshaker is seen", function()

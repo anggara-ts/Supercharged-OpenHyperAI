@@ -9,8 +9,12 @@
 --   * Slots: the bots waiting at one spot stand side by side across the lane, GAP apart, centred on the spot. The
 --     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given.
 --   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
---     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre. No enemy cooldown
---     is read (fair-play rule, #478): only the draft, whether the hero is alive and whether it is seen.
+--     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre. The spell's state
+--     comes from the cast report (enemy_spell_tracker.lua, casts in the fog too; maintainer 2026-12-21 on #478: bots
+--     may use what the engine gives about unseen enemies): hold while it is ready or unknown, none while it is known
+--     on cooldown (UltState). The hold ends when that spell is cast, not on any other cast (game 231 t=1566: Fatal
+--     Bonds ended the hold and Rain of Chaos came 2s later, caught=5). The Roshan pit is a wait too (kind "roshan":
+--     only the follower gets a spot, outside the pit; the hitters keep hitting).
 --   * The death tag: a listed area spell cast near a bot just before it died.
 local SpreadRules = {}
 
@@ -39,6 +43,12 @@ SpreadRules.HOLD_MAX = 900
 -- to 0.5s before the death) and within the spell's radius + DEATH_MARGIN of the bot's last snapshot.
 SpreadRules.DEATH_WINDOW = 4
 SpreadRules.DEATH_MARGIN = 150
+-- An enemy's cooldown reduction (items, talents) is not known: a listed spell counts as on cooldown for this share of
+-- its game-data cooldown only, so the hold comes back early rather than late. A guess, unverified (Echo Slam's talent
+-- halves its cooldown; Overgrowth's Scepter takes 25s off, npc_dota_hero_treant.txt).
+SpreadRules.COOLDOWN_SHARE = 0.75
+-- Wait kinds where only the hold-back follower gets a spot: Roshan's hitters stand where Roshan mode puts them.
+SpreadRules.FOLLOWER_ONLY = { roshan = true }
 -- The pack line: allies within these distances (units). 430 is Reverse Polarity's pull, 700 Echo Slam's range.
 SpreadRules.PACK_NEAR = 430
 SpreadRules.PACK_FAR = 700
@@ -53,6 +63,7 @@ SpreadRules.PACK_MIN = 3
 --   dark_seer_vacuum            radius 325 400 475 550 (not an ultimate; the level-4 value), point target
 --   treant_overgrowth           radius 800, no target (around Treant)
 --   warlock_rain_of_chaos       aoe 600 (Chaotic Offering's internal name), point target
+-- Their cooldowns: EnemySpells.COOLDOWNS (enemy_spell_tracker.lua), from the same game files.
 -- hold = false: no hold-back for it. Ravage's 1250 is past what HOLD_MAX (900) behind the centre can clear, so a
 -- follower there would still be caught; the death tag still counts it.
 SpreadRules.AREA = {
@@ -168,6 +179,22 @@ function SpreadRules.Assign(members, cx, cy, ax, ay, gap)
 	return slots
 end
 
+-- The state of a listed spell last cast at castAt (nil: no cast reported) with this game-data cooldown (nil: not
+-- listed), at now: "cooldown" while now - castAt is under COOLDOWN_SHARE of the cooldown, else "ready"; "unknown"
+-- with no cast or no cooldown. refreshAt: when the hero last used a Refresher (nil: never), which makes it ready.
+function SpreadRules.UltState(castAt, cooldown, now, refreshAt)
+	if castAt == nil or cooldown == nil or cooldown <= 0 then
+		return "unknown"
+	end
+	if refreshAt ~= nil and refreshAt >= castAt then
+		return "ready"
+	end
+	if now - castAt < cooldown * SpreadRules.COOLDOWN_SHARE then
+		return "cooldown"
+	end
+	return "ready"
+end
+
 -- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed = }. Position 5 first, then 4,
 -- else the slowest (ties by id). nil for an empty list.
 function SpreadRules.PickFollower(candidates)
@@ -185,9 +212,10 @@ end
 
 -- One step of the team's hold-back (once a second). hold: the current hold or nil ({ vs =, spell =, radius =,
 -- follower =, since =, lastThreat = }). s: now, gameTime (DotaTime), rearmAt, threat (nil, or { vs =, spell =,
--- radius = }: a listed hero in the enemy draft, alive and out of sight), groupN (the largest waiting group's size),
--- follower (the id PickFollower gave for that group), vsAlive (the held hero is alive), castSeenAt (when the held hero
--- was last seen casting, or nil), fight (an ally at the group was hit by a hero just now).
+-- radius =, ult = }: a listed hero in the enemy draft, alive and out of sight; ult: its spell's UltState), groupN (the
+-- largest waiting group's size), follower (the id PickFollower gave for that group), vsAlive (the held hero is
+-- alive), castAt (when the held hero's listed spell was last reported cast, seen or not, or nil: his other spells and
+-- items do not count), fight (an ally at the group was hit by a hero just now).
 -- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
 function SpreadRules.HoldStep(hold, s)
 	local now = s.now
@@ -195,8 +223,8 @@ function SpreadRules.HoldStep(hold, s)
 		if not s.vsAlive then
 			return nil, "end", "dead"
 		end
-		if s.castSeenAt ~= nil and s.castSeenAt >= hold.since then
-			return nil, "end", "seen-cast"
+		if s.castAt ~= nil and s.castAt >= hold.since then
+			return nil, "end", "cast"
 		end
 		if s.fight then
 			return nil, "end", "fight"
@@ -211,6 +239,7 @@ function SpreadRules.HoldStep(hold, s)
 	end
 	if
 		s.threat ~= nil
+		and s.threat.ult ~= "cooldown"
 		and s.follower ~= nil
 		and not s.fight
 		and (s.gameTime or 0) >= SpreadRules.HOLD_AFTER
