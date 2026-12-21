@@ -104,7 +104,7 @@ T.test("tower values: one probe per tower name once it is seen", function()
 			line = printed
 		end
 	end
-	T.ok(string.find(line, "tower=badguys_tower1_top tier=1 api=999.000 table=90.0", 1, true), line)
+	T.ok(string.find(line, "tower=badguys_tower1_top tier=1 api=999.000 table=90.0 dDmg=909.000", 1, true), line)
 	-- Another tower gets its own probe; the first one never again.
 	local other = newTower("npc_dota_badguys_tower2_top", true)
 	TowerValues.Damage(other)

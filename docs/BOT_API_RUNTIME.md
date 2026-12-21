@@ -342,7 +342,7 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
     attack is constant by tier (`scripts/npc/npc_units.txt`), so no script asks the engine for a tower's
     `GetAttackDamage` / `GetSecondsPerAttack` / `GetAttackSpeed` any more, seen or not: `bots/lib/systems/tower_values.lua`
     (`Fu.TowerValues`) reads `bots/lib/data/game_values.lua`. Its one probe per tower, while the tower is seen, prints
-    the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= apiRate= rate= apiSpeed= speed=`.
+    the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed=`.
     Unverified until that line is read: whether the engine's `GetAttackSpeed` on a tower is `BaseAttackSpeed / 100`
     (1.1) and its `GetSecondsPerAttack` is `AttackRate / 1.1` (0.818 s), and whether its damage holds aura bonuses.
   - `GetCooldown()` on an enemy hero's ability or item handle (game 107): "'CDOTABaseAbility_BotScript::GetCooldown'
