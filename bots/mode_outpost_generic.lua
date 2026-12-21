@@ -14,6 +14,27 @@ if
 then
 	return
 end
+-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial, off by default): with the switch on this file
+-- defines no mode callbacks, so the engine runs its own outpost mode (as with Valve's watcher mode, #370). Everything
+-- below is then off for the whole game: the hero holds (Puck, Spirit Breaker, Ringmaster, Alchemist, Clinkz, ...),
+-- the enemy-fountain escape, Chain Frost spread, the ward return, Tinker's heal and the roaming / ganking.
+-- This file logs [SHy-OUTPOST] native-trial=on|off per bot; bots/lib/systems/outpost_native.lua logs Valve's visits.
+if require(GetScriptDirectory() .. "/lib/systems/outpost_native").TrialOn() then
+	pcall(
+		print,
+		string.format(
+			"[SHy-OUTPOST] t=%.0f %s native-trial=on",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", ""))
+		)
+	)
+	GetDesire, Think, OnStart, OnEnd = nil, nil, nil, nil
+	return
+end
+pcall(
+	print,
+	string.format("[SHy-OUTPOST] t=%.0f %s native-trial=off", DotaTime(), (string.gsub(botName, "npc_dota_hero_", "")))
+)
 local highPriorityAbility = nil
 local shouldTinkerWaitInBase = false
 local shouldWaitInBaseToHeal = false
@@ -706,6 +727,12 @@ function ThinkIndividualRoaming()
 		end
 	end
 	if bot:HasModifier("modifier_primal_beast_trample") then
+		-- A Pulverize ordered during Trample to stop a channel (#48, hero_primal_beast.lua) is not in its cast
+		-- phase yet while he turns or closes the last units; a move order here would replace it. Think() returns
+		-- by itself once the cast and the channel run.
+		if DotaTime() < (bot._pulverizeHoldUntil or -999) then
+			return true
+		end
 		local allies = Fu.GetAlliesNearLoc(bot:GetLocation(), 1200)
 		local enemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
 		if
@@ -2443,6 +2470,24 @@ heroSpecificDesire["npc_dota_hero_tinker"] = function()
 	end
 	if highPriorityAbility:IsTrained() then
 		if highPriorityAbility:IsInAbilityPhase() or bot:IsChanneling() or bot:HasModifier("modifier_tinker_rearm") then
+			-- Which channel the hold protects when he is hurt (#48, game 051 9:45: he died in this hold at 8% HP,
+			-- 5s after a rearm-skip, and the log could not say whether it was Rearm or a teleport).
+			if Fu.GetHP(bot) < 0.5 and DotaTime() >= (bot._tinkerHoldLogAt or -999) then
+				bot._tinkerHoldLogAt = DotaTime() + 3
+				local active = bot:GetCurrentActiveAbility()
+				pcall(
+					print,
+					string.format(
+						"[SHy-TINKER] t=%.0f hold channel=%s rearm-mod=%s hp=%.2f enemies=%d hit=%s",
+						DotaTime(),
+						active ~= nil and not active:IsNull() and active:GetName() or "-",
+						tostring(bot:HasModifier("modifier_tinker_rearm")),
+						Fu.GetHP(bot),
+						#(bot:GetNearbyHeroes(900, true, BOT_MODE_NONE) or {}),
+						tostring(bot:WasRecentlyDamagedByAnyHero(1.0))
+					)
+				)
+			end
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 	end
