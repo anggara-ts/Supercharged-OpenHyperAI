@@ -185,9 +185,9 @@ end
 
 -- Hysteresis: a "move" taken at prevAt holds MOVE_KEEP seconds against a new "stand". Returns the act to use. A move
 -- out of a tower's reach or a ground effect (prevReason "tower" / "zone") is not held: once out, the bot stands, so
--- the walk stays the one whose cost was checked.
-function Rules.Settle(prevAct, prevAt, act, now, prevReason)
-	if prevReason == "tower" or prevReason == "zone" then
+-- the walk stays the one whose cost was checked. A new "no-escape" (reason) is not held either: that walk kills.
+function Rules.Settle(prevAct, prevAt, act, now, prevReason, reason)
+	if prevReason == "tower" or prevReason == "zone" or reason == "no-escape" then
 		return act
 	end
 	if prevAct == "move" and act == "stand" and type(prevAt) == "number" and now - prevAt < Rules.MOVE_KEEP then
@@ -208,9 +208,11 @@ function Rules.Refreshed(lastLeft, left)
 end
 
 -- The minefield's time left when the hero modifier gives no duration (an aura): MINEFIELD_DURATION from the first
--- think that saw it.
+-- think that saw it. Game 227 (t=1208, four bots): the hero modifier read left=0.5 for the whole field, an aura's
+-- linger time, not the field's; a reading under AURA_LINGER counts as no duration.
+Rules.AURA_LINGER = 1.0
 function Rules.MinefieldLeft(modifierLeft, firstSeenAt, now)
-	if type(modifierLeft) == "number" and modifierLeft > 0 then
+	if type(modifierLeft) == "number" and modifierLeft >= Rules.AURA_LINGER then
 		return modifierLeft
 	end
 	if type(firstSeenAt) ~= "number" or type(now) ~= "number" then
@@ -361,6 +363,10 @@ Rules.TELEPORTS = {
 	wisp_relocate = true,
 	dawnbreaker_solar_guardian = true,
 }
+-- Bots standing now (bot -> true), kept by hold_still.lua: the IsFullyCastable patch in global_overrides.lua reads
+-- it first, so it costs one next() per call while nobody stands. Not a rule: shared state, here because this file
+-- requires nothing (global_overrides.lua loads it without a require loop).
+Rules.STANDERS = {}
 -- A unit- or point-target cast this far past the cast range would walk the bot into range: it does not go out.
 Rules.RANGE_MARGIN = 75
 

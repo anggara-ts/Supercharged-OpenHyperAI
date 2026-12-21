@@ -831,6 +831,10 @@ local function HoldStillBlocks(self, ability, target, kind)
 	local ok, blocked
 	if kind == "attack" then
 		ok, blocked = pcall(HoldStill.AttackBlocked, self, target)
+	elseif kind == "sent" then
+		-- The order goes out now: counted for the end line (casts=).
+		pcall(HoldStill.CastSent, self, ability)
+		return false
 	else
 		ok, blocked = pcall(HoldStill.CastBlocked, self, ability, target, kind)
 	end
@@ -847,6 +851,7 @@ function CDOTA_Bot_Script:Action_UseAbility(ability)
 	end
 	-- The last cast order, for [SHy-STUCK] last= (#203, game 101 t=1660: action=6 using=true active=-).
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
+	HoldStillBlocks(self, ability, nil, "sent")
 	return originalActionUseAbility(self, ability)
 end
 local originalActionPushUseAbility = CDOTA_Bot_Script.ActionPush_UseAbility
@@ -859,6 +864,7 @@ function CDOTA_Bot_Script:ActionPush_UseAbility(ability)
 		return nil
 	end
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
+	HoldStillBlocks(self, ability, nil, "sent")
 	return originalActionPushUseAbility(self, ability)
 end
 -- Every targeted or queued cast refuses a hidden ability or a missing/wrong target before it
@@ -1089,6 +1095,7 @@ local function GuardCast(method, targetKind)
 				end
 			end
 		end
+		HoldStillBlocks(self, ability, target, "sent")
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
 		if targetKind == "none" then
 			return original(self, ability)
@@ -1686,6 +1693,32 @@ end
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
+-- #510: while a bot stands still under Rupture / in a minefield, IsFullyCastable reads false for a spell or item that
+-- moves its caster (hold_still_rules.lua MOVES_CASTER), so the hero file's Consider skips it and goes on to its next
+-- spell instead of ordering it every think into the cast guard (which drops it) and returning (game 227 review: a
+-- dropped Celestial Hammer order would end Dawnbreaker's think before Solar Guardian). One next() per call while
+-- nobody stands. Read on the caster's hold (ability:GetCaster, as aeon_hold.lua does), so an enemy's Blink stays
+-- castable.
+do
+	local okRules, HoldRules = pcall(require, GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+	local AbilityClass = CDOTABaseAbility_BotScript
+	if okRules and type(HoldRules) == "table" and AbilityClass ~= nil and AbilityClass.IsFullyCastable ~= nil then
+		local originalIsFullyCastable = AbilityClass.IsFullyCastable
+		AbilityClass.IsFullyCastable = function(self)
+			local castable = originalIsFullyCastable(self)
+			if not castable or next(HoldRules.STANDERS) == nil then
+				return castable
+			end
+			local okName, name = pcall(self.GetName, self)
+			if not okName or HoldRules.MOVES_CASTER[name] ~= true then
+				return castable
+			end
+			local okCaster, caster = pcall(self.GetCaster, self)
+			local hold = okCaster and caster ~= nil and caster._holdStill or nil
+			return not (hold ~= nil and hold.untilAt ~= nil and DotaTime() < hold.untilAt)
+		end
+	end
+end
 -- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.

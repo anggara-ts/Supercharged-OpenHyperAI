@@ -154,6 +154,8 @@ T.test("hold still: the minefield's time left falls back to 10 s from the first 
 	T.near(R.MinefieldLeft(-1, 100, 103), 7, 0.001)
 	T.near(R.MinefieldLeft(0, 100, 120), 0, 0.001)
 	T.near(R.MinefieldLeft(nil, nil, 120), 10, 0.001)
+	-- Game 227 t=1208: the aura modifier read 0.5 s (its linger) on four bots; the field had about 8 s left.
+	T.near(R.MinefieldLeft(0.5, 1208, 1210), 8, 0.001)
 end)
 
 T.test("hold still: Bloodseeker or Rubick can rupture, Techies can lay the minefield", function()
@@ -345,6 +347,8 @@ T.test("hold still: a walk out of a tower or a ground effect is not held once ou
 	T.eq(R.Settle("move", 10, "stand", 10.5, "tower"), "stand")
 	T.eq(R.Settle("move", 10, "stand", 10.5, "zone"), "stand")
 	T.eq(R.Settle("move", 10, "stand", 10.5, "danger"), "move")
+	-- A new no-escape is not held either: that walk would kill the bot.
+	T.eq(R.Settle("move", 10, "stand", 10.5, "danger", "no-escape"), "stand")
 end)
 
 T.test("hold still: casts that move the caster, from ROOT_DISABLES and the maintainer's list; teleports go", function()
@@ -389,7 +393,7 @@ T.test("hold still: a cast or an attack past its range would walk the bot", func
 end)
 
 -- The engine side: a ruptured Warlock (enemy Bloodseeker far away) that stands.
-local function standingWarlock()
+local function standingWarlock(prepare)
 	local bot = T.stub.reset({
 		hero = "npc_dota_hero_warlock",
 		time = 600,
@@ -401,6 +405,9 @@ local function standingWarlock()
 			"npc_dota_hero_tusk",
 		},
 	})
+	if prepare ~= nil then
+		prepare()
+	end
 	local HoldStill = require(GetScriptDirectory() .. "/lib/systems/hold_still")
 	local scene = { ruptured = true }
 	bot.HasModifier = function(_, name)
@@ -450,7 +457,10 @@ T.test("hold still: a standing bot drops self-moving and out-of-range casts and 
 	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), nil, "none"), true)
 	T.ok(printedLine("cast%-skip why=moves spell=item_blink") ~= nil, "the skip line")
 	T.eq(HoldStill.CastBlocked(bot, ability("item_tpscroll", 0), nil, "none"), false, "TP goes")
+	HoldStill.CastSent(bot, ability("item_tpscroll", 0))
 	T.eq(HoldStill.CastBlocked(bot, ability("warlock_upheaval", 1200), nil, "none"), false)
+	HoldStill.CastSent(bot, ability("warlock_upheaval", 1200))
+	HoldStill.CastSent(bot, ability("warlock_upheaval", 1200))
 	-- An enemy across the map is past Fatal Bonds' range: the bot would walk.
 	local far = T.stub.teams[TEAM_DIRE][2]
 	T.eq(HoldStill.CastBlocked(bot, ability("warlock_fatal_bonds", 1000), far, "entity"), true)
@@ -458,7 +468,7 @@ T.test("hold still: a standing bot drops self-moving and out-of-range casts and 
 	T.eq(HoldStill.AttackBlocked(bot, far), true, "an attack across the map would walk")
 	-- Force Staff on himself moves him.
 	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), true)
-	T.eq(bot._holdStill.casts, 2, "TP and Upheaval went out")
+	T.eq(bot._holdStill.casts, 2, "TP and Upheaval went out (Upheaval counted once)")
 	T.eq(bot._holdStill.skips, 4)
 	-- No hold: everything goes.
 	bot._holdStill.untilAt = nil
@@ -467,7 +477,7 @@ end)
 
 T.test("hold still: the end line counts the casts and says acted=", function()
 	local bot, HoldStill, scene = standingWarlock()
-	HoldStill.CastBlocked(bot, ability("warlock_upheaval", 1200), nil, "none")
+	HoldStill.CastSent(bot, ability("warlock_upheaval", 1200))
 	scene.ruptured = false
 	T.stub.time = 603
 	HoldStill.Tick(bot)
@@ -492,4 +502,23 @@ T.test("hold still: a death during the stand ends it with died=1 at the last thi
 	T.ok(string.find(line, "t=602 warlock why=rupture end stood=2.0", 1, true) ~= nil, line)
 	T.ok(string.find(line, "died=1 respawned=640", 1, true) ~= nil, line)
 	T.eq(bot._holdStill, nil)
+end)
+
+-- A hero file orders the first spell whose Consider says yes and returns: a Blink it orders every think would be
+-- dropped every think, and no spell below it would run. IsFullyCastable reads false for it while the bot stands.
+T.test("hold still: a spell that moves the caster reads not castable while the bot stands", function()
+	local bot = standingWarlock(function()
+		-- The stub's own IsFullyCastable reads false: make the engine's read true before the patch wraps it.
+		CDOTABaseAbility_BotScript.IsFullyCastable = function()
+			return true
+		end
+	end)
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local blink = T.stub.newAbility("item_blink", bot)
+	T.eq(blink:IsFullyCastable(), false, "Blink waits")
+	T.eq(T.stub.newAbility("warlock_upheaval", bot):IsFullyCastable(), true, "Upheaval goes")
+	T.eq(T.stub.newAbility("item_tpscroll", bot):IsFullyCastable(), true, "TP goes")
+	T.eq(T.stub.newAbility("item_blink", T.stub.teams[TEAM_DIRE][1]):IsFullyCastable(), true, "an enemy's Blink")
+	bot._holdStill.untilAt = nil
+	T.eq(blink:IsFullyCastable(), true, "no stand: castable")
 end)

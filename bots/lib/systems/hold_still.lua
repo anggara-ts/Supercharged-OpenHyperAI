@@ -26,7 +26,7 @@
 -- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
 --   reason=cheaper|no-escape|tower|zone|danger|fight|ending|cap left= enemies= hp= cost= threat= walk= mode=
 --   cost: walking the time left; walk: the walk the decision weighed (its debuff damage, the chasers' and the tower's
---   hits on the way; -1: none)
+--   hits on the way; -1: none); walkHp: walk as a share of the bot's HP (a move needs it under 0.85)
 -- [SHy-HOLDSTILL] t= <hero> why= end stood= moved= hpLost= walkCost= restops= casts= hits= skips= acted=yes|no died=0|1
 --   stood: seconds stood; moved: distance moved while standing (single-think jumps over JUMP, a TP, left out); hpLost:
 --   HP lost while standing; walkCost: what walking at the bot's speed for the stood seconds would have cost
@@ -181,11 +181,12 @@ local function scanSign(bot, now)
 	return state.active
 end
 
--- An enemy tower that hits the bot (its attack target, or the bot was hit by a tower in the last second) with the bot
+-- An enemy tower that hits the bot (its attack target, or the bot was hit by a tower in the last 2 s: a tower hits every
+-- 0.9 s, npc_units.txt AttackRate, plus the projectile's flight) with the bot
 -- in its reach: true, its damage per second on the bot, and the walk out of its reach.
 local function towerFacts(bot)
 	local hit, dps, out = false, 0, 0
-	local hitByTower = bot:WasRecentlyDamagedByTower(1.0)
+	local hitByTower = bot:WasRecentlyDamagedByTower(2.0)
 	for _, tower in pairs(bot:GetNearbyTowers(1000, true) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
 			local reach = (tower:GetAttackRange() or 700) + tower:GetBoundingRadius() + bot:GetBoundingRadius()
@@ -304,7 +305,7 @@ local function logDecision(bot, now, hold, s, walk)
 	pcall(
 		print,
 		string.format(
-			"[SHy-HOLDSTILL] t=%.0f %s why=%s act=%s reason=%s left=%.1f enemies=%d hp=%.2f cost=%d threat=%d walk=%d mode=%s",
+			"[SHy-HOLDSTILL] t=%.0f %s why=%s act=%s reason=%s left=%.1f enemies=%d hp=%.2f cost=%d threat=%d walk=%d walkHp=%.2f mode=%s",
 			now,
 			heroName(bot),
 			hold.why,
@@ -316,6 +317,7 @@ local function logDecision(bot, now, hold, s, walk)
 			math.floor(s.cost or 0),
 			math.floor(s.threat or 0),
 			walk ~= nil and math.floor(walk) or -1,
+			walk ~= nil and walk / math.max(1, s.health or 1) or -1,
 			modeName(bot:GetActiveMode())
 		)
 	)
@@ -446,6 +448,7 @@ local function tick(bot)
 		if deaths ~= nil and deaths > hold.deaths then
 			endStand(bot, hold.seenAt or hold.standAt, hold, true, DotaTime())
 			bot._holdStill = nil
+			Rules.STANDERS[bot] = nil
 			hold = nil
 		end
 	end
@@ -455,6 +458,7 @@ local function tick(bot)
 				endStand(bot, hold.seenAt or DotaTime(), hold, true)
 			end
 			bot._holdStill = nil
+			Rules.STANDERS[bot] = nil
 		end
 		return
 	end
@@ -476,6 +480,7 @@ local function tick(bot)
 		if hold ~= nil then
 			endStand(bot, now, hold)
 			bot._holdStill = nil
+			Rules.STANDERS[bot] = nil
 		end
 		return
 	end
@@ -506,7 +511,7 @@ local function tick(bot)
 			act, reason, walk = "move", "cap", nil
 		end
 		if act ~= nil then
-			local settled = Rules.Settle(hold.act, hold.actAt, act, now, hold.reason)
+			local settled = Rules.Settle(hold.act, hold.actAt, act, now, hold.reason, reason)
 			if settled ~= act then
 				act, reason = settled, hold.reason
 			end
@@ -530,9 +535,11 @@ local function tick(bot)
 	end
 	if hold.act == "stand" and hold.standAt ~= nil then
 		hold.untilAt = now + 0.5
+		Rules.STANDERS[bot] = true
 		standOrders(bot, now, hold)
 	else
 		hold.untilAt = nil
+		Rules.STANDERS[bot] = nil
 	end
 end
 
@@ -594,7 +601,6 @@ function X.CastBlocked(unit, ability, target, kind)
 	end
 	local okN, name = pcall(ability.GetName, ability)
 	name = okN and type(name) == "string" and name or "?"
-	local now = DotaTime()
 	if not Rules.IsTeleport(name) then
 		local onSelf = kind == "entity" and target == unit
 		local onEnemy = false
@@ -625,11 +631,23 @@ function X.CastBlocked(unit, ability, target, kind)
 			end
 		end
 	end
+	return false
+end
+
+-- A cast order that goes out while the bot stands (the cast guards, right before the engine call): counted for the end
+-- line's casts=, once per spell per CAST_COUNT_GAP.
+function X.CastSent(unit, ability)
+	local hold = standingHold(unit)
+	if hold == nil or ability == nil then
+		return
+	end
+	local okN, name = pcall(ability.GetName, ability)
+	name = okN and type(name) == "string" and name or "?"
+	local now = DotaTime()
 	if name ~= hold.lastCastName or now - (hold.lastCastCountAt or -999) >= CAST_COUNT_GAP then
 		hold.casts = (hold.casts or 0) + 1
 		hold.lastCastName, hold.lastCastCountAt = name, now
 	end
-	return false
 end
 
 -- An attack order while the bot stands (Action_AttackUnit in global_overrides.lua). Returns true when the target is
