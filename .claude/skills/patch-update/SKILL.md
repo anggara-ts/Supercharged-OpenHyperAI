@@ -26,8 +26,8 @@ active was changed, another that it was removed. The game file settles such a qu
 - Extract from the installed `dota 2 beta/game/dota/pak01_dir.vpk` with `node tools/vpk-extract.js <pak01_dir.vpk>
   local/game-data/<date> scripts/npc/ scripts/shops.txt resource/localization/abilities_english.txt`:
   `scripts/npc/items.txt`, `scripts/npc/npc_abilities.txt`, `scripts/npc/heroes/npc_dota_hero_*.txt`,
-  `scripts/npc/npc_heroes.txt`, `scripts/npc/neutral_items.txt`, `scripts/shops.txt` and
-  `resource/localization/abilities_english.txt` (tooltips). Put them under `local/` (git-ignored), one folder per
+  `scripts/npc/npc_heroes.txt`, `scripts/npc/npc_units.txt` (towers, for `game-values.js`),
+  `scripts/npc/neutral_items.txt`, `scripts/shops.txt` and `resource/localization/abilities_english.txt` (tooltips). Put them under `local/` (git-ignored), one folder per
   patch, and keep the old patch's copy: a diff of the two `items.txt` and hero files is the most reliable change list.
 - **Game values** (#535): `node tools/game-values.js local/game-data/<new folder>` rewrites
   `bots/lib/data/game_values.lua` (tower stats by tier, every hero ability's cast range and radius / range values
