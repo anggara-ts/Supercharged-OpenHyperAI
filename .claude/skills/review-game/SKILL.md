@@ -5,7 +5,9 @@ description: Review the latest OpenHyperAI bot game after the user says a game e
 
 # Review a game
 
-Rules: `AGENTS.md` ("Reviewing a game", workflow steps 7-8). Checklist:
+Rules: `AGENTS.md` ("Reviewing a game", workflow steps 7-8). "game ended" is the go-ahead for all of it: run
+after-game at once, analyse, file or update the issues, and start the fixes without waiting for a second go-ahead
+(maintainer, 2026-11-30). Checklist:
 
 1. **Collect:** `node tools/after-game.js` - splits the console, finds the newest game and its build/commit,
    runs the tracker check, groups script errors, ranks log spam, pulls the scoreboard/deaths and the
@@ -29,7 +31,9 @@ Rules: `AGENTS.md` ("Reviewing a game", workflow steps 7-8). Checklist:
    step 4); run `/prepare-game` before the next game.
 7. **Merge what passed:** skill `merge-pr` for every PR that `node tools/verify.js show` marks READY.
 8. **Report** to the user: how the game went in 3-4 lines, what passed/failed per PR, new issues, the next
-   lineup, and what you'll fix next.
+   lineup, and what you'll fix next. Then run **prepare-game** (unless review-only) and end with the **Mandatory
+   last block** from `.cursor/rules/openhyperai-workflow.mdc` (`AGENTS.md` Reporting: ready/not ready, spectate
+   or team + slot + position + hero, reason, which lineup hero is left out).
 
 An observation that turns out to be an API or engine limit (not a bug we can fix): add or update it in the main
 post of discussion #50 (AGENTS.md, "Known limitations"), with the evidence and the issue.

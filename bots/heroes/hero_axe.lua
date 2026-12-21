@@ -13,7 +13,7 @@ local tAllAbilityBuildList = { { 2, 3, 3, 1, 3, 6, 3, 1, 1, 1, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 2,762 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 2,644 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -32,16 +32,16 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
 	"item_vanguard",
-	"item_kaya_and_sange",
 	"item_crimson_guard",
+	"item_shivas_guard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 304,872 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 290,695 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_quelling_blade",
 	"item_gauntlets",
+	"item_quelling_blade",
 	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
@@ -54,11 +54,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
 	"item_vanguard",
+	"item_kaya_and_sange",
 	"item_crimson_guard",
-	"item_pipe",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 7,068 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 8,872 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -73,14 +73,14 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_black_king_bar",
 	"item_ultimate_scepter",
-	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
+	"item_ultimate_scepter_2",
 	"item_vanguard",
-	"item_lotus_orb",
+	"item_shivas_guard",
 	"item_crimson_guard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 10,018 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 10,617 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -95,13 +95,13 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_black_king_bar",
 	"item_heart",
-	"item_overwhelming_blink",
 	"item_vanguard",
 	"item_crimson_guard",
+	"item_overwhelming_blink",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 5,217 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 5,058 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -109,20 +109,16 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_stick",
 	"item_circlet",
 	"item_magic_wand",
-	"item_urn_of_shadows",
 	"item_phase_boots",
 	"item_blink",
 	"item_blade_mail",
 	"item_aghanims_shard",
 	"item_black_king_bar",
-	"item_travel_boots",
-	"item_spirit_vessel",
 	"item_vanguard",
-	"item_overwhelming_blink",
+	"item_spirit_vessel",
 	"item_crimson_guard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_travel_boots", "item_quelling_blade", "item_abyssal_blade", "item_magic_wand" }
@@ -132,10 +128,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "axe_berserkers_call", kind = "none" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -202,7 +197,6 @@ function X.ConsiderQ()
 	-- 7.42 game files: special_bonus_unique_axe_2 (+70) is linked into axe_berserkers_call "radius", and the
 	-- read includes it once learned (bots/lib/systems/talent_watch.lua). The old talent "value" read added 0 (#46).
 	local radius = berserkersCallAbility:GetSpecialValueInt("radius")
-	local castRange = radius
 	local castPoint = berserkersCallAbility:GetCastPoint()
 	local manaCost = berserkersCallAbility:GetManaCost()
 	local damage = 0
@@ -447,7 +441,6 @@ function X.ConsiderR()
 		damage = 175 + 100 * abilityLevel
 	end
 	local damageType = DAMAGE_TYPE_PURE
-	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
 	local enemiesInRangeWide = Fu.GetAroundEnemyHeroList(castRange + 200)
 	local castTarget = nil
 	local castReason = nil

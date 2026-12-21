@@ -1,4 +1,6 @@
 -- Shared helper: team info.
+local FrameCache = require(GetScriptDirectory() .. "/lib/systems/frame_cache")
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 local function installTeamInfo(Fu)
 	local unitListCache = {}
 	local unitListCacheTime = -1
@@ -282,6 +284,13 @@ local function installTeamInfo(Fu)
 		end
 		bot._fc[key] = { DotaTime(), value }
 	end
+	-- The filter of Fu.GetNearbyHeroes. It used to test the CALLER's modifier
+	-- (`bot:HasModifier("modifier_arc_warden_tempest_double")`), so an Arc Warden Tempest Double calling it got an empty
+	-- list (blind in fights). Doubles in the list are kept on purpose: an enemy Double hits as hard as the real hero and
+	-- must count as a threat and a target. Fu.GetRealEnemyHeroes is the variant that leaves Doubles out.
+	local function IsListedHero(hero)
+		return Fu.IsValidHero(hero) and not Fu.IsMeepoClone(hero)
+	end
 	function Fu.GetNearbyHeroes(bot, radius, isEnemy, mode)
 		if not mode then
 			mode = BOT_MODE_NONE
@@ -290,13 +299,12 @@ local function installTeamInfo(Fu)
 		if not heroes then
 			return heroes
 		end
+		-- A hero is checked once per frame, however many lists of the frame it is in (bots/lib/systems/frame_cache.lua,
+		-- #52, #251). The result is a new table on every call: callers change it (Fu.GetAroundBotUnitList, #121).
+		local now = GameTime()
 		local result = {}
 		for _, hero in pairs(heroes) do
-			-- Used to test the CALLER's modifier (`bot:HasModifier("modifier_arc_warden_tempest_double")`), so an
-			-- Arc Warden Tempest Double calling this got an empty list (blind in fights). Doubles in the list are
-			-- kept on purpose: an enemy Double hits as hard as the real hero and must count as a threat and a
-			-- target. Fu.GetRealEnemyHeroes is the variant that leaves Doubles out.
-			if Fu.IsValidHero(hero) and not Fu.IsMeepoClone(hero) then
+			if FrameCache.Listed(hero, now, IsListedHero) then
 				table.insert(result, hero)
 			end
 		end
@@ -575,13 +583,15 @@ local function installTeamInfo(Fu)
 		end
 		return humanCount, botCount
 	end
-	function Fu.GetEnemiesAroundAncient(bot, radius)
+	-- detail: optional table; each unit or last-seen hero that adds to the score is appended as "name@distance"
+	-- (for a log line; leave it nil on the hot path).
+	function Fu.GetEnemiesAroundAncient(bot, radius, detail)
 		if bot == nil then
 			bot = GetBot()
 		end
-		return Fu.GetEnemiesAroundLoc(GetAncient(bot:GetTeam()):GetLocation(), radius)
+		return Fu.GetEnemiesAroundLoc(GetAncient(bot:GetTeam()):GetLocation(), radius, detail)
 	end
-	function Fu.GetEnemiesAroundLoc(location, radius)
+	function Fu.GetEnemiesAroundLoc(location, radius, detail)
 		if not radius then
 			radius = 2000
 		end
@@ -601,13 +611,33 @@ local function installTeamInfo(Fu)
 						if Fu.GetLocationToLocationDistance(ancientLocation, location) < 1600 then
 							threat = threat + 2
 						end
+						if detail ~= nil then
+							detail[#detail + 1] = string.format(
+								"seen:%s@%d/%.1fs",
+								string.gsub(GetSelectedHeroName(playerId) or tostring(playerId), "npc_dota_hero_", ""),
+								math.floor(Fu.GetLocationToLocationDistance(location, lastSeen.location)),
+								lastSeen.time_since_seen
+							)
+						end
 					end
 				end
 			end
 		end
 		for _, unit in pairs(GetCachedUnitList(UNIT_LIST_ENEMIES)) do
-			if Fu.IsValid(unit) and GetUnitToLocationDistance(unit, location) <= radius then
+			if
+				Fu.IsValid(unit)
+				and GetUnitToLocationDistance(unit, location) <= radius
+				-- Earth Spirit's stones (#352, game 107) and other units that cannot hurt the Ancient.
+				and not LanePhaseRules.IsHarmlessNearAncient(unit:GetUnitName())
+			then
 				local unitName = unit:GetUnitName()
+				if detail ~= nil then
+					detail[#detail + 1] = string.format(
+						"%s@%d",
+						string.gsub(unitName, "npc_dota_", ""),
+						math.floor(GetUnitToLocationDistance(unit, location))
+					)
+				end
 				if unit:IsCreep() then
 					threat = threat + 1
 					if

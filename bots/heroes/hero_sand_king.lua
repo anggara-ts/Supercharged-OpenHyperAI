@@ -15,76 +15,93 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sUtility = RandomInt(1, 2) == 1 and "item_crimson_guard" or "item_pipe"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 44,186 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 106,725 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_gauntlets",
-	"item_quelling_blade",
 	"item_circlet",
+	"item_quelling_blade",
+	"item_gauntlets",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blink",
 	"item_ultimate_scepter",
+	"item_cyclone",
 	"item_aghanims_shard",
 	sUtility,
 	"item_shivas_guard",
-	"item_travel_boots",
+	"item_wind_waker",
 	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
-	"item_refresher",
-	"item_basher",
-	"item_abyssal_blade",
+	"item_bloodstone",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 594 matches, built from pos 3 (44,186) (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 22,589 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,397 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_quelling_blade",
+	"item_circlet",
+	"item_gauntlets",
+	"item_bracer",
+	"item_magic_wand",
+	"item_phase_boots",
+	"item_blink",
+	"item_ultimate_scepter",
+	"item_lesser_crit",
+	"item_aghanims_shard",
+	"item_greater_crit",
+	"item_black_king_bar",
+	sUtility,
+	"item_ultimate_scepter_2",
+	"item_overwhelming_blink",
+	"item_moon_shard",
+	"item_veil_of_discord",
+	"item_bloodstone",
+}
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 87,189 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_faerie_fire",
-	"item_gauntlets",
+	"item_circlet",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blink",
 	"item_ultimate_scepter",
-	"item_aghanims_shard",
-	"item_travel_boots",
 	"item_black_king_bar",
+	"item_aghanims_shard",
 	"item_shivas_guard",
 	sUtility,
 	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
+	"item_bloodstone",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 7,710 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 12,198 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_branches",
+	"item_blood_grenade",
+	"item_double_branches",
 	"item_magic_stick",
 	"item_gauntlets",
 	"item_magic_wand",
-	"item_bracer",
 	"item_arcane_boots",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_shivas_guard",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_veil_of_discord",
-	"item_wind_waker",
 	"item_overwhelming_blink",
-	"item_bloodstone",
-	"item_heart",
+	"item_wind_waker",
+	"item_veil_of_discord",
+	"item_octarine_core",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 3,768 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 5,597 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -94,14 +111,14 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
-	"item_aghanims_shard",
-	"item_cyclone",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_shivas_guard",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_veil_of_discord",
 	"item_overwhelming_blink",
 	"item_wind_waker",
+	"item_veil_of_discord",
 	"item_heart",
 	"item_bloodstone",
 	"item_moon_shard",
@@ -114,10 +131,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = true
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "sandking_epicenter", kind = "none" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minion)
 	Minion.MinionThink(minion)
 end
@@ -287,7 +303,6 @@ function X.ConsiderW()
 		return 0
 	end
 	local abilityLevel = sandStormAbility:GetLevel()
-	local castRange = sandStormAbility:GetCastRange()
 	local castPoint = sandStormAbility:GetCastPoint()
 	local manaCost = sandStormAbility:GetManaCost()
 	local damage = sandStormAbility:GetAbilityDamage()
@@ -347,7 +362,7 @@ function X.ConsiderW()
 			local minCreepCount = mpRatio > 0.5 and 4 or 5
 			local creepAoeLocation = bot:FindAoELocation(true, false, bot:GetLocation(), 100, 600, 0, 0)
 			if creepAoeLocation.count >= minCreepCount then
-				return BOT_ACTION_DESIRE_HIGH, nTargetLocation, "W-打钱:" .. creepAoeLocation.count
+				return BOT_ACTION_DESIRE_HIGH, nil, "W-打钱:" .. creepAoeLocation.count
 			end
 		end
 	end
@@ -357,7 +372,7 @@ function X.ConsiderW()
 				Fu.IsValid(enemyHero)
 				and (bot:WasRecentlyDamagedByHero(enemyHero, 5.0) or bot:GetActiveModeDesire() > 0.7)
 			then
-				return BOT_ACTION_DESIRE_HIGH, nTargetLocation, "W-撤退:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH, nil, "W-撤退:" .. Fu.Chat.GetNormName(enemyHero)
 			end
 		end
 	end
@@ -502,12 +517,10 @@ function X.ConsiderR()
 		return 0
 	end
 	local abilityLevel = epicenterAbility:GetLevel()
-	local castRange = epicenterAbility:GetCastRange()
 	local castPoint = epicenterAbility:GetCastPoint()
 	local manaCost = epicenterAbility:GetManaCost()
 	local damage = epicenterAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	-- datafeed: there is no "epicenter_radius" (it read 0); the radius starts at epicenter_radius_base (450) and
 	-- grows by epicenter_radius_increment (13) per pulse.
 	local radius = epicenterAbility:GetSpecialValueInt("epicenter_radius_base")
