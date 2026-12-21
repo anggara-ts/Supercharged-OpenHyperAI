@@ -17,8 +17,10 @@ game files.
    `scripts/npc/items.txt`, `scripts/npc/npc_abilities.txt`, `scripts/npc/heroes/npc_dota_hero_<name>.txt`,
    `scripts/npc/npc_heroes.txt`, `scripts/npc/neutral_items.txt`, `scripts/shops.txt`, and the tooltips in
    `resource/localization/abilities_english.txt`. They are what the game runs, on the day of the patch. Our tools
-   read them: `tools/item-builds/game-items.js` (`items.txt`) and `tools/skill-builds/gen-fixture.js`
-   (`scripts/npc`).
+   read them: `tools/vpk-extract.js` (extracts them into `local/game-data/<date>`), `tools/item-builds/game-items.js`
+   (`items.txt`), `tools/skill-builds/gen-fixture.js` (`scripts/npc`) and `tools/game-values.js` (`scripts/npc` to
+   `bots/lib/data/game_values.lua`, the tower stats and ability cast ranges / radii the bots read; after a patch the
+   git diff of that file is the changed-value list, and `--check` lists code comments citing an old value, #535).
 2. **The Valve datafeed** (JSON, `language=english`):
    - `https://www.dota2.com/datafeed/patchnoteslist?language=english`: every patch with its date.
    - `https://www.dota2.com/datafeed/patchnotes?version=<X>&language=english`: the notes of one patch, by item,

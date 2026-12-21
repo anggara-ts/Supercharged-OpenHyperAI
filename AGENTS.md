@@ -17,7 +17,7 @@ else is tooling, tests and docs. The one exception is `bots/dev/`: a test game g
 | `bots/lib/func_utils.lua` (`Fu`) | Shared helpers, assembled from `bots/lib/general_utils/*.lua`. |
 | `bots/lib/systems/` | Shared systems: push, defend, wards, items, roles, logging, version. |
 | `bots/lib/hero/` | Shared hero code: minions/illusions, Rubick's stolen spells (`rubick_hero/`), sub-units. |
-| `bots/lib/data/` | Static tables (hero names, matchups, position weights, spell lists). |
+| `bots/lib/data/` | Static tables (hero names, matchups, position weights, spell lists; `game_values.lua` is generated from the game files by `tools/game-values.js`). |
 | `bots/lib/dota/` | Dota API names and constants (`index`, `enums`, `interfaces`, `heroes`). |
 | `bots/lib/vendor/` | Generic libraries: `json` (dkjson), `native_operators`. |
 | `bots/mode_*_generic.lua` | Bot modes (laning, farm, retreat, push, defend, roshan, rune, ward, ...). |
@@ -194,6 +194,11 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   installed game files (`scripts/npc` inside the VPKs) or the Valve datafeed
   (`https://www.dota2.com/datafeed/herodata?language=english&hero_id=N`). Cite the source in a comment when it
   drives a number.
+- **Game values the code needs go into the generated table** (#535): `bots/lib/data/game_values.lua` is written by
+  `node tools/game-values.js` from the extracted game files (tower stats, ability cast ranges and radii per level;
+  never edit it by hand). A new table of game values (another unit, an item value) goes into the tool's `MANIFEST`
+  and is read through `GameValues`, not written as a literal. After a patch the regenerated file's diff is the
+  changed-value list, and `node tools/game-values.js --check` lists comments that still cite an old number.
 - The bot API differs from online docs; see `docs/BOT_API_RUNTIME.md` (e.g. no vector-targeted cast order).
 - **Known limitations** (what bots can't do because the API or engine doesn't allow it) are listed in the main post
   of [discussion #50](https://github.com/anggara-ts/Supercharged-OpenHyperAI/discussions/50). When a game, test or source
@@ -437,7 +442,7 @@ came with (or a small `docs/` PR).
 - **Local test settings.** The maintainer's uncommitted `bots/customize/general.lua` keeps `Weak_Hero_Cap = 5` while
   testing (shipped default 1): remind the maintainer to set it back when a test series ends.
 - **After every Dota patch** run [`/patch-update`](.claude/skills/patch-update/SKILL.md) (sources:
-  `docs/PATCH_UPDATE.md`): it diffs the `[SHy-API]` dump. Also check whether outposts work for bots
+  `docs/PATCH_UPDATE.md`): it diffs the `[SHy-API]` dump and regenerates `bots/lib/data/game_values.lua`. Also check whether outposts work for bots
   again (since 7.42 our outpost mode never has `ability_capture`, `[SHy-OUTPOST] capture-off`; watchers work through
   Valve's own watcher mode, see "Valve default modes we keep on purpose";
   #111, discussion #50); remind the maintainer to re-implement them when Valve fixes it.
