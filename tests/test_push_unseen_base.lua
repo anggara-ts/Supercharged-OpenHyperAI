@@ -33,6 +33,9 @@ local function setup(seen)
 		local member = GetTeamMember(i)
 		if member ~= nil then
 			member._loc = ancient:GetLocation()
+			member.GetAttackDamage = function()
+				return 60
+			end
 		end
 	end
 	return Push, bot, tower, function()
