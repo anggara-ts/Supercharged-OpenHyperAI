@@ -337,9 +337,10 @@ local function LogHold(now, hold, event, why, byId, extra)
 			)
 		)
 	else
-		-- spell=: the held hero's last reported cast since the hold started (the cast that ended it, for why=cast).
+		-- spell=: the listed spell for why=cast (another cast in the same second must not show as the one that ended
+		-- it), else the held hero's last reported cast since the hold started (-: none).
 		local last = extra.lastCast
-		local spell = last ~= nil and last.at >= hold.since and last.spell or "-"
+		local spell = why == "cast" and hold.spell or (last ~= nil and last.at >= hold.since and last.spell or "-")
 		pcall(
 			print,
 			string.format(
@@ -424,11 +425,15 @@ TickTeam = function(state, now)
 				local okSpeed, speed = pcall(function()
 					return member.unit:GetCurrentMovementSpeed()
 				end)
-				candidates[#candidates + 1] = {
-					id = wait.id,
-					pos = okPos and pos or 3,
-					speed = okSpeed and speed or 300,
-				}
+				pos = okPos and pos or 3
+				-- At Roshan only a pos 4 / 5 stays out: the take was sized with the cores hitting.
+				if biggest.kind ~= "roshan" or pos >= 4 then
+					candidates[#candidates + 1] = {
+						id = wait.id,
+						pos = pos,
+						speed = okSpeed and speed or 300,
+					}
+				end
 			end
 			follower = SpreadRules.PickFollower(candidates)
 		end

@@ -383,8 +383,39 @@ T.test("spread pass: only Echo Slam ends the hold-back, and no new hold while it
 	T.eq(g.printed("[SHy-SPREAD]", "holdback ", "vs=earthshaker", "ult=ready"), 1, "held again once it may be ready")
 end)
 
+-- Team positions for the stub bots: bot i is pos positions[i] (Fu.GetPosition, restored by the caller).
+local function setPositions(g, positions)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local getPosition = Fu.GetPosition
+	Fu.GetPosition = function(hero)
+		for i, unit in ipairs(g.bots) do
+			if unit == hero then
+				return positions[i]
+			end
+		end
+		return 1
+	end
+	return function()
+		Fu.GetPosition = getPosition
+	end
+end
+
+T.test("spread pass: at the Roshan pit only cores hitting: nobody is held back", function()
+	local g = spreadGame({ unseen = true })
+	local restore = setPositions(g, { 1, 2, 3, 3 })
+	local pit = Vector(-2000, 1500, 0)
+	for _, unit in ipairs(g.bots) do
+		unit._loc = Vector(pit.x, pit.y, 0)
+		g.Spread.RoshanHold(unit, pit)
+	end
+	g.Spread.Tick(g.bots[1])
+	restore()
+	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no pos 4 / 5 in the group: no hold-back")
+end)
+
 T.test("spread pass: at the Roshan pit one support waits at the rally point, the hitters get no slot", function()
 	local g = spreadGame({ unseen = true })
+	local restore = setPositions(g, { 1, 2, 3, 4 })
 	local pit = Vector(-2000, 1500, 0)
 	for _, unit in ipairs(g.bots) do
 		unit._loc = Vector(pit.x, pit.y, 0)
@@ -415,6 +446,8 @@ T.test("spread pass: at the Roshan pit one support waits at the rally point, the
 		end
 	end
 	T.eq(followers, 1, "one follower outside the pit")
+	T.ok(spots[4] ~= nil, "the follower is the pos 4")
+	restore()
 end)
 
 T.test("spread pass: no hold-back before 6:00 or while Earthshaker is seen", function()
