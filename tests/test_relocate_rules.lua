@@ -75,6 +75,23 @@ T.test("relocate: no save when it is not needed", function()
 	T.eq(why, "low")
 end)
 
+T.test("relocate: no save the ally cannot live through (game 231)", function()
+	local R = load()
+	-- Techies t=1306: 30% HP losing 20% a second, 1.5s left, dead 2s into the 3.5s delay.
+	local needed, why, ttd = R.SaveNeeded(0.3, 0.2, 3.5, 2)
+	T.ok(not needed, "dies before the teleport")
+	T.eq(why, "too-late")
+	T.near(ttd, 1.5, 0.01)
+	-- Primal Beast t=2263: 15% HP with no damage rate, so no too-late: the focus rule still fires.
+	needed, why = R.SaveNeeded(0.15, 0, 3.5, 2)
+	T.ok(needed, "no rate: nothing to be too late by")
+	T.eq(why, "focus")
+	-- 0.6 HP at 0.15/s: 4s left, the whole 3.5s delay + margin: the dps rule still saves.
+	needed, why = R.SaveNeeded(0.6, 0.15, 3.5, 2)
+	T.ok(needed, "4s of HP covers the delay")
+	T.eq(why, "dps")
+end)
+
 -- HP samples every 0.125s (exact in binary, so AddSample's 0.1s spacing never drops one): full for 2s, then
 -- hpAt(i) for i = 1, 2, ... Returns one copy of the samples per step.
 local STEP = 0.125

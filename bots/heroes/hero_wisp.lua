@@ -280,6 +280,24 @@ local function considerRelocateSave()
 	local short = RelocateRules.ShortLoss(allySamples.samples)
 	local needed, why, ttd, ramp =
 		RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, enemyHeroCount(ally, 1200), short)
+	if not needed and why == "too-late" then
+		-- The ally dies before the delay ends (game 231): Io keeps Relocate. Once per 5s per bot.
+		local now = DotaTime()
+		if now >= (bot._wispSaveTooLateAt or -999) then
+			bot._wispSaveTooLateAt = now + 5
+			local name = string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")
+			print(
+				string.format(
+					"[SHy-WISP] t=%.0f relocate-skip why=too-late ally=%s hp=%.2f ttd=%.1f delay=%.1f",
+					now,
+					name,
+					Fu.GetHP(ally),
+					ttd,
+					delay
+				)
+			)
+		end
+	end
 	if not needed then
 		unit, who = bot, "self"
 		rate = RelocateRules.LossRate(selfSamples)

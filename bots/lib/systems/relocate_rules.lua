@@ -16,6 +16,10 @@ RelocateRules.TETHER_RADIUS = 1000
 RelocateRules.TETHER_SAFE = 850
 -- Save when the HP left runs out within the cast delay plus this margin (maintainer's card: "~0.5s").
 RelocateRules.MARGIN = 0.5
+-- Too late when the HP left runs out before this share of the cast delay: the ally would die before the teleport
+-- happens (game 231: Techies died 2s into the 3.5s delay at t=1306; Primal Beast saved at 15% HP at t=2263 and both
+-- died), so Io keeps Relocate.
+RelocateRules.TOO_LATE_SHARE = 0.8
 -- The damage-rate path only below this HP: one 20% nuke inside the window reads as ~16%/s and would spend a 70-90s
 -- ultimate on a healthy hero.
 RelocateRules.DPS_MAX_HP = 0.7
@@ -171,6 +175,8 @@ end
 --           of it (a burst that is speeding up).
 --   "focus" at or under FOCUS_HP with 2+ enemy heroes on it
 --   "low"   at or under LOW_HP with an enemy hero near (the old rule)
+-- and "too-late" (never a save) when the HP runs out before TOO_LATE_SHARE of the delay: the ally dies before the
+-- teleport.
 function RelocateRules.SaveNeeded(hp, dps, delay, enemiesNear, short)
 	local rate = dps or 0
 	local spread = short ~= nil and (short.drops or 0) >= RelocateRules.RAMP_DROPS
@@ -185,6 +191,9 @@ function RelocateRules.SaveNeeded(hp, dps, delay, enemiesNear, short)
 	end
 	if (enemiesNear or 0) < 1 then
 		return false, nil, ttd, ramp
+	end
+	if ttd ~= nil and ttd < delay * RelocateRules.TOO_LATE_SHARE then
+		return false, "too-late", ttd, ramp
 	end
 	local hpCap = RelocateRules.DPS_MAX_HP
 	if spread and enemiesNear >= RelocateRules.EARLY_ENEMIES then
