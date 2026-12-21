@@ -1150,6 +1150,10 @@ local function BaseAssignment()
 		rim.heroesOnWay, rim.heroEta = 0, nil
 		if rim ~= baseRim then
 			rim.heroesOnWay, rim.heroEta = DefendLaneRules.RimHeroesOnWay(enemySeen, rim.front, rim.loc)
+			-- The enemy heroes that may be near the rim; none: its bots clear the wave out to RIM_CLEAR_RADIUS (the
+			-- high-ground step, DefendLaneRules.RimClearHeroes / RimClearRadius, #294 game 231 32:52).
+			rim.clearHeroes =
+				DefendLaneRules.RimClearHeroes(enemySeen, rim.loc, #GetTeamPlayers(GetOpposingTeam()) - enemyDead)
 		end
 		rim.why = DefendLaneRules.RimThreat({
 			heroes = rim.heroes,
@@ -3080,8 +3084,21 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 							info.allyFight,
 							math.floor(info.allyFightRimDist or -1)
 						)
-					or ""
-				) .. (info.zoneKept ~= nil and (" kept=" .. (info.zoneKept and "on" or "off")) or "")
+					or (
+						info.allyFightRimDist ~= nil
+							and string.format(" rimDist=%d", math.floor(info.allyFightRimDist))
+						or ""
+					)
+				)
+					.. (info.zoneKept ~= nil and (" kept=" .. (info.zoneKept and "on" or "off")) or "")
+					.. (
+						info.clearOn == true and string.format(" clear=on waveOut=%d", info.waveOut or 0)
+						or (
+							info.clearOn == false
+								and (" clear=off clearHeroes=" .. tostring(info.clearHeroes or "-"))
+							or ""
+						)
+					)
 			)
 		)
 	end
@@ -3772,7 +3789,20 @@ function Defend.DefendThink(bot, lane)
 		bot._rimFightAt = now
 		bot._rimFightAlly = string.gsub(engagedAlly:GetUnitName() or "?", "npc_dota_hero_", "")
 	end
-	local waveRadius = DefendLaneRules.RimWaveRadius(engagedAlly ~= nil, bot._rimFightAt, now)
+	local allyRadius, allyWide = DefendLaneRules.RimWaveRadius(engagedAlly ~= nil, bot._rimFightAt, now)
+	-- No enemy hero can be near the rim (its base-assign read, DefendLaneRules.RimClearHeroes): the wave reaches
+	-- RIM_CLEAR_RADIUS (#294, game 231 32:52: Primal Beast and Io on the mid rim with `wave=0` while the rim read wave=11
+	-- 1600-2600 out). Log: hg-step clear=on waveOut= (the wave creeps past the step-down) or clear=off clearHeroes=.
+	local rimRead = assignment ~= nil and assignment.rims ~= nil and assignment.rims[spotLane] or nil
+	local clearHeroes = nil
+	if spotLane ~= "base" and not zoneHeroes and rimRead ~= nil then
+		clearHeroes = rimRead.clearHeroes
+	end
+	local waveRadius, clearOn = DefendLaneRules.RimClearRadius(allyRadius, clearHeroes)
+	local waveOut = 0
+	if spotLane ~= "base" and not zoneHeroes then
+		info.clearOn, info.clearHeroes = clearOn, clearHeroes
+	end
 	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
 	-- The best / nearest creep's distance to the rim when only the widened radius counts it (nil: inside the step-down).
 	local bestOut, nearestOut = nil, nil
@@ -3801,6 +3831,9 @@ function Defend.DefendThink(bot, lane)
 				end
 				if inWave then
 					info.wave = info.wave + 1
+					if widened then
+						waveOut = waveOut + 1
+					end
 					local d = GetUnitToUnitDistance(bot, creep)
 					if d <= 1200 then
 						local score = CreepScore(creep)
@@ -3815,6 +3848,7 @@ function Defend.DefendThink(bot, lane)
 			end
 		end
 	end
+	info.waveOut = waveOut
 	local stronger = Fu.WeAreStronger(bot, 2500)
 	local waveTarget = best or nearest
 	local waveSafe = false
@@ -3836,7 +3870,6 @@ function Defend.DefendThink(bot, lane)
 		if best ~= nil then
 			targetRimDist = bestRimDist
 		end
-		local rimRead = assignment ~= nil and assignment.rims ~= nil and assignment.rims[spotLane] or nil
 		local stepOk, behind = DefendLaneRules.RimWaveStepDown({
 			rimDist = (not zoneHeroes and spotLane ~= "base") and targetRimDist or nil,
 			heroesByWave = #Fu.GetLastSeenEnemiesNearLoc(
@@ -3937,14 +3970,21 @@ function Defend.DefendThink(bot, lane)
 	local allyFightOut = step == "hg-near" and best ~= nil and bestOut
 		or step == "hg-wave" and nearest ~= nil and nearestOut
 		or nil
+	-- Past the step-down with no ally fight there, only the clear radius counts it (no enemy hero can be near, #294 game
+	-- 231): why=wave-out rimDist=, printed at once on entry the same way.
+	local outWhy = nil
 	if allyFightOut ~= nil then
-		why = "ally-fighting"
-		info.allyFight, info.allyFightRimDist = bot._rimFightAlly or "?", allyFightOut
-		if not bot._hgAllyFightOn and now - (bot._hgAllyFightLogAt or -999) >= 5 then
+		outWhy = DefendLaneRules.RimOutWhy(allyFightOut, allyWide, clearOn) or "ally-fighting"
+		why = outWhy
+		info.allyFightRimDist = allyFightOut
+		if outWhy == "ally-fighting" then
+			info.allyFight = bot._rimFightAlly or "?"
+		end
+		if bot._hgOutWhy ~= outWhy and now - (bot._hgAllyFightLogAt or -999) >= 5 then
 			info.forceLog, bot._hgAllyFightLogAt = true, now
 		end
 	end
-	bot._hgAllyFightOn = allyFightOut ~= nil
+	bot._hgOutWhy = outWhy
 	if step == "hg-fight" then
 		-- Only a hero within reach of the bot: no chase down the ramp, out of the T3's range.
 		local attackRange = bot:GetAttackRange()

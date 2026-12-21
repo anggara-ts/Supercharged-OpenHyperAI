@@ -116,8 +116,24 @@ local function printedSince(from, pattern)
 	return nil
 end
 
+-- One enemy hero in the fog for ageSecs (his sighting by the enemy base, out of every other read): with him unknown
+-- the rim keeps the step-down limit (DefendLaneRules.RimClearHeroes, #294 game 231).
+local function fogHero(ageSecs)
+	local fogged = Stub.teams[TEAM_DIRE][1]:GetPlayerID()
+	local lastSeen = GetHeroLastSeenInfo
+	_G.GetHeroLastSeenInfo = function(pid)
+		local info = lastSeen(pid)
+		if pid == fogged and info ~= nil and info[1] ~= nil then
+			info[1].time_since_seen = ageSecs
+		end
+		return info
+	end
+end
+
 T.test("rim wave: game 122, the rim's bots join an ally fighting the wave past the step-down", function()
 	local g = setup()
+	-- Game 122 had enemy heroes unaccounted for: the step-down limit holds, so only the ally's fight widens the wave.
+	fogHero(30)
 	think(g, 3) -- the T3 seen standing
 	g.towers[g.Dota.Tower.Mid3]._alive = false
 	-- The rim: the T3 spot, 250 toward the Ancient. The wave ~1800 out from it; Templar Assassin on the rim.
@@ -268,4 +284,94 @@ T.test("rim wave: game 213, no step down with the enemy heroes behind the wave, 
 	order = think(g, 3)
 	T.eq(order[1], "attack", "two against one: the bot meets the wave")
 	T.eq(order[3], creep)
+end)
+
+-- #294, game 231 32:52-33:13 (maintainer: "io and primal beast do not clear creep wave in front of mid t3"): Primal
+-- Beast and Io stood on the mid rim behind the standing T3 with `hg-step step=hg-spot ... wave=0` while the rim read
+-- `base-assign lane=mid wave=11 atRim=0 ... nextEta=5..8` (the wave 1600-2600 out) and all five enemy heroes were seen
+-- on the top lane. With no enemy hero able to be near, the rim's wave reaches RIM_CLEAR_RADIUS
+-- (DefendLaneRules.RimClearHeroes / RimClearRadius / RimOutWhy).
+T.test("rim wave: game 231, which enemy heroes keep the step-down limit", function()
+	local R = rules()
+	local rim = { x = -4822, y = -4316 }
+	-- Game 231: the five seen on the top lane, 6000+ from the mid rim, a few seconds ago.
+	local top = {
+		{ x = -6500, y = 2500, age = 0 },
+		{ x = -6300, y = 2200, age = 1 },
+		{ x = -6700, y = 2800, age = 2 },
+		{ x = -6000, y = 3000, age = 0 },
+		{ x = -6400, y = 2000, age = 3 },
+	}
+	T.eq(R.RimClearHeroes(top, rim, 5), 0, "game 231: all five far, seen")
+	T.eq(R.RimClearHeroes(top, rim, nil), 0, "alive defaults to the sightings")
+	T.eq(R.RimClearHeroes({ { x = rim.x + 3000, y = rim.y + 2000, age = 0 } }, rim, 1), 1, "one seen ~3600 out")
+	T.eq(R.RimClearHeroes({ { x = rim.x + 5000, y = rim.y, age = 0 } }, rim, 1), 0, "one seen 5000 out")
+	T.eq(R.RimClearHeroes({ { x = rim.x + 5000, y = rim.y, age = 4 } }, rim, 1), 1, "5000 out 4s ago: may be 3800 now")
+	T.eq(R.RimClearHeroes({ { x = rim.x + 9000, y = rim.y, age = 20 } }, rim, 1), 1, "in the fog for 20s")
+	T.eq(R.RimClearHeroes({ { x = rim.x + 9000, y = rim.y } }, rim, 1), 1, "no age: unknown")
+	T.eq(R.RimClearHeroes({ top[1], top[2], top[3], top[4] }, rim, 5), 1, "an alive hero with no sighting")
+	T.eq(R.RimClearHeroes({}, rim, 0), 0, "all dead")
+end)
+
+T.test("rim wave: game 231, the clear radius and the walk's reason", function()
+	local R = rules()
+	local radius, on = R.RimClearRadius(1600, 0)
+	T.eq(radius, 2600, "no hero can be near: HIGH_GROUND_RADIUS, the base-assign wave radius")
+	T.eq(on, true)
+	radius, on = R.RimClearRadius(1600, 1)
+	T.eq(radius, 1600, "a hero may be near: the step-down")
+	T.eq(on, false)
+	T.eq((R.RimClearRadius(1600, nil)), 1600, "no rim read: the step-down")
+	T.eq((R.RimClearRadius(2000, 0)), 2600, "an ally fight and clear: the larger")
+	T.eq((R.RimClearRadius(2000, 2)), 2000, "an ally fight only")
+	T.eq(R.RimOutWhy(1200, true, true), nil, "inside the step-down")
+	T.eq(R.RimOutWhy(1800, true, false), "ally-fighting")
+	T.eq(R.RimOutWhy(1800, true, true), "ally-fighting", "the fight band wins")
+	T.eq(R.RimOutWhy(2300, true, true), "wave-out", "past the fight band")
+	T.eq(R.RimOutWhy(1800, false, true), "wave-out")
+	T.eq(R.RimOutWhy(1800, false, false), nil)
+	T.eq(R.RimOutWhy(nil, false, true), nil)
+end)
+
+T.test("rim wave: game 231, the rim's bot clears the wave past the step-down with no enemy hero near", function()
+	local g = setup()
+	-- The mid T3 stands (tier 3, the rim 250 behind it); the bot on the rim; the stub's enemy heroes by their base.
+	local _, rim = rimOut(0)
+	g.bot._loc = Vector(rim.x - 100, rim.y - 100, 0)
+	-- 2000 out from the rim: past the step-down and the zone's front, inside HIGH_GROUND_RADIUS.
+	local creep = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = rimOut(2000) })
+	g.creeps[#g.creeps + 1] = creep
+	local mark = #Stub.printed
+	local order = think(g, 3)
+	T.eq(order[1], "attack", "meets the wave")
+	T.eq(order[3], creep)
+	local line = printedSince(mark, "hg%-step step=hg%-wave")
+	T.ok(line ~= nil and string.find(line, "why=wave-out", 1, true) ~= nil, "logs why=wave-out: " .. tostring(line))
+	T.ok(line ~= nil and string.find(line, "tier=3", 1, true) ~= nil, "the T3 stands: " .. tostring(line))
+	T.ok(line ~= nil and string.find(line, "rimDist=%d+") ~= nil, "logs rimDist=: " .. tostring(line))
+	T.ok(
+		line ~= nil and string.find(line, "clear=on waveOut=1", 1, true) ~= nil,
+		"logs clear=on waveOut=1: " .. tostring(line)
+	)
+	-- 2900 out: past the clear radius too; the bot holds the rim.
+	creep._loc = rimOut(2900)
+	order = think(g, 3)
+	T.ok(order[1] ~= "attack", "2900 out: holds the rim (" .. tostring(order[1]) .. ")")
+end)
+
+T.test("rim wave: game 231, an enemy hero in the fog keeps the step-down limit", function()
+	local g = setup()
+	fogHero(30)
+	local _, rim = rimOut(0)
+	g.bot._loc = Vector(rim.x - 100, rim.y - 100, 0)
+	g.creeps[#g.creeps + 1] =
+		Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = rimOut(2000) })
+	local mark = #Stub.printed
+	local order = think(g, 3)
+	T.ok(order[1] ~= "attack", "one hero unknown: the bot holds the rim (" .. tostring(order[1]) .. ")")
+	local line = printedSince(mark, "hg%-step step=hg%-spot")
+	T.ok(
+		line ~= nil and string.find(line, "clear=off clearHeroes=1", 1, true) ~= nil,
+		"logs clear=off clearHeroes=1: " .. tostring(line)
+	)
 end)

@@ -685,6 +685,65 @@ function DefendLaneRules.RimWaveStepDown(s)
 	end
 	return true, heroes
 end
+-- The rim's wave out to the base-assign read while no enemy hero can be near (#294, game 231 32:52-33:13, maintainer:
+-- "io and primal beast do not clear creep wave in front of mid t3"). Primal Beast, then Io too, stood on the mid rim
+-- behind the standing T3 with `hg-step step=hg-spot ... wave=0`, while the rim read `base-assign lane=mid wave=11 atRim=0
+-- ... nextEta=5..8 need=2` (the wave 1600-2600 out, fighting our creeps) and all five enemy heroes were seen on the top
+-- lane. Only lane creeps within RIM_STEP_DOWN of the rim were the step's wave. "The T3's attack range + 500 in front of
+-- it" would not have reached that wave: a T3 hits 700 out (scripts/npc/npc_units.txt, npc_dota_goodguys_tower3_mid
+-- AttackRange 700), so 1200 from the T3 is about 1450 from the rim, inside RIM_STEP_DOWN already. With no enemy hero
+-- able to be near, the rim's wave is every lane creep within RIM_CLEAR_RADIUS: HIGH_GROUND_RADIUS, the radius the rim's
+-- base-assign wave count and need come from. Map-scale choices, not game data:
+--   RIM_CLEAR_RADIUS         the rim's wave reach while no enemy hero can be near
+--   RIM_CLEAR_HEROES_RADIUS  an enemy hero this close to the rim keeps the step-down limit (the clear radius plus the
+--                            radius of heroes counted by a wave creep, RIM_WAVE_HEROES_RADIUS)
+DefendLaneRules.RIM_CLEAR_RADIUS = DefendLaneRules.HIGH_GROUND_RADIUS
+DefendLaneRules.RIM_CLEAR_HEROES_RADIUS = DefendLaneRules.HIGH_GROUND_RADIUS + DefendLaneRules.RIM_WAVE_HEROES_RADIUS
+-- The enemy heroes that may be near a rim. A sighting counts by its distance less the walk the hero may have made since
+-- (HERO_SPEED per second of its age): a fresh one by where he stands, one in the fog for long almost always (a hero in
+-- the fog for 20s may be anywhere within 6000 of his last sighting). An alive hero with no sighting at all counts too.
+--   seen   list of { x, y, age } (the alive enemy heroes' last sightings; nil age: unknown, counts as near)
+--   rim    the rim spot ({ x, y })
+--   alive  the alive enemy heroes (nil: #seen)
+-- Returns the count (0: the rim's wave reaches RIM_CLEAR_RADIUS).
+function DefendLaneRules.RimClearHeroes(seen, rim, alive)
+	local near, count = 0, 0
+	for _, s in ipairs(seen or {}) do
+		count = count + 1
+		local dx, dy = s.x - rim.x, s.y - rim.y
+		local age = s.age ~= nil and math.max(0, s.age) or math.huge
+		if
+			math.sqrt(dx * dx + dy * dy) - DefendLaneRules.HERO_SPEED * age <= DefendLaneRules.RIM_CLEAR_HEROES_RADIUS
+		then
+			near = near + 1
+		end
+	end
+	return near + math.max(0, (alive or count) - count)
+end
+-- The rim's wave radius: radius (RimWaveRadius's answer), or RIM_CLEAR_RADIUS while clearHeroes (RimClearHeroes) is 0.
+-- nil (no rim read: a bot without a base assignment, the base rim, the zone) keeps radius. Returns the radius and true
+-- when the clear radius is on.
+function DefendLaneRules.RimClearRadius(radius, clearHeroes)
+	if clearHeroes == nil or clearHeroes > 0 then
+		return radius, false
+	end
+	return math.max(radius, DefendLaneRules.RIM_CLEAR_RADIUS), true
+end
+-- Why a bot walks to a wave creep rimDist out from its rim: nil inside the step-down (the rim's own wave),
+-- "ally-fighting" when an ally's fight widened the wave (allyWide, RimWaveRadius) and the creep is within that band,
+-- "wave-out" when only the clear radius counts it (clearOn, RimClearRadius), else nil.
+function DefendLaneRules.RimOutWhy(rimDist, allyWide, clearOn)
+	if rimDist == nil or rimDist <= DefendLaneRules.RIM_STEP_DOWN then
+		return nil
+	end
+	if allyWide and rimDist <= DefendLaneRules.ALLY_FIGHT_RADIUS then
+		return "ally-fighting"
+	end
+	if clearOn then
+		return "wave-out"
+	end
+	return nil
+end
 -- Bots a rim keeps from the last second, before AssignRims (#294, live game on 77ed2d5, 40:55, maintainer: "dire bots
 -- still idle behind ancient when mid tower is under attack"). AssignRims keeps a bot on its rim while that rim is alive,
 -- also after its threat is over (RimAlive's RELEASE_SECONDS) and beyond its need: t=2441-2442
