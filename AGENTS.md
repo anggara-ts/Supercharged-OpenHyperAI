@@ -313,9 +313,11 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    agent when running live game"). The game runs the exported copy in `vscripts/bots`, not the clone, so an
    obvious fix (a clear bug with a known cause, or a decision the maintainer just made) starts at once in a
    background fix agent in that PR's worktree (`.worktree/...`) with the shared fix brief; the lead keeps answering
-   live notes. A judgement call waits for the maintainer. During the game nobody touches the main clone or
-   `test/next`, and nobody runs `tools/test-build.js` or `tools/export-bots.js`; the fixes go into the next build
-   after "game ended".
+   live notes. A judgement call waits for the maintainer. A running game keeps the scripts it loaded at the start:
+   editing the clone, rebuilding `test/next` or exporting into `vscripts/bots` changes nothing in it until the
+   game ends, unless the maintainer types `dota_bot_reload_scripts` (maintainer, 2026-12-21: "you may change the
+   script even when i am running it"). So the next build may be prepared during a game; say so when it is exported,
+   so a reload is not typed by mistake.
 8. **Review the game** (below), then for the tracked PRs. "game ended" (or the game is over and the maintainer
    asked for an after-action) is the go-ahead for the whole review: run `node tools/after-game.js` at once, analyse
    the game, file or update the issues for the findings and the maintainer's live notes, and start the fixes
@@ -466,5 +468,5 @@ came with (or a small `docs/` PR).
 - Do not merge or rebase a pull request into `main`. Squash-merge it (`gh_personal pr merge <pr> --squash`).
 - Do not merge a PR with game-visible changes before its tracker items pass in a game.
 - Do not close an issue while any of its task items is open; do not write `Closes #N` in a PR.
-- Do not push `test/next`. While a test game is running, do not touch the main clone, `test/next` or
-  `vscripts/bots` (no test-build, no export); fixes go to PR worktrees only (step 7).
+- Do not push `test/next`. Exporting during a game is allowed (the game keeps what it loaded, step 7), but tell
+  the maintainer, since `dota_bot_reload_scripts` would load the new copy mid-game.
