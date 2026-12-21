@@ -522,3 +522,38 @@ T.test("hold still: a spell that moves the caster reads not castable while the b
 	bot._holdStill.untilAt = nil
 	T.eq(blink:IsFullyCastable(), true, "no stand: castable")
 end)
+
+T.test("hold still: Standing reads the unit's hold", function()
+	local R = rules()
+	T.eq(R.Standing(nil, 10), false)
+	T.eq(R.Standing({}, 10), false)
+	T.eq(R.Standing({ _holdStill = { untilAt = 10.5 } }, 10), true)
+	T.eq(R.Standing({ _holdStill = { untilAt = 10.5 } }, 11), false)
+	T.eq(R.Standing({ _holdStill = {} }, 10), false)
+end)
+
+-- Every walking step of the item think returns at once while the bot stands (the check sits inside each step, so
+-- ItemUsageThink itself stays as other branches edit it).
+T.test("hold still: each walking step of the item think asks Rules.Standing first", function()
+	local check = 'require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing('
+	local steps = {
+		{ "bots/ability_item_usage_generic.lua", "function Usage.StopDeflectChase()" },
+		{ "bots/ability_item_usage_generic.lua", "function Usage.WalkAfterDeflect(force)" },
+		{ "bots/ability_item_usage_generic.lua", "function Usage.LeaveGlyphedTower()" },
+		{ "bots/ability_item_usage_generic.lua", "function Usage.DeflectTowerAggro()" },
+		{ "bots/ability_item_usage_generic.lua", "function Usage.WalkOutOfSnakes()" },
+		{ "bots/lib/systems/tower_deny.lua", "function X.Tick(bot)" },
+		{ "bots/lib/systems/maze_avoid.lua", "function MazeAvoid.Step(bot)" },
+		{ "bots/lib/systems/last_hit_timing.lua", "function X.Tick(bot)" },
+		{ "bots/lib/systems/last_hit_overlay.lua", "function X.Think(bot)" },
+		{ "bots/lib/hero/special_units.lua", "function X.TryKiteInAttack(unit)" },
+	}
+	for _, step in ipairs(steps) do
+		local source = T.read(step[1])
+		local at = string.find(source, step[2], 1, true)
+		T.ok(at ~= nil, step[2] .. " in " .. step[1])
+		local nextFunction = string.find(source, "\nfunction ", at + 1, true) or #source
+		local found = string.find(source, check, at, true)
+		T.ok(found ~= nil and found < nextFunction, step[2] .. " checks the stand")
+	end
+end)

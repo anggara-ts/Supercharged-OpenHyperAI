@@ -9,8 +9,9 @@
 -- * OhaCastGuard (global_overrides.lua) skips every Lua mode Think, so no mode orders a move;
 -- * the retreat GetDesire (mode_retreat_generic.lua) returns 0, because Valve's own retreat Think (we have none) would
 --   walk the bot home and cannot be held;
--- * ItemUsageThink skips its walking steps (kite, last-hit timing, deaggro, deflect walks, glyph / maze / snake walk-outs,
---   tower deny) so items and the hero's spells run every think, and the idle nudge (HandleIdleBotState) waits;
+-- * the walking steps of ItemUsageThink (kite, last-hit timing, deaggro, deflect walks, glyph / maze / snake walk-outs,
+--   tower deny, the roam last hit) return at once (Rules.Standing at the top of each), so items and the hero's spells
+--   run every think, and the idle nudge (HandleIdleBotState) waits;
 -- * the cast guards (global_overrides.lua) ask X.CastBlocked: a cast that moves the caster (Rules.MOVES_CASTER, from the
 --   game's ROOT_DISABLES flag) or would walk into cast range does not go out; teleports do (Rules.TELEPORTS);
 --   Action_AttackUnit asks X.AttackBlocked: an attack that would walk into attack range does not go out;
@@ -563,11 +564,10 @@ function X.Tick(bot)
 	end
 end
 
--- Is the bot standing still now (read by OhaCastGuard, ItemUsageThink, the idle nudge and the retreat GetDesire through
--- bot._holdStill)?
+-- Is the bot standing still now (Rules.Standing; OhaCastGuard, the idle nudge and the retreat GetDesire read
+-- bot._holdStill themselves)?
 function X.Holding(bot, now)
-	local hold = bot ~= nil and bot._holdStill or nil
-	return hold ~= nil and hold.untilAt ~= nil and (now or DotaTime()) < hold.untilAt
+	return Rules.Standing(bot, now)
 end
 
 local function standingHold(unit)

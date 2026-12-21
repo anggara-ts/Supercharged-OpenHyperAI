@@ -363,6 +363,14 @@ Rules.TELEPORTS = {
 	wisp_relocate = true,
 	dawnbreaker_solar_guardian = true,
 }
+-- Is the unit standing still now (its hold, bot._holdStill, set by hold_still.lua)? The walking steps of the item think
+-- (deflect walks, snake / maze / glyph walk-outs, tower deny, last-hit timing, deaggro, kiting, the roam last hit) ask
+-- it first and do nothing while it is true, so the spells and items run as for a rooted hero.
+function Rules.Standing(unit, now)
+	local hold = unit ~= nil and unit._holdStill or nil
+	return hold ~= nil and hold.untilAt ~= nil and (now or DotaTime()) < hold.untilAt
+end
+
 -- Bots standing now (bot -> true), kept by hold_still.lua: the IsFullyCastable patch in global_overrides.lua reads
 -- it first, so it costs one next() per call while nobody stands. Not a rule: shared state, here because this file
 -- requires nothing (global_overrides.lua loads it without a require loop).

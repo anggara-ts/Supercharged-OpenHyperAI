@@ -1628,6 +1628,10 @@ function X.TryKiteInAttack(unit)
 		return false
 	end
 	pcall(X.KiteResultTick, unit)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(unit) then
+		return false
+	end
 	local ok, kited = pcall(KiteHook, unit)
 	if ok then
 		return kited == true
