@@ -721,8 +721,8 @@ function DefendLaneRules.RimClearHeroes(seen, rim, alive)
 	return near + math.max(0, (alive or count) - count)
 end
 -- The rim's wave radius: radius (RimWaveRadius's answer), or RIM_CLEAR_RADIUS while clearHeroes (RimClearHeroes) is 0.
--- nil (no rim read: a bot without a base assignment, the base rim, the zone) keeps radius. Returns the radius and true
--- when the clear radius is on.
+-- nil (no rim read: the base rim, the zone, a lane not on our high ground) keeps radius. Every high-ground lane has a
+-- rim read, assigned bot or not. Returns the radius and true when the clear radius is on.
 function DefendLaneRules.RimClearRadius(radius, clearHeroes)
 	if clearHeroes == nil or clearHeroes > 0 then
 		return radius, false
