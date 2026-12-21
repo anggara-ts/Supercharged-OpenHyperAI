@@ -26,6 +26,7 @@
 -- was near the pit then (the pit source):
 --   [SHy-FOGCAST] t= <our team> rosh-kill pit=<x,y> by=enemy|ours ours=<our nearest hero's distance|->
 local FogFightRules = require(GetScriptDirectory() .. "/lib/systems/fog_fight_rules")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local FogFight = {}
 
@@ -87,15 +88,17 @@ local function Behavior(ability)
 	return nil
 end
 
--- The cast range of a cast's ability handle: a number, else nil (a spell name string, a nil handle, a failed read).
-local function CastRange(ability)
-	if ability == nil or type(ability) == "string" then
+-- The cast range of a spell by name, from the game files (bots/lib/data/game_values.lua, #535), never from the
+-- engine: this path runs for an unseen caster, and the engine refuses GetCastRange on its ability (a Developer warning
+-- and -1; game 231: all 518 [SHy-FOGCAST] lines read range=- after the engine read was kept to seen casters). The
+-- highest level, since the caster's level cannot be read either; a talent or Aether Lens reach is not counted
+-- (unverified). nil for an unknown spell or a no-target one (0).
+local function CastRange(spellName)
+	if type(spellName) ~= "string" then
 		return nil
 	end
-	local ok, range = pcall(function()
-		return ability:GetCastRange()
-	end)
-	if ok and type(range) == "number" then
+	local range = GameValues.CastRange(spellName)
+	if type(range) == "number" and range > 0 then
 		return range
 	end
 	return nil
@@ -189,9 +192,8 @@ function FogFight.OnCast(cast)
 		local ok, visible = pcall(IsLocationVisible, loc)
 		locVisible = ok and visible == true or false
 	end
-	-- This path is only reached with an unseen (or unreadable) caster: GetCastRange would be refused by the engine
-	-- (it logs a Developer error and returns -1), so keep the range nil. SpotPlaces rejects -1 and nil alike.
-	local castRange = (casterRead == "ok" and canSee == true) and CastRange(cast.ability) or nil
+	-- The range by spell name from the game files (CastRange above): the caster is unseen here, so no engine read.
+	local castRange = CastRange(cast.spell)
 	FogFight.casts[heroName] = {
 		at = now,
 		spell = cast.spell,

@@ -213,9 +213,9 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 	-- A fogged cast of an enemy hero is kept for the count.
 	F.OnCast({ spell = "zuus_thundergods_wrath", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam() })
 	T.ok(F.casts.npc_dota_hero_zuus ~= nil, "kept")
-	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "no ability handle: no range")
-	-- A fogged caster's ability is never asked for GetCastRange: the engine refuses it and returns -1.
-	-- Only the in-sight case reads it, and that returns above; keep the range nil here (SpotPlaces rejects both).
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a global spell with no cast range in the game files: none")
+	-- A fogged caster's ability is never asked for GetCastRange (the engine refuses it and returns -1): the range comes
+	-- from the game files by spell name, at the highest level (game 231: all 518 [SHy-FOGCAST] lines read range=-).
 	local ability = {
 		GetCastRange = function()
 			error("unseen caster: the engine would refuse this read")
@@ -227,16 +227,16 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 		team = GetOpposingTeam(),
 		ability = ability,
 	})
-	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "no cast-range read on a fogged caster")
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, 850, "Lightning Bolt from the game files (700-850), no engine read")
 	local broken = {
 		GetCastRange = function()
 			error("null handle")
 		end,
 	}
 	F.OnCast({ spell = "zuus_cloud", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam(), ability = broken })
-	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a failed read: none")
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "Nimbus lists cast range 0 (global): none")
 	F.OnCast({ spell = "zuus_cloud", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam(), ability = "zuus_cloud" })
-	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a spell name: none")
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "a spell name handle: none either")
 	F.OnCast({ spell = "item_tango", heroName = "npc_dota_hero_wisp", team = GetTeam() })
 	T.eq(F.casts.npc_dota_hero_wisp, nil, "our own team's cast is not")
 	-- A reach cast is kept apart, in sight too, and a later cast does not replace it.
