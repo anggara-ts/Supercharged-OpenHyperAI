@@ -189,6 +189,14 @@ function _HandleIdleBotStateInner(bot)
 	if not bot:IsHero() or not bot:IsAlive() or bot:IsIllusion() then
 		return false
 	end
+	-- #510: a bot standing still under Rupture / in a minefield is idle on purpose: no nudge to the lane front.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
+		if bot._idleCheck ~= nil then
+			bot._idleCheck.idleSince = 0
+		end
+		return false
+	end
 	if bot._idleCheck == nil then
 		bot._idleCheck = { lastTime = DotaTime(), lastPos = bot:GetLocation(), idleSince = 0 }
 	end
@@ -805,10 +813,36 @@ local function IsHiddenByDesign(ability)
 end
 -- Filled in below, once CastRefused exists.
 local CastRefusedEarly = function() end
+-- #510: while a bot stands still under Rupture / in a minefield (bots/lib/systems/hold_still.lua), a cast that moves
+-- it or would walk it into range, and an attack that would walk it, do not go out ([SHy-HOLDSTILL] cast-skip).
+-- Only units with a hold (bot._holdStill) load the module. Loaded on first use.
+local HoldStill = nil
+local function HoldStillBlocks(self, ability, target, kind)
+	if self == nil or self._holdStill == nil then
+		return false
+	end
+	if HoldStill == nil then
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/hold_still")
+		HoldStill = ok and module or false
+	end
+	if HoldStill == false then
+		return false
+	end
+	local ok, blocked
+	if kind == "attack" then
+		ok, blocked = pcall(HoldStill.AttackBlocked, self, target)
+	else
+		ok, blocked = pcall(HoldStill.CastBlocked, self, ability, target, kind)
+	end
+	return ok and blocked == true
+end
 local originalActionUseAbility = CDOTA_Bot_Script.Action_UseAbility
 function CDOTA_Bot_Script:Action_UseAbility(ability)
 	if ability == nil or ability:IsHidden() and not IsHiddenByDesign(ability) then
 		CastRefusedEarly(self, ability, "Action_UseAbility")
+		return nil
+	end
+	if HoldStillBlocks(self, ability, nil, "none") then
 		return nil
 	end
 	-- The last cast order, for [SHy-STUCK] last= (#203, game 101 t=1660: action=6 using=true active=-).
@@ -819,6 +853,9 @@ local originalActionPushUseAbility = CDOTA_Bot_Script.ActionPush_UseAbility
 function CDOTA_Bot_Script:ActionPush_UseAbility(ability)
 	if ability == nil or ability:IsHidden() and not IsHiddenByDesign(ability) then
 		CastRefusedEarly(self, ability, "ActionPush_UseAbility")
+		return nil
+	end
+	if HoldStillBlocks(self, ability, nil, "none") then
 		return nil
 	end
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
@@ -1029,6 +1066,11 @@ local function GuardCast(method, targetKind)
 		if targetKind == "entity" and WraithCastBlocked(self, ability, target) then
 			return nil
 		end
+		-- #510: a standing bot casts nothing that moves it or walks it into range; before the cast stamp, which marks
+		-- an order that goes out (hold_still.lua gives no stop or attack order right after it).
+		if HoldStillBlocks(self, ability, target, targetKind) then
+			return nil
+		end
 		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
@@ -1041,6 +1083,10 @@ local function GuardCast(method, targetKind)
 			end
 			if redirect ~= nil then
 				target = redirect
+				-- #510: the focus hero may stand further away than the first target.
+				if HoldStillBlocks(self, ability, target, targetKind) then
+					return nil
+				end
 			end
 		end
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
@@ -1115,6 +1161,10 @@ function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
 			tostring(self and self:GetUnitName()),
 			getStackTrace(2)
 		)
+		return
+	end
+	-- #510: a bot standing still under Rupture / in a minefield gives no attack order that walks it.
+	if HoldStillBlocks(self, nil, target, "attack") then
 		return
 	end
 	-- #482: no hits on an enemy Wraith: another enemy hero in reach takes the attack, or none goes out.

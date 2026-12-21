@@ -59,41 +59,137 @@ function Rules.Threat(damage5s, left)
 	return damage5s * math.min(1, left / Rules.THREAT_SECS)
 end
 
--- s: {
---   why = "rupture" | "minefield", left (seconds of the debuff left), health (the bot's HP),
---   threat (Rules.Threat of the visible enemy heroes within THREAT_RADIUS), enemies, allies (heroes within
---   THREAT_RADIUS, the bot counted in allies), recentlyHit (hit by an enemy hero in the last 1.5 s),
---   inTowerReach (inside an enemy tower's attack reach), inZone (inside an enemy damaging ground effect),
---   channelling (casting or channelling: a TP home stands already), cost (Rules.MoveCost of walking the time left) }
--- Returns act ("stand" | "move" | nil: leave the bot alone) and reason.
-function Rules.Decide(s)
-	if s.channelling then
-		return nil, "channel"
+-- A walk must leave the bot this share of its HP (maintainer, game 227: "they may walk if it is safer than standing
+-- still (eg when being attacked under enemy tower), just make sure the HP won't kill them").
+Rules.WALK_MARGIN = 0.15
+-- Share of the enemy heroes' damage a bot takes while it walks away (a chaser loses hits to the walk). A guess, not
+-- measured: the [SHy-HOLDSTILL] lines of the next games (hp= on the decisions, hpLost= on the end lines) test it.
+Rules.CHASE_SHARE = 0.5
+-- Past an exit edge (tower reach, ground effect, minefield aura) the walk goes this much further.
+Rules.EXIT_PAD = 50
+
+-- Damage of walking `dist` units under `why` (Rules.MoveCost by distance instead of time).
+function Rules.MoveCostDist(why, dist, magicResist)
+	dist = math.max(0, dist or 0)
+	if why == "rupture" then
+		return dist * Rules.RUPTURE_MOVE_SHARE
 	end
-	if (s.left or 0) < Rules.END_SECS then
-		return "move", "ending"
+	if why == "minefield" then
+		local resist = math.min(1, math.max(0, magicResist or 0))
+		return dist * Rules.MINEFIELD_DAMAGE_PER_UNIT * (1 - resist)
 	end
-	if s.inTowerReach then
-		return "move", "tower"
-	end
-	if s.inZone then
-		return "move", "zone"
-	end
-	if (s.threat or 0) >= (s.health or 0) then
-		-- Walking out costs more than the bot has: running only kills it faster; it stands and hits back.
-		if (s.cost or 0) >= (s.health or 0) then
-			return "stand", "no-escape"
-		end
-		return "move", "danger"
-	end
-	if (s.enemies or 0) >= 2 and (s.enemies or 0) > math.max(1, s.allies or 1) and s.recentlyHit then
-		return "move", "fight"
-	end
-	return "stand", "cheaper"
+	return 0
 end
 
--- Hysteresis: a "move" taken at prevAt holds MOVE_KEEP seconds against a new "stand". Returns the act to use.
-function Rules.Settle(prevAct, prevAt, act, now)
+-- The enemies' 5 s damage estimate: s.damage5s, else read back from s.threat (Rules.Threat over s.left).
+local function damageIn5s(s)
+	if type(s.damage5s) == "number" then
+		return s.damage5s
+	end
+	local share = math.min(1, (s.left or 0) / Rules.THREAT_SECS)
+	if share <= 0 then
+		return 0
+	end
+	return (s.threat or 0) / share
+end
+
+-- What a walk of `dist` units costs the bot: the debuff's damage for the distance, the chasers' share of the enemy
+-- heroes' damage while it walks, and the tower's hits while it walks out (s.towerHit).
+function Rules.WalkCost(s, dist)
+	dist = math.max(0, dist or 0)
+	local secs = dist / math.max(100, s.speed or 300)
+	local cost = Rules.MoveCostDist(s.why, dist, s.magicResist)
+	cost = cost + Rules.CHASE_SHARE * Rules.Threat(damageIn5s(s), secs)
+	if s.towerHit then
+		cost = cost + (s.towerDps or 0) * secs
+	end
+	return cost
+end
+
+-- A walk that leaves the bot at least WALK_MARGIN of its HP.
+function Rules.WalkSafe(walkCost, health)
+	return (walkCost or 0) < (health or 0) * (1 - Rules.WALK_MARGIN)
+end
+
+-- The walk away from the enemies: to the edge of the debuff's area when it is known (s.exitDist: a seen minefield
+-- sign), at most the minefield's radius (no point of the aura is further from its edge), else for the whole time left
+-- (Rupture goes with the bot).
+function Rules.EscapeDist(s)
+	local full = math.max(0, s.speed or 0) * math.max(0, s.left or 0)
+	if type(s.exitDist) == "number" then
+		return math.min(full, math.max(0, s.exitDist))
+	end
+	if s.why == "minefield" then
+		return math.min(full, Rules.MINEFIELD_AURA_RADIUS + Rules.EXIT_PAD)
+	end
+	return full
+end
+
+-- s: {
+--   why = "rupture" | "minefield", left (seconds of the debuff left), health (the bot's HP), speed, magicResist,
+--   threat (Rules.Threat of the visible enemy heroes within THREAT_RADIUS), damage5s (their 5 s estimate), enemies,
+--   allies (heroes within THREAT_RADIUS, the bot counted in allies), recentlyHit (hit by an enemy hero in the last
+--   1.5 s), towerHit (an enemy tower hits the bot and it is in the tower's reach), towerDps (that tower's damage per
+--   second on the bot), towerOut (the walk out of its reach), inZone (inside an enemy damaging ground effect), zoneOut
+--   (the walk out of it), exitDist (the walk out of the minefield, when its sign is seen), channelling (casting or
+--   channelling: a TP home stands already), cost (Rules.MoveCost of walking the time left, for the log) }
+-- Returns act ("stand" | "move" | nil: leave the bot alone), reason, and the walk cost the decision used (nil: none).
+-- Every move needs a walk the bot survives (Rules.WalkSafe). A move reason whose walk it would not survive stands
+-- ("no-escape"): running only kills it faster; it stands and hits back.
+function Rules.Decide(s)
+	if s.channelling then
+		return nil, "channel", nil
+	end
+	local left = s.left or 0
+	if left < Rules.END_SECS then
+		return "move", "ending", 0
+	end
+	local health = s.health or 0
+	local blocked = nil
+	if s.towerHit then
+		-- The tower's hits while standing against the walk out of its reach.
+		local walk = Rules.WalkCost(s, s.towerOut)
+		if (s.towerDps or 0) * left > walk then
+			if Rules.WalkSafe(walk, health) then
+				return "move", "tower", walk
+			end
+			blocked = walk
+		end
+	end
+	if s.inZone then
+		-- The ground effect's damage is not known: a walk out the bot survives is taken.
+		local walk = Rules.WalkCost(s, s.zoneOut)
+		if Rules.WalkSafe(walk, health) then
+			return "move", "zone", walk
+		end
+		blocked = blocked or walk
+	end
+	local threat = s.threat or 0
+	local danger = threat >= health
+	local fight = (s.enemies or 0) >= 2 and (s.enemies or 0) > math.max(1, s.allies or 1) and s.recentlyHit
+	if danger or fight then
+		-- Standing costs `threat`; the walk is taken when it costs less and the bot survives it.
+		local walk = Rules.WalkCost(s, Rules.EscapeDist(s))
+		if walk < threat and Rules.WalkSafe(walk, health) then
+			return "move", danger and "danger" or "fight", walk
+		end
+		if danger then
+			blocked = blocked or walk
+		end
+	end
+	if blocked ~= nil then
+		return "stand", "no-escape", blocked
+	end
+	return "stand", "cheaper", nil
+end
+
+-- Hysteresis: a "move" taken at prevAt holds MOVE_KEEP seconds against a new "stand". Returns the act to use. A move
+-- out of a tower's reach or a ground effect (prevReason "tower" / "zone") is not held: once out, the bot stands, so
+-- the walk stays the one whose cost was checked.
+function Rules.Settle(prevAct, prevAt, act, now, prevReason)
+	if prevReason == "tower" or prevReason == "zone" then
+		return act
+	end
 	if prevAct == "move" and act == "stand" and type(prevAt) == "number" and now - prevAt < Rules.MOVE_KEEP then
 		return "move"
 	end
@@ -135,6 +231,172 @@ function Rules.Sources(names)
 		end
 	end
 	return rupture, minefield
+end
+
+-- While the bot stands it acts as if rooted (maintainer, game 227: "they could, just like being rooted. just make sure
+-- not to cast skills that move the unit (charge, force staff, dawnbreaker 1st or 2nd skills, etc). they can TP when
+-- needed"). A cast that moves the caster does not go out; a teleport does.
+--
+-- Source: local/game-data/2026-12-11 scripts/npc (heroes/*.txt, npc_abilities.txt, items.txt). Every ability and item
+-- whose AbilityBehavior has DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES (the game's own "cannot be cast while rooted" flag):
+-- 68 names, 8 of them teleports (Rules.TELEPORTS), the other 60 here. Then 16 the flag does not carry, from their
+-- tooltips (resource/localization/abilities_english.txt): Starbreaker ("Can be self-cast to move forward") and
+-- Celestial Hammer (the maintainer named both; Converge, which pulls her to it, is flagged), Shield Crash ("jumps in
+-- the air and slams back ... in front"), Earthshock ("leaps forward"), Bunny Hop ("Leaps backward"), Crystal Clone
+-- ("Slides in a direction"), Life Break ("leaping at a target"), Omnislash ("leaps towards the target"), Waning Rift
+-- ("Puck teleports to the target location"), Hookshot ("launches himself into the target"), Onslaught's release
+-- ("Begins the rush"), Nether Swap ("swaps positions"), Infest ("infests the body of a target unit"), Concussive
+-- Grenade ("knocking them and Sniper back"), Launch Snowball and Harpoon ("pulls you and the target closer").
+-- Not listed (unverified that the caster moves): Kez's Echo Slash, Earthshaker's Enchant Totem leap (Scepter).
+Rules.MOVES_CASTER = {}
+for _, name in ipairs({
+	-- DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES
+	"antimage_blink",
+	"chaos_knight_armageddon",
+	"chaos_knight_reality_rift",
+	"dawnbreaker_converge",
+	"earth_spirit_rolling_boulder",
+	"ember_spirit_activate_fire_remnant",
+	"ember_spirit_sleight_of_fist",
+	"enraged_wildkin_hurricane",
+	"faceless_void_time_walk",
+	"faceless_void_time_walk_reverse",
+	"juggernaut_trinity",
+	"juggernaut_vaulted_strike",
+	"kez_grappling_claw",
+	"lone_druid_spirit_bear_return",
+	"magnataur_skewer",
+	"marci_companion_run",
+	"meepo_petrify",
+	"mirana_leap",
+	"monkey_king_primal_spring",
+	"monkey_king_transfiguration",
+	"monkey_king_tree_dance",
+	"morphling_waveform",
+	"necrolyte_death_seeker",
+	"ogre_seal_flop",
+	"pangolier_gyroshell",
+	"pangolier_swashbuckle",
+	"phantom_assassin_phantom_strike",
+	"phantom_lancer_doppelwalk",
+	"phoenix_icarus_dive",
+	"phoenix_sun_ray_toggle_move",
+	"primal_beast_onslaught",
+	"puck_ethereal_jaunt",
+	"queenofpain_blink",
+	"riki_blink_strike",
+	"ringmaster_summon_unicycle",
+	"ringmaster_whoopee_cushion",
+	"sandking_burrowstrike",
+	"shredder_timber_chain",
+	"slark_pounce",
+	"spectre_reality",
+	"spirit_breaker_charge_of_darkness",
+	"spirit_breaker_nether_strike",
+	"storm_spirit_ball_lightning",
+	"techies_suicide",
+	"tusk_drinking_buddies",
+	"tusk_snowball",
+	"viper_nose_dive",
+	"void_spirit_astral_step",
+	"void_spirit_dissimilate",
+	"zuus_heavenly_jump",
+	"item_arcane_blink",
+	"item_blink",
+	"item_fallen_sky",
+	"item_flicker",
+	"item_horizon",
+	"item_ogre_seal_totem",
+	"item_overwhelming_blink",
+	"item_pogo_stick",
+	"item_super_blink",
+	"item_swift_blink",
+	-- From the tooltips (above)
+	"dawnbreaker_fire_wreath",
+	"dawnbreaker_celestial_hammer",
+	"pangolier_shield_crash",
+	"ursa_earthshock",
+	"enchantress_bunny_hop",
+	"crystal_maiden_crystal_clone",
+	"huskar_life_break",
+	"juggernaut_omni_slash",
+	"puck_waning_rift",
+	"rattletrap_hookshot",
+	"primal_beast_onslaught_release",
+	"vengefulspirit_nether_swap",
+	"life_stealer_infest",
+	"sniper_concussive_grenade",
+	"tusk_launch_snowball",
+	"item_harpoon",
+}) do
+	Rules.MOVES_CASTER[name] = true
+end
+-- Moves the caster only when cast on himself: Force Staff / Force Boots ("Pushes any target unit"), Hurricane Pike
+-- ("Can be cast on self or allies to push the target"), Firesnap Cookie ("feeds a potent cookie to Mortimer or an
+-- ally, causing them to hop").
+Rules.MOVES_CASTER_ON_SELF = {
+	item_force_staff = true,
+	item_force_boots = true,
+	item_hurricane_pike = true,
+	snapfire_firesnap_cookie = true,
+}
+-- Moves the caster when cast on an enemy: Hurricane Pike ("Pushes you and target enemy ... away from each other").
+Rules.MOVES_CASTER_ON_ENEMY = {
+	item_hurricane_pike = true,
+}
+-- Teleports stay allowed ("they can TP when needed"): the 8 ROOT_DISABLES teleports, Boots of Travel (an upgraded TP
+-- Scroll), and the channelled or delayed relocations (Relocate, Solar Guardian, Trap Teleport).
+Rules.TELEPORTS = {
+	item_tpscroll = true,
+	item_travel_boots = true,
+	item_travel_boots_2 = true,
+	furion_teleportation = true,
+	tinker_keen_teleport = true,
+	meepo_poof = true,
+	abyssal_underlord_portal_warp = true,
+	twin_gate_portal_warp = true,
+	stone_of_recall_teleport = true,
+	templar_assassin_hidden_gates = true,
+	templar_assassin_trap_teleport = true,
+	wisp_relocate = true,
+	dawnbreaker_solar_guardian = true,
+}
+-- A unit- or point-target cast this far past the cast range would walk the bot into range: it does not go out.
+Rules.RANGE_MARGIN = 75
+
+function Rules.IsTeleport(name)
+	return Rules.TELEPORTS[name] == true
+end
+
+-- Does casting `name` move the caster? onSelf: the target is the caster; onEnemy: the target is an enemy unit.
+function Rules.CastMoves(name, onSelf, onEnemy)
+	if name == nil or Rules.TELEPORTS[name] then
+		return false
+	end
+	if Rules.MOVES_CASTER[name] then
+		return true
+	end
+	if onSelf and Rules.MOVES_CASTER_ON_SELF[name] then
+		return true
+	end
+	return onEnemy == true and Rules.MOVES_CASTER_ON_ENEMY[name] == true
+end
+
+-- Would the bot walk to cast? dist: to the target; castRange <= 0: no range known (no check).
+function Rules.OutOfRange(dist, castRange)
+	if type(dist) ~= "number" or type(castRange) ~= "number" or castRange <= 0 then
+		return false
+	end
+	return dist > castRange + Rules.RANGE_MARGIN
+end
+
+-- Would an attack order walk the bot? Attack range is taken from the edges of both units (their bounding radii; not in
+-- the game files, unverified), plus 25.
+function Rules.AttackOutOfRange(dist, attackRange, ownRadius, targetRadius)
+	if type(dist) ~= "number" or type(attackRange) ~= "number" then
+		return false
+	end
+	return dist > attackRange + (ownRadius or 0) + (targetRadius or 0) + 25
 end
 
 return Rules

@@ -17,7 +17,9 @@ local function facts(extra)
 		enemies = 0,
 		allies = 1,
 		recentlyHit = false,
-		inTowerReach = false,
+		speed = 300,
+		magicResist = 0.25,
+		towerHit = false,
 		inZone = false,
 		channelling = false,
 	}
@@ -61,23 +63,39 @@ T.test("hold still: a minefield bot stands too", function()
 	T.eq(act, "stand")
 end)
 
-T.test("hold still: inside an enemy tower's reach the bot moves", function()
+T.test("hold still: an enemy tower hitting the bot: it walks out when the tower costs more than the walk", function()
 	local R = rules()
-	local act, reason = R.Decide(facts({ inTowerReach = true }))
+	-- 150 dps for the 6 s left = 900 against a 200-unit walk: 100 Rupture damage + 100 tower damage on the way.
+	local act, reason, walk = R.Decide(facts({ towerHit = true, towerDps = 150, towerOut = 200 }))
 	T.eq(act, "move")
 	T.eq(reason, "tower")
+	T.near(walk, 200, 0.001)
+	-- The same walk with 220 HP left would leave it under 15%: it stands and hits back.
+	act, reason, walk = R.Decide(facts({ towerHit = true, towerDps = 150, towerOut = 200, health = 220 }))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
+	T.near(walk, 200, 0.001)
+	-- A tower that hits for less than the walk (20 dps for 2 s against 200): standing is cheaper.
+	act, reason = R.Decide(facts({ towerHit = true, towerDps = 20, towerOut = 200, left = 2 }))
+	T.eq(act, "stand")
+	T.eq(reason, "cheaper")
 end)
 
 T.test("hold still: on an enemy ground effect the bot moves", function()
 	local R = rules()
-	local act, reason = R.Decide(facts({ inZone = true }))
+	local act, reason = R.Decide(facts({ inZone = true, zoneOut = 150 }))
 	T.eq(act, "move")
 	T.eq(reason, "zone")
+	-- Out of a ground effect only with a walk the bot survives: 1000 units under Rupture cost 500.
+	act, reason = R.Decide(facts({ inZone = true, zoneOut = 1000, health = 500 }))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
 end)
 
 T.test("hold still: enemies that kill the bot before the debuff ends make it move", function()
 	local R = rules()
-	local act, reason = R.Decide(facts({ threat = 1000, enemies = 1 }))
+	-- 2 s left: 600 units = 300, plus half of the chasers' 1000 = 800, under 85% of 1000 HP.
+	local act, reason = R.Decide(facts({ threat = 1000, enemies = 1, left = 2 }))
 	T.eq(act, "move")
 	T.eq(reason, "danger")
 	-- The same Bloodseeker with too little damage: stand and hit back.
@@ -87,12 +105,25 @@ end)
 
 T.test("hold still: outnumbered and being hit, moving is the escape", function()
 	local R = rules()
-	local act, reason = R.Decide(facts({ threat = 300, enemies = 3, allies = 1, recentlyHit = true }))
+	-- In a minefield 100 units from its edge: 112.5 + 10 from the chasers, less than the 300 of standing.
+	local function fight(extra)
+		local s =
+			facts({ why = "minefield", exitDist = 100, threat = 300, enemies = 3, allies = 1, recentlyHit = true })
+		for key, value in pairs(extra or {}) do
+			s[key] = value
+		end
+		return R.Decide(s)
+	end
+	local act, reason = fight()
 	T.eq(act, "move")
 	T.eq(reason, "fight")
+	-- Under Rupture the walk away is the whole 6 s (900 + 150): standing (300) is cheaper.
+	act, reason = fight({ why = "rupture", exitDist = false })
+	T.eq(act, "stand")
+	T.eq(reason, "cheaper")
 	-- Even numbers, or not hit yet: stand.
-	T.eq((R.Decide(facts({ threat = 300, enemies = 2, allies = 2, recentlyHit = true }))), "stand")
-	T.eq((R.Decide(facts({ threat = 300, enemies = 3, allies = 1, recentlyHit = false }))), "stand")
+	T.eq((fight({ enemies = 2, allies = 2 })), "stand")
+	T.eq((fight({ recentlyHit = false })), "stand")
 end)
 
 T.test("hold still: a cast or a channel (TP home) is left alone", function()
@@ -177,12 +208,16 @@ end)
 
 T.test("hold still: walking out is no escape when the walk alone costs more than the bot's HP", function()
 	local R = rules()
-	local act, reason = R.Decide(facts({ threat = 1200, enemies = 1, cost = 1500 }))
+	-- Rupture follows the bot: 6 s at 300 = 1800 units = 900, plus half of 1200 from the chasers = 1500.
+	local act, reason, walk = R.Decide(facts({ threat = 1200, enemies = 1 }))
 	T.eq(act, "stand")
 	T.eq(reason, "no-escape")
-	act, reason = R.Decide(facts({ threat = 1200, enemies = 1, cost = 500 }))
+	T.near(walk, 1500, 0.001)
+	-- A minefield whose sign is seen 200 units from the edge: 200 units = 225 after 25% resistance, plus 80.
+	act, reason, walk = R.Decide(facts({ why = "minefield", threat = 1200, enemies = 1, exitDist = 200 }))
 	T.eq(act, "move")
 	T.eq(reason, "danger")
+	T.near(walk, 305, 0.001)
 end)
 
 T.test("hold still: a second Rupture (more time left than before) restarts the hold's clock", function()
@@ -252,4 +287,209 @@ T.test("hold still: the tick stands a ruptured bot once and ends the stand with 
 	T.ok(printed("why=rupture end stood=") ~= nil, "the end line")
 	T.eq(bot._holdStill, nil)
 	T.eq(HoldStill.Holding(bot), false)
+end)
+
+-- #510 game 227: a walk costs the debuff's damage for its distance, half the chasers' damage on the way, and the
+-- tower's hits while it walks out.
+T.test("hold still: a walk's cost adds the debuff, the chasers' share and the tower on the way", function()
+	local R = rules()
+	-- 300 units at 300 speed under Rupture: 150; the chasers' 500 per 5 s for 1 s = 100, half of it 50; the tower 100.
+	local s = facts({ damage5s = 500, towerHit = true, towerDps = 100 })
+	T.near(R.WalkCost(s, 300), 300, 0.001)
+	s.towerHit = false
+	T.near(R.WalkCost(s, 300), 200, 0.001)
+	T.eq(R.WalkSafe(849, 1000), true)
+	T.eq(R.WalkSafe(850, 1000), false)
+end)
+
+T.test(
+	"hold still: the escape walk is the minefield's edge when known, at most its radius, else the time left",
+	function()
+		local R = rules()
+		T.near(R.EscapeDist(facts({ why = "minefield", exitDist = 400 })), 400, 0.001)
+		T.near(R.EscapeDist(facts({ why = "minefield", left = 9 })), 1050, 0.001)
+		T.near(R.EscapeDist(facts({ left = 2 })), 600, 0.001)
+	end
+)
+
+-- Maintainer, game 227: "they may walk if it is safer than standing still ... just make sure the HP won't kill them".
+T.test("hold still: no move decision whose walk costs the bot's HP (margin 15%)", function()
+	local R = rules()
+	for _, health in ipairs({ 80, 200, 500, 1000, 2500 }) do
+		for _, extra in ipairs({
+			{ towerHit = true, towerDps = 200, towerOut = 300 },
+			{ inZone = true, zoneOut = 400 },
+			{ threat = 3000, enemies = 3 },
+			{ threat = 400, enemies = 3, allies = 1, recentlyHit = true },
+			{ why = "minefield", threat = 3000, enemies = 2, exitDist = 300 },
+		}) do
+			extra.health = health
+			local act, reason, walk = R.Decide(facts(extra))
+			if act == "move" then
+				T.ok(walk ~= nil and walk < health * 0.85, "move " .. reason .. " at hp " .. health)
+			end
+		end
+	end
+end)
+
+-- Game 227, t=778: Riki at 6% HP (about 80) under 7.3 s of Rupture, 1459 threat: walking out is death, so he stands.
+T.test("hold still: game 227 Riki at 6% HP stands with no escape", function()
+	local R = rules()
+	local act, reason = R.Decide(facts({ health = 80, left = 7.3, threat = 1459, enemies = 1, speed = 325 }))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
+end)
+
+T.test("hold still: a walk out of a tower or a ground effect is not held once out", function()
+	local R = rules()
+	T.eq(R.Settle("move", 10, "stand", 10.5, "tower"), "stand")
+	T.eq(R.Settle("move", 10, "stand", 10.5, "zone"), "stand")
+	T.eq(R.Settle("move", 10, "stand", 10.5, "danger"), "move")
+end)
+
+T.test("hold still: casts that move the caster, from ROOT_DISABLES and the maintainer's list; teleports go", function()
+	local R = rules()
+	-- The maintainer's examples: Charge, Force Staff, Dawnbreaker's first and second spells.
+	T.eq(R.CastMoves("spirit_breaker_charge_of_darkness"), true)
+	T.eq(R.CastMoves("dawnbreaker_fire_wreath"), true)
+	T.eq(R.CastMoves("dawnbreaker_celestial_hammer"), true)
+	T.eq(R.CastMoves("item_force_staff", true, false), true)
+	T.eq(R.CastMoves("item_force_staff", false, false), false, "Force Staff on an ally moves the ally")
+	T.eq(R.CastMoves("item_force_staff", false, true), false, "Force Staff on an enemy moves the enemy")
+	T.eq(R.CastMoves("item_hurricane_pike", false, true), true, "Pike pushes both apart")
+	T.eq(R.CastMoves("item_blink"), true)
+	T.eq(R.CastMoves("mirana_leap"), true)
+	-- TP stays allowed.
+	T.eq(R.CastMoves("item_tpscroll"), false)
+	T.eq(R.CastMoves("item_travel_boots_2"), false)
+	T.eq(R.CastMoves("furion_teleportation"), false)
+	T.eq(R.IsTeleport("item_tpscroll"), true)
+	-- Ordinary spells.
+	T.eq(R.CastMoves("pudge_meat_hook"), false)
+	T.eq(R.CastMoves("pudge_rot"), false)
+	T.eq(R.CastMoves(nil), false)
+	-- 60 ROOT_DISABLES names that are no teleport plus 16 from the tooltips.
+	local count = 0
+	for _ in pairs(R.MOVES_CASTER) do
+		count = count + 1
+	end
+	T.eq(count, 76)
+	for name in pairs(R.TELEPORTS) do
+		T.eq(R.MOVES_CASTER[name], nil, name .. " is a teleport")
+	end
+end)
+
+T.test("hold still: a cast or an attack past its range would walk the bot", function()
+	local R = rules()
+	T.eq(R.OutOfRange(1000, 900), true)
+	T.eq(R.OutOfRange(960, 900), false, "within the margin")
+	T.eq(R.OutOfRange(5000, 0), false, "no cast range known")
+	T.eq(R.AttackOutOfRange(260, 150, 24, 24), true)
+	T.eq(R.AttackOutOfRange(200, 150, 24, 24), false)
+end)
+
+-- The engine side: a ruptured Warlock (enemy Bloodseeker far away) that stands.
+local function standingWarlock()
+	local bot = T.stub.reset({
+		hero = "npc_dota_hero_warlock",
+		time = 600,
+		enemies = {
+			"npc_dota_hero_bloodseeker",
+			"npc_dota_hero_lion",
+			"npc_dota_hero_sniper",
+			"npc_dota_hero_lich",
+			"npc_dota_hero_tusk",
+		},
+	})
+	local HoldStill = require(GetScriptDirectory() .. "/lib/systems/hold_still")
+	local scene = { ruptured = true }
+	bot.HasModifier = function(_, name)
+		return scene.ruptured and name == "modifier_bloodseeker_rupture"
+	end
+	bot.NumModifiers = function()
+		return scene.ruptured and 1 or 0
+	end
+	bot.GetModifierName = function(_, i)
+		return (scene.ruptured and i == 0) and "modifier_bloodseeker_rupture" or nil
+	end
+	bot.GetModifierRemainingDuration = function()
+		return 6
+	end
+	bot.GetCurrentMovementSpeed = function()
+		return 300
+	end
+	bot.Action_ClearActions = function() end
+	T.stub.printed = {}
+	HoldStill.Tick(bot)
+	T.eq(HoldStill.Holding(bot), true, "standing")
+	return bot, HoldStill, scene
+end
+
+local function printedLine(pattern)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, pattern) then
+			return line
+		end
+	end
+	return nil
+end
+
+local function ability(name, castRange)
+	return {
+		GetName = function()
+			return name
+		end,
+		GetCastRange = function()
+			return castRange or 0
+		end,
+	}
+end
+
+T.test("hold still: a standing bot drops self-moving and out-of-range casts and keeps TP and the rest", function()
+	local bot, HoldStill = standingWarlock()
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), nil, "none"), true)
+	T.ok(printedLine("cast%-skip why=moves spell=item_blink") ~= nil, "the skip line")
+	T.eq(HoldStill.CastBlocked(bot, ability("item_tpscroll", 0), nil, "none"), false, "TP goes")
+	T.eq(HoldStill.CastBlocked(bot, ability("warlock_upheaval", 1200), nil, "none"), false)
+	-- An enemy across the map is past Fatal Bonds' range: the bot would walk.
+	local far = T.stub.teams[TEAM_DIRE][2]
+	T.eq(HoldStill.CastBlocked(bot, ability("warlock_fatal_bonds", 1000), far, "entity"), true)
+	T.ok(printedLine("cast%-skip why=range spell=warlock_fatal_bonds") ~= nil, "the range line")
+	T.eq(HoldStill.AttackBlocked(bot, far), true, "an attack across the map would walk")
+	-- Force Staff on himself moves him.
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), true)
+	T.eq(bot._holdStill.casts, 2, "TP and Upheaval went out")
+	T.eq(bot._holdStill.skips, 4)
+	-- No hold: everything goes.
+	bot._holdStill.untilAt = nil
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), nil, "none"), false)
+end)
+
+T.test("hold still: the end line counts the casts and says acted=", function()
+	local bot, HoldStill, scene = standingWarlock()
+	HoldStill.CastBlocked(bot, ability("warlock_upheaval", 1200), nil, "none")
+	scene.ruptured = false
+	T.stub.time = 603
+	HoldStill.Tick(bot)
+	local line = printedLine("why=rupture end stood=")
+	T.ok(line ~= nil, "the end line")
+	T.ok(string.find(line, "casts=1 hits=0 skips=0 acted=yes died=0", 1, true) ~= nil, line)
+end)
+
+-- Game 227: Riki's end line said stood=34.9 at his respawn. A death during the stand ends it at the last think alive.
+T.test("hold still: a death during the stand ends it with died=1 at the last think alive", function()
+	local bot, HoldStill, scene = standingWarlock()
+	T.stub.time = 602
+	HoldStill.Tick(bot)
+	GetHeroDeaths = function()
+		return 1
+	end
+	scene.ruptured = false
+	T.stub.time = 640
+	HoldStill.Tick(bot)
+	local line = printedLine("why=rupture end stood=")
+	T.ok(line ~= nil, "the end line")
+	T.ok(string.find(line, "t=602 warlock why=rupture end stood=2.0", 1, true) ~= nil, line)
+	T.ok(string.find(line, "died=1 respawned=640", 1, true) ~= nil, line)
+	T.eq(bot._holdStill, nil)
 end)

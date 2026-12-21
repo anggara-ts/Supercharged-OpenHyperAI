@@ -3,13 +3,20 @@
 -- rupture, ofcourse unless when it is more dangerous when standing still like in a team fight or under tower attack").
 -- Rules and game data: hold_still_rules.lua. Called once per think from ItemUsageThink (ability_item_usage_generic.lua).
 --
--- While the bot stands, bot._holdStill.untilAt is in the future and:
+-- A standing bot acts as if rooted (maintainer, game 227: "they could, just like being rooted. just make sure not to
+-- cast skills that move the unit (charge, force staff, dawnbreaker 1st or 2nd skills, etc). they can TP when needed").
+-- While it stands, bot._holdStill.untilAt is in the future and:
 -- * OhaCastGuard (global_overrides.lua) skips every Lua mode Think, so no mode orders a move;
 -- * the retreat GetDesire (mode_retreat_generic.lua) returns 0, because Valve's own retreat Think (we have none) would
 --   walk the bot home and cannot be held;
+-- * ItemUsageThink skips its walking steps (kite, last-hit timing, deaggro, deflect walks, glyph / maze / snake walk-outs,
+--   tower deny) so items and the hero's spells run every think, and the idle nudge (HandleIdleBotState) waits;
+-- * the cast guards (global_overrides.lua) ask X.CastBlocked: a cast that moves the caster (Rules.MOVES_CASTER, from the
+--   game's ROOT_DISABLES flag) or would walk into cast range does not go out; teleports do (Rules.TELEPORTS);
+--   Action_AttackUnit asks X.AttackBlocked: an attack that would walk into attack range does not go out;
 -- * this file stops the bot once (Action_ClearActions(true)), again only when it is seen moving, and attacks an enemy in
---   attack range (heroes first) on a target change. Spells and items run as usual (their own thinks); a cast or a
---   channel (a TP home) is never cut: nothing is ordered while the bot casts or channels.
+--   attack range (heroes first) on a target change. Nothing is ordered while the bot casts or channels (a TP home), nor
+--   CAST_GRACE seconds after a cast order (the turn before the cast point).
 -- Valve's evasive-maneuvers mode can still move the bot (no hold reaches it): the end line counts the re-stops.
 --
 -- Cost: without an enemy Bloodseeker / Rubick / Techies, a field read per think. With one, one HasModifier per debuff
@@ -17,10 +24,16 @@
 --
 -- Logs (on change only):
 -- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
---   reason=cheaper|no-escape|tower|zone|danger|fight|ending|cap left= enemies= hp= cost= threat= mode=
--- [SHy-HOLDSTILL] t= <hero> why= end stood= moved= hpLost= walkCost= restops=
---   stood: seconds stood; moved: distance moved while standing; hpLost: HP lost while standing; walkCost: what walking
---   at the bot's speed for the stood seconds would have cost (Rules.MoveCost)
+--   reason=cheaper|no-escape|tower|zone|danger|fight|ending|cap left= enemies= hp= cost= threat= walk= mode=
+--   cost: walking the time left; walk: the walk the decision weighed (its debuff damage, the chasers' and the tower's
+--   hits on the way; -1: none)
+-- [SHy-HOLDSTILL] t= <hero> why= end stood= moved= hpLost= walkCost= restops= casts= hits= skips= acted=yes|no died=0|1
+--   stood: seconds stood; moved: distance moved while standing (single-think jumps over JUMP, a TP, left out); hpLost:
+--   HP lost while standing; walkCost: what walking at the bot's speed for the stood seconds would have cost
+--   (Rules.MoveCost); casts: cast orders that went out (one per spell per CAST_COUNT_GAP); hits: attack orders that went
+--   out (one per target per HIT_COUNT_GAP); skips: casts and attacks held back. died=1: the bot died standing. No think
+--   runs while a bot is dead, so that line prints at the respawn (respawned=) and carries t= of its last think alive.
+-- [SHy-HOLDSTILL] t= <hero> cast-skip why=moves|range spell=<name> (on a change of why or spell)
 -- [SHy-HOLDSTILL] t= <hero> probe sign=<dist> heroMods=<names> signMods=<names> (an enemy Minefield Sign within 1100,
 --   or sign=-1 signMods=unseen: a "minefield" modifier on the hero and no sign found; at most PROBE_MAX lines per bot
 --   per game, when the names change)
@@ -36,6 +49,10 @@ local PROBE_MAX = 3
 local MOVING_SPEED = 40 -- velocity above this while standing: something moved the bot, stop it again
 local RESTOP_GAP = 0.1
 local ATTACK_RETRY = 1.0 -- seconds before an attack on the same target is ordered again
+local CAST_GRACE = 0.4 -- seconds after a cast order with no stop or attack order (the turn before the cast point)
+local JUMP = 300 -- a move above this between two thinks is a teleport, not a walk
+local CAST_COUNT_GAP = 0.5
+local HIT_COUNT_GAP = 1.0
 
 local modeNames = nil
 local function modeName(mode)
@@ -126,7 +143,7 @@ end
 
 -- Enemy Minefield Sign within reach: the probe (which modifiers do the hero and the sign show?) and the fallback
 -- check (the sign shows its active-minefield modifier and the bot stands in its aura). Returns true when the fallback
--- says the bot is in an active minefield.
+-- says the bot is in an active minefield; state.signDist is the nearest sign's distance (nil: none seen).
 local function scanSign(bot, now)
 	local state = bot._holdStillSign
 	if state == nil then
@@ -138,6 +155,7 @@ local function scanSign(bot, now)
 	end
 	state.at = now
 	state.active = false
+	state.signDist = nil
 	-- The hero's own modifiers with "minefield" in the name: logged even when the sign unit is never found.
 	local heroMinefieldMods = modifierNames(bot, "minefield")
 	local signFound = false
@@ -147,6 +165,9 @@ local function scanSign(bot, now)
 			local dist = GetUnitToUnitDistance(bot, unit)
 			if dist <= Rules.MINEFIELD_AURA_RADIUS + 100 then
 				signFound = true
+				if state.signDist == nil or dist < state.signDist then
+					state.signDist = dist
+				end
 				if dist <= Rules.MINEFIELD_AURA_RADIUS and unit:HasModifier(Rules.MINEFIELD_SIGN_MODIFIER) then
 					state.active = true
 				end
@@ -160,31 +181,42 @@ local function scanSign(bot, now)
 	return state.active
 end
 
-local function inTowerReach(bot)
+-- An enemy tower that hits the bot (its attack target, or the bot was hit by a tower in the last second) with the bot
+-- in its reach: true, its damage per second on the bot, and the walk out of its reach.
+local function towerFacts(bot)
+	local hit, dps, out = false, 0, 0
+	local hitByTower = bot:WasRecentlyDamagedByTower(1.0)
 	for _, tower in pairs(bot:GetNearbyTowers(1000, true) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
-			local reach = (tower:GetAttackRange() or 700) + tower:GetBoundingRadius() + bot:GetBoundingRadius() + 50
-			if GetUnitToUnitDistance(bot, tower) <= reach then
-				return true
+			local reach = (tower:GetAttackRange() or 700) + tower:GetBoundingRadius() + bot:GetBoundingRadius()
+			local dist = GetUnitToUnitDistance(bot, tower)
+			local okA, towerTarget = pcall(tower.GetAttackTarget, tower)
+			if dist <= reach + 50 and (hitByTower or (okA and towerTarget == bot)) then
+				hit = true
+				out = math.max(out, reach - dist + Rules.EXIT_PAD)
+				local okD, damage = pcall(tower.GetEstimatedDamageToTarget, tower, true, bot, 1.0, DAMAGE_TYPE_PHYSICAL)
+				if not okD or type(damage) ~= "number" or damage <= 0 then
+					damage = (tower:GetAttackDamage() or 0) / math.max(0.5, tower:GetSecondsPerAttack() or 1) -- armour not counted
+				end
+				dps = math.max(dps, damage)
 			end
 		end
 	end
-	return false
+	return hit, dps, out
 end
 
--- An enemy ground effect on the bot (the minefield itself is not one: it is the reason to stand).
-local function inEnemyZone(bot)
+-- An enemy ground effect on the bot (the minefield itself is not one: it is the reason to stand): true and the walk
+-- out of it.
+local function enemyZone(bot)
 	local okZ, zones = pcall(GetAvoidanceZones)
 	if not okZ or type(zones) ~= "table" then
-		return false
+		return false, 0
 	end
 	local team = bot:GetTeam()
 	for _, zone in pairs(zones) do
-		if
-			zone ~= nil
-			and zone.location ~= nil
-			and GetUnitToLocationDistance(bot, zone.location) <= (zone.radius or 0) + bot:GetBoundingRadius()
-		then
+		local reach = zone ~= nil and zone.location ~= nil and (zone.radius or 0) + bot:GetBoundingRadius() or 0
+		local dist = zone ~= nil and zone.location ~= nil and GetUnitToLocationDistance(bot, zone.location) or nil
+		if dist ~= nil and dist <= reach then
 			local abilityName = ""
 			if zone.ability ~= nil then
 				local okN, name = pcall(zone.ability.GetName, zone.ability)
@@ -217,11 +249,11 @@ local function inEnemyZone(bot)
 				end
 			end
 			if enemy and not string.find(abilityName, "minefield", 1, true) then
-				return true
+				return true, reach - dist + Rules.EXIT_PAD
 			end
 		end
 	end
-	return false
+	return false, 0
 end
 
 local function facts(bot, why, left)
@@ -238,26 +270,41 @@ local function facts(bot, why, left)
 		end
 	end
 	local speed = bot:GetCurrentMovementSpeed()
+	local magicResist = bot:GetMagicResist()
+	local damage5s = Fu.GetTotalEstimatedDamageToTarget(enemies, bot)
+	local towerHit, towerDps, towerOut = towerFacts(bot)
+	local inZone, zoneOut = enemyZone(bot)
+	local exitDist = nil
+	local sign = bot._holdStillSign
+	if why == "minefield" and sign ~= nil and type(sign.signDist) == "number" then
+		exitDist = math.max(0, Rules.MINEFIELD_AURA_RADIUS - sign.signDist) + Rules.EXIT_PAD
+	end
 	return {
 		why = why,
 		left = left,
 		health = bot:GetHealth(),
-		threat = Rules.Threat(Fu.GetTotalEstimatedDamageToTarget(enemies, bot), left),
+		damage5s = damage5s,
+		threat = Rules.Threat(damage5s, left),
 		enemies = #enemies,
 		allies = math.max(1, allies),
 		recentlyHit = bot:WasRecentlyDamagedByAnyHero(1.5),
-		inTowerReach = inTowerReach(bot),
-		inZone = inEnemyZone(bot),
-		cost = Rules.MoveCost(why, speed, left, bot:GetMagicResist()),
+		towerHit = towerHit,
+		towerDps = towerDps,
+		towerOut = towerOut,
+		inZone = inZone,
+		zoneOut = zoneOut,
+		exitDist = exitDist,
+		cost = Rules.MoveCost(why, speed, left, magicResist),
 		speed = speed,
+		magicResist = magicResist,
 	}
 end
 
-local function logDecision(bot, now, hold, s)
+local function logDecision(bot, now, hold, s, walk)
 	pcall(
 		print,
 		string.format(
-			"[SHy-HOLDSTILL] t=%.0f %s why=%s act=%s reason=%s left=%.1f enemies=%d hp=%.2f cost=%d threat=%d mode=%s",
+			"[SHy-HOLDSTILL] t=%.0f %s why=%s act=%s reason=%s left=%.1f enemies=%d hp=%.2f cost=%d threat=%d walk=%d mode=%s",
 			now,
 			heroName(bot),
 			hold.why,
@@ -268,29 +315,39 @@ local function logDecision(bot, now, hold, s)
 			Fu.GetHP(bot),
 			math.floor(s.cost or 0),
 			math.floor(s.threat or 0),
+			walk ~= nil and math.floor(walk) or -1,
 			modeName(bot:GetActiveMode())
 		)
 	)
 end
 
--- Ends the stand (debuff gone, death, or a move decision): the end line, once per stand.
-local function endStand(bot, now, hold)
+-- Ends the stand (debuff gone, death, or a move decision): the end line, once per stand. at: the time the stand ended
+-- (the last think alive after a death); died: the bot died standing; respawnedAt: the think that saw the death.
+local function endStand(bot, at, hold, died, respawnedAt)
 	if hold.standAt == nil then
 		return
 	end
-	local stood = now - hold.standAt
+	local stood = math.max(0, at - hold.standAt)
+	local hpNow = (not died and bot:IsAlive()) and bot:GetHealth() or 0
+	local casts, hits = hold.casts or 0, hold.hits or 0
 	pcall(
 		print,
 		string.format(
-			"[SHy-HOLDSTILL] t=%.0f %s why=%s end stood=%.1f moved=%d hpLost=%d walkCost=%d restops=%d",
-			now,
+			"[SHy-HOLDSTILL] t=%.0f %s why=%s end stood=%.1f moved=%d hpLost=%d walkCost=%d restops=%d casts=%d hits=%d skips=%d acted=%s died=%d%s",
+			at,
 			heroName(bot),
 			hold.why,
 			stood,
 			math.floor(hold.moved or 0),
-			math.floor(math.max(0, (hold.standHealth or 0) - (bot:IsAlive() and bot:GetHealth() or 0))),
+			math.floor(math.max(0, (hold.standHealth or 0) - hpNow)),
 			math.floor(Rules.MoveCost(hold.why, hold.speed or 0, stood, hold.magicResist or 0)),
-			hold.restops or 0
+			hold.restops or 0,
+			casts,
+			hits,
+			hold.skips or 0,
+			(casts + hits) > 0 and "yes" or "no",
+			died and 1 or 0,
+			respawnedAt ~= nil and string.format(" respawned=%.0f", respawnedAt) or ""
 		)
 	)
 	hold.standAt = nil
@@ -326,10 +383,18 @@ local function standOrders(bot, now, hold)
 	local location = bot:GetLocation()
 	if hold.lastLoc ~= nil then
 		local dx, dy = location.x - hold.lastLoc.x, location.y - hold.lastLoc.y
-		hold.moved = (hold.moved or 0) + math.sqrt(dx * dx + dy * dy)
+		local step = math.sqrt(dx * dx + dy * dy)
+		-- A TP home (game 227: Pudge's moved=11460 in a 6.8 s stand) is no walk.
+		if step <= JUMP then
+			hold.moved = (hold.moved or 0) + step
+		end
 	end
 	hold.lastLoc = location
 	if bot:IsCastingAbility() or bot:IsChanneling() then
+		return
+	end
+	-- A cast order just went out: the bot turns before its cast point, and a stop or an attack would replace it.
+	if type(bot._lastCastAt) == "number" and now - bot._lastCastAt < CAST_GRACE then
 		return
 	end
 	if not hold.stopped then
@@ -360,14 +425,35 @@ local function standOrders(bot, now, hold)
 	end
 end
 
+local function deathCount(bot)
+	local okP, pid = pcall(bot.GetPlayerID, bot)
+	if not okP or type(pid) ~= "number" then
+		return nil
+	end
+	local okD, deaths = pcall(GetHeroDeaths, pid)
+	return okD and type(deaths) == "number" and deaths or nil
+end
+
 local function tick(bot)
 	if bot == nil then
 		return
 	end
 	local hold = bot._holdStill
+	-- No think runs while the bot is dead: a death during the stand shows at the first think after it (a higher death
+	-- count), and the end line carries t= of the last think alive.
+	if hold ~= nil and hold.standAt ~= nil and hold.deaths ~= nil then
+		local deaths = deathCount(bot)
+		if deaths ~= nil and deaths > hold.deaths then
+			endStand(bot, hold.seenAt or hold.standAt, hold, true, DotaTime())
+			bot._holdStill = nil
+			hold = nil
+		end
+	end
 	if not bot:IsAlive() then
 		if hold ~= nil then
-			endStand(bot, DotaTime(), hold)
+			if hold.standAt ~= nil then
+				endStand(bot, hold.seenAt or DotaTime(), hold, true)
+			end
 			bot._holdStill = nil
 		end
 		return
@@ -400,6 +486,7 @@ local function tick(bot)
 		hold = { why = why, startAt = now }
 		bot._holdStill = hold
 	end
+	hold.seenAt = now
 	if now - (hold.factsAt or -999) >= FACTS_GAP then
 		hold.factsAt = now
 		local left
@@ -414,12 +501,12 @@ local function tick(bot)
 		hold.lastLeft = left
 		local s = facts(bot, why, left)
 		s.channelling = bot:IsCastingAbility() or bot:IsChanneling()
-		local act, reason = Rules.Decide(s)
+		local act, reason, walk = Rules.Decide(s)
 		if act ~= nil and now - hold.startAt > Rules.MaxStand(why) then
-			act, reason = "move", "cap"
+			act, reason, walk = "move", "cap", nil
 		end
 		if act ~= nil then
-			local settled = Rules.Settle(hold.act, hold.actAt, act, now)
+			local settled = Rules.Settle(hold.act, hold.actAt, act, now, hold.reason)
 			if settled ~= act then
 				act, reason = settled, hold.reason
 			end
@@ -428,12 +515,14 @@ local function tick(bot)
 					hold.actAt = now
 				end
 				hold.act, hold.reason = act, reason
-				logDecision(bot, now, hold, s)
+				logDecision(bot, now, hold, s, walk)
 			end
 			if act == "stand" and hold.standAt == nil then
 				hold.standAt, hold.standHealth = now, bot:GetHealth()
-				hold.speed, hold.magicResist = s.speed, bot:GetMagicResist()
+				hold.speed, hold.magicResist = s.speed, s.magicResist
 				hold.moved, hold.restops, hold.lastLoc, hold.stopped = 0, 0, nil, false
+				hold.casts, hold.hits, hold.skips = 0, 0, 0
+				hold.deaths = deathCount(bot)
 			elseif act == "move" then
 				endStand(bot, now, hold)
 			end
@@ -467,10 +556,101 @@ function X.Tick(bot)
 	end
 end
 
--- Is the bot standing still now (read by OhaCastGuard and the retreat GetDesire through bot._holdStill)?
+-- Is the bot standing still now (read by OhaCastGuard, ItemUsageThink, the idle nudge and the retreat GetDesire through
+-- bot._holdStill)?
 function X.Holding(bot, now)
 	local hold = bot ~= nil and bot._holdStill or nil
 	return hold ~= nil and hold.untilAt ~= nil and (now or DotaTime()) < hold.untilAt
+end
+
+local function standingHold(unit)
+	local hold = unit ~= nil and unit._holdStill or nil
+	if hold ~= nil and hold.untilAt ~= nil and DotaTime() < hold.untilAt then
+		return hold
+	end
+	return nil
+end
+
+local function logSkip(unit, hold, why, name)
+	hold.skips = (hold.skips or 0) + 1
+	local key = why .. "|" .. name
+	if key == hold.lastSkip then
+		return
+	end
+	hold.lastSkip = key
+	pcall(
+		print,
+		string.format("[SHy-HOLDSTILL] t=%.0f %s cast-skip why=%s spell=%s", DotaTime(), heroName(unit), why, name)
+	)
+end
+
+-- A cast order while the bot stands (the cast guards in global_overrides.lua, before the order goes out). kind: "none",
+-- "entity", "location" or "tree". Returns true when it must not go out: it moves the caster (Rules.CastMoves) or the
+-- target is past the cast range (the bot would walk). Teleports always go out.
+function X.CastBlocked(unit, ability, target, kind)
+	local hold = standingHold(unit)
+	if hold == nil or ability == nil then
+		return false
+	end
+	local okN, name = pcall(ability.GetName, ability)
+	name = okN and type(name) == "string" and name or "?"
+	local now = DotaTime()
+	if not Rules.IsTeleport(name) then
+		local onSelf = kind == "entity" and target == unit
+		local onEnemy = false
+		if kind == "entity" and not onSelf and target ~= nil then
+			local okT, team = pcall(target.GetTeam, target)
+			onEnemy = okT and team ~= nil and team ~= unit:GetTeam()
+		end
+		if Rules.CastMoves(name, onSelf, onEnemy) then
+			logSkip(unit, hold, "moves", name)
+			return true
+		end
+		local dist = nil
+		if kind == "entity" and not onSelf and target ~= nil then
+			dist = GetUnitToUnitDistance(unit, target)
+		elseif kind == "location" and target ~= nil then
+			dist = GetUnitToLocationDistance(unit, target)
+		elseif kind == "tree" and target ~= nil then
+			local okL, treeLoc = pcall(GetTreeLocation, target)
+			if okL and treeLoc ~= nil then
+				dist = GetUnitToLocationDistance(unit, treeLoc)
+			end
+		end
+		if dist ~= nil then
+			local okR, castRange = pcall(ability.GetCastRange, ability)
+			if okR and Rules.OutOfRange(dist, castRange) then
+				logSkip(unit, hold, "range", name)
+				return true
+			end
+		end
+	end
+	if name ~= hold.lastCastName or now - (hold.lastCastCountAt or -999) >= CAST_COUNT_GAP then
+		hold.casts = (hold.casts or 0) + 1
+		hold.lastCastName, hold.lastCastCountAt = name, now
+	end
+	return false
+end
+
+-- An attack order while the bot stands (Action_AttackUnit in global_overrides.lua). Returns true when the target is
+-- out of attack range (the bot would walk to it).
+function X.AttackBlocked(unit, target)
+	local hold = standingHold(unit)
+	if hold == nil or target == nil then
+		return false
+	end
+	local dist = GetUnitToUnitDistance(unit, target)
+	local okB, targetRadius = pcall(target.GetBoundingRadius, target)
+	if Rules.AttackOutOfRange(dist, unit:GetAttackRange(), unit:GetBoundingRadius(), okB and targetRadius or 0) then
+		logSkip(unit, hold, "range", "attack")
+		return true
+	end
+	local now = DotaTime()
+	if target ~= hold.lastHitTarget or now - (hold.lastHitAt or -999) >= HIT_COUNT_GAP then
+		hold.hits = (hold.hits or 0) + 1
+		hold.lastHitTarget, hold.lastHitAt = target, now
+	end
+	return false
 end
 
 return X

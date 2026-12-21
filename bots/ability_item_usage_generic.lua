@@ -13961,6 +13961,10 @@ function ItemUsageThink()
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
+	-- #510 (game 227): while the bot stands still it acts as if rooted. The steps below that walk it (deflect walks,
+	-- snake / maze / glyph walk-outs, tower deny, last-hit timing, deaggro, kiting, the roam last hit) wait, so items and
+	-- the hero's spells run every think; the cast guards drop casts that move it or walk it into range.
+	local holdStand = bot._holdStill ~= nil and bot._holdStill.untilAt ~= nil and DotaTime() < bot._holdStill.untilAt
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()
@@ -13995,7 +13999,7 @@ function ItemUsageThink()
 	end
 	PerfParts.Lap("holds")
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
-	do
+	if not holdStand then
 		local okStop, stopped = pcall(Usage.StopDeflectChase)
 		if okStop and stopped then
 			_perfDone()
@@ -14003,7 +14007,7 @@ function ItemUsageThink()
 		end
 	end
 	-- After a successful deflect switch, keep walking out of the tower zone (#12 game 108).
-	do
+	if not holdStand then
 		local okWalk, walking = pcall(Usage.WalkAfterDeflect)
 		if okWalk and walking then
 			_perfDone()
@@ -14048,25 +14052,33 @@ function ItemUsageThink()
 			_perfDone()
 			return
 		end
-		local okS, walking = pcall(Usage.WalkOutOfSnakes)
-		if okS and walking then
-			_perfDone()
-			return
-		end
-		-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
-		local okM, mazeStep = pcall(function()
-			return require(GetScriptDirectory() .. "/lib/systems/maze_avoid").Step(bot)
-		end)
-		if not okM and not bot._mazeAvoidErr then
-			-- Once per bot: a broken step would silently leave every maze unavoided.
-			bot._mazeAvoidErr = true
-			pcall(
-				print,
-				string.format("[SHy-BRAMBLE] t=%.0f %s step-out-error err=%s", DotaTime(), botName, tostring(mazeStep))
-			)
-		elseif okM and mazeStep then
-			_perfDone()
-			return
+		-- #510: the walk-outs wait while the bot stands still.
+		if not holdStand then
+			local okS, walking = pcall(Usage.WalkOutOfSnakes)
+			if okS and walking then
+				_perfDone()
+				return
+			end
+			-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
+			local okM, mazeStep = pcall(function()
+				return require(GetScriptDirectory() .. "/lib/systems/maze_avoid").Step(bot)
+			end)
+			if not okM and not bot._mazeAvoidErr then
+				-- Once per bot: a broken step would silently leave every maze unavoided.
+				bot._mazeAvoidErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-BRAMBLE] t=%.0f %s step-out-error err=%s",
+						DotaTime(),
+						botName,
+						tostring(mazeStep)
+					)
+				)
+			elseif okM and mazeStep then
+				_perfDone()
+				return
+			end
 		end
 	end
 	-- glyph: Techies' M.A.D. hold and the Glyphed-tower walk-out.
@@ -14079,48 +14091,54 @@ function ItemUsageThink()
 			return
 		end
 	end
-	-- A Glyphed tower outside push mode: walk out before a last hit or a deflect attack sticks under it.
-	-- The last-hit return stays above the deflect. Putting the deflect first replaced last hits for every hero.
-	local okGlyph, leaving = pcall(Usage.LeaveGlyphedTower)
-	if okGlyph and leaving then
-		_perfDone()
-		return
-	end
-	-- #521 Deny our own low tower from any mode when near ([SHy-DENY], bots/lib/systems/tower_deny.lua); before the
-	-- last-hit step, which would put a creep before the tower. The frame of the attack order ends here.
-	do
-		local okDeny, denying = pcall(require(GetScriptDirectory() .. "/lib/systems/tower_deny").Tick, bot)
-		if okDeny and denying then
+	-- #510: the walk-out, deny, last-hit timing, deaggro and kiting steps wait while the bot stands still.
+	if not holdStand then
+		-- A Glyphed tower outside push mode: walk out before a last hit or a deflect attack sticks under it.
+		-- The last-hit return stays above the deflect. Putting the deflect first replaced last hits for every hero.
+		local okGlyph, leaving = pcall(Usage.LeaveGlyphedTower)
+		if okGlyph and leaving then
 			_perfDone()
 			return
 		end
-	end
-	PerfParts.Lap("last-hit")
-	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
-	-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the
-	-- tower-aggro step below still runs.
-	local okLastHit, timingLastHit = pcall(LastHitTiming.Tick, bot)
-	if not okLastHit and not bot._lhTimingErr then
-		-- Once per bot: a broken hook would silently drop every timed last hit.
-		bot._lhTimingErr = true
-		pcall(print, string.format("[SHy-LH] t=%.0f %s timing error=%s", DotaTime(), botName, tostring(timingLastHit)))
-	elseif okLastHit and timingLastHit then
-		_perfDone()
-		return
-	end
-	PerfParts.Lap("tower-aggro")
-	-- Tower aggro: one attack order on an allied lane creep in the tower's range (Usage.StopDeflectChase cancels the walk
-	-- to it), or a throttled tower-deflect-skip line saying why not.
-	local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
-	if okDeaggro and deaggroed then
-		return
-	end
-	PerfParts.Lap("kite")
-	-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them, between
-	-- attacks (#72; the override attack mode kites from its own Think).
-	local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
-	if okKite and kited then
-		return
+		-- #521 Deny our own low tower from any mode when near ([SHy-DENY], bots/lib/systems/tower_deny.lua); before the
+		-- last-hit step, which would put a creep before the tower. The frame of the attack order ends here.
+		do
+			local okDeny, denying = pcall(require(GetScriptDirectory() .. "/lib/systems/tower_deny").Tick, bot)
+			if okDeny and denying then
+				_perfDone()
+				return
+			end
+		end
+		PerfParts.Lap("last-hit")
+		-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
+		-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the
+		-- tower-aggro step below still runs.
+		local okLastHit, timingLastHit = pcall(LastHitTiming.Tick, bot)
+		if not okLastHit and not bot._lhTimingErr then
+			-- Once per bot: a broken hook would silently drop every timed last hit.
+			bot._lhTimingErr = true
+			pcall(
+				print,
+				string.format("[SHy-LH] t=%.0f %s timing error=%s", DotaTime(), botName, tostring(timingLastHit))
+			)
+		elseif okLastHit and timingLastHit then
+			_perfDone()
+			return
+		end
+		PerfParts.Lap("tower-aggro")
+		-- Tower aggro: one attack order on an allied lane creep in the tower's range (Usage.StopDeflectChase cancels the walk
+		-- to it), or a throttled tower-deflect-skip line saying why not.
+		local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
+		if okDeaggro and deaggroed then
+			return
+		end
+		PerfParts.Lap("kite")
+		-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them, between
+		-- attacks (#72; the override attack mode kites from its own Think).
+		local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
+		if okKite and kited then
+			return
+		end
 	end
 	PerfParts.Lap("logs")
 	LogHumanPing()
@@ -14165,11 +14183,14 @@ function ItemUsageThink()
 	PerfParts.Lap("roam-hits")
 	-- Team roam's last hit (snipe, or a hunt on a creep) without a mode change (#165). No return: items below may
 	-- still replace the order, as they could while team roam ran as a mode.
-	local okLH, errLH = pcall(LastHitOverlay.Think, bot)
-	if not okLH and not bot._lhOverlayErr then
-		-- Once per bot: a broken hook would silently remove every last hit.
-		bot._lhOverlayErr = true
-		pcall(print, string.format("[SHy-ROAM] t=%.0f %s overlay error=%s", DotaTime(), botName, tostring(errLH)))
+	-- #510: no roam last hit (an attack that may walk) while the bot stands still.
+	if not holdStand then
+		local okLH, errLH = pcall(LastHitOverlay.Think, bot)
+		if not okLH and not bot._lhOverlayErr then
+			-- Once per bot: a broken hook would silently remove every last hit.
+			bot._lhOverlayErr = true
+			pcall(print, string.format("[SHy-ROAM] t=%.0f %s overlay error=%s", DotaTime(), botName, tostring(errLH)))
+		end
 	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
 	if ShouldThrottleHeavyThink() then
