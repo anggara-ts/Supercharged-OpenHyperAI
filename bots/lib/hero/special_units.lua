@@ -1624,14 +1624,14 @@ end
 -- true when it issued the step. The call site's pcall would hide an error (and with it all kiting): the first 3
 -- distinct ones per bot print as [SHy-ERROR].
 function X.TryKiteInAttack(unit)
-	if unit == nil or not unit:IsAlive() then
-		return false
-	end
-	pcall(X.KiteResultTick, unit)
 	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
 	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(unit) then
 		return false
 	end
+	if unit == nil or not unit:IsAlive() then
+		return false
+	end
+	pcall(X.KiteResultTick, unit)
 	local ok, kited = pcall(KiteHook, unit)
 	if ok then
 		return kited == true
