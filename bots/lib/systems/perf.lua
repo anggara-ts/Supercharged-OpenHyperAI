@@ -20,6 +20,8 @@
 -- and [SHy-PERFSUM] prints the same for every bot every 5 minutes, over budget or not: the sum of those lines is
 -- the whole game's script time, comparable between builds.
 local Perf = {}
+-- #543: the once-a-minute count of engine work outside these timed calls (orders, callbacks, heap, units).
+local PerfEngine = require(GetScriptDirectory() .. "/lib/systems/perf_engine")
 local WINDOW = 10 -- seconds of game time per report
 local BUDGET = 0.020 -- seconds of our code per second of game time, per bot, before it prints
 local SUM_WINDOW = 300 -- seconds of game time per [SHy-PERFSUM] line
@@ -241,6 +243,7 @@ local function Record(name, seconds, kbDelta)
 	local perf = bot._perf
 	local now = DotaTime()
 	TrackMemory(bot, now)
+	PerfEngine.Tick(now, bot)
 	if perf == nil then
 		perf = NewWindow(now)
 		bot._perf = perf
