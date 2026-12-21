@@ -10,8 +10,8 @@ open, unresolved issue that can be fixed from code, logs and game data has a **r
 "How to verify in game" list, and `test/next` is built with a lineup that tests them.
 
 ## 0. Before starting
-- No game is running: the newest `console*.log` in `dota 2 beta/game/dota/` hasn't been written in the last few
-  minutes. If one is running, stop and say so (changing branches changes the running game's scripts).
+- Is a game running? (the newest `console*.log` in `dota 2 beta/game/dota/` was written in the last few
+  minutes). A running game keeps the scripts it loaded (AGENTS.md step 7), so work may go on; say when a new copy is exported.
 - `git status`: only `bots/customize/general.lua` may be modified. `git fetch --prune origin`.
 - Note the start time; keep a running log of what you did per issue for the morning report.
 
