@@ -1,6 +1,10 @@
 -- Shared helper: combat.
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local TowerValues = require(GetScriptDirectory() .. "/lib/systems/tower_values")
 local function installCombat(Fu)
+	-- A tower's attack values from the game files (#348): every script reads them through Fu.TowerValues, never the
+	-- engine's GetAttackDamage / GetSecondsPerAttack / GetAttackSpeed on a tower.
+	Fu.TowerValues = TowerValues
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
 		if not Fu.IsValid(target) then
 			return false
@@ -491,7 +495,7 @@ local function installCombat(Fu)
 				local travelReach = projectileSpeed * timeWindow * 0.95
 				local distance = GetUnitToLocationDistance(unit, projectile.location)
 				if travelReach > distance * 1.02 then
-					totalDamage = totalDamage + projectile.caster:GetAttackDamage() * 1
+					totalDamage = totalDamage + TowerValues.UnitDamage(projectile.caster) * 1
 				end
 			end
 		end
@@ -510,7 +514,7 @@ local function installCombat(Fu)
 				and projectile.caster ~= nil
 				and GetUnitToLocationDistance(unit, projectile.location) < radius
 			then
-				totalDamage = totalDamage + projectile.caster:GetAttackDamage() * 1
+				totalDamage = totalDamage + TowerValues.UnitDamage(projectile.caster) * 1
 			end
 		end
 		return totalDamage
@@ -691,16 +695,32 @@ local function installCombat(Fu)
 				end
 			end
 		end
+		-- The towers' damage and attack speed from the game files (#348), same weighting as before.
 		local allyTowers = bot:GetNearbyTowers(600, false)
 		if Fu.IsValidBuilding(allyTowers[1]) then
 			if allyTowers[1]:HasModifier("modifier_fountain_glyph") then
 				local towerPower = #allyTowers
-					* math.sqrt(Max(0, allyTowers[1]:GetAttackDamage() * allyTowers[1]:GetAttackSpeed() * 5.0 * 2))
+					* math.sqrt(
+						Max(
+							0,
+							(TowerValues.Damage(allyTowers[1]) or 0)
+								* (TowerValues.AttackSpeed(allyTowers[1]) or 0)
+								* 5.0
+								* 2
+						)
+					)
 				allyPower = allyPower + towerPower
 				allyRawPower = allyRawPower + towerPower
 			else
 				local towerPower = #allyTowers
-					* math.sqrt(Max(0, allyTowers[1]:GetAttackDamage() * allyTowers[1]:GetAttackSpeed() * 5.0))
+					* math.sqrt(
+						Max(
+							0,
+							(TowerValues.Damage(allyTowers[1]) or 0)
+								* (TowerValues.AttackSpeed(allyTowers[1]) or 0)
+								* 5.0
+						)
+					)
 				allyPower = allyPower + towerPower
 				allyRawPower = allyRawPower + towerPower
 			end
@@ -714,7 +734,10 @@ local function installCombat(Fu)
 					* math.sqrt(
 						Max(
 							0,
-							enemyTowers[1]:GetAttackDamage() * enemyTowers[1]:GetAttackSpeed() * 5.0 * glyphMultiplier
+							(TowerValues.Damage(enemyTowers[1]) or 0)
+								* (TowerValues.AttackSpeed(enemyTowers[1]) or 0)
+								* 5.0
+								* glyphMultiplier
 						)
 					)
 		end

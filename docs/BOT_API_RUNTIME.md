@@ -337,6 +337,14 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
     `badguys_tower3_mid` as `targetHp=666.00`, i.e. the wrapped `GetHealth` (666 for an unseen unit) over a refused
     max HP of 1 or less. Check `CanBeSeen()` first. The `GetMaxHealth` wrapper in `global_overrides.lua` has no
     such guard.
+  - `GetAttackDamage()` on an enemy tower in fog (a 2026-12-21 game, 6:20): "'CDOTA_Bot_Script::GetAttackDamage'
+    called on an entity (npc_dota_goodguys_tower1_top ...) that cannot be seen!", from the Glyph leave check. A tower's
+    attack is constant by tier (`scripts/npc/npc_units.txt`), so no script asks the engine for a tower's
+    `GetAttackDamage` / `GetSecondsPerAttack` / `GetAttackSpeed` any more, seen or not: `bots/lib/systems/tower_values.lua`
+    (`Fu.TowerValues`) reads `bots/lib/data/game_values.lua`. Its one probe per tower, while the tower is seen, prints
+    the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= apiRate= rate= apiSpeed= speed=`.
+    Unverified until that line is read: whether the engine's `GetAttackSpeed` on a tower is `BaseAttackSpeed / 100`
+    (1.1) and its `GetSecondsPerAttack` is `AttackRate / 1.1` (0.818 s), and whether its damage holds aura bonuses.
   - `GetCooldown()` on an enemy hero's ability or item handle (game 107): "'CDOTABaseAbility_BotScript::GetCooldown'
     called on an ability that is not a teammate!". It never gave a value there anyway (game 068: 0 `cdSrc=api` in 235
     `[SHy-ENEMYCD] seen` lines). `bots/lib/systems/enemy_spell_tracker.lua` no longer asks it and takes the cooldown

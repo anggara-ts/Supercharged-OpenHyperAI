@@ -12272,24 +12272,11 @@ end
 -- "main function has more than 200 local variables", every bot lost its ability script).
 local GlyphLeave = { KILL_WINDOW = 2 }
 function GlyphLeave.TowerDamagePerSecond(tower)
-	local okDamage, attackDamage = pcall(function()
-		return tower:GetAttackDamage()
-	end)
-	-- GetAttackSpeed is a multiplier, not hits per second (docs/BOT_API_RUNTIME.md, Attack timing).
-	-- The tower's hit rate is GetSecondsPerAttack, the same divisor push.lua uses for survive time.
-	local okInterval, interval = pcall(function()
-		return tower:GetSecondsPerAttack()
-	end)
-	if
-		not (
-			okDamage
-			and okInterval
-			and type(attackDamage) == "number"
-			and type(interval) == "number"
-			and attackDamage > 0
-			and interval > 0
-		)
-	then
+	-- The tower's damage and seconds per attack from the game files, never the engine (#348: GetAttackDamage on an
+	-- unseen enemy tower is refused). Fu.TowerValues: bots/lib/systems/tower_values.lua.
+	local attackDamage = Fu.TowerValues.Damage(tower)
+	local interval = Fu.TowerValues.SecondsPerAttack(tower)
+	if attackDamage == nil or interval == nil or attackDamage <= 0 or interval <= 0 then
 		return nil
 	end
 	local raw = attackDamage / math.max(0.5, interval)

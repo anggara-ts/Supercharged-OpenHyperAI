@@ -67,10 +67,11 @@ function X.TowerShotBefore(bot, creep, hitDelay)
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, creep:GetTeam() == bot:GetTeam()) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == creep then
-			local nextShot = tower:GetLastAttackTime() + tower:GetSecondsPerAttack()
+			-- The tower's interval and damage from the game files (#348), never the engine.
+			local nextShot = tower:GetLastAttackTime() + Fu.TowerValues.UnitSecondsPerAttack(tower)
 			local travel = GetUnitToUnitDistance(tower, creep) / math.max(1, tower:GetAttackProjectileSpeed())
 			if nextShot + travel < GameTime() + hitDelay then
-				return creep:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+				return creep:GetActualIncomingDamage(Fu.TowerValues.UnitDamage(tower), DAMAGE_TYPE_PHYSICAL)
 			end
 		end
 	end
@@ -282,8 +283,9 @@ function X.DeathEta(bot, creep)
 	local dps = 0
 	local function add(unit)
 		if Fu.IsValid(unit) and unit:GetAttackTarget() == creep then
-			local hit = creep:GetActualIncomingDamage(unit:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
-			dps = dps + hit / math.max(0.1, unit:GetSecondsPerAttack())
+			-- A tower's damage and interval from the game files (#348); a creep's from the engine.
+			local hit = creep:GetActualIncomingDamage(Fu.TowerValues.UnitDamage(unit), DAMAGE_TYPE_PHYSICAL)
+			dps = dps + hit / math.max(0.1, Fu.TowerValues.UnitSecondsPerAttack(unit))
 		end
 	end
 	for _, unit in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do

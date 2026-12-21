@@ -124,7 +124,8 @@ local function unitHitter(bot, creep, unit, now, precise)
 		local first, hit, perAttack = X.HeroNextHit(creep, unit, now)
 		return { hit = hit, first = first, interval = perAttack, kind = "hero" }
 	end
-	local interval = unit:GetSecondsPerAttack()
+	-- A tower's interval and damage from the game files (#348); a creep's or hero's from the engine.
+	local interval = Fu.TowerValues.UnitSecondsPerAttack(unit)
 	local release = now
 	local lastAttack = unit:GetLastAttackTime()
 	if type(lastAttack) == "number" and type(interval) == "number" and interval > 0 then
@@ -136,7 +137,7 @@ local function unitHitter(bot, creep, unit, now, precise)
 		flight = GetUnitToUnitDistance(unit, creep) / speed
 	end
 	return {
-		hit = creep:GetActualIncomingDamage(unit:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL),
+		hit = creep:GetActualIncomingDamage(Fu.TowerValues.UnitDamage(unit), DAMAGE_TYPE_PHYSICAL),
 		first = release - now + flight,
 		interval = interval,
 		kind = hitterKind(bot, unit),
@@ -162,7 +163,7 @@ function X.Hitters(bot, creep, heroes, withSelf, precise)
 			and (withSelf or caster ~= bot)
 			and projectile.location ~= nil
 		then
-			local hit = creep:GetActualIncomingDamage(caster:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+			local hit = creep:GetActualIncomingDamage(Fu.TowerValues.UnitDamage(caster), DAMAGE_TYPE_PHYSICAL)
 			local speed = caster:GetAttackProjectileSpeed()
 			hitters[#hitters + 1] = {
 				hit = hit,
