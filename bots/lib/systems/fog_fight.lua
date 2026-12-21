@@ -10,9 +10,10 @@
 --   beh: the ability handle's GetBehavior() read (FogFightRules.NoTarget; "-" when it does not read). A no-target cast
 --   keeps no spot for the count (game 216: 3 of 459 no-target item casts carried a stale loc); loc= still prints the
 --   reported one, so the line shows what was dropped.
---   skipped: fogged casts of that caster not printed since its last line. range: the ability handle's GetCastRange()
---   (nil when it is not a handle or the read fails); it goes through global_overrides.lua's wrapper, which adds our own
---   bot's cast-range items, and whether a fogged enemy's handle reads it at all is unverified: this line shows it.
+--   skipped: fogged casts of that caster not printed since its last line. range: the fogged caster's ability is never
+--   asked for GetCastRange() - the engine refuses it ("called on an ability that cannot be seen") and returns -1 - so
+--   it prints "-". An in-sight caster would be read (through global_overrides.lua's wrapper, which adds our own bot's
+--   cast-range items), but such casts return above.
 --   A cast spot places its caster only for a short range (FogFightRules.SpotPlaces; game 216 t=1701, Nimbus).
 -- The same cast is kept (FogFight.casts) for the fight count (FogFight.Known, the cast-vis / cast-fog sources).
 -- A REACH_SPELLS cast (Haunt, Assassinate, Teleportation, Relocate; FogFightRules header) is kept apart instead
@@ -188,7 +189,9 @@ function FogFight.OnCast(cast)
 		local ok, visible = pcall(IsLocationVisible, loc)
 		locVisible = ok and visible == true or false
 	end
-	local castRange = CastRange(cast.ability)
+	-- This path is only reached with an unseen (or unreadable) caster: GetCastRange would be refused by the engine
+	-- (it logs a Developer error and returns -1), so keep the range nil. SpotPlaces rejects -1 and nil alike.
+	local castRange = (casterRead == "ok" and canSee == true) and CastRange(cast.ability) or nil
 	FogFight.casts[heroName] = {
 		at = now,
 		spell = cast.spell,
