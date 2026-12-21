@@ -159,9 +159,12 @@ T.test("relocate: a burst is read sooner (game 216 Techies)", function()
 		local needed, why, _, ramp = R.SaveNeeded(new, R.LossRate(samples), delay, 3, R.ShortLoss(samples))
 		T.ok(needed and why == "dps" and ramp, "fired on the short rate")
 	end
-	-- The same burst with one enemy hero: the cap stays 0.7 (the short rate still counts under it).
+	-- The same burst with one enemy hero: the cap stays 0.7, and under it the time to die (0.7 / ~0.3 per second, about
+	-- 2.3s) is below TOO_LATE_SHARE of the delay, so no save goes out at all (game 231 fix: Io keeps Relocate rather
+	-- than cast one the ally dies in).
 	local one = firstFire(R, frames, 3.5, 1, true)
-	T.ok(one ~= nil and one <= R.DPS_MAX_HP + 1e-9, "one enemy: not above 0.7")
+	T.ok(one == nil or one <= R.DPS_MAX_HP + 1e-9, "one enemy: not above 0.7")
+	T.eq(one, nil, "one enemy: too late under the 0.7 cap")
 end)
 
 T.test("relocate: one nuke or a slow loss does not cast early", function()
