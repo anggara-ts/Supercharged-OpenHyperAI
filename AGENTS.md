@@ -212,6 +212,11 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
 - Diagnostic lines use `print(string.format("[SHy-<TAG>] t=%.0f <hero> <what> key=value ...", DotaTime(), ...))`.
   (The prefix was OHA until #221; the tools read both, so old logs, tracker items and PR texts still match.)
   Always include `t=` (game seconds) and the hero name.
+- **The console switch** (#538): `Customize.Debug_Log` in `bots/customize/general.lua`. The shipped value is `false`:
+  a Workshop player's console shows only `[SHy-BUILD]`, `[SHy-MATCH]` and `[SHy-ERROR]`
+  (`DEBUG_LOG_KEEP` in `bots/lib/systems/global_overrides.lua`). The local test lineup sets it to `true`; unset
+  (the line removed) means on in a build with `bots/customize/build_info.lua` (a git clone or a test-game export).
+  A line a player's bug report needs goes into `DEBUG_LOG_KEEP`; the tests force the switch on (`OHA_DEBUG_LOG`).
 - Throttle: at most once per few seconds per bot, or only when the decision changes. A line printed every think
   is a bug (it floods the console and costs FPS).
 - Add a log to every new or uncertain behaviour so the next game proves it works. Remove or mute logs for
