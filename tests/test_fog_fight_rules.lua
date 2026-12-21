@@ -214,10 +214,11 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 	F.OnCast({ spell = "zuus_thundergods_wrath", heroName = "npc_dota_hero_zuus", team = GetOpposingTeam() })
 	T.ok(F.casts.npc_dota_hero_zuus ~= nil, "kept")
 	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "no ability handle: no range")
-	-- The range is read from the ability handle; a failing read or a spell name gives none.
+	-- A fogged caster's ability is never asked for GetCastRange: the engine refuses it and returns -1.
+	-- Only the in-sight case reads it, and that returns above; keep the range nil here (SpotPlaces rejects both).
 	local ability = {
 		GetCastRange = function()
-			return 800
+			error("unseen caster: the engine would refuse this read")
 		end,
 	}
 	F.OnCast({
@@ -226,7 +227,7 @@ T.test("fog fight: the API side loads and gives an empty count with every enemy 
 		team = GetOpposingTeam(),
 		ability = ability,
 	})
-	T.eq(F.casts.npc_dota_hero_zuus.castRange, 800, "read from the handle")
+	T.eq(F.casts.npc_dota_hero_zuus.castRange, nil, "no cast-range read on a fogged caster")
 	local broken = {
 		GetCastRange = function()
 			error("null handle")
