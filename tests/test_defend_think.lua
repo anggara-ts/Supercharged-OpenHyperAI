@@ -192,6 +192,15 @@ T.test(
 		dire[1]._loc = Vector(ANCIENT.x + 500, ANCIENT.y, 0)
 		think(g)
 		T.eq(lastStep(), "ancient-heroes")
+		-- The line counts our heroes at the Ancient (game 119: every ancient-heroes line read allies=0).
+		local ancientLine = ""
+		for i = #Stub.printed, 1, -1 do
+			if string.find(Stub.printed[i], "hg-step step=ancient-heroes", 1, true) then
+				ancientLine = Stub.printed[i]
+				break
+			end
+		end
+		T.ok(tonumber(string.match(ancientLine, " allies=(%d+)") or "0") >= 3, "allies at the Ancient: " .. ancientLine)
 	end
 )
 

@@ -3658,6 +3658,9 @@ function Defend.DefendThink(bot, lane)
 		local baseSpot = loneHeld and GroupUpPoint(ourTeam) or homeSpot
 		local baseWhy = loneHeld and "lone-hold" or "base-rim"
 		info.heroes, info.spotLoc, info.spotLane = heroesAtAncient, baseSpot, "base"
+		-- allies= on this step's hg-step line: our heroes at the Ancient, this bot included (#294, game 119: every
+		-- ancient-heroes line read allies=0, the field was never set on this path).
+		info.allies = #Fu.GetAlliesNearLoc(ancientLoc, DefendLaneRules.BASE_RADIUS)
 		local target, targetDist = NearestAttackableHero(ancientLoc, DefendLaneRules.BASE_RADIUS + 400, bot)
 		if target ~= nil and targetDist <= 1600 then
 			return DefendStep(bot, lane, "ancient-heroes", baseWhy, "attack", target, info)
@@ -3710,6 +3713,7 @@ function Defend.DefendThink(bot, lane)
 		or 0
 	if heroesAtAncient > 0 then
 		info.heroes, info.spotLoc = heroesAtAncient, homeSpot
+		info.allies = #Fu.GetAlliesNearLoc(ancientLoc, DefendLaneRules.BASE_RADIUS)
 		local target, targetDist = NearestAttackableHero(ancientLoc, DefendLaneRules.BASE_RADIUS + 400, bot)
 		if target ~= nil and targetDist <= 1600 then
 			return DefendStep(bot, lane, "ancient-heroes", "fight", "attack", target, info)
