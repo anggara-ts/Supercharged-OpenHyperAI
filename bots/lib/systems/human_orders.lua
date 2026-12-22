@@ -27,7 +27,8 @@
 -- order= tier= (at the start, then every 3s), and <hero> resume id= after=evasive held= des= when the dodge ends. A forced bot that goes by TP prints [SHy-TRAVEL] ... for=order; a far one that walks
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
 -- fountain: skip why=own-fountain near=spawn|building; the fountain building once found: fountain-building at=.
--- A danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead dist=<from the spot>.
+-- A danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead dist=<from the spot>
+-- was=ok|busy:<mode> (its state when pinged).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -580,7 +581,11 @@ local function LogDone(order, entry, why)
 	-- A danger back-off also prints how far the bot got from the spot (#222: did it move?).
 	local extra = ""
 	if order.kind == "danger" and entry.unit ~= nil and not entry.unit:IsNull() and entry.unit:IsAlive() then
-		extra = string.format(" dist=%.0f", GetUnitToLocationDistance(entry.unit, order.loc))
+		extra = string.format(
+			" dist=%.0f was=%s",
+			GetUnitToLocationDistance(entry.unit, order.loc),
+			tostring(entry.was or "-")
+		)
 	end
 	Log("%s done id=%d kind=%s why=%s%s", Short(entry.unit), order.id, order.kind, why, extra)
 end
@@ -765,8 +770,15 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	for id in pairs(acked or {}) do
 		order.acked[id] = true
 	end
+	-- A danger back-off keeps each bot's state when pinged (`was=` on its done line: ok, or busy:<mode> since #222).
+	local stateById = {}
+	if kind == "danger" then
+		for _, cand in ipairs(cands) do
+			stateById[cand.id] = cand.state
+		end
+	end
 	for _, id in ipairs(obey) do
-		order.bots[id] = { state = "obey", unit = unitById[id] }
+		order.bots[id] = { state = "obey", unit = unitById[id], was = stateById[id] }
 	end
 	for _, id in ipairs(queue) do
 		order.bots[id] = { state = "queue", unit = unitById[id], why = queueWhy[id] }
