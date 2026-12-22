@@ -132,11 +132,10 @@ local strongmanTonicDesire, strongmanTonicTarget
 local whoopeeCushionDesire
 local whoopeeCushionWhy = "fight"
 local unicycleDesire
--- Weighted Pie and Crystal Ball souvenirs (#49): never cast before.
-local weightedPieAbility =
-	SafeAbility(bot:GetAbilityByName("ringmaster_weighted_pie"), "ringmaster_weighted_pie", "ringmaster")
-local crystalBallAbility =
-	SafeAbility(bot:GetAbilityByName("ringmaster_crystal_ball"), "ringmaster_crystal_ball", "ringmaster")
+-- 7.42 souvenirs (#13): Ability19-22 of Ringmaster are Funhouse Mirror, Strongman Tonic, Whoopee Cushion and Unicycle
+-- (heroes/npc_dota_hero_ringmaster.txt, 2026-12-11 extract). Weighted Pie and Crystal Ball are only in the
+-- Deprecated "Sideshow Secrets" facet, and ringmaster_dark_carnival_souvenirs has use_souvenir_set_2 = 0; none of
+-- 716 [SHy-RINGMASTER] souvenirs lines (12 games, 044-221) showed either, so their casts were removed.
 local botTarget
 local isEngaging
 local isRetreating
@@ -156,8 +155,6 @@ function X.LogSouvenirState()
 		{ "cushion", whoopeeCushionAbility },
 		{ "mirror", funhouseMirrorAbility },
 		{ "unicycle", unicycleAbility },
-		{ "pie", weightedPieAbility },
-		{ "ball", crystalBallAbility },
 	}) do
 		local ability = pair[2]
 		if ability ~= nil and not ability:IsNull() and not ability:IsHidden() and ability:GetLevel() > 0 then
@@ -287,88 +284,12 @@ function X.SkillsComplement()
 		bot:Action_UseAbility(unicycleAbility)
 		return
 	end
-	local pieTarget = X.ConsiderWeightedPie()
-	if pieTarget ~= nil then
-		bot:Action_UseAbilityOnEntity(weightedPieAbility, pieTarget)
-		return
-	end
-	local ballLocation = X.ConsiderCrystalBall()
-	if ballLocation ~= nil then
-		bot:Action_UseAbilityOnLocation(crystalBallAbility, ballLocation)
-		return
-	end
 end
 function X.LogSouvenir(name, why)
 	if DotaTime() >= (bot._souvenirLogAt or -999) then
 		bot._souvenirLogAt = DotaTime() + 3
 		pcall(print, string.format("[SHy-RINGMASTER] t=%.0f souvenir=%s why=%s", DotaTime(), name, why))
 	end
-end
--- Weighted Pie (game data: hero/creep target, 750 range, pushes 400 over 0.3s, blinds 3s, slows up to 45%):
--- on the closest chaser while retreating, or on a target escaping while engaging.
-function X.ConsiderWeightedPie()
-	if not Fu.CanCastAbility(weightedPieAbility) then
-		return nil
-	end
-	local castRange = 750
-	if isRetreating then
-		local closest, closestDistance = nil, castRange + 1
-		for _, enemyHero in pairs(bot:GetNearbyHeroes(castRange, true, BOT_MODE_NONE) or {}) do
-			if
-				Fu.IsValidHero(enemyHero)
-				and Fu.CanCastOnNonMagicImmune(enemyHero)
-				and Fu.IsChasingTarget(enemyHero, bot)
-				and GetUnitToUnitDistance(bot, enemyHero) < closestDistance
-			then
-				closest, closestDistance = enemyHero, GetUnitToUnitDistance(bot, enemyHero)
-			end
-		end
-		if closest ~= nil then
-			X.LogSouvenir("weighted_pie", "chaser")
-			return closest
-		end
-	end
-	if
-		isEngaging
-		and Fu.IsValidHero(botTarget)
-		and Fu.IsInRange(bot, botTarget, castRange)
-		and Fu.CanCastOnNonMagicImmune(botTarget)
-		and Fu.IsRunning(botTarget)
-		and not botTarget:IsFacingLocation(bot:GetLocation(), 90)
-	then
-		X.LogSouvenir("weighted_pie", "escaping-target")
-		return botTarget
-	end
-	return nil
-end
--- Crystal Ball (game data: point AoE, radius 450, 5s true sight): on an invisible enemy hero within 1600, or on
--- an enemy hero last seen in the fog near a fight.
-function X.ConsiderCrystalBall()
-	if not Fu.CanCastAbility(crystalBallAbility) then
-		return nil
-	end
-	for _, enemyHero in pairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemyHero) and enemyHero:IsInvisible() then
-			X.LogSouvenir("crystal_ball", "invisible")
-			return enemyHero:GetLocation()
-		end
-	end
-	if Fu.IsInTeamFight(bot, 1200) then
-		for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
-			local info = IsHeroAlive(playerId) and GetHeroLastSeenInfo(playerId) or nil
-			local lastSeen = info ~= nil and info[1] or nil
-			if
-				lastSeen ~= nil
-				and lastSeen.time_since_seen > 0.5
-				and lastSeen.time_since_seen < 3
-				and GetUnitToLocationDistance(bot, lastSeen.location) < 1200
-			then
-				X.LogSouvenir("crystal_ball", "fog")
-				return lastSeen.location
-			end
-		end
-	end
-	return nil
 end
 -- Wheel then Tame (#49, maintainer's idea). Datafeed: Tame the Beasts makes whipped enemies "flee in fear from
 -- Ringmaster" (up to 1.2s with a full 1s channel, cast range 700); the Wheel of Wonder rolls to a point (cast range
