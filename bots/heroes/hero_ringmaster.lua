@@ -134,8 +134,8 @@ local whoopeeCushionWhy = "fight"
 local unicycleDesire
 -- 7.42 souvenirs (#13): Ability19-22 of Ringmaster are Funhouse Mirror, Strongman Tonic, Whoopee Cushion and Unicycle
 -- (heroes/npc_dota_hero_ringmaster.txt, 2026-12-11 extract). Weighted Pie and Crystal Ball are only in the
--- Deprecated "Sideshow Secrets" facet, and ringmaster_dark_carnival_souvenirs has use_souvenir_set_2 = 0; none of
--- 716 [SHy-RINGMASTER] souvenirs lines (12 games, 044-221) showed either, so their casts were removed.
+-- Deprecated "Sideshow Secrets" facet, and ringmaster_dark_carnival_souvenirs has use_souvenir_set_2 = 0, so
+-- their lookups and casts were removed.
 local botTarget
 local isEngaging
 local isRetreating
