@@ -83,6 +83,24 @@ TeamBoardRules.GO_MIN_READY = 2
 TeamBoardRules.FAR_HOLD_ENEMIES = 4
 -- The board line repeats at most this often while the call is not hold (seconds).
 TeamBoardRules.LOG_EVERY = 5
+-- The team's deficit (game 216 fix, find216a finding 1): behind by NW_BEHIND or more in net worth ((ours - theirs) /
+-- theirs), or by LVL_BEHIND or more average levels, the power read's bars rise with it: the ratio is divided by
+-- (1 + deficit), deficit = the larger of the net worth part and LVL_STEP per level behind (the larger, not the sum: an
+-- item and a level gap come together, and the power formula already sees part of both). While behind, an "even" read
+-- is against us too, so a go needs the raised "for" bar, FOR_RATIO * (1 + deficit). Live game 216 t=2113, Radiant top
+-- T2: `go why=ready power=for r=1.38` at nwLead=-0.28 lvlLead=-2.6 (bar 1.41: a hold), 5 of ours dead for 1; t=1470
+-- the same at nwLead=-0.27, r=1.32 (bar 1.40), 3 for 1. Map-scale choices of this fix, not game data.
+TeamBoardRules.NW_BEHIND = 0.2
+TeamBoardRules.LVL_BEHIND = 2
+TeamBoardRules.LVL_STEP = 0.1
+TeamBoardRules.DEFICIT_MAX = 1
+-- An alive enemy hero not in sight may be at the spot (the power read counts it, game 216 fix) when its last-seen spot
+-- is within PRESENT_RADIUS + REACH_SPEED * (seconds since seen) of the tower, or it was never seen: the invisible Riki
+-- of t=2113 (`[SHy-FOGCAST] caster=riki spell=item_urn_of_shadows` during the fight; no count placed him). A hero seen
+-- elsewhere a moment ago does not count. REACH_SPEED is about a booted hero's move speed (a map-scale choice,
+-- unverified; a TP is faster and is not covered). It feeds only the power read (EnemyPower, Against), not the head
+-- count, the MIN_ENEMIES gate or the far hold.
+TeamBoardRules.REACH_SPEED = 350
 
 -- Spells that start a fight, from the hero files' ability names (checked in the 2026-12-11 game data,
 -- scripts/npc/heroes/npc_dota_hero_<name>.txt). Blast Off is techies_suicide. Any castable ultimate that targets enemies
@@ -203,23 +221,47 @@ function TeamBoardRules.EnemyPower(seenPower, seen, counted)
 	return (seenPower or 0) + (seenPower or 0) / seen * math.max(0, counted - seen)
 end
 
--- The power read: "blind" (no enemy hero in sight to read), "losing", "against", "even" or "for", and the ratio.
-function TeamBoardRules.PowerTag(ally, enemy, seen)
+-- The team's deficit for the power read (0 when not behind): nwPct = (our net worth - theirs) / theirs (nil: unknown,
+-- only the levels count), lvlLead = our average level - theirs (nil: unknown).
+function TeamBoardRules.Deficit(nwPct, lvlLead)
+	local nwPart, lvlPart = 0, 0
+	if nwPct ~= nil and nwPct <= -TeamBoardRules.NW_BEHIND then
+		nwPart = -nwPct
+	end
+	if lvlLead ~= nil and lvlLead <= -TeamBoardRules.LVL_BEHIND then
+		lvlPart = -lvlLead * TeamBoardRules.LVL_STEP
+	end
+	return math.min(TeamBoardRules.DEFICIT_MAX, math.max(nwPart, lvlPart))
+end
+
+-- May an enemy hero not in sight be at the spot? dist from its last-seen spot to the tower, ago the seconds since it
+-- was seen (either nil: never seen, it may be anywhere).
+function TeamBoardRules.MayBeAt(dist, ago)
+	if ago == nil or dist == nil then
+		return true
+	end
+	return dist <= TeamBoardRules.PRESENT_RADIUS + TeamBoardRules.REACH_SPEED * math.max(0, ago)
+end
+
+-- The power read: "blind" (no enemy hero in sight to read), "losing", "against", "even" or "for", the ratio and the raw
+-- ratio (ally / enemy). deficit (Deficit; nil or 0 when not behind) divides the ratio, so every bar rises with it.
+function TeamBoardRules.PowerTag(ally, enemy, seen, deficit)
 	if (seen or 0) <= 0 then
-		return "blind", 0
+		return "blind", 0, 0
 	end
 	if (enemy or 0) <= 0 then
-		return "for", 99
+		return "for", 99, 99
 	end
-	local ratio = (ally or 0) / enemy
+	local raw = (ally or 0) / enemy
+	local ratio = raw / (1 + math.max(0, deficit or 0))
 	if ratio < TeamBoardRules.LOSING_RATIO then
-		return "losing", ratio
+		return "losing", ratio, raw
 	elseif ratio < TeamBoardRules.AGAINST_RATIO then
-		return "against", ratio
+		return "against", ratio, raw
 	elseif ratio < TeamBoardRules.FOR_RATIO then
-		return "even", ratio
+		return "even", ratio, raw
 	end
-	return "for", ratio
+	return "for", ratio, raw
 end
 
 -- How close to the nearest enemy hero an opener must be: a listed opener spell with a cast range (read from the ability
@@ -233,10 +275,11 @@ function TeamBoardRules.OpenReach(entry)
 	return TeamBoardRules.READY_REACH
 end
 
--- May a ready entry open? It has an opener spell, runs the defend Think (inDefend) and the nearest enemy hero seen at the
--- spot is within OpenReach (enemyDist; nil: none seen, the spot distance counts).
+-- May a ready entry open? It has an opener spell, runs the defend Think (inDefend), is not blind (entry.blind: its own
+-- sight has no enemy hero; game 216 fix: Puck opened at t=2113 on a strength read with `power=blind enemyRaw=0`) and the
+-- nearest enemy hero seen at the spot is within OpenReach (enemyDist; nil: none seen, the spot distance counts).
 function TeamBoardRules.CanOpen(entry)
-	if entry.opener == nil or entry.inDefend ~= true then
+	if entry.opener == nil or entry.inDefend ~= true or entry.blind == true then
 		return false
 	end
 	local reach = entry.enemyDist
@@ -318,18 +361,23 @@ local function newCall(prev, state, why, now, s)
 	return call
 end
 
--- Is the power read against us? s.power "against", "losing" or "blind" is; an "even" one is too against FAR_HOLD_ENEMIES
--- or more when some of them are not in sight (s.seen < s.enemies): EnemyPower gave each unseen one the average power of
--- those in sight, a guess. Live game 213 t=1436, Radiant mid T2: the board saw 3 of the 4 the lane read counted
--- (`fog=4 forecast=4`) and the lane rule held on `power=no allyRaw=692 enemyRaw=843 raw_enemies=4`; counted as 4, the
--- board's read is 715 against 516 * 4 / 3 = 688, r=1.04 "even", and it went in (`go why=ready ready=3/4`): Puck, Techies
--- and Io died within 8 s. Returns against and the hold's why: "power", or "power-fog" for the guessed even read.
+-- Is the power read against us? s.power "against", "losing" or "blind" is; an "even" one is too while the team is behind
+-- (s.deficit > 0, Deficit; why "power-behind", game 216 fix), and against FAR_HOLD_ENEMIES or more when some of them are
+-- not in sight (s.seen below the count: the larger of s.enemies and s.powerEnemies, the heroes that may be there):
+-- EnemyPower gave each unseen one the average power of those in sight, a guess. Live game 213 t=1436, Radiant mid T2: the
+-- board saw 3 of the 4 the lane read counted (`fog=4 forecast=4`) and the lane rule held on `power=no allyRaw=692
+-- enemyRaw=843 raw_enemies=4`; counted as 4, the board's read is 715 against 516 * 4 / 3 = 688, r=1.04 "even", and it
+-- went in (`go why=ready ready=3/4`): Puck, Techies and Io died within 8 s. Returns against and the hold's why: "power",
+-- "power-behind" for an even read while behind, or "power-fog" for the guessed even read.
 function TeamBoardRules.Against(s)
 	local power = s.power
 	if power == "against" or power == "losing" or power == "blind" then
 		return true, "power"
 	end
-	local enemies = s.enemies or 0
+	if power == "even" and (s.deficit or 0) > 0 then
+		return true, "power-behind"
+	end
+	local enemies = math.max(s.enemies or 0, s.powerEnemies or 0)
 	if power == "even" and enemies >= TeamBoardRules.FAR_HOLD_ENEMIES and (s.seen or enemies) < enemies then
 		return true, "power-fog"
 	end
@@ -342,8 +390,10 @@ end
 --   ready      fight-ready heroes of ours at the spot (Count)
 --   opener     the opener entry (Count), or nil
 --   caught     an ally at the spot caught (Count)
---   power      PowerTag's tag
+--   power      PowerTag's tag (with the team's deficit)
+--   deficit    the team's deficit (Deficit; 0 when not behind), for Against
 --   enemies    enemy heroes counted at the spot (SpotCount); seen: those in sight (both for Against)
+--   powerEnemies  the count the power read used: enemies plus those that may be there (MayBeAt), for Against
 --   tier       the tower's tier (1 or 2: the override does not defend a falling T1 against FAR_HOLD_ENEMIES or more)
 --   towerHp    the tower's HP ratio (nil: unknown)
 --   inTower    enemy heroes inside our tower's attack range
@@ -455,7 +505,7 @@ function TeamBoardRules.FarHold(state, why, s)
 	if (s.present or 0) < (s.need or 0) then
 		return true, "short"
 	end
-	if why == "power" or why == "timeout-power" or why == "power-fog" then
+	if why == "power" or why == "timeout-power" or why == "power-fog" or why == "power-behind" then
 		return true, "power"
 	end
 	if s.power == "losing" or s.power == "blind" then

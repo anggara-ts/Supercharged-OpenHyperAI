@@ -956,3 +956,175 @@ T.test("team board rules: a go already on is not ended by the override's ready c
 	)
 	T.eq(against.why, "tower-falling-power")
 end)
+
+-- Game 216 fix (find216a finding 1). Live game 216 t=2113, Radiant top T2: `engage state=go why=ready ready=4/4
+-- opener=puck power=for r=1.38 ally=1022 enemy=740 enemies=3 seen=2` while the team was behind nwLead=-0.28
+-- lvlLead=-2.6 (the strength push's line), with an invisible Riki no count placed; five of ours died for one. t=1470:
+-- `go power=for r=1.32 ally=936 enemy=711 enemies=4 seen=4` at nwLead=-0.27 lvlLead=-1.4, three for one. t=948 (even
+-- net worth, r=2.28) won the fight.
+T.test("team board rules: the deficit raises the power bars; an even read while behind holds (game 216)", function()
+	local R = rules()
+	T.near(R.Deficit(-0.28, -2.6), 0.28, 1e-9, "the larger of the net worth and the level parts")
+	T.near(R.Deficit(nil, -3), 0.3, 1e-9, "unknown net worth: the levels count")
+	T.eq(R.Deficit(-0.18, -1.2), 0, "under both bars: not behind")
+	T.eq(R.Deficit(0.3, 2), 0, "ahead")
+	T.eq(R.Deficit(-3, nil), R.DEFICIT_MAX, "capped")
+	local tag, ratio, raw = R.PowerTag(1022, 740, 2, R.Deficit(-0.28, -2.6))
+	T.eq(tag, "even")
+	T.near(raw, 1022 / 740, 1e-9)
+	T.near(ratio, raw / 1.28, 1e-9)
+	T.eq((R.PowerTag(1022, 740, 2)), "for", "the game's read, no deficit")
+	local function s2113(power, deficit)
+		return {
+			need = 2,
+			present = 4,
+			ready = 4,
+			opener = PB,
+			power = power,
+			deficit = deficit,
+			enemies = 3,
+			seen = 2,
+			tier = 2,
+			towerHp = 0.82,
+			inTower = 0,
+		}
+	end
+	local call = R.Step(nil, s2113(tag, R.Deficit(-0.28, -2.6)), 2113)
+	T.eq(call.state, "hold", "t=2113: behind, the even read holds")
+	T.eq(call.why, "power-behind")
+	T.eq(R.Step(nil, s2113("for", 0), 2113).state, "go", "the game's go without the deficit")
+	-- t=1470: four seen, 0.27 behind: 1.32 / 1.27 is even, a hold.
+	local d1470 = R.Deficit(-0.27, -1.4)
+	local tag1470 = R.PowerTag(936, 711, 4, d1470)
+	T.eq(tag1470, "even")
+	local s1470 = s2113(tag1470, d1470)
+	s1470.enemies, s1470.seen, s1470.need = 4, 4, 3
+	T.eq(R.Step(nil, s1470, 1470).state, "hold")
+	-- t=948: not behind, r=2.28 is for: the go stays.
+	T.eq((R.PowerTag(856, 376, 3, R.Deficit(-0.02, 0))), "for")
+	-- Far enough ahead of the deficit's bar, behind still goes: 1.6 / 1.28 = 1.25.
+	T.eq((R.PowerTag(1.6, 1, 2, 0.28)), "for")
+end)
+
+T.test("team board rules: an enemy may be at the spot by its last-seen spot and the time since", function()
+	local R = rules()
+	T.ok(R.MayBeAt(nil, nil), "never seen: anywhere")
+	T.ok(R.MayBeAt(1500, 0), "in sight at the spot")
+	T.eq(R.MayBeAt(2000, 0), false, "in sight elsewhere")
+	T.eq(R.MayBeAt(4000, 3), false, "seen 3 s ago 4000 away: 1600 + 1050")
+	T.ok(R.MayBeAt(4000, 15), "seen 15 s ago 4000 away: 1600 + 5250")
+	T.eq(R.MayBeAt(12000, 20), false, "seen 20 s ago across the map")
+	-- The power read's count (powerEnemies) makes an even read against 4+ with some unseen a hold, as the fog count did.
+	local against, why = R.Against({ power = "even", enemies = 3, powerEnemies = 4, seen = 2 })
+	T.ok(against)
+	T.eq(why, "power-fog")
+	T.eq((R.Against({ power = "even", enemies = 3, powerEnemies = 3, seen = 2 })), false)
+end)
+
+T.test("team board rules: a blind bot is never the opener (game 216 t=2113, Puck power=blind)", function()
+	local R = rules()
+	local blind =
+		{ opener = "puck_dream_coil", listed = true, inDefend = true, dist = 300, enemyDist = 135, blind = true }
+	T.eq(R.CanOpen(blind), false)
+	local entries = {
+		{
+			alive = true,
+			dist = 300,
+			enemyDist = 135,
+			hp = 1,
+			fightReady = true,
+			opener = "puck_dream_coil",
+			listed = true,
+			inDefend = true,
+			blind = true,
+			name = "puck",
+			pid = 1,
+		},
+		{
+			alive = true,
+			dist = 400,
+			enemyDist = 600,
+			hp = 1,
+			fightReady = true,
+			opener = "primal_beast_onslaught",
+			listed = true,
+			castRange = 2000,
+			inDefend = true,
+			name = "primal_beast",
+			pid = 2,
+		},
+	}
+	local present, ready, opener, _, skipped = R.Count(entries)
+	T.eq(present, 2)
+	T.eq(ready, 2, "a blind hero still counts as ready to follow")
+	T.eq(opener.name, "primal_beast")
+	T.eq(skipped, 1)
+end)
+
+T.test("team board: the power read counts an enemy that may be there, not one seen elsewhere (game 216)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 2113 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	at(ours[1], TOP_T2.x - 100, TOP_T2.y - 600)
+	at(ours[2], TOP_T2.x - 200, TOP_T2.y - 600)
+	at(theirs[1], TOP_T2.x + 200, TOP_T2.y + 300)
+	at(theirs[2], TOP_T2.x + 300, TOP_T2.y + 300)
+	-- In sight across the map: not at the spot.
+	at(theirs[4], 5000, 5000)
+	at(theirs[5], 5000, 5100)
+	at(theirs[3], 5000, 5200)
+	local original = GetHeroLastSeenInfo
+	_G.GetHeroLastSeenInfo = function(pid)
+		if pid == theirs[3]:GetPlayerID() then
+			-- Seen 3 s ago at the tower: the fog count's third.
+			return { { location = Vector(TOP_T2.x + 500, TOP_T2.y + 900, 0), time_since_seen = 3 } }
+		elseif pid == theirs[4]:GetPlayerID() then
+			-- Unseen 15 s, last 4000 away: may be there (the invisible Riki).
+			return { { location = Vector(TOP_T2.x + 4000, TOP_T2.y, 0), time_since_seen = 15 } }
+		end
+		return original(pid)
+	end
+	local steps = {}
+	local function stepFn(_, _, step, why)
+		steps[#steps + 1] = { step = step, why = why }
+	end
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2] }, { tier = 2 }, stepFn))
+	local line = printedMatch("engage spot=top2")
+	T.ok(line ~= nil, "the board line")
+	T.ok(string.find(line, "enemies=3 seen=2", 1, true) ~= nil, line)
+	T.ok(string.find(line, "may=4 ", 1, true) ~= nil, line)
+	T.ok(string.find(line, "need=2 ", 1, true) ~= nil, "the head count stays on the placed three: " .. line)
+end)
+
+T.test("team board: with no call the count is redone each think and a third enemy calls at once (t=2112)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 2112 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	at(ours[1], TOP_T2.x - 100, TOP_T2.y - 600)
+	at(ours[2], TOP_T2.x - 200, TOP_T2.y - 600)
+	at(theirs[1], TOP_T2.x + 200, TOP_T2.y + 300)
+	at(theirs[2], TOP_T2.x + 300, TOP_T2.y + 300)
+	for i = 3, 5 do
+		at(theirs[i], 5000, 5000 + 100 * i)
+	end
+	local function stepFn() end
+	T.eq(
+		B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2] }, { tier = 2 }, stepFn),
+		false,
+		"two at the tower: no call, the lane rules decide"
+	)
+	-- 0.2 s later (inside the read's half second) a third steps in.
+	Stub.time = 2112.2
+	at(theirs[3], TOP_T2.x + 400, TOP_T2.y + 300)
+	T.ok(
+		B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2], theirs[3] }, { tier = 2 }, stepFn),
+		"the board calls before the lane rules can initiate"
+	)
+	T.ok(printedMatch("early%-call spot=top2 state=%S+ why=%S+ enemies=3 cached=2") ~= nil, "the early-call line")
+end)

@@ -14,8 +14,9 @@
 -- board.
 --
 -- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold; src= fog= forecast=
--- tier= say what made enemies=), [SHy-BOARD] hold-spot, [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot
--- near it, and why), the followers'
+-- tier= say what made enemies=; may= deficit= r_raw= nw_lead= lvl_lead= blind= the power read's parts, game 216 fix),
+-- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot,
+-- [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why), the followers'
 -- [SHy-DEFEND] lane-initiate why=board (once per go per bot), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
 -- go per bot: the go took the think from the defend forecast's pre-defend hold, defend.lua).
 local TeamBoard = {}
@@ -35,6 +36,8 @@ TeamBoard.CHIP_BUFFER = 100
 TeamBoard.CHIP_MIN_RANGE = 400
 
 local boards = {}
+-- The team lead read per team (TeamLead).
+local leads = {}
 
 local function Board(team)
 	local board = boards[team]
@@ -49,6 +52,7 @@ TeamBoard.Board = Board
 -- Clears every team's board (tests).
 function TeamBoard.Reset()
 	boards = {}
+	leads = {}
 end
 
 -- Writes an entry (a table of its own fields) under kind / key; ttl in seconds (DEFAULT_TTL). Returns the entry.
@@ -197,23 +201,76 @@ local function Dist2(a, b)
 end
 
 -- Enemy heroes seen near the spot in the last FOG_SEEN seconds (in sight now included). Since the game 213 fix only a
--- floor under LaneCounts' fog count (which covers it while the danger map has a snapshot).
+-- floor under LaneCounts' fog count (which covers it while the danger map has a snapshot). The second count (game 216
+-- fix) is every alive enemy hero that may be at the spot (TeamBoardRules.MayBeAt: in sight there, or last seen close
+-- enough for the time since, or never seen), for the power read only.
 local function FogCount(spotLoc)
-	local count = 0
+	local count, may = 0, 0
 	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
 		if IsHeroAlive(pid) then
 			local info = GetHeroLastSeenInfo(pid)
 			local last = info ~= nil and info[1] or nil
-			if
-				last ~= nil
-				and last.time_since_seen <= Rules.FOG_SEEN
-				and Dist2(last.location, spotLoc) <= Rules.PRESENT_RADIUS
-			then
+			local dist = last ~= nil and last.location ~= nil and Dist2(last.location, spotLoc) or nil
+			local ago = last ~= nil and last.time_since_seen or nil
+			if dist ~= nil and ago ~= nil and ago <= Rules.FOG_SEEN and dist <= Rules.PRESENT_RADIUS then
 				count = count + 1
+			end
+			if Rules.MayBeAt(dist, ago) then
+				may = may + 1
 			end
 		end
 	end
-	return count
+	return count, may
+end
+
+-- The team's lead (nwPct, lvlLead) for the power read's deficit (TeamBoardRules.Deficit), read at most every LEAD_EVERY
+-- s per team: the strength push's net worth reads (strength_push.lua ReadNetWorth: net worth, else items, an enemy read
+-- up to its maxNwAge with maxStaleHeroes stale) and the average levels, the numbers its strength-skip line prints as
+-- nwLead= / lvlLead=. nwPct nil when unknown.
+TeamBoard.LEAD_EVERY = 2.5
+local function AverageLevel(team)
+	local total, count = 0, 0
+	for _, pid in ipairs(GetTeamPlayers(team) or {}) do
+		total = total + (GetHeroLevel(pid) or 0)
+		count = count + 1
+	end
+	return count > 0 and total / count or nil
+end
+local function TeamLead(team, now)
+	local lead = leads[team]
+	if lead ~= nil and now - lead.at < TeamBoard.LEAD_EVERY then
+		return lead.nwPct, lead.lvlLead
+	end
+	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local SRules, state = StrengthPush.Rules, StrengthPush.State(team)
+	local D = SRules.DEFAULTS
+	local allyIds, enemyIds = GetTeamPlayers(team) or {}, GetTeamPlayers(GetOpposingTeam()) or {}
+	local ours = SRules.TeamTotal(allyIds, state.allyNw, now, nil)
+	local theirs = SRules.TeamTotal(enemyIds, state.enemyNw, now, D.maxNwAge, D.maxStaleHeroes)
+	if ours == nil or theirs == nil then
+		ours = SRules.TeamTotal(allyIds, state.allyItems, now, nil)
+		theirs = SRules.TeamTotal(enemyIds, state.enemyItems, now, D.maxNwAge, D.maxStaleHeroes)
+	end
+	local nwPct = nil
+	if ours ~= nil and theirs ~= nil and theirs > 0 then
+		nwPct = (ours - theirs) / theirs
+	end
+	local ourLvl, theirLvl = AverageLevel(team), AverageLevel(GetOpposingTeam())
+	local lvlLead = (ourLvl ~= nil and theirLvl ~= nil) and ourLvl - theirLvl or nil
+	leads[team] = { at = now, nwPct = nwPct, lvlLead = lvlLead }
+	return nwPct, lvlLead
+end
+
+-- Is an ally bot blind to the fight (game 216 fix: never the opener, TeamBoardRules.CanOpen)? No enemy hero in its own
+-- 1600 sight, or its last strength read (Fu.WeAreStronger's per-bot read, #303, when that code is loaded) in the last
+-- second counted none: Puck at t=2113 `power=blind enemyRaw=0 raw_enemies=0`.
+local function Blind(member, now)
+	local read = member._weAreStrongerRead
+	if read ~= nil and read.at ~= nil and now - read.at <= 1 and (read.enemies or 0) == 0 then
+		return true
+	end
+	local near = Fu.GetNearbyHeroes(member, 1600, true)
+	return near == nil or #near == 0
 end
 
 -- The lane read's fog and forecast counts at the spot (#303's defend.lua LaneFogCount, the same danger map snapshot and
@@ -268,7 +325,8 @@ end
 
 -- The inputs of a spot's call (TeamBoardRules.Step's s), read once per CALL_EVERY. The enemy count is the lane read's
 -- (TeamBoardRules.SpotCount: the most of in sight, fog and forecast; game 213 fix), so the MIN_ENEMIES gate, the head
--- count (need) and the power read's unseen part all use it.
+-- count (need) and the power read's unseen part all use it. The power read (game 216 fix) also counts the enemies that
+-- may be there (FogCount's second count, powerEnemies) and divides by the team's deficit (TeamLead, Rules.Deficit).
 local function ReadSpot(bot, building, enemies, now, tier)
 	local spotLoc = building:GetLocation()
 	local towerRange = TowerRange(building)
@@ -289,8 +347,13 @@ local function ReadSpot(bot, building, enemies, now, tier)
 		end
 	end
 	local fog, forecast = LaneCounts(spotLoc)
-	fog = math.max(fog, FogCount(spotLoc))
+	local fogFloor, may = FogCount(spotLoc)
+	fog = math.max(fog, fogFloor)
 	local counted, src = Rules.SpotCount(seen, fog, forecast)
+	local powerEnemies = math.max(counted, may)
+	local nwPct, lvlLead = TeamLead(bot:GetTeam(), now)
+	local deficit = Rules.Deficit(nwPct, lvlLead)
+	local blind = 0
 	local entries, allyPower = {}, 0
 	local defendAt = Board(bot:GetTeam()).defendAt
 	for slot = 1, 5 do
@@ -304,14 +367,19 @@ local function ReadSpot(bot, building, enemies, now, tier)
 			-- Fresh each read: the opener must be near the enemies and in the defend Think (TeamBoardRules.CanOpen).
 			entry.enemyDist = NearestEnemyDist(member, enemies)
 			entry.inDefend = now - (defendAt[entry.pid] or -math.huge) <= Rules.DEFEND_FRESH
+			-- A bot with an opener spell that sees no enemy hero itself does not open (TeamBoardRules.CanOpen).
+			entry.blind = entry.opener ~= nil and Blind(member, now) or false
+			if entry.blind then
+				blind = blind + 1
+			end
 			entries[#entries + 1] = entry
 			allyPower = allyPower + (entry.power or 0)
 		end
 	end
 	-- Our tower counts as Fu.WeAreStronger counts it: sqrt(damage * attack speed * 5).
 	allyPower = allyPower + math.sqrt(math.max(0, building:GetAttackDamage() * building:GetAttackSpeed() * 5))
-	local enemyPower = Rules.EnemyPower(seenPower, seen, counted)
-	local power, ratio = Rules.PowerTag(allyPower, enemyPower, seen)
+	local enemyPower = Rules.EnemyPower(seenPower, seen, powerEnemies)
+	local power, ratio, rawRatio = Rules.PowerTag(allyPower, enemyPower, seen, deficit)
 	local present, ready, opener, caught, skipped = Rules.Count(entries)
 	return {
 		entries = entries,
@@ -329,6 +397,12 @@ local function ReadSpot(bot, building, enemies, now, tier)
 		caught = caught,
 		power = power,
 		ratio = ratio,
+		rawRatio = rawRatio,
+		deficit = deficit,
+		nwPct = nwPct,
+		lvlLead = lvlLead,
+		powerEnemies = powerEnemies,
+		blind = blind,
 		ally = allyPower,
 		enemy = enemyPower,
 		towerHp = Fu.GetHP(building),
@@ -347,7 +421,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d",
 			now,
 			ShortName(bot),
 			spot,
@@ -373,13 +447,38 @@ local function LogCall(bot, spot, call, s, now, changed)
 			tostring(s.src or "seen"),
 			s.fog or 0,
 			s.forecast or 0,
-			s.tier or 0
+			s.tier or 0,
+			s.powerEnemies or s.enemies or 0,
+			s.deficit or 0,
+			s.rawRatio or 0,
+			s.nwPct ~= nil and string.format("%.2f", s.nwPct) or "-",
+			s.lvlLead ~= nil and string.format("%.1f", s.lvlLead) or "-",
+			s.blind or 0
 		)
 	)
 end
 
+-- The count of a cached read with no call, redone each think from the same numbers without engine calls (the heroes in
+-- sight in the list, LaneCounts' fog and forecast): game 216 fix, t=2112 and t=2183. The call was nil on the cached
+-- read (fewer than MIN_ENEMIES half a second earlier), so the lane rules (#303) initiated (`lane-initiate
+-- why=stronger` / `why=allies-grouped` with enemies=3) a second before the board's first line, a go at t=2113 and a
+-- hold at t=2183.
+local function EarlyCount(building, enemies)
+	local seen = 0
+	for _, enemy in ipairs(enemies or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			seen = seen + 1
+		end
+	end
+	local fog, forecast = LaneCounts(building:GetLocation())
+	return (Rules.SpotCount(seen, fog, forecast))
+end
+
 -- The spot's call record { spot, call, inputs }, refreshed at most every CALL_EVERY s; nil call while fewer than
--- MIN_ENEMIES enemy heroes are at the spot. tier: the tower's tier (Step's override reads it).
+-- MIN_ENEMIES enemy heroes are at the spot. tier: the tower's tier (Step's override reads it). With no call the count is
+-- redone each think (EarlyCount), and a count of MIN_ENEMIES refreshes the read at once, so the call comes before the
+-- lane rules can initiate: `[SHy-BOARD] t= <hero> early-call spot= state= why= enemies= cached=` (once per call made
+-- this way; cached= the count of the read it replaced).
 function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 	now = now or DotaTime()
 	local board = Board(bot:GetTeam())
@@ -389,8 +488,16 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		board.calls[spot] = rec
 	end
 	rec.loc = building:GetLocation()
+	local early = nil
 	if rec.inputs ~= nil and now < (rec.refreshAt or -999) then
-		return rec
+		if
+			rec.call ~= nil
+			or (rec.inputs.enemies or 0) >= Rules.MIN_ENEMIES
+			or EarlyCount(building, enemies) < Rules.MIN_ENEMIES
+		then
+			return rec
+		end
+		early = rec.inputs.enemies or 0
 	end
 	rec.refreshAt = now + Rules.CALL_EVERY
 	-- A call nobody refreshed for two latches (the fight there ended, everyone left) starts over.
@@ -427,6 +534,21 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		end
 	end
 	rec.call = call
+	if early ~= nil then
+		pcall(
+			print,
+			string.format(
+				"[SHy-BOARD] t=%.0f %s early-call spot=%s state=%s why=%s enemies=%d cached=%d",
+				now,
+				ShortName(bot),
+				tostring(spot),
+				tostring(call.state),
+				tostring(call.why),
+				s.enemies or 0,
+				early
+			)
+		)
+	end
 	-- A hold <-> chip change prints only with the throttle (an enemy stepping in and out of the tower's range).
 	local rankChange = changed and Rules.Rank(prevState) ~= Rules.Rank(call.state)
 	if rankChange or prevState == nil or ((changed or call.state ~= "hold") and now >= (rec.logAt or -999)) then
