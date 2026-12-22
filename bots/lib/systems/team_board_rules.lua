@@ -78,6 +78,13 @@ TeamBoardRules.FOR_RATIO = 1.1
 TeamBoardRules.READY_HP = 0.3
 -- A go at the ready-check timeout needs at least this many fight-ready heroes at the spot; an override's go too.
 TeamBoardRules.GO_MIN_READY = 2
+-- An ally at the spot that cast a listed opener (OPENERS) in the last OPENER_CAST_WINDOW s, or is in its cast point now,
+-- in any mode, a human too (live game 236: of Radiant's 30 calls none named an opener, because CanOpen needs the defend
+-- Think and Primal Beast's Onslaught runs in his own hold; t=834 he went in alone while the call read
+-- `ready-check why=opener ready=0/3`). The call goes for the others (why=opener-cast) unless the read is losing or
+-- blind, with OPENER_CAST_MIN_PRESENT of us at the spot (the caster counted). A choice, not game data.
+TeamBoardRules.OPENER_CAST_WINDOW = 3
+TeamBoardRules.OPENER_CAST_MIN_PRESENT = 2
 -- Against this many enemy heroes or more: a hold waits at the far spot (FarHold), an even read with some of them unseen
 -- is against us (Against), and a falling T1 is not defended (Step's override).
 TeamBoardRules.FAR_HOLD_ENEMIES = 4
@@ -138,6 +145,18 @@ end
 -- Is an entry still on the board at now?
 function TeamBoardRules.IsLive(entry, now)
 	return entry ~= nil and entry.expires ~= nil and now < entry.expires
+end
+
+-- Was a listed opener just cast? phase: in its cast point now; cooldown: the spell's full cooldown at its level,
+-- remaining: its cooldown left (our own spells read, docs/BOT_API_RUNTIME.md; an enemy's do not).
+function TeamBoardRules.OpenerCastNow(phase, cooldown, remaining)
+	if phase == true then
+		return true
+	end
+	if type(cooldown) ~= "number" or type(remaining) ~= "number" or cooldown <= 0 or remaining <= 0 then
+		return false
+	end
+	return remaining >= cooldown - TeamBoardRules.OPENER_CAST_WINDOW
 end
 
 -- Does an ability's target team (ABILITY_TARGET_TEAM: 1 friendly, 2 enemy, 3 both) include enemies?
@@ -342,7 +361,12 @@ local function newCall(prev, state, why, now, s)
 		goAt = state == "go" and now or nil,
 		opener = nil,
 	}
-	if state == "go" then
+	if state == "go" and why == "opener-cast" then
+		-- The fight is already opened: name the caster, so no follower waits for another opener (Release: "cast").
+		call.opener = s.openerCast.name
+		call.openerSpell = s.openerCast.spell
+		call.openerCast = true
+	elseif state == "go" then
 		local opener = s.opener
 		call.opener = opener ~= nil and opener.name or nil
 		call.openerPid = opener ~= nil and opener.pid or nil
@@ -397,6 +421,7 @@ end
 --   tier       the tower's tier (1 or 2: the override does not defend a falling T1 against FAR_HOLD_ENEMIES or more)
 --   towerHp    the tower's HP ratio (nil: unknown)
 --   inTower    enemy heroes inside our tower's attack range
+--   openerCast an ally at the spot that just cast a listed opener ({ name, spell }; OpenerCastNow), or nil
 -- }. Returns the call and whether its state changed.
 -- The override (a falling tower or a caught ally) goes only with ready >= need (at least GO_MIN_READY) and the read not
 -- against us (Against). Live game 213: t=916 `go why=ally-caught ready=1/4`, and t=2069 `go why=tower-falling ready=2/4`
@@ -415,7 +440,16 @@ function TeamBoardRules.Step(call, s, now)
 	if prevState == "go" and now < prev.latchUntil then
 		return prev, false
 	end
-	if falling or s.caught then
+	if
+		s.openerCast ~= nil
+		and prevState ~= "go"
+		and power ~= "losing"
+		and power ~= "blind"
+		and present >= TeamBoardRules.OPENER_CAST_MIN_PRESENT
+	then
+		-- Someone went in: follow at once, through the latch (a go's latch is kept above).
+		want, why, free = "go", "opener-cast", true
+	elseif falling or s.caught then
 		local reason = falling and "tower-falling" or "ally-caught"
 		if power == "losing" or power == "blind" then
 			want, why = "hold", reason .. "-losing"
@@ -580,7 +614,7 @@ function TeamBoardRules.Release(call, now, s)
 	if call.opener == nil then
 		return true, "no-opener"
 	end
-	if s.openerCast then
+	if s.openerCast or call.openerCast then
 		return true, "cast"
 	end
 	if s.openerAlive == false then

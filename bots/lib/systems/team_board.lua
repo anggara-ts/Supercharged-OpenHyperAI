@@ -297,6 +297,27 @@ local function LaneCounts(spotLoc)
 end
 
 -- The distance from a unit to the nearest enemy hero seen at the spot (nil: none seen).
+-- The listed opener (TeamBoardRules.OPENERS) a unit just cast (OpenerCastNow), or nil.
+local function OpenerCast(unit)
+	for name in pairs(Rules.OPENERS) do
+		local ok, cast = pcall(function()
+			local ability = unit:GetAbilityByName(name)
+			if ability == nil or ability:IsNull() or ability:GetLevel() <= 0 then
+				return false
+			end
+			return Rules.OpenerCastNow(
+				ability:IsInAbilityPhase(),
+				ability:GetCooldown(),
+				ability:GetCooldownTimeRemaining()
+			)
+		end)
+		if ok and cast then
+			return name
+		end
+	end
+	return nil
+end
+
 local function NearestEnemyDist(unit, enemies)
 	local best = nil
 	for _, enemy in ipairs(enemies or {}) do
@@ -354,6 +375,7 @@ local function ReadSpot(bot, building, enemies, now, tier)
 	local nwPct, lvlLead = TeamLead(bot:GetTeam(), now)
 	local deficit = Rules.Deficit(nwPct, lvlLead)
 	local blind = 0
+	local openerCast = nil
 	local entries, allyPower = {}, 0
 	local defendAt = Board(bot:GetTeam()).defendAt
 	for slot = 1, 5 do
@@ -371,6 +393,13 @@ local function ReadSpot(bot, building, enemies, now, tier)
 			entry.blind = entry.opener ~= nil and Blind(member, now) or false
 			if entry.blind then
 				blind = blind + 1
+			end
+			-- Someone at the spot just went in with a listed opener, near the enemies (any mode; live game 236 fix).
+			if openerCast == nil and (entry.enemyDist or math.huge) <= Rules.READY_REACH then
+				local spell = OpenerCast(member)
+				if spell ~= nil then
+					openerCast = { name = entry.name, spell = spell }
+				end
 			end
 			entries[#entries + 1] = entry
 			allyPower = allyPower + (entry.power or 0)
@@ -407,6 +436,7 @@ local function ReadSpot(bot, building, enemies, now, tier)
 		enemy = enemyPower,
 		towerHp = Fu.GetHP(building),
 		inTower = inTower,
+		openerCast = openerCast,
 	}
 end
 
@@ -421,7 +451,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s",
 			now,
 			ShortName(bot),
 			spot,
@@ -453,7 +483,8 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.rawRatio or 0,
 			s.nwPct ~= nil and string.format("%.2f", s.nwPct) or "-",
 			s.lvlLead ~= nil and string.format("%.1f", s.lvlLead) or "-",
-			s.blind or 0
+			s.blind or 0,
+			s.openerCast ~= nil and (tostring(s.openerCast.name) .. ":" .. tostring(s.openerCast.spell)) or "-"
 		)
 	)
 end

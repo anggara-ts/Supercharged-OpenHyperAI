@@ -1128,3 +1128,37 @@ T.test("team board: with no call the count is redone each think and a third enem
 	)
 	T.ok(printedMatch("early%-call spot=top2 state=%S+ why=%S+ enemies=3 cached=2") ~= nil, "the early-call line")
 end)
+
+T.test("team board rules: a cast opener turns the call to go for the others (live game 236, t=834)", function()
+	local R = rules()
+	-- Primal Beast's Onslaught at mid T2 while the call read ready-check why=opener ready=0/3 opener=-.
+	local cast = { name = "primal_beast", spell = "primal_beast_onslaught" }
+	local check = R.Step(nil, spot955(R, { opener = false, ready = 0, present = 3, power = "for" }), 832)
+	T.eq(check.state, "ready-check")
+	local call, changed =
+		R.Step(check, spot955(R, { opener = false, ready = 0, present = 3, power = "for", openerCast = cast }), 834)
+	T.eq(call.state, "go")
+	T.eq(call.why, "opener-cast")
+	T.ok(changed)
+	T.eq(call.opener, "primal_beast")
+	-- A follower commits at once: the fight is already open.
+	local ok, why = R.Release(call, 834.2, { isOpener = false, openerCast = false, openerAlive = true })
+	T.eq(ok, true)
+	T.eq(why, "cast")
+	-- Against us still follows; a losing or blind read holds, and so does a caster alone at the spot.
+	T.eq(R.Step(nil, spot955(R, { power = "against", openerCast = cast }), 900).why, "opener-cast")
+	T.ok(R.Step(nil, spot955(R, { power = "losing", openerCast = cast }), 900).why ~= "opener-cast")
+	T.ok(R.Step(nil, spot955(R, { power = "blind", openerCast = cast }), 900).why ~= "opener-cast")
+	T.ok(R.Step(nil, spot955(R, { present = 1, openerCast = cast }), 900).why ~= "opener-cast")
+end)
+
+T.test("team board rules: OpenerCastNow reads the cast point and the first seconds of the cooldown", function()
+	local R = rules()
+	T.eq(R.OpenerCastNow(true, 0, 0), true, "in its cast point")
+	T.eq(R.OpenerCastNow(false, 22, 20.5), true, "1.5 s into a 22 s cooldown")
+	T.eq(R.OpenerCastNow(false, 22, 18), false, "4 s in")
+	T.eq(R.OpenerCastNow(false, 22, 0), false, "ready")
+	T.eq(R.OpenerCastNow(false, nil, 5), false, "no cooldown read")
+	local src = T.read("bots/lib/systems/team_board.lua")
+	T.ok(src:find("openerCast = openerCast,", 1, true) ~= nil, "the read passes it to Step")
+end)
