@@ -63,3 +63,79 @@ T.test(
 		T.eq(R.WindowAdvanceGate(s), "no-window", "no window")
 	end
 )
+
+T.test(
+	"window advance: Push.WindowAdvanceThink walks three of ours to a fogged T1 only when the window fits",
+	function()
+		T.stub.reset({ hero = "npc_dota_hero_lich" })
+		T.stub.time = 1800
+		local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+		local bot = GetBot()
+		-- The bot and two allies at our bottom T2 (game 236's spot); the other two and every enemy far away.
+		local ourTeam = T.stub.teams[GetTeam()]
+		local near = 0
+		for _, ally in ipairs(ourTeam) do
+			if ally == bot or near < 2 then
+				if ally ~= bot then
+					near = near + 1
+				end
+				ally._loc = Vector(-170 + near * 100, -6400, 0)
+				ally._maxHp, ally._hp = 2000, 2000
+				ally.GetAttackDamage = function()
+					return 200
+				end
+			else
+				ally._loc = Vector(-6000, 6000, 0)
+			end
+		end
+		for _, enemy in ipairs(T.stub.teams[GetOpposingTeam()]) do
+			enemy._loc = Vector(6000, 6000, 0)
+		end
+		local tower = T.stub.newUnit({
+			name = "npc_dota_badguys_tower1_bot",
+			team = GetOpposingTeam(),
+			loc = Vector(2830, -6000, 0),
+			maxHp = 1800,
+			hero = false,
+		})
+		tower.CanBeSeen = function()
+			return false
+		end
+		local left = 70
+		local windowFn, valuesWas = Push.AdvantageWindowOnLane, Push.gameValues
+		Push.AdvantageWindowOnLane = function()
+			return true, left, tower
+		end
+		Push.gameValues = {
+			Tower = { [1] = { ArmorPhysical = 12, StatusHealth = 1800 } },
+			TowerDps = function()
+				return 110
+			end,
+		}
+		local moved = nil
+		bot.Action_MoveToLocation = function(_, location)
+			moved = location
+		end
+		local ok, err = pcall(function()
+			-- 3 x 200 x 0.58 / 1.7 = 205 dps: 1800 / 205 = 8.8 s plus about 11 s of walk, within half of 70 s.
+			T.ok(Push.WindowAdvanceThink(bot, 3), "70 s left: the group walks")
+			T.ok(moved ~= nil and moved.x > 1000, "toward the tower")
+			T.stub.time = 1806
+			left, moved = 27, nil
+			T.ok(not Push.WindowAdvanceThink(bot, 3), "27 s left: about 20 s is over half, no walk")
+			T.eq(moved, nil, "no order")
+			T.stub.time = 1812
+			left, Push.gameValues = 70, false
+			T.ok(not Push.WindowAdvanceThink(bot, 3), "no game values: no walk (why=no-data)")
+		end)
+		Push.AdvantageWindowOnLane, Push.gameValues = windowFn, valuesWas
+		T.ok(ok, tostring(err))
+		local lines = 0
+		for _, line in ipairs(T.stub.printed or {}) do
+			if string.find(line, "window-advance", 1, true) then
+				lines = lines + 1
+			end
+		end
+		T.ok(lines >= 2, "the window-advance line printed on each change (" .. lines .. ")")
+	end
+)
