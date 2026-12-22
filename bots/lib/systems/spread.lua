@@ -36,6 +36,8 @@
 --     vs= why= (dead | cast | fight | quiet) held= back= maxBack= (the follower's distance behind the group's centre
 --     along the lane, at the end and the most seen) spell= (the held hero's last reported cast during the hold, -: none)
 --     ult= (its listed spell's state now)
+--   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether: SpreadRules.FollowerSkip) next= (the follower picked instead,
+--     -: none) vs= kind= : the hero the pick passed over, when a hold starts, or every SKIP_LOG_EVERY while it left none.
 --   [SHy-SPREAD] t= <caster> area-cast spell= caught= radius= cd= hold= (on | ended: within 10s of a hold's end | off)
 --     follower= out= (the follower stood outside the radius: yes | no | -) endWhy= endAgo= : a listed enemy area
 --     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded).
@@ -62,6 +64,8 @@ Spread.FIGHT_WINDOW = 1.5
 -- The Roshan follower's distance from the pit toward our fountain: mode_roshan_generic.lua's rallyOffset (900), where
 -- the gather already stands. It clears Rain of Chaos (600) + HOLD_MARGIN.
 Spread.ROSHAN_BACK = 900
+-- The holdback-skip line when the skip leaves no follower, at most this often (seconds).
+Spread.SKIP_LOG_EVERY = 10
 -- An area cast this soon after a hold ended (seconds) prints hold=ended with the follower and the end's why.
 Spread.END_RECENT = 10
 -- Refresher (items.txt): it ends every cooldown, so the held hero's listed spell reads ready again.
@@ -86,6 +90,7 @@ local function State(team)
 			hold = nil,
 			lastEnd = nil,
 			rearmAt = -1,
+			skipLogAt = -999,
 			draft = nil,
 		}
 		states[team] = state
@@ -415,7 +420,7 @@ TickTeam = function(state, now)
 	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
 	if state.hold ~= nil or (now >= SpreadRules.HOLD_AFTER and groupN >= SpreadRules.HOLD_MIN_GROUP) then
 		local threat = ReadThreat(state, now)
-		local follower = nil
+		local follower, skipped = nil, nil
 		if state.hold == nil and threat ~= nil and now >= state.rearmAt and biggest ~= nil then
 			local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 			local candidates = {}
@@ -428,14 +433,22 @@ TickTeam = function(state, now)
 				pos = okPos and pos or 3
 				-- At Roshan only a pos 4 / 5 stays out: the take was sized with the cores hitting.
 				if biggest.kind ~= "roshan" or pos >= 4 then
+					local okName, name = pcall(function()
+						return member.unit:GetUnitName()
+					end)
+					local okTether, tethered = pcall(function()
+						return member.unit:HasModifier("modifier_wisp_tether")
+					end)
 					candidates[#candidates + 1] = {
 						id = wait.id,
 						pos = pos,
 						speed = okSpeed and speed or 300,
+						skip = SpreadRules.FollowerSkip(okName and name or nil, okTether and tethered == true),
+						unit = member.unit,
 					}
 				end
 			end
-			follower = SpreadRules.PickFollower(candidates)
+			follower, skipped = SpreadRules.PickFollower(candidates)
 		end
 		local held = state.hold
 		local entry = held ~= nil and DraftEntry(state, held.vs) or nil
@@ -454,6 +467,25 @@ TickTeam = function(state, now)
 			castAt = castAt,
 			fight = biggest ~= nil and FightAt(members, biggest.cx, biggest.cy) or false,
 		})
+		-- The skip line: when a hold starts with another follower, or (at most every SKIP_LOG_EVERY) when the skip left no
+		-- follower (e.g. at Roshan with Io the only pos 4 / 5 there).
+		if skipped ~= nil and (event == "start" or (follower == nil and now >= state.skipLogAt)) then
+			state.skipLogAt = now + Spread.SKIP_LOG_EVERY
+			local nextName = event == "start" and byId[hold.follower] ~= nil and ShortName(byId[hold.follower].unit)
+				or "-"
+			pcall(
+				print,
+				string.format(
+					"[SHy-SPREAD] t=%.0f holdback-skip hero=%s why=%s next=%s vs=%s kind=%s",
+					now,
+					ShortName(skipped.unit),
+					tostring(skipped.skip),
+					nextName,
+					threat ~= nil and threat.vs or "-",
+					tostring(biggest and biggest.kind)
+				)
+			)
+		end
 		if event == "start" then
 			LogHold(
 				now,

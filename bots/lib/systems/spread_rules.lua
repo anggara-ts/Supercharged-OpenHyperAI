@@ -195,19 +195,41 @@ function SpreadRules.UltState(castAt, cooldown, now, refreshAt)
 	return "ready"
 end
 
--- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed = }. Position 5 first, then 4,
--- else the slowest (ties by id). nil for an empty list.
+-- Heroes never held back, with the why the skip line prints. Io (games 234 and 236, #517): Tether (wisp_tether) keeps
+-- him at the tethered ally, so a held-back Io never stood back (game 234: Io was the follower of 13 of 14 holds, and
+-- t=2062 ended back=71). Checked by name, because the follower is picked once, when the hold starts, and an Io
+-- untethered at that second tethers again a moment later.
+SpreadRules.NO_FOLLOWER = { npc_dota_hero_wisp = "io" }
+
+-- Why a hero may not be the hold-back follower, or nil: a hero in NO_FOLLOWER, or one tethered to an ally now
+-- (modifier_wisp_tether: Rubick with a stolen Tether).
+function SpreadRules.FollowerSkip(heroName, tethered)
+	local why = heroName ~= nil and SpreadRules.NO_FOLLOWER[heroName] or nil
+	if why == nil and tethered then
+		why = "tether"
+	end
+	return why
+end
+
+-- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed =, skip = (FollowerSkip's why or
+-- nil) }. Position 5 first, then 4, else the slowest (ties by id); a candidate with skip is never picked. Returns the
+-- id (nil: no candidate left), and the skipped candidate that would have been picked without the skip (nil: none).
 function SpreadRules.PickFollower(candidates)
 	local best, bestScore = nil, nil
+	local top, topScore = nil, nil
 	for _, c in ipairs(candidates or {}) do
 		-- Lower is better: pos 5, pos 4, then by movement speed.
 		local score = c.pos == 5 and -2 or c.pos == 4 and -1 or 0
 		score = score * 10000 + (c.speed or 0)
-		if bestScore == nil or score < bestScore or (score == bestScore and c.id < best.id) then
+		if topScore == nil or score < topScore or (score == topScore and c.id < top.id) then
+			top, topScore = c, score
+		end
+		if c.skip == nil and (bestScore == nil or score < bestScore or (score == bestScore and c.id < best.id)) then
 			best, bestScore = c, score
 		end
 	end
-	return best and best.id or nil
+	local skipped = top ~= nil and top.skip ~= nil and top or nil
+	return best and best.id or nil, skipped
 end
 
 -- One step of the team's hold-back (once a second). hold: the current hold or nil ({ vs =, spell =, radius =,

@@ -94,6 +94,43 @@ T.test("hold-back: the follower is pos 5, then pos 4, else the slowest", functio
 	T.eq(R.PickFollower({}), nil, "nobody")
 end)
 
+T.test("hold-back: Io (or a tethered hero) is never the follower; the next support is (game 234)", function()
+	local R = rules()
+	T.eq(R.FollowerSkip("npc_dota_hero_wisp", false), "io", "Io by name, tethered or not")
+	T.eq(R.FollowerSkip("npc_dota_hero_wisp", true), "io", "Io tethered: still io")
+	T.eq(R.FollowerSkip("npc_dota_hero_rubick", true), "tether", "a stolen Tether")
+	T.eq(R.FollowerSkip("npc_dota_hero_lion", false), nil, "anyone else")
+	T.eq(R.FollowerSkip(nil, false), nil, "no name read")
+	-- Game 234: Io pos 5, Techies pos 4, Puck and Primal Beast cores.
+	local id, skipped = R.PickFollower({
+		{ id = 1, pos = 2, speed = 300 },
+		{ id = 2, pos = 3, speed = 310 },
+		{ id = 3, pos = 4, speed = 330 },
+		{ id = 4, pos = 5, speed = 320, skip = "io" },
+	})
+	T.eq(id, 3, "the pos 4 instead of Io")
+	T.ok(skipped ~= nil and skipped.id == 4 and skipped.skip == "io", "the skipped Io is returned for the log")
+	-- Io is the only support: the slowest core, as with no support in the group.
+	id, skipped = R.PickFollower({
+		{ id = 1, pos = 2, speed = 300 },
+		{ id = 2, pos = 3, speed = 290 },
+		{ id = 4, pos = 5, speed = 320, skip = "io" },
+	})
+	T.eq(id, 2, "the slowest core")
+	T.eq(skipped.id, 4, "Io skipped")
+	-- Only Io (the Roshan pit takes only a pos 4 / 5): nobody.
+	id, skipped = R.PickFollower({ { id = 4, pos = 5, speed = 320, skip = "io" } })
+	T.eq(id, nil, "no follower")
+	T.eq(skipped.id, 4, "Io skipped")
+	-- Io would not have been the pick anyway: no skip reported.
+	id, skipped = R.PickFollower({
+		{ id = 3, pos = 5, speed = 330 },
+		{ id = 4, pos = 2, speed = 320, skip = "io" },
+	})
+	T.eq(id, 3, "the pos 5")
+	T.eq(skipped, nil, "nothing skipped that mattered")
+end)
+
 T.test("hold-back: starts against an unseen listed hero past 6:00 with 3+ waiting, and releases", function()
 	local R = rules()
 	local threat = { vs = "enigma", spell = "enigma_black_hole", radius = 420 }
@@ -459,4 +496,61 @@ T.test("spread pass: no hold-back before 6:00 or while Earthshaker is seen", fun
 	seen.hold()
 	seen.Spread.Tick(seen.bots[1])
 	T.eq(seen.printed("[SHy-SPREAD]", "holdback"), 0, "seen: none")
+end)
+
+T.test("spread pass: Io is not held back, the pos 4 is, and the skip prints once per hold (game 234)", function()
+	local g = spreadGame({ unseen = true })
+	local restore = setPositions(g, { 1, 2, 4, 5 })
+	g.bots[4]._name = "npc_dota_hero_wisp"
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback-skip", "hero=wisp", "why=io", "next=tidehunter", "vs=earthshaker"),
+		1,
+		"skip line names Io and the pos 4 picked instead"
+	)
+	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=tidehunter", "why=unseen"), 1, "the pos 4 is held back")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=wisp"), 0, "Io is not")
+	T.ok(g.Spread.DefendOffset(g.bots[3], T.stub.time).x < -800, "the pos 4 stands back")
+	T.ok(g.Spread.DefendOffset(g.bots[4], T.stub.time).x > -800, "Io keeps a slot with the group")
+	-- The hold runs on: no pick, no new skip line.
+	for _ = 1, 3 do
+		T.stub.time = T.stub.time + 1
+		g.hold()
+		g.Spread.Tick(g.bots[1])
+	end
+	restore()
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 1, "one skip line for the hold")
+end)
+
+T.test("spread pass: at the Roshan pit a tethered pos 5 is the only support: no hold, the skip every 10s", function()
+	local g = spreadGame({ unseen = true })
+	local restore = setPositions(g, { 1, 2, 3, 5 })
+	-- Rubick with a stolen Tether.
+	g.bots[4].HasModifier = function(_, name)
+		return name == "modifier_wisp_tether"
+	end
+	local pit = Vector(-2000, 1500, 0)
+	local function tick()
+		for _, unit in ipairs(g.bots) do
+			unit._loc = Vector(pit.x, pit.y, 0)
+			g.Spread.RoshanHold(unit, pit)
+		end
+		g.Spread.Tick(g.bots[1])
+		T.stub.time = T.stub.time + 1
+	end
+	for _ = 1, 3 do
+		tick()
+	end
+	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no hold-back")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback-skip", "hero=rubick", "why=tether", "next=-", "kind=roshan"),
+		1,
+		"one skip line in 3s"
+	)
+	T.stub.time = T.stub.time + 8
+	tick()
+	restore()
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 2, "again after 10s")
 end)
