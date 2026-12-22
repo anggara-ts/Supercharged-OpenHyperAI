@@ -741,3 +741,67 @@ T.test("human orders: a forced walk stops before enemy heroes on its way (#307, 
 	T.eq(R.WalkBlocked(4, 3), true, "outnumbered by more than the group")
 	T.eq(R.WalkBlocked(nil, nil), false, "nothing seen")
 end)
+
+-- #222: an X-ping never moved a bot. Game 080 t=2094-2101: the danger orders printed `affected=-` and Largo, 793-1404
+-- from the spot and pushing mid, was `ignore/busy:push-mid`; the back-off's desire (at most 0.85) was under that push.
+T.test("human orders: a danger ping moves the bots busy near it, at a desire above their team call", function()
+	local R = rules()
+	T.eq(R.Answer("danger", "busy:push-mid"), "obey", "a pushing bot backs off")
+	T.eq(R.Answer("danger", "busy:farm"), "obey", "a farming bot backs off")
+	T.eq(R.Answer("danger", "fight"), "ignore", "a fight is not left for an X-ping")
+	T.eq(R.Answer("danger", "losing"), "ignore", "nor a losing fight (its retreat decides)")
+	T.eq(R.Answer("danger", "retreat"), "ignore", "a retreat moves it away anyway")
+	T.eq(R.Answer("danger", "base"), "ignore", "a base defence stays")
+	T.eq(R.Answer("danger", "dead"), "ignore", "dead")
+	T.eq(R.Answer("farm", "busy:roshan"), "ignore", "a request still skips a busy bot")
+	local obey, _, _, decisions = R.PickResponders("danger", {
+		{ id = 1, dist = 1753, state = "busy:push-bot" },
+		{ id = 2, dist = 793, state = "busy:push-mid" },
+	}, R.Need("danger", {}))
+	T.eq(#obey, 1, "the bot within the radius")
+	T.eq(obey[1], 2, "Largo, 793 away, pushing mid")
+	T.eq(decisions[2].answer, "far", "1753 away: not affected")
+	T.eq(R.DangerDesire(nil), R.DANGER_DESIRE, "no retreat read")
+	T.ok(R.DangerDesire(nil) > 0.96, "above the Roshan gather (0.96) and a defend last stand (0.9)")
+	T.ok(R.DangerDesire(nil) > R.ASK_DESIRE + 0.05, "above the old back-off (a request + 0.05)")
+	T.ok(R.DangerDesire(nil) <= R.FORCED_DESIRE, "not above a forced order")
+	T.eq(R.DangerDesire(0.5), R.DANGER_DESIRE, "a weak retreat does not cut it")
+	T.near(R.DangerDesire(0.98), 0.96, 1e-9, "under a strong retreat")
+end)
+
+-- #222: with two humans on the team, every reader takes the newest ping of either, not the first human's.
+T.test("human orders: the newest ping among all the team's humans is read", function()
+	T.stub.reset({ hero = "npc_dota_hero_alchemist", time = 600 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local bot = GetBot()
+	local humans = {}
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if member ~= nil and member ~= bot and #humans < 2 then
+			humans[#humans + 1] = member
+			member.IsBot = function()
+				return false
+			end
+		end
+	end
+	T.eq(#humans, 2, "two humans in the stub team")
+	local times = { 590, 595 }
+	for i, human in ipairs(humans) do
+		human.GetMostRecentPing = function()
+			return { time = times[i], location = Vector(100 * i, 0, 0), normal_ping = true }
+		end
+	end
+	local who, ping = Fu.GetHumanPing()
+	T.ok(who == humans[2], "Fu: the second human pinged last")
+	T.eq(ping.time, 595, "Fu: the newest ping")
+	who, ping = Fu.Utils.GetHumanPing()
+	T.ok(who == humans[2], "Utils: the second human pinged last")
+	T.eq(ping.time, 595, "Utils: the newest ping")
+	who, ping = Orders.NewestHumanPing()
+	T.ok(who == humans[2], "orders: the second human pinged last")
+	T.eq(ping.time, 595, "orders: the newest ping")
+	times[1] = 599
+	who = Orders.NewestHumanPing()
+	T.ok(who == humans[1], "the first human pings again: his ping is read")
+end)

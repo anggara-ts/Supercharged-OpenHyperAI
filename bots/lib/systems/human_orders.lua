@@ -27,6 +27,7 @@
 -- order= tier= (at the start, then every 3s), and <hero> resume id= after=evasive held= des= when the dodge ends. A forced bot that goes by TP prints [SHy-TRAVEL] ... for=order; a far one that walks
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
 -- fountain: skip why=own-fountain near=spawn|building; the fountain building once found: fountain-building at=.
+-- A danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead dist=<from the spot>.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -576,7 +577,12 @@ local function NamesOf(ids)
 end
 
 local function LogDone(order, entry, why)
-	Log("%s done id=%d kind=%s why=%s", Short(entry.unit), order.id, order.kind, why)
+	-- A danger back-off also prints how far the bot got from the spot (#222: did it move?).
+	local extra = ""
+	if order.kind == "danger" and entry.unit ~= nil and not entry.unit:IsNull() and entry.unit:IsAlive() then
+		extra = string.format(" dist=%.0f", GetUnitToLocationDistance(entry.unit, order.loc))
+	end
+	Log("%s done id=%d kind=%s why=%s%s", Short(entry.unit), order.id, order.kind, why, extra)
 end
 
 local function Finish(slot, why)
@@ -1222,7 +1228,7 @@ local function DangerFor(bot)
 end
 
 -- This bot's part in the current order: the order and its entry, else nil. While the bot backs off from a danger
--- ping (DangerFor) the order waits: a forced order (0.97) would beat the back-off (0.85) otherwise.
+-- ping (DangerFor) the order waits: the back-off (Rules.DangerDesire) is no higher than a forced order (0.97).
 function Orders.ForBot(bot)
 	local order = state.order
 	local entry = EntryOf(order, bot)
@@ -1337,7 +1343,7 @@ local function YieldToDodge(bot, order, desire)
 end
 
 -- The order's desire for this bot before a dodge (Rules.OrderDesire): a request 0.75, a forced order 0.97, fading
--- with HP and kept under a strong retreat. A danger back-off (order nil) uses the request's.
+-- with HP and kept under a strong retreat. A danger back-off: Rules.DangerDesire.
 local function BaseDesire(bot, order)
 	return Rules.OrderDesire(order ~= nil and order.tier or "ask", Fu.GetHP(bot), RetreatDesireNow(bot))
 end
@@ -1350,7 +1356,11 @@ end
 -- Push.GetPushDesire for a lane the bot is not ordered to: the most that lane may return while the bot carries out a
 -- forced order (just under the order's desire, so a kill push at 0.99 does not pull it away; maintainer, game 078:
 -- the human insisting outranks the team's calls), else nil.
+-- While the bot backs off from a danger ping (#222), every lane stays under the back-off.
 function Orders.CapForOrder(bot)
+	if DangerFor(bot) ~= nil then
+		return Rules.DangerDesire(RetreatDesireNow(bot)) - 0.01
+	end
 	local order = Orders.ForBot(bot)
 	if order == nil or order.tier == "ask" or order.kind == "danger" then
 		return nil
@@ -1682,10 +1692,11 @@ local function ChaseStopWhy(bot, order, target)
 end
 
 -- mode_assemble_generic.lua GetDesire: the desire for the kinds the assemble mode carries out, else nil.
--- A danger ping's back-off comes first: just above an order's desire, so it also beats an ordered push or defend.
+-- A danger ping's back-off comes first, at Rules.DangerDesire (#222: at 0.80 it never beat the push that held the
+-- bots near the spot); the order the bot is on waits meanwhile (Orders.ForBot).
 function Orders.AssembleDesire(bot)
 	if DangerFor(bot) ~= nil then
-		return YieldToDodge(bot, nil, math.min(0.85, BaseDesire(bot) + 0.05))
+		return YieldToDodge(bot, nil, Rules.DangerDesire(RetreatDesireNow(bot)))
 	end
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then

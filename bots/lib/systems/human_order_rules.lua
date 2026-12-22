@@ -107,6 +107,22 @@ Rules.DANGER_SECONDS = 6
 -- "bots within ~1200 back off"); it needs no responders.
 Rules.DANGER_RADIUS = 1200
 Rules.DANGER_SAFE = 1500
+-- The back-off's mode desire (#222). It was a request's desire + 0.05 (at most 0.85), so the bots the X-ping is about
+-- never moved: since game 080 none of 19 danger pings affected a bot, and every bot within DANGER_RADIUS was
+-- `ignore/busy:push-mid` (game 080 t=2094-2101: Largo 793-1404 from the spot, pushing mid). A bot held by a team
+-- call (push, farm, laning, Roshan) now backs off at a forced order's level, above those calls (see the list at
+-- FORCED_DESIRE), for the few seconds until it is DANGER_SAFE away; it stays under the bot's own strong retreat.
+Rules.DANGER_DESIRE = Rules.FORCED_DESIRE
+
+-- The back-off's desire; `retreatDesire`: the bot's own retreat desire from its last think, or nil. A strong retreat
+-- (RETREAT_YIELD or more) keeps its mode: it moves the bot away anyway.
+function Rules.DangerDesire(retreatDesire)
+	local desire = Rules.DANGER_DESIRE
+	if retreatDesire ~= nil and retreatDesire >= Rules.RETREAT_YIELD then
+		desire = math.min(desire, retreatDesire - 0.02)
+	end
+	return desire
+end
 -- Lane orders (push / defend) during the laning stage (maintainer, game 075: "before ~10:00 don't pull a support
 -- across the map for a lane push"): the ordered lane's own bots and bots within LANE_NEAR of the target come first;
 -- a support off that lane farther than FAR_SUPPORT is not asked for a push. Estimates from the map, not game data
@@ -434,12 +450,17 @@ end
 
 -- What a bot in `state` does with an order of `kind`: "obey", "queue" (after its fight) or "ignore".
 -- A fighting bot finishes its fight first (a focus or chase call is about that fight, so it obeys); a bot losing
--- its fight may leave it for an order. A bot already at the ordered lane (`atLane`: its own lane in the laning
--- stage, or within LANE_NEAR of the target) obeys a push or defend there even while it trades: it is already
--- there (game 075: Alchemist, harassed by Undying in the bottom lane, was left out of `!push bot`). Retreating,
--- low, dead and base-holding bots don't go.
+-- its fight may leave it for an order. A danger ping (the X-ping) is about the bots that are not fighting: one busy
+-- with a team call (push, farm, laning, Roshan) backs off too (#222: busy bots ignored it, so nobody ever moved); a
+-- fighting, retreating, low, dead or base-holding bot does not. A bot already at the ordered lane (`atLane`: its own
+-- lane in the laning stage, or within LANE_NEAR of the target) obeys a push or defend there even while it trades: it
+-- is already there (game 075: Alchemist, harassed by Undying in the bottom lane, was left out of `!push bot`).
+-- Retreating, low, dead and base-holding bots don't go.
 function Rules.Answer(kind, state, atLane)
 	if state == "ok" then
+		return "obey"
+	end
+	if kind == "danger" and type(state) == "string" and state:sub(1, 5) == "busy:" then
 		return "obey"
 	end
 	if state == "fight" or state == "losing" then
