@@ -116,7 +116,7 @@ T.test(
 		bot.Action_MoveToLocation = function(_, location)
 			moved = location
 		end
-		local ok, err = pcall(function()
+		local ok, err = xpcall(function()
 			-- 3 x 200 x 0.58 / 1.7 = 205 dps: 1800 / 205 = 8.8 s plus about 11 s of walk, within half of 70 s.
 			T.ok(Push.WindowAdvanceThink(bot, 3), "70 s left: the group walks")
 			T.ok(moved ~= nil and moved.x > 1000, "toward the tower")
@@ -127,7 +127,7 @@ T.test(
 			T.stub.time = 1812
 			left, Push.gameValues = 70, false
 			T.ok(not Push.WindowAdvanceThink(bot, 3), "no game values: no walk (why=no-data)")
-		end)
+		end, debug.traceback)
 		Push.AdvantageWindowOnLane, Push.gameValues = windowFn, valuesWas
 		T.ok(ok, tostring(err))
 		local lines = 0
