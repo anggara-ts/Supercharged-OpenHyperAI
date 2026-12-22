@@ -1683,6 +1683,13 @@ require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
 require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalHasModifier)
+-- #543: count our orders and time our engine callbacks, outermost (after every order wrapper above), only while the
+-- [SHy-*] lines print: a Workshop copy installs nothing.
+if DebugLogOn() then
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
+	end)
+end
 local GlobalOverrides = {
 	orig_GetTeamPlayers = originalGetTeamPlayers,
 	GetTeamPlayers = GetTeamPlayers,
