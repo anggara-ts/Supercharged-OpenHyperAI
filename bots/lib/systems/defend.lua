@@ -457,20 +457,79 @@ local function BaseSiegeRecount(states, now)
 		)
 	)
 end
+-- The sieged building (#294, game 101 18:24-18:30 and 35:08-35:27, game 232 t=2157-2180): the most enemy heroes seen in
+-- the last 5s within 1800, and on a tie the building nearest to them (the smallest summed distance). The first building
+-- in the list used to win a tie, so a group at our tier-4 towers, within 1800 of the top or bottom T3 as well, read
+-- as a siege of that T3: game 232 t=2164, Windranger and Techies grouped on mid read `group-up-skip why=assigned-other
+-- lane=top assigned=mid`, then `lane=bot` 11s later, and their mid defend fell from 0.70 to 0.30 under retreat.
+-- Returns the count, the entry ({ building, lane }) and how many buildings shared that count.
+local BASE_SIEGE_RADIUS = 1800
+local function BaseSiegePick(buildings)
+	local spots = {}
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			if info ~= nil and info[1] ~= nil and info[1].time_since_seen <= 5 then
+				spots[#spots + 1] = info[1].location
+			end
+		end
+	end
+	local best, bestSum, bestEntry, tied = 0, math.huge, nil, 0
+	for _, entry in ipairs(buildings) do
+		local loc = entry[1]:GetLocation()
+		local n, sum = 0, 0
+		for _, spot in ipairs(spots) do
+			local d = getLocationToLocationDistance(spot, loc)
+			if d <= BASE_SIEGE_RADIUS then
+				n, sum = n + 1, sum + d
+			end
+		end
+		if n > 0 and n == best then
+			tied = tied + 1
+		end
+		if n > best or (n > 0 and n == best and sum < bestSum) then
+			if n > best then
+				tied = 1
+			end
+			best, bestSum, bestEntry = n, sum, entry
+		end
+	end
+	return best, bestEntry, tied
+end
+-- [SHy-DEFEND] base-siege-pick lane=<top|mid|bot|base> n= tied=<buildings with that count> at= was=<last lane>:
+-- when the sieged building changes (at most one line per 0.5s check, per team).
+local function BaseSiegePickLog(states, now, n, entry, tied)
+	local loc = entry[1]:GetLocation()
+	local key = string.format("%.0f,%.0f", loc.x, loc.y)
+	if states.baseSiegePickKey == key then
+		return
+	end
+	local was = states.baseSiegePickLane or "-"
+	states.baseSiegePickKey = key
+	states.baseSiegePickLane = laneNames[entry[2]] or "base"
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s base-siege-pick lane=%s n=%d tied=%d at=%s was=%s",
+			now,
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			states.baseSiegePickLane,
+			n,
+			tied,
+			key,
+			was
+		)
+	)
+end
 function Defend.GetBaseSiege()
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
 	local states = Fu.Utils.GameStates
 	local now = DotaTime()
 	if now - (states.baseSiegeCheckAt or -99) >= 0.5 then
 		states.baseSiegeCheckAt = now
-		local best, bestEntry = 0, nil
-		for _, entry in ipairs(BaseSiegeBuildings(GetTeam())) do
-			local n = countRecentlySeenEnemies(entry[1]:GetLocation(), 1800, 5)
-			if n > best then
-				best, bestEntry = n, entry
-			end
-		end
+		local best, bestEntry, tied = BaseSiegePick(BaseSiegeBuildings(GetTeam()))
 		if best >= BASE_SIEGE_HEROES and bestEntry ~= nil then
+			BaseSiegePickLog(states, now, best, bestEntry, tied)
 			states.baseSiege = {
 				n = best,
 				loc = bestEntry[1]:GetLocation(),
@@ -1406,7 +1465,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	elseif siege ~= nil and not lastStand and not ancientLow and Fu.GetHP(bot) >= 0.3 then
 		local group = SiegeGroupUp(bot, siege)
 		if group ~= nil then
-			local siegeLane = siege.lane or threatLane
+			local siegeLane = DefendLaneRules.SiegeLane(siege.lane, assignedLane, threatLane)
 			local takeGroup = DefendLaneRules.TakeGroupUp(lane, siegeLane, assignedLane)
 			local keepAssigned = assignedLane ~= nil and lane == assignedLane
 			if

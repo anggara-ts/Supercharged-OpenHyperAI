@@ -194,6 +194,16 @@ function DefendLaneRules.TakeGroupUp(lane, siegeLane, assignedLane)
 	return assignedLane == nil or assignedLane == siegeLane
 end
 
+-- The lane a siege belongs to for the group-up (#294, game 101 18:24-18:30 / 35:08-35:27). A building with a lane
+-- (a T3, a barracks) gives its lane. The tier-4 towers and the Ancient have none: that siege is every base lane's, so a
+-- bot with an assignment takes its assigned lane, else the team's most threatened lane. The team's pick used to decide
+-- for every bot, so a bot assigned mid read a siege at the tier-4 towers as top's and skipped the group-up
+-- (`group-up-skip why=assigned-other lane=top assigned=mid`, defend 0.70 -> 0.30 under retreat).
+--   buildingLane / assignedLane / threatLane: lane ids or nil
+function DefendLaneRules.SiegeLane(buildingLane, assignedLane, threatLane)
+	return buildingLane or assignedLane or threatLane
+end
+
 -- The group-up walk (#294, game 099 35:46-35:53): Keeper of the Light farmed west of the top lane and walked to the
 -- base group-up point straight up the lane, behind the five heroes sieging our top T3 (dead 5s later). A path that
 -- passes this close to a siege hero is blocked. A map-scale choice (about one cast range plus a step), not game data.

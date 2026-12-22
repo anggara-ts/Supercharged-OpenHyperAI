@@ -135,3 +135,96 @@ T.test("base siege: two of three still at the building, all alive, keeps it", fu
 	T.eq(siege.n, 3, "the record is kept as it was")
 	T.eq(clearLine(), nil)
 end)
+
+-- The sieged building (#294, game 232 t=2157-2180, game 101): on a tie of hero counts, the building nearest to the
+-- heroes. Radiant's buildings, positions approximate (the game lines' rim and group-up points).
+local RADIANT = {
+	top3 = { x = -6510, y = -3644 },
+	mid3 = { x = -4640, y = -4144 },
+	bot3 = { x = -3900, y = -6100 },
+	t4a = { x = -5700, y = -4900 },
+	t4b = { x = -5350, y = -5300 },
+	ancient = { x = -6093, y = -5595 },
+}
+local function radiantSetup()
+	local bot = Stub.reset({ hero = "npc_dota_hero_windrunner", team = TEAM_RADIANT, time = 2164 })
+	local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+	local function radiantBuilding(name, loc)
+		local unit = building(name, loc)
+		unit._team = TEAM_RADIANT
+		return unit
+	end
+	Stub.ancients[TEAM_RADIANT] = radiantBuilding("npc_dota_goodguys_fort", RADIANT.ancient)
+	local towers = Stub.towers[TEAM_RADIANT]
+	towers[Dota.Tower.Top3] = radiantBuilding("npc_dota_goodguys_tower3_top", RADIANT.top3)
+	towers[Dota.Tower.Mid3] = radiantBuilding("npc_dota_goodguys_tower3_mid", RADIANT.mid3)
+	towers[Dota.Tower.Bot3] = radiantBuilding("npc_dota_goodguys_tower3_bot", RADIANT.bot3)
+	towers[Dota.Tower.Base1] = radiantBuilding("npc_dota_goodguys_tower4", RADIANT.t4a)
+	towers[Dota.Tower.Base2] = radiantBuilding("npc_dota_goodguys_tower4", RADIANT.t4b)
+	local enemies = Stub.teams[TEAM_DIRE]
+	for i = 4, 5 do
+		enemies[i]._loc = Vector(3000 + 300 * i, 3000, 0)
+	end
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	local states = require(GetScriptDirectory() .. "/lib/systems/utils").GameStates
+	states.baseSiege, states.baseSiegeCheckAt, states.baseSiegePickKey, states.baseSiegePickLane = nil, nil, nil, nil
+	return { bot = bot, Defend = Defend, enemies = enemies, Dota = Dota }
+end
+local function pickLine()
+	for i = #Stub.printed, 1, -1 do
+		if string.find(Stub.printed[i], "base-siege-pick", 1, true) then
+			return Stub.printed[i]
+		end
+	end
+	return nil
+end
+
+T.test(
+	"base siege: a group at the tier-4 towers is a T4 siege, not the first T3 within reach (#294, game 232)",
+	function()
+		local g = radiantSetup()
+		-- Three heroes between the tier-4 towers and the mid T3: within 1800 of the top T3, the mid T3 and both T4s.
+		for i = 1, 3 do
+			g.enemies[i]._loc = Vector(-5450 + 60 * i, -4800, 0)
+		end
+		local siege = step(g, 0)
+		T.ok(siege ~= nil, "siege on")
+		T.eq(siege.n, 3)
+		T.eq(siege.lane, nil, "a tier-4 tower: no lane (the top T3 came first in the list and won the tie)")
+		local line = pickLine() or ""
+		T.ok(string.find(line, "lane=base", 1, true) ~= nil, line)
+		T.ok(string.find(line, "tied=", 1, true) ~= nil and string.find(line, "tied=1 ", 1, true) == nil, line)
+	end
+)
+
+T.test(
+	"base siege: a group in front of the mid T3 is mid's, also within reach of the top T3 (#294, game 101)",
+	function()
+		local g = radiantSetup()
+		for i = 1, 3 do
+			g.enemies[i]._loc = Vector(-5000 + 60 * i, -3700, 0)
+		end
+		local siege = step(g, 0)
+		T.ok(siege ~= nil, "siege on")
+		T.eq(siege.lane, g.Dota.Lane.Mid, "the mid T3")
+		-- The pick line prints on a change only.
+		local count = #Stub.printed
+		step(g, 0.5)
+		T.eq(#Stub.printed, count, "no new line while the building stays")
+	end
+)
+
+T.test("base siege: more heroes at one building beat a building nearer to some of them", function()
+	local g = radiantSetup()
+	-- Three heroes at the top T3 (out of a T4's reach) and two on a T4 (within the top T3's 1800 as well).
+	for i = 1, 3 do
+		g.enemies[i]._loc = Vector(-6800 + 50 * i, -3000, 0)
+	end
+	for i = 4, 5 do
+		g.enemies[i]._loc = Vector(-5700 + 50 * i, -4900, 0)
+	end
+	local siege = step(g, 0)
+	T.ok(siege ~= nil, "siege on")
+	T.eq(siege.n, 5)
+	T.eq(siege.lane, g.Dota.Lane.Top, "the top T3")
+end)
