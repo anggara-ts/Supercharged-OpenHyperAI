@@ -1,5 +1,10 @@
 -- Lookup table: spell list.
 local SpellList = {}
+-- Names are the 7.42 slot names (tests/data/hero_abilities.lua, from the game files). #13 removed the names that are
+-- on no hero's slot in 7.42 and granted by nothing (a few are still defined in heroes/npc_dota_hero_*.txt or only in a
+-- Deprecated facet): Silken Bola, Bad Juju, Swift Slash, MegaMeepo and its Fling, Ofrenda and its destroy, Parting
+-- Shot, Deluge, Eject, Timbersaw's second Chakram and its return, Heat-Seeking Missile, Latent Poison, Poison Nova.
+-- pangolier_luckyshot became pangolier_lucky_shot (Ability3).
 SpellList["spells"] = {
 	["npc_dota_hero_abaddon"] = {
 		["abaddon_death_coil"] = { weight = 0.8 },
@@ -86,7 +91,6 @@ SpellList["spells"] = {
 	["npc_dota_hero_broodmother"] = {
 		["broodmother_insatiable_hunger"] = { weight = 0.8 },
 		["broodmother_spin_web"] = { weight = 1 },
-		["broodmother_silken_bola"] = { weight = 0.5 },
 		["broodmother_sticky_snare"] = { weight = 1 },
 		["broodmother_spawn_spiderlings"] = { weight = 1 },
 	},
@@ -145,7 +149,6 @@ SpellList["spells"] = {
 		["dazzle_poison_touch"] = { weight = 0.7 },
 		["dazzle_shallow_grave"] = { weight = 0.1 },
 		["dazzle_shadow_wave"] = { weight = 0.6 },
-		["dazzle_bad_juju"] = { weight = 0.8 },
 		["dazzle_nothl_projection"] = { weight = 1 },
 		["dazzle_nothl_projection_end"] = { weight = 1 },
 	},
@@ -287,7 +290,6 @@ SpellList["spells"] = {
 		["juggernaut_blade_fury"] = { weight = 0.3 },
 		["juggernaut_healing_ward"] = { weight = 0.3 },
 		["juggernaut_blade_dance"] = { weight = 1 },
-		["juggernaut_swift_slash"] = { weight = 1 },
 		["juggernaut_omni_slash"] = { weight = 1 },
 	},
 	["npc_dota_hero_keeper_of_the_light"] = {
@@ -405,8 +407,6 @@ SpellList["spells"] = {
 		["meepo_poof"] = { weight = 1 },
 		["meepo_ransack"] = { weight = 1 },
 		["meepo_petrify"] = { weight = 0.3 },
-		["meepo_megameepo"] = { weight = 1 },
-		["meepo_megameepo_fling"] = { weight = 1 },
 		["meepo_divided_we_stand"] = { weight = 1 },
 	},
 	["npc_dota_hero_mirana"] = {
@@ -429,16 +429,12 @@ SpellList["spells"] = {
 		["muerta_dead_shot"] = { weight = 0.8 },
 		["muerta_the_calling"] = { weight = 0.5 },
 		["muerta_gunslinger"] = { weight = 1 },
-		["muerta_ofrenda"] = { weight = 1 },
-		["muerta_ofrenda_destroy"] = { weight = 1 },
-		["muerta_parting_shot"] = { weight = 0.5 },
 		["muerta_pierce_the_veil"] = { weight = 0.9 },
 	},
 	["npc_dota_hero_naga_siren"] = {
 		["naga_siren_mirror_image"] = { weight = 0.9 },
 		["naga_siren_ensnare"] = { weight = 0.2 },
 		["naga_siren_rip_tide"] = { weight = 1 },
-		["naga_siren_deluge"] = { weight = 1 },
 		["naga_siren_reel_in"] = { weight = 1 },
 		["naga_siren_song_of_the_siren"] = { weight = 0.5 },
 		["naga_siren_song_of_the_siren_cancel"] = { weight = 1 },
@@ -504,7 +500,7 @@ SpellList["spells"] = {
 	["npc_dota_hero_pangolier"] = {
 		["pangolier_swashbuckle"] = { weight = 0.5 },
 		["pangolier_shield_crash"] = { weight = 0.5 },
-		["pangolier_luckyshot"] = { weight = 1 },
+		["pangolier_lucky_shot"] = { weight = 1 },
 		["pangolier_rollup"] = { weight = 0.2 },
 		["pangolier_rollup_stop"] = { weight = 1 },
 		["pangolier_gyroshell"] = { weight = 0.1 },
@@ -552,7 +548,6 @@ SpellList["spells"] = {
 		["pudge_meat_hook"] = { weight = 0 },
 		["pudge_rot"] = { weight = 0.9 },
 		["pudge_flesh_heap"] = { weight = 0.5 },
-		["pudge_eject"] = { weight = 1 },
 		["pudge_dismember"] = { weight = 0.3 },
 	},
 	["npc_dota_hero_pugna"] = {
@@ -625,8 +620,6 @@ SpellList["spells"] = {
 		["shredder_reactive_armor"] = { weight = 1 },
 		["shredder_chakram"] = { weight = 0.5 },
 		["shredder_return_chakram"] = { weight = 1 },
-		["shredder_chakram_2"] = { weight = 0.5 },
-		["shredder_return_chakram_2"] = { weight = 1 },
 		["shredder_flamethrower"] = { weight = 0.5 },
 	},
 	["npc_dota_hero_silencer"] = {
@@ -756,7 +749,6 @@ SpellList["spells"] = {
 	},
 	["npc_dota_hero_tinker"] = {
 		["tinker_laser"] = { weight = 0.3 },
-		["tinker_heat_seeking_missile"] = { weight = 1 },
 		["tinker_march_of_the_machines"] = { weight = 0.5 },
 		["tinker_deploy_turrets"] = { weight = 0.1 },
 		["tinker_warp_grenade"] = { weight = 0.6 },
@@ -818,8 +810,6 @@ SpellList["spells"] = {
 		["venomancer_venomous_gale"] = { weight = 0.4 },
 		["venomancer_poison_sting"] = { weight = 1 },
 		["venomancer_plague_ward"] = { weight = 0.8 },
-		["venomancer_latent_poison"] = { weight = 1 },
-		["venomancer_poison_nova"] = { weight = 1 },
 		["venomancer_noxious_plague"] = { weight = 0.5 },
 	},
 	["npc_dota_hero_viper"] = {
