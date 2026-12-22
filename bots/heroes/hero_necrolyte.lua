@@ -24,7 +24,7 @@ else
 end
 local sUtility = RandomInt(1, 2) == 1 and "item_heavens_halberd" or "item_pipe"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 124,575 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 61,688 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -35,17 +35,18 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_null_talisman",
 	"item_boots",
 	"item_radiance",
+	"item_aghanims_shard",
 	"item_travel_boots",
-	"item_consecrated_wraps",
 	"item_heart",
 	"item_shivas_guard",
+	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_lotus_orb",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 76,361 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 40,821 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -69,7 +70,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 14,959 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 6,642 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -81,17 +82,19 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_boots",
 	"item_radiance",
 	"item_travel_boots",
-	"item_consecrated_wraps",
+	"item_cyclone",
 	"item_heart",
 	"item_shivas_guard",
 	"item_ultimate_scepter",
+	"item_wind_waker",
 	"item_ultimate_scepter_2",
-	"item_lotus_orb",
+	"item_blink",
+	"item_kaya_and_sange",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 6,838 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,782 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_branches",
@@ -102,34 +105,31 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_arcane_boots",
 	"item_radiance",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_heart",
+	"item_shivas_guard",
 	"item_ultimate_scepter_2",
-	"item_blink",
 	"item_lotus_orb",
 	"item_blade_mail",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 3,802 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 2,068 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_branches",
 	"item_magic_stick",
-	"item_circlet",
-	"item_null_talisman",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_mekansm",
+	"item_headdress",
 	"item_radiance",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
 	"item_heart",
+	"item_blink",
+	"item_consecrated_wraps",
 	"item_lotus_orb",
-	"item_ultimate_scepter_2",
-	"item_blade_mail",
-	"item_pipe",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade", "item_wind_waker", "item_radiance" }
