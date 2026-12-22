@@ -7177,9 +7177,14 @@ function Push.WindowAdvanceThink(bot, lane)
 	if act ~= "walk" then
 		return false
 	end
+	-- A building's location reads in fog (global_overrides.lua answers nil only for an unseen non-building).
+	local towerLoc = target:GetLocation()
+	if towerLoc == nil then
+		return false
+	end
 	-- A held step from before the walk (Push.StepHoldThink) would order the old step again: it ends here.
 	bot._stepHold = nil
-	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(target:GetLocation(), bot:GetAttackRange())
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, bot:GetAttackRange())
 	bot:Action_MoveToLocation(add(spot, RandomVector(50)))
 	return true
 end

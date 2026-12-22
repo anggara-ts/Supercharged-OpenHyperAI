@@ -101,6 +101,10 @@ T.test(
 		tower.CanBeSeen = function()
 			return false
 		end
+		-- A building: its location reads in fog (global_overrides.lua's GetLocation).
+		tower.IsBuilding = function()
+			return true
+		end
 		local left = 70
 		local windowFn, valuesWas = Push.AdvantageWindowOnLane, Push.gameValues
 		Push.AdvantageWindowOnLane = function()
