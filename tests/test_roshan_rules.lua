@@ -603,3 +603,9 @@ T.test("roshan rules: a commit spot that is no lair follows the clock pit (#404,
 	loc, src = R.TakeLocation(nil, nil, hover, dire, nil)
 	T.eq(src, "commit", "no lairs given: the old answer")
 end)
+
+T.test("roshan spells: the block read never asks Roshan's cooldown (the engine refuses it, live game 236)", function()
+	local src = T.read("bots/lib/systems/roshan_spells.lua")
+	T.ok(src:find('GetAbilityByName("roshan_spell_block")', 1, true) == nil, "no handle to Roshan's ability")
+	T.ok(src:find("return roshan:HasModifier(SPELL_BLOCK_MODIFIER) == true, nil", 1, true) ~= nil)
+end)
