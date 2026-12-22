@@ -723,9 +723,13 @@ local function HardRetreatDesire(lastStand)
 			inBase = toTheirs <= RetreatRules.DEEP_BASE_RADIUS,
 			visible = math.max(enemiesNearby, farVisible),
 			allies = alliesNearby,
+			targetHp = toKill ~= nil and Fu.GetHP(target) or nil,
 		}
 	end
 	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie, deep)
+	-- The leave rule's own reason, kept when fast-death / pre-hit names the line (live game 236: why=fast-death hid
+	-- which rule sent Bloodseeker away from a 1.5 s kill).
+	local leaveRule = leaveWhy
 	-- #503: the Aegis carrier counts its second life (RetreatRules.AegisFight: toDie x 2 + 5) before it leaves; it
 	-- stays when the kill fits that time and it is not alone against 3+ (the enemy heroes the leave counted). No hero
 	-- target in reach (toKill nil) still leaves. [SHy-RETREAT] aegis-fight why=fast-death|pre-hit|dies-first|slow-kill.
@@ -769,7 +773,7 @@ local function HardRetreatDesire(lastStand)
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s hard-retreat healthy-outnumbered hp=%.2f allies=%d visible=%d hit=%s leave=%s why=%s toKill=%.1f toDie=%.1f target=%s mode=%d far=%d",
+				"[SHy-RETREAT] t=%.0f %s hard-retreat healthy-outnumbered hp=%.2f allies=%d visible=%d hit=%s leave=%s why=%s rule=%s toKill=%.1f toDie=%.1f target=%s mode=%d far=%d",
 				now,
 				HeroName(),
 				hpRatio,
@@ -778,6 +782,7 @@ local function HardRetreatDesire(lastStand)
 				tostring(hit),
 				tostring(leave),
 				leaveWhy,
+				leaveRule,
 				toKill or -1,
 				toDie,
 				Fu.IsValidHero(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "none",

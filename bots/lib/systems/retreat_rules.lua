@@ -327,7 +327,9 @@ end
 -- than ours), inBase (within DEEP_BASE_RADIUS of their Ancient), visible, allies } (nil: the old rule). With visible
 -- at allies + DEEP_MORE or more:
 --   deep-base  inside their base: no stay at all (the plan's half-of-toDie bar alone would still stay at 0.9 / 2.4)
---   deep-slow  in their half: the stay needs toKill under DEEP_KILL_SHARE of toDie
+--   deep-slow  in their half: the stay needs toKill under DEEP_KILL_SHARE of toDie, unless the target is under
+--              DEEP_FINISH_HP (a finish: live game 236, 11:20, Bloodseeker left a ruptured Windranger at 13% HP with
+--              toKill=1.5 toDie=1.9, visible=3 allies=1, and died 5 s later on the way out with no kill)
 -- 3000 from the Ancient holds the T3s, T4s and barracks (TA died about 1980 from Site.radiant_ancient); the radius
 -- and the share are choices, not game data.
 -- Returns: leave, why ("kill-in-reach", "no-target", "dies-first", "slow-kill", "deep-base", "deep-slow").
@@ -335,7 +337,9 @@ RetreatRules.OUTNUMBERED_KILL_SECONDS = 2.5
 RetreatRules.OUTNUMBERED_LEAVE_DESIRE = 0.98
 RetreatRules.DEEP_MORE = 2
 RetreatRules.DEEP_KILL_SHARE = 0.5
+RetreatRules.DEEP_FINISH_HP = 0.2
 RetreatRules.DEEP_BASE_RADIUS = 3000
+-- deep.targetHp: the target's HP ratio (nil: unknown, no finish exception).
 function RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 	if toKill == nil then
 		return true, "no-target"
@@ -350,7 +354,8 @@ function RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 		if deep.inBase then
 			return true, "deep-base"
 		end
-		if deep.enemyHalf and toDie ~= nil and toKill >= toDie * RetreatRules.DEEP_KILL_SHARE then
+		local finish = deep.targetHp ~= nil and deep.targetHp < RetreatRules.DEEP_FINISH_HP
+		if deep.enemyHalf and not finish and toDie ~= nil and toKill >= toDie * RetreatRules.DEEP_KILL_SHARE then
 			return true, "deep-slow"
 		end
 	end

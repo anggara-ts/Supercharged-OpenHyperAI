@@ -291,6 +291,38 @@ T.test("outnumbered: no kill-in-reach stay deep in their side (game 216 fix, t=2
 	)
 end)
 
+T.test("outnumbered: a low target in their half is finished, not left (live game 236, 11:20)", function()
+	local R = rules()
+	-- Bloodseeker on a ruptured Windranger at 13%: allies=1 visible=3 toKill=1.5 toDie=1.9 in their half.
+	local deep = { enemyHalf = true, inBase = false, visible = 3, allies = 1, targetHp = 0.13 }
+	local leave, why = R.OutnumberedLeave(1.5, 1.9, deep)
+	T.eq(leave, false, "finish the 13% target")
+	T.eq(why, "kill-in-reach")
+	-- A healthy target: the deep-slow bar still holds.
+	deep.targetHp = 0.5
+	leave, why = R.OutnumberedLeave(1.5, 1.9, deep)
+	T.eq(leave, true)
+	T.eq(why, "deep-slow")
+	-- Inside their base: no finish exception.
+	deep.inBase, deep.targetHp = true, 0.1
+	T.eq(select(2, R.OutnumberedLeave(0.9, 2.4, deep)), "deep-base")
+	-- The bot dies first: leaves whatever the target's HP.
+	deep.inBase = false
+	T.eq(select(2, R.OutnumberedLeave(2.0, 1.9, deep)), "dies-first")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(
+		string.find(src, "targetHp = toKill ~= nil and Fu.GetHP(target) or nil", 1, true) ~= nil,
+		"the retreat passes it"
+	)
+	T.ok(string.find(src, "why=%s rule=%s", 1, true) ~= nil, "the line names the leave rule")
+end)
+
+T.test("bloodseeker: a solo Rupture on a target running from him", function()
+	local src = T.read("bots/heroes/hero_bloodseeker.lua")
+	T.ok(string.find(src, "local fleeing = Fu.IsChasingTarget(bot, botTarget)", 1, true) ~= nil)
+	T.ok(string.find(src, "(Fu.GetHP(botTarget) < 0.5 or fleeing)", 1, true) ~= nil)
+end)
+
 T.test("finish exemption: no finish when the bot dies first (game 064, Alchemist 22:23)", function()
 	local R = rules()
 	-- t=1343: 18% HP, 5 enemy heroes hitting him: no exemption, whatever the damage estimate says.
