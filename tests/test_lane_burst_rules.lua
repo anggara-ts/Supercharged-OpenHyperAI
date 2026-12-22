@@ -354,3 +354,12 @@ T.test("lane burst: the API reads a ready chain and the longer window (game 189)
 	end
 	T.near(longest, 6.2, 1e-6, "read over 3 s + 3.2 s")
 end)
+
+T.test("lane burst: the stun-chain read asks no enemy cooldown (the engine refuses it, #348, live game 236)", function()
+	local src = T.read("bots/lib/systems/lane_burst.lua")
+	T.ok(src:find("ability:GetCooldownTimeRemaining()", 1, true) == nil, "no cooldown read on an enemy's ability")
+	T.ok(src:find('EnemySpells.State(enemy:GetUnitName(), name, DotaTime()) == "cooldown"', 1, true) ~= nil)
+	local EnemySpells = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	EnemySpells.Reset()
+	T.eq((EnemySpells.State("npc_dota_hero_lion", "lion_impale", 100)), "unknown", "never seen used: counts as ready")
+end)

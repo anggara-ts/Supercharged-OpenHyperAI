@@ -17,6 +17,7 @@
 --   against the deaths that follow)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules")
+local EnemySpells = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
 
 local X = {}
 
@@ -66,7 +67,15 @@ local function readyDisableSecs(enemy, ability, dist)
 		local entry = require(GetScriptDirectory() .. "/lib/systems/chain_rules").DISABLES[name]
 		spec = entry ~= nil and entry.duration or nil
 	end
-	if spec == nil or ability:GetLevel() <= 0 or ability:GetCooldownTimeRemaining() > 0 then
+	if spec == nil or ability:GetLevel() <= 0 then
+		return 0
+	end
+	-- An enemy's cooldown is not read from its handle: it reads 0, and the engine refuses the call ("'CDOTABaseAbility_
+	-- BotScript::GetCooldownTimeRemaining' called on an ability that is not a teammate!", every chain read of every bot
+	-- with enemy heroes in sight; live game 236, maintainer: "the developer warning appear when enemies are out of fog").
+	-- The team's own record of its casts says when it is on cooldown (EnemySpells.State: "cooldown"; never seen used it
+	-- counts as ready, as the 0 read did).
+	if EnemySpells.State(enemy:GetUnitName(), name, DotaTime()) == "cooldown" then
 		return 0
 	end
 	if enemy:GetMana() < ability:GetManaCost() then
