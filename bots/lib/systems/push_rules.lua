@@ -2200,4 +2200,69 @@ function PushRules.T4DirectHit(s)
 	return true, "hit"
 end
 
+-- The window walk to a far outer tower (#405, game 236 18:28-18:51): Radiant killed four Dire heroes at our bottom T2
+-- (`advantage-push lane=3 why=dead3 respawnLeft=27`, `window-lane target=badguys_tower1_bot`) and stood at that T2 for
+-- 25 s (`[SHy-STUCK] mode=push_tower_bot moved=0-192`, `window-stay ... creeps=false`). The push walks to our lane front,
+-- which was at our own T2, and only goes for a building it can see within 2600 (pickPushTarget, the lane-building
+-- step both need Fu.CanBeAttacked, which needs CanBeSeen): a fogged T1 7000 away never became its target. Now, in a
+-- window on this lane whose target is a T1 or T2 more than WINDOW_ADVANCE_NEAR away or still unseen, the group walks to
+-- it, but only when TowerNoCreepWindowGo says the group would take it on arrival (the rule the no-creep hold uses there),
+-- so the walk never ends in a hold under the tower while the dead respawn. Within WINDOW_ADVANCE_NEAR of a tower it can
+-- see, the push's own steps run (PushRules.FrontWalkHold keeps them there in a window).
+-- WindowAdvanceGate(s), the cheap checks: s.window (a window runs on this lane), s.tier (the target's tower tier, nil:
+-- not a tower), s.dist (bot to target), s.seen, s.enemiesNear (enemy heroes within 1600), s.recentlyHit (a hero hit the
+-- bot in 3 s), s.creepsOnMe (a creep hit it in the last second), s.hp (HP ratio), s.alliesNear (ours within 1600, the
+-- bot counted), s.hasData (the tower values from bots/lib/data/game_values.lua could be read). Returns nil when the
+-- walk may go, else why: no-window | not-outer | near | enemies | hit | creeps | low-hp | alone | no-data.
+-- WindowAdvance(s): the gate, then PushRules.TowerNoCreepWindowGo(s) (windowLeft, windowDps, heroes, walk, towerHp,
+-- towerDps, health, backdoor). Returns act ("walk" or nil), why (the gate's, "no-fit", or "fits") and fallSecs.
+-- WINDOW_ADVANCE_NEAR is FRONT_HOLD_RANGE (inside it the front hold keeps the push at the target);
+-- WINDOW_ADVANCE_ALLIES is FRONT_HOLD_WINDOW_ALLIES (the hold's own need, so a group that walks in is held there);
+-- WINDOW_ADVANCE_HP and WINDOW_ADVANCE_PATH_FACTOR (the walk over the straight line) are choices, not game data.
+PushRules.WINDOW_ADVANCE_NEAR = PushRules.FRONT_HOLD_RANGE
+PushRules.WINDOW_ADVANCE_ALLIES = PushRules.FRONT_HOLD_WINDOW_ALLIES
+PushRules.WINDOW_ADVANCE_HP = 0.4
+PushRules.WINDOW_ADVANCE_PATH_FACTOR = 1.2
+function PushRules.WindowAdvanceGate(s)
+	if not s.window then
+		return "no-window"
+	end
+	if s.tier ~= 1 and s.tier ~= 2 then
+		return "not-outer"
+	end
+	if s.seen and (s.dist or 0) <= PushRules.WINDOW_ADVANCE_NEAR then
+		return "near"
+	end
+	if (s.enemiesNear or 0) > 0 then
+		return "enemies"
+	end
+	if s.recentlyHit then
+		return "hit"
+	end
+	if s.creepsOnMe then
+		return "creeps"
+	end
+	if (s.hp or 0) < PushRules.WINDOW_ADVANCE_HP then
+		return "low-hp"
+	end
+	if (s.alliesNear or 0) < PushRules.WINDOW_ADVANCE_ALLIES then
+		return "alone"
+	end
+	if not s.hasData then
+		return "no-data"
+	end
+	return nil
+end
+function PushRules.WindowAdvance(s)
+	local blocked = PushRules.WindowAdvanceGate(s)
+	if blocked ~= nil then
+		return nil, blocked, nil
+	end
+	local go, fallSecs = PushRules.TowerNoCreepWindowGo(s)
+	if not go then
+		return nil, "no-fit", fallSecs
+	end
+	return "walk", "fits", fallSecs
+end
+
 return PushRules

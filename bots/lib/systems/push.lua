@@ -5992,6 +5992,11 @@ function Push.PushThink(bot, lane)
 	if Push.HealTripHeldThink(bot, lane) then
 		return
 	end
+	-- A window whose outer tower is far or unseen: the group walks to it when it would take it (#405 game 236,
+	-- Push.WindowAdvanceThink), before the walk back to our lane front below.
+	if Push.WindowAdvanceThink(bot, lane) then
+		return
+	end
 	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
 	-- alternated every few seconds at the enemy T4 with no enemy near (game 101 t=1109-1120, 1503-1514).
 	if Push.StepHoldThink(bot, lane) then
@@ -7044,6 +7049,139 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
+end
+-- The window walk to a far or unseen outer tower (#405, game 236 18:28-18:51; PushRules.WindowAdvance): in a window on
+-- this lane whose target is a T1 or T2, the group walks to it when it would take it on arrival, instead of waiting for
+-- creeps at our lane front (which was at our own T2). The group's read is ours within 1600 of this bot: their attack
+-- damage on the tower after its armor, their mean walk (straight line x WINDOW_ADVANCE_PATH_FACTOR) into attack range.
+-- An unseen tower is not asked anything (the engine refuses or fakes reads on unseen units, docs/BOT_API_RUNTIME.md):
+-- its HP, armor and damage come from bots/lib/data/game_values.lua (StatusHealth, ArmorPhysical, TowerDps; from
+-- npc_units.txt); a seen one gives its HP. The walk goes to the push's approach spot (the tower, our attack range
+-- toward our fountain); once the tower is seen within WINDOW_ADVANCE_NEAR the push's own steps take it. Returns true
+-- when it gave an order. Line (on a change of act / why, else every 5s per bot, only while the window's target is out
+-- of the push's reach): [SHy-PUSH] window-advance act=walk|skip why= lane= target= dist= seen= left= fallSecs= dps=
+-- heroes= walk= towerHp= hp=.
+function Push.WindowAdvanceThink(bot, lane)
+	local windowOn, windowLeft, target = Push.AdvantageWindowOnLane(lane)
+	if not windowOn or target == nil then
+		return false
+	end
+	-- The tier from the name: no other read on a tower that may be unseen.
+	local name = target:GetUnitName()
+	local tier = tonumber(string.match(name, "_tower(%d)"))
+	local seen = target:CanBeSeen()
+	local dist = GetUnitToUnitDistance(bot, target)
+	-- The gate's first answers (not-outer, near) before the reads below: at the tower this runs every think.
+	if tier ~= 1 and tier ~= 2 or seen and dist <= PushRules.WINDOW_ADVANCE_NEAR then
+		return false
+	end
+	-- Read once (false: the file is missing in this build, then the gate says no-data).
+	if Push.gameValues == nil then
+		local okData, values = pcall(require, GetScriptDirectory() .. "/lib/data/game_values")
+		Push.gameValues = okData and type(values) == "table" and values or false
+	end
+	local GameValues = Push.gameValues
+	local towerValues = GameValues and GameValues.Tower ~= nil and GameValues.Tower[tier] or nil
+	local enemiesNear = 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			enemiesNear = enemiesNear + 1
+		end
+	end
+	local s = {
+		window = true,
+		tier = tier,
+		dist = dist,
+		seen = seen,
+		enemiesNear = enemiesNear,
+		recentlyHit = bot:WasRecentlyDamagedByAnyHero(3),
+		creepsOnMe = bot:WasRecentlyDamagedByCreep(1.0),
+		hp = Fu.GetHP(bot),
+		alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {}),
+		hasData = towerValues ~= nil,
+	}
+	local act, why, fallSecs = nil, PushRules.WindowAdvanceGate(s), nil
+	if why == "no-window" or why == "not-outer" or why == "near" then
+		return false
+	end
+	local dps, heroes, walk = 0, 0, nil
+	if why == nil then
+		local armor = towerValues.ArmorPhysical or 0
+		local armorShare = 1 - 0.06 * armor / (1 + 0.06 * math.abs(armor))
+		local hits, walkSum = {}, 0
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {}) do
+			if ally ~= nil and not ally:IsNull() and ally:IsAlive() and not ally:IsIllusion() then
+				local okHit, hit, allyWalk = pcall(function()
+					local reach = ally:GetAttackRange() + ally:GetBoundingRadius()
+					return {
+						damage = (ally:GetAttackDamage() or 0) * armorShare,
+						secondsPerAttack = ally:GetSecondsPerAttack() or 1,
+					},
+						math.max(0, GetUnitToUnitDistance(ally, target) * PushRules.WINDOW_ADVANCE_PATH_FACTOR - reach)
+							/ math.max(100, ally:GetCurrentMovementSpeed() or 0)
+				end)
+				if okHit and type(hit) == "table" and type(allyWalk) == "number" then
+					hits[#hits + 1] = hit
+					walkSum = walkSum + allyWalk
+				end
+			end
+		end
+		dps, heroes = TempoRules.HeroBuildingDmg5s(hits) / 5, #hits
+		walk = heroes > 0 and walkSum / heroes or nil
+		local okTowerDps, towerDps = pcall(function()
+			return bot:GetActualIncomingDamage(GameValues.TowerDps(tier) or 0, DAMAGE_TYPE_PHYSICAL)
+		end)
+		s.windowLeft = windowLeft
+		s.windowDps = dps
+		s.heroes = heroes
+		s.walk = walk
+		s.towerHp = seen and target:GetHealth() or towerValues.StatusHealth
+		s.towerDps = okTowerDps and type(towerDps) == "number" and towerDps or 0
+		s.health = bot:GetHealth()
+		-- Backdoor protection: the T2s have it, the T1s not (npc_units.txt; as Push.TowerNoCreepHoldThink).
+		s.backdoor = tier >= 2
+		act, why, fallSecs = PushRules.WindowAdvance(s)
+	end
+	local now = DotaTime()
+	local logKey = tostring(act) .. "|" .. tostring(why)
+	-- A change prints at once unless the last line is under a second old (the gate's enemies / creeps can flip).
+	if
+		(
+			bot._windowAdvanceLogKey ~= logKey and now >= (bot._windowAdvanceLogAt or -999) - 4
+			or now >= (bot._windowAdvanceLogAt or -999)
+		) and not Fu.IsMeepoClone(bot)
+	then
+		bot._windowAdvanceLogKey, bot._windowAdvanceLogAt = logKey, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-advance act=%s why=%s lane=%s target=%s dist=%d seen=%s left=%s fallSecs=%s dps=%d heroes=%d walk=%s towerHp=%s hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				act or "skip",
+				tostring(why),
+				tostring(lane),
+				(string.gsub(name, "npc_dota_", "")),
+				math.floor(dist),
+				tostring(seen),
+				windowLeft ~= nil and string.format("%.0f", windowLeft) or "-",
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(dps),
+				heroes,
+				walk ~= nil and string.format("%.1f", walk) or "-",
+				s.towerHp ~= nil and tostring(math.floor(s.towerHp)) or "-",
+				s.hp
+			)
+		)
+	end
+	if act ~= "walk" then
+		return false
+	end
+	-- A held step from before the walk (Push.StepHoldThink) would order the old step again: it ends here.
+	bot._stepHold = nil
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(target:GetLocation(), bot:GetAttackRange())
+	bot:Action_MoveToLocation(add(spot, RandomVector(50)))
+	return true
 end
 -- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
 Push.stepOutFrontByTeam = {}
