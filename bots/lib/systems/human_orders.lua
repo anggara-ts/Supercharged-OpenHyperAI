@@ -27,13 +27,13 @@
 -- order= tier= (at the start, then every 3s), and <hero> resume id= after=evasive held= des= when the dodge ends. A forced bot that goes by TP prints [SHy-TRAVEL] ... for=order; a far one that walks
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
 -- fountain: skip why=own-fountain near=spawn|building; the fountain building once found: fountain-building at=.
--- A danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead dist=<from the spot>
--- was=ok|busy:<mode> (its state when pinged).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
 local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
 local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
+-- [SHy-PING] a danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead dist=<from the spot>
+-- was=ok|busy:<mode> (its state when pinged).
 local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
 
