@@ -311,6 +311,10 @@ local detailRunning = false
 -- otherwise, and then a timed call pays the two tests below and nothing else.
 local watchBefore, watchAfter = nil, nil
 
+-- Lua memory at the end of the last timed call (#543): the next call's start compares with it, so a collection that
+-- ran between our calls (in the engine's own time, outside every Perf.Wrap) shows as a drop.
+local lastEndKb = nil
+
 local function Finish(name, startedAt, kbBefore, ...)
 	local endedAt = RealTime()
 	local seconds = endedAt - startedAt
@@ -319,7 +323,9 @@ local function Finish(name, startedAt, kbBefore, ...)
 		AddPending(pendingParts, lapName, endedAt - lapAt)
 		lapName = nil
 	end
-	local kbDelta = kbBefore ~= nil and (memoryKb() - kbBefore) or nil
+	local kbAfter = kbBefore ~= nil and memoryKb() or nil
+	local kbDelta = kbAfter ~= nil and (kbAfter - kbBefore) or nil
+	lastEndKb = kbAfter
 	if watchAfter ~= nil then
 		watchAfter(seconds, kbDelta)
 	end
@@ -452,7 +458,11 @@ function Perf.Wrap(name, fn)
 		if watchBefore ~= nil then
 			watchBefore()
 		end
-		return Finish(name, RealTime(), memoryKb ~= nil and memoryKb() or nil, fn(...))
+		local kbBefore = memoryKb ~= nil and memoryKb() or nil
+		if kbBefore ~= nil and lastEndKb ~= nil then
+			PerfEngine.Between(kbBefore - lastEndKb)
+		end
+		return Finish(name, RealTime(), kbBefore, fn(...))
 	end
 end
 

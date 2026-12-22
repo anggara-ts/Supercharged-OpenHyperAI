@@ -5,7 +5,9 @@
 --   orders     the move / attack / cast orders our scripts give, by kind (the engine paths a move order later, outside
 --              Perf.Wrap), and how many repeat the unit's last move or attack-move point within REPEAT_DIST
 --   cb         time and calls inside the engine callbacks we install (cast and chat), which Perf.Wrap does not see
---   heap       Lua memory (collectgarbage("count"))
+--   heap       Lua memory (collectgarbage("count")); gcOut / freedOutKb: collections that ran between our timed
+--              calls (Lua memory lower at a call's start than at the last call's end) and what they freed;
+--              allocOutKb: memory that grew between our calls
 --   units      what the team sees on the map (GetUnitList(UNIT_LIST_ALL)), split into creeps, wards, mines, heroes,
 --              buildings and the rest (summons, illusions, couriers)
 -- Line: [SHy-PERFENG] t= <hero> team= span= orders=<per s> move= direct= amove= attack= cast= push= queue= same=<share
@@ -20,6 +22,9 @@ PerfEngine.REPEAT_DIST = 50 -- a point order this close to the unit's last one i
 local counts = {}
 local pointOrders, sameOrders = 0, 0
 local cbSeconds, cbCalls = 0, 0
+-- Lua memory change between two timed calls (perf.lua): a drop is a collection outside our calls, a rise is memory
+-- allocated outside them (the engine's callback tables, other scripts).
+local gcOut, freedOutKb, allocOutKb = 0, 0, 0
 local since, nextAt = nil, nil
 -- unit handle -> { x, y } of its last point order; weak keys, so a gone unit does not keep its entry.
 local lastPoint = setmetatable({}, { __mode = "k" })
@@ -185,7 +190,21 @@ local function Reset(now)
 	counts = {}
 	pointOrders, sameOrders = 0, 0
 	cbSeconds, cbCalls = 0, 0
+	gcOut, freedOutKb, allocOutKb = 0, 0, 0
 	since, nextAt = now, now + PerfEngine.WINDOW
+end
+
+-- perf.lua: Lua memory at this call's start minus the last call's end.
+function PerfEngine.Between(deltaKb)
+	if not PerfEngine.active or type(deltaKb) ~= "number" then
+		return
+	end
+	if deltaKb < 0 then
+		gcOut = gcOut + 1
+		freedOutKb = freedOutKb - deltaKb
+	else
+		allocOutKb = allocOutKb + deltaKb
+	end
 end
 
 -- Called from every timed call (perf.lua Record) with DotaTime(): one comparison until the minute is up.
@@ -217,7 +236,7 @@ function PerfEngine.Tick(now, bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PERFENG] t=%.0f %s team=%d span=%.0f orders=%s move=%s direct=%s amove=%s attack=%s cast=%s push=%s queue=%s same=%.2f cbMs=%.2f cbCalls=%s heap=%s units=%d creeps=%d wards=%d mines=%d heroes=%d other=%d",
+				"[SHy-PERFENG] t=%.0f %s team=%d span=%.0f orders=%s move=%s direct=%s amove=%s attack=%s cast=%s push=%s queue=%s same=%.2f cbMs=%.2f cbCalls=%s heap=%s gcOut=%d freedOutKb=%.0f allocOutKb=%.0f units=%d creeps=%d wards=%d mines=%d heroes=%d other=%d",
 				now,
 				ShortName(bot),
 				GetTeam(),
@@ -234,6 +253,9 @@ function PerfEngine.Tick(now, bot)
 				1000 * cbSeconds / span,
 				rate(cbCalls),
 				memOk and type(kb) == "number" and string.format("%.0f", kb) or "-",
+				gcOut,
+				freedOutKb,
+				allocOutKb,
 				units.all,
 				units.creeps,
 				units.wards,

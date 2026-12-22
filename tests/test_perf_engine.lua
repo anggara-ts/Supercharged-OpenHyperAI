@@ -95,3 +95,24 @@ T.test("perf engine: global_overrides installs it only while the [SHy-*] lines p
 	local perf = T.read("bots/lib/systems/perf.lua")
 	T.ok(perf:find("PerfEngine.Tick(now, bot)", 1, true) ~= nil, "ticked from the timed calls")
 end)
+
+T.test("perf engine: a memory drop between two timed calls is a collection outside our calls", function()
+	local PerfEngine = load()
+	PerfEngine.Between(-500)
+	PerfEngine.Install({})
+	local bot = GetBot()
+	PerfEngine.Tick(600, bot)
+	PerfEngine.Between(-800)
+	PerfEngine.Between(-200)
+	PerfEngine.Between(300)
+	PerfEngine.Tick(660, bot)
+	local text = line()
+	T.eq(field(text, "gcOut"), "2", "two drops (the one before the install is not counted)")
+	T.eq(field(text, "freedOutKb"), "1000")
+	T.eq(field(text, "allocOutKb"), "300")
+	local perf = T.read("bots/lib/systems/perf.lua")
+	T.ok(
+		perf:find("PerfEngine.Between(kbBefore - lastEndKb)", 1, true) ~= nil,
+		"perf.lua compares with the last call's end"
+	)
+end)
