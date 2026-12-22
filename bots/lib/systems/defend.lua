@@ -496,30 +496,37 @@ local function BaseSiegePick(buildings)
 	end
 	return best, bestEntry, tied
 end
--- [SHy-DEFEND] base-siege-pick lane=<top|mid|bot|base> n= tied=<buildings with that count> at= was=<last lane>:
--- when the sieged building changes (at most one line per 0.5s check, per team).
+-- [SHy-DEFEND] base-siege-pick lane=<top|mid|bot|base> n= tied=<buildings with that count> at= was=<last printed lane>
+-- changes=<building changes since the last line>: when the sieged building changes (a new siege included), at most
+-- once per 2s per team; a change inside the 2s is printed with the next line (changes= above 1).
+local BASE_SIEGE_PICK_LOG_GAP = 2
 local function BaseSiegePickLog(states, now, n, entry, tied)
 	local loc = entry[1]:GetLocation()
 	local key = string.format("%.0f,%.0f", loc.x, loc.y)
-	if states.baseSiegePickKey == key then
+	if states.baseSiegePickKey ~= key then
+		states.baseSiegePickKey = key
+		states.baseSiegePickChanges = (states.baseSiegePickChanges or 0) + 1
+	end
+	if (states.baseSiegePickChanges or 0) == 0 or now < (states.baseSiegePickLogAt or -999) then
 		return
 	end
-	local was = states.baseSiegePickLane or "-"
-	states.baseSiegePickKey = key
-	states.baseSiegePickLane = laneNames[entry[2]] or "base"
+	local lane = laneNames[entry[2]] or "base"
 	pcall(
 		print,
 		string.format(
-			"[SHy-DEFEND] t=%.0f %s base-siege-pick lane=%s n=%d tied=%d at=%s was=%s",
+			"[SHy-DEFEND] t=%.0f %s base-siege-pick lane=%s n=%d tied=%d at=%s was=%s changes=%d",
 			now,
 			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
-			states.baseSiegePickLane,
+			lane,
 			n,
 			tied,
 			key,
-			was
+			states.baseSiegePickLane or "-",
+			states.baseSiegePickChanges
 		)
 	)
+	states.baseSiegePickLane, states.baseSiegePickChanges = lane, 0
+	states.baseSiegePickLogAt = now + BASE_SIEGE_PICK_LOG_GAP
 end
 function Defend.GetBaseSiege()
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
@@ -537,8 +544,12 @@ function Defend.GetBaseSiege()
 				at = now,
 				alive = AliveEnemyHeroes(),
 			}
-		elseif states.baseSiege ~= nil then
-			BaseSiegeRecount(states, now)
+		else
+			-- No siege count this check: the next one prints as new (base-siege-pick).
+			states.baseSiegePickKey = nil
+			if states.baseSiege ~= nil then
+				BaseSiegeRecount(states, now)
+			end
 		end
 	end
 	local siege = states.baseSiege

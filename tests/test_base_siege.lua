@@ -168,6 +168,7 @@ local function radiantSetup()
 	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
 	local states = require(GetScriptDirectory() .. "/lib/systems/utils").GameStates
 	states.baseSiege, states.baseSiegeCheckAt, states.baseSiegePickKey, states.baseSiegePickLane = nil, nil, nil, nil
+	states.baseSiegePickChanges, states.baseSiegePickLogAt = nil, nil
 	return { bot = bot, Defend = Defend, enemies = enemies, Dota = Dota }
 end
 local function pickLine()
