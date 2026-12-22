@@ -1322,6 +1322,11 @@ function Push.EstimateBaseDamage()
 	end
 	local hits = {}
 	local raw = false
+	-- The engine refuses GetActualIncomingDamage and GetArmor on a building we cannot see (v0.15 verification game:
+	-- "[Developer] 'CDOTA_Bot_Script::GetActualIncomingDamage' called on an entity (npc_dota_badguys_tower4 ...) that
+	-- cannot be seen!", several a second) and answers 0, which is the raw case below. So an unseen T4 or Ancient is
+	-- that raw case at once, without asking (#348); the decision is the one the 0 gave.
+	local targetSeen = target:CanBeSeen() == true
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if
@@ -1330,7 +1335,7 @@ function Push.EstimateBaseDamage()
 			and GetUnitToUnitDistance(member, ancient) <= Push.BASE_ESTIMATE_RADIUS
 		then
 			local damage = member:GetAttackDamage() or 0
-			local reduced = target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0
+			local reduced = targetSeen and (target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0) or 0
 			-- A building that reads no damage at all would turn the estimate off (and base-first on through the
 			-- unmeasured rule): take the raw attack instead, and say so (src=estimate-raw).
 			if reduced <= 0 and damage > 0 then
@@ -1364,9 +1369,13 @@ function Push.LogBaseFirstRaw(bot, target, estimate, heroesNear)
 			modifiers[#modifiers + 1] = (string.gsub(name, "modifier_", ""))
 		end
 	end
-	local okArmor, armor = pcall(function()
-		return target:GetArmor()
-	end)
+	-- Armor only of a seen building: the engine refuses GetArmor on an unseen one (#348).
+	local okArmor, armor = false, nil
+	if target:CanBeSeen() then
+		okArmor, armor = pcall(function()
+			return target:GetArmor()
+		end)
+	end
 	pcall(
 		print,
 		string.format(

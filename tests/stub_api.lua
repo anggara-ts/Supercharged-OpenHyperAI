@@ -1195,6 +1195,8 @@ function Stub.install(root)
 		rawset(_G, name, f)
 	end
 	rawset(_G, "dofile", stubDofile)
+	-- #538: every [SHy-*] line prints in the tests (global_overrides.lua's console switch), whatever general.lua says.
+	rawset(_G, "OHA_DEBUG_LOG", true)
 	rawset(_G, "CDOTA_Bot_Script", UnitClass)
 	rawset(_G, "CDOTABaseAbility_BotScript", AbilityClass)
 	math.random = stubRandom
