@@ -27,7 +27,7 @@ if sRole == "pos_3" then
 	)
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 3,179 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 2,881 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -35,21 +35,19 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_magic_stick",
 	"item_bracer",
 	"item_magic_wand",
+	"item_soul_ring",
 	"item_power_treads",
-	"item_aghanims_shard",
-	"item_sange",
 	"item_ultimate_scepter",
 	"item_sange_and_yasha",
+	"item_aghanims_shard",
 	"item_heart",
-	"item_travel_boots",
+	"item_black_king_bar",
+	"item_assault",
 	"item_ultimate_scepter_2",
-	"item_consecrated_wraps",
-	"item_shivas_guard",
-	"item_abyssal_blade",
+	"item_vanguard",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 109,210 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 77,048 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -62,63 +60,41 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_power_treads",
 	"item_blade_mail",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	sHalberd,
+	"item_buckler",
 	"item_heart",
-	"item_travel_boots",
+	"item_assault",
 	"item_ultimate_scepter_2",
-	"item_shivas_guard",
+	"item_crimson_guard",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,997 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 2,272 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_gauntlets",
-	"item_magic_stick",
+	"item_quelling_blade",
+	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
-	"item_soul_ring",
 	"item_power_treads",
-	"item_blade_mail",
 	"item_ultimate_scepter",
-	"item_sange",
-	"item_aghanims_shard",
 	"item_sange_and_yasha",
+	"item_aghanims_shard",
 	"item_heart",
-	"item_black_king_bar",
-	"item_ultimate_scepter_2",
 	"item_assault",
+	"item_ultimate_scepter_2",
+	"item_shivas_guard",
+	"item_heavens_halberd",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 3,755 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,012 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_branches",
-	"item_gauntlets",
-	"item_magic_stick",
-	"item_bracer",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_vanguard",
-	"item_blade_mail",
-	"item_aghanims_shard",
-	"item_crimson_guard",
-	"item_ultimate_scepter",
-	"item_heart",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_black_king_bar",
-	"item_pipe",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 1,499 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_branches",
-	"item_magic_stick",
-	"item_gauntlets",
+	"item_circlet",
+	"item_quelling_blade",
+	"item_ring_of_protection",
 	"item_bracer",
 	"item_magic_wand",
 	"item_power_treads",
@@ -126,14 +102,15 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_aghanims_shard",
 	"item_blade_mail",
 	"item_crimson_guard",
-	"item_heart",
 	"item_ultimate_scepter",
-	"item_travel_boots",
+	"item_heart",
 	"item_ultimate_scepter_2",
 	"item_consecrated_wraps",
 	"item_shivas_guard",
 	"item_moon_shard",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 822 matches, built from pos 4 (3,012) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 -- Drop the skipped Halberd slot (false) so the list has no holes.
 for _, list in pairs(sRoleItemsBuyList) do
 	for idx = #list, 1, -1 do
@@ -163,8 +140,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end

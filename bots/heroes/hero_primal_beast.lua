@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local InterruptRules = require(GetScriptDirectory() .. "/lib/systems/interrupt_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -23,7 +24,7 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 12,232 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 26,142 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -32,20 +33,20 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_gauntlets",
 	"item_magic_wand",
 	"item_phase_boots",
+	"item_soul_ring",
 	"item_blink",
 	"item_black_king_bar",
 	"item_ultimate_scepter",
 	"item_shivas_guard",
-	"item_bloodstone",
-	"item_travel_boots",
+	"item_berserkers_sabatons",
 	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
+	"item_bloodstone",
 	"item_kaya_and_sange",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 46,003 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 55,060 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
@@ -58,51 +59,55 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_black_king_bar",
 	"item_ultimate_scepter",
 	"item_shivas_guard",
-	"item_heart",
-	"item_travel_boots",
+	"item_berserkers_sabatons",
 	"item_ultimate_scepter_2",
-	"item_crellas_crozier",
+	"item_overwhelming_blink",
+	"item_bloodstone",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 205 matches, built from pos 3 (46,003) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 304 matches, built from pos 3 (55,060) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 1,812 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,729 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_double_gauntlets",
 	"item_double_branches",
+	"item_quelling_blade",
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_phase_boots",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_shivas_guard",
-	"item_ultimate_scepter_2",
-	"item_bloodstone",
-	"item_veil_of_discord",
-	"item_mekansm",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_heart",
+	"item_blade_mail",
+	"item_armlet",
+	"item_berserkers_sabatons",
+	"item_veil_of_discord",
+	"item_bloodstone",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5 has 637 matches, built from pos 4 (1,812) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 577 matches, built from pos 4 (1,729) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_double_gauntlets",
 	"item_double_branches",
+	"item_quelling_blade",
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_phase_boots",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_shivas_guard",
-	"item_ultimate_scepter_2",
-	"item_bloodstone",
-	"item_veil_of_discord",
-	"item_glimmer_cape",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_heart",
+	"item_blade_mail",
+	"item_armlet",
+	"item_berserkers_sabatons",
+	"item_veil_of_discord",
+	"item_bloodstone",
+	"item_glimmer_cape",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_vanguard", "item_quelling_blade" }
@@ -112,8 +117,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -174,6 +178,14 @@ function X.SkillsComplement()
 		and not Fu.CanNotUseAbility(bot)
 		and not bot:HasModifier("modifier_primal_beast_pulverize_self")
 	then
+		-- No Pulverize during Trample, except to stop an enemy's teleport or channel (#48, maintainer 2026-11-21).
+		-- mode_outpost_generic.lua holds its Trample move orders until the Pulverize cast starts.
+		local interruptTarget = X.ConsiderPulverizeInTrample()
+		if interruptTarget ~= nil then
+			bot._pulverizeHoldUntil = DotaTime() + 0.6
+			bot:Action_UseAbilityOnEntity(pulverizeAbility, interruptTarget)
+			return
+		end
 		if X.ConsiderUproar() > 0 then
 			if DotaTime() >= (bot._uproarTrampleLogAt or -999) then
 				bot._uproarTrampleLogAt = DotaTime() + 5
@@ -658,5 +670,74 @@ function X.ConsiderPulverize()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
+end
+-- During Trample only an interrupt: an enemy hero in cast range that teleports, channels or is casting a
+-- channelled ultimate. Datafeed (hero 137): Pulverize cast point 0.25, cast range 200, a 2.3s channel; Trample lasts 5.5s.
+-- A TP (3.0s, 7.42 items.txt) must have more than cast point + 0.1s left. Not when the Trample walk turns home
+-- (the same rules as mode_outpost_generic.lua's TrampleToBase: outnumbered, or hurt and weaker): he would stand
+-- 2.3s in a losing fight. [SHy-PRIMAL_BEAST] pulverize why=interrupt-in-trample target= channel= left=
+function X.ConsiderPulverizeInTrample()
+	if not Fu.CanCastAbility(pulverizeAbility) or isRetreating then
+		return nil
+	end
+	-- A Trample cast to escape always walks home (mode_outpost_generic.lua).
+	if type(bot.trample_status) == "table" and bot.trample_status[1] == "retreating" then
+		return nil
+	end
+	local allies = Fu.GetAlliesNearLoc(bot:GetLocation(), 1200)
+	local enemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
+	if #enemies > #allies + 1 or not Fu.WeAreStronger(bot, 800) and hpRatio < 0.55 or hpRatio < 0.3 then
+		return nil
+	end
+	local castRange = Fu.GetProperCastRange(false, bot, pulverizeAbility:GetCastRange())
+	local castPoint = pulverizeAbility:GetCastPoint()
+	for _, enemyHero in pairs(nearbyEnemies) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.IsInRange(bot, enemyHero, castRange)
+			and Fu.CanCastOnMagicImmune(enemyHero)
+			and Fu.CanCastOnTargetAdvanced(enemyHero)
+		then
+			local teleporting = enemyHero:HasModifier("modifier_teleporting")
+			-- An ultimate in its cast point counts only when it is a channelled one (Black Hole, Death Ward, ...).
+			local channelledUltimate = false
+			if Fu.IsCastingUltimateAbility(enemyHero) then
+				local active = enemyHero:GetCurrentActiveAbility()
+				channelledUltimate = active ~= nil and not active:IsNull() and (active:GetChannelTime() or 0) > 0
+			end
+			if teleporting or enemyHero:IsChanneling() or channelledUltimate then
+				local left = -1
+				local inTime = true
+				if teleporting then
+					left = Fu.GetModifierTime(enemyHero, "modifier_teleporting")
+					inTime = InterruptRules.LandsBeforeChannelEnds(InterruptRules.ArrivalTime(castPoint, 0), left)
+				end
+				if inTime then
+					local channel = "tp"
+					if not teleporting then
+						local active = enemyHero:GetCurrentActiveAbility()
+						channel = active ~= nil and not active:IsNull() and active:GetName() or "unknown"
+					end
+					if DotaTime() >= (bot._pulverizeTrampleLogAt or -999) then
+						bot._pulverizeTrampleLogAt = DotaTime() + 3
+						pcall(
+							print,
+							string.format(
+								"[SHy-PRIMAL_BEAST] t=%.0f pulverize why=interrupt-in-trample target=%s channel=%s left=%.2f dist=%d",
+								DotaTime(),
+								enemyHero:GetUnitName(),
+								channel,
+								left,
+								GetUnitToUnitDistance(bot, enemyHero)
+							)
+						)
+					end
+					return enemyHero
+				end
+			end
+		end
+	end
+	return nil
 end
 return X

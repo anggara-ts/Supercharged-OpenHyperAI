@@ -1,6 +1,7 @@
 -- Retreat mode. Also pulls a bot off a wisdom-shrine walk that has become dangerous.
 local Retreat = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 local bot = GetBot()
 local hpRatio, mpRatio, botName, botHealth, healthRegen, manaRegen, botLocation, botTarget
@@ -277,6 +278,67 @@ local function CountRealHeroes(radius, enemy)
 	end
 	return count
 end
+-- Retreat over evasive inside an enemy tower's range in the laning phase (#71, game 071 5:47-5:55: Largo, 58% HP, in
+-- Dire's top T1 range and hit by Phantom Assassin, stayed in Valve's evasive mode at 0.60 and died there). Under 60% HP,
+-- inside the tower's reach + 100 (LaneTowerRules) and hit there (the tower shoots it, or a hero hit it in the last
+-- 1.5s): the same 1.25 desire as OverEvasiveDesire. Held while retreat is the active mode, still in the zone and under
+-- 60% HP; once out of the zone the hold ends, so the bot is not sent home. Its own log line: the over-evasive one is
+-- muted (OHA_MUTED). [SHy-RETREAT] tower-escape start|hold, at most every 3s.
+local function TowerEscapeDesire()
+	if not Fu.IsInLaningPhase() then
+		bot._towerEscapeUntil = nil
+		return 0
+	end
+	local now = DotaTime()
+	local inZone, towerOnMe, towerName, dist, reach = false, false, "-", 0, 0
+	for _, tower in pairs(bot:GetNearbyTowers(1200, true) or {}) do
+		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
+			local okRange, rawRange = pcall(function()
+				return tower:GetAttackRange()
+			end)
+			local towerReach =
+				LaneTowerRules.Reach(okRange and rawRange or nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
+			local towerDist = GetUnitToUnitDistance(bot, tower)
+			if LaneTowerRules.InZone(towerDist, towerReach) then
+				inZone = true
+				towerOnMe = tower:GetAttackTarget() == bot
+				towerName = (string.gsub(tower:GetUnitName(), "npc_dota_", ""))
+				dist, reach = towerDist, towerReach
+				break
+			end
+		end
+	end
+	local hp = Fu.GetHP(bot)
+	local hit = towerOnMe or bot:WasRecentlyDamagedByAnyHero(1.5)
+	local holding = bot._towerEscapeUntil ~= nil and now < bot._towerEscapeUntil and activeMode == BOT_MODE_RETREAT
+	local state = LaneTowerRules.TowerEscape(activeMode == BOT_MODE_EVASIVE_MANEUVERS, holding, inZone, hp, hit)
+	if state == nil then
+		bot._towerEscapeUntil = nil
+		return 0
+	end
+	bot._towerEscapeUntil = now + 3
+	if now >= (bot._towerEscapeLogAt or -999) then
+		bot._towerEscapeLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-escape %s hp=%.2f towerOnMe=%s hit=%s enemies=%d dist=%d reach=%d tower=%s mode=%d",
+				now,
+				HeroName(),
+				state,
+				hp,
+				tostring(towerOnMe),
+				tostring(hit),
+				CountRealHeroes(1200, true),
+				math.floor(dist),
+				math.floor(reach),
+				towerName,
+				activeMode or -1
+			)
+		)
+	end
+	return BOT_DESIRE_OVERRIDE * 1.25
+end
 -- Valve's evasive mode turns this file off (tag 142). Game 037: 33 of 52 Radiant deaths ended in it,
 -- and those bots lost ground to the fountain in their last 3.5s (retreat deaths gained ~200). Low
 -- (under 40%) with enemy heroes near and outnumbered or being hit: retreat above evasive (it reads
@@ -350,6 +412,84 @@ local function JinguFightOn()
 	end
 	return true
 end
+-- The kill the creep-low rule and the hard retreat let a bot stay for: its own target (not any enemy near) dies to
+-- the next hit (Fu.IsOneAutoAttackKill: its hit, or an ally's already in range), and the bot lives until that hit
+-- lands (RetreatRules.DiesBeforeFinish). Game 064, 22:23: Alchemist at 18% HP with 5 enemy heroes on him stayed
+-- (creep-low-skip why=finish) because Fu.ShouldFinishCommittedKill is true for any enemy within ~1200 one hit
+-- kills, with no look at the bot's own HP, and he died the same second. src names the caller in the log.
+local function FinishKillExempt(src)
+	if not Fu.IsValidHero(botTarget) then
+		return false
+	end
+	local attackRange = bot:GetAttackRange() or 150
+	local dist = GetUnitToUnitDistance(bot, botTarget)
+	-- The reach Fu.ShouldFinishCommittedKill uses.
+	local targetKill = dist <= math.max(attackRange + 750, 1100) and Fu.IsOneAutoAttackKill(bot, botTarget)
+	local now = DotaTime()
+	if not targetKill then
+		-- Say when the old rule (any enemy near) would have let the bot stay. At most every 5s.
+		if hpRatio < 0.6 and now >= (bot._finishDenyLogAt or -999) and Fu.ShouldFinishCommittedKill(bot, botTarget) then
+			bot._finishDenyLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s finish-denied why=not-target src=%s hp=%.2f target=%s",
+					now,
+					HeroName(),
+					src,
+					hpRatio,
+					(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
+				)
+			)
+		end
+		return false
+	end
+	-- Until the hit lands: one attack interval, the projectile's flight, and the walk into range.
+	local hitTime = bot:GetSecondsPerAttack() or 1.7
+	local projectileSpeed = bot:GetAttackProjectileSpeed() or 0
+	if attackRange > 300 and projectileSpeed > 0 then
+		hitTime = hitTime + math.min(dist, attackRange) / projectileSpeed
+	end
+	if dist > attackRange then
+		hitTime = hitTime + (dist - attackRange) / math.max(100, bot:GetCurrentMovementSpeed() or 300)
+	end
+	hitTime = math.min(hitTime, 3.0)
+	local hitting, incoming = 0, 0
+	for _, enemyHero in pairs(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and bot:WasRecentlyDamagedByHero(enemyHero, 1.0)
+		then
+			hitting = hitting + 1
+			incoming = incoming + (enemyHero:GetEstimatedDamageToTarget(true, bot, hitTime, DAMAGE_TYPE_ALL) or 0)
+		end
+	end
+	local diesFirst, why = RetreatRules.DiesBeforeFinish(hpRatio, botHealth, hitting, incoming)
+	if diesFirst then
+		if now >= (bot._finishDenyLogAt or -999) then
+			bot._finishDenyLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s finish-denied why=%s src=%s hp=%.2f health=%d hitting=%d incoming=%d hitTime=%.1f target=%s",
+					now,
+					HeroName(),
+					why,
+					src,
+					hpRatio,
+					math.floor(botHealth or 0),
+					hitting,
+					math.floor(incoming),
+					hitTime,
+					(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
+				)
+			)
+		end
+		return false
+	end
+	return true
+end
 -- Alone / outnumbered after enemy backup: hard retreat so sticky engage cannot win.
 -- It returned 0.7 (BOT_MODE_DESIRE_ABSOLUTE) while attack sits at 0.95, so it never won a
 -- fight (game 036: 28 deaths straight out of attack mode). Below 60% HP it returns 0.98,
@@ -375,8 +515,20 @@ local function HardRetreatDesire(lastStand)
 	alliesNearby = math.max(1, alliesNearby)
 	local enemiesNearby = Fu.GetEnemyCount(bot, 1400)
 	local lastSeen = Fu.GetLastSeenEnemiesNearLoc and Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2000) or {}
+	-- Bex only (bot._bexMadOut, hero_bex.lua): enemies Mad on their own team, or turned within 2s by her Mass, are not
+	-- fighting her (game 133, 15:50).
+	local madOut = bot._bexMadOut
+	local madCount = madOut ~= nil and now - madOut.at < 1 and madOut.n or 0
+	enemiesNearby = math.max(0, enemiesNearby - madCount)
+	if madCount > 0 then
+		local kept = {}
+		for i = 1, math.max(0, #lastSeen - madCount) do
+			kept[i] = lastSeen[i]
+		end
+		lastSeen = kept
+	end
 	local pressure = math.max(enemiesNearby, #lastSeen)
-	local freeKill = Fu.ShouldFinishCommittedKill(bot, botTarget)
+	local freeKill = FinishKillExempt("hard-retreat")
 	local stronger = Fu.WeAreStronger(bot, 1400)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
@@ -458,13 +610,144 @@ local function HardRetreatDesire(lastStand)
 	end
 	return BOT_MODE_DESIRE_ABSOLUTE, 201
 end
+-- Low HP in a creep wave or under a tower, at any game time (RetreatRules.CreepLowRetreat). Game 062, 17:34: Weaver
+-- died to creeps in attack mode (0.71-0.74), 13% -> 3% in 3.5s, no enemy hero near. 0.98 like the hard retreat:
+-- attack reads up to 0.95, and BOT_MODE_DESIRE_VERYHIGH is only 0.6. Held 3s whichever mode is active (mode_hold does
+-- not hold desires above 0.9), renewed while creeps or a tower are in reach and through a TP home (game 064, 42:04:
+-- Death Prophet's TP was lost to push mode, see RetreatRules.CreepLowRetreat).
+-- byRoshan: called from the Roshan / Tormentor exemption below, where Roshan's hits count as creep hits. Game 063,
+-- 21:15 Earth Spirit and 46:03 Alchemist died to Roshan in Roshan mode: the exemption returned NONE above 20% HP, so
+-- this rule fired only at 15% / 11%, and Roshan mode called Alchemist back in between (t=2755 out at 18%, t=2758
+-- called, died t=2764). A Roshan exit holds while HP is under 35% and the bot is within 2500 of the pit (the radius
+-- of the pit-leave rule, tag 217), not only while a creep is within 700.
+local CREEP_LOW_PIT_HOLD = 2500
+local function CreepLowDesire(byRoshan)
+	local now = DotaTime()
+	if
+		bot:HasModifier("modifier_fountain_aura_buff")
+		-- Medusa's Mana Shield takes the hits while she has mana (the generic formula below reads her by mana too).
+		or botName == "npc_dota_hero_medusa" and mpRatio >= 0.3
+	then
+		bot._creepLowUntil = nil
+		bot._creepLowByRoshan = nil
+		return 0
+	end
+	local creepHit = bot:WasRecentlyDamagedByCreep(2.0)
+	local towerHit = bot:WasRecentlyDamagedByTower(2.0)
+	local holding = bot._creepLowUntil ~= nil and now < bot._creepLowUntil
+	if not creepHit and not towerHit and not holding then
+		bot._creepLowUntil = nil
+		bot._creepLowByRoshan = nil
+		return 0
+	end
+	local channeling = bot:IsChanneling()
+	local teleporting = channeling and bot:HasModifier("modifier_teleporting")
+	local creepCount = #(bot:GetNearbyCreeps(700, true) or {})
+	local towerNear = #(bot:GetNearbyTowers(900, true) or {}) > 0
+	local roshanPit = (byRoshan or bot._creepLowByRoshan) and Fu.GetCurrentRoshanLocation() or nil
+	local nearPit = roshanPit ~= nil and GetUnitToLocationDistance(bot, roshanPit) < CREEP_LOW_PIT_HOLD
+	local canFinish = not channeling and FinishKillExempt("creep-low")
+	local fire, renew = RetreatRules.CreepLowRetreat(
+		hpRatio,
+		creepHit,
+		towerHit,
+		canFinish,
+		channeling,
+		holding,
+		creepCount > 0 or towerNear or nearPit,
+		teleporting
+	)
+	if not fire then
+		if canFinish and hpRatio < RetreatRules.CREEP_LOW_HP and now >= (bot._creepLowSkipLogAt or -999) then
+			bot._creepLowSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s creep-low-skip why=finish hp=%.2f creeps=%d mode=%d",
+					now,
+					HeroName(),
+					hpRatio,
+					creepCount,
+					activeMode or -1
+				)
+			)
+		end
+		-- A channel that is not a TP (or a TP that modifier_teleporting did not show) ended a live hold: say so,
+		-- so a game without tp-keep lines tells "no TP" from "TP not detected".
+		if channeling and holding then
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s creep-low drop why=channel tp=%s hp=%.2f mode=%d",
+					now,
+					HeroName(),
+					tostring(teleporting),
+					hpRatio,
+					activeMode or -1
+				)
+			)
+		end
+		bot._creepLowUntil = nil
+		bot._creepLowByRoshan = nil
+		bot._creepLowTpLogged = nil
+		return 0
+	end
+	if renew then
+		bot._creepLowUntil = now + 3
+	end
+	if byRoshan then
+		bot._creepLowByRoshan = true
+	end
+	-- Once per TP channel: the line that shows retreat kept the TP (did the bot arrive? the next creep-low line, or
+	-- none because the fountain ended the rule).
+	if teleporting then
+		if not bot._creepLowTpLogged then
+			bot._creepLowTpLogged = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s creep-low tp-keep hp=%.2f creeps=%d tower=%s mode=%d",
+					now,
+					HeroName(),
+					hpRatio,
+					creepCount,
+					tostring(towerHit or towerNear),
+					activeMode or -1
+				)
+			)
+		end
+		return 0.98
+	end
+	bot._creepLowTpLogged = nil
+	if now >= (bot._creepLowLogAt or -999) then
+		bot._creepLowLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s creep-low %s hp=%.2f creeps=%d tower=%s mode=%d src=%s renew=%s",
+				now,
+				HeroName(),
+				holding and "hold" or "start",
+				hpRatio,
+				creepCount,
+				tostring(towerHit or towerNear),
+				activeMode or -1,
+				bot._creepLowByRoshan and "roshan" or "wave",
+				tostring(renew)
+			)
+		)
+	end
+	return 0.98
+end
 function GetDesire()
 	-- Death and respawn times, for the evasive logger; the retreat holds end with the death.
 	local now = DotaTime()
 	if not bot:IsAlive() then
 		bot._retreatDeadAt = now
+		bot._towerEscapeUntil = nil
 		bot._hardRetreatUntil = nil
 		bot._overEvasiveUntil = nil
+		bot._creepLowUntil = nil
 	end
 	if now - (bot._retreatDesireAt or -999) > 1.5 then
 		bot._retreatResumeAt = now
@@ -473,8 +756,14 @@ function GetDesire()
 		return 0
 	end
 	bot._retreatDesireAt = now
+	-- Bramble Maze probe (#310): logs what the bot API shows of an enemy Bramble Maze; nothing reads it yet.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/bramble_probe").Tick, bot)
 	retreatLine = 0
 	local desire = GetDesireHelper()
+	-- Read by hero scripts that must not start a long cast while the bot wants to run (hero_alchemist.lua: no brew;
+	-- the active mode alone misses it, game 063 t=2060: retreat 1.10 line 383 while another mode was active).
+	-- bot._retreatDesireAt (set above) says how fresh they are.
+	bot._retreatDesireNow, bot._retreatLineNow = type(desire) == "number" and desire or 0, retreatLine
 	-- Rooted: retreat can only order a move, and a rooted hero can't move. Game 040, 5:40: Outworld Destroyer,
 	-- rooted by Earthbind at 26% HP, stood still in retreat mode while Meepo hit him. With an enemy hero in reach,
 	-- step aside (low desire) so attack mode fights back; spells and items run in their own think anyway. Retreat
@@ -536,6 +825,30 @@ function GetDesire()
 			)
 		end
 	end
+	-- The creep-low window is live but another rule returned first with less than its 0.98 (game 064, 42:08: push
+	-- 0.90 won right after a creep-low hold line and the log could not say which rule let it). At most every 3s.
+	if
+		type(desire) == "number"
+		and desire < 0.98
+		and bot._creepLowUntil ~= nil
+		and now < bot._creepLowUntil
+		and now >= (bot._creepLowUnderLogAt or -999)
+	then
+		bot._creepLowUnderLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s creep-low-undercut desire=%.2f line=%d hp=%.2f mode=%d channel=%s",
+				now,
+				HeroName(),
+				desire,
+				retreatLine,
+				hpRatio or -1,
+				activeMode or -1,
+				tostring(bot:IsChanneling())
+			)
+		)
+	end
 	return desire
 end
 function GetDesireHelper()
@@ -552,13 +865,42 @@ function GetDesireHelper()
 		or bot:HasModifier("modifier_item_satanic_unholy")
 		or Fu.GetModifierTime(bot, "modifier_abaddon_borrowed_time") > 2
 		or Fu.GetModifierTime(bot, "modifier_muerta_pierce_the_veil_buff") > 2
-		or Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3
+		-- #375: not while the bot TPs home under the buff (ability_item_usage_generic.lua Usage.GraveTp): retreat stays
+		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP.
+		or (Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3 or Fu.GetModifierTime(
+			bot,
+			"modifier_oracle_false_promise_timer"
+		) > 3) and not bot:HasModifier("modifier_teleporting") and DotaTime() >= (bot._graveTpUntil or -999)
 		or JinguFightOn()
 	then
+		bot._towerEscapeUntil = nil
 		bot._hardRetreatUntil = nil
 		bot._overEvasiveUntil = nil
+		bot._creepLowUntil = nil
 		return RetreatTag(142, BOT_MODE_DESIRE_NONE)
+	end
+	if activeMode == BOT_MODE_EVASIVE_MANEUVERS or bot._towerEscapeUntil ~= nil then
+		local okEscape, towerEscape = pcall(TowerEscapeDesire)
+		if not okEscape then
+			if not bot._towerEscapeErr then
+				-- Once per bot: a broken rule must not take the retreat desire down with it.
+				bot._towerEscapeErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-RETREAT] t=%.0f %s tower-escape error=%s",
+						DotaTime(),
+						HeroName(),
+						tostring(towerEscape)
+					)
+				)
+			end
+			bot._towerEscapeUntil = nil
+			towerEscape = 0
+		end
+		if towerEscape > 0 then
+			return RetreatTag(145, towerEscape)
+		end
 	end
 	if activeMode == BOT_MODE_EVASIVE_MANEUVERS or bot._overEvasiveUntil ~= nil then
 		local overEvasive = OverEvasiveDesire()
@@ -572,7 +914,10 @@ function GetDesireHelper()
 	-- Disarmed in a fight: game 029, 29:25, Mirana, disarmed by Techies' Reactive Tazer, 46% HP,
 	-- 4 enemies near, stood idle in attack mode (0.95). 2+ enemy heroes within 1200 under 60% HP,
 	-- or 1 under 35%: retreat, above the attack mode.
-	if bot:IsDisarmed() then
+	-- Bex (#406, live match 9142687804 ~14:00): skip while The Howling Mass is up (Mass does not right-click;
+	-- Shriek self-disarms) or her intentional Shriek is tracked. Tag 143 then broke the Mass hold and steered
+	-- her to the fountain while the team was winning. Real danger / hard-retreat still apply.
+	if bot:IsDisarmed() and not bot:HasModifier("modifier_bex_howling_mass") and bot._bexShriek == nil then
 		local enemyCount = #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {})
 		local hpNow = Fu.GetHP(bot)
 		if enemyCount >= 2 and hpNow < 0.6 or enemyCount >= 1 and hpNow < 0.35 then
@@ -647,11 +992,81 @@ function GetDesireHelper()
 			return RetreatTag(211, BOT_MODE_DESIRE_MODERATE)
 		end
 	end
-	if Fu.ShouldLeaveRoshanFight(bot) then
-		local roshanPit = Fu.GetCurrentRoshanLocation()
-		if roshanPit ~= nil and GetUnitToLocationDistance(bot, roshanPit) < 2500 then
-			return RetreatTag(217, BOT_MODE_DESIRE_ABSOLUTE)
+	-- Pit leave (tag 217) only for a bot in a Roshan fight: in Roshan mode, hitting Roshan or hit by him in the last
+	-- 5s, or already sent out of this fight (RetreatRules.RoshanLeaveApplies; game 065: it fired for lane bots near
+	-- the pit and for Primal Beast after Roshan died, cutting their creep-low holds). In the fight the creep-low rule
+	-- runs first, so its 0.98 (and the src=roshan hold near the pit) is not cut to 0.70.
+	local roshanPit = Fu.GetCurrentRoshanLocation()
+	local nearPit = roshanPit ~= nil and GetUnitToLocationDistance(bot, roshanPit) < 2500
+	local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
+	local roshanSeenAlive = Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive()
+	if nearPit then
+		local attackTarget = bot:GetAttackTarget()
+		if
+			activeMode == BOT_MODE_ROSHAN
+			or attackTarget ~= nil and Fu.IsRoshan(attackTarget)
+			or roshanSeenAlive and roshanHandle:GetAttackTarget() == bot
+		then
+			bot._roshanFightAt = DotaTime()
 		end
+	end
+	if Fu.ShouldLeaveRoshanFight(bot) then
+		-- Fu.IsRoshanAlive goes by the kill time and a fixed respawn time; a Roshan seen alive counts too (he can be
+		-- back before that time runs out).
+		local roshanAlive = roshanSeenAlive or Fu.IsRoshanAlive()
+		local applies, leaveWhy = RetreatRules.RoshanLeaveApplies(
+			nearPit,
+			roshanAlive,
+			DotaTime() - (bot._roshanFightAt or -999),
+			bot._roshLeaveLatched == true
+		)
+		if not roshanAlive then
+			bot._roshLeaveLatched = nil
+		end
+		if applies then
+			local roshanLow = CreepLowDesire(true)
+			local leaveDesire = math.max(BOT_MODE_DESIRE_ABSOLUTE, roshanLow)
+			if not bot._roshLeaveLatched or DotaTime() >= (bot._roshLeaveLogAt or -999) then
+				bot._roshLeaveLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-RETREAT] t=%.0f %s rosh-leave why=%s hp=%.2f desire=%.2f creepLow=%.2f mode=%d",
+						DotaTime(),
+						HeroName(),
+						leaveWhy,
+						hpRatio,
+						leaveDesire,
+						roshanLow,
+						activeMode or -1
+					)
+				)
+			end
+			bot._roshLeaveLatched = true
+			return RetreatTag(217, leaveDesire)
+		end
+		-- On a change of reason, else every 15s (a hurt laner near the pit would repeat it).
+		if
+			leaveWhy ~= "far"
+			and (leaveWhy ~= bot._roshLeaveSkipWhy or DotaTime() >= (bot._roshLeaveSkipLogAt or -999))
+		then
+			bot._roshLeaveSkipWhy = leaveWhy
+			bot._roshLeaveSkipLogAt = DotaTime() + 15
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s rosh-leave-skip why=%s hp=%.2f dist=%d mode=%d",
+					DotaTime(),
+					HeroName(),
+					leaveWhy,
+					hpRatio,
+					math.floor(GetUnitToLocationDistance(bot, roshanPit)),
+					activeMode or -1
+				)
+			)
+		end
+	else
+		bot._roshLeaveLatched = nil
 	end
 	if
 		Fu.IsDoingRoshan(bot)
@@ -661,8 +1076,18 @@ function GetDesireHelper()
 	then
 		return RetreatTag(229, BOT_MODE_DESIRE_ABSOLUTE)
 	end
-	if (Fu.IsDoingRoshan(bot) or Fu.IsDoingTormentor(bot)) and hpRatio > 0.2 then
-		return RetreatTag(232, BOT_MODE_DESIRE_NONE)
+	if Fu.IsDoingRoshan(bot) or Fu.IsDoingTormentor(bot) then
+		-- Roshan's hits count as creep hits: the low-HP creep rule runs before the exemption (game 063, #145). Not for
+		-- Huskar (he wants to be low; the HP rewrite for him comes later, and Fu.ShouldLeaveRoshanFight skips him too).
+		if botName ~= "npc_dota_hero_huskar" then
+			local roshanLow = CreepLowDesire(true)
+			if roshanLow > 0 then
+				return RetreatTag(231, roshanLow)
+			end
+		end
+		if hpRatio > 0.2 then
+			return RetreatTag(232, BOT_MODE_DESIRE_NONE)
+		end
 	end
 	local enemiesAroundAncient = Fu.GetEnemiesAroundAncient(bot, 3200)
 	if enemiesAroundAncient > 0 then
@@ -790,6 +1215,11 @@ function GetDesireHelper()
 			end
 		end
 	end
+	-- Before tag 350 (0.6 within 4000 of the fountain, below attack), after the Huskar HP rewrite above.
+	local creepLow = CreepLowDesire()
+	if creepLow > 0 then
+		return RetreatTag(340, creepLow)
+	end
 	if bot:DistanceFromFountain() <= 4000 and not isInTeamFight then
 		if hpRatio <= 0.6 or mpRatio < 0.4 then
 			if lastStand then
@@ -893,7 +1323,7 @@ function GetDesireHelper()
 		end
 	end
 	hpRatio = Clamp(hpRatio + healthRegen * 5.0 / bot:GetMaxHealth(), 0, 1)
-	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / bot:GetMaxMana(), 0, 1)
+	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / math.max(1, bot:GetMaxMana()), 0, 1)
 	local healthScore = 0
 	if botName == "npc_dota_hero_medusa" then
 		local effectiveHealth = botHealth - bot:GetMana() * 0.98 * (2 + 0.1 * botLevel)
@@ -1109,9 +1539,17 @@ function Retreat.ShouldRun()
 			or assignedLane == LANE_MID and enemyFountainDistance < (team == TEAM_RADIANT and 9000 or 8000)
 			or assignedLane == LANE_BOT and enemyFountainDistance < (team == TEAM_RADIANT and 8700 or 11500)
 		local nearbyEnemyTowers = bot:GetNearbyTowers(950, true)
-		local isDivingTower = Fu.IsValidBuilding(nearbyEnemyTowers[1])
-			and GetUnitToUnitDistance(bot, nearbyEnemyTowers[1])
-				< (nearbyEnemyTowers[1]:GetAttackRange() or 700) + 200
+		local diveTower = nearbyEnemyTowers[1]
+		local isDivingTower = Fu.IsValidBuilding(diveTower)
+			and GetUnitToUnitDistance(bot, diveTower) < (diveTower:GetAttackRange() or 700) + 200
+		-- #12, game 087 0:26-0:31: a T2 is invulnerable while its T1 stands, so Fu.IsValidBuilding skipped it and the
+		-- tier-2 rule below never ran before the T1 fell (no `anti-dive why=tower-tier2` line in games 086 / 087).
+		-- The deep tower is read by its id instead (bots/lib/systems/deep_tower.lua), with the same reach.
+		if not isDivingTower and Fu.IsValidHero(botTarget) then
+			local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
+			diveTower = DeepTower.InReach(bot:GetLocation())
+			isDivingTower = diveTower ~= nil
+		end
 		-- Game 044, 6:00: this ran Kez (87% HP, 2 allies to 1) off a Puck at 16% HP next to Dire's T1: "deep in the
 		-- lane" alone triggered it, and "two right-clicks" ignored his spells and his allies. Now only inside the
 		-- enemy tower's reach, and not when the target dies to what we and the allies near can do in ~3s, or is
@@ -1129,10 +1567,34 @@ function Retreat.ShouldRun()
 						+ (ally:GetEstimatedDamageToTarget(true, botTarget, 3.0, DAMAGE_TYPE_ALL) or 0)
 				end
 			end
-			local tower = nearbyEnemyTowers[1]
+			local tower = diveTower
 			local towerOnUs = tower:GetAttackTarget() == bot
 			local killable = teamDamage >= botTarget:GetHealth()
 			local lowTarget = Fu.GetHP(botTarget) < 0.25 and not towerOnUs
+			-- #12, game 084 1:21-1:34 (maintainer: "just dont dive t2 early game, the damage is too big"): the
+			-- killable / low-target exceptions hold for a tier-1 tower only (bots/lib/systems/tempo_rules.lua).
+			local TempoRules = require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
+			local towerTier = TempoRules.TowerTier(tower:GetUnitName())
+			if not TempoRules.EarlyDiveAllowed(towerTier, killable, lowTarget) and (killable or lowTarget) then
+				if DotaTime() >= (bot._antiDiveLogAt or -999) then
+					bot._antiDiveLogAt = DotaTime() + 5
+					pcall(
+						print,
+						string.format(
+							"[SHy-RETREAT] t=%.0f %s anti-dive why=tower-tier2 tier=%d target=%s hp=%.2f killable=%s low=%s towerOnUs=%s",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							towerTier or 0,
+							(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
+							Fu.GetHP(botTarget),
+							tostring(killable),
+							tostring(lowTarget),
+							tostring(towerOnUs)
+						)
+					)
+				end
+				return 2.88
+			end
 			if not killable and not lowTarget then
 				if DotaTime() >= (bot._antiDiveLogAt or -999) then
 					bot._antiDiveLogAt = DotaTime() + 5
@@ -1177,7 +1639,10 @@ function Retreat.ShouldRun()
 	end
 	if (enemyAncientDistance <= 2000 or enemyFountainDistance <= 3000) and not isCommitted then
 		local nearbyAllyCreeps = bot:GetNearbyLaneCreeps(900, false)
-		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0) and #nearbyAllyCreeps < 2
+		-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+		-- take the tower's shots.
+		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0)
+			and require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, nearbyAllyCreeps) < 2
 		if towerHitWithoutCreeps or hpRatio < 0.9 then
 			local canLastHitTarget = false
 			if
@@ -1338,6 +1803,19 @@ function Retreat.ConsiderCompleteItem()
 	end
 	return 0
 end
+-- Weaver's escape Shukuchi (#161, bots/heroes/hero_weaver.lua sets _shukuchiEscape): while the invisibility lasts,
+-- retreat sits above every other mode (team roam reads up to 1.50 in game 063) so no mode orders an attack, and the
+-- rooted fight-back and the low-HP creep rules (which can hand her to attack mode) do not run. Game 063: 7 of 9
+-- escapes ended 1-2s after the cast.
+do
+	local baseGetDesire = GetDesire
+	GetDesire = function(...)
+		if bot._shukuchiEscape ~= nil and bot:IsAlive() and bot:HasModifier("modifier_weaver_shukuchi") then
+			return BOT_DESIRE_OVERRIDE * 2
+		end
+		return baseGetDesire(...)
+	end
+end
 -- Retreat is held only below 60% HP. Game 030: held at any HP it kept healthy bots running 2s after
 -- the danger was gone. Game 031, 1:20-1:37: without it Earthshaker (30-57% HP, no enemy near)
 -- flipped retreat 0.70 / laning 0.30 27 times and stood in place.
@@ -1356,6 +1834,11 @@ if SafeCall then
 		GetDesire = SafeCall(originalGetDesire, 0, "RETREAT_GetDesire")
 	end
 end
+-- #410: Huskar stays or leaves on absolute HP (bots/lib/systems/huskar_rules.lua), outside the holds above: a leave
+-- is 0.98, and in a stand / trade / kill the percentage rules (over-evasive, creep-low, the fountain line, the HP
+-- formula, a held desire) give no retreat; the hard retreat is overruled only by a stand or a kill (game 128).
+-- [SHy-HUSKAR] fight-read, [SHy-RETREAT] rule-skip.
+GetDesire = require(GetScriptDirectory() .. "/lib/systems/huskar_fight").WrapRetreat(GetDesire)
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
@@ -1368,6 +1851,18 @@ do
 	local retreatGetDesire = GetDesire
 	GetDesire = function(...)
 		local desire = retreatGetDesire(...)
+		-- #510: standing still under Rupture / in an active minefield (bots/lib/systems/hold_still.lua). Valve's retreat
+		-- Think (this file has none) would walk the bot home and no guard reaches it, so retreat steps aside meanwhile.
+		local holdStill = bot._holdStill
+		if
+			type(desire) == "number"
+			and desire > 0
+			and holdStill ~= nil
+			and holdStill.untilAt ~= nil
+			and DotaTime() < holdStill.untilAt
+		then
+			desire = BOT_MODE_DESIRE_NONE
+		end
 		if type(desire) == "number" then
 			local last = bot._retreatFinalDesire
 			if last == nil then
@@ -1376,6 +1871,8 @@ do
 			end
 			last.d, last.t = desire, DotaTime()
 		end
+		-- #375: retreating when a grave / False Promise lands decides the TP home under it (Fu.NoteSaveLanding).
+		pcall(Fu.NoteSaveLanding, bot, desire)
 		return desire
 	end
 end

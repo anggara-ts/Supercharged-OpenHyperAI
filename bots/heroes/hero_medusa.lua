@@ -15,7 +15,7 @@ local tAllAbilityBuildList = { { 2, 3, 2, 1, 2, 6, 2, 1, 1, 1, 6, 3, 3, 3, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 38,556 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 22,444 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_double_branches",
 	"item_magic_wand",
@@ -27,15 +27,16 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_skadi",
 	"item_lesser_crit",
 	"item_aghanims_shard",
-	"item_greater_crit",
 	"item_ultimate_scepter",
+	"item_greater_crit",
 	"item_ultimate_scepter_2",
-	"item_swift_blink",
 	"item_travel_boots",
 	"item_moon_shard",
+	"item_maelstrom",
+	"item_mjollnir",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 7,001 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 4,944 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_double_branches",
 	"item_enchanted_mango",
@@ -46,20 +47,19 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_power_treads",
 	"item_manta",
 	"item_butterfly",
-	"item_aghanims_shard",
 	"item_skadi",
+	"item_aghanims_shard",
 	"item_greater_crit",
 	"item_ultimate_scepter",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_moon_shard",
 	"item_maelstrom",
-	"item_mjollnir",
 	"item_travel_boots_2",
 }
 sRoleItemsBuyList["pos_4"] = sRoleItemsBuyList["pos_2"]
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_2"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 1,987 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,582 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_double_branches",
 	"item_enchanted_mango",
@@ -71,13 +71,14 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_manta",
 	"item_aghanims_shard",
 	"item_butterfly",
+	"item_lesser_crit",
 	"item_skadi",
 	"item_ultimate_scepter",
+	"item_greater_crit",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_moon_shard",
 	"item_maelstrom",
-	"item_meteor_hammer",
 	"item_mjollnir",
 	"item_travel_boots_2",
 }
@@ -89,10 +90,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "medusa_stone_gaze", kind = "none" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -158,7 +158,6 @@ function X.ConsiderGorgonGrasp()
 	-- Float: duration is 0.8/1.2/1.6/2.0 (game data); the Int read gave 0/1/1/2 and undercounted the kill damage.
 	local duration = gorgonGraspAbility:GetSpecialValueFloat("duration")
 	botTarget = Fu.GetProperTarget(bot)
-	local nearbyAllyHeroes = bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
 	local nearbyEnemyHeroes = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
 	local totalDelay = castPoint + delay
 	for _, enemyHero in pairs(nearbyEnemyHeroes) do

@@ -1,6 +1,6 @@
 -- Tidehunter: skill build, item build, and ability use for this hero.
 -- Accidental globals made file-local (#13): every bot shares one Lua state, so these were shared.
-local botTarget
+local botTarget, IsWithoutSpellShield
 local X = {}
 local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -15,7 +15,7 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sUtility = RandomInt(1, 2) == 1 and "item_lotus_orb" or "item_heavens_halberd"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 196,091 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 85,905 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_gauntlets",
@@ -26,42 +26,39 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_phase_boots",
+	"item_vladmir",
 	"item_blink",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	sUtility,
 	"item_refresher",
-	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
 	"item_consecrated_wraps",
-	"item_pipe",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 2,043 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 897 matches, built from pos 3 (85,905) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_quelling_blade",
-	"item_double_branches",
 	"item_gauntlets",
+	"item_double_branches",
+	"item_quelling_blade",
 	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_phase_boots",
 	"item_vladmir",
-	"item_desolator",
 	"item_blink",
-	"item_lesser_crit",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_greater_crit", -- was "item_great_scepter", not an item in items.txt; Daedalus fills the damage slot (pos_2 has MKB here)
-	"item_travel_boots",
+	"item_shivas_guard",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_shivas_guard",
+	"item_consecrated_wraps",
+	"item_heart",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 4,844 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 2,072 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -74,45 +71,44 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_phase_boots",
 	"item_mage_slayer",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_shivas_guard",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_vladmir",
-	"item_black_king_bar",
+	"item_desolator",
+	"item_berserkers_sabatons",
+	"item_satanic",
 	"item_moon_shard",
 }
 -- No Boots of Travel: this build's Guardian Greaves / Boots of Bearing are its one pair of boots.
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 8,417 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 5,134 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_double_branches",
-	"item_gauntlets",
+	"item_branches",
 	"item_quelling_blade",
 	"item_circlet",
+	"item_gauntlets",
 	"item_bracer",
 	"item_magic_wand",
+	"item_aghanims_shard",
 	"item_phase_boots",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_shivas_guard",
-	"item_ultimate_scepter_2",
-	"item_pipe",
-	"item_blade_mail",
 	"item_heart",
+	"item_pipe",
+	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
+	"item_mage_slayer",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 4,071 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,687 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
-	"item_blood_grenade",
 	"item_branches",
 	"item_magic_stick",
 	"item_gauntlets",
-	"item_bracer",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
@@ -121,9 +117,8 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_refresher",
 	"item_vladmir",
 	"item_pipe",
-	"item_ultimate_scepter_2",
-	"item_heart",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade", "item_satanic", "item_vladmir" }
@@ -133,10 +128,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "tidehunter_ravage", kind = "none" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -148,7 +142,6 @@ local anchorSmashAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "s
 local ravageAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "tidehunter")
 local deadInTheWaterAbility =
 	SafeAbility(bot:GetAbilityByName("tidehunter_dead_in_the_water"), "tidehunter_dead_in_the_water", "tidehunter")
-local talent3 = SafeAbility(bot:GetAbilityByName(sTalentList[3]), "sTalentList[3]", "tidehunter")
 local gushDesire, gushTarget
 local krakenShellDesire, krakenShellTarget
 local anchorSmashDesire, anchorSmashTarget
@@ -252,10 +245,9 @@ function X.ConsiderQ()
 	local radius = 600
 	local castPoint = gushAbility:GetCastPoint()
 	local manaCost = gushAbility:GetManaCost()
+	-- Includes the talent once learned: special_bonus_unique_tidehunter_2 "+90" is linked into "gush_damage"
+	-- (7.42 npc_dota_hero_tidehunter.txt); the talent's own "value" read 0 (#46).
 	local damage = gushAbility:GetSpecialValueInt("gush_damage")
-	if talent3:IsTrained() then
-		damage = damage + talent3:GetSpecialValueInt("value")
-	end
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
 	local enemiesInWideRange = Fu.GetAroundEnemyHeroList(castRange + 200)
@@ -393,7 +385,6 @@ function X.ConsiderE()
 	local damage = anchorSmashAbility:GetSpecialValueInt("attack_damage") + bot:GetAttackDamage()
 	local damageType = DAMAGE_TYPE_PHYSICAL
 	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange - 40)
-	local enemiesInWideRange = Fu.GetAroundEnemyHeroList(castRange + 200)
 	local target = nil
 	local reason = nil
 	for _, enemy in pairs(enemiesInRange) do

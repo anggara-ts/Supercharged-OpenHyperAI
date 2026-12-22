@@ -15,15 +15,15 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sUtility = RandomInt(1, 2) == 1 and "item_black_king_bar" or "item_sphere"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 230,430 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 110,887 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_circlet",
-	"item_faerie_fire",
 	"item_slippers",
-	"item_magic_wand",
+	"item_faerie_fire",
 	"item_wraith_band",
+	"item_magic_wand",
 	"item_falcon_blade",
 	"item_power_treads",
 	"item_dragon_lance",
@@ -38,60 +38,20 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 16,872 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 11,193 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_double_branches",
-	"item_circlet",
 	"item_slippers",
+	"item_circlet",
+	"item_double_branches",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_dragon_lance",
 	"item_invis_sword",
-	"item_hurricane_pike",
-	"item_butterfly",
-	sUtility,
-	"item_aghanims_shard",
-	"item_satanic",
-	"item_ultimate_scepter_2",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 2,410 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_4"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_branches",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_dragon_lance",
-	"item_invis_sword",
-	"item_hurricane_pike",
-	"item_butterfly",
-	sUtility,
-	"item_satanic",
-	"item_aghanims_shard",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 3,325 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_dragon_lance",
-	"item_aghanims_shard",
-	"item_force_staff",
-	"item_manta",
 	"item_hurricane_pike",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_butterfly",
 	sUtility,
 	"item_travel_boots",
@@ -100,12 +60,60 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 2,845 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,090 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_4"] = {
+	"item_tango",
+	"item_branches",
+	"item_slippers",
+	"item_circlet",
+	"item_faerie_fire",
+	"item_wraith_band",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_dragon_lance",
+	"item_invis_sword",
+	"item_hurricane_pike",
+	"item_ultimate_scepter",
+	"item_butterfly",
+	"item_silver_edge",
+	sUtility,
+	"item_travel_boots",
+	"item_ultimate_scepter_2",
+	"item_sange_and_yasha",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 2,240 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
+	"item_tango",
+	"item_branches",
+	"item_slippers",
+	"item_circlet",
+	"item_faerie_fire",
+	"item_wraith_band",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_aghanims_shard",
+	"item_dragon_lance",
+	"item_force_staff",
+	"item_invis_sword",
+	"item_hurricane_pike",
+	"item_ultimate_scepter",
+	"item_butterfly",
+	sUtility,
+	"item_travel_boots",
+	"item_ultimate_scepter_2",
+	"item_satanic",
+	"item_moon_shard",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,868 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
+	"item_slippers",
 	"item_double_branches",
 	"item_circlet",
-	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
@@ -136,8 +144,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -159,7 +166,6 @@ function X.SkillsComplement()
 		return
 	end
 	local context = AbilityContext.Build(bot)
-	aetherRange = context.aetherRange
 	botLevel = context.level
 	mpRatio = context.mp
 	hpRatio = context.hp
@@ -209,7 +215,6 @@ function X.ConsiderE()
 	local abilityLevel = multishotAbility:GetLevel()
 	local manaCost = multishotAbility:GetManaCost()
 	local nTargetLocation = nil
-	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange + 100, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		local target = Fu.GetProperTarget(bot)
 		if
@@ -280,6 +285,7 @@ function X.ConsiderWM()
 	local enemyList = nearbyEnemies
 	local closeEnemies = Fu.GetNearbyHeroes(bot, 500, true, BOT_MODE_NONE)
 	local target = Fu.GetProperTarget(bot)
+	local nTargetLocation = nil
 	if
 		Fu.IsGoingOnSomeone(bot)
 		and #closeEnemies == 0
@@ -411,7 +417,6 @@ function X.ConsiderQ()
 	local attackDamage = bot:GetAttackDamage() + frostArrowsAbility:GetSpecialValueInt("damage")
 	local damageType = DAMAGE_TYPE_PHYSICAL
 	local nearbyEnemyTowers = bot:GetNearbyTowers(900, true)
-	local laneCreepsInRange = bot:GetNearbyLaneCreeps(attackRange + 30, true)
 	local closeLaneCreeps = bot:GetNearbyLaneCreeps(400, true)
 	local weakestCreep = Fu.GetAttackableWeakestUnit(bot, attackRange + 30, false, true)
 	local weakestCreepHealth = 10000
@@ -603,7 +608,15 @@ function X.ConsiderGlacier()
 	end
 	local attackRange = bot:GetAttackRange()
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, attackRange, true, BOT_MODE_NONE)
-	local attackingEnemies = Fu.GetNearbyHeroes(bot, attackRange, true, BOT_MODE_ATTACK)
+	-- Enemy heroes attacking Drow. The engine filters by bot mode only for allies: an enemy query with BOT_MODE_ATTACK
+	-- printed "Attempting to call GetNearbyHeroes() on enemies when filtering by bot mode!" every think (31,602 lines in
+	-- game 190, with MudBot's Drow, which has the same upstream line) and returned nothing useful.
+	local attackingEnemies = {}
+	for _, enemyHero in ipairs(enemiesInRange or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:GetAttackTarget() == bot then
+			attackingEnemies[#attackingEnemies + 1] = enemyHero
+		end
+	end
 	botTarget = Fu.GetProperTarget(bot)
 	local nearbyAllies = Fu.GetAlliesNearLoc(bot:GetLocation(), 500)
 	-- #enemiesInRange >= 1: an ally within 500 alone cast it (any desire above 0 casts), so Glacier went out every

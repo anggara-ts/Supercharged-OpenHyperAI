@@ -12,7 +12,7 @@ local tAllAbilityBuildList = { { 1, 2, 1, 2, 1, 6, 1, 2, 2, 3, 6, 3, 3, 3, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 47,451 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 10,050 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -23,56 +23,36 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_travel_boots",
 	"item_blink",
 	"item_yasha_and_kaya",
-	"item_black_king_bar",
-	"item_shivas_guard",
-	"item_refresher",
-	"item_overwhelming_blink",
-	"item_aghanims_shard",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 1,568 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_faerie_fire",
-	"item_magic_stick",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_maelstrom",
-	"item_blink",
-	"item_travel_boots",
 	"item_lesser_crit",
 	"item_black_king_bar",
 	"item_greater_crit",
-	"item_hydras_breath",
-	"item_mjollnir",
+	"item_hurricane_pike",
 	"item_swift_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 13,605 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 908 matches, built from pos 2 (10,050) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_2"]
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 4,570 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_gauntlets",
 	"item_faerie_fire",
+	"item_gauntlets",
 	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
-	"item_soul_ring",
-	"item_boots",
+	"item_arcane_boots",
 	"item_blink",
-	"item_kaya",
 	"item_travel_boots",
-	"item_yasha_and_kaya",
+	"item_lesser_crit",
 	"item_black_king_bar",
-	"item_shivas_guard",
-	"item_refresher",
-	"item_overwhelming_blink",
+	"item_greater_crit",
+	"item_maelstrom",
+	"item_hurricane_pike",
+	"item_swift_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
@@ -81,7 +61,7 @@ sRoleItemsBuyList["pos_3"] = {
 -- Supports had the carry list (Maelstrom, Daedalus, BKB). Snapfire's most common role is pos 4
 -- (hero_pos_weights 60), so give pos 4/5 a support build like Hoodwink's. Aghanim's Scepter grants
 -- Gobble Up / Spit Out, and the Shard makes Firesnap Cookie heal and launch a Mortimer Kiss (datafeed).
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 70,579 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 25,608 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -92,17 +72,16 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_ring_of_basilius",
 	"item_arcane_boots",
 	"item_blink",
-	"item_glimmer_cape",
 	"item_force_staff",
-	"item_mekansm",
-	"item_yasha_and_kaya",
 	"item_guardian_greaves",
+	"item_greater_crit",
+	"item_cyclone",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 49,057 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 18,559 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -112,13 +91,13 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
+	"item_aghanims_shard",
 	"item_blink",
 	"item_glimmer_cape",
-	"item_force_staff",
 	"item_guardian_greaves",
+	"item_greater_crit",
 	"item_sheepstick",
-	"item_ultimate_scepter",
-	"item_aghanims_shard",
+	"item_cyclone",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
@@ -130,8 +109,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end

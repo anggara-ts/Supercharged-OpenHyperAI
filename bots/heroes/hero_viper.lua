@@ -25,28 +25,27 @@ end
 local sSphereOrLotus = RandomInt(1, 9) > 5 and "item_sphere" or "item_lotus_orb"
 local sMkbOrButterfly = RandomInt(1, 9) > 6 and "item_monkey_king_bar" or "item_butterfly"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 11,742 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 6,891 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_double_branches",
 	"item_circlet",
-	"item_faerie_fire",
+	"item_double_branches",
 	"item_slippers",
+	"item_faerie_fire",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_dragon_lance",
-	"item_manta",
 	"item_hurricane_pike",
-	"item_travel_boots",
+	sMkbOrButterfly,
 	"item_black_king_bar",
 	"item_aghanims_shard",
 	sSphereOrLotus,
-	sMkbOrButterfly,
+	"item_maelstrom",
+	"item_mjollnir",
 	"item_moon_shard",
-	"item_travel_boots_2",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 72,518 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 41,202 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -55,77 +54,77 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
-	"item_boots",
+	"item_power_treads",
 	"item_dragon_lance",
 	"item_travel_boots",
 	"item_hurricane_pike",
 	"item_ultimate_scepter",
-	sSphereOrLotus,
 	"item_black_king_bar",
 	"item_aghanims_shard",
+	sSphereOrLotus,
 	sMkbOrButterfly,
 	"item_ultimate_scepter_2",
 	"item_blink",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 47,885 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 28,442 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_circlet",
 	"item_double_branches",
-	"item_faerie_fire",
 	"item_slippers",
+	"item_faerie_fire",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_hurricane_pike",
-	"item_ultimate_scepter",
 	sSphereOrLotus,
 	"item_black_king_bar",
 	"item_aghanims_shard",
-	"item_ultimate_scepter_2",
 	"item_blade_mail",
 	"item_blink",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 12,528 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 7,486 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_circlet",
-	"item_enchanted_mango",
+	"item_magic_stick",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_rod_of_atos",
 	"item_dragon_lance",
 	"item_hurricane_pike",
 	"item_aghanims_shard",
 	sSphereOrLotus,
+	"item_rod_of_atos",
 	"item_blade_mail",
 	"item_blink",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 7,921 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 4,976 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_circlet",
 	"item_enchanted_mango",
+	"item_slippers",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_rod_of_atos",
 	"item_dragon_lance",
-	"item_force_staff",
-	"item_travel_boots",
 	"item_hurricane_pike",
-	"item_aghanims_shard",
 	sSphereOrLotus,
-	"item_blink",
+	"item_aghanims_shard",
+	"item_rod_of_atos",
 	"item_blade_mail",
+	"item_blink",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
@@ -137,8 +136,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = true
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -164,15 +162,9 @@ function X.SkillsComplement()
 	isAttacking = Fu.IsAttacking(bot)
 	mpRatio = Fu.GetMP(bot)
 	botTarget = Fu.GetProperTarget(bot)
-	if Fu.IsValidHero(botTarget) then
-		if not poisonAttackAbility:GetAutoCastState() then
-			poisonAttackAbility:ToggleAutoCast()
-		end
-	else
-		if poisonAttackAbility:GetAutoCastState() then
-			poisonAttackAbility:ToggleAutoCast()
-		end
-	end
+	-- Poison Attack's autocast is set in one place, X.ConsiderPoisonAttack. A second rule here (on for a hero
+	-- target, off otherwise) fought it: on here and off there in the same think, or the other way round at
+	-- Roshan, so the autocast flipped twice per think.
 	viperStrikeDesire, viperStrikeTarget = X.ConsiderViperStrike()
 	if viperStrikeDesire > 0 then
 		if Fu.HasPowerTreads(bot) then
@@ -212,6 +204,66 @@ function X.SkillsComplement()
 		end
 		return
 	end
+end
+-- An on-reason (engage, roshan, tormentor) keeps the autocast on until POISON_KEEP_SECONDS after the last think that
+-- had one; only then does "idle" turn it off (#118 game 106: at Roshan, 21:44-22:08 and 34:02-34:23, one think without
+-- isAttacking or in range turned it off, and it flipped on / off every 3-4 s). "low-mana" turns it off at once.
+X.POISON_KEEP_SECONDS = 4
+-- Sets Poison Attack's autocast; true when it had to flip it. [SHy-VIPER] poison-autocast on|off
+-- why=engage|roshan|tormentor|low-mana|idle kept=<seconds since the last on-reason>, at most once per 3s for "on"
+-- and once per 3s for "off" (separate throttles, so an off right after an on still prints).
+function X.SetPoisonAutocast(wanted, why)
+	local now = DotaTime()
+	if wanted then
+		bot._viperPoisonOnReasonAt = now
+	elseif why == "idle" and now - (bot._viperPoisonOnReasonAt or -999) < X.POISON_KEEP_SECONDS then
+		return false
+	end
+	if poisonAttackAbility:GetAutoCastState() == wanted then
+		return false
+	end
+	poisonAttackAbility:ToggleAutoCast()
+	local logField = wanted and "_viperAutocastOnLogAt" or "_viperAutocastOffLogAt"
+	if now >= (bot[logField] or -999) then
+		bot[logField] = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-VIPER] t=%.0f viper poison-autocast %s why=%s mp=%.2f kept=%.1f",
+				now,
+				wanted and "on" or "off",
+				why,
+				mpRatio or 0,
+				now - (bot._viperPoisonOnReasonAt or -999)
+			)
+		)
+	end
+	return true
+end
+-- Roshan / Tormentor mana band (#118, game 110 19:07-19:17): 0.25 was both the on and the off threshold, so at Roshan
+-- the autocast went on at mp 0.30, off at 0.24, on at 0.25, off at 0.23 within 10 s, a toggle order each time. Now it
+-- turns on only above POISON_MANA_ON and off only below POISON_MANA_OFF; in between it keeps its state (an autocast
+-- that is on renews its on-reason, so "idle" does not turn it off either).
+X.POISON_MANA_ON = 0.35
+X.POISON_MANA_OFF = 0.25
+-- Sets the autocast for an on-reason that drains mana (roshan, tormentor); true when it flipped it.
+-- [SHy-VIPER] poison-autocast hold why=mana-band at=<why> mp= : off and inside the band, so not turned on (once per 10 s).
+function X.SetPoisonAutocastByMana(why, mp)
+	if mp < X.POISON_MANA_OFF then
+		return X.SetPoisonAutocast(false, "low-mana")
+	end
+	if mp > X.POISON_MANA_ON or poisonAttackAbility:GetAutoCastState() then
+		return X.SetPoisonAutocast(true, why)
+	end
+	local now = DotaTime()
+	if now >= (bot._viperPoisonBandLogAt or -999) then
+		bot._viperPoisonBandLogAt = now + 10
+		pcall(
+			print,
+			string.format("[SHy-VIPER] t=%.0f viper poison-autocast hold why=mana-band at=%s mp=%.2f", now, why, mp)
+		)
+	end
+	return false
 end
 function X.ConsiderPoisonAttack()
 	if not poisonAttackAbility:IsFullyCastable() then
@@ -274,12 +326,10 @@ function X.ConsiderPoisonAttack()
 					> viperStrikeAbility:GetManaCost()
 			then
 				if Fu.IsInRange(bot, botTarget, attackRange) and not botTarget:IsAttackImmune() then
-					if not poisonAttackAbility:GetAutoCastState() then
-						poisonAttackAbility:ToggleAutoCast()
+					if X.SetPoisonAutocast(true, "engage") then
 						return BOT_ACTION_DESIRE_HIGH, nil
-					else
-						return BOT_ACTION_DESIRE_NONE, nil
 					end
+					return BOT_ACTION_DESIRE_NONE, nil
 				end
 				if Fu.IsInRange(bot, botTarget, castRange) and not Fu.IsInRange(bot, botTarget, attackRange) then
 					return BOT_ACTION_DESIRE_HIGH, botTarget
@@ -299,32 +349,22 @@ function X.ConsiderPoisonAttack()
 			return BOT_ACTION_DESIRE_HIGH, nearbyEnemies[1]
 		end
 	end
+	-- Roshan / Tormentor: within attack range + 100 (Viper's base attack range is 575, Valve datafeed hero_id 47; the
+	-- old 500 was under it, so a hit from full range read as out of range).
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
-			if not poisonAttackAbility:GetAutoCastState() and mpRatio > 0.25 then
-				poisonAttackAbility:ToggleAutoCast()
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
+			if X.SetPoisonAutocastByMana("roshan", mpRatio) then
 				return BOT_ACTION_DESIRE_HIGH, nil
-			else
-				if poisonAttackAbility:GetAutoCastState() and mpRatio < 0.25 then
-					poisonAttackAbility:ToggleAutoCast()
-					return BOT_ACTION_DESIRE_HIGH, nil
-				end
-				return BOT_ACTION_DESIRE_NONE, nil
 			end
+			return BOT_ACTION_DESIRE_NONE, nil
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
-		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
-			if not poisonAttackAbility:GetAutoCastState() and mpRatio > 0.25 then
-				poisonAttackAbility:ToggleAutoCast()
+		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
+			if X.SetPoisonAutocastByMana("tormentor", mpRatio) then
 				return BOT_ACTION_DESIRE_HIGH, nil
-			else
-				if poisonAttackAbility:GetAutoCastState() and mpRatio < 0.25 then
-					poisonAttackAbility:ToggleAutoCast()
-					return BOT_ACTION_DESIRE_HIGH, nil
-				end
-				return BOT_ACTION_DESIRE_NONE, nil
 			end
+			return BOT_ACTION_DESIRE_NONE, nil
 		end
 	end
 	local nearbyAllies = Fu.GetNearbyHeroes(bot, castRange, false, BOT_MODE_NONE)
@@ -353,9 +393,7 @@ function X.ConsiderPoisonAttack()
 			end
 		end
 	end
-	if poisonAttackAbility:GetAutoCastState() then
-		poisonAttackAbility:ToggleAutoCast()
-	end
+	X.SetPoisonAutocast(false, "idle")
 	return BOT_ACTION_DESIRE_NONE, nil
 end
 function X.ConsiderNetherToxin()

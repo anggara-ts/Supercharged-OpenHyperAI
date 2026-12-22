@@ -26,70 +26,62 @@ else
 end
 local sUtility = RandomInt(1, 2) == 1 and "item_crimson_guard" or "item_heavens_halberd"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 1,352 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 754 matches, built from pos 3 (1,855) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
 	"item_magic_wand",
 	"item_phase_boots",
-	"item_desolator",
 	"item_orchid",
+	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_basher",
+	"item_ancient_janggo",
+	"item_bloodthorn",
 	"item_butterfly",
-	"item_travel_boots",
-	"item_abyssal_blade",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 3,270 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,597 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_magic_wand",
 	"item_phase_boots",
-	"item_desolator",
+	"item_orchid",
 	"item_ultimate_scepter",
-	"item_soul_booster",
 	"item_black_king_bar",
+	"item_bloodthorn",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_phylactery",
 	"item_basher",
 	"item_abyssal_blade",
-	"item_octarine_core",
-	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_monkey_king_bar",
+	"item_phylactery",
+	"item_aghanims_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 2,967 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,855 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_orchid",
 	"item_ultimate_scepter",
 	sUtility,
-	"item_butterfly",
-	"item_ultimate_scepter_2",
-	"item_phylactery",
+	"item_ancient_janggo",
 	"item_bloodthorn",
-	"item_soul_booster",
+	"item_butterfly",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 89,428 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 36,619 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -97,20 +89,19 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_wind_lace",
 	"item_magic_wand",
 	"item_tranquil_boots",
-	"item_urn_of_shadows",
 	"item_ancient_janggo",
 	"item_spirit_vessel",
 	"item_cyclone",
 	"item_boots_of_bearing",
 	"item_sheepstick",
+	"item_force_staff",
 	"item_pipe",
-	"item_phylactery",
 	"item_wind_waker",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 22,394 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 10,580 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -120,12 +111,11 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_tranquil_boots",
 	"item_ancient_janggo",
 	"item_spirit_vessel",
-	"item_cyclone",
+	"item_ultimate_scepter",
 	"item_boots_of_bearing",
 	"item_sheepstick",
-	"item_phylactery",
-	"item_pipe",
-	"item_wind_waker",
+	"item_lotus_orb",
+	"item_force_staff",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
@@ -147,8 +137,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -158,13 +147,11 @@ local shadowWalkAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sA
 local friendlyShadowAbility =
 	SafeAbility(bot:GetAbilityByName("bounty_hunter_wind_walk_ally"), "bounty_hunter_wind_walk_ally", "bounty_hunter")
 local trackAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "bounty_hunter")
-local talent3 = SafeAbility(bot:GetAbilityByName(sTalentList[3]), "sTalentList[3]", "bounty_hunter")
 local shurikenTossDesire, shurikenTossTarget
 local shadowWalkDesire
 local friendlyShadowDesire, friendlyShadowTarget
 local trackDesire, trackTarget
 local aetherRange = 0
-local bonusShurikenDamage = 0
 local botLevel, mpRatio, hpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
 	if Fu.CanNotUseAbility(bot) then
@@ -178,9 +165,6 @@ function X.SkillsComplement()
 	botTarget = abilityContext.target
 	nearbyEnemies = abilityContext.enemies
 	nearbyAllies = abilityContext.allies
-	if talent3:IsTrained() then
-		bonusShurikenDamage = talent3:GetSpecialValueInt("value")
-	end
 	shadowWalkDesire = X.ConsiderE()
 	if shadowWalkDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
@@ -214,9 +198,11 @@ function X.ConsiderQ()
 	local castRange = shurikenTossAbility:GetCastRange() + aetherRange
 	local castPoint = shurikenTossAbility:GetCastPoint()
 	local manaCost = shurikenTossAbility:GetManaCost()
-	local damage = shurikenTossAbility:GetSpecialValueInt("bonus_damage") + bonusShurikenDamage
+	-- "bonus_damage" includes the Shuriken talent once learned: special_bonus_unique_bounty_hunter_2 "+160" is
+	-- linked into it (7.42 npc_dota_hero_bounty_hunter.txt). The old read added talent 3 (Shadow Walk damage
+	-- reduction) by its "value", which read 0 (#46).
+	local damage = shurikenTossAbility:GetSpecialValueInt("bonus_damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
 	local castTarget = nil
 	local bounceRadius = shurikenTossAbility:GetSpecialValueInt("bounce_aoe")
 	local nearbyUnits = Fu.GetAroundBotUnitList(bot, castRange + 100, true)

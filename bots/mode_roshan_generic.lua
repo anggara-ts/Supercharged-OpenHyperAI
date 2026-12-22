@@ -14,6 +14,7 @@ end
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
+local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
 local isRoshanAlive = false
 Fu.Utils.GameStates = Fu.Utils.GameStates or {}
@@ -55,7 +56,8 @@ local function AdjustDesireForHealth(desire)
 		nextDipAllowedAt = DotaTime() + dipCooldown
 	end
 	bot._roshDipActive = DotaTime() < dipUntil
-	if isRoshanHurt and (bot._roshDipActive or isNearRoshan) then
+	-- A rotating hitter (#404, roshan_rotate.lua) stays in the take while it stands out of Roshan's reach.
+	if isRoshanHurt and (bot._roshDipActive or isNearRoshan or DotaTime() < (bot._roshRotateUntil or -999)) then
 		return math.max(desire, BOT_MODE_DESIRE_HIGH)
 	end
 	return desire
@@ -115,7 +117,10 @@ function GetDesire()
 	local final = AdjustDesireForHealth(rawDesire)
 	-- A live gather has to beat farm and a one-kill push. VERYHIGH in this engine is ~0.6,
 	-- so clamping the call there is why the rest of the team never leaves the lane.
-	if gatherCall and final >= 0.9 then
+	if type(gatherCall) == "number" then
+		-- A human's Roshan order (#222): its own desire, cut as much as the health check above cut the raw one (0: leave).
+		final = rawDesire > 0 and gatherCall * math.max(0, math.min(1, final / rawDesire)) or 0
+	elseif gatherCall and final >= 0.9 then
 		final = 0.96
 	else
 		final = Clamp(final, 0, BOT_MODE_DESIRE_VERYHIGH)
@@ -178,6 +183,8 @@ local ACK_GRACE = 4
 -- welcome but not waited for: it is neither required nor counted as still walking, so the group
 -- that already gathered does not hold for it (it used to, up to the 40s cap).
 local function RoshanGather(pit, callAge, ackSet)
+	-- #404 (game 131 28:35): the grouped ring, shared with the team commit and the wait-camp limit.
+	local ring = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules").GROUP_RING
 	ackSet = ackSet or {}
 	local grouped, pending, required = 0, 0, 0
 	local declined = {}
@@ -190,10 +197,10 @@ local function RoshanGather(pit, callAge, ackSet)
 			local acked = ally == bot or (ally:IsBot() and AllyActiveMode(ally) == BOT_MODE_ROSHAN)
 			local inGrace = (callAge or 0) < ACK_GRACE
 			local pid = ally:GetPlayerID()
-			if inGrace and (acked or dist <= 1800) then
+			if inGrace and (acked or dist <= ring) then
 				ackSet[pid] = true
 			end
-			if dist <= 1800 then
+			if dist <= ring then
 				grouped = grouped + 1
 				required = required + 1
 				coming[#coming + 1] = ally
@@ -322,6 +329,18 @@ local function FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
 		return false, string.format("enemies3(missing=%d)", missing)
 	end
 	return true, "ok"
+end
+-- Roshan window call (#12, bots/lib/systems/roshan_window.lua): in an even late game with all of ours alive the team
+-- takes Roshan at equal numbers. Every numbers check (the safety check, the fit, the running call) goes through here.
+do
+	local RoshanWindow = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	local freshTakeNumbersBase = FreshTakeNumbers
+	FreshTakeNumbers = function(alliesAlive, enemiesAlive, missing)
+		if RoshanWindow.EvenTakeOk(alliesAlive, enemiesAlive) then
+			return true, "rosh-window"
+		end
+		return freshTakeNumbersBase(alliesAlive, enemiesAlive, missing)
+	end
 end
 -- Safe to start/continue Roshan: numbers + pit not contested. Returns ok, why.
 local function IsRoshanEngageSafe(roshanLocation, finishing)
@@ -500,6 +519,28 @@ function GetDesireHelper()
 	if Fu.GetEnemiesAroundAncient(bot, 2000) > 2 or Fu.GetHP(GetAncient(bot:GetTeam())) < 0.6 then
 		return Ret(BOT_MODE_DESIRE_NONE, "base-threat")
 	end
+	-- The human's Roshan call (#222, bots/lib/systems/human_orders.lua). A Roshan ping the team agreed with (the request
+	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit, as
+	-- before; an insisted ping or `!rosh` goes anyway. Before the early-game and window checks below.
+	-- Its desire is the order's (HumanOrders.RoshCalled: a request 0.75, a forced call 0.97, above the team's own gather
+	-- at 0.96; game 078), passed as the call so GetDesire does not clamp it to VERYHIGH (0.6), as it did to the 0.95
+	-- this returned before.
+	local roshCall, roshOrderDesire = false, nil
+	-- A human call also counts while Roshan may be up (8-11 min after his death), not only after the 11 minutes
+	-- Fu.IsRoshanAlive waits (game 082).
+	if isRoshanAlive or HumanOrders.RoshanMaybeUp() then
+		roshCall, roshOrderDesire = HumanOrders.RoshCalled(bot)
+	end
+	if roshCall == "order" or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false) then
+		return Ret(0.95, roshCall, roshOrderDesire)
+	end
+	-- The wave watch picked this bot out of the gather for an enemy wave walking to our T1/T2 (#333, game 100 t=1564-1597:
+	-- five Radiant bots gathered for Roshan while the top T2 took the wave alone). It picks one only before the take
+	-- and while the rest still make the gather's minimum (WaveWatch.Rules.RoshanSpare). A human's call above still wins.
+	-- Shows as [SHy-ROSH] ... why=wave-claim.
+	if require(GetScriptDirectory() .. "/lib/systems/wave_watch").HeldBy(bot) ~= nil then
+		return Ret(BOT_MODE_DESIRE_NONE, "wave-claim")
+	end
 	local alliesInPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
 	local roshLow = Fu.Utils.IsValidUnit(roshan) and (roshan:GetHealth() / roshan:GetMaxHealth()) < 0.8
 	-- Early game: no fresh pit. Only stay if Roshan is already low and allies are in it.
@@ -535,8 +576,14 @@ function GetDesireHelper()
 	-- while 3+ allies are in the pit, 2+ are hitting Roshan and no enemy hero is seen near it.
 	if committedNow and alliesInPit >= 3 and Fu.Utils.IsValidUnit(roshan) then
 		local hitting = 0
+		local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
 		for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
-			if allyHero ~= nil and allyHero:IsAlive() and allyHero:GetAttackTarget() == roshan then
+			-- A hitter rotating out of Roshan's reach still counts for a few seconds (#404, roshan_rotate.lua).
+			if
+				allyHero ~= nil
+				and allyHero:IsAlive()
+				and (allyHero:GetAttackTarget() == roshan or RoshanRotate.RecentlyOut(allyHero))
+			then
 				hitting = hitting + 1
 			end
 		end
@@ -624,12 +671,8 @@ function GetDesireHelper()
 		if DotaTime() < humanInviteCooldownUntil then
 			return Ret(BOT_ACTION_DESIRE_NONE, "human-cooldown")
 		end
-		local humanPlayer, ping = Fu.GetHumanPing()
-		local isPingAtRoshan = humanPlayer ~= nil
-			and ping ~= nil
-			and ping.normal_ping
-			and Fu.GetDistance(ping.location, Fu.GetCurrentRoshanLocation()) < 600
-			and DotaTime() < ping.time + 5.0
+		-- A Roshan ping the team agreed with, an insisted one or `!rosh` (#222, bots/lib/systems/human_orders.lua).
+		local isPingAtRoshan = HumanOrders.RoshCalled(bot)
 		if not isPingAtRoshan then
 			-- Soft invite without shouting: quiet staging desire only while safe.
 			-- Old behavior announced then dropped after 15s — looked like false invites.
@@ -655,21 +698,6 @@ function GetDesireHelper()
 		end
 	end
 	if isRoshanAlive and hasEnoughDps then
-		local humanPlayer, ping = Fu.GetHumanPing()
-		if humanPlayer ~= nil and DotaTime() > 5.0 then
-			if
-				ping ~= nil
-				and ping.normal_ping
-				and GetUnitToLocationDistance(humanPlayer, roshanLocation) < 4500
-				and Fu.GetDistance(ping.location, roshanLocation) < 600
-				and DotaTime() < ping.time + 5.0
-			then
-				if IsRoshanEngageSafe(roshanLocation, false) then
-					return Ret(0.95, "ping")
-				end
-				return Ret(BOT_MODE_DESIRE_NONE, "ping-unsafe")
-			end
-		end
 		if DotaTime() < (Fu.IsModeTurbo() and 15 * 60 or 20 * 60) and not killRosh then
 			return Ret(BOT_MODE_DESIRE_NONE, "too-early-no-kill")
 		end
@@ -722,12 +750,22 @@ function Think()
 		bot:Action_MoveToLocation(dipLocation)
 		return
 	end
+	-- Rotate (#404, game 132): a hurt hitter Roshan is hitting stands out of his reach for a few seconds, then comes
+	-- back to hit when he has turned to someone else ([SHy-ROSH] rosh-rotate ... out=yes).
+	local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+	if DotaTime() < (bot._roshRotateUntil or -999) then
+		bot:Action_MoveToLocation(RoshanRotate.Spot(Fu, roshanLocation, roshan))
+		return
+	end
 	if not Fu.Utils.IsValidUnit(roshan) then
 		FindRoshan()
 	end
 	local distanceToPit = GetUnitToLocationDistance(bot, roshanLocation)
 	local isInPit = distanceToPit <= pitAttackDistance
 	local finishing = Fu.Utils.IsValidUnit(roshan) and Fu.GetHP(roshan) < 0.9
+	-- Roshan unseen after a low reading (all hitters stepped out, game 135 t=1990): still finishing, not a new take.
+	local keepTake = RoshanRotate.KeepTake(Fu, bot, roshan, roshanLocation)
+	finishing = finishing or keepTake
 	local safe = IsRoshanEngageSafe(roshanLocation, finishing)
 	local function MoveToPit()
 		bot:Action_MoveToLocation(roshanLocation)
@@ -748,7 +786,9 @@ function Think()
 		end
 	end
 	-- Fight is already going with a group in the pit. Join it.
-	if finishing and pitCount >= 2 and safe then
+	-- A hitter that stepped out of Roshan's reach (rotate or step-out) still counts for RoshanRotateRules.GRACE seconds
+	-- (#404, game 132).
+	if finishing and safe and pitCount + RoshanRotate.SteppedOut(Fu, roshanLocation) >= 2 then
 		AttackRoshanOrMove()
 		return
 	end
@@ -843,7 +883,7 @@ function Think()
 		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet)
 	local elapsed = now - bot._roshGatherAt
 	-- Nobody else acked: drop the call (no solo Roshan) and do not re-call for 30s.
-	if elapsed >= ACK_GRACE and required < 2 then
+	if elapsed >= ACK_GRACE and required < 2 and not keepTake then
 		if now >= (bot._roshNoAckUntil or -999) then
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
@@ -856,6 +896,7 @@ function Think()
 	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
 	if
 		elapsed >= ACK_GRACE
+		and not keepTake
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
@@ -870,6 +911,15 @@ function Think()
 	local othersWalking = pending > 1800
 	local minimum = math.min(GatherMinimum(), math.max(required, 1))
 	local full = required > 0 and grouped >= required
+	-- A team-mate's commit pulls this bot in too (#404, game 131 28:35): [SHy-ROSH] commit by=team.
+	require(GetScriptDirectory() .. "/lib/systems/roshan_team_commit").Sync(
+		bot,
+		roshanLocation,
+		safe,
+		grouped,
+		required,
+		RoshLog
+	)
 	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
 	-- A short wait lets allies switch into the call. After that, the minimum group goes
 	-- in as soon as nobody else is still walking. The old flat 22s wait was where kill
@@ -916,6 +966,133 @@ function Think()
 			#declined > 0 and table.concat(declined, ",") or "-"
 		)
 	end
+	-- While the gather waits, clear a nearby camp (Think-side only; do not raise farm desire).
+	-- #229 game 108 ~20:30: Radiant idled at the pit with gather 3/4. Shared GatherCamp helpers
+	-- (same radius / empty marks push GatherAct can reuse). Log: [SHy-ROSH] wait-camp.
+	-- Own block above the move-to-rally path so that path stays as on main and merges with other Roshan PRs.
+	if not ready then
+		bot._roshCommitUntil = nil
+		do
+			local GatherCampRules = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules")
+			local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
+			-- #404 (game 121 live, 76:52): while the group is short the bots hold outside the pit, 1,700-2,600 from
+			-- it, never within AT_WAIT of the rally, so the rule said "walking" and no camp was cleared. A bot that
+			-- stands still near the pit while grouped < minimum is waiting too (GatherCampRules.Waiting); moved is
+			-- sampled about once a second.
+			local pitDist = GetUnitToLocationDistance(bot, roshanLocation)
+			local stillAt = bot._roshStillAt
+			if stillAt == nil or now < stillAt or now - stillAt >= 1 then
+				bot._roshMoved = nil
+				if stillAt ~= nil and now >= stillAt and now - stillAt <= 2 and bot._roshStillPos ~= nil then
+					bot._roshMoved = GetUnitToLocationDistance(bot, bot._roshStillPos)
+				end
+				bot._roshStillAt = now
+				bot._roshStillPos = bot:GetLocation()
+			end
+			local atWait, waitWhy = GatherCampRules.Waiting({
+				rallyDist = GetUnitToLocationDistance(bot, rally),
+				pitDist = pitDist,
+				moved = bot._roshMoved,
+				grouped = grouped,
+				minimum = minimum,
+			})
+			local alreadyClearing = GatherCamp.AlreadyClearing(bot)
+			-- The camp is picked around where the bot waits or the pit, never past the group ring. The wait spot belongs to
+			-- this gather and moves to wherever the bot stands still without a camp (bounded by the ring).
+			if atWait and not alreadyClearing then
+				bot._roshWaitSpot = waitWhy == "rally" and rally or bot:GetLocation()
+				bot._roshWaitSpotKey = bot._roshGatherAt
+			end
+			local clear, clearWhy = GatherCampRules.ShouldClear({
+				ready = false,
+				safe = safe,
+				atWait = atWait,
+				alreadyClearing = alreadyClearing,
+			})
+			local skipWhy = clear and "no-camp" or clearWhy
+			local campWhy = nil
+			if clear then
+				local waitSpot = rally
+				if bot._roshWaitSpotKey == bot._roshGatherAt and bot._roshWaitSpot ~= nil then
+					waitSpot = bot._roshWaitSpot
+				end
+				local camp
+				camp, campWhy = GatherCamp.Pick(bot, waitSpot, roshanLocation)
+				if camp ~= nil then
+					campWhy = { key = camp.key, reject = "found-empty" }
+				end
+				if camp ~= nil and GatherCamp.Think(bot, camp) then
+					if now >= (bot._roshWaitCampLogAt or -999) then
+						bot._roshWaitCampLogAt = now + 5
+						RoshLog(
+							"wait-camp camp=%s dist=%d grouped=%d/%d why=%s at=%s pitDist=%d",
+							camp.key,
+							math.floor(GetUnitToLocationDistance(bot, camp.location)),
+							grouped,
+							minimum,
+							clearWhy,
+							alreadyClearing and "clearing" or waitWhy,
+							math.floor(pitDist)
+						)
+					end
+					if elapsed < 2 then
+						local myId = bot:GetPlayerID()
+						local caller = true
+						local players = GetTeamPlayers(GetTeam())
+						for wasRoshanAlive = 1, #players do
+							local ally = GetTeamMember(wasRoshanAlive)
+							if
+								ally ~= nil
+								and ally ~= bot
+								and ally:IsAlive()
+								and not ally:IsIllusion()
+								and AllyActiveMode(ally) == BOT_MODE_ROSHAN
+								and ally:GetPlayerID() < myId
+							then
+								caller = false
+								break
+							end
+						end
+						if caller then
+							Fu.ModeAnnounce(bot, "say_roshan", 20, true)
+						end
+					end
+					return
+				end
+			end
+			-- Why no camp, once per gather, reason and reject (a walking bot only once it is near the pit). Pick re-runs
+			-- every PICK_CACHE seconds while the bot waits, so a camp that qualifies later is still taken (wait-camp).
+			-- #404 (game 131 27:31): no-camp did not say which filter rejected the camp Huskar and Dazzle then cleared.
+			if skipWhy ~= "walking" or pitDist <= GatherCampRules.HOLD_RANGE then
+				local skipKey = bot._roshGatherAt or now
+				if bot._roshCampSkipKey ~= skipKey then
+					bot._roshCampSkipKey = skipKey
+					bot._roshCampSkipSeen = {}
+				end
+				local reject = campWhy ~= nil and campWhy.reject or "-"
+				local seenKey = skipWhy .. "/" .. reject
+				if not bot._roshCampSkipSeen[seenKey] then
+					bot._roshCampSkipSeen[seenKey] = true
+					local campDist = campWhy ~= nil and campWhy.campDist or nil
+					local campPitDist = campWhy ~= nil and campWhy.pitDist or nil
+					local emptyLeft = campWhy ~= nil and campWhy.emptyLeft or nil
+					RoshLog(
+						"wait-camp-skip why=%s dist=%d moved=%s grouped=%d/%d nearest=%s campDist=%s pitDist=%s reject=%s emptyLeft=%s",
+						skipWhy,
+						math.floor(pitDist),
+						bot._roshMoved ~= nil and string.format("%.0f", bot._roshMoved) or "-",
+						grouped,
+						minimum,
+						campWhy ~= nil and tostring(campWhy.key or "-") or "-",
+						campDist ~= nil and string.format("%.0f", campDist) or "-",
+						campPitDist ~= nil and string.format("%.0f", campPitDist) or "-",
+						reject,
+						emptyLeft ~= nil and emptyLeft > 0 and string.format("%.0f", emptyLeft) or "-"
+					)
+				end
+			end
+		end
+	end
 	if not ready then
 		bot._roshCommitUntil = nil
 		if GetUnitToLocationDistance(bot, rally) > 50 then
@@ -942,7 +1119,7 @@ function Think()
 				end
 			end
 			if caller then
-				Fu.ModeAnnounce(bot, "say_roshan", 20)
+				Fu.ModeAnnounce(bot, "say_roshan", 20, true)
 			end
 		end
 		return
@@ -991,6 +1168,32 @@ do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
 	GetDesire = Perf.Wrap("roshan.GetDesire", GetDesire)
 	Think = Perf.Wrap("roshan.Think", Think)
+end
+-- Strength push (#12, bots/lib/systems/strength_push.lua): while a strength push waits for the Aegis (Roshan first),
+-- the Roshan desire of its bots is raised when the mode passed its safety checks but would not call the take itself.
+-- Log [SHy-ROSH] strength-boost.
+do
+	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local roshanGetDesire = GetDesire
+	GetDesire = function(...)
+		return StrengthPush.RoshanDesire(bot, roshanGetDesire(...))
+	end
+end
+-- Roshan window (#12, bots/lib/systems/roshan_window.lua): the pit peek in the respawn window (its own desire and
+-- walk, before the gather logic) and the even late-game call raised to gather strength.
+-- Logs [SHy-ROSH] rosh-peek, rosh-window.
+do
+	local RoshanWindow = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	local roshanGetDesire, roshanThink = GetDesire, Think
+	GetDesire = function(...)
+		return RoshanWindow.Desire(bot, roshanGetDesire(...))
+	end
+	Think = function(...)
+		if RoshanWindow.Think(bot) then
+			return
+		end
+		return roshanThink(...)
+	end
 end
 -- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
 -- last, so it is the outermost wrapper and its lines bracket everything the engine calls.

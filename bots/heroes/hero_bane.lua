@@ -13,7 +13,7 @@ local tAllAbilityBuildList = { { 2, 3, 2, 3, 2, 6, 2, 3, 3, 1, 6, 1, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 95 matches, built from pos 2 (2,421) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 116 matches, built from pos 2 (1,566) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -22,18 +22,20 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_boots",
+	"item_arcane_boots",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_blink",
+	"item_ultimate_scepter",
+	"item_invis_sword",
 	"item_travel_boots",
 	"item_octarine_core",
 	"item_ultimate_scepter_2",
-	"item_soul_booster",
-	"item_refresher",
-	"item_yasha_and_kaya",
+	"item_meteor_hammer",
+	"item_caduceus",
+	"item_silver_edge",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,421 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,566 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -42,20 +44,22 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_boots",
+	"item_arcane_boots",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_blink",
+	"item_ultimate_scepter",
+	"item_invis_sword",
 	"item_travel_boots",
 	"item_octarine_core",
 	"item_ultimate_scepter_2",
-	"item_soul_booster",
-	"item_refresher",
-	"item_yasha_and_kaya",
+	"item_meteor_hammer",
+	"item_caduceus",
+	"item_silver_edge",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3 has 291 matches, built from pos 2 (2,421) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3 has 297 matches, built from pos 2 (1,566) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_2"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 15,327 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 10,114 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -67,13 +71,13 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aether_lens",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_force_staff",
 	"item_ultimate_scepter_2",
 	"item_aeon_disk",
-	"item_force_staff",
 	"item_soul_booster",
 	"item_refresher",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 25,365 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 14,709 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -82,15 +86,14 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_faerie_fire",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_aether_lens",
+	"item_blink",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_ultimate_scepter_2",
-	"item_aeon_disk",
 	"item_force_staff",
+	"item_aeon_disk",
 	"item_refresher",
-	"item_mystic_staff",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_circlet", "item_magic_wand" }
@@ -100,8 +103,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -475,7 +477,6 @@ function X.ConsiderQ()
 	local damage = 0
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
-	local enemiesInRangeWide = Fu.GetAroundEnemyHeroList(castRange + 200)
 	local castTarget = nil
 	local castReason = nil
 	if Fu.IsGoingOnSomeone(bot) then
@@ -518,7 +519,6 @@ function X.ConsiderR()
 	local manaCost = fiendsGripAbility:GetManaCost()
 	local damage = fiendsGripAbility:GetSpecialValueInt("fiend_grip_damage") * 6
 	local damageType = DAMAGE_TYPE_PURE
-	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
 	local enemiesInRangeWide = Fu.GetAroundEnemyHeroList(castRange + 200)
 	local castTarget = nil
 	local castReason = nil

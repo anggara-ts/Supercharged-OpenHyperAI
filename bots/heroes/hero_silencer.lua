@@ -35,13 +35,33 @@ if sRole == "pos_5" then
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 30,187 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 24,064 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_mantle",
 	"item_circlet",
 	"item_double_branches",
+	"item_mantle",
 	"item_faerie_fire",
+	"item_null_talisman",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_witch_blade",
+	"item_force_staff",
+	"item_aghanims_shard",
+	"item_hurricane_pike",
+	"item_black_king_bar",
+	"item_devastator",
+	"item_ultimate_scepter_2",
+	"item_moon_shard",
+	"item_silver_edge",
+	"item_blink",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 3,212 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_circlet",
+	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
@@ -50,100 +70,73 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_dragon_lance",
 	"item_aghanims_shard",
 	"item_hurricane_pike",
+	"item_black_king_bar",
+	"item_devastator",
+	"item_travel_boots",
+	"item_silver_edge",
+	"item_moon_shard",
+	"item_orchid",
+	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 2,859 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = {
+	"item_tango",
+	"item_circlet",
+	"item_double_branches",
+	"item_mantle",
+	"item_null_talisman",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_witch_blade",
+	"item_aghanims_shard",
+	"item_hurricane_pike",
 	"item_invis_sword",
-	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_devastator",
 	"item_ultimate_scepter_2",
-	"item_silver_edge",
 	"item_sphere",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 3,096 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 57,033 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_circlet",
-	"item_double_branches",
+	"item_blood_grenade",
+	"item_branches",
 	"item_mantle",
+	"item_magic_stick",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_witch_blade",
-	"item_hurricane_pike",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_devastator",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_silver_edge",
-	"item_refresher",
-	"item_moon_shard",
-	"item_travel_boots_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 3,155 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_mantle",
-	"item_faerie_fire",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_witch_blade",
 	"item_force_staff",
 	"item_dragon_lance",
 	"item_aghanims_shard",
 	"item_hurricane_pike",
-	"item_invis_sword",
-	"item_black_king_bar",
-	"item_devastator",
-	"item_silver_edge",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_monkey_king_bar",
-	"item_moon_shard",
-	"item_travel_boots_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 83,656 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_4"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_double_branches",
-	"item_magic_stick",
-	"item_mantle",
-	"item_magic_wand",
-	"item_null_talisman",
-	"item_arcane_boots",
-	"item_force_staff",
-	"item_ultimate_scepter",
-	"item_aghanims_shard",
 	"item_refresher",
-	"item_ultimate_scepter_2",
-	"item_sheepstick",
 	"item_devastator",
-	"item_hand_of_midas",
+	"item_sheepstick",
+	"item_invis_sword",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 86,636 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 58,403 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_magic_stick",
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_force_staff",
-	"item_ultimate_scepter",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_devastator",
+	"item_sheepstick",
 	"item_ultimate_scepter_2",
 	"item_hand_of_midas",
-	"item_sheepstick",
 	"item_cyclone",
-	"item_devastator",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -154,8 +147,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -224,13 +216,12 @@ function X.ConsiderQ()
 	local enemiesInRange = bot:GetNearbyHeroes(castRange + radius, true, BOT_MODE_NONE)
 	local enemiesInRangeWide = bot:GetNearbyHeroes(castRange + radius + 80, true, BOT_MODE_NONE)
 	local widerEnemies = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
-	local weakestEnemy, weakestEnemyHealth = X.sil_GetWeakestUnit(enemiesInRange)
-	local weakestEnemyWide, weakestEnemyWideHealth = X.sil_GetWeakestUnit(enemiesInRangeWide)
+	local weakestEnemy = X.sil_GetWeakestUnit(enemiesInRange)
+	local weakestEnemyWide = X.sil_GetWeakestUnit(enemiesInRangeWide)
 	local creepsInRange = bot:GetNearbyLaneCreeps(castRange + radius, true)
 	local creepsInRangeWide = bot:GetNearbyLaneCreeps(castRange + radius + 80, true)
-	local weakestCreep, weakestCreepHealth = X.sil_GetWeakestUnit(creepsInRange)
+	local weakestCreep = X.sil_GetWeakestUnit(creepsInRange)
 	local weakestCreepWide, _ = X.sil_GetWeakestUnit(creepsInRangeWide)
-	local nearbyEnemyTowers = bot:GetNearbyTowers(1000, true)
 	local heroKillAoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0.7 * totalDamage)
 	local heroAoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
 	local creepKillAoe = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius, 0, totalDamage)
@@ -402,9 +393,7 @@ function X.ConsiderW()
 		/ 100
 		* bot:GetAttributeValue(ATTRIBUTE_INTELLECT)
 		* (1 + bot:GetSpellAmp())
-	local castRange = attackRange
 	local nearbyEnemyTowers = bot:GetNearbyTowers(900, true)
-	local creepsInRange = bot:GetNearbyLaneCreeps(attackRange + 100, true)
 	local closeEnemyCreeps = bot:GetNearbyLaneCreeps(400, true)
 	local weakestCreep = Fu.GetVulnerableWeakestUnit(bot, false, true, attackRange + 100)
 	local enemiesInRange = bot:GetNearbyHeroes(attackRange, true, BOT_MODE_NONE)

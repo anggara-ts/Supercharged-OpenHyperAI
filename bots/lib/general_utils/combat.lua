@@ -359,7 +359,8 @@ local function installCombat(Fu)
 	end
 	-- Seconds a hero needs to turn to face target before it can attack (#71, maintainer 2026-11-21). The formula, the
 	-- 11.5 degree tolerance and the per-hero turn rates (Valve datafeed) are in bots/lib/systems/last_hit_rules.lua.
-	-- 0 for non-heroes (lane creeps, summons: their turn rates are not in the table) and on a bad read.
+	-- 0 for non-heroes (lane creeps, summons: their turn rates are not in the table) and on a bad read: a creep
+	-- that died this frame is still a handle but has no location (game 095, 7:11: `combat.lua:373` index nil, #311).
 	function Fu.GetTurnTime(unit, target)
 		if unit == nil or target == nil or not unit:IsHero() then
 			return 0
@@ -369,13 +370,16 @@ local function installCombat(Fu)
 			return 0
 		end
 		local from, to = unit:GetLocation(), target:GetLocation()
+		if from == nil or to == nil then
+			return 0
+		end
 		local angle = LastHitRules.TurnAngle(facing, to.x - from.x, to.y - from.y)
 		return LastHitRules.TurnTime(angle, LastHitRules.TurnRate(unit:GetUnitName()))
 	end
 	function Fu.GetAttackProDelayTime(bot, creep)
 		if creep == nil then
 			log("[ERROR] nil creep target")
-			log("Stack Trace:", debug.traceback())
+			log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 			return 0
 		end
 		local botName = bot:GetUnitName()
@@ -522,7 +526,7 @@ local function installCombat(Fu)
 		local readiness = 1
 		local unitName = hero:GetUnitName()
 		local hpScore = Fu.GetHP(hero) + hero:GetHealthRegen() * 5.0 / hero:GetMaxHealth()
-		local mpScore = Fu.GetMP(hero) + hero:GetManaRegen() * 5.0 / hero:GetMaxMana()
+		local mpScore = Fu.GetMP(hero) + hero:GetManaRegen() * 5.0 / math.max(1, hero:GetMaxMana())
 		if unitName == "npc_dota_hero_huskar" then
 			hpScore = getEffectiveHealth(hero:GetHealth(), hero:GetArmor()) / hero:GetMaxHealth()
 				+ hero:GetHealthRegen() * 5.0 / hero:GetMaxHealth()

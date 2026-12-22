@@ -14,104 +14,104 @@ local tAllAbilityBuildList = { { 1, 2, 2, 1, 1, 6, 1, 2, 2, 3, 6, 3, 3, 3, 6 } }
 local nAbilityBuildList = tAllAbilityBuildList[1]
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 1,042 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 849 matches, built from pos 3 (34,523) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_quelling_blade",
-	"item_faerie_fire",
 	"item_magic_stick",
+	"item_sobi_mask",
 	"item_magic_wand",
-	"item_power_treads",
+	"item_arcane_boots",
 	"item_ultimate_scepter",
 	"item_blink",
+	"item_buckler",
 	"item_black_king_bar",
-	"item_manta",
-	"item_aghanims_shard",
 	"item_assault",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_swift_blink",
-	"item_butterfly",
+	"item_orchid",
+	"item_bloodthorn",
+	"item_overwhelming_blink",
+	"item_helm_of_the_dominator",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 7,812 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 8,259 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_quelling_blade",
-	"item_magic_stick",
 	"item_magic_wand",
-	"item_power_treads",
+	"item_arcane_boots",
 	"item_ultimate_scepter",
 	"item_blink",
 	"item_black_king_bar",
-	"item_oblivion_staff",
+	"item_assault",
 	"item_aghanims_shard",
-	"item_bloodthorn",
-	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_swift_blink",
-	"item_helm_of_the_dominator",
-	"item_shivas_guard",
+	"item_vladmir",
+	"item_manta",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 23,846 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 34,523 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_magic_stick",
-	"item_quelling_blade",
+	"item_sobi_mask",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_helm_of_the_dominator",
 	"item_ultimate_scepter",
 	"item_blink",
-	"item_black_king_bar",
 	"item_buckler",
-	"item_aghanims_shard",
+	"item_black_king_bar",
 	"item_assault",
-	"item_travel_boots",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_heart",
+	"item_orchid",
+	"item_bloodthorn",
+	"item_overwhelming_blink",
+	"item_helm_of_the_dominator",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,751 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
-	"item_priest_outfit",
-	"item_hand_of_midas",
-	"item_ultimate_scepter",
-	"item_mekansm",
+	"item_tango",
+	"item_blood_grenade",
+	"item_double_branches",
+	"item_magic_stick",
+	"item_magic_wand",
+	"item_ring_of_basilius",
+	"item_tranquil_boots",
 	"item_blink",
-	"item_guardian_greaves",
-	"item_aghanims_shard",
-	"item_lotus_orb",
-	"item_gungir",
-	"item_sheepstick",
-	"item_mystic_staff",
-	"item_ultimate_scepter_2",
-	"item_shivas_guard",
-	"item_moon_shard",
-	"item_overwhelming_blink",
-}
-sRoleItemsBuyList["pos_5"] = {
-	"item_mage_outfit",
-	"item_hand_of_midas",
-	"item_glimmer_cape",
-	"item_pavise",
 	"item_ultimate_scepter",
+	"item_vladmir",
+	"item_black_king_bar",
 	"item_pipe",
-	"item_blink",
-	"item_solar_crest",
-	"item_lotus_orb",
 	"item_aghanims_shard",
-	"item_shivas_guard",
-	"item_mystic_staff",
-	"item_ultimate_scepter_2",
 	"item_moon_shard",
-	"item_sheepstick",
-	"item_overwhelming_blink",
+	"item_ultimate_scepter_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,436 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
+	"item_tango",
+	"item_blood_grenade",
+	"item_double_branches",
+	"item_magic_stick",
+	"item_mantle",
+	"item_magic_wand",
+	"item_ring_of_basilius",
+	"item_tranquil_boots",
+	"item_ancient_janggo",
+	"item_blink",
+	"item_vladmir",
+	"item_boots_of_bearing",
+	"item_black_king_bar",
+	"item_assault",
+	"item_heavens_halberd",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = {
@@ -128,8 +128,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -147,6 +146,12 @@ local summonRaptorAbility = SafeAbility(
 ) or sAbilityList[3] and SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "beastmaster")
 local primalRoarAbility =
 	SafeAbility(bot:GetAbilityByName("beastmaster_primal_roar"), "beastmaster_primal_roar", "beastmaster")
+-- Scepter: Summon Ancient Thunderhide (#184). Datafeed 7.42 (hero_id 38): no target, cd 60, mana 100; a 2200 HP
+-- unit with Slam and the Thunderhide Drum (more damage and max health for Beastmaster and his units while they
+-- attack). The unit is run by bots/lib/hero/minion.lua (big_thunder_lizard_slam / _frenzy have rules there).
+-- Hidden without the Scepter (Fu.CanCastAbility checks IsHidden).
+local summonThunderhideAbility =
+	SafeAbility(bot:GetAbilityByName("beastmaster_summon_thunderhide"), "beastmaster_summon_thunderhide", "beastmaster")
 local wildAxesDesire, wildAxesLocation
 local summonRazorbackDesire
 local summonRaptorDesire
@@ -211,6 +216,25 @@ function X.SkillsComplement()
 	summonRazorbackDesire = X.ConsiderCallOfTheWildBoar()
 	if summonRazorbackDesire > 0 then
 		bot:Action_UseAbility(summonRazorbackAbility)
+		return
+	end
+	local thunderhideWhy = X.ConsiderSummonThunderhide()
+	if thunderhideWhy ~= nil then
+		-- [SHy-GRANTED] the order, at most once per 3 s (a refused order repeats every think).
+		if DotaTime() >= (bot._grantedLogAt or -999) then
+			bot._grantedLogAt = DotaTime() + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-GRANTED] t=%.0f beastmaster cast=beastmaster_summon_thunderhide why=%s target=%s hp=%.2f",
+					DotaTime(),
+					thunderhideWhy,
+					Fu.IsValid(botTarget) and (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")) or "-",
+					hpRatio or 0
+				)
+			)
+		end
+		bot:Action_UseAbility(summonThunderhideAbility)
 		return
 	end
 	summonRaptorDesire = X.ConsiderCallOfTheWildHawk()
@@ -437,6 +461,30 @@ function X.ConsiderCallOfTheWildBoar()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- The Thunderhide in a fight (an engage on a hero within 900, or a team fight), against a tower he is hitting,
+-- and on Roshan or the Tormentor. Not on lane or jungle creeps: the 60 s cooldown is kept for fights. Returns the
+-- reason, or nil.
+function X.ConsiderSummonThunderhide()
+	if not Fu.CanCastAbility(summonThunderhideAbility) then
+		return nil
+	end
+	if isInTeamFight and #Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200) >= 2 then
+		return "teamfight"
+	end
+	if isGoingOnSomeone and Fu.IsValidHero(botTarget) and Fu.IsInRange(bot, botTarget, 900) then
+		return "fight"
+	end
+	if Fu.IsPushing(bot) and isAttacking and #bot:GetNearbyTowers(700, true) > 0 then
+		return "tower"
+	end
+	if Fu.IsDoingRoshan(bot) and Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 600) and isAttacking then
+		return "roshan"
+	end
+	if Fu.IsDoingTormentor(bot) and Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 600) and isAttacking then
+		return "tormentor"
+	end
+	return nil
 end
 function X.ConsiderCallOfTheWildHawk()
 	if not summonRaptorAbility:IsFullyCastable() then

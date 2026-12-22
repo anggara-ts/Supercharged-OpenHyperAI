@@ -162,15 +162,36 @@ local function installMapInfo(Fu)
 	function Fu.IsLateGame()
 		return DotaTime() >= (Fu.IsModeTurbo() and 20 * 60 or 26 * 60)
 	end
+	-- Game mode cannot change during a match. GAMEMODE_TURBO = 23 is in the API constants, and the
+	-- bot-side GetGameMode() read 23 from t=-60 onward in all 344 lines of two Turbo games (#486).
+	-- The old courier-speed scan walked GetUnitList(UNIT_LIST_ALLIES) on every frame (33-79 units,
+	-- 30 us median, 122 us max in those games) and said false while no courier was on the list.
+	local TURBO_GAME_MODE = GAMEMODE_TURBO or 23
+	local turboMode = nil
 	function Fu.IsModeTurbo()
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES)) do
-			if unit ~= nil and unit:GetUnitName() == "npc_dota_courier" then
-				if unit:GetCurrentMovementSpeed() == 1100 then
-					return true
+		local mode = GetGameMode()
+		if turboMode == nil or turboMode.mode ~= mode then
+			local isTurbo = mode == TURBO_GAME_MODE
+			turboMode = { mode = mode, turbo = isTurbo }
+			local heroName = "-"
+			pcall(function()
+				local b = GetBot()
+				if b ~= nil then
+					heroName = string.gsub(b:GetUnitName(), "npc_dota_", "")
 				end
-			end
+			end)
+			pcall(
+				print,
+				string.format(
+					"[SHy-TURBO] t=%.0f %s src=Fu mode=%s turbo=%s",
+					DotaTime(),
+					heroName,
+					tostring(mode),
+					tostring(isTurbo)
+				)
+			)
 		end
-		return false
+		return turboMode.turbo
 	end
 	function Fu.CheckTimeOfDay()
 		local dayNightCycle = 600
@@ -183,14 +204,63 @@ local function installMapInfo(Fu)
 		end
 	end
 	local lastRoshanKillTime = 0.0
-	function Fu.IsRoshanAlive()
-		if GetRoshanKillTime() > lastRoshanKillTime then
-			lastRoshanKillTime = GetRoshanKillTime()
+	-- Roshan's last kill on the DotaTime() clock (0 = never killed). GetRoshanKillTime() is not on that clock: in game
+	-- 084 it read ~195s ahead of DotaTime() for both kills (#12; the kill at t~2097 was counted from t=2292, so the
+	-- first "11 minutes up" call came at t=2952 = 2292 + 660; the kill at t~3016 gave `seen-alive since-kill=406` at
+	-- t=3617, a kill time of 3211). That matches GameTime(), which also counts the time before the horn (unverified).
+	-- So the DotaTime() of the first think that sees a new value is kept instead (every bot's Roshan mode reads it each
+	-- think, so that is the kill within a frame), and the raw value is logged once per kill:
+	-- [SHy-ROSH] kill-time raw= dota= game=.
+	local rawRoshanKillTime = 0
+	function Fu.GetRoshanKillTime()
+		local raw = GetRoshanKillTime() or 0
+		if raw > 0 and raw ~= rawRoshanKillTime then
+			rawRoshanKillTime = raw
+			lastRoshanKillTime = DotaTime()
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROSH] t=%.0f %s kill-time raw=%.1f dota=%.1f game=%.1f rawAhead=%.1f",
+					DotaTime(),
+					GetTeam() == TEAM_DIRE and "dire" or "radiant",
+					raw,
+					DotaTime(),
+					GameTime(),
+					raw - DotaTime()
+				)
+			)
 		end
-		if GetRoshanKillTime() == 0 or DotaTime() - lastRoshanKillTime > (Fu.IsModeTurbo() and 6 * 60 or 11 * 60) then
+		return raw > 0 and lastRoshanKillTime or 0
+	end
+	-- Roshan seen alive after his last kill (any unit of ours sees him: the neutral unit list holds the visible ones).
+	-- Without it he counted as dead until the longest respawn wait (11 min), though a bot or the human can see him back
+	-- in the pit from 8 min on (game 082, maintainer: "can't bot see roshan is up even after we peek into his pit?").
+	local roshanSeenAt, roshanScanAt = -math.huge, -math.huge
+	function Fu.IsRoshanAlive()
+		local killTime = Fu.GetRoshanKillTime()
+		if killTime == 0 or DotaTime() - killTime > (Fu.IsModeTurbo() and 6 * 60 or 11 * 60) then
 			return true
 		end
-		return false
+		local now = DotaTime()
+		if roshanSeenAt <= lastRoshanKillTime and now >= roshanScanAt then
+			roshanScanAt = now + 1
+			for _, unit in pairs(GetUnitList(UNIT_LIST_NEUTRAL_CREEPS) or {}) do
+				if unit ~= nil and not unit:IsNull() and unit:IsAlive() and unit:GetUnitName() == "npc_dota_roshan" then
+					roshanSeenAt = now
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROSH] t=%.0f %s seen-alive since-kill=%.0f",
+							now,
+							GetTeam() == TEAM_DIRE and "dire" or "radiant",
+							now - lastRoshanKillTime
+						)
+					)
+					break
+				end
+			end
+		end
+		return roshanSeenAt > lastRoshanKillTime
 	end
 	function Fu.IsInLaningPhase()
 		local bot = GetBot()

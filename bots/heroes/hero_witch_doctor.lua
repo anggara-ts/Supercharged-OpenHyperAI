@@ -14,15 +14,14 @@ local tAllAbilityBuildList = { { 1, 3, 3, 1, 3, 6, 3, 1, 1, 2, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 112,713 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 63,750 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_magic_stick",
-	"item_double_branches",
-	"item_enchanted_mango",
+	"item_branches",
+	"item_sobi_mask",
 	"item_magic_wand",
-	"item_urn_of_shadows",
 	"item_arcane_boots",
 	"item_glimmer_cape",
 	"item_aghanims_shard",
@@ -30,12 +29,10 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aeon_disk",
 	"item_ultimate_scepter_2",
 	"item_spirit_vessel",
-	"item_cyclone",
-	"item_wind_waker",
-	"item_sheepstick",
+	"item_force_staff",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 250,259 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 134,225 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -43,7 +40,6 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_double_branches",
 	"item_enchanted_mango",
 	"item_magic_wand",
-	"item_urn_of_shadows",
 	"item_arcane_boots",
 	"item_glimmer_cape",
 	"item_aghanims_shard",
@@ -51,31 +47,30 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_aeon_disk",
 	"item_ultimate_scepter_2",
 	"item_spirit_vessel",
-	"item_pipe",
-	"item_solar_crest",
+	"item_force_staff",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 1,216 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,128 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
 	"item_magic_stick",
-	"item_circlet",
+	"item_enchanted_mango",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_blink",
 	"item_glimmer_cape",
 	"item_aghanims_shard",
+	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_spirit_vessel",
-	"item_sphere",
+	"item_invis_sword",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 701 matches, built from pos 2 (2,733) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 593 matches, built from pos 2 (1,864) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -85,16 +80,18 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_glimmer_cape",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_spirit_vessel",
 	"item_invis_sword",
+	"item_octarine_core",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,733 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,864 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -104,14 +101,16 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_glimmer_cape",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_spirit_vessel",
 	"item_invis_sword",
+	"item_octarine_core",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
@@ -121,8 +120,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = true
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(minionUnit)
 	if Minion.IsValidUnit(minionUnit) and minionUnit:GetUnitName() ~= "npc_dota_witch_doctor_death_ward" then
 		Minion.IllusionThink(minionUnit)
@@ -560,7 +558,6 @@ function X.ConsiderE()
 	local manaCost = maledictAbility:GetManaCost()
 	local damage = maledictAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange + 32, true, BOT_MODE_NONE)
 	local radius = maledictAbility:GetSpecialValueInt("radius")
 	if Fu.IsInTeamFight(bot, 1200) then
 		local aoeLocation = Fu.GetAoeEnemyHeroLocation(bot, castRange, radius, 2)
@@ -654,7 +651,6 @@ function X.ConsiderAS()
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
 	local radius = 700
-	local castRange = voodooSwitcherooAbility:GetCastRange()
 	local castPoint = voodooSwitcherooAbility:GetCastPoint()
 	local manaCost = voodooSwitcherooAbility:GetManaCost()
 	local enemiesNearby = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)

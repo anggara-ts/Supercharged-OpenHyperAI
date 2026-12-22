@@ -1,0 +1,147 @@
+-- The ward mode's goal line (#15): bots/lib/systems/ward_goal.lua.
+local T = ...
+
+local function Load()
+	T.stub.reset({ hero = "npc_dota_hero_dark_willow" })
+	return require(GetScriptDirectory() .. "/lib/systems/ward_goal")
+end
+
+-- One think every 1/30s from `from` to `to` at spot `key`; returns the lines due (each { at, changed }).
+local function Run(Goal, state, key, from, to, lines)
+	lines = lines or {}
+	local now = from
+	while now <= to + 1e-9 do
+		local due, changed = Goal.Step(state, key, now)
+		if due then
+			lines[#lines + 1] = { at = now, changed = changed }
+		end
+		now = now + 1 / 30
+	end
+	return lines
+end
+
+T.test("ward goal: a point is rounded into its key", function()
+	local Goal = Load()
+	T.eq(Goal.Key(3796.4, -622.6), "3796,-623", "rounded")
+	T.eq(Goal.Key(3796, -622), Goal.Key(3796.2, -621.8), "same spot, same key")
+end)
+
+T.test("ward goal: one line for a pick that holds, none per think", function()
+	local Goal = Load()
+	local lines = Run(Goal, {}, "a", 100, 110)
+	T.eq(#lines, 1, "one line")
+	T.near(lines[1].at, 100, 1e-6, "on the pick")
+	T.eq(lines[1].changed, 0, "no change")
+end)
+
+T.test("ward goal: a change prints with changed=1", function()
+	local Goal = Load()
+	local state = {}
+	local lines = Run(Goal, state, "a", 100, 105)
+	Run(Goal, state, "b", 105 + 1 / 30, 108, lines)
+	T.eq(#lines, 2, "pick and change")
+	T.eq(lines[2].changed, 1, "one change")
+end)
+
+T.test("ward goal: A -> B -> A inside the throttle still prints, with changed=2", function()
+	local Goal = Load()
+	local state = {}
+	local lines = Run(Goal, state, "a", 100, 100.5)
+	Run(Goal, state, "b", 100.5 + 1 / 30, 101, lines)
+	Run(Goal, state, "a", 101 + 1 / 30, 105, lines)
+	T.eq(#lines, 2, "the pick, then one deferred line")
+	T.ok(lines[2].at >= 102 - 1e-6, "not before the 2s throttle")
+	T.eq(lines[2].changed, 2, "both changes counted")
+end)
+
+T.test("ward goal: a target flipping every think prints at most every 2s", function()
+	local Goal = Load()
+	local state, lines = {}, {}
+	local now = 100
+	for i = 1, 300 do
+		local due, changed = Goal.Step(state, i % 2 == 0 and "a" or "b", now)
+		if due then
+			lines[#lines + 1] = { at = now, changed = changed }
+		end
+		now = now + 1 / 30
+	end
+	T.eq(#lines, 5, "10s of thinks, one line per 2s")
+	T.ok(lines[#lines].changed >= 3, "the flips show in changed=")
+end)
+
+T.test("ward goal: changes older than 10s drop out", function()
+	local Goal = Load()
+	local state = {}
+	Run(Goal, state, "a", 100, 101)
+	Run(Goal, state, "b", 101 + 1 / 30, 112)
+	local _, changed = Goal.Step(state, "b", 112)
+	T.eq(changed, 0, "the change at 101 is gone")
+end)
+
+T.test("ward goal: back in ward mode after a gap is a new pick, not a change", function()
+	local Goal = Load()
+	local state = {}
+	local lines = Run(Goal, state, "a", 100, 101)
+	Run(Goal, state, "b", 130, 131, lines)
+	T.eq(#lines, 2, "a line for the new trip")
+	T.eq(lines[2].changed, 0, "not counted as a change")
+	local again = Run(Goal, state, "b", 140, 141)
+	T.eq(#again, 1, "a trip to the same spot after a gap prints too")
+end)
+
+-- Pre-horn ward walks past a river power rune (#15, games 106 and 107). Rune points from the game logs (the top power
+-- rune about -1640,1112; the bottom one about 1180,-1205).
+local RUNES = { { -1640, 1112 }, { 1180, -1205 } }
+
+T.test(
+	"ward goal pre-horn: Zuus's walk from the top jungle to the top-rune mid spot is refused (games 106, 107)",
+	function()
+		local Goal = Load()
+		-- Game 107 t=-19: me=-5437,3855, goal mid-dire-rune -521,901.
+		local why, rune = Goal.PreHornRisk(-19, -5437, 3855, -521, 901, RUNES, 0)
+		T.eq(why, "rune-spot", "the spot is by the top rune")
+		T.eq(rune, 1, "top rune")
+		-- The next spot on the same walk (mid-dire-1) and (12, 257): the walk passes the top rune.
+		T.ok(Goal.PreHornRisk(-19, -5437, 3855, -533, 737, RUNES, 0) ~= nil, "mid-dire-1 refused")
+		T.eq(Goal.PreHornRisk(-19, -5437, 3855, 12, 257, RUNES, 0), "rune-path", "the walk to 12,257 passes the rune")
+	end
+)
+
+T.test("ward goal pre-horn: Dark Willow's walk across the bottom river is refused (game 107)", function()
+	local Goal = Load()
+	-- Game 107 t=-15: me=5498,-3574, goal mid-radiant-1 -300,-909.
+	local why, rune, dist = Goal.PreHornRisk(-15, 5498, -3574, -300, -909, RUNES, 0)
+	T.eq(why, "rune-path", "the walk passes the bottom rune")
+	T.eq(rune, 2, "bottom rune")
+	T.ok(dist < Goal.RUNE_PATH_RADIUS, "within the path radius")
+end)
+
+T.test("ward goal pre-horn: a walk from our base to a mid spot away from the runes is fine", function()
+	local Goal = Load()
+	-- Game 106 t=-42: Dark Willow from me=-1773,-5323 to mid-radiant-1 -300,-909 (planted at -0:26, no fight).
+	T.eq(Goal.PreHornRisk(-42, -1773, -5323, -300, -909, RUNES, 0), nil, "Radiant mid-radiant-1 from base")
+	-- Dire from its base side to mid-dire-2 (488, -100).
+	T.eq(Goal.PreHornRisk(-40, 3500, 2500, 488, -100, RUNES, 0), nil, "Dire mid-dire-2 from the Dire side")
+	-- The first Dire ward in the top jungle (-5862, 3476) from the Dire top shop area.
+	T.eq(Goal.PreHornRisk(-30, -2423, 4716, -5862, 3476, RUNES, 0), nil, "Dire top-jungle ward")
+end)
+
+T.test("ward goal pre-horn: the Radiant spot by the top rune is refused too (mirror)", function()
+	local Goal = Load()
+	T.eq(Goal.PreHornRisk(-30, -1773, -5323, -1223, -1, RUNES, 0), "rune-spot", "mid-radiant-rune")
+end)
+
+T.test("ward goal pre-horn: an ally walking along, or 0:30 reached, lifts the rule", function()
+	local Goal = Load()
+	T.eq(Goal.PreHornRisk(-19, -5437, 3855, -521, 901, RUNES, 1), nil, "an ally with the bot")
+	T.eq(Goal.PreHornRisk(Goal.PRE_HORN_UNTIL, -5437, 3855, -521, 901, RUNES, 0), nil, "0:30")
+	T.ok(Goal.PreHornRisk(Goal.PRE_HORN_UNTIL - 1, -5437, 3855, -521, 901, RUNES, 0) ~= nil, "0:29 still refused")
+	T.eq(Goal.PreHornRisk(-19, -5437, 3855, -521, 901, nil, 0), nil, "no rune points: no rule")
+end)
+
+T.test("ward goal pre-horn: segment distance", function()
+	local Goal = Load()
+	T.near(Goal.SegmentDistance(0, 0, 10, 0, 5, 3), 3, 1e-9, "above the middle")
+	T.near(Goal.SegmentDistance(0, 0, 10, 0, -4, 3), 5, 1e-9, "past the start: to the end point")
+	T.near(Goal.SegmentDistance(0, 0, 0, 0, 3, 4), 5, 1e-9, "a point segment")
+end)

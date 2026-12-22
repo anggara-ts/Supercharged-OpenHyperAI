@@ -14,7 +14,7 @@ local tAllAbilityBuildList = { { 3, 1, 3, 2, 3, 6, 3, 2, 2, 2, 6, 1, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 90,451 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 56,839 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -28,12 +28,11 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_refresher",
-	"item_travel_boots",
-	"item_aeon_disk",
+	"item_force_staff",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 216,198 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 123,456 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -51,50 +50,49 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_force_staff",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 1,203 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 985 matches, built from pos 2 (1,800) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_magic_stick",
-	"item_branches",
-	"item_enchanted_mango",
-	"item_magic_wand",
-	"item_arcane_boots",
-	"item_blink",
-	"item_aether_lens",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_refresher",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_force_staff",
-	"item_cyclone",
-	"item_wind_waker",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,490 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
-	"item_circlet",
 	"item_mantle",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
 	"item_aether_lens",
-	"item_ultimate_scepter",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
 	"item_travel_boots",
 	"item_refresher",
 	"item_ultimate_scepter_2",
 	"item_black_king_bar",
-	"item_arcane_blink",
-	"item_aeon_disk",
+	"item_force_staff",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 1,403 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,800 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_2"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_faerie_fire",
+	"item_mantle",
+	"item_magic_wand",
+	"item_arcane_boots",
+	"item_blink",
+	"item_aether_lens",
+	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_travel_boots",
+	"item_refresher",
+	"item_ultimate_scepter_2",
+	"item_black_king_bar",
+	"item_force_staff",
+	"item_moon_shard",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,364 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -107,11 +105,13 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_aether_lens",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_refresher",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_octarine_core",
-	"item_black_king_bar",
+	"item_force_staff",
+	"item_aeon_disk",
+	"item_cyclone",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_cyclone", "item_magic_wand", "item_ultimate_scepter", "item_magic_wand" }
@@ -121,10 +121,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "shadow_shaman_voodoo", kind = "unit" } }
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -135,14 +134,12 @@ local serpentWardAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "s
 local urnacondaAbility =
 	SafeAbility(bot:GetAbilityByName("shadow_shaman_urnaconda"), "shadow_shaman_urnaconda", "shadow_shaman")
 local talent3 = SafeAbility(bot:GetAbilityByName(sTalentList[3]), "sTalentList[3]", "shadow_shaman")
-local talent7 = SafeAbility(bot:GetAbilityByName(sTalentList[7]), "sTalentList[7]", "shadow_shaman")
 local etherShockDesire, etherShockTarget
 local hexDesire, hexTarget
 local shacklesDesire, shacklesTarget
 local serpentWardDesire, serpentWardLocation
 local urnacondaDesire, urnacondaLocation
 local aetherRange = 0
-local bonusDamage = 0
 local isAttacking
 local botLevel, mpRatio, hpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
@@ -152,16 +149,12 @@ function X.SkillsComplement()
 	isAttacking = Fu.IsAttacking(bot)
 	local context = AbilityContext.Build(bot)
 	aetherRange = context.aetherRange
-	bonusDamage = 0
 	botLevel = context.level
 	mpRatio = context.mp
 	hpRatio = context.hp
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
-	if talent7:IsTrained() then
-		bonusDamage = talent7:GetSpecialValueInt("value")
-	end
 	hexDesire, hexTarget = X.ConsiderW()
 	if hexDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
@@ -201,7 +194,9 @@ function X.ConsiderQ()
 	local castRange = etherShockAbility:GetCastRange()
 	local castPoint = etherShockAbility:GetCastPoint()
 	local manaCost = etherShockAbility:GetManaCost()
-	local damage = etherShockAbility:GetSpecialValueInt("damage") + bonusDamage
+	-- Includes the talent once learned: special_bonus_unique_shadow_shaman_3 "+250" is linked into "damage"
+	-- (7.42 npc_dota_hero_shadow_shaman.txt); the talent's own "value" read 0 (#46).
+	local damage = etherShockAbility:GetSpecialValueInt("damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local enemiesInWideRange = Fu.GetNearbyHeroes(bot, castRange + 220, true, BOT_MODE_NONE)
