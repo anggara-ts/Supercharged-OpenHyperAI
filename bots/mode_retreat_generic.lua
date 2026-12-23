@@ -540,6 +540,20 @@ local function HardRetreatDesire(lastStand)
 	-- while they still outnumber us and our side is not stronger (RetreatRules.LeaveHoldKeep; Spirit Breaker 18:36 left,
 	-- then attacked again at 18:39). [SHy-RETREAT] leave-hold-extend, at most every 3s.
 	if bot._outnumberedLeaveUntil ~= nil then
+		-- Game 241 fix (33:31): the bot's own duel read (duel_rules.lua keeps it as bot._duelHeld; not recomputed
+		-- here). A clear take on a target in reach, with no more enemies in sight than ours, ends the hold
+		-- (RetreatRules.DuelTakeEndsHold; leave-hold-end why=duel-take).
+		local duelRead = nil
+		local held = bot._duelHeld
+		if held ~= nil and held.verdict == "take" and Fu.IsValidHero(held.target) and held.target:CanBeSeen() then
+			duelRead = {
+				take = true,
+				age = now - (held.at or -math.huge),
+				toKill = held.toKill,
+				toDie = held.toDie,
+				inReach = GetUnitToUnitDistance(bot, held.target) <= (bot:GetAttackRange() or 150) + 300,
+			}
+		end
 		local keepLeave, leaveUntil, keepWhy = RetreatRules.LeaveHoldKeep(
 			now,
 			bot._outnumberedLeaveUntil,
@@ -548,7 +562,9 @@ local function HardRetreatDesire(lastStand)
 			stronger,
 			pressure,
 			alliesNearby,
-			hit
+			hit,
+			enemiesNearby,
+			duelRead
 		)
 		if keepLeave then
 			bot._outnumberedLeaveUntil = leaveUntil

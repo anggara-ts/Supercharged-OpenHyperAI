@@ -557,6 +557,32 @@ T.test("hard retreat: the leave hold goes on while they outnumber us, up to 9s (
 	T.eq(select(3, R.LeaveHoldKeep(101, 103, 100, true, false, 5, 3, false)), "free-kill")
 	T.eq((R.LeaveHoldKeep(103, 103, nil, false, false, 5, 3, false)), false, "start unknown: no extension")
 	T.eq((R.LeaveHoldKeep(101, nil, 100, false, false, 5, 3, false)), false, "no hold")
+	-- Game 241 fix (33:31): a clear duel take ends the hold; with the visible count, only a visible outnumber renews.
+	local take = { take = true, age = 0.2, toKill = 1.8, toDie = 4.3, inReach = true }
+	keep, untilAt, why = R.LeaveHoldKeep(101, 103, 100, false, false, 2, 1, true, 1, take)
+	T.eq(keep, false, "Bloodseeker on Keeper at 27%: the take ends the hold")
+	T.eq(why, "duel-take")
+	T.eq(select(3, R.LeaveHoldKeep(103, 103, 100, false, false, 3, 1, false, 1, take)), "duel-take", "past the 3s too")
+	T.eq(
+		select(3, R.LeaveHoldKeep(101, 103, 100, false, false, 3, 1, false, 2, take)),
+		"held",
+		"two in sight against one: the hold stays"
+	)
+	T.eq(
+		select(2, R.LeaveHoldKeep(101, 103, 100, false, false, 2, 1, true, 1, nil)),
+		103,
+		"only the target in sight: its hit does not renew the hold"
+	)
+	T.eq(
+		select(2, R.LeaveHoldKeep(101, 103, 100, false, false, 2, 1, true, 2, nil)),
+		104,
+		"two in sight against one: a hit renews"
+	)
+	T.eq(
+		select(2, R.LeaveHoldKeep(101, 103, 100, false, false, 5, 3, true)),
+		104,
+		"older callers (no visible count): renewal by pressure as before"
+	)
 	local src = T.read("bots/mode_retreat_generic.lua")
 	T.ok(string.find(src, "bot._outnumberedLeaveAt = now", 1, true) ~= nil, "the leave start is kept")
 	T.ok(string.find(src, "leave-hold-extend", 1, true) ~= nil, "logged")
@@ -669,4 +695,25 @@ T.test("hard retreat: still breaks off when it should", function()
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, false), true, "2 vs 3 at 50%")
 	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
+end)
+
+-- Game 241 fix (PR #330, 33:31): the duel read that ends the outnumbered leave hold.
+T.test("hard retreat: a clear duel take ends the leave hold (game 241, 33:31)", function()
+	local R = rules()
+	local function take(over)
+		local d = { take = true, age = 0.2, toKill = 1.8, toDie = 4.3, inReach = true }
+		for k, v in pairs(over or {}) do
+			d[k] = v
+		end
+		return d
+	end
+	T.eq(R.DuelTakeEndsHold(take(), 1, 1), true, "Bloodseeker on Keeper: toKill 1.8, toDie 4.3, alone in sight")
+	T.eq(R.DuelTakeEndsHold(nil, 1, 1), false, "no duel read")
+	T.eq(R.DuelTakeEndsHold(take(), nil, 1), false, "no visible count")
+	T.eq(R.DuelTakeEndsHold(take(), 2, 1), false, "more enemies in sight than ours")
+	T.eq(R.DuelTakeEndsHold(take({ age = 1.5 }), 1, 1), false, "an old read")
+	T.eq(R.DuelTakeEndsHold(take({ inReach = false }), 1, 1), false, "the target out of reach")
+	T.eq(R.DuelTakeEndsHold(take({ toKill = 3.0, toDie = 9 }), 1, 1), false, "a slow kill")
+	T.eq(R.DuelTakeEndsHold(take({ toKill = 2.0, toDie = 3.5 }), 1, 1), false, "we would not last twice the kill")
+	T.eq(R.DuelTakeEndsHold(take({ take = false }), 1, 1), false, "not a take")
 end)

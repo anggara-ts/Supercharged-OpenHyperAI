@@ -423,8 +423,20 @@ RetreatRules.LEAVE_HOLD_MAX = 9
 -- Game 105 fix (#330): inside the first 3s an even count keeps the hold too (Huskar 30:35 left with 3 of ours against
 -- 4, backed into a fourth ally, and the hold dropped at 4 against 4 about 2s in: defend 0.60 at 30:37, attack 0.95 at
 -- 30:38, a new leave at 30:39 against 5). Only our side ahead ends it early; a hit renews it only while outnumbered.
--- A drop returns its why: "free-kill", "ahead" (inside the 3s), "even" / "stronger" / "cap" (past them), "no-start".
-function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger, pressure, allies, hit)
+-- A drop returns its why: "free-kill", "duel-take", "ahead" (inside the 3s), "even" / "stronger" / "cap" (past them),
+-- "no-start".
+-- Game 241 fix (PR #330, 33:31): Bloodseeker's hold from a 1 v 3 at t=1995 kept him walking off Keeper of the Light at
+-- 27% HP (t=2008 `duel-take why=wins target=keeper_of_the_light toKill=1.8 toDie=4.3`): the last-seen count still
+-- held Earthshaker (low, out of sight) and Windrunner, and Keeper's Blinding Light hit renewed the 3s, so the hold ran
+-- to 16.6s while attack and retreat flipped 9 times. Two more arguments, at the end so older callers keep the old
+-- behaviour:
+--   visible  enemy heroes in sight (nil: the old reads, pressure only)
+--   duel     the bot's own duel read: { take = true, age =, toKill =, toDie =, inReach = } (nil: none); see
+--            RetreatRules.DuelTakeEndsHold
+-- A clear duel take with no more enemies in sight than our heroes ends the hold ("duel-take"), and with visible given a
+-- hit renews the hold only while the enemies in sight outnumber us (the target of a won duel hitting back is not a
+-- reason to keep walking away; last-seen enemies still count for keeping the hold, not for renewing it).
+function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger, pressure, allies, hit, visible, duel)
 	if untilAt == nil then
 		return false, nil, nil
 	end
@@ -432,11 +444,14 @@ function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger,
 		return false, nil, "free-kill"
 	end
 	pressure, allies = pressure or 0, allies or 1
+	if RetreatRules.DuelTakeEndsHold(duel, visible, allies) then
+		return false, nil, "duel-take"
+	end
 	if now < untilAt then
 		if pressure < allies then
 			return false, nil, "ahead"
 		end
-		if hit and pressure > allies then
+		if hit and (visible or pressure) > allies then
 			untilAt = math.max(untilAt, now + RetreatRules.LEAVE_HOLD)
 		end
 		return true, untilAt, "held"
@@ -454,6 +469,30 @@ function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger,
 		return false, nil, "cap"
 	end
 	return true, now + RetreatRules.LEAVE_RENEW, "extended"
+end
+
+-- A duel read that ends the leave hold (game 241 fix, above): a take (bot._duelHeld, duel_rules.lua) read in the last
+-- DUEL_END_AGE seconds, a kill in DUEL_END_TO_KILL seconds or less while we last DUEL_END_DIE_RATIO times that, the target
+-- within the bot's attack range + 300 (inReach, read by the caller), and no more enemy heroes in sight than ours
+-- (visible nil: no visible count, no end). duel: { take, age, toKill, toDie, inReach }.
+RetreatRules.DUEL_END_AGE = 1
+RetreatRules.DUEL_END_TO_KILL = 2.5
+RetreatRules.DUEL_END_DIE_RATIO = 2
+function RetreatRules.DuelTakeEndsHold(duel, visible, allies)
+	if duel == nil or not duel.take or visible == nil then
+		return false
+	end
+	if visible > (allies or 1) then
+		return false
+	end
+	if (duel.age or math.huge) > RetreatRules.DUEL_END_AGE or not duel.inReach then
+		return false
+	end
+	local toKill, toDie = duel.toKill, duel.toDie
+	if toKill == nil or toDie == nil or toKill < 0 or toKill > RetreatRules.DUEL_END_TO_KILL then
+		return false
+	end
+	return toDie >= RetreatRules.DUEL_END_DIE_RATIO * toKill
 end
 
 -- The laning creep-aggro retreat (mode_retreat_generic.lua tag 369: in the laning phase, going on a hero with 4+ enemy
