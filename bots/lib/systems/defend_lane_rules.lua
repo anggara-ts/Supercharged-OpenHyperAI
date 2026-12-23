@@ -685,6 +685,36 @@ function DefendLaneRules.RimWaveStepDown(s)
 	end
 	return true, heroes
 end
+-- hg-fight's leash (#294 item 44, night 12-23 fix; a behaviour choice, low-medium confidence). Game 242: 7 deaths came
+-- within 10s of `hg-wave-skip why=heroes-behind`. t=1768 the skip read heroes=5 allies=5; Bloodseeker's hg-fight (one
+-- hero at the rim, five of ours: HighGroundStep's count) chased a hero 822 away (`hg-step step=hg-fight order=attack
+-- target=hero dist=822`) and he died at 1770. hg-fight counted only the heroes at the rim, not those coming up the lane.
+-- The enemy heroes: the larger of those at the rim and the rim's heroes on the way (RimHeroesOnWay, heroEta within
+-- LONE_HOLD_HERO_ETA, as RimWaveStepDown). Unless our heroes at the rim outnumber them by HG_FIGHT_FREE_MARGIN, a bot
+-- hits only a hero within HG_FIGHT_LEASH of the rim, and walks back to it once more than HG_FIGHT_LEASH +
+-- HG_FIGHT_LEASH_SLACK out. Choices, not game data: 500 is about how far in front of the rim a standing T3 still hits
+-- (the rim is 250 behind it, AttackRange 700; see RIM_CLEAR_RADIUS), the slack keeps one step out from flipping.
+DefendLaneRules.HG_FIGHT_LEASH = 500
+DefendLaneRules.HG_FIGHT_LEASH_SLACK = 300
+DefendLaneRules.HG_FIGHT_FREE_MARGIN = 2
+--   s { allies = our heroes at the rim (the bot counted), heroesAtRim, heroesOnWay, heroEta, targetRimDist = the hero
+--     it would hit, distance to the rim (nil: none in reach), botRimDist }
+-- Returns the act ("attack": the target is inside the leash; "back": walk back to the rim; "hold": attack-move on the
+-- rim; nil: no leash, as before) and the enemy heroes it counted.
+function DefendLaneRules.HgFightLeash(s)
+	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
+	local enemies = math.max(s.heroesAtRim or 0, onWay)
+	if (s.allies or 1) >= enemies + DefendLaneRules.HG_FIGHT_FREE_MARGIN then
+		return nil, enemies
+	end
+	if s.targetRimDist ~= nil and s.targetRimDist <= DefendLaneRules.HG_FIGHT_LEASH then
+		return "attack", enemies
+	end
+	if (s.botRimDist or 0) > DefendLaneRules.HG_FIGHT_LEASH + DefendLaneRules.HG_FIGHT_LEASH_SLACK then
+		return "back", enemies
+	end
+	return "hold", enemies
+end
 -- The rim's wave out to the base-assign read while no enemy hero can be near (#294, game 231 32:52-33:13, maintainer:
 -- "io and primal beast do not clear creep wave in front of mid t3"). Primal Beast, then Io too, stood on the mid rim
 -- behind the standing T3 with `hg-step step=hg-spot ... wave=0`, while the rim read `base-assign lane=mid wave=11 atRim=0
@@ -2131,6 +2161,53 @@ function DefendLaneRules.T3HoldPoint(t3, ancient)
 	end
 	local step = math.min(DefendLaneRules.T3_HOLD_BEHIND, length)
 	return t3.x + dx / length * step, t3.y + dy / length * step
+end
+-- Outnumbered at the T3 group-up spot (#294 item 46, night 12-23 fix). Game 242 t=2246-2258: Techies and Bloodseeker
+-- held the top T3 spot (`group-up ... grouped=2 spot=t3`) with three enemy heroes at the rim; Bloodseeker left, Death
+-- Prophet hit Techies from 2250 (`hit-hero-take target=techies`), and he died at 2258, 389 from the spot, while Wisp
+-- (982 away) and Bloodseeker (1647) were still on their way. When the enemy heroes seen near the spot outnumber our
+-- heroes near the bot, a bot near the spot falls back to the nearest ally behind it (nearer our Ancient than the spot,
+-- within GROUP_UP_FALLBACK_REACH), else to the T4 point, and walks back once the numbers are even for
+-- GROUP_UP_FALLBACK_LATCH seconds. All four numbers are choices: GROUP_UP_OUTNUMBERED_RADIUS about 3s of a hero's walk,
+-- GROUP_UP_ALLY_RADIUS a fight's reach, GROUP_UP_FALLBACK_NEAR the group-up's own reach (AT_GROUP_POINT).
+DefendLaneRules.GROUP_UP_OUTNUMBERED_RADIUS = 1000
+DefendLaneRules.GROUP_UP_ALLY_RADIUS = 800
+DefendLaneRules.GROUP_UP_FALLBACK_REACH = 3000
+DefendLaneRules.GROUP_UP_FALLBACK_LATCH = 3
+DefendLaneRules.GROUP_UP_FALLBACK_NEAR = 1200
+--   s  { enemies = enemy heroes seen near the spot, allies = our heroes within GROUP_UP_ALLY_RADIUS of the bot (it
+--      counted), spot / ancient / bot = { x, y }, behind = list of { x, y } (our other heroes further than
+--      GROUP_UP_ALLY_RADIUS from the bot), t4 = { x, y } (the T4 group point), latchUntil, now }
+-- Returns nil (hold the spot as before), or the point to fall back to and "ally" | "t4"; the third answer is true when
+-- the bot is outnumbered now (the caller then sets latchUntil = now + GROUP_UP_FALLBACK_LATCH).
+function DefendLaneRules.GroupUpFallback(s)
+	local outnumbered = (s.enemies or 0) > (s.allies or 0)
+	local latched = s.latchUntil ~= nil and s.now ~= nil and s.now < s.latchUntil
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	-- A walker far from the spot walks on; once falling back, the bot keeps going while the latch runs.
+	local near = s.bot ~= nil and s.spot ~= nil and dist(s.bot, s.spot) <= DefendLaneRules.GROUP_UP_FALLBACK_NEAR
+	if not latched and not (outnumbered and near) then
+		return nil, nil, outnumbered
+	end
+	local best, bestDist = nil, math.huge
+	if s.bot ~= nil and s.spot ~= nil and s.ancient ~= nil then
+		local spotDist = dist(s.spot, s.ancient)
+		for _, ally in ipairs(s.behind or {}) do
+			local d = dist(ally, s.bot)
+			if dist(ally, s.ancient) < spotDist and d <= DefendLaneRules.GROUP_UP_FALLBACK_REACH and d < bestDist then
+				best, bestDist = ally, d
+			end
+		end
+	end
+	if best ~= nil then
+		return best, "ally", outnumbered
+	end
+	if s.t4 ~= nil then
+		return s.t4, "t4", outnumbered
+	end
+	return nil, nil, outnumbered
 end
 -- Is a bot already at the siege (it fights there instead of grouping up)? Within SIEGE_REACH of the siege building
 -- and not at the group point: a group point at the T4s can be within that reach of a T3 or barracks siege

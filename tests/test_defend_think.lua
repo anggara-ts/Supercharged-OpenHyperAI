@@ -421,3 +421,167 @@ T.test("defend think: group-up holds the point", function()
 	order = think(g)
 	T.eq(order[1], "attack-move", "at the point")
 end)
+
+-- #294 item 46 (night 12-23 fix), game 242 t=2246-2258: Techies alone at the top T3 group-up spot with three enemy heroes
+-- at the T3; he died 389 from the spot while Wisp and Bloodseeker were still on their way.
+T.test("group-up fallback: outnumbered at the T3 spot, fall back to the ally behind, else the T4 point", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local spot, ancient = { x = 0, y = 0 }, { x = 0, y = -3000 }
+	local function at(x, y)
+		return { x = x, y = y }
+	end
+	local base = { spot = spot, ancient = ancient, bot = at(0, 100), t4 = at(0, -2500), now = 100 }
+	local function read(extra)
+		local s = {}
+		for k, v in pairs(base) do
+			s[k] = v
+		end
+		for k, v in pairs(extra) do
+			s[k] = v
+		end
+		return R.GroupUpFallback(s)
+	end
+	T.eq((read({ enemies = 2, allies = 2 })), nil, "even: hold the spot (game 213: two bots wait there)")
+	T.eq((read({ enemies = 1, allies = 1 })), nil)
+	local to, kind, outnumbered = read({ enemies = 3, allies = 1, behind = { at(0, -1000), at(0, -2000) } })
+	T.eq(kind, "ally")
+	T.eq(to.y, -1000, "the nearest ally behind the spot")
+	T.eq(outnumbered, true)
+	to, kind = read({ enemies = 3, allies = 2, behind = { at(0, 1500), at(2900, -2800) } })
+	T.eq(kind, "t4", "an ally in front of the spot or out of reach is no fallback")
+	T.eq(to.y, -2500)
+	T.eq((read({ enemies = 3, allies = 1, bot = at(0, 2000) })), nil, "a walker far from the spot walks on")
+	-- Latched: the bot keeps falling back for GROUP_UP_FALLBACK_LATCH, also once it is out of the spot's reach.
+	to, kind, outnumbered = read({ enemies = 1, allies = 1, bot = at(0, -1500), latchUntil = 102 })
+	T.eq(kind, "t4")
+	T.eq(outnumbered, false)
+	T.eq((read({ enemies = 1, allies = 1, bot = at(0, -1500), latchUntil = 100 })), nil, "latch over: back")
+	local noT4 =
+		R.GroupUpFallback({ enemies = 3, allies = 1, spot = spot, ancient = ancient, bot = at(0, 100), now = 100 })
+	T.eq(noT4, nil, "no T4 point and no ally: hold as before")
+end)
+
+T.test("defend think: group-up fallback at the T3 spot (#294 item 46, game 242 t=2250)", function()
+	local g = setup()
+	-- The lone-bot hold at the T4s would hold the lone bot off the rim first (as in the hg-fight hold test).
+	local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local groupHeroes = Rules.RIM_GROUP_HEROES
+	Rules.RIM_GROUP_HEROES = 99
+	-- The top T3 spot: 650 behind the top T3 (-6600,-1800) toward the Ancient; three Dire heroes at the T3.
+	local point = Vector(-6390, -2415, 0)
+	g.bot._defendGroupUpUntil = Stub.time + 100
+	g.bot._defendGroupUpPoint = point
+	g.bot._defendGroupUpSpot = "t3"
+	g.bot._loc = Vector(point.x, point.y, 0)
+	local dire = Stub.teams[TEAM_DIRE]
+	for i = 1, 3 do
+		dire[i]._loc = Vector(-6650 + 50 * i, -1850 + 50 * i, 0)
+	end
+	-- Our other four by the Ancient, 2900-3000 from the spot.
+	local order = think(g)
+	T.eq(lastStep(), "group-up")
+	T.eq(order[1], "move")
+	local radiant = Stub.teams[TEAM_RADIANT]
+	T.ok(dist(order[2], radiant[2]:GetLocation()) < 1, "toward the nearest ally behind the spot")
+	local line = ""
+	for i = #Stub.printed, 1, -1 do
+		if string.find(Stub.printed[i], "group-up-fallback", 1, true) then
+			line = Stub.printed[i]
+			break
+		end
+	end
+	T.ok(string.find(line, "to=ally", 1, true) ~= nil and string.find(line, "heroes=3 allies=1", 1, true) ~= nil, line)
+	local step = ""
+	for i = #Stub.printed, 1, -1 do
+		if string.find(Stub.printed[i], "hg-step step=group-up", 1, true) then
+			step = Stub.printed[i]
+			break
+		end
+	end
+	T.ok(string.find(step, "why=outnumbered-fallback", 1, true) ~= nil, step)
+	-- Our four far away: the T4 point.
+	for i = 2, 5 do
+		radiant[i]._loc = Vector(3000, 3000, 0)
+	end
+	order = think(g)
+	T.eq(order[1], "move")
+	T.ok(dist(order[2], ANCIENT) < 1200, "back to the T4 point by the Ancient")
+	-- The heroes leave: back to the spot once the latch is over.
+	for i = 1, 3 do
+		dire[i]._loc = Vector(6000, 6000, 0)
+	end
+	order = think(g)
+	T.ok(order[1] == "move" or order[1] == "attack-move", tostring(order[1]))
+	T.ok(dist(order[2], point) <= 400, "the spot again")
+	Rules.RIM_GROUP_HEROES = groupHeroes
+end)
+
+-- #294 item 44 (night 12-23 fix), game 242 t=1768-1770: one hero at the mid rim, five coming up the lane
+-- (`hg-wave-skip why=heroes-behind heroes=5 allies=5`); Bloodseeker's hg-fight hit a hero 822 away and he died.
+T.test("hg-fight leash: no chase past 500 from the rim unless we are 2 more than the heroes coming", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local function leash(s)
+		return R.HgFightLeash(s)
+	end
+	local act, enemies = leash({ allies = 5, heroesAtRim = 1, heroesOnWay = 5, heroEta = 4, targetRimDist = 822 })
+	T.eq(act, "hold", "t=1768: five coming, five of ours: the hero 822 out is not chased")
+	T.eq(enemies, 5)
+	T.eq((leash({ allies = 5, heroesAtRim = 1, heroesOnWay = 5, heroEta = 4, targetRimDist = 400 })), "attack")
+	T.eq((leash({ allies = 5, heroesAtRim = 1, heroesOnWay = 5, botRimDist = 900 })), "back", "no eta: counts as near")
+	T.eq((leash({ allies = 5, heroesAtRim = 1, heroesOnWay = 5, botRimDist = 700 })), "hold", "inside the slack")
+	T.eq(
+		(leash({ allies = 5, heroesAtRim = 1, heroesOnWay = 3, heroEta = 4, targetRimDist = 822 })),
+		nil,
+		"5 on 3: free"
+	)
+	T.eq(
+		(leash({ allies = 3, heroesAtRim = 1, heroesOnWay = 5, heroEta = 25, targetRimDist = 822 })),
+		nil,
+		"far: 3 on 1"
+	)
+	T.eq((leash({ allies = 2, heroesAtRim = 1, targetRimDist = 822 })), "hold", "2 on 1 is not 2 more")
+end)
+
+T.test("defend think: hg-fight on a lane rim walks back to the rim with five heroes coming (#294 item 44)", function()
+	local g = setup()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.WeAreStronger = function()
+		return false
+	end
+	local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local groupHeroes = Rules.RIM_GROUP_HEROES
+	Rules.RIM_GROUP_HEROES = 99
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local dire = Stub.teams[TEAM_DIRE]
+	local radiant = Stub.teams[TEAM_RADIANT]
+	-- Three heroes 670-820 in front of the rim (in front of the T3: the zone reads lanes, not heroes), three of ours by
+	-- the Ancient: four against three, hg-fight. This bot stands 1500 out on the ramp, 710 from the nearest hero: the old
+	-- step hit him there, the leash walks it back to the rim (four is not 2 more than three).
+	for i = 1, 3 do
+		dire[i]._loc = Vector(MID_T3.x + 250 + 50 * i, MID_T3.y + 250 + 50 * i, 0)
+	end
+	for i = 2, 4 do
+		radiant[i]._loc = Vector(ANCIENT.x + 300, ANCIENT.y + 300 * i, 0)
+	end
+	radiant[5]._loc = Vector(-6000, 3000, 0)
+	g.bot._loc = Vector(MID_T3.x + 900, MID_T3.y + 900, 0)
+	local order = think(g)
+	T.eq(lastStep(), "hg-fight")
+	T.eq(order[1], "move")
+	T.ok(dist(order[2], MID_T3) <= 400, "back to the rim")
+	local line = ""
+	for i = #Stub.printed, 1, -1 do
+		if string.find(Stub.printed[i], "hg-fight-leash", 1, true) then
+			line = Stub.printed[i]
+			break
+		end
+	end
+	T.ok(string.find(line, "act=back", 1, true) ~= nil, line)
+	-- The fifth ally comes: five against three, the leash is off.
+	radiant[5]._loc = Vector(ANCIENT.x + 300, ANCIENT.y + 1500, 0)
+	order = think(g)
+	T.eq(lastStep(), "hg-fight")
+	T.ok(order[1] ~= "move", "no leash: attack or attack-move as before, got " .. tostring(order[1]))
+	Rules.RIM_GROUP_HEROES = groupHeroes
+end)

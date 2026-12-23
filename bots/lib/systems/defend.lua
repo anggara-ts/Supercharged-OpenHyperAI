@@ -1919,6 +1919,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 				-- ran the top / bot siege's group-up (#294, game 095 t=4045-4061: Weaver `hg-step step=group-up
 				-- lane=mid` walking between `group-up lane=top` and `lane=bot` points behind the fountain).
 				bot._defendGroupUpLane = lane
+				-- "t3" | "t4" | "fountain": the outnumbered fallback runs at the T3 spot only (#294 item 46).
+				bot._defendGroupUpSpot = group.spot
 				if DotaTime() >= (bot._groupUpLogAt or -999) then
 					bot._groupUpLogAt = DotaTime() + 5
 					pcall(
@@ -3254,6 +3256,82 @@ local function NearestAttackableHero(location, radius, bot)
 	end
 	return best, bestDist
 end
+-- The group-up at the T3 spot when its enemy heroes outnumber us (DefendLaneRules.GroupUpFallback, #294 item 46, night
+-- 12-23 fix). Sets info.heroes / info.allies for the hg-step line (enemy heroes near the spot, our heroes near the bot)
+-- and info.forceLog on the first think of a fallback. Returns where to fall back to, or nil (hold the spot).
+-- Log: [SHy-DEFEND] group-up-fallback to=ally|t4 on entry and on a change of target kind.
+function Defend.GroupUpFallbackPoint(bot, point, info, now)
+	local R = DefendLaneRules
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(point, R.GROUP_UP_OUTNUMBERED_RADIUS)
+	local allies = AlliesWithin(bot, bot:GetLocation(), R.GROUP_UP_ALLY_RADIUS)
+	info.heroes, info.allies = enemies, allies
+	local latched = (bot._groupUpFallbackUntil or -1) > now
+	local ancient = GetAncient(ourTeam)
+	if ancient == nil or (enemies <= allies and not latched) then
+		bot._groupUpFallbackKind = nil
+		return nil
+	end
+	local behind, names = {}, {}
+	for i = 1, #GetTeamPlayers(ourTeam) do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member ~= bot
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToUnitDistance(member, bot) > R.GROUP_UP_ALLY_RADIUS
+		then
+			local loc = member:GetLocation()
+			behind[#behind + 1] = { x = loc.x, y = loc.y }
+			names[#behind] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
+		end
+	end
+	local t4 = GroupUpPoint(ourTeam)
+	local botLoc, ancientLoc = bot:GetLocation(), ancient:GetLocation()
+	local to, kind, outnumbered = R.GroupUpFallback({
+		enemies = enemies,
+		allies = allies,
+		spot = { x = point.x, y = point.y },
+		ancient = { x = ancientLoc.x, y = ancientLoc.y },
+		bot = { x = botLoc.x, y = botLoc.y },
+		behind = behind,
+		t4 = t4 ~= nil and { x = t4.x, y = t4.y } or nil,
+		latchUntil = bot._groupUpFallbackUntil,
+		now = now,
+	})
+	if to == nil then
+		bot._groupUpFallbackKind = nil
+		return nil
+	end
+	if outnumbered then
+		bot._groupUpFallbackUntil = now + R.GROUP_UP_FALLBACK_LATCH
+	end
+	if bot._groupUpFallbackKind ~= kind then
+		info.forceLog = true
+		local allyName = "-"
+		for i, ally in ipairs(behind) do
+			if ally == to then
+				allyName = names[i]
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s group-up-fallback to=%s ally=%s heroes=%d allies=%d toSpot=%d dist=%d",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				kind,
+				allyName,
+				enemies,
+				allies,
+				math.floor(GetUnitToLocationDistance(bot, point)),
+				math.floor(Fu.GetLocationToLocationDistance(botLoc, Vector(to.x, to.y, ancientLoc.z)))
+			)
+		)
+	end
+	bot._groupUpFallbackKind = kind
+	return Vector(to.x, to.y, ancientLoc.z)
+end
 -- The group-up walk around a siege (#294, game 099 35:46: Keeper of the Light walked up the top lane behind the five
 -- heroes sieging our T3 and died 5s later). The siege heroes (seen or last seen within 10s, near the siege) block a
 -- straight walk that passes within DefendLaneRules.GROUP_UP_BLOCK_RADIUS; the bot then walks in through another
@@ -3730,6 +3808,13 @@ function Defend.DefendThink(bot, lane)
 	then
 		local point = bot._defendGroupUpPoint
 		info.spotLoc = point
+		-- Outnumbered at the T3 spot: fall back to the nearest ally behind it or the T4 point (#294 item 46).
+		if bot._defendGroupUpSpot == "t3" then
+			local fallTo = Defend.GroupUpFallbackPoint(bot, point, info, now)
+			if fallTo ~= nil then
+				return DefendStep(bot, lane, "group-up", "outnumbered-fallback", "move", fallTo, info)
+			end
+		end
 		local reach = math.max(700, bot:GetAttackRange() + 150)
 		local closeEnemies = bot:GetNearbyHeroes(reach, true, BotMode.None) or {}
 		if
@@ -4036,6 +4121,50 @@ function Defend.DefendThink(bot, lane)
 		local attackRange = bot:GetAttackRange()
 		local engageRange = attackRange < 900 and 900 or math.min(attackRange, defendRadius)
 		local target, targetDist = NearestAttackableHero(rim, 1600, bot)
+		-- A lane rim's leash while the heroes coming up its lane are not clearly fewer (DefendLaneRules.HgFightLeash,
+		-- #294 item 44, night 12-23 fix). Log: [SHy-DEFEND] hg-fight-leash act= on a change, else once per 5s.
+		if spotLane ~= "base" and not zoneHeroes then
+			local inReach = target ~= nil and targetDist <= engageRange
+			local targetRimDist = inReach and GetUnitToLocationDistance(target, rim) or nil
+			local botRimDist = GetUnitToLocationDistance(bot, rim)
+			local act, enemies = DefendLaneRules.HgFightLeash({
+				allies = alliesAtRim,
+				heroesAtRim = heroesAtRim,
+				heroesOnWay = rimRead ~= nil and rimRead.heroesOnWay or nil,
+				heroEta = rimRead ~= nil and rimRead.heroEta or nil,
+				targetRimDist = targetRimDist,
+				botRimDist = botRimDist,
+			})
+			local leashKey = act or "free"
+			if
+				(act ~= nil or bot._hgLeashAct ~= nil)
+				and (leashKey ~= (bot._hgLeashAct or "free") or now - (bot._hgLeashLogAt or -999) >= 5)
+			then
+				bot._hgLeashLogAt = now
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s hg-fight-leash lane=%s act=%s enemies=%d allies=%d heroesAtRim=%d target=%s targetRimDist=%s toSpot=%d",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(laneNames[spotLane] or spotLane),
+						leashKey,
+						enemies,
+						alliesAtRim,
+						heroesAtRim,
+						target ~= nil and (string.gsub(target:GetUnitName() or "?", "npc_dota_hero_", "")) or "-",
+						targetRimDist ~= nil and string.format("%.0f", targetRimDist) or "-",
+						math.floor(botRimDist)
+					)
+				)
+			end
+			bot._hgLeashAct = act
+			if act == "back" then
+				return DefendStep(bot, lane, step, "leash-back", "move", rim, info)
+			elseif act == "hold" then
+				return DefendStep(bot, lane, step, why, "attack-move", vectorAdd(rim, offset), info)
+			end
+		end
 		if target ~= nil and targetDist <= engageRange then
 			return DefendStep(bot, lane, step, why, "attack", target, info)
 		end
