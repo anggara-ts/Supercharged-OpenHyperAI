@@ -2589,6 +2589,55 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 		bot:Action_AttackMove(target)
 	end
 end
+local function CreepScore(creep)
+	local score = creep:GetAttackDamage() * creep:GetAttackSpeed() * (1 - Fu.GetHP(creep))
+	local name = creep:GetUnitName() or ""
+	if stringIncludes(name, "siege") then
+		score = score + 10000
+	elseif stringIncludes(name, "shadow_shaman_ward") then
+		score = score + 9000
+	elseif stringIncludes(name, "warlock_golem") then
+		score = score + 8000
+	end
+	return score
+end
+-- A lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (game 037: Kez, Meepo, Night Stalker
+-- and Hoodwink TP'd into the bottom siege one after another). Holds the TP rule through bot._noTpUntil.
+local function DefendTpHold(bot, lane, spot)
+	if spot == nil or GetUnitToLocationDistance(bot, spot) <= 4000 then
+		return
+	end
+	local enemiesThere = #Fu.GetLastSeenEnemiesNearLoc(spot, 2000)
+	if enemiesThere < 3 then
+		return
+	end
+	local alliesThere = #Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500)
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, 2000)) do
+		if ally ~= bot then
+			alliesThere = alliesThere + 1
+		end
+	end
+	if alliesThere >= 2 then
+		return
+	end
+	bot._noTpUntil = math.max(bot._noTpUntil or -999, DotaTime() + 1)
+	if DotaTime() >= (bot._defendTpHoldLogAt or -999) then
+		bot._defendTpHoldLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(laneNames[lane]),
+				enemiesThere,
+				alliesThere,
+				spot.x,
+				spot.y
+			)
+		)
+	end
+end
 -- The last stand at our Ancient (#294, bots/lib/systems/last_stand_rules.lua): enemy heroes at it while it is hurt or
 -- both T4s are down (the desire helper's lastStand, stamped in bot._lastStandAt; under 30% HP a bot is not in it).
 -- One plan for the team (the module is shared by the team's bots), kept LastStandRules.PLAN_SECONDS, so every bot
@@ -2773,55 +2822,6 @@ function Defend.LastStandStep(bot, lane, info)
 	end
 	DefendStep(bot, lane, "last-stand", plan.step, "move", spot, info)
 	return true
-end
-local function CreepScore(creep)
-	local score = creep:GetAttackDamage() * creep:GetAttackSpeed() * (1 - Fu.GetHP(creep))
-	local name = creep:GetUnitName() or ""
-	if stringIncludes(name, "siege") then
-		score = score + 10000
-	elseif stringIncludes(name, "shadow_shaman_ward") then
-		score = score + 9000
-	elseif stringIncludes(name, "warlock_golem") then
-		score = score + 8000
-	end
-	return score
-end
--- A lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (game 037: Kez, Meepo, Night Stalker
--- and Hoodwink TP'd into the bottom siege one after another). Holds the TP rule through bot._noTpUntil.
-local function DefendTpHold(bot, lane, spot)
-	if spot == nil or GetUnitToLocationDistance(bot, spot) <= 4000 then
-		return
-	end
-	local enemiesThere = #Fu.GetLastSeenEnemiesNearLoc(spot, 2000)
-	if enemiesThere < 3 then
-		return
-	end
-	local alliesThere = #Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500)
-	for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, 2000)) do
-		if ally ~= bot then
-			alliesThere = alliesThere + 1
-		end
-	end
-	if alliesThere >= 2 then
-		return
-	end
-	bot._noTpUntil = math.max(bot._noTpUntil or -999, DotaTime() + 1)
-	if DotaTime() >= (bot._defendTpHoldLogAt or -999) then
-		bot._defendTpHoldLogAt = DotaTime() + 5
-		pcall(
-			print,
-			string.format(
-				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f",
-				DotaTime(),
-				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-				tostring(laneNames[lane]),
-				enemiesThere,
-				alliesThere,
-				spot.x,
-				spot.y
-			)
-		)
-	end
 end
 -- Our heroes who can take part at a spot: this bot, and the allies within radius of it.
 local function AlliesWithin(bot, location, radius)
