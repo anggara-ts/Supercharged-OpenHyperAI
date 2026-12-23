@@ -281,7 +281,9 @@ SpreadRules.SLOT_MOVES = {
 -- lane axis toward the enemy; passable(x, y): whether a point is walkable; fixed: points other slots keep clear of (the
 -- hold-back follower's spot), or nil. Walkable slots stay (shrink=no); the others are placed in row and k order, so
 -- the result depends on the slot layout, not on which bot holds which slot. Sets on each slot: shrink, and dx, dy,
--- lateral, back when it moved; clear = the distance to the nearest other slot of the group or fixed point (-1: none).
+-- lateral, back and baseLateral (the lateral before the move: spread.lua ranks the bot by it on the next pass, since a
+-- moved slot can stand past a neighbour's) when it moved; clear = the distance to the nearest other slot of the group
+-- or fixed point (-1: none).
 -- Calls passable once per slot, and at most #SLOT_MOVES + 1 more times for a slot that is not walkable.
 function SpreadRules.PlaceSlots(entries, ax, ay, passable, fixed, gap, clear)
 	gap = gap or SpreadRules.GAP
@@ -329,6 +331,7 @@ function SpreadRules.PlaceSlots(entries, ax, ay, passable, fixed, gap, clear)
 		local lateral, back = slot.lateral or 0, slot.back or 0
 		local side = lateral < 0 and -1 or 1
 		local edge = edges[slot.row or "line"] or 0
+		slot.baseLateral = lateral
 		local tried = {}
 		local moved = false
 		for _, move in ipairs(SpreadRules.SLOT_MOVES) do

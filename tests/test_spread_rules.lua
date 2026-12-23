@@ -461,7 +461,8 @@ T.test("defend waits: holds and their walks, not fights", function()
 	T.ok(R.IsDefendWait("hg-spot", "rim", "attack-move"), "rim spot")
 end)
 
--- bots/lib/systems/spread.lua: the team pass in the stub (four Radiant bots hold one defend spot on the mid lane).
+-- bots/lib/systems/spread.lua: the team pass in the stub (four Radiant bots, or opts.count, hold one defend spot on the
+-- mid lane).
 local function spreadGame(opts)
 	opts = opts or {}
 	local Stub = T.stub
@@ -475,7 +476,7 @@ local function spreadGame(opts)
 	local team = Stub.teams[TEAM_RADIANT]
 	local spot = Vector(0, 0, 0)
 	local bots = {}
-	for i = 1, 4 do
+	for i = 1, opts.count or 4 do
 		local unit = team[i]
 		unit._loc = Vector(0, -75 + (i - 1) * 50, 0)
 		unit.GetActiveMode = function()
@@ -872,6 +873,62 @@ T.test("spread pass: slots past the lane's edge step back and in, not onto a nei
 	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=62"), 0, "no stack")
 end)
 
+-- Puts every bot on its slot's spot plus jitter[i] ({ dx, dy }), runs passes more team passes, and checks that each bot
+-- keeps its slot and that no slot line prints again (a moved slot must not swap two bots on arrival).
+local function keepsSlots(g, jitter, passes, label)
+	local before = {}
+	for i, unit in ipairs(g.bots) do
+		before[i] = g.Spread.DefendOffset(unit, T.stub.time)
+		local j = jitter[i] or { 0, 0 }
+		unit._loc = Vector(before[i].x + j[1], before[i].y + j[2], 0)
+	end
+	local lines = g.printed("[SHy-SPREAD]", "slot kind=defend")
+	for _ = 1, passes do
+		T.stub.time = T.stub.time + 1
+		local targets = {}
+		for i = 1, #g.bots do
+			targets[i] = Vector(before[i].x, before[i].y, 0)
+		end
+		g.hold(targets)
+		g.Spread.Tick(g.bots[1])
+	end
+	for i, unit in ipairs(g.bots) do
+		local now = g.Spread.DefendOffset(unit, T.stub.time)
+		T.near(now.x, before[i].x, 1e-6, label .. ": bot " .. i .. " keeps its slot (x)")
+		T.near(now.y, before[i].y, 1e-6, label .. ": bot " .. i .. " keeps its slot (y)")
+	end
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend"), lines, label .. ": no slot line after arrival")
+end
+
+T.test("spread pass: a slot moved past a neighbour's does not swap the two bots when they arrive", function()
+	local g = spreadGame()
+	-- +y of the lane is not walkable: k=3 (+125) goes past the other end (-625), k=4 (+375) finds no free spot (centre).
+	-- Ranked by where they stand, the k=3 bot would take k=1 on the next pass and every bot would move again.
+	_G.IsLocationPassable = function(location)
+		return location.y <= 0
+	end
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "k=3", "shrink=other-end"), 1, "k=3 past the other end")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "k=4", "shrink=centre"), 1, "k=4: no free spot")
+	keepsSlots(g, { { 0, 3 }, { 0, 3 }, { 0, 3 }, { 0, 3 } }, 4, "other-end")
+end)
+
+T.test("spread pass: an end slot halved onto the next one's lateral keeps its rank (five at a tower)", function()
+	local g = spreadGame({ count = 5 })
+	-- The tower on the spot (radius 150) in a lane 800 wide: k=1 and k=5 go half in and a step back, to the lateral of
+	-- k=2 / k=4 (-250, +250); k=3 steps back. A bot a unit nearer the middle than its neighbour would swap without the
+	-- rank by the slot before the move.
+	_G.IsLocationPassable = function(location)
+		return math.abs(location.y) <= 400 and location.x * location.x + location.y * location.y >= 150 * 150
+	end
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "n=5", "shrink=half-step"), 2, "the two ends")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "k=3", "shrink=step"), 1, "the middle steps back")
+	keepsSlots(g, { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, -1 } }, 4, "half-step")
+end)
+
 T.test(
 	"spread pass: the hold-back ends why=left 3s after its follower leaves the wait; minToSpot= on the end",
 	function()
@@ -902,7 +959,15 @@ T.test(
 		tick()
 		restore()
 		T.eq(
-			g.printed("[SHy-SPREAD]", "holdback-end", "hero=rubick", "why=left", "maxBack=900", "minToSpot=0"),
+			g.printed(
+				"[SHy-SPREAD]",
+				"holdback-end",
+				"hero=rubick",
+				"why=left",
+				"maxBack=900",
+				"minToSpot=0",
+				"group=0"
+			),
 			1,
 			"ended why=left; he had stood at his spot"
 		)

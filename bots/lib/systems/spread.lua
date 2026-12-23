@@ -54,7 +54,8 @@
 --     vs= why= (dead | cast | fight | left: the follower had no hold-back spot for LEFT_AFTER | quiet) held= back= maxBack=
 --     (the follower's distance behind the group's centre along the lane, at the end and the most seen) spell= (the held
 --     hero's last reported cast during the hold, -: none) ult= (its listed spell's state now) dist= (the distance it was
---     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured)
+--     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured) group= (the size of the
+--     follower's wait group at the end; 0: it has no wait. why=left with group=0: it left its wait; 1-2: the others left)
 --   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee: SpreadRules.FollowerSkip) next= (the
 --     follower picked instead, -: nobody) vs= kind= : the hero the pick passed over, when a hold starts, or every
 --     SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
@@ -465,7 +466,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d",
 				now,
 				name,
 				hold.vs,
@@ -476,7 +477,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				spell,
 				tostring(extra.ult),
 				math.floor(hold.dist or -1),
-				math.floor(hold.minToSpot or -1)
+				math.floor(hold.minToSpot or -1),
+				extra.groupN or 0
 			)
 		)
 	end
@@ -548,19 +550,18 @@ TickTeam = function(state, now)
 	end
 	local groupN = biggest ~= nil and #biggest.members or 0
 	-- Whether the running hold's follower gets no hold-back spot this pass (no wait in a group of HOLD_MIN_GROUP+):
-	-- after LEFT_AFTER of it the hold ends why=left (HoldStep).
-	local followerOut = false
+	-- after LEFT_AFTER of it the hold ends why=left (HoldStep). followerGroupN: the size of the follower's wait group
+	-- (0: it has no wait), printed on the end line (group=0: it left; 1-2: the others left it).
+	local followerOut, followerGroupN = false, 0
 	if state.hold ~= nil then
-		followerOut = true
 		for _, group in ipairs(groups) do
-			if #group.members >= SpreadRules.HOLD_MIN_GROUP then
-				for _, wait in ipairs(group.members) do
-					if wait.id == state.hold.follower then
-						followerOut = false
-					end
+			for _, wait in ipairs(group.members) do
+				if wait.id == state.hold.follower then
+					followerGroupN = #group.members
 				end
 			end
 		end
+		followerOut = followerGroupN < SpreadRules.HOLD_MIN_GROUP
 	end
 
 	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
@@ -677,6 +678,7 @@ TickTeam = function(state, now)
 			LogHold(now, held, event, why, byId, {
 				lastCast = entry ~= nil and state.lastCast[entry.hero] or nil,
 				ult = entry ~= nil and entry.ult or nil,
+				groupN = followerGroupN,
 			})
 			state.rearmAt = now + SpreadRules.REARM
 			state.lastEnd = { why = why, at = now, follower = held.follower }
@@ -736,6 +738,23 @@ TickTeam = function(state, now)
 			if ax == nil then
 				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
 			end
+			-- A bot whose slot was moved last pass (PlaceSlots: baseLateral) ranks where that slot was before the move,
+			-- not where it stands: a moved slot can stand past a neighbour's (other-end, or an end slot halved onto the
+			-- next one's lateral), and ranking by position would swap the two on every arrival. Same kind and group size
+			-- only; otherwise all rank by where they stand.
+			local rx, ry = -ay, ax
+			for _, other in ipairs(others) do
+				local old = state.slots[other.id]
+				if
+					old ~= nil
+					and not old.follower
+					and old.kind == group.kind
+					and old.baseLateral ~= nil
+					and old.groupN == #others
+				then
+					other.x, other.y = group.cx + rx * old.baseLateral, group.cy + ry * old.baseLateral
+				end
+			end
 			local assigned
 			if Spread.Formation == "rows" then
 				assigned = SpreadRules.AssignRows(others, group.cx, group.cy, ax, ay)
@@ -747,7 +766,7 @@ TickTeam = function(state, now)
 			local placing = {}
 			for _, other in ipairs(others) do
 				local slot = assigned[other.id]
-				slot.kind, slot.lane = group.kind, group.lane
+				slot.kind, slot.lane, slot.groupN = group.kind, group.lane, #others
 				slot.row = slot.row or "line"
 				placing[#placing + 1] = { id = other.id, sx = other.sx, sy = other.sy, slot = slot }
 			end
