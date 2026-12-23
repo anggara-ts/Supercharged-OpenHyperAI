@@ -296,6 +296,62 @@ T.test("move hold: never on a finished rim; a held gather rim is not capped as c
 	T.eq(plan.count.mid, 3)
 end)
 
+T.test("move hold: game 242, the move that ends a hero pull holds the next one (#294 items 18 / 25)", function()
+	local R = rules()
+	-- t=2270-2284: heroes at mid pulled Wisp there (heroes-pull: never held).
+	local since = { wisp = { lane = "mid", at = 2270, on = true, pull = true } }
+	-- t=2285: the pull ends and Wisp goes to the bottom rim's wave (`base-assign-move from=mid to=bot why=heroes-gone`).
+	local moves = R.RimMoves(
+		since,
+		{ wisp = "bot" },
+		2285,
+		{ unheld = { wisp = "pull-end" }, t3Alive = { bot = false } }
+	)
+	T.eq(moves[1].why, "heroes-gone")
+	T.eq(moves[1].unheld, "pull-end", "base-assign-move unheld=pull-end")
+	T.eq(since.wisp.movedAt, 2285, "the move that ends the pull starts the hold (before: none)")
+	T.eq(since.wisp.start, "pull")
+	-- t=2297: the split asked for mid again (`from=bot to=mid why=split held=12`) with the bottom wave still there.
+	local function rims()
+		return {
+			{ lane = "mid", why = "early", need = 1, alive = true, enemyNear = 0, enemyAtRim = 0, heroesOnWay = 0 },
+			{ lane = "bot", why = "wave", need = 1, alive = true, enemyNear = 7, enemyAtRim = 4, heroesOnWay = 0 },
+		}
+	end
+	local assign, count = { wisp = "mid" }, { mid = 1, bot = 0 }
+	local holds, unheld = R.MoveHold(rims(), assign, count, since, 2297)
+	T.eq(#holds, 1, "held on the bottom rim")
+	T.eq(holds[1].start, "pull", "base-assign-move-skip start=pull")
+	T.eq(holds[1].left, 8)
+	T.eq(assign.wisp, "bot")
+	T.eq(count.bot, 1)
+	T.eq(count.mid, 0)
+	T.eq(unheld.wisp, nil)
+	-- The moves it still lets through, each with its unheld= reason.
+	local function why(entry, from, to, now)
+		return R.MoveUnheldWhy(entry, from, to, now)
+	end
+	local moved = { lane = "bot", on = true, movedAt = 2285, start = "pull", t3 = true }
+	local bot, mid = rims()[2], rims()[1]
+	T.eq(why({ lane = "bot", on = true, pull = true }, bot, mid, 2297), "pull-end")
+	T.eq(why({ lane = "bot", on = true }, bot, mid, 2297), "first", "a first assignment: StickyRims as before")
+	T.eq(why(moved, nil, mid, 2297), "gone")
+	T.eq(why(moved, { lane = "bot", alive = false }, mid, 2297), "done", "never stranded on a finished rim")
+	T.eq(why(moved, bot, mid, 2305), "expired", "MOVE_HOLD (20s) after the move")
+	bot.t3Alive = false
+	T.eq(why(moved, bot, mid, 2297), "tower", "the bottom T3 fell after the move")
+	bot.t3Alive = nil
+	mid.heroes = 1
+	T.eq(why(moved, bot, mid, 2297), "heroes", "heroes at the new rim")
+	mid.heroes = 0
+	-- t=2597-2607: Primal Beast went to the mid rim when a pull ended; its wave had not come (`why=early wave=0`), the
+	-- top rim had 12 creeps at it with nobody: the split's move is let through.
+	local early = { lane = "mid", why = "early", need = 1, alive = true, enemyNear = 0, heroesOnWay = 0 }
+	local top = { lane = "top", why = "wave", need = 2, alive = true, enemyNear = 12, enemyAtRim = 12, heroesOnWay = 0 }
+	T.eq(why({ lane = "mid", on = true, movedAt = 2597, start = "pull" }, early, top, 2607), "uncovered")
+	T.eq(why(moved, bot, mid, 2297), nil, "held")
+end)
+
 -- #294, game 136 (build 38657b6), Radiant rims: top -6510,-3644, mid -4822,-4316, bot -4185,-6022, base -6093,-5595.
 -- Distances are approximate (the lines give the rims and a few hg-step distances, not every bot's position).
 T.test("far group rim (game 136 t=4319, t=4749): not the gather's rim, its bots are released, not held", function()

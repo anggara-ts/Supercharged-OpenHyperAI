@@ -1009,6 +1009,8 @@ local function BaseAssignment()
 				waveEta = front ~= nil and DefendLaneRules.WaveEta(Fu.GetLocationToLocationDistance(front, rimLoc))
 					or nil,
 				tpWalk = tpLoc ~= nil and Fu.GetLocationToLocationDistance(tpLoc, rimLoc) or nil,
+				-- MoveHold lets a held bot go once this T3 falls (#294 items 18 / 25, night 12-23 fix).
+				t3Alive = isAliveBuilding(GetTower(ourTeam, tier3TowerIds[lane])),
 			}
 		end
 	end
@@ -1314,18 +1316,20 @@ local function BaseAssignment()
 			)
 		end
 	end
-	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only).
+	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only). unheld= why MoveHold let it
+	-- through (DefendLaneRules.MoveUnheldWhy; pull: in a hero pull; -: MoveHold did not see the move).
 	for _, move in ipairs(plan.moves) do
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s base-assign-move from=%s to=%s why=%s held=%.0f",
+				"[SHy-DEFEND] t=%.0f %s base-assign-move from=%s to=%s why=%s held=%.0f unheld=%s",
 				now,
 				names[move.id] or tostring(move.id),
 				tostring(laneNames[move.from] or move.from),
 				tostring(laneNames[move.to] or move.to),
 				move.why,
-				move.held
+				move.held,
+				move.unheld or "-"
 			)
 		)
 	end
@@ -1339,12 +1343,13 @@ local function BaseAssignment()
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-assign-move-skip why=hold from=%s to=%s left=%.0f",
+					"[SHy-DEFEND] t=%.0f %s base-assign-move-skip why=hold from=%s to=%s left=%.0f start=%s",
 					now,
 					names[hold.id] or tostring(hold.id),
 					tostring(laneNames[hold.from] or hold.from),
 					tostring(laneNames[hold.to] or hold.to),
-					hold.left
+					hold.left,
+					hold.start or "move"
 				)
 			)
 		end

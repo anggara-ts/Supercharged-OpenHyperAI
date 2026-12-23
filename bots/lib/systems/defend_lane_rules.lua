@@ -1208,29 +1208,71 @@ local function HeroesArriving(rim)
 			or HeroGroupRim(rim)
 		)
 end
---   since   RimMoves' table (movedAt: when the bot's last move was)
--- Puts a held bot back on its rim (assign and count changed in place). Returns a list of { id, from, to, left }.
+-- Why a bot's move off its rim is not held (nil: held). #294 items 18 / 25 (night 12-23 fix), game 242: 15 moves went
+-- back within 20s of the move before. Most were let through on purpose (the old rim's wave was done, or heroes came to
+-- the new rim), but the move that ends a hero pull (heroes-gone) set no hold, so the split took the bot back 12s later
+-- (t=2285 Wisp mid -> bot heroes-gone, t=2297 bot -> mid split held=12, the bottom rim's wave still there). Now that
+-- move starts the hold too (RimMoves). Let through, and logged as unheld= on base-assign-move:
+--   pull-end   the bot was in a hero pull until now (it leaves the pulled rim; its next move is held)
+--   first      its rim is its first assignment (StickyRims' STICKY_MIN applies, as before)
+--   gone / done   the old rim is not a rim any more, or has no work left (alive: never stranded on a finished rim)
+--   expired    MOVE_HOLD seconds passed
+--   tower      the old rim's T3 fell since the move (the rim the bot was sent to is not the one it holds now)
+--   heroes     enemy heroes at the new rim or reaching it soon (HeroesArriving)
+--   uncovered  the new rim has creeps at it and the old one none near (game 242 t=2607: Primal Beast held on a mid
+--              rim whose wave had not come, the top rim 12 creeps at it)
+function DefendLaneRules.MoveUnheldWhy(entry, from, to, now)
+	if entry.pull then
+		return "pull-end"
+	end
+	if entry.movedAt == nil then
+		return "first"
+	end
+	if from == nil then
+		return "gone"
+	end
+	if not from.alive then
+		return "done"
+	end
+	local age = now - entry.movedAt
+	if age < 0 or age >= DefendLaneRules.MOVE_HOLD then
+		return "expired"
+	end
+	if entry.t3 == true and from.t3Alive == false then
+		return "tower"
+	end
+	if HeroesArriving(to) then
+		return "heroes"
+	end
+	if to ~= nil and (to.enemyAtRim or 0) > 0 and (from.enemyNear or 0) == 0 then
+		return "uncovered"
+	end
+	return nil
+end
+--   since   RimMoves' table (movedAt: when the bot's last move was; start: "move", or "pull" when that move ended a hero
+--           pull; t3: the new rim's T3 was standing then)
+-- Puts a held bot back on its rim (assign and count changed in place). Returns a list of { id, from, to, left, start }
+-- and { [bot id] = MoveUnheldWhy's answer } for the moves it let through.
 function DefendLaneRules.MoveHold(rims, assign, count, since, now)
 	local byLane = {}
 	for _, rim in ipairs(rims or {}) do
 		byLane[rim.lane] = rim
 	end
-	local holds = {}
+	local holds, unheld = {}, {}
 	for id, lane in pairs(assign or {}) do
 		local entry = (since or {})[id]
-		if
-			entry ~= nil
-			and entry.on
-			and not entry.pull
-			and entry.movedAt ~= nil
-			and lane ~= entry.lane
-			and byLane[entry.lane] ~= nil
-			-- Only on a rim that still has work (alive): never stranded on a finished one.
-			and byLane[entry.lane].alive
-		then
-			local age = now - entry.movedAt
-			if age >= 0 and age < DefendLaneRules.MOVE_HOLD and not HeroesArriving(byLane[lane]) then
-				holds[#holds + 1] = { id = id, from = entry.lane, to = lane, left = DefendLaneRules.MOVE_HOLD - age }
+		if entry ~= nil and entry.on and lane ~= entry.lane then
+			local why = DefendLaneRules.MoveUnheldWhy(entry, byLane[entry.lane], byLane[lane], now)
+			if why == nil then
+				holds[#holds + 1] = {
+					id = id,
+					from = entry.lane,
+					to = lane,
+					left = DefendLaneRules.MOVE_HOLD - (now - entry.movedAt),
+					start = entry.start or "move",
+				}
+			else
+				unheld[id] = why
 			end
 		end
 	end
@@ -1242,7 +1284,7 @@ function DefendLaneRules.MoveHold(rims, assign, count, since, now)
 		assign[h.id] = h.from
 		count[h.from] = (count[h.from] or 0) + 1
 	end
-	return holds
+	return holds, unheld
 end
 function DefendLaneRules.GatherRim(rims)
 	local best = nil
@@ -1614,13 +1656,16 @@ end
 --   assign  this second's { [bot id] = lane } (after PoolGroupRims and LoneRimHold)
 --   now     game time
 --   s       { before = assign before PoolGroupRims, loneHold = LoneRimHold's answer (a held bot counts on the rim it
---           is held off), moved = StickyRims' info.moved, pull = enemy heroes at a rim pulled everyone }
+--           is held off), moved = StickyRims' info.moved, pull = enemy heroes at a rim pulled everyone, unheld =
+--           MoveHold's second answer, t3Alive = { [lane] = rim.t3Alive } }
 -- A move is a bot that had another rim this second or up to STICKY_MIN seconds ago. why: heroes-pull, heroes-gone (the
 -- pull ended), heroes (StickyRims), heroes-free (FreeIdleRims for a hero rim), split, heroes-pool, need.
--- Returns a list of { id, from, to, why, held = seconds it had the old rim }, sorted by id.
+-- Returns a list of { id, from, to, why, held = seconds it had the old rim, unheld = why MoveHold let it through
+-- ("pull" in a hero pull, nil: MoveHold did not see it) }, sorted by id.
 function DefendLaneRules.RimMoves(since, assign, now, s)
 	s = s or {}
 	local loneHold, before, moved = s.loneHold or {}, s.before or {}, s.moved or {}
+	local unheld, t3Alive = s.unheld or {}, s.t3Alive or {}
 	local pull = s.pull and true or false
 	local current = {}
 	for id, lane in pairs(assign or {}) do
@@ -1641,10 +1686,13 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 			end
 			entry.on, entry.pull = true, pull
 		else
-			local movedAt = nil
+			local movedAt, start = nil, nil
 			if entry ~= nil and (entry.on or now - (entry.off or -math.huge) <= DefendLaneRules.STICKY_MIN) then
-				-- MoveHold reads movedAt; a hero pull is never held (nor what follows it, heroes-gone).
-				movedAt = not pull and not entry.pull and now or nil
+				-- MoveHold reads movedAt; a hero pull is never held. The move that ends one (heroes-gone) is not held
+				-- either, but it starts the hold for the next move (#294 items 18 / 25, night 12-23 fix: start=pull).
+				if not pull then
+					movedAt, start = now, entry.pull and "pull" or "move"
+				end
 				local why = "need"
 				if pull then
 					why = "heroes-pull"
@@ -1655,9 +1703,24 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 				elseif before[id] ~= lane then
 					why = "heroes-pool"
 				end
-				moves[#moves + 1] = { id = id, from = entry.lane, to = lane, why = why, held = now - (entry.at or now) }
+				moves[#moves + 1] = {
+					id = id,
+					from = entry.lane,
+					to = lane,
+					why = why,
+					held = now - (entry.at or now),
+					unheld = pull and "pull" or unheld[id],
+				}
 			end
-			since[id] = { lane = lane, at = now, on = true, pull = pull, movedAt = movedAt }
+			since[id] = {
+				lane = lane,
+				at = now,
+				on = true,
+				pull = pull,
+				movedAt = movedAt,
+				start = start,
+				t3 = t3Alive[lane],
+			}
 		end
 	end
 	table.sort(moves, ById)
@@ -1829,7 +1892,8 @@ end
 --      = WindowCapStrip's answer plus dead, respawnLeft and rims = how many rims it covered) }
 -- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, loneRelease (LoneRimHold's released
 -- bots: off a far group rim that is not the gather's), freeBots, info (StickyRims; kept and
--- split emptied during a hero pull; pusherKept = the pushers no rim took), moves, holds (MoveHold) }.
+-- split emptied during a hero pull; pusherKept = the pushers no rim took), moves, holds and unheld (MoveHold) }.
+-- rims[i].t3Alive (optional): the rim's T3 stands (MoveHold's tower exemption).
 function DefendLaneRules.PlanRims(rims, bots, s)
 	local now = s.now or 0
 	s.since = s.since or {}
@@ -1889,7 +1953,14 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 	plan.assign, plan.count, plan.keep, plan.held, plan.switchWhy =
 		DefendLaneRules.AssignRims(rims, bots, previous, s.heldHero, now)
 	RestorePushers(saved)
-	plan.holds = plan.held == nil and DefendLaneRules.MoveHold(rims, plan.assign, plan.count, s.since, now) or {}
+	plan.holds, plan.unheld = {}, {}
+	if plan.held == nil then
+		plan.holds, plan.unheld = DefendLaneRules.MoveHold(rims, plan.assign, plan.count, s.since, now)
+	end
+	local t3Alive = {}
+	for _, rim in ipairs(rims) do
+		t3Alive[rim.lane] = rim.t3Alive
+	end
 	if capRims ~= nil and plan.held == nil then
 		info.rimCap = DefendLaneRules.WindowCapStrip(capRims, plan.assign, plan.count, bots, s.since, capLane)
 		info.rimCap.dead, info.rimCap.respawnLeft, info.rimCap.rims = s.window.dead, s.window.respawnLeft, #capRims
@@ -1907,12 +1978,14 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 			info.pusherKept = info.pusherKept + 1
 		end
 	end
-	plan.moves = DefendLaneRules.RimMoves(
-		s.since,
-		plan.assign,
-		now,
-		{ before = before, loneHold = plan.loneHold, moved = info.moved, pull = plan.held ~= nil }
-	)
+	plan.moves = DefendLaneRules.RimMoves(s.since, plan.assign, now, {
+		before = before,
+		loneHold = plan.loneHold,
+		moved = info.moved,
+		pull = plan.held ~= nil,
+		unheld = plan.unheld,
+		t3Alive = t3Alive,
+	})
 	if plan.held ~= nil then
 		info.kept, info.split, info.released = {}, {}, {}
 	end
