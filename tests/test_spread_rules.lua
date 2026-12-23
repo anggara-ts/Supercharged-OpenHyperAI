@@ -625,16 +625,18 @@ end)
 T.test("spread pass: Io is not held back, the pos 4 is, and the skip prints once per hold (game 234)", function()
 	local g = spreadGame({ unseen = true })
 	local restore = setPositions(g, { 1, 2, 4, 5 })
+	-- The pos 4 is a ranged support (the stub's Tidehunter is melee and would go in with the group).
+	g.bots[3]._name = "npc_dota_hero_lion"
 	g.bots[4]._name = "npc_dota_hero_wisp"
 	g.hold()
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
 	T.eq(
-		g.printed("[SHy-SPREAD]", "holdback-skip", "hero=wisp", "why=io", "next=tidehunter", "vs=earthshaker"),
+		g.printed("[SHy-SPREAD]", "holdback-skip", "hero=wisp", "why=io", "next=lion", "vs=earthshaker"),
 		1,
 		"skip line names Io and the pos 4 picked instead"
 	)
-	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=tidehunter", "why=unseen"), 1, "the pos 4 is held back")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=lion", "why=unseen"), 1, "the pos 4 is held back")
 	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=wisp"), 0, "Io is not")
 	T.ok(g.Spread.DefendOffset(g.bots[3], T.stub.time).x < -800, "the pos 4 stands back")
 	T.ok(g.Spread.DefendOffset(g.bots[4], T.stub.time).x > -800, "Io keeps a slot with the group")
@@ -646,6 +648,19 @@ T.test("spread pass: Io is not held back, the pos 4 is, and the skip prints once
 	end
 	restore()
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 1, "one skip line for the hold")
+end)
+
+T.test("spread pass: a melee pos 5 (Largo) goes in with the group; no other support: nobody is held", function()
+	local g = spreadGame({ unseen = true })
+	local restore = setPositions(g, { 1, 2, 3, 5 })
+	g.bots[4]._name = "npc_dota_hero_largo"
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	restore()
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no hold-back (no core is held either)")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "hero=largo", "why=melee", "next=-"), 1, "the skip line")
+	T.ok(g.Spread.DefendOffset(g.bots[4], T.stub.time).x > -1, "Largo keeps a slot with the group")
 end)
 
 T.test("spread pass: at the Roshan pit a tethered pos 5 is the only support: no hold, the skip every 10s", function()
