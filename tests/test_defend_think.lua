@@ -108,6 +108,66 @@ T.test("defend think: a T1 still up is held", function()
 	T.ok(dist(order[2], MID_T1) <= 300, "at the T1")
 end)
 
+-- #462: our lane creeps for the wave count at the tower (the stub lists none by default).
+local function allyCreeps(g, n, at)
+	local list = {}
+	for i = 1, n do
+		list[i] = Stub.newUnit({
+			name = "npc_dota_creep_goodguys_melee",
+			team = TEAM_RADIANT,
+			loc = Vector(at.x + i * 20, at.y, 0),
+			hero = false,
+		})
+	end
+	local previous = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_ALLIED_CREEPS then
+			return list
+		end
+		return previous(listType)
+	end
+	return g
+end
+
+-- 1000 from the T1, toward the enemy side: in front of the tower, out of its 700 attack range.
+local FRONT = { x = MID_T1.x + 707, y = MID_T1.y + 707 }
+
+T.test("defend think (#462): an even wave in front of the T1: the defender holds behind it, no attack", function()
+	local g = setup({ t1 = true })
+	allyCreeps(g, 1, FRONT)
+	creep(g, FRONT.x, FRONT.y)
+	local order = think(g)
+	T.eq(lastStep(), "wave-hold")
+	T.eq(order[1], "move", "holds, does not attack the creep")
+	T.ok(dist(order[2], MID_T1) <= 600, "by the T1")
+	T.ok(dist(order[2], FRONT) > dist(MID_T1, FRONT), "behind it, not toward the creep")
+	local printed = false
+	for i = 1, #Stub.printed do
+		if string.find(Stub.printed[i], "wave-hold ours=1 theirs=1", 1, true) then
+			printed = true
+		end
+	end
+	T.ok(printed, "prints the wave-hold line")
+end)
+
+T.test("defend think (#462): a losing wave: a creep inside the T1's range is still attacked", function()
+	local g = setup({ t1 = true })
+	creep(g, FRONT.x, FRONT.y)
+	local inReach = creep(g, MID_T1.x + 350, MID_T1.y + 350)
+	local order = think(g)
+	T.eq(order[1], "attack")
+	T.eq(order[3], inReach, "the creep the tower reaches, not the one in front")
+end)
+
+T.test("defend think (#462): our wave winning: the creep in front of the T1 is met as before", function()
+	local g = setup({ t1 = true })
+	allyCreeps(g, 3, FRONT)
+	local front = creep(g, FRONT.x, FRONT.y)
+	local order = think(g)
+	T.eq(order[1], "attack")
+	T.eq(order[3], front)
+end)
+
 T.test("defend think: the rim stays where the T3 stood, through the T4s and the Ancient", function()
 	local g = setup()
 	local order = think(g)
@@ -306,64 +366,4 @@ T.test("defend think: group-up holds the point", function()
 	g.bot._loc = Vector(-6000, -5600, 0)
 	order = think(g)
 	T.eq(order[1], "attack-move", "at the point")
-end)
-
--- #462: our lane creeps for the wave count at the tower (the stub lists none by default).
-local function allyCreeps(g, n, at)
-	local list = {}
-	for i = 1, n do
-		list[i] = Stub.newUnit({
-			name = "npc_dota_creep_goodguys_melee",
-			team = TEAM_RADIANT,
-			loc = Vector(at.x + i * 20, at.y, 0),
-			hero = false,
-		})
-	end
-	local previous = GetUnitList
-	_G.GetUnitList = function(listType)
-		if listType == UNIT_LIST_ALLIED_CREEPS then
-			return list
-		end
-		return previous(listType)
-	end
-	return g
-end
-
--- 1000 from the T1, toward the enemy side: in front of the tower, out of its 700 attack range.
-local FRONT = { x = MID_T1.x + 707, y = MID_T1.y + 707 }
-
-T.test("defend think (#462): an even wave in front of the T1: the defender holds behind it, no attack", function()
-	local g = setup({ t1 = true })
-	allyCreeps(g, 1, FRONT)
-	creep(g, FRONT.x, FRONT.y)
-	local order = think(g)
-	T.eq(lastStep(), "wave-hold")
-	T.eq(order[1], "move", "holds, does not attack the creep")
-	T.ok(dist(order[2], MID_T1) <= 600, "by the T1")
-	T.ok(dist(order[2], FRONT) > dist(MID_T1, FRONT), "behind it, not toward the creep")
-	local printed = false
-	for i = 1, #Stub.printed do
-		if string.find(Stub.printed[i], "wave-hold ours=1 theirs=1", 1, true) then
-			printed = true
-		end
-	end
-	T.ok(printed, "prints the wave-hold line")
-end)
-
-T.test("defend think (#462): a losing wave: a creep inside the T1's range is still attacked", function()
-	local g = setup({ t1 = true })
-	creep(g, FRONT.x, FRONT.y)
-	local inReach = creep(g, MID_T1.x + 350, MID_T1.y + 350)
-	local order = think(g)
-	T.eq(order[1], "attack")
-	T.eq(order[3], inReach, "the creep the tower reaches, not the one in front")
-end)
-
-T.test("defend think (#462): our wave winning: the creep in front of the T1 is met as before", function()
-	local g = setup({ t1 = true })
-	allyCreeps(g, 3, FRONT)
-	local front = creep(g, FRONT.x, FRONT.y)
-	local order = think(g)
-	T.eq(order[1], "attack")
-	T.eq(order[3], front)
 end)
