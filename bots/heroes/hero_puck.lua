@@ -11,6 +11,7 @@ local OrbLastHit = require(GetScriptDirectory() .. "/lib/systems/orb_lasthit_rul
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local KiteRules = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
+local LastWillRules = require(GetScriptDirectory() .. "/lib/systems/last_will_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -1173,6 +1174,75 @@ function X.HpLoss()
 	end
 	return highest - Fu.GetHP(bot)
 end
+-- Seconds until she dies at the fastest HP loss of the last second: the [SHy-CORNERED] line's ttd
+-- (LastWillRules.SecondsToDie on the HP samples bots/lib/systems/last_will.lua keeps in bot._lastWillHp every item
+-- think). Without those samples, her own: HP / the drop over the last second. nil: not losing HP.
+function X.CorneredTtd()
+	local samples = bot._lastWillHp
+	if samples ~= nil and #samples > 0 then
+		return LastWillRules.SecondsToDie(samples, DotaTime(), bot:GetHealth())
+	end
+	local loss = X.HpLoss()
+	if loss <= 0 then
+		return nil
+	end
+	return Fu.GetHP(bot) / loss
+end
+-- The nearest visible enemy hero (not an illusion) within his attack range + EscapeRules.CORNERED_REACH_PAD of her:
+-- the hero, the distance and that reach; nil when there is none.
+function X.HeroInReach()
+	local best, bestDist, bestReach = nil, nil, nil
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			local reach = enemyHero:GetAttackRange() + EscapeRules.CORNERED_REACH_PAD
+			if dist <= reach and (bestDist == nil or dist < bestDist) then
+				best, bestDist, bestReach = enemyHero, dist, reach
+			end
+		end
+	end
+	return best, bestDist, bestReach
+end
+-- Which Fu.CanNotUseAbility gate holds her, for the lines that say she could not cast (tower-jaunt-skip
+-- why=cant-cast, phase assassinate-due-blocked; game 227 t=40-42 and game 234 t=3402 did not say): queued=N,
+-- casting=<spell>, using=<spell>, channel=<spell>, silenced, stunned, hexed, nightmared, invulnerable, other (another
+-- modifier of that check), or "-" when nothing holds her.
+function X.CantCastGate()
+	local queued = bot:NumQueuedActions() or 0
+	if queued > 0 then
+		return "queued=" .. tostring(queued)
+	end
+	local active = bot:GetCurrentActiveAbility()
+	local activeName = active ~= nil and not active:IsNull() and active:GetName() or "-"
+	if bot:IsCastingAbility() then
+		return "casting=" .. activeName
+	end
+	if bot:IsUsingAbility() then
+		return "using=" .. activeName
+	end
+	if bot:IsChanneling() then
+		return "channel=" .. activeName
+	end
+	if bot:IsSilenced() then
+		return "silenced"
+	end
+	if bot:IsStunned() then
+		return "stunned"
+	end
+	if bot:IsHexed() then
+		return "hexed"
+	end
+	if bot:IsNightmared() then
+		return "nightmared"
+	end
+	if bot:IsInvulnerable() then
+		return "invulnerable"
+	end
+	if Fu.CanNotUseAbility(bot) then
+		return "other"
+	end
+	return "-"
+end
 -- An enemy hero within 600 that hit her in the last 2s.
 function X.HeroOnHer()
 	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 600, true, BOT_MODE_NONE) or {}) do
@@ -1508,12 +1578,56 @@ end
 -- When Sniper's Assassinate mark appeared on her (bot._assassinateMarkAt; nil without it), from every think
 -- (SkillsComplement, CastHoldTick), so the shot's time left counts from the cast start even while Phase Shift was
 -- on cooldown.
+-- (#36, game 234 t=1271 and t=1492) The mark went while the hold was on, with no hold-release line, and a non-dodge
+-- shift followed. Both times her own Waning Rift (it silences) went out in that second, no shot came (no
+-- `[SHy-FOGCAST] caster=sniper spell=sniper_assassinate` line, unlike every shot that did come) and her HP held: the
+-- cast was cancelled, so the hold ending was right. The mark stays on her while the shot flies (game 234 t=364: still
+-- listed 0.9s into a dodge shift). Now the end of a held mark says so: [SHy-PUCK] puck phase hold-release
+-- why=mark-gone aim=cancelled|over after= hp= hpDrop= left= dist= sniper=ok|silenced|stunned|hexed|unseen, once per
+-- mark. aim=cancelled: gone before the cast point was over (his cast stopped); over: after it (the shot landed or
+-- was dodged; hpDrop= tells which).
 function X.TrackAssassinateMark()
 	if bot:HasModifier("modifier_sniper_assassinate") then
-		bot._assassinateMarkAt = bot._assassinateMarkAt or DotaTime()
-	else
-		bot._assassinateMarkAt = nil
+		if bot._assassinateMarkAt == nil then
+			bot._assassinateMarkAt = DotaTime()
+			bot._assassinateMarkHp = Fu.GetHP(bot)
+		end
+		return
 	end
+	local markAt = bot._assassinateMarkAt
+	if markAt ~= nil and bot._assassinateHeldMark == markAt then
+		pcall(X.LogMarkGone, markAt)
+	end
+	bot._assassinateMarkAt = nil
+	bot._assassinateHeldMark = nil
+end
+function X.LogMarkGone(markAt)
+	local left, dist, castPoint = X.AssassinateShotLeft()
+	local after = DotaTime() - markAt
+	local sniperState = "unseen"
+	for _, enemyHero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:GetUnitName() == "npc_dota_hero_sniper" then
+			sniperState = enemyHero:IsSilenced() and "silenced"
+				or enemyHero:IsStunned() and "stunned"
+				or enemyHero:IsHexed() and "hexed"
+				or "ok"
+			break
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck phase hold-release why=mark-gone aim=%s after=%.2f hp=%.2f hpDrop=%.2f left=%.2f dist=%d sniper=%s",
+			DotaTime(),
+			after < castPoint and "cancelled" or "over",
+			after,
+			Fu.GetHP(bot),
+			(bot._assassinateMarkHp or Fu.GetHP(bot)) - Fu.GetHP(bot),
+			left,
+			dist,
+			sniperState
+		)
+	)
 end
 -- Seconds until the Assassinate lands (EscapeRules.AssassinateShotLeft), the distance used (-1: no Sniper seen, the
 -- farthest cast) and the cast point. The nearest seen enemy Sniper is the caster; with Aghanim's Scepter the cast
@@ -1547,6 +1661,33 @@ function X.AssassinateShiftStep()
 	local held = bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
 	return EscapeRules.AssassinateShift(left, known, held), left, dist
 end
+-- (#36, game 234 t=3401-3402) The timed shift was due (hold-ask tti=0.72 at t=3401), the shot landed (HP 0.73 ->
+-- 0.37, `[SHy-FOGCAST] caster=sniper spell=sniper_assassinate` at t=3401) and no shift went out: at t=3402
+-- escape-check said canCast=false with phaseCd=0.0, and no line said why. [SHy-PUCK] puck phase
+-- assassinate-due-blocked gate=<X.CantCastGate, or phase-down> left= hp= mode=, once per mark.
+function X.LogShotDueBlocked(canCast, left)
+	local markAt = bot._assassinateMarkAt
+	if markAt == nil or bot._assassinateBlockedMark == markAt then
+		return
+	end
+	bot._assassinateBlockedMark = markAt
+	local gate = "phase-down"
+	if not canCast then
+		local okGate, read = pcall(X.CantCastGate)
+		gate = okGate and tostring(read) or "error"
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck phase assassinate-due-blocked gate=%s left=%.2f hp=%.2f mode=%d",
+			DotaTime(),
+			gate,
+			left or -1,
+			Fu.GetHP(bot),
+			bot:GetActiveMode()
+		)
+	)
+end
 -- (live game 5037a70) Sniper's Assassinate is on her (its 2s cast point; the modifier the dodge-will-cast rule
 -- reads): Phase Shift is kept for the shot (why=dodge-projectile), so no other shift and no Phase-Orb escape spends
 -- it first. [SHy-PUCK] phase hold-for=assassinate skip=shift|phase-orb hp= left= ttd= dist=, once per 3s.
@@ -1561,6 +1702,8 @@ function X.HoldPhaseForAssassinate(skip)
 	local left, dist = X.AssassinateShotLeft()
 	local hp, loss = Fu.GetHP(bot), X.HpLoss()
 	local hold, why, ttd = EscapeRules.HoldPhaseForShot(hp, loss, left)
+	-- The mark this hold is for (X.TrackAssassinateMark prints hold-release why=mark-gone when it goes while held).
+	bot._assassinateHeldMark = hold and bot._assassinateMarkAt or nil
 	if not hold then
 		if DotaTime() >= (bot._assassinateReleaseLogAt or -99) then
 			bot._assassinateReleaseLogAt = DotaTime() + 3
@@ -1826,19 +1969,25 @@ function X.HoldTowerCast(ability)
 	bot._phaseHoldAskUntil = math.max(bot._phaseHoldAskUntil or -1, untilAt)
 end
 -- [SHy-PUCK] tower-jaunt-skip why=expired|jaunt-down|rooted|cant-cast|no-orb|in-range|not-closer|not-past hp= loss=
--- orbTower= clear= orbFromHer= heroes=: why the Jaunt to a tower-escape Orb did not go out (game 088 t=1487: the Orb
--- flew, no Jaunt, she died inside the tower's range). When the reason changes or once per 1s.
-function X.LogTowerJauntSkip(why, orbToTower, clear, orbFromHer)
+-- orbTower= clear= orbFromHer= herTower= heroes= gate=: why the Jaunt to a tower-escape Orb did not go out (game 088
+-- t=1487: the Orb flew, no Jaunt, she died inside the tower's range). When the reason changes or once per 1s.
+-- herTower: her distance to the tower (-1: not read). gate: for why=cant-cast, which check held her (X.CantCastGate).
+function X.LogTowerJauntSkip(why, orbToTower, clear, orbFromHer, herToTower)
 	why = tostring(why)
 	if why == bot._towerJauntSkipWhy and DotaTime() < (bot._towerJauntSkipAt or -999) then
 		return
 	end
 	bot._towerJauntSkipWhy = why
 	bot._towerJauntSkipAt = DotaTime() + 1
+	local gate = "-"
+	if why == "cant-cast" then
+		local okGate, read = pcall(X.CantCastGate)
+		gate = okGate and tostring(read) or "error"
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f tower-jaunt-skip why=%s hp=%.2f loss=%.2f orbTower=%.0f clear=%.0f orbFromHer=%.0f heroes=%s",
+			"[SHy-PUCK] t=%.0f tower-jaunt-skip why=%s hp=%.2f loss=%.2f orbTower=%.0f clear=%.0f orbFromHer=%.0f herTower=%.0f heroes=%s gate=%s",
 			DotaTime(),
 			why,
 			Fu.GetHP(bot),
@@ -1846,7 +1995,9 @@ function X.LogTowerJauntSkip(why, orbToTower, clear, orbFromHer)
 			orbToTower or -1,
 			clear or -1,
 			orbFromHer or -1,
-			tostring(X.HeroOnHer())
+			herToTower or -1,
+			tostring(X.HeroOnHer()),
+			gate
 		)
 	)
 end
@@ -2054,6 +2205,8 @@ function X.TowerHop(canCast)
 end
 -- The Orb of a tower escape or hop (bot._towerOrb): Jaunt once it is outside the tower's range + margin and closer to
 -- home than she is, within its flight. [SHy-PUCK] escape-action spell=jaunt why=tower-hit|tower-behind-tower.
+-- A hop with her inside the range or the tower hitting her Jaunts earlier: [SHy-PUCK] tower-jaunt-early
+-- why=in-range|tower-hit hp= loss= herTower= orbTower= range= orbFromHer=, then escape-action why=tower-early.
 function X.TowerOrbJaunt()
 	local hop = bot._towerOrb
 	if hop == nil then
@@ -2079,11 +2232,15 @@ function X.TowerOrbJaunt()
 	end
 	local home = Fu.GetTeamFountain()
 	local orbToTower = math.sqrt((orbAt.x - hop.x) * (orbAt.x - hop.x) + (orbAt.y - hop.y) * (orbAt.y - hop.y))
+	local here = bot:GetLocation()
+	local herToTower = math.sqrt((here.x - hop.x) * (here.x - hop.x) + (here.y - hop.y) * (here.y - hop.y))
 	local clear = hop.range + EscapeRules.TOWER_MARGIN
 	local orbFromHer = GetUnitToLocationDistance(bot, orbAt)
 	-- Heroes killing her before the Orb clears the range (game 088 t=1486-1487: the Orb flew 294, she waited for it to
-	-- leave the T2's range and died at 11% HP with 3 heroes on her): Jaunt now (EscapeRules.TowerJauntNow).
+	-- leave the T2's range and died at 11% HP with 3 heroes on her): Jaunt now (EscapeRules.TowerJauntNow). The
+	-- tower's own hits count too (game 227 t=38-43).
 	local heroOnHer = X.HeroOnHer() or bot:WasRecentlyDamagedByAnyHero(1.0)
+	local towerOnHer = bot:WasRecentlyDamagedByTower(1.0)
 	local nearHer, nearOrb = math.huge, math.huge
 	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
@@ -2108,16 +2265,18 @@ function X.TowerOrbJaunt()
 		orbFromHer,
 		orbSafer,
 		clearIn,
-		(etherealJauntAbility:GetCastPoint() or 0) + 0.1
+		(etherealJauntAbility:GetCastPoint() or 0) + 0.1,
+		towerOnHer
 	)
 	if urgent ~= nil then
 		bot._towerOrb = nil
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUCK] t=%.0f tower-jaunt-urgent why=%s hp=%.2f loss=%.2f orbTower=%.0f clear=%.0f clearIn=%.2f orbFromHer=%.0f near=%.0f->%.0f",
+				"[SHy-PUCK] t=%.0f tower-jaunt-urgent why=%s by=%s hp=%.2f loss=%.2f orbTower=%.0f clear=%.0f clearIn=%.2f orbFromHer=%.0f near=%.0f->%.0f",
 				DotaTime(),
 				urgent,
+				heroOnHer and "hero" or "tower",
 				hp,
 				loss,
 				orbToTower,
@@ -2132,18 +2291,47 @@ function X.TowerOrbJaunt()
 		bot:Action_UseAbility(etherealJauntAbility)
 		return true
 	end
+	-- A hop with her already inside the range, or the tower hitting her (game 227 t=38-43): Jaunt once the Orb is
+	-- farther from the tower than she is (EscapeRules.HopJauntEarly), without waiting for it to clear the range or to
+	-- pass the tower. It still has to be closer to home than she is.
+	local inRangeNow = herToTower <= hop.range or towerOnHer
+	local early = hop.towerHome ~= nil
+		and EscapeRules.HopJauntEarly(herToTower, orbToTower, hop.range, towerOnHer, orbFromHer)
+	local closer = (home - orbAt):Length2D() < GetUnitToLocationDistance(bot, home)
+	if early and closer then
+		bot._towerOrb = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUCK] t=%.0f tower-jaunt-early why=%s hp=%.2f loss=%.2f herTower=%.0f orbTower=%.0f range=%.0f orbFromHer=%.0f",
+				DotaTime(),
+				herToTower <= hop.range and "in-range" or "tower-hit",
+				hp,
+				loss,
+				herToTower,
+				orbToTower,
+				hop.range,
+				orbFromHer
+			)
+		)
+		X.LogEscapeAction("jaunt", "tower-early", orbAt)
+		bot:Action_UseAbility(etherealJauntAbility)
+		return true
+	end
 	local skipWhy = orbToTower <= clear and "in-range"
-		or (home - orbAt):Length2D() >= GetUnitToLocationDistance(bot, home) and "not-closer"
+		or not closer and "not-closer"
 		-- A hop Jaunts only once the Orb is past the tower (closer to home than it), not just ahead of her.
 		or hop.towerHome ~= nil and (home - orbAt):Length2D() >= hop.towerHome and "not-past"
 		or nil
 	if skipWhy ~= nil then
-		X.LogTowerJauntSkip(skipWhy, orbToTower, clear, orbFromHer)
+		X.LogTowerJauntSkip(skipWhy, orbToTower, clear, orbFromHer, herToTower)
 		-- A hop waits outside the tower's range while the Orb flies (about 2.4s for 1800), held from the retreat
 		-- Think that would walk her in (the outpost hold, bot._phaseHoldAskUntil), unless an enemy hero is near.
-		-- The hold gives no order, so her last move would go on: stop it once the Orb is out.
+		-- The hold gives no order, so her last move would go on: stop it once the Orb is out. Not inside the range or
+		-- with the tower hitting her: standing still there is a tower hit a second (the tower escape walks her out).
 		if
 			hop.towerHome ~= nil
+			and not inRangeNow
 			and #Fu.GetEnemiesNearLoc(bot:GetLocation(), 1000) == 0
 			and illusoryOrbAbility:GetCooldownTimeRemaining() > 0
 		then
@@ -2287,8 +2475,11 @@ function X.SkillsComplement()
 	-- The timed Assassinate shift is due (EscapeRules.AssassinateShift "cast"): it goes before the tower walk, the
 	-- tower hops and the jaunts below, each of which returns with its own order and would push the shift past the
 	-- shot (game 216, t=881-882: she was under the Dire top T1 when the shot came).
-	local okDue, dueStep = pcall(X.AssassinateShiftStep)
+	local okDue, dueStep, dueLeft = pcall(X.AssassinateShiftStep)
 	local shotDue = canCast and okDue and dueStep == "cast" and phaseShiftAbility:IsFullyCastable()
+	if okDue and dueStep == "cast" and not shotDue then
+		pcall(X.LogShotDueBlocked, canCast, dueLeft)
+	end
 	-- An enemy tower hitting her: out of its range first, even silenced (a walk needs no spell).
 	if not shotDue then
 		local okT, towerActed = pcall(X.TowerEscape, canCast)
@@ -3492,6 +3683,43 @@ function X.ConsiderPhaseShift()
 		end
 		return BOT_ACTION_DESIRE_HIGH
 	end
+	-- Cornered (game 242, t=755-758): under 35% HP, a visible enemy hero within his attack range + 200 and dead within
+	-- 1.5s at the fastest HP loss of the last second (EscapeRules.CorneredPhase; X.CorneredTtd is the CORNERED ttd).
+	-- [SHy-PUCK] phase why=low-hp-cornered hp= ttd= enemy= dist= reach= (the cast line says why=low-hp-cornered);
+	-- [SHy-PUCK] phase skip=cornered-slow hp= ttd= enemy= dist= reach= when the hero is there but her HP is not
+	-- falling that fast. Each once per 3s.
+	local hpNow = Fu.GetHP(bot)
+	local corneredTtd = nil
+	if hpNow < EscapeRules.CORNERED_PHASE_HP then
+		local enemyInReach, reachDist, reach = X.HeroInReach()
+		corneredTtd = X.CorneredTtd()
+		local corneredWhy = EscapeRules.CorneredPhase(hpNow, corneredTtd, enemyInReach ~= nil)
+		local logKey = corneredWhy == "slow" and "_corneredSkipLogAt" or "_corneredPhaseLogAt"
+		if corneredWhy ~= nil and DotaTime() >= (bot[logKey] or -999) then
+			bot[logKey] = DotaTime() + 3
+			local enemyName = "-"
+			if enemyInReach ~= nil then
+				enemyName = (string.gsub(enemyInReach:GetUnitName(), "npc_dota_hero_", ""))
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUCK] t=%.0f phase %s hp=%.2f ttd=%.2f enemy=%s dist=%.0f reach=%.0f",
+					DotaTime(),
+					corneredWhy == "slow" and "skip=cornered-slow" or "why=" .. corneredWhy,
+					hpNow,
+					corneredTtd or -1,
+					enemyName,
+					reachDist or -1,
+					reach or -1
+				)
+			)
+		end
+		if corneredWhy == "low-hp-cornered" then
+			X.phaseWhy = corneredWhy
+			return BOT_ACTION_DESIRE_HIGH
+		end
+	end
 	-- The retreat reasons are read under the hold too when a retreat wait asked for it (X.PhaseWantKept): the hold
 	-- is not Valve's retreat mode, so Fu.IsRetreating is off there (game 215, t=3366 / 3871 / 4974). The vetoes above
 	-- (Assassinate hold, move out) still come first.
@@ -3529,6 +3757,10 @@ function X.ConsiderPhaseShift()
 			end
 		end
 	end
+	-- Outnumbered (2+ enemy heroes within 800, more than her side, a hero hit her in the last 1.5s): only under 60% HP
+	-- or with a burst on her (EscapeRules.OutnumberedPhase, game 242 t=746: it went out at 92% HP and was on cooldown
+	-- for Illuminate 4s later). The cast line says why=hero-hurt|hero-burst; [SHy-PUCK] phase skip=outnumbered-healthy
+	-- hp= ttd= enemies= allies= when it holds the shift, once per 3s.
 	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 800)
 	local nearbyAllies = Fu.GetNearbyHeroes(bot, 800, false, BOT_MODE_NONE)
 	if
@@ -3538,7 +3770,29 @@ function X.ConsiderPhaseShift()
 		and #nearbyEnemies > #nearbyAllies
 		and bot:WasRecentlyDamagedByAnyHero(1.5)
 	then
-		return BOT_ACTION_DESIRE_HIGH
+		local burstTtd = corneredTtd
+		if burstTtd == nil and hpNow >= EscapeRules.OUTNUMBERED_PHASE_HP then
+			burstTtd = X.CorneredTtd()
+		end
+		local outnumberedWhy = EscapeRules.OutnumberedPhase(hpNow, burstTtd)
+		if outnumberedWhy ~= nil then
+			X.phaseWhy = outnumberedWhy
+			return BOT_ACTION_DESIRE_HIGH
+		end
+		if DotaTime() >= (bot._outnumberedSkipLogAt or -999) then
+			bot._outnumberedSkipLogAt = DotaTime() + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUCK] t=%.0f phase skip=outnumbered-healthy hp=%.2f ttd=%.2f enemies=%d allies=%d",
+					DotaTime(),
+					hpNow,
+					burstTtd or -1,
+					#nearbyEnemies,
+					#nearbyAllies
+				)
+			)
+		end
 	end
 	return BOT_ACTION_DESIRE_NONE
 end

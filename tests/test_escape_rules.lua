@@ -404,10 +404,50 @@ T.test("escape rules: Jaunt to a tower-escape Orb before it clears the range (ga
 	T.eq(R.TowerJauntNow(true, 0.11, 0.21, 294, true, 0.3, 0.1), "low-hp", "game 088: 11% HP, Jaunt now")
 	T.eq(R.TowerJauntNow(true, 0.25, 0.30, 300, true, 0.8, 0.1), "burst", "0.30/s for 0.9s kills 25% HP")
 	T.eq(R.TowerJauntNow(true, 0.40, 0.10, 300, true, 0.8, 0.1), nil, "slow loss: wait for the range")
-	T.eq(R.TowerJauntNow(false, 0.10, 0.30, 300, true, 0.8, 0.1), nil, "only the tower on her: the normal rule")
+	T.eq(R.TowerJauntNow(false, 0.10, 0.30, 300, true, 0.8, 0.1), nil, "no hero and no tower hit: the normal rule")
 	T.eq(R.TowerJauntNow(true, 0.10, 0.30, 120, true, 0.8, 0.1), nil, "the Orb still at her feet")
 	T.eq(R.TowerJauntNow(true, 0.10, 0.30, 300, false, 0.8, 0.1), nil, "the Orb nearer the enemies than she is")
 	T.eq(R.TowerJauntNow(true, 0.29, 0.09, 0, true, 1.1, 0.1), nil, "game 088 t=1486: the Orb just thrown")
+	-- Game 227, t=38-43: the tower alone took her 1.00 -> 0.31 (loss 0.12 a second) with the hop Orb out.
+	T.eq(R.TowerJauntNow(false, 0.12, 0.12, 300, true, 0.8, 0.1, true), "low-hp", "the tower's hits count (#36)")
+	T.eq(R.TowerJauntNow(false, 0.65, 0.12, 688, true, 0.1, 0.1, true), nil, "tower only, slow loss: not urgent")
+end)
+
+T.test("escape rules: a hop Orb with her inside the tower's range Jaunts once it is farther out (game 227)", function()
+	local R = load()
+	-- t=38: the hop went out at 645 from the Dire mid T1 (range 700); the Orb leaves from her feet.
+	T.eq(R.HopJauntEarly(645, 645, 700, true, 0), false, "t=38: the Orb just thrown")
+	-- t=40: she was at 356 (tower-deflect dist=356), the Orb at 814 from the tower and 688 from her.
+	T.eq(R.HopJauntEarly(356, 814, 700, true, 688), true, "t=40: the Orb farther from the tower than she is")
+	T.eq(R.HopJauntEarly(500, 585, 700, true, 471), true, "t=39: 585 from the tower, she about 500")
+	T.eq(R.HopJauntEarly(500, 450, 700, true, 400), false, "the Orb nearer the tower than she is: wait")
+	T.eq(R.HopJauntEarly(500, 560, 700, true, 150), false, "the Orb only 150 from her: no Jaunt for that")
+	T.eq(R.HopJauntEarly(950, 1000, 700, false, 600), false, "outside the range, no tower hit: wait outside")
+	T.eq(R.HopJauntEarly(760, 900, 700, true, 300), true, "just outside the range but the tower hits her")
+	T.eq(R.HopJauntEarly(nil, 900, 700, true, 300), false, "not read")
+end)
+
+T.test("escape rules: the outnumbered and cornered Phase Shifts (games 242 and 234)", function()
+	local R = load()
+	-- Game 242, t=746: 4 enemies, hp 0.97 -> 0.92 that second (about 0.125 a second: dead in about 7s).
+	T.eq(R.OutnumberedPhase(0.92, 7.4), nil, "game 242 t=746: 92% HP, slow loss: keep the shift")
+	T.eq(R.OutnumberedPhase(0.92, nil), nil, "not losing HP")
+	-- t=750-751: Illuminate, 0.84 -> 0.61.
+	T.eq(R.OutnumberedPhase(0.61, 2.6), "hero-burst", "game 242 t=751: a burst on her")
+	T.eq(R.OutnumberedPhase(0.92, 3.0), "hero-burst", "at the burst limit")
+	T.eq(R.OutnumberedPhase(0.55, nil), "hero-hurt", "under 60% HP")
+	-- Game 234, t=1272: 0.77 HP, loss 0.13 (dead in about 5.9s).
+	T.eq(R.OutnumberedPhase(0.77, 5.9), nil, "game 234 t=1272: 77% HP, slow loss")
+	-- Game 242, t=755: [SHy-CORNERED] ttd=0.56 hp=0.17.
+	T.eq(R.CorneredPhase(0.17, 0.56, true), "low-hp-cornered", "game 242 t=755 with a hero in reach")
+	T.eq(R.CorneredPhase(0.17, 0.56, false), nil, "no hero within his reach (t=755: none within 1000)")
+	T.eq(R.CorneredPhase(0.18, nil, true), "slow", "flat HP next to a hero: a skip line, no shift")
+	T.eq(R.CorneredPhase(0.30, 2.0, true), "slow", "losing HP, not that fast")
+	T.eq(R.CorneredPhase(0.40, 0.5, true), nil, "over 35% HP: not this rule")
+	T.eq(R.IsLowHpWhy("low-hp-cornered"), true, "a low-HP shift")
+	T.eq(R.PhaseMaxWait("low-hp-cornered", true), 0.2, "short wait in Valve's retreat mode")
+	T.eq(R.IsEscapeShift("low-hp-cornered", false, 0.3), true, "an escape shift")
+	T.eq(R.KeepPhaseWant("hero-hurt", 4, 4, true, true), false, "the outnumbered shift reads HP, not the mode")
 end)
 
 T.test("escape rules: no new order while her Rift or Orb is in its cast point (game 087, t=740-741)", function()
@@ -468,10 +508,17 @@ T.test("puck: the escape helpers run on the stub", function()
 		"ConsiderIllusoryOrbRaw",
 		"CastHoldTick",
 		"SkillsComplement",
+		"CorneredTtd",
+		"HeroInReach",
+		"CantCastGate",
+		"LogShotDueBlocked",
 	}) do
 		local okRun, err = pcall(X[name])
 		T.ok(okRun, name .. ": " .. tostring(err))
 	end
+	T.eq(X.CantCastGate(), "-", "nothing holds her on the stub")
+	local okGone, errGone = pcall(X.LogMarkGone, DotaTime() - 1)
+	T.ok(okGone, "LogMarkGone: " .. tostring(errGone))
 	local okWant, errWant = pcall(X.StartPhaseWant, 26)
 	T.ok(okWant, "StartPhaseWant: " .. tostring(errWant))
 	local okCheck, check = pcall(X.ExitJauntCheck, Vector(100, 100, 0))

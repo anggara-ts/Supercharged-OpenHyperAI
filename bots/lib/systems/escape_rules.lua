@@ -237,10 +237,15 @@ end
 -- range) and farther from the nearest enemy hero than she is (orbSafer); then when her HP is under TOWER_JAUNT_HP,
 -- or when at the last second's loss she would be dead before the Orb clears the range (clearIn) and the Jaunt is
 -- out (jauntDelay: its cast point + a think). Returns nil | "low-hp" | "burst".
+-- (#36, game 227 t=38-43) The tower's own hits count too (towerOnHer: it hit her in the last second): she went 1.00
+-- -> 0.31 from tower hits alone with her hop Orb out, and the rule above only asked about heroes.
 EscapeRules.TOWER_JAUNT_HP = 0.15
 EscapeRules.TOWER_JAUNT_MIN = 200
-function EscapeRules.TowerJauntNow(heroOnHer, hp, loss, orbFromHer, orbSafer, clearIn, jauntDelay)
-	if heroOnHer ~= true or orbSafer ~= true or (orbFromHer or 0) < EscapeRules.TOWER_JAUNT_MIN then
+function EscapeRules.TowerJauntNow(heroOnHer, hp, loss, orbFromHer, orbSafer, clearIn, jauntDelay, towerOnHer)
+	if heroOnHer ~= true and towerOnHer ~= true then
+		return nil
+	end
+	if orbSafer ~= true or (orbFromHer or 0) < EscapeRules.TOWER_JAUNT_MIN then
 		return nil
 	end
 	hp = hp or 1
@@ -251,6 +256,23 @@ function EscapeRules.TowerJauntNow(heroOnHer, hp, loss, orbFromHer, orbSafer, cl
 		return "burst"
 	end
 	return nil
+end
+-- A hop Orb with her already inside the tower's range, or the tower hitting her (#36, game 227 t=38-43): the hop went
+-- out at 645 from the Dire mid T1 (range 700), and the Jaunt waited for the Orb to clear range + TOWER_MARGIN and to
+-- pass the tower (tower-jaunt-skip why=in-range, orbTower=645 -> 585 -> 814 of clear=850) while the tower took her
+-- 1.00 -> 0.65; then she could not cast until the Orb was gone (0.31 at t=43). Waiting outside the range costs
+-- nothing; inside it every second is a tower hit. There she Jaunts once the Orb is farther from the tower than she
+-- is (herToTower) and at least TOWER_JAUNT_MIN from her (a Jaunt of a few units ends the hop for nothing). The
+-- caller keeps the "closer to home than she is" check. Only for a hop: the escape Orb of a tower hit flies straight
+-- away from the tower, so it is farther than she is at once and the old wait for range + margin is right there.
+function EscapeRules.HopJauntEarly(herToTower, orbToTower, range, towerOnHer, orbFromHer)
+	if herToTower == nil or orbToTower == nil then
+		return false
+	end
+	if herToTower > (range or 700) and towerOnHer ~= true then
+		return false
+	end
+	return orbToTower > herToTower and (orbFromHer or 0) >= EscapeRules.TOWER_JAUNT_MIN
 end
 -- Behind an enemy tower on the way home (#36, game 072, 19:56-20:05: after the team's dive past Dire's mid T2 and
 -- the kill, her walk home crossed the T2's range and the tower hit her alone): hop over its range with the Orb and a
@@ -407,7 +429,42 @@ function EscapeRules.LowHpPhase(hp, hpLoss, hitByCreep, attackers)
 	return nil
 end
 function EscapeRules.IsLowHpWhy(why)
-	return why == "low-hp-units" or why == "low-hp-hit"
+	return why == "low-hp-units" or why == "low-hp-hit" or why == "low-hp-cornered"
+end
+-- The outnumbered shift (2+ enemy heroes within 800, more than her side, a hero hit her in the last 1.5s) only when it
+-- is needed (#36, game 242): at t=746 it went out at 92% HP (hp 0.97 -> 0.92 that second), so Phase Shift was on
+-- cooldown when Keeper of the Light's Illuminate took her 0.84 -> 0.36 four seconds later, and she died at t=758.
+-- Game 234, t=1272 and t=1492: the same rule at 0.77 and 0.75 HP. Now only under OUTNUMBERED_PHASE_HP ("hero-hurt")
+-- or with a burst on her ("hero-burst": dead within OUTNUMBERED_BURST_TTD at the fastest HP loss of the last second,
+-- the cornered time-to-die of LastWillRules.SecondsToDie; nil: not losing HP). nil: keep the shift.
+EscapeRules.OUTNUMBERED_PHASE_HP = 0.6
+EscapeRules.OUTNUMBERED_BURST_TTD = 3.0
+function EscapeRules.OutnumberedPhase(hp, ttd)
+	if (hp or 1) < EscapeRules.OUTNUMBERED_PHASE_HP then
+		return "hero-hurt"
+	end
+	if ttd ~= nil and ttd <= EscapeRules.OUTNUMBERED_BURST_TTD then
+		return "hero-burst"
+	end
+	return nil
+end
+-- The cornered shift (#36, game 242, t=755-758): at 17-19% HP with Death Prophet near and Phase Shift ready no rule
+-- fired, and she died at t=758 (`[SHy-CORNERED] t=755 ttd=0.56`). Under CORNERED_PHASE_HP, a visible enemy hero within
+-- his attack range + CORNERED_REACH_PAD of her (heroInReach), and dead within CORNERED_PHASE_TTD at the fastest HP loss
+-- of the last second (the CORNERED line's ttd; nil: not losing HP, no shift): "low-hp-cornered", an escape shift like
+-- the other low-HP ones (IsLowHpWhy). "slow": the HP and the hero are there but she is not dying that fast (logged
+-- as a skip, so a game shows how often she sits low next to a hero with flat HP). nil otherwise.
+EscapeRules.CORNERED_PHASE_HP = 0.35
+EscapeRules.CORNERED_PHASE_TTD = 1.5
+EscapeRules.CORNERED_REACH_PAD = 200
+function EscapeRules.CorneredPhase(hp, ttd, heroInReach)
+	if (hp or 1) >= EscapeRules.CORNERED_PHASE_HP or heroInReach ~= true then
+		return nil
+	end
+	if ttd ~= nil and ttd < EscapeRules.CORNERED_PHASE_TTD then
+		return "low-hp-cornered"
+	end
+	return "slow"
 end
 
 -- How long a Phase Shift waits for the outpost hold (the mode whose Think gives no order, so the shift's channel is
