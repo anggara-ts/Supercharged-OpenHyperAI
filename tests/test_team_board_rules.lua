@@ -578,6 +578,12 @@ T.test("team board: a go, the opener first and a follower 1 s later", function()
 	T.ok(B.GoHere(ours[3], "top2"), "in the call's reach")
 	T.eq(B.GoHere(ours[5], "top2"), false, "out of the call's reach")
 	T.eq(B.GoHere(ours[3], "mid1"), false, "no call there")
+	-- Nobody refreshes the call for 2.5 s (the fight goes on from other modes): Largo, committed, keeps the go;
+	-- Bloodseeker, who has not committed, does not (night 12-23 fix, item 12).
+	T.ok(B.GoHere(ours[2], "top2", 958.6), "committed: the go holds without a refresh")
+	T.ok(printedMatch("go%-kept spot=top2 why=stale") ~= nil, "the go-kept line")
+	T.eq(B.GoHere(ours[3], "top2", 958.6), false, "not committed: stale")
+	T.ok(printedMatch("go%-miss spot=top2 why=stale") ~= nil, "the go-miss line")
 	-- A think the go took from the forecast hold: the step says so.
 	local overInfo = { tier = 2, boardOver = "forecast" }
 	T.ok(B.LaneStep(ours[3], LANE_TOP, "top", tower, enemies, overInfo, stepFn))
@@ -929,6 +935,28 @@ T.test("team board rules: why a go does not hold for a bot (item 12's go-miss li
 	T.eq(R.GoMiss(go, 878.6, go.latchUntil, 351, 6), "latch")
 	T.eq(R.GoMiss({ state = "hold" }, 880, 881, 351, 2), nil, "not a go")
 	T.eq(R.GoMiss(nil, 880, 881, 351, 2), nil)
+end)
+
+-- Night 12-23 fix, item 12: game 242 t=718, the t=716 go at mid1 (latched to t=721): Primal Beast, Puck and Bloodseeker
+-- `go-miss why=stale committed=true read_age=2.0-2.3`, then `forecast-hold` 987-1318 from the spot; t=715 Primal Beast
+-- `go-miss why=latch committed=true read_age=0.3` a second before the read that kept the go.
+T.test("team board rules: a go holds without a refresh for a bot that committed to it (game 242 t=718)", function()
+	local R = rules()
+	local go = { state = "go", goAt = 710.6, latchUntil = 721 }
+	T.eq(R.GoMiss(go, 715.9, 718, 1318, 2, false), "stale", "not committed: stale after 2 s")
+	T.eq(R.GoMiss(go, 715.9, 718, 1318, 2, true), nil, "committed: it holds")
+	T.ok(R.GoHolds(go, 715.9, 718, 1318, 2, true))
+	T.eq(R.GoKept(go, 715.9, 718, 1318, 2), "stale", "the go-kept line's why")
+	T.eq(R.GoHolds(go, 715.9, 718, 1700, 2, true), false, "out of reach even so")
+	-- t=715: the latch ran out at 715.0 and the last read (714.7) came before it: the next read decides.
+	local early = { state = "go", goAt = 710, latchUntil = 715 }
+	T.eq(R.GoMiss(early, 714.7, 715.1, 1085, 2, false), "latch")
+	T.ok(R.GoHolds(early, 714.7, 715.1, 1085, 2, true), "committed: until the next read")
+	T.eq(R.GoKept(early, 714.7, 715.1, 1085, 2), "latch-end")
+	T.eq(R.GoMiss(early, 715.2, 715.3, 1085, 2, true), "latch", "a read after the latch ended it")
+	T.eq(R.GoMiss(early, 714.7, 717.5, 1085, 2, true), "latch", "no read for 2.5 s past the latch")
+	T.eq(R.GoKept(early, 714.7, 717.5, 1085, 2), nil)
+	T.eq(R.GoKept(go, 717.5, 718, 351, 2), nil, "a fresh go holds for anyone: no go-kept line")
 end)
 
 T.test("team board: the spot counts an enemy outside the list as the lane read does (game 213 F1, item 5)", function()
@@ -1586,4 +1614,88 @@ T.test("team board: the hold-spot line counts ours at the far spot outside the 1
 		line ~= nil and string.find(line, " out_call=chip:power:far:losing", 1, true) ~= nil,
 		"the call counted in: " .. tostring(line)
 	)
+end)
+
+-- Night 12-23 fix, item 11: game 238 Techies `role=opener after=8.4 ready=1/3 power=against`, the named opener away from
+-- the defend Think for 8 s while the others went in by the 1 s timer.
+T.test("team board rules: a go whose named opener is held 3 s drops to a hold; a cast go does not", function()
+	local R = rules()
+	local s = spot955(R, { power = "for", present = 4, ready = 4 })
+	local go = R.Step(nil, s, 955)
+	T.eq(go.state, "go")
+	s.openerHeld = 2.9
+	local kept = R.Step(go, s, 957.9)
+	T.eq(kept.state, "go", "2.9 s: kept")
+	s.openerHeld = 3
+	local dropped, changed = R.Step(kept, s, 958)
+	T.eq(dropped.state, "hold", "3 s: dropped, through the latch")
+	T.eq(dropped.why, "opener-held")
+	T.ok(changed)
+	s.inTower = 2
+	T.eq(R.Step(kept, s, 958).state, "chip", "a chip with heroes under the tower")
+	-- A go that followed a cast is not dropped: its opener cast already. Its call names the caster's player id.
+	local cast =
+		{ name = "puck", pid = 7, spell = "puck_illusory_orb", reach = 300, limit = R.CastReach(1950), unit = {} }
+	local castGo = R.Step(nil, spot955(R, { power = "for", opener = false, openerCast = cast }), 1029)
+	T.eq(castGo.why, "opener-cast")
+	T.eq(castGo.openerPid, 7, "the caster's player id (role=opener on its line)")
+	local after = spot955(R, { power = "for", opener = false, openerHeld = 5 })
+	T.eq(R.Step(castGo, after, 1031).state, "go", "a cast go is not held")
+	local src = T.read("bots/lib/systems/team_board.lua")
+	T.ok(src:find("s.openerHeld = OpenerHeld(rec.call, now)", 1, true) ~= nil, "the read passes it to Step")
+end)
+
+-- Night 12-23 fix, items 3 and 11: game 242 t=1029, the go after Puck's Orb at mid2. Bloodseeker and Techies fought
+-- Windrunner from attack mode (duel-take t=1033, Windrunner dead t=1035) and printed `role=follower after=6.8-7.3` when
+-- they came back to the defend Think; Puck, the caster, printed `role=follower after=7.9`.
+T.test("team board: the caster and a bot fighting at the spot commit on the go's read (game 242 t=1029)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 1029 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_mid", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	for i = 1, 3 do
+		at(ours[i], TOP_T2.x - 100 * i, TOP_T2.y - 300)
+		at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+	end
+	at(ours[4], TOP_T2.x + 50, TOP_T2.y - 100)
+	local puck, fighter = ours[2], ours[4]
+	local orb = puck:GetAbilityByName("puck_illusory_orb")
+	orb.GetLevel = function()
+		return 1
+	end
+	orb.GetCooldown = function()
+		return 13
+	end
+	orb.GetCooldownTimeRemaining = function()
+		return 12.6
+	end
+	orb.GetCastRange = function()
+		return 1950
+	end
+	-- ours[4] hits Windrunner from attack mode.
+	fighter.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	fighter.GetAttackTarget = function()
+		return theirs[1]
+	end
+	local enemies = { theirs[1], theirs[2], theirs[3] }
+	local function stepFn() end
+	T.ok(B.LaneStep(bot, LANE_MID, "mid", tower, enemies, { tier = 2 }, stepFn))
+	T.ok(printedMatch("engage spot=mid2 state=go why=opener%-cast") ~= nil, "the go follows the Orb")
+	local casterLine = printedMatch(shortName(puck) .. " lane%-initiate")
+	T.ok(
+		casterLine ~= nil and string.find(casterLine, "role=opener release=cast after=0.0", 1, true) ~= nil,
+		tostring(casterLine)
+	)
+	local fightLine = printedMatch(shortName(fighter) .. " lane%-initiate")
+	T.ok(fightLine ~= nil and string.find(fightLine, "release=fight after=0.0", 1, true) ~= nil, tostring(fightLine))
+	T.eq(countMatch("commit%-error"), 0)
+	-- Back in the defend Think later, neither prints a late line; the caster keeps the go without a refresh.
+	Stub.time = 1029.3
+	T.ok(B.LaneStep(puck, LANE_MID, "mid", tower, enemies, { tier = 2 }, stepFn))
+	T.eq(countMatch(shortName(puck) .. " lane%-initiate"), 1, "one line for the caster")
+	T.ok(B.GoHere(puck, "mid2", 1031.6), "committed")
 end)

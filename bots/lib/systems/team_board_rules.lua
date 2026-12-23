@@ -479,6 +479,8 @@ local function newCall(prev, state, why, now, s)
 	if state == "go" and why == "opener-cast" then
 		-- The fight is already opened: name the caster, so no follower waits for another opener (Release: "cast").
 		call.opener = s.openerCast.name
+		-- Its player id too (night 12-23 fix, item 11), so the caster's own line reads role=opener, not follower.
+		call.openerPid = s.openerCast.pid
 		call.openerSpell = s.openerCast.spell
 		call.openerCast = true
 		-- The caster's reach at the go and its limit (CastReach), for the board line (opener_reach= / opener_limit=).
@@ -558,6 +560,11 @@ function TeamBoardRules.Step(call, s, now)
 	local present, ready, need = s.present or 0, s.ready or 0, s.need or 1
 	local want, why, free = nil, nil, prev == nil
 	local falling = s.towerHp ~= nil and s.towerHp <= TeamBoardRules.TOWER_FALLING_HP
+	if prevState == "go" and not prev.openerCast and (s.openerHeld or 0) >= TeamBoardRules.OPENER_HELD_MAX then
+		-- The named opener neither committed nor cast in OPENER_HELD_MAX s (night 12-23 fix, item 11; game 238 Techies
+		-- `role=opener after=8.4 ready=1/3 power=against`): the go ends, through its latch.
+		return newCall(prev, (s.inTower or 0) > 0 and "chip" or "hold", "opener-held", now, s), true
+	end
 	if prevState == "go" and now < prev.latchUntil then
 		return prev, false
 	end
@@ -765,36 +772,55 @@ end
 -- Does a go at a spot hold for a bot this far from it (dist), so the go's step comes before the defend forecast's
 -- pre-defend hold (#388, live game 5037a70 t=875-881: Puck `lane-fight why=board`, then `forecast-hold why=hold-only`
 -- in the same second)? The call must be a go inside its latch, refreshed by a defender in the last fresh seconds, and
--- the bot within GO_REACH. A hold, chip or ready-check call never overrides the forecast.
-function TeamBoardRules.GoHolds(call, readAt, now, dist, fresh)
-	if call == nil or call.state ~= "go" or now >= (call.latchUntil or -math.huge) then
-		return false
-	end
-	if now - (readAt or -math.huge) > (fresh or 2) then
-		return false
-	end
-	return (dist or math.huge) <= TeamBoardRules.GO_REACH
+-- the bot within GO_REACH. A hold, chip or ready-check call never overrides the forecast. For a bot that committed to
+-- this go (committed; night 12-23 fix, item 12) the go holds without a refresh while its latch runs, and past the latch
+-- until the next read decides it (no read since the latch ended, at most fresh seconds after it). Game 242: t=718 Primal
+-- Beast, Puck and Bloodseeker `go-miss why=stale committed=true read_age=2.0-2.3` inside the t=716 go's latch, then
+-- `forecast-hold`; t=1176 Techies the same 222 from the spot (died t=1180); t=715 Primal Beast `go-miss why=latch
+-- committed=true read_age=0.3` a second before the read that kept the go (t=716).
+function TeamBoardRules.GoHolds(call, readAt, now, dist, fresh, committed)
+	return TeamBoardRules.GoMiss(call, readAt, now, dist, fresh, committed) == nil
+		and call ~= nil
+		and call.state == "go"
 end
 
 -- Why a go does not hold for a bot (GoHolds false on a go call): "latch" (it ran out), "stale" (no defender refreshed
 -- it in the last fresh seconds) or "reach" (the bot is more than GO_REACH from the spot); nil when it holds or the call
--- is not a go. For the [SHy-BOARD] go-miss line (game 213, tracker item 12: pudge t=1181 and warlock t=1188 printed
--- `forecast-hold` within 5 s of a go at the Dire mid T1; Warlock's go step the same second had toSpot=1542, at the edge
--- of GO_REACH, so the cause is likely the reach, not proven).
-function TeamBoardRules.GoMiss(call, readAt, now, dist, fresh)
+-- is not a go. committed: the bot committed to this go (GoHolds). For the [SHy-BOARD] go-miss line (game 213, tracker
+-- item 12: pudge t=1181 and warlock t=1188 printed `forecast-hold` within 5 s of a go at the Dire mid T1; Warlock's go
+-- step the same second had toSpot=1542, at the edge of GO_REACH, so the cause is likely the reach, not proven).
+function TeamBoardRules.GoMiss(call, readAt, now, dist, fresh, committed)
 	if call == nil or call.state ~= "go" then
 		return nil
 	end
-	if now >= (call.latchUntil or -math.huge) then
-		return "latch"
-	end
-	if now - (readAt or -math.huge) > (fresh or 2) then
+	fresh = fresh or 2
+	local latchUntil = call.latchUntil or -math.huge
+	if now >= latchUntil then
+		local undecided = committed == true and (readAt or -math.huge) < latchUntil and now - latchUntil <= fresh
+		if not undecided then
+			return "latch"
+		end
+	elseif committed ~= true and now - (readAt or -math.huge) > fresh then
 		return "stale"
 	end
 	if (dist or math.huge) > TeamBoardRules.GO_REACH then
 		return "reach"
 	end
 	return nil
+end
+
+-- Why a go held for a committed bot that it would not hold for another (the go-kept line): "stale" (no refresh in the
+-- last fresh seconds) or "latch-end" (the latch ran out and no read decided it yet); nil when the go holds for anyone,
+-- or does not hold.
+function TeamBoardRules.GoKept(call, readAt, now, dist, fresh)
+	if not TeamBoardRules.GoHolds(call, readAt, now, dist, fresh, true) then
+		return nil
+	end
+	local miss = TeamBoardRules.GoMiss(call, readAt, now, dist, fresh, false)
+	if miss == "latch" then
+		return "latch-end"
+	end
+	return miss
 end
 
 -- Did the go take the think from the defend forecast? The bot's previous defend step was a forecast one (forecast-hold,

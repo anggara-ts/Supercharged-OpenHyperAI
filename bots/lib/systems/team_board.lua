@@ -605,6 +605,24 @@ local function UpdateFar(rec, now)
 	rec.far, rec.farWhy, rec.farKept = Rules.FarKeep(far, farWhy, call.state, s, rec.farKept, now)
 end
 
+-- How long a go's named opener (a CanOpen opener; not a cast one) has neither committed (bot._boardGoAt, LaneStep or
+-- CommitAtSpot) nor cast (casting, its spell in the cast point or used) since the go: TeamBoardRules.Step drops the go at
+-- OPENER_HELD_MAX (night 12-23 fix, item 11). 0 when it is not held, dead or unknown.
+local function OpenerHeld(call, now)
+	local unit = call.openerUnit
+	if call.openerCast or unit == nil or call.goAt == nil or unit:IsNull() or not unit:IsAlive() then
+		return 0
+	end
+	if unit._boardGoAt == call.goAt or unit:IsCastingAbility() then
+		return 0
+	end
+	local ability = call.openerAbility
+	if ability ~= nil and not ability:IsNull() and (ability:IsInAbilityPhase() or not ability:IsFullyCastable()) then
+		return 0
+	end
+	return now - call.goAt
+end
+
 -- The spot's call record { spot, call, inputs }, refreshed at most every CALL_EVERY s; nil call while fewer than
 -- MIN_ENEMIES enemy heroes are at the spot. tier: the tower's tier (Step's override reads it). With no call the count is
 -- redone each think (EarlyCount), and a count of MIN_ENEMIES refreshes the read at once, so the call comes before the
@@ -653,9 +671,15 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		return rec
 	end
 	local prevState = rec.call ~= nil and rec.call.state or nil
+	if prevState == "go" then
+		s.openerHeld = OpenerHeld(rec.call, now)
+	end
 	local call, changed = Rules.Step(rec.call, s, now)
 	if changed and call.state == "go" then
-		if s.opener ~= nil then
+		if call.openerCast and s.openerCast ~= nil then
+			-- The caster (night 12-23 fix): its spell is cast, so only its unit (alive, where it stands) is read.
+			call.openerUnit, call.openerAbility = s.openerCast.unit, nil
+		elseif s.opener ~= nil then
 			call.openerUnit, call.openerAbility = s.opener.unit, s.opener.openerAbility
 		end
 		-- Who was in reach at the go: their commit is a follower's; anyone else joins later.
@@ -774,8 +798,9 @@ function TeamBoard.CallNear(unit, radius, now)
 	return best
 end
 
--- Does the team's go at a spot key ("top1", ...) hold for the bot (TeamBoardRules.GoHolds)? defend.lua asks it before
--- the defend forecast's pre-defend hold (#388), so a go's step wins. A read only (no refresh). Returns true or false.
+-- Does the team's go at a spot key ("top1", ...) hold for the bot (TeamBoardRules.GoHolds; for a bot that committed to
+-- it, without a refresh, night 12-23 fix)? defend.lua asks it before the defend forecast's pre-defend hold (#388), so a
+-- go's step wins. A read only (no refresh: the defend Think it leads to refreshes the call). Returns true or false.
 -- When it does not hold on a go call, `[SHy-BOARD] t= <hero> go-miss spot= why=latch|stale|reach dist= committed=
 -- go_age= read_age=` (TeamBoardRules.GoMiss), once per go and reason per bot, only for a bot that committed to that go
 -- or is within GO_MISS_NEAR past GO_REACH (game 213 item 12: the forecast holds after a go).
@@ -807,6 +832,30 @@ local function LogGoMiss(bot, spot, rec, miss, dist, now)
 	)
 end
 
+-- A go that holds for the bot only because it committed to it (TeamBoardRules.GoKept, night 12-23 fix, item 12):
+-- `[SHy-BOARD] t= <hero> go-kept spot= why=stale|latch-end dist= go_age= read_age=`, once per go and reason per bot.
+local function LogGoKept(bot, spot, rec, why, dist, now)
+	local call = rec.call
+	local key = tostring(spot) .. ":" .. tostring(call.goAt) .. ":" .. why
+	if bot._boardKeptKey == key then
+		return
+	end
+	bot._boardKeptKey = key
+	pcall(
+		print,
+		string.format(
+			"[SHy-BOARD] t=%.0f %s go-kept spot=%s why=%s dist=%d go_age=%.1f read_age=%.1f",
+			now,
+			ShortName(bot),
+			tostring(spot),
+			why,
+			math.floor(dist),
+			now - (call.goAt or now),
+			now - (rec.readAt or now)
+		)
+	)
+end
+
 function TeamBoard.GoHere(bot, spot, now)
 	now = now or DotaTime()
 	local rec = Board(bot:GetTeam()).calls[spot]
@@ -814,10 +863,16 @@ function TeamBoard.GoHere(bot, spot, now)
 		return false
 	end
 	local dist = GetUnitToLocationDistance(bot, rec.loc)
-	if Rules.GoHolds(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS) then
+	-- A bot that committed to this go keeps it without a refresh (the others fight from other modes: game 242 t=718).
+	local committed = rec.call.goAt ~= nil and bot._boardGoAt == rec.call.goAt
+	if Rules.GoHolds(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS, committed) then
+		local kept = committed and Rules.GoKept(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS) or nil
+		if kept ~= nil then
+			LogGoKept(bot, spot, rec, kept, dist, now)
+		end
 		return true
 	end
-	local miss = Rules.GoMiss(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS)
+	local miss = Rules.GoMiss(rec.call, rec.readAt, now, dist, TeamBoard.FRESH_SECONDS, committed)
 	if miss ~= nil then
 		LogGoMiss(bot, spot, rec, miss, dist, now)
 	end
@@ -920,6 +975,68 @@ local function LogInitiate(bot, laneName, info, call, s, role, release, now)
 			s.ratio or 0
 		)
 	)
+end
+
+-- Is an ally bot already fighting an enemy hero at the spot from another mode (night 12-23 fix, item 3)? Attack mode
+-- with an enemy hero within PRESENT_RADIUS of the spot as its attack target (or its target), or #330's duel take on one
+-- (bot._duelHeld, when that code is in the build). Game 242 t=1029-1036: Bloodseeker and Techies fought Windrunner from
+-- attack mode under the go (duel-take t=1033, Windrunner dead t=1035) and printed `role=follower after=6.8-7.3` when
+-- they came back to the defend Think.
+local function FightingAt(unit, spotLoc)
+	local target = nil
+	local duel = unit._duelHeld
+	if type(duel) == "table" and duel.verdict == "take" then
+		target = duel.target
+	end
+	if not Fu.IsValidHero(target) and unit:GetActiveMode() == BOT_MODE_ATTACK then
+		target = unit:GetAttackTarget()
+		if not Fu.IsValidHero(target) then
+			target = unit:GetTarget()
+		end
+	end
+	return Fu.IsValidHero(target)
+		and target:GetTeam() ~= unit:GetTeam()
+		and GetUnitToLocationDistance(target, spotLoc) <= Rules.PRESENT_RADIUS
+end
+
+-- On the read that refreshed a go (night 12-23 fix, items 3 and 11): an ally bot at the spot that is in the go already,
+-- without the defend Think, commits to it, with its own lane-initiate line printed by the bot that read: the caster of
+-- an opener-cast go (`role=opener release=cast`: its cast opened the fight; game 242 t=1172 Puck printed
+-- `role=follower opener=puck`), and a bot fighting an enemy hero at the spot from another mode (`release=fight`,
+-- FightingAt). A committed bot keeps the go without a refresh (GoHere) and prints no late line when it comes back.
+local function CommitAtSpot(rec, laneName, info, now, spotLoc)
+	local call, s = rec.call, rec.inputs or {}
+	for _, entry in ipairs(s.entries or {}) do
+		local unit = entry.unit
+		if
+			not entry.human
+			and unit ~= nil
+			and not unit:IsNull()
+			and unit:IsAlive()
+			and unit._boardGoAt ~= call.goAt
+		then
+			local isOpener = call.openerPid ~= nil and entry.pid == call.openerPid
+			local release = nil
+			if isOpener and call.openerCast then
+				release = "cast"
+			elseif FightingAt(unit, spotLoc) then
+				release = "fight"
+			end
+			if release ~= nil then
+				unit._boardGoAt = call.goAt
+				if unit._boardGoSeen ~= call.goAt then
+					unit._boardGoSeen, unit._boardGoSeenAt = call.goAt, now
+				end
+				local role = "joiner"
+				if isOpener then
+					role = "opener"
+				elseif call.goPids ~= nil and call.goPids[entry.pid] then
+					role = "follower"
+				end
+				LogInitiate(unit, laneName, info, call, s, role, release, now)
+			end
+		end
+	end
 end
 
 -- Our alive heroes within HOLD_NEAR of their own hold point (behind the tower at spotLoc) but outside the spot count
@@ -1103,6 +1220,18 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	end
 	local state = call.state
 	if state == "go" then
+		if rec.readAt == now then
+			-- This think read the call: the caster and the bots already fighting at the spot commit (CommitAtSpot). An
+			-- error costs only the commits (the go's own steps below still run) and prints once per game.
+			local ok, err = pcall(CommitAtSpot, rec, laneName, info, now, spotLoc)
+			if not ok and not TeamBoard.commitErrorPrinted then
+				TeamBoard.commitErrorPrinted = true
+				pcall(
+					print,
+					string.format("[SHy-BOARD] t=%.0f %s commit-error err=%s", now, ShortName(bot), tostring(err))
+				)
+			end
+		end
 		if bot._boardGoSeen ~= call.goAt then
 			bot._boardGoSeen, bot._boardGoSeenAt = call.goAt, now
 		end
