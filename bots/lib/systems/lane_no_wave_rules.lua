@@ -197,11 +197,20 @@ NoWaveRules.HUG_REACH_PAD = 50
 NoWaveRules.HUG_HERO_RADIUS = 1200
 NoWaveRules.HUG_HERO_MEMORY = 3
 NoWaveRules.RANGED_MIN = 300
+-- The creep our tower itself is shooting (#386 item 40, night of 2026-12-23) is the one to last hit. Game 242: 4
+-- `hold=lh-tower` holds, 0 tower last hits in them. The spot was aimed at the nearest creep hitting the tower, not at
+-- the tower's target, and the hold fell back to `hold=hug` once no creep hit the tower (Death Prophet t=184-187,
+-- Techies t=431-436). Now the tower's target comes first, and its spot may go up to LH_TOWER_MAX_FRONT in front of the
+-- tower's centre. The tower's target is within the tower's 700 attack range (GameValues.Tower[1].AttackRange) plus the
+-- two hull radii. A creep at that edge, 800 straight out, is within reach (range 500 - 50) from 350 in front, so 450
+-- leaves room for a 400-range hero. That spot is still 250 inside the tower's range.
+NoWaveRules.LH_TOWER_MAX_FRONT = 450
 
--- tower, fountain: { x, y }; creep: the nearest enemy creep hitting the tower { x, y } or nil; reach: the ranged bot's
--- range less HUG_REACH_PAD, nil for a melee bot. Returns the spot { x, y } and its kind: "lh-tower" (moved toward the
--- creep) or "hug".
-function NoWaveRules.HugSpot(tower, fountain, creep, reach)
+-- tower, fountain: { x, y }; creep: the creep to last hit { x, y } or nil (our tower's target, else the nearest enemy
+-- creep hitting the tower); reach: the ranged bot's range less HUG_REACH_PAD, nil for a melee bot; maxFront: how far in
+-- front of the tower's centre the spot may go (nil: HUG_MAX_FRONT; LH_TOWER_MAX_FRONT for the tower's target). Returns
+-- the spot { x, y } and its kind: "lh-tower" (moved toward the creep) or "hug".
+function NoWaveRules.HugSpot(tower, fountain, creep, reach, maxFront)
 	local ux, uy = tower.x - fountain.x, tower.y - fountain.y
 	local length = math.sqrt(ux * ux + uy * uy)
 	if length < 1 then
@@ -219,8 +228,9 @@ function NoWaveRules.HugSpot(tower, fountain, creep, reach)
 		px, py = creep.x + dx / d * reach, creep.y + dy / d * reach
 	end
 	local front = (px - tower.x) * ux + (py - tower.y) * uy
-	if front > NoWaveRules.HUG_MAX_FRONT then
-		px, py = px - ux * (front - NoWaveRules.HUG_MAX_FRONT), py - uy * (front - NoWaveRules.HUG_MAX_FRONT)
+	local cap = maxFront or NoWaveRules.HUG_MAX_FRONT
+	if front > cap then
+		px, py = px - ux * (front - cap), py - uy * (front - cap)
 	end
 	return { x = px, y = py }, "lh-tower"
 end

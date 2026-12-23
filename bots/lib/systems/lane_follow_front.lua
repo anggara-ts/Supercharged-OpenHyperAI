@@ -37,6 +37,8 @@ local function unsafe(bot, spot)
 	end
 	return false
 end
+-- Also the ranged wait spot's clamp to our front creep (lane_wait_still.lua, #386 item 46).
+X.Unsafe = unsafe
 
 -- Returns true when it ordered (or kept) the bot this think: the laning Think returns. Not while the no-wave tower hold
 -- runs (lane_no_wave.lua: our wave is gone, its wait spot is by our tower).

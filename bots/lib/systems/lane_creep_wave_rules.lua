@@ -93,11 +93,39 @@ function LaneCreepWaveRules.SupportFarm(s)
 	return true, "no-core"
 end
 
+-- Right after a no-wave back-off ended at our tower or with our wave back (#386 item 26, night of 2026-12-23): the
+-- creeps that followed the bot in were left by a step out at once. Game 242 t=139-143: Primal Beast
+-- `no-wave-end why=tower`, then `creep-wave act=leave why=slower killSecs=20.8 dieSecs=19.3` with our wave of 4 there;
+-- games 240-241: Puck t=271-274 and t=506-511 (tower), Earthshaker t=283-285 (tower), Primal Beast t=221-225 (tower),
+-- Puck t=110 and Bloodseeker t=118-119 (wave-back), all why=slower with kill and death times within 1.4x of each other.
+-- KillSecs counts the bot's own hits only, and there our tower or our creeps hit those creeps too, so for AFTER_BACK_SECS
+-- after such an end the "slower" answer is a fight (why=after-back), while the creeps on the bot need at least
+-- AFTER_BACK_MIN_DIE s to kill it and it lost under AFTER_BACK_MAX_LOSS of its max HP since the end. Otherwise it is
+-- a leave with why=risky. A hero set to punish, no creep in reach, low HP and the panic rule still leave as before.
+LaneCreepWaveRules.AFTER_BACK_SECS = 5
+LaneCreepWaveRules.AFTER_BACK_MIN_DIE = 8
+LaneCreepWaveRules.AFTER_BACK_MAX_LOSS = 0.15
+LaneCreepWaveRules.AFTER_BACK_WHY = { ["wave-back"] = true, tower = true }
+
+-- back: the last no-wave back-off end (lane_no_wave.lua bot._noWaveEnd = { at, why, hp }) or nil; now: DotaTime; hp:
+-- the bot's HP ratio now. Returns nil (no such end within AFTER_BACK_SECS), true (the after-back fight may run) or
+-- false (it lost AFTER_BACK_MAX_LOSS or more since the end).
+function LaneCreepWaveRules.AfterBack(back, now, hp)
+	if back == nil or not LaneCreepWaveRules.AFTER_BACK_WHY[back.why] or type(back.at) ~= "number" then
+		return nil
+	end
+	local since = (now or 0) - back.at
+	if since < 0 or since > LaneCreepWaveRules.AFTER_BACK_SECS then
+		return nil
+	end
+	return (back.hp or 0) - (hp or 0) < LaneCreepWaveRules.AFTER_BACK_MAX_LOSS
+end
+
 -- s: { pos, hp (ratio), attackers (enemy lane creeps on it), heroNear (an enemy hero set to punish), inReach (a creep
--- on it within its attack reach), killSecs, dieSecs, supportFarm (a support alone in the lane: SupportFarm) }. prev:
--- the held choice { act, at } or nil. Returns act ("fight" | "leave" | nil: not a laner's fight, or no creep on it),
--- why, held (true when the hold kept the old choice against the numbers). Supports (pos 4-5) keep the normal step
--- (act nil) unless supportFarm.
+-- on it within its attack reach), killSecs, dieSecs, supportFarm (a support alone in the lane: SupportFarm),
+-- afterBack (AfterBack's answer: nil, true or false) }. prev: the held choice { act, at } or nil. Returns act ("fight"
+-- | "leave" | nil: not a laner's fight, or no creep on it), why, held (true when the hold kept the old choice against
+-- the numbers). Supports (pos 4-5) keep the normal step (act nil) unless supportFarm.
 function LaneCreepWaveRules.Decide(s, prev, now)
 	if ((s.pos or 5) > 3 and not s.supportFarm) or (s.attackers or 0) < 1 then
 		return nil, "none", false
@@ -111,14 +139,25 @@ function LaneCreepWaveRules.Decide(s, prev, now)
 		act, why = "leave", "hp"
 	elseif (s.killSecs or math.huge) <= (s.dieSecs or 0) * LaneCreepWaveRules.FIGHT_SHARE then
 		act, why = "fight", "faster"
+	elseif s.afterBack ~= nil then
+		if s.afterBack == true and (s.dieSecs or 0) >= LaneCreepWaveRules.AFTER_BACK_MIN_DIE then
+			act, why = "fight", "after-back"
+		else
+			act, why = "leave", "risky"
+		end
 	else
 		act, why = "leave", "slower"
 	end
 	if prev ~= nil and prev.act ~= act and now - prev.at < LaneCreepWaveRules.HOLD then
 		-- The hold keeps a leave as a leave, and a fight as a fight, unless the fight cannot go on (no creep to hit,
-		-- a hero set to punish, or death within PANIC_SECS).
+		-- a hero set to punish, death within PANIC_SECS, or the after-back fight's guard failed: why=risky).
 		local cannotFight = prev.act == "fight"
-			and (why == "hero" or why == "reach" or (s.dieSecs or math.huge) <= LaneCreepWaveRules.PANIC_SECS)
+			and (
+				why == "hero"
+				or why == "reach"
+				or why == "risky"
+				or (s.dieSecs or math.huge) <= LaneCreepWaveRules.PANIC_SECS
+			)
 		if not cannotFight then
 			return prev.act, "hold", true
 		end

@@ -9,7 +9,8 @@
 --   ext= times the step went on because a creep still hit the bot (#386, AggroStepExtend), secs= the whole step
 -- [SHy-LANE] creep-hit-back act=start target= creepHp= hits= attackers= hp= pos= role=core|support why= coreDist=  once per hit-back (#386)
 -- [SHy-LANE] creep-hit-back act=end why=slower|hero|hp|reach|hold|deliberate secs= attackers= hp= lost=
--- [SHy-LANE] creep-wave act=fight|leave why= creeps= killSecs= dieSecs= hp= role=core|support   on each change of the choice (#386)
+-- [SHy-LANE] creep-wave act=fight|leave why= back= backSecs= creeps= killSecs= dieSecs= hp= role=core|support   on each change
+--   of the choice (#386); why=after-back|risky: within 5 s of a no-wave-end why=tower|wave-back (back=, backSecs=)
 -- [SHy-LANE] support-farm act=start|end why= coreDist= ...   a support alone in the lane plays it like a core (#386, on change)
 -- [SHy-LANE] creep-wave-end act= secs= lost= killed=    killed= the creeps on the bot at the start minus those now
 --   One owner for a hit laner: lane_creep_wave_rules.lua decides fight or leave and holds it 2s; a leave is never
@@ -440,6 +441,8 @@ local function hitBackState(bot)
 		),
 		dieSecs = WaveRules.DieSecs(bot:GetHealth(), attacks, numberOf(bot, "GetArmor", 0)),
 		supportFarm = supportFarmOn(bot),
+		-- A no-wave back-off just ended at our tower or with our wave back (#386 item 26, LaneCreepWaveRules.AfterBack).
+		afterBack = WaveRules.AfterBack(bot._noWaveEnd, DotaTime(), Fu.GetHP(bot)),
 	},
 		target
 end
@@ -480,14 +483,18 @@ local function logWave(bot, now, act, why, s)
 		bot._creepWave = wave
 	end
 	wave.act, wave.at, wave.seenAt = act, now, now
+	-- back= / backSecs=: the bot's last no-wave back-off end (why, seconds ago), - / 99 when none (#386 item 26).
+	local back = bot._noWaveEnd
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-wave act=%s why=%s creeps=%d killSecs=%.1f dieSecs=%.1f hp=%.2f role=%s",
+			"[SHy-LANE] t=%.0f %s creep-wave act=%s why=%s back=%s backSecs=%.1f creeps=%d killSecs=%.1f dieSecs=%.1f hp=%.2f role=%s",
 			now,
 			shortName(bot),
 			act,
 			why,
+			back ~= nil and tostring(back.why) or "-",
+			back ~= nil and math.min(99, now - (back.at or now)) or 99,
 			s.attackers,
 			math.min(s.killSecs, 99),
 			math.min(s.dieSecs, 99),

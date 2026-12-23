@@ -265,6 +265,44 @@ T.test("no wave: a ranged hold moves within reach of the creep the tower hits, a
 end)
 
 T.test(
+	"no wave: a ranged hold aimed at our tower's own target reaches it at the tower's range edge (#386 item 40)",
+	function()
+		local R = rules()
+		local function dist(a, b)
+			return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+		end
+		local tower, fountain = { x = 0, y = 0 }, { x = -5000, y = 0 }
+		-- The tower's target can be 700 (its attack range) + the two hull radii out: 800, straight out or off to the side.
+		for _, range in ipairs({ 400, 500, 550, 600 }) do
+			local reach = range - R.HUG_REACH_PAD
+			for _, angle in ipairs({ 0, 30, 60, 90 }) do
+				local a = math.rad(angle)
+				local creep = { x = 800 * math.cos(a), y = 800 * math.sin(a) }
+				local spot, kind = R.HugSpot(tower, fountain, creep, reach, R.LH_TOWER_MAX_FRONT)
+				T.eq(kind, "lh-tower")
+				T.ok(
+					dist(spot, creep) <= reach + 0.5,
+					string.format("range %d, creep at %d degrees: %.0f from it", range, angle, dist(spot, creep))
+				)
+				T.ok(spot.x <= R.LH_TOWER_MAX_FRONT + 0.5, "not past LH_TOWER_MAX_FRONT in front")
+				T.ok(spot.x < 700, "inside the tower's 700 attack range")
+			end
+		end
+		-- The old cap (a creep hitting the tower, not its target) leaves a 500-range bot out of reach of a creep 800 out.
+		local old = R.HugSpot(tower, fountain, { x = 800, y = 0 }, 450)
+		T.ok(dist(old, { x = 800, y = 0 }) > 450, "250 in front is 550 from it")
+	end
+)
+
+T.test("no wave: the hold aims at our tower's target first and logs the tower's shots (#386 item 40)", function()
+	local src = T.read("bots/lib/systems/lane_no_wave.lua")
+	T.ok(src:find("local function towerTarget(ourT1, enemyUnits)", 1, true) ~= nil, "towerTarget")
+	T.ok(src:find('creep, tgt, maxFront = { x = loc.x, y = loc.y }, "tower", Rules.LH_TOWER_MAX_FRONT', 1, true) ~= nil)
+	T.ok(src:find("tower-shot target=%s hp=%d dmg=%d spa=%.2f gap=%.2f err=%.2f", 1, true) ~= nil, "tower-shot line")
+	T.ok(src:find("hold=%s tgt=%s toCreep=%d range=%d", 1, true) ~= nil, "no-wave-hold tgt= toCreep= range=")
+end)
+
+T.test(
 	"no-wave hold: with an enemy hero seen, stand near the creep out of every hero's reach + 100 (live game 180)",
 	function()
 		local R = rules()

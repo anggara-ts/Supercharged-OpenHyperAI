@@ -12,9 +12,18 @@
 --   creep go (lane_lh_prep.lua prep-drop: dead, stale, or no pick left); enemy: the nearest visible enemy hero's distance
 --   then, -1: none; at: where the bot stood; front: from there to our lane front, GetLaneFrontLocation of the laning
 --   lane lh-prep last saw, else the assigned one; live game 206)
+--   front0= creep0= range= clamp= (#386 item 46): at the wait's start, front0 the same lane-front distance, creep0 from
+--   there to our front-most fresh creep (-1: none seen, or a melee bot), clamp=1 when the wait spot was clamped to it
 -- [SHy-LANE] t= <hero> meld-hold kind= hp=      once per Meld: the wait / lh-prep move held so Meld stays on
+-- [SHy-LANE] t= <hero> wait-clamp act=clamp|unsafe dist= to= range= hp=   a ranged laner's wait spot more than
+--   (range - 150) from our front creep (dist=) moved to to= from it (act=clamp), or left where it was because the new spot
+--   is in an enemy tower's or hero's reach (act=unsafe); at most every CLAMP_LOG s per bot (#386 item 46)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_wait_still_rules")
+local FollowFront = require(GetScriptDirectory() .. "/lib/systems/lane_follow_front")
+local FollowRules = require(GetScriptDirectory() .. "/lib/systems/lane_follow_front_rules")
+local NoWave = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave")
+local StandOffRules = require(GetScriptDirectory() .. "/lib/systems/lane_standoff_rules")
 
 local X = {}
 
@@ -22,6 +31,9 @@ local X = {}
 local STALE_AFTER = 1.5
 -- Meld not seen for this many seconds: the next one is a new Meld (its cooldown is 5-11 s, Valve datafeed hero_id=46).
 local MELD_GAP = 1
+-- Our lane creeps looked at for the front creep (lane_follow_front.lua's CREEP_SCAN), and the wait-clamp line's gap.
+local CREEP_SCAN = 1600
+local CLAMP_LOG = 5
 
 local function shortName(bot)
 	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
@@ -56,7 +68,7 @@ local function finish(bot, now, why, endAt)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s wait-still secs=%.1f kind=%s why=%s hp=%.2f enemy=%d at=%d,%d front=%d",
+			"[SHy-LANE] t=%.0f %s wait-still secs=%.1f kind=%s why=%s hp=%.2f enemy=%d at=%d,%d front=%d front0=%d creep0=%d range=%d clamp=%d",
 			now,
 			shortName(bot),
 			secs,
@@ -66,9 +78,79 @@ local function finish(bot, now, why, endAt)
 			enemy ~= nil and math.floor(enemy) or -1,
 			math.floor(at.x),
 			math.floor(at.y),
-			math.floor(distance(at, front))
+			math.floor(distance(at, front)),
+			math.floor(still.front0 or -1),
+			math.floor(still.creep0 or -1),
+			math.floor(bot:GetAttackRange() or 0),
+			still.clamped and 1 or 0
 		)
 	)
+end
+
+local function logClamp(bot, now, act, dist, to, range)
+	if now < (bot._waitClampLogAt or -999) then
+		return
+	end
+	bot._waitClampLogAt = now + CLAMP_LOG
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s wait-clamp act=%s dist=%d to=%d range=%d hp=%.2f",
+			now,
+			shortName(bot),
+			act,
+			math.floor(dist),
+			math.floor(to),
+			math.floor(range),
+			Fu.GetHP(bot)
+		)
+	)
+end
+
+-- A ranged laner's wait spot within its attack range of our front creep (#386 item 46, Rules.ClampToFront). Returns nil
+-- (a melee bot, the no-wave tower hold's spot, no fresh creep of ours near) or { front (Vector: our front-most fresh
+-- lane creep, FollowRules.Front), fountain { x, y }, range, spot (the clamped spot, nil: kept), ok (the move's
+-- destination may be clamped as well: the spot is in range or was clamped, and not unsafe) }. Only at
+-- StandOffRules.CLOSER_HP or more; under it the farther stand-off stays (the result then has front only).
+local function clampRanged(bot, spot, now)
+	local range = bot:GetAttackRange() or 0
+	if range <= Rules.RANGED_MIN or NoWave.TowerHold(bot) ~= nil then
+		return nil
+	end
+	local units, creeps = {}, {}
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(CREEP_SCAN, false) or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() then
+			local loc = creep:GetLocation()
+			units[#units + 1] = creep
+			creeps[#creeps + 1] = { x = loc.x, y = loc.y, hp = creep:GetHealth() / math.max(1, creep:GetMaxHealth()) }
+		end
+	end
+	local fountainLoc = Fu.GetTeamFountain()
+	local fountain = { x = fountainLoc.x, y = fountainLoc.y }
+	local index = FollowRules.Front(creeps, fountain)
+	if index == nil then
+		return nil
+	end
+	local result = { front = units[index]:GetLocation(), fountain = fountain, range = range }
+	if Fu.GetHP(bot) < StandOffRules.CLOSER_HP then
+		return result
+	end
+	local gap = range - Rules.CLAMP_INSIDE
+	local to, why, dist = Rules.ClampToFront({ x = spot.x, y = spot.y }, creeps[index], fountain, gap)
+	if to == nil then
+		result.ok = why == "in"
+		return result
+	end
+	local target = Vector(to.x, to.y, spot.z)
+	if FollowFront.Unsafe(bot, target) then
+		logClamp(bot, now, "unsafe", dist, gap, range)
+		return result
+	end
+	result.spot, result.ok = target, true
+	if dist - gap >= Rules.CLAMP_LOG_MIN then
+		logClamp(bot, now, "clamp", dist, gap, range)
+	end
+	return result
 end
 
 -- lh-prep let its creep go (lane_lh_prep.lua): a still wait on a prep spot ends now (why: prep-dead | prep-stale |
@@ -97,6 +179,23 @@ function X.Wait(bot, spot, kind, offset, direct, farWalk)
 	if still ~= nil and now - still.seenAt > STALE_AFTER then
 		finish(bot, now, "left", still.seenAt)
 		still = nil
+	end
+	-- The wait spot (not an lh-prep spot) of a ranged laner within its attack range of our front creep (#386 item 46).
+	local clamp = nil
+	if kind ~= "prep" then
+		local okClamp, value = pcall(clampRanged, bot, spot, now)
+		if okClamp then
+			clamp = value
+		elseif not bot._waitClampErr then
+			bot._waitClampErr = true
+			pcall(
+				print,
+				string.format("[SHy-LANE] t=%.0f %s wait-clamp-error error=%s", now, shortName(bot), tostring(value))
+			)
+		end
+		if clamp ~= nil and clamp.spot ~= nil then
+			spot = clamp.spot
+		end
 	end
 	local botLoc = bot:GetLocation()
 	local meld = bot:HasModifier("modifier_templar_assassin_meld")
@@ -141,7 +240,17 @@ function X.Wait(bot, spot, kind, offset, direct, farWalk)
 	end
 	if act == "still" then
 		if still == nil then
-			bot._waitStill = { at = botLoc, spot = spot, since = now, seenAt = now, kind = kind }
+			local front0 = GetLaneFrontLocation(GetTeam(), bot._lhPrepLane or bot:GetAssignedLane(), 0)
+			bot._waitStill = {
+				at = botLoc,
+				spot = spot,
+				since = now,
+				seenAt = now,
+				kind = kind,
+				front0 = distance(botLoc, front0),
+				creep0 = clamp ~= nil and distance(botLoc, clamp.front) or nil,
+				clamped = clamp ~= nil and clamp.spot ~= nil,
+			}
 		else
 			still.seenAt = now
 		end
@@ -155,6 +264,18 @@ function X.Wait(bot, spot, kind, offset, direct, farWalk)
 		finish(bot, now, why)
 	end
 	local dest = offset ~= nil and spot + offset or spot
+	if clamp ~= nil and clamp.ok then
+		-- The random offset does not take a ranged bot out of range of our front creep (#386 item 46).
+		local inside = Rules.ClampToFront(
+			{ x = dest.x, y = dest.y },
+			{ x = clamp.front.x, y = clamp.front.y },
+			clamp.fountain,
+			clamp.range - Rules.DEST_INSIDE
+		)
+		if inside ~= nil then
+			dest = Vector(inside.x, inside.y, dest.z)
+		end
+	end
 	bot._waitMove = { spot = spot, dest = dest, kind = kind }
 	if direct then
 		bot:Action_MoveDirectly(dest)

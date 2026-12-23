@@ -70,6 +70,42 @@ function StillRules.Decide(s)
 	return "move", "walk"
 end
 
+-- A ranged laner's wait spot within its attack range of our front creep (#386 item 46, night of 2026-12-23). Game 242:
+-- 11 of 17 ranged `wait-still secs>=3 kind=wait` had front= past the attack range. Examples: Death Prophet t=143-152
+-- front=567-650 (range 500), Puck t=348-563 front=590-775 (range 550), Windrunner t=35 front=641 (range 600). The wait
+-- spot is the API lane front less the stand-off (range - 150 at 60%+ HP, lane_standoff_rules.lua). That lane front is
+-- not our front creep, and the move adds a random 100 that the still wait keeps within 100. Now, at 60%+ HP (under it
+-- the farther stand-off stays, the maintainer's game 173 decision), a wait spot behind our front-most fresh creep and
+-- more than (range - CLAMP_INSIDE) from it moves to that distance, and the move's destination (with its random offset)
+-- stays within (range - DEST_INSIDE). A bot standing within ARRIVE of it is then in range. A spot more than CLAMP_MAX
+-- from that creep is about another wave (walking to the lane, before the waves meet) and stays.
+StillRules.RANGED_MIN = 300
+StillRules.CLAMP_INSIDE = 150
+StillRules.DEST_INSIDE = 100
+StillRules.CLAMP_MAX = 1200
+-- The wait-clamp line only for a clamp that moved the spot at least this far.
+StillRules.CLAMP_LOG_MIN = 50
+
+-- point, front, fountain: { x, y }; maxDist: how far from front the point may be. Returns the clamped point { x, y } (or
+-- nil: no clamp) and why ("in": within maxDist, "clamp", "ahead": the point is not behind front, i.e. not nearer our
+-- fountain, "far": more than CLAMP_MAX away), and the point's distance to front.
+function StillRules.ClampToFront(point, front, fountain, maxDist)
+	local dx, dy = point.x - front.x, point.y - front.y
+	local d = math.sqrt(dx * dx + dy * dy)
+	if d <= maxDist then
+		return nil, "in", d
+	end
+	if d > StillRules.CLAMP_MAX then
+		return nil, "far", d
+	end
+	local pf = math.sqrt((point.x - fountain.x) ^ 2 + (point.y - fountain.y) ^ 2)
+	local ff = math.sqrt((front.x - fountain.x) ^ 2 + (front.y - fountain.y) ^ 2)
+	if pf >= ff then
+		return nil, "ahead", d
+	end
+	return { x = front.x + dx / d * maxDist, y = front.y + dy / d * maxDist }, "clamp", d
+end
+
 -- The wait-still line when a still wait ends: only one of at least MIN_SECS, at most every LOG_GAP s per bot.
 StillRules.MIN_SECS = 1
 StillRules.LOG_GAP = 5

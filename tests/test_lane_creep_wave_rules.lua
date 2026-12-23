@@ -140,3 +140,68 @@ T.test("creep wave: a held fight ends at once when it cannot go on", function()
 	T.eq((R.Decide(state({ inReach = false }), { act = "fight", at = 100 }, 100.5)), "leave")
 	T.eq((R.Decide(state({ dieSecs = 1, killSecs = 9 }), { act = "fight", at = 100 }, 100.5)), "leave")
 end)
+
+T.test(
+	"creep wave: after-back is a back-off end at our tower or with our wave back, within 5 s (#386 item 26)",
+	function()
+		local R = rules()
+		T.eq(R.AfterBack(nil, 100, 0.9), nil, "no back-off end")
+		T.eq(R.AfterBack({ at = 98, why = "tower", hp = 0.96 }, 100, 0.95), true, "tower, 2 s ago")
+		T.eq(R.AfterBack({ at = 96, why = "wave-back", hp = 0.9 }, 100, 0.9), true, "wave-back, 4 s ago")
+		T.eq(R.AfterBack({ at = 94.9, why = "tower", hp = 0.9 }, 100, 0.9), nil, "more than 5 s ago")
+		T.eq(R.AfterBack({ at = 99, why = "no-enemy", hp = 0.9 }, 100, 0.9), nil, "no enemy creep: not an after-back")
+		T.eq(R.AfterBack({ at = 99, why = "free", hp = 0.9 }, 100, 0.9), nil, "the free wave: already a fight")
+		T.eq(R.AfterBack({ at = 98, why = "tower", hp = 0.9 }, 100, 0.74), false, "lost 0.16 since the end")
+		T.eq(R.AfterBack({ at = 98, why = "tower", hp = 0.9 }, 100, 0.76), true, "lost 0.14")
+	end
+)
+
+T.test(
+	"creep wave: right after a back-off at our tower the slower answer is a fight (game 242 Primal Beast t=143)",
+	function()
+		local R = rules()
+		-- Game 242 t=139-143: no-wave-end why=tower, then creep-wave act=leave why=slower killSecs=20.8 dieSecs=19.3.
+		local pb = state({ pos = 3, hp = 0.98, killSecs = 20.8, dieSecs = 19.3, afterBack = true })
+		local act, why = R.Decide(pb, nil, 143)
+		T.eq(act, "fight")
+		T.eq(why, "after-back")
+		-- The same numbers with no back-off end: leave as before.
+		T.eq(select(2, R.Decide(state({ pos = 3, hp = 0.98, killSecs = 20.8, dieSecs = 19.3 }), nil, 143)), "slower")
+		-- Kills them clearly faster: the plain fight answer stays.
+		T.eq(select(2, R.Decide(state({ afterBack = true }), nil, 143)), "faster")
+	end
+)
+
+T.test("creep wave: the after-back fight leaves when the creeps hit too hard or it lost too much", function()
+	local R = rules()
+	T.eq(select(2, R.Decide(state({ killSecs = 20, dieSecs = 7, afterBack = true }), nil, 100)), "risky")
+	T.eq(select(2, R.Decide(state({ killSecs = 20, dieSecs = 19, afterBack = false }), nil, 100)), "risky")
+	-- A hero set to punish, no creep in reach (the hit-back needs a target) and low HP leave as before.
+	T.eq(
+		select(2, R.Decide(state({ killSecs = 20, dieSecs = 19, afterBack = true, heroNear = true }), nil, 100)),
+		"hero"
+	)
+	T.eq(
+		select(2, R.Decide(state({ killSecs = 20, dieSecs = 19, afterBack = true, inReach = false }), nil, 100)),
+		"reach"
+	)
+	T.eq(select(2, R.Decide(state({ killSecs = 20, dieSecs = 19, afterBack = true, hp = 0.2 }), nil, 100)), "hp")
+	-- A held fight ends at once on risky (not held 2 s as a plain slower answer is).
+	T.eq(
+		(R.Decide(state({ killSecs = 20, dieSecs = 7, afterBack = true }), { act = "fight", at = 100 }, 100.5)),
+		"leave"
+	)
+	-- Supports keep the normal step unless alone in the lane.
+	T.eq((R.Decide(state({ pos = 5, killSecs = 20, dieSecs = 19, afterBack = true }), nil, 100)), nil)
+end)
+
+T.test("creep wave: the no-wave end is noted before its quiet-line return, and cleared by a new back-off", function()
+	local src = T.read("bots/lib/systems/lane_no_wave.lua")
+	local mark = src:find("bot._noWaveEnd = { at = now, why = why, hp = Fu.GetHP(bot) }", 1, true)
+	local quiet = src:find("if record == nil or record.quiet then", 1, true)
+	T.ok(mark ~= nil and quiet ~= nil and mark < quiet, "set before the quiet return")
+	T.ok(src:find("bot._noWave = record\n\t\tbot._noWaveEnd = nil", 1, true) ~= nil, "cleared when a back-off starts")
+	local step = T.read("bots/lib/systems/lane_aggro_step.lua")
+	T.ok(step:find("afterBack = WaveRules.AfterBack(bot._noWaveEnd, DotaTime(), Fu.GetHP(bot))", 1, true) ~= nil)
+	T.ok(step:find("creep-wave act=%s why=%s back=%s backSecs=%.1f", 1, true) ~= nil, "creep-wave back= backSecs=")
+end)
