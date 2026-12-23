@@ -1854,11 +1854,14 @@ function GetDesireRaw()
 	-- once the lane is pushed or empty and the spot is near.
 	local laneBusy = RuneMode.LaneBusy()
 	-- The lane support contests his side's lotus pool while laning (map_objectives
-	-- IsLotusContester): the lane-busy hold does not stop his lotus trip.
+	-- IsLotusContester): the lane-busy hold does not stop his lotus trip. Nor does it stop a bot in the middle of its
+	-- stand in a pool (MapObjectives.LotusStandHoldsLane, game 242: Bloodseeker left after one lotus of stock=3); the
+	-- lane hold below still applies when the lotus desire comes back 0.
 	local lotusContest = false
 	if laneBusy then
 		local okC, isContester = pcall(function()
-			return require(GetScriptDirectory() .. "/lib/systems/map_objectives").IsLotusContester(bot)
+			local MapObj = require(GetScriptDirectory() .. "/lib/systems/map_objectives")
+			return MapObj.IsLotusContester(bot) or MapObj.LotusStandHoldsLane(bot)
 		end)
 		lotusContest = okC and isContester == true
 	end

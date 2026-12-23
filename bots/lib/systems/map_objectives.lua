@@ -1400,6 +1400,95 @@ function MapObjectives.LotusStandEnd(bot, ending, retreatDesire, mark)
 	)
 end
 
+-- [SHy-LOTUS] stand-end why=left: the bot walked off its stand without a result (RuneRules.LotusStandLeft, #32 games 239
+-- and 241). The stand and the take state of its spawn go, so a later visit in the same spawn starts a new stand instead
+-- of reading this one's arrival (`held=85.6`). end=cap: it had stood its whole cap while near (the spawn is skipped, as the
+-- stand's own cap result would do); end=open: a later visit may come. stayed= seconds from the arrival to the last time a
+-- check saw it within the pool area, away= seconds since then. Once per stand (it is dropped). Runs from the lotus desire
+-- and before a stand is reused.
+function MapObjectives.LotusStandLeftCheck(bot)
+	local stand = bot ~= nil and bot._lotusStand or nil
+	-- Nothing to leave (no arrival, or its own gone / cap result: RuneRules.LotusStandLeft), so no distance read.
+	if
+		stand == nil
+		or stand.pool == nil
+		or stand.arrivedAt == nil
+		or stand.result == "gone"
+		or stand.result == "cap"
+		or bot._lotusSkipMark == stand.mark
+	then
+		return false
+	end
+	local now = DotaTime()
+	local dist = bot:IsAlive() and GetUnitToLocationDistance(bot, stand.pool) or nil
+	local paused = RuneRules.LotusYieldFor(bot._lotusYield, stand.mark) ~= nil
+	local nearAt = stand.nearAt or stand.arrivedAt
+	local left, usedCap = RuneRules.LotusStandLeft(stand, now, dist, paused)
+	if not left then
+		return false
+	end
+	bot._lotusStand = nil
+	if bot._lotusTake ~= nil and bot._lotusTake.key == stand.mark then
+		bot._lotusTake = nil
+	end
+	if usedCap then
+		bot._lotusSkipMark = stand.mark
+		bot._lotusSkipPool = nil
+	end
+	if not IsMeepoCloneBot(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-LOTUS] t=%.1f %s stand-end why=left end=%s result=%s stood=%.1f stayed=%.1f away=%.1f dist=%d late=%.1f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				usedCap and "cap" or "open",
+				tostring(stand.result or "none"),
+				stand.stood or 0,
+				nearAt - stand.arrivedAt,
+				now - nearAt,
+				dist or -1,
+				now - stand.mark
+			)
+		)
+	end
+	return true
+end
+
+-- The lane-busy hold (mode_rune_generic.lua) lets a bot mid-stand in a pool finish it (RuneRules.LotusStandLive, #32 game
+-- 242: Bloodseeker left after one lotus of stock=3). [SHy-LOTUS] lane-busy-stay: once per stand, the first time the hold
+-- lets it stay.
+function MapObjectives.LotusStandHoldsLane(bot)
+	-- The left check first: it keeps the stand's last time near up to date while the hold reads it.
+	MapObjectives.LotusStandLeftCheck(bot)
+	local stand = bot ~= nil and bot._lotusStand or nil
+	if stand == nil or stand.pool == nil or not bot:IsAlive() or bot._lotusSkipMark == stand.mark then
+		return false
+	end
+	local now = DotaTime()
+	local dist = GetUnitToLocationDistance(bot, stand.pool)
+	if not RuneRules.LotusStandLive(stand, RuneRules.LotusSpawnKey(now, MapObjectives.LotusInterval()), now, dist) then
+		return false
+	end
+	if not stand.laneStayLogged and not IsMeepoCloneBot(bot) then
+		stand.laneStayLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-LOTUS] t=%.1f %s lane-busy-stay result=%s stood=%.1f held=%.1f dist=%d late=%.1f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(stand.result or "none"),
+				stand.stood or 0,
+				RuneRules.LotusHeld(stand, now),
+				dist,
+				now - stand.mark
+			)
+		)
+	end
+	return true
+end
+
 -- Returns desire, location, kind ("lotus"|"wisdom"), eta. Desire 0 if none.
 -- [SHy-LOTUS] probe: can a bot read how many lotuses a pool holds (or whether a shrine is
 -- ready) when it is in vision? The count was never read because NumModifiers warns every think
@@ -1628,6 +1717,8 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				end
 			end
 		end
+		-- A stand the bot walked off without its result ends (stand-end why=left), in or out of the spawn window.
+		MapObjectives.LotusStandLeftCheck(bot)
 		-- Walk window is short. A lotus that nobody took is still in the pool well after that.
 		local nearSpawn = toNext <= 32 or (spawnOpen and sinceLast <= 45)
 		-- Passing by (user call; game 031, 32:28: Techies passed 1304 from the right-side pool
@@ -2393,6 +2484,9 @@ function MapObjectives.LotusStandThink(bot, loc, dist)
 		return false
 	end
 	local value = LotusValueOf(bot)
+	-- An earlier visit's stand that the bot walked off is dropped here too, so its arrival is never read again (games 239
+	-- and 241: held=68.9 / 85.6 on a later pass-by).
+	MapObjectives.LotusStandLeftCheck(bot)
 	local stand = bot._lotusStand
 	if stand == nil or stand.mark ~= key or stand.pool == nil or (stand.pool - loc):Length2D() > 300 then
 		stand = RuneRules.NewLotusStand(key, value)

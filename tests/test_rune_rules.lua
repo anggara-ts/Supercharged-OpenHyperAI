@@ -541,6 +541,187 @@ T.test("rune rules: the lotus stand cap counts from the arrival, the walk has it
 	T.ok(walked < 4.7, "the second walk stayed inside its limit: " .. walked)
 end)
 
+-- Game 242, t=541.8: Bloodseeker's `stand-result result=taken value=0->1 walked=0.3 stood=0.9 held=1.1 dist=131 stock=3`,
+-- then at 543 `lane-busy=true why=wave:3/2` and `lane-busy defer`: the lane hold returned no desire and he left the pool
+-- after one lotus, with no taken-leave line. A live stand now lets him finish (MapObjectives.LotusStandHoldsLane).
+T.test("rune rules: a bot mid-stand in the pool is live for the lane-busy hold (game 242)", function()
+	local R = load()
+	local stand = R.NewLotusStand(540, 0)
+	T.eq(R.LotusSpawnKey(536.1, 180), 540, "the walk-in at 536 is for the 9:00 spawn")
+	T.eq(R.LotusStandStep(stand, 536.1, 0, 183, false, 300), "wait", "in the pool before the spawn")
+	T.ok(not R.LotusStandLive(stand, 540, 536.1, 183), "not arrived before the spawn: no exemption")
+	T.eq(R.LotusStandStep(stand, 540.4, 0, 400, false, 300), "wait", "walking back in after the spawn")
+	T.eq(R.LotusStandStep(stand, 540.7, 0, 180, false, 300), "wait", "arrived")
+	T.eq(standRun(R, stand, 540.8, 541.7, 0, 131, false, 300), "wait", "standing, no lotus yet")
+	T.eq(R.LotusStandStep(stand, 541.8, 1, 131, false, 300), "taken", "the first lotus")
+	-- t=543: the lane reads busy. Same spawn key, in the pool, the cap not out: live.
+	local key = R.LotusSpawnKey(543, 180)
+	T.eq(key, 540, "t=543 is still the 9:00 spawn")
+	T.ok(R.LotusStandLive(stand, key, 543, 131), "taken, waiting for the next lotus: the lane hold lets him stay")
+	T.ok(not R.LotusStandLive(stand, key, 543, 450), "out of the pool area: the lane hold applies")
+	T.ok(not R.LotusStandLive(stand, key, 550.8, 131), "the cap ran out 10 s after the arrival: the hold applies")
+	T.ok(not R.LotusStandLive(stand, 720, 700, 131), "another spawn's key: not live")
+	local gone = R.NewLotusStand(540, 0)
+	R.LotusStandStep(gone, 540, 0, 132, false)
+	standRun(R, gone, 540.1, 545, 0, 132, false)
+	T.eq(gone.result, "gone", "stood and nothing came")
+	T.ok(not R.LotusStandLive(gone, 540, 543, 132), "a stand that read gone is over")
+	T.ok(not R.LotusStandLive(nil, 540, 543, 132), "no stand")
+end)
+
+-- Game 241: Primal Beast held the top pool for the 12:00 spawn (arrived 720.1, stood=1.0), the lane hold took him off at
+-- 721, he teleported to the bottom lane at 734, and on a pass-by at 805.7 (the spawn key reads 720 until 868) the old
+-- stand gave `stand-result result=cap stood=1.0 held=85.6 dist=792`. Game 239: Techies arrived at 582.8, stood 2.4 s, the
+-- 45 s window closed at 585, and his pass-by at 651.7 read `held=68.9`.
+T.test("rune rules: a stand walked off is left, a later visit starts a new one (games 239, 241)", function()
+	local R = load()
+	local function primal()
+		local stand = R.NewLotusStand(720, 0)
+		T.eq(R.LotusStandStep(stand, 719.5, 0, 132, false, 300), "wait", "do=hold before the spawn")
+		T.eq(standRun(R, stand, 720.1, 721.0, 0, 132, false, 300), "wait", "stood about a second")
+		T.near(stand.arrivedAt, 720.1, 1e-6, "arrived at 720.1")
+		return stand
+	end
+	-- The old reading, for the record: the same stand at 805.7 caps with the old arrival.
+	local old = primal()
+	local result, _, held = R.LotusStandStep(old, 805.7, 0, 792, false, 300)
+	T.eq(result, "cap", "the old stand caps on the pass-by")
+	T.near(held, 85.6, 1e-6, "with held=85.6")
+	-- Now: checks while he is in the pool keep it; the desire's check after he left drops it.
+	local stand = primal()
+	T.eq(R.LotusStandLeft(stand, 720.5, 132, false), false, "in the pool")
+	T.eq(R.LotusStandLeft(stand, 721.0, 132, false), false, "in the pool at 721")
+	T.eq(R.LotusStandLeft(stand, 722.9, 1400, false), false, "1.9 s out: not yet")
+	local left, usedCap = R.LotusStandLeft(stand, 737, 8775, false)
+	T.eq(left, true, "16 s since he was last seen in the pool: left")
+	T.eq(usedCap, false, "he left before its cap: a later visit may come")
+	-- No check ran while he was away (the rune desire returned early): the stand is still left when it is next read,
+	-- from where he is now, in the pool or not.
+	local unseen = primal()
+	R.LotusStandLeft(unseen, 721.0, 132, false)
+	T.eq(R.LotusStandLeft(unseen, 805.7, 792, false), true, "read again at 805.7, 792 away: left")
+	local inPool = primal()
+	R.LotusStandLeft(inPool, 721.0, 132, false)
+	T.eq(R.LotusStandLeft(inPool, 805.7, 132, false), true, "read again only once he is back in the pool: left too")
+	-- The new stand of the pass-by: its own walk and arrival, so its result reads held= under the cap.
+	local again = R.NewLotusStand(R.LotusSpawnKey(805.7, 180), 0)
+	T.eq(again.mark, 720, "the same spawn")
+	T.eq(R.LotusStandStep(again, 805.7, 0, 792, false, 300), "wait", "walking in")
+	local t = 805.8
+	for dist = 762, 202, -30 do
+		R.LotusStandStep(again, t, 0, dist, false, 300)
+		t = t + 0.1
+	end
+	local res, _, _, newHeld = standRun(R, again, t, t + 12, 0, 132, false, 300)
+	T.eq(res, "gone", "he stood in the pool and nothing came")
+	T.ok(newHeld <= R.LOTUS_HOLD_CAP + 0.5, "held= counts from this visit's arrival: " .. newHeld)
+	-- Techies (game 239): arrived at 582.8, stood 2.4 s, the window closed; out of the pool by 588. In game the check runs
+	-- before every stand think (MapObjectives.LotusStandThink), as here.
+	local techies = R.NewLotusStand(540, 0)
+	local tt = 582.8
+	while tt <= 585.2 + 1e-6 do
+		T.eq(R.LotusStandLeft(techies, tt, 132, false), false, "standing in the pool at " .. tt)
+		R.LotusStandStep(techies, tt, 0, 132, false, 300)
+		tt = tt + 0.1
+	end
+	T.ok(techies.result == nil and techies.stood < R.LOTUS_STAND_WAIT, "2.4 s stood, under the 2.5 s wait")
+	T.eq(R.LotusStandLeft(techies, 586.5, 600, false), false, "1.3 s out")
+	left, usedCap = R.LotusStandLeft(techies, 588, 1200, false)
+	T.eq(left, true, "2.8 s out of the pool: left")
+	T.eq(usedCap, false, "before its cap")
+end)
+
+T.test("rune rules: a short step out, a retreat pause and a stood-out cap do not start a new stand", function()
+	local R = load()
+	local function arrived(at)
+		local stand = R.NewLotusStand(180, 0)
+		R.LotusStandStep(stand, at, 0, 132, false, 300)
+		return stand
+	end
+	-- Chasing a creep out of the area for under 2 s keeps the stand (and its arrival clock).
+	local step = arrived(180.2)
+	T.eq(R.LotusStandLeft(step, 181.0, 132, false), false, "in the pool")
+	T.eq(R.LotusStandLeft(step, 181.5, 450, false), false, "stepped out")
+	T.eq(R.LotusStandLeft(step, 182.9, 450, false), false, "1.9 s out")
+	T.eq(R.LotusStandLeft(step, 183.0, 132, false), false, "back in")
+	T.eq(R.LotusStandLeft(step, 184.9, 450, false), false, "out again, 1.9 s from the last time in")
+	-- A retreat pause keeps it however far and long (LotusYieldStep decides the pause).
+	local paused = arrived(180.2)
+	for t = 181, 195 do
+		T.eq(R.LotusStandLeft(paused, t, 1500, true), false, "paused for retreat at " .. t)
+	end
+	T.eq(R.LotusStandLeft(paused, 196, 132, false), false, "the resumed hold keeps the stand")
+	T.near(paused.arrivedAt, 180.2, 1e-6, "and its arrival (the cap still counts from it)")
+	-- It stood its whole cap near the pool in another mode, then walked off: left, and the spawn is skipped.
+	local outlasted = arrived(180.2)
+	for t = 180.5, 191, 0.5 do
+		R.LotusStandLeft(outlasted, t, 132, false)
+	end
+	local left, usedCap = R.LotusStandLeft(outlasted, 193.5, 1200, false)
+	T.eq(left, true, "walked off after the cap")
+	T.eq(usedCap, true, "it had stood the cap out: skip the spawn")
+	-- A result of its own is kept (gone / cap are the spawn's skip); no arrival, nothing to leave.
+	local gone = arrived(180)
+	gone.result = "gone"
+	T.eq(R.LotusStandLeft(gone, 200, 3000, false), false, "gone stays")
+	T.eq(R.LotusStandLeft(R.NewLotusStand(180, 0), 200, 3000, false), false, "never arrived")
+	T.eq(R.LotusStandLeft(nil, 200, 3000, false), false, "no stand")
+	-- Dead (no distance): left once 2 s have passed.
+	local dead = arrived(180.2)
+	R.LotusStandLeft(dead, 181, 132, false)
+	T.eq(R.LotusStandLeft(dead, 182, nil, false), false, "just died")
+	T.eq(R.LotusStandLeft(dead, 183.5, nil, false), true, "dead for over 2 s: left")
+end)
+
+local function countPrinted(text)
+	local n = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, text, 1, true) then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+T.test("lotus stand: the lane hold lets a bot in the pool finish; a stand walked off is dropped (game 242)", function()
+	T.stub.reset({ hero = "npc_dota_hero_bloodseeker", time = 541.8 })
+	local MapObjectives = require(GetScriptDirectory() .. "/lib/systems/map_objectives")
+	local R = require(GetScriptDirectory() .. "/lib/systems/rune_rules")
+	local bot = GetBot()
+	local pool = bot:GetLocation() + Vector(131, 0, 0)
+	-- Game 242 t=541.8: in the pool, the first lotus of stock=3 taken (the stand think saw him there last at 541.8).
+	local stand = R.NewLotusStand(540, 0)
+	stand.pool = pool
+	stand.arrivedAt = 540.7
+	stand.nearAt = 541.8
+	stand.result = "taken"
+	bot._lotusStand = stand
+	bot._lotusTake = { key = 540, pool = pool, base = 1, taken = 1, lastRise = 541.8, first = 541.8 }
+	T.stub.printed = {}
+	T.stub.time = 543
+	T.ok(MapObjectives.LotusStandHoldsLane(bot), "t=543, in the pool after one lotus: the lane hold lets him stay")
+	T.stub.time = 543.1
+	T.ok(MapObjectives.LotusStandHoldsLane(bot), "and on the next think")
+	T.eq(countPrinted("lane-busy-stay result=taken"), 1, "one lane-busy-stay line per stand")
+	-- His own take ended (taken-leave sets the skip): the lane hold applies again.
+	bot._lotusSkipMark = 540
+	T.ok(not MapObjectives.LotusStandHoldsLane(bot), "the take is over: the lane hold applies")
+	bot._lotusSkipMark = nil
+	-- Another mode takes him off: 2 s after he was last seen in the pool, the stand and its take state go.
+	bot._loc = pool + Vector(1500, 0, 0)
+	T.stub.time = 544
+	T.ok(not MapObjectives.LotusStandHoldsLane(bot), "out of the pool: the lane hold applies")
+	T.ok(not MapObjectives.LotusStandLeftCheck(bot), "0.9 s out: the stand is kept")
+	T.ok(bot._lotusStand == stand, "still there")
+	T.stub.time = 545.5
+	T.ok(MapObjectives.LotusStandLeftCheck(bot), "2.4 s out: left")
+	T.eq(bot._lotusStand, nil, "the stand is dropped")
+	T.eq(bot._lotusTake, nil, "and the take state of its spawn")
+	T.eq(bot._lotusSkipMark, nil, "left before its cap: no skip, a later visit may come")
+	T.eq(countPrinted("stand-end why=left end=open result=taken"), 1, "one stand-end why=left line")
+	T.ok(not MapObjectives.LotusStandLeftCheck(bot), "nothing left to drop")
+end)
+
 T.test("rune rules: the lotus hold gives way when retreat asks (game 074)", function()
 	local R = load()
 	-- Game 074 retreat desires while Leshrac hit Winter Wyvern at the pool: 0.30 (t=184), 0.34, 0.40 (t=193), 0.61.

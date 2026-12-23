@@ -717,6 +717,53 @@ function RuneRules.LotusStandStep(stand, now, value, dist, contested, speed)
 	return stand.result or "wait", stand.stood, held, walked
 end
 
+-- A bot in the pool finishes its stand before the lane-busy hold takes it back to the lane (#32, game 242 t=541.8:
+-- Bloodseeker's `stand-result result=taken value=0->1 stock=3`, then at 543 `lane-busy=true why=wave:3/2` and `lane-busy
+-- defer`: the hold returned no desire, so he left after one lotus with no taken-leave line; game 241 t=721, Primal Beast
+-- left the top pool the same way with stood=1.0). Live: the stand for this spawn (key) has arrived, has no gone / cap
+-- result, its cap has not run out, and the bot is within LOTUS_AREA of the pool. The cap bounds the stay
+-- (LOTUS_HOLD_CAP after the arrival).
+function RuneRules.LotusStandLive(stand, key, now, dist)
+	return stand ~= nil
+		and stand.mark == key
+		and stand.arrivedAt ~= nil
+		and stand.result ~= "gone"
+		and stand.result ~= "cap"
+		and not RuneRules.LotusCapped(stand, now)
+		and dist ~= nil
+		and dist <= RuneRules.LOTUS_AREA
+end
+
+-- A stand the bot walked off without its result ends (#32). Game 241: Primal Beast held the top pool from 719.5, the
+-- lane-busy hold took him off at 721 with stood=1.0, and at 805.7 a pass-by in the same spawn key (LotusSpawnKey reads
+-- 720 until 868) read the old arrival: `stand-result result=cap held=85.6 dist=792`. Game 239: Techies arrived at 582.8,
+-- the 45 s window closed at 585 with stood=2.4, and his pass-by at 651.7 read `held=68.9`. After the arrival, a stand that
+-- no check saw within LOTUS_AREA of its pool for more than LOTUS_LEFT_FOR seconds is left: the caller drops it
+-- (`[SHy-LOTUS] stand-end why=left`) and a later visit starts a new one. The time is kept on the stand (nearAt), so a
+-- check that runs only now and then (the rune mode's desire returns early while the lane is busy) still reads it.
+-- A retreat pause (paused: LotusYieldStep for this spawn) keeps the stand and its arrival clock; a stand with gone / cap
+-- keeps its result (the spawn's skip). dist: bot to the stand's pool (nil: dead). Returns true when the stand is left,
+-- and whether it had stood its whole cap (LOTUS_HOLD_CAP) while near: that one ends as its cap would (the caller skips
+-- the spawn), so a bot that stood the cap out in another mode does not get a second stand for the same spawn.
+RuneRules.LOTUS_LEFT_FOR = 2
+function RuneRules.LotusStandLeft(stand, now, dist, paused)
+	if stand == nil or stand.arrivedAt == nil or stand.result == "gone" or stand.result == "cap" then
+		return false, false
+	end
+	if paused then
+		stand.nearAt = now
+		return false, false
+	end
+	local nearAt = stand.nearAt or stand.arrivedAt
+	if now - nearAt > RuneRules.LOTUS_LEFT_FOR then
+		return true, nearAt - stand.arrivedAt >= RuneRules.LOTUS_HOLD_CAP
+	end
+	if dist ~= nil and dist <= RuneRules.LOTUS_AREA then
+		stand.nearAt = now
+	end
+	return false, false
+end
+
 -- At the pool (#32, maintainer 2026-11-23: "being hit by hero/creep should apply same mechanism like being hit in
 -- outside the area but they will try to maintain it unless retreat mode is active"). The hold desire (0.75) used to
 -- beat retreat: game 074, 3:00-3:19, Winter Wyvern was hit 1v1 by Leshrac from 0.96 to 0.34 HP while retreat asked
