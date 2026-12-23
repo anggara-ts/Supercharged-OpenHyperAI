@@ -375,6 +375,7 @@ end
 --   waveDist   bot to the lane front
 --   campDist   bot to its camp (nil: no camp)
 --   finishing  the bot is finishing a camp (its creeps are next to it)
+--   slack      how much farther than the camp the wave may be (nil: LANE_SLACK; #116 shrinks it while Madstone is needed)
 -- }
 function Rules.PreferLaneOverCamp(l)
 	if (l.creeps or 0) < 2 or l.allyOn or l.finishing then
@@ -384,7 +385,7 @@ function Rules.PreferLaneOverCamp(l)
 	if waveDist <= Rules.LANE_NEAR then
 		return true
 	end
-	return l.campDist == nil or waveDist <= l.campDist + Rules.LANE_SLACK
+	return l.campDist == nil or waveDist <= l.campDist + (l.slack or Rules.LANE_SLACK)
 end
 
 return Rules

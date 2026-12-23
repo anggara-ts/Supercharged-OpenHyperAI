@@ -23,6 +23,9 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 -- #333: the team's wave watch (one bot goes to an enemy wave walking to our T1/T2), on FarmMode: no new chunk local.
 FarmMode.WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+-- #116: the bot's Madstone estimate (camp clears) and the lane slack while it still needs Madstone; on FarmMode too.
+FarmMode.Madstone = require(GetScriptDirectory() .. "/lib/systems/madstone")
+FarmMode.MadstoneRules = require(GetScriptDirectory() .. "/lib/systems/madstone_rules")
 local radiantBaseLocation = Vector(-7174.000000, -6671.00000, 0.000000)
 local direBaseLocation = Vector(7023.000000, 6450.000000, 0.000000)
 local botName = bot:GetUnitName()
@@ -2434,6 +2437,7 @@ function Think()
 				if now - bot._campEmptySince > 1.2 then
 					bot._campEmptySince = 0
 					bot._farmCommitKind = nil
+					FarmMode.MadstoneClear(preferredCamp)
 					Fu.Role["availableCampTable"] =
 						Fu.Site.UpdateAvailableCamp(bot, preferredCamp, Fu.Role["availableCampTable"])
 					availableCamps = FilterCamps(Fu.Role["availableCampTable"])
@@ -2645,15 +2649,36 @@ function FarmMode.LaneOverCamp(lane, loc)
 		or farmState == farmStateCamp and campLoc ~= nil and #CampNeutrals(bot, campLoc) > 0
 	local waveDist = GetUnitToLocationDistance(bot, loc)
 	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
-	if
-		not Rules.PreferLaneOverCamp({
-			creeps = creeps,
-			allyOn = FarmMode.AllyOnSpot(loc, 1200),
-			waveDist = waveDist,
-			campDist = campDist,
-			finishing = finishing,
-		})
-	then
+	-- #116: while the bot still needs Madstone for the open neutral tier, a wave past LANE_NEAR has less slack over
+	-- the camp (MadstoneRules.LaneSlack); a wave within LANE_NEAR still wins.
+	local need, cost = FarmMode.Madstone.Need(bot)
+	local laneRead = {
+		creeps = creeps,
+		allyOn = FarmMode.AllyOnSpot(loc, 1200),
+		waveDist = waveDist,
+		campDist = campDist,
+		finishing = finishing,
+		slack = FarmMode.MadstoneRules.LaneSlack(Rules.LANE_SLACK, need, cost),
+	}
+	if not Rules.PreferLaneOverCamp(laneRead) then
+		laneRead.slack = nil
+		if Rules.PreferLaneOverCamp(laneRead) and now >= (bot._madstonePickLogAt or -999) then
+			-- The plain rule would have taken the wave: the Madstone need kept the camp.
+			bot._madstonePickLogAt = now + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s madstone-pick kind=camp-over-lane need=%d cost=%d wave=%d camp=%s creeps=%d",
+					now,
+					ShortName(bot),
+					need,
+					cost or 0,
+					math.floor(waveDist),
+					campDist ~= nil and tostring(math.floor(campDist)) or "none",
+					creeps
+				)
+			)
+		end
 		return false
 	end
 	local fresh = held ~= nil and held.kind == "lane" and held.lane == lane and now - (held.at or -999) <= 1.5
@@ -2727,6 +2752,16 @@ function FarmMode.NoteCamp(campLoc, creeps)
 	end
 	v.n, v.hp, v.maxHp, v.at = n, hp, maxHp, DotaTime()
 	v.why, v.modeEndAt, v.nextMode, v.exit = nil, nil, nil, nil
+end
+-- #116: farm's Think found its camp empty (the cleared path). Counted as this bot's clear only when the bot's camp
+-- visit for that camp saw neutrals there (FarmMode.NoteCamp opens a visit only within 600 with neutrals left), once.
+function FarmMode.MadstoneClear(camp)
+	local v = FarmMode.visit
+	if camp == nil or v == nil or v.key ~= CampKey(camp) or v.madstone then
+		return
+	end
+	v.madstone = true
+	FarmMode.Madstone.OnClear(bot, camp.cattr ~= nil and camp.cattr.type or nil)
 end
 function FarmMode.NoteCampChange(fromKey, toKey, why)
 	local v = FarmMode.visit
