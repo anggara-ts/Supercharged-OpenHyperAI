@@ -318,9 +318,10 @@ end
 -- restart the gather's acks: X.RestartAcks / X.HoldCall) do not count, since the call is on hold then. That is the
 -- bot's own due time; the team's clock starts at the latest due time of the allies on the call (allyDue), so the bot
 -- that got there first does not give up while the others are still on the way: with the Tormentor in view its give-up
--- writes the kill time, which ends the call for the whole team (the scout who saw it is always first). No call outlasts
--- CLOCK_CAP seconds from its start: a call that nobody walks to (game 242 t=1945: no bot ever entered the mode) still
--- ends. WALK_MAX and CLOCK_CAP are choices.
+-- writes the kill time, which ends the call for the whole team (the scout who saw it is always first). The clock never
+-- runs past CLOCK_CAP seconds from the call start, so a call that nobody walks to (game 242 t=1945: no bot ever entered
+-- the mode) still ends: at CLOCK_CAP, or, while a hold gate returns before the timeout check, on the first frame after
+-- the gate lifts. WALK_MAX and CLOCK_CAP are choices.
 TormentorRules.WALK_MAX = 60
 TormentorRules.CLOCK_CAP = 180
 TormentorRules.CLOCK_HOLDS = {

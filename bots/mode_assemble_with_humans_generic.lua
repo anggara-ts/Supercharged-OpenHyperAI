@@ -1227,8 +1227,9 @@ end
 -- gather, or before it the time it should have arrived (its call start plus its walk time read once at the call), plus
 -- the seconds it waits behind a hold gate (TakeRules.CLOCK_HOLDS: the reason GetDesireHelper returned this frame). It
 -- publishes that as bot.tormentor_due_at, and the 60s count from the latest due time of the team's bots on the call, so
--- the five give up together and only once the last one had the time to get there; no call outlasts
--- TakeRules.CLOCK_CAP. Runs every GetDesire after GetDesireHelper, so a bot held by a gate still records its arrival.
+-- the five give up together and only once the last one had the time to get there; the clock never runs past
+-- TakeRules.CLOCK_CAP from the call start (a gate that returns before the timeout check still delays the give-up to the
+-- frame it lifts). Runs every GetDesire after GetDesireHelper, so a bot held by a gate still records its arrival.
 -- X.clock belongs to the call start it was read for (key = tormentorStartTime), so every place that clears that clock
 -- also ends the record. Logs [SHy-TORMENTOR] arrived once per call per bot.
 X.clock = {}
@@ -1319,6 +1320,10 @@ function X.CheckEmpty(clock, now)
 	bot.tormentor_state = false
 	bot.tormentor_team_healthy = false
 	canDoTormentor = false
+	-- The clock too, as the timeout give-up clears it: an ally still on the call copies the state back on the next
+	-- frame, and while a gate returns before the spawn branch (which turns it off after a kill time) a kept clock
+	-- would start this record again and end the call a second time.
+	tormentorStartTime = 0
 	clock.key = nil
 	bot.tormentor_due_at = nil
 	pcall(
