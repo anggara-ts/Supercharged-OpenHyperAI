@@ -1,5 +1,6 @@
--- bots/lib/systems/defend_lane_rules.lua DefendTpReach: a held bot notes itself for a group defend TP only when the
--- defend TP rule would teleport it (#303, game 212). Kept out of test_defend_lane_rules.lua (another PR adds there).
+-- bots/lib/systems/defend_lane_rules.lua DefendTpReach / DefendTpFit: a held bot notes itself for a group defend TP
+-- only when the defend TP rule would teleport it (#303, games 212 and 242). Kept out of test_defend_lane_rules.lua
+-- (another PR adds there).
 local T = ...
 
 local function rules()
@@ -56,4 +57,61 @@ T.test("defend.lua notes only a bot the TP rule would teleport and prints self="
 	T.ok(string.find(src, "local canGo, selfWhy = DefendTpCanGo(bot, lane, spot, now)", 1, true) ~= nil, "the note")
 	local _, count = string.gsub(src, "self=%%s dist=%%d", "")
 	T.eq(count, 2, "self= and dist= on the defend-tp hold and group lines")
+end)
+
+-- Game 242 (build b673f28) t=1496-1499: Techies (hp 0.34, retreat/0.57 at t=1495), Bloodseeker and Wisp (hp 0.63-0.67)
+-- were noted for the top T1 while the base assignment had all five on the mid rim (t=1495-1496); only Bloodseeker TP'd.
+T.test("tp group fit: base rim, retreat and low HP leave a bot out (game 242 t=1496-1499)", function()
+	local R = rules()
+	T.eq(R.TP_GROUP_MIN_HP, 0.75, "#328's TpHoldRules.DEFEND_LOW_HP: keep the two in step")
+	T.eq(R.TP_GROUP_RETREAT_DESIRE, 0.5)
+	T.eq(R.DefendTpFit({ hp = 1.0 }), nil, "a healthy bot on no rim")
+	T.eq(R.DefendTpFit({ hp = 0.34, retreatDesire = 0.2 }), "low-hp", "Techies t=1496")
+	T.eq(R.DefendTpFit({ hp = 0.65 }), "low-hp", "Wisp t=1499")
+	T.eq(R.DefendTpFit({ hp = 0.75 }), nil, "at the line")
+	T.eq(R.DefendTpFit({ hp = 0.9, retreatDesire = 0.57 }), "retreat", "retreat/0.57")
+	T.eq(R.DefendTpFit({ hp = 0.9, retreatDesire = 0.49 }), nil, "under the retreat line")
+	T.eq(R.DefendTpFit({ hp = 1.0, baseRim = 2 }), "base-assign", "Bloodseeker on the mid rim")
+	T.eq(R.DefendTpFit({ hp = 1.0, baseRim = "base" }), "base-assign", "the Ancient rim")
+	T.eq(R.DefendTpFit({ hp = 0.3, retreatDesire = 0.9, baseRim = 2 }), "base-assign", "the rim is named first")
+end)
+
+T.test("tp group fit: a group release keeps only the new reasons held", function()
+	local R = rules()
+	for _, why in ipairs({ "base-assign", "retreat", "low-hp", "away-from-base" }) do
+		T.eq(R.TP_GROUP_KEEP_HELD[why], true, why)
+	end
+	for _, why in ipairs({ "ready", "busy", "recent", "no-tp", "enemy-tower", "enemy-near", "near-spot" }) do
+		T.eq(R.TP_GROUP_KEEP_HELD[why], nil, why .. " is let go as before")
+	end
+	T.eq(R.TP_GROUP_MISS_AFTER, 2)
+end)
+
+-- The TP rule's lane test (item_tpscroll's defend branch): a defend TP spot only for a bot more than tpDistance from
+-- the lane's path or before a fifth of our lane front. Game 242 t=1500: Techies walked up the top lane (2086 from our
+-- Ancient, 5133 from the T1, on the line between them).
+T.test("tp group miss: the lane test the miss line prints", function()
+	local R = rules()
+	T.eq(R.DefendTpOffPath(300, 0.12, 0.36, 5500), false, "on the lane past a fifth of the front")
+	T.eq(R.DefendTpOffPath(300, 0.05, 0.36, 5500), true, "before a fifth of the front")
+	T.eq(R.DefendTpOffPath(6000, 0.5, 0.36, 5500), true, "far from the lane's path")
+	T.eq(R.DefendTpOffPath(5600, 0.5, 0.36, 6100), false, "level 13+ at the fountain: 600 more")
+end)
+
+T.test("defend.lua: the fit gates, the left-out hold and the miss line", function()
+	local src = T.read("bots/lib/systems/defend.lua")
+	T.ok(string.find(src, "DefendLaneRules.DefendTpFit({", 1, true) ~= nil, "the fit gate")
+	T.ok(
+		string.find(
+			src,
+			"DefendLaneRules.DefendTpBlock(now, nil, nil, lane, base.threat, botToAncient, spotToAncient)",
+			1,
+			true
+		) ~= nil,
+		"the away-from-base read"
+	)
+	T.ok(string.find(src, "DefendLaneRules.TP_GROUP_KEEP_HELD[selfWhy] == true", 1, true) ~= nil, "the left-out hold")
+	local _, misses = string.gsub(src, "defend%-tp miss lane=", "")
+	T.eq(misses, 1, "one miss line")
+	T.ok(string.find(src, "self=%s dist=%d release=%s", 1, true) ~= nil, "release= on the hold line")
 end)

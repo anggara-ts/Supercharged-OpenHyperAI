@@ -2626,6 +2626,9 @@ end
 -- Game 212: of five releases only one landed 3; the released bots that walked had been noted while the TP rule itself
 -- would not teleport them (4000-5000 from the tower). DefendTpCanGo now asks the TP rule's own gates too
 -- (DefendLaneRules.DefendTpReach) and says why not: the hold and group lines print self=.
+-- Game 242 (t=1496-1499): of 3-4 released for the top T1 only Bloodseeker TP'd. DefendTpCanGo also leaves out a bot on
+-- a base rim, wanting to retreat, under 75% HP, or that the TP rule's away-from-base check refuses; a group release
+-- keeps such a bot held (hold line release=left-out), and a released bot still ready 2s later prints defend-tp miss.
 local tpGroupNotes = {}
 local function DefendTpCanGo(bot, lane, spot, now)
 	if bot:IsChanneling() or bot:IsUsingAbility() or bot:HasModifier("modifier_teleporting") then
@@ -2650,6 +2653,43 @@ local function DefendTpCanGo(bot, lane, spot, now)
 	})
 	if why ~= nil then
 		return false, why
+	end
+	-- Game 242 t=1496-1499 (DefendLaneRules.DefendTpFit): a bot the base assignment puts on a base rim, wanting to
+	-- retreat, or under TP_GROUP_MIN_HP is not counted. The rim is asked only for a T1 / T2: in the base defence the spot
+	-- is the bot's own rim already.
+	local retreat = bot._retreatFinalDesire
+	local assignment = not IsBaseLane(lane) and BaseAssignment() or nil
+	why = DefendLaneRules.DefendTpFit({
+		hp = Fu.GetHP(bot),
+		retreatDesire = retreat ~= nil and now - (retreat.t or -999) <= 1 and retreat.d or nil,
+		baseRim = assignment ~= nil and assignment.active and assignment.assign[bot:GetPlayerID()] or nil,
+	})
+	if why ~= nil then
+		return false, why
+	end
+	-- The TP rule's own away-from-base refusal (Bloodseeker t=1498), read as it reads it: an enemy hero seen or 2 enemy
+	-- creeps within 4000 of our Ancient while the spot is 1500 farther from it than the bot. Once a second per bot.
+	local ancient = GetAncient(ourTeam)
+	if ancient ~= nil then
+		local botToAncient = GetUnitToUnitDistance(bot, ancient)
+		local spotToAncient = getLocationToLocationDistance(spot, ancient:GetLocation())
+		if spotToAncient > botToAncient + 1500 then
+			local base = bot._defendTpBaseThreat
+			if base == nil or now - base.at >= 1 then
+				local threat = #Fu.GetLastSeenEnemiesNearLoc(ancient:GetLocation(), 4000) >= 1
+				local creeps = 0
+				for _, entry in ipairs(threat and {} or EnemyCreepLanes()) do
+					if Fu.IsValid(entry.unit) and GetUnitToUnitDistance(entry.unit, ancient) <= 4000 then
+						creeps = creeps + 1
+					end
+				end
+				base = { at = now, threat = threat or creeps >= 2 }
+				bot._defendTpBaseThreat = base
+			end
+			if DefendLaneRules.DefendTpBlock(now, nil, nil, lane, base.threat, botToAncient, spotToAncient) ~= nil then
+				return false, "away-from-base"
+			end
+		end
 	end
 	return true, "ready"
 end
@@ -2680,14 +2720,23 @@ local function DefendTpHold(bot, lane, spot)
 	end
 	local release, why, others, noted =
 		DefendLaneRules.DefendTpGroup(notes, selfId, spot, now, thereIds, Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500))
+	-- Game 242: a bot the group does not count is not let go by it either (DefendLaneRules.TP_GROUP_KEEP_HELD); the hold
+	-- line says release=left-out.
+	local leftOut = release and why == "group" and DefendLaneRules.TP_GROUP_KEEP_HELD[selfWhy] == true
+	if leftOut then
+		release = false
+	end
 	if release then
 		-- Lift this rule's own hold from the last think at once (a hero script's longer hold stays).
 		if bot._defendTpHoldUntil ~= nil and bot._noTpUntil == bot._defendTpHoldUntil then
 			bot._noTpUntil = now
 		end
-		bot._defendTpHoldUntil = nil
+		bot._defendTpHoldUntil, bot._defendTpLeftOutWhy = nil, nil
 		if why == "group" then
 			local wasHeld = (bot._defendTpGroupUntil or -999) < now
+			if wasHeld then
+				bot._defendTpGroupFrom, bot._defendTpMissLogged = now, nil
+			end
 			bot._defendTpGroupUntil, bot._defendTpGroupSpot = now + 1, spot
 			if wasHeld or now >= (bot._defendTpGroupLogAt or -999) then
 				bot._defendTpGroupLogAt = now + 5
@@ -2708,17 +2757,65 @@ local function DefendTpHold(bot, lane, spot)
 					)
 				)
 			end
+			-- Game 242: Techies was released `self=ready` and printed no defend TP at all; nothing said which TP gate
+			-- refused him. A bot still ready TP_GROUP_MISS_AFTER into the release prints what that rule reads, once per
+			-- release: the mode and its desire, the retreat desire, the base rim, the TP hold, and the rule's lane test
+			-- (pathTp=no: the rule picks no defend TP spot for it, DefendLaneRules.DefendTpOffPath).
+			if
+				selfWhy == "ready"
+				and not bot._defendTpMissLogged
+				and now - (bot._defendTpGroupFrom or now) >= DefendLaneRules.TP_GROUP_MISS_AFTER
+			then
+				bot._defendTpMissLogged = true
+				local along = GetAmountAlongLane(lane, bot:GetLocation())
+				local pathDist, amount = along ~= nil and along.distance or -1, along ~= nil and along.amount or -1
+				local frontAmount = GetLaneFrontAmount(ourTeam, lane, false) or 0
+				local atFountainLate = bot:GetLevel() > 12 and bot:DistanceFromFountain() < 600
+				local tpDistance = DefendLaneRules.TP_REACH_SPOT
+					+ 500
+					+ (atFountainLate and DefendLaneRules.TP_REACH_FOUNTAIN_EXTRA or 0)
+				local retreat = bot._retreatFinalDesire
+				local assignment = BaseAssignment()
+				local rim = assignment.active and assignment.assign[selfId] or nil
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s defend-tp miss lane=%s after=%.1f mode=%s desire=%.2f hp=%.2f retreat=%s pathDist=%d amount=%.2f front5=%.2f pathTp=%s rim=%s noTp=%.1f dist=%d",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(laneNames[lane]),
+						now - bot._defendTpGroupFrom,
+						tostring(bot:GetActiveMode()),
+						bot:GetActiveModeDesire() or 0,
+						Fu.GetHP(bot),
+						retreat ~= nil and now - (retreat.t or -999) <= 1 and string.format("%.2f", retreat.d or 0)
+							or "-",
+						math.floor(pathDist),
+						amount,
+						frontAmount / 5,
+						DefendLaneRules.DefendTpOffPath(pathDist, amount, frontAmount, tpDistance) and "yes" or "no",
+						tostring(laneNames[rim] or rim or "-"),
+						math.max(0, (bot._noTpUntil or now) - now),
+						math.floor(GetUnitToLocationDistance(bot, spot))
+					)
+				)
+			end
 		end
 		return
 	end
 	bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 1)
 	bot._defendTpHoldUntil = now + 1
-	if now >= (bot._defendTpHoldLogAt or -999) then
+	-- A bot a group release left out prints at once for each new reason (then every 5s like any hold).
+	local leftOutNew = leftOut and bot._defendTpLeftOutWhy ~= selfWhy
+	if leftOut then
+		bot._defendTpLeftOutWhy = selfWhy
+	end
+	if now >= (bot._defendTpHoldLogAt or -999) or leftOutNew then
 		bot._defendTpHoldLogAt = now + 5
 		pcall(
 			print,
 			string.format(
-				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f noted=%d self=%s dist=%d",
+				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f noted=%d self=%s dist=%d release=%s",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[lane]),
@@ -2728,7 +2825,8 @@ local function DefendTpHold(bot, lane, spot)
 				spot.y,
 				noted,
 				selfWhy,
-				math.floor(GetUnitToLocationDistance(bot, spot))
+				math.floor(GetUnitToLocationDistance(bot, spot)),
+				leftOut and "left-out" or "-"
 			)
 		)
 	end

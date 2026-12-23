@@ -629,6 +629,57 @@ function DefendLaneRules.DefendTpReach(s)
 	return nil
 end
 
+-- Who a group defend TP counts, past the TP rule's own gates (#303, game 242 build b673f28, t=1496-1499): four Radiant
+-- bots held for their top T1 against 3-4 heroes were released together (`defend-tp group n=3`, then `n=4`), and only
+-- Bloodseeker teleported within 3s, alone (`tpscroll why=fountain TP out`, t=1499). Techies was noted `self=ready` at
+-- hp 0.34 (retreat/0.57 the second before) and went farming at t=1507. Wisp (hp 0.63-0.67) was put on the mid rim by
+-- the base assignment at t=1500 and reached the top T1 only at t=1517. All five had been on that assignment at
+-- t=1495-1496 while they were counted, and Bloodseeker's own defend TP was refused `why=away-from-base` at t=1498.
+-- A bot that fails one of these is not noted:
+--   base-assign  the team put it on a base rim (defend.lua BaseAssignment): its defend desire takes it there
+--   retreat      the retreat mode's desire, published in the last second, is TP_GROUP_RETREAT_DESIRE or more
+--   low-hp       under TP_GROUP_MIN_HP: #328's TpHoldRules.DEFEND_LOW_HP (game 102). A build with #328 holds a defend TP
+--                under it while 3+ enemy heroes are at the tower and fewer of ours, which is every group TP, so such a
+--                bot would be counted and then stay. Keep the two numbers in step.
+-- The numbers are choices, not game data.
+DefendLaneRules.TP_GROUP_MIN_HP = 0.75
+DefendLaneRules.TP_GROUP_RETREAT_DESIRE = 0.5
+--   s = { hp, retreatDesire (nil: none fresh), baseRim (the rim the base assignment gives the bot; nil: none) }
+-- Returns nil when the bot may be counted, else why not: "base-assign", "retreat" or "low-hp".
+function DefendLaneRules.DefendTpFit(s)
+	if s.baseRim ~= nil then
+		return "base-assign"
+	end
+	if (s.retreatDesire or 0) >= DefendLaneRules.TP_GROUP_RETREAT_DESIRE then
+		return "retreat"
+	end
+	if (s.hp or 1) < DefendLaneRules.TP_GROUP_MIN_HP then
+		return "low-hp"
+	end
+	return nil
+end
+-- A group release does not lift the hold of a bot left out for one of these reasons (game 037: no lone TP into 3+).
+-- The TP rule refuses its own defend TP away from a threatened base (DefendTpBlock "away-from-base"), but its fountain
+-- TP out does not ask: Bloodseeker at t=1498-1499. The game 037 release (2 of ours there or teleporting there) still
+-- lets such a bot go. The other reasons (busy, recent, no-tp, enemy-tower, enemy-near, near-spot) are let go as before:
+-- the TP rule sends none of them.
+DefendLaneRules.TP_GROUP_KEEP_HELD = {
+	["base-assign"] = true,
+	retreat = true,
+	["low-hp"] = true,
+	["away-from-base"] = true,
+}
+-- A bot released this long with its TP still ready gets one [SHy-TP] defend-tp miss line: the TP rule refused it for a
+-- reason the gates do not mirror (game 242 left Techies' unexplained). A choice.
+DefendLaneRules.TP_GROUP_MISS_AFTER = 2
+-- The TP rule's lane test (ability_item_usage_generic.lua, item_tpscroll's defend branch): it picks a defend TP spot only
+-- for a bot more than tpDistance from the lane's path, or before the first fifth of our lane front's amount. Printed on
+-- the miss line, not a gate: in a build with #388 a forecast-sent bot near the path TPs anyway (game 212 t=2921).
+--   pathDist, amount  GetAmountAlongLane(lane, bot location); frontAmount  GetLaneFrontAmount(team, lane, false)
+function DefendLaneRules.DefendTpOffPath(pathDist, amount, frontAmount, tpDistance)
+	return (pathDist or 0) > (tpDistance or 0) or (amount or 0) < (frontAmount or 0) / 5
+end
+
 -- The lane Valve's GetDefendLaneDesire (already times the tier weight) would commit to.
 --   desires  { [lane] = score } for lanes over 0.1
 --   dists    { [lane] = distance }, closer wins a tie (nil: no tie break)
