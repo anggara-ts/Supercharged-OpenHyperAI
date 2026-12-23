@@ -28,6 +28,10 @@ const OUT = path.join(ROOT, "bots", "lib", "data", "game_values.lua");
 
 // What goes into game_values.lua. Keys are written as the game files name them.
 const MANIFEST = {
+	// neutral_items.txt (#116): per tier its start time (seconds), craft_cost and recraft_cost, the tier of every
+	// trinket in its item pools (enhancements left out: one name sits in several tiers), and the time the Madstone
+	// limit ends. Optional: a game-data folder without the file writes empty tables.
+	neutral: { file: "neutral_items.txt", tierKeys: ["craft_cost", "recraft_cost"] },
 	// npc_units.txt: npc_dota_goodguys_tower1_top .. npc_dota_badguys_tower4. Every lane and both teams must agree
 	// within a tier (the tool stops when they do not); missing keys come from npc_dota_units_base.
 	tower: {
@@ -55,10 +59,6 @@ const MANIFEST = {
 	},
 	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
 	item: {},
-	// neutral_items.txt (#116): per tier its start time (seconds), craft_cost and recraft_cost, the tier of every
-	// trinket in its item pools (enhancements left out: one name sits in several tiers), and the time the Madstone
-	// limit ends. Optional: a game-data folder without the file writes empty tables.
-	neutral: { file: "neutral_items.txt", tierKeys: ["craft_cost", "recraft_cost"] },
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -165,6 +165,37 @@ function resolveUnit(units, name, seen = new Set()) {
 	return Object.assign(base || {}, entry);
 }
 
+// "65:00" -> 3900 (game seconds), a plain number as it is, anything else -> undefined.
+function clockSeconds(raw) {
+	if (typeof raw !== "string") return undefined;
+	const m = raw.trim().match(/^(\d+):(\d{2})$/);
+	if (m) return Number(m[1]) * 60 + Number(m[2]);
+	return numbers(raw);
+}
+
+function neutralTables(game) {
+	const tiers = {};
+	const itemTier = {};
+	for (const [tierKey, tier] of Object.entries(game.neutral.neutral_tiers || {})) {
+		const index = Number(tierKey);
+		if (!Number.isInteger(index) || typeof tier !== "object") continue;
+		const entry = { start_time: clockSeconds(tier.start_time) };
+		for (const key of MANIFEST.neutral.tierKeys) {
+			const value = numbers(tier[key]);
+			if (value !== undefined) entry[key] = value;
+		}
+		if (entry.start_time === undefined || entry.craft_cost === undefined) {
+			throw new Error(MANIFEST.neutral.file + ": tier " + tierKey + " has no start_time or craft_cost");
+		}
+		tiers[index] = entry;
+		for (const pool of Object.values(tier.item_pools || {})) {
+			for (const name of Object.keys((pool && pool.items) || {})) itemTier[name] = index;
+		}
+	}
+	const limits = game.neutral.madstone_limits || {};
+	return { tiers, itemTier, noLimitTime: clockSeconds(limits.madstone_no_limit_time) };
+}
+
 function towerTable(units) {
 	const out = {};
 	for (const tier of MANIFEST.tower.tiers) {
@@ -244,37 +275,6 @@ function itemTable(game) {
 	return out;
 }
 
-// "65:00" -> 3900 (game seconds), a plain number as it is, anything else -> undefined.
-function clockSeconds(raw) {
-	if (typeof raw !== "string") return undefined;
-	const m = raw.trim().match(/^(\d+):(\d{2})$/);
-	if (m) return Number(m[1]) * 60 + Number(m[2]);
-	return numbers(raw);
-}
-
-function neutralTables(game) {
-	const tiers = {};
-	const itemTier = {};
-	for (const [tierKey, tier] of Object.entries(game.neutral.neutral_tiers || {})) {
-		const index = Number(tierKey);
-		if (!Number.isInteger(index) || typeof tier !== "object") continue;
-		const entry = { start_time: clockSeconds(tier.start_time) };
-		for (const key of MANIFEST.neutral.tierKeys) {
-			const value = numbers(tier[key]);
-			if (value !== undefined) entry[key] = value;
-		}
-		if (entry.start_time === undefined || entry.craft_cost === undefined) {
-			throw new Error(MANIFEST.neutral.file + ": tier " + tierKey + " has no start_time or craft_cost");
-		}
-		tiers[index] = entry;
-		for (const pool of Object.values(tier.item_pools || {})) {
-			for (const name of Object.keys((pool && pool.items) || {})) itemTier[name] = index;
-		}
-	}
-	const limits = game.neutral.madstone_limits || {};
-	return { tiers, itemTier, noLimitTime: clockSeconds(limits.madstone_no_limit_time) };
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Lua output (one field per line, sorted, so StyLua leaves it as it is and the diff is per value)
 
@@ -337,10 +337,6 @@ function render(folder, data, stats) {
 		"",
 		...luaAssign("Tower", towers, MANIFEST.tower.tiers),
 		"",
-		...luaAssign("Ability", data.ability),
-		"",
-		...luaAssign("Item", data.item),
-		"",
 		"-- NeutralTier[tier]: scripts/npc/neutral_items.txt neutral_tiers (start_time in game seconds, craft_cost and",
 		"-- recraft_cost in Madstone). NeutralItemTier[item]: the tier of each trinket in the tiers' item pools.",
 		"-- MadstoneNoLimitTime: madstone_limits madstone_no_limit_time in game seconds (nil: not in the file).",
@@ -349,6 +345,10 @@ function render(folder, data, stats) {
 		...luaAssign("NeutralItemTier", data.neutral.itemTier),
 		"",
 		`GameValues.MadstoneNoLimitTime = ${data.neutral.noLimitTime === undefined ? "nil" : data.neutral.noLimitTime}`,
+		"",
+		...luaAssign("Ability", data.ability),
+		"",
+		...luaAssign("Item", data.item),
 		"",
 		"local function atLevel(value, level)",
 		'\tif type(value) ~= "table" then',
@@ -397,13 +397,9 @@ function render(folder, data, stats) {
 function generate(folder) {
 	const game = loadGame(folder);
 	const stats = { unresolved: [], empty: 0, count: 0 };
-	const data = {
-		tower: towerTable(game.units),
-		ability: abilityTable(game, stats),
-		item: itemTable(game),
-		neutral: neutralTables(game),
-	};
+	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
 	stats.count = Object.keys(data.ability).length;
+	data.neutral = neutralTables(game);
 	return { text: render(folder, data, stats), data, stats };
 }
 
