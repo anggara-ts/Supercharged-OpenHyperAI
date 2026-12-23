@@ -62,7 +62,7 @@ T.test("groups: waits of one kind and lane near one spot share a group", functio
 	T.near(groups[1].cx, 150, 1e-6, "centre: the mean spot")
 end)
 
-T.test("hold-back: the follower is pos 5, then pos 4, else the slowest", function()
+T.test("hold-back: the follower is pos 5, then pos 4, else nobody (#517 decision)", function()
 	local R = rules()
 	T.eq(
 		R.PickFollower({
@@ -88,47 +88,114 @@ T.test("hold-back: the follower is pos 5, then pos 4, else the slowest", functio
 			{ id = 2, pos = 3, speed = 290 },
 			{ id = 3, pos = 2, speed = 315 },
 		}),
+		nil,
+		"cores only: nobody (no core is held back)"
+	)
+	T.eq(
+		R.PickFollower({
+			{ id = 1, pos = 4, speed = 330 },
+			{ id = 2, pos = 4, speed = 290 },
+		}),
 		2,
-		"the slowest"
+		"two pos 4: the slower"
 	)
 	T.eq(R.PickFollower({}), nil, "nobody")
 end)
 
-T.test("hold-back: Io (or a tethered hero) is never the follower; the next support is (game 234)", function()
+T.test(
+	"hold-back: who fits by support style (maintainer 2026-12-23: melee supports go in, nobody when none fits)",
+	function()
+		local R = rules()
+		local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+		-- Largo (7.42 npc_dota_hero_largo.txt): AttackCapabilities DOTA_UNIT_CAP_MELEE_ATTACK, AttackRange 150.
+		local largoRange, largoMelee = GameValues.HeroAttack("npc_dota_hero_largo")
+		T.eq(largoRange, 150, "Largo AttackRange 150")
+		T.eq(largoMelee, true, "Largo is melee")
+		T.eq(select(2, GameValues.HeroAttack("npc_dota_hero_lion")), false, "Lion is ranged")
+		T.eq(GameValues.HeroAttack("npc_dota_hero_nobody"), nil, "unknown hero")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_wisp", pos = 5 }, 700), "io", "Io by name, tethered or not")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_wisp", pos = 5, tethered = true }, 700), "io", "Io tethered: io")
+		T.eq(
+			R.FollowerSkip({ name = "npc_dota_hero_rubick", pos = 4, tethered = true }, 700),
+			"tether",
+			"stolen Tether"
+		)
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_puck", pos = 2 }, 700), "core", "a core is never held")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_largo", pos = 5, melee = true }, 700), "melee", "Largo goes in")
+		T.eq(
+			R.FollowerSkip({ name = "npc_dota_hero_lion", pos = 5 }, 700),
+			nil,
+			"a ranged support, no ally spell: fits"
+		)
+		-- Echo Slam 700 + COVER_CLEAR 100 = 800: Bloodlust (650) cannot reach the group from outside it, Frost Shield (800)
+		-- can, so it holds at 800, not 900.
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_ogre_magi", pos = 4, reach = 650 }, 700), "reach", "Bloodlust 650")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_lich", pos = 5, reach = 800 }, 700), nil, "Frost Shield 800 fits")
+		T.eq(R.FollowerDist(R.HoldDistance(700), 800), 800, "held within Frost Shield's reach")
+		T.eq(R.FollowerDist(R.HoldDistance(420), 900), 700, "Black Hole: 700, already within a 900 reach")
+		T.eq(R.FollowerDist(R.HoldDistance(700), nil), 900, "no ally spell: the usual 900")
+		T.eq(R.FollowerSkip({ pos = 5 }, 420), nil, "no name read: by position")
+		-- Game 234 draft: Io pos 5, Techies pos 4, Puck and Primal Beast cores.
+		local id, skipped = R.PickFollower({
+			{ id = 1, pos = 2, speed = 300, skip = "core" },
+			{ id = 2, pos = 3, speed = 310, skip = "core" },
+			{ id = 3, pos = 4, speed = 330 },
+			{ id = 4, pos = 5, speed = 320, skip = "io" },
+		})
+		T.eq(id, 3, "the pos 4 instead of Io")
+		T.ok(skipped ~= nil and skipped.id == 4 and skipped.skip == "io", "the skipped Io is returned for the log")
+		-- A melee pos 5 (Largo) and a ranged pos 4: the pos 4.
+		id, skipped = R.PickFollower({
+			{ id = 1, pos = 1, speed = 300, skip = "core" },
+			{ id = 3, pos = 4, speed = 330 },
+			{ id = 4, pos = 5, speed = 290, skip = "melee" },
+		})
+		T.eq(id, 3, "the ranged pos 4")
+		T.eq(skipped.skip, "melee", "Largo skipped")
+		-- Io the only support: nobody (the decision; it was the slowest core before).
+		id, skipped = R.PickFollower({
+			{ id = 1, pos = 2, speed = 300, skip = "core" },
+			{ id = 2, pos = 3, speed = 290, skip = "core" },
+			{ id = 4, pos = 5, speed = 320, skip = "io" },
+		})
+		T.eq(id, nil, "nobody held")
+		T.eq(skipped.id, 4, "Io skipped")
+		-- No support at all: nobody, the slowest core named for the skip line (why=core).
+		id, skipped = R.PickFollower({
+			{ id = 1, pos = 2, speed = 300, skip = "core" },
+			{ id = 2, pos = 3, speed = 290, skip = "core" },
+		})
+		T.eq(id, nil, "nobody")
+		T.eq(skipped.skip, "core", "why=core")
+		-- The skipped hero would not have been the pick anyway: no skip reported.
+		id, skipped = R.PickFollower({
+			{ id = 3, pos = 5, speed = 330 },
+			{ id = 4, pos = 2, speed = 320, skip = "core" },
+		})
+		T.eq(id, 3, "the pos 5")
+		T.eq(skipped, nil, "nothing skipped that mattered")
+	end
+)
+
+T.test("hold-back: a support's reach is its longest ally spell (heals, saves, Lick, items)", function()
 	local R = rules()
-	T.eq(R.FollowerSkip("npc_dota_hero_wisp", false), "io", "Io by name, tethered or not")
-	T.eq(R.FollowerSkip("npc_dota_hero_wisp", true), "io", "Io tethered: still io")
-	T.eq(R.FollowerSkip("npc_dota_hero_rubick", true), "tether", "a stolen Tether")
-	T.eq(R.FollowerSkip("npc_dota_hero_lion", false), nil, "anyone else")
-	T.eq(R.FollowerSkip(nil, false), nil, "no name read")
-	-- Game 234: Io pos 5, Techies pos 4, Puck and Primal Beast cores.
-	local id, skipped = R.PickFollower({
-		{ id = 1, pos = 2, speed = 300 },
-		{ id = 2, pos = 3, speed = 310 },
-		{ id = 3, pos = 4, speed = 330 },
-		{ id = 4, pos = 5, speed = 320, skip = "io" },
+	-- Bits: target team friendly 1, enemy 2 (both 3); behaviour passive 2, no target 4, unit target 8, point 16.
+	T.eq(R.Reach({}), nil, "no spell")
+	T.eq(R.Reach({ { name = "lion_impale", team = 2, behavior = 16, range = 625 } }), nil, "an enemy spell")
+	local reach, by = R.Reach({
+		{ name = "lion_impale", team = 2, behavior = 16, range = 625 },
+		{ name = "largo_catchy_lick", team = 3, behavior = 8, range = 700 },
+		{ name = "item_glimmer_cape", team = 1, behavior = 8, range = 800 },
+		{ name = "some_aura", team = 1, behavior = 2 + 4, radius = 1200 },
 	})
-	T.eq(id, 3, "the pos 4 instead of Io")
-	T.ok(skipped ~= nil and skipped.id == 4 and skipped.skip == "io", "the skipped Io is returned for the log")
-	-- Io is the only support: the slowest core, as with no support in the group.
-	id, skipped = R.PickFollower({
-		{ id = 1, pos = 2, speed = 300 },
-		{ id = 2, pos = 3, speed = 290 },
-		{ id = 4, pos = 5, speed = 320, skip = "io" },
-	})
-	T.eq(id, 2, "the slowest core")
-	T.eq(skipped.id, 4, "Io skipped")
-	-- Only Io (the Roshan pit takes only a pos 4 / 5): nobody.
-	id, skipped = R.PickFollower({ { id = 4, pos = 5, speed = 320, skip = "io" } })
-	T.eq(id, nil, "no follower")
-	T.eq(skipped.id, 4, "Io skipped")
-	-- Io would not have been the pick anyway: no skip reported.
-	id, skipped = R.PickFollower({
-		{ id = 3, pos = 5, speed = 330 },
-		{ id = 4, pos = 2, speed = 320, skip = "io" },
-	})
-	T.eq(id, 3, "the pos 5")
-	T.eq(skipped, nil, "nothing skipped that mattered")
+	T.eq(reach, 800, "Glimmer Cape 800 beats Catchy Lick 700; the passive aura does not count")
+	T.eq(by, "item_glimmer_cape", "named")
+	T.eq(
+		R.Reach({ { name = "witch_doctor_voodoo_restoration", team = 1, behavior = 4, radius = 650 } }),
+		650,
+		"a no-target heal: its radius"
+	)
+	T.eq(R.Reach({ { name = "x", team = 1, behavior = 8, range = 0 } }), nil, "a range of 0 does not count")
 end)
 
 T.test("hold-back: starts against an unseen listed hero past 6:00 with 3+ waiting, and releases", function()
@@ -362,6 +429,63 @@ T.test("spread pass: hold-back against an unseen Earthshaker, released when he d
 	g.hold()
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "vs=earthshaker", "why=dead"), 1, "released: dead")
+end)
+
+-- Gives the stub's pos 4 (Rubick, bot 4) one learned ally spell (target team friendly, unit target).
+local function giveAllySpell(unit, name)
+	T.stub.setSlots(unit, { { name = name, behavior = DOTA_ABILITY_BEHAVIOR_UNIT_TARGET } })
+	local ability = unit:GetAbilityInSlot(0)
+	ability.GetTargetTeam = function()
+		return DOTA_UNIT_TARGET_TEAM_FRIENDLY
+	end
+	ability.GetLevel = function()
+		return 1
+	end
+end
+
+T.test("spread pass: the held support stays within its ally spell's reach (Frost Shield 800 vs Echo Slam)", function()
+	local g = spreadGame({ unseen = true })
+	giveAllySpell(g.bots[4], "lich_frost_shield")
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	-- 7.42 lich_frost_shield AbilityCastRange 800: Echo Slam's 900 is capped to 800 (still past 700 + 100).
+	T.eq(
+		g.printed(
+			"[SHy-SPREAD]",
+			"holdback ",
+			"vs=earthshaker",
+			"dist=800",
+			"pos=4",
+			"reach=800",
+			"reachBy=lich_frost_shield"
+		),
+		1,
+		"held at the spell's reach"
+	)
+	local offset = g.Spread.DefendOffset(g.bots[4], T.stub.time)
+	T.ok(offset ~= nil, "the follower has a spot")
+	T.near(offset.x, -800, 1e-6, "800 behind the centre")
+end)
+
+T.test("spread pass: no support fits, nobody is held (a short-reach pos 4 goes in with the group)", function()
+	local g = spreadGame({ unseen = true })
+	-- 7.42 ogre_magi_bloodlust AbilityCastRange 650 < Echo Slam 700 + 100.
+	giveAllySpell(g.bots[4], "ogre_magi_bloodlust")
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no hold-back")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "why=reach", "next=-"), 1, "the skip line: nobody")
+	for i, unit in ipairs(g.bots) do
+		local offset = g.Spread.DefendOffset(unit, T.stub.time)
+		T.ok(offset ~= nil and offset.x > -1, "bot " .. i .. " in a slot with the group")
+	end
+	-- Throttled: the next second prints no second skip line.
+	T.stub.time = T.stub.time + 1
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 1, "at most every SKIP_LOG_EVERY")
 end)
 
 -- An enemy cast as the cast callback reports it (enemy_spell_tracker.lua listeners), Earthshaker in the fog.

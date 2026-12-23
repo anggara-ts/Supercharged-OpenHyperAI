@@ -55,6 +55,12 @@ const MANIFEST = {
 	},
 	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
 	item: {},
+	// Heroes (heroes/npc_dota_hero_*.txt): AttackRange, and Melee from AttackCapabilities (#517: melee supports are
+	// never the hold-back follower).
+	hero: {
+		keys: ["AttackRange"],
+		melee: "DOTA_UNIT_CAP_MELEE_ATTACK",
+	},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -237,6 +243,23 @@ function itemTable(game) {
 	return out;
 }
 
+function heroTable(game) {
+	const out = {};
+	for (const name of Object.keys(game.heroes).sort()) {
+		const hero = game.heroes[name];
+		const values = {};
+		for (const key of MANIFEST.hero.keys) {
+			const value = numbers(hero[key]);
+			if (value === undefined) throw new Error(`${name} has no number for ${key}`);
+			values[key] = value;
+		}
+		if (typeof hero.AttackCapabilities !== "string") throw new Error(`${name} has no AttackCapabilities`);
+		values.Melee = hero.AttackCapabilities === MANIFEST.hero.melee;
+		out[name] = values;
+	}
+	return out;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Lua output (one field per line, sorted, so StyLua leaves it as it is and the diff is per value)
 
@@ -293,6 +316,7 @@ function render(folder, data, stats) {
 		"-- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues",
 		"-- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and",
 		`-- npc_abilities.txt; a list is per ability level, one number is the same on every level. ${stats.count} abilities.`,
+		`-- Hero[name]: AttackRange and Melee (AttackCapabilities DOTA_UNIT_CAP_MELEE_ATTACK) from scripts/npc/heroes. ${stats.heroes} heroes.`,
 		"local GameValues = {}",
 		"",
 		`GameValues.source = "${source}"`,
@@ -302,6 +326,8 @@ function render(folder, data, stats) {
 		...luaAssign("Ability", data.ability),
 		"",
 		...luaAssign("Item", data.item),
+		"",
+		...luaAssign("Hero", data.hero),
 		"",
 		"local function atLevel(value, level)",
 		'\tif type(value) ~= "table" then',
@@ -329,6 +355,16 @@ function render(folder, data, stats) {
 		'\treturn GameValues.Get(abilityName, "AbilityCastRange", level)',
 		"end",
 		"",
+		"-- A hero's base attack range and whether it attacks melee (game files; items and forms not included), or nil",
+		"-- for an unknown hero name.",
+		"function GameValues.HeroAttack(heroName)",
+		"\tlocal hero = GameValues.Hero[heroName]",
+		"\tif hero == nil then",
+		"\t\treturn nil, nil",
+		"\tend",
+		"\treturn hero.AttackRange, hero.Melee",
+		"end",
+		"",
 		"-- A tower's damage per second against an unarmoured target: average damage times attacks per second, where",
 		"-- attacks per second = BaseAttackSpeed / 100 / AttackRate (the usual attack speed rule, applied to the tower's",
 		"-- own BaseAttackSpeed; unverified for towers). nil for an unknown tier.",
@@ -350,8 +386,14 @@ function render(folder, data, stats) {
 function generate(folder) {
 	const game = loadGame(folder);
 	const stats = { unresolved: [], empty: 0, count: 0 };
-	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
+	const data = {
+		tower: towerTable(game.units),
+		ability: abilityTable(game, stats),
+		item: itemTable(game),
+		hero: heroTable(game),
+	};
 	stats.count = Object.keys(data.ability).length;
+	stats.heroes = Object.keys(data.hero).length;
 	return { text: render(folder, data, stats), data, stats };
 }
 
@@ -501,7 +543,7 @@ function main() {
 		fs.writeFileSync(OUT, text);
 		console.log(
 			`${path.relative(ROOT, OUT)}: ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB from ${folder}, ` +
-				`4 tower tiers, ${stats.count} abilities, ${stats.empty} without a cast range or radius${unresolved}`,
+				`4 tower tiers, ${stats.count} abilities, ${stats.heroes} heroes, ${stats.empty} without a cast range or radius${unresolved}`,
 		);
 		return;
 	}

@@ -9,7 +9,10 @@
 --   * Slots: the bots waiting at one spot stand side by side across the lane, GAP apart, centred on the spot. The
 --     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given.
 --   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
---     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre. The spell's state
+--     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre (FollowerDist: no
+--     farther than its longest ally spell reaches, Reach). The follower is a ranged pos 5, else a ranged pos 4; a core,
+--     a melee support, Io / a tethered hero and a support that cannot reach the group from outside the radius are never
+--     held (FollowerSkip), and with no support left nobody is (maintainer 2026-12-23 on #517). The spell's state
 --     comes from the cast report (enemy_spell_tracker.lua, casts in the fog too; maintainer 2026-12-21 on #478: bots
 --     may use what the engine gives about unseen enemies): hold while it is ready or unknown, none while it is known
 --     on cooldown (UltState). The hold ends when that spell is cast, not on any other cast (game 231 t=1566: Fatal
@@ -201,19 +204,81 @@ end
 -- untethered at that second tethers again a moment later.
 SpreadRules.NO_FOLLOWER = { npc_dota_hero_wisp = "io" }
 
--- Why a hero may not be the hold-back follower, or nil: a hero in NO_FOLLOWER, or one tethered to an ally now
--- (modifier_wisp_tether: Rubick with a stolen Tether).
-function SpreadRules.FollowerSkip(heroName, tethered)
-	local why = heroName ~= nil and SpreadRules.NO_FOLLOWER[heroName] or nil
-	if why == nil and tethered then
-		why = "tether"
+-- A held support stands at least the spell's radius + COVER_CLEAR from the group's centre, so one whose longest ally
+-- spell reaches less than that cannot be outside and cover the group at once: it goes in with the group (why=reach).
+SpreadRules.COVER_CLEAR = 100
+
+-- Why a hero may not be the hold-back follower, or nil. Maintainer 2026-12-23 on #517: "agree, nobody. but this is not
+-- specific to Io right? melee support like Largo should be into the fight and not left outside. or keep outside but
+-- still cover allies in supporting range (healing, lick)". c: { name =, tethered =, pos = (team position 1-5),
+-- melee = (GameValues.HeroAttack: AttackCapabilities melee), reach = (Reach: the longest ally spell, nil: none) };
+-- radius: the held spell's. In order:
+--   io / tether: a hero in NO_FOLLOWER, or one tethered to an ally now (modifier_wisp_tether: Rubick with a stolen
+--     Tether);
+--   core: pos 1-3 (no support fits: nobody is held, the cores stay with the group);
+--   melee: a melee support (Largo, Earthshaker, Tusk, ...) fights in front, with the group;
+--   reach: its ally spells cannot reach the group from outside the radius (reach < radius + COVER_CLEAR).
+-- A support with no ally spell (reach nil: a disabler such as Lion) is held at the usual distance.
+function SpreadRules.FollowerSkip(c, radius)
+	c = c or {}
+	if c.name ~= nil and SpreadRules.NO_FOLLOWER[c.name] then
+		return SpreadRules.NO_FOLLOWER[c.name]
 	end
-	return why
+	if c.tethered then
+		return "tether"
+	end
+	if (c.pos or 0) < 4 then
+		return "core"
+	end
+	if c.melee then
+		return "melee"
+	end
+	if c.reach ~= nil and c.reach < (radius or 0) + SpreadRules.COVER_CLEAR then
+		return "reach"
+	end
+	return nil
+end
+
+-- Ability behaviour and target-team bits (the engine's DOTA_ABILITY_BEHAVIOR_* / DOTA_UNIT_TARGET_TEAM_* values).
+local BEHAVIOR_PASSIVE, BEHAVIOR_NO_TARGET, BEHAVIOR_UNIT_TARGET, BEHAVIOR_POINT = 2, 4, 8, 16
+local TEAM_FRIENDLY = 1
+
+-- How far a support's ally spells reach: spells { { name =, team = (GetTargetTeam), behavior = (GetBehavior),
+-- range = (cast range), radius = (a no-target spell's radius) } }. A spell that can target an ally (target team with
+-- the friendly bit: heals, saves, Catchy Lick, Glimmer Cape, Force Staff) counts with its cast range when it targets a
+-- unit or a point, with its radius when it has no target (Voodoo Restoration); passives and a range of 0 or less do
+-- not count. Returns the longest reach and its spell's name, or nil, nil when none counts.
+function SpreadRules.Reach(spells)
+	local best, bestName = nil, nil
+	for _, spell in ipairs(spells or {}) do
+		local team, behavior = spell.team or 0, spell.behavior or 0
+		if bit.band(team, TEAM_FRIENDLY) ~= 0 and bit.band(behavior, BEHAVIOR_PASSIVE) == 0 then
+			local reach = nil
+			if bit.band(behavior, BEHAVIOR_UNIT_TARGET + BEHAVIOR_POINT) ~= 0 then
+				reach = spell.range
+			elseif bit.band(behavior, BEHAVIOR_NO_TARGET) ~= 0 then
+				reach = spell.radius
+			end
+			if reach ~= nil and reach > 0 and (best == nil or reach > best) then
+				best, bestName = reach, spell.name
+			end
+		end
+	end
+	return best, bestName
+end
+
+-- The follower's distance behind the centre: base (HoldDistance, or the Roshan pit's), no farther than its reach.
+function SpreadRules.FollowerDist(base, reach)
+	if reach ~= nil and reach < base then
+		return reach
+	end
+	return base
 end
 
 -- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed =, skip = (FollowerSkip's why or
--- nil) }. Position 5 first, then 4, else the slowest (ties by id); a candidate with skip is never picked. Returns the
--- id (nil: no candidate left), and the skipped candidate that would have been picked without the skip (nil: none).
+-- nil) }. Position 5 first, then 4 (the slower first, ties by id); a candidate with skip, or not pos 4 / 5, is never
+-- picked. Returns the id (nil: nobody), and the candidate that would have been picked without the skips (nil: none,
+-- or it was picked).
 function SpreadRules.PickFollower(candidates)
 	local best, bestScore = nil, nil
 	local top, topScore = nil, nil
@@ -224,18 +289,20 @@ function SpreadRules.PickFollower(candidates)
 		if topScore == nil or score < topScore or (score == topScore and c.id < top.id) then
 			top, topScore = c, score
 		end
-		if c.skip == nil and (bestScore == nil or score < bestScore or (score == bestScore and c.id < best.id)) then
+		local fits = c.skip == nil and (c.pos == 4 or c.pos == 5)
+		if fits and (bestScore == nil or score < bestScore or (score == bestScore and c.id < best.id)) then
 			best, bestScore = c, score
 		end
 	end
-	local skipped = top ~= nil and top.skip ~= nil and top or nil
+	local skipped = top ~= nil and top ~= best and top or nil
 	return best and best.id or nil, skipped
 end
 
 -- One step of the team's hold-back (once a second). hold: the current hold or nil ({ vs =, spell =, radius =,
 -- follower =, since =, lastThreat = }). s: now, gameTime (DotaTime), rearmAt, threat (nil, or { vs =, spell =,
 -- radius =, ult = }: a listed hero in the enemy draft, alive and out of sight; ult: its spell's UltState), groupN (the
--- largest waiting group's size), follower (the id PickFollower gave for that group), vsAlive (the held hero is
+-- largest waiting group's size), follower (the id PickFollower gave for that group), followerDist (its distance behind
+-- the centre, FollowerDist), followerReach (its Reach, nil: none), vsAlive (the held hero is
 -- alive), castAt (when the held hero's listed spell was last reported cast, seen or not, or nil: his other spells and
 -- items do not count), fight (an ally at the group was hit by a hero just now).
 -- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
@@ -273,6 +340,8 @@ function SpreadRules.HoldStep(hold, s)
 			spell = s.threat.spell,
 			radius = s.threat.radius,
 			follower = s.follower,
+			dist = s.followerDist,
+			reach = s.followerReach,
 			since = now,
 			lastThreat = now,
 		},
