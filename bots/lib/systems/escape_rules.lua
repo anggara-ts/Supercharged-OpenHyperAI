@@ -435,8 +435,8 @@ end
 -- is needed (#36, game 242): at t=746 it went out at 92% HP (hp 0.97 -> 0.92 that second), so Phase Shift was on
 -- cooldown when Keeper of the Light's Illuminate took her 0.84 -> 0.36 four seconds later, and she died at t=758.
 -- Game 234, t=1272 and t=1492: the same rule at 0.77 and 0.75 HP. Now only under OUTNUMBERED_PHASE_HP ("hero-hurt")
--- or with a burst on her ("hero-burst": dead within OUTNUMBERED_BURST_TTD at the fastest HP loss of the last second,
--- the cornered time-to-die of LastWillRules.SecondsToDie; nil: not losing HP). nil: keep the shift.
+-- or with a burst on her ("hero-burst": ttd, her HP over the drop of the last second, at most OUTNUMBERED_BURST_TTD;
+-- nil: not losing HP). nil: keep the shift.
 EscapeRules.OUTNUMBERED_PHASE_HP = 0.6
 EscapeRules.OUTNUMBERED_BURST_TTD = 3.0
 function EscapeRules.OutnumberedPhase(hp, ttd)

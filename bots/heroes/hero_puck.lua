@@ -1595,7 +1595,8 @@ function X.TrackAssassinateMark()
 		return
 	end
 	local markAt = bot._assassinateMarkAt
-	if markAt ~= nil and bot._assassinateHeldMark == markAt then
+	-- Not for a mark she died with (her think does not run while dead: read again after the respawn).
+	if markAt ~= nil and bot._assassinateHeldMark == markAt and DotaTime() - markAt < 6 then
 		pcall(X.LogMarkGone, markAt)
 	end
 	bot._assassinateMarkAt = nil
@@ -3770,10 +3771,10 @@ function X.ConsiderPhaseShift()
 		and #nearbyEnemies > #nearbyAllies
 		and bot:WasRecentlyDamagedByAnyHero(1.5)
 	then
-		local burstTtd = corneredTtd
-		if burstTtd == nil and hpNow >= EscapeRules.OUTNUMBERED_PHASE_HP then
-			burstTtd = X.CorneredTtd()
-		end
+		-- Her HP over the drop of the last second (not the CORNERED fastest-span read: one nuke read over 0.4s
+		-- would look like a burst and spend the shift on it).
+		local loss1s = X.HpLoss()
+		local burstTtd = loss1s > 0 and hpNow / loss1s or nil
 		local outnumberedWhy = EscapeRules.OutnumberedPhase(hpNow, burstTtd)
 		if outnumberedWhy ~= nil then
 			X.phaseWhy = outnumberedWhy
