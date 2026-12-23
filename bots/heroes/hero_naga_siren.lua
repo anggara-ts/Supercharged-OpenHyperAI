@@ -14,19 +14,17 @@ local tAllAbilityBuildList = { { 1, 3, 2, 1, 1, 3, 1, 3, 3, 6, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 37,222 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 12,535 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_quelling_blade",
 	"item_circlet",
+	"item_quelling_blade",
 	"item_slippers",
 	"item_wraith_band",
-	"item_magic_wand",
 	"item_power_treads",
 	"item_manta",
 	"item_diffusal_blade",
-	"item_orchid",
 	"item_heart",
 	"item_bloodthorn",
 	"item_butterfly",
@@ -37,24 +35,8 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 1,657 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_2"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_quelling_blade",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
-	"item_power_treads",
-	"item_diffusal_blade",
-	"item_manta",
-	"item_bloodthorn",
-	"item_heart",
-	"item_butterfly",
-	"item_aghanims_shard",
-	"item_ultimate_scepter_2",
-	"item_moon_shard",
-}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2 has 535 matches, built from pos 1 (12,535) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_2"] = sRoleItemsBuyList["pos_1"]
 -- Stratz 7.42, week of 19 Nov 2026: pos 4, 1,004 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
@@ -77,27 +59,8 @@ sRoleItemsBuyList["pos_4"] = {
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5 has 982 matches, built from pos 4 (1,004) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 1,835 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_quelling_blade",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_diffusal_blade",
-	"item_manta",
-	"item_orchid",
-	"item_heart",
-	"item_travel_boots",
-	"item_disperser",
-	"item_aghanims_shard",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-	"item_blink",
-}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3 has 897 matches, built from pos 1 (12,535) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_1"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then

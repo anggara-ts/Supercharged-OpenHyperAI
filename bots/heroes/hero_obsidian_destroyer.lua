@@ -17,7 +17,7 @@ else
 	nAbilityBuildList = tAllAbilityBuildList[2]
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 6,592 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 2,453 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -38,7 +38,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_ultimate_scepter_2",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 143,650 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 58,499 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -60,7 +60,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 3,095 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,278 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -74,12 +74,14 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_blink",
 	"item_hurricane_pike",
 	"item_black_king_bar",
-	"item_sheepstick",
+	"item_ultimate_scepter",
+	"item_devastator",
 	"item_ultimate_scepter_2",
+	"item_meteor_hammer",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 2,717 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,087 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -89,37 +91,19 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_meteor_hammer",
+	"item_witch_blade",
 	-- Blink Dagger: #2 by matches played (Dotabuff, last patch). Force Staff still comes as part of Pike.
 	"item_blink",
 	"item_hurricane_pike",
-	"item_sheepstick",
 	"item_devastator",
-	"item_aghanims_shard",
+	"item_aether_lens",
 	"item_moon_shard",
-	"item_ultimate_scepter_2",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 1,772 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_branches",
-	"item_mantle",
-	"item_circlet",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_meteor_hammer",
-	-- Blink Dagger: #2 by matches played (Dotabuff, last patch). Force Staff still comes as part of Pike.
-	"item_blink",
-	"item_force_staff",
-	"item_hurricane_pike",
-	"item_sheepstick",
-	"item_moon_shard",
-	"item_devastator",
+	"item_hand_of_midas",
 	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 737 matches, built from pos 4 (1,087) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 -- fix: pairs are { owned, sold }; they were reversed (owning a Magic Wand sold the Black King Bar,
 -- owning a Null Talisman sold Scythe of Vyse / Shiva's Guard)

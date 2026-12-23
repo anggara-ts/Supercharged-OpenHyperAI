@@ -39,49 +39,44 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 5,329 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,833 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_faerie_fire",
-	"item_magic_stick",
+	"item_orb_of_frost",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_headdress",
 	"item_arcane_boots",
 	"item_ancient_janggo",
-	"item_mekansm",
 	"item_vladmir",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
-	"item_force_staff",
 	"item_solar_crest",
 	"item_glimmer_cape",
+	"item_force_staff",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 17,736 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 11,843 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_faerie_fire",
-	"item_magic_stick",
+	"item_orb_of_frost",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_headdress",
 	"item_arcane_boots",
 	"item_ancient_janggo",
-	"item_mekansm",
 	"item_vladmir",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
 	"item_ultimate_scepter",
-	"item_solar_crest",
-	"item_ultimate_scepter_2",
 	"item_glimmer_cape",
 	"item_force_staff",
+	"item_ultimate_scepter_2",
 }
 -- Maintainer (2026-11-21): Chen pos 1 and pos 2 follow the pos 4 support list. Stratz has 58 / 126 matches
 -- there, and they build Basilius, Headdress, Mekansm and Drum, not the old Dagon / Octarine list (#9).

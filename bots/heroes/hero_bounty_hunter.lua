@@ -26,68 +26,62 @@ else
 end
 local sUtility = RandomInt(1, 2) == 1 and "item_crimson_guard" or "item_heavens_halberd"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,082 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 754 matches, built from pos 3 (1,855) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_phase_boots",
-	"item_desolator",
-	"item_orchid",
-	"item_black_king_bar",
-	"item_butterfly",
-	"item_bloodthorn",
-	"item_moon_shard",
-	"item_sange_and_yasha",
-	"item_aghanims_shard",
-	"item_ultimate_scepter_2",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 3,430 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_2"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_quelling_blade",
-	"item_faerie_fire",
-	"item_circlet",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_orchid",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
+	"item_ancient_janggo",
+	"item_bloodthorn",
+	"item_butterfly",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,597 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_2"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_quelling_blade",
+	"item_magic_wand",
+	"item_phase_boots",
+	"item_orchid",
+	"item_ultimate_scepter",
+	"item_black_king_bar",
+	"item_bloodthorn",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_phylactery",
-	"item_moon_shard",
 	"item_basher",
 	"item_abyssal_blade",
-	"item_spirit_vessel",
+	"item_moon_shard",
+	"item_monkey_king_bar",
+	"item_phylactery",
 	"item_aghanims_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,750 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,855 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_orchid",
 	"item_ultimate_scepter",
 	sUtility,
 	"item_ancient_janggo",
-	"item_butterfly",
 	"item_bloodthorn",
-	"item_ultimate_scepter_2",
-	"item_moon_shard",
-	"item_spirit_vessel",
+	"item_butterfly",
 	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 77,927 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 36,619 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -95,20 +89,19 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_wind_lace",
 	"item_magic_wand",
 	"item_tranquil_boots",
-	"item_urn_of_shadows",
 	"item_ancient_janggo",
 	"item_spirit_vessel",
 	"item_cyclone",
 	"item_boots_of_bearing",
 	"item_sheepstick",
-	"item_phylactery",
-	"item_vladmir",
+	"item_force_staff",
+	"item_pipe",
 	"item_wind_waker",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 20,429 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 10,580 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -116,14 +109,13 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_wind_lace",
 	"item_magic_wand",
 	"item_tranquil_boots",
-	"item_urn_of_shadows",
 	"item_ancient_janggo",
 	"item_spirit_vessel",
 	"item_ultimate_scepter",
 	"item_boots_of_bearing",
 	"item_sheepstick",
-	"item_phylactery",
-	"item_vladmir",
+	"item_lotus_orb",
+	"item_force_staff",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",

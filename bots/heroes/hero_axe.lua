@@ -13,7 +13,7 @@ local tAllAbilityBuildList = { { 2, 3, 3, 1, 3, 6, 3, 1, 1, 1, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 2,644 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,370 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -26,17 +26,16 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_blink",
 	"item_blade_mail",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_black_king_bar",
+	"item_ultimate_scepter",
 	"item_travel_boots",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_vanguard",
-	"item_crimson_guard",
 	"item_shivas_guard",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 290,695 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 165,672 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -54,11 +53,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
 	"item_vanguard",
-	"item_kaya_and_sange",
+	"item_shivas_guard",
 	"item_crimson_guard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 8,872 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 3,988 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -75,17 +74,16 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_ultimate_scepter",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_vanguard",
+	"item_kaya_and_sange",
 	"item_shivas_guard",
-	"item_crimson_guard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 10,617 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 5,466 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_gauntlets",
+	"item_quelling_blade",
 	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
@@ -95,19 +93,17 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_black_king_bar",
 	"item_heart",
-	"item_vanguard",
-	"item_crimson_guard",
-	"item_overwhelming_blink",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_lotus_orb",
+	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 5,058 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 2,219 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
 	"item_magic_stick",
-	"item_circlet",
+	"item_gauntlets",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blink",
@@ -117,6 +113,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_vanguard",
 	"item_spirit_vessel",
 	"item_crimson_guard",
+	"item_overwhelming_blink",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
