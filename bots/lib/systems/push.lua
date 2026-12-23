@@ -1392,12 +1392,16 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	local was = pick ~= nil and pick.lane or nil
 	-- In an advantage window the lane the team opened (T3 down, a barracks of it standing and hit) stays the gather
 	-- lane while its barracks stand (#324, game 099 t=2199: `hg-gather-lane pick=2 why=most-allies counts=1/2/0` took
-	-- the gather mid while the top barracks stood). WindowStay.OpenedLane keeps the last pick while it is open, else
-	-- the opened lane with most of our heroes.
+	-- the gather mid while the top barracks stood). WindowStay.GatherOpenedLane: the window's lane when it is opened,
+	-- else the last pick while it is open with ours there (game 239 t=2762-2800: the gather sat on an opened bot lane
+	-- with none of ours while the window pushed mid).
+	local windowLane = nil
 	if windowAdv ~= nil and windowAdv.desire ~= nil and now - (windowAdv.at or -999) <= 2 then
-		local opened = require(GetScriptDirectory() .. "/lib/systems/window_stay").OpenedLane(was, counts)
+		windowLane = windowAdv.lane
+		local opened, openedWhy =
+			require(GetScriptDirectory() .. "/lib/systems/window_stay").GatherOpenedLane(was, counts, windowLane)
 		if opened ~= nil and opened ~= lane then
-			lane, why = opened, "opened"
+			lane, why = opened, openedWhy
 		end
 	end
 	local since = (pick ~= nil and lane == was) and pick.since or now
@@ -1409,7 +1413,7 @@ local function TeamGatherLane(bot, team, enemyFountain)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s hg-gather-lane pick=%d why=%s allies=%d counts=%d/%d/%d adv=%s kept=%s from=%s was=%s",
+				"[SHy-PUSH] t=%.0f %s hg-gather-lane pick=%d why=%s allies=%d counts=%d/%d/%d adv=%s kept=%s from=%s was=%s win=%s",
 				now,
 				team == TEAM_DIRE and "dire" or "radiant",
 				lane,
@@ -1421,7 +1425,8 @@ local function TeamGatherLane(bot, team, enemyFountain)
 				tostring(advLane or "-"),
 				tostring(keptLane or "-"),
 				ShortHeroName(bot),
-				tostring(was or "-")
+				tostring(was or "-"),
+				tostring(windowLane or "-")
 			)
 		)
 	end
@@ -6336,6 +6341,10 @@ function Push.PushThink(bot, lane)
 		if unit:GetTeam() == TEAM_NEUTRAL and unit:GetAttackTarget() ~= bot then
 			goto continue
 		end
+		-- Held out of a tower (a step-out, or a tower hold): no walk under it for a creep (Push.StepOutCreepSkip).
+		if Push.StepOutCreepSkip(bot, lane, unit) then
+			goto continue
+		end
 		if hasEnemyTower and GetUnitToLocationDistance(unit, teamFountain) >= towerDistanceToFountain + 500 then
 			goto continue
 		end
@@ -6686,11 +6695,14 @@ function Push.StepOutPick(bot, tower, safe, lane)
 end
 -- A push with no lane creep at the tower holds out of its reach unless the tower falls fast (PushRules.TowerNoCreepHold;
 -- live game df7ed7d 13:55: four heroes walked in and out of the Dire mid T1 with no creeps, 13 approaches, 8 step-outs).
--- Called where the push would approach a tower (not in attack range yet). Returns true when it gave an order: a bot
--- inside the reach + HELD_TOWER_MARGIN walks out (Push.StepOutPick), else it stands. Resumes when allied creeps are
+-- Called where the push would approach a tower (not in attack range yet). Returns true when it gave an order: by the
+-- out / hold band (Push.TowerHoldBand, game 242 fix) a bot walks out to the reach + TowerHoldRules.BAND_TO
+-- (Push.StepOutPick), else it stands. Resumes when allied creeps are
 -- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
 -- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
--- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower=|wait-creeps; act=go why=window window= windowDps=
+-- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower=|wait-creeps dist= reach= past=<dist - reach>
+-- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
+-- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
 -- or T4) a bot out of reach no longer stands: Push.NoCreepLeaveHighGround.
 function Push.TowerNoCreepHoldThink(bot, lane, tower)
@@ -6823,15 +6835,18 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 	local reach = TowerReach(bot, tower)
 	local act = "hold"
 	local extra = ""
-	if GetUnitToUnitDistance(bot, tower) < reach + PushRules.STEP_OUT_PAST_REACH - 50 then
+	-- Out or hold by the band shared with the hold after a step-out (Push.TowerHoldBand, game 242 fix: one line at the
+	-- reach + 150 flickered out/hold every think).
+	local towerDist = GetUnitToUnitDistance(bot, tower)
+	local bandAct, turn, changedAge = Push.TowerHoldBand(bot, tower, reach, towerDist)
+	if bandAct == "out" then
 		act = "out"
-		local x, y = Push.StepOutPick(bot, tower, nil, lane)
+		local outTo = reach + Push.TowerHoldRules.BAND_TO
+		local x, y = Push.StepOutPick(bot, tower, outTo, lane)
 		if x ~= nil then
 			bot:Action_MoveToLocation(Vector(x, y, towerLoc.z))
 		else
-			bot:Action_MoveToLocation(
-				Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, reach + PushRules.STEP_OUT_PAST_REACH)
-			)
+			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, outTo))
 		end
 	elseif PushRules.IsHighGroundTowerName(towerName) and goWhy ~= "step-out-window" then
 		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). Another
@@ -6848,7 +6863,7 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d groupDps=%d fallSecs=%s front=%d act=%s%s",
+				"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d groupDps=%d fallSecs=%s front=%d act=%s%s dist=%d reach=%d past=%d turn=%s actAge=%s",
 				now,
 				ShortHeroName(bot),
 				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
@@ -6857,7 +6872,12 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
 				frontToTower == math.huge and -1 or math.floor(frontToTower),
 				act,
-				extra
+				extra,
+				math.floor(towerDist),
+				math.floor(reach),
+				math.floor(towerDist - reach),
+				changedAge ~= nil and turn or "-",
+				changedAge ~= nil and string.format("%.1f", changedAge) or "-"
 			)
 		)
 	end
@@ -7061,6 +7081,108 @@ function Push.NoteStepOutFront(bot, lane, tower, x, y)
 	bot._stepOutFrontHold = { at = now, lane = lane, tower = tower, x = x, y = y }
 	Push.stepOutFrontByTeam[GetTeam()] = { at = now, lane = lane, tower = tower }
 end
+-- The tower holds' shared out / hold band and the creep skip while a bot is held out of a tower (PR #327, game 242;
+-- bots/lib/systems/tower_hold_rules.lua). bot._towerHoldBand: { tower, act, since, lastAt }, written by the no-creep hold
+-- and the hold after a step-out, so a bot passing from one to the other keeps its act.
+Push.TowerHoldRules = require(GetScriptDirectory() .. "/lib/systems/tower_hold_rules")
+-- This think's act at this tower ("out" | "hold"), the turn (TowerHoldRules.Band) and, when the act changed this
+-- think, how long the previous one lasted (nil: no change, or no previous act).
+function Push.TowerHoldBand(bot, tower, reach, dist)
+	local now = DotaTime()
+	local band = bot._towerHoldBand
+	if band ~= nil and (band.tower ~= tower or now - band.lastAt > Push.TowerHoldRules.HOLD_FRESH) then
+		band = nil
+	end
+	local act, turn = Push.TowerHoldRules.Band({
+		dist = dist,
+		reach = reach,
+		prev = band ~= nil and band.act or nil,
+		prevAge = band ~= nil and now - band.since or nil,
+	})
+	local changedAge = nil
+	if band == nil or band.act ~= act then
+		changedAge = band ~= nil and now - band.since or nil
+		band = { tower = tower, act = act, since = now }
+		bot._towerHoldBand = band
+	end
+	band.lastAt = now
+	return act, turn, changedAge
+end
+-- The tower this bot is held out of on this lane (TowerHoldRules.HeldWhy: its own step-out, the team's, or a tower hold
+-- that ran in the last second), with why; nil once our wave is at that tower. Once per think per bot.
+function Push.HeldOutTower(bot, lane)
+	local now = DotaTime()
+	local cached = bot._heldOutTower
+	if cached ~= nil and cached.at == now and cached.lane == lane then
+		return cached.tower, cached.why
+	end
+	local own = bot._stepOutFrontHold
+	local ownOk = own ~= nil and own.lane == lane and Push.IsBuildingStanding(own.tower)
+	local group = Push.stepOutFrontByTeam[GetTeam()]
+	local groupOk = group ~= nil and group.lane == lane and Push.IsBuildingStanding(group.tower)
+	local band = bot._towerHoldBand
+	local bandOk = band ~= nil and Push.IsBuildingStanding(band.tower)
+	local why = Push.TowerHoldRules.HeldWhy({
+		ownSince = ownOk and now - own.at or nil,
+		groupSince = groupOk and now - group.at or nil,
+		groupTowerDist = groupOk and GetUnitToUnitDistance(bot, group.tower) or nil,
+		holdSince = bandOk and now - band.lastAt or nil,
+		holdSeconds = PushRules.FRONT_HOLD_SECONDS,
+		holdRange = PushRules.FRONT_HOLD_RANGE,
+	})
+	local tower = nil
+	if why == "step-out" then
+		tower = own.tower
+	elseif why == "group-step-out" then
+		tower = group.tower
+	elseif why == "tower-hold" then
+		tower = band.tower
+	end
+	if tower ~= nil then
+		local front = GetLaneFrontLocation(GetTeam(), lane, 0)
+		if front ~= nil and Push.TowerHoldRules.WaveAtTower(GetUnitToLocationDistance(tower, front)) then
+			tower, why = nil, nil
+		end
+	end
+	bot._heldOutTower = { at = now, lane = lane, tower = tower, why = why }
+	return tower, why
+end
+-- The push's creep pick skips a creep under the tower this bot is held out of (TowerHoldRules.CreepUnderTower; #324
+-- item 14, game 242 t=763-764: Earthshaker and Shadow Demon walked from 856 to 597 of the Radiant mid T1 on
+-- `step=hit-unit` toward a melee creep next to it, 3 s after the team's step-out there). True: skip this unit.
+-- Line (once per 3s per bot): [SHy-PUSH] hit-unit-skip why=step-out|group-step-out|tower-hold tower= creep= creepDist=
+-- reach= dist= hp=
+function Push.StepOutCreepSkip(bot, lane, unit)
+	local tower, why = Push.HeldOutTower(bot, lane)
+	if tower == nil then
+		return false
+	end
+	local reach = TowerReach(bot, tower)
+	local creepDist = GetUnitToUnitDistance(unit, tower)
+	if not Push.TowerHoldRules.CreepUnderTower(creepDist, reach) then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (bot._heldCreepSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._heldCreepSkipLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s hit-unit-skip why=%s tower=%s creep=%s creepDist=%d reach=%d dist=%d hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				why,
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				(string.gsub(unit:GetUnitName(), "npc_dota_", "")),
+				math.floor(creepDist),
+				math.floor(reach),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
+end
 -- No walk back to the lane front right after a step-out or in a window at its target (#324, game 110 27:02-27:34, 17:16,
 -- 18:14; PushRules.FrontWalkHold). PushThink asks it only when its walk would run (2000+ from the front). No hero hit in
 -- 3s, else nil (the walk's own rule decides). Returns:
@@ -7068,11 +7190,13 @@ end
 --           in a window does not walk away from the tower it is finishing), or a window runs on this lane with 3+ of
 --           ours near and its target within 2000: no walk, the push goes on there;
 --   "held"  within FRONT_HOLD_SECONDS of this bot's step-out (or the team's, at a tower within 2000): it walks to its own
---           step-out point, steps out of the tower's reach (Push.StepOutPick), hits a lane creep outside the reach, or
---           stands; the tower falling, the wave coming back (front under 2000) or the seconds running out end it;
+--           step-out point, steps out of the tower's reach (Push.StepOutPick; out or hold by the band it shares with the
+--           no-creep hold, Push.TowerHoldBand), hits a lane creep outside the reach + HELD_TOWER_MARGIN, or stands; the
+--           tower falling, the wave coming back (front under 2000) or the seconds running out end it;
 --   nil     the walk runs.
--- Line (on a change of why, else once per 3s per bot): [SHy-PUSH] front-hold
--- why=finish|window|step-out|group-step-out act=push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=;
+-- Line (on a change of why or act, else once per 3s per bot): [SHy-PUSH] front-hold
+-- why=finish|window|step-out|group-step-out act=push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=
+-- reach=;
 -- why=group-back act=walk lane= front= tower= towerDist= allies=<others still at the push> hp= (live game 188:
 -- the group fell back, this bot walks with it instead of back to the tower alone).
 function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
@@ -7166,26 +7290,24 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		if point ~= nil and GetUnitToLocationDistance(bot, point) > 150 then
 			act = "to-point"
 			bot:Action_MoveToLocation(point)
-		elseif towerDist < reach + Push.HELD_TOWER_MARGIN then
+		elseif Push.TowerHoldBand(bot, tower, reach, towerDist) == "out" then
+			-- Out or hold by the band shared with the no-creep hold (game 242 fix, Push.TowerHoldBand).
 			act = "out"
-			local x, y = Push.StepOutPick(bot, tower, nil, lane)
+			local outTo = reach + Push.TowerHoldRules.BAND_TO
+			local x, y = Push.StepOutPick(bot, tower, outTo, lane)
 			if x ~= nil then
 				bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 			else
-				bot:Action_MoveToLocation(
-					Fu.AdjustLocationWithOffsetTowardsFountain(
-						tower:GetLocation(),
-						reach + Push.HELD_TOWER_MARGIN + 100
-					)
-				)
+				bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), outTo))
 			end
 		else
+			-- A creep outside the reach + HELD_TOWER_MARGIN, as the push's creep pick (Push.StepOutCreepSkip).
 			local creepTarget = nil
 			for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 100, 1600), true) or {}) do
 				if
 					Fu.IsValid(creep)
 					and Fu.CanBeAttacked(creep)
-					and GetUnitToUnitDistance(creep, tower) > reach + 50
+					and not Push.TowerHoldRules.CreepUnderTower(GetUnitToUnitDistance(creep, tower), reach)
 				then
 					creepTarget = creep
 					break
@@ -7201,12 +7323,16 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		end
 	end
 	local log = bot._frontHoldLog
-	if (log == nil or log.why ~= why or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
-		bot._frontHoldLog = { at = now, why = why }
+	-- A change of act prints too, at most once a second (game 242 fix: the act after a step-out is read on the next line).
+	if
+		(log == nil or log.why ~= why or (log.act ~= act and now >= log.at + 1) or now >= log.at + 3)
+		and not Fu.IsMeepoClone(bot)
+	then
+		bot._frontHoldLog = { at = now, why = why, act = act }
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s front-hold why=%s act=%s lane=%s front=%d since=%s tower=%s towerDist=%d allies=%d hp=%.2f",
+				"[SHy-PUSH] t=%.0f %s front-hold why=%s act=%s lane=%s front=%d since=%s tower=%s towerDist=%d allies=%d hp=%.2f reach=%d",
 				now,
 				ShortHeroName(bot),
 				why,
@@ -7217,7 +7343,8 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 				tower ~= nil and (string.gsub(tower:GetUnitName(), "npc_dota_", "")) or "-",
 				tower ~= nil and math.floor(GetUnitToUnitDistance(bot, tower)) or -1,
 				alliesNear,
-				Fu.GetHP(bot)
+				Fu.GetHP(bot),
+				tower ~= nil and math.floor(TowerReach(bot, tower)) or -1
 			)
 		)
 	end

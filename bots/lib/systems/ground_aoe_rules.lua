@@ -6,13 +6,15 @@ local Rules = {}
 -- The areas, by the modifier the area puts on a hero standing in it (names: the DOTA_Tooltip_modifier_* entries of
 -- abilities_english.txt, 2026-12-11; the repo already reads the last two in ability_item_usage_generic.lua and
 -- dispel.lua). Values from the hero files in scripts/npc/heroes (game data 2026-12-11):
---   sniper_shrapnel                 radius 400 425 450 475, duration 10, slow_duration 2 (the slow stays 2s after the
+--   sniper_shrapnel                 radius 400 425 450 475, duration 10.0, slow_duration 2 (the slow stays 2s after the
 --                                   area is left); a ground point up to 1800 away (AbilityCastRange).
---   crystal_maiden_freezing_field   radius 810, slow_duration 1.0; centred on Crystal Maiden while she channels.
---   disruptor_static_storm          radius 550, duration 6; a ground point.
+--   crystal_maiden_freezing_field   radius 810, slow_duration 1.0, AbilityChannelTime 10; centred on Crystal Maiden
+--                                   while she channels.
+--   disruptor_static_storm          radius 550, duration 6.0; a ground point.
 -- hero: the hero who casts it (Rubick can steal any of them, Rules.Sources); ability / special: where the radius is
 -- read on a seen caster; radius: the largest level, used when the caster is not seen; centred: the area moves with
--- the caster (its centre is the caster); linger: seconds the modifier stays after the area is left.
+-- the caster (its centre is the caster); linger: seconds the modifier stays after the area is left; duration: how long
+-- the area lasts at most (the keep-out after a step-out, Rules.KeepOut, ends by then).
 -- Left out on purpose: Jakiro's Macropyre (a line from Jakiro: stepping away from Jakiro walks along the fire, and the
 -- line's direction is not known), Chronosphere and Ice Path (no walking out of them), and areas the bot is already
 -- dodged out of by Valve's evasive mode.
@@ -24,6 +26,7 @@ Rules.AREAS = {
 		radius = 475,
 		centred = false,
 		linger = 2,
+		duration = 10,
 	},
 	modifier_crystal_maiden_freezing_field_slow = {
 		hero = "npc_dota_hero_crystal_maiden",
@@ -32,6 +35,7 @@ Rules.AREAS = {
 		radius = 810,
 		centred = true,
 		linger = 1,
+		duration = 10,
 	},
 	modifier_disruptor_static_storm = {
 		hero = "npc_dota_hero_disruptor",
@@ -40,6 +44,7 @@ Rules.AREAS = {
 		radius = 550,
 		centred = false,
 		linger = 0,
+		duration = 6,
 	},
 }
 -- Past the edge by this much (a choice, not game data).
@@ -169,6 +174,25 @@ end
 Rules.MAX_STEP = 3
 function Rules.StepSeconds(distance, speed)
 	return math.min(Rules.MAX_STEP, (distance or 0) / math.max(100, speed or 0) + 1)
+end
+
+-- Keep out of an area the bot stepped out of, while it lasts (PR #327 item 20, game 235 t=800-809: Bloodseeker stepped
+-- out of a Shrapnel at t=800 and t=807 (`src=zone`, the same centre about -576,-398), the push's gather walked him back
+-- to its spot inside it (`gather-act act=wait why=spot spotDist=60` at t=808, `[SHy-STUCK] t=808 moved=292 path=1111`)
+-- and he stepped out again at t=809; Techies the same at t=1281-1284). The step's mode hold ended on arrival and the
+-- modifier was not read again for linger + 0.5 s, so nothing kept him out. Now, with the area's centre known (a listed
+-- zone, or Crystal Maiden for Freezing Field), the bot is turned back at its edge: true when it is inside the radius,
+-- or within the radius + margin and nearer the centre than on the last look (walking in). s: dist (to the centre),
+-- lastDist (nil: first look), radius, margin (nil: Rules.MARGIN).
+function Rules.KeepOut(s)
+	local dist, radius = s.dist or math.huge, s.radius or 0
+	if dist <= radius then
+		return true
+	end
+	if dist > radius + (s.margin or Rules.MARGIN) then
+		return false
+	end
+	return s.lastDist ~= nil and dist < s.lastDist - 1
 end
 
 return Rules

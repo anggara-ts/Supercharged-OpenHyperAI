@@ -140,4 +140,35 @@ function WindowRules.OpenedLane(s)
 	return best
 end
 
+-- The high-ground gather's lane in a window (#324 item 9, game 239 t=2754-2826). At t=2762 the window was on mid,
+-- hitting the mid T3 (`window-lane lane=2 why=strength target=goodguys_tower3_mid`), and the gather went bot, the only
+-- lane opened then, with none of ours there (`hg-gather-lane pick=3 why=opened allies=0 counts=0/4/0 adv=2`). From
+-- t=2780 the window's mid was opened too (`window-lane lane=2 why=opened target=goodguys_melee_rax_mid`), but
+-- OpenedLane kept the gather's last pick (t=2790, 2800); the gather flipped 2/3 four times by t=2826. The window's lane
+-- goes first now, and the last pick stays only with ours there.
+-- s.lanes as OpenedLane's (allies: our heroes at that lane's front), s.window: the window's lane (nil: none), s.was:
+-- the gather's last pick. Returns lane, why, or nil (the gather's own pick: most of ours at a front, the window's lane
+-- breaking a tie):
+--   the window's lane when it is opened: "opened";
+--   else the last pick when it is opened and has ours there, no fewer than the window's lane: "opened-kept".
+-- An opened lane that is neither is no reason to move the gather.
+function WindowRules.GatherOpenedLane(s)
+	local lanes = s.lanes or {}
+	local function opened(lane)
+		local info = lanes[lane]
+		return info ~= nil and info.t3Down and (info.raxStanding or 0) > 0 and info.raxHit
+	end
+	if s.window ~= nil and opened(s.window) then
+		return s.window, "opened"
+	end
+	if s.was ~= nil and opened(s.was) then
+		local here = lanes[s.was].allies or 0
+		local atWindow = s.window ~= nil and lanes[s.window] ~= nil and (lanes[s.window].allies or 0) or 0
+		if here > 0 and here >= atWindow then
+			return s.was, "opened-kept"
+		end
+	end
+	return nil
+end
+
 return WindowRules

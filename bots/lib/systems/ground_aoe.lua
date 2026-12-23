@@ -13,12 +13,19 @@
 -- (the retreat already walks it away), is debuff immune, or hits an enemy building in range (Rules.MayStep); the
 -- same gate ends a running step.
 --
+-- After the step, while the area lasts and its centre is known (a listed zone, or Crystal Maiden for Freezing Field),
+-- the bot is turned back at its edge when a mode walks it in (X.KeepOutThink, Rules.KeepOut; game 235 t=807-809: the
+-- push's gather spot inside a Shrapnel walked Bloodseeker back in). No mode is held for it. A step with no known
+-- centre (src=caster or src=back) has no keep-out.
+--
 -- Cost: the enemy lineup is read once per bot; with no enemy (or Rubick) that casts one of the areas, nothing per
 -- think. With one, one HasModifier per such area per think; the rest (caster, zones, towers) only when the bot has the
--- modifier.
+-- modifier. While a stepped-out area is kept out of (up to its duration): a distance per think and one GetAvoidanceZones
+-- every ZONE_CHECK_GAP.
 --
 -- Log (once per step, so once per area): [SHy-AOE] t= <hero> step-out why=<modifier> mode= from=x,y to=x,y
---   src=zone|caster-centre|caster|back radius= dist= (src=zone: GetAvoidanceZones listed the area); and [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= (once per 5s per bot).
+--   src=zone|caster-centre|caster|back radius= dist= centre=x,y|- (src=zone: GetAvoidanceZones listed the area); and [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= (once per 5s per bot);
+--   [SHy-AOE] t= <hero> keep-out why=<modifier> mode= dist= radius= left= turns= src= (once per 3s per bot).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/ground_aoe_rules")
 
@@ -27,6 +34,11 @@ local X = {}
 local ARRIVED = 60 -- the step is done this close to its point
 local SKIP_LOG_GAP = 5
 local CASTER_RADIUS = 2500 -- a caster further than this is not the area's (Shrapnel's cast range is 1800)
+-- The keep-out (X.KeepOutThink): how often a listed zone is looked for again, how near its centre a zone of the same
+-- ability counts as the same area, and the line's gap. Choices, not game data.
+local ZONE_CHECK_GAP = 0.5
+local ZONE_MATCH = 100
+local KEEP_OUT_LOG_GAP = 3
 
 local modeNames = nil
 local function modeName(mode)
@@ -243,11 +255,28 @@ local function startStep(bot, now, modifier, area)
 		untilAt = now + Rules.StepSeconds(distance, bot:GetCurrentMovementSpeed()),
 		linger = area.linger or 0,
 	}
+	-- The area itself, for the keep-out once the step is done (X.KeepOutThink): only with its centre known.
+	if centre ~= nil then
+		bot._aoeArea = {
+			modifier = modifier,
+			ability = area.ability,
+			x = centre.x,
+			y = centre.y,
+			radius = radius,
+			untilAt = now + (area.duration or 0),
+			-- Where the centre came from (not the step's src, which may fall back to "back" when a point is blocked).
+			zone = centreFrom == nil,
+			caster = centreFrom == "caster-centre" and caster or nil,
+			src = centreFrom or "zone",
+			checkAt = now + ZONE_CHECK_GAP,
+			turns = 0,
+		}
+	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	pcall(
 		print,
 		string.format(
-			"[SHy-AOE] t=%.0f %s step-out why=%s mode=%s from=%d,%d to=%d,%d src=%s radius=%d dist=%d",
+			"[SHy-AOE] t=%.0f %s step-out why=%s mode=%s from=%d,%d to=%d,%d src=%s radius=%d dist=%d centre=%s",
 			now,
 			heroName(bot),
 			modifier,
@@ -258,9 +287,111 @@ local function startStep(bot, now, modifier, area)
 			math.floor(y),
 			src,
 			math.floor(radius),
-			math.floor(distance)
+			math.floor(distance),
+			centre ~= nil and string.format("%d,%d", math.floor(centre.x), math.floor(centre.y)) or "-"
 		)
 	)
+end
+
+-- The listed zone of this area is still there (GetAvoidanceZones: one of its ability within ZONE_MATCH of its centre).
+local function zoneStill(area)
+	local okZ, zones = pcall(GetAvoidanceZones)
+	if not okZ or type(zones) ~= "table" then
+		return false
+	end
+	for _, zone in pairs(zones) do
+		if zone ~= nil and zone.location ~= nil and zone.ability ~= nil then
+			local okN, name = pcall(zone.ability.GetName, zone.ability)
+			if okN and name == area.ability then
+				local dx, dy = zone.location.x - area.x, zone.location.y - area.y
+				if dx * dx + dy * dy <= ZONE_MATCH * ZONE_MATCH then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- After a step-out, the bot is turned back at the area's edge while the area lasts (Rules.KeepOut; PR #327 item 20,
+-- game 235 t=807-809: Bloodseeker's push gather walked him back into the Shrapnel he had just left). It runs in the item
+-- think, after the mode's think, so its order replaces the mode's walk in for this frame; no mode is held, so a bot
+-- walking elsewhere (retreat, another lane) goes on. The area ends when its zone is no longer listed (checked every
+-- ZONE_CHECK_GAP), when Crystal Maiden stops channelling Freezing Field, or after the area's duration from the step.
+-- The step's own gate applies (Rules.MayStep: no turn-back while casting, fighting a hero, sieging, retreating, ...).
+-- True when it ordered the turn-back. Line (once per KEEP_OUT_LOG_GAP per bot): [SHy-AOE] t= <hero> keep-out why=
+-- mode= dist= radius= left= turns= src=
+function X.KeepOutThink(bot, now)
+	local area = bot._aoeArea
+	if area == nil then
+		return false
+	end
+	if now >= area.untilAt then
+		bot._aoeArea = nil
+		return false
+	end
+	local cx, cy = area.x, area.y
+	if area.caster ~= nil then
+		local okC, channelling = pcall(function()
+			return Fu.IsValidHero(area.caster) and area.caster:IsChanneling()
+		end)
+		if not okC or not channelling then
+			bot._aoeArea = nil
+			return false
+		end
+		local casterLoc = area.caster:GetLocation()
+		cx, cy = casterLoc.x, casterLoc.y
+	elseif area.zone and now >= area.checkAt then
+		area.checkAt = now + ZONE_CHECK_GAP
+		if not zoneStill(area) then
+			bot._aoeArea = nil
+			return false
+		end
+	end
+	local botLoc = bot:GetLocation()
+	local dist = math.sqrt((botLoc.x - cx) ^ 2 + (botLoc.y - cy) ^ 2)
+	local lastDist = area.lastDist
+	area.lastDist = dist
+	if not Rules.KeepOut({ dist = dist, lastDist = lastDist, radius = area.radius }) then
+		return false
+	end
+	local mode = bot:GetActiveMode()
+	if not mayStep(bot, now, mode) then
+		return false
+	end
+	local x, y = Rules.StepOutPoint({
+		bot = { x = botLoc.x, y = botLoc.y },
+		radius = area.radius,
+		centre = { x = cx, y = cy },
+		towers = enemyTowers(bot),
+		passable = function(px, py)
+			return IsLocationPassable(Vector(px, py, botLoc.z))
+		end,
+	})
+	if x == nil then
+		return false
+	end
+	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
+	area.turns = area.turns + 1
+	if now >= (bot._aoeKeepOutLogAt or -999) then
+		bot._aoeKeepOutLogAt = now + KEEP_OUT_LOG_GAP
+		pcall(
+			print,
+			string.format(
+				"[SHy-AOE] t=%.0f %s keep-out why=%s mode=%s dist=%d radius=%d left=%.1f turns=%d src=%s",
+				now,
+				heroName(bot),
+				area.modifier,
+				modeName(mode),
+				math.floor(dist),
+				math.floor(area.radius),
+				area.untilAt - now,
+				area.turns,
+				area.src
+			)
+		)
+	end
+	return true
 end
 
 -- Ends a running step. done: it ran its course (arrived or timed out): the area's modifier is not read again for its
@@ -277,6 +408,7 @@ function X.Tick(bot)
 	if bot == nil or not bot:IsAlive() then
 		if bot ~= nil then
 			bot._aoeStep = nil
+			bot._aoeArea = nil
 		end
 		return
 	end
@@ -293,6 +425,10 @@ function X.Tick(bot)
 			return
 		end
 		bot:Action_MoveToLocation(Vector(step.x, step.y, step.z))
+		return
+	end
+	-- Turned back at the edge of an area it stepped out of (X.KeepOutThink).
+	if X.KeepOutThink(bot, now) then
 		return
 	end
 	local list = sources(bot)
