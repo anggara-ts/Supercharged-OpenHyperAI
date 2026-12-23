@@ -512,9 +512,9 @@ T.test("neutral items: an order from the neutral slot prints a use line (unit, p
 	)
 end)
 
--- #116 (game 085): a bot swap of a backpack item with an occupied main slot never moved the mushroom; only an empty
--- main slot is used, and a bot with six full main slots waits.
-T.test("forager mushrooms: swapped only into an empty main slot, else wait-slot (item_purchase_generic)", function()
+-- #116 (game 100): an own mushroom behind six full main slots waits (wait-slot) and is dropped after 3 minutes. No
+-- swap is asserted either way: the swap code is main's until #119 removes every swap order (#218, 2026-12-23).
+T.test("forager mushrooms: behind six full main slots, wait-slot, then a give-up drop after 3 minutes", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_venomancer", slot = 4, time = 1300 })
 	for _, team in pairs(Stub.teams) do
 		for _, hero in pairs(team) do
@@ -526,34 +526,42 @@ T.test("forager mushrooms: swapped only into an empty main slot, else wait-slot 
 	for slot = 0, 5 do
 		bot._items[slot] = Stub.newAbility(slot == 5 and "item_clarity" or "item_magic_wand", bot)
 	end
-	bot._items[6] = Stub.newAbility("item_foragers_health", bot)
+	local toadstool = Stub.newAbility("item_foragers_health", bot)
+	bot._items[6] = toadstool
 	bot._items[16] = Stub.newAbility("item_foragers_kit", bot)
-	local swaps = {}
-	local originalSwap = _G.CDOTA_Bot_Script.ActionImmediate_SwapItems
-	_G.CDOTA_Bot_Script.ActionImmediate_SwapItems = function(_, a, b)
-		swaps[#swaps + 1] = { a, b }
-		bot._swapCheck = { a = a, b = b, at = DotaTime() }
+	bot.FindItemSlot = function(self, name)
+		for slot = 0, 16 do
+			local item = self._items[slot]
+			if item ~= nil and item:GetName() == name then
+				return slot
+			end
+		end
+		return -1
 	end
+	local originalSwap = _G.CDOTA_Bot_Script.ActionImmediate_SwapItems
+	_G.CDOTA_Bot_Script.ActionImmediate_SwapItems = function() end
 	local ok, err = Stub.load("item_purchase_generic")
 	T.ok(ok, "item_purchase_generic loads: " .. tostring(err))
+	local function printed(text)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) then
+				return line
+			end
+		end
+		return nil
+	end
 	for step = 1, 4 do
 		Stub.time = 1300 + step * 4
 		pcall(_G.ItemPurchaseThink)
 	end
-	T.eq(#swaps, 0, "no swap with an occupied main slot")
-	local waited = false
-	for _, line in ipairs(Stub.printed) do
-		if string.find(line, "wait-slot item=item_foragers_health slot=6 why=main-full", 1, true) then
-			waited = true
-		end
-	end
-	T.ok(waited, "wait-slot logged")
-	bot._items[3] = nil
-	for step = 5, 6 do
-		Stub.time = 1300 + step * 4
+	T.ok(printed("wait-slot item=item_foragers_health slot=6 why=main-full") ~= nil, "wait-slot logged")
+	T.eq(printed("give-up item=item_foragers_health"), nil, "no give-up before 3 minutes")
+	-- The wait started at 1304; 3 minutes later the next calm step drops the mushroom.
+	for _, time in ipairs({ 1490, 1494 }) do
+		Stub.time = time
 		pcall(_G.ItemPurchaseThink)
 	end
-	T.ok(#swaps >= 1, "swapped once a main slot is free")
-	T.ok(swaps[1] ~= nil and swaps[1][1] == 6 and swaps[1][2] == 3, "into the empty slot 3")
+	T.ok(printed("give-up item=item_foragers_health slot=6") ~= nil, "give-up after 3 minutes")
+	T.ok(bot._forageDropped ~= nil and bot._forageDropped["item_foragers_health"] ~= nil, "marked as given up")
 	_G.CDOTA_Bot_Script.ActionImmediate_SwapItems = originalSwap
 end)
