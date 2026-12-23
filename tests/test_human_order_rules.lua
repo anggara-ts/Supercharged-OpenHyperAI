@@ -224,7 +224,10 @@ T.test("human orders: what a ping is on", function()
 	T.eq(R.Classify({ normal = false, visible = true, enemyHero = true }), "gank", "a ping on an enemy hero")
 	T.eq(R.Classify({ normal = false, roshan = true }), "rosh", "a ping on Roshan")
 	T.eq(R.Classify({ normal = false, visible = true, campDist = 150 }), "farm", "a ping on a camp")
-	T.eq(R.Classify({ normal = false, visible = true, waveSide = "theirs" }), "push", "a ping on their wave")
+	-- Maintainer decision (2026-12-23): "yes X-ping should win over creep fight". A non-normal ping near an enemy wave
+	-- (no building, camp, hero or Roshan under it) is a danger ping, not a push / defend.
+	T.eq(R.Classify({ normal = false, visible = true, waveSide = "theirs" }), "danger", "an X-ping by their wave")
+	T.eq(R.Classify({ normal = false, visible = true, waveSide = "ours" }), "danger", "an X-ping by a wave at ours")
 	T.eq(R.Classify({ normal = true, enemyHero = true, enemyHeroInFight = true }), "focus", "hero in a fight")
 	T.eq(R.Classify({ normal = true, enemyHero = true }), "gank", "hero alone")
 	T.eq(R.Classify({ normal = true, roshan = true, visible = false }), "rosh", "Roshan pit")
@@ -767,6 +770,51 @@ T.test("human orders: a danger ping moves the bots busy near it, at a desire abo
 	T.ok(R.DangerDesire(nil) <= R.FORCED_DESIRE, "not above a forced order")
 	T.eq(R.DangerDesire(0.5), R.DANGER_DESIRE, "a weak retreat does not cut it")
 	T.near(R.DangerDesire(0.98), 0.96, 1e-9, "under a strong retreat")
+end)
+
+-- Maintainer decisions (2026-12-23): "X ping interrupt chase, farming, and roshan even already fight. human may see
+-- danger that may compromise the whole team" and "X-ping do not take off defend".
+T.test("human orders: an X-ping interrupts a chase, farming and a Roshan take, not a tower defence", function()
+	local R = rules()
+	-- Who joins the back-off.
+	T.eq(R.Answer("danger", "fight", false, true), "obey", "a chasing bot backs off")
+	T.eq(R.Answer("danger", "losing", false, true), "obey", "a chase it is losing too")
+	T.eq(R.Answer("danger", "fight", false, false), "ignore", "a bot trading hits stays in its fight")
+	T.eq(R.Answer("danger", "losing", false, false), "ignore", "a losing trade: its retreat decides")
+	T.eq(R.Answer("danger", "busy:roshan"), "obey", "a Roshan take backs off")
+	T.eq(R.Answer("danger", "busy:farm"), "obey", "farming backs off")
+	T.eq(R.Answer("danger", "busy:ally-defend"), "obey", "going on the hero that hits an ally is a chase")
+	T.eq(R.Answer("danger", "busy:defend-mid"), "ignore", "a tower defence keeps defending")
+	T.eq(R.Answer("danger", "busy:defend-top"), "ignore", "any lane")
+	T.ok(R.IsDefendState("busy:defend-bot"), "defend-bot is a tower defence")
+	T.ok(not R.IsDefendState("busy:ally-defend"), "ally-defend is not")
+	T.ok(not R.IsDefendState(nil), "nil is not")
+	-- Every other kind treats a chase as the fight it is.
+	T.eq(R.Answer("push", "fight", false, true), "queue", "a push waits for the chase")
+	T.eq(R.Answer("push", "losing", false, true), "obey", "a lost one may be left, as before")
+	T.eq(R.Answer("focus", "fight", false, true), "obey", "focus, as before")
+	T.eq(R.Answer("farm", "fight", false, true), "queue", "a camp waits")
+	local obey = R.PickResponders("danger", {
+		{ id = 1, dist = 600, state = "fight", chasing = true },
+		{ id = 2, dist = 500, state = "fight", chasing = false },
+		{ id = 3, dist = 700, state = "busy:defend-mid" },
+		{ id = 4, dist = 800, state = "busy:roshan" },
+	}, R.Need("danger", {}))
+	T.eq(#obey, 2, "the chaser and the Roshan bot")
+	T.eq(obey[1], 1, "the chaser (600)")
+	T.eq(obey[2], 4, "the Roshan bot (800)")
+	-- Winning the desire race: game 236 had Valve's attack mode at 1.22, Roshan finishing at 1.00, team roam at 1.02.
+	local latch = R.DangerLatch(nil, "attack", 1.22)
+	T.ok(R.DangerDesire(nil, latch) > 1.22, "above Valve's attack mode")
+	T.ok(R.DangerDesire(nil, R.DangerLatch(nil, "roshan", 1.0)) > 1.0, "above a Roshan take that is finishing")
+	T.ok(R.DangerDesire(nil, R.DangerLatch(nil, "team-roam", 1.02)) > 1.02, "above team roam")
+	T.eq(R.DangerLatch(nil, "defend-mid", 1.0), nil, "a tower defence is never outbid")
+	T.eq(R.DangerLatch(nil, "push-mid", 0.99), nil, "a push is capped instead (Orders.CapForOrder)")
+	T.eq(R.DangerDesire(nil, R.DangerLatch(nil, "farm", 0.5)), R.DANGER_DESIRE, "a low mode: the flat back-off")
+	T.eq(R.DangerLatch(latch, "roshan", 0.9), latch, "the outbid only goes up during one back-off")
+	T.near(R.DangerLatch(1.0, "roshan", 1.05), 1.07, 1e-9, "a rising Roshan desire raises it")
+	T.near(R.DangerDesire(0.98, latch), 0.96, 1e-9, "a strong retreat still wins")
+	T.eq(R.DangerDesire(0.5, latch), latch, "a weak retreat does not cut it")
 end)
 
 -- #222: with two humans on the team, every reader takes the newest ping of either, not the first human's.

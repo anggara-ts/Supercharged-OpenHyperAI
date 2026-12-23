@@ -114,10 +114,40 @@ Rules.DANGER_SAFE = 1500
 -- FORCED_DESIRE), for the few seconds until it is DANGER_SAFE away; it stays under the bot's own strong retreat.
 Rules.DANGER_DESIRE = Rules.FORCED_DESIRE
 
--- The back-off's desire; `retreatDesire`: the bot's own retreat desire from its last think, or nil. A strong retreat
--- (RETREAT_YIELD or more) keeps its mode: it moves the bot away anyway.
-function Rules.DangerDesire(retreatDesire)
-	local desire = Rules.DANGER_DESIRE
+-- A danger ping beats a chase, farming and a Roshan take, even one already hitting Roshan (maintainer decision,
+-- 2026-12-23: "X ping interrupt chase, farming, and roshan even already fight. human may see danger that may compromise
+-- the whole team"). 0.97 is not enough for some of them: game 236 showed Roshan at up to 1.00 (finishing), team roam at
+-- 1.02 and Valve's own attack mode at up to 1.22 (Bloodseeker, `[SHy-DEATH] ... mode=attack/1.22`), and no script can
+-- cap Valve's attack mode. So while one of these modes holds a bot under a back-off, the back-off outbids it by
+-- DANGER_OUTBID (desires above 1 are accepted: docs/BOT_API_RUNTIME.md, retreat's 1.10). Tower defence is not in the
+-- list: a defending bot is not asked and leaves the back-off when a defence takes it (maintainer decision, 2026-12-23:
+-- "X-ping do not take off defend"; Rules.IsDefendState).
+Rules.DANGER_OUTBID = 0.02
+-- The chase modes are the ones Fu.IsGoingOnSomeone counts (attack, team roam, Valve's roam, ally-defend).
+Rules.DANGER_OUTBID_MODES = {
+	attack = true,
+	["team-roam"] = true,
+	roam = true,
+	["ally-defend"] = true,
+	farm = true,
+	roshan = true,
+}
+
+-- The back-off's outbid after the bot was seen in `modeName` at `modeDesire` (one of Rules.DANGER_OUTBID_MODES),
+-- from the outbid so far (`latch`, nil at first). Any other mode leaves it as it is. It only goes up during one
+-- back-off (a Roshan take's desire rises as Roshan's HP falls).
+function Rules.DangerLatch(latch, modeName, modeDesire)
+	if not Rules.DANGER_OUTBID_MODES[modeName or ""] or modeDesire == nil then
+		return latch
+	end
+	return math.max(latch or 0, modeDesire + Rules.DANGER_OUTBID)
+end
+
+-- The back-off's desire; `retreatDesire`: the bot's own retreat desire from its last think, or nil; `latch`: the
+-- outbid of the mode it beats (Rules.DangerLatch), or nil. A strong retreat (RETREAT_YIELD or more) keeps its mode:
+-- it moves the bot away anyway.
+function Rules.DangerDesire(retreatDesire, latch)
+	local desire = math.max(Rules.DANGER_DESIRE, latch or 0)
 	if retreatDesire ~= nil and retreatDesire >= Rules.RETREAT_YIELD then
 		desire = math.min(desire, retreatDesire - 0.02)
 	end
@@ -325,13 +355,15 @@ function Rules.Classify(f)
 	if f.ourBuildingDist ~= nil then
 		return "defend"
 	end
+	-- An X-ping by an enemy wave is a danger ping, not the wave's push / defend (maintainer decision, 2026-12-23: "yes
+	-- X-ping should win over creep fight"). A ping clicked on a creep arrives non-normal too, so it reads as danger now.
+	if not f.normal then
+		return "danger"
+	end
 	if f.waveSide == "theirs" then
 		return "push"
 	elseif f.waveSide == "ours" then
 		return "defend"
-	end
-	if not f.normal then
-		return "danger"
 	end
 	if not f.visible then
 		return f.recentEnemySeen and "chase" or "fog"
@@ -448,19 +480,32 @@ function Rules.BotState(b)
 	return "ok"
 end
 
+-- A bot in a tower defence mode (busy:defend-<lane>) is not taken off it by a danger ping (maintainer decision,
+-- 2026-12-23: "X-ping do not take off defend"); the ally-defend mode (busy:ally-defend, going on the hero that hits an
+-- ally) is a chase and backs off.
+function Rules.IsDefendState(state)
+	return type(state) == "string" and state:sub(1, 12) == "busy:defend-"
+end
+
 -- What a bot in `state` does with an order of `kind`: "obey", "queue" (after its fight) or "ignore".
 -- A fighting bot finishes its fight first (a focus or chase call is about that fight, so it obeys); a bot losing
 -- its fight may leave it for an order. A danger ping (the X-ping) is about the bots that are not fighting: one busy
--- with a team call (push, farm, laning, Roshan) backs off too (#222: busy bots ignored it, so nobody ever moved); a
--- fighting, retreating, low, dead or base-holding bot does not. A bot already at the ordered lane (`atLane`: its own
--- lane in the laning stage, or within LANE_NEAR of the target) obeys a push or defend there even while it trades: it
--- is already there (game 075: Alchemist, harassed by Undying in the bottom lane, was left out of `!push bot`).
--- Retreating, low, dead and base-holding bots don't go.
-function Rules.Answer(kind, state, atLane)
+-- with a team call (push, farm, laning, Roshan) backs off too (#222: busy bots ignored it, so nobody ever moved), and
+-- so does a chasing one (`chasing`: going on a hero, and no hero has hit it for a moment; maintainer decision,
+-- 2026-12-23: "X ping interrupt chase"); a bot trading in a fight, retreating, low, dead, holding the base or in a
+-- tower defence (Rules.IsDefendState) does not. Every other kind treats a chase as the fight it is. A bot already at
+-- the ordered lane (`atLane`: its own lane in the laning stage, or within LANE_NEAR of the target) obeys a push or
+-- defend there even while it trades: it is already there (game 075: Alchemist, harassed by Undying in the bottom
+-- lane, was left out of `!push bot`). Retreating, low, dead and base-holding bots don't go.
+function Rules.Answer(kind, state, atLane, chasing)
 	if state == "ok" then
 		return "obey"
 	end
 	if kind == "danger" and type(state) == "string" and state:sub(1, 5) == "busy:" then
+		-- A tower defence keeps defending (maintainer decision, 2026-12-23: "X-ping do not take off defend").
+		return Rules.IsDefendState(state) and "ignore" or "obey"
+	end
+	if kind == "danger" and chasing and (state == "fight" or state == "losing") then
 		return "obey"
 	end
 	if state == "fight" or state == "losing" then
@@ -500,8 +545,10 @@ function Rules.ForceRejoin(why, c)
 	return why ~= "low-hp" or (c.hp or 1) >= Rules.FORCE_REJOIN_HP
 end
 
--- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane = }
--- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane). `ctx` (optional):
+-- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane =,
+-- chasing = }
+-- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane; chasing: see
+-- Rules.Answer). `ctx` (optional):
 -- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all" }.
 -- Ask: for a lane order (push / defend with a lane), bots at that lane first (its own laners in the laning stage, or
 -- within LANE_NEAR of the target); then nearest first (a core first for a camp: a core within CORE_FIRST_SLACK
@@ -571,7 +618,7 @@ function Rules.PickResponders(kind, cands, need, ctx)
 				answer = "far"
 			end
 		else
-			answer = Rules.Answer(kind, c.state, here)
+			answer = Rules.Answer(kind, c.state, here, c.chasing)
 			if c.dist > maxDist or (kind ~= "rosh" and kind ~= "danger" and not nearRange(c)) then
 				answer = "far"
 			elseif
