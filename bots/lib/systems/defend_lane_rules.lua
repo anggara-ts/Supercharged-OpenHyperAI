@@ -670,8 +670,10 @@ DefendLaneRules.TP_GROUP_KEEP_HELD = {
 	["away-from-base"] = true,
 }
 -- A bot released this long with its TP still ready gets one [SHy-TP] defend-tp miss line: the TP rule refused it for a
--- reason the gates do not mirror (game 242 left Techies' unexplained). A choice.
+-- reason the gates do not mirror (game 242 left Techies' unexplained). Asked up to TP_GROUP_MISS_UNTIL after the group
+-- release, also while the release reads "there" (the others teleporting). Choices.
 DefendLaneRules.TP_GROUP_MISS_AFTER = 2
+DefendLaneRules.TP_GROUP_MISS_UNTIL = 6
 -- The TP rule's lane test (ability_item_usage_generic.lua, item_tpscroll's defend branch): it picks a defend TP spot only
 -- for a bot more than tpDistance from the lane's path, or before the first fifth of our lane front's amount. Printed on
 -- the miss line, not a gate: in a build with #388 a forecast-sent bot near the path TPs anyway (game 212 t=2921).

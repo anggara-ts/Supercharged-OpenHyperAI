@@ -85,6 +85,7 @@ T.test("tp group fit: a group release keeps only the new reasons held", function
 		T.eq(R.TP_GROUP_KEEP_HELD[why], nil, why .. " is let go as before")
 	end
 	T.eq(R.TP_GROUP_MISS_AFTER, 2)
+	T.eq(R.TP_GROUP_MISS_UNTIL, 6)
 end)
 
 -- The TP rule's lane test (item_tpscroll's defend branch): a defend TP spot only for a bot more than tpDistance from
@@ -113,5 +114,9 @@ T.test("defend.lua: the fit gates, the left-out hold and the miss line", functio
 	T.ok(string.find(src, "DefendLaneRules.TP_GROUP_KEEP_HELD[selfWhy] == true", 1, true) ~= nil, "the left-out hold")
 	local _, misses = string.gsub(src, "defend%-tp miss lane=", "")
 	T.eq(misses, 1, "one miss line")
+	T.ok(
+		string.find(src, "and now - bot._defendTpGroupFrom <= DefendLaneRules.TP_GROUP_MISS_UNTIL", 1, true) ~= nil,
+		"the miss line is also asked while the release reads there"
+	)
 	T.ok(string.find(src, "self=%s dist=%d release=%s", 1, true) ~= nil, "release= on the hold line")
 end)
