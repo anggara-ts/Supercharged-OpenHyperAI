@@ -29,6 +29,7 @@ local SWING_PHASES = { windup = true, decided = true }
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local FreeWaveRules = require(GetScriptDirectory() .. "/lib/systems/lane_free_wave_rules")
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/lane_creep_wave_rules")
+local NoWave = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave")
 
 local X = {}
 
@@ -648,6 +649,8 @@ function X.Think(bot, ourT1)
 		-- A core (or a support alone in the lane, supportFarm) hit by enemy lane creeps with no enemy hero set to punish hits
 		-- back when it kills them clearly faster (#386, LaneCreepWaveRules.Decide).
 		if hitBack(bot, now, aggro, deliberate, swingCreep ~= nil) then
+			-- The laning Think returns before the no-wave rule: keep its tower hold (#386 item 26).
+			NoWave.KeepHold(bot)
 			return true
 		end
 		if not LaneTowerRules.AggroStepStart(aggro.why, deliberate) then
@@ -686,6 +689,7 @@ function X.Think(bot, ourT1)
 	end
 	LastHitTiming.Clear(bot)
 	bot:Action_MoveToLocation(step.spot)
+	NoWave.KeepHold(bot)
 	return true
 end
 

@@ -97,7 +97,8 @@ end
 -- creeps that followed the bot in were left by a step out at once. Game 242 t=139-143: Primal Beast
 -- `no-wave-end why=tower`, then `creep-wave act=leave why=slower killSecs=20.8 dieSecs=19.3` with our wave of 4 there;
 -- games 240-241: Puck t=271-274 and t=506-511 (tower), Earthshaker t=283-285 (tower), Primal Beast t=221-225 (tower),
--- Puck t=110 and Bloodseeker t=118-119 (wave-back), all why=slower with kill and death times within 1.4x of each other.
+-- Puck t=110 and Bloodseeker t=118-119 (wave-back): six more, all why=slower with the kill time at most 1.5x the death
+-- time (Primal Beast t=225: 26.9 against 18.2).
 -- KillSecs counts the bot's own hits only, and there our tower or our creeps hit those creeps too, so for AFTER_BACK_SECS
 -- after such an end the "slower" answer is a fight (why=after-back), while the creeps on the bot need at least
 -- AFTER_BACK_MIN_DIE s to kill it and it lost under AFTER_BACK_MAX_LOSS of its max HP since the end. Otherwise it is

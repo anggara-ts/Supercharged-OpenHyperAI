@@ -183,6 +183,12 @@ function X.Wait(bot, spot, kind, offset, direct, farWalk)
 	-- The wait spot (not an lh-prep spot) of a ranged laner within its attack range of our front creep (#386 item 46).
 	local clamp = nil
 	if kind ~= "prep" then
+		-- The no-wave tower hold's last-hit spots are already within reach of their creep (lane_no_wave.lua, #386 item
+		-- 40): no random offset on them.
+		local _, holdNote = NoWave.TowerHold(bot)
+		if holdNote == "lh-tower" or holdNote == "near" then
+			offset = nil
+		end
 		local okClamp, value = pcall(clampRanged, bot, spot, now)
 		if okClamp then
 			clamp = value

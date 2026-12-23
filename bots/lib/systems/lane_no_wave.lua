@@ -621,17 +621,30 @@ end
 
 -- The wait spot at the end of the laning Think while our wave is gone and the bot stands under our tower: its own
 -- place (else the lane front walks it back out to the enemy wave, and the back-off starts again). nil otherwise.
+-- The second value is the hold's note ("near" | "hug" | "lh-tower" | "behind"; nil without a hold): lane_wait_still.lua
+-- gives the last-hit spots (near, lh-tower) no random offset (#386 item 40).
 function X.TowerHold(bot)
 	-- After a back-off reached our tower: by our lane T1 until our next wave is there (Rules.Hold, game 176; the hug
 	-- spot, live game 179).
 	local hold = bot._noWaveHold
 	if hold ~= nil and hold.spot ~= nil and hold.seenAt == DotaTime() then
-		return hold.spot
+		return hold.spot, hold.note
 	end
 	if bot._noWaveTowerAt ~= nil and bot._noWaveTowerAt == DotaTime() then
-		return bot:GetLocation()
+		return bot:GetLocation(), nil
 	end
-	return nil
+	return nil, nil
+end
+
+-- A creep fight or creep-aggro step (lane_aggro_step.lua) gave the order this think, so the laning Think returned before
+-- X.Think: a running tower hold is kept, not dropped as stale after STALE_AFTER s. The fight right after a back-off at
+-- our tower (#386 item 26, LaneCreepWaveRules.AfterBack) runs up to 5 s there; the next X.Think looks at the hold again.
+function X.KeepHold(bot)
+	local hold = bot._noWaveHold
+	local now = DotaTime()
+	if hold ~= nil and now - (hold.seenAt or -999) <= STALE_AFTER then
+		hold.seenAt = now
+	end
 end
 
 return X

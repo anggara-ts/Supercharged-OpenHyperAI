@@ -205,3 +205,17 @@ T.test("creep wave: the no-wave end is noted before its quiet-line return, and c
 	T.ok(step:find("afterBack = WaveRules.AfterBack(bot._noWaveEnd, DotaTime(), Fu.GetHP(bot))", 1, true) ~= nil)
 	T.ok(step:find("creep-wave act=%s why=%s back=%s backSecs=%.1f", 1, true) ~= nil, "creep-wave back= backSecs=")
 end)
+
+T.test(
+	"creep wave: a creep fight or step keeps the no-wave tower hold, and its last-hit spots get no offset",
+	function()
+		local step = T.read("bots/lib/systems/lane_aggro_step.lua")
+		local _, keeps = step:gsub("NoWave%.KeepHold%(bot%)", "")
+		T.eq(keeps, 2, "after the hit-back order and after the step move")
+		local noWave = T.read("bots/lib/systems/lane_no_wave.lua")
+		T.ok(noWave:find("function X.KeepHold(bot)", 1, true) ~= nil, "KeepHold")
+		T.ok(noWave:find("return hold.spot, hold.note", 1, true) ~= nil, "TowerHold gives the hold's note")
+		local still = T.read("bots/lib/systems/lane_wait_still.lua")
+		T.ok(still:find('if holdNote == "lh-tower" or holdNote == "near" then', 1, true) ~= nil, "no offset on them")
+	end
+)
