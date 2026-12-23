@@ -2590,6 +2590,178 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 		bot:Action_AttackMove(target)
 	end
 end
+-- The last stand at our Ancient (#294, bots/lib/systems/last_stand_rules.lua): enemy heroes at it while it is hurt or
+-- both T4s are down (the desire helper's lastStand, stamped in bot._lastStandAt; under 30% HP a bot is not in it).
+-- One plan for the team (the module is shared by the team's bots), kept LastStandRules.PLAN_SECONDS, so every bot
+-- holds or commits together; the front line is measured from the hold spot. The kill read asks our allies' damage
+-- estimates only; nothing is asked of an enemy's spells. Returns the plan, or nil when this bot is not in a last stand.
+-- Log: [SHy-DEFEND] last-stand step= why= (per team, on a change at most every 2s, and every 5s while it lasts).
+Defend._lastStandTeam = { at = -999, latch = {} }
+function Defend.LastStandPlan(bot)
+	local now = DotaTime()
+	if now - (bot._lastStandAt or -999) > 1 then
+		return nil
+	end
+	local team = Defend._lastStandTeam
+	if now >= team.at and now - team.at < LastStandRules.PLAN_SECONDS then
+		return team.plan
+	end
+	team.at = now
+	team.plan = nil
+	local ancient = GetAncient(ourTeam)
+	if ancient == nil or not ancient:IsAlive() then
+		return nil
+	end
+	local ancientLoc = ancient:GetLocation()
+	-- Behind the Ancient, on the fountain side (maintainer, 2026-12-23: "stand behind the ancient so bots can back off
+	-- to fountain faster"); the same spot the base-rim hold walks to.
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(ancientLoc, LastStandRules.HOLD_BEHIND)
+	local allies, alliesNear, alliesAlive = {}, 0, 0
+	for i = 1, #GetTeamPlayers(ourTeam) do
+		local ally = GetTeamMember(i)
+		if ally ~= nil and ally:IsAlive() and not ally:IsIllusion() then
+			alliesAlive = alliesAlive + 1
+			allies[#allies + 1] = ally
+			if GetUnitToLocationDistance(ally, spot) <= LastStandRules.GROUP_RADIUS then
+				alliesNear = alliesNear + 1
+			end
+		end
+	end
+	local units, enemies = {}, {}
+	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(ancientLoc, LastStandRules.ANCIENT_RADIUS)) do
+		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			-- Only allies already in reach of him and able to act (Fu.IsOtherAllyCanKill counts the same way).
+			local damage = 0
+			for _, ally in ipairs(allies) do
+				if
+					GetUnitToUnitDistance(ally, enemy) <= ally:GetAttackRange() + LastStandRules.REACH_EXTRA
+					and not Fu.IsDisabled(ally)
+				then
+					damage = damage
+						+ (
+							ally:GetEstimatedDamageToTarget(true, enemy, LastStandRules.KILL_SECONDS, DAMAGE_TYPE_ALL)
+							or 0
+						)
+				end
+			end
+			units[#units + 1] = enemy
+			enemies[#enemies + 1] = {
+				dist = GetUnitToLocationDistance(enemy, spot),
+				killable = damage >= enemy:GetHealth(),
+			}
+		end
+	end
+	local enemyCount = math.max(#Fu.GetLastSeenEnemiesNearLoc(ancientLoc, LastStandRules.ANCIENT_RADIUS), #enemies)
+	local ancientHp = Fu.GetHP(ancient)
+	local step, why, index = LastStandRules.Plan({
+		enemyCount = enemyCount,
+		enemies = enemies,
+		alliesNear = alliesNear,
+		alliesAlive = alliesAlive,
+		ancientHp = ancientHp,
+	})
+	step, why = LastStandRules.Latch(team.latch, now, step, why)
+	if step == nil then
+		return nil
+	end
+	local plan = {
+		step = step,
+		why = why,
+		target = index ~= nil and units[index] or nil,
+		targetDist = index ~= nil and enemies[index].dist or -1,
+		killable = index ~= nil and enemies[index].killable or false,
+		enemies = enemyCount,
+		near = alliesNear,
+		alive = alliesAlive,
+		spot = spot,
+	}
+	team.plan = plan
+	local key = step .. ":" .. tostring(why)
+	if key ~= team.logKey and now >= (team.logAt or -999) - 3 or now >= (team.logAt or -999) then
+		team.logKey, team.logAt = key, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s last-stand step=%s why=%s enemies=%d near=%d alive=%d target=%s spotDist=%d killable=%s anc=%.2f by=%s",
+				now,
+				ourTeam == TEAM_DIRE and "dire" or "radiant",
+				step,
+				tostring(why),
+				enemyCount,
+				alliesNear,
+				alliesAlive,
+				plan.target ~= nil and (string.gsub(plan.target:GetUnitName(), "npc_dota_hero_", "")) or "-",
+				math.floor(plan.targetDist),
+				tostring(plan.killable),
+				ancientHp,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+			)
+		)
+	end
+	return plan
+end
+-- The hold outbids Valve's attack mode (0.95) while the team is outnumbered at the Ancient and nothing in the front line
+-- can be killed: a lane already reading the last stand (0.85 or more after the base assignment) reads HOLD_DESIRE, so
+-- the defend Think below keeps the bot behind the Ancient. A kill, even numbers or a low Ancient leave today's desire,
+-- and attack mode fights as before. A human's order or ping keeps its own desire.
+function Defend.LastStandHold(bot, lane, desire)
+	if desire < 0.85 or bot._defendWhy == "order" or bot._defendWhy == "ping" then
+		return desire
+	end
+	local plan = Defend.LastStandPlan(bot)
+	if plan == nil or plan.step ~= "gather" and plan.step ~= "chip" then
+		return desire
+	end
+	return math.max(desire, LastStandRules.HOLD_DESIRE)
+end
+-- The last stand's order (#294). gather / chip: hold behind the Ancient and hit the closest enemy hero only when it is in
+-- reach and the bot stands within LEASH of the spot (no walking out to a hero, none past the front line); with no hero
+-- in reach, a lane creep in attack range. commit for a kill: the closest killable front-line enemy. Any other commit
+-- (even numbers, a low Ancient) and no plan: false, today's steps. Returns true when it gave the order.
+function Defend.LastStandStep(bot, lane, info)
+	local plan = Defend.LastStandPlan(bot)
+	if plan == nil or plan.step == nil then
+		return false
+	end
+	-- A human's defend order (#222) keeps its own steps.
+	local order = HumanOrders.ForBot(bot)
+	if order ~= nil and order.kind == "defend" then
+		return false
+	end
+	local spot = plan.spot
+	info.spotLoc, info.spotLane, info.heroes, info.allies = spot, "base", plan.enemies, plan.near
+	local target = plan.target
+	local valid = target ~= nil and Fu.IsValidHero(target) and Fu.CanBeAttacked(target)
+	if plan.step == "commit" then
+		if plan.why == "kill" and valid then
+			DefendStep(bot, lane, "last-stand", "kill", "attack", target, info)
+			return true
+		end
+		return false
+	end
+	local spotDist = GetUnitToLocationDistance(bot, spot)
+	local range = bot:GetAttackRange()
+	if
+		valid
+		and LastStandRules.MayHit(spotDist)
+		and GetUnitToUnitDistance(bot, target) <= range + LastStandRules.REACH_EXTRA
+	then
+		DefendStep(bot, lane, "last-stand", plan.step, "attack", target, info)
+		return true
+	end
+	if spotDist > LastStandRules.AT_SPOT then
+		DefendStep(bot, lane, "last-stand", plan.step, "move", spot, info)
+		return true
+	end
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(1600, range + 100), true) or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			DefendStep(bot, lane, "last-stand", plan.step, "attack", creep, info)
+			return true
+		end
+	end
+	DefendStep(bot, lane, "last-stand", plan.step, "move", spot, info)
+	return true
+end
 local function CreepScore(creep)
 	local score = creep:GetAttackDamage() * creep:GetAttackSpeed() * (1 - Fu.GetHP(creep))
 	local name = creep:GetUnitName() or ""
@@ -2831,178 +3003,6 @@ local function LaneDefendThink(bot, lane, building, info)
 		return DefendStep(bot, lane, "lane-defend", "walk", "move", vectorAdd(defendLocation, offset), info)
 	end
 	return DefendStep(bot, lane, "lane-defend", "hold", "attack-move", vectorAdd(defendLocation, offset), info)
-end
--- The last stand at our Ancient (#294, bots/lib/systems/last_stand_rules.lua): enemy heroes at it while it is hurt or
--- both T4s are down (the desire helper's lastStand, stamped in bot._lastStandAt; under 30% HP a bot is not in it).
--- One plan for the team (the module is shared by the team's bots), kept LastStandRules.PLAN_SECONDS, so every bot
--- holds or commits together; the front line is measured from the hold spot. The kill read asks our allies' damage
--- estimates only; nothing is asked of an enemy's spells. Returns the plan, or nil when this bot is not in a last stand.
--- Log: [SHy-DEFEND] last-stand step= why= (per team, on a change at most every 2s, and every 5s while it lasts).
-Defend._lastStandTeam = { at = -999, latch = {} }
-function Defend.LastStandPlan(bot)
-	local now = DotaTime()
-	if now - (bot._lastStandAt or -999) > 1 then
-		return nil
-	end
-	local team = Defend._lastStandTeam
-	if now >= team.at and now - team.at < LastStandRules.PLAN_SECONDS then
-		return team.plan
-	end
-	team.at = now
-	team.plan = nil
-	local ancient = GetAncient(ourTeam)
-	if ancient == nil or not ancient:IsAlive() then
-		return nil
-	end
-	local ancientLoc = ancient:GetLocation()
-	-- Behind the Ancient, on the fountain side (maintainer, 2026-12-23: "stand behind the ancient so bots can back off
-	-- to fountain faster"); the same spot the base-rim hold walks to.
-	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(ancientLoc, LastStandRules.HOLD_BEHIND)
-	local allies, alliesNear, alliesAlive = {}, 0, 0
-	for i = 1, #GetTeamPlayers(ourTeam) do
-		local ally = GetTeamMember(i)
-		if ally ~= nil and ally:IsAlive() and not ally:IsIllusion() then
-			alliesAlive = alliesAlive + 1
-			allies[#allies + 1] = ally
-			if GetUnitToLocationDistance(ally, spot) <= LastStandRules.GROUP_RADIUS then
-				alliesNear = alliesNear + 1
-			end
-		end
-	end
-	local units, enemies = {}, {}
-	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(ancientLoc, LastStandRules.ANCIENT_RADIUS)) do
-		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
-			-- Only allies already in reach of him and able to act (Fu.IsOtherAllyCanKill counts the same way).
-			local damage = 0
-			for _, ally in ipairs(allies) do
-				if
-					GetUnitToUnitDistance(ally, enemy) <= ally:GetAttackRange() + LastStandRules.REACH_EXTRA
-					and not Fu.IsDisabled(ally)
-				then
-					damage = damage
-						+ (
-							ally:GetEstimatedDamageToTarget(true, enemy, LastStandRules.KILL_SECONDS, DAMAGE_TYPE_ALL)
-							or 0
-						)
-				end
-			end
-			units[#units + 1] = enemy
-			enemies[#enemies + 1] = {
-				dist = GetUnitToLocationDistance(enemy, spot),
-				killable = damage >= enemy:GetHealth(),
-			}
-		end
-	end
-	local enemyCount = math.max(#Fu.GetLastSeenEnemiesNearLoc(ancientLoc, LastStandRules.ANCIENT_RADIUS), #enemies)
-	local ancientHp = Fu.GetHP(ancient)
-	local step, why, index = LastStandRules.Plan({
-		enemyCount = enemyCount,
-		enemies = enemies,
-		alliesNear = alliesNear,
-		alliesAlive = alliesAlive,
-		ancientHp = ancientHp,
-	})
-	step, why = LastStandRules.Latch(team.latch, now, step, why)
-	if step == nil then
-		return nil
-	end
-	local plan = {
-		step = step,
-		why = why,
-		target = index ~= nil and units[index] or nil,
-		targetDist = index ~= nil and enemies[index].dist or -1,
-		killable = index ~= nil and enemies[index].killable or false,
-		enemies = enemyCount,
-		near = alliesNear,
-		alive = alliesAlive,
-		spot = spot,
-	}
-	team.plan = plan
-	local key = step .. ":" .. tostring(why)
-	if key ~= team.logKey and now >= (team.logAt or -999) - 3 or now >= (team.logAt or -999) then
-		team.logKey, team.logAt = key, now + 5
-		pcall(
-			print,
-			string.format(
-				"[SHy-DEFEND] t=%.0f %s last-stand step=%s why=%s enemies=%d near=%d alive=%d target=%s spotDist=%d killable=%s anc=%.2f by=%s",
-				now,
-				ourTeam == TEAM_DIRE and "dire" or "radiant",
-				step,
-				tostring(why),
-				enemyCount,
-				alliesNear,
-				alliesAlive,
-				plan.target ~= nil and (string.gsub(plan.target:GetUnitName(), "npc_dota_hero_", "")) or "-",
-				math.floor(plan.targetDist),
-				tostring(plan.killable),
-				ancientHp,
-				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
-			)
-		)
-	end
-	return plan
-end
--- The hold outbids Valve's attack mode (0.95) while the team is outnumbered at the Ancient and nothing in the front line
--- can be killed: a lane already reading the last stand (0.85 or more after the base assignment) reads HOLD_DESIRE, so
--- the defend Think below keeps the bot behind the Ancient. A kill, even numbers or a low Ancient leave today's desire,
--- and attack mode fights as before. A human's order or ping keeps its own desire.
-function Defend.LastStandHold(bot, lane, desire)
-	if desire < 0.85 or bot._defendWhy == "order" or bot._defendWhy == "ping" then
-		return desire
-	end
-	local plan = Defend.LastStandPlan(bot)
-	if plan == nil or plan.step ~= "gather" and plan.step ~= "chip" then
-		return desire
-	end
-	return math.max(desire, LastStandRules.HOLD_DESIRE)
-end
--- The last stand's order (#294). gather / chip: hold behind the Ancient and hit the closest enemy hero only when it is in
--- reach and the bot stands within LEASH of the spot (no walking out to a hero, none past the front line); with no hero
--- in reach, a lane creep in attack range. commit for a kill: the closest killable front-line enemy. Any other commit
--- (even numbers, a low Ancient) and no plan: false, today's steps. Returns true when it gave the order.
-function Defend.LastStandStep(bot, lane, info)
-	local plan = Defend.LastStandPlan(bot)
-	if plan == nil or plan.step == nil then
-		return false
-	end
-	-- A human's defend order (#222) keeps its own steps.
-	local order = HumanOrders.ForBot(bot)
-	if order ~= nil and order.kind == "defend" then
-		return false
-	end
-	local spot = plan.spot
-	info.spotLoc, info.spotLane, info.heroes, info.allies = spot, "base", plan.enemies, plan.near
-	local target = plan.target
-	local valid = target ~= nil and Fu.IsValidHero(target) and Fu.CanBeAttacked(target)
-	if plan.step == "commit" then
-		if plan.why == "kill" and valid then
-			DefendStep(bot, lane, "last-stand", "kill", "attack", target, info)
-			return true
-		end
-		return false
-	end
-	local spotDist = GetUnitToLocationDistance(bot, spot)
-	local range = bot:GetAttackRange()
-	if
-		valid
-		and LastStandRules.MayHit(spotDist)
-		and GetUnitToUnitDistance(bot, target) <= range + LastStandRules.REACH_EXTRA
-	then
-		DefendStep(bot, lane, "last-stand", plan.step, "attack", target, info)
-		return true
-	end
-	if spotDist > LastStandRules.AT_SPOT then
-		DefendStep(bot, lane, "last-stand", plan.step, "move", spot, info)
-		return true
-	end
-	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(1600, range + 100), true) or {}) do
-		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
-			DefendStep(bot, lane, "last-stand", plan.step, "attack", creep, info)
-			return true
-		end
-	end
-	DefendStep(bot, lane, "last-stand", plan.step, "move", spot, info)
-	return true
 end
 function Defend.DefendThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
