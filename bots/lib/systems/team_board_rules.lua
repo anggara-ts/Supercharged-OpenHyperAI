@@ -111,6 +111,20 @@ TeamBoardRules.DEFICIT_MAX = 1
 -- unverified; a TP is faster and is not covered). It feeds only the power read (EnemyPower, Against), not the head
 -- count, the MIN_ENEMIES gate or the far hold.
 TeamBoardRules.REACH_SPEED = 350
+-- Game 242 diagnostics (log only, no call reads them; map-scale choices of the fix plan, not game data):
+--   HOLD_NEAR: a hero within this of its own hold point (team_board.lua HoldSpot) waits there; HoldOut counts those the
+--     spot count leaves out (farther than PRESENT_RADIUS from the tower: the far spot, 1500 behind it with a 150 spread,
+--     is 1350-1650 out).
+--   HOLD_ALLY_*: the hold-ally-hit line (HitAlly): an allied hero under HOLD_ALLY_HP HP within HOLD_ALLY_DIST of a bot on
+--     a hold step that an enemy hero hit in the last HOLD_ALLY_HIT s; the holder looks at most every HOLD_ALLY_SCAN s and
+--     prints at most every HOLD_ALLY_LOG_EVERY s; enemies= / allies= count the heroes within HOLD_ALLY_NEAR of the ally.
+TeamBoardRules.HOLD_NEAR = 600
+TeamBoardRules.HOLD_ALLY_HP = 0.5
+TeamBoardRules.HOLD_ALLY_DIST = 700
+TeamBoardRules.HOLD_ALLY_HIT = 1
+TeamBoardRules.HOLD_ALLY_SCAN = 0.5
+TeamBoardRules.HOLD_ALLY_LOG_EVERY = 5
+TeamBoardRules.HOLD_ALLY_NEAR = 1200
 
 -- Spells that start a fight, from the hero files' ability names (checked in the 2026-12-11 game data,
 -- scripts/npc/heroes/npc_dota_hero_<name>.txt). Blast Off is techies_suicide. Any castable ultimate that targets enemies
@@ -602,6 +616,52 @@ function TeamBoardRules.FarHold(state, why, s)
 		return true, "override"
 	end
 	return false, nil
+end
+
+-- How many of ours wait at their hold point but outside the spot count (the hold-spot line's hold_out=, game 242;
+-- measured, not added to present): members = { { alive, towerDist, holdDist }, ... }, towerDist the distance to the
+-- tower, holdDist to the hero's own hold point. Game 242 t=811-816, Radiant mid T1 (the tower at -1234,-1232: `[SHy-PUSH]
+-- hit-target ... to=-1234,-1232` with dist= the distance to it): all five on the far hold, three of them 1625-1720 from
+-- the tower (`[SHy-STUCK]` at=), and the line read present=2-3. Counting them would not have changed that call: it held
+-- far on the power read (t=748-785) and then on the falling-T1 override against 4-5 (t=786-835; t=812 `present=3
+-- need=3 far=override`).
+function TeamBoardRules.HoldOut(members)
+	local count = 0
+	for _, member in ipairs(members or {}) do
+		if
+			member.alive ~= false
+			and (member.towerDist or 0) > TeamBoardRules.PRESENT_RADIUS
+			and (member.holdDist or math.huge) <= TeamBoardRules.HOLD_NEAR
+		then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Is a defend step a wait at a hold spot (the hold-ally-hit line)? The board's lane-hold (hold, chip without a chip
+-- order, ready-check and a go's wait) and the defend forecast's forecast-hold (#388; its build only).
+function TeamBoardRules.IsHoldStep(step)
+	return step == "lane-hold" or step == "forecast-hold"
+end
+
+-- The ally a holder's hold-ally-hit line names: candidates = { { hp, dist, hit }, ... } (dist from the holder, hit: an
+-- enemy hero damaged it in the last HOLD_ALLY_HIT s). The lowest HP of those under HOLD_ALLY_HP, within HOLD_ALLY_DIST
+-- and hit; nil when none. Game 242 t=758: Puck at 0.19 died ~300 from Bloodseeker and Primal Beast on the forecast's
+-- hold at mid (`forecast-hold why=hold-only`), with only Death Prophet near him (`[SHy-DEATH] ... enemies=1`).
+function TeamBoardRules.HitAlly(candidates)
+	local best = nil
+	for _, candidate in ipairs(candidates or {}) do
+		if
+			candidate.hit == true
+			and (candidate.hp or 1) < TeamBoardRules.HOLD_ALLY_HP
+			and (candidate.dist or math.huge) <= TeamBoardRules.HOLD_ALLY_DIST
+			and (best == nil or candidate.hp < best.hp)
+		then
+			best = candidate
+		end
+	end
+	return best
 end
 
 -- Does a go at a spot hold for a bot this far from it (dist), so the go's step comes before the defend forecast's

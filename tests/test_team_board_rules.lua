@@ -1240,3 +1240,178 @@ T.test("team board rules: OpenerCastNow reads the cast point and the first secon
 	local src = T.read("bots/lib/systems/team_board.lua")
 	T.ok(src:find("openerCast = openerCast,", 1, true) ~= nil, "the read passes it to Step")
 end)
+
+-- Game 242, 12:29-13:55, Radiant mid T1 (the tower at -1234,-1232: `[SHy-PUSH] hit-target ... to=-1234,-1232`). All five
+-- waited at the far hold spot and the hold-spot line read present=2-3: three of them stood 1625-1720 from the tower
+-- (`[SHy-STUCK]` t=811-816), outside the 1600 spot count. The count is measured (hold_out=), not changed: counted in,
+-- the call still held far (the falling-T1 override against 4-5 from t=786).
+T.test("team board rules: HoldOut counts ours at their hold point past 1600 (game 242 t=811-816)", function()
+	local R = rules()
+	-- Puck 1445, Bloodseeker 1380, Primal Beast 1625, Techies 1710, Io 1720 from the tower, each near its hold point.
+	local members = {
+		{ towerDist = 1445, holdDist = 120 },
+		{ towerDist = 1380, holdDist = 40 },
+		{ towerDist = 1625, holdDist = 90 },
+		{ towerDist = 1710, holdDist = 150 },
+		{ towerDist = 1720, holdDist = 200 },
+	}
+	T.eq(R.HoldOut(members), 3)
+	local entries = {}
+	for i, member in ipairs(members) do
+		entries[i] = { alive = true, dist = member.towerDist }
+	end
+	T.eq((R.Count(entries)), 2, "the spot count leaves the three out")
+	T.eq(R.HoldOut({ { towerDist = 1800, holdDist = 900 } }), 0, "on its way, not at its hold point")
+	T.eq(R.HoldOut({ { towerDist = 1800, holdDist = 100, alive = false } }), 0, "dead")
+	T.eq(R.HoldOut(nil), 0)
+end)
+
+T.test("team board rules: counted in, the game 242 t=812 hold stays far (the falling-T1 override)", function()
+	local R = rules()
+	-- t=812: tower at 0.22, four enemies (three in sight), all five of ours there instead of the three counted.
+	local s = {
+		need = 3,
+		present = 5,
+		ready = 0,
+		power = "for",
+		enemies = 4,
+		seen = 3,
+		tier = 1,
+		towerHp = 0.22,
+		inTower = 0,
+	}
+	local call = R.Step(nil, s, 812)
+	T.eq(call.state, "hold")
+	T.eq(call.why, "tower-falling-outnumbered")
+	local far, why = R.FarHold(call.state, call.why, s)
+	T.ok(far, "far")
+	T.eq(why, "override")
+end)
+
+T.test("team board rules: the hold-ally-hit pick, a hit ally under half HP within 700 (game 242 t=758)", function()
+	local R = rules()
+	T.ok(R.IsHoldStep("lane-hold"))
+	T.ok(R.IsHoldStep("forecast-hold"))
+	T.eq(R.IsHoldStep("lane-fight"), false)
+	T.eq(R.IsHoldStep("lane-chip"), false)
+	T.eq(R.IsHoldStep(nil), false)
+	local puck = { name = "puck", hp = 0.19, dist = 300, hit = true }
+	local pick = R.HitAlly({
+		{ name = "wisp", hp = 0.9, dist = 200, hit = true },
+		puck,
+		{ name = "techies", hp = 0.1, dist = 900, hit = true },
+		{ name = "primal_beast", hp = 0.3, dist = 100, hit = false },
+		{ name = "bloodseeker", hp = 0.4, dist = 650, hit = true },
+	})
+	T.eq(pick, puck, "the lowest HP of the hit ones in reach")
+	T.eq(R.HitAlly({ { hp = 0.5, dist = 100, hit = true } }), nil, "half HP is not under half")
+	T.eq(R.HitAlly(nil), nil)
+end)
+
+local function countMatch(pattern)
+	local count = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, pattern) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+local function shortName(unit)
+	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+T.test("team board: a holder prints hold-ally-hit for a hit ally next to it, throttled (game 242 t=758)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 758 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	-- Primal Beast on the forecast hold, Puck at 0.19 HP ~300 from him, hit by Death Prophet (the first Dire hero here).
+	at(bot, -2224, -1940)
+	local puck, killer = ours[2], theirs[1]
+	at(puck, -1932, -1883)
+	puck._hp = 0.19 * puck._maxHp
+	puck.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	puck.WasRecentlyDamagedByHero = function(_, enemy)
+		return enemy == killer
+	end
+	at(killer, -1700, -1700)
+	for i = 3, 5 do
+		at(ours[i], -6000 + 100 * i, -6000)
+	end
+	for i = 2, 5 do
+		at(theirs[i], 5000, 5000 + 100 * i)
+	end
+	B.NoteHoldAllyHit(bot, "lane-fight", "board", 758)
+	T.eq(countMatch("hold%-ally%-hit"), 0, "not on a fight step")
+	B.NoteHoldAllyHit(bot, "forecast-hold", "hold-only", 758)
+	local line = printedMatch("hold%-ally%-hit")
+	T.ok(line ~= nil, "the line")
+	local want = "step=forecast-hold why=hold-only ally="
+		.. shortName(puck)
+		.. " allyHp=0.19 enemy="
+		.. shortName(killer)
+		.. " src=hit dist=297 enemies=1 allies=1"
+	T.ok(line ~= nil and string.find(line, want, 1, true) ~= nil, tostring(line))
+	B.NoteHoldAllyHit(bot, "lane-hold", "board-hold", 760)
+	T.eq(countMatch("hold%-ally%-hit"), 1, "at most every 5 s per holder")
+	B.NoteHoldAllyHit(bot, "lane-hold", "board-hold", 763.1)
+	T.eq(countMatch("hold%-ally%-hit"), 2, "again after 5 s")
+	-- An ally at full HP, or one nobody hit, is not named.
+	puck._hp = puck._maxHp
+	B.NoteHoldAllyHit(bot, "lane-hold", "board-hold", 769)
+	T.eq(countMatch("hold%-ally%-hit"), 2, "full HP")
+end)
+
+T.test("team board: the hold-spot line counts ours at the far spot outside the 1600 count (game 242)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", team = TEAM_RADIANT, time = 812 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	bot.GetAttackRange = function()
+		return 400
+	end
+	at(bot, TOP_T2.x, TOP_T2.y - 400)
+	at(ours[2], TOP_T2.x + 100, TOP_T2.y - 600)
+	at(ours[3], TOP_T2.x - 100, TOP_T2.y - 600)
+	-- Ours[4] waits 250 past the far spot's centre (1500 behind the tower): ~1750 out, within 400 of its own hold point.
+	local base = Fu.AdjustLocationWithOffsetTowardsFountain(Vector(TOP_T2.x, TOP_T2.y, 0), B.FAR_HOLD_BEHIND)
+	local dx, dy = base.x - TOP_T2.x, base.y - TOP_T2.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	at(ours[4], base.x + dx / len * 250, base.y + dy / len * 250)
+	at(ours[5], 5000, 5200)
+	local enemies = {}
+	for i = 1, 4 do
+		at(theirs[i], TOP_T2.x - 300 + 150 * i, TOP_T2.y + 300)
+		theirs[i].GetRawOffensivePower = function()
+			return 100000
+		end
+		theirs[i].GetAttackDamage = function()
+			return 500
+		end
+		theirs[i].GetAttackSpeed = function()
+			return 2
+		end
+		enemies[i] = theirs[i]
+	end
+	local function stepFn() end
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, { tier = 2 }, stepFn))
+	local line = printedMatch("hold%-spot spot=top2")
+	T.ok(line ~= nil, "the hold-spot line")
+	T.ok(line ~= nil and string.find(line, "hold_behind=1500 far=power", 1, true) ~= nil, tostring(line))
+	T.ok(
+		line ~= nil and string.find(line, "present=3 ", 1, true) ~= nil,
+		"the three near the tower: " .. tostring(line)
+	)
+	T.ok(
+		line ~= nil and string.find(line, " hold_out=1", 1, true) ~= nil,
+		"the one at the far spot: " .. tostring(line)
+	)
+end)
