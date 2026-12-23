@@ -2316,14 +2316,40 @@ function DefendLaneRules.HgZoneMode(insideAt, nearAt, now)
 	end
 	return "sweep", "no-heroes"
 end
+-- A zone state lasts at least HG_STATE_MIN from the switch into it before the zone steps down (heroes -> lanes or sweep,
+-- lanes -> sweep); a step up (sweep -> lanes -> heroes) is at once (#294 item 40, night 12-23 fix). Game 242: Radiant
+-- had 36 hg-zone switches, 7 of them a step down within 10s of the switch before (t=1810 lanes, 1817 sweep, 1819 lanes,
+-- 1829 sweep; 2557 lanes, 2559 sweep; 2330 heroes, 2340 sweep; 2589 heroes, 2598 sweep; 2810 lanes, 2817 sweep).
+-- HgZoneMode's latch runs from the last sighting, which can be older than the switch (2598: a sighting 1s old at
+-- 2589), and a hero seen near for a moment after the heroes state ended started a second latch. HG_STATE_MIN is
+-- HG_HERO_LATCH plus a 2s margin (one read a second, game times printed rounded), a choice.
+DefendLaneRules.HG_STATE_MIN = 12
+DefendLaneRules.HG_STATE_RANK = { sweep = 0, lanes = 1, heroes = 2 }
+--   mode / why  HgZoneMode's read; current / at  the state the team is in and since when (nil: none yet)
+-- Returns the state to use, its why ("hold" while a step down waits) and, while it waits, { want = the state the read
+-- asks for, left = seconds until it may step down }.
+function DefendLaneRules.HgZoneHold(mode, why, current, at, now)
+	local rank = DefendLaneRules.HG_STATE_RANK
+	if current == nil or at == nil or mode == current or (rank[mode] or 0) > (rank[current] or 0) then
+		return mode, why, nil
+	end
+	local held = now - at
+	if held >= 0 and held < DefendLaneRules.HG_STATE_MIN then
+		return current, "hold", { want = mode, left = DefendLaneRules.HG_STATE_MIN - held }
+	end
+	return mode, why, nil
+end
 -- The team's zone read, once a second (defend.lua BaseAssignment): the enemy heroes' sightings, kept in memo so the
 -- latches outlive the sighting that started them (the engine keeps only each hero's latest sighting: a hero seen inside,
 -- then at the T3 front a second later, must still hold the heroes state).
 --   sightings  list of { x, y, age } (age: seconds since seen)
---   memo       { insideAt, nearAt, point } kept by the caller between reads (updated in place)
+--   memo       { insideAt, nearAt, point, mode, at } kept by the caller between reads (updated in place; mode / at: the
+--              team's state and since when, HgZoneHold)
 -- Returns the state, why, and { heroes = fresh sightings inside, near = fresh sightings in or near the zone, point =
 -- the heroes state's threat point: the centre of the fresh sightings inside, else of those at a T3 front, else the
--- last inside centre; nil outside the heroes state }. Fresh: seen within HG_HERO_LATCH.
+-- last inside centre; nil outside the heroes state; switched = true on a switch, with from = the state before (nil: the
+-- first read), since = its seconds (nil: none) and dir = "up" | "down" | "first"; hold = HgZoneHold's wait (nil: none) }.
+-- Fresh: seen within HG_HERO_LATCH.
 function DefendLaneRules.HgZoneRead(zone, sightings, memo, now)
 	local inside, front, near = { n = 0, x = 0, y = 0 }, { n = 0, x = 0, y = 0 }, 0
 	for _, s in ipairs(sightings or {}) do
@@ -2345,7 +2371,15 @@ function DefendLaneRules.HgZoneRead(zone, sightings, memo, now)
 	if inside.n > 0 then
 		memo.point = { x = inside.x / inside.n, y = inside.y / inside.n }
 	end
-	local mode, why = DefendLaneRules.HgZoneMode(memo.insideAt, memo.nearAt, now)
+	local rawMode, rawWhy = DefendLaneRules.HgZoneMode(memo.insideAt, memo.nearAt, now)
+	local mode, why, hold = DefendLaneRules.HgZoneHold(rawMode, rawWhy, memo.mode, memo.at, now)
+	local switch = { switched = memo.mode ~= mode, from = memo.mode, hold = hold }
+	if switch.switched then
+		local rank = DefendLaneRules.HG_STATE_RANK
+		switch.since = memo.at ~= nil and now - memo.at or nil
+		switch.dir = memo.mode == nil and "first" or ((rank[mode] or 0) > (rank[memo.mode] or 0) and "up" or "down")
+		memo.mode, memo.at = mode, now
+	end
 	local point = nil
 	if mode == "heroes" then
 		if inside.n > 0 then
@@ -2356,7 +2390,8 @@ function DefendLaneRules.HgZoneRead(zone, sightings, memo, now)
 			point = memo.point
 		end
 	end
-	return mode, why, { heroes = inside.n, near = near, point = point }
+	switch.heroes, switch.near, switch.point = inside.n, near, point
+	return mode, why, switch
 end
 -- The creep a zone defender hits: the nearest, except that a priority creep (siege / mega, or one hitting the Ancient)
 -- up to HG_SIEGE_PICK further wins. The last pick is kept HG_TARGET_LATCH seconds while it is still a candidate (alive,

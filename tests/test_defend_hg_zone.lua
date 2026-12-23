@@ -178,16 +178,93 @@ T.test(
 		T.near(info.point.x, front.x, 1, "the threat point follows him to the T3 front")
 		T.eq((read(hero(300), 21.9)), "heroes", "9.9s after the last inside sighting")
 		T.eq((read(hero(300), 22)), "lanes", "10s: back to the lane rims")
-		-- He walks out of the zone (out of sight down the lane) at t=22: the lanes state holds 10s, then the sweep.
+		-- He walks out of the zone (out of sight down the lane) at t=22: the lanes latch runs out 10s after his last
+		-- sighting near (t=32), and the lanes state, entered at t=22, holds HG_STATE_MIN (12s) from its switch: sweep
+		-- at t=34 (#294 item 40, night 12-23 fix).
 		T.eq((read(hero(4000), 23)), "lanes")
 		T.eq((read(hero(4000, 9.9), 31.9)), "lanes")
 		mode, why, info = read(hero(4000, 10), 32)
+		T.eq(mode, "lanes", "the latch ran out, the state's own hold did not")
+		T.eq(why, "hold")
+		T.eq(info.hold and info.hold.want, "sweep", "the read asks for the sweep")
+		T.near(info.hold and info.hold.left or -1, 2, 0.01, "2s left")
+		T.eq((read(hero(4000, 10), 33.9)), "lanes")
+		mode, why, info = read(hero(4000, 10), 34)
 		T.eq(mode, "sweep")
 		T.eq(why, "no-heroes")
 		T.eq(info.point, nil, "no threat point outside the heroes state")
-		-- Three switches over 32s, none within 10s of the one before (lanes -> heroes t=8, -> lanes t=22, -> sweep t=32).
+		T.eq(info.switched, true)
+		T.eq(info.dir, "down")
+		T.near(info.since, 12, 0.01, "since= the lanes state's switch")
+		-- Three switches over 34s, none within 12s of the one before (lanes -> heroes t=8, -> lanes t=22, -> sweep t=34).
 		local _, lanesWhy = R.HgZoneMode(nil, 0, 0)
 		T.eq(lanesWhy, "hero-near")
+	end
+)
+
+T.test(
+	"hg zone: game 242, a state steps down only 12s after its switch, a step up is at once (#294 item 40)",
+	function()
+		local R = rules()
+		-- Radiant's logged switches (`hg-zone mode= from= since=`) as the raw read, one read a second; each episode starts
+		-- in the state the line's from= / since= name. The latch ran from the last sighting, so a state could end 2-9s
+		-- after its switch (1817: lanes 7s, 1819: sweep 2s, 2559: lanes 2s, 2598: heroes 9s, 2817: lanes 6s).
+		local function replay(start, startAt, raw, from, to)
+			local current, at, switches = start, startAt, {}
+			for now = from, to do
+				local want = "sweep"
+				for _, r in ipairs(raw) do
+					if now >= r[1] then
+						want = r[2]
+					end
+				end
+				local mode = R.HgZoneHold(want, "read", current, at, now)
+				if mode ~= current then
+					switches[#switches + 1] = string.format("%d %s", now, mode)
+					current, at = mode, now
+				end
+			end
+			return table.concat(switches, ", ")
+		end
+		local episode1 =
+			{ { 1785, "heroes" }, { 1810, "lanes" }, { 1817, "sweep" }, { 1819, "lanes" }, { 1829, "sweep" } }
+		T.eq(
+			replay("heroes", 1785, episode1, 1786, 1845),
+			"1810 lanes, 1829 sweep",
+			"t=1810-1829: four switches, now two"
+		)
+		T.eq(
+			replay("sweep", 2287, { { 2330, "heroes" }, { 2340, "sweep" } }, 2288, 2360),
+			"2330 heroes, 2342 sweep",
+			"t=2330: up at once, down 12s later"
+		)
+		T.eq(
+			replay("heroes", 2526, { { 2526, "heroes" }, { 2557, "lanes" }, { 2559, "sweep" } }, 2527, 2588),
+			"2557 lanes, 2569 sweep"
+		)
+		T.eq(
+			replay("sweep", 2559, { { 2589, "heroes" }, { 2598, "sweep" } }, 2560, 2620),
+			"2589 heroes, 2601 sweep",
+			"t=2598 was 9s"
+		)
+		T.eq(
+			replay("heroes", 2765, { { 2765, "heroes" }, { 2810, "lanes" }, { 2817, "sweep" } }, 2766, 2840),
+			"2810 lanes, 2822 sweep"
+		)
+		-- A step up inside the hold: at once (lanes -> heroes 3s after the switch), and the heroes state then holds 12s.
+		T.eq(
+			replay("sweep", 0, { { 10, "lanes" }, { 13, "heroes" }, { 15, "sweep" } }, 1, 40),
+			"10 lanes, 13 heroes, 25 sweep"
+		)
+		-- The rule's answer while it holds, and no hold for the first read or the same state.
+		local mode, why, hold = R.HgZoneHold("sweep", "no-heroes", "lanes", 100, 105)
+		T.eq(mode, "lanes")
+		T.eq(why, "hold")
+		T.eq(hold.want, "sweep")
+		T.near(hold.left, R.HG_STATE_MIN - 5, 0.01)
+		T.eq(select(3, R.HgZoneHold("sweep", "no-heroes", nil, nil, 105)), nil)
+		T.eq((R.HgZoneHold("heroes", "hero-inside", "lanes", 100, 101)), "heroes", "up at once")
+		T.eq((R.HgZoneHold("sweep", "no-heroes", "heroes", 100, 112)), "sweep", "12s: down")
 	end
 )
 

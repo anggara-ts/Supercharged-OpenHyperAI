@@ -1121,23 +1121,46 @@ local function BaseAssignment()
 		end
 	end
 	hg.creeps = #hg.list
-	if hgMemo.mode ~= hg.mode then
+	-- HgZoneRead keeps the team's state and its start in hgMemo.mode / hgMemo.at: a step down waits HG_STATE_MIN from
+	-- the switch (#294 item 40, night 12-23 fix). dir= up / down / first; hg-zone-hold once per state and wanted state.
+	if zoneRead.switched then
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s hg-zone mode=%s from=%s why=%s since=%.0f heroes=%d near=%d creeps=%d",
+				"[SHy-DEFEND] t=%.0f %s hg-zone mode=%s from=%s dir=%s why=%s since=%.0f heroes=%d near=%d creeps=%d",
 				now,
 				ourTeam == TEAM_DIRE and "dire" or "radiant",
 				hg.mode,
-				tostring(hgMemo.mode or "-"),
+				tostring(zoneRead.from or "-"),
+				zoneRead.dir or "-",
 				hg.why,
-				hgMemo.at ~= nil and now - hgMemo.at or -1,
+				zoneRead.since or -1,
 				hg.heroes,
 				hg.near,
 				hg.creeps
 			)
 		)
-		hgMemo.mode, hgMemo.at = hg.mode, now
+	end
+	if zoneRead.hold ~= nil then
+		local holdKey = string.format("%.1f-%s", hgMemo.at or -1, zoneRead.hold.want)
+		if hgMemo.holdLog ~= holdKey then
+			hgMemo.holdLog = holdKey
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s hg-zone-hold mode=%s want=%s held=%.0f left=%.0f heroes=%d near=%d creeps=%d",
+					now,
+					ourTeam == TEAM_DIRE and "dire" or "radiant",
+					hg.mode,
+					zoneRead.hold.want,
+					DefendLaneRules.HG_STATE_MIN - zoneRead.hold.left,
+					zoneRead.hold.left,
+					hg.heroes,
+					hg.near,
+					hg.creeps
+				)
+			)
+		end
 	end
 	baseAssign.hg = hg
 	-- The nearest zone creep's distance to a point (nil: no zone creep).
