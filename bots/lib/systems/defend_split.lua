@@ -1,18 +1,25 @@
 -- Split defence while the team pushes or takes Roshan (#294, maintainer decisions 2026-12-23; the rules and their
 -- reasons are in bots/lib/systems/defend_split_rules.lua, tested in tests/test_defend_split_rules.lua).
 --
---   DefendSplit.TeamRead(team)          once a second per team: each lane's threat (hero push, covered creeps, open
---                                       creeps), the base creeps' cover, enemy heroes at our base rims, Roshan's HP
---   DefendSplit.DefendDesire(threshold) the team defend desire without the covered creep-only lanes, and whether the
---                                       base creeps are covered (the strength push and the Roshan window read these)
---   DefendSplit.Defenders(team)         who is assigned to defend: { { id, name, lane, kind = "rim" | "claim" } }
---   DefendSplit.DefenderOf(bot)         this bot's creep-only rim and its defend desire (nil: not a split defender)
+--   DefendSplit.TeamRead(team)          once a second per team: each lane's threat (hero push, covered creeps, sent,
+--                                       open creeps), the base creeps' cover, enemy heroes at our base rims, Roshan's HP;
+--                                       sends one bot to each open creep-only T1 / T2 lane while the team pushes or takes
+--                                       Roshan (game 242), and keeps it there until the wave is gone
+--   DefendSplit.DefendDesire(threshold, team, openGoesOn)
+--                                       the team defend desire without the covered and sent creep-only lanes (and, with
+--                                       openGoesOn, the open T1 / T2 ones), and whether the base creeps are covered (the
+--                                       strength push and the Roshan window read these)
+--   DefendSplit.Defenders(team)         who is assigned to defend: { { id, name, lane, kind = "rim" | "claim" | "send" } }
+--   DefendSplit.DefenderOf(bot)         this bot's creep-only rim or sent lane and its defend desire (nil: not a split
+--                                       defender)
+--   DefendSplit.SendOf(bot)             the open lane this bot was sent to (nil: none)
+--   DefendSplit.SendDesire(bot, l, d)   the sent bot's defend desire on its lane (defend.lua wraps the defend modes)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
 --   DefendSplit.RoshanYield(bot, alive) the Roshan mode yields for a split defender, and drops for enemy heroes at our base
 --   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (not wired yet: #346 / #394 own that loop)
 --   DefendSplit.Eta(unit, loc)          seconds to loc, walk or TP (ObjectiveTravel.Best), cached 1s per unit
--- Logs: [SHy-DEFEND] split-read (on change), split-eta (PickDist only), [SHy-PUSH] push-yield
--- why=split-defend, [SHy-ROSH] split-yield, [SHy-ROSH] base-drop / base-keep.
+-- Logs: [SHy-DEFEND] split-read (on change), split-open-send / split-open-none / split-open-release, split-eta
+-- (PickDist only), [SHy-PUSH] push-yield why=split-defend, [SHy-ROSH] split-yield, [SHy-ROSH] base-drop / base-keep.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_split_rules")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
@@ -47,10 +54,85 @@ end
 local function TeamState(team)
 	local state = states[team]
 	if state == nil then
-		state = { at = -999, read = nil, logKey = nil, logAt = -999, roshSamples = {}, buildingSamples = {} }
+		state = {
+			at = -999,
+			read = nil,
+			logKey = nil,
+			logAt = -999,
+			roshSamples = {},
+			buildingSamples = {},
+			-- The open-lane sends (game 242): { [lane] = { id, unit, name, at, eta, how, ... } }, the bots released by
+			-- the time limit { [lane] = { [player id] = until } }, and the nobody-to-send log's throttle per lane.
+			sends = {},
+			sendSkip = {},
+			noneLog = {},
+		}
 		states[team] = state
 	end
 	return state
+end
+
+-- Is this allied bot in the team's push group: in a push mode, or raised into a group push in the last 2s (the strength
+-- push's join, bot._strengthPushAt; #87's advantage windows and group pushes, bot._groupPushJoin)? The wave watch's own
+-- test (wave_watch.lua InPushGroup, a chunk local there).
+local PUSH_MODES = nil
+local function InPushGroup(unit, now)
+	PUSH_MODES = PUSH_MODES
+		or { [BOT_MODE_PUSH_TOWER_TOP] = true, [BOT_MODE_PUSH_TOWER_MID] = true, [BOT_MODE_PUSH_TOWER_BOT] = true }
+	if PUSH_MODES[unit:GetActiveMode()] then
+		return true
+	end
+	if now - (unit._strengthPushAt or -999) <= 2 then
+		return true
+	end
+	local join = unit._groupPushJoin
+	return join ~= nil and now - (join.at or -999) <= 2
+end
+
+local DEFEND_MODE_LANES = nil
+local function DefendModeLane(mode)
+	DEFEND_MODE_LANES = DEFEND_MODE_LANES
+		or {
+			[BOT_MODE_DEFEND_TOWER_TOP] = LANE_TOP or 1,
+			[BOT_MODE_DEFEND_TOWER_MID] = LANE_MID or 2,
+			[BOT_MODE_DEFEND_TOWER_BOT] = LANE_BOT or 3,
+		}
+	return DEFEND_MODE_LANES[mode]
+end
+
+-- Our living heroes (no illusion, no Meepo clone) with what the open-lane send reads, and how many of our bots are in
+-- the push group and in the Roshan mode.
+local function TeamMembers(team, now)
+	local list, pushGroup, inRoshan = {}, 0, 0
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and not Fu.IsMeepoClone(member)
+		then
+			local mode = member:GetActiveMode()
+			local isBot = member:IsBot()
+			local inPush = InPushGroup(member, now)
+			if isBot and inPush then
+				pushGroup = pushGroup + 1
+			end
+			if isBot and mode == BOT_MODE_ROSHAN then
+				inRoshan = inRoshan + 1
+			end
+			list[#list + 1] = {
+				unit = member,
+				id = member:GetPlayerID(),
+				name = ShortName(member),
+				bot = isBot,
+				inPush = inPush,
+				mode = mode,
+			}
+		end
+	end
+	return list, pushGroup, inRoshan
 end
 
 -- Alive enemy heroes last seen within radius of any of the points, no longer than HERO_SEEN_SECONDS ago (last-seen data
@@ -193,6 +275,201 @@ local function ReadRoshan(state, now)
 	state.roshRate = Rules.LossRate(state.roshSamples, now, 5, 2)
 end
 
+-- The open-lane send (#294, game 242; Rules.PickSender / KeepSender): [SHy-DEFEND] split-open-send and
+-- split-open-release on the event, split-open-none (nobody to send: the push goes on) per lane on a change of the
+-- reasons at most every 5s, and every 15s while they stay.
+local function TowerHp(entry)
+	local building = entry.building
+	if building == nil or building:IsNull() or not building:IsAlive() then
+		return nil
+	end
+	return building:GetHealth() / math.max(1, building:GetMaxHealth())
+end
+local function HpText(hp)
+	return hp ~= nil and string.format("%.2f", hp) or "-"
+end
+local function LogSend(team, entry, send, cands, busyWhy, now)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s split-open-send lane=%s bot=%s eta=%.0f how=%s why=nearest inPush=%s tier=%d desire=%.2f towerHp=%s cands=%d busy=%s team=%s",
+			now,
+			send.name,
+			LaneName(entry.lane),
+			send.name,
+			send.eta or -1,
+			tostring(send.how),
+			send.inPush and "yes" or "no",
+			entry.tier or 0,
+			entry.desire or 0,
+			HpText(send.towerHp),
+			cands,
+			tostring(busyWhy),
+			TeamName(team)
+		)
+	)
+end
+local function LogRelease(entry, send, why, now)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s split-open-release lane=%s why=%s held=%.0f arrived=%s towerHp=%s->%s desire=%.2f heroes=%d",
+			now,
+			send.name,
+			LaneName(entry.lane),
+			why,
+			now - send.at,
+			-- Seconds from the send to the bot's arrival within Rules.DEFENDER_RADIUS of the building ("no": never).
+			send.arrivedAt ~= nil and string.format("%.0f", send.arrivedAt - send.at) or "no",
+			HpText(send.towerHp),
+			HpText(TowerHp(entry)),
+			entry.desire or 0,
+			entry.heroes or 0
+		)
+	)
+end
+local function LogNone(state, team, entry, why, busyWhy, now)
+	local last = state.noneLog[entry.lane]
+	if last ~= nil and not ((why ~= last.why and now - last.at >= 5) or now - last.at >= 15) then
+		return
+	end
+	state.noneLog[entry.lane] = { why = why, at = now }
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s split-open-none lane=%s why=%s tier=%d desire=%.2f towerHp=%s busy=%s",
+			now,
+			TeamName(team),
+			LaneName(entry.lane),
+			why,
+			entry.tier or 0,
+			entry.desire or 0,
+			HpText(TowerHp(entry)),
+			tostring(busyWhy)
+		)
+	)
+end
+
+-- Picks the bot to send to an open creep-only T1 / T2 lane (Rules.PickSender: the nearest by eta, a ready TP counted;
+-- a push-group bot only within Rules.PUSH_SEND_ETA). Nobody: the lane stays open and the push goes on.
+local function PickSend(state, team, entry, members, assignment, claimList, busyWhy, now)
+	local claimed, sentIds = {}, {}
+	for _, claim in ipairs(claimList or {}) do
+		if claim.unitName ~= nil then
+			claimed[claim.unitName] = true
+		end
+	end
+	for _, send in pairs(state.sends) do
+		sentIds[send.id] = true
+	end
+	local rimAssign = assignment ~= nil and assignment.active and assignment.assign or {}
+	local laneSkip = state.sendSkip[entry.lane] or {}
+	local candidates = {}
+	for i, m in ipairs(members) do
+		local unit = m.unit
+		local defendLane = DefendModeLane(m.mode)
+		local eta, how = DefendSplit.Eta(unit, entry.loc)
+		candidates[i] = {
+			human = not m.bot,
+			laning = unit.isInLanePhase == true,
+			hp = Fu.GetHP(unit),
+			busy = claimed[unit:GetUnitName()] == true
+				or rimAssign[m.id] ~= nil
+				or sentIds[m.id] == true
+				or m.mode == BOT_MODE_ROSHAN
+				or (defendLane ~= nil and defendLane ~= entry.lane),
+			fight = #(Fu.GetNearbyHeroes(unit, 1200, true, BOT_MODE_NONE) or {}) > 0,
+			skipped = now < (laneSkip[m.id] or -999),
+			inPush = m.inPush,
+			eta = eta,
+			how = how,
+		}
+	end
+	local pick, why = Rules.PickSender(candidates)
+	if pick == nil then
+		LogNone(state, team, entry, why, busyWhy, now)
+		return
+	end
+	local m, c = members[pick], candidates[pick]
+	local send = {
+		id = m.id,
+		unit = m.unit,
+		name = m.name,
+		at = now,
+		eta = c.eta,
+		how = c.how,
+		inPush = m.inPush,
+		towerHp = TowerHp(entry),
+	}
+	state.sends[entry.lane] = send
+	state.noneLog[entry.lane] = nil
+	LogSend(team, entry, send, #candidates, busyWhy, now)
+end
+
+-- Keeps or releases the bots sent before (Rules.KeepSender), then sends one bot to each open creep-only T1 / T2 lane
+-- while the team pushes or takes Roshan (Rules.TeamBusy). Sets entry.sent (the sent bot's name) for the lane states.
+local function UpdateSends(state, team, lanes, assignment, claimList, now)
+	local sends, skip = state.sends, state.sendSkip
+	for _, entry in ipairs(lanes) do
+		local send = sends[entry.lane]
+		if send ~= nil then
+			local unit = send.unit
+			local alive = unit ~= nil and not unit:IsNull() and unit:IsAlive()
+			if (entry.heroes or 0) == 0 and (entry.desire or 0) >= Rules.KEEP_DESIRE then
+				send.quietSince = nil
+			else
+				send.quietSince = send.quietSince or now
+			end
+			if
+				alive
+				and send.arrivedAt == nil
+				and entry.loc ~= nil
+				and GetUnitToLocationDistance(unit, entry.loc) <= Rules.DEFENDER_RADIUS
+			then
+				send.arrivedAt = now
+			end
+			local keep, why = Rules.KeepSender({
+				alive = alive,
+				heroes = entry.heroes,
+				outer = entry.outer,
+				quietFor = send.quietSince ~= nil and now - send.quietSince or 0,
+				heldFor = now - send.at,
+			})
+			if not keep then
+				sends[entry.lane] = nil
+				if why == "timeout" then
+					skip[entry.lane] = skip[entry.lane] or {}
+					skip[entry.lane][send.id] = now + Rules.SEND_SKIP
+				end
+				LogRelease(entry, send, why, now)
+			end
+		end
+	end
+	local members, busy, busyWhy = nil, false, nil
+	for _, entry in ipairs(lanes) do
+		if sends[entry.lane] == nil and entry.outer == true and entry.loc ~= nil then
+			local laneState = Rules.LaneState({
+				desire = entry.desire,
+				threshold = Rules.SEND_THRESHOLD,
+				heroes = entry.heroes,
+				defenders = entry.defenders,
+			})
+			if laneState == "open" then
+				if members == nil then
+					local pushGroup, inRoshan
+					members, pushGroup, inRoshan = TeamMembers(team, now)
+					busy, busyWhy = Rules.TeamBusy(pushGroup, inRoshan)
+				end
+				if busy then
+					PickSend(state, team, entry, members, assignment, claimList, busyWhy, now)
+				end
+			end
+		end
+		local send = sends[entry.lane]
+		entry.sent = send ~= nil and send.name or nil
+	end
+end
+
 function DefendSplit.TeamRead(team)
 	team = team or GetTeam()
 	local state = TeamState(team)
@@ -208,7 +485,7 @@ function DefendSplit.TeamRead(team)
 	for _, rim in ipairs(rims) do
 		rimByLane[rim.lane] = rim
 	end
-	local claimsByLane = Claims(team)
+	local claimsByLane, claimList = Claims(team)
 	local lanes = {}
 	for _, lane in ipairs(LANES) do
 		local desire = GetDefendLaneDesire(lane) or 0
@@ -219,6 +496,12 @@ function DefendSplit.TeamRead(team)
 			local points = { GetLaneFrontLocation(team, lane, 0) }
 			if building ~= nil and building:IsAlive() then
 				points[#points + 1] = building:GetLocation()
+				-- The open-lane send (game 242) is for a T1 / T2: a T3 or deeper is the base assignment's.
+				local tier = furthest[3]
+				if type(tier) == "number" and tier >= 1 then
+					entry.tier, entry.outer, entry.loc = tier, tier <= 2, building:GetLocation()
+					entry.building = building
+				end
 			end
 			entry.heroes = EnemyHeroesNear(points, Rules.HERO_RADIUS)
 			entry.defenders = AlliesNear(points, Rules.DEFENDER_RADIUS) + (claimsByLane[lane] or 0)
@@ -229,6 +512,11 @@ function DefendSplit.TeamRead(team)
 			end
 		end
 		lanes[#lanes + 1] = entry
+	end
+	local okS, errS = pcall(UpdateSends, state, team, lanes, okA and assignment or nil, claimList, now)
+	if not okS and not DefendSplit._sendErrorLogged then
+		DefendSplit._sendErrorLogged = true
+		pcall(print, string.format("[SHy-ERROR] t=%.0f defend-split send: %s", now, tostring(errS)))
 	end
 	local baseCovered, baseWhy = Rules.BaseCovered(rims)
 	local baseHeroes = 0
@@ -247,6 +535,7 @@ function DefendSplit.TeamRead(team)
 		building = building,
 		buildingLeft = buildingLeft,
 		assignment = okA and assignment or nil,
+		sends = state.sends,
 		roshHp = state.roshHp,
 		roshSeenAt = state.roshSeenAt,
 		roshRate = state.roshRate,
@@ -256,7 +545,7 @@ end
 
 -- [SHy-DEFEND] split-read: on a change of the lane states or the base cover, at most every 2s (and every 15s while a
 -- threat stays).
-local function LogRead(team, read, threshold, desire, raw, states)
+local function LogRead(team, read, threshold, desire, raw, states, openGoesOn)
 	local state = TeamState(team)
 	local parts, any = {}, false
 	for _, l in ipairs(read.lanes) do
@@ -278,22 +567,26 @@ local function LogRead(team, read, threshold, desire, raw, states)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s split-read desire=%.2f raw=%.2f threshold=%.2f base=%s lanes=%s",
+				"[SHy-DEFEND] t=%.0f %s split-read desire=%.2f raw=%.2f threshold=%.2f base=%s lanes=%s openLanes=%s",
 				now,
 				TeamName(team),
 				desire,
 				raw,
 				threshold,
 				tostring(read.baseWhy),
-				#parts > 0 and table.concat(parts, ",") or "-"
+				#parts > 0 and table.concat(parts, ",") or "-",
+				-- Whose read this is: the strength push leaves an open T1 / T2 lane out (skip), the Roshan call counts it.
+				openGoesOn and "skip" or "count"
 			)
 		)
 	end
 end
 
 -- The team defend desire for the push / Roshan call (threshold: the desire that ends them), the raw one, and whether the
--- base creeps are covered.
-function DefendSplit.DefendDesire(threshold, team)
+-- base creeps are covered. openGoesOn (the strength push, game 242): an open creep-only T1 / T2 lane does not count
+-- either, also when nobody could be sent to it (Rules.CountsForPush). The Roshan call leaves it unset: only a covered
+-- or sent lane is left out there.
+function DefendSplit.DefendDesire(threshold, team, openGoesOn)
 	team = team or GetTeam()
 	threshold = threshold or 0.4
 	local read = DefendSplit.TeamRead(team)
@@ -301,24 +594,75 @@ function DefendSplit.DefendDesire(threshold, team)
 	for _, l in ipairs(read.lanes) do
 		raw = math.max(raw, l.desire or 0)
 	end
-	local desire, _, laneStates = Rules.TeamDefendDesire(read.lanes, threshold)
-	LogRead(team, read, threshold, desire, raw, laneStates)
+	local desire, _, laneStates = Rules.TeamDefendDesire(read.lanes, threshold, openGoesOn == true)
+	LogRead(team, read, threshold, desire, raw, laneStates, openGoesOn == true)
 	return desire, read.baseCovered, raw
 end
 
--- This bot's creep-only rim (no enemy hero there) and its defend desire on it (the highest of its last lane reads).
+-- This bot's creep-only base rim (no enemy hero there), from the base assignment (nil: none).
+local function RimLaneOf(read, bot)
+	local assignment = read.assignment
+	if assignment == nil or not assignment.active then
+		return nil
+	end
+	local rimLane = (assignment.assign or {})[bot:GetPlayerID()]
+	local rim = rimLane ~= nil and (assignment.rims or {})[rimLane] or nil
+	if rim == nil or rim.why == nil or rim.why == "heroes" or (rim.heroes or 0) > 0 then
+		return nil
+	end
+	return rimLane
+end
+
+-- The open creep-only T1 / T2 lane this bot was sent to (game 242; nil: none) and the send. Read from the team's last
+-- read, not a new one (the defend modes ask it on every think); a read older than 3s sends nobody.
+function DefendSplit.SendOf(bot)
+	if bot == nil or Fu.IsMeepoClone(bot) then
+		return nil, nil
+	end
+	local state = states[bot:GetTeam()]
+	if state == nil or state.sends == nil or math.abs(DotaTime() - (state.at or -999)) > 3 then
+		return nil, nil
+	end
+	local id = bot:GetPlayerID()
+	for lane, send in pairs(state.sends) do
+		if send.id == id then
+			return lane, send
+		end
+	end
+	return nil, nil
+end
+
+-- The sent bot's defend desire on its lane (defend.lua wraps Defend.GetDefendDesire with it): at least
+-- Rules.SEND_DESIRE (why=split-send), above the cuts that zero a creep-only T1 / T2 for a bot in a push group or without
+-- an enemy hero there (GetDefendDesireHelper "push-group", "no-heroes"). Not while an enemy hero is within 1200 of it
+-- (it fights first). Returns the desire and whether it was raised.
+function DefendSplit.SendDesire(bot, lane, desire)
+	if type(desire) ~= "number" or desire >= Rules.SEND_DESIRE then
+		return desire, false
+	end
+	local sendLane = DefendSplit.SendOf(bot)
+	if sendLane == nil or sendLane ~= lane then
+		return desire, false
+	end
+	if #(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}) > 0 then
+		return desire, false
+	end
+	bot._defendWhy = "split-send"
+	return Rules.SEND_DESIRE, true
+end
+
+-- This bot's creep-only rim (no enemy hero there) or the open lane it was sent to, and its defend desire (the highest
+-- of its last lane reads).
 function DefendSplit.DefenderOf(bot)
 	if bot == nil or not bot:IsAlive() or bot:IsIllusion() then
 		return nil, nil
 	end
 	local read = DefendSplit.TeamRead(bot:GetTeam())
-	local assignment = read.assignment
-	if assignment == nil or not assignment.active then
-		return nil, nil
+	local rimLane = RimLaneOf(read, bot)
+	if rimLane == nil then
+		rimLane = DefendSplit.SendOf(bot)
 	end
-	local rimLane = (assignment.assign or {})[bot:GetPlayerID()]
-	local rim = rimLane ~= nil and (assignment.rims or {})[rimLane] or nil
-	if rim == nil or rim.why == nil or rim.why == "heroes" or (rim.heroes or 0) > 0 then
+	if rimLane == nil then
 		return nil, nil
 	end
 	local Def = Defend()
@@ -332,8 +676,8 @@ function DefendSplit.DefenderOf(bot)
 	return rimLane, best
 end
 
--- Who is assigned to defend (for other systems, e.g. the push hold of #550): the base rims' bots (kind "rim") and the
--- wave watch's claimers on the outer towers (kind "claim").
+-- Who is assigned to defend (for other systems, e.g. the push hold of #550): the base rims' bots (kind "rim"), the
+-- wave watch's claimers on the outer towers (kind "claim") and the bots sent to an open creep-only lane (kind "send").
 function DefendSplit.Defenders(team)
 	team = team or GetTeam()
 	local read = DefendSplit.TeamRead(team)
@@ -359,6 +703,10 @@ function DefendSplit.Defenders(team)
 			kind = "claim",
 		}
 	end
+	-- The bots sent to an open creep-only T1 / T2 lane (game 242).
+	for lane, send in pairs(read.sends or {}) do
+		list[#list + 1] = { id = send.id, name = send.name, lane = lane, kind = "send" }
+	end
 	return list
 end
 
@@ -375,14 +723,16 @@ function DefendSplit.PushDesire(bot, desire, lane)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s push-yield why=split-defend lane=%s rim=%s desire=%.2f was=%.2f defend=%.2f",
+				"[SHy-PUSH] t=%.0f %s push-yield why=split-defend lane=%s rim=%s desire=%.2f was=%.2f defend=%.2f kind=%s",
 				DotaTime(),
 				ShortName(bot),
 				LaneName(lane),
 				LaneName(rim),
 				capped,
 				desire,
-				defend
+				defend,
+				-- rim: a creep-only base rim (the base assignment); send: an open T1 / T2 lane it was sent to (game 242).
+				DefendSplit.SendOf(bot) == rim and "send" or "rim"
 			)
 		)
 	end

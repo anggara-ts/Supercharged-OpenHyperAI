@@ -262,7 +262,9 @@ local function ReadInputs(state, team, bot, now)
 	-- #294 split defence (maintainer 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing"): a
 	-- lane threatened by creeps alone with a defender on it, and base creeps whose rims all have their bot, do not end
 	-- or block the window (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read). A hero push still does.
-	local defendDesire, baseCovered, rawDefend = DefendSplit.DefendDesire(Rules.DEFAULTS.defendDesire, team)
+	-- Game 242 (#294 / #405 cause B): an open creep-only T1 / T2 lane neither: the split sends one bot to it
+	-- ([SHy-DEFEND] split-open-send), and when nobody can go (split-open-none) the window goes on anyway.
+	local defendDesire, baseCovered, rawDefend = DefendSplit.DefendDesire(Rules.DEFAULTS.defendDesire, team, true)
 	local ourAncient = GetAncient(team)
 	local baseHeroes = ourAncient ~= nil and Utils.CountEnemyHeroesNear(ourAncient:GetLocation(), BASE_HERO_RADIUS) or 0
 	local ultsReady, ultsTotal, ultsReadyAll, ultsTotalAll = UltsReady(team)

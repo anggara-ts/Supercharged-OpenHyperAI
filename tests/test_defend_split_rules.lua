@@ -23,8 +23,9 @@ T.test("defend_split: a creep-only lane with a defender does not end the push", 
 	T.near(desire, 0.2, 1e-9)
 end)
 
-T.test("defend_split: a hero push and an open creep lane still count", function()
+T.test("defend_split: a hero push counts, and an open creep lane does for the Roshan call", function()
 	local R = rules()
+	-- No openGoesOn (the Roshan call): an open creep-only lane still counts, as before game 242.
 	local desire, covered, states = R.TeamDefendDesire({
 		{ lane = 1, desire = 0.6, heroes = 2, defenders = 3 },
 		{ lane = 3, desire = 0.5, heroes = 0, defenders = 0 },
@@ -42,6 +43,98 @@ T.test("defend_split: a hero push and an open creep lane still count", function(
 	T.eq(s2[3], "open")
 	T.eq(c2, 1)
 	T.near(d2, 0.55, 1e-9)
+end)
+
+T.test("defend_split: an open creep-only T1 / T2 lane does not end the strength push (game 242)", function()
+	local R = rules()
+	-- Game 242 t=2528: `lanes=mid:open/0.80/h0/d0`, then `t=2530 dire strength-end why=defend ... target=goodguys_tower4
+	-- front=5/2`: the push on the Radiant T4 ended for creeps at the Dire mid T1.
+	local desire, covered, states =
+		R.TeamDefendDesire({ { lane = 2, desire = 0.8, heroes = 0, defenders = 0, outer = true } }, 0.4, true)
+	T.eq(states[2], "open")
+	T.eq(covered, 0)
+	T.eq(desire, 0)
+	-- The Roshan call (openGoesOn unset) still counts it.
+	local callDesire = R.TeamDefendDesire({ { lane = 2, desire = 0.8, heroes = 0, defenders = 0, outer = true } }, 0.4)
+	T.near(callDesire, 0.8, 1e-9)
+	-- The lane the split sent a bot to is left out for both.
+	local sentDesire, sentCovered, sentStates = R.TeamDefendDesire(
+		{ { lane = 2, desire = 0.8, heroes = 0, defenders = 0, outer = true, sent = "earthshaker" } },
+		0.4
+	)
+	T.eq(sentStates[2], "sent")
+	T.eq(sentCovered, 1)
+	T.eq(sentDesire, 0)
+	-- An open lane at our T3 or deeper (outer = false) is the base assignment's: it still ends the push.
+	local baseDesire =
+		R.TeamDefendDesire({ { lane = 3, desire = 0.6, heroes = 0, defenders = 0, outer = false } }, 0.4, true)
+	T.near(baseDesire, 0.6, 1e-9)
+	-- A hero lane still ends it, sent or not.
+	local heroDesire, _, heroStates = R.TeamDefendDesire(
+		{ { lane = 1, desire = 0.5, heroes = 1, defenders = 0, outer = true, sent = "earthshaker" } },
+		0.4,
+		true
+	)
+	T.eq(heroStates[1], "heroes")
+	T.near(heroDesire, 0.5, 1e-9)
+	T.eq(R.CountsForPush("open", true, true), false)
+	T.eq(R.CountsForPush("open", true, false), true)
+	T.eq(R.CountsForPush("open", nil, true), true)
+	T.eq(R.CountsForPush("heroes", true, true), true)
+	T.eq(R.CountsForPush("sent", true, false), false)
+end)
+
+T.test("defend_split: the open-lane send picks the nearest bot that gets there, a ready TP counted", function()
+	local R = rules()
+	-- Game 242 t=2528: all five Dire at the Radiant T4, their mid T1 under creeps.
+	local pick, why = R.PickSender({
+		{ inPush = true, hp = 0.9, eta = 50 }, -- walks back across the map: the push keeps it
+		{ inPush = true, hp = 0.8, eta = 5, fight = true }, -- a TP, but an enemy hero next to it
+		{ inPush = true, hp = 0.7, eta = 6 }, -- a TP
+		{ inPush = true, hp = 0.9, eta = 5.5 }, -- a TP, the nearest free one
+		{ inPush = false, hp = 1, eta = 3, human = true }, -- a player is never sent
+	})
+	T.eq(pick, 4)
+	T.eq(why, "nearest")
+	-- Nobody can go (all pushing, none with a TP, or too hurt): nobody is sent and the push goes on.
+	local none, noneWhy = R.PickSender({
+		{ inPush = true, hp = 1, eta = 45 },
+		{ inPush = true, hp = 1, eta = 60 },
+		{ inPush = true, hp = 0.3, eta = 5 },
+	})
+	T.eq(none, nil)
+	T.eq(noneWhy, "push-far:2,hp:1")
+	T.eq(select(2, R.PickSender({})), "no-bots")
+	-- A bot out of the push may walk further; a busy, laning or lately released bot is not sent.
+	T.eq(R.SendCandidate({ hp = 1, eta = 30 }), true)
+	T.eq(R.SendCandidate({ hp = 1, eta = 30, inPush = true }), false)
+	local ok, skip = R.SendCandidate({ hp = 1, eta = 45 })
+	T.eq(ok, false)
+	T.eq(skip, "far")
+	T.eq(select(2, R.SendCandidate({ hp = 1, eta = 5, busy = true })), "busy")
+	T.eq(select(2, R.SendCandidate({ hp = 1, eta = 5, laning = true })), "laning")
+	T.eq(select(2, R.SendCandidate({ hp = 1, eta = 5, skipped = true })), "skipped")
+end)
+
+T.test("defend_split: the sent bot stays until the wave is gone, a hero comes or the time is up", function()
+	local R = rules()
+	T.eq(R.KeepSender({ alive = true, heroes = 0, outer = true, quietFor = 0, heldFor = 10 }), true)
+	T.eq(select(2, R.KeepSender({ alive = false })), "dead")
+	T.eq(select(2, R.KeepSender({ alive = true, heroes = 1 })), "heroes")
+	T.eq(select(2, R.KeepSender({ alive = true, outer = false })), "base")
+	-- Not read this second (the lane's desire fell under 0.1): not a base lane, the quiet clock runs.
+	T.eq(R.KeepSender({ alive = true, outer = nil, quietFor = 1 }), true)
+	T.eq(select(2, R.KeepSender({ alive = true, quietFor = R.QUIET_SECONDS })), "cleared")
+	T.eq(select(2, R.KeepSender({ alive = true, heldFor = R.SEND_MAX })), "timeout")
+	-- Only while the team pushes or takes Roshan.
+	T.eq(R.TeamBusy(3, 0), true)
+	T.eq(R.TeamBusy(2, 2), true)
+	T.eq(R.TeamBusy(2, 1), false)
+	-- Its defend floor beats the strength floor (0.78) once its push desire is capped under it.
+	local d, did = R.DefenderCap(0.78, R.SEND_DESIRE)
+	T.near(d, R.SEND_DESIRE - R.DEFENDER_MARGIN, 1e-9)
+	T.eq(did, true)
+	T.ok(R.SEND_DESIRE >= R.DEFENDER_MIN, "the send floor must reach the push cap's minimum")
 end)
 
 T.test("defend_split: base creeps are covered when every threatened rim has its bot and no hero", function()
@@ -145,6 +238,10 @@ T.test("defend_split: smoke run on the stub API", function()
 	local desire, baseCovered = DefendSplit.DefendDesire(0.4)
 	T.eq(desire, 0)
 	T.eq(baseCovered, false)
+	T.eq(DefendSplit.DefendDesire(0.4, nil, true), 0)
+	-- Nobody sent: no open-lane lane for the bot, and its defend desire passes through.
+	T.eq(DefendSplit.SendOf(bot), nil)
+	T.eq(DefendSplit.SendDesire(bot, 2, 0.1), 0.1)
 	local dist, how = DefendSplit.PickDist(bot, { lane = 2, loc = Vector(bot._loc.x + 600, bot._loc.y, 0) })
 	T.near(dist, 600, 1e-6)
 	T.eq(how, "walk")

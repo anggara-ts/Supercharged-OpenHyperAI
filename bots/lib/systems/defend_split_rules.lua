@@ -8,6 +8,9 @@
 --   can drop roshan when enemy hero seen to pushing near base, if the roshan killing time is not enough"
 --   "yes count for TP ready" (the defender pick's ETA counts a ready TP scroll or Boots of Travel)
 --
+-- Game 242 (#294 / #405 cause B): an open creep-only T1 / T2 lane gets one bot sent and no longer ends the strength
+-- push (Rules.CountsForPush, Rules.PickSender).
+--
 -- Before this, the team push (the strength window) and the team's Roshan call ended for everyone as soon as the engine's
 -- team defend desire (GetDefendLaneDesire) read 0.4 on any lane, or 2+ enemy creeps stood at our base
 -- (Utils.BaseUnderCreeps), however many of ours already defended there. Games 200-236: 62 `strength-end why=defend` and
@@ -25,9 +28,10 @@ Rules.DEFENDER_RADIUS = 1600
 
 -- One lane's threat for the split.
 --   l = { desire = the engine's team defend desire for the lane, threshold = the desire that ends a push,
---         heroes = enemy heroes seen near it, defenders = our heroes on it (near, claimed or assigned) }
--- Returns nil (no threat), "heroes" (a hero push: the team answers as before), "covered" (creeps only, a defender on it:
--- the rest keep pushing) or "open" (creeps only, nobody on it yet: as before).
+--         heroes = enemy heroes seen near it, defenders = our heroes on it (near, claimed or assigned),
+--         sent = the bot the split sent to it (Rules.PickSender; nil: none) }
+-- Returns nil (no threat), "heroes" (a hero push: the team answers as before), "sent" (creeps only, the split sent one
+-- bot to it), "covered" (creeps only, a defender on it: the rest keep pushing) or "open" (creeps only, nobody on it).
 function Rules.LaneState(l)
 	if l == nil or (l.desire or 0) < (l.threshold or 0.4) then
 		return nil
@@ -35,29 +39,177 @@ function Rules.LaneState(l)
 	if (l.heroes or 0) > 0 then
 		return "heroes"
 	end
+	if l.sent ~= nil then
+		return "sent"
+	end
 	if (l.defenders or 0) >= 1 then
 		return "covered"
 	end
 	return "open"
 end
 
+-- Does a lane state count toward the team defend desire (end or block the push / the Roshan call)?
+-- Game 242 (#294 / #405 cause B): `t=2528 dire split-read ... lanes=mid:open/0.80/h0/d0`, then `t=2530 dire strength-end
+-- why=defend ... target=goodguys_tower4 front=5/2 alive=5/4`: five Dire heroes at the Radiant T4 left it for creeps at
+-- their own mid T1, and in the 30s after, nobody defended it (`t=2711 tower-undefended lane=mid tier=1 hp=0.13
+-- heroes=0 why=cut-push-group:5`). Now an open creep-only lane at a T1 / T2 (outer) gets one bot sent and the push goes
+-- on, also when nobody can be sent (openGoesOn: the strength push). An open lane at our T3 or deeper is the base
+-- assignment's (the base rims), so it counts as before. A hero lane counts.
+function Rules.CountsForPush(state, outer, openGoesOn)
+	if state == nil or state == "covered" or state == "sent" then
+		return false
+	end
+	if state == "open" then
+		return not (openGoesOn and outer == true)
+	end
+	return true
+end
+
 -- The team defend desire the push and the Roshan call compare with their threshold: the highest lane desire, leaving
--- out the covered creep-only lanes.
---   lanes  list of { lane, desire, heroes, defenders } (LaneState's fields)
--- Returns the desire, the number of covered lanes, and { [lane] = state } for the log.
-function Rules.TeamDefendDesire(lanes, threshold)
+-- out the covered creep-only lanes and the ones the split sent a bot to, and with openGoesOn (the strength push) the
+-- open creep-only T1 / T2 lanes too (Rules.CountsForPush).
+--   lanes  list of { lane, desire, heroes, defenders, sent, outer = the lane's furthest building is a T1 / T2 }
+-- Returns the desire, the number of covered or sent lanes, and { [lane] = state } for the log.
+function Rules.TeamDefendDesire(lanes, threshold, openGoesOn)
 	local best, covered, states = 0, 0, {}
 	for _, l in ipairs(lanes or {}) do
 		l.threshold = threshold
 		local state = Rules.LaneState(l)
 		states[l.lane] = state
-		if state == "covered" then
+		if state == "covered" or state == "sent" then
 			covered = covered + 1
-		else
+		elseif state == nil or Rules.CountsForPush(state, l.outer, openGoesOn) then
 			best = math.max(best, l.desire or 0)
 		end
 	end
 	return best, covered, states
+end
+
+-- One bot sent to an open creep-only T1 / T2 lane while the team pushes or takes Roshan (#294, game 242; maintainer
+-- 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing", "yes count for TP ready"). Choices, not
+-- game data:
+Rules.SEND_THRESHOLD = 0.4 -- the lane threat that sends a bot: the push's and the Roshan call's defend threshold
+Rules.KEEP_DESIRE = 0.2 -- the sent bot stays while the lane's defend desire is at least this (no flip around 0.4)
+Rules.QUIET_SECONDS = 4 -- ... and goes back once it has been under that, or the lane free of the threat, this long
+Rules.SEND_MAX = 60 -- seconds a bot stays sent; then it is released and not sent to that lane again for SEND_SKIP
+Rules.SEND_SKIP = 20
+-- The sent bot's defend desire on its lane: the base rim floor (defend.lua BaseAssignDesire 0.7). Its push and Roshan
+-- desire stay under it (Rules.DefenderCap, DefenderLeavesRoshan), so the strength floor 0.78 does not hold it.
+Rules.SEND_DESIRE = 0.7
+Rules.SEND_MIN_HP = 0.4
+-- A bot of the push group is sent only when it gets there within PUSH_SEND_ETA (a ready TP does it; walking back across
+-- the map does not: the push keeps it). Any other bot within SEND_ETA.
+Rules.PUSH_SEND_ETA = 20
+Rules.SEND_ETA = 40
+-- The team pushes (this many of our bots in the push group) or takes Roshan (this many in the Roshan mode): a bot is
+-- sent only then. Otherwise the defend mode and the wave watch (#333) answer the lane as before.
+Rules.BUSY_PUSH = 3
+Rules.BUSY_ROSHAN = 2
+function Rules.TeamBusy(pushGroup, inRoshan)
+	if (pushGroup or 0) >= Rules.BUSY_PUSH then
+		return true, "push"
+	end
+	if (inRoshan or 0) >= Rules.BUSY_ROSHAN then
+		return true, "roshan"
+	end
+	return false, nil
+end
+
+-- Can this bot be sent? c = {
+--   human      not a bot (a player is never sent)
+--   laning     still in its laning phase
+--   hp         HP share
+--   busy       holds another job: a wave-watch claim, a base rim, another lane's send, another lane's defend mode, the
+--              Roshan mode (the take keeps its bots; maintainer: the others keep taking Roshan)
+--   fight      enemy heroes near it (it fights first)
+--   skipped    released from this lane by the time limit lately (Rules.SEND_SKIP)
+--   inPush     in the team's push group
+--   eta        seconds to the lane's building (walk, or a ready TP / Boots of Travel: DefendSplit.Eta)
+-- }
+-- Returns ok, or false and why: human | laning | hp | busy | fight | skipped | push-far | far.
+function Rules.SendCandidate(c)
+	if c.human then
+		return false, "human"
+	end
+	if c.laning then
+		return false, "laning"
+	end
+	if (c.hp or 0) < Rules.SEND_MIN_HP then
+		return false, "hp"
+	end
+	if c.busy then
+		return false, "busy"
+	end
+	if c.fight then
+		return false, "fight"
+	end
+	if c.skipped then
+		return false, "skipped"
+	end
+	local eta = c.eta or math.huge
+	if c.inPush and eta > Rules.PUSH_SEND_ETA then
+		return false, "push-far"
+	end
+	if eta > Rules.SEND_ETA then
+		return false, "far"
+	end
+	return true, nil
+end
+
+-- The bot to send: the nearest by eta among the candidates (Rules.SendCandidate). candidates: list of SendCandidate's
+-- fields. Returns the index (nil: nobody, the push goes on) and, when nobody, the reasons as "why:count,..." in a fixed
+-- order (for the log).
+local SKIP_ORDER = { "push-far", "far", "fight", "busy", "hp", "laning", "skipped", "human" }
+function Rules.PickSender(candidates)
+	local best, bestEta, why = nil, math.huge, {}
+	for i, c in ipairs(candidates or {}) do
+		local ok, skip = Rules.SendCandidate(c)
+		if ok then
+			if (c.eta or math.huge) < bestEta then
+				best, bestEta = i, c.eta or math.huge
+			end
+		else
+			why[skip] = (why[skip] or 0) + 1
+		end
+	end
+	if best ~= nil then
+		return best, "nearest"
+	end
+	local parts = {}
+	for _, key in ipairs(SKIP_ORDER) do
+		if why[key] ~= nil then
+			parts[#parts + 1] = key .. ":" .. why[key]
+		end
+	end
+	return nil, #parts > 0 and table.concat(parts, ",") or "no-bots"
+end
+
+-- Does the sent bot stay sent? s = {
+--   alive     it is alive
+--   heroes    enemy heroes seen at the lane (a hero push: the team answers it, the push ends as before)
+--   outer     the lane's furthest building is still a T1 / T2 (false: the T2 fell, the base assignment has it; nil:
+--             not read this second)
+--   quietFor  seconds the lane has been under KEEP_DESIRE (0: the threat is on)
+--   heldFor   seconds since it was sent
+-- }
+-- Returns keep, or false and why: dead | heroes | base | cleared | timeout.
+function Rules.KeepSender(s)
+	if not s.alive then
+		return false, "dead"
+	end
+	if (s.heroes or 0) > 0 then
+		return false, "heroes"
+	end
+	if s.outer == false then
+		return false, "base"
+	end
+	if (s.quietFor or 0) >= Rules.QUIET_SECONDS then
+		return false, "cleared"
+	end
+	if (s.heldFor or 0) >= Rules.SEND_MAX then
+		return false, "timeout"
+	end
+	return true, nil
 end
 
 -- Our base under creeps (Utils.BaseUnderCreeps) is covered when every threatened base rim (the team's base assignment,

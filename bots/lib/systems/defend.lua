@@ -2509,6 +2509,31 @@ local function CheckUndefended()
 		end
 	end
 end
+-- #294 split defence (game 242: `t=2711 dire tower-undefended lane=mid tier=1 hp=0.13 creeps=7 heroes=0
+-- why=cut-push-group:5`): the bot the split sent to an open creep-only T1 / T2 lane while the team pushes reads at least
+-- 0.7 on that lane (why=split-send, DefendSplit.SendDesire), over the push-group and no-heroes cuts above; its push and
+-- Roshan desire stay under it (DefendSplit.PushDesire / RoshanYield). Wrapped before the base assignment and the lane
+-- hold below, so they and the lane read see it.
+do
+	local getDefendDesire = Defend.GetDefendDesire
+	local DefendSplit = nil
+	Defend.GetDefendDesire = function(bot, lane)
+		local desire = getDefendDesire(bot, lane)
+		if bot == nil or not bot:IsAlive() then
+			return desire
+		end
+		DefendSplit = DefendSplit or require(GetScriptDirectory() .. "/lib/systems/defend_split")
+		local ok, lifted = pcall(DefendSplit.SendDesire, bot, lane, desire)
+		if ok and type(lifted) == "number" then
+			return lifted
+		end
+		if not ok and not Defend._splitSendErrorLogged then
+			Defend._splitSendErrorLogged = true
+			pcall(print, string.format("[SHy-ERROR] t=%.0f defend-split send-desire: %s", DotaTime(), tostring(lifted)))
+		end
+		return desire
+	end
+end
 do
 	local getDefendDesire = Defend.GetDefendDesire
 	Defend.GetDefendDesire = function(bot, lane)
