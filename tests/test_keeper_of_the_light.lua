@@ -329,3 +329,69 @@ T.test("keeper: a held Illuminate is dropped when its target leaves", function()
 	T.ok(printedWith("illuminate-hold drop why=engage reason=target"), "the drop line")
 	T.eq(bot._kotlHoldWantAt, nil, "the outpost hold is no longer asked")
 end)
+
+-- #378 game 240: a TP he would die in before it lands is cut by one move home from his own think (no mode Think runs
+-- while he channels, OhaCastGuard); a TP that lands first is kept. tpLeft: the modifier_teleporting read.
+local function keeperInTp(tpLeft)
+	local X = keeper()
+	local bot = GetBot()
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, location)
+		moves[#moves + 1] = location
+	end
+	bot.IsChanneling = function()
+		return true
+	end
+	bot.HasModifier = function(_, name)
+		return name == "modifier_teleporting"
+	end
+	bot.NumModifiers = function()
+		return 1
+	end
+	bot.GetModifierName = function(_, index)
+		return index == 0 and "modifier_teleporting" or ""
+	end
+	bot.GetModifierRemainingDuration = function()
+		return tpLeft
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	-- Game 240 t=2782: 0.95 -> 0.56 over the last second in two drops (390 HP a second: dead in about 1.4s).
+	Stub.time = 10
+	bot._maxHp, bot._hp = 1000, 560
+	bot._lastWillHp = { { t = 9.0, hp = 950 }, { t = 9.5, hp = 700 } }
+	return X, bot, moves
+end
+
+T.test("keeper: a TP he would die in is cut by a move home (game 240)", function()
+	local X, bot, moves = keeperInTp(2.5)
+	T.eq(X.ConsiderTpAbort(), true, "dies in about 1.4s, the TP needs 2.5s more: cut")
+	T.eq(#moves, 1, "one move")
+	T.near(bot._outpostHoldUntil, 10.5, 1e-6, "the outpost Think gives no order over the move")
+	T.ok(printedWith("tp-abort why=ttd ttd=1.4 tpLeft=2.5 diesEarly=1.1"), "the abort line")
+	Stub.time = 10.5
+	T.eq(X.ConsiderTpAbort(), false, "no second move while the first is fresh")
+	T.eq(#moves, 1, "still one move")
+	bot.IsChanneling = function()
+		return false
+	end
+	bot.HasModifier = function()
+		return false
+	end
+	Stub.time = 11.6
+	T.eq(X.ConsiderTpAbort(), false, "the follow-up gives no order")
+	T.ok(printedWith("tp-abort-after channel=no tp=no"), "the effect line 1.5s after the move")
+	T.eq(bot._kotlTpAbort, nil, "cleared")
+end)
+
+T.test("keeper: a TP that lands before he would die is kept (game 240)", function()
+	local X, bot, moves = keeperInTp(1.0)
+	T.eq(X.ConsiderTpAbort(), false, "the TP lands in 1.0s, he dies in about 1.4s: keep")
+	T.eq(#moves, 0, "no move")
+	bot.GetModifierRemainingDuration = function()
+		return -2
+	end
+	T.eq(X.ConsiderTpAbort(), false, "a negative read is unknown: keep")
+	T.eq(#moves, 0, "still no move")
+end)

@@ -2291,7 +2291,9 @@ heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
 			and not activeAbility:IsNull()
 			and activeAbility:GetName() ~= "keeper_of_the_light_illuminate"
 		then
-			-- Another channel (a TP scroll out): held as before; the danger drop below would let a move cut it.
+			-- Another channel (a TP scroll out) is held, so no other mode's order cuts it. A TP he would die in before
+			-- it lands is cut by his own script (hero_keeper_of_the_light.lua X.ConsiderTpAbort, #378 game 240): none
+			-- of our mode Thinks runs while he channels (OhaCastGuard), so dropping this hold alone would not cut it.
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 		holdBy = "channel"

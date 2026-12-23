@@ -364,6 +364,22 @@ function IlluminateRules.DangerWhy(s)
 	return nil
 end
 
+-- #378 game 240 (t=2775-2783): the outpost hold also keeps him in a TP channel (a TP for Roshan from the Radiant
+-- base); three heroes took him from 0.95 to 0.56 during it and he died at t=2783. A TP is his way out, so only the
+-- ttd branch of DangerWhy applies: an enemy hero hit him in the last second, DANGER_DROPS HP drops, and he dies
+-- (LastWillRules.SecondsToDie) before the TP lands. No DANGER_MARGIN: a landed TP takes him out of the fight. The hp
+-- and low-near branches would cut a TP home at low HP that lands in time. s: heroHit, ttd (nil: not losing HP),
+-- drops, tpLeft (seconds of the TP left, the modifier_teleporting read; 0 or less: unknown). Returns "ttd" or nil.
+function IlluminateRules.TpAbortWhy(s)
+	if not s.heroHit or s.ttd == nil or s.tpLeft == nil or s.tpLeft <= 0 then
+		return nil
+	end
+	if (s.drops or 0) >= IlluminateRules.DANGER_DROPS and s.ttd < s.tpLeft then
+		return "ttd"
+	end
+	return nil
+end
+
 -- #378 game 130: a cast is checked with a longer hit window than the release. The release asks "hit in the last
 -- second" (WasRecentlyDamagedByAnyHero(1.0)); an attacker hitting about once a second lets that window lapse between
 -- two hits, so a cast went out in the gap and was released on the next frame (t=3671: skip why=danger at t=3670,
