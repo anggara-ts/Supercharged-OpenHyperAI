@@ -1088,9 +1088,24 @@ DefendLaneRules.GATHER_HOLD = 10
 -- for a creep wave; t=3097 `strength-end why=no-hg-go ... targetHp=1.00`: the T3 was never hit.
 -- Creep-only: a lane rim threatened by creeps (not "heroes"), no enemy hero at it, none on the way within
 -- LONE_HOLD_HERO_ETA and fewer than RIM_GROUP_HEROES on the way at all (those are the gather's). It needs
--- CREEP_ONLY_NEED bots, one more for a siege or mega creep (#388's wave-clearer pick, when it is in the build, fills a
--- rim that needs 1-2 with one clearer).
+-- CREEP_ONLY_NEED bots plus one per CREEP_ONLY_BIG_PER_HERO big creeps (rim.big, IsBigCreepName), at most
+-- CREEP_ONLY_MAX (#388's wave-clearer pick, when it is in the build, fills a rim that needs 1-2 with one clearer).
+-- Maintainer decision (#294, 2026-12-23): "team can even send more than one, depending on push size / lanes (eg:
+-- multiple lanes or many big creeps)"; the plan's numbers: 1 + floor(big / 3), at most 3 (one siege creep alone: 1).
+-- The big-creep term is not capped by RimNeed's count (an early wave of five mega creeps reads RimNeed 1).
 DefendLaneRules.CREEP_ONLY_NEED = 1
+DefendLaneRules.CREEP_ONLY_BIG_PER_HERO = 3
+DefendLaneRules.CREEP_ONLY_MAX = 3
+-- A big lane creep: a siege creep (any tier) or a super / mega melee or ranged creep; a flagbearer, at any tier, counts
+-- as a normal creep (maintainer plan, 2026-12-23). Names from scripts/npc/npc_units.txt (game files 2026-12-11):
+-- npc_dota_{goodguys,badguys}_siege[_upgraded[_mega]], npc_dota_creep_{goodguys,badguys}_{melee,ranged}_upgraded[_mega]
+-- (super / mega), npc_dota_creep_{goodguys,badguys}_flagbearer[_upgraded[_mega]] (normal here).
+function DefendLaneRules.IsBigCreepName(name)
+	if type(name) ~= "string" or string.find(name, "flagbearer", 1, true) ~= nil then
+		return false
+	end
+	return string.find(name, "siege", 1, true) ~= nil or string.find(name, "_upgraded", 1, true) ~= nil
+end
 function DefendLaneRules.CreepOnlyRim(rim)
 	if rim == nil or rim.lane == "base" or rim.why == nil or rim.why == "heroes" or rim.why == "ancient-hit" then
 		return false
@@ -1106,8 +1121,13 @@ function DefendLaneRules.CreepOnlyRim(rim)
 		and rim.heroEta ~= nil
 		and rim.heroEta > DefendLaneRules.LONE_HOLD_HERO_ETA
 end
+--   rim  { need (RimNeed's), big (the big creeps RimNeed's count covers: at the rim, or in the next wave for "early") }
 function DefendLaneRules.CreepOnlyNeed(rim)
-	return math.min(rim.need or 0, DefendLaneRules.CREEP_ONLY_NEED + (rim.siege and 1 or 0))
+	if (rim.need or 0) <= 0 then
+		return 0
+	end
+	local extra = math.floor((rim.big or 0) / DefendLaneRules.CREEP_ONLY_BIG_PER_HERO)
+	return math.min(DefendLaneRules.CREEP_ONLY_MAX, DefendLaneRules.CREEP_ONLY_NEED + extra)
 end
 -- PlanRims' answer (rim.creepOnly) when it ran, else CreepOnlyRim's (StickyRims called on its own, in tests).
 local function CreepRim(rim)

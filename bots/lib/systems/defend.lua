@@ -939,10 +939,11 @@ local function BaseAssignExtra(free, pool, names, rim, info)
 		end
 		text = text .. string.format(" heroes=%d ours=%d", rim.heroesOnWay or 0, rim.alliedNear or 0)
 	end
-	-- #294 (live game on 38657b6): a creep-only rim needs one defender (two for a siege / mega creep); pusherKept= the
-	-- pushing bots no rim took.
+	-- #294 (live game on 38657b6): a creep-only rim needs one defender, one more per three big creeps (big=, at most 3;
+	-- maintainer 2026-12-23); pusherKept= the pushing bots no rim took.
 	if rim.creepOnly then
-		text = text .. string.format(" creepOnly=on pusherKept=%d", info ~= nil and info.pusherKept or 0)
+		text = text
+			.. string.format(" creepOnly=on big=%d pusherKept=%d", rim.big or 0, info ~= nil and info.pusherKept or 0)
 		-- #294 (game 136): a hero rim short of its need with no gather; this creep-only rim needs nobody meanwhile.
 		if info ~= nil and info.heroShort ~= nil then
 			text = text .. " heroShort=on heroLane=" .. tostring(laneNames[info.heroShort] or info.heroShort)
@@ -1045,10 +1046,17 @@ local function BaseAssignment()
 				if IsBigCreep(entry.unit) then
 					rim.siege = true
 				end
+				-- #294 (maintainer, 2026-12-23): the big creeps for the creep-only need (DefendLaneRules.IsBigCreepName).
+				if DefendLaneRules.IsBigCreepName(entry.unit:GetUnitName()) then
+					rim.bigNear = (rim.bigNear or 0) + 1
+				end
 			end
 			-- The next wave: this lane's enemy creeps at its enemy lane front (game 069 early start).
 			if rim.front ~= nil and GetUnitToLocationDistance(entry.unit, rim.front) <= WAVE_FRONT_RADIUS then
 				rim.waveCreeps = rim.waveCreeps + 1
+				if DefendLaneRules.IsBigCreepName(entry.unit:GetUnitName()) then
+					rim.bigWave = (rim.bigWave or 0) + 1
+				end
 			end
 		end
 	end
@@ -1171,6 +1179,8 @@ local function BaseAssignment()
 			rim.heroesOnWay,
 			rim.heroEta
 		)
+		-- The big creeps of the creeps RimNeed counted (CreepOnlyNeed: one more defender per three; #294).
+		rim.big = (rim.why == "early" and rim.bigWave or rim.bigNear) or 0
 		if rim.why ~= nil then
 			lastThreat[rim.lane] = now
 		end

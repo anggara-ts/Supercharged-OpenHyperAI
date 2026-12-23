@@ -27,8 +27,35 @@ T.test("creep-only rim: which rims, and the need", function()
 	T.eq(R.CreepOnlyRim({ lane = "top", why = "early", heroesOnWay = 2, heroEta = 8 }), false, "two heroes near")
 	T.eq(R.CreepOnlyRim({ lane = "mid", why = "early", heroesOnWay = 5, heroEta = 29 }), false, "the gather's rim")
 	T.eq(R.CreepOnlyNeed({ need = 3 }), 1, "t=3081: need=3 -> 1")
-	T.eq(R.CreepOnlyNeed({ need = 3, siege = true }), 2, "a siege or mega creep: 2")
-	T.eq(R.CreepOnlyNeed({ need = 1, siege = true }), 1)
+	-- Maintainer decision (2026-12-23): one more defender per three big creeps, at most 3.
+	T.eq(R.CreepOnlyNeed({ need = 3, siege = true, big = 1 }), 1, "one siege creep: 1 (was 2)")
+	T.eq(R.CreepOnlyNeed({ need = 3, big = 2 }), 1)
+	T.eq(R.CreepOnlyNeed({ need = 3, big = 3 }), 2, "three big creeps: 2")
+	T.eq(R.CreepOnlyNeed({ need = 3, big = 5 }), 2)
+	T.eq(R.CreepOnlyNeed({ need = 3, big = 6 }), 3, "six big creeps: 3")
+	T.eq(R.CreepOnlyNeed({ need = 5, big = 12 }), 3, "at most 3")
+	T.eq(R.CreepOnlyNeed({ need = 1, big = 5 }), 2, "RimNeed's 1 (five mega creeps, early) does not cap the big term")
+	T.eq(R.CreepOnlyNeed({ need = 0, big = 6 }), 0, "a rim that needs nobody stays at 0")
+	T.eq(R.CreepOnlyNeed({ need = 2 }), 1, "no big field: 1")
+end)
+
+T.test("big creep names (#294, npc_units.txt 2026-12-11): siege, super and mega; flagbearers are normal", function()
+	local R = rules()
+	for _, side in ipairs({ "goodguys", "badguys" }) do
+		T.eq(R.IsBigCreepName("npc_dota_" .. side .. "_siege"), true)
+		T.eq(R.IsBigCreepName("npc_dota_" .. side .. "_siege_upgraded"), true)
+		T.eq(R.IsBigCreepName("npc_dota_" .. side .. "_siege_upgraded_mega"), true)
+		for _, kind in ipairs({ "melee", "ranged" }) do
+			T.eq(R.IsBigCreepName("npc_dota_creep_" .. side .. "_" .. kind), false, kind)
+			T.eq(R.IsBigCreepName("npc_dota_creep_" .. side .. "_" .. kind .. "_upgraded"), true, "super " .. kind)
+			T.eq(R.IsBigCreepName("npc_dota_creep_" .. side .. "_" .. kind .. "_upgraded_mega"), true, "mega " .. kind)
+		end
+		T.eq(R.IsBigCreepName("npc_dota_creep_" .. side .. "_flagbearer"), false)
+		T.eq(R.IsBigCreepName("npc_dota_creep_" .. side .. "_flagbearer_upgraded"), false)
+		T.eq(R.IsBigCreepName("npc_dota_creep_" .. side .. "_flagbearer_upgraded_mega"), false)
+	end
+	T.eq(R.IsBigCreepName("npc_dota_warlock_minor_imp"), false, "a summon")
+	T.eq(R.IsBigCreepName(nil), false)
 end)
 
 -- The five Dire bots at the Radiant bottom T3 (t=3080), all in the strength push.
@@ -71,12 +98,26 @@ T.test("creep-only rim (t=3080): one defender leaves the push, the other four ke
 	T.eq(plan.assign.dazzle, "top", "not pushing: picked first")
 	T.eq(plan.count.top, 1)
 	T.eq(plan.info.pusherKept, 4)
-	-- A siege creep: two.
+	-- One siege creep: still one (maintainer 2026-12-23: 1 + floor(big / 3)).
 	local siege = rims3080()
-	siege[1].siege = true
+	siege[1].siege, siege[1].big = true, 1
 	plan = R.PlanRims(siege, pushers(), { since = {}, now = 3080 })
-	T.eq(plan.count.top, 2, "siege: need=2")
+	T.eq(plan.count.top, 1, "one siege: need=1")
+	T.eq(plan.info.pusherKept, 4)
+	-- Three big creeps in the early wave: two leave the push, three keep pushing.
+	local big = rims3080()
+	big[1].big = 3
+	plan = R.PlanRims(big, pushers(), { since = {}, now = 3080 })
+	T.eq(big[1].need, 2, "big=3: need=2")
+	T.eq(plan.count.top, 2)
 	T.eq(plan.info.pusherKept, 3)
+	-- A mega wave (12 creeps, all big): three, two keep pushing.
+	local mega = rims3080()
+	mega[1].big = 12
+	plan = R.PlanRims(mega, pushers(), { since = {}, now = 3080 })
+	T.eq(mega[1].need, 3, "big=12: need=3 (the cap)")
+	T.eq(plan.count.top, 3)
+	T.eq(plan.info.pusherKept, 2)
 end)
 
 -- t=3101-3125 after the push ended (t=3097). Keeper of the Light took the top wave at t=3101; five heroes were seen
