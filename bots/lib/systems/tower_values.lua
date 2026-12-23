@@ -8,8 +8,9 @@
 -- One probe per tower name, the first time the tower is seen, prints the engine's own reads next to the table's:
 -- `[SHy-API] t= <hero> tower-damage tower= tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed=` (dDmg, dRate:
 -- |engine - table|), so a patch or an aura bonus (unverified that the engine's read holds one) shows up in a game log.
--- It is the only engine read of a tower's attack left, and it runs only while tower:CanBeSeen(). The probed names live
--- in this module, so each script VM that reads towers prints its own line per tower (likely once per team).
+-- It runs only while tower:CanBeSeen(). Three other engine reads of a nearby tower's attack are left until the open PRs
+-- that rewrite those lines merge (docs/BOT_API_RUNTIME.md, "Calls the engine refuses"). The probed names live in this
+-- module, so each script VM that reads towers prints its own line per tower (likely once per team).
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local TowerValues = {}

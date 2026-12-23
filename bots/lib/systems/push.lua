@@ -1854,10 +1854,7 @@ function Push.PushThink(bot, lane)
 		if hpRatio < 0.6 or DotaTime() < (bot._deaggroFailedAt or -99) + 6 then
 			shouldStepOut = true
 		else
-			-- The tower's damage and attack speed from the game files (#348), never the engine.
-			local towerDamage = (Fu.TowerValues.Damage(enemyTowers[1]) or 0)
-					* (Fu.TowerValues.AttackSpeed(enemyTowers[1]) or 0)
-					* 5
+			local towerDamage = enemyTowers[1]:GetAttackDamage() * enemyTowers[1]:GetAttackSpeed() * 5
 				- bot:GetHealthRegen() * 5
 			if bot:GetActualIncomingDamage(towerDamage, DamageType.Physical) / bot:GetHealth() > 0.4 then
 				shouldStepOut = true
