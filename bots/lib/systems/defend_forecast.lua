@@ -33,9 +33,9 @@
 --                  arrive in time; sentNear = sent bots within Rules.ABSENT_DIST, nearestSent = the nearest one's distance)
 --   forecast-end tradeFlips= churn=, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
 --   lone-pick ... via=tp|walk, lone-tp-unused dist= walkEta= (game 212: a counted TP not cast, the walk counts then)
---   lone-pick ... pick=rim|none pool=rim|free|all assigned= sent= hurt= (game 242: the base assignment's rim bots
---                  answer, else only free bots), lone-keep lane= desire= mode= dist= (a free pick kept through the base
---                  assignment's cut)
+--   lone-pick ... pick=rim|none pool=rim|free|all assigned= sent= hurt= there= (game 242: the base assignment's rim
+--                  bots answer, else only free bots), lone-keep lane= desire= mode= dist= (a free pick kept through the
+--                  base assignment's cut)
 --   forecast-hold-spot why=wait|hold-only back= groupEta= fromGroup= (game 212: a hold-only bot's spot, on change)
 --   forecast-gate-pass lane= why=other-lane|committed-other (game 212: Valve's lane pick let through for a sent bot)
 --   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
@@ -1776,10 +1776,10 @@ end
 -- Game 242: the base assignment zeroed the pick's read whenever it held the bot on another rim or on none
 -- (base-assigned-other / base-not-needed), and the pick also named bots the forecast had sent to a T1 / T2. assignment
 -- (defend.lua BaseAssignment, optional) and rimKey (the spot's rim: its lane, or "base") limit it (Rules.LonePool): the
--- spot rim's own bots when it has any (pick=rim), else only bots with no rim and no forecast send elsewhere; a free
--- pick keeps its desire through the assignment's cut (defend.lua why=hg-lone, DefendForecast.LoneKeep).
+-- spot rim's own bots when it has any (pick=rim), else only bots with no rim, no forecast send elsewhere and no other
+-- ally at the spot; a free pick keeps its desire through the assignment's cut (defend.lua why=hg-lone, LoneKeep).
 -- Returns true when that is this bot, and the pool kind ("rim" | "free" | "all"). Log: [SHy-DEFEND] lone-pick on change
--- (pick=none when nobody may be named), with pool= assigned= sent= hurt= (the bots left out).
+-- (pick=none when nobody may be named), with pool= assigned= sent= hurt= there= (the bots left out).
 local LonePickRead
 function DefendForecast.LonePick(bot, loc, positions, tag, assignment, rimKey)
 	local ok, picked, pool = pcall(LonePickRead, bot, loc, positions, tag, assignment, rimKey)
@@ -1794,11 +1794,13 @@ function DefendForecast.LonePick(bot, loc, positions, tag, assignment, rimKey)
 end
 -- defend.lua's hg-creeps read for a bot the lone pick named from the free bots (pool=free): the reason that keeps its
 -- desire through the base assignment's cut (hg-lone, defend.lua BASE_ASSIGN_KEEP). Logs [SHy-DEFEND] lone-keep lane=
--- desire= mode= dist= on a new lane, at most every 5s per bot.
+-- desire= mode= dist= at most every 5s per bot and lane (a bot can be the free pick of two lanes).
 function DefendForecast.LoneKeep(bot, lane, desire, dist)
 	local now = DotaTime()
-	if (bot._loneKeepLane ~= lane or now >= (bot._loneKeepLogAt or -999)) and not Fu.IsMeepoClone(bot) then
-		bot._loneKeepLane, bot._loneKeepLogAt = lane, now + 5
+	bot._loneKeepLogAt = bot._loneKeepLogAt or {}
+	local laneKey = tostring(lane)
+	if now >= (bot._loneKeepLogAt[laneKey] or -999) and not Fu.IsMeepoClone(bot) then
+		bot._loneKeepLogAt[laneKey] = now + 5
 		pcall(
 			print,
 			string.format(
@@ -1817,7 +1819,14 @@ end
 function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 	local st = TeamState()
 	local now = DotaTime()
-	local key = tostring(tag) .. ":" .. math.floor(loc.x / 400) .. ":" .. math.floor(loc.y / 400)
+	-- Per rim too: two lanes down to the same T4 share a spot, but each lane's pick has its own pool.
+	local key = tostring(tag)
+		.. ":"
+		.. tostring(rimKey)
+		.. ":"
+		.. math.floor(loc.x / 400)
+		.. ":"
+		.. math.floor(loc.y / 400)
 	local cached = st.lone[key]
 	local active = assignment ~= nil and assignment.active == true and assignment.assign ~= nil and rimKey ~= nil
 	if cached == nil or now - cached.at >= 1 then
@@ -1827,6 +1836,16 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 		end
 		local tpLoc = Fu.GetNearbyLocationToTp(loc)
 		local tpWalk = tpLoc ~= nil and Dist(tpLoc, loc) or nil
+		-- The allies at the spot (within 2500) and teleporting to it, as defend.lua counts a bot's `others`.
+		local atSpot, atSpotCount = {}, 0
+		local tpIn = 0
+		if active then
+			for _, ally in ipairs(Fu.GetAlliesNearLoc(loc, 2500) or {}) do
+				atSpot[ally:GetPlayerID()] = true
+				atSpotCount = atSpotCount + 1
+			end
+			tpIn = #(Fu.Utils.GetAllyIdsInTpToLocation(loc, 2500) or {})
+		end
 		local list = {}
 		for _, member in ipairs(OurBots(GetTeam())) do
 			local mode = member:GetActiveMode()
@@ -1862,6 +1881,7 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				rim = active and assignment.assign[member:GetPlayerID()] or nil,
 				sentLane = (act ~= nil and Rules.IsSent(act.act)) and act.lane or nil,
 				hp = active and Fu.GetHP(member) or nil,
+				there = active and (tpIn + atSpotCount - (atSpot[member:GetPlayerID()] and 1 or 0)) or nil,
 			}
 		end
 		-- Game 242: the spot rim's own bots, else only the bots the base assignment and the forecast leave free
@@ -1869,11 +1889,12 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 		local poolKind, skipped
 		list, poolKind, skipped = Rules.LonePool(list, rimKey, active)
 		local poolText = string.format(
-			" pool=%s assigned=%d sent=%d hurt=%d",
+			" pool=%s assigned=%d sent=%d hurt=%d there=%d",
 			poolKind,
 			skipped.assigned,
 			skipped.sent,
-			skipped.hurt
+			skipped.hurt,
+			skipped.there
 		)
 		-- The spot rim's bots (pick=rim): the assignment keeps and TPs them; the pick only names the nearest, with no
 		-- hold, value pick or TP of its own, and a rim pick is no previous pick for the hold.
@@ -1917,7 +1938,14 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 		if nearestIndex ~= nil then
 			local index
 			if rimPick then
+				-- The last rim pick stays named while it is still this rim's bot (the name does not swap between the
+				-- rim's bots as their arrival times change).
 				index, pick = nearestIndex, "rim"
+				for i, entry in ipairs(list) do
+					if lastPool == "rim" and entry.id == cached.id then
+						index = i
+					end
+				end
 			else
 				index, pick = Rules.ValuePick(list, nearestIndex, "clear")
 			end
@@ -2023,7 +2051,16 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 			}
 		else
 			-- Nobody may be named (game 242: every bot on another rim, sent by the forecast or hurt): once per change.
-			local logKey = "none|" .. poolKind .. "|" .. skipped.assigned .. "|" .. skipped.sent .. "|" .. skipped.hurt
+			local logKey = "none|"
+				.. poolKind
+				.. "|"
+				.. skipped.assigned
+				.. "|"
+				.. skipped.sent
+				.. "|"
+				.. skipped.hurt
+				.. "|"
+				.. skipped.there
 			if cached == nil or cached.logKey ~= logKey then
 				pcall(
 					print,

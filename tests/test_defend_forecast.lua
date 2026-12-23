@@ -566,9 +566,10 @@ T.test("lone pick (night 12-23 fix): the rim's own bot, else a free one; never o
 	local g = setup()
 	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
 	local units = Stub.teams[TEAM_DIRE]
+	-- All beyond 2500 of the spot (nobody there yet), nearest first.
 	for i, unit in ipairs(units) do
 		unit._items[15] = nil
-		unit._loc = Vector(at.x - 1000 * i, at.y, 0)
+		unit._loc = Vector(at.x - 3000 - 1000 * i, at.y, 0)
 	end
 	local assign = {}
 	local assignment = { active = true, assign = assign }
@@ -599,7 +600,10 @@ T.test("lone pick (night 12-23 fix): the rim's own bot, else a free one; never o
 	T.eq(who, units[3], "the nearest free bot")
 	T.eq(kind, "free")
 	local pickLines = lines("lone-pick")
-	T.ok(string.find(pickLines[#pickLines], "pool=free assigned=2 sent=0 hurt=0", 1, true), pickLines[#pickLines])
+	T.ok(
+		string.find(pickLines[#pickLines], "pool=free assigned=2 sent=0 hurt=0 there=0", 1, true),
+		pickLines[#pickLines]
+	)
 	T.eq(g.Forecast.LoneKeep(units[3], LANE_BOT, 0.85, 3000), "hg-lone")
 	T.eq(#lines("lone-keep lane=bot desire=0.85"), 1, "a lone-keep line")
 	-- The assignment takes it within the second (both read once a second): no longer its pick.
@@ -617,7 +621,7 @@ T.test("lone pick (night 12-23 fix): the rim's own bot, else a free one; never o
 	picked(LANE_BOT)
 	local none = lines("pick=none")
 	T.eq(#none, 1, "once per change")
-	T.ok(string.find(none[1], "pool=free assigned=4 sent=0 hurt=1", 1, true), none[1])
+	T.ok(string.find(none[1], "pool=free assigned=4 sent=0 hurt=1 there=0", 1, true), none[1])
 	-- Without an assignment (the old calls) every bot may be named.
 	Stub.time = Stub.time + 1
 	local free = nil
@@ -627,6 +631,25 @@ T.test("lone pick (night 12-23 fix): the rim's own bot, else a free one; never o
 		end
 	end
 	T.eq(free, units[1], "the nearest")
+	-- Every bot free again, unit 5 alone at the spot: only it may be named (the others' read has an ally there and
+	-- never takes the pick), however far ahead the listed positions are.
+	Stub.time = Stub.time + 1
+	for _, unit in ipairs(units) do
+		assign[unit:GetPlayerID()] = nil
+	end
+	units[5]._hp = 1000
+	units[5]._loc = Vector(at.x - 1000, at.y, 0)
+	who, kind = picked(LANE_BOT)
+	T.eq(who, units[5], "the bot at the spot")
+	T.eq(kind, "free")
+	pickLines = lines("lone-pick")
+	T.ok(string.find(pickLines[#pickLines], "there=4", 1, true), pickLines[#pickLines])
+	-- A second ally at the spot: nobody is named.
+	Stub.time = Stub.time + 1
+	units[4]._loc = Vector(at.x - 1500, at.y, 0)
+	T.eq((picked(LANE_BOT)), nil, "two at the spot")
+	none = lines("pick=none")
+	T.ok(string.find(none[#none], "there=5", 1, true), none[#none])
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
 

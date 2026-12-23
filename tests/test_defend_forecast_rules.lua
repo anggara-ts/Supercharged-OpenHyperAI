@@ -1023,6 +1023,21 @@ T.test("lone pick (night 12-23 fix): only bots the base assignment and the forec
 	pool = R.LonePool({ { id = "lina", sentLane = 3, hp = 1 } }, 3, true)
 	T.eq(ids(pool), "lina")
 	T.eq(R.LONE_FREE_HP, 0.3, "the base assignment's own HP cut")
+	-- One ally at the spot: defend.lua reads the pick only for a bot with nobody else there, so only that ally
+	-- (there=0) may be named, not a far bot that would never take it (there=1).
+	pool, kind, skipped =
+		R.LonePool({ { id = "sniper", hp = 1, there = 0 }, { id = "lion", hp = 1, there = 1 } }, 3, true)
+	T.eq(kind, "free")
+	T.eq(ids(pool), "sniper")
+	T.eq(skipped.there, 1)
+	-- Two at the spot: every bot has someone else there, nobody is named (they answer as the near ones).
+	pool, kind, skipped =
+		R.LonePool({ { id = "sniper", hp = 1, there = 1 }, { id = "lion", hp = 1, there = 1 } }, 3, true)
+	T.eq(#pool, 0)
+	T.eq(skipped.there, 2)
+	-- No base assignment: there= is not read (the old pool).
+	pool = R.LonePool({ { id = "lion", there = 2 } }, 3, false)
+	T.eq(ids(pool), "lion")
 end)
 
 T.test("hold-only spot (game 212 fix): out of the group's reach from the send on", function()

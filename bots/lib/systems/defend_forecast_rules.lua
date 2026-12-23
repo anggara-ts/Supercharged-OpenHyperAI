@@ -455,19 +455,20 @@ end
 -- the top rim with 4 enemy heroes there. Each time the assignment zeroed that read (base-desire why=base-not-needed /
 -- base-assigned-other) and he never came.
 -- entries: { rim = the bot's base rim (a lane, "base", or nil: none), sentLane = the lane of its live forecast send
--- (pre-defend / split; nil: not sent), hp = HP ratio }. rimKey: the spot's rim (its lane, or "base" at the Ancient);
--- active: the base assignment is on. Returns the entries the pick may choose from, their kind and the counts left out
--- { assigned, sent, hurt }:
+-- (pre-defend / split; nil: not sent), hp = HP ratio, there = other allies within 2500 of the spot or teleporting to
+-- it }. rimKey: the spot's rim (its lane, or "base" at the Ancient); active: the base assignment is on. Returns the
+-- entries the pick may choose from, their kind and the counts left out { assigned, sent, hurt, there }:
 --   "rim"   (active) the spot's own rim has bots: those. The assignment answers these creeps; the pick names the
 --           nearest.
 --   "free"  (active) bots with no rim, not sent to another lane by the forecast, at LONE_FREE_HP or more (the base
---           assignment's own HP cut, defend.lua BaseAssignment). A free pick keeps its desire through the assignment's
---           cut (defend.lua why=hg-lone).
+--           assignment's own HP cut, defend.lua BaseAssignment), and with nobody else at the spot: defend.lua reads the
+--           pick only for a bot with no other ally there (others == 0), so a far bot named while one ally stands at
+--           the spot could never come. A free pick keeps its desire through the assignment's cut (why=hg-lone).
 --   "all"   (no base assignment) every bot not sent to another lane.
 -- Unlike the busy filter there is no fallback: a bot the assignment or the forecast holds elsewhere is never named.
 DefendForecastRules.LONE_FREE_HP = 0.3
 function DefendForecastRules.LonePool(entries, rimKey, active)
-	local skipped = { assigned = 0, sent = 0, hurt = 0 }
+	local skipped = { assigned = 0, sent = 0, hurt = 0, there = 0 }
 	if active then
 		local own = {}
 		for _, entry in ipairs(entries) do
@@ -487,6 +488,8 @@ function DefendForecastRules.LonePool(entries, rimKey, active)
 			skipped.sent = skipped.sent + 1
 		elseif active and (entry.hp or 1) < DefendForecastRules.LONE_FREE_HP then
 			skipped.hurt = skipped.hurt + 1
+		elseif active and (entry.there or 0) > 0 then
+			skipped.there = skipped.there + 1
 		else
 			pool[#pool + 1] = entry
 		end
