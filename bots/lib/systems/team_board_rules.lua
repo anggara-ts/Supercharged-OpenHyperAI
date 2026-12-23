@@ -83,8 +83,9 @@ TeamBoardRules.GO_MIN_READY = 2
 -- Think and Primal Beast's Onslaught runs in his own hold; t=834 he went in alone while the call read
 -- `ready-check why=opener ready=0/3`). The call goes for the others (why=opener-cast) unless the read is losing or
 -- blind, with OPENER_CAST_MIN_PRESENT of us at the spot (the caster counted). A choice, not game data. Game 237 fix
--- (OpenerCastGate): not with fewer of us there than the call needs, not on a read against us with fewer ready than it
--- needs, and only with the caster near an enemy hero (its reach read, within CastReach of the spell it cast).
+-- (OpenerCastGate): not when the caster was retreating (the cast is an escape, not an opener), not with fewer of us
+-- there than the call needs, not on a read against us with fewer ready than it needs, and only with the caster near
+-- an enemy hero (its reach read, within CastReach of the spell it cast).
 TeamBoardRules.OPENER_CAST_WINDOW = 3
 TeamBoardRules.OPENER_CAST_MIN_PRESENT = 2
 -- Against this many enemy heroes or more: a hold waits at the far spot (FarHold), an even read with some of them unseen
@@ -304,19 +305,24 @@ function TeamBoardRules.CastReach(castRange)
 	return math.min(TeamBoardRules.READY_REACH, reach)
 end
 
--- May the call follow an ally that just cast a listed opener (s.openerCast = { name, spell, reach, limit }: reach the
--- caster's distance to the nearest enemy hero seen, nil when none is seen; limit its CastReach)? Returns ok and the skip
--- reason: "losing" / "blind" (the read), "alone" (fewer than OPENER_CAST_MIN_PRESENT of us), "short" (fewer of us at the
--- spot than s.need), "unready" (a read against us, Against, with fewer than need fight-ready), "reach-unknown" (no enemy
--- hero seen near the caster) or "far" (the caster farther than its limit). Game 237: t=1182 `go why=opener-cast
--- ready=2/3 need=4 power=against` after Puck's Orb (Io died 0 v 4, Puck 1 v 5: short); t=1325 `ready=3/5 need=4
--- power=against` after Techies' Blast Off, who died alone a second later (unready). Live game 236 t=834 (`ready=0/3
--- need=2 power=for`, Primal Beast's Onslaught, a won fight) still follows: an even or "for" read needs the head count
--- only, since ready counts heroes near the tower, not near the fight.
+-- May the call follow an ally that just cast a listed opener (s.openerCast = { name, spell, reach, limit, retreating }:
+-- reach the caster's distance to the nearest enemy hero seen, nil when none is seen; limit its CastReach; retreating
+-- true when the caster was in retreat mode)? Returns ok and the skip reason: "retreat" (a cast while retreating is an
+-- escape, not an opener), "losing" / "blind" (the read), "alone" (fewer than OPENER_CAST_MIN_PRESENT of us), "short"
+-- (fewer of us at the spot than s.need), "unready" (a read against us, Against, with fewer than need fight-ready),
+-- "reach-unknown" (no enemy hero seen near the caster) or "far" (the caster farther than its limit). Game 237: t=1182
+-- `go why=opener-cast ready=2/3 need=4 power=against` after Puck's Orb (Io died 0 v 4, Puck 1 v 5: short); t=1325
+-- `ready=3/5 need=4 power=against` after Techies' Blast Off, who died alone a second later (unready); both escapes
+-- cast while retreating (maintainer, 2026-12-23: retreat). Live game 236 t=834 (`ready=0/3 need=2 power=for`, Primal
+-- Beast's Onslaught, a won fight) still follows: an even or "for" read needs the head count only, since ready counts
+-- heroes near the tower, not near the fight.
 function TeamBoardRules.OpenerCastGate(s)
 	local cast = s.openerCast
 	if cast == nil then
 		return false, "none"
+	end
+	if cast.retreating == true then
+		return false, "retreat"
 	end
 	if s.power == "losing" or s.power == "blind" then
 		return false, s.power
@@ -469,8 +475,8 @@ end
 --   tier       the tower's tier (1 or 2: the override does not defend a falling T1 against FAR_HOLD_ENEMIES or more)
 --   towerHp    the tower's HP ratio (nil: unknown)
 --   inTower    enemy heroes inside our tower's attack range
---   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit }; OpenerCastNow), or
---              nil; the call follows it only when OpenerCastGate allows
+--   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit, retreating };
+--              OpenerCastNow), or nil; the call follows it only when OpenerCastGate allows
 -- }. Returns the call and whether its state changed.
 -- The override (a falling tower or a caught ally) goes only with ready >= need (at least GO_MIN_READY) and the read not
 -- against us (Against). Live game 213: t=916 `go why=ally-caught ready=1/4`, and t=2069 `go why=tower-falling ready=2/4`

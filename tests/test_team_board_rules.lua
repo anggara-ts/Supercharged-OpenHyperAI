@@ -1214,6 +1214,22 @@ T.test("team board rules: a cast is not followed with too few of us or out of re
 	T.ok(src:find("opener-cast-skip spot=", 1, true) ~= nil, "the skip line")
 end)
 
+T.test("team board rules: a spell cast while retreating is refused with why=retreat (game 236-237)", function()
+	local R = rules()
+	-- The game 236 t=834 follow case shape: Primal Beast's Onslaught while the call read ready-check.
+	local cast = { name = "primal_beast", spell = "primal_beast_onslaught", reach = 300, limit = R.CastReach(0) }
+	local s = spot955(R, { opener = false, ready = 0, present = 3, power = "for", openerCast = cast })
+	T.eq(R.Step(nil, s, 834).why, "opener-cast", "not retreating: the cast still follows")
+	cast.retreating = true
+	local ok, why = R.OpenerCastGate(s)
+	T.eq(ok, false)
+	T.eq(why, "retreat")
+	local call = R.Step(nil, s, 834)
+	T.ok(call == nil or call.why ~= "opener-cast", "a retreating cast is not followed")
+	cast.retreating = nil
+	T.eq(R.Step(nil, s, 834).why, "opener-cast", "the same cast without retreating still follows")
+end)
+
 T.test("team board rules: OpenerCastNow reads the cast point and the first seconds of the cooldown", function()
 	local R = rules()
 	T.eq(R.OpenerCastNow(true, 0, 0), true, "in its cast point")

@@ -397,13 +397,20 @@ local function ReadSpot(bot, building, enemies, now, tier)
 				blind = blind + 1
 			end
 			-- Someone at the spot just went in with a listed opener (any mode; live game 236 fix). The caster nearest the
-			-- enemies is kept, with its reach (nil: no enemy hero seen) and limit; Rules.OpenerCastGate decides whether the
-			-- call follows it (game 237 fix: the reach was not read, the line printed opener_reach=-1).
+			-- enemies is kept, with its reach (nil: no enemy hero seen), limit and whether it was retreating (an escape
+			-- spell, not an opener: game 237 t=1182 Puck's Orb, t=1325 Techies' Blast Off); Rules.OpenerCastGate decides
+			-- whether the call follows it (game 237 fix: the reach was not read, the line printed opener_reach=-1).
 			local spell, castRange = OpenerCast(member)
 			if spell ~= nil then
 				local reach = entry.enemyDist
 				if openerCast == nil or (reach or math.huge) < (openerCast.reach or math.huge) then
-					openerCast = { name = entry.name, spell = spell, reach = reach, limit = Rules.CastReach(castRange) }
+					openerCast = {
+						name = entry.name,
+						spell = spell,
+						reach = reach,
+						limit = Rules.CastReach(castRange),
+						retreating = member:GetActiveMode() == BOT_MODE_RETREAT,
+					}
 				end
 			end
 			entries[#entries + 1] = entry
