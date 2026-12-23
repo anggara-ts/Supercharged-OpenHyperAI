@@ -114,3 +114,34 @@ T.test("icarus dive stop: retreat stops at the far end of the arc", function()
 		"stuck too"
 	)
 end)
+
+T.test("bloodseeker bloodrage clear: level 3+, a real wave or camp, no hero, half HP", function()
+	local R = rules()
+	local function c(over)
+		local base = {
+			level = 3,
+			laning = false,
+			farming = true,
+			enemyHeroes = 0,
+			creeps = 4,
+			creepHp = 2000,
+			attackDamage = 150,
+			hp = 0.8,
+		}
+		for k, v in pairs(over or {}) do
+			base[k] = v
+		end
+		return base
+	end
+	T.eq(R.BloodrageClear(c()), true, "level 3 farming a wave")
+	T.eq(R.BloodrageClear(c({ level = 2 })), false, "level 2: not yet")
+	T.eq(R.BloodrageClear(c({ laning = true })), false, "laning stage")
+	T.eq(R.BloodrageClear(c({ farming = false })), false, "not farming, pushing or defending")
+	T.eq(R.BloodrageClear(c({ farming = false, pushing = true })), true, "pushing")
+	T.eq(R.BloodrageClear(c({ farming = false, defending = true })), true, "defending")
+	T.eq(R.BloodrageClear(c({ enemyHeroes = 1 })), false, "an enemy hero near: the fight branch")
+	T.eq(R.BloodrageClear(c({ creeps = 2 })), false, "two creeps")
+	T.eq(R.BloodrageClear(c({ creepHp = 300 })), false, "the wave dies in two hits")
+	T.eq(R.BloodrageClear(c({ hp = 0.49 })), false, "under half HP")
+	T.eq(R.BloodrageClear(c({ hp = 0.5 })), true, "half HP")
+end)
