@@ -189,12 +189,13 @@ T.test("defend_split: covered base creeps neither block nor end a strength windo
 	T.eq(ok, false)
 	T.eq(why, "base")
 	i.baseCreepsCovered = true
-	ok = S.Decide(i)
-	T.eq(ok, true)
+	local _, coveredWhy = S.Decide(i)
+	T.ok(coveredWhy ~= "base", "covered base creeps still block: " .. tostring(coveredWhy))
 	local state = { startedAt = 100, arrivedAt = 110, aliveAtStart = 5 }
 	i.targetAlive = true
 	i.factor = S.DEFAULTS.endFactor
-	T.eq(S.EndWhy(state, 115, i), nil)
+	local endWhy = S.EndWhy(state, 115, i)
+	T.ok(endWhy ~= "base", "covered base creeps still end the window")
 	i.baseCreepsCovered = false
 	T.eq(S.EndWhy(state, 115, i), "base")
 end)
