@@ -157,3 +157,91 @@ T.test("defend think: last stand: hold behind the Ancient, hit the closest in re
 	Stub.time = Stub.time + 5
 	T.eq(g.Defend.LastStandPlan(g.bot), nil)
 end)
+
+-- Game 237, 57:17-57:33 (#294): Primal Beast (32%) and Bloodseeker (30-34%) read `base-desire 0.12->0.00
+-- why=base-not-needed was=hg-outnumbered` on every lane and left the defence while the Ancient fell 0.99 -> 0.27 in
+-- 30 s. The desire helper's cut is stubbed here by the reading it left (the desire and bot._defendWhy).
+local function outnumberedAtAncient(g)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(g.ancient:GetLocation(), 300)
+	local radiant, dire = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	g.bot._loc = Vector(spot.x, spot.y, 0)
+	radiant[2]._loc = Vector(spot.x - 100, spot.y, 0)
+	radiant[3]._loc = Vector(-3000, -1000, 0)
+	radiant[4]._alive, radiant[5]._alive = false, false
+	for i = 1, 5 do
+		dire[i]._loc = Vector(g.ancient:GetLocation().x + 200 + 60 * i, g.ancient:GetLocation().y + 200, 0)
+	end
+	g.bot.GetActiveMode = function()
+		return g.Dota.BotMode.DefendTowerMid
+	end
+	return Fu, spot, radiant, dire
+end
+
+T.test("defend think: last stand: a cut bot keeps one base lane (base-not-needed, hg-outnumbered)", function()
+	local g = setup()
+	outnumberedAtAncient(g)
+	g.bot._lastStandAt = Stub.time
+	-- A fit bot whose one-hero read (base-floor) the base assignment zeroed.
+	g.bot._defendWhy = "base-not-needed"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0), 0.965, "its defend mode's base lane: the hold")
+	T.ok(string.find(table.concat(Stub.printed, "\n"), "last%-stand%-keep lane=mid was=base%-not%-needed") ~= nil)
+	g.bot._defendWhy = "base-not-needed"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_TOP, 0), 0, "only one lane is raised")
+	-- Another lane read the last stand within the last second: that lane holds, nothing is raised here.
+	g.bot._defendLaneRead = { [LANE_TOP] = { desire = 0.9, at = Stub.time } }
+	g.bot._defendWhy = "base-not-needed"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0), 0)
+	g.bot._defendLaneRead = nil
+	-- Readings the last stand leaves alone.
+	for _, why in ipairs({ "order", "ping", "roshan-tormentor", "base-assigned-other" }) do
+		g.bot._defendWhy = why
+		T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0), 0, why .. " keeps its reading")
+	end
+	-- A hurt bot: the high ground's outnumbered cut, the base assignment's zero and the hurt-and-hit release.
+	g.bot._lastStandHurt = true
+	for _, cut in ipairs({ { "hg-outnumbered", 0.12 }, { "base-not-needed", 0 }, { "low-hp-hit", 0 } }) do
+		g.bot._defendWhy = cut[1]
+		T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, cut[2]), 0.9, "hurt, " .. cut[1] .. ": the hurt hold (0.90)")
+	end
+	-- No last stand stamped: no plan, the cut stays.
+	Stub.time = Stub.time + 5
+	g.bot._defendWhy = "base-not-needed"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0), 0)
+end)
+
+T.test("defend think: last stand: a hurt bot holds at the fountain side and chips only while safe", function()
+	local g = setup()
+	local Fu, spot, _, dire = outnumberedAtAncient(g)
+	local hurtSpot = Fu.AdjustLocationWithOffsetTowardsFountain(g.ancient:GetLocation(), 800)
+	g.bot._hp = 200
+	g.bot._lastStandHurt = true
+	local function hurtThink()
+		g.bot._lastStandAt = Stub.time + 3
+		return think(g)
+	end
+	-- On the plain hold spot: walk back to the hurt spot.
+	local order = hurtThink()
+	T.eq(lastStep(), "last-stand")
+	T.eq(order[1], "move")
+	T.ok(dist(order[2], hurtSpot) <= 50, "to the hurt spot, behind the hold spot")
+	T.ok(dist(hurtSpot, spot) >= 450, "further toward the fountain than the hold spot")
+	T.ok(string.find(table.concat(Stub.printed, "\n"), "last%-stand%-hurt act=spot") ~= nil)
+	-- On the hurt spot with an enemy hero in attack range: chip him.
+	g.bot._loc = Vector(hurtSpot.x, hurtSpot.y, 0)
+	g.bot.GetAttackRange = function()
+		return 600
+	end
+	dire[1]._loc = Vector(hurtSpot.x + 300, hurtSpot.y + 200, 0)
+	order = hurtThink()
+	T.eq(order[1], "attack")
+	T.eq(order[3], dire[1])
+	-- An enemy hero hits it: into the fountain, no hit back.
+	g.bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	order = hurtThink()
+	T.eq(order[1], "move")
+	T.ok(dist(order[2], Fu.GetTeamFountain()) <= 50, "into the fountain")
+	T.ok(string.find(table.concat(Stub.printed, "\n"), "last%-stand%-hurt act=fountain") ~= nil)
+end)

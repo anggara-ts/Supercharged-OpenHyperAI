@@ -115,6 +115,81 @@ function Rules.MayHit(distToSpot)
 	return distToSpot <= Rules.LEASH
 end
 
+-- A hurt bot in the last stand (game 237, 57:17-57:33: Primal Beast at 32% and Bloodseeker at 30-34% printed
+-- `base-desire 0.12->0.00 why=base-not-needed was=hg-outnumbered` while the Ancient fell 0.99 -> 0.27 in 30 s; the
+-- last stand left out every bot under 30% HP). It stays in the defence: it holds further back, on the line from the
+-- Ancient to our fountain, and hits only what it reaches from there while no enemy hero is hitting it.
+-- Under HURT_HP a bot is hurt; it stays hurt until HURT_RELEASE (no flip between the two spots at the line).
+Rules.HURT_HP = 0.3
+Rules.HURT_RELEASE = 0.4
+-- The hurt spot: this far from the Ancient toward our fountain (map-scale choice: the Radiant Ancient is about 1200
+-- from its fountain, so the spot is about 400 short of it, where a chaser walks into the fountain's own attack).
+Rules.HURT_BEHIND = 800
+-- Hit by an enemy hero within this many seconds: not safe, walk into the fountain instead of hitting back.
+Rules.HURT_SAFE_SECONDS = 2
+-- The hurt hold's desire: the last stand's plain 0.90, under the retreats that fire on a hurt bot (0.93-0.98 in game
+-- 237), so a retreat still takes it out of a fight (#12, game 067: Primal Beast held at his base at 29% died 732 from
+-- the fountain); above farm, push and the 0.12 a hurt bot read before.
+Rules.HURT_DESIRE = 0.9
+
+-- Whether this bot counts as hurt. wasHurt: its last reading (the hysteresis).
+function Rules.Hurt(wasHurt, hp)
+	return hp < Rules.HURT_HP or wasHurt == true and hp < Rules.HURT_RELEASE
+end
+
+-- The desire the last stand puts on this bot's base lane, or nil for today's desire. Not hurt: HOLD_DESIRE while the
+-- team gathers or chips (a commit fights through attack mode). Hurt: HURT_DESIRE on every step but a low Ancient
+-- (all in, today's fight); a commit's "+held" latch counts as its commit.
+function Rules.HoldDesire(step, why, hurt)
+	if step == nil then
+		return nil
+	end
+	if hurt then
+		if string.find(tostring(why), "ancient-low", 1, true) == 1 then
+			return nil
+		end
+		return Rules.HURT_DESIRE
+	end
+	if step == "gather" or step == "chip" then
+		return Rules.HOLD_DESIRE
+	end
+	return nil
+end
+
+-- The cuts a bot inside the last stand never takes on its base lane: the base assignment's "no rim needs you", the high
+-- ground's outnumbered cut, and the hurt-and-hit release (#12's SafetyRules.DefendLowHpRelease, `low-hp-hit`); the
+-- hurt hold's own steps take it to the fountain instead. A human's order or ping, Roshan / Tormentor and the other-lane
+-- zeros keep their reading.
+Rules.KEEP_OVER = { ["base-not-needed"] = true, ["hg-outnumbered"] = true, ["low-hp-hit"] = true }
+function Rules.KeepOver(why)
+	return Rules.KEEP_OVER[why or ""] == true
+end
+
+-- A hurt bot's order. s = { step, why, heroHit (an enemy hero hit it within HURT_SAFE_SECONDS), spotDist (to the hurt
+-- spot), targetDist (to the plan's target, nil: none), range (its attack range), creepInRange (a lane creep within
+-- its attack range) }.
+-- Returns "fountain" (hit by a hero: into the fountain), "kill" (the team's kill and this bot is in reach: it was
+-- counted), "hit" (the target, in its attack range from the spot), "creep", or "spot" (walk to / stay on the hurt spot).
+function Rules.HurtAct(s)
+	if s.heroHit then
+		return "fountain"
+	end
+	local inReach = s.targetDist ~= nil and s.targetDist <= (s.range or 0) + Rules.REACH_EXTRA
+	if s.step == "commit" and string.find(tostring(s.why), "kill", 1, true) == 1 and inReach then
+		return "kill"
+	end
+	if s.spotDist > Rules.LEASH then
+		return "spot"
+	end
+	if s.targetDist ~= nil and s.targetDist <= (s.range or 0) then
+		return "hit"
+	end
+	if s.spotDist <= Rules.AT_SPOT and s.creepInRange then
+		return "creep"
+	end
+	return "spot"
+end
+
 -- "always buyback" (maintainer, 2026-12-23): while enemy heroes are at our Ancient (its T4s included), a dead hero with
 -- buyback buys back at any level and position, unless it respawns within BUYBACK_MIN_LEFT anyway.
 function Rules.AncientBuyback(heroesAtAncient, remaining)

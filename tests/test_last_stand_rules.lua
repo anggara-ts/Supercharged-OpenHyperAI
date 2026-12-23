@@ -155,3 +155,64 @@ T.test("last stand rules: no buyback while the hero reincarnates", function()
 	T.ok(Rules.Reincarnating(5.0, 4), "the Aegis")
 	T.ok(not Rules.Reincarnating(nil, 0), "none ready: buy back at once")
 end)
+
+-- Game 237, 57:17-57:33: hurt defenders (Primal Beast 32%, Bloodseeker 30-34%) left the last stand
+-- (`base-desire 0.12->0.00 why=base-not-needed was=hg-outnumbered`) while the Ancient fell 0.99 -> 0.27 in 30 s.
+T.test("last stand rules: hurt under HURT_HP, back only from HURT_RELEASE", function()
+	local Rules = rules()
+	T.ok(Rules.Hurt(nil, Rules.HURT_HP - 0.01))
+	T.ok(not Rules.Hurt(nil, Rules.HURT_HP), "a fit bot")
+	T.ok(Rules.Hurt(true, Rules.HURT_RELEASE - 0.01), "healing: still hurt below the release")
+	T.ok(not Rules.Hurt(true, Rules.HURT_RELEASE), "healed")
+	T.ok(not Rules.Hurt(false, Rules.HURT_RELEASE - 0.01), "never hurt: fit above HURT_HP")
+end)
+
+T.test("last stand rules: the hold desire per step, fit and hurt", function()
+	local Rules = rules()
+	T.eq(Rules.HoldDesire("gather", "allies-coming", false), Rules.HOLD_DESIRE)
+	T.eq(Rules.HoldDesire("chip", "outnumbered", false), Rules.HOLD_DESIRE)
+	T.eq(Rules.HoldDesire("commit", "kill", false), nil, "a fit bot fights a commit through attack mode")
+	T.eq(Rules.HoldDesire(nil, nil, false), nil, "no plan")
+	for _, step in ipairs({ { "gather", "allies-coming" }, { "chip", "outnumbered" }, { "commit", "kill" } }) do
+		T.eq(Rules.HoldDesire(step[1], step[2], true), Rules.HURT_DESIRE, "hurt: holds on " .. step[1])
+	end
+	T.eq(Rules.HoldDesire("commit", "even+held", true), Rules.HURT_DESIRE, "hurt: no all in on even numbers")
+	T.eq(Rules.HoldDesire("commit", "ancient-low", true), nil, "the Ancient under 40%: today's fight")
+	T.eq(Rules.HoldDesire("commit", "ancient-low+held", true), nil)
+	T.eq(Rules.HoldDesire(nil, nil, true), nil)
+	T.ok(Rules.HURT_DESIRE < 0.93, "under the retreats that fired on a hurt bot in game 237 (0.93-0.98)")
+	T.ok(Rules.HURT_DESIRE > 0.12, "above the outnumbered cut it read")
+end)
+
+T.test("last stand rules: the cuts a last-stand bot does not take", function()
+	local Rules = rules()
+	T.ok(Rules.KeepOver("base-not-needed"))
+	T.ok(Rules.KeepOver("hg-outnumbered"))
+	T.ok(Rules.KeepOver("low-hp-hit"))
+	for _, why in ipairs({ "order", "ping", "roshan-tormentor", "base-other-lane", "base-assigned-other", "?" }) do
+		T.ok(not Rules.KeepOver(why), why .. " keeps its reading")
+	end
+	T.ok(not Rules.KeepOver(nil))
+end)
+
+T.test("last stand rules: a hurt bot chips from the hurt spot only while no hero hits it", function()
+	local Rules = rules()
+	local function act(over)
+		local s = { step = "chip", why = "outnumbered", heroHit = false, spotDist = 0, range = 600 }
+		for k, v in pairs(over or {}) do
+			s[k] = v
+		end
+		return Rules.HurtAct(s)
+	end
+	T.eq(act(), "spot", "nothing in range: stay on the hurt spot")
+	T.eq(act({ targetDist = 550 }), "hit", "the target in attack range from the spot")
+	T.eq(act({ targetDist = 700 }), "spot", "no step out to the target")
+	T.eq(act({ targetDist = 550, heroHit = true }), "fountain", "hit by a hero: into the fountain")
+	T.eq(act({ creepInRange = true }), "creep")
+	T.eq(act({ creepInRange = true, spotDist = Rules.AT_SPOT + 1 }), "spot", "a creep only from the spot")
+	T.eq(act({ targetDist = 550, spotDist = Rules.LEASH + 1 }), "spot", "out past the leash: back first")
+	T.eq(act({ step = "commit", why = "kill", targetDist = 700 }), "kill", "the team's kill, in its reach")
+	T.eq(act({ step = "commit", why = "kill+held", targetDist = 700, spotDist = 1500 }), "kill")
+	T.eq(act({ step = "commit", why = "kill", targetDist = 900 }), "spot", "out of reach: not counted, holds")
+	T.eq(act({ step = "commit", why = "kill", targetDist = 700, heroHit = true }), "fountain")
+end)
