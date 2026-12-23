@@ -212,6 +212,11 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
 - Diagnostic lines use `print(string.format("[SHy-<TAG>] t=%.0f <hero> <what> key=value ...", DotaTime(), ...))`.
   (The prefix was OHA until #221; the tools read both, so old logs, tracker items and PR texts still match.)
   Always include `t=` (game seconds) and the hero name.
+- **The console switch** (#538): `Customize.Debug_Log` in `bots/customize/general.lua`. The shipped value is `false`:
+  a Workshop player's console shows only `[SHy-BUILD]`, `[SHy-MATCH]` and `[SHy-ERROR]`
+  (`DEBUG_LOG_KEEP` in `bots/lib/systems/global_overrides.lua`). The local test lineup sets it to `true`; unset
+  (the line removed) means on in a build with `bots/customize/build_info.lua` (a git clone or a test-game export).
+  A line a player's bug report needs goes into `DEBUG_LOG_KEEP`; the tests force the switch on (`OHA_DEBUG_LOG`).
 - Throttle: at most once per few seconds per bot, or only when the decision changes. A line printed every think
   is a bug (it floods the console and costs FPS).
 - Add a log to every new or uncertain behaviour so the next game proves it works. Remove or mute logs for
@@ -308,9 +313,11 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    agent when running live game"). The game runs the exported copy in `vscripts/bots`, not the clone, so an
    obvious fix (a clear bug with a known cause, or a decision the maintainer just made) starts at once in a
    background fix agent in that PR's worktree (`.worktree/...`) with the shared fix brief; the lead keeps answering
-   live notes. A judgement call waits for the maintainer. During the game nobody touches the main clone or
-   `test/next`, and nobody runs `tools/test-build.js` or `tools/export-bots.js`; the fixes go into the next build
-   after "game ended".
+   live notes. A judgement call waits for the maintainer. A running game keeps the scripts it loaded at the start:
+   editing the clone, rebuilding `test/next` or exporting into `vscripts/bots` changes nothing in it until the
+   game ends, unless the maintainer types `dota_bot_reload_scripts` (maintainer, 2026-12-21: "you may change the
+   script even when i am running it"). So the next build may be prepared during a game; say so when it is exported,
+   so a reload is not typed by mistake.
 8. **Review the game** (below), then for the tracked PRs. "game ended" (or the game is over and the maintainer
    asked for an after-action) is the go-ahead for the whole review: run `node tools/after-game.js` at once, analyse
    the game, file or update the issues for the findings and the maintainer's live notes, and start the fixes
@@ -414,6 +421,10 @@ came with (or a small `docs/` PR).
   command or a human on Dire) and which lineup hero the seat leaves out. Pick the seat that leaves out the
   lineup hero whose pending items matter least. Record every decision the maintainer makes on the issue card or PR it is about (a comment
   that quotes it), so later sessions and agents see it.
+- **Questions come with a default** (maintainer, 2026-12-23: "when need a decision for me, please always give your
+  default answer with reasoning. but final verdict is from me"). Every question to the maintainer (in chat, a
+  morning report, an issue or PR) states the answer you would pick and why, from the log, the game data or the code.
+  It stays a question: do not act on the default until the maintainer decides.
 - **GitHub account.** Every GitHub call in this repo uses `gh_personal` (the anggara-ts login). The tools
   (`tools/github_cli.js`) pick `gh_personal` when it is on PATH, and `gh` only when that wrapper is missing.
   `GH` names another binary only in that fallback (maintainer, 2026-11-26).
@@ -461,5 +472,5 @@ came with (or a small `docs/` PR).
 - Do not merge or rebase a pull request into `main`. Squash-merge it (`gh_personal pr merge <pr> --squash`).
 - Do not merge a PR with game-visible changes before its tracker items pass in a game.
 - Do not close an issue while any of its task items is open; do not write `Closes #N` in a PR.
-- Do not push `test/next`. While a test game is running, do not touch the main clone, `test/next` or
-  `vscripts/bots` (no test-build, no export); fixes go to PR worktrees only (step 7).
+- Do not push `test/next`. Exporting during a game is allowed (the game keeps what it loaded, step 7), but tell
+  the maintainer, since `dota_bot_reload_scripts` would load the new copy mid-game.

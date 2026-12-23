@@ -47,6 +47,12 @@ Customize.MatchTraceWriteFile = false
 -- Does not need MatchTrace=true. Use to find which bot Think paths tank FPS.
 Customize.MatchTracePerf = false
 
+-- Diagnostic console lines ([SHy-...]). false: only the build line, the match line and script errors print, so the
+-- console stays quiet and the bots spend no time writing to it. true: every line prints (turn it on, launch Dota with
+-- -condebug and attach game/dota/console.log when you report a bug). Remove the line (nil) for the default: on in a
+-- git build or a test game, off in the Workshop copy. MatchTracePerf's [SHy-PERF] lines need it on too.
+Customize.Debug_Log = false
+
 -- Set the localization code to make bots speak the specific language when possible (not guaranteed to 100% localized).
 -- Currently supprot: "en" for "English", "zh" for "中文", "ru" for Russian, "ja" for Japanese
 -- https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes
