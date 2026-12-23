@@ -1440,26 +1440,36 @@ function Utils.HasAnyEffect(unit, ...)
 		return unit:HasModifier(modifierName)
 	end)
 end
-local function ScanForTurbo()
-	for _, unit in ipairs(GetUnitList(UnitType.Allies)) do
-		if unit and unit:GetUnitName() == "npc_dota_courier" and unit:GetCurrentMovementSpeed() == 1100 then
-			return true
-		end
-	end
-	return false
-end
--- The answer of this frame is kept (#52): the map-objective modes ask it 7 times per bot per frame (counted in the
--- tests' stub API), and every call read each allied unit on the map. Within a frame (GameTime()) a new scan would say
--- the same. Measured in games 083 and 084 (#251): 3.1% to 3.7% less script time per frame. Kept per frame, not once
--- per game: the answer comes from the courier's speed, and a scan while no courier is on the allied list (before it
--- spawns; while it is dead, unverified) says false.
-local turboAt, turboNow = nil, false
+-- Game mode cannot change during a match. GAMEMODE_TURBO = 23 is in the API constants, and the
+-- bot-side GetGameMode() read 23 from t=-60 onward in all 344 lines of two Turbo games (#486).
+-- The old courier-speed scan walked GetUnitList(UnitType.Allies) on every frame (33-79 units,
+-- 30 us median, 122 us max in those games) and said false while no courier was on the list.
+local TURBO_GAME_MODE = GAMEMODE_TURBO or 23
+local turboMode = nil
 function Utils.IsModeTurbo()
-	local now = GameTime()
-	if now ~= turboAt then
-		turboAt, turboNow = now, ScanForTurbo()
+	local mode = GetGameMode()
+	if turboMode == nil or turboMode.mode ~= mode then
+		local isTurbo = mode == TURBO_GAME_MODE
+		turboMode = { mode = mode, turbo = isTurbo }
+		local heroName = "-"
+		pcall(function()
+			local b = GetBot()
+			if b ~= nil then
+				heroName = string.gsub(b:GetUnitName(), "npc_dota_", "")
+			end
+		end)
+		pcall(
+			print,
+			string.format(
+				"[SHy-TURBO] t=%.0f %s src=Utils mode=%s turbo=%s",
+				DotaTime(),
+				heroName,
+				tostring(mode),
+				tostring(isTurbo)
+			)
+		)
 	end
-	return turboNow
+	return turboMode.turbo
 end
 function Utils.DetermineEnemyBotRole(bot)
 	local unitName = bot:GetUnitName()

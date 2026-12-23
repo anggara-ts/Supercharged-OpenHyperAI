@@ -23,69 +23,68 @@ local nAbilityBuildList = tAllAbilityBuildList[sRole] or { 1, 3, 2, 2, 2, 6, 2, 
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sTeamAuraItem = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 112,031 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 90,366 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_circlet",
 	"item_quelling_blade",
+	"item_wraith_band",
 	"item_bracer",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_blink",
-	"item_harpoon",
+	"item_ultimate_scepter",
 	"item_black_king_bar",
 	sTeamAuraItem,
-	"item_refresher",
-	"item_overwhelming_blink",
 	"item_aghanims_shard",
-	"item_moon_shard",
+	"item_refresher",
 	"item_ultimate_scepter_2",
+	"item_shivas_guard",
+	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 3,354 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 4,342 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_circlet",
 	"item_quelling_blade",
-	"item_bracer",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
+	"item_mask_of_madness",
 	"item_echo_sabre",
 	"item_blink",
 	"item_harpoon",
-	"item_lesser_crit",
 	"item_black_king_bar",
-	"item_greater_crit",
 	sTeamAuraItem,
+	"item_swift_blink",
+	"item_refresher",
+	"item_travel_boots",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 55,815 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 37,164 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_faerie_fire",
-	"item_circlet",
 	"item_magic_wand",
-	"item_bracer",
 	"item_power_treads",
 	"item_blink",
 	"item_harpoon",
-	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_aghanims_shard",
 	"item_refresher",
 	"item_ultimate_scepter_2",
-	"item_greater_crit",
 	"item_overwhelming_blink",
+	"item_yasha_and_kaya",
 	"item_moon_shard",
 }
 -- No Boots of Travel: this build's Guardian Greaves / Boots of Bearing are its one pair of boots.
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 38,815 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 24,597 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -99,11 +98,10 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_refresher",
 	"item_harpoon",
-	"item_mekansm",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 24,019 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 15,821 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -114,15 +112,20 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_arcane_boots",
 	"item_blink",
 	"item_force_staff",
-	"item_aether_lens",
 	"item_aghanims_shard",
 	"item_refresher",
-	"item_cyclone",
+	"item_harpoon",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
-X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
+X["sSellList"] = {
+	"item_black_king_bar",
+	"item_quelling_blade",
+	-- Sold once the item before it is owned, to keep six slots (tools/item-builds/generate.js):
+	"item_refresher",
+	"item_mask_of_madness",
+}
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_mid" }, {}
 end

@@ -42,7 +42,7 @@ else
 end
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 48,523 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 64,488 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
@@ -56,13 +56,13 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_blink",
 	sUtility,
 	"item_heart",
-	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_overwhelming_blink",
 	"item_shivas_guard",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 2,549 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,891 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -74,14 +74,14 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_phase_boots",
 	"item_radiance",
 	"item_harpoon",
-	sUtility,
 	"item_black_king_bar",
-	"item_overwhelming_blink",
 	"item_aghanims_shard",
+	sUtility,
+	"item_basher",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 10,172 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 7,775 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -93,37 +93,36 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_phase_boots",
 	"item_harpoon",
 	"item_blink",
-	sUtility,
 	"item_black_king_bar",
+	sUtility,
+	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
-	"item_ultimate_scepter",
+	"item_basher",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 12,373 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 8,054 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_magic_stick",
-	"item_enchanted_mango",
+	"item_gauntlets",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
 	"item_headdress",
-	"item_mekansm",
-	"item_holy_locket",
+	"item_blink",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
 	"item_ultimate_scepter",
+	"item_harpoon",
 	"item_pipe",
 	"item_force_staff",
-	"item_harpoon",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 15,083 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 9,156 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	-- Arcane Boots into Guardian Greaves and a Blink Dagger instead of Tranquil ->
 	-- Boots of Bearing (Drum): Arcane 47%, Greaves 46%, Blink 55% of his matches (Dotabuff, last patch).
@@ -136,14 +135,13 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_ring_of_basilius",
 	"item_arcane_boots",
 	"item_headdress",
-	"item_mekansm",
-	"item_holy_locket",
+	"item_aghanims_shard",
 	"item_guardian_greaves",
 	"item_ultimate_scepter",
-	"item_blink",
-	"item_force_staff",
+	"item_glimmer_cape",
 	"item_pipe",
-	"item_aghanims_shard",
+	"item_force_staff",
+	"item_echo_sabre",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
