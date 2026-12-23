@@ -347,11 +347,21 @@ end
 -- A jump during the walk-out (#12, game 242 t=1456): Puck's walk-out began 624 from Dire's top T1. In the same think, a
 -- Jaunt to her Orb (thrown at Windrunner before the stop, flying past the tower) put her 324 from it
 -- (`tower-hold-walk-end closer=300`). While the walk-out is on, a jump goes only when it lands the bot farther from the
--- hold tower than it stands, so it helps the walk-out instead of undoing it.
---   herToTower   the bot's distance to the hold tower now
---   landToTower  the landing point's distance to it
-function DiveRules.HoldWalkJumpOk(herToTower, landToTower)
-	return landToTower > herToTower
+-- hold tower than it stands and nearer our fountain, so it helps the walk-out instead of undoing it. The tower test
+-- alone is not enough: that Orb's aimed line passed about 90 from the tower toward the Dire base. About a second later
+-- it was farther from the tower than she was, but on the enemy side, and a Jaunt then would have put her behind the
+-- tower. The home test is the one Puck's tower Jaunts use (hero_puck.lua TowerOrbJaunt: the Orb closer to home).
+--   herToTower, landToTower   the bot's and the landing point's distance to the hold tower
+--   herToHome, landToHome     the same to our fountain
+-- Returns ok, why: why = "tower" (the landing is no farther from the tower) or "home" (it is no nearer our fountain).
+function DiveRules.HoldWalkJumpOk(herToTower, landToTower, herToHome, landToHome)
+	if landToTower <= herToTower then
+		return false, "tower"
+	end
+	if landToHome >= herToHome then
+		return false, "home"
+	end
+	return true, nil
 end
 
 -- The chase into the enemy high ground while their T3 stands (game 069, 22:48-23:11: Alchemist and Axe chased

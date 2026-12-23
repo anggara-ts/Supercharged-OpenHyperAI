@@ -1125,7 +1125,7 @@ function X.ConsiderEtherealJaunt()
 	local attackRange = bot:GetAttackRange()
 	botTarget = Fu.GetProperTarget(bot)
 	-- Retreat's tower-hold walk-out (#12, game 242 t=1456: a Jaunt to the fight Orb took her from 624 to 324 from Dire's
-	-- top T1): no Jaunt to an Orb that lands her no farther from the hold tower than she stands
+	-- top T1): a Jaunt only to an Orb that lands her farther from the hold tower and nearer our fountain
 	-- (TowerHoldWalk.JumpBlocked). The walk-out is on only in retreat mode, so the Orb-escape Jaunt below is the one
 	-- that can fire: wanted= in the block line is its own test, flags= its inputs.
 	if bot._towerHoldWalk ~= nil then

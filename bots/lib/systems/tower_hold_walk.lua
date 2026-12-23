@@ -19,7 +19,7 @@
 --                                     finish: the bot hits the tower instead (TowerHoldWalk.TryFinish); jumpBlocks=:
 --                                     thinks a jump toward the tower was refused (TowerHoldWalk.JumpBlocked)
 --   finish-over=tower-hold            the tower falls to this bot's own hit or two (TowerHoldWalk.TryFinish)
---   tower-hold-jump-block             a jump (Puck's Jaunt) would land no farther from the tower (JumpBlocked)
+--   tower-hold-jump-block             a jump (Puck's Jaunt) would not land farther from the tower and nearer home
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
@@ -134,11 +134,13 @@ function TowerHoldWalk.End(bot, why, dist)
 end
 
 -- A jump to a point during the walk-out (#12, game 242 t=1456: Puck's Jaunt to her Orb put her 300 nearer the tower):
--- true when it would land the bot no farther from the hold tower than it stands (DiveRules.HoldWalkJumpOk), so the
--- caller gives no order. False with no walk-out, no hold spot or no landing point (the jump is the caller's call).
--- [SHy-RETREAT] t= <hero> tower-hold-jump-block spell= tower= dist= land= gain= wanted= flags= hp=, at most once per
--- JUMP_LOG_SECONDS per bot. gain: land - dist (0 or less on every line). wanted: the caller's own rule would have
--- cast it (1) or not (0); flags: the caller's inputs to that rule, as text.
+-- true when it would not land the bot both farther from the hold tower and nearer our fountain
+-- (DiveRules.HoldWalkJumpOk), so the caller gives no order. False with no walk-out, no hold spot or no landing point
+-- (the jump is the caller's call). The check ends with the walk-out, not with the hold.
+-- [SHy-RETREAT] t= <hero> tower-hold-jump-block spell= why=tower|home tower= dist= land= gain= homeGain= wanted= flags=
+-- hp=, at most once per JUMP_LOG_SECONDS per bot. gain: land - dist (how much farther from the tower the landing is);
+-- homeGain: how much nearer our fountain it is. One of them is 0 or less on every line. wanted: the caller's own rule
+-- would have cast it (1) or not (0); flags: the caller's inputs to that rule, as text.
 TowerHoldWalk.JUMP_LOG_SECONDS = 3
 function TowerHoldWalk.JumpBlocked(bot, landAt, spell, wanted, flags)
 	local walk = bot._towerHoldWalk
@@ -148,7 +150,11 @@ function TowerHoldWalk.JumpBlocked(bot, landAt, spell, wanted, flags)
 	end
 	local dist = GetUnitToLocationDistance(bot, hold.loc)
 	local land = math.sqrt((landAt.x - hold.loc.x) ^ 2 + (landAt.y - hold.loc.y) ^ 2)
-	if DiveRules.HoldWalkJumpOk(dist, land) then
+	local home = Fu.GetTeamFountain()
+	local herToHome = GetUnitToLocationDistance(bot, home)
+	local landToHome = math.sqrt((landAt.x - home.x) ^ 2 + (landAt.y - home.y) ^ 2)
+	local ok, why = DiveRules.HoldWalkJumpOk(dist, land, herToHome, landToHome)
+	if ok then
 		return false
 	end
 	walk.jumpBlocks = (walk.jumpBlocks or 0) + 1
@@ -158,14 +164,16 @@ function TowerHoldWalk.JumpBlocked(bot, landAt, spell, wanted, flags)
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s tower-hold-jump-block spell=%s tower=%s dist=%d land=%d gain=%d wanted=%d flags=%s hp=%.2f",
+				"[SHy-RETREAT] t=%.0f %s tower-hold-jump-block spell=%s why=%s tower=%s dist=%d land=%d gain=%d homeGain=%d wanted=%d flags=%s hp=%.2f",
 				now,
 				HeroName(bot),
 				tostring(spell),
+				tostring(why),
 				tostring(hold.name),
 				math.floor(dist),
 				math.floor(land),
 				math.floor(land - dist),
+				math.floor(herToHome - landToHome),
 				wanted and 1 or 0,
 				tostring(flags or "-"),
 				bot:GetHealth() / math.max(1, bot:GetMaxHealth())
