@@ -1194,13 +1194,15 @@ do
 		end
 		return roshanThink(...)
 	end
-end
--- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
--- last, so it is the outermost wrapper and its lines bracket everything the engine calls.
-do
-	local MeepoTrace = require(GetScriptDirectory() .. "/lib/systems/meepo_trace")
-	GetDesire = MeepoTrace.Wrap("roshan.GetDesire", GetDesire)
-	Think = MeepoTrace.Wrap("roshan.Think", Think)
-	OnStart = MeepoTrace.Wrap("roshan.OnStart", OnStart)
-	OnEnd = MeepoTrace.Wrap("roshan.OnEnd", OnEnd)
+	-- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
+	-- after every wrapper above, so its lines bracket them all. It sits inside the file's last block, not in a block
+	-- of its own after it, so it merges with a PR that appends its own wrapper at the end of this file (#12's
+	-- _roshFinal answer record on GetDesire); a wrapper added after this block runs outside the trace.
+	do
+		local MeepoTrace = require(GetScriptDirectory() .. "/lib/systems/meepo_trace")
+		GetDesire = MeepoTrace.Wrap("roshan.GetDesire", GetDesire)
+		Think = MeepoTrace.Wrap("roshan.Think", Think)
+		OnStart = MeepoTrace.Wrap("roshan.OnStart", OnStart)
+		OnEnd = MeepoTrace.Wrap("roshan.OnEnd", OnEnd)
+	end
 end
