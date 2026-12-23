@@ -968,12 +968,6 @@ local function BaseAssignment()
 			end
 			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
-			-- #294 (maintainer 2026-12-23: "yes count for TP ready"): a bot whose ready TP gets it to a rim sooner ranks
-			-- by its TP arrival (bots/lib/systems/defend_split.lua PickDist; [SHy-DEFEND] split-eta).
-			local splitDist = bots[#bots].dist
-			for _, rim in ipairs(rimList) do
-				splitDist[rim.lane] = require(GetScriptDirectory() .. "/lib/systems/defend_split").PickDist(member, rim)
-			end
 		end
 	end
 	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)

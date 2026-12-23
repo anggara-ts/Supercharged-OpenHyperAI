@@ -9,9 +9,9 @@
 --   DefendSplit.DefenderOf(bot)         this bot's creep-only rim and its defend desire (nil: not a split defender)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
 --   DefendSplit.RoshanYield(bot, alive) the Roshan mode yields for a split defender, and drops for enemy heroes at our base
---   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (defend.lua BaseAssignment)
+--   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (not wired yet: #346 / #394 own that loop)
 --   DefendSplit.Eta(unit, loc)          seconds to loc, walk or TP (ObjectiveTravel.Best), cached 1s per unit
--- Logs: [SHy-DEFEND] split-read (on change), split-eta (a TP changed a pick distance), [SHy-PUSH] push-yield
+-- Logs: [SHy-DEFEND] split-read (on change), split-eta (PickDist only), [SHy-PUSH] push-yield
 -- why=split-defend, [SHy-ROSH] split-yield, [SHy-ROSH] base-drop / base-keep.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_split_rules")
