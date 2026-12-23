@@ -964,9 +964,7 @@ local function BaseAssignment()
 		then
 			local dist = {}
 			for _, rim in ipairs(rimList) do
-				-- #294 (maintainer 2026-12-23: "yes count for TP ready"): a bot whose ready TP gets it there faster ranks
-				-- by its TP ETA (bots/lib/systems/defend_split.lua PickDist; [SHy-DEFEND] split-eta).
-				dist[rim.lane] = require(GetScriptDirectory() .. "/lib/systems/defend_split").PickDist(member, rim)
+				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
 			end
 			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")

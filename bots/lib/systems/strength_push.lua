@@ -265,7 +265,6 @@ local function ReadInputs(state, team, bot, now)
 	local defendDesire, baseCovered, rawDefend = DefendSplit.DefendDesire(Rules.DEFAULTS.defendDesire, team)
 	local ourAncient = GetAncient(team)
 	local baseHeroes = ourAncient ~= nil and Utils.CountEnemyHeroesNear(ourAncient:GetLocation(), BASE_HERO_RADIUS) or 0
-	local baseCreeps = Utils.BaseUnderCreeps(bot)
 	local ultsReady, ultsTotal, ultsReadyAll, ultsTotalAll = UltsReady(team)
 	return {
 		now = now,
@@ -273,11 +272,12 @@ local function ReadInputs(state, team, bot, now)
 		ultsReadyAll = ultsReadyAll,
 		ultsTotalAll = ultsTotalAll,
 		laning = Fu.IsInLaningPhase(),
-		baseThreat = baseHeroes >= 1 or (baseCreeps and not baseCovered),
-		baseCreepsCovered = baseCreeps and baseCovered and baseHeroes == 0,
+		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot),
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
 		rawDefend = rawDefend,
+		baseHeroes = baseHeroes,
+		baseCovered = baseCovered,
 		aliveUs = AliveCount(team),
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
@@ -439,6 +439,10 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	-- #294 split defence: creeps alone at our base, with a bot on every threatened rim, are no base threat.
+	if i.baseThreat and (i.baseHeroes or 0) == 0 and i.baseCovered then
+		i.baseThreat, i.baseCreepsCovered = false, true
+	end
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)

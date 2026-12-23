@@ -1186,28 +1186,19 @@ do
 	local RoshanWindow = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
 	local roshanGetDesire, roshanThink = GetDesire, Think
 	GetDesire = function(...)
-		return RoshanWindow.Desire(bot, roshanGetDesire(...))
+		-- Split defence (#294, bots/lib/systems/defend_split.lua, maintainer 2026-12-23): a bot the base assignment gave
+		-- a creep-only rim leaves the take (the others keep taking Roshan), and a take is dropped when enemy heroes are
+		-- seen at our base rims and Roshan can't be killed before the building they push falls (a human's Roshan call
+		-- stays). Logs [SHy-ROSH] split-yield, base-drop, base-keep.
+		return require(GetScriptDirectory() .. "/lib/systems/defend_split").RoshanDesireSafe(
+			bot,
+			RoshanWindow.Desire(bot, roshanGetDesire(...))
+		)
 	end
 	Think = function(...)
 		if RoshanWindow.Think(bot) then
 			return
 		end
 		return roshanThink(...)
-	end
-end
--- Split defence (#294, bots/lib/systems/defend_split.lua, maintainer 2026-12-23): a bot the base assignment gave a
--- creep-only rim leaves the take (its Roshan desire stays under its rim's defend desire; the others keep taking
--- Roshan), and a take is dropped when enemy heroes are seen at our base rims and Roshan can't be killed before the
--- building they push falls (a human's Roshan call stays). Logs [SHy-ROSH] split-yield, base-drop, base-keep.
-do
-	local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
-	local roshanGetDesire = GetDesire
-	GetDesire = function(...)
-		local desire = roshanGetDesire(...)
-		local ok, result = pcall(DefendSplit.RoshanDesire, bot, desire)
-		if ok and type(result) == "number" then
-			return result
-		end
-		return desire
 	end
 end

@@ -9,7 +9,7 @@
 --   DefendSplit.DefenderOf(bot)         this bot's creep-only rim and its defend desire (nil: not a split defender)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
 --   DefendSplit.RoshanDesire(bot, d)    the same for Roshan, and the Roshan drop for enemy heroes at our base
---   DefendSplit.PickDist(member, rim)   the defender pick's distance with a ready TP (defend.lua BaseAssignment)
+--   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (not wired: #346 / #394 own that line)
 --   DefendSplit.Eta(unit, loc)          seconds to loc, walk or TP (ObjectiveTravel.Best), cached 1s per unit
 -- Logs: [SHy-DEFEND] split-read (on change), split-eta (a TP changed a pick distance), [SHy-PUSH] push-yield
 -- why=split-defend, [SHy-ROSH] split-yield, [SHy-ROSH] base-drop / base-keep.
@@ -517,8 +517,22 @@ function DefendSplit.RoshanDesire(bot, desire)
 	return desire
 end
 
+-- RoshanDesire for the mode's wrapper: an error keeps the desire it was given ([SHy-ERROR] once).
+function DefendSplit.RoshanDesireSafe(bot, desire)
+	local ok, result = pcall(DefendSplit.RoshanDesire, bot, desire)
+	if ok and type(result) == "number" then
+		return result
+	end
+	if not ok and not DefendSplit._roshErrorLogged then
+		DefendSplit._roshErrorLogged = true
+		pcall(print, string.format("[SHy-ERROR] t=%.0f defend-split roshan: %s", DotaTime(), tostring(result)))
+	end
+	return desire
+end
+
 -- Seconds for unit to reach loc, walk or TP (ObjectiveTravel.Best: a TP scroll or Boots of Travel off cooldown, the
--- 3s channel, the walk from our tower nearest loc, and only when it saves 8s), and how. Cached 1s per unit and spot.
+-- 3s channel (2s for Boots of Travel 2), the walk from our tower nearest loc, only when it saves 8s), and how. Cached
+-- 1s per unit and spot.
 function DefendSplit.Eta(unit, loc)
 	local now = DotaTime()
 	local key = string.format("%.0f,%.0f", loc.x, loc.y)
