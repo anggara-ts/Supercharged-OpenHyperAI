@@ -23,28 +23,30 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 36,540 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 24,214 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_quelling_blade",
 	"item_gauntlets",
+	"item_quelling_blade",
 	"item_double_branches",
 	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
-	"item_blade_mail",
 	"item_lesser_crit",
 	"item_ultimate_scepter",
-	"item_greater_crit",
 	"item_black_king_bar",
+	"item_greater_crit",
 	"item_aghanims_shard",
+	"item_shivas_guard",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
+	"item_blade_mail",
 	"item_armlet",
-	"item_assault",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 57,931 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 42,640 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_gauntlets",
@@ -60,26 +62,29 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_aghanims_shard",
 	"item_shivas_guard",
 	"item_ultimate_scepter_2",
-	"item_armlet",
 	"item_silver_edge",
+	"item_armlet",
+	"item_berserkers_sabatons",
+	"item_blink",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,877 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,601 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_quelling_blade",
 	"item_gauntlets",
+	"item_quelling_blade",
 	"item_double_branches",
 	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_radiance",
+	"item_armlet",
 	"item_greater_crit",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_assault",
 	"item_aghanims_shard",
+	"item_berserkers_sabatons",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_blade_mail",
@@ -88,7 +93,7 @@ sRoleItemsBuyList["pos_1"] = {
 }
 -- Support builds: Hand of Midas, Basher, MKB, Assault Cuirass and Abyssal Blade were carry items on a pos 4/5
 -- support; swapped for save/utility items (Force Staff, Lotus Orb, Scythe of Vyse).
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 4,854 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 2,715 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -102,28 +107,29 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_shivas_guard",
-	"item_blade_mail",
-	"item_spirit_vessel",
 	"item_ultimate_scepter_2",
+	"item_blade_mail",
 	"item_blink",
+	"item_invis_sword",
+	"item_silver_edge",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 2,107 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,199 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
-	"item_magic_stick",
 	"item_gauntlets",
+	"item_magic_stick",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_shivas_guard",
-	"item_greater_crit",
+	"item_blade_mail",
+	"item_black_king_bar",
 	"item_spirit_vessel",
-	"item_blink",
+	"item_shivas_guard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
