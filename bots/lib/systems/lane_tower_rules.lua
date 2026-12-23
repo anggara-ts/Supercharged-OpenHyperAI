@@ -1017,6 +1017,52 @@ function LaneTowerRules.GlyphHoldRepathDue(lastAt, now)
 	end
 	return type(lastAt) ~= "number" or now - lastAt >= LaneTowerRules.GLYPH_REPATH_SECS
 end
+-- How far an Onslaught charge may carry Primal Beast (#297 item 28). Game files (npc_dota_hero_primal_beast.txt,
+-- 2026-12-11): max_distance 2000, chargeup_time 2.2, max_charge_time 1.7, charge_speed 1200; tooltip "The longer the
+-- charge duration, the farther Primal Beast's momentum will carry him" and he "runs in the chosen direction". How the
+-- distance follows the charge time is not in the files (unverified): the cast code sets the charge time from the
+-- target's distance out of chargeup_time, so if max_distance is reached at max_charge_time the charge runs past the
+-- target. The longer of the two, never more than max_distance.
+function LaneTowerRules.ChargeLength(targetDist, chargeTime, maxDistance, maxChargeTime)
+	local len = type(targetDist) == "number" and targetDist or 0
+	if
+		type(chargeTime) == "number"
+		and type(maxChargeTime) == "number"
+		and maxChargeTime > 0
+		and type(maxDistance) == "number"
+	then
+		len = math.max(len, maxDistance * math.min(1, chargeTime / maxChargeTime))
+	end
+	if type(maxDistance) == "number" and maxDistance > 0 then
+		len = math.min(len, maxDistance)
+	end
+	return len
+end
+-- An Onslaught line into a Glyphed enemy tower (#297 item 28: game 240 t=4460 and game 215 t=4432, the engage charge
+-- started during the Glyph and carried Primal Beast from 1513 to 810 and from 948 to 498 of the tower, reach 868).
+-- (ax, ay): tower -> bot, (gx, gy): tower -> the charge's end. The zone is the reach plus CHARGE_REACH_PAD, because
+-- the charge is steered at the target on every think. Returns why it is refused ("glyph-end": the line ends in the
+-- zone, "glyph-through": it runs through it) or nil, and the line's closest distance to the tower. A line that never
+-- comes more than CHARGE_CLOSER_PAD closer to the tower than the bot is now (sideways, or the way out from under it)
+-- is never refused.
+LaneTowerRules.CHARGE_REACH_PAD = LaneTowerRules.EXIT_MARGIN
+LaneTowerRules.CHARGE_CLOSER_PAD = 50
+function LaneTowerRules.GlyphChargeBlock(ax, ay, gx, gy, reach)
+	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
+	local _, lineDist = LaneTowerRules.GlyphWalkExit(ax, ay, gx, gy, nil)
+	if type(reach) ~= "number" then
+		return nil, lineDist
+	end
+	local zone = reach + LaneTowerRules.CHARGE_REACH_PAD
+	local startDist = math.sqrt(ax * ax + ay * ay)
+	if lineDist > zone or lineDist >= startDist - LaneTowerRules.CHARGE_CLOSER_PAD then
+		return nil, lineDist
+	end
+	if gx * gx + gy * gy <= zone * zone then
+		return "glyph-end", lineDist
+	end
+	return "glyph-through", lineDist
+end
 -- A walk-out that dipped stands at its fixed goal once it is there (within GLYPH_GOAL_NEAR): no stall check, which
 -- would read standing still as a stall and send the goal 300 farther every second.
 LaneTowerRules.GLYPH_GOAL_NEAR = 100

@@ -914,3 +914,41 @@ T.test("glyph leave: straight walk-out goals are farther out and never come clos
 	end
 	T.eq(short[1].kind, "away", "a preferred direction equal to away is not tried twice")
 end)
+
+T.test("onslaught: no charge into a Glyphed tower's reach (games 240 and 215, #297 item 28)", function()
+	local R = rules()
+	-- The charge length: the target's distance, or longer when the charge time reaches max_distance at max_charge_time
+	-- (npc_dota_hero_primal_beast.txt: max_distance 2000, max_charge_time 1.7; unverified which one the game uses).
+	T.near(R.ChargeLength(1307, 1.507, 2000, 1.7), 1773, 1, "game 240: 1.507 s of charge may run past Earthshaker")
+	T.near(R.ChargeLength(300, 0.5, 2000, 1.7), 588, 1, "a short cast still runs its 0.5 s floor")
+	T.eq(R.ChargeLength(2500, 2.2, 2000, 1.7), 2000, "never past max_distance")
+	T.eq(R.ChargeLength(1307, nil, 2000, nil), 1307, "no charge time: the target's distance")
+	-- Game 240 t=4460, tower at 0,0: Primal Beast 1513 east of Dire's Glyphed T4, Earthshaker 1307 from him and about
+	-- 700 from the tower. The charge carried him to 810 (reach 868).
+	local px, py, tx, ty = 1513, 0, 354, 604
+	local d = math.sqrt((tx - px) ^ 2 + (ty - py) ^ 2)
+	local len = R.ChargeLength(d, 1.507, 2000, 1.7)
+	local why, lineDist = R.GlyphChargeBlock(px, py, px + (tx - px) / d * len, py + (ty - py) / d * len, 868)
+	T.eq(why, "glyph-end", "game 240: the line ends inside the Glyphed T4's reach")
+	T.near(lineDist, 699, 3, "its closest point is next to Earthshaker")
+	T.eq((R.GlyphChargeBlock(px, py, tx, ty, 868)), "glyph-end", "also when the charge stops at the target")
+	-- Game 215 t=4432: 948 from the Glyphed mid T3, the charge went to 498.
+	T.eq((R.GlyphChargeBlock(948, 0, 450, -150, 868)), "glyph-end", "game 215")
+	-- A line past the tower that ends outside the zone, and the zone's edge (reach + CHARGE_REACH_PAD).
+	why, lineDist = R.GlyphChargeBlock(1500, -700, -1500, -700, 868)
+	T.eq(why, "glyph-through", "runs through the reach")
+	T.near(lineDist, 700, 1e-6)
+	T.eq((R.GlyphChargeBlock(2000, 950, -2000, 950, 868)), "glyph-through", "inside the pad counts")
+	T.eq((R.GlyphChargeBlock(2000, 1000, -2000, 1000, 868)), nil, "past the pad does not")
+	-- From under the tower: deeper is refused, the way out and a sideways line are not.
+	T.eq((R.GlyphChargeBlock(800, 0, 300, 0, 868)), "glyph-end", "deeper in")
+	why, lineDist = R.GlyphChargeBlock(500, 0, 1800, 0, 868)
+	T.eq(why, nil, "the way out")
+	T.near(lineDist, 500, 1e-6, "the start is the closest point")
+	T.eq((R.GlyphChargeBlock(600, 0, 560, 900, 868)), nil, "sideways, never 50 closer")
+	-- Far from the tower, or no reach.
+	why, lineDist = R.GlyphChargeBlock(2500, 0, 1500, 1500, 868)
+	T.eq(why, nil, "far away")
+	T.ok(lineDist > 968, "the closest point stays outside the zone")
+	T.eq((R.GlyphChargeBlock(1513, 0, 0, 0, nil)), nil, "no reach: no block")
+end)
