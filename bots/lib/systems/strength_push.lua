@@ -142,6 +142,13 @@ local function AliveCount(team)
 	end
 	return count
 end
+-- The enemy's dead back within `seconds`. kill_window's slots hold only enemies here; the open PRs that add our own
+-- heroes to them (#87, #304, #327, #550: TickOwn) make RespawningWithin count both teams, and #87 adds
+-- EnemiesBackWithin for the enemy alone, so that one is read when it is there.
+local function RespawnSoon(seconds)
+	local count = (KillWindow.EnemiesBackWithin or KillWindow.RespawningWithin)(seconds)
+	return type(count) == "number" and count or 0
+end
 -- Our alive cores' ultimates: ready, learned; then the same over all our alive heroes (the late-even push, #12).
 local function UltsReady(team)
 	local ready, total, readyAll, totalAll = 0, 0, 0, 0
@@ -272,7 +279,7 @@ local function ReadInputs(state, team, bot, now)
 		teamSize = #(GetTeamPlayers(team) or {}),
 		-- The ults waiver's dead count (StrengthRules.DeadLong, #405): their team size and their dead back soon.
 		theirSize = #(GetTeamPlayers(GetOpposingTeam()) or {}),
-		respawnSoon = KillWindow.RespawningWithin(Rules.DEFAULTS.ultsWaiveRespawnSoon),
+		respawnSoon = RespawnSoon(Rules.DEFAULTS.ultsWaiveRespawnSoon),
 		ultsReadyAll = ultsReadyAll,
 		ultsTotalAll = ultsTotalAll,
 		laning = Fu.IsInLaningPhase(),
