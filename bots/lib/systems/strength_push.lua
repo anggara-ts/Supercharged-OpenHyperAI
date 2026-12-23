@@ -19,14 +19,14 @@
 -- yield-strength-push.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+-- Their dead back within StrengthRules ultsWaiveRespawnSoon (the ults waiver, #405).
+local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
--- Their dead back within StrengthRules ultsWaiveRespawnSoon (the ults waiver, #405).
-local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
