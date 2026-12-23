@@ -25,14 +25,24 @@
 --   (the gather's rally point).
 -- Nothing changes while a bot walks into a fight, hits something, or is in another mode.
 --
+-- The formation (maintainer 2026-12-23 on #517: "track it first and let's run a few games with same lineup to compare
+-- between formations"): Customize.Spread_Formation = "line" | "rows" | "off" in bots/customize/general.lua, read once at
+-- load (SpreadRules.Formation; unset or unknown: "line", the shipped behaviour). line: side by side across the lane
+-- (SpreadRules.Assign); rows: cores and melee heroes in front at the spot, ranged supports ROWS_BACK behind
+-- (SpreadRules.AssignRows; each bot's position and melee read at most every ROLE_TTL, only in rows); off: no slots, the
+-- hold-back stays.
+--
 -- Logs:
---   [SHy-SPREAD] t= <hero> pack mode= allies430= allies700= closest= spot= slot= wait= : a bot in a push, defend or
+--   [SHy-SPREAD] t= <hero> formation= source= (customize | default): the formation, once per team at the first pass.
+--   [SHy-SPREAD] t= <hero> pack formation= mode= allies430= allies700= closest= spot= slot= wait= : a bot in a push, defend or
 --     team-roam mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it is slotted in (-:
 --     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old, the bot is within 100 of
 --     its goal and another bot of its group is at its own (wait=arrived: none is yet), gap= the distance to the nearest
 --     such bot (-1: none).
 --   [SHy-SPREAD] t= <hero> error where=tick err= : the team pass failed (at most every 30s).
---   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= : the bot's slot changed (at most every 3s per bot).
+--   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= row= (line | front | back) : the bot's slot changed
+--     (at most every 3s per bot). k / n are within the row; shrink=half | centre (| spot: a back-row slot whose spot
+--     behind is not walkable either stands on the spot).
 --   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= ult= (ready | unknown) pos= (the follower's
 --     team position) reach= reachBy= (its longest ally spell and that spell, SpreadRules.Reach; -1 / -: none, held at the
 --     usual distance) covers= (yes: dist= is within reach; no: the spell reaches less than radius + COVER_CLEAR, so it
@@ -45,7 +55,10 @@
 --     SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
 --   [SHy-SPREAD] t= <caster> area-cast spell= caught= radius= cd= hold= (on | ended: within 10s of a hold's end | off)
 --     follower= out= (the follower stood outside the radius: yes | no | -) endWhy= endAgo= : a listed enemy area
---     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded).
+--     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded). The
+--     formation comparison: formation=, slotted= (the caught heroes that had a formation slot within SLOTTED_WITHIN; the
+--     hold-back follower's spot does not count, so formation=off reads 0), caughtSpread= (the mean distance between
+--     the caught heroes, 0 with fewer than two), near= (our heroes within the radius + NEAR_MARGIN of the cast point).
 --   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
 local Spread = {}
 
@@ -75,6 +88,23 @@ Spread.SKIP_LOG_EVERY = 10
 Spread.END_RECENT = 10
 -- Refresher (items.txt): it ends every cooldown, so the held hero's listed spell reads ready again.
 Spread.REFRESH = { item_refresher = true, item_refresher_shard = true }
+-- Rows: a bot's position and melee are read again after this long (seconds).
+Spread.ROLE_TTL = 30
+-- The area-cast line: a caught hero counts as slotted when it had a formation slot this recently (seconds), and near=
+-- counts our heroes within the spell's radius + NEAR_MARGIN.
+Spread.SLOTTED_WITHIN = 2
+Spread.NEAR_MARGIN = 300
+
+-- The formation (SpreadRules.Formation), from Customize.Spread_Formation, read once at load.
+local function ReadFormation()
+	local ok, settings = pcall(require, GetScriptDirectory() .. "/lib/systems/custom_loader")
+	local value = nil
+	if ok and type(settings) == "table" and settings.Enable ~= false then
+		value = settings.Spread_Formation
+	end
+	return SpreadRules.Formation(value)
+end
+Spread.Formation, Spread.FormationSource = ReadFormation()
 
 local states = {}
 
@@ -98,6 +128,9 @@ local function State(team)
 			skipLogAt = -999,
 			reach = {},
 			draft = nil,
+			roles = {},
+			slotAt = {},
+			formationLogged = false,
 		}
 		states[team] = state
 	end
@@ -363,6 +396,24 @@ local function DraftEntry(state, vs)
 	return nil
 end
 
+-- Rows: whether a waiting bot stands in the front row (SpreadRules.FrontRow), its position and melee kept per bot for
+-- ROLE_TTL.
+local function FrontRowOf(state, member, now)
+	local known = state.roles[member.id]
+	if known == nil or now - known.at >= Spread.ROLE_TTL then
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+		local okPos, pos = pcall(Fu.GetPosition, member.unit)
+		local okName, name = pcall(function()
+			return member.unit:GetUnitName()
+		end)
+		local melee = okName and name ~= nil and select(2, GameValues.HeroAttack(name)) == true
+		known = { at = now, front = SpreadRules.FrontRow(okPos and pos or nil, melee) }
+		state.roles[member.id] = known
+	end
+	return known.front
+end
+
 local function FightAt(members, cx, cy)
 	for _, member in ipairs(members) do
 		local dx, dy = member.x - cx, member.y - cy
@@ -437,6 +488,19 @@ function Spread.Tick(bot)
 		return
 	end
 	state.nextTick = now + Spread.TICK
+	if not state.formationLogged then
+		state.formationLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-SPREAD] t=%.0f %s formation=%s source=%s",
+				now,
+				ShortName(bot),
+				tostring(Spread.Formation),
+				tostring(Spread.FormationSource)
+			)
+		)
+	end
 	local ok, err = pcall(TickTeam, state, now)
 	if not ok and now >= errorLogAt then
 		errorLogAt = now + 30
@@ -631,21 +695,41 @@ TickTeam = function(state, now)
 			else
 				local member = byId[wait.id]
 				others[#others + 1] = { id = wait.id, x = member.x, y = member.y, sx = wait.sx, sy = wait.sy }
+				if Spread.Formation == "rows" then
+					others[#others].front = FrontRowOf(state, member, now)
+				end
 			end
 		end
-		if #others >= SpreadRules.MIN_SLOTTED and not SpreadRules.FOLLOWER_ONLY[group.kind] then
+		if
+			Spread.Formation ~= "off"
+			and #others >= SpreadRules.MIN_SLOTTED
+			and not SpreadRules.FOLLOWER_ONLY[group.kind]
+		then
 			if ax == nil then
 				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
 			end
-			local assigned = SpreadRules.Assign(others, group.cx, group.cy, ax, ay)
+			local assigned
+			if Spread.Formation == "rows" then
+				assigned = SpreadRules.AssignRows(others, group.cx, group.cy, ax, ay)
+			else
+				assigned = SpreadRules.Assign(others, group.cx, group.cy, ax, ay)
+			end
+			local px, py = -ay, ax
 			for _, other in ipairs(others) do
 				local slot = assigned[other.id]
 				slot.kind, slot.lane, slot.shrink = group.kind, group.lane, "no"
+				slot.row = slot.row or "line"
+				-- A slot that is not walkable shrinks across the lane only: a back-row slot keeps its distance behind.
+				local backBy = slot.back or 0
 				if not Passable(other.sx + slot.dx, other.sy + slot.dy, cz) then
-					if Passable(other.sx + slot.dx / 2, other.sy + slot.dy / 2, cz) then
-						slot.dx, slot.dy, slot.lateral, slot.shrink = slot.dx / 2, slot.dy / 2, slot.lateral / 2, "half"
+					local half = slot.lateral / 2
+					local hx, hy = px * half - ax * backBy, py * half - ay * backBy
+					if Passable(other.sx + hx, other.sy + hy, cz) then
+						slot.dx, slot.dy, slot.lateral, slot.shrink = hx, hy, half, "half"
+					elseif backBy > 0 and not Passable(other.sx - ax * backBy, other.sy - ay * backBy, cz) then
+						slot.dx, slot.dy, slot.lateral, slot.back, slot.shrink = 0, 0, 0, 0, "spot"
 					else
-						slot.dx, slot.dy, slot.lateral, slot.shrink = 0, 0, 0, "centre"
+						slot.dx, slot.dy, slot.lateral, slot.shrink = -ax * backBy, -ay * backBy, 0, "centre"
 					end
 				end
 				slots[other.id] = slot
@@ -660,6 +744,7 @@ TickTeam = function(state, now)
 			and old.k == slot.k
 			and old.n == slot.n
 			and old.follower == slot.follower
+			and old.row == slot.row
 		then
 			slot.since = old.since
 		else
@@ -670,7 +755,7 @@ TickTeam = function(state, now)
 				pcall(
 					print,
 					string.format(
-						"[SHy-SPREAD] t=%.0f %s slot kind=%s lane=%s k=%d n=%d lateral=%d shrink=%s",
+						"[SHy-SPREAD] t=%.0f %s slot kind=%s lane=%s k=%d n=%d lateral=%d shrink=%s row=%s",
 						now,
 						ShortName(member.unit),
 						tostring(slot.kind),
@@ -678,10 +763,14 @@ TickTeam = function(state, now)
 						slot.k,
 						slot.n,
 						math.floor(slot.lateral),
-						tostring(slot.shrink)
+						tostring(slot.shrink),
+						tostring(slot.row)
 					)
 				)
 			end
+		end
+		if not slot.follower then
+			state.slotAt[id] = now
 		end
 	end
 	state.slots = slots
@@ -739,9 +828,10 @@ TickTeam = function(state, now)
 					pcall(
 						print,
 						string.format(
-							"[SHy-SPREAD] t=%.0f %s pack mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s gap=%d",
+							"[SHy-SPREAD] t=%.0f %s pack formation=%s mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s gap=%d",
 							now,
 							ShortName(member.unit),
+							tostring(Spread.Formation),
 							modeName,
 							near,
 							far,
@@ -831,14 +921,25 @@ function Spread.OnCast(cast)
 		holdText, followerId, endWhy, endAgo = "ended", lastEnd.follower, lastEnd.why, now - lastEnd.at
 	end
 	local followerName, out = "-", "-"
-	local caught = 0
+	local caught, slotted, near = 0, 0, 0
+	local caughtAt = {}
+	local nearRadius = area.radius + Spread.NEAR_MARGIN
 	for i = 1, 5 do
 		local unit = GetTeamMember(i)
 		if unit ~= nil and unit:IsAlive() then
 			local loc = unit:GetLocation()
-			local inside = (loc.x - location.x) ^ 2 + (loc.y - location.y) ^ 2 <= area.radius * area.radius
+			local distSq = (loc.x - location.x) ^ 2 + (loc.y - location.y) ^ 2
+			local inside = distSq <= area.radius * area.radius
+			if distSq <= nearRadius * nearRadius then
+				near = near + 1
+			end
 			if inside then
 				caught = caught + 1
+				caughtAt[#caughtAt + 1] = { x = loc.x, y = loc.y }
+				local slotAt = state.slotAt[unit:GetPlayerID()]
+				if slotAt ~= nil and now - slotAt <= Spread.SLOTTED_WITHIN then
+					slotted = slotted + 1
+				end
 			end
 			if followerId ~= nil and unit:GetPlayerID() == followerId then
 				followerName, out = ShortName(unit), inside and "no" or "yes"
@@ -866,7 +967,7 @@ function Spread.OnCast(cast)
 	pcall(
 		print,
 		string.format(
-			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f",
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f formation=%s slotted=%d caughtSpread=%.0f near=%d",
 			now,
 			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
 			cast.spell,
@@ -877,7 +978,11 @@ function Spread.OnCast(cast)
 			followerName,
 			out,
 			endWhy,
-			endAgo
+			endAgo,
+			tostring(Spread.Formation),
+			slotted,
+			SpreadRules.MeanSpread(caughtAt),
+			near
 		)
 	)
 end

@@ -696,3 +696,213 @@ T.test("spread pass: at the Roshan pit a tethered pos 5 is the only support: no 
 	restore()
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 2, "again after 10s")
 end)
+
+-- The formation switch (maintainer 2026-12-23 on #517: "track it first and let's run a few games with same lineup to
+-- compare between formations").
+T.test("formation: Customize.Spread_Formation names line, rows or off; unset or unknown is line", function()
+	local R = rules()
+	T.eq(select(1, R.Formation(nil)), "line", "unset: line")
+	T.eq(select(2, R.Formation(nil)), "default", "unset: default")
+	T.eq(select(1, R.Formation("rows")), "rows", "rows")
+	T.eq(select(2, R.Formation("rows")), "customize", "set: customize")
+	T.eq(select(1, R.Formation("Off")), "off", "any case")
+	T.eq(select(1, R.Formation("diamond")), "line", "unknown: line")
+	T.eq(select(2, R.Formation("diamond")), "default", "unknown: default")
+	T.eq(select(1, R.Formation(2)), "line", "not a name: line")
+	T.ok(R.FrontRow(1, false), "a ranged core in front")
+	T.ok(R.FrontRow(5, true), "a melee support in front")
+	T.ok(not R.FrontRow(4, false), "a ranged pos 4 behind")
+	T.ok(R.FrontRow(nil, false), "no position known: in front")
+end)
+
+-- The nearest front-row lateral to a back-row slot's lateral.
+local function nearestFront(slots, lateral)
+	local best = nil
+	for _, slot in pairs(slots) do
+		if slot.row == "front" then
+			local d = math.abs(slot.lateral - lateral)
+			if best == nil or d < best then
+				best = d
+			end
+		end
+	end
+	return best
+end
+
+T.test("rows: cores and melee in front at the spot 350 apart, ranged supports 450 behind between them", function()
+	local R = rules()
+	-- Axis +x toward the enemy, across the lane is +y. Three front, two back (row sizes of odd difference: centred).
+	local members = {
+		{ id = 1, x = 0, y = -200, front = true },
+		{ id = 2, x = 0, y = 0, front = true },
+		{ id = 3, x = 0, y = 200, front = true },
+		{ id = 4, x = 0, y = -100, front = false },
+		{ id = 5, x = 0, y = 100, front = false },
+	}
+	local slots = R.AssignRows(members, 0, 0, 1, 0)
+	T.near(slots[1].lateral, -350, 1e-6, "front k=1")
+	T.near(slots[2].lateral, 0, 1e-6, "front k=2 on the spot")
+	T.near(slots[3].lateral, 350, 1e-6, "front k=3")
+	T.eq(slots[1].row, "front", "row front")
+	T.eq(slots[3].n, 3, "n within the row")
+	T.eq(slots[4].row, "back", "row back")
+	T.near(slots[4].lateral, -175, 1e-6, "back k=1 between the front slots")
+	T.near(slots[5].lateral, 175, 1e-6, "back k=2 between the front slots")
+	for id = 1, 5 do
+		local slot = slots[id]
+		-- Along the axis: 0 in front, -450 behind; never toward the enemy.
+		T.ok(slot.dx * 1 + slot.dy * 0 <= 1e-6, "no slot nearer the enemy, bot " .. id)
+		if slot.row == "back" then
+			T.near(slot.dx, -450, 1e-6, "450 behind the spot")
+			T.near(nearestFront(slots, slot.lateral), 175, 1e-6, "half a gap from the nearest front slot")
+		else
+			T.near(slot.dx, 0, 1e-6, "front at the spot")
+		end
+	end
+	-- Two and two (same parity): the back row moves half a gap across, so it does not stand behind a front slot.
+	local even = R.AssignRows({
+		{ id = 1, x = 0, y = -100, front = true },
+		{ id = 2, x = 0, y = 100, front = true },
+		{ id = 3, x = 0, y = -50, front = false },
+		{ id = 4, x = 0, y = 50, front = false },
+	}, 0, 0, 1, 0)
+	for id = 3, 4 do
+		T.near(nearestFront(even, even[id].lateral), 175, 1e-6, "2+2: back slot " .. id .. " between the front ones")
+		T.near(even[id].dx, -450, 1e-6, "2+2: behind")
+	end
+	-- One front, one back: the back stands half a gap to the side.
+	local pair =
+		R.AssignRows({ { id = 1, x = 0, y = 0, front = true }, { id = 2, x = 0, y = 0, front = false } }, 0, 0, 1, 0)
+	T.near(pair[2].lateral - pair[1].lateral, 175, 1e-6, "1+1: half a gap across")
+	-- A diagonal axis: the back row is 450 behind along it.
+	local ax, ay = R.Axis(0, 0, 1000, 1000)
+	local diag =
+		R.AssignRows({ { id = 1, x = 0, y = 0, front = true }, { id = 2, x = 0, y = 0, front = false } }, 0, 0, ax, ay)
+	T.near(diag[2].dx * ax + diag[2].dy * ay, -450, 1e-6, "diagonal: 450 behind along the axis")
+end)
+
+T.test("rows: with one row empty everybody stands in one line at the spot, 350 apart", function()
+	local R = rules()
+	local cores = R.AssignRows({
+		{ id = 1, x = 0, y = -10, front = true },
+		{ id = 2, x = 0, y = 0, front = true },
+		{ id = 3, x = 0, y = 10, front = true },
+	}, 0, 0, 1, 0)
+	for id = 1, 3 do
+		T.eq(cores[id].row, "line", "cores only: one line")
+		T.near(cores[id].dx, 0, 1e-6, "at the spot")
+	end
+	T.near(cores[3].lateral - cores[2].lateral, 350, 1e-6, "350 apart")
+	local supports = R.AssignRows(
+		{ { id = 4, x = 0, y = -10, front = false }, { id = 5, x = 0, y = 10, front = false } },
+		0,
+		0,
+		1,
+		0
+	)
+	T.eq(supports[4].row, "line", "supports only: one line")
+	T.near(supports[4].dx, 0, 1e-6, "supports only: at the spot, not behind")
+	T.near(supports[5].lateral, 175, 1e-6, "supports only: 350 apart, centred")
+	T.near(R.MeanSpread({}), 0, 1e-6, "no points: 0")
+	T.near(R.MeanSpread({ { x = 0, y = 0 } }), 0, 1e-6, "one point: 0")
+	T.near(R.MeanSpread({ { x = 0, y = 0 }, { x = 300, y = 400 } }), 500, 1e-6, "two points: their distance")
+end)
+
+-- An Enigma Black Hole on (10, 0), where the stub's four bots hold.
+local function blackHole(Spread)
+	Spread.OnCast({
+		spell = "enigma_black_hole",
+		team = TEAM_DIRE,
+		heroName = "npc_dota_hero_enigma",
+		caster = {
+			CanBeSeen = function()
+				return false
+			end,
+			GetLocation = function()
+				return Vector(600, 0, 0)
+			end,
+		},
+		location = Vector(10, 0, 0),
+	})
+end
+
+T.test(
+	"spread pass: formation=rows puts the ranged pos 5 450 behind, the cores and the melee pos 4 in front",
+	function()
+		local g = spreadGame()
+		g.Spread.Formation = "rows"
+		-- Juggernaut pos 1, Lina pos 2, Tidehunter pos 4 (melee: front), Rubick pos 5 (ranged: back).
+		local restore = setPositions(g, { 1, 2, 4, 5 })
+		g.hold()
+		g.Spread.Tick(g.bots[1])
+		restore()
+		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+		T.eq(g.printed("[SHy-SPREAD]", "formation=rows"), 5, "the start line and four pack lines name it")
+		-- Three front (-350, 0, 350 across), one back: half a gap across (175) and 450 behind (the stub lane runs along x).
+		local offsets = {}
+		for i, unit in ipairs(g.bots) do
+			offsets[i] = g.Spread.DefendOffset(unit, T.stub.time)
+			T.ok(offsets[i] ~= nil, "bot " .. i .. " has a slot")
+			T.ok(offsets[i].x <= 1e-6, "never nearer the enemy, bot " .. i)
+		end
+		T.near(offsets[1].y, -350, 1e-6, "Juggernaut front left")
+		T.near(offsets[2].y, 0, 1e-6, "Lina front centre")
+		T.near(offsets[3].y, 350, 1e-6, "Tidehunter (melee) front right")
+		T.near(offsets[4].x, -450, 1e-6, "Rubick 450 behind")
+		T.near(offsets[4].y, 175, 1e-6, "Rubick between the front slots")
+		T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "row=front"), 3, "three front slot lines")
+		T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "row=back"), 1, "one back slot line")
+		-- A Black Hole on the group: the comparison fields.
+		blackHole(g.Spread)
+		T.eq(
+			g.printed(
+				"[SHy-SPREAD]",
+				"area-cast",
+				"caught=4",
+				"formation=rows",
+				"slotted=4",
+				"caughtSpread=83",
+				"near=4"
+			),
+			1,
+			"area-cast: four caught, all slotted, 83 apart on average (they had not walked yet)"
+		)
+	end
+)
+
+T.test("spread pass: formation=off gives no slots; the start line and the area-cast line say off", function()
+	local g = spreadGame()
+	g.Spread.Formation = "off"
+	g.Spread.FormationSource = "customize"
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "formation=off", "source=customize"), 1, "the start line")
+	for i, unit in ipairs(g.bots) do
+		T.eq(g.Spread.DefendOffset(unit, T.stub.time), nil, "no slot, bot " .. i)
+	end
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind="), 0, "no slot line")
+	-- The start line prints once.
+	T.stub.time = T.stub.time + 1
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "source="), 1, "the start line prints once")
+	blackHole(g.Spread)
+	T.eq(g.printed("[SHy-SPREAD]", "area-cast", "caught=4", "formation=off", "slotted=0", "near=4"), 1, "area-cast")
+end)
+
+T.test("spread pass: unset Customize reads line (default); a set one is read at load", function()
+	local g = spreadGame()
+	T.eq(g.Spread.Formation, "line", "the shipped default")
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "formation=line", "source=default"), 1, "the start line")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "row=line"), 4, "line slots say row=line")
+	T.stub.reset({ team = TEAM_RADIANT, time = 600 })
+	local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
+	local saved = CustomLoader.Spread_Formation
+	CustomLoader.Spread_Formation = "rows"
+	local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+	CustomLoader.Spread_Formation = saved
+	T.eq(Spread.Formation, "rows", "read from Customize")
+	T.eq(Spread.FormationSource, "customize", "source=customize")
+end)

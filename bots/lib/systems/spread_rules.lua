@@ -7,7 +7,8 @@
 --
 -- Three parts:
 --   * Slots: the bots waiting at one spot stand side by side across the lane, GAP apart, centred on the spot. The
---     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given.
+--     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given. That is the
+--     "line" formation; "rows" (AssignRows) and "off" (no slots) are the others (Formation, a Customize switch).
 --   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
 --     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre (FollowerDist: no
 --     farther than its longest ally spell reaches, but always outside the radius: Reach). The follower is a ranged pos
@@ -117,6 +118,36 @@ function SpreadRules.Axis(nx, ny, fx, fy)
 	return dx / length, dy / length
 end
 
+-- The formation switch: Customize.Spread_Formation (bots/customize/general.lua), read once at load (spread.lua).
+-- Maintainer 2026-12-23 on #517: "track it first and let's run a few games with same lineup to compare between
+-- formations". The area-cast line names the formation, so games of one lineup compare by it.
+--   line: the slots side by side across the lane, GAP apart (Assign; the shipped behaviour);
+--   rows: two rows (AssignRows);
+--   off:  no slots: each bot stands where its mode puts it (the spot plus the old random offset). The hold-back stays.
+SpreadRules.FORMATIONS = { line = true, rows = true, off = true }
+SpreadRules.DEFAULT_FORMATION = "line"
+-- Rows: neighbours in a row this far apart (units), and the back row this far behind the spot, toward our fountain.
+SpreadRules.ROWS_GAP = 350
+SpreadRules.ROWS_BACK = 450
+
+-- The formation for a Customize value, and where it came from: "customize" for a known name (any case), else the
+-- default ("line") with "default" (unset or an unknown name).
+function SpreadRules.Formation(value)
+	if type(value) == "string" then
+		local name = string.lower(value)
+		if SpreadRules.FORMATIONS[name] then
+			return name, "customize"
+		end
+	end
+	return SpreadRules.DEFAULT_FORMATION, "default"
+end
+
+-- Rows: whether a bot stands in the front row: a core (pos 1-3, or no position known) or a melee hero. A ranged
+-- support (pos 4 / 5) stands in the back row.
+function SpreadRules.FrontRow(pos, melee)
+	return pos == nil or pos < 4 or melee == true
+end
+
 -- Slot k of n (1-based) -> its signed offset across the lane, centred: n = 5 gives -2, -1, 0, 1, 2 times gap.
 function SpreadRules.SlotLateral(k, n, gap)
 	return (k - (n + 1) / 2) * (gap or SpreadRules.GAP)
@@ -180,6 +211,58 @@ function SpreadRules.Assign(members, cx, cy, ax, ay, gap)
 		slots[entry.id] = { k = k, n = n, lateral = lateral, dx = px * lateral, dy = py * lateral }
 	end
 	return slots
+end
+
+-- The rows formation of one group. members: list of { id =, x =, y =, front = (FrontRow) }; cx, cy, ax, ay as Assign.
+-- The front row stands at the spot, side by side across the lane, gap (ROWS_GAP) apart and centred; the back row
+-- stands back (ROWS_BACK) behind the spot along the lane axis, gap apart, between the front-row slots: centred, and
+-- moved half a gap across when the two rows have an even difference in size (2 and 2, 3 and 1), where centring alone
+-- would put each back slot right behind a front one. Each row is ranked across the lane as in Assign (k, n: within the
+-- row). With one row empty, everybody stands in one line at the spot, gap apart (row "line"). No slot is nearer the
+-- enemy than the spot. Returns map id -> { k =, n =, lateral =, back = (units behind the spot), row =, dx =, dy = }.
+function SpreadRules.AssignRows(members, cx, cy, ax, ay, gap, back)
+	gap = gap or SpreadRules.ROWS_GAP
+	back = back or SpreadRules.ROWS_BACK
+	local front, rear = {}, {}
+	for _, member in ipairs(members or {}) do
+		if member.front then
+			front[#front + 1] = member
+		else
+			rear[#rear + 1] = member
+		end
+	end
+	if #front == 0 or #rear == 0 then
+		local slots = SpreadRules.Assign(members, cx, cy, ax, ay, gap)
+		for _, slot in pairs(slots) do
+			slot.row, slot.back = "line", 0
+		end
+		return slots
+	end
+	local slots = SpreadRules.Assign(front, cx, cy, ax, ay, gap)
+	for _, slot in pairs(slots) do
+		slot.row, slot.back = "front", 0
+	end
+	local shift = (#front - #rear) % 2 == 0 and gap / 2 or 0
+	local px, py = -ay, ax
+	for id, slot in pairs(SpreadRules.Assign(rear, cx, cy, ax, ay, gap)) do
+		slot.lateral = slot.lateral + shift
+		slot.dx, slot.dy = px * slot.lateral - ax * back, py * slot.lateral - ay * back
+		slot.row, slot.back = "back", back
+		slots[id] = slot
+	end
+	return slots
+end
+
+-- The mean distance between the points of a list ({ x =, y = } each), over every pair; 0 with fewer than two.
+function SpreadRules.MeanSpread(points)
+	local total, pairsCount = 0, 0
+	for i = 1, #points do
+		for j = i + 1, #points do
+			total = total + Distance(points[i].x, points[i].y, points[j].x, points[j].y)
+			pairsCount = pairsCount + 1
+		end
+	end
+	return pairsCount > 0 and total / pairsCount or 0
 end
 
 -- The state of a listed spell last cast at castAt (nil: no cast reported) with this game-data cooldown (nil: not
