@@ -16,8 +16,10 @@
 --   tower-hold-walk-stall             when the walk switches to the direct move
 --   tower-hold-walk-end why=out|hold-end|mode|fell|death|replaced|finish   closer= is how far the bot got closer to
 --                                     the tower after the start (startDist - minDist): near 0 when the walk-out works;
---                                     finish: the bot hits the tower instead (TowerHoldWalk.TryFinish)
+--                                     finish: the bot hits the tower instead (TowerHoldWalk.TryFinish); jumpBlocks=:
+--                                     thinks a jump toward the tower was refused (TowerHoldWalk.JumpBlocked)
 --   finish-over=tower-hold            the tower falls to this bot's own hit or two (TowerHoldWalk.TryFinish)
+--   tower-hold-jump-block             a jump (Puck's Jaunt) would land no farther from the tower (JumpBlocked)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
@@ -114,7 +116,7 @@ function TowerHoldWalk.End(bot, why, dist)
 	pcall(
 		print,
 		string.format(
-			"[SHy-RETREAT] t=%.0f %s tower-hold-walk-end why=%s tower=%s dist=%d startDist=%d minDist=%d closer=%d held=%.1f stalls=%d hp=%.2f",
+			"[SHy-RETREAT] t=%.0f %s tower-hold-walk-end why=%s tower=%s dist=%d startDist=%d minDist=%d closer=%d held=%.1f stalls=%d hp=%.2f jumpBlocks=%d",
 			DotaTime(),
 			HeroName(bot),
 			why,
@@ -125,9 +127,52 @@ function TowerHoldWalk.End(bot, why, dist)
 			math.floor(math.max(0, walk.startDist - walk.minDist)),
 			DotaTime() - walk.startAt,
 			walk.stalls or 0,
-			bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+			bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+			walk.jumpBlocks or 0
 		)
 	)
+end
+
+-- A jump to a point during the walk-out (#12, game 242 t=1456: Puck's Jaunt to her Orb put her 300 nearer the tower):
+-- true when it would land the bot no farther from the hold tower than it stands (DiveRules.HoldWalkJumpOk), so the
+-- caller gives no order. False with no walk-out, no hold spot or no landing point (the jump is the caller's call).
+-- [SHy-RETREAT] t= <hero> tower-hold-jump-block spell= tower= dist= land= gain= wanted= flags= hp=, at most once per
+-- JUMP_LOG_SECONDS per bot. gain: land - dist (0 or less on every line). wanted: the caller's own rule would have
+-- cast it (1) or not (0); flags: the caller's inputs to that rule, as text.
+TowerHoldWalk.JUMP_LOG_SECONDS = 3
+function TowerHoldWalk.JumpBlocked(bot, landAt, spell, wanted, flags)
+	local walk = bot._towerHoldWalk
+	local hold = bot._towerChaseHold
+	if walk == nil or hold == nil or hold.loc == nil or landAt == nil then
+		return false
+	end
+	local dist = GetUnitToLocationDistance(bot, hold.loc)
+	local land = math.sqrt((landAt.x - hold.loc.x) ^ 2 + (landAt.y - hold.loc.y) ^ 2)
+	if DiveRules.HoldWalkJumpOk(dist, land) then
+		return false
+	end
+	walk.jumpBlocks = (walk.jumpBlocks or 0) + 1
+	local now = DotaTime()
+	if now >= (bot._towerHoldJumpLogAt or -999) then
+		bot._towerHoldJumpLogAt = now + TowerHoldWalk.JUMP_LOG_SECONDS
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-hold-jump-block spell=%s tower=%s dist=%d land=%d gain=%d wanted=%d flags=%s hp=%.2f",
+				now,
+				HeroName(bot),
+				tostring(spell),
+				tostring(hold.name),
+				math.floor(dist),
+				math.floor(land),
+				math.floor(land - dist),
+				wanted and 1 or 0,
+				tostring(flags or "-"),
+				bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+			)
+		)
+	end
+	return true
 end
 
 -- The hold's tower falls to this bot's own hit or two (DiveRules.TowerHoldFinish; #12, live game 213 22:52: Dire's mid

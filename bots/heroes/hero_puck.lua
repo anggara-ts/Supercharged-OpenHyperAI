@@ -1124,6 +1124,46 @@ function X.ConsiderEtherealJaunt()
 	end
 	local attackRange = bot:GetAttackRange()
 	botTarget = Fu.GetProperTarget(bot)
+	-- Retreat's tower-hold walk-out (#12, game 242 t=1456: a Jaunt to the fight Orb took her from 624 to 324 from Dire's
+	-- top T1): no Jaunt to an Orb that lands her no farther from the hold tower than she stands
+	-- (TowerHoldWalk.JumpBlocked). The walk-out is on only in retreat mode, so the Orb-escape Jaunt below is the one
+	-- that can fire: wanted= in the block line is its own test, flags= its inputs.
+	if bot._towerHoldWalk ~= nil then
+		local okHold, holdBlocked = pcall(function()
+			local TowerHoldWalk = require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk")
+			for _, projectile in pairs(GetLinearProjectiles() or {}) do
+				if
+					projectile ~= nil
+					and projectile.ability ~= nil
+					and projectile.location ~= nil
+					and projectile.ability:GetName() == "puck_illusory_orb"
+				then
+					local orbFromHer = GetUnitToLocationDistance(bot, projectile.location)
+					local flags = string.format(
+						"retreating:%d,orbEscaping:%d,goingOn:%d,orbFromHer:%.0f",
+						isRetreating and 1 or 0,
+						isOrbEscaping and 1 or 0,
+						isGoingOnSomeone and 1 or 0,
+						orbFromHer
+					)
+					local wanted = isRetreating and isOrbEscaping and orbFromHer > 600
+					if TowerHoldWalk.JumpBlocked(bot, projectile.location, "jaunt", wanted, flags) then
+						return true
+					end
+				end
+			end
+			return false
+		end)
+		if okHold and holdBlocked then
+			return BOT_ACTION_DESIRE_NONE
+		elseif not okHold and not bot._holdJauntErr then
+			bot._holdJauntErr = true
+			pcall(
+				print,
+				string.format("[SHy-ERROR] t=%.1f puck hold-walk-jaunt: %s", DotaTime(), tostring(holdBlocked))
+			)
+		end
+	end
 	if isGoingOnSomeone then
 		if Fu.IsValidTarget(botTarget) and not Fu.IsInRange(bot, botTarget, attackRange) then
 			local linearProjectiles = GetLinearProjectiles()

@@ -690,3 +690,57 @@ T.test("tower hold walk: the step walks back down the lane, logs the skip and th
 	T.eq(Walk.Step(bot), false, "only retreat's walk is replaced")
 	T.eq(#moves, 2)
 end)
+
+T.test("tower hold walk: a jump goes only when it lands farther from the tower (game 242, Puck)", function()
+	local R = rules()
+	-- t=1456: the walk-out started 624 from Dire's top T1; the Jaunt to her Orb put her 324 from it.
+	T.eq(R.HoldWalkJumpOk(624, 324), false, "the Orb by the tower: no Jaunt")
+	T.eq(R.HoldWalkJumpOk(624, 624), false, "no gain: no Jaunt")
+	T.eq(R.HoldWalkJumpOk(624, 1100), true, "an Orb past her on the way out: the Jaunt helps the walk-out")
+end)
+
+T.test("tower hold walk: the jump block reads the hold tower, logs once per 3s and counts on the end line", function()
+	local Stub = T.stub
+	Stub.reset({ hero = "npc_dota_hero_puck" })
+	local Walk = require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk")
+	local bot = GetBot()
+	local towerLoc = Vector(0, 3000, 0)
+	local function printed(pattern)
+		local found, count = nil, 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern, 1, true) then
+				found, count = line, count + 1
+			end
+		end
+		return found, count
+	end
+	bot._loc = Vector(-624, 3000, 0)
+	Stub.time = 1456
+	T.eq(Walk.JumpBlocked(bot, Vector(-324, 3000, 0), "jaunt", true, "x"), false, "no walk-out: the caller decides")
+	bot._towerHoldWalk = { name = "npc_dota_badguys_tower1_top", startAt = 1456, startDist = 624, minDist = 624 }
+	T.eq(Walk.JumpBlocked(bot, Vector(-324, 3000, 0), "jaunt", true, "x"), false, "no hold spot: the caller decides")
+	bot._towerChaseHold = { loc = towerLoc, name = "npc_dota_badguys_tower1_top", range = 700, margin = 200 }
+	T.eq(
+		Walk.JumpBlocked(bot, Vector(-324, 3000, 0), "jaunt", true, "orbEscaping:1"),
+		true,
+		"toward the tower: blocked"
+	)
+	local line, count = printed("tower-hold-jump-block spell=jaunt")
+	T.ok(line ~= nil and string.find(line, "dist=624 land=324 gain=-300 wanted=1", 1, true) ~= nil, "block line")
+	T.eq(count, 1)
+	Stub.time = 1457
+	T.eq(Walk.JumpBlocked(bot, Vector(-324, 3000, 0), "jaunt", true, "x"), true, "still blocked")
+	local _, again = printed("tower-hold-jump-block")
+	T.eq(again, 1, "one line per 3s")
+	T.eq(Walk.JumpBlocked(bot, Vector(-1100, 3000, 0), "jaunt", true, "x"), false, "an Orb farther out: the Jaunt goes")
+	Walk.End(bot, "out", 1056)
+	local endLine = printed("tower-hold-walk-end why=out")
+	T.ok(endLine ~= nil and string.find(endLine, "jumpBlocks=2", 1, true) ~= nil, "end line counts the blocks")
+	-- Puck's Jaunt asks before either of its rules can cast.
+	local src = T.read("bots/heroes/hero_puck.lua")
+	local jauntAt = string.find(src, "function X.ConsiderEtherealJaunt()", 1, true)
+	local guardAt = jauntAt
+		and string.find(src, 'TowerHoldWalk.JumpBlocked(bot, projectile.location, "jaunt"', jauntAt, true)
+	local goingAt = jauntAt and string.find(src, "if isGoingOnSomeone then", jauntAt, true)
+	T.ok(guardAt ~= nil and goingAt ~= nil and guardAt < goingAt, "the Jaunt guard runs before the Jaunt rules")
+end)

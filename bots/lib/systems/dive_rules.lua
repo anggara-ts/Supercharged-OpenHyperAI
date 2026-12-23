@@ -344,6 +344,16 @@ function DiveRules.TowerHoldWalk(s)
 	return s.dist <= s.reach or (s.targeted == true and s.dist <= s.reach + DiveRules.HOLD_WALK_MARGIN)
 end
 
+-- A jump during the walk-out (#12, game 242 t=1456): Puck's walk-out began 624 from Dire's top T1. In the same think, a
+-- Jaunt to her Orb (thrown at Windrunner before the stop, flying past the tower) put her 324 from it
+-- (`tower-hold-walk-end closer=300`). While the walk-out is on, a jump goes only when it lands the bot farther from the
+-- hold tower than it stands, so it helps the walk-out instead of undoing it.
+--   herToTower   the bot's distance to the hold tower now
+--   landToTower  the landing point's distance to it
+function DiveRules.HoldWalkJumpOk(herToTower, landToTower)
+	return landToTower > herToTower
+end
+
 -- The chase into the enemy high ground while their T3 stands (game 069, 22:48-23:11: Alchemist and Axe chased
 -- Undying past Dire's mid T2 up to the T3 at 91-100% HP while the rest of the team went to Roshan; 4 Dire heroes were
 -- alive and near, both died under the T3 at t=1388-1391; no stop fired, the approach rule checks only HP). Before the
