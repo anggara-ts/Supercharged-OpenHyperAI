@@ -3,9 +3,138 @@ local X = {}
 local bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_unit_rules")
+-- [SHy-ROAM] t= <hero> special-unit-cloud why=in-range|near|no-enemy|even|fight|retreat-hold desire= dist= range=
+-- hp=<left>/<max> allies= enemies= base=<the distance rule> ownHp=: the bot picked an enemy Zeus's Nimbus (#526), once
+-- per 5 s or when the rule changes. why=fight|retreat-hold: that cap lowered the desire (SpecialUnitRules.CloudDesire);
+-- desire= is before team roam's own HP scaling (mode_team_roam_generic.lua scales a desire under 0.95 again).
+-- [SHy-ROAM] t= <hero> special-unit-cloud-skip why=low-hp|fight|retreat-hold base= ownHp= allies= enemies= fight=
+-- enemyHp= hold= dist=: a cap took the desire to 0 (game 216 fix), once per 5 s or when the reason changes.
+-- [SHy-ROAM] t= <hero> cloud-result gone=yes|no secs= hpFirst= hpLast= hpMax=: when that Nimbus is gone, or 10 s after
+-- the first pick. hpLast below hpFirst shows our hits landed; gone=yes well before its 30 s shows it was killed.
+-- The inputs of SpecialUnitRules.CloudDesire. fightEnemies / fightEnemyHp: enemy heroes within attack range +
+-- CLOUD_FIGHT_REACH of the bot, and the highest HP ratio among them. holdDesire: retreat's published desire
+-- (mode_retreat_generic.lua bot._retreatFinalDesire) while a retreat hold runs: bot._retreatHeldDesire.startedAt,
+-- set by DuelRules.WrapRetreat for DuelRules.HOLD_SECONDS (2 s). Without that hold code the field is nil and no hold
+-- cap applies.
+function X.CloudContext(hpRatio, attackRange, alliesNearLoc, enemiesNearLoc)
+	local reach = attackRange + SpecialUnitRules.CLOUD_FIGHT_REACH
+	local fightEnemies, fightEnemyHp = 0, 0
+	for _, enemyHero in pairs(enemiesNearLoc) do
+		if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= reach then
+			fightEnemies = fightEnemies + 1
+			fightEnemyHp = math.max(fightEnemyHp, Fu.GetHP(enemyHero))
+		end
+	end
+	local holdDesire
+	local held, last, now = bot._retreatHeldDesire, bot._retreatFinalDesire, DotaTime()
+	if
+		type(held) == "table"
+		and held.startedAt ~= nil
+		and now - held.startedAt <= 2
+		and last ~= nil
+		and now - last.t <= 1
+	then
+		holdDesire = last.d
+	end
+	return {
+		hp = hpRatio,
+		allies = #alliesNearLoc,
+		enemies = #enemiesNearLoc,
+		fightEnemies = fightEnemies,
+		fightEnemyHp = fightEnemyHp,
+		holdDesire = holdDesire,
+	}
+end
+function X.LogCloudSkip(unit, why, base, ctx)
+	local now = DotaTime()
+	if why == bot._cloudSkipWhy and now < (bot._cloudSkipAt or -99) then
+		return
+	end
+	bot._cloudSkipWhy = why
+	bot._cloudSkipAt = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-cloud-skip why=%s base=%s ownHp=%.2f allies=%d enemies=%d fight=%d enemyHp=%.2f hold=%.2f dist=%.0f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			base,
+			ctx.hp,
+			ctx.allies,
+			ctx.enemies,
+			ctx.fightEnemies,
+			ctx.fightEnemyHp,
+			ctx.holdDesire or -1,
+			GetUnitToUnitDistance(bot, unit)
+		)
+	)
+end
+function X.LogCloudPick(unit, desire, why, allies, enemies, base, ownHp)
+	local now = DotaTime()
+	local pick = bot._cloudPick
+	if pick == nil or pick.unit ~= unit then
+		pick = { unit = unit, at = now, hpFirst = unit:GetHealth(), hpMax = unit:GetMaxHealth() }
+		bot._cloudPick = pick
+	end
+	pick.hpLast = unit:GetHealth()
+	if why == bot._cloudLogWhy and now < (bot._cloudLogAt or -99) then
+		return
+	end
+	bot._cloudLogWhy = why
+	bot._cloudLogAt = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-cloud why=%s desire=%.2f dist=%.0f range=%d hp=%d/%d allies=%d enemies=%d base=%s ownHp=%.2f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			desire,
+			GetUnitToUnitDistance(bot, unit),
+			bot:GetAttackRange(),
+			unit:GetHealth(),
+			unit:GetMaxHealth(),
+			allies,
+			enemies,
+			base or why,
+			ownHp or -1
+		)
+	)
+end
+function X.ThinkCloudResult()
+	local pick = bot._cloudPick
+	if pick == nil then
+		return
+	end
+	local unit = pick.unit
+	-- A handle of a removed unit may throw instead of reading dead: that counts as gone too.
+	local okAlive, alive = pcall(function()
+		return not unit:IsNull() and unit:IsAlive()
+	end)
+	local gone = unit == nil or not okAlive or not alive
+	if not gone and DotaTime() < pick.at + 10 then
+		return
+	end
+	bot._cloudPick = nil
+	if not gone then
+		pick.hpLast = unit:GetHealth()
+	end
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s cloud-result gone=%s secs=%.1f hpFirst=%d hpLast=%d hpMax=%d",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			gone and "yes" or "no",
+			DotaTime() - pick.at,
+			pick.hpFirst or -1,
+			pick.hpLast or -1,
+			pick.hpMax or -1
+		)
+	)
+end
 function X.GetDesire(thinkingBot)
 	-- bot was set after these four reads, so they described the previous caller (nil at first).
 	bot = thinkingBot
+	pcall(X.ThinkCloudResult)
 	-- Which rule set the desire, for team roam's outnumbered cap (the serpent ward escape is exempt: it is an escape).
 	bot._specialUnitWhy = nil
 	local hpRatio = Fu.GetHP(bot)
@@ -139,6 +268,43 @@ function X.GetDesire(thinkingBot)
 				end
 			end
 			if bot:GetTeam() ~= unit:GetTeam() then
+				-- Zeus's Nimbus (#526; maintainer, 2026-12-20: "bots do not try to destroy zeus nimbus. the priority is
+				-- similar to roshan banner"). Game data (datafeed hero_id=22, zuus_cloud): 30 s, a Lightning Bolt every
+				-- 2.5 s on enemies within 450, 8 hit pips, 125 gold. The Banner's desires below; the old rule (0.7 at
+				-- most, only when not outnumbered) left it alone. A melee bot walks into the 450 radius to hit it.
+				if string.find(unitName, "zeus_cloud") then
+					-- Game 216 fix: own HP, the fight and a retreat hold cap it (SpecialUnitRules.CloudDesire).
+					local cloudBase
+					if Fu.IsInRange(bot, unit, attackRange) then
+						cloudBase = "in-range"
+					elseif Fu.IsInRange(bot, unit, attackRange + 200) then
+						cloudBase = "near"
+					elseif #nearbyEnemies == 0 then
+						cloudBase = "no-enemy"
+					elseif #alliesNearLoc >= #enemiesNearLoc then
+						cloudBase = "even"
+					end
+					if cloudBase ~= nil then
+						local cloudCtx = X.CloudContext(hpRatio, attackRange, alliesNearLoc, enemiesNearLoc)
+						local cloudDesire, cloudWhy, cloudCut = SpecialUnitRules.CloudDesire(cloudBase, cloudCtx)
+						if cloudDesire > 0 then
+							pcall(
+								X.LogCloudPick,
+								unit,
+								cloudDesire,
+								cloudWhy,
+								#alliesNearLoc,
+								#enemiesNearLoc,
+								cloudBase,
+								hpRatio
+							)
+							return cloudDesire
+						end
+						if cloudCut then
+							pcall(X.LogCloudSkip, unit, cloudWhy, cloudBase, cloudCtx)
+						end
+					end
+				end
 				if
 					string.find(unitName, "juggernaut_healing_ward")
 					or string.find(unitName, "roshans_banner")
@@ -246,14 +412,6 @@ function X.GetDesire(thinkingBot)
 						if not Fu.IsRunning(unit) or not Fu.IsInRange(bot, unit, 250) then
 							return 0.9
 						end
-					end
-				end
-				if string.find(unitName, "zeus_cloud") then
-					if #alliesNearLoc >= #enemiesNearLoc or #nearbyEnemies == 0 then
-						if isInAttackRange then
-							return 0.7
-						end
-						return RemapValClamped(hpRatio, 0.3, 0.9, 0, 0.65)
 					end
 				end
 				if string.find(unitName, "lone_druid_bear") or string.find(unitName, "npc_dota_brewmaster") then
@@ -849,6 +1007,12 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	if underFire and bestDist > attackRange + 150 then
 		return 0, nil
 	end
+	-- The way to the ward and what stands at it (#15, live game 183 9:30; deward_rules.lua): not past an enemy hero or
+	-- across their side of our lane fight, not into their wave, not to a ward their heroes guard and outnumber us at.
+	local okSkip, skipWhy = pcall(X.DewardSkip, bot, best, bestDist, attackRange)
+	if okSkip and skipWhy ~= nil then
+		return 0, nil
+	end
 
 	-- Game 036, 35:11-35:22: three of four Radiant deaths were hitting a ward at 1.10 with 5-33% HP
 	-- and 5 enemies around (1.10-1.25 beats retreat and attack). Below 50% HP with 2+ enemy heroes
@@ -902,6 +1066,64 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 		DewardLog("capped-enemies-near", desire)
 	end
 	return desire, best
+end
+-- Why the bot should not walk to this enemy ward, or nil (deward_rules.lua Skip, #15 live game 183). Logs
+-- [SHy-DEWARD] t= <hero> skip why=path-hero|path-front|creeps|hero dist= creeps=<theirs>/<ours> guards= allies=
+-- at most every DewardRules.LOG_GAP s per bot.
+function X.DewardSkip(thinkingBot, ward, dist, attackRange)
+	local DewardRules = require(GetScriptDirectory() .. "/lib/systems/deward_rules")
+	local wardLoc = ward:GetLocation()
+	local okRisk, risk = pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").Risk, thinkingBot, wardLoc)
+	local enemyCreeps, ourCreeps = 0, 0
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if Fu.IsValid(creep) and GetUnitToLocationDistance(creep, wardLoc) <= DewardRules.CREEP_RADIUS then
+			enemyCreeps = enemyCreeps + 1
+		end
+	end
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+		if Fu.IsValid(creep) and GetUnitToLocationDistance(creep, wardLoc) <= DewardRules.CREEP_RADIUS then
+			ourCreeps = ourCreeps + 1
+		end
+	end
+	local guards = 0
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and GetUnitToLocationDistance(enemy, wardLoc) <= (enemy:GetAttackRange() or 0) + DewardRules.HERO_PAD
+		then
+			guards = guards + 1
+		end
+	end
+	local allies = #(Fu.GetAlliesNearLoc(thinkingBot:GetLocation(), 1200) or {})
+	local why = DewardRules.Skip({
+		dist = dist,
+		attackRange = attackRange,
+		heroHit = thinkingBot:WasRecentlyDamagedByAnyHero(2.0),
+		risk = okRisk and risk or nil,
+		enemyCreeps = enemyCreeps,
+		ourCreeps = ourCreeps,
+		guards = guards,
+		allies = math.max(1, allies),
+	})
+	if why ~= nil and DotaTime() >= (thinkingBot._dewardSkipLogAt or -999) then
+		thinkingBot._dewardSkipLogAt = DotaTime() + DewardRules.LOG_GAP
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEWARD] t=%.0f %s skip why=%s dist=%d creeps=%d/%d guards=%d allies=%d",
+				DotaTime(),
+				(string.gsub(thinkingBot:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				math.floor(dist or 0),
+				enemyCreeps,
+				ourCreeps,
+				guards,
+				allies
+			)
+		)
+	end
+	return why
 end
 -- Kiting (#72; user request 2026-11-17, global helper since game 063): a ranged bot that is attacking steps away
 -- from a melee unit hitting it between its own attacks, instead of standing still. Kinds:

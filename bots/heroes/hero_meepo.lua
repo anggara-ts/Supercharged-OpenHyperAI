@@ -17,12 +17,13 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 -- and before the Shard: by minute 24, 61% of pos 2 Meepos have Blink and 16% the Shard (Shard 38% in all).
 -- Pos 3 gets Sange and Yasha too (94% of its matches; it was missing from that list).
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 6,931 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 3,318 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_double_circlet",
-	"item_branches",
+	"item_circlet",
+	"item_double_branches",
 	"item_quelling_blade",
+	"item_slippers",
 	"item_wraith_band",
 	"item_power_treads",
 	"item_sange_and_yasha",
@@ -30,34 +31,32 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_skadi",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	"item_swift_blink",
 	"item_ultimate_scepter_2",
-	"item_dragon_lance",
 	"item_diffusal_blade",
+	"item_heart",
+	"item_swift_blink",
 	"item_disperser",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 36,540 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 17,742 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
-	"item_tango",
 	"item_double_circlet",
-	"item_branches",
+	"item_double_branches",
 	"item_quelling_blade",
 	"item_wraith_band",
 	"item_power_treads",
-	"item_dragon_lance",
 	"item_sange_and_yasha",
 	"item_blink",
 	"item_skadi",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_abyssal_blade",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
 	"item_diffusal_blade",
-	"item_disperser",
+	"item_sheepstick",
 	"item_swift_blink",
+	"item_disperser",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,437 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,256 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_circlet",
@@ -68,11 +67,12 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_sange_and_yasha",
 	"item_blink",
 	"item_skadi",
+	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	"item_diffusal_blade",
-	"item_armlet",
-	"item_disperser",
 	"item_ultimate_scepter_2",
+	"item_diffusal_blade",
+	"item_heart",
+	"item_disperser",
 }
 sRoleItemsBuyList["pos_4"] = sRoleItemsBuyList["pos_3"]
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_3"]

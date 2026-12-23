@@ -1,5 +1,7 @@
 -- Shared helper: hero state.
 local function installHeroState(Fu)
+	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
+	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 	function Fu.HasQueuedAction(bot)
 		if bot ~= GetBot() then
 			return false
@@ -123,33 +125,15 @@ local function installHeroState(Fu)
 		end
 		return false
 	end
+	-- Push mode's tower deny goes through the every-mode rule (#521, bots/lib/systems/tower_deny.lua: any tier, the
+	-- enemy at the tower or a tier 1 below 5%, [SHy-DENY]). Loaded on first use (it requires func_utils itself).
+	local TowerDeny = nil
 	function Fu.TryDenyTower(bot)
-		if IsOnCooldown(denyCooldowns, bot, 0) then
-			return false
+		if TowerDeny == nil then
+			local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/tower_deny")
+			TowerDeny = ok and module or false
 		end
-		local nearbyTowers = bot:GetNearbyTowers(700, false)
-		if nearbyTowers == nil then
-			return false
-		end
-		local team = GetTeam()
-		for _, tower in pairs(nearbyTowers) do
-			if
-				Fu.IsValidBuilding(tower)
-				and Fu.CanBeAttacked(tower)
-				and tower ~= GetTower(team, TOWER_TOP_3)
-				and tower ~= GetTower(team, TOWER_MID_3)
-				and tower ~= GetTower(team, TOWER_BOT_3)
-				and tower ~= GetTower(team, TOWER_BASE_1)
-				and tower ~= GetTower(team, TOWER_BASE_2)
-				and not tower:HasModifier("modifier_backdoor_protection")
-				and not tower:HasModifier("modifier_backdoor_protection_in_base")
-				and tower:GetHealth() < tower:GetMaxHealth() * 0.07
-			then
-				bot:Action_AttackUnit(tower, false)
-				return true
-			end
-		end
-		return false
+		return TowerDeny ~= false and TowerDeny.Tick(bot)
 	end
 	function Fu.TryDenyAllyHero(bot)
 		if IsOnCooldown(denyCooldowns, bot, 0) then
@@ -232,7 +216,7 @@ local function installHeroState(Fu)
 		return unit:HasModifier("modifier_ghost_state")
 			or unit:HasModifier("modifier_item_ethereal_blade_ethereal")
 			or unit:HasModifier("modifier_necrolyte_death_seeker")
-			or unit:HasModifier("modifier_necrolyte_sadist_active")
+			or unit:HasModifier("modifier_necrolyte_ghost_shroud_active")
 			or unit:HasModifier("modifier_pugna_decrepify")
 	end
 	function Fu.HasForbiddenModifier(unit)
@@ -262,7 +246,7 @@ local function installHeroState(Fu)
 				end
 			end
 		else
-			if unit:HasModifier("modifier_crystal_maiden_frostbite") or unit:HasModifier("modifier_fountain_glyph") then
+			if FrostbiteRules.UnitBlocksAttack(unit, GetTeam()) or unit:HasModifier("modifier_fountain_glyph") then
 				return true
 			end
 		end
@@ -282,11 +266,36 @@ local function installHeroState(Fu)
 		end
 		return false
 	end
+	-- Chain disables (#228, bots/lib/systems/chain_rules.lua): while this bot holds a stun for an enemy hero, that
+	-- hero counts as free once his stun is about to end, so the hero file orders the next stun in time. Loaded on
+	-- first use; with no hold anywhere it costs one compare.
+	local chainRules = nil
+	-- True when this bot holds a chained disable on the enemy hero and its time left is down to what it needs.
+	local function ChainReleased(unit)
+		if chainRules == nil then
+			local ok, chain = pcall(require, GetScriptDirectory() .. "/lib/systems/chain_rules")
+			chainRules = ok and chain or false
+		end
+		if chainRules and chainRules.live > 0 then
+			local ok, free = pcall(chainRules.ReleaseEarly, GetBot(), unit)
+			if ok and free then
+				return true
+			end
+			if not ok and not chainRules.errorPrinted then
+				chainRules.errorPrinted = true
+				print(string.format("[SHy-CHAIN] t=%.0f - error where=isdisabled err=%s", DotaTime(), tostring(free)))
+			end
+		end
+		return false
+	end
 	function Fu.IsDisabled(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
 		if unit:GetTeam() ~= GetTeam() and unit:CanBeSeen() then
+			if ChainReleased(unit) then
+				return false
+			end
 			return unit:IsRooted() or unit:IsStunned() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
 		else
 			if unit:IsStunned() and Fu.GetRemainStunTime(unit) > 0.8 then
@@ -301,6 +310,23 @@ local function installHeroState(Fu)
 			end
 			return unit:IsRooted() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
 		end
+	end
+	-- For a stun or hex target pick (#228, game 174 7:52: Crystal Maiden's Frostbite rooted and disarmed Lion, and
+	-- Wraith King's Wraithfire Blast went to Mars because every pick skipped Fu.IsDisabled / IsDisarmed heroes). A
+	-- root or a disarm alone leaves the enemy hero able to cast and channel, so he stays a target; the cast guard
+	-- (chain_rules.lua, root-follow) times the stun to land as the root ends, or at once on a channel or a kill.
+	-- Allies and unseen units: the same answer as Fu.IsDisabled.
+	function Fu.IsHardDisabled(unit)
+		if not Fu.IsUnitValid(unit) then
+			return false
+		end
+		if unit:GetTeam() ~= GetTeam() and unit:CanBeSeen() then
+			if ChainReleased(unit) then
+				return false
+			end
+			return unit:IsStunned() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
+		end
+		return Fu.IsDisabled(unit)
 	end
 	function Fu.IsTaunted(unit)
 		if not Fu.IsUnitValid(unit) then
@@ -458,6 +484,20 @@ local function installHeroState(Fu)
 				or target:HasModifier("modifier_item_aeon_disk_buff")
 				or target:HasModifier("modifier_abaddon_borrowed_time")
 			)
+	end
+	-- #482: Wraith King in his Wraith form (Vampiric Spirit) dies when it ends; damage on him is wasted, a disable is
+	-- not (bots/lib/systems/wraith_rules.lua).
+	function Fu.IsWraithForm(unit)
+		if not Fu.IsValidHero(unit) then
+			return false
+		end
+		local WraithRules = require(GetScriptDirectory() .. "/lib/systems/wraith_rules")
+		return WraithRules.IsWraith(function(name)
+			return unit:HasModifier(name)
+		end)
+	end
+	function Fu.IsDamageWasted(unit)
+		return Fu.IsWraithForm(unit) and unit:GetTeam() ~= GetTeam()
 	end
 	function Fu.CanIgnoreLowHp(unit)
 		if not Fu.IsUnitValid(unit) then

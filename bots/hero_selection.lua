@@ -55,6 +55,8 @@ local weakHeroes = {
 	"npc_dota_hero_dark_willow",
 	"npc_dota_hero_hoodwink",
 	"npc_dota_hero_wisp",
+	-- #406: new in client 7029; the hero file is not proven in a game yet.
+	"npc_dota_hero_bex",
 }
 if CustomLoader and not CustomLoader.Enable then
 	CustomLoader = nil
@@ -203,6 +205,29 @@ local function applyForcedPicks(list)
 		end
 	end
 	return applied
+end
+-- Keep the lineup's pick order (no ShufflePickOrder) when the order means something: a lineup that forces all five
+-- heroes, or custom bot names for the team. The engine gives the names by slot, and the shuffle moves heroes and roles
+-- between slots, so in game 164 the bot named "pos1" played Troll Warlord at position 3 (maintainer: "bot name pos1..5
+-- do not reflect their position").
+function HeroSelection.KeepPickOrder(pickList, nameList)
+	local function filled(list)
+		local count = 0
+		for slot = 1, 5 do
+			local name = type(list) == "table" and Utils.TrimString(list[slot] or "") or ""
+			if name ~= "" and name ~= "Random" then
+				count = count + 1
+			end
+		end
+		return count
+	end
+	if filled(pickList) == 5 then
+		return true, "all-forced"
+	end
+	if filled(nameList) > 0 then
+		return true, "custom-names"
+	end
+	return false, "-"
 end
 local forcedPickList = nil
 local hasDebugForcedPicks = false
@@ -767,17 +792,28 @@ end
 local TeamOrder = require(GetScriptDirectory() .. "/lib/systems/team_order")
 local function pickNextBotHero()
 	local teamPlayers = GetTeamPlayers(GetTeam(), true)
-	-- Keep debug force-pick order stable (pos 1..N as listed).
-	if
-		not pickOrderShuffled[ownTeamKey]
-		and not hasDebugForcedPicks
-		and not Utils.IsHumanPlayerInTeam(GetTeam())
-		and not IsLanMode()
-	then
-		HeroSelection.ShufflePickOrder(teamPlayers)
+	-- Keep debug force-pick order stable (pos 1..N as listed); also a fully forced lineup or custom bot names, so the
+	-- name of each slot matches the position it plays (HeroSelection.KeepPickOrder).
+	if not pickOrderShuffled[ownTeamKey] then
+		local keepOrder, keepWhy = HeroSelection.KeepPickOrder(
+			forcedPickList,
+			CustomLoader and (GetTeam() == TEAM_RADIANT and CustomLoader.Radiant_Names or CustomLoader.Dire_Names)
+				or nil
+		)
+		keepOrder = keepOrder or hasDebugForcedPicks
+		if not keepOrder and not Utils.IsHumanPlayerInTeam(GetTeam()) and not IsLanMode() then
+			HeroSelection.ShufflePickOrder(teamPlayers)
+		end
 		pickOrderShuffled[ownTeamKey] = true
-	elseif not pickOrderShuffled[ownTeamKey] and hasDebugForcedPicks then
-		pickOrderShuffled[ownTeamKey] = true
+		print(
+			string.format(
+				"[SHy-PICK] t=%.0f %s order=%s why=%s",
+				DotaTime(),
+				GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+				keepOrder and "kept" or "shuffled",
+				hasDebugForcedPicks and "debug-forced" or keepWhy
+			)
+		)
 	end
 	-- Pick for the position the bot will play (#286). teamPlayers is the engine's order and keys the pick times;
 	-- Role.RoleAssignment and Role.GetPosition use our GetTeamPlayers order, which differs on Dire with a human.
@@ -1004,7 +1040,8 @@ function GetHumanChatHero(heroQuery)
 	end
 	heroQuery = heroQuery:lower()
 	for _, heroName in pairs(allHeroNames) do
-		if HeroDisplayNames["en"][heroName]:lower() == heroQuery then
+		-- A pool hero without an English display name (a new hero, #406) must not stop the search.
+		if (HeroDisplayNames["en"][heroName] or ""):lower() == heroQuery then
 			log("Found hero %s for %s", heroName, heroQuery)
 			return heroName
 		end
