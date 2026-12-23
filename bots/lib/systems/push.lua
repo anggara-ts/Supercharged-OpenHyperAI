@@ -7228,7 +7228,8 @@ end
 -- so it is read again while the bots are out of push mode too. The push group is our heroes alive and not in a defend
 -- mode (Fu.IsDefending: a bot that went to defend is out of it, whoever sent it); a human counts while alive. It is
 -- read on the window's first target, on a new target, and on a headcount that changed and stayed
--- PushRules.WINDOW_HOLD_SETTLE seconds (PushRules.WindowHoldReread); between those the last read stands (adv.hold).
+-- PushRules.WINDOW_HOLD_SETTLE seconds, and while dropped every PushRules.WINDOW_HOLD_DROPPED_REREAD seconds
+-- (PushRules.WindowHoldReread); between those the last read stands (adv.hold).
 -- The read is the window walk's own (Push.WindowGroupRead, PushRules.TowerNoCreepWindowGo) on the whole group: its
 -- damage on the target after armor, its mean walk, the tower's HP (seen) or game_values.lua's (unseen), the backdoor
 -- protection of a T2 with no creep of ours within 900 of it (npc_abilities.txt backdoor_protection radius 900), the
@@ -7270,7 +7271,7 @@ function Push.WindowHoldTick(bot, adv)
 		return adv.holdDropped == true
 	end
 	local wasGroup, wasTarget, wasDropped = h.group, h.target, adv.holdDropped == true
-	h.group, h.target, h.pending, h.pendingSince = group, name, nil, nil
+	h.group, h.target, h.readAt, h.pending, h.pendingSince = group, name, now, nil, nil
 	-- The tier from the name: no other read on a tower that may be unseen.
 	local tier = tonumber(string.match(name, "_tower(%d)"))
 	local seen = target:CanBeSeen()
@@ -7318,7 +7319,7 @@ function Push.WindowHoldTick(bot, adv)
 		end
 	end
 	local dropped, why, fallSecs = PushRules.WindowHoldDrop(s)
-	adv.holdDropped = dropped or nil
+	adv.holdDropped, h.dropped = dropped or nil, dropped
 	if (tier == 1 or tier == 2) and (dropped ~= wasDropped or group ~= wasGroup or name ~= wasTarget) then
 		pcall(
 			print,

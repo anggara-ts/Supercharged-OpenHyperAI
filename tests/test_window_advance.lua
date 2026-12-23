@@ -212,6 +212,12 @@ T.test("window hold: a read again on a new target at once, on a new headcount on
 	T.ok(not reread and since == 101, "the headcount moved again: the wait starts again")
 	reread, since = R.WindowHoldReread(h, 4, "tower1", 101)
 	T.ok(not reread and since == nil, "back to the read headcount: nothing pending")
+	-- A dropped hold is read again every 3 s (a wave reaches the T2, the window's timer moves); a standing one is not.
+	h.readAt, h.dropped, h.pending, h.pendingSince = 100, true, nil, nil
+	T.eq(R.WindowHoldReread(h, 4, "tower1", 102), false, "dropped 2 s ago: no read yet")
+	T.eq(R.WindowHoldReread(h, 4, "tower1", 103), true, "dropped 3 s ago: read again")
+	h.dropped = false
+	T.eq(R.WindowHoldReread(h, 4, "tower1", 160), false, "a standing hold: no timed read")
 end)
 
 T.test("window hold: Push.WindowHoldTick drops the hold when two of four go to defend, and holds again", function()
@@ -269,11 +275,14 @@ T.test("window hold: Push.WindowHoldTick drops the hold when two of four go to d
 		T.eq(adv.holdDropped, true, "the window's readers see it dropped")
 		T.stub.time = 1803.2
 		T.ok(Push.WindowHoldTick(bot, adv), "within 0.5 s: the last read stands")
+		T.stub.time = 1806.5
+		T.ok(Push.WindowHoldTick(bot, adv), "3 s later the dropped hold is read again, still two: still dropped")
+		T.eq(adv.hold.readAt, 1806.5, "the timed read ran")
 		-- The defenders come back: four again, the hold comes back.
 		modes[2], modes[3] = nil, nil
-		T.stub.time = 1804
+		T.stub.time = 1807
 		Push.WindowHoldTick(bot, adv)
-		T.stub.time = 1806
+		T.stub.time = 1808.6
 		T.ok(not Push.WindowHoldTick(bot, adv), "four again: the hold is back")
 		T.eq(adv.holdDropped, nil, "not dropped")
 	end, debug.traceback)

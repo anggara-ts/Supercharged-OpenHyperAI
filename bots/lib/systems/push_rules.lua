@@ -2302,15 +2302,23 @@ function PushRules.WindowHoldDrop(s)
 	return false, "fits", fallSecs
 end
 
--- When the window's hold is read again (WindowHoldDrop): h is the team's last read ({ group =, target =, pending =,
--- pendingSince = }, nil: none yet in this window), group the headcount now, target the window target's name. A first
--- read and a new target read at once; a new headcount reads once it has stayed WINDOW_HOLD_SETTLE seconds (a bot
--- that flips between defend and another mode for a frame does not re-read every think). Returns reread and since: the
--- time the new headcount was first seen (nil: no new headcount pending); the caller keeps h.pending = group and
--- h.pendingSince = since. WINDOW_HOLD_SETTLE is a choice, not game data.
+-- When the window's hold is read again (WindowHoldDrop): h is the team's last read ({ group =, target =, readAt =,
+-- dropped =, pending =, pendingSince = }, nil: none yet in this window), group the headcount now, target the window
+-- target's name. A first read and a new target read at once; a new headcount reads once it has stayed
+-- WINDOW_HOLD_SETTLE seconds (a bot that flips between defend and another mode for a frame does not re-read every
+-- think). A dropped hold is also read again every WINDOW_HOLD_DROPPED_REREAD seconds: its inputs move on their own
+-- (a wave of ours reaches a T2 and its backdoor goes, the respawn timer of a window that goes on, an unseen tower seen
+-- low, the group walks up to it), so one bad read does not end the window for good. A standing hold is the old
+-- behaviour and is not read on a timer. Returns reread and since: the time the new headcount was first seen (nil: no
+-- new headcount pending); the caller keeps h.pending = group and h.pendingSince = since. Both seconds are choices, not
+-- game data.
 PushRules.WINDOW_HOLD_SETTLE = 1.5
+PushRules.WINDOW_HOLD_DROPPED_REREAD = 3
 function PushRules.WindowHoldReread(h, group, target, now)
 	if h == nil or h.group == nil or h.target ~= target then
+		return true, nil
+	end
+	if h.dropped and now - (h.readAt or -999) >= PushRules.WINDOW_HOLD_DROPPED_REREAD then
 		return true, nil
 	end
 	if group == h.group then
