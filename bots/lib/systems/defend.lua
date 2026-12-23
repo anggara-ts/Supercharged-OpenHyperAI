@@ -1180,7 +1180,11 @@ local function BaseAssignment()
 			rim.heroEta
 		)
 		-- The big creeps of the creeps RimNeed counted (CreepOnlyNeed: one more defender per three; #294).
-		rim.big = (rim.why == "early" and rim.bigWave or rim.bigNear) or 0
+		if rim.why == "early" then
+			rim.big = rim.bigWave or 0
+		else
+			rim.big = rim.bigNear or 0
+		end
 		if rim.why ~= nil then
 			lastThreat[rim.lane] = now
 		end
