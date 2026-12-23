@@ -1132,7 +1132,8 @@ end)
 T.test("team board rules: a cast opener turns the call to go for the others (live game 236, t=834)", function()
 	local R = rules()
 	-- Primal Beast's Onslaught at mid T2 while the call read ready-check why=opener ready=0/3 opener=-.
-	local cast = { name = "primal_beast", spell = "primal_beast_onslaught" }
+	-- The caster's reach to the nearest enemy hero and its limit (game 237 fix: the read carries them).
+	local cast = { name = "primal_beast", spell = "primal_beast_onslaught", reach = 300, limit = R.CastReach(0) }
 	local check = R.Step(nil, spot955(R, { opener = false, ready = 0, present = 3, power = "for" }), 832)
 	T.eq(check.state, "ready-check")
 	local call, changed =
@@ -1150,6 +1151,67 @@ T.test("team board rules: a cast opener turns the call to go for the others (liv
 	T.ok(R.Step(nil, spot955(R, { power = "losing", openerCast = cast }), 900).why ~= "opener-cast")
 	T.ok(R.Step(nil, spot955(R, { power = "blind", openerCast = cast }), 900).why ~= "opener-cast")
 	T.ok(R.Step(nil, spot955(R, { present = 1, openerCast = cast }), 900).why ~= "opener-cast")
+	T.eq(call.openerReach, 300, "the go keeps the caster's reach for the board line")
+end)
+
+T.test("team board rules: a cast is not followed with too few of us or out of reach (game 237)", function()
+	local R = rules()
+	T.eq(R.CastReach(0), R.READY_REACH, "no cast range: READY_REACH")
+	T.eq(R.CastReach(200), 200 + R.OPEN_WALK, "Pulverize: its 200 cast range + the walk")
+	T.eq(R.CastReach(1950), R.READY_REACH, "Illusory Orb's 1950: capped at READY_REACH")
+	local function castBy(name, spell, reach)
+		return {
+			name = name,
+			spell = spell,
+			reach = reach,
+			limit = R.CastReach(spell == "puck_illusory_orb" and 1950 or 0),
+		}
+	end
+	-- t=1182 mid T2: `go why=opener-cast ready=2/3 need=4 power=against` after Puck's Orb; Io died 0 v 4, Puck 1 v 5.
+	local orb = castBy("puck", "puck_illusory_orb", 700)
+	local s1182 = spot955(R, { present = 3, ready = 2, need = 4, power = "against", opener = false, openerCast = orb })
+	local ok, why = R.OpenerCastGate(s1182)
+	T.eq(ok, false)
+	T.eq(why, "short")
+	T.ok(R.Step(nil, s1182, 1182).why ~= "opener-cast", "t=1182: not followed")
+	-- t=1325: `ready=3/5 need=4 power=against` after Techies' Blast Off; Techies died alone at t=1326.
+	local blast = castBy("techies", "techies_suicide", 600)
+	local s1325 =
+		spot955(R, { present = 5, ready = 3, need = 4, power = "against", opener = false, openerCast = blast })
+	ok, why = R.OpenerCastGate(s1325)
+	T.eq(ok, false)
+	T.eq(why, "unready")
+	T.ok(R.Step(nil, s1325, 1325).why ~= "opener-cast", "t=1325: not followed")
+	-- t=1235 (2 kills) and t=1380 still follow: enough ready for the need.
+	local rupture = castBy("bloodseeker", "bloodseeker_rupture", 650)
+	T.eq(
+		R.Step(nil, spot955(R, { present = 4, ready = 3, need = 2, power = "against", openerCast = rupture }), 1235).why,
+		"opener-cast",
+		"t=1235: ready 3 for a need of 2"
+	)
+	T.eq(
+		R.Step(nil, spot955(R, { present = 4, ready = 4, need = 3, power = "for", openerCast = rupture }), 1380).why,
+		"opener-cast",
+		"t=1380"
+	)
+	-- An even or "for" read follows on the head count (live game 236 t=834: ready=0/3 need=2 power=for).
+	T.eq(
+		R.Step(nil, spot955(R, { present = 3, ready = 0, need = 2, power = "for", openerCast = rupture }), 834).why,
+		"opener-cast",
+		"236 t=834"
+	)
+	-- The caster's reach: unknown (no enemy hero seen) or past its limit does not follow.
+	ok, why = R.OpenerCastGate(spot955(R, { power = "for", openerCast = castBy("puck", "puck_illusory_orb", nil) }))
+	T.eq(ok, false)
+	T.eq(why, "reach-unknown")
+	ok, why = R.OpenerCastGate(spot955(R, { power = "for", openerCast = castBy("puck", "puck_illusory_orb", 1200) }))
+	T.eq(ok, false)
+	T.eq(why, "far")
+	local pulverize = { name = "primal_beast", spell = "primal_beast_pulverize", reach = 700, limit = R.CastReach(200) }
+	ok, why = R.OpenerCastGate(spot955(R, { power = "for", openerCast = pulverize }))
+	T.eq(why, "far", "Pulverize from 700: farther than its 600")
+	local src = T.read("bots/lib/systems/team_board.lua")
+	T.ok(src:find("opener-cast-skip spot=", 1, true) ~= nil, "the skip line")
 end)
 
 T.test("team board rules: OpenerCastNow reads the cast point and the first seconds of the cooldown", function()

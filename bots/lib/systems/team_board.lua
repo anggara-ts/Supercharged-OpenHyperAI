@@ -296,28 +296,30 @@ local function LaneCounts(spotLoc)
 	return fog, forecast
 end
 
--- The distance from a unit to the nearest enemy hero seen at the spot (nil: none seen).
--- The listed opener (TeamBoardRules.OPENERS) a unit just cast (OpenerCastNow), or nil.
+-- The listed opener (TeamBoardRules.OPENERS) a unit just cast (OpenerCastNow) and its cast range (0 when it reports
+-- none), or nil. Read on allies only (our own spells' cooldowns read, docs/BOT_API_RUNTIME.md).
 local function OpenerCast(unit)
 	for name in pairs(Rules.OPENERS) do
-		local ok, cast = pcall(function()
+		local ok, cast, castRange = pcall(function()
 			local ability = unit:GetAbilityByName(name)
 			if ability == nil or ability:IsNull() or ability:GetLevel() <= 0 then
-				return false
+				return false, 0
 			end
-			return Rules.OpenerCastNow(
+			local now = Rules.OpenerCastNow(
 				ability:IsInAbilityPhase(),
 				ability:GetCooldown(),
 				ability:GetCooldownTimeRemaining()
 			)
+			return now, now and (tonumber(ability:GetCastRange()) or 0) or 0
 		end)
 		if ok and cast then
-			return name
+			return name, castRange
 		end
 	end
-	return nil
+	return nil, 0
 end
 
+-- The distance from a unit to the nearest enemy hero seen at the spot (nil: none seen).
 local function NearestEnemyDist(unit, enemies)
 	local best = nil
 	for _, enemy in ipairs(enemies or {}) do
@@ -394,11 +396,14 @@ local function ReadSpot(bot, building, enemies, now, tier)
 			if entry.blind then
 				blind = blind + 1
 			end
-			-- Someone at the spot just went in with a listed opener, near the enemies (any mode; live game 236 fix).
-			if openerCast == nil and (entry.enemyDist or math.huge) <= Rules.READY_REACH then
-				local spell = OpenerCast(member)
-				if spell ~= nil then
-					openerCast = { name = entry.name, spell = spell }
+			-- Someone at the spot just went in with a listed opener (any mode; live game 236 fix). The caster nearest the
+			-- enemies is kept, with its reach (nil: no enemy hero seen) and limit; Rules.OpenerCastGate decides whether the
+			-- call follows it (game 237 fix: the reach was not read, the line printed opener_reach=-1).
+			local spell, castRange = OpenerCast(member)
+			if spell ~= nil then
+				local reach = entry.enemyDist
+				if openerCast == nil or (reach or math.huge) < (openerCast.reach or math.huge) then
+					openerCast = { name = entry.name, spell = spell, reach = reach, limit = Rules.CastReach(castRange) }
 				end
 			end
 			entries[#entries + 1] = entry
@@ -442,9 +447,13 @@ end
 
 local function LogCall(bot, spot, call, s, now, changed)
 	-- The named opener's distance to the enemies and its allowed reach (TeamBoardRules.OpenReach), as read now (-1: no
-	-- opener, or the read names another than the go's).
+	-- opener, or the read names another than the go's). A go that follows a cast prints the caster's reach and limit at
+	-- the go (Rules.OpenerCastGate; game 237 fix).
 	local opener, openerReach, openerLimit = s.opener, -1, -1
-	if opener ~= nil and (call.opener == nil or opener.name == call.opener) then
+	if call.openerCast then
+		openerReach = math.floor(call.openerReach or -1)
+		openerLimit = math.floor(call.openerLimit or -1)
+	elseif opener ~= nil and (call.opener == nil or opener.name == call.opener) then
 		openerReach = math.floor(opener.enemyDist or opener.dist or -1)
 		openerLimit = math.floor(Rules.OpenReach(opener))
 	end
@@ -565,6 +574,35 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		end
 	end
 	rec.call = call
+	-- A cast the call did not follow (Rules.OpenerCastGate, game 237 fix): once per caster, spell and reason, or every
+	-- LOG_EVERY s while it repeats (a cast stays readable for OPENER_CAST_WINDOW s, several reads).
+	if s.openerCast ~= nil and prevState ~= "go" and call.why ~= "opener-cast" then
+		local _, skipWhy = Rules.OpenerCastGate(s)
+		local cast = s.openerCast
+		local key = tostring(cast.name) .. ":" .. tostring(cast.spell) .. ":" .. tostring(skipWhy)
+		if key ~= rec.castSkipKey or now >= (rec.castSkipAt or -999) then
+			rec.castSkipKey, rec.castSkipAt = key, now + Rules.LOG_EVERY
+			pcall(
+				print,
+				string.format(
+					"[SHy-BOARD] t=%.0f %s opener-cast-skip spot=%s caster=%s spell=%s why=%s state=%s ready=%d/%d need=%d power=%s reach=%d limit=%d",
+					now,
+					ShortName(bot),
+					tostring(spot),
+					tostring(cast.name),
+					tostring(cast.spell),
+					tostring(skipWhy),
+					tostring(call.state),
+					s.ready or 0,
+					s.present or 0,
+					s.need or 0,
+					tostring(s.power),
+					math.floor(cast.reach or -1),
+					math.floor(cast.limit or -1)
+				)
+			)
+		end
+	end
 	if early ~= nil then
 		pcall(
 			print,

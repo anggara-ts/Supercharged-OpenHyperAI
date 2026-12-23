@@ -82,7 +82,9 @@ TeamBoardRules.GO_MIN_READY = 2
 -- in any mode, a human too (live game 236: of Radiant's 30 calls none named an opener, because CanOpen needs the defend
 -- Think and Primal Beast's Onslaught runs in his own hold; t=834 he went in alone while the call read
 -- `ready-check why=opener ready=0/3`). The call goes for the others (why=opener-cast) unless the read is losing or
--- blind, with OPENER_CAST_MIN_PRESENT of us at the spot (the caster counted). A choice, not game data.
+-- blind, with OPENER_CAST_MIN_PRESENT of us at the spot (the caster counted). A choice, not game data. Game 237 fix
+-- (OpenerCastGate): not with fewer of us there than the call needs, not on a read against us with fewer ready than it
+-- needs, and only with the caster near an enemy hero (its reach read, within CastReach of the spell it cast).
 TeamBoardRules.OPENER_CAST_WINDOW = 3
 TeamBoardRules.OPENER_CAST_MIN_PRESENT = 2
 -- Against this many enemy heroes or more: a hold waits at the far spot (FarHold), an even read with some of them unseen
@@ -294,6 +296,50 @@ function TeamBoardRules.OpenReach(entry)
 	return TeamBoardRules.READY_REACH
 end
 
+-- How close to the nearest enemy hero an ally that just cast a listed opener must be for the call to follow it (game 237
+-- fix): the spell's reach (OpenReach: its cast range + OPEN_WALK, READY_REACH when it reports none), at most READY_REACH,
+-- the old fixed bar. Pulverize (cast range 200, 2026-12-11 game data) reaches 600; the others 1100.
+function TeamBoardRules.CastReach(castRange)
+	local reach = TeamBoardRules.OpenReach({ listed = true, castRange = castRange })
+	return math.min(TeamBoardRules.READY_REACH, reach)
+end
+
+-- May the call follow an ally that just cast a listed opener (s.openerCast = { name, spell, reach, limit }: reach the
+-- caster's distance to the nearest enemy hero seen, nil when none is seen; limit its CastReach)? Returns ok and the skip
+-- reason: "losing" / "blind" (the read), "alone" (fewer than OPENER_CAST_MIN_PRESENT of us), "short" (fewer of us at the
+-- spot than s.need), "unready" (a read against us, Against, with fewer than need fight-ready), "reach-unknown" (no enemy
+-- hero seen near the caster) or "far" (the caster farther than its limit). Game 237: t=1182 `go why=opener-cast
+-- ready=2/3 need=4 power=against` after Puck's Orb (Io died 0 v 4, Puck 1 v 5: short); t=1325 `ready=3/5 need=4
+-- power=against` after Techies' Blast Off, who died alone a second later (unready). Live game 236 t=834 (`ready=0/3
+-- need=2 power=for`, Primal Beast's Onslaught, a won fight) still follows: an even or "for" read needs the head count
+-- only, since ready counts heroes near the tower, not near the fight.
+function TeamBoardRules.OpenerCastGate(s)
+	local cast = s.openerCast
+	if cast == nil then
+		return false, "none"
+	end
+	if s.power == "losing" or s.power == "blind" then
+		return false, s.power
+	end
+	local present, ready, need = s.present or 0, s.ready or 0, s.need or 1
+	if present < TeamBoardRules.OPENER_CAST_MIN_PRESENT then
+		return false, "alone"
+	end
+	if present < need then
+		return false, "short"
+	end
+	if ready < math.max(need, TeamBoardRules.GO_MIN_READY) and TeamBoardRules.Against(s) then
+		return false, "unready"
+	end
+	if cast.reach == nil then
+		return false, "reach-unknown"
+	end
+	if cast.reach > (cast.limit or TeamBoardRules.READY_REACH) then
+		return false, "far"
+	end
+	return true, nil
+end
+
 -- May a ready entry open? It has an opener spell, runs the defend Think (inDefend), is not blind (entry.blind: its own
 -- sight has no enemy hero; game 216 fix: Puck opened at t=2113 on a strength read with `power=blind enemyRaw=0`) and the
 -- nearest enemy hero seen at the spot is within OpenReach (enemyDist; nil: none seen, the spot distance counts).
@@ -366,6 +412,8 @@ local function newCall(prev, state, why, now, s)
 		call.opener = s.openerCast.name
 		call.openerSpell = s.openerCast.spell
 		call.openerCast = true
+		-- The caster's reach at the go and its limit (CastReach), for the board line (opener_reach= / opener_limit=).
+		call.openerReach, call.openerLimit = s.openerCast.reach, s.openerCast.limit
 	elseif state == "go" then
 		local opener = s.opener
 		call.opener = opener ~= nil and opener.name or nil
@@ -421,7 +469,8 @@ end
 --   tier       the tower's tier (1 or 2: the override does not defend a falling T1 against FAR_HOLD_ENEMIES or more)
 --   towerHp    the tower's HP ratio (nil: unknown)
 --   inTower    enemy heroes inside our tower's attack range
---   openerCast an ally at the spot that just cast a listed opener ({ name, spell }; OpenerCastNow), or nil
+--   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit }; OpenerCastNow), or
+--              nil; the call follows it only when OpenerCastGate allows
 -- }. Returns the call and whether its state changed.
 -- The override (a falling tower or a caught ally) goes only with ready >= need (at least GO_MIN_READY) and the read not
 -- against us (Against). Live game 213: t=916 `go why=ally-caught ready=1/4`, and t=2069 `go why=tower-falling ready=2/4`
@@ -440,14 +489,9 @@ function TeamBoardRules.Step(call, s, now)
 	if prevState == "go" and now < prev.latchUntil then
 		return prev, false
 	end
-	if
-		s.openerCast ~= nil
-		and prevState ~= "go"
-		and power ~= "losing"
-		and power ~= "blind"
-		and present >= TeamBoardRules.OPENER_CAST_MIN_PRESENT
-	then
-		-- Someone went in: follow at once, through the latch (a go's latch is kept above).
+	if s.openerCast ~= nil and prevState ~= "go" and TeamBoardRules.OpenerCastGate(s) then
+		-- Someone went in: follow at once, through the latch (a go's latch is kept above). A cast the gate refuses falls
+		-- through to the rules below, as with no cast.
 		want, why, free = "go", "opener-cast", true
 	elseif falling or s.caught then
 		local reason = falling and "tower-falling" or "ally-caught"
