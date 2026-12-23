@@ -306,3 +306,75 @@ T.test(
 		T.eq(firstCount, 1, "printed once")
 	end
 )
+
+T.test("neutral items: the bundle watcher feeds the Madstone estimate, once per bundle (#116, game 242)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_weaver", slot = 1, time = 300 })
+	local bundle = {
+		GetName = function()
+			return "item_madstone_bundle"
+		end,
+		IsNull = function()
+			return false
+		end,
+	}
+	local ground = nil
+	_G.GetDroppedItemList = function()
+		if ground == nil then
+			return {}
+		end
+		return { { item = bundle, location = bot:GetLocation() + ground } }
+	end
+	for _, team in pairs(Stub.teams) do
+		for _, hero in pairs(team) do
+			if hero ~= bot then
+				hero._loc = Vector(7000, 7000, 0)
+			end
+		end
+	end
+	local ok, err = Stub.load("item_purchase_generic")
+	T.ok(ok, "item_purchase_generic loads: " .. tostring(err))
+	local function think(from, to, groundAt)
+		for step = from, to do
+			Stub.time = 300 + step
+			ground = groundAt(step)
+			pcall(_G.ItemPurchaseThink)
+		end
+	end
+	local function lines(what)
+		local found = {}
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, what, 1, true) then
+				found[#found + 1] = line
+			end
+		end
+		return found
+	end
+	-- 400 away: on the ground at 1-3, out of the list at 4, back at 5-6 (game 242: a bundle that left the list for a
+	-- scan), gone for good at 7.
+	local near = Vector(400, 0, 0)
+	think(1, 12, function(step)
+		return (step <= 3 or step == 5 or step == 6) and near or nil
+	end)
+	T.eq(#lines("why=bundle camp=none"), 2, "counted when it went, twice")
+	T.eq(#lines("madstone-bundle back"), 1, "the comeback is logged")
+	T.eq(#lines("why=back gain=2"), 1, "and its count taken back")
+	T.eq(bot._madstone.est, 2, "one bundle, 2 Madstone")
+	T.eq(bot._madstoneStats.own, 1, "own counts it once")
+	T.eq(bot._madstoneStats.taken, 1, "taken counts it once")
+	-- 700 away when it went: too far for this bot to have taken it.
+	local far = Vector(700, 0, 0)
+	think(13, 16, function(step)
+		return step <= 14 and far or nil
+	end)
+	T.eq(#lines("why=bundle camp=none"), 2, "the far bundle is not counted")
+	T.eq(bot._madstone.est, 2, "still 2")
+	-- The engine hands out a tier 1 item: the scan takes its cost off.
+	bot._items[16] = Stub.newAbility("item_kobold_cup", bot)
+	think(17, 18, function()
+		return nil
+	end)
+	local craft = lines("why=craft")
+	T.eq(#craft, 1, "one craft line")
+	T.ok(craft[1] ~= nil and string.find(craft[1], "estBefore=2 cost=6", 1, true), "craft: " .. tostring(craft[1]))
+	T.eq(bot._madstone.est, 0, "spent")
+end)
