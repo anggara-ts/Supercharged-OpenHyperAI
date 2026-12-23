@@ -1056,9 +1056,13 @@ function X.ConsiderTpAbort()
 	end
 	local health = bot:GetHealth()
 	-- The TP's own time left: longer than the scroll's 3s when allies TP to the same spot first (abilities_english.txt,
-	-- item_tpscroll_Note0). On enemies the read counts down with the clock (docs/BOT_API_RUNTIME.md); on himself it is
-	-- unverified, so the line prints it next to the item's channel time.
-	local tpLeft = Fu.GetModifierTime(bot, "modifier_teleporting")
+	-- item_tpscroll_Note0). Read as last_will.lua reads it on the bot itself; its tp-break lines show sane values
+	-- (tpLeft 1.57-2.40 in 4 lines of the kept match logs). The line prints it next to the item's channel time.
+	local tpLeft = nil
+	local tpIndex = bot:GetModifierByName("modifier_teleporting")
+	if tpIndex ~= nil and tpIndex >= 0 then
+		tpLeft = bot:GetModifierRemainingDuration(tpIndex)
+	end
 	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
 	-- Under Shallow Grave / False Promise he lives at least as long as the buff, as in last_will.lua's TP break (#375;
 	-- game 136 t=1400: his TP home at 0.11 HP under Shallow Grave).

@@ -356,6 +356,14 @@ local function keeperInTp(mods)
 	bot.GetModifierName = function(_, index)
 		return names[index + 1] or ""
 	end
+	bot.GetModifierByName = function(_, name)
+		for index, each in ipairs(names) do
+			if each == name then
+				return index - 1
+			end
+		end
+		return -1
+	end
 	bot.GetModifierRemainingDuration = function(_, index)
 		return mods[names[index + 1]] or 0
 	end
