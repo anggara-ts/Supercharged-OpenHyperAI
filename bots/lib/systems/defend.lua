@@ -2486,7 +2486,6 @@ do
 			return desire
 		end
 		desire = BaseAssignDesire(bot, lane, desire, bot._defendWhy)
-		desire = Defend.LastStandHold(bot, lane, desire)
 		desire = HoldDefendLane(bot, lane, desire, bot._defendWhy)
 		NoteLaneRead(bot, lane, desire, bot._defendWhy)
 		CheckUndefended()
@@ -2701,11 +2700,13 @@ function Defend.LastStandPlan(bot)
 	return plan
 end
 -- The hold outbids Valve's attack mode (0.95) while the team is outnumbered at the Ancient and nothing in the front line
--- can be killed: a lane already reading the last stand (0.85 or more after the base assignment) reads HOLD_DESIRE, so
--- the defend Think below keeps the bot behind the Ancient. A kill, even numbers or a low Ancient leave today's desire,
--- and attack mode fights as before. A human's order or ping keeps its own desire.
+-- can be killed: a lane that still reads the last stand's 0.90 after the base assignment and the lane hold reads
+-- HOLD_DESIRE, so the defend Think below keeps the bot behind the Ancient. The lane hold caps the other lanes 0.05
+-- under the held one (0.85), so only one lane is raised. A kill, even numbers or a low Ancient leave today's desire, and
+-- attack mode fights as before. A human's order or ping keeps its own desire.
+Defend.LAST_STAND_MIN_DESIRE = 0.88
 function Defend.LastStandHold(bot, lane, desire)
-	if desire < 0.85 or bot._defendWhy == "order" or bot._defendWhy == "ping" then
+	if desire < Defend.LAST_STAND_MIN_DESIRE or bot._defendWhy == "order" or bot._defendWhy == "ping" then
 		return desire
 	end
 	local plan = Defend.LastStandPlan(bot)
@@ -2713,6 +2714,17 @@ function Defend.LastStandHold(bot, lane, desire)
 		return desire
 	end
 	return math.max(desire, LastStandRules.HOLD_DESIRE)
+end
+-- Applied last, over the base assignment and the lane hold (the wrapper above).
+do
+	local getDefendDesire = Defend.GetDefendDesire
+	Defend.GetDefendDesire = function(bot, lane)
+		local desire = getDefendDesire(bot, lane)
+		if bot == nil or not bot:IsAlive() then
+			return desire
+		end
+		return Defend.LastStandHold(bot, lane, desire)
+	end
 end
 -- The last stand's order (#294). gather / chip: hold behind the Ancient and hit the closest enemy hero only when it is in
 -- reach and the bot stands within LEASH of the spot (no walking out to a hero, none past the front line); with no hero
