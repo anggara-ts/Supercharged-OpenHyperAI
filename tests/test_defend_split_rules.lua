@@ -88,26 +88,31 @@ T.test("defend_split: the open-lane send picks the nearest bot that gets there, 
 	local R = rules()
 	-- Game 242 t=2528: all five Dire at the Radiant T4, their mid T1 under creeps.
 	local pick, why = R.PickSender({
-		{ inPush = true, hp = 0.9, eta = 50 }, -- walks back across the map: the push keeps it
-		{ inPush = true, hp = 0.8, eta = 5, fight = true }, -- a TP, but an enemy hero next to it
-		{ inPush = true, hp = 0.7, eta = 6 }, -- a TP
-		{ inPush = true, hp = 0.9, eta = 5.5 }, -- a TP, the nearest free one
+		{ inPush = true, pushLeft = 5, hp = 0.9, eta = 50 }, -- walks back across the map: the push keeps it
+		{ inPush = true, pushLeft = 5, hp = 0.8, eta = 5, fight = true }, -- a TP, but an enemy hero next to it
+		{ inPush = true, pushLeft = 5, hp = 0.7, eta = 6 }, -- a TP
+		{ inPush = true, pushLeft = 5, hp = 0.9, eta = 5.5 }, -- a TP, the nearest free one
 		{ inPush = false, hp = 1, eta = 3, human = true }, -- a player is never sent
 	})
 	T.eq(pick, 4)
 	T.eq(why, "nearest")
 	-- Nobody can go (all pushing, none with a TP, or too hurt): nobody is sent and the push goes on.
 	local none, noneWhy = R.PickSender({
-		{ inPush = true, hp = 1, eta = 45 },
-		{ inPush = true, hp = 1, eta = 60 },
-		{ inPush = true, hp = 0.3, eta = 5 },
+		{ inPush = true, pushLeft = 5, hp = 1, eta = 45 },
+		{ inPush = true, pushLeft = 5, hp = 1, eta = 60 },
+		{ inPush = true, pushLeft = 5, hp = 0.3, eta = 5 },
 	})
 	T.eq(none, nil)
 	T.eq(noneWhy, "push-far:2,hp:1")
+	-- The push group keeps three: with three pushing, none of them goes (a bot out of the push still may).
+	T.eq(select(2, R.SendCandidate({ inPush = true, pushLeft = 3, hp = 1, eta = 5 })), "push-keep")
+	T.eq(R.SendCandidate({ inPush = true, pushLeft = 4, hp = 1, eta = 5 }), true)
+	-- A TP the danger read at the tower refused (enemies in the fog at a river T1).
+	T.eq(select(2, R.SendCandidate({ inPush = true, pushLeft = 5, hp = 1, eta = 5, tpRisk = "fog" })), "tp-fog")
 	T.eq(select(2, R.PickSender({})), "no-bots")
 	-- A bot out of the push may walk further; a busy, laning or lately released bot is not sent.
 	T.eq(R.SendCandidate({ hp = 1, eta = 30 }), true)
-	T.eq(R.SendCandidate({ hp = 1, eta = 30, inPush = true }), false)
+	T.eq(R.SendCandidate({ hp = 1, eta = 30, inPush = true, pushLeft = 5 }), false)
 	local ok, skip = R.SendCandidate({ hp = 1, eta = 45 })
 	T.eq(ok, false)
 	T.eq(skip, "far")

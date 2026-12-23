@@ -23,6 +23,9 @@
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_split_rules")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
+-- The danger read before a TP to an open lane (the wave watch's TP check, #333 game 120). Pure rules / a team snapshot.
+local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 
 local DefendSplit = { Rules = Rules }
 
@@ -350,9 +353,27 @@ local function LogNone(state, team, entry, why, busyWhy, now)
 	)
 end
 
+-- The wave watch's TP check at the lane's tower (WaveRules.TpClaimCheck; #333 game 120: a lone TP to a river T1 with
+-- enemies in the fog). Returns "fog" | "danger" when a TP there is refused, else nil.
+local function TpRisk(team, entry)
+	local loc = entry.loc
+	local ok, why = WaveRules.TpClaimCheck({
+		missing = DangerMap.Missing(team),
+		riverSide = WaveRules.RiverSide(entry.tier or 1, DangerMap.FarSide(loc)),
+		danger = DangerMap.Danger(loc, team),
+		strength = 1 + DangerMap.AlliesNear(loc, DangerMap.Rules.ALLY_RADIUS),
+		strictness = DangerMap.Strictness,
+	})
+	if ok then
+		return nil
+	end
+	return why or "danger"
+end
+
 -- Picks the bot to send to an open creep-only T1 / T2 lane (Rules.PickSender: the nearest by eta, a ready TP counted;
--- a push-group bot only within Rules.PUSH_SEND_ETA). Nobody: the lane stays open and the push goes on.
-local function PickSend(state, team, entry, members, assignment, claimList, busyWhy, now)
+-- a push-group bot only within Rules.PUSH_SEND_ETA, and while the group keeps Rules.PUSH_KEEP). Nobody: the lane stays
+-- open and the push goes on. pushLeft: bots in the push group now. Returns the bot sent (nil: none).
+local function PickSend(state, team, entry, members, assignment, claimList, busyWhy, pushLeft, now)
 	local claimed, sentIds = {}, {}
 	for _, claim in ipairs(claimList or {}) do
 		if claim.unitName ~= nil then
@@ -365,10 +386,15 @@ local function PickSend(state, team, entry, members, assignment, claimList, busy
 	local rimAssign = assignment ~= nil and assignment.active and assignment.assign or {}
 	local laneSkip = state.sendSkip[entry.lane] or {}
 	local candidates = {}
+	local tpRisk, tpRead = nil, false
 	for i, m in ipairs(members) do
 		local unit = m.unit
 		local defendLane = DefendModeLane(m.mode)
 		local eta, how = DefendSplit.Eta(unit, entry.loc)
+		if how == "tp" and not tpRead then
+			tpRead = true
+			tpRisk = TpRisk(team, entry)
+		end
 		candidates[i] = {
 			human = not m.bot,
 			laning = unit.isInLanePhase == true,
@@ -378,9 +404,12 @@ local function PickSend(state, team, entry, members, assignment, claimList, busy
 				or sentIds[m.id] == true
 				or m.mode == BOT_MODE_ROSHAN
 				or (defendLane ~= nil and defendLane ~= entry.lane),
-			fight = #(Fu.GetNearbyHeroes(unit, 1200, true, BOT_MODE_NONE) or {}) > 0,
+			-- 1600: the TP rule casts no TP with an enemy hero this close (ability_item_usage_generic.lua, nearbyEnemyCount).
+			fight = #(Fu.GetNearbyHeroes(unit, 1600, true, BOT_MODE_NONE) or {}) > 0,
 			skipped = now < (laneSkip[m.id] or -999),
 			inPush = m.inPush,
+			pushLeft = pushLeft,
+			tpRisk = how == "tp" and tpRisk or nil,
 			eta = eta,
 			how = how,
 		}
@@ -388,7 +417,7 @@ local function PickSend(state, team, entry, members, assignment, claimList, busy
 	local pick, why = Rules.PickSender(candidates)
 	if pick == nil then
 		LogNone(state, team, entry, why, busyWhy, now)
-		return
+		return nil
 	end
 	local m, c = members[pick], candidates[pick]
 	local send = {
@@ -404,6 +433,7 @@ local function PickSend(state, team, entry, members, assignment, claimList, busy
 	state.sends[entry.lane] = send
 	state.noneLog[entry.lane] = nil
 	LogSend(team, entry, send, #candidates, busyWhy, now)
+	return send
 end
 
 -- Keeps or releases the bots sent before (Rules.KeepSender), then sends one bot to each open creep-only T1 / T2 lane
@@ -445,7 +475,7 @@ local function UpdateSends(state, team, lanes, assignment, claimList, now)
 			end
 		end
 	end
-	local members, busy, busyWhy = nil, false, nil
+	local members, busy, busyWhy, pushLeft = nil, false, nil, 0
 	for _, entry in ipairs(lanes) do
 		if sends[entry.lane] == nil and entry.outer == true and entry.loc ~= nil then
 			local laneState = Rules.LaneState({
@@ -456,12 +486,16 @@ local function UpdateSends(state, team, lanes, assignment, claimList, now)
 			})
 			if laneState == "open" then
 				if members == nil then
-					local pushGroup, inRoshan
-					members, pushGroup, inRoshan = TeamMembers(team, now)
-					busy, busyWhy = Rules.TeamBusy(pushGroup, inRoshan)
+					local inRoshan
+					members, pushLeft, inRoshan = TeamMembers(team, now)
+					busy, busyWhy = Rules.TeamBusy(pushLeft, inRoshan)
 				end
 				if busy then
-					PickSend(state, team, entry, members, assignment, claimList, busyWhy, now)
+					local sent = PickSend(state, team, entry, members, assignment, claimList, busyWhy, pushLeft, now)
+					-- A second open lane in the same read: the push group is one smaller.
+					if sent ~= nil and sent.inPush then
+						pushLeft = pushLeft - 1
+					end
 				end
 			end
 		end
@@ -552,8 +586,16 @@ local function LogRead(team, read, threshold, desire, raw, states, openGoesOn)
 		local s = states[l.lane]
 		if s ~= nil then
 			any = true
-			parts[#parts + 1] =
-				string.format("%s:%s/%.2f/h%d/d%d", LaneName(l.lane), s, l.desire, l.heroes, l.defenders)
+			-- /t<tier>: the lane's furthest building (1-2: an outer lane the split sends a bot to; 0: not read).
+			parts[#parts + 1] = string.format(
+				"%s:%s/%.2f/h%d/d%d/t%d",
+				LaneName(l.lane),
+				s,
+				l.desire,
+				l.heroes,
+				l.defenders,
+				l.tier or 0
+			)
 		end
 	end
 	local key = table.concat(parts, ",") .. "|" .. tostring(read.baseWhy)

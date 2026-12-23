@@ -7555,7 +7555,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		local laneAmount = GetAmountAlongLane(defendLane, botLocation)
 		local laneFrontAmount = GetLaneFrontAmount(team, defendLane, false)
-		if laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5 then
+		-- #294 (game 242): the lane rule never TPs a bot near the lane's path (#388), such as a pusher at the enemy T4
+		-- sent back to our mid T1. The split picked the bot it sent to an open creep-only lane on an eta that counted a
+		-- ready TP (DefendSplit.Eta), so that bot TPs too (the 20s repeat and base-threat blocks below still hold).
+		if
+			laneAmount.distance > tpDistance
+			or laneAmount.amount < laneFrontAmount / 5
+			or require(GetScriptDirectory() .. "/lib/systems/defend_split").SendOf(bot) == defendLane
+		then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd

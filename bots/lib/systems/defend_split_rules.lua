@@ -101,6 +101,10 @@ Rules.SEND_MIN_HP = 0.4
 -- the map does not: the push keeps it). Any other bot within SEND_ETA.
 Rules.PUSH_SEND_ETA = 20
 Rules.SEND_ETA = 40
+-- A push-group bot is sent only while the group keeps PUSH_KEEP bots without it (the wave watch's own rule for a pusher
+-- it pulls to a creep wave, wave_watch_rules.lua PUSH_GROUP; #333 game 103: each base window lost 1-3 of its five
+-- pushers to outer waves). With five pushing, two lanes can get one each.
+Rules.PUSH_KEEP = 3
 -- The team pushes (this many of our bots in the push group) or takes Roshan (this many in the Roshan mode): a bot is
 -- sent only then. Otherwise the defend mode and the wave watch (#333) answer the lane as before.
 Rules.BUSY_PUSH = 3
@@ -124,9 +128,13 @@ end
 --   fight      enemy heroes near it (it fights first)
 --   skipped    released from this lane by the time limit lately (Rules.SEND_SKIP)
 --   inPush     in the team's push group
+--   pushLeft   bots in the push group now, before this one leaves (Rules.PUSH_KEEP)
+--   tpRisk     its trip is a TP and the danger read at the tower refused it ("fog" | "danger", the wave watch's TP check
+--              wave_watch_rules.lua TpClaimCheck; #333 game 120: bots TP'd to a T1 with enemies in the fog and died)
 --   eta        seconds to the lane's building (walk, or a ready TP / Boots of Travel: DefendSplit.Eta)
 -- }
--- Returns ok, or false and why: human | laning | hp | busy | fight | skipped | push-far | far.
+-- Returns ok, or false and why: human | laning | hp | busy | fight | skipped | tp-fog | tp-danger | push-keep |
+-- push-far | far.
 function Rules.SendCandidate(c)
 	if c.human then
 		return false, "human"
@@ -146,6 +154,12 @@ function Rules.SendCandidate(c)
 	if c.skipped then
 		return false, "skipped"
 	end
+	if c.tpRisk ~= nil then
+		return false, "tp-" .. tostring(c.tpRisk)
+	end
+	if c.inPush and (c.pushLeft or 0) - 1 < Rules.PUSH_KEEP then
+		return false, "push-keep"
+	end
 	local eta = c.eta or math.huge
 	if c.inPush and eta > Rules.PUSH_SEND_ETA then
 		return false, "push-far"
@@ -159,7 +173,8 @@ end
 -- The bot to send: the nearest by eta among the candidates (Rules.SendCandidate). candidates: list of SendCandidate's
 -- fields. Returns the index (nil: nobody, the push goes on) and, when nobody, the reasons as "why:count,..." in a fixed
 -- order (for the log).
-local SKIP_ORDER = { "push-far", "far", "fight", "busy", "hp", "laning", "skipped", "human" }
+local SKIP_ORDER =
+	{ "push-far", "push-keep", "far", "fight", "tp-fog", "tp-danger", "busy", "hp", "laning", "skipped", "human" }
 function Rules.PickSender(candidates)
 	local best, bestEta, why = nil, math.huge, {}
 	for i, c in ipairs(candidates or {}) do
