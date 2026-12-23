@@ -2510,10 +2510,40 @@ local function BaseAssignDesire(bot, lane, desire, why)
 		-- after the wave (DefendLaneRules.StartEarly), not as soon as the wave is seen.
 		local start = rim ~= nil and (rim.why ~= "early" or EarlyStart(bot, rimLane, rim))
 		if start and rim.alive and rim.why ~= "heroes" and not BASE_ASSIGN_NO_RAISE[why or ""] then
-			local floor = basePushWindow.Floor(bot, rimLane, rim, (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7)
+			local floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
 			if floor > desire then
 				result, reason = floor, "base-assign"
 			end
+		end
+	end
+	-- The kill window's rim floor (basePushWindow.Floor, #400), applied after the rim block above rather than inside it
+	-- (the block is #294's; one edit place each keeps the two PRs from conflicting). Once per read: on the floor the
+	-- block gave, or, when the block left the desire alone (its floor did not beat it), on the plain rim floor under the
+	-- block's own conditions, so the window can still lift the bot above that desire. A rim with no threat (why nil) gets
+	-- no window floor of its own (#294: an idle rim gives no floor).
+	local ranBlock = rimLane ~= nil
+		and reason ~= "base-not-needed"
+		and reason ~= "base-assigned-other"
+		and reason ~= "lone-hold"
+	local windowRim = ranBlock and assignment.rims[rimLane] or nil
+	local blockRaised = reason == "base-assign" and result ~= desire
+	local blockSkipped = result == desire and reason == why
+	if
+		windowRim ~= nil
+		and windowRim.alive
+		and windowRim.why ~= "heroes"
+		and not BASE_ASSIGN_NO_RAISE[why or ""]
+		and (
+			blockRaised
+			or blockSkipped
+				and windowRim.why ~= nil
+				and (windowRim.why ~= "early" or EarlyStart(bot, rimLane, windowRim))
+		)
+	then
+		local plainFloor = blockRaised and result or (windowRim.enemyNear >= 6 or windowRim.siege) and 0.85 or 0.7
+		local windowFloor = basePushWindow.Floor(bot, rimLane, windowRim, plainFloor)
+		if windowFloor > result then
+			result, reason = windowFloor, "base-assign"
 		end
 	end
 	bot._defendWhy = reason
