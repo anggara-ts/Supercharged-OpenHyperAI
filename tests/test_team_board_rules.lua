@@ -1288,6 +1288,29 @@ T.test("team board rules: counted in, the game 242 t=812 hold stays far (the fal
 	T.eq(why, "override")
 end)
 
+T.test("team board rules: CountedIn, the call with the hold_out heroes counted (game 242 out_call=)", function()
+	local R = rules()
+	-- t=819's read (`ally=362 enemy=551 enemies=4 seen=3 need=3 tower_hp=0.22`, two counted) with two more at the far
+	-- spot: the read turns "for" and the falling-T1 override still holds far.
+	local s819 =
+		{ need = 3, present = 2, ready = 0, ally = 362, enemy = 551, seen = 3, enemies = 4, tier = 1, towerHp = 0.22 }
+	local state, why, far, tag = R.CountedIn(s819, 2, 300, 819)
+	T.eq(state, "hold")
+	T.eq(why, "tower-falling-outnumbered")
+	T.eq(far, true)
+	T.eq(tag, "for")
+	T.eq(s819.present, 2, "the spot's own inputs are not changed")
+	-- The shape out_call= looks for (t=775's read with two more of ~95 each, a healthy tower): counted in, the read is
+	-- even with all five enemies in sight, so the call would be a ready-check at the near spot instead of the far hold.
+	local s775 =
+		{ need = 4, present = 2, ready = 0, ally = 371, enemy = 599, seen = 5, enemies = 5, tier = 1, towerHp = 0.52 }
+	state, why, far, tag = R.CountedIn(s775, 2, 190, 775)
+	T.eq(state, "ready-check")
+	T.eq(why, "opener")
+	T.eq(far, false)
+	T.eq(tag, "even")
+end)
+
 T.test("team board rules: the hold-ally-hit pick, a hit ally under half HP within 700 (game 242 t=758)", function()
 	local R = rules()
 	T.ok(R.IsHoldStep("lane-hold"))
@@ -1413,5 +1436,10 @@ T.test("team board: the hold-spot line counts ours at the far spot outside the 1
 	T.ok(
 		line ~= nil and string.find(line, " hold_out=1", 1, true) ~= nil,
 		"the one at the far spot: " .. tostring(line)
+	)
+	-- Counted in, four of ours against four on a losing read: still the far chip for power.
+	T.ok(
+		line ~= nil and string.find(line, " out_call=chip:power:far:losing", 1, true) ~= nil,
+		"the call counted in: " .. tostring(line)
 	)
 end)

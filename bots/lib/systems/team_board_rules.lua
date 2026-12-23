@@ -639,6 +639,24 @@ function TeamBoardRules.HoldOut(members)
 	return count
 end
 
+-- The call a spot would get with the HoldOut heroes counted in (the hold-spot line's out_call=, game 242; measured, no
+-- call reads it): s the spot's inputs (Step's s, with ally / enemy the power read's sides), extra the HoldOut count and
+-- extraPower their HeroPower sum. A fresh Step (no latch, no ready-check clock) on present + extra and the power read
+-- with their power added, and FarHold on it. Returns the state, its why, far (bool) and the power tag.
+function TeamBoardRules.CountedIn(s, extra, extraPower, now)
+	local counted = {}
+	for key, value in pairs(s or {}) do
+		counted[key] = value
+	end
+	counted.present = (counted.present or 0) + (extra or 0)
+	counted.ally = (counted.ally or 0) + (extraPower or 0)
+	counted.power, counted.ratio, counted.rawRatio =
+		TeamBoardRules.PowerTag(counted.ally, counted.enemy, counted.seen, counted.deficit)
+	local call = TeamBoardRules.Step(nil, counted, now or 0)
+	local far = TeamBoardRules.FarHold(call.state, call.why, counted)
+	return call.state, call.why, far == true, counted.power
+end
+
 -- Is a defend step a wait at a hold spot (the hold-ally-hit line)? The board's lane-hold (hold, chip without a chip
 -- order, ready-check and a go's wait) and the defend forecast's forecast-hold (#388; its build only).
 function TeamBoardRules.IsHoldStep(step)

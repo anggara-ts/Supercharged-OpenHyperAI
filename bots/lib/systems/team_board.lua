@@ -833,26 +833,46 @@ local function LogInitiate(bot, laneName, info, call, s, role, release, now)
 end
 
 -- Our alive heroes within HOLD_NEAR of their own hold point (behind the tower at spotLoc) but outside the spot count
--- (TeamBoardRules.HoldOut, game 242): the hold-spot line's hold_out=. Read only when the line prints.
+-- (TeamBoardRules.HoldOut, game 242): the hold-spot line's hold_out=, and their power (TeamBoardRules.HeroPower, as the
+-- spot read counts a hero) for its out_call=. Read only when the line prints.
 local function HoldOutCount(spotLoc, behind)
 	local members = {}
 	for slot = 1, 5 do
 		local member = GetTeamMember(slot)
 		if member ~= nil and member:IsAlive() then
 			members[#members + 1] = {
+				unit = member,
 				towerDist = GetUnitToLocationDistance(member, spotLoc),
 				holdDist = GetUnitToLocationDistance(member, HoldSpot(member, spotLoc, behind)),
 			}
 		end
 	end
-	return Rules.HoldOut(members)
+	local count = Rules.HoldOut(members)
+	local power = 0
+	if count > 0 then
+		for _, entry in ipairs(members) do
+			if Rules.HoldOut({ entry }) > 0 then
+				local unit = entry.unit
+				power = power
+					+ Rules.HeroPower(
+						unit:GetRawOffensivePower(),
+						unit:GetAttackDamage(),
+						unit:GetAttackSpeed(),
+						Fu.GetHP(unit)
+					)
+			end
+		end
+	end
+	return count, power
 end
 
 -- A hold / chip step's spot, per bot when the spot or the far reason changes, else at most every LOG_EVERY s (a hold
 -- <-> chip flip each read does not print each time):
 -- `[SHy-BOARD] t= <hero> hold-spot spot= state= why= order=hold|attack|move hold_behind= far=short|power|power-losing|
--- power-blind|no chip=-|none|stand-only enemies= present= need= power= hold_out=` (hold_behind=0 on a chip order;
--- hold_out= our heroes at their hold point, near or far as the call waits, that present= leaves out: HoldOutCount).
+-- power-blind|no chip=-|none|stand-only enemies= present= need= power= hold_out= out_call=` (hold_behind=0 on a chip
+-- order; hold_out= our heroes at their hold point, near or far as the call waits, that present= leaves out:
+-- HoldOutCount; out_call=<state>:<why>:<far|near>:<power> the call with them counted in, TeamBoardRules.CountedIn, or -
+-- when hold_out=0). Game 242: measured before the count is changed.
 local function LogHold(bot, spot, call, s, farWhy, behind, order, now, spotLoc)
 	local isChip = order == "attack" or order == "move"
 	local key = tostring(spot) .. ":" .. tostring(farWhy)
@@ -860,10 +880,25 @@ local function LogHold(bot, spot, call, s, farWhy, behind, order, now, spotLoc)
 		return
 	end
 	bot._boardHoldKey, bot._boardHoldLogAt = key, now + Rules.LOG_EVERY
+	-- A measurement: an error in it must not cost the hold its order (pcall).
+	local holdOut, outCall = 0, "-"
+	if spotLoc ~= nil then
+		pcall(function()
+			local outPower
+			holdOut, outPower = HoldOutCount(spotLoc, behind)
+			if holdOut > 0 then
+				local outState, outWhy, outFar, outTag = Rules.CountedIn(s, holdOut, outPower, now)
+				outCall = table.concat(
+					{ tostring(outState), tostring(outWhy), outFar and "far" or "near", tostring(outTag) },
+					":"
+				)
+			end
+		end)
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s hold-spot spot=%s state=%s why=%s order=%s hold_behind=%d far=%s chip=%s enemies=%d present=%d need=%d power=%s hold_out=%d",
+			"[SHy-BOARD] t=%.0f %s hold-spot spot=%s state=%s why=%s order=%s hold_behind=%d far=%s chip=%s enemies=%d present=%d need=%d power=%s hold_out=%d out_call=%s",
 			now,
 			ShortName(bot),
 			tostring(spot),
@@ -877,7 +912,8 @@ local function LogHold(bot, spot, call, s, farWhy, behind, order, now, spotLoc)
 			s.present or 0,
 			s.need or 0,
 			tostring(s.power),
-			spotLoc ~= nil and HoldOutCount(spotLoc, behind) or 0
+			holdOut,
+			outCall
 		)
 	)
 end
