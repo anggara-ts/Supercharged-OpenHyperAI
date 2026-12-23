@@ -17,7 +17,7 @@ local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
 -- One pair of boots in this build (user rule; tools/boots-check.js).
 -- No Boots of Travel: this build's Guardian Greaves / Boots of Bearing are its one pair of boots.
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 95,684 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 40,209 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -27,18 +27,18 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_mekansm",
+	"item_headdress",
 	"item_blade_mail",
-	"item_guardian_greaves",
-	"item_ultimate_scepter",
-	"item_glimmer_cape",
-	"item_crimson_guard",
-	"item_heart",
 	"item_aghanims_shard",
+	"item_guardian_greaves",
+	"item_glimmer_cape",
+	"item_lotus_orb",
+	"item_blink",
+	"item_heart",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 83,850 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 34,478 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -48,61 +48,57 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_mekansm",
+	"item_headdress",
 	"item_blade_mail",
-	"item_guardian_greaves",
-	"item_ultimate_scepter",
-	"item_force_staff",
-	"item_crimson_guard",
-	"item_consecrated_wraps",
 	"item_aghanims_shard",
+	"item_guardian_greaves",
+	"item_lotus_orb",
+	"item_blink",
+	"item_heart",
+	"item_solar_crest",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 3,022 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,800 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_branches",
 	"item_magic_stick",
+	"item_branches",
 	"item_enchanted_mango",
 	"item_magic_wand",
-	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_headdress",
 	"item_blade_mail",
-	"item_mekansm",
 	"item_aghanims_shard",
-	"item_guardian_greaves",
 	"item_ultimate_scepter",
 	"item_heart",
 	"item_ultimate_scepter_2",
-	"item_pipe",
+	"item_harpoon",
+	"item_blink",
 	"item_shivas_guard",
-	"item_lotus_orb",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 8,116 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 2,312 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_gauntlets",
 	"item_quelling_blade",
 	"item_enchanted_mango",
-	"item_magic_wand",
 	"item_soul_ring",
+	"item_magic_wand",
 	"item_phase_boots",
 	"item_harpoon",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_shivas_guard",
 	"item_ultimate_scepter_2",
-	"item_phylactery",
 	"item_lotus_orb",
-	"item_aghanims_shard",
+	"item_octarine_core",
+	"item_consecrated_wraps",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 75,774 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 35,790 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_gauntlets",
@@ -110,15 +106,15 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_magic_stick",
 	"item_magic_wand",
 	"item_soul_ring",
-	"item_phase_boots",
+	"item_arcane_boots",
 	"item_blade_mail",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_heart",
 	"item_ultimate_scepter_2",
 	"item_consecrated_wraps",
-	"item_pipe",
+	"item_octarine_core",
+	"item_crimson_guard",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -137,6 +133,12 @@ local decayAbility = SafeAbility(bot:GetAbilityByName("undying_decay"), "undying
 local soulRipAbility = SafeAbility(bot:GetAbilityByName("undying_soul_rip"), "undying_soul_rip", "undying")
 local tombstoneAbility = SafeAbility(bot:GetAbilityByName("undying_tombstone"), "undying_tombstone", "undying")
 local fleshGolemAbility = SafeAbility(bot:GetAbilityByName("undying_flesh_golem"), "undying_flesh_golem", "undying")
+-- Shard: Bite (#184). Datafeed 7.42 (hero_id 85): enemy unit target, range 400, his attack damage + 250 physical,
+-- heals him for the damage dealt; a bitten hero becomes a zombie for 3 s (melee, silenced, 25% slow, 40% less
+-- damage). Hidden until the Shard is bought (Fu.CanCastAbility checks IsHidden and IsTrained).
+local biteAbility = SafeAbility(bot:GetAbilityByName("undying_bite"), "undying_bite", "undying")
+local BITE_BONUS_DAMAGE = 250
+local biteDesire, biteTarget, biteWhy
 local decayDesire, decayLocation
 local soulRipDesire, soulRipTarget
 local tombstoneDesire, tombstoneLocation
@@ -176,6 +178,76 @@ function X.SkillsComplement()
 		bot:Action_UseAbilityOnEntity(soulRipAbility, soulRipTarget)
 		return
 	end
+	biteDesire, biteTarget, biteWhy = X.ConsiderBite()
+	if biteDesire > 0 then
+		X.LogGranted("undying_bite", biteWhy, biteTarget)
+		bot:Action_UseAbilityOnEntity(biteAbility, biteTarget)
+		return
+	end
+end
+-- [SHy-GRANTED] a Scepter / Shard ability cast (#184), at most once per 3 s.
+function X.LogGranted(abilityName, why, target)
+	if DotaTime() < (bot._grantedLogAt or -999) then
+		return
+	end
+	bot._grantedLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-GRANTED] t=%.0f undying cast=%s why=%s target=%s dist=%d hp=%.2f",
+			DotaTime(),
+			abilityName,
+			why or "-",
+			target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			target ~= nil and math.floor(GetUnitToUnitDistance(bot, target)) or -1,
+			hpRatio or 0
+		)
+	)
+end
+-- Bite an enemy hero in range: to finish a hero the bite kills, to heal when hurt and hit by a hero, or on the
+-- hero he is fighting. Not while disarmed (the bite is his attack) or on a target that cannot be attacked.
+function X.ConsiderBite()
+	if not Fu.CanCastAbility(biteAbility) or bot:IsDisarmed() then
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	local castRange = Fu.GetProperCastRange(false, bot, biteAbility:GetCastRange())
+	local damage = bot:GetAttackDamage() + BITE_BONUS_DAMAGE
+	local inRange = {}
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and Fu.CanBeAttacked(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and not enemyHero:HasModifier("modifier_abaddon_borrowed_time")
+			and not enemyHero:HasModifier("modifier_dazzle_shallow_grave")
+			and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+		then
+			inRange[#inRange + 1] = enemyHero
+		end
+	end
+	if #inRange == 0 then
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	for _, enemyHero in pairs(inRange) do
+		if Fu.CanKillTarget(enemyHero, damage, DAMAGE_TYPE_PHYSICAL) then
+			return BOT_ACTION_DESIRE_HIGH, enemyHero, "kill"
+		end
+	end
+	if (hpRatio or 1) < 0.5 and bot:WasRecentlyDamagedByAnyHero(2.0) then
+		return BOT_ACTION_DESIRE_HIGH, inRange[1], "heal"
+	end
+	if Fu.IsGoingOnSomeone(bot) or isInTeamFight then
+		for _, enemyHero in pairs(inRange) do
+			if enemyHero == botTarget then
+				return BOT_ACTION_DESIRE_HIGH, enemyHero, "fight"
+			end
+		end
+		if isInTeamFight then
+			return BOT_ACTION_DESIRE_HIGH, inRange[1], "teamfight"
+		end
+	end
+	return BOT_ACTION_DESIRE_NONE, nil, nil
 end
 function X.ConsiderDecay()
 	if not decayAbility:IsFullyCastable() then

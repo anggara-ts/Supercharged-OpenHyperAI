@@ -44,6 +44,12 @@ local strings = {
 			"Veni, vidi, vici. Mostly vici.",
 			"First blood, as foretold. The stars were only mildly surprised.",
 		},
+		doomed_beg = {
+			"Please spare me.",
+			"Mercy! I have a family.",
+			"Okay, okay, I surrender.",
+			"Not the face!",
+		},
 		got_a_kill = {
 			"You fell as you played: boldly, briefly, and without a plan.",
 			"Courage without wisdom is just a faster walk to the fountain.",
@@ -363,6 +369,12 @@ local strings = {
 			"很棒棒哦",
 			"感觉这将会是一场不错的比赛",
 		},
+		doomed_beg = {
+			"饶命啊",
+			"大哥别杀我",
+			"我错了，放过我吧",
+			"手下留情！",
+		},
 		fretbots_wel_msgs = {
 			{
 				"#C0392B",
@@ -597,6 +609,12 @@ local strings = {
 			"Отличная работа.",
 			"Хорошая игра.",
 			"Похоже, нас ждёт хорошая игра.",
+		},
+		doomed_beg = {
+			"Пощади, пожалуйста.",
+			"Не бей, у меня семья!",
+			"Всё, всё, сдаюсь.",
+			"Только не по лицу!",
 		},
 		fretbots_wel_msgs = {
 			{
@@ -894,6 +912,12 @@ local strings = {
 			"いいプレイ。",
 			"これは良い試合になりそうな予感がする。",
 		},
+		doomed_beg = {
+			"お願い、見逃して。",
+			"命だけは助けて！",
+			"参った、降参です。",
+			"顔はやめて！",
+		},
 		fretbots_wel_msgs = {
 			{
 				"#C0392B",
@@ -1140,6 +1164,12 @@ local strings = {
 			"Tekan F untuk berduka. Atau jangan, kamu kelihatan sibuk feed.",
 			"Veni, vidi, vici. Kebanyakan vici.",
 			"First blood, seperti yang sudah tertulis. Bintangnya cuma agak kaget.",
+		},
+		doomed_beg = {
+			"ampun bang",
+			"Bang, kasihani aku. Ada anak istri di rumah.",
+			"Iya iya, aku nyerah.",
+			"Jangan mukaku!",
 		},
 		got_a_kill = {
 			"Kamu jatuh seperti cara kamu main: berani, singkat, dan tanpa rencana.",

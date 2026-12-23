@@ -3,12 +3,13 @@
 -- (bots/mode_ward_generic.lua: pos 4/5 only, and a mode the stuck watch lets stand still): Stack.Desire is asked
 -- first, and while a stack runs the ward Think hands over to Stack.Think.
 --
--- Steps: pick a camp between :15 and :44 (walk ...), stop WAIT_DIST from the camp (wait ...; a camp out of sight
--- there is stepped in on until it is in sight), give the attack order so the hit lands at the camp's pull second
--- (pull ...), walk back out to where the bot was EXIT_DIST from the camp on its way in (leave ...), then after the
--- spawn step back in until the camp is in sight and count it (check ...).
--- [SHy-STACK] start / wait / step-in / in-sight / pull / result lines show each stack; skip says why a support in
--- its pick window did not go.
+-- Steps: pick a camp between :15 and :50 and leave so the bot arrives at :47-:50 (walk ...), stop WAIT_DIST from the
+-- camp (arrive ..., wait ...; a camp out of sight there is stepped in on until it is in sight), give the attack
+-- order so the hit lands at the camp's pull second (pull ...), walk back out to where the bot was EXIT_DIST from the
+-- camp on its way in (leave ...), then after the spawn step back in until the camp is in sight and count it
+-- (check ...).
+-- [SHy-STACK] start / arrive / wait / step-in / in-sight / pull / result lines show each stack; skip says why a
+-- support in its pick window did not go.
 local Stack = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
@@ -23,6 +24,13 @@ local LOST_MODE_SECONDS = 3
 -- One stack per camp per minute, for the whole team (bots of a team share this module).
 local claims = {}
 local spawnerKeysLogged = {}
+-- Stacks left uncounted (maintainer, 2026-12-19: "support don't have to back to check the camp and ping when stacking.
+-- they can get back to the lane to backup their core"). The camp is counted the first time one of our units sees it
+-- (IsLocationVisible) before WATCH_SECONDS after the spawn: [SHy-STACK] result ... why=passive, or why=passive-unseen
+-- when nobody looked. Keyed by team and camp (both teams share one state in a test).
+local watches = {}
+local WATCH_SECONDS = 50
+local watchCheckAt = {}
 
 local function HeroName(bot)
 	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
@@ -90,8 +98,9 @@ local function EnemyHeroesNearUnit(unit, radius)
 end
 
 -- Visible neutral creeps of this camp: within COUNT_RADIUS of it and nearer to it than to any other spawner.
--- Returns the count and the creep nearest to `from`.
-local function CampCreeps(campLoc, spawners, from)
+-- Returns the count and the creep nearest to `from`. out (optional): a list the creeps are appended to (the lane pull,
+-- lane_pull.lua, reads their attack targets).
+local function CampCreeps(campLoc, spawners, from, out)
 	local n, nearest, nearestDist = 0, nil, math.huge
 	for _, creep in pairs(GetUnitList(UNIT_LIST_NEUTRAL_CREEPS) or {}) do
 		if
@@ -112,6 +121,9 @@ local function CampCreeps(campLoc, spawners, from)
 				end
 				if ours then
 					n = n + 1
+					if out ~= nil then
+						out[#out + 1] = creep
+					end
 					local d = from ~= nil and GetUnitToUnitDistance(from, creep) or dist
 					if d < nearestDist then
 						nearest, nearestDist = creep, d
@@ -209,22 +221,6 @@ local function Finish(bot, stacked, why, before, after, visible, sightDist)
 		why,
 		sightDist ~= nil and tostring(math.floor(sightDist)) or "-"
 	)
-	-- A stacked camp gets one normal (not danger) ping on the camp centre, as a human does after a stack, so the
-	-- team sees where it is (maintainer, 2026-11-28). A human's ping on a camp makes the game tell how many stacks
-	-- it has; whether a bot's location ping does the same is UNVERIFIED (the [SHy-STACK] ping line gives the time
-	-- to check in game).
-	if stacked == "yes" and s.loc ~= nil then
-		bot:ActionImmediate_Ping(s.loc.x, s.loc.y, true)
-		Log(
-			"[SHy-STACK] t=%.0f %s ping camp=%s type=%s creeps=%d before=%d",
-			DotaTime(),
-			HeroName(bot),
-			s.key,
-			s.type,
-			after or -1,
-			before or s.before or -1
-		)
-	end
 end
 
 -- One line per phase change, so a stack that stands still (waiting at the camp, out at the exit point) is
@@ -248,8 +244,9 @@ end
 local function TryStart(bot, wardWanted)
 	local now = DotaTime()
 	local pos = Fu.GetPosition(bot)
-	-- Cheap outs first: position, clock, the pick window, at most one try per second.
-	if pos ~= 4 and pos ~= 5 or now < Rules.START_TIME or now >= Rules.END_TIME then
+	-- Cheap outs first: position, clock, the pick window, at most one try per second. No stack while the bot pulls a
+	-- camp into its lane (lane_pull.lua, #408).
+	if pos ~= 4 and pos ~= 5 or now < Rules.START_TIME or now >= Rules.END_TIME or bot._lanePull ~= nil then
 		return 0
 	end
 	local sec, minute = Rules.Clock(now)
@@ -335,6 +332,10 @@ local function TryStart(bot, wardWanted)
 		spawnAt = (minute + 1) * 60,
 		startAt = now,
 		startLoc = bot:GetLocation(),
+		eta = camp.eta or 0,
+		plannedSec = sec + (camp.eta or 0),
+		speed = speed,
+		startDist = camp.dist,
 		modeSeenAt = now,
 	}
 	Log(
@@ -365,7 +366,7 @@ local function ActiveDesire(bot)
 	if bot:GetActiveMode() == BOT_MODE_WARD then
 		s.modeSeenAt = now
 	elseif now - s.modeSeenAt > LOST_MODE_SECONDS then
-		local dropped = (s.phase == "leave" or s.phase == "check") and "unknown" or "no"
+		local dropped = s.phase == "leave" and "unknown" or "no"
 		Finish(bot, dropped, "mode-" .. tostring(bot:GetActiveMode()))
 		return 0
 	end
@@ -374,7 +375,7 @@ local function ActiveDesire(bot)
 		return 0
 	end
 	-- Dropped after the hit landed: the camp may well be stacked, but nobody counts it.
-	local dropped = (s.phase == "leave" or s.phase == "check") and "unknown" or "no"
+	local dropped = s.phase == "leave" and "unknown" or "no"
 	if Fu.GetHP(bot) < 0.5 or bot:WasRecentlyDamagedByAnyHero(2.0) then
 		Finish(bot, dropped, "hit")
 		return 0
@@ -420,9 +421,49 @@ local function ActiveDesire(bot)
 	return STACK_DESIRE
 end
 
+-- The passive count of a team's uncounted stacks, at most twice a second per team: the first time the camp is in
+-- sight, its creeps are counted against the count at the pull (StackRules.Result).
+local function WatchCamps(bot)
+	local team = bot:GetTeam()
+	local now = DotaTime()
+	if now < (watchCheckAt[team] or -math.huge) then
+		return
+	end
+	watchCheckAt[team] = now + 0.5
+	for id, w in pairs(watches) do
+		if w.team == team then
+			if now > w.untilAt then
+				watches[id] = nil
+				Log(
+					"[SHy-STACK] t=%.0f %s result camp=%s type=%s stacked=unknown creeps=-1 before=%d visible=0 why=passive-unseen sight=-",
+					now,
+					w.by,
+					w.key,
+					w.type,
+					w.before or -1
+				)
+			elseif IsLocationVisible(w.loc) then
+				watches[id] = nil
+				local count = CampCreeps(w.loc, Spawners(), nil)
+				Log(
+					"[SHy-STACK] t=%.0f %s result camp=%s type=%s stacked=%s creeps=%d before=%d visible=1 why=passive sight=-",
+					now,
+					w.by,
+					w.key,
+					w.type,
+					Rules.Result(w.before, count, true),
+					count or -1,
+					w.before or -1
+				)
+			end
+		end
+	end
+end
+
 -- Called first by the ward mode's GetDesire. wardWanted: the ward mode itself has a ward to plant (asked only
 -- when no stack runs). Returns the stack desire, 0 when there is no stack.
 function Stack.Desire(bot, wardWanted)
+	WatchCamps(bot)
 	if bot._stack ~= nil then
 		return ActiveDesire(bot)
 	end
@@ -486,6 +527,21 @@ function Stack.Think(bot)
 			s.phase = "wait"
 			s.waitLoc = bot:GetLocation()
 			s.exitLoc = s.exitLoc or s.startLoc
+			s.arriveAt = now
+			-- Once per stack: the real walk against the estimate, to tune PATH_FACTOR (game 132 fix).
+			Log(
+				"[SHy-STACK] t=%.0f %s arrive camp=%s type=%s sec=%.1f planned=%.1f walk=%.1f est=%.1f speed=%d startDist=%d",
+				now,
+				HeroName(bot),
+				s.key,
+				s.type,
+				sec,
+				s.plannedSec or -1,
+				now - s.startAt,
+				s.eta or -1,
+				math.floor(s.speed or 0),
+				math.floor(s.startDist or -1)
+			)
 			LogPhase(bot, s, "wait", dist, " visible=" .. (IsLocationVisible(s.loc) and "1" or "0"))
 		else
 			bot:Action_MoveToLocation(s.loc)
@@ -515,7 +571,7 @@ function Stack.Think(bot)
 		end
 		if creep == nil then
 			-- No creep seen: an empty camp only when the camp is in sight; out of sight, step in (#229, game 087).
-			local action = Rules.NoCreepAction(cache.visible, dist, sec, minute > s.minute)
+			local action = Rules.NoCreepAction(cache.visible, dist, sec, minute > s.minute, now - (s.arriveAt or now))
 			if action == "empty" then
 				Finish(bot, "no", "empty", 0, 0, true, dist)
 			elseif action == "unseen" then
@@ -595,52 +651,37 @@ function Stack.Think(bot)
 		return
 	end
 	if s.phase == "leave" then
-		-- Out of the box until the spawn has happened, then the count.
+		-- Out of the box until the spawn has happened (a hero in the box blocks it), then back to the lane: the count is
+		-- left to the passive watch (Stack.Desire).
 		if now < s.spawnAt + 0.5 then
 			bot:Action_MoveToLocation(s.exitLoc)
 			return
 		end
-		s.phase = "check"
+		watches[tostring(bot:GetTeam()) .. ":" .. s.key] = {
+			team = bot:GetTeam(),
+			key = s.key,
+			type = s.type,
+			loc = s.loc,
+			before = s.before,
+			by = HeroName(bot),
+			untilAt = s.spawnAt + WATCH_SECONDS,
+		}
+		Finish(bot, "unchecked", "back-to-lane", s.before)
+		return
 	end
-	if s.phase == "check" then
-		-- Until CHECK_SECOND at the exit point (the pulled creeps are still chasing), then step back in until the
-		-- camp centre is in sight and stop there. Game 087: counted from the exit point, every check had visible=0
-		-- (trees and high ground, by day too) and gave stacked=unknown.
-		local elapsed = now - s.spawnAt
-		if elapsed >= Rules.CHECK_SECOND then
-			local cache = s.checkCount
-			if cache == nil or now - cache.at >= 0.4 then
-				cache = { at = now, count = CampCreeps(s.loc, Spawners(), nil), visible = IsLocationVisible(s.loc) }
-				s.checkCount = cache
-				s.best = math.max(s.best or 0, cache.count)
-				if cache.visible and s.sightSince == nil then
-					s.sightSince = elapsed
-					s.sightDist = dist
-					if s.checkStepping then
-						LogPhase(bot, s, "in-sight", dist, " phase=check creeps=" .. cache.count)
-					end
-				end
-			end
-		end
-		local visibleNow = s.checkCount ~= nil and s.checkCount.visible
-		local action = Rules.CheckAction(elapsed, visibleNow, s.sightSince, s.best, s.before, dist)
-		if action == "exit" then
-			bot:Action_MoveToLocation(s.exitLoc)
-		elseif action == "step" then
-			if not s.checkStepping then
-				s.checkStepping = true
-				LogPhase(bot, s, "step-in", dist, " phase=check why=unseen")
-			end
-			bot:Action_MoveToLocation(s.loc)
-		elseif action == "hold" then
-			s.holdLoc = s.holdLoc or bot:GetLocation()
-			bot:Action_MoveToLocation(s.holdLoc)
-		else
-			local seen = s.sightSince ~= nil
-			local stacked = Rules.Result(s.before, s.best, seen)
-			Finish(bot, stacked, stacked == "unknown" and "unseen" or "checked", s.before, s.best, seen, s.sightDist)
-		end
-	end
+end
+
+-- Shared with the lane pull (lane_pull.lua, #408): the camp list, the camp's creeps, the enemy and lane-core checks.
+Stack.Spawners = Spawners
+Stack.CampCreeps = CampCreeps
+Stack.CampKey = CampKey
+Stack.EnemyHeroNear = EnemyHeroNear
+Stack.PartnerThreat = PartnerThreat
+Stack.PositionLane = PositionLane
+-- Whether a bot of ours other than `bot` stacks this camp this minute.
+function Stack.IsClaimed(key, bot)
+	local claim = claims[key]
+	return claim ~= nil and claim.minute == math.floor(DotaTime() / 60) and claim.bot ~= bot
 end
 
 return Stack

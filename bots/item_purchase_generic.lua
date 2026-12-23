@@ -43,6 +43,29 @@ local function ObserverStockForHumans()
 	return now >= obsStockAt + OBS_HUMAN_WINDOW
 end
 local ItemPurchase = {}
+-- How often the think's logic runs (#52): a field, so this chunk gets no new local.
+ItemPurchase.Rules = require(GetScriptDirectory() .. "/lib/systems/purchase_rules")
+
+-- Seconds until this bot's buyback is ready (PurchaseRules.BuybackCooldownLeft: the engine value is a ready-at game
+-- time). [SHy-BUY] buyback-cd prints once per new engine value so a game shows the reading.
+function ItemPurchase.BuybackLeft(bot)
+	local raw = bot:GetBuybackCooldown()
+	local left = ItemPurchase.Rules.BuybackCooldownLeft(raw, GameTime())
+	if raw ~= bot._bbCdRawSeen then
+		bot._bbCdRawSeen = raw
+		print(
+			string.format(
+				"[SHy-BUY] t=%.0f %s buyback-cd raw=%.0f game=%.0f left=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				raw or -1,
+				GameTime(),
+				left
+			)
+		)
+	end
+	return left
+end
 if bot:IsInvulnerable() or not bot:IsHero() or bot:IsIllusion() then
 	return
 end
@@ -84,7 +107,7 @@ local buyList = FixTravelBoots(heroModule["sBuyList"])
 local sellList = heroModule["sSellList"]
 if buyList == nil then
 	log("[ERROR] Can't load purchase list for: %s", botName)
-	log("Stack Trace:", debug.traceback())
+	log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 	return
 end
 log("[Purchase] %s loaded %d items: %s -> %s", botName, #buyList, buyList[1] or "nil", buyList[#buyList] or "nil")
@@ -1216,7 +1239,7 @@ local function BuyBasicItem()
 			keepBuybackGold = true
 		end
 		lastBuybackCheckTime = DotaTime()
-	elseif keepBuybackGold == true and bot:GetBuybackCooldown() <= 10 then
+	elseif keepBuybackGold == true and ItemPurchase.BuybackLeft(bot) <= 10 then
 		-- Buyback reserve. Game 036: Primal Beast bought nothing 38:26-52:43 and Lion nothing after
 		-- 40:00. Supports (pos 4-5) keep no reserve, and a core holds one item at most 3 min; then
 		-- it buys and the next item can be held again. [SHy-BUY] hold-for-buyback logs the wait.
@@ -1258,8 +1281,25 @@ local function BuyBasicItem()
 	if bot._bbHoldItem ~= nil and bot._bbHoldItem ~= bot.currBuyingBasicItem then
 		bot._bbHoldItem, bot._bbHoldSince, bot._bbHoldReleased = nil, nil, nil
 	end
-	if #bot.currBuyingBasicItemList == 1 or Role.IsPvNMode() then
+	-- #420: the last component of an item no longer drops the buyback reserve. requiredGold is only above
+	-- nextItemCost when the reserve raised it, so the old "last component" case did nothing else (game 136, 80:07:
+	-- Muerta bought a 1600 Scepter recipe from 2859 gold, then died with 2603 against a 3512 buyback and stayed dead
+	-- while the base fell). PvN mode keeps no reserve, as before.
+	if Role.IsPvNMode() then
 		requiredGold = nextItemCost
+	elseif
+		#bot.currBuyingBasicItemList == 1
+		and requiredGold > nextItemCost
+		and bot:GetGold() >= nextItemCost
+		and DotaTime() >= (bot._bbLastLogAt or -999)
+	then
+		bot._bbLastLogAt = DotaTime() + 30
+		BuyLog(
+			"hold-for-buyback last=yes item=%s gold=%d need=%d",
+			ShortItem(bot.currBuyingBasicItem),
+			bot:GetGold(),
+			math.floor(requiredGold)
+		)
 	end
 	if not bot.hasBuyShard and DotaTime() > 12 * 60 then
 		local shardTimeLeft = 15 * 60 - DotaTime()
@@ -1434,6 +1474,11 @@ function ItemPurchaseThink()
 	pcall(PauseDiff.Watch, bot)
 	local isStale, currentHero, currentName = Fu.IsStaleARDMHero(bot, botName)
 	if isStale then
+		return
+	end
+	-- The item swap probe (#218, off unless Customize.Swap_Probe) holds this bot's purchases while it runs.
+	local okProbe, probeBusy = pcall(require(GetScriptDirectory() .. "/lib/systems/swap_probe").Busy, bot)
+	if okProbe and probeBusy then
 		return
 	end
 	if currentName ~= botName then
@@ -1659,7 +1704,12 @@ function ItemPurchaseThink()
 	if bot.lastItemPurchaseFrameProcessTime == nil then
 		bot.lastItemPurchaseFrameProcessTime = now
 	end
-	if now > 30 and now - bot.lastItemPurchaseFrameProcessTime < 1 then
+	-- Every frame for 5 s from this bot's first think, then once a second (0.25 s while the opening shop before 0:00
+	-- is not done): bots/lib/systems/purchase_rules.lua (#52). Was every frame until 0:30.
+	bot._purchaseFirstAt = ItemPurchase.Rules.FirstThink(bot._purchaseFirstAt, now)
+	if
+		ItemPurchase.Rules.Waits(bot.lastItemPurchaseFrameProcessTime, now, bot._purchaseFirstAt, bot._openingShopDone)
+	then
 		return
 	end
 	bot.lastItemPurchaseFrameProcessTime = now
@@ -2117,17 +2167,16 @@ function ItemPurchaseThink()
 			if grisSlot >= 0 then
 				local gris = bot:GetItemInSlot(grisSlot)
 				if gris ~= nil then
-					local locOk, loc = pcall(require, GetScriptDirectory() .. "/lib/systems/localization")
-					local msg = "Consuming Gris-Gris — inventory full!"
-					if locOk and loc and loc.Get then
-						local lines = loc.Get("say_consume_grisgris")
-						if type(lines) == "table" and #lines > 0 then
-							msg = lines[RandomInt(1, #lines)]
-						elseif type(lines) == "string" then
-							msg = lines
-						end
-					end
-					bot:ActionImmediate_Chat(msg, true)
+					-- No all-chat line any more (it was a debug aid); the log line says it.
+					pcall(
+						print,
+						string.format(
+							"[SHy-BUY] t=%.0f %s grisgris-consume why=inventory-full gold=%d",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							bot:GetGold()
+						)
+					)
 					if grisSlot == 16 or grisSlot >= 6 then
 						for slot = 0, 8 do
 							local junk = bot:GetItemInSlot(slot)
@@ -2997,6 +3046,11 @@ ItemPurchase.ItemPurchaseThink = ItemPurchaseThink
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
+	-- (#52) Skips the frames the think's own 1 s gate stops anyway: bots/lib/systems/purchase_gate.lua.
+	local PurchaseGate = require(GetScriptDirectory() .. "/lib/systems/purchase_gate")
+	ItemPurchaseThink = PurchaseGate.Wrap(ItemPurchaseThink, function()
+		return bot
+	end)
 	ItemPurchaseThink = Perf.Wrap("ItemPurchaseThink", ItemPurchaseThink)
 end
 return ItemPurchase

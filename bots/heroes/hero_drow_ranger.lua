@@ -15,15 +15,15 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sUtility = RandomInt(1, 2) == 1 and "item_black_king_bar" or "item_sphere"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 188,619 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 110,887 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_circlet",
-	"item_faerie_fire",
 	"item_slippers",
-	"item_magic_wand",
+	"item_faerie_fire",
 	"item_wraith_band",
+	"item_magic_wand",
 	"item_falcon_blade",
 	"item_power_treads",
 	"item_dragon_lance",
@@ -38,85 +38,96 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 18,214 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 11,193 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_double_branches",
-	"item_circlet",
 	"item_slippers",
+	"item_circlet",
+	"item_double_branches",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
+	"item_dragon_lance",
+	"item_invis_sword",
 	"item_hurricane_pike",
-	"item_manta",
 	"item_ultimate_scepter",
-	"item_butterfly",
 	"item_aghanims_shard",
+	"item_butterfly",
 	sUtility,
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_monkey_king_bar",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 2,011 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,090 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_blood_grenade",
 	"item_branches",
-	"item_circlet",
 	"item_slippers",
+	"item_circlet",
+	"item_faerie_fire",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
+	"item_dragon_lance",
+	"item_invis_sword",
+	"item_hurricane_pike",
+	"item_ultimate_scepter",
+	"item_butterfly",
+	"item_silver_edge",
+	sUtility,
+	"item_travel_boots",
+	"item_ultimate_scepter_2",
+	"item_sange_and_yasha",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 2,240 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
+	"item_tango",
+	"item_branches",
+	"item_slippers",
+	"item_circlet",
+	"item_faerie_fire",
+	"item_wraith_band",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_aghanims_shard",
 	"item_dragon_lance",
 	"item_force_staff",
 	"item_invis_sword",
 	"item_hurricane_pike",
+	"item_ultimate_scepter",
 	"item_butterfly",
 	sUtility,
 	"item_travel_boots",
+	"item_ultimate_scepter_2",
 	"item_satanic",
-	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 2,839 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_hurricane_pike",
-	"item_ultimate_scepter",
-	"item_lesser_crit",
-	"item_butterfly",
-	sUtility,
-	"item_greater_crit",
-	"item_ultimate_scepter_2",
-	"item_aghanims_shard",
-	"item_moon_shard",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,834 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,868 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
+	"item_slippers",
 	"item_double_branches",
 	"item_circlet",
-	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_dragon_lance",
 	"item_invis_sword",
 	"item_hurricane_pike",
-	"item_aghanims_shard",
+	"item_ultimate_scepter",
 	"item_butterfly",
 	sUtility,
-	"item_satanic",
+	"item_aghanims_shard",
 	"item_travel_boots",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_monkey_king_bar",
+	"item_moon_shard",
 	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -597,7 +608,15 @@ function X.ConsiderGlacier()
 	end
 	local attackRange = bot:GetAttackRange()
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, attackRange, true, BOT_MODE_NONE)
-	local attackingEnemies = Fu.GetNearbyHeroes(bot, attackRange, true, BOT_MODE_ATTACK)
+	-- Enemy heroes attacking Drow. The engine filters by bot mode only for allies: an enemy query with BOT_MODE_ATTACK
+	-- printed "Attempting to call GetNearbyHeroes() on enemies when filtering by bot mode!" every think (31,602 lines in
+	-- game 190, with MudBot's Drow, which has the same upstream line) and returned nothing useful.
+	local attackingEnemies = {}
+	for _, enemyHero in ipairs(enemiesInRange or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:GetAttackTarget() == bot then
+			attackingEnemies[#attackingEnemies + 1] = enemyHero
+		end
+	end
 	botTarget = Fu.GetProperTarget(bot)
 	local nearbyAllies = Fu.GetAlliesNearLoc(bot:GetLocation(), 500)
 	-- #enemiesInRange >= 1: an ally within 500 alone cast it (any desire above 0 casts), so Glacier went out every

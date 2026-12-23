@@ -454,11 +454,12 @@ T.test("deny rules: an enemy hero's killing hit on an in-range deny, skip or bea
 	T.eq(R.HeroCloseRelease(70, 53, 52), false, "too far above our hit: still cancel")
 	T.eq(R.HeroCloseRelease(46, 45, 0), false, "no hero damage counted: no close release")
 	T.eq(R.HeroCloseRelease(40, 45, 46), false, "already kills: WindupDecision releases as kills")
-	-- Game 109: beat / near commit without chip this frame.
+	-- Game 109: beat commits without chip this frame.
 	T.eq(R.HeroCloseRelease(59, 42, 0, true), true, "beat race: 17 HP short within HERO_CLOSE_BEAT")
 	T.eq(R.HeroCloseRelease(80, 42, 0, true), false, "beat race: too far above our hit")
-	T.eq(R.HeroCloseRelease(59, 42, 0, false, true), true, "hero near creep: commit within HERO_CLOSE_NEAR")
-	T.eq(R.HeroCloseRelease(80, 42, 0, false, true), false, "hero near but creep still too high")
+	-- Live game 173: a hero merely near the creep no longer releases a swing that survives (the "near" case is gone).
+	T.eq(R.HeroCloseRelease(59, 42, 0, false, true), false, "hero near creep, no chip, no beat: cancel")
+	T.eq(R.HERO_CLOSE_NEAR, nil, "no near constant left")
 end)
 
 -- An enemy hero in range of the creep (100 away) attacking it: 0.4 s wind-up, 1.7 s per attack (stub).

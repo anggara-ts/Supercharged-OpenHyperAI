@@ -26,7 +26,7 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 52,354 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 37,329 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
@@ -40,21 +40,21 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_heart",
-	"item_sheepstick",
 	"item_ultimate_scepter_2",
+	"item_overwhelming_blink",
 	"item_sange_and_yasha",
 	"item_basher",
 	"item_abyssal_blade",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 2,789 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 2,088 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
+	"item_double_branches",
 	"item_gauntlets",
-	"item_branches",
 	"item_quelling_blade",
-	"item_magic_stick",
+	"item_enchanted_mango",
 	"item_bracer",
 	"item_magic_wand",
 	"item_arcane_boots",
@@ -63,19 +63,20 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_heart",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_aether_lens",
 	"item_overwhelming_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 30,032 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 17,726 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_gauntlets",
 	"item_double_branches",
+	"item_gauntlets",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_arcane_boots",
@@ -89,7 +90,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 118,407 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 62,906 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -106,10 +107,11 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_ultimate_scepter_2",
 	"item_glimmer_cape",
 	"item_lotus_orb",
+	"item_overwhelming_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 117,578 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 63,656 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	-- Arcane Boots instead of Tranquil Boots, and Blink Dagger instead of
 	-- Spirit Vessel: Arcane 71% (#2), Blink 64% (#3) of his matches (Dotabuff, last patch).
@@ -125,9 +127,9 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_ultimate_scepter_2",
-	"item_heart",
 	"item_lotus_orb",
 	"item_force_staff",
+	"item_black_king_bar",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }

@@ -1641,6 +1641,21 @@ HeroRoles.HeroRolesMap = {
 		ranged = 0,
 		healer = 0,
 	},
+	-- #406, client 7029 npc_dota_hero_bex.txt: "Role" "Support,Disabler,Initiator,Pusher,Durable", "Rolelevels"
+	-- "2,2,2,1,1", "AttackCapabilities" DOTA_UNIT_CAP_RANGED_ATTACK. Every other role 0.
+	[HeroName.Bex] = {
+		carry = 0,
+		disabler = 2,
+		durable = 1,
+		escape = 0,
+		initiator = 2,
+		jungler = 0,
+		nuker = 0,
+		support = 2,
+		pusher = 1,
+		ranged = 1,
+		healer = 0,
+	},
 }
 HeroRoles.InvisHeroes = {
 	[HeroName.PhantomAssassin] = 1,
