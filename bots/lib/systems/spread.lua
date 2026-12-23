@@ -7,7 +7,7 @@
 --     at most one IsLocationPassable per slot and two lane points per new wait group; the enemy draft once; per
 --     second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell heroes in it, and their spell's state from
 --     enemy_spell_tracker.lua (a table read). No unit list scan.
---   * When a hold could start: the supports' ability and main item slots (SupportReach), at most every REACH_TTL per bot.
+--   * When a hold could start: the supports' ability slots (SupportReach), at most every REACH_TTL per bot.
 --   * A waiting bot's think only writes its wait (Spread.WaitGoal, Spread.NoteDefendStep) and reads its slot.
 --   * The death tag, the cast release and the spell's state come from the cast callback the team already has installed
 --     (enemy_spell_tracker.lua AddCastListener; bramble_probe.lua installs it for every bot): a name lookup per cast.
@@ -35,11 +35,12 @@
 --   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= : the bot's slot changed (at most every 3s per bot).
 --   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= ult= (ready | unknown) pos= (the follower's
 --     team position) reach= reachBy= (its longest ally spell and that spell, SpreadRules.Reach; -1 / -: none, held at the
---     usual distance; dist= is no farther than reach) / holdback-end hero=
+--     usual distance) covers= (yes: dist= is within reach; no: the spell reaches less than radius + COVER_CLEAR, so it
+--     stands just outside) / holdback-end hero=
 --     vs= why= (dead | cast | fight | quiet) held= back= maxBack= (the follower's distance behind the group's centre
 --     along the lane, at the end and the most seen) spell= (the held hero's last reported cast during the hold, -: none)
---     ult= (its listed spell's state now)
---   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee | reach: SpreadRules.FollowerSkip) next= (the
+--     ult= (its listed spell's state now) dist= (the distance it was sent back)
+--   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee: SpreadRules.FollowerSkip) next= (the
 --     follower picked instead, -: nobody) vs= kind= : the hero the pick passed over, when a hold starts, or every
 --     SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
 --   [SHy-SPREAD] t= <caster> area-cast spell= caught= radius= cd= hold= (on | ended: within 10s of a hold's end | off)
@@ -236,38 +237,32 @@ local function Passable(x, y, z)
 	return not ok or passable ~= false
 end
 
--- Hero ability slots read for a support's ally spells (talents, hidden and unlearned slots are passed over), and the
--- main inventory slots.
+-- Hero ability slots read for a support's ally spells (talents, hidden and unlearned slots are passed over).
 Spread.ABILITY_SLOTS = 15
-Spread.ITEM_SLOTS = 5
 -- A support's reach is read again after this long (seconds): levels and items change slowly.
 Spread.REACH_TTL = 10
 
 -- A support's longest ally-spell reach (SpreadRules.Reach) and that spell's name, or nil, nil. Our own hero only, read
--- when a hold could start. Target team and behaviour come from the engine (GetTargetTeam / GetBehavior); a hero
--- ability's cast range and radius from the game files (GameValues, base values: Aether Lens and talents not in them),
--- the engine's GetCastRange when the files list none, and an item's (Glimmer Cape, Force Staff, ...) from the engine.
+-- when a hold could start. Target team and behaviour come from the engine (GetTargetTeam / GetBehavior); the cast range
+-- and radius from the game files (GameValues, base values: Aether Lens and talents not in them), the engine's
+-- GetCastRange when the files list none. Items do not count (SpreadRules.Reach).
 local function SupportReach(unit)
 	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 	local spells = {}
-	local function add(ability, isItem)
+	local function add(ability)
 		if ability == nil then
 			return
 		end
 		local ok, spell = pcall(function()
-			if
-				ability:IsNull()
-				or ability:IsPassive()
-				or (not isItem and (ability:IsTalent() or ability:IsHidden()))
-			then
+			if ability:IsNull() or ability:IsPassive() or ability:IsTalent() or ability:IsHidden() then
 				return nil
 			end
 			local level = ability:GetLevel()
-			if not isItem and level < 1 then
+			if level < 1 then
 				return nil
 			end
 			local name = ability:GetName()
-			local range = not isItem and GameValues.CastRange(name, level) or nil
+			local range = GameValues.CastRange(name, level)
 			if range == nil then
 				range = ability:GetCastRange()
 			end
@@ -276,7 +271,7 @@ local function SupportReach(unit)
 				team = ability:GetTargetTeam(),
 				behavior = ability:GetBehavior(),
 				range = range,
-				radius = not isItem and GameValues.Get(name, "radius", level) or nil,
+				radius = GameValues.Get(name, "radius", level),
 			}
 		end)
 		if ok and spell ~= nil then
@@ -287,13 +282,7 @@ local function SupportReach(unit)
 		local ok, ability = pcall(function()
 			return unit:GetAbilityInSlot(slot)
 		end)
-		add(ok and ability or nil, false)
-	end
-	for slot = 0, Spread.ITEM_SLOTS do
-		local ok, item = pcall(function()
-			return unit:GetItemInSlot(slot)
-		end)
-		add(ok and item or nil, true)
+		add(ok and ability or nil)
 	end
 	return SpreadRules.Reach(spells)
 end
@@ -396,7 +385,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s ult=%s pos=%s reach=%d reachBy=%s",
+				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s ult=%s pos=%s reach=%d reachBy=%s covers=%s",
 				now,
 				name,
 				hold.vs,
@@ -408,7 +397,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				tostring(extra.ult),
 				tostring(extra.pos),
 				math.floor(hold.reach or -1),
-				tostring(extra.reachBy or "-")
+				tostring(extra.reachBy or "-"),
+				extra.covers == false and "no" or "yes"
 			)
 		)
 	else
@@ -419,7 +409,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d",
 				now,
 				name,
 				hold.vs,
@@ -428,7 +418,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				math.floor(hold.back or -1),
 				math.floor(hold.maxBack or -1),
 				spell,
-				tostring(extra.ult)
+				tostring(extra.ult),
+				math.floor(hold.dist or -1)
 			)
 		)
 	end
@@ -525,7 +516,8 @@ TickTeam = function(state, now)
 					unit = member.unit,
 				}
 				-- The ally-spell reach only for a support that can still fit (a few engine reads, at a hold's start).
-				if SpreadRules.FollowerSkip(c, threat.radius) == nil then
+				c.skip = SpreadRules.FollowerSkip(c)
+				if c.skip == nil then
 					local known = state.reach[wait.id]
 					if known == nil or now - known.at >= Spread.REACH_TTL then
 						local reach, by = SupportReach(member.unit)
@@ -534,7 +526,6 @@ TickTeam = function(state, now)
 					end
 					c.reach, c.reachBy = known.reach, known.by
 				end
-				c.skip = SpreadRules.FollowerSkip(c, threat.radius)
 				candidates[#candidates + 1] = c
 			end
 			follower, skipped = SpreadRules.PickFollower(candidates)
@@ -544,10 +535,10 @@ TickTeam = function(state, now)
 				end
 			end
 		end
-		local followerDist = nil
+		local followerDist, covers = nil, nil
 		if picked ~= nil then
 			local base = biggest.kind == "roshan" and Spread.ROSHAN_BACK or SpreadRules.HoldDistance(threat.radius)
-			followerDist = SpreadRules.FollowerDist(base, picked.reach)
+			followerDist, covers = SpreadRules.FollowerDist(base, picked.reach, threat.radius)
 		end
 		local held = state.hold
 		local entry = held ~= nil and DraftEntry(state, held.vs) or nil
@@ -594,6 +585,7 @@ TickTeam = function(state, now)
 				ult = threat and threat.ult,
 				pos = picked and picked.pos,
 				reachBy = picked and picked.reachBy,
+				covers = covers,
 			})
 		elseif event == "end" then
 			LogHold(now, held, event, why, byId, {

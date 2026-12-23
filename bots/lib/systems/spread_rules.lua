@@ -10,9 +10,9 @@
 --     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given.
 --   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
 --     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre (FollowerDist: no
---     farther than its longest ally spell reaches, Reach). The follower is a ranged pos 5, else a ranged pos 4; a core,
---     a melee support, Io / a tethered hero and a support that cannot reach the group from outside the radius are never
---     held (FollowerSkip), and with no support left nobody is (maintainer 2026-12-23 on #517). The spell's state
+--     farther than its longest ally spell reaches, but always outside the radius: Reach). The follower is a ranged pos
+--     5, else a ranged pos 4; a core, a melee support and Io / a tethered hero are never held (FollowerSkip), and with
+--     no support left nobody is (maintainer 2026-12-23 on #517). The spell's state
 --     comes from the cast report (enemy_spell_tracker.lua, casts in the fog too; maintainer 2026-12-21 on #478: bots
 --     may use what the engine gives about unseen enemies): hold while it is ready or unknown, none while it is known
 --     on cooldown (UltState). The hold ends when that spell is cast, not on any other cast (game 231 t=1566: Fatal
@@ -204,22 +204,20 @@ end
 -- untethered at that second tethers again a moment later.
 SpreadRules.NO_FOLLOWER = { npc_dota_hero_wisp = "io" }
 
--- A held support stands at least the spell's radius + COVER_CLEAR from the group's centre, so one whose longest ally
--- spell reaches less than that cannot be outside and cover the group at once: it goes in with the group (why=reach).
+-- A held support stands at least the spell's radius + COVER_CLEAR from the group's centre, also when its longest ally
+-- spell reaches less than that (it stays outside: covers=no on the holdback line).
 SpreadRules.COVER_CLEAR = 100
 
 -- Why a hero may not be the hold-back follower, or nil. Maintainer 2026-12-23 on #517: "agree, nobody. but this is not
 -- specific to Io right? melee support like Largo should be into the fight and not left outside. or keep outside but
 -- still cover allies in supporting range (healing, lick)". c: { name =, tethered =, pos = (team position 1-5),
--- melee = (GameValues.HeroAttack: AttackCapabilities melee), reach = (Reach: the longest ally spell, nil: none) };
--- radius: the held spell's. In order:
+-- melee = (GameValues.HeroAttack: AttackCapabilities melee) }. In order:
 --   io / tether: a hero in NO_FOLLOWER, or one tethered to an ally now (modifier_wisp_tether: Rubick with a stolen
 --     Tether);
 --   core: pos 1-3 (no support fits: nobody is held, the cores stay with the group);
---   melee: a melee support (Largo, Earthshaker, Tusk, ...) fights in front, with the group;
---   reach: its ally spells cannot reach the group from outside the radius (reach < radius + COVER_CLEAR).
--- A support with no ally spell (reach nil: a disabler such as Lion) is held at the usual distance.
-function SpreadRules.FollowerSkip(c, radius)
+--   melee: a melee support (Largo, Earthshaker, Tusk, ...) fights in front, with the group.
+-- How far back a ranged support stands is FollowerDist's.
+function SpreadRules.FollowerSkip(c)
 	c = c or {}
 	if c.name ~= nil and SpreadRules.NO_FOLLOWER[c.name] then
 		return SpreadRules.NO_FOLLOWER[c.name]
@@ -233,9 +231,6 @@ function SpreadRules.FollowerSkip(c, radius)
 	if c.melee then
 		return "melee"
 	end
-	if c.reach ~= nil and c.reach < (radius or 0) + SpreadRules.COVER_CLEAR then
-		return "reach"
-	end
 	return nil
 end
 
@@ -244,10 +239,11 @@ local BEHAVIOR_PASSIVE, BEHAVIOR_NO_TARGET, BEHAVIOR_UNIT_TARGET, BEHAVIOR_POINT
 local TEAM_FRIENDLY = 1
 
 -- How far a support's ally spells reach: spells { { name =, team = (GetTargetTeam), behavior = (GetBehavior),
--- range = (cast range), radius = (a no-target spell's radius) } }. A spell that can target an ally (target team with
--- the friendly bit: heals, saves, Catchy Lick, Glimmer Cape, Force Staff) counts with its cast range when it targets a
--- unit or a point, with its radius when it has no target (Voodoo Restoration); passives and a range of 0 or less do
--- not count. Returns the longest reach and its spell's name, or nil, nil when none counts.
+-- range = (cast range), radius = (a no-target spell's radius) } }: the hero's own learned spells, no items (wards,
+-- Tango, Clarity and Salve target allies too, at 165-500). A spell that can target an ally (target team with the
+-- friendly bit: heals, saves, buffs, Catchy Lick) counts with its cast range when it targets a unit or a point, with its
+-- radius when it has no target (Voodoo Restoration); passives and a range of 0 or less do not count. Returns the
+-- longest reach and its spell's name, or nil, nil when none counts.
 function SpreadRules.Reach(spells)
 	local best, bestName = nil, nil
 	for _, spell in ipairs(spells or {}) do
@@ -267,12 +263,16 @@ function SpreadRules.Reach(spells)
 	return best, bestName
 end
 
--- The follower's distance behind the centre: base (HoldDistance, or the Roshan pit's), no farther than its reach.
-function SpreadRules.FollowerDist(base, reach)
-	if reach ~= nil and reach < base then
-		return reach
+-- The follower's distance behind the centre, and whether its ally spells reach the centre from there: base
+-- (HoldDistance, or the Roshan pit's), no farther than its reach (Reach; nil: no ally spell, base), and never nearer
+-- than the spell's radius + COVER_CLEAR (nor than base when base is nearer still).
+function SpreadRules.FollowerDist(base, reach, radius)
+	if reach == nil or reach >= base then
+		return base, true
 	end
-	return base
+	local floor = math.min(base, (radius or 0) + SpreadRules.COVER_CLEAR)
+	local dist = math.max(reach, floor)
+	return dist, dist <= reach
 end
 
 -- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed =, skip = (FollowerSkip's why or

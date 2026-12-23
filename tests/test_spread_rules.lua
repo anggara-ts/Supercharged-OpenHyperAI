@@ -113,28 +113,27 @@ T.test(
 		T.eq(largoMelee, true, "Largo is melee")
 		T.eq(select(2, GameValues.HeroAttack("npc_dota_hero_lion")), false, "Lion is ranged")
 		T.eq(GameValues.HeroAttack("npc_dota_hero_nobody"), nil, "unknown hero")
-		T.eq(R.FollowerSkip({ name = "npc_dota_hero_wisp", pos = 5 }, 700), "io", "Io by name, tethered or not")
-		T.eq(R.FollowerSkip({ name = "npc_dota_hero_wisp", pos = 5, tethered = true }, 700), "io", "Io tethered: io")
-		T.eq(
-			R.FollowerSkip({ name = "npc_dota_hero_rubick", pos = 4, tethered = true }, 700),
-			"tether",
-			"stolen Tether"
-		)
-		T.eq(R.FollowerSkip({ name = "npc_dota_hero_puck", pos = 2 }, 700), "core", "a core is never held")
-		T.eq(R.FollowerSkip({ name = "npc_dota_hero_largo", pos = 5, melee = true }, 700), "melee", "Largo goes in")
-		T.eq(
-			R.FollowerSkip({ name = "npc_dota_hero_lion", pos = 5 }, 700),
-			nil,
-			"a ranged support, no ally spell: fits"
-		)
-		-- Echo Slam 700 + COVER_CLEAR 100 = 800: Bloodlust (650) cannot reach the group from outside it, Frost Shield (800)
-		-- can, so it holds at 800, not 900.
-		T.eq(R.FollowerSkip({ name = "npc_dota_hero_ogre_magi", pos = 4, reach = 650 }, 700), "reach", "Bloodlust 650")
-		T.eq(R.FollowerSkip({ name = "npc_dota_hero_lich", pos = 5, reach = 800 }, 700), nil, "Frost Shield 800 fits")
-		T.eq(R.FollowerDist(R.HoldDistance(700), 800), 800, "held within Frost Shield's reach")
-		T.eq(R.FollowerDist(R.HoldDistance(420), 900), 700, "Black Hole: 700, already within a 900 reach")
-		T.eq(R.FollowerDist(R.HoldDistance(700), nil), 900, "no ally spell: the usual 900")
-		T.eq(R.FollowerSkip({ pos = 5 }, 420), nil, "no name read: by position")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_wisp", pos = 5 }), "io", "Io by name, tethered or not")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_wisp", pos = 5, tethered = true }), "io", "Io tethered: io")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_rubick", pos = 4, tethered = true }), "tether", "stolen Tether")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_puck", pos = 2 }), "core", "a core is never held")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_largo", pos = 5, melee = true }), "melee", "Largo goes in")
+		T.eq(R.FollowerSkip({ name = "npc_dota_hero_lion", pos = 5 }), nil, "a ranged support, no ally spell: fits")
+		-- Echo Slam 700: Frost Shield (800) holds at 800, not 900; Bloodlust (650) cannot reach the group from outside
+		-- 700 + COVER_CLEAR 100, so it stays just outside, at 800 (covers=no).
+		local dist, covers = R.FollowerDist(R.HoldDistance(700), 800, 700)
+		T.eq(dist, 800, "held within Frost Shield's reach")
+		T.eq(covers, true, "Frost Shield covers")
+		dist, covers = R.FollowerDist(R.HoldDistance(700), 650, 700)
+		T.eq(dist, 800, "Bloodlust: just outside Echo Slam (700 + 100)")
+		T.eq(covers, false, "Bloodlust does not reach")
+		dist, covers = R.FollowerDist(R.HoldDistance(420), 600, 420)
+		T.eq(dist, 600, "Black Hole: 700 trimmed to a 600 reach (still past 420 + 100)")
+		T.eq(covers, true, "covers")
+		T.eq(R.FollowerDist(R.HoldDistance(420), 900, 420), 700, "Black Hole: 700, already within a 900 reach")
+		T.eq(R.FollowerDist(R.HoldDistance(700), nil, 700), 900, "no ally spell: the usual 900")
+		T.eq(R.FollowerDist(R.HoldDistance(800), 500, 800), 900, "Overgrowth: never nearer than the usual 900")
+		T.eq(R.FollowerSkip({ pos = 5 }), nil, "no name read: by position")
 		-- Game 234 draft: Io pos 5, Techies pos 4, Puck and Primal Beast cores.
 		local id, skipped = R.PickFollower({
 			{ id = 1, pos = 2, speed = 300, skip = "core" },
@@ -177,7 +176,7 @@ T.test(
 	end
 )
 
-T.test("hold-back: a support's reach is its longest ally spell (heals, saves, Lick, items)", function()
+T.test("hold-back: a support's reach is its longest ally spell (heals, saves, buffs, Lick)", function()
 	local R = rules()
 	-- Bits: target team friendly 1, enemy 2 (both 3); behaviour passive 2, no target 4, unit target 8, point 16.
 	T.eq(R.Reach({}), nil, "no spell")
@@ -185,11 +184,11 @@ T.test("hold-back: a support's reach is its longest ally spell (heals, saves, Li
 	local reach, by = R.Reach({
 		{ name = "lion_impale", team = 2, behavior = 16, range = 625 },
 		{ name = "largo_catchy_lick", team = 3, behavior = 8, range = 700 },
-		{ name = "item_glimmer_cape", team = 1, behavior = 8, range = 800 },
+		{ name = "lich_frost_shield", team = 1, behavior = 8, range = 800 },
 		{ name = "some_aura", team = 1, behavior = 2 + 4, radius = 1200 },
 	})
-	T.eq(reach, 800, "Glimmer Cape 800 beats Catchy Lick 700; the passive aura does not count")
-	T.eq(by, "item_glimmer_cape", "named")
+	T.eq(reach, 800, "Frost Shield 800 beats Catchy Lick 700; the passive aura does not count")
+	T.eq(by, "lich_frost_shield", "named")
 	T.eq(
 		R.Reach({ { name = "witch_doctor_voodoo_restoration", team = 1, behavior = 4, radius = 650 } }),
 		650,
@@ -458,7 +457,8 @@ T.test("spread pass: the held support stays within its ally spell's reach (Frost
 			"dist=800",
 			"pos=4",
 			"reach=800",
-			"reachBy=lich_frost_shield"
+			"reachBy=lich_frost_shield",
+			"covers=yes"
 		),
 		1,
 		"held at the spell's reach"
@@ -468,24 +468,27 @@ T.test("spread pass: the held support stays within its ally spell's reach (Frost
 	T.near(offset.x, -800, 1e-6, "800 behind the centre")
 end)
 
-T.test("spread pass: no support fits, nobody is held (a short-reach pos 4 goes in with the group)", function()
+T.test("spread pass: a short-reach support still stands outside the spell (Bloodlust 650 vs Echo Slam)", function()
 	local g = spreadGame({ unseen = true })
-	-- 7.42 ogre_magi_bloodlust AbilityCastRange 650 < Echo Slam 700 + 100.
+	-- 7.42 ogre_magi_bloodlust AbilityCastRange 650 < Echo Slam 700 + 100: held at 800, covers=no.
 	giveAllySpell(g.bots[4], "ogre_magi_bloodlust")
 	g.hold()
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
-	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no hold-back")
-	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "why=reach", "next=-"), 1, "the skip line: nobody")
-	for i, unit in ipairs(g.bots) do
-		local offset = g.Spread.DefendOffset(unit, T.stub.time)
-		T.ok(offset ~= nil and offset.x > -1, "bot " .. i .. " in a slot with the group")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback ", "dist=800", "reach=650", "reachBy=ogre_magi_bloodlust", "covers=no"),
+		1,
+		"held just outside"
+	)
+	T.near(g.Spread.DefendOffset(g.bots[4], T.stub.time).x, -800, 1e-6, "800 behind the centre")
+	-- Earthshaker dies: the end line gives the distance it was sent back.
+	_G.IsHeroAlive = function(pid)
+		return pid ~= T.stub.PLAYER_IDS[TEAM_DIRE][4]
 	end
-	-- Throttled: the next second prints no second skip line.
 	T.stub.time = T.stub.time + 1
 	g.hold()
 	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 1, "at most every SKIP_LOG_EVERY")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "why=dead", "dist=800"), 1, "end line with dist=")
 end)
 
 -- An enemy cast as the cast callback reports it (enemy_spell_tracker.lua listeners), Earthshaker in the fog.
