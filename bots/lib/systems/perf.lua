@@ -20,6 +20,8 @@
 -- and [SHy-PERFSUM] prints the same for every bot every 5 minutes, over budget or not: the sum of those lines is
 -- the whole game's script time, comparable between builds.
 local Perf = {}
+-- #543: the once-a-minute count of engine work outside these timed calls (orders, callbacks, heap, units).
+local PerfEngine = require(GetScriptDirectory() .. "/lib/systems/perf_engine")
 local WINDOW = 10 -- seconds of game time per report
 local BUDGET = 0.020 -- seconds of our code per second of game time, per bot, before it prints
 local SUM_WINDOW = 300 -- seconds of game time per [SHy-PERFSUM] line
@@ -241,6 +243,7 @@ local function Record(name, seconds, kbDelta)
 	local perf = bot._perf
 	local now = DotaTime()
 	TrackMemory(bot, now)
+	PerfEngine.Tick(now, bot)
 	if perf == nil then
 		perf = NewWindow(now)
 		bot._perf = perf
@@ -308,6 +311,10 @@ local detailRunning = false
 -- otherwise, and then a timed call pays the two tests below and nothing else.
 local watchBefore, watchAfter = nil, nil
 
+-- Lua memory at the end of the last timed call (#543): the next call's start compares with it, so a collection that
+-- ran between our calls (in the engine's own time, outside every Perf.Wrap) shows as a drop.
+local lastEndKb = nil
+
 local function Finish(name, startedAt, kbBefore, ...)
 	local endedAt = RealTime()
 	local seconds = endedAt - startedAt
@@ -316,7 +323,9 @@ local function Finish(name, startedAt, kbBefore, ...)
 		AddPending(pendingParts, lapName, endedAt - lapAt)
 		lapName = nil
 	end
-	local kbDelta = kbBefore ~= nil and (memoryKb() - kbBefore) or nil
+	local kbAfter = kbBefore ~= nil and memoryKb() or nil
+	local kbDelta = kbAfter ~= nil and (kbAfter - kbBefore) or nil
+	lastEndKb = kbAfter
 	if watchAfter ~= nil then
 		watchAfter(seconds, kbDelta)
 	end
@@ -449,7 +458,11 @@ function Perf.Wrap(name, fn)
 		if watchBefore ~= nil then
 			watchBefore()
 		end
-		return Finish(name, RealTime(), memoryKb ~= nil and memoryKb() or nil, fn(...))
+		local kbBefore = memoryKb ~= nil and memoryKb() or nil
+		if kbBefore ~= nil and lastEndKb ~= nil then
+			PerfEngine.Between(kbBefore - lastEndKb)
+		end
+		return Finish(name, RealTime(), kbBefore, fn(...))
 	end
 end
 
