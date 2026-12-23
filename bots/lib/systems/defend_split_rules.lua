@@ -182,4 +182,14 @@ function Rules.LossRate(samples, now, window, minSpan)
 	return math.max(0, (first.hp - last.hp) / (last.t - first.t))
 end
 
+-- A split defender at Roshan leaves the take when its rim's defend desire applies, unless Roshan dies within
+-- FINISH_SECONDS anyway (a choice: about two of his attacks; the others finish him either way).
+Rules.FINISH_SECONDS = 5
+function Rules.DefenderLeavesRoshan(defendDesire, killLeft)
+	if defendDesire == nil or defendDesire < Rules.DEFENDER_MIN then
+		return false
+	end
+	return killLeft == nil or killLeft > Rules.FINISH_SECONDS
+end
+
 return Rules

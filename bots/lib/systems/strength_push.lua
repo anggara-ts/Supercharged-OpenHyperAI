@@ -276,8 +276,8 @@ local function ReadInputs(state, team, bot, now)
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
 		rawDefend = rawDefend,
-		baseHeroes = baseHeroes,
-		baseCovered = baseCovered,
+		-- #294 split defence: creeps alone at our base with a bot on every threatened rim (StrengthRules: no base threat).
+		baseCreepsCovered = baseHeroes == 0 and baseCovered == true,
 		aliveUs = AliveCount(team),
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
@@ -315,7 +315,7 @@ local function Fields(i, nwPct, lvlLead)
 		Rules.GetScale(),
 		tostring(i.lateWhy or "-"),
 		i.rawDefend or i.defendDesire or 0,
-		i.baseCreepsCovered and "covered" or "-"
+		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-"
 	)
 end
 local function TargetName(target)
@@ -439,10 +439,6 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
-	-- #294 split defence: creeps alone at our base, with a bot on every threatened rim, are no base threat.
-	if i.baseThreat and (i.baseHeroes or 0) == 0 and i.baseCovered then
-		i.baseThreat, i.baseCreepsCovered = false, true
-	end
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)

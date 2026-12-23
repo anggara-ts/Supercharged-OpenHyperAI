@@ -148,11 +148,53 @@ T.test("defend_split: smoke run on the stub API", function()
 	local dist, how = DefendSplit.PickDist(bot, { lane = 2, loc = Vector(bot._loc.x + 600, bot._loc.y, 0) })
 	T.near(dist, 600, 1e-6)
 	T.eq(how, "walk")
-	-- No enemy hero at our base rims and no rim: the Roshan desire and the push desire pass through.
-	T.eq(DefendSplit.RoshanDesire(bot, 0.5), 0.5)
+	-- No enemy hero at our base rims and no rim: no Roshan yield, and the push desire passes through.
+	T.eq(DefendSplit.RoshanYield(bot, true), nil)
+	T.eq(DefendSplit.RoshanYield(bot, false), nil)
 	local pushDesire, capped, defender = DefendSplit.PushDesire(bot, 0.6, 2)
 	T.eq(pushDesire, 0.6)
 	T.eq(capped, false)
 	T.eq(defender, false)
 	T.eq(type(DefendSplit.Defenders()), "table")
+end)
+
+T.test("defend_split: a rim defender leaves Roshan unless he dies within a few seconds", function()
+	local R = rules()
+	T.eq(R.DefenderLeavesRoshan(0.7, 30), true)
+	T.eq(R.DefenderLeavesRoshan(0.7, nil), true)
+	T.eq(R.DefenderLeavesRoshan(0.7, 3), false)
+	T.eq(R.DefenderLeavesRoshan(0.3, 30), false)
+	T.eq(R.DefenderLeavesRoshan(nil, 30), false)
+end)
+
+T.test("defend_split: covered base creeps neither block nor end a strength window", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut" })
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = {
+		laning = false,
+		baseThreat = true,
+		baseCreepsCovered = false,
+		defendPing = false,
+		defendDesire = 0,
+		aliveUs = 5,
+		aliveThem = 3,
+		ourNw = 60000,
+		theirNw = 40000,
+		ourLvl = 20,
+		theirLvl = 17,
+		ultsReady = 3,
+		ultsTotal = 3,
+	}
+	local ok, why = S.Decide(i)
+	T.eq(ok, false)
+	T.eq(why, "base")
+	i.baseCreepsCovered = true
+	ok = S.Decide(i)
+	T.eq(ok, true)
+	local state = { startedAt = 100, arrivedAt = 110, aliveAtStart = 5 }
+	i.targetAlive = true
+	i.factor = S.DEFAULTS.endFactor
+	T.eq(S.EndWhy(state, 115, i), nil)
+	i.baseCreepsCovered = false
+	T.eq(S.EndWhy(state, 115, i), "base")
 end)

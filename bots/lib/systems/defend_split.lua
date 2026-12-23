@@ -8,7 +8,7 @@
 --   DefendSplit.Defenders(team)         who is assigned to defend: { { id, name, lane, kind = "rim" | "claim" } }
 --   DefendSplit.DefenderOf(bot)         this bot's creep-only rim and its defend desire (nil: not a split defender)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
---   DefendSplit.RoshanDesire(bot, d)    the same for Roshan, and the Roshan drop for enemy heroes at our base
+--   DefendSplit.RoshanYield(bot, alive) the Roshan mode yields for a split defender, and drops for enemy heroes at our base
 --   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (not wired: #346 / #394 own that line)
 --   DefendSplit.Eta(unit, loc)          seconds to loc, walk or TP (ObjectiveTravel.Best), cached 1s per unit
 -- Logs: [SHy-DEFEND] split-read (on change), split-eta (a TP changed a pick distance), [SHy-PUSH] push-yield
@@ -21,7 +21,6 @@ local DefendSplit = { Rules = Rules }
 
 local LANES = { LANE_TOP or 1, LANE_MID or 2, LANE_BOT or 3 }
 local LANE_NAMES = { [LANE_TOP or 1] = "top", [LANE_MID or 2] = "mid", [LANE_BOT or 3] = "bot" }
-local HUMAN_ROSH = { order = true, ping = true }
 local states = {}
 
 local function Defend()
@@ -428,53 +427,50 @@ local function RoshanKillLeft(bot, read)
 	return left, hp, measured, estimate
 end
 
--- The Roshan desire (wrapped at the end of mode_roshan_generic.lua): a split defender's under its defend desire, and
--- the drop for enemy heroes at our base when Roshan can't be killed in time. A human's Roshan call stays as it is.
-function DefendSplit.RoshanDesire(bot, desire)
-	if type(desire) ~= "number" or desire <= 0 or HUMAN_ROSH[tostring(bot._roshWhy)] then
-		return desire
+-- The Roshan mode's yield (mode_roshan_generic.lua GetDesireHelper, after a human's Roshan call, so that call stays):
+--   "split-defend"  this bot has a creep-only rim and its defend desire applies (the others keep taking Roshan), unless
+--                   Roshan dies within Rules.FINISH_SECONDS anyway
+--   "base-drop"     enemy heroes seen at our base rims and Roshan can't be killed before the building they push falls
+--                   (held Rules.DROP_HOLD seconds)
+-- nil: no yield. Errors yield nothing ([SHy-ERROR] once).
+local function RoshanYieldRaw(bot, roshAlive)
+	if not roshAlive then
+		return nil
 	end
 	local now = DotaTime()
+	local read = DefendSplit.TeamRead(bot:GetTeam())
 	local rim, defend = DefendSplit.DefenderOf(bot)
-	if rim ~= nil then
-		local capped, did = Rules.DefenderCap(desire, defend)
-		if did then
+	if rim ~= nil and defend ~= nil and defend >= Rules.DEFENDER_MIN then
+		local killLeft = RoshanKillLeft(bot, read)
+		if Rules.DefenderLeavesRoshan(defend, killLeft) then
 			if now >= (bot._splitRoshLogAt or -999) and not Fu.IsMeepoClone(bot) then
 				bot._splitRoshLogAt = now + 5
 				pcall(
 					print,
 					string.format(
-						"[SHy-ROSH] t=%.0f %s split-yield rim=%s desire=%.2f was=%.2f defend=%.2f why=%s",
+						"[SHy-ROSH] t=%.0f %s split-yield rim=%s defend=%.2f killLeft=%s",
 						now,
 						ShortName(bot),
 						LaneName(rim),
-						capped,
-						desire,
 						defend,
-						tostring(bot._roshWhy)
+						killLeft ~= nil and string.format("%.0f", killLeft) or "-"
 					)
 				)
 			end
-			return capped
+			return "split-defend"
 		end
 	end
-	local read = DefendSplit.TeamRead(bot:GetTeam())
 	if now < (bot._splitRoshDropUntil or -999) then
-		return 0
+		return "base-drop"
 	end
 	if (read.baseHeroes or 0) < 1 then
 		bot._splitRoshKey = nil
-		return desire
+		return nil
 	end
 	local killLeft, hp, measured, estimate = RoshanKillLeft(bot, read)
 	local returnSecs, returnHow = 0, "-"
 	if read.building ~= nil and read.building:IsAlive() then
-		local okBest, seconds, how = pcall(ObjectiveTravel.Best, bot, read.building:GetLocation())
-		if okBest and type(seconds) == "number" then
-			returnSecs, returnHow = seconds, how
-		else
-			returnSecs = DefendSplit.Eta(bot, read.building:GetLocation())
-		end
+		returnSecs, returnHow = DefendSplit.Eta(bot, read.building:GetLocation())
 	end
 	local drop, why, budget = Rules.RoshanBaseDrop({
 		heroes = read.baseHeroes,
@@ -485,14 +481,17 @@ function DefendSplit.RoshanDesire(bot, desire)
 	if drop then
 		bot._splitRoshDropUntil = now + Rules.DROP_HOLD
 	end
+	-- On a change of the verdict, and every DROP_HOLD seconds while it drops.
 	local key = tostring(drop) .. "|" .. why
-	if (key ~= bot._splitRoshKey or now >= (bot._splitRoshDropLogAt or -999)) and not Fu.IsMeepoClone(bot) then
+	if
+		(key ~= bot._splitRoshKey or (drop and now >= (bot._splitRoshDropLogAt or -999))) and not Fu.IsMeepoClone(bot)
+	then
 		bot._splitRoshKey = key
-		bot._splitRoshDropLogAt = now + 5
+		bot._splitRoshDropLogAt = now + Rules.DROP_HOLD
 		pcall(
 			print,
 			string.format(
-				"[SHy-ROSH] t=%.0f %s %s why=%s heroes=%d killLeft=%s budget=%s buildingLeft=%s return=%.0f how=%s roshHp=%.0f rate=%s est=%.0f building=%s desire=%.2f",
+				"[SHy-ROSH] t=%.0f %s %s why=%s heroes=%d killLeft=%s budget=%s buildingLeft=%s return=%.0f how=%s roshHp=%.0f rate=%s est=%.0f building=%s",
 				now,
 				ShortName(bot),
 				drop and "base-drop" or "base-keep",
@@ -506,28 +505,22 @@ function DefendSplit.RoshanDesire(bot, desire)
 				hp or -1,
 				measured ~= nil and string.format("%.0f", measured) or "-",
 				estimate or 0,
-				read.building ~= nil and (string.gsub(read.building:GetUnitName() or "?", "^npc_dota_", "")) or "-",
-				desire
+				read.building ~= nil and (string.gsub(read.building:GetUnitName() or "?", "^npc_dota_", "")) or "-"
 			)
 		)
 	end
-	if drop then
-		return 0
-	end
-	return desire
+	return drop and "base-drop" or nil
 end
-
--- RoshanDesire for the mode's wrapper: an error keeps the desire it was given ([SHy-ERROR] once).
-function DefendSplit.RoshanDesireSafe(bot, desire)
-	local ok, result = pcall(DefendSplit.RoshanDesire, bot, desire)
-	if ok and type(result) == "number" then
-		return result
+function DefendSplit.RoshanYield(bot, roshAlive)
+	local ok, why = pcall(RoshanYieldRaw, bot, roshAlive)
+	if ok then
+		return why
 	end
-	if not ok and not DefendSplit._roshErrorLogged then
+	if not DefendSplit._roshErrorLogged then
 		DefendSplit._roshErrorLogged = true
-		pcall(print, string.format("[SHy-ERROR] t=%.0f defend-split roshan: %s", DotaTime(), tostring(result)))
+		pcall(print, string.format("[SHy-ERROR] t=%.0f defend-split roshan: %s", DotaTime(), tostring(why)))
 	end
-	return desire
+	return nil
 end
 
 -- Seconds for unit to reach loc, walk or TP (ObjectiveTravel.Best: a TP scroll or Boots of Travel off cooldown, the
