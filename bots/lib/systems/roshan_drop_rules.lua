@@ -333,4 +333,103 @@ function RoshanDropRules.ConsumableTier(o)
 	return (o.pos or 3) <= 3 and 1 or 2
 end
 
+-- An item put down at the pit is not lost to a fight (maintainer, 2026-12-23: "user may drop items in roshan pit to
+-- free slot. they don't take their dropped items later. when they fight and aegis used, they'll essentially lose
+-- their item and never take back or buy again"). Games 227-236: 15 of 15 pit drops came back within 1-3 s; the loss
+-- is a fight, a death or a walk away between the drop and the pick-up, after which the item was forgotten (room lost
+-- why=timeout / too-far). Such an item is now remembered with its spot until it is back: fetched when it is safe and
+-- near, or bought again once the spot is in sight and the item is not on the ground.
+-- Ground items: the 7.42 items.txt has no lifetime for an ordinary item on the ground (only the Madstone bundle has a
+-- die_time); whether one can be destroyed or taken by an enemy is unverified, so "gone" is read from the ground.
+-- Not called for an item left because it can't fit back (why=no-room): the bag holds dearer items then.
+RoshanDropRules.LOST_FETCH_RANGE = 3000
+RoshanDropRules.LOST_FETCH_HP = 0.5
+RoshanDropRules.LOST_SAFE_RADIUS = 1600
+-- Bought again only after it was seen missing this long: games 083 and 206 had the item back in the bag a second or
+-- two after `room lost ... why=gone`, and in games 133, 136 and 215 an ally's item mode took it and put it down
+-- again within a few seconds (`drop-foreign ... owner=<the hero>`).
+RoshanDropRules.LOST_REBUY_WAIT = 15
+RoshanDropRules.LOST_MAX = 6
+-- Not bought again: used up anyway, or sold by the full-bag rules before long (the starting consumables).
+RoshanDropRules.NO_REBUY = {
+	item_tango = true,
+	item_tango_single = true,
+	item_clarity = true,
+	item_flask = true,
+	item_faerie_fire = true,
+	item_enchanted_mango = true,
+	item_branches = true,
+	item_ward_observer = true,
+	item_ward_sentry = true,
+	item_ward_dispenser = true,
+	item_smoke_of_deceit = true,
+	item_dust = true,
+	item_tpscroll = true,
+	item_blood_grenade = true,
+}
+
+-- Is it safe to walk back for a remembered item? Returns nil (go) or why not.
+-- o: { alive, hp (0-1), retreating, hit (hit by a hero in the last 3 s), enemiesNearBot, enemiesNearSpot }.
+function RoshanDropRules.LostFetchBlock(o)
+	o = o or {}
+	if not o.alive then
+		return "dead"
+	end
+	if o.retreating then
+		return "retreat"
+	end
+	if (o.hp or 0) < RoshanDropRules.LOST_FETCH_HP then
+		return "hp"
+	end
+	if o.hit then
+		return "hit"
+	end
+	if (o.enemiesNearBot or 0) > 0 or (o.enemiesNearSpot or 0) > 0 then
+		return "enemies"
+	end
+	return nil
+end
+
+-- The next step for a remembered item.
+-- o: { back (in the bag again), onGround (on the ground: at its spot, or its own handle / owner anywhere),
+-- seenMissingFor (seconds since the spot was seen in sight without it; nil: never seen so, e.g. in the fog),
+-- dist (bot to the item), block (LostFetchBlock), room (a free slot 0-8) }.
+-- Returns "back" | "fetch" | "gone" | "wait".
+function RoshanDropRules.LostStep(o)
+	o = o or {}
+	if o.back then
+		return "back"
+	end
+	if o.onGround then
+		if o.block == nil and o.room and (o.dist or math.huge) <= RoshanDropRules.LOST_FETCH_RANGE then
+			return "fetch"
+		end
+		return "wait"
+	end
+	if o.seenMissingFor ~= nil and o.seenMissingFor >= RoshanDropRules.LOST_REBUY_WAIT then
+		return "gone"
+	end
+	return "wait"
+end
+
+-- Is a gone item bought again? A shop item (cost > 0) that is not a consumable and can be dropped (an undroppable
+-- one was never put down).
+function RoshanDropRules.Rebuyable(name, cost)
+	return type(name) == "string"
+		and (cost or 0) > 0
+		and not RoshanDropRules.NO_REBUY[name]
+		and not RoshanDropRules.UNDROPPABLE[name]
+end
+
+-- Where the item goes in the bot's purchase list (purchaseListInReverseOrder: the last entry is bought next, and it
+-- is popped when bought). While an item is being bought (it is the last entry), the rebuy goes just below it, so the
+-- pop takes the item it should; otherwise it goes on top and is bought next.
+function RoshanDropRules.RebuyIndex(listLen, buying)
+	listLen = listLen or 0
+	if buying and listLen >= 1 then
+		return listLen
+	end
+	return listLen + 1
+end
+
 return RoshanDropRules

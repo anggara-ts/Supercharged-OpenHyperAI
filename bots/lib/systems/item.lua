@@ -2005,14 +2005,114 @@ local function AegisRoomLog(bot, entry, back, why)
 		)
 	)
 end
+-- The end of a backpack item put down to come back into a free main slot (Item.BackpackMoveDue): where it landed.
+-- A move that did not end in a main slot counts against the item (BACKPACK_MOVE_TRIES).
+local BACKPACK_MOVE_TRIES = 2
+local BACKPACK_MOVE_BACKOFF = 120
+local function BackpackMoveLog(bot, entry, back, why)
+	local slot = bot:FindItemSlot(entry.name)
+	local result = not back and "lost" or ((slot >= 0 and slot <= 5) and "main" or "backpack")
+	bot._bpMoveTries = bot._bpMoveTries or {}
+	if result == "main" then
+		bot._bpMoveTries[entry.name] = nil
+	else
+		local tries = bot._bpMoveTries[entry.name] or { n = 0 }
+		tries.n = tries.n + 1
+		tries.untilAt = DotaTime() + BACKPACK_MOVE_BACKOFF
+		bot._bpMoveTries[entry.name] = tries
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s backpack-move-result item=%s result=%s why=%s slot=%d",
+			DotaTime(),
+			HeroShort(bot),
+			ItemShort(entry.name),
+			result,
+			why,
+			slot
+		)
+	)
+end
 local function RoshanReturnDone(bot, entry, back, why)
-	RoshanRoomLog(bot, back and "picked-up" or "lost", entry.name, " why=" .. why)
-	if entry.forAegis or entry.restore then
-		AegisRoomLog(bot, entry, back, why)
+	if entry.move then
+		BackpackMoveLog(bot, entry, back, why)
+	else
+		RoshanRoomLog(bot, back and "picked-up" or "lost", entry.name, " why=" .. why)
+		if entry.forAegis or entry.restore then
+			AegisRoomLog(bot, entry, back, why)
+		end
 	end
 	if entry.restore and bot._roshKeep ~= nil then
 		bot._roshKeep[entry.name] = nil
 	end
+end
+-- Is the spot in sight, so that an item missing from the ground list there is really gone? Whether the list shows
+-- items in the fog is not known (docs/BOT_API_RUNTIME.md has no answer), so an unseen spot proves nothing.
+local function SpotInSight(bot, location)
+	if GetUnitToLocationDistance(bot, location) <= 600 then
+		return true
+	end
+	local ok, visible = pcall(IsLocationVisible, location)
+	return ok and visible == true
+end
+-- An item put down at the pit that did not come back in time (a fight, a death, a walk away): remembered with its
+-- spot until it is back, fetched when safe (Item.RoshanLostTarget) or bought again once seen gone (#15, maintainer
+-- 2026-12-23). [SHy-ROSH] room lost <item> why= keep=yes.
+local function RoshanKeepLost(bot, entry, why)
+	RoshanRoomLog(
+		bot,
+		"lost",
+		entry.name,
+		string.format(" why=%s keep=yes at=%.0f,%.0f", why, entry.location.x, entry.location.y)
+	)
+	if entry.move then
+		BackpackMoveLog(bot, entry, false, why)
+	elseif entry.forAegis or entry.restore then
+		AegisRoomLog(bot, entry, false, why)
+	end
+	if entry.restore and bot._roshKeep ~= nil then
+		bot._roshKeep[entry.name] = nil
+	end
+	local lost = bot._roshLost or {}
+	bot._roshLost = lost
+	if #lost >= RoshanDropRules.LOST_MAX then
+		local oldest = table.remove(lost, 1)
+		RoshanRoomLog(bot, "lost", oldest.name, " why=list-full keep=no")
+	end
+	lost[#lost + 1] = {
+		name = entry.name,
+		item = entry.item,
+		location = entry.location,
+		countBefore = entry.countBefore,
+		at = DotaTime(),
+		why = why,
+		missingSince = entry.missingSince,
+	}
+end
+-- Put a gone item back on the buy list (RoshanDropRules.Rebuyable / RebuyIndex). [SHy-ROSH] room rebuy.
+function Item.RoshanRebuy(bot, name, why)
+	local cost = GetItemCost(name) or 0
+	local list = bot.purchaseListInReverseOrder
+	local skip = nil
+	if not RoshanDropRules.Rebuyable(name, cost) then
+		skip = "not-rebuyable"
+	elseif type(list) ~= "table" then
+		skip = "no-list"
+	end
+	if skip ~= nil then
+		RoshanRoomLog(bot, "rebuy", name, string.format(" why=%s rebuy=no skip=%s cost=%d", why, skip, cost))
+		return false
+	end
+	local index = RoshanDropRules.RebuyIndex(#list, bot.currBuyingItemInPurchaseList ~= nil)
+	table.insert(list, index, name)
+	RoshanRoomLog(
+		bot,
+		"rebuy",
+		name,
+		string.format(" why=%s rebuy=yes cost=%d at=%d/%d gold=%d", why, cost, index, #list, bot:GetGold() or 0)
+	)
+	return true
 end
 -- Backpack items that may be left on the ground to make room for an item coming back (RoshanFetchRoom):
 -- { item, cost } each.
@@ -2085,6 +2185,38 @@ function Item.RoshanOwnDrop(bot, entry, drop)
 	end
 	return own
 end
+-- The ground item an entry stands for: the very handle it put down (anywhere), an item of that name at its spot that
+-- is not another player's (game 215: two Wands at the pit), or an item of that name owned by this bot anywhere (an
+-- ally's item mode picked it up and its foreign-item drop put it down elsewhere: games 133, 136 and 215 printed
+-- `drop-foreign item=item_magic_wand owner=<this hero>` a few seconds before this hero's `room lost ... why=gone`).
+function Item.FindOwnGroundDrop(bot, entry, onGround)
+	local found = nil
+	local botPid = bot:GetPlayerID()
+	for _, drop in pairs(onGround or {}) do
+		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == entry.name then
+			if entry.item ~= nil and drop.item == entry.item then
+				return drop
+			end
+			local atSpot = math.abs(drop.location.x - entry.location.x) <= 300
+				and math.abs(drop.location.y - entry.location.y) <= 300
+			if atSpot and Item.RoshanOwnDrop(bot, entry, drop) then
+				found = drop
+			elseif found == nil then
+				local pid = type(drop.playerid) == "number" and drop.playerid or nil
+				if pid == nil and drop.owner ~= nil and (drop.owner.IsNull == nil or not drop.owner:IsNull()) then
+					local ok, ownerPid = pcall(function()
+						return drop.owner:GetPlayerID()
+					end)
+					pid = ok and ownerPid or nil
+				end
+				if type(pid) == "number" and pid >= 0 and pid == botPid then
+					found = drop
+				end
+			end
+		end
+	end
+	return found
+end
 -- The dropped item to fetch next, as an entry of GetDroppedItemList, or nil. Entries that are done leave the
 -- list here: back in the bag (picked-up), gone from the ground, out of time, or no room for it (why=no-room).
 -- An Aegis aside that never left a main slot is not "picked-up" (match 9142687804): keep it for drop-again.
@@ -2099,26 +2231,7 @@ local function RoshanReturnTarget(bot)
 	local hadAegis = Item.HasItem(bot, "item_aegis") or (bot._roshAside ~= nil and bot._roshAside.hadAegis == true)
 	for index = #pending, 1, -1 do
 		local entry = pending[index]
-		local found = nil
-		for _, drop in pairs(onGround) do
-			if
-				drop ~= nil
-				and drop.item ~= nil
-				and not drop.item:IsNull()
-				and drop.item:GetName() == entry.name
-				and GetUnitToLocationDistance(bot, drop.location) <= ROSHAN_RETURN_RANGE + 600
-				and math.abs(drop.location.x - entry.location.x) <= 300
-				and math.abs(drop.location.y - entry.location.y) <= 300
-			then
-				-- Not another player's item of the same name next to it (game 215: two Wands at the pit).
-				if Item.RoshanOwnDrop(bot, entry, drop) then
-					found = drop
-					if drop.item == entry.item then
-						break
-					end
-				end
-			end
-		end
+		local found = Item.FindOwnGroundDrop(bot, entry, onGround)
 		local age = DotaTime() - entry.at
 		local slot = bot:FindItemSlot(entry.name)
 		local holdWhy = RoshanDropRules.AsideHoldWhy({
@@ -2139,24 +2252,33 @@ local function RoshanReturnTarget(bot)
 			entry.drop = nil
 		elseif back or (entry.missingSince ~= nil and DotaTime() - entry.missingSince >= ROSHAN_MISSING_GRACE) then
 			-- A second after the drop order the item is on the ground; not there any more and back in the bag means
-			-- picked up. Neither on the ground nor in the bag for ROSHAN_MISSING_GRACE means taken by someone else.
-			RoshanReturnDone(bot, entry, back, "gone")
+			-- picked up. Neither on the ground nor in the bag for ROSHAN_MISSING_GRACE means taken by someone else:
+			-- remembered (RoshanKeepLost) and bought again only if it stays missing (games 083 and 206: the item was in
+			-- the bag a second or two after `room lost ... why=gone`; games 133, 136, 215: an ally's item mode took it).
+			if back then
+				RoshanReturnDone(bot, entry, true, "gone")
+			else
+				RoshanKeepLost(bot, entry, "gone")
+			end
 			table.remove(pending, index)
-		elseif found == nil and age > 1 then
+		elseif found == nil and age > 1 and SpotInSight(bot, entry.location) then
+			-- Missing only counts where the spot is in sight (the bot walked off, or died: an unseen spot proves nothing).
 			if entry.missingSince == nil then
 				entry.missingSince = DotaTime()
 			end
 			entry.drop = nil
 		elseif age > ROSHAN_RETURN_SECONDS then
-			RoshanReturnDone(bot, entry, false, "timeout")
+			-- Not back in time (a fight, a death): remembered, fetched later or bought again (RoshanKeepLost).
+			RoshanKeepLost(bot, entry, "timeout")
 			table.remove(pending, index)
 		elseif found ~= nil and GetUnitToLocationDistance(bot, found.location) > ROSHAN_RETURN_RANGE then
-			RoshanReturnDone(bot, entry, false, "too-far")
+			RoshanKeepLost(bot, entry, "too-far")
 			table.remove(pending, index)
 		elseif found ~= nil then
 			entry.missingSince = nil
 			entry.drop = found
 		else
+			entry.missingSince = nil
 			entry.drop = nil
 		end
 	end
@@ -2387,6 +2509,183 @@ local function RoshanRestoreDue(bot)
 	end
 	return slot
 end
+-- Backpack items that belong in a main slot first (they do nothing, or can't be cast, from the backpack; the list the
+-- old backpack-promote swap used). Any other backpack item comes next, dearest first.
+Item.BACKPACK_MOVE_FIRST = {
+	item_orchid = true,
+	item_bloodthorn = true,
+	item_sheepstick = true,
+	item_heavens_halberd = true,
+	item_abyssal_blade = true,
+	item_ghost = true,
+	item_black_king_bar = true,
+	item_force_staff = true,
+	item_hurricane_pike = true,
+	item_blade_mail = true,
+	item_glimmer_cape = true,
+	item_nullifier = true,
+	item_dust = true,
+	item_cheese = true,
+	item_famango = true,
+	item_great_famango = true,
+	item_greater_famango = true,
+	item_refresher_shard = true,
+	item_gem = true,
+	item_foragers_health = true,
+	item_foragers_stats = true,
+	item_foragers_mana = true,
+	item_moon_shard = true,
+}
+-- Used from the backpack (7.42 items.txt ItemCanBeUsedWithoutInventory 1; see the backpack-items test): no move.
+local BACKPACK_USABLE = { item_smoke_of_deceit = true, item_roshans_banner = true }
+-- A backpack item and a free main slot: the item to put down and pick up again, so it lands in the free main slot.
+-- Bot swaps never take effect (#218 probe, game 236: every main/backpack swap result=noop); a picked-up item goes
+-- into a free main slot (the Aegis restore drop, `aegis-restore ... pickedBack=yes slot<=5`). Same calm as that
+-- restore: alive, no enemy hero within 1600, not hit by a hero for 3 s, no ally within 1000 (its item mode would
+-- pick the item up), nothing of the pit on the ground. Returns the backpack slot, or nil.
+function Item.BackpackMoveDue(bot)
+	if bot == nil or not bot:IsAlive() or bot._roshReturn ~= nil or bot._roshAside ~= nil then
+		return nil
+	end
+	if Item.GetEmptyNonBackpackInventoryAmount(bot) <= 0 then
+		return nil
+	end
+	local best, bestRank = nil, -math.huge
+	local now = DotaTime()
+	for slot = 6, 8 do
+		local item = bot:GetItemInSlot(slot)
+		if item ~= nil and not item:IsNull() then
+			local name = item:GetName()
+			local tries = bot._bpMoveTries ~= nil and bot._bpMoveTries[name] or nil
+			local backedOff = tries ~= nil and tries.n >= BACKPACK_MOVE_TRIES and now < (tries.untilAt or 0)
+			if
+				not backedOff
+				and not RoshanDropRules.UNDROPPABLE[name]
+				and not BACKPACK_USABLE[name]
+				and not (bot._roshKeep ~= nil and (bot._roshKeep[name] or -1) > now)
+			then
+				local ForeignItems = require(GetScriptDirectory() .. "/lib/systems/foreign_items")
+				if not ForeignItems.Check(bot, item) then
+					local rank = (Item.BACKPACK_MOVE_FIRST[name] and 1e6 or 0) + (GetItemCost(name) or 0)
+					if rank > bestRank then
+						best, bestRank = slot, rank
+					end
+				end
+			end
+		end
+	end
+	if best == nil or EnemyHeroesNear(bot, 1600) or bot:WasRecentlyDamagedByAnyHero(3.0) then
+		return nil
+	end
+	for _, ally in ipairs(bot:GetNearbyHeroes(1000, false, BOT_MODE_NONE) or {}) do
+		if ally ~= bot then
+			return nil
+		end
+	end
+	return best
+end
+-- Seen gone (spot in sight, not on the ground, not in the bag) or back: the remembered item's entry ends. Otherwise
+-- the item to fetch now, as a GetDroppedItemList entry, when it is safe and near (RoshanDropRules.LostStep). At most
+-- one scan per 0.5 s per bot (the desire asks every frame).
+local LOST_SCAN_EVERY = 0.5
+-- Team roam's desire for that walk: high (BOT_MODE_DESIRE_HIGH), under the Roshan-item 0.97 and a strong retreat; the
+-- walk only starts with no enemy hero near the bot or the spot and at most LOST_FETCH_RANGE away (a judgement value,
+-- not game data).
+Item.ROSH_LOST_FETCH_DESIRE = 0.75
+function Item.RoshanLostTarget(bot)
+	local lost = bot._roshLost
+	if lost == nil or #lost == 0 then
+		return nil
+	end
+	local now = DotaTime()
+	if now < (bot._roshLostScanAt or -99) + LOST_SCAN_EVERY then
+		return bot._roshLostTarget
+	end
+	bot._roshLostScanAt = now
+	bot._roshLostTarget = nil
+	local onGround = GetDroppedItemList() or {}
+	local enemiesNearBot = #(bot:GetNearbyHeroes(RoshanDropRules.LOST_SAFE_RADIUS, true, BOT_MODE_NONE) or {})
+	local block = nil
+	local room = CountEmptySlots(bot, 0, 8) > 0
+	local bestDist = math.huge
+	for index = #lost, 1, -1 do
+		local entry = lost[index]
+		local found = Item.FindOwnGroundDrop(bot, entry, onGround)
+		if found ~= nil then
+			-- Moved (an ally's item mode took it and put it down again elsewhere): follow it.
+			entry.location = found.location
+			entry.missingSince = nil
+		elseif entry.missingSince == nil and SpotInSight(bot, entry.location) then
+			-- Seen missing once is enough: nothing puts it back on that spot, so the fog later does not reset it.
+			entry.missingSince = now
+		end
+		local dist = GetUnitToLocationDistance(bot, entry.location)
+		if found ~= nil and block == nil then
+			local enemiesNearSpot = 0
+			for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+				if
+					enemy ~= nil
+					and not enemy:IsNull()
+					and enemy:IsAlive()
+					and enemy:CanBeSeen()
+					and GetUnitToLocationDistance(enemy, entry.location) <= RoshanDropRules.LOST_SAFE_RADIUS
+				then
+					enemiesNearSpot = enemiesNearSpot + 1
+				end
+			end
+			block = RoshanDropRules.LostFetchBlock({
+				alive = bot:IsAlive(),
+				hp = (bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1),
+				retreating = bot:GetActiveMode() == BOT_MODE_RETREAT,
+				hit = bot:WasRecentlyDamagedByAnyHero(3.0),
+				enemiesNearBot = enemiesNearBot,
+				enemiesNearSpot = enemiesNearSpot,
+			})
+		end
+		local step = RoshanDropRules.LostStep({
+			back = found == nil and RoshanDropRules.BackInBag(entry.countBefore, Item.CountNameInBag(bot, entry.name)),
+			onGround = found ~= nil,
+			seenMissingFor = entry.missingSince ~= nil and now - entry.missingSince or nil,
+			dist = dist,
+			block = block,
+			room = room,
+		})
+		if step == "back" then
+			RoshanRoomLog(
+				bot,
+				"picked-up",
+				entry.name,
+				string.format(" why=fetched after=%.0f lost=%s", now - entry.at, entry.why or "-")
+			)
+			table.remove(lost, index)
+		elseif step == "gone" then
+			RoshanRoomLog(
+				bot,
+				"lost",
+				entry.name,
+				string.format(" why=gone keep=no after=%.0f lost=%s", now - entry.at, entry.why or "-")
+			)
+			table.remove(lost, index)
+			Item.RoshanRebuy(bot, entry.name, "gone")
+		elseif step == "fetch" and dist < bestDist then
+			bestDist = dist
+			bot._roshLostTarget = found
+			if not entry.fetchLogged then
+				entry.fetchLogged = true
+				RoshanRoomLog(
+					bot,
+					"fetch",
+					entry.name,
+					string.format(" dist=%.0f after=%.0f lost=%s", dist, now - entry.at, entry.why or "-")
+				)
+			end
+		end
+	end
+	if #lost == 0 then
+		bot._roshLost = nil
+	end
+	return bot._roshLostTarget
+end
 -- How far a Roshan item is worth walking to: the Aegis claimer comes from up to KEEP (why=far: nobody near could
 -- take it), the other items from 4500.
 local function RoshanDropRange(itemName)
@@ -2433,6 +2732,14 @@ function Item.RoshanDropDesire(bot, maxRange)
 	end
 	if RoshanRestoreDue(bot) ~= nil then
 		return 0.97
+	end
+	-- A backpack item into a free main slot (drop and pick up, a second or two): the restore's desire and calm.
+	if Item.BackpackMoveDue(bot) ~= nil then
+		return 0.97
+	end
+	-- A remembered pit item, safe and near: walk back for it.
+	if Item.RoshanLostTarget(bot) ~= nil then
+		return Item.ROSH_LOST_FETCH_DESIRE
 	end
 	return 0
 end
@@ -2521,6 +2828,40 @@ function Item.TryPickupRoshanDrop(bot)
 					RoshanRemember(bot, item, { restore = true })
 					return true
 				end
+			end
+			if bot:GetActiveMode() ~= BOT_MODE_TEAM_ROAM then
+				-- The purchase Think runs in every mode: the scan for remembered pit items (seen gone -> rebuy) runs
+				-- here too; the walks below only in team roam, whose desire asked for them.
+				Item.RoshanLostTarget(bot)
+				return false
+			end
+			-- A backpack item into a free main slot: put down here, picked up through the return list (move=true).
+			local moveSlot = Item.BackpackMoveDue(bot)
+			local moveItem = moveSlot ~= nil and bot:GetItemInSlot(moveSlot) or nil
+			if moveItem ~= nil then
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s backpack-move item=%s from=%d mainFree=%d",
+						DotaTime(),
+						HeroShort(bot),
+						ItemShort(moveItem:GetName()),
+						moveSlot,
+						Item.GetEmptyNonBackpackInventoryAmount(bot)
+					)
+				)
+				RoshanRemember(bot, moveItem, { restore = true, move = true })
+				return true
+			end
+			-- A remembered pit item: walk back and pick it up.
+			local lostDrop = Item.RoshanLostTarget(bot)
+			if lostDrop ~= nil then
+				if GetUnitToLocationDistance(bot, lostDrop.location) > 120 then
+					bot:Action_MoveToLocation(lostDrop.location)
+				else
+					bot:Action_PickUpItem(lostDrop.item)
+				end
+				return true
 			end
 			return false
 		end

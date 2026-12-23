@@ -181,7 +181,8 @@ T.test("roshan drop: a full backpack leaves the Banner alone but still makes roo
 	T.eq(table.concat(world.orders, ","), "drop item_magic_wand", "one drop")
 end)
 
-T.test("roshan drop: a dropped item nobody can reach is given up with a line", function()
+T.test("roshan drop: an item not fetched in 30 s is remembered and fetched when it is safe", function()
+	-- Maintainer, 2026-12-23: items dropped in the pit were never taken back after a fight, nor bought again.
 	local unit, Item, world = scene(FULL_MAIN, {})
 	world.putOnGround("item_aegis")
 	Stub.time = 3757
@@ -190,9 +191,99 @@ T.test("roshan drop: a dropped item nobody can reach is given up with a line", f
 	Item.TryPickupRoshanDrop(unit)
 	world.land()
 	Stub.time = Stub.time + 31
-	T.ok(not Item.TryPickupRoshanDrop(unit), "gives up after 30s")
-	T.eq(world.printed("room lost magic_wand why=timeout"), 1, "the loss is logged")
+	T.ok(not Item.TryPickupRoshanDrop(unit), "the 30 s return window ends")
+	T.eq(world.printed("room lost magic_wand why=timeout keep=yes"), 1, "the loss is logged, the item kept in mind")
+	T.eq(#(unit._roshLost or {}), 1, "remembered with its spot")
+	Stub.time = Stub.time + 1
+	T.eq(Item.RoshanDropDesire(unit), Item.ROSH_LOST_FETCH_DESIRE, "team roam walks back for it")
+	T.eq(world.printed("room fetch magic_wand"), 1, "the fetch line")
+	T.ok(not Item.TryPickupRoshanDrop(unit), "no walk from another mode's think")
+	unit.GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	T.ok(Item.TryPickupRoshanDrop(unit), "fetches it in team roam")
+	T.eq(world.orders[#world.orders], "pick item_magic_wand", "pick order")
+	world.land()
+	Stub.time = Stub.time + 1
+	Item.RoshanDropDesire(unit)
+	T.eq(world.printed("room picked%-up magic_wand why=fetched"), 1, "back in the bag")
+	T.eq(unit._roshLost, nil, "nothing left to remember")
 	T.eq(Item.RoshanDropDesire(unit), 0, "the desire drops")
+end)
+
+T.test("roshan drop: a remembered item is not fetched with an enemy hero near", function()
+	local unit, Item, world = scene(FULL_MAIN, {})
+	world.putOnGround("item_magic_wand", 50)
+	unit._roshLost = {
+		{ name = "item_magic_wand", location = world.ground[1].location, countBefore = 1, at = Stub.time },
+	}
+	local enemy = Stub.teams[unit:GetTeam() == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+	enemy._loc = Vector(unit._loc.x + 500, unit._loc.y, 0)
+	T.eq(Item.RoshanDropDesire(unit), 0, "no walk back with an enemy hero 500 away")
+	T.eq(#unit._roshLost, 1, "still remembered")
+end)
+
+T.test("roshan drop: a remembered item seen gone is bought again, an unseen one is not", function()
+	local unit, Item, world = scene(FULL_MAIN, {})
+	local spot = Vector(unit._loc.x + 2000, unit._loc.y, 0)
+	-- A Quarterstaff (the bag holds a Magic Wand, which would read as back).
+	unit._roshLost = { { name = "item_quarterstaff", location = spot, countBefore = 1, at = Stub.time } }
+	unit.purchaseListInReverseOrder = { "item_butterfly", "item_black_king_bar" }
+	unit.currBuyingItemInPurchaseList = "item_black_king_bar"
+	local visible = false
+	local originalVisible = _G.IsLocationVisible
+	_G.IsLocationVisible = function()
+		return visible
+	end
+	Stub.time = Stub.time + 1
+	Item.RoshanDropDesire(unit)
+	Stub.time = Stub.time + 5
+	Item.RoshanDropDesire(unit)
+	T.eq(world.printed("room rebuy"), 0, "the spot is in the fog: no guess")
+	T.eq(#unit._roshLost, 1, "still remembered")
+	visible = true
+	Stub.time = Stub.time + 1
+	Item.RoshanDropDesire(unit)
+	visible = false
+	Stub.time = Stub.time + 5
+	Item.RoshanDropDesire(unit)
+	T.eq(world.printed("room rebuy"), 0, "seen missing: waits (it may come back)")
+	Stub.time = Stub.time + 11
+	Item.RoshanDropDesire(unit)
+	T.eq(world.printed("room lost quarterstaff why=gone keep=no"), 1, "gone")
+	T.eq(world.printed("room rebuy quarterstaff why=gone rebuy=yes"), 1, "bought again")
+	T.eq(unit._roshLost, nil, "forgotten")
+	local list = unit.purchaseListInReverseOrder
+	T.eq(list[#list], "item_black_king_bar", "the item being bought stays on top (it is popped when bought)")
+	T.eq(list[#list - 1], "item_quarterstaff", "the Quarterstaff is bought next")
+	_G.IsLocationVisible = originalVisible
+end)
+
+T.test("roshan drop: a backpack item goes into a free main slot by a drop and a pick-up", function()
+	-- #218: bot swaps never take effect; the maintainer (2026-12-23): "use item drop instead".
+	local main = { "item_boots", "item_magic_wand", "item_ogre_axe", "item_force_staff", "item_glimmer_cape" }
+	local unit, Item, world = scene(main, { "item_ward_observer", "item_gem" })
+	T.eq(Item.RoshanDropDesire(unit), 0, "not with allies next to him (their item mode)")
+	for _, ally in ipairs(Stub.teams[unit:GetTeam()]) do
+		if ally ~= unit then
+			ally._loc = Vector(ally._loc.x + 3000, ally._loc.y, 0)
+		end
+	end
+	T.eq(Item.RoshanDropDesire(unit), 0.97, "team roam for the move")
+	unit.GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	T.ok(Item.TryPickupRoshanDrop(unit), "puts it down")
+	T.eq(world.orders[#world.orders], "drop item_gem", "the Gem first (main-only), not the cheaper ward")
+	T.eq(world.printed("backpack%-move item=gem from=7"), 1, "the move line")
+	world.land()
+	T.ok(Item.TryPickupRoshanDrop(unit), "picks it up")
+	T.eq(world.orders[#world.orders], "pick item_gem", "pick order")
+	world.land()
+	Stub.time = Stub.time + 1.5
+	T.ok(not Item.TryPickupRoshanDrop(unit), "done")
+	T.ok(unit:FindItemSlot("item_gem") <= 5, "in a main slot")
+	T.eq(world.printed("backpack%-move%-result item=gem result=main"), 1, "the result line")
 end)
 
 T.test("roshan drop: the item put aside for the Aegis comes back, is not sold, and goes back to a main slot", function()

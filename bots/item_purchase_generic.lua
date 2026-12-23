@@ -429,8 +429,8 @@ end
 -- The grenade takes a main slot ahead of a branch. Do not pull that branch back out.
 local function PreferBloodGrenadeOverBranch()
 	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
-	-- Log every slot change of the grenade with the main inventory and the mode. A move into
-	-- the backpack that no logged swap made was something outside the swap wrapper.
+	-- Log every slot change of the grenade with the main inventory and the mode (no script swaps it any more,
+	-- #218: a move is the engine's, or a drop and pick-up).
 	if grenadeSlot ~= (bot._grenadeLastSlot or -1) then
 		if grenadeSlot >= 0 or (bot._grenadeLastSlot or -1) >= 0 then
 			local main = {}
