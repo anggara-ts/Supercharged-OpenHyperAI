@@ -3066,7 +3066,12 @@ GameValues.Ability = {
 	},
 }
 
-GameValues.Item = {}
+GameValues.Item = {
+	item_madstone_bundle = {
+		AbilityCastRange = 100,
+		die_time = 20,
+	},
+}
 
 local function atLevel(value, level)
 	if type(value) ~= "table" then

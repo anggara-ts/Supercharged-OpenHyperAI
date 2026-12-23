@@ -57,8 +57,9 @@ const MANIFEST = {
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
 	},
-	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
-	item: {},
+	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities).
+	// item_madstone_bundle die_time: how long a camp's Madstone bundle lies on the ground (#116, the bundle watcher).
+	item: { item_madstone_bundle: ["die_time"] },
 };
 
 // ---------------------------------------------------------------------------------------------------------------
