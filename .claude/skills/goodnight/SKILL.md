@@ -29,7 +29,8 @@ Open cards and PRs drift: a merged PR fixes items nobody ticked, and finished PR
 ## 2. Queue
 - `gh_personal issue list --state open --json number,title,labels,body`. Skip `icebox` issues. Keep issues with at least one unticked
   task item (`- [ ]`). Skip `no-pr`, and skip items that need the maintainer: label `design`, or an item that
-  asks for a decision. Put a question for each skipped item in the morning report.
+  asks for a decision. Put a question for each skipped item in the morning report,
+  with your default answer and the reason (AGENTS.md, Reporting); the maintainer decides.
 - Order: `P1 critical`, `P2 high`, `P3 medium`, `P4 low`, then oldest first. Untriaged issues: triage them
   first (AGENTS.md step 1) and say so in the report.
 
