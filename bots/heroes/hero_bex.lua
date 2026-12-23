@@ -117,6 +117,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_travel_boots",
 	"item_octarine_core",
 	"item_moon_shard",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- A safe or off lane slot (a forced test pick) gets the mid list.
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_2"]

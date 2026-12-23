@@ -33,7 +33,7 @@ if sRole == "pos_3" then
 end
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 17,206 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 4,064 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -42,49 +42,47 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_mask_of_madness",
 	"item_armlet",
 	"item_harpoon",
 	"item_black_king_bar",
 	"item_assault",
-	"item_travel_boots",
+	"item_nullifier",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 17,295 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 5,755 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_magic_stick",
 	"item_magic_wand",
-	"item_helm_of_the_dominator",
 	"item_power_treads",
-	"item_buckler",
+	"item_helm_of_the_dominator",
 	"item_harpoon",
+	"item_buckler",
 	"item_black_king_bar",
 	"item_assault",
-	"item_vladmir",
+	"item_armlet",
+	"item_berserkers_sabatons",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 98,187 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 34,929 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_magic_stick",
+	"item_wraith_band",
 	"item_magic_wand",
-	"item_helm_of_the_dominator",
 	"item_power_treads",
-	"item_buckler",
 	"item_harpoon",
 	"item_black_king_bar",
-	"item_assault",
 	sUtility,
+	"item_basher",
+	"item_armlet",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
