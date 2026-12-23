@@ -1,0 +1,571 @@
+-- Split defence while the team pushes or takes Roshan (#294, maintainer decisions 2026-12-23; the rules and their
+-- reasons are in bots/lib/systems/defend_split_rules.lua, tested in tests/test_defend_split_rules.lua).
+--
+--   DefendSplit.TeamRead(team)          once a second per team: each lane's threat (hero push, covered creeps, open
+--                                       creeps), the base creeps' cover, enemy heroes at our base rims, Roshan's HP
+--   DefendSplit.DefendDesire(threshold) the team defend desire without the covered creep-only lanes, and whether the
+--                                       base creeps are covered (the strength push and the Roshan window read these)
+--   DefendSplit.Defenders(team)         who is assigned to defend: { { id, name, lane, kind = "rim" | "claim" } }
+--   DefendSplit.DefenderOf(bot)         this bot's creep-only rim and its defend desire (nil: not a split defender)
+--   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
+--   DefendSplit.RoshanDesire(bot, d)    the same for Roshan, and the Roshan drop for enemy heroes at our base
+--   DefendSplit.PickDist(member, rim)   the defender pick's distance with a ready TP (defend.lua BaseAssignment)
+--   DefendSplit.Eta(unit, loc)          seconds to loc, walk or TP (ObjectiveTravel.Best), cached 1s per unit
+-- Logs: [SHy-DEFEND] split-read (on change), split-eta (a TP changed a pick distance), [SHy-PUSH] push-yield
+-- why=split-defend, [SHy-ROSH] split-yield, [SHy-ROSH] base-drop / base-keep.
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_split_rules")
+local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
+
+local DefendSplit = { Rules = Rules }
+
+local LANES = { LANE_TOP or 1, LANE_MID or 2, LANE_BOT or 3 }
+local LANE_NAMES = { [LANE_TOP or 1] = "top", [LANE_MID or 2] = "mid", [LANE_BOT or 3] = "bot" }
+local HUMAN_ROSH = { order = true, ping = true }
+local states = {}
+
+local function Defend()
+	return require(GetScriptDirectory() .. "/lib/systems/defend")
+end
+
+local function LaneName(lane)
+	return LANE_NAMES[lane] or tostring(lane)
+end
+
+local function ShortName(unit)
+	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
+end
+
+local function TeamName(team)
+	return team == TEAM_DIRE and "dire" or "radiant"
+end
+
+local function Dist(a, b)
+	local dx, dy = a.x - b.x, a.y - b.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local function TeamState(team)
+	local state = states[team]
+	if state == nil then
+		state = { at = -999, read = nil, logKey = nil, logAt = -999, roshSamples = {}, buildingSamples = {} }
+		states[team] = state
+	end
+	return state
+end
+
+-- Alive enemy heroes last seen within radius of any of the points, no longer than HERO_SEEN_SECONDS ago (last-seen data
+-- only: no API call on an unseen hero).
+local function EnemyHeroesNear(points, radius)
+	local count = 0
+	for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			local info = GetHeroLastSeenInfo(pid)
+			local seen = info ~= nil and info[1] or nil
+			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 999) <= Rules.HERO_SEEN_SECONDS then
+				for _, point in ipairs(points) do
+					if point ~= nil and Dist(point, seen.location) <= radius then
+						count = count + 1
+						break
+					end
+				end
+			end
+		end
+	end
+	return count
+end
+
+local function AlliesNear(points, radius)
+	local count = 0
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		if ally ~= nil and ally:IsAlive() and not ally:IsIllusion() then
+			for _, point in ipairs(points) do
+				if point ~= nil and GetUnitToLocationDistance(ally, point) <= radius then
+					count = count + 1
+					break
+				end
+			end
+		end
+	end
+	return count
+end
+
+-- The wave watch's claims (#333, outer T1 / T2 waves): { [lane] = count } and the list.
+local function Claims(team)
+	local byLane, list = {}, {}
+	local ok, WaveWatch = pcall(require, GetScriptDirectory() .. "/lib/systems/wave_watch")
+	local state = ok and type(WaveWatch) == "table" and WaveWatch.byTeam ~= nil and WaveWatch.byTeam[team] or nil
+	for _, claim in pairs(state ~= nil and state.claims or {}) do
+		if claim ~= nil and claim.lane ~= nil then
+			byLane[claim.lane] = (byLane[claim.lane] or 0) + 1
+			list[#list + 1] = claim
+		end
+	end
+	return byLane, list
+end
+
+local function AssignmentRims(assignment)
+	local rims = {}
+	if assignment == nil or not assignment.active then
+		return rims
+	end
+	for lane, rim in pairs(assignment.rims or {}) do
+		rims[#rims + 1] = {
+			lane = lane,
+			why = rim.why,
+			heroes = rim.heroes or 0,
+			assigned = (assignment.count or {})[lane] or 0,
+			loc = rim.loc,
+		}
+	end
+	table.sort(rims, function(a, b)
+		return tostring(a.lane) < tostring(b.lane)
+	end)
+	return rims
+end
+
+-- Our base buildings (tier-3 towers, barracks, tier-4 towers, the Ancient) still standing.
+local function BaseBuildings(team)
+	local list = {}
+	for _, id in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3, TOWER_BASE_1, TOWER_BASE_2 }) do
+		local tower = id ~= nil and GetTower(team, id) or nil
+		if tower ~= nil and tower:IsAlive() then
+			list[#list + 1] = tower
+		end
+	end
+	for id = 0, 5 do
+		local ok, rax = pcall(GetBarracks, team, id)
+		if ok and rax ~= nil and rax:IsAlive() then
+			list[#list + 1] = rax
+		end
+	end
+	local ancient = GetAncient(team)
+	if ancient ~= nil and ancient:IsAlive() then
+		list[#list + 1] = ancient
+	end
+	return list
+end
+
+local function Sample(samples, now, hp)
+	samples[#samples + 1] = { t = now, hp = hp }
+	while #samples > 8 or (#samples > 0 and now - samples[1].t > 8) do
+		table.remove(samples, 1)
+	end
+end
+
+-- The building nearest to the enemy heroes at a rim, and how many seconds it has at its HP loss rate (nil: not losing).
+local function ThreatenedBuilding(state, team, rims, now)
+	local best, bestDist = nil, math.huge
+	local buildings = nil
+	for _, rim in ipairs(rims) do
+		if (rim.heroes or 0) > 0 and rim.loc ~= nil then
+			buildings = buildings or BaseBuildings(team)
+			for _, building in ipairs(buildings) do
+				local d = GetUnitToLocationDistance(building, rim.loc)
+				if d < bestDist then
+					best, bestDist = building, d
+				end
+			end
+		end
+	end
+	if best == nil then
+		return nil, nil
+	end
+	local samples = state.buildingSamples[best]
+	if samples == nil then
+		samples = {}
+		state.buildingSamples = { [best] = samples }
+	end
+	Sample(samples, now, best:GetHealth())
+	local rate = Rules.LossRate(samples, now, 6, 2)
+	if rate == nil or rate <= 0 then
+		return best, nil
+	end
+	return best, best:GetHealth() / rate
+end
+
+local function ReadRoshan(state, now)
+	local gameStates = Fu.Utils.GameStates or {}
+	local roshan = gameStates.roshHandle
+	if Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen() then
+		Sample(state.roshSamples, now, roshan:GetHealth())
+		state.roshHp, state.roshSeenAt = roshan:GetHealth(), now
+	end
+	state.roshRate = Rules.LossRate(state.roshSamples, now, 5, 2)
+end
+
+function DefendSplit.TeamRead(team)
+	team = team or GetTeam()
+	local state = TeamState(team)
+	local now = DotaTime()
+	if state.read ~= nil and now - state.at < 1 and now >= state.at then
+		return state.read
+	end
+	state.at = now
+	local Def = Defend()
+	local okA, assignment = pcall(Def.BaseSummary)
+	local rims = AssignmentRims(okA and assignment or nil)
+	local rimByLane = {}
+	for _, rim in ipairs(rims) do
+		rimByLane[rim.lane] = rim
+	end
+	local claimsByLane = Claims(team)
+	local lanes = {}
+	for _, lane in ipairs(LANES) do
+		local desire = GetDefendLaneDesire(lane) or 0
+		local entry = { lane = lane, desire = desire, heroes = 0, defenders = 0 }
+		if desire >= 0.1 then
+			local okB, furthest = pcall(Def.GetFurthestBuildingOnLane, lane)
+			local building = okB and type(furthest) == "table" and furthest[1] or nil
+			local points = { GetLaneFrontLocation(team, lane, 0) }
+			if building ~= nil and building:IsAlive() then
+				points[#points + 1] = building:GetLocation()
+			end
+			entry.heroes = EnemyHeroesNear(points, Rules.HERO_RADIUS)
+			entry.defenders = AlliesNear(points, Rules.DEFENDER_RADIUS) + (claimsByLane[lane] or 0)
+			local rim = rimByLane[lane]
+			if rim ~= nil then
+				entry.heroes = math.max(entry.heroes, rim.heroes or 0)
+				entry.defenders = entry.defenders + (rim.assigned or 0)
+			end
+		end
+		lanes[#lanes + 1] = entry
+	end
+	local baseCovered, baseWhy = Rules.BaseCovered(rims)
+	local baseHeroes = 0
+	for _, rim in ipairs(rims) do
+		baseHeroes = math.max(baseHeroes, rim.heroes or 0)
+	end
+	ReadRoshan(state, now)
+	local building, buildingLeft = ThreatenedBuilding(state, team, rims, now)
+	state.read = {
+		at = now,
+		lanes = lanes,
+		rims = rims,
+		baseCovered = baseCovered,
+		baseWhy = baseWhy,
+		baseHeroes = baseHeroes,
+		building = building,
+		buildingLeft = buildingLeft,
+		assignment = okA and assignment or nil,
+		roshHp = state.roshHp,
+		roshSeenAt = state.roshSeenAt,
+		roshRate = state.roshRate,
+	}
+	return state.read
+end
+
+-- [SHy-DEFEND] split-read: on a change of the lane states or the base cover, at most every 2s (and every 15s while a
+-- threat stays).
+local function LogRead(team, read, threshold, desire, raw, states)
+	local state = TeamState(team)
+	local parts, any = {}, false
+	for _, l in ipairs(read.lanes) do
+		local s = states[l.lane]
+		if s ~= nil then
+			any = true
+			parts[#parts + 1] =
+				string.format("%s:%s/%.2f/h%d/d%d", LaneName(l.lane), s, l.desire, l.heroes, l.defenders)
+		end
+	end
+	local key = table.concat(parts, ",") .. "|" .. tostring(read.baseWhy)
+	local now = DotaTime()
+	if not any and read.baseWhy == "no-rim" then
+		state.logKey = key
+		return
+	end
+	if (key ~= state.logKey and now - state.logAt >= 2) or now - state.logAt >= 15 then
+		state.logKey, state.logAt = key, now
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s split-read desire=%.2f raw=%.2f threshold=%.2f base=%s lanes=%s",
+				now,
+				TeamName(team),
+				desire,
+				raw,
+				threshold,
+				tostring(read.baseWhy),
+				#parts > 0 and table.concat(parts, ",") or "-"
+			)
+		)
+	end
+end
+
+-- The team defend desire for the push / Roshan call (threshold: the desire that ends them), the raw one, and whether the
+-- base creeps are covered.
+function DefendSplit.DefendDesire(threshold, team)
+	team = team or GetTeam()
+	threshold = threshold or 0.4
+	local read = DefendSplit.TeamRead(team)
+	local raw = 0
+	for _, l in ipairs(read.lanes) do
+		raw = math.max(raw, l.desire or 0)
+	end
+	local desire, _, laneStates = Rules.TeamDefendDesire(read.lanes, threshold)
+	LogRead(team, read, threshold, desire, raw, laneStates)
+	return desire, read.baseCovered, raw
+end
+
+-- This bot's creep-only rim (no enemy hero there) and its defend desire on it (the highest of its last lane reads).
+function DefendSplit.DefenderOf(bot)
+	if bot == nil or not bot:IsAlive() or bot:IsIllusion() then
+		return nil, nil
+	end
+	local read = DefendSplit.TeamRead(bot:GetTeam())
+	local assignment = read.assignment
+	if assignment == nil or not assignment.active then
+		return nil, nil
+	end
+	local rimLane = (assignment.assign or {})[bot:GetPlayerID()]
+	local rim = rimLane ~= nil and (assignment.rims or {})[rimLane] or nil
+	if rim == nil or rim.why == nil or rim.why == "heroes" or (rim.heroes or 0) > 0 then
+		return nil, nil
+	end
+	local Def = Defend()
+	local best = nil
+	for _, lane in ipairs(LANES) do
+		local desire = Def.LaneRead(bot, lane, 1.5)
+		if desire ~= nil and (best == nil or desire > best) then
+			best = desire
+		end
+	end
+	return rimLane, best
+end
+
+-- Who is assigned to defend (for other systems, e.g. the push hold of #550): the base rims' bots (kind "rim") and the
+-- wave watch's claimers on the outer towers (kind "claim").
+function DefendSplit.Defenders(team)
+	team = team or GetTeam()
+	local read = DefendSplit.TeamRead(team)
+	local list = {}
+	local assignment = read.assignment
+	if assignment ~= nil and assignment.active then
+		for slot = 1, #(GetTeamPlayers(team) or {}) do
+			local member = GetTeamMember(slot)
+			if member ~= nil then
+				local lane = (assignment.assign or {})[member:GetPlayerID()]
+				if lane ~= nil then
+					list[#list + 1] = { id = member:GetPlayerID(), name = ShortName(member), lane = lane, kind = "rim" }
+				end
+			end
+		end
+	end
+	local _, claims = Claims(team)
+	for _, claim in ipairs(claims) do
+		list[#list + 1] = {
+			id = claim.id or claim.pid,
+			name = (string.gsub(claim.unitName or "?", "npc_dota_hero_", "")),
+			lane = claim.lane,
+			kind = "claim",
+		}
+	end
+	return list
+end
+
+-- A split defender's push desire (every lane; StrengthPush.LaneDesire calls it first). Returns the desire, whether it
+-- was capped, and whether the bot is a split defender now (its rim's defend desire applies: no strength floor for it).
+function DefendSplit.PushDesire(bot, desire, lane)
+	local rim, defend = DefendSplit.DefenderOf(bot)
+	if rim == nil or defend == nil or defend < Rules.DEFENDER_MIN then
+		return desire, false, false
+	end
+	local capped, did = Rules.DefenderCap(desire, defend)
+	if did and DotaTime() >= (bot._splitPushLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._splitPushLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s push-yield why=split-defend lane=%s rim=%s desire=%.2f was=%.2f defend=%.2f",
+				DotaTime(),
+				ShortName(bot),
+				LaneName(lane),
+				LaneName(rim),
+				capped,
+				desire,
+				defend
+			)
+		)
+	end
+	return capped, did, true
+end
+
+-- Seconds for the Roshan take still to kill him, for this bot (walk-in included when it is not at the pit yet).
+local function RoshanKillLeft(bot, read)
+	local gameStates = Fu.Utils.GameStates or {}
+	local roshan = gameStates.roshHandle
+	local pit = Fu.GetCurrentRoshanLocation()
+	local hp = nil
+	if read.roshHp ~= nil and read.roshSeenAt ~= nil and DotaTime() - read.roshSeenAt <= 5 then
+		hp = read.roshHp
+	else
+		-- Not seen lately: the same estimate as mode_roshan_generic.lua TakeTimeNeeded (6000 + 130 per minute,
+		-- unverified).
+		hp = 6000 + 130 * math.max(0, DotaTime() / 60)
+	end
+	local estimate = 0
+	if pit ~= nil then
+		for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+			if
+				ally ~= nil
+				and ally:IsAlive()
+				and not ally:IsIllusion()
+				and GetUnitToLocationDistance(ally, pit) <= 1600
+			then
+				local secondsPerAttack = ally:GetSecondsPerAttack()
+				if secondsPerAttack ~= nil and secondsPerAttack > 0 then
+					-- Roshan's armor takes roughly half of right-click damage (TakeTimeNeeded's estimate).
+					estimate = estimate + ally:GetAttackDamage() / secondsPerAttack * 0.5
+				end
+			end
+		end
+	end
+	local measured = Fu.Utils.IsValidUnit(roshan) and read.roshRate or nil
+	local left = Rules.KillLeft(hp, measured, estimate)
+	if left ~= nil and pit ~= nil and GetUnitToLocationDistance(bot, pit) > 1600 then
+		left = left + DefendSplit.Eta(bot, pit)
+	end
+	return left, hp, measured, estimate
+end
+
+-- The Roshan desire (wrapped at the end of mode_roshan_generic.lua): a split defender's under its defend desire, and
+-- the drop for enemy heroes at our base when Roshan can't be killed in time. A human's Roshan call stays as it is.
+function DefendSplit.RoshanDesire(bot, desire)
+	if type(desire) ~= "number" or desire <= 0 or HUMAN_ROSH[tostring(bot._roshWhy)] then
+		return desire
+	end
+	local now = DotaTime()
+	local rim, defend = DefendSplit.DefenderOf(bot)
+	if rim ~= nil then
+		local capped, did = Rules.DefenderCap(desire, defend)
+		if did then
+			if now >= (bot._splitRoshLogAt or -999) and not Fu.IsMeepoClone(bot) then
+				bot._splitRoshLogAt = now + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-ROSH] t=%.0f %s split-yield rim=%s desire=%.2f was=%.2f defend=%.2f why=%s",
+						now,
+						ShortName(bot),
+						LaneName(rim),
+						capped,
+						desire,
+						defend,
+						tostring(bot._roshWhy)
+					)
+				)
+			end
+			return capped
+		end
+	end
+	local read = DefendSplit.TeamRead(bot:GetTeam())
+	if now < (bot._splitRoshDropUntil or -999) then
+		return 0
+	end
+	if (read.baseHeroes or 0) < 1 then
+		bot._splitRoshKey = nil
+		return desire
+	end
+	local killLeft, hp, measured, estimate = RoshanKillLeft(bot, read)
+	local returnSecs, returnHow = 0, "-"
+	if read.building ~= nil and read.building:IsAlive() then
+		local okBest, seconds, how = pcall(ObjectiveTravel.Best, bot, read.building:GetLocation())
+		if okBest and type(seconds) == "number" then
+			returnSecs, returnHow = seconds, how
+		else
+			returnSecs = DefendSplit.Eta(bot, read.building:GetLocation())
+		end
+	end
+	local drop, why, budget = Rules.RoshanBaseDrop({
+		heroes = read.baseHeroes,
+		killLeft = killLeft,
+		returnSecs = returnSecs,
+		buildingLeft = read.buildingLeft,
+	})
+	if drop then
+		bot._splitRoshDropUntil = now + Rules.DROP_HOLD
+	end
+	local key = tostring(drop) .. "|" .. why
+	if (key ~= bot._splitRoshKey or now >= (bot._splitRoshDropLogAt or -999)) and not Fu.IsMeepoClone(bot) then
+		bot._splitRoshKey = key
+		bot._splitRoshDropLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s %s why=%s heroes=%d killLeft=%s budget=%s buildingLeft=%s return=%.0f how=%s roshHp=%.0f rate=%s est=%.0f building=%s desire=%.2f",
+				now,
+				ShortName(bot),
+				drop and "base-drop" or "base-keep",
+				why,
+				read.baseHeroes,
+				killLeft ~= nil and string.format("%.0f", killLeft) or "-",
+				budget ~= nil and string.format("%.0f", budget) or "-",
+				read.buildingLeft ~= nil and string.format("%.0f", read.buildingLeft) or "-",
+				returnSecs,
+				tostring(returnHow),
+				hp or -1,
+				measured ~= nil and string.format("%.0f", measured) or "-",
+				estimate or 0,
+				read.building ~= nil and (string.gsub(read.building:GetUnitName() or "?", "^npc_dota_", "")) or "-",
+				desire
+			)
+		)
+	end
+	if drop then
+		return 0
+	end
+	return desire
+end
+
+-- Seconds for unit to reach loc, walk or TP (ObjectiveTravel.Best: a TP scroll or Boots of Travel off cooldown, the
+-- 3s channel, the walk from our tower nearest loc, and only when it saves 8s), and how. Cached 1s per unit and spot.
+function DefendSplit.Eta(unit, loc)
+	local now = DotaTime()
+	local key = string.format("%.0f,%.0f", loc.x, loc.y)
+	unit._splitEta = unit._splitEta or {}
+	local cached = unit._splitEta[key]
+	if cached ~= nil and now - cached.at < 1 and now >= cached.at then
+		return cached.eta, cached.how
+	end
+	local ok, seconds, how = pcall(ObjectiveTravel.Best, unit, loc)
+	if not ok or type(seconds) ~= "number" then
+		local speed = math.max(100, unit:GetCurrentMovementSpeed() or 300)
+		seconds, how = GetUnitToLocationDistance(unit, loc) / speed, "walk"
+	end
+	unit._splitEta[key] = { at = now, eta = seconds, how = how }
+	return seconds, how
+end
+
+-- The defender pick's distance from member to a base rim, counting a ready TP (maintainer 2026-12-23: "yes count for TP
+-- ready"). Logs [SHy-DEFEND] split-eta when the TP shortens it (on change, at most every 10s per bot and rim).
+function DefendSplit.PickDist(member, rim)
+	local walk = GetUnitToLocationDistance(member, rim.loc)
+	local eta, how = DefendSplit.Eta(member, rim.loc)
+	local dist, used = Rules.PickDist(walk, member:GetCurrentMovementSpeed(), eta, how)
+	member._splitEtaLog = member._splitEtaLog or {}
+	local rimKey = tostring(rim.lane)
+	local last = member._splitEtaLog[rimKey]
+	local now = DotaTime()
+	if used ~= "walk" and (last == nil or last.how ~= used or now >= last.at) and not Fu.IsMeepoClone(member) then
+		member._splitEtaLog[rimKey] = { how = used, at = now + 10 }
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s split-eta lane=%s eta=%.0f how=%s walk=%.0f walkEta=%.0f dist=%.0f",
+				now,
+				ShortName(member),
+				LaneName(rim.lane),
+				eta,
+				used,
+				walk,
+				walk / math.max(100, member:GetCurrentMovementSpeed() or 300),
+				dist
+			)
+		)
+	elseif used == "walk" and last ~= nil and last.how ~= "walk" then
+		member._splitEtaLog[rimKey] = { how = "walk", at = now }
+	end
+	return dist, used, eta
+end
+
+return DefendSplit

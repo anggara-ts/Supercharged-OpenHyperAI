@@ -964,7 +964,9 @@ local function BaseAssignment()
 		then
 			local dist = {}
 			for _, rim in ipairs(rimList) do
-				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
+				-- #294 (maintainer 2026-12-23: "yes count for TP ready"): a bot whose ready TP gets it there faster ranks
+				-- by its TP ETA (bots/lib/systems/defend_split.lua PickDist; [SHy-DEFEND] split-eta).
+				dist[rim.lane] = require(GetScriptDirectory() .. "/lib/systems/defend_split").PickDist(member, rim)
 			end
 			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
@@ -1804,18 +1806,50 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	if alliesNearCount < 3 then
 		if missingDefenders > 0 and missingDefenders < 5 then
 			local closerAllies = 0
+			-- #294 (maintainer 2026-12-23: "yes count for TP ready"): "closer" is by ETA, a ready TP counted
+			-- (DefendSplit.Eta: walk, or a TP scroll / Boots of Travel when it saves 8s), not by distance alone.
+			local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+			local myEta, myHow = DefendSplit.Eta(bot, defendLocation)
+			local closerTp = 0
 			do
 				local i = 1
 				while i <= #GetTeamPlayers(ourTeam) do
 					local member = GetTeamMember(i)
 					if member ~= nil and member:IsAlive() and member ~= bot and not member:IsIllusion() then
 						local distance = GetUnitToLocationDistance(member, defendLocation)
-						if distance > 2500 and distance < distanceToDefendLoc - 500 then
-							closerAllies = closerAllies + 1
+						if distance > 2500 then
+							local memberEta, memberHow = DefendSplit.Eta(member, defendLocation)
+							if DefendSplit.Rules.CloserByEta(myEta, memberEta) then
+								closerAllies = closerAllies + 1
+								if memberHow ~= "walk" then
+									closerTp = closerTp + 1
+								end
+							end
 						end
 					end
 					i = i + 1
 				end
+			end
+			if
+				closerAllies >= missingDefenders
+				and DotaTime() >= (bot._othersCloserLogAt or -999)
+				and not Fu.IsMeepoClone(bot)
+			then
+				bot._othersCloserLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s others-closer lane=%s myEta=%.0f how=%s closer=%d closerTp=%d missing=%d",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(laneNames[lane]),
+						myEta,
+						tostring(myHow),
+						closerAllies,
+						closerTp,
+						missingDefenders
+					)
+				)
 			end
 			if closerAllies >= missingDefenders then
 				return DefNone(bot, "others-closer")
@@ -2392,6 +2426,11 @@ function Defend.LaneRead(bot, lane, maxAge)
 		return nil, nil
 	end
 	return read.desire, read.why
+end
+-- #294 split defence (bots/lib/systems/defend_split.lua): the team's base assignment of this second (active, assign =
+-- { [player id] = rim lane }, rims = { [lane] = rim }, count = { [lane] = bots assigned }). Read only.
+function Defend.BaseSummary()
+	return BaseAssignment()
 end
 local function CheckUndefended()
 	local now = DotaTime()
