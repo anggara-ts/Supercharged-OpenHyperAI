@@ -130,10 +130,7 @@ function loadGame(folder) {
 	let items = {};
 	const itemsFile = path.join(npc, "items.txt");
 	if (fs.existsSync(itemsFile)) items = readKv(itemsFile).DOTAAbilities || {};
-	let neutral = {};
-	const neutralFile = path.join(npc, MANIFEST.neutral.file);
-	if (fs.existsSync(neutralFile)) neutral = readKv(neutralFile).neutral_items || {};
-	return { units, abilities, heroes, items, neutral };
+	return { units, abilities, heroes, items };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -173,10 +170,10 @@ function clockSeconds(raw) {
 	return numbers(raw);
 }
 
-function neutralTables(game) {
+function neutralTables(neutral) {
 	const tiers = {};
 	const itemTier = {};
-	for (const [tierKey, tier] of Object.entries(game.neutral.neutral_tiers || {})) {
+	for (const [tierKey, tier] of Object.entries(neutral.neutral_tiers || {})) {
 		const index = Number(tierKey);
 		if (!Number.isInteger(index) || typeof tier !== "object") continue;
 		const entry = { start_time: clockSeconds(tier.start_time) };
@@ -192,8 +189,19 @@ function neutralTables(game) {
 			for (const name of Object.keys((pool && pool.items) || {})) itemTier[name] = index;
 		}
 	}
-	const limits = game.neutral.madstone_limits || {};
+	const limits = neutral.madstone_limits || {};
 	return { tiers, itemTier, noLimitTime: clockSeconds(limits.madstone_no_limit_time) };
+}
+
+// The neutral tables of a game-data folder (read from render(), so generate() needs no change for them).
+const neutralCache = new Map();
+function neutralValues(folder) {
+	if (!neutralCache.has(folder)) {
+		const file = path.join(npcDir(folder), MANIFEST.neutral.file);
+		const kv = fs.existsSync(file) ? readKv(file).neutral_items || {} : {};
+		neutralCache.set(folder, neutralTables(kv));
+	}
+	return neutralCache.get(folder);
 }
 
 function towerTable(units) {
@@ -340,11 +348,11 @@ function render(folder, data, stats) {
 		"-- NeutralTier[tier]: scripts/npc/neutral_items.txt neutral_tiers (start_time in game seconds, craft_cost and",
 		"-- recraft_cost in Madstone). NeutralItemTier[item]: the tier of each trinket in the tiers' item pools.",
 		"-- MadstoneNoLimitTime: madstone_limits madstone_no_limit_time in game seconds (nil: not in the file).",
-		...luaAssign("NeutralTier", data.neutral.tiers, Object.keys(data.neutral.tiers).map(Number).sort((a, b) => a - b)),
+		...luaAssign("NeutralTier", neutralValues(folder).tiers, Object.keys(neutralValues(folder).tiers).map(Number).sort((a, b) => a - b)),
 		"",
-		...luaAssign("NeutralItemTier", data.neutral.itemTier),
+		...luaAssign("NeutralItemTier", neutralValues(folder).itemTier),
 		"",
-		`GameValues.MadstoneNoLimitTime = ${data.neutral.noLimitTime === undefined ? "nil" : data.neutral.noLimitTime}`,
+		`GameValues.MadstoneNoLimitTime = ${neutralValues(folder).noLimitTime === undefined ? "nil" : neutralValues(folder).noLimitTime}`,
 		"",
 		...luaAssign("Ability", data.ability),
 		"",
@@ -399,7 +407,6 @@ function generate(folder) {
 	const stats = { unresolved: [], empty: 0, count: 0 };
 	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
 	stats.count = Object.keys(data.ability).length;
-	data.neutral = neutralTables(game);
 	return { text: render(folder, data, stats), data, stats };
 }
 
