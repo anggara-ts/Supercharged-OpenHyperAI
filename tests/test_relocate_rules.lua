@@ -354,3 +354,44 @@ T.test("relocate: hold other orders off a slow order, briefly", function()
 	T.ok(R.HoldWanted(3.0, 1.9), "still under the 2s cap")
 	T.ok(not R.HoldWanted(3.0, 2.0), "2s of hold used: no more")
 end)
+
+T.test("relocate: the tether goes to the most hurt candidate (#47, game 240)", function()
+	local R = load()
+	T.eq(R.LowestHp({}), nil)
+	T.eq(R.LowestHp({ { hp = 1.0 }, { hp = 0.36 }, { hp = 0.6 } }), 2)
+	-- A tie keeps the earlier one.
+	T.eq(R.LowestHp({ { hp = 0.5 }, { hp = 0.5 } }), 1)
+end)
+
+T.test("relocate: tether switch off a full-HP idle ally to a hurt one (#47, game 240)", function()
+	local R = load()
+	local base = {
+		tetheredHp = 1.0,
+		tetheredFighting = false,
+		hurtHp = 0.36,
+		hurtFighting = false,
+		sinceSwitch = nil,
+		breakReady = true,
+		tetherReady = true,
+	}
+	local function with(changes)
+		local o = {}
+		for k, v in pairs(base) do
+			o[k] = v
+		end
+		for k, v in pairs(changes) do
+			o[k] = v
+		end
+		return o
+	end
+	T.eq(R.TetherSwitch(base), true)
+	T.eq(select(2, R.TetherSwitch({ tetheredHp = 1.0, breakReady = true, tetherReady = true })), "no-hurt")
+	T.eq(select(2, R.TetherSwitch(with({ tetheredHp = 0.85 }))), "tethered-busy")
+	T.eq(select(2, R.TetherSwitch(with({ tetheredFighting = true }))), "tethered-busy")
+	T.eq(select(2, R.TetherSwitch(with({ hurtHp = 0.55 }))), "hurt-busy")
+	T.eq(select(2, R.TetherSwitch(with({ hurtFighting = true }))), "hurt-busy")
+	T.eq(select(2, R.TetherSwitch(with({ sinceSwitch = 3 }))), "throttle")
+	T.eq(R.TetherSwitch(with({ sinceSwitch = 6 })), true)
+	T.eq(select(2, R.TetherSwitch(with({ breakReady = false }))), "not-ready")
+	T.eq(select(2, R.TetherSwitch(with({ tetherReady = false }))), "not-ready")
+end)

@@ -314,4 +314,49 @@ function RelocateRules.AllyHold(rec, now, distFountain, distIo)
 	return true, distIo ~= nil and distIo > 700
 end
 
+-- Tether choice (#47, game 240 78:07: Io stayed tethered to a full-HP Techies while Bloodseeker was at 36% HP, and the
+-- tether took the first ally in range, not the most hurt one). 7.42 game file (npc_dota_hero_wisp.txt, wisp_tether):
+-- cooldown 12 from the cast, mana 40, cast range 1600 (TETHER_CAST_RANGE above).
+-- Switch off a tethered ally at TETHER_SWITCH_FULL_HP or more for one under TETHER_SWITCH_HURT_HP, at most once per
+-- TETHER_SWITCH_EVERY seconds.
+RelocateRules.TETHER_SWITCH_FULL_HP = 0.9
+RelocateRules.TETHER_SWITCH_HURT_HP = 0.5
+RelocateRules.TETHER_SWITCH_EVERY = 5
+
+-- The index of the lowest-HP entry of candidates ({ hp = ratio }, ...), or nil for an empty list. A tie keeps the
+-- earlier entry.
+function RelocateRules.LowestHp(candidates)
+	local best, bestHp = nil, math.huge
+	for i, candidate in ipairs(candidates or {}) do
+		local hp = candidate.hp or 1
+		if hp < bestHp then
+			best, bestHp = i, hp
+		end
+	end
+	return best
+end
+
+-- Break the tether so the next think tethers a hurt ally instead? o.tetheredHp / o.tetheredFighting (the ally on the
+-- tether now), o.hurtHp / o.hurtFighting (the most hurt other ally in cast range; hurtHp nil when none), o.sinceSwitch
+-- (seconds since the last switch, nil: never), o.breakReady (the break is castable), o.tetherReady (the tether's 12s
+-- cooldown is over and Io has its 40 mana, so the new tether goes out at once). Returns switch, why.
+function RelocateRules.TetherSwitch(o)
+	if o.hurtHp == nil then
+		return false, "no-hurt"
+	end
+	if (o.tetheredHp or 0) < RelocateRules.TETHER_SWITCH_FULL_HP or o.tetheredFighting then
+		return false, "tethered-busy"
+	end
+	if o.hurtHp >= RelocateRules.TETHER_SWITCH_HURT_HP or o.hurtFighting then
+		return false, "hurt-busy"
+	end
+	if o.sinceSwitch ~= nil and o.sinceSwitch < RelocateRules.TETHER_SWITCH_EVERY then
+		return false, "throttle"
+	end
+	if not o.breakReady or not o.tetherReady then
+		return false, "not-ready"
+	end
+	return true, "switch"
+end
+
 return RelocateRules

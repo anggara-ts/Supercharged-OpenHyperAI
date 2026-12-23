@@ -149,39 +149,107 @@ local function considerTether()
 	end
 	local castRange = tetherAbility:GetCastRange()
 	local nearbyAllies = bot:GetNearbyHeroes(castRange, false, BotMode.None) or {}
+	local ioLow = Fu.IsRetreating(bot) or Fu.GetHP(bot) < retreatHpThreshold
+	-- Every qualifying ally, then the most hurt of them (#47, game 240: the first one in the list was a full-HP Techies).
+	local candidates, why = {}, {}
 	for _, allyHero in ipairs(nearbyAllies) do
-		do
-			local shouldContinue
-			repeat
-				-- Tether is SPELL_IMMUNITY_ALLIES_YES: a BKB carry can be tethered (the magic-immune
-				-- skip dropped Io's main fight target). Illusions of allies are skipped instead.
-				if allyHero == bot or not allyHero:IsAlive() or allyHero:IsIllusion() then
-					shouldContinue = true
-					break
+		-- Tether is SPELL_IMMUNITY_ALLIES_YES: a BKB carry can be tethered (the magic-immune
+		-- skip dropped Io's main fight target). Illusions of allies are skipped instead.
+		if allyHero ~= bot and allyHero:IsAlive() and not allyHero:IsIllusion() then
+			local reason = nil
+			if ioLow then
+				if Fu.IsRetreating(allyHero) then
+					reason = "retreat"
 				end
-				if Fu.IsRetreating(bot) or Fu.GetHP(bot) < retreatHpThreshold then
-					if Fu.IsRetreating(allyHero) then
-						return BotActionDesire.High, allyHero
-					end
-					shouldContinue = true
-					break
-				end
-				if
-					Fu.GetHP(allyHero) < tetherAllyHpThreshold
-					or Fu.GetMP(bot) > tetherManaThreshold
-					or isHealing(bot)
-					or isFighting(allyHero)
-				then
-					return BotActionDesire.High, allyHero
-				end
-				shouldContinue = true
-			until true
-			if not shouldContinue then
-				break
+			elseif Fu.GetHP(allyHero) < tetherAllyHpThreshold then
+				reason = "hurt"
+			elseif isFighting(allyHero) then
+				reason = "fight"
+			elseif Fu.GetMP(bot) > tetherManaThreshold then
+				reason = "mana"
+			elseif isHealing(bot) then
+				reason = "healing"
+			end
+			if reason ~= nil then
+				candidates[#candidates + 1] = { hero = allyHero, hp = Fu.GetHP(allyHero) }
+				why[#candidates] = reason
 			end
 		end
 	end
-	return BotActionDesire.None, nil
+	local pick = RelocateRules.LowestHp(candidates)
+	if pick == nil then
+		return BotActionDesire.None, nil
+	end
+	local ally = candidates[pick].hero
+	if bot._wispTetherPick ~= ally then
+		bot._wispTetherPick = ally
+		pcall(
+			print,
+			string.format(
+				"[SHy-WISP] t=%.0f wisp tether-pick ally=%s hp=%.2f why=%s of=%d",
+				DotaTime(),
+				string.gsub(ally:GetUnitName(), "npc_dota_hero_", ""),
+				candidates[pick].hp,
+				why[pick],
+				#candidates
+			)
+		)
+	end
+	return BotActionDesire.High, ally
+end
+-- Break a tether held on a full-HP ally out of a fight when another ally in cast range is under half HP and out of a
+-- fight (#47, game 240 78:07), so the next think tethers the hurt one (RelocateRules.TetherSwitch). Returns true when
+-- it ordered the break. Not during a Relocate (the caller checks: the tether there is the Relocate's own).
+local function considerTetherSwitch()
+	local tethered = bot.stateTetheredHero
+	if not isTethered() or not IsValidHero(tethered) or tetherBreakAbility == nil then
+		return false
+	end
+	local castRange = tetherAbility:GetCastRange()
+	local hurt, hurtHp = nil, nil
+	for _, allyHero in ipairs(bot:GetNearbyHeroes(castRange, false, BotMode.None) or {}) do
+		if
+			allyHero ~= bot
+			and allyHero ~= tethered
+			and allyHero:IsAlive()
+			and not allyHero:IsIllusion()
+			and (hurtHp == nil or Fu.GetHP(allyHero) < hurtHp)
+		then
+			hurt, hurtHp = allyHero, Fu.GetHP(allyHero)
+		end
+	end
+	if hurt == nil then
+		return false
+	end
+	local now = DotaTime()
+	local switch = RelocateRules.TetherSwitch({
+		tetheredHp = Fu.GetHP(tethered),
+		tetheredFighting = isFighting(tethered),
+		hurtHp = hurtHp,
+		hurtFighting = isFighting(hurt),
+		sinceSwitch = bot._wispTetherSwitchAt ~= nil and now - bot._wispTetherSwitchAt or nil,
+		breakReady = not tetherBreakAbility:IsHidden() and tetherBreakAbility:IsFullyCastable(),
+		tetherReady = tetherAbility:GetCooldownTimeRemaining() <= 0 and bot:GetMana() >= tetherAbility:GetManaCost(),
+	})
+	if not switch then
+		return false
+	end
+	bot._wispTetherSwitchAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-WISP] t=%.0f wisp tether-switch from=%s fromHp=%.2f to=%s toHp=%.2f dist=%d",
+			now,
+			string.gsub(tethered:GetUnitName(), "npc_dota_hero_", ""),
+			Fu.GetHP(tethered),
+			string.gsub(hurt:GetUnitName(), "npc_dota_hero_", ""),
+			hurtHp,
+			GetUnitToUnitDistance(bot, hurt)
+		)
+	)
+	bot:Action_UseAbility(tetherBreakAbility)
+	bot.stateTetheredHero = nil
+	return true
 end
 local function considerOvercharge()
 	if not overchargeAbility:IsFullyCastable() then
@@ -1152,6 +1220,9 @@ local function skillsComplement()
 	-- No new tether while the ally is being let go before the return (it would bring the ally back after all).
 	local releasing = relocateState ~= nil and relocateState.breakTether
 	local tetherDesire, tetherTarget = BotActionDesire.None, nil
+	if relocateState == nil and considerTetherSwitch() then
+		return
+	end
 	if not releasing then
 		tetherDesire, tetherTarget = considerTether()
 	end
