@@ -48,6 +48,119 @@ T.test("slots: ranked by where the bots stand across the lane, so nobody crosses
 	T.near(slots[7].dx, 0, 1e-6, "nothing along the lane")
 end)
 
+-- PlaceSlots entries for slots of one spot at (0, 0).
+local function placing(slots)
+	local entries = {}
+	for id, slot in pairs(slots) do
+		entries[#entries + 1] = { id = id, sx = 0, sy = 0, slot = slot }
+	end
+	table.sort(entries, function(a, b)
+		return a.id < b.id
+	end)
+	return entries
+end
+
+-- The smallest distance between two placed slots of entries.
+local function minPairGap(entries)
+	local best = math.huge
+	for i = 1, #entries do
+		for j = i + 1, #entries do
+			local a, b = entries[i].slot, entries[j].slot
+			best = math.min(best, dist(a.dx, a.dy, b.dx, b.dy))
+		end
+	end
+	return best
+end
+
+-- Five bots on one spot, axis +x toward the enemy (across the lane is +y): ids 1..5 take k 1..5.
+local function fiveSlots(R)
+	local members = {}
+	for id = 1, 5 do
+		members[#members + 1] = { id = id, x = 0, y = (id - 3) * 10 }
+	end
+	return R.Assign(members, 0, 0, 1, 0)
+end
+
+T.test("slots not walkable (game 242): a tower spot in a narrow lane steps back, nobody stacks", function()
+	local R = rules()
+	-- The spot is the tower (radius 150, not walkable) and the lane is 800 wide (|y| > 400: cliffs). The old fallback
+	-- put k=3 on the tower and k=1 / k=5 on the k=2 / k=4 slots (half of 500 is 250).
+	local function passable(x, y)
+		return math.abs(y) <= 400 and x * x + y * y >= 150 * 150
+	end
+	local entries = placing(fiveSlots(R))
+	R.PlaceSlots(entries, 1, 0, passable)
+	local shrink = {}
+	for _, entry in ipairs(entries) do
+		shrink[entry.id] = entry.slot.shrink
+		T.ok(passable(entry.slot.dx, entry.slot.dy), "walkable, bot " .. entry.id)
+		T.ok(entry.slot.dx <= 1e-6, "never nearer the enemy, bot " .. entry.id)
+		T.ok(entry.slot.clear >= R.SLOT_CLEAR, "clear= at least SLOT_CLEAR, bot " .. entry.id)
+	end
+	T.eq(shrink[2] .. "," .. shrink[4], "no,no", "the two walkable slots stay")
+	T.eq(shrink[3], "step", "the tower slot steps 250 back along the lane")
+	T.near(entries[3].slot.dx, -250, 1e-6, "250 behind the tower")
+	T.eq(shrink[1] .. "," .. shrink[5], "half-step,half-step", "the ends go half in and a step back")
+	T.near(entries[1].slot.dy, -250, 1e-6, "k=1 behind k=2")
+	T.near(minPairGap(entries), 250, 1e-6, "every pair 250 apart or more")
+end)
+
+T.test("slots not walkable (game 242 t=1318, mid rim): +-250 blocked does not halve onto the middle slot", function()
+	local R = rules()
+	-- A strip at +-250 across the lane is not walkable; +-500 and 0 are. The old fallback halved k=2 / k=4 to +-125, 125
+	-- from the middle slot (`wait=settled gap=100-111` at t=1318 and t=2429).
+	local function passable(_, y)
+		return math.abs(math.abs(y) - 250) >= 60
+	end
+	local entries = placing(fiveSlots(R))
+	R.PlaceSlots(entries, 1, 0, passable)
+	T.eq(entries[2].slot.shrink, "half-step", "k=2: half in and a step back")
+	T.eq(entries[4].slot.shrink, "half-step", "k=4: half in and a step back")
+	T.near(entries[2].slot.back, 250, 1e-6, "back= the step")
+	T.ok(minPairGap(entries) >= R.SLOT_CLEAR, "no two slots within SLOT_CLEAR")
+	for _, entry in ipairs(entries) do
+		T.ok(passable(entry.slot.dx, entry.slot.dy), "walkable, bot " .. entry.id)
+	end
+end)
+
+T.test("slots not walkable: nothing free keeps the old fallback (centre; a back-row slot on the spot)", function()
+	local R = rules()
+	-- Only the front line within 300 of the spot is walkable: k=1 and k=5 find no free spot.
+	local entries = placing(fiveSlots(R))
+	R.PlaceSlots(entries, 1, 0, function(x, y)
+		return math.abs(x) < 1 and math.abs(y) <= 300
+	end)
+	T.eq(entries[1].slot.shrink, "centre", "k=1: centre")
+	T.eq(entries[5].slot.shrink, "centre", "k=5: centre")
+	T.near(entries[5].slot.dy, 0, 1e-6, "on the spot")
+	T.eq(entries[3].slot.clear, 0, "clear= shows the stack")
+	-- Rows, one front and one back, nothing behind the spot walkable: the back slot stands on the spot (shrink=spot).
+	local rows =
+		R.AssignRows({ { id = 1, x = 0, y = 0, front = true }, { id = 2, x = 0, y = 0, front = false } }, 0, 0, 1, 0)
+	local rowEntries = placing(rows)
+	R.PlaceSlots(rowEntries, 1, 0, function(x)
+		return x >= -100
+	end)
+	T.eq(rowEntries[1].slot.shrink, "no", "the front slot stays")
+	T.eq(rowEntries[2].slot.shrink, "spot", "the back slot: spot")
+	T.near(rowEntries[2].slot.dx, 0, 1e-6, "dx 0")
+	T.near(rowEntries[2].slot.back, 0, 1e-6, "back 0")
+end)
+
+T.test("slots not walkable: a moved slot keeps clear of the follower's spot; past the other end of the line", function()
+	local R = rules()
+	-- Two bots (+-125); +y on the spot's line is not walkable. The follower stands at (-250, 100), so the step back
+	-- (-250, 125) and the half-step (-250, 62) are taken; the half (0, 62) is 187 from k=1; +375 is not walkable.
+	local slots = R.Assign({ { id = 1, x = 0, y = -10 }, { id = 2, x = 0, y = 10 } }, 0, 0, 1, 0)
+	local entries = placing(slots)
+	R.PlaceSlots(entries, 1, 0, function(x, y)
+		return not (math.abs(x) < 1 and y > 0)
+	end, { { x = -250, y = 100 } })
+	T.eq(entries[2].slot.shrink, "other-end", "k=2 goes past the other end")
+	T.near(entries[2].slot.lateral, -375, 1e-6, "one GAP past k=1")
+	T.near(entries[2].slot.clear, 250, 1e-6, "250 from k=1")
+end)
+
 T.test("groups: waits of one kind and lane near one spot share a group", function()
 	local R = rules()
 	local groups = R.Groups({
@@ -254,6 +367,36 @@ T.test("hold-back: starts against an unseen listed hero past 6:00 with 3+ waitin
 	T.eq(select(2, R.HoldStep(nil, with({ threat = unknown }))), "start", "unknown: hold")
 	local ready = { vs = "enigma", spell = "enigma_black_hole", radius = 420, ult = "ready" }
 	T.eq(select(2, R.HoldStep(nil, with({ threat = ready }))), "start", "ready: hold")
+end)
+
+T.test("hold-back: ends why=left when its follower has no hold-back spot for 3s (games 239-241)", function()
+	local R = rules()
+	local threat = { vs = "earthshaker", spell = "earthshaker_echo_slam", radius = 700 }
+	local s = { now = 600, gameTime = 600, rearmAt = -1, threat = threat, groupN = 3, follower = 9, vsAlive = true }
+	local hold = R.HoldStep(nil, s)
+	T.ok(hold ~= nil, "started")
+	s.now, s.followerOut = 601, true
+	local kept, event = R.HoldStep(hold, s)
+	T.eq(event, nil, "out now: kept")
+	s.now = 603
+	kept, event = R.HoldStep(kept, s)
+	T.eq(event, nil, "out for 2s: kept")
+	s.now, s.followerOut = 604, false
+	kept, event = R.HoldStep(kept, s)
+	T.eq(event, nil, "back in its wait")
+	T.eq(kept.outSince, nil, "the clock restarts")
+	s.now, s.followerOut = 605, true
+	kept = R.HoldStep(kept, s)
+	s.now = 607
+	kept, event = R.HoldStep(kept, s)
+	T.eq(event, nil, "out for 2s again: kept")
+	s.now = 608
+	local _, endEvent, why = R.HoldStep(kept, s)
+	T.eq(endEvent .. ":" .. tostring(why), "end:left", "3s without a hold-back spot")
+	-- A fight is read first.
+	s.now, s.fight = 609, true
+	local _, fightEvent, fightWhy = R.HoldStep(kept, s)
+	T.eq(fightEvent .. ":" .. tostring(fightWhy), "end:fight", "a fight still ends it as a fight")
 end)
 
 T.test(
@@ -696,6 +839,75 @@ T.test("spread pass: at the Roshan pit a tethered pos 5 is the only support: no 
 	restore()
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 2, "again after 10s")
 end)
+
+T.test("spread pass: slots past the lane's edge step back and in, not onto a neighbour; the lines say so", function()
+	local g = spreadGame()
+	-- A lane 600 wide (|y| > 300 not walkable): the end slots of four (+-375) cannot stand there. The old fallback halved
+	-- them to +-187, 62 from the +-125 slots.
+	_G.IsLocationPassable = function(location)
+		return math.abs(location.y) <= 300
+	end
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "shrink=half-step", "back=250", "clear=257"), 2, "the two ends")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "shrink=no", "back=0"), 2, "the two middle slots stay")
+	local offsets = {}
+	for i, unit in ipairs(g.bots) do
+		offsets[i] = g.Spread.DefendOffset(unit, T.stub.time)
+	end
+	T.near(offsets[1].x, -250, 1e-6, "k=1 a step back")
+	T.near(offsets[1].y, -187.5, 1e-6, "k=1 half in")
+	T.near(offsets[4].y, 187.5, 1e-6, "k=4 half in")
+	-- They stand on their slots: settled, with off=0, the nearest settled bot 250 away.
+	local targets = {}
+	for i, unit in ipairs(g.bots) do
+		targets[i] = Vector(offsets[i].x, offsets[i].y, 0)
+		unit._loc = targets[i]
+	end
+	T.stub.time = T.stub.time + 6
+	g.hold(targets)
+	g.Spread.Tick(g.bots[1])
+	T.ok(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=250", "off=0") >= 1, "settled 250 apart, off=0")
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=62"), 0, "no stack")
+end)
+
+T.test(
+	"spread pass: the hold-back ends why=left 3s after its follower leaves the wait; minToSpot= on the end",
+	function()
+		local g = spreadGame({ unseen = true })
+		local restore = setPositions(g, { 1, 2, 3, 4 })
+		g.hold()
+		g.Spread.Tick(g.bots[1])
+		T.eq(g.printed("[SHy-SPREAD]", "holdback hero=rubick", "why=unseen"), 1, "the pos 4 is held back")
+		-- Rubick walks to his spot, 900 behind the centre.
+		local spot = g.Spread.DefendOffset(g.bots[4], T.stub.time)
+		g.bots[4]._loc = Vector(spot.x, spot.y, 0)
+		T.stub.time = T.stub.time + 1
+		g.hold()
+		g.Spread.Tick(g.bots[1])
+		-- He hits creeps (a step that is not a wait) while the other three keep holding.
+		local function tick()
+			T.stub.time = T.stub.time + 1
+			for i = 1, 3 do
+				g.Spread.NoteDefendStep(g.bots[i], LANE_MID, "lane-defend", "hold", "attack-move", g.spot, g.spot)
+			end
+			g.Spread.NoteDefendStep(g.bots[4], LANE_MID, "lane-creep", "creeps-near", "attack", g.spot, nil)
+			g.Spread.Tick(g.bots[1])
+		end
+		for _ = 1, 3 do
+			tick()
+		end
+		T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "out for 2s: still held")
+		tick()
+		restore()
+		T.eq(
+			g.printed("[SHy-SPREAD]", "holdback-end", "hero=rubick", "why=left", "maxBack=900", "minToSpot=0"),
+			1,
+			"ended why=left; he had stood at his spot"
+		)
+	end
+)
 
 -- The formation switch (maintainer 2026-12-23 on #517: "track it first and let's run a few games with same lineup to
 -- compare between formations").

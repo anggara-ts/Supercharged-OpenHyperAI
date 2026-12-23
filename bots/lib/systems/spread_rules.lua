@@ -8,7 +8,8 @@
 -- Three parts:
 --   * Slots: the bots waiting at one spot stand side by side across the lane, GAP apart, centred on the spot. The
 --     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given. That is the
---     "line" formation; "rows" (AssignRows) and "off" (no slots) are the others (Formation, a Customize switch).
+--     "line" formation; "rows" (AssignRows) and "off" (no slots) are the others (Formation, a Customize switch). A
+--     slot that is not walkable moves back along the lane or past the end of its row, clear of the others (PlaceSlots).
 --   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
 --     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre (FollowerDist: no
 --     farther than its longest ally spell reaches, but always outside the radius: Reach). The follower is a ranged pos
@@ -37,6 +38,11 @@ SpreadRules.HOLD_AFTER = 360
 SpreadRules.HOLD_MIN_GROUP = 3
 SpreadRules.HOLD_QUIET = 10
 SpreadRules.REARM = 10
+-- A hold ends (why=left) when its follower has had no hold-back spot (no wait in a group of HOLD_MIN_GROUP+) for this
+-- long (seconds). Games 239-241: the follower left the wait (a creep hit, another step or mode) and the hold ran on to
+-- a quiet end that read as a failed hold: game 239 t=1822 maxBack=-2891 (Techies hit creeps at t=1813 and left defend at
+-- t=1815), game 240 t=3035 maxBack=-4121 (Techies on a lone-hold step from t=3029, not a wait).
+SpreadRules.LEFT_AFTER = 3
 -- An enemy hero not seen for longer than this (seconds) is out of sight.
 SpreadRules.UNSEEN_AFTER = 1
 -- The follower's distance behind the group's centre: the spell's radius + HOLD_MARGIN, kept within HOLD_MIN..HOLD_MAX.
@@ -253,6 +259,119 @@ function SpreadRules.AssignRows(members, cx, cy, ax, ay, gap, back)
 	return slots
 end
 
+-- A slot whose spot is not walkable moves (PlaceSlots) to a spot at least this far (units) from every other slot of its
+-- group. Game 242: the old fallback halved the slot across the lane onto its neighbour (t=1318 and t=2429 at the mid
+-- rim: +-250 halved to +-125 next to the middle slot, `wait=settled gap=100-111`; t=1232 Puck 500 -> 250, Primal
+-- Beast's slot) or put it on the spot (t=801: both bots of two on one point).
+SpreadRules.SLOT_CLEAR = 200
+-- Where a slot that is not walkable goes, in order (lateral: share of its own lateral, or `edge`: one GAP past the
+-- outermost slot of its row on its side (1) or the other side (-1); step: GAPs further back along the lane, toward our
+-- fountain, never toward the enemy). The first that is walkable and SLOT_CLEAR from every slot placed is taken; with
+-- none, the old fallback (shrink=centre, or spot for a back-row slot whose spot behind is not walkable either).
+SpreadRules.SLOT_MOVES = {
+	{ name = "step", lateral = 1, step = 1 },
+	{ name = "half-step", lateral = 0.5, step = 1 },
+	{ name = "half", lateral = 0.5, step = 0 },
+	{ name = "end", edge = 1, step = 0 },
+	{ name = "other-end", edge = -1, step = 0 },
+}
+
+-- Moves the slots of one group whose spot is not walkable (see SLOT_MOVES). entries: list of { id =, sx =, sy = (the
+-- bot's own spot), slot = (Assign / AssignRows: k =, lateral =, back = (nil: 0), row =, dx =, dy =) }; ax, ay: the
+-- lane axis toward the enemy; passable(x, y): whether a point is walkable; fixed: points other slots keep clear of (the
+-- hold-back follower's spot), or nil. Walkable slots stay (shrink=no); the others are placed in row and k order, so
+-- the result depends on the slot layout, not on which bot holds which slot. Sets on each slot: shrink, and dx, dy,
+-- lateral, back when it moved; clear = the distance to the nearest other slot of the group or fixed point (-1: none).
+-- Calls passable once per slot, and at most #SLOT_MOVES + 1 more times for a slot that is not walkable.
+function SpreadRules.PlaceSlots(entries, ax, ay, passable, fixed, gap, clear)
+	gap = gap or SpreadRules.GAP
+	clear = clear or SpreadRules.SLOT_CLEAR
+	local px, py = -ay, ax
+	local placed = {}
+	for _, point in ipairs(fixed or {}) do
+		placed[#placed + 1] = { x = point.x, y = point.y }
+	end
+	local blocked = {}
+	local edges = {}
+	for _, entry in ipairs(entries or {}) do
+		local slot = entry.slot
+		local row = slot.row or "line"
+		edges[row] = math.max(edges[row] or 0, math.abs(slot.lateral or 0))
+		local x, y = entry.sx + slot.dx, entry.sy + slot.dy
+		if passable(x, y) then
+			slot.shrink = "no"
+			placed[#placed + 1] = { x = x, y = y, id = entry.id }
+		else
+			blocked[#blocked + 1] = entry
+		end
+	end
+	table.sort(blocked, function(a, b)
+		local ab, bb = a.slot.back or 0, b.slot.back or 0
+		if ab ~= bb then
+			return ab < bb
+		end
+		if (a.slot.k or 0) ~= (b.slot.k or 0) then
+			return (a.slot.k or 0) < (b.slot.k or 0)
+		end
+		return a.id < b.id
+	end)
+	local clearSq = clear * clear
+	local function IsClear(x, y)
+		for _, point in ipairs(placed) do
+			if (point.x - x) * (point.x - x) + (point.y - y) * (point.y - y) < clearSq then
+				return false
+			end
+		end
+		return true
+	end
+	for _, entry in ipairs(blocked) do
+		local slot = entry.slot
+		local lateral, back = slot.lateral or 0, slot.back or 0
+		local side = lateral < 0 and -1 or 1
+		local edge = edges[slot.row or "line"] or 0
+		local tried = {}
+		local moved = false
+		for _, move in ipairs(SpreadRules.SLOT_MOVES) do
+			local lat = move.edge ~= nil and side * move.edge * (edge + gap) or lateral * move.lateral
+			local behind = back + gap * move.step
+			-- The same point as the slot itself or as an earlier move is not tried again (lateral 0: half = the slot).
+			local key = math.floor(lat + 0.5) .. ":" .. math.floor(behind + 0.5)
+			if not tried[key] and not (lat == lateral and behind == back) then
+				tried[key] = true
+				local dx, dy = px * lat - ax * behind, py * lat - ay * behind
+				local x, y = entry.sx + dx, entry.sy + dy
+				if IsClear(x, y) and passable(x, y) then
+					slot.dx, slot.dy, slot.lateral, slot.back, slot.shrink = dx, dy, lat, behind, move.name
+					placed[#placed + 1] = { x = x, y = y, id = entry.id }
+					moved = true
+					break
+				end
+			end
+		end
+		if not moved then
+			if back > 0 and not passable(entry.sx - ax * back, entry.sy - ay * back) then
+				slot.dx, slot.dy, slot.lateral, slot.back, slot.shrink = 0, 0, 0, 0, "spot"
+			else
+				slot.dx, slot.dy, slot.lateral, slot.shrink = -ax * back, -ay * back, 0, "centre"
+			end
+			placed[#placed + 1] = { x = entry.sx + slot.dx, y = entry.sy + slot.dy, id = entry.id }
+		end
+	end
+	for _, entry in ipairs(entries or {}) do
+		local x, y = entry.sx + entry.slot.dx, entry.sy + entry.slot.dy
+		local best = nil
+		for _, point in ipairs(placed) do
+			if point.id ~= entry.id then
+				local d = Distance(point.x, point.y, x, y)
+				if best == nil or d < best then
+					best = d
+				end
+			end
+		end
+		entry.slot.clear = best or -1
+	end
+end
+
 -- The mean distance between the points of a list ({ x =, y = } each), over every pair; 0 with fewer than two.
 function SpreadRules.MeanSpread(points)
 	local total, pairsCount = 0, 0
@@ -387,7 +506,8 @@ end
 -- largest waiting group's size), follower (the id PickFollower gave for that group), followerDist (its distance behind
 -- the centre, FollowerDist), followerReach (its Reach, nil: none), vsAlive (the held hero is
 -- alive), castAt (when the held hero's listed spell was last reported cast, seen or not, or nil: his other spells and
--- items do not count), fight (an ally at the group was hit by a hero just now).
+-- items do not count), fight (an ally at the group was hit by a hero just now), followerOut (the hold's follower has no
+-- wait in a group of HOLD_MIN_GROUP+ this pass, so it gets no hold-back spot: it left the wait, LEFT_AFTER).
 -- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
 function SpreadRules.HoldStep(hold, s)
 	local now = s.now
@@ -400,6 +520,14 @@ function SpreadRules.HoldStep(hold, s)
 		end
 		if s.fight then
 			return nil, "end", "fight"
+		end
+		if s.followerOut then
+			hold.outSince = hold.outSince or now
+			if now - hold.outSince >= SpreadRules.LEFT_AFTER then
+				return nil, "end", "left"
+			end
+		else
+			hold.outSince = nil
 		end
 		if s.threat ~= nil and s.threat.vs == hold.vs and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP then
 			hold.lastThreat = now

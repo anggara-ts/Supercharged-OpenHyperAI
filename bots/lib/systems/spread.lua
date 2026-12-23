@@ -4,7 +4,8 @@
 -- Cost (maintainer, live game 5037a70: "hopefully won't add too much complexity to drop fps"):
 --   * The work runs once a second per team (Spread.Tick, from MatchTrace.Tick): one Lua state per team
 --     (docs/BOT_API_RUNTIME.md), so the module table is the team's. It reads the five team members (GetTeamMember),
---     at most one IsLocationPassable per slot and two lane points per new wait group; the enemy draft once; per
+--     one IsLocationPassable per slot (up to seven for a slot that is not walkable: SpreadRules.PlaceSlots tries
+--     five other spots and the old fallback) and two lane points per new wait group; the enemy draft once; per
 --     second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell heroes in it, and their spell's state from
 --     enemy_spell_tracker.lua (a table read). No unit list scan.
 --   * When a hold could start: the supports' ability slots (SupportReach), at most every REACH_TTL per bot.
@@ -34,22 +35,26 @@
 --
 -- Logs:
 --   [SHy-SPREAD] t= <hero> formation= source= (customize | default): the formation, once per team at the first pass.
---   [SHy-SPREAD] t= <hero> pack formation= mode= allies430= allies700= closest= spot= slot= wait= : a bot in a push, defend or
---     team-roam mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it is slotted in (-:
---     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old, the bot is within 100 of
---     its goal and another bot of its group is at its own (wait=arrived: none is yet), gap= the distance to the nearest
---     such bot (-1: none).
+--   [SHy-SPREAD] t= <hero> pack formation= mode= allies430= allies700= closest= spot= slot= wait= gap= off= : a bot in a
+--     push, defend or team-roam mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it is
+--     slotted in (-: none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old, the bot is
+--     within 100 of its slot's spot (its own spot plus the slot; off= that distance, -1: no slot) and another bot of its
+--     group is at its own (wait=arrived: none is yet), gap= the distance to the nearest such bot (-1: none).
 --   [SHy-SPREAD] t= <hero> error where=tick err= : the team pass failed (at most every 30s).
---   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= row= (line | front | back) : the bot's slot changed
---     (at most every 3s per bot). k / n are within the row; shrink=half | centre (| spot: a back-row slot whose spot
---     behind is not walkable either stands on the spot).
+--   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= row= (line | front | back) back= clear= : the bot's slot
+--     changed (at most every 3s per bot). k / n are within the row; shrink=no, or where a slot that is not walkable went
+--     (SpreadRules.PlaceSlots): step (back along the lane) | half-step | half | end (past its row's end) | other-end,
+--     else centre (| spot: a back-row slot whose spot behind is not walkable either stands on the spot); back= the
+--     distance behind the spot along the lane, clear= the distance to the nearest other slot of its group or the
+--     follower's spot (-1: none).
 --   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= ult= (ready | unknown) pos= (the follower's
 --     team position) reach= reachBy= (its longest ally spell and that spell, SpreadRules.Reach; -1 / -: none, held at the
 --     usual distance) covers= (yes: dist= is within reach; no: the spell reaches less than radius + COVER_CLEAR, so it
 --     stands just outside) / holdback-end hero=
---     vs= why= (dead | cast | fight | quiet) held= back= maxBack= (the follower's distance behind the group's centre
---     along the lane, at the end and the most seen) spell= (the held hero's last reported cast during the hold, -: none)
---     ult= (its listed spell's state now) dist= (the distance it was sent back)
+--     vs= why= (dead | cast | fight | left: the follower had no hold-back spot for LEFT_AFTER | quiet) held= back= maxBack=
+--     (the follower's distance behind the group's centre along the lane, at the end and the most seen) spell= (the held
+--     hero's last reported cast during the hold, -: none) ult= (its listed spell's state now) dist= (the distance it was
+--     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured)
 --   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee: SpreadRules.FollowerSkip) next= (the
 --     follower picked instead, -: nobody) vs= kind= : the hero the pick passed over, when a hold starts, or every
 --     SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
@@ -460,7 +465,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d",
 				now,
 				name,
 				hold.vs,
@@ -470,7 +475,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				math.floor(hold.maxBack or -1),
 				spell,
 				tostring(extra.ult),
-				math.floor(hold.dist or -1)
+				math.floor(hold.dist or -1),
+				math.floor(hold.minToSpot or -1)
 			)
 		)
 	end
@@ -541,6 +547,21 @@ TickTeam = function(state, now)
 		end
 	end
 	local groupN = biggest ~= nil and #biggest.members or 0
+	-- Whether the running hold's follower gets no hold-back spot this pass (no wait in a group of HOLD_MIN_GROUP+):
+	-- after LEFT_AFTER of it the hold ends why=left (HoldStep).
+	local followerOut = false
+	if state.hold ~= nil then
+		followerOut = true
+		for _, group in ipairs(groups) do
+			if #group.members >= SpreadRules.HOLD_MIN_GROUP then
+				for _, wait in ipairs(group.members) do
+					if wait.id == state.hold.follower then
+						followerOut = false
+					end
+				end
+			end
+		end
+	end
 
 	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
 	if state.hold ~= nil or (now >= SpreadRules.HOLD_AFTER and groupN >= SpreadRules.HOLD_MIN_GROUP) then
@@ -622,6 +643,7 @@ TickTeam = function(state, now)
 			vsAlive = entry == nil or entry.alive,
 			castAt = castAt,
 			fight = biggest ~= nil and FightAt(members, biggest.cx, biggest.cy) or false,
+			followerOut = followerOut,
 		})
 		-- The skip line: when a hold starts with another follower, or (at most every SKIP_LOG_EVERY) when the skip left no
 		-- follower (e.g. at Roshan with Io the only pos 4 / 5 there).
@@ -669,6 +691,7 @@ TickTeam = function(state, now)
 		local cz = byId[group.members[1].id].z
 		local ax, ay = nil, nil
 		local others = {}
+		local fixed = nil
 		for _, wait in ipairs(group.members) do
 			if hold ~= nil and wait.id == hold.follower and #group.members >= SpreadRules.HOLD_MIN_GROUP then
 				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
@@ -679,10 +702,15 @@ TickTeam = function(state, now)
 					back = math.min(SpreadRules.HOLD_MIN, back)
 					gx, gy = group.cx - ax * back, group.cy - ay * back
 				end
+				fixed = { { x = gx, y = gy } }
 				local member = byId[wait.id]
 				local behindNow = (group.cx - member.x) * ax + (group.cy - member.y) * ay
 				hold.back = behindNow
 				hold.maxBack = math.max(hold.maxBack or behindNow, behindNow)
+				-- The closest the follower came to its hold-back spot (holdback-end minToSpot=): a follower that walked
+				-- toward the group from far away reads a large back= without ever standing there.
+				local toSpot = math.sqrt((member.x - gx) ^ 2 + (member.y - gy) ^ 2)
+				hold.minToSpot = math.min(hold.minToSpot or toSpot, toSpot)
 				slots[wait.id] = {
 					kind = group.kind,
 					follower = true,
@@ -714,25 +742,20 @@ TickTeam = function(state, now)
 			else
 				assigned = SpreadRules.Assign(others, group.cx, group.cy, ax, ay)
 			end
-			local px, py = -ay, ax
+			-- A slot that is not walkable moves back along the lane or past its row's end, clear of the other slots and
+			-- the follower's spot (SpreadRules.PlaceSlots; game 242: the old half-across fallback stacked bots).
+			local placing = {}
 			for _, other in ipairs(others) do
 				local slot = assigned[other.id]
-				slot.kind, slot.lane, slot.shrink = group.kind, group.lane, "no"
+				slot.kind, slot.lane = group.kind, group.lane
 				slot.row = slot.row or "line"
-				-- A slot that is not walkable shrinks across the lane only: a back-row slot keeps its distance behind.
-				local backBy = slot.back or 0
-				if not Passable(other.sx + slot.dx, other.sy + slot.dy, cz) then
-					local half = slot.lateral / 2
-					local hx, hy = px * half - ax * backBy, py * half - ay * backBy
-					if Passable(other.sx + hx, other.sy + hy, cz) then
-						slot.dx, slot.dy, slot.lateral, slot.shrink = hx, hy, half, "half"
-					elseif backBy > 0 and not Passable(other.sx - ax * backBy, other.sy - ay * backBy, cz) then
-						slot.dx, slot.dy, slot.lateral, slot.back, slot.shrink = 0, 0, 0, 0, "spot"
-					else
-						slot.dx, slot.dy, slot.lateral, slot.shrink = -ax * backBy, -ay * backBy, 0, "centre"
-					end
-				end
-				slots[other.id] = slot
+				placing[#placing + 1] = { id = other.id, sx = other.sx, sy = other.sy, slot = slot }
+			end
+			SpreadRules.PlaceSlots(placing, ax, ay, function(x, y)
+				return Passable(x, y, cz)
+			end, fixed)
+			for _, entry in ipairs(placing) do
+				slots[entry.id] = entry.slot
 			end
 		end
 	end
@@ -745,6 +768,7 @@ TickTeam = function(state, now)
 			and old.n == slot.n
 			and old.follower == slot.follower
 			and old.row == slot.row
+			and old.shrink == slot.shrink
 		then
 			slot.since = old.since
 		else
@@ -755,7 +779,7 @@ TickTeam = function(state, now)
 				pcall(
 					print,
 					string.format(
-						"[SHy-SPREAD] t=%.0f %s slot kind=%s lane=%s k=%d n=%d lateral=%d shrink=%s row=%s",
+						"[SHy-SPREAD] t=%.0f %s slot kind=%s lane=%s k=%d n=%d lateral=%d shrink=%s row=%s back=%d clear=%d",
 						now,
 						ShortName(member.unit),
 						tostring(slot.kind),
@@ -764,7 +788,9 @@ TickTeam = function(state, now)
 						slot.n,
 						math.floor(slot.lateral),
 						tostring(slot.shrink),
-						tostring(slot.row)
+						tostring(slot.row),
+						math.floor(slot.back or 0),
+						math.floor(slot.clear or -1)
 					)
 				)
 			end
@@ -775,15 +801,24 @@ TickTeam = function(state, now)
 	end
 	state.slots = slots
 
-	-- The pack lines. A waiting bot has arrived within ARRIVE of the goal it was last sent to; gap= is its distance to
-	-- the nearest bot of its wait group that has arrived too (-1: none).
-	local groupOf, arrived = {}, {}
+	-- The pack lines. A waiting bot with a slot has arrived within ARRIVE of its slot's spot (its own spot plus the
+	-- slot; off= is that distance), one without a slot within ARRIVE of the goal it was last sent to; gap= is its
+	-- distance to the nearest bot of its wait group that has arrived too (-1: none). Game 242 t=1231: a lane-hold step
+	-- walks to a route point, so Techies read settled 128 from Primal Beast while 1650 behind the spot.
+	local groupOf, arrived, offOf = {}, {}, {}
 	for _, group in ipairs(groups) do
 		for _, wait in ipairs(group.members) do
 			groupOf[wait.id] = group
 			local member = byId[wait.id]
-			arrived[wait.id] = wait.gx ~= nil
-				and (member.x - wait.gx) ^ 2 + (member.y - wait.gy) ^ 2 <= Spread.ARRIVE * Spread.ARRIVE
+			local slot = slots[wait.id]
+			if slot ~= nil then
+				local ox, oy = wait.sx + slot.dx, wait.sy + slot.dy
+				offOf[wait.id] = math.sqrt((member.x - ox) ^ 2 + (member.y - oy) ^ 2)
+				arrived[wait.id] = offOf[wait.id] <= Spread.ARRIVE
+			else
+				arrived[wait.id] = wait.gx ~= nil
+					and (member.x - wait.gx) ^ 2 + (member.y - wait.gy) ^ 2 <= Spread.ARRIVE * Spread.ARRIVE
+			end
 		end
 	end
 	local function Gap(id)
@@ -828,7 +863,7 @@ TickTeam = function(state, now)
 					pcall(
 						print,
 						string.format(
-							"[SHy-SPREAD] t=%.0f %s pack formation=%s mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s gap=%d",
+							"[SHy-SPREAD] t=%.0f %s pack formation=%s mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s gap=%d off=%d",
 							now,
 							ShortName(member.unit),
 							tostring(Spread.Formation),
@@ -839,7 +874,8 @@ TickTeam = function(state, now)
 							slot ~= nil and tostring(slot.kind) or "-",
 							slot == nil and "-" or slot.follower and "back" or (slot.k .. "/" .. slot.n),
 							waitText,
-							math.floor(gap)
+							math.floor(gap),
+							math.floor(offOf[member.id] or -1)
 						)
 					)
 				end
