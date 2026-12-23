@@ -98,6 +98,88 @@ T.test("tp hold: a tower farther out than the held target is skipped", function(
 	T.eq(tried, "t2:0/0")
 end)
 
+T.test("tp hold: an outnumbered lane front is FountainSafeHold's front rule", function()
+	local R = rules()
+	T.eq(R.FrontOutnumbered(5, 0), true, "5 against 0")
+	T.eq(R.FrontOutnumbered(3, 1), true, "3 against 1")
+	T.eq(R.FrontOutnumbered(3, 2), false, "3 against 2")
+	T.eq(R.FrontOutnumbered(5, 3), true, "5 against 3")
+	T.eq(R.FrontOutnumbered(5, 4), false, "5 against 4")
+	T.eq(R.FrontOutnumbered(2, 0), false, "2 at the front")
+	T.eq(R.FrontOutnumbered(nil, nil), false, "no count")
+	local front = { x = 6696, y = -2021, enemies = 5, allies = 0 }
+	T.eq(R.FrontSkip(6323, -1542, front), true, "a landing about 600 from it")
+	T.eq(R.FrontSkip(6460, 1080, front), false, "a landing about 3100 from it")
+	T.eq(R.FrontSkip(6323, -1542, { x = 6696, y = -2021, enemies = 3, allies = 2 }), false, "3 against 2: kept")
+	T.eq(R.FrontSkip(6323, -1542, nil), false, "no front: the old rule")
+end)
+
+-- Game 238 16:54 (t=1014): Keeper of the Light (Dire), sent from the fountain by the defend forecast, was held
+-- lone-into-5 at the bottom T1 (6269,-2240, 14% HP), then re-aimed 700 behind the same T1 (the log's 6323,-1542, "t1:0/0
+-- why=clear"). Our lane front at -500 was 6696,-2021 with frontEnemies=5 frontAllies=0; Radiant heroes stood about
+-- 1000 from it toward the tower (Io 6351,-2982, Techies 6463,-3228; the other three placed nearby, more than 1200 from
+-- the landing as the log's t1:0/0 says). The T1 fell at t=1016, she died 0 v 5 at t=1022. The Dire fountain and the T2
+-- / T3 positions are approximate (the T2 from the log's landing 6461,1081 behind it).
+local FOUNTAIN_DIRE = { x = 6937, y = 6400 }
+local RADIANT_1014 = { { 6351, -2982 }, { 6463, -3228 }, { 6200, -2850 }, { 6400, -2800 }, { 6550, -2900 } }
+local FRONT_1014 = { x = 6696, y = -2021, enemies = 5, allies = 0 }
+
+T.test("tp hold: game 238 16:54 skips the T1 next to an outnumbered front, the T2 next", function()
+	local R = rules()
+	local towers =
+		{ { tier = 1, x = 6269, y = -2240 }, { tier = 2, x = 6420, y = 380 }, { tier = 3, x = 6260, y = 3000 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN_DIRE, 9000, counter(RADIANT_1014))
+	T.eq(pick.tier, 1, "without the front: the old aim behind the T1 (the bug)")
+	T.eq(tried, "t1:0/0")
+	T.ok(math.abs(pick.landX - 6323) < 5 and math.abs(pick.landY + 1542) < 5, "the log's landing")
+	local skipped
+	pick, tried, skipped = R.PickAim(towers, FOUNTAIN_DIRE, 9000, counter(RADIANT_1014), FRONT_1014)
+	T.eq(pick.tier, 2, "the T2")
+	T.eq(pick.why, "clear")
+	T.eq(tried, "t1:front5/0,t2:0/0")
+	T.eq(#skipped, 1)
+	T.eq(skipped[1], 1, "the T1 skipped for the front")
+	-- Only the T1 alive: hold (no TP).
+	pick, tried, skipped = R.PickAim({ towers[1] }, FOUNTAIN_DIRE, 9000, counter(RADIANT_1014), FRONT_1014)
+	T.eq(pick, nil, "the T1 alone: hold")
+	T.eq(tried, "t1:front5/0")
+	T.eq(skipped[1], 1)
+	-- The T3 next to an outnumbered front: no T3 fallback either.
+	local frontAtT3 = { x = 6300, y = 2500, enemies = 5, allies = 0 }
+	pick, tried, skipped = R.PickAim({ towers[3] }, FOUNTAIN_DIRE, 9000, counter({}), frontAtT3)
+	T.eq(pick, nil, "the T3 next to the front: hold")
+	T.eq(#skipped, 1)
+	T.eq(skipped[1], 3)
+	-- 4 of ours there or teleporting there against 5 is not outnumbered: the T1 is kept.
+	pick =
+		R.PickAim(towers, FOUNTAIN_DIRE, 9000, counter(RADIANT_1014), { x = 6696, y = -2021, enemies = 5, allies = 4 })
+	T.eq(pick.tier, 1, "4 of ours at the front: the T1")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "tp-aim-skip why=front-outnumbered", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "TpHoldRules.FRONT_OFFSET", 1, true) ~= nil, "the wrapper measures the front")
+end)
+
+T.test("tp hold: game 098 19:30 keeps the T2 with the front counted", function()
+	local R = rules()
+	-- The log's ourFront (offset 0) was -370,-6392; the -500 front is about 500 farther toward our base on this
+	-- straight stretch (estimated). About 2 Dire were within 1600 of it: not outnumbered.
+	local frontX, frontY = -870, -6392
+	local frontEnemies = counter(DIRE_1930)(frontX, frontY, R.FRONT_RADIUS)
+	T.eq(frontEnemies, 2, "2 Dire within 1600 of the -500 front")
+	local towers = { { tier = 3, x = -3951, y = -6100 }, { tier = 2, x = -250, y = -6050 } }
+	local pick, tried, skipped = R.PickAim(
+		towers,
+		FOUNTAIN,
+		8000,
+		counter(DIRE_1930),
+		{ x = frontX, y = frontY, enemies = frontEnemies, allies = 0 }
+	)
+	T.eq(pick.tier, 2, "the T2")
+	T.eq(pick.why, "clear")
+	T.eq(tried, "t2:0/0")
+	T.eq(#skipped, 0)
+end)
+
 T.test("tp hold: a sticky hold renews while still lone (game 100, t=2537 Spirit Breaker)", function()
 	local R = rules()
 	-- Set at t=2534 until 2537. A count at 2536.5 that is still lone renews it to 2539.5.

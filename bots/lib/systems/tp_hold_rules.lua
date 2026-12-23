@@ -49,7 +49,38 @@ function TpHoldRules.FountainSafeHold(enemies, allies, frontEnemies, frontAllies
 	if (enemies or 0) >= 2 and (allies or 0) < (enemies or 0) then
 		return true
 	end
+	return TpHoldRules.FrontOutnumbered(frontEnemies, frontAllies)
+end
+
+-- Our lane front is outnumbered (FountainSafeHold's front rule): 3+ enemy heroes there and our heroes fewer than them
+-- minus one.
+function TpHoldRules.FrontOutnumbered(frontEnemies, frontAllies)
 	return (frontEnemies or 0) >= 3 and (frontAllies or 0) < (frontEnemies or 0) - 1
+end
+
+-- A held defend TP's landing next to an outnumbered lane front is not taken (#317, game 238 16:54, t=1014): Keeper of
+-- the Light, sent by the defend forecast from the fountain, was held lone-into-5 at the Dire bottom T1 (6269,-2240,
+-- 14% HP). PickAim then re-aimed her 700 behind the same T1 (6323,-1542, 86 from the held spot): no enemy hero was
+-- within 1200 of it, but all 5 Radiant heroes stood within 1600 of our lane front (6696,-2021, about 600 from the
+-- landing; the fountain TP had just read fountain-tp-safe hold frontEnemies=5 frontAllies=0). The T1 fell at t=1016
+-- and she died 0 v 5 at t=1022.
+-- The front is measured as the fountain TP measures it: GetLaneFrontLocation(our team, lane, FRONT_OFFSET), enemy
+-- heroes last seen within FRONT_RADIUS in the last LAST_SEEN_AGE seconds, ours there or teleporting there. A landing
+-- within FRONT_NEAR of it is skipped (a choice: inside the circle those heroes were counted in). Game 098 t=1170
+-- (Lina, behind the bot T2) keeps its landing: about 2 Dire within 1600 of that front, not outnumbered.
+-- front: { x =, y =, enemies =, allies = } or nil (nil: never skips).
+TpHoldRules.FRONT_OFFSET = -500
+TpHoldRules.FRONT_RADIUS = 1600
+TpHoldRules.FRONT_NEAR = 1600
+function TpHoldRules.FrontSkip(landX, landY, front)
+	if front == nil or front.x == nil or front.y == nil then
+		return false
+	end
+	if not TpHoldRules.FrontOutnumbered(front.enemies, front.allies) then
+		return false
+	end
+	local dx, dy = landX - front.x, landY - front.y
+	return dx * dx + dy * dy <= TpHoldRules.FRONT_NEAR * TpHoldRules.FRONT_NEAR
 end
 
 -- Enemy heroes count at a TP landing when last seen within this many seconds (#328, game 101 t=1744: Spirit
@@ -76,8 +107,10 @@ end
 -- towers: { tier =, x =, y = } for the lane's alive towers (any order; tiers above 3 are ignored).
 -- fountain: { x =, y = }. targetToFountain: the held target's distance to our fountain (towers more than 500
 -- farther out than the target are skipped). count(x, y, radius) -> enemies, allies (allies not counting the bot).
+-- front (optional, TpHoldRules.FrontSkip): a landing next to an outnumbered lane front is skipped ("t1:front5/0" in
+-- the summary), the T3 fallback too; nil keeps the old rule.
 -- Returns pick { tier =, x =, y =, landX =, landY =, enemies =, allies =, why = "clear"|"covered"|"t3-fallback" }
--- or nil, and a "t2:0/0,t3:1/0" summary of what was tried (enemies/allies).
+-- or nil, a "t2:0/0,t3:1/0" summary of what was tried (enemies/allies), and the list of tiers skipped for the front.
 TpHoldRules.AIM_BACK = 700
 TpHoldRules.AIM_RADIUS = 1200
 -- Barracks landings: TP channel 3.0 s; a hero moves about 300-350/s, so ~1000 during the channel plus the 1200 landing check.
@@ -94,7 +127,7 @@ function TpHoldRules.Behind(tower, fountain, back)
 	return tower.x + dx / len * back, tower.y + dy / len * back
 end
 
-function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
+function TpHoldRules.PickAim(towers, fountain, targetToFountain, count, front)
 	local list = {}
 	for _, tower in ipairs(towers or {}) do
 		if (tower.tier or 9) <= 3 then
@@ -105,6 +138,7 @@ function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
 		return a.tier < b.tier
 	end)
 	local tried = {}
+	local skipped = {}
 	local tier3 = nil
 	for _, tower in ipairs(list) do
 		if tower.tier == 3 then
@@ -112,8 +146,12 @@ function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
 		end
 		local tdx, tdy = fountain.x - tower.x, fountain.y - tower.y
 		local toFountain = math.sqrt(tdx * tdx + tdy * tdy)
-		if targetToFountain == nil or toFountain <= targetToFountain + 500 then
-			local landX, landY = TpHoldRules.Behind(tower, fountain, TpHoldRules.AIM_BACK)
+		local inReach = targetToFountain == nil or toFountain <= targetToFountain + 500
+		local landX, landY = TpHoldRules.Behind(tower, fountain, TpHoldRules.AIM_BACK)
+		if inReach and TpHoldRules.FrontSkip(landX, landY, front) then
+			tried[#tried + 1] = string.format("t%d:front%d/%d", tower.tier, front.enemies or 0, front.allies or 0)
+			skipped[#skipped + 1] = tower.tier
+		elseif inReach then
 			local enemies, allies = count(landX, landY, TpHoldRules.AIM_RADIUS)
 			enemies, allies = enemies or 0, allies or 0
 			tried[#tried + 1] = string.format("t%d:%d/%d", tower.tier, enemies, allies)
@@ -128,15 +166,21 @@ function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
 					allies = allies,
 					why = enemies == 0 and "clear" or "covered",
 				},
-					table.concat(tried, ",")
+					table.concat(tried, ","),
+					skipped
 			end
 		end
 	end
 	if tier3 ~= nil then
 		local enemies, allies = count(tier3.x, tier3.y, TpHoldRules.FALLBACK_RADIUS)
 		enemies, allies = enemies or 0, allies or 0
-		if enemies < 3 then
-			local landX, landY = TpHoldRules.Behind(tier3, fountain, TpHoldRules.FALLBACK_BACK)
+		local landX, landY = TpHoldRules.Behind(tier3, fountain, TpHoldRules.FALLBACK_BACK)
+		-- A T3 skipped for the front (or whose fallback landing is next to it) is not taken here either.
+		local frontSkipped = skipped[#skipped] == 3 or TpHoldRules.FrontSkip(landX, landY, front)
+		if frontSkipped and skipped[#skipped] ~= 3 then
+			skipped[#skipped + 1] = 3
+		end
+		if enemies < 3 and not frontSkipped then
 			return {
 				tier = 3,
 				x = tier3.x,
@@ -147,10 +191,11 @@ function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
 				allies = allies,
 				why = "t3-fallback",
 			},
-				table.concat(tried, ",")
+				table.concat(tried, ","),
+				skipped
 		end
 	end
-	return nil, table.concat(tried, ",")
+	return nil, table.concat(tried, ","), skipped
 end
 
 -- Every defend TP lands behind the defended tower (#328, maintainer decision, game 101: "always TP behind tower when

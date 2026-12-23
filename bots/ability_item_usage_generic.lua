@@ -8712,7 +8712,35 @@ do
 			local enemyFront = laneIds[defendLane] ~= nil
 					and GetLaneFrontLocation(GetOpposingTeam(), laneIds[defendLane], 0)
 				or target
-			local pick, tried = TpHoldRules.PickAim(
+			-- #317, game 238 t=1014 (Keeper of the Light): a landing next to our outnumbered lane front is skipped, as the
+			-- fountain TP judges that front (TpHoldRules.FrontSkip); logs [SHy-TP] tp-aim-skip why=front-outnumbered.
+			local front = nil
+			local frontLoc = laneIds[defendLane] ~= nil
+				and GetLaneFrontLocation(team, laneIds[defendLane], TpHoldRules.FRONT_OFFSET)
+			if frontLoc then
+				local frontAllies = 0
+				for _, ally in ipairs(Fu.GetAlliesNearLoc(frontLoc, TpHoldRules.FRONT_RADIUS)) do
+					if ally ~= bot then
+						frontAllies = frontAllies + 1
+					end
+				end
+				for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(frontLoc, TpHoldRules.FRONT_RADIUS)) do
+					if playerId ~= bot:GetPlayerID() then
+						frontAllies = frontAllies + 1
+					end
+				end
+				front = {
+					x = frontLoc.x,
+					y = frontLoc.y,
+					enemies = #Fu.GetLastSeenEnemiesNearLoc(
+						frontLoc,
+						TpHoldRules.FRONT_RADIUS,
+						TpHoldRules.LAST_SEEN_AGE
+					),
+					allies = frontAllies,
+				}
+			end
+			local pick, tried, frontSkipped = TpHoldRules.PickAim(
 				towers,
 				{ x = fountainLoc.x, y = fountainLoc.y },
 				Fu.GetLocationToLocationDistance(enemyFront, fountainLoc),
@@ -8725,8 +8753,27 @@ do
 						end
 					end
 					return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, TpHoldRules.LAST_SEEN_AGE), alliesThere
-				end
+				end,
+				front
 			)
+			if frontSkipped ~= nil and #frontSkipped > 0 and DotaTime() >= (bot._tpAimSkipLogAt or -999) then
+				bot._tpAimSkipLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-aim-skip why=front-outnumbered lane=%s tier=%s front=%.0f,%.0f frontEnemies=%d frontAllies=%d pick=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						defendLane,
+						table.concat(frontSkipped, ","),
+						front.x,
+						front.y,
+						front.enemies,
+						front.allies,
+						pick and ("t" .. pick.tier) or "hold"
+					)
+				)
+			end
 			if DotaTime() >= (bot._tpAimLogAt or -999) then
 				bot._tpAimLogAt = DotaTime() + 3
 				pcall(
