@@ -1352,7 +1352,7 @@ function Usage.SetReplyHumanTime(chatEvent)
 end
 -- [SHy-BUYBACK]: every buyback with its reason, and a support's skipped one (once per 10s).
 -- Buyback helpers share one chunk local (the 200-local limit).
-local Buyback = {}
+local Buyback = { LastStand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules") }
 function Buyback.BuybackLog(what, why, ancientHp, remaining)
 	pcall(
 		print,
@@ -1572,7 +1572,7 @@ local function ConsiderBuyback()
 	end
 	Usage.SetTalkMessage()
 	Usage.AnswerAboutRequest()
-	if bot:GetLevel() <= 15 or bot:HasModifier("modifier_arc_warden_tempest_double") or not Fu.Role.ShouldBuyBack() then
+	if bot:HasModifier("modifier_arc_warden_tempest_double") or not Fu.Role.ShouldBuyBack() then
 		return
 	end
 	if bot:IsAlive() and deathTime ~= 0 then
@@ -1593,6 +1593,23 @@ local function ConsiderBuyback()
 	local respawnTime = bot:GetRespawnTime()
 	local remainingRespawnTime = Usage.GetRemainingRespawnTime()
 	local ancientHp = ancient ~= nil and Fu.GetHP(ancient) or 1
+	-- The last stand (#294, maintainer 2026-12-23: "always buyback"): enemy heroes at our Ancient or its T4s, seen or
+	-- last seen within 5s, and a buyback that saves more than a few seconds: any level, any position. The rules below
+	-- keep a dead bot out at level 15 or lower, with fewer enemies at the base than our alive heroes, or as a support
+	-- while the Ancient is above 80%.
+	if
+		ancient ~= nil
+		and Buyback.LastStand.AncientBuyback(
+			#Fu.GetLastSeenEnemiesNearLoc(ancient:GetLocation(), Buyback.LastStand.BUYBACK_RADIUS),
+			remainingRespawnTime
+		)
+	then
+		Buyback.BuybackNow("ancient-stand", ancientHp, remainingRespawnTime)
+		return
+	end
+	if bot:GetLevel() <= 15 then
+		return
+	end
 	-- Game 037: this compared the Ancient's absolute HP with 0.8 and a table with 0, so it never fired.
 	-- Fu.GetEnemiesAroundLoc returns a threat score, not a count.
 	if ancient ~= nil and ancientHp < 0.8 then
