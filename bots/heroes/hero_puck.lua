@@ -3643,9 +3643,11 @@ end
 -- An unseen hero is read only through GetHeroLastSeenInfo and IsHeroAlive (no call on his handle); his velocity is
 -- kept from the thinks he is in our hero list.
 -- [SHy-PUCK] jaunt why=fog-chase target= hpAtOrb= lastSeen= orbDist= herDist= gain= enemies= allies= hp=: the Jaunt.
--- [SHy-PUCK] jaunt-chase-skip why= target= ... end=: once per chase Orb with no fog-chase Jaunt, the last gate that
---   held it (EscapeRules.FogChaseJaunt's why, jaunt-down, no-seen) and how the Orb ended (gone | dead | timeout |
---   recast | jaunt-other).
+-- [SHy-PUCK] jaunt-chase-skip why= target= ... end=: once per chase Orb that flew with no fog-chase Jaunt. why= and
+--   the numbers are from the Orb's closest pass (the read with the smallest orbDist= that was not "closing"; the Orb
+--   flies on past him, so the last read would always say far): EscapeRules.FogChaseJaunt's why, jaunt-down or
+--   no-seen. end= is how the Orb ended (gone | dead | timeout | recast | jaunt-other). An Orb never seen in flight (a
+--   re-order in the cast point, a cast that never went out) prints nothing.
 function X.OrbChaseStage(hero)
 	return {
 		pid = hero:GetPlayerID(),
@@ -3654,6 +3656,7 @@ function X.OrbChaseStage(hero)
 	}
 end
 function X.StartOrbChase(stage)
+	-- A chase whose Orb was never seen in flight is replaced silently (FinishOrbChase prints nothing for it).
 	if X.orbChase ~= nil then
 		X.FinishOrbChase("recast")
 	end
@@ -3665,22 +3668,23 @@ end
 function X.FinishOrbChase(how)
 	local chase = X.orbChase
 	X.orbChase = nil
-	if chase == nil or chase.jaunted then
+	if chase == nil or chase.jaunted or not chase.orbSeen then
 		return
 	end
+	local read = chase.best or chase.last or {}
 	pcall(
 		print,
 		string.format(
 			"[SHy-PUCK] t=%.0f puck jaunt-chase-skip why=%s target=%s hpAtOrb=%.2f lastSeen=%s orbDist=%s herDist=%s enemies=%s allies=%s hp=%.2f end=%s",
 			DotaTime(),
-			tostring(chase.why),
+			tostring(read.why or chase.why),
 			chase.name or "?",
 			chase.hp or -1,
-			chase.sinceSeen ~= nil and string.format("%.1f", chase.sinceSeen) or "-",
-			chase.orbToSpot ~= nil and string.format("%d", chase.orbToSpot) or "-",
-			chase.herToSpot ~= nil and string.format("%d", chase.herToSpot) or "-",
-			chase.enemies ~= nil and tostring(chase.enemies) or "-",
-			chase.allies ~= nil and tostring(chase.allies) or "-",
+			read.sinceSeen ~= nil and string.format("%.2f", read.sinceSeen) or "-",
+			read.orbToSpot ~= nil and string.format("%d", read.orbToSpot) or "-",
+			read.herToSpot ~= nil and string.format("%d", read.herToSpot) or "-",
+			read.enemies ~= nil and tostring(read.enemies) or "-",
+			read.allies ~= nil and tostring(read.allies) or "-",
 			Fu.GetHP(bot),
 			how
 		)
@@ -3754,7 +3758,7 @@ function X.FogChaseJaunt(castable)
 	local ok, why = EscapeRules.FogChaseJaunt({
 		sinceSeen = seen.time_since_seen,
 		orbToSpot = orbToSpot,
-		prevOrbToSpot = chase.orbToSpot,
+		prevOrbToSpot = chase.last ~= nil and chase.last.orbToSpot or nil,
 		herToSpot = herToSpot,
 		land = bot:GetAttackRange() * 1.15,
 		ending = flight ~= nil and now - chase.at >= flight - 0.25,
@@ -3765,12 +3769,23 @@ function X.FogChaseJaunt(castable)
 		escaping = isRetreating == true or escapeShift,
 		saveEscape = X.SaveOneEscapeNow(),
 	})
-	chase.sinceSeen, chase.orbToSpot, chase.herToSpot = seen.time_since_seen, orbToSpot, herToSpot
-	chase.enemies, chase.allies = enemies, allies
 	if ok and not castable then
 		ok, why = false, "jaunt-down"
 	end
 	chase.why = why
+	local read = {
+		why = why,
+		sinceSeen = seen.time_since_seen,
+		orbToSpot = orbToSpot,
+		herToSpot = herToSpot,
+		enemies = enemies,
+		allies = allies,
+	}
+	chase.last = read
+	-- The skip line reports the closest pass, where the gate decided (a "closing" read only waited for it).
+	if why ~= "closing" and (chase.best == nil or orbToSpot < chase.best.orbToSpot) then
+		chase.best = read
+	end
 	if not ok then
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -3778,7 +3793,7 @@ function X.FogChaseJaunt(castable)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f puck jaunt why=fog-chase target=%s hpAtOrb=%.2f lastSeen=%.1f orbDist=%d herDist=%d gain=%d enemies=%d allies=%d hp=%.2f",
+			"[SHy-PUCK] t=%.0f puck jaunt why=fog-chase target=%s hpAtOrb=%.2f lastSeen=%.2f orbDist=%d herDist=%d gain=%d enemies=%d allies=%d hp=%.2f",
 			now,
 			chase.name or "?",
 			chase.hp or -1,
