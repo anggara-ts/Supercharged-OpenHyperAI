@@ -10,6 +10,7 @@ local OrbPath = require(GetScriptDirectory() .. "/lib/systems/orb_path_rules")
 local OrbLastHit = require(GetScriptDirectory() .. "/lib/systems/orb_lasthit_rules")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
+local KiteRules = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -2518,6 +2519,10 @@ function X.SkillsComplement()
 		-- The last-hit Orb aims far along its line (OrbLastHit.AIM_DIST): the probe's lines since then say the Orb
 		-- strays less the farther it is aimed.
 		X.NoteOrbCast(illusoryOrbLocation, X.orbWhy)
+		if (X.orbWhy == "kill" or X.orbWhy == "chase") and X.orbChaseStage ~= nil then
+			pcall(X.StartOrbChase, X.orbChaseStage)
+		end
+		X.orbChaseStage = nil
 		if X.orbWhy == "lasthit" then
 			X.NoteOrbLastHit()
 			-- The cast hold through the cast point (0.1, game files) + 0.15: the per-frame last-hit timing
@@ -2534,6 +2539,10 @@ function X.SkillsComplement()
 	end
 	etherealJauntDesire = X.ConsiderEtherealJaunt()
 	if etherealJauntDesire > 0 then
+		-- A Jaunt from another rule ends the chase Orb too (the fog-chase Jaunt has ended it already).
+		if X.orbChase ~= nil then
+			pcall(X.FinishOrbChase, "jaunt-other")
+		end
 		bot:Action_UseAbility(etherealJauntAbility)
 		return
 	end
@@ -2956,6 +2965,8 @@ function X.ConsiderIllusoryOrbRaw()
 	local damage = illusoryOrbAbility:GetSpecialValueInt("damage")
 	botTarget = Fu.GetProperTarget(bot)
 	X.orbWhy = "other"
+	-- The hero a kill or chase Orb goes at; kept as the chase (X.StartOrbChase) only when the Orb is really cast.
+	X.orbChaseStage = nil
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	for _, enemyHero in pairs(nearbyEnemies) do
 		if
@@ -2968,6 +2979,8 @@ function X.ConsiderIllusoryOrbRaw()
 			and not enemyHero:HasModifier("modifier_oracle_false_promise_timer")
 			and not enemyHero:HasModifier("modifier_templar_assassin_refraction_absorb")
 		then
+			X.orbWhy = "kill"
+			X.orbChaseStage = X.OrbChaseStage(enemyHero)
 			return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
 		end
 	end
@@ -2987,6 +3000,10 @@ function X.ConsiderIllusoryOrbRaw()
 		then
 			local targetAllies = Fu.GetNearbyHeroes(botTarget, 1000, false, BOT_MODE_NONE)
 			if nearbyAllies ~= nil and targetAllies ~= nil and #nearbyAllies >= #targetAllies then
+				X.orbWhy = "chase"
+				if Fu.IsValidHero(botTarget) then
+					X.orbChaseStage = X.OrbChaseStage(botTarget)
+				end
 				return BOT_ACTION_DESIRE_HIGH, botTarget:GetExtrapolatedLocation(castPoint)
 			end
 		end
@@ -3541,7 +3558,15 @@ function X.PhaseWantKept()
 	)
 end
 function X.ConsiderEtherealJaunt()
-	if not etherealJauntAbility:IsFullyCastable() then
+	-- The chase Orb is read even when the Jaunt is down, so its skip line names that too.
+	local castable = etherealJauntAbility:IsFullyCastable()
+	local okFog, fogDesire = pcall(X.FogChaseJaunt, castable)
+	if not okFog then
+		X.LogStepError("FogChaseJaunt", fogDesire)
+	elseif castable and fogDesire > 0 then
+		return fogDesire
+	end
+	if not castable then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local attackRange = bot:GetAttackRange()
@@ -3609,6 +3634,165 @@ function X.ConsiderEtherealJaunt()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- The chase Orb (#36; maintainer, 2026-12-23: "jaunt if the chased enemy visible in the last few seconds, same rule
+-- with chasing hero into the fog. with risk of team kiting luring puck"). A kill or chase Orb remembers its hero by
+-- player ID; while it flies she Jaunts to it when he went into the fog and the Orb passes where he is
+-- (EscapeRules.FogChaseJaunt). Live game 236, 14:00: an Orb at Keeper of the Light (11% HP), Keeper into the fog, no
+-- Jaunt (the old chase Jaunt needs the attack mode and the target in sight), Keeper lived.
+-- An unseen hero is read only through GetHeroLastSeenInfo and IsHeroAlive (no call on his handle); his velocity is
+-- kept from the thinks he is in our hero list.
+-- [SHy-PUCK] jaunt why=fog-chase target= hpAtOrb= lastSeen= orbDist= herDist= gain= enemies= allies= hp=: the Jaunt.
+-- [SHy-PUCK] jaunt-chase-skip why= target= ... end=: once per chase Orb with no fog-chase Jaunt, the last gate that
+--   held it (EscapeRules.FogChaseJaunt's why, jaunt-down, no-seen) and how the Orb ended (gone | dead | timeout |
+--   recast | jaunt-other).
+function X.OrbChaseStage(hero)
+	return {
+		pid = hero:GetPlayerID(),
+		name = (string.gsub(hero:GetUnitName(), "npc_dota_hero_", "")),
+		hp = Fu.GetHP(hero),
+	}
+end
+function X.StartOrbChase(stage)
+	if X.orbChase ~= nil then
+		X.FinishOrbChase("recast")
+	end
+	stage.at = DotaTime()
+	stage.why = "wait"
+	stage.orbSeen = false
+	X.orbChase = stage
+end
+function X.FinishOrbChase(how)
+	local chase = X.orbChase
+	X.orbChase = nil
+	if chase == nil or chase.jaunted then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck jaunt-chase-skip why=%s target=%s hpAtOrb=%.2f lastSeen=%s orbDist=%s herDist=%s enemies=%s allies=%s hp=%.2f end=%s",
+			DotaTime(),
+			tostring(chase.why),
+			chase.name or "?",
+			chase.hp or -1,
+			chase.sinceSeen ~= nil and string.format("%.1f", chase.sinceSeen) or "-",
+			chase.orbToSpot ~= nil and string.format("%d", chase.orbToSpot) or "-",
+			chase.herToSpot ~= nil and string.format("%d", chase.herToSpot) or "-",
+			chase.enemies ~= nil and tostring(chase.enemies) or "-",
+			chase.allies ~= nil and tostring(chase.allies) or "-",
+			Fu.GetHP(bot),
+			how
+		)
+	)
+end
+-- The chased hero when he is in our hero list (in sight), by player ID; nil otherwise.
+function X.ChasedInSight(pid)
+	for _, enemyHero in pairs(Fu.GetRealEnemyHeroes()) do
+		if enemyHero:GetPlayerID() == pid then
+			return enemyHero
+		end
+	end
+	return nil
+end
+function X.FogChaseJaunt(castable)
+	local chase = X.orbChase
+	if chase == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local now = DotaTime()
+	if not IsHeroAlive(chase.pid) then
+		X.FinishOrbChase("dead")
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local orbAt = X.OwnOrbLocation()
+	if orbAt == nil then
+		-- Not launched yet (cast point) or gone; an order that never launched gives up after a second.
+		if chase.orbSeen or now - chase.at > 1 then
+			X.FinishOrbChase("gone")
+		end
+		return BOT_ACTION_DESIRE_NONE
+	end
+	chase.orbSeen = true
+	if now - chase.at > 4 then
+		X.FinishOrbChase("timeout")
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local inSight = X.ChasedInSight(chase.pid)
+	if inSight ~= nil then
+		local velocity = inSight:GetVelocity()
+		if velocity ~= nil then
+			chase.vx, chase.vy = velocity.x, velocity.y
+		end
+	end
+	local info = GetHeroLastSeenInfo(chase.pid)
+	local seen = info ~= nil and info[1] or nil
+	if seen == nil or seen.location == nil or seen.time_since_seen == nil then
+		chase.why = "no-seen"
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local sx, sy = EscapeRules.FogChaseSpot(seen.location.x, seen.location.y, chase.vx, chase.vy, seen.time_since_seen)
+	local spot = Vector(sx, sy, orbAt.z or 0)
+	local orbToSpot = Fu.GetLocationToLocationDistance(orbAt, spot)
+	local herToSpot = GetUnitToLocationDistance(bot, spot)
+	-- The lure checks at the landing spot: the chase step's numbers (KiteRules, #72), the target counted; enemies out
+	-- of sight count by their last-seen spot (the attack mode's follow gate does the same).
+	local groupRadius = KiteRules.CHASE_GROUP_RADIUS
+	local enemies = math.max(
+		1,
+		#Fu.GetEnemiesNearLoc(orbAt, groupRadius),
+		#(Fu.GetLastSeenEnemiesNearLoc(orbAt, groupRadius) or {})
+	)
+	local allies = 1
+	for _, ally in pairs(Fu.GetAlliesNearLoc(orbAt, KiteRules.CHASE_ALLY_RADIUS)) do
+		if ally ~= bot then
+			allies = allies + 1
+		end
+	end
+	local flight = X.OrbFlightTime()
+	local escapeShift = bot:HasModifier("modifier_puck_phase_shift") and bot._phaseCastEscape == true
+	local ok, why = EscapeRules.FogChaseJaunt({
+		sinceSeen = seen.time_since_seen,
+		orbToSpot = orbToSpot,
+		prevOrbToSpot = chase.orbToSpot,
+		herToSpot = herToSpot,
+		land = bot:GetAttackRange() * 1.15,
+		ending = flight ~= nil and now - chase.at >= flight - 0.25,
+		hp = Fu.GetHP(bot),
+		outnumbered = KiteRules.ChaseOutnumbered(enemies, allies),
+		tower = Fu.IsLocHaveTower(700, true, orbAt),
+		rooted = bot:IsRooted(),
+		escaping = isRetreating == true or escapeShift,
+		saveEscape = X.SaveOneEscapeNow(),
+	})
+	chase.sinceSeen, chase.orbToSpot, chase.herToSpot = seen.time_since_seen, orbToSpot, herToSpot
+	chase.enemies, chase.allies = enemies, allies
+	if ok and not castable then
+		ok, why = false, "jaunt-down"
+	end
+	chase.why = why
+	if not ok then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	chase.jaunted = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck jaunt why=fog-chase target=%s hpAtOrb=%.2f lastSeen=%.1f orbDist=%d herDist=%d gain=%d enemies=%d allies=%d hp=%.2f",
+			now,
+			chase.name or "?",
+			chase.hp or -1,
+			seen.time_since_seen,
+			orbToSpot,
+			herToSpot,
+			herToSpot - orbToSpot,
+			enemies,
+			allies,
+			Fu.GetHP(bot)
+		)
+	)
+	X.FinishOrbChase("jaunt")
+	return BOT_ACTION_DESIRE_HIGH
 end
 -- [SHy-PUCK] Jaunt to the orb onto a lone target with no tower near it, at most once per 10s.
 function X.LogJaunt(reason, target)

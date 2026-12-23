@@ -743,4 +743,77 @@ function EscapeRules.PhaseConfirmStale(age, alive)
 	return alive == false or (age or 0) > EscapeRules.PHASE_CONFIRM_AFTER + EscapeRules.PHASE_CONFIRM_STALE
 end
 
+-- The chase Jaunt into the fog (#36; maintainer, 2026-12-23: "jaunt if the chased enemy visible in the last few
+-- seconds, same rule with chasing hero into the fog. with risk of team kiting luring puck"). Live game 236, 14:00:
+-- she threw the Orb at Keeper of the Light at 11% HP, Keeper stepped into the fog while it flew, and the only chase
+-- Jaunt (attack mode, target in sight) was never asked. Keeper lived.
+-- The chase-into-fog rule is the attack mode's (bots/lib/systems/override_generic/mode_attack_generic.lua, the
+-- `#enemiesNearby == 0` block): the target out of sight for more than 0.5 s and less than 5 s, kept as a chase.
+-- FOG_CHASE_VISIBLE / FOG_CHASE_SEEN are those two numbers. A target still in sight is the old chase Jaunt's.
+-- Where he is: his last-seen spot moved on along his last velocity in sight for at most the time unseen, capped at
+-- KiteRules.CHASE_HORIZON (1 s: GetExtrapolatedLocation over seconds goes wrong, game 064). FogChaseSpot.
+EscapeRules.FOG_CHASE_VISIBLE = 0.5
+EscapeRules.FOG_CHASE_SEEN = 5.0
+EscapeRules.FOG_CHASE_LEAD = 1.0
+function EscapeRules.FogChaseSpot(x, y, vx, vy, sinceSeen)
+	local lead = math.max(0, math.min(sinceSeen or 0, EscapeRules.FOG_CHASE_LEAD))
+	return x + (vx or 0) * lead, y + (vy or 0) * lead
+end
+-- Whether to Jaunt to the chase Orb now. c (plain numbers and flags):
+--   sinceSeen   seconds since the target was in sight (GetHeroLastSeenInfo)
+--   orbToSpot   the Orb's distance to his spot (FogChaseSpot); prevOrbToSpot the same one read earlier (nil: none)
+--   herToSpot   her distance to that spot
+--   land        how close the Orb must come: her attack range x 1.15, the old chase Jaunt's test
+--   ending      the Orb is in its last moments (it vanishes before it passes him)
+--   hp          her HP ratio; outnumbered (KiteRules.ChaseOutnumbered at the Orb), tower (an enemy tower at the Orb)
+--   rooted, escaping (a retreat or an escape shift), saveEscape (EscapeRules.SaveOneEscape)
+-- The Jaunt goes at the Orb's closest pass: within `land`, and no longer getting closer (or ending, or within half of
+-- `land`). The lure checks (the maintainer's "risk of team kiting luring puck") are the ones the chase rules already
+-- use: not outnumbered where she lands (KiteRules.ChaseOutnumbered, the chase step's gate, #72), no enemy tower
+-- there (the old chase Jaunt's 700), and the Orb kept for her own escape under ESCAPE_HP (KeepOrbForEscape).
+-- Returns ok, why: "visible" | "seen-long" | "rooted" | "escaping" | "save-escape" | "self-hp" | "far" | "no-gain" |
+-- "closing" | "outnumbered" | "tower" | nil. FOG_CHASE_GAIN: she must land at least this much closer to him than she
+-- stands (the exit Jaunt's EXIT_GAIN), and he must be out of her reach now (herToSpot > land).
+EscapeRules.FOG_CHASE_GAIN = EscapeRules.EXIT_GAIN
+function EscapeRules.FogChaseJaunt(c)
+	local since = c.sinceSeen or 99
+	if since <= EscapeRules.FOG_CHASE_VISIBLE then
+		return false, "visible"
+	end
+	if since >= EscapeRules.FOG_CHASE_SEEN then
+		return false, "seen-long"
+	end
+	if c.rooted then
+		return false, "rooted"
+	end
+	if c.escaping then
+		return false, "escaping"
+	end
+	if c.saveEscape then
+		return false, "save-escape"
+	end
+	if (c.hp or 1) < EscapeRules.ESCAPE_HP then
+		return false, "self-hp"
+	end
+	local land = c.land or 0
+	local orbToSpot = c.orbToSpot or 99999
+	if orbToSpot > land then
+		return false, "far"
+	end
+	if (c.herToSpot or 0) <= land or (c.herToSpot or 0) - orbToSpot < EscapeRules.FOG_CHASE_GAIN then
+		return false, "no-gain"
+	end
+	local closing = c.prevOrbToSpot ~= nil and orbToSpot < c.prevOrbToSpot
+	if closing and not c.ending and orbToSpot > land * 0.5 then
+		return false, "closing"
+	end
+	if c.outnumbered then
+		return false, "outnumbered"
+	end
+	if c.tower then
+		return false, "tower"
+	end
+	return true, nil
+end
+
 return EscapeRules

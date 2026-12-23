@@ -588,3 +588,66 @@ T.test("escape rules: a Phase Shift confirm from before her death is dropped (ga
 	T.eq(R.PhaseConfirmStale(R.PHASE_CONFIRM_AFTER + R.PHASE_CONFIRM_STALE + 0.01, true), true, "stale")
 	T.eq(R.PhaseConfirmStale(nil, nil), false, "nothing read")
 end)
+
+T.test("escape rules: the chase Jaunt into the fog (game 236, 14:00, Keeper of the Light)", function()
+	local R = load()
+	-- His spot: the last-seen spot moved on along his velocity, for at most FOG_CHASE_LEAD seconds.
+	local x, y = R.FogChaseSpot(1000, 0, 300, 0, 0.5)
+	T.near(x, 1150, 0.001, "half a second at 300")
+	T.near(y, 0, 0.001, "straight")
+	x = R.FogChaseSpot(1000, 0, 300, 0, 3)
+	T.near(x, 1000 + 300 * R.FOG_CHASE_LEAD, 0.001, "capped lead")
+	x = R.FogChaseSpot(1000, 0, nil, nil, 2)
+	T.near(x, 1000, 0.001, "no velocity read: the last-seen spot")
+	-- Puck's attack range 550: land = 632. Game 236: Keeper unseen about 1.5 s, the Orb passing him, nobody else there.
+	local base = {
+		sinceSeen = 1.5,
+		orbToSpot = 300,
+		prevOrbToSpot = 280,
+		herToSpot = 1100,
+		land = 550 * 1.15,
+		ending = false,
+		hp = 0.98,
+		outnumbered = false,
+		tower = false,
+		rooted = false,
+		escaping = false,
+		saveEscape = false,
+	}
+	local function with(changes)
+		local c = {}
+		for k, v in pairs(base) do
+			c[k] = v
+		end
+		for k, v in pairs(changes) do
+			c[k] = v
+		end
+		return c
+	end
+	local ok, why = R.FogChaseJaunt(base)
+	T.eq(ok, true, "game 236: Jaunt")
+	T.eq(why, nil, "no reason")
+	-- The attack mode's fog chase window: out of sight for more than 0.5 s and less than 5 s.
+	T.eq(select(2, R.FogChaseJaunt(with({ sinceSeen = 0.2 }))), "visible", "in sight: the old chase Jaunt's")
+	T.eq(select(2, R.FogChaseJaunt(with({ sinceSeen = R.FOG_CHASE_SEEN }))), "seen-long", "seen too long ago")
+	T.eq(R.FogChaseJaunt(with({ sinceSeen = R.FOG_CHASE_SEEN - 0.1 })), true, "within the window")
+	-- Her own state.
+	T.eq(select(2, R.FogChaseJaunt(with({ rooted = true }))), "rooted", "rooted")
+	T.eq(select(2, R.FogChaseJaunt(with({ escaping = true }))), "escaping", "retreating")
+	T.eq(select(2, R.FogChaseJaunt(with({ saveEscape = true }))), "save-escape", "alone against 3")
+	T.eq(select(2, R.FogChaseJaunt(with({ hp = R.ESCAPE_HP - 0.01 }))), "self-hp", "the Orb is her escape")
+	-- Where the Orb is.
+	T.eq(select(2, R.FogChaseJaunt(with({ orbToSpot = 700, prevOrbToSpot = 750 }))), "far", "not near him yet")
+	T.eq(select(2, R.FogChaseJaunt(with({ herToSpot = 600 }))), "no-gain", "she is already in reach")
+	T.eq(select(2, R.FogChaseJaunt(with({ herToSpot = 650 }))), "no-gain", "lands less than the gain closer")
+	-- The closest pass: wait while the Orb still closes in, unless it is ending or already close.
+	T.eq(select(2, R.FogChaseJaunt(with({ orbToSpot = 500, prevOrbToSpot = 600 }))), "closing", "still closing")
+	T.eq(R.FogChaseJaunt(with({ orbToSpot = 500, prevOrbToSpot = 600, ending = true })), true, "the Orb is ending")
+	T.eq(R.FogChaseJaunt(with({ orbToSpot = 250, prevOrbToSpot = 350 })), true, "close enough")
+	T.eq(R.FogChaseJaunt(with({ orbToSpot = 500, prevOrbToSpot = nil })), true, "first read inside the reach")
+	-- The lure checks.
+	T.eq(select(2, R.FogChaseJaunt(with({ outnumbered = true }))), "outnumbered", "a group where she lands")
+	T.eq(select(2, R.FogChaseJaunt(with({ tower = true }))), "tower", "an enemy tower where she lands")
+	-- Nothing read: no Jaunt.
+	T.eq(R.FogChaseJaunt({}), false, "empty")
+end)
