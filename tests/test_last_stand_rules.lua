@@ -30,12 +30,27 @@ T.test("last stand rules: two of four at the Ancient against five: gather, hit o
 	local step, why, target = Rules.Plan(s)
 	T.eq(step, "gather")
 	T.eq(why, "allies-coming")
-	T.eq(target, nil, "the closest (700) is out of reach: no walking out to it")
-	s.enemies[2].reach = true
-	step = Rules.Plan(s)
-	target = select(3, Rules.Plan(s))
-	T.eq(step, "gather")
-	T.eq(target, 2, "the closest, in reach")
+	T.eq(target, 2, "the closest to the hold spot (each bot hits him only in its own reach)")
+end)
+
+T.test("last stand rules: a commit holds COMMIT_HOLD before the team may hold again", function()
+	local Rules = rules()
+	local state = {}
+	local step, why = Rules.Latch(state, 100, "gather", "allies-coming")
+	T.eq(step, "gather", "no latch yet")
+	step, why = Rules.Latch(state, 101, "commit", "kill")
+	T.eq(step, "commit")
+	T.eq(why, "kill")
+	-- The target heals over the kill line a moment later: still a commit, no flip back to the hold.
+	step, why = Rules.Latch(state, 102, "chip", "outnumbered")
+	T.eq(step, "commit")
+	T.eq(why, "kill+held")
+	step = Rules.Latch(state, 101 + Rules.COMMIT_HOLD, "chip", "outnumbered")
+	T.eq(step, "chip", "the latch is over")
+	-- No enemy hero at the Ancient: no plan, and the latch is cleared.
+	Rules.Latch(state, 200, "commit", "even")
+	T.eq((Rules.Latch(state, 201, nil, nil)), nil)
+	T.eq((Rules.Latch(state, 202, "gather", "allies-coming")), "gather")
 end)
 
 T.test("last stand rules: everyone alive is here and still outnumbered: chip", function()

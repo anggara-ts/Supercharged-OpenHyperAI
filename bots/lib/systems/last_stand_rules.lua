@@ -24,12 +24,18 @@ Rules.HOLD_BEHIND = 300
 Rules.AT_SPOT = 250
 -- Enemy heroes this close to the Ancient are at it (the desire helper's enemiesAtAncient radius, defend.lua).
 Rules.ANCIENT_RADIUS = 2200
--- How long defend.lua keeps a bot's plan (seconds).
+-- How long defend.lua keeps the team's plan (seconds): one plan for the whole team, so every bot holds or commits
+-- together (a bot that commits alone is the 44:23 pattern again).
 Rules.PLAN_SECONDS = 0.3
--- Allies within this of the hold spot are grouped (their damage counts for a kill).
+-- Allies within this of the hold spot are grouped (they count against the enemies).
 Rules.GROUP_RADIUS = 1600
--- The seconds of our grouped allies' damage a kill may take (GetEstimatedDamageToTarget with what is ready now).
-Rules.KILL_SECONDS = 3
+-- A kill counts an ally's damage only when it stands within its attack range + REACH_EXTRA of the enemy and is not
+-- disabled (like Fu.IsOtherAllyCanKill: no damage from allies who would have to walk in), over KILL_SECONDS of what
+-- it has ready now (GetEstimatedDamageToTarget).
+Rules.KILL_SECONDS = 2
+-- A commit holds this long (seconds) before the team may hold again: no defend 0.965 / attack 0.95 flip each plan
+-- when a target sits on the kill line or an ally on the group edge.
+Rules.COMMIT_HOLD = 3
 -- Below this Ancient HP nobody waits: all in (the siege group-up already stops below 0.4, `ancientLow`).
 Rules.ANCIENT_LOW = 0.4
 -- A buyback that saves fewer seconds than this is not worth it.
@@ -39,15 +45,17 @@ Rules.BUYBACK_RADIUS = 1600
 
 -- s = {
 --   enemyCount  enemy heroes at our Ancient, seen or last seen (fog included)
---   enemies     the visible, attackable ones: { dist = to the bot, killable = bool, reach = bool }
---   alliesNear  our alive heroes within GROUP_RADIUS of the hold spot (the bot included when it is there)
---   alliesAlive our alive heroes (the bot included)
+--   enemies     the visible, attackable ones: { dist = to the hold spot, killable = bool }
+--   alliesNear  our alive heroes within GROUP_RADIUS of the hold spot
+--   alliesAlive our alive heroes
 --   ancientHp   0..1
 -- }
+-- The front line is measured from the hold spot, so every bot of the team reads the same step and target.
 -- Returns step, why, index of the target in s.enemies (or nil):
---   "commit" (today's fight: attack mode, the nearest hero): why = "even" (no longer outnumbered), "ancient-low",
---            or "kill" (a front-line enemy our grouped allies can kill; the target is the closest such);
---   "gather" (outnumbered, allies still on their way): hold behind the Ancient, hit only the closest in reach;
+--   "commit" (today's fight: attack mode): why = "even" (no longer outnumbered), "ancient-low",
+--            or "kill" (a front-line enemy our allies in reach can kill; the target is the closest such);
+--   "gather" (outnumbered, allies still on their way): hold behind the Ancient; the target is the closest enemy, hit
+--            by a bot only when it is in that bot's reach (defend.lua);
 --   "chip"   (outnumbered, everyone alive is here, nothing killable): the same hold.
 -- nil when no enemy hero is at the Ancient (creeps only: today's wave defence).
 function Rules.Plan(s)
@@ -77,11 +85,29 @@ function Rules.Plan(s)
 	if kill ~= nil then
 		return "commit", "kill", kill
 	end
-	local target = closest ~= nil and enemies[closest].reach and closest or nil
 	if (s.alliesNear or 0) < (s.alliesAlive or 0) then
-		return "gather", "allies-coming", target
+		return "gather", "allies-coming", closest
 	end
-	return "chip", "outnumbered", target
+	return "chip", "outnumbered", closest
+end
+
+-- The commit latch. state: one table per team, kept by defend.lua ({ commitUntil, why }). A commit (re)starts the
+-- latch; a hold inside it stays a commit (why= the commit's, "+held"). A plan with no enemy hero ends it.
+-- Returns step, why.
+function Rules.Latch(state, now, step, why)
+	if step == nil then
+		state.commitUntil, state.why = nil, nil
+		return nil, why
+	end
+	if step == "commit" then
+		state.commitUntil, state.why = now + Rules.COMMIT_HOLD, why
+		return step, why
+	end
+	if state.commitUntil ~= nil and now < state.commitUntil then
+		return "commit", tostring(state.why) .. "+held"
+	end
+	state.commitUntil, state.why = nil, nil
+	return step, why
 end
 
 -- Whether a holding bot may hit its target: it stands within LEASH of the hold spot.
