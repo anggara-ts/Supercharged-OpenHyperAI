@@ -343,6 +343,13 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
     called on an ability that is not a teammate!". It never gave a value there anyway (game 068: 0 `cdSrc=api` in 235
     `[SHy-ENEMYCD] seen` lines). `bots/lib/systems/enemy_spell_tracker.lua` no longer asks it and takes the cooldown
     from the game data. Our own and our teammates' abilities read it (`item_ability.lua`, the hero files).
+  - `GetCooldownTimeRemaining()` on any ability or item that is not our team's: an enemy hero's, and Roshan's
+    (`roshan_spell_block`): "'CDOTABaseAbility_BotScript::GetCooldownTimeRemaining' called on an ability that is not a
+    teammate!" (live game 236: many lines a second whenever enemy heroes were in sight, from the laning stun-chain read
+    over every visible enemy's spells, Alchemist's disable checks and the Roshan spell-block read). It returns 0 there
+    (game 067). `bots/lib/systems/ability_guard.lua` (#545) answers both cooldown reads with 0 for a handle whose caster
+    is not on our team, without asking the engine, and prints `[SHy-APIGUARD] ... refused-read at=<file:line>` once
+    per calling line. Read an enemy's cooldowns from `EnemySpells.State` (the casts the team saw) instead.
   - Any order (move, attack, cast) on a unit whose commands are restricted (game 138, #348): the **server** console,
     which the `-condebug` log does hold, prints "tried to execute invalid order (74). Unit can't perform command, unit
     has commands restricted." for each one, without the unit or the order. Game 138 had 342: 210 from 1 s before to
