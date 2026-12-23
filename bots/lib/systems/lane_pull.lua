@@ -11,7 +11,7 @@
 --
 -- Lines:
 --   [SHy-PULL] camp-candidate lane= camp=<x,y> type= pathDist= pathPoint=<x,y> amount= ok=   once per team and lane
---   [SHy-PULL] start lane= camp=<x,y> type= hitAt=<x,y> pathPoint=<x,y> pathDist= dist= front= amount= pos=
+--   [SHy-PULL] start lane= camp=<x,y> type= hitAt=<x,y> pathPoint=<x,y> pathDist= dist= front= frontToEnemyT1= amount= pos=
 --   [SHy-PULL] hit camp= type= second= hitAt=<bot x,y> walkTo=<x,y> wave=<x,y> waveEta= neutralEta= landed= neutrals=
 --   [SHy-PULL] result ok=yes|no why=met|no-aggro|neutrals-reset|timeout|interrupted|empty|unseen|no-wave|late
 --     stop= lane= camp= type= second= met=<x,y> metAfter= front-before= front-after= neutralsFollowed= hitAt= walkTo=
@@ -22,6 +22,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Stack = require(GetScriptDirectory() .. "/lib/systems/stack")
 local StackRules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_pull_rules")
+local MapObjectives = require(GetScriptDirectory() .. "/lib/systems/map_objectives")
 
 local X = {}
 
@@ -110,8 +111,8 @@ local function IsLaneCreep(unit)
 		or string.find(name, "badguys_siege", 1, true) ~= nil
 end
 
--- The camps of our side with the nearest point of our lane's creep path (sampled from a bit behind our T1 to the lane
--- middle). Once per team and lane; each one logged once.
+-- The camps of our side with the nearest point of our lane's creep path (sampled from BEHIND_T1 behind our T1 to the
+-- point between the T1s, Rules.PathRange). Once per team and lane; each one logged once.
 local function Candidates(bot, lane, ourT1)
 	local cacheKey = TeamKey(tostring(lane))
 	if candidates[cacheKey] ~= nil then
@@ -122,8 +123,21 @@ local function Candidates(bot, lane, ourT1)
 	if not okAlong or type(along) ~= "table" or type(along.amount) ~= "number" then
 		return list
 	end
+	local enemyT1 = LaneT1(GetOpposingTeam(), lane)
+	local enemyAmount = nil
+	if enemyT1 ~= nil then
+		local okEnemy, enemyAlong = pcall(GetAmountAlongLane, lane, enemyT1:GetLocation())
+		if okEnemy and type(enemyAlong) == "table" and type(enemyAlong.amount) == "number" then
+			enemyAmount = enemyAlong.amount
+		end
+	end
+	local function LocAt(amount)
+		local okPoint, point = pcall(GetLocationAlongLane, lane, amount)
+		return okPoint and point or nil
+	end
+	local fromAmount, toAmount = Rules.PathRange(along.amount, enemyAmount, LocAt, Fu.GetTeamFountain())
 	local points = {}
-	for _, amount in ipairs(Rules.PathSamples(along.amount, 24)) do
+	for _, amount in ipairs(Rules.PathSamples(fromAmount, toAmount, 32)) do
 		local okPoint, point = pcall(GetLocationAlongLane, lane, amount)
 		if okPoint and point ~= nil then
 			points[#points + 1] = { loc = point, amount = amount }
@@ -209,6 +223,40 @@ local QUIET = {
 	["no-t1"] = true,
 }
 
+-- Our wave in this lane is at the enemy T1 (within Rules.PUSHED_DIST of it). False when a T1 is down or not seen. The
+-- lotus mode's pushed-lane look (map_objectives.lua, Rules.PushedLook) asks this.
+function X.LanePushed(lane)
+	local _, frontLoc, _, enemyT1 = Front(lane)
+	return frontLoc ~= nil and enemyT1 ~= nil and Dist(frontLoc, enemyT1:GetLocation()) <= Rules.PUSHED_DIST
+end
+
+-- The lotus mode chose a pushed-lane look for this bot within this many seconds: the pull waits for it.
+local LOTUS_FIRST_FRESH = 2
+
+-- This bot's task for the wave (Rules.Schedule): "lotus" while a lotus mark is near and a pool is in its walk,
+-- "lotus-first" while the lotus mode is on a pushed-lane look for it, "stack" while the stack system may start this
+-- minute, else "pull".
+function X.Task(bot, now)
+	local interval = MapObjectives.LotusInterval()
+	local toMark = MapObjectives.SecondsToNextMark(interval)
+	local inReach = false
+	if toMark <= Rules.LOTUS_LEAD or interval - toMark <= Rules.LOTUS_AFTER then
+		local okPools, locs = pcall(MapObjectives.GetLotusPoolLocations)
+		if okPools and locs ~= nil then
+			local loc, dist = MapObjectives.PickLotusForBot(bot, locs)
+			inReach = loc ~= nil and dist <= MapObjectives.WALK_WINDOW
+		end
+	end
+	return Rules.Schedule({
+		time = now,
+		lotusInterval = interval,
+		toLotusMark = toMark,
+		lotusInReach = inReach,
+		lastStackAt = bot._stackLastAt,
+		lotusFirst = now - (bot._lotusPushedLookAt or -999) <= LOTUS_FIRST_FRESH,
+	})
+end
+
 -- Try to start a pull. Returns true when one started.
 local function TryStart(bot, lane)
 	local now = DotaTime()
@@ -225,27 +273,41 @@ local function TryStart(bot, lane)
 	if ourT1 ~= nil then
 		Candidates(bot, lane, ourT1)
 	end
-	local front, _, amount, enemyT1 = Front(lane)
+	local front, frontLoc, amount, enemyT1 = Front(lane)
+	local frontToEnemyT1 = nil
+	if front ~= nil and frontLoc ~= nil and enemyT1 ~= nil then
+		frontToEnemyT1 = Dist(frontLoc, enemyT1:GetLocation())
+	end
 	local _, partner, partnerHp, partnerEnemies, partnerHit = Stack.PartnerThreat(pos)
 	local ok, why = Rules.CanStart({
 		pos = pos,
 		time = now,
 		lastPullAt = bot._pullLastAt,
 		hp = Fu.GetHP(bot),
-		front = front,
+		frontToEnemyT1 = frontToEnemyT1,
+		task = X.Task(bot, now),
 		partnerThreat = Rules.CoreThreat(partner ~= nil and partner:IsAlive(), partnerHp, partnerHit),
 		botHit = bot:WasRecentlyDamagedByAnyHero(3.0),
 		stacking = Stack.IsActive(bot) or Stack.AbortHold(bot),
 	})
 	if not ok then
-		if not QUIET[why] then
+		-- The lotus / stack yields: once per wave.
+		local waveKey = math.floor(now / Rules.WAVE_PERIOD)
+		local yield = why == "lotus" or why == "stack" or why == "lotus-first"
+		local once = not yield or bot._pullYieldLog ~= why .. waveKey
+		if not QUIET[why] and once then
+			if yield then
+				bot._pullYieldLog = why .. waveKey
+				bot._pullSkipWhy, bot._pullSkipAt = nil, nil
+			end
 			LogSkip(
 				bot,
 				now,
 				why,
 				string.format(
-					" front=%.2f partnerHp=%.2f partnerEnemies=%d partnerHit=%s",
+					" front=%.2f frontToEnemyT1=%d partnerHp=%.2f partnerEnemies=%d partnerHit=%s",
 					front or -1,
+					math.floor(frontToEnemyT1 or -1),
 					partnerHp or -1,
 					partnerEnemies or 0,
 					partnerHit and "yes" or "no"
@@ -328,9 +390,10 @@ local function TryStart(bot, lane)
 		startAt = now,
 		modeSeenAt = now,
 		frontBefore = front,
+		amountBefore = amount,
 	}
 	Log(
-		"[SHy-PULL] t=%.0f %s start lane=%s camp=%s type=%s hitAt=%s pathPoint=%s pathDist=%d dist=%d front=%.2f amount=%.2f pos=%d",
+		"[SHy-PULL] t=%.0f %s start lane=%s camp=%s type=%s hitAt=%s pathPoint=%s pathDist=%d dist=%d front=%.2f frontToEnemyT1=%d amount=%.2f pos=%d",
 		now,
 		HeroName(bot),
 		LANE_NAMES[lane] or tostring(lane),
@@ -341,6 +404,7 @@ local function TryStart(bot, lane)
 		math.floor(camp.pathDist),
 		math.floor(pick.dist),
 		front,
+		math.floor(frontToEnemyT1),
 		amount,
 		pos
 	)
@@ -348,11 +412,24 @@ local function TryStart(bot, lane)
 end
 
 local function PrintResult(bot, r)
-	local front = Front(r.lane)
+	local front, _, amountAfter = Front(r.lane)
+	-- Games 179 and 181 printed front-after=-1.00 with both T1s standing: say which read failed (front-why=), and the
+	-- engine's own lane amount before and after, which needs no tower.
+	local frontWhy = "ok"
+	if front == nil then
+		if LaneT1(GetTeam(), r.lane) == nil then
+			frontWhy = "our-t1"
+		elseif LaneT1(GetOpposingTeam(), r.lane) == nil then
+			frontWhy = "enemy-t1"
+		else
+			frontWhy = "front"
+		end
+	end
 	local ok = r.why == "met"
 	Log(
 		"[SHy-PULL] t=%.0f %s result ok=%s why=%s stop=%s lane=%s camp=%s type=%s phase=%s second=%s met=%s metAfter=%s"
-			.. " front-before=%.2f front-after=%.2f neutralsFollowed=%s hitAt=%s walkTo=%s",
+			.. " front-before=%.2f front-after=%.2f front-why=%s amount-before=%.2f amount-after=%.2f"
+			.. " neutralsFollowed=%s hitAt=%s walkTo=%s",
 		DotaTime(),
 		HeroName(bot),
 		ok and "yes" or "no",
@@ -367,6 +444,9 @@ local function PrintResult(bot, r)
 		r.metAfter ~= nil and string.format("%.1f", r.metAfter) or "-",
 		r.frontBefore or -1,
 		front or -1,
+		frontWhy,
+		r.amountBefore or -1,
+		amountAfter or -1,
 		r.followed and "yes" or "no",
 		r.hitLoc ~= nil and XY(r.hitLoc) or "-",
 		XY(r.walkTo)
@@ -682,6 +762,14 @@ end
 
 function X.IsActive(bot)
 	return bot._lanePull ~= nil
+end
+
+-- Whether a bot of ours other than `bot` pulls or stacks the camp at this location (#140: a core leaving a pushed lane
+-- does not take the camp its support is pulling).
+function X.IsCampClaimed(location, bot)
+	local key = Stack.CampKey(location)
+	local claim = claims[TeamKey(key)]
+	return claim ~= nil and claim ~= bot or Stack.IsClaimed(key, bot)
 end
 
 return X

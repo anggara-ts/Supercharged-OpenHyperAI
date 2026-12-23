@@ -515,6 +515,18 @@ local function HardRetreatDesire(lastStand)
 	alliesNearby = math.max(1, alliesNearby)
 	local enemiesNearby = Fu.GetEnemyCount(bot, 1400)
 	local lastSeen = Fu.GetLastSeenEnemiesNearLoc and Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2000) or {}
+	-- Bex only (bot._bexMadOut, hero_bex.lua): enemies Mad on their own team, or turned within 2s by her Mass, are not
+	-- fighting her (game 133, 15:50).
+	local madOut = bot._bexMadOut
+	local madCount = madOut ~= nil and now - madOut.at < 1 and madOut.n or 0
+	enemiesNearby = math.max(0, enemiesNearby - madCount)
+	if madCount > 0 then
+		local kept = {}
+		for i = 1, math.max(0, #lastSeen - madCount) do
+			kept[i] = lastSeen[i]
+		end
+		lastSeen = kept
+	end
 	local pressure = math.max(enemiesNearby, #lastSeen)
 	local freeKill = FinishKillExempt("hard-retreat")
 	local stronger = Fu.WeAreStronger(bot, 1400)
@@ -902,7 +914,10 @@ function GetDesireHelper()
 	-- Disarmed in a fight: game 029, 29:25, Mirana, disarmed by Techies' Reactive Tazer, 46% HP,
 	-- 4 enemies near, stood idle in attack mode (0.95). 2+ enemy heroes within 1200 under 60% HP,
 	-- or 1 under 35%: retreat, above the attack mode.
-	if bot:IsDisarmed() then
+	-- Bex (#406, live match 9142687804 ~14:00): skip while The Howling Mass is up (Mass does not right-click;
+	-- Shriek self-disarms) or her intentional Shriek is tracked. Tag 143 then broke the Mass hold and steered
+	-- her to the fountain while the team was winning. Real danger / hard-retreat still apply.
+	if bot:IsDisarmed() and not bot:HasModifier("modifier_bex_howling_mass") and bot._bexShriek == nil then
 		local enemyCount = #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {})
 		local hpNow = Fu.GetHP(bot)
 		if enemyCount >= 2 and hpNow < 0.6 or enemyCount >= 1 and hpNow < 0.35 then
@@ -1308,7 +1323,7 @@ function GetDesireHelper()
 		end
 	end
 	hpRatio = Clamp(hpRatio + healthRegen * 5.0 / bot:GetMaxHealth(), 0, 1)
-	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / bot:GetMaxMana(), 0, 1)
+	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / math.max(1, bot:GetMaxMana()), 0, 1)
 	local healthScore = 0
 	if botName == "npc_dota_hero_medusa" then
 		local effectiveHealth = botHealth - bot:GetMana() * 0.98 * (2 + 0.1 * botLevel)
@@ -1624,7 +1639,10 @@ function Retreat.ShouldRun()
 	end
 	if (enemyAncientDistance <= 2000 or enemyFountainDistance <= 3000) and not isCommitted then
 		local nearbyAllyCreeps = bot:GetNearbyLaneCreeps(900, false)
-		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0) and #nearbyAllyCreeps < 2
+		-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+		-- take the tower's shots.
+		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0)
+			and require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, nearbyAllyCreeps) < 2
 		if towerHitWithoutCreeps or hpRatio < 0.9 then
 			local canLastHitTarget = false
 			if
@@ -1816,6 +1834,11 @@ if SafeCall then
 		GetDesire = SafeCall(originalGetDesire, 0, "RETREAT_GetDesire")
 	end
 end
+-- #410: Huskar stays or leaves on absolute HP (bots/lib/systems/huskar_rules.lua), outside the holds above: a leave
+-- is 0.98, and in a stand / trade / kill the percentage rules (over-evasive, creep-low, the fountain line, the HP
+-- formula, a held desire) give no retreat; the hard retreat is overruled only by a stand or a kill (game 128).
+-- [SHy-HUSKAR] fight-read, [SHy-RETREAT] rule-skip.
+GetDesire = require(GetScriptDirectory() .. "/lib/systems/huskar_fight").WrapRetreat(GetDesire)
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
@@ -1828,6 +1851,18 @@ do
 	local retreatGetDesire = GetDesire
 	GetDesire = function(...)
 		local desire = retreatGetDesire(...)
+		-- #510: standing still under Rupture / in an active minefield (bots/lib/systems/hold_still.lua). Valve's retreat
+		-- Think (this file has none) would walk the bot home and no guard reaches it, so retreat steps aside meanwhile.
+		local holdStill = bot._holdStill
+		if
+			type(desire) == "number"
+			and desire > 0
+			and holdStill ~= nil
+			and holdStill.untilAt ~= nil
+			and DotaTime() < holdStill.untilAt
+		then
+			desire = BOT_MODE_DESIRE_NONE
+		end
 		if type(desire) == "number" then
 			local last = bot._retreatFinalDesire
 			if last == nil then

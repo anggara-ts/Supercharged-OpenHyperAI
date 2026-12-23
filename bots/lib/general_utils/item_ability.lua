@@ -327,6 +327,10 @@ local function installItemAbility(Fu)
 	-- [SHy-DEFEND] wave-spam-ok / [SHy-PUSH] farm-spam-ok: the looser rule said yes where the 39% rule said no
 	-- (a mana check, not a cast), at most every 5 s per bot.
 	function Fu.IsAllowedToSpam(bot, manaCost)
+		-- #410: no mana pool (Huskar: GetMaxMana() is 0), so mana never limits the cast; the share below was 0 / 0.
+		if Fu.HasNoManaPool(bot) then
+			return not bot:HasModifier("modifier_silencer_curse_of_the_silent")
+		end
 		if bot:HasModifier("modifier_silencer_curse_of_the_silent") then
 			return false
 		end

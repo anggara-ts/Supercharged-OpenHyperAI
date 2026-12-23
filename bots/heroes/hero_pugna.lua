@@ -15,7 +15,7 @@ local tAllAbilityBuildList = { { 1, 3, 1, 2, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 69,601 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 21,375 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -28,14 +28,14 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_travel_boots",
 	"item_aeon_disk",
+	"item_force_staff",
 	"item_ultimate_scepter_2",
 	"item_cyclone",
 	"item_wind_waker",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 62,325 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 19,072 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -48,71 +48,70 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_travel_boots",
+	"item_force_staff",
+	"item_meteor_hammer",
 	"item_ultimate_scepter_2",
 	"item_aeon_disk",
-	"item_cyclone",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1 has 566 matches, built from pos 2 (30,757) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 313 matches, built from pos 2 (7,816) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
-	"item_circlet",
 	"item_mantle",
+	"item_circlet",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_aether_lens",
-	"item_meteor_hammer",
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
+	"item_black_king_bar",
 	"item_ultimate_scepter_2",
-	"item_glimmer_cape",
+	"item_kaya_and_sange",
 	"item_cyclone",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 30,757 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 7,816 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
-	"item_circlet",
 	"item_mantle",
+	"item_circlet",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_aether_lens",
-	"item_meteor_hammer",
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
+	"item_black_king_bar",
 	"item_ultimate_scepter_2",
-	"item_glimmer_cape",
+	"item_kaya_and_sange",
 	"item_cyclone",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 3,396 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,320 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_magic_stick",
+	"item_circlet",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_aether_lens",
-	"item_meteor_hammer",
-	"item_ultimate_scepter",
+	"item_blink",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
 	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_black_king_bar",
+	"item_meteor_hammer",
 	"item_dagon_5",
-	"item_force_staff",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -141,13 +140,11 @@ local netherBlastAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "s
 local decrepifyAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "pugna")
 local netherWardAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "pugna")
 local lifeDrainAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "pugna")
-local talent7 = SafeAbility(bot:GetAbilityByName(sTalentList[7]), "sTalentList[7]", "pugna")
 local netherBlastDesire, netherBlastLocation
 local decrepifyDesire, decrepifyTarget
 local netherWardDesire, netherWardLocation
 local lifeDrainDesire, lifeDrainTarget
 local aetherRange = 0
-local bonusBlastDamage = 0
 local botLevel, mpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
 	if X.ConsiderStopLifeDrainAlly() then
@@ -159,15 +156,11 @@ function X.SkillsComplement()
 	end
 	local context = AbilityContext.Build(bot)
 	aetherRange = context.aetherRange
-	bonusBlastDamage = 0
 	botLevel = context.level
 	mpRatio = context.mp
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
-	if talent7:IsTrained() then
-		bonusBlastDamage = talent7:GetSpecialValueInt("value")
-	end
 	netherBlastDesire, netherBlastLocation = X.ConsiderQ()
 	if netherBlastDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
@@ -220,7 +213,9 @@ function X.ConsiderQ()
 	-- datafeed: Nether Blast delay is 0.8s; GetSpecialValueInt truncated it to 0.
 	local castDelay = netherBlastAbility:GetCastPoint() + netherBlastAbility:GetSpecialValueFloat("delay")
 	local manaCost = netherBlastAbility:GetManaCost()
-	local damage = netherBlastAbility:GetSpecialValueInt("blast_damage") + bonusBlastDamage
+	-- Includes the talent once learned: special_bonus_unique_pugna_2 "+200" is linked into "blast_damage"
+	-- (7.42 npc_dota_hero_pugna.txt); the talent's own "value" read 0 (#46).
+	local damage = netherBlastAbility:GetSpecialValueInt("blast_damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange + radius * 0.8, true, BOT_MODE_NONE)
 	local castLocation = nil
