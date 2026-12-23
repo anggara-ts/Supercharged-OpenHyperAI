@@ -42,6 +42,13 @@ const NOT_AN_ENTRY = /^item_(ward_|smoke_of_deceit|dust|tpscroll|gem|rapier|tome
 // Crystalys. Their upgrades in a list still buy them as components.
 const BUILD_PARTS = new Set(["item_sange", "item_yasha", "item_kaya", "item_pers", "item_lesser_crit"]);
 const START_ONLY = new Set(["item_tango", "item_flask", "item_clarity", "item_enchanted_mango", "item_faerie_fire", "item_blood_grenade", "item_branches"]);
+// Upgrades a list must not stop short of (maintainer, game 204): Pudge "stuck with vanguard and dont upgrade it";
+// "abaddon to upgrade phylactery + force staff to caduceus". 7.42 recipes (game data 2026-12-11): Crimson Guard =
+// Vanguard + Buckler + Helm of the Iron Will + 625; Caduceus = Force Staff + Phylactery + 600.
+const UPGRADES = [
+	{ from: ["item_vanguard"], to: "item_crimson_guard" },
+	{ from: ["item_phylactery", "item_force_staff"], to: "item_caduceus" },
+];
 const SINKS = ["item_aghanims_shard", "item_moon_shard", "item_ultimate_scepter_2", "item_travel_boots_2"];
 
 function makeBuilder(game, sim) {
@@ -167,11 +174,14 @@ function makeBuilder(game, sim) {
 		}
 
 		// 3. Candidates from the purchase data.
-		const candidates = Object.values(data.items)
-			.filter((item) => buyable(item.name) && !NOT_AN_ENTRY.test(item.name) && !BOOTS.has(item.name) && !START_ONLY.has(item.name))
-			.filter((item) => !forbid.has(item.name) && !variableItems.has(item.name) && item.minute !== undefined);
+		const entries = Object.values(data.items).filter((item) => buyable(item.name) && !NOT_AN_ENTRY.test(item.name) && !BOOTS.has(item.name) && !START_ONLY.has(item.name));
+		const candidates = entries.filter((item) => !forbid.has(item.name) && !variableItems.has(item.name) && item.minute !== undefined);
 		const isCandidate = new Set(candidates.map((item) => item.name));
-		const upgradesOf = (name) => candidates.filter((item) => item.name !== name && parts(item.name).includes(name));
+		// Team items this position does not own (generate.js TEAM_FAMILIES) still count as what a part is turned into:
+		// a Ring of Protection players build into an Urn is a part, not an item of its own, also where the Urn is gone.
+		const teamOff = new Set(pin.teamOff || []);
+		const upgradeSource = [...candidates, ...entries.filter((item) => teamOff.has(item.name) && !isCandidate.has(item.name))];
+		const upgradesOf = (name) => upgradeSource.filter((item) => item.name !== name && parts(item.name).includes(name));
 		const isPart = (name) => {
 			const own = stat(name);
 			if (!own) return false;
@@ -382,7 +392,9 @@ function makeBuilder(game, sim) {
 		// 6. Top-up: free slots at the end.
 		const tryAppend = (entry) => {
 			if (!entry.name || forbid.has(entry.name) || !buyable(entry.name) || list.some((other) => other.name === entry.name)) return false;
-			if (variableItems.has(entry.name) || clash(entry.name)) return false;
+			// An upgrade (UPGRADES) may name an item a variable slot can also pick (sTeamAura: Crimson Guard): in game a
+			// second copy is skipped once one is owned.
+			if ((variableItems.has(entry.name) && entry.topUp !== "upgrade") || clash(entry.name)) return false;
 			list.push(entry);
 			newPairs.length = 0;
 			const found = walk(true);
@@ -419,11 +431,26 @@ function makeBuilder(game, sim) {
 			lastMinute += 1;
 			if (tryAppend({ name, minute: lastMinute, role: "item", topUp: "old list" })) tailKept.push(name);
 		}
+		// Finished items a list holds but never upgrades get the upgrade after everything else (UPGRADES), unless an item
+		// built from them is in the list already or the position may not own the upgrade (Crimson Guard is a team item).
+		const has = (name) => list.some((other) => other.name === name);
+		const builtFrom = (part) => list.some((other) => other.name && other.name !== part && tree(other.name).has(part));
+		for (const upgrade of UPGRADES) {
+			if (has(upgrade.to) || !upgrade.from.every(has) || upgrade.from.some(builtFrom)) continue;
+			lastMinute += 1;
+			if (tryAppend({ name: upgrade.to, minute: lastMinute, role: "item", topUp: "upgrade" })) notes.push(`${upgrade.from.join(" + ")} upgraded to ${upgrade.to}`);
+			else if (!forbid.has(upgrade.to)) log(`${upgrade.to} (upgrade of ${upgrade.from.join(" + ")}) does not fit`);
+		}
 		// Gold sinks that take no slot stay where the old list had them: at the end.
 		for (const name of SINKS) {
 			if (forbid.has(name) || list.some((other) => other.name === name)) continue;
 			const own = stat(name);
-			const fromData = name === "item_aghanims_shard" && own && own.rate >= TUNING.lateFloor;
+			// Boots of Travel 2 follows every Boots of Travel in a list (maintainer, game 204: "riki to upgrade boots of
+			// travel to boots of travel 2. also check all builds that has travel but not upgraded"): 77 lists bought
+			// Travel 1 and never upgraded it, since a sink came back only when the old list had it.
+			const fromData =
+				(name === "item_aghanims_shard" && own && own.rate >= TUNING.lateFloor) ||
+				(name === "item_travel_boots_2" && list.some((other) => other.name === "item_travel_boots"));
 			if (!fromData && !oldNames.includes(name)) continue;
 			if (dropped.some((text) => text.startsWith(name + " ")) && !oldNames.includes(name)) continue;
 			// Boots of Travel 2 only upgrades a pair the data put in the list.
@@ -434,6 +461,22 @@ function makeBuilder(game, sim) {
 		}
 		order();
 		if (tailKept.length) notes.push(`tail kept from the old list: ${tailKept.join(", ")}`);
+
+		// 6b. Team items (#15): a starting entry bought only on the way to a team item this position does not own goes
+		// (Keeper of the Light mid started with a Ring of Protection for a Spirit Vessel, game 101). Consumables stay.
+		if (teamOff.size) {
+			const offTree = new Set([...teamOff].flatMap((name) => [...tree(name)]));
+			const baseOf = (name) => (/^item_double_/.test(name) ? name.replace("item_double_", "item_") : name);
+			for (const entry of list.slice()) {
+				if (entry.role !== "start" || !entry.name) continue;
+				const name = baseOf(entry.name);
+				if (!offTree.has(name) || START_ONLY.has(name)) continue;
+				const needed = list.some((other) => other !== entry && [...(other.name ? [other.name] : other.options || [])].some((upgrade) => upgrade && upgrade !== name && tree(upgrade).has(name)));
+				if (needed) continue;
+				list.splice(list.indexOf(entry), 1);
+				notes.push(`${entry.name} left out: a starting part of a team item this position does not own`);
+			}
+		}
 
 		// 7. Final walk.
 		newPairs.length = 0;

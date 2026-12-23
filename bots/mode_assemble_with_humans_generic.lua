@@ -601,7 +601,7 @@ function X.IsGoodRighClickDamage()
 		and DotaTime() - lastThresholdChatTime < 30
 		and totalDamage >= 500.0
 	then
-		ChatRules.SayDecision(bot, "Tormentor threshold met..", "tormentor_threshold")
+		ChatRules.SayDecision(bot, Localization.Get("say_tormentor_ready"), "tormentor_threshold")
 		lastThresholdChatTime = DotaTime()
 	end
 	return totalDamage >= 500.0

@@ -1234,6 +1234,379 @@ local function isOuterTower(unit)
 		or unit == GetTower(enemyTeam, Tower.Bot2)
 end
 local outerTowerCost = 0.2
+-- The team's measured damage on the base-first targets (#316, game 100; #335, game 101): every 0.5s the HP of the
+-- enemy T4s (the Ancient once both are down) is sampled; dmg5s is the HP they lost over the last 5s, summed. Only
+-- those buildings count: in game 101 at 18:29 a `dmg5s=3265` read on the mid barracks (spells and creeps) sent the
+-- team to the T4s, which then lost 1370 in 5s, and neither fell. hitters: allies whose attack target is one of those
+-- buildings; hittersSince: since when two or more have hit them (a sample more than 1s old breaks the run).
+-- TempoRules.BaseDamageSource uses the measured loss only once enough hitters have run 5s, so creeps chipping a T4 and
+-- the first swings do not read as the team's damage. Per team (both teams' bots share this module).
+Push.buildingHp = {}
+function Push.SampleBuildingDamage(now)
+	local team = GetTeam()
+	local state = Push.buildingHp[team]
+	if state == nil then
+		state = { at = -999, samples = {}, dmg5s = 0, hitters = 0, hittersSince = nil }
+		Push.buildingHp[team] = state
+	end
+	if now - state.at < 0.5 then
+		return state
+	end
+	local lastAt = state.at
+	state.at = now
+	local enemyTeam = GetOpposingTeam()
+	local targets = {}
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and t4:IsAlive() then
+			targets[#targets + 1] = { key = "t4-" .. id, unit = t4 }
+		end
+	end
+	if #targets == 0 then
+		local ancient = GetAncient(enemyTeam)
+		if ancient ~= nil and ancient:IsAlive() then
+			targets[1] = { key = "ancient", unit = ancient }
+		end
+	end
+	local total = 0
+	for _, target in ipairs(targets) do
+		local list = state.samples[target.key] or {}
+		state.samples[target.key] = list
+		local hp = target.unit:GetHealth()
+		list[#list + 1] = { t = now, hp = hp }
+		while #list > 1 and list[1].t < now - 5 do
+			table.remove(list, 1)
+		end
+		total = total + math.max(0, list[1].hp - hp)
+	end
+	state.dmg5s = total
+	local hitters = 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member:IsAlive() then
+			local attackTarget = member:GetAttackTarget()
+			for _, target in ipairs(targets) do
+				if attackTarget ~= nil and attackTarget == target.unit then
+					hitters = hitters + 1
+					break
+				end
+			end
+		end
+	end
+	if hitters < TempoRules.BASE_MEASURE_HITTERS then
+		state.hittersSince = nil
+	elseif state.hittersSince == nil or now - lastAt > 1 then
+		state.hittersSince = now
+	end
+	state.hitters = hitters
+	return state
+end
+
+-- The heroes' estimated damage on a T4 over 5s (TempoRules.HeroBuildingDmg5s), for when no T4 has been hit for 5s:
+-- each alive allied hero within BASE_ESTIMATE_RADIUS of the enemy Ancient, one attack after the T4's armor (the
+-- engine's GetActualIncomingDamage; whether it applies a building's own damage reduction is unverified) over its seconds
+-- per attack. The radius is a choice (the T3s, barracks and T4s sit inside it), not game data.
+Push.BASE_ESTIMATE_RADIUS = 4000
+function Push.EstimateBaseDamage()
+	local enemyTeam = GetOpposingTeam()
+	local ancient = GetAncient(enemyTeam)
+	if ancient == nil or not ancient:IsAlive() then
+		return 0, 0
+	end
+	local target = GetTower(enemyTeam, Tower.Base1)
+	if target == nil or not target:IsAlive() then
+		target = GetTower(enemyTeam, Tower.Base2)
+	end
+	if target == nil or not target:IsAlive() then
+		target = ancient
+	end
+	local hits = {}
+	local raw = false
+	-- The engine refuses GetActualIncomingDamage and GetArmor on a building we cannot see (v0.15 verification game:
+	-- "[Developer] 'CDOTA_Bot_Script::GetActualIncomingDamage' called on an entity (npc_dota_badguys_tower4 ...) that
+	-- cannot be seen!", several a second) and answers 0, which is the raw case below. So an unseen T4 or Ancient is
+	-- that raw case at once, without asking (#348); the decision is the one the 0 gave.
+	local targetSeen = target:CanBeSeen() == true
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and GetUnitToUnitDistance(member, ancient) <= Push.BASE_ESTIMATE_RADIUS
+		then
+			local damage = member:GetAttackDamage() or 0
+			local reduced = targetSeen and (target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0) or 0
+			-- A building that reads no damage at all would turn the estimate off (and base-first on through the
+			-- unmeasured rule): take the raw attack instead, and say so (src=estimate-raw).
+			if reduced <= 0 and damage > 0 then
+				reduced, raw = damage, true
+			end
+			hits[#hits + 1] = { damage = reduced, secondsPerAttack = member:GetSecondsPerAttack() or 1 }
+		end
+	end
+	return TempoRules.HeroBuildingDmg5s(hits), #hits, raw, target
+end
+
+-- [SHy-PUSH] base-first-raw (#335, game 102 t=1574: `src=estimate-raw est=3433`, 953 one second later): the building
+-- the estimate read, whether it is seen, invulnerable, and which backdoor / Glyph modifier it has, so a game shows why
+-- GetActualIncomingDamage read 0 on it. Once per 10s per team.
+Push.baseFirstRawLogAt = {}
+function Push.LogBaseFirstRaw(bot, target, estimate, heroesNear)
+	local team = GetTeam()
+	local now = DotaTime()
+	if now < (Push.baseFirstRawLogAt[team] or -999) or target == nil or target:IsNull() then
+		return
+	end
+	Push.baseFirstRawLogAt[team] = now + 10
+	local modifiers = {}
+	for _, name in ipairs({
+		"modifier_backdoor_protection",
+		"modifier_backdoor_protection_in_base",
+		"modifier_backdoor_protection_active",
+		"modifier_fountain_glyph",
+	}) do
+		if target:HasModifier(name) then
+			modifiers[#modifiers + 1] = (string.gsub(name, "modifier_", ""))
+		end
+	end
+	-- Armor only of a seen building: the engine refuses GetArmor on an unseen one (#348).
+	local okArmor, armor = false, nil
+	if target:CanBeSeen() then
+		okArmor, armor = pcall(function()
+			return target:GetArmor()
+		end)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s base-first-raw target=%s seen=%s invuln=%s mods=%s armor=%s hp=%d est=%d heroesNear=%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(target:GetUnitName(), "npc_dota_", "")),
+			tostring(target:CanBeSeen()),
+			tostring(target:IsInvulnerable()),
+			#modifiers > 0 and table.concat(modifiers, ",") or "-",
+			okArmor and type(armor) == "number" and string.format("%.0f", armor) or "-",
+			math.floor(target:GetHealth() or 0),
+			math.floor(estimate or 0),
+			heroesNear or 0
+		)
+	)
+end
+-- Our lane creeps at the enemy T4s (#501): count = our lane creeps within TempoRules.BACKDOOR_RADIUS of a live T4 now
+-- (each creep once), off[id] = that T4's backdoor protection is off (TempoRules.BackdoorOff: a creep of ours near it
+-- now or in the last BACKDOOR_ACTIVATION seconds). Every 0.5s per team, like Push.SampleBuildingDamage.
+Push.baseCreeps = {}
+function Push.CreepsAtT4(now)
+	local team = GetTeam()
+	local state = Push.baseCreeps[team]
+	if state == nil then
+		state = { at = -999, count = 0, off = {}, lastSeen = {} }
+		Push.baseCreeps[team] = state
+	end
+	if now - state.at < 0.5 then
+		return state
+	end
+	state.at = now
+	local enemyTeam = GetOpposingTeam()
+	local live = {}
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and t4:IsAlive() then
+			live[#live + 1] = { id = id, unit = t4, near = 0 }
+		end
+	end
+	local count = 0
+	if #live > 0 then
+		for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+			if creep ~= nil and not creep:IsNull() and creep:IsAlive() then
+				local name = creep:GetUnitName() or ""
+				local laneCreep = string.find(name, "creep_goodguys", 1, true) ~= nil
+					or string.find(name, "creep_badguys", 1, true) ~= nil
+					or string.find(name, "goodguys_siege", 1, true) ~= nil
+					or string.find(name, "badguys_siege", 1, true) ~= nil
+				if laneCreep then
+					local counted = false
+					for _, entry in ipairs(live) do
+						if GetUnitToUnitDistance(creep, entry.unit) <= TempoRules.BACKDOOR_RADIUS then
+							entry.near = entry.near + 1
+							if not counted then
+								count, counted = count + 1, true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	state.count = count
+	state.off = {}
+	for _, entry in ipairs(live) do
+		if entry.near > 0 then
+			state.lastSeen[entry.id] = now
+		end
+		local seen = state.lastSeen[entry.id]
+		state.off[entry.id] = TempoRules.BackdoorOff(entry.near, seen ~= nil and now - seen or nil)
+	end
+	return state
+end
+
+-- Does base-first fit the window (TempoRules.BaseFirstFits)? Once per frame per team. Log: [SHy-PUSH] base-first-check
+-- on a change of the answer, and every 10s while it is not "fits".
+Push.baseFirstCache = {}
+function Push.BaseFirstFit(bot)
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.baseFirstCache[team]
+	if cache ~= nil and cache.at == now then
+		return cache.fits, cache
+	end
+	-- Measured only while the team has hit a T4 (the Ancient once both are down) for a full 5s; otherwise the heroes'
+	-- estimate (#335, TempoRules.BaseDamageSource).
+	local damage = Push.SampleBuildingDamage(now)
+	local estimate, heroesNear, raw, rawTarget = Push.EstimateBaseDamage()
+	local hittersFor = damage.hittersSince ~= nil and now - damage.hittersSince or 0
+	local dmg5s, src = TempoRules.BaseDamageSource(damage.dmg5s, damage.hitters, hittersFor, heroesNear, estimate)
+	-- A raw read (the T4 took no damage after its armor) is unknown, never fits (#335, game 102 t=1574:
+	-- TempoRules.BaseFirstFits raw). The building it read is logged (Push.LogBaseFirstRaw).
+	local rawRead = src == "estimate" and raw == true
+	if rawRead then
+		src = "estimate-raw"
+		Push.LogBaseFirstRaw(bot, rawTarget, estimate, heroesNear)
+	end
+	local enemyTeam = GetOpposingTeam()
+	-- hpLeft: the live T4s and the Ancient (#501: taking both T4s alone does not end the game); towers: each live T4's
+	-- HP and whether our creeps keep its backdoor protection off (Push.CreepsAtT4).
+	local creeps = Push.CreepsAtT4(now)
+	local hpLeft, t4Alive, covered, towers = 0, 0, 0, {}
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and t4:IsAlive() then
+			hpLeft = hpLeft + t4:GetHealth()
+			t4Alive = t4Alive + 1
+			local off = creeps.off[id] == true
+			if off then
+				covered = covered + 1
+			end
+			towers[#towers + 1] = { hp = t4:GetHealth(), covered = off }
+		end
+	end
+	local ancient = GetAncient(enemyTeam)
+	local ancientHp = ancient ~= nil and ancient:IsAlive() and ancient:GetHealth() or 0
+	hpLeft = hpLeft + ancientHp
+	local barracksStanding = false
+	local barracksHit = false
+	for _, id in ipairs({
+		Barracks.TopMelee,
+		Barracks.TopRanged,
+		Barracks.MidMelee,
+		Barracks.MidRanged,
+		Barracks.BotMelee,
+		Barracks.BotRanged,
+	}) do
+		local rax = GetBarracks(enemyTeam, id)
+		if rax ~= nil and rax:IsAlive() then
+			barracksStanding = true
+			if rax:GetHealth() < rax:GetMaxHealth() then
+				barracksHit = true
+			end
+		end
+	end
+	local window = KillWindow.WindowLeft()
+	-- #501: barracks first unless the window ends the game with our creeps at a T4 (TempoRules.BaseFirstFits base).
+	local fits, need, why = TempoRules.BaseFirstFits(hpLeft, dmg5s, window, barracksHit, rawRead, {
+		towers = towers,
+		ancientHp = ancientHp,
+		measured = src == "measured",
+		covered = covered,
+		barracksStanding = barracksStanding,
+	})
+	local last = cache
+	cache = {
+		at = now,
+		fits = fits,
+		why = why,
+		need = need,
+		window = window,
+		dmg5s = dmg5s,
+		src = src,
+		estimate = estimate,
+		heroesNear = heroesNear,
+		hitters = damage.hitters,
+		hpLeft = hpLeft,
+		t4Alive = t4Alive,
+		barracksHit = barracksHit,
+		ancientHp = ancientHp,
+		creepsAtT4 = creeps.count,
+		covered = covered,
+		logAt = last ~= nil and last.logAt or -999,
+	}
+	Push.baseFirstCache[team] = cache
+	-- A change to or from "raw" keeps the 10s throttle: the raw read came and went within a second (game 102 t=1574-1575).
+	-- A change to "fits" always prints (the window-target and base-first lines are read against it).
+	local changed = last == nil or last.why ~= why
+	if changed and why ~= "fits" and (why == "raw" or last ~= nil and last.why == "raw") and now < cache.logAt then
+		changed = false
+	end
+	if changed or (why ~= "fits" and now >= cache.logAt) then
+		cache.logAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s base-first-check fits=%s why=%s need=%s window=%s dmg5s=%d hpLeft=%d t4=%d barracksHit=%s src=%s est=%d heroesNear=%d hitters=%d ancient=%d creepsAtT4=%d t4Covered=%d rax=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(fits),
+				why,
+				need ~= nil and string.format("%.0f", need) or "-",
+				window ~= nil and string.format("%.0f", window) or "-",
+				math.floor(dmg5s),
+				math.floor(hpLeft),
+				t4Alive,
+				tostring(barracksHit),
+				src,
+				math.floor(estimate),
+				heroesNear,
+				damage.hitters or 0,
+				math.floor(ancientHp),
+				creeps.count,
+				covered,
+				tostring(barracksStanding)
+			)
+		)
+	end
+	return fits, cache
+end
+
+-- The T4 a base-first push should take (#335, game 102 t=1735: `base-first target=badguys_tower4 need=16 window=42`
+-- while the advantage window's lane target stayed `badguys_range_rax_mid`, and the bots walked to the mid barracks for
+-- 15s). While the team's last base-first check (Push.BaseFirstFit, within BASE_FIRST_T4_FRESH seconds) answered
+-- why=fits, the standing enemy T4 nearest `unit`; else nil. Read by the advantage window's lane target in push.lua
+-- (#87's WindowLane, when that PR is in the build: it sets the window's target to this T4 so its T4 filter applies).
+Push.BASE_FIRST_T4_FRESH = 2
+function Push.BaseFirstT4(unit)
+	local cache = Push.baseFirstCache[GetTeam()]
+	if
+		cache == nil
+		or cache.fits ~= true
+		or cache.why ~= "fits"
+		or DotaTime() - (cache.at or -999) > Push.BASE_FIRST_T4_FRESH
+	then
+		return nil
+	end
+	local enemyTeam = GetOpposingTeam()
+	local best, bestDistance = nil, math.huge
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and not t4:IsNull() and t4:IsAlive() then
+			local distance = unit ~= nil and GetUnitToUnitDistance(unit, t4) or 0
+			if distance < bestDistance then
+				best, bestDistance = t4, distance
+			end
+		end
+	end
+	return best
+end
 local function getBuildingCost(bot, building, targetLocation)
 	if not isAttackableBuilding(building) then
 		return math.huge
@@ -1271,7 +1644,14 @@ local function getBuildingCost(bot, building, targetLocation)
 				alliesAlive = alliesAlive + 1
 			end
 		end
-		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive)
+		-- Only when the window covers both T4s at the team's measured damage (#316, game 100); otherwise a barracks
+		-- that has taken hits is kept (Push.BaseFirstFit, TempoRules.BaseFirstFits). While a barracks stands, only
+		-- when the window covers both T4s and the Ancient with our creeps at a T4 (#501).
+		local fits = nil
+		if enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
+			fits = Push.BaseFirstFit(bot)
+		end
+		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive, fits)
 	end
 	local distance = GetUnitToUnitDistance(bot, building)
 	if distance > maxTargetDistance then
@@ -1295,21 +1675,29 @@ function Push.LogBaseFirst(bot, building, cost)
 			alive = alive + 1
 		end
 	end
+	local check = Push.baseFirstCache[GetTeam()] or {}
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f hp=%.2f",
+			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f hp=%.2f why=%s need=%s window=%s dmg5s=%d src=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
 			alive,
 			GetUnitToUnitDistance(bot, building),
 			cost,
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			tostring(check.why or "-"),
+			check.need ~= nil and string.format("%.0f", check.need) or "-",
+			check.window ~= nil and string.format("%.0f", check.window) or "-",
+			math.floor(check.dmg5s or 0),
+			tostring(check.src or "-")
 		)
 	)
 end
 local function pickPushTarget(bot, lane, targetLocation)
+	-- Keeps the team's building damage read for the base-first check (#316); at most every 0.5s per team.
+	Push.SampleBuildingDamage(DotaTime())
 	local playerId = bot:GetPlayerID()
 	targetLocks[playerId] = targetLocks[playerId] or {}
 	targetLocks[playerId][lane] = targetLocks[playerId][lane] or {}

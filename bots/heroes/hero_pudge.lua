@@ -45,7 +45,7 @@ if sRole == "pos_5" then
 end
 local sTeamAura = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 73,417 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 49,216 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -57,7 +57,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_heart",
+	"item_shivas_guard",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
 	"item_consecrated_wraps",
@@ -65,64 +65,64 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 113,829 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 81,310 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
-	"item_gauntlets",
+	"item_double_gauntlets",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blink",
 	"item_ultimate_scepter",
 	sTeamAura,
-	"item_heart",
-	"item_overwhelming_blink",
+	"item_shivas_guard",
+	"item_berserkers_sabatons",
 	"item_ultimate_scepter_2",
 	"item_consecrated_wraps",
 	"item_vanguard",
+	"item_crimson_guard",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 205,926 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 118,433 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
-	"item_enchanted_mango",
 	"item_wind_lace",
+	"item_enchanted_mango",
 	"item_magic_wand",
 	"item_tranquil_boots",
 	"item_blink",
 	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_glimmer_cape",
-	"item_heart",
+	"item_consecrated_wraps",
 	"item_ultimate_scepter_2",
 	"item_lotus_orb",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 160,992 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 94,523 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
-	"item_enchanted_mango",
 	"item_wind_lace",
+	"item_enchanted_mango",
 	"item_magic_wand",
 	"item_tranquil_boots",
 	"item_blink",
 	"item_aether_lens",
 	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_heart",
+	"item_consecrated_wraps",
+	"item_pipe",
+	"item_ultimate_scepter_2",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 9,413 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 7,860 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -135,10 +135,11 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_heart",
+	"item_shivas_guard",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
 	"item_consecrated_wraps",
+	"item_berserkers_sabatons",
 	"item_bloodstone",
 	"item_aghanims_shard",
 	"item_moon_shard",

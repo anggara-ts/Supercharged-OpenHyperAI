@@ -14,6 +14,27 @@ if
 then
 	return
 end
+-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial, off by default): with the switch on this file
+-- defines no mode callbacks, so the engine runs its own outpost mode (as with Valve's watcher mode, #370). Everything
+-- below is then off for the whole game: the hero holds (Puck, Spirit Breaker, Ringmaster, Alchemist, Clinkz, ...),
+-- the enemy-fountain escape, Chain Frost spread, the ward return, Tinker's heal and the roaming / ganking.
+-- This file logs [SHy-OUTPOST] native-trial=on|off per bot; bots/lib/systems/outpost_native.lua logs Valve's visits.
+if require(GetScriptDirectory() .. "/lib/systems/outpost_native").TrialOn() then
+	pcall(
+		print,
+		string.format(
+			"[SHy-OUTPOST] t=%.0f %s native-trial=on",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", ""))
+		)
+	)
+	GetDesire, Think, OnStart, OnEnd = nil, nil, nil, nil
+	return
+end
+pcall(
+	print,
+	string.format("[SHy-OUTPOST] t=%.0f %s native-trial=off", DotaTime(), (string.gsub(botName, "npc_dota_hero_", "")))
+)
 local highPriorityAbility = nil
 local shouldTinkerWaitInBase = false
 local shouldWaitInBaseToHeal = false
@@ -220,8 +241,15 @@ local function InvulnerableHoldDesire()
 	return nil
 end
 function GetDesire()
+	-- The item swap probe's hold (#218, bots/lib/systems/swap_probe.lua): stand still, above every other mode.
+	-- Only while the probe set it: a default of -1 was later than every pre-game DotaTime(), so all ten bots sat in
+	-- this mode at 2.5 until t=-1 with the probe off (games 074-078: no pre-horn rune walk, #32).
+	if bot._swapProbeHoldUntil ~= nil and DotaTime() < bot._swapProbeHoldUntil then
+		return 2.5
+	end
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
+	bot._ldHandoffDrop = nil -- the bear's hand-off fetch (#341): set again below on every frame it applies
 	if bot:IsInvulnerable() then
 		local holdDesire = InvulnerableHoldDesire()
 		if holdDesire ~= nil then
@@ -259,10 +287,13 @@ function GetDesire()
 	-- Kept for Puck's [SHy-PUCK] phase hold-left line: what this mode asked for when another mode won (game 059).
 	local desire = GetDesireHelper()
 	bot._outpostLastDesire, bot._outpostLastDesireAt = desire, DotaTime()
+	pcall(require(GetScriptDirectory() .. "/lib/systems/outpost_laning_log").Note, bot, desire)
 	return desire
 end
 function GetDesireHelper()
 	botName = bot:GetUnitName()
+	-- The branch behind the desire, for [SHy-OUTPOST] laning-take (outpost_laning_log.lua, #71 game 175).
+	bot._outpostWhy = nil
 	-- An invulnerable hero's hold (Puck's Phase Shift) is checked in GetDesire, before its invulnerable gate (game 058:
 	-- [SHy-PUCK] phase hold-left after 0.03-0.33s, to modes with desire 0.00-0.61 while 2.2-2.5s of the hold were left).
 	if
@@ -295,11 +326,13 @@ function GetDesireHelper()
 			bot:SetTarget(weakestUnit)
 			-- Think reuses this unit: its own search is narrower (game 085, 49:34: it found nothing and indexed nil).
 			bot._deathDelayTarget, bot._deathDelayTargetAt = weakestUnit, DotaTime()
+			bot._outpostWhy = "death-delay"
 			return BOT_MODE_DESIRE_ABSOLUTE * 2
 		end
 	end
 	shouldTinkerWaitInBase = TinkerWaitInBaseAndHeal()
 	if shouldTinkerWaitInBase then
+		bot._outpostWhy = "tinker-heal"
 		return BOT_ACTION_DESIRE_ABSOLUTE
 	end
 	if
@@ -307,6 +340,7 @@ function GetDesireHelper()
 		and DotaTime() > 0
 		and DotaTime() - lastMoveOutsideFountainTime < 2
 	then
+		bot._outpostWhy = "fountain-out"
 		return Clamp(bot:GetActiveModeDesire() + 0.2, 0, 1.1)
 	else
 		shouldMoveOutsideFountain = false
@@ -314,12 +348,14 @@ function GetDesireHelper()
 	if ConsiderHeroMoveOutsideFountain() then
 		shouldMoveOutsideFountain = true
 		lastMoveOutsideFountainTime = DotaTime()
+		bot._outpostWhy = "fountain-out"
 		return Clamp(bot:GetActiveModeDesire() + 0.2, 0, 1.1)
 	end
 	local heroDesireFunc = heroSpecificDesire[botName]
 	if heroDesireFunc then
 		local heroDesire = heroDesireFunc()
 		if heroDesire and heroDesire > 0 then
+			bot._outpostWhy = "hero"
 			if heroDesire <= 1 then
 				return Clamp(heroDesire, 0, 0.6)
 			else
@@ -331,6 +367,7 @@ function GetDesireHelper()
 	local outpostDesire = ConsiderOutpostCapture()
 	if outpostDesire > 0 then
 		isCapturingOutpost = true
+		bot._outpostWhy = "capture"
 		return outpostDesire
 	end
 	local generalDesire = ConsiderGeneralRoamingInConditions()
@@ -362,6 +399,16 @@ function Think()
 	if chainFrostSpread then
 		Fu.Utils.SmartSpreadOut(bot, 650, 600, {}, false)
 		return
+	end
+	-- The bear fetches Lone Druid's hand-off item before its leash (#341; set by the bear's heroSpecificDesire).
+	if bot._ldHandoffDrop ~= nil then
+		local handoffDrop = bot._ldHandoffDrop
+		if handoffDrop.item ~= nil and not handoffDrop.item:IsNull() then
+			Fu.Item
+				.LdHandoff()
+				.BearFetch(bot, handoffDrop, GetUnitToLocationDistance(bot, handoffDrop.location), "outpost")
+			return
+		end
 	end
 	if isCapturingOutpost then
 		if bot:IsChanneling() or bot:HasModifier("modifier_watch_tower_capturing") then
@@ -686,6 +733,12 @@ function ThinkIndividualRoaming()
 		end
 	end
 	if bot:HasModifier("modifier_primal_beast_trample") then
+		-- A Pulverize ordered during Trample to stop a channel (#48, hero_primal_beast.lua) is not in its cast
+		-- phase yet while he turns or closes the last units; a move order here would replace it. Think() returns
+		-- by itself once the cast and the channel run.
+		if DotaTime() < (bot._pulverizeHoldUntil or -999) then
+			return true
+		end
 		local allies = Fu.GetAlliesNearLoc(bot:GetLocation(), 1200)
 		local enemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
 		if
@@ -1720,11 +1773,13 @@ function ConsiderGeneralRoamingInConditions()
 	end
 	if bot:HasModifier("modifier_item_mask_of_madness_berserk") then
 		if Fu.IsValid(botTarget) and hpRatio > 0.3 then
+			bot._outpostWhy = "mom-berserk"
 			return BOT_ACTION_DESIRE_VERYHIGH
 		end
 	end
 	if Fu.GetModifierTime(bot, "modifier_flask_healing") >= 1.5 then
 		if #closeEnemies >= 1 and hpRatio < 0.8 then
+			bot._outpostWhy = "flask"
 			return BOT_ACTION_DESIRE_VERYHIGH
 		end
 	end
@@ -1739,6 +1794,7 @@ function ConsiderGeneralRoamingInConditions()
 			bot:SetTarget(botTarget)
 			-- Think reuses this unit: this search reaches 1600, Think's own only attack range + 350.
 			bot._deathDelayTarget, bot._deathDelayTargetAt = botTarget, DotaTime()
+			bot._outpostWhy = "death-delay"
 			return BOT_ACTION_DESIRE_ABSOLUTE * 2
 		end
 	end
@@ -1751,6 +1807,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio - 0.2 < Fu.GetHP(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= 850
 			then
+				bot._outpostWhy = "static-link"
 				return BOT_ACTION_DESIRE_ABSOLUTE * 1.1
 			end
 		end
@@ -1760,6 +1817,7 @@ function ConsiderGeneralRoamingInConditions()
 			return 0.4
 		end
 		if not closeEnemies or #closeEnemies == 0 then
+			bot._outpostWhy = "rupture"
 			return 0.5
 		end
 	end
@@ -1787,6 +1845,7 @@ function ConsiderGeneralRoamingInConditions()
 				and GetUnitToUnitDistance(bot, enemyHero) <= 900
 				and GetUnitToLocationDistance(bot, Fu.GetTeamFountain()) > 1000
 			then
+				bot._outpostWhy = "quills"
 				return RemapValClamped(quillStacks / hpRatio, 10, 50, BOT_ACTION_DESIRE_LOW, BOT_ACTION_DESIRE_VERYHIGH)
 			end
 		end
@@ -1795,6 +1854,7 @@ function ConsiderGeneralRoamingInConditions()
 		local enemyHero = GetTargetEnemy("npc_dota_hero_primal_beast")
 		local distance = GetUnitToUnitDistance(bot, enemyHero)
 		if enemyHero ~= nil and hpRatio - 0.2 < Fu.GetHP(enemyHero) and distance <= 500 and distance > 250 then
+			bot._outpostWhy = "trample"
 			return BOT_ACTION_DESIRE_VERYHIGH
 		end
 	end
@@ -1813,6 +1873,7 @@ function ConsiderGeneralRoamingInConditions()
 		if not hasLowHpEnemy then
 			local allyCount = #closeAllies
 			local currentHp = hpRatio
+			bot._outpostWhy = "chain-frost"
 			return Clamp(0.35 + 0.35 * (allyCount >= 2 and 1 or 0) + 0.3 * (currentHp < 0.6 and 1 or 0), 0.35, 0.55)
 		end
 		isChainFrostThreat = false
@@ -1832,6 +1893,7 @@ function ConsiderGeneralRoamingInConditions()
 				and droppedItem.item:GetName() == "item_aegis"
 				and GetUnitToLocationDistance(bot, droppedItem.location) < 300
 			then
+				bot._outpostWhy = "aegis"
 				return BOT_ACTION_DESIRE_VERYHIGH
 			end
 		end
@@ -1843,6 +1905,7 @@ function ConsiderGeneralRoamingInConditions()
 		or Fu.IsInTeamFight(bot, 1200)
 	shouldSpreadOut = not isFighting and not Fu.IsInLaningPhase() and Fu.Utils.ShouldBotsSpreadOut(bot, 450)
 	if shouldSpreadOut then
+		bot._outpostWhy = "spread"
 		return 0.91
 	end
 	if Fu.IsInLaningPhase() then
@@ -1875,11 +1938,13 @@ function ConsiderGeneralRoamingInConditions()
 				)
 			end
 			isReturningToHeal = true
+			bot._outpostWhy = "go-home"
 			return BOT_ACTION_DESIRE_ABSOLUTE * 1.5
 		end
 		if Fu.GetModifierCount(bot, "modifier_nevermore_shadowraze_debuff") >= 2 then
 			local enemyHero = GetTargetEnemy("npc_dota_hero_nevermore")
 			if enemyHero ~= nil and hpRatio < Fu.GetHP(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= 1200 then
+				bot._outpostWhy = "shadowraze"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1890,6 +1955,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 3
 			then
+				bot._outpostWhy = "mk-taps"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1900,6 +1966,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 			then
+				bot._outpostWhy = "viper"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1910,6 +1977,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero) + 0.2
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 			then
+				bot._outpostWhy = "huskar"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1920,6 +1988,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero) + 0.2
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 3
 			then
+				bot._outpostWhy = "napalm"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1940,6 +2009,7 @@ function ConsiderGeneralRoamingInConditions()
 					and Fu.IsValidHero(nearbyEnemies[1])
 					and Fu.GetHP(nearbyEnemies) > 0.35
 				then
+					bot._outpostWhy = "tombstone"
 					return BOT_ACTION_DESIRE_HIGH * 1.2
 				end
 			end
@@ -1952,6 +2022,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= 750
 				then
+					bot._outpostWhy = "essence-shift"
 					return BOT_ACTION_DESIRE_ABSOLUTE * 1.1
 				end
 			end
@@ -1963,6 +2034,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2.5
 				then
+					bot._outpostWhy = "glaives"
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -1973,6 +2045,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= 450
 				then
+					bot._outpostWhy = "fury-swipes"
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -1984,6 +2057,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 				then
+					bot._outpostWhy = "poison-touch"
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -1995,6 +2069,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 				then
+					bot._outpostWhy = "maledict"
 					return BOT_ACTION_DESIRE_HIGH * 1.2
 				end
 			end
@@ -2013,10 +2088,14 @@ function ConsiderGeneralRoamingInConditions()
 						and Fu.IsInRange(bot, enemyHero, enemyHero:GetAttackRange() * 1.5 + 550)
 						and Fu.GetHP(enemyHero) > hpRatio - 0.15
 						and bot:WasRecentlyDamagedByAnyHero(5)
-						and hpRatio < 0.75
+						-- Under half HP, not 75% (game 176: `laning-take why=tower-retreat` took Wraith King 16 times before
+						-- 10:00 at 57-73% HP, flipping with laning every 1-3 s; 14 flips, 15 last hits). Above half HP the laning
+						-- mode's own back-offs decide: the two-hero burst step-out, the stand-off and its low-HP gate.
+						and hpRatio < 0.5
 						and hpRatio > 0.3
 					then
 						shouldRetreatToTower = true
+						bot._outpostWhy = "tower-retreat"
 						return BOT_ACTION_DESIRE_HIGH
 					end
 				end
@@ -2054,6 +2133,17 @@ function CheckHighPriorityChannelAbility(abilityName)
 end
 heroSpecificDesire["npc_dota_hero_pugna"] = function()
 	return CheckHighPriorityChannelAbility("pugna_life_drain")
+end
+-- Dark Willow's escape Shadow Realm (#48 / PR #203 item 1, game 073: 4 escape realms in push / defend ended by her own
+-- attack, drop-act=4 attacked=yes). hero_dark_willow.lua sets bot._dwEscapeHoldUntil at the cast (realm duration +
+-- 0.3s) and clears it when the realm ends; this mode takes her meanwhile and gives no order, and the realm tick walks
+-- her home (move orders only). 1.5: above retreat too, whose fight-back would end the realm as well.
+heroSpecificDesire["npc_dota_hero_dark_willow"] = function()
+	if bot._dwEscapeHoldUntil ~= nil and DotaTime() < bot._dwEscapeHoldUntil then
+		bot._outpostHoldUntil = DotaTime() + 0.15
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
+	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_drow_ranger"] = function()
 	return CheckHighPriorityChannelAbility("drow_ranger_multishot")
@@ -2286,7 +2376,9 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 	-- toward the fountain).
 	local now = DotaTime()
 	local wantAt = bot._ringmasterHoldWantAt
-	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+	-- Nil-safe: (bot._castHoldUntil or -1) is a hold in the pre-game, where DotaTime() is negative (#406).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
 		bot._outpostHoldUntil = now + 0.5
 		return BOT_DESIRE_OVERRIDE * 1.5
 	end
@@ -2297,6 +2389,36 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 		if highPriorityAbility:IsInAbilityPhase() or bot:HasModifier("modifier_ringmaster_tame_the_beasts") then
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
+	end
+	return BOT_MODE_DESIRE_NONE
+end
+heroSpecificDesire["npc_dota_hero_bex"] = function()
+	-- #406, game 126: every Shriek was cut right after its cast point (no CHANNELLED behavior in npc_dota_hero_bex.txt,
+	-- so no channel guard saw it) and 5 Howling Mass orders were replaced in their 1.0s cast point. hero_bex.lua asks
+	-- for this hold before the order (bot._bexHoldWantAt) and holds until the Shriek ends or the Mass is up
+	-- (bot._castHoldUntil); this Think gives no order meanwhile.
+	local now = DotaTime()
+	-- Game 132 review: the desire reads go on while the hold keeps the item think (and so the hero script) away, so a
+	-- Mass cast point is sampled here too (hero_bex.lua X.SampleMassWait, printed by howling-mass-missed).
+	if bot._bexMassSample ~= nil then
+		pcall(bot._bexMassSample)
+	end
+	-- The retreat mode at 0.9 or more breaks the hold (hero_bex.lua X.RetreatBreak, rule in bex_rules.lua; game 138:
+	-- 7 of her 13 deaths show this hold at 1.50 in the last 3.5s, over a retreat read up to 0.98).
+	if bot._bexRetreatBreak ~= nil then
+		local okBreak, breaks = pcall(bot._bexRetreatBreak)
+		if okBreak and breaks then
+			return BOT_MODE_DESIRE_NONE
+		end
+	end
+	local wantAt = bot._bexHoldWantAt
+	-- No hold without a cast: (bot._castHoldUntil or -1) held her through the whole pre-game, where DotaTime() is
+	-- negative (live game 2026-12-12: [SHy-STUCK] t=-49 bex mode=outpost/1.50).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
+		-- 0.5s past this read, as Ringmaster's: desires are read about 0.3s apart, and an idle Think walks off.
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
 	end
 	return BOT_MODE_DESIRE_NONE
 end
@@ -2312,6 +2434,17 @@ heroSpecificDesire["npc_dota_hero_snapfire"] = function()
 	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_spirit_breaker"] = function()
+	-- hero_spirit_breaker.lua asks for this hold before a charge (bot._chargeHoldAskUntil, #136 game 101: 6 of 15
+	-- charges broke in Valve's attack / roam Think 0.2-0.3s in) and casts once this mode is active. No order from
+	-- Think meanwhile (the Ringmaster pattern).
+	-- The ask's hold is above every mode desire seen (#136 game 102 t=1018: Valve's roam mode, which has no file of
+	-- ours, at 1.20 tied the old 1.2 hold and kept him; game 102 logged roam up to 1.35 and our retreat returns 1.25).
+	-- The hold while he charges stays 1.2: the retreat mode (1.25) may still take a charge that is not the escape.
+	local now = DotaTime()
+	if now < (bot._chargeHoldAskUntil or -1) then
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")
 	end
@@ -2343,6 +2476,24 @@ heroSpecificDesire["npc_dota_hero_tinker"] = function()
 	end
 	if highPriorityAbility:IsTrained() then
 		if highPriorityAbility:IsInAbilityPhase() or bot:IsChanneling() or bot:HasModifier("modifier_tinker_rearm") then
+			-- Which channel the hold protects when he is hurt (#48, game 051 9:45: he died in this hold at 8% HP,
+			-- 5s after a rearm-skip, and the log could not say whether it was Rearm or a teleport).
+			if Fu.GetHP(bot) < 0.5 and DotaTime() >= (bot._tinkerHoldLogAt or -999) then
+				bot._tinkerHoldLogAt = DotaTime() + 3
+				local active = bot:GetCurrentActiveAbility()
+				pcall(
+					print,
+					string.format(
+						"[SHy-TINKER] t=%.0f hold channel=%s rearm-mod=%s hp=%.2f enemies=%d hit=%s",
+						DotaTime(),
+						active ~= nil and not active:IsNull() and active:GetName() or "-",
+						tostring(bot:HasModifier("modifier_tinker_rearm")),
+						Fu.GetHP(bot),
+						#(bot:GetNearbyHeroes(900, true, BOT_MODE_NONE) or {}),
+						tostring(bot:WasRecentlyDamagedByAnyHero(1.0))
+					)
+				)
+			end
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 	end
@@ -2384,6 +2535,14 @@ end
 heroSpecificDesire["npc_dota_hero_lone_druid_bear"] = function()
 	if Fu.IsTryingtoUseAbility(bot) then
 		return BOT_MODE_DESIRE_NONE
+	end
+	-- Lone Druid's hand-off item on the ground (#341): the bear takes it before the leash below, which beat the
+	-- pickup in team roam (0.6) in game 121 (Phase Boots back to Lone Druid four times, Diffusal Blade 4:20 late).
+	-- In a fight only when it lies at hand.
+	local handoffDrop, handoffDist = Fu.Item.LdHandoff().BearTarget(bot, hpRatio)
+	if handoffDrop ~= nil and (nearbyEnemies == nil or #nearbyEnemies == 0 or handoffDist <= 300) then
+		bot._ldHandoffDrop = handoffDrop
+		return BOT_DESIRE_OVERRIDE * 1.2
 	end
 	local loneDruid = Fu.Utils.GetLoneDruid(bot).hero
 	local druidTarget = loneDruid:GetAttackTarget()

@@ -186,6 +186,65 @@ T.test(
 	end
 )
 
+T.test(
+	"defend think: hg-fight entered again after another step holds 3s before hg-back (#294, game 100 t=2539)",
+	function()
+		local g = setup()
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		Fu.WeAreStronger = function()
+			return false
+		end
+		think(g) -- the T3 seen standing
+		g.towers[g.Dota.Tower.Mid3]._alive = false
+		local dire = Stub.teams[TEAM_DIRE]
+		local radiant = Stub.teams[TEAM_RADIANT]
+		local function heroesAtRim(on)
+			for i = 1, 3 do
+				dire[i]._loc = on and Vector(MID_T3.x - 180 + 60 * i, MID_T3.y - 180, 0) or Vector(6000, 6000, 0)
+			end
+		end
+		-- Our other four far away (top lane), or three of them by the Ancient, within reach of the rim.
+		local function alliesNear(on)
+			for i = 2, 5 do
+				local near = on and i <= 4
+				radiant[i]._loc = near and Vector(ANCIENT.x + 300, ANCIENT.y + 300 * i, 0) or Vector(-6000, 3000, 0)
+			end
+		end
+		local function thinkAt(dt)
+			Stub.time = Stub.time + dt
+			local before = #g.orders
+			g.Defend.DefendThink(g.bot, LANE_MID)
+			T.eq(#g.orders, before + 1, "one order per think")
+			return g.orders[#g.orders]
+		end
+		-- Four against three: hg-fight, long ago.
+		heroesAtRim(true)
+		alliesNear(true)
+		thinkAt(3)
+		T.eq(lastStep(), "hg-fight")
+		-- The heroes leave: another step for a while.
+		heroesAtRim(false)
+		thinkAt(10)
+		T.ok(lastStep() ~= "hg-fight", "another step: " .. tostring(lastStep()))
+		-- They come back: hg-fight again, then the allies go a fifth of a second later. The old stamp let hg-back through.
+		heroesAtRim(true)
+		thinkAt(10)
+		alliesNear(false)
+		local order = thinkAt(0.2)
+		T.ok(dist(order[2], MID_T3) <= 1200, "still fighting at the rim inside the hold")
+		order = thinkAt(3)
+		T.eq(lastStep(), "hg-back", "back once the hold is over")
+		T.ok(dist(order[2], ANCIENT) <= 800, "back at the Ancient")
+		-- since= on the switch line: seconds since the bot entered hg-fight again, not since its first fight.
+		local since
+		for i = #Stub.printed, 1, -1 do
+			since = since
+				or tonumber(string.match(Stub.printed[i], "hg%-step step=hg%-back last=hg%-fight since=(%S+)"))
+		end
+		T.ok(since ~= nil and since >= 3 and since < 4, "since= counts from the re-entry: " .. tostring(since))
+	end
+)
+
 T.test("defend think: two waves on two rims: each bot meets its own rim's wave", function()
 	local g = setup()
 	think(g) -- the T3s seen standing

@@ -379,7 +379,7 @@ local function installCombat(Fu)
 	function Fu.GetAttackProDelayTime(bot, creep)
 		if creep == nil then
 			log("[ERROR] nil creep target")
-			log("Stack Trace:", debug.traceback())
+			log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 			return 0
 		end
 		local botName = bot:GetUnitName()
@@ -526,7 +526,7 @@ local function installCombat(Fu)
 		local readiness = 1
 		local unitName = hero:GetUnitName()
 		local hpScore = Fu.GetHP(hero) + hero:GetHealthRegen() * 5.0 / hero:GetMaxHealth()
-		local mpScore = Fu.GetMP(hero) + hero:GetManaRegen() * 5.0 / hero:GetMaxMana()
+		local mpScore = Fu.GetMP(hero) + hero:GetManaRegen() * 5.0 / math.max(1, hero:GetMaxMana())
 		if unitName == "npc_dota_hero_huskar" then
 			hpScore = getEffectiveHealth(hero:GetHealth(), hero:GetArmor()) / hero:GetMaxHealth()
 				+ hero:GetHealthRegen() * 5.0 / hero:GetMaxHealth()

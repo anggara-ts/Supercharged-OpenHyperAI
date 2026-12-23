@@ -48,15 +48,18 @@ T.test("Meepo: Blink right after Sange and Yasha, before the Shard", function()
 	end
 end)
 
-T.test("Keeper of the Light pos 4/5: Scepter, Urn and Force Staff, no Solar Crest", function()
+-- #15: one Urn per team, the pos 4 bot's (item_strategy.lua TEAM_FAMILIES). In the stub team pos 4 is Rubick, a bot,
+-- so a pos 5 Keeper leaves it to him.
+T.test("Keeper of the Light pos 4/5: Scepter, Urn (pos 4) and Force Staff, no Solar Crest", function()
 	for slot = 4, 5 do
 		local list = buyList("hero_keeper_of_the_light", slot)
 		for _, gone in ipairs({ "item_solar_crest", "item_mekansm", "item_kaya_and_sange" }) do
 			T.eq(indexOf(list, gone), nil, "pos " .. slot .. " " .. gone)
 		end
-		for _, wanted in ipairs({ "item_magic_wand", "item_urn_of_shadows", "item_force_staff" }) do
+		for _, wanted in ipairs({ "item_magic_wand", "item_force_staff" }) do
 			T.ok(indexOf(list, wanted) ~= nil, "pos " .. slot .. " has " .. wanted)
 		end
+		T.eq(indexOf(list, "item_urn_of_shadows") ~= nil, slot == 4, "pos " .. slot .. " Urn of Shadows")
 		T.ok(
 			indexOf(list, "item_ultimate_scepter") < indexOf(list, "item_ultimate_scepter_2"),
 			"pos " .. slot .. " Scepter before the Blessing"
@@ -94,7 +97,12 @@ T.test("Weaver: a support list with Urn, Spirit Vessel and the Scepter; no Scept
 	for slot = 4, 5 do
 		local list = buyList("hero_weaver", slot)
 		local urn, vessel = indexOf(list, "item_urn_of_shadows"), indexOf(list, "item_spirit_vessel")
-		T.ok(urn ~= nil and vessel ~= nil and urn < vessel, "pos " .. slot .. " Urn then Spirit Vessel")
+		if slot == 4 then
+			T.ok(urn ~= nil and vessel ~= nil and urn < vessel, "pos 4 Urn then Spirit Vessel")
+		else
+			-- #15: one Urn per team, the pos 4 bot's.
+			T.ok(urn == nil and vessel == nil, "pos 5 leaves the Urn family to pos 4")
+		end
 		T.ok(indexOf(list, "item_ultimate_scepter") ~= nil, "pos " .. slot .. " buys the Scepter (ally Time Lapse)")
 		for _, carryItem in ipairs({ "item_satanic", "item_greater_crit", "item_falcon_blade" }) do
 			T.eq(indexOf(list, carryItem), nil, "pos " .. slot .. " " .. carryItem)
@@ -148,15 +156,15 @@ end)
 
 -- #9: Io's item table had only pos 1, 4 and 5, so a pos 2 or pos 3 Io got whichever list pairs() met first
 -- (bots/lib/hero/hero_builder.lua). Each position now has its own list from the Stratz data. The marker items follow
--- the data (7.42, week of 19 Nov 2026: pos 3 ends with Mekansm, so a support list is told apart by Holy Locket and
--- Glimmer Cape, which only the pos 4/5 lists buy).
+-- the data (7.42a, week of 8 Dec 2026; a support list is told apart by Holy Locket and Glimmer Cape, which only the
+-- pos 4/5 lists buy).
 T.test("Io has its own buy list in every position", function()
 	local own = {
-		[1] = { has = "item_maelstrom", lacks = "item_mekansm" },
-		[2] = { has = "item_wind_waker", lacks = "item_helm_of_the_dominator" },
-		[3] = { has = "item_octarine_core", lacks = "item_maelstrom" },
-		[4] = { has = "item_mekansm", lacks = "item_black_king_bar" },
-		[5] = { has = "item_mekansm", lacks = "item_black_king_bar" },
+		[1] = { has = "item_travel_boots", lacks = "item_lotus_orb" },
+		[2] = { has = "item_lotus_orb", lacks = "item_helm_of_the_dominator" },
+		[3] = { has = "item_helm_of_the_dominator", lacks = "item_lotus_orb" },
+		[4] = { has = "item_ring_of_regen", lacks = "item_heart" },
+		[5] = { has = "item_heart", lacks = "item_ring_of_regen" },
 	}
 	for slot = 1, 5 do
 		local list = buyList("hero_wisp", slot)
@@ -165,6 +173,52 @@ T.test("Io has its own buy list in every position", function()
 		if slot == 2 or slot == 3 then
 			T.eq(indexOf(list, "item_holy_locket"), nil, "Io pos " .. slot .. " is not the support list")
 			T.eq(indexOf(list, "item_glimmer_cape"), nil, "Io pos " .. slot .. " is not the support list")
+		end
+	end
+end)
+
+-- #114, maintainer in game 204: Pudge pos 3 builds Shiva's Guard, then Sabatons of Mordiggian (from his Phase Boots)
+-- before the Moon Shard, and his Vanguard becomes Crimson Guard.
+T.test("Pudge pos 3: Shiva's Guard, then Sabatons before the Moon Shard; Vanguard upgraded to Crimson Guard", function()
+	local list = buyList("hero_pudge", 3)
+	local shivas, sabatons = indexOf(list, "item_shivas_guard"), indexOf(list, "item_berserkers_sabatons")
+	T.ok(shivas ~= nil and sabatons ~= nil and shivas < sabatons, "Shiva's Guard before Sabatons")
+	T.ok(sabatons < indexOf(list, "item_moon_shard"), "Sabatons before the Moon Shard")
+	local vanguard = indexOf(list, "item_vanguard")
+	T.ok(
+		vanguard == nil or (indexOf(list, "item_crimson_guard") or 0) > vanguard,
+		"a Vanguard is followed by Crimson Guard"
+	)
+end)
+
+-- #114, maintainer in game 204: "abaddon to upgrade phylactery + force staff to caduceus".
+T.test("Abaddon pos 3/4/5 buy Caduceus", function()
+	for slot = 3, 5 do
+		T.ok(indexOf(buyList("hero_abaddon", slot), "item_caduceus") ~= nil, "pos " .. slot .. " has item_caduceus")
+	end
+end)
+
+-- #114, maintainer in live game 5037a70: "puck daedalus is not suitable with our gameplay ... lets change to scythe".
+T.test("Puck pos 1/2/3 buy Scythe of Vyse, not Daedalus", function()
+	for slot = 1, 3 do
+		local list = buyList("hero_puck", slot)
+		T.ok(indexOf(list, "item_sheepstick") ~= nil, "pos " .. slot .. " has item_sheepstick")
+		T.ok(indexOf(list, "item_greater_crit") == nil, "pos " .. slot .. " has no item_greater_crit")
+	end
+end)
+
+-- #114, maintainer in game 204: "riki to upgrade boots of travel to boots of travel 2. also check all builds that has
+-- travel but not upgraded" (77 lists on main stopped at Boots of Travel).
+-- Lists another open PR rewrites by hand get Travel 2 there (#396: Techies).
+local handWritten = { hero_techies = true }
+T.test("Every list with Boots of Travel upgrades them to Boots of Travel 2", function()
+	for _, path in ipairs(T.files("^bots/heroes/hero_[%w_]+%.lua$")) do
+		local file = path:match("(hero_[%w_]+)%.lua$")
+		for slot = 1, 5 do
+			local ok, list = pcall(buyList, file, slot)
+			if ok and not handWritten[file] and indexOf(list, "item_travel_boots") ~= nil then
+				T.ok(indexOf(list, "item_travel_boots_2") ~= nil, file .. " pos " .. slot .. " has item_travel_boots_2")
+			end
 		end
 	end
 end)
