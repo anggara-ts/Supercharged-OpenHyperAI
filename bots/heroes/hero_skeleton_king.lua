@@ -12,7 +12,7 @@ local tAllAbilityBuildList = { { 2, 1, 2, 3, 2, 6, 2, 3, 3, 3, 6, 1, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 78,993 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 45,691 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -22,17 +22,19 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_radiance",
-	"item_armlet",
 	"item_blink",
+	"item_armlet",
 	"item_aghanims_shard",
-	"item_buckler",
 	"item_black_king_bar",
 	"item_assault",
-	"item_swift_blink",
+	"item_berserkers_sabatons",
+	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_harpoon",
+	"item_overwhelming_blink",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 193,501 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 103,728 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -48,19 +50,19 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_black_king_bar",
 	"item_assault",
 	"item_ultimate_scepter_2",
-	"item_monkey_king_bar",
+	"item_abyssal_blade",
 	"item_overwhelming_blink",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 7,181 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 3,440 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_double_branches",
 	"item_gauntlets",
 	"item_circlet",
-	"item_magic_wand",
 	"item_bracer",
+	"item_magic_wand",
 	"item_phase_boots",
 	"item_radiance",
 	"item_blink",
@@ -73,7 +75,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_overwhelming_blink",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 4,198 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 2,402 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -87,33 +89,35 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_blink",
 	"item_aghanims_shard",
 	"item_buckler",
-	"item_ultimate_scepter",
 	"item_black_king_bar",
+	"item_ultimate_scepter",
 	"item_assault",
 	"item_ultimate_scepter_2",
 	"item_basher",
 	"item_abyssal_blade",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 1,705 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,297 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_branches",
 	"item_quelling_blade",
 	"item_gauntlets",
-	"item_magic_stick",
+	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
+	"item_aghanims_shard",
 	"item_phase_boots",
 	"item_blink",
-	"item_aghanims_shard",
+	"item_desolator",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_basher",
-	"item_invis_sword",
-	"item_abyssal_blade",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_harpoon",
+	"item_berserkers_sabatons",
+	"item_invis_sword",
+	"item_silver_edge",
+	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
@@ -179,7 +183,14 @@ function X.ConsiderQ()
 	local castPoint = hellfireBlastAbility:GetCastPoint()
 	local manaCost = hellfireBlastAbility:GetManaCost()
 	local abilityLevel = hellfireBlastAbility:GetLevel()
-	local damage = 40 * (abilityLevel - 1) + 100
+	-- Game files 7.42: impact "damage" 80/100/120/140, then "blast_dot_damage" 20/40/60/80 per second (datafeed
+	-- heading "DAMAGE PER SECOND") for "blast_dot_duration" 2s: 120/180/240/300 in total. Was 100/140/180/220.
+	local damage = hellfireBlastAbility:GetSpecialValueInt("damage")
+		+ hellfireBlastAbility:GetSpecialValueInt("blast_dot_damage")
+			* hellfireBlastAbility:GetSpecialValueFloat("blast_dot_duration")
+	if damage <= 0 then
+		damage = 40 * (abilityLevel - 1) + 100
+	end
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local nearbyAllies = Fu.GetNearbyHeroes(bot, 1200, false, BOT_MODE_NONE)
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
@@ -208,6 +219,21 @@ function X.ConsiderQ()
 				GetUnitToUnitDistance(bot, enemyHero) <= castRange + 80
 				and Fu.CanKillTarget(enemyHero, damage * 1.68, damageType)
 			then
+				-- [SHy-WK] blast-kill: the kill estimate with the game-data damage, at most once per 3s.
+				if DotaTime() >= (bot._blastKillLogAt or -999) then
+					bot._blastKillLogAt = DotaTime() + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-WK] t=%.0f blast-kill target=%s hp=%.0f dmg=%.0f level=%d",
+							DotaTime(),
+							(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
+							enemyHero:GetHealth(),
+							damage,
+							abilityLevel
+						)
+					)
+				end
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
 			end
 		end

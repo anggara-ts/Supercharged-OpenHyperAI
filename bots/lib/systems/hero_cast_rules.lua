@@ -119,4 +119,43 @@ function Rules.IcarusDiveStop(d)
 	return false, nil
 end
 
+-- Bloodseeker, Bloodrage on a wave or a camp (#47, maintainer 2026-12-23: "bloodseeker can activate level 3-4
+-- bloodrage to clear waves or camps faster on mid-later game"). Datafeed hero_id=4 (bloodseeker_bloodrage): no target,
+-- no mana, cooldown 14/12/10/8, duration 8, attack speed +55/80/105/130, costs damage_pct 1.2% of max HP per second
+-- (non-lethal), so about 10% of max HP per cast. It was cast in a push or defend only with an enemy hero within 1200.
+-- c: level (Bloodrage's), laning (the laning stage), farming / pushing / defending (the bot's mode), enemyHeroes (within
+-- 1200), creeps (enemy lane creeps or neutrals in reach), creepHp (their total health), attackDamage (one hit), hp (the
+-- bot's HP ratio).
+-- Returns cast, why.
+Rules.BLOODRAGE_CLEAR_LEVEL = 3
+Rules.BLOODRAGE_CLEAR_CREEPS = 3
+Rules.BLOODRAGE_CLEAR_HITS = 2
+Rules.BLOODRAGE_CLEAR_HP = 0.5
+function Rules.BloodrageClear(c)
+	if (c.level or 0) < Rules.BLOODRAGE_CLEAR_LEVEL then
+		return false, "level"
+	end
+	if c.laning then
+		return false, "laning"
+	end
+	if not (c.farming or c.pushing or c.defending) then
+		return false, "mode"
+	end
+	if (c.enemyHeroes or 0) > 0 then
+		return false, "heroes"
+	end
+	if (c.creeps or 0) < Rules.BLOODRAGE_CLEAR_CREEPS then
+		return false, "few-creeps"
+	end
+	-- Not on a last creep or two: the wave must outlast a couple of hits.
+	if (c.creepHp or 0) <= Rules.BLOODRAGE_CLEAR_HITS * math.max(1, c.attackDamage or 0) then
+		return false, "low-creep-hp"
+	end
+	-- Half HP or more: the cast costs about 10% (1.2% x 8 s) and the bot keeps 40% or more.
+	if (c.hp or 0) < Rules.BLOODRAGE_CLEAR_HP then
+		return false, "hp"
+	end
+	return true, "clear"
+end
+
 return Rules
