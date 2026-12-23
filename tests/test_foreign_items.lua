@@ -123,3 +123,46 @@ T.test("foreign items: an own mushroom waiting for a main slot is given up after
 	T.eq(F.ForageGiveUp(189, 3), "done", "three orders: no more orders or lines")
 	T.eq(F.ForageGiveUp(0, 3), "done", "done stays done")
 end)
+
+T.test("foreign items: the forage wait gives no swap order and drops after 3 minutes (#116, #218)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_huskar" })
+	local F = load("foreign_items")
+	bot._items[16] = T.stub.newAbility("item_foragers_kit", bot, false)
+	for slot = 0, 5 do
+		bot._items[slot] = T.stub.newAbility("item_branches", bot, false)
+	end
+	local toadstool = T.stub.newAbility("item_foragers_health", bot, false)
+	bot._items[6] = toadstool
+	bot.FindItemSlot = function(self, name)
+		for slot = 0, 16 do
+			local item = self._items[slot]
+			if item ~= nil and item:GetName() == name then
+				return slot
+			end
+		end
+		return -1
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return false
+	end
+	local dropped, swapped = nil, false
+	bot.Action_DropItem = function(_, item)
+		dropped = item
+	end
+	bot.ActionImmediate_SwapItems = function()
+		swapped = true
+	end
+	T.eq(F.ForageWaitThink(bot, 100), false, "the wait starts")
+	T.eq(bot._forageGiveUp["item_foragers_health"].since, 100, "since")
+	T.eq(F.ForageWaitThink(bot, 102), false, "3 s step")
+	T.eq(F.ForageWaitThink(bot, 279), false, "under 3 minutes")
+	T.eq(dropped, nil, "nothing dropped yet")
+	T.eq(F.ForageWaitThink(bot, 283), true, "3 minutes: a drop order")
+	T.eq(dropped, toadstool, "the mushroom")
+	T.eq(bot._forageDropped["item_foragers_health"], 283, "the own-drop pick-up leaves it")
+	T.eq(swapped, false, "no swap order")
+	-- A free main slot ends the wait (the mushroom can come in by a drop and pick-up).
+	bot._items[2] = nil
+	T.eq(F.ForageWaitThink(bot, 290), false, "a free main slot")
+	T.eq(bot._forageGiveUp["item_foragers_health"], nil, "the wait ended")
+end)

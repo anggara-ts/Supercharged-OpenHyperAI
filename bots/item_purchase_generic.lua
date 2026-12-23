@@ -478,6 +478,20 @@ local function ForceSwap(fromSlot, toSlot)
 	bot:ActionImmediate_SwapItems(fromSlot, toSlot)
 	bot._swapDespiteEnemies = nil
 end
+local function MainSlotForBackpackItem()
+	for slot = 0, 5 do
+		if bot:GetItemInSlot(slot) == nil then
+			return slot
+		end
+	end
+	for slot = 0, 5 do
+		local it = bot:GetItemInSlot(slot)
+		if it ~= nil and PARK_IN_BACKPACK[it:GetName()] then
+			return slot
+		end
+	end
+	return nil
+end
 -- A full bag puts the grenade in the backpack, where it cannot be thrown.
 -- The grenade takes a main slot ahead of a branch. Do not pull that branch back out.
 local function PreferBloodGrenadeOverBranch()
@@ -2288,6 +2302,10 @@ function ItemPurchaseThink()
 	if Item.HasItem(bot, "item_mask_of_madness") and Item.HasItem(bot, "item_satanic") then
 		bot:ActionImmediate_SellItem(bot:GetItemInSlot(bot:FindItemSlot("item_mask_of_madness")))
 	end
+	-- An own Forager mushroom behind six full main slots waits, and is dropped after 3 minutes (#116, game 100).
+	if ForeignItems.ForageWaitThink(bot, now) then
+		return
+	end
 	-- Healing Lotus (item_famango*) cannot be sold — stack / use / drop to free a slot.
 	-- Prefer supports holding them: healthy cores hand off to a nearby support with space.
 	local lateLotus = (GetGameMode() == GAMEMODE_TURBO or GetGameMode() == 23) and (15 * 60) or (25 * 60)
@@ -2354,150 +2372,71 @@ function ItemPurchaseThink()
 	end
 	-- Vital Toadstool, Ironwood Nut, Tomo'kan Ringcap. They land in the backpack, which cannot cast them.
 	-- Swap one into a main slot and eat it. A drop leaves it on the ground.
-	-- Where the swapped mushroom really is 0.5s later (#116, game 077: `swap ... ok-forced moved=item_foragers_mana`
-	-- read the slot in the same frame, and a second later the mushroom was back in slot 6). One line per swap:
-	--   [SHy-FORAGE] swap-result item= from= to= now=<slot, -1 = gone (eaten)> ok=yes|no
-	local swapCheck = bot._forageSwapCheck
-	if swapCheck ~= nil and now >= swapCheck.at + 0.5 then
-		bot._forageSwapCheck = nil
-		local slotNow = bot:FindItemSlot(swapCheck.name)
-		pcall(
-			print,
-			string.format(
-				"[SHy-FORAGE] t=%.0f %s swap-result item=%s from=%d to=%d now=%d ok=%s",
-				now,
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				swapCheck.name,
-				swapCheck.from,
-				swapCheck.to,
-				slotNow,
-				(slotNow < 0 or slotNow <= 5) and "yes" or "no"
-			)
-		)
-	end
 	local forageCalm = #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) == 0
 		and not bot:WasRecentlyDamagedByAnyHero(3.0)
 	if forageCalm and now > (bot._lastBackpackForage or -100) + 3.0 then
 		local forageName, forageSlot, forageItem = BackpackForage()
-		-- A give-up wait ends when its mushroom left the backpack (eaten, dropped, swapped in).
-		for name in pairs(bot._forageGiveUp or {}) do
-			local slotNow = bot:FindItemSlot(name)
-			if slotNow < 6 or slotNow > 8 then
-				bot._forageGiveUp[name] = nil
-			end
-		end
 		if forageItem ~= nil then
 			bot._lastBackpackForage = now
-			-- Only into an empty main slot (#116, game 085): Venomancer's 6 swaps of her own mushrooms with an occupied
-			-- main slot (Clarity, Magic Wand, Smoke) all left the mushroom in the backpack (`swap-result ... ok=no`); the
-			-- one into an empty slot while alive (t=1374) moved it and it was eaten. The same as every other bot swap of a
-			-- backpack item with a main item (discussion #50 item 5, pull-check: about 15 of 1,640 stuck). A mushroom is
-			-- worth less than any main item, so none is moved out for it; it waits for a free main slot, and is dropped
-			-- after ForeignItems.FORAGE_GIVE_UP_AFTER seconds of waiting (#116, game 100).
-			local dest = nil
-			for slot = 0, 5 do
-				if bot:GetItemInSlot(slot) == nil then
-					dest = slot
-					break
+			local dest = MainSlotForBackpackItem()
+			if dest == nil then
+				local cheap = Item.GetMainInvLessValItemSlot(bot)
+				if cheap ~= nil and cheap >= 0 then
+					dest = cheap
 				end
 			end
-			-- bot._forageGiveUp[name] = { since (the first wait with the main slots full), tries (drop orders) }
-			bot._forageGiveUp = bot._forageGiveUp or {}
-			local giveUp = bot._forageGiveUp[forageName]
-			if dest ~= nil then
-				bot._forageGiveUp[forageName] = nil
-			elseif giveUp == nil then
-				giveUp = { since = now, tries = 0 }
-				bot._forageGiveUp[forageName] = giveUp
+			-- A mushroom that can't be used here (another hero's Forager's Kit) went back and forth every 4s for the
+			-- rest of the game (game 045: Weaver, 34 swap lines). After 2 swaps of the same forage within 60s, leave it
+			-- for 120s.
+			bot._forageSwaps = bot._forageSwaps or {}
+			local swaps = bot._forageSwaps[forageName]
+			if swaps == nil or now - swaps.since > 60 then
+				swaps = { n = 0, since = now }
 			end
-			local giveUpStep = giveUp ~= nil and ForeignItems.ForageGiveUp(now - giveUp.since, giveUp.tries) or "wait"
-			if dest == nil and giveUpStep == "drop" then
-				-- [SHy-FORAGE] give-up item= slot= waited= try=: the drop order (the next 3s tick repeats it while the
-				-- mushroom is still in the bag, up to FORAGE_GIVE_UP_TRIES). The own-drop pick-up below leaves it.
-				giveUp.tries = giveUp.tries + 1
-				bot._forageDropped = bot._forageDropped or {}
-				bot._forageDropped[forageName] = now
+			swaps.n = swaps.n + 1
+			bot._forageSwaps[forageName] = swaps
+			if swaps.n > 2 then
+				bot._forageSwapBackoff = bot._forageSwapBackoff or {}
+				bot._forageSwapBackoff[forageName] = now + 120
+				bot._forageSwaps[forageName] = nil
 				pcall(
 					print,
 					string.format(
-						"[SHy-FORAGE] t=%.0f %s give-up item=%s slot=%d waited=%.0f try=%d",
+						"[SHy-FORAGE] t=%.0f %s swap-giveup %s why=not-used backoff=120s",
 						now,
-						(string.gsub(botName, "npc_dota_hero_", "")),
-						forageName,
-						forageSlot,
-						now - giveUp.since,
-						giveUp.tries
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						forageName
 					)
 				)
-				bot:Action_DropItem(forageItem, bot:GetLocation())
-				return
+				dest = nil
 			end
-			if dest == nil and giveUpStep == "wait" then
-				-- [SHy-FORAGE] wait-slot item= slot= why=main-full: at most once per 60s per bot.
-				if now >= (bot._forageWaitLogAt or -999) then
-					bot._forageWaitLogAt = now + 60
+			if dest ~= nil then
+				ForceSwap(forageSlot, dest)
+				local moved = bot:GetItemInSlot(dest)
+				-- Game 031: Dazzle kept a Forager mushroom in the backpack for the rest of the game,
+				-- and this step never logged a use. Log each try (once per 15s).
+				if now >= (bot._forageLogAt or -999) then
+					bot._forageLogAt = now + 15
 					pcall(
 						print,
 						string.format(
-							"[SHy-FORAGE] t=%.0f %s wait-slot item=%s slot=%d why=main-full",
+							"[SHy-FORAGE] t=%.0f %s swap %s slot%d->%d moved=%s",
 							now,
 							(string.gsub(botName, "npc_dota_hero_", "")),
 							forageName,
-							forageSlot
+							forageSlot,
+							dest,
+							moved ~= nil and not moved:IsNull() and moved:GetName() or "-"
 						)
 					)
 				end
-			elseif dest ~= nil then
-				-- A mushroom that can't be used here (another hero's Forager's Kit) went back and forth every 4s for the
-				-- rest of the game (game 045: Weaver, 34 swap lines). After 2 swaps of the same forage within 60s, the
-				-- next try leaves it for 120s instead.
-				bot._forageSwaps = bot._forageSwaps or {}
-				local swaps = bot._forageSwaps[forageName]
-				if swaps == nil or now - swaps.since > 60 then
-					swaps = { n = 0, since = now }
-					bot._forageSwaps[forageName] = swaps
-				end
-				if swaps.n >= 2 then
-					bot._forageSwapBackoff = bot._forageSwapBackoff or {}
-					bot._forageSwapBackoff[forageName] = now + 120
-					bot._forageSwaps[forageName] = nil
-					pcall(
-						print,
-						string.format(
-							"[SHy-FORAGE] t=%.0f %s swap-giveup %s why=not-used backoff=120s",
-							now,
-							(string.gsub(botName, "npc_dota_hero_", "")),
-							forageName
-						)
-					)
-					return
-				end
-				ForceSwap(forageSlot, dest)
-				-- A swap the wrapper held (the pair gap, blocked-cooldown) is not a try: game 085 counted 5 of them as
-				-- failed swaps (swap-result ok=no) and gave up after 2.
-				if SwapIssued(forageSlot, dest) then
-					swaps.n = swaps.n + 1
-					-- Game 031: Dazzle kept a Forager mushroom in the backpack for the rest of the game, and this step
-					-- never logged a use. Log each try (once per 15s; its own clock: it shared one with the eat line, so no
-					-- eat line printed after a swap in games 073-077), and the slot 0.5s later (swap-result above). The eat
-					-- itself is Usage.EatForage (ability_item_usage_generic.lua), which repeats the order until it lands;
-					-- an order in the same frame as the swap came out of the backpack lock.
-					if now >= (bot._forageSwapLogAt or -999) then
-						bot._forageSwapLogAt = now + 15
-						pcall(
-							print,
-							string.format(
-								"[SHy-FORAGE] t=%.0f %s swap %s slot%d->%d",
-								now,
-								(string.gsub(botName, "npc_dota_hero_", "")),
-								forageName,
-								forageSlot,
-								dest
-							)
-						)
+				if moved ~= nil and not moved:IsNull() and moved:GetName() == forageName then
+					MatchTrace.Buy(bot, forageName, "backpack forage swap and use")
+					if forageName == "item_foragers_stats" or forageName == "item_foragers_mana" then
+						bot:Action_UseAbility(moved)
+					else
+						bot:Action_UseAbilityOnEntity(moved, bot)
 					end
-					bot._forageSwapCheck = { name = forageName, from = forageSlot, to = dest, at = now }
-					MatchTrace.Buy(bot, forageName, "backpack forage swap")
 				end
 				return
 			end

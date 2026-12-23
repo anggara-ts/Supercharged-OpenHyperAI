@@ -228,6 +228,94 @@ function ForeignItems.ForageGiveUp(waited, tries)
 	return "wait"
 end
 
+-- The wait and the give-up for the bot's own mushrooms in the backpack while every main slot is full (#116, game
+-- 100). Called from ItemPurchaseThink; returns true when it gave a drop order (the caller ends its think there).
+-- It moves nothing into the main slots: there are no swap orders any more (#218, maintainer 2026-12-23: "yes drop
+-- swap, use item drop instead"); with a main slot free the wait ends, and the mushroom is left to the code that
+-- brings a backpack item into a free main slot.
+-- Same calm and 3 s step as the old forage swap: no enemy hero within 1200, not hit by a hero for 3 s.
+-- bot._forageGiveUp[name] = { since (the first wait with the main slots full), tries (drop orders) }.
+-- Lines: [SHy-FORAGE] wait-slot item= slot= why=main-full (at most once per 60 s per bot), and
+-- [SHy-FORAGE] give-up item= slot= waited= try= (each drop order; the next 3 s step repeats it while the mushroom
+-- is still in the bag, up to FORAGE_GIVE_UP_TRIES). The own-drop pick-up leaves it (bot._forageDropped).
+function ForeignItems.ForageWaitThink(bot, now)
+	if now <= (bot._forageWaitStepAt or -100) + 3.0 then
+		return false
+	end
+	-- A wait ends when its mushroom left the backpack (eaten, dropped, moved in).
+	for name in pairs(bot._forageGiveUp or {}) do
+		local slotNow = bot:FindItemSlot(name)
+		if slotNow < 6 or slotNow > 8 then
+			bot._forageGiveUp[name] = nil
+		end
+	end
+	local forageName, forageSlot, forageItem = nil, -1, nil
+	for slot = 6, 8 do
+		local item = bot:GetItemInSlot(slot)
+		if item ~= nil and not item:IsNull() then
+			local name = item:GetName()
+			if ForeignItems.FORAGE[name] and not ForeignItems.Check(bot, item) then
+				forageName, forageSlot, forageItem = name, slot, item
+				break
+			end
+		end
+	end
+	if forageItem == nil then
+		return false
+	end
+	if #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) > 0 or bot:WasRecentlyDamagedByAnyHero(3.0) then
+		return false
+	end
+	bot._forageWaitStepAt = now
+	bot._forageGiveUp = bot._forageGiveUp or {}
+	for slot = 0, 5 do
+		if bot:GetItemInSlot(slot) == nil then
+			bot._forageGiveUp[forageName] = nil
+			return false
+		end
+	end
+	local giveUp = bot._forageGiveUp[forageName]
+	if giveUp == nil then
+		giveUp = { since = now, tries = 0 }
+		bot._forageGiveUp[forageName] = giveUp
+	end
+	local hero = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
+	local step = ForeignItems.ForageGiveUp(now - giveUp.since, giveUp.tries)
+	if step == "drop" then
+		giveUp.tries = giveUp.tries + 1
+		bot._forageDropped = bot._forageDropped or {}
+		bot._forageDropped[forageName] = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-FORAGE] t=%.0f %s give-up item=%s slot=%d waited=%.0f try=%d",
+				now,
+				hero,
+				forageName,
+				forageSlot,
+				now - giveUp.since,
+				giveUp.tries
+			)
+		)
+		bot:Action_DropItem(forageItem, bot:GetLocation())
+		return true
+	end
+	if step == "wait" and now >= (bot._forageWaitLogAt or -999) then
+		bot._forageWaitLogAt = now + 60
+		pcall(
+			print,
+			string.format(
+				"[SHy-FORAGE] t=%.0f %s wait-slot item=%s slot=%d why=main-full",
+				now,
+				hero,
+				forageName,
+				forageSlot
+			)
+		)
+	end
+	return false
+end
+
 -- Was this name dropped as foreign by this bot? Its own-drop pick-ups leave it on the ground.
 function ForeignItems.WasDropped(bot, name)
 	return bot._foreignDropped ~= nil and bot._foreignDropped[name] ~= nil
