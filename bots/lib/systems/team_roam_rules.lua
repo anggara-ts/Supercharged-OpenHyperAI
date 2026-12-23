@@ -24,6 +24,40 @@ function Rules.HelpCoreAllowed(goingOnSomeone, inTeamRoam)
 	return not goingOnSomeone or inTeamRoam == true
 end
 
+-- Help-core against the whole enemy group (#228, game 237 t=2742-2748): all five Radiant printed
+-- `help-core-keep target=zuus` (0.83-0.85) at Dire's mid T1 while Io's own duel rule left the same fight
+-- (`duel-leave why=fog-outnumbered allies=4 seen=4`); Puck, Techies and Io died at t=2746, Bloodseeker at t=2748, Dire
+-- lost nobody. Help-core only compared the heroes in sight near the core (enemies > allies + 1 = skip), so one fewer
+-- and five against five went on whatever the fight read. It now counts like the duel's fog count (#330's
+-- fog_fight_rules.lua: SEEN_RADIUS / LASTSEEN_RADIUS 1500, LASTSEEN_SECONDS 8, VISIBLE_SECONDS 0.5; a parallel read
+-- with main's API reads until #330 merges, without its cast sources). f:
+--   ours     our heroes within HELP_CORE_ALLY_RADIUS of the target that are not retreating (the bot counted)
+--   near     enemy heroes in sight within HELP_CORE_FOG_RADIUS of the target (the target counted)
+--   missing  enemy heroes out of sight, last seen within HELP_CORE_FOG_RADIUS of the target in the last
+--            HELP_CORE_FOG_SECONDS
+--   stronger the fight read around the core (Fu.WeAreStronger)
+-- Like DuelRules.Verdict's fog block: a lone target (no other enemy known near) has no verdict here, two or more
+-- fewer is a skip whatever the read, one fewer or as many is a skip when the read is lost. Returns the why
+-- ("fog-outnumbered" | "fog-loses") or nil to help. The radii and times are choices, not game data.
+Rules.HELP_CORE_ALLY_RADIUS = 1200
+Rules.HELP_CORE_FOG_RADIUS = 1500
+Rules.HELP_CORE_FOG_SECONDS = 8
+Rules.HELP_CORE_VISIBLE_SECONDS = 0.5
+function Rules.HelpCoreFogSkipWhy(f)
+	local foes = (f.near or 0) + (f.missing or 0)
+	if foes <= 1 then
+		return nil
+	end
+	local ours = f.ours or 1
+	if ours < foes - 1 or ours == foes - 1 and not f.stronger then
+		return "fog-outnumbered"
+	end
+	if ours == foes and not f.stronger then
+		return "fog-loses"
+	end
+	return nil
+end
+
 -- The hunt's targets that still need team roam as a mode: an enemy hero or a courier (a chase). Every other hunt
 -- target (lane creep, deny, neutral, tower, an ally to deny) is one hit on a unit next to the bot, done by the
 -- overlay without a mode change. kind = HuntKind's word in mode_team_roam_generic.lua.
