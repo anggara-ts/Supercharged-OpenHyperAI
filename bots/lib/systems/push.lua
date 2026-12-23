@@ -289,8 +289,6 @@ local function ReadAdvantage(gameState, bot)
 		if desire == nil and advantage.lane ~= nil then
 			advantage.lastLane, advantage.lastLaneTarget, advantage.endedAt = advantage.lane, advantage.laneTarget, now
 		end
-		-- The window's hold read starts again with each window (Push.WindowHoldTick, #405).
-		advantage.hold, advantage.holdDropped = nil, nil
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		advantage.t4End = nil
@@ -7238,6 +7236,10 @@ end
 -- target changed):
 -- [SHy-PUSH] window-drop|window-hold why= group= need= lane= target= seen= left= fallSecs= dps= walk= towerHp= was=.
 function Push.WindowHoldTick(bot, adv)
+	-- The hold read starts again with each window: a hold kept from another window (its startAt) is cleared.
+	if adv ~= nil and adv.hold ~= nil and adv.hold.startAt ~= adv.startAt then
+		adv.hold, adv.holdDropped = nil, nil
+	end
 	if adv == nil or adv.desire == nil or adv.lane == nil then
 		return false
 	end
@@ -7262,7 +7264,7 @@ function Push.WindowHoldTick(bot, adv)
 	local name = target:GetUnitName()
 	local reread, since = PushRules.WindowHoldReread(h, group, name, now)
 	if h == nil then
-		h = {}
+		h = { startAt = adv.startAt }
 		adv.hold = h
 	end
 	h.at = now
