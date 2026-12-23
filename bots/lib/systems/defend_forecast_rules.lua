@@ -449,6 +449,51 @@ function DefendForecastRules.LoneTpUnused(s)
 		and not s.channeling
 end
 
+-- Who the lone pick may name in a base defence (game 242, radiant). The pick named Primal Beast for creeps at our mid
+-- T3 at t=1626 while the base assignment gave that rim to Bloodseeker, at t=1984 while the forecast had sent him to the
+-- top T2 (the bottom rim's bots were Techies and Wisp), and six times at t=2266-2273 while the assignment held him on
+-- the top rim with 4 enemy heroes there. Each time the assignment zeroed that read (base-desire why=base-not-needed /
+-- base-assigned-other) and he never came.
+-- entries: { rim = the bot's base rim (a lane, "base", or nil: none), sentLane = the lane of its live forecast send
+-- (pre-defend / split; nil: not sent), hp = HP ratio }. rimKey: the spot's rim (its lane, or "base" at the Ancient);
+-- active: the base assignment is on. Returns the entries the pick may choose from, their kind and the counts left out
+-- { assigned, sent, hurt }:
+--   "rim"   (active) the spot's own rim has bots: those. The assignment answers these creeps; the pick names the
+--           nearest.
+--   "free"  (active) bots with no rim, not sent to another lane by the forecast, at LONE_FREE_HP or more (the base
+--           assignment's own HP cut, defend.lua BaseAssignment). A free pick keeps its desire through the assignment's
+--           cut (defend.lua why=hg-lone).
+--   "all"   (no base assignment) every bot not sent to another lane.
+-- Unlike the busy filter there is no fallback: a bot the assignment or the forecast holds elsewhere is never named.
+DefendForecastRules.LONE_FREE_HP = 0.3
+function DefendForecastRules.LonePool(entries, rimKey, active)
+	local skipped = { assigned = 0, sent = 0, hurt = 0 }
+	if active then
+		local own = {}
+		for _, entry in ipairs(entries) do
+			if entry.rim ~= nil and entry.rim == rimKey then
+				own[#own + 1] = entry
+			end
+		end
+		if #own > 0 then
+			return own, "rim", skipped
+		end
+	end
+	local pool = {}
+	for _, entry in ipairs(entries) do
+		if active and entry.rim ~= nil then
+			skipped.assigned = skipped.assigned + 1
+		elseif entry.sentLane ~= nil and entry.sentLane ~= rimKey then
+			skipped.sent = skipped.sent + 1
+		elseif active and (entry.hp or 1) < DefendForecastRules.LONE_FREE_HP then
+			skipped.hurt = skipped.hurt + 1
+		else
+			pool[#pool + 1] = entry
+		end
+	end
+	return pool, active and "free" or "all", skipped
+end
+
 -- The hold-only spot (game 212). A hold-only bot (SPLIT_MAX or fewer of ours against HOLD_ONLY_ENEMIES or more) waited
 -- 350 behind its tower, inside the group's reach: Warlock (dire bot T2, t=1640, forecast-hold why=hold-only at the
 -- spot) was hit by five at t=1643 and died at t=1646; Techies (radiant bot T2, t=3287) died at t=3293, both alone. It

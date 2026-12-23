@@ -972,6 +972,59 @@ T.test("lone pick (game 212 fix): a TP counts only where it is cast, and an unus
 	T.eq(R.LoneTpUnused({ via = "walk", pickedFor = 5, tpReady = true, channeling = false }), false, "walk")
 end)
 
+T.test("lone pick (night 12-23 fix): only bots the base assignment and the forecast let come", function()
+	local R = rules()
+	local function ids(pool)
+		local list = {}
+		for _, entry in ipairs(pool) do
+			list[#list + 1] = entry.id
+		end
+		return table.concat(list, ",")
+	end
+	-- Game 242 t=1626, radiant mid T3 creeps: the assignment gave the mid rim (lane 2) to Bloodseeker; Primal Beast and
+	-- Wisp had no rim. The rim's own bot answers (pick=rim).
+	local pool, kind, skipped = R.LonePool({
+		{ id = "bloodseeker", rim = 2, hp = 1 },
+		{ id = "primal_beast", hp = 1 },
+		{ id = "wisp", hp = 1 },
+	}, 2, true)
+	T.eq(kind, "rim")
+	T.eq(ids(pool), "bloodseeker")
+	T.eq(skipped.assigned + skipped.sent + skipped.hurt, 0)
+	-- t=2266-2273, bottom T3 creeps: Bloodseeker, Primal Beast and Wisp held on the top rim (lane 1), Techies sent to a
+	-- T2 by the forecast, Puck hurt: nobody may be named.
+	pool, kind, skipped = R.LonePool({
+		{ id = "bloodseeker", rim = 1, hp = 1 },
+		{ id = "primal_beast", rim = 1, hp = 1 },
+		{ id = "wisp", rim = 1, hp = 1 },
+		{ id = "techies", sentLane = 1, hp = 1 },
+		{ id = "puck", hp = 0.2 },
+	}, 3, true)
+	T.eq(kind, "free")
+	T.eq(#pool, 0, "nobody free")
+	T.eq(skipped.assigned, 3)
+	T.eq(skipped.sent, 1)
+	T.eq(skipped.hurt, 1)
+	-- A bot on the base rim is held at the Ancient: not free for a lane's high ground. One with no rim is.
+	pool, kind = R.LonePool({ { id = "lion", rim = "base", hp = 1 }, { id = "lina", hp = 0.9 } }, 3, true)
+	T.eq(kind, "free")
+	T.eq(ids(pool), "lina")
+	-- At the Ancient (rimKey "base") the base rim's bot answers.
+	pool, kind = R.LonePool({ { id = "lion", rim = "base", hp = 1 }, { id = "lina", hp = 0.9 } }, "base", true)
+	T.eq(kind, "rim")
+	T.eq(ids(pool), "lion")
+	-- No base assignment: every bot not sent elsewhere, hurt or not (the old pool).
+	pool, kind, skipped = R.LonePool({ { id = "lion", hp = 0.1 }, { id = "lina", sentLane = 2 } }, 3, false)
+	T.eq(kind, "all")
+	T.eq(ids(pool), "lion")
+	T.eq(skipped.sent, 1)
+	T.eq(skipped.hurt, 0)
+	-- A send to the spot's own lane is no send elsewhere.
+	pool = R.LonePool({ { id = "lina", sentLane = 3, hp = 1 } }, 3, true)
+	T.eq(ids(pool), "lina")
+	T.eq(R.LONE_FREE_HP, 0.3, "the base assignment's own HP cut")
+end)
+
 T.test("hold-only spot (game 212 fix): out of the group's reach from the send on", function()
 	local R = rules()
 	-- Not hold-only: the old wait at HOLD_BEHIND, and the defence once heroes or creeps are at the tower.

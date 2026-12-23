@@ -1567,8 +1567,16 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			local secondB = getClosestPosition(rest, ourAncient:GetLocation())
 			if
 				selfAtBase
-				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it.
-				or others <= 0 and DefendForecast.LonePick(bot, ourAncient:GetLocation(), { 4, 5, 3 }, "ancient-creeps")
+				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it; game
+				-- 242: the base rim's own bots when it has any, else only bots with no rim and no forecast send.
+				or others <= 0 and DefendForecast.LonePick(
+					bot,
+					ourAncient:GetLocation(),
+					{ 4, 5, 3 },
+					"ancient-creeps",
+					BaseAssignment(),
+					"base"
+				)
 				or bigWave and others <= 1 and position == secondB
 			then
 				baseFloor = {
@@ -1785,13 +1793,24 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			-- closest comes too.
 			local severe = hgCreeps >= 6 or tier >= 4
 			local desire = severe and 0.85 or 0.5
+			-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it (LonePick).
+			-- Game 242: only a bot the base assignment lets come (this rim's own, or one with no rim and no forecast
+			-- send elsewhere); read before the distance checks, so a free pick always keeps its desire through the
+			-- assignment's cut (why=hg-lone, BASE_ASSIGN_KEEP).
+			local lonePick, lonePool = false, nil
+			if others == 0 then
+				lonePick, lonePool =
+					DefendForecast.LonePick(bot, hgLoc, { 4, 5, 3 }, "hg-creeps", BaseAssignment(), lane)
+			end
 			if
 				myDist <= 2500
-				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it (LonePick).
-				or others == 0 and (DefendForecast.LonePick(bot, hgLoc, { 4, 5, 3 }, "hg-creeps") or myDist <= 4000 or rank == 1)
+				or others == 0 and (lonePick or myDist <= 4000 or rank == 1)
 				or hgCreeps >= 8 and others <= 1 and rank <= 2
 			then
 				bot._defendWhy = severe and "hg-creeps-big" or "hg-creeps"
+				if lonePick and lonePool == "free" then
+					bot._defendWhy = DefendForecast.LoneKeep(bot, lane, desire, myDist)
+				end
 				return desire
 			end
 		end
@@ -2340,12 +2359,15 @@ end
 -- rim pull every bot there, at the desire the defend rules gave (outnumbered rules as before).
 -- A human's defend order (`order`, #294, game 095 t=4038: Weaver's forced mid defence went 0.97->0.00 base-not-needed
 -- one second in) keeps its lane for the order's time.
+-- #388 (game 242): the lone pick of a bot the assignment left free (hg-lone, DefendForecast.LonePick pool=free) keeps
+-- its high-ground creep desire; base-not-needed zeroed it and the named bot never came.
 local BASE_ASSIGN_KEEP = {
 	["group-up"] = true,
 	["ancient-heroes"] = true,
 	["ancient-last-stand"] = true,
 	ping = true,
 	order = true,
+	["hg-lone"] = true,
 }
 -- Cuts the floor never lifts (they may still be zeroed for another lane): outnumbered by enemy heroes, and a siege
 -- group-up on another lane.

@@ -559,3 +559,104 @@ T.test("lone pick (game 212 fix): a counted TP is ordered, and one left unused s
 	T.eq(g.Forecast.LoneTpSpot(who), nil, "no TP spot after it went unused")
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
+
+T.test("lone pick (night 12-23 fix): the rim's own bot, else a free one; never one held on another rim", function()
+	-- Game 242 (radiant): the pick named Primal Beast while the base assignment held the rim's creeps with Bloodseeker
+	-- (t=1626) and while it held him on the top rim (t=2266-2273); the assignment zeroed his read each time.
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	for i, unit in ipairs(units) do
+		unit._items[15] = nil
+		unit._loc = Vector(at.x - 1000 * i, at.y, 0)
+	end
+	local assign = {}
+	local assignment = { active = true, assign = assign }
+	local function picked(rimKey)
+		local who, kind = nil, nil
+		for _, unit in ipairs(units) do
+			local mine, pool = g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps", assignment, rimKey)
+			kind = pool
+			if mine then
+				T.eq(who, nil, "one bot")
+				who = unit
+			end
+		end
+		return who, kind
+	end
+	-- Unit 4 holds this rim: it is named, not the nearer units 1-3.
+	assign[units[4]:GetPlayerID()] = LANE_BOT
+	local who, kind = picked(LANE_BOT)
+	T.eq(who, units[4], "the rim's own bot")
+	T.eq(kind, "rim")
+	T.eq(#lines("pick=rim"), 1, "a pick=rim line")
+	-- Units 1-2 on the top rim, unit 4 freed: the nearest free bot (unit 3) comes, and keeps its desire (hg-lone).
+	Stub.time = Stub.time + 1
+	assign[units[4]:GetPlayerID()] = nil
+	assign[units[1]:GetPlayerID()] = LANE_TOP
+	assign[units[2]:GetPlayerID()] = LANE_TOP
+	who, kind = picked(LANE_BOT)
+	T.eq(who, units[3], "the nearest free bot")
+	T.eq(kind, "free")
+	local pickLines = lines("lone-pick")
+	T.ok(string.find(pickLines[#pickLines], "pool=free assigned=2 sent=0 hurt=0", 1, true), pickLines[#pickLines])
+	T.eq(g.Forecast.LoneKeep(units[3], LANE_BOT, 0.85, 3000), "hg-lone")
+	T.eq(#lines("lone-keep lane=bot desire=0.85"), 1, "a lone-keep line")
+	-- The assignment takes it within the second (both read once a second): no longer its pick.
+	assign[units[3]:GetPlayerID()] = LANE_MID
+	T.eq((g.Forecast.LonePick(units[3], at, { 1, 2, 3, 4, 5 }, "hg-creeps", assignment, LANE_BOT)), false)
+	-- Every bot on another rim but unit 5, which is hurt: nobody, one pick=none line.
+	Stub.time = Stub.time + 1
+	for _, unit in ipairs(units) do
+		assign[unit:GetPlayerID()] = LANE_TOP
+	end
+	assign[units[5]:GetPlayerID()] = nil
+	units[5]._hp = 100
+	T.eq((picked(LANE_BOT)), nil, "nobody may be named")
+	Stub.time = Stub.time + 1
+	picked(LANE_BOT)
+	local none = lines("pick=none")
+	T.eq(#none, 1, "once per change")
+	T.ok(string.find(none[1], "pool=free assigned=4 sent=0 hurt=1", 1, true), none[1])
+	-- Without an assignment (the old calls) every bot may be named.
+	Stub.time = Stub.time + 1
+	local free = nil
+	for _, unit in ipairs(units) do
+		if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps") then
+			free = unit
+		end
+	end
+	T.eq(free, units[1], "the nearest")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick (night 12-23 fix): a bot the forecast sent to a T2 is not named", function()
+	-- Game 242 t=1984: Primal Beast was named for the bottom high ground while the forecast held him on the top T2.
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t1._alive = false
+	Stub.time = 856
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.midT1._alive = false
+	Stub.time = 858
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "sent to the bottom T2")
+	T.eq(F.SentLane(bot), LANE_BOT)
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local assignment = { active = true, assign = {} }
+	local sent = 0
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		if F.SentLane(unit) ~= nil then
+			sent = sent + 1
+		end
+	end
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		local mine = F.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps", assignment, LANE_MID)
+		if F.SentLane(unit) ~= nil then
+			T.eq(mine, false, "a sent bot is not named")
+		end
+	end
+	local line = lines("lone-pick")[1]
+	T.ok(line ~= nil and string.find(line, "sent=" .. sent, 1, true) ~= nil, tostring(line))
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
