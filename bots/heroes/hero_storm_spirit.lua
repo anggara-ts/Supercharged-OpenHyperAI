@@ -12,7 +12,7 @@ local tAllAbilityBuildList = { { 1, 3, 2, 1, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 113,693 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 76,712 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -32,7 +32,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3 has 993 matches, built from pos 2 (113,693) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3 has 749 matches, built from pos 2 (76,712) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -49,11 +49,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_shivas_guard",
-	"item_moon_shard",
 	"item_mjollnir",
+	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,509 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,315 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -75,7 +75,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_ultimate_scepter",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_mjollnir",
+	"item_shivas_guard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
@@ -100,6 +100,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5 has 727 matches, built from pos 4 (1,028) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]

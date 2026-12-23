@@ -14,6 +14,27 @@ if
 then
 	return
 end
+-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial, off by default): with the switch on this file
+-- defines no mode callbacks, so the engine runs its own outpost mode (as with Valve's watcher mode, #370). Everything
+-- below is then off for the whole game: the hero holds (Puck, Spirit Breaker, Ringmaster, Alchemist, Clinkz, ...),
+-- the enemy-fountain escape, Chain Frost spread, the ward return, Tinker's heal and the roaming / ganking.
+-- This file logs [SHy-OUTPOST] native-trial=on|off per bot; bots/lib/systems/outpost_native.lua logs Valve's visits.
+if require(GetScriptDirectory() .. "/lib/systems/outpost_native").TrialOn() then
+	pcall(
+		print,
+		string.format(
+			"[SHy-OUTPOST] t=%.0f %s native-trial=on",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", ""))
+		)
+	)
+	GetDesire, Think, OnStart, OnEnd = nil, nil, nil, nil
+	return
+end
+pcall(
+	print,
+	string.format("[SHy-OUTPOST] t=%.0f %s native-trial=off", DotaTime(), (string.gsub(botName, "npc_dota_hero_", "")))
+)
 local highPriorityAbility = nil
 local shouldTinkerWaitInBase = false
 local shouldWaitInBaseToHeal = false
@@ -223,6 +244,12 @@ local function InvulnerableHoldDesire()
 	return nil
 end
 function GetDesire()
+	-- The item swap probe's hold (#218, bots/lib/systems/swap_probe.lua): stand still, above every other mode.
+	-- Only while the probe set it: a default of -1 was later than every pre-game DotaTime(), so all ten bots sat in
+	-- this mode at 2.5 until t=-1 with the probe off (games 074-078: no pre-horn rune walk, #32).
+	if bot._swapProbeHoldUntil ~= nil and DotaTime() < bot._swapProbeHoldUntil then
+		return 2.5
+	end
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
 	bot._ldHandoffDrop = nil -- the bear's hand-off fetch (#341): set again below on every frame it applies
