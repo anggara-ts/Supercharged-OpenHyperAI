@@ -204,6 +204,34 @@ T.test("defend think: last stand: a cut bot keeps one base lane (base-not-needed
 		g.bot._defendWhy = cut[1]
 		T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, cut[2]), 0.9, "hurt, " .. cut[1] .. ": the hurt hold (0.90)")
 	end
+	-- A commit has no hold, but a cut bot is still in the last stand: it reads the last stand's own 0.90 (attack mode
+	-- fights it). A kill on the closest enemy, in the bot's reach:
+	g.bot._lastStandHurt = nil
+	local dire = Stub.teams[TEAM_DIRE]
+	for i = 1, 5 do
+		Stub.teams[TEAM_RADIANT][i].GetEstimatedDamageToTarget = function()
+			return 100
+		end
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(g.ancient:GetLocation(), 300)
+	dire[1]._loc, dire[1]._hp = Vector(spot.x + 150, spot.y + 50, 0), 50
+	Stub.time = Stub.time + 1
+	g.bot._lastStandAt = Stub.time
+	T.eq(g.Defend.LastStandPlan(g.bot).step, "commit")
+	g.bot._defendWhy = "base-not-needed"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0), 0.9, "a kill: 0.90, not zeroed")
+	dire[1]._hp = 1000
+	-- The Ancient under 40%: all in, fit or hurt.
+	g.ancient._hp = 300
+	Stub.time = Stub.time + 4
+	g.bot._lastStandAt = Stub.time
+	T.eq(g.Defend.LastStandPlan(g.bot).why, "ancient-low")
+	g.bot._defendWhy = "base-not-needed"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0), 0.9, "a low Ancient, fit: 0.90")
+	g.bot._lastStandHurt = true
+	g.bot._defendWhy = "hg-outnumbered"
+	T.eq(g.Defend.LastStandHold(g.bot, LANE_MID, 0.12), 0.9, "a low Ancient, hurt: 0.90")
 	-- No last stand stamped: no plan, the cut stays.
 	Stub.time = Stub.time + 5
 	g.bot._defendWhy = "base-not-needed"

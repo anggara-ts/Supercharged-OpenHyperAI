@@ -1373,7 +1373,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	-- 55:00-55:28: defend read 0.30-0.46 ("ancient-heroes", capped at maxDefendDesire) and 0.06-0.12 for Ogre
 	-- ("hg-outnumbered"), and the Ancient fell from 0.77 to 0.13 with all five Radiant alive.
 	-- Then: no outnumbered cut, no half desire, and the desire may reach 0.9 (above farm, push and
-	-- most retreat rules; attack at 0.95 still fights). Not for a hurt bot (LastStandRules.Hurt: under 30% HP, until 40%).
+	-- most retreat rules; attack at 0.95 still fights). Not for a hurt bot (LastStandRules.Hurt: under 35% HP, until 45%).
 	local teamLastStand = ourAncient
 		and ourAncient:IsAlive()
 		and enemiesAtAncient >= 1
@@ -2678,7 +2678,7 @@ function Defend.LastStandPlan(bot)
 		if ally ~= nil and ally:IsAlive() and not ally:IsIllusion() then
 			alliesAlive = alliesAlive + 1
 			allies[#allies + 1] = ally
-			if Fu.GetHP(ally) < LastStandRules.HURT_HP then
+			if ally._lastStandHurt == true or Fu.GetHP(ally) < LastStandRules.HURT_HP then
 				alliesHurt = alliesHurt + 1
 			elseif GetUnitToLocationDistance(ally, spot) <= LastStandRules.GROUP_RADIUS then
 				alliesNear = alliesNear + 1
@@ -2715,7 +2715,8 @@ function Defend.LastStandPlan(bot)
 		enemyCount = enemyCount,
 		enemies = enemies,
 		alliesNear = alliesNear,
-		alliesAlive = alliesAlive,
+		-- A hurt ally is not on its way to the group: the team chips without waiting for it to heal.
+		alliesAlive = alliesAlive - alliesHurt,
 		ancientHp = ancientHp,
 	})
 	step, why = LastStandRules.Latch(team.latch, now, step, why)
@@ -2771,7 +2772,8 @@ end
 -- high ground's outnumbered cut, then the base assignment (`base-desire 0.12->0.00 why=base-not-needed
 -- was=hg-outnumbered`), and a fit one too when one enemy hero at the Ancient left its read at `base-floor`. Such a cut
 -- (LastStandRules.KeepOver) is undone on one base lane (BaseModeLane: its defend mode's, or the first base lane) when no
--- other lane read the last stand within the last second. Log: [SHy-DEFEND] last-stand-keep (on a change, every 5s).
+-- other lane read the last stand within the last second; on a step with no hold (a commit, a low Ancient) it reads the
+-- last stand's own 0.90. Log: [SHy-DEFEND] last-stand-keep (on a change, every 5s).
 Defend.LAST_STAND_MIN_DESIRE = 0.88
 local function LastStandKeepLane(bot, lane)
 	if not IsBaseLane(lane) or lane ~= BaseModeLane(bot) then
@@ -2800,15 +2802,15 @@ function Defend.LastStandHold(bot, lane, desire)
 	end
 	local hurt = bot._lastStandHurt == true
 	local hold = LastStandRules.HoldDesire(plan.step, plan.why, hurt)
-	if hold == nil then
-		return desire
-	end
 	if not keep then
-		return math.max(desire, hold)
+		return hold ~= nil and math.max(desire, hold) or desire
 	end
 	if not LastStandKeepLane(bot, lane) then
 		return desire
 	end
+	-- A commit or a low Ancient: no hold, the last stand's own 0.90 (attack mode fights).
+	local hurtHold = hurt and hold ~= nil
+	hold = hold or LastStandRules.STAND_DESIRE
 	local now = DotaTime()
 	local key = tostring(lane) .. "|" .. tostring(why) .. "|" .. tostring(hurt) .. "|" .. plan.step
 	if key ~= bot._lastStandKeepKey or now >= (bot._lastStandKeepLogAt or -999) then
@@ -2829,7 +2831,7 @@ function Defend.LastStandHold(bot, lane, desire)
 			)
 		)
 	end
-	bot._defendWhy = hurt and "last-stand-hurt" or "ancient-last-stand"
+	bot._defendWhy = hurtHold and "last-stand-hurt" or "ancient-last-stand"
 	return hold
 end
 -- Applied last, over the base assignment and the lane hold (the wrapper above).

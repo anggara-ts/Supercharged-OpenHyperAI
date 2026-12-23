@@ -119,11 +119,15 @@ end
 -- `base-desire 0.12->0.00 why=base-not-needed was=hg-outnumbered` while the Ancient fell 0.99 -> 0.27 in 30 s; the
 -- last stand left out every bot under 30% HP). It stays in the defence: it holds further back, on the line from the
 -- Ancient to our fountain, and hits only what it reaches from there while no enemy hero is hitting it.
--- Under HURT_HP a bot is hurt; it stays hurt until HURT_RELEASE (no flip between the two spots at the line).
-Rules.HURT_HP = 0.3
-Rules.HURT_RELEASE = 0.4
--- The hurt spot: this far from the Ancient toward our fountain (map-scale choice: the Radiant Ancient is about 1200
--- from its fountain, so the spot is about 400 short of it, where a chaser walks into the fountain's own attack).
+-- Under HURT_HP a bot is hurt; it stays hurt until HURT_RELEASE (no flip between the two spots at the line). 0.35: every
+-- bot #12's hurt-and-hit release (SafetyRules.DefendLowHpRelease, under 35% while a hero hits it) lets go is hurt here,
+-- so the keep below never lifts a released bot to the 0.965 hold (game 237: those releases read 0.30-0.34).
+Rules.HURT_HP = 0.35
+Rules.HURT_RELEASE = 0.45
+-- The hurt spot: this far from the Ancient toward our fountain (map-scale choice. Radiant: game 237's base-rim spot
+-- -6093,-5595, 300 from the Ancient toward the fountain, is 909 from the fountain at -6619,-6336 (map_info.lua), so the
+-- Ancient is about 1210 from it and the spot about 410 short of it, inside the fountain's AttackRange 1200
+-- (npc_units.txt dota_fountain). Dire's distance is unverified, taken as the same).
 Rules.HURT_BEHIND = 800
 -- Hit by an enemy hero within this many seconds: not safe, walk into the fountain instead of hitting back.
 Rules.HURT_SAFE_SECONDS = 2
@@ -140,6 +144,9 @@ end
 -- The desire the last stand puts on this bot's base lane, or nil for today's desire. Not hurt: HOLD_DESIRE while the
 -- team gathers or chips (a commit fights through attack mode). Hurt: HURT_DESIRE on every step but a low Ancient
 -- (all in, today's fight); a commit's "+held" latch counts as its commit.
+-- STAND_DESIRE: the last stand's own desire (the desire helper's lastStandDesire), what a cut bot reads back on a step
+-- with no hold (a commit, a low Ancient), so attack mode (0.95) fights it and nothing below 0.90 takes it away.
+Rules.STAND_DESIRE = 0.9
 function Rules.HoldDesire(step, why, hurt)
 	if step == nil then
 		return nil

@@ -165,6 +165,10 @@ T.test("last stand rules: hurt under HURT_HP, back only from HURT_RELEASE", func
 	T.ok(Rules.Hurt(true, Rules.HURT_RELEASE - 0.01), "healing: still hurt below the release")
 	T.ok(not Rules.Hurt(true, Rules.HURT_RELEASE), "healed")
 	T.ok(not Rules.Hurt(false, Rules.HURT_RELEASE - 0.01), "never hurt: fit above HURT_HP")
+	-- #12's hurt-and-hit release lets go under 35% (game 237: group-up-skip why=low-hp at hp=0.30-0.34): hurt here too, so
+	-- the keep gives it the hurt hold (0.90, under the retreats), not the 0.965 hold.
+	T.ok(Rules.Hurt(nil, 0.32), "0.32 is hurt")
+	T.ok(Rules.Hurt(nil, 0.349))
 end)
 
 T.test("last stand rules: the hold desire per step, fit and hurt", function()
@@ -180,6 +184,7 @@ T.test("last stand rules: the hold desire per step, fit and hurt", function()
 	T.eq(Rules.HoldDesire("commit", "ancient-low", true), nil, "the Ancient under 40%: today's fight")
 	T.eq(Rules.HoldDesire("commit", "ancient-low+held", true), nil)
 	T.eq(Rules.HoldDesire(nil, nil, true), nil)
+	T.ok(Rules.STAND_DESIRE < 0.95, "a cut bot on a commit: attack mode (0.95) fights it")
 	T.ok(Rules.HURT_DESIRE < 0.93, "under the retreats that fired on a hurt bot in game 237 (0.93-0.98)")
 	T.ok(Rules.HURT_DESIRE > 0.12, "above the outnumbered cut it read")
 end)
