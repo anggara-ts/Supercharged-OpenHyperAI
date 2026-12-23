@@ -176,7 +176,7 @@ end
 -- The dead count leaves out the ones about to respawn (game 215 t=4950: `alive=5/1`, three of the four dead back
 -- within 2-5 s). Defaults picked from game 242, not game data; the maintainer may change them. i = the Decide inputs
 -- plus theirSize (their team's players) and respawnSoon (their dead back within ultsWaiveRespawnSoon s,
--- KillWindow.RespawningWithin).
+-- strength_push.lua RespawnSoon, from kill_window).
 D.ultsWaiveNwPct = 0.4
 D.ultsWaiveLvlLead = 3
 D.ultsWaiveDead = 3
