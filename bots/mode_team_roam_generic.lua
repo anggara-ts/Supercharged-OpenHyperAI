@@ -2188,7 +2188,12 @@ function TeamRoam.HelpCoreFogSkip(core, target)
 	if not botCounted then
 		ours = ours + 1
 	end
-	local stronger = Fu.WeAreStronger(core, 1600)
+	-- The fight read (it scans every unit) only where the verdict needs it: one fewer or as many.
+	local foes = near + missing
+	local stronger = nil
+	if ours == foes or ours == foes - 1 then
+		stronger = Fu.WeAreStronger(core, 1600)
+	end
 	local why = RoamRules.HelpCoreFogSkipWhy({ ours = ours, near = near, missing = missing, stronger = stronger })
 	if why ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
 		-- A running help that stops here is not bridged by mode_hold: the bot leaves the fight on this think.
