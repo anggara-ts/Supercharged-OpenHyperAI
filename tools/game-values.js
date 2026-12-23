@@ -31,7 +31,13 @@ const MANIFEST = {
 	// neutral_items.txt (#116): per tier its start time (seconds), craft_cost and recraft_cost, the tier of every
 	// trinket in its item pools (enhancements left out: one name sits in several tiers), and the time the Madstone
 	// limit ends. Optional: a game-data folder without the file writes empty tables.
-	neutral: { file: "neutral_items.txt", tierKeys: ["craft_cost", "recraft_cost"] },
+	// items: items.txt values of the neutral items, written into Item[] with MANIFEST.item's (same key rule):
+	// item_madstone_bundle die_time, how long a camp's Madstone bundle lies on the ground (the bundle watcher).
+	neutral: {
+		file: "neutral_items.txt",
+		tierKeys: ["craft_cost", "recraft_cost"],
+		items: { item_madstone_bundle: ["die_time"] },
+	},
 	// npc_units.txt: npc_dota_goodguys_tower1_top .. npc_dota_badguys_tower4. Every lane and both teams must agree
 	// within a tier (the tool stops when they do not); missing keys come from npc_dota_units_base.
 	tower: {
@@ -57,9 +63,9 @@ const MANIFEST = {
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
 	},
-	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities).
-	// item_madstone_bundle die_time: how long a camp's Madstone bundle lies on the ground (#116, the bundle watcher).
-	item: { item_madstone_bundle: ["die_time"] },
+	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). The neutral
+	// items' values are listed in neutral.items.
+	item: {},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -275,7 +281,7 @@ function abilityTable(game, stats) {
 
 function itemTable(game) {
 	const out = {};
-	for (const [name, keys] of Object.entries(MANIFEST.item)) {
+	for (const [name, keys] of Object.entries({ ...MANIFEST.item, ...MANIFEST.neutral.items })) {
 		const item = game.items[name];
 		if (!item) throw new Error("items.txt has no " + name);
 		const values = abilityValues(item, new RegExp("^(?:" + keys.join("|") + ")$"));
