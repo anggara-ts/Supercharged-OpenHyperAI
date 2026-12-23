@@ -23,11 +23,18 @@ active was changed, another that it was removed. The game file settles such a qu
   later steps the triage points to.
 
 ## 2. Game files
-- Extract from the installed `dota 2 beta/game/dota/pak01_dir.vpk` with any VPK tool (the repo has none):
+- Extract from the installed `dota 2 beta/game/dota/pak01_dir.vpk` with `node tools/vpk-extract.js <pak01_dir.vpk>
+  local/game-data/<date> scripts/npc/ scripts/shops.txt resource/localization/abilities_english.txt`:
   `scripts/npc/items.txt`, `scripts/npc/npc_abilities.txt`, `scripts/npc/heroes/npc_dota_hero_*.txt`,
-  `scripts/npc/npc_heroes.txt`, `scripts/npc/neutral_items.txt`, `scripts/shops.txt` and
-  `resource/localization/abilities_english.txt` (tooltips). Put them under `local/` (git-ignored), one folder per
+  `scripts/npc/npc_heroes.txt`, `scripts/npc/npc_units.txt` (towers, for `game-values.js`),
+  `scripts/npc/neutral_items.txt`, `scripts/shops.txt` and `resource/localization/abilities_english.txt` (tooltips). Put them under `local/` (git-ignored), one folder per
   patch, and keep the old patch's copy: a diff of the two `items.txt` and hero files is the most reliable change list.
+- **Game values** (#535): `node tools/game-values.js local/game-data/<new folder>` rewrites
+  `bots/lib/data/game_values.lua` (tower stats by tier, every hero ability's cast range and radius / range values
+  per level). Commit it in the patch PR: its `git diff` is the list of changed values. Then
+  `node tools/game-values.js --check` lists the comments in `bots/` that cite a value the new files no longer
+  have (`mismatch: <file>:<line> <ability> <key> <cited> -> game <now>`); fix each cited number and the code next to
+  it. A value the code needs that is not in the file goes into the tool's `MANIFEST`, not into a new literal.
 
 ## 3. Triage
 - `https://www.dota2.com/datafeed/patchnotes?version=<X>&language=english` (JSON): `general_notes`, `items`,
@@ -39,8 +46,10 @@ active was changed, another that it was removed. The game file settles such a qu
     learnable, targeting and cast-rule changes, a new or removed active, new heroes, map changes (pits, runes,
     outposts, watchers, shops) and timings (neutral tiers, Roshan, day and night).
   - **Numbers only**: not free here. The code hard-codes many game values with their source in a comment (about
-    270 comment lines cite the datafeed or `items.txt`). Grep `bots/` for the changed ability or item and update
-    every cited value, and the rule tests (`tests/test_*_rules.lua`) that pin it.
+    270 comment lines cite the datafeed or `items.txt`). `node tools/game-values.js --check` (step 2) lists the
+    cited values that no longer match; grep `bots/` for the changed ability or item for the rest, and update every
+    cited value and the rule tests (`tests/test_*_rules.lua`) that pin it. Code that reads
+    `bots/lib/data/game_values.lua` needs nothing more: the regenerated file carries the new number.
   - **Talents**: `tTalentTreeList` in the hero file weighs the two sides of each tier (`["t10"] = { 0, 10 }`). A
     replaced or moved talent can flip the side we want.
 - Patch-note wording can be vague or wrong; the game files decide. File the structural list with `/start-issue` as

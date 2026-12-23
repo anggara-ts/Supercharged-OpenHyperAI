@@ -16,7 +16,7 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
 local sUtilityList = { "item_pipe", "item_lotus_orb", "item_crimson_guard", "item_heavens_halberd" }
 local sUtility = sUtilityList[RandomInt(1, #sUtilityList)]
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 42,617 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 24,414 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -29,36 +29,17 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_invis_sword",
 	"item_yasha_and_kaya",
 	"item_ultimate_scepter",
-	"item_silver_edge",
 	"item_ultimate_scepter_2",
-	"item_blade_mail",
 	"item_ancient_janggo",
 	"item_wind_waker",
-	"item_aghanims_shard",
-	"item_moon_shard",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,174 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = {
-	"item_tango",
-	"item_branches",
-	"item_quelling_blade",
-	"item_gauntlets",
-	"item_circlet",
-	"item_magic_wand",
-	"item_bracer",
-	"item_phase_boots",
-	"item_invis_sword",
-	"item_ultimate_scepter",
-	"item_silver_edge",
-	"item_black_king_bar",
-	"item_ultimate_scepter_2",
+	"item_assault",
 	"item_echo_sabre",
-	"item_heart",
-	"item_sange_and_yasha",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 11,575 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 890 matches, built from pos 3 (24,414) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 5,463 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -72,15 +53,15 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_yasha_and_kaya",
 	"item_ultimate_scepter",
 	"item_silver_edge",
-	"item_wind_waker",
 	"item_ultimate_scepter_2",
-	"item_octarine_core",
 	"item_blade_mail",
+	"item_echo_sabre",
+	"item_wind_waker",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Support builds: Dotabuff 7-day meta has Spirit Breaker mostly at support-off (pos 4, S tier).
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 188,857 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 93,783 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -90,17 +71,16 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_invis_sword",
-	"item_yasha_and_kaya",
 	"item_ultimate_scepter",
+	"item_silver_edge",
 	"item_ancient_janggo",
 	"item_spirit_vessel",
-	"item_ultimate_scepter_2",
-	"item_blade_mail",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 -- One pair of boots in this build (user rule; tools/boots-check.js).
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 47,976 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 26,113 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -113,7 +93,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_ultimate_scepter",
 	"item_silver_edge",
 	"item_ancient_janggo",
-	"item_black_king_bar",
+	"item_spirit_vessel",
 	"item_wind_waker",
 	"item_aghanims_shard",
 	"item_moon_shard",

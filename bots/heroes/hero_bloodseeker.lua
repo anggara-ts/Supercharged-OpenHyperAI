@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastRules = require(GetScriptDirectory() .. "/lib/systems/hero_cast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -35,12 +36,13 @@ if sRole == "pos_3" then
 end
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 31,818 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 32,601 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_double_branches",
 	"item_circlet",
+	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_phase_boots",
@@ -55,7 +57,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_blade_mail",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 12,268 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 9,329 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -76,12 +78,13 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_butterfly",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 8,877 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 8,023 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_double_branches",
 	"item_circlet",
+	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_phase_boots",
@@ -96,10 +99,9 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_butterfly",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 1,704 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,451 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_blood_grenade",
 	"item_branches",
 	"item_quelling_blade",
 	"item_magic_stick",
@@ -107,34 +109,16 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_phase_boots",
 	"item_blade_mail",
 	"item_ultimate_scepter",
-	"item_basher",
 	sUtility,
-	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
-	"item_mjollnir",
-	"item_force_staff",
-	"item_aghanims_shard",
-	"item_moon_shard",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 1,071 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_branches",
-	"item_quelling_blade",
-	"item_circlet",
-	"item_magic_stick",
-	"item_magic_wand",
-	"item_phase_boots",
-	"item_maelstrom",
-	"item_basher",
-	"item_black_king_bar",
-	sUtility,
 	"item_abyssal_blade",
 	"item_rod_of_atos",
+	"item_butterfly",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_ultimate_scepter_2",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 914 matches, built from pos 4 (1,451) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_power_treads", "item_quelling_blade", "item_abyssal_blade", "item_magic_wand" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
@@ -218,7 +202,59 @@ function X.ConsiderQ()
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
+	if X.ConsiderBloodrageClear(attackDamage) then
+		return BOT_ACTION_DESIRE_HIGH
+	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Bloodrage on a wave or a camp at level 3+ (#47, maintainer 2026-12-23; values: CastRules.BloodrageClear, datafeed
+-- hero_id=4). Only while attacking, so the 8 s of attack speed go into the creeps.
+local bloodrageClearLogAt = -math.huge
+function X.ConsiderBloodrageClear(attackDamage)
+	local level = bloodrageAbility:GetLevel()
+	if level < CastRules.BLOODRAGE_CLEAR_LEVEL or not isAttacking then
+		return false
+	end
+	local farming, pushing, defending = Fu.IsFarming(bot), Fu.IsPushing(bot), Fu.IsDefending(bot)
+	if not (farming or pushing or defending) then
+		return false
+	end
+	local creeps, creepHp = 0, 0
+	for _, creep in ipairs(bot:GetNearbyCreeps(bot:GetAttackRange() + 300, true) or {}) do
+		if Fu.IsValid(creep) and creep:CanBeSeen() then
+			creeps = creeps + 1
+			creepHp = creepHp + creep:GetHealth()
+		end
+	end
+	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}
+	local hp = Fu.GetHP(bot)
+	local cast = CastRules.BloodrageClear({
+		level = level,
+		laning = Fu.IsInLaningPhase(),
+		farming = farming,
+		pushing = pushing,
+		defending = defending,
+		enemyHeroes = #enemyHeroes,
+		creeps = creeps,
+		creepHp = creepHp,
+		attackDamage = attackDamage,
+		hp = hp,
+	})
+	if cast and DotaTime() - bloodrageClearLogAt >= 10 then
+		bloodrageClearLogAt = DotaTime()
+		print(string.format(
+			"[SHy-BLOODSEEKER] t=%.0f bloodseeker bloodrage-clear creeps=%d creepHp=%d hp=%.2f mode=%s level=%d cost=%.1f",
+			DotaTime(),
+			creeps,
+			creepHp,
+			hp,
+			farming and "farm" or pushing and "push" or "defend",
+			level,
+			-- damage_pct: % of max HP lost per second (datafeed hero_id=4: 1.2).
+			bloodrageAbility:GetSpecialValueFloat("damage_pct")
+		))
+	end
+	return cast
 end
 function X.ConsiderW()
 	if not bloodRiteAbility:IsFullyCastable() then

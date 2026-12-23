@@ -260,6 +260,10 @@ local function installItemAbility(Fu)
 		end
 	end
 	function Fu.IsAllowedToSpam(bot, manaCost)
+		-- #410: no mana pool (Huskar: GetMaxMana() is 0), so mana never limits the cast; the share below was 0 / 0.
+		if Fu.HasNoManaPool(bot) then
+			return not bot:HasModifier("modifier_silencer_curse_of_the_silent")
+		end
 		if bot:HasModifier("modifier_silencer_curse_of_the_silent") then
 			return false
 		end
