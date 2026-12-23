@@ -367,9 +367,10 @@ end
 -- #378 game 240 (t=2775-2783): the outpost hold also keeps him in a TP channel (a TP for Roshan from the Radiant
 -- base); three heroes took him from 0.95 to 0.56 during it and he died at t=2783. A TP is his way out, so only the
 -- ttd branch of DangerWhy applies: an enemy hero hit him in the last second, DANGER_DROPS HP drops, and he dies
--- (LastWillRules.SecondsToDie) before the TP lands. No DANGER_MARGIN: a landed TP takes him out of the fight. The hp
--- and low-near branches would cut a TP home at low HP that lands in time. s: heroHit, ttd (nil: not losing HP),
--- drops, tpLeft (seconds of the TP left, the modifier_teleporting read; 0 or less: unknown). Returns "ttd" or nil.
+-- (LastWillRules.SecondsToDie) before the TP lands, the test of LastWillRules.TpBreak. No DANGER_MARGIN: a landed TP
+-- takes him out of the fight. The hp and low-near branches would cut a TP home at low HP that lands in time.
+-- s: heroHit, ttd (nil: not losing HP; the caller raises it to a Shallow Grave's time left), drops, tpLeft (seconds of
+-- the TP left, the modifier_teleporting read; 0 or less: unknown). Returns "ttd" or nil.
 function IlluminateRules.TpAbortWhy(s)
 	if not s.heroHit or s.ttd == nil or s.tpLeft == nil or s.tpLeft <= 0 then
 		return nil

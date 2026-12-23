@@ -331,8 +331,9 @@ T.test("keeper: a held Illuminate is dropped when its target leaves", function()
 end)
 
 -- #378 game 240: a TP he would die in before it lands is cut by one move home from his own think (no mode Think runs
--- while he channels, OhaCastGuard); a TP that lands first is kept. tpLeft: the modifier_teleporting read.
-local function keeperInTp(tpLeft)
+-- while he channels, OhaCastGuard); a TP that lands first is kept. mods: modifier name -> seconds left (the TP's
+-- modifier_teleporting read, a Shallow Grave's).
+local function keeperInTp(mods)
 	local X = keeper()
 	local bot = GetBot()
 	local moves = {}
@@ -342,17 +343,21 @@ local function keeperInTp(tpLeft)
 	bot.IsChanneling = function()
 		return true
 	end
+	local names = {}
+	for name in pairs(mods) do
+		names[#names + 1] = name
+	end
 	bot.HasModifier = function(_, name)
-		return name == "modifier_teleporting"
+		return mods[name] ~= nil
 	end
 	bot.NumModifiers = function()
-		return 1
+		return #names
 	end
 	bot.GetModifierName = function(_, index)
-		return index == 0 and "modifier_teleporting" or ""
+		return names[index + 1] or ""
 	end
-	bot.GetModifierRemainingDuration = function()
-		return tpLeft
+	bot.GetModifierRemainingDuration = function(_, index)
+		return mods[names[index + 1]] or 0
 	end
 	bot.WasRecentlyDamagedByAnyHero = function()
 		return true
@@ -365,7 +370,7 @@ local function keeperInTp(tpLeft)
 end
 
 T.test("keeper: a TP he would die in is cut by a move home (game 240)", function()
-	local X, bot, moves = keeperInTp(2.5)
+	local X, bot, moves = keeperInTp({ modifier_teleporting = 2.5 })
 	T.eq(X.ConsiderTpAbort(), true, "dies in about 1.4s, the TP needs 2.5s more: cut")
 	T.eq(#moves, 1, "one move")
 	T.near(bot._outpostHoldUntil, 10.5, 1e-6, "the outpost Think gives no order over the move")
@@ -386,12 +391,14 @@ T.test("keeper: a TP he would die in is cut by a move home (game 240)", function
 end)
 
 T.test("keeper: a TP that lands before he would die is kept (game 240)", function()
-	local X, bot, moves = keeperInTp(1.0)
+	local X, _, moves = keeperInTp({ modifier_teleporting = 1.0 })
 	T.eq(X.ConsiderTpAbort(), false, "the TP lands in 1.0s, he dies in about 1.4s: keep")
 	T.eq(#moves, 0, "no move")
-	bot.GetModifierRemainingDuration = function()
-		return -2
-	end
+	X, _, moves = keeperInTp({ modifier_teleporting = -2 })
 	T.eq(X.ConsiderTpAbort(), false, "a negative read is unknown: keep")
-	T.eq(#moves, 0, "still no move")
+	T.eq(#moves, 0, "no move on an unknown read")
+	-- Game 136 t=1400: his TP home at 0.11 HP under Shallow Grave. He lives as long as the grave (last_will.lua too).
+	X, _, moves = keeperInTp({ modifier_teleporting = 2.5, modifier_dazzle_shallow_grave = 3.0 })
+	T.eq(X.ConsiderTpAbort(), false, "under Shallow Grave he outlives the TP: keep")
+	T.eq(#moves, 0, "no move under the grave")
 end)

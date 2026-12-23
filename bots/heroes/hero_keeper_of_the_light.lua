@@ -1026,7 +1026,8 @@ end
 -- (IlluminateRules.TpAbortWhy) is cut here by one move home. Dropping the hold alone would leave him in the TP: none
 -- of our mode Thinks runs while he channels (OhaCastGuard), and Valve's retreat Think leaves a TP alone
 -- (retreat_rules.lua, game 064). 1.5s later a tp-abort-after line shows whether the TP ended and he moved. Returns
--- true when it gave the move.
+-- true when it gave the move. last_will.lua breaks a TP on the same test (LastWillRules.TpBreak), but only for a save
+-- cast when he dies within 1.5s under half HP; it runs earlier in the item think and keeps the frame for its cast.
 function X.ConsiderTpAbort()
 	local now = DotaTime()
 	local abort = bot._kotlTpAbort
@@ -1059,6 +1060,11 @@ function X.ConsiderTpAbort()
 	-- unverified, so the line prints it next to the item's channel time.
 	local tpLeft = Fu.GetModifierTime(bot, "modifier_teleporting")
 	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
+	-- Under Shallow Grave / False Promise he lives at least as long as the buff, as in last_will.lua's TP break (#375;
+	-- game 136 t=1400: his TP home at 0.11 HP under Shallow Grave).
+	if ttd ~= nil then
+		ttd = math.max(ttd, Fu.SaveBuffLeft(bot))
+	end
 	local drops = LastWillRules.Drops(bot._lastWillHp, now, health)
 	local why = IlluminateRules.TpAbortWhy({
 		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
