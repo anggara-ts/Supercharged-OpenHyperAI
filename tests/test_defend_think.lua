@@ -399,29 +399,6 @@ T.test("defend think: two waves on two rims: each bot meets its own rim's wave",
 	T.eq(g.Defend.GetDefendDesire(radiant[4], LANE_MID), 0, "not needed")
 end)
 
-T.test("defend think: no Ancient, no buildings: still one order", function()
-	local g = setup()
-	Stub.ancients[TEAM_RADIANT] = nil
-	for id in pairs(g.towers) do
-		g.towers[id] = nil
-	end
-	creep(g, -2000, -2000)
-	think(g)
-	T.ok(lastStep() ~= nil, "logged a step")
-end)
-
-T.test("defend think: group-up holds the point", function()
-	local g = setup()
-	g.bot._defendGroupUpUntil = Stub.time + 100
-	g.bot._defendGroupUpPoint = Vector(-6000, -5600, 0)
-	local order = think(g)
-	T.eq(lastStep(), "group-up")
-	T.eq(order[1], "move")
-	g.bot._loc = Vector(-6000, -5600, 0)
-	order = think(g)
-	T.eq(order[1], "attack-move", "at the point")
-end)
-
 -- #294 item 46 (night 12-23 fix), game 242 t=2246-2258: Techies alone at the top T3 group-up spot with three enemy heroes
 -- at the T3; he died 389 from the spot while Wisp and Bloodseeker were still on their way.
 T.test("group-up fallback: outnumbered at the T3 spot, fall back to the ally behind, else the T4 point", function()
@@ -584,4 +561,27 @@ T.test("defend think: hg-fight on a lane rim walks back to the rim with five her
 	T.eq(lastStep(), "hg-fight")
 	T.ok(order[1] ~= "move", "no leash: attack or attack-move as before, got " .. tostring(order[1]))
 	Rules.RIM_GROUP_HEROES = groupHeroes
+end)
+
+T.test("defend think: no Ancient, no buildings: still one order", function()
+	local g = setup()
+	Stub.ancients[TEAM_RADIANT] = nil
+	for id in pairs(g.towers) do
+		g.towers[id] = nil
+	end
+	creep(g, -2000, -2000)
+	think(g)
+	T.ok(lastStep() ~= nil, "logged a step")
+end)
+
+T.test("defend think: group-up holds the point", function()
+	local g = setup()
+	g.bot._defendGroupUpUntil = Stub.time + 100
+	g.bot._defendGroupUpPoint = Vector(-6000, -5600, 0)
+	local order = think(g)
+	T.eq(lastStep(), "group-up")
+	T.eq(order[1], "move")
+	g.bot._loc = Vector(-6000, -5600, 0)
+	order = think(g)
+	T.eq(order[1], "attack-move", "at the point")
 end)

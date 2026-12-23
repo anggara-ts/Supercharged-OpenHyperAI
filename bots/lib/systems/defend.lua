@@ -3256,82 +3256,6 @@ local function NearestAttackableHero(location, radius, bot)
 	end
 	return best, bestDist
 end
--- The group-up at the T3 spot when its enemy heroes outnumber us (DefendLaneRules.GroupUpFallback, #294 item 46, night
--- 12-23 fix). Sets info.heroes / info.allies for the hg-step line (enemy heroes near the spot, our heroes near the bot)
--- and info.forceLog on the first think of a fallback. Returns where to fall back to, or nil (hold the spot).
--- Log: [SHy-DEFEND] group-up-fallback to=ally|t4 on entry and on a change of target kind.
-function Defend.GroupUpFallbackPoint(bot, point, info, now)
-	local R = DefendLaneRules
-	local enemies = #Fu.GetLastSeenEnemiesNearLoc(point, R.GROUP_UP_OUTNUMBERED_RADIUS)
-	local allies = AlliesWithin(bot, bot:GetLocation(), R.GROUP_UP_ALLY_RADIUS)
-	info.heroes, info.allies = enemies, allies
-	local latched = (bot._groupUpFallbackUntil or -1) > now
-	local ancient = GetAncient(ourTeam)
-	if ancient == nil or (enemies <= allies and not latched) then
-		bot._groupUpFallbackKind = nil
-		return nil
-	end
-	local behind, names = {}, {}
-	for i = 1, #GetTeamPlayers(ourTeam) do
-		local member = GetTeamMember(i)
-		if
-			member ~= nil
-			and member ~= bot
-			and member:IsAlive()
-			and not member:IsIllusion()
-			and GetUnitToUnitDistance(member, bot) > R.GROUP_UP_ALLY_RADIUS
-		then
-			local loc = member:GetLocation()
-			behind[#behind + 1] = { x = loc.x, y = loc.y }
-			names[#behind] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
-		end
-	end
-	local t4 = GroupUpPoint(ourTeam)
-	local botLoc, ancientLoc = bot:GetLocation(), ancient:GetLocation()
-	local to, kind, outnumbered = R.GroupUpFallback({
-		enemies = enemies,
-		allies = allies,
-		spot = { x = point.x, y = point.y },
-		ancient = { x = ancientLoc.x, y = ancientLoc.y },
-		bot = { x = botLoc.x, y = botLoc.y },
-		behind = behind,
-		t4 = t4 ~= nil and { x = t4.x, y = t4.y } or nil,
-		latchUntil = bot._groupUpFallbackUntil,
-		now = now,
-	})
-	if to == nil then
-		bot._groupUpFallbackKind = nil
-		return nil
-	end
-	if outnumbered then
-		bot._groupUpFallbackUntil = now + R.GROUP_UP_FALLBACK_LATCH
-	end
-	if bot._groupUpFallbackKind ~= kind then
-		info.forceLog = true
-		local allyName = "-"
-		for i, ally in ipairs(behind) do
-			if ally == to then
-				allyName = names[i]
-			end
-		end
-		pcall(
-			print,
-			string.format(
-				"[SHy-DEFEND] t=%.0f %s group-up-fallback to=%s ally=%s heroes=%d allies=%d toSpot=%d dist=%d",
-				now,
-				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-				kind,
-				allyName,
-				enemies,
-				allies,
-				math.floor(GetUnitToLocationDistance(bot, point)),
-				math.floor(Fu.GetLocationToLocationDistance(botLoc, Vector(to.x, to.y, ancientLoc.z)))
-			)
-		)
-	end
-	bot._groupUpFallbackKind = kind
-	return Vector(to.x, to.y, ancientLoc.z)
-end
 -- The group-up walk around a siege (#294, game 099 35:46: Keeper of the Light walked up the top lane behind the five
 -- heroes sieging our T3 and died 5s later). The siege heroes (seen or last seen within 10s, near the siege) block a
 -- straight walk that passes within DefendLaneRules.GROUP_UP_BLOCK_RADIUS; the bot then walks in through another
@@ -3651,6 +3575,82 @@ function Defend.LonePokeStep(bot, heldLane, info)
 	info.spotLoc = spot
 	bot:Action_MoveToLocation(spot)
 	return true
+end
+-- The group-up at the T3 spot when its enemy heroes outnumber us (DefendLaneRules.GroupUpFallback, #294 item 46, night
+-- 12-23 fix). Sets info.heroes / info.allies for the hg-step line (enemy heroes near the spot, our heroes near the bot)
+-- and info.forceLog on the first think of a fallback. Returns where to fall back to, or nil (hold the spot).
+-- Log: [SHy-DEFEND] group-up-fallback to=ally|t4 on entry and on a change of target kind.
+function Defend.GroupUpFallbackPoint(bot, point, info, now)
+	local R = DefendLaneRules
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(point, R.GROUP_UP_OUTNUMBERED_RADIUS)
+	local allies = AlliesWithin(bot, bot:GetLocation(), R.GROUP_UP_ALLY_RADIUS)
+	info.heroes, info.allies = enemies, allies
+	local latched = (bot._groupUpFallbackUntil or -1) > now
+	local ancient = GetAncient(ourTeam)
+	if ancient == nil or (enemies <= allies and not latched) then
+		bot._groupUpFallbackKind = nil
+		return nil
+	end
+	local behind, names = {}, {}
+	for i = 1, #GetTeamPlayers(ourTeam) do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member ~= bot
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToUnitDistance(member, bot) > R.GROUP_UP_ALLY_RADIUS
+		then
+			local loc = member:GetLocation()
+			behind[#behind + 1] = { x = loc.x, y = loc.y }
+			names[#behind] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
+		end
+	end
+	local t4 = GroupUpPoint(ourTeam)
+	local botLoc, ancientLoc = bot:GetLocation(), ancient:GetLocation()
+	local to, kind, outnumbered = R.GroupUpFallback({
+		enemies = enemies,
+		allies = allies,
+		spot = { x = point.x, y = point.y },
+		ancient = { x = ancientLoc.x, y = ancientLoc.y },
+		bot = { x = botLoc.x, y = botLoc.y },
+		behind = behind,
+		t4 = t4 ~= nil and { x = t4.x, y = t4.y } or nil,
+		latchUntil = bot._groupUpFallbackUntil,
+		now = now,
+	})
+	if to == nil then
+		bot._groupUpFallbackKind = nil
+		return nil
+	end
+	if outnumbered then
+		bot._groupUpFallbackUntil = now + R.GROUP_UP_FALLBACK_LATCH
+	end
+	if bot._groupUpFallbackKind ~= kind then
+		info.forceLog = true
+		local allyName = "-"
+		for i, ally in ipairs(behind) do
+			if ally == to then
+				allyName = names[i]
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s group-up-fallback to=%s ally=%s heroes=%d allies=%d toSpot=%d dist=%d",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				kind,
+				allyName,
+				enemies,
+				allies,
+				math.floor(GetUnitToLocationDistance(bot, point)),
+				math.floor(Fu.GetLocationToLocationDistance(botLoc, Vector(to.x, to.y, ancientLoc.z)))
+			)
+		)
+	end
+	bot._groupUpFallbackKind = kind
+	return Vector(to.x, to.y, ancientLoc.z)
 end
 -- The zone creep a base defender hits (DefendLaneRules.HgSweepTarget; #294, maintainer 2026-12-19): from the team's 1s
 -- list of zone creeps (BaseAssignment hg.list), within radius of the bot (nil: any), the nearest, a siege / mega creep
