@@ -13,8 +13,8 @@
 --   * What a ping means comes from what it is on, whatever the ping type: an enemy hero (focus in a fight, gank
 --     elsewhere), an enemy building or wave near their tower (push), our building or a wave coming to ours
 --     (defend), a neutral camp (one bot, a core first, clears it), Roshan, or fog (chase a hero seen there a moment
---     ago, or scout). Only a non-normal ping on empty ground or fog is "danger": the bots near it back off for a
---     few seconds, on top of the running order (it does not replace it).
+--     ago, or scout). A non-normal ping on empty ground, fog or next to an enemy wave (maintainer, 2026-12-23) is
+--     "danger": the bots near it back off for a few seconds, on top of the running order (it does not replace it).
 --   * The modes read the order through the hooks below: Push.GetPushDesire (push), Defend.GetDefendDesire
 --     (defend), mode_farm_generic.lua (camp), mode_roshan_generic.lua (rosh), the attack override (focus target)
 --     and mode_assemble_generic.lua (gank, chase, fog, group, danger, move; it also runs Tick).
@@ -424,7 +424,7 @@ function Orders.ReadSpot(loc, normal)
 				local toOurs = GetUnitToUnitDistance(creep, ourAncient)
 				local toTheirs = GetUnitToUnitDistance(creep, theirAncient)
 				facts.waveSide = toTheirs < toOurs and "theirs" or "ours"
-				found.waveLane = NearestLane(loc)
+				found.waveLane, found.waveSide = NearestLane(loc), facts.waveSide
 			end
 			break
 		end
@@ -672,18 +672,27 @@ local function WatchDanger(now)
 	end
 end
 
+-- A danger ping's back-off ended (every bot left it, or Finish): its spot is watched for DANGER_WATCH_AFTER more
+-- seconds (WatchDanger). A watch still running for an earlier ping is printed first.
+local function StartDangerWatch(order)
+	if order == nil or order.loc == nil then
+		return
+	end
+	if state.dangerAfter ~= nil then
+		LogDangerAfter(state.dangerAfter)
+	end
+	local now = DotaTime()
+	state.dangerAfter = { order = order, endedAt = now, untilAt = now + DANGER_WATCH_AFTER, max = 0 }
+end
+
 local function Finish(slot, why)
 	local order = state[slot]
 	if order == nil then
 		return
 	end
 	state[slot] = nil
-	if slot == "danger" and order.loc ~= nil then
-		if state.dangerAfter ~= nil then
-			LogDangerAfter(state.dangerAfter)
-		end
-		local now = DotaTime()
-		state.dangerAfter = { order = order, endedAt = now, untilAt = now + DANGER_WATCH_AFTER, max = 0 }
+	if slot == "danger" then
+		StartDangerWatch(order)
 	end
 	for _, entry in pairs(order.bots) do
 		if entry.state == "obey" or entry.state == "queue" then
@@ -710,6 +719,7 @@ local function LeaveOrder(order, entry, why)
 		state.order = nil
 	elseif state.danger == order then
 		state.danger = nil
+		StartDangerWatch(order)
 	end
 end
 
@@ -911,7 +921,8 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif kind == "chase" then
 		extra = string.format(" seen=%.1f", found.seenAgo or -1)
 	elseif kind == "danger" then
-		extra = " affected=" .. NamesOf(obey)
+		-- wave=theirs|ours: an enemy wave within WAVE_RADIUS of the spot (it read as push / defend before 2026-12-23).
+		extra = " affected=" .. NamesOf(obey) .. " wave=" .. tostring((found or {}).waveSide or "-")
 	end
 	Log(
 		"%s order kind=%s from=%s via=%s tier=%s count=%d lane=%s target=%s verdict=%s why=%s responders=%s queued=%s reply=%s need=%s until=%.0f at=%.0f,%.0f id=%d%s replies=%s cands=%s",

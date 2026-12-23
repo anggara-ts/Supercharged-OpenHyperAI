@@ -8,8 +8,8 @@
 -- is FORCE NEAR (every bot within FORCE_NEAR_RADIUS or at that lane goes, whatever the checks say); a third is FORCE
 -- ALL (every bot on the team goes, by TP when the walk is long). A chat command (`!push top`) is FORCE NEAR,
 -- `!push top all` FORCE ALL. A ping is read by what is under it, whatever its type (game 075: a ping clicked on a
--- tower or a hero arrives as a non-normal ping); only a non-normal ping on empty ground or fog is the X-ping
--- "danger, back off" (never forced).
+-- tower or a hero arrives as a non-normal ping); only a non-normal ping on empty ground, fog or next to an enemy wave
+-- is the X-ping "danger, back off" (never forced).
 local Rules = {}
 
 -- The same spot (or the same target) pinged again within this many seconds, this close, is an insist: the next tier.
@@ -328,7 +328,8 @@ function Rules.NearestCamp(camps, x, y)
 	return bestIndex, bestDist
 end
 
--- What a ping means: what is under it first, whatever the ping type. `f` (facts about the ping spot):
+-- What a ping means: what is under it first (a hero, Roshan, a camp, a building), whatever the ping type; then a
+-- non-normal ping is danger, even next to an enemy wave; then a wave, fog or open ground. `f` (facts about the spot):
 --   normal          a normal ping (false: a ping on a unit, or the X / danger ping on empty ground)
 --   enemyHero       a visible enemy hero within HERO_RADIUS; enemyHeroInFight: an ally hero is fighting near it
 --   roshan          the spot is at the Roshan pit

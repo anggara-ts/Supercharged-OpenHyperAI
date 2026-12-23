@@ -157,7 +157,8 @@ since #110. Issue #109.
 - **`normal_ping` cannot tell an X-ping (danger ping) from a ping clicked on a unit (game 075, #225, #222).** A ping
   clicked on a building or a hero arrives with `normal_ping = false`, the same as the X-ping: `[SHy-PING] 6279 -2150 0
   normal=false` on the Dire bottom T1 (at ~6269,-2240), `6283 -4364 normal=false` on Winter Wyvern, and pings on our
-  fountain building. So a script can only treat a non-normal ping on empty ground or fog as "danger, back off";
+  fountain building. So a script can only treat a non-normal ping on empty ground, fog or next to an enemy wave as "danger, back off" (a
+  ping clicked on a creep reads as danger too since #549);
   an X-ping on a building or hero reads like a ping on it (push, defend, focus, gank; `human_order_rules.lua`
   `Rules.Classify`). The scripts read `location`, `time` and `normal_ping` from `GetMostRecentPing`; whether the table
   has any field naming the pinged unit is not checked.
