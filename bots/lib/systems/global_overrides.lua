@@ -1694,6 +1694,12 @@ if DebugLogOn() then
 		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
 	end)
 end
+-- #348: a cooldown read on a spell or item that is not our team's is answered here (0, what the engine gave) instead of
+-- asking the engine, which refuses it with a console warning (bots/lib/systems/ability_guard.lua). It wraps ability
+-- methods, not orders.
+pcall(function()
+	require(GetScriptDirectory() .. "/lib/systems/ability_guard").Install(CDOTABaseAbility_BotScript)
+end)
 local GlobalOverrides = {
 	orig_GetTeamPlayers = originalGetTeamPlayers,
 	GetTeamPlayers = GetTeamPlayers,
