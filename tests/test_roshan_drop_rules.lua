@@ -391,6 +391,11 @@ T.test("pit items: a remembered item is fetched only when safe, near and with ro
 	T.eq(R.LostStep({ onGround = true, dist = 1200, room = true, block = "enemies" }), "wait", "enemies: wait")
 	T.eq(R.LostStep({ onGround = true, dist = R.LOST_FETCH_RANGE + 1, room = true }), "wait", "too far: wait")
 	T.eq(R.LostStep({ onGround = true, dist = 100, room = false }), "wait", "no free slot: wait")
+	T.eq(
+		R.LostStep({ onGround = true, dist = 100, room = true, fetchBlocked = true }),
+		"wait",
+		"a walk given up lately"
+	)
 	T.eq(R.LostStep({ back = true, onGround = true }), "back", "back in the bag")
 	T.eq(R.LostStep({}), "wait", "not on the list, spot never seen: no guess")
 	T.eq(R.LostStep({ seenMissingFor = 2 }), "wait", "seen missing for a moment (it may be on its way back)")
@@ -414,6 +419,7 @@ T.test("pit items: what is bought again, and where it goes in the purchase list"
 	T.eq(R.Rebuyable("item_clarity", 50), false, "a consumable")
 	T.eq(R.Rebuyable("item_aegis", 0), false, "no shop price")
 	T.eq(R.Rebuyable("item_grisgris", 300), false, "never put down")
+	T.eq(R.Rebuyable("item_claymore", 1350, true), false, "a part of the item being bought: its rebuild buys it")
 	T.eq(R.RebuyIndex(3, true), 3, "below the item being bought (it is popped when bought)")
 	T.eq(R.RebuyIndex(3, false), 4, "on top: bought next")
 	T.eq(R.RebuyIndex(0, true), 1, "an empty list")

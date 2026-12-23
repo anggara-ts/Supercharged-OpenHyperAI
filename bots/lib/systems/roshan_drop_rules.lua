@@ -350,6 +350,12 @@ RoshanDropRules.LOST_SAFE_RADIUS = 1600
 -- again within a few seconds (`drop-foreign ... owner=<the hero>`).
 RoshanDropRules.LOST_REBUY_WAIT = 15
 RoshanDropRules.LOST_MAX = 6
+-- A walk back that has not got the item after this long is given up for LOST_FETCH_BACKOFF (the old return window
+-- ended at 30 s for the same reason: game 128, a pick-up order the engine refused every think), at most
+-- LOST_FETCH_GIVEUPS times; the item is still remembered (seen gone: bought again).
+RoshanDropRules.LOST_FETCH_SECONDS = 20
+RoshanDropRules.LOST_FETCH_BACKOFF = 60
+RoshanDropRules.LOST_FETCH_GIVEUPS = 3
 -- Not bought again: used up anyway, or sold by the full-bag rules before long (the starting consumables).
 RoshanDropRules.NO_REBUY = {
 	item_tango = true,
@@ -393,7 +399,7 @@ end
 -- The next step for a remembered item.
 -- o: { back (in the bag again), onGround (on the ground: at its spot, or its own handle / owner anywhere),
 -- seenMissingFor (seconds since the spot was seen in sight without it; nil: never seen so, e.g. in the fog),
--- dist (bot to the item), block (LostFetchBlock), room (a free slot 0-8) }.
+-- dist (bot to the item), block (LostFetchBlock), room (a free slot 0-8), fetchBlocked (a walk given up lately) }.
 -- Returns "back" | "fetch" | "gone" | "wait".
 function RoshanDropRules.LostStep(o)
 	o = o or {}
@@ -401,7 +407,12 @@ function RoshanDropRules.LostStep(o)
 		return "back"
 	end
 	if o.onGround then
-		if o.block == nil and o.room and (o.dist or math.huge) <= RoshanDropRules.LOST_FETCH_RANGE then
+		if
+			o.block == nil
+			and o.room
+			and not o.fetchBlocked
+			and (o.dist or math.huge) <= RoshanDropRules.LOST_FETCH_RANGE
+		then
 			return "fetch"
 		end
 		return "wait"
@@ -413,10 +424,12 @@ function RoshanDropRules.LostStep(o)
 end
 
 -- Is a gone item bought again? A shop item (cost > 0) that is not a consumable and can be dropped (an undroppable
--- one was never put down).
-function RoshanDropRules.Rebuyable(name, cost)
+-- one was never put down). partOfCurrent: it is a part of the item being bought; the purchase think's rebuild
+-- re-buys a missing part of that item by itself, so a rebuy would buy it twice.
+function RoshanDropRules.Rebuyable(name, cost, partOfCurrent)
 	return type(name) == "string"
 		and (cost or 0) > 0
+		and not partOfCurrent
 		and not RoshanDropRules.NO_REBUY[name]
 		and not RoshanDropRules.UNDROPPABLE[name]
 end

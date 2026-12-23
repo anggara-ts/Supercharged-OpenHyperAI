@@ -16,6 +16,7 @@ local COSTS = {
 	item_clarity = 50,
 	item_wraith_band = 505,
 	item_quarterstaff = 900,
+	item_gem = 900,
 }
 
 -- A hero with a bag, and a ground the drop / pick-up orders act on only when the test says so (land()).
@@ -220,6 +221,28 @@ T.test("roshan drop: a remembered item is not fetched with an enemy hero near", 
 	local enemy = Stub.teams[unit:GetTeam() == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
 	enemy._loc = Vector(unit._loc.x + 500, unit._loc.y, 0)
 	T.eq(Item.RoshanDropDesire(unit), 0, "no walk back with an enemy hero 500 away")
+	T.eq(#unit._roshLost, 1, "still remembered")
+end)
+
+T.test("roshan drop: a walk back that does not get the item is given up for a while", function()
+	local unit, Item, world = scene(FULL_MAIN, {})
+	world.putOnGround("item_quarterstaff", 50)
+	unit._roshLost = {
+		{ name = "item_quarterstaff", location = world.ground[1].location, countBefore = 1, at = Stub.time },
+	}
+	unit.GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	local start = Stub.time
+	while Stub.time < start + 22 do
+		Stub.time = Stub.time + 1
+		Item.RoshanDropDesire(unit)
+		Item.TryPickupRoshanDrop(unit)
+		world.pending = nil -- the pick-up never lands
+	end
+	T.eq(world.printed("room fetch%-giveup quarterstaff tries=1"), 1, "given up once after 20 s")
+	Stub.time = Stub.time + 1
+	T.eq(Item.RoshanDropDesire(unit), 0, "no walk while it backs off")
 	T.eq(#unit._roshLost, 1, "still remembered")
 end)
 
