@@ -273,7 +273,7 @@ T.test("IsAllowedToSpam: push / farm keep one fight spell and log farm-spam-ok",
 	end
 	T.stub.time = 1201
 	T.ok(Fu.IsAllowedToSpam(bot, 100), "pushing a 4-creep wave, 300 left over the dearest spell")
-	T.eq(printed("farm%-spam%-ok"), 1, "the push/farm yes is logged")
+	T.eq(printed("farm-spam-ok"), 1, "the push/farm yes is logged")
 	bot._mana = 150
 	T.stub.time = 1202
 	T.ok(not Fu.IsAllowedToSpam(bot, 100), "50 left: under the dearest spell")
