@@ -289,11 +289,11 @@ local function ReadAdvantage(gameState, bot)
 		if desire == nil and advantage.lane ~= nil then
 			advantage.lastLane, advantage.lastLaneTarget, advantage.endedAt = advantage.lane, advantage.laneTarget, now
 		end
+		-- The window's hold read starts again with each window (Push.WindowHoldTick, #405).
+		advantage.hold, advantage.holdDropped = nil, nil
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		advantage.t4End = nil
-		-- The window's hold read starts again with each window (Push.WindowHoldTick, #405).
-		advantage.hold, advantage.holdDropped = nil, nil
 		local endWhy = why
 		if desire == nil then
 			if baseHit then
