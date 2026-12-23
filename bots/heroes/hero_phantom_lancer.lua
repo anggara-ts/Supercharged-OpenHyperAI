@@ -16,15 +16,15 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sMkbOrAbyssal = RandomInt(1, 9) > 5 and "item_monkey_king_bar" or "item_abyssal_blade"
 local sButterfly = "item_butterfly"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 306,155 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 106,298 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_magic_stick",
 	"item_faerie_fire",
-	"item_magic_wand",
 	"item_wraith_band",
+	"item_magic_wand",
 	"item_power_treads",
 	"item_diffusal_blade",
 	"item_manta",
@@ -37,14 +37,14 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_travel_boots",
 	"item_moon_shard",
 	"item_dragon_lance",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 7,110 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,744 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_double_branches",
 	"item_quelling_blade",
+	"item_double_branches",
 	"item_magic_stick",
-	"item_faerie_fire",
 	"item_magic_wand",
 	"item_wraith_band",
 	"item_power_treads",
@@ -96,24 +96,23 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_dragon_lance",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 7,063 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 2,326 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_double_branches",
 	"item_magic_stick",
-	"item_magic_wand",
 	"item_wraith_band",
+	"item_magic_wand",
 	"item_power_treads",
 	"item_diffusal_blade",
 	"item_manta",
-	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	sButterfly,
+	"item_heart",
 	sMkbOrAbyssal,
-	"item_ultimate_scepter_2",
-	"item_dragon_lance",
+	sButterfly,
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }

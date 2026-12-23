@@ -36,7 +36,7 @@ if sRole == "pos_5" then
 end
 local sTeamAuraItem = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 19,754 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 10,831 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -56,11 +56,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 20,576 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 12,392 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_magic_stick",
 	"item_clarity",
 	"item_magic_wand",
@@ -69,13 +69,12 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_black_king_bar",
 	"item_ultimate_scepter",
 	"item_refresher",
-	"item_ultimate_scepter_2",
 	"item_octarine_core",
-	"item_hand_of_midas",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 10,767 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 6,914 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -83,21 +82,20 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_stick",
 	"item_clarity",
 	"item_magic_wand",
-	-- Tranquil Boots before Vladmir (Buckler is its first part).
-	"item_tranquil_boots",
+	"item_arcane_boots",
 	"item_blink",
 	"item_black_king_bar",
 	"item_ultimate_scepter",
-	"item_refresher",
 	"item_ultimate_scepter_2",
+	"item_ancient_janggo",
 	"item_octarine_core",
 	"item_hand_of_midas",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1 has 383 matches, built from pos 3 (19,754) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 278 matches, built from pos 3 (10,831) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 2,385 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,208 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -106,8 +104,8 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_magic_wand",
 	"item_tranquil_boots",
 	"item_blink",
-	sTeamAuraItem,
 	"item_black_king_bar",
+	sTeamAuraItem,
 	"item_ultimate_scepter",
 	"item_refresher",
 	"item_ultimate_scepter_2",

@@ -481,6 +481,10 @@ function Item.GetComponentList(itemName)
 	return components
 end
 local sCompositeItems = {
+	-- 7.42 items (game 204: [SHy-API] item ... parts= from GetItemComponents): Sabatons = Phase Boots + Armlet + recipe,
+	-- Caduceus = Force Staff + Phylactery + recipe.
+	"item_berserkers_sabatons",
+	"item_caduceus",
 	"item_abyssal_blade",
 	"item_aether_lens",
 	"item_arcane_boots",

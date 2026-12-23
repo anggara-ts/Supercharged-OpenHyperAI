@@ -49,7 +49,7 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 4,532 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 3,295 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -58,7 +58,6 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_falcon_blade",
 	"item_boots",
 	"item_maelstrom",
 	"item_travel_boots",
@@ -69,10 +68,11 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_aghanims_shard",
 	"item_satanic",
 	"item_ultimate_scepter_2",
-	"item_hydras_breath",
+	"item_yasha_and_kaya",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 123,321 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 63,085 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -91,87 +91,81 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_satanic",
 	"item_ultimate_scepter_2",
-	"item_maelstrom",
-	"item_mjollnir",
+	"item_sheepstick",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,643 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,795 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
-	"item_double_branches",
+	"item_branches",
+	"item_faerie_fire",
 	"item_circlet",
 	"item_mantle",
-	"item_faerie_fire",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_boots",
-	"item_kaya",
-	"item_travel_boots",
-	"item_yasha_and_kaya",
+	"item_maelstrom",
 	"item_invis_sword",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
+	"item_travel_boots",
 	"item_aghanims_shard",
+	"item_black_king_bar",
 	"item_silver_edge",
-	"item_ultimate_scepter_2",
 	"item_cyclone",
-	"item_sphere",
+	"item_blink",
+	"item_mjollnir",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 26,134 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 14,643 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_branches",
-	"item_magic_stick",
-	"item_circlet",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_arcane_boots",
-	"item_cyclone",
-	"item_travel_boots",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_sheepstick",
-	"item_maelstrom",
-	"item_ultimate_scepter_2",
-	"item_sphere",
-	"item_wind_waker",
-	"item_aghanims_shard",
-	"item_moon_shard",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 15,317 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_branches",
+	"item_double_branches",
 	"item_magic_stick",
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_aether_lens",
 	"item_cyclone",
 	"item_travel_boots",
+	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_sheepstick",
 	"item_rod_of_atos",
+	"item_ultimate_scepter_2",
+	"item_wind_waker",
+	"item_glimmer_cape",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 8,959 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
+	"item_tango",
+	"item_blood_grenade",
+	"item_double_branches",
+	"item_magic_stick",
+	"item_mantle",
+	"item_magic_wand",
+	"item_null_talisman",
+	"item_arcane_boots",
+	"item_cyclone",
+	"item_force_staff",
+	"item_invis_sword",
+	"item_travel_boots",
+	"item_aether_lens",
+	"item_black_king_bar",
+	"item_silver_edge",
+	"item_hurricane_pike",
 	"item_wind_waker",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
-X["sSellList"] = {
-	"item_black_king_bar",
-	"item_null_talisman",
-	"item_silver_edge",
-	"item_glimmer_cape",
-	-- Sold once the item before it is owned, to keep six slots (tools/item-builds/generate.js):
-	"item_satanic",
-	"item_falcon_blade",
-}
+X["sSellList"] = { "item_black_king_bar", "item_null_talisman", "item_silver_edge", "item_glimmer_cape" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_mage" }, {}
 end
