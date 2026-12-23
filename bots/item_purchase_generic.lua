@@ -886,7 +886,7 @@ local function PromoteBackpackCounters()
 					break
 				end
 				local sName = hItem:GetName()
-				local nCost = Item.SwapOutValue(sName)
+				local nCost = GetItemCost(sName)
 				if
 					nCost < nBestCost
 					and not tPromoteFromBackpack[sName]
@@ -2661,7 +2661,7 @@ function ItemPurchaseThink()
 						and not Item.IsCanNotSwitchItem(name)
 						and not string.find(name, "item_ward", 1, true)
 					then
-						local cost = PARK_IN_BACKPACK[name] and 0 or Item.SwapOutValue(name)
+						local cost = PARK_IN_BACKPACK[name] and 0 or (GetItemCost(name) or 0)
 						if cost < bestCost then
 							bestCost, dest = cost, slot
 						end
@@ -2671,21 +2671,13 @@ function ItemPurchaseThink()
 			local out = dest ~= nil and bot:GetItemInSlot(dest) or nil
 			local manaItem = bot:GetItemInSlot(manaSlot)
 			local issued = false
-			-- A Clarity into an occupied main slot is undone by the engine and refused by the swap wrapper (#15, game
-			-- 213: Puck's pulls at 6:55-7:40 all `issued=false`), and so is parking the main item in the backpack
-			-- first (game 215, Item.PullUndone): give no order and wait for a free main slot (wait=main-full).
-			local waitWhy = "-"
-			if dest ~= nil and not Item.PullUndone(bot, manaSlot, dest) then
+			if dest ~= nil then
 				bot:ActionImmediate_SwapItems(manaSlot, dest)
 				issued = SwapIssued(manaSlot, dest)
 				if issued then
 					-- Checked 1.5s later (CheckPulls); a reverted pull backs off 30s.
 					WatchPull("mana", manaItem, dest)
 				end
-			elseif dest ~= nil then
-				bot._pullBackoff = bot._pullBackoff or {}
-				bot._pullBackoff[manaName] = now + PULL_BACKOFF
-				waitWhy = "main-full"
 			end
 			-- moved= shows what sits in the main slot right after the order; issued=false means the
 			-- swap wrapper held it (pair gap or fight), which game 037 printed as a repeat every 4s.
@@ -2693,7 +2685,7 @@ function ItemPurchaseThink()
 			pcall(
 				print,
 				string.format(
-					"[SHy-MANA] t=%.0f %s backpack %s slot%d->%s out=%s moved=%s issued=%s mp=%.2f wait=%s",
+					"[SHy-MANA] t=%.0f %s backpack %s slot%d->%s out=%s moved=%s issued=%s mp=%.2f",
 					now,
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					(string.gsub(manaName, "item_", "")),
@@ -2702,8 +2694,7 @@ function ItemPurchaseThink()
 					out ~= nil and not out:IsNull() and (string.gsub(out:GetName(), "item_", "")) or "-",
 					moved ~= nil and not moved:IsNull() and (string.gsub(moved:GetName(), "item_", "")) or "-",
 					tostring(issued),
-					Fu.GetMP(bot),
-					waitWhy
+					Fu.GetMP(bot)
 				)
 			)
 		end
@@ -2727,30 +2718,9 @@ function ItemPurchaseThink()
 			end
 			local dest = Item.GetMainInvLessValItemSlot(bot)
 			if dest ~= nil and dest >= 0 then
-				-- Into an occupied main slot the engine undoes the pull (#15, game 213: Huskar's lotus refused 34
-				-- times, `pull-skip item=famango out=gauntlets`), and parking the main item first is undone too (game
-				-- 215, Item.PullUndone): wait for a free main slot.
-				if not Item.PullUndone(bot, lotusSlot, dest) then
-					bot:ActionImmediate_SwapItems(lotusSlot, dest)
-					if SwapIssued(lotusSlot, dest) then
-						WatchPull("lotus", lotusItem, dest)
-					end
-				else
-					bot._pullBackoff = bot._pullBackoff or {}
-					bot._pullBackoff[lotusName] = now + PULL_BACKOFF
-					if now >= (bot._lotusStuckLogAt or -999) then
-						bot._lotusStuckLogAt = now + 60
-						local outItem = bot:GetItemInSlot(dest)
-						print(
-							string.format(
-								"[SHy-ITEM] t=%.0f %s lotus-wait item=%s out=%s why=main-full",
-								now,
-								(string.gsub(botName, "npc_dota_hero_", "")),
-								(string.gsub(lotusName, "^item_", "")),
-								outItem ~= nil and (string.gsub(outItem:GetName(), "^item_", "")) or "-"
-							)
-						)
-					end
+				bot:ActionImmediate_SwapItems(lotusSlot, dest)
+				if SwapIssued(lotusSlot, dest) then
+					WatchPull("lotus", lotusItem, dest)
 				end
 				local moved = bot:GetItemInSlot(dest)
 				if moved ~= nil and not moved:IsNull() and moved:GetName() == lotusName then

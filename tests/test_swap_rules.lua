@@ -1,40 +1,11 @@
--- #15: bots/lib/systems/swap_rules.lua (backpack pulls the engine undoes) and Item.PartsToBuy (a built part of a held
--- recipe is bought as its basic parts).
+-- #15: bots/lib/systems/swap_rules.lua (inventory rules from the undone backpack swaps) and Item.PartsToBuy (a built
+-- part of a held recipe is bought as its basic parts).
 local T = ...
 
 local function rules()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	return require(GetScriptDirectory() .. "/lib/systems/swap_rules")
 end
-
-T.test("swap rules: Dust, Clarity or a lotus into an occupied main slot is an undone pull", function()
-	local R = rules()
-	-- Game 062 t=2016: Dazzle's Dust (slot 8) for a Headdress (slot 1), reverted 2s later.
-	local pulled, occupant = R.UndonePull(8, "item_dust", 1, "item_headdress")
-	T.eq(pulled, "item_dust", "dust pulled")
-	T.eq(occupant, "item_headdress", "headdress in the main slot")
-	-- The same swap with the slots the other way round.
-	T.eq(R.UndonePull(2, "item_magic_wand", 7, "item_clarity"), "item_clarity", "clarity, slots reversed")
-	T.eq(R.UndonePull(6, "item_famango", 5, "item_great_famango"), "item_famango", "lotus onto a lotus")
-	-- An Observer Ward costs nothing and the Clarity still came back (two pull-checks).
-	T.eq(R.UndonePull(6, "item_clarity", 0, "item_ward_observer"), "item_clarity", "clarity onto a ward")
-end)
-
-T.test("swap rules: pulls the engine keeps, and swaps of other items, are left alone", function()
-	local R = rules()
-	-- Every pull into an empty main slot stayed (game 049 t=2345 Tinker, game 054 t=800 Omniknight).
-	T.eq(R.UndonePull(6, "item_famango", 3, nil), nil, "lotus into an empty slot")
-	T.eq(R.UndonePull(7, "item_dust", 4, nil), nil, "dust into an empty slot")
-	-- Items with their own rules.
-	T.eq(R.UndonePull(6, "item_foragers_health", 1, "item_headdress"), nil, "forage mushroom")
-	T.eq(R.UndonePull(6, "item_blood_grenade", 0, "item_tango"), nil, "grenade")
-	T.eq(R.UndonePull(6, "item_roshans_banner", 2, "item_blink"), nil, "banner")
-	-- Main to main and backpack to backpack.
-	T.eq(R.UndonePull(1, "item_dust", 2, "item_magic_wand"), nil, "main to main")
-	T.eq(R.UndonePull(6, "item_dust", 7, "item_clarity"), nil, "backpack to backpack")
-	-- Parking a main item into the backpack is not a pull of the listed items.
-	T.eq(R.UndonePull(1, "item_ward_observer", 6, "item_tango"), nil, "ward parked for a tango")
-end)
 
 -- Blood Grenade against Iron Branch (game 132; items.txt: grenade ItemCost 50, branch 55).
 T.test("swap rules: before 12:00 a branch reads below the Blood Grenade for every cheapest-slot picker", function()
@@ -204,17 +175,12 @@ T.test("swap rules: a Clarity or Dust is bought only for a main slot still free 
 	T.eq(R.MainSlotFor(nil, nil), false, "no answer: no buy")
 end)
 
--- Game 215: the game 213 park trial was undone by the engine (`pull-check park-lotus result=reverted`) and is gone. A
--- pull UndonePull names waits for a free main slot (Item.PullUndone); the others are ordered.
-T.test("swap rules: a pull the engine undoes waits, the park trial is gone (game 215)", function()
+-- Game 215: the game 213 park trial was undone by the engine (`pull-check park-lotus result=reverted`) and is gone,
+-- and so is the pull rule, with every swap order (#218, 2026-12-23: "yes drop swap, use item drop instead").
+T.test("swap rules: no park trial and no pull rule are left (game 215, #218)", function()
 	local R = rules()
 	T.eq(R.ParkSlot, nil, "no park trial")
-	-- Puck 6:55: Clarity in slot 6, Tango in slot 0: the pull is undone, so the bot waits.
-	T.ok(R.UndonePull(6, "item_clarity", 0, "item_tango") ~= nil, "Clarity into the Tango's slot: wait")
-	T.ok(R.UndonePull(8, "item_famango", 2, "item_gauntlets") ~= nil, "Huskar's lotus into the Gauntlets: wait")
-	-- The plain swap stays: an empty main slot, or an item the engine does not undo (a Mango).
-	T.eq(R.UndonePull(6, "item_clarity", 4, nil), nil, "empty main slot: pull")
-	T.eq(R.UndonePull(6, "item_enchanted_mango", 0, "item_tango"), nil, "mango: pull")
+	T.eq(R.UndonePull, nil, "no pull rule")
 end)
 
 -- Game 213: Techies -1:29 and Warlock bought the Magic Wand's branch into the sixth main slot; the pregame ward then

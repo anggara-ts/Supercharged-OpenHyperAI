@@ -354,7 +354,7 @@ function MapObjectives.EnsureInventorySlot(bot)
 		if item ~= nil and not item:IsNull() then
 			local name = item:GetName()
 			if not keep[name] and not string.find(name, "token", 1, true) then
-				local cost = Item.SwapOutValue(name)
+				local cost = GetItemCost(name) or 0
 				if cost < bestCost then
 					bestCost = cost
 					best = slot

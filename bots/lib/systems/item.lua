@@ -1234,17 +1234,6 @@ end
 function Item.MainSlotForBuy(hero)
 	return GrenadeGuard.Rules.MainSlotFor(Item.GetEmptyNonBackpackInventoryAmount(hero), Item.GetStashItemCount(hero))
 end
--- The pull of the backpack item in packSlot into destSlot is one the engine undoes (swap_rules.lua UndonePull: a
--- Clarity, Dust or lotus into an occupied main slot). Parking the main item in the backpack first does not help: the
--- game 213 trial moved it there and the engine put it back (#15, game 215: `pull-check park-lotus result=reverted`,
--- Techies 12:18 and Bloodseeker 18:17), so the callers wait for a free main slot instead.
-function Item.PullUndone(hero, packSlot, destSlot)
-	local function NameIn(slot)
-		local item = hero:GetItemInSlot(slot)
-		return item ~= nil and not item:IsNull() and item:GetName() or nil
-	end
-	return GrenadeGuard.Rules.UndonePull(packSlot, NameIn(packSlot), destSlot, NameIn(destSlot)) ~= nil
-end
 function Item.GetMainInvLessValItemSlot(hero)
 	local lowestCost = 10000
 	local lowestSlot = -1
