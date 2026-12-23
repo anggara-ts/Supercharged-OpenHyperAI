@@ -171,6 +171,12 @@ Customize.ThinkLess = 1
 -- the enemy-fountain escape and roaming ganks. Keep false for normal games.
 Customize.Outpost_Native_Trial = false
 
+-- Test only (#517): how bots stand while they wait together at one spot (a defend hold, a Glyph), to compare games.
+-- "line": side by side across the lane, 250 apart (the default, also when this line is left commented out).
+-- "rows": cores and melee heroes in front at the spot, 350 apart; ranged supports 450 behind, between them.
+-- "off": no formation, each bot stands where it would without one.
+-- Customize.Spread_Formation = "line"
+
 return Customize
 
 --[[
