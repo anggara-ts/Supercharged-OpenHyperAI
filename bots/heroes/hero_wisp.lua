@@ -801,6 +801,26 @@ local function clearRelocate()
 	relocateState = nil
 	TeamMemory.Set(bot:GetTeam(), "wispRelocate", nil)
 end
+-- Relocate is cancelled when Io is disabled during the cast delay (abilities_english, wisp_relocate Note1).
+-- Returns the first disable seen while a pending Relocate is in its cast delay, or nil.
+local function disableDuringCast()
+	if bot:IsStunned() then
+		return "stunned"
+	end
+	if bot:IsHexed() then
+		return "hexed"
+	end
+	if bot:IsSilenced() then
+		return "silenced"
+	end
+	if bot:IsRooted() then
+		return "rooted"
+	end
+	if bot:HasModifier("modifier_wind_waker") or bot:HasModifier("modifier_eul_cyclone") then
+		return "cycloned"
+	end
+	return nil
+end
 -- Follows one Relocate from the order to the return: the cast line once the cooldown shows it went off, the result
 -- after the teleport, the keep / break decision before the return, and where both ended up. Returns true when it
 -- issued an order this think.
@@ -817,6 +837,7 @@ local function relocateTick()
 			state.teleportAt = now + state.delay
 			state.resultAt = state.teleportAt + 1
 			state.returnAt = state.teleportAt + RelocateRules.RETURN_TIME
+			state.disabledDuring = disableDuringCast()
 			state.origin = bot:GetLocation()
 			-- Deaths counted from here: the hero think may not run while Io is dead, so "alive now" can't tell.
 			state.ioDeaths = GetHeroDeaths(bot:GetPlayerID())
@@ -948,6 +969,9 @@ local function relocateTick()
 		return false
 	end
 	if now < state.teleportAt then
+		if state.disabledDuring == nil then
+			state.disabledDuring = disableDuringCast()
+		end
 		-- The return goes back to where Io stood when it left.
 		state.origin = bot:GetLocation()
 		return false
@@ -962,6 +986,7 @@ local function relocateTick()
 		-- More than 2s late (Io was dead, no thinks): the positions say nothing about the teleport.
 		local late = now - state.resultAt > 2
 		local arrived = not ioDied and not late and GetUnitToLocationDistance(bot, state.target) < 1200
+		local cancelled = not arrived and not ioDied and not late and bot:IsAlive()
 		local allyAlive = not allyDied and unitAlive(state.ally)
 		local allyThere = arrived and allyAlive and GetUnitToLocationDistance(state.ally, state.target) < 1200
 		local died = "none"
@@ -976,7 +1001,10 @@ local function relocateTick()
 		pcall(function()
 			local index = bot:GetModifierByName("modifier_wisp_relocate_return")
 			if index ~= nil and index >= 0 then
-				modLeft = string.format("%.1f", bot:GetModifierRemainingDuration(index))
+				local remaining = bot:GetModifierRemainingDuration(index)
+				if type(remaining) == "number" and remaining >= 0 then
+					modLeft = string.format("%.1f", remaining)
+				end
 			end
 		end)
 		-- The rescued / joined ally (not the tethered partner): 1 when it died between the cast and now.
@@ -986,7 +1014,7 @@ local function relocateTick()
 		end
 		print(
 			string.format(
-				"[SHy-WISP] t=%.0f wisp relocate-result why=%s ally=%s arrived=%s tether=%s died=%s late=%s ioReturn=%s returnLeft=%s allyReturn=%s originEnemies=%d target=%s targetDied=%s",
+				"[SHy-WISP] t=%.0f wisp relocate-result why=%s ally=%s arrived=%s tether=%s died=%s late=%s cancelled=%s disabledDuring=%s ioReturn=%s returnLeft=%s allyReturn=%s originEnemies=%d target=%s targetDied=%s",
 				now,
 				state.why,
 				state.allyName,
@@ -994,6 +1022,8 @@ local function relocateTick()
 				tostring(allyThere and isTethered()),
 				died,
 				tostring(late),
+				tostring(cancelled),
+				state.disabledDuring or "-",
 				tostring(bot:HasModifier("modifier_wisp_relocate_return")),
 				modLeft,
 				tostring(allyAlive and state.ally:HasModifier("modifier_wisp_relocate_return")),
