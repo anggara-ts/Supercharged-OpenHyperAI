@@ -125,6 +125,24 @@ TeamBoardRules.HOLD_ALLY_HIT = 1
 TeamBoardRules.HOLD_ALLY_SCAN = 0.5
 TeamBoardRules.HOLD_ALLY_LOG_EVERY = 5
 TeamBoardRules.HOLD_ALLY_NEAR = 1200
+-- The far hold is kept (FarKeep, night 12-23 fix, item 14) FAR_KEEP_SECONDS after its last far read, while the call
+-- stays a hold or chip and more than FAR_RELEASE_ENEMIES enemy heroes are counted at the spot. Game 242 mid2
+-- t=841-848: Techies, Bloodseeker and Io went 700, 1500, 700, 1500 as the count went 3, 4, 3, 4 (44 flips within 6 s
+-- in the game). Map-scale choices of the fix plan, not game data.
+TeamBoardRules.FAR_KEEP_SECONDS = 5
+TeamBoardRules.FAR_RELEASE_ENEMIES = 2
+-- A cast is an escape, not an opener (OpenerCastGate's "retreat", night 12-23 fix, items 7 and 24), when the caster
+-- retreated (retreat mode, or a retreat desire of 0.9 or more: hero_state.lua bot._retreatHighAt) from ESCAPE_WINDOW s
+-- before the cast on. On a read against us (Against) the call follows a cast only with an enemy hero at the spot
+-- disabled (stunned, rooted, hexed or nightmared), or a ratio of at least OPENER_AGAINST_RATIO (an even read held for
+-- the deficit or the fog). Game 242: the four opener-cast gos at power=against (t=1114, 1171, 1259, 1698; r 0.64-0.77)
+-- cost 7 of ours for 0 kills; at t=1259 and t=1698 the caster had just printed `duel-leave ... lift=0.96`
+-- (`drop=release:Retreat`) and cast in the cast override's mode, not retreat. Choices of the fix plan, not game data.
+TeamBoardRules.ESCAPE_WINDOW = 2
+TeamBoardRules.OPENER_AGAINST_RATIO = 0.95
+-- A go whose named opener (a CanOpen opener, not a cast one) has neither committed nor cast this long after the go is
+-- dropped to a hold (why=opener-held; night 12-23 fix, item 11; game 238: Techies `role=opener after=8.4`).
+TeamBoardRules.OPENER_HELD_MAX = 3
 
 -- Spells that start a fight, from the hero files' ability names (checked in the 2026-12-11 game data,
 -- scripts/npc/heroes/npc_dota_hero_<name>.txt). Blast Off is techies_suicide. Any castable ultimate that targets enemies
@@ -590,14 +608,20 @@ end
 -- in_tower=4`; present = need = 3, so Huskar waited 700 behind a tower four heroes stood under, was Ruptured and died at
 -- t=1011, while the lane rule seconds before had said `lane-hold why=power-no hold_behind=1500`. A ready-check (and a
 -- go's wait) stays near: the team is about to go in. An override's hold (tower-falling-* / ally-caught-*, game 213 fix)
--- against 4+ is far too: the call does not go in there. Returns far (bool) and why ("short", "power", "power-losing",
--- "power-blind", "override", or nil when near).
+-- against 4+ is far too: the call does not go in there. Against fewer than FAR_HOLD_ENEMIES (but more than
+-- FAR_RELEASE_ENEMIES) a losing or blind read holds far too (night 12-23 fix, item 14: game 242 t=843, mid2
+-- `state=chip why=power enemies=3 power=losing` held at 700 between two far holds). Returns far (bool) and why ("short",
+-- "power", "power-losing", "power-blind", "override", "read-losing" / "read-blind" against fewer than 4, or nil when
+-- near).
 function TeamBoardRules.FarHold(state, why, s)
 	s = s or {}
 	if state ~= "hold" and state ~= "chip" then
 		return false, nil
 	end
 	if (s.enemies or 0) < TeamBoardRules.FAR_HOLD_ENEMIES then
+		if (s.enemies or 0) > TeamBoardRules.FAR_RELEASE_ENEMIES and (s.power == "losing" or s.power == "blind") then
+			return true, "read-" .. s.power
+		end
 		return false, nil
 	end
 	if (s.present or 0) < (s.need or 0) then
@@ -616,6 +640,28 @@ function TeamBoardRules.FarHold(state, why, s)
 		return true, "override"
 	end
 	return false, nil
+end
+
+-- Keeps a far hold through a dip in the count (night 12-23 fix, item 14). far / farWhy: FarHold's answer now; state the
+-- call's state; s its inputs; kept the spot's record from the last read ({ at = the last far read, why = its reason },
+-- nil: none). A far read renews the record. A near read on a hold or chip stays far (why "kept") while the last far read
+-- is under FAR_KEEP_SECONDS old and more than FAR_RELEASE_ENEMIES enemy heroes are counted; a ready-check or go ends
+-- it. Returns far, its why and the record to keep (nil when none).
+function TeamBoardRules.FarKeep(far, farWhy, state, s, kept, now)
+	if far then
+		return true, farWhy, { at = now, why = farWhy }
+	end
+	if state ~= "hold" and state ~= "chip" then
+		return false, nil, nil
+	end
+	if
+		kept ~= nil
+		and now - (kept.at or -math.huge) < TeamBoardRules.FAR_KEEP_SECONDS
+		and ((s or {}).enemies or 0) > TeamBoardRules.FAR_RELEASE_ENEMIES
+	then
+		return true, "kept", kept
+	end
+	return false, nil, nil
 end
 
 -- How many of ours wait at their hold point but outside the spot count (the hold-spot line's hold_out=, game 242;

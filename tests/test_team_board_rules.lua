@@ -692,8 +692,17 @@ T.test("team board rules: a hold or chip for power against 4+ waits at the far s
 		"short",
 		"the old case"
 	)
-	-- Near: three enemies, a ready-check, or a timeout on an even read with enough of us.
-	T.eq(R.FarHold("chip", "power", { enemies = 3, present = 2, need = 2, power = "losing" }), false, "three enemies")
+	-- Near: three enemies on a read only against us, a ready-check, or a timeout on an even read with enough of us. A
+	-- losing read against three is far (night 12-23 fix, item 14: game 242 t=843 mid2 `chip why=power enemies=3
+	-- power=losing` held at 700 between two far holds).
+	T.eq(R.FarHold("chip", "power", { enemies = 3, present = 2, need = 2, power = "against" }), false, "three enemies")
+	local far3, why3 = R.FarHold("chip", "power", { enemies = 3, present = 2, need = 2, power = "losing" })
+	T.eq(far3, true, "three enemies, losing")
+	T.eq(why3, "read-losing")
+	far3, why3 = R.FarHold("hold", "power", { enemies = 3, present = 2, need = 2, power = "blind" })
+	T.eq(far3, true, "three enemies, blind")
+	T.eq(why3, "read-blind")
+	T.eq(R.FarHold("hold", "power", { enemies = 2, present = 2, need = 2, power = "losing" }), false, "two enemies")
 	T.eq(R.FarHold("ready-check", "opener", s), false, "a ready-check stays near")
 	T.eq(R.FarHold("go", "ready", s), false, "a go")
 	T.eq(
@@ -702,6 +711,42 @@ T.test("team board rules: a hold or chip for power against 4+ waits at the far s
 		"a timeout on an even read"
 	)
 	T.eq(R.FarHold("hold", "power", nil), false, "no inputs")
+end)
+
+-- Night 12-23 fix, item 14: game 242 mid2 t=841-848, the count went 3, 4, 3, 4 and Techies, Bloodseeker and Io waited
+-- 700, 1500, 700, 1500 behind the tower (`hold-spot ... hold_behind=700 far=no enemies=3` / `hold_behind=1500 far=short
+-- enemies=4`).
+T.test("team board rules: a far hold is kept through a dip in the count (game 242 t=841-848)", function()
+	local R = rules()
+	local kept = nil
+	local function read(t, state, why, s)
+		local far, farWhy = R.FarHold(state, why, s)
+		far, farWhy, kept = R.FarKeep(far, farWhy, state, s, kept, t)
+		return far, farWhy
+	end
+	local far, why = read(841, "hold", "power", { enemies = 3, present = 2, need = 2, power = "against" })
+	T.eq(far, false, "t=841: three on a read against us, no far read before: near")
+	far, why = read(842, "hold", "short", { enemies = 4, present = 2, need = 3, power = "against" })
+	T.eq(why, "short", "t=842: four, too few of us: far")
+	far, why = read(843, "chip", "power", { enemies = 3, present = 2, need = 2, power = "losing" })
+	T.eq(why, "read-losing", "t=843: three on a losing read: far on its own")
+	far, why = read(845, "hold", "short", { enemies = 4, present = 2, need = 3, power = "against" })
+	T.eq(why, "short")
+	far, why = read(848, "chip", "power", { enemies = 3, present = 2, need = 2, power = "against" })
+	T.eq(far, true, "t=848: three on a read against us, 3 s after a far read: kept far")
+	T.eq(why, "kept")
+	far = read(849.5, "hold", "power", { enemies = 3, present = 2, need = 2, power = "against" })
+	T.eq(far, true, "still under 5 s since t=845")
+	far = read(850.1, "hold", "power", { enemies = 3, present = 2, need = 2, power = "against" })
+	T.eq(far, false, "5 s after the last far read: near again")
+	-- The record ends at once with two enemies or fewer, or when the call is a ready-check or a go.
+	kept = nil
+	read(900, "hold", "short", { enemies = 4, present = 2, need = 3, power = "against" })
+	T.eq(read(901, "hold", "power", { enemies = 2, present = 2, need = 2, power = "against" }), false, "two enemies")
+	read(910, "hold", "short", { enemies = 4, present = 2, need = 3, power = "against" })
+	T.eq(read(911, "ready-check", "opener", { enemies = 3, present = 3, need = 2, power = "for" }), false)
+	T.eq(kept, nil, "a ready-check ends the record")
+	T.eq(read(912, "hold", "power", { enemies = 3, present = 2, need = 2, power = "against" }), false)
 end)
 
 T.test("team board: a ranged defender out of chip range holds 1500 back against 4 on a losing read", function()

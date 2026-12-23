@@ -522,6 +522,18 @@ local function EarlyCount(building, enemies)
 	return (Rules.SpotCount(seen, fog, forecast))
 end
 
+-- The far hold of a spot's call (TeamBoardRules.FarHold, kept through a dip in the count by FarKeep: night 12-23 fix,
+-- item 14), worked out once per read so every defender there waits at the same spot: rec.far, rec.farWhy, rec.farKept.
+local function UpdateFar(rec, now)
+	local call, s = rec.call, rec.inputs or {}
+	if call == nil then
+		rec.far, rec.farWhy, rec.farKept = false, nil, nil
+		return
+	end
+	local far, farWhy = Rules.FarHold(call.state, call.why, s)
+	rec.far, rec.farWhy, rec.farKept = Rules.FarKeep(far, farWhy, call.state, s, rec.farKept, now)
+end
+
 -- The spot's call record { spot, call, inputs }, refreshed at most every CALL_EVERY s; nil call while fewer than
 -- MIN_ENEMIES enemy heroes are at the spot. tier: the tower's tier (Step's override reads it). With no call the count is
 -- redone each think (EarlyCount), and a count of MIN_ENEMIES refreshes the read at once, so the call comes before the
@@ -559,12 +571,14 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		-- Fewer than MIN_ENEMIES: the old lane rules decide, once the call's latch is over (an enemy at the edge of the
 		-- spot does not flip the team between the call and each bot's own read).
 		if rec.call ~= nil and now < rec.call.latchUntil then
+			UpdateFar(rec, now)
 			return rec
 		end
 		if rec.call ~= nil then
 			LogCall(bot, spot, { state = "off", why = "small" }, s, now, true)
 		end
 		rec.call = nil
+		UpdateFar(rec, now)
 		return rec
 	end
 	local prevState = rec.call ~= nil and rec.call.state or nil
@@ -582,6 +596,7 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		end
 	end
 	rec.call = call
+	UpdateFar(rec, now)
 	-- A cast the call did not follow (Rules.OpenerCastGate, game 237 fix): once per caster, spell and reason, or every
 	-- LOG_EVERY s while it repeats (a cast stays readable for OPENER_CAST_WINDOW s, several reads).
 	if s.openerCast ~= nil and prevState ~= "go" and call.why ~= "opener-cast" then
@@ -866,16 +881,17 @@ local function HoldOutCount(spotLoc, behind)
 	return count, power
 end
 
--- A hold / chip step's spot, per bot when the spot or the far reason changes, else at most every LOG_EVERY s (a hold
--- <-> chip flip each read does not print each time):
+-- A hold / chip step's spot, per bot when the spot or its distance behind the tower changes, else at most every LOG_EVERY
+-- s (a hold <-> chip flip each read, or a far reason that alternates with far=kept, does not print each time):
 -- `[SHy-BOARD] t= <hero> hold-spot spot= state= why= order=hold|attack|move hold_behind= far=short|power|power-losing|
--- power-blind|no chip=-|none|stand-only enemies= present= need= power= hold_out= out_call=` (hold_behind=0 on a chip
--- order; hold_out= our heroes at their hold point, near or far as the call waits, that present= leaves out:
--- HoldOutCount; out_call=<state>:<why>:<far|near>:<power> the call with them counted in, TeamBoardRules.CountedIn, or -
--- when hold_out=0). Game 242: measured before the count is changed.
+-- power-blind|override|read-losing|read-blind|kept|no chip=-|none|stand-only enemies= present= need= power= hold_out=
+-- out_call=` (hold_behind=0 on a chip order; far=kept: a far hold kept through a dip in the count, FarKeep;
+-- read-losing / read-blind: a losing or blind read against 3; hold_out= our heroes at their hold point, near or far as
+-- the call waits, that present= leaves out: HoldOutCount; out_call=<state>:<why>:<far|near>:<power> the call with them
+-- counted in, TeamBoardRules.CountedIn, or - when hold_out=0). Game 242: measured before the count is changed.
 local function LogHold(bot, spot, call, s, farWhy, behind, order, now, spotLoc)
 	local isChip = order == "attack" or order == "move"
-	local key = tostring(spot) .. ":" .. tostring(farWhy)
+	local key = tostring(spot) .. ":" .. tostring(behind)
 	if bot._boardHoldKey == key and now < (bot._boardHoldLogAt or -999) then
 		return
 	end
@@ -1070,9 +1086,13 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 		stepFn(bot, lane, "lane-hold", waitWhy, "move", waitAt, info)
 		return true
 	end
-	-- The far hold (TeamBoardRules.FarHold: 4+ enemies, too few of us or a hold for power) keeps only a chip the bot can
-	-- make where it stands; it does not walk in to chip (live game 213 t=1002: Huskar's chip walk, then Rupture).
-	local far, farWhy = Rules.FarHold(state, call.why, s)
+	-- The far hold (TeamBoardRules.FarHold: 4+ enemies, too few of us or a hold for power; a losing or blind read against
+	-- 3; kept through a dip in the count, FarKeep) keeps only a chip the bot can make where it stands; it does not walk
+	-- in to chip (live game 213 t=1002: Huskar's chip walk, then Rupture). Worked out at the spot's read (UpdateFar).
+	local far, farWhy = rec.far, rec.farWhy
+	if far == nil then
+		far, farWhy = Rules.FarHold(state, call.why, s)
+	end
 	local behind = far and TeamBoard.FAR_HOLD_BEHIND or TeamBoard.HOLD_BEHIND
 	local chip = "-"
 	if (s.inTower or 0) > 0 then
