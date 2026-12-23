@@ -61,6 +61,22 @@ T.test("ability guard: an enemy's cooldown is answered 0 without the engine, our
 	T.eq(unknown:GetCooldownTimeRemaining(), 7)
 end)
 
+T.test("ability guard: install prints installed=yes and the wrapped method count", function()
+	local Guard = load()
+	local calls = { engine = 0 }
+	local Class = fakeClass(calls)
+	T.stub.printed = {}
+	T.stub.time = 5
+	T.eq(Guard.Install(Class, 2), true)
+	local found = false
+	for _, line in ipairs(T.stub.printed) do
+		if line == "[SHy-APIGUARD] t=5 installed=yes team=2 methods=2" then
+			found = true
+		end
+	end
+	T.ok(found, "installed=yes line")
+end)
+
 T.test("ability guard: global_overrides installs it", function()
 	local src = T.read("bots/lib/systems/global_overrides.lua")
 	T.ok(src:find('lib/systems/ability_guard").Install(CDOTABaseAbility_BotScript)', 1, true) ~= nil)
