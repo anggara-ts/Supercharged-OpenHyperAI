@@ -623,8 +623,8 @@ end
 -- tower, holdDist to the hero's own hold point. Game 242 t=811-816, Radiant mid T1 (the tower at -1234,-1232: `[SHy-PUSH]
 -- hit-target ... to=-1234,-1232` with dist= the distance to it): all five on the far hold, three of them 1625-1720 from
 -- the tower (`[SHy-STUCK]` at=), and the line read present=2-3. Counting them would not have changed that call: it held
--- far on the power read (t=748-785) and then on the falling-T1 override against 4-5 (t=786-835; t=812 `present=3
--- need=3 far=override`).
+-- far on the power read (t=753 `present=4 need=4 far=power`; t=758-788 Puck dead) and then on the falling-T1 override
+-- against 4-5 (t=786-835; t=812 `present=3 need=3 far=override`).
 function TeamBoardRules.HoldOut(members)
 	local count = 0
 	for _, member in ipairs(members or {}) do
