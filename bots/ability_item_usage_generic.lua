@@ -2601,6 +2601,46 @@ Usage.ConsiderItemDesire["item_armlet"] = function(item)
 	end
 	return TurnOff("not-worth")
 end
+-- Sabatons of Mordiggian (item_berserkers_sabatons, 7.42: Phase Boots + Armlet + 2000; game data 2026-12-11): the same
+-- kind of toggle as the Armlet it is built from (Mordiggian's Oath: +40 damage, +30 Strength, +5 armor, phased
+-- movement, 45 HP/s drain, and the drain or switching off cannot kill), so the Armlet rule decides it (maintainer,
+-- game 204: Pudge builds it late). [SHy-ITEM] sabatons-toggle on every switch, at most once per 3s.
+Usage.ConsiderItemDesire["item_berserkers_sabatons"] = function(item)
+	local desire, target, kind = Usage.ConsiderItemDesire["item_armlet"](item)
+	if desire > 0 and DotaTime() >= (bot._sabatonsLogAt or -99) then
+		bot._sabatonsLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s sabatons-toggle to=%s why=%s hp=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				item:GetToggleState() and "off" or "on",
+				tostring(bot._armletWhy),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return desire, target, kind
+end
+-- Caduceus (7.42: Force Staff + Phylactery + 600; game data 2026-12-11): its active is Force Staff's Force (same "force"
+-- shared cooldown, 550 range, 850 on an enemy), and Empower Spell is passive, so the Force Staff rule decides it
+-- (maintainer, game 204: Abaddon upgrades the two into it). [SHy-ITEM] caduceus-force on each cast, at most once per 3s.
+Usage.ConsiderItemDesire["item_caduceus"] = function(item)
+	local desire, target, kind, reason = Usage.ConsiderItemDesire["item_force_staff"](item)
+	if desire > 0 and DotaTime() >= (bot._caduceusLogAt or -99) then
+		bot._caduceusLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s caduceus-force target=%s why=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				Fu.IsValid(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or tostring(target),
+				tostring(reason)
+			)
+		)
+	end
+	return desire, target, kind, reason
+end
 -- [SHy-DODGE] (#134): a defensive item used against an incoming spell (Blink, Eul's / Wind Waker, BKB, Lotus Orb,
 -- Linken's), and 1.5s later whether the target was hit by a hero anyway, so a game shows if the dodge was in time.
 -- projectile: from Fu.Find*ProjectileIncoming or Fu.FindLinearProjectileIncoming; caster / ability: from
@@ -4678,33 +4718,26 @@ local function TeamUnderPush()
 	return maxDefend >= 0.55
 end
 
-local function AnnounceGrisGrisAllChat(reason)
-	local key = "say_consume_grisgris"
-	if reason and string.find(reason, "push") then
-		key = "say_consume_grisgris_push"
-	end
-	local chatLines = Localization.Get(key)
-	if (chatLines == nil or (type(chatLines) == "table" and #chatLines == 0)) and key ~= "say_consume_grisgris" then
-		chatLines = Localization.Get("say_consume_grisgris")
-	end
-	local msg = nil
-	if type(chatLines) == "table" and #chatLines > 0 then
-		msg = chatLines[RandomInt(1, #chatLines)]
-	elseif type(chatLines) == "string" then
-		msg = chatLines
-	else
-		msg = "Consuming Gris-Gris!"
-	end
-	-- true = all-chat
-	bot:ActionImmediate_Chat(msg, true)
-	MatchTrace.Item(bot, "item_grisgris", "announce", reason or "")
+-- Consuming Gris-Gris used to be said in all chat (a debug aid); now only the log line and the match trace.
+local function LogGrisGrisConsume(reason)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s grisgris-consume why=%s gold=%d",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(reason or "-"),
+			bot:GetGold()
+		)
+	)
+	MatchTrace.Item(bot, "item_grisgris", "consume", reason or "")
 end
 
 -- Right-click → Consume equivalent for bots is Action_UseAbility on the item handle.
 -- Gris-Gris is NOT sellable (ItemSellable=0); SellItem will not cash it out.
 local function DoConsumeGrisGris(gris, slot, reason)
 	bot._grisGrisConsumeAt = DotaTime()
-	AnnounceGrisGrisAllChat(reason)
+	LogGrisGrisConsume(reason)
 	-- Move into a main slot when possible; consume orders from slot 16 are unreliable.
 	if slot == 16 or slot >= 6 then
 		local freed = FreeMainSlotForGrisGris()
@@ -13974,6 +14007,12 @@ function ItemUsageThink()
 		end
 	end
 	MatchTrace.Tick(bot)
+	-- The item swap probe (#218, off unless Customize.Swap_Probe): it owns this bot's slots while it runs.
+	local okProbe, probeOwns = pcall(require(GetScriptDirectory() .. "/lib/systems/swap_probe").Tick, bot)
+	if okProbe and probeOwns then
+		_perfDone()
+		return
+	end
 	pcall(MuteCloneChat)
 	pcall(TrackCyclone)
 	-- Ability charges for every bot (the API has no ability-charge read); before any gate below.

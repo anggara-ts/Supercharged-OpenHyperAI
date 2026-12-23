@@ -124,10 +124,53 @@ local function tagHeroPosition(msg)
 	end
 	return string.sub(msg, 1, nameEnd) .. ".p" .. tostring(tag.pos) .. string.sub(msg, nameEnd + 1)
 end
+-- The [SHy-*] console switch (#538): Customize.Debug_Log in bots/customize/general.lua. Off, only the lines a bug
+-- report needs print (the build, the match line, script errors); everything else is dropped before it reaches the
+-- console. Unset: on in a git build or a test-game export (bots/customize/build_info.lua exists, so version.lua has a
+-- commit), off in a Workshop copy. The tests' stub sets OHA_DEBUG_LOG to force it. Read once per Lua state.
+local DEBUG_LOG_KEEP = { "[SHy-BUILD]", "[SHy-MATCH]", "[SHy-ERROR]" }
+local debugLogOn = nil
+local function ReadDebugLog()
+	local forced = rawget(_G, "OHA_DEBUG_LOG")
+	if forced ~= nil then
+		return forced == true
+	end
+	local setting = nil
+	local okSettings, settings = pcall(require, GetScriptDirectory() .. "/lib/systems/custom_loader")
+	if okSettings and type(settings) == "table" and settings.Enable ~= false then
+		setting = settings.Debug_Log
+	end
+	if setting == nil then
+		local okVersion, version = pcall(require, GetScriptDirectory() .. "/customize/version")
+		setting = okVersion and type(version) == "table" and version.commit ~= nil
+	end
+	return setting == true
+end
+local function DebugLogOn()
+	if debugLogOn == nil then
+		-- Quiet while the settings load, so a line printed by that load cannot ask again.
+		debugLogOn = false
+		local ok, on = pcall(ReadDebugLog)
+		debugLogOn = ok and on == true
+	end
+	return debugLogOn
+end
+local function KeptWithoutDebugLog(msg)
+	for i = 1, #DEBUG_LOG_KEEP do
+		local keep = DEBUG_LOG_KEEP[i]
+		if string.sub(msg, 1, #keep) == keep then
+			return true
+		end
+	end
+	return false
+end
 if _G.OHA_RAW_PRINT == nil then
 	_G.OHA_RAW_PRINT = print
 	print = function(msg, ...)
 		if type(msg) == "string" and string.sub(msg, 1, 5) == "[SHy-" then
+			if not DebugLogOn() and not KeptWithoutDebugLog(msg) then
+				return
+			end
 			for i = 1, #OHA_MUTED do
 				if string.find(msg, OHA_MUTED[i]) then
 					return
@@ -1159,6 +1202,8 @@ function CDOTA_Bot_Script:GetAttackRange()
 	return originalGetAttackRange(self)
 end
 local originalSwapItems = CDOTA_Bot_Script.ActionImmediate_SwapItems
+-- The engine's own swap for the item swap probe (#218): it tests the bot API, not the rules below.
+require(GetScriptDirectory() .. "/lib/systems/swap_probe").SetRawSwap(originalSwapItems)
 -- Gap between two swaps of the same pair of items: the game puts an item moved out of the
 -- backpack on a 6s cooldown, plus 5s, so two routines that want opposite slots for the same
 -- items cannot ping-pong them and keep both on cooldown.
@@ -1283,6 +1328,8 @@ function VerifyLastSwap(self)
 	)
 end
 function CDOTA_Bot_Script:ActionImmediate_SwapItems(slotA, slotB)
+	-- Every swap order our code gives this bot (the swap probe, #218, tells our moves from the engine's by it).
+	self._swapCalls = (self._swapCalls or 0) + 1
 	local forced = self._swapDespiteEnemies
 	self._swapDespiteEnemies = nil
 	-- A swap that must not wait for the 11s gap (the banner at the enemy base).
@@ -1640,9 +1687,21 @@ require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
 require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalHasModifier)
+-- #543: count our orders and time our engine callbacks, outermost (after every order wrapper above), only while the
+-- [SHy-*] lines print: a Workshop copy installs nothing.
+if DebugLogOn() then
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
+	end)
+end
 local GlobalOverrides = {
 	orig_GetTeamPlayers = originalGetTeamPlayers,
 	GetTeamPlayers = GetTeamPlayers,
 	ProbeHullRadius = ProbeHullRadius,
+	-- #538: whether [SHy-*] lines print, and a reset so a test can read the switch again.
+	DebugLogOn = DebugLogOn,
+	ResetDebugLog = function()
+		debugLogOn = nil
+	end,
 }
 return GlobalOverrides

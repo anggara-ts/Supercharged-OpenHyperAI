@@ -25,12 +25,34 @@ elseif sRole == "pos_3" then
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 52,111 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 29,379 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_quelling_blade",
+	"item_slippers",
+	"item_circlet",
+	"item_wraith_band",
+	"item_magic_wand",
+	"item_soul_ring",
+	"item_power_treads",
+	"item_orchid",
+	"item_manta",
+	"item_black_king_bar",
+	"item_bloodthorn",
+	"item_aghanims_shard",
+	"item_diffusal_blade",
+	"item_nullifier",
+	"item_disperser",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 5,387 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_quelling_blade",
+	"item_circlet",
 	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
@@ -43,40 +65,20 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_travel_boots",
 	"item_diffusal_blade",
-	"item_harpoon",
+	"item_basher",
+	"item_abyssal_blade",
 	"item_disperser",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 8,938 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_quelling_blade",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_soul_ring",
-	"item_power_treads",
-	"item_orchid",
-	"item_manta",
-	"item_black_king_bar",
-	"item_aghanims_shard",
-	"item_diffusal_blade",
-	"item_ancient_janggo",
-	"item_disperser",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 6,362 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 3,661 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_quelling_blade",
 	"item_slippers",
+	"item_circlet",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_soul_ring",
@@ -89,8 +91,10 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_bloodthorn",
 	"item_aghanims_shard",
 	"item_travel_boots",
+	"item_diffusal_blade",
+	"item_basher",
 	"item_disperser",
-	"item_monkey_king_bar",
+	"item_abyssal_blade",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
