@@ -308,4 +308,79 @@ function TormentorRules.TakeOutcome(lastHp, lastSeenAt, now, alive, alliesNearSp
 	return "wait"
 end
 
+-- The call's timeout clock (#495, game 242). The timeout (TormentorRules.TIMEOUT_SECONDS of tormentor_rules.lua, 60s)
+-- used to count from the call, and the walk takes 30-45s: game 242's t=2427 call (late-gate canCome=3) had one bot at
+-- the spot by t=2446, all five held by `stay why=defend-lane2` from t=2453 to about t=2474, and every bot gave up at
+-- t=2487, exactly 60s after the call, Windrunner still 9109 from the spot. Now the 60s count from a bot's first
+-- arrival at the gather (within 1600 of the waiting spot or 900 of the Tormentor, the gather line's here=). Before it
+-- arrives, from the time it should have arrived: the call plus its own walk time read once at the call
+-- (ObjectiveTravel.Eta, capped at WALK_MAX). The seconds it spends behind one of the CLOCK_HOLDS gates (the waits that
+-- restart the gather's acks: X.RestartAcks / X.HoldCall) do not count, since the call is on hold then. That is the
+-- bot's own due time; the team's clock starts at the latest due time of the allies on the call (allyDue), so the bot
+-- that got there first does not give up while the others are still on the way: with the Tormentor in view its give-up
+-- writes the kill time, which ends the call for the whole team (the scout who saw it is always first). No call outlasts
+-- CLOCK_CAP seconds from its start: a call that nobody walks to (game 242 t=1945: no bot ever entered the mode) still
+-- ends. WALK_MAX and CLOCK_CAP are choices.
+TormentorRules.WALK_MAX = 60
+TormentorRules.CLOCK_CAP = 180
+TormentorRules.CLOCK_HOLDS = {
+	base_threatened = true,
+	base_siege = true,
+	lane_threatened = true,
+	smoke = true,
+	["push-window"] = true,
+	team_not_healthy = true,
+}
+
+-- When the timeout's seconds start, and which clock that is ("arrived", "walk", "ally" or "cap"). callAt: the bot's call
+-- start (> 0); walkEta: its walk time read at the call (nil: 0); arrivedAt: its first arrival (nil: not yet); held:
+-- seconds behind a CLOCK_HOLDS gate since the arrival, or since the call before it; timeout: the 60s; allyDue: the
+-- latest due time the other bots on the call published (nil: none). Without allyDue it is the bot's own due time (what
+-- it publishes: never the allies' one, so a due time that falls at an arrival is not held up by an old read).
+-- The give-up comes once now - start > timeout (tormentor_rules.lua TimeoutGiveUp, given this start).
+function TormentorRules.TimeoutStart(callAt, walkEta, arrivedAt, held, timeout, allyDue)
+	local start, why
+	if arrivedAt ~= nil then
+		start, why = math.max(arrivedAt, callAt), "arrived"
+	else
+		start, why = callAt + math.min(math.max(walkEta or 0, 0), TormentorRules.WALK_MAX), "walk"
+	end
+	start = start + math.max(held or 0, 0)
+	if allyDue ~= nil and allyDue > start then
+		start, why = allyDue, "ally"
+	end
+	local capStart = callAt + TormentorRules.CLOCK_CAP - (timeout or 60)
+	if start > capStart then
+		return capStart, "cap"
+	end
+	return start, why
+end
+
+-- The spot is empty (#495, game 242): during a call, a bot within EMPTY_RADIUS of the Tormentor with the spot in our
+-- vision that has not seen the Tormentor in this call, and finds none in GetNearbyNeutralCreeps(1600), for EMPTY_HOLD
+-- seconds in a row, ends the call at once: it writes the kill time like X.IsTormentorAlive, which used to need a bot
+-- within 350 (a ranged group stops at attack range + 50 from the spot, ~650, and waited out the timeout).
+-- EMPTY_RADIUS: the take line's radius, also the atSpot= count of the assumed-end line; the 1600 search reaches 700
+-- past it. EMPTY_HOLD: one frame's empty read does not end a call. Choices.
+TormentorRules.EMPTY_RADIUS = 900
+TormentorRules.EMPTY_HOLD = 1
+-- emptySince: when this bot's empty reads began (nil: the last read was not empty, or out of range / vision).
+function TormentorRules.SpotEmpty(emptySince, now)
+	return emptySince ~= nil and now - emptySince >= TormentorRules.EMPTY_HOLD
+end
+
+-- The cores' best right-click damage readings, shared by the team's five bots (#495, game 242): each bot used to keep
+-- its own best readings, so the five views differed and one bot's view could stop the call another started (t=1945
+-- Earthshaker `assumed-up damage=542`, t=1981 Windrunner `not-ready why=damage`, her damage-parts total=465). One
+-- table per team ({ [playerId] = best }); `require` caches this module once for every bot (see lateLogAt).
+TormentorRules.teamDamage = {}
+function TormentorRules.TeamDamage(team)
+	local best = TormentorRules.teamDamage[team]
+	if best == nil then
+		best = {}
+		TormentorRules.teamDamage[team] = best
+	end
+	return best
+end
+
 return TormentorRules

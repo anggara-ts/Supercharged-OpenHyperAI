@@ -313,3 +313,101 @@ T.test(
 		T.ok(R.DamageLogDue({}, 2, 300, 10), "Turbo: from 5:00")
 	end
 )
+
+local function loadClock()
+	local _, R = load()
+	local Gather = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+	return R, Gather
+end
+
+T.test("tormentor rules: the timeout counts from the arrival, not from the call (game 242)", function()
+	local R, Gather = loadClock()
+	local timeout = Gather.TIMEOUT_SECONDS
+	-- Game 242 t=2427 call: Windrunner's walk read 28s (late-gate allies=windrunn:28); all five held by
+	-- `stay why=defend-lane2` from t=2453 to about t=2478 (25s); the old clock gave up at t=2487, 60s after the call.
+	local start, why = R.TimeoutStart(2427, 28, nil, 25, timeout)
+	T.near(start, 2480, 1e-9, "call + walk + held")
+	T.eq(why, "walk")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2487, nil)), false, "no give-up at the old time")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2540, nil)), false, "60s after the start: not yet")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2541, nil)), true, "past 60s")
+	-- The bot at the spot (here=1 at t=2442): its 60s count from its arrival, and the hold after it.
+	start, why = R.TimeoutStart(2427, 14, 2440, 0, timeout)
+	T.near(start, 2440, 1e-9, "arrival")
+	T.eq(why, "arrived")
+	start = R.TimeoutStart(2427, 14, 2440, 20, timeout)
+	T.near(start, 2460, 1e-9, "arrival + held after it")
+	-- An arrival earlier than the walk read is the arrival; one later than it too (the walk read is only the
+	-- deadline of a bot that has not arrived).
+	T.near((R.TimeoutStart(2427, 28, 2435, 0, timeout)), 2435, 1e-9, "early arrival")
+	T.near((R.TimeoutStart(2427, 28, 2470, 0, timeout)), 2470, 1e-9, "late arrival")
+end)
+
+T.test("tormentor rules: the team's clock waits for the last ally's due time", function()
+	local R, Gather = loadClock()
+	local timeout = Gather.TIMEOUT_SECONDS
+	-- The scout saw the Tormentor at t=2000 and is at the spot; the farthest ally's walk read 45s. The scout used to
+	-- give up 60s after the call with the Tormentor in view, which writes the kill time and ends the team's call.
+	local start, why = R.TimeoutStart(2000, 0, 2000, 0, timeout, 2045)
+	T.near(start, 2045, 1e-9, "the last ally's due time")
+	T.eq(why, "ally")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2061, 1.0)), false, "no give-up at the old time")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2106, 1.0)), true, "60s after the last one was due")
+	start, why = R.TimeoutStart(2000, 0, 2000, 0, timeout, 1990)
+	T.near(start, 2000, 1e-9, "an earlier ally due time does not move it")
+	T.eq(why, "arrived")
+	start, why = R.TimeoutStart(2000, 0, 2000, 0, timeout, 2500)
+	T.near(start, 2000 + R.CLOCK_CAP - timeout, 1e-9, "an ally held for long: the cap")
+	T.eq(why, "cap")
+end)
+
+T.test("tormentor rules: the timeout clock's walk read and the cap from the call", function()
+	local R, Gather = loadClock()
+	local timeout = Gather.TIMEOUT_SECONDS
+	T.near((R.TimeoutStart(1945, 500, nil, 0, timeout)), 1945 + R.WALK_MAX, 1e-9, "a far walk counts WALK_MAX")
+	T.near((R.TimeoutStart(1945, nil, nil, 0, timeout)), 1945, 1e-9, "no walk read: the call")
+	T.near((R.TimeoutStart(1945, -5, nil, 0, timeout)), 1945, 1e-9, "a negative read counts 0")
+	-- Game 242 t=1945: nobody entered the mode; smoke, push-window and defend-lane holds came after. The call ends by
+	-- CLOCK_CAP from its start at the latest.
+	local start, why = R.TimeoutStart(1945, 40, nil, 300, timeout)
+	T.near(start, 1945 + R.CLOCK_CAP - timeout, 1e-9, "capped")
+	T.eq(why, "cap")
+	T.eq((Gather.TimeoutGiveUp(true, start, 1945 + R.CLOCK_CAP + 1, nil)), true, "gives up past the cap")
+	start, why = R.TimeoutStart(1945, 40, 2000, 500, timeout)
+	T.eq(why, "cap", "an arrived bot is capped too")
+	T.ok(start + timeout <= 1945 + R.CLOCK_CAP, "never past the cap")
+end)
+
+T.test("tormentor rules: the clock holds are the gather's waits, not its declines", function()
+	local R = loadClock()
+	for _, reason in ipairs({
+		"base_threatened",
+		"base_siege",
+		"lane_threatened",
+		"smoke",
+		"push-window",
+		"team_not_healthy",
+	}) do
+		T.ok(R.CLOCK_HOLDS[reason], reason .. " holds the clock")
+	end
+	for _, reason in ipairs({ "do_tormentor", "near_enemy_ancient_or_rosh", "state_false_or_conditions_unmet" }) do
+		T.ok(not R.CLOCK_HOLDS[reason], reason .. " does not")
+	end
+	T.ok(R.CLOCK_HOLDS[nil] == nil, "no reason")
+end)
+
+T.test("tormentor rules: the spot is empty after EMPTY_HOLD seconds of empty reads", function()
+	local R = loadClock()
+	T.ok(not R.SpotEmpty(nil, 2000), "no empty read")
+	T.ok(not R.SpotEmpty(2000, 2000.5), "one short read")
+	T.ok(R.SpotEmpty(2000, 2000 + R.EMPTY_HOLD), "held")
+	T.eq(R.EMPTY_RADIUS, R.TAKEN_RADIUS, "the take line's radius (atSpot=)")
+end)
+
+T.test("tormentor rules: the team's damage readings are one table per team (game 242)", function()
+	local R = loadClock()
+	local radiant = R.TeamDamage(TEAM_RADIANT or 2)
+	radiant[3] = 542
+	T.eq(R.TeamDamage(TEAM_RADIANT or 2)[3], 542, "every bot of a team reads the same table")
+	T.eq(R.TeamDamage(TEAM_DIRE or 3)[3], nil, "the other team has its own")
+end)

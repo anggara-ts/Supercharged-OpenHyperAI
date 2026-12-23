@@ -106,6 +106,7 @@ function GetDesire()
 		)
 	end
 	X.TrackTake()
+	X.TrackClock(reason)
 	X.TrackAssumed()
 	X.LogLate(reason)
 	return RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)
@@ -390,11 +391,12 @@ function GetDesireHelper()
 		tormentorStartTime = DotaTime()
 	end
 	-- The timeout counts only while this bot's call is on (game 110: a stale clock from a declined call fired 136-216s
-	-- later with the Tormentor never in view). TormentorRules.TimeoutGiveUp.
+	-- later with the Tormentor never in view). TormentorRules.TimeoutGiveUp. Its seconds count from this bot's arrival at
+	-- the gather, not from the call (X.ClockStart, TakeRules.TimeoutStart; game 242).
 	if
 		bot.tormentor_state == true
 		and tormentorStartTime > 0
-		and DotaTime() - tormentorStartTime > X.Rules.TIMEOUT_SECONDS
+		and DotaTime() - X.ClockStart() > X.Rules.TIMEOUT_SECONDS
 	then
 		local tormentor = nil
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(1600)
@@ -406,11 +408,15 @@ function GetDesireHelper()
 		end
 		local tormentorHp = tormentor ~= nil and Fu.GetHP(tormentor) or nil
 		local giveUp, writeKillTime =
-			X.Rules.TimeoutGiveUp(bot.tormentor_state == true, tormentorStartTime, DotaTime(), tormentorHp)
+			X.Rules.TimeoutGiveUp(bot.tormentor_state == true, X.ClockStart(), DotaTime(), tormentorHp)
 		if giveUp then
 			if writeKillTime then
 				bot.tormentor_kill_time = DotaTime()
 			end
+			-- Read before the clock is cleared below: clock= arrived|walk|cap (TakeRules.TimeoutStart), callSecs since
+			-- this bot's call start, held= seconds behind a hold gate, eta= its walk time read at the call.
+			local clock = X.clock.key == tormentorStartTime and X.clock or {}
+			local callSecs = DotaTime() - tormentorStartTime
 			bot.tormentor_state = false
 			bot.tormentor_team_healthy = false
 			tormentorStartTime = 0
@@ -421,11 +427,17 @@ function GetDesireHelper()
 			pcall(
 				print,
 				string.format(
-					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout tormentorHp=%.2f retry-after=90s killTime=%s",
+					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout tormentorHp=%.2f retry-after=90s killTime=%s clock=%s callSecs=%.0f atSpotSecs=%.0f held=%.0f eta=%.0f dist=%.0f",
 					DotaTime(),
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 					tormentorHp or -1,
-					writeKillTime and "written" or "kept"
+					writeKillTime and "written" or "kept",
+					tostring(clock.why or "call"),
+					callSecs,
+					clock.arrivedAt ~= nil and DotaTime() - clock.arrivedAt or -1,
+					clock.held or 0,
+					clock.eta or -1,
+					GetUnitToLocationDistance(bot, tormentorLocation)
 				)
 			)
 			return BOT_MODE_DESIRE_NONE, "tormentor_timeout"
@@ -800,14 +812,16 @@ function X.IsTeamHealthy()
 	end
 	return healthyCount >= Fu.GetNumOfAliveHeroes(false)
 end
-local bestRightClickDamage = {}
+-- The team's table, shared by its five bots (TakeRules.TeamDamage, game 242: the views differed by bot).
+local bestRightClickDamage = X.TakeRules.TeamDamage(GetTeam())
 local lastThresholdChatTime = 0
 -- The cores' readings (#495, game 216): taken at most once a second at the top of GetDesireHelper, before any of its
 -- gates, so the number moves even while a gate (the late gate, a threatened lane) returns first; it used to be read
 -- only when the mode got as far as the call check, so each bot's view held whatever reading it once got (game 216:
 -- Puck 53, Techies 408, Bloodseeker 453 for the same team). A reading counts unless a damage or attack-speed buff is
 -- on (TakeRules.DamageSkip); it used to skip a core with any timed modifier (Fu.DoesUnitHaveTemporaryBuff). Each core
--- keeps its best clean reading. X.damageParts[playerId] = { name, pos, now, skip } for the damage-parts line.
+-- keeps its best clean reading, the best any bot of the team read (one table per team, so the five bots agree).
+-- X.damageParts[playerId] = { name, pos, now, skip }: this bot's last reading, for the damage-parts line.
 X.damageParts = {}
 function X.SampleDamage()
 	local now = DotaTime()
@@ -1208,6 +1222,117 @@ function X.TrackTake()
 	if outcome == "taken" or outcome == "drop" then
 		X.takeUnit, X.takeHp, X.takeAt, X.takeStart = nil, nil, nil, nil
 	end
+end
+-- The call's timeout clock (#495, game 242; TakeRules.TimeoutStart). This bot's due time: its first arrival at the
+-- gather, or before it the time it should have arrived (its call start plus its walk time read once at the call), plus
+-- the seconds it waits behind a hold gate (TakeRules.CLOCK_HOLDS: the reason GetDesireHelper returned this frame). It
+-- publishes that as bot.tormentor_due_at, and the 60s count from the latest due time of the team's bots on the call, so
+-- the five give up together and only once the last one had the time to get there; no call outlasts
+-- TakeRules.CLOCK_CAP. Runs every GetDesire after GetDesireHelper, so a bot held by a gate still records its arrival.
+-- X.clock belongs to the call start it was read for (key = tormentorStartTime), so every place that clears that clock
+-- also ends the record. Logs [SHy-TORMENTOR] arrived once per call per bot.
+X.clock = {}
+function X.TrackClock(reason)
+	local clock = X.clock
+	if bot.tormentor_state ~= true or tormentorStartTime <= 0 then
+		clock.key = nil
+		bot.tormentor_due_at = nil
+		return
+	end
+	local now = DotaTime()
+	if clock.key ~= tormentorStartTime then
+		clock.key = tormentorStartTime
+		clock.eta = ObjectiveTravel.Eta(bot, tormentorWaitingLocation)
+		clock.arrivedAt, clock.held, clock.tickAt, clock.saw, clock.emptySince = nil, 0, now, false, nil
+	end
+	-- One frame's step, at most 1s (a dead bot runs no GetDesire, so its dead time is not counted as held).
+	local step = math.min(math.max(now - clock.tickAt, 0), 1)
+	clock.tickAt = now
+	local here = GetUnitToLocationDistance(bot, tormentorWaitingLocation) <= 1600
+		or GetUnitToLocationDistance(bot, tormentorLocation) <= 900
+	if here and clock.arrivedAt == nil then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s arrived secs=%.0f eta=%.0f held=%.0f dist=%.0f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				now - clock.key,
+				clock.eta or -1,
+				clock.held,
+				GetUnitToLocationDistance(bot, tormentorLocation)
+			)
+		)
+		clock.arrivedAt, clock.held = now, 0
+	elseif X.TakeRules.CLOCK_HOLDS[reason] then
+		clock.held = clock.held + step
+	end
+	local timeout = X.Rules.TIMEOUT_SECONDS
+	bot.tormentor_due_at = X.TakeRules.TimeoutStart(clock.key, clock.eta, clock.arrivedAt, clock.held, timeout)
+	local allyDue = nil
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member ~= bot and member.tormentor_due_at ~= nil then
+			allyDue = math.max(allyDue or -math.huge, member.tormentor_due_at)
+		end
+	end
+	clock.start, clock.why =
+		X.TakeRules.TimeoutStart(clock.key, clock.eta, clock.arrivedAt, clock.held, timeout, allyDue)
+	X.CheckEmpty(clock, now)
+end
+-- The timeout's start for this bot's call (X.TrackClock); the call start itself before the first read.
+function X.ClockStart()
+	if X.clock.key == tormentorStartTime and X.clock.start ~= nil then
+		return X.clock.start
+	end
+	return tormentorStartTime
+end
+-- [SHy-TORMENTOR] seen-empty (#495, game 242; TakeRules.SpotEmpty): this bot is within TakeRules.EMPTY_RADIUS of the
+-- Tormentor with the spot in vision, has not seen the Tormentor in this call, and finds none near it for
+-- TakeRules.EMPTY_HOLD: the call ends at once for the team. It writes the kill time, as X.IsTormentorAlive does for a
+-- bot within 350, and the team copies it. assumed=: this bot started the call without a sighting (X.AssumeUp).
+function X.CheckEmpty(clock, now)
+	if clock.saw then
+		return
+	end
+	if X.takeAt ~= nil or Fu.IsTormentor(tormentorUnit) then
+		clock.saw, clock.emptySince = true, nil
+		return
+	end
+	local distance = GetUnitToLocationDistance(bot, tormentorLocation)
+	if distance > X.TakeRules.EMPTY_RADIUS or not IsLocationVisible(tormentorLocation) then
+		clock.emptySince = nil
+		return
+	end
+	for _, creep in pairs(bot:GetNearbyNeutralCreeps(1600)) do
+		if Fu.IsTormentor(creep) then
+			clock.saw, clock.emptySince = true, nil
+			return
+		end
+	end
+	clock.emptySince = clock.emptySince or now
+	if not X.TakeRules.SpotEmpty(clock.emptySince, now) then
+		return
+	end
+	local callSecs = now - clock.key
+	bot.tormentor_kill_time = now
+	bot.tormentor_state = false
+	bot.tormentor_team_healthy = false
+	canDoTormentor = false
+	clock.key = nil
+	bot.tormentor_due_at = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s seen-empty dist=%.0f callSecs=%.0f atSpot=%d assumed=%s",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			distance,
+			callSecs,
+			#Fu.GetAlliesNearLoc(tormentorLocation, X.TakeRules.EMPTY_RADIUS),
+			X.assumedAt ~= nil and "yes" or "no"
+		)
+	)
 end
 if SafeCall then
 	local getDesire = GetDesire
