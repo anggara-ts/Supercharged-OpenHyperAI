@@ -42,6 +42,33 @@ T.test("window-end withdraw: a won game's strength push keeps the bots in (game 
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/late", "the walk is over anyway")
 end)
 
+T.test("window-end latch: the close-out's stay applies at once, from a walk home too", function()
+	T.stub.reset({ hero = "npc_dota_hero_keeper_of_the_light" })
+	local R = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local function latch(prev, now, withdraw, why)
+		local active, latchWhy, _, held = R.WindowEndLatch(prev, now, withdraw, why, false)
+		return tostring(active) .. "/" .. tostring(latchWhy) .. "/" .. tostring(held)
+	end
+	-- The walk started on deep-base (t=1797), the strength window opened a tick later.
+	T.eq(
+		latch({ active = true, why = "deep-base", changedAt = 1797 }, 1799, false, "strength-go"),
+		"false/strength-go/false",
+		"deep-base"
+	)
+	-- From the soft enemy-half walk within the 6 s hold: not held, strength-go is not a soft answer.
+	T.eq(
+		latch({ active = true, why = "enemy-half", changedAt = 1797 }, 1799, false, "strength-go"),
+		"false/strength-go/false",
+		"enemy-half"
+	)
+	-- And back to a walk when the close-out ends: at once as well.
+	T.eq(
+		latch({ active = false, why = "strength-go", changedAt = 1799 }, 1801, true, "enemy-half"),
+		"true/enemy-half/false",
+		"back"
+	)
+end)
+
 T.test("close-out read: without PR #558's rule it is off; with it, its answer", function()
 	T.stub.reset({ hero = "npc_dota_hero_keeper_of_the_light" })
 	local S = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
