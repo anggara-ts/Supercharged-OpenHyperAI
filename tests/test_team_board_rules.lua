@@ -1191,8 +1191,10 @@ T.test("team board rules: a cast opener turns the call to go for the others (liv
 	local ok, why = R.Release(call, 834.2, { isOpener = false, openerCast = false, openerAlive = true })
 	T.eq(ok, true)
 	T.eq(why, "cast")
-	-- Against us still follows; a losing or blind read holds, and so does a caster alone at the spot.
-	T.eq(R.Step(nil, spot955(R, { power = "against", openerCast = cast }), 900).why, "opener-cast")
+	-- Against us follows only with a disable landed (night 12-23 fix); a losing or blind read holds, and so does a caster
+	-- alone at the spot.
+	T.ok(R.Step(nil, spot955(R, { power = "against", openerCast = cast }), 900).why ~= "opener-cast")
+	T.eq(R.Step(nil, spot955(R, { power = "against", disabled = 1, openerCast = cast }), 900).why, "opener-cast")
 	T.ok(R.Step(nil, spot955(R, { power = "losing", openerCast = cast }), 900).why ~= "opener-cast")
 	T.ok(R.Step(nil, spot955(R, { power = "blind", openerCast = cast }), 900).why ~= "opener-cast")
 	T.ok(R.Step(nil, spot955(R, { present = 1, openerCast = cast }), 900).why ~= "opener-cast")
@@ -1227,13 +1229,16 @@ T.test("team board rules: a cast is not followed with too few of us or out of re
 	T.eq(ok, false)
 	T.eq(why, "unready")
 	T.ok(R.Step(nil, s1325, 1325).why ~= "opener-cast", "t=1325: not followed")
-	-- t=1235 (2 kills) and t=1380 still follow: enough ready for the need.
+	-- t=1235 (`power=against r=0.72`, 2 kills) followed on enough ready for the need; since the night 12-23 fix a read
+	-- against us needs a disable landed too (game 242 t=1114, the same inputs, lost 2 for 0). t=1380 still follows.
 	local rupture = castBy("bloodseeker", "bloodseeker_rupture", 650)
-	T.eq(
-		R.Step(nil, spot955(R, { present = 4, ready = 3, need = 2, power = "against", openerCast = rupture }), 1235).why,
-		"opener-cast",
-		"t=1235: ready 3 for a need of 2"
-	)
+	local s1235 =
+		spot955(R, { present = 4, ready = 3, need = 2, power = "against", ratio = 0.72, openerCast = rupture })
+	ok, why = R.OpenerCastGate(s1235)
+	T.eq(ok, false)
+	T.eq(why, "against", "t=1235: no disable landed")
+	s1235.disabled = 1
+	T.eq(R.Step(nil, s1235, 1235).why, "opener-cast", "t=1235 with an enemy stunned: followed")
 	T.eq(
 		R.Step(nil, spot955(R, { present = 4, ready = 4, need = 3, power = "for", openerCast = rupture }), 1380).why,
 		"opener-cast",
@@ -1273,6 +1278,100 @@ T.test("team board rules: a spell cast while retreating is refused with why=retr
 	T.ok(call == nil or call.why ~= "opener-cast", "a retreating cast is not followed")
 	cast.retreating = nil
 	T.eq(R.Step(nil, s, 834).why, "opener-cast", "the same cast without retreating still follows")
+end)
+
+-- Night 12-23 fix, items 7 and 24: game 242, the opener-cast gos at power=against (t=1114 4/4 r=0.69, t=1171 3/3
+-- r=0.64, t=1259 5/5 r=0.73, t=1698 4/5 r=0.77) lost 7 of ours for 0 kills. At t=1259 and t=1698 the caster had printed
+-- `duel-leave ... lift=0.96` a second before and cast in the cast override's mode, not retreat.
+T.test("team board rules: a cast after a retreat is an escape; against us needs a disable (game 242)", function()
+	local R = rules()
+	T.eq(R.CastAgo(true, 13, 0), 0, "in its cast point")
+	T.eq(R.CastAgo(false, 13, 12.5), 0.5)
+	T.eq(R.CastAgo(false, nil, 3), nil)
+	T.ok(R.EscapeCast(1698, 1697), "t=1698: a retreat 1 s before the Orb")
+	T.ok(R.EscapeCast(1698, 1698.4), "a retreat after the cast")
+	T.ok(R.EscapeCast(1698, 1696), "2 s before")
+	T.eq(R.EscapeCast(1698, 1695.5), false, "2.5 s before: an opener")
+	T.eq(R.EscapeCast(1698, nil), false, "no retreat seen")
+	local cast = { name = "puck", spell = "puck_illusory_orb", reach = 947, limit = R.CastReach(1950) }
+	-- t=1698: `go why=opener-cast ready=4/5 need=3 power=against r=0.77` (Puck's Orb, an escape).
+	local s1698 = spot955(
+		R,
+		{ present = 5, ready = 4, need = 3, power = "against", ratio = 0.77, opener = false, openerCast = cast }
+	)
+	local ok, why = R.OpenerCastGate(s1698)
+	T.eq(ok, false)
+	T.eq(why, "against", "no disable landed, r under 0.95")
+	cast.retreating = true
+	T.eq(select(2, R.OpenerCastGate(s1698)), "retreat", "the escape is the first reason")
+	cast.retreating = nil
+	-- t=1114 / t=1171 / t=1259: the same shape, each against us with no disable.
+	for _, r in ipairs({ 0.69, 0.64, 0.73 }) do
+		s1698.ratio = r
+		T.ok(R.Step(nil, s1698, 1114).why ~= "opener-cast", "r=" .. r .. ": not followed")
+	end
+	-- A disable landed: followed.
+	s1698.ratio, s1698.disabled = 0.77, 1
+	T.eq(R.Step(nil, s1698, 1698).why, "opener-cast", "an enemy stunned at the spot")
+	-- An even read held only for the deficit (`power-behind`) with r at least 0.95: followed; under it: not.
+	local behind = spot955(R, {
+		present = 4,
+		ready = 4,
+		need = 3,
+		power = "even",
+		ratio = 0.97,
+		deficit = 0.3,
+		opener = false,
+		openerCast = cast,
+	})
+	T.ok(R.Against(behind), "even while behind is against us")
+	T.eq(R.Step(nil, behind, 1700).why, "opener-cast", "r=0.97")
+	behind.ratio = 0.92
+	T.eq(select(2, R.OpenerCastGate(behind)), "against", "r=0.92")
+	-- A read not against us follows as before (live game 236 t=834).
+	T.eq(R.Step(nil, spot955(R, { power = "for", opener = false, openerCast = cast }), 834).why, "opener-cast")
+end)
+
+T.test("team board: a cast a second after a retreat is skipped why=retreat, kept for the cast (game 242)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_bloodseeker", team = TEAM_RADIANT, time = 1698 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_bot", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	for i = 1, 3 do
+		at(ours[i], TOP_T2.x - 100 * i, TOP_T2.y - 300)
+		at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+	end
+	local puck = ours[2]
+	local orb = puck:GetAbilityByName("puck_illusory_orb")
+	orb.GetLevel = function()
+		return 1
+	end
+	orb.GetCooldown = function()
+		return 13
+	end
+	orb.GetCooldownTimeRemaining = function()
+		return 12.5 - (Stub.time - 1698)
+	end
+	orb.GetCastRange = function()
+		return 1950
+	end
+	-- The retreat desire was 0.96 a second before the Orb (duel-leave lift); the mode now is not retreat.
+	puck._retreatHighAt = 1696.5
+	local enemies = { theirs[1], theirs[2], theirs[3] }
+	local function stepFn() end
+	B.LaneStep(bot, LANE_BOT, "bot", tower, enemies, { tier = 2 }, stepFn)
+	local skip = printedMatch("opener%-cast%-skip spot=bot2")
+	T.ok(skip ~= nil and string.find(skip, "why=retreat", 1, true) ~= nil, tostring(skip))
+	T.ok(skip ~= nil and string.find(skip, "cast_ago=0.5 retreat_ago=1.5", 1, true) ~= nil, tostring(skip))
+	T.eq(printedMatch("engage spot=bot2 state=go why=opener%-cast"), nil, "not followed")
+	-- 0.6 s later the retreat stamp is gone (another read of the unit): the same cast stays an escape.
+	puck._retreatHighAt = nil
+	Stub.time = 1698.6
+	B.LaneStep(bot, LANE_BOT, "bot", tower, enemies, { tier = 2 }, stepFn)
+	T.eq(printedMatch("engage spot=bot2 state=go why=opener%-cast"), nil, "still not followed")
+	T.ok(puck._boardCastRead ~= nil and puck._boardCastRead.escape == true, "kept per cast")
 end)
 
 T.test("team board rules: OpenerCastNow reads the cast point and the first seconds of the cooldown", function()

@@ -14,7 +14,9 @@
 -- board.
 --
 -- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold; src= fog= forecast=
--- tier= say what made enemies=; may= deficit= r_raw= nw_lead= lvl_lead= blind= the power read's parts, game 216 fix),
+-- tier= say what made enemies=; may= deficit= r_raw= nw_lead= lvl_lead= blind= the power read's parts, game 216 fix;
+-- disabled= the enemy heroes at the spot disabled now, night 12-23 fix), [SHy-BOARD] opener-cast-skip (a cast the call
+-- did not follow; r= disabled= cast_ago= retreat_ago=, night 12-23 fix),
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
 -- game 242), [SHy-BOARD] hold-ally-hit (a holder next to an ally the enemy hits, game 242, diagnostic only),
 -- [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why), the followers'
@@ -297,27 +299,83 @@ local function LaneCounts(spotLoc)
 	return fog, forecast
 end
 
--- The listed opener (TeamBoardRules.OPENERS) a unit just cast (OpenerCastNow) and its cast range (0 when it reports
--- none), or nil. Read on allies only (our own spells' cooldowns read, docs/BOT_API_RUNTIME.md).
+-- The listed opener (TeamBoardRules.OPENERS) a unit just cast (OpenerCastNow), its cast range (0 when it reports none)
+-- and how long ago it was cast (TeamBoardRules.CastAgo; nil when that does not read), or nil. Read on allies only (our
+-- own spells' cooldowns read, docs/BOT_API_RUNTIME.md).
 local function OpenerCast(unit)
 	for name in pairs(Rules.OPENERS) do
-		local ok, cast, castRange = pcall(function()
+		local ok, cast, castRange, castAgo = pcall(function()
 			local ability = unit:GetAbilityByName(name)
 			if ability == nil or ability:IsNull() or ability:GetLevel() <= 0 then
-				return false, 0
+				return false, 0, nil
 			end
-			local now = Rules.OpenerCastNow(
-				ability:IsInAbilityPhase(),
-				ability:GetCooldown(),
-				ability:GetCooldownTimeRemaining()
-			)
-			return now, now and (tonumber(ability:GetCastRange()) or 0) or 0
+			local phase, cooldown, remaining =
+				ability:IsInAbilityPhase(), ability:GetCooldown(), ability:GetCooldownTimeRemaining()
+			local now = Rules.OpenerCastNow(phase, cooldown, remaining)
+			if not now then
+				return false, 0, nil
+			end
+			return true, tonumber(ability:GetCastRange()) or 0, Rules.CastAgo(phase, cooldown, remaining)
 		end)
 		if ok and cast then
-			return name, castRange
+			return name, castRange, castAgo
 		end
 	end
-	return nil, 0
+	return nil, 0, nil
+end
+
+-- The last time an ally retreated, or nil (night 12-23 fix, items 7 and 24: TeamBoardRules.EscapeCast): now while in
+-- retreat mode, the last retreat desire of 0.9 or more (hero_state.lua bot._retreatHighAt, every frame from the retreat
+-- mode's final desire, so a duel leave's lift to 0.96 counts), the end of the last retreat in the mode history
+-- (ability_item_usage_generic.lua bot._modeHist, the last 20 s), and the start of #330's duel leave (bot._duelHeld, when
+-- that code is in the build).
+local function LastRetreatAt(unit, now)
+	local last = nil
+	local function Later(t)
+		if type(t) == "number" and (last == nil or t > last) then
+			last = t
+		end
+	end
+	if unit:GetActiveMode() == BOT_MODE_RETREAT then
+		Later(now)
+	end
+	Later(unit._retreatHighAt)
+	local hist = unit._modeHist
+	if type(hist) == "table" then
+		for i = #hist, 1, -1 do
+			local entry = hist[i]
+			if type(entry) == "table" and entry.mode == BOT_MODE_RETREAT then
+				local after = hist[i + 1]
+				Later(type(after) == "table" and after.t or now)
+				break
+			end
+		end
+	end
+	local duel = unit._duelHeld
+	if type(duel) == "table" and duel.verdict == "leave" then
+		Later(duel.since or duel.at)
+	end
+	return last
+end
+
+-- Was an ally's listed opener cast an escape (TeamBoardRules.EscapeCast)? Decided per cast and kept for it on the unit
+-- (bot._boardCastRead: the spell and its cast time), so a later read of the same cast in its window never turns it back
+-- into an opener. Returns escape, castAgo (nil: unknown, the cast counts as now) and retreatAgo (nil: no retreat seen).
+TeamBoard.CAST_SAME = 1
+local function CastEscape(unit, spell, castAgo, now)
+	local castAt = now - (castAgo or 0)
+	local retreatAt = LastRetreatAt(unit, now)
+	local escape = Rules.EscapeCast(castAt, retreatAt)
+	local read = unit._boardCastRead
+	if
+		type(read) == "table"
+		and read.spell == spell
+		and math.abs((read.castAt or -math.huge) - castAt) <= TeamBoard.CAST_SAME
+	then
+		escape = escape or read.escape == true
+	end
+	unit._boardCastRead = { spell = spell, castAt = castAt, escape = escape }
+	return escape, castAgo, retreatAt ~= nil and now - retreatAt or nil
 end
 
 -- The distance from a unit to the nearest enemy hero seen at the spot (nil: none seen).
@@ -354,10 +412,14 @@ end
 local function ReadSpot(bot, building, enemies, now, tier)
 	local spotLoc = building:GetLocation()
 	local towerRange = TowerRange(building)
-	local seen, seenPower, inTower = 0, 0, 0
+	local seen, seenPower, inTower, disabled = 0, 0, 0, 0
 	for _, enemy in ipairs(enemies or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			seen = seen + 1
+			-- A disable that landed (TeamBoardRules.OpenerCastGate on a read against us; night 12-23 fix).
+			if enemy:IsStunned() or enemy:IsRooted() or enemy:IsHexed() or enemy:IsNightmared() then
+				disabled = disabled + 1
+			end
 			seenPower = seenPower
 				+ Rules.HeroPower(
 					enemy:GetRawOffensivePower(),
@@ -399,18 +461,25 @@ local function ReadSpot(bot, building, enemies, now, tier)
 			end
 			-- Someone at the spot just went in with a listed opener (any mode; live game 236 fix). The caster nearest the
 			-- enemies is kept, with its reach (nil: no enemy hero seen), limit and whether it was retreating (an escape
-			-- spell, not an opener: game 237 t=1182 Puck's Orb, t=1325 Techies' Blast Off); Rules.OpenerCastGate decides
-			-- whether the call follows it (game 237 fix: the reach was not read, the line printed opener_reach=-1).
-			local spell, castRange = OpenerCast(member)
+			-- spell, not an opener: game 237 t=1182 Puck's Orb, t=1325 Techies' Blast Off; since the night 12-23 fix also
+			-- a retreat from 2 s before the cast on, CastEscape: game 242 t=1259 and t=1698 cast in the cast override's
+			-- mode a second after a duel leave); Rules.OpenerCastGate decides whether the call follows it (game 237 fix:
+			-- the reach was not read, the line printed opener_reach=-1).
+			local spell, castRange, castAgo = OpenerCast(member)
 			if spell ~= nil then
 				local reach = entry.enemyDist
+				local escape, ago, retreatAgo = CastEscape(member, spell, castAgo, now)
 				if openerCast == nil or (reach or math.huge) < (openerCast.reach or math.huge) then
 					openerCast = {
 						name = entry.name,
+						pid = entry.pid,
+						unit = member,
 						spell = spell,
 						reach = reach,
 						limit = Rules.CastReach(castRange),
-						retreating = member:GetActiveMode() == BOT_MODE_RETREAT,
+						retreating = member:GetActiveMode() == BOT_MODE_RETREAT or escape,
+						castAgo = ago,
+						retreatAgo = retreatAgo,
 					}
 				end
 			end
@@ -449,6 +518,7 @@ local function ReadSpot(bot, building, enemies, now, tier)
 		enemy = enemyPower,
 		towerHp = Fu.GetHP(building),
 		inTower = inTower,
+		disabled = disabled,
 		openerCast = openerCast,
 	}
 end
@@ -468,7 +538,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d",
 			now,
 			ShortName(bot),
 			spot,
@@ -501,7 +571,8 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.nwPct ~= nil and string.format("%.2f", s.nwPct) or "-",
 			s.lvlLead ~= nil and string.format("%.1f", s.lvlLead) or "-",
 			s.blind or 0,
-			s.openerCast ~= nil and (tostring(s.openerCast.name) .. ":" .. tostring(s.openerCast.spell)) or "-"
+			s.openerCast ~= nil and (tostring(s.openerCast.name) .. ":" .. tostring(s.openerCast.spell)) or "-",
+			s.disabled or 0
 		)
 	)
 end
@@ -608,7 +679,7 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 			pcall(
 				print,
 				string.format(
-					"[SHy-BOARD] t=%.0f %s opener-cast-skip spot=%s caster=%s spell=%s why=%s state=%s ready=%d/%d need=%d power=%s reach=%d limit=%d",
+					"[SHy-BOARD] t=%.0f %s opener-cast-skip spot=%s caster=%s spell=%s why=%s state=%s ready=%d/%d need=%d power=%s reach=%d limit=%d r=%.2f disabled=%d cast_ago=%.1f retreat_ago=%.1f",
 					now,
 					ShortName(bot),
 					tostring(spot),
@@ -621,7 +692,11 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 					s.need or 0,
 					tostring(s.power),
 					math.floor(cast.reach or -1),
-					math.floor(cast.limit or -1)
+					math.floor(cast.limit or -1),
+					s.ratio or 0,
+					s.disabled or 0,
+					cast.castAgo or -1,
+					cast.retreatAgo or -1
 				)
 			)
 		end

@@ -194,6 +194,29 @@ function TeamBoardRules.OpenerCastNow(phase, cooldown, remaining)
 	return remaining >= cooldown - TeamBoardRules.OPENER_CAST_WINDOW
 end
 
+-- How long ago a listed opener was cast (OpenerCastNow's inputs): 0 in its cast point, else its cooldown spent; nil
+-- when it does not read.
+function TeamBoardRules.CastAgo(phase, cooldown, remaining)
+	if phase == true then
+		return 0
+	end
+	if type(cooldown) ~= "number" or type(remaining) ~= "number" or cooldown <= 0 or remaining <= 0 then
+		return nil
+	end
+	return math.max(0, cooldown - remaining)
+end
+
+-- Was a cast an escape (night 12-23 fix, items 7 and 24)? castAt the cast's time, retreatAt the caster's last retreat
+-- (retreat mode, or a retreat desire of 0.9 or more; nil: none seen). A retreat from ESCAPE_WINDOW s before the cast on
+-- (after it too) makes it one. Game 242 t=1698: Puck `duel-leave ... lift=0.96` and `drop=release:Retreat` at t=1697,
+-- the Orb at t=1698 in the cast override's mode; the board read his mode at the read, not at the cast.
+function TeamBoardRules.EscapeCast(castAt, retreatAt)
+	if castAt == nil or retreatAt == nil then
+		return false
+	end
+	return retreatAt >= castAt - TeamBoardRules.ESCAPE_WINDOW
+end
+
 -- Does an ability's target team (ABILITY_TARGET_TEAM: 1 friendly, 2 enemy, 3 both) include enemies?
 function TeamBoardRules.TargetsEnemy(targetTeam)
 	return type(targetTeam) == "number" and targetTeam % 4 >= 2
@@ -339,10 +362,14 @@ end
 
 -- May the call follow an ally that just cast a listed opener (s.openerCast = { name, spell, reach, limit, retreating }:
 -- reach the caster's distance to the nearest enemy hero seen, nil when none is seen; limit its CastReach; retreating
--- true when the caster was in retreat mode)? Returns ok and the skip reason: "retreat" (a cast while retreating is an
--- escape, not an opener), "losing" / "blind" (the read), "alone" (fewer than OPENER_CAST_MIN_PRESENT of us), "short"
--- (fewer of us at the spot than s.need), "unready" (a read against us, Against, with fewer than need fight-ready),
--- "reach-unknown" (no enemy hero seen near the caster) or "far" (the caster farther than its limit). Game 237: t=1182
+-- true when the cast was an escape: the caster in retreat mode, or EscapeCast)? Returns ok and the skip reason:
+-- "retreat" (a cast while retreating is an escape, not an opener), "losing" / "blind" (the read), "alone" (fewer than
+-- OPENER_CAST_MIN_PRESENT of us), "short" (fewer of us at the spot than s.need), "unready" (a read against us, Against,
+-- with fewer than need fight-ready), "against" (a read against us with no enemy hero at the spot disabled, s.disabled,
+-- and s.ratio under OPENER_AGAINST_RATIO; night 12-23 fix, items 7 and 24), "reach-unknown" (no enemy hero seen near
+-- the caster) or "far" (the caster farther than its limit). Game 242: the opener-cast gos at power=against r=0.64-0.85
+-- (t=1029, 1114, 1171, 1259, 1698) lost 7 of ours for 1 kill; t=1171 printed `opener-cast-skip why=losing` and, the same
+-- second, a go on the next read at r=0.64 (Bloodseeker, Techies and Puck dead at t=1174-1180). Game 237: t=1182
 -- `go why=opener-cast ready=2/3 need=4 power=against` after Puck's Orb (Io died 0 v 4, Puck 1 v 5: short); t=1325
 -- `ready=3/5 need=4 power=against` after Techies' Blast Off, who died alone a second later (unready); both escapes
 -- cast while retreating (maintainer, 2026-12-23: retreat). Live game 236 t=834 (`ready=0/3 need=2 power=for`, Primal
@@ -366,8 +393,12 @@ function TeamBoardRules.OpenerCastGate(s)
 	if present < need then
 		return false, "short"
 	end
-	if ready < math.max(need, TeamBoardRules.GO_MIN_READY) and TeamBoardRules.Against(s) then
+	local against = TeamBoardRules.Against(s)
+	if ready < math.max(need, TeamBoardRules.GO_MIN_READY) and against then
 		return false, "unready"
+	end
+	if against and (s.disabled or 0) <= 0 and (s.ratio or 0) < TeamBoardRules.OPENER_AGAINST_RATIO then
+		return false, "against"
 	end
 	if cast.reach == nil then
 		return false, "reach-unknown"
@@ -507,8 +538,11 @@ end
 --   tier       the tower's tier (1 or 2: the override does not defend a falling T1 against FAR_HOLD_ENEMIES or more)
 --   towerHp    the tower's HP ratio (nil: unknown)
 --   inTower    enemy heroes inside our tower's attack range
---   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit, retreating };
+--   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit, retreating, pid };
 --              OpenerCastNow), or nil; the call follows it only when OpenerCastGate allows
+--   ratio      PowerTag's ratio; disabled  enemy heroes at the spot disabled now (both for OpenerCastGate)
+--   openerHeld seconds the current go's named opener has neither committed nor cast (0 or nil: not held; a go at
+--              OPENER_HELD_MAX or more drops to a hold, why=opener-held)
 -- }. Returns the call and whether its state changed.
 -- The override (a falling tower or a caught ally) goes only with ready >= need (at least GO_MIN_READY) and the read not
 -- against us (Against). Live game 213: t=916 `go why=ally-caught ready=1/4`, and t=2069 `go why=tower-falling ready=2/4`
