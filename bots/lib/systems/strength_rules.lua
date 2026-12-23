@@ -328,6 +328,25 @@ function StrengthRules.FloorSkip(walking, age)
 	return walking == true and age ~= nil and age <= StrengthRules.FLOOR_SKIP_FRESH
 end
 
+-- The close-out read for the walk home after a push window (#405 / #87, game 242 t=1759-1796: Dire held the strength
+-- push 25 s after `advantage-end` on `strength-skip why=window-end` at nwLead 0.88, and walked four bots out of
+-- Radiant's base on `window-end-withdraw why=deep-base` at alive=4/2, nwLead 0.78, lvlLead 4.4). StrengthRules.CloseOut
+-- is PR #558's rule (the game is won: the push's checks pass and an overwhelming lead or 3+ enemies dead for a while
+-- waive the ultimates); this branch works with and without it. i: the tick's inputs at factor 1. Returns go, why
+-- ("lead" or "dead" when go; "no-rule" without #558; else CloseOut's own why).
+function StrengthRules.CloseOutRead(i)
+	if type(StrengthRules.CloseOut) ~= "function" then
+		return false, "no-rule"
+	end
+	local go, why = StrengthRules.CloseOut(i)
+	return go == true, why
+end
+-- How long a close-out read stands for push.lua (Push.StrengthCloseOut): two strength ticks (TICK_SECONDS 2.5).
+StrengthRules.CLOSE_OUT_FRESH = 5
+function StrengthRules.CloseOutFresh(read, now)
+	return read ~= nil and read.go == true and now - (read.at or -999) <= StrengthRules.CLOSE_OUT_FRESH
+end
+
 -- Roshan first (maintainer: "would they take aegis first when available?"; on #87: "Aegis first rather than forcing a
 -- 5v5 high-ground push"). When a strength window would open (or is open) and Roshan is up and takeable by our side,
 -- the push waits for the Aegis; with the Aegis it starts at once (the Aegis thresholds apply).

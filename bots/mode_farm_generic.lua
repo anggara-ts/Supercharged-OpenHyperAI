@@ -236,7 +236,8 @@ local function PickCamp(camps, why)
 	-- During an enemy-half withdraw and for a while after a window-end walk (#12 game 132 fix): our own camps in our
 	-- half only, the window-end goal camp first. Was any camp, which the withdraw dropped again (withdraw>pick).
 	local setWhy = why
-	if FarmMode.OwnHalfOnly() then
+	local ownHalf = FarmMode.OwnHalfOnly()
+	if ownHalf then
 		local goalCamp = FarmMode.WindowEndGoalCamp()
 		if goalCamp ~= nil then
 			bot._windowEndGoal.used = true
@@ -244,6 +245,12 @@ local function PickCamp(camps, why)
 			return preferredCamp
 		end
 		camps = FarmMode.OwnHalfCamps(camps)
+		-- This walk home's own-half pick again after a soft drop of it (FarmMode.OwnHalfPickCamp, #87 item 204).
+		local ownPick = FarmMode.OwnHalfPickCamp(camps)
+		if ownPick ~= nil then
+			SetPreferredCamp(ownPick, "own-half-kept")
+			return preferredCamp
+		end
 		if why == "pick" then
 			setWhy = "own-half"
 		end
@@ -284,6 +291,9 @@ local function PickCamp(camps, why)
 		SetPreferredCamp(kept, "kept")
 	else
 		SetPreferredCamp(nearest, setWhy)
+	end
+	if ownHalf then
+		FarmMode.NoteOwnHalfPick(preferredCamp)
 	end
 	return preferredCamp
 end
@@ -1240,10 +1250,15 @@ function FarmMode.PickWindowEndGoal()
 	}
 	bot._windowEndGoal = goal
 	if not Fu.IsMeepoClone(bot) then
+		-- kind=none says why (FarmRules.WindowEndGoalMiss, #87 item 204): miss=far|taken|no-cands nearest= inRange=.
+		local miss, missNearest, missInRange = "-", nil, 0
+		if best == nil then
+			miss, missNearest, missInRange = FarmRules.WindowEndGoalMiss(cands)
+		end
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d",
+				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d miss=%s nearest=%d inRange=%d",
 				now,
 				ShortName(bot),
 				goal.kind,
@@ -1251,7 +1266,10 @@ function FarmMode.PickWindowEndGoal()
 				best ~= nil and math.floor(best.dist) or -1,
 				tostring(goal.key or "-"),
 				#cands,
-				takenCount
+				takenCount,
+				miss,
+				missNearest ~= nil and math.floor(missNearest) or -1,
+				missInRange
 			)
 		)
 	end
@@ -1301,12 +1319,75 @@ function FarmMode.WindowEndGoalCamp()
 end
 -- The closer-camp switch leaves the goal camp (FarmRules.GoalCampKeep, game 213 t=2522 fix). Returns kept.
 function FarmMode.GoalCampKept(campKey, campDist)
+	-- The own-half pick of a walk home is kept the same way (FarmRules.OwnHalfPickKeep, #87 item 204).
+	local pick = bot._ownHalfPick
+	if pick ~= nil and FarmRules.OwnHalfPickKeep(DotaTime(), pick.at, pick.key, campKey) then
+		FarmMode.LogOwnHalfPickKept(pick, "closer", string.format("dist=%.0f", campDist or -1))
+		return true
+	end
 	local goal = bot._windowEndGoal
 	if goal == nil or not FarmRules.GoalCampKeep(DotaTime(), goal.at, goal.key, campKey) then
 		return false
 	end
 	FarmMode.LogGoalKept(goal, "closer", string.format("dist=%.0f", campDist or -1))
 	return true
+end
+-- The own-half pick (#87 item 204, FarmRules.OwnHalfPickKeep / OwnHalfPickRetake): the camp PickCamp set while
+-- FarmMode.OwnHalfOnly holds, kept FarmRules.OWN_HALF_PICK_KEEP seconds from when it was picked. A new pick replaces
+-- it only once that ran out or when it was not taken again (a hard drop: cleared, danger, low HP). Line (once per pick
+-- and why): [SHy-FARM] own-half-pick-kept why=closer|retake key= age= dist=|drop=.
+function FarmMode.NoteOwnHalfPick(camp)
+	if camp == nil then
+		return
+	end
+	local key = CampKey(camp)
+	local pick = bot._ownHalfPick
+	if pick ~= nil and pick.key == key and DotaTime() - pick.at <= FarmRules.OWN_HALF_PICK_KEEP then
+		return
+	end
+	bot._ownHalfPick = { key = key, at = DotaTime() }
+end
+function FarmMode.LogOwnHalfPickKept(pick, why, detail)
+	if pick["logged-" .. why] or Fu.IsMeepoClone(bot) then
+		return
+	end
+	pick["logged-" .. why] = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s own-half-pick-kept why=%s key=%s age=%.0f %s",
+			DotaTime(),
+			ShortName(bot),
+			why,
+			tostring(pick.key),
+			DotaTime() - pick.at,
+			detail
+		)
+	)
+end
+-- The own-half pick taken again after a soft drop of it (FarmRules.OwnHalfPickRetake): in `camps` (PickCamp's own-half
+-- list, our camps in our half within reach) and still allowed (CampAllowed, as FarmMode.WindowEndGoalCamp's retake).
+-- Not while a withdraw walk holds (it drops the camp again). nil otherwise.
+function FarmMode.OwnHalfPickCamp(camps)
+	local pick = bot._ownHalfPick
+	if
+		pick == nil
+		or preferredCamp ~= nil
+		or (bot._farmWithdrawUntil or -1) > DotaTime()
+		or not FarmRules.OwnHalfPickRetake(DotaTime(), pick.at, pick.key, keptCamp.key, keptCamp.why)
+	then
+		return nil
+	end
+	for _, camp in ipairs(camps or {}) do
+		if CampKey(camp) == pick.key then
+			if not CampAllowed(camp) then
+				return nil
+			end
+			FarmMode.LogOwnHalfPickKept(pick, "retake", "drop=" .. tostring(keptCamp.why))
+			return camp
+		end
+	end
+	return nil
 end
 -- Returns farm's desire while the idle fallback runs, or nil. rawDesire: farm's own desire this think.
 local function IdleFallback(rawDesire)
@@ -2729,7 +2810,8 @@ function Think()
 					if
 						closerCampDistance + 1000 < campDistance
 						and not Fu.Site.IsCampDangerous(bot, closerCamp)
-						-- The window-end goal camp is kept (FarmRules.GoalCampKeep, game 213 t=2522 fix).
+						-- The window-end goal camp is kept (FarmRules.GoalCampKeep, game 213 t=2522 fix), and so is a
+						-- walk home's own-half pick (FarmRules.OwnHalfPickKeep, #87 item 204).
 						and not FarmMode.GoalCampKept(CampKey(preferredCamp), campDistance)
 					then
 						SetPreferredCamp(closerCamp, "closer")

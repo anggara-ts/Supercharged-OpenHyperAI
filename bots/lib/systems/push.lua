@@ -1371,6 +1371,19 @@ function Push.NoteStrengthWindowEnd(now, why)
 		StrengthPush.NoteWindowEnd(GetTeam(), now, why)
 	end
 end
+-- The strength push's close-out (StrengthPush.CloseOutGo, #405 / #87): go and why while a strength window runs in a won
+-- game; required here for the same reason as above. Returns false without it.
+function Push.StrengthCloseOut()
+	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	if not ok or type(StrengthPush) ~= "table" or StrengthPush.CloseOutGo == nil then
+		return false, nil
+	end
+	local okRead, go, why = pcall(StrengthPush.CloseOutGo, GetTeam())
+	if not okRead then
+		return false, nil
+	end
+	return go == true, why
+end
 -- The advantage window's lane (#12, game 087 27:32-28:26: the Aegis window went lane 3, then 1 at 1669, then mid from
 -- 1684, about 30 of its 54s spent walking; the human had pinged mid at 1658-1660). teamPushLane is worked out again
 -- every 0.1s (Push.WhichLaneToPush, from where the bots stand), so it hopped as they walked. Now the first pick in a
@@ -3232,7 +3245,51 @@ function Push.GetPushDesireHelper(bot, lane)
 		-- five walked 5000-6500 away from Dire's top T2 at 655 HP). While the tower has the Glyph and no backdoor
 		-- protection, the group at it still counts (the hold waits the Glyph out).
 		local glyphOnly = tower:HasModifier("modifier_fountain_glyph") and not Push.HasBackdoorOnly(tower)
-		if frontDist >= 2500 and not glyphOnly then
+		-- A low tower in reach on this lane is not refused for the lane front (PushRules.FinishLaneFrontRefuses, #87 item
+		-- 149, game 242 t=791-796); its hold may then be finished alone (lowInReach, as Push.FinishExemptArm's).
+		local lowInReach, sameLane = false, false
+		if frontDist >= PushRules.FINISH_LANE_FRONT_RANGE and not glyphOnly then
+			local towerRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
+			local botDist = GetUnitToUnitDistance(bot, tower)
+			if towerRatio < PushRules.LOW_IN_REACH_HP and botDist <= PushRules.LOW_IN_REACH_RANGE then
+				-- As Push.FinishExemptArm's: our 5s damage at it beats its HP (the hold drops "slow" otherwise).
+				local frontAllies, frontDamage5s = Push.TowerHitters(tower)
+				lowInReach = PushRules.LowInReach({
+					attackable = Fu.CanBeAttacked(tower) and not Push.HasBackdoorProtect(tower),
+					hpRatio = towerRatio,
+					distance = botDist,
+					enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {}),
+					alliesNear = frontAllies,
+				}) and (frontDamage5s or 0) >= tower:GetHealth()
+				sameLane = lowInReach and Push.LowInReachLane(bot, tower) == lane
+			end
+			-- Line (per bot and lane, 15s): [SHy-PUSH] finish-lane-front-exempt hp= ratio= dist= front= lane=.
+			if sameLane and DotaTime() >= ((bot._finishFrontExemptAt or {})[lane] or -999) then
+				bot._finishFrontExemptAt = bot._finishFrontExemptAt or {}
+				bot._finishFrontExemptAt[lane] = DotaTime() + 15
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s finish-lane-front-exempt hp=%d ratio=%.2f dist=%d front=%d lane=%s",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tower:GetHealth(),
+						towerRatio,
+						math.floor(botDist),
+						math.floor(frontDist),
+						tostring(lane)
+					)
+				)
+			end
+		end
+		if
+			PushRules.FinishLaneFrontRefuses({
+				frontDist = frontDist,
+				glyphOnly = glyphOnly,
+				lowInReach = lowInReach,
+				sameLane = sameLane,
+			})
+		then
 			if
 				tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < 0.5
 				and DotaTime() >= ((bot._finishTowerCheckAt or {})[lane] or -999)
@@ -3320,7 +3377,9 @@ function Push.GetPushDesireHelper(bot, lane)
 				-- The finish hold (FinishHoldDesire) keeps this push through the other gates until the tower falls.
 				local hold = bot._finishHold
 				if hold == nil or hold.tower ~= tower or hold.lane ~= lane then
-					bot._finishHold = { lane = lane, tower = tower, start = DotaTime() }
+					-- Past the lane-front gate as a low tower in reach (#87 item 149): the same hold Push.FinishExemptArm
+					-- arms, which one bot may finish while no enemy hero is near.
+					bot._finishHold = { lane = lane, tower = tower, start = DotaTime(), lowInReach = sameLane or nil }
 				end
 				if DotaTime() >= (bot._finishTowerLogAt or -999) then
 					bot._finishTowerLogAt = DotaTime() + 10
@@ -4246,7 +4305,9 @@ function Push.LowInReachLane(bot, tower)
 end
 -- A finish armed past this lane's gates (game 106 fix A.1 / A.2): FinishTower runs only after the not-team-lane gate
 -- and refuses a tower 2500+ from this lane's front, so neither a held finish whose Glyph just ended (the front had
--- jumped to 8991) nor a low tower next to a bot of another lane (Sniper 346 from a 409 HP T4) was armed.
+-- jumped to 8991) nor a low tower next to a bot of another lane (Sniper 346 from a 409 HP T4) was armed. (FinishTower
+-- lets a low tower in reach on this lane through since #87 item 149; with 2+ of ours there it arms first, so this arm
+-- covers the lone bot and the re-arm.)
 --   re-arm        the tower of this bot's hold on this lane, within PushRules.FINISH_REARM_SECONDS of a drop that
 --                 PushRules.FinishReArmAfter lets back (alone, tanking, slow), with 2+ of ours there whose 5s damage
 --                 beats its HP
@@ -8805,7 +8866,10 @@ function Push.WindowEndWithdrawTick(bot)
 	local join = bot._groupJoinSeen
 	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
 	local losing = adv.windowEndWhy == "losing-fight"
+	-- A won game whose strength push runs now (Push.StrengthCloseOut, #405 / #87): no walk home (why=strength-go).
+	local closeOut, closeWhy = Push.StrengthCloseOut()
 	local withdraw, why = PushRules.WindowEndWithdraw({
+		closeOut = closeOut,
 		joiners = joinFresh and join.joiners or nil,
 		windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2,
 		sinceEnd = now - adv.windowEndAt,
@@ -8891,6 +8955,29 @@ function Push.WindowEndWithdrawTick(bot)
 				alliesNear - 1,
 				tostring(enemyHalf),
 				math.floor(towerDist),
+				now - adv.windowEndAt,
+				tostring(adv.windowEndWhy or "-"),
+				Fu.GetHP(bot),
+				alliesAlive,
+				enemiesAlive,
+				respawnSoon,
+				deepBase and 1 or 0
+			)
+		)
+	end
+	-- The close-out kept the bot at the push (#405 / #87). Line (once per window end per bot): [SHy-PUSH]
+	-- window-end-withdraw-skip why=strength-go close=lead|dead.
+	if why == "strength-go" and state.loggedStrengthGo ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
+		state.loggedStrengthGo = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-withdraw-skip why=strength-go close=%s allies=%d enemyHalf=%s since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d",
+				now,
+				ShortHeroName(bot),
+				tostring(closeWhy),
+				alliesNear - 1,
+				tostring(enemyHalf),
 				now - adv.windowEndAt,
 				tostring(adv.windowEndWhy or "-"),
 				Fu.GetHP(bot),
@@ -9150,15 +9237,16 @@ end
 -- 0.31), or nil: an enemy hero within 1600 or an enemy tower near (enemyTowers: Push.GatherAct's list) keeps the old
 -- rules. target: the creep the act already picked (on the bot, or its latch); else the lowest-HP enemy lane creep within
 -- attack range + 300 that no enemy banner protects (bannerLocs: Push.GatherBanners). Buildings: our standing T3s,
--- barracks, T4s and Ancient (Push.OwnBaseNearest).
+-- barracks, T4s and Ancient (Push.OwnBaseNearest). Second value: the bot itself stands at our base by the same read
+-- (PushRules.GatherAct atOwnBase, #87 item 222).
 function Push.GatherOwnBaseTarget(bot, enemyTowers, target, bannerLocs)
 	-- Cheap reads first: no building scan while a hero or an enemy tower is near.
 	if #enemyTowers > 0 then
-		return nil
+		return nil, false
 	end
 	local heroesNear = #(bot:GetNearbyHeroes(1600, true, BotMode.None) or {})
 	if heroesNear > 0 then
-		return nil
+		return nil, false
 	end
 	local nearest = Push.OwnBaseNearest()
 	local botDist = nearest(bot)
@@ -9170,8 +9258,10 @@ function Push.GatherOwnBaseTarget(bot, enemyTowers, target, bannerLocs)
 			botDist = botDist,
 		})
 	end
+	local atOwnBase =
+		PushRules.GatherOwnBase({ heroesNear = heroesNear, enemyTowers = #enemyTowers, botDist = botDist })
 	if target ~= nil and Fu.IsValid(target) and Fu.CanBeAttacked(target) then
-		return inBase(target) and target or nil
+		return inBase(target) and target or nil, atOwnBase
 	end
 	local pick = nil
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 300, 1600), true) or {}) do
@@ -9185,7 +9275,7 @@ function Push.GatherOwnBaseTarget(bot, enemyTowers, target, bannerLocs)
 			pick = creep
 		end
 	end
-	return pick
+	return pick, atOwnBase
 end
 -- A function giving a unit's distance to the nearest of our standing T3s, barracks, T4s and Ancient (math.huge when
 -- none stands): what PushRules.GatherOwnBase counts as our base.
@@ -9434,8 +9524,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	if latchUnit ~= nil then
 		target = latchUnit
 	end
-	-- At our own base the wave is hit, not waited out (PushRules.GatherAct ownBase).
-	local ownBaseTarget = Push.GatherOwnBaseTarget(bot, towers, target, bannerLocs)
+	-- At our own base the wave is hit, not waited out (PushRules.GatherAct ownBase), and with no creep to hit there no
+	-- wait runs (atOwnBase, #87 item 222).
+	local ownBaseTarget, atOwnBase = Push.GatherOwnBaseTarget(bot, towers, target, bannerLocs)
 	-- A wave near the bot that an enemy banner protects: the nearest such banner in reach and outside every enemy
 	-- tower's reach is hit first (PushRules.GatherAct banner). bannerDist: the nearest enemy banner, for the line.
 	local bannerUnit, bannerDist, bannerOwnBase, bannerHeroes = nil, nil, false, 0
@@ -9508,6 +9599,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		-- No creep latch in a base window: the window's target comes first (game 107 fix A.4).
 		latched = latchUnit ~= nil and windowTarget == nil,
 		ownBase = ownBaseTarget ~= nil,
+		atOwnBase = atOwnBase,
 		banner = bannerUnit ~= nil,
 		bannerOwnBase = bannerOwnBase,
 		bannerHeroes = bannerHeroes,
@@ -9533,6 +9625,31 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	end
 	if act ~= "creeps" and bot._gatherCreepLatch ~= nil then
 		Push.EndGatherLatch(bot, why)
+	end
+	-- At our own base with no creep to hit (PushRules.GatherAct atOwnBase, #87 item 222): no wait, its spot, its block
+	-- or its block-hold; the push's own step runs. Line (5s per bot): [SHy-PUSH] gather-act-skip why=own-base.
+	if why == "own-base-step" then
+		bot._gatherSpotHold = nil
+		bot._gatherSpotBlockUntil = nil
+		bot._gatherWaitState = nil
+		if now >= (bot._gatherOwnBaseLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._gatherOwnBaseLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s gather-act-skip why=own-base where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
+					now,
+					ShortHeroName(bot),
+					where,
+					attackers,
+					math.min(toDie, 99),
+					Fu.GetHP(bot),
+					waitAge or -1,
+					tostring(spotHolding)
+				)
+			)
+		end
+		return false
 	end
 	-- Every creep on the bot in a tower's reach: one spot out of their range, held while the wave is near it
 	-- (PushRules.GatherSpotHold, game 106 fix A.5). Ended (wave-left, timeout): no new no-target step-out for

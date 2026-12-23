@@ -322,6 +322,49 @@ end
 function FarmRules.GoalCampKeep(now, goalAt, goalKey, campKey)
 	return goalKey ~= nil and campKey == goalKey and goalAt ~= nil and now - goalAt <= FarmRules.WINDOW_END_GOAL_KEEP
 end
+-- The own-half pick is kept like a goal camp (#87 item 204, game 242): with no goal camp (kind=none or a wave) the camp
+-- the own-half pick took after the walk home was left again within 40 s, by the closer-camp switch (Keeper t=1835,
+-- t=2571: `camp-switch why=closer`) or by a new nearest pick after a soft drop of it (Keeper t=2450 and Techies
+-- t=2169 / t=2179: `withdraw>own-half`, `mode-end>own-half`). For OWN_HALF_PICK_KEEP seconds after that pick (pickAt,
+-- pickKey) the closer switch leaves it (OwnHalfPickKeep), and the own-half pick takes it again after a soft drop of it
+-- (OwnHalfPickRetake; dropKey / dropWhy: the camp memory, as GoalCampRetake). 40 s: the tracker item's window (at most
+-- one camp switch in the 40 s after `window-end-withdraw`), counted here from the pick. A choice, not game data.
+FarmRules.OWN_HALF_PICK_KEEP = 40
+function FarmRules.OwnHalfPickKeep(now, pickAt, pickKey, campKey)
+	return pickKey ~= nil and campKey == pickKey and pickAt ~= nil and now - pickAt <= FarmRules.OWN_HALF_PICK_KEEP
+end
+function FarmRules.OwnHalfPickRetake(now, pickAt, pickKey, dropKey, dropWhy)
+	if pickKey == nil or pickAt == nil or now - pickAt > FarmRules.OWN_HALF_PICK_KEEP then
+		return false
+	end
+	return dropKey == pickKey and FarmRules.SOFT_DROP[dropWhy] == true
+end
+-- Why the window-end goal found nothing (FarmRules.WindowEndGoal nil; #87 item 204, game 242: kind=none on 18 of 28
+-- window-end-goal lines, every one after `window-end-withdraw why=deep-base`). cands, range: as WindowEndGoal. Returns
+-- why ("no-cands": none in our half; "far": none within range; "taken": those within range are allies' goals), the
+-- nearest candidate's distance (nil: none) and how many are within range.
+function FarmRules.WindowEndGoalMiss(cands, range)
+	range = range or FarmRules.WINDOW_END_GOAL_RANGE
+	local nearest, inRange, own = nil, 0, 0
+	for _, cand in ipairs(cands or {}) do
+		if not cand.enemyHalf and not cand.enemyCamp and cand.dist ~= nil then
+			own = own + 1
+			if nearest == nil or cand.dist < nearest then
+				nearest = cand.dist
+			end
+			if cand.dist <= range then
+				inRange = inRange + 1
+			end
+		end
+	end
+	if own == 0 then
+		return "no-cands", nearest, inRange
+	end
+	if inRange == 0 then
+		return "far", nearest, inRange
+	end
+	return "taken", nearest, inRange
+end
 
 -- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be
 -- soloed earlier. can we also make bot choose which camp to farm?"). Site.IsModeSuitableToFarm let a hero farm only

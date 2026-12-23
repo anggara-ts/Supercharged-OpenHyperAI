@@ -445,6 +445,10 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	-- The close-out (StrengthRules.CloseOutRead, #405 / #87): read at factor 1, before a running window's end factor.
+	-- StrengthPush.CloseOutGo gives it to push.lua's walk home while a window runs.
+	local closeGo, closeWhy = Rules.CloseOutRead(i)
+	state.closeOut = { go = closeGo, why = closeWhy, at = now }
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
@@ -498,8 +502,24 @@ local function TickTeam(bot)
 		ok, why = false, "cooldown"
 	end
 	-- The walk home after an advantage window (StrengthRules.WindowEndHold, game 213 fix): strength-skip why=window-end.
+	-- Not in a won game (the close-out above, #405 / #87). Line (once per window end): strength-hold-skip why=close-out.
 	if ok and Rules.WindowEndHold(now, state.advEndAt, PushRules.WINDOW_END_WITHDRAW_SECONDS, afterAegis) then
-		ok, why = false, "window-end"
+		if not closeGo then
+			ok, why = false, "window-end"
+		elseif state.closeOutLoggedEnd ~= state.advEndAt then
+			state.closeOutLoggedEnd = state.advEndAt
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-hold-skip why=close-out close=%s since=%.0f alive=%d/%d",
+					now,
+					TeamName(team),
+					tostring(closeWhy),
+					now - state.advEndAt,
+					i.aliveUs or 0,
+					i.aliveThem or 0
+				)
+			)
+		end
 	end
 	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
 	if ok and pick == nil then
@@ -770,6 +790,16 @@ StrengthPush._Tick = TickTeam
 -- For tests and other systems: the team's window (active, lane, targetName, startedAt).
 function StrengthPush.State(team)
 	return TeamState(team or GetTeam())
+end
+-- The close-out for push.lua's walk home after a push window (PushRules.WindowEndWithdraw closeOut, #405 / #87): go and
+-- why ("lead" or "dead") while a strength window runs and the team's last read said go within
+-- StrengthRules.CLOSE_OUT_FRESH seconds; else false. Without PR #558's StrengthRules.CloseOut it is always false.
+function StrengthPush.CloseOutGo(team)
+	local state = states[team or GetTeam()]
+	if state == nil or not state.active or not Rules.CloseOutFresh(state.closeOut, DotaTime()) then
+		return false, nil
+	end
+	return true, state.closeOut.why
 end
 
 -- The lane and target an advantage window should take from the strength push (#12, game 101 t=1633-1680: the strength
