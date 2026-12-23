@@ -355,7 +355,6 @@ T.test("roshan drop: a drop that didn't go through is repeated with the same ite
 	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the same item again")
 	T.eq(world.printed("room drop%-again magic_wand slot="), 1, "logged")
 	T.eq(world.printed("room dropped"), 1, "one item put aside")
-	T.ok((unit._roshSlotFreeUntil or -99) > Stub.time, "no swap into the freed slot meanwhile")
 end)
 
 T.test("roshan drop: a failed Aegis drop is not cleared as picked-up before the Aegis is held", function()

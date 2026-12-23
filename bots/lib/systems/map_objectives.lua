@@ -307,66 +307,17 @@ function MapObjectives.MaxWalk(bot, inWindow)
 	return MapObjectives.WALK_NEAR
 end
 
--- Free one slot so a lotus can land (early bags are often full of consumables).
--- A free main slot for a lotus: swap the cheapest main-slot item (not a key item) into an empty
--- backpack slot. Called when a lotus trip fails only on room (game 023, 3:01-3:04: Disruptor by
--- the bottom pool, "room"). It used to sell (shop only), was never called, and counted the
--- backpack as room.
+-- A free main slot for a lotus. It used to swap the cheapest main-slot item (not a key item) into an empty backpack
+-- slot and report success (game 023, 3:01-3:04: Disruptor by the bottom pool, "room"); bot swaps never take effect
+-- (#218 probe, game 236: every main/backpack swap result=noop), so that room was never made. A drop and pick-up can
+-- move an item into a free main slot, not out of a full row, so a full main row now answers false and the lotus trip
+-- stays skipped on room.
 function MapObjectives.EnsureInventorySlot(bot)
 	if bot == nil then
 		return false
 	end
 	local Item = require(GetScriptDirectory() .. "/lib/systems/item")
-	if Item.GetEmptyNonBackpackInventoryAmount(bot) > 0 then
-		return true
-	end
-	local keep = {
-		item_aegis = true,
-		item_rapier = true,
-		item_gem = true,
-		item_cheese = true,
-		item_refresher_shard = true,
-		item_tpscroll = true,
-		item_ward_observer = true,
-		item_ward_sentry = true,
-		item_ward_dispenser = true,
-		item_smoke_of_deceit = true,
-		item_grisgris = true,
-		-- Cast from a main slot only. Game 032, 11:38-11:51: Grimstroke's lotus "room" check parked
-		-- his Dust (the cheapest item) in the backpack, and Mirana's ult went undusted.
-		item_dust = true,
-		item_roshans_banner = true,
-		item_blood_grenade = true,
-	}
-	local pack = nil
-	for slot = 6, 8 do
-		if bot:GetItemInSlot(slot) == nil then
-			pack = slot
-			break
-		end
-	end
-	if pack == nil then
-		return false
-	end
-	local best, bestCost = nil, 999999
-	for slot = 0, 5 do
-		local item = bot:GetItemInSlot(slot)
-		if item ~= nil and not item:IsNull() then
-			local name = item:GetName()
-			if not keep[name] and not string.find(name, "token", 1, true) then
-				local cost = GetItemCost(name) or 0
-				if cost < bestCost then
-					bestCost = cost
-					best = slot
-				end
-			end
-		end
-	end
-	if best == nil then
-		return false
-	end
-	bot:ActionImmediate_SwapItems(best, pack)
-	return true
+	return Item.GetEmptyNonBackpackInventoryAmount(bot) > 0
 end
 
 local function UtilsPos(bot)
@@ -1372,8 +1323,9 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 			elseif not mainRoom then
 				failWhy = "room"
 				-- Full main inventory (user call): only a bot that needs it (under 50% HP, above the 28%
-				-- floor, or under 35% mana: game 036, Slark near empty) makes room (cheapest main item to
-				-- the backpack) and takes the trip; otherwise the lotus is skipped and nothing is moved.
+				-- floor, or under 35% mana: game 036, Slark near empty) asks for room; otherwise the lotus is
+				-- skipped and nothing is moved. A full main row can't be emptied by the bot (#218), so the
+				-- make-room line says ok=false then and the trip stays skipped.
 				if loc ~= nil and dist <= maxWalk and hp >= 0.28 and needy then
 					local okR, made = pcall(MapObjectives.EnsureInventorySlot, bot)
 					local logNow = DotaTime() >= (bot._lotusRoomLogAt or -999)

@@ -4622,20 +4622,6 @@ Usage.ConsiderItemDesire["item_grisgris"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 
-local GRISGRIS_KEEP = {
-	item_grisgris = true,
-	item_aegis = true,
-	item_rapier = true,
-	item_gem = true,
-	item_cheese = true,
-	item_refresher_shard = true,
-	item_tpscroll = true,
-	item_ward_observer = true,
-	item_ward_sentry = true,
-	item_ward_dispenser = true,
-	item_smoke_of_deceit = true,
-}
-
 local function FindGrisGrisSlot()
 	for slot = 0, 16 do
 		local item = bot:GetItemInSlot(slot)
@@ -4666,57 +4652,6 @@ end
 
 local function BackpackIsPacked()
 	return Fu.Item.GetEmptyBackpackSlot(bot) < 0
-end
-
--- Sell cheapest non-critical item in slots 0-8 so we can shuffle Gris-Gris into a main slot.
-local function SellCheapestJunkForGrisGris()
-	local bestItem = nil
-	local bestCost = 999999
-	for slot = 0, 8 do
-		local item = bot:GetItemInSlot(slot)
-		if item ~= nil and not item:IsNull() then
-			local name = item:GetName()
-			if not GRISGRIS_KEEP[name] and not string.find(name, "token") then
-				local cost = GetItemCost(name) or 0
-				if cost < bestCost then
-					bestCost = cost
-					bestItem = item
-				end
-			end
-		end
-	end
-	if bestItem == nil then
-		return false
-	end
-	bot:ActionImmediate_SellItem(bestItem)
-	return true
-end
-
-local function FreeMainSlotForGrisGris()
-	local pack = Fu.Item.GetEmptyBackpackSlot(bot)
-	if pack < 0 then
-		if not SellCheapestJunkForGrisGris() then
-			return -1
-		end
-		pack = Fu.Item.GetEmptyBackpackSlot(bot)
-		if pack < 0 then
-			-- Sold a main-slot item; find the empty main slot.
-			for main = 0, 5 do
-				if bot:GetItemInSlot(main) == nil then
-					return main
-				end
-			end
-			return -1
-		end
-	end
-	for main = 0, 5 do
-		local item = bot:GetItemInSlot(main)
-		if item ~= nil and item:GetName() ~= "item_grisgris" then
-			bot:ActionImmediate_SwapItems(main, pack)
-			return main
-		end
-	end
-	return -1
 end
 
 local function TeamUnderPush()
@@ -4759,17 +4694,9 @@ end
 local function DoConsumeGrisGris(gris, slot, reason)
 	bot._grisGrisConsumeAt = DotaTime()
 	LogGrisGrisConsume(reason)
-	-- Move into a main slot when possible; consume orders from slot 16 are unreliable.
-	if slot == 16 or slot >= 6 then
-		local freed = FreeMainSlotForGrisGris()
-		if freed >= 0 then
-			local cur = FindGrisGrisSlot()
-			if cur == 16 or cur >= 6 then
-				bot:ActionImmediate_SwapItems(cur, freed)
-			end
-			slot, gris = FindGrisGrisSlot()
-		end
-	end
+	-- Consumed from the slot it is in. It used to be swapped into a main slot first, after selling a cheap item to
+	-- make room; bot swaps never take effect (#218 probe, game 236: every main/backpack swap result=noop) and
+	-- Gris-Gris can't be dropped (7.42 items.txt ItemDroppable 0), so there is no other way to move it.
 	if gris == nil then
 		return false
 	end
@@ -14549,21 +14476,8 @@ function ItemUsageThink()
 			end
 		end
 	end
-	for backpackSlot = 6, 8 do
-		local backpackItem = bot:GetItemInSlot(backpackSlot)
-		if backpackItem ~= nil then
-			local itemName = backpackItem:GetName()
-			if itemName == "item_famango" or itemName == "item_great_famango" or itemName == "item_greater_famango" then
-				for mainSlot = 0, 5 do
-					if bot:GetItemInSlot(mainSlot) == nil then
-						bot:ActionImmediate_SwapItems(backpackSlot, mainSlot)
-						break
-					end
-				end
-				break
-			end
-		end
-	end
+	-- A Healing Lotus in the backpack with a main slot free used to be swapped up here every think; bot swaps never
+	-- take effect (#218). It is now put down and picked up into the free slot (Item.BackpackMoveDue, team roam).
 	_perfDone()
 end
 function AbilityUsageThink()

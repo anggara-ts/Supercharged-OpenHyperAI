@@ -1967,7 +1967,6 @@ local ROSHAN_DROP_WAIT = 3
 -- in Largo's bag two seconds later (`[SHy-COURIER] t=2401 largo arrived glimmer_cape`): an item neither on the
 -- ground nor in the bag for a moment was counted as lost. It has to stay missing this long first.
 local ROSHAN_MISSING_GRACE = 3
-local ROSH_SLOT_FREE_SECONDS = 10
 -- Above Valve's item mode: it bid 1.00 at every Roshan drop in the logs (`[SHy-FLIP] ... item:1.00@` at the drop
 -- second, games 036, 040, 051, 070) and took the Aegis for whoever stood closest: game 051, 62:37, Medusa put her
 -- Scepter down for it and Keeper of the Light (item mode 1.00) took it the next second; game 069, 41:20, Vengeful
@@ -2507,7 +2506,6 @@ function Item.TryPickupRoshanDrop(bot)
 	end
 	if best == nil or bestDist > RoshanDropRange(best.item:GetName()) then
 		-- Nothing left to claim: fetch what was dropped to make room.
-		bot._roshSlotFreeUntil = nil
 		local back = RoshanReturnTarget(bot)
 		if back == nil then
 			if bot._roshReturn ~= nil then
@@ -2628,7 +2626,6 @@ function Item.TryPickupRoshanDrop(bot)
 						string.format(" slot=%d why=still-held", asideSlot)
 					)
 					RoshanRemember(bot, asideItem, { forAegis = true })
-					bot._roshSlotFreeUntil = DotaTime() + ROSH_SLOT_FREE_SECONDS
 					return true
 				end
 			end
@@ -2665,7 +2662,6 @@ function Item.TryPickupRoshanDrop(bot)
 					bot._roshKeep[refillName] = DotaTime() + ROSH_KEEP_SECONDS
 				end
 				RoshanRemember(bot, refill, { forAegis = entry.forAegis, refillOf = entry.name })
-				bot._roshSlotFreeUntil = DotaTime() + ROSH_SLOT_FREE_SECONDS
 				return true
 			end
 		end
@@ -2711,9 +2707,6 @@ function Item.TryPickupRoshanDrop(bot)
 			bot._roshAside = { name = item:GetName(), at = DotaTime() }
 		end
 		RoshanRemember(bot, item, { forAegis = kind == "aegis" })
-		-- No backpack item is swapped into the freed slot meanwhile (global_overrides.lua ActionImmediate_SwapItems;
-		-- game 083, 39:52: Largo swapped a Healing Lotus into it and dropped four items for one Aegis).
-		bot._roshSlotFreeUntil = DotaTime() + ROSH_SLOT_FREE_SECONDS
 		return true
 	end
 	if bestDist > 120 then
