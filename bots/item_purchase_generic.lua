@@ -133,7 +133,7 @@ local wasPreGame = false
 local unusedTime = -999
 local unusedCount = 0
 local unusedFlag = false
-local now, botLevel, gold, netWorth, activeMode, courierValue, stashValue, fountainDistance
+local now, botLevel, gold, netWorth, courierValue, stashValue, fountainDistance
 local function CountItem(unit, itemName)
 	local count = 0
 	for slot = 0, 14 do
@@ -1501,7 +1501,6 @@ function ItemPurchaseThink()
 	botLevel = bot:GetLevel()
 	gold = bot:GetGold()
 	netWorth = bot:GetNetWorth()
-	activeMode = bot:GetActiveMode()
 	courierValue = bot:GetCourierValue()
 	stashValue = bot:GetStashValue()
 	fountainDistance = bot:DistanceFromFountain()
