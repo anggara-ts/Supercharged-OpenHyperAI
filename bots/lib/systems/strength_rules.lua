@@ -128,8 +128,8 @@ function StrengthRules.Decide(i)
 		return false, why, nwPct, lvlLead, lateWhy
 	end
 	-- Our core ultimates: at least half of the learned ones ready (passives count as ready). The enemy's are unknown.
-	local total = i.ultsTotal or 0
-	if total > 0 and (i.ultsReady or 0) * 2 < total then
+	-- Waived with 3+ of them dead for a while or an overwhelming lead (StrengthRules.UltsGate, #405 game 242).
+	if not StrengthRules.UltsGate(i, nwPct, lvlLead) then
 		return false, "ults", nwPct, lvlLead
 	end
 	return true, lead, nwPct, lvlLead
@@ -166,6 +166,85 @@ function StrengthRules.LateEven(i, nwPct, lvlLead)
 		return false, "late-behind-lvl"
 	end
 	return true, "late-even"
+end
+
+-- The ults gate's waiver (#405, game 242: Dire won 70-7 at 48:22). From 20:00 Dire skipped the push 43 times on
+-- `strength-skip why=ults` (about 458 s), with nwLead 0.46-0.92 and lvlLead 3.2-7.2, once at `alive=5/0` (t=1739,
+-- ults=0/3). A team that far ahead, or with most of the enemy dead, does not wait for its ultimates. Waived on
+--   lead: nwPct >= ultsWaiveNwPct and lvlLead >= ultsWaiveLvlLead (both times the scale, StrengthRules.SetScale), or
+--   dead: ultsWaiveDead or more of them dead and not back within ultsWaiveRespawnSoon s (StrengthRules.DeadLong).
+-- The dead count leaves out the ones about to respawn (game 215 t=4950: `alive=5/1`, three of the four dead back
+-- within 2-5 s). Defaults picked from game 242, not game data; the maintainer may change them. i = the Decide inputs
+-- plus theirSize (their team's players) and respawnSoon (their dead back within ultsWaiveRespawnSoon s,
+-- KillWindow.RespawningWithin).
+D.ultsWaiveNwPct = 0.4
+D.ultsWaiveLvlLead = 3
+D.ultsWaiveDead = 3
+D.ultsWaiveRespawnSoon = 10
+-- Their heroes that stay dead for a while: their team size minus the alive and those back soon (never under 0).
+function StrengthRules.DeadLong(i)
+	local size = i.theirSize or 5
+	return math.max(0, size - (i.aliveThem or size) - (i.respawnSoon or 0))
+end
+-- Returns waive, why ("lead" or "dead"; nil when not waived).
+function StrengthRules.UltsWaive(i, nwPct, lvlLead)
+	if nwPct ~= nil and nwPct >= D.ultsWaiveNwPct * scale and (lvlLead or 0) >= D.ultsWaiveLvlLead * scale then
+		return true, "lead"
+	end
+	if StrengthRules.DeadLong(i) >= D.ultsWaiveDead then
+		return true, "dead"
+	end
+	return false, nil
+end
+-- The ults gate of StrengthRules.Decide. Returns pass, why ("no-ults": no core has a learned ultimate, "ready",
+-- "waived" or "short"), and the UltsWaive why when waived.
+function StrengthRules.UltsGate(i, nwPct, lvlLead)
+	local total = i.ultsTotal or 0
+	if total <= 0 then
+		return true, "no-ults"
+	end
+	if (i.ultsReady or 0) * 2 >= total then
+		return true, "ready"
+	end
+	local waive, waiveWhy = StrengthRules.UltsWaive(i, nwPct, lvlLead)
+	if waive then
+		return true, "waived", waiveWhy
+	end
+	return false, "short"
+end
+-- The end of the strength-push start line: ultsWaived=yes|no waive=lead|dead|- deadLong=N. kind: the window's kind (a
+-- late-even window never reaches the gate: no).
+function StrengthRules.UltsWaiveField(i, nwPct, lvlLead, kind)
+	local _, gate, waiveWhy = StrengthRules.UltsGate(i, nwPct, lvlLead)
+	local waived = kind ~= "late-even" and gate == "waived"
+	return string.format(
+		"ultsWaived=%s waive=%s deadLong=%d",
+		waived and "yes" or "no",
+		waived and tostring(waiveWhy) or "-",
+		StrengthRules.DeadLong(i)
+	)
+end
+
+-- The close-out (#405, game 242 t=1796): the strength push would go now because the game is won (StrengthRules.Decide
+-- passes and the UltsWaive arms hold, whether or not our ultimates are ready). For the walk home after a push window
+-- (#87, PushRules.WindowEndWithdraw why=deep-base, and StrengthRules.WindowEndHold there): at t=1796 `advantage-end
+-- why=respawn` walked four Dire bots out of Radiant's base at `alive=4/2` with nwLead 0.78 and lvlLead 4.4. The game 213
+-- case that walk was made for (t=1723: a lead window at nwLead 0.33, lvlLead 1.4, alive=5/4, four died) is no close-out,
+-- and neither are game 215 t=4424 / t=4950 (no lead; three of the four dead back within 5 s). i = the UltsWaive inputs.
+-- Returns go, why ("lead" or "dead" when go; else the Decide skip reason, "late-even" or "no-waive").
+function StrengthRules.CloseOut(i)
+	local ok, why, nwPct, lvlLead = StrengthRules.Decide(i)
+	if not ok then
+		return false, why
+	end
+	if why == "late-even" then
+		return false, "late-even"
+	end
+	local waive, waiveWhy = StrengthRules.UltsWaive(i, nwPct, lvlLead)
+	if not waive then
+		return false, "no-waive"
+	end
+	return true, waiveWhy
 end
 
 -- The lane to push. lanes = list of { lane=, tier= (1-3 tower, 4 barracks / T4 / Ancient), hp= (target HP ratio),

@@ -25,6 +25,8 @@ local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
+-- Their dead back within StrengthRules ultsWaiveRespawnSoon (the ults waiver, #405).
+local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -268,6 +270,9 @@ local function ReadInputs(state, team, bot, now)
 	return {
 		now = now,
 		teamSize = #(GetTeamPlayers(team) or {}),
+		-- The ults waiver's dead count (StrengthRules.DeadLong, #405): their team size and their dead back soon.
+		theirSize = #(GetTeamPlayers(GetOpposingTeam()) or {}),
+		respawnSoon = KillWindow.RespawningWithin(Rules.DEFAULTS.ultsWaiveRespawnSoon),
 		ultsReadyAll = ultsReadyAll,
 		ultsTotalAll = ultsTotalAll,
 		laning = Fu.IsInLaningPhase(),
@@ -411,12 +416,13 @@ local function LogCompare(state, team, now, why, i)
 	else
 		print(
 			string.format(
-				"[SHy-PUSH] t=%.0f %s strength-skip why=%s %s rosh=%s",
+				"[SHy-PUSH] t=%.0f %s strength-skip why=%s %s rosh=%s deadLong=%d",
 				now,
 				TeamName(team),
 				tostring(why),
 				Fields(i, nwPct, lvlLead),
-				tostring(state.lastRoshWhy or "-")
+				tostring(state.lastRoshWhy or "-"),
+				Rules.DeadLong(i)
 			)
 		)
 	end
@@ -504,9 +510,10 @@ local function TickTeam(bot)
 	state.arrivedAt = nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil
+	-- Ends with ultsWaived=yes|no waive=lead|dead|- deadLong=N (StrengthRules.UltsWaiveField, #405 game 242).
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-push why=%s lead=%s %s lane=%d target=%s tier=%d targetHp=%.2f allyDist=%.0f after=%s rosh=%s targetSeen=%s",
+			"[SHy-PUSH] t=%.0f %s strength-push why=%s lead=%s %s lane=%d target=%s tier=%d targetHp=%.2f allyDist=%.0f after=%s rosh=%s targetSeen=%s %s",
 			now,
 			TeamName(team),
 			state.kind,
@@ -519,7 +526,8 @@ local function TickTeam(bot)
 			pick.allyDist,
 			afterAegis and "aegis" or "-",
 			tostring(state.lastRoshWhy or "-"),
-			tostring(pick.seen)
+			tostring(pick.seen),
+			Rules.UltsWaiveField(i, nwPct, lvlLead, state.kind)
 		)
 	)
 	return state
