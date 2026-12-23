@@ -818,6 +818,8 @@ local function EnemyHalfWithdrawWhy()
 				or windowEnd.why == "allies"
 				or windowEnd.why == "join"
 				or windowEnd.why == "window"
+				-- The strength push's close-out runs (PushRules.WindowEndWithdraw closeOut, #405 / #87).
+				or windowEnd.why == "strength-go"
 			)
 		then
 			bot._farmWithdrawTo, bot._farmWithdrawWhy = nil, nil
