@@ -692,12 +692,12 @@ end
 -- came), and a bot without a neutral item says so every 2 min (until 30:00). No bundle line at all means the bundles
 -- are not in GetDroppedItemList.
 -- Game 242 (#116): the watcher feeds the bot's Madstone estimate (bots/lib/systems/madstone.lua), so it runs all game
--- (tier 3 opens at 30:00, tier 4 at 50:00). A bundle this bot took (MadstoneRules.TakenBySelf) counts for the camp
--- nearest it (madstone-est why=bundle). A bundle can leave the list for a scan and come back (one at -3842,4767 left
--- it three times in 20 s and was counted own=3): a bundle at a spot already seen keeps its first sighting until its
--- die_time is over, and coming back prints madstone-bundle back and takes its count back (taken / own and the
--- estimate). After the scan the estimate reads the neutral slot (Madstone.OnScan), so a craft is settled after the
--- bundle that paid for it.
+-- (tier 3 opens at 30:00, tier 4 at 50:00). A bundle this bot took (MadstoneRules.TakenBySelf: nearest, and close
+-- enough) counts for the camp nearest it (madstone-est why=bundle), and own= counts the same bundles. A bundle can
+-- leave the list for a scan and come back (one at -3842,4767 left it three times in 20 s and was counted own=3): a
+-- bundle at a spot already seen keeps its first sighting until its die_time is over, and coming back prints
+-- madstone-bundle back and takes its count back (taken / own and the estimate). After the scan the estimate reads the
+-- neutral slot (Madstone.OnScan), so a craft is settled after the bundle that paid for it.
 -- Games 063-067: no bundle came near any bot before 10:56 (one at 3:41 in game 064, a camp killed from the lane),
 -- because farm mode stays off while the laning phase lasts (mode_laning_generic.lua, up to 10:00). Who took each
 -- bundle was still unknown (every bot near it printed fate=taken), so the gone line names the hero nearest the
@@ -811,7 +811,9 @@ local function LogMadstone(neutralName)
 				local fate = MadstoneRules.BundleFate(age, dieTime)
 				entry.fate = fate
 				stats[fate] = stats[fate] + 1
-				if fate == "taken" and entry.bySelf then
+				-- own= counts what the estimate counts: this bot nearest, close enough to have taken it.
+				local mine = MadstoneRules.TakenBySelf(fate, entry.bySelf, entry.byDist)
+				if mine then
 					stats.own = stats.own + 1
 					stats.lastOwnAt = now
 					entry.own = true
@@ -830,7 +832,7 @@ local function LogMadstone(neutralName)
 						stats.own
 					)
 				)
-				if MadstoneRules.TakenBySelf(fate, entry.bySelf, entry.byDist) then
+				if mine then
 					entry.credit = Madstone.OnBundle(bot, entry.x, entry.y)
 					entry.creditAt = now
 				end

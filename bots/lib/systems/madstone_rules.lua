@@ -58,8 +58,8 @@ end
 -- item_madstone_bundle; the watcher in item_purchase_generic.lua sees it leave the dropped-item list and names the
 -- hero nearest it on its last scan (1 s apart).
 --
--- A bundle's camp is the camp nearest the bundle within BUNDLE_CAMP_RADIUS (else the camp type is unknown and the gain is
--- DEFAULT_GAIN). Game 242: bundles lay 53-589 from their camp; the two nearest camps on the map are 1292 apart, so a
+-- A bundle's camp is the camp nearest the bundle within BUNDLE_CAMP_RADIUS (else the camp type is unknown and the gain
+-- is DEFAULT_GAIN). Game 242: bundles lay 53-589 from their camp; the two nearest camps on the map are 1292 apart, so a
 -- bundle within 650 of a camp is nearer to it than to any other camp.
 MadstoneRules.BUNDLE_CAMP_RADIUS = 650
 -- A bundle that went counts as taken by the bot only when the bot was the nearest hero, within BUNDLE_TAKE_DIST, on the

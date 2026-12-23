@@ -368,6 +368,7 @@ T.test("neutral items: the bundle watcher feeds the Madstone estimate, once per 
 	end)
 	T.eq(#lines("why=bundle camp=none"), 2, "the far bundle is not counted")
 	T.eq(bot._madstone.est, 2, "still 2")
+	T.eq(bot._madstoneStats.own, 1, "own does not count it either")
 	-- The engine hands out a tier 1 item: the scan takes its cost off.
 	bot._items[16] = Stub.newAbility("item_kobold_cup", bot)
 	think(17, 18, function()
