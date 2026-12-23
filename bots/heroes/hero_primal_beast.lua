@@ -427,8 +427,9 @@ function X.LogOnslaughtRetreat(chargeTime, chasers)
 		)
 	)
 end
+-- A unit's name for the log lines; also a tower (Fu.IsValid is false for every building).
 function X.UnitLabel(unit)
-	if not Fu.IsValid(unit) then
+	if unit == nil or unit:IsNull() then
 		return "-"
 	end
 	local name = unit:GetUnitName() or "-"
@@ -465,7 +466,14 @@ function X.OnslaughtGlyphCheck(why, target, castLoc, chargeTime)
 	local enemyTeam = GetOpposingTeam()
 	for _, id in ipairs(ENEMY_TOWER_IDS) do
 		local tower = GetTower(enemyTeam, id)
-		if Fu.IsValidBuilding(tower) and tower:IsAlive() and GetUnitToUnitDistance(bot, tower) <= len + 1200 then
+		-- Not Fu.IsValidBuilding: it also asks CanBeSeen and not IsInvulnerable, and a Glyphed tower out of sight
+		-- must still count through the walk-out's hold below.
+		if
+			tower ~= nil
+			and not tower:IsNull()
+			and tower:IsAlive()
+			and GetUnitToUnitDistance(bot, tower) <= len + 1200
+		then
 			-- The walk-out's own hold counts while its Glyph time runs: HasModifier can flicker on lost sight (game 108).
 			local glyphed = tower:HasModifier("modifier_fountain_glyph")
 				or type(hold) == "table" and hold.tower == tower and (hold.untilAt or 0) > now
