@@ -445,10 +445,6 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
-	-- The close-out (StrengthRules.CloseOutRead, #405 / #87): read at factor 1, before a running window's end factor.
-	-- StrengthPush.CloseOutGo gives it to push.lua's walk home while a window runs.
-	local closeGo, closeWhy = Rules.CloseOutRead(i)
-	state.closeOut = { go = closeGo, why = closeWhy, at = now }
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
@@ -483,10 +479,17 @@ local function TickTeam(bot)
 		else
 			LogCompare(state, team, now, nil, i)
 		end
+		-- The close-out (StrengthRules.CloseOutRead, #405 / #87) while the window runs, at its end factor (the window's
+		-- own keep-going read; the ults waiver's lead and dead counts are not scaled). StrengthPush.CloseOutGo gives it
+		-- to push.lua's walk home (none once the window ended above).
+		state.closeOut = Rules.CloseOutState(i, now)
 		return state
 	end
 	local ok, why, nwPct, lvlLead, lateWhy = Rules.Decide(i)
 	i.lateWhy = lateWhy
+	-- The close-out at factor 1 (StrengthRules.CloseOutRead, #405 / #87): the window-end hold below reads it.
+	state.closeOut = Rules.CloseOutState(i, now)
+	local closeGo, closeWhy = state.closeOut.go, state.closeOut.why
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
 	local afterAegis = ok and i.aegis and state.roshanFirstAt ~= nil
 	state.roshanFirstOn = false

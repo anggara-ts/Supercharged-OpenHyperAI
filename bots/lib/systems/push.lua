@@ -1384,6 +1384,49 @@ function Push.StrengthCloseOut()
 	end
 	return go == true, why
 end
+-- The lane-front gate's exemption (FinishTower, PushRules.FinishLaneFrontRefuses; #87 item 149, game 242 t=791-796:
+-- `finish-tower-check why=lane-front front=2728-2908` on Radiant's mid T1 at 393 HP, ratio 0.22, from bots 1083-1154
+-- away, the same second as `finish-tower why=low-in-reach`). For a tower FINISH_LANE_FRONT_RANGE or more from this
+-- lane's front: lowInReach (PushRules.LowInReach, and our 5s damage at it beats its HP, as Push.FinishExemptArm's)
+-- and sameLane (this lane is the tower's, Push.LowInReachLane). Line (per bot and lane, 15s): [SHy-PUSH]
+-- finish-lane-front-exempt hp= ratio= dist= front= lane=.
+function Push.FinishFrontLowInReach(bot, tower, lane, frontDist)
+	if (frontDist or 0) < PushRules.FINISH_LANE_FRONT_RANGE then
+		return false, false
+	end
+	local towerRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
+	local botDist = GetUnitToUnitDistance(bot, tower)
+	if towerRatio >= PushRules.LOW_IN_REACH_HP or botDist > PushRules.LOW_IN_REACH_RANGE then
+		return false, false
+	end
+	local frontAllies, frontDamage5s = Push.TowerHitters(tower)
+	local lowInReach = PushRules.LowInReach({
+		attackable = Fu.CanBeAttacked(tower) and not Push.HasBackdoorProtect(tower),
+		hpRatio = towerRatio,
+		distance = botDist,
+		enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {}),
+		alliesNear = frontAllies,
+	}) and (frontDamage5s or 0) >= tower:GetHealth()
+	local sameLane = lowInReach and Push.LowInReachLane(bot, tower) == lane
+	if sameLane and DotaTime() >= ((bot._finishFrontExemptAt or {})[lane] or -999) then
+		bot._finishFrontExemptAt = bot._finishFrontExemptAt or {}
+		bot._finishFrontExemptAt[lane] = DotaTime() + 15
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s finish-lane-front-exempt hp=%d ratio=%.2f dist=%d front=%d lane=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tower:GetHealth(),
+				towerRatio,
+				math.floor(botDist),
+				math.floor(frontDist),
+				tostring(lane)
+			)
+		)
+	end
+	return lowInReach == true, sameLane == true
+end
 -- The advantage window's lane (#12, game 087 27:32-28:26: the Aegis window went lane 3, then 1 at 1669, then mid from
 -- 1684, about 30 of its 54s spent walking; the human had pinged mid at 1658-1660). teamPushLane is worked out again
 -- every 0.1s (Push.WhichLaneToPush, from where the bots stand), so it hopped as they walked. Now the first pick in a
@@ -3241,58 +3284,18 @@ function Push.GetPushDesireHelper(bot, lane)
 			return false
 		end
 		local frontDist = getLocationToLocationDistance(GetLaneFrontLocation(team, lane, 0), tower:GetLocation())
+		-- A low tower in reach on this lane is not refused for the lane front (Push.FinishFrontLowInReach and
+		-- PushRules.FinishLaneFrontRefuses, #87 item 149, game 242 t=791-796); its hold may then be finished alone.
+		local lowInReach, sameLane = Push.FinishFrontLowInReach(bot, tower, lane, frontDist)
 		-- A save Glyph kills our wave at the tower and the lane front jumps back (game 073 t=1492-1496: front=6392, all
 		-- five walked 5000-6500 away from Dire's top T2 at 655 HP). While the tower has the Glyph and no backdoor
 		-- protection, the group at it still counts (the hold waits the Glyph out).
 		local glyphOnly = tower:HasModifier("modifier_fountain_glyph") and not Push.HasBackdoorOnly(tower)
-		-- A low tower in reach on this lane is not refused for the lane front (PushRules.FinishLaneFrontRefuses, #87 item
-		-- 149, game 242 t=791-796); its hold may then be finished alone (lowInReach, as Push.FinishExemptArm's).
-		local lowInReach, sameLane = false, false
-		if frontDist >= PushRules.FINISH_LANE_FRONT_RANGE and not glyphOnly then
-			local towerRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
-			local botDist = GetUnitToUnitDistance(bot, tower)
-			if towerRatio < PushRules.LOW_IN_REACH_HP and botDist <= PushRules.LOW_IN_REACH_RANGE then
-				-- As Push.FinishExemptArm's: our 5s damage at it beats its HP (the hold drops "slow" otherwise).
-				local frontAllies, frontDamage5s = Push.TowerHitters(tower)
-				lowInReach = PushRules.LowInReach({
-					attackable = Fu.CanBeAttacked(tower) and not Push.HasBackdoorProtect(tower),
-					hpRatio = towerRatio,
-					distance = botDist,
-					enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {}),
-					alliesNear = frontAllies,
-				}) and (frontDamage5s or 0) >= tower:GetHealth()
-				sameLane = lowInReach and Push.LowInReachLane(bot, tower) == lane
-			end
-			-- Line (per bot and lane, 15s): [SHy-PUSH] finish-lane-front-exempt hp= ratio= dist= front= lane=.
-			if sameLane and DotaTime() >= ((bot._finishFrontExemptAt or {})[lane] or -999) then
-				bot._finishFrontExemptAt = bot._finishFrontExemptAt or {}
-				bot._finishFrontExemptAt[lane] = DotaTime() + 15
-				pcall(
-					print,
-					string.format(
-						"[SHy-PUSH] t=%.0f %s finish-lane-front-exempt hp=%d ratio=%.2f dist=%d front=%d lane=%s",
-						DotaTime(),
-						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-						tower:GetHealth(),
-						towerRatio,
-						math.floor(botDist),
-						math.floor(frontDist),
-						tostring(lane)
-					)
-				)
-			end
-		end
-		if
-			PushRules.FinishLaneFrontRefuses({
-				frontDist = frontDist,
-				glyphOnly = glyphOnly,
-				lowInReach = lowInReach,
-				sameLane = sameLane,
-			})
-		then
+		if frontDist >= 2500 and not glyphOnly then
 			if
 				tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < 0.5
 				and DotaTime() >= ((bot._finishTowerCheckAt or {})[lane] or -999)
+				and not sameLane
 			then
 				bot._finishTowerCheckAt = bot._finishTowerCheckAt or {}
 				bot._finishTowerCheckAt[lane] = DotaTime() + 15
@@ -3308,7 +3311,16 @@ function Push.GetPushDesireHelper(bot, lane)
 					)
 				)
 			end
-			return false
+			if
+				PushRules.FinishLaneFrontRefuses({
+					frontDist = frontDist,
+					glyphOnly = glyphOnly,
+					lowInReach = lowInReach,
+					sameLane = sameLane,
+				})
+			then
+				return false
+			end
 		end
 		do
 			local towerAllies, damage5s, hitting = Push.TowerHitters(tower)

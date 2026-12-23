@@ -332,7 +332,8 @@ end
 -- push 25 s after `advantage-end` on `strength-skip why=window-end` at nwLead 0.88, and walked four bots out of
 -- Radiant's base on `window-end-withdraw why=deep-base` at alive=4/2, nwLead 0.78, lvlLead 4.4). StrengthRules.CloseOut
 -- is PR #558's rule (the game is won: the push's checks pass and an overwhelming lead or 3+ enemies dead for a while
--- waive the ultimates); this branch works with and without it. i: the tick's inputs at factor 1. Returns go, why
+-- waive the ultimates); this branch works with and without it. i: the tick's inputs (at factor 1 between windows, at
+-- the end factor while one runs). Returns go, why
 -- ("lead" or "dead" when go; "no-rule" without #558; else CloseOut's own why).
 function StrengthRules.CloseOutRead(i)
 	if type(StrengthRules.CloseOut) ~= "function" then
@@ -340,6 +341,11 @@ function StrengthRules.CloseOutRead(i)
 	end
 	local go, why = StrengthRules.CloseOut(i)
 	return go == true, why
+end
+-- The read as strength_push.lua's team state keeps it: { go =, why =, at = now }.
+function StrengthRules.CloseOutState(i, now)
+	local go, why = StrengthRules.CloseOutRead(i)
+	return { go = go, why = why, at = now }
 end
 -- How long a close-out read stands for push.lua (Push.StrengthCloseOut): two strength ticks (TICK_SECONDS 2.5).
 StrengthRules.CLOSE_OUT_FRESH = 5
