@@ -121,4 +121,14 @@ function Rules.AncientBuyback(heroesAtAncient, remaining)
 	return (heroesAtAncient or 0) >= 1 and (remaining or 0) > Rules.BUYBACK_MIN_LEFT
 end
 
+-- No buyback while the hero reincarnates (the Aegis, or Wraith King's Reincarnation ready when he fell): the gold
+-- would buy nothing. The v0.14 game, 44:26-44:29: Wraith King (Reincarnation level 3 since 43:20) bought back 2 s
+-- after he fell (`buyback why=enemies-at-base remaining=65`), and the enemy log read him up again 3 s after the fall;
+-- whether that was the Reincarnation or the buyback is unverified (no death line for him). delay: the reincarnation
+-- delay read while he was alive (nil: none ready); the delays are KillWindowRules' (game data). Returns true to wait.
+Rules.REINCARNATE_MARGIN = 0.5
+function Rules.Reincarnating(delay, sinceDeath)
+	return delay ~= nil and (sinceDeath or 0) < delay + Rules.REINCARNATE_MARGIN
+end
+
 return Rules

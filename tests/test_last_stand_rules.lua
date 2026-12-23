@@ -147,3 +147,11 @@ T.test("last stand rules: the hold outbids attack mode and stays under the retre
 	T.ok(Rules.HOLD_DESIRE > 0.96, "above Valve's attack 0.95 and team roam's 0.96")
 	T.ok(Rules.HOLD_DESIRE < 0.97, "below a human's danger ping (0.97) and the hard retreat (0.98)")
 end)
+
+T.test("last stand rules: no buyback while the hero reincarnates", function()
+	local Rules = rules()
+	T.ok(Rules.Reincarnating(3.0, 2), "Wraith King 2 s after he fell with Reincarnation ready: wait")
+	T.ok(not Rules.Reincarnating(3.0, 3.0 + Rules.REINCARNATE_MARGIN), "still dead after the delay: a real death")
+	T.ok(Rules.Reincarnating(5.0, 4), "the Aegis")
+	T.ok(not Rules.Reincarnating(nil, 0), "none ready: buy back at once")
+end)

@@ -1352,7 +1352,28 @@ function Usage.SetReplyHumanTime(chatEvent)
 end
 -- [SHy-BUYBACK]: every buyback with its reason, and a support's skipped one (once per 10s).
 -- Buyback helpers share one chunk local (the 200-local limit).
-local Buyback = { LastStand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules") }
+local Buyback = {
+	LastStand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules"),
+	KillWindowRules = require(GetScriptDirectory() .. "/lib/systems/kill_window_rules"),
+}
+-- While alive (once a second): the reincarnation delay a death now would have, nil when none is ready (#294).
+-- Own hero only: the Aegis in the inventory, or Wraith King's Reincarnation learned and off cooldown.
+function Buyback.NoteReincarnation()
+	if DotaTime() < (Buyback.reincarnationReadAt or -99) + 1 then
+		return
+	end
+	Buyback.reincarnationReadAt = DotaTime()
+	local delay = nil
+	if bot:FindItemSlot("item_aegis") >= 0 then
+		delay = Buyback.KillWindowRules.AEGIS_REINCARNATE
+	elseif bot:GetUnitName() == "npc_dota_hero_skeleton_king" then
+		local reincarnation = bot:GetAbilityByName("skeleton_king_reincarnation")
+		if reincarnation ~= nil and reincarnation:GetLevel() > 0 and reincarnation:GetCooldownTimeRemaining() <= 0 then
+			delay = Buyback.KillWindowRules.WK_REINCARNATE
+		end
+	end
+	Buyback.reincarnateDelay = delay
+end
 function Buyback.BuybackLog(what, why, ancientHp, remaining)
 	pcall(
 		print,
@@ -1584,9 +1605,14 @@ local function ConsiderBuyback()
 		end
 	end
 	if bot:IsAlive() then
+		Buyback.NoteReincarnation()
 		return
 	end
 	if not bot:HasBuyback() then
+		return
+	end
+	-- Reincarnating (the Aegis, or Wraith King's ultimate): a buyback would buy nothing (#294).
+	if Buyback.LastStand.Reincarnating(Buyback.reincarnateDelay, DotaTime() - deathTime) then
 		return
 	end
 	local ancient = GetAncient(GetTeam())
