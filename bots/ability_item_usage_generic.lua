@@ -34,6 +34,7 @@ local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_tim
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local MatchTrace = require(GetScriptDirectory() .. "/lib/systems/match_trace")
 local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
+local RelocateRules = require(GetScriptDirectory() .. "/lib/systems/relocate_rules")
 local ChargeTracker = require(GetScriptDirectory() .. "/lib/systems/charge_tracker")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local GlyphRules = require(GetScriptDirectory() .. "/lib/systems/glyph_rules")
@@ -2762,7 +2763,7 @@ Usage.ConsiderItemDesire["item_arcane_boots"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, allyHeroes[2], castType, castReason
 		end
 	end
-	if bot:GetMana() / bot:GetMaxMana() < 0.65 then
+	if Fu.GetMP(bot) < 0.65 then
 		castReason = "自己补蓝"
 		return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
 	end
@@ -2883,6 +2884,46 @@ Usage.ConsiderItemDesire["item_armlet"] = function(item)
 		return BOT_ACTION_DESIRE_NONE
 	end
 	return TurnOff("not-worth")
+end
+-- Sabatons of Mordiggian (item_berserkers_sabatons, 7.42: Phase Boots + Armlet + 2000; game data 2026-12-11): the same
+-- kind of toggle as the Armlet it is built from (Mordiggian's Oath: +40 damage, +30 Strength, +5 armor, phased
+-- movement, 45 HP/s drain, and the drain or switching off cannot kill), so the Armlet rule decides it (maintainer,
+-- game 204: Pudge builds it late). [SHy-ITEM] sabatons-toggle on every switch, at most once per 3s.
+Usage.ConsiderItemDesire["item_berserkers_sabatons"] = function(item)
+	local desire, target, kind = Usage.ConsiderItemDesire["item_armlet"](item)
+	if desire > 0 and DotaTime() >= (bot._sabatonsLogAt or -99) then
+		bot._sabatonsLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s sabatons-toggle to=%s why=%s hp=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				item:GetToggleState() and "off" or "on",
+				tostring(bot._armletWhy),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return desire, target, kind
+end
+-- Caduceus (7.42: Force Staff + Phylactery + 600; game data 2026-12-11): its active is Force Staff's Force (same "force"
+-- shared cooldown, 550 range, 850 on an enemy), and Empower Spell is passive, so the Force Staff rule decides it
+-- (maintainer, game 204: Abaddon upgrades the two into it). [SHy-ITEM] caduceus-force on each cast, at most once per 3s.
+Usage.ConsiderItemDesire["item_caduceus"] = function(item)
+	local desire, target, kind, reason = Usage.ConsiderItemDesire["item_force_staff"](item)
+	if desire > 0 and DotaTime() >= (bot._caduceusLogAt or -99) then
+		bot._caduceusLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s caduceus-force target=%s why=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				Fu.IsValid(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or tostring(target),
+				tostring(reason)
+			)
+		)
+	end
+	return desire, target, kind, reason
 end
 -- [SHy-DODGE] (#134): a defensive item used against an incoming spell (Blink, Eul's / Wind Waker, BKB, Lotus Orb,
 -- Linken's), and 1.5s later whether the target was hit by a hero anyway, so a game shows if the dodge was in time.
@@ -3835,7 +3876,7 @@ Usage.ConsiderItemDesire["item_cheese"] = function(item)
 	local missingHealth = bot:GetMaxHealth() - bot:GetHealth()
 	local hpRatio = bot:GetHealth() / bot:GetMaxHealth()
 	local missingMana = bot:GetMaxMana() - bot:GetMana()
-	local mpRatio = bot:GetMana() / bot:GetMaxMana()
+	local mpRatio = Fu.GetMP(bot)
 	if
 		missingHealth > 2500 and missingMana > 1500
 		or missingHealth > 2000 and missingHealth + missingMana > 3000
@@ -4369,6 +4410,11 @@ Usage.ConsiderItemDesire["item_diffusal_blade"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_enchanted_mango"] = function(item)
+	-- #410: a hero without a mana pool (Huskar: GetMaxMana() is 0) has 0 mana, under the 150 below on every think, and
+	-- ate each Mango at once for nothing.
+	if Fu.HasNoManaPool(bot) then
+		return BOT_ACTION_DESIRE_NONE
+	end
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -4956,33 +5002,26 @@ local function TeamUnderPush()
 	return maxDefend >= 0.55
 end
 
-local function AnnounceGrisGrisAllChat(reason)
-	local key = "say_consume_grisgris"
-	if reason and string.find(reason, "push") then
-		key = "say_consume_grisgris_push"
-	end
-	local chatLines = Localization.Get(key)
-	if (chatLines == nil or (type(chatLines) == "table" and #chatLines == 0)) and key ~= "say_consume_grisgris" then
-		chatLines = Localization.Get("say_consume_grisgris")
-	end
-	local msg = nil
-	if type(chatLines) == "table" and #chatLines > 0 then
-		msg = chatLines[RandomInt(1, #chatLines)]
-	elseif type(chatLines) == "string" then
-		msg = chatLines
-	else
-		msg = "Consuming Gris-Gris!"
-	end
-	-- true = all-chat
-	bot:ActionImmediate_Chat(msg, true)
-	MatchTrace.Item(bot, "item_grisgris", "announce", reason or "")
+-- Consuming Gris-Gris used to be said in all chat (a debug aid); now only the log line and the match trace.
+local function LogGrisGrisConsume(reason)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s grisgris-consume why=%s gold=%d",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(reason or "-"),
+			bot:GetGold()
+		)
+	)
+	MatchTrace.Item(bot, "item_grisgris", "consume", reason or "")
 end
 
 -- Right-click → Consume equivalent for bots is Action_UseAbility on the item handle.
 -- Gris-Gris is NOT sellable (ItemSellable=0); SellItem will not cash it out.
 local function DoConsumeGrisGris(gris, slot, reason)
 	bot._grisGrisConsumeAt = DotaTime()
-	AnnounceGrisGrisAllChat(reason)
+	LogGrisGrisConsume(reason)
 	-- Move into a main slot when possible; consume orders from slot 16 are unreliable.
 	if slot == 16 or slot >= 6 then
 		local freed = FreeMainSlotForGrisGris()
@@ -5398,7 +5437,7 @@ Usage.ConsiderItemDesire["item_guardian_greaves"] = function(item)
 		if ally ~= nil and ally:GetMaxMana() - ally:GetMana() > 400 then
 			manaLackingAllyCount = manaLackingAllyCount + 1
 		end
-		if manaLackingAllyCount >= 2 and bot:GetMana() / bot:GetMaxMana() < 0.2 then
+		if manaLackingAllyCount >= 2 and Fu.GetMP(bot) < 0.2 then
 			hEffectTarget = ally
 			castReason = "回蓝二队友:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
@@ -9379,7 +9418,7 @@ Usage.ConsiderItemDesire["item_soul_ring"] = function(item)
 	local hEffectTarget = bot
 	local castReason = nil
 	local activeMode = bot:GetActiveMode()
-	local mpRatio = bot:GetMana() / bot:GetMaxMana()
+	local mpRatio = Fu.GetMP(bot)
 	local hpRatio = bot:OriginalGetHealth() / bot:OriginalGetMaxHealth()
 	-- Techies uses it in his own script, only right before a Blast Off he cannot afford.
 	if botName == "npc_dota_hero_techies" then
@@ -10553,6 +10592,8 @@ Usage.ConsiderItemDesire["item_doubloon"] = function(item)
 			and bot:WasRecentlyDamagedByAnyHero(1.5)
 			and Fu.GetHP(bot) < 0.5
 			and Fu.GetMP(bot) > 0.75
+			-- #410: no mana pool, no mana to swap for health (Fu.GetMP reads 1 for such a hero).
+			and not Fu.HasNoManaPool(bot)
 			and doubloonNextSwap == "health"
 		then
 			doubloonNextSwap = "mana"
@@ -13978,6 +14019,9 @@ function Usage.ProbeHiddenItems()
 	)
 end
 function Usage.DumpBotApi()
+	-- [SHy-API] hull-radius: once per team after 0:05 (#348), the engine's radius per hull type. Called here, before
+	-- the Radiant-only dump gate, so both teams run it (it returns at once after its line).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/global_overrides").ProbeHullRadius)
 	if _G.OHA_API_DUMPED or GetTeam() ~= TEAM_RADIANT then
 		return
 	end
@@ -14266,6 +14310,46 @@ function Usage.WalkOutOfSnakes()
 	bot:Action_MoveToLocation(exit.loc)
 	return true
 end
+-- Io's Relocate save (#47, bots/heroes/hero_wisp.lua): the ally Io took to the fountain doesn't TP out or walk away
+-- from Io before the return; Io decides near the return whether it comes back (tether kept) or stays home (tether
+-- broken: the record is released). Io's cast writes TeamMemory "wispRelocate"; every bot runs in one Lua state.
+function Usage.HoldRelocatedAlly()
+	local rec = TeamMemory.Get(GetTeam(), "wispRelocate")
+	if rec == nil or rec.allyId ~= bot:GetPlayerID() or not bot:IsAlive() then
+		return false
+	end
+	local now = DotaTime()
+	local io = rec.io
+	local distIo = nil
+	if io ~= nil and not io:IsNull() and io:IsAlive() then
+		distIo = GetUnitToUnitDistance(bot, io)
+	end
+	local holdTp, moveBack = RelocateRules.AllyHold(rec, now, Fu.GetDistanceFromAllyFountain(bot), distIo)
+	if not holdTp then
+		return false
+	end
+	-- Renewed every think, so it ends by itself when Io lets the ally go or returns.
+	bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 0.5)
+	if moveBack and not bot:IsChanneling() then
+		-- A short cast hold keeps the mode Thinks (OhaCastGuard) from replacing the move.
+		bot._castHoldUntil = now + 0.3
+		bot:Action_MoveToLocation(io:GetLocation())
+	end
+	if now >= (bot._relocateHoldLogAt or -999) then
+		bot._relocateHoldLogAt = now + 3
+		print(
+			string.format(
+				"[SHy-WISP] t=%.0f %s relocate-ally-hold distIo=%d move=%s left=%.1f",
+				now,
+				botName,
+				distIo or -1,
+				tostring(moveBack),
+				rec.returnAt - now
+			)
+		)
+	end
+	return moveBack
+end
 function Usage.RunePickupLock()
 	return bot:IsAlive() and bot:GetActiveMode() == BOT_MODE_RUNE and DotaTime() - (bot._runePickupAt or -999) < 0.5
 end
@@ -14340,6 +14424,12 @@ function ItemUsageThink()
 		end
 	end
 	MatchTrace.Tick(bot)
+	-- The item swap probe (#218, off unless Customize.Swap_Probe): it owns this bot's slots while it runs.
+	local okProbe, probeOwns = pcall(require(GetScriptDirectory() .. "/lib/systems/swap_probe").Tick, bot)
+	if okProbe and probeOwns then
+		_perfDone()
+		return
+	end
 	pcall(MuteCloneChat)
 	pcall(TrackCyclone)
 	-- Ability charges for every bot (the API has no ability-charge read); before any gate below.
@@ -14428,6 +14518,7 @@ function ItemUsageThink()
 	if Usage.RunePickupLock() then
 		return
 	end
+	pcall(Usage.HoldRelocatedAlly)
 	-- A hero file's own hold (Puck's Phase Shift, #36): an item order would end the channel. Game 050: a hero hit
 	-- her within 1s of the cast in 12 of 24 probes, and item orders were the one thing not held.
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
@@ -14492,6 +14583,15 @@ function ItemUsageThink()
 	if okGlyph and leaving then
 		_perfDone()
 		return
+	end
+	-- #521 Deny our own low tower from any mode when near ([SHy-DENY], bots/lib/systems/tower_deny.lua); before the
+	-- last-hit step, which would put a creep before the tower. The frame of the attack order ends here.
+	do
+		local okDeny, denying = pcall(require(GetScriptDirectory() .. "/lib/systems/tower_deny").Tick, bot)
+		if okDeny and denying then
+			_perfDone()
+			return
+		end
 	end
 	PerfParts.Lap("last-hit")
 	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
