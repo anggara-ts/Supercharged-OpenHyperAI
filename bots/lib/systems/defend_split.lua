@@ -9,7 +9,7 @@
 --   DefendSplit.DefenderOf(bot)         this bot's creep-only rim and its defend desire (nil: not a split defender)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
 --   DefendSplit.RoshanYield(bot, alive) the Roshan mode yields for a split defender, and drops for enemy heroes at our base
---   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (not wired: #346 / #394 own that line)
+--   DefendSplit.PickDist(member, rim)   the base rim pick's distance with a ready TP (defend.lua BaseAssignment)
 --   DefendSplit.Eta(unit, loc)          seconds to loc, walk or TP (ObjectiveTravel.Best), cached 1s per unit
 -- Logs: [SHy-DEFEND] split-read (on change), split-eta (a TP changed a pick distance), [SHy-PUSH] push-yield
 -- why=split-defend, [SHy-ROSH] split-yield, [SHy-ROSH] base-drop / base-keep.
@@ -439,11 +439,13 @@ local function RoshanYieldRaw(bot, roshAlive)
 	end
 	local now = DotaTime()
 	local read = DefendSplit.TeamRead(bot:GetTeam())
+	-- The yield applies before a take too (no take is started that it would end); the logs only when one is left.
+	local inTake = bot:GetActiveMode() == BOT_MODE_ROSHAN
 	local rim, defend = DefendSplit.DefenderOf(bot)
 	if rim ~= nil and defend ~= nil and defend >= Rules.DEFENDER_MIN then
 		local killLeft = RoshanKillLeft(bot, read)
 		if Rules.DefenderLeavesRoshan(defend, killLeft) then
-			if now >= (bot._splitRoshLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			if inTake and now >= (bot._splitRoshLogAt or -999) and not Fu.IsMeepoClone(bot) then
 				bot._splitRoshLogAt = now + 5
 				pcall(
 					print,
@@ -484,7 +486,9 @@ local function RoshanYieldRaw(bot, roshAlive)
 	-- On a change of the verdict, and every DROP_HOLD seconds while it drops.
 	local key = tostring(drop) .. "|" .. why
 	if
-		(key ~= bot._splitRoshKey or (drop and now >= (bot._splitRoshDropLogAt or -999))) and not Fu.IsMeepoClone(bot)
+		inTake
+		and (key ~= bot._splitRoshKey or (drop and now >= (bot._splitRoshDropLogAt or -999)))
+		and not Fu.IsMeepoClone(bot)
 	then
 		bot._splitRoshKey = key
 		bot._splitRoshDropLogAt = now + Rules.DROP_HOLD
