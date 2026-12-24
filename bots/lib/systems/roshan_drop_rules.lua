@@ -132,7 +132,8 @@ end
 --   walk       nobody fit: the first of the bots near that can stay (further than FIT_DIST)
 --   weak       nobody near can stay: the first of the bots near (one that has to leave still beats nobody)
 --   far        nobody near can take it: the first of the rest within KEEP
-function RoshanDropRules.AegisClaimer(cands, o)
+-- This is the claim rule on its own. Callers ask RoshanDropRules.AegisClaimer (below), which puts the contest on top.
+local function ClaimByRule(cands, o)
 	o = o or {}
 	local excluded = o.excluded or {}
 	local function able(c)
@@ -206,6 +207,119 @@ function RoshanDropRules.AegisClaimer(cands, o)
 		return far, "far"
 	end
 	return nil, "nobody"
+end
+
+-- The contest (#15; maintainer, 2026-12-25: "apply default answer for open decisions"). The default it applies: "when an
+-- enemy hero is seen within about 1200 of the Aegis, or the claimer is disabled, the nearest ally with a free slot takes
+-- it at once (the claim rule keeps deciding when nobody contests it)". The reason given with it: who holds the Aegis
+-- matters less than the team holding it, and the hand-overs so far (stuck 10 s, retreating, low, dead, no room) had no
+-- case for a contest. Game 245, t=2257-2264 (Dire killed Roshan): `aegis-claim hero=death_prophet ... why=most-kills
+-- ... dist=447` while Earthshaker (193), Windrunner (204) and Keeper of the Light (274) stood closer and stepped away
+-- (`aegis-guard`); Puck blinked in at t=2259 and had the Aegis by t=2262 (`aegis-taken hero=none claimer=death_prophet
+-- lost=yes`).
+-- Settled from the code, inside that decision:
+--   an enemy hero seen   alive and in sight within CONTEST_RADIUS of the Aegis, now or in the last CONTEST_SECONDS
+--                        (item.lua AegisContestEnemy; the sighting is kept for the team)
+--   disabled             the claim rule's pick is in a cyclone, stunned, hexed, rooted or asleep (item.lua
+--                        AegisDisabledWhy); a silence does not count
+--   with a free slot     canTake (a main slot for it: free, or made by putting a main item aside; 7.42 items.txt,
+--                        item_aegis, AllowedInBackpack 0) and not bagFull (Item.RoshanHasRoom, the room check: any
+--                        free slot of the nine, so what is put aside has a slot to come back to)
+--   the nearest ally     a bot, alive, not released before, not disabled, not in retreat mode (its retreat walks it
+--                        away, and it puts nothing aside for the Aegis then), within NEAR; by its distance to the
+--                        Aegis, then the lower player ID
+-- The claimer so far counts: while it can take it, it keeps the claim unless the nearest is more than CONTEST_STEP
+-- nearer, so two allies at about the same distance do not swap the claim every think. Low HP alone bars nobody: the
+-- decision names no HP, so a claimer under LEAVE_HP that stays keeps the claim in a contest while it is the nearest.
+-- Not covered by the decision and left to the claim rule (asked, each with this default):
+--   a human's first go (HUMAN_TAKER_WAIT) holds in a contest too;
+--   a pick whose nine slots are full keeps the claim while no ally with a free slot is nearer than it (the claim
+--   only moves towards the Aegis: such a pick still takes it by putting an item on the ground).
+RoshanDropRules.CONTEST_RADIUS = 1200
+-- Judgement values, not game data. The seconds: an enemy that blinks or steps into the fog still counts. The step:
+-- half a second of walking, and what the stuck check of item.lua counts as progress.
+RoshanDropRules.CONTEST_SECONDS = 3
+RoshanDropRules.CONTEST_STEP = 150
+-- A cyclone the hero may be in (Eul's Scepter or Wind Waker, its own or an enemy's): the three names the cyclone
+-- tracker of ability_item_usage_generic.lua reads (CYCLONE_MODIFIERS there). Game 245, t=2262: `cyclone-end
+-- mod=modifier_eul_cyclone held=2.5`. 7.42 items.txt: item_cyclone and item_wind_waker, cyclone_duration 2.5.
+RoshanDropRules.CYCLONE_MODIFIERS = { "modifier_eul_cyclone", "modifier_wind_waker", "modifier_item_wind_waker" }
+
+-- Can this candidate take the Aegis now, in a contest? excluded: { [id] = true } released claimers (may be nil).
+function RoshanDropRules.ContestCanTake(c, excluded)
+	return not c.human
+		and c.alive
+		and c.canTake
+		and c.bagFull ~= true
+		and not (excluded ~= nil and excluded[c.id])
+		and not c.disabled
+		and not c.retreating
+		and (c.dist or math.huge) <= RoshanDropRules.NEAR
+end
+
+-- a is nearer to the Aegis than b (both passed ContestCanTake, so both have a distance); a tie goes to the lower ID.
+local function Nearer(a, b)
+	if a.dist ~= b.dist then
+		return a.dist < b.dist
+	end
+	return (a.id or 99) < (b.id or 99)
+end
+
+-- Who takes the Aegis: the claim rule (ClaimByRule above: cands, o and what it returns), with the contest on top.
+-- For the contest a cands entry also carries disabled (what holds the hero now: "cyclone", "stun", "hex", "root" or
+-- "sleep"; nil when it can act), and o carries contest (true while an enemy hero was seen within CONTEST_RADIUS of the
+-- Aegis in the last CONTEST_SECONDS, or a disabled claimer lost the claim in that time). The contest only acts when
+-- another ally can take it (ContestCanTake) and is nearer; otherwise the claim rule's answer stands. Its answers:
+--   contest    an ally that can take it is nearer than the claim rule's pick: it takes the claim. Third value
+--              "contest", fourth the claimer so far (nil: there was none). Bars nobody: the caller does not exclude
+--              the one that lost the claim, so it takes the claim back when it is the nearest by CONTEST_STEP again.
+--   disabled   the claim rule's pick is disabled: the nearest that can take it does. Third value what holds the pick
+--              (its `disabled`), fourth the pick's entry. Bars nobody either.
+--   handover   the claim rule hands the claim over (the claimer so far has to leave) and another ally than its
+--              successor is the nearest: that one takes over. The caller excludes the old claimer as before.
+--   kept       the claimer so far can take it and the nearest is not more than CONTEST_STEP nearer.
+function RoshanDropRules.AegisClaimer(cands, o)
+	o = o or {}
+	local pick, why, leaving, passed = ClaimByRule(cands, o)
+	if pick == nil or pick.human then
+		return pick, why, leaving, passed
+	end
+	local held = pick.disabled or nil
+	if not o.contest and held == nil then
+		return pick, why, leaving, passed
+	end
+	local current, nearest = nil, nil
+	for _, c in ipairs(cands) do
+		if o.current ~= nil and c.id == o.current then
+			current = c
+		end
+		if RoshanDropRules.ContestCanTake(c, o.excluded) and (nearest == nil or Nearer(c, nearest)) then
+			nearest = c
+		end
+	end
+	if nearest == nil or nearest == pick then
+		return pick, why, leaving, passed
+	end
+	-- The pick goes for it itself (it is only left out of the takers for a full bag, or it ties with the nearest):
+	-- the claim does not move away from the Aegis.
+	if held == nil and not pick.retreating and nearest.dist >= (pick.dist or math.huge) then
+		return pick, why, leaving, passed
+	end
+	if
+		current ~= nil
+		and RoshanDropRules.ContestCanTake(current, o.excluded)
+		and current.dist - nearest.dist <= RoshanDropRules.CONTEST_STEP
+	then
+		return current, "kept"
+	end
+	if why == "handover" then
+		return nearest, "handover", leaving
+	end
+	if held ~= nil then
+		return nearest, "disabled", held, pick
+	end
+	local loser = current ~= nil and current.alive and not current.human and current or nil
+	return nearest, "contest", "contest", loser
 end
 
 -- items: the six main slots, { slot, name, cost, keep } for each filled one (keep: an item the bag code never

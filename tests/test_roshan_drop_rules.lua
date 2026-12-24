@@ -261,6 +261,229 @@ T.test("aegis rules: a human near gets the first go, then the bots", function()
 	T.eq(pick.id, 11, "the wait is over: a bot takes it, the human claim is not kept")
 end)
 
+-- The contest (maintainer, 2026-12-25): "when an enemy hero is seen within about 1200 of the Aegis, or the claimer is
+-- disabled, the nearest ally with a free slot takes it at once (the claim rule keeps deciding when nobody contests it)".
+T.test("aegis contest: with an enemy hero at the Aegis the nearest ally that can take it does", function()
+	local R = rules()
+	-- The distances of game 245, t=2257: the claim went to Death Prophet (the most kills, 447 from the Aegis) while
+	-- Earthshaker (193), Windrunner (204) and Keeper of the Light (274) stood closer.
+	local function team(extra)
+		return {
+			cand(16, 5.25, 2, 447, { kills = 3, hp = 0.47 }),
+			cand(17, 26, 3, 193, extra),
+			cand(15, 4, 1, 204, { kills = 1 }),
+			cand(18, 6, 5, 274),
+		}
+	end
+	local pick, why = R.AegisClaimer(team())
+	T.eq(pick.id, 16, "nobody contests it: the claim rule decides")
+	T.eq(why, "most-kills", "why")
+	pick, why = R.AegisClaimer(team(), { current = 16 })
+	T.eq(pick.id, 16, "and the claimer keeps it, with three allies closer")
+	T.eq(why, "kept", "why")
+	local lost, loser
+	pick, why, lost, loser = R.AegisClaimer(team(), { current = 16, contest = true })
+	T.eq(pick.id, 17, "an enemy hero at the Aegis: the nearest ally takes the claim")
+	T.eq(why, "contest", "a why of its own")
+	T.eq(lost, "contest", "what the claimer lost it to")
+	T.eq(loser.id, 16, "and who lost it")
+	pick, why = R.AegisClaimer(team({ retreating = true }), { current = 16, contest = true })
+	T.eq(pick.id, 15, "the nearest is retreating: the next nearest")
+	T.eq(why, "contest", "why")
+	pick, why, lost, loser = R.AegisClaimer(team(), { contest = true })
+	T.eq(pick.id, 17, "a first claim in a contest goes to the nearest at once")
+	T.eq(why, "contest", "why")
+	T.eq(loser, nil, "nobody held it before")
+	pick, why = R.AegisClaimer(team(), { current = 17, contest = true })
+	T.eq(pick.id, 17, "the nearest keeps it")
+	T.eq(why, "kept", "why")
+	pick, why = R.AegisClaimer(team(), { current = 17 })
+	T.eq(pick.id, 17, "and after the contest too: no way back to the first claimer")
+	T.eq(why, "kept", "why")
+end)
+
+T.test("aegis contest: the claimer keeps the claim unless an ally is clearly nearer", function()
+	local R = rules()
+	local function ask(claimerDist, allyDist)
+		return R.AegisClaimer(
+			{ cand(11, 9, 1, claimerDist, { kills = 5 }), cand(12, 1, 2, allyDist) },
+			{ current = 11, contest = true }
+		)
+	end
+	T.eq(R.CONTEST_STEP, 150, "the step")
+	local pick, why = ask(300, 200)
+	T.eq(pick.id, 11, "100 nearer is not enough")
+	T.eq(why, "kept", "why")
+	T.eq(ask(300, 150).id, 11, "150 nearer: still kept")
+	pick, why = ask(300, 149)
+	T.eq(pick.id, 12, "more than 150 nearer: the claim moves")
+	T.eq(why, "contest", "why")
+	T.eq(ask(200, 300).id, 11, "the claimer is the nearest itself")
+	-- Two allies at the same distance and no claimer yet: the claim rule's pick, not the lower player ID.
+	pick, why = R.AegisClaimer({ cand(10, 1, 2, 300), cand(11, 9, 1, 300, { kills = 5 }) }, { contest = true })
+	T.eq(pick.id, 11, "a tie leaves the claim rule's pick")
+	T.eq(why, "most-kills", "why")
+end)
+
+T.test("aegis contest: who does not take it", function()
+	local R = rules()
+	local function ask(extra, o)
+		o = o or {}
+		o.current, o.contest = 11, true
+		return R.AegisClaimer({ cand(11, 9, 1, 600, { kills = 5 }), cand(12, 1, 2, 100, extra) }, o)
+	end
+	T.eq(ask().id, 12, "an ally 500 nearer takes it")
+	for name, extra in pairs({
+		["retreating"] = { retreating = true },
+		["disabled"] = { disabled = "stun" },
+		["a human"] = { human = true },
+		["dead"] = { alive = false },
+		["no main slot and nothing to put aside"] = { canTake = false },
+		["all nine slots full"] = { bagFull = true },
+	}) do
+		local pick, why = ask(extra)
+		T.eq(pick.id, 11, name .. ": no taker")
+		T.eq(why, "kept", name .. ": why")
+	end
+	T.eq(ask(nil, { excluded = { [12] = true } }).id, 11, "released before (stuck, or it had to leave): no taker")
+	T.eq(ask({ hp = 0.1 }).id, 12, "low HP alone bars nobody: the decision names no HP")
+	T.eq(ask({ freeSlot = true }).id, 12, "a free main slot")
+	T.eq(ask({ freeSlot = false, bagFull = false }).id, 12, "a free backpack slot: the item put aside comes back")
+	-- Further than NEAR nobody walks in for it.
+	local pick = R.AegisClaimer(
+		{ cand(11, 9, 1, 5000, { kills = 5 }), cand(12, 1, 2, 4100) },
+		{ current = 11, contest = true }
+	)
+	T.eq(pick.id, 11, "an ally 4100 away is no taker")
+	pick = R.AegisClaimer(
+		{ cand(11, 9, 1, 5000, { kills = 5 }), cand(12, 1, 2, 3900) },
+		{ current = 11, contest = true }
+	)
+	T.eq(pick.id, 12, "one within 4000 is")
+end)
+
+T.test("aegis contest: a disabled claimer loses the claim to the nearest, enemy or not", function()
+	local R = rules()
+	local function team(disabled, takerDist)
+		return {
+			cand(11, 9, 1, 100, { kills = 5, disabled = disabled }),
+			cand(12, 1, 2, takerDist or 1250),
+			cand(13, 1, 5, 2000),
+		}
+	end
+	for _, state in ipairs({ "cyclone", "stun", "hex", "root", "sleep" }) do
+		local pick, why, lost, loser = R.AegisClaimer(team(state), { current = 11 })
+		T.eq(pick.id, 12, state .. ": the nearest that can act takes it, no enemy hero needed")
+		T.eq(why, "disabled", state .. ": a why of its own")
+		T.eq(lost, state, state .. ": what holds the claimer")
+		T.eq(loser.id, 11, state .. ": who lost it")
+	end
+	local pick, why = R.AegisClaimer({ cand(11, 9, 1, 100, { disabled = "stun" }) }, { current = 11 })
+	T.eq(pick.id, 11, "nobody else can take it: the claim stays")
+	T.eq(why, "kept", "why")
+	pick, why = R.AegisClaimer(
+		{ cand(11, 9, 1, 100, { disabled = "stun" }), cand(12, 1, 2, 300, { disabled = "root" }) },
+		{ current = 11 }
+	)
+	T.eq(pick.id, 11, "the only other ally is disabled too")
+	T.eq(why, "kept", "why")
+	-- A first claim: the claim rule's pick is disabled, so the line reads why=disabled at once, not two lines.
+	local lost, loser
+	pick, why, lost, loser = R.AegisClaimer(team("hex"))
+	T.eq(pick.id, 12, "a disabled first pick is passed over")
+	T.eq(why, "disabled", "why")
+	T.eq(lost, "hex", "what holds it")
+	T.eq(loser.id, 11, "the pick that was passed over")
+	-- For CONTEST_SECONDS after it the caller keeps the contest on: free again and nearer, the claimer has it back.
+	pick, why, lost, loser = R.AegisClaimer(team(nil, 900), { current = 12, contest = true })
+	T.eq(pick.id, 11, "free again and 800 nearer: back to it")
+	T.eq(why, "contest", "why")
+	T.eq(loser.id, 12, "from the one that stepped in")
+	pick, why = R.AegisClaimer(team(nil, 200), { current = 12, contest = true })
+	T.eq(pick.id, 12, "the one that stepped in is about as near by then: it keeps the claim")
+	T.eq(why, "kept", "why")
+	pick, why = R.AegisClaimer(team(nil, 900), { current = 12 })
+	T.eq(pick.id, 12, "after those seconds the claim stays where it is")
+	T.eq(why, "kept", "why")
+end)
+
+T.test("aegis contest: a human's first go holds in a contest", function()
+	local R = rules()
+	-- The decision does not cover a human claimer: the 5 s stay (asked with that default).
+	local human = cand(10, 1, 1, 500, { human = true })
+	local farBot = cand(11, 5, 2, 400, { kills = 5 })
+	local nearBot = cand(12, 1, 3, 100)
+	local pick, why = R.AegisClaimer({ human, farBot, nearBot }, { humanWait = true, contest = true })
+	T.eq(pick.id, 10, "the player first, with an enemy hero at the Aegis")
+	T.eq(why, "human", "why")
+	pick, why = R.AegisClaimer({ human, farBot, nearBot }, { humanWait = true, contest = true, current = 10 })
+	T.eq(pick.id, 10, "and it keeps its go")
+	T.eq(why, "kept", "why")
+	local lost, loser
+	pick, why, lost, loser = R.AegisClaimer(
+		{ human, farBot, nearBot },
+		{ humanWait = false, contest = true, current = 10 }
+	)
+	T.eq(pick.id, 12, "the wait is over: the nearest bot")
+	T.eq(why, "contest", "why")
+	T.eq(loser, nil, "the human is not named as the one that lost it")
+	pick, why = R.AegisClaimer({ human, farBot, nearBot }, { humanWait = false, current = 10 })
+	T.eq(pick.id, 11, "without a contest: the claim rule's bot")
+	T.eq(why, "most-kills", "why")
+end)
+
+T.test("aegis contest: a claimer that has to leave still hands over, to the nearest", function()
+	local R = rules()
+	local function team(claimer, nearDist)
+		return {
+			cand(11, 13, 2, 600, claimer),
+			cand(12, 10, 1, 700, { kills = 5 }),
+			cand(13, 1, 3, nearDist or 200),
+		}
+	end
+	local pick, why, leaving = R.AegisClaimer(team({ retreating = true }), { current = 11 })
+	T.eq(pick.id, 12, "no contest: the claim rule's successor (the most kills)")
+	T.eq(why, "handover", "why")
+	pick, why, leaving = R.AegisClaimer(team({ retreating = true }), { current = 11, contest = true })
+	T.eq(pick.id, 13, "a contest: the nearest takes over")
+	T.eq(why, "handover", "still a handover: the caller bars the one that left")
+	T.eq(leaving, "retreat", "the reason")
+	pick, why, leaving = R.AegisClaimer(team({ retreating = true }, 900), { current = 11, contest = true })
+	T.eq(pick.id, 12, "the successor is the nearest itself")
+	T.eq(why, "handover", "why")
+	T.eq(leaving, "retreat", "the reason")
+	-- Low HP alone: the claimer still goes for it, so in a contest it keeps the claim while it is about the nearest.
+	pick, why = R.AegisClaimer(team({ hp = 0.2 }, 500), { current = 11, contest = true })
+	T.eq(pick.id, 11, "low and 100 behind the nearest: kept in a contest")
+	T.eq(why, "kept", "why")
+	pick, why, leaving = R.AegisClaimer(team({ hp = 0.2 }, 200), { current = 11, contest = true })
+	T.eq(pick.id, 13, "low and 400 behind the nearest: handed over")
+	T.eq(why, "handover", "why")
+	T.eq(leaving, "low-hp", "the reason")
+	pick, why = R.AegisClaimer(team({ hp = 0.2 }, 500), { current = 11 })
+	T.eq(pick.id, 12, "no contest: the low claimer hands over as before")
+	T.eq(why, "handover", "why")
+end)
+
+T.test("aegis contest: a claimer with nine full slots keeps the claim while no ally with room is nearer", function()
+	local R = rules()
+	-- Not covered by the decision ("the nearest ally with a free slot"): it still takes the Aegis by putting an item on
+	-- the ground, so the claim only moves to an ally that is nearer.
+	local function ask(allyDist)
+		return R.AegisClaimer(
+			{ cand(11, 9, 1, 100, { kills = 5, bagFull = true }), cand(12, 1, 2, allyDist, { freeSlot = true }) },
+			{ current = 11, contest = true }
+		)
+	end
+	local pick, why = ask(3900)
+	T.eq(pick.id, 11, "the ally with a free slot is 3800 further away: the claim does not leave the Aegis")
+	T.eq(why, "kept", "why")
+	T.eq(ask(100).id, 11, "as near as the claimer: kept")
+	pick, why = ask(60)
+	T.eq(pick.id, 12, "nearer than the claimer: the ally with a free slot takes it")
+	T.eq(why, "contest", "why")
+end)
+
 T.test("roshan room rules: the dearest items come back, what can't fit is let go", function()
 	local R = rules()
 	local wand, clarity = { name = "wand", cost = 460 }, { name = "clarity", cost = 50 }

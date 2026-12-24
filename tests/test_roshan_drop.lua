@@ -658,6 +658,309 @@ T.test("aegis claim: a human near gets the first 5 s, then a bot takes it", func
 	T.eq(printed("aegis%-claim"), 2, "two lines: the human's go, then the bot's claim")
 end)
 
+-- The contest (maintainer, 2026-12-25, #15): "when an enemy hero is seen within about 1200 of the Aegis, or the claimer
+-- is disabled, the nearest ally with a free slot takes it at once (the claim rule keeps deciding when nobody contests
+-- it)". In claimScene the Aegis lies under slot 1; slots 2 to 5 stand 112, 224, 335 and 447 from it.
+-- The first enemy hero, put `dist` from the Aegis: returns it and its name as the claim line prints it.
+local function enemyAtAegis(unit, loc, dist)
+	local enemy = Stub.teams[unit:GetTeam() == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+	enemy._loc = Vector(loc.x + dist, loc.y, loc.z)
+	return enemy, (string.gsub(enemy:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+T.test("aegis contest: an enemy hero seen at the Aegis moves the claim to the nearest ally", function()
+	local unit, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+	Stub.time = 2257
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "nobody contests it: the most kills, 224 away")
+	T.eq(printed("aegis%-claim hero=" .. short(3) .. " .* enemy=%-"), 1, "the claim line: no enemy hero seen")
+	local enemy, enemyName = enemyAtAegis(unit, loc, 600)
+	Stub.time = 2259
+	T.ok(Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"), "an enemy hero 600 from it: the ally standing on it")
+	T.ok(not Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claimer so far lost it")
+	T.eq(
+		printed(
+			"aegis%-claim hero="
+				.. short(1)
+				.. " .*why=contest .*dist=0 .*released="
+				.. short(3)
+				.. ":contest .* enemy="
+				.. enemyName
+				.. ":600"
+		),
+		1,
+		"the take-over line: its own why, the claimer before, the enemy hero and its distance"
+	)
+	-- The enemy hero leaves: the claim stays where it is, during the 3 s it still counts and after them.
+	enemy._loc = Vector(loc.x + 9000, loc.y, loc.z)
+	for _, at in ipairs({ 2260, 2262, 2263, 2266 }) do
+		Stub.time = at
+		T.ok(Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"), "kept at t=" .. at)
+	end
+	T.eq(printed("aegis%-claim"), 2, "two lines for this Aegis: the claim and the take-over")
+end)
+
+T.test("aegis contest: an enemy hero seen at the Aegis counts for 3 s", function()
+	for _, case in ipairs({ { freeAt = 2260, taken = true }, { freeAt = 2262, taken = false } }) do
+		local unit, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+		-- The two allies nearest to the Aegis are retreating at first: the claimer (224 away) is the nearest taker.
+		local retreating = true
+		for _, slot in ipairs({ 1, 2 }) do
+			team[slot].GetActiveMode = function()
+				return retreating and BOT_MODE_RETREAT or BOT_MODE_NONE
+			end
+		end
+		Stub.time = 2257
+		T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claim")
+		local enemy, enemyName = enemyAtAegis(unit, loc, 600)
+		Stub.time = 2258
+		T.ok(
+			Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"),
+			"an enemy hero is seen: the claimer is the nearest"
+		)
+		enemy._loc = Vector(loc.x + 9000, loc.y, loc.z)
+		Stub.time = 2259
+		T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the enemy hero is gone again")
+		retreating = false
+		Stub.time = case.freeAt
+		local what = string.format("an ally on the Aegis is free at t=%d, last sighting t=2258", case.freeAt)
+		T.eq(Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"), case.taken, what)
+		T.eq(
+			printed("aegis%-claim hero=" .. short(1) .. " .*why=contest .* enemy=" .. enemyName .. ":600"),
+			case.taken and 1 or 0,
+			what .. ": the take-over line"
+		)
+	end
+end)
+
+T.test("aegis contest: a dead or unseen enemy hero, an illusion or one further than 1200 is no contest", function()
+	local unit, Item, team, loc, printed = claimScene({ 1, 5, 9, 0, 3 })
+	Stub.time = 2257
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claim")
+	local enemy = enemyAtAegis(unit, loc, 600)
+	local function still(at, what)
+		Stub.time = at
+		T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), what .. ": the claimer keeps it")
+	end
+	enemy._alive = false
+	still(2258, "dead")
+	enemy._alive = true
+	enemy.CanBeSeen = function()
+		return false
+	end
+	still(2259, "not in sight")
+	enemy.CanBeSeen = nil
+	enemy.IsIllusion = function()
+		return true
+	end
+	still(2260, "an illusion")
+	enemy.IsIllusion = nil
+	enemy.HasModifier = function(_, name)
+		return name == "modifier_illusion"
+	end
+	still(2261, "an illusion by its modifier")
+	enemy.HasModifier = nil
+	enemy._loc = Vector(loc.x + 1300, loc.y, loc.z)
+	still(2262, "1300 from the Aegis")
+	T.eq(printed("aegis%-claim"), 1, "one claim line so far")
+	enemy._loc = Vector(loc.x + 1150, loc.y, loc.z)
+	Stub.time = 2263
+	T.ok(Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"), "1150 from it, alive and in sight: the nearest ally")
+	T.eq(printed("aegis%-claim hero=.* why=contest .* enemy=[%a_]+:1150"), 1, "the take-over line")
+end)
+
+-- The claimer (slot 3) stands on the Aegis, slot 2 is 900 from it and the others further.
+local function claimerOnAegis()
+	local unit, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+	for slot, dist in ipairs({ 1300, 900, 0, 1500, 1700 }) do
+		team[slot]._loc = Vector(loc.x + dist, loc.y, loc.z)
+	end
+	return unit, Item, team, loc, printed, short
+end
+
+T.test("aegis contest: a disabled claimer loses the claim, and has it back when it is free and nearer", function()
+	local _, Item, team, loc, printed, short = claimerOnAegis()
+	Stub.time = 2257
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claimer stands on the Aegis")
+	local stunned = true
+	team[3].IsStunned = function()
+		return stunned
+	end
+	Stub.time = 2258
+	T.ok(Item.ShouldClaimRoshanDrop(team[2], loc, "item_aegis"), "stunned: the nearest ally that can act, 900 away")
+	T.eq(
+		printed(
+			"aegis%-claim hero="
+				.. short(2)
+				.. " .*why=disabled .*dist=900 .*released="
+				.. short(3)
+				.. ":stun .* enemy=%-"
+		),
+		1,
+		"the take-over line: what holds the claimer, and no enemy hero is needed"
+	)
+	stunned = false
+	Stub.time = 2259
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "free again and 900 nearer: it has the claim back")
+	T.eq(
+		printed("aegis%-claim hero=" .. short(3) .. " .*why=contest .*released=" .. short(2) .. ":contest .* enemy=%-"),
+		1,
+		"the line"
+	)
+	T.eq(printed("aegis%-claim"), 3, "three lines")
+end)
+
+T.test("aegis contest: a claimer disabled for longer than 3 s does not get the claim back", function()
+	local _, Item, team, loc, printed = claimerOnAegis()
+	Stub.time = 2257
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claimer stands on the Aegis")
+	local stunned = true
+	team[3].IsStunned = function()
+		return stunned
+	end
+	Stub.time = 2258
+	T.ok(Item.ShouldClaimRoshanDrop(team[2], loc, "item_aegis"), "stunned: the nearest ally takes the claim")
+	Stub.time = 2260
+	T.ok(Item.ShouldClaimRoshanDrop(team[2], loc, "item_aegis"), "still stunned")
+	stunned = false
+	Stub.time = 2262
+	T.ok(
+		Item.ShouldClaimRoshanDrop(team[2], loc, "item_aegis"),
+		"free 4 s after the take-over: the ally keeps the claim"
+	)
+	T.eq(printed("aegis%-claim"), 2, "two lines")
+end)
+
+T.test("aegis contest: a cyclone, stun, hex, root and sleep disable the claimer; a silence does not", function()
+	local function always()
+		return true
+	end
+	local function modifier(wanted)
+		return function(_, name)
+			return name == wanted
+		end
+	end
+	for _, case in ipairs({
+		-- Eul's Scepter and Wind Waker: the three names of CYCLONE_MODIFIERS in ability_item_usage_generic.lua.
+		{ "cyclone", "HasModifier", modifier("modifier_eul_cyclone") },
+		{ "cyclone", "HasModifier", modifier("modifier_wind_waker") },
+		{ "cyclone", "HasModifier", modifier("modifier_item_wind_waker") },
+		{ "stun", "IsStunned", always },
+		{ "hex", "IsHexed", always },
+		{ "root", "IsRooted", always },
+		{ "sleep", "IsNightmared", always },
+	}) do
+		local _, Item, team, loc, printed, short = claimerOnAegis()
+		Stub.time = 2257
+		T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), case[1] .. ": the claim first")
+		team[3][case[2]] = case[3]
+		Stub.time = 2258
+		T.ok(Item.ShouldClaimRoshanDrop(team[2], loc, "item_aegis"), case[1] .. ": the nearest ally takes the claim")
+		T.eq(
+			printed(
+				"aegis%-claim hero=" .. short(2) .. " .*why=disabled .*released=" .. short(3) .. ":" .. case[1] .. " "
+			),
+			1,
+			case[1] .. ": the line names it"
+		)
+	end
+	-- A silence stops neither the walk nor the pick-up.
+	local _, Item, team, loc, printed = claimerOnAegis()
+	Stub.time = 2257
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claim")
+	team[3].IsSilenced = always
+	Stub.time = 2258
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "silenced: still the claimer")
+	T.eq(printed("aegis%-claim"), 1, "one line")
+end)
+
+T.test("aegis contest: a human claimer keeps its first 5 s with an enemy hero at the Aegis", function()
+	-- The decision does not cover a human claimer (asked, with this default). Game 246, t=1589-1591: the human Sniper
+	-- was the claimer (`why=human dist=191`) and took it after 2 s.
+	local unit, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+	team[2].IsBot = function()
+		return false
+	end
+	local _, enemyName = enemyAtAegis(unit, loc, 600)
+	Stub.time = 1589
+	T.ok(
+		not Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"),
+		"the bot standing on the Aegis leaves it to the human"
+	)
+	T.eq(
+		printed("aegis%-claim hero=" .. short(2) .. " .*why=human .* enemy=" .. enemyName .. ":600"),
+		1,
+		"the human's claim line names the enemy hero"
+	)
+	Stub.time = 1593
+	T.ok(not Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"), "still the human's go after 4 s")
+	Stub.time = 1594
+	T.ok(
+		Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"),
+		"5 s on: the nearest bot, not the one with the most kills"
+	)
+	T.eq(
+		printed("aegis%-claim hero=" .. short(1) .. " .*why=contest .*released=%- .* enemy=" .. enemyName .. ":600"),
+		1,
+		"the bot's line"
+	)
+end)
+
+T.test("aegis contest: game 245 as the rule would have played it", function()
+	-- Game 245, t=2257 (Dire killed Roshan): `aegis-claim hero=death_prophet ... why=most-kills ... dist=447`, while
+	-- Earthshaker (193), Windrunner (204) and Keeper of the Light (274) stood closer and stepped away as guards. No enemy
+	-- hero was near then (`rosh-leave ... foes=0`). Puck blinked in at t=2259, 445 from the Aegis, and had it at t=2262.
+	-- Here slot 3 plays Death Prophet (the most kills), slot 2 Earthshaker, slot 1 Windrunner, slot 4 Keeper.
+	local function scene()
+		local unit, Item, team, loc, printed, short = claimScene({ 1, 0, 3, 0, 0 })
+		local function place(dists)
+			for slot, dist in pairs(dists) do
+				team[slot]._loc = Vector(loc.x + dist, loc.y, loc.z)
+			end
+		end
+		place({ 204, 193, 447, 274, 700 })
+		return unit, Item, team, loc, printed, short, place
+	end
+	local unit, Item, team, loc, printed, short, place = scene()
+	Stub.time = 2257
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "t=2257: nobody contests it, the claim as in the game")
+	-- t=2259: the guards had walked away for two seconds (Windrunner about 380 from the Aegis and Keeper about 490, from
+	-- their `[SHy-FLIP] ... at=` positions; an estimate, give or take 50), Death Prophet stood about 440 from it and
+	-- Earthshaker (27% HP) was retreating.
+	place({ 380, 193, 440, 490 })
+	team[2].GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	enemyAtAegis(unit, loc, 445)
+	Stub.time = 2259
+	T.ok(
+		Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"),
+		"t=2259: the nearest ally is only 60 nearer, no take-over"
+	)
+	T.eq(printed("aegis%-claim"), 1, "one claim line: the contest rule would not have moved the claim in that game")
+	-- Had the enemy hero been seen while the allies still stood at the Aegis, the nearest that stays would have had it.
+	unit, Item, team, loc, printed, short = scene()
+	team[2].GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	local _, enemyName = enemyAtAegis(unit, loc, 445)
+	Stub.time = 2257
+	T.ok(
+		Item.ShouldClaimRoshanDrop(team[1], loc, "item_aegis"),
+		"seen at the kill: the ally 204 from it, not the one at 447"
+	)
+	T.eq(
+		printed(
+			"aegis%-claim hero="
+				.. short(1)
+				.. " .*why=contest .*dist=204 .*released=%- .* enemy="
+				.. enemyName
+				.. ":445"
+		),
+		1,
+		"a first claim in a contest"
+	)
+end)
+
 T.test("aegis guard: an ally that is not the claimer keeps away from the Aegis", function()
 	local unit, Item, team, loc, printed = claimScene({ 0, 0, 0, 0, 0 })
 	local mySlot = nil

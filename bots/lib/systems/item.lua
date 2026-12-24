@@ -1738,8 +1738,64 @@ end
 -- AEGIS_STUCK_SECONDS; then the next in that order takes over. A human ally near gets the first
 -- RoshanDropRules.HUMAN_TAKER_WAIT seconds (5, the same wait as for a Cheese, Shard or Banner; the Aegis had its own
 -- 15 s, AEGIS_HUMAN_WAIT, until the maintainer's decision of 2026-12-25, #119).
+-- The contest (maintainer, 2026-12-25; RoshanDropRules.AegisClaimer): with an enemy hero seen within
+-- RoshanDropRules.CONTEST_RADIUS of the Aegis, or the claimer disabled, the nearest ally that can take it holds the
+-- claim. The claim line then reads why=contest or why=disabled, released=<the claimer before>:<contest, or what
+-- holds it>, and every claim line ends with enemy=<the enemy hero seen nearest to the Aegis>:<its distance to it>
+-- (enemy=- with none seen in the last CONTEST_SECONDS).
 local AEGIS_STUCK_SECONDS = 10
 local aegisClaims = {}
+-- What keeps a hero from walking to the Aegis or picking it up now, or nil: the "disabled" of the contest rule. The
+-- states are the ones the decision's plan lists: in a cyclone, stunned, hexed, rooted, asleep. A silence does not count
+-- (it stops neither the walk nor the pick-up). These are the engine reads of docs/BOT_API_RUNTIME.md that Fu.IsDisabled
+-- uses too (IsStunned, IsHexed, IsRooted, IsNightmared) plus HasModifier for the cyclone; Fu.IsDisabled itself is not
+-- asked, because it counts a silence and func_utils loads this module.
+-- What each state does to a move or pick-up order is the engine's and not in the game files (scripts/npc holds no
+-- modifier states): unverified there. Known from the files: a cyclone lasts 2.5 s (7.42 items.txt, item_cyclone and
+-- item_wind_waker, cyclone_duration), and a hexed hero still walks, at 140 (item_sheepstick, sheep_movement_speed), so
+-- "hex" counts because the decision lists it, not because it stops the walk.
+local function AegisDisabledWhy(hero)
+	for _, name in ipairs(RoshanDropRules.CYCLONE_MODIFIERS) do
+		if hero:HasModifier(name) then
+			return "cyclone"
+		end
+	end
+	if hero:IsStunned() then
+		return "stun"
+	end
+	if hero:IsHexed() then
+		return "hex"
+	end
+	if hero:IsRooted() then
+		return "root"
+	end
+	if hero:IsNightmared() then
+		return "sleep"
+	end
+	return nil
+end
+-- The enemy hero seen nearest to the Aegis within RoshanDropRules.CONTEST_RADIUS, and its distance to it, or nil. The
+-- sighting read Item.RoshanLostTarget uses for a spot: the enemy hero list, alive and in sight now. An illusion is
+-- left out where it can be told (IsIllusion, and the modifier_illusion read Fu.IsSuspiciousIllusion asks first).
+local function AegisContestEnemy(loc)
+	local nearest, nearestDist = nil, RoshanDropRules.CONTEST_RADIUS
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if
+			enemy ~= nil
+			and not enemy:IsNull()
+			and enemy:IsAlive()
+			and enemy:CanBeSeen()
+			and not enemy:IsIllusion()
+			and not enemy:HasModifier("modifier_illusion")
+		then
+			local dist = GetUnitToLocationDistance(enemy, loc)
+			if dist <= nearestDist then
+				nearest, nearestDist = enemy, dist
+			end
+		end
+	end
+	return nearest, nearestDist
+end
 local function AegisCandidates(loc)
 	local cands = {}
 	for i = 1, #GetTeamPlayers(GetTeam()) do
@@ -1768,6 +1824,8 @@ local function AegisCandidates(loc)
 				bagFull = alive and not Item.RoshanHasRoom(ally),
 				hp = (ally:GetHealth() or 0) / math.max(1, ally:GetMaxHealth() or 1),
 				retreating = not human and ally:GetActiveMode() == BOT_MODE_RETREAT,
+				-- The contest rule: what holds it now ("cyclone", "stun", "hex", "root", "sleep"), nil when it can act.
+				disabled = alive and AegisDisabledWhy(ally) or nil,
 			}
 		end
 	end
@@ -1792,11 +1850,16 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 			near = near + 1
 		end
 	end
+	-- The contest: the enemy hero last seen at the Aegis (Item.AegisClaim keeps the sighting), and how far from it.
+	local enemy = "-"
+	if state.enemyAt ~= nil and DotaTime() - state.enemyAt <= RoshanDropRules.CONTEST_SECONDS then
+		enemy = string.format("%s:%.0f", tostring(state.enemyName), state.enemyDist or -1)
+	end
 	pcall(
 		print,
 		string.format(
 			"[SHy-ROSH] t=%.0f %s aegis-claim hero=%s kda=%.2f why=%s pos=%d dist=%.0f near=%d next=%s released=%s"
-				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s bagFull=%s",
+				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s bagFull=%s enemy=%s",
 			DotaTime(),
 			pick ~= nil and HeroShort(pick.unit) or "team",
 			pick ~= nil and HeroShort(pick.unit) or "none",
@@ -1814,7 +1877,8 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 			pick ~= nil and pick.kills or 0,
 			pick ~= nil and pick.nw or 0,
 			passed ~= nil and string.format("%s:nw=%.0f", HeroShort(passed.unit), passed.nw or 0) or "-",
-			pick ~= nil and (pick.bagFull and "yes" or "no") or "-"
+			pick ~= nil and (pick.bagFull and "yes" or "no") or "-",
+			enemy
 		)
 	)
 	state.released = nil
@@ -1891,19 +1955,38 @@ function Item.AegisClaim(loc)
 			end
 		end
 	end
-	local pick, why, leaving, passed = RoshanDropRules.AegisClaimer(cands, {
+	-- The contest: an enemy hero seen at the Aegis counts for CONTEST_SECONDS (it may step into the fog or blink).
+	local enemy, enemyDist = AegisContestEnemy(loc)
+	if enemy ~= nil then
+		state.contestUntil = now + RoshanDropRules.CONTEST_SECONDS
+		state.enemyName, state.enemyDist, state.enemyAt = HeroShort(enemy), enemyDist, now
+	end
+	local pick, why, leaving, other = RoshanDropRules.AegisClaimer(cands, {
 		current = state.current,
 		excluded = state.excluded,
 		humanWait = RoshanDropRules.HumanFirstGo(now - state.seen),
+		contest = now <= (state.contestUntil or -1),
 	})
+	-- The fourth value: the pos 1/2 passed over (underfarmed), or who lost the claim in a contest.
+	local passed = why == "underfarmed" and other or nil
 	if why == "handover" and state.current ~= nil then
-		-- The claimer so far has to leave (retreat, low HP) and a fit ally is there: it takes over at once, and the
-		-- one that left doesn't get the claim back for this Aegis.
+		-- The claimer so far has to leave (retreat, low HP) and a fit ally is there (in a contest: the nearest that can
+		-- take it): it takes over at once, and the one that left doesn't get the claim back for this Aegis.
 		state.excluded[state.current] = true
 		for _, c in ipairs(cands) do
 			if c.id == state.current then
 				state.released = HeroShort(c.unit) .. ":" .. tostring(leaving)
 			end
+		end
+	elseif why == "contest" or why == "disabled" then
+		-- A take-over in a contest bars nobody. After a disabled claimer lost the claim the nearest is asked for
+		-- CONTEST_SECONDS more, also with no enemy hero in sight (a stun from the fog), so the claimer so far takes the
+		-- claim back when it is free and nearer.
+		if why == "disabled" then
+			state.contestUntil = math.max(state.contestUntil or -1, now + RoshanDropRules.CONTEST_SECONDS)
+		end
+		if other ~= nil and state.released == nil then
+			state.released = HeroShort(other.unit) .. ":" .. tostring(leaving)
 		end
 	end
 	local id = pick ~= nil and pick.id or nil
