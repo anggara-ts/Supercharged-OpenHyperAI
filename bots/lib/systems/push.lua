@@ -4455,6 +4455,85 @@ function Push.LogFinishOver(bot, hold, s, why, now)
 		)
 	)
 end
+-- A unit's attack reach on a tower, centre to centre: its attack range plus both bounding radii (as
+-- Push.TowerLastHitDamage reads it); 0 when the read fails.
+function Push.TowerAttackReach(unit, tower)
+	local ok, reach = pcall(function()
+		return unit:GetAttackRange() + unit:GetBoundingRadius() + tower:GetBoundingRadius()
+	end)
+	return ok and type(reach) == "number" and reach or 0
+end
+-- Our heroes walking in on a tower this bot tanks alone (PushRules.FinishTankAlone, #87 item 149): bots only (a human
+-- counts at a tower only while it attacks it, as in Push.TowerHitters), within PushRules.FINISH_COMING_RANGE of it (the
+-- range the enemies' count reads), not in a finish drop-out or a tower exit walk, each read by
+-- PushRules.FinishWalkInSecs. Returns how many, and the second fastest one's seconds to its reach.
+function Push.FinishAlliesWalkingIn(bot, tower)
+	local now = DotaTime()
+	local towerLoc = tower:GetLocation()
+	local secsList = {}
+	for _, ally in pairs(Fu.GetAlliesNearLoc(towerLoc, PushRules.FINISH_COMING_RANGE) or {}) do
+		if
+			ally ~= bot
+			and Fu.IsValidHero(ally)
+			and not ally:IsIllusion()
+			and ally:IsBot()
+			and now >= (ally._finishDropOutUntil or -999)
+			and now >= (ally._towerExitUntil or -999)
+		then
+			local ok, secs = pcall(function()
+				local loc, velocity = ally:GetLocation(), ally:GetVelocity()
+				return PushRules.FinishWalkInSecs({
+					alive = ally:IsAlive(),
+					retreating = ally:GetActiveMode() == BOT_MODE_RETREAT or Fu.IsRetreating(ally),
+					gap = GetUnitToUnitDistance(ally, tower) - Push.TowerAttackReach(ally, tower),
+					speed = ally:GetCurrentMovementSpeed(),
+					vx = velocity.x,
+					vy = velocity.y,
+					tx = towerLoc.x - loc.x,
+					ty = towerLoc.y - loc.y,
+				})
+			end)
+			if ok and secs ~= nil then
+				secsList[#secsList + 1] = secs
+			end
+		end
+	end
+	return PushRules.FinishWalkInCount(secsList)
+end
+-- A kept finish hold that passed a drop of the old rules (#87 item 149, PushRules.FinishKeepWhy). Line, once per 3s
+-- per bot and why=: [SHy-PUSH] t= <hero> finish-hold-keep why=allies-coming|walk-in n= eta= reach= dist= held=
+-- towerHp= hp= real= hitting= lane= (n: allies walking in, eta: the second one's seconds, reach: seconds since this
+-- bot reached its attack reach on the tower, "-": not yet).
+function Push.LogFinishKeep(bot, hold, s, keepWhy, now, dist)
+	if keepWhy == nil or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local logAt = hold.keepLogAt or {}
+	hold.keepLogAt = logAt
+	if now < (logAt[keepWhy] or -999) then
+		return
+	end
+	logAt[keepWhy] = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s finish-hold-keep why=%s n=%s eta=%s reach=%s dist=%d held=%.1f towerHp=%d hp=%.2f real=%s hitting=%s lane=%s",
+			now,
+			ShortHeroName(bot),
+			keepWhy,
+			tostring(s.alliesWalkingIn or "-"),
+			s.walkInSecs ~= nil and string.format("%.1f", s.walkInSecs) or "-",
+			type(s.reachAge) == "number" and string.format("%.1f", s.reachAge) or "-",
+			math.floor(dist or 0),
+			s.age or 0,
+			s.towerHp or 0,
+			s.hp or 0,
+			s.real5s ~= nil and tostring(math.floor(s.real5s)) or "-",
+			tostring(s.hitting or "-"),
+			tostring(hold.lane)
+		)
+	)
+end
 local function FinishHoldDesire(bot, lane, desire)
 	local hold = bot._finishHold
 	if hold == nil or hold.lane ~= lane then
@@ -4537,6 +4616,23 @@ local function FinishHoldDesire(bot, lane, desire)
 		hold.hitFor = (hold.hitFor or 0) + math.min(0.5, math.max(0, now - hold.lastAt))
 	end
 	hold.lastAt = now
+	-- The no-real-hits grace counts from this bot's attack reach on the tower (PushRules.FinishGraceAge, #87 item 149):
+	-- stamped the first think it is there or attacks the tower, never reset on this hold (a walk-out does not restart
+	-- it); Glyph seconds after the stamp do not count.
+	local reachDist = towerSeen and GetUnitToUnitDistance(bot, tower) or nil
+	if
+		hold.reachAt == nil
+		and towerSeen
+		and (bot:GetAttackTarget() == tower or reachDist <= Push.TowerAttackReach(bot, tower))
+	then
+		hold.reachAt, hold.reachPaused = now, hold.paused or 0
+	end
+	-- Our heroes walking in on the tower (PushRules.FinishTankAlone, #87 item 149): read only while the tower shoots
+	-- this bot with no creep (tanking) and has no Glyph.
+	local alliesWalkingIn, walkInSecs = nil, nil
+	if tanking and not glyphed then
+		alliesWalkingIn, walkInSecs = Push.FinishAlliesWalkingIn(bot, tower)
+	end
 	local finishInputs = {
 		towerAlive = towerAlive,
 		towerSeen = towerSeen,
@@ -4570,6 +4666,11 @@ local function FinishHoldDesire(bot, lane, desire)
 		-- PushRules.FinishHitsWait (live game 213 30:00).
 		sinceGo = now - hold.goAt,
 		hitFor = hold.hitFor,
+		-- PushRules.FinishGraceAge and PushRules.FinishTankAlone (#87 item 149).
+		reachAge = hold.reachAt ~= nil and (now - hold.reachAt - ((hold.paused or 0) - hold.reachPaused)) or false,
+		alliesWalkingIn = alliesWalkingIn,
+		walkInSecs = walkInSecs,
+		tankKeptFor = hold.tankKeptAt ~= nil and now - hold.tankKeptAt or nil,
 	}
 	local keep, why, overrode = PushRules.FinishHold(finishInputs)
 	-- The override's deadline: its first window on this hold, plus slack (PushRules.FINISH_LAST_HIT_SLACK).
@@ -4578,6 +4679,13 @@ local function FinishHoldDesire(bot, lane, desire)
 	end
 	if keep then
 		Push.LogFinishOver(bot, hold, finishInputs, why, now)
+		-- A lone tank kept for the allies walking in: the keep's clock (PushRules.FINISH_TANK_KEEP_SECONDS) runs from
+		-- here.
+		local keepWhy = PushRules.FinishKeepWhy(finishInputs, why)
+		if keepWhy == "allies-coming" then
+			hold.tankKeptAt = hold.tankKeptAt or now
+		end
+		Push.LogFinishKeep(bot, hold, finishInputs, keepWhy, now, reachDist)
 	end
 	if not keep then
 		bot._finishHold = nil
@@ -4620,7 +4728,7 @@ local function FinishHoldDesire(bot, lane, desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s ourHits1s=%s glyphLeft=%.1f hitting=%s",
+					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s ourHits1s=%s glyphLeft=%.1f hitting=%s reach=%s walkIn=%s",
 					now,
 					ShortHeroName(bot),
 					why == "fell" and "finish-done"
@@ -4641,7 +4749,9 @@ local function FinishHoldDesire(bot, lane, desire)
 					enemyAegis and "likely" or "no",
 					ourHits1s ~= nil and tostring(math.floor(ourHits1s)) or "-",
 					glyphLeft,
-					tostring(hitting or "-")
+					tostring(hitting or "-"),
+					type(finishInputs.reachAge) == "number" and string.format("%.1f", finishInputs.reachAge) or "-",
+					tostring(alliesWalkingIn or "-")
 				)
 			)
 		end

@@ -1273,7 +1273,8 @@ end
 PushRules.FINISH_REAL_HITS_GRACE = 2
 PushRules.FINISH_HOLD_SECONDS = 15
 -- Returns drop and, when the quick-finish wait (PushRules.FinishHitsWait) kept a hold this check would have dropped,
--- a second value true (the caller's [SHy-PUSH] finish-over=no-real-hits line).
+-- a second value true (the caller's [SHy-PUSH] finish-over=no-real-hits line); when the grace from attack range
+-- (PushRules.FinishGraceAge) kept it, a third value true (the caller's finish-hold-keep why=walk-in line).
 function PushRules.FinishNoRealHits(s)
 	if s.hitting == nil or s.glyphed or (s.age or 0) < PushRules.FINISH_REAL_HITS_GRACE then
 		return false
@@ -1288,7 +1289,30 @@ function PushRules.FinishNoRealHits(s)
 	if drop and PushRules.FinishHitsWait(s) then
 		return false, true
 	end
+	if drop and PushRules.FinishGraceAge(s) < PushRules.FINISH_REAL_HITS_GRACE then
+		return false, false, true
+	end
 	return drop
+end
+-- The no-real-hits grace counts from this bot's attack reach on the tower, not from the arm (#87 item 149, maintainer
+-- 2026-12-24: "use your default answers"). Game 242 t=794-796: Windranger armed Radiant's mid T1 at 393 HP from 1154
+-- away and dropped `finish-hold-skip why=no-real-hits held=2 real=0 hitting=0` before her first hit; the tower stood
+-- until t=836. s.reachAge: seconds since this bot was first within its attack reach of the tower on this hold (Glyph
+-- seconds left out); false: not yet; nil: not read (the grace counts from the arm, as before). For a bot that never
+-- gets there the grace starts FINISH_WALK_IN_MAX seconds into the hold: a hold arms within 1200 of the tower
+-- (FinishTower's GetNearbyTowers(1200), LOW_IN_REACH_RANGE), and a melee hero at 300 move speed walks the about 1000
+-- to its reach in about 3.5s. Returns the seconds the grace has run (under 0 while it waits). A choice.
+PushRules.FINISH_WALK_IN_MAX = 5
+function PushRules.FinishGraceAge(s)
+	local age = s.age or 0
+	if s.reachAge == nil then
+		return age
+	end
+	local capped = age - PushRules.FINISH_WALK_IN_MAX
+	if s.reachAge == false then
+		return capped
+	end
+	return math.max(s.reachAge, capped)
 end
 -- A finish the group ends at once waits for its real hits (#12, live game 213 30:00, maintainer: "it seems that 'get
 -- back when the ally creep is <3' rule take over 'tower hp is low and we can finish fast, keep attacking even if no
@@ -1576,11 +1600,14 @@ function PushRules.FinishHold(s)
 	-- bottom T1 with holders=0). Also while Glyphed: the multishot hits harder.
 	if s.tanking and not PushRules.FinishKillsSoon(s) then
 		-- No other hero of ours hits the tower (s.hitting counts this bot when it hits it, s.selfHitting): it tanks the
-		-- tower alone (game 131 t=860-871, Huskar `onMe=1` with no creep).
-		if s.hitting ~= nil and s.hitting - (s.selfHitting and 1 or 0) < 1 then
+		-- tower alone (game 131 t=860-871, Huskar `onMe=1` with no creep), unless allies walk in
+		-- (PushRules.FinishTankAlone, #87 item 149).
+		local alone = PushRules.FinishTankAlone(s)
+		if alone == "drop" then
 			return false, "tank-alone"
+		elseif alone == nil then
+			return false, "tanking"
 		end
-		return false, "tanking"
 	end
 	if s.glyphed then
 		if overrode then
@@ -1601,6 +1628,86 @@ function PushRules.FinishHold(s)
 		return true, "last-hit", overrode
 	end
 	return true, "ok"
+end
+-- The tank-alone drop waits while allies walk in (#87 item 149, maintainer 2026-12-24). Game 242 t=797-799: Shadow
+-- Demon, Earthshaker and Death Prophet each came to Radiant's mid T1 (393 HP) first, took its shots with no creep and
+-- dropped `finish-hold-skip why=tank-alone held=0-1 allies=3 hitting=0`, one after another, each blocked for 5s; the
+-- tower stood until t=836. s.alliesWalkingIn: our heroes walking in on the tower (PushRules.FinishWalkInSecs);
+-- s.walkInSecs: the FINISH_WALK_IN_ALLIES-th fastest one's seconds to its reach; s.tankKeptFor: seconds since this
+-- hold was first kept this way (nil: not yet). Kept while FINISH_WALK_IN_ALLIES or more walk in, the tower has no Glyph
+-- (multishot), the keep has run under FINISH_TANK_KEEP_SECONDS (the walk-in reach plus 1s for the first attack), and
+-- the tower's damage on this bot (s.towerDamage5s) until they get there leaves it FINISH_TANK_KEEP_HP of its HP: the
+-- low-hp drop's 0.3 plus the walk out of the tower's 700 range under its fire (a tier 1 tower deals about 110 a second
+-- before armor, GameValues.Tower[1]: 88-92 damage, BaseAttackSpeed 110, AttackRate 0.9; a tier 2+ about 210).
+-- Returns nil (another of our heroes hits the tower, or hitting is not read: not alone), "drop" or "kept". Choices.
+PushRules.FINISH_WALK_IN_ALLIES = 2
+PushRules.FINISH_TANK_KEEP_SECONDS = 4
+PushRules.FINISH_TANK_KEEP_HP = 0.4
+function PushRules.FinishTankAlone(s)
+	if s.hitting == nil or s.hitting - (s.selfHitting and 1 or 0) >= 1 then
+		return nil
+	end
+	if s.glyphed or (s.alliesWalkingIn or 0) < PushRules.FINISH_WALK_IN_ALLIES then
+		return "drop"
+	end
+	if (s.tankKeptFor or 0) >= PushRules.FINISH_TANK_KEEP_SECONDS then
+		return "drop"
+	end
+	local hp = s.hp or 0
+	if hp <= 0 or s.health == nil then
+		return "drop"
+	end
+	local after = s.health - (s.towerDamage5s or 0) / 5 * (s.walkInSecs or 0)
+	if after < PushRules.FINISH_TANK_KEEP_HP * s.health / hp then
+		return "drop"
+	end
+	return "kept"
+end
+-- One of our heroes walking in on the tower (PushRules.FinishTankAlone): alive, not retreating, outside its attack
+-- reach of the tower (one already there and not hitting it is not on its way), moving toward it (FINISH_HEADING_SPEED
+-- or more, within acos(FINISH_HEADING_COS) of the direction: BlinkRules.Heading's values), and at its reach within
+-- FINISH_WALK_IN_SECONDS: the no-real-hits grace (2s) plus about one attack, about 900 past its reach at 300 move
+-- speed. a: alive, retreating, gap (its distance to the tower minus its attack reach), speed (its move speed), vx, vy
+-- (its velocity), tx, ty (the tower's position minus its own). Returns its seconds to its reach, or nil. Choices.
+PushRules.FINISH_WALK_IN_SECONDS = 3
+PushRules.FINISH_HEADING_SPEED = 150
+PushRules.FINISH_HEADING_COS = 0.8
+function PushRules.FinishWalkInSecs(a)
+	if not a.alive or a.retreating or (a.gap or 0) <= 0 then
+		return nil
+	end
+	local vx, vy, tx, ty = a.vx or 0, a.vy or 0, a.tx or 0, a.ty or 0
+	local moving = math.sqrt(vx * vx + vy * vy)
+	local toTower = math.sqrt(tx * tx + ty * ty)
+	if moving < PushRules.FINISH_HEADING_SPEED or toTower < 1 then
+		return nil
+	end
+	if (vx * tx + vy * ty) / (moving * toTower) < PushRules.FINISH_HEADING_COS then
+		return nil
+	end
+	local secs = a.gap / math.max(100, a.speed or moving)
+	if secs > PushRules.FINISH_WALK_IN_SECONDS then
+		return nil
+	end
+	return secs
+end
+-- secsList: PushRules.FinishWalkInSecs of each ally that walks in (sorted here). Returns how many, and the
+-- FINISH_WALK_IN_ALLIES-th fastest one's seconds (nil when fewer).
+function PushRules.FinishWalkInCount(secsList)
+	table.sort(secsList)
+	return #secsList, secsList[PushRules.FINISH_WALK_IN_ALLIES]
+end
+-- Why a kept hold passed a drop of the old rules (#87 item 149), for the caller's [SHy-PUSH] finish-hold-keep line:
+-- "allies-coming" (PushRules.FinishTankAlone kept a lone tank) or "walk-in" (the no-real-hits grace waits for the
+-- attack reach, PushRules.FinishGraceAge); nil. why: PushRules.FinishHold's second value of the kept hold.
+function PushRules.FinishKeepWhy(s, why)
+	if s.tanking and not PushRules.FinishKillsSoon(s) and PushRules.FinishTankAlone(s) == "kept" then
+		return "allies-coming"
+	end
+	if why == "ok" and select(3, PushRules.FinishNoRealHits(s)) then
+		return "walk-in"
+	end
+	return nil
 end
 
 -- Seconds a bot may not start a new finish on the same tower after its hold dropped with this why (#12, game 101
