@@ -83,3 +83,100 @@ T.test("tether: how a tether ended", function()
 	T.eq(R.EndWhy({ ioAlive = true, allyAlive = true, dist = 990 }), "range")
 	T.eq(R.EndWhy({ ioAlive = true, allyAlive = true, dist = 400 }), "other")
 end)
+
+T.test("tether: on a support trip with no fight Io is not walked back (live note 2026-12-24)", function()
+	local R = load()
+	-- The live game, t=119-149: Io's pull walk was held at 655-660 from Bloodseeker (result why=late).
+	for _, task in ipairs({ "pull", "stack", "ward", "lotus", "rune" }) do
+		local action, why = R.FollowDecision({ dist = 660, soon = 660, task = task })
+		T.eq(action, "stay", task)
+		T.eq(why, "task", task)
+	end
+	-- It would break anyway: Io breaks it, under the outpost mode's 800 tether hold.
+	local action, why, limit = R.FollowDecision({ dist = 760, soon = 760, task = "pull" })
+	T.eq(action, "release")
+	T.eq(why, "pull")
+	T.eq(limit, 750)
+	T.ok(limit < 800, "before the outpost mode's tether hold walks Io back")
+	action = R.FollowDecision({ dist = 600, soon = 780, task = "ward" })
+	T.eq(action, "release", "the ally walking off counts too")
+	-- A fight keeps the tether play; a Relocate keeps its tether.
+	action, why = R.FollowDecision({ dist = 820, soon = 820, task = "pull", fight = true })
+	T.eq(action, "follow")
+	T.eq(why, "break-risk")
+	action = R.FollowDecision({ dist = 700, soon = 700, task = "rune", relocating = true })
+	T.eq(action, "follow")
+end)
+
+-- An ally's facts in lane: full HP and mana, no fight, Io with spare mana.
+local function idle(over)
+	local o = {
+		ioLow = false,
+		allyRetreating = false,
+		allyHp = 1,
+		allyMp = 1,
+		allyFighting = false,
+		allyHeroFight = false,
+		ioMp = 0.95,
+		ioHealing = false,
+		laning = true,
+	}
+	for k, v in pairs(over or {}) do
+		o[k] = v
+	end
+	return o
+end
+
+T.test("tether: in lane spare mana alone is no reason (live note 2026-12-24)", function()
+	local R = load()
+	T.eq(R.CastReason(idle()), nil, "full ally, Io with spare mana")
+	T.eq(R.CastReason(idle({ allyHp = 0.85 })), "mana", "the ally can use the HP")
+	T.eq(R.CastReason(idle({ allyMp = 0.5 })), "mana", "the ally can use the mana")
+	local noPool = idle()
+	noPool.allyMp = nil
+	T.eq(R.CastReason(noPool), nil, "no mana pool, full HP")
+	noPool.allyHp = 0.85
+	T.eq(R.CastReason(noPool), "mana", "no mana pool, the HP counts")
+	T.eq(R.CastReason(idle({ ioMp = 0.5, allyHp = 0.85 })), nil, "Io without spare mana")
+	-- Outside the laning stage the old reason stays.
+	T.eq(R.CastReason(idle({ laning = false })), "mana")
+end)
+
+T.test("tether: in lane a fight means heroes, not creeps", function()
+	local R = load()
+	-- The old test counted an ally hitting creeps (3+ enemy creeps within 200) as a fight.
+	T.eq(R.CastReason(idle({ ioMp = 0.5, allyFighting = true })), nil, "a core farming the wave")
+	T.eq(R.CastReason(idle({ ioMp = 0.5, allyFighting = true, allyHeroFight = true })), "fight")
+	T.eq(R.CastReason(idle({ ioMp = 0.5, allyFighting = true, laning = false })), "fight", "after the laning stage")
+end)
+
+T.test("tether: hurt, healing and retreat reasons are kept", function()
+	local R = load()
+	T.eq(R.CastReason(idle({ allyHp = 0.6 })), "hurt")
+	T.eq(R.CastReason(idle({ ioMp = 0.5, ioHealing = true })), "healing")
+	T.eq(R.CastReason(idle({ ioLow = true, allyRetreating = true })), "retreat")
+	T.eq(R.CastReason(idle({ ioLow = true, allyHp = 0.3 })), nil, "a low Io tethers only an ally that runs too")
+end)
+
+T.test("tether: a lane tether is kept while a reason holds, then let go after 10s", function()
+	local R = load()
+	T.eq(R.KeepReason(idle()), nil)
+	T.eq(R.KeepReason(idle({ allyHp = 0.8 })), "hurt", "cast under 0.75, kept to 0.9")
+	T.eq(R.KeepReason(idle({ allyMp = 0.6 })), "mana")
+	T.eq(R.KeepReason(idle({ allyHeroFight = true })), "fight")
+	T.eq(R.KeepReason(idle({ ioHealing = true })), "healing")
+	T.eq(R.KeepReason(idle({ ioLow = true, allyRetreating = true })), "retreat")
+	-- Every cast reason in lane keeps the tether at the moment of the cast.
+	for _, over in ipairs({ { allyHp = 0.6 }, { allyHp = 0.85 }, { allyMp = 0.5 }, { allyHeroFight = true } }) do
+		local facts = idle(over)
+		T.ok(R.CastReason(facts) ~= nil and R.KeepReason(facts) ~= nil, "cast and kept")
+	end
+	local release, idleFor = R.IdleRelease(nil, 100)
+	T.eq(release, false)
+	T.eq(idleFor, 0)
+	release = R.IdleRelease(95, 100)
+	T.eq(release, false, "5s idle: a lull between trades")
+	release, idleFor = R.IdleRelease(90, 100)
+	T.eq(release, true)
+	T.eq(idleFor, 10)
+end)
