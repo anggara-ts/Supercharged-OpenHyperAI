@@ -28,6 +28,8 @@
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
 -- fountain: skip why=own-fountain near=spawn|building; the fountain building once found: fountain-building at=.
 -- While `!wardrec` is on (#523): skip why=wardrec at= for every ping (a ward spot, bots/lib/systems/ward_record.lua).
+-- A ping on the spot where the hero order's target just died (Rules.OnTargetDeathSpot): skip why=target-dead-spot
+-- target= age= dist= at= spot=seen|last-seen|order (where his last spot came from) id=<the order>, once per ping.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -80,6 +82,9 @@ local state = {
 	dangerAfter = nil,
 	-- GameTime() of the last insist-miss line (at most one per second).
 	insistMissLogAt = nil,
+	-- The last hero order's target death (done why=target-dead): { x =, y =, at = GameTime(), name =, src =,
+	-- orderId = }; a ping on that spot right after it is dropped (Rules.OnTargetDeathSpot).
+	targetDeath = nil,
 	-- Our fountain building's location once found (OwnFountainBuilding), and when it was last looked for.
 	fountainBuilding = nil,
 	fountainLookAt = nil,
@@ -1153,6 +1158,80 @@ local function StartChatOrder(chat, tickBot)
 	Orders.Start(chat.kind, "chat", human, loc, found, tickBot, chat.all and "force-all" or "force-near", 1)
 end
 
+-- A hero order's target: his spot while we see him alive (order.targetLoc); once he is dead the order ends (done
+-- why=target-dead) and his last spot and the time go into state.targetDeath, so a ping on the body right after is
+-- dropped (SkipTargetDeathSpot). Run by the order tick and before a new ping is read: the ping is read on every
+-- think, the tick only every TICK_SECONDS, so a click right after the death could come first. Returns true when the
+-- order ended.
+local function EndIfTargetDead()
+	local order = state.order
+	if order == nil or not TARGET_KINDS[order.kind] or order.targetId == nil then
+		return false
+	end
+	if IsHeroAlive(order.targetId) then
+		local target = order.target
+		if Fu.IsValidHero(target) and target:CanBeSeen() and target:GetPlayerID() == order.targetId then
+			local loc = target:GetLocation()
+			order.targetLoc = { x = loc.x, y = loc.y }
+		end
+		return false
+	end
+	-- His last spot: where we last saw him on this order, else the game's last-seen spot, else the order's own spot.
+	local spot, src = order.targetLoc, "seen"
+	if spot == nil then
+		local okInfo, info = pcall(GetHeroLastSeenInfo, order.targetId)
+		local last = okInfo and type(info) == "table" and info[1] or nil
+		if last ~= nil and last.location ~= nil then
+			spot, src = last.location, "last-seen"
+		else
+			spot, src = order.loc, "order"
+		end
+	end
+	if spot ~= nil then
+		local ok, unitName = pcall(GetSelectedHeroName, order.targetId)
+		local name = Short(order.target)
+		if ok and type(unitName) == "string" and unitName ~= "" then
+			name = string.gsub(unitName, "npc_dota_hero_", "")
+		end
+		state.targetDeath = { x = spot.x, y = spot.y, at = GameTime(), name = name, src = src, orderId = order.id }
+	end
+	EndOrder("target-dead")
+	return true
+end
+
+-- A ping on the spot where the hero order's target just died is the human still clicking on him (live game 36f2112,
+-- 48:36), not a new order: dropped (Rules.OnTargetDeathSpot), unless a living enemy hero is on the spot. Returns true
+-- when it is dropped.
+local function SkipTargetDeathSpot(bot, ping)
+	EndIfTargetDead()
+	local death = state.targetDeath
+	if death == nil then
+		return false
+	end
+	local loc = ping.location
+	local skip, dist, age = Rules.OnTargetDeathSpot(
+		death,
+		{ x = loc.x, y = loc.y, time = ping.time },
+		VisibleEnemyHero(loc, Rules.HERO_RADIUS) ~= nil
+	)
+	if not skip then
+		return false
+	end
+	Log(
+		"%s skip why=target-dead-spot target=%s age=%.1f dist=%.0f at=%.0f,%.0f spot=%s id=%d",
+		Short(bot),
+		tostring(death.name),
+		age,
+		dist,
+		loc.x,
+		loc.y,
+		death.src,
+		death.orderId or -1
+	)
+	return true
+end
+Orders.SkipTargetDeathSpot = SkipTargetDeathSpot
+
 local function StartPingOrder(human, ping, tickBot)
 	local loc = ping.location
 	local facts, found = Orders.ReadSpot(loc, ping.normal_ping)
@@ -1249,8 +1328,8 @@ local function KeepOrder()
 	if now > order.untilAt then
 		return EndOrder("timeout")
 	end
-	if TARGET_KINDS[order.kind] and order.targetId ~= nil and not IsHeroAlive(order.targetId) then
-		return EndOrder("target-dead")
+	if EndIfTargetDead() then
+		return
 	end
 	if order.kind == "push" and order.building ~= nil and (order.building:IsNull() or not order.building:IsAlive()) then
 		return EndOrder("building-dead")
@@ -1415,7 +1494,7 @@ function Orders.Tick(bot)
 					ping.location.y
 				)
 			)
-		else
+		elseif not SkipTargetDeathSpot(bot, ping) then
 			StartPingOrder(human, ping, bot)
 		end
 	end

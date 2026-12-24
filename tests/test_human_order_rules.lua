@@ -992,3 +992,102 @@ T.test("human orders: an X-ping that moves nobody gets one tower defender's busy
 	T.eq(second.reply, "none", "no second busy line within 30 s")
 	T.eq(#Orders.state.replies, 1, "only the first one queued")
 end)
+
+-- Live game 36f2112, 48:32-48:36: the human alt-clicked ("Attack <hero>") Shadow Demon three times. The third click,
+-- right after he died, landed on empty ground where he had stood and read as an X-ping (order kind=danger count=3),
+-- so all four bots left the kill spot. A ping there within 3 s of the death is dropped.
+T.test("human orders: a ping where the order's hero just died is dropped, not read as danger", function()
+	local R = rules()
+	-- Times are GameTime() (a ping's clock); the order saw him dead at 2915.7.
+	local death = { x = 3250, y = 2600, at = 2915.7 }
+	local skip, dist, age = R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2915.8 }, false)
+	T.eq(skip, true, "t=2916: the third click, 17 from his last spot, is dropped")
+	T.near(dist, 17, 1, "its distance from the spot")
+	T.near(age, 0.1, 0.01, "its age after the death")
+	T.eq(
+		R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2915.5 }, false),
+		true,
+		"a click made just before the order saw the death is the same click"
+	)
+	T.eq(R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2918.6 }, false), true, "2.9 s after: still dropped")
+	-- 4 s after the death the same X-ping reads as danger, as before.
+	T.eq(R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2919.7 }, false), false, "4 s after: not dropped")
+	T.eq(R.Classify({ normal = false, visible = true }), "danger", "an X-ping on empty ground is danger")
+	-- The radius: HERO_RADIUS (500) plus 300.
+	T.eq(R.TARGET_DEAD_SPOT_RADIUS, R.HERO_RADIUS + 300, "the radius")
+	T.eq(R.OnTargetDeathSpot(death, { x = 3250 + 790, y = 2600, time = 2916 }, false), true, "790 away: dropped")
+	T.eq(R.OnTargetDeathSpot(death, { x = 3250 + 810, y = 2600, time = 2916 }, false), false, "810 away: read")
+	-- A living enemy hero on the spot: the ping is an order on him, as before. Any ping type counts.
+	T.eq(R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2915.8 }, true), false, "a living hero there: read")
+	T.eq(R.OnTargetDeathSpot(nil, { x = 3265, y = 2608, time = 2915.8 }, false), false, "no death: read")
+	T.eq(R.OnTargetDeathSpot(death, nil, false), false, "no ping")
+end)
+
+-- The runtime of the rule above: the click comes on the same think as the death, before the order tick saw it.
+T.test("human orders: the click right after the order's hero dies is skipped (skip why=target-dead-spot)", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 2915 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bot = GetTeamMember(1)
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	local enemy = enemies[1]
+	enemy._loc = Vector(3250, 2600, 0)
+	Orders.state.order = {
+		id = 29,
+		kind = "gank",
+		tier = "force-near",
+		target = enemy,
+		targetId = enemy:GetPlayerID(),
+		loc = Vector(3149, 2554, 0),
+		bots = {},
+		untilAt = 99999,
+		startedAt = 2915,
+	}
+	Orders.Tick(bot)
+	T.ok(Orders.state.order ~= nil, "he is alive: the gank runs")
+	T.eq(Orders.state.order.targetLoc.x, 3250, "his spot is kept while he is seen")
+	-- He dies; the next click lands where he stood, before the order's next tick.
+	enemy._alive = false
+	T.stub.time = 2915.1
+	local pingTime = T.stub.time + 90
+	human.GetMostRecentPing = function()
+		return { time = pingTime, location = Vector(3265, 2608, 0), normal_ping = false }
+	end
+	Orders.Tick(bot)
+	T.eq(Orders.state.order, nil, "the gank ended: target-dead")
+	T.eq(Orders.state.danger, nil, "no danger back-off")
+	T.eq(Orders.state.targetDeath.src, "seen", "his last seen spot")
+	local function skips()
+		local count = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, "skip why=target-dead-spot target=", 1, true) then
+				count = count + 1
+			end
+		end
+		return count
+	end
+	T.eq(skips(), 1, "[SHy-PING] skip why=target-dead-spot, once")
+	T.stub.time = 2915.4
+	Orders.Tick(bot)
+	T.eq(skips(), 1, "the same ping is not read again")
+	-- A click 1 s later: dropped too.
+	T.stub.time = 2916.1
+	pingTime = T.stub.time + 90
+	Orders.Tick(bot)
+	T.eq(skips(), 2, "the next click: one more skip line")
+	T.eq(Orders.state.danger, nil, "still no back-off")
+	-- A living enemy hero on the spot: an order on him, not dropped.
+	local other = enemies[2]
+	local otherLoc = other._loc
+	other._loc = Vector(3300, 2650, 0)
+	local ping = { time = T.stub.time + 90, location = Vector(3265, 2608, 0), normal_ping = false }
+	T.eq(Orders.SkipTargetDeathSpot(bot, ping), false, "a living hero there: read as usual")
+	other._loc = otherLoc
+	-- 4 s after the death: read as usual (an X-ping there is danger again).
+	T.stub.time = 2919.2
+	ping = { time = T.stub.time + 90, location = Vector(3265, 2608, 0), normal_ping = false }
+	T.eq(Orders.SkipTargetDeathSpot(bot, ping), false, "4 s after: not dropped")
+end)

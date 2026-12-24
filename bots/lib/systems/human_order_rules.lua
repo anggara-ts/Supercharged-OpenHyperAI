@@ -892,6 +892,38 @@ function Rules.InOwnFountainArea(loc, fountain, building)
 	return false
 end
 
+-- A ping on the spot where the hero of the running hero order has just died is dropped (#222, live game 36f2112,
+-- 48:36): the human kept clicking "Attack <hero>" on Shadow Demon, the click right after his death landed on empty
+-- ground where he had stood, read as an X-ping (order kind=danger) and pulled all four bots off the kill spot. Any
+-- ping type is dropped there: the click was on the hero. RADIUS: HERO_RADIUS (what "on a hero" means) plus a margin
+-- for his last steps; both are map estimates, not game data.
+Rules.TARGET_DEAD_SPOT_RADIUS = Rules.HERO_RADIUS + 300
+Rules.TARGET_DEAD_SPOT_SECONDS = 3
+-- death: { x =, y =, at = } (the target's last spot, and the GameTime() the order saw him dead); ping: { x =, y =,
+-- time = } (time: the ping's GameTime()); enemyHeroThere: a living enemy hero is on the ping spot (the ping is an
+-- order on him, read as usual). Returns true when the ping is dropped, then the ping's distance from the spot and
+-- its age after the death. The age may be below 0: a click made a moment before the order saw the death, and read
+-- after it, is the same click (a ping is read only while it is under 2 s old).
+function Rules.OnTargetDeathSpot(death, ping, enemyHeroThere)
+	if
+		death == nil
+		or ping == nil
+		or enemyHeroThere
+		or death.at == nil
+		or death.x == nil
+		or death.y == nil
+		or ping.time == nil
+		or ping.x == nil
+		or ping.y == nil
+	then
+		return false
+	end
+	local dx, dy = ping.x - death.x, ping.y - death.y
+	local dist = math.sqrt(dx * dx + dy * dy)
+	local age = ping.time - death.at
+	return age <= Rules.TARGET_DEAD_SPOT_SECONDS and dist <= Rules.TARGET_DEAD_SPOT_RADIUS, dist, age
+end
+
 -- A forced order's walk stops while enemy heroes wait on its way (#307, game 095 t=3641: Dawnbreaker walked a
 -- force-all mid push from 14,500 away through our jungle into four Dire heroes and died). WALK_AHEAD: how far ahead
 -- of the bot the path is read; WALK_FOES_RADIUS: last-seen enemy heroes this close to that point count. Map estimates.
