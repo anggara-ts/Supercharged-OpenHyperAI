@@ -655,8 +655,9 @@ function Dispel.ShouldUseSelfDispelItem(bot)
 								break
 							end
 						end
-						-- (#562) Not on a creep's stun or root: no enemy hero seen within 1200, none hit the bot
-						-- in the last 2 s and no hero-only debuff on it means a non-hero (a neutral creep) did it.
+						-- (#562) Not on a creep's stun: no enemy hero seen within 1200, none hit the bot in the
+						-- last 2 s and only the shared stun / bash modifiers on it means a non-hero (a neutral
+						-- creep) did it. A creep's root is not in debuffInfo, so it never gets here.
 						local cause, enemies, heroHit = heroCause(bot, analysis)
 						if cause == nil then
 							if logDue(bot, "self-skip", 5) then
@@ -812,16 +813,12 @@ function Dispel.ShouldMantaDodge(bot)
 				local speed = projectile.speed or 1000
 				local timeToHit = distance / speed
 				if timeToHit < 0.3 and timeToHit > 0.05 then
-					-- (#562) Only an enemy hero's spell: a neutral creep's projectile (e.g. the Mud Golem shards'
-					-- unit-target Hurl Boulder, npc_abilities.txt mud_golem_hurl_boulder) or an ally's is not worth
-					-- the Manta. A caster that does not read may be a hero.
+					-- (#562) Not a neutral creep's projectile or our own team's (DispelRules.DodgeCaster); every
+					-- enemy-team caster, and one that does not read (fog), still gets the Manta.
 					local caster = projectile.caster
 					local known = caster ~= nil and not caster:IsNull()
-					local src, skipWhy = DispelRules.DodgeCaster(
-						known,
-						known and caster:IsHero(),
-						known and caster:GetTeam() ~= bot:GetTeam()
-					)
+					local team = known and caster:GetTeam() or nil
+					local src, skipWhy = DispelRules.DodgeCaster(known, team == bot:GetTeam(), team == TEAM_NEUTRAL)
 					local spell = projectile.ability ~= nil and projectile.ability:GetName() or "?"
 					local casterName = known and shortName(caster) or "-"
 					if src ~= nil then

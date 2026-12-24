@@ -33,21 +33,22 @@ function DispelRules.HeroCause(e)
 	return nil, "no-hero"
 end
 
--- Manta's dodge of a tracking spell projectile (#562): only one from an enemy hero is worth the item, the same test as
--- Fu.FindNotAttackProjectileIncoming (bots/lib/general_utils/projectile.lua): a caster that does not read (nil, in fog)
--- may be a hero and counts.
--- known: the caster handle reads; isHero, isEnemy: its answers. Returns "hero" | "fog", or nil and "not-hero" | "ally".
-function DispelRules.DodgeCaster(known, isHero, isEnemy)
+-- Manta's dodge of a tracking spell projectile (#562): not one from a neutral creep (the Mud Golem shards' unit-target
+-- Hurl Boulder, npc_abilities.txt mud_golem_hurl_boulder) or from our own team. Every enemy-team caster still counts,
+-- its summons and dominated creeps too (a brewling's boulder), and so does a caster that does not read (nil, in fog).
+-- known: the caster handle reads; isOwnTeam, isNeutral: its team. Returns "enemy" | "fog", or nil and "ally" |
+-- "neutral".
+function DispelRules.DodgeCaster(known, isOwnTeam, isNeutral)
 	if not known then
 		return "fog"
 	end
-	if not isEnemy then
+	if isOwnTeam then
 		return nil, "ally"
 	end
-	if not isHero then
-		return nil, "not-hero"
+	if isNeutral then
+		return nil, "neutral"
 	end
-	return "hero"
+	return "enemy"
 end
 
 return DispelRules

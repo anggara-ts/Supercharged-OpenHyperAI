@@ -1,8 +1,9 @@
 -- bots/lib/systems/dispel.lua: the self-dispel check runs at the end of every item think of every bot (#52).
 -- Without a ready dispel item it must answer -1 without reading the bot's modifiers; with one it must still
 -- answer as before.
--- #562: a dispel item is not used on a neutral creep's stun or root: it needs an enemy hero near, a hero's hit or a
--- hero-only debuff (bots/lib/systems/dispel_rules.lua). The same for the ally Lotus Orb and the Manta dodge.
+-- #562: a dispel item is not used on a neutral creep's stun: it needs an enemy hero near, a hero's hit or a
+-- hero-only debuff (bots/lib/systems/dispel_rules.lua). The ally Lotus Orb reads the same hero cause; the Manta dodge
+-- skips a neutral creep's or our own team's projectile.
 local T = ...
 
 local function dispel()
@@ -168,15 +169,16 @@ T.test("DispelRules.HeroCause (#562): an item needs a hero near, a hero's hit or
 	T.eq(Rules.HeroCause({ enemies = 2, heroHit = true, heroDebuff = true }), "near", "near first")
 end)
 
-T.test("DispelRules.DodgeCaster (#562): Manta dodges only an enemy hero's projectile, or one from fog", function()
+T.test("DispelRules.DodgeCaster (#562): Manta skips a neutral creep's or our own projectile only", function()
 	local Rules = rules()
+	-- DodgeCaster(known, isOwnTeam, isNeutral)
 	T.eq(Rules.DodgeCaster(false), "fog", "caster does not read")
-	T.eq(Rules.DodgeCaster(true, true, true), "hero", "enemy hero")
+	T.eq(Rules.DodgeCaster(true, false, false), "enemy", "enemy team (hero, summon or dominated creep)")
 	local src, why = Rules.DodgeCaster(true, false, true)
 	T.eq(src, nil, "neutral creep")
-	T.eq(why, "not-hero", "creep reason")
+	T.eq(why, "neutral", "creep reason")
 	src, why = Rules.DodgeCaster(true, true, false)
-	T.eq(src, nil, "ally hero")
+	T.eq(src, nil, "our own team")
 	T.eq(why, "ally", "ally reason")
 end)
 
@@ -270,17 +272,20 @@ local function caster(name, isHero, team)
 	}
 end
 
--- Manta (#562): not a neutral creep's or an ally's projectile, still an enemy hero's or one from fog.
-T.test("Manta dodge (#562): only an enemy hero's projectile, or one from fog", function()
+-- Manta (#562): not a neutral creep's or our own team's projectile; an enemy-team one (hero or summon) or a fogged one
+-- still gets it.
+T.test("Manta dodge (#562): not a neutral creep's or our own projectile", function()
 	local Dispel = dispel()
 	local manta = { [0] = { name = "item_manta", ready = true } }
 	local creep = caster("npc_dota_neutral_mud_golem_split", false, TEAM_NEUTRAL or 4)
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(creep) } })), -1, "creep")
-	T.ok(printed("manta-skip why=not-hero spell=mud_golem_hurl_boulder") ~= nil, "creep skip line")
+	T.ok(printed("manta-skip why=neutral spell=mud_golem_hurl_boulder") ~= nil, "creep skip line")
 	local friend = caster("npc_dota_hero_abaddon", true, TEAM_RADIANT)
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(friend) } })), -1, "ally")
 	local enemy = caster("npc_dota_hero_lion", true, TEAM_DIRE)
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(enemy) } })), 0, "enemy hero")
-	T.ok(printed("manta-dodge spell=mud_golem_hurl_boulder caster=lion src=hero") ~= nil, "dodge line")
+	T.ok(printed("manta-dodge spell=mud_golem_hurl_boulder caster=lion src=enemy") ~= nil, "dodge line")
+	local brewling = caster("npc_dota_brewmaster_earth_1", false, TEAM_DIRE)
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(brewling) } })), 0, "enemy summon")
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(nil) } })), 0, "caster in fog")
 end)
