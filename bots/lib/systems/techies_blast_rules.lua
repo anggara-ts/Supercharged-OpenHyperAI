@@ -283,4 +283,149 @@ function TechiesBlastRules.LandedAt(o)
 	return (o.orderAt or 0) + (o.castPoint or 1.0) + flight
 end
 
+-- Blast Off ordered and never cast (game 246, #376). `mine-air order=no why=no-flight-seen` followed `blast why=fight`
+-- three times in a second at three points (t=1083-1084), `blast why=channel` (t=1148) and `blast why=fight`, then
+-- `blast why=initiate` (t=1841-1842): the cooldown never ran. The hero script watches each order until its cooldown
+-- runs or the order is gone (X.WatchBlastOrder) and prints one `blast-not-cast` line with what it saw. These rules are
+-- for that line only: nothing is decided on them.
+
+-- The orders that replace a unit's current order and empty its queue: the bot API's Action_* names (the list dumped in
+-- game, tests/stub_api.lua UNIT_METHODS). ActionQueue_* appends and ActionPush_* goes in front, so neither drops a
+-- queued cast; ActionImmediate_* is no unit order.
+TechiesBlastRules.REPLACING_ORDERS = {
+	"Action_AttackMove",
+	"Action_AttackUnit",
+	"Action_ClearActions",
+	"Action_Delay",
+	"Action_DropItem",
+	"Action_MoveDirectly",
+	"Action_MovePath",
+	"Action_MoveToLocation",
+	"Action_MoveToUnit",
+	"Action_PickUpItem",
+	"Action_PickUpRune",
+	"Action_UseAbility",
+	"Action_UseAbilityOnEntity",
+	"Action_UseAbilityOnLocation",
+	"Action_UseAbilityOnTree",
+	"Action_UseShrine",
+}
+-- A watch whose order is still his after this long is closed (timeout): the walk-in is a few hundred units at most
+-- (WALK_GRACE), and the item think clears a queue that stood still for 4 s.
+TechiesBlastRules.WATCH_MAX = 10.0
+-- A Blast Off ordered again within this long of a lost one is the same attempt (orders= on the line counts them).
+TechiesBlastRules.REORDER_WINDOW = 3.0
+-- At most this many blast-not-cast lines in this many seconds; the lost casts past that are counted (more=). Game 246
+-- t=1083-1084 lost three orders in about a second: all three print.
+TechiesBlastRules.NOT_CAST_LOG_MAX = 3
+TechiesBlastRules.NOT_CAST_LOG_WINDOW = 5.0
+
+-- Is a Blast Off order that has not been cast still his? o: inPhase (Blast Off is in its cast point), queued (orders
+-- queued behind his current one: the Delay queued behind Blast Off keeps it above 0 while the order is his; any
+-- Action_* order empties it), delaying (his current action is a Delay: the queue went on to the one behind Blast Off).
+-- The queue count is read as leaving his current order out: with no Tazer queued, `mine-air order=yes ...
+-- flightLeft=0.75 ... queued=1` on the first think of a flight (game 246 t=1340: the Delay behind Blast Off) and
+-- `flightLeft=0.48 ... queued=0` further into one (t=1462: the Delay is his current order by then).
+function TechiesBlastRules.OrderIsHis(o)
+	return o.inPhase == true or ((o.queued or 0) > 0 and o.delaying ~= true)
+end
+
+-- Why a watched Blast Off order was not cast. o: died (he is dead or his death count moved since the order), inPhase,
+-- queued, delaying (OrderIsHis), age (seconds since the order), disabled (stunned, hexed or silenced on this think or
+-- the one before), rooted (the same for a root: game files, techies_suicide has DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES),
+-- mana, cost.
+-- Returns nil while the cast may still come (keep watching), else died | timeout | disabled | rooted | mana | skipped
+-- (the queue went on to the Delay behind it with no cast) | replaced (another order emptied the queue: ReplacedBy says
+-- whether one of our scripts gave it).
+function TechiesBlastRules.NotCastWhy(o)
+	if o.died then
+		return "died"
+	end
+	if TechiesBlastRules.OrderIsHis(o) then
+		if (o.age or 0) > TechiesBlastRules.WATCH_MAX then
+			return "timeout"
+		end
+		return nil
+	end
+	if o.disabled then
+		return "disabled"
+	end
+	if o.rooted then
+		return "rooted"
+	end
+	if (o.mana or 0) < (o.cost or 0) then
+		return "mana"
+	end
+	if o.delaying then
+		return "skipped"
+	end
+	return "replaced"
+end
+
+-- The noted orders ({ name, where, t, pending }) given at or after a time. An order from an earlier frame than a think
+-- that still saw the Blast Off order did not remove it; one from the same frame may have (a frame's orders are not
+-- known to apply at once).
+function TechiesBlastRules.OrdersSince(orders, since)
+	local kept = {}
+	for _, order in ipairs(orders or {}) do
+		if (order.t or 0) >= (since or 0) then
+			kept[#kept + 1] = order
+		end
+	end
+	return kept
+end
+
+-- Which of our scripts' orders took a lost Blast Off's place. watched: our scripts' orders were being noted; orders:
+-- the ones noted since the last think that saw the Blast Off order, each with pending = the Blast Off order was still
+-- his when that order was given. Only a pending one can be what replaced it; one given after it was gone is counted
+-- apart.
+-- Returns lua, pending count, late count. lua: the first pending order as "<order>@<folder>/<file>:<line>"; "none"
+-- when no pending one was noted (the order that replaced it did not come from our scripts: one of Valve's own mode
+-- Thinks, whose orders never pass through Lua, or the engine itself); "?" when the orders could not be noted.
+function TechiesBlastRules.ReplacedBy(watched, orders)
+	local first, pending, late = nil, 0, 0
+	for _, order in ipairs(orders or {}) do
+		if order.pending then
+			pending = pending + 1
+			first = first or order
+		else
+			late = late + 1
+		end
+	end
+	if first ~= nil then
+		return tostring(first.name) .. "@" .. tostring(first.where or "?"), pending, late
+	end
+	if not watched then
+		return "?", 0, late
+	end
+	return "none", 0, late
+end
+
+-- The script position inside an error position text ("...\vscripts\bots\lib\systems\push.lua:1754: " in the game):
+-- "<folder>/<file>.lua:<line>", or the file alone when the text holds no folder. nil when it holds no script position.
+function TechiesBlastRules.ScriptPosition(text)
+	if type(text) ~= "string" then
+		return nil
+	end
+	local where = string.match(text, "([%w_%-]+[/\\][%w_%-]+%.lua:%d+)") or string.match(text, "([%w_%-]+%.lua:%d+)")
+	if where == nil then
+		return nil
+	end
+	return (string.gsub(where, "\\", "/"))
+end
+
+-- May a blast-not-cast line print now? times: when the last ones printed (kept by this function, newest last).
+-- Returns true and notes now, or false when NOT_CAST_LOG_MAX of them already printed within NOT_CAST_LOG_WINDOW.
+function TechiesBlastRules.NotCastLogSlot(times, now)
+	local max = TechiesBlastRules.NOT_CAST_LOG_MAX
+	if #times >= max and now - times[#times - max + 1] < TechiesBlastRules.NOT_CAST_LOG_WINDOW then
+		return false
+	end
+	times[#times + 1] = now
+	while #times > max do
+		table.remove(times, 1)
+	end
+	return true
+end
+
 return TechiesBlastRules

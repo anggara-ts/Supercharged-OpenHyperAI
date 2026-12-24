@@ -487,6 +487,240 @@ function X.LogEscapeNotCast()
 		)
 	)
 end
+-- Blast Off ordered and never cast (game 246, #376): the watch behind `[SHy-TECHIES] t= techies blast-not-cast`. Log
+-- only: nothing is decided on it. It runs from each Blast Off order until the cooldown runs (cast: no line) or the
+-- order is no longer his (BlastRules.NotCastWhy), one sample per spell think, before the gate that skips this script
+-- while an order is queued.
+-- While it runs, every order our own scripts give him is noted with the script line it came from and whether the
+-- Blast Off order was still his at that moment: the bot API's order functions are wrapped on his own handle for those
+-- few seconds (X.HookOrders) and put back when the watch ends. An order of one of Valve's own mode Thinks (attack for
+-- a hero without our attack mode, retreat, evasive maneuvers) never passes through Lua, so a lost order with none of
+-- ours noted while it was his reads lua=none.
+-- The script line: error() puts the position of the function at a call level in front of its message. Level 5 here:
+-- the pcall below, this function, the wrapper's pcall, the wrapper, then the line that gave the order (a level or two
+-- further when that line is itself inside a pcall). The game's sandbox has no debug.traceback;
+-- global_overrides.lua getStackTrace falls back to the same.
+function X.NoteLuaOrder(name)
+	local w = bot._blastWatch
+	if w == nil or w.lua == nil or #w.lua >= 8 then
+		return
+	end
+	-- Was the Blast Off order still his when this one was given? In the frame of the Blast Off order itself it was (the
+	-- watch starts right behind that order; the queue count may not show it yet).
+	local now = DotaTime()
+	local pending = now == w.at
+		or BlastRules.OrderIsHis({
+			inPhase = blastOffAbility:IsInAbilityPhase(),
+			queued = bot:NumQueuedActions(),
+			delaying = bot:GetCurrentActionType() == BOT_ACTION_TYPE_DELAY,
+		})
+	local where = nil
+	for level = 5, 7 do
+		local _, pos = pcall(error, "", level)
+		where = BlastRules.ScriptPosition(pos)
+		if where ~= nil then
+			break
+		end
+	end
+	w.lua[#w.lua + 1] = { name = name, where = where or "?", t = now, pending = pending }
+end
+function X.HookOrders(w)
+	w.lua = {}
+	w.hooked = {}
+	w.watched = false
+	-- A field set on a table is found before its class's method. Any other kind of handle: nothing is wrapped, and
+	-- the line reads lua=?.
+	if type(bot) ~= "table" then
+		return
+	end
+	for _, name in ipairs(BlastRules.REPLACING_ORDERS) do
+		local original = bot[name]
+		if type(original) == "function" then
+			-- The note is in a pcall: an error in it must not cost him the order.
+			local wrapper = function(self, ...)
+				pcall(X.NoteLuaOrder, name)
+				return original(self, ...)
+			end
+			w.hooked[name] = { had = rawget(bot, name), wrapper = wrapper }
+			rawset(bot, name, wrapper)
+			w.watched = true
+		end
+	end
+end
+function X.EndBlastWatch()
+	local w = bot._blastWatch
+	if w == nil then
+		return
+	end
+	bot._blastWatch = nil
+	for name, saved in pairs(w.hooked or {}) do
+		-- Put back only what is still ours (a field somebody else set in the meantime stays).
+		if rawget(bot, name) == saved.wrapper then
+			rawset(bot, name, saved.had)
+		end
+	end
+	w.hooked = nil
+end
+-- kind: the blast line's why= (fight, channel, save, initiate, chase, initiate-2, escape, last-stand).
+function X.StartBlastWatch(kind, loc)
+	X.EndBlastWatch()
+	local now = DotaTime()
+	local lost = bot._blastLost
+	local range = blastOffAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 1000
+	end
+	local mode = bot:GetActiveMode()
+	local w = {
+		at = now,
+		kind = kind or "?",
+		loc = loc,
+		range = range,
+		dist0 = loc ~= nil and GetUnitToLocationDistance(bot, loc) or 0,
+		mode0 = mode,
+		modeLast = mode,
+		lastAt = now,
+		actLast = bot:GetCurrentActionType(),
+		queueLast = bot:NumQueuedActions(),
+		deathsAt = X.DeathCount(),
+		orders = (lost ~= nil and now - lost.at <= BlastRules.REORDER_WINDOW) and lost.orders + 1 or 1,
+	}
+	bot._blastWatch = w
+	X.HookOrders(w)
+end
+function X.WatchBlastOrder()
+	local w = bot._blastWatch
+	if w == nil then
+		return
+	end
+	if blastOffAbility:GetCooldownTimeRemaining() > 0 then
+		-- Cast.
+		X.EndBlastWatch()
+		return
+	end
+	local now = DotaTime()
+	local inPhase = blastOffAbility:IsInAbilityPhase()
+	local queued = bot:NumQueuedActions()
+	local act = bot:GetCurrentActionType()
+	local deaths = X.DeathCount()
+	local sample = { stun = bot:IsStunned(), hex = bot:IsHexed(), silence = bot:IsSilenced(), root = bot:IsRooted() }
+	local before = w.sample or {}
+	local why = BlastRules.NotCastWhy({
+		died = not bot:IsAlive() or (deaths ~= nil and w.deathsAt ~= nil and deaths > w.deathsAt),
+		inPhase = inPhase,
+		queued = queued,
+		delaying = act == BOT_ACTION_TYPE_DELAY,
+		age = now - w.at,
+		disabled = sample.stun or sample.hex or sample.silence or before.stun or before.hex or before.silence,
+		rooted = sample.root or before.root,
+		mana = bot:GetMana(),
+		cost = blastOffAbility:GetManaCost(),
+	})
+	if why == nil then
+		-- Still his order: this think is the last one that saw it, and an order noted in an earlier frame did not
+		-- remove it.
+		if inPhase and w.phaseAt == nil then
+			w.phaseAt = now
+		end
+		w.lastAt = now
+		w.modeLast = bot:GetActiveMode()
+		w.actLast = act
+		w.queueLast = queued
+		w.sample = sample
+		w.lua = BlastRules.OrdersSince(w.lua, now)
+		return
+	end
+	X.EndBlastWatch()
+	bot._blastLost = { at = now, orders = w.orders }
+	X.LogBlastNotCast(w, why, now, sample, queued, act)
+end
+-- One sample per spell think. An error ends the watch, so his handle gets its own order functions back, and is
+-- printed once.
+function X.BlastWatchThink()
+	local ok, err = pcall(X.WatchBlastOrder)
+	if not ok then
+		pcall(X.EndBlastWatch)
+	end
+	X.ReportLogError("blast-watch", ok, err)
+end
+-- One line per lost cast (BlastRules.NotCastLogSlot: at most 3 in 5 s, more= counts the ones left out).
+-- why= (BlastRules.NotCastWhy). lua= / luaN= / luaLate= (BlastRules.ReplacedBy): the first order one of our scripts
+-- gave while the Blast Off order was still his, as <order>@<folder>/<file>:<line>, and how many such; none when there
+-- was none (the order that replaced it was not ours); the count of our orders given after it was already gone.
+-- kind= the blast line's why=. age= seconds since the order; held= how long the order was seen (age less held is the
+-- gap between the two thinks in which it went). phase= / phaseFor= the cast point was seen, and for how long at the
+-- last think that saw the order. dist0= / dist= / range= he to the landing at the order and now, against the real cast
+-- range (farther: a walk-in first). act= / queue= his action type and queue now, actLast= / queueLast= at the last
+-- think that saw the order (act=11 is the Delay queued behind Blast Off). mode= / desire= / modeLast= / mode0= his
+-- active mode now, at the last think that saw the order, and at the order. last= the last cast order through our
+-- wrappers and its age. stun= / hex= / silence= / root= on this think or the one before. orders= Blast Off orders in
+-- a row (BlastRules.REORDER_WINDOW).
+function X.LogBlastNotCast(w, why, now, sample, queued, act)
+	bot._blastNotCastLog = bot._blastNotCastLog or {}
+	if not BlastRules.NotCastLogSlot(bot._blastNotCastLog, now) then
+		bot._blastNotCastMore = (bot._blastNotCastMore or 0) + 1
+		return
+	end
+	local more = bot._blastNotCastMore or 0
+	bot._blastNotCastMore = 0
+	local lua, luaN, luaLate = BlastRules.ReplacedBy(w.watched == true, BlastRules.OrdersSince(w.lua, w.lastAt))
+	local before = w.sample or {}
+	local activeName = "-"
+	local active = bot:GetCurrentActiveAbility()
+	if active ~= nil and not active:IsNull() then
+		activeName = active:GetName()
+	end
+	local lastCast = "-"
+	local lastAbility = bot._lastCastAbility
+	if lastAbility ~= nil and bot._lastCastAt ~= nil then
+		local okName, lastName = pcall(function()
+			return lastAbility:GetName()
+		end)
+		lastCast = string.format("%s@%.1f", okName and tostring(lastName) or "?", now - bot._lastCastAt)
+	end
+	print(
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies blast-not-cast why=%s lua=%s luaN=%d luaLate=%d kind=%s age=%.2f held=%.2f"
+				.. " phase=%s phaseFor=%.2f dist0=%d dist=%d range=%d act=%d actLast=%d queue=%d queueLast=%d mode=%d"
+				.. " desire=%.2f modeLast=%d mode0=%d using=%s casting=%s active=%s last=%s stun=%s hex=%s silence=%s"
+				.. " root=%s mp=%d cost=%d hp=%.2f orders=%d more=%d",
+			now,
+			why,
+			lua,
+			luaN,
+			luaLate,
+			w.kind,
+			now - w.at,
+			w.lastAt - w.at,
+			w.phaseAt ~= nil and "yes" or "no",
+			w.phaseAt ~= nil and (w.lastAt - w.phaseAt) or 0,
+			math.floor(w.dist0 or 0),
+			w.loc ~= nil and math.floor(GetUnitToLocationDistance(bot, w.loc)) or 0,
+			w.range,
+			act or -1,
+			w.actLast or -1,
+			queued,
+			w.queueLast or -1,
+			bot:GetActiveMode() or -1,
+			bot:GetActiveModeDesire() or 0,
+			w.modeLast or -1,
+			w.mode0 or -1,
+			tostring(bot:IsUsingAbility()),
+			tostring(bot:IsCastingAbility()),
+			activeName,
+			lastCast,
+			(sample.stun or before.stun) and "yes" or "no",
+			(sample.hex or before.hex) and "yes" or "no",
+			(sample.silence or before.silence) and "yes" or "no",
+			(sample.root or before.root) and "yes" or "no",
+			math.floor(bot:GetMana()),
+			blastOffAbility:GetManaCost(),
+			Fu.GetHP(bot),
+			w.orders,
+			more
+		)
+	)
+end
 -- Log only (game 138 fix, MineRules.OrderPlanted): marks the mine order out as planted on the think its charge is
 -- spent or the 0.25 s cooldown runs, so a charge that comes back before the next order no longer reads as no plant.
 -- The charge count already takes the mana drop into account: ChargeTracker spends a charge on the cast phase or on a
@@ -530,6 +764,8 @@ function X.SkillsComplement()
 	end
 	-- When the flight of the last Blast Off began, for the post-blast steps (X.BlastLandedAt).
 	X.TrackBlastFlight()
+	-- Log only (game 246): what became of the last Blast Off order; blast-not-cast when it was never cast.
+	X.BlastWatchThink()
 	-- Log only (game 138 fix): note a mine order's plant on the think it happens.
 	X.ReportLogError("mine-watch", pcall(X.WatchMineOrder))
 	-- The first mine of the post-blast triangle in the air. Before the gate below: the Delay queued behind Blast Off
@@ -682,6 +918,8 @@ function X.SkillsComplement()
 		local blastLine =
 			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or "")
 		X.LogTechies(blastLine .. (blastOffWhy == "fight" and bot._blastEst or ""), 0, blastOffLocation, blastLine)
+		-- Log only (game 246): follow this order until it is cast or gone (X.WatchBlastOrder).
+		X.ReportLogError("blast-watch-start", pcall(X.StartBlastWatch, blastOffWhy, blastOffLocation))
 		if blastOffWhy == "escape" then
 			bot._escapeBlastAt = DotaTime()
 			bot._escapeBlastLoc = blastOffLocation

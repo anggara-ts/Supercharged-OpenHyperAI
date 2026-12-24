@@ -338,6 +338,274 @@ T.test("techies blast: the fight gate takes the solo-kill hero and names it when
 	)
 end)
 
+-- Game 246 (#376): Blast Off ordered and never cast. `mine-air order=no why=no-flight-seen` after three
+-- `blast why=fight` lines in a second (t=1083-1084), after `blast why=channel` (t=1148) and after `blast why=fight`
+-- then `blast why=initiate` (t=1841-1842).
+T.test("techies blast: why a watched Blast Off order was not cast", function()
+	local R = load()
+	local function why(over)
+		local o = { inPhase = false, queued = 1, delaying = false, age = 0.5, mana = 400, cost = 150 }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return tostring(R.NotCastWhy(o))
+	end
+	T.eq(why(), "nil", "walking in with the Delay queued behind it: still his")
+	T.eq(why({ inPhase = true, queued = 0 }), "nil", "in the cast point: still his")
+	T.eq(why({ queued = 2 }), "nil", "the Tazer queued too")
+	T.eq(why({ disabled = true }), "nil", "stunned with the order still queued: keep watching")
+	T.eq(why({ queued = 0 }), "replaced", "the queue is empty outside the cast point: another order took its place")
+	T.eq(why({ delaying = true }), "skipped", "his action is the Delay behind it: the queue went on with no cast")
+	T.eq(why({ delaying = true, queued = 0 }), "skipped", "the same with nothing behind the Delay")
+	T.eq(why({ queued = 0, disabled = true }), "disabled", "stunned, hexed or silenced is named, not 'replaced'")
+	T.eq(why({ delaying = true, disabled = true }), "disabled", "nor 'skipped'")
+	T.eq(why({ queued = 0, rooted = true }), "rooted", "Blast Off cannot be cast while rooted")
+	T.eq(why({ queued = 0, disabled = true, rooted = true }), "disabled", "the disable is named first")
+	T.eq(why({ queued = 0, mana = 100 }), "mana", "the mana went below the cost")
+	T.eq(why({ died = true }), "died", "dead: the order says nothing")
+	T.eq(why({ died = true, queued = 0, disabled = true }), "died", "dead comes first")
+	T.eq(why({ age = 10.5 }), "timeout", "still his after WATCH_MAX")
+	T.eq(why({ age = 9.5 }), "nil", "inside WATCH_MAX")
+	T.eq(R.OrderIsHis({ inPhase = false, queued = 0 }), false, "nothing queued, no cast point")
+	T.eq(R.OrderIsHis({ queued = 1 }), true, "the Delay behind it")
+	T.eq(R.OrderIsHis({ inPhase = true, queued = 0, delaying = true }), true, "the cast point counts whatever else")
+	T.eq(R.OrderIsHis({ queued = 1, delaying = true }), false, "the Delay is his action: Blast Off is behind him")
+end)
+
+T.test("techies blast: which of our scripts' orders took a lost Blast Off's place", function()
+	local R = load()
+	local function by(watched, orders)
+		local lua, pending, late = R.ReplacedBy(watched, orders)
+		return lua .. " " .. pending .. " " .. late
+	end
+	local move = { name = "Action_MoveToLocation", where = "systems/push.lua:1900", t = 10, pending = true }
+	local attack = { name = "Action_AttackUnit", where = "systems/defend.lua:2400", t = 10.03, pending = true }
+	local late = { name = "Action_UseAbility", where = "heroes/hero_techies.lua:800", t = 10.03, pending = false }
+	T.eq(by(true, {}), "none 0 0", "watched and nothing noted: the order was not one of our scripts'")
+	T.eq(by(true, nil), "none 0 0", "no list")
+	T.eq(by(false, {}), "? 0 0", "our orders could not be noted")
+	T.eq(by(true, { move, attack }), "Action_MoveToLocation@systems/push.lua:1900 2 0", "the first one, and how many")
+	T.eq(by(true, { late }), "none 0 1", "an order given after it was gone did not replace it")
+	T.eq(by(true, { late, attack }), "Action_AttackUnit@systems/defend.lua:2400 1 1", "the late one is counted apart")
+	T.eq(by(false, { late }), "? 0 1", "not watched, one late")
+	T.eq(by(true, { { name = "Action_ClearActions", t = 3, pending = true } }), "Action_ClearActions@? 1 0", "no line")
+
+	-- Orders from a frame before a think that still saw the Blast Off order did not remove it.
+	local kept = R.OrdersSince({ move, attack, late }, 10.03)
+	T.eq(#kept, 2, "the two of the last frame")
+	T.eq(kept[1], attack, "in the order given")
+	T.eq(#R.OrdersSince({ move }, 10), 1, "the same frame is kept")
+	T.eq(#R.OrdersSince({ move }, 10.03), 0, "an earlier frame is dropped")
+	T.eq(#R.OrdersSince(nil, 10), 0, "no list")
+
+	-- The script position in the text error() gives for a call level (the game cuts the path on the left).
+	T.eq(
+		R.ScriptPosition("...me\\dota\\scripts\\vscripts\\bots\\lib\\systems\\push.lua:1754: "),
+		"systems/push.lua:1754",
+		"a module, as the game prints it"
+	)
+	T.eq(
+		R.ScriptPosition("...ota\\scripts\\vscripts\\bots\\ability_item_usage_generic.lua:5506: x"),
+		"bots/ability_item_usage_generic.lua:5506",
+		"a root script"
+	)
+	T.eq(R.ScriptPosition("tests/test_x.lua:12: "), "tests/test_x.lua:12", "forward slashes")
+	T.eq(R.ScriptPosition("hero_techies.lua:702:"), "hero_techies.lua:702", "no folder in the text")
+	T.eq(R.ScriptPosition(""), nil, "a C function has no position")
+	T.eq(R.ScriptPosition("[C]: in ?"), nil, "nor this")
+	T.eq(R.ScriptPosition(nil), nil, "no text")
+
+	-- At most three lines in five seconds.
+	local times = {}
+	T.eq(R.NotCastLogSlot(times, 100), true, "the first")
+	T.eq(R.NotCastLogSlot(times, 100.4), true, "the second")
+	T.eq(R.NotCastLogSlot(times, 100.9), true, "game 246 t=1083-1084: three lost orders in a second all print")
+	T.eq(R.NotCastLogSlot(times, 101.2), false, "a fourth within 5 s of the first is left out")
+	T.eq(R.NotCastLogSlot(times, 104.8), false, "still within 5 s of the first")
+	T.eq(R.NotCastLogSlot(times, 105.2), true, "past 5 s from the first of the three")
+	T.eq(#times, 3, "the last three are kept")
+	T.eq(R.NotCastLogSlot(times, 105.3), false, "within 5 s of the second")
+	T.eq(R.NotCastLogSlot(times, 130), true, "long after")
+end)
+
+-- The hero script's watch (X.StartBlastWatch at the order, X.WatchBlastOrder on every spell think): no line when the
+-- cooldown runs, one `blast-not-cast` line when the order is gone, and his handle's own order functions back.
+T.test("techies blast: a lost Blast Off order prints what replaced it", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	local blast = bot:GetAbilityByName("techies_suicide")
+	local state = { queued = 1, phase = false, cd = 0, act = 0, stun = false, deaths = 0 }
+	bot.NumQueuedActions = function()
+		return state.queued
+	end
+	bot.GetCurrentActionType = function()
+		return state.act
+	end
+	bot.IsStunned = function()
+		return state.stun
+	end
+	blast.IsInAbilityPhase = function()
+		return state.phase
+	end
+	blast.GetCooldownTimeRemaining = function()
+		return state.cd
+	end
+	blast.GetCastRange = function()
+		return 1000
+	end
+	blast.GetManaCost = function()
+		return 150
+	end
+	GetHeroDeaths = function()
+		return state.deaths
+	end
+	-- An order function the test set on his handle before the watch: the watch must call it and put it back.
+	local moves = 0
+	local function testMove()
+		moves = moves + 1
+	end
+	bot.Action_MoveToLocation = testMove
+	bot._loc = Vector(0, 0, 0)
+	bot._mana = 500
+	local landing = Vector(1400, 0, 0)
+	-- How many blast-not-cast lines so far, and the last one.
+	local function last()
+		local count, line = 0, ""
+		for _, printed in ipairs(T.stub.printed) do
+			if string.find(printed, "techies blast-not-cast", 1, true) then
+				count, line = count + 1, printed
+			end
+		end
+		return count, line
+	end
+	local function has(line, text)
+		return string.find(line, text, 1, true) ~= nil
+	end
+	local function think()
+		T.stub.time = T.stub.time + 1 / 30
+		X.WatchBlastOrder()
+	end
+	local function order(kind, at)
+		T.stub.time = at
+		state.queued, state.phase, state.cd, state.act = 1, false, 0, 0
+		X.StartBlastWatch(kind, landing)
+	end
+	local function unhooked()
+		return rawget(bot, "Action_MoveToLocation") == testMove and rawget(bot, "Action_AttackUnit") == nil
+	end
+
+	-- Cast: walk-in, cast point, then the cooldown runs. No line.
+	order("fight", 1000)
+	T.ok(bot._blastWatch ~= nil, "watching")
+	T.ok(rawget(bot, "Action_MoveToLocation") ~= testMove, "his order functions are wrapped")
+	T.eq(type(rawget(bot, "Action_AttackUnit")), "function", "all of them")
+	think()
+	state.phase = true
+	think()
+	think()
+	state.phase, state.cd = false, 30
+	think()
+	T.eq(bot._blastWatch, nil, "the cooldown runs: the watch is over")
+	T.eq((last()), 0, "a cast prints nothing")
+	T.ok(unhooked(), "his own order functions are back")
+
+	-- One of our scripts gave an order while Blast Off was still his: it is named, with the line it came from.
+	order("fight", 1100)
+	think()
+	bot:Action_MoveToLocation(Vector(5, 5, 0))
+	T.eq(moves, 1, "the order still went out")
+	state.queued = 0
+	think()
+	local count, line = last()
+	T.eq(count, 1, "one line")
+	T.ok(has(line, " t=1100 techies blast-not-cast why=replaced lua=Action_MoveToLocation@"), line)
+	T.ok(
+		string.find(line, "@tests/test_techies_blast_rules%.lua:%d+ luaN=1 luaLate=0 kind=fight ") ~= nil,
+		"the script line of the order: " .. line
+	)
+	T.ok(has(line, " phase=no phaseFor=0.00 dist0=1400 dist=1400 range=1000 "), line)
+	T.ok(has(line, " queue=0 queueLast=1 "), line)
+	T.ok(has(line, " stun=no hex=no silence=no root=no "), line)
+	T.ok(has(line, " orders=1 more=0"), line)
+	T.eq(bot._blastWatch, nil, "the watch is over")
+	T.ok(unhooked(), "his own order functions are back")
+	bot:Action_MoveToLocation(Vector(6, 6, 0))
+	T.eq(moves, 2, "and they work")
+
+	-- An order of ours in the frame of the Blast Off order itself, before the queue count shows it: named too.
+	order("fight", 1150)
+	state.queued = 0
+	bot:Action_ClearActions(true)
+	think()
+	count, line = last()
+	T.eq(count, 2, "a second line")
+	T.ok(has(line, " blast-not-cast why=replaced lua=Action_ClearActions@tests/test_techies_blast_rules.lua:"), line)
+	T.ok(has(line, " luaN=1 luaLate=0 kind=fight "), line)
+
+	-- No order of ours while it was his: not our scripts (lua=none). One given after it was gone is counted apart.
+	order("channel", 1200)
+	think()
+	state.phase = true
+	think()
+	think()
+	state.phase, state.queued = false, 0
+	bot:Action_MoveToLocation(Vector(7, 7, 0))
+	think()
+	count, line = last()
+	T.eq(count, 3, "a third line")
+	T.ok(has(line, " blast-not-cast why=replaced lua=none luaN=0 luaLate=1 kind=channel "), line)
+	T.ok(has(line, " phase=yes phaseFor=0.03 "), "the cast point was seen: " .. line)
+
+	-- Ordered again within 3 s of a lost one: orders=2. Stunned when it went: disabled, not replaced.
+	order("fight", 1201)
+	think()
+	state.stun, state.queued = true, 0
+	think()
+	state.stun = false
+	count, line = last()
+	T.eq(count, 4, "a fourth line")
+	T.ok(has(line, " blast-not-cast why=disabled lua=none "), line)
+	T.ok(has(line, " stun=yes "), line)
+	T.ok(has(line, " orders=2 more=0"), line)
+
+	-- The queue went on to the Delay behind Blast Off with no cast.
+	order("initiate", 1300)
+	think()
+	state.act = BOT_ACTION_TYPE_DELAY
+	think()
+	count, line = last()
+	T.eq(count, 5, "a fifth line")
+	T.ok(has(line, " blast-not-cast why=skipped lua=none "), line)
+	T.ok(has(line, " queue=1 queueLast=1 "), line)
+
+	-- He died with the order pending.
+	order("save", 1400)
+	think()
+	state.deaths = 1
+	think()
+	state.deaths = 0
+	count, line = last()
+	T.eq(count, 6, "a sixth line")
+	T.ok(has(line, " blast-not-cast why=died "), line)
+
+	-- Four lost orders in a second: three lines, the fourth is counted on the next one.
+	for i = 0, 3 do
+		order("fight", 1500 + i * 0.2)
+		state.queued = 0
+		think()
+	end
+	T.eq((last()), 9, "three of the four printed")
+	order("fight", 1520)
+	state.queued = 0
+	think()
+	count, line = last()
+	T.eq(count, 10, "the next one prints")
+	T.ok(has(line, " orders=1 more=1"), line)
+	T.ok(unhooked(), "his own order functions are back at the end")
+end)
+
 T.test("techies blast: save tower lift counts our heroes within 600", function()
 	local R = load()
 	-- t=1250: five of ours within 1200 lifted the block under the 34% Dire mid T1; Puck and Techies died.
