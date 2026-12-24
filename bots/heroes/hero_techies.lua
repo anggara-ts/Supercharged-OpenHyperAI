@@ -3045,7 +3045,8 @@ end
 -- The flight is read from the ability, not from a modifier: its first think with Blast Off's cooldown running and no
 -- cast phase is the flight's start (an order in the cast point would cancel Blast Off). The flight modifier's name is
 -- not in the game files, so modifier_techies_suicide_leap is a guess that is only printed (mod=). Lines: mine-air
--- order=yes, then mine-air-result once (placed=yes when one of his mines stands at the vertex); mine-air order=no
+-- order=yes, then mine-air-result once (placed=yes when one of his mines stands at the vertex), or mine-air-drop
+-- why=died|late when that result is read after his death or long after the landing (no verdict); mine-air order=no
 -- why=<last reason> when the flight passed without one; two results placed=no (or one real flight cut) switch it
 -- off for MineRules.AIR_OFF_SECONDS or until the next level (mine-air-off, then mine-air-on). Returns true when it
 -- sent an order this think.
@@ -3163,6 +3164,8 @@ function X.ConsiderAirMine()
 	end
 	air.orderedAt = now
 	air.chargesAt = X.MineCharges()
+	-- His death count now: a result read after he died says nothing about the flight (X.AirMineResult).
+	air.deathsAt = X.DeathCount()
 	bot._mineCastAt = now
 	pcall(ChargeTracker.Issued, bot, proximityMinesAbility)
 	pcall(
@@ -3214,6 +3217,15 @@ function X.EndAirMine(air, why)
 		)
 	)
 end
+-- His death count (GetHeroDeaths), or nil when the read fails: a count that moved since an order means he died in
+-- between, also when a buyback had him back within a second.
+function X.DeathCount()
+	local ok, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	if ok and type(deaths) == "number" then
+		return deaths
+	end
+	return nil
+end
 -- Where his mine nearest the mid-air spot stands (within MineRules.AIR_MINE_NEAR), or nil: the two other corners keep
 -- the 350 spacing from the mine itself.
 function X.AirMineLocation(spot)
@@ -3259,6 +3271,38 @@ function X.AirMineResult(air, now)
 	air.placed = mineNear
 	air.ended = true
 	local chargesNow = X.MineCharges()
+	-- Game 245 fix (MineRules.AirResultDrop): a result read after he died (this think does not run while he is dead, so
+	-- it comes at the respawn, at the fountain) or long after the landing gives no verdict, no fail count and no
+	-- switch-off. One mine-air-drop line says why; mine= is whether a mine of his stands at the vertex.
+	local deaths = X.DeathCount()
+	local dropWhy = MineRules.AirResultDrop({
+		alive = bot:IsAlive(),
+		deaths = deaths,
+		deathsAt = air.deathsAt,
+		sinceLand = now - air.land,
+	})
+	if dropWhy ~= nil then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies mine-air-drop why=%s age=%.2f late=%.2f toLand=%d mine=%s charges=%d"
+					.. " chargesAt=%d cd=%s deaths=%d deathsAt=%d fails=%d",
+				now,
+				dropWhy,
+				age,
+				now - air.land,
+				math.floor(toLand),
+				mineNear and "yes" or "no",
+				chargesNow,
+				air.chargesAt or 0,
+				air.cdSeen and "seen" or "no",
+				deaths or -1,
+				air.deathsAt or -1,
+				bot._airFails or 0
+			)
+		)
+		return
+	end
 	-- MineRules.AirVerdict: a flight cut only with the mine really cast (standing, cooldown seen or a charge spent) and
 	-- toLand past AIR_FLIGHT_CUT_FAR; a mine never cast is a fail (game 212 t=2052: charges=4 chargesAt=4 cd=no
 	-- toLand=163 switched it off for the game as a flight cut).

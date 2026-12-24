@@ -355,6 +355,29 @@ function TechiesMineRules.AirVerdict(o)
 	return "fail", fails, nil
 end
 
+-- A result read this long after the landing time is no longer about that flight: toLand= is where he walked to since.
+-- A normal read is on the first think at the landing (age=0.50-0.77 on the game 246 result lines, the flight left at
+-- the order plus a think), and at 300+ movement speed one second is already the whole AIR_FLIGHT_CUT_FAR.
+TechiesMineRules.AIR_RESULT_LATE = 1.0
+
+-- Whether a mid-air result is dropped: no verdict, no fail count, no switch-off (game 245 fix, #376). His spell think
+-- does not run while he is dead, so after a death in the blast the result is read at the respawn, at the fountain.
+-- Game 245: he died at t=1643 in the blast; at t=1678 `mine-air-result placed=no charges=4 chargesAt=4 cd=seen ...
+-- toLand=3118 queued=0 age=34.37 verdict=flight-cut fails=1`, then `mine-air-off why=flight-cut ... for=180`.
+-- o: alive (now), deaths / deathsAt (his death count now and at the mid-air order; a buyback is back within a
+-- second, so the time alone does not show a death; nil when the count could not be read: then only the time says),
+-- sinceLand (seconds past the landing time).
+-- Returns why it is dropped (died | late), or nil: judge it (AirVerdict).
+function TechiesMineRules.AirResultDrop(o)
+	if o.alive == false or (o.deaths ~= nil and o.deathsAt ~= nil and o.deaths > o.deathsAt) then
+		return "died"
+	end
+	if (o.sinceLand or 0) > TechiesMineRules.AIR_RESULT_LATE then
+		return "late"
+	end
+	return nil
+end
+
 -- Whether the switched-off air mine stays off. o: off, offAt, offLevel (Proximity Mines' level then), now, level.
 -- Returns true while off, else false and why it came back (level | time; nil when it was never off).
 function TechiesMineRules.AirOffActive(o)

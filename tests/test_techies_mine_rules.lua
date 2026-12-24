@@ -366,8 +366,8 @@ end)
 
 -- The flight in the hero script: Blast Off ordered at 600, cast point to 601, lands at 601.75; he flies from 1000
 -- west of the landing spot, an enemy hero stands at it. placeMine: the order puts a mine down (else it is refused).
--- cut: the order stops the flight where he is.
-local function runAirFlight(placeMine, blastAt, X, bot, cut)
+-- cut: the order stops the flight where he is. stopAtOrder: the thinks end with the mid-air order (he dies there).
+local function runAirFlight(placeMine, blastAt, X, bot, cut, stopAtOrder)
 	local blast = bot:GetAbilityByName("techies_suicide")
 	local mines = bot:GetAbilityByName("techies_land_mines")
 	local castEnd = blastAt + 1
@@ -423,6 +423,9 @@ local function runAirFlight(placeMine, blastAt, X, bot, cut)
 			bot._loc = Vector(-1000 + 1000 * f, 0, 0)
 		end
 		X.ConsiderAirMine()
+		if stopAtOrder and #orders > 0 then
+			break
+		end
 	end
 	return orders
 end
@@ -556,6 +559,78 @@ T.test("techies mines: a mid-air order never cast is a fail, not a flight cut", 
 	T.ok(string.find(results[1] or "", "verdict=fail fails=1", 1, true) ~= nil, tostring(results[1]))
 	T.eq(#printedWith("mine-air-off"), 0, "one fail: still on")
 	T.eq(#runAirFlight(true, 640, X, bot), 1, "the next Blast Off still gets a mid-air mine")
+end)
+
+-- Game 245: he died at t=1643 in the blast (`[SHy-DEATH] t=1643 techies deaths=4 respawned=1678`), and the result was
+-- read at the respawn: `mine-air-result placed=no charges=4 chargesAt=4 cd=seen ... toLand=3118 queued=0 age=34.37
+-- verdict=flight-cut fails=1`, then `mine-air-off why=flight-cut fails=1 toLand=3118 for=180 level=1`.
+T.test("techies mines: a mid-air result read after his death or long after the landing is dropped", function()
+	local R = load()
+	local function drop(o)
+		return tostring(R.AirResultDrop(o))
+	end
+	T.eq(drop({ alive = true, deaths = 4, deathsAt = 3, sinceLand = 34.1 }), "died", "game 245 t=1678: at the respawn")
+	T.eq(drop({ alive = true, deaths = 4, deathsAt = 3, sinceLand = 0.4 }), "died", "a buyback: back at once")
+	T.eq(drop({ alive = false, deaths = 3, deathsAt = 3, sinceLand = 0 }), "died", "dead at the read")
+	T.eq(drop({ alive = true, deaths = 3, deathsAt = 3, sinceLand = 34.1 }), "late", "no death counted, far too late")
+	T.eq(drop({ alive = true, sinceLand = 5 }), "late", "no death count read: the time alone")
+	T.eq(drop({ alive = true, deaths = 3, sinceLand = 0.03 }), "nil", "no count at the order: not read as a death")
+	T.eq(drop({ alive = true, deaths = 3, deathsAt = 3, sinceLand = 0.03 }), "nil", "a normal read at the landing")
+	T.eq(drop({ alive = true, deaths = 3, deathsAt = 3, sinceLand = R.AIR_RESULT_LATE }), "nil", "at the limit")
+	T.ok(R.AIR_RESULT_LATE >= 0.5 and R.AIR_RESULT_LATE <= 2, "about a second: " .. R.AIR_RESULT_LATE)
+end)
+
+T.test("techies mines: his death in the blast does not switch the mid-air mine off", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	-- The mine goes down in the air, then he dies: no think until the respawn, 35 s later at the fountain.
+	T.eq(#runAirFlight(true, 600, X, bot, false, true), 1, "ordered in the air")
+	GetHeroDeaths = function()
+		return 1
+	end
+	bot._loc = Vector(-7000, -7000, 0)
+	T.stub.time = 636
+	X.ConsiderAirMine()
+	local drops = printedWith("mine-air-drop")
+	T.eq(#drops, 1, "one drop line")
+	T.ok(string.find(drops[1] or "", "why=died", 1, true) ~= nil, tostring(drops[1]))
+	T.ok(string.find(drops[1] or "", "mine=yes", 1, true) ~= nil, "the mine stands: " .. tostring(drops[1]))
+	T.ok(string.find(drops[1] or "", "deaths=1 deathsAt=0 fails=0", 1, true) ~= nil, tostring(drops[1]))
+	T.eq(#printedWith("mine-air-result"), 0, "no verdict")
+	T.eq(#printedWith("mine-air-off"), 0, "not switched off")
+	T.eq(bot._airOff, nil, "still on")
+	T.eq(bot._airFails, nil, "no fail counted")
+	T.eq(bot._air.ended, true, "that flight is closed")
+	X.ConsiderAirMine()
+	T.eq(#printedWith("mine-air-drop"), 1, "said once")
+	-- That mine is gone a minute later (its spot would be skipped as mined); the next flight is judged as usual.
+	local units = T.stub.teams[GetTeam()]
+	units[#units] = nil
+	bot._loc = Vector(-1000, 0, 0)
+	T.eq(#runAirFlight(true, 700, X, bot), 1, "the next Blast Off still gets a mid-air mine")
+	local results = printedWith("mine-air-result")
+	T.eq(#results, 1, "and its own result")
+	T.ok(string.find(results[1] or "", "verdict=ok", 1, true) ~= nil, tostring(results[1]))
+end)
+
+T.test("techies mines: a mid-air result read long after the landing gives no verdict", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	-- No think for 5 s after the order (the item think held his spell think), and he walked 3000 away meanwhile.
+	T.eq(#runAirFlight(true, 600, X, bot, false, true), 1, "ordered in the air")
+	bot._loc = Vector(-3000, 0, 0)
+	T.stub.time = 606.5
+	X.ConsiderAirMine()
+	local drops = printedWith("mine-air-drop")
+	T.eq(#drops, 1, "one drop line")
+	T.ok(string.find(drops[1] or "", "why=late", 1, true) ~= nil, tostring(drops[1]))
+	T.eq(#printedWith("mine-air-result"), 0, "no verdict")
+	T.eq(#printedWith("mine-air-off"), 0, "not switched off")
+	T.eq(bot._air.placed, true, "the landing plan still sees the mine")
 end)
 
 T.test("techies mines: the air mine switched off comes back after AIR_OFF_SECONDS", function()
