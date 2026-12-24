@@ -12021,6 +12021,22 @@ function Usage.LogModeFlip()
 		)
 	)
 end
+-- The push's last order for the [SHy-STUCK] line (push.lua Push.NoteOrder): " push=<step>@<age> for=<s it had the
+-- bot> was=<the step before>". Empty when the push gave none in the last 10s; an age over a think or two means the
+-- push's unnamed steps or something outside the push orders the bot now.
+function Usage.PushOrderText(now)
+	local order = bot._pushOrder
+	if order == nil or now - order.at > 10 then
+		return ""
+	end
+	return string.format(
+		" push=%s@%.1f for=%.1f was=%s",
+		tostring(order.src),
+		now - order.at,
+		order.at - order.since,
+		tostring(order.was or "-")
+	)
+end
 function Usage.LogStuck()
 	-- Laning holds position between last hits by design (239 of 855 lines in one game).
 	if
@@ -12094,7 +12110,7 @@ function Usage.LogStuck()
 				activeName,
 				lastCast,
 				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
-				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
+				(bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or "") .. Usage.PushOrderText(now)
 			)
 		)
 	end

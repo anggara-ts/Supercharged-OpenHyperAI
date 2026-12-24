@@ -8309,6 +8309,7 @@ function Push.PushThink(bot, lane)
 					)
 				end
 				bot:Action_MoveToLocation(join.spot)
+				Push.NoteOrder(bot, "alone-join")
 				return
 			end
 		end
@@ -8336,6 +8337,7 @@ function Push.PushThink(bot, lane)
 		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
+			Push.NoteOrder(bot, "to-front")
 			return
 		end
 	end
@@ -8428,6 +8430,7 @@ function Push.PushThink(bot, lane)
 			local retreatLocation =
 				Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), safeDistance)
 			bot:Action_MoveToLocation(add(retreatLocation, RandomVector(80)))
+			Push.NoteOrder(bot, "tower-step-out")
 			return
 		end
 	end
@@ -9012,7 +9015,22 @@ function Push.T4DirectHitThink(bot, lane)
 	end
 	return true
 end
+-- The push's last order by the step that gave it, for the end of the [SHy-STUCK] line (#12 game 245: 5 of the 15 STUCK
+-- lines near a gather-act stood by a why=block-hold, and the line did not name the order that moved the bot). src: the
+-- step (Push.NoteStep), gather:<why> (Push.GatherAct), alone-join, to-front, tower-step-out. since: when it took over
+-- from the source before it (was). No decision reads it. Printed by Usage.PushOrderText
+-- (ability_item_usage_generic.lua).
+function Push.NoteOrder(bot, src)
+	local now = DotaTime()
+	local last = bot._pushOrder
+	if last ~= nil and last.src == src then
+		last.at = now
+		return
+	end
+	bot._pushOrder = { src = src, at = now, since = now, was = last ~= nil and last.src or nil }
+end
 function Push.NoteStep(bot, lane, kind, order, unit, location, reach)
+	Push.NoteOrder(bot, kind)
 	local now = DotaTime()
 	local prev = bot._stepHoldPrev
 	local lock = (targetLocks[bot:GetPlayerID()] or {})[lane]
@@ -9106,6 +9124,7 @@ function Push.StepHoldThink(bot, lane)
 		return release(why)
 	end
 	held.lastAt, held.holds = now, held.holds + 1
+	Push.NoteOrder(bot, held.kind)
 	if held.order == "attack" then
 		bot:Action_AttackUnit(held.unit, true)
 	elseif held.order == "attack-move" then
@@ -10260,6 +10279,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		if not acted then
 			why = "camp-empty"
 		end
+	end
+	if acted then
+		Push.NoteOrder(bot, "gather:" .. tostring(why))
 	end
 	-- The wait episode (PushRules.GatherAct waitAge): starts on the first wait, ends on any other answer.
 	if act == "wait" then
