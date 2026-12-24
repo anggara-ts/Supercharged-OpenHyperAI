@@ -82,7 +82,7 @@ T.test("strength push: a running window takes the team's lane switch once (game 
 	T.stub.time = 2221
 	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
 	local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
-	local alive = true
+	local alive, seen = true, true
 	local topT3 = {
 		IsNull = function()
 			return false
@@ -91,7 +91,7 @@ T.test("strength push: a running window takes the team's lane switch once (game 
 			return alive
 		end,
 		CanBeSeen = function()
-			return true
+			return seen
 		end,
 		GetHealth = function()
 			return 1600
@@ -124,6 +124,12 @@ T.test("strength push: a running window takes the team's lane switch once (game 
 	state.startedAt = 2230
 	S.FollowLaneSwitch(state, team, 2230)
 	T.eq(state.lane, 1, "a new window takes the fresh switch")
+	-- A T3 in fog (no HP read): still taken, its HP counted as full, as the window's own pick does.
+	state.lane, state.startedAt, seen = 2, 2232, false
+	S.FollowLaneSwitch(state, team, 2232)
+	T.eq(state.lane, 1, "unseen T3: still taken")
+	T.eq(state.lastTargetHp, 1, "unseen: full")
+	seen = true
 	-- Not after its T3 fell, not after 30 s, not with no window running.
 	state.lane, state.startedAt = 2, 2240
 	alive = false

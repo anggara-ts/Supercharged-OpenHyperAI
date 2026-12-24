@@ -796,7 +796,8 @@ function StrengthPush.FollowLaneSwitch(state, team, now)
 	state.lane, state.target, state.targetName = lane, record.target, TargetName(record.target)
 	state.startedAt, state.arrivedAt, state.hgGoAt = now, nil, nil
 	state.highGround = Rules.HighGroundTier(3)
-	state.lastTargetHp = SeenHpRatio(record.target)
+	-- Unseen (a T3 in fog): counted as full, as the window's own pick does (LaneEntries).
+	state.lastTargetHp = SeenHpRatio(record.target) or 1
 	state.laneSwitchTaken = { at = record.at, startedAt = now }
 	print(
 		string.format(
