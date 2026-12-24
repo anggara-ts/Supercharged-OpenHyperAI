@@ -10,6 +10,8 @@ local OHA_MUTED = {
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
+	-- #552: the split-defence read (944 lines in game 243; every PR item passed by game 243).
+	"^%[SHy%-DEFEND%] t=%S+ %S+ split%-read",
 	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
 	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
