@@ -1346,6 +1346,10 @@ function X.Tick(bot)
 	pcall(checkLanded, bot, now)
 	-- The eta-check probes (hp_timeline.lua): their own list, read every frame whatever the timing below does.
 	pcall(HpTimeline.Tick, bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	if overlayOwns(bot) then
 		return false
 	end
