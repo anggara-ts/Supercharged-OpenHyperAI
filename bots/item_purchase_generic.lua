@@ -66,6 +66,71 @@ function ItemPurchase.BuybackLeft(bot)
 	end
 	return left
 end
+-- The pos-4 / pos-5 ward split (#376; maintainer, 2026-12-24: "cap the pos-4 ward buys to a fair split with pos 5"):
+-- bots/lib/systems/ward_split_rules.lua. Each bot counts its own paid ward buys on its handle (unit._wardBought), and
+-- a teammate reads them through GetTeamMember, as gather_camp.lua reads ally._gatherCampPick.
+ItemPurchase.WardSplit = require(GetScriptDirectory() .. "/lib/systems/ward_split_rules")
+function ItemPurchase.WardBought(unit, itemName)
+	return unit ~= nil and unit._wardBought ~= nil and unit._wardBought[itemName] or 0
+end
+-- Counts a buy of itemName when the order took gold (goldBefore: the gold before it).
+function ItemPurchase.CountWardBuy(unit, itemName, goldBefore)
+	if ItemPurchase.WardSplit.Bought(goldBefore, unit:GetGold()) then
+		unit._wardBought = unit._wardBought or {}
+		unit._wardBought[itemName] = ItemPurchase.WardBought(unit, itemName) + 1
+	end
+end
+-- true when this pos-4 bot leaves a ward it would buy now (in stock, the gold, a free charge) to the team's pos 5.
+-- [SHy-BUY] ward-buy-skip why=split kind= pos4= pos5= lead= pos5hero= team= gold=, when the counts change or every
+-- 30 s. team= is the team's paid buys of that ward.
+function ItemPurchase.WardSplitSkip(unit, itemName, maxCharges)
+	if Fu.GetPosition(unit) ~= 4 then
+		return false
+	end
+	local cost = GetItemCost(itemName)
+	if
+		cost <= 0
+		or GetItemStockCount(itemName) < 1
+		or unit:GetGold() < cost
+		or Item.GetWardCharges(unit, itemName) >= maxCharges
+	then
+		return false
+	end
+	local pos5, pos5State, team = nil, "none", 0
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(i)
+		if ally ~= nil then
+			team = team + ItemPurchase.WardBought(ally, itemName)
+			if ally ~= unit and pos5 == nil and Fu.GetPosition(ally) == 5 then
+				pos5 = ally
+				pos5State = not ally:IsBot() and "human" or ally:IsAlive() and "alive" or "dead"
+			end
+		end
+	end
+	local mine, theirs = ItemPurchase.WardBought(unit, itemName), ItemPurchase.WardBought(pos5, itemName)
+	local skip, why = ItemPurchase.WardSplit.Skip(cost, mine, theirs, pos5State)
+	local logKey = mine .. "/" .. theirs
+	if skip and (logKey ~= unit._wardSplitLogKey or DotaTime() >= (unit._wardSplitLogAt or -999) + 30) then
+		unit._wardSplitLogKey = logKey
+		unit._wardSplitLogAt = DotaTime()
+		print(
+			string.format(
+				"[SHy-BUY] t=%.0f %s ward-buy-skip why=%s kind=%s pos4=%d pos5=%d lead=%d pos5hero=%s team=%d gold=%d",
+				DotaTime(),
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				(string.gsub(itemName, "^item_ward_", "")),
+				mine,
+				theirs,
+				mine - theirs,
+				(string.gsub(pos5:GetUnitName(), "npc_dota_hero_", "")),
+				team,
+				unit:GetGold()
+			)
+		)
+	end
+	return skip
+end
 if bot:IsInvulnerable() or not bot:IsHero() or bot:IsIllusion() then
 	return
 end
@@ -1981,8 +2046,15 @@ function ItemPurchaseThink()
 				tryBuyWard("item_ward_observer", 2, "support obs")
 			end
 			if sentryCap > 0 and now > (bot._sentryBuyAt or -100) + 15 then
-				if tryBuyWard("item_ward_sentry", sentryCap, "support sentry") then
-					bot._sentryBuyAt = now
+				-- A pos 4 leaves the sentry to pos 5 once it has bought more of them than pos 5 (#376, maintainer
+				-- decision 2026-12-24): ItemPurchase.WardSplitSkip. Observers cost 0 (7.42 items.txt), so the observer
+				-- buy above is not split; ask WardSplitSkip there too if they cost gold again.
+				if not ItemPurchase.WardSplitSkip(bot, "item_ward_sentry", sentryCap) then
+					local goldBefore = bot:GetGold()
+					if tryBuyWard("item_ward_sentry", sentryCap, "support sentry") then
+						bot._sentryBuyAt = now
+						ItemPurchase.CountWardBuy(bot, "item_ward_sentry", goldBefore)
+					end
 				end
 			end
 		end
