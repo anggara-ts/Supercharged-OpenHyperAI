@@ -224,11 +224,11 @@ local function UpdatePeek(state, team, now, seen, pit)
 	)
 end
 
+-- #294 split defence (maintainer 2026-12-23: the others keep "pushing / taking Roshan"): a lane threatened by creeps
+-- alone with a defender on it does not hold the call (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read).
 local function DefendNeeded()
-	local desire = 0
-	for _, lane in ipairs({ LANE_TOP or 1, LANE_MID or 2, LANE_BOT or 3 }) do
-		desire = math.max(desire, GetDefendLaneDesire(lane) or 0)
-	end
+	local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+	local desire = DefendSplit.DefendDesire(Rules.CALL_DEFEND)
 	local gameStates = Fu.Utils.GameStates
 	local pinged = gameStates ~= nil
 		and gameStates.defendPings ~= nil
