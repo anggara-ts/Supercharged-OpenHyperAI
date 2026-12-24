@@ -1884,13 +1884,35 @@ end
 
 -- Why a tier 1 Glyph wait may not "stay" (nil: it may). Checked in this order: "tier" (tier 2+), "off" (this wait
 -- left the stay already), "wave" (our wave is not bigger, or unknown), "low-hp" (under GLYPH_STAY_HP), "hp-lost"
--- (GLYPH_STAY_HP_LOST or more of max HP lost since the stay started), "outnumbered" (more enemy heroes than ours),
+-- (GLYPH_STAY_HP_LOST or more of max HP lost since the stay started), "hurt" (s.hurt, PushRules.GlyphStayHurt: the
+-- HP lost to anything but the tower in the last 2s), "outnumbered" (more enemy heroes than ours),
 -- "tower-on-me" (the tower stayed on this bot: the deflect had its chance), "deflect-walk" (the walk-out after a
 -- deflect is running), "hero-near" (an enemy hero within
 -- GLYPH_FIGHT_REACH while we do not outnumber them). Choices from the plan, not game data.
 PushRules.GLYPH_STAY_HP = 0.5
 PushRules.GLYPH_STAY_HP_LOST = 0.25
 PushRules.GLYPH_STAY_TOWER_SECONDS = 1
+-- The HP a staying bot lost to anything but the tower over the last GLYPH_STAY_HURT_SECONDS (#87 game 244 fix; Keeper
+-- at Radiant's top T1, t=868-874: `glyph-stay-step act=hold why=no-hero` 23 times at dist 749 of reach 868 while
+-- Sniper's Shrapnel from the fog and Techies' blast took her from 1.00 to 0.66, `glyph-stay-end hpLost=0.34`; she died
+-- at t=879). samples: { t =, hp = (share of max HP), towerOn = (the tower shot this bot) }, oldest first, pruned here
+-- to the window (the last one at or before its start stays as the baseline). A drop between two samples counts unless
+-- the tower was on the bot at either of them. Returns the share of max HP lost. Choices, not game data.
+PushRules.GLYPH_STAY_HURT = 0.15
+PushRules.GLYPH_STAY_HURT_SECONDS = 2
+function PushRules.GlyphStayHurt(samples, now)
+	while #samples > 1 and samples[2].t <= now - PushRules.GLYPH_STAY_HURT_SECONDS do
+		table.remove(samples, 1)
+	end
+	local lost = 0
+	for i = 2, #samples do
+		local before, after = samples[i - 1], samples[i]
+		if not before.towerOn and not after.towerOn and before.hp > after.hp then
+			lost = lost + before.hp - after.hp
+		end
+	end
+	return lost
+end
 function PushRules.GlyphStayBlock(s)
 	if (s.tier or 1) >= 2 then
 		return "tier"
@@ -1906,6 +1928,11 @@ function PushRules.GlyphStayBlock(s)
 	end
 	if (s.hpLost or 0) >= PushRules.GLYPH_STAY_HP_LOST then
 		return "hp-lost"
+	end
+	-- GLYPH_STAY_HURT of max HP lost in the last GLYPH_STAY_HURT_SECONDS to anything but the tower
+	-- (PushRules.GlyphStayHurt): heroes this bot may not see hit it (#87 game 244 fix).
+	if (s.hurt or 0) >= PushRules.GLYPH_STAY_HURT then
+		return "hurt"
 	end
 	if (s.enemies or 0) > (s.allies or 0) then
 		return "outnumbered"
@@ -1995,14 +2022,18 @@ end
 
 -- A hold spot behind our creep line: from the centre of our creeps (cx, cy) `back` further along (bx, by) (the unit
 -- vector tower -> our side), and `lat` to the side (signed). Never closer to the tower (tx, ty) than that centre:
--- if it would be, it is moved out along the tower -> spot line to the centre's distance + back. Returns x, y.
-function PushRules.GlyphStayHoldPoint(tx, ty, cx, cy, bx, by, back, lat)
+-- if it would be, it is moved out along the tower -> spot line to the centre's distance + back. minDist (optional):
+-- never closer than that either (Push.GlyphStayThink: the tower's reach + GLYPH_STAY_HOLD_MARGIN, so a stay with
+-- nothing to hit stands at the reach edge, not inside it; #87 game 244 fix: Keeper's hold spot behind our creeps
+-- under Radiant's top T1 was 749 from it, reach 868). Returns x, y.
+PushRules.GLYPH_STAY_HOLD_MARGIN = 100
+function PushRules.GlyphStayHoldPoint(tx, ty, cx, cy, bx, by, back, lat, minDist)
 	local x = cx + bx * back - by * lat
 	local y = cy + by * back + bx * lat
 	local centre = math.sqrt((cx - tx) ^ 2 + (cy - ty) ^ 2)
 	local dx, dy = x - tx, y - ty
 	local dist = math.sqrt(dx * dx + dy * dy)
-	local want = centre + back
+	local want = math.max(centre + back, minDist or 0)
 	if dist < want then
 		if dist < 1 then
 			dx, dy, dist = bx, by, 1

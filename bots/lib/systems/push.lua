@@ -5340,6 +5340,8 @@ end
 -- glyph-stay-end: why (a PushRules.GlyphStayBlock reason, the wait's back reason, or glyph-<why> when the wait ended),
 -- held (seconds), hpLost (share of max HP since the stay started), the waves, the acts taken (thinks), and swings: the
 -- thinks the bot's attack target was a unit that still had the Glyph (proof that it swings at damage-immune units).
+-- hurt: the most HP lost to anything but the tower in 2s during the stay (why=hurt from 0.15, PushRules.GlyphStayHurt);
+-- holdDist: the bot's distance from the tower at its last hold think (-1: none; the hold spot is past the reach + 100).
 function Push.GlyphStayEnd(bot, wait, why, hp)
 	if Fu.IsMeepoClone(bot) then
 		return
@@ -5348,7 +5350,7 @@ function Push.GlyphStayEnd(bot, wait, why, hp)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-stay-end why=%s tower=%s held=%.1f hpLost=%.2f hp=%.2f ours=%s theirs=%s hero=%d creeps=%d tower=%d hold=%d swings=%d",
+			"[SHy-PUSH] t=%.0f %s glyph-stay-end why=%s tower=%s held=%.1f hpLost=%.2f hp=%.2f ours=%s theirs=%s hero=%d creeps=%d tower=%d hold=%d swings=%d hurt=%.2f holdDist=%d",
 			DotaTime(),
 			ShortHeroName(bot),
 			tostring(why),
@@ -5362,7 +5364,9 @@ function Push.GlyphStayEnd(bot, wait, why, hp)
 			acts.creeps or 0,
 			acts.tower or 0,
 			acts.hold or 0,
-			wait.staySwings or 0
+			wait.staySwings or 0,
+			wait.stayHurt or 0,
+			math.floor(wait.stayHoldDist or -1)
 		)
 	)
 end
@@ -5461,8 +5465,12 @@ function Push.GlyphStayThink(bot, wait, tower, s)
 		return true
 	end
 	-- Nothing to attack: a short re-position behind our creep line (away from the tower) about once a second, a new
-	-- spot 150-250 behind it and 100-200 to the other side each time, so no disable lands on a still hero.
+	-- spot 150-250 behind it and 100-200 to the other side each time, so no disable lands on a still hero. Never inside
+	-- the tower's reach: at least its reach + GLYPH_STAY_HOLD_MARGIN from it (#87 game 244 fix,
+	-- PushRules.GlyphStayHoldPoint).
 	local botLocation = bot:GetLocation()
+	local holdMin = s.reach + PushRules.GLYPH_STAY_HOLD_MARGIN
+	wait.stayHoldDist = GetUnitToUnitDistance(bot, tower)
 	if
 		wait.stayGoal == nil
 		or now >= (wait.stayStepAt or -999)
@@ -5489,7 +5497,8 @@ function Push.GlyphStayThink(bot, wait, tower, s)
 			bx,
 			by,
 			RandomFloat(150, 250),
-			wait.staySide * RandomFloat(100, 200)
+			wait.staySide * RandomFloat(100, 200),
+			holdMin
 		)
 		local goal = Vector(x, y, botLocation.z)
 		if not IsLocationPassable(goal) then
@@ -5502,11 +5511,12 @@ function Push.GlyphStayThink(bot, wait, tower, s)
 				bx,
 				by,
 				200,
-				-wait.staySide * 150
+				-wait.staySide * 150,
+				holdMin
 			)
 			goal = Vector(x, y, botLocation.z)
 			if not IsLocationPassable(goal) then
-				x, y = PushRules.GlyphStayHoldPoint(towerLocation.x, towerLocation.y, cx, cy, bx, by, 200, 0)
+				x, y = PushRules.GlyphStayHoldPoint(towerLocation.x, towerLocation.y, cx, cy, bx, by, 200, 0, holdMin)
 				goal = Vector(x, y, botLocation.z)
 			end
 		end
@@ -5867,7 +5877,7 @@ local function GlyphWaitThink(bot, lane)
 	-- The stay's reads that need this wait's history (a new wait, or one on another tower, has none yet).
 	local sameWait = wait ~= nil and wait.tower == tower and wait or nil
 	local stayHero, stayHeroDist, heroNear = nil, nil, false
-	local towerOnMe, hpLost = false, 0
+	local towerOnMe, hpLost, hurt = false, 0, 0
 	if tier == 1 then
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
 			if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= waveRadius then
@@ -5885,10 +5895,23 @@ local function GlyphWaitThink(bot, lane)
 		-- The tower on this bot for GLYPH_STAY_TOWER_SECONDS: the deflect (Usage.DeflectTowerAggro, which deflects
 		-- at a T1 this bot stays at) had its chance.
 		if sameWait ~= nil then
-			if tower:GetAttackTarget() == bot then
+			local towerShoots = tower:GetAttackTarget() == bot
+			if towerShoots then
 				sameWait.towerOnSince = sameWait.towerOnSince or now
 			else
 				sameWait.towerOnSince = nil
+			end
+			-- The HP lost to anything but the tower in the last 2s (PushRules.GlyphStayHurt, #87 game 244 fix): sampled
+			-- while the stay runs, at most every 0.2s.
+			if sameWait.stayStart ~= nil and not sameWait.stayOff then
+				local samples = sameWait.stayHpSamples or {}
+				sameWait.stayHpSamples = samples
+				local last = samples[#samples]
+				if last == nil or now - last.t >= 0.2 then
+					samples[#samples + 1] = { t = now, hp = hp, towerOn = towerShoots }
+				end
+				hurt = PushRules.GlyphStayHurt(samples, now)
+				sameWait.stayHurt = math.max(sameWait.stayHurt or 0, hurt)
 			end
 			-- Not while it fights a hero under the tower: the tower turns on a hero who hits a hero there, and that fight
 			-- already counted its shots (PushRules.GlyphStayFight's dieSeconds).
@@ -5914,6 +5937,7 @@ local function GlyphWaitThink(bot, lane)
 			and bot._deaggroWalk.tower == tower,
 		heroNear = heroNear,
 		hpLost = hpLost,
+		hurt = hurt,
 		stayOff = sameWait ~= nil and sameWait.stayOff == true,
 	}
 	local mode, why = PushRules.GlyphWait(waitInput)
