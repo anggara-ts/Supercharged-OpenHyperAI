@@ -3031,6 +3031,45 @@ end
 function Defend.BaseSummary()
 	return BaseAssignment()
 end
+-- The fountain TP out (ability_item_usage_generic.lua) waits while our base needs this bot (DefendLaneRules.
+-- FountainTpHold, #294 game 245 t=2004). Log: [SHy-TP] fountain-tp skip why=base-assigned|heroes-at-rim, every 5s.
+function Defend.FountainTpHold(bot, landing)
+	local assignment = BaseAssignment()
+	local ancient = GetAncient(ourTeam)
+	if not assignment.active or ancient == nil then
+		return false
+	end
+	local rimLane = assignment.assign[bot:GetPlayerID()]
+	local landDist = Fu.GetLocationToLocationDistance(landing, ancient:GetLocation())
+	local why, lane, heroes = DefendLaneRules.FountainTpHold({
+		landDist = landDist,
+		rim = rimLane ~= nil and assignment.rims[rimLane] or nil,
+		rims = assignment.rims,
+	})
+	if why == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (bot._fountainTpHoldLogAt or -999) then
+		bot._fountainTpHoldLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s fountain-tp skip why=%s lane=%s heroes=%d assigned=%s landDist=%d to=%.0f,%.0f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				tostring(laneNames[lane] or lane),
+				heroes,
+				tostring(laneNames[rimLane] or rimLane or "-"),
+				math.floor(landDist),
+				landing.x,
+				landing.y
+			)
+		)
+	end
+	return true
+end
 local function CheckUndefended()
 	local now = DotaTime()
 	if now < undefended.checkAt then
@@ -3757,12 +3796,21 @@ function Defend.LonePokeStep(bot, heldLane, info)
 	return true
 end
 -- The group-up at the T3 spot when its enemy heroes outnumber us (DefendLaneRules.GroupUpFallback, #294 item 46, night
--- 12-23 fix). Sets info.heroes / info.allies for the hg-step line (enemy heroes near the spot, our heroes near the bot)
+-- 12-23 fix). Sets info.heroes / info.allies for the hg-step line (enemy heroes near the spot or the bot: game 245
+-- t=1088 read heroes=0 with Death Prophet 402 from Techies, 931 from the spot; our heroes near the bot)
 -- and info.forceLog on the first think of a fallback. Returns where to fall back to, or nil (hold the spot).
 -- Log: [SHy-DEFEND] group-up-fallback to=ally|t4 on entry and on a change of target kind.
 function Defend.GroupUpFallbackPoint(bot, point, info, now)
 	local R = DefendLaneRules
-	local enemies = #Fu.GetLastSeenEnemiesNearLoc(point, R.GROUP_UP_OUTNUMBERED_RADIUS)
+	local seen, enemies = {}, 0
+	local nearBot = Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), R.GROUP_UP_OUTNUMBERED_RADIUS)
+	for _, ids in ipairs({ nearBot, Fu.GetLastSeenEnemiesNearLoc(point, R.GROUP_UP_OUTNUMBERED_RADIUS) }) do
+		for _, id in ipairs(ids) do
+			if not seen[id] then
+				seen[id], enemies = true, enemies + 1
+			end
+		end
+	end
 	local allies = AlliesWithin(bot, bot:GetLocation(), R.GROUP_UP_ALLY_RADIUS)
 	info.heroes, info.allies = enemies, allies
 	local latched = (bot._groupUpFallbackUntil or -1) > now
@@ -3817,13 +3865,14 @@ function Defend.GroupUpFallbackPoint(bot, point, info, now)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s group-up-fallback to=%s ally=%s heroes=%d allies=%d toSpot=%d dist=%d",
+				"[SHy-DEFEND] t=%.0f %s group-up-fallback to=%s ally=%s heroes=%d allies=%d nearBot=%d toSpot=%d dist=%d",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				kind,
 				allyName,
 				enemies,
 				allies,
+				#nearBot,
 				math.floor(GetUnitToLocationDistance(bot, point)),
 				math.floor(Fu.GetLocationToLocationDistance(botLoc, Vector(to.x, to.y, ancientLoc.z)))
 			)
@@ -3831,6 +3880,41 @@ function Defend.GroupUpFallbackPoint(bot, point, info, now)
 	end
 	bot._groupUpFallbackKind = kind
 	return Vector(to.x, to.y, ancientLoc.z)
+end
+-- May the bot hit target, an enemy hero in its reach, from the T3 wait (DefendLaneRules.GroupUpHitOk, #294 game 245
+-- t=1088)? rim: the sieged lane's rim read (nil: none). Log: [SHy-DEFEND] group-up-no-hit why=outnumbered|held, 5s.
+function Defend.GroupUpMayHit(bot, point, rim, target, info, now)
+	local allies = rim ~= nil and AlliesWithin(bot, rim.loc, 2500) or info.allies
+	local ok, heroes, outnumbered = DefendLaneRules.GroupUpHitOk({
+		nearHeroes = info.heroes,
+		rimHeroes = rim ~= nil and rim.heroes or nil,
+		heroesOnWay = rim ~= nil and rim.heroesOnWay or nil,
+		heroEta = rim ~= nil and rim.heroEta or nil,
+		allies = allies,
+		holdUntil = bot._groupUpNoHitUntil,
+		now = now,
+	})
+	if outnumbered then
+		bot._groupUpNoHitUntil = now + DefendLaneRules.GROUP_UP_FALLBACK_LATCH
+	end
+	if not ok and now >= (bot._groupUpNoHitLogAt or -999) then
+		bot._groupUpNoHitLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s group-up-no-hit why=%s heroes=%d allies=%d target=%s dist=%d toSpot=%d",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				outnumbered and "outnumbered" or "held",
+				heroes,
+				allies,
+				(string.gsub(target:GetUnitName() or "?", "npc_dota_hero_", "")),
+				math.floor(GetUnitToUnitDistance(bot, target)),
+				math.floor(GetUnitToLocationDistance(bot, point))
+			)
+		)
+	end
+	return ok
 end
 -- The zone creep a base defender hits (DefendLaneRules.HgSweepTarget; #294, maintainer 2026-12-19): from the team's 1s
 -- list of zone creeps (BaseAssignment hg.list), within radius of the bot (nil: any), the nearest, a siege / mega creep
@@ -4001,6 +4085,17 @@ function Defend.DefendThink(bot, lane)
 			Fu.IsValidHero(closeEnemies[1])
 			and Fu.CanBeAttacked(closeEnemies[1])
 			and GetUnitToLocationDistance(bot, point) <= 1200
+			and (
+				bot._defendGroupUpSpot ~= "t3"
+				or Defend.GroupUpMayHit(
+					bot,
+					point,
+					assignment.rims ~= nil and assignment.rims[bot._defendGroupUpLane or lane] or nil,
+					closeEnemies[1],
+					info,
+					now
+				)
+			)
 		then
 			return DefendStep(bot, lane, "group-up", "enemy-in-reach", "attack", closeEnemies[1], info)
 		end
@@ -4174,14 +4269,20 @@ function Defend.DefendThink(bot, lane)
 	info.heroes, info.allies, info.spotLoc = heroesAtRim, alliesAtRim, rim
 	-- No step down to a wave the enemy heroes walk up with unless we are more (DefendLaneRules.RimWaveStepDown, #294 live
 	-- game 213 39:25: `heroesSeen=4 heroEta=8` on the top rim, three bots walked down). Log: hg-wave-skip why=
-	-- heroes-behind (the wave creep left for the rim), or why=summon (only summons in the wave: no step down at all).
+	-- heroes-behind (the wave creep left for the rim), why=heroes-held (only the last outnumbered read's count stops it,
+	-- RIM_WAVE_HOLD, game 245 t=2013), or why=summon (only summons in the wave: no step down at all). allies= on it
+	-- counts this bot only within the same 2500 of the rim as the others (RimStepAllies).
 	local waveSkipWhy, waveSkipHeroes, waveSkipRimDist = nil, 0, nil
+	local stepAllies = DefendLaneRules.RimStepAllies(alliesAtRim, GetUnitToLocationDistance(bot, rim), 2500)
+	if bot._hgWaveHold ~= nil and bot._hgWaveHold.lane ~= spotLane then
+		bot._hgWaveHold = nil
+	end
 	if waveTarget ~= nil and waveSafe and heroesAtRim == 0 then
 		local targetRimDist = nearestRimDist
 		if best ~= nil then
 			targetRimDist = bestRimDist
 		end
-		local stepOk, behind = DefendLaneRules.RimWaveStepDown({
+		local stepOk, behind, stepHeld = DefendLaneRules.RimWaveStepDown({
 			rimDist = (not zoneHeroes and spotLane ~= "base") and targetRimDist or nil,
 			heroesByWave = #Fu.GetLastSeenEnemiesNearLoc(
 				waveTarget:GetLocation(),
@@ -4189,10 +4290,16 @@ function Defend.DefendThink(bot, lane)
 			),
 			heroesOnWay = rimRead ~= nil and rimRead.heroesOnWay or nil,
 			heroEta = rimRead ~= nil and rimRead.heroEta or nil,
-			allies = alliesAtRim,
+			allies = stepAllies,
+			hold = bot._hgWaveHold,
+			now = now,
 		})
 		if not stepOk then
-			waveSafe, waveSkipWhy, waveSkipHeroes, waveSkipRimDist = false, "heroes-behind", behind, targetRimDist
+			if not stepHeld then
+				bot._hgWaveHold = { lane = spotLane, heroes = behind, at = now }
+			end
+			waveSafe, waveSkipWhy = false, stepHeld and "heroes-held" or "heroes-behind"
+			waveSkipHeroes, waveSkipRimDist = behind, targetRimDist
 		end
 	elseif waveTarget == nil and summons > 0 and heroesAtRim == 0 then
 		waveSkipWhy = "summon"
@@ -4213,7 +4320,7 @@ function Defend.DefendThink(bot, lane)
 				info.wave,
 				summons,
 				waveSkipHeroes,
-				alliesAtRim,
+				stepAllies,
 				waveSkipRimDist ~= nil and string.format("%.0f", waveSkipRimDist) or "-",
 				waveTarget ~= nil and (string.gsub(waveTarget:GetUnitName() or "?", "npc_dota_", "")) or "-"
 			)

@@ -672,18 +672,40 @@ DefendLaneRules.RIM_ON_RIM = 700
 --   s.heroesByWave  enemy heroes seen within RIM_WAVE_HEROES_RADIUS of that creep
 --   s.heroesOnWay   the rim's heroes on the way (base-assign heroesSeen; nil: no rim read)
 --   s.heroEta       the nearest of them, seconds (nil: counts as near)
---   s.allies        our heroes at the rim, this bot included
--- Returns true when the bot may step down, and the enemy heroes it counted.
+--   s.allies        our heroes at the rim (this bot only when it is there itself: RimStepAllies)
+--   s.hold          the last outnumbered read { heroes, at } (nil: none), s.now
+-- The last outnumbered read's heroes still count for RIM_WAVE_HOLD seconds (#294 item 44, game 245 t=2011-2013: Io and
+-- Techies, ~4000 from the top rim, read heroes=4 allies=4, two seconds later fewer heroes were in sight and both walked
+-- to the wave; dead at 2020). More of ours at the rim than that count still steps down at once. 5s is a choice.
+-- Returns true when the bot may step down, the enemy heroes it counted, and true when only the held count stops it.
+DefendLaneRules.RIM_WAVE_HOLD = 5
 function DefendLaneRules.RimWaveStepDown(s)
 	if s.rimDist == nil or s.rimDist <= DefendLaneRules.RIM_ON_RIM then
-		return true, 0
+		return true, 0, false
 	end
+	local allies = s.allies or 1
 	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
 	local heroes = math.max(s.heroesByWave or 0, onWay)
-	if heroes > 0 and (s.allies or 1) <= heroes then
-		return false, heroes
+	if heroes > 0 and allies <= heroes then
+		return false, heroes, false
 	end
-	return true, heroes
+	local hold = s.hold
+	if
+		hold ~= nil
+		and s.now ~= nil
+		and s.now >= hold.at
+		and s.now - hold.at < DefendLaneRules.RIM_WAVE_HOLD
+		and allies <= hold.heroes
+	then
+		return false, hold.heroes, true
+	end
+	return true, heroes, false
+end
+-- Our heroes at the rim for RimWaveStepDown. withBot: the count that always holds this bot; botRimDist: its distance to
+-- the rim; radius: the one the other allies are counted in. A bot further out (still on its way) is not one of them
+-- (game 245: Io ~4300 out).
+function DefendLaneRules.RimStepAllies(withBot, botRimDist, radius)
+	return botRimDist > radius and withBot - 1 or withBot
 end
 -- hg-fight's leash (#294 item 44, night 12-23 fix; a behaviour choice, low-medium confidence). Game 242: 7 deaths came
 -- within 10s of `hg-wave-skip why=heroes-behind`. t=1768 the skip read heroes=5 allies=5; Bloodseeker's hg-fight (one
@@ -2217,7 +2239,7 @@ DefendLaneRules.GROUP_UP_ALLY_RADIUS = 800
 DefendLaneRules.GROUP_UP_FALLBACK_REACH = 3000
 DefendLaneRules.GROUP_UP_FALLBACK_LATCH = 3
 DefendLaneRules.GROUP_UP_FALLBACK_NEAR = 1200
---   s  { enemies = enemy heroes seen near the spot, allies = our heroes within GROUP_UP_ALLY_RADIUS of the bot (it
+--   s  { enemies = enemy heroes seen near the spot or the bot, allies = our heroes within GROUP_UP_ALLY_RADIUS of the bot (it
 --      counted), spot / ancient / bot = { x, y }, behind = list of { x, y } (our other heroes further than
 --      GROUP_UP_ALLY_RADIUS from the bot), t4 = { x, y } (the T4 group point), latchUntil, now }
 -- Returns nil (hold the spot as before), or the point to fall back to and "ally" | "t4"; the third answer is true when
@@ -2250,6 +2272,52 @@ function DefendLaneRules.GroupUpFallback(s)
 		return s.t4, "t4", outnumbered
 	end
 	return nil, nil, outnumbered
+end
+-- May a bot waiting at the T3 group-up spot hit an enemy hero in reach (hg-step why=enemy-in-reach)? Not while the enemy
+-- heroes at that rim or near it outnumber ours there (#294 item 46, game 245 t=1088: Techies, 931 from the spot, hit
+-- Death Prophet with four heroes on the way to the top rim (`heroesSeen=4 heroEta=5`) against two of ours; dead at 1095).
+-- An outnumbered read lasts GROUP_UP_FALLBACK_LATCH seconds.
+--   s  { nearHeroes = enemy heroes seen near the spot or the bot, rimHeroes = those at the rim, heroesOnWay / heroEta =
+--      the rim's heroes on the way (as HgFightLeash), allies = our heroes at the rim, holdUntil, now }
+-- Returns true when it may hit, the enemy heroes counted, and true when it is outnumbered now (the caller then sets
+-- holdUntil = now + GROUP_UP_FALLBACK_LATCH).
+function DefendLaneRules.GroupUpHitOk(s)
+	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
+	local heroes = math.max(s.nearHeroes or 0, s.rimHeroes or 0, onWay)
+	local outnumbered = heroes > (s.allies or 1)
+	local held = s.holdUntil ~= nil and s.now ~= nil and s.now < s.holdUntil
+	return not outnumbered and not held, heroes, outnumbered
+end
+-- No fountain TP out of the base while it needs the bot (#294, game 245 t=2004-2006: Io and Techies TP'd from the
+-- fountain to the mid outpost while the top rim read `need=5 ... heroesSeen=4 heroEta=8`; both walked back and died at
+-- t=2020). Held when the base assignment names the bot for a rim that is not idle (RimIdle), or when RIM_GROUP_HEROES
+-- enemy heroes are at a rim or reach it within LONE_HOLD_HERO_ETA. A landing within FOUNTAIN_TP_HOME of our Ancient
+-- stays in the base (the reach of the base-siege TP hold, ability_item_usage_generic.lua TpHoldReason; a choice).
+DefendLaneRules.FOUNTAIN_TP_HOME = 5000
+--   s  { landDist = the landing's distance to our Ancient, rim = the bot's assigned rim (nil: none), rims = { [lane] =
+--      rim } }
+-- Returns nil (go), or "base-assigned" | "heroes-at-rim", the rim's lane and the enemy heroes counted there.
+function DefendLaneRules.FountainTpHold(s)
+	local function heroesAt(rim)
+		return math.max(rim.heroes or 0, HeroesNear(rim.heroEta) and rim.heroesOnWay or 0)
+	end
+	if s.landDist ~= nil and s.landDist <= DefendLaneRules.FOUNTAIN_TP_HOME then
+		return nil
+	end
+	if s.rim ~= nil and not DefendLaneRules.RimIdle(s.rim) then
+		return "base-assigned", s.rim.lane, heroesAt(s.rim)
+	end
+	local lane, most = nil, 0
+	for _, rim in pairs(s.rims or {}) do
+		local heroes = heroesAt(rim)
+		if heroes > most then
+			lane, most = rim.lane, heroes
+		end
+	end
+	if most >= DefendLaneRules.RIM_GROUP_HEROES then
+		return "heroes-at-rim", lane, most
+	end
+	return nil
 end
 -- Is a bot already at the siege (it fights there instead of grouping up)? Within SIEGE_REACH of the siege building
 -- and not at the group point: a group point at the T4s can be within that reach of a T3 or barracks siege

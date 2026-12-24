@@ -553,6 +553,57 @@ T.test("defend think: group-up fallback at the T3 spot (#294 item 46, game 242 t
 	Rules.RIM_GROUP_HEROES = groupHeroes
 end)
 
+-- #294 item 46, game 245 t=1088: Techies, 931 from the top T3 spot, read heroes=0 and hit Death Prophet 402 away with
+-- four heroes on the way to the rim against two of ours; dead at 1095.
+T.test("group-up: no hit on a hero in reach while the rim's heroes outnumber us", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local ok, heroes, outnumbered =
+		R.GroupUpHitOk({ nearHeroes = 1, rimHeroes = 1, heroesOnWay = 4, heroEta = 5, allies = 2, now = 1088 })
+	T.eq(ok, false, "four coming, two of ours")
+	T.eq(heroes, 4)
+	T.eq(outnumbered, true)
+	T.eq((R.GroupUpHitOk({ nearHeroes = 2, rimHeroes = 2, allies = 2, now = 1088 })), true, "even: hit")
+	T.eq((R.GroupUpHitOk({ nearHeroes = 1, heroesOnWay = 4, heroEta = 25, allies = 2 })), true, "far: hit")
+	T.eq((R.GroupUpHitOk({ nearHeroes = 1, allies = 2, holdUntil = 1090, now = 1089 })), false, "held")
+	T.eq((R.GroupUpHitOk({ nearHeroes = 1, allies = 2, holdUntil = 1090, now = 1090 })), true, "hold over")
+end)
+
+T.test("group-up fallback: enemy heroes near the bot count, not only those near the spot (game 245)", function()
+	local g = setup()
+	local point = Vector(-6390, -2415, 0)
+	-- The bot 900 in front of the spot, three heroes 400 further out (1300 from the spot).
+	g.bot._loc = Vector(point.x, point.y + 900, 0)
+	for i = 1, 3 do
+		Stub.teams[TEAM_DIRE][i]._loc = Vector(point.x, point.y + 1290 + 10 * i, 0)
+	end
+	for i = 2, 5 do
+		Stub.teams[TEAM_RADIANT][i]._loc = Vector(3000, 3000, 0)
+	end
+	local info = {}
+	local to = g.Defend.GroupUpFallbackPoint(g.bot, point, info, 1088)
+	T.eq(info.heroes, 3, "the three near the bot")
+	T.eq(info.allies, 1)
+	T.ok(to ~= nil, "falls back")
+end)
+
+-- #294, game 245 t=2004-2006: Io and Techies TP'd out of the fountain to the mid outpost while the top rim read need=5
+-- heroesSeen=4 heroEta=8 (heroes=0 at the rim itself); Techies was not named yet.
+T.test("fountain TP out: held while a base rim needs the bot", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local top = { lane = 1, why = "pushed", need = 5, enemyNear = 3, heroes = 0, heroesOnWay = 4, heroEta = 8 }
+	local idle = { lane = 2, need = 0, heroes = 0, heroesOnWay = 0 }
+	local why, lane, heroes = R.FountainTpHold({ landDist = 9500, rim = top, rims = { top, idle } })
+	T.eq(why, "base-assigned", "Io")
+	T.eq(lane, 1)
+	T.eq(heroes, 4)
+	T.eq((R.FountainTpHold({ landDist = 9500, rims = { idle, top } })), "heroes-at-rim", "Techies, not named")
+	T.eq((R.FountainTpHold({ landDist = 3950, rim = top, rims = { top } })), nil, "a landing in the base")
+	T.eq((R.FountainTpHold({ landDist = 9500, rim = idle, rims = { idle } })), nil, "an idle rim")
+	local far = { lane = 1, why = "early", need = 2, heroes = 0, heroesOnWay = 4, heroEta = 20 }
+	T.eq((R.FountainTpHold({ landDist = 9500, rims = { far } })), nil, "far heroes, not named: go")
+	T.eq((R.FountainTpHold({ landDist = 9500, rims = { { lane = 3, heroes = 2 } } })), nil, "two heroes: go")
+end)
+
 -- #294 item 44 (night 12-23 fix), game 242 t=1768-1770: one hero at the mid rim, five coming up the lane
 -- (`hg-wave-skip why=heroes-behind heroes=5 allies=5`); Bloodseeker's hg-fight hit a hero 822 away and he died.
 T.test("hg-fight leash: no chase past 500 from the rim unless we are 2 more than the heroes coming", function()

@@ -286,6 +286,62 @@ T.test("rim wave: game 213, no step down with the enemy heroes behind the wave, 
 	T.eq(order[3], creep)
 end)
 
+-- #294 item 44, game 245 t=2011-2013: Io and Techies, ~4000 from the top rim, read heroes=4 allies=4 (each counted
+-- itself), then fewer heroes were in sight and both stepped down into them.
+T.test("rim wave: game 245, an outnumbered read holds 5s and a far bot is no rim ally", function()
+	local R = rules()
+	local hold = { heroes = 4, at = 2012 }
+	local function step(now, allies, onWay)
+		return R.RimWaveStepDown({
+			rimDist = 1208,
+			heroesOnWay = onWay,
+			heroEta = 7,
+			allies = allies,
+			hold = hold,
+			now = now,
+		})
+	end
+	local ok, heroes, held = step(2013, 3, 2)
+	T.eq(ok, false, "two in sight a second later: held")
+	T.eq(heroes, 4)
+	T.eq(held, true)
+	T.eq((step(2013, 5, 2)), true, "more of ours than the held count: go")
+	T.eq((step(2017, 3, 2)), true, "5s later: go")
+	T.eq(select(3, step(2013, 3, 3)), false, "outnumbered now is not a held read")
+	T.eq((R.RimWaveStepDown({ rimDist = 500, allies = 1, hold = hold, now = 2013 })), true, "on the rim")
+	T.eq(R.RimStepAllies(4, 4340, 2500), 3, "Io 4340 out")
+	T.eq(R.RimStepAllies(4, 900, 2500), 4, "at the rim")
+end)
+
+T.test("rim wave: game 245, the heroes out of sight for a second do not reopen the step down", function()
+	local g = setup()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.WeAreStronger = function()
+		return true
+	end
+	think(g, 3) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local _, rim = rimOut(0)
+	g.bot._loc = Vector(rim.x - 100, rim.y - 100, 0)
+	local creep = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = rimOut(1300) })
+	g.creeps[#g.creeps + 1] = creep
+	local dire = Stub.teams[TEAM_DIRE][1]
+	dire._loc = rimOut(2600)
+	for _, ally in ipairs(Stub.teams[TEAM_RADIANT]) do
+		if ally ~= g.bot then
+			ally._loc = Vector(-6000, 3000, 0)
+		end
+	end
+	T.ok(think(g, 3)[1] ~= "attack", "alone against the hero behind the wave: holds")
+	dire._loc = Vector(6000, 6000, 0)
+	local mark = #Stub.printed
+	T.ok(think(g, 2)[1] ~= "attack", "2s after he left sight: still holds")
+	T.ok(printedSince(mark, "hg%-wave%-skip why=heroes%-held") ~= nil, "logs heroes-held")
+	local order = think(g, 6)
+	T.eq(order[1], "attack", "the hold is over: meets the wave")
+	T.eq(order[3], creep)
+end)
+
 -- #294, game 231 32:52-33:13 (maintainer: "io and primal beast do not clear creep wave in front of mid t3"): Primal
 -- Beast and Io stood on the mid rim behind the standing T3 with `hg-step step=hg-spot ... wave=0` while the rim read
 -- `base-assign lane=mid wave=11 atRim=0 ... nextEta=5..8` (the wave 1600-2600 out) and all five enemy heroes were seen
