@@ -60,9 +60,10 @@ Rules.LANE_WAIT_HOLD = 4
 -- rim (game 243 top: toSpot=329 at ancDist=1736, toSpot=235 at ancDist=1981), so a team that fell back there still
 -- counts and goes up together. The cost (game 243 t=2168-2173): Bloodseeker (the human), about 2200 north of the top
 -- rim, counts, though only three of ours stood at it. So from t=2168 this rule reads 4 against 4 and its hold ends at
--- about t=2170 (at 1600 it read 4 against 3 to the wipe at t=2173). From then only the rim's own step keeps the three
--- off the rim (HighGroundStep: hg-back while the heroes at the rim are not fewer than ours; heroesAtRim=2..4 at
--- t=2168-2170). A choice; see the maintainer question on PR #566.
+-- about t=2170 (at 1600 it read 4 against 3 to the wipe at t=2173). After that the three are probably back in the rim
+-- fight before the wipe: the rim's own step picks hg-fight whenever fewer than four heroes stand at the rim
+-- (HighGroundStep, ours >= heroes + 1; `hg-step step=hg-fight heroes=2 allies=4` at t=2169). A choice; see the
+-- maintainer question on PR #566.
 Rules.RIM_MARGIN = 1
 Rules.RIM_ALLY_RADIUS = 2500
 -- A rim verdict stands FALL_BACK_HOLD seconds, both ways, so one count at the edge of a radius does not flip it (as
