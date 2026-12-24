@@ -1613,6 +1613,16 @@ T.test("team board: the call counts ours at the far spot outside the 1600 count 
 	local len = math.sqrt(dx * dx + dy * dy)
 	at(ours[4], base.x + dx / len * 250, base.y + dy / len * 250)
 	at(ours[5], 5000, 5200)
+	-- The stub's heroes have no offensive power; this one has some (far under the enemies' 500 damage each).
+	ours[4].GetRawOffensivePower = function()
+		return 100
+	end
+	ours[4].GetAttackDamage = function()
+		return 20
+	end
+	ours[4].GetAttackSpeed = function()
+		return 1
+	end
 	local enemies = {}
 	for i = 1, 4 do
 		at(theirs[i], TOP_T2.x - 300 + 150 * i, TOP_T2.y + 300)
