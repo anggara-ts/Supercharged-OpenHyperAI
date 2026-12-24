@@ -8,7 +8,7 @@
 -- player of both teams, humans included. Net worth has no per-player-ID call, and unit:GetNetWorth() on an enemy hero is
 -- refused by the engine (it returns -1 and prints a "not a teammate" warning: game 105 `strength-nw-probe ... nw=-1`
 -- for all ten heroes, #348). So the compare uses the item cost of the six slots + backpack (unit:GetItemInSlot,
--- GetItemCost) for both teams, the highest seen per enemy, and levels only when an enemy has not been seen for 2
+-- GetItemCost) for both teams, the latest read per enemy (#533: not the highest), and levels only when an enemy has not been seen for 2
 -- minutes. Enemy ultimates are not readable (no enemy cooldowns).
 --
 -- Late-even (#12, StrengthRules.LateEven): after 35:00 an even game with all five alive and 3+ ultimates ready also opens a
@@ -100,8 +100,8 @@ local function ReadNetWorth(state, team, now)
 		if RealHero(enemy) then
 			local pid = enemy:GetPlayerID()
 			local items = ItemCost(enemy)
-			local prev = state.enemyItems[pid]
-			state.enemyItems[pid] = { value = math.max(items, prev and prev.value or 0), at = now }
+			local value, peak = Rules.EnemyItemsRead(items, state.enemyItems[pid])
+			state.enemyItems[pid] = { value = value, peak = peak, at = now }
 		end
 	end
 	local maxAge = Rules.DEFAULTS.maxNwAge
@@ -110,7 +110,13 @@ local function ReadNetWorth(state, team, now)
 	local ourItems = Rules.TeamTotal(allyIds, state.allyItems, now, nil)
 	local theirItems, itemsStale = Rules.TeamTotal(enemyIds, state.enemyItems, now, maxAge, maxStale)
 	if ourItems ~= nil and theirItems ~= nil then
-		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items"
+		-- The old rule's total (the highest read of each enemy), for the log only (theirPeak=, #533).
+		local theirPeak = 0
+		for i = 1, #enemyIds do
+			local read = state.enemyItems[enemyIds[i]]
+			theirPeak = theirPeak + (read ~= nil and (read.peak or read.value) or 0)
+		end
+		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items", theirPeak
 	end
 	return ourItems, nil, "unknown"
 end
@@ -257,7 +263,7 @@ local function DefendPinged()
 		and GameTime() - (gameStates.defendPings.pingedTime or -999) <= 5
 end
 local function ReadInputs(state, team, bot, now)
-	local ourNw, theirNw, nwSrc = ReadNetWorth(state, team, now)
+	local ourNw, theirNw, nwSrc, theirPeak = ReadNetWorth(state, team, now)
 	local defendDesire = 0
 	for _, lane in ipairs(LANES) do
 		defendDesire = math.max(defendDesire, GetDefendLaneDesire(lane) or 0)
@@ -278,6 +284,7 @@ local function ReadInputs(state, team, bot, now)
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
 		theirNw = theirNw,
+		theirPeak = theirPeak,
 		nwSrc = nwSrc,
 		ourLvl = AverageLevel(team),
 		theirLvl = AverageLevel(GetOpposingTeam()),
@@ -290,7 +297,7 @@ local function ReadInputs(state, team, bot, now)
 end
 local function Fields(i, nwPct, lvlLead)
 	return string.format(
-		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s",
+		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s theirPeak=%s",
 		i.ourNw ~= nil and string.format("%.0f", i.ourNw) or "-",
 		i.theirNw ~= nil and string.format("%.0f", i.theirNw) or "-",
 		tostring(i.nwSrc),
@@ -309,7 +316,8 @@ local function Fields(i, nwPct, lvlLead)
 		tostring(i.aegis),
 		i.defendDesire or 0,
 		Rules.GetScale(),
-		tostring(i.lateWhy or "-")
+		tostring(i.lateWhy or "-"),
+		i.theirPeak ~= nil and string.format("%.0f", i.theirPeak) or "-"
 	)
 end
 local function TargetName(target)

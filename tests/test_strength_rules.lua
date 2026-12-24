@@ -503,3 +503,24 @@ T.test("strength: Roshan reasons with a suffix (#87 timer+pressure) count as the
 	T.eq(on, true, "Roshan first with #87's timer+pressure reasons")
 	T.eq(why, "rosh-ok", "reason")
 end)
+
+T.test("strength: an enemy's item read is his latest, not his highest (#533, game 243)", function()
+	local R = rules()
+	-- Game 243, t=5102-5138: each team read the other 5-7% richer than it read itself, from the kept highest read.
+	local value, peak = R.EnemyItemsRead(21000, { value = 23500, peak = 23500 })
+	T.eq(value, 21000, "sold or used items: the latest read counts")
+	T.eq(peak, 23500, "the highest read stays for the log")
+	value, peak = R.EnemyItemsRead(0, { value = 21000, peak = 23500 })
+	T.eq(value, 21000, "a read with no items keeps the earlier value")
+	T.eq(peak, 23500, "peak kept")
+	value, peak = R.EnemyItemsRead(5000, nil)
+	T.eq(value, 5000, "first read")
+	T.eq(peak, 5000, "first peak")
+	value, peak = R.EnemyItemsRead(6000, { value = 5000 })
+	T.eq(value, 6000, "an old entry without a peak")
+	T.eq(peak, 6000, "peak from the old value")
+	T.ok(
+		string.find(T.read("bots/lib/systems/strength_push.lua"), "math.max(items, prev", 1, true) == nil,
+		"no highest read left"
+	)
+end)

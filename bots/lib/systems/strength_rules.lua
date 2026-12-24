@@ -45,6 +45,20 @@ function StrengthRules.GetScale()
 end
 local D = StrengthRules.DEFAULTS
 
+-- An enemy's item read (#533, game 243). Returns value, peak. value is the latest read while it has items, else the
+-- earlier value (a read with no items must not drop him to 0). peak is the highest read ever, kept for the log only.
+-- The old compare used the peak against our own current read: at t=5102-5138 Radiant read itself 103,125 and Dire's
+-- read of Radiant was 109,895; Dire read itself 104,545-108,935 and Radiant's read of Dire was 110,515. Each team read
+-- the other 5-7% richer than it read itself (sold, consumed and dropped items stay in a peak).
+function StrengthRules.EnemyItemsRead(items, prev)
+	local prevValue = prev ~= nil and prev.value or 0
+	local peak = math.max(items or 0, prev ~= nil and (prev.peak or prevValue) or 0)
+	if (items or 0) > 0 then
+		return items, peak
+	end
+	return prevValue, peak
+end
+
 -- Team net worth from per-player reads. reads = { [pid] = { value=, at= } } for every player of the team, a missing
 -- or stale (older than maxAge) entry makes the total unknown (nil): an unread hero must not count as 0.
 -- Sum of the reads of playerIds. A hero never read (or read as 0) makes it unknown (nil). A read older than maxAge is
