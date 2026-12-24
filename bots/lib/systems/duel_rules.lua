@@ -380,6 +380,62 @@ DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-
 DuelRules.FOG_LEAVES = { ["fog-outnumbered"] = true, ["fog-loses"] = true }
 DuelRules.FOG_KILL_SECONDS = 2
 
+-- Finish a ruptured target (maintainer's decision, 2026-12-24, PR #330 question 2): a target under Bloodseeker's Rupture
+-- that is within RUPTURE_FINISH_HITS of the bot's own hits of dying may be finished even with fogged or last-seen
+-- enemies near. Moving under Rupture costs it HP (45/50/55% of the distance moved, pure, for 7/9/11 s:
+-- scripts/npc/heroes/npc_dota_hero_bloodseeker.txt, bloodseeker_rupture), so the chase is short. Game 242, 14:36
+-- (t=863-875): Bloodseeker left a ruptured Shadow Demon (`duel-leave why=fog-outnumbered ... fog=death_prophet:lastseen,
+-- earthshaker:cast-vis`) and she got away at 10% HP. The modifier name is the game's
+-- (`DOTA_Tooltip_modifier_bloodseeker_rupture`, resource/localization/abilities_english.txt of the 2026-12-11 game files;
+-- the game 242 `[SHy-HOLDSTILL] shadow_demon why=rupture` lines read it at runtime). 2 hits is the decision's number.
+-- The fog block of DuelRules.Verdict (s.ruptureFinish) and the retreat's FinishKillExempt (mode_retreat_generic.lua,
+-- the outnumbered leave) read it; the normal read still decides, so a bot that dies first still leaves.
+DuelRules.RUPTURE_MODIFIER = "modifier_bloodseeker_rupture"
+DuelRules.RUPTURE_FINISH_HITS = 2
+-- Modifiers that keep a target alive through the hits (the list Fu.IsOneAutoAttackKill uses).
+DuelRules.NO_DEATH_MODIFIERS = {
+	"modifier_abaddon_borrowed_time",
+	"modifier_dazzle_shallow_grave",
+	"modifier_oracle_false_promise_timer",
+	"modifier_item_aeon_disk_buff",
+}
+-- Pure: the bot's hits the target needs (health / hitDamage, rounded up) when it is ruptured and needs
+-- RUPTURE_FINISH_HITS or fewer; nil otherwise or when a value is missing.
+function DuelRules.RuptureFinishHits(ruptured, health, hitDamage)
+	if not ruptured or health == nil or health <= 0 or hitDamage == nil or hitDamage <= 0 then
+		return nil
+	end
+	local hits = math.ceil(health / hitDamage)
+	if hits <= DuelRules.RUPTURE_FINISH_HITS then
+		return hits
+	end
+	return nil
+end
+-- The read on the handles: the hits (1 or 2), or nil when the target is not ruptured, can't be hurt by a hit now
+-- (invulnerable, attack immune, a NO_DEATH_MODIFIERS buff) or needs more hits. The hit is the bot's attack damage after
+-- the target's armour (GetActualIncomingDamage, physical: the read of Fu.IsOneAutoAttackKill).
+function DuelRules.RuptureFinishRead(bot, target)
+	local ok, hits = pcall(function()
+		if target == nil or target:IsNull() or not target:IsAlive() then
+			return nil
+		end
+		if not target:HasModifier(DuelRules.RUPTURE_MODIFIER) or target:IsInvulnerable() or target:IsAttackImmune() then
+			return nil
+		end
+		for _, name in ipairs(DuelRules.NO_DEATH_MODIFIERS) do
+			if target:HasModifier(name) then
+				return nil
+			end
+		end
+		local hit = target:GetActualIncomingDamage(bot:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+		return DuelRules.RuptureFinishHits(true, target:GetHealth(), hit)
+	end)
+	if ok then
+		return hits
+	end
+	return nil
+end
+
 -- A gap frame (no hero hit in 2s, the held hero the only one near) that keeps a held take while the bot's measured
 -- toDie is under MEAS_DYING_SECONDS, outside the laning stage: a leave (why=meas-dying). Game 114 t=2269-2271: Outworld
 -- Destroyer (0.95 -> 0.82), Spirit Breaker (0.97 -> 0.86) and Ogre Magi printed `duel-gap held=take kept=take hit=false`
@@ -398,7 +454,7 @@ end
 -- toDieMeas / teamDpsMeas (measured, see MEAS_DYING_SECONDS above; nil when unknown), myAtk / teamAtk (attack damage
 -- per second against the target, the bot's and the fighting team's with the bot's; nil when unknown: the old read,
 -- DuelRules.ToKill), and in the laning stage (game 186 fix, DuelRules.LaneLeave): towerNear, hpDrop, stunnedWithAlly,
--- ourCreeps }.
+-- ourCreeps; ruptureFinish (the target is ruptured and within RUPTURE_FINISH_HITS: no fog leave; nil: the old read) }.
 -- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie (both after the measured caps), and the burst
 -- and attack rate the toKill used (nil when the attack rate is unknown).
 function DuelRules.Verdict(s)
@@ -432,9 +488,10 @@ function DuelRules.Verdict(s)
 	if s.towerOnUs and not (toDie < toKill and not teamRead) then
 		return nil, "tower", toKill, toDie, burst, killAtk
 	end
-	-- The fog count (FOG_LEAVES above): outside the laning stage only.
+	-- The fog count (FOG_LEAVES above): outside the laning stage only. Not for a ruptured target within
+	-- RUPTURE_FINISH_HITS (s.ruptureFinish, 2026-12-24 decision): the read below decides.
 	local fogOthers = not s.laning and (s.fogOthers or 0) or 0
-	if fogOthers > 0 and toKill > DuelRules.FOG_KILL_SECONDS then
+	if fogOthers > 0 and toKill > DuelRules.FOG_KILL_SECONDS and not s.ruptureFinish then
 		local foes = 1 + fogOthers
 		local allies = s.allies or 1
 		local wins = toKill <= toDie * DuelRules.TAKE_MARGIN
@@ -1213,7 +1270,11 @@ function DuelRules.Read(bot)
 			pcall(FogFight.Known, target:GetLocation(), { [target:GetUnitName()] = true }, bot:GetLocation())
 		fog = okFog and known or nil
 	end
+	-- A ruptured target within RUPTURE_FINISH_HITS of the bot's hits (2026-12-24 decision): no fog leave. Read only when
+	-- the fog count has others (the only read it changes).
+	local ruptureHits = fog ~= nil and (fog.total or 0) > 0 and DuelRules.RuptureFinishRead(bot, target) or nil
 	local verdict, why, toKill, toDie, burst, atk = DuelRules.Verdict({
+		ruptureFinish = ruptureHits ~= nil,
 		fogOthers = fog ~= nil and fog.total or 0,
 		laning = laneBy ~= nil,
 		laneOthers = laneOthers,
@@ -1256,6 +1317,47 @@ function DuelRules.Read(bot)
 		if why == "aegis-fight" then
 			bot._duelLeaveUntil = nil
 			bot._duelLeaveHighUntil = nil
+		end
+	end
+	-- The rupture finish turned a fog leave off (the fog block would have run): unless the read is a leave itself (the
+	-- bot dies first), a held fog leave on the same target and its lift end too, as the Aegis stay does above.
+	-- [SHy-FIGHT] t= <hero> finish-keep why=rupture src=duel target= hits= targetHp= read= readWhy= toKill= toDie=
+	-- allies= fog= cleared=: every 3 s per bot, and on each cleared hold.
+	if ruptureHits ~= nil and toKill ~= nil and toKill > DuelRules.FOG_KILL_SECONDS then
+		local fogHeld = bot._duelHeld
+		local cleared = false
+		if
+			verdict ~= "leave"
+			and fogHeld ~= nil
+			and fogHeld.verdict == "leave"
+			and DuelRules.FOG_LEAVES[fogHeld.why]
+			and DuelRules.SameHero(fogHeld.target, target)
+		then
+			bot._duelHeld = nil
+			bot._duelLeaveUntil = nil
+			bot._duelLeaveHighUntil = nil
+			cleared = true
+		end
+		if cleared or now >= (bot._ruptureFinishLogAt or -999) then
+			bot._ruptureFinishLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-FIGHT] t=%.0f %s finish-keep why=rupture src=duel target=%s hits=%d targetHp=%.2f read=%s readWhy=%s toKill=%.1f toDie=%.1f allies=%d fog=%s cleared=%s",
+					now,
+					Short(bot),
+					Short(target),
+					ruptureHits,
+					target:GetHealth() / math.max(1, target:GetMaxHealth()),
+					tostring(verdict or "-"),
+					tostring(why or "-"),
+					toKill,
+					toDie or -1,
+					allies,
+					fog ~= nil and fog.heroes or "-",
+					tostring(cleared)
+				)
+			)
 		end
 	end
 	local prevHeld = bot._duelHeld

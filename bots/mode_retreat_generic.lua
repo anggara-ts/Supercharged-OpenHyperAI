@@ -424,7 +424,18 @@ local function FinishKillExempt(src)
 	local attackRange = bot:GetAttackRange() or 150
 	local dist = GetUnitToUnitDistance(bot, botTarget)
 	-- The reach Fu.ShouldFinishCommittedKill uses.
-	local targetKill = dist <= math.max(attackRange + 750, 1100) and Fu.IsOneAutoAttackKill(bot, botTarget)
+	local reach = math.max(attackRange + 750, 1100)
+	local targetKill = dist <= reach and Fu.IsOneAutoAttackKill(bot, botTarget)
+	-- 2026-12-24 decision (#330 question 2): the outnumbered leave also lets the bot finish a target under Bloodseeker's
+	-- Rupture that dies to two of its hits (DuelRules.RuptureFinishRead; moving costs the target HP, so the chase is
+	-- short). Not for creep-low: creep damage is not in the lives-until-the-hit check below.
+	local hits, rupture = 1, false
+	if not targetKill and src == "hard-retreat" and dist <= reach then
+		local ruptureHits = require(GetScriptDirectory() .. "/lib/systems/duel_rules").RuptureFinishRead(bot, botTarget)
+		if ruptureHits ~= nil then
+			targetKill, hits, rupture = true, ruptureHits, true
+		end
+	end
 	local now = DotaTime()
 	if not targetKill then
 		-- Say when the old rule (any enemy near) would have let the bot stay. At most every 5s.
@@ -444,8 +455,9 @@ local function FinishKillExempt(src)
 		end
 		return false
 	end
-	-- Until the hit lands: one attack interval, the projectile's flight, and the walk into range.
-	local hitTime = bot:GetSecondsPerAttack() or 1.7
+	-- Until the hit lands: one attack interval per hit (two for the rupture finish), the projectile's flight, and the
+	-- walk into range. The cap grows with the hits, so two hits are not read as one.
+	local hitTime = (bot:GetSecondsPerAttack() or 1.7) * hits
 	local projectileSpeed = bot:GetAttackProjectileSpeed() or 0
 	if attackRange > 300 and projectileSpeed > 0 then
 		hitTime = hitTime + math.min(dist, attackRange) / projectileSpeed
@@ -453,7 +465,7 @@ local function FinishKillExempt(src)
 	if dist > attackRange then
 		hitTime = hitTime + (dist - attackRange) / math.max(100, bot:GetCurrentMovementSpeed() or 300)
 	end
-	hitTime = math.min(hitTime, 3.0)
+	hitTime = math.min(hitTime, 3.0 * hits)
 	local hitting, incoming = 0, 0
 	for _, enemyHero in pairs(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) do
 		if
@@ -472,7 +484,7 @@ local function FinishKillExempt(src)
 			pcall(
 				print,
 				string.format(
-					"[SHy-RETREAT] t=%.0f %s finish-denied why=%s src=%s hp=%.2f health=%d hitting=%d incoming=%d hitTime=%.1f target=%s",
+					"[SHy-RETREAT] t=%.0f %s finish-denied why=%s src=%s hp=%.2f health=%d hitting=%d incoming=%d hitTime=%.1f target=%s hits=%d",
 					now,
 					HeroName(),
 					why,
@@ -482,11 +494,35 @@ local function FinishKillExempt(src)
 					hitting,
 					math.floor(incoming),
 					hitTime,
-					(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
+					(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
+					hits
 				)
 			)
 		end
 		return false
+	end
+	-- [SHy-RETREAT] t= <hero> finish-keep why=rupture src=hard-retreat hits= target= targetHp= dist= hitTime= hitting=
+	-- incoming= hp=: the rupture finish counts as a free kill, so the outnumbered leave and its hold give way (every 3 s
+	-- per bot).
+	if rupture and now >= (bot._ruptureKeepLogAt or -999) then
+		bot._ruptureKeepLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s finish-keep why=rupture src=%s hits=%d target=%s targetHp=%.2f dist=%d hitTime=%.1f hitting=%d incoming=%d hp=%.2f",
+				now,
+				HeroName(),
+				src,
+				hits,
+				(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
+				botTarget:GetHealth() / math.max(1, botTarget:GetMaxHealth()),
+				math.floor(dist),
+				hitTime,
+				hitting,
+				math.floor(incoming),
+				hpRatio
+			)
+		)
 	end
 	return true
 end
