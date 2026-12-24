@@ -797,6 +797,66 @@ function getHighGroundWaitPoint(team, lane)
 	return Fu.AdjustLocationWithOffsetTowardsFountain(GetLaneFrontLocation(team, lane, 0), 600)
 end
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+local HgOutnumberedRules = require(GetScriptDirectory() .. "/lib/systems/hg_outnumbered_rules")
+-- The high-ground outnumbered cut's hold for one bot (HgOutnumberedRules, #294, PR #548). bot._hgOutHold is the rule's
+-- state plus logAt (the hold line's throttle) and didHold (the hold covered a clear reading in this cut).
+-- [SHy-DEFEND] hg-outnumbered-hold-end why=clear|last-stand|no-hg secs=<cut length> lane=: once per cut the hold covered.
+local function HgOutnumberedHoldEnded(bot, lane, state, ended)
+	if ended ~= nil and state.didHold then
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s hg-outnumbered-hold-end why=%s secs=%.1f lane=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				ended.why,
+				ended.secs,
+				tostring(laneNames[lane])
+			)
+		)
+	end
+	if ended ~= nil then
+		state.didHold, state.logAt = nil, nil
+	end
+end
+-- Returns true while the cut applies (its own reading, or the hold after it).
+-- [SHy-DEFEND] hg-outnumbered-hold lane= left= desire= enemies= allies= stronger=: the hold cut a reading whose own
+-- conditions were clear (enemies / allies / stronger: that reading; - when not counted); at most every HOLD s per bot.
+local function HgOutnumberedHold(bot, lane, fired, desire, enemies, allies, stronger)
+	local state = bot._hgOutHold
+	if state == nil then
+		state = {}
+		bot._hgOutHold = state
+	end
+	local now = DotaTime()
+	local cut, held, left, ended = HgOutnumberedRules.Step(state, fired, now)
+	if held then
+		state.didHold = true
+		if now >= (state.logAt or -999) then
+			state.logAt = now + HgOutnumberedRules.HOLD
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s hg-outnumbered-hold lane=%s left=%.1f desire=%.2f enemies=%d allies=%s stronger=%s",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(laneNames[lane]),
+					left,
+					desire,
+					enemies or 0,
+					allies ~= nil and tostring(allies) or "-",
+					stronger ~= nil and tostring(stronger) or "-"
+				)
+			)
+		end
+	end
+	HgOutnumberedHoldEnded(bot, lane, state, ended)
+	return cut
+end
+local function HgOutnumberedHoldEnd(bot, lane, why)
+	local state = bot._hgOutHold
+	HgOutnumberedHoldEnded(bot, lane, state, HgOutnumberedRules.End(state, why, DotaTime()))
+end
 -- #53: every enemy creep with its lane (DefendLaneRules.CreepLane: "base" by our Ancient, else the lane whose path is
 -- nearest), read once a second for the team. Game 068, 41:40: with mid and bottom both down to the T4s, the old count
 -- (creeps within 1600 of each enemy lane front) counted the same creeps for both lanes.
@@ -1545,19 +1605,26 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local outnumberedDesire = maxDefendDesire * 0.5
 	if enemiesOnHG >= 1 and not lastStand then
 		local nearbyEnemies = Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2000)
+		local fired, alliesNearby, weAreStronger = false, nil, nil
 		if #nearbyEnemies >= 2 then
-			local alliesNearby = 0
+			alliesNearby = 0
 			for _, ally in ipairs(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)) do
 				if Fu.IsValidHero(ally) and ally ~= bot then
 					alliesNearby = alliesNearby + 1
 				end
 			end
-			local weAreStronger = Fu.WeAreStronger(bot, 2500)
-			if not weAreStronger and #nearbyEnemies >= alliesNearby then
-				bot._defendWhy = "hg-outnumbered"
-				return lane == threatLane and maxDefendDesire * 0.2 or maxDefendDesire * 0.1
-			end
+			weAreStronger = Fu.WeAreStronger(bot, 2500)
+			fired = not weAreStronger and #nearbyEnemies >= alliesNearby
 		end
+		-- The cut holds HgOutnumberedRules.HOLD seconds after its last reading (#294, PR #548; game 242 t=2770-2776:
+		-- read fresh it went 0.55 / 0.06 every 1-2 s, and a 0.17 retreat won on and off).
+		local cutDesire = lane == threatLane and maxDefendDesire * 0.2 or maxDefendDesire * 0.1
+		if HgOutnumberedHold(bot, lane, fired, cutDesire, #nearbyEnemies, alliesNearby, weAreStronger) then
+			bot._defendWhy = "hg-outnumbered"
+			return cutDesire
+		end
+	elseif bot._hgOutHold ~= nil and bot._hgOutHold.at ~= nil then
+		HgOutnumberedHoldEnd(bot, lane, lastStand and "last-stand" or "no-hg")
 	end
 	local baseFloor = { active = false, floor = 0 }
 	-- Lane creeps hit the Ancient or the T4s with no hero nearby. Only the closest bot answers.
