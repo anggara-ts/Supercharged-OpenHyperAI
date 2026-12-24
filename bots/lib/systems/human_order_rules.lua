@@ -864,8 +864,9 @@ function Rules.AckKey(kind, lane, hasTarget)
 end
 
 -- Reply keys that say why nobody goes (the team's REFUSAL_CHAT_SECONDS limit and the insist drop apply to them).
+-- "wardrec" is the `!wardrec` answers (#523, human_orders.lua QueueText).
 function Rules.IsRefusalKey(key)
-	return not Rules.ACK_KEYS[key] and key ~= "which_lane" and key ~= "cancelled"
+	return not Rules.ACK_KEYS[key] and key ~= "which_lane" and key ~= "cancelled" and key ~= "wardrec"
 end
 
 -- Our own fountain area: pings there are not orders (they feed the fountain-ping credit line, #217). `fountain` is

@@ -524,7 +524,13 @@ function AttackMode.GetDesire()
 					-- Only a human's ping (#222): a bot's own pings were followed too.
 					if teammate and teammate == allyHero and not teammate:IsBot() then
 						local ping = teammate:GetMostRecentPing()
-						if ping ~= nil and ping.normal_ping and GameTime() < ping.time + 5.5 then
+						-- A ward spot ping (#523 `!wardrec`) is no attack call.
+						if
+							ping ~= nil
+							and ping.normal_ping
+							and GameTime() < ping.time + 5.5
+							and Fu.Utils.GameStates.wardRecord ~= true
+						then
 							local enemiesNearPing = Fu.GetEnemiesNearLoc(ping.location, 300)
 							local skipWhy = FollowSkipWhy(ping.location)
 							if Fu.IsValidHero(enemiesNearPing[1]) and skipWhy ~= nil then
