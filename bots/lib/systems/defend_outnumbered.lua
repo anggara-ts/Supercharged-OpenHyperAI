@@ -129,7 +129,12 @@ function DefendOutnumbered.RimStep(bot, step, laneName, rim, info)
 	local now = DotaTime()
 	local seen, fog = EnemyCounts(rim)
 	local enemies = math.max(fog, info.heroes or 0)
-	local allies, tp = OurCount(bot, Fu.GetAlliesNearLoc(rim, Rules.RIM_ALLY_RADIUS), rim)
+	-- Ours: at the rim, and with the bot (a group that fell back to the Ancient goes up together; RIM_GROUP_RADIUS).
+	local group = Fu.GetAlliesNearLoc(rim, Rules.RIM_ALLY_RADIUS)
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(bot:GetLocation(), Rules.RIM_GROUP_RADIUS)) do
+		group[#group + 1] = ally
+	end
+	local allies, tp = OurCount(bot, group, rim)
 	local heldUntil = bot._rimFallBackLane == laneName and bot._rimFallBackUntil or nil
 	local fallBack, why, margin, untilAt = Rules.RimFallBack(enemies, allies, heldUntil, now)
 	bot._rimFallBackUntil, bot._rimFallBackLane = untilAt, laneName

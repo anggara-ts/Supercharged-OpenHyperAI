@@ -231,3 +231,26 @@ T.test("defend outnumbered: a rim fight against more heroes than ours at the rim
 	T.eq(lastStep(), "hg-fight", "with the team at the rim")
 	T.ok(dist(order[2], MID_T3) <= 1200, "at the rim")
 end)
+
+T.test("defend outnumbered: the team that fell back to the Ancient goes up together (no latch)", function()
+	local g = setup()
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local dire = Stub.teams[TEAM_DIRE]
+	for i = 1, 2 do
+		dire[i]._loc = Vector(MID_T3.x - 180 + 60 * i, MID_T3.y - 180, 0)
+	end
+	-- All five by the Ancient, where hg-back walks once the T3 is down: 1800-2000 from the rim, out of its 1600, within
+	-- RIM_GROUP_RADIUS of the bot. Counting only the rim, each would read one against two and stay back.
+	g.bot._loc = Vector(ANCIENT.x - 100, ANCIENT.y - 100, 0)
+	local radiant = Stub.teams[TEAM_RADIANT]
+	radiant[2]._loc = Vector(ANCIENT.x + 100, ANCIENT.y, 0)
+	radiant[3]._loc = Vector(ANCIENT.x, ANCIENT.y + 100, 0)
+	radiant[4]._loc = Vector(ANCIENT.x - 100, ANCIENT.y + 100, 0)
+	radiant[5]._loc = Vector(ANCIENT.x, ANCIENT.y - 100, 0)
+	local from = #Stub.printed
+	local order = think(g)
+	T.eq(lastStep(), "hg-fight", "five against two: up to the rim")
+	T.ok(dist(order[2], MID_T3) <= 1200, "toward the rim: " .. dist(order[2], MID_T3))
+	T.ok(printedSince(from, "act=fall%-back") == nil, "no fall-back line")
+end)

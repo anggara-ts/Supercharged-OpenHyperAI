@@ -45,6 +45,12 @@ Rules.HOLD_ARRIVE = 200
 -- radius the rim's own hero count uses (defend.lua, heroesAtRim and the base-assign rims, 1600).
 Rules.RIM_MARGIN = 1
 Rules.RIM_ALLY_RADIUS = 1600
+-- Ours at the rim also counts the allies within RIM_GROUP_RADIUS of the bot: they go up with it. Without them a
+-- fall-back would latch once the T3 is down: hg-back walks to the Ancient (defend.lua homeSpot, Ancient + 300),
+-- which is out of the rim's 1600 (game 243, top: the rim -6510,-3644 read toSpot=235 at ancDist=1981, toSpot=329
+-- at ancDist=1736), so five grouped there would each count one and keep falling back from two. 1200: the radius of
+-- the back-off count around the bot (defend.lua DefendThink, hit-outnumbered). A choice.
+Rules.RIM_GROUP_RADIUS = 1200
 -- The fall-back holds this long after the last outnumbered reading, so one count at the edge of a radius does not send
 -- the bot back up (as DefendLaneRules.HG_STEP_HOLD, 3). A choice.
 Rules.FALL_BACK_HOLD = 3
