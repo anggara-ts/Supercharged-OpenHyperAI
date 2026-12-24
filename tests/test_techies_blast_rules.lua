@@ -254,3 +254,18 @@ T.test("techies blast: Soul Ring only when the mana is short", function()
 	T.eq(need(300, 150, 60, 175), "true 385", "short of blast + Tazer + mine")
 	T.eq(need(200, 150, 0, 0), "false 150", "Tazer on cooldown, no mine charge: the blast alone")
 end)
+
+T.test("techies blast: Sticky Bomb chip keeps Blast Off + Tazer in mana", function()
+	local R = load()
+	local function chip(mana, cost, blast, tazer)
+		local ok, spare, reserve = R.ChipManaOk({ mana = mana, cost = cost, blast = blast, tazer = tazer })
+		return tostring(ok) .. " " .. tostring(spare) .. " " .. tostring(reserve)
+	end
+	-- Live game 2026-12-24, t=3889 (64:49): `tazer ... mp=2265 reserve=235`, Sticky level 4 costs 145 (game files).
+	T.eq(chip(2265, 145, 175, 60), "true 1885 235", "t=3889: 2265 mana, plenty left after the bomb")
+	-- Lane lines t=187-455: mp=134-226 with reserve=160 (Blast Off 1 = 100, Tazer 60), Sticky level 1 costs 100.
+	T.eq(chip(226, 100, 100, 60), "false -34 160", "t=281: 226 mana does not keep Blast Off + Tazer")
+	T.eq(chip(260, 100, 100, 60), "true 0 160", "exactly the reserve left: allowed")
+	T.eq(chip(259, 100, 100, 60), "false -1 160", "one short: no chip")
+	T.eq(chip(160, 100, 0, 60), "true 0 60", "Blast Off not learned: only the Tazer is kept")
+end)

@@ -145,6 +145,18 @@ function TechiesBlastRules.SoulRingNeeded(o)
 	return (o.mana or 0) < need, need
 end
 
+-- Sticky Bomb at an enemy hero in range at any time, while the mana left after it still pays for the combo (maintainer,
+-- 2026-12-24 live: "sticky bomb at enemies in range anytime when remaining mana is enough for combo"). The reserve is
+-- the one the ally Tazer and the objective mines keep: one Blast Off and one Reactive Tazer (TechiesTazerRules.Reserve,
+-- TechiesMineRules.ObjectiveManaOk). Game files 2026-12-11 npc_dota_hero_techies.txt: techies_sticky_bomb mana
+-- 100/115/130/145, techies_suicide 100/125/150/175, techies_reactive_tazer 60. o: mana, cost (the Sticky Bomb), blast
+-- and tazer (0 when not learned). Returns ok, spare (mana after the bomb beyond the reserve), reserve.
+function TechiesBlastRules.ChipManaOk(o)
+	local reserve = (o.blast or 0) + (o.tazer or 0)
+	local spare = (o.mana or 0) - (o.cost or 0) - reserve
+	return spare >= 0, spare, reserve
+end
+
 -- Blast Off onto a channelling enemy hero (#376, game 132: he jumped on Keeper of the Light's farming Illuminate
 -- under the Dire tower and died, and into another Illuminate 1 v 5). Maintainer decision 2026-12-13: "techies jumping
 -- on illuminate channel is fine as long as the landing area is considered safe (not under enemy tower or heroes, and

@@ -889,6 +889,12 @@ function X.ConsiderStickyBomb()
 			end
 		end
 	end
+	-- Any other time, in any mode, outnumbered or not: a chip on an enemy hero in range while the mana left still pays
+	-- for the combo (2026-12-24 decision). Before the creep rules, so a wave or a camp never takes the bomb from a hero.
+	local chipSpot = X.ConsiderStickyChip(speed, acceleration)
+	if chipSpot ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, chipSpot
+	end
 	if (Fu.IsPushing(bot) or Fu.IsDefending(bot)) and abilityLevel >= 3 and not Fu.IsThereNonSelfCoreNearby(1000) then
 		local spot, count = StickyCreepSpot(bot:GetNearbyLaneCreeps(castRange + STICKY_AOE, true), castRange)
 		if spot ~= nil and count >= 4 and Fu.GetMP(bot) > 0.5 then
@@ -990,6 +996,77 @@ function X.ConsiderStickyBomb()
 		return BOT_ACTION_DESIRE_HIGH, spot
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Sticky Bomb at an enemy hero in range at any time (maintainer, 2026-12-24 live: "sticky bomb at enemies in range
+-- anytime when remaining mana is enough for combo"). Live game t=3884-3892 (64:44-64:52): Primal Beast fought four Dire
+-- heroes at our Ancient and Techies, at 2265 mana, threw no Sticky (maintainer, live): no kill, no ally retreating yet,
+-- and the engage rule needs our heroes near the target to match theirs (2 v 4). Now: any mode, outnumbered or not,
+-- while the mana left after the bomb still pays for one Blast Off and one Reactive Tazer (BlastRules.ChipManaOk, the
+-- reserve the ally Tazer and the objective mines keep). Not in laning mode: the lane poke keeps its 40% floor there,
+-- since his lane mana sat at 134-226 against that 160 reserve (live game t=187-455). The real cast range (game files:
+-- 1000), not the padded 1200, so the order never walks him toward them first; the lowest-HP hero first. Channelling and
+-- the M.A.D. hold are stopped before this in SkillsComplement. Returns the spot or nil; logs [SHy-TECHIES] techies
+-- sticky-chip (every 2 s at most; the bomb's cooldown is 7-16 s).
+function X.ConsiderStickyChip(speed, acceleration)
+	if Fu.IsLaning(bot) then
+		return nil
+	end
+	local cost = stickyBombAbility:GetManaCost()
+	local ok, spare, reserve = BlastRules.ChipManaOk({
+		mana = bot:GetMana(),
+		cost = cost,
+		blast = blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0,
+		tazer = reactiveTazerAbility:IsTrained() and reactiveTazerAbility:GetManaCost() or 0,
+	})
+	if not ok then
+		return nil
+	end
+	local range = stickyBombAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 1000
+	end
+	local best, bestHp, count = nil, math.huge, 0
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, range, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and Fu.IsInRange(bot, enemyHero, range)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and not X.IsCursedByWyvern(enemyHero)
+			and not enemyHero:HasModifier("modifier_abaddon_borrowed_time")
+			and not enemyHero:HasModifier("modifier_dazzle_shallow_grave")
+			and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+			and not enemyHero:HasModifier("modifier_oracle_false_promise_timer")
+			and not enemyHero:HasModifier("modifier_templar_assassin_refraction_absorb")
+		then
+			count = count + 1
+			if enemyHero:GetHealth() < bestHp then
+				best, bestHp = enemyHero, enemyHero:GetHealth()
+			end
+		end
+	end
+	if best == nil then
+		return nil
+	end
+	if DotaTime() >= (bot._stickyChipLogAt or -99) + 2 then
+		bot._stickyChipLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies sticky-chip target=%s targetHp=%.2f mp=%d cost=%d reserve=%d spare=%d mode=%d enemies=%d",
+				DotaTime(),
+				(string.gsub(best:GetUnitName(), "npc_dota_hero_", "")),
+				Fu.GetHP(best),
+				math.floor(bot:GetMana()),
+				cost,
+				reserve,
+				math.floor(spare),
+				bot:GetActiveMode(),
+				count
+			)
+		)
+	end
+	return StickyHeroSpot(best, range, speed, acceleration)
 end
 local function HeroIsBeingHit(hero)
 	if hero == nil or not hero:IsAlive() then
