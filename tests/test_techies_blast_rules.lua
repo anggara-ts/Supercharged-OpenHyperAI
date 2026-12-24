@@ -268,4 +268,13 @@ T.test("techies blast: Sticky Bomb chip keeps Blast Off + Tazer in mana", functi
 	T.eq(chip(260, 100, 100, 60), "true 0 160", "exactly the reserve left: allowed")
 	T.eq(chip(259, 100, 100, 60), "false -1 160", "one short: no chip")
 	T.eq(chip(160, 100, 0, 60), "true 0 60", "Blast Off not learned: only the Tazer is kept")
+	-- Maintainer 2026-12-24: one Proximity Mine is kept too while a charge is up (land mines 125/175/225, game files).
+	local function chipMine(mana, cost, blast, tazer, mine)
+		local ok, spare, reserve = R.ChipManaOk({ mana = mana, cost = cost, blast = blast, tazer = tazer, mine = mine })
+		return tostring(ok) .. " " .. tostring(spare) .. " " .. tostring(reserve)
+	end
+	T.eq(chipMine(2265, 145, 175, 60, 225), "true 1660 460", "t=3889 with a level 3 mine: still plenty")
+	T.eq(chipMine(796, 145, 175, 60, 225), "true 191 460", "20:00 mana covers the combo with a mine")
+	T.eq(chipMine(500, 130, 150, 60, 175), "false -15 385", "short of the mine: no chip")
+	T.eq(chipMine(500, 130, 150, 60, 0), "true 160 210", "no mine charge: the mine is not kept")
 end)

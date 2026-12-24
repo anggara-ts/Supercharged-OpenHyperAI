@@ -148,11 +148,13 @@ end
 -- Sticky Bomb at an enemy hero in range at any time, while the mana left after it still pays for the combo (maintainer,
 -- 2026-12-24 live: "sticky bomb at enemies in range anytime when remaining mana is enough for combo"). The reserve is
 -- the one the ally Tazer and the objective mines keep: one Blast Off and one Reactive Tazer (TechiesTazerRules.Reserve,
--- TechiesMineRules.ObjectiveManaOk). Game files 2026-12-11 npc_dota_hero_techies.txt: techies_sticky_bomb mana
--- 100/115/130/145, techies_suicide 100/125/150/175, techies_reactive_tazer 60. o: mana, cost (the Sticky Bomb), blast
--- and tazer (0 when not learned). Returns ok, spare (mana after the bomb beyond the reserve), reserve.
+-- TechiesMineRules.ObjectiveManaOk), plus one Proximity Mine when a charge is up (maintainer 2026-12-24: "use your and
+-- fable defaults"; the combo Soul Ring keeps, SoulRingNeeded, and X.ComboDamage both count a mine). Game files
+-- 2026-12-11 npc_dota_hero_techies.txt: techies_sticky_bomb mana 100/115/130/145, techies_suicide 100/125/150/175,
+-- techies_reactive_tazer 60, techies_land_mines 125/175/225. o: mana, cost (the Sticky Bomb), blast, tazer and mine
+-- (0 when not learned, or no mine charge). Returns ok, spare (mana after the bomb beyond the reserve), reserve.
 function TechiesBlastRules.ChipManaOk(o)
-	local reserve = (o.blast or 0) + (o.tazer or 0)
+	local reserve = (o.blast or 0) + (o.tazer or 0) + (o.mine or 0)
 	local spare = (o.mana or 0) - (o.cost or 0) - reserve
 	return spare >= 0, spare, reserve
 end

@@ -1001,8 +1001,8 @@ end
 -- anytime when remaining mana is enough for combo"). Live game t=3884-3892 (64:44-64:52): Primal Beast fought four Dire
 -- heroes at our Ancient and Techies, at 2265 mana, threw no Sticky (maintainer, live): no kill, no ally retreating yet,
 -- and the engage rule needs our heroes near the target to match theirs (2 v 4). Now: any mode, outnumbered or not,
--- while the mana left after the bomb still pays for one Blast Off and one Reactive Tazer (BlastRules.ChipManaOk, the
--- reserve the ally Tazer and the objective mines keep). Not in laning mode: the lane poke keeps its 40% floor there,
+-- while the mana left after the bomb still pays for one Blast Off, one Reactive Tazer and one Proximity Mine when a
+-- charge is up (BlastRules.ChipManaOk; the mine: maintainer 2026-12-24, as the Soul Ring reserve counts it). Not in laning mode: the lane poke keeps its 40% floor there,
 -- since his lane mana sat at 134-226 against that 160 reserve (live game t=187-455). The real cast range (game files:
 -- 1000), not the padded 1200, so the order never walks him toward them first; the lowest-HP hero first. Channelling and
 -- the M.A.D. hold are stopped before this in SkillsComplement. Returns the spot or nil; logs [SHy-TECHIES] techies
@@ -1017,6 +1017,9 @@ function X.ConsiderStickyChip(speed, acceleration)
 		cost = cost,
 		blast = blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0,
 		tazer = reactiveTazerAbility:IsTrained() and reactiveTazerAbility:GetManaCost() or 0,
+		mine = (proximityMinesAbility:IsTrained() and not proximityMinesAbility:IsHidden() and X.MineCharges() >= 1)
+				and proximityMinesAbility:GetManaCost()
+			or 0,
 	})
 	if not ok then
 		return nil
