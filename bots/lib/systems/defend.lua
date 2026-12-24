@@ -2793,6 +2793,13 @@ local function LaneDefendThink(bot, lane, building, info)
 		)
 	end
 	bot._laneEvenSince = nil
+	-- No enemy hero in sight: those seen near the tower in the last seconds count too, and outnumbered by them the bot
+	-- waits behind the tower instead of walking to the wave (#294, game 243 t=2054: four bots took lane-wave at the top
+	-- T2 with five enemies just out of sight; DefendOutnumbered.LaneWaveSkip, log lane-wave-skip why=fog-outnumbered).
+	local DefendOutnumbered = require(GetScriptDirectory() .. "/lib/systems/defend_outnumbered")
+	if DefendOutnumbered.LaneWaveSkip(bot, lane, laneNames[lane], building, allies, offset, info, DefendStep) then
+		return
+	end
 	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local creep = entry.unit
@@ -2988,6 +2995,16 @@ function Defend.DefendThink(bot, lane)
 		waveSafe = waveSafe,
 		ancientHit = AncientBeingHit(ancient),
 	})
+	-- Badly outnumbered at a lane rim, the heroes seen near it in the last seconds counted: hg-back, not a fight held at
+	-- the rim (#294, game 243 t=2164: three bots held the top rim against five and died at t=2173;
+	-- DefendOutnumbered.RimStep, log hg-fight-leash act=fall-back). The base rim keeps its own rules.
+	step = require(GetScriptDirectory() .. "/lib/systems/defend_outnumbered").RimStep(
+		bot,
+		step,
+		laneNames[spotLane],
+		rim,
+		info
+	)
 	-- hg-fight and hg-back flip on one think's strength read (#294, game 095 t=4043: both in one second, heroes=4
 	-- allies=2): the other of the two waits DefendLaneRules.HG_STEP_HOLD seconds.
 	-- The clock restarts on a switch and on a re-entry after another step (#294, game 100 t=2539: Huskar's hg-fight
