@@ -642,7 +642,8 @@ end
 -- The Fissure engage's count rule (allies near the target against enemies near it) gives way when Echo Slam can open
 -- on the target's pack (#228): Echo Slam ready, 3+ enemy heroes within its radius of the target, 2+ allies who can
 -- follow, and Earthshaker within a FOLLOW_SECONDS walk of slam range (the Fissure holds them while he walks in; with
--- Blink and Echo Slam ready the Blink Slam goes first).
+-- Blink and Echo Slam ready the Blink Slam goes first). He walks in here, so both times stay the walking 2s
+-- (FOLLOW_SECONDS, not the Blink paths' FOLLOW_SECONDS_BLINK).
 function X.FissureOpens(target)
 	local open = AreaOpen.Try(bot, "fissure", 0, {
 		at = target:GetLocation(),
@@ -702,8 +703,8 @@ function X.ConsiderBlinkSlam()
 				end
 			end
 		else
-			-- (#228) No fight yet: Blink Slam into 3+ packed enemy heroes when 2+ allies can follow within 2s
-			-- ([SHy-AREAOPEN] open via=blink-slam).
+			-- (#228) No fight yet: Blink Slam into 3+ packed enemy heroes when 2+ allies can follow within 3.5s (a
+			-- path that lands by Blink; a walking path keeps 2s) ([SHy-AREAOPEN] open via=blink-slam).
 			local open, spot = AreaOpen.Try(bot, "blink-slam", blinkRange, {
 				needsBlink = true,
 				blinkReady = true,

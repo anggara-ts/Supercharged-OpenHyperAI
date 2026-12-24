@@ -609,7 +609,7 @@ function X.ConsiderVacuumWall()
 			end
 		else
 			-- (#228) No team fight yet: Blink + Vacuum + Wall into 3+ packed enemy heroes when 2+ allies can follow
-			-- within 2s ([SHy-AREAOPEN] open via=blink-vacuum).
+			-- within 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-vacuum).
 			local open, spot = AreaOpen.Try(
 				bot,
 				"blink-vacuum",

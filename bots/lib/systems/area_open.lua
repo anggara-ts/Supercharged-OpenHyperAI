@@ -2,10 +2,15 @@
 -- and the hero table). Called where a hero's opener was held by the count rule or by "no fight yet": the generic
 -- Blink initiate (ability_item_usage_generic.lua item_blink, AreaOpen.BlinkOpen) and the area heroes' own files
 -- (AreaOpen.Try). Lines:
---   [SHy-AREAOPEN] t= <hero> open via= spell= caught= followers= radius= dist= board=   the opener goes (3s per bot)
---   [SHy-AREAOPEN] t= <hero> hold via= why= spell= caught= followers=                    a near miss: the spell is
+--   [SHy-AREAOPEN] t= <hero> open via= spell= caught= followers= radius= dist= board= eta= limit=   the opener goes
+--     (3s per bot)
+--   [SHy-AREAOPEN] t= <hero> hold via= why= spell= caught= followers= eta= limit=        a near miss: the spell is
 --     ready and 2+ enemy heroes stand at the spot, but the rule or the hero's own check holds it (10s per bot and via;
 --     why= caught | followers | occupied | passable | the hero check's reason)
+--   limit= the follower time that applied (Rules.FollowSeconds): 3.5 on a path that lands by Blink (via=blink*), 2 on
+--     any other. eta= the seconds the nearest ally who may follow (above half HP, not retreating) needs to the
+--     landing point, whatever the limit; "-" when no ally may follow, and on a hold with fewer than MIN_CAUGHT caught
+--     (the followers are not read then, so followers=0 there is "not read" too).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/area_open_rules")
 
@@ -32,8 +37,9 @@ function AreaOpen.ReadyBlinkRange(unit)
 	return nil
 end
 
--- How many allied heroes can follow an opener at loc (Rules.IsFollower): team slots 1-5, humans too, not the opener.
-function AreaOpen.Followers(bot, loc)
+-- How many allied heroes can follow an opener at loc within limit seconds (Rules.IsFollower), and the eta of the
+-- nearest ally who may follow (Rules.NearestEta, nil with none): team slots 1-5, humans too, not the opener.
+function AreaOpen.Followers(bot, loc, limit)
 	local allies = {}
 	for i = 1, #GetTeamPlayers(GetTeam()) do
 		local member = GetTeamMember(i)
@@ -50,7 +56,7 @@ function AreaOpen.Followers(bot, loc)
 			}
 		end
 	end
-	return Rules.CountFollowers(allies)
+	return Rules.CountFollowers(allies, limit), Rules.NearestEta(allies)
 end
 
 -- PR #514's team board (bots/lib/systems/team_board.lua; not on main when this was written, so it is optional in
@@ -113,7 +119,7 @@ function AreaOpen.LogOpen(bot, via, info)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AREAOPEN] t=%.0f %s open via=%s spell=%s caught=%d followers=%d radius=%d dist=%d board=%s",
+			"[SHy-AREAOPEN] t=%.0f %s open via=%s spell=%s caught=%d followers=%d radius=%d dist=%d board=%s eta=%s limit=%s",
 			now,
 			ShortName(bot),
 			via,
@@ -122,7 +128,9 @@ function AreaOpen.LogOpen(bot, via, info)
 			info.followers,
 			info.radius,
 			info.dist,
-			info.board or "off"
+			info.board or "off",
+			Rules.EtaText(info.eta),
+			Rules.LimitText(info.limit)
 		)
 	)
 end
@@ -137,27 +145,33 @@ function AreaOpen.LogHold(bot, via, info)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AREAOPEN] t=%.0f %s hold via=%s why=%s spell=%s caught=%d followers=%d",
+			"[SHy-AREAOPEN] t=%.0f %s hold via=%s why=%s spell=%s caught=%d followers=%d eta=%s limit=%s",
 			now,
 			ShortName(bot),
 			via,
 			info.why,
 			info.spell,
 			info.caught,
-			info.followers
+			info.followers,
+			Rules.EtaText(info.eta),
+			Rules.LimitText(info.limit)
 		)
 	)
 end
 
 -- May this bot open with its area spell now (Rules.Verdict)? via names the path in the lines; reach is how far the
 -- landing point may be (the Blink's range, or the spell's cast range; 0 with opts.at). opts:
---   needsBlink, blinkReady  the path lands by Blink (blinkReady: the caller's Blink is castable now)
+--   needsBlink, blinkReady  the path lands by Blink (blinkReady: the caller's Blink is castable now). Such a path
+--                           gives its followers Rules.FOLLOW_SECONDS_BLINK to reach the landing point, any other
+--                           path Rules.FOLLOW_SECONDS (maintainer, 2026-12-25; Rules.FollowSeconds)
 --   at                      the landing point; default: the best spot for the spell within reach (FindAoELocation)
 --   delay                   FindAoELocation's look-ahead (the spell's cast point)
 --   minDist                 a spot closer than this is not this path's (no line)
 --   check(loc, caught)      the hero's own extra rule: nil, or the reason it holds the open (printed as why=)
--- Returns ok, the landing point and the read { spell, radius, caught, followers, dist, why, board }. Heroes not in
--- Rules.SPELLS get false at once; a spell on cooldown, a missing Blink or a retreat give false with no line.
+-- Returns ok, the landing point and the read { spell, radius, caught, followers, dist, why, board, eta, limit }
+-- (eta: the nearest ally who may follow, nil with none or when the followers were not read; limit: the follower time
+-- that applied). Heroes not in Rules.SPELLS get false at once; a spell on cooldown, a missing Blink or a retreat give
+-- false with no line.
 function AreaOpen.Try(bot, via, reach, opts)
 	opts = opts or {}
 	AreaOpen.ExpireBoard(DotaTime())
@@ -203,8 +217,11 @@ function AreaOpen.Try(bot, via, reach, opts)
 		return false
 	end
 	read.caught = #(Fu.GetEnemiesNearLoc(loc, radius) or {})
+	-- A path that lands by Blink gives its followers 3.5 s, any other path 2 s (maintainer, 2026-12-25).
+	local limit = Rules.FollowSeconds(read.needsBlink)
+	local eta = nil
 	if read.caught >= Rules.MIN_CAUGHT then
-		read.followers = AreaOpen.Followers(bot, loc)
+		read.followers, eta = AreaOpen.Followers(bot, loc, limit)
 	end
 	ok, why = Rules.Verdict(read)
 	if ok then
@@ -226,6 +243,8 @@ function AreaOpen.Try(bot, via, reach, opts)
 		followers = read.followers,
 		dist = dist,
 		why = why,
+		eta = eta,
+		limit = limit,
 	}
 	if not ok then
 		if read.caught >= Rules.MIN_CAUGHT - 1 then

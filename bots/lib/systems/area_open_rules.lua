@@ -5,9 +5,15 @@
 -- or a team fight already running), so an Earthshaker with Blink and Echo Slam ready stays out of four packed enemies
 -- like a Huskar would. The exception, for the heroes of SPELLS only: the spell (and Blink when the path lands by
 -- Blink) is ready, MIN_CAUGHT+ enemy heroes stand inside the spell's radius around the landing point, and
--- MIN_FOLLOWERS+ allies above FOLLOWER_HP HP and not retreating can reach that point within FOLLOW_SECONDS (walking,
--- or by their own Blink). Otherwise the old count rule stays; heroes not in SPELLS are unchanged. Pure rules: the bot
--- reads are in area_open.lua. The numbers are the decision's, not game data.
+-- MIN_FOLLOWERS+ allies above FOLLOWER_HP HP and not retreating can reach that point within the follower time
+-- (walking, or by their own Blink). Otherwise the old count rule stays; heroes not in SPELLS are unchanged. Pure
+-- rules: the bot reads are in area_open.lua. The numbers are the decision's, not game data.
+-- The follower time (maintainer, 2026-12-25, after games 244-246: "apply default answer for open decisions"; the
+-- default on #228: "3.5 s for an opener that blinks, 2 s kept for one that walks in, and the hold line prints the
+-- nearest ally's eta"): FOLLOW_SECONDS for an opener that walks in or casts from where it stands,
+-- FOLLOW_SECONDS_BLINK for one whose own path lands by Blink. With one limit of 2 s no Blink opener fired in games
+-- 244-246: the landing can be a Blink away (blink_range 1200 in items.txt, about 3.6 s on foot at 330 speed), so
+-- allies standing next to the opener never counted (all four via=blink-slam holds: why=followers followers=0).
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local AreaOpenRules = {}
@@ -16,6 +22,7 @@ AreaOpenRules.MIN_CAUGHT = 3
 AreaOpenRules.MIN_FOLLOWERS = 2
 AreaOpenRules.FOLLOWER_HP = 0.5
 AreaOpenRules.FOLLOW_SECONDS = 2
+AreaOpenRules.FOLLOW_SECONDS_BLINK = 3.5
 
 -- The area spell of each area initiator. radius: the spell's radius key in the game files (GameValues, per ability
 -- level; 2026-12-11 values: Echo Slam 700, Black Hole 420, Reverse Polarity pull_radius 430, Chronosphere 500, Ravage
@@ -83,26 +90,72 @@ function AreaOpenRules.FollowerEta(dist, speed, blinkRange)
 	return walk / speed
 end
 
--- Can this ally follow the opener? a: { self, alive, illusion, hp (0-1), retreating, dist, speed, blinkRange }.
-function AreaOpenRules.IsFollower(a)
+-- The follower time of a path: FOLLOW_SECONDS_BLINK when the opener's own path lands by Blink (the via=blink* paths,
+-- the callers' needsBlink), FOLLOW_SECONDS for every other path. A follower's own Blink is FollowerEta's, not this.
+function AreaOpenRules.FollowSeconds(byBlink)
+	if byBlink then
+		return AreaOpenRules.FOLLOW_SECONDS_BLINK
+	end
+	return AreaOpenRules.FOLLOW_SECONDS
+end
+
+-- The follower checks that are not about time: an allied hero other than the opener, alive, not an illusion, above
+-- FOLLOWER_HP and not retreating. a: { self, alive, illusion, hp (0-1), retreating, dist, speed, blinkRange }.
+function AreaOpenRules.MayFollow(a)
 	if a == nil or a.self or not a.alive or a.illusion then
 		return false
 	end
 	if (a.hp or 0) <= AreaOpenRules.FOLLOWER_HP or a.retreating then
 		return false
 	end
-	return AreaOpenRules.FollowerEta(a.dist, a.speed, a.blinkRange) <= AreaOpenRules.FOLLOW_SECONDS
+	return true
 end
 
--- How many of the allies (a list of IsFollower inputs) can follow.
-function AreaOpenRules.CountFollowers(allies)
+-- Can this ally follow the opener within limit seconds (FollowSeconds; FOLLOW_SECONDS when left out)?
+function AreaOpenRules.IsFollower(a, limit)
+	if not AreaOpenRules.MayFollow(a) then
+		return false
+	end
+	return AreaOpenRules.FollowerEta(a.dist, a.speed, a.blinkRange) <= (limit or AreaOpenRules.FOLLOW_SECONDS)
+end
+
+-- How many of the allies (a list of IsFollower inputs) can follow within limit seconds.
+function AreaOpenRules.CountFollowers(allies, limit)
 	local count = 0
 	for _, ally in ipairs(allies or {}) do
-		if AreaOpenRules.IsFollower(ally) then
+		if AreaOpenRules.IsFollower(ally, limit) then
 			count = count + 1
 		end
 	end
 	return count
+end
+
+-- The smallest FollowerEta among the allies who pass MayFollow, whatever the limit (the lines' eta=): how far the
+-- nearest ally who could follow is from the landing point. nil when no ally passes.
+function AreaOpenRules.NearestEta(allies)
+	local nearest = nil
+	for _, ally in ipairs(allies or {}) do
+		if AreaOpenRules.MayFollow(ally) then
+			local eta = AreaOpenRules.FollowerEta(ally.dist, ally.speed, ally.blinkRange)
+			if nearest == nil or eta < nearest then
+				nearest = eta
+			end
+		end
+	end
+	return nearest
+end
+
+-- The lines' eta= text: seconds with one decimal, or "-" with no eta (nil) or one that never arrives (math.huge).
+function AreaOpenRules.EtaText(eta)
+	if type(eta) ~= "number" or eta ~= eta or eta == math.huge then
+		return "-"
+	end
+	return string.format("%.1f", eta)
+end
+
+-- The lines' limit= text: the follower time that applied, written as 2 or 3.5 (FOLLOW_SECONDS when left out).
+function AreaOpenRules.LimitText(limit)
+	return string.format("%g", tonumber(limit) or AreaOpenRules.FOLLOW_SECONDS)
 end
 
 -- May the area initiator open now? s: { retreating, spellReady, needsBlink, blinkReady, caught, followers }.

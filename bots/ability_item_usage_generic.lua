@@ -3573,7 +3573,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 				end
 			else
 				-- (#228) An area initiator may still go in: 3+ enemy heroes in its spell's radius at the spot and 2+
-				-- allies who can follow within 2s (AreaOpen.BlinkOpen; [SHy-AREAOPEN] open via=blink).
+				-- allies who can follow within 3.5s (AreaOpen.BlinkOpen; [SHy-AREAOPEN] open via=blink).
 				local areaDesire, areaLocation = Usage.AreaOpen.BlinkOpen(bot, castRange, botTarget)
 				if areaDesire > 0 then
 					return areaDesire, areaLocation, "ground", nil

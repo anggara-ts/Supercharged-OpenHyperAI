@@ -539,7 +539,8 @@ function X.ConsiderBlinkOvergrowth()
 			end
 		else
 			-- (#228) No team fight yet: Blink + Overgrowth into 3+ packed enemy heroes when 2+ allies can follow within
-			-- 2s ([SHy-AREAOPEN] open via=blink-overgrowth). A closer pack gets the plain Overgrowth (3+ in radius).
+			-- 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-overgrowth). A closer pack
+			-- gets the plain Overgrowth (3+ in radius).
 			local open, spot =
 				AreaOpen.Try(bot, "blink-overgrowth", 1199, { needsBlink = true, blinkReady = true, minDist = 600 })
 			if open then

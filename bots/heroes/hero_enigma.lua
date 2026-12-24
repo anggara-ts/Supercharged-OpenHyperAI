@@ -725,7 +725,7 @@ function X.ConsiderBlinkHole()
 	return BOT_ACTION_DESIRE_NONE
 end
 -- (#228) No team fight yet: Blink (+ Midnight Pulse) + Black Hole into 3+ packed enemy heroes when 2+ allies can
--- follow within 2s ([SHy-AREAOPEN] open via=blink-hole).
+-- follow within 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-hole).
 function X.AreaOpenBlink()
 	local open, spot = AreaOpen.Try(bot, "blink-hole", 1199, { needsBlink = true, blinkReady = true })
 	if open then

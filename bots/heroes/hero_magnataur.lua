@@ -658,7 +658,7 @@ function X.ConsiderBlinkRP()
 	return BOT_ACTION_DESIRE_NONE
 end
 -- (#228) No team fight yet: Blink + Reverse Polarity (+ Skewer) into 3+ packed enemy heroes when 2+ allies can follow
--- within 2s ([SHy-AREAOPEN] open via=blink-rp).
+-- within 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-rp).
 function X.AreaOpenBlink(castPoint)
 	local open, spot = AreaOpen.Try(bot, "blink-rp", 1199, { needsBlink = true, blinkReady = true, delay = castPoint })
 	if open then
