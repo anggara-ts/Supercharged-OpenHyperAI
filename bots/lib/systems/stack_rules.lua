@@ -29,11 +29,22 @@ StackRules.LANING_GAP = 120
 -- The camp is picked between these seconds of the minute. The bot leaves so it arrives between ARRIVE_FROM and
 -- WAIT_BY (not at :15 for a :54 pull: that is half a minute more out of lane). The walk time is the straight
 -- distance at the bot's speed times PATH_FACTOR (paths through the jungle are longer than the straight line).
+-- Game 132 9:40, the maintainer: "he left the core for too long can you make him arrive at camp around 9:50
+-- instead?" The window was :39-:47 and the bot leaves at the first second its arrival falls in it, so it stood at
+-- the camp from :39-:40 for a :53-:55 pull (games 129-131: 28 of 29 waits began between :35 and :45). It is
+-- :47-:50 now: no later than EARLIEST_ORDER, because a late arrival can't be made up (the pull second is fixed by
+-- the camp type). A bot already at the camp (no walk) must still be able to start, so the pick window runs to
+-- WAIT_BY.
+-- PATH_FACTOR 1.3 (was 1.5, a guess): games 108/109 (the last logs with a start line; it is muted since #357) have
+-- six start -> wait walks of other heroes than earth_spirit, in whole seconds and with no speed. At the heroes' base
+-- speed (game data 7.42: dark_willow 290, zuus 305, spirit_breaker 295) their path factors are 0.89, 0.90, 1.10,
+-- 1.16, 1.17 and 1.60; boots add about 15%: median about 1.3. The [SHy-STACK] arrive line (walk= against est=,
+-- speed=) measures it.
 StackRules.PICK_FROM = 15
-StackRules.PICK_UNTIL = 44
-StackRules.ARRIVE_FROM = 39
-StackRules.WAIT_BY = 47
-StackRules.PATH_FACTOR = 1.5
+StackRules.ARRIVE_FROM = 47
+StackRules.WAIT_BY = 50
+StackRules.PICK_UNTIL = StackRules.WAIT_BY
+StackRules.PATH_FACTOR = 1.3
 -- Farthest camp considered (walking distance is longer than this straight line).
 StackRules.MAX_DIST = 3500
 -- The bot stops this far from the camp centre to wait (out of the spawn box: a guess; the spawners do have min
@@ -139,13 +150,41 @@ function StackRules.PartnerPosition(pos)
 end
 
 -- The lane core is under threat when he was hit by a hero in the last seconds, is low, or faces two or more
--- enemy heroes (the support leaving makes it a 1v2).
+-- enemy heroes (the support leaving makes it a 1v2). Low is under ABORT_PARTNER_HP (0.6, was 0.5), the HP at which a
+-- running stack aborts: a stack started at 0.50-0.59 would abort on its first check (game 103 fix).
 --   hp, recentlyHit, enemiesNear (visible enemy heroes within 1600 of him), alive
+StackRules.ABORT_PARTNER_HP = 0.6
+StackRules.ABORT_ENEMIES = 2
 function StackRules.PartnerThreat(alive, hp, recentlyHit, enemiesNear)
 	if not alive then
 		return false
 	end
-	return recentlyHit or (hp or 1) < 0.5 or (enemiesNear or 0) >= 2
+	return recentlyHit or (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
+end
+
+-- A running stack ends in the lane phase when the lane core is in real danger (#293, game 102 8:31-9:04: Huskar left
+-- in a 1v2 while Spirit Breaker stacked 4400 away): under ABORT_PARTNER_HP, or ABORT_ENEMIES or more enemy heroes near
+-- him. Not for a plain lane trade: game 103 6:08, Zeus aborted on Templar Assassin at 0.85 HP, one enemy, hit (the
+-- start rule's PartnerThreat counts any hero hit), then walked 3685 away to ward instead of going back to her.
+--   alive, hp (ratio), enemiesNear (visible enemy heroes within 1600 of him)
+function StackRules.AbortForPartner(time, alive, hp, enemiesNear)
+	if time >= StackRules.LANE_PHASE_END or not alive then
+		return false
+	end
+	return (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
+end
+
+-- After a partner abort the support stays in the laning mode for ABORT_HOLD s: no ward trip and no new stack (game 103:
+-- Zeus's ward trip right after the abort). abortAt: DotaTime() of the abort (nil: none).
+StackRules.ABORT_HOLD = 10
+function StackRules.AbortHold(time, abortAt)
+	return abortAt ~= nil and time >= abortAt and time - abortAt < StackRules.ABORT_HOLD
+end
+
+-- Estimated seconds from here to the wait spot WAIT_DIST from the camp: the straight distance at the bot's speed,
+-- times PATH_FACTOR.
+function StackRules.WalkEta(dist, speed)
+	return math.max(0, (dist or 0) - StackRules.WAIT_DIST) / math.max(100, speed or 300) * StackRules.PATH_FACTOR
 end
 
 -- Whether a camp can be stacked by this bot this minute.
@@ -157,7 +196,7 @@ end
 --   c.enemyNear      a visible enemy hero within ENEMY_RADIUS of the camp
 --   c.dangerous      Site.IsCampDangerous (an enemy hero seen near it in the last 5s)
 --   c.claimed        another bot stacks it this minute
--- Returns ok, why.
+-- Returns ok, why. Sets c.eta (WalkEta) for a camp that is near enough to be timed.
 function StackRules.CampOk(c)
 	if not c.ourSide then
 		return false, "not-our-side"
@@ -169,7 +208,8 @@ function StackRules.CampOk(c)
 		return false, "far"
 	end
 	local sec = StackRules.Clock(c.time)
-	local eta = math.max(0, c.dist - StackRules.WAIT_DIST) / math.max(100, c.speed or 300) * StackRules.PATH_FACTOR
+	local eta = StackRules.WalkEta(c.dist, c.speed)
+	c.eta = eta
 	if sec + eta > StackRules.WAIT_BY then
 		return false, "late"
 	end
@@ -248,12 +288,16 @@ function StackRules.PointFromCamp(campX, campY, fromX, fromY, dist)
 end
 
 -- Wait phase with no camp creep in sight: what to do. visible: IsLocationVisible(camp centre); dist: bot to camp
--- centre; sec: second of the minute; minutePassed: the stack's minute is over. A camp out of sight is not empty:
--- the bot steps in until it sees it.
+-- centre; sec: second of the minute; minutePassed: the stack's minute is over; waited: seconds since the bot reached
+-- the wait spot (nil: not known). A camp out of sight is not empty: the bot steps in until it sees it.
+-- The bot arrives at :47-:50 (game 132 fix), at or past the give-up second (:48), so a camp in sight is called empty
+-- only after WAIT_GRACE seconds at the wait spot (a creep at the far edge may come into sight a moment later).
 -- Returns "hold" (stay), "step" (walk toward the camp), "empty" (in sight and empty) or "unseen" (never in sight:
 -- give up, stacked=unknown).
-function StackRules.NoCreepAction(visible, dist, sec, minutePassed)
-	local giveUp = minutePassed or sec >= StackRules.EARLIEST_ORDER - 2
+StackRules.WAIT_GRACE = 2
+function StackRules.NoCreepAction(visible, dist, sec, minutePassed, waited)
+	local giveUp = minutePassed
+		or sec >= StackRules.EARLIEST_ORDER - 2 and (waited == nil or waited >= StackRules.WAIT_GRACE)
 	if visible then
 		return giveUp and "empty" or "hold"
 	end

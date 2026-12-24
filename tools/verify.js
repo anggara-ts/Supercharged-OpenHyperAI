@@ -8,6 +8,7 @@
 //                                              tools/after-game.js passes it from git ancestry)
 //                                              count each item's log tags in a game log, apply `expect` rules
 //   node tools/verify.js set <pr> <item|all> <pass|fail|pending|skip> [note...]   (also ticks the PR checkbox)
+//   node tools/verify.js selftest              check the pattern matcher (a chat command keeps its argument, #372)
 //   node tools/verify.js sync [pr...]              tick the "How to verify in game" checkboxes from the tracker
 //                                              (set and check do this by themselves)
 //   node tools/verify.js expect <pr> <item> "<rules>"   set an item's rules ("none" clears), see below
@@ -251,10 +252,41 @@ function parseVerify(body) {
 // a placeholder or a comparison (`reissues=`, `why=a|b`, `dist=...`, `x/y`, `hp<=0.35`) is ignored. Game 063:
 // `[SHy-LINA] combo step=laguna` matched every combo line while every "=" word was ignored.
 function words(pattern) {
-	return pattern
+	const ws = pattern
 		.split(/\s+/)
 		.map((w) => w.replace(/[(),]/g, ""))
 		.filter((w) => w && !/[|/<>]|\.\.\./.test(w) && !/(^=|=$|==|!=)/.test(w));
+	// A chat command keeps its argument (#372): `!sp id` must match "!sp id", not the startup help line
+	// "!sp en/ru/ja/zh/id", which holds "!sp" and "id" as separate pieces.
+	const out = [];
+	for (let i = 0; i < ws.length; i++) {
+		if (/^![a-z]+$/i.test(ws[i]) && i + 1 < ws.length && !/[=[\]]/.test(ws[i + 1])) {
+			out.push(ws[i] + " " + ws[i + 1]);
+			i++;
+		} else {
+			out.push(ws[i]);
+		}
+	}
+	return out;
+}
+// Self-check (#372): `node tools/verify.js selftest`.
+function cmdSelftest() {
+	const help = "[SHy-CHAT] t=-73 sniper say !sp en/ru/ja/zh/id (English/Русский/日本語/中文/Bahasa)";
+	const said = "[SHy-CHAT] t=154 keeper_of_the_light heard-any from=spirit_breaker len=6 text=!sp id";
+	const hits = (p, l) => words(p).every((w) => l.includes(w));
+	const checks = [
+		["`!sp id` does not match the help line", !hits("[SHy-CHAT] !sp id", help)],
+		["`!sp id` matches the command", hits("[SHy-CHAT] !sp id", said)],
+		["a bare `!sp` still matches the help line", hits("[SHy-CHAT] !sp", help)],
+		["a key=value after the command stays its own word", words("!rosh step=go").length === 2],
+		["plain words unchanged", words("[SHy-LD] roar why=fear").join("|") === "[SHy-LD]|roar|why=fear"],
+	];
+	let bad = 0;
+	for (const [name, ok] of checks) {
+		console.log(`${ok ? "ok  " : "FAIL"} ${name}`);
+		if (!ok) bad++;
+	}
+	if (bad) process.exit(1);
 }
 
 function cmdAdd(pr) {
@@ -841,6 +873,7 @@ function main(argv) {
 	else if (cmd === "expect") cmdExpect(a[0], a[1], a.slice(2).join(" "));
 	else if (cmd === "heroes") cmdHeroes(a[0], a[1], a.slice(2).join(","));
 	else if (cmd === "show") cmdShow(a[0]);
+	else if (cmd === "selftest") cmdSelftest();
 	else if (cmd === "sync") for (const n of a.length ? a : Object.keys(load().prs)) syncPrBody(n);
 	else if (cmd === "mute-suggest") cmdMuteSuggest(a[0]);
 	else if (cmd === "done") cmdDone(a[0]);

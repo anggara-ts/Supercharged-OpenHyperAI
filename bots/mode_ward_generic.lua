@@ -188,11 +188,14 @@ local function DumpWards()
 	end
 	local nearEnd = GetGameState() == GAME_STATE_POST_GAME
 	if not nearEnd then
+		-- The enemy Ancient only while seen: GetMaxHealth on an unseen unit is refused by the engine ("cannot be
+		-- seen!" [Developer] warning on every GetDesire, #348; docs/BOT_API_RUNTIME.md).
 		for _, ancientTeam in ipairs({ TEAM_RADIANT, TEAM_DIRE }) do
 			local ancient = GetAncient(ancientTeam)
 			if
 				ancient ~= nil
 				and not ancient:IsNull()
+				and ancient:CanBeSeen()
 				and ancient:GetHealth() > 0
 				and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) < 0.15
 			then
@@ -295,6 +298,10 @@ function GetDesire()
 				)
 			)
 		end
+		return BOT_MODE_DESIRE_NONE
+	end
+	-- Right after a stack aborted for the lane core (#229, game 103: Zeus warded 3685 away instead): back to the lane.
+	if Stack.AbortHold(bot) then
 		return BOT_MODE_DESIRE_NONE
 	end
 	-- A running stack (#229) keeps the mode; otherwise a stack may start when there is no ward to plant.
@@ -889,6 +896,10 @@ end
 -- ward mode until 0:30, or until an allied hero walks with it. Logs `ward-skip why=pre-horn` once per 10 s per bot and
 -- dropped spot.
 function WardMode.DropPreHornSpots(spots, kind)
+	-- Not past an enemy hero or across their side of our lane fight, at any time (#15, live game 179: Crystal Maiden
+	-- walked past MudBot's Mars and Lion at the first wave to the Dire-side bot-lane spot). Every observer and sentry
+	-- spot list passes here. walk_safety.lua; logs [SHy-WARD] ward-skip why=path-hero|path-front|spot-hero.
+	spots = require(GetScriptDirectory() .. "/lib/systems/walk_safety").DropRiskySpots(bot, spots, kind)
 	local now = DotaTime()
 	if spots == nil or now >= WardGoal.PRE_HORN_UNTIL then
 		return spots

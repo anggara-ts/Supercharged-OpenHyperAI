@@ -713,7 +713,211 @@ end
 -- every think, so a bot already walking there turns away. Kept as a wrapper at the end of the file.
 local AvailableObserverSpots = Ward.GetAvailabeObserverWardSpots
 local LaneWardRules = require(GetScriptDirectory() .. "/lib/systems/lane_ward_rules")
+-- #528: the maintainer's recorded observer spots (game 215), bots/lib/systems/ward_recorded.lua (data and pure rules).
+-- Each spot of our team that passes its phase / tower rules (WardRecorded.Check), stands clear of living towers (push
+-- spots), is free (ObsFree), has cover on the enemy half (EnemySideCovered) and is not too deep (EnemyWardTooDeep) joins
+-- the observer list; an old spot within REPLACE_DIST of one that joined, or of one skipped as "blocked", leaves it,
+-- and the "danger" / "easy to deward"
+-- banks wait for the other mid banks.
+local WardRecorded = require(GetScriptDirectory() .. "/lib/systems/ward_recorded")
+local function RecordedContext()
+	local down = { radiant = {}, dire = {} }
+	for name, team in pairs({ radiant = TEAM_RADIANT, dire = TEAM_DIRE }) do
+		down[name].top = GetTower(team, TOWER_TOP_1) == nil
+		down[name].mid = GetTower(team, TOWER_MID_1) == nil
+		down[name].bot = GetTower(team, TOWER_BOT_1) == nil
+	end
+	return {
+		team = TeamSide(),
+		now = DotaTime(),
+		scale = Fu.IsModeTurbo() and WardRecorded.TURBO_SCALE or 1,
+		early = DotaTime() < 0 or Fu.IsEarlyGame(),
+		defending = DefendingHighGround(),
+		t1Down = down,
+	}
+end
+local RECORDED_TOWERS = {
+	TOWER_TOP_1,
+	TOWER_TOP_2,
+	TOWER_TOP_3,
+	TOWER_MID_1,
+	TOWER_MID_2,
+	TOWER_MID_3,
+	TOWER_BOT_1,
+	TOWER_BOT_2,
+	TOWER_BOT_3,
+}
+-- "enemy-tower" / "own-tower": a living tower of that team within WardRecorded.TOWER_GAP of the spot, else nil.
+local function RecordedTowerNear(loc)
+	for _, team in ipairs({ GetOpposingTeam(), GetTeam() }) do
+		for _, id in ipairs(RECORDED_TOWERS) do
+			local tower = GetTower(team, id)
+			if tower ~= nil and GetUnitToLocationDistance(tower, loc) <= WardRecorded.TOWER_GAP then
+				return team == GetTeam() and "own-tower" or "enemy-tower"
+			end
+		end
+	end
+	return nil
+end
+-- `[SHy-WARD] t= <hero> recorded offer=<labels> skip=<n:why,...> replaced=<old spots dropped>`, per bot when the
+-- offer or a reason changes (at most every 30s) or every 120s. why: before (phase), late (a bank after the laning
+-- phase), defending, t1-up / own-t1-up / enemy-tower / own-tower (push spots), blocked (a ward of ours near, an ally
+-- going, an enemy sentry, or planted / given up in the last 6 min), no-cover, too-deep; dead-tower spots (deadT<tier>-<lane>,
+-- or dead-<lane> before one is picked): not-pushing, ahead-of-front, enemy-near, no-ground.
+local function RecordedLog(bot, offered, skipped, dropped)
+	local now = DotaTime()
+	local last = bot._wardRecordedLog
+	if last ~= nil and now < last.at + 30 then
+		return
+	end
+	local text, sig = WardRecorded.Summary(offered, skipped, dropped)
+	if last ~= nil and sig == last.sig and now < last.at + 120 then
+		return
+	end
+	bot._wardRecordedLog = { at = now, sig = sig }
+	pcall(
+		print,
+		string.format(
+			"[SHy-WARD] t=%.0f %s recorded %s",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			text
+		)
+	)
+end
+-- Dead enemy T1 / T2 as push spots (#528, maintainer: reuse a destroyed tower's old position while our team pushes
+-- past it). Where each enemy tower stood is read from the tower itself while it stands (GetTower(...):GetLocation();
+-- a destroyed tower's GetTower is nil, so its place is the one remembered from before). Offered while a bot of ours is
+-- in that lane's push mode, the spot is behind our lane front (WardRecorded.DeadTowerPick, the deepest dead tower
+-- first) and no enemy hero is seen within DEAD_TOWER_ENEMY_RADIUS; then the same checks as the recorded spots.
+local DEAD_TOWER_LANES = {
+	{ name = "top", lane = LANE_TOP, mode = BOT_MODE_PUSH_TOWER_TOP, ids = { TOWER_TOP_1, TOWER_TOP_2 } },
+	{ name = "mid", lane = LANE_MID, mode = BOT_MODE_PUSH_TOWER_MID, ids = { TOWER_MID_1, TOWER_MID_2 } },
+	{ name = "bot", lane = LANE_BOT, mode = BOT_MODE_PUSH_TOWER_BOT, ids = { TOWER_BOT_1, TOWER_BOT_2 } },
+}
+local enemyTowerSeen = {}
+local deadTowerSpots = {}
+local function DeadTowerPassable(x, y)
+	return IsLocationPassable(Vector(x, y, 0))
+end
+local function DeadTowerCandidates(skipped)
+	local out = {}
+	local enemy = GetOpposingTeam()
+	local home = Fu.GetTeamFountain and Fu.GetTeamFountain() or nil
+	for _, info in ipairs(DEAD_TOWER_LANES) do
+		local towers, anyDead = {}, false
+		for tier, id in ipairs(info.ids) do
+			local tower = GetTower(enemy, id)
+			if tower ~= nil then
+				local loc = tower:GetLocation()
+				enemyTowerSeen[id] = { x = loc.x, y = loc.y }
+			end
+			local seen = enemyTowerSeen[id]
+			anyDead = anyDead or (tower == nil and seen ~= nil)
+			towers[#towers + 1] = { tier = tier, dead = tower == nil, x = seen and seen.x, y = seen and seen.y }
+		end
+		if anyDead then
+			local pushing = false
+			for i = 1, 5 do
+				local ally = GetTeamMember(i)
+				if Fu.IsValidHero(ally) and ally:GetActiveMode() == info.mode then
+					pushing = true
+					break
+				end
+			end
+			local front = pushing and GetLaneFrontLocation(GetTeam(), info.lane, 0) or nil
+			local pick, why = WardRecorded.DeadTowerPick(
+				towers,
+				front and { x = front.x, y = front.y },
+				home and { x = home.x, y = home.y },
+				pushing
+			)
+			local spot = nil
+			if pick ~= nil then
+				local key = info.name .. pick.tier
+				spot = deadTowerSpots[key]
+				if spot == nil then
+					local point = WardRecorded.PassablePoint(pick.x, pick.y, DeadTowerPassable)
+					if point ~= nil then
+						spot = WardRecorded.DeadTowerSpot(info.name, pick.tier, point[1], point[2], TeamSide())
+						deadTowerSpots[key] = spot
+					end
+				end
+				why = spot == nil and "no-ground" or nil
+			end
+			if
+				spot ~= nil
+				and Fu.Utils.CountEnemyHeroesNear(spot.location, WardRecorded.DEAD_TOWER_ENEMY_RADIUS) >= 1
+			then
+				why = "enemy-near"
+			end
+			if why ~= nil then
+				skipped[#skipped + 1] = { spot = spot or { label = "dead-" .. info.name }, why = why }
+			else
+				out[#out + 1] = spot
+			end
+		end
+	end
+	return out
+end
+local function AddRecordedSpots(bot, spots)
+	if bot == nil or type(spots) ~= "table" then
+		return spots
+	end
+	local ctx = RecordedContext()
+	local offered, skipped = {}, {}
+	local candidates = {}
+	for _, spot in ipairs(WardRecorded.Spots) do
+		candidates[#candidates + 1] = spot
+	end
+	if DotaTime() > 0 then
+		for _, spot in ipairs(DeadTowerCandidates(skipped)) do
+			candidates[#candidates + 1] = spot
+		end
+	end
+	for _, spot in ipairs(candidates) do
+		if spot.location ~= nil and WardRecorded.ForTeam(spot, ctx.team) then
+			local why = WardRecorded.Check(spot, ctx)
+			if why == nil and spot.group == "push" then
+				why = RecordedTowerNear(spot.location)
+			end
+			if why == nil and not ObsFree(spot) then
+				why = "blocked"
+			end
+			local enemyHalf = spot.group ~= "bank" and spot.half ~= ctx.team
+			if why == nil and WardRecorded.NeedsCover(spot, ctx.team) and not EnemySideCovered(bot, spot.location) then
+				why = "no-cover"
+			end
+			if why == nil and enemyHalf and EnemyWardTooDeep(spot.location) then
+				why = "too-deep"
+			end
+			if why == nil then
+				offered[#offered + 1] = spot
+			else
+				skipped[#skipped + 1] = { spot = spot, why = why }
+			end
+		end
+	end
+	local list = {}
+	for _, spot in ipairs(spots) do
+		list[#list + 1] = spot
+	end
+	for i = 1, #offered do
+		list[#list + 1] = offered[i]
+	end
+	-- #529 (game 216): a recorded spot skipped as "blocked" (our ward there, an ally going, planted or given up in the
+	-- last 6 min) still replaces the old spots next to it, so the old spot does not put a second ward on that point.
+	local blocked = {}
+	for _, skip in ipairs(skipped) do
+		if skip.why == "blocked" then
+			blocked[#blocked + 1] = skip.spot
+		end
+	end
+	local kept, dropped = WardRecorded.DropReplaced(list, nil, blocked)
+	RecordedLog(bot, offered, skipped, dropped)
+	return WardRecorded.DropLowOrder(kept)
+end
 function Ward.GetAvailabeObserverWardSpots(bot)
-	return LaneWardRules.DropPushedLaneSpots(bot, AvailableObserverSpots(bot))
+	return LaneWardRules.DropPushedLaneSpots(bot, AddRecordedSpots(bot, AvailableObserverSpots(bot)))
 end
 return Ward
