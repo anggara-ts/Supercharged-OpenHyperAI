@@ -7820,7 +7820,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		local laneAmount = GetAmountAlongLane(defendLane, botLocation)
 		local laneFrontAmount = GetLaneFrontAmount(team, defendLane, false)
-		if laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5 then
+		-- #294 (game 242): the lane rule never TPs a bot near the lane's path (#388), such as a pusher at the enemy T4
+		-- sent back to our mid T1. The split picked the bot it sent to an open creep-only lane on an eta that counted a
+		-- ready TP (DefendSplit.Eta), so that bot TPs too (the 20s repeat and base-threat blocks below still hold).
+		if
+			laneAmount.distance > tpDistance
+			or laneAmount.amount < laneFrontAmount / 5
+			or require(GetScriptDirectory() .. "/lib/systems/defend_split").SendOf(bot) == defendLane
+		then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
@@ -12179,6 +12186,10 @@ end
 -- Game 111: GetAttackTarget never showed the creep during that walk (stopped=0 target=none|other every time), so the
 -- cancel is by timer + creepDist vs atkRange (LaneTowerRules.DeflectStopChase), not by GetAttackTarget.
 function Usage.StopDeflectChase()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local creep = bot._deaggroCreep
 	if creep == nil then
 		return false
@@ -12266,6 +12277,10 @@ end
 -- stay and hit. Game 109: fountain-offset path dipped into the tower — GlyphExitDir + dip hold.
 -- force: issue the move on the first think that starts the hold (WatchDeflectResult).
 function Usage.WalkAfterDeflect(force)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local walk = bot._deaggroWalk
 	if walk == nil then
 		return false
@@ -13067,6 +13082,10 @@ end
 -- Think, so the move replaces the attack. One [SHy-AGGRO] glyph-leave per entry into the reach, and not again for 3s.
 -- Push mode is left alone (its own Think walks out), except a running walk-out under 40% HP.
 function Usage.LeaveGlyphedTower()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	-- A hold from before a death ends as why=death (game 106: Earth Spirit died at t=996 in a walk-out, and the hold
 	-- printed why=fell held=32.5 at t=1025, after his respawn). The item think does not run while the bot is dead, so
 	-- the death shows as a higher death count (GetHeroDeaths) than when the hold started.
@@ -13296,6 +13315,10 @@ function Usage.LeaveGlyphedTower()
 	return true
 end
 function Usage.DeflectTowerAggro()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local now = DotaTime()
 	if not bot:IsAlive() or bot:IsInvulnerable() then
 		return false
@@ -14219,6 +14242,10 @@ end
 -- stood for 1.5s. Runs from the item think, which acts after the mode thinks, so no mode turns the
 -- bot back into the ring. Logged once per escape.
 function Usage.WalkOutOfSnakes()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local now = DotaTime()
 	if not bot:IsAlive() then
 		bot._snakeExit = nil

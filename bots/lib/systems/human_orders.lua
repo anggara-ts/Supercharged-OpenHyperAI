@@ -27,6 +27,7 @@
 -- order= tier= (at the start, then every 3s), and <hero> resume id= after=evasive held= des= when the dodge ends. A forced bot that goes by TP prints [SHy-TRAVEL] ... for=order; a far one that walks
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
 -- fountain: skip why=own-fountain near=spawn|building; the fountain building once found: fountain-building at=.
+-- While `!wardrec` is on (#523): skip why=wardrec at= for every ping (a ward spot, bots/lib/systems/ward_record.lua).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -34,6 +35,7 @@ local Localization = require(GetScriptDirectory() .. "/lib/systems/localization"
 local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
 local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
+local WardRecord = require(GetScriptDirectory() .. "/lib/systems/ward_record")
 
 local Orders = {}
 Orders.Rules = Rules
@@ -538,6 +540,16 @@ local function QueueReply(orderId, kind, speakerId, key, human, seconds, delay, 
 	state.replies[#state.replies + 1] = reply
 end
 
+-- A plain line from `speakerId`, in the same queue (spacing and fallback speaker) as the order replies: the `!wardrec`
+-- answers (#523). Its key "wardrec" is no refusal (Rules.IsRefusalKey), so it neither counts for the team's refusal
+-- limit nor is dropped by a forced order.
+local function QueueText(speakerId, text)
+	local at = math.max(GameTime(), state.replyNextAt)
+	state.replyNextAt = at + REPLY_GAP_SECONDS
+	state.replies[#state.replies + 1] =
+		{ speakerId = speakerId, key = "wardrec", orderId = 0, kind = "wardrec", text = text, at = at }
+end
+
 -- A repeated ping forced the order: the reasons not said yet are dropped (the bots go after all).
 local function DropRefusals()
 	local kept, nextAt = {}, -999
@@ -871,6 +883,21 @@ function Orders.OnChat(chatEvent)
 	if chatEvent == nil then
 		return false
 	end
+	-- `!wardrec` (#523): an ally human toggles ward spot recording; the reply member answers on its next think.
+	if WardRecord.IsCommand(chatEvent.string) then
+		local senderId = chatEvent.player_id
+		if senderId ~= nil and not IsPlayerBot(senderId) and Fu.Role.IsAllyMemberID(senderId) then
+			QueueText(Fu.Role.GetReplyMemberID(), WardRecord.Toggle(senderId))
+		end
+		return true
+	end
+	-- While recording, an ally human's chat line (team or all chat) is a note on the last spot (#523).
+	if WardRecord.IsOn() then
+		local senderId = chatEvent.player_id
+		if senderId ~= nil and not IsPlayerBot(senderId) and Fu.Role.IsAllyMemberID(senderId) then
+			WardRecord.Note(senderId, chatEvent.string, chatEvent.team_only)
+		end
+	end
 	local command = Rules.ParseChat(chatEvent.string)
 	if command == nil then
 		return false
@@ -1168,7 +1195,23 @@ function Orders.Tick(bot)
 		-- credit line in ping_streak.lua, #217); without this, 3+ quick pings there forced the team home. Measured
 		-- from the spawn point and from the fountain building (game 077: a ping on the building was not skipped).
 		local inFountain, near = Rules.InOwnFountainArea(ping.location, Fu.GetTeamFountain(), OwnFountainBuilding())
-		if inFountain then
+		if WardRecord.IsOn() then
+			-- While `!wardrec` is on (#523) a ping is a ward spot, never an order.
+			local reply = WardRecord.Record(bot, human, ping)
+			pcall(
+				print,
+				string.format(
+					"[SHy-PING] t=%.0f %s skip why=wardrec at=%.0f,%.0f",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					ping.location.x,
+					ping.location.y
+				)
+			)
+			if reply ~= nil then
+				QueueText(bot:GetPlayerID(), reply)
+			end
+		elseif inFountain then
 			pcall(
 				print,
 				string.format(

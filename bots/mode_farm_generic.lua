@@ -1479,9 +1479,9 @@ function GetDesireHelper()
 		withdrawWhy = "finish"
 	end
 	-- No walk home that cuts a channel or a Bex Shriek (#406, game 186 35:28: a Mass Shriek ended at 1.8s the second the
-	-- withdraw took the mode; the Shriek has no CHANNELLED behavior, so IsChannelling() does not see it: hero_bex.lua's
+	-- withdraw took the mode; the Shriek has no CHANNELLED behavior, so IsChanneling() does not see it: hero_bex.lua's
 	-- bot._bexShriek does). The withdraw comes back on the next think after it ends.
-	if withdrawWhy ~= nil and bot:IsAlive() and (bot:IsChannelling() or bot._bexShriek ~= nil) then
+	if withdrawWhy ~= nil and bot:IsAlive() and (bot:IsChanneling() or bot._bexShriek ~= nil) then
 		if DotaTime() >= (bot._farmWithdrawSkipLogAt or -99) then
 			bot._farmWithdrawSkipLogAt = DotaTime() + 3
 			FarmLog(
