@@ -182,3 +182,112 @@ T.test("strength close-out: a won game goes on, the game 213 and 215 walks home 
 	T.eq(go, false, "a lane to defend: no close-out")
 	T.eq(why, "defend", "skip reason")
 end)
+
+-- The base close-out after a buyback (#405 / #558, the maintainer's decision of 2026-12-24 after game 244): with one of
+-- their barracks down, 3 or fewer of theirs alive (or back within 10 s) and more of ours, a Roshan call does not end or
+-- block a strength window on a base building. Game 244: Dire's mid ranged and melee barracks fell at t=2864 and t=2868;
+-- `advantage-start why=dead2 alive=5/3` at t=2876 (Earthshaker and Keeper dead), Earthshaker's buyback the same second,
+-- and `strength-end why=roshan-first kind=late-even target=badguys_tower4 front=5/0 alive=5/4` at t=2881.
+T.test(
+	"strength base close-out: one buyback while we still outnumber keeps the push, 4 of theirs alive does not",
+	function()
+		local R = rules()
+		T.eq(R.DEFAULTS.closeOutMaxAlive, 3, "the maintainer's number: 4 or 5 of theirs alive is the walk home")
+		local holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 3 })
+		T.eq(holds, true, "game 244 t=2876 before the buyback (5 against 3, two barracks down): keep pushing")
+		T.eq(why, "outnumber", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 1, ours = 5, theirs = 3 })
+		T.eq(holds, true, "three dead and one buyback (5 against 3): keep pushing")
+		T.eq(why, "outnumber", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 4 })
+		T.eq(holds, false, "game 244 t=2881 as logged (alive=5/4 after Earthshaker's buyback): the old rule")
+		T.eq(why, "their-alive", "4 of theirs alive")
+		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 5 })
+		T.eq(holds, false, "all five of theirs alive")
+		T.eq(why, "their-alive", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 3, theirs = 3 })
+		T.eq(holds, false, "3 against 3: we don't outnumber them")
+		T.eq(why, "not-more", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 0, ours = 5, theirs = 1 })
+		T.eq(holds, false, "no barracks of theirs down: not in their base")
+		T.eq(why, "no-rax", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 1, ours = 5 })
+		T.eq(holds, false, "their alive count not read")
+		T.eq(why, "no-read", "why")
+		local keep
+		keep, why = R.RoshanKeep({ tier = 4, raxDown = 2, ours = 5, theirs = 3 })
+		T.eq(keep, true, "a window on their T4 with the close-out on: no Roshan first")
+		T.eq(why, "outnumber", "why")
+		keep, why = R.RoshanKeep({ tier = 3, raxDown = 2, ours = 5, theirs = 3 })
+		T.eq(keep, false, "a window on a T3 elsewhere: the Roshan first as before")
+		T.eq(why, "not-base", "why")
+		keep, why = R.RoshanKeep({ tier = 4, raxDown = 2, ours = 5, theirs = 4 })
+		T.eq(keep, false, "game 244 t=2881: the Roshan first as before")
+		T.eq(why, "their-alive", "why")
+	end
+)
+
+-- The team tick on the stub API with a window on their T4 and Roshan up, all five of ours past the Roshan mode's checks
+-- (the t=2881 shape above). The stub has no barracks: GetBarracks reads nil, so all six count as down.
+local function roshanFirstTick(deadEnemies)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_bloodseeker", time = 2881 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	Fu.IsRoshanAlive = function()
+		return true
+	end
+	Fu.GetCurrentRoshanLocation = function()
+		return Vector(-2900, 2300, 0)
+	end
+	Fu.GetLastSeenEnemiesNearLoc = function()
+		return {}
+	end
+	Fu.DoesTeamHaveAegis = function()
+		return false
+	end
+	for slot = 1, 5 do
+		GetTeamMember(slot)._roshWhy = "kill-window"
+	end
+	local enemyTeam = GetOpposingTeam()
+	for slot = 1, deadEnemies do
+		T.stub.teams[enemyTeam][slot]._alive = false
+	end
+	local state = S.State()
+	state.active, state.kind, state.lane, state.tier = true, "late-even", 2, 4
+	state.target, state.targetName = GetAncient(enemyTeam), "badguys_tower4"
+	state.startedAt, state.aliveAtStart, state.lastTargetHp = 2871, 5, 1
+	-- A fresh tick, also if the module outlived the stub reset.
+	state.lastTick, state.closeOutKeepLogAt, state.roshanFirstAt, state.roshBlockedUntil = -999, nil, nil, nil
+	T.stub.printed = {}
+	local okTick, err = pcall(S._Tick, bot)
+	T.ok(okTick, "tick: " .. tostring(err))
+	local keepLine, roshanEnd = nil, false
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "strength-keep why=close-out", 1, true) then
+			keepLine = line
+		end
+		if string.find(line, "strength-end why=roshan-first", 1, true) then
+			roshanEnd = true
+		end
+	end
+	return S, state, keepLine, roshanEnd
+end
+
+T.test(
+	"strength base close-out: the team tick keeps a T4 window through a Roshan call, not with 4 of theirs up",
+	function()
+		local S, state, keepLine, roshanEnd = roshanFirstTick(2)
+		T.ok(keepLine ~= nil, "5 against 3: a strength-keep line")
+		T.ok(keepLine ~= nil and string.find(keepLine, "ours=5 theirs=3 rax=6", 1, true) ~= nil, tostring(keepLine))
+		T.ok(keepLine ~= nil and string.find(keepLine, "at=running kind=late-even", 1, true) ~= nil, tostring(keepLine))
+		T.eq(roshanEnd, false, "no strength-end why=roshan-first")
+		T.eq(state.roshanFirstOn, false, "no Roshan first: the Roshan desire is not boosted")
+		T.eq(state.roshanFirstAt, nil, "no give-up clock")
+		T.eq(S.CloseOutKeeps(), state.active == true, "the close-out read for the Roshan window call")
+		S, state, keepLine, roshanEnd = roshanFirstTick(1)
+		T.eq(keepLine, nil, "5 against 4: no strength-keep line")
+		T.eq(roshanEnd, true, "the window ends for Roshan as before")
+		T.eq(state.active, false, "window over")
+		T.eq(S.CloseOutKeeps(), false, "no close-out read")
+	end
+)

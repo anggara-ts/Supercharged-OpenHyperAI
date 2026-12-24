@@ -247,6 +247,43 @@ function StrengthRules.CloseOut(i)
 	return true, waiveWhy
 end
 
+-- The base close-out after a buyback (#405 / #558, the maintainer's decision of 2026-12-24 after game 244: "if only 1
+-- buyback and still outnumbering then continue. 4/5 enemy alive then we should get back"). With one of their barracks
+-- down, the push stays on while closeOutMaxAlive or fewer of theirs are alive and more of ours are; with 4 or 5 of
+-- theirs, or not more of ours, the old rule runs. The same question, inputs and answers as #87's PushRules.CloseOutHolds
+-- (the window-end walk home), so one rule serves both once both are on main. s = { raxDown (their barracks down),
+-- ours (our heroes alive), theirs (theirs alive, plus their dead back within ultsWaiveRespawnSoon s) }. Returns holds,
+-- why: "outnumber", or "no-rax" / "no-read" / "their-alive" / "not-more". closeOutMaxAlive is the maintainer's number,
+-- not game data.
+D.closeOutMaxAlive = 3
+function StrengthRules.CloseOutHolds(s)
+	if s == nil or (s.raxDown or 0) < 1 then
+		return false, "no-rax"
+	end
+	if s.ours == nil or s.theirs == nil then
+		return false, "no-read"
+	end
+	if s.theirs > D.closeOutMaxAlive then
+		return false, "their-alive"
+	end
+	if s.ours <= s.theirs then
+		return false, "not-more"
+	end
+	return true, "outnumber"
+end
+-- The strength push's Roshan first in the base close-out (#405 / #558): a Roshan call neither ends nor blocks a window
+-- on a base building (tier 4: barracks, T4, Ancient) while StrengthRules.CloseOutHolds holds. Game 244: Dire's mid
+-- barracks fell at t=2864-2868, and at t=2881 `strength-end why=roshan-first kind=late-even target=badguys_tower4
+-- front=5/0 alive=5/4` sent the team to a Roshan 6050 away (`rosh-window call` at t=2880). That read itself stays a
+-- Roshan first under this rule: Earthshaker's buyback at t=2876 made it 4 of theirs alive. s = the CloseOutHolds inputs
+-- plus tier (the window's target). Returns keep, why ("not-base", or the CloseOutHolds why).
+function StrengthRules.RoshanKeep(s)
+	if s == nil or (s.tier or 0) < 4 then
+		return false, "not-base"
+	end
+	return StrengthRules.CloseOutHolds(s)
+end
+
 -- The lane to push. lanes = list of { lane=, tier= (1-3 tower, 4 barracks / T4 / Ancient), hp= (target HP ratio),
 -- allyDist= (average distance of our alive cores to the lane front) }; entries without a target are left out by the
 -- caller. An open enemy high ground (T3 down) comes first, then the weakest outer building (lowest tier, then lowest

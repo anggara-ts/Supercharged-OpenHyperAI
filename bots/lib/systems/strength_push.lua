@@ -223,6 +223,19 @@ local function LaneTarget(lane)
 	end
 	return nil, 0
 end
+-- Their barracks down, of six (a destroyed one reads nil, as in LaneTarget), for the base close-out (#405 / #558).
+local function TheirBarracksDown()
+	local enemyTeam = GetOpposingTeam()
+	local down = 0
+	for _, lane in ipairs(LANES) do
+		for _, barracksId in ipairs(LANE_BARRACKS[lane] or {}) do
+			if not Alive(GetBarracks(enemyTeam, barracksId)) then
+				down = down + 1
+			end
+		end
+	end
+	return down
+end
 local function CoresAverageDistance(team, location)
 	local total, count, allTotal, allCount = 0, 0, 0, 0
 	for i = 1, #(GetTeamPlayers(team) or {}) do
@@ -408,6 +421,42 @@ local function ReadRoshan(state, team, now, aegis)
 	state.lastRoshWhy = why
 	return on, why
 end
+-- The base close-out (StrengthRules.RoshanKeep, #405 / #558): a window on a base building with one of their barracks
+-- down, 3 or fewer of theirs alive or back within 10 s, and more of ours alive. Returns keep, the read.
+local function CloseOutRead(i, tier)
+	local c = {
+		tier = tier,
+		raxDown = TheirBarracksDown(),
+		ours = i.aliveUs or 0,
+		theirs = (i.aliveThem or 0) + (i.respawnSoon or 0),
+	}
+	return Rules.RoshanKeep(c), c
+end
+-- A Roshan first skipped for the close-out. Line (once per 10 s per team): [SHy-PUSH] strength-keep why=close-out.
+local function LogKeep(state, team, now, c, i, at, kind, targetName)
+	if now < (state.closeOutKeepLogAt or -999) then
+		return
+	end
+	state.closeOutKeepLogAt = now + 10
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-keep why=close-out ours=%d theirs=%d rax=%d alive=%d/%d soon=%d at=%s kind=%s target=%s tier=%d rosh=%s",
+			now,
+			TeamName(team),
+			c.ours,
+			c.theirs,
+			c.raxDown,
+			i.aliveUs or 0,
+			i.aliveThem or 0,
+			i.respawnSoon or 0,
+			at,
+			tostring(kind),
+			targetName or "-",
+			c.tier or 0,
+			tostring(state.lastRoshWhy or "-")
+		)
+	)
+end
 -- A changed reason prints at once (at most every 5s), so a roshan-first shows when it starts.
 local function LogCompare(state, team, now, why, i)
 	local age = now - state.lastSkipLog
@@ -472,9 +521,20 @@ local function TickTeam(bot)
 		else
 			state.lastTargetHp = 0
 		end
+		-- The base close-out (#405 / #558), read every tick of a window (StrengthPush.CloseOutKeeps): while it holds, a
+		-- Roshan first does not end the window.
+		local keep, keepRead = false, nil
+		if i.targetAlive then
+			keep, keepRead = CloseOutRead(i, state.tier)
+		end
+		state.closeOutKeepAt = keep and now or nil
 		-- Roshan up and takeable: the Aegis first, unless the building is nearly down.
 		if i.targetAlive and (state.lastTargetHp or 1) >= Rules.DEFAULTS.roshKeepTargetHp then
 			local roshOn = ReadRoshan(state, team, now, i.aegis)
+			if roshOn and keep then
+				LogKeep(state, team, now, keepRead, i, "running", state.kind or "lead", state.targetName)
+				roshOn = false
+			end
 			state.roshanFirstOn = roshOn
 			if roshOn then
 				state.roshanFirstAt = state.roshanFirstAt or now
@@ -497,6 +557,17 @@ local function TickTeam(bot)
 	state.roshanFirstOn = false
 	if ok and not afterAegis then
 		local roshOn = ReadRoshan(state, team, now, i.aegis)
+		-- The base close-out (#405 / #558): a window on a base building starts anyway.
+		if roshOn then
+			local keepPick = Rules.PickLane(LaneEntries(team), why)
+			local keep, keepRead = CloseOutRead(i, keepPick ~= nil and keepPick.tier or 0)
+			if keep then
+				state.closeOutKeepAt = now
+				local kind = why == "late-even" and "late-even" or "lead"
+				LogKeep(state, team, now, keepRead, i, "start", kind, TargetName(keepPick.target))
+				roshOn = false
+			end
+		end
 		if roshOn then
 			state.roshanFirstOn = true
 			state.roshanFirstAt = state.roshanFirstAt or now
@@ -520,6 +591,8 @@ local function TickTeam(bot)
 	state.lane = pick.lane
 	state.target = pick.target
 	state.targetName = TargetName(pick.target)
+	-- The target's tier, for the base close-out's Roshan first (StrengthRules.RoshanKeep: tier 4).
+	state.tier = pick.tier
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
@@ -673,6 +746,16 @@ function StrengthPush.FarmCap(bot, desire)
 		)
 	end
 	return StrengthPush.FARM_CAP
+end
+
+-- Whether the base close-out (StrengthRules.RoshanKeep, #405 / #558) holds for the team's running window, read within
+-- the last two ticks. For the Roshan window call (bots/lib/systems/roshan_window.lua), which does not read it yet.
+function StrengthPush.CloseOutKeeps(team)
+	local state = states[team or GetTeam()]
+	return state ~= nil
+		and state.active == true
+		and state.closeOutKeepAt ~= nil
+		and DotaTime() - state.closeOutKeepAt <= 2 * TICK_SECONDS + 1
 end
 
 -- Roshan desire (wrapped at the end of mode_roshan_generic.lua): raised to ROSH_BOOST for a bot of a team in a Roshan
