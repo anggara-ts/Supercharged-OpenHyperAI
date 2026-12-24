@@ -1,4 +1,4 @@
--- bots/lib/systems/spread_rules.lua: slots across the lane, the hold-back against big area spells, the death tag (#517).
+-- bots/lib/systems/spread_rules.lua and spread.lua: the hold-back against big area spells, the death tag (#517).
 local T = ...
 
 local function rules()
@@ -6,159 +6,12 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/spread_rules")
 end
 
-local function dist(ax, ay, bx, by)
-	return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
-end
-
-T.test("slots: five bots at one spot stand 250 apart across the lane, none nearer the enemy", function()
+T.test("axis: the unit vector along the lane toward the enemy", function()
 	local R = rules()
-	-- The lane axis toward the enemy: diagonal, (1, 1) / sqrt(2). All five stand on the spot (game 211: spread=54).
 	local ax, ay = R.Axis(0, 0, 1000, 1000)
 	T.near(ax, math.sqrt(0.5), 1e-6, "axis x")
-	local members = {}
-	for id = 1, 5 do
-		members[#members + 1] = { id = id, x = 2000 + id, y = 3000 - id }
-	end
-	local slots = R.Assign(members, 2000, 3000, ax, ay)
-	local spots = {}
-	for id = 1, 5 do
-		local slot = slots[id]
-		T.ok(slot ~= nil, "bot " .. id .. " has a slot")
-		T.eq(slot.n, 5, "five in the group")
-		-- Along the lane axis the slot spot is where the spot was: no step toward the enemy.
-		T.near(slot.dx * ax + slot.dy * ay, 0, 1e-6, "no offset along the axis, bot " .. id)
-		spots[slot.k] = { 2000 + slot.dx, 3000 + slot.dy }
-	end
-	for k = 1, 4 do
-		T.near(dist(spots[k][1], spots[k][2], spots[k + 1][1], spots[k + 1][2]), 250, 1e-6, "neighbours 250 apart")
-	end
-	-- Centred: the middle slot is the spot, the ends 500 either side.
-	T.near(dist(spots[3][1], spots[3][2], 2000, 3000), 0, 1e-6, "slot 3 on the spot")
-	T.near(dist(spots[1][1], spots[1][2], 2000, 3000), 500, 1e-6, "slot 1 500 to the side")
-	T.near(R.SlotLateral(1, 2), -125, 1e-6, "two bots: 125 either side")
-end)
-
-T.test("slots: ranked by where the bots stand across the lane, so nobody crosses a neighbour", function()
-	local R = rules()
-	-- Axis +x (toward the enemy); across the lane is +y. Bot 7 stands at +y, bot 3 at -y.
-	local slots = R.Assign({ { id = 7, x = 0, y = 90 }, { id = 3, x = 0, y = -90 } }, 0, 0, 1, 0)
-	T.eq(slots[3].k, 1, "the bot on the -y side takes the -y slot")
-	T.eq(slots[7].k, 2, "the bot on the +y side takes the +y slot")
-	T.near(slots[7].dy, 125, 1e-6, "+125 across")
-	T.near(slots[7].dx, 0, 1e-6, "nothing along the lane")
-end)
-
--- PlaceSlots entries for slots of one spot at (0, 0).
-local function placing(slots)
-	local entries = {}
-	for id, slot in pairs(slots) do
-		entries[#entries + 1] = { id = id, sx = 0, sy = 0, slot = slot }
-	end
-	table.sort(entries, function(a, b)
-		return a.id < b.id
-	end)
-	return entries
-end
-
--- The smallest distance between two placed slots of entries.
-local function minPairGap(entries)
-	local best = math.huge
-	for i = 1, #entries do
-		for j = i + 1, #entries do
-			local a, b = entries[i].slot, entries[j].slot
-			best = math.min(best, dist(a.dx, a.dy, b.dx, b.dy))
-		end
-	end
-	return best
-end
-
--- Five bots on one spot, axis +x toward the enemy (across the lane is +y): ids 1..5 take k 1..5.
-local function fiveSlots(R)
-	local members = {}
-	for id = 1, 5 do
-		members[#members + 1] = { id = id, x = 0, y = (id - 3) * 10 }
-	end
-	return R.Assign(members, 0, 0, 1, 0)
-end
-
-T.test("slots not walkable (game 242): a tower spot in a narrow lane steps back, nobody stacks", function()
-	local R = rules()
-	-- The spot is the tower (radius 150, not walkable) and the lane is 800 wide (|y| > 400: cliffs). The old fallback
-	-- put k=3 on the tower and k=1 / k=5 on the k=2 / k=4 slots (half of 500 is 250).
-	local function passable(x, y)
-		return math.abs(y) <= 400 and x * x + y * y >= 150 * 150
-	end
-	local entries = placing(fiveSlots(R))
-	R.PlaceSlots(entries, 1, 0, passable)
-	local shrink = {}
-	for _, entry in ipairs(entries) do
-		shrink[entry.id] = entry.slot.shrink
-		T.ok(passable(entry.slot.dx, entry.slot.dy), "walkable, bot " .. entry.id)
-		T.ok(entry.slot.dx <= 1e-6, "never nearer the enemy, bot " .. entry.id)
-		T.ok(entry.slot.clear >= R.SLOT_CLEAR, "clear= at least SLOT_CLEAR, bot " .. entry.id)
-	end
-	T.eq(shrink[2] .. "," .. shrink[4], "no,no", "the two walkable slots stay")
-	T.eq(shrink[3], "step", "the tower slot steps 250 back along the lane")
-	T.near(entries[3].slot.dx, -250, 1e-6, "250 behind the tower")
-	T.eq(shrink[1] .. "," .. shrink[5], "half-step,half-step", "the ends go half in and a step back")
-	T.near(entries[1].slot.dy, -250, 1e-6, "k=1 behind k=2")
-	T.near(minPairGap(entries), 250, 1e-6, "every pair 250 apart or more")
-end)
-
-T.test("slots not walkable (game 242 t=1318, mid rim): +-250 blocked does not halve onto the middle slot", function()
-	local R = rules()
-	-- A strip at +-250 across the lane is not walkable; +-500 and 0 are. The old fallback halved k=2 / k=4 to +-125, 125
-	-- from the middle slot (`wait=settled gap=100-111` at t=1318 and t=2429).
-	local function passable(_, y)
-		return math.abs(math.abs(y) - 250) >= 60
-	end
-	local entries = placing(fiveSlots(R))
-	R.PlaceSlots(entries, 1, 0, passable)
-	T.eq(entries[2].slot.shrink, "half-step", "k=2: half in and a step back")
-	T.eq(entries[4].slot.shrink, "half-step", "k=4: half in and a step back")
-	T.near(entries[2].slot.back, 250, 1e-6, "back= the step")
-	T.ok(minPairGap(entries) >= R.SLOT_CLEAR, "no two slots within SLOT_CLEAR")
-	for _, entry in ipairs(entries) do
-		T.ok(passable(entry.slot.dx, entry.slot.dy), "walkable, bot " .. entry.id)
-	end
-end)
-
-T.test("slots not walkable: nothing free keeps the old fallback (centre; a back-row slot on the spot)", function()
-	local R = rules()
-	-- Only the front line within 300 of the spot is walkable: k=1 and k=5 find no free spot.
-	local entries = placing(fiveSlots(R))
-	R.PlaceSlots(entries, 1, 0, function(x, y)
-		return math.abs(x) < 1 and math.abs(y) <= 300
-	end)
-	T.eq(entries[1].slot.shrink, "centre", "k=1: centre")
-	T.eq(entries[5].slot.shrink, "centre", "k=5: centre")
-	T.near(entries[5].slot.dy, 0, 1e-6, "on the spot")
-	T.eq(entries[3].slot.clear, 0, "clear= shows the stack")
-	-- Rows, one front and one back, nothing behind the spot walkable: the back slot stands on the spot (shrink=spot).
-	local rows =
-		R.AssignRows({ { id = 1, x = 0, y = 0, front = true }, { id = 2, x = 0, y = 0, front = false } }, 0, 0, 1, 0)
-	local rowEntries = placing(rows)
-	R.PlaceSlots(rowEntries, 1, 0, function(x)
-		return x >= -100
-	end)
-	T.eq(rowEntries[1].slot.shrink, "no", "the front slot stays")
-	T.eq(rowEntries[2].slot.shrink, "spot", "the back slot: spot")
-	T.near(rowEntries[2].slot.dx, 0, 1e-6, "dx 0")
-	T.near(rowEntries[2].slot.back, 0, 1e-6, "back 0")
-end)
-
-T.test("slots not walkable: a moved slot keeps clear of the follower's spot; past the other end of the line", function()
-	local R = rules()
-	-- Two bots (+-125); +y on the spot's line is not walkable. The follower stands at (-250, 100), so the step back
-	-- (-250, 125) and the half-step (-250, 62) are taken; the half (0, 62) is 187 from k=1; +375 is not walkable.
-	local slots = R.Assign({ { id = 1, x = 0, y = -10 }, { id = 2, x = 0, y = 10 } }, 0, 0, 1, 0)
-	local entries = placing(slots)
-	R.PlaceSlots(entries, 1, 0, function(x, y)
-		return not (math.abs(x) < 1 and y > 0)
-	end, { { x = -250, y = 100 } })
-	T.eq(entries[2].slot.shrink, "other-end", "k=2 goes past the other end")
-	T.near(entries[2].slot.lateral, -375, 1e-6, "one GAP past k=1")
-	T.near(entries[2].slot.clear, 250, 1e-6, "250 from k=1")
+	T.near(ay, math.sqrt(0.5), 1e-6, "axis y")
+	T.eq(R.Axis(5, 5, 5, 5), nil, "the same point: none")
 end)
 
 T.test("groups: waits of one kind and lane near one spot share a group", function()
@@ -509,40 +362,26 @@ local function spreadGame(opts)
 	return { Stub = Stub, Spread = Spread, bots = bots, spot = spot, hold = hold, printed = printed }
 end
 
-T.test("spread pass: four bots holding one defend spot get slots 250 apart across the lane, then settle", function()
+T.test("spread pass: four bots holding one defend spot get no slots (the formation is dropped); pack lines", function()
 	local g = spreadGame()
 	g.hold()
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
-	-- The stub's mid lane runs along x (GetLocationAlongLane), so across the lane is y.
-	local offsets = {}
+	-- Maintainer 2026-12-24 on #518: no line / rows formation; with no hold-back each bot keeps its mode's own offset.
 	for i, unit in ipairs(g.bots) do
-		local offset = g.Spread.DefendOffset(unit, T.stub.time)
-		T.ok(offset ~= nil, "bot " .. i .. " has a slot")
-		T.near(offset.x, 0, 1e-6, "nothing along the lane, bot " .. i)
-		offsets[i] = offset
+		T.eq(g.Spread.DefendOffset(unit, T.stub.time), nil, "no slot, bot " .. i)
 	end
-	T.near(offsets[1].y, -375, 1e-6, "the bot at y=-75 takes the -y end")
-	T.near(offsets[4].y, 375, 1e-6, "the bot at y=+75 takes the +y end")
-	T.near(offsets[2].y - offsets[1].y, 250, 1e-6, "250 apart")
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "n=4"), 4, "a slot line per bot")
-	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=walk"), 4, "pack lines while they walk to the slots")
-	-- They walk to their slots; 6s later the pack line reads settled and gap=250.
-	local targets = {}
-	for i, unit in ipairs(g.bots) do
-		targets[i] = Vector(offsets[i].x, offsets[i].y, 0)
-		unit._loc = targets[i]
-	end
-	T.stub.time = T.stub.time + 6
-	g.hold(targets)
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind="), 0, "no slot line")
+	-- All four stand within 150 of each other: three allies within 430 and 700 each.
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "allies430=3", "allies700=3", "spot=defend", "slot=-"), 4, "pack lines")
+	-- The pack line prints at most every 5s per bot.
+	T.stub.time = T.stub.time + 1
+	g.hold()
 	g.Spread.Tick(g.bots[1])
-	-- The two middle bots still have 3 allies within 700 and print, settled, 250 from the nearest; the two ends have only
-	-- two allies within 700 now (500 and 750 away), so they no longer count as packed.
-	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=250", "allies430=2", "allies700=3"), 2, "middle bots")
-	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled"), 2, "the ends print no pack line")
-	-- A bot that stops holding (a fight step) drops its slot at once.
+	T.eq(g.printed("[SHy-SPREAD]", "pack"), 4, "no new pack line 1s later")
+	-- A bot that stops holding (a fight step) leaves its wait at once.
 	g.Spread.NoteDefendStep(g.bots[1], LANE_MID, "lane-fight", "heroes-at-building", "attack", g.spot, nil)
-	T.eq(g.Spread.DefendOffset(g.bots[1], T.stub.time), nil, "no slot in a fight")
+	T.eq(g.Spread.State(GetTeam()).waits[g.bots[1]:GetPlayerID()], nil, "no wait in a fight")
 end)
 
 T.test("spread pass: hold-back against an unseen Earthshaker, released when he dies", function()
@@ -551,19 +390,18 @@ T.test("spread pass: hold-back against an unseen Earthshaker, released when he d
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
 	T.eq(g.printed("[SHy-SPREAD]", "holdback", "vs=earthshaker", "why=unseen", "dist=900"), 1, "hold-back line")
-	local followers, slotted = 0, 0
+	local followers, without = 0, 0
 	for _, unit in ipairs(g.bots) do
 		local offset = g.Spread.DefendOffset(unit, T.stub.time)
-		T.ok(offset ~= nil, "every bot has a spot")
-		if offset.x < -800 then
+		if offset ~= nil then
 			followers = followers + 1
 			T.near(offset.x, -900, 1e-6, "900 behind the centre (Echo Slam 700 + 200)")
 		else
-			slotted = slotted + 1
+			without = without + 1
 		end
 	end
 	T.eq(followers, 1, "one follower")
-	T.eq(slotted, 3, "three in slots")
+	T.eq(without, 3, "the others get no spot (no formation)")
 	-- Earthshaker dies: the hold-back ends.
 	_G.IsHeroAlive = function(pid)
 		return pid ~= T.stub.PLAYER_IDS[TEAM_DIRE][4]
@@ -786,7 +624,7 @@ T.test("spread pass: Io is not held back, the pos 4 is, and the skip prints once
 	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=lion", "why=unseen"), 1, "the pos 4 is held back")
 	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=wisp"), 0, "Io is not")
 	T.ok(g.Spread.DefendOffset(g.bots[3], T.stub.time).x < -800, "the pos 4 stands back")
-	T.ok(g.Spread.DefendOffset(g.bots[4], T.stub.time).x > -800, "Io keeps a slot with the group")
+	T.eq(g.Spread.DefendOffset(g.bots[4], T.stub.time), nil, "Io stays with the group (no spot)")
 	-- The hold runs on: no pick, no new skip line.
 	for _ = 1, 3 do
 		T.stub.time = T.stub.time + 1
@@ -807,7 +645,7 @@ T.test("spread pass: a melee pos 5 (Largo) goes in with the group; no other supp
 	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
 	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no hold-back (no core is held either)")
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "hero=largo", "why=melee", "next=-"), 1, "the skip line")
-	T.ok(g.Spread.DefendOffset(g.bots[4], T.stub.time).x > -1, "Largo keeps a slot with the group")
+	T.eq(g.Spread.DefendOffset(g.bots[4], T.stub.time), nil, "Largo stays with the group (no spot)")
 end)
 
 T.test("spread pass: at the Roshan pit a tethered pos 5 is the only support: no hold, the skip every 10s", function()
@@ -839,94 +677,6 @@ T.test("spread pass: at the Roshan pit a tethered pos 5 is the only support: no 
 	tick()
 	restore()
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip"), 2, "again after 10s")
-end)
-
-T.test("spread pass: slots past the lane's edge step back and in, not onto a neighbour; the lines say so", function()
-	local g = spreadGame()
-	-- A lane 600 wide (|y| > 300 not walkable): the end slots of four (+-375) cannot stand there. The old fallback halved
-	-- them to +-187, 62 from the +-125 slots.
-	_G.IsLocationPassable = function(location)
-		return math.abs(location.y) <= 300
-	end
-	g.hold()
-	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "shrink=half-step", "back=250", "clear=257"), 2, "the two ends")
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "shrink=no", "back=0"), 2, "the two middle slots stay")
-	local offsets = {}
-	for i, unit in ipairs(g.bots) do
-		offsets[i] = g.Spread.DefendOffset(unit, T.stub.time)
-	end
-	T.near(offsets[1].x, -250, 1e-6, "k=1 a step back")
-	T.near(offsets[1].y, -187.5, 1e-6, "k=1 half in")
-	T.near(offsets[4].y, 187.5, 1e-6, "k=4 half in")
-	-- They stand on their slots: settled, with off=0, the nearest settled bot 250 away.
-	local targets = {}
-	for i, unit in ipairs(g.bots) do
-		targets[i] = Vector(offsets[i].x, offsets[i].y, 0)
-		unit._loc = targets[i]
-	end
-	T.stub.time = T.stub.time + 6
-	g.hold(targets)
-	g.Spread.Tick(g.bots[1])
-	T.ok(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=250", "off=0") >= 1, "settled 250 apart, off=0")
-	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=62"), 0, "no stack")
-end)
-
--- Puts every bot on its slot's spot plus jitter[i] ({ dx, dy }), runs passes more team passes, and checks that each bot
--- keeps its slot and that no slot line prints again (a moved slot must not swap two bots on arrival).
-local function keepsSlots(g, jitter, passes, label)
-	local before = {}
-	for i, unit in ipairs(g.bots) do
-		before[i] = g.Spread.DefendOffset(unit, T.stub.time)
-		local j = jitter[i] or { 0, 0 }
-		unit._loc = Vector(before[i].x + j[1], before[i].y + j[2], 0)
-	end
-	local lines = g.printed("[SHy-SPREAD]", "slot kind=defend")
-	for _ = 1, passes do
-		T.stub.time = T.stub.time + 1
-		local targets = {}
-		for i = 1, #g.bots do
-			targets[i] = Vector(before[i].x, before[i].y, 0)
-		end
-		g.hold(targets)
-		g.Spread.Tick(g.bots[1])
-	end
-	for i, unit in ipairs(g.bots) do
-		local now = g.Spread.DefendOffset(unit, T.stub.time)
-		T.near(now.x, before[i].x, 1e-6, label .. ": bot " .. i .. " keeps its slot (x)")
-		T.near(now.y, before[i].y, 1e-6, label .. ": bot " .. i .. " keeps its slot (y)")
-	end
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend"), lines, label .. ": no slot line after arrival")
-end
-
-T.test("spread pass: a slot moved past a neighbour's does not swap the two bots when they arrive", function()
-	local g = spreadGame()
-	-- +y of the lane is not walkable: k=3 (+125) goes past the other end (-625), k=4 (+375) finds no free spot (centre).
-	-- Ranked by where they stand, the k=3 bot would take k=1 on the next pass and every bot would move again.
-	_G.IsLocationPassable = function(location)
-		return location.y <= 0
-	end
-	g.hold()
-	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "k=3", "shrink=other-end"), 1, "k=3 past the other end")
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "k=4", "shrink=centre"), 1, "k=4: no free spot")
-	keepsSlots(g, { { 0, 3 }, { 0, 3 }, { 0, 3 }, { 0, 3 } }, 4, "other-end")
-end)
-
-T.test("spread pass: an end slot halved onto the next one's lateral keeps its rank (five at a tower)", function()
-	local g = spreadGame({ count = 5 })
-	-- The tower on the spot (radius 150) in a lane 800 wide: k=1 and k=5 go half in and a step back, to the lateral of
-	-- k=2 / k=4 (-250, +250); k=3 steps back. A bot a unit nearer the middle than its neighbour would swap without the
-	-- rank by the slot before the move.
-	_G.IsLocationPassable = function(location)
-		return math.abs(location.y) <= 400 and location.x * location.x + location.y * location.y >= 150 * 150
-	end
-	g.hold()
-	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "n=5", "shrink=half-step"), 2, "the two ends")
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "k=3", "shrink=step"), 1, "the middle steps back")
-	keepsSlots(g, { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, -1 } }, 4, "half-step")
 end)
 
 T.test(
@@ -974,117 +724,6 @@ T.test(
 	end
 )
 
--- The formation switch (maintainer 2026-12-23 on #517: "track it first and let's run a few games with same lineup to
--- compare between formations").
-T.test("formation: Customize.Spread_Formation names line, rows or off; unset or unknown is line", function()
-	local R = rules()
-	T.eq(select(1, R.Formation(nil)), "line", "unset: line")
-	T.eq(select(2, R.Formation(nil)), "default", "unset: default")
-	T.eq(select(1, R.Formation("rows")), "rows", "rows")
-	T.eq(select(2, R.Formation("rows")), "customize", "set: customize")
-	T.eq(select(1, R.Formation("Off")), "off", "any case")
-	T.eq(select(1, R.Formation("diamond")), "line", "unknown: line")
-	T.eq(select(2, R.Formation("diamond")), "default", "unknown: default")
-	T.eq(select(1, R.Formation(2)), "line", "not a name: line")
-	T.ok(R.FrontRow(1, false), "a ranged core in front")
-	T.ok(R.FrontRow(5, true), "a melee support in front")
-	T.ok(not R.FrontRow(4, false), "a ranged pos 4 behind")
-	T.ok(R.FrontRow(nil, false), "no position known: in front")
-end)
-
--- The nearest front-row lateral to a back-row slot's lateral.
-local function nearestFront(slots, lateral)
-	local best = nil
-	for _, slot in pairs(slots) do
-		if slot.row == "front" then
-			local d = math.abs(slot.lateral - lateral)
-			if best == nil or d < best then
-				best = d
-			end
-		end
-	end
-	return best
-end
-
-T.test("rows: cores and melee in front at the spot 350 apart, ranged supports 450 behind between them", function()
-	local R = rules()
-	-- Axis +x toward the enemy, across the lane is +y. Three front, two back (row sizes of odd difference: centred).
-	local members = {
-		{ id = 1, x = 0, y = -200, front = true },
-		{ id = 2, x = 0, y = 0, front = true },
-		{ id = 3, x = 0, y = 200, front = true },
-		{ id = 4, x = 0, y = -100, front = false },
-		{ id = 5, x = 0, y = 100, front = false },
-	}
-	local slots = R.AssignRows(members, 0, 0, 1, 0)
-	T.near(slots[1].lateral, -350, 1e-6, "front k=1")
-	T.near(slots[2].lateral, 0, 1e-6, "front k=2 on the spot")
-	T.near(slots[3].lateral, 350, 1e-6, "front k=3")
-	T.eq(slots[1].row, "front", "row front")
-	T.eq(slots[3].n, 3, "n within the row")
-	T.eq(slots[4].row, "back", "row back")
-	T.near(slots[4].lateral, -175, 1e-6, "back k=1 between the front slots")
-	T.near(slots[5].lateral, 175, 1e-6, "back k=2 between the front slots")
-	for id = 1, 5 do
-		local slot = slots[id]
-		-- Along the axis: 0 in front, -450 behind; never toward the enemy.
-		T.ok(slot.dx * 1 + slot.dy * 0 <= 1e-6, "no slot nearer the enemy, bot " .. id)
-		if slot.row == "back" then
-			T.near(slot.dx, -450, 1e-6, "450 behind the spot")
-			T.near(nearestFront(slots, slot.lateral), 175, 1e-6, "half a gap from the nearest front slot")
-		else
-			T.near(slot.dx, 0, 1e-6, "front at the spot")
-		end
-	end
-	-- Two and two (same parity): the back row moves half a gap across, so it does not stand behind a front slot.
-	local even = R.AssignRows({
-		{ id = 1, x = 0, y = -100, front = true },
-		{ id = 2, x = 0, y = 100, front = true },
-		{ id = 3, x = 0, y = -50, front = false },
-		{ id = 4, x = 0, y = 50, front = false },
-	}, 0, 0, 1, 0)
-	for id = 3, 4 do
-		T.near(nearestFront(even, even[id].lateral), 175, 1e-6, "2+2: back slot " .. id .. " between the front ones")
-		T.near(even[id].dx, -450, 1e-6, "2+2: behind")
-	end
-	-- One front, one back: the back stands half a gap to the side.
-	local pair =
-		R.AssignRows({ { id = 1, x = 0, y = 0, front = true }, { id = 2, x = 0, y = 0, front = false } }, 0, 0, 1, 0)
-	T.near(pair[2].lateral - pair[1].lateral, 175, 1e-6, "1+1: half a gap across")
-	-- A diagonal axis: the back row is 450 behind along it.
-	local ax, ay = R.Axis(0, 0, 1000, 1000)
-	local diag =
-		R.AssignRows({ { id = 1, x = 0, y = 0, front = true }, { id = 2, x = 0, y = 0, front = false } }, 0, 0, ax, ay)
-	T.near(diag[2].dx * ax + diag[2].dy * ay, -450, 1e-6, "diagonal: 450 behind along the axis")
-end)
-
-T.test("rows: with one row empty everybody stands in one line at the spot, 350 apart", function()
-	local R = rules()
-	local cores = R.AssignRows({
-		{ id = 1, x = 0, y = -10, front = true },
-		{ id = 2, x = 0, y = 0, front = true },
-		{ id = 3, x = 0, y = 10, front = true },
-	}, 0, 0, 1, 0)
-	for id = 1, 3 do
-		T.eq(cores[id].row, "line", "cores only: one line")
-		T.near(cores[id].dx, 0, 1e-6, "at the spot")
-	end
-	T.near(cores[3].lateral - cores[2].lateral, 350, 1e-6, "350 apart")
-	local supports = R.AssignRows(
-		{ { id = 4, x = 0, y = -10, front = false }, { id = 5, x = 0, y = 10, front = false } },
-		0,
-		0,
-		1,
-		0
-	)
-	T.eq(supports[4].row, "line", "supports only: one line")
-	T.near(supports[4].dx, 0, 1e-6, "supports only: at the spot, not behind")
-	T.near(supports[5].lateral, 175, 1e-6, "supports only: 350 apart, centred")
-	T.near(R.MeanSpread({}), 0, 1e-6, "no points: 0")
-	T.near(R.MeanSpread({ { x = 0, y = 0 } }), 0, 1e-6, "one point: 0")
-	T.near(R.MeanSpread({ { x = 0, y = 0 }, { x = 300, y = 400 } }), 500, 1e-6, "two points: their distance")
-end)
-
 -- An Enigma Black Hole on (10, 0), where the stub's four bots hold.
 local function blackHole(Spread)
 	Spread.OnCast({
@@ -1103,83 +742,24 @@ local function blackHole(Spread)
 	})
 end
 
-T.test(
-	"spread pass: formation=rows puts the ranged pos 5 450 behind, the cores and the melee pos 4 in front",
-	function()
-		local g = spreadGame()
-		g.Spread.Formation = "rows"
-		-- Juggernaut pos 1, Lina pos 2, Tidehunter pos 4 (melee: front), Rubick pos 5 (ranged: back).
-		local restore = setPositions(g, { 1, 2, 4, 5 })
-		g.hold()
-		g.Spread.Tick(g.bots[1])
-		restore()
-		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
-		T.eq(g.printed("[SHy-SPREAD]", "formation=rows"), 5, "the start line and four pack lines name it")
-		-- Three front (-350, 0, 350 across), one back: half a gap across (175) and 450 behind (the stub lane runs along x).
-		local offsets = {}
-		for i, unit in ipairs(g.bots) do
-			offsets[i] = g.Spread.DefendOffset(unit, T.stub.time)
-			T.ok(offsets[i] ~= nil, "bot " .. i .. " has a slot")
-			T.ok(offsets[i].x <= 1e-6, "never nearer the enemy, bot " .. i)
-		end
-		T.near(offsets[1].y, -350, 1e-6, "Juggernaut front left")
-		T.near(offsets[2].y, 0, 1e-6, "Lina front centre")
-		T.near(offsets[3].y, 350, 1e-6, "Tidehunter (melee) front right")
-		T.near(offsets[4].x, -450, 1e-6, "Rubick 450 behind")
-		T.near(offsets[4].y, 175, 1e-6, "Rubick between the front slots")
-		T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "row=front"), 3, "three front slot lines")
-		T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "row=back"), 1, "one back slot line")
-		-- A Black Hole on the group: the comparison fields.
-		blackHole(g.Spread)
-		T.eq(
-			g.printed(
-				"[SHy-SPREAD]",
-				"area-cast",
-				"caught=4",
-				"formation=rows",
-				"slotted=4",
-				"caughtSpread=83",
-				"near=4"
-			),
-			1,
-			"area-cast: four caught, all slotted, 83 apart on average (they had not walked yet)"
-		)
-	end
-)
-
-T.test("spread pass: formation=off gives no slots; the start line and the area-cast line say off", function()
-	local g = spreadGame()
-	g.Spread.Formation = "off"
-	g.Spread.FormationSource = "customize"
-	g.hold()
-	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "formation=off", "source=customize"), 1, "the start line")
-	for i, unit in ipairs(g.bots) do
-		T.eq(g.Spread.DefendOffset(unit, T.stub.time), nil, "no slot, bot " .. i)
-	end
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind="), 0, "no slot line")
-	-- The start line prints once.
-	T.stub.time = T.stub.time + 1
-	g.hold()
-	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "source="), 1, "the start line prints once")
-	blackHole(g.Spread)
-	T.eq(g.printed("[SHy-SPREAD]", "area-cast", "caught=4", "formation=off", "slotted=0", "near=4"), 1, "area-cast")
+T.test("mean spread: the mean distance over every pair of points (area-cast caughtSpread=)", function()
+	local R = rules()
+	T.near(R.MeanSpread({}), 0, 1e-6, "no points: 0")
+	T.near(R.MeanSpread({ { x = 0, y = 0 } }), 0, 1e-6, "one point: 0")
+	T.near(R.MeanSpread({ { x = 0, y = 0 }, { x = 300, y = 400 } }), 500, 1e-6, "two points: their distance")
 end)
 
-T.test("spread pass: unset Customize reads line (default); a set one is read at load", function()
+T.test("spread pass: an area cast on the group prints caught=, caughtSpread= and near=, no formation field", function()
 	local g = spreadGame()
-	T.eq(g.Spread.Formation, "line", "the shipped default")
 	g.hold()
 	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "formation=line", "source=default"), 1, "the start line")
-	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "row=line"), 4, "line slots say row=line")
-	T.stub.reset({ team = TEAM_RADIANT, time = 600 })
-	local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
-	local saved = CustomLoader.Spread_Formation
-	CustomLoader.Spread_Formation = "rows"
-	local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
-	CustomLoader.Spread_Formation = saved
-	T.eq(Spread.Formation, "rows", "read from Customize")
-	T.eq(Spread.FormationSource, "customize", "source=customize")
+	blackHole(g.Spread)
+	-- The four bots stand at y = -75, -25, 25 and 75: the mean of the six pair distances is 500 / 6 = 83.
+	T.eq(
+		g.printed("[SHy-SPREAD]", "area-cast", "spell=enigma_black_hole", "caught=4", "caughtSpread=83", "near=4"),
+		1,
+		"area-cast line"
+	)
+	T.eq(g.printed("[SHy-SPREAD]", "formation="), 0, "no formation start line or field (2026-12-24 decision)")
+	T.eq(g.printed("[SHy-SPREAD]", "slotted="), 0, "no slotted= field")
 end)

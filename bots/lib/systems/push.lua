@@ -1894,7 +1894,7 @@ function Push.PushThink(bot, lane)
 			then
 				bot:Action_AttackUnit(enemyCreeps[1], true)
 			else
-				-- #517: side by side across the lane with the other bots waiting out this Glyph (spread.lua).
+				-- #517: the hold-back follower's spot behind this Glyph wait, else as before (spread.lua).
 				local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
 				bot:Action_MoveToLocation(Spread.WaitGoal(bot, retreatLocation, lane, "glyph", 200))
 			end

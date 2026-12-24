@@ -2495,7 +2495,7 @@ end
 local STEP_DOWN = 1600
 local function StableOffset(bot)
 	local now = DotaTime()
-	-- #517: in a defend wait with other bots, the bot's slot across the lane (spread.lua) instead of a random offset.
+	-- #517: the hold-back follower's spot behind its defend wait group (spread.lua) instead of a random offset.
 	local spreadOffset = require(GetScriptDirectory() .. "/lib/systems/spread").DefendOffset(bot, now)
 	if spreadOffset ~= nil then
 		return spreadOffset
@@ -2530,7 +2530,7 @@ end
 
 local function DefendStep(bot, lane, step, why, order, target, info)
 	local now = DotaTime()
-	-- #517: a wait step keeps the bot in its wait group for the slots (spread.lua); any other step ends it.
+	-- #517: a wait step keeps the bot in its wait group for the hold-back (spread.lua); any other step ends it.
 	local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
 	Spread.NoteDefendStep(bot, lane, step, why, order, info.spotLoc, target)
 	local targetLoc = order == "attack" and target:GetLocation() or target

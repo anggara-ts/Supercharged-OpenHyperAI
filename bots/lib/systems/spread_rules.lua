@@ -1,15 +1,13 @@
--- Pure rules for standing apart while the team waits at one spot (#517). Plain values in, so
+-- Pure rules for the team's waits at one spot against big area spells (#517). Plain values in, so
 -- tests/test_spread_rules.lua checks them without the bot API; spread.lua feeds them once a second per team.
 --
 -- Maintainer, live game 5037a70: "bots are too packed when gathering and pushing together, vulnerable to area damage
--- like echo slam, blackhole, or reverse polarity", then "hopefully won't add too much complexity to drop fps". Game
--- 211 read `[SHy-PUSH] glyph-end ... spread=54` / 73 / 80 (the closest waiting ally at a Glyphed tower).
+-- like echo slam, blackhole, or reverse polarity", then "hopefully won't add too much complexity to drop fps".
+-- A formation (slots side by side across the lane, or two rows) was tried and dropped (maintainer 2026-12-24 on #518:
+-- "use your default answers"): over three games one area spell caught 0.86 of the nearby heroes with the line, 0.86
+-- with rows and 0.78 with no formation. Waiting bots stand where their mode puts them, as before #517.
 --
--- Three parts:
---   * Slots: the bots waiting at one spot stand side by side across the lane, GAP apart, centred on the spot. The
---     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given. That is the
---     "line" formation; "rows" (AssignRows) and "off" (no slots) are the others (Formation, a Customize switch). A
---     slot that is not walkable moves back along the lane or past the end of its row, clear of the others (PlaceSlots).
+-- Two parts:
 --   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
 --     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre (FollowerDist: no
 --     farther than its longest ally spell reaches, but always outside the radius: Reach). The follower is a ranged pos
@@ -23,14 +21,10 @@
 --   * The death tag: a listed area spell cast near a bot just before it died.
 local SpreadRules = {}
 
--- Between two neighbouring slots (units). Five bots stand -500, -250, 0, 250, 500 across the lane.
-SpreadRules.GAP = 250
 -- A wait a bot reported this long ago (seconds) still counts; a bot that stops calling drops out of its group.
 SpreadRules.WAIT_TTL = 1.5
 -- Waiting bots whose spots are this close (units) are one group (one Glyph wait, one tower hold).
 SpreadRules.GROUP_RADIUS = 800
--- The fewest waiting bots that get slots.
-SpreadRules.MIN_SLOTTED = 2
 -- Hold-back: from this game time (6:00, the ultimates' level 6), for a group of at least this many waiting bots
 -- (the follower leaves at least two), released after this many seconds with no threat, and not started again for
 -- REARM seconds after a release.
@@ -57,8 +51,6 @@ SpreadRules.DEATH_MARGIN = 150
 -- its game-data cooldown only, so the hold comes back early rather than late. A guess, unverified (Echo Slam's talent
 -- halves its cooldown; Overgrowth's Scepter takes 25s off, npc_dota_hero_treant.txt).
 SpreadRules.COOLDOWN_SHARE = 0.75
--- Wait kinds where only the hold-back follower gets a spot: Roshan's hitters stand where Roshan mode puts them.
-SpreadRules.FOLLOWER_ONLY = { roshan = true }
 -- The pack line: allies within these distances (units). 430 is Reverse Polarity's pull, 700 Echo Slam's range.
 SpreadRules.PACK_NEAR = 430
 SpreadRules.PACK_FAR = 700
@@ -124,41 +116,6 @@ function SpreadRules.Axis(nx, ny, fx, fy)
 	return dx / length, dy / length
 end
 
--- The formation switch: Customize.Spread_Formation (bots/customize/general.lua), read once at load (spread.lua).
--- Maintainer 2026-12-23 on #517: "track it first and let's run a few games with same lineup to compare between
--- formations". The area-cast line names the formation, so games of one lineup compare by it.
---   line: the slots side by side across the lane, GAP apart (Assign; the shipped behaviour);
---   rows: two rows (AssignRows);
---   off:  no slots: each bot stands where its mode puts it (the spot plus the old random offset). The hold-back stays.
-SpreadRules.FORMATIONS = { line = true, rows = true, off = true }
-SpreadRules.DEFAULT_FORMATION = "line"
--- Rows: neighbours in a row this far apart (units), and the back row this far behind the spot, toward our fountain.
-SpreadRules.ROWS_GAP = 350
-SpreadRules.ROWS_BACK = 450
-
--- The formation for a Customize value, and where it came from: "customize" for a known name (any case), else the
--- default ("line") with "default" (unset or an unknown name).
-function SpreadRules.Formation(value)
-	if type(value) == "string" then
-		local name = string.lower(value)
-		if SpreadRules.FORMATIONS[name] then
-			return name, "customize"
-		end
-	end
-	return SpreadRules.DEFAULT_FORMATION, "default"
-end
-
--- Rows: whether a bot stands in the front row: a core (pos 1-3, or no position known) or a melee hero. A ranged
--- support (pos 4 / 5) stands in the back row.
-function SpreadRules.FrontRow(pos, melee)
-	return pos == nil or pos < 4 or melee == true
-end
-
--- Slot k of n (1-based) -> its signed offset across the lane, centred: n = 5 gives -2, -1, 0, 1, 2 times gap.
-function SpreadRules.SlotLateral(k, n, gap)
-	return (k - (n + 1) / 2) * (gap or SpreadRules.GAP)
-end
-
 -- Groups the waits: list of { id =, kind =, lane =, sx =, sy = } (the spot each bot was given). Waits of one kind and
 -- lane whose spots are within radius of the group's first spot share a group. Input order is kept inside a group.
 -- Returns a list of groups, each { kind =, lane =, cx =, cy = (the mean spot), members = { wait, ... } }.
@@ -192,187 +149,6 @@ function SpreadRules.Groups(waits, radius)
 		group.cx, group.cy = sx / #group.members, sy / #group.members
 	end
 	return groups
-end
-
--- The slots of one group. members: list of { id =, x =, y = } (where each bot stands now); cx, cy: the group's centre;
--- ax, ay: the lane axis toward the enemy (unit). The bots are ranked by where they stand across the lane (ties by id),
--- so nobody walks across a neighbour to reach its slot. Returns map id -> { k =, n =, lateral =, dx =, dy = } (dx, dy:
--- the offset to add to the bot's own spot: across the lane only, nothing along the axis).
-function SpreadRules.Assign(members, cx, cy, ax, ay, gap)
-	local px, py = -ay, ax
-	local ranked = {}
-	for _, member in ipairs(members or {}) do
-		ranked[#ranked + 1] = { id = member.id, lat = (member.x - cx) * px + (member.y - cy) * py }
-	end
-	table.sort(ranked, function(a, b)
-		if a.lat ~= b.lat then
-			return a.lat < b.lat
-		end
-		return a.id < b.id
-	end)
-	local slots = {}
-	local n = #ranked
-	for k, entry in ipairs(ranked) do
-		local lateral = SpreadRules.SlotLateral(k, n, gap)
-		slots[entry.id] = { k = k, n = n, lateral = lateral, dx = px * lateral, dy = py * lateral }
-	end
-	return slots
-end
-
--- The rows formation of one group. members: list of { id =, x =, y =, front = (FrontRow) }; cx, cy, ax, ay as Assign.
--- The front row stands at the spot, side by side across the lane, gap (ROWS_GAP) apart and centred; the back row
--- stands back (ROWS_BACK) behind the spot along the lane axis, gap apart, between the front-row slots: centred, and
--- moved half a gap across when the two rows have an even difference in size (2 and 2, 3 and 1), where centring alone
--- would put each back slot right behind a front one. Each row is ranked across the lane as in Assign (k, n: within the
--- row). With one row empty, everybody stands in one line at the spot, gap apart (row "line"). No slot is nearer the
--- enemy than the spot. Returns map id -> { k =, n =, lateral =, back = (units behind the spot), row =, dx =, dy = }.
-function SpreadRules.AssignRows(members, cx, cy, ax, ay, gap, back)
-	gap = gap or SpreadRules.ROWS_GAP
-	back = back or SpreadRules.ROWS_BACK
-	local front, rear = {}, {}
-	for _, member in ipairs(members or {}) do
-		if member.front then
-			front[#front + 1] = member
-		else
-			rear[#rear + 1] = member
-		end
-	end
-	if #front == 0 or #rear == 0 then
-		local slots = SpreadRules.Assign(members, cx, cy, ax, ay, gap)
-		for _, slot in pairs(slots) do
-			slot.row, slot.back = "line", 0
-		end
-		return slots
-	end
-	local slots = SpreadRules.Assign(front, cx, cy, ax, ay, gap)
-	for _, slot in pairs(slots) do
-		slot.row, slot.back = "front", 0
-	end
-	local shift = (#front - #rear) % 2 == 0 and gap / 2 or 0
-	local px, py = -ay, ax
-	for id, slot in pairs(SpreadRules.Assign(rear, cx, cy, ax, ay, gap)) do
-		slot.lateral = slot.lateral + shift
-		slot.dx, slot.dy = px * slot.lateral - ax * back, py * slot.lateral - ay * back
-		slot.row, slot.back = "back", back
-		slots[id] = slot
-	end
-	return slots
-end
-
--- A slot whose spot is not walkable moves (PlaceSlots) to a spot at least this far (units) from every other slot of its
--- group. Game 242: the old fallback halved the slot across the lane onto its neighbour (t=1318 and t=2429 at the mid
--- rim: +-250 halved to +-125 next to the middle slot, `wait=settled gap=100-111`; t=1232 Puck 500 -> 250, Primal
--- Beast's slot) or put it on the spot (t=801: both bots of two on one point).
-SpreadRules.SLOT_CLEAR = 200
--- Where a slot that is not walkable goes, in order (lateral: share of its own lateral, or `edge`: one GAP past the
--- outermost slot of its row on its side (1) or the other side (-1); step: GAPs further back along the lane, toward our
--- fountain, never toward the enemy). The first that is walkable and SLOT_CLEAR from every slot placed is taken; with
--- none, the old fallback (shrink=centre, or spot for a back-row slot whose spot behind is not walkable either).
-SpreadRules.SLOT_MOVES = {
-	{ name = "step", lateral = 1, step = 1 },
-	{ name = "half-step", lateral = 0.5, step = 1 },
-	{ name = "half", lateral = 0.5, step = 0 },
-	{ name = "end", edge = 1, step = 0 },
-	{ name = "other-end", edge = -1, step = 0 },
-}
-
--- Moves the slots of one group whose spot is not walkable (see SLOT_MOVES). entries: list of { id =, sx =, sy = (the
--- bot's own spot), slot = (Assign / AssignRows: k =, lateral =, back = (nil: 0), row =, dx =, dy =) }; ax, ay: the
--- lane axis toward the enemy; passable(x, y): whether a point is walkable; fixed: points other slots keep clear of (the
--- hold-back follower's spot), or nil. Walkable slots stay (shrink=no); the others are placed in row and k order, so
--- the result depends on the slot layout, not on which bot holds which slot. Sets on each slot: shrink, and dx, dy,
--- lateral, back and baseLateral (the lateral before the move: spread.lua ranks the bot by it on the next pass, since a
--- moved slot can stand past a neighbour's) when it moved; clear = the distance to the nearest other slot of the group
--- or fixed point (-1: none).
--- Calls passable once per slot, and at most #SLOT_MOVES + 1 more times for a slot that is not walkable.
-function SpreadRules.PlaceSlots(entries, ax, ay, passable, fixed, gap, clear)
-	gap = gap or SpreadRules.GAP
-	clear = clear or SpreadRules.SLOT_CLEAR
-	local px, py = -ay, ax
-	local placed = {}
-	for _, point in ipairs(fixed or {}) do
-		placed[#placed + 1] = { x = point.x, y = point.y }
-	end
-	local blocked = {}
-	local edges = {}
-	for _, entry in ipairs(entries or {}) do
-		local slot = entry.slot
-		local row = slot.row or "line"
-		edges[row] = math.max(edges[row] or 0, math.abs(slot.lateral or 0))
-		local x, y = entry.sx + slot.dx, entry.sy + slot.dy
-		if passable(x, y) then
-			slot.shrink = "no"
-			placed[#placed + 1] = { x = x, y = y, id = entry.id }
-		else
-			blocked[#blocked + 1] = entry
-		end
-	end
-	table.sort(blocked, function(a, b)
-		local ab, bb = a.slot.back or 0, b.slot.back or 0
-		if ab ~= bb then
-			return ab < bb
-		end
-		if (a.slot.k or 0) ~= (b.slot.k or 0) then
-			return (a.slot.k or 0) < (b.slot.k or 0)
-		end
-		return a.id < b.id
-	end)
-	local clearSq = clear * clear
-	local function IsClear(x, y)
-		for _, point in ipairs(placed) do
-			if (point.x - x) * (point.x - x) + (point.y - y) * (point.y - y) < clearSq then
-				return false
-			end
-		end
-		return true
-	end
-	for _, entry in ipairs(blocked) do
-		local slot = entry.slot
-		local lateral, back = slot.lateral or 0, slot.back or 0
-		local side = lateral < 0 and -1 or 1
-		local edge = edges[slot.row or "line"] or 0
-		slot.baseLateral = lateral
-		local tried = {}
-		local moved = false
-		for _, move in ipairs(SpreadRules.SLOT_MOVES) do
-			local lat = move.edge ~= nil and side * move.edge * (edge + gap) or lateral * move.lateral
-			local behind = back + gap * move.step
-			-- The same point as the slot itself or as an earlier move is not tried again (lateral 0: half = the slot).
-			local key = math.floor(lat + 0.5) .. ":" .. math.floor(behind + 0.5)
-			if not tried[key] and not (lat == lateral and behind == back) then
-				tried[key] = true
-				local dx, dy = px * lat - ax * behind, py * lat - ay * behind
-				local x, y = entry.sx + dx, entry.sy + dy
-				if IsClear(x, y) and passable(x, y) then
-					slot.dx, slot.dy, slot.lateral, slot.back, slot.shrink = dx, dy, lat, behind, move.name
-					placed[#placed + 1] = { x = x, y = y, id = entry.id }
-					moved = true
-					break
-				end
-			end
-		end
-		if not moved then
-			if back > 0 and not passable(entry.sx - ax * back, entry.sy - ay * back) then
-				slot.dx, slot.dy, slot.lateral, slot.back, slot.shrink = 0, 0, 0, 0, "spot"
-			else
-				slot.dx, slot.dy, slot.lateral, slot.shrink = -ax * back, -ay * back, 0, "centre"
-			end
-			placed[#placed + 1] = { x = entry.sx + slot.dx, y = entry.sy + slot.dy, id = entry.id }
-		end
-	end
-	for _, entry in ipairs(entries or {}) do
-		local x, y = entry.sx + entry.slot.dx, entry.sy + entry.slot.dy
-		local best = nil
-		for _, point in ipairs(placed) do
-			if point.id ~= entry.id then
-				local d = Distance(point.x, point.y, x, y)
-				if best == nil or d < best then
-					best = d
-				end
-			end
-		end
-		entry.slot.clear = best or -1
-	end
 end
 
 -- The mean distance between the points of a list ({ x =, y = } each), over every pair; 0 with fewer than two.
@@ -606,8 +382,8 @@ function SpreadRules.CastNearDeath(casts, x, y, diedAt)
 end
 
 -- Whether a defend step (defend.lua DefendStep: step, why, order) is a wait at one spot whose walk also aims at the
--- spot plus the offset, so a slot never sends the bot back and forth between a walk and a hold: the lane hold and its
--- walk, the outnumbered step back, the group-up hold and its direct walk, the high-ground rim spot, and #303's
+-- spot plus the offset, so the hold-back spot never sends the bot back and forth between a walk and a hold: the lane
+-- hold and its walk, the outnumbered step back, the group-up hold and its direct walk, the high-ground rim spot, and #303's
 -- lane-hold / lane-fog moves (their hold spot adds StableOffset). Not a fight, a creep hit, the walk to heroes at the
 -- building, a group-up walk around enemies (GroupUpWalk's route point, or the bot's own spot), the Ancient or the
 -- hg-wait / hg-back steps (their walk goes to the spot itself).
