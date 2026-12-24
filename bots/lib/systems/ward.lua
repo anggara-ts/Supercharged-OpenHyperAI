@@ -767,6 +767,8 @@ local function LaneSpots()
 	end
 	return out
 end
+-- The lane spots as the observer list reads them (tests/test_ward_rules.lua runs the high-ground path through it).
+Ward.LaneSpots = LaneSpots
 -- Walk into enemy jungle only behind our wave or with teammates, never into a visible bigger group.
 local function EnemySideCovered(bot, loc)
 	if bot == nil or loc == nil then

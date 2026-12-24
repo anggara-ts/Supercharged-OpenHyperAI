@@ -249,3 +249,62 @@ T.test("ward: high-ground pick takes the highest point, the nearest ring on a ti
 	pick = Ward.PickHighGround({ x = RIVER_SPOT.x, y = RIVER_SPOT.y, level = 2 }, up, 5, 2, FRONT)
 	T.near(pick.x, 1569, 1e-6, "counting up: level 3 is the high one")
 end)
+
+-- The game path of the high-ground move (LaneSpots -> LaneHighGround), with a two-level map: the lane point 900 ahead
+-- on the bot lane stands in a river 350 wide (level 4), lane ground (3) around it, the fountain platform 1.
+T.test("ward: a lane spot in the river is set on the lane ground 400 out, and logged (live 2026-12-24)", function()
+	T.stub.reset({ hero = "npc_dota_hero_wisp", time = 900 })
+	local Ward = require(GetScriptDirectory() .. "/lib/systems/ward")
+	local laneY = { [LANE_TOP] = 3000, [LANE_MID] = 0, [LANE_BOT] = -3000 }
+	-- Our wave at x = 0; a lane point `offset` ahead of it at x = offset.
+	GetLaneFrontLocation = function(_, lane, offset)
+		return Vector(offset or 0, laneY[lane], 0)
+	end
+	GetHeightLevel = function(loc)
+		local function near(x, y, r)
+			return (loc.x - x) ^ 2 + (loc.y - y) ^ 2 < r * r
+		end
+		if near(-6619, -6336, 500) or near(-7000, -6500, 500) then
+			return 1
+		end
+		if near(0, 0, 1) or near(900, -3000, 350) then
+			return 4
+		end
+		return 3
+	end
+	local spots = Ward.LaneSpots()
+	local bot = nil
+	for _, spot in ipairs(spots) do
+		if spot.lane == "bot" then
+			bot = spot
+		end
+	end
+	T.ok(bot ~= nil, "a bot lane spot")
+	T.near(bot.location.x, 1300, 1e-6, "400 east, the first lane-ground point ahead of the wave")
+	T.near(bot.location.y, -3000, 1e-6, "on the lane")
+	T.near(bot.laneAt.x, 900, 1e-6, "the lane point is kept for the 900 move rule")
+	local scale, moved, kept = false, false, false
+	for _, line in ipairs(T.stub.printed) do
+		if line == "[SHy-WARD] t=900 wisp height-scale fountain=1 river=4 counts=down" then
+			scale = true
+		end
+		if string.find(line, "lane-spot lane=bot at=1300,-3000 ahead=900 ", 1, true) then
+			moved = string.find(line, "height=3 moved=400 high=moved from=900,-3000 oldHeight=4", 1, true) ~= nil
+		end
+		if string.find(line, "lane-spot lane=mid at=900,0 ", 1, true) then
+			kept = string.find(line, "height=3 moved=0 high=none", 1, true) ~= nil
+		end
+	end
+	T.ok(scale, "height-scale line")
+	T.ok(moved, "bot lane-spot line names the move")
+	T.ok(kept, "mid lane point on lane ground stays")
+	-- The next pick a few seconds later finds the same lane point: the spot (and its marks) stays.
+	T.stub.time = 905
+	local again = nil
+	for _, spot in ipairs(Ward.LaneSpots()) do
+		if spot.lane == "bot" then
+			again = spot
+		end
+	end
+	T.ok(again == bot, "same spot table")
+end)
