@@ -121,3 +121,37 @@ T.test("finish hold: who walks in on the tower (PushRules.FinishWalkInSecs)", fu
 	n, secs = R.FinishWalkInCount({})
 	T.eq(pair(n, secs), "0/nil", "none")
 end)
+
+T.test("finish hold: an ally in her reach whose first hit is pending walks in with 0s (game 244 t=1230)", function()
+	local R = rules()
+	-- Death Prophet at Radiant's mid T1 (423 HP): her own hold reached it at t=1230 (`reach=0.0 hitting=0`), standing.
+	local a = { alive = true, retreating = false, gap = -40, speed = 300, vx = 0, vy = 0, tx = 600, ty = 0 }
+	T.eq(R.FinishWalkInSecs(a), nil, "no hold of hers on the tower: not on her way, as before")
+	a.inReachFor = 0
+	T.eq(R.FinishWalkInSecs(a), 0, "her hold just reached it: walking in with 0s")
+	a.inReachFor = R.FINISH_PENDING_SECONDS
+	T.eq(R.FinishWalkInSecs(a), 0, "2s in her reach: still pending")
+	a.inReachFor = R.FINISH_PENDING_SECONDS + 0.5
+	T.eq(R.FinishWalkInSecs(a), nil, "longer there and not hitting: not on her way")
+	a.inReachFor, a.otherTarget = 0.5, true
+	T.eq(R.FinishWalkInSecs(a), nil, "attacking something else")
+	a.otherTarget, a.retreating = false, true
+	T.eq(R.FinishWalkInSecs(a), nil, "retreating")
+	a.retreating, a.alive = false, false
+	T.eq(R.FinishWalkInSecs(a), nil, "dead")
+	a.alive = true
+	-- Earthshaker at t=1230: `finish-hold-skip why=tank-alone held=2 allies=3 hitting=0 walkIn=1` (Shadow Demon
+	-- walking in from 799). With Death Prophet counted, two walk in.
+	local n, secs = R.FinishWalkInCount({ 1.2, R.FinishWalkInSecs(a) })
+	T.eq(pair(n, secs), "2/1.2", "Death Prophet counted: two walk in, the second at 1.2s")
+	-- Health about 1000 at 0.93, the tower's 430 in 5s on him.
+	local s = { towerAlive = true, allies = 3, enemiesNear = 0, damage5s = 1492, towerHp = 423, hp = 0.93, age = 2 }
+	s.tanking, s.real5s, s.hitting, s.selfHitting = true, 0, 0, false
+	s.health, s.towerDamage5s, s.reachAge = 1000, 430, false
+	s.alliesWalkingIn, s.walkInSecs = n, secs
+	T.eq(pair(R.FinishHold(s)), "true/ok", "kept for the two walking in")
+	T.eq(R.FinishKeepWhy(s, "ok"), "allies-coming", "the finish-hold-keep line")
+	-- Radiant's Glyph went up in the same second (Death Prophet's drop: glyphLeft=6.7): still a drop.
+	s.glyphed = true
+	T.eq(select(2, R.FinishHold(s)), "tank-alone", "glyphed: dropped, as in the game")
+end)

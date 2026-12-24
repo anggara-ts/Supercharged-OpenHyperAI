@@ -12309,9 +12309,10 @@ end
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|stalled|out|timeout phase=start|walk: the walk-out is not
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|finish|stalled|out|timeout phase=start|walk: the walk-out is not
 -- started (start) or ends (walk), so the items, Last Stand and the hero's spells run on this think
--- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); stalled: three
+-- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); finish: its
+-- finish hold on a low tower keeps it hitting (Usage.DeflectFinishYield); stalled: three
 -- stalled seconds; out / timeout: it got past the exit distance, or its time ran out. Once per walk-out: the hold is
 -- gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
@@ -12361,6 +12362,12 @@ function Usage.WalkAfterDeflect(force)
 	-- Bloodseeker on Warlock under the Dire top T2; Usage.DeflectKillSkip). The post-switch creep wait moves nothing.
 	if not walk.waiting and Usage.DeflectKillSkip(tower, true) then
 		Usage.EndDeflectWalk("kill", "walk", dist)
+		return false
+	end
+	-- A back-off walk-out (no creep to click: walk.from) ends for this bot's finish hold on the tower
+	-- (Usage.DeflectFinishYield, #87 game 244 fix), and its mode hold with it.
+	if walk.from ~= nil and not walk.waiting and Usage.DeflectFinishYield(tower, walk.from, "walk") then
+		Usage.EndDeflectWalk("finish", "walk", dist)
 		return false
 	end
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
@@ -13036,6 +13043,16 @@ function Usage.DeflectKillSkip(tower, walking)
 	end
 	return true
 end
+-- A back-off walk-out (no creep to click) yields to this bot's finish hold on the tower: under 25% HP, two or more of
+-- our other heroes at it, and the bot outlives its shots until it falls (push.lua Push.FinishDeflectYieldNow, which
+-- prints [SHy-PUSH] deflect-yield; #87 game 244 fix, the maintainer's default of 2026-12-24). True: no walk-out.
+function Usage.DeflectFinishYield(tower, from, phase)
+	local hold = bot._finishHold
+	if hold == nil or hold.tower ~= tower then
+		return false
+	end
+	return require(GetScriptDirectory() .. "/lib/systems/push").FinishDeflectYieldNow(bot, tower, from, phase)
+end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
 function GlyphLeave.Remaining(tower)
@@ -13460,6 +13477,11 @@ function Usage.BackOffTower(tower, why)
 	if yieldWhy ~= nil then
 		return yieldWhy
 	end
+	-- A finish hold on this low tower with allies there: no walk-out, the push keeps hitting it (walk=finish on the
+	-- skip line; Usage.DeflectFinishYield, #87 game 244 fix).
+	if Usage.DeflectFinishYield(tower, why, "start") then
+		return "finish"
+	end
 	local now = DotaTime()
 	-- A walk-out on this tower just ended stalled (LaneTowerRules.DeflectWalkGiveUp): the mode acts for
 	-- DEFLECT_STALL_REST before the next one (logged walk=stalled on the skip line).
@@ -13497,7 +13519,7 @@ end
 -- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
 -- At most one line per 3s per bot. A back-off (why=siege-only|no-creep, Usage.BackOffTower) has its own 3s stamp, so a
 -- repeat/failed line does not hide it, and ends in walk=walk (the walk-out started) or the reason it did not
--- (retreat, channel, low-hp, none).
+-- (retreat, channel, low-hp, finish, none).
 function Usage.LogDeflectSkip(tower, why, creeps, walkWhy)
 	local now = DotaTime()
 	local stampKey = walkWhy ~= nil and "_deaggroBackOffLogAt" or "_deaggroSkipLogAt"

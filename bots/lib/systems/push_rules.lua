@@ -1630,7 +1630,9 @@ function PushRules.FinishHold(s)
 		local alone = PushRules.FinishTankAlone(s)
 		if alone == "drop" then
 			return false, "tank-alone"
-		elseif alone == nil then
+		elseif alone == nil and not s.deflectYield then
+			-- Not while the deflect walk-out yields to this hold (s.deflectYield: PushRules.FinishDeflectYield, #87
+			-- game 244 fix): the tower's shots would only move to the next of ours that hits it.
 			return false, "tanking"
 		end
 	end
@@ -1694,12 +1696,25 @@ end
 -- FINISH_WALK_IN_SECONDS: the no-real-hits grace (2s) plus about one attack, about 900 past its reach at 300 move
 -- speed. a: alive, retreating, gap (its distance to the tower minus its attack reach), speed (its move speed), vx, vy
 -- (its velocity), tx, ty (the tower's position minus its own). Returns its seconds to its reach, or nil. Choices.
+-- An ally already inside its reach whose first hit is pending walks in with 0s (#87 game 244 fix, t=1230: Earthshaker
+-- dropped `finish-hold-skip why=tank-alone allies=3 hitting=0 walkIn=1` while Death Prophet, holding her own finish on
+-- that tower, had just reached it, `reach=0.0 hitting=0`): a.inReachFor, the seconds since her own finish hold on this
+-- tower first had her within her reach (nil: she holds none there), at most FINISH_PENDING_SECONDS (the no-real-hits
+-- grace a hold gives its own first hits), and no other attack target (a.otherTarget). One there longer and not hitting
+-- is not on its way.
 PushRules.FINISH_WALK_IN_SECONDS = 3
 PushRules.FINISH_HEADING_SPEED = 150
 PushRules.FINISH_HEADING_COS = 0.8
+PushRules.FINISH_PENDING_SECONDS = PushRules.FINISH_REAL_HITS_GRACE
 function PushRules.FinishWalkInSecs(a)
-	if not a.alive or a.retreating or (a.gap or 0) <= 0 then
+	if not a.alive or a.retreating then
 		return nil
+	end
+	if (a.gap or 0) <= 0 then
+		if a.otherTarget or a.inReachFor == nil or a.inReachFor > PushRules.FINISH_PENDING_SECONDS then
+			return nil
+		end
+		return 0
 	end
 	local vx, vy, tx, ty = a.vx or 0, a.vy or 0, a.tx or 0, a.ty or 0
 	local moving = math.sqrt(vx * vx + vy * vy)
@@ -1723,16 +1738,67 @@ function PushRules.FinishWalkInCount(secsList)
 	return #secsList, secsList[PushRules.FINISH_WALK_IN_ALLIES]
 end
 -- Why a kept hold passed a drop of the old rules (#87 item 149), for the caller's [SHy-PUSH] finish-hold-keep line:
--- "allies-coming" (PushRules.FinishTankAlone kept a lone tank) or "walk-in" (the no-real-hits grace waits for the
--- attack reach, PushRules.FinishGraceAge); nil. why: PushRules.FinishHold's second value of the kept hold.
+-- "allies-coming" (PushRules.FinishTankAlone kept a lone tank), "tank-yield" (the tanking drop waited for the deflect
+-- yield, PushRules.FinishDeflectYield) or "walk-in" (the no-real-hits grace waits for the attack reach,
+-- PushRules.FinishGraceAge); nil. why: PushRules.FinishHold's second value of the kept hold.
 function PushRules.FinishKeepWhy(s, why)
-	if s.tanking and not PushRules.FinishKillsSoon(s) and PushRules.FinishTankAlone(s) == "kept" then
-		return "allies-coming"
+	if s.tanking and not PushRules.FinishKillsSoon(s) then
+		local alone = PushRules.FinishTankAlone(s)
+		if alone == "kept" then
+			return "allies-coming"
+		end
+		if alone == nil and s.deflectYield then
+			return "tank-yield"
+		end
 	end
 	if why == "ok" and select(3, PushRules.FinishNoRealHits(s)) then
 		return "walk-in"
 	end
 	return nil
+end
+-- The tower-deflect walk-out yields to a finish hold (#87 game 244 fix; maintainer 2026-12-24, "for open decisions,
+-- let's use your and fable defaults": the walk-out yields to a finish hold on an enemy tower under 25% HP when 2+
+-- allies are within about 1200). Game 242 t=791-800, Radiant's mid T1 at 393 HP (22%) and no creep: Death Prophet,
+-- Keeper, Earthshaker, Shadow Demon and Death Prophet again took its shots one at a time, each walked out to 1118
+-- (`tower-deflect-walk ... exit=1118 from=no-creep`) and lost its hold; the tower stood until t=836. Game 244 t=1228:
+-- Earthshaker's walk-out, ended by the quick finish (`finish-over=deflect-walk`), started again a second later.
+-- While this bot holds a finish on the tower (s.holding), the tower has no Glyph and is under FINISH_REAL_HP of its HP
+-- (the low-in-reach arm's 25%), FINISH_YIELD_ALLIES or more of our other heroes are at it (s.allies: Push.TowerHitters
+-- within 1200, this bot left out), and the tower's damage on this bot until it falls leaves it FINISH_TANK_KEEP_HP of
+-- its HP (as the tank-alone keep reads it; the time: the tower's HP over our 5s estimate, capped by the measured loss
+-- once that is above 0, which it is not before our first hits): the no-creep walk-out does not start (a running one
+-- ends), and the hold's tanking drop waits (PushRules.FinishHold). The hold's other drops (low-hp, outdamaged,
+-- stronger, tank-alone) still end it, and the walk-out with it. s: holding, glyphed, towerHp, towerHpRatio, allies,
+-- health, hp, towerDamage5s, damage5s, real5s. Returns yield, why: "finish", or no-hold | glyph | hp | allies |
+-- no-health | dies. Choices.
+PushRules.FINISH_YIELD_ALLIES = 2
+function PushRules.FinishDeflectYield(s)
+	if not s.holding then
+		return false, "no-hold"
+	end
+	if s.glyphed then
+		return false, "glyph"
+	end
+	if (s.towerHpRatio or 1) >= PushRules.FINISH_REAL_HP or (s.towerHp or 0) <= 0 then
+		return false, "hp"
+	end
+	if (s.allies or 0) < PushRules.FINISH_YIELD_ALLIES then
+		return false, "allies"
+	end
+	local hp = s.hp or 0
+	if hp <= 0 or s.health == nil then
+		return false, "no-health"
+	end
+	local rate = s.damage5s or 0
+	if s.real5s ~= nil and s.real5s > 0 then
+		rate = math.min(rate, s.real5s)
+	end
+	local secs = s.towerHp / math.max(1, rate / 5)
+	local after = s.health - (s.towerDamage5s or 0) / 5 * secs
+	if after < PushRules.FINISH_TANK_KEEP_HP * s.health / hp then
+		return false, "dies"
+	end
+	return true, "finish"
 end
 
 -- Seconds a bot may not start a new finish on the same tower after its hold dropped with this why (#12, game 101
