@@ -458,3 +458,58 @@ T.test("pit items: nothing next to a live Roshan, and a Cheese or Shard loop giv
 	T.eq(R.LoopGiveUp(R.DROP_TRIES), true, "two drops that did not get it")
 	T.eq(R.LostFetchBlock({ alive = true, hp = 0.8, roshan = "near" }), "roshan", "a remembered pit item waits")
 end)
+
+T.test("pit items: the pick-up after a room drop holds above attack and push, never above retreat", function()
+	-- Game 244, t=3146: Bloodseeker put his Wraith Band down at dist=0 for the Refresher Shard and was 1,400 away in
+	-- Valve's attack mode (1.35) within 6 s; the Shard lay in the pit for 129 s.
+	local R = rules()
+	local function hold(extra)
+		local o = { since = 0.5, near = true, hp = 0.55, top = 0, normal = 0.97, base = 1.02 }
+		for key, value in pairs(extra or {}) do
+			o[key] = value
+		end
+		return R.PickupHold(o)
+	end
+	T.near(hold(), 1.02, 1e-9, "no other mode seen: team roam's own 1.02, above attack's usual 0.95")
+	T.near(hold({ top = 1.35 }), 1.40, 1e-9, "above the attack desire seen (game 244: 1.35)")
+	T.near(hold({ top = 0.78 }), 1.02, 1e-9, "a strength push at 0.78: the base is enough")
+	local desire, why = hold({ since = 3.5 })
+	T.eq(desire, nil, "a few seconds only")
+	T.eq(why, "timeout", "timeout")
+	desire, why = hold({ near = false })
+	T.eq(why, "done", "nothing left to pick up near")
+	desire, why = hold({ roshan = "near" })
+	T.eq(why, "roshan", "never next to a live Roshan")
+	desire, why = hold({ hp = 0.2 })
+	T.eq(why, "hp", "not under LEAVE_HP")
+	desire, why = hold({ retreating = true })
+	T.eq(why, "retreat", "retreat is the active mode")
+	desire, why = hold({ retreatDesire = 1.10, top = 1.35 })
+	T.eq(why, "retreat", "a strong retreat (over-evasive 1.10)")
+	desire, why = hold({ retreatDesire = 0.98, top = 0 })
+	T.eq(why, "retreat", "a hard retreat that beats the bot's own 0.97 and no attack: retreat wins as before")
+	T.near(hold({ retreatDesire = 0.98, top = 1.35 }), 1.40, 1e-9, "attack beat that retreat anyway: the hold")
+	T.near(hold({ retreatDesire = 0.5 }), 1.02, 1e-9, "a weak retreat")
+end)
+
+T.test("pit items: a full bag with no ally to take a Cheese or Shard makes room itself", function()
+	-- Game 244, t=3200: Techies passed the Refresher Shard (`room pass ... why=bag-full`), nobody took it for 75 s.
+	local R = rules()
+	local spare = { name = "item_clarity", cost = 50 }
+	T.eq(R.SelfRoom({ takerDist = 900, spare = spare }), false, "an ally within walking range takes it")
+	T.eq(select(2, R.SelfRoom({ takerDist = 900, spare = spare })), "taker", "why=taker")
+	T.eq(R.SelfRoom({ takerDist = 6000, spare = spare }), true, "the one that would is too far to ever walk")
+	T.eq(select(2, R.SelfRoom({ takerDist = 6000, spare = spare })), "taker-far", "why=taker-far")
+	T.eq(R.SelfRoom({ spare = spare }), true, "nobody can take it")
+	T.eq(select(2, R.SelfRoom({ spare = spare })), "no-taker", "why=no-taker")
+	T.eq(R.SelfRoom({}), false, "nothing to leave")
+	T.eq(select(2, R.SelfRoom({})), "no-spare", "why=no-spare")
+	local stick = { name = "item_magic_stick", cost = 200 }
+	local band = { name = "item_wraith_band", cost = 505 }
+	T.eq(R.SelfRoomSpare({ band, stick }), stick, "the cheapest")
+	T.eq(R.SelfRoomSpare({ { name = "item_point_booster", cost = 1200 } }), nil, "not worth more than the Shard (1000)")
+	T.eq(R.SelfRoomSpare({ { name = "item_quarterstaff", cost = 1000 } }), nil, "nor as much")
+	T.eq(R.SelfRoomSpare({ { name = "item_trusty_shovel", cost = 0 } }), nil, "never an item of unknown value")
+	T.eq(R.SelfRoomSpare({ { name = "item_gem", cost = 900, keep = true }, band }), band, "never a keep item")
+	T.eq(R.SelfRoomSpare({}), nil, "an empty backpack")
+end)

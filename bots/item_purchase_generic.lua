@@ -1528,6 +1528,9 @@ function ItemPurchaseThink()
 			and drop.item:GetName() ~= "item_ward_sentry"
 			and drop.item:GetName() ~= "item_ward_dispenser"
 			and Item.RoshanClaimKind(drop.item:GetName()) == nil
+			-- Not with all nine slots full: the engine refuses the pick-up (the backpack item a full bag leaves for a
+			-- Cheese / Shard lies at its feet, #15 game 244; Item.RoshanLostTarget fetches it once a slot is free).
+			and Item.RoshanHasRoom(bot)
 			-- Not next to a live Roshan: an item a bot put down in the pit is walked to here too once the Roshan item
 			-- code lets it go (live game 2026-12-24, t=3837-3847: Techies died in the pit by his own Wand).
 			and not Item.RoshanDangerAt(bot, drop.location)

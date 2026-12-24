@@ -509,4 +509,85 @@ function RoshanDropRules.LoopGiveUp(tries)
 	return (tries or 0) >= RoshanDropRules.DROP_TRIES
 end
 
+-- How far a bot walks to a Banner, Cheese or Refresher Shard it claims (Item's RoshanDropRange; the Aegis: KEEP).
+RoshanDropRules.WALK_RANGE = 4500
+
+-- The pick-up after a room drop for a Cheese or Shard holds the bot above push and attack (game 244, t=3146:
+-- Bloodseeker put his Wraith Band down at dist=0 for the Refresher Shard, was 1,400 away in attack mode within 6 s
+-- (`[SHy-DEATH] ... mode=attack/1.35`), and the Shard lay in the pit for 129 s). Valve's attack mode bid up to 1.35
+-- there (1.60 in recent logs), above team roam's 1.02, and that mode can't be held from Lua. So the hold bids
+-- HOLD_ABOVE over the highest attack or push desire seen as the active mode during the hold (top), at least base.
+-- It never takes a win from retreat: no hold while retreat is the active mode, while retreat bids base or more (a
+-- strong retreat: over-evasive 1.10, 1.25), or while retreat bids more than both top and the bot's own desire
+-- without the hold (normal), i.e. retreat would have won anyway. Bounded: HOLD_SECONDS after the last room drop,
+-- only while the Roshan item or the bot's own put-down item lies within DROP_RANGE, not under LEAVE_HP, not with a
+-- live Roshan at it. HOLD_SECONDS and HOLD_ABOVE are judgement values, not game data.
+-- o: { since (s since the last room drop), near (an item to pick up within DROP_RANGE), roshan (RoshanDanger why or
+-- nil), hp (0-1), retreating (the active mode is retreat), retreatDesire (retreat's last desire, nil: not read),
+-- top (highest attack / push desire seen this hold, 0: none), normal (the desire without the hold), base }.
+-- Returns desire, nil or nil, why ("timeout" | "done" | "roshan" | "hp" | "retreat").
+RoshanDropRules.HOLD_SECONDS = 3
+RoshanDropRules.HOLD_ABOVE = 0.05
+function RoshanDropRules.PickupHold(o)
+	o = o or {}
+	if (o.since or math.huge) > RoshanDropRules.HOLD_SECONDS then
+		return nil, "timeout"
+	end
+	if not o.near then
+		return nil, "done"
+	end
+	if o.roshan ~= nil then
+		return nil, "roshan"
+	end
+	if (o.hp or 0) < RoshanDropRules.LEAVE_HP then
+		return nil, "hp"
+	end
+	local base = o.base or 1.02
+	local top = o.top or 0
+	local retreat = o.retreatDesire or 0
+	if o.retreating or retreat >= base or retreat > math.max(top, o.normal or 0) then
+		return nil, "retreat"
+	end
+	return math.max(base, top + RoshanDropRules.HOLD_ABOVE), nil
+end
+
+-- A bot with all nine slots full near a Cheese or Shard passes it on (`room pass`). Game 244, t=3200: Techies passed
+-- the Refresher Shard and no ally took it (Bloodseeker, Puck and Wisp were dead or far); he took it himself at
+-- t=3275, once a slot had come free. When no ally takes it (none can, or the one that would is beyond WALK_RANGE and
+-- never walks to it), the passer makes room itself: it leaves its cheapest backpack item worth less than the
+-- Roshan item on the ground (remembered, fetched once a slot is free, like any item put down at the pit), then makes
+-- room as usual. SELF_ROOM_MAX_COST: the ItemCost of item_cheese and item_refresher_shard (1000 each, 7.42
+-- scripts/npc/items.txt). An item of unknown value (cost 0, e.g. a neutral item) is never left.
+-- o: { takerDist (the ally that would take it: its distance; nil: none), spare (a spare to leave, see SelfRoomSpare) }.
+-- Returns self (bool), why ("taker" | "no-spare" | "no-taker" | "taker-far").
+RoshanDropRules.SELF_ROOM_MAX_COST = 1000
+function RoshanDropRules.SelfRoom(o)
+	o = o or {}
+	if o.takerDist ~= nil and o.takerDist <= RoshanDropRules.WALK_RANGE then
+		return false, "taker"
+	end
+	if o.spare == nil then
+		return false, "no-spare"
+	end
+	return true, o.takerDist == nil and "no-taker" or "taker-far"
+end
+-- The backpack item a full bag leaves for a Cheese or Shard (SelfRoom), or nil: the cheapest one that can be dropped,
+-- is not a keep item and costs more than 0 and less than SELF_ROOM_MAX_COST.
+-- spares: { { name, cost, keep (keep item, undroppable or put aside for the Aegis) }, ... }.
+function RoshanDropRules.SelfRoomSpare(spares)
+	local best = nil
+	for _, spare in ipairs(spares or {}) do
+		local cost = spare.cost or 0
+		if
+			not spare.keep
+			and cost > 0
+			and cost < RoshanDropRules.SELF_ROOM_MAX_COST
+			and (best == nil or cost < (best.cost or 0))
+		then
+			best = spare
+		end
+	end
+	return best
+end
+
 return RoshanDropRules

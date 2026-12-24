@@ -909,3 +909,163 @@ T.test("roshan drop: the Cheese and the Refresher Shard are not sold for room", 
 	end
 	T.ok(Item.IsNotSellItem("item_cheese") and Item.IsNotSellItem("item_refresher_shard"), "both are keep items")
 end)
+
+T.test("roshan drop: after a room drop for a Shard the pick-up holds above attack, under a strong retreat", function()
+	-- Game 244, t=3146: Bloodseeker put his Wraith Band down at dist=0 for the Refresher Shard and was 1,400 away in
+	-- Valve's attack mode (`mode=attack/1.35`) within 6 s; the Shard lay in the pit for 129 s.
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_refresher_shard")
+	local at = unit:GetLocation()
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(at.x + 800, at.y, at.z)
+	Stub.time = 3146
+	T.ok(Item.TryPickupRoshanDrop(unit), "makes room")
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the cheapest main item")
+	world.land()
+	T.near(Item.RoshanDropDesire(unit), 1.02, 1e-9, "an enemy hero near: 0.97 before, the hold's 1.02 now")
+	unit.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	unit.GetActiveModeDesire = function()
+		return 1.35
+	end
+	Stub.time = 3146.2
+	T.near(Item.RoshanDropDesire(unit), 1.40, 1e-9, "Valve's attack mode took over at 1.35: the hold bids above it")
+	T.eq(world.printed("room hold refresher_shard desire=1.40 over=attack:1.35 normal=0.97"), 1, "logged")
+	-- team roam is the active mode now: its own desire is not read as another mode's
+	unit.GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	unit.GetActiveModeDesire = function()
+		return 1.40
+	end
+	Stub.time = 3146.4
+	T.near(Item.RoshanDropDesire(unit), 1.40, 1e-9, "kept, not raised")
+	T.ok(Item.TryPickupRoshanDrop(unit), "takes the Shard")
+	T.eq(world.orders[#world.orders], "pick item_refresher_shard", "into the freed slot")
+	world.land()
+	Stub.time = 3146.6
+	T.near(Item.RoshanDropDesire(unit), 1.40, 1e-9, "still held for the Wand on the ground")
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_magic_wand", "the Wand back")
+	world.land()
+	Stub.time = 3147.5
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.printed("room picked%-up magic_wand why=gone"), 1, "back in the bag")
+	T.eq(Item.RoshanDropDesire(unit), 0, "nothing left to hold for")
+	T.eq(world.printed("room hold%-end refresher_shard why=done took=yes"), 1, "the end line")
+end)
+
+T.test("roshan drop: the pick-up hold gives way to a strong retreat and ends after a few seconds", function()
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_cheese")
+	local at = unit:GetLocation()
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(at.x + 800, at.y, at.z)
+	Stub.time = 3000
+	Item.TryPickupRoshanDrop(unit)
+	world.land()
+	T.near(Item.RoshanDropDesire(unit), 1.02, 1e-9, "held")
+	unit._retreatFinalDesire = { d = 1.10, t = Stub.time }
+	T.near(Item.RoshanDropDesire(unit), 0.97, 1e-9, "retreat at 1.10 wins as before")
+	T.eq(world.printed("room hold%-end cheese why=retreat"), 1, "the end line")
+	unit._retreatFinalDesire = nil
+	Stub.time = 3003.5
+	T.near(Item.RoshanDropDesire(unit), 0.97, 1e-9, "3 s after the drop: no hold")
+end)
+
+T.test("roshan drop: a backpack item the engine moves into the freed slot goes down at once for a Cheese", function()
+	-- Game 244, Techies t=3268-3275: dropped, drop-again why=refilled, dropped, taken: a 3 s wait before each step.
+	local unit, Item, world = scene(FULL_MAIN, { "item_clarity" })
+	world.putOnGround("item_cheese")
+	Stub.time = 3268
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the first drop")
+	Stub.time = 3268.2
+	T.ok(Item.TryPickupRoshanDrop(unit), "busy")
+	T.eq(#world.orders, 1, "the drop not seen landing yet: no second order")
+	world.land()
+	-- the engine moves the backpack Clarity into the freed slot 1
+	world.bag[1], world.bag[6] = world.bag[6], nil
+	Stub.time = 3268.4
+	T.ok(Item.TryPickupRoshanDrop(unit), "busy")
+	T.eq(world.orders[#world.orders], "drop item_clarity", "the refill goes down at once")
+	T.eq(world.printed("room drop%-again clarity slot=1 why=refilled first=magic_wand item=cheese"), 1, "logged")
+	world.land()
+	Stub.time = 3268.6
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_cheese", "then the Cheese")
+end)
+
+T.test("roshan drop: a full bag names who takes the Shard, and makes room itself when nobody does", function()
+	-- Game 244, t=3200: Techies `room pass refresher_shard why=bag-full dist=3939`; nobody took it for 75 s.
+	local _, Item, team, loc, printed, short = claimScene({ 0, 0, 0, 0, 0 })
+	_G.GetItemCost = function(name)
+		return name == "item_clarity" and 50 or 2000
+	end
+	local function item(name)
+		return {
+			GetName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local passer = team[1]
+	for bagSlot = 0, 8 do
+		passer._items[bagSlot] = item(bagSlot == 7 and "item_clarity" or "item_branches")
+	end
+	_G.GetDroppedItemList = function()
+		return { { item = item("item_refresher_shard"), location = loc } }
+	end
+	for slot = 3, 5 do
+		team[slot]._alive = false
+	end
+	Stub.time = 3200
+	T.ok(not Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "an ally with room near takes it")
+	T.eq(
+		printed(
+			"room pass refresher_shard why=bag%-full dist=0 taker="
+				.. short(2)
+				.. " takerDist=%d+ self=no spare=clarity"
+		),
+		1,
+		"the line names it"
+	)
+	T.ok(Item.ShouldClaimRoshanDrop(team[2], loc, "item_refresher_shard"), "and it claims it")
+	team[2]._alive = false
+	Stub.time = 3201
+	T.ok(Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "nobody else: the passer makes room itself")
+	T.eq(
+		printed("room pass refresher_shard why=bag%-full dist=0 taker=none takerDist=%-1 self=yes spare=clarity"),
+		1,
+		"printed at once on the change"
+	)
+	passer._items[7] = item("item_branches")
+	Stub.time = 3202
+	T.ok(not Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "only keep items left: nothing to leave")
+end)
+
+T.test("roshan drop: making room itself, a full bag leaves its cheap spare first, then the usual drop", function()
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer", "item_clarity", "item_ward_sentry" })
+	world.putOnGround("item_refresher_shard")
+	Stub.time = 3270
+	unit._roshSelfRoom = { item = "item_refresher_shard", at = Stub.time }
+	T.ok(Item.TryPickupRoshanDrop(unit), "busy")
+	T.eq(table.concat(world.orders, ","), "drop item_clarity", "the spare first, no main item yet")
+	T.eq(world.printed("room left clarity for=refresher_shard cost=50 why=self%-room"), 1, "logged")
+	T.eq(world.printed("room lost clarity why=self%-room keep=yes"), 1, "and remembered")
+	T.eq(world.printed("room skip"), 0, "no bag-full skip")
+	world.land()
+	Stub.time = 3270.3
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "then room as usual")
+	world.land()
+	Stub.time = 3270.6
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_refresher_shard", "the Shard into the freed slot")
+	world.land()
+	Stub.time = 3270.9
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_magic_wand", "and the Wand into the spare's slot")
+end)

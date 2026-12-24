@@ -3622,6 +3622,52 @@ Usage.ConsiderItemDesire["item_cheese"] = function(item)
 	if bot:DistanceFromFountain() < 1200 then
 		return BOT_ACTION_DESIRE_NONE
 	end
+	-- In any mode before death (#15, game 244: Bloodseeker died at hp 0.33 -> 0.03 with it unused):
+	-- bots/lib/systems/cheese_rules.lua. The HP every 0.1 s while the Cheese is held gives the loss of the last second
+	-- (ChargeRules.LossRate, as Usage.GraveTp reads it). Not while stunned: the item think does not run then.
+	-- [SHy-ITEM] cheese-use why=burst|low-hp ttd= hp= hit= mode=, once per 5 s.
+	do
+		local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+		local CheeseRules = require(GetScriptDirectory() .. "/lib/systems/cheese_rules")
+		local now = DotaTime()
+		local health = bot:GetHealth()
+		local samples = bot._cheeseHpSamples or {}
+		bot._cheeseHpSamples = samples
+		local last = samples[#samples]
+		if last ~= nil and now < last.t then
+			for i = #samples, 1, -1 do
+				samples[i] = nil
+			end
+			last = nil
+		end
+		if last == nil or now - last.t >= 0.1 then
+			ChargeRules.PushSample(samples, now, health)
+		end
+		local rate = ChargeRules.LossRate(samples, now, health)
+		local ttd = rate ~= nil and rate > 0 and health / rate or nil
+		local hit = bot:WasRecentlyDamagedByAnyHero(CheeseRules.HIT_WINDOW) == true
+		local hp = health / math.max(1, bot:GetMaxHealth())
+		local why = CheeseRules.UseWhy({ hp = hp, ttd = ttd, hitByHero = hit })
+		if why ~= nil then
+			if now >= (bot._cheeseUseLogAt or -99) then
+				bot._cheeseUseLogAt = now + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s cheese-use why=%s ttd=%.1f hp=%.2f hit=%s mode=%d",
+						now,
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						why,
+						ttd or -1,
+						hp,
+						hit and "yes" or "no",
+						bot:GetActiveMode() or -1
+					)
+				)
+			end
+			return BOT_ACTION_DESIRE_HIGH, bot, "none", "cheese-" .. why
+		end
+	end
 	local radius = 800
 	local castType = "none"
 	local hEffectTarget = nil
