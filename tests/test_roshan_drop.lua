@@ -840,10 +840,9 @@ T.test("aegis contest: a cyclone, stun, hex, root and sleep disable the claimer;
 		end
 	end
 	for _, case in ipairs({
-		-- Eul's Scepter and Wind Waker: the three names of CYCLONE_MODIFIERS in ability_item_usage_generic.lua.
+		-- Eul's Scepter and Wind Waker: the two names on the game's cyclone-end lines (RoshanDropRules.CYCLONE_MODIFIERS).
 		{ "cyclone", "HasModifier", modifier("modifier_eul_cyclone") },
 		{ "cyclone", "HasModifier", modifier("modifier_wind_waker") },
-		{ "cyclone", "HasModifier", modifier("modifier_item_wind_waker") },
 		{ "stun", "IsStunned", always },
 		{ "hex", "IsHexed", always },
 		{ "root", "IsRooted", always },
@@ -863,14 +862,20 @@ T.test("aegis contest: a cyclone, stun, hex, root and sleep disable the claimer;
 			case[1] .. ": the line names it"
 		)
 	end
-	-- A silence stops neither the walk nor the pick-up.
-	local _, Item, team, loc, printed = claimerOnAegis()
-	Stub.time = 2257
-	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the claim")
-	team[3].IsSilenced = always
-	Stub.time = 2258
-	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "silenced: still the claimer")
-	T.eq(printed("aegis%-claim"), 1, "one line")
+	-- A silence stops neither the walk nor the pick-up. "modifier_item_wind_waker" (the third name the item script's
+	-- cyclone tracker asks) does not count either: no cyclone-end line of games 240-246 named it.
+	for _, case in ipairs({
+		{ "silenced", "IsSilenced", always },
+		{ "modifier_item_wind_waker", "HasModifier", modifier("modifier_item_wind_waker") },
+	}) do
+		local _, Item, team, loc, printed = claimerOnAegis()
+		Stub.time = 2257
+		T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), case[1] .. ": the claim")
+		team[3][case[2]] = case[3]
+		Stub.time = 2258
+		T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), case[1] .. ": still the claimer")
+		T.eq(printed("aegis%-claim"), 1, case[1] .. ": one line")
+	end
 end)
 
 T.test("aegis contest: a human claimer keeps its first 5 s with an enemy hero at the Aegis", function()

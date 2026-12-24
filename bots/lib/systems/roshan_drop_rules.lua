@@ -240,10 +240,13 @@ RoshanDropRules.CONTEST_RADIUS = 1200
 -- half a second of walking, and what the stuck check of item.lua counts as progress.
 RoshanDropRules.CONTEST_SECONDS = 3
 RoshanDropRules.CONTEST_STEP = 150
--- A cyclone the hero may be in (Eul's Scepter or Wind Waker, its own or an enemy's): the three names the cyclone
--- tracker of ability_item_usage_generic.lua reads (CYCLONE_MODIFIERS there). Game 245, t=2262: `cyclone-end
--- mod=modifier_eul_cyclone held=2.5`. 7.42 items.txt: item_cyclone and item_wind_waker, cyclone_duration 2.5.
-RoshanDropRules.CYCLONE_MODIFIERS = { "modifier_eul_cyclone", "modifier_wind_waker", "modifier_item_wind_waker" }
+-- A cyclone the hero may be in (Eul's Scepter or Wind Waker, its own or another hero's): the two names the game
+-- prints for one. The cyclone tracker of ability_item_usage_generic.lua (CYCLONE_MODIFIERS there) printed, in games
+-- 240-246, 122 `cyclone-end mod=modifier_eul_cyclone held=2.5` lines (game 245, t=2262 is one) and 25 `cyclone-end
+-- mod=modifier_wind_waker held=2.5` lines. Its third name, "modifier_item_wind_waker", was on none of them, so it is
+-- left out here: what it stands for is not known, and a name that a Wind Waker holder carried all the time would keep
+-- that hero off the Aegis. 7.42 items.txt: item_cyclone and item_wind_waker, cyclone_duration 2.5.
+RoshanDropRules.CYCLONE_MODIFIERS = { "modifier_eul_cyclone", "modifier_wind_waker" }
 
 -- Can this candidate take the Aegis now, in a contest? excluded: { [id] = true } released claimers (may be nil).
 function RoshanDropRules.ContestCanTake(c, excluded)
