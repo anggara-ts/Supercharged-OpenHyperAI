@@ -555,16 +555,17 @@ local function TickTeam(bot)
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
 	local afterAegis = ok and i.aegis and state.roshanFirstAt ~= nil
 	state.roshanFirstOn = false
+	local startKeep = nil
 	if ok and not afterAegis then
 		local roshOn = ReadRoshan(state, team, now, i.aegis)
-		-- The base close-out (#405 / #558): a window on a base building starts anyway.
+		-- The base close-out (#405 / #558): a window on a base building starts anyway (strength-keep at=start, printed
+		-- below once the window has started).
 		if roshOn then
 			local keepPick = Rules.PickLane(LaneEntries(team), why)
 			local keep, keepRead = CloseOutRead(i, keepPick ~= nil and keepPick.tier or 0)
 			if keep then
 				state.closeOutKeepAt = now
-				local kind = why == "late-even" and "late-even" or "lead"
-				LogKeep(state, team, now, keepRead, i, "start", kind, TargetName(keepPick.target))
+				startKeep = keepRead
 				roshOn = false
 			end
 		end
@@ -618,6 +619,9 @@ local function TickTeam(bot)
 			Rules.UltsWaiveField(i, nwPct, lvlLead, state.kind)
 		)
 	)
+	if startKeep ~= nil then
+		LogKeep(state, team, now, startKeep, i, "start", state.kind, state.targetName)
+	end
 	return state
 end
 
