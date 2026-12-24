@@ -1238,13 +1238,7 @@ local function BaseAssignment()
 			for _, rim in ipairs(rimList) do
 				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
 			end
-			-- hp and retreat: DefendPullHoldRules lets a hurt or retreating bot's heroes-pull move through.
-			bots[#bots + 1] = {
-				id = member:GetPlayerID(),
-				dist = dist,
-				hp = Fu.GetHP(member),
-				retreat = member:GetActiveMode() == BotMode.Retreat,
-			}
+			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 			-- The sweep floor's reach (BaseAssignDesire): this bot's nearest zone creep.
 			if hg.creeps > 0 then
@@ -1278,6 +1272,8 @@ local function BaseAssignment()
 				pusherAt[entry.id] = now
 			end
 			entry.pusher = now - (pusherAt[entry.id] or -999) <= DefendLaneRules.PUSHER_LATCH
+			-- DefendPullHoldRules lets a hurt or retreating bot's heroes-pull move through (maintainer decision 2026-12-24).
+			entry.hp, entry.retreat = Fu.GetHP(member), mode == BotMode.Retreat
 		end
 	end
 	-- A bot keeps its rim 10s and until its wave is cleared, one bot per needy rim first (StickyRims, #294 live game on
