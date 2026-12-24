@@ -233,6 +233,21 @@ function GetDesireHelper()
 		X.RestartAcks()
 		return BOT_MODE_DESIRE_NONE, "tormentor_cooldown"
 	end
+	-- Defend first (maintainer, 2026-12-24: "yes defending is more important than tormentor"): a late call waits while
+	-- all our tier-2 towers are down and all five enemies are alive (TakeRules.DefendFirstWhy, game 244 t=2566-2576). A
+	-- wait like base_threatened: a running call is held, no new call starts. Before the late gate, so the line shows
+	-- this reason when both would stop the call.
+	if X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo()) then
+		local enemiesAlive = Fu.GetNumOfAliveHeroes(true)
+		-- The towers are read only when the enemy count could hold the call.
+		local t2Alive = enemiesAlive >= X.TakeRules.DEFEND_FIRST_ENEMIES and X.OurT2Alive() or nil
+		local why = X.TakeRules.DefendFirstWhy(true, t2Alive, enemiesAlive)
+		if why ~= nil then
+			X.LogDefendFirst(t2Alive, enemiesAlive)
+			X.RestartAcks()
+			return BOT_MODE_DESIRE_NONE, why
+		end
+	end
 	if
 		X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo())
 		and X.TakeRules.LateGateWhy(true, bot.tormentor_state == true, humansNearTormentor, X.HealthyAlliesNear())
@@ -1091,6 +1106,39 @@ function X.ReadBusy(member, now)
 		return member._tormentorBusyWhy
 	end
 	return nil
+end
+-- Our tier-2 towers standing (the defend-first wait, TakeRules.DefendFirstWhy).
+X.T2_TOWERS = { TOWER_TOP_2, TOWER_MID_2, TOWER_BOT_2 }
+function X.OurT2Alive()
+	local count = 0
+	for _, towerId in ipairs(X.T2_TOWERS) do
+		local tower = GetTower(GetTeam(), towerId)
+		if tower ~= nil and tower:IsAlive() then
+			count = count + 1
+		end
+	end
+	return count
+end
+-- Log: [SHy-TORMENTOR] call-skip why=defend-first t2= alive= state= once per team a minute while the wait holds a call
+-- (state=on) or a Tormentor that should be up (TormentorRules.SpawnUp); nothing while there is no call to hold.
+function X.LogDefendFirst(t2Alive, enemiesAlive)
+	if bot.tormentor_state ~= true and not X.Rules.SpawnUp(DotaTime(), Fu.IsModeTurbo(), bot.tormentor_kill_time) then
+		return
+	end
+	if not X.TakeRules.DefendFirstLogDue(X.TakeRules.defendFirstLogAt, GetTeam(), DotaTime()) then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s call-skip why=defend-first t2=%d alive=%d state=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			t2Alive,
+			enemiesAlive,
+			bot.tormentor_state == true and "on" or "off"
+		)
+	)
 end
 -- [SHy-TORMENTOR] call-skip why=busy-allies (#495, game 243): a call is not made, or waits, because allies are busy.
 -- at=late-gate: the late gate closed only because of them (TakeRules.BusyClosed); at=start: the call's start wait

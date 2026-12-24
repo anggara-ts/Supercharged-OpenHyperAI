@@ -268,6 +268,34 @@ function TormentorRules.TpCancelHeld(why, since, now)
 	end
 	return why == "call-off" or now - since >= TormentorRules.CANCEL_HOLD, since
 end
+-- Defend first (maintainer, 2026-12-24, on game 244: "yes defending is more important than tormentor"): a late call
+-- (TormentorRules.IsLate) waits while all our tier-2 towers are down and all five enemies are alive. Game 244: Dire's
+-- last T2 fell at 41:39; the call at t=2566 lost three of its five to a base defence 8s later (t=2574) and was given up
+-- at t=2576. A wait, like base_threatened (CLOCK_HOLDS): a running call is held and no new call starts. isLate:
+-- TormentorRules.IsLate; t2Alive: our tier-2 towers standing (nil: no read); enemiesAlive: enemy heroes alive (nil: no
+-- read). Returns "defend_first" or nil.
+TormentorRules.DEFEND_FIRST_ENEMIES = 5
+function TormentorRules.DefendFirstWhy(isLate, t2Alive, enemiesAlive)
+	if not isLate or t2Alive == nil or enemiesAlive == nil then
+		return nil
+	end
+	if t2Alive > 0 or enemiesAlive < TormentorRules.DEFEND_FIRST_ENEMIES then
+		return nil
+	end
+	return "defend_first"
+end
+-- The call-skip why=defend-first line: once per team every DEFEND_FIRST_LOG_GAP seconds while the wait holds (one table
+-- for both teams, like TormentorRules.lateLogAt). Returns true when due. A choice.
+TormentorRules.DEFEND_FIRST_LOG_GAP = 60
+TormentorRules.defendFirstLogAt = {}
+function TormentorRules.DefendFirstLogDue(stamps, team, now)
+	local last = stamps[team]
+	if last ~= nil and now >= last and now - last < TormentorRules.DEFEND_FIRST_LOG_GAP then
+		return false
+	end
+	stamps[team] = now
+	return true
+end
 
 -- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running
 -- call (callOn false). It used to return for every bot when at most one ally stood within 900 of the Tormentor: nobody
@@ -529,6 +557,8 @@ TormentorRules.CLOCK_HOLDS = {
 	-- The start wait for busy allies (TormentorRules.StartWaitWhy, #495 game 243). It returns after the timeout check,
 	-- so a call that waits gives up at CLOCK_CAP.
 	busy_allies = true,
+	-- Defend first (TormentorRules.DefendFirstWhy, maintainer 2026-12-24).
+	defend_first = true,
 }
 
 -- When the timeout's seconds start, and which clock that is ("arrived", "walk", "ally" or "cap"). callAt: the bot's call

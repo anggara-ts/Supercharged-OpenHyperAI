@@ -732,3 +732,26 @@ T.test("tormentor tp: the channel watch cancels a TP the call no longer needs (g
 	T.eq(bot._tormentorTpAt, nil, "no channel within START_WAIT: the watch ends")
 	T.eq(cleared, 2)
 end)
+
+-- Maintainer, 2026-12-24, on game 244: "yes defending is more important than tormentor".
+T.test("tormentor rules: a late call waits while our T2s are down and all five enemies live (game 244)", function()
+	local R = loadClock()
+	-- Game 244: Dire's last T2 fell at 41:39, the call came at t=2566 with all five Radiant heroes alive.
+	T.ok(R.IsLate(2566, false), "t=2566 is a late call")
+	T.eq(R.DefendFirstWhy(R.IsLate(2566, false), 0, 5), "defend_first", "t=2566: the call waits")
+	T.eq(R.DefendFirstWhy(true, 1, 5), nil, "a T2 still stands")
+	T.eq(R.DefendFirstWhy(true, 0, 4), nil, "an enemy is dead")
+	T.eq(R.DefendFirstWhy(false, 0, 5), nil, "before 40:00")
+	T.eq(R.DefendFirstWhy(R.IsLate(24 * 60, true), 0, 5), nil, "Turbo before 25:00")
+	T.eq(R.DefendFirstWhy(R.IsLate(26 * 60, true), 0, 5), "defend_first", "Turbo after 25:00")
+	T.eq(R.DefendFirstWhy(true, nil, 5), nil, "no tower read")
+	T.eq(R.DefendFirstWhy(true, 0, nil), nil, "no alive read")
+	T.ok(R.CLOCK_HOLDS.defend_first, "the wait holds the timeout clock, like base_threatened")
+	-- The line: once per team a minute.
+	local stamps = {}
+	T.ok(R.DefendFirstLogDue(stamps, 3, 2566), "the first line")
+	T.ok(not R.DefendFirstLogDue(stamps, 3, 2600), "the same team within a minute")
+	T.ok(R.DefendFirstLogDue(stamps, 2, 2600), "the other team")
+	T.ok(R.DefendFirstLogDue(stamps, 3, 2566 + R.DEFEND_FIRST_LOG_GAP), "a minute later")
+	T.ok(R.DefendFirstLogDue(stamps, 3, 100), "a clock jump back prints")
+end)

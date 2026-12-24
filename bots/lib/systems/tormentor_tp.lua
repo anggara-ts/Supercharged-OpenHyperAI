@@ -70,7 +70,7 @@ end
 -- Every think: while the stamped TP channels, read every CHECK_EVERY seconds whether the call still needs it
 -- (Rules.TpCancelWhy, held Rules.TpCancelHeld). A cancel clears the bot's actions, then moves it 300 toward our
 -- fountain: a move order alone did not end a bot's TP (#328's team-fight cancel, 6 of 6 `tp-cancel-result
--- stopped=no`), the clear and the move did (#328's retreat cancel, 44 of 44 `stopped=yes` in games 242-244). A
+-- stopped=no`), the clear and the move did (#328's retreat cancel, 44 of 44 `stopped=yes` in games 187-244). A
 -- cancelled TP still spends the scroll and its cooldown (game 243: Primal Beast cancelled at t=495, bought a new scroll
 -- in that second, and his next TP came at t=574, 80s after the cast), so the cancel saves the walk back from the
 -- Tormentor and keeps the bot where the defence is.
