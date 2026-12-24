@@ -105,7 +105,7 @@ function StrengthRules.Decide(i)
 	if i.laning then
 		return false, "laning"
 	end
-	if i.baseThreat then
+	if i.baseThreat and not i.baseCreepsCovered then
 		return false, "base"
 	end
 	if i.defendPing then
@@ -229,7 +229,7 @@ function StrengthRules.EndWhy(state, now, i)
 	then
 		return "outnumbered"
 	end
-	if i.baseThreat then
+	if i.baseThreat and not i.baseCreepsCovered then
 		return "base"
 	end
 	if i.defendPing then

@@ -430,6 +430,10 @@ function X.Think(bot)
 	X.CreepAggro(bot)
 	resolveTries(bot, now)
 	noteReplaced(bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return
+	end
 	local own = bot._lhOwn
 	if own ~= nil and not X.Owns(bot) then
 		own = nil
