@@ -15,7 +15,8 @@
 --
 -- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold; src= fog= forecast=
 -- tier= say what made enemies=; may= deficit= r_raw= nw_lead= lvl_lead= blind= the power read's parts, game 216 fix;
--- disabled= the enemy heroes at the spot disabled now, night 12-23 fix), [SHy-BOARD] opener-cast-skip (a cast the call
+-- disabled= the enemy heroes at the spot disabled now, night 12-23 fix; hold_out= ours on the far hold counted in
+-- ready=R/P's P, game 245 fix), [SHy-BOARD] opener-cast-skip (a cast the call
 -- did not follow; r= disabled= cast_ago= retreat_ago=, night 12-23 fix),
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
 -- game 242), [SHy-BOARD] hold-ally-hit (a holder next to an ally the enemy hits, game 242, diagnostic only),
@@ -405,11 +406,57 @@ local function Need(enemies)
 	return Rules.FollowersNeeded(enemies)
 end
 
+-- A bot's own wait spot: behind the tower, spread a little by its player id.
+local function HoldSpot(bot, spotLoc, behind)
+	local base = Fu.AdjustLocationWithOffsetTowardsFountain(spotLoc, behind)
+	local angle = (bot:GetPlayerID() % 5) * 2 * math.pi / 5
+	return Vector(base.x + 150 * math.cos(angle), base.y + 150 * math.sin(angle), base.z or 0)
+end
+
+-- Our alive heroes within HOLD_NEAR of their own hold point (behind the tower at spotLoc) but outside the spot count
+-- (TeamBoardRules.HoldOut, game 242), and their power (TeamBoardRules.HeroPower, as the spot read counts a hero).
+-- ReadSpot counts those on the far hold in (game 245 fix).
+local function HoldOutCount(spotLoc, behind)
+	local members = {}
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if member ~= nil and member:IsAlive() then
+			members[#members + 1] = {
+				unit = member,
+				towerDist = GetUnitToLocationDistance(member, spotLoc),
+				holdDist = GetUnitToLocationDistance(member, HoldSpot(member, spotLoc, behind)),
+			}
+		end
+	end
+	local count = Rules.HoldOut(members)
+	local power = 0
+	if count > 0 then
+		for _, entry in ipairs(members) do
+			if Rules.HoldOut({ entry }) > 0 then
+				local unit = entry.unit
+				power = power
+					+ Rules.HeroPower(
+						unit:GetRawOffensivePower(),
+						unit:GetAttackDamage(),
+						unit:GetAttackSpeed(),
+						Fu.GetHP(unit)
+					)
+			end
+		end
+	end
+	return count, power
+end
+
 -- The inputs of a spot's call (TeamBoardRules.Step's s), read once per CALL_EVERY. The enemy count is the lane read's
 -- (TeamBoardRules.SpotCount: the most of in sight, fog and forecast; game 213 fix), so the MIN_ENEMIES gate, the head
 -- count (need) and the power read's unseen part all use it. The power read (game 216 fix) also counts the enemies that
 -- may be there (FogCount's second count, powerEnemies) and divides by the team's deficit (TeamLead, Rules.Deficit).
-local function ReadSpot(bot, building, enemies, now, tier)
+-- Our heroes on the far hold count as present, with their power (game 245 fix, item 31): that spot is 1350-1650 from the
+-- tower, so some of them wait outside PRESENT_RADIUS. Game 245 t=832, top T1: `state=hold why=power-behind far=power
+-- present=3 need=3 power=even hold_out=1`, and with the fourth counted the read was "for", a ready-check. Always measured
+-- at the far spot, so a ready-check does not lose them while they walk in. They are not ready (READY_REACH) and cannot
+-- open. inGo: the spot's call is a go; it is kept on the heroes at the fight only.
+local function ReadSpot(bot, building, enemies, now, tier, inGo)
 	local spotLoc = building:GetLocation()
 	local towerRange = TowerRange(building)
 	local seen, seenPower, inTower, disabled = 0, 0, 0, 0
@@ -487,6 +534,11 @@ local function ReadSpot(bot, building, enemies, now, tier)
 			allyPower = allyPower + (entry.power or 0)
 		end
 	end
+	local holdOut, holdOutPower = 0, 0
+	if not inGo then
+		holdOut, holdOutPower = HoldOutCount(spotLoc, TeamBoard.FAR_HOLD_BEHIND)
+		allyPower = allyPower + holdOutPower
+	end
 	-- Our tower counts as Fu.WeAreStronger counts it: sqrt(damage * attack speed * 5).
 	allyPower = allyPower + math.sqrt(math.max(0, building:GetAttackDamage() * building:GetAttackSpeed() * 5))
 	local enemyPower = Rules.EnemyPower(seenPower, seen, powerEnemies)
@@ -502,7 +554,8 @@ local function ReadSpot(bot, building, enemies, now, tier)
 		forecast = forecast,
 		tier = tier,
 		need = Need(counted),
-		present = present,
+		present = present + holdOut,
+		holdOut = holdOut,
 		ready = ready,
 		opener = opener,
 		caught = caught,
@@ -538,7 +591,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d hold_out=%d",
 			now,
 			ShortName(bot),
 			spot,
@@ -572,7 +625,8 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.lvlLead ~= nil and string.format("%.1f", s.lvlLead) or "-",
 			s.blind or 0,
 			s.openerCast ~= nil and (tostring(s.openerCast.name) .. ":" .. tostring(s.openerCast.spell)) or "-",
-			s.disabled or 0
+			s.disabled or 0,
+			s.holdOut or 0
 		)
 	)
 end
@@ -654,7 +708,7 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		rec.call = nil
 	end
 	rec.readAt = now
-	local s = ReadSpot(bot, building, enemies, now, tier)
+	local s = ReadSpot(bot, building, enemies, now, tier, rec.call ~= nil and rec.call.state == "go")
 	rec.inputs = s
 	if s.enemies < Rules.MIN_ENEMIES then
 		-- Fewer than MIN_ENEMIES: the old lane rules decide, once the call's latch is over (an enemy at the edge of the
@@ -910,13 +964,6 @@ local function InReach(loc, enemies)
 	return false
 end
 
--- A bot's own wait spot: behind the tower, spread a little by its player id.
-local function HoldSpot(bot, spotLoc, behind)
-	local base = Fu.AdjustLocationWithOffsetTowardsFountain(spotLoc, behind)
-	local angle = (bot:GetPlayerID() % 5) * 2 * math.pi / 5
-	return Vector(base.x + 150 * math.cos(angle), base.y + 150 * math.sin(angle), base.z or 0)
-end
-
 -- The chip: hit an enemy hero inside our tower's range from outside every enemy hero's reach (a melee bot holds).
 -- standOnly (a far hold): only the chip from where the bot stands, no walk to a chip spot. Returns order, target, or nil.
 local function ChipOrder(bot, building, enemies, standOnly)
@@ -1039,69 +1086,26 @@ local function CommitAtSpot(rec, laneName, info, now, spotLoc)
 	end
 end
 
--- Our alive heroes within HOLD_NEAR of their own hold point (behind the tower at spotLoc) but outside the spot count
--- (TeamBoardRules.HoldOut, game 242): the hold-spot line's hold_out=, and their power (TeamBoardRules.HeroPower, as the
--- spot read counts a hero) for its out_call=. Read only when the line prints.
-local function HoldOutCount(spotLoc, behind)
-	local members = {}
-	for slot = 1, 5 do
-		local member = GetTeamMember(slot)
-		if member ~= nil and member:IsAlive() then
-			members[#members + 1] = {
-				unit = member,
-				towerDist = GetUnitToLocationDistance(member, spotLoc),
-				holdDist = GetUnitToLocationDistance(member, HoldSpot(member, spotLoc, behind)),
-			}
-		end
-	end
-	local count = Rules.HoldOut(members)
-	local power = 0
-	if count > 0 then
-		for _, entry in ipairs(members) do
-			if Rules.HoldOut({ entry }) > 0 then
-				local unit = entry.unit
-				power = power
-					+ Rules.HeroPower(
-						unit:GetRawOffensivePower(),
-						unit:GetAttackDamage(),
-						unit:GetAttackSpeed(),
-						Fu.GetHP(unit)
-					)
-			end
-		end
-	end
-	return count, power
-end
-
 -- A hold / chip step's spot, per bot when the spot or its distance behind the tower changes, else at most every LOG_EVERY
 -- s (a hold <-> chip flip each read, or a far reason that alternates with far=kept, does not print each time):
 -- `[SHy-BOARD] t= <hero> hold-spot spot= state= why= order=hold|attack|move hold_behind= far=short|power|power-losing|
 -- power-blind|override|read-losing|read-blind|kept|no chip=-|none|stand-only enemies= present= need= power= hold_out=
 -- out_call=` (hold_behind=0 on a chip order; far=kept: a far hold kept through a dip in the count, FarKeep;
--- read-losing / read-blind: a losing or blind read against 3; hold_out= our heroes at their hold point, near or far as
--- the call waits, that present= leaves out: HoldOutCount; out_call=<state>:<why>:<far|near>:<power> the call with them
--- counted in, TeamBoardRules.CountedIn, or - when hold_out=0). Game 242: measured before the count is changed.
-local function LogHold(bot, spot, call, s, farWhy, behind, order, now, spotLoc)
+-- read-losing / read-blind: a losing or blind read against 3; hold_out= our heroes on the far hold outside
+-- PRESENT_RADIUS, counted in present= and power= since the game 245 fix; out_call=<state>:<why>:<far|near>:<power> the
+-- call this read makes on its own, without the latch or far=kept, TeamBoardRules.FreshCall, or - when hold_out=0).
+local function LogHold(bot, spot, call, s, farWhy, behind, order, now)
 	local isChip = order == "attack" or order == "move"
 	local key = tostring(spot) .. ":" .. tostring(behind)
 	if bot._boardHoldKey == key and now < (bot._boardHoldLogAt or -999) then
 		return
 	end
 	bot._boardHoldKey, bot._boardHoldLogAt = key, now + Rules.LOG_EVERY
-	-- A measurement: an error in it must not cost the hold its order (pcall).
-	local holdOut, outCall = 0, "-"
-	if spotLoc ~= nil then
-		pcall(function()
-			local outPower
-			holdOut, outPower = HoldOutCount(spotLoc, behind)
-			if holdOut > 0 then
-				local outState, outWhy, outFar, outTag = Rules.CountedIn(s, holdOut, outPower, now)
-				outCall = table.concat(
-					{ tostring(outState), tostring(outWhy), outFar and "far" or "near", tostring(outTag) },
-					":"
-				)
-			end
-		end)
+	local holdOut, outCall = s.holdOut or 0, "-"
+	if holdOut > 0 then
+		local outState, outWhy, outFar = Rules.FreshCall(s, now)
+		outCall =
+			table.concat({ tostring(outState), tostring(outWhy), outFar and "far" or "near", tostring(s.power) }, ":")
 	end
 	pcall(
 		print,
@@ -1302,14 +1306,13 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	if (s.inTower or 0) > 0 then
 		local order, target = ChipOrder(bot, building, enemies, far)
 		if order ~= nil then
-			-- A chip line prints hold_behind=0; behind is the others' wait spot, for hold_out=.
-			LogHold(bot, spot, call, s, farWhy, behind, order, now, spotLoc)
+			LogHold(bot, spot, call, s, farWhy, behind, order, now)
 			stepFn(bot, lane, "lane-chip", "board-" .. state, order, target, info)
 			return true
 		end
 		chip = far and "stand-only" or "none"
 	end
-	LogHold(bot, spot, call, s, farWhy, behind, chip, now, spotLoc)
+	LogHold(bot, spot, call, s, farWhy, behind, chip, now)
 	-- A move, not an attack-move: an attack-move would walk the waiting bot into the first hero that passes.
 	stepFn(bot, lane, "lane-hold", "board-" .. state, "move", HoldSpot(bot, spotLoc, behind), info)
 	return true

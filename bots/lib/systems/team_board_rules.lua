@@ -111,7 +111,8 @@ TeamBoardRules.DEFICIT_MAX = 1
 -- unverified; a TP is faster and is not covered). It feeds only the power read (EnemyPower, Against), not the head
 -- count, the MIN_ENEMIES gate or the far hold.
 TeamBoardRules.REACH_SPEED = 350
--- Game 242 diagnostics (log only, no call reads them; map-scale choices of the fix plan, not game data):
+-- Game 242 (HOLD_ALLY_*: log only, no call reads them; HOLD_NEAR: the spot's count since the game 245 fix; map-scale
+-- choices of the fix plan, not game data):
 --   HOLD_NEAR: a hero within this of its own hold point (team_board.lua HoldSpot) waits there; HoldOut counts those the
 --     spot count leaves out (farther than PRESENT_RADIUS from the tower: the far spot, 1500 behind it with a 150 spread,
 --     is 1350-1650 out).
@@ -529,7 +530,7 @@ end
 
 -- The next call at a spot. call = the current one (nil: none yet); s = {
 --   need       heroes of ours the call needs at the spot (FollowersNeeded of the enemies there)
---   present    our heroes at the spot (Count)
+--   present    our heroes at the spot (Count), those on the far hold included (HoldOut; not while the call is a go)
 --   ready      fight-ready heroes of ours at the spot (Count)
 --   opener     the opener entry (Count), or nil
 --   caught     an ally at the spot caught (Count)
@@ -705,8 +706,9 @@ function TeamBoardRules.FarKeep(far, farWhy, state, s, kept, now)
 	return false, nil, nil
 end
 
--- How many of ours wait at their hold point but outside the spot count (the hold-spot line's hold_out=, game 242;
--- measured, not added to present): members = { { alive, towerDist, holdDist }, ... }, towerDist the distance to the
+-- How many of ours wait at their hold point but outside the spot count (hold_out=, game 242; the spot read
+-- adds those on the far hold to present since the game 245 fix): members = { { alive, towerDist, holdDist }, ... },
+-- towerDist the distance to the
 -- tower, holdDist to the hero's own hold point. Game 242 t=811-816, Radiant mid T1 (the tower at -1234,-1232: `[SHy-PUSH]
 -- hit-target ... to=-1234,-1232` with dist= the distance to it): all five on the far hold, three of them 1625-1720 from
 -- the tower (`[SHy-STUCK]` at=), and the line read present=2-3. Counting them would not have changed that call: it held
@@ -726,22 +728,11 @@ function TeamBoardRules.HoldOut(members)
 	return count
 end
 
--- The call a spot would get with the HoldOut heroes counted in (the hold-spot line's out_call=, game 242; measured, no
--- call reads it): s the spot's inputs (Step's s, with ally / enemy the power read's sides), extra the HoldOut count and
--- extraPower their HeroPower sum. A fresh Step (no latch, no ready-check clock) on present + extra and the power read
--- with their power added, and FarHold on it. Returns the state, its why, far (bool) and the power tag.
-function TeamBoardRules.CountedIn(s, extra, extraPower, now)
-	local counted = {}
-	for key, value in pairs(s or {}) do
-		counted[key] = value
-	end
-	counted.present = (counted.present or 0) + (extra or 0)
-	counted.ally = (counted.ally or 0) + (extraPower or 0)
-	counted.power, counted.ratio, counted.rawRatio =
-		TeamBoardRules.PowerTag(counted.ally, counted.enemy, counted.seen, counted.deficit)
-	local call = TeamBoardRules.Step(nil, counted, now or 0)
-	local far = TeamBoardRules.FarHold(call.state, call.why, counted)
-	return call.state, call.why, far == true, counted.power
+-- The call a spot's read makes on its own (the hold-spot line's out_call=): a fresh Step (no latch, no ready-check clock)
+-- on s, and FarHold on it. Returns the state, its why and far (bool).
+function TeamBoardRules.FreshCall(s, now)
+	local call = TeamBoardRules.Step(nil, s, now or 0)
+	return call.state, call.why, TeamBoardRules.FarHold(call.state, call.why, s) == true
 end
 
 -- Is a defend step a wait at a hold spot (the hold-ally-hit line)? The board's lane-hold (hold, chip without a chip

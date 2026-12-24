@@ -1415,7 +1415,7 @@ end)
 
 -- Game 242, 12:29-13:55, Radiant mid T1 (the tower at -1234,-1232: `[SHy-PUSH] hit-target ... to=-1234,-1232`). All five
 -- waited at the far hold spot and the hold-spot line read present=2-3: three of them stood 1625-1720 from the tower
--- (`[SHy-STUCK]` t=811-816), outside the 1600 spot count. The count is measured (hold_out=), not changed: counted in,
+-- (`[SHy-STUCK]` t=811-816), outside the 1600 spot count. Counted in (since the game 245 fix),
 -- the call still held far (the falling-T1 override against 4-5 from t=786).
 T.test("team board rules: HoldOut counts ours at their hold point past 1600 (game 242 t=811-816)", function()
 	local R = rules()
@@ -1460,27 +1460,58 @@ T.test("team board rules: counted in, the game 242 t=812 hold stays far (the fal
 	T.eq(why, "override")
 end)
 
-T.test("team board rules: CountedIn, the call with the hold_out heroes counted (game 242 out_call=)", function()
+T.test("team board rules: FreshCall, the call a read makes on its own (out_call=)", function()
 	local R = rules()
-	-- t=819's read (`ally=362 enemy=551 enemies=4 seen=3 need=3 tower_hp=0.22`, two counted) with two more at the far
-	-- spot: the read turns "for" and the falling-T1 override still holds far.
-	local s819 =
-		{ need = 3, present = 2, ready = 0, ally = 362, enemy = 551, seen = 3, enemies = 4, tier = 1, towerHp = 0.22 }
-	local state, why, far, tag = R.CountedIn(s819, 2, 300, 819)
+	local function read(s)
+		s.power, s.ratio, s.rawRatio = R.PowerTag(s.ally, s.enemy, s.seen, s.deficit)
+		return R.FreshCall(s, 819)
+	end
+	-- Game 242 t=819 with the two at the far spot counted: "for", and the falling-T1 override still holds far.
+	local state, why, far = read({
+		need = 3,
+		present = 4,
+		ready = 0,
+		ally = 662,
+		enemy = 551,
+		seen = 3,
+		enemies = 4,
+		tier = 1,
+		towerHp = 0.22,
+	})
 	T.eq(state, "hold")
 	T.eq(why, "tower-falling-outnumbered")
 	T.eq(far, true)
-	T.eq(tag, "for")
-	T.eq(s819.present, 2, "the spot's own inputs are not changed")
-	-- The shape out_call= looks for (t=775's read with two more of ~95 each, a healthy tower): counted in, the read is
-	-- even with all five enemies in sight, so the call would be a ready-check at the near spot instead of the far hold.
-	local s775 =
-		{ need = 4, present = 2, ready = 0, ally = 371, enemy = 599, seen = 5, enemies = 5, tier = 1, towerHp = 0.52 }
-	state, why, far, tag = R.CountedIn(s775, 2, 190, 775)
+	-- Four of ours against five in sight on an even read, a healthy tower: a ready-check at the near spot.
+	state, why, far = read({
+		need = 4,
+		present = 4,
+		ready = 0,
+		ally = 561,
+		enemy = 599,
+		seen = 5,
+		enemies = 5,
+		tier = 1,
+		towerHp = 0.52,
+	})
 	T.eq(state, "ready-check")
 	T.eq(why, "opener")
 	T.eq(far, false)
-	T.eq(tag, "even")
+	-- Game 245 top T2 (t=958-973), all four counted: still far, for power.
+	state, why, far = read({
+		need = 4,
+		present = 4,
+		ready = 0,
+		ally = 700,
+		enemy = 1000,
+		seen = 5,
+		enemies = 5,
+		tier = 2,
+		towerHp = 0.9,
+		inTower = 1,
+	})
+	T.eq(state, "chip")
+	T.eq(why, "power")
+	T.eq(far, true)
 end)
 
 T.test("team board rules: the hold-ally-hit pick, a hit ally under half HP within 700 (game 242 t=758)", function()
@@ -1562,7 +1593,7 @@ T.test("team board: a holder prints hold-ally-hit for a hit ally next to it, thr
 	T.eq(countMatch("hold%-ally%-hit"), 2, "full HP")
 end)
 
-T.test("team board: the hold-spot line counts ours at the far spot outside the 1600 count (game 242)", function()
+T.test("team board: the call counts ours at the far spot outside the 1600 count (game 245)", function()
 	local Stub = T.stub
 	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", team = TEAM_RADIANT, time = 812 })
 	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
@@ -1602,8 +1633,8 @@ T.test("team board: the hold-spot line counts ours at the far spot outside the 1
 	T.ok(line ~= nil, "the hold-spot line")
 	T.ok(line ~= nil and string.find(line, "hold_behind=1500 far=power", 1, true) ~= nil, tostring(line))
 	T.ok(
-		line ~= nil and string.find(line, "present=3 ", 1, true) ~= nil,
-		"the three near the tower: " .. tostring(line)
+		line ~= nil and string.find(line, "present=4 ", 1, true) ~= nil,
+		"the three near the tower and the one at the far spot: " .. tostring(line)
 	)
 	T.ok(
 		line ~= nil and string.find(line, " hold_out=1", 1, true) ~= nil,
@@ -1614,6 +1645,64 @@ T.test("team board: the hold-spot line counts ours at the far spot outside the 1
 		line ~= nil and string.find(line, " out_call=chip:power:far:losing", 1, true) ~= nil,
 		"the call counted in: " .. tostring(line)
 	)
+	local rec = B.Board(TEAM_RADIANT).calls["top2"]
+	local withFar = rec.inputs.ally
+	-- The one at the far spot leaves: the count and the power read drop.
+	at(ours[4], 5000, 5400)
+	B.EngageCall(bot, "top2", tower, enemies, 813, 2)
+	T.eq(rec.inputs.present, 3)
+	T.eq(rec.inputs.holdOut, 0)
+	T.ok(withFar > rec.inputs.ally, "its power counted too")
+	-- Back there while the call is a go: a go is kept on the heroes at the fight only.
+	at(ours[4], base.x + dx / len * 250, base.y + dy / len * 250)
+	rec.call.state = "go"
+	B.EngageCall(bot, "top2", tower, enemies, 814, 2)
+	T.eq(rec.inputs.present, 3, "not in a go")
+end)
+
+-- Game 245 t=832, top T1: four of ours against four, one of ours outside 1600 on the far hold; the three alone read
+-- short of a fight and held far, the four are a ready-check at the near spot.
+T.test("team board: a team waiting on the far hold is a ready-check, not a far hold (game 245 t=832)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_techies", team = TEAM_RADIANT, time = 832 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower1_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	local base = Fu.AdjustLocationWithOffsetTowardsFountain(Vector(TOP_T2.x, TOP_T2.y, 0), B.FAR_HOLD_BEHIND)
+	local dx, dy = base.x - TOP_T2.x, base.y - TOP_T2.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	local function out(unit, extra)
+		at(unit, base.x + dx / len * extra, base.y + dy / len * extra)
+	end
+	-- Two inside 1600, two past it: the spot count alone is short of need=3.
+	out(ours[1], -50)
+	out(ours[2], -50)
+	out(ours[3], 250)
+	out(ours[4], 250)
+	at(ours[5], 5000, 5200)
+	local enemies = {}
+	for i = 1, 5 do
+		at(theirs[i], 5000, 5000 + 100 * i)
+	end
+	for i = 1, 4 do
+		at(theirs[i], TOP_T2.x - 300 + 150 * i, TOP_T2.y + 900)
+		theirs[i].GetRawOffensivePower = function()
+			return 1
+		end
+		theirs[i].GetAttackDamage = function()
+			return 1
+		end
+		enemies[i] = theirs[i]
+	end
+	local rec = B.EngageCall(bot, "top1", tower, enemies, 832, 1)
+	T.eq(rec.inputs.holdOut, 2)
+	T.eq(rec.inputs.present, 4)
+	T.eq(rec.call.state, "ready-check")
+	T.eq(rec.far, false)
+	local line = printedMatch("engage spot=top1")
+	T.ok(line ~= nil and string.find(line, " hold_out=2", 1, true) ~= nil, tostring(line))
 end)
 
 -- Night 12-23 fix, item 11: game 238 Techies `role=opener after=8.4 ready=1/3 power=against`, the named opener away from
