@@ -1312,7 +1312,9 @@ function GetDesireHelper()
 				return RetreatTag(360, BOT_MODE_DESIRE_ABSOLUTE)
 			end
 		end
-		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) then
+		-- Not in the last stand (#294): a bot that bought back for the Ancient respawns here, its T4s up.
+		-- Game 243 t=3924: Techies read 0.53 here at full HP; his base defend read 0.30-0.55 at t=3885 and t=3905.
+		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) and not lastStand then
 			return RetreatTag(363, BOT_MODE_DESIRE_HIGH)
 		end
 	end
