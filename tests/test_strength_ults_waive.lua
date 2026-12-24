@@ -292,3 +292,102 @@ T.test(
 		T.eq(S.CloseOutKeeps(), false, "no close-out read")
 	end
 )
+
+-- The Roshan desire of a window the close-out keeps (#405 / #558): game 244 t=2880-2881, Io and Bloodseeker took the
+-- team's Roshan window call (0.90) and Techies and Puck the Roshan mode's team-call (0.96) one second later.
+T.test("strength base close-out: the Roshan cap keeps a bot's Roshan desire under its push floor", function()
+	local R = rules()
+	local value, capped, why = R.CloseOutRoshanCap(0.96, 0.78, "team-call")
+	T.near(value, 0.76, 0.001, "team-call 0.96 under the push floor 0.78")
+	T.eq(capped, true, "capped")
+	T.eq(why, "capped", "why")
+	value, capped, why = R.CloseOutRoshanCap(0.6, 0.78, "kill-window")
+	T.eq(value, 0.6, "the Roshan mode's kill-window desire is under the floor already")
+	T.eq(capped, false, "not capped")
+	T.eq(why, "under", "why")
+	value, capped, why = R.CloseOutRoshanCap(0.95, 0.78, "finishing")
+	T.eq(value, 0.95, "a bot finishing Roshan keeps its desire")
+	T.eq(why, "exempt", "why")
+	T.eq(select(3, R.CloseOutRoshanCap(0.95, 0.78, "order")), "exempt", "a human's Roshan order")
+	T.eq(select(3, R.CloseOutRoshanCap(0.95, 0.78, "ping")), "exempt", "a human's Roshan ping")
+	T.eq(select(2, R.CloseOutRoshanCap(0.96, 0.78, "timer+pressure")), true, "#87's timer+pressure is capped")
+	T.near(R.CloseOutRoshanCap(0.96, 0.58, "team-call"), 0.56, 0.001, "under a floor kept under retreat")
+	T.eq(select(3, R.CloseOutRoshanCap(nil, 0.78, "team-call")), "no-read", "no desire")
+end)
+
+-- A bot of a late-even window on their T4 that the close-out keeps (the strength push's tick is not run: the state is
+-- set as one of its ticks leaves it).
+local function closeOutWindow()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_techies" })
+	T.stub.time = 2881
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	state.active, state.kind, state.lane, state.tier = true, "late-even", 2, 4
+	state.targetName, state.startedAt, state.lastTick, state.closeOutKeepAt = "badguys_tower4", 2871, 2881, 2881
+	bot._level = 20
+	return bot, S, state
+end
+
+T.test("strength base close-out: a team-call does not take the window's bots, also one already at Roshan", function()
+	local bot, S, state = closeOutWindow()
+	T.eq(S.CloseOutKeeps(), true, "the close-out read is fresh")
+	bot._roshWhy = "team-call"
+	T.near(S.RoshanDesire(bot, 0.96), S.FLOOR - 0.02, 0.001, "team-call 0.96: under the push floor")
+	local capLine = nil
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "strength-keep-cap", 1, true) then
+			capLine = line
+		end
+	end
+	T.ok(capLine ~= nil and string.find(capLine, "was=0.96 why=team-call", 1, true) ~= nil, tostring(capLine))
+	bot.GetActiveMode = function()
+		return BOT_MODE_ROSHAN
+	end
+	T.eq(S.LaneDesire(bot, 2, 0.1), S.FLOOR, "a bot already in Roshan mode still gets the window's push floor")
+	T.near(S.RoshanDesire(bot, 0.96), S.FLOOR - 0.02, 0.001, "and its team-call stays under it")
+	bot._roshWhy = "finishing"
+	T.eq(S.RoshanDesire(bot, 0.95), 0.95, "finishing Roshan: left alone")
+	bot._roshWhy = "order"
+	T.eq(S.RoshanDesire(bot, 0.95), 0.95, "a human's order: left alone")
+	bot._roshWhy = "team-call"
+	bot._retreatFinalDesire = { d = 0.6, t = 2881 }
+	T.near(S.RoshanDesire(bot, 0.96), 0.56, 0.001, "under the floor that is kept under the bot's retreat")
+	bot._retreatFinalDesire = nil
+	state.closeOutKeepAt = nil
+	T.eq(S.CloseOutKeeps(), false, "no close-out")
+	T.eq(S.RoshanDesire(bot, 0.96), 0.96, "no close-out: the team-call as before")
+	T.eq(S.LaneDesire(bot, 2, 0.1), 0.1, "no close-out: a bot at Roshan gets no push floor, as before")
+	state.closeOutKeepAt = 2881 - 7
+	T.eq(S.CloseOutKeeps(), false, "a close-out read older than two ticks is stale")
+end)
+
+T.test("strength base close-out: the team's Roshan window call stays off while the close-out keeps a window", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_bloodseeker" })
+	T.stub.time = 44 * 60
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.IsRoshanAlive = function()
+		return true
+	end
+	local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+	DefendSplit.DefendDesire = function()
+		return 0, false, 0
+	end
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local W = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	local function armed()
+		W.State().lastTick = -999
+		local okTick, err = pcall(W._Tick)
+		T.ok(okTick, "tick: " .. tostring(err))
+		return W.State().armed == true
+	end
+	T.eq(armed(), true, "no strength window, all five of ours alive at 44:00: the even call arms")
+	local strength = S.State()
+	strength.active, strength.kind, strength.closeOutKeepAt = true, "late-even", T.stub.time
+	T.eq(armed(), false, "a late-even window the close-out keeps: the call is off")
+	bot._roshWhy = "kill-window"
+	T.eq(W.Desire(bot, 0.6), 0.6, "so the kill-window desire is not raised to the call")
+	strength.closeOutKeepAt = nil
+	T.eq(armed(), true, "a late-even window without the close-out: the call as before")
+	strength.kind = "lead"
+	T.eq(armed(), false, "a lead window: off as before")
+end)

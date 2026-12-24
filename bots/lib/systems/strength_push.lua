@@ -438,9 +438,14 @@ local function LogKeep(state, team, now, c, i, at, kind, targetName)
 		return
 	end
 	state.closeOutKeepLogAt = now + 10
+	-- roshCall=armed|off: the team's Roshan window call, held off while the close-out holds (roshan_window.lua
+	-- LeadPushActive reads StrengthPush.CloseOutKeeps). The first line can still read armed: the call reads the
+	-- close-out on its own next tick (1 s).
+	local okWindow, roshWindow = pcall(require, GetScriptDirectory() .. "/lib/systems/roshan_window")
+	local roshCall = okWindow and roshWindow.State(team).armed and "armed" or "off"
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-keep why=close-out ours=%d theirs=%d rax=%d alive=%d/%d soon=%d at=%s kind=%s target=%s tier=%d rosh=%s",
+			"[SHy-PUSH] t=%.0f %s strength-keep why=close-out ours=%d theirs=%d rax=%d alive=%d/%d soon=%d at=%s kind=%s target=%s tier=%d rosh=%s roshCall=%s",
 			now,
 			TeamName(team),
 			c.ours,
@@ -453,7 +458,8 @@ local function LogKeep(state, team, now, c, i, at, kind, targetName)
 			tostring(kind),
 			targetName or "-",
 			c.tier or 0,
-			tostring(state.lastRoshWhy or "-")
+			tostring(state.lastRoshWhy or "-"),
+			roshCall
 		)
 	)
 end
@@ -628,13 +634,14 @@ end
 -- Whether this bot joins the window: a core, or a support within SUPPORT_RANGE of the lane front (everyone in a
 -- late-even window: the whole team groups); alive, level 6+, HP 45%+, not at Roshan or defending, not outnumbered where
 -- it stands.
-local function Joins(bot, lane, everyone)
+local function Joins(bot, lane, everyone, roshanOk)
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
 		return false
 	end
 	-- Push.GetPushDesire returns none for these; the floor must not override them: a bot at Roshan, or one that
 	-- defends a lane (its defend mode active). A lane that needs defending ends the window (StrengthRules.EndWhy).
-	if Fu.IsDoingRoshan(bot) then
+	-- roshanOk: the base close-out holds (StrengthPush.CloseOutKeeps, #405 / #558), and a bot at Roshan joins too.
+	if Fu.IsDoingRoshan(bot) and not roshanOk then
 		return false
 	end
 	local mode = bot:GetActiveMode()
@@ -693,7 +700,8 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		end
 		return baseDesire
 	end
-	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even") then
+	local closeOut = StrengthPush.CloseOutKeeps(GetTeam())
+	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even", closeOut) then
 		return baseDesire
 	end
 	local now = DotaTime()
@@ -761,12 +769,63 @@ function StrengthPush.CloseOutKeeps(team)
 		and state.closeOutKeepAt ~= nil
 		and DotaTime() - state.closeOutKeepAt <= 2 * TICK_SECONDS + 1
 end
+-- A bot's push floor in the window, as StrengthPush.LaneDesire sets it: FLOOR, under the bot's own retreat desire.
+local function PushFloor(bot, now)
+	local floor = StrengthPush.FLOOR
+	local retreat = bot._retreatFinalDesire
+	if retreat ~= nil and now - (retreat.t or -999) <= 1 and (retreat.d or 0) >= 0.2 then
+		floor = math.min(floor, retreat.d - 0.02)
+	end
+	return floor
+end
+-- The base close-out's Roshan cap (StrengthRules.CloseOutRoshanCap, #405 / #558): while the close-out holds, a bot of
+-- the window (Joins, also one already in Roshan mode) keeps its Roshan desire under its push floor. Returns the capped
+-- desire, or nil. Line (once per 10 s per bot): [SHy-ROSH] strength-keep-cap.
+local function CloseOutRoshanDesire(bot, desire)
+	local team = GetTeam()
+	if type(desire) ~= "number" or not StrengthPush.CloseOutKeeps(team) then
+		return nil
+	end
+	local state = states[team]
+	if not Joins(bot, state.lane, state.kind == "late-even", true) then
+		return nil
+	end
+	local now = DotaTime()
+	local floor = PushFloor(bot, now)
+	local value, capped = Rules.CloseOutRoshanCap(desire, floor, bot._roshWhy)
+	if not capped then
+		return nil
+	end
+	if now >= (bot._closeOutCapLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._closeOutCapLogAt = now + 10
+		print(
+			string.format(
+				"[SHy-ROSH] t=%.0f %s strength-keep-cap desire=%.2f was=%.2f why=%s floor=%.2f mode=%s lane=%s target=%s",
+				now,
+				ShortName(bot),
+				value,
+				desire,
+				tostring(bot._roshWhy),
+				floor,
+				tostring(bot:GetActiveMode()),
+				tostring(state.lane),
+				state.targetName or "-"
+			)
+		)
+	end
+	return value
+end
 
 -- Roshan desire (wrapped at the end of mode_roshan_generic.lua): raised to ROSH_BOOST for a bot of a team in a Roshan
 -- first, when its own Roshan reason is one the mode would not call (timer at a low desire, before 20 min without a
 -- kill, the human invite). Already called takes (team-call, kill-window, ping, finishing) and refusals stay as they
 -- are. Log [SHy-ROSH] strength-boost.
 function StrengthPush.RoshanDesire(bot, desire)
+	-- The base close-out's cap comes first: a team-call (0.96) is above the boost check below.
+	local capped = CloseOutRoshanDesire(bot, desire)
+	if capped ~= nil then
+		return capped
+	end
 	if type(desire) ~= "number" or desire >= StrengthPush.ROSH_BOOST then
 		return desire
 	end

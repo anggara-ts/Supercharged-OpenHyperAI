@@ -283,6 +283,28 @@ function StrengthRules.RoshanKeep(s)
 	end
 	return StrengthRules.CloseOutHolds(s)
 end
+-- The Roshan desire of a bot of a window the close-out keeps (#405 / #558): kept under the bot's push floor, so one
+-- bot's walk to Roshan does not take the rest. Game 244 t=2880-2881: Io and Bloodseeker took the team's Roshan window
+-- call (`rosh-window call desire=0.90`), and one second later Techies and Puck took the Roshan mode's
+-- `call desire=0.96 why=team-call` (one ally in Roshan mode is enough for it). A bot finishing Roshan (`finishing`) and
+-- a human's Roshan order or ping (`order`, `ping`) are left alone. desire: the Roshan desire; floor: the bot's push
+-- floor in the window (StrengthPush.FLOOR, under its retreat desire); why: the Roshan mode's reason (bot._roshWhy).
+-- Returns the desire (capped or not), capped (bool), why ("capped", "under", "exempt" or "no-read").
+StrengthRules.CLOSE_OUT_ROSH_MARGIN = 0.02
+StrengthRules.CLOSE_OUT_ROSH_EXEMPT = { ["finishing"] = true, ["order"] = true, ["ping"] = true }
+function StrengthRules.CloseOutRoshanCap(desire, floor, why)
+	if type(desire) ~= "number" or type(floor) ~= "number" then
+		return desire, false, "no-read"
+	end
+	if StrengthRules.CLOSE_OUT_ROSH_EXEMPT[StrengthRules.RoshBase(why)] then
+		return desire, false, "exempt"
+	end
+	local cap = math.max(0, floor - StrengthRules.CLOSE_OUT_ROSH_MARGIN)
+	if desire <= cap then
+		return desire, false, "under"
+	end
+	return cap, true, "capped"
+end
 
 -- The lane to push. lanes = list of { lane=, tier= (1-3 tower, 4 barracks / T4 / Ancient), hp= (target HP ratio),
 -- allyDist= (average distance of our alive cores to the lane front) }; entries without a target are left out by the
