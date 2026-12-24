@@ -2092,6 +2092,43 @@ local function LogGroupJoin(bot, lane, why, desire, rank, joiners, inputs)
 		)
 	)
 end
+-- A bot on a wave claim is left out of an all-alive group push (PushRules.GroupJoinClaimSkip; #12, game 243
+-- t=1302-1315). HeldBy, not ClaimFor: asking ClaimFor would take the claim from the push mode. By name, so not for a
+-- Meepo clone (ClaimFor gives a clone none). Line: group-join-skip, once per 5 s per bot.
+function Push.WaveClaimJoinSkip(bot, lane)
+	if Fu.IsMeepoClone(bot) then
+		return false
+	end
+	local claim = require(GetScriptDirectory() .. "/lib/systems/wave_watch").HeldBy(bot)
+	local now = DotaTime()
+	local claimAcked = claim ~= nil and claim.acked == true
+	local why = PushRules.GroupJoinClaimSkip({
+		claimAcked = claimAcked,
+		teleporting = bot:HasModifier("modifier_teleporting") or bot:IsChanneling(),
+		claimAge = bot._waveClaimTpAt ~= nil and now - bot._waveClaimTpAt or nil,
+	})
+	if why == nil then
+		return false
+	end
+	if now >= (bot._groupJoinSkipLogAt or -999) then
+		bot._groupJoinSkipLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s group-join-skip why=%s lane=%s claimLane=%s tier=%s age=%.1f",
+				now,
+				ShortHeroName(bot),
+				why,
+				tostring(lane),
+				claimAcked and tostring(claim.lane) or "-",
+				claimAcked and tostring(claim.tier) or "-",
+				-- Seconds since the claim was taken (wave-claim-tp: since the farm mode last held it).
+				claimAcked and now - (claim.ackAt or claim.at or now) or now - (bot._waveClaimTpAt or now)
+			)
+		)
+	end
+	return true
+end
 local getGlobalGameState = Cache.getGlobalGameState
 local getGlobalLocationState = Cache.getGlobalLocationState
 local getCachedAlliesNearLoc = Cache.getCachedAlliesNearLoc
@@ -2829,6 +2866,10 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 	end
 	local fiveJoiner = fiveCap ~= nil and fiveCap > 0.41 and laneRank >= 0 and laneRank < fiveJoiners
+	-- Not a bot on a wave claim (#12, game 243 t=1302-1315): it keeps the 0.41 cap (Push.WaveClaimJoinSkip).
+	if fiveJoiner and Push.WaveClaimJoinSkip(bot, lane) then
+		fiveJoiner = false
+	end
 	-- No join where the fewer-than-alive cap would cut it (#165, PushRules.JoinBlockedByFewerThanAlive): the lift and
 	-- the cap gave one bot 0.70 and 0.40 on either side of 6000 from their Ancient, with farm (0.50) between. A refusal
 	-- holds 5 s so a lane front moving around the range does not flip it. Line: join-skip.

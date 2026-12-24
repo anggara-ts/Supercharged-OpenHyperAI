@@ -678,6 +678,31 @@ function PushRules.FiveAliveCap(s)
 	return 0.41, 2, "even"
 end
 
+-- A bot on a wave claim is no joiner of that all-alive group push (#12, game 243 t=1302-1315): Io took the top wave
+-- claim at t=1302 and teleported to our top T1 (`wave-claim ... how=tp`). At t=1304, still in the TP's channel, the
+-- join raised it to a 0.75 mid push (`group-join why=ahead+outer rank=1/4`) over the claim's farm desire, and the
+-- claim ended at t=1315 with the T1 hit for 189 (`wave-result ... why=busy busyMode=9`). push.lua
+-- (Push.WaveClaimJoinSkip) asks only for a bot the join would raise; a skipped bot keeps the 0.41 cap.
+--   s.claimAcked: the bot holds a wave claim it has taken (bots/lib/systems/wave_watch.lua WaveWatch.HeldBy, acked)
+--   s.teleporting: the bot is in a TP's channel (modifier_teleporting or IsChanneling)
+--   s.claimAge: seconds since the farm mode last held a claim for the bot (bot._waveClaimTpAt; nil: never)
+-- Returns the group-join-skip reason ("wave-claim", "wave-claim-tp") or nil (the bot may join).
+-- JOIN_CLAIM_TP_SECONDS: a claim that ended during the TP's channel keeps the bot out until the TP lands
+-- (item_tpscroll AbilityChannelTime 3.0, items.txt 7.42, plus 1 s).
+PushRules.JOIN_CLAIM_TP_SECONDS = 4
+function PushRules.GroupJoinClaimSkip(s)
+	if s == nil then
+		return nil
+	end
+	if s.claimAcked then
+		return "wave-claim"
+	end
+	if s.teleporting and (s.claimAge or math.huge) <= PushRules.JOIN_CLAIM_TP_SECONDS then
+		return "wave-claim-tp"
+	end
+	return nil
+end
+
 -- A Roshan call the team answers outranks a push (#12, game 067 32:11: a 4-bot kill-window call at 0.60 lost to a
 -- 0.99 kill push; 20s later every call dropped window-short). Returns the push desire to use and whether it yielded.
 --   roshDesire / roshAge: this bot's Roshan desire and how many seconds ago it was computed. Only a gather call
