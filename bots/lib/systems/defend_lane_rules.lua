@@ -878,8 +878,13 @@ end
 --   sticky  { [bot id] = true } (optional, StickyRims): such a bot is taken off its creep rim only when the hero rim's
 --           heroes arrive within MOVE_HERO_ETA (#294, live game on 7132d75, 57:27)
 -- Only rims whose nearest hero is within LONE_HOLD_HERO_ETA count (HeroGroupRim).
--- Returns { [lane] = list of the bot ids that go together } for each hero rim with RIM_GO_TOGETHER or more bots.
-function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky)
+--   keepLane  the hero rim of a hero pull (AssignRims' held lane; nil: no pull). Its bots are not taken (maintainer
+--             decision 2026-12-24, "yes" to stopping it: game 242 t=2768 and t=2770, the pull put every Radiant bot on
+--             the top rim, 2 heroes there, and this took two of them to the mid rim, 3 heroes walking up; the next
+--             second the pull put them back. That made 4 of the 5 short flips of t=2764-2781.)
+-- Returns { [lane] = list of the bot ids that go together } for each hero rim with RIM_GO_TOGETHER or more bots, and
+-- the takes keepLane stopped: a list of { id, from = keepLane, to = the group rim } ([SHy-DEFEND] pool-skip).
+function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky, keepLane)
 	local group, byLane = {}, {}
 	for _, rim in ipairs(rims or {}) do
 		byLane[rim.lane] = rim
@@ -890,7 +895,7 @@ function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky)
 	table.sort(group, function(a, b)
 		return (a.enemyNear or 0) + (a.heroesOnWay or 0) > (b.enemyNear or 0) + (b.heroesOnWay or 0)
 	end)
-	local pooled = {}
+	local pooled, skipped = {}, {}
 	for _, rim in ipairs(group) do
 		local lane = rim.lane
 		local function nearest(list)
@@ -920,7 +925,7 @@ function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky)
 			move(b)
 		end
 		if (count[lane] or 0) < DefendLaneRules.RIM_GO_TOGETHER then
-			local others = {}
+			local others, kept, all = {}, {}, {}
 			local arriving = rim.heroEta == nil or rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
 			for _, b in ipairs(bots or {}) do
 				local from = byLane[assign[b.id] or ""]
@@ -931,26 +936,44 @@ function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky)
 					and not HeroGroupRim(from)
 					and (arriving or sticky == nil or not sticky[b.id])
 				then
-					others[#others + 1] = b
+					all[#all + 1] = b
+					if from.lane == keepLane then
+						kept[#kept + 1] = b
+					else
+						others[#others + 1] = b
+					end
 				end
 			end
-			local members, take = {}, {}
-			for _, b in ipairs(bots or {}) do
-				if assign[b.id] == lane then
+			-- The bots it would take from these, nearest first, if the group then goes together (nil: none).
+			local function pick(cands)
+				local members, take = {}, {}
+				for _, b in ipairs(bots or {}) do
+					if assign[b.id] == lane then
+						members[#members + 1] = b
+					end
+				end
+				for _, b in ipairs(nearest(cands)) do
+					if #members >= DefendLaneRules.RIM_GO_TOGETHER then
+						break
+					end
 					members[#members + 1] = b
+					take[#take + 1] = b
+				end
+				if #members >= DefendLaneRules.RIM_GO_TOGETHER and RimGoesTogether(lane, members) then
+					return take
+				end
+				return nil
+			end
+			local take = pick(others)
+			if take == nil and #kept > 0 then
+				for _, b in ipairs(pick(all) or {}) do
+					if assign[b.id] == keepLane then
+						skipped[#skipped + 1] = { id = b.id, from = keepLane, to = lane }
+					end
 				end
 			end
-			for _, b in ipairs(nearest(others)) do
-				if #members >= DefendLaneRules.RIM_GO_TOGETHER then
-					break
-				end
-				members[#members + 1] = b
-				take[#take + 1] = b
-			end
-			if #members >= DefendLaneRules.RIM_GO_TOGETHER and RimGoesTogether(lane, members) then
-				for _, b in ipairs(take) do
-					move(b)
-				end
+			for _, b in ipairs(take or {}) do
+				move(b)
 			end
 		end
 		if (count[lane] or 0) >= DefendLaneRules.RIM_GO_TOGETHER then
@@ -963,7 +986,7 @@ function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky)
 			pooled[lane] = ids
 		end
 	end
-	return pooled
+	return pooled, skipped
 end
 -- Nobody goes alone to a lane rim RIM_GROUP_HEROES or more enemy heroes walk to (#294, game 122). Counting the bots
 -- assigned is not enough: at t=932 all five Dire bots were assigned to the bottom rim, Keeper of the Light 544 from it
@@ -1225,8 +1248,10 @@ end
 -- No ping-pong (#294, live game on 38657b6, 51:43-52:14): Templar Assassin went top -> mid (t=3103) -> top (t=3114) ->
 -- mid (t=3124) -> top (t=3134), each move 9-11s after the last (StickyRims keeps a rim STICKY_MIN seconds, the gather
 -- and the rims' need moved it on the next second). A bot moved by base-assign-move is not moved to another rim again
--- for MOVE_HOLD seconds, unless enemy heroes are at the new rim or reach it within MOVE_HERO_ETA (a hero pull is never
--- held). MOVE_HOLD is a choice: twice STICKY_MIN, longer than the 9-11s flips of the log.
+-- for MOVE_HOLD seconds, unless enemy heroes are at the new rim or reach it within MOVE_HERO_ETA. MOVE_HOLD is a
+-- choice: twice STICKY_MIN, longer than the 9-11s flips of the log. A move in a hero pull is not MoveHold's: it was
+-- never held until game 242 (t=2764-2781, Io's rim top / mid / top / mid / top / mid with five heroes between the two
+-- rims); since the maintainer's decision of 2026-12-24 DefendPullHoldRules holds it about 5 s instead.
 DefendLaneRules.MOVE_HOLD = 20
 -- A rim RIM_GROUP_HEROES or more heroes reach within LONE_HOLD_HERO_ETA (HeroGroupRim) is never held either: it needs
 -- everyone (#294, game 136: a bot held on its creep rim would leave the hero rim's bot alone, the 1+1 split).
@@ -1682,7 +1707,8 @@ function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 	return previous, sticky, info
 end
 -- Who changed rims this second, and why ([SHy-DEFEND] base-assign-move, #294 live game on 7132d75, 57:27).
---   since   { [bot id] = { lane, at, on, pull, off } } (changed in place; StickyRims reads it next second)
+--   since   { [bot id] = { lane, at, on, pull, off, pullAt } } (changed in place; StickyRims reads it next second;
+--           pullAt: when its last heroes-pull move was, for DefendPullHoldRules)
 --   assign  this second's { [bot id] = lane } (after PoolGroupRims and LoneRimHold)
 --   now     game time
 --   s       { before = assign before PoolGroupRims, loneHold = LoneRimHold's answer (a held bot counts on the rim it
@@ -1716,12 +1742,16 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 			end
 			entry.on, entry.pull = true, pull
 		else
-			local movedAt, start = nil, nil
+			local movedAt, start, pullAt = nil, nil, nil
 			if entry ~= nil and (entry.on or now - (entry.off or -math.huge) <= DefendLaneRules.STICKY_MIN) then
-				-- MoveHold reads movedAt; a hero pull is never held. The move that ends one (heroes-gone) is not held
-				-- either, but it starts the hold for the next move (#294 items 18 / 25, night 12-23 fix: start=pull).
+				-- MoveHold reads movedAt and never holds a move in a hero pull; DefendPullHoldRules reads pullAt and
+				-- holds the next heroes-pull move about 5 s (maintainer decision 2026-12-24, game 242 t=2764-2781: Io's
+				-- rim flipped top / mid every 1-6 s). The move that ends a pull (heroes-gone) is not held either, but it
+				-- starts MoveHold's hold for the next move (#294 items 18 / 25, night 12-23 fix: start=pull).
 				if not pull then
 					movedAt, start = now, entry.pull and "pull" or "move"
+				else
+					pullAt = now
 				end
 				local why = "need"
 				if pull then
@@ -1749,6 +1779,7 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 				pull = pull,
 				movedAt = movedAt,
 				start = start,
+				pullAt = pullAt,
 				t3 = t3Alive[lane],
 			}
 		end
@@ -1914,9 +1945,11 @@ function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, kep
 	end)
 	return { lane = keptLane, kept = keep ~= nil and keep.id or nil, released = released }
 end
+local DefendPullHoldRules = require(GetScriptDirectory() .. "/lib/systems/defend_pull_hold_rules")
 -- The base assignment for one second, in order: the creep-only cap (CreepOnlyRim: rim.creepOnly and rim.need set in
--- place), StickyRims, FreeIdleRims, AssignRims (pushers last for creep-only rims), MoveHold, PoolGroupRims, LoneRimHold,
--- RimMoves (defend.lua BaseAssignment calls this; the tests replay the same chain).
+-- place), StickyRims, FreeIdleRims, AssignRims (pushers last for creep-only rims), MoveHold, PoolGroupRims,
+-- DefendPullHoldRules.PullHold, LoneRimHold, RimMoves (defend.lua BaseAssignment calls this; the tests replay the same
+-- chain). Also returned: poolSkips (PoolGroupRims' second answer), pullHolds and pullEnds (PullHold's).
 --   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now, gather (StickyRims' memo, optional,
 --      changed in place), window (WindowCapOn's { dead, respawnLeft }, optional: the enemy-dead window cap; info.rimCap
 --      = WindowCapStrip's answer plus dead, respawnLeft and rims = how many rims it covered) }
@@ -1999,7 +2032,16 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 	for id, lane in pairs(plan.assign) do
 		before[id] = lane
 	end
-	plan.pooled = DefendLaneRules.PoolGroupRims(rims, plan.assign, plan.count, bots, sticky)
+	-- In a hero pull the pull's rim keeps its bots (PoolGroupRims' keepLane), and a bot's next heroes-pull move waits
+	-- about 5 s (DefendPullHoldRules; maintainer decisions 2026-12-24, game 242 t=2764-2781). The hold runs before
+	-- LoneRimHold, so a bot it keeps on a rim 3+ heroes walk to still waits at the T4s until two can go.
+	local keepLane = plan.held ~= nil and plan.held.lane or nil
+	plan.pooled, plan.poolSkips = DefendLaneRules.PoolGroupRims(rims, plan.assign, plan.count, bots, sticky, keepLane)
+	plan.pullHolds, plan.pullEnds = DefendPullHoldRules.PullHold(rims, plan.assign, plan.count, s.since, bots, now, {
+		pull = plan.held ~= nil,
+		arriving = HeroesArriving,
+		pooled = plan.pooled,
+	})
 	plan.loneHold, plan.loneRelease =
 		DefendLaneRules.LoneRimHold(rims, plan.assign, plan.count, bots, plan.pooled, info.gather)
 	info.pusherKept = 0

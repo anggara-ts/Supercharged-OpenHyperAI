@@ -1238,7 +1238,13 @@ local function BaseAssignment()
 			for _, rim in ipairs(rimList) do
 				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
 			end
-			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
+			-- hp and retreat: DefendPullHoldRules lets a hurt or retreating bot's heroes-pull move through.
+			bots[#bots + 1] = {
+				id = member:GetPlayerID(),
+				dist = dist,
+				hp = Fu.GetHP(member),
+				retreat = member:GetActiveMode() == BotMode.Retreat,
+			}
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 			-- The sweep floor's reach (BaseAssignDesire): this bot's nearest zone creep.
 			if hg.creeps > 0 then
@@ -1353,6 +1359,52 @@ local function BaseAssignment()
 				)
 			)
 		end
+	end
+	-- [SHy-DEFEND] pool-skip / pull-hold / pull-hold-end (#294, maintainer decisions 2026-12-24): a take of
+	-- PoolGroupRims the hero pull stopped, and a heroes-pull move DefendPullHoldRules held, on a new rim pair, else once
+	-- per 5s per bot (skipLog, own keys); pull-hold-end when a hold ends or a heroes-pull move under 5 s goes through.
+	for _, line in ipairs({ { "pool:", plan.poolSkips }, { "pull:", plan.pullHolds } }) do
+		for _, hold in ipairs(line[2] or {}) do
+			local key, logKey = tostring(hold.from) .. ">" .. tostring(hold.to), line[1] .. tostring(hold.id)
+			local last = skipLog[logKey]
+			if last == nil or last.key ~= key or now - last.at >= 5 then
+				skipLog[logKey] = { key = key, at = now }
+				local name = names[hold.id] or tostring(hold.id)
+				local from, to = tostring(laneNames[hold.from] or hold.from), tostring(laneNames[hold.to] or hold.to)
+				if line[1] == "pool:" then
+					pcall(
+						print,
+						string.format("[SHy-DEFEND] t=%.0f %s pool-skip why=pull lane=%s from=%s", now, name, to, from)
+					)
+				else
+					pcall(
+						print,
+						string.format(
+							"[SHy-DEFEND] t=%.0f %s pull-hold why=heroes lane=%s to=%s left=%.0f",
+							now,
+							name,
+							from,
+							to,
+							hold.left
+						)
+					)
+				end
+			end
+		end
+	end
+	for _, e in ipairs(plan.pullEnds or {}) do
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s pull-hold-end why=%s lane=%s to=%s age=%.0f",
+				now,
+				names[e.id] or tostring(e.id),
+				e.why,
+				tostring(laneNames[e.from] or e.from),
+				tostring(e.to ~= nil and (laneNames[e.to] or e.to) or "-"),
+				e.age or 0
+			)
+		)
 	end
 	-- [SHy-DEFEND] rim-cap: the enemy-dead window cap's pick (kept=0|1, who=<hero>:<rim>, released= the bots taken off a
 	-- rim this second); when the cap starts, then on change only, and one rim-cap-end when the window closes.
