@@ -1,0 +1,232 @@
+-- Area initiators open into packed enemies (#228): the bot reads behind AreaOpenRules (area_open_rules.lua, the rule
+-- and the hero table). Called where a hero's opener was held by the count rule or by "no fight yet": the generic
+-- Blink initiate (ability_item_usage_generic.lua item_blink, AreaOpen.BlinkOpen) and the area heroes' own files
+-- (AreaOpen.Try). Lines:
+--   [SHy-AREAOPEN] t= <hero> open via= spell= caught= followers= radius= dist= board=   the opener goes (3s per bot)
+--   [SHy-AREAOPEN] t= <hero> hold via= why= spell= caught= followers=                    a near miss: the spell is
+--     ready and 2+ enemy heroes stand at the spot, but the rule or the hero's own check holds it (10s per bot and via;
+--     why= caught | followers | occupied | passable | the hero check's reason)
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/area_open_rules")
+
+local AreaOpen = {}
+AreaOpen.Rules = Rules
+AreaOpen.OPEN_LOG_EVERY = 3
+AreaOpen.HOLD_LOG_EVERY = 10
+
+local function ShortName(unit)
+	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
+end
+
+-- The range of a ready Blink in a hero's main slots (Rules.BlinkRange), or nil.
+function AreaOpen.ReadyBlinkRange(unit)
+	for slot = 0, 5 do
+		local item = unit:GetItemInSlot(slot)
+		if item ~= nil then
+			local range = Rules.BlinkRange(item:GetName())
+			if range ~= nil and item:IsFullyCastable() then
+				return range
+			end
+		end
+	end
+	return nil
+end
+
+-- How many allied heroes can follow an opener at loc (Rules.IsFollower): team slots 1-5, humans too, not the opener.
+function AreaOpen.Followers(bot, loc)
+	local allies = {}
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local member = GetTeamMember(i)
+		if member ~= nil and member ~= bot and Fu.IsValidHero(member) then
+			local okBlink, blinkRange = pcall(AreaOpen.ReadyBlinkRange, member)
+			allies[#allies + 1] = {
+				alive = true,
+				illusion = member:IsIllusion(),
+				hp = Fu.GetHP(member),
+				retreating = Fu.IsRetreating(member),
+				dist = GetUnitToLocationDistance(member, loc),
+				speed = member:GetCurrentMovementSpeed(),
+				blinkRange = okBlink and blinkRange or nil,
+			}
+		end
+	end
+	return Rules.CountFollowers(allies)
+end
+
+-- PR #514's team board (bots/lib/systems/team_board.lua; not on main when this was written, so it is optional in
+-- tests/test_requires.lua). When it is in the build, the opener's spell joins its TeamBoardRules.OPENERS: the defend
+-- engage call's opener-cast read (an ally at the defended spot cast a listed opener in the last few seconds) then
+-- posts the go, and the followers there commit with role=follower. That read runs only at a defended tower. Without
+-- the board nothing else changes: the followers use the normal fight logic. Returns "on" or "off" for the line.
+AreaOpen.board = nil
+function AreaOpen.PostBoard(spell)
+	if AreaOpen.board == nil then
+		local ok, TeamBoard = pcall(require, GetScriptDirectory() .. "/lib/systems/team_board")
+		local boardRules = ok and type(TeamBoard) == "table" and TeamBoard.Rules or nil
+		if type(boardRules) == "table" and type(boardRules.OPENERS) == "table" then
+			AreaOpen.board = boardRules.OPENERS
+		else
+			AreaOpen.board = false
+		end
+	end
+	if AreaOpen.board == false then
+		return "off"
+	end
+	AreaOpen.board[spell] = true
+	return "on"
+end
+
+function AreaOpen.LogOpen(bot, via, info)
+	local now = DotaTime()
+	if now < (bot._areaOpenLogAt or -999) then
+		return
+	end
+	bot._areaOpenLogAt = now + AreaOpen.OPEN_LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-AREAOPEN] t=%.0f %s open via=%s spell=%s caught=%d followers=%d radius=%d dist=%d board=%s",
+			now,
+			ShortName(bot),
+			via,
+			info.spell,
+			info.caught,
+			info.followers,
+			info.radius,
+			info.dist,
+			info.board or "off"
+		)
+	)
+end
+
+function AreaOpen.LogHold(bot, via, info)
+	local now = DotaTime()
+	bot._areaHoldLogAt = bot._areaHoldLogAt or {}
+	if now < (bot._areaHoldLogAt[via] or -999) then
+		return
+	end
+	bot._areaHoldLogAt[via] = now + AreaOpen.HOLD_LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-AREAOPEN] t=%.0f %s hold via=%s why=%s spell=%s caught=%d followers=%d",
+			now,
+			ShortName(bot),
+			via,
+			info.why,
+			info.spell,
+			info.caught,
+			info.followers
+		)
+	)
+end
+
+-- May this bot open with its area spell now (Rules.Verdict)? via names the path in the lines; reach is how far the
+-- landing point may be (the Blink's range, or the spell's cast range; 0 with opts.at). opts:
+--   needsBlink, blinkReady  the path lands by Blink (blinkReady: the caller's Blink is castable now)
+--   at                      the landing point; default: the best spot for the spell within reach (FindAoELocation)
+--   delay                   FindAoELocation's look-ahead (the spell's cast point)
+--   minDist                 a spot closer than this is not this path's (no line)
+--   check(loc, caught)      the hero's own extra rule: nil, or the reason it holds the open (printed as why=)
+-- Returns ok, the landing point and the read { spell, radius, caught, followers, dist, why, board }. Heroes not in
+-- Rules.SPELLS get false at once; a spell on cooldown, a missing Blink or a retreat give false with no line.
+function AreaOpen.Try(bot, via, reach, opts)
+	opts = opts or {}
+	local entry = Rules.Spell(bot:GetUnitName())
+	if entry == nil then
+		return false
+	end
+	local ability = bot:GetAbilityByName(entry.ability)
+	if ability == nil or ability:IsNull() or not ability:IsTrained() then
+		return false
+	end
+	local radius = Rules.Radius(entry, ability:GetLevel())
+	if radius == nil then
+		return false
+	end
+	local read = {
+		retreating = Fu.IsRetreating(bot),
+		spellReady = ability:IsFullyCastable(),
+		needsBlink = opts.needsBlink == true,
+		blinkReady = opts.blinkReady == true,
+		caught = 0,
+		followers = 0,
+	}
+	local ok, why = Rules.Verdict(read)
+	if why == "retreat" or why == "spell" or why == "blink" then
+		return false
+	end
+	local loc = opts.at
+	if loc == nil then
+		-- Nothing to open into without MIN_CAUGHT enemy heroes in sight near the bot (before the AoE search).
+		local near = Fu.GetNearbyHeroes(bot, math.min(1600, (reach or 0) + radius), true, BOT_MODE_NONE) or {}
+		if #near < Rules.MIN_CAUGHT then
+			return false
+		end
+		local aoe = bot:FindAoELocation(true, true, bot:GetLocation(), reach or 0, radius, opts.delay or 0, 0)
+		loc = aoe ~= nil and aoe.targetloc or nil
+	end
+	if loc == nil then
+		return false
+	end
+	local dist = GetUnitToLocationDistance(bot, loc)
+	if opts.minDist ~= nil and dist < opts.minDist then
+		return false
+	end
+	read.caught = #(Fu.GetEnemiesNearLoc(loc, radius) or {})
+	if read.caught >= Rules.MIN_CAUGHT then
+		read.followers = AreaOpen.Followers(bot, loc)
+	end
+	ok, why = Rules.Verdict(read)
+	if ok then
+		if Fu.IsLocationInChrono(loc) or Fu.IsLocationInBlackHole(loc) then
+			ok, why = false, "occupied"
+		elseif read.needsBlink and not IsLocationPassable(loc) then
+			ok, why = false, "passable"
+		elseif opts.check ~= nil then
+			local held = opts.check(loc, read.caught)
+			if held ~= nil then
+				ok, why = false, held
+			end
+		end
+	end
+	local info = {
+		spell = entry.ability,
+		radius = radius,
+		caught = read.caught,
+		followers = read.followers,
+		dist = dist,
+		why = why,
+	}
+	if not ok then
+		if read.caught >= Rules.MIN_CAUGHT - 1 then
+			AreaOpen.LogHold(bot, via, info)
+		end
+		return false, loc, info
+	end
+	info.board = AreaOpen.PostBoard(entry.ability)
+	AreaOpen.LogOpen(bot, via, info)
+	return true, loc, info
+end
+
+-- The generic Blink initiate's exception (ability_item_usage_generic.lua item_blink): the count rule (allies near the
+-- target against enemies near it, and the fight read) held the Blink onto the bot's target. A hero of Rules.SPELLS
+-- marked generic may still Blink there, onto the spot the plain initiate uses, when Try allows it; a hero file's veto
+-- (bot._blinkInitiateGate) holds it too. Returns a desire and the landing point.
+function AreaOpen.BlinkOpen(bot, castRange, target)
+	local entry = Rules.Spell(bot:GetUnitName())
+	if entry == nil or not entry.generic or not Fu.IsValidHero(target) then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	if bot._blinkInitiateGate ~= nil and not bot._blinkInitiateGate(target) then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	local spot = Fu.GetUnitTowardDistanceLocation(bot, target, math.min(castRange, GetUnitToUnitDistance(bot, target)))
+	local ok = AreaOpen.Try(bot, "blink", castRange, { needsBlink = true, blinkReady = true, at = spot })
+	if ok then
+		return BOT_ACTION_DESIRE_HIGH, spot
+	end
+	return BOT_ACTION_DESIRE_NONE, nil
+end
+
+return AreaOpen

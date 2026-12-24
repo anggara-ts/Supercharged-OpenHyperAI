@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -307,7 +308,10 @@ function X.ConsiderFissure()
 		then
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
 			local enemiesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, false, BOT_MODE_NONE)
-			if alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget then
+			if
+				alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget
+				or X.FissureOpens(botTarget)
+			then
 				enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius)
 				if enemiesNearTarget ~= nil and #enemiesNearTarget >= 1 then
 					return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesNearTarget)
@@ -628,11 +632,40 @@ local function LogSlam(why, heroCount, echoes, kills)
 		)
 	)
 end
+-- Area opener (#228, AreaOpen.Try): ES's own slam value has to call the spot worth it too (EchoSlamWorth).
+function X.SlamOpenCheck(loc)
+	if not X.EchoSlamWorth(loc) then
+		return "worth"
+	end
+	return nil
+end
+-- The Fissure engage's count rule (allies near the target against enemies near it) gives way when Echo Slam can open
+-- on the target's pack (#228): Echo Slam ready, 3+ enemy heroes within its radius of the target, 2+ allies who can
+-- follow, and Earthshaker within a FOLLOW_SECONDS walk of slam range (the Fissure holds them while he walks in; with
+-- Blink and Echo Slam ready the Blink Slam goes first).
+function X.FissureOpens(target)
+	local open = AreaOpen.Try(bot, "fissure", 0, {
+		at = target:GetLocation(),
+		check = function(loc)
+			local walk = GetUnitToLocationDistance(bot, loc) - SLAM_RADIUS
+			if walk > bot:GetCurrentMovementSpeed() * AreaOpen.Rules.FOLLOW_SECONDS then
+				return "reach"
+			end
+			return X.SlamOpenCheck(loc)
+		end,
+	})
+	return open
+end
 function X.ConsiderEchoSlam()
 	if not echoSlamAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if not (isInTeamFight or isGoingOnSomeone) then
+		-- (#228) No fight yet: slam a pack around him when 2+ allies can follow ([SHy-AREAOPEN] open via=slam).
+		if AreaOpen.Try(bot, "slam", 0, { at = bot:GetLocation(), check = X.SlamOpenCheck }) then
+			LogSlam("open", X.EchoSlamValue(bot:GetLocation()))
+			return BOT_ACTION_DESIRE_HIGH
+		end
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local worth, heroCount, echoes, kills = X.EchoSlamWorth(bot:GetLocation())
@@ -667,6 +700,18 @@ function X.ConsiderBlinkSlam()
 					LogSlam("blink", heroCount, echoes, kills)
 					return BOT_ACTION_DESIRE_HIGH, spot
 				end
+			end
+		else
+			-- (#228) No fight yet: Blink Slam into 3+ packed enemy heroes when 2+ allies can follow within 2s
+			-- ([SHy-AREAOPEN] open via=blink-slam).
+			local open, spot = AreaOpen.Try(bot, "blink-slam", blinkRange, {
+				needsBlink = true,
+				blinkReady = true,
+				check = X.SlamOpenCheck,
+			})
+			if open then
+				LogSlam("open", X.EchoSlamValue(spot))
+				return BOT_ACTION_DESIRE_HIGH, spot
 			end
 		end
 	end

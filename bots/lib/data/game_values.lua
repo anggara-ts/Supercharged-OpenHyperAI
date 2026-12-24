@@ -7,6 +7,7 @@
 -- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues
 -- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and
 -- npc_abilities.txt; a list is per ability level, one number is the same on every level. 738 abilities.
+-- Item[name]: AbilityCastRange and the AbilityValues keys the tool's MANIFEST.item lists, from scripts/npc/items.txt.
 local GameValues = {}
 
 GameValues.source = "2026-12-11"
@@ -2150,6 +2151,7 @@ GameValues.Ability = {
 		caustic_finale_radius = 400,
 	},
 	sandking_epicenter = {
+		epicenter_radius_base = 450,
 		shard_radius = 0,
 	},
 	sandking_sand_storm = {
@@ -2990,7 +2992,24 @@ GameValues.Ability = {
 	},
 }
 
-GameValues.Item = {}
+GameValues.Item = {
+	item_arcane_blink = {
+		AbilityCastRange = 1400,
+		blink_range = 1400,
+	},
+	item_blink = {
+		AbilityCastRange = 1200,
+		blink_range = 1200,
+	},
+	item_overwhelming_blink = {
+		AbilityCastRange = 1200,
+		blink_range = 1200,
+	},
+	item_swift_blink = {
+		AbilityCastRange = 1200,
+		blink_range = 1200,
+	},
+}
 
 local function atLevel(value, level)
 	if type(value) ~= "table" then

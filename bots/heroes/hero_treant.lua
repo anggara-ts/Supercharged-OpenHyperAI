@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -535,6 +536,14 @@ function X.ConsiderBlinkOvergrowth()
 				and GetUnitToLocationDistance(bot, aoeLocation.targetloc) > 600
 			then
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
+			end
+		else
+			-- (#228) No team fight yet: Blink + Overgrowth into 3+ packed enemy heroes when 2+ allies can follow within
+			-- 2s ([SHy-AREAOPEN] open via=blink-overgrowth). A closer pack gets the plain Overgrowth (3+ in radius).
+			local open, spot =
+				AreaOpen.Try(bot, "blink-overgrowth", 1199, { needsBlink = true, blinkReady = true, minDist = 600 })
+			if open then
+				return BOT_ACTION_DESIRE_HIGH, spot
 			end
 		end
 	end

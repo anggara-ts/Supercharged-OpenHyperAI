@@ -46,15 +46,24 @@ const MANIFEST = {
 	},
 	// Abilities: every hero's AbilityN slots and AbilityDefinitions (heroes/npc_dota_hero_*.txt, npc_abilities.txt),
 	// talents (special_bonus_*) left out, plus the extra non-hero abilities below. Per ability: AbilityCastRange
-	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey.
+	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey, plus the keys of extraKeys.
 	ability: {
 		castRangeKey: "AbilityCastRange",
 		valueKey: /^(?:[a-z0-9_]+_)?(?:radius|range|aoe|width|distance)$/i,
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
+		// Keys valueKey misses, per ability (name -> keys). Epicenter's radius starts at epicenter_radius_base
+		// (bots/lib/systems/area_open_rules.lua, #228).
+		extraKeys: { sandking_epicenter: ["epicenter_radius_base"] },
 	},
-	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
-	item: {},
+	// items.txt: item values only where the code needs them (name -> keys). The Blinks' blink_range: how far an ally
+	// can follow an area opener by Blink (bots/lib/systems/area_open_rules.lua, #228).
+	item: {
+		item_blink: ["blink_range"],
+		item_overwhelming_blink: ["blink_range"],
+		item_swift_blink: ["blink_range"],
+		item_arcane_blink: ["blink_range"],
+	},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -186,12 +195,12 @@ function towerTable(units) {
 	return out;
 }
 
-function abilityValues(ability, valueKey) {
+function abilityValues(ability, valueKey, extraKeys = []) {
 	const values = {};
 	const top = numbers(ability[MANIFEST.ability.castRangeKey]);
 	if (top !== undefined) values[MANIFEST.ability.castRangeKey] = top;
 	for (const [key, raw] of Object.entries(ability.AbilityValues || {})) {
-		if (key !== MANIFEST.ability.castRangeKey && !valueKey.test(key)) continue;
+		if (key !== MANIFEST.ability.castRangeKey && !valueKey.test(key) && !extraKeys.includes(key)) continue;
 		const value = numbers(raw);
 		if (value !== undefined) values[key] = value;
 	}
@@ -219,7 +228,7 @@ function abilityTable(game, stats) {
 			stats.unresolved.push(name);
 			continue;
 		}
-		const values = abilityValues(ability, MANIFEST.ability.valueKey);
+		const values = abilityValues(ability, MANIFEST.ability.valueKey, MANIFEST.ability.extraKeys[name]);
 		if (Object.keys(values).length > 0) out[name] = values;
 		else stats.empty++;
 	}
@@ -293,6 +302,7 @@ function render(folder, data, stats) {
 		"-- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues",
 		"-- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and",
 		`-- npc_abilities.txt; a list is per ability level, one number is the same on every level. ${stats.count} abilities.`,
+		"-- Item[name]: AbilityCastRange and the AbilityValues keys the tool's MANIFEST.item lists, from scripts/npc/items.txt.",
 		"local GameValues = {}",
 		"",
 		`GameValues.source = "${source}"`,

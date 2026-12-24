@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -250,7 +251,10 @@ function X.ConsiderVacuum()
 		then
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
 			local enemiesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, false, BOT_MODE_NONE)
-			if alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget then
+			if
+				alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget
+				or X.VacuumOpens(castRange)
+			then
 				if not Fu.IsInRange(bot, botTarget, castRange) then
 					return BOT_ACTION_DESIRE_HIGH,
 						Fu.Site.GetXUnitsTowardsLocation(bot, botTarget:GetLocation(), castRange)
@@ -261,6 +265,17 @@ function X.ConsiderVacuum()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- (#228) The Vacuum engage's count rule (allies near the target against enemies near it) gives way when the Vacuum,
+-- cast where the engage casts it, catches 3+ enemy heroes and 2+ allies can follow within 2s ([SHy-AREAOPEN] open
+-- via=vacuum).
+function X.VacuumOpens(castRange)
+	local spot = botTarget:GetLocation()
+	if not Fu.IsInRange(bot, botTarget, castRange) then
+		spot = Fu.Site.GetXUnitsTowardsLocation(bot, botTarget:GetLocation(), castRange)
+	end
+	local open = AreaOpen.Try(bot, "vacuum", 0, { at = spot })
+	return open
 end
 function X.ConsiderIonShell()
 	if not ionShellAbility:IsFullyCastable() then
@@ -591,6 +606,18 @@ function X.ConsiderVacuumWall()
 			local enemiesInAoe = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius)
 			if enemiesInAoe ~= nil and #enemiesInAoe >= 2 then
 				return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesInAoe)
+			end
+		else
+			-- (#228) No team fight yet: Blink + Vacuum + Wall into 3+ packed enemy heroes when 2+ allies can follow
+			-- within 2s ([SHy-AREAOPEN] open via=blink-vacuum).
+			local open, spot = AreaOpen.Try(
+				bot,
+				"blink-vacuum",
+				searchRange,
+				{ needsBlink = true, blinkReady = true, delay = castPoint }
+			)
+			if open then
+				return BOT_ACTION_DESIRE_HIGH, spot
 			end
 		end
 	end

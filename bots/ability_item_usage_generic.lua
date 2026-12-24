@@ -3068,6 +3068,8 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 end
 -- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
 Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+-- Area initiators open into packed enemies when allies can follow (#228, the blink-hold branch below).
+Usage.AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 Usage.BLINK_ITEMS = {
 	item_blink = true,
 	item_overwhelming_blink = true,
@@ -3570,6 +3572,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 				end
 			else
+				-- (#228) An area initiator may still go in: 3+ enemy heroes in its spell's radius at the spot and 2+
+				-- allies who can follow within 2s (AreaOpen.BlinkOpen; [SHy-AREAOPEN] open via=blink).
+				local areaDesire, areaLocation = Usage.AreaOpen.BlinkOpen(bot, castRange, botTarget)
+				if areaDesire > 0 then
+					return areaDesire, areaLocation, "ground", nil
+				end
 				Usage.LogBlinkInitiate("blink-hold", 10, #alliesNearTarget, enemyCountNearTarget, weAreStronger)
 			end
 		end

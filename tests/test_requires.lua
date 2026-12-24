@@ -18,6 +18,7 @@ local EXTERNAL = {
 local OPTIONAL = {
 	["bots/lib/systems/roshan_rules"] = "the Roshan take's fit from #87; bots/lib/systems/wave_watch.lua loads it with pcall (#333)",
 	["bots/customize/build_info"] = "git-ignored, written by tools/build-info.js; bots/customize/version.lua loads it with pcall",
+	["bots/lib/systems/team_board"] = "PR #514's team board; bots/lib/systems/area_open.lua loads it with pcall (#228)",
 }
 
 -- Known bugs: "<file> -> <module>" = reason. Reported as expected failures until fixed (then XPASS).
