@@ -3057,7 +3057,7 @@ function Defend.DefendThink(bot, lane)
 		waveSafe = waveSafe,
 		ancientHit = AncientBeingHit(ancient),
 	})
-	-- Badly outnumbered at a lane rim, the heroes seen near it in the last seconds counted: hg-back, not a fight held at
+	-- Outnumbered at a lane rim, the heroes seen near it in the last seconds counted: hg-back, not a fight held at
 	-- the rim (#294, game 243 t=2164: three bots held the top rim against five and died at t=2173;
 	-- DefendOutnumbered.RimStep, log hg-fight-leash act=fall-back). The base rim keeps its own rules.
 	step = require(GetScriptDirectory() .. "/lib/systems/defend_outnumbered").RimStep(

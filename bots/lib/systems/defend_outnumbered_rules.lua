@@ -7,7 +7,9 @@
 --     the forecast read `forecast-lane lane=top tier=2 enemies=5 seenAge=0 why=group-near` (t=2045 and t=2056). The
 --     four walked to the wave in front of the tower; Techies, Io and Puck died t=2059-2067, 600-1150 in front of it.
 --   * t=2164, top rim: `hg-fight-leash act=hold enemies=5 allies=4` and `hg-step step=hg-fight order=attack-move` for
---     Puck, Techies and Io (the fourth "ally" was counted out to 2500); all three died at t=2173 (Echo Slam).
+--     Puck, Techies and Io (the fourth "ally" was counted out to 2500). From t=2168 the count was four (Death Prophet
+--     had TP'd away at t=2158: `hg-fight-leash ... enemies=4 allies=4 heroesAtRim=2..4` t=2168-2170, `base-assign ...
+--     heroesSeen=4` t=2173), still against the same three; all three died at t=2173 (Echo Slam).
 --   * t=2314, mid T2: Primal Beast, Techies and Io took `lane-wave` (`heroes=0 allies=3`) with the forecast at 4
 --     (t=2306), then 5 (t=2316); Techies and Primal Beast died t=2325-2326, Puck at t=2330.
 -- The lane defence read heroes only in sight within 1600 of the tower, so with the five just outside that circle or in
@@ -34,10 +36,14 @@ Rules.LANE_MARGIN = 1
 Rules.HOLD_BACK = 400
 Rules.HOLD_ARRIVE = 200
 -- A lane rim's hg-fight falls back (hg-back) when the enemies counted near the rim are at least RIM_MARGIN more than
--- our heroes at it. 2: giving up the rim costs more than skipping a wave, and with an honest count of ours (within
--- RIM_ALLY_RADIUS of the rim, plus TPs, not 2500 out) t=2164 reads 5 against 3. RIM_ALLY_RADIUS: the radius the rim's
--- own hero count uses (defend.lua, heroesAtRim and the base-assign rims, 1600).
-Rules.RIM_MARGIN = 2
+-- our heroes at it (within RIM_ALLY_RADIUS of the rim, plus TPs, not the 2500 the rim's step counts ours out to).
+-- 1, as the lane: the rim's own step already fights only with one more of ours than heroes at the rim
+-- (DefendLaneRules.HighGroundStep). The review suggested 2: t=2164 reads 5 against 3 (a margin of 2), but from
+-- t=2168 it reads 4 against 3, so with 2 the hold would have run out and sent the three back up to the rim before the
+-- wipe at t=2173.
+-- With PR #346 merged, its leash holds the rim between this and a free fight (two more of ours). RIM_ALLY_RADIUS: the
+-- radius the rim's own hero count uses (defend.lua, heroesAtRim and the base-assign rims, 1600).
+Rules.RIM_MARGIN = 1
 Rules.RIM_ALLY_RADIUS = 1600
 -- The fall-back holds this long after the last outnumbered reading, so one count at the edge of a radius does not send
 -- the bot back up (as DefendLaneRules.HG_STEP_HOLD, 3). A choice.

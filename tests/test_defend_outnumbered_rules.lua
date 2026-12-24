@@ -57,18 +57,27 @@ T.test("defend outnumbered: lane wave skip at the game 243 counts", function()
 	T.ok(5 - 4 < 2 and 4 - 3 < 2, "both cases were a margin of 1")
 end)
 
-T.test("defend outnumbered: rim fall-back at two more, held 3s after the last reading", function()
+T.test("defend outnumbered: rim fall-back at one more, through the whole t=2164-2173 fight", function()
 	local R = rules()
 	local fallBack, why, margin, untilAt = R.RimFallBack(5, 3, nil, 2164)
 	T.ok(fallBack, "t=2164 top rim: five against the three at the rim")
 	T.eq(why, "outnumbered")
 	T.eq(margin, 2)
 	T.eq(untilAt, 2164 + R.FALL_BACK_HOLD)
-	T.ok(not R.RimFallBack(5, 4, nil, 2164), "five against four (the old 2500 count): not by itself")
-	fallBack, why = R.RimFallBack(4, 3, untilAt, 2165)
-	T.ok(fallBack, "one fewer a second later: still back")
+	-- t=2168-2173: Death Prophet's last sighting ran out (TP'd away at t=2158), four against the same three.
+	for t = 2168, 2173 do
+		fallBack, why, margin, untilAt = R.RimFallBack(4, 3, untilAt, t)
+		T.ok(fallBack, "t=" .. t .. ": four against three, still back")
+		T.eq(why, "outnumbered", "t=" .. t)
+		T.eq(margin, 1, "t=" .. t)
+	end
+	-- With the review's margin of 2 only the five-count readings (to about t=2167) fall back, and the 3s hold runs out
+	-- before the wipe at t=2173.
+	T.ok(5 - 3 >= 2 and 4 - 3 < 2, "only the first reading was a margin of 2")
+	fallBack, why = R.RimFallBack(3, 3, untilAt, 2174)
+	T.ok(fallBack, "even a second later: still back")
 	T.eq(why, "held")
-	T.ok(not R.RimFallBack(4, 3, untilAt, 2168), "the hold ran out")
+	T.ok(not R.RimFallBack(3, 3, untilAt, 2177), "the hold ran out")
 	T.ok(not R.RimFallBack(3, 4, nil, 2164), "we are more: fight as before")
 end)
 
@@ -192,7 +201,7 @@ T.test("defend outnumbered: a T1 with two heroes seen just out of sight: wait be
 	T.eq(order[1], "attack", "the creep at the tower")
 end)
 
-T.test("defend outnumbered: a rim fight against two more than our heroes at the rim falls back (t=2164)", function()
+T.test("defend outnumbered: a rim fight against more heroes than ours at the rim falls back (t=2164)", function()
 	local g = setup()
 	think(g) -- the T3 seen standing
 	g.towers[g.Dota.Tower.Mid3]._alive = false

@@ -2,7 +2,7 @@
 -- are in bots/lib/systems/defend_outnumbered_rules.lua). bots/lib/systems/defend.lua calls it at two points:
 --   DefendOutnumbered.LaneWaveSkip  LaneDefendThink (T1 / T2) with no enemy hero in sight: outnumbered by the heroes
 --                                   seen near the tower, the bot waits behind the tower instead of walking to the wave.
---   DefendOutnumbered.RimStep       the high-ground step at a lane rim: badly outnumbered, hg-fight becomes hg-back.
+--   DefendOutnumbered.RimStep       the high-ground step at a lane rim: outnumbered, hg-fight becomes hg-back.
 -- Logs (each when a run starts, then at most every 5s per bot):
 --   [SHy-DEFEND] lane-wave-skip why=fog-outnumbered lane= tier= seen= fog= ours= tp= margin= act=back|hold|hit target=
 --   [SHy-DEFEND] hg-fight-leash lane= act=fall-back|fall-back-wait why=outnumbered|held enemies= seen= allies= tp=
