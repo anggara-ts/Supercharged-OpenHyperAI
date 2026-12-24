@@ -7504,11 +7504,15 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		local threat = Fu.OurLaneThreatened()
 		-- No TP before the call's acks ran TormentorRules.ACK_SECONDS with 3 allies answered (#495, game 243: 4 TP
 		-- scrolls at call age 1-5s on calls given up 6-14s later). bot._tormentorCallAt: the acks' start, written by
-		-- the Tormentor mode (mode_assemble_with_humans_generic.lua X.ReadAcks). few-allies is the old coming < 2.
-		local hold = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").TpHoldWhy(
-			bot._tormentorCallAt ~= nil and DotaTime() - bot._tormentorCallAt or nil,
-			coming + 1
-		)
+		-- the Tormentor mode (mode_assemble_with_humans_generic.lua X.ReadAcks). few-allies is the old coming < 2, the
+		-- only check left for the scout's walk (no call on), as in the mode's own TP (X.TpOk).
+		local hold = coming < 2 and "few-allies" or nil
+		if bot.tormentor_state == true then
+			hold = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").TpHoldWhy(
+				bot._tormentorCallAt ~= nil and DotaTime() - bot._tormentorCallAt or nil,
+				coming + 1
+			)
+		end
 		if (hold ~= nil or threat ~= nil) and GetUnitToLocationDistance(bot, tormentorLocation) > 8000 then
 			if hold == "waiting-answers" and threat == nil then
 				if DotaTime() >= (bot._tormentorTpHoldLogAt or -999) then
