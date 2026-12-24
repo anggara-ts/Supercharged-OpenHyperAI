@@ -915,3 +915,176 @@ T.test("WaveWatch.TpStillSafe: a held TP claim ends when enemies could reach its
 	T.ok(resultLine ~= nil and string.find(resultLine, "why=danger", 1, true), "result: " .. tostring(resultLine))
 	T.ok(state.skip[LANE_TOP][bot:GetUnitName()] ~= nil, "not picked for that lane again at once")
 end)
+
+-- #333, 2026-12-24 live (build 36f2112) t=1870: Techies' TP to our bottom T1 was refused with `why=fog missing=4
+-- riverSide=true danger=1 dangerTower=1 dangerWave=1 strength=1`. Who was missing and since when, from Radiant's `[SHy-FOGCAST] lastSeen=` ages in that log: Windrunner seen t=1824 at -6524,2292 (`lastSeen=0.5`),
+-- Earthshaker t=1824 (`lastSeen=63.4` at t=1887) and Shadow Demon t=1823 (`lastSeen=85.1` at t=1908), all in our top
+-- lane; Death Prophet t=1852 (`lastSeen=51.5` at t=1903) in the Dire bottom lane, at 6114,-1669 by her own
+-- [SHy-STUCK] line at t=1851. Keeper of the Light was seen at t=1867 (`lastSeen=33.4` at t=1900: its TP channel).
+-- The ES and SD spots and the wave spot are SYNTHETIC (next to Windrunner's; 1700 up the lane from the tower). The TP
+-- spot is our bottom T1 (the t=346 TP to it landed at 4908,-6167).
+local FOG_T1 = { x = 4908, y = -6167 }
+local FOG_WAVE = { x = 6400, y = -5600 }
+local function fogEnemies(topUnseen, dpUnseen)
+	return {
+		{ x = -6524, y = 2292, unseen = topUnseen, speed = 300 }, -- Windrunner
+		{ x = -6404, y = 2377, unseen = topUnseen, speed = 300 }, -- Earthshaker
+		{ x = -6300, y = 2100, unseen = topUnseen + 1, speed = 300 }, -- Shadow Demon
+		{ x = 6114, y = -1669, unseen = dpUnseen, speed = 300 }, -- Death Prophet
+		{ x = -3079, y = 1088, unseen = 3.4, speed = 300 }, -- Keeper of the Light (seen)
+	}
+end
+
+T.test(
+	"MissingNear: t=1870 as it was: every missing enemy could reach our bottom T1 (#333, 2026-12-24 live)",
+	function()
+		local R = rules()
+		local points = { FOG_T1, FOG_WAVE }
+		-- The real ages: the top three unseen ~46s (FOG_ANYWHERE), Death Prophet 18.5s and ~4660 from the tower.
+		local enemies = fogEnemies(46, 18.5)
+		T.eq(R.MissingNear(enemies, points), 4, "all four missing count")
+		local ok, why = R.TpClaimCheck({ missing = 4, missingNear = 4, riverSide = true, danger = 1, strength = 1 })
+		T.eq(ok, false, "the TP is still refused")
+		T.eq(why, "fog")
+		T.eq(R.TpFogPass({ missing = 4, missingNear = 4, riverSide = true, danger = 1, strength = 1 }), false)
+		-- Not only the 40s rule: 14,222 from Windrunner's spot is a walk of 350 x (unseen + 8) from ~32.6s unseen.
+		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 31, speed = 300 } }, points), 0, "31s: too far to walk")
+		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 33, speed = 300 } }, points), 1, "33s: could have walked")
+		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 40, speed = 300 } }, {}), 1, "40s: anywhere")
+	end
+)
+
+T.test("MissingNear: the missing far from the TP target don't refuse it (#333, 2026-12-24 live)", function()
+	local R = rules()
+	local points = { FOG_T1, FOG_WAVE }
+	-- SYNTHETIC ages: four missing, all last seen in our top lane 12-15s ago. The TP to our bottom T1 passes the fog rule.
+	local top = fogEnemies(15, 2)
+	top[4] = { x = -5800, y = 3000, unseen = 12, speed = 300 }
+	T.eq(R.MissingNear(top, points), 0, "nobody near")
+	local read = { missing = 4, missingNear = 0, riverSide = true, danger = 0, strength = 1 }
+	T.eq(R.TpClaimCheck(read), true, "the TP goes")
+	T.eq(R.TpFogPass(read), true, "and the log says the near count let it through")
+	-- The old read (no near count) refuses it.
+	T.eq(select(2, R.TpClaimCheck({ missing = 4, riverSide = true, danger = 0, strength = 1 })), "fog")
+	-- The top three 15s (SYNTHETIC) with Death Prophet as she was (18.5s, ~4660 from the tower): one near, the fog
+	-- rule passes, and the danger read (she could reach the tower) refuses a lone TP. With an ally there it goes.
+	local withDp = fogEnemies(15, 18.5)
+	T.eq(R.MissingNear(withDp, points), 1, "only Death Prophet")
+	read = { missing = 4, missingNear = 1, riverSide = true, danger = 1, strength = 1 }
+	T.eq(select(2, R.TpClaimCheck(read)), "danger", "Death Prophet 15s away")
+	T.eq(R.TpFogPass(read), false, "no fog-pass line for a refused TP")
+	read.strength = 2
+	T.eq(R.TpClaimCheck(read), true, "an ally at the tower")
+	T.eq(R.TpFogPass(read), true)
+end)
+
+T.test("MissingNear: two missing last seen near the TP target still refuse it (#333, 2026-12-24 live)", function()
+	local R = rules()
+	local points = { FOG_T1, FOG_WAVE }
+	local enemies = {
+		{ x = 6300, y = -1841, unseen = 12, speed = 300 }, -- at the Dire bottom T1, ~4540 from ours
+		{ x = 6200, y = -2400, unseen = 14, speed = 300 },
+		{ x = -6524, y = 2292, unseen = 15, speed = 300 }, -- top
+		{ x = -6404, y = 2377, unseen = 15, speed = 300 },
+	}
+	T.eq(R.MissingNear(enemies, points), 2)
+	local ok, why = R.TpClaimCheck({ missing = 4, missingNear = 2, riverSide = true, danger = 0, strength = 1 })
+	T.eq(ok, false)
+	T.eq(why, "fog")
+	T.eq(R.TpClaimCheck({ missing = 4, missingNear = 2, riverSide = false, danger = 0, strength = 1 }), true, "a T2")
+	T.eq(R.TpFogPass({ missing = 4, missingNear = 0, riverSide = true, strictness = 0 }), false, "danger map off")
+	-- Edges: seen within FOG_UNSEEN is the danger read's job; a never-seen enemy reads at its fountain, unseen since
+	-- the horn; an enemy last seen moving faster walks farther; the wave spot counts as well as the tower.
+	T.eq(R.MissingNear({ { x = 5000, y = -6000, unseen = 9, speed = 300 } }, points), 0, "seen 9s ago")
+	T.eq(R.MissingNear({ { x = 7023, y = 6450, unseen = 600, speed = 300 } }, points), 1, "never seen")
+	local north = { x = 4908, y = 3833, unseen = 15, speed = 300 } -- 10,000 north of the tower
+	T.eq(R.MissingNear({ north }, { FOG_T1 }), 0, "350 x 23 = 8050")
+	north.speed = 550
+	T.eq(R.MissingNear({ north }, { FOG_T1 }), 1, "550 x 23 = 12,650")
+	local byWave = { x = 6400, y = 3000, unseen = 17, speed = 300 } -- 8600 from the wave, 9288 from the tower
+	T.eq(R.MissingNear({ byWave }, { FOG_T1 }), 0, "the tower alone")
+	T.eq(R.MissingNear({ byWave }, points), 1, "the wave too")
+	local DangerRules = require(GetScriptDirectory() .. "/lib/systems/danger_map_rules")
+	T.eq(R.FOG_UNSEEN, DangerRules.MISSING_AFTER, "missing means the same as DangerMap.Missing")
+	-- The split defence asks the same rule with the same read.
+	local split = T.read("bots/lib/systems/defend_split.lua")
+	T.ok(string.find(split, "missingNear = WaveRules.MissingNear(DangerMap.Enemies(team), { loc })", 1, true))
+	T.ok(string.find(split, "WaveRules.TpClaimCheck(read)", 1, true))
+	local watch = T.read("bots/lib/systems/wave_watch.lua")
+	T.ok(string.find(watch, "missingNear = Rules.MissingNear(DangerMap.Enemies(), { towerLoc, waveLoc })", 1, true))
+end)
+
+T.test("WaveWatch.TpStillSafe: missing enemies far away let the TP go, with tp-fog-pass (stub, #333)", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies", time = 1870 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = {}
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(FOG_T1.x, FOG_T1.y, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = tower
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6000 + 100 * i, 5000, 0) -- our team pushes top
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(-6500 + 100 * i, 2300, 0) -- last seen in our top lane
+	end
+	local stubSeen = GetHeroLastSeenInfo
+	GetHeroLastSeenInfo = function(pid)
+		local info = stubSeen(pid)
+		info[1].time_since_seen = 20
+		return info
+	end
+	local ok, err = pcall(function()
+		local function printedWith(text)
+			local found = nil
+			for _, line in ipairs(T.stub.printed) do
+				if string.find(line, text, 1, true) then
+					found = line
+				end
+			end
+			return found
+		end
+		local bot = T.stub.teams[TEAM_RADIANT][1]
+		local claim = {
+			lane = LANE_BOT,
+			tier = 1,
+			tower = tower,
+			towerHp = 1800,
+			loc = Vector(FOG_WAVE.x, FOG_WAVE.y, 0),
+			unit = bot,
+			unitName = bot:GetUnitName(),
+			byName = "techies",
+			kind = "push",
+			how = "tp",
+			secs = 9,
+			tpTo = tower:GetLocation(),
+			at = DotaTime(),
+			acked = true,
+		}
+		local state = { claims = { [LANE_BOT] = claim }, skip = {}, skipLogAt = {}, enemyCreeps = {}, at = DotaTime() }
+		WaveWatch.byTeam[GetTeam()] = state
+		T.eq(WaveWatch.TpStillSafe(bot, claim), true, "five missing, all far: the TP goes")
+		local pass = printedWith("tp-fog-pass")
+		T.ok(pass ~= nil and string.find(pass, "lane=bot tier=1 missing=5 missingNear=0", 1, true), tostring(pass))
+		local lines = #T.stub.printed
+		T.stub.time = T.stub.time + 1
+		T.eq(WaveWatch.TpStillSafe(bot, claim), true)
+		T.eq(#T.stub.printed, lines, "once per 10s per bot")
+		-- Two of them were last seen at the Dire bottom T1 instead: the fog rule refuses, missingNear on the line.
+		T.stub.teams[TEAM_DIRE][1]._loc = Vector(6300, -1841, 0)
+		T.stub.teams[TEAM_DIRE][2]._loc = Vector(6200, -2400, 0)
+		T.stub.time = T.stub.time + 1
+		T.eq(WaveWatch.TpStillSafe(bot, claim), false, "two missing near our bottom T1")
+		local skip = printedWith("wave-claim-skip why=fog")
+		T.ok(skip ~= nil and string.find(skip, "missing=5 missingNear=2", 1, true), tostring(skip))
+		T.eq(state.claims[LANE_BOT], nil, "the claim ended")
+	end)
+	GetHeroLastSeenInfo = stubSeen
+	if not ok then
+		error(err, 0)
+	end
+end)

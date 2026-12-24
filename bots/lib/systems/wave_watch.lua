@@ -629,6 +629,8 @@ local function TpCheck(tier, tower, waveLoc, bot)
 	local towerLoc = tower:GetLocation()
 	local info = {
 		missing = DangerMap.Missing(),
+		-- The fog rule counts only the missing that could reach the tower or the wave (#333, 2026-12-24 live t=1870).
+		missingNear = Rules.MissingNear(DangerMap.Enemies(), { towerLoc, waveLoc }),
 		riverSide = Rules.RiverSide(tier, DangerMap.FarSide(waveLoc)),
 		dangerTower = DangerMap.Danger(towerLoc),
 		dangerWave = DangerMap.Danger(waveLoc),
@@ -651,7 +653,7 @@ local function LogTpSkip(state, lane, tier, why, at, byName, kind, info, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s wave-claim-skip why=%s lane=%s tier=%d how=tp at=%s kind=%s missing=%d riverSide=%s danger=%d dangerTower=%d dangerWave=%d strength=%d",
+			"[SHy-FARM] t=%.0f %s wave-claim-skip why=%s lane=%s tier=%d how=tp at=%s kind=%s missing=%d missingNear=%d riverSide=%s danger=%d dangerTower=%d dangerWave=%d strength=%d",
 			now,
 			tostring(byName),
 			why,
@@ -660,10 +662,39 @@ local function LogTpSkip(state, lane, tier, why, at, byName, kind, info, now)
 			at,
 			tostring(kind),
 			info.missing or 0,
+			info.missingNear or -1,
 			tostring(info.riverSide == true),
 			info.danger or 0,
 			info.dangerTower or 0,
 			info.dangerWave or 0,
+			info.strength or 0
+		)
+	)
+end
+
+-- [SHy-FARM] tp-fog-pass (#333, 2026-12-24 live): the near count let a TP through (at the pick or the cast) that the
+-- whole missing count would refuse (Rules.TpFogPass). At most once per 10s per bot.
+local function LogFogPass(state, lane, tier, bot, info, now)
+	if not Rules.TpFogPass(info) then
+		return
+	end
+	local name = ShortName(bot)
+	state.fogPassLogAt = state.fogPassLogAt or {}
+	if now < (state.fogPassLogAt[name] or -999) then
+		return
+	end
+	state.fogPassLogAt[name] = now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s tp-fog-pass lane=%s tier=%d missing=%d missingNear=%d danger=%d strength=%d",
+			now,
+			name,
+			LaneName(lane),
+			tier or 0,
+			info.missing or 0,
+			info.missingNear or 0,
+			info.danger or 0,
 			info.strength or 0
 		)
 	)
@@ -916,6 +947,9 @@ local function Rebuild(state, team, now)
 						acked = false,
 					}
 					state.claims[lane] = claim
+					if claim.tpRead ~= nil then
+						LogFogPass(state, lane, tier, c.unit, claim.tpRead, now)
+					end
 				end
 			elseif why == "heroes" or why == "danger" then
 				LogSkip(state, lane, tier, eta, why, now)
@@ -1020,6 +1054,7 @@ function WaveWatch.TpStillSafe(bot, claim)
 	end
 	local ok, why, info = TpCheck(claim.tier, claim.tower, claim.loc, bot)
 	if ok then
+		LogFogPass(state, claim.lane, claim.tier, bot, info, DotaTime())
 		return true
 	end
 	local now = DotaTime()

@@ -353,18 +353,51 @@ local function LogNone(state, team, entry, why, busyWhy, now)
 	)
 end
 
+-- [SHy-DEFEND] split-tp-fog-pass (#333, 2026-12-24 live): the near count let a TP to the lane through that the whole
+-- missing count would refuse (WaveRules.TpFogPass). At most once per 10s per team and lane.
+local fogPassLogAt = {}
+local function LogSplitFogPass(team, entry, read)
+	if not WaveRules.TpFogPass(read) then
+		return
+	end
+	local now, key = DotaTime(), team * 10 + (entry.lane or 0)
+	if now < (fogPassLogAt[key] or -999) then
+		return
+	end
+	fogPassLogAt[key] = now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s split-tp-fog-pass lane=%s tier=%d missing=%d missingNear=%d danger=%d strength=%d",
+			now,
+			TeamName(team),
+			LaneName(entry.lane),
+			entry.tier or 0,
+			read.missing or 0,
+			read.missingNear or 0,
+			read.danger or 0,
+			read.strength or 0
+		)
+	)
+end
+
 -- The wave watch's TP check at the lane's tower (WaveRules.TpClaimCheck; #333 game 120: a lone TP to a river T1 with
 -- enemies in the fog). Returns "fog" | "danger" when a TP there is refused, else nil.
 local function TpRisk(team, entry)
 	local loc = entry.loc
-	local ok, why = WaveRules.TpClaimCheck({
+	local read = {
 		missing = DangerMap.Missing(team),
+		-- Like the wave watch: only the missing that could reach the building count for the fog rule (#333,
+		-- 2026-12-24 live t=1880: `split-open-none ... tp-fog:2` with three of the four missing last seen top).
+		missingNear = WaveRules.MissingNear(DangerMap.Enemies(team), { loc }),
 		riverSide = WaveRules.RiverSide(entry.tier or 1, DangerMap.FarSide(loc)),
 		danger = DangerMap.Danger(loc, team),
 		strength = 1 + DangerMap.AlliesNear(loc, DangerMap.Rules.ALLY_RADIUS),
 		strictness = DangerMap.Strictness,
-	})
+	}
+	local ok, why = WaveRules.TpClaimCheck(read)
 	if ok then
+		LogSplitFogPass(team, entry, read)
 		return nil
 	end
 	return why or "danger"

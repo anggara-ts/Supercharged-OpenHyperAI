@@ -145,25 +145,79 @@ end
 -- map: Techies t=819 TP'd to our bottom T1 while four Dire stood in the fog and died at t=834; Dazzle t=1355 TP'd to
 -- his top T2 and died at t=1381 to three (`danger=4 missing=2`). Checked at the pick and again at the TP cast. t = {
 --   missing     enemy heroes unseen for 10s+ (DangerMap.Missing)
+--   missingNear the missing ones that could reach the TP target (Rules.MissingNear); the fog rule counts these, and
+--               all the missing when it is nil
 --   riverSide   the TP's target is on or past the river (Rules.RiverSide)
 --   danger      enemies that could reach the TP spot or the wave within 5s (DangerMap.Danger, the larger of the two)
 --   strength    the bot's own side there: 1 (the bot) + allied heroes near the TP spot
 --   strictness  DangerMap.Strictness (0: a difficulty that turns the danger map off)
 -- }
--- Returns true, or false and "fog" (2+ missing, target at the river) | "danger" (danger >= strength). Choices, not
--- game data.
+-- Returns true, or false and "fog" (2+ missing near, target at the river) | "danger" (danger >= strength). Choices,
+-- not game data. The wave watch (wave_watch.lua TpCheck) and the split defence (defend_split.lua TpRisk) both ask it.
 Rules.FOG_MISSING = 2
 function Rules.TpClaimCheck(t)
 	if t == nil or (t.strictness or 1) <= 0 then
 		return true, nil
 	end
-	if (t.missing or 0) >= Rules.FOG_MISSING and t.riverSide then
+	local fog = t.missingNear
+	if fog == nil then
+		fog = t.missing or 0
+	end
+	if fog >= Rules.FOG_MISSING and t.riverSide then
 		return false, "fog"
 	end
 	if (t.danger or 0) >= math.max(1, t.strength or 1) then
 		return false, "danger"
 	end
 	return true, nil
+end
+
+-- The fog rule's count (#333, 2026-12-24 live, t=1870): Techies' TP to our bottom T1 was refused with `missing=4`, and
+-- the split defence left the lane (`tp-fog:2`), while three of the four had last been seen in our top lane. A missing
+-- enemy counts only when it could walk from its last-seen spot to the TP target in its time unseen + the TP channel
+-- + FOG_MARGIN. One unseen FOG_ANYWHERE or longer always counts: it could be anywhere. (In that game the three were
+-- unseen ~46s, so they still counted: see tests/test_wave_watch_rules.lua.)
+Rules.FOG_UNSEEN = 10 -- unseen this long: missing (danger_map_rules.lua MISSING_AFTER; a test keeps the two equal)
+-- Walk speed: base MovementSpeed 270-330 (npc_heroes.txt, as danger_map_rules.lua DEFAULT_SPEED) plus boots. A choice;
+-- an enemy last seen moving faster (DangerMap keeps its latest speed) uses its own.
+Rules.FOG_SPEED = 350
+Rules.FOG_CHANNEL = 3 -- TP scroll channel: items.txt item_tpscroll "AbilityChannelTime" "3.0" (2026-12-11 game files)
+Rules.FOG_MARGIN = 5 -- seconds after the landing: the walk to the wave and the fight's start (a choice)
+Rules.FOG_ANYWHERE = 40 -- seconds unseen (a choice); a never-seen enemy reads at its fountain, unseen since the horn
+
+-- How many missing enemies could reach one of `points` ({ x =, y = }: the TP spot, the wave). enemies: DangerMap's
+-- snapshot entries { x =, y =, unseen =, speed = } (DangerMap.Enemies).
+function Rules.MissingNear(enemies, points)
+	local count = 0
+	for _, e in ipairs(enemies or {}) do
+		local unseen = e.unseen or 0
+		if unseen >= Rules.FOG_UNSEEN then
+			local near = unseen >= Rules.FOG_ANYWHERE
+			if not near then
+				local reach = math.max(e.speed or 0, Rules.FOG_SPEED) * (unseen + Rules.FOG_CHANNEL + Rules.FOG_MARGIN)
+				for _, p in ipairs(points or {}) do
+					local dx, dy = (e.x or 0) - p.x, (e.y or 0) - p.y
+					if dx * dx + dy * dy <= reach * reach then
+						near = true
+						break
+					end
+				end
+			end
+			if near then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
+
+-- The near count let a TP through that the whole missing count would refuse (TpClaimCheck's fog rule): for the
+-- tp-fog-pass log line. Only when the check as a whole passes; t is TpClaimCheck's table.
+function Rules.TpFogPass(t)
+	if t == nil or (t.strictness or 1) <= 0 or t.missingNear == nil or not t.riverSide or not Rules.TpClaimCheck(t) then
+		return false
+	end
+	return (t.missing or 0) >= Rules.FOG_MISSING and t.missingNear < Rules.FOG_MISSING
 end
 
 -- Is a claim's target on or past the river? Our T1s stand at the river's edge on every lane (the river runs between
