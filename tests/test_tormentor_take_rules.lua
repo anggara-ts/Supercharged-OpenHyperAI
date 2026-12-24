@@ -411,3 +411,96 @@ T.test("tormentor rules: the team's damage readings are one table per team (game
 	T.eq(R.TeamDamage(TEAM_RADIANT or 2)[3], 542, "every bot of a team reads the same table")
 	T.eq(R.TeamDamage(TEAM_DIRE or 3)[3], nil, "the other team has its own")
 end)
+
+-- Game 243: all 10 of Dire's calls ended `give-up why=declined` 7-22s after the call. The call's desire (0.6, logged
+-- `mode=15/0.58`) lost to a push (strength push 0.78, push group 0.70), a farm (0.75) or a defend (0.77-0.94).
+T.test("tormentor rules: an ally held by a defend, or by a mode above the call's desire, is busy (game 243)", function()
+	local _, R = load()
+	local push, defendMid, defendBot = BOT_MODE_PUSH_TOWER_BOT, BOT_MODE_DEFEND_TOWER_MID, BOT_MODE_DEFEND_TOWER_BOT
+	local farm = BOT_MODE_FARM or 17
+	T.near(R.CallDesire(), 0.6, 1e-9, "the call's top desire")
+	T.eq(R.BusyNow(true, push, 0.78), "push_bot", "t=3579: strength push")
+	T.eq(R.BusyNow(true, push, 0.70), "push_bot", "t=3601: push group")
+	T.eq(R.BusyNow(true, push, 0.41), nil, "t=3601: lock-capped push, the call wins")
+	T.eq(R.BusyNow(true, push, R.CallDesire()), nil, "at the call's desire exactly: not above it")
+	T.eq(R.BusyNow(true, defendMid, 0.77), "defend_mid", "t=2922: defend")
+	T.eq(R.BusyNow(true, defendBot, 0.0), "defend_bot", "a defend whose desire reads 0.00 this frame")
+	T.eq(R.BusyNow(true, farm, 0.75), "farm", "t=2215: Windrunner farm/0.75")
+	T.eq(R.BusyNow(true, farm, 0.39), nil, "a farm under the call")
+	T.eq(R.BusyNow(true, R.MODE, 0.58), nil, "on the call")
+	T.eq(R.BusyNow(false, push, 0.9), nil, "a human is never read busy")
+	T.eq(R.BusyNow(true, nil, 0.9), nil, "no mode read")
+	T.eq(R.BusyNow(true, 99, 0.9), "mode99", "a mode without a label")
+end)
+
+T.test("tormentor rules: a busy read holds BUSY_HOLD seconds, and the call's mode clears it", function()
+	local _, R = load()
+	local push = BOT_MODE_PUSH_TOWER_BOT
+	-- Earthshaker, game 243: push 0.70 at t=3601, lock-capped 0.40 at t=3603, 0.70 again at t=3612.
+	local at, why = R.BusyRead(nil, nil, push, "push_bot/0.70", 3601)
+	T.eq(at, 3601, "a busy read stamps the time")
+	T.eq(why, "push_bot/0.70")
+	at, why = R.BusyRead(at, why, push, nil, 3603)
+	T.eq(at, 3601, "a free read keeps the last busy one")
+	T.ok(R.BusyHeld(at, 3603), "t=3603: still busy")
+	T.ok(not R.BusyHeld(at, 3601 + R.BUSY_HOLD), "free once BUSY_HOLD has passed")
+	T.ok(not R.BusyHeld(at, 3600), "a stamp in the future (a clock jump) is not busy")
+	T.ok(not R.BusyHeld(nil, 3603), "never busy")
+	at, why = R.BusyRead(3601, "push_bot/0.70", R.MODE, nil, 3602)
+	T.eq(at, nil, "an ally that entered our mode is on the call")
+	T.eq(why, nil)
+end)
+
+T.test("tormentor rules: a late call does not count busy allies (game 243)", function()
+	local _, R = load()
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, 12, true), "busy")
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 12, false), "free")
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 12, nil), "no busy read: counts, as before")
+	-- t=3600 (late-gate open canCome=5 next=push-window): all five were in the strength push at 0.78.
+	T.ok(R.BusyClosed(0, 5), "t=3600: only busy allies kept the gate closed")
+	T.ok(R.BusyClosed(2, 1), "two can come, one more is busy")
+	T.ok(not R.BusyClosed(3, 2), "enough can come: the gate is open")
+	T.ok(not R.BusyClosed(1, 1), "short even with the busy one")
+	T.ok(not R.BusyClosed(nil, nil), "no read")
+end)
+
+T.test("tormentor rules: a call waits for free allies before the bots set off (game 243)", function()
+	local R, Gather = loadClock()
+	T.eq(Gather.MIN_ALLIES, 3, "the smallest group the gather starts with")
+	-- t=2922: the call was on since a base-siege hold; the four alive were in a defend at 0.77-0.94.
+	T.eq(R.StartWaitWhy(false, false, 0, 4), "busy_allies", "t=2922")
+	-- t=3601: Windrunner and Keeper lock-capped (0.41, free), the other three in the push group at 0.70.
+	T.eq(R.StartWaitWhy(false, false, 2, 3), "busy_allies", "t=3601")
+	T.eq(R.StartWaitWhy(false, false, 3, 2), nil, "three free: the call goes")
+	T.eq(R.StartWaitWhy(true, false, 0, 5), nil, "the acks started: the declined give-up takes over")
+	T.eq(R.StartWaitWhy(false, true, 0, 5), nil, "a human's call is kept")
+	T.eq(R.StartWaitWhy(false, false, 2, 0), nil, "short of allies but none busy: the call's other bars decide")
+	T.ok(R.CLOCK_HOLDS.busy_allies, "the wait holds the timeout clock, like the other waits")
+end)
+
+T.test("tormentor rules: no TP before 3 allies answered (game 243)", function()
+	local R, Gather = loadClock()
+	T.eq(R.TpHoldWhy(nil, 5), "waiting-answers", "the acks have not started")
+	T.eq(R.TpHoldWhy(1, 4), "waiting-answers", "t=2923: Earthshaker's TP at call age 1")
+	T.eq(R.TpHoldWhy(3, 5), "waiting-answers", "t=3604: Death Prophet's TP at call age 3")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS - 0.1, 5), "waiting-answers", "just before ACK_SECONDS")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 3), nil, "after ACK_SECONDS with 3 answered")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 2), "few-allies", "two answered: the old coming < 2")
+	T.eq(R.TpHoldWhy(6, 1), "few-allies", "t=2927: here=0/1, the rest declined")
+end)
+
+T.test("tormentor rules: the late-gate label is the gate's own answer (game 243)", function()
+	local _, R = load()
+	T.eq(R.LateGateLabel(3, 0), "open", "three can come")
+	T.eq(R.LateGateLabel(5, 1), "open", "five can come, a human near too")
+	T.eq(R.LateGateLabel(2, 1), "human", "a human near opens it")
+	-- t=3026 `late-gate open canCome=2 ... next=tormentor_cooldown`: an earlier gate answered, the label said open.
+	T.eq(R.LateGateLabel(2, 0), "closed", "t=3026")
+	T.eq(R.LateGateLabel(0, 0), "closed", "t=4709: canCome=0 next=base_threatened")
+	T.eq(R.LateGateLabel(nil, nil), "closed", "no read")
+	-- The label matches the gate.
+	for _, row in ipairs({ { 3, 0 }, { 2, 1 }, { 2, 0 }, { 0, 0 } }) do
+		local open = R.LateGateWhy(true, false, row[2], row[1]) == nil
+		T.eq(R.LateGateLabel(row[1], row[2]) ~= "closed", open, "canCome=" .. row[1] .. " humans=" .. row[2])
+	end
+end)

@@ -7502,8 +7502,30 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 		end
 		local threat = Fu.OurLaneThreatened()
-		if (coming < 2 or threat ~= nil) and GetUnitToLocationDistance(bot, tormentorLocation) > 8000 then
-			if DotaTime() >= (bot._tormentorTpSkipLogAt or -999) then
+		-- No TP before the call's acks ran TormentorRules.ACK_SECONDS with 3 allies answered (#495, game 243: 4 TP
+		-- scrolls at call age 1-5s on calls given up 6-14s later). bot._tormentorCallAt: the acks' start, written by
+		-- the Tormentor mode (mode_assemble_with_humans_generic.lua X.ReadAcks). few-allies is the old coming < 2.
+		local hold = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").TpHoldWhy(
+			bot._tormentorCallAt ~= nil and DotaTime() - bot._tormentorCallAt or nil,
+			coming + 1
+		)
+		if (hold ~= nil or threat ~= nil) and GetUnitToLocationDistance(bot, tormentorLocation) > 8000 then
+			if hold == "waiting-answers" and threat == nil then
+				if DotaTime() >= (bot._tormentorTpHoldLogAt or -999) then
+					bot._tormentorTpHoldLogAt = DotaTime() + 10
+					pcall(
+						print,
+						string.format(
+							"[SHy-TORMENTOR] t=%.0f %s tp-hold why=%s age=%.0f answered=%d need=3 via=item",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							hold,
+							bot._tormentorCallAt ~= nil and DotaTime() - bot._tormentorCallAt or -1,
+							coming + 1
+						)
+					)
+				end
+			elseif DotaTime() >= (bot._tormentorTpSkipLogAt or -999) then
 				bot._tormentorTpSkipLogAt = DotaTime() + 10
 				pcall(
 					print,

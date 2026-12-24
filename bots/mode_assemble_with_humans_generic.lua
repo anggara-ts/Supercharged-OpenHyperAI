@@ -210,6 +210,8 @@ function GetDesireHelper()
 			end
 		end
 	end
+	-- For the late-gate line's label (X.LogLate, TakeRules.LateGateLabel).
+	X.humansNear = humansNearTormentor
 	-- No call starts before the team's retry time, so a clock that started before it is stale: a bot dead for the whole
 	-- retry never ran the cooldown branch below (dead bots skip GetDesire), and its old clock would time out at once
 	-- in the next call.
@@ -235,6 +237,7 @@ function GetDesireHelper()
 	then
 		-- After 40:00 (25:00 Turbo) a new call needs 3 healthy allies within 4000 of the Tormentor; a running call
 		-- (state on, any bot of the team) goes on (#495, TakeRules.LateGateWhy).
+		X.LogBusy("late-gate")
 		return BOT_MODE_DESIRE_NONE, "late_few_allies"
 	end
 	-- Team levels (#495): averages of the members that exist (TakeRules.LevelAverages), not the old running sums that
@@ -473,8 +476,19 @@ function GetDesireHelper()
 		-- on the way: give up now instead of waiting out the timeout (game 101, TormentorRules.GatherShort). A human's
 		-- call is kept.
 		do
-			local acks = X.ReadAcks()
 			local humanCalled = humansNearTormentor >= 1 or (hasHumanAlly and X.DidHumanPingedOrAtLocation())
+			-- Before the acks start (the call's first frame, or again after a hold restarted them), the call waits
+			-- while busy allies leave it short of MIN_ALLIES free ones (TakeRules.StartWaitWhy, #495 game 243): the
+			-- bots don't set off, TP and come back. Read before X.ReadAcks, which starts the acks.
+			if bot._tormentorCallAt == nil then
+				X.HealthyAlliesNear()
+				if X.TakeRules.StartWaitWhy(false, humanCalled, X.freeCount, X.busyCount) ~= nil then
+					X.LogBusy("start")
+					X.RestartAcks()
+					return BOT_MODE_DESIRE_NONE, "busy_allies"
+				end
+			end
+			local acks = X.ReadAcks()
 			local short = X.Rules.GatherShort(acks.callAge, acks.avail, acks.availCores, humanCalled)
 			local giveUp
 			giveUp, bot._tormentorShortSince = X.Rules.DeclinedGiveUp(short, bot._tormentorShortSince, DotaTime())
@@ -557,9 +571,11 @@ function Think()
 			bot:Action_MoveToLocation(tormentorLocation)
 			return
 		end
-		-- Far from the Tormentor gather spot: TP or Twin Gate when clearly faster.
+		-- Far from the Tormentor gather spot: TP or Twin Gate when clearly faster, once the allies answered (X.TpOk; a
+		-- channel already running goes on).
 		if
 			GetUnitToLocationDistance(bot, tormentorWaitingLocation) > 3000
+			and (bot:IsChanneling() or X.TpOk())
 			and ObjectiveTravel.Go(bot, tormentorWaitingLocation, "tormentor")
 		then
 			return
@@ -573,6 +589,7 @@ function Think()
 		if GetUnitToLocationDistance(bot, tormentorLocation) > bot:GetAttackRange() + 50 then
 			if
 				GetUnitToLocationDistance(bot, tormentorLocation) > 3000
+				and (bot:IsChanneling() or X.TpOk())
 				and ObjectiveTravel.Go(bot, tormentorLocation, "tormentor")
 			then
 				return
@@ -695,7 +712,7 @@ function X.ReadAcks()
 		bot._tormentorCallAt = nil
 	end
 	local callAge = now - (bot._tormentorCallAt or now)
-	local avail, availCores, here = 0, 0, 0
+	local avail, availCores, here, answered = 0, 0, 0, 0
 	local declined = {}
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
@@ -705,6 +722,10 @@ function X.ReadAcks()
 			local coming = member:IsBot() and member:GetActiveMode() == BOT_MODE_ASSEMBLE_WITH_HUMANS
 			if isHere then
 				here = here + 1
+			end
+			-- Answered (X.TpOk): at the spot or in this mode, whatever the call's age.
+			if isHere or coming or member == bot then
+				answered = answered + 1
 			end
 			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS then
 				avail = avail + 1
@@ -716,7 +737,44 @@ function X.ReadAcks()
 			end
 		end
 	end
-	return { callAge = callAge, avail = avail, availCores = availCores, here = here, declined = declined }
+	return {
+		callAge = callAge,
+		avail = avail,
+		availCores = availCores,
+		here = here,
+		declined = declined,
+		answered = answered,
+	}
+end
+-- The mode's own TP / Twin Gate (ObjectiveTravel.Go in Think) waits like the TP-scroll rule: no TP before the acks
+-- ran TormentorRules.ACK_SECONDS with MIN_ALLIES allies answered (TakeRules.TpHoldWhy, #495 game 243: Windrunner's
+-- travel TP at t=2922, call age 0, while every other ally went back to a defend or a push). The scout's walk (no call
+-- on) is not held. Log: [SHy-TORMENTOR] tp-hold why= age= answered= need= via=travel, every 10s per bot.
+function X.TpOk()
+	if bot.tormentor_state ~= true then
+		return true
+	end
+	local acks = X.ReadAcks()
+	local why = X.TakeRules.TpHoldWhy(acks.callAge, acks.answered)
+	if why == nil then
+		return true
+	end
+	if DotaTime() >= (bot._tormentorTpHoldLogAt or -999) then
+		bot._tormentorTpHoldLogAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s tp-hold why=%s age=%.0f answered=%d need=%d via=travel",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				acks.callAge,
+				acks.answered,
+				X.Rules.MIN_ALLIES
+			)
+		)
+	end
+	return false
 end
 -- A stay gate held the bot away: its ack clock starts again when the gate lifts, so the allies who were held too are
 -- not read as declined.
@@ -932,7 +990,10 @@ end
 -- (ObjectiveTravel.Eta: walk, or a ready TP to our tower nearest it). This bot counts too. It used to count the allies
 -- already within 4000 of the Tormentor, which never reached 3 after 40:00 in game 215. Kept for one second
 -- (ObjectiveTravel.Best reads each ally's items and our towers); X.canComeDetail lists hero:eta for the late-gate line,
--- with "!" for an ally in a fight and "-" for one that is dead or hurt.
+-- with "!" for an ally in a fight, "-" for one that is dead or hurt and "(mode/desire)" for a busy one.
+-- Busy (#495, game 243; TakeRules.BusyNow / BusyHeld): an ally held by a defend, or by another mode above the call's
+-- desire, does not count; the same read gives the call's start wait its free and busy counts (X.freeCount: alive and
+-- not busy, humans included; X.busyCount), and X.busyBlocked / X.busyDetail feed the call-skip line (X.LogBusy).
 function X.HealthyAlliesNear()
 	local now = DotaTime()
 	if X.canComeAt ~= nil and now - X.canComeAt < 1 and now >= X.canComeAt then
@@ -940,6 +1001,7 @@ function X.HealthyAlliesNear()
 	end
 	local location = Fu.GetTormentorLocation(GetTeam())
 	local count, detail = 0, {}
+	local free, busyCount, busyBlocked, busyDetail = 0, 0, 0, {}
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if member ~= nil then
@@ -948,23 +1010,87 @@ function X.HealthyAlliesNear()
 			local hp = alive and Fu.GetHP(member) or 0
 			local inFight = false
 			local eta = nil
+			local busy = nil
 			if alive then
 				inFight = #Fu.GetEnemiesNearLoc(member:GetLocation(), X.TakeRules.LATE_FIGHT_RADIUS) > 0
 					or member:WasRecentlyDamagedByAnyHero(X.TakeRules.LATE_FIGHT_HIT)
 				eta = ObjectiveTravel.Eta(member, location)
+				busy = X.ReadBusy(member, now)
+				if busy ~= nil then
+					busyCount = busyCount + 1
+					busyDetail[#busyDetail + 1] = name .. ":" .. busy
+				else
+					free = free + 1
+				end
 			end
-			if X.TakeRules.LateAllyCanCome(alive, hp, inFight, eta) then
+			if X.TakeRules.LateAllyCanCome(alive, hp, inFight, eta, busy ~= nil) then
 				count = count + 1
+			elseif busy ~= nil and X.TakeRules.LateAllyCanCome(alive, hp, inFight, eta) then
+				busyBlocked = busyBlocked + 1
 			end
 			if not alive or hp < X.TakeRules.LATE_ALLY_HP then
 				detail[#detail + 1] = name .. ":-"
 			else
-				detail[#detail + 1] = string.format("%s:%.0f%s", name, eta or -1, inFight and "!" or "")
+				detail[#detail + 1] = string.format(
+					"%s:%.0f%s%s",
+					name,
+					eta or -1,
+					inFight and "!" or "",
+					busy ~= nil and ("(" .. busy .. ")") or ""
+				)
 			end
 		end
 	end
 	X.canComeAt, X.canComeCount, X.canComeDetail = now, count, table.concat(detail, ",")
+	X.freeCount, X.busyCount, X.busyBlocked = free, busyCount, busyBlocked
+	X.busyDetail = #busyDetail > 0 and table.concat(busyDetail, ",") or "-"
 	return count
+end
+-- One ally's busy read (TakeRules.BusyNow, kept TakeRules.BUSY_HOLD seconds by TakeRules.BusyRead / BusyHeld): the
+-- record is on the ally's handle, so every bot of the team reads the same one. Returns "mode/desire" of the last busy
+-- read while it holds, or nil.
+function X.ReadBusy(member, now)
+	local isBot = member:IsBot()
+	local mode = isBot and member:GetActiveMode() or nil
+	local desire = isBot and member:GetActiveModeDesire() or 0
+	local label = X.TakeRules.BusyNow(isBot, mode, desire)
+	if label ~= nil then
+		label = string.format("%s/%.2f", label, desire)
+	end
+	member._tormentorBusyAt, member._tormentorBusyWhy =
+		X.TakeRules.BusyRead(member._tormentorBusyAt, member._tormentorBusyWhy, mode, label, now)
+	if X.TakeRules.BusyHeld(member._tormentorBusyAt, now) then
+		return member._tormentorBusyWhy
+	end
+	return nil
+end
+-- [SHy-TORMENTOR] call-skip why=busy-allies (#495, game 243): a call is not made, or waits, because allies are busy.
+-- at=late-gate: the late gate closed only because of them (TakeRules.BusyClosed); at=start: the call's start wait
+-- (TakeRules.StartWaitWhy); at=assume: no guess (assume-wait why=busy). Once per team when the place or the busy allies
+-- change, at most every 20s (TakeRules.LateLogDue). modes=hero:mode/desire of the busy ones.
+function X.LogBusy(at)
+	if at == "late-gate" and not X.TakeRules.BusyClosed(X.canComeCount, X.busyBlocked) then
+		return
+	end
+	local modes = X.busyDetail or "-"
+	local key = at .. ":" .. (string.gsub(modes, "/[%d%.]+", ""))
+	if not X.TakeRules.LateLogDue(X.TakeRules.busyLogAt, GetTeam(), key, DotaTime()) then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s call-skip why=busy-allies at=%s canCome=%d free=%d busy=%d need=%d modes=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			at,
+			X.canComeCount or 0,
+			X.freeCount or 0,
+			X.busyCount or 0,
+			at == "late-gate" and X.TakeRules.LATE_ALLY_MIN or X.Rules.MIN_ALLIES,
+			modes
+		)
+	)
 end
 -- Allied heroes alive with TakeRules.LATE_ALLY_HP or more within TakeRules.LATE_ALLY_RADIUS of our Tormentor (the
 -- old late-gate count, now only the call-ok line's alliesNear4000= field).
@@ -994,7 +1120,9 @@ function X.DamageTotal()
 end
 -- [SHy-TORMENTOR] late-gate (#495): after 40:00 (25:00 Turbo), while no call runs, once per team when the gate's answer
 -- or the reason after it changes (TakeRules.LateLogDue). open: allies who can come reach TakeRules.LATE_ALLY_MIN;
--- next=: the mode's reason this frame (late_few_allies when closed; the next gate or do_tormentor when open).
+-- human: only a human near the Tormentor opens it; closed: neither (TakeRules.LateGateLabel: the gate's own answer,
+-- not the mode's reason, which an earlier gate can give). next=: the mode's reason this frame (late_few_allies when
+-- the gate closed it; the next gate or do_tormentor when open). humans=: humans near the Tormentor.
 function X.LogLate(reason)
 	if
 		bot.tormentor_state == true
@@ -1004,25 +1132,26 @@ function X.LogLate(reason)
 	then
 		return
 	end
-	local open = reason ~= "late_few_allies"
-	local key = (open and "open:" or "closed:") .. tostring(reason)
+	local label = X.TakeRules.LateGateLabel(X.canComeCount, X.humansNear)
+	local key = label .. ":" .. tostring(reason)
 	if not X.TakeRules.LateLogDue(X.TakeRules.lateLogAt, GetTeam(), key, DotaTime()) then
 		return
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s late-gate %s canCome=%d need=%d alliesNear4000=%d next=%s damage=%.0f killTime=%.0f allies=%s",
+			"[SHy-TORMENTOR] t=%.0f %s late-gate %s canCome=%d need=%d alliesNear4000=%d next=%s damage=%.0f killTime=%.0f allies=%s humans=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-			open and "open" or "closed",
+			label,
 			X.canComeCount or 0,
 			X.TakeRules.LATE_ALLY_MIN,
 			X.HealthyAlliesNear4000(),
 			tostring(reason),
 			X.DamageTotal(),
 			bot.tormentor_kill_time or 0,
-			X.canComeDetail or "-"
+			X.canComeDetail or "-",
+			X.humansNear or 0
 		)
 	)
 end
@@ -1056,6 +1185,16 @@ function X.AssumeUp(coreLevel, suppLevel, damageOk, firstSpawnMinutes, respawnMi
 		Fu.GetAliveAllyCoreCount(),
 		X.IsTeamHealthy()
 	)
+	-- No guess while the call's start wait would hold it (#495, game 243 t=2004: assumed up while all five were in a
+	-- strength push at 0.78, declined at t=2011). The busy read comes last: X.HealthyAlliesNear reads every ally's
+	-- travel time, and a team with a human ally stops at why=human above for the whole game.
+	if why == nil then
+		X.HealthyAlliesNear()
+		if X.TakeRules.StartWaitWhy(false, false, X.freeCount, X.busyCount) ~= nil then
+			why = "busy"
+			X.LogBusy("assume")
+		end
+	end
 	if why ~= nil then
 		if X.TakeRules.LateLogDue(X.TakeRules.assumeLogAt, GetTeam(), why, DotaTime()) then
 			pcall(

@@ -8,6 +8,8 @@
 -- `modes=assemble_with_humans:0.60` and side_shop 0 times, so the Tormentor branches never fired during a take, and
 -- they fired during Valve's own watcher visits instead.
 local TormentorRules = {}
+-- The gather's rules (ACK_SECONDS, MIN_ALLIES), read by the TP hold and the start wait below.
+local GatherRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
 
 -- BOT_MODE_ASSEMBLE_WITH_HUMANS is 15 in the game's bot API (docs/BOT_API_RUNTIME.md, the [SHy-API] dump).
 TormentorRules.MODE = BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
@@ -82,13 +84,117 @@ TormentorRules.LATE_ALLY_ETA = 30
 TormentorRules.LATE_FIGHT_RADIUS = 1200
 TormentorRules.LATE_FIGHT_HIT = 3
 
--- Can this ally come to a late call? etaSeconds: its time to the Tormentor (nil: unknown, does not count).
-function TormentorRules.LateAllyCanCome(alive, hpRatio, inFight, etaSeconds)
+-- Can this ally come to a late call? etaSeconds: its time to the Tormentor (nil: unknown, does not count). busy: its
+-- mode holds it elsewhere (TormentorRules.BusyHeld; nil: not busy).
+function TormentorRules.LateAllyCanCome(alive, hpRatio, inFight, etaSeconds, busy)
 	return alive == true
 		and (hpRatio or 0) >= TormentorRules.LATE_ALLY_HP
 		and not inFight
+		and not busy
 		and etaSeconds ~= nil
 		and etaSeconds <= TormentorRules.LATE_ALLY_ETA
+end
+
+-- Who is busy for a call (#495, game 243). All 10 of Dire's calls ended `give-up why=declined` 7-22s after the call:
+-- the call's desire (BOT_MODE_DESIRE_VERYHIGH, logged as `mode=15/0.58`) lost to a push (strength push 0.78 at t=1995
+-- and t=3579, push group 0.70 at t=3601), a farm (Windrunner `farm/0.75` at t=2215) or a defend (0.77-0.94 at
+-- t=2905-2922), and the allies that had entered the mode for the first seconds went back to it. An ally is busy while
+-- its active mode is a defend (any desire: it holds a lane the defend system gave it, and an active mode's desire reads
+-- 0.00 on some frames, `mode=push_tower_bot/0.00` at t=3614) or any other mode than ours above the call's top desire
+-- (TormentorRules.CallDesire). A human is never read busy (his active mode is not a bot decision). The team push groups
+-- (`group-join`) are not on this branch, so only the ally's mode and desire are read.
+-- The call's top desire is the do_tormentor branch's BOT_MODE_DESIRE_VERYHIGH (0.6 as global_overrides.lua sets it),
+-- read at each call rather than at load, so it is the value the call returns whatever the load order.
+function TormentorRules.CallDesire()
+	return BOT_MODE_DESIRE_VERYHIGH or 0.6
+end
+TormentorRules.DEFEND_MODES = {
+	[BOT_MODE_DEFEND_TOWER_TOP or 11] = true,
+	[BOT_MODE_DEFEND_TOWER_MID or 12] = true,
+	[BOT_MODE_DEFEND_TOWER_BOT or 13] = true,
+}
+-- Short names for the call-skip and late-gate lines (the mode numbers: docs/BOT_API_RUNTIME.md).
+TormentorRules.MODE_LABEL = {
+	[BOT_MODE_LANING or 1] = "laning",
+	[BOT_MODE_ATTACK or 2] = "attack",
+	[BOT_MODE_ROAM or 3] = "roam",
+	[BOT_MODE_RETREAT or 4] = "retreat",
+	[BOT_MODE_RUNE or 7] = "rune",
+	[BOT_MODE_PUSH_TOWER_TOP or 8] = "push_top",
+	[BOT_MODE_PUSH_TOWER_MID or 9] = "push_mid",
+	[BOT_MODE_PUSH_TOWER_BOT or 10] = "push_bot",
+	[BOT_MODE_DEFEND_TOWER_TOP or 11] = "defend_top",
+	[BOT_MODE_DEFEND_TOWER_MID or 12] = "defend_mid",
+	[BOT_MODE_DEFEND_TOWER_BOT or 13] = "defend_bot",
+	[BOT_MODE_TEAM_ROAM or 16] = "team_roam",
+	[BOT_MODE_FARM or 17] = "farm",
+	[BOT_MODE_EVASIVE_MANEUVERS or 19] = "evasive",
+	[BOT_MODE_ROSHAN or 20] = "roshan",
+	[BOT_MODE_WARD or 22] = "ward",
+	[BOT_MODE_OUTPOST or 26] = "outpost",
+}
+-- The busy label for this read ("push_bot", "defend_mid", ...), or nil when the ally is free now.
+function TormentorRules.BusyNow(isBot, activeMode, modeDesire)
+	if not isBot or activeMode == nil or activeMode == TormentorRules.MODE then
+		return nil
+	end
+	if TormentorRules.DEFEND_MODES[activeMode] or (modeDesire or 0) > TormentorRules.CallDesire() then
+		return TormentorRules.MODE_LABEL[activeMode] or ("mode" .. tostring(activeMode))
+	end
+	return nil
+end
+-- A busy read holds BUSY_HOLD seconds: the reads flip (game 243: Earthshaker's push read 0.70 at t=3601, 0.40 at
+-- t=3603 and 0.70 again at t=3612), so one low read does not free an ally. An ally in our mode is on the call and is
+-- not busy. The ally's record after this read: (at, why) of its last busy read; label: TormentorRules.BusyNow's answer
+-- (with the desire, for the log). BUSY_HOLD is a choice (the gather's ACK_SECONDS).
+TormentorRules.BUSY_HOLD = GatherRules.ACK_SECONDS
+function TormentorRules.BusyRead(prevAt, prevWhy, activeMode, label, now)
+	if activeMode == TormentorRules.MODE then
+		return nil, nil
+	end
+	if label ~= nil then
+		return now, label
+	end
+	return prevAt, prevWhy
+end
+function TormentorRules.BusyHeld(busyAt, now)
+	return busyAt ~= nil and now >= busyAt and now - busyAt < TormentorRules.BUSY_HOLD
+end
+-- The late gate closed only because of busy allies (the call-skip line): fewer than LATE_ALLY_MIN can come, and the
+-- busy ones that pass every other check would make up the number. busyBlocked: those busy allies.
+function TormentorRules.BusyClosed(canCome, busyBlocked)
+	return (canCome or 0) < TormentorRules.LATE_ALLY_MIN
+		and (canCome or 0) + (busyBlocked or 0) >= TormentorRules.LATE_ALLY_MIN
+end
+-- The call waits for free allies before the bots set off (#495, game 243): while its acks have not started (the first
+-- frame of the call, or again after a hold gate restarted them: X.RestartAcks), fewer than the gather's MIN_ALLIES
+-- allies (the bot included) are alive and not busy, and one is busy: nil to go, or "busy_allies" (a CLOCK_HOLDS wait).
+-- The late gate alone does not cover it: a call that is on already passes the gate (game 243 t=2922: on since a
+-- base-siege hold at t=2908, it went with the four alive in a defend at 0.77-0.94), and before 40:00 there is no gate
+-- (t=2004: assumed up while all five were in a strength push at 0.78). A human's call is kept.
+function TormentorRules.StartWaitWhy(acksStarted, humanCalled, freeAllies, busyAllies)
+	if acksStarted or humanCalled then
+		return nil
+	end
+	if (busyAllies or 0) > 0 and (freeAllies or 0) < GatherRules.MIN_ALLIES then
+		return "busy_allies"
+	end
+	return nil
+end
+-- No TP to the Tormentor before the allies answered (#495, game 243): 5 TPs went on calls given up 6-14s later
+-- (Windrunner's travel TP at t=2922 and Earthshaker's TP scroll at t=2923, call age 0-1s; Death Prophet, Earthshaker
+-- and Shadow Demon at t=3604-3606, call age 3-5s), all inside the first ACK_SECONDS, when every ally still counts as
+-- coming.
+-- callAge: seconds since the call's acks started (nil: not started); answered: allies at the spot or in our mode, the
+-- bot included. Returns nil (TP allowed), "waiting-answers" or "few-allies" (fewer than MIN_ALLIES answered).
+function TormentorRules.TpHoldWhy(callAge, answered)
+	if callAge == nil or callAge < GatherRules.ACK_SECONDS then
+		return "waiting-answers"
+	end
+	if (answered or 0) < GatherRules.MIN_ALLIES then
+		return "few-allies"
+	end
+	return nil
 end
 
 -- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running
@@ -120,6 +226,22 @@ function TormentorRules.LateLogDue(stamps, team, key, now)
 	end
 	stamps[team] = { key = key, at = now }
 	return true
+end
+-- The same stamps for the call-skip line (X.LogBusy).
+TormentorRules.busyLogAt = {}
+
+-- The late-gate line's label (#495, game 243): "open" when LATE_ALLY_MIN allies can come, "human" when only a human
+-- near the Tormentor opens the gate (TormentorRules.LateGateWhy), "closed" otherwise. It used to read open whenever the
+-- mode's reason this frame was not late_few_allies, so a line printed right after an earlier gate answered
+-- (tormentor_cooldown, tormentor_declined, base_threatened) said open with canCome 0-2: 4 of 72 open lines in game 243.
+function TormentorRules.LateGateLabel(canCome, humansNear)
+	if (canCome or 0) >= TormentorRules.LATE_ALLY_MIN then
+		return "open"
+	end
+	if (humansNear or 0) > 0 then
+		return "human"
+	end
+	return "closed"
 end
 
 -- The team's right-click damage for the first take (X.IsGoodRighClickDamage in mode_assemble_with_humans_generic.lua):
@@ -222,6 +344,7 @@ end
 --   human            a human ally: the call waits for his ping or his sighting, so nothing is assumed for his team
 --   allies           the first take needs all 5 alive; a later one 3 alive with 2 cores (the mode's ally bar)
 --   health           an alive bot under half HP (X.IsTeamHealthy)
+-- X.AssumeUp adds "busy" after these (TormentorRules.StartWaitWhy).
 function TormentorRules.AssumeBlockWhy(levelsOk, damageOk, humanAlly, killTime, aliveAllies, aliveCores, teamHealthy)
 	if not levelsOk then
 		return "levels"
@@ -331,6 +454,9 @@ TormentorRules.CLOCK_HOLDS = {
 	smoke = true,
 	["push-window"] = true,
 	team_not_healthy = true,
+	-- The start wait for busy allies (TormentorRules.StartWaitWhy, #495 game 243). It returns after the timeout check,
+	-- so a call that waits gives up at CLOCK_CAP.
+	busy_allies = true,
 }
 
 -- When the timeout's seconds start, and which clock that is ("arrived", "walk", "ally" or "cap"). callAt: the bot's call
