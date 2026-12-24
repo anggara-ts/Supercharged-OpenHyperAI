@@ -474,15 +474,16 @@ end
 -- outbid retreat's 0.96, and he died at t=3847. No room drop, no walk to a pit item and no desire for it while:
 --   hit:  a visible Roshan targeted the bot in the last ROSH_HIT_HOLD seconds, with no Roshan kill since;
 --   near: a visible, alive Roshan is within ROSH_NEAR of the bot or of the item;
---   seen: Roshan was seen alive within ROSH_NEAR of the item in the last ROSH_SEEN_HOLD seconds, no kill since
---         (he steps out of sight for a moment; he moves between two lairs, so a sighting counts only near the item).
+--   seen: Roshan was seen alive within ROSH_NEAR of the item, with no kill and no day/night change since: a bot that
+--         saw him and stepped back would otherwise walk in again as soon as he is out of sight. He moves between his
+--         two lairs at the day/night change after 15:00 (Fu.GetCurrentRoshanLocation), which ends the sighting.
 -- The Aegis is never asked: it lies only at a kill, and the kill time read lags the drop by a frame (t=3281:
 -- `room dropped` printed before `kill-time`). The distances are judgement values, not game data.
--- o: { hitAgo, visible (a live Roshan in sight), distBot, distSpot, seenAgo, seenDistSpot } (nil: unknown).
+-- o: { hitAgo, visible (a live Roshan in sight), distBot, distSpot, seenAgo, seenSameHalf (no day/night change
+-- since the sighting), seenDistSpot } (nil: unknown).
 -- Returns "hit" | "near" | "seen" | nil.
 RoshanDropRules.ROSH_NEAR = 1000
 RoshanDropRules.ROSH_HIT_HOLD = 2
-RoshanDropRules.ROSH_SEEN_HOLD = 10
 function RoshanDropRules.RoshanDanger(o)
 	o = o or {}
 	if o.hitAgo ~= nil and o.hitAgo >= 0 and o.hitAgo <= RoshanDropRules.ROSH_HIT_HOLD then
@@ -492,8 +493,7 @@ function RoshanDropRules.RoshanDanger(o)
 	if o.visible and ((o.distBot or math.huge) <= near or (o.distSpot or math.huge) <= near) then
 		return "near"
 	end
-	local seenAgo = o.seenAgo or -1
-	if seenAgo >= 0 and seenAgo <= RoshanDropRules.ROSH_SEEN_HOLD and (o.seenDistSpot or math.huge) <= near then
+	if (o.seenAgo or -1) >= 0 and o.seenSameHalf and (o.seenDistSpot or math.huge) <= near then
 		return "seen"
 	end
 	return nil

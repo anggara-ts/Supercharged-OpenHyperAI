@@ -286,8 +286,8 @@ Item["tEarlyItem"] = {
 	"item_null_talisman",
 	"item_bottle",
 	"item_soul_ring",
-	"item_refresher_shard",
-	"item_cheese",
+	-- Not the Refresher Shard or the Cheese (game 243, t=4767: Primal Beast sold the Shard he took at t=4181 for a
+	-- free slot; both are in sNotSellItems, but this list does not read it).
 	"item_blood_grenade",
 	"item_branches",
 	"item_gauntlets",
@@ -1639,22 +1639,30 @@ function Item.RoshanClaimKind(name)
 	end
 	return nil
 end
+-- Did the bot put an item down for this very Roshan item (a bot._roshReturn entry with forItem)?
+local function RoshanMadeRoomFor(hero, itemName)
+	for _, entry in ipairs(hero._roshReturn or {}) do
+		if itemName ~= nil and entry.forItem == itemName then
+			return true
+		end
+	end
+	return false
+end
 local function RoshanDropTier(hero, kind, itemName)
 	local pos = Role.GetPosition(hero) or 3
 	if kind == "consumable" then
 		-- The Aegis holder and a bot still fetching what it put down for another item go last
 		-- (RoshanDropRules.ConsumableTier); what it put down for this very item keeps it on the claim (BusyFor,
 		-- madeRoom).
-		local forItems, madeRoom = {}, false
+		local forItems = {}
 		for _, entry in ipairs(hero._roshReturn or {}) do
 			forItems[#forItems + 1] = entry.forItem or "-"
-			madeRoom = madeRoom or (itemName ~= nil and entry.forItem == itemName)
 		end
 		return RoshanDropRules.ConsumableTier({
 			mainFree = Item.GetEmptyNonBackpackInventoryAmount(hero) > 0,
 			pos = pos,
 			busy = Item.HasItem(hero, "item_aegis") or RoshanDropRules.BusyFor(forItems, itemName),
-			madeRoom = madeRoom,
+			madeRoom = RoshanMadeRoomFor(hero, itemName),
 		})
 	end
 	if pos >= 4 then
@@ -2012,7 +2020,8 @@ end
 -- died in the pit putting his Wand down for a Cheese / Shard while Roshan hit him). Roshan is read from the neutral
 -- creeps near the bot, once per frame per bot and only on the Roshan item paths. A sighting is kept for the team (one
 -- Lua state per team) with the engine's kill time (GetRoshanKillTime, not on the DotaTime clock), so a kill since ends
--- it. [SHy-ROSH] room skip <item> why=roshan-alive by= for=: once per 10 s per bot, item, reason and path.
+-- it, and so does the next day/night change.
+-- [SHy-ROSH] room skip <item> why=roshan-alive by= for=: once per 10 s per bot, item, reason and path.
 local ROSH_SCAN_RADIUS = 1600
 local roshanSighting = nil
 local function RoshanKillMark()
@@ -2034,7 +2043,7 @@ local function RoshanInSight(bot)
 			then
 				bot._roshInSight = creep
 				local now, mark = DotaTime(), RoshanKillMark()
-				roshanSighting = { at = now, loc = creep:GetLocation(), kill = mark }
+				roshanSighting = { at = now, loc = creep:GetLocation(), kill = mark, half = math.floor(now / 300) }
 				if creep:GetAttackTarget() == bot then
 					bot._roshHit = { at = now, kill = mark }
 				end
@@ -2067,6 +2076,8 @@ local function RoshanDangerWhy(bot, spot)
 	end
 	if spot ~= nil and roshanSighting ~= nil and roshanSighting.kill == mark then
 		o.seenAgo = now - roshanSighting.at
+		-- Day and night are 300 s each (Fu.CheckTimeOfDay).
+		o.seenSameHalf = roshanSighting.half == math.floor(now / 300)
 		o.seenDistSpot = Dist2D(roshanSighting.loc, spot)
 	end
 	local why = RoshanDropRules.RoshanDanger(o)
@@ -2987,7 +2998,8 @@ local function RoshanNoteLeftBag(bot)
 end
 -- The bot's work on a Cheese, Shard or Banner it claims: bot._roshTries[name] = { drops, first, at }. drops counts the
 -- tries (RoshanDropRules.LoopGiveUp). The effect line, once one more copy is in the bag than at the claim:
--- [SHy-ROSH] room taken <item> drops= after= slot=
+-- [SHy-ROSH] room taken <item> kind= drops= after= claim= slot= (after: since the bot reached the item, claim: since
+-- it claimed it).
 local function RoshanClaimWork(bot, itemName)
 	local now = DotaTime()
 	bot._roshTries = bot._roshTries or {}
@@ -3011,7 +3023,14 @@ local function RoshanTakenCheck(bot)
 				bot,
 				"taken",
 				name,
-				string.format(" drops=%d after=%.0f slot=%d", work.drops, now - work.first, bot:FindItemSlot(name))
+				string.format(
+					" kind=%s drops=%d after=%.0f claim=%.0f slot=%d",
+					Item.RoshanClaimKind(name) or "-",
+					work.drops,
+					now - (work.atItem or work.first),
+					now - work.first,
+					bot:FindItemSlot(name)
+				)
 			)
 			tries[name] = nil
 		elseif now - work.at > RoshanDropRules.GIVE_UP_SECONDS then
@@ -3081,8 +3100,11 @@ function Item.TryPickupRoshanDrop(bot)
 					and not RoshanPitDanger(bot, drop.location, name, "claim")
 				then
 					local dist = GetUnitToLocationDistance(bot, drop.location)
-					-- The Aegis first: a Cheese next to it would otherwise take the free slot.
-					local rank = name == "item_aegis" and dist - 1e6 or dist
+					-- The Aegis first: a Cheese next to it would otherwise take the free slot. Then the item this bot put
+					-- something down for: a Shard lying nearer would take the slot made for the Cheese.
+					local rank = name == "item_aegis" and dist - 1e6
+						or RoshanMadeRoomFor(bot, name) and dist - 1e5
+						or dist
 					if rank < bestRank then
 						best, bestDist, bestRank = drop, dist, rank
 					end
@@ -3180,7 +3202,10 @@ function Item.TryPickupRoshanDrop(bot)
 	local bestKind = Item.RoshanClaimKind(bestName) or "drop"
 	if bestKind ~= "aegis" then
 		-- The work on it, for the room taken line and the give-up count.
-		RoshanClaimWork(bot, bestName)
+		local work = RoshanClaimWork(bot, bestName)
+		if work.atItem == nil and bestDist <= RoshanDropRules.DROP_RANGE then
+			work.atItem = DotaTime()
+		end
 	end
 	local backpackFree = 0
 	for slot = 6, 8 do

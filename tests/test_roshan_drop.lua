@@ -17,6 +17,8 @@ local COSTS = {
 	item_wraith_band = 505,
 	item_quarterstaff = 900,
 	item_gem = 900,
+	item_cheese = 1000,
+	item_refresher_shard = 1000,
 }
 
 -- A hero with a bag, and a ground the drop / pick-up orders act on only when the test says so (land()).
@@ -868,6 +870,42 @@ T.test("roshan drop: no drop or fetch next to a live Roshan; after the kill the 
 	world.land()
 	Stub.time = 3842
 	T.ok(Item.TryPickupRoshanDrop(unit), "then fetches the Wand")
-	T.eq(world.printed("room taken cheese drops=1"), 1, "the effect line")
+	T.eq(world.printed("room taken cheese kind=consumable drops=1 after=5"), 1, "the effect line")
 	T.eq(world.orders[#world.orders], "pick item_magic_wand", "the Wand comes back")
+end)
+
+T.test("roshan drop: with a Cheese and a Shard at the pit the freed slot goes to the item it was made for", function()
+	-- Live game 2026-12-24, t=3281: a Cheese and a Refresher Shard at the pit. A Shard lying nearer took the slot made
+	-- for the Cheese, and the claim went round again.
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_cheese", 250)
+	Stub.time = 4000
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "room for the Cheese")
+	world.land()
+	world.putOnGround("item_refresher_shard")
+	Stub.time = 4001
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "move", "to the Cheese, not the nearer Shard")
+	local at = unit:GetLocation()
+	unit._loc = Vector(at.x + 250, at.y, at.z)
+	Stub.time = 4002
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_cheese", "the Cheese into the freed slot")
+	world.land()
+	Stub.time = 4003.2
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.printed("room taken cheese kind=consumable drops=1 after=3"), 1, "taken")
+	-- (the Cheese and the Shard are sCanNotSwitchItems: never a refill drop, never the cheapest item)
+	T.eq(world.printed("room drop%-again cheese"), 0, "the Cheese in the freed slot is not put down as a refill")
+	T.eq(world.orders[#world.orders], "drop item_boots", "a Shard claim of its own puts down another item")
+end)
+
+T.test("roshan drop: the Cheese and the Refresher Shard are not sold for room", function()
+	-- Game 243, t=4767: Primal Beast sold the Refresher Shard he took at t=4181 (`[SHy-BUY] sell-full refresher_shard`).
+	local _, Item = scene(FULL_MAIN, {})
+	for _, name in ipairs(Item["tEarlyItem"]) do
+		T.ok(name ~= "item_cheese" and name ~= "item_refresher_shard", name .. " may be sold for room")
+	end
+	T.ok(Item.IsNotSellItem("item_cheese") and Item.IsNotSellItem("item_refresher_shard"), "both are keep items")
 end)
