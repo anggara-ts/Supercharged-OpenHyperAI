@@ -397,6 +397,56 @@ T.test("strength: late-even push in an even late game (games 083 and 084), both 
 	T.eq(lead[2], "nw", "a real lead stays a lead push")
 end)
 
+-- #533 (a trial; maintainer 2026-12-24: "#533 let's try to not counting level"). Game 243 t=5085: Radiant 102.1k vs
+-- 110.5k (-8%), levels 26.4 vs 29.0 (-2.6), all five alive, 5/5 ultimates: `strength-skip why=behind-lvl
+-- late=late-behind-lvl`. From 60:00 the late-even push does not count the level gap; the net worth band still blocks.
+T.test("strength: from 60:00 the late-even push does not count the level gap (#533, game 243)", function()
+	local R = rules()
+	local function late(over)
+		local i = inputs({
+			now = 60 * 60,
+			teamSize = 5,
+			ultsReadyAll = 5,
+			ourNw = 102125,
+			theirNw = 110515,
+			ourLvl = 26.4,
+			theirLvl = 29.0,
+		})
+		for k, v in pairs(over or {}) do
+			if v == NONE then
+				i[k] = nil
+			else
+				i[k] = v
+			end
+		end
+		return { R.Decide(i) }
+	end
+	local d = late({ now = 60 * 60 - 1 })
+	T.eq(d[1], false, "59:59, 2.6 levels behind: no push")
+	T.eq(d[2], "behind-lvl", "the lead reason stays the skip reason")
+	T.eq(d[5], "late-behind-lvl", "59:59: the level gap still counts")
+	d = late()
+	T.eq(d[1], true, "60:00, 2.6 levels behind: pushes")
+	T.eq(d[2], "late-even", "as a late-even window")
+	T.eq(d[5], "late-even-nolvl", "the level gap was not counted")
+	d = late({ now = 85 * 60 })
+	T.eq(d[5], "late-even-nolvl", "85:00 (game 243 t=5085)")
+	d = late({ ourLvl = 27.8 })
+	T.eq(d[1], true, "1.2 levels behind: pushes")
+	T.eq(d[5], "late-even", "inside the level band: the old verdict")
+	d = late({ ourNw = 96000 })
+	T.eq(d[1], false, "13% behind in net worth: no push")
+	T.eq(d[5], "late-behind-nw", "the net worth band still blocks")
+	d = late({ theirNw = NONE })
+	T.eq(d[1], false, "net worth unknown: no band, so the level gap still counts")
+	T.eq(d[5], "late-behind-lvl", "net worth unknown: late verdict")
+	d = late({ aliveUs = 4, aliveThem = 4 })
+	T.eq(d[5], "late-alive", "4 of 5 alive: no push")
+	d = late({ ultsReadyAll = 2 })
+	T.eq(d[5], "late-ults", "2 ultimates ready: no push")
+	T.eq(R.DEFAULTS.lateEvenNoLvlTime, 60 * 60, "from 60:00")
+end)
+
 T.test("strength: a late-even window ends on a lost fight, not on the missing lead, and re-arms after 90s", function()
 	local R = rules()
 	local state = { startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }

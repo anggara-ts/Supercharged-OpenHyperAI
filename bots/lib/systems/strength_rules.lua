@@ -142,11 +142,18 @@ end
 -- heroes, not only the cores), the group pushes the weakest enemy lane anyway, unless clearly behind (the even band:
 -- net worth not under lateEvenNwBehind, levels not under lateEvenLvlBehind). The window ends on a lost fight (2 of us
 -- dead, StrengthRules.EndWhy "deaths") and re-arms after lateEvenCooldown. i = the Decide inputs plus now (DotaTime),
--- teamSize, ultsReadyAll. Returns ok, why ("late-even" or the reason it does not apply).
+-- teamSize, ultsReadyAll. Returns ok, why ("late-even", "late-even-nolvl" or the reason it does not apply).
+-- From lateEvenNoLvlTime the level gap no longer blocks (#533, a trial; maintainer 2026-12-24: "#533 let's try to not
+-- counting level"). Game 243: from t=4036 to t=5085 Radiant was 2.6-3.4 levels behind at -2% to -9% net worth, often
+-- with all five alive and 5/5 ultimates ready (t=5085: `strength-skip why=behind-lvl nw=102125/110515 lvl=26.4/29.0
+-- late=late-behind-lvl`), and never pushed again; Dire's levels kept climbing toward the cap, so the gap did not close.
+-- The verdict is "late-even-nolvl" when the level check would have refused. The net worth band still applies; with net
+-- worth unknown (nwPct nil) there is no band, so the level check stays.
 D.lateEvenTime = 35 * 60
 D.lateEvenUlts = 3
 D.lateEvenNwBehind = -0.12
 D.lateEvenLvlBehind = -1.5
+D.lateEvenNoLvlTime = 60 * 60
 D.lateEvenCooldown = 90 -- after a lost fight (deaths, outnumbered)
 D.lateEvenRetry = 60 -- after a timeout or any other end
 function StrengthRules.LateEven(i, nwPct, lvlLead)
@@ -163,6 +170,9 @@ function StrengthRules.LateEven(i, nwPct, lvlLead)
 		return false, "late-behind-nw"
 	end
 	if (lvlLead or 0) < D.lateEvenLvlBehind then
+		if nwPct ~= nil and (i.now or 0) >= D.lateEvenNoLvlTime then
+			return true, "late-even-nolvl"
+		end
 		return false, "late-behind-lvl"
 	end
 	return true, "late-even"
