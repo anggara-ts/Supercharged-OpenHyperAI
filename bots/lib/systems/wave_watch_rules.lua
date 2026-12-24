@@ -35,12 +35,12 @@ Rules.LANE_HOLD = 4 -- seconds a lane-over-camp choice is kept
 -- Radiant's bots made 138 camp-pick choices against 15 lane-over-camp ones. A wave's depth is its distance to our
 -- Ancient. On our half, a wave gets extra slack over the bot's camp and extra reach (Rules.BaseBonus): none at BASE_FAR
 -- or more, all of BASE_BONUS at BASE_NEAR or less, linear in between. Our towers' distances to our Ancient, from game
--- 243's TP landings at Radiant towers (`[SHy-TP] tp-land ... tower=tN lane=`, about): T3 1000-1500; T2 3200 mid, 3800
--- top, 4900 bot; T1 5500 mid, 6500 top, 10400 bot. BASE_NEAR 5000 gives every T2 and the ground behind it the whole
--- bonus. BASE_FAR 9000 is past the mid river (about 8000) and every T1 but the bottom one. With BASE_BONUS 3000, a wave at
--- or past our T2 has 4500 of slack: 6000 away, it beats any camp more than 1500 nearer the bot. Only a camp on the way is
--- taken first. Its reach grows from LANE_REACH to 9000, about 27s of walking at 330 move speed. That is a walk from
--- anywhere in our jungle to our own T2/T3. Choices, not game data.
+-- 243's TP landings at Radiant towers (`[SHy-TP] tp-land ... tower=tN lane=`, about; Dire's mirror them, with the safe
+-- lane at the top): T3 1000-1500; T2 3200 mid, 3800 top, 4900 bot; T1 5500 mid, 6500 top, 10400 bot. BASE_NEAR 5000
+-- gives every T2 and the ground behind it the whole bonus. BASE_FAR 9000 is past the mid river (about 8000) and every T1
+-- but the safe lane's. With BASE_BONUS 3000, a wave at or past our T2 has 4500 of slack: 6000 away, it beats any camp
+-- more than 1500 nearer the bot. Only a camp on the way is taken first. Its reach grows from LANE_REACH to 9000, about
+-- 27s of walking at 330 move speed. That is a walk from anywhere in our jungle to our own T2/T3. Choices, not game data.
 Rules.LANE_REACH = 6000 -- lane fronts this close are farm candidates (the farm's old cap)
 Rules.BASE_NEAR = 5000
 Rules.BASE_FAR = 9000
