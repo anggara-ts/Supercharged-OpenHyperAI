@@ -8,15 +8,23 @@
 -- skips every Lua mode Think, as for #511's stand, so no mode walks the bot back in before it is out; then the mode
 -- goes on. Valve's own modes (evasive maneuvers, item, watcher) are not held.
 --
--- Not while the bot casts, channels, attacks an enemy hero, stands under #511's hold (Rupture / Minefield), is
--- Ruptured (walking costs Rupture damage: hold_still's rule decides, this one never moves a Ruptured bot), retreats
--- (the retreat already walks it away), is debuff immune, or hits an enemy building in range (Rules.MayStep); the
--- same gate ends a running step.
+-- Not while the bot casts, channels, attacks an enemy hero (or chases one in attack mode), stands under #511's hold
+-- (Rupture / Minefield), is Ruptured (walking costs Rupture damage: hold_still's rule decides, this one never moves a
+-- Ruptured bot), retreats (the retreat already walks it away), is debuff immune, or hits an enemy building in range
+-- (Rules.MayStep); the same gate ends a running step.
 --
 -- After the step, while the area lasts and its centre is known (a listed zone, or Crystal Maiden for Freezing Field),
 -- the bot is turned back at its edge when a mode walks it in (X.KeepOutThink, Rules.KeepOut; game 235 t=807-809: the
 -- push's gather spot inside a Shrapnel walked Bloodseeker back in). No mode is held for it. A step with no known
 -- centre (src=caster or src=back) has no keep-out.
+--
+-- Game 244 and the maintainer (2026-12-24: "it might be reasonable to get back into sharpnel, eg when the path is safer
+-- or bots are chasing back enemy core that almost died. except when you can really tell the cases"; "escaping second
+-- sharpnel could corner the target hero between 2 sharpnels"): the edge counts the bot's body; attack mode with an
+-- enemy hero as its target goes through (reason=chase); a keep-out that has turned the bot back for 2 s in a row gives
+-- up on that area for the rest of its life (keep-out-release: no step-out from it and no keep-out); a step-out or a
+-- turn-back never goes into another listed area or nearer to a seen enemy hero (not the bot's own target), and with
+-- every direction blocked the bot walks on through (reason=cornered).
 --
 -- Cost: the enemy lineup is read once per bot; with no enemy (or Rubick) that casts one of the areas, nothing per
 -- think. With one, one HasModifier per such area per think; the rest (caster, zones, towers) only when the bot has the
@@ -24,8 +32,11 @@
 -- every ZONE_CHECK_GAP.
 --
 -- Log (once per step, so once per area): [SHy-AOE] t= <hero> step-out why=<modifier> mode= from=x,y to=x,y
---   src=zone|caster-centre|caster|back radius= dist= centre=x,y|- (src=zone: GetAvoidanceZones listed the area); and [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= (once per 5s per bot);
---   [SHy-AOE] t= <hero> keep-out why=<modifier> mode= dist= radius= left= turns= src= (once per 3s per bot).
+--   src=zone|caster-centre|caster|back radius= dist= centre=x,y|- body= again=<s since the last step-out of this
+--   area>|-1 edge=<dist to the centre - radius - body>|- target=<the mode's enemy hero>|- (src=zone: GetAvoidanceZones
+--   listed the area); [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= at=step|keep-out (once per 5s per bot);
+--   [SHy-AOE] t= <hero> keep-out why=<modifier> mode= dist= radius= left= turns= src= body= (once per 3s per bot);
+--   [SHy-AOE] t= <hero> keep-out-release why=<modifier> mode= held= turns= dist= radius= body= (once per area).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/ground_aoe_rules")
 
@@ -39,6 +50,8 @@ local CASTER_RADIUS = 2500 -- a caster further than this is not the area's (Shra
 local ZONE_CHECK_GAP = 0.5
 local ZONE_MATCH = 100
 local KEEP_OUT_LOG_GAP = 3
+-- A seen enemy hero this near blocks a step toward it (Rules.StepOutPoint enemies; a choice, the maintainer's plan).
+local ENEMY_NEAR = 1200
 
 local modeNames = nil
 local function modeName(mode)
@@ -120,13 +133,18 @@ local function areaRadius(caster, area)
 	return area.radius
 end
 
--- An avoidance zone of this ability that holds the bot (GetAvoidanceZones; whether the engine lists these areas is
--- unverified, so this is a bonus: the src= field of the log shows when it does). Returns { x, y }, radius or nil.
-local function findZone(bot, area)
+-- The listed avoidance zones (one GetAvoidanceZones read), or an empty table.
+local function readZones()
 	local okZ, zones = pcall(GetAvoidanceZones)
 	if not okZ or type(zones) ~= "table" then
-		return nil
+		return {}
 	end
+	return zones
+end
+
+-- An avoidance zone of this ability that holds the bot (GetAvoidanceZones; whether the engine lists these areas is
+-- unverified, so this is a bonus: the src= field of the log shows when it does). Returns { x, y }, radius or nil.
+local function findZone(bot, area, zones)
 	for _, zone in pairs(zones) do
 		if zone ~= nil and zone.location ~= nil and zone.ability ~= nil then
 			local okN, name = pcall(zone.ability.GetName, zone.ability)
@@ -141,6 +159,45 @@ local function findZone(bot, area)
 		end
 	end
 	return nil
+end
+
+-- A zone cast by our own team (its caster's team, when readable). Unknown counts as an enemy's, as in hold_still.lua.
+local function alliedZone(bot, zone)
+	local ok, team = pcall(function()
+		return zone.caster ~= nil and zone.caster:GetTeam() or nil
+	end)
+	return ok and team ~= nil and team == bot:GetTeam()
+end
+
+-- Every other listed area, for Rules.StepOutPoint's areas (PR #327 addendum: never step out into another Shrapnel):
+-- the zones of the same read with a radius (the zone's, else Rules.AREAS' for its ability), not our own team's, and
+-- not the area being left (its centre within ZONE_MATCH of centre; centre nil: none left out).
+local radiusByAbility = nil
+local function otherAreas(bot, zones, centre)
+	if radiusByAbility == nil then
+		radiusByAbility = {}
+		for _, area in pairs(Rules.AREAS) do
+			radiusByAbility[area.ability] = area.radius
+		end
+	end
+	local list = {}
+	for _, zone in pairs(zones) do
+		if zone ~= nil and zone.location ~= nil and not alliedZone(bot, zone) then
+			local radius = zone.radius
+			if type(radius) ~= "number" or radius <= 0 then
+				local okN, name = pcall(function()
+					return zone.ability ~= nil and zone.ability:GetName() or nil
+				end)
+				radius = okN and name ~= nil and radiusByAbility[name] or nil
+			end
+			local x, y = zone.location.x, zone.location.y
+			local same = centre ~= nil and (x - centre.x) ^ 2 + (y - centre.y) ^ 2 <= ZONE_MATCH * ZONE_MATCH
+			if radius ~= nil and not same then
+				list[#list + 1] = { x = x, y = y, radius = radius }
+			end
+		end
+	end
+	return list
 end
 
 local function enemyTowers(bot)
@@ -163,12 +220,39 @@ local function attackingHero(bot)
 	return target ~= nil and Fu.IsValidHero(target) and target:GetTeam() ~= bot:GetTeam()
 end
 
+-- The mode's target when it is an enemy hero (GetTarget: the attack mode's pick, set before the first hit lands, so
+-- GetAttackTarget is still nil while walking to it: game 244 t=-27, Shadow Demon toward Sniper), or nil.
+local function heroTarget(bot)
+	local ok, target = pcall(function()
+		return bot:GetTarget()
+	end)
+	if ok and target ~= nil and Fu.IsValidHero(target) and target:GetTeam() ~= bot:GetTeam() then
+		return target
+	end
+	return nil
+end
+
+-- Seen enemy heroes within ENEMY_NEAR, not the bot's own target (its mode's or its attack's), for Rules.StepOutPoint's
+-- enemies: a step never goes nearer to one than the bot is now (PR #327 addendum).
+local function enemyHeroes(bot)
+	local list = {}
+	local target, attacking = heroTarget(bot), bot:GetAttackTarget()
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, ENEMY_NEAR, true) or {}) do
+		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() and enemy ~= target and enemy ~= attacking then
+			local location = enemy:GetLocation()
+			list[#list + 1] = { x = location.x, y = location.y }
+		end
+	end
+	return list
+end
+
 local function holdStillOn(bot, now)
 	local hold = bot._holdStill
 	return hold ~= nil and hold.untilAt ~= nil and now < hold.untilAt
 end
 
-local function logSkip(bot, now, modifier, reason)
+-- at: "step" (a step-out not started) or "keep-out" (a turn-back not ordered).
+local function logSkip(bot, now, modifier, reason, at)
 	if now < (bot._aoeSkipLogAt or -999) then
 		return
 	end
@@ -176,17 +260,34 @@ local function logSkip(bot, now, modifier, reason)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AOE] t=%.0f %s skip why=%s reason=%s mode=%s",
+			"[SHy-AOE] t=%.0f %s skip why=%s reason=%s mode=%s at=%s",
 			now,
 			heroName(bot),
-			modifier,
-			reason,
-			modeName(bot:GetActiveMode())
+			tostring(modifier),
+			tostring(reason),
+			modeName(bot:GetActiveMode()),
+			tostring(at)
 		)
 	)
 end
 
--- Rules.MayStep's facts. sieging: the attack target is an enemy building within attack range + 200.
+-- Not read again for ZONE_CHECK_GAP (an area given up on, or no way out): the step's reads are not made every think.
+local function recheckLater(bot, now, modifier)
+	bot._aoeAfter = bot._aoeAfter or {}
+	bot._aoeAfter[modifier] = now + ZONE_CHECK_GAP
+end
+
+-- The centre of a kept area now (a centred area's caster moves with it).
+local function keptCentre(kept)
+	if kept.caster ~= nil and Fu.IsValidHero(kept.caster) then
+		local location = kept.caster:GetLocation()
+		return { x = location.x, y = location.y }
+	end
+	return { x = kept.x, y = kept.y }
+end
+
+-- Rules.MayStep's facts. sieging: the attack target is an enemy building within attack range + 200. chasing: attack
+-- mode with an enemy hero as its target (heroTarget).
 local function mayStep(bot, now, mode)
 	local target = bot:GetAttackTarget()
 	local sieging = false
@@ -199,6 +300,7 @@ local function mayStep(bot, now, mode)
 		holdStill = holdStillOn(bot, now),
 		ruptured = bot:HasModifier("modifier_bloodseeker_rupture"),
 		attackingHero = attackingHero(bot),
+		chasing = mode == BOT_MODE_ATTACK and heroTarget(bot) ~= nil,
 		retreating = mode == BOT_MODE_RETREAT or mode == BOT_MODE_EVASIVE_MANEUVERS,
 		magicImmune = bot:IsMagicImmune(),
 		sieging = sieging,
@@ -209,13 +311,15 @@ local function startStep(bot, now, modifier, area)
 	local mode = bot:GetActiveMode()
 	local ok, why = mayStep(bot, now, mode)
 	if not ok then
-		logSkip(bot, now, modifier, why)
+		logSkip(bot, now, modifier, why, "step")
 		return
 	end
 	local botLoc = bot:GetLocation()
+	local body = Rules.Body(bot:GetBoundingRadius())
 	local caster = findCaster(bot, area)
 	local radius = areaRadius(caster, area)
-	local centre, zoneRadius = findZone(bot, area)
+	local zones = readZones()
+	local centre, zoneRadius = findZone(bot, area, zones)
 	local centreFrom = nil
 	if centre ~= nil then
 		radius = zoneRadius or radius
@@ -223,15 +327,31 @@ local function startStep(bot, now, modifier, area)
 		local casterLoc = caster:GetLocation()
 		centre, centreFrom = { x = casterLoc.x, y = casterLoc.y }, "caster-centre"
 	end
+	-- An area the keep-out gave up on (keep-out-release): no step-out from it while it lasts. The slow stays on a bot
+	-- that walked through it (linger), so with no centre found it is the same area too; a listed zone of this ability
+	-- with another centre is another area and is stepped out of.
+	local kept = bot._aoeArea
+	if
+		kept ~= nil
+		and kept.accepted
+		and kept.modifier == modifier
+		and (centre == nil or Rules.SameArea({ kept = keptCentre(kept), centre = centre, match = ZONE_MATCH }))
+	then
+		recheckLater(bot, now, modifier)
+		logSkip(bot, now, modifier, "accepted", "step")
+		return
+	end
 	local casterPoint = nil
 	if centre == nil and caster ~= nil then
 		local casterLoc = caster:GetLocation()
 		casterPoint = { x = casterLoc.x, y = casterLoc.y }
 	end
+	local others = otherAreas(bot, zones, centre)
 	local fountain = Fu.GetTeamFountain()
-	local x, y, src = Rules.StepOutPoint({
+	local x, y, src, whyNot = Rules.StepOutPoint({
 		bot = { x = botLoc.x, y = botLoc.y },
 		radius = radius,
+		body = body,
 		centre = centre,
 		centreFrom = centreFrom,
 		caster = casterPoint,
@@ -240,11 +360,36 @@ local function startStep(bot, now, modifier, area)
 		passable = function(px, py)
 			return IsLocationPassable(Vector(px, py, botLoc.z))
 		end,
+		areas = others,
+		enemies = enemyHeroes(bot),
 	})
 	if x == nil then
-		logSkip(bot, now, modifier, "no-point")
+		-- cornered: another area or an enemy hero on every side, so the bot walks on through this one.
+		if whyNot == "cornered" then
+			recheckLater(bot, now, modifier)
+		end
+		logSkip(bot, now, modifier, whyNot or "no-point", "step")
 		return
 	end
+	-- A repeat of an area (the same centre within its duration): again= and edge= (game 244: 30 of 31 repeats began
+	-- 0-24 outside the drawn radius, at the body's edge).
+	local again, edge = nil, nil
+	if centre ~= nil then
+		local centreDist = math.sqrt((botLoc.x - centre.x) ^ 2 + (botLoc.y - centre.y) ^ 2)
+		again, edge = Rules.Repeat({
+			last = bot._aoeLast,
+			now = now,
+			modifier = modifier,
+			centre = centre,
+			dist = centreDist,
+			radius = radius,
+			body = body,
+			match = ZONE_MATCH,
+		})
+		bot._aoeLast =
+			{ modifier = modifier, x = centre.x, y = centre.y, at = now, untilAt = now + (area.duration or 0) }
+	end
+	local target = heroTarget(bot)
 	local dx, dy = x - botLoc.x, y - botLoc.y
 	local distance = math.sqrt(dx * dx + dy * dy)
 	bot._aoeStep = {
@@ -263,6 +408,7 @@ local function startStep(bot, now, modifier, area)
 			x = centre.x,
 			y = centre.y,
 			radius = radius,
+			body = body,
 			untilAt = now + (area.duration or 0),
 			-- Where the centre came from (not the step's src, which may fall back to "back" when a point is blocked).
 			zone = centreFrom == nil,
@@ -270,13 +416,15 @@ local function startStep(bot, now, modifier, area)
 			src = centreFrom or "zone",
 			checkAt = now + ZONE_CHECK_GAP,
 			turns = 0,
+			-- The other listed areas (Rules.StepOutPoint areas), read again every ZONE_CHECK_GAP by the keep-out.
+			others = others,
 		}
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	pcall(
 		print,
 		string.format(
-			"[SHy-AOE] t=%.0f %s step-out why=%s mode=%s from=%d,%d to=%d,%d src=%s radius=%d dist=%d centre=%s",
+			"[SHy-AOE] t=%.0f %s step-out why=%s mode=%s from=%d,%d to=%d,%d src=%s radius=%d dist=%d centre=%s body=%d again=%s edge=%s target=%s",
 			now,
 			heroName(bot),
 			modifier,
@@ -288,17 +436,17 @@ local function startStep(bot, now, modifier, area)
 			src,
 			math.floor(radius),
 			math.floor(distance),
-			centre ~= nil and string.format("%d,%d", math.floor(centre.x), math.floor(centre.y)) or "-"
+			centre ~= nil and string.format("%d,%d", math.floor(centre.x), math.floor(centre.y)) or "-",
+			math.floor(body),
+			again ~= nil and string.format("%.1f", again) or "-1",
+			edge ~= nil and string.format("%d", math.floor(edge)) or "-",
+			target ~= nil and heroName(target) or "-"
 		)
 	)
 end
 
 -- The listed zone of this area is still there (GetAvoidanceZones: one of its ability within ZONE_MATCH of its centre).
-local function zoneStill(area)
-	local okZ, zones = pcall(GetAvoidanceZones)
-	if not okZ or type(zones) ~= "table" then
-		return false
-	end
+local function zoneStill(area, zones)
 	for _, zone in pairs(zones) do
 		if zone ~= nil and zone.location ~= nil and zone.ability ~= nil then
 			local okN, name = pcall(zone.ability.GetName, zone.ability)
@@ -318,9 +466,12 @@ end
 -- think, after the mode's think, so its order replaces the mode's walk in for this frame; no mode is held, so a bot
 -- walking elsewhere (retreat, another lane) goes on. The area ends when its zone is no longer listed (checked every
 -- ZONE_CHECK_GAP), when Crystal Maiden stops channelling Freezing Field, or after the area's duration from the step.
--- The step's own gate applies (Rules.MayStep: no turn-back while casting, fighting a hero, sieging, retreating, ...).
--- True when it ordered the turn-back. Line (once per KEEP_OUT_LOG_GAP per bot): [SHy-AOE] t= <hero> keep-out why=
--- mode= dist= radius= left= turns= src=
+-- The step's own gate applies (Rules.MayStep: no turn-back while casting, fighting or chasing a hero, sieging,
+-- retreating, ...), and so do the other areas and the enemy heroes (no turn-back into either: reason=cornered). After
+-- RELEASE_HOLD s of turn-backs in a row (Rules.KeepOutRow) the area is given up on: no keep-out and no step-out from it
+-- while it lasts (game 244: a mode walked bots in for 4-9 s at the edge). True when it ordered the turn-back. Lines
+-- (once per KEEP_OUT_LOG_GAP per bot): [SHy-AOE] t= <hero> keep-out why= mode= dist= radius= left= turns= src= body=;
+-- once per area: keep-out-release why= mode= held= turns= dist= radius= body=
 function X.KeepOutThink(bot, now)
 	local area = bot._aoeArea
 	if area == nil then
@@ -341,44 +492,82 @@ function X.KeepOutThink(bot, now)
 		end
 		local casterLoc = area.caster:GetLocation()
 		cx, cy = casterLoc.x, casterLoc.y
-	elseif area.zone and now >= area.checkAt then
+	end
+	-- One zone read every ZONE_CHECK_GAP: a listed zone still there, and the other areas for the turn-back point.
+	if now >= (area.checkAt or 0) and (area.zone or not area.accepted) then
 		area.checkAt = now + ZONE_CHECK_GAP
-		if not zoneStill(area) then
+		local zones = readZones()
+		if area.zone and not zoneStill(area, zones) then
 			bot._aoeArea = nil
 			return false
 		end
+		area.others = otherAreas(bot, zones, { x = cx, y = cy })
+	end
+	-- Given up on (keep-out-release): the bot walks in and out of it as its mode says until the area ends.
+	if area.accepted then
+		return false
 	end
 	local botLoc = bot:GetLocation()
 	local dist = math.sqrt((botLoc.x - cx) ^ 2 + (botLoc.y - cy) ^ 2)
 	local lastDist = area.lastDist
 	area.lastDist = dist
-	if not Rules.KeepOut({ dist = dist, lastDist = lastDist, radius = area.radius }) then
+	local body = area.body or Rules.Body(bot:GetBoundingRadius())
+	if not Rules.KeepOut({ dist = dist, lastDist = lastDist, radius = area.radius, body = body }) then
 		return false
 	end
 	local mode = bot:GetActiveMode()
-	if not mayStep(bot, now, mode) then
+	local okGate, why = mayStep(bot, now, mode)
+	if not okGate then
+		logSkip(bot, now, area.modifier, why, "keep-out")
 		return false
 	end
-	local x, y = Rules.StepOutPoint({
+	local x, y, _, whyNot = Rules.StepOutPoint({
 		bot = { x = botLoc.x, y = botLoc.y },
 		radius = area.radius,
+		body = body,
 		centre = { x = cx, y = cy },
 		towers = enemyTowers(bot),
 		passable = function(px, py)
 			return IsLocationPassable(Vector(px, py, botLoc.z))
 		end,
+		areas = area.others,
+		enemies = enemyHeroes(bot),
 	})
 	if x == nil then
+		if whyNot == "cornered" then
+			logSkip(bot, now, area.modifier, "cornered", "keep-out")
+		end
+		return false
+	end
+	local since, release = Rules.KeepOutRow({ now = now, since = area.rowSince, lastAt = area.rowLastAt })
+	area.rowSince, area.rowLastAt = since, now
+	if release then
+		area.accepted = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-AOE] t=%.0f %s keep-out-release why=%s mode=%s held=%.1f turns=%d dist=%d radius=%d body=%d",
+				now,
+				heroName(bot),
+				tostring(area.modifier),
+				modeName(mode),
+				now - since,
+				area.turns or 0,
+				math.floor(dist),
+				math.floor(area.radius),
+				math.floor(body)
+			)
+		)
 		return false
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
-	area.turns = area.turns + 1
+	area.turns = (area.turns or 0) + 1
 	if now >= (bot._aoeKeepOutLogAt or -999) then
 		bot._aoeKeepOutLogAt = now + KEEP_OUT_LOG_GAP
 		pcall(
 			print,
 			string.format(
-				"[SHy-AOE] t=%.0f %s keep-out why=%s mode=%s dist=%d radius=%d left=%.1f turns=%d src=%s",
+				"[SHy-AOE] t=%.0f %s keep-out why=%s mode=%s dist=%d radius=%d left=%.1f turns=%d src=%s body=%d",
 				now,
 				heroName(bot),
 				area.modifier,
@@ -387,7 +576,8 @@ function X.KeepOutThink(bot, now)
 				math.floor(area.radius),
 				area.untilAt - now,
 				area.turns,
-				area.src
+				tostring(area.src),
+				math.floor(body)
 			)
 		)
 	end
@@ -409,6 +599,7 @@ function X.Tick(bot)
 		if bot ~= nil then
 			bot._aoeStep = nil
 			bot._aoeArea = nil
+			bot._aoeLast = nil
 		end
 		return
 	end

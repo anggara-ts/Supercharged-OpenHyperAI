@@ -49,6 +49,16 @@ Rules.AREAS = {
 }
 -- Past the edge by this much (a choice, not game data).
 Rules.MARGIN = 100
+-- The bot's body (GetBoundingRadius) counts at the edge (PR #327, game 244: 30 of 31 repeat step-outs of one area
+-- started 0-24 outside the drawn radius, so the slow most likely holds a unit whose body touches the area; unverified,
+-- the step-out and keep-out lines print body=). A hero's is 24 for most; nil or 0 reads as BODY.
+Rules.BODY = 24
+function Rules.Body(radius)
+	if type(radius) == "number" and radius > 0 then
+		return radius
+	end
+	return Rules.BODY
+end
 
 -- The area modifiers to look for, from the enemy lineup (hero names): a list of modifier names, empty when no enemy
 -- casts one. Rubick can steal any of them.
@@ -67,7 +77,10 @@ function Rules.Sources(names)
 	return list
 end
 
--- May the bot step out now? s: casting, channelling, attackingHero (its attack target is an enemy hero), holdStill
+-- May the bot step out now? s: casting, channelling, attackingHero (its attack target is an enemy hero), chasing (in
+-- attack mode with an enemy hero as the mode's target, before the first hit: game 244 t=-27, Shadow Demon walked into
+-- a Shrapnel toward Sniper with no attack target yet; maintainer 2026-12-24: chasing an enemy core back into one may be
+-- right), holdStill
 -- (#511's stand is on), ruptured (walking under Rupture costs HP: hold_still decides, never this rule), retreating
 -- (the retreat already walks it away), magicImmune (the three areas do magical damage and slow; under debuff immunity
 -- unverified, so not stepped out), sieging (it hits an enemy building in its attack range: Shrapnel on the high ground
@@ -88,6 +101,9 @@ function Rules.MayStep(s)
 	end
 	if s.attackingHero then
 		return false, "fight"
+	end
+	if s.chasing then
+		return false, "chase"
 	end
 	if s.retreating then
 		return false, "retreat"
@@ -119,17 +135,45 @@ local function inReach(x, y, towers)
 	return false
 end
 
--- Where to step. s: bot { x, y }; radius; margin (nil: Rules.MARGIN); centre { x, y } (the area's centre when known:
--- an avoidance zone, or a centred area's caster), centreFrom (the from answer for a centre, nil: "zone"), caster { x, y } (a seen caster of a ground-point area), back { x, y }
--- (our fountain); towers { { x, y, reach } } (enemy towers: never step into one's reach); passable(x, y) (nil: all).
--- With a centre: the nearest point outside it (radius + margin from the centre, on the bot's side). With a caster:
--- radius + margin straight away from it (the area is cast toward the bot, so its centre is mostly on the caster's
--- side). Else: radius + margin toward our fountain. A blocked point (a tower's reach, not passable) turns 45, 90 and
--- 135 degrees either way, then tries the fountain direction. Returns x, y, from (zone|centreFrom|caster|back), or nil.
+-- Inside another area (PR #327 addendum, maintainer 2026-12-24: "escaping second sharpnel could corner the target hero
+-- between 2 sharpnels"; game 244: 60 of 206 step-outs aimed inside another Shrapnel stepped out of within 10 s): within
+-- its radius + body + margin of its centre.
+local function inArea(x, y, areas, pad)
+	for _, area in ipairs(areas or {}) do
+		local reach = (area.radius or 0) + pad
+		if (area.x - x) ^ 2 + (area.y - y) ^ 2 <= reach * reach then
+			return true
+		end
+	end
+	return false
+end
+
+-- Nearer to a seen enemy hero than the bot is now (the same addendum: never step back toward the hero chasing it).
+local function towardEnemy(x, y, bot, enemies)
+	for _, enemy in ipairs(enemies or {}) do
+		if (enemy.x - x) ^ 2 + (enemy.y - y) ^ 2 < (enemy.x - bot.x) ^ 2 + (enemy.y - bot.y) ^ 2 then
+			return true
+		end
+	end
+	return false
+end
+
+-- Where to step. s: bot { x, y }; radius; body (the bot's body, Rules.Body; nil: 0); margin (nil: Rules.MARGIN);
+-- centre { x, y } (the area's centre when known: an avoidance zone, or a centred area's caster), centreFrom (the from
+-- answer for a centre, nil: "zone"), caster { x, y } (a seen caster of a ground-point area), back { x, y } (our
+-- fountain); towers { { x, y, reach } } (enemy towers: never step into one's reach); passable(x, y) (nil: all);
+-- areas { { x, y, radius } } (the other listed areas: never step within radius + body + margin of one); enemies
+-- { { x, y } } (seen enemy heroes near, not the bot's own target: never step nearer to one than the bot is now).
+-- With a centre: the nearest point outside it (radius + body + margin from the centre, on the bot's side). With a
+-- caster: radius + body + margin straight away from it (the area is cast toward the bot, so its centre is mostly on
+-- the caster's side). Else: radius + body + margin toward our fountain. A blocked point (a tower's reach, not
+-- passable, another area, toward an enemy hero) turns 45, 90 and 135 degrees either way, then tries the fountain
+-- direction. Returns x, y, from (zone|centreFrom|caster|back); or nil, nil, nil, why: "cornered" when another area or
+-- an enemy hero blocked a direction (the bot walks on through the area it is in), else "no-point".
 local TURNS = { 0, 45, -45, 90, -90, 135, -135 }
 function Rules.StepOutPoint(s)
 	local margin = s.margin or Rules.MARGIN
-	local distance = (s.radius or 0) + margin
+	local distance = (s.radius or 0) + (s.body or 0) + margin
 	local originX, originY, dirX, dirY, from
 	if s.centre ~= nil then
 		originX, originY = s.centre.x, s.centre.y
@@ -147,8 +191,17 @@ function Rules.StepOutPoint(s)
 	if dirX == nil then
 		originX, originY, dirX, dirY, from = s.bot.x, s.bot.y, backX, backY, "back"
 	end
+	local pad = (s.body or 0) + margin
+	local cornered = false
 	local function ok(x, y)
-		return not inReach(x, y, s.towers) and (s.passable == nil or s.passable(x, y))
+		if inReach(x, y, s.towers) or (s.passable ~= nil and not s.passable(x, y)) then
+			return false
+		end
+		if inArea(x, y, s.areas, pad) or towardEnemy(x, y, s.bot, s.enemies) then
+			cornered = true
+			return false
+		end
+		return true
 	end
 	if dirX ~= nil then
 		for _, turn in ipairs(TURNS) do
@@ -167,7 +220,7 @@ function Rules.StepOutPoint(s)
 			return x, y, "back"
 		end
 	end
-	return nil, nil, nil
+	return nil, nil, nil, cornered and "cornered" or "no-point"
 end
 
 -- How long the step may take: the walk at the bot's speed plus a second, at most MAX_STEP seconds (a choice).
@@ -183,9 +236,10 @@ end
 -- modifier was not read again for linger + 0.5 s, so nothing kept him out. Now, with the area's centre known (a listed
 -- zone, or Crystal Maiden for Freezing Field), the bot is turned back at its edge: true when it is inside the radius,
 -- or within the radius + margin and nearer the centre than on the last look (walking in). s: dist (to the centre),
--- lastDist (nil: first look), radius, margin (nil: Rules.MARGIN).
+-- lastDist (nil: first look), radius, body (the bot's body, Rules.Body; nil: 0; game 244: the edge is radius + body),
+-- margin (nil: Rules.MARGIN).
 function Rules.KeepOut(s)
-	local dist, radius = s.dist or math.huge, s.radius or 0
+	local dist, radius = s.dist or math.huge, (s.radius or 0) + (s.body or 0)
 	if dist <= radius then
 		return true
 	end
@@ -193,6 +247,52 @@ function Rules.KeepOut(s)
 		return false
 	end
 	return s.lastDist ~= nil and dist < s.lastDist - 1
+end
+
+-- A long keep-out gives up (PR #327, maintainer 2026-12-24 after game 244: "it might be reasonable to get back into
+-- sharpnel, eg when the path is safer or bots are chasing back enemy core that almost died. except when you can really
+-- tell the cases"). Game 244: 18 of 215 kept areas turned a bot back 30 or more times, 4-9 s at the edge while its mode
+-- (push, defence, attack) kept walking it in (Earthshaker t=2857-2866, 107 turns). We can't tell a walk to a spot inside
+-- from a walk through or a chase, so after RELEASE_HOLD seconds of turn-backs in a row the bot is let go for that area.
+-- A turn-back within RELEASE_GAP of the last one continues the row (the mode's walk in and the turn alternate, about
+-- 8-14 turns a second in game 244). Both are choices, not game data.
+Rules.RELEASE_HOLD = 2
+Rules.RELEASE_GAP = 0.5
+-- s: now, since (the row's first turn-back, nil: none), lastAt (the last turn-back, nil: none), hold, gap (nil: the
+-- defaults). Called on a turn-back. Returns since (the row's start, now when a new row starts), release (true once the
+-- row has lasted hold seconds).
+function Rules.KeepOutRow(s)
+	local since = s.since
+	if since == nil or s.lastAt == nil or s.now - s.lastAt > (s.gap or Rules.RELEASE_GAP) then
+		since = s.now
+	end
+	return since, s.now - since >= (s.hold or Rules.RELEASE_HOLD)
+end
+
+-- The same area as a kept one: centres within match (a zone listed again, or Crystal Maiden for Freezing Field).
+-- s: kept { x, y } (its centre now), centre { x, y } (nil: not known), match (nil: 100, ground_aoe.lua ZONE_MATCH).
+function Rules.SameArea(s)
+	if s.kept == nil or s.centre == nil then
+		return false
+	end
+	local dx, dy = s.centre.x - s.kept.x, s.centre.y - s.kept.y
+	local match = s.match or 100
+	return dx * dx + dy * dy <= match * match
+end
+
+-- A step-out that repeats an area (game 244: 31 repeats of one centre within 10 s, for the next game's review).
+-- s: last { x, y, at, untilAt, modifier } (the last step-out with a known centre, nil: none), now, modifier, centre
+-- (nil: not known), dist (the bot to the centre), radius, body, match. Returns again (seconds since that step-out) and
+-- edge (dist - radius - body: below 0 is inside the edge), or nil when it is not a repeat.
+function Rules.Repeat(s)
+	local last = s.last
+	if last == nil or s.centre == nil or last.modifier ~= s.modifier or s.now >= (last.untilAt or -math.huge) then
+		return nil, nil
+	end
+	if not Rules.SameArea({ kept = last, centre = s.centre, match = s.match }) then
+		return nil, nil
+	end
+	return s.now - last.at, (s.dist or 0) - (s.radius or 0) - (s.body or 0)
 end
 
 return Rules
