@@ -17,7 +17,7 @@ KiteRules.RANGE_MARGIN = 30
 -- The chase step (a step toward a hero running out of range) is off, except for CHASE_STEP_HEROES: in games 065 and 067 the target was in range at
 -- the next attack after 5 of 23 and 4 of 19 steps, against 2 of 6 and 4 of 12 without a step, so stepping did not
 -- help (#72 tracker item 8, decided in advance: "if it still does not beat no-step, drop the chase step"). The
--- outnumbered skip, stepping away from melee units and the kite steps stay. true turns it back on for every hero.
+-- outnumbered skip stays; the step away from melee units is AWAY_STEP_ON below. true turns it back on for every hero.
 KiteRules.CHASE_STEP_ON = false
 -- Heroes that take the chase step while CHASE_STEP_ON is off, by unit name (maintainer, 2026-12-03 after game 106:
 -- "yes please debug huskar chase-step, we might apply to other heroes too"). Add a hero here to try it on him.
@@ -29,6 +29,13 @@ KiteRules.CHASE_STEP_HEROES = { npc_dota_hero_huskar = true }
 function KiteRules.ChaseStepOn(unitName)
 	return KiteRules.CHASE_STEP_ON or KiteRules.CHASE_STEP_HEROES[unitName] == true
 end
+-- The step away from a melee hero, lane creep or neutral hitting the bot (kinds hero, lane and jungle; X.KiteStep in
+-- bots/lib/hero/special_units.lua) is off (maintainer, 2026-12-24, PR #347: the default "turn the non-chase kite steps
+-- off and keep the chase kite"). Over games 234-242 (the same code since 12-05), 30 of 88 such steps lost the next
+-- attack (late-attack) and 33 delayed it (late-due), for about 5% fewer hits taken (hit-after 0.83 per step against
+-- 0.88 without one); the fixes after games 105 to 111 did not bring it down. The chase step (CHASE_STEP_ON,
+-- CHASE_STEP_HEROES) is not touched. true turns the step away back on; the tests keep its code working.
+KiteRules.AWAY_STEP_ON = false
 
 -- The safe window between two attacks, in seconds since the last attack. GetLastAttackTime() is the moment the
 -- attack is released (game 104 lat-probe, #72: the value moved 1.02-1.12 wind-ups after the wind-up started, for 7

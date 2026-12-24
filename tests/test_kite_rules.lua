@@ -83,9 +83,14 @@ T.test("kite: last hit due keeps the attack", function()
 end)
 
 -- The per-think hook with stub units: a ranged bot farming a camp, a melee neutral hitting it, between attacks.
-local function kiteScene(attackerName, attackerTeam, heroName)
+-- awayOff: leave KiteRules.AWAY_STEP_ON as shipped (off).
+local function kiteScene(attackerName, attackerTeam, heroName, awayOff)
 	local bot = T.stub.reset({ hero = heroName or "npc_dota_hero_lina", time = 300 })
 	local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
+	-- The step away is off in the game (2026-12-24 decision); these tests keep its code working.
+	if not awayOff then
+		require(GetScriptDirectory() .. "/lib/systems/kite_rules").AWAY_STEP_ON = true
+	end
 	local here = bot:GetLocation()
 	local attacker = T.stub.newUnit({ name = attackerName, team = attackerTeam, loc = here + Vector(-100, 0, 0) })
 	local target = T.stub.newUnit({ name = attackerName, team = attackerTeam, loc = here + Vector(300, 0, 0) })
@@ -433,9 +438,9 @@ T.test("chase: next attack time and attack range between hulls", function()
 end)
 
 -- A ranged bot attacking an enemy hero that runs east.
--- heroName: the bot (default Lina); flagOff: leave KiteRules.CHASE_STEP_ON as shipped (off).
+-- heroName: the bot (default Lina); flagOff: leave KiteRules.CHASE_STEP_ON and AWAY_STEP_ON as shipped (off).
 local function chaseScene(heroName, flagOff)
-	local bot, SpecialUnits, _, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL, heroName)
+	local bot, SpecialUnits, _, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL, heroName, flagOff)
 	-- The chase step is off in the game for heroes not on KiteRules.CHASE_STEP_HEROES; these tests keep its code
 	-- working for every hero.
 	if not flagOff then
@@ -853,6 +858,8 @@ T.test("chase hook: with the switch off, Huskar steps and Lina does not", functi
 	T.eq(#moves, 0, "no move order")
 	local huskar, SpecialUnitsHuskar, _, huskarMoves = chaseScene("npc_dota_hero_huskar", true)
 	T.eq(huskar:GetUnitName(), "npc_dota_hero_huskar", "the stub bot is Huskar")
+	-- 2026-12-24 decision: the chase step stays with the step away off.
+	T.eq(require(GetScriptDirectory() .. "/lib/systems/kite_rules").AWAY_STEP_ON, false, "step away as shipped")
 	T.eq(SpecialUnitsHuskar.TryKiteInAttack(huskar), true, "Huskar: chase step")
 	T.eq(#huskarMoves, 1, "one move order")
 	T.ok(printedWith("range=600") ~= nil, "chase line with the range")
@@ -948,4 +955,55 @@ T.test("kite hook: a later step is cut to its window; none when under MIN_STEP (
 	local result = printedWith("result kind=jungle")
 	T.ok(result ~= nil and string.find(result, "fit:1", 1, true) ~= nil, "no-step=fit: " .. tostring(result))
 	T.ok(string.find(result or "", "base=0", 1, true) ~= nil, "not a baseline sample: " .. tostring(result))
+end)
+
+-- 2026-12-24 decision (PR #347): over games 234-242, 30 of 88 steps away from a melee unit lost the next attack and 33
+-- delayed it, for about 5% fewer hits taken (hit-after 0.83 against 0.88). The step away is off; the chase step stays.
+T.test("kite: the step away is off as shipped, Huskar's chase step stays (2026-12-24 decision)", function()
+	local R = rules()
+	T.eq(R.AWAY_STEP_ON, false, "no step away as shipped")
+	T.eq(R.ChaseStepOn("npc_dota_hero_huskar"), true, "Huskar still takes the chase step")
+end)
+
+T.test("kite hook: with the step away off, a melee neutral on the bot gets no step and one kite-off line", function()
+	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL, nil, true)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no step")
+	T.stub.time = T.stub.time + 1 / 30
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no step on the next think either")
+	T.eq(#moves, 0, "no move order")
+	T.eq(bot._kiteWindowAttack, nil, "no window-end attack planned")
+	local offLines, stepLines = 0, 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "kite-off", 1, true) then
+			offLines = offLines + 1
+		end
+		if string.find(line, "[SHy-KITE]", 1, true) and string.find(line, " from ", 1, true) then
+			stepLines = stepLines + 1
+		end
+	end
+	T.eq(offLines, 1, "one kite-off line for both thinks")
+	T.eq(stepLines, 0, "no step line")
+	T.ok(printedWith("kite-off kind=jungle attacker=neutral_kobold") ~= nil, "names the kind and the attacker")
+	-- A minute later: no result line for the jungle kind (no step and no baseline sample).
+	T.stub.time = T.stub.time + 61
+	SpecialUnits.KiteResultTick(bot)
+	T.eq(printedWith("result kind=jungle"), nil, "no jungle result line")
+end)
+
+T.test("attack mode: X.TryKite gives no step from a melee hero on the bot with the step away off", function()
+	local bot, SpecialUnits, _, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL, nil, true)
+	-- A real enemy hero of the stub game (a made-up one has no player and reads as an illusion), melee and on us.
+	local melee = T.stub.teams[TEAM_DIRE][2]
+	melee.GetAttackRange = function()
+		return 150
+	end
+	melee.GetAttackTarget = function()
+		return bot
+	end
+	T.eq(SpecialUnits.TryKite(bot, melee), false, "no step")
+	T.eq(#moves, 0, "no move order")
+	T.ok(printedWith("kite-off kind=hero") ~= nil, "kite-off line for the hero kind")
 end)

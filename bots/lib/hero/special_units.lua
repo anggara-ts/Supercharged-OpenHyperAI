@@ -1134,6 +1134,8 @@ end
 -- attacks are too fast), and the step keeps the bot's attack target in range. No step while a last hit is due
 -- before the step and the next attack are over. The override attack mode calls X.TryKite from its Think; every
 -- other mode goes through X.TryKiteInAttack, the per-think hook in ability_item_usage_generic.lua.
+-- The step away (kinds hero, lane, jungle) is off since 2026-12-24 (KiteRules.AWAY_STEP_ON): both callers reach
+-- X.KiteStep, which gives no step and prints [SHy-KITE] kite-off. The chase step (kind chase) is unchanged.
 local KiteRules = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
 local KITE_KINDS = { "hero", "lane", "jungle", "chase" }
 -- Result of the kiting: does it help? One sample per attack cycle and kind: after a step ("steps"), or when the
@@ -1426,8 +1428,39 @@ local function OverlayOwns(unit, kind)
 	end
 	return true
 end
+-- The step away is off (KiteRules.AWAY_STEP_ON, maintainer 2026-12-24): every caller (the per-think hook's X.TryKite
+-- and X.KiteStep, the override attack mode's X.TryKite) ends here with no step, so the mode's attack order stands.
+-- [SHy-KITE] t= <hero> kite-off kind= attacker= mode= cycles= at most every 20s per bot (cycles: attack cycles with a
+-- melee unit on the bot since the last line), so a game shows the situation came up and no step was given.
+local function AwayStepOff(unit, attacker, kind)
+	local lastAttack = unit:GetLastAttackTime()
+	if unit._kiteOffCycle ~= lastAttack then
+		unit._kiteOffCycle = lastAttack
+		unit._kiteOffCycles = (unit._kiteOffCycles or 0) + 1
+	end
+	if DotaTime() >= (unit._kiteOffLogAt or -99) + 20 then
+		unit._kiteOffLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-KITE] t=%.0f %s kite-off kind=%s attacker=%s mode=%d cycles=%d",
+				DotaTime(),
+				ShortName(unit),
+				kind,
+				ShortName(attacker),
+				unit:GetActiveMode(),
+				unit._kiteOffCycles
+			)
+		)
+		unit._kiteOffCycles = 0
+	end
+end
 -- One kite step from attacker while target stays in range. Returns true when it issued the step.
 function X.KiteStep(unit, attacker, target, kind)
+	if not KiteRules.AWAY_STEP_ON then
+		AwayStepOff(unit, attacker, kind)
+		return false
+	end
 	if OverlayOwns(unit, kind) then
 		return false
 	end
