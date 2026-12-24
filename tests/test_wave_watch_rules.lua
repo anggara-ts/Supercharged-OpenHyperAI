@@ -947,9 +947,11 @@ T.test(
 		T.eq(ok, false, "the TP is still refused")
 		T.eq(why, "fog")
 		T.eq(R.TpFogPass({ missing = 4, missingNear = 4, riverSide = true, danger = 1, strength = 1 }), false)
-		-- Not only the 40s rule: 14,222 from Windrunner's spot is a walk of 350 x (unseen + 8) from ~32.6s unseen.
-		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 31, speed = 300 } }, points), 0, "31s: too far to walk")
-		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 33, speed = 300 } }, points), 1, "33s: could have walked")
+		-- Below FOG_ANYWHERE (20s) the walk decides: Windrunner's spot is 14,222 from the tower, and 350 x (19 + 8) =
+		-- 9450 does not reach it. From 20s she counts anywhere (maintainer: "the hero could have changed lane").
+		T.eq(R.FOG_ANYWHERE, 20)
+		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 19, speed = 300 } }, points), 0, "19s: too far to walk")
+		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 20, speed = 300 } }, points), 1, "20s: anywhere")
 		T.eq(R.MissingNear({ { x = -6524, y = 2292, unseen = 40, speed = 300 } }, {}), 1, "40s: anywhere")
 	end
 )
@@ -1035,7 +1037,7 @@ T.test("WaveWatch.TpStillSafe: missing enemies far away let the TP go, with tp-f
 	local stubSeen = GetHeroLastSeenInfo
 	GetHeroLastSeenInfo = function(pid)
 		local info = stubSeen(pid)
-		info[1].time_since_seen = 20
+		info[1].time_since_seen = 15 -- missing (10s+), below FOG_ANYWHERE (20s): the walk decides
 		return info
 	end
 	local ok, err = pcall(function()

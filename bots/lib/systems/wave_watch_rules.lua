@@ -183,7 +183,11 @@ Rules.FOG_UNSEEN = 10 -- unseen this long: missing (danger_map_rules.lua MISSING
 Rules.FOG_SPEED = 350
 Rules.FOG_CHANNEL = 3 -- TP scroll channel: items.txt item_tpscroll "AbilityChannelTime" "3.0" (2026-12-11 game files)
 Rules.FOG_MARGIN = 5 -- seconds after the landing: the walk to the wave and the fight's start (a choice)
-Rules.FOG_ANYWHERE = 40 -- seconds unseen (a choice); a never-seen enemy reads at its fountain, unseen since the horn
+-- Seconds unseen after which a missing enemy counts wherever it was seen. Maintainer (2026-12-24, after game 244):
+-- "40s is too long, the hero could have changed lane". The walk reach does not cover a TP to another lane, so the
+-- last-seen spot is trusted for 10-20 s only (20 is a choice). A never-seen enemy reads at its fountain, unseen since
+-- the horn.
+Rules.FOG_ANYWHERE = 20
 
 -- How many missing enemies could reach one of `points` ({ x =, y = }: the TP spot, the wave). enemies: DangerMap's
 -- snapshot entries { x =, y =, unseen =, speed = } (DangerMap.Enemies).
