@@ -53,6 +53,11 @@ T.test("area open rules: solo heroes are not in the table", function()
 	T.eq(R.Spell("npc_dota_hero_bloodseeker"), nil, "Bloodseeker keeps the plain count")
 	T.eq(R.Spell("npc_dota_hero_magnataur").generic, false, "Magnus opens only from his own Blink + RP combos")
 	T.eq(R.Spell("npc_dota_hero_sand_king").generic, false, "Sand King's Epicenter goes before the Blink: not generic")
+	T.eq(
+		R.Spell("npc_dota_hero_warlock").generic,
+		false,
+		"Warlock casts Rain of Chaos from range: no Blink into the pack"
+	)
 	T.eq(R.Spell("npc_dota_hero_earthshaker").generic, true, "Earthshaker slams on landing")
 end)
 
@@ -143,4 +148,20 @@ T.test("area open: the team board's openers only when the board is in the build"
 		T.eq(state, "off", "no board in this build: nothing posted")
 		T.eq(AreaOpen.PostBoard("enigma_black_hole"), "off", "the missing board is remembered")
 	end
+end)
+
+T.test("area open: a board listing lasts the cast window, the board's own openers stay", function()
+	T.stub.reset({ hero = "npc_dota_hero_earthshaker" })
+	local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
+	local openers = { puck_dream_coil = true }
+	AreaOpen.board, AreaOpen.boardWindow, AreaOpen.boardUntil = openers, 4, {}
+	T.eq(AreaOpen.PostBoard("earthshaker_echo_slam", 100), "on", "listed")
+	T.ok(openers.earthshaker_echo_slam == true, "Echo Slam is a board opener during the window")
+	AreaOpen.ExpireBoard(103.5)
+	T.ok(openers.earthshaker_echo_slam == true, "still listed inside the window")
+	AreaOpen.ExpireBoard(104.5)
+	T.eq(openers.earthshaker_echo_slam, nil, "the listing ends after the window")
+	T.eq(AreaOpen.PostBoard("puck_dream_coil", 100), "on", "a spell the board lists itself")
+	AreaOpen.ExpireBoard(200)
+	T.ok(openers.puck_dream_coil == true, "the board's own opener is left as it is")
 end)

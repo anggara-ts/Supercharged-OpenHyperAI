@@ -25,6 +25,8 @@ AreaOpenRules.FOLLOW_SECONDS = 2
 --   Magnus: his file casts Reverse Polarity only in a team fight (2+ allies in attack mode), so a generic Blink would
 --     land him alone; his own Blink + RP combos take the exception instead.
 --   Sand King: Epicenter has a 2 s cast point and goes before the Blink; his file has no Blink combo (not wired).
+--   Warlock: Rain of Chaos has a 900 cast range and his file already casts it into 3+ heroes with no ally check; a
+--     Blink onto the target would only put a backliner inside the pack (listed for the shared table, not wired).
 -- PR #518's SpreadRules.AREA (the hold-back against these spells, not on main yet) lists the same spells: the two
 -- can share one table once both are merged.
 AreaOpenRules.SPELLS = {
@@ -36,7 +38,7 @@ AreaOpenRules.SPELLS = {
 	npc_dota_hero_sand_king = { ability = "sandking_epicenter", radius = "epicenter_radius_base", generic = false },
 	npc_dota_hero_dark_seer = { ability = "dark_seer_vacuum", radius = "radius", generic = true },
 	npc_dota_hero_treant = { ability = "treant_overgrowth", radius = "radius", generic = true },
-	npc_dota_hero_warlock = { ability = "warlock_rain_of_chaos", radius = "aoe", generic = true },
+	npc_dota_hero_warlock = { ability = "warlock_rain_of_chaos", radius = "aoe", generic = false },
 }
 
 -- The area spell entry of a hero (unit name), or nil.

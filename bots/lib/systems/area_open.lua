@@ -54,25 +54,53 @@ function AreaOpen.Followers(bot, loc)
 end
 
 -- PR #514's team board (bots/lib/systems/team_board.lua; not on main when this was written, so it is optional in
--- tests/test_requires.lua). When it is in the build, the opener's spell joins its TeamBoardRules.OPENERS: the defend
--- engage call's opener-cast read (an ally at the defended spot cast a listed opener in the last few seconds) then
--- posts the go, and the followers there commit with role=follower. That read runs only at a defended tower. Without
--- the board nothing else changes: the followers use the normal fight logic. Returns "on" or "off" for the line.
+-- tests/test_requires.lua). When it is in the build, the opener's spell joins its TeamBoardRules.OPENERS for the
+-- board's cast window (OPENER_CAST_WINDOW, + BOARD_MARGIN): the defend engage call's opener-cast read (an ally at the
+-- defended spot cast a listed opener in the last few seconds) then posts the go, and the followers there commit with
+-- role=follower. That read runs only at a defended tower. The listing ends after the window (ExpireBoard, at the next
+-- Try or BlinkOpen of any bot), so the board's readiness read, which names a listed castable spell as the defend
+-- call's opener first, does not start preferring these heroes; while listed the spell is on cooldown, so that read
+-- skips it (a listing nobody expires before the spell is ready again lasts until the next read). A spell the board
+-- lists itself is left as it is. Without the board nothing else changes: the followers use the normal fight
+-- logic. Returns "on" or "off" for the line.
 AreaOpen.board = nil
-function AreaOpen.PostBoard(spell)
+AreaOpen.boardUntil = {}
+AreaOpen.BOARD_MARGIN = 1
+function AreaOpen.BoardOpeners()
 	if AreaOpen.board == nil then
 		local ok, TeamBoard = pcall(require, GetScriptDirectory() .. "/lib/systems/team_board")
 		local boardRules = ok and type(TeamBoard) == "table" and TeamBoard.Rules or nil
 		if type(boardRules) == "table" and type(boardRules.OPENERS) == "table" then
 			AreaOpen.board = boardRules.OPENERS
+			AreaOpen.boardWindow = (tonumber(boardRules.OPENER_CAST_WINDOW) or 3) + AreaOpen.BOARD_MARGIN
 		else
 			AreaOpen.board = false
 		end
 	end
-	if AreaOpen.board == false then
+	return AreaOpen.board
+end
+-- Ends the board listings whose window has passed.
+function AreaOpen.ExpireBoard(now)
+	if next(AreaOpen.boardUntil) == nil or not AreaOpen.board then
+		return
+	end
+	for spell, untilAt in pairs(AreaOpen.boardUntil) do
+		if now > untilAt then
+			AreaOpen.board[spell] = nil
+			AreaOpen.boardUntil[spell] = nil
+		end
+	end
+end
+function AreaOpen.PostBoard(spell, now)
+	local openers = AreaOpen.BoardOpeners()
+	if not openers then
 		return "off"
 	end
-	AreaOpen.board[spell] = true
+	if openers[spell] and AreaOpen.boardUntil[spell] == nil then
+		return "on"
+	end
+	openers[spell] = true
+	AreaOpen.boardUntil[spell] = (now or DotaTime()) + AreaOpen.boardWindow
 	return "on"
 end
 
@@ -132,6 +160,7 @@ end
 -- Rules.SPELLS get false at once; a spell on cooldown, a missing Blink or a retreat give false with no line.
 function AreaOpen.Try(bot, via, reach, opts)
 	opts = opts or {}
+	AreaOpen.ExpireBoard(DotaTime())
 	local entry = Rules.Spell(bot:GetUnitName())
 	if entry == nil then
 		return false
@@ -204,7 +233,7 @@ function AreaOpen.Try(bot, via, reach, opts)
 		end
 		return false, loc, info
 	end
-	info.board = AreaOpen.PostBoard(entry.ability)
+	info.board = AreaOpen.PostBoard(entry.ability, DotaTime())
 	AreaOpen.LogOpen(bot, via, info)
 	return true, loc, info
 end
@@ -214,6 +243,7 @@ end
 -- marked generic may still Blink there, onto the spot the plain initiate uses, when Try allows it; a hero file's veto
 -- (bot._blinkInitiateGate) holds it too. Returns a desire and the landing point.
 function AreaOpen.BlinkOpen(bot, castRange, target)
+	AreaOpen.ExpireBoard(DotaTime())
 	local entry = Rules.Spell(bot:GetUnitName())
 	if entry == nil or not entry.generic or not Fu.IsValidHero(target) then
 		return BOT_ACTION_DESIRE_NONE, nil
