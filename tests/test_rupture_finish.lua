@@ -33,6 +33,9 @@ T.test("rupture finish: the read on the handles", function()
 		IsAlive = function()
 			return true
 		end,
+		IsIllusion = function()
+			return state.illusion == true
+		end,
 		GetHealth = function()
 			return state.hp
 		end,
@@ -68,6 +71,11 @@ T.test("rupture finish: the read on the handles", function()
 	state.modifiers.modifier_dazzle_shallow_grave = nil
 	state.invulnerable = true
 	T.eq(R.RuptureFinishRead(bot, target), nil, "invulnerable")
+	state.invulnerable = false
+	state.illusion = true
+	T.eq(R.RuptureFinishRead(bot, target), nil, "an illusion")
+	state.illusion = false
+	T.eq(R.RuptureFinishRead(bot, target), 2, "the real hero again")
 	T.eq(R.RuptureFinishRead(bot, {}), nil, "a failed read gives no finish")
 	T.eq(R.RuptureFinishRead(bot, nil), nil, "no target")
 end)
@@ -111,12 +119,21 @@ T.test("rupture finish: wired into the duel read and the outnumbered leave", fun
 		"the fog block skips it"
 	)
 	T.ok(string.find(duel, "finish-keep why=rupture src=duel", 1, true) ~= nil, "the duel log line")
+	T.ok(
+		string.find(duel, 'if DuelRules.FOG_LEAVES[plainWhy] or plainWhy == "fog-even" then', 1, true) ~= nil,
+		"the duel line prints only when the fog count would have decided"
+	)
+	T.ok(string.find(duel, "finish-keep why=rupture src=gap", 1, true) ~= nil, "a held fog leave ends on a gap frame")
 	local retreat = T.read("bots/mode_retreat_generic.lua")
 	T.ok(
-		string.find(retreat, 'if not targetKill and src == "hard-retreat" and dist <= reach then', 1, true) ~= nil,
+		string.find(retreat, 'if not targetKill and src == "hard-retreat" and dist <= reach', 1, true) ~= nil,
 		"the outnumbered leave only, not creep-low"
 	)
 	T.ok(string.find(retreat, ".RuptureFinishRead(bot, botTarget)", 1, true) ~= nil, "FinishKillExempt reads it")
 	T.ok(string.find(retreat, "local hitTime = (bot:GetSecondsPerAttack() or 1.7) * hits", 1, true) ~= nil, "two hits")
-	T.ok(string.find(retreat, "finish-keep why=rupture src=%s", 1, true) ~= nil, "the retreat log line")
+	T.ok(string.find(retreat, "finish-keep why=rupture src=hard-retreat off=%s", 1, true) ~= nil, "the retreat line")
+	T.ok(
+		string.find(retreat, "and (outnumbered or bot._outnumberedLeaveUntil ~= nil)", 1, true) ~= nil,
+		"the retreat line prints only when a leave or its hold was turned off"
+	)
 end)

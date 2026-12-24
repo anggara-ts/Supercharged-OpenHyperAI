@@ -418,6 +418,10 @@ end
 -- (creep-low-skip why=finish) because Fu.ShouldFinishCommittedKill is true for any enemy within ~1200 one hit
 -- kills, with no look at the bot's own HP, and he died the same second. src names the caller in the log.
 local function FinishKillExempt(src)
+	-- The rupture finish's numbers for HardRetreatDesire's finish-keep line (nil: not this call's answer).
+	if src == "hard-retreat" then
+		bot._ruptureFinish = nil
+	end
 	if not Fu.IsValidHero(botTarget) then
 		return false
 	end
@@ -430,7 +434,7 @@ local function FinishKillExempt(src)
 	-- Rupture that dies to two of its hits (DuelRules.RuptureFinishRead; moving costs the target HP, so the chase is
 	-- short). Not for creep-low: creep damage is not in the lives-until-the-hit check below.
 	local hits, rupture = 1, false
-	if not targetKill and src == "hard-retreat" and dist <= reach then
+	if not targetKill and src == "hard-retreat" and dist <= reach and not Fu.IsSuspiciousIllusion(botTarget) then
 		local ruptureHits = require(GetScriptDirectory() .. "/lib/systems/duel_rules").RuptureFinishRead(bot, botTarget)
 		if ruptureHits ~= nil then
 			targetKill, hits, rupture = true, ruptureHits, true
@@ -501,28 +505,9 @@ local function FinishKillExempt(src)
 		end
 		return false
 	end
-	-- [SHy-RETREAT] t= <hero> finish-keep why=rupture src=hard-retreat hits= target= targetHp= dist= hitTime= hitting=
-	-- incoming= hp=: the rupture finish counts as a free kill, so the outnumbered leave and its hold give way (every 3 s
-	-- per bot).
-	if rupture and now >= (bot._ruptureKeepLogAt or -999) then
-		bot._ruptureKeepLogAt = now + 3
-		pcall(
-			print,
-			string.format(
-				"[SHy-RETREAT] t=%.0f %s finish-keep why=rupture src=%s hits=%d target=%s targetHp=%.2f dist=%d hitTime=%.1f hitting=%d incoming=%d hp=%.2f",
-				now,
-				HeroName(),
-				src,
-				hits,
-				(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
-				botTarget:GetHealth() / math.max(1, botTarget:GetMaxHealth()),
-				math.floor(dist),
-				hitTime,
-				hitting,
-				math.floor(incoming),
-				hpRatio
-			)
-		)
+	-- The rupture finish counts as a free kill; HardRetreatDesire logs it when it turned a leave off.
+	if rupture then
+		bot._ruptureFinish = { hits = hits, dist = dist, hitTime = hitTime, hitting = hitting, incoming = incoming }
 	end
 	return true
 end
@@ -569,6 +554,38 @@ local function HardRetreatDesire(lastStand)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
 		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, #lastSeen, hpRatio, hit, stronger)
+	-- 2026-12-24 decision (#330 question 2): the rupture finish (FinishKillExempt) turned off an outnumbered leave or its
+	-- hold. [SHy-RETREAT] t= <hero> finish-keep why=rupture src=hard-retreat off=leave|hold hits= target= targetHp=
+	-- dist= hitTime= hitting= incoming= allies= visible= pressure= hp=, every 3 s per bot.
+	if
+		freeKill
+		and bot._ruptureFinish ~= nil
+		and (outnumbered or bot._outnumberedLeaveUntil ~= nil)
+		and now >= (bot._ruptureKeepLogAt or -999)
+	then
+		bot._ruptureKeepLogAt = now + 3
+		local finish = bot._ruptureFinish
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s finish-keep why=rupture src=hard-retreat off=%s hits=%d target=%s targetHp=%.2f dist=%d hitTime=%.1f hitting=%d incoming=%d allies=%d visible=%d pressure=%d hp=%.2f",
+				now,
+				HeroName(),
+				bot._outnumberedLeaveUntil ~= nil and "hold" or "leave",
+				finish.hits,
+				(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
+				botTarget:GetHealth() / math.max(1, botTarget:GetMaxHealth()),
+				math.floor(finish.dist),
+				finish.hitTime,
+				finish.hitting,
+				math.floor(finish.incoming),
+				alliesNearby,
+				enemiesNearby,
+				pressure,
+				hpRatio
+			)
+		)
+	end
 	-- A healthy break-off over attack (RetreatRules.OutnumberedLeave, below) keeps going for its 3s while the enemy
 	-- still outnumbers the bot, seen or last seen, unless a kill turns up: the healthy rule needs a hit in the last
 	-- 2s and two more enemies seen, and both lapse as soon as the bot walks off, which gave attack the fight back.
