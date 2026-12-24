@@ -875,8 +875,8 @@ T.test("roshan drop: no drop or fetch next to a live Roshan; after the kill the 
 end)
 
 T.test("roshan drop: with a Cheese and a Shard at the pit the freed slot goes to the item it was made for", function()
-	-- Live game 2026-12-24, t=3281: a Cheese and a Refresher Shard at the pit. A Shard lying nearer took the slot made
-	-- for the Cheese, and the claim went round again.
+	-- Live game 2026-12-24, t=3281: a Cheese and a Refresher Shard lay at the pit together. Found by reading the code,
+	-- not in the log: the nearer Shard would take the slot made for the Cheese, and the Cheese claim would start over.
 	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
 	world.putOnGround("item_cheese", 250)
 	Stub.time = 4000
