@@ -29,8 +29,9 @@ T.test("defend outnumbered: the count is the forecast's (last seen within 2500 i
 		{ x = -6300, y = 800, unseen = 11 }, -- seen 11s ago
 		{ x = -6300, y = 1400, unseen = 0 }, -- 2671 out
 		{ x = -6300, y = 800, unseen = 10 }, -- 10s: still counted
+		{ x = -6400, y = 900, unseen = 1 }, -- seen a second ago
 	}
-	T.eq(R.Count(stale, TOP_T2.x, TOP_T2.y, R.FOG_RADIUS, R.FOG_SEEN), 1, "older than 10s or past 2500: left out")
+	T.eq(R.Count(stale, TOP_T2.x, TOP_T2.y, R.FOG_RADIUS, R.FOG_SEEN), 2, "older than 10s or past 2500: left out")
 	T.eq(R.Count(stale, TOP_T2.x, TOP_T2.y, R.FOG_RADIUS, 2), 1, "seen= counts only the recent ones")
 	T.eq(R.Count(nil, 0, 0, R.FOG_RADIUS, R.FOG_SEEN), 0, "no snapshot")
 end)
