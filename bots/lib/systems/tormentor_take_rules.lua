@@ -185,16 +185,88 @@ end
 -- (Windrunner's travel TP at t=2922 and Earthshaker's TP scroll at t=2923, call age 0-1s; Death Prophet, Earthshaker
 -- and Shadow Demon at t=3604-3606, call age 3-5s), all inside the first ACK_SECONDS, when every ally still counts as
 -- coming.
+-- An answer is not a commitment (#495, game 244): Dire's call at t=2566 had all five in our mode from its first second,
+-- so Keeper of the Light's TP at t=2571 (call age 5) passed the answer check; at t=2574 Windrunner, Death Prophet and
+-- Shadow Demon went to a base defence (`base-assign lane=top`), and the call was given up `why=declined` at t=2576.
+-- In the answer time every free ally enters our mode with the call, so only the time after it shows who stays: the TP
+-- also waits until MIN_ALLIES allies (the bot included) have answered without a break for COMMIT_SECONDS after the
+-- answer time, so the first TP comes 10s into the call (t=2576 there: the three had left at t=2574, no TP).
 -- callAge: seconds since the call's acks started (nil: not started); answered: allies at the spot or in our mode, the
--- bot included. Returns nil (TP allowed), "waiting-answers" or "few-allies" (fewer than MIN_ALLIES answered).
-function TormentorRules.TpHoldWhy(callAge, answered)
+-- bot included; committed: those of them committed (TormentorRules.IsCommitted). Returns nil (TP allowed),
+-- "waiting-answers", "few-allies" (fewer than MIN_ALLIES answered) or "commit" (fewer than MIN_ALLIES committed).
+function TormentorRules.TpHoldWhy(callAge, answered, committed)
 	if callAge == nil or callAge < GatherRules.ACK_SECONDS then
 		return "waiting-answers"
 	end
 	if (answered or 0) < GatherRules.MIN_ALLIES then
 		return "few-allies"
 	end
+	if (committed or 0) < GatherRules.MIN_ALLIES then
+		return "commit"
+	end
 	return nil
+end
+-- The answer streak of one ally: since (when it started) and seenAt (its last answered read). A gap of up to
+-- COMMIT_GAP keeps the streak, because the mode flips on single frames (TormentorRules.SHORT_HOLD in
+-- tormentor_rules.lua has the same reason); a longer gap ends it. COMMIT_SECONDS and COMMIT_GAP are choices, not game
+-- data. Returns the new since, seenAt (nil, nil: no streak).
+TormentorRules.COMMIT_SECONDS = 5
+TormentorRules.COMMIT_GAP = 1
+-- The TP hold's and the cancel's need (the gather's MIN_ALLIES), for the logs of bots/lib/systems/tormentor_tp.lua.
+TormentorRules.TP_NEED = GatherRules.MIN_ALLIES
+function TormentorRules.AnswerStreak(since, seenAt, answered, now)
+	local kept = since ~= nil and seenAt ~= nil and now >= seenAt and now - seenAt <= TormentorRules.COMMIT_GAP
+	if answered then
+		if kept then
+			return since, now
+		end
+		return now, now
+	end
+	if kept then
+		return since, seenAt
+	end
+	return nil, nil
+end
+-- Is an ally committed: its streak (TormentorRules.AnswerStreak) still holds and has run COMMIT_SECONDS after the
+-- answer time (callAt + ACK_SECONDS)? callAt: the acks' start (nil: no call).
+function TormentorRules.IsCommitted(since, seenAt, callAt, now)
+	if since == nil or seenAt == nil or callAt == nil then
+		return false
+	end
+	if now < seenAt or now - seenAt > TormentorRules.COMMIT_GAP then
+		return false
+	end
+	return now - math.max(since, callAt + GatherRules.ACK_SECONDS) >= TormentorRules.COMMIT_SECONDS
+end
+-- A TP channel to the Tormentor that the call no longer needs is cancelled (#495, game 244). The TP scroll channels 3s
+-- (items.txt `item_tpscroll` AbilityChannelTime 3.0). callOn: the bot's call is still on; answered: allies on the call
+-- now, the bot included (nil: no fresh read); defend: the bot's own mode is a defend, or our side needs us
+-- (Fu.OurLaneThreatened, the read that already stops a Tormentor TP from starting). Returns "call-off", "defend",
+-- "few-allies" or nil.
+function TormentorRules.TpCancelWhy(callOn, answered, defend)
+	if not callOn then
+		return "call-off"
+	end
+	if defend then
+		return "defend"
+	end
+	if answered ~= nil and answered < GatherRules.MIN_ALLIES then
+		return "few-allies"
+	end
+	return nil
+end
+-- A defend or few-allies read must hold CANCEL_HOLD seconds (the mode flips on single frames); an ended call cancels at
+-- once. why: TormentorRules.TpCancelWhy's answer; since: when the reads started. Returns cancel, the new since. A
+-- choice, not game data.
+TormentorRules.CANCEL_HOLD = 0.6
+function TormentorRules.TpCancelHeld(why, since, now)
+	if why == nil then
+		return false, nil
+	end
+	if since == nil or since > now then
+		since = now
+	end
+	return why == "call-off" or now - since >= TormentorRules.CANCEL_HOLD, since
 end
 
 -- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running

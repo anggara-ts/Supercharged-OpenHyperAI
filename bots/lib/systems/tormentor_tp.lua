@@ -1,0 +1,148 @@
+-- Tormentor TPs (#495, game 244): the shared read of the TP hold, the stamp of a TP cast to the Tormentor, and the watch
+-- that cancels that TP's channel when the call no longer needs it. The rules are in tormentor_take_rules.lua
+-- (TpHoldWhy, TpCancelWhy, TpCancelHeld; tests/test_tormentor_take_rules.lua); this file reads the game.
+--
+-- Game 244, t=2566-2576: Dire's late call had all five in our mode, Keeper of the Light TP'd at t=2571 (call age 5),
+-- three allies went to a base defence at t=2574, and the call was given up `why=declined` at t=2576; Keeper walked back
+-- to the top rim until t=2590. Game 243 had 4 such TPs.
+--
+-- Two paths TP to the Tormentor: the TP-scroll rule (ability_item_usage_generic.lua, castReason "tormentor") and the
+-- mode's own travel (mode_assemble_with_humans_generic.lua X.TravelGo, ObjectiveTravel.Go). Both read the mode's ack
+-- read (M.AckRead) for the hold and stamp the cast (M.Stamp); M.Tick runs every ItemUsageThink, before its gates (the
+-- item rules are off while the bot channels, and the mode's Think stops once the call ends).
+--
+-- Logs:
+--   [SHy-TORMENTOR] t= <hero> tp-cancel why=call-off|defend|few-allies answered= need= mode= threat= age= left=
+--   [SHy-TORMENTOR] t= <hero> tp-cancel-result stopped=yes|no after=   0.5 s after the cancel
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+
+local M = {}
+
+-- The channel must show within START_WAIT of the stamp, or the watch ends (the cast did not go). The watch also ends
+-- WATCH_MAX after the stamp: the TP scroll's 3s channel (items.txt `item_tpscroll` AbilityChannelTime 3.0) and slack.
+-- READ_FRESH: the mode's ack read counts this long (it is read every frame while the call goes on). Choices.
+M.START_WAIT = 1
+M.WATCH_MAX = 5
+M.CHECK_EVERY = 0.2
+M.READ_FRESH = 1
+
+local function HeroName(unit)
+	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+-- The mode's ack read (X.ReadAcks): answered and committed allies, the bot included. nil, nil when the mode has not
+-- read the acks in the last READ_FRESH seconds or a hold restarted them (X.RestartAcks clears the call's start).
+function M.AckRead(bot, now)
+	local at = bot._tormentorAckAt
+	if at == nil or bot._tormentorCallAt == nil or now < at or now - at > M.READ_FRESH then
+		return nil, nil
+	end
+	return bot._tormentorAnswered, bot._tormentorCommitted
+end
+
+-- The tp-hold line's throttle: each reason at most once per 10s per bot, so why=commit prints although
+-- why=waiting-answers printed a few seconds before it. Shared by both TP paths.
+function M.HoldLogDue(bot, why, now)
+	local stamps = bot._tormentorTpHoldLog
+	if stamps == nil then
+		stamps = {}
+		bot._tormentorTpHoldLog = stamps
+	end
+	if now < (stamps[why] or -999) then
+		return false
+	end
+	stamps[why] = now + 10
+	return true
+end
+
+local function Clear(bot)
+	bot._tormentorTpAt, bot._tormentorTpSeen, bot._tormentorTpWhySince = nil, nil, nil
+	bot._tormentorTpCheckAt, bot._tormentorTpCancelAt = nil, nil
+end
+
+-- A TP to the Tormentor was cast (only while the bot's call is on).
+function M.Stamp(bot)
+	Clear(bot)
+	bot._tormentorTpAt = DotaTime()
+end
+
+-- Every think: while the stamped TP channels, read every CHECK_EVERY seconds whether the call still needs it
+-- (Rules.TpCancelWhy, held Rules.TpCancelHeld). A cancel clears the bot's actions, then moves it 300 toward our
+-- fountain: a move order alone did not end a bot's TP (#328's team-fight cancel, 6 of 6 `tp-cancel-result
+-- stopped=no`), the clear and the move did (#328's retreat cancel, 44 of 44 `stopped=yes` in games 242-244). A
+-- cancelled TP still spends the scroll and its cooldown (game 243: Primal Beast cancelled at t=495, bought a new scroll
+-- in that second, and his next TP came at t=574, 80s after the cast), so the cancel saves the walk back from the
+-- Tormentor and keeps the bot where the defence is.
+function M.Tick(bot)
+	local stampAt = bot._tormentorTpAt
+	if stampAt == nil then
+		return
+	end
+	local now = DotaTime()
+	if bot._tormentorTpCancelAt ~= nil then
+		if now - bot._tormentorTpCancelAt >= 0.5 or now < bot._tormentorTpCancelAt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s tp-cancel-result stopped=%s after=%.1f",
+					now,
+					HeroName(bot),
+					bot:HasModifier("modifier_teleporting") and "no" or "yes",
+					now - bot._tormentorTpCancelAt
+				)
+			)
+			Clear(bot)
+		end
+		return
+	end
+	if now < stampAt or now - stampAt > M.WATCH_MAX or not bot:IsAlive() then
+		Clear(bot)
+		return
+	end
+	if not bot:HasModifier("modifier_teleporting") then
+		-- Not started yet, or the channel ended (landed or broken).
+		if bot._tormentorTpSeen or now - stampAt > M.START_WAIT then
+			Clear(bot)
+		end
+		return
+	end
+	bot._tormentorTpSeen = true
+	if now < (bot._tormentorTpCheckAt or -999) then
+		return
+	end
+	bot._tormentorTpCheckAt = now + M.CHECK_EVERY
+	local answered = M.AckRead(bot, now)
+	local mode = bot:GetActiveMode()
+	local threat = Fu.OurLaneThreatened()
+	local defend = Rules.DEFEND_MODES[mode] == true or threat ~= nil
+	local why = Rules.TpCancelWhy(bot.tormentor_state == true, answered, defend)
+	local cancel
+	cancel, bot._tormentorTpWhySince = Rules.TpCancelHeld(why, bot._tormentorTpWhySince, now)
+	if not cancel then
+		return
+	end
+	local left = Fu.GetModifierTime(bot, "modifier_teleporting") or 0
+	local here = bot:GetLocation()
+	local home = Fu.GetTeamFountain()
+	bot:Action_ClearActions(true)
+	bot:Action_MoveToLocation(here + (home - here):Normalized() * 300)
+	bot._tormentorTpCancelAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s tp-cancel why=%s answered=%s need=%d mode=%s threat=%s age=%.1f left=%.1f",
+			now,
+			HeroName(bot),
+			why,
+			tostring(answered or "-"),
+			Rules.TP_NEED,
+			mode == Rules.MODE and "tormentor" or Rules.MODE_LABEL[mode] or tostring(mode),
+			tostring(threat or "-"),
+			now - stampAt,
+			left
+		)
+	)
+end
+
+return M

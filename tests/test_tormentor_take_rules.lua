@@ -484,9 +484,132 @@ T.test("tormentor rules: no TP before 3 allies answered (game 243)", function()
 	T.eq(R.TpHoldWhy(1, 4), "waiting-answers", "t=2923: Earthshaker's TP at call age 1")
 	T.eq(R.TpHoldWhy(3, 5), "waiting-answers", "t=3604: Death Prophet's TP at call age 3")
 	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS - 0.1, 5), "waiting-answers", "just before ACK_SECONDS")
-	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 3), nil, "after ACK_SECONDS with 3 answered")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 3, 3), nil, "after ACK_SECONDS with 3 answered and committed")
 	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 2), "few-allies", "two answered: the old coming < 2")
 	T.eq(R.TpHoldWhy(6, 1), "few-allies", "t=2927: here=0/1, the rest declined")
+end)
+
+-- Game 244 (Dire, t=2566-2576): the call at t=2566 had all five in our mode at once; Keeper of the Light TP'd at
+-- t=2571 (call age 5); Windrunner, Death Prophet and Shadow Demon went to a base defence at t=2574; the call was given
+-- up why=declined at t=2576. Replays the five allies' answers frame by frame (1/30 s) and returns the hold of each
+-- frame. leaveAt: slot -> the time that ally stops answering (nil: it stays); gaps: slot -> { from, to } of a break.
+local function replayCommit(R, callAt, toTime, leaveAt, gaps)
+	local since, seen = {}, {}
+	local holds = {}
+	-- k / 30 is exact on whole seconds, so the replay lands on t=2576 and t=2585 exactly.
+	local k = 0
+	local now = callAt
+	while now <= toTime + 1e-9 do
+		local answered, committed = 0, 0
+		for slot = 1, 5 do
+			local isAnswer = leaveAt[slot] == nil or now < leaveAt[slot]
+			local gap = gaps ~= nil and gaps[slot] or nil
+			if gap ~= nil and now >= gap[1] and now < gap[2] then
+				isAnswer = false
+			end
+			since[slot], seen[slot] = R.AnswerStreak(since[slot], seen[slot], isAnswer, now)
+			if isAnswer then
+				answered = answered + 1
+				if R.IsCommitted(since[slot], seen[slot], callAt, now) then
+					committed = committed + 1
+				end
+			end
+		end
+		holds[#holds + 1] = { now = now, why = R.TpHoldWhy(now - callAt, answered, committed), committed = committed }
+		k = k + 1
+		now = callAt + k / 30
+	end
+	return holds
+end
+
+local function firstAllowed(holds)
+	for _, row in ipairs(holds) do
+		if row.why == nil then
+			return row.now
+		end
+	end
+	return nil
+end
+
+T.test("tormentor rules: no TP before the allies committed (game 244, t=2571)", function()
+	local R, Gather = loadClock()
+	-- Keeper's TP: call age 5, five answered, all since the call's first second: only the answer time has passed.
+	T.ok(not R.IsCommitted(2566, 2571, 2566, 2571), "in our mode since the call: not committed at age 5")
+	T.eq(R.TpHoldWhy(5, 5, 0), "commit", "t=2571: Keeper's TP waits")
+	-- The game: slots 1-3 (Windrunner, Death Prophet, Shadow Demon) leave at t=2574; no frame lets a TP through before
+	-- the give-up at t=2576.
+	local holds = replayCommit(R, 2566, 2576, { [1] = 2574, [2] = 2574, [3] = 2574 })
+	T.eq(firstAllowed(holds), nil, "no TP from t=2566 to the give-up at t=2576")
+	T.eq(holds[#holds].why, "few-allies", "t=2576: two left on the call")
+	-- The same call with all five staying: the first TP comes once the answer time and the commit time have run.
+	holds = replayCommit(R, 2566, 2580, {})
+	local first = firstAllowed(holds)
+	T.ok(first ~= nil, "a call that holds gets its TP")
+	T.near(first, 2566 + Gather.ACK_SECONDS + R.COMMIT_SECONDS, 0.05, "first TP 10s into the call")
+	-- Game 243's TPs stay held (call age 0-5).
+	T.eq(R.TpHoldWhy(1, 4, 0), "waiting-answers", "t=2923: Earthshaker's TP at call age 1")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 5, 2), "commit", "two committed")
+	T.eq(R.TP_NEED, Gather.MIN_ALLIES, "the hold and the cancel need the gather's MIN_ALLIES")
+end)
+
+T.test("tormentor rules: a short break keeps an ally's answer streak (game 244)", function()
+	local R = loadClock()
+	-- One frame out of our mode (the mode flips on single frames) keeps the streak.
+	local since, seen = R.AnswerStreak(nil, nil, true, 100)
+	T.eq(since, 100, "a streak starts")
+	since, seen = R.AnswerStreak(since, seen, false, 100.5)
+	T.eq(since, 100, "a break under COMMIT_GAP keeps it")
+	T.eq(seen, 100, "the last answered read stays")
+	since, seen = R.AnswerStreak(since, seen, true, 100.6)
+	T.eq(since, 100, "back on the call: the same streak")
+	T.eq(seen, 100.6)
+	-- A break longer than COMMIT_GAP ends it; the next answer starts a new one.
+	since, seen = R.AnswerStreak(since, seen, false, 100.6 + R.COMMIT_GAP + 0.1)
+	T.eq(since, nil, "a long break ends the streak")
+	T.eq(seen, nil)
+	since, seen = R.AnswerStreak(since, seen, true, 102)
+	T.eq(since, 102, "a new streak")
+	-- A clock jump back starts a new streak.
+	since = R.AnswerStreak(100, 101, true, 99)
+	T.eq(since, 99, "a read before the last one starts again")
+	-- A committed ally that is in a break is not counted after COMMIT_GAP.
+	T.ok(R.IsCommitted(100, 110, 100, 110.5), "committed, in a short break")
+	T.ok(not R.IsCommitted(100, 110, 100, 110 + R.COMMIT_GAP + 0.1), "a long break")
+	T.ok(not R.IsCommitted(nil, nil, 100, 110), "no streak")
+	T.ok(not R.IsCommitted(100, 110, nil, 110), "no call")
+	-- The replay: Earthshaker (slot 4) out for 0.3s at t=2572 still commits with the others at age 10; a 2s break
+	-- puts his commit 5s after his return.
+	local holds = replayCommit(R, 2566, 2580, {}, { [4] = { 2572, 2572.3 } })
+	T.near(firstAllowed(holds), 2576, 0.05, "a short break does not delay the TP")
+	holds = replayCommit(R, 2566, 2587, {}, { [1] = { 2572, 2580 }, [2] = { 2572, 2580 }, [4] = { 2572, 2580 } })
+	T.near(firstAllowed(holds), 2585, 0.05, "three allies back at t=2580 commit at t=2585")
+end)
+
+T.test("tormentor rules: a TP channel the call no longer needs is cancelled (game 244)", function()
+	local R = loadClock()
+	T.eq(R.TpCancelWhy(true, 5, false), nil, "the call goes on")
+	T.eq(R.TpCancelWhy(true, nil, false), nil, "no fresh ack read: no few-allies cancel")
+	T.eq(R.TpCancelWhy(false, 5, false), "call-off", "the call was given up")
+	T.eq(R.TpCancelWhy(true, 5, true), "defend", "a defence started")
+	-- t=2574: Windrunner, Death Prophet and Shadow Demon left for the base defence: two on the call.
+	T.eq(R.TpCancelWhy(true, 2, false), "few-allies", "t=2574")
+	T.eq(R.TpCancelWhy(true, 3, false), nil, "three still on the call")
+	-- The hold: an ended call cancels at once; a defend or few-allies read must last CANCEL_HOLD.
+	local cancel, since = R.TpCancelHeld("call-off", nil, 2574)
+	T.ok(cancel, "call-off: at once")
+	cancel, since = R.TpCancelHeld("few-allies", nil, 2574)
+	T.ok(not cancel, "few-allies: the first read waits")
+	T.eq(since, 2574)
+	cancel, since = R.TpCancelHeld("defend", since, 2574 + R.CANCEL_HOLD - 0.1)
+	T.ok(not cancel, "still inside CANCEL_HOLD")
+	cancel, since = R.TpCancelHeld("few-allies", since, 2574 + R.CANCEL_HOLD + 0.01)
+	T.ok(cancel, "held CANCEL_HOLD: cancel")
+	cancel, since = R.TpCancelHeld(nil, since, 2575)
+	T.ok(not cancel, "a clear read")
+	T.eq(since, nil, "a clear read resets the hold")
+	cancel, since = R.TpCancelHeld("defend", 2580, 2575)
+	T.ok(not cancel, "a start in the future (a clock jump) starts again")
+	T.eq(since, 2575)
 end)
 
 T.test("tormentor rules: the late-gate label is the gate's own answer (game 243)", function()
@@ -503,4 +626,109 @@ T.test("tormentor rules: the late-gate label is the gate's own answer (game 243)
 		local open = R.LateGateWhy(true, false, row[2], row[1]) == nil
 		T.eq(R.LateGateLabel(row[1], row[2]) ~= "closed", open, "canCome=" .. row[1] .. " humans=" .. row[2])
 	end
+end)
+
+T.test("tormentor tp: the shared ack read and the tp-hold throttle (game 244)", function()
+	load()
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local reader = { _tormentorAckAt = 100, _tormentorCallAt = 95, _tormentorAnswered = 4, _tormentorCommitted = 2 }
+	local answered, committed = Tp.AckRead(reader, 100.5)
+	T.eq(answered, 4, "a fresh read")
+	T.eq(committed, 2)
+	T.eq(Tp.AckRead(reader, 100 + Tp.READ_FRESH + 0.1), nil, "a stale read (the mode stopped reading the acks)")
+	T.eq(Tp.AckRead(reader, 99), nil, "a read from the future")
+	reader._tormentorCallAt = nil
+	T.eq(Tp.AckRead(reader, 100.5), nil, "a hold restarted the acks")
+	local logger = {}
+	T.ok(Tp.HoldLogDue(logger, "waiting-answers", 2566), "the first line")
+	T.ok(not Tp.HoldLogDue(logger, "waiting-answers", 2570), "the same reason within 10s")
+	T.ok(Tp.HoldLogDue(logger, "commit", 2571), "t=2571: why=commit prints although waiting-answers just did")
+	T.ok(Tp.HoldLogDue(logger, "waiting-answers", 2576), "10s later")
+end)
+
+T.test("tormentor tp: the channel watch cancels a TP the call no longer needs (game 244)", function()
+	local bot, R = load()
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local teleporting = false
+	local cleared, moved = 0, 0
+	bot.HasModifier = function(_, name)
+		return name == "modifier_teleporting" and teleporting
+	end
+	bot.Action_ClearActions = function()
+		cleared = cleared + 1
+	end
+	bot.Action_MoveToLocation = function()
+		moved = moved + 1
+	end
+	setMode(bot, R.MODE)
+	bot.tormentor_state = true
+	bot._tormentorCallAt = 2566
+	local function ackRead(answered, committed)
+		bot._tormentorAckAt, bot._tormentorAnswered, bot._tormentorCommitted = Stub.time, answered, committed
+	end
+	local function printed(pattern)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern, 1, true) then
+				return line
+			end
+		end
+		return nil
+	end
+	-- Keeper's TP at t=2571 (with the commit hold it would come at t=2576 at the earliest; the watch is the same).
+	Stub.time = 2571
+	ackRead(5, 3)
+	Tp.Stamp(bot)
+	teleporting = true
+	Stub.time = 2571.1
+	Tp.Tick(bot)
+	T.eq(cleared, 0, "the call goes on: the channel goes on")
+	-- t=2574: Windrunner, Death Prophet and Shadow Demon left for the base defence; two on the call.
+	Stub.time = 2574
+	ackRead(2, 2)
+	Tp.Tick(bot)
+	T.eq(cleared, 0, "the first few-allies read waits")
+	Stub.time = 2574.3
+	ackRead(2, 2)
+	Tp.Tick(bot)
+	T.eq(cleared, 0, "inside CANCEL_HOLD")
+	Stub.time = 2574.7
+	ackRead(2, 2)
+	Tp.Tick(bot)
+	T.eq(cleared, 1, "cancelled: the actions are cleared")
+	T.eq(moved, 1, "and the bot moves off")
+	T.ok(printed("tp-cancel why=few-allies answered=2 need=3") ~= nil, "the tp-cancel line")
+	teleporting = false
+	Stub.time = 2575.3
+	Tp.Tick(bot)
+	T.ok(printed("tp-cancel-result stopped=yes") ~= nil, "the result line")
+	T.eq(bot._tormentorTpAt, nil, "the watch is done")
+	-- A given-up call cancels at once.
+	Stub.time = 2580
+	ackRead(5, 5)
+	Tp.Stamp(bot)
+	teleporting = true
+	bot.tormentor_state = false
+	Stub.time = 2580.1
+	Tp.Tick(bot)
+	T.eq(cleared, 2, "call-off: at once")
+	T.ok(printed("tp-cancel why=call-off") ~= nil, "the call-off line")
+	-- A channel that lands is left alone, and a cast that never channels ends the watch.
+	bot.tormentor_state = true
+	Stub.time = 2590
+	ackRead(5, 5)
+	Tp.Stamp(bot)
+	teleporting = true
+	Stub.time = 2590.1
+	Tp.Tick(bot)
+	teleporting = false
+	Stub.time = 2593.2
+	Tp.Tick(bot)
+	T.eq(bot._tormentorTpAt, nil, "landed: the watch is done")
+	T.eq(cleared, 2, "no cancel on a call that held")
+	Stub.time = 2600
+	Tp.Stamp(bot)
+	Stub.time = 2600 + Tp.START_WAIT + 0.1
+	Tp.Tick(bot)
+	T.eq(bot._tormentorTpAt, nil, "no channel within START_WAIT: the watch ends")
+	T.eq(cleared, 2)
 end)

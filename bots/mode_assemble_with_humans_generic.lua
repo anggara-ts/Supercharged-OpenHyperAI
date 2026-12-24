@@ -32,6 +32,8 @@ if bot.tormentor_kill_time == nil then
 end
 -- On X, not new chunk locals: this root script counts toward the engine's local limit (AGENTS.md).
 X.TakeRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+-- The TP hold's log throttle and the TP channel watch's stamp (#495, game 244).
+X.TormentorTp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
 -- Team levels of this frame for TakeRules.LevelAverages (reused buffers, filled in GetDesireHelper's member loop).
 X.levels, X.levelIsCore, X.levelCount = {}, {}, 0
 local coresNearTormentor = 0
@@ -571,13 +573,9 @@ function Think()
 			bot:Action_MoveToLocation(tormentorLocation)
 			return
 		end
-		-- Far from the Tormentor gather spot: TP or Twin Gate when clearly faster, once the allies answered (X.TpOk; a
-		-- channel already running goes on).
-		if
-			GetUnitToLocationDistance(bot, tormentorWaitingLocation) > 3000
-			and (bot:IsChanneling() or X.TpOk())
-			and ObjectiveTravel.Go(bot, tormentorWaitingLocation, "tormentor")
-		then
+		-- Far from the Tormentor gather spot: TP or Twin Gate when clearly faster, once the allies answered and committed
+		-- (X.TravelGo; a channel already running goes on).
+		if GetUnitToLocationDistance(bot, tormentorWaitingLocation) > 3000 and X.TravelGo(tormentorWaitingLocation) then
 			return
 		end
 		if DotaTime() >= nextWaitMoveTime then
@@ -587,11 +585,7 @@ function Think()
 		end
 	else
 		if GetUnitToLocationDistance(bot, tormentorLocation) > bot:GetAttackRange() + 50 then
-			if
-				GetUnitToLocationDistance(bot, tormentorLocation) > 3000
-				and (bot:IsChanneling() or X.TpOk())
-				and ObjectiveTravel.Go(bot, tormentorLocation, "tormentor")
-			then
+			if GetUnitToLocationDistance(bot, tormentorLocation) > 3000 and X.TravelGo(tormentorLocation) then
 				return
 			end
 			bot:Action_MoveToLocation(tormentorLocation)
@@ -704,18 +698,27 @@ end
 -- Fu.IsDoingTormentor tests SIDE_SHOP / WATCHER and never matched, so a bot walking here from far read as declined
 -- (game 101 t=2020: Dark Willow listed Earth Spirit as declined while Earth Spirit ran this mode).
 -- The call clock starts on the first read while the call is on (X.RestartAcks starts it again).
+-- Each ally's answer streak (TakeRules.AnswerStreak, per team slot) gives the committed count of the TP hold (#495, game
+-- 244). The read is kept on the bot (_tormentorAckAt / _tormentorAnswered / _tormentorCommitted) for the TP-scroll rule
+-- and the TP channel watch (bots/lib/systems/tormentor_tp.lua), so all three read one count.
 function X.ReadAcks()
 	local now = DotaTime()
 	if bot.tormentor_state then
-		bot._tormentorCallAt = bot._tormentorCallAt or now
+		if bot._tormentorCallAt == nil then
+			bot._tormentorCallAt = now
+			bot._tormentorAnswerSince, bot._tormentorAnswerSeen = {}, {}
+		end
 	else
 		bot._tormentorCallAt = nil
 	end
 	local callAge = now - (bot._tormentorCallAt or now)
-	local avail, availCores, here, answered = 0, 0, 0, 0
+	local avail, availCores, here, answered, committed = 0, 0, 0, 0, 0
 	local declined = {}
+	local since, seen = bot._tormentorAnswerSince or {}, bot._tormentorAnswerSeen or {}
+	bot._tormentorAnswerSince, bot._tormentorAnswerSeen = since, seen
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
+		local isAnswer = false
 		if member ~= nil and member:IsAlive() then
 			local isHere = GetUnitToLocationDistance(member, tormentorWaitingLocation) <= 1600
 				or GetUnitToLocationDistance(member, tormentorLocation) <= 900
@@ -724,7 +727,8 @@ function X.ReadAcks()
 				here = here + 1
 			end
 			-- Answered (X.TpOk): at the spot or in this mode, whatever the call's age.
-			if isHere or coming or member == bot then
+			isAnswer = isHere or coming or member == bot
+			if isAnswer then
 				answered = answered + 1
 			end
 			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS then
@@ -736,7 +740,12 @@ function X.ReadAcks()
 				declined[#declined + 1] = (string.gsub(member:GetUnitName(), "npc_dota_hero_", ""))
 			end
 		end
+		since[i], seen[i] = X.TakeRules.AnswerStreak(since[i], seen[i], isAnswer, now)
+		if isAnswer and X.TakeRules.IsCommitted(since[i], seen[i], bot._tormentorCallAt, now) then
+			committed = committed + 1
+		end
 	end
+	bot._tormentorAckAt, bot._tormentorAnswered, bot._tormentorCommitted = now, answered, committed
 	return {
 		callAge = callAge,
 		avail = avail,
@@ -744,43 +753,62 @@ function X.ReadAcks()
 		here = here,
 		declined = declined,
 		answered = answered,
+		committed = committed,
 	}
 end
 -- The mode's own TP / Twin Gate (ObjectiveTravel.Go in Think) waits like the TP-scroll rule: no TP before the acks
 -- ran TormentorRules.ACK_SECONDS with MIN_ALLIES allies answered (TakeRules.TpHoldWhy, #495 game 243: Windrunner's
 -- travel TP at t=2922, call age 0, while every other ally went back to a defend or a push). The scout's walk (no call
--- on) is not held. Log: [SHy-TORMENTOR] tp-hold why= age= answered= need= via=travel, every 10s per bot.
+-- on) is not held. Game 244: also not before 3 allies committed (why=commit, TakeRules.TpHoldWhy). Log:
+-- [SHy-TORMENTOR] tp-hold why= age= answered= committed= need= via=travel, each why every 10s per bot.
 function X.TpOk()
 	if bot.tormentor_state ~= true then
 		return true
 	end
 	local acks = X.ReadAcks()
-	local why = X.TakeRules.TpHoldWhy(acks.callAge, acks.answered)
+	local why = X.TakeRules.TpHoldWhy(acks.callAge, acks.answered, acks.committed)
 	if why == nil then
 		return true
 	end
-	if DotaTime() >= (bot._tormentorTpHoldLogAt or -999) then
-		bot._tormentorTpHoldLogAt = DotaTime() + 10
+	if X.TormentorTp.HoldLogDue(bot, why, DotaTime()) then
 		pcall(
 			print,
 			string.format(
-				"[SHy-TORMENTOR] t=%.0f %s tp-hold why=%s age=%.0f answered=%d need=%d via=travel",
+				"[SHy-TORMENTOR] t=%.0f %s tp-hold why=%s age=%.0f answered=%d committed=%d need=%d via=travel",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				why,
 				acks.callAge,
 				acks.answered,
+				acks.committed,
 				X.Rules.MIN_ALLIES
 			)
 		)
 	end
 	return false
 end
+-- The mode's TP / Twin Gate toward loc (ObjectiveTravel.Go), once the allies answered and committed (X.TpOk; a channel
+-- already running goes on). A TP cast on a call is stamped for the channel watch (TormentorTp.Stamp, #495 game 244),
+-- the scout's walk (no call on) and a gate are not. Returns true when the bot travels (the caller does not walk).
+function X.TravelGo(loc)
+	if bot:IsChanneling() then
+		return ObjectiveTravel.Go(bot, loc, "tormentor")
+	end
+	if not X.TpOk() then
+		return false
+	end
+	local went, how = ObjectiveTravel.Go(bot, loc, "tormentor")
+	if went and how == "tp" and bot.tormentor_state == true then
+		X.TormentorTp.Stamp(bot)
+	end
+	return went
+end
 -- A stay gate held the bot away: its ack clock starts again when the gate lifts, so the allies who were held too are
--- not read as declined.
+-- not read as declined. The ack read kept for the TP-scroll rule and the TP watch goes too.
 function X.RestartAcks()
 	bot._tormentorCallAt = nil
 	bot._tormentorShortSince = nil
+	bot._tormentorAckAt = nil
 end
 -- Log: [SHy-TORMENTOR] stay why=smoke|push-window dead= (every 10s per bot while a call is on).
 function X.HoldCall(why, dead)

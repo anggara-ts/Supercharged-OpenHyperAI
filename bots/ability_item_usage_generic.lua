@@ -2171,6 +2171,10 @@ local function ConsiderItems()
 						)
 					)
 					if string.find(itemName, "tpscroll", 1, true) or string.find(itemName, "travel_boots", 1, true) then
+						-- #495 (game 244): a TP to the Tormentor is stamped for its channel watch (tormentor_tp.lua).
+						if castReason == "tormentor" and bot.tormentor_state == true then
+							require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").Stamp(bot)
+						end
 						Usage.LogTeleport(itemName, target, castReason, botMode)
 						-- #53: the last defend TP (lane, time) for DefendLaneRules.DefendTpBlock, stamped at the cast.
 						if string.find(tostring(castReason), "前往守塔", 1, true) ~= nil then
@@ -7487,45 +7491,34 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and not Fu.IsDefending(bot)
 	then
 		local tormentorLocation = Fu.GetTormentorLocation(team)
-		-- Only TP when 2+ other allies are coming (in Tormentor mode or at the spot) and our lanes
-		-- are not under attack; every game-036 gather showed here=0/1 with the rest declined.
-		local coming = 0
-		for i = 1, 5 do
-			local teammate = GetTeamMember(i)
-			if
-				teammate ~= nil
-				and teammate ~= bot
-				and teammate:IsAlive()
-				and (Fu.IsDoingTormentor(teammate) or GetUnitToLocationDistance(teammate, tormentorLocation) <= 1600)
-			then
-				coming = coming + 1
-			end
-		end
+		local TormentorTp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+		-- Only TP when our lanes are not under attack and the call's allies answered and committed, by the Tormentor
+		-- mode's ack read (X.ReadAcks via TormentorTp.AckRead: the one count of both TP paths). Game 036 (every gather
+		-- here=0/1 with the rest declined): 2+ other allies coming. #495 game 243 (4 TP scrolls at call age 1-5s on
+		-- calls given up 6-14s later): not before the acks ran TormentorRules.ACK_SECONDS with 3 answered. Game 244
+		-- (Keeper's TP at call age 5, three allies off to a base defence 3s later): not before 3 committed
+		-- (why=commit). A stale read (a hold restarted the acks) holds as waiting-answers.
+		local answered, committed = TormentorTp.AckRead(bot, DotaTime())
+		local coming = math.max(0, (answered or 1) - 1)
 		local threat = Fu.OurLaneThreatened()
-		-- No TP before the call's acks ran TormentorRules.ACK_SECONDS with 3 allies answered (#495, game 243: 4 TP
-		-- scrolls at call age 1-5s on calls given up 6-14s later). bot._tormentorCallAt: the acks' start, written by
-		-- the Tormentor mode (mode_assemble_with_humans_generic.lua X.ReadAcks). few-allies is the old coming < 2, the
-		-- only check left for the scout's walk (no call on), as in the mode's own TP (X.TpOk).
-		local hold = coming < 2 and "few-allies" or nil
-		if bot.tormentor_state == true then
-			hold = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").TpHoldWhy(
-				bot._tormentorCallAt ~= nil and DotaTime() - bot._tormentorCallAt or nil,
-				coming + 1
-			)
-		end
+		local hold = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").TpHoldWhy(
+			answered ~= nil and DotaTime() - bot._tormentorCallAt or nil,
+			answered,
+			committed
+		)
 		if (hold ~= nil or threat ~= nil) and GetUnitToLocationDistance(bot, tormentorLocation) > 8000 then
-			if hold == "waiting-answers" and threat == nil then
-				if DotaTime() >= (bot._tormentorTpHoldLogAt or -999) then
-					bot._tormentorTpHoldLogAt = DotaTime() + 10
+			if (hold == "waiting-answers" or hold == "commit") and threat == nil then
+				if TormentorTp.HoldLogDue(bot, hold, DotaTime()) then
 					pcall(
 						print,
 						string.format(
-							"[SHy-TORMENTOR] t=%.0f %s tp-hold why=%s age=%.0f answered=%d need=3 via=item",
+							"[SHy-TORMENTOR] t=%.0f %s tp-hold why=%s age=%.0f answered=%d committed=%d need=3 via=item",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							hold,
 							bot._tormentorCallAt ~= nil and DotaTime() - bot._tormentorCallAt or -1,
-							coming + 1
+							answered or 0,
+							committed or 0
 						)
 					)
 				end
@@ -14107,6 +14100,9 @@ function ItemUsageThink()
 	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
 	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
+	-- #495 (game 244): a TP channel to the Tormentor that the call no longer needs is cancelled ([SHy-TORMENTOR]
+	-- tp-cancel); before the watcher return, which holds every item order while the bot channels.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").Tick, bot)
 	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
 	if okWatcher and watcherHold then

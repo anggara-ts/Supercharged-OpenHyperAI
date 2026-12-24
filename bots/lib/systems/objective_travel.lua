@@ -185,7 +185,8 @@ local function LogWarpAbilities(bot)
 end
 
 -- Issue a TP or gate order for bot toward loc when it is clearly faster than walking. Returns
--- true when it issued an order (or one is channeling), so the caller does not walk.
+-- true when it issued an order (or one is channeling), so the caller does not walk; a TP order also returns "tp" (the
+-- Tormentor mode stamps it for its channel watch, #495).
 function ObjectiveTravel.Go(bot, loc, tag)
 	LogWarpAbilities(bot)
 	if bot:IsChanneling() then
@@ -222,7 +223,7 @@ function ObjectiveTravel.Go(bot, loc, tag)
 		end
 		Log()
 		bot:Action_UseAbilityOnLocation(extra, spot)
-		return true
+		return true, "tp"
 	end
 	if how == "gate" then
 		Log()
