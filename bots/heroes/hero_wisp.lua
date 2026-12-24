@@ -180,17 +180,14 @@ local function logTether(key, line)
 	tetherLog.key, tetherLog.at = key, now
 	pcall(print, string.format("[SHy-WISP] t=%.0f wisp %s", now, line))
 end
--- trip: Io's own support trip with no fight on ("pull" | "stack" | "ward" | "lotus" | "rune"), or nil. No new tether
--- then: a cast from 700 or more latches Io back to 300 from the ally (Note0), off its camp or ward spot.
+-- trip: Io's own support trip with no fight on ("pull" | "stack" | "ward" | "lotus" | "rune"), or nil. Then only an
+-- ally in trouble (TetherRules.AllyInTrouble: hurt and in a hero fight) is tethered: a cast from 700 or more latches
+-- Io back to 300 from the ally (Note0), off its camp or ward spot.
 local function considerTether(trip)
 	if not isTethered() then
 		bot.stateTetheredHero = nil
 	end
 	if not tetherAbility:IsFullyCastable() or not tetherBreakAbility:IsHidden() then
-		return BotActionDesire.None, nil
-	end
-	if trip ~= nil then
-		logTether("trip-" .. trip, "tether-skip why=trip task=" .. trip)
 		return BotActionDesire.None, nil
 	end
 	local castRange = tetherAbility:GetCastRange()
@@ -208,6 +205,9 @@ local function considerTether(trip)
 		if allyHero ~= bot and allyHero:IsAlive() and not allyHero:IsIllusion() then
 			local facts = tetherFacts(allyHero, ioLow, laning)
 			local reason = TetherRules.CastReason(facts)
+			if trip ~= nil and not TetherRules.AllyInTrouble(facts.allyHp, facts.allyHeroFight) then
+				reason = nil
+			end
 			if reason ~= nil then
 				candidates[#candidates + 1] = { hero = allyHero, hp = facts.allyHp }
 				why[#candidates] = reason
@@ -220,7 +220,9 @@ local function considerTether(trip)
 	end
 	local pick = RelocateRules.LowestHp(candidates)
 	if pick == nil then
-		if noNeed ~= nil then
+		if trip ~= nil then
+			logTether("trip-" .. trip, "tether-skip why=trip task=" .. trip)
+		elseif noNeed ~= nil then
 			logTether(
 				"no-need",
 				string.format(
@@ -1298,6 +1300,7 @@ local function considerTetherKeep()
 		or not Fu.IsInLaningPhase()
 	then
 		bot._wispTetherIdleAt = nil
+		bot._wispKeepWhy = nil
 		return false
 	end
 	local now = DotaTime()
@@ -1305,7 +1308,10 @@ local function considerTetherKeep()
 		return false
 	end
 	bot._wispKeepCheckAt = now + 0.5
-	if TetherRules.KeepReason(tetherFacts(ally, ioLowNow(), true)) ~= nil then
+	local keep = TetherRules.KeepReason(tetherFacts(ally, ioLowNow(), true))
+	-- The last keep reason, for the tether-end line (keep=; none: the idle clock ran).
+	bot._wispKeepWhy = keep or "none"
+	if keep ~= nil then
 		bot._wispTetherIdleAt = nil
 		return false
 	end
@@ -1326,8 +1332,9 @@ local function considerTetherKeep()
 	)
 end
 -- One line when a tether ends (#47): how it ended (TetherRules.EndWhy), how long it was up, the last distance seen and
--- how many attacks Io released while it was up (hits, counted from GetLastAttackTime changes). It shows whether a
--- tethered Io attacks, and how often a tether breaks by range. Every think, before the early returns.
+-- how many attacks Io released while it was up (hits, counted from GetLastAttackTime changes), and in the laning stage
+-- the last reason that kept it (keep=, considerTetherKeep; "-" outside it). It shows whether a tethered Io attacks, how
+-- often a tether breaks by range, and why a long lane tether was held. Every think, before the early returns.
 local tetherWatch = nil
 local function watchTether()
 	local now = DotaTime()
@@ -1360,13 +1367,14 @@ local function watchTether()
 	pcall(
 		print,
 		string.format(
-			"[SHy-WISP] t=%.0f wisp tether-end why=%s ally=%s secs=%.0f dist=%d hits=%d",
+			"[SHy-WISP] t=%.0f wisp tether-end why=%s ally=%s secs=%.0f dist=%d hits=%d keep=%s",
 			now,
 			why,
 			watch.name,
 			now - watch.since,
 			watch.dist or -1,
-			watch.hits
+			watch.hits,
+			bot._wispKeepWhy or "-"
 		)
 	)
 end
@@ -1492,13 +1500,20 @@ local function skillsComplement()
 	-- No new tether while the ally is being let go before the return (it would bring the ally back after all).
 	local releasing = relocateState ~= nil and relocateState.breakTether
 	local tetherDesire, tetherTarget = BotActionDesire.None, nil
-	-- Io's own support trip (a pull, stack, ward walk, lotus walk or rune) with no fight with heroes on: no tether
-	-- switch and no new tether, and the follow step lets the trip run (#47, live note 2026-12-24).
+	-- Io's own support trip (a pull, stack, ward walk, lotus walk or rune) with no fight on: no tether switch, a new
+	-- tether only for an ally in trouble, and the follow step lets the trip run (#47, live note 2026-12-24). A fight:
+	-- Io in a hero fight, or the tethered ally hurt and in one (TetherRules.AllyInTrouble; one harass hit on a healthy
+	-- lane core is not one).
 	local tethered = bot.stateTetheredHero
 	local task = supportTask()
 	local fight = false
 	if task ~= nil then
-		fight = heroFight(bot) or (isTethered() and IsValidHero(tethered) and heroFight(tethered)) or false
+		fight = heroFight(bot)
+			or (isTethered() and IsValidHero(tethered) and TetherRules.AllyInTrouble(
+				Fu.GetHP(tethered),
+				heroFight(tethered)
+			))
+			or false
 	end
 	local trip = not fight and task or nil
 	if relocateState == nil and trip == nil and considerTetherSwitch() then

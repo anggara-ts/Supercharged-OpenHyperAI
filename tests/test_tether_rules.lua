@@ -180,3 +180,14 @@ T.test("tether: a lane tether is kept while a reason holds, then let go after 10
 	T.eq(release, true)
 	T.eq(idleFor, 10)
 end)
+
+T.test("tether: on a trip only an ally in trouble counts as a fight", function()
+	local R = load()
+	-- Hurt and in a hero fight: the trip gives way (tether it, follow it, keep a Relocate save possible).
+	T.eq(R.AllyInTrouble(0.5, true), true)
+	-- One harass hit on a healthy lane core: the pull goes on.
+	T.eq(R.AllyInTrouble(0.95, true), false)
+	-- Hurt but no hero near: the trip goes on (a tether from 700+ would latch Io off its camp).
+	T.eq(R.AllyInTrouble(0.5, false), false)
+	T.eq(R.AllyInTrouble(nil, true), false)
+end)

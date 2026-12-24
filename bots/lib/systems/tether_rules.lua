@@ -30,8 +30,9 @@ TetherRules.RELOCATE_FOLLOW_AT = 650
 TetherRules.OLD_FOLLOW_AT = 650
 -- On Io's own support trip (a pull, stack, ward walk, lotus walk or rune) with no fight on, Io is not walked back: it
 -- breaks the tether here instead (it would break anyway), under the outpost mode's tether hold (> 800,
--- mode_outpost_generic.lua), so that hold never takes the bot off its trip either. Live note 2026-12-24: 4 pulls, none
--- landed; the follow lines ran through each pull walk (t=119-149: dist=655-660 every 5 s, result why=late).
+-- mode_outpost_generic.lua), so that hold never takes the bot off its trip either. Live note 2026-12-24: 3 pulls
+-- started, none landed; the follow lines ran through the pull walk (t=119-149: dist=655-660 every 5 s, result
+-- why=late).
 TetherRules.TASK_RELEASE_AT = TetherRules.FOLLOW_AT - 50
 
 -- What the follow step does now. o.dist (Io to the ally), o.soon (Io to the ally's position LOOKAHEAD s ahead; nil:
@@ -77,6 +78,13 @@ TetherRules.NEED_MP = 0.75
 -- In the laning stage a tether with no reason left is let go after this long: a short lull between two lane trades
 -- keeps it (a new one costs 40 mana and waits for the 12 s cooldown from the last cast).
 TetherRules.IDLE_RELEASE = 10
+
+-- An ally in trouble: under HURT_HP and in a fight with heroes. It ends Io's support trip for the tether: such an
+-- ally may be tethered during a trip (and saved with Relocate), and a tethered one keeps the normal follow. One harass
+-- hit on a healthy lane core does not (it would latch or walk Io off its pull).
+function TetherRules.AllyInTrouble(allyHp, allyHeroFight)
+	return allyHeroFight == true and (allyHp or 1) < TetherRules.HURT_HP
+end
 
 -- The ally needs HP or mana. allyMp is nil for a hero with no mana pool.
 function TetherRules.AllyNeeds(allyHp, allyMp)
