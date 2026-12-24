@@ -1,5 +1,5 @@
 -- bots/lib/systems/wave_watch_rules.lua (#333): which enemy wave a hero goes to, who goes, walk or TP, when the claim
--- ends, and the farm's lane-over-camp choice for a core.
+-- ends, and the farm's lane-over-camp choice (any role after the laning stage, the wave nearest our base).
 local T = ...
 
 local function rules()
@@ -427,6 +427,150 @@ T.test("PreferLaneOverCamp: a real wave nobody farms, within reach", function()
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 1000, allyOn = true }), false, "an ally farms it")
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 1000, finishing = true }), false, "finishing a camp")
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 5800 }), true, "no camp")
+end)
+
+-- #333, maintainer 2026-12-24 after game 243 ("radiant could have push lanes instead of jungling. pick lanes that are
+-- closer to the base, that also help defending the lane"): Radiant's bots made 138 camp-pick choices after 60:00
+-- against 15 lane-over-camp ones, and Techies (pos 4) and Io (pos 5) never ran the lane check.
+T.test("LaneRoleOk: every role after the laning stage, only a core before (#333, 2026-12-24)", function()
+	local R = rules()
+	T.eq(R.LaneRoleOk(false, false), true, "a support after the laning stage")
+	T.eq(R.LaneRoleOk(false, true), false, "a support in the laning stage")
+	T.eq(R.LaneRoleOk(true, true), true, "a core in the laning stage")
+	T.eq(R.LaneRoleOk(true, false), true, "a core after it")
+	local src = T.read("bots/mode_farm_generic.lua")
+	local _, gates = string.gsub(src, "Rules%.LaneRoleOk%(Fu%.IsCore%(bot%), Fu%.IsInLaningPhase%(%)%)", "")
+	T.eq(gates, 2, "the lane pick and FarmMode.LaneOverCamp both use it")
+end)
+
+-- Depths from game 243's TP landings at Radiant towers: our bottom T1 about 10400 from our Ancient, our bottom T2 4900,
+-- our top T1 6500, our top T2 3800.
+T.test("BaseBonus, LaneReach, BaseSlack: more slack and reach nearer our Ancient (#333, 2026-12-24)", function()
+	local R = rules()
+	T.eq(R.BaseBonus(nil), 0, "no depth")
+	T.eq(R.BaseBonus(10400), 0, "our bottom T1: none")
+	T.eq(R.BaseBonus(R.BASE_FAR), 0, "at BASE_FAR")
+	T.near(R.BaseBonus(7000), R.BASE_BONUS / 2, 0.001, "half way")
+	T.eq(R.BaseBonus(4900), R.BASE_BONUS, "our bottom T2: all of it")
+	T.eq(R.BaseBonus(1000), R.BASE_BONUS, "our T3: all of it")
+	T.eq(R.LaneReach(nil), R.LANE_REACH, "no real wave: the old 6000")
+	T.eq(R.LaneReach(4900), 9000, "a wave at our T2: 9000")
+	T.eq(R.BaseSlack(10400, false, nil), R.LANE_SLACK, "an outer wave: the plain slack")
+	T.eq(R.BaseSlack(4900, false, nil), 4500, "a wave at our T2: 4500")
+	T.near(R.BaseSlack(7000, false, 0.5), (R.LANE_SLACK + R.BASE_BONUS / 2) * 0.5, 0.001, "Madstone shrink before T2")
+	T.eq(R.BaseSlack(4900, true, 0), 4500, "no Madstone shrink on a deep wave")
+	T.eq(R.BaseApplies(10400, false), false, "outer wave: the plain rule")
+	T.eq(R.BaseApplies(10400, true), true, "an outer wave hitting our T1")
+	T.eq(R.BaseApplies(nil, true), false, "no depth")
+	T.eq(R.BaseApplies(6500, false), true, "our top T1's depth has a bonus")
+end)
+
+T.test("WaveDeep: past our T2, or hitting a tower (#333, 2026-12-24)", function()
+	local R = rules()
+	T.eq(select(2, R.WaveDeep(6500, 3800, true)), "tower", "in our top T1's range")
+	T.eq(select(2, R.WaveDeep(3000, 3800, false)), "t2", "past our top T2")
+	T.eq(R.WaveDeep(4500, 3800, false), false, "between our top T1 and T2")
+	T.eq(select(2, R.WaveDeep(4900, nil, false)), "t2", "a T2 the scan never saw: BASE_NEAR")
+	T.eq(R.WaveDeep(nil, 3800, false), false, "no depth")
+end)
+
+T.test("PreferBaseWave: a wave at our T2 beats a nearer camp, Madstone only before T2 (#333, 2026-12-24)", function()
+	local R = rules()
+	local b = { creeps = 5, waveDist = 6000, campDist = 2000, depth = 4900, deep = true }
+	T.eq(R.PreferLaneOverCamp(b), false, "the plain rule keeps the camp")
+	local take, slack = R.PreferBaseWave(b)
+	T.eq(take, true, "a wave past our bottom T2 6000 away over a camp 2000 away")
+	T.eq(slack, 4500, "with 4500 of slack")
+	b.campDist = 1000
+	T.eq(R.PreferBaseWave(b), false, "a camp 1000 away is on the way: it goes first")
+	b.campDist = nil
+	T.eq(R.PreferBaseWave(b), true, "no camp")
+	T.eq(R.PreferBaseWave({ creeps = 5, waveDist = 3000, campDist = 500, depth = 4900 }), true, "within LANE_NEAR")
+	T.eq(R.PreferBaseWave({ creeps = 1, waveDist = 3000, depth = 4900 }), false, "no real wave")
+	T.eq(R.PreferBaseWave({ creeps = 5, waveDist = 3000, depth = 4900, allyOn = true }), false, "an ally farms it")
+	T.eq(R.PreferBaseWave({ creeps = 5, waveDist = 3000, depth = 4900, finishing = true }), false, "finishing a camp")
+	T.eq(R.PreferBaseWave({ creeps = 5, waveDist = 6000, campDist = 2000, depth = 10400 }), nil, "outer: plain rule")
+	-- At our top T1's depth (6500): bonus 1875, slack 3375.
+	local before = { creeps = 5, waveDist = 5800, campDist = 2500, depth = 6500, deep = false }
+	T.eq(R.PreferBaseWave(before), true, "5800 <= 2500 + 3375")
+	before.shrink = 0.5
+	T.eq(R.PreferBaseWave(before), false, "the Madstone need halves it before our T2")
+	before.deep = true
+	T.eq(R.PreferBaseWave(before), true, "hitting our top T1: no shrink")
+	-- An outer wave hitting our bottom T1: the plain slack, but no Madstone shrink.
+	local outer = { creeps = 5, waveDist = 6000, campDist = 4600, depth = 10400, deep = true, shrink = 0 }
+	T.eq(R.PreferBaseWave(outer), true, "6000 <= 4600 + 1500, shrink ignored")
+end)
+
+T.test("PickBaseWave: the wave nearest our base, the flip guard and the margin (#333, 2026-12-24)", function()
+	local R = rules()
+	local waves = {
+		{ lane = 2, dist = 2000, depth = 5500, inReach = true }, -- at our mid T1, near the bot
+		{ lane = 3, dist = 5000, depth = 4900, inReach = true }, -- at our bottom T2
+		{ lane = 1, dist = 4000, depth = 3000, inReach = false }, -- past our top T2, out of reach
+	}
+	local lane, nearest, why = R.PickBaseWave(waves, nil)
+	T.eq(lane, 3, "the bottom wave, nearer our Ancient")
+	T.eq(nearest, 2, "over the mid wave nearer the bot")
+	T.eq(why, "nearest-base", "why")
+	waves[2].depth = 5200
+	lane, nearest, why = R.PickBaseWave(waves, nil)
+	T.eq(lane, 2, "only 300 deeper: the nearer wave keeps it")
+	T.eq(why, "nearest", "within DEPTH_MARGIN")
+	waves[2].depth = 4900
+	T.eq(select(3, R.PickBaseWave(waves, 2)), "held", "the flip guard keeps a fresh choice")
+	T.eq(R.PickBaseWave(waves, 1), 3, "a held lane out of reach is not kept")
+	T.eq(R.PickBaseWave({ { lane = 1, dist = 100, depth = 100, inReach = false } }, nil), nil, "nothing in reach")
+	T.eq(R.PickBaseWave({}, nil), nil, "no waves")
+	T.eq(
+		R.PickBaseWave({ { lane = 1, dist = 900, inReach = true }, { lane = 2, dist = 500, inReach = true } }),
+		2,
+		"no depth: nearest"
+	)
+end)
+
+-- bots/lib/systems/wave_watch.lua under the stub: the depth of a lane wave from the team's scan of our Ancient and
+-- towers, and the team's note of who took a lane's wave. The stub's Radiant Ancient stands at -5500,-5000.
+T.test("WaveWatch.BaseDepth and the lane note (stub, #333, 2026-12-24)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 3600 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = {}
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-1600, -1800, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_2] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-3500, -3250, 0),
+		maxHp = 2500,
+		hero = false,
+	})
+	T.eq(WaveWatch.BaseDepth(Vector(-2500, -2500, 0), LANE_MID), nil, "no scan yet")
+	WaveWatch.Update()
+	local depth, deep = WaveWatch.BaseDepth(Vector(-2500, -2500, 0), LANE_MID)
+	T.near(depth, math.sqrt(3000 * 3000 + 2500 * 2500), 1, "the distance to our Ancient")
+	T.eq(deep, false, "between our mid T1 and T2")
+	T.eq(select(3, WaveWatch.BaseDepth(Vector(-4000, -3800, 0), LANE_MID)), "t2", "past our mid T2")
+	T.eq(select(3, WaveWatch.BaseDepth(Vector(-1800, -1500, 0), LANE_MID)), "tower", "in our mid T1's range")
+	T.eq(select(3, WaveWatch.BaseDepth(Vector(-4000, -3800, 0), 0)), "t2", "lane 0: the lane of the nearest tower")
+	-- The T1 falls: its spot is kept, and a wave there no longer hits a tower.
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = nil
+	T.stub.time = T.stub.time + 1.1
+	WaveWatch.Update()
+	T.eq(select(2, WaveWatch.BaseDepth(Vector(-1800, -1500, 0), LANE_MID)), false, "a fallen T1 is not hit")
+	local state = WaveWatch.byTeam[GetTeam()]
+	T.eq(state.towers[LANE_MID][1].alive, false, "the fallen T1's spot is kept")
+	local me, other = T.stub.teams[TEAM_RADIANT][1], T.stub.teams[TEAM_RADIANT][2]
+	WaveWatch.NoteLaneFarm(other, LANE_BOT)
+	T.eq(WaveWatch.LaneFarmBy(LANE_BOT, me), other:GetUnitName(), "another bot took the bottom wave")
+	T.eq(WaveWatch.LaneFarmBy(LANE_BOT, other), nil, "not for the bot that took it")
+	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, me), nil, "another lane")
+	T.stub.time = T.stub.time + WaveWatch.Rules.LANE_GOING + 0.1
+	T.eq(WaveWatch.LaneFarmBy(LANE_BOT, me), nil, "the note expired")
 end)
 
 -- bots/lib/systems/wave_watch.lua under the stub: 5 Dire creeps at the mid lane front (0,0 in the stub) walk to our mid

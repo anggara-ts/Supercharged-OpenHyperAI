@@ -7,6 +7,8 @@
 --   WaveWatch.Update()          rebuild the team's waves and claims when due (farm GetDesire calls it)
 --   WaveWatch.ClaimFor(bot)     the claim this bot holds (it takes it by asking): { lane, tier, loc, how, tpTo, ... }
 --   WaveWatch.EnemyCreepsNear(loc, radius)   enemy lane creeps seen near loc in the last scan
+--   WaveWatch.BaseDepth(loc, lane)           a lane wave's distance to our Ancient, and whether it is deep (2026-12-24)
+--   WaveWatch.NoteLaneFarm / LaneFarmBy      which bot took a lane's wave over its camp (2026-12-24)
 -- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes),
 -- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit),
 -- wave-claim-skip why=fog|danger (a TP claim refused by the danger read at its target).
@@ -712,6 +714,40 @@ local function TowerText(towerHp, rate, hp, wait)
 	)
 end
 
+-- Our Ancient and lane towers for the farm's lane-wave depth (#333, 2026-12-24 decision; WaveWatch.BaseDepth), read
+-- with every scan. state.towers[lane][tier] = { x, y, alive } for T1-T3. A spot is kept after the tower falls (GetTower
+-- gives nil then), so "past our T2" still reads where the T2 stood.
+local BASE_TOWERS = nil
+local function ReadTowers(state, team)
+	BASE_TOWERS = BASE_TOWERS
+		or {
+			[LANE_TOP] = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+			[LANE_MID] = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+			[LANE_BOT] = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
+		}
+	if state.ancient == nil then
+		local ancient = GetAncient(team)
+		if ancient ~= nil then
+			local loc = ancient:GetLocation()
+			state.ancient = { x = loc.x, y = loc.y }
+		end
+	end
+	state.towers = state.towers or {}
+	for lane, ids in pairs(BASE_TOWERS) do
+		local spots = state.towers[lane] or {}
+		state.towers[lane] = spots
+		for tier, id in ipairs(ids) do
+			local tower = id ~= nil and GetTower(team, id) or nil
+			if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+				local loc = tower:GetLocation()
+				spots[tier] = { x = loc.x, y = loc.y, alive = true }
+			elseif spots[tier] ~= nil then
+				spots[tier].alive = false
+			end
+		end
+	end
+end
+
 local function Rebuild(state, team, now)
 	local enemyCreeps = LaneCreeps(UNIT_LIST_ENEMY_CREEPS)
 	local ownCreeps = LaneCreeps(UNIT_LIST_ALLIED_CREEPS)
@@ -920,6 +956,7 @@ function WaveWatch.Update()
 	state = state or { claims = {}, skip = {}, skipLogAt = {}, enemyCreeps = {} }
 	WaveWatch.byTeam[team] = state
 	state.at = now
+	pcall(ReadTowers, state, team)
 	local ok, err = pcall(Rebuild, state, team, now)
 	if not ok and now >= (WaveWatch.errorLogAt or -math.huge) then
 		WaveWatch.errorLogAt = now + 30
@@ -1000,6 +1037,63 @@ function WaveWatch.EnemyCreepsNear(loc, radius)
 		return 0
 	end
 	return CountNear(state.enemyCreeps or {}, loc.x, loc.y, radius)
+end
+
+-- How deep a lane wave at loc is on our side (#333, 2026-12-24 decision). Returns its distance to our Ancient, and
+-- Rules.WaveDeep: past our T2 on its lane, or in a living tower's range there. lane is 1-3; for 0 or nil, the lane whose
+-- tower spots are nearest is used. It reads the team's last scan (ReadTowers), with no engine call. Before the first
+-- scan it returns nil and false.
+function WaveWatch.BaseDepth(loc, lane)
+	local state = WaveWatch.byTeam[GetTeam()]
+	if state == nil or state.ancient == nil or state.towers == nil or loc == nil then
+		return nil, false, nil
+	end
+	local depth = Dist(loc.x, loc.y, state.ancient.x, state.ancient.y)
+	local towers = lane ~= nil and state.towers[lane] or nil
+	if towers == nil then
+		local best = math.huge
+		for _, spots in pairs(state.towers) do
+			for _, spot in pairs(spots) do
+				local d = Dist(loc.x, loc.y, spot.x, spot.y)
+				if d < best then
+					best, towers = d, spots
+				end
+			end
+		end
+	end
+	towers = towers or {}
+	local atTower = false
+	for _, spot in pairs(towers) do
+		if spot.alive and Dist(loc.x, loc.y, spot.x, spot.y) <= Rules.TOWER_RANGE then
+			atTower = true
+		end
+	end
+	local t2 = towers[2]
+	local t2Depth = t2 ~= nil and Dist(t2.x, t2.y, state.ancient.x, state.ancient.y) or nil
+	local deep, why = Rules.WaveDeep(depth, t2Depth, atTower)
+	return depth, deep, why
+end
+
+-- The farm's lane waves (#333, 2026-12-24 decision): a bot that takes a lane wave over its camp notes it every think
+-- (mode_farm_generic.lua FarmMode.TakeLaneWave), so the other bots of the team pick another wave or a camp instead of
+-- all walking to the one nearest our base.
+function WaveWatch.NoteLaneFarm(bot, lane)
+	local state = WaveWatch.byTeam[GetTeam()]
+	if state == nil or bot == nil or lane == nil or lane < 1 then
+		return
+	end
+	state.laneFarm = state.laneFarm or {}
+	state.laneFarm[lane] = { name = bot:GetUnitName(), at = DotaTime() }
+end
+
+-- The other bot that took the lane's wave within Rules.LANE_GOING seconds (nil: none, or bot itself).
+function WaveWatch.LaneFarmBy(lane, bot)
+	local state = WaveWatch.byTeam[GetTeam()]
+	local note = state ~= nil and state.laneFarm ~= nil and state.laneFarm[lane] or nil
+	if note == nil or bot == nil or note.name == bot:GetUnitName() or DotaTime() - note.at > Rules.LANE_GOING then
+		return nil
+	end
+	return note.name
 end
 
 return WaveWatch

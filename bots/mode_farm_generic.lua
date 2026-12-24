@@ -1879,17 +1879,27 @@ function GetDesireHelper()
 			local bestLane = nil
 			local bestScore = 0
 			local laneSkips, laneClear = nil, {}
-			-- #333: a core leaves a lane front another ally already stands on (that ally farms it).
-			local isCoreBot = Fu.IsCore(bot)
+			-- #333: a bot leaves a lane front another ally already stands on (that ally farms it), or whose wave another
+			-- bot of ours took (WaveWatch.LaneFarmBy). After the laning stage every role does this (2026-12-24
+			-- decision); before it, only a core.
+			local laneRole = FarmMode.WaveWatch.Rules.LaneRoleOk(Fu.IsCore(bot), Fu.IsInLaningPhase())
+			-- #333 (2026-12-24 decision): the fronts with a real wave, for FarmMode.PickBaseLane after the loop.
+			local waveFronts = {}
 			for _, lane in pairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 				local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 				local frontDistance = GetUnitToLocationDistance(bot, laneFront)
 				local distanceToOurFountain = Fu.GetDistance(laneFront, teamFountain)
 				local distanceToEnemyFountain = Fu.GetDistance(laneFront, enemyFountain)
+				local ourHalf = distanceToOurFountain < distanceToEnemyFountain
+				-- A real enemy wave there (2+ creeps seen; nil: none). Its depth gives it more reach (Rules.LaneReach).
+				local wave = ourHalf and laneRole and FarmMode.LaneWaveRead(lane, laneFront, frontDistance) or nil
 				if
-					distanceToOurFountain < distanceToEnemyFountain
-					and frontDistance < 6000
-					and not (isCoreBot and FarmMode.AllyOnSpot(laneFront, 1200))
+					ourHalf
+					and frontDistance < FarmMode.WaveWatch.Rules.LaneReach(wave and wave.depth)
+					and not (
+						laneRole
+						and (FarmMode.AllyOnSpot(laneFront, 1200) or FarmMode.WaveWatch.LaneFarmBy(lane, bot) ~= nil)
+					)
 				then
 					local lastSeenEnemies = Fu.GetLastSeenEnemiesNearLoc(laneFront, 1600)
 					local dangerWhy, dangerInfo, held = nil, nil, false
@@ -1908,9 +1918,10 @@ function GetDesireHelper()
 							/ math.max(1, frontDistance)
 							* distanceToEnemyFountain
 							/ math.max(1, distanceToOurFountain)
-						-- #333: for a core, a front with a real enemy wave (2+ creeps seen) ranks above an empty one.
-						if isCoreBot and FarmMode.WaveWatch.EnemyCreepsNear(laneFront, 1200) >= 2 then
+						-- #333: a front with a real enemy wave (2+ creeps seen) ranks above an empty one.
+						if wave ~= nil then
 							score = score * 100
+							waveFronts[#waveFronts + 1] = wave
 						end
 						if score > bestScore then
 							bestScore = score
@@ -1919,6 +1930,8 @@ function GetDesireHelper()
 					end
 				end
 			end
+			-- #333 (2026-12-24 decision): of the real waves in reach, the one nearest our base, not the one nearest the bot.
+			bestLane = FarmMode.PickBaseLane(waveFronts, bestLane)
 			LogDangerSkips(laneSkips, laneClear, function()
 				if bestLane ~= nil then
 					return "lane" .. bestLane
@@ -1938,7 +1951,7 @@ function GetDesireHelper()
 					end
 					if noAltKeep == nil then
 						bot.farmLocation = farmLaneLocation
-						-- #333: a core takes a real wave there over its camp (Think follows the lane target).
+						-- #333: a bot takes a real wave there over its camp (Think follows the lane target).
 						FarmMode.LaneOverCamp(bestLane, farmLaneLocation)
 						return BOT_MODE_DESIRE_VERYHIGH
 					end
@@ -2611,14 +2624,20 @@ function FarmMode.AllyOnSpot(loc, radius)
 	return false
 end
 
--- #333 (maintainer, game 099: "prioritize the task to make lane farm over jungle"): a core takes a lane wave on our half
--- that no ally farms over its camp when it is in reach (WaveWatch.Rules.PreferLaneOverCamp). Sets bot._farmLaneTarget,
--- which Think follows ahead of the camp; the choice is held Rules.LANE_HOLD seconds while creeps are left there, so the
--- bot does not flip between the lane and the camp. lane: 1-3, 0 for the wave next to the bot.
--- Log: [SHy-FARM] lane-over-camp, on a new choice.
+-- #333 (maintainer, game 099: "prioritize the task to make lane farm over jungle"): a bot takes a lane wave on our half
+-- that no ally farms over its camp when it is in reach. A wave near our base uses WaveWatch.Rules.PreferBaseWave
+-- (2026-12-24 decision: more slack the nearer our Ancient); an outer wave uses Rules.PreferLaneOverCamp. Sets
+-- bot._farmLaneTarget, which Think follows ahead of the camp; the choice is held Rules.LANE_HOLD seconds while creeps are
+-- left there, so the bot does not flip between the lane and the camp. lane: 1-3, 0 for the wave next to the bot.
+-- Every role after the laning stage (2026-12-24 decision; Rules.LaneRoleOk), only a core before.
+-- Log: [SHy-FARM] lane-over-camp, on a new choice (FarmMode.TakeLaneWave).
 function FarmMode.LaneOverCamp(lane, loc)
 	-- #333: no wave over a camp the bot is finishing (FarmMode.FinishHolds), not even a held one.
-	if loc == nil or not Fu.IsCore(bot) or FarmMode.FinishHolds() then
+	if
+		loc == nil
+		or not FarmMode.WaveWatch.Rules.LaneRoleOk(Fu.IsCore(bot), Fu.IsInLaningPhase())
+		or FarmMode.FinishHolds()
+	then
 		return false
 	end
 	local Rules = FarmMode.WaveWatch.Rules
@@ -2634,6 +2653,7 @@ function FarmMode.LaneOverCamp(lane, loc)
 		and creeps >= 1
 	then
 		held.loc, held.at = loc, now
+		FarmMode.WaveWatch.NoteLaneFarm(bot, lane)
 		return true
 	end
 	if Fu.GetDistance(loc, Fu.GetTeamFountain()) >= Fu.GetDistance(loc, Fu.GetEnemyFountain()) then
@@ -2643,6 +2663,15 @@ function FarmMode.LaneOverCamp(lane, loc)
 	-- #333: also a camp visit with neutrals left (farmState resets on every mode end, game 132).
 	local finishing = FarmMode.AtCampWithNeutrals()
 		or farmState == farmStateCamp and campLoc ~= nil and #CampNeutrals(bot, campLoc) > 0
+	-- #333 (2026-12-24 decision): a wave near our base (or one hitting our tower) is decided by its own rule, with more
+	-- slack the nearer our Ancient (FarmMode.BaseWaveRead); an outer wave goes on to the plain rule below.
+	local read = FarmMode.BaseWaveRead(lane, loc, creeps, campLoc, finishing)
+	if read.take ~= nil then
+		if not read.take then
+			return false
+		end
+		return FarmMode.TakeLaneWave(lane, loc, creeps, read)
+	end
 	local waveDist = GetUnitToLocationDistance(bot, loc)
 	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
 	if
@@ -2656,6 +2685,54 @@ function FarmMode.LaneOverCamp(lane, loc)
 	then
 		return false
 	end
+	read.waveDist, read.campDist = waveDist, campDist
+	return FarmMode.TakeLaneWave(lane, loc, creeps, read)
+end
+
+-- #333 (2026-12-24 decision): the read of a lane wave for FarmMode.LaneOverCamp: its depth (WaveWatch.BaseDepth), the
+-- distances, and WaveWatch.Rules.PreferBaseWave's answer in read.take (nil: the rule does not apply, the plain rule
+-- decides) with the slack it used in read.slack. read.rule is "base" or "plain".
+function FarmMode.BaseWaveRead(lane, loc, creeps, campLoc, finishing)
+	local Rules = FarmMode.WaveWatch.Rules
+	local depth, deep, deepWhy = FarmMode.WaveWatch.BaseDepth(loc, lane)
+	local read = { depth = depth, deep = deep, deepWhy = deepWhy, rule = "plain" }
+	if not Rules.BaseApplies(depth, deep) then
+		return read
+	end
+	read.creeps = creeps
+	read.allyOn = FarmMode.AllyOnSpot(loc, 1200)
+	read.waveDist = GetUnitToLocationDistance(bot, loc)
+	read.campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
+	read.finishing = finishing
+	read.shrink = not deep and FarmMode.MadstoneShrink() or nil
+	read.take, read.slack = Rules.PreferBaseWave(read)
+	read.rule = "base"
+	return read
+end
+
+-- The Madstone need's shrink of the lane slack as a factor 0-1 (nil: none). It comes from #116's FarmMode.Madstone and
+-- FarmMode.MadstoneRules (PR #557) and is read only when that code is in the build; without it, nil.
+function FarmMode.MadstoneShrink()
+	local madstone, madstoneRules = FarmMode.Madstone, FarmMode.MadstoneRules
+	if
+		madstone == nil
+		or madstoneRules == nil
+		or type(madstone.Need) ~= "function"
+		or type(madstoneRules.LaneSlack) ~= "function"
+	then
+		return nil
+	end
+	local need, cost = madstone.Need(bot)
+	return madstoneRules.LaneSlack(1, need, cost)
+end
+
+-- The bot takes the lane wave over its camp (FarmMode.LaneOverCamp): the lane target Think follows, and the team's note
+-- that it is going there (WaveWatch.NoteLaneFarm). read: FarmMode.BaseWaveRead with waveDist and campDist.
+-- Log: [SHy-FARM] lane-over-camp on a new choice (5s throttle): role= the bot's position, depth= the wave's distance to
+-- our Ancient (-1: not known), slack= the slack the rule used (-1: the plain rule), deep= no, t2 or tower, rule=.
+function FarmMode.TakeLaneWave(lane, loc, creeps, read)
+	local now = DotaTime()
+	local held = bot._farmLaneTarget
 	local fresh = held ~= nil and held.kind == "lane" and held.lane == lane and now - (held.at or -999) <= 1.5
 	bot._farmLaneTarget = {
 		loc = loc,
@@ -2664,24 +2741,101 @@ function FarmMode.LaneOverCamp(lane, loc)
 		kind = "lane",
 		lane = lane,
 	}
+	FarmMode.WaveWatch.NoteLaneFarm(bot, lane)
 	if not fresh and now >= (bot._laneOverCampLogAt or -999) then
 		bot._laneOverCampLogAt = now + 5
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s lane-over-camp lane=%d creeps=%d wave=%d camp=%s at=%.0f,%.0f",
+				"[SHy-FARM] t=%.0f %s lane-over-camp lane=%d creeps=%d wave=%d camp=%s at=%.0f,%.0f role=%d depth=%d slack=%d deep=%s rule=%s",
 				now,
 				ShortName(bot),
 				lane,
 				creeps,
-				math.floor(waveDist),
-				campDist ~= nil and tostring(math.floor(campDist)) or "none",
+				math.floor(read.waveDist or 0),
+				read.campDist ~= nil and tostring(math.floor(read.campDist)) or "none",
 				loc.x,
-				loc.y
+				loc.y,
+				Fu.GetPosition(bot),
+				math.floor(read.depth or -1),
+				math.floor(read.slack or -1),
+				read.deepWhy or "no",
+				read.rule
 			)
 		)
 	end
 	return true
+end
+
+-- A lane front with a real enemy wave (2+ creeps seen within 1200) for the farm's lane pick: { lane, loc, dist, depth,
+-- deep } (WaveWatch.BaseDepth), nil when there is no real wave. dist is the bot's distance to it.
+function FarmMode.LaneWaveRead(lane, loc, dist)
+	if FarmMode.WaveWatch.EnemyCreepsNear(loc, 1200) < 2 then
+		return nil
+	end
+	local depth, deep = FarmMode.WaveWatch.BaseDepth(loc, lane)
+	return { lane = lane, loc = loc, dist = dist, depth = depth, deep = deep }
+end
+
+-- #333 (2026-12-24 decision): of the lane fronts with a real wave (FarmMode.LaneWaveRead), the farm takes the one
+-- nearest our Ancient when it is in reach (WaveWatch.Rules.PickBaseWave), not the one nearest the bot. A fresh lane
+-- choice is kept the flip guard's Rules.LANE_HOLD seconds while its wave is in reach. scoreLane (the old pick by
+-- distance) is kept when no wave is in reach.
+-- Log: [SHy-FARM] lane-pick why=nearest-base when the base-nearest wave beat a nearer one (5s throttle per bot).
+function FarmMode.PickBaseLane(waves, scoreLane)
+	if #waves == 0 then
+		return scoreLane
+	end
+	local Rules = FarmMode.WaveWatch.Rules
+	local now = DotaTime()
+	local campLoc = CampLoc(preferredCamp)
+	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
+	local shrink = FarmMode.MadstoneShrink()
+	for _, wave in ipairs(waves) do
+		wave.inReach = Rules.WaveInReach(wave.dist, campDist, Rules.BaseSlack(wave.depth, wave.deep, shrink))
+	end
+	local held = bot._farmLaneTarget
+	local heldLane = nil
+	if
+		held ~= nil
+		and held.kind == "lane"
+		and now - (held.at or -999) <= 1.5
+		and now - (held.chosenAt or -999) < Rules.LANE_HOLD
+	then
+		heldLane = held.lane
+	end
+	local lane, nearestLane, why = Rules.PickBaseWave(waves, heldLane)
+	if lane == nil then
+		return scoreLane
+	end
+	if why == "nearest-base" and now >= (bot._lanePickLogAt or -999) then
+		bot._lanePickLogAt = now + 5
+		local picked, nearest = nil, nil
+		for _, wave in ipairs(waves) do
+			if wave.lane == lane then
+				picked = wave
+			elseif wave.lane == nearestLane then
+				nearest = wave
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s lane-pick why=nearest-base lane=%d depth=%d dist=%d over=%d overDepth=%d overDist=%d camp=%s role=%d",
+				now,
+				ShortName(bot),
+				lane,
+				math.floor(picked.depth or -1),
+				math.floor(picked.dist or 0),
+				nearestLane,
+				math.floor(nearest.depth or -1),
+				math.floor(nearest.dist or 0),
+				campDist ~= nil and tostring(math.floor(campDist)) or "none",
+				Fu.GetPosition(bot)
+			)
+		)
+	end
+	return lane
 end
 
 -- Camp visit and camp finish (#333, game 132; maintainer: "bots still often leave 1 unit in jungle camp, leave them

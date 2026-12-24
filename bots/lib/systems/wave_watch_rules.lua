@@ -30,6 +30,28 @@ Rules.AT_WAVE = 1600 -- a claimer this close to the wave is on the job whatever 
 Rules.LANE_NEAR = 4500 -- a lane wave this close beats a camp for a core
 Rules.LANE_SLACK = 1500 -- or one at most this much farther than the camp
 Rules.LANE_HOLD = 4 -- seconds a lane-over-camp choice is kept
+-- Lane waves near our base (#333, maintainer 2026-12-24 after game 243: "radiant could have push lanes instead of
+-- jungling. pick lanes that are closer to the base, that also help defending the lane"). Game 243 after 60:00:
+-- Radiant's bots made 138 camp-pick choices against 15 lane-over-camp ones. A wave's depth is its distance to our
+-- Ancient. On our half, a wave gets extra slack over the bot's camp and extra reach (Rules.BaseBonus): none at BASE_FAR
+-- or more, all of BASE_BONUS at BASE_NEAR or less, linear in between. Our towers' distances to our Ancient, from game
+-- 243's TP landings at Radiant towers (`[SHy-TP] tp-land ... tower=tN lane=`, about): T3 1000-1500; T2 3200 mid, 3800
+-- top, 4900 bot; T1 5500 mid, 6500 top, 10400 bot. BASE_NEAR 5000 gives every T2 and the ground behind it the whole
+-- bonus. BASE_FAR 9000 is past the mid river (about 8000) and every T1 but the bottom one. With BASE_BONUS 3000, a wave at
+-- or past our T2 has 4500 of slack: 6000 away, it beats any camp more than 1500 nearer the bot. Only a camp on the way is
+-- taken first. Its reach grows from LANE_REACH to 9000, about 27s of walking at 330 move speed. That is a walk from
+-- anywhere in our jungle to our own T2/T3. Choices, not game data.
+Rules.LANE_REACH = 6000 -- lane fronts this close are farm candidates (the farm's old cap)
+Rules.BASE_NEAR = 5000
+Rules.BASE_FAR = 9000
+Rules.BASE_BONUS = 3000
+-- Among several lane waves in reach, the one nearest our Ancient is farmed (Rules.PickBaseWave). The wave nearest the
+-- bot keeps the choice unless the deeper one is at least this much nearer our Ancient, so two waves about as deep don't
+-- trade places as they walk (creeps walk 325 a second, so 500 is about 1.5s of walking). A choice.
+Rules.DEPTH_MARGIN = 500
+-- A lane wave another bot of ours took this recently is left to it (WaveWatch.LaneFarmBy). The bot renews the note every
+-- think while it walks to the wave, so 2s covers a missed think and a short other mode. A choice.
+Rules.LANE_GOING = 2
 -- A claimer must arrive within the wave's eta plus this many seconds (#333, game 100: Death Prophet t=797 and Lina
 -- t=916 were picked 12000+ away for a wave 3-8s from the tower, their TP on cooldown, and walked 40s while the tower
 -- was hit). Past that the tower has taken the wave and the defend mode answers it. A choice, not game data.
@@ -441,7 +463,7 @@ function Rules.ClaimEnd(s)
 	return nil
 end
 
--- Does a core farm the lane wave instead of its camp? l = {
+-- Does the bot farm an outer lane wave instead of its camp (Rules.PreferBaseWave did not apply)? l = {
 --   creeps     enemy lane creeps seen at the lane front
 --   allyOn     another allied hero is at that front
 --   waveDist   bot to the lane front
@@ -457,6 +479,116 @@ function Rules.PreferLaneOverCamp(l)
 		return true
 	end
 	return l.campDist == nil or waveDist <= l.campDist + Rules.LANE_SLACK
+end
+
+-- Every role farms lane waves after the laning stage (#333, 2026-12-24 decision: supports too); before it, a core.
+function Rules.LaneRoleOk(core, laning)
+	return core == true or not laning
+end
+
+-- Extra slack and reach for a lane wave at depth, its distance to our Ancient. It is 0 at BASE_FAR or more, BASE_BONUS
+-- at BASE_NEAR or less, and linear in between. A nil depth gets 0.
+function Rules.BaseBonus(depth)
+	if depth == nil then
+		return 0
+	end
+	local frac = (Rules.BASE_FAR - depth) / (Rules.BASE_FAR - Rules.BASE_NEAR)
+	return Rules.BASE_BONUS * math.max(0, math.min(1, frac))
+end
+
+-- How far from the bot a lane front may be and still be a farm candidate. depth is nil when there is no real wave
+-- there; then the reach is LANE_REACH.
+function Rules.LaneReach(depth)
+	return Rules.LANE_REACH + Rules.BaseBonus(depth)
+end
+
+-- Is a lane wave deep? It is when it is in a living tower's range (atTower: it hits the tower), or nearer our Ancient
+-- than our T2 on its lane. t2Depth is the T2's distance to our Ancient; for a T2 the scan never saw, BASE_NEAR is used.
+-- Returns true and "tower" or "t2", or false.
+function Rules.WaveDeep(depth, t2Depth, atTower)
+	if atTower then
+		return true, "tower"
+	end
+	if depth ~= nil and depth < (t2Depth or Rules.BASE_NEAR) then
+		return true, "t2"
+	end
+	return false, nil
+end
+
+-- The slack a lane wave has over the bot's camp: LANE_SLACK plus the wave's BaseBonus. shrink (0-1, nil: none) is the
+-- factor the bot's Madstone need puts on it (#116, PR #557: MadstoneRules.LaneSlack). The 2026-12-24 decision keeps the
+-- shrink off a deep wave (past our T2, or hitting a tower).
+function Rules.BaseSlack(depth, deep, shrink)
+	local slack = Rules.LANE_SLACK + Rules.BaseBonus(depth)
+	if not deep and shrink ~= nil then
+		slack = slack * math.max(0, math.min(1, shrink))
+	end
+	return slack
+end
+
+-- Does the base-wave rule decide this wave? Only with a known depth, and with a bonus or a deep wave (one hitting a tower
+-- with no bonus still skips the Madstone shrink). An outer wave goes to Rules.PreferLaneOverCamp.
+function Rules.BaseApplies(depth, deep)
+	return depth ~= nil and (deep == true or Rules.BaseBonus(depth) > 0)
+end
+
+-- Is a wave dist away in reach of a bot whose camp is campDist away (nil: no camp), with that slack?
+function Rules.WaveInReach(dist, campDist, slack)
+	local d = dist or math.huge
+	return d <= Rules.LANE_NEAR or campDist == nil or d <= campDist + (slack or Rules.LANE_SLACK)
+end
+
+-- Does the bot farm a lane wave near our base instead of its camp (#333, 2026-12-24 decision)? b has the fields of
+-- Rules.PreferLaneOverCamp, plus:
+--   depth   the wave's distance to our Ancient (nil: not known)
+--   deep    Rules.WaveDeep
+--   shrink  the Madstone factor (Rules.BaseSlack)
+-- Returns nil when the rule does not apply (Rules.BaseApplies); then the plain rule decides. Otherwise it returns the
+-- answer and the slack it used.
+function Rules.PreferBaseWave(b)
+	if not Rules.BaseApplies(b.depth, b.deep) then
+		return nil
+	end
+	local slack = Rules.BaseSlack(b.depth, b.deep, b.shrink)
+	if (b.creeps or 0) < 2 or b.allyOn or b.finishing then
+		return false, slack
+	end
+	return Rules.WaveInReach(b.waveDist, b.campDist, slack), slack
+end
+
+-- Which lane wave the bot farms (#333, 2026-12-24 decision): the one nearest our base, not the one nearest the bot.
+-- waves holds { lane, dist (bot to the wave), depth, inReach }. held is the lane the flip guard keeps (Rules.LANE_HOLD),
+-- or nil. The wave nearest the bot keeps the pick unless the deepest wave is DEPTH_MARGIN or more nearer our Ancient.
+-- Returns the lane (nil: no wave in reach), the in-reach wave nearest the bot, and why: held, nearest or nearest-base.
+function Rules.PickBaseWave(waves, held)
+	local nearest, deepest, keep = nil, nil, nil
+	for _, w in ipairs(waves or {}) do
+		if w.inReach then
+			if nearest == nil or (w.dist or math.huge) < (nearest.dist or math.huge) then
+				nearest = w
+			end
+			if deepest == nil or (w.depth or math.huge) < (deepest.depth or math.huge) then
+				deepest = w
+			end
+			if held ~= nil and w.lane == held then
+				keep = w
+			end
+		end
+	end
+	if nearest == nil then
+		return nil, nil, nil
+	end
+	if keep ~= nil then
+		return keep.lane, nearest.lane, "held"
+	end
+	if
+		deepest ~= nearest
+		and deepest.depth ~= nil
+		and (nearest.depth or math.huge) - deepest.depth >= Rules.DEPTH_MARGIN
+	then
+		return deepest.lane, nearest.lane, "nearest-base"
+	end
+	return nearest.lane, nearest.lane, "nearest"
 end
 
 return Rules
