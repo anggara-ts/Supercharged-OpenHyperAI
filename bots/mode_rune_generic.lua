@@ -377,6 +377,8 @@ local function IsHumanClaimingRune(runeId)
 			local ping = member:GetMostRecentPing()
 			if
 				ping ~= nil
+				-- A ward spot ping (#523 `!wardrec`) is no rune claim.
+				and Fu.Utils.GameStates.wardRecord ~= true
 				and ping.normal_ping
 				and Fu.GetDistance(ping.location, runeLocation) < 800
 				and GameTime() - ping.time < 5
@@ -2694,7 +2696,8 @@ function RuneMode.IsPingedByHumanPlayer(location, radius)
 		local member = GetTeamMember(playerIndex)
 		if Fu.IsValidHero(member) and not member:IsBot() and GetUnitToLocationDistance(member, location) <= radius then
 			local ping = member:GetMostRecentPing()
-			if ping then
+			-- A sentry spot ping (#523 `!wardrec`) is no danger.
+			if ping and Fu.Utils.GameStates.wardRecord ~= true then
 				if
 					not ping.normal_ping
 					and Fu.GetDistance(ping.location, location) <= 800
@@ -2910,6 +2913,8 @@ function RuneMode.IsHumanDangerPingedRune(runeId)
 			local ping = member:GetMostRecentPing()
 			if
 				ping ~= nil
+				-- A sentry spot ping (#523 `!wardrec`) is no danger.
+				and Fu.Utils.GameStates.wardRecord ~= true
 				and not ping.normal_ping
 				and Fu.GetDistance(ping.location, runeLocation) <= 400
 				and GameTime() - ping.time < 30
