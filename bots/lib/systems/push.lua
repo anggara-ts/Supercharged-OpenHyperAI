@@ -828,6 +828,12 @@ end
 -- window picked lane 1 while the strength push had gone back to lane 2 / badguys_tower4 a second earlier). Required
 -- here, not at the top: strength_push is loaded by the push mode files. Returns lane, target, why, or nil.
 function Push.StrengthLaneHint(adv)
+	-- The team's fresh lane switch first (Push.LaneSwitchFollow, PR #327 item 23): window-lane why=switch. Its target is
+	-- a T3, so Push.WindowT4's read finds no T4 meanwhile, as from the strength push that follows the same switch.
+	local switchLane, switchT3 = Push.LaneSwitchFollow(adv.lane)
+	if switchLane ~= nil then
+		return switchLane, switchT3, "switch"
+	end
 	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
 	if not ok or type(StrengthPush) ~= "table" or StrengthPush.LaneHint == nil then
 		return nil
@@ -6700,7 +6706,8 @@ end
 -- (Push.StepOutPick), else it stands. Resumes when allied creeps are
 -- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
 -- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
--- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower=|wait-creeps dist= reach= past=<dist - reach>
+-- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower= pick=own/team|wait-creeps dist= reach=
+-- past=<dist - reach>
 -- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
 -- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
@@ -6983,8 +6990,9 @@ function Push.NoCreepSwitchLanes(from)
 end
 -- High-ground no-creep hold (maintainer, live game 5037a70 63:19: "leave high ground, or move to nearby lane t3 if t2
 -- already down and ally creep is there"). Gives this bot its order and returns act, extra for the hold's line:
---   switch-lane  another lane's T3 with our creeps at it (PushRules.NoCreepSwitchLane): in a window on this lane the
---                window's lane and target become that lane and T3 (every pusher follows); this bot walks out of the T3's
+--   switch-lane  another lane's T3 with our creeps at it (PushRules.NoCreepSwitchLane), or the team's fresh switch
+--                (Push.LaneSwitchFollow, pick=team): the team's switch record (Push.NoteLaneSwitch) moves the window and
+--                the strength push to that lane and T3 (every pusher follows); this bot walks out of the T3's
 --                reach + 200, or attacks it once our creeps are at it (TOWER_NO_CREEP_CREEP_RANGE) and it is in range;
 --   wait-creeps  creepsComing (ours within NO_CREEP_SWITCH_CREEP_RANGE of the held tower, on their way): it waits
 --                just out of the tower's reach + 200 instead of leaving (they get there before a walk down and back);
@@ -7001,12 +7009,15 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	local lanes = Push.NoCreepSwitchLanes(tower:GetLocation())
 	local switchLane = PushRules.NoCreepSwitchLane(lane, lanes)
+	-- The team's fresh switch wins over this bot's own pick (PR #327 item 23: one lane for the whole team).
+	local teamLane, teamT3 = Push.LaneSwitchFollow(lane)
+	local pick = "own"
+	if teamLane ~= nil then
+		switchLane, pick = teamLane, "team"
+	end
 	if switchLane ~= nil then
-		local t3 = lanes[switchLane].t3
-		local adv = advantageByTeam[GetTeam()]
-		if adv ~= nil and adv.lane == lane and Push.AdvantageActive(GetTeam()) then
-			adv.lane, adv.laneTarget, adv.baseFirstTarget = switchLane, t3, nil
-		end
+		local t3 = teamT3 or lanes[switchLane].t3
+		Push.NoteLaneSwitch(bot, lane, switchLane, t3)
 		local t3Loc = t3:GetLocation()
 		local attackRange = bot:GetAttackRange()
 		local creepsAt = false
@@ -7032,7 +7043,12 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 			)
 		end
 		return "switch-lane",
-			string.format(" lane=%d tower=%s", switchLane, (string.gsub(t3:GetUnitName(), "npc_dota_", "")))
+			string.format(
+				" lane=%d tower=%s pick=%s",
+				switchLane,
+				(string.gsub(t3:GetUnitName(), "npc_dota_", "")),
+				pick
+			)
 	end
 	-- The ramp nearest the bot: the lane T3 spot closest to it.
 	local spots = Push.EnemyT3Info()
@@ -7073,6 +7089,121 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
+end
+-- The team's push lane switch (PR #327 item 23, maintainer 2026-12-24; bots/lib/systems/lane_switch_rules.lua): one
+-- record per team, Fu.Utils.GameStates.pushLaneSwitch[team] = { lane =, from =, at =, target = (that lane's T3), by = },
+-- that the advantage window (Push.NoteLaneSwitch, Push.StrengthLaneHint) and the strength push
+-- (StrengthPush.FollowLaneSwitch) both take, so they agree. Game 216 t=2039-2045: the window on lane 1, the strength
+-- push on lane 2, the hold's switch to lane 3; the window ended with neither of them on lane 3.
+Push.LaneSwitchRules = require(GetScriptDirectory() .. "/lib/systems/lane_switch_rules")
+function Push.LaneSwitchRecord()
+	local states = Fu.Utils.GameStates
+	local records = states ~= nil and states.pushLaneSwitch or nil
+	return records ~= nil and records[GetTeam()] or nil
+end
+-- The fresh switch's lane and T3 for a reader on `lane` (nil: no lane yet), or nil: none fresh, its T3 down, or the
+-- reader is already on that lane.
+function Push.LaneSwitchFollow(lane)
+	local record = Push.LaneSwitchRecord()
+	if not Push.LaneSwitchRules.Fresh(record, DotaTime()) then
+		return nil
+	end
+	local to = Push.LaneSwitchRules.Follow({
+		record = record,
+		now = DotaTime(),
+		lane = lane,
+		standing = Push.IsBuildingStanding(record.target),
+	})
+	if to == nil then
+		return nil
+	end
+	return to, record.target
+end
+-- A bot held at a tower on lane `from` picked the switch to lane `to`'s T3 (Push.NoCreepLeaveHighGround). The record
+-- is written when the held tower is on the window's or the strength push's lane and no fresh switch holds
+-- (LaneSwitchRules.Note). A new record moves a running window to it at once, and the strength push with it. Lines:
+-- [SHy-PUSH] lane-switch lane= from= window= strength= tower= by= (per new record), window-lane why=switch (the window
+-- moved; the fields of WindowLane's line), lane-switch-skip why=not-team (once per 5s per bot).
+function Push.NoteLaneSwitch(bot, from, to, t3)
+	local team = GetTeam()
+	local now = DotaTime()
+	local adv = advantageByTeam[team]
+	local windowLane = adv ~= nil and Push.AdvantageActive(team) and adv.lane or nil
+	local okStrength, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	local strength = nil
+	if okStrength and type(StrengthPush) == "table" and StrengthPush.State ~= nil then
+		strength = StrengthPush.State(team)
+	end
+	local strengthLane = strength ~= nil and strength.active and strength.lane or nil
+	local current = Push.LaneSwitchRecord()
+	local record, why = Push.LaneSwitchRules.Note(current, {
+		now = now,
+		from = from,
+		to = to,
+		windowLane = windowLane,
+		strengthLane = strengthLane,
+		standing = current ~= nil and Push.IsBuildingStanding(current.target),
+	})
+	if why == "not-team" then
+		if now >= (bot._laneSwitchSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._laneSwitchSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s lane-switch-skip why=not-team lane=%d from=%d window=%s strength=%s",
+					now,
+					ShortHeroName(bot),
+					to,
+					from,
+					tostring(windowLane or "-"),
+					tostring(strengthLane or "-")
+				)
+			)
+		end
+		return
+	end
+	if why ~= "new" then
+		return
+	end
+	record.target, record.by = t3, ShortHeroName(bot)
+	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
+	Fu.Utils.GameStates.pushLaneSwitch = Fu.Utils.GameStates.pushLaneSwitch or {}
+	Fu.Utils.GameStates.pushLaneSwitch[team] = record
+	local teamName = team == TEAM_DIRE and "dire" or "radiant"
+	local towerName = (string.gsub(t3:GetUnitName(), "npc_dota_", ""))
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s lane-switch lane=%d from=%d window=%s strength=%s tower=%s by=%s",
+			now,
+			teamName,
+			to,
+			from,
+			tostring(windowLane or "-"),
+			tostring(strengthLane or "-"),
+			towerName,
+			record.by
+		)
+	)
+	if windowLane ~= nil and windowLane ~= to then
+		adv.lane, adv.laneTarget, adv.baseFirstTarget = to, t3, nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-lane lane=%s why=switch was=%s window=%s target=%s from=%s",
+				now,
+				teamName,
+				tostring(to),
+				tostring(windowLane),
+				tostring(adv.why),
+				towerName,
+				record.by
+			)
+		)
+	end
+	if strength ~= nil and StrengthPush.FollowLaneSwitch ~= nil then
+		StrengthPush.FollowLaneSwitch(strength, team, now)
+	end
 end
 -- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
 Push.stepOutFrontByTeam = {}
