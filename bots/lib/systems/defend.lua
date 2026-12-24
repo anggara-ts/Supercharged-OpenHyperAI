@@ -2763,7 +2763,8 @@ function Defend.LastStandPlan(bot)
 end
 -- The hold outbids Valve's attack mode (0.95) while the team is outnumbered at the Ancient and nothing in the front line
 -- can be killed: a lane that still reads the last stand's 0.90 after the base assignment and the lane hold reads
--- HOLD_DESIRE, so the defend Think below keeps the bot behind the Ancient. The lane hold caps the other lanes 0.05
+-- HOLD_DESIRE (or the raised hold, above an attack mode that reads higher: Defend.LastStandOverAttack), so the defend
+-- Think below keeps the bot behind the Ancient. The lane hold caps the other lanes 0.05
 -- under the held one (0.85), so only one lane is raised. A kill, even numbers or a low Ancient leave today's desire, and
 -- attack mode fights as before. A human's order or ping keeps its own desire.
 -- A hurt bot (LastStandRules.Hurt) reads HURT_DESIRE (0.90) on every step but a low Ancient: it holds at the hurt spot,
@@ -2775,6 +2776,50 @@ end
 -- other lane read the last stand within the last second; on a step with no hold (a commit, a low Ancient) it reads the
 -- last stand's own 0.90. Log: [SHy-DEFEND] last-stand-keep (on a change, every 5s).
 Defend.LAST_STAND_MIN_DESIRE = 0.88
+-- The raised hold (LastStandRules.OverAttack; maintainer 2026-12-24 on #553): a fit bot on gather / chip whose attack
+-- mode read at or above the hold gets a hold above that attack desire (game 240: Bloodseeker's Valve attack mode, 1.08-
+-- 1.42, took him off the 0.965 hold). Not while a human's forced order runs (HumanOrders.CapForOrder: the order's 0.97
+-- outbids the plain hold and keeps doing so). Log: [SHy-DEFEND] last-stand-over-attack desire= attack= retreat= (on a
+-- new attack reading, every 5s while it lasts).
+function Defend.LastStandOverAttack(bot, lane, hold, step)
+	if HumanOrders.CapForOrder(bot) ~= nil then
+		return hold
+	end
+	local now = DotaTime()
+	local state = bot._lastStandAttack
+	if state == nil then
+		state = {}
+		bot._lastStandAttack = state
+	end
+	local attack = nil
+	if bot:GetActiveMode() == BotMode.Attack then
+		local modeDesire = bot:GetActiveModeDesire()
+		attack = type(modeDesire) == "number" and modeDesire or nil
+	end
+	local retreat = nil
+	if now - (bot._retreatDesireAt or -999) <= 1 then
+		retreat = bot._retreatDesireNow
+	end
+	local raised, beat = LastStandRules.OverAttack(state, now, hold, attack, retreat)
+	if beat ~= nil and (beat ~= state.logBeat or now >= (state.logAt or -999)) then
+		state.logBeat, state.logAt = beat, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s last-stand-over-attack lane=%s desire=%.2f attack=%.2f retreat=%.2f step=%s hp=%.2f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(laneNames[lane]),
+				raised,
+				beat,
+				retreat or 0,
+				step,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return raised
+end
 local function LastStandKeepLane(bot, lane)
 	if not IsBaseLane(lane) or lane ~= BaseModeLane(bot) then
 		return false
@@ -2802,11 +2847,14 @@ function Defend.LastStandHold(bot, lane, desire)
 	end
 	local hurt = bot._lastStandHurt == true
 	local hold = LastStandRules.HoldDesire(plan.step, plan.why, hurt)
+	if keep and not LastStandKeepLane(bot, lane) then
+		return desire
+	end
+	if hold ~= nil and not hurt then
+		hold = Defend.LastStandOverAttack(bot, lane, hold, plan.step)
+	end
 	if not keep then
 		return hold ~= nil and math.max(desire, hold) or desire
-	end
-	if not LastStandKeepLane(bot, lane) then
-		return desire
 	end
 	-- A commit or a low Ancient: no hold, the last stand's own 0.90 (attack mode fights).
 	local hurtHold = hurt and hold ~= nil

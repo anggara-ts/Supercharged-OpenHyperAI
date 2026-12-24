@@ -148,6 +148,56 @@ T.test("last stand rules: the hold outbids attack mode and stays under the retre
 	T.ok(Rules.HOLD_DESIRE < 0.97, "below a human's danger ping (0.97) and the hard retreat (0.98)")
 end)
 
+-- Game 240, t=3407-3439: Bloodseeker's Valve attack mode read 1.08-1.42 over the 0.965 hold, and he went from 0.99 to
+-- 0.57 HP in 5 s (maintainer 2026-12-24: the hold goes above the attack desire).
+T.test("last stand rules: the raised hold beats the attack desire it read, for the whole hold", function()
+	local Rules = rules()
+	local hold = Rules.HOLD_DESIRE
+	local state = {}
+	T.eq(Rules.OverAttack(state, 100, hold, nil, nil), hold, "attack never read: the plain hold")
+	T.eq(Rules.OverAttack(state, 101, hold, 0.95, nil), hold, "Valve's 0.95: under the hold, nothing changes")
+	local desire, beat = Rules.OverAttack(state, 102, hold, 1.08, nil)
+	T.eq(beat, 1.08)
+	T.eq(desire, Rules.OVER_ATTACK_FLOOR, "1.08: the floor, the outpost holds' 1.50")
+	-- The next thinks run the defend mode, so attack is not read: the raise stays.
+	desire = Rules.OverAttack(state, 103, hold, nil, nil)
+	T.eq(desire, Rules.OVER_ATTACK_FLOOR, "kept while the hold lasts")
+	desire = Rules.OverAttack(state, 103 + Rules.OVER_ATTACK_GAP, hold, nil, nil)
+	T.eq(desire, Rules.OVER_ATTACK_FLOOR, "kept: a hold was asked every think")
+	-- Bloodseeker's highest reading over games 230-242: 1.60. Above the floor, the hold follows it.
+	desire, beat = Rules.OverAttack(state, 110, hold, 1.6, nil)
+	T.eq(beat, 1.6)
+	T.near(desire, 1.6 + Rules.OVER_ATTACK_MARGIN, 1e-9)
+	T.ok(desire > 1.6, "above the attack desire")
+	desire = Rules.OverAttack(state, 111, hold, 1.2, nil)
+	T.near(desire, 1.6 + Rules.OVER_ATTACK_MARGIN, 1e-9, "the highest reading counts")
+	-- No hold asked for OVER_ATTACK_GAP (a commit, a death): the record ends.
+	desire, beat = Rules.OverAttack(state, 111 + Rules.OVER_ATTACK_GAP + 0.1, hold, nil, nil)
+	T.eq(desire, hold)
+	T.eq(beat, nil)
+end)
+
+T.test("last stand rules: the raised hold stays under a retreat override", function()
+	local Rules = rules()
+	local hold = Rules.HOLD_DESIRE
+	local state = {}
+	T.eq(
+		Rules.OverAttack(state, 100, hold, 1.08, 0.98),
+		Rules.OVER_ATTACK_FLOOR,
+		"the 0.98 retreats: attack beat them too"
+	)
+	T.near(Rules.OverAttack(state, 101, hold, nil, 1.25), 1.24, 1e-9, "the 1.25 over-evasive still wins")
+	T.near(Rules.OverAttack(state, 102, hold, nil, 1.1), 1.09, 1e-9, "the 1.10 run (Stone Gaze) still wins")
+	T.eq(Rules.OverAttack(state, 103, hold, nil, nil), Rules.OVER_ATTACK_FLOOR, "the retreat gone: the raise again")
+	T.near(Rules.OverAttack(state, 104, hold, nil, Rules.RETREAT_OVERRIDE), 0.99, 1e-9)
+	T.eq(Rules.OverAttack({}, 100, hold, 1.08, 0.5), Rules.OVER_ATTACK_FLOOR, "a low retreat: no cap")
+	T.eq(
+		Rules.OverAttack({}, 100, hold, 1.08, 0.97),
+		Rules.OVER_ATTACK_FLOOR,
+		"a 0.97 retreat: under the override line, no cap"
+	)
+end)
+
 T.test("last stand rules: no buyback while the hero reincarnates", function()
 	local Rules = rules()
 	T.ok(Rules.Reincarnating(3.0, 2), "Wraith King 2 s after he fell with Reincarnation ready: wait")

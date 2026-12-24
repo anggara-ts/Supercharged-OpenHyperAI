@@ -273,3 +273,56 @@ T.test("defend think: last stand: a hurt bot holds at the fountain side and chip
 	T.ok(dist(order[2], Fu.GetTeamFountain()) <= 50, "into the fountain")
 	T.ok(string.find(table.concat(Stub.printed, "\n"), "last%-stand%-hurt act=fountain") ~= nil)
 end)
+
+-- Game 240, t=3407-3439 (#294; maintainer 2026-12-24 on #553: the hold goes above the attack desire): Bloodseeker's Valve
+-- attack mode read 1.08-1.42 over the 0.965 hold, and he went from 0.99 to 0.57 HP in 5 s.
+T.test("defend think: last stand: the hold goes above an attack mode that reads higher", function()
+	local g = setup()
+	outnumberedAtAncient(g)
+	local function hold(why, desire)
+		g.bot._lastStandAt = Stub.time
+		g.bot._defendWhy = why
+		return g.Defend.LastStandHold(g.bot, LANE_MID, desire)
+	end
+	T.eq(hold("ancient-last-stand", 0.9), 0.965, "attack mode not read: the plain hold")
+	-- Attack mode is the active mode at 1.08.
+	g.bot.GetActiveMode = function()
+		return g.Dota.BotMode.Attack
+	end
+	g.bot.GetActiveModeDesire = function()
+		return 1.08
+	end
+	T.eq(hold("ancient-last-stand", 0.9), 1.5, "above Valve's 1.08: the outpost holds' 1.50")
+	T.ok(
+		string.find(table.concat(Stub.printed, "\n"), "last%-stand%-over%-attack lane=mid desire=1%.50 attack=1%.08")
+			~= nil
+	)
+	-- The defend mode runs now, so attack mode is not read: the raise stays.
+	g.bot.GetActiveMode = function()
+		return g.Dota.BotMode.DefendTowerMid
+	end
+	Stub.time = Stub.time + 1
+	T.eq(hold("ancient-last-stand", 0.9), 1.5, "kept while the hold lasts")
+	T.eq(hold("base-not-needed", 0), 1.5, "a cut bot on its base lane: the raised hold too")
+	-- A retreat override of this think (the 1.25 over-evasive) stays above it.
+	g.bot._retreatDesireNow, g.bot._retreatDesireAt = 1.25, Stub.time
+	T.near(hold("ancient-last-stand", 0.9), 1.24, 1e-9, "under a retreat override")
+	g.bot._retreatDesireNow = 0.98
+	T.eq(hold("ancient-last-stand", 0.9), 1.5, "the 0.98 retreats: attack beat them too")
+	g.bot._retreatDesireNow = nil
+	-- A human's forced order: no raise, its 0.97 outbids the plain hold.
+	local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local capForOrder = HumanOrders.CapForOrder
+	HumanOrders.CapForOrder = function()
+		return 0.96
+	end
+	T.eq(hold("ancient-last-stand", 0.9), 0.965, "a forced order: the plain hold")
+	HumanOrders.CapForOrder = capForOrder
+	-- Hurt: the hurt hold (0.90), under the retreats.
+	g.bot._lastStandHurt = true
+	T.eq(hold("ancient-last-stand", 0.9), 0.9, "hurt: no raise")
+	g.bot._lastStandHurt = nil
+	-- No hold asked for OVER_ATTACK_GAP seconds: the record ends.
+	Stub.time = Stub.time + 6
+	T.eq(hold("ancient-last-stand", 0.9), 0.965, "a new hold: the plain hold until attack reads higher again")
+end)

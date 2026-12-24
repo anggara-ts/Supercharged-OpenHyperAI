@@ -12,7 +12,8 @@ local Rules = {}
 -- Enemies no further than the closest one + this are the same front line; one further back is behind it.
 Rules.FRONT_MARGIN = 300
 -- The hold's defend desire: above Valve's attack mode (it reads 0.95: `mode=attack/0.95` in that game) and team roam's
--- 0.96 follow, below a human's danger ping (0.97) and the hard / creep-low retreats (0.98).
+-- 0.96 follow, below a human's forced order (0.97) and the hard / creep-low retreats (0.98). A bot whose attack mode
+-- reads above it gets the raised hold instead (Rules.OverAttack).
 Rules.HOLD_DESIRE = 0.965
 -- A holding bot hits an enemy within its attack range + REACH_EXTRA of it, while it stands within LEASH of the hold
 -- spot (behind the Ancient, on the fountain side); further out it walks back instead of chasing.
@@ -161,6 +162,48 @@ function Rules.HoldDesire(step, why, hurt)
 		return Rules.HOLD_DESIRE
 	end
 	return nil
+end
+
+-- The raised hold: above the bot's attack desire (maintainer 2026-12-24, on #553: "use your default answers"; the
+-- default was to return the hold above the attack desire while the plan says gather or chip). Game 240, the chip window
+-- t=3407-3439: Bloodseeker's Valve attack mode read 1.08, 1.37, 1.24, 1.14 and 1.42 over the 0.965 hold (`mode=attack/
+-- 1.08`), and he went from 0.99 to 0.57 HP in 5 s. Over games 230-242 only Bloodseeker's attack mode read above 1, up to
+-- 1.60 (game 237 t=2819); every other hero's tops at 0.95, under HOLD_DESIRE, so for them nothing changes.
+-- Once the bot's attack mode is read at or above the hold, the hold returns the larger of OVER_ATTACK_FLOOR (the outpost
+-- hero holds' BOT_DESIRE_OVERRIDE * 1.5, mode_outpost_generic.lua) and the highest attack desire read + OVER_ATTACK_MARGIN,
+-- for as long as the hold lasts: a raise that lasted only while attack is the active mode would hand the bot back to
+-- attack on the next think (game 240: [SHy-FLIP] changes=6 by t=3426). The floor leaves one attack think per stand in
+-- most games (7 of the 3964 attack readings in the mode, FLIP and death lines of games 230-242 were above 1.45).
+-- The raised hold outbids the retreats under 1 (the hard and creep-low retreats, 0.98), as attack did, and Valve's
+-- evasive mode (1.00). It stays under a retreat override (RETREAT_OVERRIDE and up, the bot's own retreat desire of this
+-- think: the 1.10 run from Medusa's Stone Gaze or under 20% HP, the 1.25 over-evasive, the 1.50 item combine, Weaver's
+-- 2.0), so those win as they did over a lower attack. A human's forced order (0.97): defend.lua skips the raise while one
+-- runs. The hurt line (HURT_HP) takes a raised bot off it, to HURT_DESIRE.
+-- The record ends when no hold was asked for OVER_ATTACK_GAP seconds (a commit, a death, the end of the stand).
+Rules.OVER_ATTACK_FLOOR = 1.5
+Rules.OVER_ATTACK_MARGIN = 0.05
+Rules.OVER_ATTACK_GAP = 5
+Rules.RETREAT_OVERRIDE = 1
+-- state: the bot's own record ({ attack, at }); now: game time; hold: HoldDesire's answer for a fit bot on gather /
+-- chip; attack: its attack mode's desire when attack is its active mode now, else nil; retreat: its retreat desire of
+-- this think, else nil.
+-- Returns the desire to return, and the attack desire it beats (nil: no raise, the desire is the hold).
+function Rules.OverAttack(state, now, hold, attack, retreat)
+	if state.at == nil or now - state.at > Rules.OVER_ATTACK_GAP then
+		state.attack = nil
+	end
+	state.at = now
+	if attack ~= nil and attack >= hold and attack > (state.attack or 0) then
+		state.attack = attack
+	end
+	if state.attack == nil then
+		return hold, nil
+	end
+	local raised = math.max(Rules.OVER_ATTACK_FLOOR, state.attack + Rules.OVER_ATTACK_MARGIN)
+	if retreat ~= nil and retreat >= Rules.RETREAT_OVERRIDE then
+		raised = math.max(hold, math.min(raised, retreat - 0.01))
+	end
+	return raised, state.attack
 end
 
 -- The cuts a bot inside the last stand never takes on its base lane: the base assignment's "no rim needs you", the high
