@@ -1046,6 +1046,62 @@ T.test("roshan drop: a full bag names who takes the Shard, and makes room itself
 	T.ok(not Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "only keep items left: nothing to leave")
 end)
 
+T.test("roshan drop: a human taker gets the first 5 s, then a full bag makes room itself", function()
+	-- Maintainer (2026-12-24, #119): "lower the timeout from 15s to 5s to prevent snatching".
+	local _, Item, team, loc, printed, short = claimScene({ 0, 0, 0, 0, 0 })
+	_G.GetItemCost = function(name)
+		return name == "item_clarity" and 50 or 2000
+	end
+	local function item(name)
+		return {
+			GetName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local passer = team[1]
+	for bagSlot = 0, 8 do
+		passer._items[bagSlot] = item(bagSlot == 7 and "item_clarity" or "item_branches")
+	end
+	team[2].IsBot = function()
+		return false
+	end
+	_G.GetDroppedItemList = function()
+		return { { item = item("item_refresher_shard"), location = loc } }
+	end
+	for slot = 3, 5 do
+		team[slot]._alive = false
+	end
+	Stub.time = 3200
+	T.ok(not Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "the human near gets the first go")
+	T.eq(
+		printed("room pass refresher_shard why=bag%-full dist=0 taker=" .. short(2) .. " takerDist=%d+ self=no"),
+		1,
+		"named as the taker"
+	)
+	Stub.time = 3204.9
+	T.ok(not Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "still within 5 s")
+	T.eq(printed("human%-wait%-end"), 0, "no end line yet")
+	Stub.time = 3205
+	T.ok(Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "5 s on: the passer makes room itself")
+	T.eq(
+		printed("room pass refresher_shard why=bag%-full dist=0 taker=none takerDist=%-1 self=yes spare=clarity"),
+		1,
+		"printed at once on the change"
+	)
+	T.eq(
+		printed("human%-wait%-end refresher_shard human=" .. short(2) .. " after=5 taker=none"),
+		1,
+		"the end of the human's go"
+	)
+	Stub.time = 3206
+	Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard")
+	T.eq(printed("human%-wait%-end"), 1, "once per item")
+end)
+
 T.test("roshan drop: making room itself, a full bag leaves its cheap spare first, then the usual drop", function()
 	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer", "item_clarity", "item_ward_sentry" })
 	world.putOnGround("item_refresher_shard")

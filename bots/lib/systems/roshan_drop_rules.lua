@@ -571,6 +571,16 @@ function RoshanDropRules.SelfRoom(o)
 	end
 	return true, o.takerDist == nil and "no-taker" or "taker-far"
 end
+-- A human ally gets the first go at a Cheese, Refresher Shard or Banner for HUMAN_TAKER_WAIT seconds after the team
+-- first sees it on the ground. After that the claim passes over humans, and so does a full bag's `room pass` (its taker
+-- is the claim's winner), so the passer makes room itself instead of leaving the item in the pit. Maintainer
+-- (2026-12-24, #119): "lower the timeout from 15s to 5s to prevent snatching". The Aegis keeps its own wait
+-- (AEGIS_HUMAN_WAIT in item.lua).
+RoshanDropRules.HUMAN_TAKER_WAIT = 5
+-- seenAgo: seconds since the team first saw the item on the ground. True while a human still gets the first go.
+function RoshanDropRules.HumanFirstGo(seenAgo)
+	return (seenAgo or 0) < RoshanDropRules.HUMAN_TAKER_WAIT
+end
 -- The backpack item a full bag leaves for a Cheese or Shard (SelfRoom), or nil: the cheapest one that can be dropped,
 -- is not a keep item and costs more than 0 and less than SELF_ROOM_MAX_COST.
 -- spares: { { name, cost, keep (keep item, undroppable or put aside for the Aegis) }, ... }.

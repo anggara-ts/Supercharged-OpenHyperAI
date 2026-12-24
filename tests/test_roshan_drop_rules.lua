@@ -510,6 +510,11 @@ T.test("pit items: a full bag with no ally to take a Cheese or Shard makes room 
 	T.eq(R.SelfRoomSpare({ { name = "item_point_booster", cost = 1200 } }), nil, "not worth more than the Shard (1000)")
 	T.eq(R.SelfRoomSpare({ { name = "item_quarterstaff", cost = 1000 } }), nil, "nor as much")
 	T.eq(R.SelfRoomSpare({ { name = "item_trusty_shovel", cost = 0 } }), nil, "never an item of unknown value")
+	-- Maintainer (2026-12-24, #119): "lower the timeout from 15s to 5s to prevent snatching".
+	T.eq(R.HUMAN_TAKER_WAIT, 5, "a human gets 5 s")
+	T.eq(R.HumanFirstGo(0), true, "just dropped: the human's go")
+	T.eq(R.HumanFirstGo(4.9), true, "still within 5 s")
+	T.eq(R.HumanFirstGo(5), false, "5 s on: the bots take it")
 	T.eq(R.SelfRoomSpare({ { name = "item_gem", cost = 900, keep = true }, band }), band, "never a keep item")
 	T.eq(R.SelfRoomSpare({}), nil, "an empty backpack")
 end)

@@ -1920,14 +1920,37 @@ function Item.AegisClaim(loc)
 end
 -- The ally that takes a Banner, Cheese or Shard lying at loc (RoshanDropTier order, the closest of a tier; someone of
 -- a better tier within walking range keeps the claim), or nil.
+-- When the team first saw each Cheese, Shard or Banner on the ground (RoshanDropRules.HUMAN_TAKER_WAIT): one entry per
+-- team and item, shared by the team's bots (one Lua state); a new one when the item moved or went unseen for 5 s.
+-- [SHy-ROSH] human-wait-end <item> human= after= taker= : once per item, when the claim first passes over a human.
+local roshanHumanSeen = {}
 local function RoshanClaimWinner(kind, itemName, loc)
 	local tiers = kind == "consumable" and { 1, 2, 3, 4 } or { 1, 2 }
+	local now = DotaTime()
+	local team = GetTeam()
+	roshanHumanSeen[team] = roshanHumanSeen[team] or {}
+	local seen = roshanHumanSeen[team][itemName]
+	if
+		seen == nil
+		or now - seen.lastSeen > 5
+		or math.abs(seen.loc.x - loc.x) > 100
+		or math.abs(seen.loc.y - loc.y) > 100
+	then
+		seen = { loc = loc, at = now, lastSeen = now }
+		roshanHumanSeen[team][itemName] = seen
+	end
+	seen.lastSeen = now
+	local humanFirstGo = RoshanDropRules.HumanFirstGo(now - seen.at)
+	local passedHuman = nil
 	local function closest(tier, maxDist)
 		local best, bestDist, bestId = nil, maxDist, math.huge
 		local players = GetTeamPlayers(GetTeam())
 		for i = 1, #players do
 			local ally = GetTeamMember(i)
-			if RoshanDropCandidate(ally, itemName) and RoshanDropTier(ally, kind, itemName) == tier then
+			local human = ally ~= nil and ally.IsBot ~= nil and not ally:IsBot()
+			if human and not humanFirstGo and RoshanDropCandidate(ally, itemName) then
+				passedHuman = passedHuman or ally
+			elseif RoshanDropCandidate(ally, itemName) and RoshanDropTier(ally, kind, itemName) == tier then
 				local dist = GetUnitToLocationDistance(ally, loc)
 				local id = ally:GetPlayerID() or 99
 				if dist <= bestDist and (dist < bestDist or id < bestId) then
@@ -1949,7 +1972,23 @@ local function RoshanClaimWinner(kind, itemName, loc)
 		return nil
 	end
 	-- Someone of a better tier within walking range keeps the claim. Otherwise it falls through.
-	return winner(4000) or winner(math.huge)
+	local taker = winner(4000) or winner(math.huge)
+	if passedHuman ~= nil and not seen.endLogged then
+		seen.endLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s human-wait-end %s human=%s after=%.0f taker=%s",
+				now,
+				team == TEAM_RADIANT and "radiant" or "dire",
+				ItemShort(itemName),
+				HeroShort(passedHuman),
+				now - seen.at,
+				taker ~= nil and HeroShort(taker) or "none"
+			)
+		)
+	end
+	return taker
 end
 -- The backpack item a full bag leaves on the ground to make room for a Cheese or Shard itself
 -- (RoshanDropRules.SelfRoomSpare), or nil. Never a keep item, an undroppable one or the item put aside for the Aegis.
