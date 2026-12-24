@@ -280,7 +280,7 @@ T.test("human orders: a danger ping needs no responders", function()
 	T.eq(decisions[3].answer, "far", "1300 away: not affected")
 	T.eq(R.DANGER_RADIUS, 1200, "maintainer: ~1200")
 	T.ok(R.DANGER_SAFE > R.DANGER_RADIUS, "backs off past the radius")
-	T.eq(#R.ReplyPlan("danger", "go", "agree", nil, {}), 0, "no chat reply")
+	T.eq(#R.ReplyPlan("danger", "go", "agree", nil, {}), 0, "nothing planned at the start (Rules.DangerReply answers)")
 	-- Three X-pings stay a danger ping: never forced (no team TP onto the danger spot).
 	obey = R.PickResponders("danger", {
 		{ id = 1, dist = 900, state = "ok" },
@@ -361,7 +361,7 @@ T.test(
 		T.eq(R.ShouldAck("push", { [9] = true }, 9), false, "said it for this chain already")
 		T.eq(R.ShouldAck("push", { [9] = true }, 7), true, "another bot of the chain")
 		T.eq(R.ShouldAck("push", nil, 7), true, "no acked table yet")
-		T.eq(R.ShouldAck("danger", {}, 7), false, "a danger ping: no line")
+		T.eq(R.ShouldAck("danger", {}, 7), false, "a danger ping: no line per bot (one reply per ping, DangerReply)")
 		-- Everyone joins later (fighting / dead): nothing now, each says its line at its first obey.
 		T.eq(#R.ReplyPlan("push", "queue", "forced", nil, { now = 500 }), 0, "queue: no reply")
 		-- Nobody goes: one short reason, said after the 3s a repeated ping has to force the order.
@@ -419,7 +419,8 @@ T.test("human orders: each order kind has its own reply line", function()
 	T.eq(R.AckKey("fog", nil, false), "on-my-way", "fog")
 	T.eq(R.AckKey("move", nil, false), "on-my-way", "move")
 	T.eq(R.AckKey("scout", nil, false), "on-my-way", "anything else")
-	for _, kind in ipairs({ "push", "defend", "gank", "farm", "rosh", "group", "fog" }) do
+	T.eq(R.AckKey("danger", nil, false), "backing-off", "an X-ping: backing off (2026-12-24)")
+	for _, kind in ipairs({ "push", "defend", "gank", "farm", "rosh", "group", "fog", "danger" }) do
 		T.ok(R.ACK_KEYS[R.AckKey(kind, "top", true)], kind .. " gives a known reply key")
 	end
 end)
@@ -852,4 +853,142 @@ T.test("human orders: the newest ping among all the team's humans is read", func
 	times[1] = 599
 	who = Orders.NewestHumanPing()
 	T.ok(who == humans[1], "the first human pings again: his ping is read")
+end)
+
+-- Maintainer, 2026-12-24: "make bot reply when X-pinged". One reply per ping chain: the nearest bot it moved says
+-- "Backing off"; with none moved, the nearest tower defender says its busy line; nobody near: nothing.
+T.test("human orders: an X-ping gets one reply, from the nearest bot it moved", function()
+	local R = rules()
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	-- Two bots backed off: the nearer one answers.
+	local reply, why = R.DangerReply({
+		moved = { { id = 13, dist = 900 }, { id = 11, dist = 400 } },
+		pending = 0,
+		now = 100.2,
+		firstMoveAt = 100,
+	})
+	T.eq(why, "moved", "the ping moved bots")
+	T.eq(reply.id, 11, "the bot nearest the spot (400)")
+	T.eq(reply.key, "backing-off", "its back-off line")
+	T.eq(Lines.Get("en", reply.key, "Lina"), "Backing off", "what the player reads")
+	T.ok(R.ACK_KEYS[reply.key] and not R.IsRefusalKey(reply.key), "an ack: no refusal limit, no insist drop")
+	-- An asked bot has not moved yet: wait a moment, so the nearest of the bots moving at once speaks.
+	local settling = { moved = { { id = 13, dist = 900 } }, pending = 1, now = 100.2, firstMoveAt = 100 }
+	T.eq(R.DangerReply(settling), "wait", "settling")
+	settling.now = 100 + R.DANGER_REPLY_SETTLE
+	T.eq(R.DangerReply(settling).id, 13, "after the settle time the bot that moved answers")
+	T.eq(R.DangerReply({ moved = {}, pending = 2, now = 100 }), "wait", "nobody moved yet")
+	-- The same X-ping again within 3 s (a chain): answered already.
+	reply, why = R.DangerReply({ moved = { { id = 11, dist = 400 } }, chainReplied = true, now = 100 })
+	T.eq(reply, nil, "no second reply in a chain")
+	T.eq(why, "chain", "why: chain")
+	-- Nobody moved, tower defenders near the spot: the nearest says its busy line, with its lane.
+	local defenders = {
+		{ id = 12, dist = 1100, state = "busy:defend-top" },
+		{ id = 14, dist = 700, state = "busy:defend-mid" },
+	}
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 900 })
+	T.eq(why, "busy", "kept by a tower defence")
+	T.eq(reply.id, 14, "the nearest defender")
+	T.eq(reply.key, "busy-defend", "Rules.BusyKey")
+	T.eq(reply.lane, "mid", "its lane")
+	T.eq(Lines.Get("en", reply.key, "Lina", nil, { lane = reply.lane }), "Defending mid", "what the player reads")
+	-- A bot it moved beats a defender: still one reply.
+	reply = R.DangerReply({ moved = { { id = 11, dist = 1000 } }, pending = 0, defenders = defenders, now = 900 })
+	T.eq(reply.key, "backing-off", "the bot it moved answers")
+	-- Asked bots still pending: no busy line yet; once the back-off is over it comes.
+	T.eq(R.DangerReply({ moved = {}, pending = 1, defenders = defenders, now = 900 }), "wait", "wait for the asked bot")
+	reply = R.DangerReply({ moved = {}, pending = 1, defenders = defenders, now = 906, ended = true })
+	T.eq(reply.id, 14, "the back-off ended without a move: the defender")
+	-- The busy line is a reason: the team's 30 s limit applies.
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 900, lastRefusalAt = 890 })
+	T.eq(reply, nil, "a reason 10 s ago: quiet")
+	T.eq(why, "limit", "why: limit")
+	-- Nobody moved and nobody defends near the spot: no reply.
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = {}, now = 900 })
+	T.eq(reply, nil, "nobody near: nothing")
+	T.eq(why, "nobody", "why: nobody")
+	T.eq(select(2, R.DangerReply({ now = 900 })), "nobody", "empty input")
+end)
+
+-- The runtime of the reply above: the bots back off (the assemble mode's think), the next order tick picks the speaker
+-- and the reply queue says it, once.
+T.test("human orders: an X-ping is answered once, through the reply queue", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bots = {}
+	for slot = 1, 4 do
+		bots[slot] = GetTeamMember(slot)
+	end
+	-- 300 from slot 1; slot 3 is the nearest (about 141 away).
+	local loc = Vector(-4600, -4950, 0)
+	local order = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
+	T.eq(Orders.state.danger, order, "the back-off runs")
+	T.eq(#Orders.state.replies, 0, "nothing said before a bot moves")
+	for slot = 1, 4 do
+		T.ok(Orders.AssembleThink(bots[slot]), "slot " .. slot .. " backs off")
+	end
+	T.stub.time = 900.6
+	Orders.Tick(bots[1])
+	T.eq(#Orders.state.replies, 1, "one reply for the ping")
+	local reply = Orders.state.replies[1]
+	T.eq(reply.key, "backing-off", "the back-off line")
+	T.eq(reply.kind, "danger", "for the danger ping")
+	T.eq(reply.speakerId, bots[3]:GetPlayerID(), "said by the bot nearest the spot")
+	Orders.Tick(bots[3])
+	T.eq(#Orders.state.replies, 0, "said")
+	local said = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "said id=" .. order.id .. " kind=danger reply=backing-off", 1, true) then
+			said = said + 1
+		end
+	end
+	T.eq(said, 1, "[SHy-PING] said ... kind=danger reply=backing-off, once")
+	T.stub.time = 901.2
+	Orders.Tick(bots[1])
+	T.eq(#Orders.state.replies, 0, "no second reply on later ticks")
+	-- The same X-ping again (a chain): answered already.
+	local again = Orders.Start("danger", "insist", human, loc, {}, bots[1], "ask", 2, order.acked)
+	for slot = 1, 4 do
+		Orders.AssembleThink(bots[slot])
+	end
+	T.stub.time = 901.8
+	Orders.Tick(bots[1])
+	T.eq(again.reply, "none", "the chain's second ping: no reply")
+	T.eq(#Orders.state.replies, 0, "nothing queued")
+end)
+
+T.test("human orders: an X-ping that moves nobody gets one tower defender's busy line", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bots = {}
+	for slot = 1, 4 do
+		local member = GetTeamMember(slot)
+		member.GetActiveMode = function()
+			return BOT_MODE_DEFEND_TOWER_TOP
+		end
+		member.GetActiveModeDesire = function()
+			return 0.9
+		end
+		bots[slot] = member
+	end
+	local loc = Vector(-4600, -4950, 0)
+	local order = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
+	T.eq(Orders.state.danger, nil, "nobody backs off")
+	T.eq(order.reply, "busy-defend", "decided at the start")
+	T.eq(#Orders.state.replies, 1, "one reply")
+	T.eq(Orders.state.replies[1].speakerId, bots[3]:GetPlayerID(), "the defender nearest the spot")
+	-- Another X-ping 10 s later: the team's refusal limit keeps it quiet.
+	T.stub.time = 910
+	local second = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
+	T.eq(second.reply, "none", "no second busy line within 30 s")
+	T.eq(#Orders.state.replies, 1, "only the first one queued")
 end)

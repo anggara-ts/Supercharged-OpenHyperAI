@@ -35,7 +35,9 @@ local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display
 -- [SHy-PING] a danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead|defend
 -- dist=<from the spot> was=ok|busy:<mode>|chase (its state when pinged) held= enemy= enemyAt= (enemy heroes at the
 -- spot so far), and <human> danger-after id= during= after= ... once the spot's watch ends (WatchDanger). The mode
--- it pulls the bot out of, once per mode: <hero> danger-yield id= mode= des= backoff= was= (DangerBackoff).
+-- it pulls the bot out of, once per mode: <hero> danger-yield id= mode= des= backoff= was= (DangerBackoff). Its one
+-- reply, once per ping: <hero> danger-reply id= reply=backing-off|busy-defend|none why= dist= moved=
+-- (DecideDangerReply), then the usual <hero> said id= kind=danger reply=<key>.
 local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
 
@@ -685,6 +687,66 @@ local function StartDangerWatch(order)
 	state.dangerAfter = { order = order, endedAt = now, untilAt = now + DANGER_WATCH_AFTER, max = 0 }
 end
 
+-- A danger ping's one reply (Rules.DangerReply; maintainer, 2026-12-24: "make bot reply when X-pinged"), decided once
+-- per ping: at the start when the ping asks nobody, on the order ticks while bots back off, and when the back-off ends
+-- (`ended`). Not when a newer danger ping replaces it (that ping answers) or `!stop` cancels it. The line goes through
+-- the reply queue (QueueReply); its speaker joins the chain's acked bots, so a repeated X-ping is not answered again.
+-- Logs once per ping: [SHy-PING] <hero|-> danger-reply id= reply=<key>|none why=moved|busy|chain|nobody|limit
+-- dist=<the speaker's, from the spot when pinged> moved=<bots that backed off so far>.
+local function DecideDangerReply(order, ended)
+	if order == nil or order.kind ~= "danger" or order.reply ~= nil then
+		return
+	end
+	local moved, defenders, pending = {}, {}, 0
+	for id, entry in pairs(order.bots) do
+		if entry.moved then
+			moved[#moved + 1] = { id = id, dist = entry.dist }
+		elseif entry.state == "obey" then
+			pending = pending + 1
+		elseif entry.defendState ~= nil then
+			defenders[#defenders + 1] = { id = id, dist = entry.dist, state = entry.defendState }
+		end
+	end
+	for _, defender in ipairs(order.defenders or {}) do
+		defenders[#defenders + 1] = defender
+	end
+	local reply, why = Rules.DangerReply({
+		moved = moved,
+		pending = pending,
+		defenders = defenders,
+		firstMoveAt = order.firstMoveAt,
+		now = DotaTime(),
+		ended = ended,
+		chainReplied = next(order.acked or {}) ~= nil,
+		lastRefusalAt = state.refusalAt,
+	})
+	if reply == "wait" then
+		return
+	end
+	order.reply = reply ~= nil and reply.key or "none"
+	local speaker, dist = nil, nil
+	if reply ~= nil then
+		order.acked = order.acked or {}
+		order.acked[reply.id] = true
+		QueueReply(order.id, order.kind, reply.id, reply.key, order.from, nil, nil, { lane = reply.lane })
+		speaker = MemberById(reply.id)
+		for _, item in ipairs(why == "moved" and moved or defenders) do
+			if item.id == reply.id then
+				dist = item.dist
+			end
+		end
+	end
+	Log(
+		"%s danger-reply id=%d reply=%s why=%s dist=%s moved=%d",
+		Short(speaker),
+		order.id,
+		order.reply,
+		tostring(why),
+		dist ~= nil and string.format("%.0f", dist) or "-",
+		#moved
+	)
+end
+
 local function Finish(slot, why)
 	local order = state[slot]
 	if order == nil then
@@ -719,6 +781,7 @@ local function LeaveOrder(order, entry, why)
 		state.order = nil
 	elseif state.danger == order then
 		state.danger = nil
+		DecideDangerReply(order, true)
 		StartDangerWatch(order)
 	end
 end
@@ -871,15 +934,24 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	end
 	-- A danger back-off keeps each bot's state when pinged (`was=` on its done line: ok, or busy:<mode> since #222, or
 	-- chase: a fighting bot that was chasing, 2026-12-23).
-	local stateById = {}
+	local stateById, distById = {}, {}
 	if kind == "danger" then
 		for _, cand in ipairs(cands) do
 			local fighting = cand.state == "fight" or cand.state == "losing"
 			stateById[cand.id] = (fighting and cand.chasing) and "chase" or cand.state
+			distById[cand.id] = cand.dist
+		end
+		-- The bots near the spot that a tower defence keeps (not asked, Rules.IsDefendState): one may answer with its
+		-- busy line when the ping moves nobody (DecideDangerReply, 2026-12-24).
+		order.defenders = {}
+		for _, d in ipairs(decisions) do
+			if d.answer == "ignore" and Rules.IsDefendState(d.state) then
+				order.defenders[#order.defenders + 1] = { id = d.id, dist = d.dist, state = d.state }
+			end
 		end
 	end
 	for _, id in ipairs(obey) do
-		order.bots[id] = { state = "obey", unit = unitById[id], was = stateById[id] }
+		order.bots[id] = { state = "obey", unit = unitById[id], was = stateById[id], dist = distById[id] }
 	end
 	for _, id in ipairs(queue) do
 		order.bots[id] = { state = "queue", unit = unitById[id], why = queueWhy[id] }
@@ -966,6 +1038,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		if #obey > 0 then
 			Finish("danger", "replaced")
 			state.danger = order
+		else
+			-- It moves nobody: a tower defender near the spot may say its busy line now (DecideDangerReply).
+			DecideDangerReply(order, true)
 		end
 	elseif verdict ~= "refuse" then
 		EndOrder("replaced")
@@ -1107,15 +1182,18 @@ local function StartPingOrder(human, ping, tickBot)
 	local acked = nil
 	if current.count >= 2 then
 		-- The order is forced now: a reason not said yet is dropped, and the bots that already said their line for
-		-- this chain don't say it again.
-		DropRefusals()
+		-- this chain don't say it again. A danger ping is never forced, so it drops nothing (a defender's busy line
+		-- stays the chain's one reply).
+		if kind ~= "danger" then
+			DropRefusals()
+		end
 		acked = prev.acked
 	end
 	local via = current.count >= 2 and "insist" or "ping"
 	local order, verdict = Orders.Start(kind, via, human, loc, found, tickBot, tier, current.count, acked)
 	-- The chain's acked bots: the running order's own table when this ping made one (NoteObey adds the bots that say
-	-- their line later), else the ones from before.
-	if verdict ~= "refuse" and kind ~= "danger" then
+	-- their line later; a danger ping's one reply, DecideDangerReply, too), else the ones from before.
+	if verdict ~= "refuse" then
 		current.acked = order.acked
 	else
 		current.acked = {}
@@ -1130,6 +1208,10 @@ end
 local function KeepOrder()
 	local now = DotaTime()
 	WatchDanger(now)
+	-- The danger ping's one reply, once the bots that back off have moved (or at the timeout).
+	if state.danger ~= nil then
+		DecideDangerReply(state.danger, now > state.danger.untilAt)
+	end
 	if state.danger ~= nil and now > state.danger.untilAt then
 		Finish("danger", "timeout")
 	end
@@ -1338,6 +1420,11 @@ local function DangerFor(bot)
 	-- A tower defence that took the bot during its back-off keeps it (maintainer decision, 2026-12-23: "X-ping do not
 	-- take off defend"; a bot already defending when pinged is not asked, Rules.IsDefendState).
 	if Fu.IsDefending(bot) then
+		-- Taken before it moved: it may answer the ping with its busy line, as a defender that was not asked
+		-- (DecideDangerReply).
+		if not entry.moved then
+			entry.defendState = "busy:" .. tostring(BUSY_MODE_NAMES[bot:GetActiveMode()] or "defend")
+		end
 		LeaveOrder(order, entry, "defend")
 		return nil
 	end
@@ -1395,6 +1482,11 @@ local function NoteObey(bot, order, entry)
 	end
 	entry.logged = true
 	local id = bot:GetPlayerID()
+	-- A danger back-off: the bot moved, so it may be the one that answers the ping (DecideDangerReply).
+	if order.kind == "danger" then
+		entry.moved = true
+		order.firstMoveAt = order.firstMoveAt or DotaTime()
+	end
 	local ack = order.acked ~= nil and Rules.ShouldAck(order.kind, order.acked, id)
 	if ack then
 		order.acked[id] = true

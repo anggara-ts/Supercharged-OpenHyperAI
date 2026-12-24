@@ -734,9 +734,10 @@ end
 -- took him and he never went), so an order that goes plans no line here. Only when nobody goes at all (verdict refuse)
 -- one bot says one short reason, if Rules.RefusalAllowed: the check's reason, or with nobody free the nearest bot's own
 -- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"). The reason waits INSIST_SECONDS (`delay`) so a
--- repeated ping that forces the order drops it. A danger ping, or an order everyone joins later (verdict queue): no
--- reply. `opts`: { now =, lastRefusalAt = }. Returns a list of { id =, key =, seconds =, lane =, delay = } (said
--- REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
+-- repeated ping that forces the order drops it. An order everyone joins later (verdict queue): no reply. A danger
+-- ping: nothing planned here; its one reply comes from Rules.DangerReply. `opts`: { now =, lastRefusalAt = }. Returns
+-- a list of { id =, key =, seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the
+-- order says it.
 Rules.REPLY_GAP_SECONDS = 0.5
 function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	opts = opts or {}
@@ -764,9 +765,60 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 end
 
 -- Does a bot say its "what I do" line (Rules.AckKey) at its first obey of an order of `kind`? Once per ping chain:
--- `acked[id]` is set when it said it for this order or an earlier ping of the same chain. A danger ping: never.
+-- `acked[id]` is set when it said it for this order or an earlier ping of the same chain. A danger ping: not per bot;
+-- one bot answers for the whole ping (Rules.DangerReply).
 function Rules.ShouldAck(kind, acked, id)
 	return kind ~= "danger" and not (acked or {})[id]
+end
+
+-- Who answers a danger ping (the X-ping), and with which line (maintainer, 2026-12-24: "make bot reply when
+-- X-pinged"; before, the human could not tell whether a bot took it). One reply per ping chain, never one per bot
+-- (bot chat stays short, AGENTS.md):
+--   * the bot nearest the spot among those the ping moved (they back off): Rules.AckKey("danger"), "Backing off";
+--   * none moved: the nearest bot it did not move because it defends a tower (Rules.IsDefendState: not asked, or it
+--     left the back-off for a defence before it moved) says its busy line (Rules.BusyKey, "Defending <lane>"), within
+--     the team's refusal limit (Rules.RefusalAllowed);
+--   * nobody moved and nobody defends near the spot: no reply.
+-- `c`: { moved = { { id =, dist = } } (the bots that backed off; dist: from the spot when pinged), pending = (asked
+-- bots that neither moved nor left yet), defenders = { { id =, dist =, state = "busy:defend-<lane>" } }, firstMoveAt =,
+-- now =, ended = (the back-off is over), chainReplied = (a bot already answered this ping chain), lastRefusalAt = }.
+-- While asked bots are still pending it waits: a mover answers DANGER_REPLY_SETTLE seconds after the first one moved
+-- (so the nearest of the bots that move at once speaks), a busy line only when nobody can move any more.
+-- Returns "wait"; or { id =, key =, lane = } and why (moved / busy); or nil and why (chain / nobody / limit).
+Rules.DANGER_REPLY_SETTLE = 0.5
+function Rules.DangerReply(c)
+	if c.chainReplied then
+		return nil, "chain"
+	end
+	local function nearest(list)
+		local best = nil
+		for _, item in ipairs(list or {}) do
+			if best == nil or (item.dist or math.huge) < (best.dist or math.huge) then
+				best = item
+			end
+		end
+		return best
+	end
+	local pending = (c.pending or 0) > 0 and not c.ended
+	local mover = nearest(c.moved)
+	if mover ~= nil then
+		if pending and (c.now or 0) - (c.firstMoveAt or c.now or 0) < Rules.DANGER_REPLY_SETTLE then
+			return "wait"
+		end
+		return { id = mover.id, key = Rules.AckKey("danger") }, "moved"
+	end
+	if pending then
+		return "wait"
+	end
+	local defender = nearest(c.defenders)
+	if defender == nil then
+		return nil, "nobody"
+	end
+	if not Rules.RefusalAllowed(c.now, c.lastRefusalAt) then
+		return nil, "limit"
+	end
+	local lane = type(defender.state) == "string" and defender.state:match("^busy:%a+%-(%a+)$") or nil
+	return { id = defender.id, key = Rules.BusyKey(defender.state), lane = lane }, "busy"
 end
 
 -- The reason a busy bot gives when nobody goes (a refusal key, not the ack line of the same words, so the team's
@@ -788,6 +840,9 @@ Rules.ACK_KEYS = {
 	["clearing-camp"] = true,
 	["going-roshan"] = true,
 	grouping = true,
+	-- A danger ping's one reply (Rules.DangerReply): an ack, not a reason, so the refusal limit and the insist drop
+	-- leave it alone.
+	["backing-off"] = true,
 }
 function Rules.AckKey(kind, lane, hasTarget)
 	if kind == "push" and lane ~= nil then
@@ -802,6 +857,8 @@ function Rules.AckKey(kind, lane, hasTarget)
 		return "going-roshan"
 	elseif kind == "group" then
 		return "grouping"
+	elseif kind == "danger" then
+		return "backing-off"
 	end
 	return "on-my-way"
 end
