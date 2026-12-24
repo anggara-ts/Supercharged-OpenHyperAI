@@ -34,6 +34,22 @@ Rules.LANE_HOLD = 4 -- seconds a lane-over-camp choice is kept
 -- t=916 were picked 12000+ away for a wave 3-8s from the tower, their TP on cooldown, and walked 40s while the tower
 -- was hit). Past that the tower has taken the wave and the defend mode answers it. A choice, not game data.
 Rules.ARRIVE_SLACK = 10
+-- A wave already at the tower (#333, live note 2026-12-24, build e2219b5: "min 22 no one assigned to defend radiant top
+-- t1?"). At t=1336 five creeps and no hero stood at our top T1 (26%): `wave-skip ... eta=0 why=nobody-in-time
+-- fastest=wisp:16s:walk`, and the defend mode cuts a creep-only push (`cut-no-heroes`), so nobody came. For a wave at
+-- the tower (eta at most AT_TOWER_ETA, or the tower lost HP since the last scan), a farming core or a free support
+-- counts as in time up to TOWER_WAIT seconds away while the tower is above TOWER_LOW_HP of its HP (Rules.TowerWait).
+-- TOWER_WAIT 30, from that game: waves reached the T1 at t=1294 and t=1325 (`wave-skip lane=top tier=1`), about 30s
+-- apart, so a bot there within 30s also meets the next wave; the walkers left out at t=1325 and t=1336 needed 18s and
+-- 16s; game 100's 40s walks (the reason for ARRIVE_SLACK) stay out. The HP read (0.40 at t=1324, 0.26 at t=1336,
+-- 0.12 at t=1348: about 21 HP a second on the T1's 1800, GameValues.Tower[1].StatusHealth) gave the T1 about 22s at
+-- t=1336, but it stood until t=1432: the tower killed the wave (creeps=1 at t=1348). That estimate is too short to
+-- set the limit, so it is only logged (towerSecs=, Rules.TowerRate). Choices, not game data.
+Rules.AT_TOWER_ETA = 1
+Rules.TOWER_WAIT = 30
+Rules.TOWER_LOW_HP = 0.1
+-- Seconds of HP reads the tower's damage rate is taken over (Rules.TowerRate). A choice.
+Rules.RATE_WINDOW = 5
 -- Allies within this distance of the Roshan pit are in the gather (mode_roshan_generic.lua RoshanGather's ring).
 Rules.GATHER_RING = 1800
 
@@ -180,7 +196,7 @@ Rules.PUSH_DEEP_T1_HP = 0.5
 -- gather = bool (in a Roshan gather that can spare it, Rules.RoshanSpare), inPush = bool (in the team's push group),
 -- secs = travel seconds }. The nearest farming core (pos 1-3), else the nearest free support, else the nearest bot
 -- the Roshan gather can spare; a core that is not farming and a busy support are not picked. With eta, a bot that
--- cannot arrive within eta + Rules.ARRIVE_SLACK is not picked either.
+-- cannot arrive within eta + Rules.ARRIVE_SLACK is not picked either (for a wave at the tower see towerWait below).
 -- push = { active = bool, size = bots in the push group } (nil: no team push). During a team push no bot of the push
 -- group is picked as a core, support or gather bot (#333, game 101: Lina t=965 left an advantage push for a top T1
 -- wave; Death Prophet t=1128 left 3s before the strength push on the T4s). Only a support of the group may go, last,
@@ -235,9 +251,41 @@ local function InTier(tier, c, push)
 	end
 	return pushing and c.inPush == true and not c.core and (push.size or 0) - 1 >= Rules.PUSH_GROUP
 end
+
+-- The wider in-time limit for a wave at the tower (see Rules.TOWER_WAIT): eta at most Rules.AT_TOWER_ETA, or towerHit
+-- (the tower lost HP since the last scan), with the tower's HP share above Rules.TOWER_LOW_HP. nil: the eta limit only.
+function Rules.TowerWait(eta, towerHit, hpShare)
+	if eta == nil or (hpShare or 0) <= Rules.TOWER_LOW_HP then
+		return nil
+	end
+	if eta > Rules.AT_TOWER_ETA and towerHit ~= true then
+		return nil
+	end
+	return math.max(eta + Rules.ARRIVE_SLACK, Rules.TOWER_WAIT)
+end
+
+-- The tower's HP lost per second over its last Rules.RATE_WINDOW seconds of reads, for the logs. samples: the lane's
+-- list of { hp =, at = }, oldest first; this read is appended and reads older than the window are dropped. nil: no
+-- earlier read.
+function Rules.TowerRate(samples, hp, now)
+	samples[#samples + 1] = { hp = hp, at = now }
+	while #samples > 2 and now - samples[2].at >= Rules.RATE_WINDOW do
+		table.remove(samples, 1)
+	end
+	local first = samples[1]
+	if #samples < 2 or now <= first.at then
+		return nil
+	end
+	return math.max(0, first.hp - hp) / (now - first.at)
+end
+
 -- In a base window (push.base) a support the "push" tier would have sent in time is not picked: nil, "base-window" and
 -- its index come back when nobody else was picked.
-function Rules.PickClaimer(candidates, eta, push)
+-- towerWait (Rules.TowerWait; nil: none): when nobody of any tier arrives within eta + ARRIVE_SLACK, the nearest
+-- farming core, else free support, that arrives within towerWait is picked. A bot of the Roshan gather or the push group
+-- keeps the eta limit: it leaves its group only for a wave it reaches in time. A pick also returns why it was in time:
+-- "eta" or "tower" (the 4th value).
+function Rules.PickClaimer(candidates, eta, push, towerWait)
 	local limit = eta ~= nil and eta + Rules.ARRIVE_SLACK or math.huge
 	local late = false
 	local blocked = nil
@@ -264,7 +312,21 @@ function Rules.PickClaimer(candidates, eta, push)
 			end
 		end
 		if best ~= nil then
-			return best, tier
+			return best, tier, nil, "eta"
+		end
+	end
+	if late and towerWait ~= nil and towerWait > limit then
+		for _, tier in ipairs({ "core", "support" }) do
+			local best, bestSecs = nil, math.huge
+			for i, c in ipairs(candidates or {}) do
+				local secs = c.secs or math.huge
+				if secs <= towerWait and secs < bestSecs and InTier(tier, c, push) then
+					best, bestSecs = i, secs
+				end
+			end
+			if best ~= nil then
+				return best, tier, nil, "tower"
+			end
 		end
 	end
 	if blocked ~= nil then

@@ -85,6 +85,80 @@ T.test("PickClaimer: nobody who cannot arrive within the eta plus the slack (#33
 	T.eq(R.PickClaimer({ { core = true, farming = true, secs = 40 } }), 1, "no eta: no time limit")
 end)
 
+-- Live note 2026-12-24 (build e2219b5), t=1336: five Dire creeps and no hero at our top T1 (26%), the wave at the tower
+-- (eta=0). Io farmed 16s away (a free support), Techies warded (not free). The eta limit (eta + 10) skipped it as
+-- nobody-in-time, the defend mode cut the creep-only push (`cut-no-heroes`), and nobody came.
+T.test("PickClaimer: a wave at the tower waits TOWER_WAIT for a free bot (#333, 2026-12-24 live t=1336)", function()
+	local R = rules()
+	local candidates = {
+		{ core = false, free = false, secs = 14 }, -- Techies, warding
+		{ core = false, free = true, secs = 16 }, -- Io, farming
+	}
+	T.eq(select(2, R.PickClaimer(candidates, 0)), "nobody-in-time", "the eta limit alone: the t=1336 skip")
+	local wait = R.TowerWait(0, false, 0.26)
+	T.eq(wait, R.TOWER_WAIT, "a 26% T1 with the wave at it")
+	local i, kind, blocked, inTime = R.PickClaimer(candidates, 0, nil, wait)
+	T.eq(i, 2, "Io")
+	T.eq(kind, "support")
+	T.eq(blocked, nil)
+	T.eq(inTime, "tower", "in time by the tower's wait")
+	T.eq(select(4, R.PickClaimer({ { core = false, free = true, secs = 6 } }, 0, nil, wait)), "eta", "a near bot")
+	-- The old picks stay: a support in time beats a farming core that is late; with both late the core goes first.
+	T.eq(
+		R.PickClaimer(
+			{ { core = true, farming = true, secs = 25 }, { core = false, free = true, secs = 8 } },
+			0,
+			nil,
+			wait
+		),
+		2
+	)
+	i, kind = R.PickClaimer(
+		{ { core = true, farming = true, secs = 25 }, { core = false, free = true, secs = 16 } },
+		0,
+		nil,
+		wait
+	)
+	T.eq(i, 1, "both late: the core")
+	T.eq(kind, "core")
+	T.eq(select(2, R.PickClaimer({ { core = false, free = true, secs = 31 } }, 0, nil, wait)), "nobody-in-time", "31s")
+	-- A bot with a team job keeps the eta limit: a Roshan gather bot, a support of the push group.
+	T.eq(select(2, R.PickClaimer({ { core = false, gather = true, secs = 16 } }, 0, nil, wait)), "nobody-in-time")
+	local push = { active = true, size = 5 }
+	T.eq(select(2, R.PickClaimer({ { core = false, inPush = true, secs = 16 } }, 0, push, wait)), "nobody-in-time")
+	i, kind = R.PickClaimer(
+		{ { core = false, inPush = true, secs = 16 }, { core = false, free = true, secs = 20 } },
+		0,
+		push,
+		wait
+	)
+	T.eq(i, 2, "the free support out of the push group goes")
+	-- When the wait applies.
+	T.eq(R.TowerWait(0, true, 0.1), nil, "a T1 at 10%: the eta limit")
+	T.eq(R.TowerWait(0, false, 0.12), R.TOWER_WAIT, "12%: still waits")
+	T.eq(R.TowerWait(5, false, 1), nil, "eta 5: walking in, the eta limit (game 100's cases)")
+	T.eq(R.TowerWait(5, true, 0.5), R.TOWER_WAIT, "the tower lost HP this scan: the wave is at it")
+	T.eq(R.TowerWait(nil, true, 0.5), nil, "no eta")
+	T.ok(R.TowerWait(0, false, 0.26) > 0 + R.ARRIVE_SLACK, "longer than the eta limit")
+end)
+
+-- The tower's HP rate for the logs (towerSecs=): t=1324-1336 the T1 lost 0.40 -> 0.26 of 1800 HP, 21 a second, so the
+-- estimate at t=1336 was 468 / 21 = 22s. The tower stood until t=1432 (it killed the wave), so it is only logged.
+T.test("TowerRate: HP lost per second over the last RATE_WINDOW seconds (#333, 2026-12-24 live)", function()
+	local R = rules()
+	local samples = {}
+	T.eq(R.TowerRate(samples, 720, 1324), nil, "one read: no rate")
+	local rate
+	for t = 1325, 1336 do
+		rate = R.TowerRate(samples, 720 - 21 * (t - 1324), t)
+	end
+	T.near(rate, 21, 0.001, "21 HP a second")
+	T.near(468 / rate, 22.3, 0.1, "the t=1336 estimate")
+	T.ok(#samples <= R.RATE_WINDOW + 2, "old reads dropped: " .. #samples)
+	T.near(1336 - samples[1].at, R.RATE_WINDOW, 0.001, "the window")
+	T.eq(R.TowerRate({ { hp = 500, at = 10 } }, 600, 11), 0, "HP up: no loss")
+end)
+
 T.test("Travel: a walk past the limit takes a ready TP even under WALK_TP (#333, game 100)", function()
 	local R = rules()
 	-- 15s walk (under WALK_TP), 3s eta: the TP (4s + 2s from the tower) arrives in time.
@@ -401,6 +475,83 @@ T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
 		WaveWatch.Update()
 		T.eq(state.claims[LANE_MID], nil, "claim ended")
 		T.ok(printedWith("wave-result lane=mid tier=1 cleared=yes towerHit=0") ~= nil, "cleared, tower not hit")
+	end)
+	GetUnitList = stubList
+	if not ok then
+		error(err, 0)
+	end
+end)
+
+-- Live note 2026-12-24, t=1336 (#333): the wave already at our tower (eta=0) and our five about 20s away. A T1 at 9%
+-- keeps the eta limit (nobody-in-time); at 26% a free support is picked under Rules.TowerWait and the lines say so.
+T.test("WaveWatch: a wave at the tower is claimed by a bot 20s away (stub)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1336 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = {}
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-400, -300, 0),
+		hp = 162,
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = tower
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-4000 - 100 * i, -4000, 0)
+		unit.assignedRole = i
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local creeps = {}
+	for i = 1, 5 do
+		creeps[i] =
+			T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = Vector(50 * i, 0, 0) })
+	end
+	local stubList = GetUnitList
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return stubList(listType)
+	end
+	local ok, err = pcall(function()
+		local function printedWith(text)
+			for _, line in ipairs(T.stub.printed) do
+				if string.find(line, text, 1, true) then
+					return line
+				end
+			end
+			return nil
+		end
+		WaveWatch.Update()
+		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
+		local state = WaveWatch.byTeam[GetTeam()]
+		T.eq(state.claims[LANE_MID], nil, "a T1 at 9%: nobody")
+		local skip = printedWith("wave-skip lane=mid tier=1 eta=0 why=nobody-in-time")
+		T.ok(skip ~= nil, "skip printed: " .. table.concat(T.stub.printed, " | "))
+		T.ok(string.find(skip, "towerHp=0.09", 1, true) and string.find(skip, "wait=-1", 1, true), skip)
+		tower._hp = 468
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		local claim = state.claims[LANE_MID]
+		T.ok(claim ~= nil, "a 26% T1: claimed; printed: " .. table.concat(T.stub.printed, " | "))
+		T.eq(claim.kind, "support")
+		T.eq(claim.how, "walk")
+		T.eq(claim.inTime, "tower")
+		T.ok(
+			claim.secs > WaveWatch.Rules.ARRIVE_SLACK and claim.secs <= WaveWatch.Rules.TOWER_WAIT,
+			tostring(claim.secs)
+		)
+		T.eq(WaveWatch.ClaimFor(claim.unit), claim)
+		local line = printedWith("wave-claim lane=mid tier=1")
+		T.ok(line ~= nil and string.find(line, "inTime=tower limit=30 secs=", 1, true), tostring(line))
+		creeps = {}
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.ok(printedWith("wave-result lane=mid tier=1 cleared=yes") ~= nil, "cleared")
+		T.ok(string.find(printedWith("wave-result lane=mid tier=1"), "inTime=tower", 1, true), "the result says so")
 	end)
 	GetUnitList = stubList
 	if not ok then

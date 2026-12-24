@@ -350,7 +350,7 @@ local function EndClaim(state, lane, claim, why, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s wave-result lane=%s tier=%d cleared=%s towerHit=%d why=%s lasted=%.0f how=%s kind=%s busyMode=%s arrived=%.0f travelLimit=%.0f atWave=%d",
+			"[SHy-FARM] t=%.0f %s wave-result lane=%s tier=%d cleared=%s towerHit=%d why=%s lasted=%.0f how=%s kind=%s busyMode=%s arrived=%.0f travelLimit=%.0f atWave=%d inTime=%s",
 			now,
 			claim.byName,
 			LaneName(lane),
@@ -365,7 +365,9 @@ local function EndClaim(state, lane, claim, why, now)
 			-- Seconds from the claim to the arrival at the wave (-1: never got there).
 			claim.arrivedAt ~= nil and claim.arrivedAt - claim.at or -1,
 			Rules.TravelLimit(claim.secs),
-			math.floor(math.min(claim.lastAtWave or 99999, 99999))
+			math.floor(math.min(claim.lastAtWave or 99999, 99999)),
+			-- #333, 2026-12-24 live: "tower" marks a claim made under Rules.TowerWait.
+			tostring(claim.inTime or "-")
 		)
 	)
 end
@@ -679,15 +681,32 @@ end
 -- Is the tower being hit? Its HP lower than at the last scan (Rules.PushPickWorth). Updates the stored HP on every
 -- scan. WasRecentlyDamagedByCreep can't answer for a tower: the engine refuses it on a unit that is not a bot
 -- ("isn't a bot!" warning, #348; docs/BOT_API_RUNTIME.md).
-local function TowerHitNow(state, lane, tower)
+-- The third value is the tower's HP lost per second over the last few scans (Rules.TowerRate; nil: no earlier scan),
+-- for the wave-skip / wave-claim towerSecs= estimate.
+local function TowerHitNow(state, lane, tower, now)
 	state.towerHp = state.towerHp or {}
 	local hp = tower:GetHealth()
 	local last = state.towerHp[lane]
-	state.towerHp[lane] = { hp = hp, name = tower:GetUnitName() }
-	if last ~= nil and last.name == tower:GetUnitName() and hp < last.hp then
-		return true, "hp"
+	local same = last ~= nil and last.name == tower:GetUnitName()
+	local samples = same and last.samples or {}
+	state.towerHp[lane] = { hp = hp, name = tower:GetUnitName(), samples = samples }
+	local rate = Rules.TowerRate(samples, hp, now)
+	if same and hp < last.hp then
+		return true, "hp", rate
 	end
-	return false, nil
+	return false, nil, rate
+end
+
+-- The tower's estimate for the logs: " towerHp= towerRate= towerSecs= wait=" (HP share, HP lost per second, seconds
+-- left at that rate, and Rules.TowerWait's limit; -1: none).
+local function TowerText(towerHp, rate, hp, wait)
+	return string.format(
+		" towerHp=%.2f towerRate=%.0f towerSecs=%.0f wait=%.0f",
+		towerHp,
+		rate or -1,
+		(rate ~= nil and rate > 0) and hp / rate or -1,
+		wait or -1
+	)
 end
 
 local function Rebuild(state, team, now)
@@ -736,9 +755,9 @@ local function Rebuild(state, team, now)
 	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 		local wave = waves[lane]
 		local tower, tier = OuterTower(team, lane)
-		local towerHit, towerHitHow = false, nil
+		local towerHit, towerHitHow, towerRate = false, nil, nil
 		if tower ~= nil then
-			towerHit, towerHitHow = TowerHitNow(state, lane, tower)
+			towerHit, towerHitHow, towerRate = TowerHitNow(state, lane, tower, now)
 		end
 		if wave ~= nil and tower ~= nil and state.claims[lane] == nil then
 			local loc = Vector(wave.x, wave.y, 0)
@@ -769,7 +788,11 @@ local function Rebuild(state, team, now)
 			elseif threat then
 				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta, push)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
-				local pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+				-- A wave at the tower waits longer for a free bot (Rules.TowerWait; #333, 2026-12-24 live, t=1336): the
+				-- defend mode cuts a creep-only push, so nobody else comes. The Travel limit stays eta + ARRIVE_SLACK, so
+				-- a bot with a faster TP still takes it.
+				local towerWait = Rules.TowerWait(eta, towerHit, towerHp)
+				local pick, kind, blocked, inTime = Rules.PickClaimer(candidates, eta, push, towerWait)
 				-- A TP claim re-reads the danger at its target first (#333, game 120); refused, the walkers may take it.
 				-- Passed, its read goes on the wave-claim line (tpDanger=, tpMissing=).
 				local tpRead = nil
@@ -780,7 +803,7 @@ local function Rebuild(state, team, now)
 					else
 						LogTpSkip(state, lane, tier, tpWhy, "pick", ShortName(candidates[pick].unit), kind, tpInfo, now)
 						candidates = Rules.WalkersOnly(candidates)
-						pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+						pick, kind, blocked, inTime = Rules.PickClaimer(candidates, eta, push, towerWait)
 					end
 				end
 				if pick == nil and kind == "base-window" then
@@ -814,7 +837,9 @@ local function Rebuild(state, team, now)
 						eta,
 						kind,
 						now,
-						FastestText(candidates) .. (push.active and string.format(" push=%d", push.size) or "")
+						FastestText(candidates)
+							.. (push.active and string.format(" push=%d", push.size) or "")
+							.. TowerText(towerHp, towerRate, tower:GetHealth(), towerWait)
 					)
 				else
 					local c = candidates[pick]
@@ -842,6 +867,11 @@ local function Rebuild(state, team, now)
 						towerHitHow = towerHitHow or false,
 						-- The TP check's read at the pick (#333, game 120; nil: a walk), for wave-claim.
 						tpRead = c.how == "tp" and tpRead or nil,
+						-- Why it counted as in time (#333, 2026-12-24 live): "eta" (eta + ARRIVE_SLACK) or "tower"
+						-- (Rules.TowerWait), its limit and the tower's estimate, for wave-claim and wave-result.
+						inTime = inTime,
+						inTimeLimit = inTime == "tower" and towerWait or eta + Rules.ARRIVE_SLACK,
+						towerText = TowerText(towerHp, towerRate, tower:GetHealth(), towerWait),
 						at = now,
 						acked = false,
 					}
@@ -910,7 +940,7 @@ function WaveWatch.ClaimFor(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s towerHit=%s tpDanger=%d tpMissing=%d",
+				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s towerHit=%s tpDanger=%d tpMissing=%d inTime=%s limit=%.0f secs=%.0f%s",
 				DotaTime(),
 				claim.byName,
 				LaneName(claim.lane),
@@ -927,7 +957,12 @@ function WaveWatch.ClaimFor(bot)
 				tostring(claim.towerHitHow),
 				-- -1: a walk claim (no TP read).
 				claim.tpRead ~= nil and (claim.tpRead.danger or 0) or -1,
-				claim.tpRead ~= nil and (claim.tpRead.missing or 0) or -1
+				claim.tpRead ~= nil and (claim.tpRead.missing or 0) or -1,
+				-- #333, 2026-12-24 live: why it counted as in time, the limit, the claimer's travel seconds, the tower.
+				tostring(claim.inTime or "-"),
+				claim.inTimeLimit or -1,
+				claim.secs or -1,
+				claim.towerText or ""
 			)
 		)
 	end
