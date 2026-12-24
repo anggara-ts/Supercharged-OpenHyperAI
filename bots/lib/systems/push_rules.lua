@@ -2785,8 +2785,11 @@ end
 --              so a bot walking out does not stay again at the edge): no allies or join stay (why=deep-base; game 215
 --              t=4424: four Radiant bots under Dire's mid high ground, `alive=5/4 end=respawn`, died at t=4435-4446)
 --   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
+--   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
+--              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
 -- Returns withdraw, why: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in / our-half / allies /
--- finishing / fight-wins / strength-go. Numbers are choices (the maintainer's "about 3 allies within 1200"), not game data.
+-- finishing / fight-wins / strength-go / outnumber. Numbers are choices (the maintainer's "about 3 allies within 1200"), not
+-- game data.
 PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
 PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
 PushRules.WINDOW_END_WITHDRAW_RADIUS = 1200
@@ -2807,6 +2810,32 @@ function PushRules.WindowEndEnemies(s)
 		return nil
 	end
 	return s.enemiesAlive + (s.respawnSoon or 0)
+end
+-- The base close-out after a buyback (#87 / #405, the maintainer's decision of 2026-12-24 after game 244: "if only 1
+-- buyback and still outnumbering then continue. 4/5 enemy alive then we should get back"). With one of their barracks
+-- down, our heroes in their base stay on while CLOSE_OUT_MAX_ALIVE or fewer of theirs are alive and more of ours are;
+-- 4 or 5 of theirs alive, or not more of ours, and they walk home as before. Game 244 t=2876-2877: Dire's mid ranged
+-- barracks fell at t=2866, Earthshaker bought back at t=2876 and the dead2 window ended; Puck read `alive=5/3` and the
+-- others `alive=5/4` (Keeper dead, no buyback), and all four walked out on `window-end-withdraw why=deep-base`.
+-- s: raxDown (their barracks down), ours (our heroes alive), theirs (theirs alive; the window end counts those back
+-- within WINDOW_END_RESPAWN_SOON too, PushRules.WindowEndEnemies). Returns holds, why: outnumber, or no-rax / no-read /
+-- their-alive / not-more. The strength push's close-out (#558, StrengthRules) asks the same question: one rule once both
+-- are on main. CLOSE_OUT_MAX_ALIVE is the maintainer's number, not game data.
+PushRules.CLOSE_OUT_MAX_ALIVE = 3
+function PushRules.CloseOutHolds(s)
+	if s == nil or (s.raxDown or 0) < 1 then
+		return false, "no-rax"
+	end
+	if s.ours == nil or s.theirs == nil then
+		return false, "no-read"
+	end
+	if s.theirs > PushRules.CLOSE_OUT_MAX_ALIVE then
+		return false, "their-alive"
+	end
+	if s.ours <= s.theirs then
+		return false, "not-more"
+	end
+	return true, "outnumber"
 end
 function PushRules.WindowEndWithdraw(s)
 	if s.windowOn then
@@ -2867,6 +2896,17 @@ function PushRules.WindowEndWithdraw(s)
 		and not (s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1)
 	then
 		return false, "strength-go"
+	end
+	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): in their base with a barracks of theirs down,
+	-- 3 or fewer of theirs alive (back soon counted) and more of ours, the window end does not walk the bot out, deep
+	-- after end=respawn too (why=outnumber). Not out of a losing fight, and not for a hurt bot alone.
+	if
+		s.enemyBase
+		and not s.losing
+		and not (s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1)
+		and PushRules.CloseOutHolds({ raxDown = s.raxDown, ours = s.alliesAlive, theirs = enemies })
+	then
+		return false, "outnumber"
 	end
 	if deep then
 		return true, "deep-base"

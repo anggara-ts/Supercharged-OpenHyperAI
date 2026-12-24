@@ -9077,6 +9077,25 @@ function Push.StepHoldThink(bot, lane)
 	end
 	return true
 end
+-- How many of the enemy's six barracks are down (not standing; GetBarracks gives no unit for a destroyed one). For the
+-- base close-out (PushRules.CloseOutHolds, #87 game 244 decision).
+function Push.EnemyBarracksDown()
+	local enemy = GetOpposingTeam()
+	local down = 0
+	for _, id in ipairs({
+		Barracks.TopMelee,
+		Barracks.TopRanged,
+		Barracks.MidMelee,
+		Barracks.MidRanged,
+		Barracks.BotMelee,
+		Barracks.BotRanged,
+	}) do
+		if not Utils.IsValidBuilding(GetBarracks(enemy, id)) then
+			down = down + 1
+		end
+	end
+	return down
+end
 -- The walk home after a push window ends (PushRules.WindowEndWithdraw, #12 game 131 t=704-727: Lina stayed 23s at
 -- Dire's bottom T1 after `advantage-end why=respawn` and died 1v3). Read at most every 0.25s per bot from
 -- Push.GetPushDesire. Stamps bot._windowEndWithdraw = { at =, active =, why =, desire = }: farm's enemy-half withdraw
@@ -9087,7 +9106,10 @@ end
 -- within range; alive: heroes alive, ours/theirs), and window-end-stay why=fight-wins|finishing|allies (once per window
 -- end and why). The allies stay needs us not fewer alive (game 132 fix), counting the enemies back within
 -- PushRules.WINDOW_END_RESPAWN_SOON as alive (respawnSoon=), and is off deep in their base after end=respawn
--- (why=deep-base, deep=1; game 215 fix).
+-- (why=deep-base, deep=1; game 215 fix). Both lines end in theirs= (their heroes alive plus those back soon, what the
+-- base close-out reads) and rax= (their barracks down). The base close-out (PushRules.CloseOutHolds, #87 game 244
+-- decision) has its own line, once per 5s per bot: [SHy-PUSH] window-end-stay why=outnumber ours= theirs= rax= base=
+-- deep= since= end= hp=.
 function Push.WindowEndWithdrawTick(bot)
 	local now = DotaTime()
 	local state = bot._windowEndWithdraw
@@ -9149,6 +9171,16 @@ function Push.WindowEndWithdrawTick(bot)
 		end
 	end
 	local deepBase = state.deepEnd == adv.windowEndAt
+	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): their barracks down, and the bot in their
+	-- base (within WINDOW_END_DEEP_RADIUS of their Ancient, or deep after this end=respawn) when one is.
+	local raxDown = Push.EnemyBarracksDown()
+	local enemyBase = false
+	if raxDown > 0 then
+		local enemyAncient = GetAncient(GetOpposingTeam())
+		enemyBase = deepBase
+			or enemyAncient ~= nil and GetUnitToUnitDistance(bot, enemyAncient) <= PushRules.WINDOW_END_DEEP_RADIUS
+	end
+	local theirs = enemiesAlive + respawnSoon
 	-- A group push this bot was asked into lately (the group-join in Push.GetPushDesireHelper), game 186 fix.
 	local join = bot._groupJoinSeen
 	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
@@ -9177,6 +9209,9 @@ function Push.WindowEndWithdrawTick(bot)
 		deepBase = deepBase,
 		-- The losing-fight exit takes the whole group home (the allies / fight-wins stays are off).
 		losing = losing,
+		-- The base close-out (why=outnumber).
+		enemyBase = enemyBase,
+		raxDown = raxDown,
 	})
 	local changedAt, held
 	withdraw, why, changedAt, held = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
@@ -9234,7 +9269,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d",
+				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d theirs=%d rax=%d",
 				now,
 				ShortHeroName(bot),
 				withdraw and "window-end-withdraw" or "window-end-stay",
@@ -9248,7 +9283,29 @@ function Push.WindowEndWithdrawTick(bot)
 				alliesAlive,
 				enemiesAlive,
 				respawnSoon,
-				deepBase and 1 or 0
+				deepBase and 1 or 0,
+				theirs,
+				raxDown
+			)
+		)
+	end
+	-- The base close-out kept the bot in their base (#87 game 244 decision), once per 5s per bot.
+	if why == "outnumber" and now >= (bot._windowEndOutnumberLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._windowEndOutnumberLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				alliesAlive,
+				theirs,
+				raxDown,
+				tostring(enemyBase),
+				deepBase and 1 or 0,
+				now - adv.windowEndAt,
+				tostring(adv.windowEndWhy or "-"),
+				Fu.GetHP(bot)
 			)
 		)
 	end

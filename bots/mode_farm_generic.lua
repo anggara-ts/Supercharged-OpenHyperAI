@@ -820,6 +820,8 @@ local function EnemyHalfWithdrawWhy()
 				or windowEnd.why == "window"
 				-- The strength push's close-out runs (PushRules.WindowEndWithdraw closeOut, #405 / #87).
 				or windowEnd.why == "strength-go"
+				-- The base close-out: more of ours alive, 3 or fewer of theirs (#87 game 244 decision).
+				or windowEnd.why == "outnumber"
 			)
 		then
 			bot._farmWithdrawTo, bot._farmWithdrawWhy = nil, nil
