@@ -40,7 +40,8 @@ Rules.ARRIVE_SLACK = 10
 -- the tower (eta at most AT_TOWER_ETA, or the tower lost HP since the last scan), a farming core or a free support
 -- counts as in time up to TOWER_WAIT seconds away while the tower is above TOWER_LOW_HP of its HP (Rules.TowerWait).
 -- TOWER_WAIT 30, from that game: waves reached the T1 at t=1294 and t=1325 (`wave-skip lane=top tier=1`), about 30s
--- apart, so a bot there within 30s also meets the next wave; the walkers left out at t=1325 and t=1336 needed 18s and
+-- apart, so a bot sent within 30s is near the tower when the next wave comes, even when the tower has killed this one
+-- and the claim ended (why=cleared); the walkers left out at t=1325 and t=1336 needed 18s and
 -- 16s; game 100's 40s walks (the reason for ARRIVE_SLACK) stay out. The HP read (0.40 at t=1324, 0.26 at t=1336,
 -- 0.12 at t=1348: about 21 HP a second on the T1's 1800, GameValues.Tower[1].StatusHealth) gave the T1 about 22s at
 -- t=1336, but it stood until t=1432: the tower killed the wave (creeps=1 at t=1348). That estimate is too short to
@@ -151,11 +152,20 @@ function Rules.RiverSide(tier, farSide)
 end
 
 -- The candidates that walk (how ~= "tp"): a refused TP leaves the wave to them.
-function Rules.WalkersOnly(candidates)
+-- walkTp (a wave at the tower, Rules.TowerWait): a TP candidate with walkSecs comes back as a walker (a copy with
+-- how = "walk", secs = walkSecs), so a bot whose TP is refused may still walk in within the tower's wait.
+function Rules.WalkersOnly(candidates, walkTp)
 	local list = {}
 	for _, c in ipairs(candidates or {}) do
 		if c.how ~= "tp" then
 			list[#list + 1] = c
+		elseif walkTp and c.walkSecs ~= nil then
+			local walker = {}
+			for key, value in pairs(c) do
+				walker[key] = value
+			end
+			walker.how, walker.secs = "walk", c.walkSecs
+			list[#list + 1] = walker
 		end
 	end
 	return list

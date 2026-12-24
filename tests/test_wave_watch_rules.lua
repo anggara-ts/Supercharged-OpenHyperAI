@@ -159,6 +159,29 @@ T.test("TowerRate: HP lost per second over the last RATE_WINDOW seconds (#333, 2
 	T.eq(R.TowerRate({ { hp = 500, at = 10 } }, 600, 11), 0, "HP up: no loss")
 end)
 
+-- A refused TP at a wave at the tower (#333, 2026-12-24 live): Dire's top T1 at t=1370 (50%, eta=0) had 5 candidates;
+-- Earthshaker's TP was refused (`wave-claim-skip why=fog`, a T1 with 2+ enemies missing) and the walkers-only list
+-- left 1 (`why=nobody-in-time ... n=1`). With walkTp a bot 16s away whose TP is refused comes back as a 16s walker for
+-- the tower's wait.
+T.test("WalkersOnly: a refused TP bot walks in to a wave at the tower (#333, 2026-12-24 live)", function()
+	local R = rules()
+	local candidates = {
+		{ core = false, free = true, how = "tp", secs = 6, walkSecs = 16 },
+		{ core = false, free = false, how = "walk", secs = 14 },
+	}
+	T.eq(#R.WalkersOnly(candidates), 1, "no walkTp: the TP bot is left out")
+	local walkers = R.WalkersOnly(candidates, true)
+	T.eq(#walkers, 2, "walkTp: kept as a walker")
+	T.eq(walkers[1].how, "walk")
+	T.eq(walkers[1].secs, 16, "its walk seconds")
+	T.eq(candidates[1].how, "tp", "the candidate itself is not changed")
+	local i, kind, _, inTime = R.PickClaimer(walkers, 0, nil, R.TowerWait(0, false, 0.26))
+	T.eq(i, 1, "Io walks")
+	T.eq(kind, "support")
+	T.eq(inTime, "tower")
+	T.eq(#R.WalkersOnly({ { how = "tp", secs = 6 } }, true), 0, "no walk seconds: left out")
+end)
+
 T.test("Travel: a walk past the limit takes a ready TP even under WALK_TP (#333, game 100)", function()
 	local R = rules()
 	-- 15s walk (under WALK_TP), 3s eta: the TP (4s + 2s from the tower) arrives in time.
@@ -669,7 +692,7 @@ T.test("TpClaimCheck: no lone TP into missing or nearby enemies (#333, game 120)
 	T.eq(#walkers, 2, "the TP candidate is left out")
 	T.eq(walkers[1].secs, 9)
 	local src = T.read("bots/lib/systems/wave_watch.lua")
-	T.ok(string.find(src, "Rules.WalkersOnly(candidates)", 1, true) ~= nil, "the pick refuses a TP claim")
+	T.ok(string.find(src, "Rules.WalkersOnly(candidates, towerWait ~= nil)", 1, true) ~= nil, "the pick refuses a TP")
 	T.ok(string.find(T.read("bots/mode_farm_generic.lua"), "FarmMode.WaveWatch.TpStillSafe(bot, waveClaim)", 1, true))
 end)
 

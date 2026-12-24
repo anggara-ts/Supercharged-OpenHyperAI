@@ -541,8 +541,9 @@ local function Candidates(state, team, lane, x, y, tower, now, eta, push)
 			and Fu.GetHP(member) > 0.5
 			and #(member:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) == 0
 		then
+			local walkDist = GetUnitToLocationDistance(member, loc)
 			local secs, how = Rules.Travel(
-				GetUnitToLocationDistance(member, loc),
+				walkDist,
 				member:GetCurrentMovementSpeed(),
 				TpReady(member),
 				towerToWave,
@@ -590,6 +591,8 @@ local function Candidates(state, team, lane, x, y, tower, now, eta, push)
 				inPush = push ~= nil and push.names[member:GetUnitName()] == true,
 				secs = secs,
 				how = how,
+				-- The walk's seconds, for a refused TP at a wave at the tower (Rules.WalkersOnly's walkTp).
+				walkSecs = Rules.Travel(walkDist, member:GetCurrentMovementSpeed(), false, 0),
 			}
 		end
 	end
@@ -802,7 +805,8 @@ local function Rebuild(state, team, now)
 						tpRead = tpInfo
 					else
 						LogTpSkip(state, lane, tier, tpWhy, "pick", ShortName(candidates[pick].unit), kind, tpInfo, now)
-						candidates = Rules.WalkersOnly(candidates)
+						-- At the tower a refused TP bot may still walk in within the tower's wait (towerWait).
+						candidates = Rules.WalkersOnly(candidates, towerWait ~= nil)
 						pick, kind, blocked, inTime = Rules.PickClaimer(candidates, eta, push, towerWait)
 					end
 				end
