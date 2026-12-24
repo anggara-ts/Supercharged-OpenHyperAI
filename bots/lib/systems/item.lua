@@ -2514,6 +2514,44 @@ local function AegisStillInPlay(bot)
 	end
 	return DotaTime() - (state.lastSeen or -99) <= 5
 end
+-- The Aegis claimer casts no Eul's Scepter (or Wind Waker) on itself while it walks to the Aegis (maintainer,
+-- 2026-12-25, #15: "apply default answer for open decisions"; the default: "the claimer casts no Eul's on itself while
+-- walking to the Aegis"). Game 245, t=2259-2262: the claimer Death Prophet (`aegis-claim hero=death_prophet ...
+-- why=most-kills ... dist=447`) cast Eul's on herself against a silence (`silence-dispel-wanted
+-- spell=death_prophet_carrion_swarm`, then `cyclone-end mod=modifier_eul_cyclone held=2.5 ... own=true`), and Puck had
+-- the Aegis before she came down (`aegis-taken hero=none claimer=death_prophet lost=yes`). 7.42 items.txt: item_cyclone
+-- and item_wind_waker, cyclone_duration 2.5.
+-- True (the caller skips the self-cast) while this team's claim is open (AegisStillInPlay), this bot holds it and the
+-- Aegis still lies on the ground. Not in retreat mode: the bot walks away then, not to the Aegis, and the claim passes
+-- on (AegisClaimer, why=handover). A cast on an enemy is never asked here. forWhat: what the self-cast was for.
+-- [SHy-ITEM] t= <hero> cyclone-skip why=aegis-claimer for=<doom|low-hp|root|silence|projectile|linear|charge|dispel>
+--   item= dist=<to the Aegis> hp= mode=     (at most every 3 s per bot)
+function Item.AegisClaimerNoSelfCyclone(bot, itemName, forWhat)
+	local state = aegisClaims[GetTeam()]
+	if state == nil or state.unit ~= bot or not AegisStillInPlay(bot) then
+		return false
+	end
+	if bot:GetActiveMode() == BOT_MODE_RETREAT or not AegisOnGround() then
+		return false
+	end
+	if DotaTime() >= (bot._aegisCycloneSkipLogAt or -99) then
+		bot._aegisCycloneSkipLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s cyclone-skip why=aegis-claimer for=%s item=%s dist=%.0f hp=%.2f mode=%d",
+				DotaTime(),
+				HeroShort(bot),
+				tostring(forWhat),
+				ItemShort(tostring(itemName)),
+				GetUnitToLocationDistance(bot, state.loc),
+				(bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1),
+				bot:GetActiveMode() or -1
+			)
+		)
+	end
+	return true
+end
 -- Copies of an item name in slots 0-8.
 function Item.CountNameInBag(bot, name)
 	local count = 0

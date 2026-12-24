@@ -961,6 +961,163 @@ T.test("aegis contest: game 245 as the rule would have played it", function()
 	)
 end)
 
+-- No Eul's on itself for the Aegis claimer (maintainer, 2026-12-25, #15). Game 245, t=2259-2262: the claimer Death
+-- Prophet, 447 from the Aegis, cast Eul's on herself against a silence (`silence-dispel-wanted`, then `cyclone-end
+-- mod=modifier_eul_cyclone held=2.5 ... own=true`) and Puck took the Aegis while she hung in it.
+-- The bot (slot 1) is the only ally alive, 447 from the Aegis, and holds the claim; the item script is loaded.
+local function claimerWithEuls()
+	local unit, Item, team, loc, printed, short = claimScene({ 3, 0, 0, 0, 0 })
+	local ok, Usage = Stub.load("ability_item_usage_generic")
+	T.ok(ok, "ability_item_usage_generic loads: " .. tostring(Usage))
+	for slot = 2, 5 do
+		team[slot]._alive = false
+	end
+	unit._loc = Vector(loc.x + 447, loc.y, loc.z)
+	Stub.time = 2259
+	T.ok(Item.ShouldClaimRoshanDrop(unit, loc, "item_aegis"), "the bot holds the Aegis claim")
+	return unit, Usage, printed, short(1)
+end
+
+T.test("aegis claimer: no Eul's or Wind Waker on itself on the way to the Aegis", function()
+	local unit, Usage, printed, name = claimerWithEuls()
+	-- Doomed and hurt: without the Aegis the rule casts Eul's on itself (2.5 s out of the Doom ticks).
+	unit.HasModifier = function(_, modifier)
+		return modifier == "modifier_doom_bringer_doom"
+	end
+	unit._hp = 0.4 * unit._maxHp
+	local euls = Stub.newAbility("item_cyclone", unit, false)
+	local rule = Usage.ConsiderItemDesire["item_cyclone"]
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "the claimer keeps walking: no Eul's on itself")
+	T.eq(
+		printed(
+			"%[SHy%-ITEM%] t=2259 "
+				.. name
+				.. " cyclone%-skip why=aegis%-claimer for=doom item=cyclone dist=447 hp=0%.40 mode="
+		),
+		1,
+		"the skip line"
+	)
+	T.eq(printed("cyclone%-self why=doom"), 0, "and no self-cast line")
+	Stub.time = 2261
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "2 s later: still skipped")
+	T.eq(printed("cyclone%-skip"), 1, "one line per 3 s")
+	-- Wind Waker runs the same rule.
+	Stub.time = 2262.5
+	local waker = Stub.newAbility("item_wind_waker", unit, false)
+	T.eq((Usage.ConsiderItemDesire["item_wind_waker"](waker)), BOT_ACTION_DESIRE_NONE, "Wind Waker: skipped too")
+	T.eq(printed("cyclone%-skip why=aegis%-claimer for=doom item=wind_waker "), 1, "its line")
+	-- In retreat mode it is not walking to the Aegis: the self-cast is back.
+	unit.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	local desire, target = rule(euls)
+	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "retreating: Eul's on itself")
+	T.eq(target, unit, "on itself")
+	unit.GetActiveMode = nil
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "walking to the Aegis again: skipped")
+	-- The Aegis is gone (taken, or timed out): the self-cast is back.
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	desire, target = rule(euls)
+	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "no Aegis on the ground: Eul's on itself")
+	T.eq(target, unit, "on itself")
+end)
+
+T.test("aegis claimer: the self-casts with an enemy hero near are skipped too (root, silence, low HP)", function()
+	local unit, Usage, printed = claimerWithEuls()
+	-- An enemy hero within 1600: one item think fills the rule's list of enemies near.
+	local enemy = Stub.teams[unit:GetTeam() == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+	enemy._loc = Vector(unit._loc.x + 1500, unit._loc.y, unit._loc.z)
+	Usage.ItemUsageThink()
+	local euls = Stub.newAbility("item_cyclone", unit, false)
+	local rule = Usage.ConsiderItemDesire["item_cyclone"]
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "nothing to answer: no cast")
+	T.eq(printed("cyclone%-skip"), 0, "and no skip line without a cast to skip")
+	-- Rooted (the branch `IsRooted() or SilenceBlocksASpell() and not IsDoomed()`).
+	unit.IsRooted = function()
+		return true
+	end
+	local ground = _G.GetDroppedItemList
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	local desire, target = rule(euls)
+	T.eq(
+		desire,
+		BOT_ACTION_DESIRE_HIGH,
+		"rooted with no Aegis on the ground: Eul's on itself (the think saw the enemy)"
+	)
+	T.eq(target, unit, "on itself")
+	_G.GetDroppedItemList = ground
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "rooted, the Aegis on the ground: no Eul's on itself")
+	T.eq(printed("cyclone%-skip why=aegis%-claimer for=root item=cyclone "), 1, "the skip line names the root")
+	-- Silenced with a spell ready, in team roam: the cast of game 245.
+	unit.IsRooted = nil
+	unit.IsSilenced = function()
+		return true
+	end
+	unit.GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	unit:GetAbilityInSlot(0).GetLevel = function()
+		return 1
+	end
+	Stub.time = 2263
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "silenced with a spell ready: no Eul's on itself")
+	T.eq(printed("silence%-dispel%-wanted"), 1, "a silence the rule would have answered")
+	T.eq(printed("cyclone%-skip why=aegis%-claimer for=silence item=cyclone .* mode=16"), 1, "the skip line names it")
+	-- Under 20% HP and hit by a hero.
+	unit.IsSilenced = nil
+	unit._hp = 0.15 * unit._maxHp
+	unit.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	Stub.time = 2267
+	T.eq((rule(euls)), BOT_ACTION_DESIRE_NONE, "low and hit: it goes for the Aegis, not into a cyclone")
+	T.eq(printed("cyclone%-skip why=aegis%-claimer for=low%-hp item=cyclone .* hp=0%.15 "), 1, "the skip line")
+end)
+
+T.test("aegis claimer: an ally that does not hold the claim still casts Eul's on itself", function()
+	local unit, Item, team, loc, printed = claimScene({ 1, 5, 9, 0, 3 })
+	local ok, Usage = Stub.load("ability_item_usage_generic")
+	T.ok(ok, "ability_item_usage_generic loads: " .. tostring(Usage))
+	Stub.time = 2259
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "slot 3 holds the claim")
+	unit.HasModifier = function(_, modifier)
+		return modifier == "modifier_doom_bringer_doom"
+	end
+	unit._hp = 0.4 * unit._maxHp
+	local desire, target = Usage.ConsiderItemDesire["item_cyclone"](Stub.newAbility("item_cyclone", unit, false))
+	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "not the claimer: Eul's on itself as before")
+	T.eq(target, unit, "on itself")
+	T.eq(printed("cyclone%-skip"), 0, "no skip line")
+end)
+
+T.test("aegis claimer: the self-dispel does not use Eul's on the way to the Aegis either", function()
+	local unit, Usage, printed = claimerWithEuls()
+	-- The second self-cast path: Dispel.ShouldUseSelfDispelItem answers with the Eul's slot at the end of the item think.
+	local Dispel = require(GetScriptDirectory() .. "/lib/systems/dispel")
+	Dispel.ShouldUseSelfDispelItem = function()
+		return 0
+	end
+	local euls = Stub.newAbility("item_cyclone", unit, false)
+	unit._items[0] = euls
+	local used = nil
+	unit.Action_UseAbility = function(_, item)
+		used = item
+	end
+	Usage.ItemUsageThink()
+	T.eq(used, nil, "the claimer: the self-dispel's Eul's is not cast")
+	T.eq(printed("cyclone%-skip why=aegis%-claimer for=dispel item=cyclone "), 1, "the skip line")
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	Stub.time = 2260
+	Usage.ItemUsageThink()
+	T.eq(used, euls, "no Aegis on the ground: the self-dispel uses it as before")
+end)
+
 T.test("aegis guard: an ally that is not the claimer keeps away from the Aegis", function()
 	local unit, Item, team, loc, printed = claimScene({ 0, 0, 0, 0, 0 })
 	local mySlot = nil

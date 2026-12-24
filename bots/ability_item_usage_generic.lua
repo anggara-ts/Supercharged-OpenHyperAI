@@ -3987,7 +3987,15 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 	end
 	-- Doomed: a self-cyclone is 2.5s invulnerable (Valve data), so it skips ~2 Doom ticks and
 	-- any other damage in that window. Used when hurt or under fire.
-	if Usage.IsDoomed(bot) and (Fu.GetHP(bot) < 0.5 or bot:WasRecentlyDamagedByAnyHero(1.5)) then
+	-- Every cast on itself below ends with `not Fu.Item.AegisClaimerNoSelfCyclone(...)`: the Aegis claimer does not
+	-- hang in its own cyclone for 2.5 s on its way to the Aegis (#15, maintainer 2026-12-25; game 245, t=2259: Death
+	-- Prophet did, against a silence, and Puck took the Aegis). It prints `[SHy-ITEM] ... cyclone-skip`. Wind Waker
+	-- runs this rule too. A cast on an enemy is not asked.
+	if
+		Usage.IsDoomed(bot)
+		and (Fu.GetHP(bot) < 0.5 or bot:WasRecentlyDamagedByAnyHero(1.5))
+		and not Fu.Item.AegisClaimerNoSelfCyclone(bot, item:GetName(), "doom")
+	then
 		pcall(
 			print,
 			string.format(
@@ -4049,19 +4057,26 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 			pcall(print, string.format("[SHy-PUCK] t=%.0f escape-order eul-skip why=own-escape-ready", DotaTime()))
 		end
 	elseif Fu.CanCastOnNonMagicImmune(bot) and #nearbyEnemies > 0 then
-		if Fu.GetHP(bot) < 0.2 and bot:WasRecentlyDamagedByAnyHero(3.0) then
+		if
+			Fu.GetHP(bot) < 0.2
+			and bot:WasRecentlyDamagedByAnyHero(3.0)
+			and not Fu.Item.AegisClaimerNoSelfCyclone(bot, item:GetName(), "low-hp")
+		then
 			hEffectTarget = bot
 			castReason = "撤退:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
-		if bot:IsRooted() or Usage.SilenceBlocksASpell(bot) and not Usage.IsDoomed(bot) then
+		if
+			(bot:IsRooted() or Usage.SilenceBlocksASpell(bot) and not Usage.IsDoomed(bot))
+			and not Fu.Item.AegisClaimerNoSelfCyclone(bot, item:GetName(), bot:IsRooted() and "root" or "silence")
+		then
 			hEffectTarget = bot
 			castReason = "解缠绕:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 		-- (#134) by time to impact (was: any unit-target spell projectile within 800).
 		local projectile, timing = Usage.TimedTrackingProjectile(item, bot, Fu.FindUnitTargetProjectileIncoming, 2000)
-		if projectile ~= nil then
+		if projectile ~= nil and not Fu.Item.AegisClaimerNoSelfCyclone(bot, item:GetName(), "projectile") then
 			pcall(Usage.LogDodge, item, bot, "projectile", projectile, nil, nil, timing)
 			hEffectTarget = bot
 			castReason = "防御弹道:" .. Fu.Chat.GetNormName(hEffectTarget)
@@ -4072,7 +4087,7 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 	-- caster may stand outside the 1600 the block above needs (Sacred Arrow flies 3000).
 	if Fu.CanCastOnNonMagicImmune(bot) then
 		local threat, timing = Usage.LinearThreat(item, bot, "cyclone")
-		if threat ~= nil then
+		if threat ~= nil and not Fu.Item.AegisClaimerNoSelfCyclone(bot, item:GetName(), "linear") then
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			hEffectTarget = bot
 			castReason = "防御弹道:" .. Fu.Chat.GetNormName(hEffectTarget)
@@ -4082,7 +4097,7 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 		-- (game 104 t=1295, on the projectile path above): the charge ended at the cyclone (his charge-end-read
 		-- took=0.7 targetDist=192, targetState=invulnerable) and the bash missed (result hit=false).
 		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
-		if breaker ~= nil then
+		if breaker ~= nil and not Fu.Item.AegisClaimerNoSelfCyclone(bot, item:GetName(), "charge") then
 			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
 			hEffectTarget = bot
 			castReason = "防御冲锋:" .. Fu.Chat.GetNormName(hEffectTarget)
@@ -14590,7 +14605,15 @@ function ItemUsageThink()
 		local selfDispelSlot = Dispel.ShouldUseSelfDispelItem(bot)
 		if selfDispelSlot >= 0 then
 			local item = bot:GetItemInSlot(selfDispelSlot)
-			if item then
+			-- Not Eul's for the Aegis claimer on its way to the Aegis (#15, Item.AegisClaimerNoSelfCyclone); the ally
+			-- dispel below is still asked then.
+			if
+				item
+				and not (
+					item:GetName() == "item_cyclone"
+					and Fu.Item.AegisClaimerNoSelfCyclone(bot, "item_cyclone", "dispel")
+				)
+			then
 				bot:Action_UseAbility(item)
 				_perfDone()
 				return
