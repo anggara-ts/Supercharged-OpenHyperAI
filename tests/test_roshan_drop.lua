@@ -1050,7 +1050,7 @@ T.test("roshan drop: making room itself, a full bag leaves its cheap spare first
 	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer", "item_clarity", "item_ward_sentry" })
 	world.putOnGround("item_refresher_shard")
 	Stub.time = 3270
-	unit._roshSelfRoom = { item = "item_refresher_shard", at = Stub.time }
+	unit._roshSelfRoom = { item_refresher_shard = Stub.time }
 	T.ok(Item.TryPickupRoshanDrop(unit), "busy")
 	T.eq(table.concat(world.orders, ","), "drop item_clarity", "the spare first, no main item yet")
 	T.eq(world.printed("room left clarity for=refresher_shard cost=50 why=self%-room"), 1, "logged")
@@ -1068,4 +1068,37 @@ T.test("roshan drop: making room itself, a full bag leaves its cheap spare first
 	Stub.time = 3270.9
 	Item.TryPickupRoshanDrop(unit)
 	T.eq(world.orders[#world.orders], "pick item_magic_wand", "and the Wand into the spare's slot")
+end)
+
+T.test("roshan drop: a full bag next to a Banner and a Shard says each pass once, not every think", function()
+	-- The pass line's throttle is per item: one shared value flipped between self=no (Banner) and self=yes (Shard).
+	local _, Item, team, loc, printed = claimScene({ 0, 0, 0, 0, 0 })
+	_G.GetItemCost = function(name)
+		return name == "item_clarity" and 50 or 2000
+	end
+	local function item(name)
+		return {
+			GetName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local passer = team[1]
+	for bagSlot = 0, 8 do
+		passer._items[bagSlot] = item(bagSlot == 7 and "item_clarity" or "item_branches")
+	end
+	for slot = 2, 5 do
+		team[slot]._alive = false
+	end
+	for step = 1, 30 do
+		Stub.time = 3200 + step * 0.1
+		T.ok(not Item.ShouldClaimRoshanDrop(passer, loc, "item_roshans_banner"), "no Banner without room")
+		T.ok(Item.ShouldClaimRoshanDrop(passer, loc, "item_refresher_shard"), "makes room for the Shard")
+	end
+	T.eq(printed("room pass roshans_banner why=bag%-full .* self=no"), 1, "the Banner pass once")
+	T.eq(printed("room pass refresher_shard why=bag%-full .* self=yes"), 1, "the Shard pass once")
+	T.eq(printed("room pass"), 2, "two lines in 3 s")
 end)

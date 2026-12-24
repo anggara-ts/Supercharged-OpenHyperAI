@@ -2003,8 +2003,8 @@ end
 -- names that ally (taker=, takerDist=; none: nobody can, or the one that would never walks from that far). With no
 -- taker, the passer makes room for a Cheese or Shard itself when it has a spare (RoshanDropRules.SelfRoom; game 244,
 -- t=3200: Techies passed the Refresher Shard and nobody took it for 75 s). Returns true when it claims it itself.
--- [SHy-ROSH] room pass <item> why=bag-full dist= taker= takerDist= self=yes|no spare= : once per 30 s per bot, and
--- on a change of self.
+-- [SHy-ROSH] room pass <item> why=bag-full dist= taker= takerDist= self=yes|no spare= : once per 30 s per bot and
+-- item, and on a change of self.
 local function RoshanPassOrSelfRoom(bot, loc, itemName, kind)
 	local now = DotaTime()
 	local taker = RoshanClaimWinner(kind, itemName, loc)
@@ -2015,14 +2015,14 @@ local function RoshanPassOrSelfRoom(bot, loc, itemName, kind)
 			and Item.RoshanSelfRoomSpare(bot)
 		or nil
 	local selfRoom = RoshanDropRules.SelfRoom({ takerDist = takerDist, spare = spare })
-	if selfRoom then
-		bot._roshSelfRoom = { item = itemName, at = now }
-	elseif bot._roshSelfRoom ~= nil and bot._roshSelfRoom.item == itemName then
-		bot._roshSelfRoom = nil
-	end
-	if now >= (bot._roshPassLogAt or -99) or bot._roshPassSelf ~= selfRoom then
-		bot._roshPassLogAt = now + 30
-		bot._roshPassSelf = selfRoom
+	-- bot._roshSelfRoom[item] = when it last read yes (TryPickupRoshanDrop leaves the spare only on a fresh yes).
+	bot._roshSelfRoom = bot._roshSelfRoom or {}
+	bot._roshSelfRoom[itemName] = selfRoom and now or nil
+	-- Per item: a Banner (never self) next to a Shard (self=yes) would flip one shared value every think.
+	bot._roshPassLog = bot._roshPassLog or {}
+	local passLog = bot._roshPassLog[itemName]
+	if passLog == nil or now >= passLog.at or passLog.self ~= selfRoom then
+		bot._roshPassLog[itemName] = { at = now + 30, self = selfRoom }
 		pcall(
 			print,
 			string.format(
@@ -3606,11 +3606,10 @@ function Item.TryPickupRoshanDrop(bot)
 			-- No ally takes this Cheese / Shard (RoshanPassOrSelfRoom): leave the spare backpack item first, so the item
 			-- put down for it has a slot to come back to. The spare is remembered like any item put down at the pit
 			-- (fetched once a slot is free, bought again if gone). [SHy-ROSH] room left <spare> for= cost= why=self-room
-			local selfRoom = bot._roshSelfRoom
+			local selfRoomAt = bot._roshSelfRoom ~= nil and bot._roshSelfRoom[bestName] or nil
 			local spare = kind == "consumable"
-					and selfRoom ~= nil
-					and selfRoom.item == bestName
-					and DotaTime() - selfRoom.at <= 1
+					and selfRoomAt ~= nil
+					and DotaTime() - selfRoomAt <= 1
 					and Item.RoshanSelfRoomSpare(bot)
 				or nil
 			if spare ~= nil then
