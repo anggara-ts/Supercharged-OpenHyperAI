@@ -1639,20 +1639,33 @@ function Item.RoshanClaimKind(name)
 	end
 	return nil
 end
-local function RoshanDropTier(hero, kind)
+local function RoshanDropTier(hero, kind, itemName)
 	local pos = Role.GetPosition(hero) or 3
 	if kind == "consumable" then
-		-- The Aegis holder and a bot still fetching what it put down go last (RoshanDropRules.ConsumableTier).
+		-- The Aegis holder and a bot still fetching what it put down for another item go last
+		-- (RoshanDropRules.ConsumableTier); what it put down for this very item keeps it on the claim (BusyFor,
+		-- madeRoom).
+		local forItems, madeRoom = {}, false
+		for _, entry in ipairs(hero._roshReturn or {}) do
+			forItems[#forItems + 1] = entry.forItem or "-"
+			madeRoom = madeRoom or (itemName ~= nil and entry.forItem == itemName)
+		end
 		return RoshanDropRules.ConsumableTier({
 			mainFree = Item.GetEmptyNonBackpackInventoryAmount(hero) > 0,
 			pos = pos,
-			busy = Item.HasItem(hero, "item_aegis") or (hero._roshReturn ~= nil and #hero._roshReturn > 0),
+			busy = Item.HasItem(hero, "item_aegis") or RoshanDropRules.BusyFor(forItems, itemName),
+			madeRoom = madeRoom,
 		})
 	end
 	if pos >= 4 then
 		return 1
 	end
 	return 2
+end
+-- Given up after RoshanDropRules.DROP_TRIES room drops (`room give-up why=loop`): left out of that item's claim for
+-- GIVE_UP_SECONDS, so the next ally claims it.
+local function RoshanGaveUp(hero, itemName)
+	return hero._roshGiveUp ~= nil and DotaTime() < (hero._roshGiveUp[itemName] or -1)
 end
 local function RoshanDropCandidate(hero, itemName)
 	if hero == nil or not hero:IsAlive() or not hero:IsHero() or hero:IsIllusion() then
@@ -1665,6 +1678,9 @@ local function RoshanDropCandidate(hero, itemName)
 	-- 44:08: `room skip roshans_banner why=bag-full` for Earth Spirit, who kept the claim; nobody took the Banner).
 	-- The Aegis has its own claim (AegisCandidates: canTake).
 	if Item.RoshanClaimKind(itemName) ~= "aegis" and not Item.RoshanHasRoom(hero) then
+		return false
+	end
+	if RoshanGaveUp(hero, itemName) then
 		return false
 	end
 	return true
@@ -1805,6 +1821,10 @@ local function RoshanHoldTp(unit, why)
 		return
 	end
 	local now = DotaTime()
+	-- Nor with a live Roshan on it (RoshanDangerWhy; live game 2026-12-24, t=3847: `tp-hold why=room-return hp=0.05`).
+	if now < (unit._roshDangerUntil or -99) then
+		return
+	end
 	unit._noTpUntil = math.max(unit._noTpUntil or -999, now + ROSH_TP_HOLD_SECONDS)
 	-- One timer per reason (#15 game 100, t=3073-3077: Dark Willow held both claimer and room-return, and a single
 	-- last-why timer printed them in turn about 57 times in 5s).
@@ -1929,7 +1949,7 @@ function Item.ShouldClaimRoshanDrop(bot, loc, itemName)
 		local players = GetTeamPlayers(GetTeam())
 		for i = 1, #players do
 			local ally = GetTeamMember(i)
-			if RoshanDropCandidate(ally, itemName) and RoshanDropTier(ally, kind) == tier then
+			if RoshanDropCandidate(ally, itemName) and RoshanDropTier(ally, kind, itemName) == tier then
 				local dist = GetUnitToLocationDistance(ally, loc)
 				local id = ally:GetPlayerID() or 99
 				if dist <= bestDist and (dist < bestDist or id < bestId) then
@@ -1987,6 +2007,119 @@ local function RoshanRoomLog(bot, what, itemName, detail)
 			detail or ""
 		)
 	)
+end
+-- A live Roshan at a pit item (RoshanDropRules.RoshanDanger; live game 2026-12-24 on e2219b5, t=3837-3847: Techies
+-- died in the pit putting his Wand down for a Cheese / Shard while Roshan hit him). Roshan is read from the neutral
+-- creeps near the bot, once per frame per bot and only on the Roshan item paths. A sighting is kept for the team (one
+-- Lua state per team) with the engine's kill time (GetRoshanKillTime, not on the DotaTime clock), so a kill since ends
+-- it. [SHy-ROSH] room skip <item> why=roshan-alive by= for=: once per 10 s per bot, item, reason and path.
+local ROSH_SCAN_RADIUS = 1600
+local roshanSighting = nil
+local function RoshanKillMark()
+	local ok, value = pcall(GetRoshanKillTime)
+	return ok and value or 0
+end
+local function RoshanInSight(bot)
+	local frame = GameTime()
+	if bot._roshScanFrame ~= frame then
+		bot._roshScanFrame = frame
+		bot._roshInSight = nil
+		for _, creep in pairs(bot:GetNearbyNeutralCreeps(ROSH_SCAN_RADIUS) or {}) do
+			if
+				creep ~= nil
+				and not creep:IsNull()
+				and creep:GetUnitName() == "npc_dota_roshan"
+				and creep:IsAlive()
+				and creep:CanBeSeen()
+			then
+				bot._roshInSight = creep
+				local now, mark = DotaTime(), RoshanKillMark()
+				roshanSighting = { at = now, loc = creep:GetLocation(), kill = mark }
+				if creep:GetAttackTarget() == bot then
+					bot._roshHit = { at = now, kill = mark }
+				end
+				break
+			end
+		end
+	end
+	return bot._roshInSight
+end
+local function Dist2D(a, b)
+	local dx, dy = a.x - b.x, a.y - b.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+-- Why a live Roshan makes the pit item at spot (nil: only the bot itself) unsafe, or nil.
+local function RoshanDangerWhy(bot, spot)
+	if bot == nil or not bot:IsAlive() then
+		return nil
+	end
+	local roshan = RoshanInSight(bot)
+	local now, mark = DotaTime(), RoshanKillMark()
+	local o = {}
+	if bot._roshHit ~= nil and bot._roshHit.kill == mark then
+		o.hitAgo = now - bot._roshHit.at
+	end
+	if roshan ~= nil then
+		local roshanLoc = roshan:GetLocation()
+		o.visible = true
+		o.distBot = GetUnitToLocationDistance(bot, roshanLoc)
+		o.distSpot = spot ~= nil and Dist2D(roshanLoc, spot) or nil
+	end
+	if spot ~= nil and roshanSighting ~= nil and roshanSighting.kill == mark then
+		o.seenAgo = now - roshanSighting.at
+		o.seenDistSpot = Dist2D(roshanSighting.loc, spot)
+	end
+	local why = RoshanDropRules.RoshanDanger(o)
+	if why ~= nil then
+		-- Read by RoshanHoldTp: no TP hold while Roshan is on the bot (the TP may be the way out).
+		bot._roshDangerUntil = now + RoshanDropRules.ROSH_HIT_HOLD
+	end
+	return why
+end
+-- True (and the throttled skip line) when a live Roshan keeps the bot from this pit item. The Aegis is never asked
+-- (RoshanDropRules.RoshanDanger). what: claim (walk to it / put an item down for it) or return (fetch the put-aside).
+local function RoshanPitDanger(bot, spot, itemName, what)
+	if itemName == "item_aegis" then
+		return false
+	end
+	local why = RoshanDangerWhy(bot, spot)
+	if why == nil then
+		return false
+	end
+	-- One timer per item, reason and path: the claim and the return are asked in the same think.
+	local key = itemName .. ":" .. why .. ":" .. what
+	local now = DotaTime()
+	bot._roshDangerLogAt = bot._roshDangerLogAt or {}
+	if now >= (bot._roshDangerLogAt[key] or -99) then
+		bot._roshDangerLogAt[key] = now + 10
+		RoshanRoomLog(
+			bot,
+			"skip",
+			itemName,
+			string.format(
+				" why=roshan-alive by=%s for=%s dist=%.0f hp=%.2f mode=%d",
+				why,
+				what,
+				spot ~= nil and GetUnitToLocationDistance(bot, spot) or -1,
+				(bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1),
+				bot:GetActiveMode() or -1
+			)
+		)
+	end
+	return true
+end
+-- The put-aside items (bot._roshReturn): kept off with a live Roshan at the first one, unless it was put down for the
+-- Aegis (that lies only at a kill, like the Aegis itself).
+local function RoshanReturnDanger(bot)
+	local first = bot._roshReturn ~= nil and bot._roshReturn[1] or nil
+	if first == nil then
+		return false
+	end
+	return RoshanPitDanger(bot, first.location, first.forAegis and "item_aegis" or first.name, "return")
+end
+-- For the purchase think's own-drop pick-up: no walk back to an item lying next to a live Roshan.
+function Item.RoshanDangerAt(bot, spot)
+	return RoshanDangerWhy(bot, spot) ~= nil
 end
 -- The end of an item put aside for the Aegis: back in the bag (pickedBack=yes) or not.
 local function AegisRoomLog(bot, entry, back, why)
@@ -2258,10 +2391,11 @@ local function RoshanReturnTarget(bot)
 			aegisOnGround = aegisOnGround,
 			claiming = claiming,
 		})
-		local back = found == nil
-			and age > 1
-			and slot >= 0
-			and RoshanDropRules.BackInBag(entry.countBefore, Item.CountNameInBag(bot, entry.name))
+		local inBag = RoshanDropRules.BackInBag(entry.countBefore, Item.CountNameInBag(bot, entry.name))
+		if not inBag then
+			entry.leftBag = true
+		end
+		local back = found == nil and age > 1 and slot >= 0 and inBag
 		if holdWhy ~= nil then
 			-- Still making room for the Aegis: do not clear (failed drop looks like "back in the bag"), and do not
 			-- fetch the aside item until the Aegis is held (pick Aegis first).
@@ -2273,7 +2407,9 @@ local function RoshanReturnTarget(bot)
 			-- remembered (RoshanKeepLost) and bought again only if it stays missing (games 083 and 206: the item was in
 			-- the bag a second or two after `room lost ... why=gone`; games 133, 136, 215: an ally's item mode took it).
 			if back then
-				RoshanReturnDone(bot, entry, true, "gone")
+				-- why=still-held: it was never seen out of the bag, so the drop order did not land (live game
+				-- 2026-12-24: every `picked-up ... why=gone` of the Cheese / Shard loop had the same item dropped again).
+				RoshanReturnDone(bot, entry, true, entry.leftBag and "gone" or "still-held")
 			else
 				RoshanKeepLost(bot, entry, "gone")
 			end
@@ -2667,6 +2803,7 @@ function Item.RoshanLostTarget(bot)
 				hit = bot:WasRecentlyDamagedByAnyHero(3.0),
 				enemiesNearBot = enemiesNearBot,
 				enemiesNearSpot = enemiesNearSpot,
+				roshan = RoshanDangerWhy(bot, entry.location),
 			})
 		end
 		-- A walk back that has gone on too long is given up for a while (RoshanDropRules.LOST_FETCH_SECONDS).
@@ -2747,6 +2884,7 @@ function Item.RoshanDropDesire(bot, maxRange)
 				local name = drop.item:GetName()
 				if
 					Item.RoshanClaimKind(name) ~= nil
+					and not RoshanGaveUp(bot, name)
 					and Item.ShouldClaimRoshanDrop(bot, drop.location, name)
 					and GetUnitToLocationDistance(bot, drop.location)
 						<= math.min(RoshanDropRange(name), maxRange or math.huge)
@@ -2754,14 +2892,19 @@ function Item.RoshanDropDesire(bot, maxRange)
 					if name == "item_aegis" and not EnemyHeroesNear(bot, 1200) then
 						return ROSH_OVER_ITEM_MODE
 					end
-					desire = 0.97
+					-- Not a Cheese / Shard / Banner next to a live Roshan (RoshanPitDanger).
+					if not RoshanPitDanger(bot, drop.location, name, "claim") then
+						desire = 0.97
+					end
 				end
 			end
 		end
 	end
 	-- Stay for what was dropped to make room: above retreat with no enemy hero near (game 084: Lina retreated with
-	-- her Null Talisman on the ground), and no TP until it is back.
-	if bot._roshReturn ~= nil and #bot._roshReturn > 0 then
+	-- her Null Talisman on the ground), and no TP until it is back. Not with a live Roshan at it (live game
+	-- 2026-12-24, t=3841-3847: this 1.02 outbid retreat's roshan-aggro 0.96): the item stays on the list, times out
+	-- into the remembered ones (RoshanKeepLost) and is fetched when safe.
+	if bot._roshReturn ~= nil and #bot._roshReturn > 0 and not RoshanReturnDanger(bot) then
 		RoshanHoldTp(bot, "room-return")
 		desire = EnemyHeroesNear(bot, 1200) and 0.97 or ROSH_OVER_ITEM_MODE
 	end
@@ -2772,11 +2915,11 @@ function Item.RoshanDropDesire(bot, maxRange)
 	if desire > 0 or maxRange ~= nil then
 		return desire
 	end
-	if RoshanRestoreDue(bot) ~= nil then
+	if RoshanRestoreDue(bot) ~= nil and RoshanDangerWhy(bot, nil) == nil then
 		return 0.97
 	end
 	-- A backpack item into a free main slot (drop and pick up, a second or two): the restore's desire and calm.
-	if Item.BackpackMoveDue(bot) ~= nil then
+	if Item.BackpackMoveDue(bot) ~= nil and RoshanDangerWhy(bot, nil) == nil then
 		return 0.97
 	end
 	-- A remembered pit item, safe and near: walk back for it.
@@ -2830,13 +2973,99 @@ local function RoshanRemember(bot, item, fields)
 	bot._roshDropAt = DotaTime()
 	bot:Action_DropItem(item, bot:GetLocation())
 end
+-- A put-aside item seen out of the bag has left it (the drop landed): RoshanReturnTarget's picked-up why=gone versus
+-- why=still-held, and the give-up line's left=.
+local function RoshanNoteLeftBag(bot)
+	for _, entry in ipairs(bot._roshReturn or {}) do
+		if
+			not entry.leftBag
+			and not RoshanDropRules.BackInBag(entry.countBefore, Item.CountNameInBag(bot, entry.name))
+		then
+			entry.leftBag = true
+		end
+	end
+end
+-- The bot's work on a Cheese, Shard or Banner it claims: bot._roshTries[name] = { drops, first, at }. drops counts the
+-- tries (RoshanDropRules.LoopGiveUp). The effect line, once one more copy is in the bag than at the claim:
+-- [SHy-ROSH] room taken <item> drops= after= slot=
+local function RoshanClaimWork(bot, itemName)
+	local now = DotaTime()
+	bot._roshTries = bot._roshTries or {}
+	local work = bot._roshTries[itemName]
+	if work == nil then
+		work = { drops = 0, first = now, at = now, count = Item.CountNameInBag(bot, itemName) }
+		bot._roshTries[itemName] = work
+	end
+	work.at = now
+	return work
+end
+local function RoshanTakenCheck(bot)
+	local tries = bot._roshTries
+	if tries == nil then
+		return
+	end
+	local now = DotaTime()
+	for name, work in pairs(tries) do
+		if Item.CountNameInBag(bot, name) > work.count then
+			RoshanRoomLog(
+				bot,
+				"taken",
+				name,
+				string.format(" drops=%d after=%.0f slot=%d", work.drops, now - work.first, bot:FindItemSlot(name))
+			)
+			tries[name] = nil
+		elseif now - work.at > RoshanDropRules.GIVE_UP_SECONDS then
+			tries[name] = nil
+		end
+	end
+	if next(tries) == nil then
+		bot._roshTries = nil
+	end
+end
+-- Before another room drop for a Cheese or Shard: after RoshanDropRules.DROP_TRIES that did not get it, give it up
+-- (the claim passes on, RoshanGaveUp) and log what the bag looked like. True when given up.
+local function RoshanLoopGiveUp(bot, itemName, putAside, slot, entry)
+	local work = RoshanClaimWork(bot, itemName)
+	if not RoshanDropRules.LoopGiveUp(work.drops) then
+		return false
+	end
+	local now = DotaTime()
+	bot._roshGiveUp = bot._roshGiveUp or {}
+	bot._roshGiveUp[itemName] = now + RoshanDropRules.GIVE_UP_SECONDS
+	bot._roshTries[itemName] = nil
+	local backpackFree = 0
+	for bagSlot = 6, 8 do
+		if bot:GetItemInSlot(bagSlot) == nil then
+			backpackFree = backpackFree + 1
+		end
+	end
+	RoshanRoomLog(
+		bot,
+		"give-up",
+		itemName,
+		string.format(
+			" why=loop tries=%d item=%s slot=%d left=%s mainFree=%d backpack-free=%d after=%.0f hp=%.2f",
+			work.drops,
+			ItemShort(putAside or "-"),
+			slot or -1,
+			entry ~= nil and (entry.leftBag and "yes" or "no") or "-",
+			Item.GetEmptyNonBackpackInventoryAmount(bot),
+			backpackFree,
+			now - work.first,
+			(bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1)
+		)
+	)
+	return true
+end
 function Item.TryPickupRoshanDrop(bot)
 	if bot == nil or not bot:IsAlive() then
 		return false
 	end
 	-- Also from the item purchase Think (every mode): the result line doesn't wait for a team roam desire.
 	AegisTakenCheck()
-	if bot._roshReturn ~= nil and #bot._roshReturn > 0 then
+	RoshanTakenCheck(bot)
+	RoshanNoteLeftBag(bot)
+	if bot._roshReturn ~= nil and #bot._roshReturn > 0 and not RoshanReturnDanger(bot) then
 		RoshanHoldTp(bot, "room-return")
 	end
 	local best, bestDist, bestRank = nil, math.huge, math.huge
@@ -2844,7 +3073,13 @@ function Item.TryPickupRoshanDrop(bot)
 		for _, drop in pairs(GetDroppedItemList() or {}) do
 			if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() then
 				local name = drop.item:GetName()
-				if Item.RoshanClaimKind(name) ~= nil and Item.ShouldClaimRoshanDrop(bot, drop.location, name) then
+				if
+					Item.RoshanClaimKind(name) ~= nil
+					and not RoshanGaveUp(bot, name)
+					and Item.ShouldClaimRoshanDrop(bot, drop.location, name)
+					-- No walk to it and no room drop for it next to a live Roshan (the Aegis is never asked).
+					and not RoshanPitDanger(bot, drop.location, name, "claim")
+				then
 					local dist = GetUnitToLocationDistance(bot, drop.location)
 					-- The Aegis first: a Cheese next to it would otherwise take the free slot.
 					local rank = name == "item_aegis" and dist - 1e6 or dist
@@ -2858,13 +3093,18 @@ function Item.TryPickupRoshanDrop(bot)
 	if best == nil or bestDist > RoshanDropRange(best.item:GetName()) then
 		-- Nothing left to claim: fetch what was dropped to make room.
 		local back = RoshanReturnTarget(bot)
+		-- No walk, pick-up or hold for it next to a live Roshan, and false so the Roshan mode's Think still fights: the
+		-- item stays on the list until it times out into the remembered ones (RoshanKeepLost), fetched when safe.
+		if RoshanReturnDanger(bot) then
+			return false
+		end
 		if back == nil then
 			if bot._roshReturn ~= nil then
 				return true
 			end
 			-- The Aegis is gone: bring the item put aside for it back into a main slot.
 			local slot = RoshanRestoreDue(bot)
-			if slot ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
+			if slot ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM and RoshanDangerWhy(bot, nil) == nil then
 				local item = bot:GetItemInSlot(slot)
 				if item ~= nil then
 					RoshanRoomLog(bot, "restore-drop", item:GetName(), string.format(" slot=%d", slot))
@@ -2882,7 +3122,7 @@ function Item.TryPickupRoshanDrop(bot)
 			-- A backpack item into a free main slot: put down here, picked up through the return list (move=true).
 			local moveSlot = Item.BackpackMoveDue(bot)
 			local moveItem = moveSlot ~= nil and bot:GetItemInSlot(moveSlot) or nil
-			if moveItem ~= nil then
+			if moveItem ~= nil and RoshanDangerWhy(bot, nil) == nil then
 				pcall(
 					print,
 					string.format(
@@ -2936,7 +3176,12 @@ function Item.TryPickupRoshanDrop(bot)
 		end
 		return true
 	end
-	local bestKind = Item.RoshanClaimKind(best.item:GetName()) or "drop"
+	local bestName = best.item:GetName()
+	local bestKind = Item.RoshanClaimKind(bestName) or "drop"
+	if bestKind ~= "aegis" then
+		-- The work on it, for the room taken line and the give-up count.
+		RoshanClaimWork(bot, bestName)
+	end
 	local backpackFree = 0
 	for slot = 6, 8 do
 		if bot:GetItemInSlot(slot) == nil then
@@ -2990,7 +3235,20 @@ function Item.TryPickupRoshanDrop(bot)
 					and bot:FindItemSlot(entry.name)
 				or -1
 			if slot >= 0 and slot <= 5 then
-				RoshanRoomLog(bot, "drop-again", entry.name, string.format(" slot=%d why=still-held", slot))
+				-- A Cheese or Shard gets RoshanDropRules.DROP_TRIES room drops, then the claim passes on.
+				if bestKind == "consumable" and not entry.forAegis then
+					if RoshanLoopGiveUp(bot, bestName, entry.name, slot, entry) then
+						return false
+					end
+					local work = RoshanClaimWork(bot, bestName)
+					work.drops = work.drops + 1
+				end
+				RoshanRoomLog(
+					bot,
+					"drop-again",
+					entry.name,
+					string.format(" slot=%d why=still-held item=%s", slot, ItemShort(entry.forItem or bestName))
+				)
 				entry.at, entry.location = DotaTime(), bot:GetLocation()
 				bot._roshDropAt = DotaTime()
 				bot:Action_DropItem(bot:GetItemInSlot(slot), bot:GetLocation())
@@ -3014,7 +3272,7 @@ function Item.TryPickupRoshanDrop(bot)
 						asideItem:GetName(),
 						string.format(" slot=%d why=still-held", asideSlot)
 					)
-					RoshanRemember(bot, asideItem, { forAegis = true })
+					RoshanRemember(bot, asideItem, { forAegis = true, forItem = "item_aegis" })
 					return true
 				end
 			end
@@ -3044,13 +3302,22 @@ function Item.TryPickupRoshanDrop(bot)
 					bot,
 					"drop-again",
 					refillName,
-					string.format(" slot=%d why=refilled first=%s", entry.slot, ItemShort(entry.name))
+					string.format(
+						" slot=%d why=refilled first=%s item=%s",
+						entry.slot,
+						ItemShort(entry.name),
+						ItemShort(entry.forItem or bestName)
+					)
 				)
 				if entry.forAegis then
 					bot._roshKeep = bot._roshKeep or {}
 					bot._roshKeep[refillName] = DotaTime() + ROSH_KEEP_SECONDS
 				end
-				RoshanRemember(bot, refill, { forAegis = entry.forAegis, refillOf = entry.name })
+				RoshanRemember(
+					bot,
+					refill,
+					{ forAegis = entry.forAegis, refillOf = entry.name, forItem = entry.forItem }
+				)
 				return true
 			end
 		end
@@ -3074,6 +3341,14 @@ function Item.TryPickupRoshanDrop(bot)
 			RoshanRoomLog(bot, "skip", best.item:GetName(), " why=bag-full")
 			return false
 		end
+		if kind == "consumable" then
+			-- Live game 2026-12-24: the claim flipped after each drop and a new one followed 3 s later (4-36 times).
+			if RoshanLoopGiveUp(bot, bestName, item:GetName(), bot:FindItemSlot(item:GetName()), nil) then
+				return false
+			end
+			local work = RoshanClaimWork(bot, bestName)
+			work.drops = work.drops + 1
+		end
 		RoshanRoomLog(
 			bot,
 			"dropped",
@@ -3086,7 +3361,9 @@ function Item.TryPickupRoshanDrop(bot)
 				bestDist,
 				(bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1),
 				bot:GetActiveMode() or -1
-			) .. (kind == "consumable" and string.format(" tier=%d", RoshanDropTier(bot, kind)) or "")
+			)
+				.. (kind == "consumable" and string.format(" tier=%d", RoshanDropTier(bot, kind, bestName)) or "")
+				.. string.format(" item=%s", ItemShort(bestName))
 		)
 		if kind == "aegis" then
 			-- Never sold while it waits for the Aegis to end (CDOTA_Bot_Script:ActionImmediate_SellItem in
@@ -3095,7 +3372,7 @@ function Item.TryPickupRoshanDrop(bot)
 			bot._roshKeep[item:GetName()] = DotaTime() + ROSH_KEEP_SECONDS
 			bot._roshAside = { name = item:GetName(), at = DotaTime() }
 		end
-		RoshanRemember(bot, item, { forAegis = kind == "aegis" })
+		RoshanRemember(bot, item, { forAegis = kind == "aegis", forItem = bestName })
 		return true
 	end
 	if bestDist > 120 then

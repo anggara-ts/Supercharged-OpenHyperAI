@@ -324,13 +324,32 @@ end
 -- full main row (an item goes down for it), 4 last: the Aegis holder or a bot with items still on the ground from
 -- the put-aside (game 215, 77:07-77:12: Bloodseeker took the Aegis, then the Shard and the Cheese, put down Blade
 -- Mail and Sange and Yasha for them, and lost his Wand: four items shuffled in 12 s).
--- o: { mainFree (bool), pos (1-5), busy (bool) }.
+-- o: { mainFree (bool), pos (1-5), busy (bool), madeRoom (bool) }. madeRoom: the bot already put an item down for
+-- this very item, so it counts as a free main slot (the room is on its way) and a full-row ally does not take the
+-- claim over in the meantime (live game 2026-12-24, see BusyFor).
 function RoshanDropRules.ConsumableTier(o)
 	o = o or {}
-	if not o.mainFree then
+	if not (o.mainFree or o.madeRoom) then
 		return o.busy and 4 or 3
 	end
 	return (o.pos or 3) <= 3 and 1 or 2
+end
+
+-- Is a bot busy (ConsumableTier) for this Roshan item? Only a put-aside made for something else counts. Live game
+-- 2026-12-24 (build e2219b5): the bot that had just put an item down for a Cheese or Shard read as busy for that same
+-- item while its main row still read full (the drop had not landed, or the engine had moved a backpack item into the
+-- freed slot), so tier 4. An ally with a full main row up to 4000 away won the claim (Puck, about 3900 from the pit at
+-- t=3840). The bot then took its item back (`room picked-up ... why=gone`) and put it down again 3 s later: Techies 4
+-- times while Roshan hit him (t=3837-3847), Primal Beast 36 times (t=4070-4175).
+-- forItems: per put-aside entry of the bot, the Roshan item it was made for ("-": an entry for none, e.g. a backpack
+-- move). The Aegis holder stays busy through ConsumableTier's caller.
+function RoshanDropRules.BusyFor(forItems, itemName)
+	for _, forItem in ipairs(forItems or {}) do
+		if forItem ~= itemName then
+			return true
+		end
+	end
+	return false
 end
 
 -- An item put down at the pit is not lost to a fight (maintainer, 2026-12-23: "user may drop items in roshan pit to
@@ -375,7 +394,8 @@ RoshanDropRules.NO_REBUY = {
 }
 
 -- Is it safe to walk back for a remembered item? Returns nil (go) or why not.
--- o: { alive, hp (0-1), retreating, hit (hit by a hero in the last 3 s), enemiesNearBot, enemiesNearSpot }.
+-- o: { alive, hp (0-1), retreating, hit (hit by a hero in the last 3 s), enemiesNearBot, enemiesNearSpot,
+-- roshan (RoshanDanger at the item's spot, or nil) }.
 function RoshanDropRules.LostFetchBlock(o)
 	o = o or {}
 	if not o.alive then
@@ -383,6 +403,9 @@ function RoshanDropRules.LostFetchBlock(o)
 	end
 	if o.retreating then
 		return "retreat"
+	end
+	if o.roshan ~= nil then
+		return "roshan"
 	end
 	if (o.hp or 0) < RoshanDropRules.LOST_FETCH_HP then
 		return "hp"
@@ -443,6 +466,47 @@ function RoshanDropRules.RebuyIndex(listLen, buying)
 		return listLen
 	end
 	return listLen + 1
+end
+
+-- A live Roshan at a pit item (live game 2026-12-24, build e2219b5, t=3837-3847): Techies peeked, saw Roshan alive,
+-- and stayed in the pit for a Cheese / Shard left from the t=3281 kill, putting his Wand down four times while Roshan
+-- hit him (`[SHy-RETREAT] roshan-aggro`, `rosh-leave why=danger hp=0.23`). Team roam's 1.02 for the put-aside item
+-- outbid retreat's 0.96, and he died at t=3847. No room drop, no walk to a pit item and no desire for it while:
+--   hit:  a visible Roshan targeted the bot in the last ROSH_HIT_HOLD seconds, with no Roshan kill since;
+--   near: a visible, alive Roshan is within ROSH_NEAR of the bot or of the item;
+--   seen: Roshan was seen alive within ROSH_NEAR of the item in the last ROSH_SEEN_HOLD seconds, no kill since
+--         (he steps out of sight for a moment; he moves between two lairs, so a sighting counts only near the item).
+-- The Aegis is never asked: it lies only at a kill, and the kill time read lags the drop by a frame (t=3281:
+-- `room dropped` printed before `kill-time`). The distances are judgement values, not game data.
+-- o: { hitAgo, visible (a live Roshan in sight), distBot, distSpot, seenAgo, seenDistSpot } (nil: unknown).
+-- Returns "hit" | "near" | "seen" | nil.
+RoshanDropRules.ROSH_NEAR = 1000
+RoshanDropRules.ROSH_HIT_HOLD = 2
+RoshanDropRules.ROSH_SEEN_HOLD = 10
+function RoshanDropRules.RoshanDanger(o)
+	o = o or {}
+	if o.hitAgo ~= nil and o.hitAgo >= 0 and o.hitAgo <= RoshanDropRules.ROSH_HIT_HOLD then
+		return "hit"
+	end
+	local near = RoshanDropRules.ROSH_NEAR
+	if o.visible and ((o.distBot or math.huge) <= near or (o.distSpot or math.huge) <= near) then
+		return "near"
+	end
+	local seenAgo = o.seenAgo or -1
+	if seenAgo >= 0 and seenAgo <= RoshanDropRules.ROSH_SEEN_HOLD and (o.seenDistSpot or math.huge) <= near then
+		return "seen"
+	end
+	return nil
+end
+
+-- Room drops for one Cheese or Shard before the bot gives it up for GIVE_UP_SECONDS (`room give-up why=loop`), so
+-- the claim passes on. A try is a fresh drop or a drop-again of an item still held; a drop-again of a backpack item
+-- the engine moved into the freed slot (why=refilled) is progress, not a try: Primal Beast's only success in the
+-- live game was such a chain (t=4175-4181: Splintmail, Chasm Stone, Wand, then the Shard).
+RoshanDropRules.DROP_TRIES = 2
+RoshanDropRules.GIVE_UP_SECONDS = 60
+function RoshanDropRules.LoopGiveUp(tries)
+	return (tries or 0) >= RoshanDropRules.DROP_TRIES
 end
 
 return RoshanDropRules

@@ -772,3 +772,102 @@ T.test("roshan drop: another player's item of the same name at the pit is not fe
 	T.eq(world.printed("room picked%-up magic_wand why=gone"), 1, "and it is back")
 	T.eq(world.ground[1].item, foreign, "the ally's Wand stays on the ground")
 end)
+
+T.test("roshan drop: a Cheese claim stays with the bot that put an item down for it", function()
+	-- Live game 2026-12-24, t=3837-3847: Techies put his Wand down for a Cheese / Shard, then read as busy while his
+	-- main row still read full; Puck (a full row, about 3900 away) took the claim, Techies took the Wand back and put
+	-- it down again 3 s later, four times.
+	local _, Item, team, loc = claimScene({ 0, 0, 0, 0, 0 })
+	local filler = {
+		GetName = function()
+			return "item_branches"
+		end,
+		IsNull = function()
+			return false
+		end,
+	}
+	for slot = 1, 5 do
+		for bagSlot = 0, 5 do
+			team[slot]._items[bagSlot] = filler
+		end
+		team[slot]._alive = slot <= 2
+	end
+	local maker, rival = team[1], team[2]
+	maker._loc = loc
+	rival._loc = Vector(loc.x + 3900, loc.y, loc.z)
+	Stub.time = 3837
+	T.ok(Item.ShouldClaimRoshanDrop(maker, loc, "item_cheese"), "the bot at the item claims it")
+	maker._roshReturn = { { name = "item_magic_wand", at = 3837, location = loc, forItem = "item_cheese" } }
+	-- the rival walks in closer than the bot that made room
+	maker._loc = Vector(loc.x + 266, loc.y, loc.z)
+	rival._loc = Vector(loc.x + 100, loc.y, loc.z)
+	Stub.time = 3838
+	T.ok(Item.ShouldClaimRoshanDrop(maker, loc, "item_cheese"), "the claim stays with the bot that made room")
+	T.ok(not Item.ShouldClaimRoshanDrop(rival, loc, "item_cheese"), "the rival does not take it over")
+	-- an item put down for the Aegis still makes the bot busy for a Cheese
+	maker._roshReturn[1].forItem = "item_aegis"
+	T.ok(Item.ShouldClaimRoshanDrop(rival, loc, "item_cheese"), "busy for another item: the rival takes it")
+end)
+
+T.test("roshan drop: a Cheese drop that never lands is given up after two tries", function()
+	-- Live game 2026-12-24, t=4070-4175: Primal Beast put his Splintmail down for one Cheese 36 times, 3 s apart.
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_cheese")
+	Stub.time = 4070
+	T.ok(Item.TryPickupRoshanDrop(unit), "makes room")
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the cheapest main item")
+	T.eq(world.printed("room dropped magic_wand for=consumable .* item=cheese"), 1, "the line names the Cheese")
+	world.pending = nil -- the order does not land
+	Stub.time = 4073.5
+	T.ok(Item.TryPickupRoshanDrop(unit), "tries again")
+	T.eq(world.printed("room drop%-again magic_wand slot=1 why=still%-held item=cheese"), 1, "the same item again")
+	world.pending = nil
+	Stub.time = 4077
+	T.ok(not Item.TryPickupRoshanDrop(unit), "given up")
+	T.eq(#world.orders, 2, "no third drop")
+	T.eq(world.printed("room give%-up cheese why=loop tries=2 item=magic_wand slot=1 left=no"), 1, "the give-up line")
+	Stub.time = 4077.5
+	T.ok(not Item.TryPickupRoshanDrop(unit), "nothing left to do")
+	T.eq(world.printed("room picked%-up magic_wand why=still%-held"), 1, "never left the bag: still-held, not gone")
+	T.eq(Item.RoshanDropDesire(unit), 0, "team roam lets the bot go")
+	T.eq(#world.orders, 2, "and it does not start over")
+end)
+
+T.test("roshan drop: no drop or fetch next to a live Roshan; after the kill the Cheese is taken", function()
+	-- Live game 2026-12-24, t=3837-3847: Techies saw Roshan alive, stayed in the pit for a Cheese / Shard and died
+	-- there (team roam's 1.02 for the item he had put down outbid retreat's roshan-aggro 0.96).
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_cheese")
+	Stub.time = 3837
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "room made before Roshan shows up")
+	world.land()
+	local at = unit:GetLocation()
+	local roshan = Stub.newUnit({ name = "npc_dota_roshan", loc = Vector(at.x + 300, at.y, at.z), hero = false })
+	unit.GetNearbyNeutralCreeps = function()
+		return { roshan }
+	end
+	Stub.time = 3838
+	T.ok(not Item.TryPickupRoshanDrop(unit), "no claim and no fetch")
+	T.eq(#world.orders, 1, "no pick-up, no walk")
+	T.eq(world.printed("room skip cheese why=roshan%-alive by=near for=claim"), 1, "the claim skip line")
+	T.eq(world.printed("room skip magic_wand why=roshan%-alive by=near for=return"), 1, "the return skip line")
+	T.eq(Item.RoshanDropDesire(unit), 0, "team roam does not hold the bot in the pit")
+	T.eq(world.printed("tp%-hold"), 0, "and no TP hold")
+	T.eq(world.printed("room skip cheese why=roshan%-alive"), 1, "the skip line is not repeated within 10 s")
+	-- Roshan dies: the kill time moves, the sighting no longer counts
+	unit.GetNearbyNeutralCreeps = function()
+		return {}
+	end
+	_G.GetRoshanKillTime = function()
+		return 3840
+	end
+	Stub.time = 3841
+	T.ok(Item.TryPickupRoshanDrop(unit), "takes the Cheese")
+	T.eq(world.orders[#world.orders], "pick item_cheese", "into the freed slot")
+	world.land()
+	Stub.time = 3842
+	T.ok(Item.TryPickupRoshanDrop(unit), "then fetches the Wand")
+	T.eq(world.printed("room taken cheese drops=1"), 1, "the effect line")
+	T.eq(world.orders[#world.orders], "pick item_magic_wand", "the Wand comes back")
+end)

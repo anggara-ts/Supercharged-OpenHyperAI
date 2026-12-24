@@ -1531,6 +1531,9 @@ function ItemPurchaseThink()
 			-- Not another player's item this bot dropped (#141): whether drop.owner names the buyer or whoever
 			-- dropped it is unverified, and the second would walk the bot straight back to it.
 			and not ForeignItems.WasDropped(bot, drop.item:GetName())
+			-- Not next to a live Roshan: an item a bot put down in the pit is walked to here too once the Roshan item
+			-- code lets it go (live game 2026-12-24, t=3837-3847: Techies died in the pit by his own Wand).
+			and not Item.RoshanDangerAt(bot, drop.location)
 		then
 			local distance = GetUnitToLocationDistance(bot, drop.location)
 			if distance > 200 and distance < 1000 then
