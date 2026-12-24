@@ -8,7 +8,7 @@
 --   WaveWatch.ClaimFor(bot)     the claim this bot holds (it takes it by asking): { lane, tier, loc, how, tpTo, ... }
 --   WaveWatch.EnemyCreepsNear(loc, radius)   enemy lane creeps seen near loc in the last scan
 --   WaveWatch.BaseDepth(loc, lane)           a lane wave's distance to our Ancient, and whether it is deep (2026-12-24)
---   WaveWatch.NoteLaneFarm / LaneFarmBy      which bot took a lane's wave over its camp (2026-12-24)
+--   WaveWatch.NoteLaneFarm / LaneFarmBy      which farming bot walks to a lane's wave (2026-12-24)
 -- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes),
 -- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit),
 -- wave-claim-skip why=fog|danger (a TP claim refused by the danger read at its target).
@@ -1074,12 +1074,13 @@ function WaveWatch.BaseDepth(loc, lane)
 	return depth, deep, why
 end
 
--- The farm's lane waves (#333, 2026-12-24 decision): a bot that takes a lane wave over its camp notes it every think
--- (mode_farm_generic.lua FarmMode.TakeLaneWave), so the other bots of the team pick another wave or a camp instead of
--- all walking to the one nearest our base.
+-- The farm's lane waves (#333, 2026-12-24 decision): a bot that walks to a lane wave in its farm mode notes it every
+-- think (mode_farm_generic.lua Think), so the other bots of the team pick another wave or a camp instead of all walking
+-- to the one nearest our base. Only a bot whose active mode is farm notes: farm's desire runs every think in any mode,
+-- and a bot that pushes or roams must not hold a lane it never walks to.
 function WaveWatch.NoteLaneFarm(bot, lane)
 	local state = WaveWatch.byTeam[GetTeam()]
-	if state == nil or bot == nil or lane == nil or lane < 1 then
+	if state == nil or bot == nil or lane == nil or lane < 1 or bot:GetActiveMode() ~= BOT_MODE_FARM then
 		return
 	end
 	state.laneFarm = state.laneFarm or {}

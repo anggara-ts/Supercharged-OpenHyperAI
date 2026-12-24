@@ -565,8 +565,19 @@ T.test("WaveWatch.BaseDepth and the lane note (stub, #333, 2026-12-24)", functio
 	local state = WaveWatch.byTeam[GetTeam()]
 	T.eq(state.towers[LANE_MID][1].alive, false, "the fallen T1's spot is kept")
 	local me, other = T.stub.teams[TEAM_RADIANT][1], T.stub.teams[TEAM_RADIANT][2]
+	-- Farm's desire runs in every mode: a bot that pushes must not hold the lane.
+	other.GetActiveMode = function()
+		return BOT_MODE_PUSH_TOWER_BOT
+	end
+	WaveWatch.NoteLaneFarm(other, LANE_BOT)
+	T.eq(WaveWatch.LaneFarmBy(LANE_BOT, me), nil, "a bot in another mode writes no note")
+	other.GetActiveMode = function()
+		return BOT_MODE_FARM
+	end
 	WaveWatch.NoteLaneFarm(other, LANE_BOT)
 	T.eq(WaveWatch.LaneFarmBy(LANE_BOT, me), other:GetUnitName(), "another bot took the bottom wave")
+	WaveWatch.NoteLaneFarm(other, 0)
+	T.eq(WaveWatch.LaneFarmBy(0, me), nil, "no note for the wave next to the bot (lane 0)")
 	T.eq(WaveWatch.LaneFarmBy(LANE_BOT, other), nil, "not for the bot that took it")
 	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, me), nil, "another lane")
 	T.stub.time = T.stub.time + WaveWatch.Rules.LANE_GOING + 0.1
