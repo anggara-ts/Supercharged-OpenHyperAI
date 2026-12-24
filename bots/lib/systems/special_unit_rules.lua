@@ -115,4 +115,67 @@ function SpecialUnitRules.TombstoneHitWhenSlowed(dist, hitsLeft)
 	return dist <= SpecialUnitRules.TOMBSTONE_SLOW_HIT_RANGE and hitsLeft <= SpecialUnitRules.TOMBSTONE_FEW_HITS
 end
 
+-- Zeus's Nimbus (#526). Game data (datafeed hero_id=22, zuus_cloud): 30 s, a Lightning Bolt every 2.5 s on enemies
+-- within 450, 8 hit pips, 125 gold. The base rules are the Banner's (1.0 in attack range, ...), so a bot in range
+-- held 1.0 at any HP. Game 216: six Radiant deaths followed `special-unit-cloud why=in-range desire=1.00` picks at
+-- even numbers or low HP: Techies t=1481 (hp 0.81 -> 0.15 hitting the cloud 3v3), Techies t=1864 (8% HP), Puck
+-- t=1990 (a pick at ~25% HP), Wisp t=1993 (the pick beat its retreat hold of 0.93). The cloud is cast over a fight,
+-- so "in range of it" is "standing in the fight". Now:
+--   - in-range scales with own HP like the other rules: RemapValClamped(hp, 0.3, 0.9, 0, 1);
+--   - in-range and near give 0 under CLOUD_MIN_HP ("low-hp"), and near is never above in-range at the same HP (a
+--     step back must not raise the desire, or the bot walks in and out);
+--   - in-range and near, with an enemy hero within attack range + CLOUD_FIGHT_REACH and the fight not ours (allies <
+--     enemies within 1600, or our HP share below the healthiest of those enemy heroes'), are capped at the even
+--     rule's value ("fight");
+--   - never above a running retreat hold: at most its desire - 0.05, as team roam's outnumbered cap ("retreat-hold").
+-- Team roam then scales any desire under 0.95 by HP again (mode_team_roam_generic.lua), as it does for near.
+SpecialUnitRules.CLOUD_MIN_HP = 0.35
+SpecialUnitRules.CLOUD_FIGHT_REACH = 300
+local function cloudInRange(hp)
+	return remap(hp, 0.3, 0.9, 0, 1)
+end
+local function cloudEven(hp)
+	return remap(hp, 0.2, 0.9, 0, 0.7)
+end
+-- base: the distance / count rule that matched: "in-range" | "near" | "no-enemy" | "even".
+-- o.hp: own HP ratio; o.allies / o.enemies: heroes within 1600 (the even rule's counts); o.fightEnemies: enemy heroes
+-- within attack range + CLOUD_FIGHT_REACH; o.fightEnemyHp: the highest HP ratio among them; o.holdDesire: retreat's
+-- desire while a retreat hold runs, else nil.
+-- Returns desire, why (base, or the cap that cut it: "low-hp" | "fight" | "retreat-hold"), cut.
+function SpecialUnitRules.CloudDesire(base, o)
+	local hp = o.hp or 0
+	local desire
+	if base == "in-range" then
+		desire = cloudInRange(hp)
+	elseif base == "near" then
+		desire = math.min(remap(hp, 0.1, 0.9, 0, 0.96), cloudInRange(hp))
+	elseif base == "no-enemy" then
+		desire = remap(hp, 0.2, 0.9, 0, 0.9)
+	elseif base == "even" then
+		desire = cloudEven(hp)
+	else
+		return 0, base, false
+	end
+	local why, cut = base, false
+	if base == "in-range" or base == "near" then
+		if hp < SpecialUnitRules.CLOUD_MIN_HP then
+			return 0, "low-hp", true
+		end
+		local fightEnemies = o.fightEnemies or 0
+		if fightEnemies > 0 and ((o.allies or 0) < (o.enemies or 0) or hp < (o.fightEnemyHp or 0)) then
+			local cap = cloudEven(hp)
+			if desire > cap then
+				desire, why, cut = cap, "fight", true
+			end
+		end
+	end
+	if o.holdDesire ~= nil then
+		local cap = math.max(0, o.holdDesire - 0.05)
+		if desire > cap then
+			desire, why, cut = cap, "retreat-hold", true
+		end
+	end
+	return desire, why, cut
+end
+
 return SpecialUnitRules
