@@ -69,6 +69,7 @@ do
 end
 local Dispel = {}
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+local DispelRules = require(GetScriptDirectory() .. "/lib/systems/dispel_rules")
 local BotMode = Dota.BotMode
 local debuffInfo = {
 	modifier_stunned = {
@@ -412,12 +413,19 @@ local protectionModifiers = {
 	"modifier_skeleton_king_reincarnation_scepter_active",
 	"modifier_item_aeon_disk_buff",
 }
+-- (#562) The listed debuffs that a unit other than a hero applies too: the shared stun and bash modifiers (neutral
+-- creeps' stuns read as one of them; game of 2026-12-24, Primal Beast's Black King Bar on the Ogre Smash stun at the
+-- Ogre camp). Every other listed debuff is a hero's spell or item, so it tells that a hero is in the fight.
+local sharedDebuffs = { modifier_stunned = true, modifier_bashed = true }
 -- The debuff table as a list, built once (#52). AnalyzeDebuffs used to rebuild it on every call: 33 new tables per
 -- bot per item think, for a table that never changes. Same entries, same order; nothing goes stale.
 local debuffEntries = objectEntries(debuffInfo)
 function Dispel.AnalyzeDebuffs(unit)
 	local score = 0
 	local worstSeverity = 0
+	-- (#562) the name of the worst listed debuff (the dispel log's why=), and whether a hero-only one is on the unit
+	local worstName = nil
+	local heroDebuff = false
 	local hasSilence = false
 	local hasDisable = false
 	local hasRoot = false
@@ -456,6 +464,10 @@ function Dispel.AnalyzeDebuffs(unit)
 					score = score + info.severity
 					if info.severity > worstSeverity then
 						worstSeverity = info.severity
+						worstName = modifierName
+					end
+					if not sharedDebuffs[modifierName] then
+						heroDebuff = true
 					end
 					if info.isSilence then
 						hasSilence = true
@@ -484,6 +496,8 @@ function Dispel.AnalyzeDebuffs(unit)
 	return {
 		score = score,
 		worstSeverity = worstSeverity,
+		worstName = worstName,
+		heroDebuff = heroDebuff,
 		hasSilence = hasSilence,
 		hasDisable = hasDisable,
 		hasRoot = hasRoot,
@@ -563,6 +577,31 @@ function Dispel.HasReadySelfDispelItem(bot)
 	end
 	return false
 end
+-- (#562) One dispel log line per bot and key at most every `gap` seconds: the answer repeats on every item think while
+-- the debuff lasts and the item is not cast yet.
+local function logDue(bot, key, gap)
+	local now = DotaTime()
+	bot._dispelLogAt = bot._dispelLogAt or {}
+	local last = bot._dispelLogAt[key]
+	if last ~= nil and now - last < gap then
+		return false
+	end
+	bot._dispelLogAt[key] = now
+	return true
+end
+local function shortName(unit)
+	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+-- (#562) The hero evidence for a dispel item on `unit` (DispelRules.HeroCause). Returns the cause ("near" | "hit" |
+-- "debuff", or nil: no hero), the visible enemy heroes in DispelRules.HERO_RADIUS and the hero-hit read. Asked only
+-- when an item would be used, so it costs two engine reads in a rare think.
+local function heroCause(unit, analysis)
+	local nearbyEnemies = unit:GetNearbyHeroes(DispelRules.HERO_RADIUS, true, BotMode.None)
+	local enemies = nearbyEnemies and #nearbyEnemies or 0
+	local heroHit = unit:WasRecentlyDamagedByAnyHero(DispelRules.HERO_HIT_WITHIN) == true
+	local cause = DispelRules.HeroCause({ enemies = enemies, heroHit = heroHit, heroDebuff = analysis.heroDebuff })
+	return cause, enemies, heroHit
+end
 function Dispel.ShouldUseSelfDispelItem(bot)
 	-- Asked first (#52): this runs at the end of every item think of every bot, and without a ready item the 32
 	-- HasModifier reads of AnalyzeDebuffs (plus the protection and worth checks) could only end in -1. Saves them
@@ -616,6 +655,40 @@ function Dispel.ShouldUseSelfDispelItem(bot)
 								break
 							end
 						end
+						-- (#562) Not on a creep's stun or root: no enemy hero seen within 1200, none hit the bot
+						-- in the last 2 s and no hero-only debuff on it means a non-hero (a neutral creep) did it.
+						local cause, enemies, heroHit = heroCause(bot, analysis)
+						if cause == nil then
+							if logDue(bot, "self-skip", 5) then
+								print(
+									string.format(
+										"[SHy-DISPEL] t=%.0f %s self-skip why=no-hero item=%s worst=%s enemies=%d heroHit=n score=%d",
+										DotaTime(),
+										shortName(bot),
+										itemName,
+										tostring(analysis.worstName),
+										enemies,
+										analysis.score
+									)
+								)
+							end
+							return -1
+						end
+						if logDue(bot, "self-item:" .. itemName, 3) then
+							print(
+								string.format(
+									"[SHy-DISPEL] t=%.0f %s self-item item=%s why=%s enemies=%d heroHit=%s cause=%s score=%d",
+									DotaTime(),
+									shortName(bot),
+									itemName,
+									tostring(analysis.worstName),
+									enemies,
+									heroHit and "y" or "n",
+									cause,
+									analysis.score
+								)
+							)
+						end
 						return slot
 					end
 				end
@@ -643,6 +716,8 @@ function Dispel.ShouldUseAllyDispelItem(bot)
 	end
 	local bestAlly = nil
 	local bestScore = 0
+	-- (#562) what the Lotus Orb answers, for the ally-item line
+	local bestWhy, bestCause = nil, nil
 	for _, ally in ipairs(nearbyAllies) do
 		do
 			local continueLoop
@@ -653,8 +728,25 @@ function Dispel.ShouldUseAllyDispelItem(bot)
 				end
 				local analysis = Dispel.AnalyzeDebuffs(ally)
 				if analysis.score > bestScore and analysis.score >= 5 then
-					bestScore = analysis.score
-					bestAlly = ally
+					-- (#562) Not on an ally's creep stun either: the same hero evidence as the self-dispel, read
+					-- around the ally.
+					local cause = heroCause(ally, analysis)
+					if cause ~= nil then
+						bestScore = analysis.score
+						bestAlly = ally
+						bestWhy, bestCause = analysis.worstName, cause
+					elseif logDue(bot, "ally-skip", 5) then
+						print(
+							string.format(
+								"[SHy-DISPEL] t=%.0f %s ally-skip why=no-hero item=item_lotus_orb ally=%s worst=%s score=%d",
+								DotaTime(),
+								shortName(bot),
+								shortName(ally),
+								tostring(analysis.worstName),
+								analysis.score
+							)
+						)
+					end
 				end
 				if not ally:HasModifier("modifier_item_lotus_orb_active") then
 					local allyNearbyEnemies = ally:GetNearbyHeroes(800, true, BotMode.None)
@@ -672,6 +764,7 @@ function Dispel.ShouldUseAllyDispelItem(bot)
 									if enemyHero:IsFacingLocation(ally:GetLocation(), 30) then
 										bestAlly = ally
 										bestScore = 10
+										bestWhy, bestCause = "facing:" .. shortName(enemyHero), "near"
 									end
 								end
 							end
@@ -686,6 +779,18 @@ function Dispel.ShouldUseAllyDispelItem(bot)
 		end
 	end
 	if bestAlly then
+		if logDue(bot, "ally-item", 3) then
+			print(
+				string.format(
+					"[SHy-DISPEL] t=%.0f %s ally-item item=item_lotus_orb ally=%s why=%s cause=%s",
+					DotaTime(),
+					shortName(bot),
+					shortName(bestAlly),
+					tostring(bestWhy),
+					tostring(bestCause)
+				)
+			)
+		end
 		return lotusSlot, bestAlly
 	end
 	return -1, nil
@@ -707,7 +812,46 @@ function Dispel.ShouldMantaDodge(bot)
 				local speed = projectile.speed or 1000
 				local timeToHit = distance / speed
 				if timeToHit < 0.3 and timeToHit > 0.05 then
-					return mantaSlot
+					-- (#562) Only an enemy hero's spell: a neutral creep's projectile (e.g. the Mud Golem shards'
+					-- unit-target Hurl Boulder, npc_abilities.txt mud_golem_hurl_boulder) or an ally's is not worth
+					-- the Manta. A caster that does not read may be a hero.
+					local caster = projectile.caster
+					local known = caster ~= nil and not caster:IsNull()
+					local src, skipWhy = DispelRules.DodgeCaster(
+						known,
+						known and caster:IsHero(),
+						known and caster:GetTeam() ~= bot:GetTeam()
+					)
+					local spell = projectile.ability ~= nil and projectile.ability:GetName() or "?"
+					local casterName = known and shortName(caster) or "-"
+					if src ~= nil then
+						if logDue(bot, "manta-dodge", 3) then
+							print(
+								string.format(
+									"[SHy-DISPEL] t=%.0f %s manta-dodge spell=%s caster=%s src=%s tti=%.2f",
+									DotaTime(),
+									shortName(bot),
+									spell,
+									casterName,
+									src,
+									timeToHit
+								)
+							)
+						end
+						return mantaSlot
+					end
+					if logDue(bot, "manta-skip", 5) then
+						print(
+							string.format(
+								"[SHy-DISPEL] t=%.0f %s manta-skip why=%s spell=%s caster=%s",
+								DotaTime(),
+								shortName(bot),
+								skipWhy,
+								spell,
+								casterName
+							)
+						)
+					end
 				end
 			end
 		end

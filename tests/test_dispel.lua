@@ -1,6 +1,8 @@
 -- bots/lib/systems/dispel.lua: the self-dispel check runs at the end of every item think of every bot (#52).
 -- Without a ready dispel item it must answer -1 without reading the bot's modifiers; with one it must still
 -- answer as before.
+-- #562: a dispel item is not used on a neutral creep's stun or root: it needs an enemy hero near, a hero's hit or a
+-- hero-only debuff (bots/lib/systems/dispel_rules.lua). The same for the ally Lotus Orb and the Manta dodge.
 local T = ...
 
 local function dispel()
@@ -8,10 +10,18 @@ local function dispel()
 	return require(GetScriptDirectory() .. "/lib/systems/dispel")
 end
 
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	return require(GetScriptDirectory() .. "/lib/systems/dispel_rules")
+end
+
 -- A bot with only what the check reads. items: { [slot] = { name =, ready = } }, modifiers: { [name] = true }.
-local function fakeBot(items, modifiers)
+-- opts: enemies / allies (lists GetNearbyHeroes answers), heroHit (WasRecentlyDamagedByAnyHero), name,
+-- projectiles (GetIncomingTrackingProjectiles).
+local function fakeBot(items, modifiers, opts)
+	opts = opts or {}
 	local reads = { modifiers = 0 }
-	local bot = { reads = reads }
+	local bot = { reads = reads, _loc = Vector(0, 0, 0) }
 	function bot:HasModifier(name)
 		reads.modifiers = reads.modifiers + 1
 		return modifiers[name] == true
@@ -38,14 +48,32 @@ local function fakeBot(items, modifiers)
 	function bot:IsBot()
 		return true
 	end
+	function bot:IsAlive()
+		return true
+	end
+	function bot:GetTeam()
+		return TEAM_RADIANT
+	end
+	function bot:GetUnitName()
+		return opts.name or "npc_dota_hero_primal_beast"
+	end
 	function bot:GetHealth()
 		return 800
 	end
 	function bot:GetMaxHealth()
 		return 1000
 	end
-	function bot:GetNearbyHeroes()
-		return {}
+	function bot:GetNearbyHeroes(_, enemy)
+		if enemy then
+			return opts.enemies or {}
+		end
+		return opts.allies or {}
+	end
+	function bot:WasRecentlyDamagedByAnyHero()
+		return opts.heroHit == true
+	end
+	function bot:GetIncomingTrackingProjectiles()
+		return opts.projectiles or {}
 	end
 	function bot:GetModifierByName()
 		return 0
@@ -60,6 +88,18 @@ local function fakeBot(items, modifiers)
 		return T.stub.PLAYER_IDS[TEAM_RADIANT][1]
 	end
 	return bot
+end
+
+-- A unit standing for an enemy hero in a GetNearbyHeroes answer (the checks only count them).
+local ENEMY = {}
+
+local function printed(pattern)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, pattern, 1, true) then
+			return line
+		end
+	end
+	return nil
 end
 
 T.test("self-dispel: no dispel item means -1 without reading a modifier", function()
@@ -79,11 +119,15 @@ end)
 
 T.test("self-dispel: a ready item is still used on a real debuff, and kept without one", function()
 	local Dispel = dispel()
-	-- Stunned (severity 9, strong dispel only): Black King Bar's slot.
-	local stunned = fakeBot({ [2] = { name = "item_black_king_bar", ready = true } }, { modifier_stunned = true })
+	-- Stunned (severity 9, strong dispel only) with an enemy hero near: Black King Bar's slot.
+	local stunned = fakeBot(
+		{ [2] = { name = "item_black_king_bar", ready = true } },
+		{ modifier_stunned = true },
+		{ enemies = { ENEMY } }
+	)
 	T.eq(Dispel.HasReadySelfDispelItem(stunned), true, "ready item")
 	T.eq(Dispel.ShouldUseSelfDispelItem(stunned), 2, "BKB slot while stunned")
-	local clean = fakeBot({ [2] = { name = "item_black_king_bar", ready = true } }, {})
+	local clean = fakeBot({ [2] = { name = "item_black_king_bar", ready = true } }, {}, { enemies = { ENEMY } })
 	T.eq(Dispel.ShouldUseSelfDispelItem(clean), -1, "nothing to dispel")
 	T.ok(clean.reads.modifiers > 0, "the debuffs were read")
 end)
@@ -98,4 +142,145 @@ T.test("AnalyzeDebuffs gives the same answer on every call (the debuff list is b
 	T.eq(first.worstSeverity, 9, "worst")
 	T.eq(first.hasDisable, true, "disable")
 	T.eq(first.canStrongDispel, true, "strong dispel")
+	-- #562: both are the shared stun/bash modifiers a neutral creep applies too
+	T.eq(first.heroDebuff, false, "no hero-only debuff")
+	T.ok(first.worstName == "modifier_stunned" or first.worstName == "modifier_bashed", "worst name")
+end)
+
+T.test("AnalyzeDebuffs (#562): a hero's spell debuff reads as hero-only", function()
+	local Dispel = dispel()
+	local hexed = Dispel.AnalyzeDebuffs(fakeBot({}, { modifier_lion_voodoo = true }))
+	T.eq(hexed.heroDebuff, true, "hex")
+	T.eq(hexed.worstName, "modifier_lion_voodoo", "worst name")
+	local clean = Dispel.AnalyzeDebuffs(fakeBot({}, {}))
+	T.eq(clean.heroDebuff, false, "nothing")
+	T.eq(clean.worstName, nil, "no worst")
+end)
+
+T.test("DispelRules.HeroCause (#562): an item needs a hero near, a hero's hit or a hero-only debuff", function()
+	local Rules = rules()
+	local cause, why = Rules.HeroCause({ enemies = 0, heroHit = false, heroDebuff = false })
+	T.eq(cause, nil, "creep stun, nobody near")
+	T.eq(why, "no-hero", "reason")
+	T.eq(Rules.HeroCause({ enemies = 1 }), "near", "enemy hero near")
+	T.eq(Rules.HeroCause({ enemies = 0, heroHit = true }), "hit", "a hero hit the bot (fog)")
+	T.eq(Rules.HeroCause({ enemies = 0, heroDebuff = true }), "debuff", "hero-only debuff")
+	T.eq(Rules.HeroCause({ enemies = 2, heroHit = true, heroDebuff = true }), "near", "near first")
+end)
+
+T.test("DispelRules.DodgeCaster (#562): Manta dodges only an enemy hero's projectile, or one from fog", function()
+	local Rules = rules()
+	T.eq(Rules.DodgeCaster(false), "fog", "caster does not read")
+	T.eq(Rules.DodgeCaster(true, true, true), "hero", "enemy hero")
+	local src, why = Rules.DodgeCaster(true, false, true)
+	T.eq(src, nil, "neutral creep")
+	T.eq(why, "not-hero", "creep reason")
+	src, why = Rules.DodgeCaster(true, true, false)
+	T.eq(src, nil, "ally hero")
+	T.eq(why, "ally", "ally reason")
+end)
+
+T.test("self-dispel (#562): a creep's stun with no hero near or hitting keeps the item", function()
+	local Dispel = dispel()
+	-- Primal Beast at the Ogre camp (game of 2026-12-24, t=4231): stunned, no enemy hero, no hero hit.
+	local bot = fakeBot({ [2] = { name = "item_black_king_bar", ready = true } }, { modifier_stunned = true })
+	T.eq(Dispel.ShouldUseSelfDispelItem(bot), -1, "BKB kept")
+	local line = printed("self-skip why=no-hero")
+	T.ok(line ~= nil, "skip line")
+	T.ok(string.find(line, "primal_beast self-skip", 1, true) ~= nil, "short hero name")
+	T.ok(string.find(line, "item=item_black_king_bar worst=modifier_stunned", 1, true) ~= nil, "skip fields")
+	-- Throttled: the next think's skip prints nothing new.
+	local before = #T.stub.printed
+	T.eq(Dispel.ShouldUseSelfDispelItem(bot), -1, "still kept")
+	T.eq(#T.stub.printed, before, "no second skip line")
+end)
+
+T.test("self-dispel (#562): a hero near, a hero's hit or a hero-only debuff still uses the item", function()
+	local Dispel = dispel()
+	local near = fakeBot(
+		{ [2] = { name = "item_black_king_bar", ready = true } },
+		{ modifier_stunned = true },
+		{ enemies = { ENEMY } }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(near), 2, "enemy hero near")
+	local line = printed("self-item item=item_black_king_bar")
+	T.ok(line ~= nil, "cast line")
+	T.ok(string.find(line, "why=modifier_stunned enemies=1 heroHit=n cause=near", 1, true) ~= nil, "cast fields")
+	local hit = fakeBot(
+		{ [2] = { name = "item_black_king_bar", ready = true } },
+		{ modifier_stunned = true },
+		{ heroHit = true }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(hit), 2, "a hero hit the bot from fog")
+	T.ok(printed("enemies=0 heroHit=y cause=hit") ~= nil, "hit line")
+	local hexed = fakeBot(
+		{ [2] = { name = "item_black_king_bar", ready = true } },
+		{ modifier_sheepstick_debuff = true }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(hexed), 2, "hexed by a hero's item, nobody seen")
+	T.ok(printed("cause=debuff") ~= nil, "debuff line")
+end)
+
+T.test("ally Lotus (#562): not on an ally's creep stun, still on a hero's", function()
+	local Dispel = dispel()
+	local ally = fakeBot({}, { modifier_stunned = true }, { name = "npc_dota_hero_techies" })
+	local bot = fakeBot({ [1] = { name = "item_lotus_orb", ready = true } }, {}, { allies = { ally } })
+	local slot, target = Dispel.ShouldUseAllyDispelItem(bot)
+	T.eq(slot, -1, "Lotus kept")
+	T.eq(target, nil, "no ally")
+	T.ok(printed("ally-skip why=no-hero item=item_lotus_orb ally=techies") ~= nil, "skip line")
+	local hitAlly = fakeBot({}, { modifier_stunned = true }, { name = "npc_dota_hero_techies", heroHit = true })
+	local bot2 = fakeBot({ [1] = { name = "item_lotus_orb", ready = true } }, {}, { allies = { hitAlly } })
+	slot, target = Dispel.ShouldUseAllyDispelItem(bot2)
+	T.eq(slot, 1, "Lotus slot")
+	T.eq(target, hitAlly, "the stunned ally")
+	T.ok(printed("ally-item item=item_lotus_orb ally=techies why=modifier_stunned cause=hit") ~= nil, "cast line")
+end)
+
+-- A tracking spell projectile 100 away at speed 1000 (0.1 s to impact, inside the Manta window).
+local function projectile(caster)
+	return {
+		is_attack = false,
+		is_dodgeable = true,
+		location = Vector(100, 0, 0),
+		speed = 1000,
+		caster = caster,
+		ability = {
+			GetName = function()
+				return "mud_golem_hurl_boulder"
+			end,
+		},
+	}
+end
+
+local function caster(name, isHero, team)
+	return {
+		IsNull = function()
+			return false
+		end,
+		IsHero = function()
+			return isHero
+		end,
+		GetTeam = function()
+			return team
+		end,
+		GetUnitName = function()
+			return name
+		end,
+	}
+end
+
+-- Manta (#562): not a neutral creep's or an ally's projectile, still an enemy hero's or one from fog.
+T.test("Manta dodge (#562): only an enemy hero's projectile, or one from fog", function()
+	local Dispel = dispel()
+	local manta = { [0] = { name = "item_manta", ready = true } }
+	local creep = caster("npc_dota_neutral_mud_golem_split", false, TEAM_NEUTRAL or 4)
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(creep) } })), -1, "creep")
+	T.ok(printed("manta-skip why=not-hero spell=mud_golem_hurl_boulder") ~= nil, "creep skip line")
+	local friend = caster("npc_dota_hero_abaddon", true, TEAM_RADIANT)
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(friend) } })), -1, "ally")
+	local enemy = caster("npc_dota_hero_lion", true, TEAM_DIRE)
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(enemy) } })), 0, "enemy hero")
+	T.ok(printed("manta-dodge spell=mud_golem_hurl_boulder caster=lion src=hero") ~= nil, "dodge line")
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(nil) } })), 0, "caster in fog")
 end)
