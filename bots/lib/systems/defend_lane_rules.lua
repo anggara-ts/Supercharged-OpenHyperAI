@@ -556,6 +556,32 @@ function DefendLaneRules.ValvePriority(desires, dists)
 	return best
 end
 
+-- T1 / T2 lane defence while our wave is not winning (#462). Game 177, 11:40: Mars and Lion defended our top T1 by
+-- attacking any enemy creep within TOWER_RADIUS (1600) of it, about 900 past its attack range, and walked out into an
+-- 8-creep wave; Mars went from 62% to 24% HP in 4 s and TP'd out, and the tower fell anyway (maintainer: "in fact mars
+-- and lion went forward in front of t1, not inside the tower attack range"). With an even or losing wave a defender
+-- attacks only units the tower also reaches and otherwise waits behind the tower, so the tower tanks the wave and the
+-- wave comes to us. A winning wave keeps the old reach.
+--   TOWER_ATTACK_RANGE  7.42 npc_units.txt: tower AttackRange 700 (taken from the tower's centre; the real reach adds
+--                       both hull radii, so this errs on the safe side)
+--   WAVE_COUNT_RADIUS   creeps this close to the tower count for the wave there: a choice
+--   WAVE_HOLD_BACK      the hold spot, this far behind the tower toward our fountain: a choice
+DefendLaneRules.TOWER_ATTACK_RANGE = 700
+DefendLaneRules.WAVE_COUNT_RADIUS = 1200
+DefendLaneRules.WAVE_HOLD_BACK = 300
+
+-- Whether our wave at the tower is not winning: enemy creeps there and at least as many as ours (ours / theirs: the
+-- lane creeps of each side within WAVE_COUNT_RADIUS). No enemy creep: nothing to hold against.
+function DefendLaneRules.WaveNotWinning(ours, theirs)
+	theirs = theirs or 0
+	return theirs >= 1 and theirs >= (ours or 0)
+end
+
+-- Whether a unit at this distance from our tower may be attacked while our wave is not winning (the tower reaches it).
+function DefendLaneRules.InTowerReach(distToTower)
+	return distToTower ~= nil and distToTower <= DefendLaneRules.TOWER_ATTACK_RANGE
+end
+
 -- The commit gate (other-lane / committed-other) in front of the base-lane gate (#295, game 092).
 -- Valve's desire times the tier weight picked one lane and zeroed the others, and a 5s commit kept that choice.
 -- That ran before the base-lane gate, so the assigned base lane read 0 too: 43:41, full-HP Clinkz had
