@@ -1804,18 +1804,50 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	if alliesNearCount < 3 then
 		if missingDefenders > 0 and missingDefenders < 5 then
 			local closerAllies = 0
+			-- #294 (maintainer 2026-12-23: "yes count for TP ready"): "closer" is by ETA, a ready TP counted
+			-- (DefendSplit.Eta: walk, or a TP scroll / Boots of Travel when it saves 8s), not by distance alone.
+			local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+			local myEta, myHow = DefendSplit.Eta(bot, defendLocation)
+			local closerTp = 0
 			do
 				local i = 1
 				while i <= #GetTeamPlayers(ourTeam) do
 					local member = GetTeamMember(i)
 					if member ~= nil and member:IsAlive() and member ~= bot and not member:IsIllusion() then
 						local distance = GetUnitToLocationDistance(member, defendLocation)
-						if distance > 2500 and distance < distanceToDefendLoc - 500 then
-							closerAllies = closerAllies + 1
+						if distance > 2500 then
+							local memberEta, memberHow = DefendSplit.Eta(member, defendLocation)
+							if DefendSplit.Rules.CloserByEta(myEta, memberEta) then
+								closerAllies = closerAllies + 1
+								if memberHow ~= "walk" then
+									closerTp = closerTp + 1
+								end
+							end
 						end
 					end
 					i = i + 1
 				end
+			end
+			if
+				closerAllies >= missingDefenders
+				and DotaTime() >= (bot._othersCloserLogAt or -999)
+				and not Fu.IsMeepoClone(bot)
+			then
+				bot._othersCloserLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s others-closer lane=%s myEta=%.0f how=%s closer=%d closerTp=%d missing=%d",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(laneNames[lane]),
+						myEta,
+						tostring(myHow),
+						closerAllies,
+						closerTp,
+						missingDefenders
+					)
+				)
 			end
 			if closerAllies >= missingDefenders then
 				return DefNone(bot, "others-closer")
@@ -2393,6 +2425,11 @@ function Defend.LaneRead(bot, lane, maxAge)
 	end
 	return read.desire, read.why
 end
+-- #294 split defence (bots/lib/systems/defend_split.lua): the team's base assignment of this second (active, assign =
+-- { [player id] = rim lane }, rims = { [lane] = rim }, count = { [lane] = bots assigned }). Read only.
+function Defend.BaseSummary()
+	return BaseAssignment()
+end
 local function CheckUndefended()
 	local now = DotaTime()
 	if now < undefended.checkAt then
@@ -2470,6 +2507,31 @@ local function CheckUndefended()
 				)
 			end
 		end
+	end
+end
+-- #294 split defence (game 242: `t=2711 dire tower-undefended lane=mid tier=1 hp=0.13 creeps=7 heroes=0
+-- why=cut-push-group:5`): the bot the split sent to an open creep-only T1 / T2 lane while the team pushes reads at least
+-- 0.7 on that lane (why=split-send, DefendSplit.SendDesire), over the push-group and no-heroes cuts above; its push and
+-- Roshan desire stay under it (DefendSplit.PushDesire / RoshanYield). Wrapped before the base assignment and the lane
+-- hold below, so they and the lane read see it.
+do
+	local getDefendDesire = Defend.GetDefendDesire
+	local DefendSplit = nil
+	Defend.GetDefendDesire = function(bot, lane)
+		local desire = getDefendDesire(bot, lane)
+		if bot == nil or not bot:IsAlive() then
+			return desire
+		end
+		DefendSplit = DefendSplit or require(GetScriptDirectory() .. "/lib/systems/defend_split")
+		local ok, lifted = pcall(DefendSplit.SendDesire, bot, lane, desire)
+		if ok and type(lifted) == "number" then
+			return lifted
+		end
+		if not ok and not Defend._splitSendErrorLogged then
+			Defend._splitSendErrorLogged = true
+			pcall(print, string.format("[SHy-ERROR] t=%.0f defend-split send-desire: %s", DotaTime(), tostring(lifted)))
+		end
+		return desire
 	end
 end
 do
@@ -2645,6 +2707,55 @@ local function AlliesWithin(bot, location, radius)
 	end
 	return count
 end
+-- The wave at a T1 / T2 when ours is not winning (DefendLaneRules.WaveNotWinning, #462): { ours =, theirs = }, else nil.
+local function HeldWave(building)
+	local loc = building:GetLocation()
+	local radius = DefendLaneRules.WAVE_COUNT_RADIUS
+	local theirs, ours = 0, 0
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		if Fu.IsValid(entry.unit) and GetUnitToLocationDistance(entry.unit, loc) <= radius then
+			theirs = theirs + 1
+		end
+	end
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+		if Fu.IsValid(unit) and GetUnitToLocationDistance(unit, loc) <= radius then
+			ours = ours + 1
+		end
+	end
+	if not DefendLaneRules.WaveNotWinning(ours, theirs) then
+		return nil
+	end
+	return { ours = ours, theirs = theirs }
+end
+-- Our wave not winning (#462): log the hold (once per 3s per bot); with no target, wait behind the tower. Nothing
+-- (nil) when the wave is not held (wave == nil) or when there is a target in the tower's reach.
+-- [SHy-DEFEND] t= <hero> wave-hold ours= theirs= tower=<hp ratio> target=<name|->
+local function WaveHold(bot, lane, building, wave, info, offset, target)
+	if wave == nil then
+		return nil
+	end
+	local now = DotaTime()
+	if now >= (bot._waveHoldLogAt or -999) then
+		bot._waveHoldLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s wave-hold ours=%d theirs=%d tower=%.2f target=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				wave.ours,
+				wave.theirs,
+				Fu.GetHP(building),
+				target ~= nil and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-"
+			)
+		)
+	end
+	if target ~= nil then
+		return nil
+	end
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(building:GetLocation(), DefendLaneRules.WAVE_HOLD_BACK)
+	return DefendStep(bot, lane, "wave-hold", "not-winning", "move", vectorAdd(spot, offset), info)
+end
 local function NearestAttackableHero(location, radius, bot)
 	local best, bestDist = nil, math.huge
 	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(location, radius)) do
@@ -2749,6 +2860,8 @@ end
 local function LaneDefendThink(bot, lane, building, info)
 	local defendLocation = building:GetLocation()
 	local offset = StableOffset(bot)
+	-- Our wave not winning there: only targets the tower reaches too, else wait behind the tower (#462).
+	local wave = HeldWave(building)
 	local enemies = Fu.GetEnemiesNearLoc(defendLocation, defendRadius)
 	local allies = Fu.GetAlliesNearLoc(defendLocation, defendRadius)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
@@ -2773,6 +2886,12 @@ local function LaneDefendThink(bot, lane, building, info)
 			local engageRange = attackRange < 900 and 900 or math.min(attackRange, defendRadius)
 			local target, targetDist = NearestAttackableHero(defendLocation, defendRadius, bot)
 			if target ~= nil and targetDist <= engageRange then
+				if wave ~= nil and not DefendLaneRules.InTowerReach(GetUnitToUnitDistance(target, building)) then
+					return WaveHold(bot, lane, building, wave, info, offset)
+				end
+				if wave ~= nil then
+					WaveHold(bot, lane, building, wave, info, offset, target)
+				end
 				return DefendStep(bot, lane, "lane-fight", "heroes-at-building", "attack", target, info)
 			end
 			return DefendStep(
@@ -2811,6 +2930,10 @@ local function LaneDefendThink(bot, lane, building, info)
 		then
 			info.wave = info.wave + 1
 			local d = GetUnitToUnitDistance(bot, creep)
+			-- Our wave not winning: a creep out of the tower's reach is left for the tower (#462).
+			if wave ~= nil and not DefendLaneRules.InTowerReach(GetUnitToUnitDistance(creep, building)) then
+				d = math.huge
+			end
 			if d <= 900 then
 				local score = CreepScore(creep)
 				if score > bestScore then
@@ -2823,10 +2946,17 @@ local function LaneDefendThink(bot, lane, building, info)
 		end
 	end
 	if best ~= nil then
+		-- Our wave not winning: best / nearest are creeps in the tower's reach; log the hold with the target (#462).
+		WaveHold(bot, lane, building, wave, info, offset, best)
 		return DefendStep(bot, lane, "lane-creep", "creeps-near", "attack", best, info)
 	end
 	if nearest ~= nil then
+		WaveHold(bot, lane, building, wave, info, offset, nearest)
 		return DefendStep(bot, lane, "lane-wave", "creeps-at-building", "attack", nearest, info)
+	end
+	-- Our wave not winning and no creep in the tower's reach: wait behind the tower (#462).
+	if wave ~= nil then
+		return WaveHold(bot, lane, building, wave, info, offset)
 	end
 	if GetUnitToLocationDistance(bot, defendLocation) > 500 then
 		return DefendStep(bot, lane, "lane-defend", "walk", "move", vectorAdd(defendLocation, offset), info)
