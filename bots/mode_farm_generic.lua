@@ -1192,6 +1192,17 @@ function GetDesire()
 		bot._farmCommitFloor = nil
 		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
 	end
+	-- #333 (game 243, t=1302-1315): any wave claim skips the scaling below too, not only kind=push. Io teleported to
+	-- our top T1 for a 9-creep wave (wave-claim kind=support how=tp); the team's mid push at 0.75 cut his claim desire
+	-- (0.9) to about 0.2 (x0.35 for the push, x0.65 with a human in the game), under his ward mode (0.28), and the wave
+	-- hit the tower (wave-result cleared=no towerHit=189 why=busy). The claim already ends in a team fight near the
+	-- bot (FarmMode.WaveClaimDesire), on danger at a TP target, and in a base siege (below).
+	if bot._waveClaimDesireAt == DotaTime() and desire > 0 and BaseSiege() == nil then
+		bot._farmCommitUntil = nil
+		bot._farmCommitFloor = nil
+		FarmMode.ClaimKeepLog(desire)
+		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
+	end
 	Fu.Utils["GameStates"] = Fu.Utils["GameStates"] or {}
 	Fu.Utils["GameStates"]["defendPings"] = Fu.Utils["GameStates"]["defendPings"] or { pingedTime = GameTime() }
 	if IsDebug and DotaTime() > 3 * 60 and DotaTime() > lastDesireLogTime + 10 then
@@ -2595,6 +2606,10 @@ function FarmMode.WaveClaimDesire()
 	bot._farmWithdrawUntil = nil
 	bot._farmWithdrawTo = nil
 	bot._farmExitReason = "wave_claim"
+	-- Every claim skips GetDesire's push / defend / frequency scaling (FarmMode.ClaimKeep, game 243 second review).
+	bot._waveClaimDesireAt = DotaTime()
+	bot._waveClaimKind = waveClaim.kind
+	bot._waveClaimLane = waveClaim.lane
 	-- A support out of the team's push group (kind=push, #333 game 101 t=773 / t=1755: creep-only waves took our
 	-- bottom T1 while 4-5 bots pushed elsewhere). Its desire beats the push floors, GetDesire skips the push scaling
 	-- for it, and StrengthPush.LaneDesire keeps its push desire under it while bot._pushSpareClaimAt is fresh.
@@ -2603,6 +2618,31 @@ function FarmMode.WaveClaimDesire()
 		return FarmMode.WaveWatch.Rules.PUSH_SPARE_DESIRE
 	end
 	return BOT_MODE_DESIRE_VERYHIGH
+end
+
+-- [SHy-FARM] t= <hero> wave-claim-keep kind= lane= desire= push= defend=: a claim kept its desire where the team's push
+-- or defend desire (above 0.45 / 0.55) would have scaled it down; at most once per 5 s per bot.
+function FarmMode.ClaimKeepLog(desire)
+	if DotaTime() < (bot._waveClaimKeepLogAt or -999) then
+		return
+	end
+	local maxPush = math.max(GetPushLaneDesire(LANE_TOP), GetPushLaneDesire(LANE_MID), GetPushLaneDesire(LANE_BOT))
+	local maxDefend =
+		math.max(GetDefendLaneDesire(LANE_TOP), GetDefendLaneDesire(LANE_MID), GetDefendLaneDesire(LANE_BOT))
+	if maxPush <= 0.45 and maxDefend <= 0.55 then
+		return
+	end
+	bot._waveClaimKeepLogAt = DotaTime() + 5
+	FarmLog(
+		"[SHy-FARM] t=%.0f %s wave-claim-keep kind=%s lane=%s desire=%.2f push=%.2f defend=%.2f",
+		DotaTime(),
+		ShortName(bot),
+		tostring(bot._waveClaimKind),
+		tostring(bot._waveClaimLane),
+		desire,
+		maxPush,
+		maxDefend
+	)
 end
 
 -- Another allied hero within radius of loc that farms there: a human, a bot in farm mode, or a core (pos 1-3). A support
