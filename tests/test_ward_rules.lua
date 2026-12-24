@@ -155,3 +155,97 @@ T.test("ward: an ally's fresh goal claims the spot, and the closer of the two ke
 	mode = BOT_MODE_LANING
 	T.eq(Ward.AllyGoingTo(spot, 1500), false, "not in the ward mode")
 end)
+
+-- #15, live note 2026-12-24 (~26:25): Io planted the bot lane observer at 1269,-6405, in the bottom river. Heights
+-- from a full-map GetHeightLevel scan on 7.41f (dota2-env map.json; it counts down: 1 fountain, 2 high ground, 3 lane,
+-- 4 river): every point 300 out is still river, 400 west is lane ground.
+local RIVER_SPOT = { x = 1269, y = -6405 }
+local FRONT = { x = 369, y = -6405 } -- our wave, 900 behind on the lane (Radiant's bot lane runs west to east)
+-- The 16 ring points (index = ring * 8 + direction + 1: 1 = 300 east, 5 = 300 west, 9 = 400 east, 13 = 400 west), with
+-- the given levels; the rest at other (default 4, the river).
+local function ringCandidates(Ward, center, levels, other)
+	local candidates = {}
+	for i, point in ipairs(Ward.RetryPoints(center, { 300, 400 })) do
+		candidates[i] = { x = point[1], y = point[2], level = levels[i] or other or 4, ok = true }
+	end
+	return candidates
+end
+
+T.test("ward: height levels read against the fountain and river anchors", function()
+	local Ward = ward()
+	T.eq(Ward.Elevation(4, 1, 4), 0, "river, counting down")
+	T.eq(Ward.Elevation(3, 1, 4), 1, "lane ground")
+	T.eq(Ward.Elevation(1, 1, 4), 3, "fountain platform")
+	T.eq(Ward.Elevation(2, 5, 2), 0, "river, counting up")
+	T.eq(Ward.Elevation(1, 5, 2), -1, "counting up: a smaller level is lower")
+	T.eq(Ward.Elevation(3, 1, 1), nil, "same anchors (the stub): no scale")
+	T.eq(Ward.Elevation(nil, 1, 4), nil, "no level")
+	T.eq(Ward.Elevation(3, nil, 4), nil, "no fountain read")
+end)
+
+T.test("ward: high-ground rings are 8 directions at 300, then at 400", function()
+	local Ward = ward()
+	local points = Ward.RetryPoints(RIVER_SPOT, { 300, 400 })
+	T.eq(#points, 16, "16 points")
+	T.near(points[5][1], 969, 1e-6, "300 west")
+	T.near(points[13][1], 869, 1e-6, "400 west")
+end)
+
+T.test("ward: a lane observer in the river moves to the lane ground 400 west (live 2026-12-24)", function()
+	local Ward = ward()
+	local candidates = ringCandidates(Ward, RIVER_SPOT, { [13] = 3 })
+	local base = { x = RIVER_SPOT.x, y = RIVER_SPOT.y, level = 4 }
+	local pick, why = Ward.PickHighGround(base, candidates, 1, 4, FRONT)
+	T.ok(pick ~= nil, "moved")
+	T.eq(why, nil, "no why on a move")
+	T.near(pick.x, 869, 1e-6, "400 west")
+	T.near(pick.y, -6405, 1e-6, "same y")
+	T.eq(pick.level, 3, "lane ground, not the river")
+	T.ok(Ward.Elevation(pick.level, 1, 4) > 0, "above the river")
+end)
+
+T.test("ward: high-ground pick keeps the point when nothing is higher, or the levels can't be read", function()
+	local Ward = ward()
+	local base = { x = RIVER_SPOT.x, y = RIVER_SPOT.y, level = 3 }
+	local pick, why = Ward.PickHighGround(base, ringCandidates(Ward, RIVER_SPOT, {}), 1, 4, FRONT)
+	T.eq(pick, nil, "all river around lane ground: keep")
+	T.eq(why, "none", "why none")
+	pick, why = Ward.PickHighGround(base, ringCandidates(Ward, RIVER_SPOT, { 3, 3, 3, 3, 3, 3, 3, 3 }), 1, 4, FRONT)
+	T.eq(pick, nil, "same level is not higher")
+	T.eq(why, "none", "why none, same level")
+	-- The stub answers 1 everywhere: no scale, no move.
+	pick, why = Ward.PickHighGround({ x = 0, y = 0, level = 1 }, ringCandidates(Ward, { x = 0, y = 0 }, {}), 1, 1)
+	T.eq(pick, nil, "stub scale")
+	T.eq(why, "no-scale", "why no-scale")
+end)
+
+T.test("ward: high-ground pick skips points that fail the lane checks or fall behind our wave", function()
+	local Ward = ward()
+	local base = { x = RIVER_SPOT.x, y = RIVER_SPOT.y, level = 4 }
+	-- 400 west is the only higher point, but not usable (impassable, enemy tower, base or our towers' area).
+	local candidates = ringCandidates(Ward, RIVER_SPOT, { [13] = 3 })
+	candidates[13].ok = false
+	T.eq(Ward.PickHighGround(base, candidates, 1, 4, FRONT), nil, "not ok: keep")
+	-- With our wave 300 behind (the pull-back offset), 400 west is behind the front.
+	candidates = ringCandidates(Ward, RIVER_SPOT, { [13] = 3 })
+	T.eq(Ward.PickHighGround(base, candidates, 1, 4, { x = 969, y = -6405 }), nil, "behind our wave: keep")
+	-- A point on the line through the front (square to the lane) is not ahead; east is.
+	T.eq(Ward.AheadOfFront({ x = 369, y = -6005 }, base, FRONT), false, "on the front's line")
+	T.eq(Ward.AheadOfFront({ x = 1669, y = -6405 }, base, FRONT), true, "east, ahead")
+	T.eq(Ward.AheadOfFront({ x = 0, y = 0 }, base, nil), true, "no front")
+end)
+
+T.test("ward: high-ground pick takes the highest point, the nearest ring on a tie", function()
+	local Ward = ward()
+	local base = { x = RIVER_SPOT.x, y = RIVER_SPOT.y, level = 4 }
+	-- Lane ground 300 east (1) and 400 east (9); high ground 400 north-east (10).
+	local pick =
+		Ward.PickHighGround(base, ringCandidates(Ward, RIVER_SPOT, { [1] = 3, [9] = 3, [10] = 2 }), 1, 4, FRONT)
+	T.eq(pick.level, 2, "the highest")
+	pick = Ward.PickHighGround(base, ringCandidates(Ward, RIVER_SPOT, { [1] = 3, [9] = 3 }), 1, 4, FRONT)
+	T.near(pick.x, 1569, 1e-6, "tie: 300 east, the nearer ring")
+	-- Counting up (fountain 5, river 2): the larger level is higher.
+	local up = ringCandidates(Ward, RIVER_SPOT, { [1] = 3, [2] = 1 }, 2)
+	pick = Ward.PickHighGround({ x = RIVER_SPOT.x, y = RIVER_SPOT.y, level = 2 }, up, 5, 2, FRONT)
+	T.near(pick.x, 1569, 1e-6, "counting up: level 3 is the high one")
+end)

@@ -308,10 +308,10 @@ local function HomeWardTooEarly(loc)
 	return not sawTower or not laneOpen
 end
 -- Plant retry points around a spot (#15, mode_ward_generic.lua PlantRetry): 8 directions at 50, then at 100, as
--- { x, y } pairs, nearest first.
-function Ward.RetryPoints(center)
+-- { x, y } pairs, nearest first. radii: other rings, nearest first (the lane spot's high-ground search).
+function Ward.RetryPoints(center, radii)
 	local points = {}
-	for _, radius in ipairs({ 50, 100 }) do
+	for _, radius in ipairs(radii or { 50, 100 }) do
 		for step = 0, 7 do
 			local angle = step * math.pi / 4
 			points[#points + 1] = { center.x + math.cos(angle) * radius, center.y + math.sin(angle) * radius }
@@ -513,6 +513,59 @@ function Ward.PickLaneSpot(points, first, towers, extra)
 	end
 	return nil, why
 end
+-- High ground for a lane observer (#15, live note 2026-12-24 ~26:25: Io planted the bot lane observer at 1269,-6405,
+-- in the bottom river; maintainer: "should have been 300 unit right or left"). From the river's low ground a ward
+-- does not see up onto the ground beside it, so the lane point moves to the highest ground within 300-400.
+-- GetHeightLevel: Valve's bot docs only say "1 through 5". A full-map GetHeightLevel scan on 7.41f (dota2-env,
+-- github.com/Passerby/dota2-env docs/MAP_DATA.md 4.4, checked against the ground height under every building) has it
+-- counting down: 1 fountain platform and tree slopes, 2 high ground, 3 lane, 4 river, 5 only on unwalkable cells
+-- under the river. That scan has 1269,-6405 at 4, in a river channel about 770 wide across the lane (west bank
+-- about 300 west, east bank about 500 east): every point 300 out is still river, 400 west is lane ground (3).
+-- The direction is not taken on trust: it is read in the game from two anchors (Ward.Elevation), our fountain and
+-- a power rune spot (river), and logged once (`[SHy-WARD] height-scale`).
+local HIGH_GROUND_RADII = { 300, 400 }
+-- Pure: how far a GetHeightLevel answer stands above the river (0 = the river's level, more = higher ground), from
+-- the levels of our fountain (the highest walkable ground) and the river. nil when the anchors can't tell which way
+-- the levels count (a read failed, or both are the same: the tests' stub answers 1 everywhere).
+function Ward.Elevation(level, fountain, river)
+	if level == nil or fountain == nil or river == nil or fountain == river then
+		return nil
+	end
+	if fountain < river then
+		return river - level
+	end
+	return level - river
+end
+-- Pure: true when point is on the base's side of the lane front (the half-plane through front that holds base), so
+-- the move does not take the ward behind our wave. No front: true.
+function Ward.AheadOfFront(point, base, front)
+	if front == nil then
+		return true
+	end
+	return (point.x - front.x) * (base.x - front.x) + (point.y - front.y) * (base.y - front.y) > 0
+end
+-- Pure: the highest ground near a lane observer point. base = { x =, y =, level = }; candidates = { x =, y =,
+-- level =, ok = bool }, in the order to prefer on a tie (nearest ring first); ok = passable and clear of the checks
+-- the lane point passed (enemy tower range, a base, our towers' area). A candidate counts when it is ok, above the
+-- river, higher than the base and ahead of the front. Returns the candidate, or nil and why ("no-scale": the levels
+-- can't be read; "none": nothing higher).
+function Ward.PickHighGround(base, candidates, fountain, river, front)
+	local best = Ward.Elevation(base.level, fountain, river)
+	if best == nil then
+		return nil, "no-scale"
+	end
+	local pick = nil
+	for _, candidate in ipairs(candidates) do
+		local up = candidate.ok and Ward.Elevation(candidate.level, fountain, river) or nil
+		if up ~= nil and up > 0 and up > best and Ward.AheadOfFront(candidate, base, front) then
+			pick, best = candidate, up
+		end
+	end
+	if pick == nil then
+		return nil, "none"
+	end
+	return pick
+end
 -- Offsets ahead of the wave the lane spot can take: 300 and 600 (pull-back), 900 (preferred), then forward in steps
 -- of 300 up to 6900. A fixed list: GetLaneFrontLocation is called once per offset, at most every LANE_RECALC seconds.
 local LANE_OFFSETS = {}
@@ -581,6 +634,78 @@ local function LaneSpotPick(lane, fountain, enemyFountain)
 	laneCalc[lane] = calc
 	return calc
 end
+-- The two GetHeightLevel anchors (see HIGH_GROUND_RADII), read once: our fountain and the first power rune spot
+-- (river). One `[SHy-WARD] height-scale` line says what the game answered.
+local heightScale = nil
+local function HeightScale()
+	if heightScale ~= nil then
+		return heightScale
+	end
+	local fountain = Fu.GetTeamFountain and Fu.GetTeamFountain() or nil
+	local rune = GetRuneSpawnLocation(RUNE_POWERUP_1)
+	heightScale = {
+		fountain = fountain ~= nil and GetHeightLevel(fountain) or nil,
+		river = rune ~= nil and GetHeightLevel(rune) or nil,
+	}
+	local me = GetBot()
+	local f, r = heightScale.fountain, heightScale.river
+	pcall(
+		print,
+		string.format(
+			"[SHy-WARD] t=%.0f %s height-scale fountain=%s river=%s counts=%s",
+			DotaTime(),
+			me ~= nil and (string.gsub(me:GetUnitName(), "npc_dota_hero_", "")) or "?",
+			tostring(f),
+			tostring(r),
+			(f == nil or r == nil or f == r) and "unknown" or f < r and "down" or "up"
+		)
+	)
+	return heightScale
+end
+-- The lane point moved to the highest ground within HIGH_GROUND_RADII (Ward.PickHighGround). Each candidate passes
+-- the checks the lane point passed. Returns { loc =, level =, oldLevel =, moved =, why = }.
+local function LaneHighGround(lane, loc, fountain, enemyFountain)
+	local scale = HeightScale()
+	local level = GetHeightLevel(loc)
+	local out = { loc = loc, level = level, oldLevel = level, moved = 0 }
+	if Ward.Elevation(level, scale.fountain, scale.river) == nil then
+		out.why = "no-scale"
+		return out
+	end
+	local towers = Ward.OwnTowerList()
+	local candidates = {}
+	for _, point in ipairs(Ward.RetryPoints(loc, HIGH_GROUND_RADII)) do
+		local at = Vector(point[1], point[2], loc.z)
+		local _, margin = Ward.OwnTowerClearance(at.x, at.y, towers)
+		candidates[#candidates + 1] = {
+			x = at.x,
+			y = at.y,
+			loc = at,
+			level = GetHeightLevel(at),
+			ok = IsLocationPassable(at)
+				and (margin == nil or margin >= LANE_GAP_MARGIN)
+				and not NearEnemyTower(at)
+				and not (
+					fountain ~= nil
+					and enemyFountain ~= nil
+					and (Fu.GetDistance(at, fountain) < 4000 or Fu.GetDistance(at, enemyFountain) < 4000)
+				),
+		}
+	end
+	local pick, why = Ward.PickHighGround(
+		{ x = loc.x, y = loc.y, level = level },
+		candidates,
+		scale.fountain,
+		scale.river,
+		GetLaneFrontLocation(GetTeam(), lane, 0)
+	)
+	if pick == nil then
+		out.why = why
+		return out
+	end
+	out.loc, out.level, out.moved, out.why = pick.loc, pick.level, Fu.GetDistance(loc, pick.loc), "moved"
+	return out
+end
 local function LaneSpots()
 	local out = {}
 	if DotaTime() < 10 * 60 then
@@ -594,14 +719,17 @@ local function LaneSpots()
 			local loc = pick.loc
 			if loc ~= nil then
 				local cur = laneSpots[lane]
-				if cur == nil or Fu.GetDistance(cur.location, loc) >= 900 then
+				-- The 900 move rule compares lane points (laneAt), not the high-ground spot (up to 400 off).
+				if cur == nil or Fu.GetDistance(cur.laneAt or cur.location, loc) >= 900 then
 					local ours = fountain ~= nil
 						and enemyFountain ~= nil
 						and Fu.GetDistance(loc, fountain) < Fu.GetDistance(loc, enemyFountain)
 					local ourSide = TeamSide()
 					local side = ours and ourSide or (ourSide == "radiant" and "dire" or "radiant")
+					local high = LaneHighGround(lane, loc, fountain, enemyFountain)
 					cur = {
-						location = loc,
+						location = high.loc,
+						laneAt = loc,
 						plant_time_obs = 0,
 						plant_time_sentry = 0,
 						role = "lane",
@@ -609,16 +737,25 @@ local function LaneSpots()
 						lane = LANE_NAMES[lane],
 					}
 					laneSpots[lane] = cur
-					local nearest = Ward.OwnTowerClearance(loc.x, loc.y, Ward.OwnTowerList())
+					local at = high.loc
+					local nearest = Ward.OwnTowerClearance(at.x, at.y, Ward.OwnTowerList())
+					local from = ""
+					if high.moved > 0 then
+						from = string.format(" from=%.0f,%.0f oldHeight=%s", loc.x, loc.y, tostring(high.oldLevel))
+					end
 					LaneSpotLog(
 						lane,
-						string.format("%.0f,%.0f", loc.x, loc.y),
+						string.format("%.0f,%.0f", at.x, at.y),
 						string.format(
-							"at=%.0f,%.0f ahead=%d ownTower=%.0f",
-							loc.x,
-							loc.y,
+							"at=%.0f,%.0f ahead=%d ownTower=%.0f height=%s moved=%.0f high=%s%s",
+							at.x,
+							at.y,
 							pick.offset or -1,
-							nearest or 99999
+							nearest or 99999,
+							tostring(high.level),
+							high.moved,
+							tostring(high.why),
+							from
 						)
 					)
 				end

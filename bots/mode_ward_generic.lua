@@ -309,7 +309,8 @@ end
 -- `ownTower` = that distance, `need` = that tower's range + observer vision 1600 (Ward.OwnTowerGap), `margin` = the
 -- smallest distance minus need over all our towers (>= 0: the ward's vision starts where every tower's area ends).
 -- at = the point the ward was cast on (a plant retry or PlantShort can put it off the spot). Once per ward: the
--- dispenser path can announce the same plant twice.
+-- dispenser path can announce the same plant twice. height = GetHeightLevel there (2026-12-24: on 7.41f it counts
+-- down, 4 = river; see ward.lua HIGH_GROUND_RADII and the `[SHy-WARD] height-scale` line).
 local function LaneObsLog(spot, at)
 	if spot == nil or spot.role ~= "lane" then
 		return
@@ -335,7 +336,7 @@ local function LaneObsLog(spot, at)
 	pcall(
 		print,
 		string.format(
-			"[SHy-WARD] t=%.0f %s lane-obs planted lane=%s at=%.0f,%.0f ownTower=%.0f need=%.0f margin=%.0f",
+			"[SHy-WARD] t=%.0f %s lane-obs planted lane=%s at=%.0f,%.0f ownTower=%.0f need=%.0f margin=%.0f height=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			tostring(spot.lane or "?"),
@@ -343,7 +344,8 @@ local function LaneObsLog(spot, at)
 			loc.y,
 			nearest or 99999,
 			need,
-			margin or 99999
+			margin or 99999,
+			tostring(GetHeightLevel(loc))
 		)
 	)
 end
