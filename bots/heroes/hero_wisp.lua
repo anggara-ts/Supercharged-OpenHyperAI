@@ -11,6 +11,7 @@ local GetTeamFountainTpPoint = Utils.GetTeamFountainTpPoint
 local HasAnyEffect = Utils.HasAnyEffect
 local IsValidHero = Utils.IsValidHero
 local RelocateRules = require(GetScriptDirectory() .. "/lib/systems/relocate_rules")
+local TetherRules = require(GetScriptDirectory() .. "/lib/systems/tether_rules")
 local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
 local HeroBuilder = require(GetScriptDirectory() .. "/lib/hero/hero_builder")
 local buildHeroConfig = HeroBuilder.buildHeroConfig
@@ -235,6 +236,7 @@ local function considerTetherSwitch()
 		return false
 	end
 	bot._wispTetherSwitchAt = now
+	bot._wispTetherBreakAt = now
 	pcall(
 		print,
 		string.format(
@@ -1155,6 +1157,7 @@ local function relocateTick()
 	if state.breakTether and isTethered() and left > 0.1 then
 		if tetherBreakAbility ~= nil and not tetherBreakAbility:IsHidden() and tetherBreakAbility:IsFullyCastable() then
 			bot:Action_UseAbility(tetherBreakAbility)
+			bot._wispTetherBreakAt = DotaTime()
 			return true
 		end
 	end
@@ -1191,10 +1194,130 @@ local function relocateHolding()
 		and not state.breakTether
 		and DotaTime() < (state.returnAt or 0)
 end
+local function shortName(unit)
+	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_", ""))
+end
+-- One line when a tether ends (#47): how it ended (TetherRules.EndWhy), how long it was up, the last distance seen and
+-- how many attacks Io released while it was up (hits, counted from GetLastAttackTime changes). It shows whether a
+-- tethered Io attacks, and how often a tether breaks by range. Every think, before the early returns.
+local tetherWatch = nil
+local function watchTether()
+	local now = DotaTime()
+	local ally = bot.stateTetheredHero
+	if bot:IsAlive() and isTethered() and IsValidHero(ally) then
+		local last = bot:GetLastAttackTime()
+		if tetherWatch == nil or tetherWatch.ally ~= ally then
+			tetherWatch = { ally = ally, name = shortName(ally), since = now, hits = 0, last = last }
+		elseif last ~= tetherWatch.last then
+			tetherWatch.hits = tetherWatch.hits + 1
+			tetherWatch.last = last
+		end
+		tetherWatch.dist = GetUnitToUnitDistance(bot, ally)
+		tetherWatch.seenAt = now
+		return
+	end
+	local watch = tetherWatch
+	if watch == nil then
+		return
+	end
+	tetherWatch = nil
+	local allyAlive = watch.ally ~= nil and not watch.ally:IsNull() and watch.ally:IsAlive()
+	local why = TetherRules.EndWhy({
+		own = now - (bot._wispTetherBreakAt or -999) < 1.5,
+		unseen = now - (watch.seenAt or now) > 1,
+		ioAlive = bot:IsAlive(),
+		allyAlive = allyAlive,
+		dist = watch.dist,
+	})
+	pcall(
+		print,
+		string.format(
+			"[SHy-WISP] t=%.0f wisp tether-end why=%s ally=%s secs=%.0f dist=%d hits=%d",
+			now,
+			why,
+			watch.name,
+			now - watch.since,
+			watch.dist or -1,
+			watch.hits
+		)
+	)
+end
+-- Io's attack target when Io is attacking an enemy unit (hero, creep or building) in reach now, or released an attack
+-- in the last second; else nil. Io's attack range is AttackRange 500 in the game file (bot:GetAttackRange() reads it
+-- with items).
+local function attackingTarget()
+	local target = bot:GetAttackTarget()
+	if target == nil or target:IsNull() or not target:IsAlive() or target:GetTeam() == bot:GetTeam() then
+		return nil
+	end
+	local reach = bot:GetAttackRange() + bot:GetBoundingRadius() + target:GetBoundingRadius()
+	if GetUnitToUnitDistance(bot, target) <= reach or GameTime() - bot:GetLastAttackTime() < 1 then
+		return target
+	end
+	return nil
+end
+-- The follow and follow-skip lines: each at most once per 5s.
+local followLogAt = { follow = -999, skip = -999 }
+local function logFollow(kind, line)
+	local now = DotaTime()
+	if now < followLogAt[kind] then
+		return
+	end
+	followLogAt[kind] = now + 5
+	pcall(print, string.format("[SHy-WISP] t=%.0f wisp %s", now, line))
+end
+-- Follow the tethered ally only before the tether is at risk (TetherRules.FollowDecision; #47, live note 2026-12-24:
+-- "Io never attacking enemy or creeps in range when tethering"). The old step moved Io to the ally on every think past
+-- 650, which cancelled each attack the mode gave, and Io hovered at 650-663. Now, inside the limit (800, or the old
+-- 650 while a Relocate is under way), the follow gives no order and the mode's attack runs.
+local function followTether(ally)
+	local dist = GetUnitToUnitDistance(bot, ally)
+	local soon = GetUnitToLocationDistance(bot, ally:GetExtrapolatedLocation(TetherRules.LOOKAHEAD))
+	local action, why, limit = TetherRules.FollowDecision({
+		dist = dist,
+		soon = soon,
+		relocating = relocateState ~= nil,
+	})
+	if action == "follow" then
+		logFollow(
+			"follow",
+			string.format(
+				"follow-tether why=%s ally=%s dist=%d soon=%d limit=%d",
+				why,
+				shortName(ally),
+				dist,
+				soon,
+				limit
+			)
+		)
+		bot:Action_MoveToLocation(ally:GetLocation())
+		return
+	end
+	-- What the old step would have walked away from: an attack past 650, or the latch / a dropping tether past the radius.
+	if why == "beyond" then
+		logFollow("skip", string.format("follow-skip why=beyond ally=%s dist=%d", shortName(ally), dist))
+	elseif dist > TetherRules.OLD_FOLLOW_AT then
+		local target = attackingTarget()
+		if target ~= nil then
+			logFollow(
+				"skip",
+				string.format(
+					"follow-skip why=attack target=%s ally=%s dist=%d soon=%d limit=%d",
+					shortName(target),
+					shortName(ally),
+					dist,
+					soon,
+					limit
+				)
+			)
+		end
+	end
+end
 local function skillsComplement()
 	-- Before the early returns: the damage rate needs samples while Io is stunned too, and the Relocate result is due
 	-- whatever Io is doing.
 	sampleHp()
+	watchTether()
 	local ordered = guardedRelocateTick()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or ordered then
 		return
@@ -1246,29 +1369,13 @@ local function skillsComplement()
 		issueRelocate(relocatePlan)
 		return
 	end
-	-- Follow the tethered ally: the tether breaks past 1000 range (MAX TETHER DISTANCE in the
-	-- datafeed) and nothing kept Io near the ally, so modes walked Io away and broke it. While a Relocate is under
-	-- way (the delay, then the fountain until the return) Io follows even when retreating, so the tether holds.
+	-- Follow the tethered ally: the tether breaks past 1000 range (MAX TETHER DISTANCE in the game file) and nothing
+	-- else kept Io near the ally, so modes walked Io away and broke it; followTether walks Io back only before that.
+	-- While a Relocate is under way (the delay, then the fountain until the return) Io follows even when retreating,
+	-- so the tether holds.
 	local tetheredHero = bot.stateTetheredHero
-	if
-		isTethered()
-		and IsValidHero(tetheredHero)
-		and (not Fu.IsRetreating(bot) or relocateHolding())
-		and GetUnitToUnitDistance(bot, tetheredHero) > 650
-	then
-		if DotaTime() >= (bot._wispFollowLogAt or -999) then
-			bot._wispFollowLogAt = DotaTime() + 5
-			pcall(
-				print,
-				string.format(
-					"[SHy-WISP] t=%.0f follow-tether ally=%s dist=%d",
-					DotaTime(),
-					tetheredHero:GetUnitName(),
-					GetUnitToUnitDistance(bot, tetheredHero)
-				)
-			)
-		end
-		bot:Action_MoveToLocation(tetheredHero:GetLocation())
+	if isTethered() and IsValidHero(tetheredHero) and (not Fu.IsRetreating(bot) or relocateHolding()) then
+		followTether(tetheredHero)
 	end
 end
 local function minionThink(minion)
@@ -1281,6 +1388,7 @@ local X = buildHeroExport(heroConfig, skillsComplement, minionThink)
 -- instead of SkillsComplement: the HP samples and the re-send go on.
 function X.CastHoldTick()
 	sampleHp()
+	watchTether()
 	guardedRelocateTick()
 end
 return X
