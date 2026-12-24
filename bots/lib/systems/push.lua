@@ -7122,7 +7122,7 @@ end
 -- A bot held at a tower on lane `from` picked the switch to lane `to`'s T3 (Push.NoCreepLeaveHighGround). The record
 -- is written when the held tower is on the window's or the strength push's lane and no fresh switch holds
 -- (LaneSwitchRules.Note). A new record moves a running window to it at once, and the strength push with it. Lines:
--- [SHy-PUSH] lane-switch lane= from= window= strength= tower= by= (per new record), window-lane why=switch (the window
+-- [SHy-PUSH] team-lane-switch lane= from= window= strength= tower= by= (per new record), window-lane why=switch (the window
 -- moved; the fields of WindowLane's line), lane-switch-skip why=not-team (once per 5s per bot).
 function Push.NoteLaneSwitch(bot, from, to, t3)
 	local team = GetTeam()
@@ -7174,7 +7174,7 @@ function Push.NoteLaneSwitch(bot, from, to, t3)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s lane-switch lane=%d from=%d window=%s strength=%s tower=%s by=%s",
+			"[SHy-PUSH] t=%.0f %s team-lane-switch lane=%d from=%d window=%s strength=%s tower=%s by=%s",
 			now,
 			teamName,
 			to,
