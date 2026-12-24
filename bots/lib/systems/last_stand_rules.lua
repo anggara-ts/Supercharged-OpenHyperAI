@@ -174,8 +174,9 @@ end
 -- for as long as the hold lasts: a raise that lasted only while attack is the active mode would hand the bot back to
 -- attack on the next think (game 240: [SHy-FLIP] changes=6 by t=3426). The floor leaves one attack think per stand in
 -- most games (7 of the 3964 attack readings in the mode, FLIP and death lines of games 230-242 were above 1.45).
--- The raised hold outbids the retreats under 1 (the hard and creep-low retreats, 0.98), as attack did, and Valve's
--- evasive mode (1.00). It stays under a retreat override (RETREAT_OVERRIDE and up, the bot's own retreat desire of this
+-- The raised hold outbids the retreats under 1 (the hard and creep-low retreats, 0.98) and Valve's evasive mode (1.00)
+-- for the whole hold; attack did only while its desire stayed above them (game 240 t=3412: the creep-low retreat took
+-- Bloodseeker out at 0.57 HP, with this raise he stays on the spot until HURT_HP). It stays under a retreat override (RETREAT_OVERRIDE and up, the bot's own retreat desire of this
 -- think: the 1.10 run from Medusa's Stone Gaze or under 20% HP, the 1.25 over-evasive, the 1.50 item combine, Weaver's
 -- 2.0), so those win as they did over a lower attack. A human's forced order (0.97): defend.lua skips the raise while one
 -- runs. The hurt line (HURT_HP) takes a raised bot off it, to HURT_DESIRE.
