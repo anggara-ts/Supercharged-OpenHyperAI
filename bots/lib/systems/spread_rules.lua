@@ -12,7 +12,9 @@
 --     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre (FollowerDist: no
 --     farther than its longest ally spell reaches, but always outside the radius: Reach). The follower is a ranged pos
 --     5, else a ranged pos 4; a core, a melee support and Io / a tethered hero are never held (FollowerSkip), and with
---     no support left nobody is (maintainer 2026-12-23 on #517). The spell's state
+--     no support left nobody is (maintainer 2026-12-23 on #517). Only a support within FOLLOWER_NEAR of the group's
+--     centre is picked, and the hold ends when its follower walks into a fight (IsDefendFight; game 243 review).
+--     The spell's state
 --     comes from the cast report (enemy_spell_tracker.lua, casts in the fog too; maintainer 2026-12-21 on #478: bots
 --     may use what the engine gives about unseen enemies): hold while it is ready or unknown, none while it is known
 --     on cooldown (UltState). The hold ends when that spell is cast, not on any other cast (game 231 t=1566: Fatal
@@ -189,14 +191,26 @@ SpreadRules.NO_FOLLOWER = { npc_dota_hero_wisp = "io" }
 -- spell reaches less than that (it stays outside: covers=no on the holdback line).
 SpreadRules.COVER_CLEAR = 100
 
+-- A support farther than this from its wait group's centre (units) is not picked as the follower (FollowerSkip "far"):
+-- a bot that walks toward a defend spot already reports the wait there. Game 243 (build e2219b5): all 23 holds picked
+-- Techies. Of the 12 whose start had him 1400 or more from his defend spot (hg-step toSpot= 1407-8554), 10 ended with
+-- him never within 900 of his hold-back spot (minToSpot 933-8903); t=3741 too (3757 away, minToSpot 972). Of the 6
+-- that started with him within about 1260, 4 got him to the spot (minToSpot 0-70 at t=2129, 3043, 3226, 4321); a fight
+-- ended one after 1s (t=2291) and he left one (t=3092). The pick runs again every second while no hold runs, so a
+-- support still walking in is picked once it is within this distance (t=2732 and t=4300 started 2500-3100 away and
+-- arrived; they start later instead).
+SpreadRules.FOLLOWER_NEAR = 1200
+
 -- Why a hero may not be the hold-back follower, or nil. Maintainer 2026-12-23 on #517: "agree, nobody. but this is not
 -- specific to Io right? melee support like Largo should be into the fight and not left outside. or keep outside but
 -- still cover allies in supporting range (healing, lick)". c: { name =, tethered =, pos = (team position 1-5),
--- melee = (GameValues.HeroAttack: AttackCapabilities melee) }. In order:
+-- melee = (GameValues.HeroAttack: AttackCapabilities melee), toGroup = (its distance to the wait group's centre; nil:
+-- not measured) }. In order:
 --   io / tether: a hero in NO_FOLLOWER, or one tethered to an ally now (modifier_wisp_tether: Rubick with a stolen
 --     Tether);
 --   core: pos 1-3 (no support fits: nobody is held, the cores stay with the group);
---   melee: a melee support (Largo, Earthshaker, Tusk, ...) fights in front, with the group.
+--   melee: a melee support (Largo, Earthshaker, Tusk, ...) fights in front, with the group;
+--   far: a support farther than FOLLOWER_NEAR from the group's centre (game 243 review): it is not at the wait yet.
 -- How far back a ranged support stands is FollowerDist's.
 function SpreadRules.FollowerSkip(c)
 	c = c or {}
@@ -211,6 +225,9 @@ function SpreadRules.FollowerSkip(c)
 	end
 	if c.melee then
 		return "melee"
+	end
+	if c.toGroup ~= nil and c.toGroup > SpreadRules.FOLLOWER_NEAR then
+		return "far"
 	end
 	return nil
 end
@@ -256,27 +273,41 @@ function SpreadRules.FollowerDist(base, reach, radius)
 	return dist, dist <= reach
 end
 
+-- Whether candidate c with this pick score ranks before other (otherScore; nil: none yet): lower score first, ties by id.
+local function Better(score, c, otherScore, other)
+	return otherScore == nil or score < otherScore or (score == otherScore and c.id < other.id)
+end
+
 -- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed =, skip = (FollowerSkip's why or
 -- nil) }. Position 5 first, then 4 (the slower first, ties by id); a candidate with skip, or not pos 4 / 5, is never
--- picked. Returns the id (nil: nobody), and the candidate that would have been picked without the skips (nil: none,
--- or it was picked).
+-- picked. Returns the id (nil: nobody), the candidate that would have been picked without the skips (nil: none, or it
+-- was picked), and the best support passed over only for standing far from the group (skip "far") when it would have
+-- been picked over the follower had it been near, and is not that skipped one (nil otherwise). With Io as the pos 5,
+-- Io is the skipped one, so a far pos 4 would not show on the skip line without the third value (game 243).
 function SpreadRules.PickFollower(candidates)
 	local best, bestScore = nil, nil
 	local top, topScore = nil, nil
+	local far, farScore = nil, nil
 	for _, c in ipairs(candidates or {}) do
 		-- Lower is better: pos 5, pos 4, then by movement speed.
 		local score = c.pos == 5 and -2 or c.pos == 4 and -1 or 0
 		score = score * 10000 + (c.speed or 0)
-		if topScore == nil or score < topScore or (score == topScore and c.id < top.id) then
+		if Better(score, c, topScore, top) then
 			top, topScore = c, score
 		end
 		local fits = c.skip == nil and (c.pos == 4 or c.pos == 5)
-		if fits and (bestScore == nil or score < bestScore or (score == bestScore and c.id < best.id)) then
+		if fits and Better(score, c, bestScore, best) then
 			best, bestScore = c, score
+		end
+		if c.skip == "far" and Better(score, c, farScore, far) then
+			far, farScore = c, score
 		end
 	end
 	local skipped = top ~= nil and top ~= best and top or nil
-	return best and best.id or nil, skipped
+	if far ~= nil and (far == skipped or (best ~= nil and not Better(farScore, far, bestScore, best))) then
+		far = nil
+	end
+	return best and best.id or nil, skipped, far
 end
 
 -- One step of the team's hold-back (once a second). hold: the current hold or nil ({ vs =, spell =, radius =,
@@ -285,7 +316,9 @@ end
 -- largest waiting group's size), follower (the id PickFollower gave for that group), followerDist (its distance behind
 -- the centre, FollowerDist), followerReach (its Reach, nil: none), vsAlive (the held hero is
 -- alive), castAt (when the held hero's listed spell was last reported cast, seen or not, or nil: his other spells and
--- items do not count), fight (an ally at the group was hit by a hero just now), followerOut (the hold's follower has no
+-- items do not count), fight (an ally at the group was hit by a hero just now), followerJoined (the hold's follower
+-- walked into a fight since the hold started: a defend fight step, IsDefendFight, or the attack mode; it ends the hold
+-- at once, not LEFT_AFTER later: game 243 t=2757-2759), followerOut (the hold's follower has no
 -- wait in a group of HOLD_MIN_GROUP+ this pass, so it gets no hold-back spot: it left the wait, LEFT_AFTER).
 -- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
 function SpreadRules.HoldStep(hold, s)
@@ -299,6 +332,9 @@ function SpreadRules.HoldStep(hold, s)
 		end
 		if s.fight then
 			return nil, "end", "fight"
+		end
+		if s.followerJoined then
+			return nil, "end", "joined"
 		end
 		if s.followerOut then
 			hold.outSince = hold.outSince or now
@@ -398,6 +434,23 @@ function SpreadRules.IsDefendWait(step, why, order)
 		return why == "hold" or why == "walk"
 	end
 	return step == "lane-back" or step == "hg-spot" or step == "lane-hold" or step == "lane-fog"
+end
+
+-- Whether a defend step (defend.lua DefendStep: step, why, order; heroTarget: its attack target is a hero) walks the bot
+-- into a fight with enemy heroes, which ends a hold-back whose follower takes it (HoldStep followerJoined). Game 243
+-- t=2756-2759: Techies, just held back, took step=hg-fight (why=leash-back, order=move) at t=2757, Tazered himself at
+-- t=2758, and Echo Slam caught him at t=2759 (area-cast hold=on out=no). Fights: the high-ground fight at the rim
+-- (hg-fight, any order: the leash's walk back to the rim too), the fight at the building (lane-fight) and the walk to
+-- heroes there (lane-defend why=heroes-at-building), and any attack order on a hero (the Ancient fight, the group-up
+-- fight). A creep hit (lane-creep, lane-wave, hg-wave) is not one: that leave still ends the hold LEFT_AFTER later.
+function SpreadRules.IsDefendFight(step, why, order, heroTarget)
+	if step == "hg-fight" or step == "lane-fight" then
+		return true
+	end
+	if step == "lane-defend" and why == "heroes-at-building" then
+		return true
+	end
+	return order == "attack" and heroTarget == true
 end
 
 return SpreadRules

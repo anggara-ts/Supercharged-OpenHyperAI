@@ -35,15 +35,19 @@
 --   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= ult= (ready | unknown) pos= (the follower's
 --     team position) reach= reachBy= (its longest ally spell and that spell, SpreadRules.Reach; -1 / -: none, held at the
 --     usual distance) covers= (yes: dist= is within reach; no: the spell reaches less than radius + COVER_CLEAR, so it
---     stands just outside) / holdback-end hero=
---     vs= why= (dead | cast | fight | left: the follower had no hold-back spot for LEFT_AFTER | quiet) held= back= maxBack=
+--     stands just outside) toGroup= (the follower's distance to the group's centre when picked: FOLLOWER_NEAR at most)
+--     / holdback-end hero=
+--     vs= why= (dead | cast | fight | joined: the follower walked into a fight, joinStep= | left: the follower had no
+--     hold-back spot for LEFT_AFTER | quiet) held= back= maxBack=
 --     (the follower's distance behind the group's centre along the lane, at the end and the most seen) spell= (the held
 --     hero's last reported cast during the hold, -: none) ult= (its listed spell's state now) dist= (the distance it was
 --     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured) group= (the size of the
 --     follower's wait group at the end; 0: it has no wait. why=left with group=0: it left its wait; 1-2: the others left)
---   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee: SpreadRules.FollowerSkip) next= (the
---     follower picked instead, -: nobody) vs= kind= : the hero the pick passed over, when a hold starts, or every
---     SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
+--     joinStep= (why=joined: the defend step that took it in, SpreadRules.IsDefendFight, or attack-mode; else -)
+--   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee | far: SpreadRules.FollowerSkip) next= (the
+--     follower picked instead, -: nobody) vs= kind= dist= (the hero's distance to the group's centre) : the hero the pick
+--     passed over, when a hold starts, or every SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
+--     A support passed over only for why=far gets its own line too when another hero is the one above (Io as pos 5).
 --   [SHy-SPREAD] t= <caster> area-cast spell= caught= radius= cd= hold= (on | ended: within 10s of a hold's end | off)
 --     follower= out= (the follower stood outside the radius: yes | no | -) endWhy= endAgo= : a listed enemy area
 --     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded);
@@ -154,7 +158,8 @@ end
 
 -- defend.lua DefendStep: this think's step. A wait step (SpreadRules.IsDefendWait) keeps the bot's defend wait at
 -- spotLoc (the building, group point or rim the step is about); any other step ends it at once. target: the step's
--- move / attack-move point (not read since the formation was dropped; defend.lua still passes it).
+-- move / attack-move point, or its attack target (read only for the hold-back's follower: a fight step ends the hold,
+-- SpreadRules.IsDefendFight).
 function Spread.NoteDefendStep(bot, lane, step, why, order, spotLoc, target)
 	local id = bot:GetPlayerID()
 	local state = State(GetTeam())
@@ -162,6 +167,19 @@ function Spread.NoteDefendStep(bot, lane, step, why, order, spotLoc, target)
 		local old = state.waits[id]
 		if old ~= nil and old.kind == "defend" then
 			state.waits[id] = nil
+		end
+		local hold = state.hold
+		if hold ~= nil and hold.follower == id and hold.joinStep == nil then
+			local heroTarget = false
+			if order == "attack" and target ~= nil then
+				local ok, isHero = pcall(function()
+					return target:IsHero()
+				end)
+				heroTarget = ok and isHero == true
+			end
+			if SpreadRules.IsDefendFight(step, why, order, heroTarget) then
+				hold.joinStep = step
+			end
 		end
 		return
 	end
@@ -380,7 +398,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s ult=%s pos=%s reach=%d reachBy=%s covers=%s",
+				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s ult=%s pos=%s reach=%d reachBy=%s covers=%s toGroup=%d",
 				now,
 				name,
 				hold.vs,
@@ -393,7 +411,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				tostring(extra.pos),
 				math.floor(hold.reach or -1),
 				tostring(extra.reachBy or "-"),
-				extra.covers == false and "no" or "yes"
+				extra.covers == false and "no" or "yes",
+				math.floor(extra.toGroup or -1)
 			)
 		)
 	else
@@ -404,7 +423,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d joinStep=%s",
 				now,
 				name,
 				hold.vs,
@@ -416,7 +435,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				tostring(extra.ult),
 				math.floor(hold.dist or -1),
 				math.floor(hold.minToSpot or -1),
-				extra.groupN or 0
+				extra.groupN or 0,
+				why == "joined" and tostring(hold.joinStep) or "-"
 			)
 		)
 	end
@@ -492,7 +512,7 @@ TickTeam = function(state, now)
 	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
 	if state.hold ~= nil or (now >= SpreadRules.HOLD_AFTER and groupN >= SpreadRules.HOLD_MIN_GROUP) then
 		local threat = ReadThreat(state, now)
-		local follower, skipped, picked = nil, nil, nil
+		local follower, skipped, farSkipped, picked = nil, nil, nil, nil
 		if
 			state.hold == nil
 			and threat ~= nil
@@ -524,6 +544,8 @@ TickTeam = function(state, now)
 					speed = okSpeed and speed or 300,
 					tethered = okTether and tethered == true,
 					melee = name ~= nil and select(2, GameValues.HeroAttack(name)) == true,
+					-- Its distance to the group's centre: a support still walking in from far is not picked (far).
+					toGroup = math.sqrt((member.x - biggest.cx) ^ 2 + (member.y - biggest.cy) ^ 2),
 					unit = member.unit,
 				}
 				-- The ally-spell reach only for a support that can still fit (a few engine reads, at a hold's start).
@@ -539,7 +561,7 @@ TickTeam = function(state, now)
 				end
 				candidates[#candidates + 1] = c
 			end
-			follower, skipped = SpreadRules.PickFollower(candidates)
+			follower, skipped, farSkipped = SpreadRules.PickFollower(candidates)
 			for _, c in ipairs(candidates) do
 				if c.id == follower then
 					picked = c
@@ -557,6 +579,15 @@ TickTeam = function(state, now)
 		if entry ~= nil then
 			entry.ult, castAt = UltOf(state, entry, now)
 		end
+		-- The follower walked into a fight: a defend fight step (NoteDefendStep set joinStep) or the attack mode.
+		if held ~= nil and held.joinStep == nil and byId[held.follower] ~= nil then
+			local okMode, mode = pcall(function()
+				return byId[held.follower].unit:GetActiveMode()
+			end)
+			if okMode and mode == BOT_MODE_ATTACK then
+				held.joinStep = "attack-mode"
+			end
+		end
 		local hold, event, why = SpreadRules.HoldStep(state.hold, {
 			now = now,
 			gameTime = now,
@@ -569,26 +600,40 @@ TickTeam = function(state, now)
 			vsAlive = entry == nil or entry.alive,
 			castAt = castAt,
 			fight = biggest ~= nil and FightAt(members, biggest.cx, biggest.cy) or false,
+			followerJoined = held ~= nil and held.joinStep ~= nil,
 			followerOut = followerOut,
 		})
 		-- The skip line: when a hold starts with another follower, or (at most every SKIP_LOG_EVERY) when the skip left no
-		-- follower (e.g. at Roshan with Io the only pos 4 / 5 there).
-		if skipped ~= nil and (event == "start" or (follower == nil and now >= state.skipLogAt)) then
-			state.skipLogAt = now + Spread.SKIP_LOG_EVERY
-			local nextName = event == "start" and byId[hold.follower] ~= nil and ShortName(byId[hold.follower].unit)
-				or "-"
-			pcall(
-				print,
-				string.format(
-					"[SHy-SPREAD] t=%.0f holdback-skip hero=%s why=%s next=%s vs=%s kind=%s",
-					now,
-					ShortName(skipped.unit),
-					tostring(skipped.skip),
-					nextName,
-					threat ~= nil and threat.vs or "-",
-					tostring(biggest and biggest.kind)
-				)
-			)
+		-- follower (e.g. at Roshan with Io the only pos 4 / 5 there). A support skipped only for standing far gets its
+		-- own line when the first one names another hero (game 243: Io, then a far Techies).
+		if skipped ~= nil or farSkipped ~= nil then
+			if event == "start" or (follower == nil and now >= state.skipLogAt) then
+				state.skipLogAt = now + Spread.SKIP_LOG_EVERY
+				local nextName = event == "start" and byId[hold.follower] ~= nil and ShortName(byId[hold.follower].unit)
+					or "-"
+				local skips = {}
+				if skipped ~= nil then
+					skips[#skips + 1] = skipped
+				end
+				if farSkipped ~= nil then
+					skips[#skips + 1] = farSkipped
+				end
+				for _, c in ipairs(skips) do
+					pcall(
+						print,
+						string.format(
+							"[SHy-SPREAD] t=%.0f holdback-skip hero=%s why=%s next=%s vs=%s kind=%s dist=%d",
+							now,
+							ShortName(c.unit),
+							tostring(c.skip),
+							nextName,
+							threat ~= nil and threat.vs or "-",
+							tostring(biggest and biggest.kind),
+							math.floor(c.toGroup or -1)
+						)
+					)
+				end
+			end
 		end
 		if event == "start" then
 			LogHold(now, hold, event, why, byId, {
@@ -598,6 +643,7 @@ TickTeam = function(state, now)
 				pos = picked and picked.pos,
 				reachBy = picked and picked.reachBy,
 				covers = covers,
+				toGroup = picked and picked.toGroup,
 			})
 		elseif event == "end" then
 			LogHold(now, held, event, why, byId, {

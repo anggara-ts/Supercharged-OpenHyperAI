@@ -252,6 +252,74 @@ T.test("hold-back: ends why=left when its follower has no hold-back spot for 3s 
 	T.eq(fightEvent .. ":" .. tostring(fightWhy), "end:fight", "a fight still ends it as a fight")
 end)
 
+T.test("hold-back: a support far from the group is not picked; the far one is named (game 243 review)", function()
+	local R = rules()
+	T.eq(R.FOLLOWER_NEAR, 1200, "1200 from the group's centre")
+	T.eq(R.FollowerSkip({ name = "npc_dota_hero_techies", pos = 4, toGroup = 3757 }), "far", "t=3741: 3757 away")
+	T.eq(R.FollowerSkip({ name = "npc_dota_hero_techies", pos = 4, toGroup = 1200 }), nil, "1200: fits")
+	T.eq(R.FollowerSkip({ name = "npc_dota_hero_techies", pos = 4 }), nil, "not measured: fits")
+	T.eq(R.FollowerSkip({ name = "npc_dota_hero_puck", pos = 2, toGroup = 5000 }), "core", "a far core reads core")
+	-- Game 243's draft: Io pos 5 (io), Techies pos 4 far, Puck and Primal Beast cores. Nobody; Io is the skipped one and
+	-- the far Techies is the third value, for its own skip line.
+	local id, skipped, far = R.PickFollower({
+		{ id = 1, pos = 2, speed = 300, skip = "core" },
+		{ id = 2, pos = 1, speed = 310, skip = "core" },
+		{ id = 3, pos = 4, speed = 330, skip = "far" },
+		{ id = 4, pos = 5, speed = 320, skip = "io" },
+	})
+	T.eq(id, nil, "nobody held")
+	T.eq(skipped.id, 4, "Io is the skipped one, as before")
+	T.ok(far ~= nil and far.id == 3, "the far Techies is named")
+	-- Techies the top candidate: the skipped one is him, no third value (one line, not two).
+	id, skipped, far = R.PickFollower({
+		{ id = 1, pos = 2, speed = 300, skip = "core" },
+		{ id = 3, pos = 4, speed = 330, skip = "far" },
+	})
+	T.eq(id, nil, "nobody held")
+	T.eq(skipped.skip, "far", "why=far")
+	T.eq(far, nil, "no second line")
+	-- A far pos 5 and a near pos 4: the pos 4 is held, the far pos 5 is the skipped one.
+	id, skipped, far = R.PickFollower({
+		{ id = 3, pos = 4, speed = 330 },
+		{ id = 4, pos = 5, speed = 320, skip = "far" },
+	})
+	T.eq(id, 3, "the near pos 4")
+	T.eq(skipped.id, 4, "the far pos 5 skipped")
+	T.eq(far, nil, "named once")
+	-- A far pos 4 behind a near pos 5: not worth a line (the pos 5 would be picked anyway).
+	id, skipped, far = R.PickFollower({
+		{ id = 3, pos = 4, speed = 330, skip = "far" },
+		{ id = 4, pos = 5, speed = 320 },
+	})
+	T.eq(id, 4, "the pos 5")
+	T.eq(skipped, nil, "nothing skipped that mattered")
+	T.eq(far, nil, "no far line")
+end)
+
+T.test("hold-back: ends why=joined at once when its follower walks into a fight (game 243 t=2757)", function()
+	local R = rules()
+	local threat = { vs = "earthshaker", spell = "earthshaker_echo_slam", radius = 700 }
+	local s = { now = 2756, gameTime = 2756, rearmAt = -1, threat = threat, groupN = 3, follower = 9, vsAlive = true }
+	local hold = R.HoldStep(nil, s)
+	T.ok(hold ~= nil, "started")
+	s.now, s.followerJoined, s.followerOut = 2757, true, true
+	local _, event, why = R.HoldStep(hold, s)
+	T.eq(event .. ":" .. tostring(why), "end:joined", "ended at once, not 3s later (why=left)")
+	s.fight = true
+	local _, fightEvent, fightWhy = R.HoldStep(hold, s)
+	T.eq(fightEvent .. ":" .. tostring(fightWhy), "end:fight", "a fight at the group is read first")
+	-- The defend steps that walk into a fight, and those that do not.
+	T.ok(R.IsDefendFight("hg-fight", "base-assigned", "move", false), "hg-fight, the leash's walk back (t=2757)")
+	T.ok(R.IsDefendFight("hg-fight", "base-assigned", "attack-move", false), "hg-fight attack-move")
+	T.ok(R.IsDefendFight("lane-fight", "heroes-at-building", "attack", true), "the fight at the building")
+	T.ok(R.IsDefendFight("lane-defend", "heroes-at-building", "move", false), "the walk to heroes at the building")
+	T.ok(R.IsDefendFight("ancient-heroes", "fight", "attack", true), "an attack on a hero at the Ancient")
+	T.ok(R.IsDefendFight("group-up", "enemy-in-reach", "attack", true), "the group-up fight")
+	T.ok(not R.IsDefendFight("lane-creep", "creeps-near", "attack", false), "a creep hit: not a fight")
+	T.ok(not R.IsDefendFight("hg-wave", "base-assigned", "attack", false), "the wave at the rim: not a fight")
+	T.ok(not R.IsDefendFight("ancient-hit", "base-rim", "attack-move", false), "the Ancient being hit: not one")
+end)
+
 T.test(
 	"ult state: unknown with no cast, cooldown for 3/4 of the game-data cooldown, ready after or after a Refresher",
 	function()
@@ -723,6 +791,69 @@ T.test(
 		)
 	end
 )
+
+T.test("spread pass: a support far from the group is not held back until it comes near (game 243 t=3741)", function()
+	local g = spreadGame({ unseen = true })
+	-- Game 243's draft: Io pos 5, a ranged pos 4 (the stub's Lion), two cores. The pos 4 walks in, 3757 away.
+	local restore = setPositions(g, { 1, 2, 4, 5 })
+	g.bots[3]._name = "npc_dota_hero_lion"
+	g.bots[4]._name = "npc_dota_hero_wisp"
+	g.bots[3]._loc = Vector(-3757, 0, 0)
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback "), 0, "no hold-back while the only support that fits is far")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "hero=wisp", "why=io", "next=-"), 1, "Io's skip line, as before")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback-skip", "hero=lion", "why=far", "next=-", "kind=defend", "dist=3757"),
+		1,
+		"the far pos 4 gets its own skip line"
+	)
+	T.eq(g.Spread.DefendOffset(g.bots[3], T.stub.time), nil, "no spot for him")
+	-- He comes within 1200: the next pass holds him back, and the start line gives how far he stood.
+	T.stub.time = T.stub.time + 1
+	g.bots[3]._loc = Vector(-1000, 0, 0)
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	restore()
+	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=lion", "why=unseen", "toGroup=1000"), 1, "held once near")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "hero=wisp", "why=io", "next=lion"), 1, "the start's skip line")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-skip", "why=far"), 1, "no new far line")
+	T.ok(g.Spread.DefendOffset(g.bots[3], T.stub.time) ~= nil, "he gets his spot")
+end)
+
+T.test("spread pass: the hold-back ends why=joined on the pass after its follower walks into a fight", function()
+	for _, case in ipairs({ "hg-fight", "attack-mode" }) do
+		local g = spreadGame({ unseen = true })
+		local restore = setPositions(g, { 1, 2, 3, 4 })
+		g.hold()
+		g.Spread.Tick(g.bots[1])
+		T.eq(g.printed("[SHy-SPREAD]", "holdback hero=rubick", "why=unseen"), 1, case .. ": the pos 4 is held back")
+		T.stub.time = T.stub.time + 1
+		if case == "hg-fight" then
+			-- Game 243 t=2757: the leash's walk back to the rim (step=hg-fight why=leash-back order=move).
+			for i = 1, 3 do
+				g.Spread.NoteDefendStep(g.bots[i], LANE_MID, "lane-defend", "hold", "attack-move", g.spot, g.spot)
+			end
+			g.Spread.NoteDefendStep(g.bots[4], LANE_MID, "hg-fight", "base-assigned", "move", g.spot, g.spot)
+		else
+			-- Still in its wait, but the attack mode took it.
+			g.bots[4].GetActiveMode = function()
+				return BOT_MODE_ATTACK
+			end
+			g.hold()
+		end
+		g.Spread.Tick(g.bots[1])
+		restore()
+		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, case .. ": no error line")
+		T.eq(
+			g.printed("[SHy-SPREAD]", "holdback-end", "hero=rubick", "why=joined", "held=1", "joinStep=" .. case),
+			1,
+			case .. ": ended on the next pass (not 3s later), naming the step"
+		)
+		T.eq(g.Spread.DefendOffset(g.bots[4], T.stub.time), nil, case .. ": no spot after the end")
+	end
+end)
 
 -- An Enigma Black Hole on (10, 0), where the stub's four bots hold.
 local function blackHole(Spread)
