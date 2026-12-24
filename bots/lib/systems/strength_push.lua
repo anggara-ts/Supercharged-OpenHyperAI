@@ -27,6 +27,7 @@ local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
+local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -260,10 +261,12 @@ local function DefendPinged()
 end
 local function ReadInputs(state, team, bot, now)
 	local ourNw, theirNw, nwSrc = ReadNetWorth(state, team, now)
-	local defendDesire = 0
-	for _, lane in ipairs(LANES) do
-		defendDesire = math.max(defendDesire, GetDefendLaneDesire(lane) or 0)
-	end
+	-- #294 split defence (maintainer 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing"): a
+	-- lane threatened by creeps alone with a defender on it, and base creeps whose rims all have their bot, do not end
+	-- or block the window (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read). A hero push still does.
+	-- Game 242 (#294 / #405 cause B): an open creep-only T1 / T2 lane neither: the split sends one bot to it
+	-- ([SHy-DEFEND] split-open-send), and when nobody can go (split-open-none) the window goes on anyway.
+	local defendDesire, baseCovered, rawDefend = DefendSplit.DefendDesire(Rules.DEFAULTS.defendDesire, team, true)
 	local ourAncient = GetAncient(team)
 	local baseHeroes = ourAncient ~= nil and Utils.CountEnemyHeroesNear(ourAncient:GetLocation(), BASE_HERO_RADIUS) or 0
 	local ultsReady, ultsTotal, ultsReadyAll, ultsTotalAll = UltsReady(team)
@@ -281,6 +284,9 @@ local function ReadInputs(state, team, bot, now)
 		}),
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
+		rawDefend = rawDefend,
+		-- #294 split defence: creeps alone at our base with a bot on every threatened rim (StrengthRules: no base threat).
+		baseCreepsCovered = baseHeroes == 0 and baseCovered == true,
 		aliveUs = AliveCount(team),
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
@@ -297,7 +303,7 @@ local function ReadInputs(state, team, bot, now)
 end
 local function Fields(i, nwPct, lvlLead)
 	return string.format(
-		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s",
+		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s defendRaw=%.2f baseCreeps=%s",
 		i.ourNw ~= nil and string.format("%.0f", i.ourNw) or "-",
 		i.theirNw ~= nil and string.format("%.0f", i.theirNw) or "-",
 		tostring(i.nwSrc),
@@ -316,7 +322,9 @@ local function Fields(i, nwPct, lvlLead)
 		tostring(i.aegis),
 		i.defendDesire or 0,
 		Rules.GetScale(),
-		tostring(i.lateWhy or "-")
+		tostring(i.lateWhy or "-"),
+		i.rawDefend or i.defendDesire or 0,
+		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-"
 	)
 end
 local function TargetName(target)
@@ -620,6 +628,13 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 			)
 		end
 		return yield
+	end
+	-- #294 split defence: a bot the base assignment gave a creep-only rim leaves the push for it (its push desire stays
+	-- under its rim's defend desire, no strength floor); the rest of the window goes on. [SHy-PUSH] push-yield
+	-- why=split-defend.
+	local okSplit, splitDesire, _, splitDefender = pcall(DefendSplit.PushDesire, bot, base, lane)
+	if okSplit and splitDefender then
+		return splitDesire
 	end
 	local okTick, state = pcall(TickTeam, bot)
 	if not okTick then
