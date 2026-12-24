@@ -13,6 +13,7 @@
 --   DefendSplit.DefenderOf(bot)         this bot's creep-only rim or sent lane and its defend desire (nil: not a split
 --                                       defender)
 --   DefendSplit.SendOf(bot)             the open lane this bot was sent to (nil: none)
+--   DefendSplit.SentTo(team, lane)      the name of the bot sent to the lane (nil: none), without a new read
 --   DefendSplit.SendDesire(bot, l, d)   the sent bot's defend desire on its lane (defend.lua wraps the defend modes)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
 --   DefendSplit.RoshanYield(bot, alive) the Roshan mode yields for a split defender, and drops for enemy heroes at our base
@@ -705,6 +706,20 @@ function DefendSplit.SendOf(bot)
 		end
 	end
 	return nil, nil
+end
+
+-- The living bot the split keeps sent to lane (nil: none), for the wave watch: it claims no wave there (#333, game 245
+-- t=2191-2193). The team's last read only, like SendOf.
+function DefendSplit.SentTo(team, lane)
+	local state = states[team]
+	if state == nil or state.sends == nil or math.abs(DotaTime() - (state.at or -999)) > 3 then
+		return nil
+	end
+	local send = state.sends[lane]
+	if send == nil or send.unit == nil or send.unit:IsNull() or not send.unit:IsAlive() then
+		return nil
+	end
+	return send.name
 end
 
 -- The sent bot's defend desire on its lane (defend.lua wraps Defend.GetDefendDesire with it): at least

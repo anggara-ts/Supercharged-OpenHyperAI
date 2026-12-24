@@ -52,6 +52,14 @@ Rules.DEPTH_MARGIN = 500
 -- A lane wave another bot of ours took this recently is left to it (WaveWatch.LaneFarmBy). The bot renews the note every
 -- think while it walks to the wave, so 2s covers a missed think and a short other mode. A choice.
 Rules.LANE_GOING = 2
+-- Two bots that pick one lane wave within this many seconds of each other: the nearer keeps it (Rules.LaneNoteHolds).
+-- Later the bot that has it keeps it, so a wave doesn't change hands while its bot walks. A choice.
+Rules.LANE_CONTEST = 1
+-- A claim that walks because its TP was refused reads the danger at the TP spot again this often (WaveWatch.RecheckTp;
+-- #333, game 245 t=1162: Techies walked 10550 to our bottom T1 on one refused read). A choice.
+Rules.TP_RECHECK = 3
+-- The item_tpscroll rule casts a claim's TP only from farther than this (ability_item_usage_generic.lua, wave-claim).
+Rules.TP_MIN_DIST = 3000
 -- A claimer must arrive within the wave's eta plus this many seconds (#333, game 100: Death Prophet t=797 and Lina
 -- t=916 were picked 12000+ away for a wave 3-8s from the tower, their TP on cooldown, and walked 40s while the tower
 -- was hit). Past that the tower has taken the wave and the defend mode answers it. A choice, not game data.
@@ -245,6 +253,7 @@ function Rules.WalkersOnly(candidates, walkTp)
 				walker[key] = value
 			end
 			walker.how, walker.secs = "walk", c.walkSecs
+			walker.tpRefused = true -- WaveWatch.RecheckTp asks the TP again on the way
 			list[#list + 1] = walker
 		end
 	end
@@ -542,6 +551,49 @@ end
 -- Every role farms lane waves after the laning stage (#333, 2026-12-24 decision: supports too); before it, a core.
 function Rules.LaneRoleOk(core, laning)
 	return core == true or not laning
+end
+
+-- Does the team's note on a lane wave keep `me` off it (WaveWatch.LaneFarmBy)? note and me = {
+--   name     the bot
+--   dist     its distance to the wave (nil: not known, the farthest)
+--   farming  its active mode is farm. Farm's desire picks a wave in every mode, so a pick from another mode only holds
+--            against bots that don't farm either: a pushing bot never keeps a farming one off a wave
+--   claim    it holds the wave watch's claim there: nothing takes that note
+--   at       note only: when it was last written; since: when this bot took the wave
+-- }
+-- #333, game 245 t=2292 and t=2381: Puck and Primal Beast, both in the top push, printed the same pick in one second.
+function Rules.LaneNoteHolds(note, me, now)
+	if note == nil or note.name == me.name or now - (note.at or -999) > Rules.LANE_GOING then
+		return false
+	end
+	if note.claim then
+		return true
+	end
+	if me.claim then
+		return false
+	end
+	if (note.farming == true) ~= (me.farming == true) then
+		return note.farming == true
+	end
+	if now - (note.since or -999) <= Rules.LANE_CONTEST then
+		return (note.dist or math.huge) <= (me.dist or math.huge)
+	end
+	return true
+end
+
+-- Is it time to ask a claim's refused TP again (WaveWatch.RecheckTp)? Only a claim that walks because its TP was refused
+-- (Rules.WalkersOnly) and is not at the wave yet, every TP_RECHECK seconds.
+function Rules.TpRecheckDue(claim, now)
+	return claim.how == "walk"
+		and claim.tpRefused == true
+		and claim.arrivedAt == nil
+		and now >= (claim.tpRecheckAt or (claim.at or now) + Rules.TP_RECHECK)
+end
+
+-- Does a claim keep its bot on the walk: no lane creeps, camp or rune on the way (#333, game 245 t=1162-1186)? A claim
+-- for a wave at the tower (inTime=tower) that its bot took, until the bot first gets within AT_WAVE of the wave.
+function Rules.ClaimWalks(claim)
+	return claim ~= nil and claim.inTime == "tower" and claim.acked == true and claim.arrivedAt == nil
 end
 
 -- Extra slack and reach for a lane wave at depth, its distance to our Ancient. It is 0 at BASE_FAR or more, BASE_BONUS

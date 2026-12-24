@@ -1090,3 +1090,242 @@ T.test("WaveWatch.TpStillSafe: missing enemies far away let the TP go, with tp-f
 		error(err, 0)
 	end
 end)
+
+-- Game 245, t=2292 and t=2381 (#333): Puck (3414 / 4680 away) and Primal Beast (1604 / 1832 away) printed the same lane
+-- pick in one second. Both were in the top push, not farming.
+T.test("LaneNoteHolds: the nearer of two bots that pick a lane wave together keeps it (#333, game 245)", function()
+	local R = rules()
+	local puck = { name = "puck", dist = 3414, farming = false, at = 2292, since = 2292 }
+	local beast = { name = "beast", dist = 1604, farming = false, at = 2292, since = 2292 }
+	T.eq(R.LaneNoteHolds(nil, puck, 2292), false, "no note")
+	T.eq(R.LaneNoteHolds(puck, puck, 2292), false, "its own note")
+	T.eq(R.LaneNoteHolds(beast, puck, 2292), true, "the nearer one keeps it")
+	T.eq(R.LaneNoteHolds(puck, beast, 2292), false, "the nearer one takes it over")
+	T.eq(R.LaneNoteHolds(beast, { name = "x", dist = 1604, farming = false }, 2292), true, "a tie: the holder")
+	T.eq(R.LaneNoteHolds(beast, { name = "x", farming = false }, 2292), true, "no distance: the farthest")
+	-- After LANE_CONTEST the holder keeps it: no change of hands while it walks.
+	puck.at = 2294
+	T.eq(R.LaneNoteHolds(puck, beast, 2294), true, "taken 2s ago")
+	T.eq(R.LaneNoteHolds(puck, beast, 2294 + R.LANE_GOING + 0.1), false, "not renewed: expired")
+	-- A pick from another mode never holds a farming bot, and a farming bot's always holds the others.
+	local farmer = { name = "farmer", dist = 5000, farming = true, at = 2292, since = 2292 }
+	T.eq(R.LaneNoteHolds(beast, farmer, 2292), false)
+	T.eq(R.LaneNoteHolds(farmer, beast, 2292), true)
+	-- A wave claim's note.
+	local claimer = { name = "claimer", dist = 9000, farming = true, claim = true, at = 2292, since = 2292 }
+	T.eq(R.LaneNoteHolds(claimer, farmer, 2292), true)
+	T.eq(R.LaneNoteHolds(farmer, claimer, 2292), false)
+end)
+
+T.test("WaveWatch: two bots pick one lane wave in the same frame, the nearer keeps it (stub, game 245)", function()
+	T.stub.reset({ hero = "npc_dota_hero_puck", time = 2292 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = { [GetTeam()] = { claims = {}, skip = {}, skipLogAt = {}, enemyCreeps = {}, at = 2292 } }
+	local far, near = T.stub.teams[TEAM_RADIANT][1], T.stub.teams[TEAM_RADIANT][2]
+	local mode = BOT_MODE_PUSH_TOWER_TOP
+	local function active()
+		return mode
+	end
+	far.GetActiveMode, near.GetActiveMode = active, active
+	WaveWatch.PickLaneFarm(far, LANE_TOP, 3414)
+	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, near, 1604), nil, "the nearer one may take it")
+	WaveWatch.PickLaneFarm(near, LANE_TOP, 1604)
+	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, far, 3414), near:GetUnitName(), "the other one skips it")
+	WaveWatch.PickLaneFarm(far, LANE_TOP, 3414)
+	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, near, 1604), nil, "a farther pick does not overwrite it")
+	-- The farther one in farm mode: a pushing bot's pick does not hold it.
+	mode = BOT_MODE_FARM
+	near.GetActiveMode = function()
+		return BOT_MODE_PUSH_TOWER_TOP
+	end
+	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, far, 3414), nil)
+	WaveWatch.NoteLaneFarm(far, LANE_TOP, 3414)
+	T.eq(WaveWatch.LaneFarmBy(LANE_TOP, near, 1604), far:GetUnitName())
+end)
+
+-- Game 245, t=1162-1186 (#333): Techies' walk claim (inTime=tower) to our bottom T1, its TP refused at the pick.
+T.test("ClaimWalks and TpRecheckDue: a walk claim for a wave at the tower (#333, game 245)", function()
+	local R = rules()
+	local claim = { inTime = "tower", acked = true, how = "walk", tpRefused = true, at = 1162 }
+	T.eq(R.ClaimWalks(claim), true)
+	T.eq(R.ClaimWalks(nil), false)
+	T.eq(R.ClaimWalks({ inTime = "eta", acked = true }), false, "a claim within the eta limit is as before")
+	T.eq(R.ClaimWalks({ inTime = "tower" }), false, "not taken yet")
+	T.eq(R.TpRecheckDue(claim, 1163), false, "too soon")
+	T.eq(R.TpRecheckDue(claim, 1165), true)
+	claim.tpRecheckAt = 1168
+	T.eq(R.TpRecheckDue(claim, 1167), false)
+	T.eq(R.TpRecheckDue(claim, 1168), true)
+	T.eq(R.TpRecheckDue({ how = "walk", at = 1162 }, 1170), false, "no refused TP")
+	T.eq(R.TpRecheckDue({ how = "tp", tpRefused = true, at = 1162 }, 1170), false, "the TP is allowed already")
+	claim.arrivedAt = 1180
+	T.eq(R.ClaimWalks(claim), false, "at the wave: the farm's own code")
+	T.eq(R.TpRecheckDue(claim, 1190), false)
+	T.eq(R.WalkersOnly({ { how = "tp", secs = 6, walkSecs = 29 } }, true)[1].tpRefused, true, "marked at the pick")
+	-- The TP rule casts a claim's TP from farther than TP_MIN_DIST only.
+	T.eq(R.TP_MIN_DIST, 3000)
+	local items = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(items, "GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000", 1, true))
+end)
+
+T.test(
+	"WaveWatch.RecheckTp: the refused TP goes out once it is safe, else the bot walks on (stub, game 245)",
+	function()
+		T.stub.reset({ hero = "npc_dota_hero_techies", time = 1162 })
+		local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+		local tower = T.stub.newUnit({
+			name = "npc_dota_goodguys_tower1_bot",
+			team = TEAM_RADIANT,
+			loc = Vector(FOG_T1.x, FOG_T1.y, 0),
+			maxHp = 1800,
+			hero = false,
+		})
+		T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = tower
+		for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+			unit._loc = Vector(-6000 + 100 * i, 5000, 0)
+		end
+		local bot = T.stub.teams[TEAM_RADIANT][1]
+		local claim = {
+			lane = LANE_BOT,
+			tier = 1,
+			tower = tower,
+			towerHp = 1800,
+			loc = Vector(FOG_WAVE.x, FOG_WAVE.y, 0),
+			unit = bot,
+			unitName = bot:GetUnitName(),
+			byName = "techies",
+			kind = "support",
+			how = "walk",
+			inTime = "tower",
+			tpRefused = true,
+			secs = 29,
+			at = DotaTime(),
+			acked = true,
+		}
+		local state = { claims = { [LANE_BOT] = claim }, skip = {}, skipLogAt = {}, enemyCreeps = {}, at = DotaTime() }
+		WaveWatch.byTeam = { [GetTeam()] = state }
+		local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		local danger = 1
+		local kept = { DangerMap.Danger, DangerMap.Missing, DangerMap.Enemies, Fu.Utils.GetItemFromFullInventory }
+		DangerMap.Danger = function()
+			return danger
+		end
+		DangerMap.Missing = function()
+			return 0
+		end
+		DangerMap.Enemies = function()
+			return {}
+		end
+		Fu.Utils.GetItemFromFullInventory = function()
+			return {
+				IsFullyCastable = function()
+					return true
+				end,
+			}
+		end
+		local ok, err = pcall(function()
+			local function printed(text)
+				for _, line in ipairs(T.stub.printed) do
+					if string.find(line, text, 1, true) then
+						return true
+					end
+				end
+				return false
+			end
+			local held, dist = WaveWatch.WalkClaim(bot)
+			T.eq(held, claim, "the claim keeps it walking")
+			T.ok(dist > WaveWatch.Rules.AT_WAVE)
+			T.eq(WaveWatch.RecheckTp(bot, claim), false, "not in the first seconds")
+			T.stub.time = 1165
+			T.eq(WaveWatch.RecheckTp(bot, claim), false, "danger 1 against 1: refused again")
+			T.eq(claim.how, "walk")
+			T.ok(printed("wave-claim-skip why=danger lane=bot tier=1 how=tp at=recheck"), "the refusal is printed")
+			danger = 0
+			T.eq(WaveWatch.RecheckTp(bot, claim), false, "asked again after TP_RECHECK only")
+			T.stub.time = 1168
+			T.eq(WaveWatch.RecheckTp(bot, claim), true, "safe now")
+			T.eq(claim.how, "tp")
+			T.ok(claim.tpTo ~= nil, "the TP spot for the item rule")
+			T.ok(printed("wave-claim-tp-recheck lane=bot tier=1"), "printed")
+			-- Refused before the cast: a claim that began as a walk walks on.
+			danger = 1
+			T.eq(WaveWatch.TpStillSafe(bot, claim), true, "the claim goes on")
+			T.eq(claim.how, "walk")
+			T.eq(claim.tpTo, nil)
+			T.eq(state.claims[LANE_BOT], claim)
+			bot._loc = Vector(FOG_WAVE.x + 500, FOG_WAVE.y, 0)
+			T.eq(WaveWatch.WalkClaim(bot), nil, "at the wave: the farm's own code")
+		end)
+		DangerMap.Danger, DangerMap.Missing, DangerMap.Enemies, Fu.Utils.GetItemFromFullInventory = unpack(kept)
+		if not ok then
+			error(err, 0)
+		end
+	end
+)
+
+-- Source checks: the farm walks the claim before its camp finish, push follow and lane creeps; the rune mode yields.
+T.test("the claim's walk comes before the farm's other targets, and runes yield (#333, game 245)", function()
+	local farm = T.read("bots/mode_farm_generic.lua")
+	local think = string.find(farm, "\nfunction Think()", 1, true)
+	local step = string.find(farm, "if FarmMode.ClaimWalkStep() then", 1, true)
+	local follow = string.find(farm, "if #pushingAllies >= 3 and not FarmMode.FinishHolds() then", 1, true)
+	T.ok(think ~= nil and step ~= nil and follow ~= nil and think < step and step < follow)
+	local rune = T.read("bots/mode_rune_generic.lua")
+	T.ok(string.find(rune, "RuneMode.ClaimYield(GetDesireRaw())", 1, true))
+end)
+
+-- Game 245, t=2191-2193 (#333): Windrunner was sent to our top T1 by the split defence, then the wave watch claimed the
+-- same creeps for Keeper of the Light.
+T.test("WaveWatch: no claim on a lane the split defence sent a bot to (stub, game 245)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 2191 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+	WaveWatch.byTeam = {}
+	T.eq(DefendSplit.SentTo(GetTeam(), LANE_MID), nil, "nobody sent")
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-1500, -1500, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-2500 - 100 * i, -2500, 0)
+		unit.assignedRole = i
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local creeps = {}
+	for i = 1, 5 do
+		creeps[i] =
+			T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = Vector(50 * i, 0, 0) })
+	end
+	local stubList, sentTo = GetUnitList, DefendSplit.SentTo
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return stubList(listType)
+	end
+	local sent = "windrunner"
+	DefendSplit.SentTo = function(_, lane)
+		return lane == LANE_MID and sent or nil
+	end
+	local ok, err = pcall(function()
+		WaveWatch.Update()
+		local state = WaveWatch.byTeam[GetTeam()]
+		T.eq(state.claims[LANE_MID], nil, "the sent bot has the lane")
+		local printed = table.concat(T.stub.printed, " | ")
+		T.ok(string.find(printed, "wave-skip lane=mid tier=1 eta=5 why=split-send by=windrunner", 1, true), printed)
+		sent = nil
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.ok(state.claims[LANE_MID] ~= nil, "released: the wave watch claims it")
+	end)
+	GetUnitList, DefendSplit.SentTo = stubList, sentTo
+	if not ok then
+		error(err, 0)
+	end
+end)

@@ -8,10 +8,12 @@
 --   WaveWatch.ClaimFor(bot)     the claim this bot holds (it takes it by asking): { lane, tier, loc, how, tpTo, ... }
 --   WaveWatch.EnemyCreepsNear(loc, radius)   enemy lane creeps seen near loc in the last scan
 --   WaveWatch.BaseDepth(loc, lane)           a lane wave's distance to our Ancient, and whether it is deep (2026-12-24)
---   WaveWatch.NoteLaneFarm / LaneFarmBy      which farming bot walks to a lane's wave (2026-12-24)
+--   WaveWatch.NoteLaneFarm / PickLaneFarm / LaneFarmBy   which bot has a lane's wave (2026-12-24, game 245)
+--   WaveWatch.WalkClaim(bot)                 the claim that keeps the bot walking: no creeps, camp or rune on the way
 -- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes),
 -- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit),
--- wave-claim-skip why=fog|danger (a TP claim refused by the danger read at its target).
+-- wave-claim-skip why=fog|danger (a TP claim refused by the danger read at its target; at=recheck: asked again on the
+-- walk), wave-claim-tp-recheck (the refused TP is allowed now), wave-skip why=split-send (the split defence sent a bot).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
@@ -295,6 +297,18 @@ local function LogBaseWindowSkip(state, lane, tier, eta, now, push, byName, held
 			GetTeam()
 		)
 	)
+end
+
+-- The bot the split defence keeps on an open creep-only lane (defend_split.lua SentTo; nil: none). #333, game 245
+-- t=2191-2193: Windrunner was sent to our top T1, then this watch claimed the same creeps for Keeper of the Light. The
+-- split already counts a claim as the lane's defender; this is the other way round.
+local function SplitSent(team, lane)
+	local split = Loaded("defend_split")
+	if type(split) ~= "table" or type(split.SentTo) ~= "function" then
+		return nil
+	end
+	local ok, name = pcall(split.SentTo, team, lane)
+	return ok and name or nil
 end
 
 local function OnJob(unit, lane)
@@ -844,7 +858,10 @@ local function Rebuild(state, team, now)
 				farSide = DangerMap.FarSide(loc),
 			})
 			local towerHp = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
-			if threat and Rules.PushDeepSkip(tier, towerHp, push.active and push.tier or nil) then
+			local sent = threat and SplitSent(team, lane) or nil
+			if sent ~= nil then
+				LogSkip(state, lane, tier, eta, "split-send", now, "by=" .. tostring(sent))
+			elseif threat and Rules.PushDeepSkip(tier, towerHp, push.active and push.tier or nil) then
 				-- #333, game 101: a healthy T1 holds its wave while the team pushes a T3 or deeper.
 				LogSkip(
 					state,
@@ -938,6 +955,8 @@ local function Rebuild(state, team, now)
 						towerHitHow = towerHitHow or false,
 						-- The TP check's read at the pick (#333, game 120; nil: a walk), for wave-claim.
 						tpRead = c.how == "tp" and tpRead or nil,
+						-- It walks because its TP was refused: WaveWatch.RecheckTp asks again on the way.
+						tpRefused = c.tpRefused,
 						-- Why it counted as in time (#333, 2026-12-24 live): "eta" (eta + ARRIVE_SLACK) or "tower"
 						-- (Rules.TowerWait), its limit and the tower's estimate, for wave-claim and wave-result.
 						inTime = inTime,
@@ -1059,10 +1078,81 @@ function WaveWatch.TpStillSafe(bot, claim)
 	end
 	local now = DotaTime()
 	LogTpSkip(state, claim.lane, claim.tier, why, "cast", claim.byName, claim.kind, info, now)
+	-- A claim that began as a walk (WaveWatch.RecheckTp) walks on instead of ending.
+	if claim.tpRefused then
+		claim.how, claim.tpTo = "walk", nil
+		claim.tpRecheckAt = now + Rules.TP_RECHECK
+		return true
+	end
 	if state.claims[claim.lane] == claim then
 		EndClaim(state, claim.lane, claim, why, now)
 	end
 	return false
+end
+
+-- A claim that walks because its TP was refused at the pick asks the danger read again every Rules.TP_RECHECK seconds
+-- (#333, game 245 t=1162). Allowed, with the TP ready and still worth it (the pick's own rule, Rules.Travel): the claim
+-- becomes a TP claim, and the item_tpscroll rule casts it. mode_farm_generic.lua asks it every desire of the claim.
+-- Logs: [SHy-FARM] wave-claim-tp-recheck when it is allowed, wave-claim-skip at=recheck when it is refused again.
+function WaveWatch.RecheckTp(bot, claim)
+	local state = WaveWatch.byTeam[GetTeam()]
+	local now = DotaTime()
+	if state == nil or not Rules.TpRecheckDue(claim, now) then
+		return false
+	end
+	claim.tpRecheckAt = now + Rules.TP_RECHECK
+	local tower = claim.tower
+	if tower == nil or tower:IsNull() or not tower:IsAlive() or not TpReady(bot) then
+		return false
+	end
+	local walkDist = GetUnitToLocationDistance(bot, claim.loc)
+	local secs, how = Rules.Travel(
+		walkDist,
+		bot:GetCurrentMovementSpeed(),
+		true,
+		GetUnitToLocationDistance(tower, claim.loc),
+		Rules.ARRIVE_SLACK
+	)
+	if how ~= "tp" or GetUnitToLocationDistance(bot, tower:GetLocation()) <= Rules.TP_MIN_DIST then
+		return false
+	end
+	local ok, why, info = TpCheck(claim.tier, tower, claim.loc, bot)
+	if not ok then
+		LogTpSkip(state, claim.lane, claim.tier, why, "recheck", claim.byName, claim.kind, info, now)
+		return false
+	end
+	claim.how, claim.tpTo, claim.tpRead = "tp", tower:GetLocation(), info
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s wave-claim-tp-recheck lane=%s tier=%d age=%.0f dist=%d secs=%.0f missingNear=%d danger=%d strength=%d",
+			now,
+			claim.byName,
+			LaneName(claim.lane),
+			claim.tier,
+			now - claim.at,
+			math.floor(walkDist),
+			secs,
+			info.missingNear or -1,
+			info.danger or 0,
+			info.strength or 0
+		)
+	)
+	return true
+end
+
+-- The claim that keeps bot walking to its wave (Rules.ClaimWalks; nil: none), and the bot's distance to the wave.
+-- mode_farm_generic.lua Think walks past lane creeps and camps for it, mode_rune_generic.lua leaves the runes.
+function WaveWatch.WalkClaim(bot)
+	local claim = WaveWatch.HeldBy(bot)
+	if not Rules.ClaimWalks(claim) or Fu.IsMeepoClone(bot) then
+		return nil, nil
+	end
+	local dist = GetUnitToLocationDistance(bot, claim.loc)
+	if dist <= Rules.AT_WAVE then
+		return nil, nil
+	end
+	return claim, dist
 end
 
 -- Enemy lane creeps seen within radius of loc in the team's last scan.
@@ -1113,23 +1203,60 @@ end
 -- think (mode_farm_generic.lua Think), so the other bots of the team pick another wave or a camp instead of all walking
 -- to the one nearest our base. Only a bot whose active mode is farm notes: farm's desire runs every think in any mode,
 -- and a bot that pushes or roams must not hold a lane it never walks to.
-function WaveWatch.NoteLaneFarm(bot, lane)
+-- dist: the bot's distance to the wave (the nearer of two bots that pick in the same second keeps it, game 245). claim:
+-- the bot walks there for the wave watch's claim.
+local function NoteLane(bot, lane, dist, claim)
 	local state = WaveWatch.byTeam[GetTeam()]
-	if state == nil or bot == nil or lane == nil or lane < 1 or bot:GetActiveMode() ~= BOT_MODE_FARM then
+	if state == nil or bot == nil or lane == nil or lane < 1 then
 		return
 	end
 	state.laneFarm = state.laneFarm or {}
-	state.laneFarm[lane] = { name = bot:GetUnitName(), at = DotaTime() }
+	local now = DotaTime()
+	local old = state.laneFarm[lane]
+	local me = {
+		name = bot:GetUnitName(),
+		dist = dist,
+		farming = bot:GetActiveMode() == BOT_MODE_FARM,
+		claim = claim == true,
+		at = now,
+		since = now,
+	}
+	if Rules.LaneNoteHolds(old, me, now) then
+		return
+	end
+	if
+		old ~= nil
+		and old.name == me.name
+		and old.farming == me.farming
+		and now - (old.at or -999) <= Rules.LANE_GOING
+	then
+		me.since = old.since
+	end
+	state.laneFarm[lane] = me
 end
 
--- The other bot that took the lane's wave within Rules.LANE_GOING seconds (nil: none, or bot itself).
-function WaveWatch.LaneFarmBy(lane, bot)
+function WaveWatch.NoteLaneFarm(bot, lane, dist, claim)
+	if bot ~= nil and bot:GetActiveMode() == BOT_MODE_FARM then
+		NoteLane(bot, lane, dist, claim)
+	end
+end
+
+-- The farm desire's pick of a lane wave, noted in the same frame (#333, game 245), so the next bot's desire sees it. In
+-- any mode; a pick from another mode than farm doesn't hold against a farming bot (Rules.LaneNoteHolds).
+function WaveWatch.PickLaneFarm(bot, lane, dist)
+	NoteLane(bot, lane, dist, false)
+end
+
+-- The other bot that has the lane's wave (nil: none, bot itself, or bot may take it: Rules.LaneNoteHolds). dist: bot's
+-- distance to the wave (nil: not known).
+function WaveWatch.LaneFarmBy(lane, bot, dist)
 	local state = WaveWatch.byTeam[GetTeam()]
 	local note = state ~= nil and state.laneFarm ~= nil and state.laneFarm[lane] or nil
-	if note == nil or bot == nil or note.name == bot:GetUnitName() or DotaTime() - note.at > Rules.LANE_GOING then
+	if note == nil or bot == nil then
 		return nil
 	end
-	return note.name
+	local me = { name = bot:GetUnitName(), dist = dist, farming = bot:GetActiveMode() == BOT_MODE_FARM }
+	return Rules.LaneNoteHolds(note, me, DotaTime()) and note.name or nil
 end
 
 return WaveWatch
