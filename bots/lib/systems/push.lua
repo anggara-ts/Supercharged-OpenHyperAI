@@ -9078,7 +9078,9 @@ function Push.StepHoldThink(bot, lane)
 	return true
 end
 -- How many of the enemy's six barracks are down (not standing; GetBarracks gives no unit for a destroyed one). For the
--- base close-out (PushRules.CloseOutHolds, #87 game 244 decision).
+-- base close-out (PushRules.CloseOutHolds, #87 game 244 decision). Standing is Push.IsBuildingStanding (a unit, alive),
+-- not Utils.IsValidBuilding: that one also needs sight and no invulnerability, and a barracks is invulnerable until its
+-- lane's tier 3 falls, so a standing barracks would read as down.
 function Push.EnemyBarracksDown()
 	local enemy = GetOpposingTeam()
 	local down = 0
@@ -9090,7 +9092,7 @@ function Push.EnemyBarracksDown()
 		Barracks.BotMelee,
 		Barracks.BotRanged,
 	}) do
-		if not Utils.IsValidBuilding(GetBarracks(enemy, id)) then
+		if not Push.IsBuildingStanding(GetBarracks(enemy, id)) then
 			down = down + 1
 		end
 	end

@@ -96,4 +96,26 @@ T.test("window end: push.lua reads the barracks and prints the stay line", funct
 	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
 	-- The stub has no barracks units (GetBarracks gives nil): all six read as down.
 	T.eq(Push.EnemyBarracksDown(), 6, "no barracks units: six down")
+	-- Standing barracks count as standing in fog and while invulnerable (before their lane's tier 3 falls); a dead
+	-- one and a missing one are down.
+	local standing = {}
+	for id = 0, 5 do
+		local rax = T.stub.newUnit({ name = "npc_dota_badguys_range_rax_mid", team = TEAM_DIRE, hero = false })
+		function rax:IsBuilding()
+			return true
+		end
+		function rax:CanBeSeen()
+			return id ~= 1
+		end
+		function rax:IsInvulnerable()
+			return id == 2
+		end
+		standing[id] = rax
+	end
+	standing[3]._alive = false
+	standing[4] = nil
+	GetBarracks = function(_, id)
+		return standing[id]
+	end
+	T.eq(Push.EnemyBarracksDown(), 2, "one dead and one missing: two down; the unseen and the invulnerable stand")
 end)
