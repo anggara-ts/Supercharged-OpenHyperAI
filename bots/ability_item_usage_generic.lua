@@ -1644,6 +1644,9 @@ local function ConsiderBuyback()
 		)
 	then
 		Buyback.BuybackNow("ancient-stand", ancientHp, remainingRespawnTime)
+		-- The stand it buys back for (game 243 t=3884-3892): the retreat mode keeps the bot in it while the base siege
+		-- lasts (mode_retreat_generic.lua Retreat.BuybackStandTick, LastStandRules.BuybackStand).
+		bot._buybackStand = { at = DotaTime() }
 		return
 	end
 	if bot:GetLevel() <= 15 then

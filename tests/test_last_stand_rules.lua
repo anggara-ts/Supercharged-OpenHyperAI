@@ -206,6 +206,88 @@ T.test("last stand rules: no buyback while the hero reincarnates", function()
 	T.ok(not Rules.Reincarnating(nil, 0), "none ready: buy back at once")
 end)
 
+-- Game 243 (2026-12-24 review): t=3884 Techies `buyback why=ancient-stand anc=1.00 base=1` (the base siege picked at
+-- t=3883); t=3892 `hard-retreat healthy-outnumbered hp=1.00 allies=2 visible=3` and an escape Blast Off; t=3897
+-- `base-siege-clear why=left`.
+T.test("last stand rules: an ancient-stand buyback holds the stand while the base siege lasts (game 243)", function()
+	local Rules = rules()
+	local boughtAt = 3884
+	-- t=3884: the siege record is a second old, full HP: the stand holds, 30 s left.
+	local hold, why, left = Rules.BuybackStand(boughtAt, 3884, 1, 1.00)
+	T.ok(hold, "t=3884 holds")
+	T.eq(why, nil)
+	T.near(left, Rules.BUYBACK_STAND_SECONDS, 1e-9, "30 s left")
+	-- t=3889 and t=3892 (the blast skips and the healthy-outnumbered retreat): still on, the siege refreshed.
+	T.ok((Rules.BuybackStand(boughtAt, 3889, 0.5, 1.00)), "t=3889 holds")
+	hold, why, left = Rules.BuybackStand(boughtAt, 3892, 0.5, 1.00)
+	T.ok(hold, "t=3892 holds: no hard retreat at full HP")
+	T.near(left, 22, 1e-9, "22 s left")
+	-- t=3897: base-siege-clear (the record is gone).
+	hold, why = Rules.BuybackStand(boughtAt, 3897, nil, 0.79)
+	T.ok(not hold, "t=3897 ends")
+	T.eq(why, "siege-clear")
+	-- A record its readers no longer count (older than SIEGE_HOLD) is a cleared siege too.
+	T.eq(select(2, Rules.BuybackStand(boughtAt, 3895, Rules.SIEGE_HOLD + 0.5, 1.00)), "siege-clear", "stale record")
+	T.ok((Rules.BuybackStand(boughtAt, 3895, Rules.SIEGE_HOLD, 1.00)), "a record at the age limit still counts")
+end)
+
+T.test("last stand rules: the buyback stand ends under the hurt line and after 30 s", function()
+	local Rules = rules()
+	T.ok((Rules.BuybackStand(3884, 3890, 0, Rules.HURT_HP)), "at the hurt line: holds")
+	local hold, why = Rules.BuybackStand(3884, 3890, 0, Rules.HURT_HP - 0.01)
+	T.ok(not hold, "under the hurt line: the real low-HP retreats win")
+	T.eq(why, "hp")
+	T.eq(select(2, Rules.BuybackStand(3884, 3890, 0, 0)), "hp", "a death since the last reading (0 HP)")
+	T.ok((Rules.BuybackStand(3884, 3884 + Rules.BUYBACK_STAND_SECONDS - 0.1, 0, 1)), "29.9 s: holds")
+	hold, why = Rules.BuybackStand(3884, 3884 + Rules.BUYBACK_STAND_SECONDS, 0, 1)
+	T.ok(not hold, "30 s: ends")
+	T.eq(why, "timeout")
+	T.eq(select(3, Rules.BuybackStand(3884, 3884 + 40, nil, 1)), 0, "no negative seconds left")
+end)
+
+-- The retreat mode's wiring: the buyback stamps bot._buybackStand, the retreat's tick keeps it while the siege record
+-- lives and its hard retreat check reads it (with the Ancient at full HP and both T4s up, as at t=3884-3897).
+T.test("last stand: the retreat keeps an ancient-stand buyback in the stand until the siege clears", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies", time = 3884 })
+	local bot = GetBot()
+	for _, id in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+		T.stub.towers[TEAM_RADIANT][id] = T.stub.newUnit({
+			name = "npc_dota_goodguys_tower4",
+			team = TEAM_RADIANT,
+			loc = Vector(-5300, -4700 - id, 0),
+			hero = false,
+		})
+	end
+	local ok, err = T.stub.load("mode_retreat_generic")
+	T.ok(ok, tostring(err))
+	if not ok then
+		return
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
+	local states = Fu.Utils.GameStates
+	states.baseSiege = { n = 3, at = 3883, loc = Vector(-5712, -4864, 0), alive = 5 }
+	bot._buybackStand = { at = 3884 }
+	GetDesire()
+	T.ok(bot._buybackStand ~= nil and bot._buybackStand.hold == true, "t=3884: the stand holds")
+	T.ok(
+		string.find(table.concat(T.stub.printed, "\n"), "buyback%-stand%-hold why=ancient%-stand left=30") ~= nil,
+		"the hold line"
+	)
+	T.stub.time = 3892
+	states.baseSiege.at = 3892
+	GetDesire()
+	T.ok(bot._buybackStand ~= nil and bot._buybackStand.hold == true, "t=3892: still holds")
+	T.stub.time = 3897
+	states.baseSiege = nil
+	GetDesire()
+	T.eq(bot._buybackStand, nil, "t=3897: the siege cleared, the stand ends")
+	T.ok(
+		string.find(table.concat(T.stub.printed, "\n"), "buyback%-stand%-end why=siege%-clear age=13") ~= nil,
+		"the end line"
+	)
+end)
+
 -- Game 237, 57:17-57:33: hurt defenders (Primal Beast 32%, Bloodseeker 30-34%) left the last stand
 -- (`base-desire 0.12->0.00 why=base-not-needed was=hg-outnumbered`) while the Ancient fell 0.99 -> 0.27 in 30 s.
 T.test("last stand rules: hurt under HURT_HP, back only from HURT_RELEASE", function()

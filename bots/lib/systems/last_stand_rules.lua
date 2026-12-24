@@ -247,6 +247,35 @@ function Rules.AncientBuyback(heroesAtAncient, remaining)
 	return (heroesAtAncient or 0) >= 1 and (remaining or 0) > Rules.BUYBACK_MIN_LEFT
 end
 
+-- An ancient-stand buyback keeps the stand (2026-12-24 review of game 243). t=3884 Techies bought back
+-- (`buyback why=ancient-stand anc=1.00 base=1`, the base siege on since t=3883), and at t=3892, at full HP, the
+-- retreat mode's hard retreat took him out (`hard-retreat healthy-outnumbered hp=1.00 allies=2 visible=3`, 0.98)
+-- with an escape Blast Off; at t=3897 the siege cleared (`base-siege-clear why=left`), Earthshaker at 0.24 and Shadow
+-- Demon at 0.40 leaving. The retreat mode's own last stand had not started: it needs the Ancient under 95% or both T4s
+-- down, and the Ancient was at 1.00 with both T4s up. The buyback asks for less (an enemy hero within BUYBACK_RADIUS).
+-- So the bought-back bot keeps the retreat's last stand (no hard retreat, its healthy-HP holds included) while
+-- the base siege lasts, until its HP falls under HURT_HP (the hurt line above), or BUYBACK_STAND_SECONDS pass.
+Rules.BUYBACK_STAND_SECONDS = 30
+-- The base siege record's age limit: defend.lua's BASE_SIEGE_HOLD (Defend.GetBaseSiege), the one its readers use.
+Rules.SIEGE_HOLD = 10
+-- boughtAt: the buyback's game time; now; siegeAge: seconds since the base siege record was refreshed (nil: no record,
+-- or cleared by base-siege-clear); hp: 0..1 (the caller passes 0 for a death since its last reading).
+-- Returns hold (true while the stand lasts), why it ended ("siege-clear", "hp" or "timeout"; nil while it holds), and the
+-- seconds left of BUYBACK_STAND_SECONDS.
+function Rules.BuybackStand(boughtAt, now, siegeAge, hp)
+	local left = math.max(0, Rules.BUYBACK_STAND_SECONDS - (now - boughtAt))
+	if siegeAge == nil or siegeAge > Rules.SIEGE_HOLD then
+		return false, "siege-clear", left
+	end
+	if (hp or 0) < Rules.HURT_HP then
+		return false, "hp", left
+	end
+	if left <= 0 then
+		return false, "timeout", left
+	end
+	return true, nil, left
+end
+
 -- No buyback while the hero reincarnates (the Aegis, or Wraith King's Reincarnation ready when he fell): the gold
 -- would buy nothing. The v0.14 game, 44:26-44:29: Wraith King (Reincarnation level 3 since 43:20) bought back 2 s
 -- after he fell (`buyback why=enemies-at-base remaining=65`), and the enemy log read him up again 3 s after the fall;
