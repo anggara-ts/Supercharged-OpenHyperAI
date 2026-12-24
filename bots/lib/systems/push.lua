@@ -7090,6 +7090,13 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
 end
+-- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
+Push.stepOutFrontByTeam = {}
+function Push.NoteStepOutFront(bot, lane, tower, x, y)
+	local now = DotaTime()
+	bot._stepOutFrontHold = { at = now, lane = lane, tower = tower, x = x, y = y }
+	Push.stepOutFrontByTeam[GetTeam()] = { at = now, lane = lane, tower = tower }
+end
 -- The team's push lane switch (PR #327 item 23, maintainer 2026-12-24; bots/lib/systems/lane_switch_rules.lua): one
 -- record per team, Fu.Utils.GameStates.pushLaneSwitch[team] = { lane =, from =, at =, target = (that lane's T3), by = },
 -- that the advantage window (Push.NoteLaneSwitch, Push.StrengthLaneHint) and the strength push
@@ -7204,13 +7211,6 @@ function Push.NoteLaneSwitch(bot, from, to, t3)
 	if strength ~= nil and StrengthPush.FollowLaneSwitch ~= nil then
 		StrengthPush.FollowLaneSwitch(strength, team, now)
 	end
-end
--- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
-Push.stepOutFrontByTeam = {}
-function Push.NoteStepOutFront(bot, lane, tower, x, y)
-	local now = DotaTime()
-	bot._stepOutFrontHold = { at = now, lane = lane, tower = tower, x = x, y = y }
-	Push.stepOutFrontByTeam[GetTeam()] = { at = now, lane = lane, tower = tower }
 end
 -- The tower holds' shared out / hold band and the creep skip while a bot is held out of a tower (PR #327, game 242;
 -- bots/lib/systems/tower_hold_rules.lua). bot._towerHoldBand: { tower, act, since, lastAt }, written by the no-creep hold
