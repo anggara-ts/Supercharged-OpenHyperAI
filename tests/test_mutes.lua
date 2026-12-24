@@ -17,6 +17,7 @@ local function capture()
 end
 
 local MUTED = {
+	"[SHy-FARM] t=631 alchemist enemy-half-withdraw why=outnumbered mode=16 at=-870,-657 to=822,918 alive=5/5",
 	"[SHy-EVASIVE] t=54 kez enter hp=1.00 foes= casting= tracking= linear=mirana_arrow zones=",
 	"[SHy-RETREAT] t=155 night_stalker over-evasive start hp=0.39 enemies=1 allies=1 hit=true mode=19 desire=1.25",
 	"[SHy-PUSH] t=847 alchemist behind-stop lane=1 tier=2 alive=4/5 nw=13970/9020 lvl=6.8/7.8",
@@ -38,7 +39,6 @@ local MUTED = {
 local KEPT = {
 	"[SHy-KITE] t=134 rubick from monkey_king dist=238 step=250 since=0.43 window=0.42-0.94 spa=1.36",
 	"[SHy-KITE] t=600 mirana result steps=12 hit-after=5 late-attack=1 window=61s",
-	"[SHy-FARM] t=631 alchemist enemy-half-withdraw why=outnumbered mode=16 at=-870,-657 to=822,918 alive=5/5",
 	"[SHy-RETREAT] t=913 meepo hard-retreat hold hp=0.17 allies=2 pressure=3 mode=4",
 	"[SHy-RETREAT] t=1115 meepo desire=0.70 line=201 hp=1.00 mp=0.97 enemies1200=2 allies1200=3",
 	"[SHy-DEFEND] t=1321 kez group-up lane=mid siege=5 at=-4640,-4144 grouped=1 engaged=1 dist=587",
