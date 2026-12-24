@@ -571,11 +571,12 @@ function RoshanDropRules.SelfRoom(o)
 	end
 	return true, o.takerDist == nil and "no-taker" or "taker-far"
 end
--- A human ally gets the first go at a Cheese, Refresher Shard or Banner for HUMAN_TAKER_WAIT seconds after the team
--- first sees it on the ground. After that the claim passes over humans, and so does a full bag's `room pass` (its taker
--- is the claim's winner), so the passer makes room itself instead of leaving the item in the pit. Maintainer
--- (2026-12-24, #119): "lower the timeout from 15s to 5s to prevent snatching". The Aegis keeps its own wait
--- (AEGIS_HUMAN_WAIT in item.lua).
+-- A human ally gets the first go at an Aegis, Cheese, Refresher Shard or Banner for HUMAN_TAKER_WAIT seconds after the
+-- team first sees it on the ground. After that the claim passes over humans, and so does a full bag's `room pass` (its
+-- taker is the claim's winner), so the passer makes room itself instead of leaving the item in the pit. Maintainer
+-- (2026-12-24, #119): "lower the timeout from 15s to 5s to prevent snatching". The Aegis had its own wait of 15 s
+-- (AEGIS_HUMAN_WAIT in item.lua) until the decision of 2026-12-25 (#119, "apply default answer for open decisions"):
+-- Item.AegisClaim asks HumanFirstGo too, so this is the one constant for all four items.
 RoshanDropRules.HUMAN_TAKER_WAIT = 5
 -- seenAgo: seconds since the team first saw the item on the ground. True while a human still gets the first go.
 function RoshanDropRules.HumanFirstGo(seenAgo)

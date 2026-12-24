@@ -1735,8 +1735,9 @@ end
 -- heroes within 2s), because the claim went to the closest core and flipped as both walked in. Now the claim is
 -- worked out once per Aegis for the whole team (every bot of a team runs in one Lua state, so this table is
 -- shared) and kept until the claimer dies, can't take it, walks out of range or makes no progress for
--- AEGIS_STUCK_SECONDS; then the next in that order takes over. A human ally near gets the first AEGIS_HUMAN_WAIT seconds.
-local AEGIS_HUMAN_WAIT = 15
+-- AEGIS_STUCK_SECONDS; then the next in that order takes over. A human ally near gets the first
+-- RoshanDropRules.HUMAN_TAKER_WAIT seconds (5, the same wait as for a Cheese, Shard or Banner; the Aegis had its own
+-- 15 s, AEGIS_HUMAN_WAIT, until the maintainer's decision of 2026-12-25, #119).
 local AEGIS_STUCK_SECONDS = 10
 local aegisClaims = {}
 local function AegisCandidates(loc)
@@ -1890,10 +1891,11 @@ function Item.AegisClaim(loc)
 			end
 		end
 	end
-	local pick, why, leaving, passed = RoshanDropRules.AegisClaimer(
-		cands,
-		{ current = state.current, excluded = state.excluded, humanWait = now - state.seen < AEGIS_HUMAN_WAIT }
-	)
+	local pick, why, leaving, passed = RoshanDropRules.AegisClaimer(cands, {
+		current = state.current,
+		excluded = state.excluded,
+		humanWait = RoshanDropRules.HumanFirstGo(now - state.seen),
+	})
 	if why == "handover" and state.current ~= nil then
 		-- The claimer so far has to leave (retreat, low HP) and a fit ally is there: it takes over at once, and the
 		-- one that left doesn't get the claim back for this Aegis.

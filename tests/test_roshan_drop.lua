@@ -638,6 +638,26 @@ T.test("aegis claim: no TP while it holds the claim; when it has to leave, the c
 	T.ok(Item.ShouldClaimRoshanDrop(team[2], loc, "item_aegis"), "slot 2 keeps it")
 end)
 
+T.test("aegis claim: a human near gets the first 5 s, then a bot takes it", function()
+	-- Maintainer decision (2026-12-25, #119): the Aegis wait goes from 15 s to 5 s, the wait of a Cheese, Shard or
+	-- Banner. Game 246, t=1589-1591: the human Sniper was the claimer (`why=human dist=191`) and took it after 2 s.
+	local _, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+	team[2].IsBot = function()
+		return false
+	end
+	Stub.time = 1589
+	for _, slot in ipairs({ 1, 3, 4, 5 }) do
+		T.ok(not Item.ShouldClaimRoshanDrop(team[slot], loc, "item_aegis"), "the human's first go: slot " .. slot)
+	end
+	T.eq(printed("aegis%-claim hero=" .. short(2) .. " .*why=human "), 1, "the human's claim line")
+	Stub.time = 1593.9
+	T.ok(not Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "still the human's at 4.9 s")
+	Stub.time = 1594
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "5 s on: the bot with the most kills")
+	T.eq(printed("aegis%-claim hero=" .. short(3) .. " "), 1, "the bot's claim line")
+	T.eq(printed("aegis%-claim"), 2, "two lines: the human's go, then the bot's claim")
+end)
+
 T.test("aegis guard: an ally that is not the claimer keeps away from the Aegis", function()
 	local unit, Item, team, loc, printed = claimScene({ 0, 0, 0, 0, 0 })
 	local mySlot = nil
