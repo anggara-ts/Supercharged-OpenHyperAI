@@ -1334,6 +1334,59 @@ function FarmMode.GoalCampKept(campKey, campDist)
 	FarmMode.LogGoalKept(goal, "closer", string.format("dist=%.0f", campDist or -1))
 	return true
 end
+-- The strength push's close-out stopped this bot's walk home (FarmRules.StrengthGoClear, #405 / #87 game 244 fix):
+-- the walk's goal of that window end, the own-half-only pick and the own-half camp picked since are cleared, and farm
+-- drops the camp it holds when it is one of them, so the farm pick does not walk the bot back to our half against the
+-- push. The base close-out's stay (why=outnumber) clears them too. Called before the camp pick. Line (each clear):
+-- [SHy-FARM] t= <hero> window-end-goal-clear why=strength-go|outnumber key= dropped=yes|no ownHalf=yes|no pick= end=
+function FarmMode.StrengthGoClear()
+	local state = bot._windowEndWithdraw
+	local now = DotaTime()
+	if state == nil or now - (state.at or -999) > 1 then
+		return
+	end
+	local goal, pick = bot._windowEndGoal, bot._ownHalfPick
+	local clear = FarmRules.StrengthGoClear({
+		why = state.why,
+		endAt = state.endAt,
+		goalEndAt = goal ~= nil and goal.endAt or nil,
+		ownHalfLeft = (bot._windowEndOwnHalfUntil or -1) - now,
+		pickAt = pick ~= nil and pick.at or nil,
+	})
+	if clear == nil then
+		return
+	end
+	local heldKey = preferredCamp ~= nil and CampKey(preferredCamp) or nil
+	local dropped = heldKey ~= nil and (clear.goal and heldKey == goal.key or clear.pick and heldKey == pick.key)
+	if dropped then
+		SetPreferredCamp(nil, state.why)
+	end
+	if clear.goal then
+		bot._windowEndGoal = nil
+	end
+	if clear.ownHalf then
+		bot._windowEndOwnHalfUntil = nil
+	end
+	if clear.pick then
+		bot._ownHalfPick = nil
+	end
+	if not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s window-end-goal-clear why=%s key=%s dropped=%s ownHalf=%s pick=%s end=%.0f",
+				now,
+				ShortName(bot),
+				tostring(state.why),
+				clear.goal and tostring(goal.key) or "-",
+				dropped and "yes" or "no",
+				clear.ownHalf and "yes" or "no",
+				clear.pick and tostring(pick.key) or "-",
+				state.endAt or -1
+			)
+		)
+	end
+end
 -- The own-half pick (#87 item 204, FarmRules.OwnHalfPickKeep / OwnHalfPickRetake): the camp PickCamp set while
 -- FarmMode.OwnHalfOnly holds, kept FarmRules.OWN_HALF_PICK_KEEP seconds from when it was picked. A new pick replaces
 -- it only once that ran out or when it was not taken again (a hard drop: cleared, danger, low HP). Line (once per pick
@@ -1810,6 +1863,8 @@ function GetDesireHelper()
 	end
 	-- [SHy-CAMP] survey, once per team (site.lua keeps the flag).
 	Fu.Site.SurveyCamps(bot)
+	-- A walk home the strength push's close-out stopped leaves no goal for this pick (FarmMode.StrengthGoClear).
+	FarmMode.StrengthGoClear()
 	-- Not while the enemy-half withdraw walks or a window-end walk is about to start (#12 game 132): the withdraw below
 	-- dropped that pick again every think.
 	if

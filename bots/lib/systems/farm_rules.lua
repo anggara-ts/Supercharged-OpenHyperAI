@@ -322,6 +322,32 @@ end
 function FarmRules.GoalCampKeep(now, goalAt, goalKey, campKey)
 	return goalKey ~= nil and campKey == goalKey and goalAt ~= nil and now - goalAt <= FarmRules.WINDOW_END_GOAL_KEEP
 end
+-- The strength push's close-out stops a walk home (push.lua `window-end-withdraw-skip why=strength-go`, #405 / #87 game
+-- 244 fix). Game 244: at t=3234 Bloodseeker's walk home took a goal camp in our half 5454 away (`window-end-goal
+-- kind=camp at=1922,-3975`); at t=3236 the close-out stopped the walk, but the farm pick still took that goal
+-- (`camp-switch why=withdraw>window-end-goal`, and `window-end-goal-kept why=retake` at t=3247 once the window-end
+-- state read why=allies), and his farm (0.77) and the strength push (0.78) took turns for 25s (`mode=farm/0.77
+-- moved=3 path=3316`). So the close-out clears what the walk left for the farm pick: the goal of that window end, the
+-- own-half-only pick (FarmMode.OwnHalfOnly) and the own-half camp picked since that window end. s: why (the
+-- window-end state's why, read within a second), endAt (its window end), goalEndAt (the walk goal's window end; nil:
+-- none), ownHalfLeft (seconds left of the own-half-only pick), pickAt (when the own-half camp was picked; nil: none).
+-- Returns { goal =, ownHalf =, pick = } (what to clear), or nil when there is nothing. The base close-out's stay
+-- (why=outnumber, PushRules.CloseOutHolds; #87 game 244 decision) clears them the same way.
+FarmRules.WINDOW_END_CLEAR_WHY = { ["strength-go"] = true, outnumber = true }
+function FarmRules.StrengthGoClear(s)
+	if s == nil or not FarmRules.WINDOW_END_CLEAR_WHY[s.why or ""] or s.endAt == nil then
+		return nil
+	end
+	local clear = {
+		goal = s.goalEndAt ~= nil and s.goalEndAt == s.endAt,
+		ownHalf = (s.ownHalfLeft or 0) > 0,
+		pick = s.pickAt ~= nil and s.pickAt >= s.endAt,
+	}
+	if not (clear.goal or clear.ownHalf or clear.pick) then
+		return nil
+	end
+	return clear
+end
 -- The own-half pick is kept like a goal camp (#87 item 204, game 242): with no goal camp (kind=none or a wave) the camp
 -- the own-half pick took after the walk home was left again within 40 s, by the closer-camp switch (Keeper t=1835,
 -- t=2571: `camp-switch why=closer`) or by a new nearest pick after a soft drop of it (Keeper t=2450 and Techies
