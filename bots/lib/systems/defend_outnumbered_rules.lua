@@ -14,6 +14,16 @@
 --     (t=2306), then 5 (t=2316); Techies and Primal Beast died t=2325-2326, Puck at t=2330.
 -- The lane defence read heroes only in sight within 1600 of the tower, so with the five just outside that circle or in
 -- the fog it went straight to the creep steps.
+--
+-- Game 244 (build 36f2112): each bot read its own verdict, and the readings split the team.
+--   * t=2848-2866, Dire mid rim: the 4-5 defenders switched every second between `hg-fight-leash act=fall-back` and
+--     `act=free`, and the mid range barracks fell at t=2864. The fall-back counted ours within 1600 of the rim plus
+--     1200 around each bot (allies=2-3); PR #346's leash counted 2500 around the rim (allies=4-5) in the same seconds.
+--   * The lane wait let go for 2-3 s at a time: 6 of 19 `lane-wave-skip` lines were followed within 2 s by a
+--     `lane-wave` / `lane-creep` step of the same bot (t=947 three Dire bots skip with fog=5, all four step to the wave
+--     at t=949; t=1087 Bloodseeker skips and steps to a creep in the same second, as an ally walks in).
+-- So each spot now has one verdict per team (a rim, a T1 / T2), counted around the spot, not around the asking bot,
+-- and held (RimVerdict, LaneWait).
 local Rules = {}
 
 -- The enemy count at a spot: heroes whose last-seen spot is within FOG_RADIUS of it, seen in the last FOG_SEEN
@@ -35,25 +45,32 @@ Rules.LANE_MARGIN = 1
 -- hits. HOLD_ARRIVE: within this of the spot it is there and may hit a creep in its own range. Choices.
 Rules.HOLD_BACK = 400
 Rules.HOLD_ARRIVE = 200
+-- The lane wait holds this long after the last read that fired it, so one read with fewer enemies (a hero stepping
+-- out past 2500, an ally walking in) does not send the defenders to the wave (game 244: the waits let go for 2-3 s).
+-- As the in-sight rule's own hold after a lane-back (DefendLaneRules.LANE_BACK_SECONDS, 4). A choice.
+Rules.LANE_WAIT_HOLD = 4
 -- A lane rim's hg-fight falls back (hg-back) when the enemies counted near the rim are at least RIM_MARGIN more than
--- our heroes at it (within RIM_ALLY_RADIUS of the rim, plus TPs, not the 2500 the rim's step counts ours out to).
+-- our heroes at it (within RIM_ALLY_RADIUS of the rim, plus TPs).
 -- 1, as the lane: the rim's own step already fights only with one more of ours than heroes at the rim
--- (DefendLaneRules.HighGroundStep). The review suggested 2: t=2164 reads 5 against 3 (a margin of 2), but from
--- t=2168 it reads 4 against 3, so with 2 the hold would have run out and sent the three back up to the rim before the
--- wipe at t=2173.
--- With PR #346 merged, its leash holds the rim between this and a free fight (two more of ours). RIM_ALLY_RADIUS: the
--- radius the rim's own hero count uses (defend.lua, heroesAtRim and the base-assign rims, 1600).
+-- (DefendLaneRules.HighGroundStep). The review suggested 2: t=2164 reads 5 against 4 (a margin of 1).
+-- With PR #346 merged, its leash holds the rim between this and a free fight (two more of ours).
+-- RIM_ALLY_RADIUS: 2500, the radius the rim's own step and PR #346's leash count ours out to (defend.lua alliesAtRim),
+-- so the three read one number (game 244 t=2848-2866: this rule at 1600 read 2-3 while the leash read 4-5, and the
+-- defenders went back and forth). It also covers the spot hg-back walks to: the Ancient is about 1700-2000 from a lane
+-- rim (game 243 top: toSpot=329 at ancDist=1736, toSpot=235 at ancDist=1981), so a team that fell back there still
+-- counts and goes up together. The cost (game 243 t=2168-2173): Bloodseeker (the human), about 2200 north of the top
+-- rim, counts, though only three of ours stood at it. So from t=2168 this rule reads 4 against 4 and its hold ends at
+-- about t=2170 (at 1600 it read 4 against 3 to the wipe at t=2173). From then only the rim's own step keeps the three
+-- off the rim (HighGroundStep: hg-back while the heroes at the rim are not fewer than ours; heroesAtRim=2..4 at
+-- t=2168-2170). A choice; see the maintainer question on PR #566.
 Rules.RIM_MARGIN = 1
-Rules.RIM_ALLY_RADIUS = 1600
--- Ours at the rim also counts the allies within RIM_GROUP_RADIUS of the bot: they go up with it. Without them a
--- fall-back would latch once the T3 is down: hg-back walks to the Ancient (defend.lua homeSpot, Ancient + 300),
--- which is out of the rim's 1600 (game 243, top: the rim -6510,-3644 read toSpot=235 at ancDist=1981, toSpot=329
--- at ancDist=1736), so five grouped there would each count one and keep falling back from two. 1200: the radius of
--- the back-off count around the bot (defend.lua DefendThink, hit-outnumbered). A choice.
-Rules.RIM_GROUP_RADIUS = 1200
--- The fall-back holds this long after the last outnumbered reading, so one count at the edge of a radius does not send
--- the bot back up (as DefendLaneRules.HG_STEP_HOLD, 3). A choice.
+Rules.RIM_ALLY_RADIUS = 2500
+-- A rim verdict stands FALL_BACK_HOLD seconds, both ways, so one count at the edge of a radius does not flip it (as
+-- DefendLaneRules.HG_STEP_HOLD, 3). A fall-back holds that long after the last outnumbered read; once it ends, the
+-- free verdict holds that long too, unless a read is RIM_BREAK_MARGIN or more above ours (a real change, not one count
+-- at an edge). The cost: a fall-back by one can come up to 3 s late after a fall-back just ended. Choices.
 Rules.FALL_BACK_HOLD = 3
+Rules.RIM_BREAK_MARGIN = 2
 
 -- Enemies whose last-seen spot is within radius of (x, y), seen at most maxUnseen seconds ago. enemies: the danger
 -- map's entries { x =, y =, unseen = seconds since seen } (danger_map.lua: the dead are left out, a respawned hero sits
@@ -89,6 +106,14 @@ function Rules.Ours(nearIds, tpIds, botId)
 	return ours, tp
 end
 
+-- Ours at a spot for the team's verdict there: the player ids near the spot and the TPs, without the asking bot (a bot
+-- outside the radius would read one more than a bot inside it), but at least one: the defender who asks.
+-- Returns the count and how many of it came from TPs.
+function Rules.TeamOurs(nearIds, tpIds)
+	local ours, tp = Rules.Ours(nearIds, tpIds, nil)
+	return math.max(ours, 1), tp
+end
+
 -- T1 / T2, no enemy hero in sight: skip the creeps and wait behind the tower? fog: Count at the tower; ours: Ours
 -- there.
 -- Returns skip and the margin (fog - ours).
@@ -97,18 +122,78 @@ function Rules.LaneWaveSkip(fog, ours)
 	return margin >= Rules.LANE_MARGIN, margin
 end
 
--- A lane rim's hg-fight: fall back? enemies: the larger of Count at the rim and the rim's own hero count; allies: Ours
--- at the rim; heldUntil: the end of the bot's last fall-back hold (nil: none).
--- Returns fallBack, why ("outnumbered", "held" or nil), the margin (enemies - allies) and the new heldUntil.
-function Rules.RimFallBack(enemies, allies, heldUntil, now)
+-- A verdict read earlier than its own read (a new game clock, the tests' reset) is no verdict.
+local function Current(prev, now)
+	if prev == nil or prev.readAt == nil or now < prev.readAt then
+		return nil
+	end
+	return prev
+end
+
+-- The team's wait at a T1 / T2: on at a LaneWaveSkip read, and kept LANE_WAIT_HOLD seconds after the last such read,
+-- so it ends only once the count has stayed under the margin that long, not on one read with fewer.
+--   prev  the tower's last wait (nil: none) { on =, untilAt =, readAt = }; fog, ours: this read
+-- Returns the wait { on =, why = "fog-outnumbered" (this read) | "fog-held" (an even read inside the hold) | nil,
+-- margin =, untilAt =, readAt = now }.
+function Rules.LaneWait(prev, fog, ours, now)
+	prev = Current(prev, now)
+	local skip, margin = Rules.LaneWaveSkip(fog, ours)
+	if skip then
+		return {
+			on = true,
+			why = "fog-outnumbered",
+			margin = margin,
+			untilAt = now + Rules.LANE_WAIT_HOLD,
+			readAt = now,
+		}
+	end
+	if prev ~= nil and prev.on and now < prev.untilAt then
+		return { on = true, why = "fog-held", margin = margin, untilAt = prev.untilAt, readAt = now }
+	end
+	return { on = false, margin = margin, readAt = now }
+end
+
+-- The team's verdict at a lane rim: "fall-back" or "free", each held FALL_BACK_HOLD seconds (see there).
+--   prev     the rim's last verdict (nil: none) { act =, untilAt =, readAt = }. Read more than FALL_BACK_HOLD ago (no
+--            defender read the rim since), no hold is left in it.
+--   enemies  the larger of Count at the rim and the rim's own hero count; allies: TeamOurs at the rim
+-- Returns the verdict { act =, why =, margin = enemies - allies, untilAt = the end of its hold (nil: none), readAt =,
+-- changed = the act differs from prev's (no verdict reads as free) }. why:
+--   fall-back  "outnumbered": this read is RIM_MARGIN or more above ours; "held": a read under that inside the hold
+--   free       "even": not outnumbered (or the fall-back hold ran out); "free-held": outnumbered by less than
+--              RIM_BREAK_MARGIN inside the free hold that follows a fall-back
+function Rules.RimVerdict(prev, enemies, allies, now)
+	prev = Current(prev, now)
+	local lastAct = prev ~= nil and prev.act or "free"
+	if prev ~= nil and now - prev.readAt > Rules.FALL_BACK_HOLD then
+		prev = nil
+	end
 	local margin = (enemies or 0) - (allies or 1)
+	local wasBack = prev ~= nil and prev.act == "fall-back"
+	local held = prev ~= nil and prev.untilAt ~= nil and now < prev.untilAt
+	local function verdict(act, why, untilAt)
+		return {
+			act = act,
+			why = why,
+			margin = margin,
+			untilAt = untilAt,
+			readAt = now,
+			changed = act ~= lastAct,
+		}
+	end
 	if margin >= Rules.RIM_MARGIN then
-		return true, "outnumbered", margin, now + Rules.FALL_BACK_HOLD
+		if wasBack or not held or margin >= Rules.RIM_BREAK_MARGIN then
+			return verdict("fall-back", "outnumbered", now + Rules.FALL_BACK_HOLD)
+		end
+		return verdict("free", "free-held", prev.untilAt)
 	end
-	if heldUntil ~= nil and now < heldUntil then
-		return true, "held", margin, heldUntil
+	if wasBack and held then
+		return verdict("fall-back", "held", prev.untilAt)
 	end
-	return false, nil, margin, nil
+	if wasBack then
+		return verdict("free", "even", now + Rules.FALL_BACK_HOLD)
+	end
+	return verdict("free", "even", held and prev.untilAt or nil)
 end
 
 return Rules
