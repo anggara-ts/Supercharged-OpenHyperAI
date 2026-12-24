@@ -309,6 +309,8 @@ end
 -- counted: the eta is), else DEAD_HG_TOWER_TIME (#87 item 211, game 242: at t=2144 `window-reach why=fits` on Radiant's
 -- top T2, eta 29 + 10 against left 43, while the window hold's read took 69.7 s, its backdoor protection included,
 -- and dropped the hold the same second; that read is the hold drop's, PR #550, which may pass it here).
+-- A lane with refused = true (the high-ground gate does not let the window go there, push.lua Push.WindowReachGate)
+-- never replaces the pick.
 -- Returns lane, why: the pick when it fits ("fits"), the fastest lane that fits instead ("reach"), or the pick
 -- when none fits ("none-fits") or the clock or its eta is unknown ("no-clock" / "no-eta").
 function PushRules.WindowReachLane(s)
@@ -333,7 +335,7 @@ function PushRules.WindowReachLane(s)
 	local best, bestEta = nil, math.huge
 	for lane = 1, 3 do
 		local info = lanes[lane]
-		if fits(info) and info.eta < bestEta then
+		if fits(info) and not info.refused and info.eta < bestEta then
 			best, bestEta = lane, info.eta
 		end
 	end

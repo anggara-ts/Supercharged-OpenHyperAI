@@ -1865,12 +1865,39 @@ function Push.WindowTpSpot(location, lane)
 	end
 	return pick.landing, pick.cost, pick.name
 end
+-- The high-ground gate before the reach check (#12 game 245 t=2021, 2347: `window-reach pick=1 why=fits` on Radiant's
+-- top T3, then `window-lane lane=3 why=hg-gate` moved the window to the bot T2, which nothing had checked by the clock).
+-- The gate's own rule on every lane (Push.DeadHgLanes): a refused pick moves to the nearest lane that goes, as
+-- Push.DeadHgWindowCheck does later. Returns the pick and { [lane] = true } for the refused lanes. Not a dead2 / dead3
+-- window, or its pass is kept: the pick as it is. No lane goes: the pick as it is, and DeadHgWindowCheck ends the window.
+-- Line: advantage-skip (Push.LogDeadHgSkip).
+function Push.WindowReachGate(adv, pick, group)
+	local refused = {}
+	if adv.deadHgPass or not PushRules.IsDeadWindow(adv.why) then
+		return pick, refused
+	end
+	local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, nil, adv)
+	for lane, info in pairs(lanes) do
+		if not info.go then
+			refused[lane] = true
+		end
+	end
+	local to = refused[pick] and PushRules.DeadWindowLane(lanes) or nil
+	if to == nil then
+		return pick, refused
+	end
+	local info = lanes[pick]
+	Push.LogDeadHgSkip(info.why, info.target, lanes[to].target, to, adv.why, adv.deadHgLeft, info.eta, group)
+	return to, refused
+end
 -- The window's lane by the clock (PushRules.WindowReachLane, #12 game 132 t=2169-2218: a wipe window picked Dire's top
 -- T2 about 10,800 from our heroes at our top T3, and no building took a hit). Every lane's next building gets the group's
 -- time to it, walking or by TP from our nearest TP spot to it (PushRules.GroupRouteEta); a pick that does not fit the
 -- window's time (while 2+ of theirs stay dead, else to the first respawn) goes to the fastest lane that does.
+-- The high-ground gate moves the pick first (Push.WindowReachGate), so why= is about the lane the window keeps.
 -- adv.reach keeps the chosen lane's route for the TP (Push.WindowTpTick). One line per pick:
--- [SHy-PUSH] window-reach pick= to= why=fits|reach|none-fits|no-clock|no-eta left= etas=<lane>:<s>[tp],... from=.
+-- [SHy-PUSH] window-reach pick= to= why=fits|reach|none-fits|no-clock|no-eta left= etas=<lane>:<s>[tp],... from=
+-- gate=<the lane the gate moved the pick to, else ->.
 function Push.WindowReachPick(adv, pick, bot)
 	adv.reach = nil
 	-- Windows on the respawn clock only (wipe, dead2, dead3; an Aegis or kept window has no clock to fit).
@@ -1883,6 +1910,9 @@ function Push.WindowReachPick(adv, pick, bot)
 	if left == nil or group.alive == 0 then
 		return pick
 	end
+	local picked = pick
+	local refused
+	pick, refused = Push.WindowReachGate(adv, picked, group)
 	local lanes, parts = {}, {}
 	for _, lane in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
 		local building = getLaneTargetBuilding(lane)
@@ -1893,7 +1923,14 @@ function Push.WindowReachPick(adv, pick, bot)
 			local tpTo, tpPath, tpName = Push.WindowTpSpot(location, lane)
 			local tpDist = tpPath ~= nil and tpPath / PushRules.WINDOW_PATH_FACTOR or nil
 			local eta, tpCount = PushRules.GroupRouteEta(group.members, location.x, location.y, tpDist)
-			lanes[lane] = { eta = eta, tp = tpCount > 0, tpTo = tpTo, tpPath = tpPath, tpName = tpName }
+			lanes[lane] = {
+				eta = eta,
+				tp = tpCount > 0,
+				tpTo = tpTo,
+				tpPath = tpPath,
+				tpName = tpName,
+				refused = refused[lane],
+			}
 			parts[#parts + 1] = string.format("%d:%.0f%s", lane, eta, tpCount > 0 and "tp" or "")
 		end
 	end
@@ -1904,21 +1941,22 @@ function Push.WindowReachPick(adv, pick, bot)
 	end
 	-- One line per change of pick / lane / why in this window (game 136: 3146 identical lines, 42-51 per second
 	-- from t=2766, because every caller printed).
-	local logKey = tostring(pick) .. ">" .. tostring(reach) .. ":" .. tostring(why)
+	local logKey = tostring(picked) .. ">" .. tostring(reach) .. ":" .. tostring(why)
 	if (bot == nil or not Fu.IsMeepoClone(bot)) and adv.reachLogKey ~= logKey then
 		adv.reachLogKey = logKey
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-reach pick=%s to=%s why=%s left=%.0f etas=%s from=%s",
+				"[SHy-PUSH] t=%.0f %s window-reach pick=%s to=%s why=%s left=%.0f etas=%s from=%s gate=%s",
 				DotaTime(),
 				GetTeam() == TEAM_DIRE and "dire" or "radiant",
-				tostring(pick),
+				tostring(picked),
 				tostring(reach),
 				why,
 				left,
 				#parts > 0 and table.concat(parts, ",") or "-",
-				bot ~= nil and ShortHeroName(bot) or "-"
+				bot ~= nil and ShortHeroName(bot) or "-",
+				pick ~= picked and tostring(pick) or "-"
 			)
 		)
 	end
