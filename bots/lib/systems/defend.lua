@@ -1322,6 +1322,22 @@ local function BaseAssignment()
 			)
 		end
 	end
+	-- [SHy-DEFEND] pull-hold-end (DefendPullHoldRules, maintainer decision 2026-12-24): a pull hold ended, or a
+	-- heroes-pull move under 5 s after the last one goes through; printed before that move's base-assign-move line.
+	for _, e in ipairs(plan.pullEnds or {}) do
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s pull-hold-end why=%s lane=%s to=%s age=%.0f",
+				now,
+				names[e.id] or tostring(e.id),
+				e.why,
+				tostring(laneNames[e.from] or e.from),
+				tostring(e.to ~= nil and (laneNames[e.to] or e.to) or "-"),
+				e.age or 0
+			)
+		)
+	end
 	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only). unheld= why MoveHold let it
 	-- through (DefendLaneRules.MoveUnheldWhy; pull: in a hero pull; -: MoveHold did not see the move).
 	for _, move in ipairs(plan.moves) do
@@ -1360,9 +1376,9 @@ local function BaseAssignment()
 			)
 		end
 	end
-	-- [SHy-DEFEND] pool-skip / pull-hold / pull-hold-end (#294, maintainer decisions 2026-12-24): a take of
-	-- PoolGroupRims the hero pull stopped, and a heroes-pull move DefendPullHoldRules held, on a new rim pair, else once
-	-- per 5s per bot (skipLog, own keys); pull-hold-end when a hold ends or a heroes-pull move under 5 s goes through.
+	-- [SHy-DEFEND] pool-skip / pull-hold (#294, maintainer decisions 2026-12-24): a take of PoolGroupRims the hero pull
+	-- stopped, and a heroes-pull move DefendPullHoldRules held; on a new rim pair, else once per 5s per bot (skipLog,
+	-- own keys).
 	for _, line in ipairs({ { "pool:", plan.poolSkips }, { "pull:", plan.pullHolds } }) do
 		for _, hold in ipairs(line[2] or {}) do
 			local key, logKey = tostring(hold.from) .. ">" .. tostring(hold.to), line[1] .. tostring(hold.id)
@@ -1391,20 +1407,6 @@ local function BaseAssignment()
 				end
 			end
 		end
-	end
-	for _, e in ipairs(plan.pullEnds or {}) do
-		pcall(
-			print,
-			string.format(
-				"[SHy-DEFEND] t=%.0f %s pull-hold-end why=%s lane=%s to=%s age=%.0f",
-				now,
-				names[e.id] or tostring(e.id),
-				e.why,
-				tostring(laneNames[e.from] or e.from),
-				tostring(e.to ~= nil and (laneNames[e.to] or e.to) or "-"),
-				e.age or 0
-			)
-		)
 	end
 	-- [SHy-DEFEND] rim-cap: the enemy-dead window cap's pick (kept=0|1, who=<hero>:<rim>, released= the bots taken off a
 	-- rim this second); when the cap starts, then on change only, and one rim-cap-end when the window closes.

@@ -254,3 +254,48 @@ T.test(
 		T.eq(#skipped, 0)
 	end
 )
+
+T.test("pull hold through PlanRims: a team switch under 5 s after the bots' move waits (#295's more-heroes)", function()
+	local R = rules()
+	-- With the pool fix the only heroes-pull moves left in a pull are the team's own rim switches. Two bots moved to the
+	-- top rim at t=100; at t=102 mid has two more heroes than top, so PickHeroRim switches the pull to mid now (#295).
+	local function rimsAt()
+		return {
+			{ lane = "top", why = "heroes", need = 5, alive = true, heroes = 1, heroesOnWay = 1, heroEta = 0 },
+			{ lane = "mid", why = "heroes", need = 5, alive = true, heroes = 3, heroesOnWay = 3, heroEta = 0 },
+			{ lane = "base", why = nil, need = 0, alive = false, heroes = 0, heroesOnWay = 0 },
+		}
+	end
+	local team = {
+		{ id = "a", dist = { top = 500, mid = 2000, base = 1500 }, hp = 0.9 },
+		{ id = "b", dist = { top = 600, mid = 2100, base = 1500 }, hp = 0.9 },
+	}
+	local since = {
+		a = { lane = "top", at = 100, on = true, pull = true, pullAt = 100 },
+		b = { lane = "top", at = 100, on = true, pull = true, pullAt = 100 },
+	}
+	local held = { lane = "top", at = 100, heroes = 1 }
+	local plan = R.PlanRims(rimsAt(), team, { since = since, heldHero = held, now = 102 })
+	T.eq(plan.held.lane, "mid", "the pull switches to mid")
+	T.eq(plan.switchWhy, "more-heroes")
+	T.eq(#plan.pullHolds, 2, "[SHy-DEFEND] pull-hold why=heroes lane=top to=mid left=3")
+	T.eq(plan.pullHolds[1].left, 3)
+	T.eq(plan.assign.a, "top", "held together on top (the heroes are still there)")
+	T.eq(plan.assign.b, "top")
+	T.eq(#plan.moves, 0)
+	held = plan.held
+	for now = 103, 104 do
+		plan = R.PlanRims(rimsAt(), team, { since = since, heldHero = held, now = now })
+		held = plan.held
+		T.eq(#plan.pullHolds, 2)
+		T.eq(#plan.moves, 0)
+	end
+	plan = R.PlanRims(rimsAt(), team, { since = since, heldHero = held, now = 105 })
+	T.eq(#plan.pullHolds, 0, "5 s after the move")
+	T.eq(#plan.pullEnds, 2)
+	T.eq(plan.pullEnds[1].why, "expired", "pull-hold-end why=expired")
+	T.eq(#plan.moves, 2, "both go to mid together")
+	T.eq(plan.moves[1].to, "mid")
+	T.eq(plan.moves[1].why, "heroes-pull")
+	T.eq(since.a.pullAt, 105)
+end)
