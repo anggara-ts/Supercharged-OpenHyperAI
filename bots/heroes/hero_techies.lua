@@ -676,11 +676,12 @@ function X.SkillsComplement()
 		-- X.MineCharges), so three queued back to back did not all go out, and the charge tracker counted three
 		-- anyway. After landing, X.ConsiderPostBlastMines decides once: a mine plan (one mine per think,
 		-- X.StepMinePlan) or the back-off.
-		X.LogTechies(
-			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or ""),
-			0,
-			blastOffLocation
-		)
+		-- A team-fight blast also prints the kill estimate (2026-12-25 decision): killEst= estCombo= estDmg= estHp=,
+		-- `-` when the "kills alone" exception was not what let it through. The 5 s mute reads the line without it,
+		-- so a re-ordered blast is not printed again just because the target's HP moved.
+		local blastLine =
+			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or "")
+		X.LogTechies(blastLine .. (blastOffWhy == "fight" and bot._blastEst or ""), 0, blastOffLocation, blastLine)
 		if blastOffWhy == "escape" then
 			bot._escapeBlastAt = DotaTime()
 			bot._escapeBlastLoc = blastOffLocation
@@ -1693,35 +1694,58 @@ function X.ComboKillsAlone(target)
 	end
 	return target:GetActualIncomingDamage(X.ComboDamage(), DAMAGE_TYPE_MAGICAL) >= target:GetHealth()
 end
+-- The kill estimate behind a team-fight blast that went in outnumbered (2026-12-25 decision, #376), for the blast
+-- line: the hero the combo kills on its own, the combo's damage (estCombo=, X.ComboDamage), what he takes of it after
+-- his magic resistance (estDmg=, the number the estimate compared) and his HP at that moment (estHp=). target nil (the
+-- exception was not used): `-` for each.
+function X.KillEstimateNote(target)
+	if not Fu.IsValidHero(target) then
+		return " killEst=- estCombo=- estDmg=- estHp=-"
+	end
+	local combo = X.ComboDamage()
+	return string.format(
+		" killEst=%s estCombo=%d estDmg=%d estHp=%d",
+		(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+		combo,
+		target:GetActualIncomingDamage(combo, DAMAGE_TYPE_MAGICAL),
+		target:GetHealth()
+	)
+end
 -- The landing check of the two kill branches (BlastRules.Fight, game 216 fix): not while retreating, no healthy enemy
 -- tower, and our side within 600 of the landing (Techies counted) at least theirs within 1200. branch: fight, chase or
--- initiate. Returns true and sets the blast line's note (near= enemies= side= alone= towerDist=); a skip logs
--- [SHy-TECHIES] techies blast-skip why=fight-* | engage-* (retreat, tower, outnumbered) kind=<branch> once per 10 s
--- per reason.
+-- initiate. killsAlone: the hero the combo kills on its own (team-fight branch), or nil: it lets the blast go in
+-- outnumbered, down to side BlastRules.FIGHT_ALONE_SIDE. Returns true and sets the blast line's note (near= enemies=
+-- side= alone= towerDist=) and, for the team-fight branch, the kill estimate printed after it (bot._blastEst, kept
+-- apart so the line's 5 s mute does not read the changing HP); a skip logs [SHy-TECHIES] techies blast-skip
+-- why=fight-* | engage-* (retreat, tower, outnumbered) kind=<branch> once per 10 s per reason.
 function X.FightGate(landing, branch, killsAlone)
 	local _, enemies = X.BlastSideCounts(landing)
 	local near = X.AlliesNearLanding(landing, BlastRules.FIGHT_ALLY_RADIUS)
 	local tower, towerDist = X.NearestEnemyTower(landing)
-	local ok, why = BlastRules.Fight({
+	local alone = killsAlone ~= nil and killsAlone ~= false
+	local ok, why, lifted = BlastRules.Fight({
 		branch = branch,
 		retreating = isRetreating == true,
 		towerDist = tower ~= nil and towerDist or nil,
 		towerHp = tower ~= nil and Fu.GetHP(tower) or nil,
 		near = near,
 		enemies = enemies,
-		killsAlone = killsAlone == true,
+		killsAlone = alone,
 	})
 	local note = string.format(
 		" near=%d enemies=%d side=%d alone=%s towerDist=%.0f towerHp=%.2f",
 		near,
 		enemies,
 		near + 1 - enemies,
-		tostring(killsAlone == true),
+		tostring(alone),
 		tower ~= nil and towerDist or -1,
 		tower ~= nil and Fu.GetHP(tower) or -1
 	)
 	if ok then
 		bot._blastNote = note
+		if branch == "fight" then
+			bot._blastEst = X.KillEstimateNote(lifted and killsAlone or nil)
+		end
 		return true
 	end
 	bot._blastFightLogAt = bot._blastFightLogAt or {}
@@ -2111,6 +2135,7 @@ function X.ConsiderBlastOff(ignoreMana)
 		end
 	end
 	bot._blastNote = nil
+	bot._blastEst = nil
 	-- The real cast range and radius (datafeed: 1000 and 400) for the two no-kill branches: no walk-in.
 	local exactRange = blastOffAbility:GetCastRange()
 	if exactRange == nil or exactRange < 100 then
@@ -2140,11 +2165,14 @@ function X.ConsiderBlastOff(ignoreMana)
 				-- Game 216 fix: the landing check (BlastRules.Fight). 9 of 11 team-fight and engage blasts were
 				-- followed by his death within 10 s, 7 of them team-fight blasts; t=1413 from retreat mode under a 26%
 				-- T1 with no ally near. A skip goes on to the other branches (their own gates) and the escape.
+				-- alone: the first hero the combo kills with no follow-up share. It lets the blast go in outnumbered, but
+				-- no lower than side -2 (BlastRules.FIGHT_ALONE_SIDE, 2026-12-25 decision), and the blast line names
+				-- him with the estimate (X.KillEstimateNote).
 				local landing = Fu.GetCenterOfUnits(enemiesInRadius)
-				local alone = false
+				local alone = nil
 				for _, enemy in pairs(enemiesInRadius) do
 					if X.ComboKillsAlone(enemy) then
-						alone = true
+						alone = enemy
 						break
 					end
 				end
@@ -2197,7 +2225,7 @@ function X.ConsiderBlastOff(ignoreMana)
 					landing = #nearby >= 1 and Fu.GetCenterOfUnits(nearby) or botTarget:GetLocation()
 					why = "initiate"
 				end
-				if X.FightGate(landing, why, false) then
+				if X.FightGate(landing, why, nil) then
 					return BOT_ACTION_DESIRE_HIGH, landing, why
 				end
 			end
@@ -2664,13 +2692,15 @@ function X.LogSignSkip(why, extra)
 		)
 	)
 end
--- [SHy-TECHIES]: mine combos and triangles, at most once per 5s per kind.
-function X.LogTechies(kind, mines, center)
+-- [SHy-TECHIES]: mine combos and triangles, at most once per 5s per kind. muteKey: the text the 5 s mute compares
+-- when the line carries values that change every think (the blast line's kill estimate); the kind itself otherwise.
+function X.LogTechies(kind, mines, center, muteKey)
+	muteKey = muteKey or kind
 	bot._techiesLogAt = bot._techiesLogAt or {}
-	if DotaTime() < (bot._techiesLogAt[kind] or -999) then
+	if DotaTime() < (bot._techiesLogAt[muteKey] or -999) then
 		return
 	end
-	bot._techiesLogAt[kind] = DotaTime() + 5
+	bot._techiesLogAt[muteKey] = DotaTime() + 5
 	pcall(
 		print,
 		string.format(

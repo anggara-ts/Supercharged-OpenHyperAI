@@ -96,6 +96,12 @@ end
 -- team-fight and engage branches count them, and so does the save branch's tower lift.
 TechiesBlastRules.FIGHT_ALLY_RADIUS = 600
 
+-- How far outnumbered a team-fight blast may still go when the combo kills a hero on its own: side (near + 1 -
+-- enemies, as the blast line prints it) no lower than this (maintainer, 2026-12-25: "the 'kills alone' exception is
+-- capped at side >= -2"). Without the cap the exception let any numbers through: game 245 `blast why=fight ...
+-- side=-3 alone=true` (t=989) and `side=-4 alone=true` (t=1477), game 246 `side=-4 alone=true` (t=1083-1084).
+TechiesBlastRules.FIGHT_ALONE_SIDE = -2
+
 -- The two kill branches: the team-fight blast onto 2+ heroes and the engage blast (chase or initiate) on his target.
 -- Both need a combo kill already; this is the landing check on top. o: branch ("fight", "chase" or "initiate"),
 -- retreating (he is in retreat mode), towerDist / towerHp (the nearest alive enemy tower to the landing, as
@@ -110,7 +116,8 @@ TechiesBlastRules.FIGHT_ALLY_RADIUS = 600
 --   tower or 3 of ours within 600 of the landing (Techies counted) lift it.
 -- - Our side at the landing, Techies counted, at least theirs: near + 1 >= enemies. So a 1v1 kill goes. Game 216
 --   t=1351: engage blast with near=0 against 3, dead at 1353 with no Dire death. Only the team-fight branch lifts the
---   numbers check when the combo kills on its own (a trade at least).
+--   numbers check when the combo kills on its own (a trade at least), and only down to FIGHT_ALONE_SIDE.
+-- The third return is true when that lift is what let the blast through (the blast line prints the kill estimate then).
 function TechiesBlastRules.Fight(o)
 	local branch = o.branch or "fight"
 	local skip = branch == "fight" and "fight" or "engage"
@@ -128,10 +135,14 @@ function TechiesBlastRules.Fight(o)
 	then
 		return false, skip .. "-tower"
 	end
-	if (o.near or 0) + 1 < (o.enemies or 0) and not (branch == "fight" and o.killsAlone) then
-		return false, skip .. "-outnumbered"
+	local side = (o.near or 0) + 1 - (o.enemies or 0)
+	if side >= 0 then
+		return true, branch, false
 	end
-	return true, branch
+	if branch == "fight" and o.killsAlone and side >= TechiesBlastRules.FIGHT_ALONE_SIDE then
+		return true, branch, true
+	end
+	return false, skip .. "-outnumbered"
 end
 
 -- Soul Ring (170 HP for 170 mana, datafeed item 178) before a Blast Off only when his mana is short of what the blast

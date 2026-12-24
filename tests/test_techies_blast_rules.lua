@@ -234,6 +234,110 @@ T.test("techies blast: team-fight and engage landing check", function()
 	T.eq(engage({ towerDist = 500, towerHp = 0.8, near = 2, enemies = 2 }), "true initiate", "3 of ours within 600")
 end)
 
+-- 2026-12-25 decision: the "kills alone" lift of the team-fight branch stops at side -2. Game 245: `blast why=fight
+-- ... near=0 enemies=4 side=-3 alone=true` (t=989), `near=1 enemies=4 side=-2 alone=true` (t=993), `near=0 enemies=5
+-- side=-4 alone=true` (t=1477). Game 246 t=1083: `near=0 enemies=3 side=-2 alone=true`, then `near=0 enemies=5 side=-4
+-- alone=true`.
+T.test("techies blast: the kills-alone lift is capped at side -2", function()
+	local R = load()
+	local function fight(near, enemies, killsAlone, branch)
+		local ok, why, lifted =
+			R.Fight({ branch = branch or "fight", near = near, enemies = enemies, killsAlone = killsAlone })
+		return tostring(ok) .. " " .. tostring(why) .. " " .. tostring(lifted)
+	end
+	T.eq(R.FIGHT_ALONE_SIDE, -2, "the decided cap")
+	T.eq(fight(0, 3, true), "true fight true", "game 246 t=1083: side -2 with a solo kill goes, on the lift")
+	T.eq(fight(1, 4, true), "true fight true", "game 245 t=993: side -2")
+	T.eq(fight(1, 3, true), "true fight true", "side -1 with a solo kill")
+	T.eq(fight(0, 4, true), "false fight-outnumbered nil", "game 245 t=989: side -3 is refused")
+	T.eq(fight(0, 5, true), "false fight-outnumbered nil", "game 245 t=1477 and game 246 t=1083: side -4 is refused")
+	T.eq(fight(1, 2, true), "true fight false", "even numbers: the lift is not what let it through")
+	T.eq(fight(2, 2, true), "true fight false", "ahead: no lift used")
+	-- Nothing changes without a solo kill.
+	T.eq(fight(1, 2, false), "true fight false", "2v2 without a solo kill")
+	T.eq(fight(0, 2, false), "false fight-outnumbered nil", "side -1 without a solo kill: refused as before")
+	T.eq(fight(0, 3, false), "false fight-outnumbered nil", "side -2 without a solo kill: refused as before")
+	T.eq(fight(0, 5, false), "false fight-outnumbered nil", "side -4 without a solo kill: refused as before")
+	-- The engage branches never had the lift.
+	T.eq(fight(0, 2, true, "initiate"), "false engage-outnumbered nil", "initiate: no lift")
+	T.eq(fight(0, 2, true, "chase"), "false engage-outnumbered nil", "chase: no lift")
+	T.eq(fight(0, 1, true, "initiate"), "true initiate false", "a 1v1 engage goes as before")
+end)
+
+-- The hero script's gate (X.FightGate): the hero the combo kills alone is what lifts the numbers, and the blast line's
+-- estimate names him only when that lift was used.
+T.test("techies blast: the fight gate takes the solo-kill hero and names it when the lift was used", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	local landing = Vector(0, 0, 0)
+	local enemies = T.stub.teams[GetOpposingTeam()]
+	T.stub.time = 600
+	-- count enemy heroes at the landing, the others far away. 11 s later: a new frame for the per-frame hero list,
+	-- and past the skip line's 10 s per reason.
+	local function place(count)
+		for i, enemy in ipairs(enemies) do
+			enemy._loc = i <= count and Vector(50 * i, 0, 0) or Vector(9000, 9000, 0)
+		end
+		T.stub.time = T.stub.time + 11
+	end
+	for _, ally in ipairs(T.stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = Vector(-9000, -9000, 0)
+		end
+	end
+	bot._loc = Vector(-800, 0, 0)
+	local target = enemies[1]
+	local name = (string.gsub(target:GetUnitName(), "npc_dota_hero_", ""))
+	local function skipLines(text)
+		local count = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, text, 1, true) then
+				count = count + 1
+			end
+		end
+		return count
+	end
+
+	place(3)
+	T.eq(X.FightGate(landing, "fight", target), true, "side -2 with a solo kill: goes")
+	T.ok(
+		string.find(bot._blastNote or "", "near=0 enemies=3 side=-2 alone=true", 1, true) ~= nil,
+		"the note: " .. tostring(bot._blastNote)
+	)
+	T.ok(
+		string.find(bot._blastEst or "", " killEst=" .. name .. " estCombo=", 1, true) ~= nil,
+		"the estimate names him: " .. tostring(bot._blastEst)
+	)
+	T.ok(string.find(bot._blastEst or "", " estDmg=%d+ estHp=%d+$") ~= nil, tostring(bot._blastEst))
+
+	place(3)
+	T.eq(X.FightGate(landing, "fight", nil), false, "side -2 without a solo kill: refused")
+	T.eq(skipLines("blast-skip why=fight-outnumbered kind=fight near=0 enemies=3 side=-2 alone=false"), 1, "its skip")
+
+	place(4)
+	T.eq(X.FightGate(landing, "fight", target), false, "side -3 with a solo kill: refused")
+	T.eq(
+		skipLines("blast-skip why=fight-outnumbered kind=fight near=0 enemies=4 side=-3 alone=true"),
+		1,
+		"the skip line it already had"
+	)
+
+	place(1)
+	T.eq(X.FightGate(landing, "fight", target), true, "1v1 with a solo kill: goes")
+	T.eq(bot._blastEst, " killEst=- estCombo=- estDmg=- estHp=-", "the lift was not used: no estimate")
+
+	place(2)
+	T.eq(X.FightGate(landing, "initiate", nil), false, "the engage branch has no lift")
+	T.eq(X.FightGate(landing, "initiate", false), false, "nor with a false argument")
+	T.eq(
+		skipLines("blast-skip why=engage-outnumbered kind=initiate near=0 enemies=2 side=-1 alone=false"),
+		1,
+		"its skip"
+	)
+end)
+
 T.test("techies blast: save tower lift counts our heroes within 600", function()
 	local R = load()
 	-- t=1250: five of ours within 1200 lifted the block under the 34% Dire mid T1; Puck and Techies died.
