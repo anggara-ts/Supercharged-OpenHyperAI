@@ -9,6 +9,9 @@
 -- PullHoldWhy names a release:
 --   first        no heroes-pull move yet (pullAt nil): the move into the pull is never held
 --   expired      PULL_HOLD seconds passed since that move
+--   base         the new rim is the base rim by our Ancient (maintainer 2026-12-24, "use your and fable defaults": a
+--                move to the Ancient is never held; 8 of 23 base-rim moves in games 242-243 came within 5 s of the
+--                bot's last move)
 --   off          the bot was out of the defence (dead, under 30% HP) since then
 --   gone         the old rim is not a rim any more
 --   heroes-left  no enemy hero at the old rim and none reaching it soon (DefendLaneRules' HeroesArriving)
@@ -47,6 +50,9 @@ function DefendPullHoldRules.PullHoldWhy(entry, from, to, now, bot, arriving)
 	local age = now - entry.pullAt
 	if age < 0 or age >= DefendPullHoldRules.PULL_HOLD then
 		return "expired"
+	end
+	if to ~= nil and to.lane == "base" then
+		return "base"
 	end
 	if not entry.on then
 		return "off"

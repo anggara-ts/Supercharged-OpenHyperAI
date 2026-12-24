@@ -72,6 +72,9 @@ T.test("pull hold: why a heroes-pull move goes through (#294, maintainer decisio
 	T.eq(P.PullHoldWhy(entry, top, mid, 2763, wisp), "expired", "the clock went back")
 	T.eq(P.PullHoldWhy({ lane = "top", on = false, pullAt = 2764 }, top, mid, 2768, wisp), "off")
 	T.eq(P.PullHoldWhy(entry, nil, mid, 2768, wisp), "gone")
+	-- Maintainer 2026-12-24: a move to the base rim (by our Ancient) is never held.
+	T.eq(P.PullHoldWhy(entry, top, { lane = "base", why = "heroes", heroes = 2 }, 2768, wisp), "base", "to the Ancient")
+	T.eq(P.PullHoldWhy(entry, top, { lane = "base", why = "heroes", heroes = 2 }, 2769, wisp), "expired", "after 5 s")
 	local empty = { lane = "top", why = "wave", heroes = 0, heroesOnWay = 0 }
 	T.eq(P.PullHoldWhy(entry, empty, mid, 2768, wisp), "heroes-left")
 	T.eq(P.PullHoldWhy(entry, top, mid, 2768, { hp = 0.8, retreat = true }), "retreat")
