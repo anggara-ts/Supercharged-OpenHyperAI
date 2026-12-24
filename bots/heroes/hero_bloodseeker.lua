@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastRules = require(GetScriptDirectory() .. "/lib/systems/hero_cast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -201,7 +202,59 @@ function X.ConsiderQ()
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
+	if X.ConsiderBloodrageClear(attackDamage) then
+		return BOT_ACTION_DESIRE_HIGH
+	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Bloodrage on a wave or a camp at level 3+ (#47, maintainer 2026-12-23; values: CastRules.BloodrageClear, datafeed
+-- hero_id=4). Only while attacking, so the 8 s of attack speed go into the creeps.
+local bloodrageClearLogAt = -math.huge
+function X.ConsiderBloodrageClear(attackDamage)
+	local level = bloodrageAbility:GetLevel()
+	if level < CastRules.BLOODRAGE_CLEAR_LEVEL or not isAttacking then
+		return false
+	end
+	local farming, pushing, defending = Fu.IsFarming(bot), Fu.IsPushing(bot), Fu.IsDefending(bot)
+	if not (farming or pushing or defending) then
+		return false
+	end
+	local creeps, creepHp = 0, 0
+	for _, creep in ipairs(bot:GetNearbyCreeps(bot:GetAttackRange() + 300, true) or {}) do
+		if Fu.IsValid(creep) and creep:CanBeSeen() then
+			creeps = creeps + 1
+			creepHp = creepHp + creep:GetHealth()
+		end
+	end
+	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}
+	local hp = Fu.GetHP(bot)
+	local cast = CastRules.BloodrageClear({
+		level = level,
+		laning = Fu.IsInLaningPhase(),
+		farming = farming,
+		pushing = pushing,
+		defending = defending,
+		enemyHeroes = #enemyHeroes,
+		creeps = creeps,
+		creepHp = creepHp,
+		attackDamage = attackDamage,
+		hp = hp,
+	})
+	if cast and DotaTime() - bloodrageClearLogAt >= 10 then
+		bloodrageClearLogAt = DotaTime()
+		print(string.format(
+			"[SHy-BLOODSEEKER] t=%.0f bloodseeker bloodrage-clear creeps=%d creepHp=%d hp=%.2f mode=%s level=%d cost=%.1f",
+			DotaTime(),
+			creeps,
+			creepHp,
+			hp,
+			farming and "farm" or pushing and "push" or "defend",
+			level,
+			-- damage_pct: % of max HP lost per second (datafeed hero_id=4: 1.2).
+			bloodrageAbility:GetSpecialValueFloat("damage_pct")
+		))
+	end
+	return cast
 end
 function X.ConsiderW()
 	if not bloodRiteAbility:IsFullyCastable() then
