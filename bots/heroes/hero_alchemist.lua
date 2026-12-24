@@ -17,7 +17,7 @@ local tAllAbilityBuildList = { { 2, 1, 1, 2, 1, 6, 1, 2, 2, 3, 6, 3, 3, 3, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 13,720 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 17,053 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -31,11 +31,12 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_black_king_bar",
 	"item_assault",
 	"item_abyssal_blade",
+	"item_swift_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 11,175 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 7,713 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -45,15 +46,17 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_phase_boots",
 	"item_radiance",
 	"item_blink",
-	"item_ultimate_scepter",
+	"item_travel_boots",
 	"item_black_king_bar",
-	"item_abyssal_blade",
-	"item_overwhelming_blink",
-	"item_aghanims_shard",
+	"item_assault",
+	"item_swift_blink",
 	"item_moon_shard",
+	"item_sange_and_yasha",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 7,185 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,876 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -63,15 +66,15 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_ultimate_scepter",
 	"item_phase_boots",
 	"item_blink",
-	"item_travel_boots",
+	"item_black_king_bar",
 	"item_basher",
-	"item_abyssal_blade",
 	"item_moon_shard",
+	"item_abyssal_blade",
 	"item_orchid",
 	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 4,779 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 2,425 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -79,19 +82,17 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_quelling_blade",
 	"item_branches",
 	"item_soul_ring",
+	"item_ultimate_scepter",
 	"item_phase_boots",
 	"item_blink",
-	"item_travel_boots",
 	"item_black_king_bar",
-	"item_assault",
-	"item_moon_shard",
 	"item_basher",
+	"item_moon_shard",
 	"item_abyssal_blade",
 	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 11,135 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 9,305 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -104,8 +105,10 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_blink",
 	"item_black_king_bar",
 	"item_assault",
-	"item_sange_and_yasha",
+	"item_armlet",
 	"item_swift_blink",
+	"item_berserkers_sabatons",
+	"item_heart",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
@@ -517,13 +520,15 @@ local function ListedSpellsOf(enemyHero, names, includeAll)
 		for slot = 0, 9 do
 			local ability = enemyHero:GetAbilityInSlot(slot)
 			if ability ~= nil and not ability:IsNull() and not ability:IsHidden() then
-				check(ability:GetName(), ability:GetLevel(), ability:GetCooldownTimeRemaining(), ability:GetManaCost())
+				-- No cooldown read on an enemy handle (it reads 0, and the engine refuses it: "called on an ability
+				-- that is not a teammate", #348); EnemySpells.State below carries the cooldown.
+				check(ability:GetName(), ability:GetLevel(), 0, ability:GetManaCost())
 			end
 		end
 		for slot = 0, 5 do
 			local item = enemyHero:GetItemInSlot(slot)
 			if item ~= nil and not item:IsNull() then
-				check(item:GetName(), 1, item:GetCooldownTimeRemaining(), item:GetManaCost(), true)
+				check(item:GetName(), 1, 0, item:GetManaCost(), true)
 			end
 		end
 		return list
@@ -1237,7 +1242,8 @@ local function EscapeKind(enemyHero)
 			if
 				item ~= nil
 				and string.find(item:GetName(), "blink", 1, true) ~= nil
-				and item:GetCooldownTimeRemaining() <= 0
+				-- Not its cooldown (an enemy's reads 0 and the engine refuses it, #348): the team's record of its casts.
+				and EnemySpells.State(enemyHero:GetUnitName(), item:GetName(), DotaTime()) ~= "cooldown"
 			then
 				return true
 			end

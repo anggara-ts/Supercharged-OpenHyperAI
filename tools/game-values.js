@@ -1,0 +1,537 @@
+#!/usr/bin/env node
+// Game values for the bots, generated from the game files (#535): tower stats by tier and every hero ability's cast
+// range and radius/range values per level, written to bots/lib/data/game_values.lua.
+//
+//   node tools/game-values.js [<game-data folder>]           write bots/lib/data/game_values.lua
+//   node tools/game-values.js --check [<game-data folder>]   compare the file and the code's citing comments
+//                                                            with the game files; exit 1 on a difference
+//
+// <game-data folder> is a copy extracted by tools/vpk-extract.js (local/game-data/<date>, holding scripts/npc/...).
+// Without one the newest local/game-data/* is used (of the main clone when run in a worktree). The output only
+// depends on the game files: rerun it after a patch and the git diff of game_values.lua is the changed-value list.
+//
+// --check lists:
+//   - stale: game_values.lua differs from what the folder gives (rerun without --check), or a newer folder exists;
+//   - mismatch: a comment in bots/ that names a manifest key next to a number the game files no longer have, e.g.
+//     "-- magnataur_skewer range 800/900/1000/1100" or "-- npc_units.txt: tower AttackRange 700". The key has to be
+//     written as the game names it (AbilityCastRange, radius, skewer_radius, AttackRange, ...).
+//
+// New tables of game values go into MANIFEST below, not into hand-written literals in bots/ (AGENTS.md).
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+const { LOCAL_DIR, parseKeyValues } = require("./shared");
+
+const ROOT = path.join(__dirname, "..");
+const OUT = path.join(ROOT, "bots", "lib", "data", "game_values.lua");
+
+// What goes into game_values.lua. Keys are written as the game files name them.
+const MANIFEST = {
+	// npc_units.txt: npc_dota_goodguys_tower1_top .. npc_dota_badguys_tower4. Every lane and both teams must agree
+	// within a tier (the tool stops when they do not); missing keys come from npc_dota_units_base.
+	tower: {
+		tiers: [1, 2, 3, 4],
+		keys: [
+			"AttackDamageMin",
+			"AttackDamageMax",
+			"AttackRate",
+			"BaseAttackSpeed",
+			"AttackRange",
+			"AttackAcquisitionRange",
+			"ArmorPhysical",
+			"MagicalResistance",
+			"StatusHealth",
+		],
+	},
+	// Abilities: every hero's AbilityN slots and AbilityDefinitions (heroes/npc_dota_hero_*.txt, npc_abilities.txt),
+	// talents (special_bonus_*) left out, plus the extra non-hero abilities below. Per ability: AbilityCastRange
+	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey.
+	ability: {
+		castRangeKey: "AbilityCastRange",
+		valueKey: /^(?:[a-z0-9_]+_)?(?:radius|range|aoe|width|distance)$/i,
+		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
+		extra: ["roshan_slam", "twin_gate_portal_warp"],
+	},
+	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
+	item: {},
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reading the game files
+
+function gameDataDirs() {
+	const dirs = [path.join(LOCAL_DIR, "game-data")];
+	try {
+		// In a worktree local/ is the main clone's (git-ignored, not checked out).
+		const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+			cwd: ROOT,
+			encoding: "utf8",
+		}).trim();
+		dirs.push(path.join(path.dirname(common), "local", "game-data"));
+	} catch (err) {
+		// not a git checkout: only LOCAL_DIR
+	}
+	return dirs;
+}
+
+function newestFolder() {
+	for (const dir of gameDataDirs()) {
+		if (!fs.existsSync(dir)) continue;
+		const names = fs
+			.readdirSync(dir)
+			.filter((name) => fs.statSync(path.join(dir, name)).isDirectory())
+			.sort();
+		if (names.length > 0) return path.join(dir, names[names.length - 1]);
+	}
+	return null;
+}
+
+function npcDir(folder) {
+	const dir = [path.join(folder, "scripts", "npc"), path.join(folder, "npc"), folder].find((d) =>
+		fs.existsSync(path.join(d, "npc_units.txt")),
+	);
+	if (!dir) throw new Error("no npc_units.txt under " + folder + " (expected <folder>/scripts/npc)");
+	return dir;
+}
+
+function readKv(file) {
+	return parseKeyValues(fs.readFileSync(file, "utf8"));
+}
+
+function loadGame(folder) {
+	const npc = npcDir(folder);
+	const units = readKv(path.join(npc, "npc_units.txt")).DOTAUnits || {};
+	const abilities = {};
+	const addAbility = (name, value) => {
+		if (typeof value === "object") abilities[name] = Object.assign(abilities[name] || {}, value);
+	};
+	for (const [name, value] of Object.entries(readKv(path.join(npc, "npc_abilities.txt")).DOTAAbilities || {})) {
+		addAbility(name, value);
+	}
+	const heroes = {};
+	const heroDir = path.join(npc, "heroes");
+	for (const file of fs.readdirSync(heroDir).sort()) {
+		if (!/^npc_dota_hero_.*\.txt$/.test(file)) continue;
+		const root = readKv(path.join(heroDir, file));
+		for (const [name, value] of Object.entries(root.DOTAAbilities || {})) addAbility(name, value);
+		for (const [name, value] of Object.entries(root.DOTAHeroes || {})) {
+			if (typeof value !== "object" || name === "npc_dota_hero_base") continue;
+			for (const [abilityName, ability] of Object.entries(value.AbilityDefinitions || {})) {
+				addAbility(abilityName, ability);
+			}
+			heroes[name] = Object.assign(heroes[name] || {}, value);
+		}
+	}
+	let items = {};
+	const itemsFile = path.join(npc, "items.txt");
+	if (fs.existsSync(itemsFile)) items = readKv(itemsFile).DOTAAbilities || {};
+	return { units, abilities, heroes, items };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Values
+
+// "1.800000" -> 1.8, "800 900 1000" -> [800, 900, 1000], the same value on every level -> one number; anything
+// that is not a plain number list (e.g. "FIELD_FLOAT", "=", "") -> undefined.
+function numbers(raw) {
+	if (raw && typeof raw === "object") raw = raw.value;
+	if (typeof raw !== "string") return undefined;
+	const parts = raw.trim().split(/\s+/);
+	if (parts.length === 0 || parts[0] === "") return undefined;
+	const values = [];
+	for (const part of parts) {
+		if (!/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(part)) return undefined;
+		values.push(Number(part));
+	}
+	return values.every((v) => v === values[0]) ? values[0] : values;
+}
+
+function resolveUnit(units, name, seen = new Set()) {
+	const entry = units[name];
+	if (typeof entry !== "object") return null;
+	if (seen.has(name)) throw new Error("include_keys_from loop at " + name);
+	seen.add(name);
+	const base = entry.include_keys_from
+		? resolveUnit(units, entry.include_keys_from, seen)
+		: Object.assign({}, units.npc_dota_units_base || {});
+	return Object.assign(base || {}, entry);
+}
+
+function towerTable(units) {
+	const out = {};
+	for (const tier of MANIFEST.tower.tiers) {
+		const names = [];
+		for (const team of ["goodguys", "badguys"]) {
+			if (tier === 4) names.push(`npc_dota_${team}_tower4`);
+			else for (const lane of ["top", "mid", "bot"]) names.push(`npc_dota_${team}_tower${tier}_${lane}`);
+		}
+		let first = null;
+		for (const name of names) {
+			const unit = resolveUnit(units, name);
+			if (!unit) throw new Error("npc_units.txt has no " + name);
+			const values = {};
+			for (const key of MANIFEST.tower.keys) {
+				const value = numbers(unit[key]);
+				if (value === undefined) throw new Error(`${name} has no number for ${key}`);
+				values[key] = value;
+			}
+			if (first === null) first = { name, values };
+			else if (JSON.stringify(values) !== JSON.stringify(first.values)) {
+				throw new Error(`tier ${tier} towers differ: ${first.name} and ${name}; keep them per lane in the manifest`);
+			}
+		}
+		out[tier] = first.values;
+	}
+	return out;
+}
+
+function abilityValues(ability, valueKey) {
+	const values = {};
+	const top = numbers(ability[MANIFEST.ability.castRangeKey]);
+	if (top !== undefined) values[MANIFEST.ability.castRangeKey] = top;
+	for (const [key, raw] of Object.entries(ability.AbilityValues || {})) {
+		if (key !== MANIFEST.ability.castRangeKey && !valueKey.test(key)) continue;
+		const value = numbers(raw);
+		if (value !== undefined) values[key] = value;
+	}
+	return values;
+}
+
+function abilityNames(game) {
+	const names = new Set(MANIFEST.ability.extra);
+	for (const hero of Object.values(game.heroes)) {
+		for (const [key, value] of Object.entries(hero)) {
+			if (/^Ability\d+$/.test(key) && typeof value === "string" && value !== "") names.add(value);
+		}
+		for (const [name, value] of Object.entries(hero.AbilityDefinitions || {})) {
+			if (typeof value === "object") names.add(name);
+		}
+	}
+	return [...names].filter((name) => !MANIFEST.ability.skip.test(name)).sort();
+}
+
+function abilityTable(game, stats) {
+	const out = {};
+	for (const name of abilityNames(game)) {
+		const ability = game.abilities[name];
+		if (!ability) {
+			stats.unresolved.push(name);
+			continue;
+		}
+		const values = abilityValues(ability, MANIFEST.ability.valueKey);
+		if (Object.keys(values).length > 0) out[name] = values;
+		else stats.empty++;
+	}
+	return out;
+}
+
+function itemTable(game) {
+	const out = {};
+	for (const [name, keys] of Object.entries(MANIFEST.item)) {
+		const item = game.items[name];
+		if (!item) throw new Error("items.txt has no " + name);
+		const values = abilityValues(item, new RegExp("^(?:" + keys.join("|") + ")$"));
+		out[name] = values;
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lua output (one field per line, sorted, so StyLua leaves it as it is and the diff is per value)
+
+const LUA_KEYWORDS = new Set(
+	"and break do else elseif end false for function goto if in local nil not or repeat return then true until while".split(
+		" ",
+	),
+);
+
+function luaKey(key) {
+	if (typeof key === "number") return `[${key}]`;
+	return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !LUA_KEYWORDS.has(key) ? key : `["${key}"]`;
+}
+
+function luaValue(value) {
+	return Array.isArray(value) ? `{ ${value.join(", ")} }` : String(value);
+}
+
+function luaTable(table, indent, keyOrder) {
+	const lines = [];
+	for (const key of keyOrder || Object.keys(table).sort()) {
+		const value = table[key];
+		const pad = "\t".repeat(indent);
+		if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0) {
+			lines.push(`${pad}${luaKey(key)} = {},`);
+		} else if (value && typeof value === "object" && !Array.isArray(value)) {
+			lines.push(`${pad}${luaKey(key)} = {`);
+			lines.push(...luaTable(value, indent + 1));
+			lines.push(`${pad}},`);
+		} else {
+			lines.push(`${pad}${luaKey(key)} = ${luaValue(value)},`);
+		}
+	}
+	return lines;
+}
+
+// "GameValues.<name> = { ... }" lines, or "= {}" for an empty table (StyLua's form).
+function luaAssign(name, table, keyOrder) {
+	const body = luaTable(table, 1, keyOrder);
+	return body.length === 0 ? [`GameValues.${name} = {}`] : [`GameValues.${name} = {`, ...body, "}"];
+}
+
+function render(folder, data, stats) {
+	const source = path.basename(path.resolve(folder));
+	const towers = {};
+	for (const tier of MANIFEST.tower.tiers) towers[tier] = data.tower[tier];
+	const lines = [
+		`-- Generated by tools/game-values.js from the game files extracted to local/game-data/${source} (#535).`,
+		"-- Do not edit by hand: after a patch extract the new files (tools/vpk-extract.js), run",
+		"-- `node tools/game-values.js`, and read the git diff of this file as the list of changed values.",
+		"-- New tables of game values go into the tool's MANIFEST, not into literals in bots/.",
+		"--",
+		"-- Tower[tier]: scripts/npc/npc_units.txt, npc_dota_goodguys_tower<tier>_<lane> (both teams, every lane alike).",
+		"-- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues",
+		"-- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and",
+		`-- npc_abilities.txt; a list is per ability level, one number is the same on every level. ${stats.count} abilities.`,
+		"local GameValues = {}",
+		"",
+		`GameValues.source = "${source}"`,
+		"",
+		...luaAssign("Tower", towers, MANIFEST.tower.tiers),
+		"",
+		...luaAssign("Ability", data.ability),
+		"",
+		...luaAssign("Item", data.item),
+		"",
+		"local function atLevel(value, level)",
+		'\tif type(value) ~= "table" then',
+		"\t\treturn value",
+		"\tend",
+		"\tif level == nil or level > #value then",
+		"\t\treturn value[#value]",
+		"\tend",
+		"\treturn value[math.max(1, math.floor(level))]",
+		"end",
+		"",
+		"-- An ability's value by game key at an ability level (nil: the highest level), or nil when the game files have",
+		"-- none. Base values only: talents, Shard, Scepter and items (e.g. Aether Lens) are not in it.",
+		"function GameValues.Get(abilityName, key, level)",
+		"\tlocal ability = GameValues.Ability[abilityName]",
+		"\tif ability == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\treturn atLevel(ability[key], level)",
+		"end",
+		"",
+		"-- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose",
+		'-- reach is an AbilityValues key such as "range"); 0 for a no-target or self skill that lists 0.',
+		"function GameValues.CastRange(abilityName, level)",
+		'\treturn GameValues.Get(abilityName, "AbilityCastRange", level)',
+		"end",
+		"",
+		"-- A tower's damage per second against an unarmoured target: average damage times attacks per second, where",
+		"-- attacks per second = BaseAttackSpeed / 100 / AttackRate (the usual attack speed rule, applied to the tower's",
+		"-- own BaseAttackSpeed; unverified for towers). nil for an unknown tier.",
+		"function GameValues.TowerDps(tier)",
+		"\tlocal tower = GameValues.Tower[tier]",
+		"\tif tower == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\tlocal damage = (tower.AttackDamageMin + tower.AttackDamageMax) / 2",
+		"\treturn damage * (tower.BaseAttackSpeed / 100) / tower.AttackRate",
+		"end",
+		"",
+		"return GameValues",
+		"",
+	];
+	return lines.join("\n");
+}
+
+function generate(folder) {
+	const game = loadGame(folder);
+	const stats = { unresolved: [], empty: 0, count: 0 };
+	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
+	stats.count = Object.keys(data.ability).length;
+	return { text: render(folder, data, stats), data, stats };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// --check: citing comments in bots/
+
+function luaFiles(dir) {
+	const out = [];
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) out.push(...luaFiles(full));
+		else if (/\.lua$/.test(entry.name) && full !== OUT) out.push(full);
+	}
+	return out;
+}
+
+// Comment blocks: consecutive lines with a -- comment, as { text, lines: [line number per character offset] }.
+function commentBlocks(source) {
+	const blocks = [];
+	let current = null;
+	source.split(/\r?\n/).forEach((line, index) => {
+		const at = line.indexOf("--");
+		if (at < 0) {
+			current = null;
+			return;
+		}
+		const text = line.slice(at + 2);
+		if (!current) {
+			current = { text: "", starts: [] };
+			blocks.push(current);
+		}
+		current.starts.push({ offset: current.text.length, line: index + 1 });
+		current.text += text + "\n";
+	});
+	return blocks;
+}
+
+function lineText(block, offset) {
+	let from = 0;
+	for (const start of block.starts) if (start.offset <= offset) from = start.offset;
+	const to = block.text.indexOf("\n", from);
+	return block.text.slice(from, to < 0 ? undefined : to);
+}
+
+function lineAt(block, offset) {
+	let line = block.starts[0].line;
+	for (const start of block.starts) if (start.offset <= offset) line = start.line;
+	return line;
+}
+
+const NUMBER_LIST = String.raw`(-?\d+(?:\.\d+)?(?:\s*/\s*-?\d+(?:\.\d+)?)*)`;
+
+function citedValues(text) {
+	return text.split("/").map((part) => Number(part.trim()));
+}
+
+function agrees(cited, actual) {
+	const levels = Array.isArray(actual) ? actual : [actual];
+	if (cited.length === 1) return levels.includes(cited[0]);
+	if (!Array.isArray(actual)) return cited.every((v) => v === actual);
+	return cited.length === levels.length && cited.every((v, i) => v === levels[i]);
+}
+
+// A cited value belongs to the closest name before it in the comment (at most OWNER_REACH characters back): an
+// ability of the table, or another name that is not a value key (an item_ / npc_ name, a non-hero ability), which
+// then hides the ability named before it. "cast range N" in prose counts as AbilityCastRange. A tower value is checked only on a comment line that says "tower".
+const OWNER_REACH = 200;
+
+function alternation(words) {
+	return [...words].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).join("|");
+}
+
+function checkComments(data) {
+	const mismatches = [];
+	let checked = 0;
+	const allKeys = new Set();
+	for (const values of Object.values(data.ability)) for (const key of Object.keys(values)) allKeys.add(key);
+	const nameRe = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
+	const keyRe = new RegExp(String.raw`\b(${alternation([...allKeys, "cast range"])})\b\s*[=:]?\s*` + NUMBER_LIST, "g");
+	const towerRe = new RegExp(String.raw`\b(${alternation(MANIFEST.tower.keys)})\b\s*[=:]?\s*` + NUMBER_LIST, "g");
+	for (const file of luaFiles(path.join(ROOT, "bots"))) {
+		const rel = path.relative(ROOT, file).replace(/\\/g, "/");
+		for (const block of commentBlocks(fs.readFileSync(file, "utf8"))) {
+			const owners = [];
+			let m;
+			nameRe.lastIndex = 0;
+			while ((m = nameRe.exec(block.text))) {
+				if (data.ability[m[0]] || /^(?:item|npc)_/.test(m[0]) || !allKeys.has(m[0])) {
+					owners.push({ name: m[0], at: m.index });
+				}
+			}
+			keyRe.lastIndex = 0;
+			while ((m = keyRe.exec(block.text))) {
+				const at = m.index;
+				const owner = owners.filter((o) => o.at < at).pop();
+				if (!owner || at - owner.at > OWNER_REACH || !data.ability[owner.name]) continue;
+				const key = m[1] === "cast range" ? MANIFEST.ability.castRangeKey : m[1];
+				const actual = data.ability[owner.name][key];
+				if (actual === undefined) continue;
+				checked++;
+				if (!agrees(citedValues(m[2]), actual)) {
+					mismatches.push(`${rel}:${lineAt(block, at)} ${owner.name} ${key} ${m[2]} -> game ${luaValue(actual)}`);
+				}
+			}
+			towerRe.lastIndex = 0;
+			while ((m = towerRe.exec(block.text))) {
+				if (!/\btower/i.test(lineText(block, m.index))) continue;
+				checked++;
+				const cited = citedValues(m[2]);
+				const tiers = MANIFEST.tower.tiers.filter((tier) => agrees(cited, data.tower[tier][m[1]]));
+				if (tiers.length === 0) {
+					const game = MANIFEST.tower.tiers.map((tier) => `T${tier} ${data.tower[tier][m[1]]}`).join(", ");
+					mismatches.push(`${rel}:${lineAt(block, m.index)} tower ${m[1]} ${m[2]} -> game ${game}`);
+				}
+			}
+		}
+	}
+	return { checked, mismatches };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+function main() {
+	const args = process.argv.slice(2);
+	const check = args.includes("--check");
+	const given = args.find((arg) => !arg.startsWith("--"));
+	const newest = newestFolder();
+	let folder = given || newest;
+	if (check && !given && fs.existsSync(OUT)) {
+		// Check against the folder the file was made from; a newer one is reported as stale.
+		const source = (fs.readFileSync(OUT, "utf8").match(/^GameValues\.source = "([^"]+)"/m) || [])[1];
+		if (source && newest && path.basename(newest) !== source) {
+			const sibling = path.join(path.dirname(newest), source);
+			if (fs.existsSync(sibling)) folder = sibling;
+		}
+	}
+	if (!folder) {
+		console.error("usage: node tools/game-values.js [--check] [<game-data folder>]");
+		console.error("no local/game-data/* found: extract the game files first (node tools/vpk-extract.js)");
+		process.exit(2);
+	}
+	const { text, data, stats } = generate(folder);
+	const unresolved = stats.unresolved.length
+		? ` (${stats.unresolved.length} listed but not defined: ${stats.unresolved.join(", ")})`
+		: "";
+	if (!check) {
+		fs.writeFileSync(OUT, text);
+		console.log(
+			`${path.relative(ROOT, OUT)}: ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB from ${folder}, ` +
+				`4 tower tiers, ${stats.count} abilities, ${stats.empty} without a cast range or radius${unresolved}`,
+		);
+		return;
+	}
+	let failed = false;
+	const committed = fs.existsSync(OUT) ? fs.readFileSync(OUT, "utf8") : "";
+	const squash = (s) => s.replace(/\s+/g, "");
+	if (squash(committed) !== squash(text)) {
+		failed = true;
+		console.log(`stale: ${path.relative(ROOT, OUT)} differs from ${folder}; run node tools/game-values.js ${folder}`);
+	} else {
+		console.log(`up to date: ${path.relative(ROOT, OUT)} matches ${folder}`);
+	}
+	if (newest && path.basename(newest) > path.basename(path.resolve(folder))) {
+		failed = true;
+		console.log(`stale: a newer game-data folder exists: ${newest}`);
+	}
+	const { checked, mismatches } = checkComments(data);
+	console.log(`comments: ${checked} cited values checked, ${mismatches.length} differ from the game files`);
+	for (const line of mismatches) console.log("  mismatch: " + line);
+	if (mismatches.length) failed = true;
+	process.exit(failed ? 1 : 0);
+}
+
+if (require.main === module) {
+	try {
+		main();
+	} catch (err) {
+		console.error("game-values: " + err.message);
+		process.exit(2);
+	}
+}
+
+module.exports = { MANIFEST, generate, numbers };
