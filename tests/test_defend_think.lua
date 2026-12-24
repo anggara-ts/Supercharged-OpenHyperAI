@@ -604,6 +604,55 @@ T.test("fountain TP out: held while a base rim needs the bot", function()
 	T.eq((R.FountainTpHold({ landDist = 9500, rims = { { lane = 3, heroes = 2 } } })), nil, "two heroes: go")
 end)
 
+T.test("defend think: at the T3 wait a hero in reach is hit when even, not with more at the rim (game 245)", function()
+	local g = setup()
+	local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local groupHeroes = Rules.RIM_GROUP_HEROES
+	Rules.RIM_GROUP_HEROES = 99
+	-- Out along the mid lane from the T3: the wait spot 650 behind it, the rim 250 behind it.
+	local function out(d)
+		return Vector(MID_T3.x + d / math.sqrt(2), MID_T3.y + d / math.sqrt(2), 0)
+	end
+	local dire = Stub.teams[TEAM_DIRE]
+	g.bot._defendGroupUpUntil = Stub.time + 100
+	g.bot._defendGroupUpPoint = out(-650)
+	g.bot._defendGroupUpSpot = "t3"
+	g.bot._loc = out(-650)
+	for i = 2, 5 do
+		Stub.teams[TEAM_RADIANT][i]._loc = Vector(3000, 3000, 0)
+	end
+	dire[1]._loc = out(-250)
+	g.bot.GetNearbyHeroes = function(_, _, enemies)
+		return enemies and { dire[1] } or {}
+	end
+	local order = think(g)
+	T.eq(order[1], "attack", "one against one: hits him")
+	T.eq(order[3], dire[1])
+	-- Three more at the rim's front, 1000+ from the bot and the spot.
+	for i = 2, 4 do
+		dire[i]._loc = out(800 + 20 * i)
+	end
+	order = think(g)
+	T.ok(order[1] ~= "attack", "four at the rim: no hit, got " .. tostring(order[1]))
+	local lines = table.concat(Stub.printed, " | ")
+	T.ok(string.find(lines, "group-up-no-hit why=outnumbered heroes=4 allies=1", 1, true) ~= nil, "logs the count")
+	Rules.RIM_GROUP_HEROES = groupHeroes
+end)
+
+T.test("defend: FountainTpHold reads the team's rims (game 245)", function()
+	local g = setup()
+	local far = Vector(1533, 1149, 0)
+	T.eq(g.Defend.FountainTpHold(g.bot, far), false, "nothing at our rims: go")
+	for i = 1, 3 do
+		Stub.teams[TEAM_DIRE][i]._loc = Vector(MID_T3.x + 300 + 20 * i, MID_T3.y + 300, 0)
+	end
+	Stub.time = Stub.time + 2
+	T.eq(g.Defend.FountainTpHold(g.bot, far), true, "three heroes at the mid rim: held")
+	T.eq(g.Defend.FountainTpHold(g.bot, Vector(-4500, -4000, 0)), false, "a landing in the base")
+	local lines = table.concat(Stub.printed, " | ")
+	T.ok(string.find(lines, "fountain-tp skip why=", 1, true) ~= nil, "logs the skip")
+end)
+
 -- #294 item 44 (night 12-23 fix), game 242 t=1768-1770: one hero at the mid rim, five coming up the lane
 -- (`hg-wave-skip why=heroes-behind heroes=5 allies=5`); Bloodseeker's hg-fight hit a hero 822 away and he died.
 T.test("hg-fight leash: no chase past 500 from the rim unless we are 2 more than the heroes coming", function()
