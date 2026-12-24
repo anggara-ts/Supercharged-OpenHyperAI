@@ -6711,7 +6711,9 @@ end
 -- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
 -- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
--- or T4) a bot out of reach no longer stands: Push.NoCreepLeaveHighGround.
+-- or T4) a bot out of reach no longer stands: Push.NoCreepLeaveHighGround. Elsewhere the hold runs only near the
+-- tower (Push.NoCreepHoldTooFar, game 244 fix): farther, act=far dist= reach= past= farBy= and the push's walk runs; a
+-- standing hold prints farBy= (dist - reach - TowerHoldRules.NEAR, 0 or less).
 function Push.TowerNoCreepHoldThink(bot, lane, tower)
 	if not Push.IsBuildingStanding(tower) or not tower:IsTower() or Fu.IsMeepoClone(bot) then
 		return false
@@ -6845,6 +6847,35 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 	-- Out or hold by the band shared with the hold after a step-out (Push.TowerHoldBand, game 242 fix: one line at the
 	-- reach + 150 flickered out/hold every think).
 	local towerDist = GetUnitToUnitDistance(bot, tower)
+	-- Only near the tower (game 244 fix): farther, the push's own walk to the tower runs. The high-ground leave picks its
+	-- own spot (Push.NoCreepLeaveHighGround), so it has no such limit.
+	local leaveHighGround = PushRules.IsHighGroundTowerName(towerName) and goWhy ~= "step-out-window"
+	local farBy = nil
+	if not leaveHighGround then
+		local tooFar
+		tooFar, farBy = Push.NoCreepHoldTooFar(bot, tower, reach, towerDist)
+		if tooFar then
+			if now >= (bot._noCreepHoldLogAt or -999) or bot._noCreepHoldLogAct ~= "far" then
+				bot._noCreepHoldLogAt = now + 3
+				bot._noCreepHoldLogAct = "far"
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d act=far dist=%d reach=%d past=%d farBy=%d",
+						now,
+						ShortHeroName(bot),
+						(string.gsub(towerName, "npc_dota_", "")),
+						tower:GetHealth(),
+						math.floor(towerDist),
+						math.floor(reach),
+						math.floor(towerDist - reach),
+						math.floor(farBy)
+					)
+				)
+			end
+			return false
+		end
+	end
 	local bandAct, turn, changedAge = Push.TowerHoldBand(bot, tower, reach, towerDist)
 	if bandAct == "out" then
 		act = "out"
@@ -6855,13 +6886,14 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		else
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, outTo))
 		end
-	elseif PushRules.IsHighGroundTowerName(towerName) and goWhy ~= "step-out-window" then
+	elseif leaveHighGround then
 		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). Another
 		-- lane's T3 with our creeps at it (its T2 down), else down the nearest ramp (Push.NoCreepLeaveHighGround).
 		-- Not after a step-out the window would take the tower for: that bot stands out of reach as before.
 		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	else
 		bot:Action_MoveToLocation(bot:GetLocation())
+		extra = string.format(" farBy=%d", math.floor(farBy or 0))
 	end
 	-- A change of act prints at once (the leave and the switch start), else once per 3s.
 	if now >= (bot._noCreepHoldLogAt or -999) or act ~= bot._noCreepHoldLogAct then
@@ -7238,6 +7270,15 @@ function Push.TowerHoldBand(bot, tower, reach, dist)
 	end
 	band.lastAt = now
 	return act, turn, changedAge
+end
+-- Too far from the tower for the no-creep hold (TowerHoldRules.TooFar, game 244 fix). held: this bot's out / hold band
+-- ran at this tower within TowerHoldRules.HOLD_FRESH (Push.TowerHoldBand). Returns tooFar, farBy.
+function Push.NoCreepHoldTooFar(bot, tower, reach, dist)
+	local band = bot._towerHoldBand
+	local held = band ~= nil
+		and band.tower == tower
+		and DotaTime() - (band.lastAt or -math.huge) <= Push.TowerHoldRules.HOLD_FRESH
+	return Push.TowerHoldRules.TooFar({ dist = dist, reach = reach, held = held })
 end
 -- The tower this bot is held out of on this lane (TowerHoldRules.HeldWhy: its own step-out, the team's, or a tower hold
 -- that ran in the last second), with why; nil once our wave is at that tower. Once per think per bot.

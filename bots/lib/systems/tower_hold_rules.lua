@@ -78,4 +78,21 @@ function TowerHoldRules.WaveAtTower(frontToTower)
 	return (frontToTower or math.huge) <= TowerHoldRules.WAVE_AT_TOWER
 end
 
+-- How near the tower the no-creep hold runs (PR #327, game 244 t=1508-1520: Bloodseeker, Techies and Io stood 6382-6971
+-- from the Dire mid T2 of reach 868 at push desire 0.99 for 12 s, `tower-no-creep-hold act=hold past=5514-6103`, and all
+-- three printed [SHy-STUCK] at t=1516: the hold had no distance limit, so it stood a bot wherever the push found it).
+-- The hold runs within the reach + NEAR; farther, the push's own walk to the tower runs (act=far). A bot walking in
+-- starts the hold only within the reach + NEAR - NEAR_IN, so a bot standing at the line does not flip between the two.
+-- Choices, not game data.
+TowerHoldRules.NEAR = 1500
+TowerHoldRules.NEAR_IN = 100
+-- s: dist (bot to tower), reach (the tower's reach for this bot), held (this bot's hold ran at this tower within
+-- HOLD_FRESH). Returns tooFar, and farBy (dist - (reach + NEAR): above 0 is past the hold's range).
+function TowerHoldRules.TooFar(s)
+	local edge = (s.reach or 0) + TowerHoldRules.NEAR
+	local limit = s.held and edge or edge - TowerHoldRules.NEAR_IN
+	local dist = s.dist or math.huge
+	return dist > limit, dist - edge
+end
+
 return TowerHoldRules

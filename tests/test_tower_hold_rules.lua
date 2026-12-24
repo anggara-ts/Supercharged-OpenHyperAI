@@ -113,3 +113,24 @@ T.test("Push.TowerHoldBand on the stub: the act holds 1.5 s, and a fresh hold sk
 	T.near(changedAge, 1.6, 0.01, "the hold lasted 1.6 s")
 	T.ok(Push.StepOutCreepSkip(bot, LANE_MID, near), "a tower hold this second: no creep by the tower")
 end)
+
+-- Game 244 t=1508: Bloodseeker 6777 from the Dire mid T2 (reach 868) stood still in the no-creep hold.
+T.test("no-creep hold only near the tower (game 244 t=1508)", function()
+	local R = rules()
+	local tooFar, farBy = R.TooFar({ dist = 6777, reach = 868 })
+	T.ok(tooFar, "6777 from a tower of reach 868: too far to hold")
+	T.eq(farBy, 6777 - 868 - 1500, "farBy is the distance past the reach + 1500")
+	T.ok(not R.TooFar({ dist = 2200, reach = 868 }), "walking in: holds within the reach + 1400")
+	T.ok(R.TooFar({ dist = 2300, reach = 868 }), "walking in: 2300 is past the reach + 1400")
+	T.ok(not R.TooFar({ dist = 2300, reach = 868, held = true }), "held: stays held up to the reach + 1500")
+	T.ok(R.TooFar({ dist = 2400, reach = 868, held = true }), "held: past the reach + 1500, the push walks")
+end)
+
+T.test("Push.NoCreepHoldTooFar on the stub: a fresh hold at this tower keeps the wider line", function()
+	local Push, bot, tower = pushSetup()
+	T.ok(Push.NoCreepHoldTooFar(bot, tower, 748, 2200), "no hold yet: 2200 is past the reach + 1400")
+	Push.TowerHoldBand(bot, tower, 748, 2100)
+	T.ok(not Push.NoCreepHoldTooFar(bot, tower, 748, 2200), "a hold this second: up to the reach + 1500")
+	T.stub.time = T.stub.time + 2
+	T.ok(Push.NoCreepHoldTooFar(bot, tower, 748, 2200), "the hold is 2 s old: the walking-in line again")
+end)
