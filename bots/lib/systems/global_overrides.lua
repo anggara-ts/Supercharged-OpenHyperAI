@@ -7,6 +7,9 @@ local OHA_MUTED = {
 	"^%[SHy%-BUY%] t=%S+ %S+ hold%-for%-buyback",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
+	-- #532: the stand-still moves and ends (313 [SHy-HOLDSTILL] lines in game 243; every PR item passed by game 243).
+	"^%[SHy%-HOLDSTILL%].-act=move",
+	"^%[SHy%-HOLDSTILL%].-end stood=",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
