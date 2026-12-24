@@ -61,7 +61,7 @@ T.test("area open rules: solo heroes are not in the table", function()
 	T.eq(R.Spell("npc_dota_hero_earthshaker").generic, true, "Earthshaker slams on landing")
 end)
 
-T.test("area open rules: Blink ranges from items.txt", function()
+T.test("area open rules: Blink ranges from items.txt (GameValues.BlinkRange)", function()
 	local R = load()
 	T.eq(R.BlinkRange("item_blink"), 1200, "item_blink blink_range")
 	T.eq(R.BlinkRange("item_overwhelming_blink"), 1200, "item_overwhelming_blink blink_range")

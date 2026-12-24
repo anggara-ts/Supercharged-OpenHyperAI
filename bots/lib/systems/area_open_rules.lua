@@ -58,13 +58,13 @@ function AreaOpenRules.Radius(entry, level)
 	return radius
 end
 
--- A Blink item's range (items.txt blink_range through GameValues.Item), or nil for any other item.
+-- A Blink item's range (items.txt blink_range through GameValues.BlinkRange), or nil for any other item.
 function AreaOpenRules.BlinkRange(itemName)
-	local item = GameValues.Item[itemName]
-	if item == nil or type(item.blink_range) ~= "number" then
+	local range = (GameValues.BlinkRange or {})[itemName]
+	if type(range) ~= "number" then
 		return nil
 	end
-	return item.blink_range
+	return range
 end
 
 -- Seconds an ally needs to reach a point dist away at speed; with its own Blink of blinkRange ready the Blink is taken

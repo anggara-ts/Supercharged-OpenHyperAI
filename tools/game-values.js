@@ -44,26 +44,26 @@ const MANIFEST = {
 			"StatusHealth",
 		],
 	},
+	// items.txt: blink_range of the four Blinks, written as the flat table BlinkRange[item] (one number per item; #228:
+	// how far an ally can follow an area opener by its own Blink, bots/lib/systems/area_open_rules.lua).
+	blink: {
+		key: "blink_range",
+		items: ["item_arcane_blink", "item_blink", "item_overwhelming_blink", "item_swift_blink"],
+	},
 	// Abilities: every hero's AbilityN slots and AbilityDefinitions (heroes/npc_dota_hero_*.txt, npc_abilities.txt),
 	// talents (special_bonus_*) left out, plus the extra non-hero abilities below. Per ability: AbilityCastRange
-	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey, plus the keys of extraKeys.
+	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey.
 	ability: {
 		castRangeKey: "AbilityCastRange",
 		valueKey: /^(?:[a-z0-9_]+_)?(?:radius|range|aoe|width|distance)$/i,
+		// AbilityValues keys valueKey misses, per ability (name -> keys), added by abilityTable: Epicenter's radius is
+		// epicenter_radius_base (it grows per pulse; bots/lib/systems/area_open_rules.lua, #228).
+		extraKeys: { sandking_epicenter: ["epicenter_radius_base"] },
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
-		// Keys valueKey misses, per ability (name -> keys). Epicenter's radius starts at epicenter_radius_base
-		// (bots/lib/systems/area_open_rules.lua, #228).
-		extraKeys: { sandking_epicenter: ["epicenter_radius_base"] },
 	},
-	// items.txt: item values only where the code needs them (name -> keys). The Blinks' blink_range: how far an ally
-	// can follow an area opener by Blink (bots/lib/systems/area_open_rules.lua, #228).
-	item: {
-		item_blink: ["blink_range"],
-		item_overwhelming_blink: ["blink_range"],
-		item_swift_blink: ["blink_range"],
-		item_arcane_blink: ["blink_range"],
-	},
+	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
+	item: {},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -195,12 +195,12 @@ function towerTable(units) {
 	return out;
 }
 
-function abilityValues(ability, valueKey, extraKeys = []) {
+function abilityValues(ability, valueKey) {
 	const values = {};
 	const top = numbers(ability[MANIFEST.ability.castRangeKey]);
 	if (top !== undefined) values[MANIFEST.ability.castRangeKey] = top;
 	for (const [key, raw] of Object.entries(ability.AbilityValues || {})) {
-		if (key !== MANIFEST.ability.castRangeKey && !valueKey.test(key) && !extraKeys.includes(key)) continue;
+		if (key !== MANIFEST.ability.castRangeKey && !valueKey.test(key)) continue;
 		const value = numbers(raw);
 		if (value !== undefined) values[key] = value;
 	}
@@ -228,9 +228,26 @@ function abilityTable(game, stats) {
 			stats.unresolved.push(name);
 			continue;
 		}
-		const values = abilityValues(ability, MANIFEST.ability.valueKey, MANIFEST.ability.extraKeys[name]);
+		const values = abilityValues(ability, MANIFEST.ability.valueKey);
+		for (const key of MANIFEST.ability.extraKeys[name] || []) {
+			const value = numbers((ability.AbilityValues || {})[key]);
+			if (value !== undefined) values[key] = value;
+		}
 		if (Object.keys(values).length > 0) out[name] = values;
 		else stats.empty++;
+	}
+	return out;
+}
+
+// BlinkRange[item] of a game-data folder: items.txt read on its own by render(), so generate() needs no change for it.
+function blinkTable(folder) {
+	const file = path.join(npcDir(folder), "items.txt");
+	const items = fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {};
+	const out = {};
+	for (const name of MANIFEST.blink.items) {
+		const value = items[name] ? numbers((items[name].AbilityValues || {})[MANIFEST.blink.key]) : undefined;
+		if (typeof value !== "number") throw new Error(`items.txt has no number for ${name} ${MANIFEST.blink.key}`);
+		out[name] = value;
 	}
 	return out;
 }
@@ -302,10 +319,12 @@ function render(folder, data, stats) {
 		"-- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues",
 		"-- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and",
 		`-- npc_abilities.txt; a list is per ability level, one number is the same on every level. ${stats.count} abilities.`,
-		"-- Item[name]: AbilityCastRange and the AbilityValues keys the tool's MANIFEST.item lists, from scripts/npc/items.txt.",
 		"local GameValues = {}",
 		"",
 		`GameValues.source = "${source}"`,
+		"",
+		"-- BlinkRange[item]: blink_range of the Blinks from scripts/npc/items.txt (a cast past it lands short).",
+		...luaAssign("BlinkRange", blinkTable(folder)),
 		"",
 		...luaAssign("Tower", towers, MANIFEST.tower.tiers),
 		"",
