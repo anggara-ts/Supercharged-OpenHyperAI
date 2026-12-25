@@ -201,6 +201,55 @@ T.test("relocate: return keep or break", function()
 	T.eq(decide({ allyAlive = false }), "none")
 end)
 
+T.test("relocate: an ally Io brought into a fight finishes its chase when it can without him", function()
+	local R = load()
+	local function decide(over)
+		local o = {
+			allyAlive = true,
+			tetherUp = true,
+			allyHp = 0.9,
+			alliesAtOrigin = 0,
+			enemiesAtOrigin = 0,
+			offense = true,
+			chasing = true,
+			alliesThere = 0,
+			enemiesThere = 1,
+		}
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		local decision, why = R.ReturnDecision(o)
+		return decision .. " " .. why
+	end
+	T.eq(decide(), "break chase", "one against one")
+	T.eq(decide({ alliesThere = 2, enemiesThere = 2 }), "break chase", "three against two: it stays to finish")
+	T.eq(decide({ enemiesThere = 2 }), "keep healed", "alone against two once Io is gone")
+	T.eq(decide({ alliesThere = 1, enemiesThere = 3 }), "keep healed", "two against three")
+	T.eq(decide({ allyHp = 0.3 }), "keep hurt", "too low to fight on")
+	T.eq(decide({ allyHp = 0.5 }), "break chase", "half HP is enough for an even fight")
+	T.eq(decide({ chasing = false }), "keep healed", "the fight is over")
+	T.eq(decide({ enemiesThere = 0 }), "keep healed", "nobody left to chase")
+	T.eq(decide({ tetherUp = false }), "none no-tether")
+end)
+
+T.test("relocate: a hurt ally goes back with Io after a trip into a fight, and stays home after a save", function()
+	local R = load()
+	local function decide(offense, enemiesAtOrigin)
+		local decision, why = R.ReturnDecision({
+			allyAlive = true,
+			tetherUp = true,
+			allyHp = 0.64,
+			alliesAtOrigin = 0,
+			enemiesAtOrigin = enemiesAtOrigin or 0,
+			offense = offense,
+		})
+		return decision .. " " .. why
+	end
+	T.eq(decide(true), "keep hurt", "game 243 t=4849: Primal Beast was left alone in their half")
+	T.eq(decide(false), "break hp", "at our fountain it stays and heals")
+	T.eq(decide(true, 3), "break outnumbered", "three enemies wait where they would land")
+end)
+
 T.test("relocate: the ally holds at the fountain until the return", function()
 	local R = load()
 	local rec = { teleportAt = 10, returnAt = 22, released = false }

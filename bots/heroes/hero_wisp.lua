@@ -898,6 +898,16 @@ local function heroesNear(listType, loc, radius, skipA, skipB)
 	end
 	return count
 end
+-- Whether an ally is after an enemy hero now, the allied heroes near it (not Io, not itself) and the real enemy heroes
+-- near it (RelocateRules.ChaseStays).
+local function chaseRead(ally)
+	local location = ally:GetLocation()
+	local enemies = #Fu.GetEnemiesNearLoc(location, 1200)
+	local target = ally:GetAttackTarget()
+	local hitsHero = IsValidHero(target) and target:GetTeam() ~= bot:GetTeam()
+	local chasing = enemies > 0 and (hitsHero or Fu.IsGoingOnSomeone(ally))
+	return chasing, heroesNear(UnitType.AlliedHeroes, location, 1200, bot, ally), enemies
+end
 -- Seconds to Io's return: the return modifier when the API shows it, else the timer from the cast.
 local function returnLeft(state, now)
 	local ok, left = pcall(function()
@@ -1176,16 +1186,25 @@ local function relocateTick()
 			local seen = enemiesSeenNear(state.origin, 1500, now - state.teleportAt + 2)
 			local enemiesAtOrigin = math.max(visible, seen)
 			local alliesAtOrigin = heroesNear(UnitType.AlliedHeroes, state.origin, 1500, bot, state.ally)
+			local offense = state.kind == "join" or state.kind == "rescue"
+			local chasing, alliesThere, enemiesThere = false, 0, 0
+			if offense and allyAlive then
+				chasing, alliesThere, enemiesThere = chaseRead(state.ally)
+			end
 			local decision, why = RelocateRules.ReturnDecision({
 				allyAlive = allyAlive,
 				tetherUp = isTethered(),
 				allyHp = allyAlive and Fu.GetHP(state.ally) or 0,
 				alliesAtOrigin = alliesAtOrigin,
 				enemiesAtOrigin = enemiesAtOrigin,
+				offense = offense,
+				chasing = chasing,
+				alliesThere = alliesThere,
+				enemiesThere = enemiesThere,
 			})
 			print(
 				string.format(
-					"[SHy-WISP] t=%.0f wisp relocate-return %s why=%s ally=%s hp=%.2f left=%.1f src=%s ours=%d enemies=%d visible=%d seen=%d",
+					"[SHy-WISP] t=%.0f wisp relocate-return %s why=%s ally=%s hp=%.2f left=%.1f src=%s ours=%d enemies=%d visible=%d seen=%d kind=%s chase=%s there=%dv%d",
 					now,
 					decision,
 					why,
@@ -1196,7 +1215,11 @@ local function relocateTick()
 					alliesAtOrigin + 2,
 					enemiesAtOrigin,
 					visible,
-					seen
+					seen,
+					tostring(state.kind),
+					tostring(chasing),
+					alliesThere + 1,
+					enemiesThere
 				)
 			)
 			if decision == "break" then
