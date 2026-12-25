@@ -52,7 +52,6 @@ function getDefendState(bot)
 			defendLoc = GetLaneFrontLocation(ourTeam, Lane.Mid, 0),
 			weAreStronger = false,
 			nInRangeAlly = {},
-			nInRangeEnemy = {},
 			distanceToLane = { [Lane.Top] = 0, [Lane.Mid] = 0, [Lane.Bot] = 0 },
 		}
 	end
@@ -829,6 +828,174 @@ local function IsBigCreep(unit)
 	local name = unit:GetUnitName() or ""
 	return stringIncludes(name, "siege") or stringIncludes(name, "upgraded_mega")
 end
+-- #400: base defence in a kill window (DefendLaneRules.BaseAssignSkip / WindowBaseFloor). The window: enemy heroes
+-- dead now (IsHeroAlive), read once per game time for the team.
+local basePushWindow = {
+	at = -999,
+	dead = 0,
+	open = false,
+	pushModes = {
+		[BotMode.PushTowerTop] = true,
+		[BotMode.PushTowerMid] = true,
+		[BotMode.PushTowerBot] = true,
+	},
+}
+function basePushWindow.Read()
+	local now = DotaTime()
+	if basePushWindow.at ~= now then
+		local dead = 0
+		for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+			if not IsHeroAlive(pid) then
+				dead = dead + 1
+			end
+		end
+		basePushWindow.at, basePushWindow.dead = now, dead
+		basePushWindow.open = DefendLaneRules.PushWindowOpen(dead)
+	end
+	return basePushWindow
+end
+-- A bot left out of the base assignment (DefendLaneRules.BaseAssignSkip: roshan (mode, commit, or a Roshan step-out
+-- stamp), fight, far; its latch is kept on the bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip
+-- why=far|roshan|fight eta= waveEta= rim= wave= dead= heroes= (enemy heroes within BASE_SKIP_FIGHT_RADIUS of the bot).
+function basePushWindow.Skip(member, rimList)
+	local window = basePushWindow.Read()
+	local mode = member:GetActiveMode()
+	local pushing = basePushWindow.pushModes[mode] == true
+	local rims = {}
+	for _, rim in ipairs(rimList) do
+		rims[#rims + 1] = {
+			lane = rim.lane,
+			why = rim.why,
+			waveEta = rim.waveEta,
+			dist = GetUnitToLocationDistance(member, rim.loc),
+			tpWalk = rim.tpWalk,
+			wave = rim.enemyNear,
+		}
+	end
+	local now = DotaTime()
+	local ourAncient, theirAncient = GetAncient(ourTeam), GetAncient(GetOpposingTeam())
+	local tp = Fu.Utils.GetItemFromFullInventory(member, "item_tpscroll")
+	local heroesNear = #Fu.GetLastSeenEnemiesNearLoc(member:GetLocation(), DefendLaneRules.BASE_SKIP_FIGHT_RADIUS)
+	local skip, why, rimLane, eta, threat, latch = DefendLaneRules.BaseAssignSkip({
+		window = window.open,
+		pushing = pushing,
+		speed = member:GetCurrentMovementSpeed(),
+		tpReady = Fu.CanCastAbility(tp),
+		-- A hurt hitter stepping out of the take and back (#416 _roshRotateUntil, #87 _roshStepOutUntil) is still in it for
+		-- 5 s after its stamp; the fields are read directly, no require of either PR.
+		roshan = mode == BotMode.Roshan
+			or (member._roshCommitUntil ~= nil and now < member._roshCommitUntil)
+			or (member._roshRotateUntil or -1) + 5 > now
+			or (member._roshStepOutUntil or -1) + 5 > now,
+		retreating = mode == BotMode.Retreat,
+		enemyHalf = ourAncient ~= nil
+			and theirAncient ~= nil
+			and GetUnitToUnitDistance(member, theirAncient) < GetUnitToUnitDistance(member, ourAncient),
+		heroesNear = heroesNear,
+		rims = rims,
+		latch = member._baseSkipLatch,
+		now = now,
+	})
+	member._baseSkipLatch = latch
+	local key = skip and (tostring(why) .. "|" .. tostring(rimLane)) or nil
+	if key ~= nil and key ~= member._basePushSkip then
+		local wave = 0
+		for _, rim in ipairs(rims) do
+			if rim.lane == rimLane then
+				wave = rim.wave or 0
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s base-assign-skip why=%s eta=%.0f waveEta=%.0f rim=%s wave=%d dead=%d heroes=%d",
+				now,
+				(string.gsub(member:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(why),
+				eta or -1,
+				threat or -1,
+				tostring(laneNames[rimLane] or rimLane),
+				wave,
+				window.dead,
+				heroesNear
+			)
+		)
+	end
+	member._basePushSkip = key
+	return skip
+end
+-- An assigned bot's rim floor in a kill window (DefendLaneRules.WindowBaseFloor): above the advantage push. Line on
+-- change, per bot: [SHy-PUSH] advantage-push-skip why=base-assigned rim= wave= floor= dead=.
+-- #87's small-threat keep (game 138, 74:02): one enemy hero on our high ground in a long dead3 window is answered by
+-- one sent hero (Push.SmallThreatSent); every other bot keeps the window's push, so it gets no rim floor and no kill-push
+-- hold here. push.lua is read lazily (it is loaded by then; a load-time require could loop) and only when it has the
+-- functions, so a build without #87 behaves as before. Line on change, per bot:
+-- [SHy-PUSH] advantage-push-free why=small-threat rim=
+function basePushWindow.SmallThreatFree(bot)
+	if basePushWindow.push == nil then
+		local ok, push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+		basePushWindow.push = (ok and type(push) == "table") and push or false
+	end
+	local push = basePushWindow.push
+	if not push or push.SmallThreatKept == nil or push.SmallThreatSent == nil then
+		return false
+	end
+	return push.SmallThreatKept(bot:GetTeam()) and not push.SmallThreatSent(bot)
+end
+function basePushWindow.Floor(bot, rimLane, rim, floor)
+	if basePushWindow.SmallThreatFree(bot) then
+		if bot._basePushFree ~= rimLane then
+			bot._basePushFree = rimLane
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s advantage-push-free why=small-threat rim=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(laneNames[rimLane] or rimLane)
+				)
+			)
+		end
+		bot._basePushFloor = nil
+		return floor
+	end
+	bot._basePushFree = nil
+	-- The hold the push's kill floor reads, in or out of a window (Push.KillPushRimHeld, #400).
+	bot._baseRimHoldAt, bot._baseRimHoldLane, bot._baseRimHoldWave = DotaTime(), rimLane, rim.enemyNear or 0
+	local window = basePushWindow.Read()
+	if not window.open then
+		bot._basePushFloor = nil
+		return floor
+	end
+	local tp = Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll")
+	local eta = DefendLaneRules.DefenderEta(
+		GetUnitToLocationDistance(bot, rim.loc),
+		bot:GetCurrentMovementSpeed(),
+		Fu.CanCastAbility(tp),
+		rim.tpWalk
+	)
+	local threat = rim.why == "early" and (rim.waveEta or 0) or 0
+	local raised, up = DefendLaneRules.WindowBaseFloor(floor, true, eta, threat)
+	local key = up and tostring(rimLane) or nil
+	if key ~= nil and key ~= bot._basePushFloor then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s advantage-push-skip why=base-assigned rim=%s wave=%d floor=%.2f was=%.2f eta=%.0f dead=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(laneNames[rimLane] or rimLane),
+				rim.enemyNear or 0,
+				raised,
+				floor,
+				eta,
+				window.dead
+			)
+		)
+	end
+	bot._basePushFloor = key
+	return raised
+end
 -- Enemy creeps this close to their lane front are its wave (map-scale choice: one lane wave's spread).
 local WAVE_FRONT_RADIUS = 1200
 local baseAssign = { at = -999, active = false, assign = {}, rims = {}, logKey = {} }
@@ -961,6 +1128,7 @@ local function BaseAssignment()
 			and not member:IsIllusion()
 			and IsPlayerBot(member:GetPlayerID())
 			and Fu.GetHP(member) >= 0.3
+			and not basePushWindow.Skip(member, rimList)
 		then
 			local dist = {}
 			for _, rim in ipairs(rimList) do
@@ -1663,7 +1831,6 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	end
 	defendState.distanceToLane[lane] = GetUnitToLocationDistance(bot, defendState.defendLoc)
 	defendState.nInRangeAlly = Fu.GetNearbyHeroes(bot, 1600, false, BotMode.None)
-	defendState.nInRangeEnemy = Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 1600)
 	defendState.weAreStronger = Fu.WeAreStronger(bot, 2500)
 	local position = Fu.GetPosition(bot)
 	local isAssignedLane = bot:GetAssignedLane() == lane
@@ -2105,7 +2272,7 @@ function Defend.GetDefendDesire(bot, lane)
 	-- helper returns early.
 	Defend.GetBaseSiege()
 	-- A human's defend order (#222, bots/lib/systems/human_orders.lua: `!def top`, a ping on our building or on an
-	-- enemy wave coming to it): before the group cap and the skirmish cut below.
+	-- enemy wave coming to it): before the group cap below.
 	local orderDesire = HumanOrders.DefendDesire(bot, lane)
 	if orderDesire ~= nil then
 		bot._defendWhy = "order"
@@ -2128,41 +2295,10 @@ function Defend.GetDefendDesire(bot, lane)
 		end
 		desire = math.min(desire, 0.55)
 	end
+	-- A "skirmish cut" stood here until 2026-12-25 (#13): desire x 0.35 with an enemy hero within 1200 and no base
+	-- threat. It never applied: it walked the player ids of Fu.GetLastSeenEnemiesNearLoc as heroes, so
+	-- Fu.IsValidHero was false for each of them. The idea is parked in #568.
 	local gameState = getGameState()
-	-- Treat any HG presence as base defense so nearby skirmishes do not zero desire.
-	local isBaseThreat = gameState.enemiesAtAncient >= 1 or gameState.enemiesOnHG >= 1 or desire >= 0.45
-	if not isBaseThreat then
-		local botLocation = bot:GetLocation()
-		local attackRange = bot:GetAttackRange()
-		local searchRadius = math.max(1600, attackRange)
-		for _, enemyHero in ipairs(Fu.GetLastSeenEnemiesNearLoc(botLocation, searchRadius)) do
-			do
-				local continued
-				repeat
-					if not Fu.IsValidHero(enemyHero) then
-						continued = true
-						break
-					end
-					local distance = GetUnitToUnitDistance(bot, enemyHero)
-					if
-						distance <= 1200
-						or distance <= attackRange
-						or distance <= 1600 and distance <= enemyHero:GetAttackRange()
-					then
-						if desire > 0 then
-							why = why .. "+skirmish"
-						end
-						desire = desire * 0.35
-						break
-					end
-					continued = true
-				until true
-				if not continued then
-					break
-				end
-			end
-		end
-	end
 	-- Don't call a defence the team is already holding. Game 038, 17:50: "They're pushing bot!" while four of
 	-- ours were at the bottom T2 winning 4v1.
 	local defenceHeld = false
@@ -2226,7 +2362,7 @@ function Defend.OnEnd() end
 -- go for a moment; mid (8 creeps) then read 0.85 against bottom's 0.37, the engine switched him to mid, and he TP'd
 -- to the far end of the map. A defender keeps the lane whose defend mode it is in (and for 10s after it leaves that
 -- mode) unless another lane is clearly worse (DefendLaneRules.KeepLane); that lane is capped just below the held one.
--- Compares the final desires (after the group cap and the skirmish cut), so it wraps Defend.GetDefendDesire.
+-- Compares the final desires (after the group cap), so it wraps Defend.GetDefendDesire.
 local function HoldDefendLane(bot, lane, desire, reason)
 	local now = DotaTime()
 	local activeLane = defendModeLane[bot:GetActiveMode()]
@@ -2377,6 +2513,36 @@ local function BaseAssignDesire(bot, lane, desire, why)
 			if floor > desire then
 				result, reason = floor, "base-assign"
 			end
+		end
+	end
+	-- The kill window's rim floor (basePushWindow.Floor, #400), applied after the rim block above rather than inside it
+	-- (the block is #294's; one edit place each keeps the two PRs from conflicting). Once per read: on the floor the
+	-- block gave, or, when the block left the desire alone (its floor did not beat it), on the plain rim floor under the
+	-- block's own conditions, so the window can still lift the bot above that desire. A rim with no threat (why nil) gets
+	-- no window floor of its own (#294: an idle rim gives no floor).
+	local ranBlock = rimLane ~= nil
+		and reason ~= "base-not-needed"
+		and reason ~= "base-assigned-other"
+		and reason ~= "lone-hold"
+	local windowRim = ranBlock and assignment.rims[rimLane] or nil
+	local blockRaised = reason == "base-assign" and result ~= desire
+	local blockSkipped = result == desire and reason == why
+	if
+		windowRim ~= nil
+		and windowRim.alive
+		and windowRim.why ~= "heroes"
+		and not BASE_ASSIGN_NO_RAISE[why or ""]
+		and (
+			blockRaised
+			or blockSkipped
+				and windowRim.why ~= nil
+				and (windowRim.why ~= "early" or EarlyStart(bot, rimLane, windowRim))
+		)
+	then
+		local plainFloor = blockRaised and result or (windowRim.enemyNear >= 6 or windowRim.siege) and 0.85 or 0.7
+		local windowFloor = basePushWindow.Floor(bot, rimLane, windowRim, plainFloor)
+		if windowFloor > result then
+			result, reason = windowFloor, "base-assign"
 		end
 	end
 	bot._defendWhy = reason
@@ -2586,6 +2752,14 @@ local function YieldStep(bot, now, targetLoc)
 end
 
 local function DefendStep(bot, lane, step, why, order, target, info)
+	do
+		local creep = Defend.WaveHitInstead(bot, step, why, order)
+		if creep ~= nil then
+			step, why, order, target = "wave-hit", step .. "/" .. tostring(why), "attack", creep
+		end
+		-- An enemy Roshan's Banner: hit it first, never a creep it protects (#400, Defend.BannerStep).
+		step, why, order, target = Defend.BannerStep(bot, step, why, order, target)
+	end
 	local now = DotaTime()
 	local targetLoc = order == "attack" and target:GetLocation() or target
 	local yieldOrder, yieldTarget = YieldStep(bot, now, targetLoc)
@@ -2644,6 +2818,384 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 	else
 		bot:Action_AttackMove(target)
 	end
+end
+-- A move step that hits an enemy lane creep in reach instead (#400, maintainer 2026-12-07: "when pushing or defending,
+-- always hit enemy creeps"). Only the walks WaveClearRules.DefendHitReach lists (lane-defend, forecast-hold: a creep
+-- within attack range + 300), with no enemy hero seen within WaveClearRules.HERO_RADIUS of the bot in the last 5 s
+-- (fog included), no hero hit on it in the last HERO_HIT_SECS and the creep out of enemy tower range. The lowest-HP
+-- creep, or the current target while its swing may be on the way (WaveClearRules.PickCreep). DefendStep then logs
+-- step=wave-hit why=<step>/<why>.
+local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
+local BannerGuard = require(GetScriptDirectory() .. "/lib/systems/banner_guard")
+function Defend.WaveHitInstead(bot, step, why, order)
+	local reach = WaveClearRules.DefendHitReach(step, why, order)
+	if reach == nil or bot:WasRecentlyDamagedByAnyHero(WaveClearRules.HERO_HIT_SECS) then
+		return nil
+	end
+	if #Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), WaveClearRules.HERO_RADIUS) > 0 then
+		return nil
+	end
+	local range = bot:GetAttackRange() + reach
+	local enemyTowers = bot:GetNearbyTowers(1600, true) or {}
+	local current = bot:GetAttackTarget()
+	local cands, list = {}, {}
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(range + 100, 1600), true) or {}) do
+		local underTower = false
+		for _, tower in ipairs(enemyTowers) do
+			-- 700 attack range + ~150 of hull and margin, as the push Think's "700 + 150" (unverified for every tier).
+			if Fu.IsValidBuilding(tower) and GetUnitToUnitDistance(creep, tower) <= 850 then
+				underTower = true
+			end
+		end
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and not underTower
+			and not BannerGuard.Protected(creep, bannerLocs)
+		then
+			list[#list + 1] = creep
+			cands[#cands + 1] = {
+				hp = creep:GetHealth(),
+				inRange = GetUnitToUnitDistance(bot, creep) <= range,
+				current = creep == current,
+			}
+		end
+	end
+	local index = WaveClearRules.PickCreep(cands, function(i)
+		local creep = list[i]
+		return Fu.WillKillTarget(
+			creep,
+			bot:GetAttackDamage() - 1,
+			DAMAGE_TYPE_PHYSICAL,
+			Fu.GetAttackProDelayTime(bot, creep)
+		)
+	end)
+	return index ~= nil and list[index] or nil
+end
+-- An enemy Roshan's Banner on a defend step (#400, maintainer, live game on 63eb5ea ~46:00: "do bots prioritize roshan
+-- banner after heroes? they seems to try to clear creep wave under banner protection"; the game data is in
+-- wave_clear_rules.lua). On the steps WaveClearRules.BannerStep lists, a banner within reach with no enemy hero by it
+-- (or more of us than of them there) is hit first: step=banner-hit why=<step>/<why>. The reach
+-- (WaveClearRules.BannerReach) is attack range + BANNER_REACH; the banner's radius + attack range when the creeps the
+-- step works on stand in it (BannerGuard.WaveInBanners; game 138 t=4450, TA's hit ended why=far at 1183 and she went
+-- back to the immune creeps); BANNER_PULL_RADIUS when it is BANNER_PULL_HITS hero hits from dead (game 138 t=4452-4495:
+-- 3 hits left for 44 s, Keeper ~1500 away). An attack on a creep the banner makes damage immune goes to the nearest
+-- free creep within 1200 instead, or the bot holds where it stands. Logs: [SHy-DEFEND] banner-hit dist= hp= step=
+-- finish= range= reach= by=range|wave|pull (every 5 s per bot, at once on a finish or a new reach kind) and
+-- banner-skip-creep n= step= alt= (every 5 s per bot). A banner about to die (WaveClearRules.BannerFinish) is finished
+-- with enemy heroes by it unless the bot's base rim is urgent (enemy heroes there, or the Ancient losing HP; game 132
+-- t=4056). When the hits on a banner stop: [SHy-DEFEND] banner-hit-end why=far|heroes|step|dead hp= step= dist= range=
+-- reach= by=, at most every 2 s per bot. Returns the step, why, order and target to use.
+function Defend.BannerStep(bot, step, why, order, target)
+	local banners, locs = BannerGuard.EnemyBanners(bot)
+	local now = DotaTime()
+	local name = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
+	local endWhy, endReach, endBy = nil, nil, nil
+	if #banners > 0 and WaveClearRules.BannerStep(step, order) then
+		local assignment = BaseAssignment()
+		local rimLane = assignment.active and assignment.assign[bot:GetPlayerID()] or nil
+		local rim = rimLane ~= nil and assignment.rims[rimLane] or nil
+		local urgent = rim ~= nil and (rim.why == "heroes" or rim.why == "ancient-hit")
+		-- The creeps this step works on under a banner: that banner is hit from its radius + attack range, and a banner
+		-- BANNER_PULL_HITS from dead from BANNER_PULL_RADIUS (#400, live game 138 t=4450-4495,
+		-- WaveClearRules.BannerReach). Not on hg-wait (a lone bot's back-off from a big wave keeps the short reach: the
+		-- long walk would take it into that wave).
+		local shortReach = step == "hg-wait"
+		local inWave = not shortReach and BannerGuard.WaveInBanners(bot, locs, order, target) or nil
+		local banner, dist, finish, missWhy, reach, reachBy =
+			BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave, shortReach)
+		if banner ~= nil then
+			-- Every 5 s, at once when it turns into a finish (the finish line may come only once before it dies) and
+			-- when the reach changes kind (at most once a second).
+			if
+				now >= (bot._bannerHitLogAt or -999)
+				or (finish and not bot._bannerHitFinishLogged)
+				or (reachBy ~= bot._bannerHitBy and now - (bot._bannerHitLogAt or -999) >= -4)
+			then
+				bot._bannerHitLogAt = now + 5
+				bot._bannerHitFinishLogged = finish
+				bot._bannerHitBy = reachBy
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s banner-hit dist=%d hp=%d step=%s finish=%s range=%d reach=%d by=%s",
+						now,
+						name,
+						math.floor(dist),
+						banner:GetHealth(),
+						step,
+						tostring(finish),
+						math.floor(bot:GetAttackRange()),
+						math.floor(reach or 0),
+						tostring(reachBy)
+					)
+				)
+			end
+			bot._bannerHitUnit, bot._bannerHitAt = banner, now
+			return "banner-hit", step .. "/" .. tostring(why), "attack", banner
+		end
+		endWhy, endReach, endBy = missWhy, reach, reachBy
+	end
+	local last = bot._bannerHitUnit
+	if last ~= nil then
+		bot._bannerHitUnit, bot._bannerHitFinishLogged = nil, nil
+		if now - (bot._bannerHitAt or -999) <= 3 and now >= (bot._bannerEndLogAt or -999) then
+			bot._bannerEndLogAt = now + 2
+			local alive = Fu.IsValid(last) and last:IsAlive()
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s banner-hit-end why=%s hp=%d step=%s dist=%d range=%d reach=%d by=%s",
+					now,
+					name,
+					alive and (endWhy or "step") or "dead",
+					alive and last:GetHealth() or 0,
+					step,
+					alive and math.floor(GetUnitToUnitDistance(bot, last)) or -1,
+					math.floor(bot:GetAttackRange()),
+					endReach ~= nil and math.floor(endReach) or -1,
+					tostring(endBy or "-")
+				)
+			)
+		end
+	end
+	if #banners == 0 then
+		return step, why, order, target
+	end
+	if order == "attack" and BannerGuard.Protected(target, locs) then
+		local free, protected = BannerGuard.FreeCreep(bot, locs, 1200)
+		if now >= (bot._bannerSkipLogAt or -999) then
+			bot._bannerSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s banner-skip-creep n=%d step=%s alt=%s",
+					now,
+					name,
+					math.max(1, protected),
+					step,
+					free ~= nil and "creep" or "hold"
+				)
+			)
+		end
+		if free ~= nil then
+			return step, tostring(why) .. "/banner-skip", "attack", free
+		end
+		return step, tostring(why) .. "/banner-skip", "move", bot:GetLocation()
+	end
+	return step, why, order, target
+end
+-- The enemy hero on a lane we defend, for DefendLaneRules.LaneHero (#400): every enemy hero's last-seen spot against the
+-- lane between our T3 spot and their T1 (their Ancient once the T1 is down), their lane front and waveLoc. Returns the
+-- hero's name, where it stands and its distance to waveLoc, or nil.
+function Defend.LaneHeroNear(lane, waveLoc)
+	local enemyTeam = GetOpposingTeam()
+	local tier1Ids = { [Lane.Top] = Tower.Top1, [Lane.Mid] = Tower.Mid1, [Lane.Bot] = Tower.Bot1 }
+	local fromSpot = Tier3Spot(ourTeam, lane) or getHighGroundWaitPoint(ourTeam, lane)
+	local enemyT1 = tier1Ids[lane] ~= nil and GetTower(enemyTeam, tier1Ids[lane]) or nil
+	local enemyAncient = GetAncient(enemyTeam)
+	local toSpot = isAliveBuilding(enemyT1) and enemyT1:GetLocation()
+		or (enemyAncient ~= nil and enemyAncient:GetLocation() or nil)
+	local fromAlong = fromSpot ~= nil and GetAmountAlongLane(lane, fromSpot) or nil
+	local toAlong = toSpot ~= nil and GetAmountAlongLane(lane, toSpot) or nil
+	local front = GetLaneFrontLocation(enemyTeam, lane, 0)
+	local heroes, ids = {}, {}
+	for _, playerId in ipairs(GetTeamPlayers(enemyTeam)) do
+		if IsHeroAlive(playerId) then
+			local seenInfo = GetHeroLastSeenInfo(playerId)
+			local seen = seenInfo ~= nil and seenInfo[1] or nil
+			if seen ~= nil and seen.location ~= nil then
+				local along = GetAmountAlongLane(lane, seen.location)
+				heroes[#heroes + 1] = {
+					seenAgo = seen.time_since_seen,
+					laneDist = along ~= nil and along.distance or nil,
+					amount = along ~= nil and along.amount or nil,
+					frontDist = front ~= nil and getLocationToLocationDistance(front, seen.location) or nil,
+					waveDist = waveLoc ~= nil and getLocationToLocationDistance(waveLoc, seen.location) or nil,
+				}
+				ids[#heroes] = playerId
+			end
+		end
+	end
+	local index, where = DefendLaneRules.LaneHero(
+		heroes,
+		fromAlong ~= nil and fromAlong.amount or nil,
+		toAlong ~= nil and toAlong.amount or nil
+	)
+	if index == nil then
+		return nil
+	end
+	local name = string.gsub(GetSelectedHeroName(ids[index]) or "?", "npc_dota_hero_", "")
+	return name, where, heroes[index].waveDist
+end
+-- hg-meet (#400, DefendLaneRules.HighGroundMeet): the rim's step when its wave fights below the step-down. Walks out to
+-- the lane's nearest enemy creep between DefendLaneRules.MEET_FROM and MEET_REACH from the rim and hits it, or, when it
+-- is beyond the leash plus the bot's attack range, moves to the leash point toward it. Returns true when it gave the
+-- order. Log: hg-step step=hg-meet why=<why> waveTowerDist= heroesNear= hp= (the fields ride on why=, so the hg-step
+-- format stays as it is); a meet skipped for a hero or low HP prints [SHy-DEFEND] hg-meet-skip why= hero= where= dist=
+-- on change, at most every 5s.
+function Defend.HighGroundMeet(bot, lane, rim, info, why)
+	if info.wave > 0 or info.spotLane == "base" then
+		return false
+	end
+	local botRimDist = GetUnitToLocationDistance(bot, rim)
+	if botRimDist > DefendLaneRules.MEET_LEASH + DefendLaneRules.MEET_BOT_SLACK then
+		return false
+	end
+	local meetCreep, meetDist = nil, math.huge
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local creep = entry.unit
+		if
+			entry.lane == info.spotLane
+			and Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and not BannerGuard.Protected(creep, bannerLocs)
+		then
+			local rimDist = GetUnitToLocationDistance(creep, rim)
+			if rimDist > DefendLaneRules.MEET_FROM and rimDist <= DefendLaneRules.MEET_REACH and rimDist < meetDist then
+				meetCreep, meetDist = creep, rimDist
+			end
+		end
+	end
+	if meetCreep == nil then
+		return false
+	end
+	local name, where, heroDist = Defend.LaneHeroNear(info.spotLane, meetCreep:GetLocation())
+	local hp = Fu.GetHP(bot)
+	local ok, skip = DefendLaneRules.HighGroundMeet({
+		waveRimDist = meetDist,
+		waveAtRim = info.wave > 0,
+		botRimDist = botRimDist,
+		hp = hp,
+		laneHero = name ~= nil,
+	})
+	local towerSpot = Tier3Spot(ourTeam, info.spotLane) or rim
+	local waveTowerDist = math.floor(GetUnitToLocationDistance(meetCreep, towerSpot))
+	local now = DotaTime()
+	if not ok then
+		local key = tostring(skip) .. "|" .. tostring(name)
+		if
+			skip ~= "no-wave"
+			and skip ~= "far"
+			and (key ~= bot._hgMeetSkipKey or now >= (bot._hgMeetSkipLogAt or -999))
+		then
+			bot._hgMeetSkipKey, bot._hgMeetSkipLogAt = key, now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s hg-meet-skip why=%s hero=%s where=%s dist=%d lane=%s waveTowerDist=%d hp=%.2f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(skip),
+					tostring(name or "-"),
+					tostring(where or "-"),
+					heroDist ~= nil and math.floor(heroDist) or -1,
+					tostring(laneNames[info.spotLane] or info.spotLane),
+					waveTowerDist,
+					hp
+				)
+			)
+		end
+		return false
+	end
+	bot._hgMeetSkipKey = nil
+	why = string.format(
+		"%s waveTowerDist=%d heroesNear=%d hp=%.2f",
+		tostring(why),
+		waveTowerDist,
+		#Fu.GetLastSeenEnemiesNearLoc(meetCreep:GetLocation(), DefendLaneRules.LANE_WAVE_RADIUS),
+		hp
+	)
+	if meetDist <= DefendLaneRules.MEET_LEASH + bot:GetAttackRange() then
+		DefendStep(bot, lane, "hg-meet", why, "attack", meetCreep, info)
+		return true
+	end
+	local creepLoc = meetCreep:GetLocation()
+	local dx, dy = creepLoc.x - rim.x, creepLoc.y - rim.y
+	local length = math.max(1, math.sqrt(dx * dx + dy * dy))
+	local spot =
+		Vector(rim.x + dx / length * DefendLaneRules.MEET_LEASH, rim.y + dy / length * DefendLaneRules.MEET_LEASH, 0)
+	DefendStep(bot, lane, "hg-meet", why, "move", spot, info)
+	return true
+end
+-- hg-wait why=lone-wave-hit (#400, DefendLaneRules.LoneWaveHit): a ranged bot that LoneWaveBackOff sent back hits the
+-- creep on our building nearest to it, from a spot out of reach of the creeps not hitting a building. The rim's wave:
+-- spotLane's enemy creeps within DefendLaneRules.MEET_FROM of the rim, and the base creeps when includeBase. laneId: the
+-- lane for the hero check. Returns the creep, or nil and why the bot keeps the back spot.
+function Defend.LoneWaveHitCreep(bot, laneId, spotLane, rim, includeBase)
+	local range = bot:GetAttackRange()
+	if range < DefendLaneRules.RANGED_MIN then
+		return nil, "melee"
+	end
+	local onBuilding, others = {}, {}
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local creep = entry.unit
+		local inWave = entry.lane == "base" and includeBase
+			or entry.lane == spotLane and GetUnitToLocationDistance(creep, rim) <= DefendLaneRules.MEET_FROM
+		if inWave and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local target = creep:GetAttackTarget()
+			-- Not Fu.IsValid: it rejects buildings.
+			if target ~= nil and not target:IsNull() and target:IsAlive() and target:IsBuilding() then
+				-- One a banner makes damage immune is no target (#400, Defend.BannerStep).
+				if not BannerGuard.Protected(creep, bannerLocs) then
+					onBuilding[#onBuilding + 1] = creep
+				end
+			else
+				others[#others + 1] = creep
+			end
+		end
+	end
+	if #onBuilding == 0 then
+		return nil, "no-creep"
+	end
+	local botLoc = bot:GetLocation()
+	local cands = {}
+	for i, creep in ipairs(onBuilding) do
+		local creepLoc = creep:GetLocation()
+		local botDist = GetUnitToUnitDistance(bot, creep)
+		local stand = botLoc
+		if botDist > range then
+			local scale = range / math.max(1, botDist)
+			stand =
+				Vector(creepLoc.x + (botLoc.x - creepLoc.x) * scale, creepLoc.y + (botLoc.y - creepLoc.y) * scale, 0)
+		end
+		local clearance = nil
+		for _, other in ipairs(others) do
+			local margin = GetUnitToLocationDistance(other, stand) - other:GetAttackRange()
+			if clearance == nil or margin < clearance then
+				clearance = margin
+			end
+		end
+		cands[i] = { hitsBuilding = true, botDist = botDist, clearance = clearance }
+	end
+	local name = Defend.LaneHeroNear(laneId, onBuilding[1]:GetLocation())
+	local index, why = DefendLaneRules.LoneWaveHit({ attackRange = range, laneHero = name ~= nil, cands = cands })
+	if index == nil then
+		return nil, why
+	end
+	return onBuilding[index]
+end
+-- [SHy-DEFEND] lone-wave-skip why=melee|lane-hero|no-creep|too-close wave=: why a lone defender kept its back spot (#400),
+-- on change, at most every 5s. no-creep with creeps on our building would mean GetAttackTarget() did not name it.
+function Defend.LoneWaveSkipLog(bot, why, wave)
+	local now = DotaTime()
+	if why == bot._loneWaveSkipWhy and now < (bot._loneWaveSkipLogAt or -999) then
+		return
+	end
+	bot._loneWaveSkipWhy, bot._loneWaveSkipLogAt = why, now + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s lone-wave-skip why=%s wave=%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(why),
+			wave or 0
+		)
+	)
 end
 local function CreepScore(creep)
 	local score = creep:GetAttackDamage() * creep:GetAttackSpeed() * (1 - Fu.GetHP(creep))
@@ -3154,6 +3706,41 @@ function Defend.DefendThink(bot, lane)
 		local isSupport = Fu.GetPosition(bot) >= 4
 		if DefendLaneRules.LoneWaveBackOff(info.wave, helpers, isSupport, Fu.GetHP(bot)) then
 			info.allies = helpers
+			-- A ranged bot still hits the creeps on our building when no enemy hero is on the lane (#400).
+			local hitCreep, hitSkip = Defend.LoneWaveHitCreep(
+				bot,
+				spotLane ~= "base" and spotLane or lane,
+				spotLane,
+				rim,
+				rimLane == nil or spotLane == "base"
+			)
+			-- A creep that turned off the building or a spot near the margin: keep hitting the same creep for
+			-- DefendLaneRules.LONE_HIT_HOLD after the switch (no attack / walk-back flip every think).
+			local held = bot._loneHitCreep
+			if
+				hitCreep == nil
+				and (hitSkip == "too-close" or hitSkip == "no-creep")
+				and bot._loneWaveWhy == "lone-wave-hit"
+				and now - (bot._loneWaveWhyAt or -999) < DefendLaneRules.LONE_HIT_HOLD
+				and Fu.IsValid(held)
+				and Fu.CanBeAttacked(held)
+			then
+				hitCreep = held
+			end
+			local hitWhy = hitCreep ~= nil and "lone-wave-hit" or "lone-wave"
+			if hitWhy ~= bot._loneWaveWhy then
+				-- A switch prints at once, at most every LONE_HIT_HOLD seconds.
+				info.forceLog = info.forceLog or now >= (bot._loneWaveLogAt or -999)
+				bot._loneWaveLogAt = now + DefendLaneRules.LONE_HIT_HOLD
+				bot._loneWaveWhy, bot._loneWaveWhyAt = hitWhy, now
+			end
+			bot._loneHitCreep = hitCreep
+			if hitCreep ~= nil then
+				local hitLog =
+					string.format("%s creepDist=%d", hitWhy, math.floor(GetUnitToUnitDistance(bot, hitCreep)))
+				return DefendStep(bot, lane, "hg-wait", hitLog, "attack", hitCreep, info)
+			end
+			Defend.LoneWaveSkipLog(bot, hitSkip, info.wave)
 			if GetUnitToLocationDistance(bot, backSpot) > 400 then
 				return DefendStep(bot, lane, "hg-wait", "lone-wave", "move", backSpot, info)
 			end
@@ -3184,6 +3771,10 @@ function Defend.DefendThink(bot, lane)
 		end
 		return DefendStep(bot, lane, step, why, "attack-move", vectorAdd(ancientLoc, offset), info)
 	end
+	-- The wave fights below the step-down with no enemy hero on the lane: walk out and hit it (#400).
+	if step == "hg-spot" and Defend.HighGroundMeet(bot, lane, rim, info, why) then
+		return
+	end
 	if info.wave > 0 then
 		why = why .. "+wave-unsafe"
 	end
@@ -3192,4 +3783,5 @@ function Defend.DefendThink(bot, lane)
 	end
 	return DefendStep(bot, lane, "hg-spot", why, "attack-move", vectorAdd(rim, offset), info)
 end
+Defend.BasePushWindow = basePushWindow
 return Defend
