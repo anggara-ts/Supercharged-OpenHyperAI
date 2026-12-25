@@ -282,8 +282,9 @@ end
 
 -- A step-out that repeats an area (game 244: 31 repeats of one centre within 10 s, for the next game's review).
 -- s: last { x, y, at, untilAt, modifier } (the last step-out with a known centre, nil: none), now, modifier, centre
--- (nil: not known), dist (the bot to the centre), radius, body, match. Returns again (seconds since that step-out) and
--- edge (dist - radius - body: below 0 is inside the edge), or nil when it is not a repeat.
+-- (nil: not known; the last area's own when no listed zone holds the bot), dist (the bot to the centre), radius, body,
+-- match. Returns again (seconds since that step-out) and edge (dist - radius - body: below 0 is inside the edge), or
+-- nil when it is not a repeat.
 function Rules.Repeat(s)
 	local last = s.last
 	if last == nil or s.centre == nil or last.modifier ~= s.modifier or s.now >= (last.untilAt or -math.huge) then
@@ -293,6 +294,23 @@ function Rules.Repeat(s)
 		return nil, nil
 	end
 	return s.now - last.at, (s.dist or 0) - (s.radius or 0) - (s.body or 0)
+end
+
+-- Out of the area already (PR #327, game 246: 7 of 63 step-outs began 1-7 past the edge of the Shrapnel the same bot
+-- had stepped out of 1-9 s before, e.g. Windranger t=68 at -6088,4535, 3 past the one at -6148,4958). The slow stays
+-- for the linger, and only a finished step pauses its read: after a step cut short (evasive maneuvers, a cast) or a
+-- later turn-back, just past the edge with no listed zone on the bot, it read as a new area and walked it 520-600 on.
+-- s: edge (the bot to the kept area's centre - radius - body, as Rules.Repeat's; nil: not known), linger (the area's;
+-- 0: the modifier means inside), lingered (this slow was put down to the area once already and the bot has not been
+-- inside since: it outlasted the linger, so it is something else's), near (nil: EDGE_NEAR, a choice).
+-- Inside the edge by distance the step goes on as before, because one zone read can miss an area (game 244 t=-26:
+-- Earthshaker 134 inside a Shrapnel that was listed for him at t=-29 and again at t=-24).
+Rules.EDGE_NEAR = 60
+function Rules.LeftArea(s)
+	if s.edge == nil or s.lingered or (s.linger or 0) <= 0 then
+		return false
+	end
+	return s.edge >= 0 and s.edge <= (s.near or Rules.EDGE_NEAR)
 end
 
 return Rules

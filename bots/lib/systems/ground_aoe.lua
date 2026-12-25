@@ -16,7 +16,8 @@
 -- After the step, while the area lasts and its centre is known (a listed zone, or Crystal Maiden for Freezing Field),
 -- the bot is turned back at its edge when a mode walks it in (X.KeepOutThink, Rules.KeepOut; game 235 t=807-809: the
 -- push's gather spot inside a Shrapnel walked Bloodseeker back in). No mode is held for it. A step with no known
--- centre (src=caster or src=back) has no keep-out.
+-- centre (src=caster or src=back) has no keep-out. Just past the edge of a listed area it left, with no listed zone on
+-- it, a bot that is still slowed does not step out again (reason=edge, Rules.LeftArea; game 246).
 --
 -- Game 244 and the maintainer (2026-12-24: "it might be reasonable to get back into sharpnel, eg when the path is safer
 -- or bots are chasing back enemy core that almost died. except when you can really tell the cases"; "escaping second
@@ -34,7 +35,9 @@
 -- Log (once per step, so once per area): [SHy-AOE] t= <hero> step-out why=<modifier> mode= from=x,y to=x,y
 --   src=zone|caster-centre|caster|back radius= dist= centre=x,y|- body= again=<s since the last step-out of this
 --   area>|-1 edge=<dist to the centre - radius - body>|- target=<the mode's enemy hero>|- (src=zone: GetAvoidanceZones
---   listed the area); [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= at=step|keep-out (once per 5s per bot);
+--   listed the area; centre=-: again= and edge= are the last area's with a known centre, while its duration runs);
+--   [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= at=step|keep-out (once per 5s per bot; reason=edge has its
+--   own pace, the area's linger + 0.5s, and ends with again= edge=, so a review can count the step-outs it replaced);
 --   [SHy-AOE] t= <hero> keep-out why=<modifier> mode= dist= radius= left= turns= src= body= (once per 3s per bot);
 --   [SHy-AOE] t= <hero> keep-out-release why=<modifier> mode= held= turns= dist= radius= body= (once per area).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -251,30 +254,54 @@ local function holdStillOn(bot, now)
 	return hold ~= nil and hold.untilAt ~= nil and now < hold.untilAt
 end
 
--- at: "step" (a step-out not started) or "keep-out" (a turn-back not ordered).
-local function logSkip(bot, now, modifier, reason, at)
-	if now < (bot._aoeSkipLogAt or -999) then
-		return
-	end
-	bot._aoeSkipLogAt = now + SKIP_LOG_GAP
+-- at: "step" (a step-out not started) or "keep-out" (a turn-back not ordered). extra: more fields, or nil.
+local function printSkip(bot, now, modifier, reason, at, extra)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AOE] t=%.0f %s skip why=%s reason=%s mode=%s at=%s",
+			"[SHy-AOE] t=%.0f %s skip why=%s reason=%s mode=%s at=%s%s",
 			now,
 			heroName(bot),
 			tostring(modifier),
 			tostring(reason),
 			modeName(bot:GetActiveMode()),
-			tostring(at)
+			tostring(at),
+			extra or ""
 		)
 	)
 end
 
--- Not read again for ZONE_CHECK_GAP (an area given up on, or no way out): the step's reads are not made every think.
-local function recheckLater(bot, now, modifier)
+local function logSkip(bot, now, modifier, reason, at)
+	if now < (bot._aoeSkipLogAt or -999) then
+		return
+	end
+	bot._aoeSkipLogAt = now + SKIP_LOG_GAP
+	printSkip(bot, now, modifier, reason, at)
+end
+
+-- Not read again for wait seconds (nil: ZONE_CHECK_GAP, an area given up on or no way out): the step's reads are not
+-- made every think.
+local function recheckLater(bot, now, modifier, wait)
 	bot._aoeAfter = bot._aoeAfter or {}
-	bot._aoeAfter[modifier] = now + ZONE_CHECK_GAP
+	bot._aoeAfter[modifier] = now + (wait or ZONE_CHECK_GAP)
+end
+
+-- again= and edge= for a bot no listed zone holds: seconds since its last step-out with a known centre, and how far
+-- past that area's edge it stands; nil when there was none, or its duration has run.
+local function lastEdge(bot, now, modifier, botLoc)
+	local last = bot._aoeLast
+	if last == nil then
+		return nil, nil
+	end
+	return Rules.Repeat({
+		last = last,
+		now = now,
+		modifier = modifier,
+		centre = last,
+		dist = math.sqrt((botLoc.x - last.x) ^ 2 + (botLoc.y - last.y) ^ 2),
+		radius = last.radius,
+		body = last.body,
+	})
 end
 
 -- The centre of a kept area now (a centred area's caster moves with it).
@@ -341,6 +368,24 @@ local function startStep(bot, now, modifier, area)
 		logSkip(bot, now, modifier, "accepted", "step")
 		return
 	end
+	local again, edge = nil, nil
+	if centre == nil then
+		again, edge = lastEdge(bot, now, modifier, botLoc)
+		-- Just past the edge of the listed area the keep-out guards, only its slow left on the bot: no new step
+		-- (Rules.LeftArea). The slow is not read again for the linger + 0.5s, as after a finished step (endStep).
+		if
+			kept ~= nil
+			and kept.zone
+			and kept.modifier == modifier
+			and Rules.LeftArea({ edge = edge, linger = area.linger, lingered = kept.lingered })
+		then
+			kept.lingered = true
+			recheckLater(bot, now, modifier, area.linger + 0.5)
+			local extra = string.format(" again=%.1f edge=%d", again, math.floor(edge))
+			printSkip(bot, now, modifier, "edge", "step", extra)
+			return
+		end
+	end
 	local casterPoint = nil
 	if centre == nil and caster ~= nil then
 		local casterLoc = caster:GetLocation()
@@ -372,8 +417,7 @@ local function startStep(bot, now, modifier, area)
 		return
 	end
 	-- A repeat of an area (the same centre within its duration): again= and edge= (game 244: 30 of 31 repeats began
-	-- 0-24 outside the drawn radius, at the body's edge).
-	local again, edge = nil, nil
+	-- 0-24 outside the drawn radius, at the body's edge). With no centre they are the last area's (lastEdge, above).
 	if centre ~= nil then
 		local centreDist = math.sqrt((botLoc.x - centre.x) ^ 2 + (botLoc.y - centre.y) ^ 2)
 		again, edge = Rules.Repeat({
@@ -386,8 +430,15 @@ local function startStep(bot, now, modifier, area)
 			body = body,
 			match = ZONE_MATCH,
 		})
-		bot._aoeLast =
-			{ modifier = modifier, x = centre.x, y = centre.y, at = now, untilAt = now + (area.duration or 0) }
+		bot._aoeLast = {
+			modifier = modifier,
+			x = centre.x,
+			y = centre.y,
+			radius = radius,
+			body = body,
+			at = now,
+			untilAt = now + (area.duration or 0),
+		}
 	end
 	local target = heroTarget(bot)
 	local dx, dy = x - botLoc.x, y - botLoc.y
@@ -512,6 +563,9 @@ function X.KeepOutThink(bot, now)
 	local lastDist = area.lastDist
 	area.lastDist = dist
 	local body = area.body or Rules.Body(bot:GetBoundingRadius())
+	if dist <= area.radius + body then
+		area.lingered = nil -- inside again: the next slow at its edge is this area's once more (Rules.LeftArea)
+	end
 	if not Rules.KeepOut({ dist = dist, lastDist = lastDist, radius = area.radius, body = body }) then
 		return false
 	end
