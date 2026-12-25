@@ -84,7 +84,9 @@ end
 -- (#511's stand is on), ruptured (walking under Rupture costs HP: hold_still decides, never this rule), retreating
 -- (the retreat already walks it away), magicImmune (the three areas do magical damage and slow; under debuff immunity
 -- unverified, so not stepped out), sieging (it hits an enemy building in its attack range: Shrapnel on the high ground
--- is Sniper's siege defence, and walking out every few seconds would end the siege, so the push's own rules decide).
+-- is Sniper's siege defence, and walking out every few seconds would end the siege, so the push's own rules decide),
+-- chaseKept (it was chasing less than a second ago, Rules.ChaseKept: asked last, so this reason means only the memory
+-- kept it).
 -- Asked on every think of a running step too: a step ends when one turns true. Returns ok, why (the first reason).
 function Rules.MayStep(s)
 	if s.casting then
@@ -114,7 +116,21 @@ function Rules.MayStep(s)
 	if s.sieging then
 		return false, "siege"
 	end
+	if s.chaseKept then
+		return false, "chase-kept"
+	end
 	return true, nil
+end
+
+-- A chase is kept for CHASE_KEEP seconds after the last think it was true (PR #327, game 246: Windranger t=1327, in
+-- attack mode with her target not read for a moment, and Keeper of the Light t=308, whose mode went from attack to
+-- outpost, walked out of a Shrapnel in the same second as their skip reason=chase). A choice, not game data: a real
+-- change of mind leaves the area a second later. s: now, lastAt (the last think with a chase, nil: none), keep (nil:
+-- CHASE_KEEP). The caller ends it when the chased hero is dead (game 249 t=2106-2107: with their target dead, leaving
+-- was right).
+Rules.CHASE_KEEP = 1
+function Rules.ChaseKept(s)
+	return s.lastAt ~= nil and s.now - s.lastAt <= (s.keep or Rules.CHASE_KEEP)
 end
 
 local function unit(dx, dy)

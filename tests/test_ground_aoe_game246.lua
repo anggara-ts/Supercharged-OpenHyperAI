@@ -1,5 +1,6 @@
 -- bots/lib/systems/ground_aoe_rules.lua and ground_aoe.lua after game 246 (PR #327): just past the edge of a Shrapnel
--- it left, a bot with only the slow left on it does not step out a second time (7 of the game's 63 step-outs).
+-- it left, a bot with only the slow left on it does not step out a second time (7 of the game's 63 step-outs); and a
+-- chase is kept for a second after its last think, so one unread target does not walk the bot out (t=308, t=1327).
 local T = ...
 
 local SHRAPNEL = "modifier_sniper_shrapnel_slow"
@@ -95,6 +96,9 @@ local function stubGame(time, modifier)
 	end
 	bot.GetActiveMode = function()
 		return game.mode
+	end
+	bot.GetTarget = function()
+		return game.target
 	end
 	GetAvoidanceZones = function()
 		return game.zones
@@ -208,4 +212,79 @@ T.test("ground aoe 246 on the stub: Freezing Field with Crystal Maiden not seen 
 	GroundAoe.Tick(bot)
 	T.ok(bot._aoeStep ~= nil, "3 past where she was: a step-out")
 	has(printed("step-out")[1], "again=2.0 edge=3")
+end)
+
+T.test("ground aoe 246: a chase is kept for 1 s after the last think it was true", function()
+	local R = rules()
+	T.ok(R.ChaseKept({ now = 1327.1, lastAt = 1327 }))
+	T.ok(R.ChaseKept({ now = 1328, lastAt = 1327 }), "1 s")
+	T.ok(not R.ChaseKept({ now = 1328.1, lastAt = 1327 }), "longer: over")
+	T.ok(not R.ChaseKept({ now = 1327 }), "never chased")
+	T.eq(select(2, R.MayStep({ chaseKept = true })), "chase-kept")
+	T.eq(select(2, R.MayStep({ chasing = true, chaseKept = true })), "chase", "chasing now")
+	T.eq(select(2, R.MayStep({ retreating = true, chaseKept = true })), "retreat", "any other reason is named first")
+	T.ok(R.MayStep({ chaseKept = false }), "no chase in the last second: steps out")
+end)
+
+T.test("ground aoe 246 on the stub: one unread target does not walk a chasing bot out (t=1327)", function()
+	local bot, GroundAoe, game = stubGame(1327)
+	local sniper = T.stub.teams[TEAM_DIRE][1]
+	game.mode, game.target = BOT_MODE_ATTACK, sniper
+	GroundAoe.Tick(bot)
+	T.eq(bot._aoeStep, nil, "chasing Sniper through his Shrapnel")
+	T.eq(#printed("reason=chase mode="), 1)
+	game.target = nil
+	T.stub.time = 1327.1
+	GroundAoe.Tick(bot)
+	T.eq(bot._aoeStep, nil, "the target not read for one think: still a chase")
+	has(printed("reason=chase-kept")[1], "at=step ago=0.1")
+	game.target = sniper
+	T.stub.time = 1327.5
+	GroundAoe.Tick(bot)
+	game.target = nil
+	T.stub.time = 1328.4
+	GroundAoe.Tick(bot)
+	T.eq(bot._aoeStep, nil, "0.9 s after the last think with a target")
+	T.eq(#printed("reason=chase-kept"), 1, "one line in 5 s")
+	T.stub.time = 1328.6
+	GroundAoe.Tick(bot)
+	T.ok(bot._aoeStep ~= nil, "1.1 s: no chase any more, a step-out")
+end)
+
+T.test("ground aoe 246 on the stub: a mode flip ends the chase after 1 s, a dead target at once", function()
+	-- Game 246 t=308: Keeper of the Light, from attack to another mode in the same second.
+	local bot, GroundAoe, game = stubGame(308)
+	game.mode, game.target = BOT_MODE_ATTACK, T.stub.teams[TEAM_DIRE][1]
+	GroundAoe.Tick(bot)
+	game.mode, game.target = BOT_MODE_PUSH_TOWER_MID, nil
+	T.stub.time = 308.2
+	GroundAoe.Tick(bot)
+	T.eq(bot._aoeStep, nil, "another mode for a moment")
+	has(printed("reason=chase-kept")[1], "ago=0.2")
+	T.stub.time = 309.2
+	GroundAoe.Tick(bot)
+	T.ok(bot._aoeStep ~= nil, "still the other mode 1.2 s later: a step-out")
+	-- Game 249 t=2106-2107: the chased hero died, so leaving the area was right.
+	bot, GroundAoe, game = stubGame(2106)
+	local sniper = T.stub.teams[TEAM_DIRE][1]
+	game.mode, game.target = BOT_MODE_ATTACK, sniper
+	GroundAoe.Tick(bot)
+	T.eq(bot._aoeStep, nil, "chasing")
+	sniper._alive = false
+	game.target = nil
+	T.stub.time = 2106.1
+	GroundAoe.Tick(bot)
+	T.ok(bot._aoeStep ~= nil, "the target is dead: a step-out")
+	T.eq(#printed("reason=chase-kept"), 0)
+end)
+
+T.test("ground aoe 246 on the stub: a kept chase is not turned back at the edge either", function()
+	local bot, GroundAoe, game = stubGame(1327)
+	cutStep(bot, GroundAoe, game)
+	game.mode, game.target = BOT_MODE_ATTACK, T.stub.teams[TEAM_DIRE][1]
+	T.ok(not GroundAoe.KeepOutThink(bot, 1328), "chasing back in")
+	game.target = nil
+	T.ok(not GroundAoe.KeepOutThink(bot, 1328.5), "a moment without a target")
+	has(printed("reason=chase-kept")[1], "at=keep-out ago=0.5")
+	T.ok(GroundAoe.KeepOutThink(bot, 1329.1), "1.1 s: turned back")
 end)

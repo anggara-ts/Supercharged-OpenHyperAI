@@ -22,7 +22,8 @@
 -- Game 244 and the maintainer (2026-12-24: "it might be reasonable to get back into sharpnel, eg when the path is safer
 -- or bots are chasing back enemy core that almost died. except when you can really tell the cases"; "escaping second
 -- sharpnel could corner the target hero between 2 sharpnels"): the edge counts the bot's body; attack mode with an
--- enemy hero as its target goes through (reason=chase); a keep-out that has turned the bot back for 2 s in a row gives
+-- enemy hero as its target goes through (reason=chase), and for 1 s after the last think of it while that hero lives
+-- (reason=chase-kept, Rules.ChaseKept; game 246); a keep-out that has turned the bot back for 2 s in a row gives
 -- up on that area for the rest of its life (keep-out-release: no step-out from it and no keep-out); a step-out or a
 -- turn-back never goes into another listed area or nearer to a seen enemy hero (not the bot's own target), and with
 -- every direction blocked the bot walks on through (reason=cornered).
@@ -37,7 +38,8 @@
 --   area>|-1 edge=<dist to the centre - radius - body>|- target=<the mode's enemy hero>|- (src=zone: GetAvoidanceZones
 --   listed the area; centre=-: again= and edge= are the last area's with a known centre, while its duration runs);
 --   [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= at=step|keep-out (once per 5s per bot; reason=edge has its
---   own pace, the area's linger + 0.5s, and ends with again= edge=, so a review can count the step-outs it replaced);
+--   own pace, the area's linger + 0.5s, and ends with again= edge=, so a review can count the step-outs it replaced;
+--   reason=chase-kept has its own 5s and ends with ago=<s since the last think with a chase>);
 --   [SHy-AOE] t= <hero> keep-out why=<modifier> mode= dist= radius= left= turns= src= body= (once per 3s per bot);
 --   [SHy-AOE] t= <hero> keep-out-release why=<modifier> mode= held= turns= dist= radius= body= (once per area).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -272,6 +274,14 @@ local function printSkip(bot, now, modifier, reason, at, extra)
 end
 
 local function logSkip(bot, now, modifier, reason, at)
+	if reason == "chase-kept" then
+		-- Its own gap: the reason=chase line of the second before would hide it behind the shared one.
+		if now >= (bot._aoeKeptLogAt or -999) then
+			bot._aoeKeptLogAt = now + SKIP_LOG_GAP
+			printSkip(bot, now, modifier, reason, at, string.format(" ago=%.1f", now - bot._aoeChaseAt))
+		end
+		return
+	end
 	if now < (bot._aoeSkipLogAt or -999) then
 		return
 	end
@@ -313,13 +323,27 @@ local function keptCentre(kept)
 	return { x = kept.x, y = kept.y }
 end
 
+-- The chase of a moment ago still counts (Rules.ChaseKept) while the hero it was after lives. Asked by player ID: an
+-- enemy handle's IsAlive() may read false once the hero is out of sight (docs/BOT_API_RUNTIME.md).
+local function chaseKept(bot, now)
+	if not Rules.ChaseKept({ now = now, lastAt = bot._aoeChaseAt }) then
+		return false
+	end
+	local okA, alive = pcall(IsHeroAlive, bot._aoeChasePid)
+	return okA and alive == true
+end
+
 -- Rules.MayStep's facts. sieging: the attack target is an enemy building within attack range + 200. chasing: attack
--- mode with an enemy hero as its target (heroTarget).
+-- mode with an enemy hero as its target (heroTarget); remembered here, where it is read, for chaseKept.
 local function mayStep(bot, now, mode)
 	local target = bot:GetAttackTarget()
 	local sieging = false
 	if target ~= nil and not target:IsNull() and target:IsBuilding() and target:GetTeam() ~= bot:GetTeam() then
 		sieging = GetUnitToUnitDistance(bot, target) <= bot:GetAttackRange() + 200
+	end
+	local chased = mode == BOT_MODE_ATTACK and heroTarget(bot) or nil
+	if chased ~= nil then
+		bot._aoeChaseAt, bot._aoeChasePid = now, chased:GetPlayerID()
 	end
 	return Rules.MayStep({
 		casting = bot:IsCastingAbility() or bot:IsUsingAbility(),
@@ -327,10 +351,11 @@ local function mayStep(bot, now, mode)
 		holdStill = holdStillOn(bot, now),
 		ruptured = bot:HasModifier("modifier_bloodseeker_rupture"),
 		attackingHero = attackingHero(bot),
-		chasing = mode == BOT_MODE_ATTACK and heroTarget(bot) ~= nil,
+		chasing = chased ~= nil,
 		retreating = mode == BOT_MODE_RETREAT or mode == BOT_MODE_EVASIVE_MANEUVERS,
 		magicImmune = bot:IsMagicImmune(),
 		sieging = sieging,
+		chaseKept = chased == nil and chaseKept(bot, now),
 	})
 end
 
