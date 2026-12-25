@@ -101,6 +101,91 @@ T.test("keeper: heroes in one Blinding Light", function()
 	T.eq(X.BestCircleCount({ { x = 2000, y = 0 } }, origin, 500, 425), 0, "out of reach")
 end)
 
+-- Fight-blind (#378, maintainer 2026-12-13): Blinding Light rank 1, cast range 500, radius 425, mana 120 (datafeed
+-- hero 90). Keeper at (0, 0); allies lists our heroes near, Keeper first.
+local function fightBlindInput(enemies, allies)
+	return {
+		fight = true,
+		origin = { x = 0, y = 0 },
+		castRange = 500,
+		radius = 425,
+		mana = 600,
+		cost = 120,
+		illuminateCost = 100,
+		enemies = enemies,
+		allies = allies or { { x = 0, y = 0 }, { x = 300, y = 0 } },
+	}
+end
+local function attacker(x, y)
+	return { x = x, y = y, attacking = true, hitsAlly = false, core = false, name = "enemy" }
+end
+local function within(p, centre, radius)
+	return (p.x - centre.x) ^ 2 + (p.y - centre.y) ^ 2 <= radius * radius
+end
+
+T.test("keeper: fight-blind centres 3 clustered attackers toward our heroes", function()
+	local X = keeper()
+	-- Three attackers within 300 of each other (centroid 550, 0); an ally at 300 (250 from the centroid).
+	local enemies = { attacker(450, 0), attacker(600, 150), attacker(600, -150) }
+	local choice = X.FightBlindChoice(fightBlindInput(enemies))
+	T.ok(choice ~= nil, "a cast")
+	T.eq(choice.rule, "group", "rule")
+	T.eq(choice.attackers, 3, "attackers in the radius")
+	T.eq(choice.heroesIn, 3, "heroes in the radius")
+	-- The centroid moved 0.4 * 425 = 170 toward our heroes' centroid (150, 0): (380, 0), within the cast range.
+	T.near(choice.x, 380, 1e-6, "centre x")
+	T.near(choice.y, 0, 1e-6, "centre y")
+	T.ok(math.abs(choice.x - 300) < 250, "the centre is closer to the ally than the attackers are")
+	for _, enemy in ipairs(enemies) do
+		T.ok(within(enemy, choice, 425), "every attacker stays inside the radius")
+		T.ok(enemy.x > choice.x, "knocked away from our heroes (the centre is on our side)")
+	end
+end)
+
+T.test("keeper: fight-blind leaves an out-of-range attacker out", function()
+	local X = keeper()
+	local far = attacker(1400, 0)
+	local choice = X.FightBlindChoice(fightBlindInput({ attacker(450, 0), attacker(600, 150), far }))
+	T.ok(choice ~= nil, "the two near attackers")
+	T.eq(choice.attackers, 2, "attackers")
+	T.eq(choice.heroesIn, 2, "the far one is not counted")
+	T.ok(not within(far, choice, 425), "the far one is outside")
+	T.ok(choice.x * choice.x + choice.y * choice.y <= 500 * 500, "centre within the cast range")
+	-- A pair just past the cast range (centroid 850, 50): the centre is pulled in to 500 and both still fit.
+	local pair = { attacker(800, 0), attacker(900, 100) }
+	local pulled = X.FightBlindChoice(fightBlindInput(pair, { { x = 0, y = 0 } }))
+	T.ok(pulled ~= nil, "a pair past the cast range")
+	T.near(math.sqrt(pulled.x * pulled.x + pulled.y * pulled.y), 500, 1e-6, "centre pulled in to the cast range")
+	T.ok(within(pair[1], pulled, 425) and within(pair[2], pulled, 425), "both inside")
+	-- One attacker in reach and one far away: no group, and no core on our hero.
+	local none, why = X.FightBlindChoice(fightBlindInput({ attacker(450, 0), far }))
+	T.eq(none, nil, "one attacker in reach is not a group")
+	T.eq(why, "no-group", "why")
+	-- The same, but the near one is an enemy core hitting our hero at (300, 0): blind it, centred toward that hero.
+	local core = attacker(450, 0)
+	core.core, core.hitsAlly, core.name, core.target = true, true, "troll_warlord", { x = 300, y = 0 }
+	local coreChoice = X.FightBlindChoice(fightBlindInput({ core, far }))
+	T.ok(coreChoice ~= nil, "a core on our hero")
+	T.eq(coreChoice.rule, "core", "rule")
+	T.eq(coreChoice.core, "troll_warlord", "core name")
+	T.ok(coreChoice.x < 450 and within(core, coreChoice, 425), "centre between the core and our hero, core inside")
+end)
+
+T.test("keeper: fight-blind needs a fight and keeps mana for Illuminate", function()
+	local X = keeper()
+	local enemies = { attacker(450, 0), attacker(600, 150) }
+	local input = fightBlindInput(enemies)
+	input.fight = false
+	local none, why = X.FightBlindChoice(input)
+	T.eq(none, nil, "no fight")
+	T.eq(why, "no-fight", "why")
+	input = fightBlindInput(enemies)
+	input.mana = 200
+	none, why = X.FightBlindChoice(input)
+	T.eq(none, nil, "200 - 120 leaves less than Illuminate's 100")
+	T.eq(why, "mana", "why")
+end)
+
 -- The first [SHy-KOTL] line the stub printed that holds text, or nil.
 local function printedWith(text)
 	for _, line in ipairs(Stub.printed) do
@@ -178,4 +263,150 @@ T.test("keeper: SkillsComplement runs with the #378 lines", function()
 	local X = keeperWithGroup()
 	X.SkillsComplement()
 	T.eq(printedWith("log-error"), nil, "no evidence function failed")
+end)
+
+-- #378 fight-blind through the bot API: Keeper in attack mode, both near enemy heroes hitting him.
+T.test("keeper: SkillsComplement casts the fight Blinding Light on two attackers", function()
+	local X, bot, enemies, illuminate = keeperWithGroup()
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot._mana, bot._maxMana = 600, 600
+	bot:GetAbilityByName("keeper_of_the_light_blinding_light").GetManaCost = function()
+		return 120
+	end
+	illuminate.GetManaCost = function()
+		return 100
+	end
+	for i = 1, 2 do
+		enemies[i].GetAttackTarget = function()
+			return bot
+		end
+	end
+	X.SkillsComplement()
+	T.eq(printedWith("log-error"), nil, "no evidence function failed")
+	T.ok(printedWith("blind-fight heroesIn=2 attackers=2"), "the blind-fight line")
+	T.ok(printedWith("blind-cast why=fight-blind heroesIn=2"), "the cast line")
+end)
+
+-- #378 channel cut: under one of Valve's modes (attack) Keeper asks the outpost hold first and casts once it is on.
+T.test("keeper: an Illuminate under Valve's attack mode waits for the outpost hold", function()
+	local X, bot, enemies = keeperWithGroup()
+	Stub.time = 10
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	T.ok(X.NeedsCastHold(), "attack mode is Valve's for Keeper: hold first")
+	X.AskCastHold("engage", enemies[1]._loc)
+	T.ok(printedWith("illuminate-hold ask why=engage"), "the ask line")
+	T.eq(bot._kotlHoldWantAt, 10, "the outpost hold is asked")
+	Stub.time = 10.1
+	T.eq(X.HeldIlluminateStep(), "wait", "still in attack mode after 0.1s")
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 10.3
+	T.eq(X.HeldIlluminateStep(), "cast", "the hold is on")
+	T.ok(printedWith("illuminate-hold cast why=engage"), "the cast line")
+	T.ok(not X.NeedsCastHold(), "under the outpost hold no new ask")
+	bot.GetActiveMode = function()
+		return BOT_MODE_PUSH_TOWER_MID
+	end
+	T.ok(not X.NeedsCastHold(), "our push mode gives no order while he channels")
+end)
+
+T.test("keeper: a held Illuminate is dropped when its target leaves", function()
+	local X, bot, enemies = keeperWithGroup()
+	Stub.time = 20
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.illuminate_status = { "engage", enemies[1] }
+	X.AskCastHold("engage", enemies[1]._loc)
+	enemies[1]._loc = bot._loc + Vector(5000, 0, 0)
+	Stub.time = 20.1
+	T.eq(X.HeldIlluminateStep(), "drop", "the target is out of the wave's reach")
+	T.ok(printedWith("illuminate-hold drop why=engage reason=target"), "the drop line")
+	T.eq(bot._kotlHoldWantAt, nil, "the outpost hold is no longer asked")
+end)
+
+-- #378 game 240: a TP he would die in before it lands is cut by one move home from his own think (no mode Think runs
+-- while he channels, OhaCastGuard); a TP that lands first is kept. mods: modifier name -> seconds left (the TP's
+-- modifier_teleporting read, a Shallow Grave's).
+local function keeperInTp(mods)
+	local X = keeper()
+	local bot = GetBot()
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, location)
+		moves[#moves + 1] = location
+	end
+	bot.IsChanneling = function()
+		return true
+	end
+	local names = {}
+	for name in pairs(mods) do
+		names[#names + 1] = name
+	end
+	bot.HasModifier = function(_, name)
+		return mods[name] ~= nil
+	end
+	bot.NumModifiers = function()
+		return #names
+	end
+	bot.GetModifierName = function(_, index)
+		return names[index + 1] or ""
+	end
+	bot.GetModifierByName = function(_, name)
+		for index, each in ipairs(names) do
+			if each == name then
+				return index - 1
+			end
+		end
+		return -1
+	end
+	bot.GetModifierRemainingDuration = function(_, index)
+		return mods[names[index + 1]] or 0
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	-- Game 240 t=2782: 0.95 -> 0.56 over the last second in two drops (390 HP a second: dead in about 1.4s).
+	Stub.time = 10
+	bot._maxHp, bot._hp = 1000, 560
+	bot._lastWillHp = { { t = 9.0, hp = 950 }, { t = 9.5, hp = 700 } }
+	return X, bot, moves
+end
+
+T.test("keeper: a TP he would die in is cut by a move home (game 240)", function()
+	local X, bot, moves = keeperInTp({ modifier_teleporting = 2.5 })
+	T.eq(X.ConsiderTpAbort(), true, "dies in about 1.4s, the TP needs 2.5s more: cut")
+	T.eq(#moves, 1, "one move")
+	T.near(bot._outpostHoldUntil, 10.5, 1e-6, "the outpost Think gives no order over the move")
+	T.ok(printedWith("tp-abort why=ttd ttd=1.4 tpLeft=2.5 diesEarly=1.1"), "the abort line")
+	Stub.time = 10.5
+	T.eq(X.ConsiderTpAbort(), false, "no second move while the first is fresh")
+	T.eq(#moves, 1, "still one move")
+	bot.IsChanneling = function()
+		return false
+	end
+	bot.HasModifier = function()
+		return false
+	end
+	Stub.time = 11.6
+	T.eq(X.ConsiderTpAbort(), false, "the follow-up gives no order")
+	T.ok(printedWith("tp-abort-after channel=no tp=no"), "the effect line 1.5s after the move")
+	T.eq(bot._kotlTpAbort, nil, "cleared")
+end)
+
+T.test("keeper: a TP that lands before he would die is kept (game 240)", function()
+	local X, _, moves = keeperInTp({ modifier_teleporting = 1.0 })
+	T.eq(X.ConsiderTpAbort(), false, "the TP lands in 1.0s, he dies in about 1.4s: keep")
+	T.eq(#moves, 0, "no move")
+	X, _, moves = keeperInTp({ modifier_teleporting = -2 })
+	T.eq(X.ConsiderTpAbort(), false, "a negative read is unknown: keep")
+	T.eq(#moves, 0, "no move on an unknown read")
+	-- Game 136 t=1400: his TP home at 0.11 HP under Shallow Grave. He lives as long as the grave (last_will.lua too).
+	X, _, moves = keeperInTp({ modifier_teleporting = 2.5, modifier_dazzle_shallow_grave = 3.0 })
+	T.eq(X.ConsiderTpAbort(), false, "under Shallow Grave he outlives the TP: keep")
+	T.eq(#moves, 0, "no move under the grave")
 end)
