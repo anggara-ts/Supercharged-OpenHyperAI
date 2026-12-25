@@ -243,6 +243,9 @@ local function chase(time, backup)
 	tower.GetAttackRange = function()
 		return 700
 	end
+	tower.IsBuilding = function()
+		return true
+	end
 	bot.GetNearbyTowers = function(_, radius, enemy)
 		return enemy and GetUnitToUnitDistance(bot, tower) <= radius and { tower } or {}
 	end
