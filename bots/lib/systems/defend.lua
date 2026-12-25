@@ -2782,6 +2782,19 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 	end
 	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
 	bot._hgPrevStep, bot._hgPrevStepAt = step, now
+	-- A waiting step covers an ally near it that an enemy hero is on (#294, hold_cover.lua): the log and the order below
+	-- are the cover's, bot._hgPrevStep keeps the wait.
+	if yieldOrder == nil then
+		local ok, foe =
+			pcall(require(GetScriptDirectory() .. "/lib/systems/hold_cover").Target, bot, step, why, order, target, now)
+		if not ok and not Defend.coverErrorPrinted then
+			Defend.coverErrorPrinted = true
+			print(string.format("[SHy-DEFEND] t=%.0f hold-cover-error err=%s", now, tostring(foe)))
+		elseif ok and foe ~= nil then
+			step, why, order, target, targetLoc =
+				"cover", step .. "/" .. tostring(why), "attack", foe, foe:GetLocation()
+		end
+	end
 	-- Throttled per step name, so two steps that alternate print at most twice per 5s.
 	bot._defendStepLogAt = bot._defendStepLogAt or {}
 	if info.forceLog or now >= (bot._defendStepLogAt[step] or -999) then
