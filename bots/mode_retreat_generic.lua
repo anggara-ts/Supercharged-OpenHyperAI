@@ -109,9 +109,77 @@ local function RetreatTag(line, desire)
 	retreatLine = line
 	return desire
 end
+-- An ancient-stand buyback keeps the stand (#294, game 243 t=3884-3892; LastStandRules.BuybackStand). The buyback
+-- (ability_item_usage_generic.lua) stamps bot._buybackStand; this tick, once per think at any HP (GetDesireHelper, before
+-- the hard retreat), ends it when the base siege clears (Fu.Utils.GameStates.baseSiege, Defend.GetBaseSiege), the HP
+-- falls under the last stand's hurt line (a death since the last tick counts as 0 HP) or BUYBACK_STAND_SECONDS pass.
+-- Line, once per stand: [SHy-RETREAT] buyback-stand-end why=siege-clear|hp|timeout age= hp=.
+Retreat.LastStandRules = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+function Retreat.BuybackStandTick()
+	local stand = bot._buybackStand
+	if stand == nil then
+		return
+	end
+	local now = DotaTime()
+	local states = Fu.Utils.GameStates
+	local siege = states ~= nil and states.baseSiege or nil
+	local hp = Fu.GetHP(bot)
+	if stand.tickAt ~= nil and (bot._retreatDeadAt or -999) > stand.tickAt then
+		hp = 0
+	end
+	local hold, why, left =
+		Retreat.LastStandRules.BuybackStand(stand.at, now, siege ~= nil and now - (siege.at or -999) or nil, hp)
+	stand.tickAt, stand.hold, stand.left, stand.siege = now, hold, left, siege ~= nil and siege.n or 0
+	if hold then
+		return
+	end
+	bot._buybackStand = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s buyback-stand-end why=%s age=%.0f hp=%.2f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(why),
+			now - stand.at,
+			hp
+		)
+	)
+end
+-- Whether the stand holds this think (the tick above ran and said so). Asked by the hard retreat only (AncientLastStand,
+-- both call sites), whose healthy-HP rules it switches off; rule= names that check (hard-retreat, or hard-retreat-held
+-- for a hold already running). The 350 / 360 skips print their own ancient-last-stand retreat-skip= line. Both call sites
+-- ask only from 40% HP (hpRatio >= 0.4, as for the Ancient's own last stand): under 40% the hard retreat runs again, and
+-- the stand itself ends under the hurt line (35%).
+-- Line: [SHy-RETREAT] buyback-stand-hold why=ancient-stand left= hp= enemies= siege= rule=, at most every 5 s.
+function Retreat.BuybackStandHolds()
+	local stand = bot._buybackStand
+	local now = DotaTime()
+	if stand == nil or not stand.hold or now - (stand.tickAt or -999) > 1 then
+		return false
+	end
+	if now >= (bot._buybackStandLogAt or -999) then
+		bot._buybackStandLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s buyback-stand-hold why=ancient-stand left=%.0f hp=%.2f enemies=%d siege=%d rule=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				stand.left or 0,
+				Fu.GetHP(bot),
+				#(nearby.enemyHeroes or {}),
+				stand.siege or 0,
+				bot._hardRetreatUntil ~= nil and "hard-retreat-held" or "hard-retreat"
+			)
+		)
+	end
+	return true
+end
 -- Our Ancient is being fought over: enemy heroes seen within 1600 of it while it is hurt
 -- (under 95%) or both T4s are gone. Game 036, 55:00-55:28: Slark and Ogre left at full HP on
 -- low mana (tag 350) and the Ancient went from 0.77 to 0.13 with all five Radiant alive.
+-- Or a bot that bought back for it (Retreat.BuybackStandHolds, #294) while the base siege lasts.
 local function AncientLastStand()
 	local ancient = GetAncient(GetTeam())
 	if ancient == nil or not ancient:IsAlive() then
@@ -121,11 +189,11 @@ local function AncientLastStand()
 		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
 			local tower = GetTower(GetTeam(), towerId)
 			if tower ~= nil and tower:IsAlive() then
-				return false
+				return Retreat.BuybackStandHolds()
 			end
 		end
 	end
-	return #(Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or {}) >= 1
+	return #(Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or {}) >= 1 or Retreat.BuybackStandHolds()
 end
 local function LastStandLog(skipped)
 	if DotaTime() >= (bot._lastStandLogAt or -999) then
@@ -940,6 +1008,7 @@ function GetDesireHelper()
 	RefreshNearby()
 	allyHeroes = nearby.allyHeroes
 	enemyHeroes = nearby.enemyHeroes
+	Retreat.BuybackStandTick()
 	local allyTowers = nearby.allyTowers1200
 	local enemyTowers = nearby.enemyTowers1200
 	local enemyLaneCreeps = nearby.enemyLaneCreeps1200
@@ -1284,7 +1353,9 @@ function GetDesireHelper()
 				return RetreatTag(360, BOT_MODE_DESIRE_ABSOLUTE)
 			end
 		end
-		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) then
+		-- Not in the last stand (#294): a bot that bought back for the Ancient respawns here, its T4s up.
+		-- Game 243 t=3924: Techies read 0.53 here at full HP; his base defend read 0.30-0.55 at t=3885 and t=3905.
+		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) and not lastStand then
 			return RetreatTag(363, BOT_MODE_DESIRE_HIGH)
 		end
 	end

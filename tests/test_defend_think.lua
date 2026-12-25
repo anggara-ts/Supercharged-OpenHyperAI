@@ -108,6 +108,66 @@ T.test("defend think: a T1 still up is held", function()
 	T.ok(dist(order[2], MID_T1) <= 300, "at the T1")
 end)
 
+-- #462: our lane creeps for the wave count at the tower (the stub lists none by default).
+local function allyCreeps(g, n, at)
+	local list = {}
+	for i = 1, n do
+		list[i] = Stub.newUnit({
+			name = "npc_dota_creep_goodguys_melee",
+			team = TEAM_RADIANT,
+			loc = Vector(at.x + i * 20, at.y, 0),
+			hero = false,
+		})
+	end
+	local previous = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_ALLIED_CREEPS then
+			return list
+		end
+		return previous(listType)
+	end
+	return g
+end
+
+-- 1000 from the T1, toward the enemy side: in front of the tower, out of its 700 attack range.
+local FRONT = { x = MID_T1.x + 707, y = MID_T1.y + 707 }
+
+T.test("defend think (#462): an even wave in front of the T1: the defender holds behind it, no attack", function()
+	local g = setup({ t1 = true })
+	allyCreeps(g, 1, FRONT)
+	creep(g, FRONT.x, FRONT.y)
+	local order = think(g)
+	T.eq(lastStep(), "wave-hold")
+	T.eq(order[1], "move", "holds, does not attack the creep")
+	T.ok(dist(order[2], MID_T1) <= 600, "by the T1")
+	T.ok(dist(order[2], FRONT) > dist(MID_T1, FRONT), "behind it, not toward the creep")
+	local printed = false
+	for i = 1, #Stub.printed do
+		if string.find(Stub.printed[i], "wave-hold ours=1 theirs=1", 1, true) then
+			printed = true
+		end
+	end
+	T.ok(printed, "prints the wave-hold line")
+end)
+
+T.test("defend think (#462): a losing wave: a creep inside the T1's range is still attacked", function()
+	local g = setup({ t1 = true })
+	creep(g, FRONT.x, FRONT.y)
+	local inReach = creep(g, MID_T1.x + 350, MID_T1.y + 350)
+	local order = think(g)
+	T.eq(order[1], "attack")
+	T.eq(order[3], inReach, "the creep the tower reaches, not the one in front")
+end)
+
+T.test("defend think (#462): our wave winning: the creep in front of the T1 is met as before", function()
+	local g = setup({ t1 = true })
+	allyCreeps(g, 3, FRONT)
+	local front = creep(g, FRONT.x, FRONT.y)
+	local order = think(g)
+	T.eq(order[1], "attack")
+	T.eq(order[3], front)
+end)
+
 T.test("defend think: the rim stays where the T3 stood, through the T4s and the Ancient", function()
 	local g = setup()
 	local order = think(g)
@@ -307,3 +367,246 @@ T.test("defend think: group-up holds the point", function()
 	order = think(g)
 	T.eq(order[1], "attack-move", "at the point")
 end)
+
+-- #400 (maintainer, live game 7132d75 74:33: "it only need 3 second to cast TP to reach top lane t3"): Templar Assassin
+-- (Dire) skipped a defend TP to our top high ground (3641,5766) with `tp-skip why=not-worth walk=18s tp=16s`: every
+-- Dire tower was dead (tower3_top at 3960, both tower4 by 4276), so the TP landing helper fell back to the fountain,
+-- while the top melee barracks stood until 4482 and the fillers until 4696+. The barracks and filler spots below are
+-- SYNTHETIC (not in the log); the speed is SYNTHETIC too.
+T.test("tp landing: with the towers dead a TP lands at a barracks or a filler, not the fountain (#400)", function()
+	Stub.reset({ hero = "npc_dota_hero_templar_assassin", team = TEAM_DIRE, time = 4473 })
+	local barracks = {}
+	_G.GetBarracks = function(team, id)
+		return team == TEAM_DIRE and barracks[id] or nil
+	end
+	local filler = Stub.newUnit({
+		name = "npc_dota_badguys_fillers",
+		team = TEAM_DIRE,
+		loc = Vector(5300, 5100, 0),
+		hero = false,
+		alive = false,
+	})
+	local listAll = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_ALLIED_BUILDINGS then
+			return { filler }
+		end
+		return listAll(listType)
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local target = Vector(3641, 5766, 0)
+	local speed = 350
+	local function tpSeconds(landing)
+		return 3.0 + dist(landing, target) / speed
+	end
+	-- No tower, barracks or filler of ours: the fountain, as before (the game's tp=16s).
+	local landing = Fu.GetNearbyLocationToTp(target)
+	T.near(dist(landing, Fu.GetTeamFountain()), 0, 1, "nothing left: the fountain")
+	T.eq(Fu.GetNearbyTpBuilding(target), nil, "no building")
+	-- The top melee barracks stands next to the high ground.
+	local rax = Stub.newUnit({
+		name = "npc_dota_badguys_melee_rax_top",
+		team = TEAM_DIRE,
+		loc = Vector(4000, 6100, 0),
+		hero = false,
+	})
+	barracks[BARRACKS_TOP_MELEE] = rax
+	T.eq(Fu.GetNearbyTpBuilding(target), rax, "the barracks")
+	landing = Fu.GetNearbyLocationToTp(target)
+	T.near(dist(landing, rax:GetLocation()), 575, 1, "575 from the barracks toward the target")
+	T.ok(tpSeconds(landing) <= 4, "a 3-4s TP: " .. tostring(tpSeconds(landing)))
+	-- The barracks falls; a filler still stands (the list is read once, alive re-checked on every call).
+	rax._alive = false
+	filler._alive = true
+	T.eq(Fu.GetNearbyTpBuilding(target), filler, "the filler")
+	landing = Fu.GetNearbyLocationToTp(target)
+	T.near(dist(landing, filler:GetLocation()), 575, 1, "575 from the filler toward the target")
+	-- A tower of ours nearer than the barracks still wins.
+	rax._alive = true
+	local tower = Stub.newUnit({
+		name = "npc_dota_badguys_tower3_top",
+		team = TEAM_DIRE,
+		loc = Vector(3600, 5800, 0),
+		hero = false,
+	})
+	Stub.towers[TEAM_DIRE][TOWER_TOP_3] = tower
+	T.eq(Fu.GetNearbyTpBuilding(target), tower, "the nearer tower")
+end)
+
+-- Creeps and heroes on our half (x < 0) walk the mid lane; the Dire heroes wait in their base, off every lane.
+local function laneByHalf()
+	_G.GetAmountAlongLane = function(lane, loc)
+		local onMid = loc ~= nil and loc.x < 0 and lane == LANE_MID
+		return { amount = 0.3, distance = onMid and 100 or 3000 }
+	end
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 6000, 0)
+	end
+end
+
+T.test("defend think: hg-meet walks out to a wave below the step-down, not with a hero on the lane (#400)", function()
+	local g = setup()
+	laneByHalf()
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	-- Ranged, at the rim; the wave ~2000 out from the T3 (~2250 from the rim), past the 1600 step-down.
+	g.bot.GetAttackRange = function()
+		return 600
+	end
+	g.bot._loc = Vector(MID_T3.x - 150, MID_T3.y - 150, 0)
+	local waveCreep = creep(g, MID_T3.x + 1400, MID_T3.y + 1400)
+	local order = think(g)
+	T.eq(lastStep(), "hg-meet")
+	T.eq(order[1], "attack")
+	T.eq(order[3], waveCreep, "hits the wave")
+	local meetLine
+	for _, line in ipairs(Stub.printed) do
+		meetLine = string.find(line, "step=hg-meet", 1, true) ~= nil and line or meetLine
+	end
+	T.ok(meetLine ~= nil and string.find(meetLine, "waveTowerDist=", 1, true) ~= nil, "logs waveTowerDist=")
+	-- A Dire hero seen on the lane: the bot holds the rim and says why.
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(-1500, -1300, 0)
+	order = think(g)
+	T.eq(lastStep(), "hg-spot")
+	T.ok(dist(order[2], MID_T3) <= 1200, "holds the rim")
+	local skipped = false
+	for _, line in ipairs(Stub.printed) do
+		skipped = skipped or string.find(line, "hg-meet-skip why=lane-hero", 1, true) ~= nil
+	end
+	T.ok(skipped, "hg-meet-skip why=lane-hero")
+	-- The hero gone, but the bot still far from the rim (walking in): to the rim first.
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(6000, 6000, 0)
+	g.bot._loc = Vector(-6500, 1500, 0)
+	order = think(g)
+	T.eq(lastStep(), "hg-spot", "far from the rim: no meet")
+	T.eq(order[1], "move", "walks to the rim")
+end)
+
+T.test("defend think: a lone ranged support hits the creeps on the barracks, a melee one waits (#400)", function()
+	local g = setup()
+	laneByHalf()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.GetPosition = function()
+		return 5
+	end
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local rax = building("npc_dota_goodguys_melee_rax_mid", { x = -4400, y = -3900 })
+	g.barracks[g.Dota.Barracks.MidMelee] = rax
+	-- Our other four far away: alone against six creeps, so LoneWaveBackOff sends the bot behind the Ancient.
+	for i = 2, 5 do
+		Stub.teams[TEAM_RADIANT][i]._loc = Vector(-6000, 3000, 0)
+	end
+	g.bot._loc = Vector(ANCIENT.x - 200, ANCIENT.y - 200, 0)
+	g.bot.GetAttackRange = function()
+		return 600
+	end
+	local wave = {}
+	for i = 1, 6 do
+		wave[i] = creep(g, -4300 + 30 * i, -3800)
+		wave[i].GetAttackTarget = function()
+			return rax
+		end
+	end
+	local order = think(g)
+	T.eq(lastStep(), "hg-wait")
+	T.eq(order[1], "attack", "hits a creep on the barracks")
+	T.eq(order[3], wave[1], "the one nearest to the bot")
+	local hitLine = false
+	for _, line in ipairs(Stub.printed) do
+		hitLine = hitLine or string.find(line, "why=lone-wave-hit", 1, true) ~= nil
+	end
+	T.ok(hitLine, "hg-step step=hg-wait why=lone-wave-hit")
+	-- Melee: back to the back spot.
+	g.bot.GetAttackRange = function()
+		return 150
+	end
+	order = think(g)
+	T.eq(lastStep(), "hg-wait")
+	T.ok(order[1] ~= "attack", "melee keeps the back-off")
+end)
+
+T.test(
+	"defend think: an enemy Roshan's Banner is hit first, a creep it protects is not (#400, live game 63eb5ea)",
+	function()
+		local g = setup({ t1 = true })
+		-- The bot by the T1, a creep at the tower and the enemy banner just behind it.
+		g.bot._loc = Vector(MID_T1.x, MID_T1.y - 300, 0)
+		local protectedCreep = creep(g, MID_T1.x + 200, MID_T1.y + 200)
+		local banner = Stub.newUnit({
+			name = "npc_dota_roshans_banner",
+			team = TEAM_DIRE,
+			loc = Vector(MID_T1.x + 300, MID_T1.y + 300, 0),
+			hero = false,
+			-- Level 1 (items.txt: 6 health, 600 radius).
+			maxHp = 6,
+		})
+		local listBefore = GetUnitList
+		_G.GetUnitList = function(listType)
+			if listType == UNIT_LIST_ENEMIES then
+				local units = { banner }
+				for _, unit in ipairs(listBefore(listType) or {}) do
+					units[#units + 1] = unit
+				end
+				return units
+			end
+			return listBefore(listType)
+		end
+		g.bot.GetNearbyLaneCreeps = function()
+			return { protectedCreep }
+		end
+		g.bot.GetAttackRange = function()
+			return 600
+		end
+		local order = think(g)
+		T.eq(order[1], "attack")
+		T.eq(order[3], banner, "hits the banner first")
+		local function seen(text)
+			for _, line in ipairs(Stub.printed) do
+				if string.find(line, text, 1, true) then
+					return true
+				end
+			end
+			return false
+		end
+		T.ok(seen("[SHy-BANNER]") and seen("seen-enemy"), "the one-time probe")
+		T.ok(seen("radius=600 radiusFrom=maxHp"), "the level read from its max health")
+		T.ok(seen("banner-hit dist="), "banner-hit logged")
+		-- Its creep stands in the banner: the reach is the radius + range (600 + 600), but 671 is within range + 400, so
+		-- the line names the short reach.
+		T.ok(seen("range=600 reach=1200 by=range"), "banner-hit reach= by=range logged")
+		-- Melee, 671 from the banner: beyond range + 400 (550), but the creep the step would hit stands in the banner's
+		-- 600 radius, so the reach is 600 + 150 = 750 (game 138 t=4450): it walks to the banner.
+		g.bot.GetAttackRange = function()
+			return 150
+		end
+		order = think(g)
+		T.eq(order[3], banner, "walks to the banner over its immune creep")
+		T.ok(seen("range=150 reach=750 by=wave"), "banner-hit by=wave logged at once (a new reach kind)")
+		-- 1000 from the banner (beyond 750): the creep it protects is not hit, the bot holds.
+		g.bot._loc = Vector(MID_T1.x - 300, MID_T1.y - 500, 0)
+		order = think(g)
+		T.ok(order[3] ~= protectedCreep, "no hit on the immune creep")
+		T.eq(order[1], "move", "holds where it stands")
+		T.ok(seen("banner-skip-creep n=1"), "banner-skip-creep logged")
+		-- A hit on the banner: its health drop prints once (banner-hp), to check the pips per hit in a game.
+		banner._hp = 4
+		local BannerGuard = require(GetScriptDirectory() .. "/lib/systems/banner_guard")
+		BannerGuard.EnemyBanners(g.bot)
+		T.ok(seen("banner-hp from=6 to=4 drop=2"), "banner-hp logged")
+		-- A banner alive whose location the engine no longer gives (game 129 t=2823, banner_guard.lua:95 broke
+		-- DEFEND_TOWER_TOP_Think): skipped without an error, and its creep is free again.
+		banner.GetLocation = function()
+			return nil
+		end
+		g.bot.GetAttackRange = function()
+			return 600
+		end
+		order = think(g)
+		T.ok(order[3] ~= banner, "no hit on a banner without a location")
+		T.eq(order[3], protectedCreep, "the creep is hit again")
+		local banners, locs = BannerGuard.EnemyBanners(g.bot)
+		T.eq(#banners, 0, "the banner is skipped")
+		T.eq(#locs, 0, "no spot for it either")
+	end
+)
