@@ -332,6 +332,9 @@ T.test("window-end goal: nearest own wave or camp in our half, not taken, within
 	list[5].taken = true
 	T.eq(R.WindowEndGoal(list), nil, "the camp across the map is past the range: none (our nearest tower)")
 	T.eq(R.WindowEndGoal(list, 20000).key, "336,7696", "range")
+	-- Game 252 t=2155 Silencer and t=2556 Lion, deep in Radiant's half: the nearest goal was 8224 and 9103 away.
+	T.eq(R.WindowEndGoal({ { kind = "camp", key = "a", dist = 8224 } }).key, "a", "within a walk of 25 s")
+	T.eq(R.WindowEndGoal({ { kind = "camp", key = "a", dist = 9103 } }), nil, "too far for one walk")
 	T.eq(R.WindowEndGoal({}), nil, "no candidates")
 end)
 
