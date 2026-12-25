@@ -360,3 +360,47 @@ T.test("team roam: a hero standing at the wave is fought there", function()
 	T.ok(bot._pickOffRun ~= nil, "pick-off: farm would not take a wave with her by it")
 	T.ok(printedLine("pick%-off target=crystal_maiden .* wave=1") ~= nil, "[SHy-ROAM] pick-off with wave=1")
 end)
+
+-- Her T1 stands 300 from her. hp: her HP of 1000.
+local function pickOffAtTower(hp)
+	local bot, target = pickOffGame(nil)
+	target._hp = hp
+	function bot:GetActualIncomingDamage(damage)
+		return damage * 0.5
+	end
+	T.stub.towers[TEAM_DIRE][2] = T.stub.newUnit({
+		name = "npc_dota_badguys_tower1_bot",
+		team = TEAM_DIRE,
+		loc = target:GetLocation() + Vector(0, 300, 0),
+		hero = false,
+	})
+	return bot, target
+end
+
+T.test("team roam: a nearly dead lone hero is picked off under her tower too (game 251 t=726)", function()
+	local bot = pickOffAtTower(1000)
+	GetDesire()
+	T.eq(bot._pickOffRun, nil, "at full HP her tower keeps him off")
+
+	local target
+	bot, target = pickOffAtTower(200)
+	GetDesire()
+	T.ok(bot._pickOffRun ~= nil, "at 0.2 HP he goes")
+	T.ok(printedLine("tower%-dive act=go why=tank target=crystal_maiden .* gate=pick%-off") ~= nil, "the dive line")
+	-- Lion comes up behind her: over, as backup.
+	T.stub.teams[TEAM_DIRE][4]._loc = target:GetLocation() + Vector(1200, 0, 0)
+	T.stub.time = 901
+	GetDesire()
+	T.eq(bot._pickOffRun, nil, "backup ends it")
+end)
+
+T.test("team roam: a running pick-off stops at her tower only while she is healthy", function()
+	local bot, target = pickOffAtTower(200)
+	GetDesire()
+	T.ok(bot._pickOffRun ~= nil, "started")
+	target._hp = 900
+	T.stub.time = 901
+	GetDesire()
+	T.eq(bot._pickOffRun, nil, "she healed: over")
+	T.ok(printedLine("pick%-off%-end result=leave why=tower") ~= nil, "for the tower, as before")
+end)

@@ -133,7 +133,8 @@ end
 
 -- One candidate hero, before the duel read (cheap checks first): nil when it may be picked, else why not.
 -- c: { dist, othersNearTarget, othersNearBot (visible enemy heroes besides the target), unseenNear (unseen enemy
--- heroes last seen near the target or the bot within UNSEEN_SECONDS), underTower }.
+-- heroes last seen near the target or the bot within UNSEEN_SECONDS), underTower (within TOWER_RADIUS of its tower, and
+-- not a dive tower_dive.lua allows) }.
 function Rules.PlaceSkipWhy(c)
 	if (c.dist or math.huge) > Rules.WALK_RANGE then
 		return "range"

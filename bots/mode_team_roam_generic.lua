@@ -1916,16 +1916,23 @@ function TeamRoam.PickOffFind(enemies, pid)
 end
 -- The place read of a candidate: { dist, othersNearTarget, othersNearBot, unseenNear, underTower }. enemies: the
 -- visible real enemy heroes (Fu.GetRealEnemyHeroes). Unseen enemies last seen near the target or the bot within
--- PickOffRules.UNSEEN_SECONDS count as backup (GetHeroLastSeenInfo, by player ID).
+-- PickOffRules.UNSEEN_SECONDS count as backup (GetHeroLastSeenInfo, by player ID). A tower is no stop for a healthy bot
+-- on a nearly dead lone hero (#12, bots/lib/systems/tower_dive.lua; game 251 t=726: `pick-off-end why=tower` on Sniper at
+-- 0.19 HP, Bloodseeker at 0.90).
 function TeamRoam.PickOffPlace(target, enemies)
 	local Rules = TeamRoam.PickOffRules
 	local targetLoc = target:GetLocation()
+	local underTower = Fu.IsLocHaveTower(Rules.TOWER_RADIUS, true, targetLoc)
+	if underTower then
+		local TowerDive = require(GetScriptDirectory() .. "/lib/systems/tower_dive")
+		underTower = not TowerDive.Allows(bot, target, nil, "pick-off")
+	end
 	local read = {
 		dist = GetUnitToUnitDistance(bot, target),
 		othersNearTarget = 0,
 		othersNearBot = 0,
 		unseenNear = 0,
-		underTower = Fu.IsLocHaveTower(Rules.TOWER_RADIUS, true, targetLoc),
+		underTower = underTower,
 	}
 	local seen = {}
 	for _, enemy in ipairs(enemies) do
