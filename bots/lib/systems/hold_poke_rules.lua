@@ -13,6 +13,9 @@ local Rules = {}
 -- Enemy heroes this close to one of our towers are "at the tower" (judgement value from the issue: about the tower's
 -- attack range plus a step).
 Rules.TOWER_ZONE = 900
+-- The same for our Ancient. Wider: it is a big building, and a ranged hero hits it from further out (game 252, 49:52: the
+-- closest of four Dire heroes at our Ancient stood about 1000 from it).
+Rules.ANCIENT_ZONE = 1200
 -- Our heroes this close to that tower count as present (the bot itself included: it holds about 700 behind it).
 Rules.ALLY_ZONE = 1300
 -- Outside a defend mode the bot must be this close to the tower, and the tower hit by a hero, to hold there.

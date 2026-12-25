@@ -290,3 +290,99 @@ T.test("module: hold_poke loads and a hero without a listed spell gives no order
 	T.eq(HoldPoke.Think(bot), false, "Axe: nothing listed")
 	T.eq(HoldPoke.Watch(bot), false, "Axe: nothing to watch")
 end)
+
+-- Game 252, 49:52-50:04: Bloodseeker held 340 behind the Radiant Ancient with full mana, four Dire heroes on its other
+-- side, the last towers down. HoldPoke looked at towers only, so he never cast Blood Rite (range 1500, radius 600).
+local function behindAncient()
+	local bot = Stub.reset({ hero = "npc_dota_hero_bloodseeker", team = TEAM_RADIANT, time = 2995 })
+	local s = { bot = bot, orders = {}, HoldPoke = require(GetScriptDirectory() .. "/lib/systems/hold_poke") }
+	local yes = function()
+		return true
+	end
+	s.ancient = GetAncient(TEAM_RADIANT)
+	s.ancient.IsBuilding = yes
+	for _, ally in ipairs(Stub.teams[TEAM_RADIANT]) do
+		ally._loc = Vector(5000, -5000, 0)
+	end
+	bot._loc = s.ancient._loc + Vector(-240, -240, 0)
+	bot._mana, bot._maxMana = 1000, 1000
+	bot.GetActiveMode = function()
+		return BOT_MODE_DEFEND_TOWER_MID
+	end
+	bot.Action_UseAbilityOnLocation = function(_, ability, loc)
+		s.orders[#s.orders + 1] = { ability = ability, loc = loc }
+	end
+	s.enemies = Stub.teams[TEAM_DIRE]
+	for i, at in ipairs({ { 400, 300 }, { 500, 200 }, { 300, 500 }, { 700, 100 }, { 9000, 9000 } }) do
+		s.enemies[i]._loc = s.ancient._loc + Vector(at[1], at[2], 0)
+	end
+	s.rite = bot:GetAbilityByName("bloodseeker_blood_bath")
+	s.rite.IsTrained, s.rite.IsFullyCastable = yes, yes
+	s.rite.GetCastRange = function()
+		return 1500
+	end
+	s.rite.GetSpecialValueInt = function(_, key)
+		return key == "radius" and 600 or 0
+	end
+	s.rite.GetManaCost = function()
+		return 120
+	end
+	function s.printed(pattern)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern) then
+				return line
+			end
+		end
+		return nil
+	end
+	return s
+end
+
+T.test("module: a bot holding behind our Ancient casts at the heroes hitting it (game 252)", function()
+	local s = behindAncient()
+	T.eq(s.HoldPoke.Think(s.bot), true, "one order")
+	T.eq(#s.orders, 1, "one cast")
+	T.eq(s.orders[1].ability, s.rite, "Blood Rite")
+	T.ok((s.orders[1].loc - s.ancient._loc):Length2D() <= 900, "on the group in front of the Ancient")
+	T.ok(
+		s.printed("%[SHy%-POKE%] t=2995 bloodseeker cast spell=bloodseeker_blood_bath heroes=4 need=2 .* at=ancient$"),
+		"the line: " .. tostring(s.printed("SHy%-POKE"))
+	)
+end)
+
+T.test("module: no poke at the Ancient from far away, with enough of us there, or with one enemy there", function()
+	local s = behindAncient()
+	s.bot._loc = s.ancient._loc + Vector(-240, 3000, 0)
+	T.eq(s.HoldPoke.Think(s.bot), false, "3000 from it")
+	s = behindAncient()
+	for i, ally in ipairs(Stub.teams[TEAM_RADIANT]) do
+		if ally ~= s.bot then
+			ally._loc = s.ancient._loc + Vector(-100 * i, -300, 0)
+		end
+	end
+	T.eq(s.HoldPoke.Think(s.bot), false, "five of us against four")
+	T.ok(s.printed("skip why=not%-outnumbered .* at=ancient$"), tostring(s.printed("SHy%-POKE")))
+	s = behindAncient()
+	for i = 2, 5 do
+		s.enemies[i]._loc = Vector(5000, 5000, 0)
+	end
+	T.eq(s.HoldPoke.Think(s.bot), false, "one hero at it")
+end)
+
+T.test("module: a tower with the same heroes at it goes before the Ancient", function()
+	local s = behindAncient()
+	local tower = Stub.newUnit({
+		name = "npc_dota_goodguys_tower4",
+		team = TEAM_RADIANT,
+		loc = s.ancient._loc + Vector(100, 100, 0),
+		hero = false,
+	})
+	tower.IsBuilding = function()
+		return true
+	end
+	s.bot.GetNearbyTowers = function()
+		return { tower }
+	end
+	T.eq(s.HoldPoke.Think(s.bot), true)
+	T.ok(s.printed("cast spell=bloodseeker_blood_bath .* at=tower$"), tostring(s.printed("SHy%-POKE")))
+end)

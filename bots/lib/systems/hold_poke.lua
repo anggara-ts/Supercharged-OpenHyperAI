@@ -1,5 +1,5 @@
--- Hold-and-poke (#380): a bot that holds behind its own tower while a bigger enemy group pushes it casts a long-range
--- area spell at the group from where it stands, then keeps waiting for its team. The spells are in
+-- Hold-and-poke (#380): a bot that holds behind its own tower (or our Ancient) while a bigger enemy group pushes it casts
+-- a long-range area spell at the group from where it stands, then keeps waiting for its team. The spells are in
 -- bots/lib/data/hold_poke_spells.lua (from the game files), the pure rules in hold_poke_rules.lua.
 --
 -- Runs from the item think (ability_item_usage_generic.lua): HoldPoke.Watch at its top every frame (results, channel
@@ -8,14 +8,14 @@
 -- ordered in an earlier frame is never replaced.
 --
 -- Logs:
---   [SHy-POKE] t= <hero> cast spell= heroes= need= aim= dist= towerDist= enemies= allies= mode= mana=
+--   [SHy-POKE] t= <hero> cast spell= heroes= need= aim= dist= towerDist= enemies= allies= mode= mana= at=tower|ancient
 --   [SHy-POKE] t= <hero> result spell= hit= hpTaken= wait= order= towerDist= towerDistAfter= stepIn=
 --              why=hold|mode-changed|died mode= left= died=   (2s after an instant cast; a channelled one after its
 --              channel and wave, #381 game 121. stepIn: the move during the poke's own order (`order` seconds: turn,
 --              cast point, channel; -1 when it still ran); -1 when the bot left its hold then, `left` names that mode)
 --   [SHy-POKE] t= <hero> release spell= why=close|hit dist=   (a channelled poke stopped)
---   [SHy-POKE] t= <hero> skip why= enemies= allies= spells=   (5s throttle per bot; only with 2+ enemy heroes at
---                                                               a tower and a listed spell ready)
+--   [SHy-POKE] t= <hero> skip why= enemies= allies= spells= at=   (5s throttle per bot; only with 2+ enemy heroes at
+--                                                               a tower or the Ancient and a listed spell ready)
 --   [SHy-POKE] t= <hero> data-miss spell= key=   (once per bot and key: a special value read 0)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/hold_poke_rules")
@@ -151,11 +151,33 @@ local function IsHero(unit)
 	return Fu.IsValidHero(unit) and not unit:IsIllusion()
 end
 
--- Our tower with the most visible enemy heroes within Rules.TOWER_ZONE, with those heroes.
+-- Our towers near the bot, and our Ancient when it is near: { unit =, zone =, at = "tower"|"ancient" }. Game 252,
+-- 49:52-50:04: Bloodseeker held behind the Ancient with full mana and Blood Rite (range 1500) while four Dire heroes took
+-- it from 100% to 55%. The last towers were down, so there was nothing to poke from and he cast nothing.
+local function NearBuildings(bot)
+	local buildings = {}
+	for _, tower in pairs(bot:GetNearbyTowers(HoldPoke.TOWER_SEARCH, false) or {}) do
+		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
+			buildings[#buildings + 1] = { unit = tower, zone = Rules.TOWER_ZONE, at = "tower" }
+		end
+	end
+	local ancient = GetAncient(GetTeam())
+	if
+		ancient ~= nil
+		and Fu.IsValidBuilding(ancient)
+		and ancient:IsAlive()
+		and GetUnitToUnitDistance(bot, ancient) <= HoldPoke.TOWER_SEARCH
+	then
+		buildings[#buildings + 1] = { unit = ancient, zone = Rules.ANCIENT_ZONE, at = "ancient" }
+	end
+	return buildings
+end
+
+-- Our tower (or the Ancient) with the most visible enemy heroes in its zone, with those heroes and what it is.
 local function ThreatenedTower(bot)
-	local towers = bot:GetNearbyTowers(HoldPoke.TOWER_SEARCH, false) or {}
-	if #towers == 0 then
-		return nil, nil
+	local buildings = NearBuildings(bot)
+	if #buildings == 0 then
+		return nil, nil, nil
 	end
 	local enemies = {}
 	for _, hero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
@@ -164,23 +186,21 @@ local function ThreatenedTower(bot)
 		end
 	end
 	if #enemies < Rules.MIN_HEROES then
-		return nil, nil
+		return nil, nil, nil
 	end
-	local bestTower, bestList = nil, nil
-	for _, tower in pairs(towers) do
-		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
-			local list = {}
-			for _, hero in ipairs(enemies) do
-				if GetUnitToUnitDistance(tower, hero) <= Rules.TOWER_ZONE then
-					list[#list + 1] = hero
-				end
-			end
-			if bestList == nil or #list > #bestList then
-				bestTower, bestList = tower, list
+	local bestTower, bestList, bestAt = nil, nil, nil
+	for _, building in ipairs(buildings) do
+		local list = {}
+		for _, hero in ipairs(enemies) do
+			if GetUnitToUnitDistance(building.unit, hero) <= building.zone then
+				list[#list + 1] = hero
 			end
 		end
+		if bestList == nil or #list > #bestList then
+			bestTower, bestList, bestAt = building.unit, list, building.at
+		end
 	end
-	return bestTower, bestList
+	return bestTower, bestList, bestAt
 end
 
 local function CountAllies(tower)
@@ -193,7 +213,7 @@ local function CountAllies(tower)
 	return n
 end
 
-local function LogSkip(bot, now, why, enemies, allies, ready)
+local function LogSkip(bot, now, why, enemies, allies, ready, at)
 	if now < (bot._pokeSkipLogAt or -1) then
 		return
 	end
@@ -202,7 +222,7 @@ local function LogSkip(bot, now, why, enemies, allies, ready)
 	for _, entry in ipairs(ready) do
 		names[#names + 1] = entry.spell.name
 	end
-	Say(bot, "skip why=%s enemies=%d allies=%d spells=%s", why, enemies, allies, table.concat(names, ","))
+	Say(bot, "skip why=%s enemies=%d allies=%d spells=%s at=%s", why, enemies, allies, table.concat(names, ","), at)
 end
 
 -- The result of the last poke ([SHy-POKE] result) when Rules.ResultAt says, or at once when the bot died.
@@ -362,7 +382,7 @@ function HoldPoke.Think(bot)
 	if #ready == 0 then
 		return false
 	end
-	local tower, enemies = ThreatenedTower(bot)
+	local tower, enemies, at = ThreatenedTower(bot)
 	if tower == nil or #enemies < Rules.MIN_HEROES then
 		return false
 	end
@@ -386,7 +406,7 @@ function HoldPoke.Think(bot)
 		towerToEnemies = Rules.Dist(towerLoc, center),
 	})
 	if not ok then
-		LogSkip(bot, now, why, #enemies, allies, ready)
+		LogSkip(bot, now, why, #enemies, allies, ready, at)
 		return false
 	end
 	local towerHp = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
@@ -427,7 +447,7 @@ function HoldPoke.Think(bot)
 	end
 	local pick = Rules.Pick(options)
 	if pick == nil then
-		LogSkip(bot, now, lastWhy, #enemies, allies, ready)
+		LogSkip(bot, now, lastWhy, #enemies, allies, ready, at)
 		return false
 	end
 	local aimLoc = Vector(pick.aim.x, pick.aim.y, botLoc.z or 0)
@@ -459,7 +479,8 @@ function HoldPoke.Think(bot)
 	}
 	Say(
 		bot,
-		"cast spell=%s heroes=%d need=%d aim=%.0f,%.0f dist=%.0f towerDist=%.0f enemies=%d allies=%d mode=%s mana=%.0f",
+		"cast spell=%s heroes=%d need=%d aim=%.0f,%.0f dist=%.0f towerDist=%.0f enemies=%d allies=%d mode=%s mana=%.0f"
+			.. " at=%s",
 		pick.name,
 		pick.count,
 		pick.needed,
@@ -470,7 +491,8 @@ function HoldPoke.Think(bot)
 		#enemies,
 		allies,
 		ModeName(mode),
-		mana
+		mana,
+		at
 	)
 	return true
 end
