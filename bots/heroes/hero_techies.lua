@@ -915,9 +915,16 @@ function X.SkillsComplement()
 		-- A team-fight blast also prints the kill estimate (2026-12-25 decision): killEst= estCombo= estDmg= estHp=,
 		-- `-` when the "kills alone" exception was not what let it through. The 5 s mute reads the line without it,
 		-- so a re-ordered blast is not printed again just because the target's HP moved.
+		-- landDist= is Techies to the ordered spot, kept out of the mute for the same reason.
 		local blastLine =
 			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or "")
-		X.LogTechies(blastLine .. (blastOffWhy == "fight" and bot._blastEst or ""), 0, blastOffLocation, blastLine)
+		local landDist = string.format(" landDist=%.0f", GetUnitToLocationDistance(bot, blastOffLocation))
+		X.LogTechies(
+			blastLine .. landDist .. (blastOffWhy == "fight" and bot._blastEst or ""),
+			0,
+			blastOffLocation,
+			blastLine
+		)
 		-- Log only (game 246): follow this order until it is cast or gone (X.WatchBlastOrder).
 		X.ReportLogError("blast-watch-start", pcall(X.StartBlastWatch, blastOffWhy, blastOffLocation))
 		if blastOffWhy == "escape" then
@@ -2275,11 +2282,50 @@ function X.AlliesNearLanding(landing, radius)
 	end
 	return near
 end
--- Blast Off onto a channelling enemy hero, any channel, when the landing is safe (BlastRules.Channel). Returns the
--- landing or nil; a skip logs [SHy-TECHIES] techies blast-skip why=channel-tower|channel-outnumbered (once per 10 s
--- per reason).
-function X.ConsiderBlastChannel(enemyHero)
-	local landing = enemyHero:GetLocation()
+-- The spot a team-fight or channel Blast Off is ordered at (BlastRules.AimDistance): the wanted one when he can cast at
+-- it from where he stands, else the point in range on the line to it. Returns the spot, and true when it was pulled in
+-- (the caller then checks who the blast still catches there).
+function X.BlastAimSpot(wanted, castRange)
+	local dist = GetUnitToLocationDistance(bot, wanted)
+	local aim = BlastRules.AimDistance(dist, castRange)
+	if aim >= dist then
+		return wanted, false
+	end
+	return Fu.Site.GetXUnitsTowardsLocation(bot, wanted, aim), true
+end
+-- The team-fight blast's landing and the heroes it catches there: the middle of the group the area search found, and
+-- the group. A middle he cannot cast at from where he stands is pulled in (X.BlastAimSpot), and the group is then the
+-- heroes near that spot. Returns nil when fewer than two are caught.
+function X.TeamFightLanding(searchRange, castRange, radius)
+	local aoe = bot:FindAoELocation(true, true, bot:GetLocation(), searchRange, radius, 0, 0)
+	local found = Fu.GetEnemiesNearLoc(aoe.targetloc, radius * 0.8)
+	local caught, cursed = X.SplitCursedHeroes(found)
+	if #caught < 2 then
+		if #found >= 2 and cursed ~= nil then
+			X.LogBlastSkip(cursed, "cursed")
+		end
+		return nil
+	end
+	local landing, pulled = X.BlastAimSpot(Fu.GetCenterOfUnits(caught), castRange)
+	if pulled then
+		local first = caught[1]
+		caught = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(landing, radius * 0.8))
+		if #caught < 2 then
+			X.LogBlastSkip(first, "fight-far")
+			return nil
+		end
+	end
+	return landing, caught
+end
+-- Blast Off onto a channelling enemy hero, any channel, when the landing is safe (BlastRules.Channel). The landing is
+-- on him, or as near as Techies can cast from where he stands (X.BlastAimSpot): a channeller stands still, so the blast
+-- still catches him from a spot that was pulled in. Returns the landing or nil; a skip logs [SHy-TECHIES] techies
+-- blast-skip why=channel-tower|channel-outnumbered (once per 10 s per reason).
+function X.ConsiderBlastChannel(enemyHero, castRange, radius)
+	local landing = X.BlastAimSpot(enemyHero:GetLocation(), castRange)
+	if GetUnitToLocationDistance(enemyHero, landing) > radius * 0.8 then
+		return nil
+	end
 	local abilityName = nil
 	local okName, activeName = pcall(function()
 		local active = enemyHero:GetCurrentActiveAbility()
@@ -2344,6 +2390,13 @@ function X.ConsiderBlastOff(ignoreMana)
 	local castPoint = blastOffAbility:GetCastPoint()
 	local radius = blastOffAbility:GetSpecialValueInt("radius")
 	local flightDuration = blastOffAbility:GetSpecialValueFloat("duration")
+	-- The real cast range and radius (datafeed: 1000 and 400). The save and initiate-2 branches look no farther, and
+	-- the team-fight and channel landings stay inside it (X.BlastAimSpot). The engage branch may still walk in.
+	local exactRange = blastOffAbility:GetCastRange()
+	if exactRange == nil or exactRange < 100 then
+		exactRange = 1000
+	end
+	local blastRadius = (radius ~= nil and radius >= 100) and radius or 400
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	for _, enemyHero in pairs(enemiesInRange) do
 		if
@@ -2364,7 +2417,7 @@ function X.ConsiderBlastOff(ignoreMana)
 				if X.IsCursedByWyvern(enemyHero) then
 					X.LogBlastSkip(enemyHero, "cursed")
 				else
-					local channelAt = X.ConsiderBlastChannel(enemyHero)
+					local channelAt = X.ConsiderBlastChannel(enemyHero, exactRange, blastRadius)
 					if channelAt ~= nil then
 						return BOT_ACTION_DESIRE_HIGH, channelAt, "channel"
 					end
@@ -2374,24 +2427,13 @@ function X.ConsiderBlastOff(ignoreMana)
 	end
 	bot._blastNote = nil
 	bot._blastEst = nil
-	-- The real cast range and radius (datafeed: 1000 and 400) for the two no-kill branches: no walk-in.
-	local exactRange = blastOffAbility:GetCastRange()
-	if exactRange == nil or exactRange < 100 then
-		exactRange = 1000
-	end
-	local blastRadius = (radius ~= nil and radius >= 100) and radius or 400
 	local saveAt = X.ConsiderBlastSave(exactRange, blastRadius)
 	if saveAt ~= nil then
 		return BOT_ACTION_DESIRE_HIGH, saveAt, "save"
 	end
 	if Fu.IsInTeamFight(bot, 1200) then
-		local aoeLocation = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
-		local rawEnemies = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius * 0.8)
-		local enemiesInRadius, cursedEnemy = X.SplitCursedHeroes(rawEnemies)
-		if rawEnemies ~= nil and #rawEnemies >= 2 and #enemiesInRadius < 2 and cursedEnemy ~= nil then
-			X.LogBlastSkip(cursedEnemy, "cursed")
-		end
-		if #enemiesInRadius >= 2 and not Fu.IsLocationInChrono(Fu.GetCenterOfUnits(enemiesInRadius)) then
+		local landing, enemiesInRadius = X.TeamFightLanding(castRange, exactRange, blastRadius)
+		if landing ~= nil and not Fu.IsLocationInChrono(landing) then
 			local kills = false
 			for _, enemy in pairs(enemiesInRadius) do
 				if X.ComboKills(enemy) then
@@ -2406,7 +2448,6 @@ function X.ConsiderBlastOff(ignoreMana)
 				-- alone: the first hero the combo kills with no follow-up share. It lets the blast go in outnumbered, but
 				-- no lower than side -2 (BlastRules.FIGHT_ALONE_SIDE, 2026-12-25 decision), and the blast line names
 				-- him with the estimate (X.KillEstimateNote).
-				local landing = Fu.GetCenterOfUnits(enemiesInRadius)
 				local alone = nil
 				for _, enemy in pairs(enemiesInRadius) do
 					if X.ComboKillsAlone(enemy) then

@@ -338,6 +338,81 @@ T.test("techies blast: the fight gate takes the solo-kill hero and names it when
 	)
 end)
 
+-- 2026-12-25 decision (#376): a team-fight or channel Blast Off lands inside the real cast range, so the cast starts
+-- without a walk. Both used to aim up to 1200 away (the 1000 cast range plus the shared 200 walk-in bonus).
+T.test("techies blast: how far out a team-fight or channel blast aims", function()
+	local R = load()
+	T.eq(R.AimDistance(700, 1000), 700, "in range: the wanted spot itself")
+	T.eq(R.AimDistance(950, 1000), 950, "at the limit")
+	T.eq(R.AimDistance(980, 1000), 950, "the last 50 of the range are left out, as for the escape")
+	T.eq(R.AimDistance(1200, 1000), 950, "the old walk-in edge is pulled in")
+	T.eq(R.AimDistance(1100, 1200), 1100, "a longer cast range (item) reaches farther")
+	T.eq(R.AimDistance(1200, nil), 950, "no range read: the game data 1000")
+end)
+
+T.test("techies blast: team-fight and channel landings stay inside the cast range", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	local enemies = T.stub.teams[GetOpposingTeam()]
+	T.stub.time = 600
+	bot._loc = Vector(-800, 0, 0)
+	for _, ally in ipairs(T.stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = Vector(-9000, -9000, 0)
+		end
+	end
+	-- Enemy heroes at these distances from him, in a line; the others far away. The area search answers their middle.
+	-- 11 s later: a new frame for the per-frame hero list, and past the skip line's 10 s.
+	local function place(...)
+		local dists, sum = { ... }, 0
+		for i, enemy in ipairs(enemies) do
+			enemy._loc = dists[i] ~= nil and Vector(-800 + dists[i], 0, 0) or Vector(9000, 9000, 0)
+			sum = sum + (dists[i] or 0)
+		end
+		bot.FindAoELocation = function()
+			return { count = #dists, targetloc = Vector(-800 + sum / #dists, 0, 0) }
+		end
+		T.stub.time = T.stub.time + 11
+	end
+	local function skips(text)
+		local count = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, text, 1, true) then
+				count = count + 1
+			end
+		end
+		return count
+	end
+
+	place(700, 800)
+	local landing, caught = X.TeamFightLanding(1200, 1000, 400)
+	T.near(GetUnitToLocationDistance(bot, landing), 750, 0.5, "in range: the middle of the two, as before")
+	T.eq(#caught, 2, "both caught")
+
+	place(1130, 1230)
+	landing, caught = X.TeamFightLanding(1200, 1000, 400)
+	T.near(GetUnitToLocationDistance(bot, landing), 950, 0.5, "their middle at 1180 is pulled in to 950")
+	T.eq(#caught, 2, "the blast still catches both, 180 and 280 past the landing")
+
+	place(1100, 1360)
+	landing = X.TeamFightLanding(1200, 1000, 400)
+	T.eq(landing, nil, "pulled in from 1230 it catches one of the two: no blast on this think")
+	T.eq(skips("blast-skip why=fight-far"), 1, "and says so")
+
+	place(700)
+	T.eq(X.TeamFightLanding(1200, 1000, 400), nil, "one hero is no team-fight blast, as before")
+	T.eq(skips("blast-skip why=fight-far"), 1, "with no far line for it")
+
+	place(1180)
+	landing = X.ConsiderBlastChannel(enemies[1], 1000, 400)
+	T.near(GetUnitToLocationDistance(bot, landing), 950, 0.5, "a channelling hero at 1180: 230 short of him")
+	place(700)
+	landing = X.ConsiderBlastChannel(enemies[1], 1000, 400)
+	T.near(GetUnitToLocationDistance(bot, landing), 700, 0.5, "a channelling hero in range: on him, as before")
+end)
+
 -- Game 246 (#376): Blast Off ordered and never cast. `mine-air order=no why=no-flight-seen` after three
 -- `blast why=fight` lines in a second (t=1083-1084), after `blast why=channel` (t=1148) and after `blast why=fight`
 -- then `blast why=initiate` (t=1841-1842).

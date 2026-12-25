@@ -263,9 +263,18 @@ function TechiesBlastRules.EscapeDistance(castRange)
 	local range = (castRange ~= nil and castRange >= 100) and castRange or 1000
 	return range - TechiesBlastRules.ESCAPE_EDGE_MARGIN
 end
+-- How far out a team-fight or channel Blast Off aims (maintainer decision, 2026-12-25): the wanted spot, but no farther
+-- than the escape does (950 of the 1000 cast range), so the cast starts from where he stands. Both branches look for
+-- heroes up to the cast range plus the shared 200 walk-in bonus and aimed at them, so he walked to a far one first.
+-- Games 235-246, orders whose flight the log can judge: 18 of 50 team-fight and 8 of 16 channel orders were never cast.
+-- The walk is only a part of that: 11 of 63 save orders were lost too, and those already aim inside the cast range.
+-- dist: Techies to the wanted spot. Returns the distance to aim at.
+function TechiesBlastRules.AimDistance(dist, castRange)
+	return math.min(dist or 0, TechiesBlastRules.EscapeDistance(castRange))
+end
 
--- How long after the order a Blast Off may still start: a fight or chase spot up to 200 past the cast range is walked
--- first (about 0.7 s at 300 speed), plus the turn.
+-- How long after the order a Blast Off may still start: an engage or chase spot past the cast range is walked first
+-- (200 past it is about 0.7 s at 300 speed), plus the turn. A team-fight or channel spot is in range (AimDistance).
 TechiesBlastRules.WALK_GRACE = 4.0
 -- When he lands, so the post-blast steps (the mine decision, Sticky Bomb) count from the real landing, not from the
 -- order (game 192 t=1356: ordered at 1356, the flight began about 1358.8, so the old window of 1.75 to 3.5 s after the
