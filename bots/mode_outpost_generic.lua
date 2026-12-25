@@ -1903,7 +1903,13 @@ function ConsiderGeneralRoamingInConditions()
 		or bot:WasRecentlyDamagedByAnyHero(2.0)
 		or Fu.IsGoingOnSomeone(bot)
 		or Fu.IsInTeamFight(bot, 1200)
-	shouldSpreadOut = not isFighting and not Fu.IsInLaningPhase() and Fu.Utils.ShouldBotsSpreadOut(bot, 450)
+	-- Not while it pushes, defends or takes Roshan (#517; maintainer, 2026-12-24: bots that wait at one spot get no spread
+	-- spot, only the held-back support does, bots/lib/systems/spread.lua). Game 252 t=2478-2489, four heroes on our high
+	-- ground: 11 of these steps, up to 2 s each, took waiting defenders off their step.
+	shouldSpreadOut = not isFighting
+		and not Fu.IsInLaningPhase()
+		and not (Fu.IsPushing(bot) or Fu.IsDefending(bot) or Fu.IsDoingRoshan(bot))
+		and Fu.Utils.ShouldBotsSpreadOut(bot, 450)
 	if shouldSpreadOut then
 		bot._outpostWhy = "spread"
 		return 0.91
