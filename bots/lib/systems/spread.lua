@@ -579,6 +579,16 @@ TickTeam = function(state, now)
 		if entry ~= nil then
 			entry.ult, castAt = UltOf(state, entry, now)
 		end
+		-- The held hero in sight near the group with his spell ready (SpreadRules.SEEN_NEAR).
+		local casterNear = false
+		if entry ~= nil and entry.ult ~= "cooldown" and biggest ~= nil then
+			local okSeen, info = pcall(GetHeroLastSeenInfo, entry.pid)
+			local last = okSeen and type(info) == "table" and info[1] or nil
+			if last ~= nil and last.location ~= nil and (last.time_since_seen or 999) <= SpreadRules.UNSEEN_AFTER then
+				local dx, dy = last.location.x - biggest.cx, last.location.y - biggest.cy
+				casterNear = dx * dx + dy * dy <= SpreadRules.SEEN_NEAR * SpreadRules.SEEN_NEAR
+			end
+		end
 		-- The follower walked into a fight: a defend fight step (NoteDefendStep set joinStep) or the attack mode.
 		if held ~= nil and held.joinStep == nil and byId[held.follower] ~= nil then
 			local okMode, mode = pcall(function()
@@ -601,6 +611,7 @@ TickTeam = function(state, now)
 			castAt = castAt,
 			fight = biggest ~= nil and FightAt(members, biggest.cx, biggest.cy) or false,
 			followerJoined = held ~= nil and held.joinStep ~= nil,
+			casterNear = casterNear,
 			followerOut = followerOut,
 		})
 		-- The skip line: when a hold starts with another follower, or (at most every SKIP_LOG_EVERY) when the skip left no

@@ -211,6 +211,11 @@ T.test("hold-back: starts against an unseen listed hero past 6:00 with 3+ waitin
 	T.eq(e4, nil, "9s with no threat: still held")
 	local _, e5, w5 = R.HoldStep(kept, with({ now = 615, threat = NONE }))
 	T.eq(e5 .. ":" .. w5, "end:quiet", "10s with no threat")
+	-- Game 252 t=1160: Earthshaker in sight 3500 away with Echo Slam ready; it caught all five 7 s after the quiet end.
+	local seen = R.HoldStep(hold, with({ now = 700, threat = NONE, casterNear = true }))
+	T.eq(seen and seen.lastThreat, 700, "in sight near the group: still a threat")
+	T.eq(select(2, R.HoldStep(seen, with({ now = 709, threat = NONE }))), nil, "9 s after he left: held")
+	T.eq(select(3, R.HoldStep(seen, with({ now = 710, threat = NONE }))), "quiet", "10 s after he left: ends")
 	local _, e6 = R.HoldStep(kept, with({ now = 606, castAt = 590 }))
 	T.eq(e6, nil, "a cast before the hold started does not release it")
 	-- #517 (game 231, maintainer 2026-12-21 on #478): no hold while the spell is known on cooldown.

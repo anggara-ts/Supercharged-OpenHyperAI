@@ -41,6 +41,11 @@ SpreadRules.REARM = 10
 SpreadRules.LEFT_AFTER = 3
 -- An enemy hero not seen for longer than this (seconds) is out of sight.
 SpreadRules.UNSEEN_AFTER = 1
+-- The held hero in sight this close to the group (units) with his spell not known on cooldown is a threat like an unseen
+-- one: the hold does not go quiet. Game 252 t=1145-1167: Techies was held back against Earthshaker, who came into sight
+-- at t=1150 and stood 3500 from the group at t=1159 (Echo Slam ready). The hold ended why=quiet at t=1160, and 7 s later
+-- his Blink and Echo Slam caught all five. About 5 s of walking, a Blink (1200) and the slam's 700: a choice.
+SpreadRules.SEEN_NEAR = 4000
 -- The follower's distance behind the group's centre: the spell's radius + HOLD_MARGIN, kept within HOLD_MIN..HOLD_MAX.
 SpreadRules.HOLD_MARGIN = 200
 SpreadRules.HOLD_MIN = 700
@@ -318,7 +323,8 @@ end
 -- alive), castAt (when the held hero's listed spell was last reported cast, seen or not, or nil: his other spells and
 -- items do not count), fight (an ally at the group was hit by a hero just now), followerJoined (the hold's follower
 -- walked into a fight since the hold started: a defend fight step, IsDefendFight, or the attack mode; it ends the hold
--- at once, not LEFT_AFTER later: game 243 t=2757-2759), followerOut (the hold's follower has no
+-- at once, not LEFT_AFTER later: game 243 t=2757-2759), casterNear (the held hero is in sight within SEEN_NEAR of the
+-- group and his spell is not known on cooldown), followerOut (the hold's follower has no
 -- wait in a group of HOLD_MIN_GROUP+ this pass, so it gets no hold-back spot: it left the wait, LEFT_AFTER).
 -- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
 function SpreadRules.HoldStep(hold, s)
@@ -344,7 +350,8 @@ function SpreadRules.HoldStep(hold, s)
 		else
 			hold.outSince = nil
 		end
-		if s.threat ~= nil and s.threat.vs == hold.vs and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP then
+		local threatened = s.casterNear or s.threat ~= nil and s.threat.vs == hold.vs
+		if threatened and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP then
 			hold.lastThreat = now
 		end
 		if now - (hold.lastThreat or hold.since) >= SpreadRules.HOLD_QUIET then
