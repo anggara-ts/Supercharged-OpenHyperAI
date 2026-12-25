@@ -1291,7 +1291,7 @@ function Push.GetPushDesire(bot, lane)
 	bot._lastPushChatDesire = desire
 	-- A bot carrying out a human's forced order elsewhere (#222): this lane stays under the order's desire, so a kill
 	-- push (0.99) does not pull it away (maintainer, game 078: the human insisting outranks the team's calls).
-	local orderCap = HumanOrders.CapForOrder(bot)
+	local orderCap = HumanOrders.PushCap(bot, desire)
 	if orderCap ~= nil and desire > orderCap then
 		bot.pushDesire = orderCap
 		return orderCap

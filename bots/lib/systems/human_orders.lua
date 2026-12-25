@@ -892,6 +892,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	if kind == "rosh" then
 		-- Refuse only while Roshan is surely dead: between 8 and 11 minutes he may be up (Rules.RoshanSurelyDead).
 		facts.roshanAlive = not Rules.RoshanSurelyDead(Fu.GetRoshanKillTime(), DotaTime(), Fu.IsModeTurbo())
+		if Orders.RoshBeatsPush() then
+			Rules.FreePushers(cands)
+		end
 	end
 	local need = Rules.Need(kind, facts)
 	local obey, queue, ignore, decisions =
@@ -1733,6 +1736,39 @@ function Orders.CapForOrder(bot)
 		return nil
 	end
 	return Desire(bot, order) - 0.01
+end
+
+-- A human's Roshan call goes before any push now: their base is open and we are more (StrengthPush.BaseCloseOut; the
+-- whole team follows it then, maintainer 2026-12-25). strength_push.lua loads this module on first use, so this side
+-- does the same.
+function Orders.RoshBeatsPush()
+	if Orders.strengthPush == nil then
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+		Orders.strengthPush = ok and type(module) == "table" and module or false
+	end
+	return Orders.strengthPush ~= false and Orders.strengthPush.BaseCloseOut() == true
+end
+
+-- Push.GetPushDesire: the most a lane the bot is not ordered to may return, else nil. CapForOrder for a forced order;
+-- and for a Roshan ping the team agreed with, just under its 0.75 while Orders.RoshBeatsPush. Game 252: the ping of
+-- t=2883 waited for the fight to end, and from t=2895 two bots read `call desire=0.75 why=ping` against
+-- `advantage-push desire=0.90`: nobody went until a forced ping at t=2907. Line, once per order and bot, with the
+-- `desire` it holds down: [SHy-PING] <hero> push-cap id= why=rosh-call from= to=.
+function Orders.PushCap(bot, desire)
+	local cap = Orders.CapForOrder(bot)
+	if cap ~= nil then
+		return cap
+	end
+	local order = Orders.ForBot(bot)
+	if order == nil or order.kind ~= "rosh" or not Orders.RoshBeatsPush() then
+		return nil
+	end
+	cap = Desire(bot, order) - 0.01
+	if (desire or 0) > cap and bot._roshPushCapId ~= order.id then
+		bot._roshPushCapId = order.id
+		Log("%s push-cap id=%d why=rosh-call from=%.2f to=%.2f", Short(bot), order.id or -1, desire, cap)
+	end
+	return cap
 end
 
 -- Push.GetPushDesire: the order's desire for the ordered lane, else nil.

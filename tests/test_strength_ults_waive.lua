@@ -484,3 +484,52 @@ T.test("strength base close-out: the team's Roshan window call stays off while t
 	strength.kind = "lead"
 	T.eq(armed(), false, "a lead window: off as before")
 end)
+
+-- A human's Roshan call goes before every push while their base is open and we are more (maintainer, 2026-12-25), also
+-- the push after a wipe. Game 252: a ping at t=2883; from t=2895 two bots read `call desire=0.75 why=ping` against
+-- `advantage-push desire=0.90`, three refused the ping of t=2905 as `busy:push-mid`, and nobody went before t=2907.
+T.test("strength base close-out: a Roshan ping goes before every push, also the one after a wipe", function()
+	local cands = {
+		{ state = "busy:push-mid" },
+		{ state = "busy:push-top" },
+		{ state = "busy:defend-mid" },
+		{ state = "fight" },
+		{ state = "low-hp" },
+		{ state = "ok" },
+	}
+	local OrderRules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
+	T.eq(OrderRules.FreePushers(cands), 2, "the two pushers can answer the ping")
+	T.eq(cands[1].state, "ok")
+	T.eq(cands[2].state, "ok")
+	T.eq(cands[3].state, "busy:defend-mid", "a defender stays")
+	T.eq(cands[4].state, "fight", "a fight ends first")
+	T.eq(cands[5].state, "low-hp")
+	T.eq(OrderRules.FreePushers(nil), 0, "no candidates")
+
+	local bot = T.stub.reset({ hero = "npc_dota_hero_life_stealer", time = 2895 })
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local function dead(count)
+		for slot = 1, 5 do
+			T.stub.teams[GetOpposingTeam()][slot]._alive = slot > count
+		end
+		S.State().baseOpenAt = nil
+	end
+	dead(3)
+	T.eq(S.BaseCloseOut(), true, "5 against 2, their barracks down")
+	T.eq(Orders.PushCap(bot, 0.9), nil, "no order: the push as before")
+	local order = { id = 22, kind = "rosh", tier = "ask", bots = {} }
+	order.bots[bot:GetPlayerID()] = { state = "obey", unit = bot }
+	Orders.state.order = order
+	T.near(Orders.PushCap(bot, 0.9), 0.74, 0.001, "the push after the wipe stays under the ping's 0.75")
+	T.ok(printedLine("push%-cap id=22 why=rosh%-call from=0.90 to=0.74"), "one line says so")
+	dead(1)
+	T.eq(S.BaseCloseOut(), false, "5 against 4")
+	T.eq(Orders.PushCap(bot, 0.9), nil, "4 of theirs alive: a ping asks, the push may go on")
+	dead(3)
+	order.kind = "farm"
+	T.eq(Orders.PushCap(bot, 0.9), nil, "only a Roshan call")
+	order.kind, order.tier = "rosh", "force-all"
+	T.near(Orders.PushCap(bot, 0.9), 0.96, 0.001, "a forced call as before")
+	Orders.state.order = nil
+end)

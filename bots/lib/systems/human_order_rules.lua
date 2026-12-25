@@ -94,6 +94,19 @@ end
 function Rules.IsBusy(mode, modeDesire, orderDesire, orderMode)
 	return mode ~= nil and mode ~= orderMode and (modeDesire or 0) > (orderDesire or Rules.ASK_DESIRE)
 end
+-- A Roshan request in a base close-out (Orders.RoshBeatsPush): the whole team follows it (maintainer, 2026-12-25), so a
+-- push does not keep a bot from it. Game 252 t=2905: three bots refused the ping as `busy:push-mid`. The other states
+-- (a fight, a retreat, low HP, a defence) stay. Changes the candidates' states; returns how many it freed.
+function Rules.FreePushers(cands)
+	local freed = 0
+	for _, cand in ipairs(cands or {}) do
+		if type(cand.state) == "string" and cand.state:match("^busy:push%-") ~= nil then
+			cand.state = "ok"
+			freed = freed + 1
+		end
+	end
+	return freed
+end
 -- A forced order lasts long enough for the farthest bot to get there (ETA + FORCE_SLACK_SECONDS), within
 -- ORDER_SECONDS..FORCE_MAX_SECONDS.
 Rules.FORCE_SLACK_SECONDS = 15

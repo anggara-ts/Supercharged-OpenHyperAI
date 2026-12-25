@@ -467,6 +467,23 @@ local function CloseOutRead(state, team, i, tier)
 	local keep, why = Rules.RoshanKeep(c)
 	return keep, c, why
 end
+-- Their base is open and we are more (StrengthRules.CloseOutHolds on a live read, kept half a second), whether or not a
+-- strength window runs. A human's Roshan call goes before every push then, also the one after a wipe, which this module
+-- does not own (HumanOrders.RoshBeatsPush).
+function StrengthPush.BaseCloseOut(team)
+	team = team or GetTeam()
+	local state = TeamState(team)
+	local now = DotaTime()
+	if state.baseOpenAt == nil or now < state.baseOpenAt or now - state.baseOpenAt >= 0.5 then
+		state.baseOpenAt = now
+		state.baseOpen = Rules.CloseOutHolds({
+			raxDown = TheirBarracksDown(),
+			ours = AliveCount(team),
+			theirs = AliveCount(GetOpposingTeam()) + RespawnSoon(Rules.DEFAULTS.ultsWaiveRespawnSoon),
+		})
+	end
+	return state.baseOpen == true
+end
 -- When a keep ends, and why (game 246: the bots held at t=1562 were at Roshan at t=1566, and no line said whether the
 -- keep still ran); also when a human's Roshan call is what stops one from starting. Line (one per keep, the second kind
 -- once per 10 s): [SHy-PUSH] strength-keep-end why=human-rosh|their-alive|not-more|no-rax|not-base held= ours= theirs=
