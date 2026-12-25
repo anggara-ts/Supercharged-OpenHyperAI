@@ -62,25 +62,38 @@ end)
 T.test("strength sent-off: fewer than three pushers left ends the window, why=few-pushers", function()
 	local R = rules()
 	T.eq(R.DEFAULTS.minPushers, 3, "a choice: three pushers")
-	-- A keep-push trade split-sends up to two bots and never ended a window: three left go on.
-	T.eq(endWhy(R, { sentOff = 2 }), nil, "two sent of five: three go on")
-	T.eq(endWhy(R, { preDefend = true, sentOff = 2 }), nil, "also while the team pre-defends")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 2 }), nil, "two sent of five: three go on")
 	T.eq(endWhy(R, { preDefend = true, sentOff = 3 }), "few-pushers", "three sent: two left")
 	-- Game 245 t=2105-2107: `forecast-lane lane=mid tier=2 enemies=4 ... sent=earthshaker`, then Death Prophet, Shadow
 	-- Demon and Keeper were sent at t=2106: one pusher left.
 	T.eq(endWhy(R, { preDefend = true, sentOff = 4 }), "few-pushers", "game 245 t=2107: four sent")
-	T.eq(endWhy(R, { sentOff = 3 }), "few-pushers", "the count ends it, whatever the trade")
-	T.eq(endWhy(R, { aliveUs = 4, aliveThem = 4, sentOff = 1 }), nil, "four alive, one sent: three go on")
-	T.eq(endWhy(R, { aliveUs = 4, aliveThem = 4, sentOff = 2 }), "few-pushers", "four alive, two sent: two left")
+	local four = { preDefend = true, aliveUs = 4, aliveThem = 4, sentOff = 1 }
+	T.eq(endWhy(R, four), nil, "four alive, one sent: three go on")
+	four.sentOff = 2
+	T.eq(endWhy(R, four), "few-pushers", "four alive, two sent: two left")
 	-- The rules before it keep their reasons.
-	T.eq(endWhy(R, { sentOff = 3, defendDesire = 0.5 }), "defend", "a lane to defend is named first")
-	T.eq(endWhy(R, { sentOff = 3, targetAlive = false }), "building-down", "the building fell")
-	T.eq(endWhy(R, { sentOff = 3 }, nil, 140), "timeout", "the hold ran out")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 3, defendDesire = 0.5 }), "defend", "a lane to defend is named first")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 3, targetAlive = false }), "building-down", "the building fell")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 3 }, nil, 140), "timeout", "the hold ran out")
 	local lateEven = { startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }
-	T.eq(endWhy(R, { sentOff = 1 }, lateEven), nil, "a late-even window goes on with four")
-	T.eq(endWhy(R, { sentOff = 3 }, lateEven), "few-pushers", "and ends with two")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 1 }, lateEven), nil, "a late-even window goes on with four")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 3 }, lateEven), "few-pushers", "and ends with two")
 	T.eq(R.Cooldown("few-pushers"), 20, "the normal cooldown")
 	T.eq(R.Cooldown("few-pushers", "late-even"), 60, "late-even: the retry, not the 90s of a lost fight")
+end)
+
+-- The floor stands where the old pre-defend end stood: it reads only while the team pre-defends, and there
+-- StrengthRules.Decide starts no new window either. When we trade (DefendForecastRules.Plan: the trade is keep-push, up
+-- to SPLIT_MAX bots go with act=split, more for SENT_MIN seconds after a trade switch) nothing ended a window before.
+-- An end there would also repeat: Decide starts the next window after the cooldown and its first tick ends it.
+T.test("strength sent-off: without a team pre-defend too few pushers do not end the window", function()
+	local R = rules()
+	T.eq(endWhy(R, { sentOff = 2 }), nil, "two split bots of five: three go on")
+	T.eq(endWhy(R, { aliveUs = 4, aliveThem = 4, sentOff = 2 }), nil, "four alive, two split: goes on, as before")
+	T.eq(endWhy(R, { sentOff = 3 }), nil, "three still sent after a trade switch: goes on, as before")
+	local lateEven = { startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }
+	T.eq(endWhy(R, { sentOff = 3 }, lateEven), nil, "a late-even window too")
+	T.eq(endWhy(R, { preDefend = false, sentOff = 4 }), nil, "preDefend = false reads like nil")
 end)
 
 T.test("strength sent-off: outnumbered at the front reads the pushers, not the bots sent home", function()
@@ -114,6 +127,10 @@ T.test("strength sent-off: the start gate is unchanged, no new window while the 
 		ultsTotal = 3,
 	}
 	T.eq((R.Decide(i)), true, "ahead with nothing to defend: a window starts")
+	-- Decide does not read the sent bots: with split bots and no team pre-defend it starts a window, which is why
+	-- EndWhy's floor does not end one there.
+	i.sentOff = 3
+	T.eq((R.Decide(i)), true, "split bots without a team pre-defend: a window starts, as before")
 	i.preDefend, i.sentOff = true, 1
 	local ok, why = R.Decide(i)
 	T.eq(ok, false, "the team pre-defends: no new window")
@@ -237,16 +254,20 @@ T.test("strength sent-off tick: a sent bot at the lane front is not counted ther
 	T.eq(#lines("strength-goes-on"), 0, "no team pre-defend: no line")
 end)
 
-T.test("strength sent-off tick: split bots under a keep-push trade are counted out without a line", function()
+T.test("strength sent-off tick: a keep-push trade's split bots are counted out and end nothing", function()
 	local sent = { 2, 3 }
-	local S, state, bot = windowTick(sent, false)
-	T.eq(state.active, true, "two split bots of five: three go on, as before")
+	local S, state, bot = windowTick(sent, false, { 2, 3 })
+	T.eq(state.active, true, "two split bots of five: the window goes on, as before")
+	T.eq(state.arrivedAt, nil, "both stand at the lane front and are not counted there")
 	T.eq(#lines("strength-goes-on"), 0, "no team pre-defend: no strength-goes-on line")
+	-- A third bot stays sent for some seconds after a trade switch: two pushers left. The floor reads only while the
+	-- team pre-defends, so the window goes on here, as it did before #405.
 	sent[3] = 4
 	tickAt(S, bot, 1521)
-	T.eq(state.active, false, "three sent: two pushers left, the window ends")
-	T.eq(#lines("strength-few-pushers"), 1, "one strength-few-pushers line")
-	T.eq(#lines("strength-end why=few-pushers"), 1, "the window's end line")
+	T.eq(state.active, true, "three sent without a team pre-defend: the window goes on")
+	T.eq(#lines("strength-few-pushers"), 0, "no strength-few-pushers line")
+	T.eq(#lines("strength-end"), 0, "no strength-end line")
+	T.eq(#lines("strength-push tick"), 0, "no error in the tick")
 end)
 
 T.test("strength sent-off tick: a forecast read that fails counts nobody out", function()
