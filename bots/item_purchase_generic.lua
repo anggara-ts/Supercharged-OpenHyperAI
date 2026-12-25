@@ -3051,6 +3051,12 @@ do
 	ItemPurchaseThink = PurchaseGate.Wrap(ItemPurchaseThink, function()
 		return bot
 	end)
+	-- (#14) Life Stealer inside an allied hero: the engine calls nothing else for him there, so his way out is ordered
+	-- from here, on every frame and in front of the gate: bots/lib/systems/infest_exit.lua.
+	local InfestExit = require(GetScriptDirectory() .. "/lib/systems/infest_exit")
+	ItemPurchaseThink = InfestExit.Wrap(ItemPurchaseThink, function()
+		return bot
+	end)
 	ItemPurchaseThink = Perf.Wrap("ItemPurchaseThink", ItemPurchaseThink)
 end
 return ItemPurchase

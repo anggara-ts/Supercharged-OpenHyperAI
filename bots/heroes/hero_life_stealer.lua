@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local InfestExit = require(GetScriptDirectory() .. "/lib/systems/infest_exit")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -135,12 +136,13 @@ X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalent
 X["bDefaultItem"] = false
 local botTarget, unused1, unused2
 local nearbyAllies, nearbyEnemies
+-- The creep he is inside of. An allied hero as the host is not his minion: bots/lib/systems/infest_exit.lua.
 function X.MinionThink(hMinionUnit)
 	local botHp = Fu.GetHP(bot)
 	local minionConsumeAbility = hMinionUnit:GetAbilityByName("life_stealer_consume")
 	if minionConsumeAbility and minionConsumeAbility:IsFullyCastable() then
-		local minionEnemies = hMinionUnit:GetNearbyHeroes(1200, true, BOT_MODE_NONE)
-		local isHeroHost = hMinionUnit:IsHero()
+		-- Real heroes: an enemy's illusions made him come out next to them.
+		local minionEnemies = Fu.GetEnemiesNearLoc(hMinionUnit:GetLocation(), 1200)
 		if not bot._infestTime then
 			bot._infestTime = DotaTime()
 		end
@@ -150,7 +152,7 @@ function X.MinionThink(hMinionUnit)
 			bot._infestTime = nil
 			return
 		end
-		if minionEnemies and #minionEnemies >= 2 and botHp > 0.7 then
+		if #minionEnemies >= 2 and botHp > 0.7 then
 			hMinionUnit:Action_UseAbility(minionConsumeAbility)
 			bot._infestTime = nil
 			return
@@ -160,37 +162,18 @@ function X.MinionThink(hMinionUnit)
 			bot._infestTime = nil
 			return
 		end
-		if not isHeroHost then
-			if minionEnemies and #minionEnemies > 0 and botHp > 0.5 then
-				hMinionUnit:Action_UseAbility(minionConsumeAbility)
-				bot._infestTime = nil
-				return
-			end
-			local teamFightLocation = Fu.GetTeamFightLocation(bot)
-			if teamFightLocation and botHp > 0.5 then
-				hMinionUnit:Action_MoveToLocation(teamFightLocation)
-			else
-				hMinionUnit:Action_MoveToLocation(Fu.GetTeamFountain())
-			end
-			return
-		end
-		if isHeroHost then
-			if botHp > 0.75 and minionEnemies and #minionEnemies > 0 then
-				hMinionUnit:Action_UseAbility(minionConsumeAbility)
-				bot._infestTime = nil
-				return
-			end
-			if botHp > 0.85 and infestDuration > 4 then
-				hMinionUnit:Action_UseAbility(minionConsumeAbility)
-				bot._infestTime = nil
-				return
-			end
-		end
-		if infestDuration > 15 then
+		if #minionEnemies > 0 and botHp > 0.5 then
 			hMinionUnit:Action_UseAbility(minionConsumeAbility)
 			bot._infestTime = nil
 			return
 		end
+		local teamFightLocation = Fu.GetTeamFightLocation(bot)
+		if teamFightLocation and botHp > 0.5 then
+			hMinionUnit:Action_MoveToLocation(teamFightLocation)
+		else
+			hMinionUnit:Action_MoveToLocation(Fu.GetTeamFountain())
+		end
+		return
 	end
 	Minion.MinionThink(hMinionUnit)
 end
@@ -208,6 +191,7 @@ local hpRatio
 local isGoingOnSomeone
 local isRetreating
 function X.SkillsComplement()
+	InfestExit.SkillsRan()
 	rageAbility = SafeAbility(bot:GetAbilityByName("life_stealer_rage"), "life_stealer_rage", "life_stealer")
 	openWoundsAbility =
 		SafeAbility(bot:GetAbilityByName("life_stealer_open_wounds"), "life_stealer_open_wounds", "life_stealer")
@@ -241,6 +225,13 @@ function X.SkillsComplement()
 	-- ConsiderInfest was written but never called, so Infest (datafeed: unit target) was never cast.
 	infestDesire, infestTarget = X.ConsiderInfest()
 	if infestDesire > 0 and infestTarget ~= nil then
+		-- A creep stay is timed from its own order: the time of a stay that the creep's death ended was left over.
+		bot._infestTime = DotaTime()
+		if infestTarget:IsHero() and infestTarget:GetTeam() == bot:GetTeam() then
+			InfestExit.Order(bot, infestTarget)
+		else
+			InfestExit.Forget()
+		end
 		bot:Action_UseAbilityOnEntity(infestAbility, infestTarget)
 		return
 	end
@@ -462,7 +453,7 @@ function X.ConsiderInfest()
 				end
 			end
 			local enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), 900)
-			if #enemiesNearTarget >= 2 then
+			if #enemiesNearTarget >= 2 and InfestExit.AllyHostsAllowed() then
 				local infestAlly = nil
 				for _, allyHero in pairs(nearbyAllies) do
 					if
@@ -496,7 +487,7 @@ function X.ConsiderInfest()
 				if Fu.IsChasingTarget(enemyHero, bot) or #nearbyEnemies > #nearbyAllies and hpRatio < 0.5 then
 					local totalEstimatedDamage = Fu.GetTotalEstimatedDamageToTarget(nearbyEnemies, bot, 5.0)
 					if totalEstimatedDamage > bot:GetHealth() + bot:GetHealthRegen() * 5.0 then
-						for _, allyHero in ipairs(nearbyAllies) do
+						for _, allyHero in ipairs(InfestExit.AllyHostsAllowed() and nearbyAllies or {}) do
 							if
 								bot ~= allyHero
 								and Fu.IsValidHero(allyHero)
