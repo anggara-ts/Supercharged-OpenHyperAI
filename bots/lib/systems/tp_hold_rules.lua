@@ -472,13 +472,16 @@ end
 -- landing 4s later. 3000 is a choice: a few seconds' walk, inside the base.
 TpHoldRules.BASE_COUNT_RADIUS = 3000
 
--- A defend TP is held below this HP share while 3+ enemy heroes are counted at the defended tower and fewer of ours
--- (#328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes there and none of ours, dead at
--- t=1196). The 0.75 line is a choice from the game 102 team review.
+-- A defend TP is held below this HP share while 3+ enemy heroes are counted at the defended tower and ours are fewer,
+-- the bot included (#328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes there and none
+-- of ours, dead at t=1196). The 0.75 line is a choice from the game 102 team review.
+-- The bot counts since game 252 (t=935-944, bottom T2, 4 of ours against 5): Primal Beast at 0.70 was held with his
+-- scroll ready, walked 20 s to the same tower and made it five against five there when it was nearly down. Of 24 such
+-- holds in 18 earlier games 21 ended with the bot at the tower within 45 s anyway, so the hold only made it late.
 TpHoldRules.DEFEND_LOW_HP = 0.75
 -- hp: the bot's HP share; enemies, allies: Usage.TpHoldCount at the tower (allies not counting the bot).
 function TpHoldRules.DefendLowHp(hp, enemies, allies)
-	return (hp or 1) < TpHoldRules.DEFEND_LOW_HP and (enemies or 0) >= 3 and (allies or 0) < (enemies or 0)
+	return (hp or 1) < TpHoldRules.DEFEND_LOW_HP and (enemies or 0) >= 3 and (allies or 0) + 1 < (enemies or 0)
 end
 
 -- A group-up (defend.lua SiegeGroupUp) lets a TP to its point go without the lone-into count only once this many of

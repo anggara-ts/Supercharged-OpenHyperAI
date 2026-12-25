@@ -8643,7 +8643,7 @@ do
 				aimTier = aimPick ~= nil and aimPick.tier or nil
 				-- #328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes at it and none of
 				-- ours, and died 7s later. Below TpHoldRules.DEFEND_LOW_HP the defend TP waits while 3+ enemy heroes are
-				-- counted at the tower and fewer of ours (not when our Ancient under 40% is there).
+				-- counted at the tower and ours are fewer with it (not when our Ancient under 40% is there).
 				if aimPick ~= nil then
 					local towerLoc = Vector(aimPick.x, aimPick.y, target.z or 0)
 					local towerEnemies, towerAllies = Usage.TpHoldCount(towerLoc)

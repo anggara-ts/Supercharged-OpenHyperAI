@@ -553,7 +553,10 @@ T.test(
 		T.eq(R.DefendLowHp(0.80, 3, 0), false, "0.80: go")
 		T.eq(R.DefendLowHp(0.59, 2, 0), false, "two enemy heroes: go")
 		T.eq(R.DefendLowHp(0.59, 3, 3), false, "three of ours there: go")
-		T.eq(R.DefendLowHp(0.59, 4, 3), true, "3 of ours against 4: hold")
+		T.eq(R.DefendLowHp(0.59, 4, 2), true, "3 against 4 with him: hold")
+		-- Game 252 t=935: Primal Beast at 0.70, 4 of ours at the bottom T2 against 5, walked there for 20 s instead.
+		T.eq(R.DefendLowHp(0.70, 5, 4), false, "5 against 5 with him: go")
+		T.eq(R.DefendLowHp(0.70, 5, 3), true, "4 against 5 with him: hold")
 		local src = T.read("bots/ability_item_usage_generic.lua")
 		T.ok(string.find(src, "tp-hold why=low-hp-defend lane=%s tower=%s", 1, true) ~= nil, "logged")
 		-- The group-up point no longer skips the lone-into count until 2 of ours stand there.
