@@ -154,10 +154,12 @@ function X.IsEscapeStay()
 	return stay ~= nil and stay.escape
 end
 -- With every Infest order; it repeats while he walks to the host. escape: { besideEnemy }, see X.PickEscapeHost, or
--- nil. The `infest` line proves the order, not the cast: without an `infest-out` after it he never got in (game 251:
--- two of three orders).
+-- nil. The `infest` line proves the order, not the cast (game 251: one of three orders became a stay). It ends in one
+-- `infest-out` when he got in, or one `infest-lost` when he did not. Another creep picked on the way is a new `infest`
+-- line of the same escape.
 function X.NoteInfest(host, escape)
 	local now = DotaTime()
+	local distance = GetUnitToUnitDistance(bot, host)
 	local stay = bot._infestStay
 	if stay == nil or stay.host ~= host then
 		local kind = "enemy"
@@ -176,20 +178,23 @@ function X.NoteInfest(host, escape)
 			hp = Fu.GetHP(bot),
 			escape = escape ~= nil,
 			deaths = GetHeroDeaths(bot:GetPlayerID()),
+			startAt = now,
+			dist0 = distance,
 			tries = 0,
 			thinks = 0,
 		}
 		bot._infestStay = stay
 		say(
-			"infest host=%s kind=%s hp=%.2f escape=%s besideEnemy=%d",
+			"infest host=%s kind=%s hp=%.2f escape=%s besideEnemy=%d dist=%.0f",
 			stay.name,
 			kind,
 			stay.hp,
 			stay.escape and "yes" or "no",
-			escape ~= nil and escape.besideEnemy or 0
+			escape ~= nil and escape.besideEnemy or 0,
+			distance
 		)
 	end
-	stay.orderAt, stay.skillsAt = now, now
+	stay.orderAt, stay.skillsAt, stay.dist = now, now, distance
 	stay.home0 = GetUnitToLocationDistance(host, Fu.GetTeamFountain())
 end
 -- From MinionThink of the creep he is inside of. consume: yes (the creep can use it now), no (it has the spell but
@@ -199,7 +204,7 @@ function X.NoteCreepThink(creep, botHp, consume)
 	if stay == nil then
 		return
 	end
-	stay.thinks = stay.thinks + 1
+	stay.thinks, stay.thinkAt = stay.thinks + 1, DotaTime()
 	stay.home = GetUnitToLocationDistance(creep, Fu.GetTeamFountain())
 	if stay.thinks == 1 then
 		say(
@@ -220,8 +225,12 @@ function X.NoteInfestExit(why, byUnit)
 		stay.tries, stay.why, stay.byUnit, stay.exitAt = stay.tries + 1, why, byUnit, DotaTime()
 	end
 end
+-- Dead, or out of sight.
+local function isHostGone(stay)
+	return stay.host:IsNull() or not stay.host:IsAlive()
+end
 -- From his skill think, which does not run inside an allied hero: a silence of a second or more is the stay (secs=).
--- Should it run inside a creep, the stay goes on.
+-- Should it run inside a creep, the stay goes on while his modifier or a think of the creep shows it.
 -- home0= and home=: how far the host was from our fountain when he went in, and at its last think (without a think: how
 -- far he is when he is out). An enemy lane creep may walk toward our side by itself, so only thinks= above 0 with it
 -- shows that he steered.
@@ -231,6 +240,10 @@ function X.NoteInfestEnd(infestCooldown)
 		return
 	end
 	local now = DotaTime()
+	-- The creep is his unit only while he is inside. It thinks every 0.3 s.
+	if stay.thinkAt ~= nil and now - stay.thinkAt < 0.6 and not isHostGone(stay) then
+		return
+	end
 	local silent = now - stay.skillsAt
 	-- The cooldown tells a stay from an order that never landed. It runs while he is inside (game 251: 79 after a
 	-- second), and a stay can outlast it (80 / 65 / 50 s, 20 with Scepter): 15 s of silence are a stay too, unless he
@@ -240,7 +253,7 @@ function X.NoteInfestEnd(infestCooldown)
 		local by = "itself"
 		if stay.exitAt ~= nil and now - stay.exitAt <= 1.0 then
 			by = "consume"
-		elseif stay.host:IsNull() or not stay.host:IsAlive() then
+		elseif isHostGone(stay) then
 			by = "host-died"
 		end
 		say(
@@ -261,7 +274,27 @@ function X.NoteInfestEnd(infestCooldown)
 		)
 		bot._infestStay = nil
 	elseif now - stay.orderAt > 5.0 then
-		-- The order never landed.
+		-- No stay. dropped: the escape was over, or another order replaced this one on the way. short-stay: the
+		-- cooldown runs, so he was inside, for less than a second. dist0= and dist=: how far the host was at the first
+		-- and at the last order (cast range 150).
+		local why = "dropped"
+		if infestCooldown > 0 then
+			why = "short-stay"
+		elseif GetHeroDeaths(bot:GetPlayerID()) ~= stay.deaths then
+			why = "died"
+		elseif isHostGone(stay) then
+			why = "host-gone"
+		end
+		say(
+			"infest-lost host=%s kind=%s escape=%s why=%s secs=%.1f dist0=%.0f dist=%.0f",
+			stay.name,
+			stay.kind,
+			stay.escape and "yes" or "no",
+			why,
+			stay.orderAt - stay.startAt,
+			stay.dist0,
+			stay.dist
+		)
 		bot._infestStay = nil
 	else
 		-- On his way to the host.

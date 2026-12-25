@@ -141,7 +141,10 @@ T.test("infest: he escapes into a creep, never into an allied hero", function()
 	T.eq(s.flee(), nil, "a retreating ally next to him, no creep")
 	s.own[1] = s.creep(GetTeam())
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee")
-	T.ok(printedLine("infest host=creep_goodguys_melee kind=own hp=0%.20 escape=yes besideEnemy=0$"), "the log line")
+	T.ok(
+		printedLine("infest host=creep_goodguys_melee kind=own hp=0%.20 escape=yes besideEnemy=0 dist=0$"),
+		"the log line"
+	)
 end)
 
 T.test("infest: an enemy's or a neutral creep comes before our own, the nearest first", function()
@@ -149,10 +152,10 @@ T.test("infest: an enemy's or a neutral creep comes before our own, the nearest 
 	s.own[1] = s.creep(GetTeam())
 	s.hostile[1] = s.creep(GetOpposingTeam(), -600)
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "600 away, ours next to him")
-	T.ok(printedLine("infest host=creep_badguys_melee kind=enemy hp=0%.20 escape=yes besideEnemy=0$"), "enemy")
+	T.ok(printedLine("infest host=creep_badguys_melee kind=enemy hp=0%.20 escape=yes besideEnemy=0 dist=600$"), "enemy")
 	s.neutral[1] = s.creep(TEAM_NEUTRAL, -300)
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_neutral_kobold", "a neutral one is nearer")
-	T.ok(printedLine("infest host=neutral_kobold kind=neutral hp=0%.20 escape=yes besideEnemy=0$"), "neutral")
+	T.ok(printedLine("infest host=neutral_kobold kind=neutral hp=0%.20 escape=yes besideEnemy=0 dist=300$"), "neutral")
 	s.neutral[1].IsAncientCreep = yes
 	s.hostile[1].IsDominated = yes
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "an ancient one and a dominated one")
@@ -168,7 +171,7 @@ T.test("infest: not into a creep that stands nearer to an enemy hero than to him
 	s.own[2] = s.creep(GetTeam(), -500)
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "one of ours on the safe side")
 	T.eq(s.bot._infestStay.host, s.own[2])
-	T.ok(printedLine("kind=own hp=0%.20 escape=yes besideEnemy=1$"), "the creep he left out is counted once")
+	T.ok(printedLine("kind=own hp=0%.20 escape=yes besideEnemy=1 dist=%d+$"), "the creep he left out is counted once")
 
 	s = fleeing()
 	s.hostile[1] = s.creep(GetOpposingTeam(), 300)
@@ -205,7 +208,10 @@ T.test("infest: a stay that is no escape ends as before, above 50% HP with an en
 	local s = scene()
 	local creep = s.creep(GetOpposingTeam())
 	s.skills(creep)
-	T.ok(printedLine("infest host=creep_badguys_melee kind=enemy hp=1%.00 escape=no besideEnemy=0$"), "the log line")
+	T.ok(
+		printedLine("infest host=creep_badguys_melee kind=enemy hp=1%.00 escape=no besideEnemy=0 dist=0$"),
+		"the log line"
+	)
 	T.eq(s.creepThinks(creep, 0.5, 400), s.Fu.GetTeamFountain())
 	T.eq(#s.sent, 1)
 	s.creepThinks(creep, 0.6, 400)
@@ -408,19 +414,83 @@ T.test("infest: a stay that outlasts the cooldown is logged, a death on the way 
 		s.skills(nil)
 		local line = printedLine("infest%-out host=neutral_kobold kind=neutral secs=100%.0 by=host%-died")
 		T.eq(line ~= nil, deaths == 0, deaths .. " deaths since the order")
+		line = printedLine("infest%-lost host=neutral_kobold kind=neutral escape=yes why=died")
+		T.eq(line ~= nil, deaths == 1, deaths .. " deaths since the order, no stay")
 		T.eq(s.bot._infestStay, nil)
 	end
 end)
 
-T.test("infest: an order that never landed is no stay", function()
-	local s = scene()
-	s.skills(s.creep(GetTeam()))
+-- Six seconds of his own thinks without an order.
+local function goesOn(s)
 	for _ = 1, 12 do
 		Stub.time = Stub.time + 0.5
 		s.skills(nil)
 	end
+end
+
+T.test("infest: an escape that never got him into a creep ends in one line", function()
+	local s = scene()
+	local creep = s.creep(GetOpposingTeam(), 700)
+	s.skills(s.creep(TEAM_NEUTRAL, 750), ESCAPE)
+	-- He picks another creep, and walks 200 toward it in a second.
+	Stub.time = Stub.time + 0.5
+	s.skills(creep, ESCAPE)
+	Stub.time = Stub.time + 1
+	s.bot._loc = s.bot._loc + Vector(200, 0, 0)
+	s.skills(creep, ESCAPE)
+	goesOn(s)
 	T.eq(s.bot._infestStay, nil)
 	T.eq(printedLine("infest%-out"), nil)
+	T.ok(
+		printedLine(
+			"infest%-lost host=creep_badguys_melee kind=enemy escape=yes why=dropped secs=1%.0 dist0=700 dist=500$"
+		),
+		"the log line"
+	)
+	T.eq(printedLine("infest%-lost host=neutral_kobold"), nil, "one escape, one end")
+end)
+
+T.test("infest: the line of an order without a stay says when the creep is gone, or the cooldown runs", function()
+	local s = scene()
+	local creep = s.creep(GetTeam())
+	s.skills(creep)
+	creep._alive = false
+	goesOn(s)
+	T.ok(
+		printedLine(
+			"infest%-lost host=creep_goodguys_melee kind=own escape=no why=host%-gone secs=0%.0 dist0=0 dist=0$"
+		)
+	)
+	s = scene()
+	s.skills(s.creep(GetTeam()))
+	s.cooldown = 80
+	goesOn(s)
+	T.ok(printedLine("infest%-lost host=creep_goodguys_melee kind=own escape=no why=short%-stay"))
+end)
+
+-- No game has shown yet that his modifier reads while he is inside.
+T.test("infest: the stay goes on while the creep thinks, also when his own think runs and no modifier shows", function()
+	local s = scene()
+	local home = s.Fu.GetTeamFountain()
+	local creep = s.creep(GetOpposingTeam())
+	creep.GetAbilityByName = function()
+		return nil
+	end
+	s.skills(creep, ESCAPE)
+	s.cooldown = 80
+	for i = 1, 8 do
+		T.eq(s.creepThinks(creep, 0.4, 400), home, i .. " s inside, chased")
+		s.skills(nil)
+	end
+	T.eq(printedLine("infest%-out"), nil, "he is still inside")
+	creep._alive = false
+	Stub.time = Stub.time + 0.5
+	s.skills(nil)
+	T.ok(
+		printedLine("infest%-out host=creep_badguys_melee kind=enemy secs=8%.5 by=host%-died .* thinks=8 byUnit=%-$"),
+		"the end line"
+	)
+	T.eq(printedLine("infest%-lost"), nil)
 end)
 
 T.test("infest: an enemy's image does not bring him out of a creep, a real hero does", function()
