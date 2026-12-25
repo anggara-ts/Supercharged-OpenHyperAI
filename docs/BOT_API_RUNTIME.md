@@ -158,11 +158,15 @@ since #110. Issue #109.
 - **`normal_ping` cannot tell an X-ping (danger ping) from a ping clicked on a unit (game 075, #225, #222).** A ping
   clicked on a building or a hero arrives with `normal_ping = false`, the same as the X-ping: `[SHy-PING] 6279 -2150 0
   normal=false` on the Dire bottom T1 (at ~6269,-2240), `6283 -4364 normal=false` on Winter Wyvern, and pings on our
-  fountain building. So a script can only treat a non-normal ping on empty ground, fog or next to an enemy wave as "danger, back off" (a
-  ping clicked on a creep reads as danger too since #549);
-  an X-ping on a building or hero reads like a ping on it (push, defend, focus, gank; `human_order_rules.lua`
-  `Rules.Classify`). The scripts read `location`, `time` and `normal_ping` from `GetMostRecentPing`; whether the table
-  has any field naming the pinged unit is not checked.
+  fountain building. Only the distance to the target tells them apart, so a script has to pick a radius. In our match
+  logs up to game 251, 180 of the 250 non-normal pings within 1000 of a building landed within 250 of it, then only 4-9
+  per 50 more up to 550. So `human_order_rules.lua` `Rules.Classify` reads a non-normal ping within
+  `DIRECT_CLICK_RADIUS` (250) of a building, or of Roshan while he is visible, as a click on it (push, defend, rosh),
+  one within 500 of an enemy hero as an order on him (focus, gank), and any other one as "danger, back off": beside the
+  Roshan pit, a building, a camp or an enemy wave too (a ping clicked on a creep reads as danger as well). For Roshan
+  the 250 is not measured yet; the `[SHy-PING] ... x-ping` line logs the distances. The scripts read `location`,
+  `time` and `normal_ping` from `GetMostRecentPing`; whether the table has any field naming the pinged unit is not
+  checked.
 
 ## Names that come from our own scripts
 

@@ -10,11 +10,16 @@
 --     it does once, "Pushing bot", "Attacking Medusa", "On my way" (game 077; Rules.AckKey), when it starts doing it
 --     (its first obey; game 078); bots that can't go say nothing. Only when nobody goes does one bot say one short
 --     reason, at most once per 30s per team, after the 3s a repeated ping has to force the order.
---   * What a ping means comes from what it is on, whatever the ping type: an enemy hero (focus in a fight, gank
---     elsewhere), an enemy building or wave near their tower (push), our building or a wave coming to ours
---     (defend), a neutral camp (one bot, a core first, clears it), Roshan, or fog (chase a hero seen there a moment
---     ago, or scout). A non-normal ping on empty ground, fog or next to an enemy wave (maintainer, 2026-12-23) is
---     "danger": the bots near it back off for a few seconds, on top of the running order (it does not replace it).
+--   * What a ping means comes from what it is on (Rules.Classify). A normal ping: an enemy hero (focus in a fight,
+--     gank elsewhere), an enemy building or wave near their tower (push), our building or a wave coming to ours
+--     (defend), a neutral camp (one bot, a core first, clears it), Roshan's pit, or fog (chase a hero seen there a
+--     moment ago, or scout). A non-normal ping is a click on a unit or the X-ping on the ground, told apart by the
+--     distance (Rules.DIRECT_CLICK_RADIUS): by an enemy hero, on Roshan or on a building it is about that target;
+--     anywhere else, beside the pit, a building, a camp or an enemy wave too, it is "danger": the bots near it back
+--     off for a few seconds, on top of the running order (it does not replace it).
+--   * A danger ping at the Roshan pit also calls the take off (maintainer, 2026-12-25): a running Roshan order ends
+--     and the whole team stays off him for Rules.ROSH_OFF_SECONDS, unless a human calls Roshan again
+--     (Orders.RoshCalledOff).
 --   * The modes read the order through the hooks below: Push.GetPushDesire (push), Defend.GetDefendDesire
 --     (defend), mode_farm_generic.lua (camp), mode_roshan_generic.lua (rosh), the attack override (focus target)
 --     and mode_assemble_generic.lua (gank, chase, fog, group, danger, move; it also runs Tick).
@@ -30,6 +35,10 @@
 -- While `!wardrec` is on (#523): skip why=wardrec at= for every ping (a ward spot, bots/lib/systems/ward_record.lua).
 -- A ping on the spot where the hero order's target just died (Rules.OnTargetDeathSpot): skip why=target-dead-spot
 -- target= age= dist= at= spot=seen|last-seen|order (where his last spot came from) id=<the order>, once per ping.
+-- Every non-normal ping that was read, with the distances it was read by: <human> x-ping kind= roshDist=<to Roshan, -:
+-- not seen> roshSeen=yes|no pitDist= building=<the nearest one in range|-> buildingDist= campDist= heroDist=<the enemy
+-- hero in range|->. A danger ping at the pit: <hero> rosh-off secs= by=<human> id=<the danger ping> renewed=yes|no, a
+-- Roshan order it ends: done why=danger-ping, and <hero> rosh-off-end why=timeout|called by=<human> held=<s>.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -85,6 +94,8 @@ local state = {
 	-- The last hero order's target death (done why=target-dead): { x =, y =, at = GameTime(), name =, src =,
 	-- orderId = }; a ping on that spot right after it is dropped (Rules.OnTargetDeathSpot).
 	targetDeath = nil,
+	-- A danger ping at the pit called Roshan off: { by = <human>, at =, untilAt = } in DotaTime() (Orders.RoshCalledOff).
+	roshOff = nil,
 	-- Our fountain building's location once found (OwnFountainBuilding), and when it was last looked for.
 	fountainBuilding = nil,
 	fountainLookAt = nil,
@@ -387,6 +398,7 @@ local function AllyFightingNear(enemy)
 	return false
 end
 
+-- The visible enemy hero (or only player `playerId`'s) nearest to `loc` within `radius`, and his distance, or nil.
 local function VisibleEnemyHero(loc, radius, playerId)
 	local best, bestDist = nil, radius
 	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
@@ -402,23 +414,41 @@ local function VisibleEnemyHero(loc, radius, playerId)
 			end
 		end
 	end
-	return best
+	if best == nil then
+		return nil
+	end
+	return best, bestDist
 end
 
--- Facts about a ping spot for Rules.Classify, and what was found there.
+-- Roshan while we see him alive, else nil. It scans the neutral creeps, so only a new ping asks (Orders.ReadSpot).
+local function SeenRoshan()
+	for _, creep in pairs(GetUnitList(UNIT_LIST_NEUTRAL_CREEPS) or {}) do
+		if Fu.IsValid(creep) and creep:GetUnitName() == "npc_dota_roshan" then
+			return creep
+		end
+	end
+	return nil
+end
+
+-- Facts about a ping spot for Rules.Classify, and what was found there. Runs once per new ping (StartPingOrder).
 function Orders.ReadSpot(loc, normal)
 	local facts = { normal = normal, visible = IsLocationVisible(loc) }
 	local found = {}
-	local enemy = VisibleEnemyHero(loc, Rules.HERO_RADIUS)
+	local enemy, heroDist = VisibleEnemyHero(loc, Rules.HERO_RADIUS)
+	facts.heroDist = heroDist
 	if enemy ~= nil then
 		facts.enemyHero = true
 		facts.enemyHeroInFight = AllyFightingNear(enemy)
 		found.target, found.targetId = enemy, enemy:GetPlayerID()
 	end
 	local roshLoc = Fu.GetCurrentRoshanLocation()
-	if roshLoc ~= nil and Dist(roshLoc, loc) <= Rules.ROSHAN_RADIUS then
+	facts.pitDist = roshLoc ~= nil and Dist(roshLoc, loc) or nil
+	if facts.pitDist ~= nil and facts.pitDist <= Rules.ROSHAN_RADIUS then
 		facts.roshan = true
 	end
+	-- Roshan himself matters for a non-normal ping only: a click on him, or the X-ping beside him.
+	local roshan = not normal and SeenRoshan() or nil
+	facts.roshanDist = roshan ~= nil and GetUnitToLocationDistance(roshan, loc) or nil
 	local enemyBuilding, enemyDist, enemyLane, enemyTier =
 		NearestBuilding(UNIT_LIST_ENEMY_BUILDINGS, loc, Rules.ENEMY_BUILDING_RADIUS)
 	local ourBuilding, ourDist, ourLane, ourTier =
@@ -786,6 +816,45 @@ local function EndOrder(why)
 end
 Orders.EndOrder = EndOrder
 
+-- mode_roshan_generic.lua: a human's danger ping at the pit called Roshan off (Rules.CallsRoshanOff), so nobody on the
+-- team takes him for now (why=human-off). A new Roshan call by a human (Orders.Start) or the time ends it (KeepOrder);
+-- `!stop` does not.
+function Orders.RoshCalledOff()
+	return state.roshOff ~= nil and DotaTime() < state.roshOff.untilAt
+end
+
+-- why: "timeout", or "called" (a human calls Roshan again; `human`).
+local function EndRoshOff(why, tickBot, human)
+	local off = state.roshOff
+	if off == nil then
+		return
+	end
+	state.roshOff = nil
+	Log("%s rosh-off-end why=%s by=%s held=%.0f", Short(tickBot), why, Short(human or off.by), DotaTime() - off.at)
+end
+
+-- The danger ping `order` was made at the pit: a running Roshan order ends and the call-off starts, or starts again.
+local function CallRoshanOff(order, tickBot)
+	local now = DotaTime()
+	local renewed = Orders.RoshCalledOff()
+	state.roshOff = {
+		by = order.from,
+		at = renewed and state.roshOff.at or now,
+		untilAt = now + Rules.ROSH_OFF_SECONDS,
+	}
+	Log(
+		"%s rosh-off secs=%.0f by=%s id=%d renewed=%s",
+		Short(tickBot),
+		Rules.ROSH_OFF_SECONDS,
+		Short(order.from),
+		order.id,
+		renewed and "yes" or "no"
+	)
+	if state.order ~= nil and state.order.kind == "rosh" then
+		EndOrder("danger-ping")
+	end
+end
+
 local function LeaveOrder(order, entry, why)
 	entry.state = "done"
 	LogDone(order, entry, why)
@@ -858,6 +927,11 @@ end
 function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	tier = kind == "danger" and "ask" or (tier or "ask")
 	state.nextId = state.nextId + 1
+	-- A human calls Roshan again (a normal ping on the pit, a click on him, `!rosh`): that ends a call-off, also when the
+	-- checks below refuse this call.
+	if kind == "rosh" then
+		EndRoshOff("called", tickBot, human)
+	end
 	local lane = found.lane
 	local building, buildingTier = found.building, found.tier
 	if kind == "push" then
@@ -1232,10 +1306,41 @@ local function SkipTargetDeathSpot(bot, ping)
 end
 Orders.SkipTargetDeathSpot = SkipTargetDeathSpot
 
+-- One line per non-normal ping: how it was read and from which distances, so that Rules.DIRECT_CLICK_RADIUS, and
+-- Rules.HERO_RADIUS for such a ping, can be tuned from the logs.
+local function LogXPing(human, kind, facts, found)
+	local function Num(dist)
+		return dist ~= nil and string.format("%.0f", dist) or "-"
+	end
+	local building, buildingDist = found.enemyBuilding, facts.enemyBuildingDist
+	if found.ourBuilding ~= nil and (building == nil or facts.ourBuildingDist < buildingDist) then
+		building, buildingDist = found.ourBuilding, facts.ourBuildingDist
+	end
+	local buildingName = "-"
+	if building ~= nil then
+		buildingName = string.gsub(building:GetUnitName(), "npc_dota_", "")
+	end
+	Log(
+		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s campDist=%s heroDist=%s",
+		Short(human),
+		kind,
+		Num(facts.roshanDist),
+		facts.roshanDist ~= nil and "yes" or "no",
+		Num(facts.pitDist),
+		buildingName,
+		Num(buildingDist),
+		Num(facts.campDist),
+		Num(facts.heroDist)
+	)
+end
+
 local function StartPingOrder(human, ping, tickBot)
 	local loc = ping.location
 	local facts, found = Orders.ReadSpot(loc, ping.normal_ping)
 	local kind = Rules.Classify(facts)
+	if not ping.normal_ping then
+		LogXPing(human, kind, facts, found)
+	end
 	local targetKey = nil
 	if found.target ~= nil then
 		targetKey = "hero" .. tostring(found.targetId)
@@ -1297,6 +1402,9 @@ local function StartPingOrder(human, ping, tickBot)
 	end
 	local via = current.count >= 2 and "insist" or "ping"
 	local order, verdict = Orders.Start(kind, via, human, loc, found, tickBot, tier, current.count, acked)
+	if Rules.CallsRoshanOff(kind, facts.pitDist, facts.roshanDist) then
+		CallRoshanOff(order, tickBot)
+	end
 	-- The chain's acked bots: the running order's own table when this ping made one (NoteObey adds the bots that say
 	-- their line later; a danger ping's one reply, DecideDangerReply, too), else the ones from before.
 	if verdict ~= "refuse" then
@@ -1310,10 +1418,14 @@ local function StartPingOrder(human, ping, tickBot)
 	state.prevPing = current
 end
 
--- Keeps the current order up to date: ends it when it is done, lets queued bots go after their fight.
-local function KeepOrder()
+-- Keeps the current order up to date: ends it when it is done, lets queued bots go after their fight. Also ends the
+-- danger back-off and the Roshan call-off when their time is up (they run without an order too).
+local function KeepOrder(tickBot)
 	local now = DotaTime()
 	WatchDanger(now)
+	if state.roshOff ~= nil and now >= state.roshOff.untilAt then
+		EndRoshOff("timeout", tickBot)
+	end
 	-- The danger ping's one reply, once the bots that back off have moved (or at the timeout).
 	if state.danger ~= nil then
 		DecideDangerReply(state.danger, now > state.danger.untilAt)
@@ -1507,7 +1619,7 @@ function Orders.Tick(bot)
 		state.chat = nil
 		StartChatOrder(chat, bot)
 	end
-	KeepOrder()
+	KeepOrder(bot)
 end
 
 -- This bot's part in the current order: the order and its entry while the bot obeys it, else nil. A bot leaves the

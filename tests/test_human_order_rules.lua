@@ -7,6 +7,17 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 end
 
+-- How many printed lines hold `text`.
+local function Printed(text)
+	local count = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, text, 1, true) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
 T.test("human orders: chat commands parse, other commands do not", function()
 	local R = rules()
 	T.eq(R.ParseChat("!push top").kind, "push", "!push top")
@@ -219,11 +230,7 @@ T.test("human orders: what a ping is on", function()
 	T.eq(R.Classify({ normal = false, visible = true }), "danger", "X-ping in the open: back off")
 	T.eq(R.Classify({ normal = false, visible = false }), "danger", "X-ping in the fog: back off")
 	T.eq(R.Classify({ normal = false, visible = false, recentEnemySeen = true }), "danger", "X-ping, hero seen: danger")
-	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 300 }), "push", "a ping on their tower")
-	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 300 }), "defend", "X-ping on our tower")
 	T.eq(R.Classify({ normal = false, visible = true, enemyHero = true }), "gank", "a ping on an enemy hero")
-	T.eq(R.Classify({ normal = false, roshan = true }), "rosh", "a ping on Roshan")
-	T.eq(R.Classify({ normal = false, visible = true, campDist = 150 }), "farm", "a ping on a camp")
 	-- Maintainer decision (2026-12-23): "yes X-ping should win over creep fight". A non-normal ping near an enemy wave
 	-- (no building, camp, hero or Roshan under it) is a danger ping, not a push / defend.
 	T.eq(R.Classify({ normal = false, visible = true, waveSide = "theirs" }), "danger", "an X-ping by their wave")
@@ -235,11 +242,58 @@ T.test("human orders: what a ping is on", function()
 	T.eq(R.Classify({ normal = true, visible = true, ourBuildingDist = 300 }), "defend", "our tower")
 	T.eq(R.Classify({ normal = true, visible = true, waveSide = "theirs" }), "push", "wave at their tower")
 	T.eq(R.Classify({ normal = true, visible = true, waveSide = "ours" }), "defend", "wave coming to ours")
+	T.eq(R.Classify({ normal = true, visible = true, campDist = 150 }), "farm", "a camp")
 	T.eq(R.Classify({ normal = true, visible = true, campDist = 200, ourBuildingDist = 600 }), "farm", "camp nearer")
 	T.eq(R.Classify({ normal = true, visible = true, campDist = 550, ourBuildingDist = 200 }), "defend", "tower nearer")
 	T.eq(R.Classify({ normal = true, visible = false, recentEnemySeen = true }), "chase", "fog, hero seen there")
 	T.eq(R.Classify({ normal = true, visible = false }), "fog", "fog, nothing seen")
 	T.eq(R.Classify({ normal = true, visible = true }), "move", "an empty visible spot")
+end)
+
+-- Game 251, t=3249: four bots were hitting Roshan, and the human's X-ping to send them away, 540-725 from them and 592
+-- from the pit, was read as a Roshan call (`order kind=rosh`, "Going Roshan"). A click on a unit and the X-ping on the
+-- ground both arrive as non-normal pings; only the distance to the target tells them apart.
+T.test("human orders: a non-normal ping is about Roshan or a building only when clicked on it (game 251)", function()
+	local R = rules()
+	T.eq(R.DIRECT_CLICK_RADIUS, 250, "the radius of a click")
+	for _, dist in ipairs({ 540, 592, 725 }) do
+		local spot = { normal = false, visible = true, roshan = dist <= R.ROSHAN_RADIUS, roshanDist = dist }
+		T.eq(R.Classify(spot), "danger", dist .. " from Roshan: go away")
+	end
+	T.eq(R.Classify({ normal = false, visible = true, roshan = true, roshanDist = 100 }), "rosh", "a click on Roshan")
+	T.eq(R.Classify({ normal = false, visible = true, roshanDist = 250 }), "rosh", "250 from him: still a click")
+	T.eq(R.Classify({ normal = false, visible = true, roshan = true, roshanDist = 251 }), "danger", "251: beside him")
+	-- An unseen Roshan can't be clicked.
+	T.eq(R.Classify({ normal = false, visible = false, roshan = true }), "danger", "the pit, Roshan not seen")
+	T.eq(R.Classify({ normal = false, visible = true, roshan = true }), "danger", "the pit seen, he is not")
+	-- A building of either team.
+	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 200 }), "push", "a click on their tower")
+	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 300 }), "danger", "300 from their tower")
+	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 200 }), "defend", "a click on our tower")
+	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 300 }), "danger", "300 from our tower")
+	T.eq(R.Classify({ normal = false, enemyBuildingDist = 600, ourBuildingDist = 100 }), "defend", "the nearer one")
+	-- A camp is no unit: always danger, unless a building beside it was clicked.
+	T.eq(R.Classify({ normal = false, visible = true, campDist = 20 }), "danger", "on a camp")
+	T.eq(R.Classify({ normal = false, campDist = 100, ourBuildingDist = 200 }), "defend", "our tower by a camp")
+	-- An enemy hero near the spot keeps his meaning, at the pit too.
+	T.eq(R.Classify({ normal = false, enemyHero = true, roshan = true, roshanDist = 400 }), "gank", "a hero at the pit")
+	-- Normal pings at the same distances: as before.
+	T.eq(R.Classify({ normal = true, visible = true, roshan = true, roshanDist = 592 }), "rosh", "normal, at the pit")
+	T.eq(R.Classify({ normal = true, visible = true, enemyBuildingDist = 650 }), "push", "normal, 650 from their tower")
+	T.eq(R.Classify({ normal = true, visible = true, ourBuildingDist = 750 }), "defend", "normal, 750 from our tower")
+end)
+
+T.test("human orders: a danger ping whose radius reaches the pit or Roshan calls him off", function()
+	local R = rules()
+	T.eq(R.ROSH_OFF_SECONDS, 60, "how long the team stays off him")
+	T.eq(R.CallsRoshanOff("danger", 592, nil), true, "game 251 t=3249: 592 from the pit")
+	T.eq(R.CallsRoshanOff("danger", 1200, nil), true, "the danger radius reaches the pit")
+	T.eq(R.CallsRoshanOff("danger", 1234, nil), false, "game 251 t=3252: 1234 from the pit")
+	T.eq(R.CallsRoshanOff("danger", 1400, 900), true, "Roshan seen 900 away, out of his pit")
+	T.eq(R.CallsRoshanOff("danger", nil, nil), false, "neither known")
+	for _, kind in ipairs({ "rosh", "push", "defend", "farm", "focus", "gank", "move" }) do
+		T.eq(R.CallsRoshanOff(kind, 100, 100), false, "a ping read as " .. kind .. " calls nothing off")
+	end
 end)
 
 -- Game 075: pings clicked on a target come through as non-normal pings, and every one was read as danger and
@@ -1090,4 +1144,206 @@ T.test("human orders: the click right after the order's hero dies is skipped (sk
 	T.stub.time = 2919.2
 	ping = { time = T.stub.time + 90, location = Vector(3265, 2608, 0), normal_ping = false }
 	T.eq(Orders.SkipTargetDeathSpot(bot, ping), false, "4 s after: not dropped")
+end)
+
+-- Four Radiant bots at Roshan's pit (before 15:00 the Radiant-side one at -2984,2349, the pit of game 251) and a human
+-- (Lion) whose pings the test makes: ping(x, y, normal) is read by Juggernaut's order tick at once. `world` fills the
+-- unit lists: neutrals, enemyBuildings and camps (the neutral spawners).
+local function AtThePit(time)
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = time })
+	local world = { neutrals = {}, enemyBuildings = {}, camps = {} }
+	local listAll = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_NEUTRAL_CREEPS then
+			return world.neutrals
+		elseif listType == UNIT_LIST_ENEMY_BUILDINGS then
+			return world.enemyBuildings
+		end
+		return listAll(listType)
+	end
+	_G.GetNeutralSpawners = function()
+		return world.camps
+	end
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bots = {}
+	for slot = 1, 4 do
+		bots[slot] = GetTeamMember(slot)
+		bots[slot]._loc = Vector(-2900 + slot * 50, 2200, 0)
+	end
+	local last = { time = -100, location = Vector(0, 0, 0), normal_ping = true }
+	human.GetMostRecentPing = function()
+		return last
+	end
+	local function ping(x, y, normal)
+		last = { time = GameTime(), location = Vector(x, y, 0), normal_ping = normal }
+		Orders.Tick(bots[1])
+	end
+	return Orders, ping, world, human, bots
+end
+
+local function NewRoshan(x, y)
+	return T.stub.newUnit({ name = "npc_dota_roshan", team = TEAM_NEUTRAL, loc = Vector(x, y, 0), hero = false })
+end
+
+T.test("human orders: an X-ping at the pit ends the Roshan order and keeps the team off him for 60 s", function()
+	local Orders, ping, _, _, bots = AtThePit(800)
+	ping(-2984, 2349, true)
+	T.eq(Orders.state.order.kind, "rosh", "a normal ping on the pit: a Roshan order")
+	T.eq(Orders.RoshCalled(bots[1]), "ping", "the Roshan mode follows it")
+	T.eq(Orders.RoshCalledOff(), false, "nothing is called off")
+	T.eq(Printed("x-ping kind="), 0, "a normal ping prints no x-ping line")
+	-- The X-ping of game 251, t=3249.
+	T.stub.time = 806
+	ping(-2482, 2662, false)
+	T.eq(Printed("lion x-ping kind=danger roshDist=- roshSeen=no pitDist=592 building=- buildingDist=- "), 1, "x-ping")
+	T.ok(Orders.state.danger ~= nil, "the bots near it back off")
+	T.eq(Orders.state.order, nil, "the Roshan order is over")
+	T.eq(Printed("kind=rosh why=danger-ping"), 4, "for each of its four bots")
+	T.eq(Orders.RoshCalled(bots[1]), false, "no Roshan call any more")
+	T.eq(Orders.RoshCalledOff(), true, "Roshan is called off")
+	T.eq(Printed("juggernaut rosh-off secs=60 by=lion id="), 1, "logged")
+	-- The back-off lasts 6 s, the call-off 60 s.
+	T.stub.time = 865
+	Orders.Tick(bots[2])
+	T.eq(Orders.state.danger, nil, "the back-off is over")
+	T.eq(Orders.RoshCalledOff(), true, "59 s later: still off")
+	T.eq(Printed("rosh-off-end"), 0, "not over yet")
+	T.stub.time = 866
+	T.eq(Orders.RoshCalledOff(), false, "60 s later: over")
+	Orders.Tick(bots[2])
+	T.eq(Printed("lina rosh-off-end why=timeout by=lion held=60"), 1, "the end is logged")
+	T.stub.time = 867
+	Orders.Tick(bots[2])
+	T.eq(Printed("rosh-off-end"), 1, "once")
+end)
+
+T.test("human orders: another X-ping at the pit starts the 60 s again", function()
+	local Orders, ping, _, _, bots = AtThePit(800)
+	ping(-2482, 2662, false)
+	T.eq(Printed("renewed=no"), 1, "the first one")
+	-- 833 from the pit (game 251, t=2665).
+	T.stub.time = 830
+	ping(-3530, 1720, false)
+	T.eq(Printed("renewed=yes"), 1, "the second one")
+	T.stub.time = 889
+	Orders.Tick(bots[1])
+	T.eq(Orders.RoshCalledOff(), true, "59 s after the second one: still off")
+	T.stub.time = 890
+	Orders.Tick(bots[1])
+	T.eq(Orders.RoshCalledOff(), false, "60 s after it: over")
+	T.eq(Printed("rosh-off-end why=timeout by=lion held=90"), 1, "90 s after the first one")
+end)
+
+T.test("human orders: a human's new Roshan call ends the call-off", function()
+	local calls = {
+		{
+			what = "a normal ping on the pit",
+			make = function(_, ping)
+				ping(-2984, 2349, true)
+			end,
+		},
+		{
+			what = "a click on Roshan",
+			make = function(_, ping, world)
+				world.neutrals = { NewRoshan(-2950, 2300) }
+				ping(-2890, 2380, false)
+				T.eq(Printed("x-ping kind=rosh roshDist=100 roshSeen=yes "), 1, "100 from him")
+			end,
+		},
+		{
+			what = "!rosh",
+			make = function(Orders, _, _, human, bots)
+				local isPlayerBot = IsPlayerBot
+				_G.IsPlayerBot = function(playerId)
+					return playerId ~= human:GetPlayerID() and isPlayerBot(playerId)
+				end
+				Orders.OnChat({ string = "!rosh", player_id = human:GetPlayerID(), team_only = true })
+				Orders.Tick(bots[1])
+			end,
+		},
+		{
+			-- The bots may still refuse the new call: here Roshan has just died.
+			what = "a refused call",
+			refused = true,
+			make = function(_, ping)
+				_G.GetRoshanKillTime = function()
+					return 700
+				end
+				ping(-2984, 2349, true)
+			end,
+		},
+	}
+	for _, call in ipairs(calls) do
+		local Orders, ping, world, human, bots = AtThePit(800)
+		ping(-2482, 2662, false)
+		T.eq(Orders.RoshCalledOff(), true, call.what .. ": called off before")
+		T.stub.time = 810
+		call.make(Orders, ping, world, human, bots)
+		T.eq(Orders.RoshCalledOff(), false, call.what .. ": the call-off is over")
+		T.eq(Printed("rosh-off-end why=called by=lion held=10"), 1, call.what .. ": logged")
+		local order = Orders.state.order
+		T.eq(order ~= nil and order.kind or "none", call.refused and "none" or "rosh", call.what .. ": the order")
+	end
+end)
+
+T.test("human orders: an X-ping out of the pit's reach leaves the Roshan order alone", function()
+	local Orders, ping, world = AtThePit(800)
+	ping(-2984, 2349, true)
+	-- Game 251, t=3252: 1234 from the pit, beside a camp (it was read as a camp order).
+	world.camps = { { location = Vector(-4000, 1400, 0), type = "medium", idx = 1 } }
+	T.stub.time = 806
+	ping(-3882, 1502, false)
+	T.eq(Printed("x-ping kind=danger roshDist=- roshSeen=no pitDist=1234 "), 1, "danger, not a camp order")
+	T.eq(Printed(" campDist=156 heroDist=-"), 1, "the camp's distance is logged")
+	T.eq(Orders.RoshCalledOff(), false, "not called off")
+	T.eq(Orders.state.order.kind, "rosh", "the Roshan order runs on")
+	-- The same spot with Roshan seen 844 from it, on his way out of the pit.
+	world.neutrals = { NewRoshan(-3200, 2000) }
+	T.stub.time = 812
+	ping(-3882, 1502, false)
+	T.eq(Printed("x-ping kind=danger roshDist=844 roshSeen=yes pitDist=1234 "), 1, "beside Roshan himself")
+	T.eq(Orders.RoshCalledOff(), true, "called off")
+	T.eq(Orders.state.order, nil, "the order is over")
+end)
+
+T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an enemy hero", function()
+	local Orders, ping, world = AtThePit(800)
+	-- Roshan in the creep list, but out of our sight: he can't be clicked.
+	local roshan = NewRoshan(-2950, 2300)
+	roshan.CanBeSeen = function()
+		return false
+	end
+	world.neutrals = { roshan }
+	ping(-2950, 2300, false)
+	T.eq(Printed("x-ping kind=danger roshDist=- roshSeen=no "), 1, "an unseen Roshan")
+	-- Their tower: 300 from it is danger, 200 a click on it.
+	world.enemyBuildings = {
+		T.stub.newUnit({
+			name = "npc_dota_badguys_tower1_top",
+			team = TEAM_DIRE,
+			loc = Vector(-5000, 6000, 0),
+			hero = false,
+		}),
+	}
+	T.stub.time = 810
+	ping(-4700, 6000, false)
+	T.eq(Printed("x-ping kind=danger "), 2, "300 from the tower")
+	T.eq(Printed(" building=badguys_tower1_top buildingDist=300 campDist=- heroDist=-"), 1, "its name and distance")
+	T.eq(Orders.state.order, nil, "no push order")
+	T.stub.time = 820
+	ping(-4800, 6000, false)
+	T.eq(Printed("x-ping kind=push "), 1, "200 from the tower")
+	T.eq(Orders.state.order.kind, "push", "a push order")
+	-- An enemy hero by an X-ping at the pit: still an order on him, and Roshan is not called off by it.
+	Orders.state.roshOff = nil
+	GetUnitList(UNIT_LIST_ENEMY_HEROES)[1]._loc = Vector(-2482, 2862, 0)
+	T.stub.time = 830
+	ping(-2482, 2662, false)
+	T.eq(Printed("x-ping kind=gank "), 1, "an enemy hero 200 from it")
+	T.eq(Printed(" heroDist=200"), 1, "his distance")
+	T.eq(Orders.RoshCalledOff(), false, "not called off")
 end)

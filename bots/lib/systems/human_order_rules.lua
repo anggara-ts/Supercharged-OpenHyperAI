@@ -7,9 +7,10 @@
 -- reply for 'cant do'". One ping is a request (ASK: the bots check it and may refuse); the same ping again within 3s
 -- is FORCE NEAR (every bot within FORCE_NEAR_RADIUS or at that lane goes, whatever the checks say); a third is FORCE
 -- ALL (every bot on the team goes, by TP when the walk is long). A chat command (`!push top`) is FORCE NEAR,
--- `!push top all` FORCE ALL. A ping is read by what is under it, whatever its type (game 075: a ping clicked on a
--- tower or a hero arrives as a non-normal ping); only a non-normal ping on empty ground, fog or next to an enemy wave
--- is the X-ping "danger, back off" (never forced).
+-- `!push top all` FORCE ALL. A normal ping is read by what is near it. A non-normal ping is either a click on a unit or
+-- the X-ping on the ground (game 075: both arrive the same), so only the distance tells them apart: by an enemy hero,
+-- or within DIRECT_CLICK_RADIUS of Roshan or a building, it is about that target; anywhere else, beside the pit, a
+-- building, a camp or an enemy wave too, it is the X-ping "danger, back off" (never forced).
 local Rules = {}
 
 -- The same spot (or the same target) pinged again within this many seconds, this close, is an insist: the next tier.
@@ -153,6 +154,23 @@ function Rules.DangerDesire(retreatDesire, latch)
 	end
 	return desire
 end
+
+-- A danger ping at the Roshan pit also calls the team's take off (#222; maintainer, 2026-12-25: "i x-pinged near or at
+-- roshan pit to tell them away"). The back-off alone was not enough: in game 251 (t=3250) it moved the four bots that
+-- were hitting Roshan for about 2 s, and at t=3257 all four were in Roshan mode again. So the whole team stays off
+-- Roshan for this long, unless a human calls him again (a normal ping on the pit, a click on him, `!rosh`). 60 is a
+-- choice, not a measurement.
+Rules.ROSH_OFF_SECONDS = 60
+
+-- Does a ping of this `kind` (Rules.Classify) call the take off? `pitDist`: from the ping to the pit; `roshanDist`:
+-- to Roshan himself (nil: we don't see him). It does when the danger radius around the ping reaches either.
+function Rules.CallsRoshanOff(kind, pitDist, roshanDist)
+	if kind ~= "danger" then
+		return false
+	end
+	return math.min(pitDist or math.huge, roshanDist or math.huge) <= Rules.DANGER_RADIUS
+end
+
 -- Lane orders (push / defend) during the laning stage (maintainer, game 075: "before ~10:00 don't pull a support
 -- across the map for a lane push"): the ordered lane's own bots and bots within LANE_NEAR of the target come first;
 -- a support off that lane farther than FAR_SUPPORT is not asked for a push. Estimates from the map, not game data
@@ -170,6 +188,13 @@ Rules.ENEMY_BUILDING_RADIUS = 700
 Rules.OUR_BUILDING_RADIUS = 800
 Rules.WAVE_RADIUS = 600
 Rules.CAMP_RADIUS = 600
+-- A non-normal ping this close to Roshan or to a building is a click on it; farther away it is the X-ping on the
+-- ground, "go away" (maintainer, 2026-12-25: "direct means keep attacking, x-ping near roshan area shoo them away").
+-- Both arrive with normal_ping = false, so the distance is all there is. 250 is the gap in the match logs: of their
+-- 250 non-normal pings within 1000 of a building 180 landed within 250 of it (43 within 50), then only 4-9 per 50
+-- more up to 550. For Roshan it is borrowed from the buildings, not measured (the logs hold one non-normal ping that
+-- close to a pit): the x-ping line's roshDist= is there to tune it.
+Rules.DIRECT_CLICK_RADIUS = 250
 -- A fog ping is a "chase here" when an enemy hero was seen this recently this close to it.
 Rules.CHASE_SEEN_SECONDS = 5
 Rules.CHASE_RADIUS = 1000
@@ -328,11 +353,29 @@ function Rules.NearestCamp(camps, x, y)
 	return bestIndex, bestDist
 end
 
--- What a ping means: what is under it first (a hero, Roshan, a camp, a building), whatever the ping type; then a
--- non-normal ping is danger, even next to an enemy wave; then a wave, fog or open ground. `f` (facts about the spot):
---   normal          a normal ping (false: a ping on a unit, or the X / danger ping on empty ground)
+-- What a non-normal ping was clicked on: "rosh", "push" (an enemy building) or "defend" (ours); nil when neither
+-- Roshan nor a building is within DIRECT_CLICK_RADIUS: the X-ping on the ground. Roshan counts only while we see him
+-- (an unseen Roshan can't be clicked). A camp is no unit, and an enemy wave does not count either (maintainer decision,
+-- 2026-12-23: "yes X-ping should win over creep fight"): a click on a creep reads as danger.
+local function ClickedOn(f)
+	if (f.roshanDist or math.huge) <= Rules.DIRECT_CLICK_RADIUS then
+		return "rosh"
+	end
+	local enemyDist, ourDist = f.enemyBuildingDist or math.huge, f.ourBuildingDist or math.huge
+	if math.min(enemyDist, ourDist) <= Rules.DIRECT_CLICK_RADIUS then
+		return enemyDist <= ourDist and "push" or "defend"
+	end
+	return nil
+end
+
+-- What a ping means. By an enemy hero it is about him, whatever the ping type. A normal ping is then read by what is
+-- near it (Roshan's pit, a camp, a building), then by a wave, fog or open ground. A non-normal ping is a click on
+-- Roshan or on a building (ClickedOn), else danger, "go away" (#222, game 251 t=3249: an X-ping 592 from the pit, meant
+-- to pull four bots off Roshan, was read as a Roshan call). `f` (facts about the spot):
+--   normal          a normal ping (false: a click on a unit, or the X / danger ping on the ground)
 --   enemyHero       a visible enemy hero within HERO_RADIUS; enemyHeroInFight: an ally hero is fighting near it
---   roshan          the spot is at the Roshan pit
+--   roshan          the spot is at the Roshan pit (read for a normal ping)
+--   roshanDist      distance to Roshan himself (nil: we don't see him; read for a non-normal ping)
 --   enemyBuildingDist / ourBuildingDist  distance to the nearest enemy / our lane building in range (nil: none)
 --   waveSide        "theirs" (an enemy wave nearer their Ancient) / "ours" (nearer ours) / nil (no enemy wave)
 --   campDist        distance to the nearest camp in range (nil: none)
@@ -342,6 +385,9 @@ end
 function Rules.Classify(f)
 	if f.enemyHero then
 		return f.enemyHeroInFight and "focus" or "gank"
+	end
+	if not f.normal then
+		return ClickedOn(f) or "danger"
 	end
 	if f.roshan then
 		return "rosh"
@@ -355,11 +401,6 @@ function Rules.Classify(f)
 	end
 	if f.ourBuildingDist ~= nil then
 		return "defend"
-	end
-	-- An X-ping by an enemy wave is a danger ping, not the wave's push / defend (maintainer decision, 2026-12-23: "yes
-	-- X-ping should win over creep fight"). A ping clicked on a creep arrives non-normal too, so it reads as danger now.
-	if not f.normal then
-		return "danger"
 	end
 	if f.waveSide == "theirs" then
 		return "push"
