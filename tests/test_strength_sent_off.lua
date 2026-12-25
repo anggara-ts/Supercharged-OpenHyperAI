@@ -254,7 +254,7 @@ T.test("strength sent-off tick: a sent bot at the lane front is not counted ther
 	T.eq(#lines("strength-goes-on"), 0, "no team pre-defend: no line")
 end)
 
-T.test("strength sent-off tick: a keep-push trade's split bots are counted out and end nothing", function()
+T.test("strength sent-off tick: a keep-push trade's split bots are counted out, the floor does not end it", function()
 	local sent = { 2, 3 }
 	local S, state, bot = windowTick(sent, false, { 2, 3 })
 	T.eq(state.active, true, "two split bots of five: the window goes on, as before")
@@ -276,4 +276,33 @@ T.test("strength sent-off tick: a forecast read that fails counts nobody out", f
 	local on = lines("strength-goes-on")
 	T.eq(#on, 1, "one strength-goes-on line")
 	T.ok(string.find(on[1], "sent=- pushers=5 need=3", 1, true), on[1])
+end)
+
+-- The push's other raise: during a Roshan first it lifts its bots' Roshan desire (StrengthPush.RoshanDesire; the
+-- boost itself is tested in tests/test_strength_rules.lua). A window kept through a forecast can still decide a
+-- Roshan first (TickTeam reads Roshan before the forecast), so a bot the forecast holds off is left out of that
+-- raise too and keeps defending.
+T.test("strength sent-off: a Roshan first does not raise a bot the forecast holds off the push", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_alchemist" })
+	T.stub.time = 1800
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local F = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+	local state = S.State()
+	state.lastTick, state.roshanFirstOn = 1800, true
+	bot._level = 20
+	bot._roshWhy = "timer"
+	T.eq(S.RoshanDesire(bot, 0.3), S.ROSH_BOOST, "a Roshan first and no forecast: raised")
+	T.eq(#lines("boost-skip"), 0, "no boost-skip line")
+	local held = true
+	F.PushDesire = function(_, desire)
+		return desire, held
+	end
+	T.eq(S.RoshanDesire(bot, 0.3), 0.3, "held off the push by the forecast: its Roshan desire stays")
+	local skip = lines("boost-skip")
+	T.eq(#skip, 1, "one boost-skip line")
+	T.ok(string.find(skip[1], "alchemist boost-skip why=forecast desire=0.30 rosh=timer", 1, true), skip[1])
+	T.eq(S.RoshanDesire(bot, 0.3), 0.3, "still held off")
+	T.eq(#lines("boost-skip"), 1, "at most one line per 10s")
+	held = false
+	T.eq(S.RoshanDesire(bot, 0.3), S.ROSH_BOOST, "no longer sent: raised again")
 end)

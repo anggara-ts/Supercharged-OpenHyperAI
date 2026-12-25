@@ -765,6 +765,25 @@ function StrengthPush.RoshanDesire(bot, desire)
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
 		return desire
 	end
+	-- #405 ("Only the sent bot leaves"): a bot the defend forecast holds off the push keeps defending, so the Roshan
+	-- first does not raise it either (the read of StrengthPush.LaneDesire and DefendForecast.SentOff). A window kept
+	-- through a forecast can still decide a Roshan first: TickTeam reads Roshan before the forecast.
+	local _, heldOff = DefendForecast.PushDesire(bot, 0)
+	if heldOff then
+		if now >= (bot._strengthRoshSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._strengthRoshSkipLogAt = now + 10
+			print(
+				string.format(
+					"[SHy-ROSH] t=%.0f %s boost-skip why=forecast desire=%.2f rosh=%s",
+					now,
+					ShortName(bot),
+					desire,
+					tostring(bot._roshWhy)
+				)
+			)
+		end
+		return desire
+	end
 	local boost = StrengthPush.ROSH_BOOST
 	local retreat = bot._retreatFinalDesire
 	if retreat ~= nil and now - (retreat.t or -999) <= 1 and (retreat.d or 0) >= 0.2 then
