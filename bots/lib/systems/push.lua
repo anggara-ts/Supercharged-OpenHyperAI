@@ -1890,14 +1890,103 @@ function Push.WindowReachGate(adv, pick, group)
 	Push.LogDeadHgSkip(info.why, info.target, lanes[to].target, to, adv.why, adv.deadHgLeft, info.eta, group)
 	return to, refused
 end
+-- The window hold's own answer for each lane's building, before the window takes one (#87 item 211: the hold field of
+-- PushRules.WindowReachLane). Game 246: the pick took the walk plus 10 s within the whole window, the hold the tower's
+-- real fall time within half of it, and the window was dropped in the second it was picked. The hold is PR #550's
+-- (#405, Push.WindowHoldTick), so its rule and its reads are called when the build has them: PushRules.WindowHoldDrop,
+-- Push.WindowGroupRead, Push.WindowGameValues, PushRules.WINDOW_ADVANCE_NEAR. Without them there is no answer and the
+-- clock alone decides.
+-- The group the hold counts: ours alive and not in a defend mode.
+function Push.WindowHoldGroup()
+	local members = {}
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and member:IsAlive() and not Fu.IsDefending(member) then
+			members[#members + 1] = member
+		end
+	end
+	return members
+end
+-- What the hold reads for that group on one building, as PushRules.WindowHoldDrop takes it (the same read as
+-- Push.WindowHoldTick): the tier from the name (a tower may be unseen), one of the group near the seen tower, their
+-- damage on it after its armor and their mean walk, its HP (game_values.lua's when unseen), its hits on the group's
+-- mean HP, and a T2's backdoor protection with no creep of ours within 900 of it (npc_abilities.txt).
+function Push.WindowHoldRead(members, target, windowLeft)
+	local tier = tonumber(string.match(target:GetUnitName(), "_tower(%d)"))
+	local s = { tier = tier, near = false, group = #members, hasData = false, windowLeft = windowLeft }
+	if tier ~= 1 and tier ~= 2 then
+		return s
+	end
+	local seen = target:CanBeSeen()
+	for _, member in ipairs(seen and members or {}) do
+		if GetUnitToUnitDistance(member, target) <= PushRules.WINDOW_ADVANCE_NEAR then
+			s.near = true
+			break
+		end
+	end
+	local values = Push.WindowGameValues()
+	local towerValues = values and values.Tower ~= nil and values.Tower[tier] or nil
+	if towerValues == nil then
+		return s
+	end
+	s.hasData = true
+	local incoming, health, read = 0, 0, 0
+	for _, member in ipairs(members) do
+		local okTowerDps, towerDps = pcall(function()
+			return member:GetActualIncomingDamage(values.TowerDps(tier) or 0, DAMAGE_TYPE_PHYSICAL)
+		end)
+		if okTowerDps and type(towerDps) == "number" then
+			incoming, health, read = incoming + towerDps, health + member:GetHealth(), read + 1
+		end
+	end
+	s.towerDps = read > 0 and incoming / read or 0
+	s.health = read > 0 and health / read or 0
+	s.windowDps, s.heroes, s.walk = Push.WindowGroupRead(members, target, towerValues)
+	s.towerHp = seen and target:GetHealth() or towerValues.StatusHealth
+	s.backdoor = tier >= 2
+	if s.backdoor then
+		local towerLoc = target:GetLocation()
+		for _, creep in ipairs(towerLoc ~= nil and GetUnitList(UnitType.AlliedCreeps) or {}) do
+			if
+				creep ~= nil
+				and not creep:IsNull()
+				and creep:IsAlive()
+				and GetUnitToLocationDistance(creep, towerLoc) <= 900
+			then
+				s.backdoor = false
+				break
+			end
+		end
+	end
+	return s
+end
+-- Per lane of buildings ({ [lane] = building }): { why = PushRules.WindowHoldDrop's why, fallSecs = the fall time with
+-- the walk or nil }. The hold reads the window up to about half a second after the pick, on the first respawn
+-- (adv.minLeft): asked for WINDOW_HOLD_PICK_LEAD seconds later, so a lane right at the line is not picked and dropped.
+Push.WINDOW_HOLD_PICK_LEAD = 1
+function Push.WindowHoldAnswers(adv, buildings)
+	local answers = {}
+	if PushRules.WindowHoldDrop == nil or Push.WindowGroupRead == nil or Push.WindowGameValues == nil then
+		return answers
+	end
+	local members = Push.WindowHoldGroup()
+	local left = adv.minLeft ~= nil and adv.minLeft - Push.WINDOW_HOLD_PICK_LEAD or nil
+	for lane, building in pairs(buildings) do
+		local _, why, fallSecs = PushRules.WindowHoldDrop(Push.WindowHoldRead(members, building, left))
+		answers[lane] = { why = why, fallSecs = fallSecs }
+	end
+	return answers
+end
 -- The window's lane by the clock (PushRules.WindowReachLane, #12 game 132 t=2169-2218: a wipe window picked Dire's top
 -- T2 about 10,800 from our heroes at our top T3, and no building took a hit). Every lane's next building gets the group's
 -- time to it, walking or by TP from our nearest TP spot to it (PushRules.GroupRouteEta); a pick that does not fit the
 -- window's time (while 2+ of theirs stay dead, else to the first respawn) goes to the fastest lane that does.
 -- The high-ground gate moves the pick first (Push.WindowReachGate), so why= is about the lane the window keeps.
+-- A T1 or T2 fits when the window hold would keep it (Push.WindowHoldAnswers, PR #550), not by the clock.
 -- adv.reach keeps the chosen lane's route for the TP (Push.WindowTpTick). One line per pick:
 -- [SHy-PUSH] window-reach pick= to= why=fits|reach|none-fits|no-clock|no-eta left= etas=<lane>:<s>[tp],... from=
--- gate=<the lane the gate moved the pick to, else ->.
+-- gate=<the lane the gate moved the pick to, else -> holdCheck=<lane>:<the hold's why>[@<fall time>],... (-: a build
+-- without that hold; error: its read failed, the clock decided).
 function Push.WindowReachPick(adv, pick, bot)
 	adv.reach = nil
 	-- Windows on the respawn clock only (wipe, dead2, dead3; an Aegis or kept window has no clock to fit).
@@ -1913,10 +2002,11 @@ function Push.WindowReachPick(adv, pick, bot)
 	local picked = pick
 	local refused
 	pick, refused = Push.WindowReachGate(adv, picked, group)
-	local lanes, parts = {}, {}
+	local lanes, parts, buildings = {}, {}, {}
 	for _, lane in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
 		local building = getLaneTargetBuilding(lane)
 		if Push.IsBuildingStanding(building) then
+			buildings[lane] = building
 			local location = building:GetLocation()
 			-- The landing by the lane path (live game 190); GroupRouteEta multiplies by WINDOW_PATH_FACTOR, so the path
 			-- goes in divided by it.
@@ -1934,6 +2024,18 @@ function Push.WindowReachPick(adv, pick, bot)
 			parts[#parts + 1] = string.format("%d:%.0f%s", lane, eta, tpCount > 0 and "tp" or "")
 		end
 	end
+	-- Another PR's code answers: an error there leaves the clock's rule.
+	local okHold, holds = pcall(Push.WindowHoldAnswers, adv, buildings)
+	local checks = {}
+	for lane = 1, 3 do
+		local answer = okHold and holds[lane] or nil
+		if answer ~= nil and lanes[lane] ~= nil then
+			lanes[lane].hold = answer.why
+			local fall = answer.fallSecs ~= nil and string.format("@%.1f", answer.fallSecs) or ""
+			checks[#checks + 1] = string.format("%d:%s%s", lane, tostring(answer.why), fall)
+		end
+	end
+	local holdCheck = okHold and (#checks > 0 and table.concat(checks, ",") or "-") or "error"
 	local reach, why = PushRules.WindowReachLane({ pick = pick, left = left, lanes = lanes })
 	local info = lanes[reach]
 	if info ~= nil then
@@ -1947,7 +2049,7 @@ function Push.WindowReachPick(adv, pick, bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-reach pick=%s to=%s why=%s left=%.0f etas=%s from=%s gate=%s",
+				"[SHy-PUSH] t=%.0f %s window-reach pick=%s to=%s why=%s left=%.0f etas=%s from=%s gate=%s holdCheck=%s",
 				DotaTime(),
 				GetTeam() == TEAM_DIRE and "dire" or "radiant",
 				tostring(picked),
@@ -1956,7 +2058,8 @@ function Push.WindowReachPick(adv, pick, bot)
 				left,
 				#parts > 0 and table.concat(parts, ",") or "-",
 				bot ~= nil and ShortHeroName(bot) or "-",
-				pick ~= picked and tostring(pick) or "-"
+				pick ~= picked and tostring(pick) or "-",
+				holdCheck
 			)
 		)
 	end

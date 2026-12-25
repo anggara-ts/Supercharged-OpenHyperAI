@@ -303,46 +303,56 @@ function PushRules.GroupRouteEta(members, x, y, tpDist)
 	return n > 0 and total / n or 0, tpCount
 end
 -- The window's lane by the clock: s.pick (the lane Push.WhichLaneToPush chose), s.left (seconds the window has: while
--- 2+ of theirs stay dead, else to the first respawn; nil: unknown), s.lanes ({ [lane] = { eta = } }: GroupRouteEta to
--- that lane's next building). A lane fits when its eta + the time to take the building is within left. That time is
--- the lane's fallSecs when the caller has a read of it (seconds the group needs at the building, its walk there not
--- counted: the eta is), else DEAD_HG_TOWER_TIME (#87 item 211, game 242: at t=2144 `window-reach why=fits` on Radiant's
--- top T2, eta 29 + 10 against left 43, while the window hold's read took 69.7 s, its backdoor protection included,
--- and dropped the hold the same second; that read is the hold drop's, PR #550, which may pass it here).
+-- 2+ of theirs stay dead, else to the first respawn; nil: unknown), s.lanes ({ [lane] = { eta =, hold = } }: eta is
+-- GroupRouteEta to that lane's next building, hold the window hold's own answer for it, Push.WindowHoldAnswers).
+-- hold = "fits" or "reach" decides the lane: the hold (PR #550) drops a window on a tower it does not reach in the
+-- second the lane is picked, whatever the clock says (#87 item 211; game 246: `window-reach why=fits|reach` and
+-- `window-drop why=reach` in the same second five times, e.g. t=1228 the mid T2, eta 18 + 10 against left 30, but
+-- fallSecs=212.6 against half of left 26). With any other answer, or none (a T3 or deeper, one of ours at the tower, a
+-- build without that hold), a lane fits when its eta + DEAD_HG_TOWER_TIME is within left.
 -- A lane with refused = true (the high-ground gate does not let the window go there, push.lua Push.WindowReachGate)
 -- never replaces the pick.
--- Returns lane, why: the pick when it fits ("fits"), the fastest lane that fits instead ("reach"), or the pick
--- when none fits ("none-fits") or the clock or its eta is unknown ("no-clock" / "no-eta").
+-- Returns lane, why: the pick when it fits ("fits"), or the fastest lane that fits instead ("reach"). No lane fits:
+-- "none-fits" with the lane the clock alone gives, as before the hold's answer (the pick, or the fastest lane within
+-- left; the hold is dropped on it and read again: game 246 t=1331 and 1341, and the mid T2 fell at t=1352). The clock
+-- or the pick's eta is unknown: the pick ("no-clock" / "no-eta").
 function PushRules.WindowReachLane(s)
 	if s.left == nil then
 		return s.pick, "no-clock"
 	end
 	local lanes = s.lanes or {}
-	local function fits(info)
-		if info == nil or info.eta == nil then
-			return false
-		end
-		local take = type(info.fallSecs) == "number" and info.fallSecs or PushRules.DEAD_HG_TOWER_TIME
-		return info.eta + take <= s.left
-	end
 	local picked = lanes[s.pick]
 	if picked == nil or picked.eta == nil then
 		return s.pick, "no-eta"
 	end
-	if fits(picked) then
-		return s.pick, "fits"
+	local function clockFits(info)
+		return info.eta + PushRules.DEAD_HG_TOWER_TIME <= s.left
 	end
-	local best, bestEta = nil, math.huge
-	for lane = 1, 3 do
-		local info = lanes[lane]
-		if fits(info) and not info.refused and info.eta < bestEta then
-			best, bestEta = lane, info.eta
+	local function holdFits(info)
+		if info.hold == "fits" or info.hold == "reach" then
+			return info.hold == "fits"
 		end
+		return clockFits(info)
 	end
-	if best ~= nil then
-		return best, "reach"
+	-- The pick when the test passes it, else the fastest lane it passes (nil: none).
+	local function choose(test)
+		if test(picked) then
+			return s.pick
+		end
+		local best, bestEta = nil, math.huge
+		for lane = 1, 3 do
+			local info = lanes[lane]
+			if info ~= nil and info.eta ~= nil and not info.refused and info.eta < bestEta and test(info) then
+				best, bestEta = lane, info.eta
+			end
+		end
+		return best
 	end
-	return s.pick, "none-fits"
+	local lane = choose(holdFits)
+	if lane ~= nil then
+		return lane, lane == s.pick and "fits" or "reach"
+	end
+	return choose(clockFits) or s.pick, "none-fits"
 end
 -- The wipe's TP hold (push.lua GetPushDesire, game 067: Clinkz and Death Prophet TP'd off Radiant's bottom T3 with all
 -- five Radiant dead): a bot within WIPE_TP_HOLD_RANGE of our lane front keeps no TP. Not when that front sits in our
