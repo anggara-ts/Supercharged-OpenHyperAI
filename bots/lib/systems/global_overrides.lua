@@ -3,11 +3,20 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
+	-- #421: the buyback reserve hold (187 lines in game 212; effect: huskar and puck held gold for buyback again once the cooldown ran out).
+	"^%[SHy%-BUY%] t=%S+ %S+ hold%-for%-buyback",
+	-- #520: the enemy-half withdraw (344 lines in game 243; effect: 23 of 26 tracked withdraws walked home).
+	"^%[SHy%-FARM%] t=%S+ %S+ enemy%-half%-withdraw",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
+	-- #532: the stand-still move line (313 [SHy-HOLDSTILL] lines in game 243; every PR item passed by game 243). The end
+	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it.
+	"^%[SHy%-HOLDSTILL%].-act=move",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
+	-- #552: the split-defence read (944 lines in game 243; every PR item passed by game 243).
+	"^%[SHy%-DEFEND%] t=%S+ %S+ split%-read",
 	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
 	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
@@ -71,6 +80,10 @@ local OHA_MUTED = {
 	-- Proven in games 075-095 (PR #233, all items pass); muted 2026-11-30. Death, isolated-pick, farm-keep and camp-switch
 	-- lines still print (rare decisions / read by open issues #165, #307).
 	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
+	-- Proven in games 134-203 (PR #407, all items pass); muted 2026-12-19. The cast, combo, steer and result lines
+	-- still print.
+	"^%[SHy%-BEX%] t=%S+ %S+ madness%-read ", -- 212 lines in game 203
+	"^%[SHy%-BEX%] t=%S+ %S+ horrors%-hold why=far%-past", -- 78 lines in game 203
 }
 -- A team with the same hero more than once (a mirror lineup, Allow_Repeated_Heroes): the bot's own hero name right
 -- after t= in its [SHy-*] lines gets its position, "juggernaut" -> "juggernaut.p2" (maintainer, 2026-12-15: game
@@ -118,10 +131,53 @@ local function tagHeroPosition(msg)
 	end
 	return string.sub(msg, 1, nameEnd) .. ".p" .. tostring(tag.pos) .. string.sub(msg, nameEnd + 1)
 end
+-- The [SHy-*] console switch (#538): Customize.Debug_Log in bots/customize/general.lua. Off, only the lines a bug
+-- report needs print (the build, the match line, script errors); everything else is dropped before it reaches the
+-- console. Unset: on in a git build or a test-game export (bots/customize/build_info.lua exists, so version.lua has a
+-- commit), off in a Workshop copy. The tests' stub sets OHA_DEBUG_LOG to force it. Read once per Lua state.
+local DEBUG_LOG_KEEP = { "[SHy-BUILD]", "[SHy-MATCH]", "[SHy-ERROR]" }
+local debugLogOn = nil
+local function ReadDebugLog()
+	local forced = rawget(_G, "OHA_DEBUG_LOG")
+	if forced ~= nil then
+		return forced == true
+	end
+	local setting = nil
+	local okSettings, settings = pcall(require, GetScriptDirectory() .. "/lib/systems/custom_loader")
+	if okSettings and type(settings) == "table" and settings.Enable ~= false then
+		setting = settings.Debug_Log
+	end
+	if setting == nil then
+		local okVersion, version = pcall(require, GetScriptDirectory() .. "/customize/version")
+		setting = okVersion and type(version) == "table" and version.commit ~= nil
+	end
+	return setting == true
+end
+local function DebugLogOn()
+	if debugLogOn == nil then
+		-- Quiet while the settings load, so a line printed by that load cannot ask again.
+		debugLogOn = false
+		local ok, on = pcall(ReadDebugLog)
+		debugLogOn = ok and on == true
+	end
+	return debugLogOn
+end
+local function KeptWithoutDebugLog(msg)
+	for i = 1, #DEBUG_LOG_KEEP do
+		local keep = DEBUG_LOG_KEEP[i]
+		if string.sub(msg, 1, #keep) == keep then
+			return true
+		end
+	end
+	return false
+end
 if _G.OHA_RAW_PRINT == nil then
 	_G.OHA_RAW_PRINT = print
 	print = function(msg, ...)
 		if type(msg) == "string" and string.sub(msg, 1, 5) == "[SHy-" then
+			if not DebugLogOn() and not KeptWithoutDebugLog(msg) then
+				return
+			end
 			for i = 1, #OHA_MUTED do
 				if string.find(msg, OHA_MUTED[i]) then
 					return
@@ -181,6 +237,14 @@ function HandleIdleBotState(bot)
 end
 function _HandleIdleBotStateInner(bot)
 	if not bot:IsHero() or not bot:IsAlive() or bot:IsIllusion() then
+		return false
+	end
+	-- #510: a bot standing still under Rupture / in a minefield is idle on purpose: no nudge to the lane front.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
+		if bot._idleCheck ~= nil then
+			bot._idleCheck.idleSince = 0
+		end
 		return false
 	end
 	if bot._idleCheck == nil then
@@ -364,6 +428,50 @@ local function LoadSafeCallPerf()
 	end
 	return SafeCallPerf
 end
+-- Every Lua mode Think is also skipped while a tower-deflect walk-out moves the bot (#371, game 206 t=1503-1515: Sniper's walk-out under the
+-- Radiant top T2 ran while push_tower_top, then attack, was the mode; the walk's move goes out from ItemUsageThink).
+-- LaneTowerRules.DeflectWalkModeHold reads bot._deaggroWalk, the walk-out's state. One line per walk:
+-- [SHy-AGGRO] t= <hero> tower-deflect-walk-yield mode=<the active mode, whose Think waits>. Loaded on first use.
+-- Checked in OhaCastGuard (below) after the alive check, so it sits apart from the other guard edits.
+local DeflectWalkRules = nil
+local DeflectModeNames = nil
+local function DeflectWalkHold(bot)
+	if bot._deaggroWalk == nil then
+		return false
+	end
+	if DeflectWalkRules == nil then
+		local ok, rules = pcall(require, GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+		DeflectWalkRules = ok and rules or false
+	end
+	if DeflectWalkRules == false then
+		return false
+	end
+	local hold, first = DeflectWalkRules.DeflectWalkModeHold(bot._deaggroWalk, DotaTime())
+	if first then
+		if DeflectModeNames == nil then
+			DeflectModeNames = {}
+			for name, id in pairs(_G) do
+				if type(name) == "string" and type(id) == "number" and string.sub(name, 1, 9) == "BOT_MODE_" then
+					if string.sub(name, 1, 16) ~= "BOT_MODE_DESIRE_" then
+						DeflectModeNames[id] = string.lower(string.sub(name, 10))
+					end
+				end
+			end
+		end
+		local activeMode = bot:GetActiveMode()
+		local mode = DeflectModeNames[activeMode] or tostring(activeMode)
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-yield mode=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				mode
+			)
+		)
+	end
+	return hold
+end
 -- A mode Think that runs during a cast point or a channel replaces it with its own order. Game 029,
 -- 27:48: Techies' escape Blast Off (1s cast point) was cancelled while he was in a defend mode.
 -- Every mode Think wrapped here (name ending in _Think) is skipped while the bot casts or
@@ -389,8 +497,20 @@ function OhaCastGuard(bot)
 	if bot == nil or not bot:IsAlive() then
 		return false
 	end
+	if DeflectWalkHold(bot) then
+		return true
+	end
 	-- A hero file's own hold (Puck's Phase Shift: the API shows neither the channel nor the modifier, #36).
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
+		return true
+	end
+	-- Denying our own low tower (#521, bots/lib/systems/tower_deny.lua): no mode replaces the attack order.
+	if bot._towerDenyUntil ~= nil and DotaTime() < bot._towerDenyUntil then
+		return true
+	end
+	-- Standing still under Rupture / in an active minefield (#510, bots/lib/systems/hold_still.lua): no mode moves it.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
 		return true
 	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
@@ -743,14 +863,45 @@ local function IsHiddenByDesign(ability)
 end
 -- Filled in below, once CastRefused exists.
 local CastRefusedEarly = function() end
+-- #510: while a bot stands still under Rupture / in a minefield (bots/lib/systems/hold_still.lua), a cast that moves
+-- it or would walk it into range, and an attack that would walk it, do not go out ([SHy-HOLDSTILL] cast-skip).
+-- Only units with a hold (bot._holdStill) load the module. Loaded on first use.
+local HoldStill = nil
+local function HoldStillBlocks(self, ability, target, kind)
+	if self == nil or self._holdStill == nil then
+		return false
+	end
+	if HoldStill == nil then
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/hold_still")
+		HoldStill = ok and module or false
+	end
+	if HoldStill == false then
+		return false
+	end
+	local ok, blocked
+	if kind == "attack" then
+		ok, blocked = pcall(HoldStill.AttackBlocked, self, target)
+	elseif kind == "sent" then
+		-- The order goes out now: counted for the end line (casts=).
+		pcall(HoldStill.CastSent, self, ability)
+		return false
+	else
+		ok, blocked = pcall(HoldStill.CastBlocked, self, ability, target, kind)
+	end
+	return ok and blocked == true
+end
 local originalActionUseAbility = CDOTA_Bot_Script.Action_UseAbility
 function CDOTA_Bot_Script:Action_UseAbility(ability)
 	if ability == nil or ability:IsHidden() and not IsHiddenByDesign(ability) then
 		CastRefusedEarly(self, ability, "Action_UseAbility")
 		return nil
 	end
+	if HoldStillBlocks(self, ability, nil, "none") then
+		return nil
+	end
 	-- The last cast order, for [SHy-STUCK] last= (#203, game 101 t=1660: action=6 using=true active=-).
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
+	HoldStillBlocks(self, ability, nil, "sent")
 	return originalActionUseAbility(self, ability)
 end
 local originalActionPushUseAbility = CDOTA_Bot_Script.ActionPush_UseAbility
@@ -759,7 +910,11 @@ function CDOTA_Bot_Script:ActionPush_UseAbility(ability)
 		CastRefusedEarly(self, ability, "ActionPush_UseAbility")
 		return nil
 	end
+	if HoldStillBlocks(self, ability, nil, "none") then
+		return nil
+	end
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
+	HoldStillBlocks(self, ability, nil, "sent")
 	return originalActionPushUseAbility(self, ability)
 end
 -- Every targeted or queued cast refuses a hidden ability or a missing/wrong target before it
@@ -828,6 +983,113 @@ local function ChainHold(self, ability, target, targetKind)
 	end
 	return ok and hold == true, ok and redirect or nil
 end
+-- [SHy-FIGHT] wraith-skip (#482, bots/lib/systems/wraith_rules.lua): an enemy Wraith King in his Wraith form dies when
+-- it ends, so no damage goes on him. A unit-target cast on him goes out only when it is a disable; an attack order
+-- (Action_AttackUnit, ActionQueue_AttackUnit) goes to another enemy hero in reach, or is dropped (the bot's mode gives
+-- its next order). Valve's own attack mode gives its orders in the engine, where no hook sees them. Loaded on first use.
+local WraithRules = nil
+local function WraithLoad()
+	if WraithRules == nil then
+		local ok, rules = pcall(require, GetScriptDirectory() .. "/lib/systems/wraith_rules")
+		WraithRules = ok and rules or false
+	end
+	return WraithRules
+end
+local function IsEnemyHeroUnit(self, unit)
+	local ok, yes = pcall(function()
+		return unit:IsHero() and unit:GetTeam() ~= self:GetTeam() and unit:CanBeSeen() and unit:IsAlive()
+	end)
+	return ok and yes == true
+end
+local function IsWraithUnit(unit)
+	local rules = WraithLoad()
+	if not rules then
+		return false
+	end
+	local ok, yes = pcall(rules.IsWraith, function(name)
+		return unit:HasModifier(name)
+	end)
+	return ok and yes == true
+end
+local function WraithLog(self, kind, extra)
+	if WraithLoad() then
+		WraithRules.LogSkip(self:GetUnitName(), kind, extra)
+	end
+end
+-- An attack order on an enemy Wraith: the other enemy hero in reach it goes to (nil: drop the order). handled is false
+-- when the target is not a Wraith (the order goes out as given).
+local function WraithAttackRedirect(self, target)
+	if not IsEnemyHeroUnit(self, target) or not IsWraithUnit(target) then
+		return false, nil
+	end
+	local reach = self:GetAttackRange()
+	local candidates, units = {}, {}
+	local okList, list = pcall(function()
+		return self:GetNearbyHeroes(math.min(1600, reach + WraithRules.REDIRECT_PAD), true, BOT_MODE_NONE)
+	end)
+	for _, unit in ipairs(okList and list or {}) do
+		if unit ~= target and IsEnemyHeroUnit(self, unit) then
+			local okIll, illusion = pcall(function()
+				return unit:IsIllusion()
+			end)
+			units[#units + 1] = unit
+			candidates[#candidates + 1] = {
+				dist = GetUnitToUnitDistance(self, unit),
+				wraith = IsWraithUnit(unit),
+				illusion = okIll and illusion == true,
+			}
+		end
+	end
+	local pick = WraithRules.PickRedirect(candidates, reach)
+	if pick == nil then
+		WraithLog(self, "attack", "to=none")
+		return true, nil
+	end
+	local other = units[pick]
+	WraithLog(
+		self,
+		"attack",
+		string.format(
+			"to=%s dist=%d",
+			(string.gsub(tostring(other:GetUnitName()), "npc_dota_hero_", "")),
+			math.floor(candidates[pick].dist)
+		)
+	)
+	return true, other
+end
+-- #482: a queued attack on an enemy Wraith goes to another enemy hero in reach, or is not queued.
+local originalActionQueueAttackUnit = CDOTA_Bot_Script.ActionQueue_AttackUnit
+if originalActionQueueAttackUnit ~= nil then
+	function CDOTA_Bot_Script:ActionQueue_AttackUnit(target, isOnce)
+		if target ~= nil then
+			local wraith, other = WraithAttackRedirect(self, target)
+			if wraith then
+				if other == nil then
+					return
+				end
+				return originalActionQueueAttackUnit(self, other, isOnce)
+			end
+		end
+		return originalActionQueueAttackUnit(self, target, isOnce)
+	end
+end
+-- A unit-target cast on an enemy Wraith: true when it must not go out (not a disable).
+local function WraithCastBlocked(self, ability, target)
+	if not IsEnemyHeroUnit(self, target) then
+		return false
+	end
+	if not IsWraithUnit(target) then
+		return false
+	end
+	local okName, name = pcall(function()
+		return ability:GetName()
+	end)
+	if okName and WraithRules.CastAllowed(name) then
+		return false
+	end
+	WraithLog(self, "nuke", "spell=" .. tostring(okName and name or "?"))
+	return true
+end
 local function GuardCast(method, targetKind)
 	local original = CDOTA_Bot_Script[method]
 	if original == nil then
@@ -857,6 +1119,14 @@ local function GuardCast(method, targetKind)
 			CastRefused(self, ability, method, "nil-tree")
 			return nil
 		end
+		if targetKind == "entity" and WraithCastBlocked(self, ability, target) then
+			return nil
+		end
+		-- #510: a standing bot casts nothing that moves it or walks it into range; before the cast stamp, which marks
+		-- an order that goes out (hold_still.lua gives no stop or attack order right after it).
+		if HoldStillBlocks(self, ability, target, targetKind) then
+			return nil
+		end
 		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
@@ -869,8 +1139,13 @@ local function GuardCast(method, targetKind)
 			end
 			if redirect ~= nil then
 				target = redirect
+				-- #510: the focus hero may stand further away than the first target.
+				if HoldStillBlocks(self, ability, target, targetKind) then
+					return nil
+				end
 			end
 		end
+		HoldStillBlocks(self, ability, target, "sent")
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
 		if targetKind == "none" then
 			return original(self, ability)
@@ -893,7 +1168,50 @@ for _, spec in ipairs({
 	GuardCast(spec[1], spec[2])
 end
 local originalActionAttackUnit = CDOTA_Bot_Script.Action_AttackUnit
+-- #348 (rc/v0.14 free game, t=1389): the engine refused attack orders on another bot's hero ("'CDOTA_Bot_Script::
+-- Action_AttackUnit' called on an entity (npc_dota_hero_phantom_lancer ...) that isn't the currently running bot or
+-- its minions!", twice, in-game console only), so some code path orders a hero it does not run. A hero or hero
+-- illusion of another player is not ordered: the engine would refuse it anyway. Minions keep their own owner's
+-- player ID (illusions, Meepo clones, Tempest Double), and non-hero units are not checked. One line per running
+-- bot, unit and mode per 30 s names the path: `[SHy-API] foreign-order fn= bot= mode= unit= illusion= target=`.
+local foreignOrderLogAt = {}
+local function ForeignHeroOrder(self, fn, target)
+	local ok, foreign, running = pcall(function()
+		local bot = GetBot()
+		if bot == nil or self == bot or not self:IsHero() then
+			return false, bot
+		end
+		local own, mine = self:GetPlayerID(), bot:GetPlayerID()
+		return type(own) == "number" and type(mine) == "number" and own ~= mine, bot
+	end)
+	if not ok or not foreign then
+		return false
+	end
+	pcall(function()
+		local mode = running:GetActiveMode()
+		local key = running:GetUnitName() .. "|" .. self:GetUnitName() .. "|" .. tostring(mode)
+		if (foreignOrderLogAt[key] or -999) + 30 <= DotaTime() then
+			foreignOrderLogAt[key] = DotaTime()
+			print(
+				string.format(
+					"[SHy-API] t=%.0f %s foreign-order fn=%s mode=%s unit=%s illusion=%s target=%s",
+					DotaTime(),
+					(string.gsub(running:GetUnitName(), "npc_dota_hero_", "")),
+					fn,
+					tostring(mode),
+					(string.gsub(self:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(self:IsIllusion()),
+					target ~= nil and tostring(target:GetUnitName()) or "-"
+				)
+			)
+		end
+	end)
+	return true
+end
 function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
+	if ForeignHeroOrder(self, "Action_AttackUnit", target) then
+		return
+	end
 	if target == nil then
 		log(
 			"[OVERRIDE] Action_AttackUnit nil target for %s\n%s",
@@ -901,6 +1219,18 @@ function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
 			getStackTrace(2)
 		)
 		return
+	end
+	-- #510: a bot standing still under Rupture / in a minefield gives no attack order that walks it.
+	if HoldStillBlocks(self, nil, target, "attack") then
+		return
+	end
+	-- #482: no hits on an enemy Wraith: another enemy hero in reach takes the attack, or none goes out.
+	local wraith, other = WraithAttackRedirect(self, target)
+	if wraith then
+		if other == nil then
+			return
+		end
+		return originalActionAttackUnit(self, other, isOnce)
 	end
 	return originalActionAttackUnit(self, target, isOnce)
 end
@@ -919,8 +1249,11 @@ function CDOTA_Bot_Script:GetAssignedLane()
 	return originalGetAssignedLane(self)
 end
 local originalGetTarget = CDOTA_Bot_Script.GetTarget
+-- The engine answers GetTarget only for our own team ("called on an entity (...) that is not a teammate!" in the in-game
+-- console, every think a script asks it about an enemy hero; #348, the 5v5 game after game 190). An enemy has no
+-- readable mode target: nil, as for a non-bot.
 function CDOTA_Bot_Script:GetTarget()
-	if not self or not self:IsBot() then
+	if not self or not self:IsBot() or self:GetTeam() ~= GetTeam() then
 		return nil
 	end
 	return originalGetTarget(self)
@@ -933,6 +1266,8 @@ function CDOTA_Bot_Script:GetAttackRange()
 	return originalGetAttackRange(self)
 end
 local originalSwapItems = CDOTA_Bot_Script.ActionImmediate_SwapItems
+-- The engine's own swap for the item swap probe (#218): it tests the bot API, not the rules below.
+require(GetScriptDirectory() .. "/lib/systems/swap_probe").SetRawSwap(originalSwapItems)
 -- Gap between two swaps of the same pair of items: the game puts an item moved out of the
 -- backpack on a 6s cooldown, plus 5s, so two routines that want opposite slots for the same
 -- items cannot ping-pong them and keep both on cooldown.
@@ -1057,6 +1392,8 @@ function VerifyLastSwap(self)
 	)
 end
 function CDOTA_Bot_Script:ActionImmediate_SwapItems(slotA, slotB)
+	-- Every swap order our code gives this bot (the swap probe, #218, tells our moves from the engine's by it).
+	self._swapCalls = (self._swapCalls or 0) + 1
 	local forced = self._swapDespiteEnemies
 	self._swapDespiteEnemies = nil
 	-- A swap that must not wait for the 11s gap (the banner at the enemy base).
@@ -1141,17 +1478,224 @@ function CDOTA_Bot_Script:GetHealth()
 	return health
 end
 local originalGetMaxHealth = CDOTA_Bot_Script.GetMaxHealth
+-- GetMaxHealth on a unit we cannot see is refused by the engine ("called on an entity (...) that cannot be seen!") and
+-- every refusal prints to the in-game console (#348; games 133-134: the enemy barracks near the high ground, FPS ~30).
+-- So an unseen unit gets its last seen max HP (kept per unit name; a building's name is unique per team) or, for a
+-- building never seen, the base health of its npc_units.txt entry (game data 2026-12-11), and the engine is not asked.
+-- A call that still gets here prints `[SHy-API] unseen-read` once per unit per call site.
+local seenMaxHealth = {}
+local unseenReadLogged = {}
+local BUILDING_BASE_HEALTH = {
+	{ "_tower1_", 1800 },
+	{ "_tower2_", 2500 },
+	{ "_tower3_", 2500 },
+	{ "_tower4", 2600 },
+	{ "melee_rax", 2200 },
+	{ "range_rax", 1300 },
+	{ "_fort", 4500 },
+}
+local function UnseenMaxHealth(unitName)
+	local kept = seenMaxHealth[unitName]
+	if kept ~= nil then
+		return kept
+	end
+	for i = 1, #BUILDING_BASE_HEALTH do
+		if string.find(unitName, BUILDING_BASE_HEALTH[i][1], 1, true) then
+			return BUILDING_BASE_HEALTH[i][2]
+		end
+	end
+	return 666 -- the unseen GetHealth value: a ratio of 1
+end
+local function LogUnseenRead(unitName)
+	-- The game's bot VM has no debug library (game 136: 30 errors "attempt to index global 'debug'" from here).
+	local info = hasGetInfo and debug.getinfo(3, "Sl") or nil
+	local from = info and (info.short_src .. ":" .. tostring(info.currentline)) or "?"
+	local key = unitName .. "@" .. from
+	if not unseenReadLogged[key] then
+		unseenReadLogged[key] = true
+		print(string.format("[SHy-API] t=%.0f unseen-read fn=GetMaxHealth unit=%s from=%s", DotaTime(), unitName, from))
+	end
+end
 function CDOTA_Bot_Script:GetMaxHealth()
-	if self ~= nil and self:GetUnitName() == "npc_dota_hero_medusa" then
+	if self == nil then
+		return originalGetMaxHealth(self)
+	end
+	local unitName = self:GetUnitName()
+	if not self:CanBeSeen() then
+		LogUnseenRead(unitName)
+		return UnseenMaxHealth(unitName)
+	end
+	local maxHealth = originalGetMaxHealth(self)
+	if unitName == "npc_dota_hero_medusa" then
 		local absorbRatio = 0.95
 		if self:GetLevel() < 12 then
 			absorbRatio = 0.5
 		end
 		local damagePerMana = 2.6
 		local bonusMaxHealth = self:GetMaxMana() * damagePerMana * absorbRatio
-		return originalGetMaxHealth(self) + bonusMaxHealth
+		return maxHealth + bonusMaxHealth
 	end
-	return originalGetMaxHealth(self)
+	if seenMaxHealth[unitName] ~= maxHealth then
+		seenMaxHealth[unitName] = maxHealth
+	end
+	return maxHealth
+end
+-- GetBoundingRadius on a unit we cannot see is refused the same way (#348, the 5v5 game after game 190: many lines per
+-- second for both teams' bottom T1 from the lane tower-reach checks). An unseen unit is answered without the engine: the
+-- value kept from a visible read of the same name, else (towers and barracks only) the value kept for its mirror (the
+-- name without goodguys_ / badguys_: our own tower of the same tier and lane), else the engine's value for its hull
+-- type below. A visible read is the engine call plus one table lookup; the first one of each name is kept.
+-- The fixed values are the engine's own, from the one-shot hull probe below (2026-12-18, both teams, t=5:
+-- `[SHy-API] hull-radius team=radiant tower1=144 rax_melee=144 rax_range=144 fort=298.726 filler=96 creep_melee=16
+-- creep_ranged=8 heroes=phantom_lancer:8,storm_spirit:24,...`; Dire the same except fort=373.962). The two Ancients
+-- differ, so a fort has no mirror and each keeps its own value. Hull types are from the game data
+-- (local/game-data/2026-12-11/scripts/npc): towers DOTA_HULL_SIZE_TOWER, barracks BARRACKS, fillers FILLER, melee creeps
+-- REGULAR, ranged creeps SMALL; heroes HERO (24) from npc_dota_hero_base.txt, except the six hero files with
+-- "BoundsHullName" "DOTA_HULL_SIZE_SMALL" (8, Phantom Lancer confirmed by the probe). Siege creeps (DOTA_HULL_SIZE_SIEGE)
+-- were not probed and keep the default 24 (not verified). An unseen read prints
+-- `[SHy-API] unseen-read fn=GetBoundingRadius` once per unit per call site.
+local originalGetBoundingRadius = CDOTA_Bot_Script.GetBoundingRadius
+local radiusByName = {}
+local UNSEEN_UNIT_RADIUS = 24
+local FORT_RADIUS = { npc_dota_goodguys_fort = 298.726, npc_dota_badguys_fort = 373.962 }
+local SMALL_HULL_HEROES = {
+	npc_dota_hero_hoodwink = true,
+	npc_dota_hero_lycan = true,
+	npc_dota_hero_meepo = true,
+	npc_dota_hero_monkey_king = true,
+	npc_dota_hero_naga_siren = true,
+	npc_dota_hero_phantom_lancer = true,
+}
+local function IsTowerOrBarracks(unitName)
+	return string.find(unitName, "tower", 1, true) ~= nil or string.find(unitName, "_rax", 1, true) ~= nil
+end
+local function MirrorKey(unitName)
+	return (string.gsub(unitName, "goodguys_", ""):gsub("badguys_", ""))
+end
+local function UnseenRadius(unitName)
+	if FORT_RADIUS[unitName] ~= nil then
+		return FORT_RADIUS[unitName]
+	end
+	if IsTowerOrBarracks(unitName) then
+		return 144
+	end
+	if string.find(unitName, "filler", 1, true) then
+		return 96
+	end
+	if SMALL_HULL_HEROES[unitName] then
+		return 8
+	end
+	if string.find(unitName, "^npc_dota_creep_") then
+		if string.find(unitName, "_ranged", 1, true) then
+			return 8
+		end
+		if string.find(unitName, "_melee", 1, true) or string.find(unitName, "flagbearer", 1, true) then
+			return 16
+		end
+	end
+	return UNSEEN_UNIT_RADIUS
+end
+local function LogUnseenRadius(unitName)
+	local info = hasGetInfo and debug.getinfo(3, "Sl") or nil
+	local from = info and (info.short_src .. ":" .. tostring(info.currentline)) or "?"
+	local key = "radius:" .. unitName .. "@" .. from
+	if not unseenReadLogged[key] then
+		unseenReadLogged[key] = true
+		print(
+			string.format(
+				"[SHy-API] t=%.0f unseen-read fn=GetBoundingRadius unit=%s from=%s",
+				DotaTime(),
+				unitName,
+				from
+			)
+		)
+	end
+end
+function CDOTA_Bot_Script:GetBoundingRadius()
+	if self == nil then
+		return originalGetBoundingRadius(self)
+	end
+	local unitName = self:GetUnitName() or ""
+	if self:CanBeSeen() then
+		local radius = originalGetBoundingRadius(self)
+		if radiusByName[unitName] == nil and radius ~= nil then
+			radiusByName[unitName] = radius
+			if IsTowerOrBarracks(unitName) then
+				radiusByName[MirrorKey(unitName)] = radius
+			end
+		end
+		return radius
+	end
+	LogUnseenRadius(unitName)
+	local kept = radiusByName[unitName]
+	if kept == nil and IsTowerOrBarracks(unitName) then
+		kept = radiusByName[MirrorKey(unitName)]
+	end
+	return kept or UnseenRadius(unitName)
+end
+-- One-shot hull probe (#348): the radius of each hull type straight from the engine. It gave the fixed values above
+-- (neither the game data, which only names the hull type, nor the online docs give the numbers) and re-checks them
+-- after a patch: compare its line with the table above. Once per team, the first think after 0:05, from our own (always visible)
+-- units through the engine's own call: `[SHy-API] t= hull-radius team= tower1= rax_melee= rax_range= fort= filler=
+-- creep_melee= creep_ranged= heroes=<hero:radius,...>`; "-" for a unit it could not read.
+local hullProbeDone = {}
+local function HullRadiusOf(unit)
+	if unit == nil then
+		return "-"
+	end
+	local ok, radius = pcall(originalGetBoundingRadius, unit)
+	if not ok or type(radius) ~= "number" then
+		return "-"
+	end
+	return string.format("%g", radius)
+end
+local function FirstUnitNamed(listType, pattern)
+	local ok, units = pcall(GetUnitList, listType)
+	if not ok or type(units) ~= "table" then
+		return nil
+	end
+	for _, unit in ipairs(units) do
+		local okName, name = pcall(unit.GetUnitName, unit)
+		if okName and type(name) == "string" and string.find(name, pattern) then
+			return unit
+		end
+	end
+	return nil
+end
+local function ProbeHullRadius()
+	local team = GetTeam()
+	if hullProbeDone[team] or DotaTime() <= 5 then
+		return
+	end
+	hullProbeDone[team] = true
+	local heroes = {}
+	for slot = 1, 5 do
+		local okMember, member = pcall(GetTeamMember, slot)
+		if okMember and member ~= nil then
+			local okName, name = pcall(member.GetUnitName, member)
+			name = okName and string.gsub(tostring(name), "^npc_dota_hero_", "") or "?"
+			heroes[#heroes + 1] = name .. ":" .. HullRadiusOf(member)
+		end
+	end
+	local function read(getter, ...)
+		local ok, unit = pcall(getter, ...)
+		return HullRadiusOf(ok and unit or nil)
+	end
+	print(
+		string.format(
+			"[SHy-API] t=%.0f hull-radius team=%s tower1=%s rax_melee=%s rax_range=%s fort=%s filler=%s creep_melee=%s creep_ranged=%s heroes=%s",
+			DotaTime(),
+			team == TEAM_RADIANT and "radiant" or "dire",
+			read(GetTower, team, TOWER_MID_1),
+			read(GetBarracks, team, BARRACKS_MID_MELEE),
+			read(GetBarracks, team, BARRACKS_MID_RANGED),
+			read(GetAncient, team),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_BUILDINGS, "filler")),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_CREEPS, "^npc_dota_creep_%a+_melee")),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_CREEPS, "^npc_dota_creep_%a+_ranged")),
+			table.concat(heroes, ",")
+		)
+	)
 end
 function CDOTA_Bot_Script:OriginalGetHealth()
 	return originalGetHealth(self)
@@ -1203,5 +1747,57 @@ end
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
-local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
+-- #510: while a bot stands still under Rupture / in a minefield, IsFullyCastable reads false for a spell or item that
+-- moves its caster (hold_still_rules.lua MOVES_CASTER), so the hero file's Consider skips it and goes on to its next
+-- spell instead of ordering it every think into the cast guard (which drops it) and returning (game 227 review: a
+-- dropped Celestial Hammer order would end Dawnbreaker's think before Solar Guardian). One next() per call while
+-- nobody stands. Read on the caster's hold (ability:GetCaster, as aeon_hold.lua does), so an enemy's Blink stays
+-- castable.
+do
+	local okRules, HoldRules = pcall(require, GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+	local AbilityClass = CDOTABaseAbility_BotScript
+	if okRules and type(HoldRules) == "table" and AbilityClass ~= nil and AbilityClass.IsFullyCastable ~= nil then
+		local originalIsFullyCastable = AbilityClass.IsFullyCastable
+		AbilityClass.IsFullyCastable = function(self)
+			local castable = originalIsFullyCastable(self)
+			if not castable or next(HoldRules.STANDERS) == nil then
+				return castable
+			end
+			local okName, name = pcall(self.GetName, self)
+			if not okName or HoldRules.MOVES_CASTER[name] ~= true then
+				return castable
+			end
+			local okCaster, caster = pcall(self.GetCaster, self)
+			local hold = okCaster and caster ~= nil and caster._holdStill or nil
+			return not (hold ~= nil and hold.untilAt ~= nil and DotaTime() < hold.untilAt)
+		end
+	end
+end
+-- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
+-- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
+-- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
+require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalHasModifier)
+-- #543: count our orders and time our engine callbacks, outermost (after every order wrapper above), only while the
+-- [SHy-*] lines print: a Workshop copy installs nothing.
+if DebugLogOn() then
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
+	end)
+end
+-- #348: a cooldown read on a spell or item that is not our team's is answered here (0, what the engine gave) instead of
+-- asking the engine, which refuses it with a console warning (bots/lib/systems/ability_guard.lua). It wraps ability
+-- methods, not orders.
+pcall(function()
+	require(GetScriptDirectory() .. "/lib/systems/ability_guard").Install(CDOTABaseAbility_BotScript)
+end)
+local GlobalOverrides = {
+	orig_GetTeamPlayers = originalGetTeamPlayers,
+	GetTeamPlayers = GetTeamPlayers,
+	ProbeHullRadius = ProbeHullRadius,
+	-- #538: whether [SHy-*] lines print, and a reset so a test can read the switch again.
+	DebugLogOn = DebugLogOn,
+	ResetDebugLog = function()
+		debugLogOn = nil
+	end,
+}
 return GlobalOverrides

@@ -270,3 +270,43 @@ T.test("schedule: lotus around its mark, stack in its minute, else pull", functi
 	T.eq(at(5 * 60 + 40, { lastStackAt = 3 * 60 + 40 }), "stack", "the gap passed")
 	T.eq(at(0 * 60 + 10, { toLotusMark = 170 }), "pull", "game start: sinceMark is not a mark")
 end)
+
+-- #32, game 183 7:20: our wave at the Dire T1, the support went to pull while the lotus left after the 6:00 contest was
+-- never looked at again. The lotus mode's pushed-lane look goes first; the pull waits for it.
+T.test("pushed look: a pushed lane, a pool in reach with no enemy hero at it, not checked, not pulling", function()
+	local R = rules()
+	local function look(over)
+		local f = { pushed = true, pulling = false, poolDist = 1500, poolFoes = 0, checked = false }
+		for k, v in pairs(over or {}) do
+			f[k] = v
+		end
+		return R.PushedLook(f)
+	end
+	T.eq(look(), true)
+	T.eq(select(2, look({ pushed = false })), "not-pushed")
+	T.eq(select(2, look({ pulling = true })), "pulling", "a pull already running is not dropped")
+	T.eq(select(2, look({ poolDist = R.PUSHED_LOOK_RANGE + 1 })), "far")
+	local noPool = { pushed = true, pulling = false, poolDist = nil, poolFoes = 0, checked = false }
+	T.eq(select(2, R.PushedLook(noPool)), "far", "no pool")
+	T.eq(select(2, look({ poolFoes = 1 })), "pool-foes")
+	T.eq(select(2, look({ checked = true })), "checked", "a stand already ended at this pool this mark")
+end)
+
+T.test("schedule: lotus-first yields the pull and the stack, not the lotus mark", function()
+	local R = rules()
+	local function at(time, over)
+		local f = { time = time, lotusInterval = 180, lotusInReach = true, lastStackAt = nil, lotusFirst = true }
+		f.toLotusMark = 180 - (time % 180)
+		for k, v in pairs(over or {}) do
+			f[k] = v
+		end
+		return R.Schedule(f)
+	end
+	T.eq(at(7 * 60 + 20), "lotus-first", "game 183: pushed wave, the look before the pull")
+	T.eq(at(4 * 60 + 40), "lotus-first", "the look comes before a stack minute")
+	T.eq(at(2 * 60 + 50), "lotus", "the mark window keeps its own task")
+	T.eq(at(7 * 60 + 20, { lotusFirst = false }), "pull", "no look running: pull")
+	local ok, why = R.CanStart(facts({ time = 7 * 60 + 20, task = "lotus-first" }))
+	T.eq(ok, false)
+	T.eq(why, "lotus-first")
+end)

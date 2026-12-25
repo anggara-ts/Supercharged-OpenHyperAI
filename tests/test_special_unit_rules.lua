@@ -155,3 +155,66 @@ T.test("team roam: the Tombstone priority is not capped while pushing", function
 	local desire = GetDesire()
 	T.ok(desire > 0.95, "push cap (0.5) not applied: " .. tostring(desire))
 end)
+
+-- Zeus's Nimbus (#526, game 216 fix): own HP, the fight and a retreat hold cap the in-range pick.
+local function cloud(base, o)
+	local R = rules()
+	return R.CloudDesire(base, o)
+end
+
+T.test("nimbus: in range scales with own HP and is 0 under 35%", function()
+	local even = { allies = 3, enemies = 3, fightEnemies = 0, fightEnemyHp = 0 }
+	even.hp = 1
+	T.near(cloud("in-range", even), 1, 1e-6, "full HP, no enemy hero close: 1.0 (the Banner's)")
+	even.hp = 0.6
+	T.near(cloud("in-range", even), 0.5, 1e-6, "60% HP: half")
+	-- Game 216 Puck t=1989: ~25% HP, 3v3, picked at 1.00 and died.
+	even.hp = 0.25
+	local desire, why, cut = cloud("in-range", even)
+	T.eq(desire, 0, "25% HP: no pick")
+	T.eq(why, "low-hp", "why=low-hp")
+	T.eq(cut, true, "cut")
+	even.hp = 0.34
+	T.eq((cloud("near", even)), 0, "near is gated too")
+end)
+
+T.test("nimbus: near is never above in range at the same HP", function()
+	for _, hp in ipairs({ 0.4, 0.5, 0.7, 0.9, 1 }) do
+		local o = { hp = hp, allies = 2, enemies = 2, fightEnemies = 0, fightEnemyHp = 0 }
+		T.ok((cloud("near", o)) <= (cloud("in-range", o)) + 1e-9, "hp " .. hp)
+	end
+end)
+
+T.test("nimbus: an enemy hero close and the fight not ours caps it like the even rule", function()
+	-- Game 216 Techies t=1481: 3v3 at 0.81 next to healthier enemy heroes.
+	local desire, why, cut =
+		cloud("in-range", { hp = 0.81, allies = 3, enemies = 3, fightEnemies = 2, fightEnemyHp = 0.9 })
+	T.near(desire, 0.7 * (0.81 - 0.2) / 0.7, 1e-6, "even rule's value at 81%")
+	T.eq(why, "fight", "why=fight")
+	T.eq(cut, true, "cut")
+	desire, why = cloud("in-range", { hp = 0.95, allies = 3, enemies = 4, fightEnemies = 1, fightEnemyHp = 0.3 })
+	T.eq(why, "fight", "outnumbered within 1600 with an enemy hero close")
+	T.near(desire, 0.7, 1e-6, "capped at 0.7")
+	desire, why, cut = cloud("in-range", { hp = 0.95, allies = 4, enemies = 3, fightEnemies = 1, fightEnemyHp = 0.5 })
+	T.near(desire, 1, 1e-6, "we are ahead and healthier: no cap")
+	T.eq(why, "in-range", "base why kept")
+	T.eq(cut, false, "not cut")
+	desire = cloud("in-range", { hp = 0.95, allies = 2, enemies = 3, fightEnemies = 0, fightEnemyHp = 0 })
+	T.near(desire, 1, 1e-6, "no enemy hero close: the fight cap does not apply (team roam's outnumbered cap does)")
+	desire, why = cloud("even", { hp = 0.9, allies = 3, enemies = 3, fightEnemies = 2, fightEnemyHp = 1 })
+	T.eq(why, "even", "the even rule is not capped again")
+	T.near(desire, 0.7, 1e-6, "even at 90%")
+end)
+
+T.test("nimbus: never above a running retreat hold", function()
+	-- Game 216 Wisp t=1988: retreat-hold held=0.93, then the 1.00 cloud pick won.
+	local desire, why, cut =
+		cloud("in-range", { hp = 0.95, allies = 4, enemies = 3, fightEnemies = 0, fightEnemyHp = 0, holdDesire = 0.93 })
+	T.near(desire, 0.88, 1e-6, "hold - 0.05")
+	T.eq(why, "retreat-hold", "why=retreat-hold")
+	T.eq(cut, true, "cut")
+	desire, why =
+		cloud("no-enemy", { hp = 0.5, allies = 1, enemies = 0, fightEnemies = 0, fightEnemyHp = 0, holdDesire = 0.93 })
+	T.eq(why, "no-enemy", "already under the hold: kept")
+	T.near(desire, 0.9 * 0.3 / 0.7, 1e-6, "no-enemy at 50%")
+end)

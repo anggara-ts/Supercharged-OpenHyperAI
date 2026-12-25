@@ -35,52 +35,50 @@ if sRole == "pos_5" then
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 26,983 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 17,000 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_faerie_fire",
-	"item_ring_of_protection",
 	"item_boots",
-	"item_spirit_vessel",
+	"item_dagon",
+	"item_dagon_3",
 	"item_travel_boots",
+	"item_dagon_5",
 	"item_octarine_core",
 	"item_ultimate_scepter",
-	"item_ethereal_blade",
 	"item_aghanims_shard",
 	"item_sheepstick",
 	"item_ultimate_scepter_2",
 	"item_orchid",
+	"item_wind_waker",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 1,707 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,214 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_circlet",
 	"item_faerie_fire",
-	"item_magic_wand",
-	"item_urn_of_shadows",
-	"item_tranquil_boots",
-	"item_spirit_vessel",
+	"item_boots",
 	"item_travel_boots",
 	"item_ultimate_scepter",
+	"item_soul_booster",
 	"item_aghanims_shard",
+	"item_octarine_core",
+	"item_sheepstick",
 	"item_ultimate_scepter_2",
 	"item_glimmer_cape",
-	"item_sheepstick",
 	"item_cyclone",
 	"item_ethereal_blade",
 	"item_wind_waker",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1 has 551 matches, built from pos 2 (26,983) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 429 matches, built from pos 2 (17,000) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_2"]
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 15,964 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 8,670 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -89,15 +87,14 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_circlet",
 	"item_magic_wand",
 	"item_tranquil_boots",
-	"item_urn_of_shadows",
 	"item_spirit_vessel",
 	"item_force_staff",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
 	"item_sheepstick",
 	"item_ultimate_scepter_2",
-	"item_octarine_core",
 	"item_dagon_5",
+	"item_octarine_core",
 	"item_moon_shard",
 }
 -- Pos 5 (#9, game 039): no Solar Crest rush. Stratz 7.41f (week of 5-11 Nov 2026, all ranks), pos 5, 8,183
@@ -105,7 +102,7 @@ sRoleItemsBuyList["pos_4"] = {
 -- Urn of Shadows 47%, Force Staff 40%, Spirit Vessel 37%, Glimmer Cape 35%. Order by when they are bought:
 -- Wand and Urn by minute 10, Vessel ~17, Force Staff and Glimmer ~24, Scepter ~29. Pos 4 (12,985 matches)
 -- reads the same: Scepter 81%, Urn 55%, Wand 54%, Vessel 41%, Force Staff 41%; Kaya and Sange 0.5%.
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 9,931 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 5,885 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -114,14 +111,13 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_circlet",
 	"item_magic_wand",
 	"item_tranquil_boots",
-	"item_urn_of_shadows",
 	"item_force_staff",
+	"item_glimmer_cape",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
+	"item_spirit_vessel",
 	"item_cyclone",
-	"item_sheepstick",
-	"item_octarine_core",
 	"item_dagon_5",
 	"item_moon_shard",
 }
@@ -741,6 +737,28 @@ function X.ConsiderIlluminate()
 		then
 			local aoeLocation = bot:FindAoELocation(true, false, nearbyCreeps[1]:GetLocation(), 0, radius, 0, 0)
 			if aoeLocation.count >= 3 or aoeLocation.count >= 2 and nearbyCreeps[1]:IsAncientCreep() then
+				-- Not while the farm mode walks him home (#519, game 242 t=2791: CastRules.IlluminateFarmBlock).
+				local farmBlock = CastRules.IlluminateFarmBlock({
+					withdraw = DotaTime() < (bot._farmWithdrawUntil or -1),
+					retreat = bot:GetActiveMode() == BOT_MODE_RETREAT,
+				})
+				if farmBlock ~= nil then
+					if DotaTime() >= (bot._kotlFarmSkipLogAt or -999) then
+						bot._kotlFarmSkipLogAt = DotaTime() + 3
+						pcall(
+							print,
+							string.format(
+								"[SHy-KOTL] t=%.0f keeper_of_the_light illuminate-farm-skip why=%s creeps=%d mode=%d hp=%.2f",
+								DotaTime(),
+								farmBlock,
+								aoeLocation.count,
+								bot:GetActiveMode(),
+								Fu.GetHP(bot)
+							)
+						)
+					end
+					return BOT_ACTION_DESIRE_NONE, 0
+				end
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc, "farm"
 			end
 		end

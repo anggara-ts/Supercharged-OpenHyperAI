@@ -13,7 +13,7 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 9,703 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 4,451 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -31,11 +31,11 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_consecrated_wraps",
 	"item_sheepstick",
+	"item_wind_waker",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 70,338 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 40,169 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
@@ -45,20 +45,18 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_arcane_boots",
-	"item_kaya",
-	"item_blink",
 	"item_kaya_and_sange",
+	"item_blink",
 	sUtility,
 	"item_ultimate_scepter",
 	"item_shivas_guard",
 	"item_aghanims_shard",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_cyclone",
-	"item_wind_waker",
+	"item_consecrated_wraps",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1 has 856 matches, built from pos 3 (70,338) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 453 matches, built from pos 3 (40,169) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
 -- Stratz 7.42, week of 19 Nov 2026: pos 4, 1,630 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {

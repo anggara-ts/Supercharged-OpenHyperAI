@@ -14,6 +14,27 @@ if
 then
 	return
 end
+-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial, off by default): with the switch on this file
+-- defines no mode callbacks, so the engine runs its own outpost mode (as with Valve's watcher mode, #370). Everything
+-- below is then off for the whole game: the hero holds (Puck, Spirit Breaker, Ringmaster, Alchemist, Clinkz, ...),
+-- the enemy-fountain escape, Chain Frost spread, the ward return, Tinker's heal and the roaming / ganking.
+-- This file logs [SHy-OUTPOST] native-trial=on|off per bot; bots/lib/systems/outpost_native.lua logs Valve's visits.
+if require(GetScriptDirectory() .. "/lib/systems/outpost_native").TrialOn() then
+	pcall(
+		print,
+		string.format(
+			"[SHy-OUTPOST] t=%.0f %s native-trial=on",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", ""))
+		)
+	)
+	GetDesire, Think, OnStart, OnEnd = nil, nil, nil, nil
+	return
+end
+pcall(
+	print,
+	string.format("[SHy-OUTPOST] t=%.0f %s native-trial=off", DotaTime(), (string.gsub(botName, "npc_dota_hero_", "")))
+)
 local highPriorityAbility = nil
 local shouldTinkerWaitInBase = false
 local shouldWaitInBaseToHeal = false
@@ -220,6 +241,12 @@ local function InvulnerableHoldDesire()
 	return nil
 end
 function GetDesire()
+	-- The item swap probe's hold (#218, bots/lib/systems/swap_probe.lua): stand still, above every other mode.
+	-- Only while the probe set it: a default of -1 was later than every pre-game DotaTime(), so all ten bots sat in
+	-- this mode at 2.5 until t=-1 with the probe off (games 074-078: no pre-horn rune walk, #32).
+	if bot._swapProbeHoldUntil ~= nil and DotaTime() < bot._swapProbeHoldUntil then
+		return 2.5
+	end
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
 	bot._ldHandoffDrop = nil -- the bear's hand-off fetch (#341): set again below on every frame it applies
@@ -706,6 +733,12 @@ function ThinkIndividualRoaming()
 		end
 	end
 	if bot:HasModifier("modifier_primal_beast_trample") then
+		-- A Pulverize ordered during Trample to stop a channel (#48, hero_primal_beast.lua) is not in its cast
+		-- phase yet while he turns or closes the last units; a move order here would replace it. Think() returns
+		-- by itself once the cast and the channel run.
+		if DotaTime() < (bot._pulverizeHoldUntil or -999) then
+			return true
+		end
 		local allies = Fu.GetAlliesNearLoc(bot:GetLocation(), 1200)
 		local enemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
 		if
@@ -2343,7 +2376,9 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 	-- toward the fountain).
 	local now = DotaTime()
 	local wantAt = bot._ringmasterHoldWantAt
-	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+	-- Nil-safe: (bot._castHoldUntil or -1) is a hold in the pre-game, where DotaTime() is negative (#406).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
 		bot._outpostHoldUntil = now + 0.5
 		return BOT_DESIRE_OVERRIDE * 1.5
 	end
@@ -2354,6 +2389,36 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 		if highPriorityAbility:IsInAbilityPhase() or bot:HasModifier("modifier_ringmaster_tame_the_beasts") then
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
+	end
+	return BOT_MODE_DESIRE_NONE
+end
+heroSpecificDesire["npc_dota_hero_bex"] = function()
+	-- #406, game 126: every Shriek was cut right after its cast point (no CHANNELLED behavior in npc_dota_hero_bex.txt,
+	-- so no channel guard saw it) and 5 Howling Mass orders were replaced in their 1.0s cast point. hero_bex.lua asks
+	-- for this hold before the order (bot._bexHoldWantAt) and holds until the Shriek ends or the Mass is up
+	-- (bot._castHoldUntil); this Think gives no order meanwhile.
+	local now = DotaTime()
+	-- Game 132 review: the desire reads go on while the hold keeps the item think (and so the hero script) away, so a
+	-- Mass cast point is sampled here too (hero_bex.lua X.SampleMassWait, printed by howling-mass-missed).
+	if bot._bexMassSample ~= nil then
+		pcall(bot._bexMassSample)
+	end
+	-- The retreat mode at 0.9 or more breaks the hold (hero_bex.lua X.RetreatBreak, rule in bex_rules.lua; game 138:
+	-- 7 of her 13 deaths show this hold at 1.50 in the last 3.5s, over a retreat read up to 0.98).
+	if bot._bexRetreatBreak ~= nil then
+		local okBreak, breaks = pcall(bot._bexRetreatBreak)
+		if okBreak and breaks then
+			return BOT_MODE_DESIRE_NONE
+		end
+	end
+	local wantAt = bot._bexHoldWantAt
+	-- No hold without a cast: (bot._castHoldUntil or -1) held her through the whole pre-game, where DotaTime() is
+	-- negative (live game 2026-12-12: [SHy-STUCK] t=-49 bex mode=outpost/1.50).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
+		-- 0.5s past this read, as Ringmaster's: desires are read about 0.3s apart, and an idle Think walks off.
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
 	end
 	return BOT_MODE_DESIRE_NONE
 end
@@ -2411,6 +2476,24 @@ heroSpecificDesire["npc_dota_hero_tinker"] = function()
 	end
 	if highPriorityAbility:IsTrained() then
 		if highPriorityAbility:IsInAbilityPhase() or bot:IsChanneling() or bot:HasModifier("modifier_tinker_rearm") then
+			-- Which channel the hold protects when he is hurt (#48, game 051 9:45: he died in this hold at 8% HP,
+			-- 5s after a rearm-skip, and the log could not say whether it was Rearm or a teleport).
+			if Fu.GetHP(bot) < 0.5 and DotaTime() >= (bot._tinkerHoldLogAt or -999) then
+				bot._tinkerHoldLogAt = DotaTime() + 3
+				local active = bot:GetCurrentActiveAbility()
+				pcall(
+					print,
+					string.format(
+						"[SHy-TINKER] t=%.0f hold channel=%s rearm-mod=%s hp=%.2f enemies=%d hit=%s",
+						DotaTime(),
+						active ~= nil and not active:IsNull() and active:GetName() or "-",
+						tostring(bot:HasModifier("modifier_tinker_rearm")),
+						Fu.GetHP(bot),
+						#(bot:GetNearbyHeroes(900, true, BOT_MODE_NONE) or {}),
+						tostring(bot:WasRecentlyDamagedByAnyHero(1.0))
+					)
+				)
+			end
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 	end
