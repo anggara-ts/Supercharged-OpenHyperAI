@@ -224,15 +224,23 @@ T.test(
 		keep, why = R.RoshanKeep({ tier = 4, raxDown = 2, ours = 5, theirs = 4 })
 		T.eq(keep, false, "game 244 t=2881: the Roshan first as before")
 		T.eq(why, "their-alive", "why")
+		keep, why = R.RoshanKeep({ tier = 4, raxDown = 2, ours = 5, theirs = 3, humanRosh = "ping" })
+		T.eq(keep, false, "a human pinged Roshan: the whole team goes")
+		T.eq(why, "human-rosh", "why")
+		keep = R.RoshanKeep({ tier = 4, raxDown = 2, ours = 5, theirs = 3, humanRosh = false })
+		T.eq(keep, true, "only bots call it: the push goes on")
 	end
 )
 
 -- The team tick on the stub API with a window on their T4 and Roshan up, all five of ours past the Roshan mode's checks
 -- (the t=2881 shape above). The stub has no barracks: GetBarracks reads nil, so all six count as down.
-local function roshanFirstTick(deadEnemies)
+local function roshanFirstTick(deadEnemies, humanCall)
 	local bot = T.stub.reset({ hero = "npc_dota_hero_bloodseeker", time = 2881 })
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	require(GetScriptDirectory() .. "/lib/systems/human_orders").TeamRoshCall = function()
+		return humanCall or false
+	end
 	Fu.IsRoshanAlive = function()
 		return true
 	end
@@ -293,12 +301,45 @@ T.test(
 	end
 )
 
+local function printedLine(pattern)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, pattern) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test("strength base close-out: a human's Roshan call takes the whole team off the building", function()
+	local S, state, keepLine, roshanEnd = roshanFirstTick(2, "ping")
+	T.eq(keepLine, nil, "5 against 3, but a human pinged Roshan: no keep")
+	T.eq(roshanEnd, true, "the window ends for Roshan")
+	T.eq(state.active, false)
+	T.eq(S.CloseOutKeeps(), false, "so no bot's Roshan desire is capped")
+	T.ok(
+		printedLine("strength%-keep%-end why=human%-rosh held=0 ours=5 theirs=3 .*call=ping"),
+		"the line names the call"
+	)
+end)
+
+T.test("strength base close-out: the end of a keep is logged with its reason", function()
+	local S, state = roshanFirstTick(2)
+	T.eq(S.CloseOutKeeps(), true)
+	T.eq(printedLine("strength%-keep%-end"), nil, "it still holds")
+	T.stub.teams[GetOpposingTeam()][1]._alive = true
+	T.stub.time = 2891
+	state.lastTick = -999
+	local okTick, err = pcall(S._Tick, GetBot())
+	T.ok(okTick, "tick: " .. tostring(err))
+	T.ok(printedLine("strength%-keep%-end why=their%-alive held=10 ours=5 theirs=4 .*call=%-"), "a fourth one is back")
+end)
+
 -- The Roshan desire of a window the close-out keeps (#405 / #558): game 244 t=2880-2881, Io and Bloodseeker took the
 -- team's Roshan window call (0.90) and Techies and Puck the Roshan mode's team-call (0.96) one second later.
 T.test("strength base close-out: the Roshan cap keeps a bot's Roshan desire under its push floor", function()
 	local R = rules()
 	local value, capped, why = R.CloseOutRoshanCap(0.96, 0.78, "team-call")
-	T.near(value, 0.76, 0.001, "team-call 0.96 under the push floor 0.78")
+	T.near(value, 0.63, 0.001, "team-call 0.96 well under the push floor 0.78")
 	T.eq(capped, true, "capped")
 	T.eq(why, "capped", "why")
 	value, capped, why = R.CloseOutRoshanCap(0.6, 0.78, "kill-window")
@@ -311,7 +352,7 @@ T.test("strength base close-out: the Roshan cap keeps a bot's Roshan desire unde
 	T.eq(select(3, R.CloseOutRoshanCap(0.95, 0.78, "order")), "exempt", "a human's Roshan order")
 	T.eq(select(3, R.CloseOutRoshanCap(0.95, 0.78, "ping")), "exempt", "a human's Roshan ping")
 	T.eq(select(2, R.CloseOutRoshanCap(0.96, 0.78, "timer+pressure")), true, "#87's timer+pressure is capped")
-	T.near(R.CloseOutRoshanCap(0.96, 0.58, "team-call"), 0.56, 0.001, "under a floor kept under retreat")
+	T.near(R.CloseOutRoshanCap(0.96, 0.58, "team-call"), 0.43, 0.001, "under a floor kept under retreat")
 	T.eq(select(3, R.CloseOutRoshanCap(nil, 0.78, "team-call")), "no-read", "no desire")
 end)
 
@@ -332,7 +373,8 @@ T.test("strength base close-out: a team-call does not take the window's bots, al
 	local bot, S, state = closeOutWindow()
 	T.eq(S.CloseOutKeeps(), true, "the close-out read is fresh")
 	bot._roshWhy = "team-call"
-	T.near(S.RoshanDesire(bot, 0.96), S.FLOOR - 0.02, 0.001, "team-call 0.96: under the push floor")
+	local margin = require(GetScriptDirectory() .. "/lib/systems/strength_rules").CLOSE_OUT_ROSH_MARGIN
+	T.near(S.RoshanDesire(bot, 0.96), S.FLOOR - margin, 0.001, "team-call 0.96: under the push floor")
 	local capLine = nil
 	for _, line in ipairs(T.stub.printed) do
 		if string.find(line, "strength-keep-cap", 1, true) then
@@ -344,14 +386,23 @@ T.test("strength base close-out: a team-call does not take the window's bots, al
 		return BOT_MODE_ROSHAN
 	end
 	T.eq(S.LaneDesire(bot, 2, 0.1), S.FLOOR, "a bot already in Roshan mode still gets the window's push floor")
-	T.near(S.RoshanDesire(bot, 0.96), S.FLOOR - 0.02, 0.001, "and its team-call stays under it")
+	T.near(S.RoshanDesire(bot, 0.96), S.FLOOR - margin, 0.001, "and its team-call stays under it")
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local teamRoshCall = Orders.TeamRoshCall
+	Orders.TeamRoshCall = function()
+		return "order"
+	end
+	T.eq(S.CloseOutKeeps(), false, "a human's call between two ticks counts at once")
+	T.eq(S.RoshanDesire(bot, 0.96), 0.96, "every bot of the window is free to go")
+	Orders.TeamRoshCall = teamRoshCall
+	T.eq(S.CloseOutKeeps(), true, "the call is over: the close-out holds again")
 	bot._roshWhy = "finishing"
 	T.eq(S.RoshanDesire(bot, 0.95), 0.95, "finishing Roshan: left alone")
 	bot._roshWhy = "order"
 	T.eq(S.RoshanDesire(bot, 0.95), 0.95, "a human's order: left alone")
 	bot._roshWhy = "team-call"
 	bot._retreatFinalDesire = { d = 0.6, t = 2881 }
-	T.near(S.RoshanDesire(bot, 0.96), 0.56, 0.001, "under the floor that is kept under the bot's retreat")
+	T.near(S.RoshanDesire(bot, 0.96), 0.58 - margin, 0.001, "under the floor that is kept under the bot's retreat")
 	bot._retreatFinalDesire = nil
 	state.closeOutKeepAt = nil
 	T.eq(S.CloseOutKeeps(), false, "no close-out")

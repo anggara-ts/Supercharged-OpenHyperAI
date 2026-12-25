@@ -421,16 +421,65 @@ local function ReadRoshan(state, team, now, aegis)
 	state.lastRoshWhy = why
 	return on, why
 end
+-- The team's running human Roshan call, "ping" or "order", else false (Orders.TeamRoshCall). Loaded on first use.
+local HumanOrders = nil
+local function HumanRoshCall()
+	if HumanOrders == nil then
+		local ok, orders = pcall(require, GetScriptDirectory() .. "/lib/systems/human_orders")
+		HumanOrders = ok and type(orders) == "table" and orders or false
+	end
+	if not HumanOrders or HumanOrders.TeamRoshCall == nil then
+		return false
+	end
+	local ok, call = pcall(HumanOrders.TeamRoshCall)
+	return ok and call or false
+end
 -- The base close-out (StrengthRules.RoshanKeep, #405 / #558): a window on a base building with one of their barracks
--- down, 3 or fewer of theirs alive or back within 10 s, and more of ours alive. Returns keep, the read.
+-- down, 3 or fewer of theirs alive or back within 10 s, and more of ours alive, and no human Roshan call. Returns keep,
+-- the read, why.
 local function CloseOutRead(i, tier)
 	local c = {
 		tier = tier,
 		raxDown = TheirBarracksDown(),
 		ours = i.aliveUs or 0,
 		theirs = (i.aliveThem or 0) + (i.respawnSoon or 0),
+		humanRosh = HumanRoshCall(),
 	}
-	return Rules.RoshanKeep(c), c
+	local keep, why = Rules.RoshanKeep(c)
+	return keep, c, why
+end
+-- When a keep ends, and why (game 246: the bots held at t=1562 were at Roshan at t=1566, and no line said whether the
+-- keep still ran); also when a human's Roshan call is what stops one from starting. Line (one per keep, the second kind
+-- once per 10 s): [SHy-PUSH] strength-keep-end why=human-rosh|their-alive|not-more|no-rax|not-base held= ours= theirs=
+-- rax= soon= call= target=.
+local function NoteKeep(state, team, now, keep, c, why, i)
+	if keep then
+		state.keepSince = state.keepSince or now
+		return
+	end
+	local since = state.keepSince
+	state.keepSince = nil
+	if since == nil then
+		if why ~= "human-rosh" or not Rules.CloseOutHolds(c) or now < (state.keepOffLogAt or -999) then
+			return
+		end
+		state.keepOffLogAt = now + 10
+	end
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-keep-end why=%s held=%.0f ours=%d theirs=%d rax=%d soon=%d call=%s target=%s",
+			now,
+			TeamName(team),
+			tostring(why),
+			since ~= nil and now - since or 0,
+			c.ours,
+			c.theirs,
+			c.raxDown,
+			i.respawnSoon or 0,
+			tostring(c.humanRosh or "-"),
+			state.targetName or "-"
+		)
+	)
 end
 -- A Roshan first skipped for the close-out. Line (once per 10 s per team): [SHy-PUSH] strength-keep why=close-out.
 local function LogKeep(state, team, now, c, i, at, kind, targetName)
@@ -529,9 +578,10 @@ local function TickTeam(bot)
 		end
 		-- The base close-out (#405 / #558), read every tick of a window (StrengthPush.CloseOutKeeps): while it holds, a
 		-- Roshan first does not end the window.
-		local keep, keepRead = false, nil
+		local keep, keepRead, keepWhy = false, nil, nil
 		if i.targetAlive then
-			keep, keepRead = CloseOutRead(i, state.tier)
+			keep, keepRead, keepWhy = CloseOutRead(i, state.tier)
+			NoteKeep(state, team, now, keep, keepRead, keepWhy, i)
 		end
 		state.closeOutKeepAt = keep and now or nil
 		-- Roshan up and takeable: the Aegis first, unless the building is nearly down.
@@ -605,6 +655,7 @@ local function TickTeam(bot)
 	state.arrivedAt = nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil
+	state.keepSince = startKeep ~= nil and now or nil
 	-- Ends with ultsWaived=yes|no waive=lead|dead|- deadLong=N (StrengthRules.UltsWaiveField, #405 game 242).
 	print(
 		string.format(
@@ -762,12 +813,14 @@ end
 
 -- Whether the base close-out (StrengthRules.RoshanKeep, #405 / #558) holds for the team's running window, read within
 -- the last two ticks. For the Roshan window call (bots/lib/systems/roshan_window.lua), which does not read it yet.
+-- A human's Roshan call ends it at once, not on the next tick.
 function StrengthPush.CloseOutKeeps(team)
 	local state = states[team or GetTeam()]
 	return state ~= nil
 		and state.active == true
 		and state.closeOutKeepAt ~= nil
 		and DotaTime() - state.closeOutKeepAt <= 2 * TICK_SECONDS + 1
+		and not HumanRoshCall()
 end
 -- A bot's push floor in the window, as StrengthPush.LaneDesire sets it: FLOOR, under the bot's own retreat desire.
 local function PushFloor(bot, now)
@@ -780,7 +833,8 @@ local function PushFloor(bot, now)
 end
 -- The base close-out's Roshan cap (StrengthRules.CloseOutRoshanCap, #405 / #558): while the close-out holds, a bot of
 -- the window (Joins, also one already in Roshan mode) keeps its Roshan desire under its push floor. Returns the capped
--- desire, or nil. Line (once per 10 s per bot): [SHy-ROSH] strength-keep-cap.
+-- desire, or nil. Line (once per 10 s per bot, every 2 s for one still in Roshan mode): [SHy-ROSH] strength-keep-cap,
+-- with secs= (how long this bot is capped) and held= (the desire the engine holds for the mode it is in).
 local function CloseOutRoshanDesire(bot, desire)
 	local team = GetTeam()
 	if type(desire) ~= "number" or not StrengthPush.CloseOutKeeps(team) then
@@ -796,20 +850,27 @@ local function CloseOutRoshanDesire(bot, desire)
 	if not capped then
 		return nil
 	end
+	if bot._closeOutCapSince == nil or now - (bot._closeOutCapAt or -999) > 1.5 then
+		bot._closeOutCapSince = now
+	end
+	bot._closeOutCapAt = now
 	if now >= (bot._closeOutCapLogAt or -999) and not Fu.IsMeepoClone(bot) then
-		bot._closeOutCapLogAt = now + 10
+		local mode = bot:GetActiveMode()
+		bot._closeOutCapLogAt = now + (mode == BOT_MODE_ROSHAN and 2 or 10)
 		print(
 			string.format(
-				"[SHy-ROSH] t=%.0f %s strength-keep-cap desire=%.2f was=%.2f why=%s floor=%.2f mode=%s lane=%s target=%s",
+				"[SHy-ROSH] t=%.0f %s strength-keep-cap desire=%.2f was=%.2f why=%s floor=%.2f mode=%s lane=%s target=%s secs=%.1f held=%.2f",
 				now,
 				ShortName(bot),
 				value,
 				desire,
 				tostring(bot._roshWhy),
 				floor,
-				tostring(bot:GetActiveMode()),
+				tostring(mode),
 				tostring(state.lane),
-				state.targetName or "-"
+				state.targetName or "-",
+				now - bot._closeOutCapSince,
+				bot:GetActiveModeDesire() or -1
 			)
 		)
 	end

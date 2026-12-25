@@ -275,11 +275,17 @@ end
 -- on a base building (tier 4: barracks, T4, Ancient) while StrengthRules.CloseOutHolds holds. Game 244: Dire's mid
 -- barracks fell at t=2864-2868, and at t=2881 `strength-end why=roshan-first kind=late-even target=badguys_tower4
 -- front=5/0 alive=5/4` sent the team to a Roshan 6050 away (`rosh-window call` at t=2880). That read itself stays a
--- Roshan first under this rule: Earthshaker's buyback at t=2876 made it 4 of theirs alive. s = the CloseOutHolds inputs
--- plus tier (the window's target). Returns keep, why ("not-base", or the CloseOutHolds why).
+-- Roshan first under this rule: Earthshaker's buyback at t=2876 made it 4 of theirs alive.
+-- A human's Roshan call (s.humanRosh) goes before the close-out, and the whole team follows it (maintainer, 2026-12-25;
+-- game 246 t=1561: the ping took two bots and the other two were held on the building).
+-- s = the CloseOutHolds inputs plus tier (the window's target) and humanRosh. Returns keep, why ("not-base",
+-- "human-rosh", or the CloseOutHolds why).
 function StrengthRules.RoshanKeep(s)
 	if s == nil or (s.tier or 0) < 4 then
 		return false, "not-base"
+	end
+	if s.humanRosh then
+		return false, "human-rosh"
 	end
 	return StrengthRules.CloseOutHolds(s)
 end
@@ -290,7 +296,9 @@ end
 -- a human's Roshan order or ping (`order`, `ping`) are left alone. desire: the Roshan desire; floor: the bot's push
 -- floor in the window (StrengthPush.FLOOR, under its retreat desire); why: the Roshan mode's reason (bot._roshWhy).
 -- Returns the desire (capped or not), capped (bool), why ("capped", "under", "exempt" or "no-read").
-StrengthRules.CLOSE_OUT_ROSH_MARGIN = 0.02
+-- The margin under the floor: at 0.02 (game 246 t=1562, 0.76 against 0.78) two bots already in Roshan mode stayed in it.
+-- Whether the engine keeps a mode that is only a little lower is not known; 0.15 leaves no doubt (a choice).
+StrengthRules.CLOSE_OUT_ROSH_MARGIN = 0.15
 StrengthRules.CLOSE_OUT_ROSH_EXEMPT = { ["finishing"] = true, ["order"] = true, ["ping"] = true }
 function StrengthRules.CloseOutRoshanCap(desire, floor, why)
 	if type(desire) ~= "number" or type(floor) ~= "number" then
