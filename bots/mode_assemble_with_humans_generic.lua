@@ -221,8 +221,9 @@ function GetDesireHelper()
 		tormentorStartTime = 0
 		canDoTormentor = false
 	end
-	-- After a give-up (timeout: this bot; declined: the team), no call and no scout until the retry. Checked before the
-	-- scout below, which would otherwise walk the caller back at once.
+	-- After a give-up (declined, or a timeout with no ally hitting the Tormentor: the team; any other timeout: this
+	-- bot), no call and no scout until the retry. Checked before the scout below, which would otherwise walk the caller
+	-- back at once.
 	-- The whole attempt ends here for every bot, not only the caller (each bot's clock is its own script's): game 110,
 	-- four bots timed out 136-216s after Dark Willow's team give-up on the clock of the declined call.
 	if DotaTime() < math.max(tormentorCooldownUntil, bot.tormentor_retry_at or 0) then
@@ -444,12 +445,18 @@ function GetDesireHelper()
 			-- Nothing set this cooldown, so the check above never fired and a failed attempt could restart at
 			-- once. Wait 90s before the next try.
 			tormentorCooldownUntil = DotaTime() + 90
+			-- team=yes: the call is over for everyone (TakeRules.TimeoutForTeam, game 251).
+			local forTeam = X.TakeRules.TimeoutForTeam(alliesAttackingTormentor)
+			if forTeam then
+				X.EndTeamCall(tormentorCooldownUntil, nil)
+			end
 			pcall(
 				print,
 				string.format(
-					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout tormentorHp=%.2f retry-after=90s killTime=%s clock=%s callSecs=%.0f atSpotSecs=%.0f held=%.0f eta=%.0f dist=%.0f",
+					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout team=%s tormentorHp=%.2f retry-after=90s killTime=%s clock=%s callSecs=%.0f atSpotSecs=%.0f held=%.0f eta=%.0f dist=%.0f",
 					DotaTime(),
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					forTeam and "yes" or "no",
 					tormentorHp or -1,
 					writeKillTime and "written" or "kept",
 					tostring(clock.why or "call"),
@@ -774,11 +781,27 @@ end
 -- The mode's own TP / Twin Gate (ObjectiveTravel.Go in Think) waits like the TP-scroll rule: no TP before the acks
 -- ran TormentorRules.ACK_SECONDS with MIN_ALLIES allies answered (TakeRules.TpHoldWhy, #495 game 243: Windrunner's
 -- travel TP at t=2922, call age 0, while every other ally went back to a defend or a push). The scout's walk (no call
--- on) is not held. Game 244: also not before 3 allies committed (why=commit, TakeRules.TpHoldWhy). Log:
+-- on) is held only in the late game (why=scout). Game 244: also not before 3 allies committed (why=commit,
+-- TakeRules.TpHoldWhy). Log:
 -- [SHy-TORMENTOR] tp-hold why= age= answered= committed= need= via=travel, each why every 10s per bot.
 function X.TpOk()
 	if bot.tormentor_state ~= true then
-		return true
+		-- The scout's look takes no TP in the late game (40:00, 25:00 Turbo): game 251 t=2863, Silencer's TP 6 s after
+		-- `call-skip why=busy-allies canCome=2`; the late gate closed at t=2871 and he farmed there.
+		if not X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo()) then
+			return true
+		end
+		if X.TormentorTp.HoldLogDue(bot, "scout", DotaTime()) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s tp-hold why=scout via=travel",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+				)
+			)
+		end
+		return false
 	end
 	local acks = X.ReadAcks()
 	local why = X.TakeRules.TpHoldWhy(acks.callAge, acks.answered, acks.committed)
@@ -842,6 +865,17 @@ function X.HoldCall(why, dead)
 		)
 	end
 end
+-- The call is over for the whole team until retryAt (TakeRules.EndTeamCall).
+function X.EndTeamCall(retryAt, retryLen)
+	local members = { bot }
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member ~= bot then
+			members[#members + 1] = member
+		end
+	end
+	X.TakeRules.EndTeamCall(members, retryAt, retryLen)
+end
 -- The gather is short of allies (TormentorRules.GatherShort): give up for the whole team and retry after
 -- TormentorRules.RetrySeconds (90s, doubled when the last declined gather was just before). Unlike the timeout, the
 -- kill time is left alone: the Tormentor was not killed, so the next call keeps the first-kill bar.
@@ -851,25 +885,10 @@ function X.GiveUpDeclined(acks)
 	local lastLen = bot.tormentor_retry_len
 	local lastAt = bot.tormentor_retry_at ~= nil and lastLen ~= nil and bot.tormentor_retry_at - lastLen or nil
 	local retry = X.Rules.RetrySeconds(lastAt, lastLen, now)
-	bot.tormentor_state = false
-	bot.tormentor_team_healthy = false
-	bot.tormentor_retry_at = now + retry
-	bot.tormentor_retry_len = retry
-	-- The give-up is the team's: clear every ally's call now, a dead one's too (its stale state would start the call
-	-- again once the retry is over). Each bot's own clock is cleared in GetDesireHelper: in the cooldown branch, or
-	-- after the retry when the clock started before it (a bot that was dead throughout).
-	for i = 1, 5 do
-		local member = GetTeamMember(i)
-		if member ~= nil and member ~= bot then
-			member.tormentor_state = false
-			member.tormentor_team_healthy = false
-			if (member.tormentor_retry_at or 0) < bot.tormentor_retry_at then
-				member.tormentor_retry_at = bot.tormentor_retry_at
-				member.tormentor_retry_len = retry
-			end
-		end
-	end
-	tormentorCooldownUntil = bot.tormentor_retry_at
+	-- The give-up is the team's (TakeRules.EndTeamCall). Each bot's own clock is cleared in GetDesireHelper: in the
+	-- cooldown branch, or after the retry when the clock started before it (a bot that was dead throughout).
+	X.EndTeamCall(now + retry, retry)
+	tormentorCooldownUntil = now + retry
 	tormentorStartTime = 0
 	canDoTormentor = false
 	X.RestartAcks()

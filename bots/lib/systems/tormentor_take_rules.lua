@@ -585,6 +585,28 @@ function TormentorRules.TimeoutStart(callAt, walkEta, arrivedAt, held, timeout, 
 	return start, why
 end
 
+-- A timeout ends the call for the whole team, like a declined gather, unless an ally is hitting the Tormentor (a bot
+-- that never got there does not stop a take). Game 251: one Dire call ended four times, at t=2338, 2349, 2357 and 2399
+-- (`give-up why=timeout clock=cap|cap|walk|ally callSecs=203|215|165|207`): the bots had joined it 57 s apart and each
+-- read its own clock, so the last one held the call a minute after the first give-up.
+--   alliesAttacking  our heroes hitting the Tormentor now
+function TormentorRules.TimeoutForTeam(alliesAttacking)
+	return (alliesAttacking or 0) == 0
+end
+-- The end of a call for the team: every member's call state goes off, a dead one's too (its stale state would start the
+-- call again once the retry is over), and no call starts before retryAt (each bot's GetDesireHelper copies the latest).
+--   members   the team's hero handles;  retryLen  the wait RetrySeconds doubles (nil after a timeout: not doubled)
+function TormentorRules.EndTeamCall(members, retryAt, retryLen)
+	for _, member in pairs(members) do
+		member.tormentor_state = false
+		member.tormentor_team_healthy = false
+		if (member.tormentor_retry_at or 0) < retryAt then
+			member.tormentor_retry_at = retryAt
+			member.tormentor_retry_len = retryLen
+		end
+	end
+end
+
 -- The spot is empty (#495, game 242): during a call, a bot within EMPTY_RADIUS of the Tormentor with the spot in our
 -- vision that has not seen the Tormentor in this call, and finds none in GetNearbyNeutralCreeps(1600), for EMPTY_HOLD
 -- seconds in a row, ends the call at once: it writes the kill time like X.IsTormentorAlive, which used to need a bot

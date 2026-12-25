@@ -396,6 +396,28 @@ T.test("tormentor rules: the clock holds are the gather's waits, not its decline
 	T.ok(R.CLOCK_HOLDS[nil] == nil, "no reason")
 end)
 
+-- Game 251: `give-up why=timeout` of one Dire call at t=2338 lion, 2349 silencer, 2357 life_stealer, 2399 earthshaker.
+T.test("tormentor rules: the first timeout ends the call for the team (game 251)", function()
+	local _, R = load()
+	T.eq(R.TimeoutForTeam(0), true, "nobody hits it: everyone's call is over")
+	T.eq(R.TimeoutForTeam(nil), true)
+	T.eq(R.TimeoutForTeam(1), false, "an ally hits it: only this bot gives up")
+	local lion = { tormentor_state = true, tormentor_team_healthy = true }
+	local silencer = { tormentor_state = true, tormentor_retry_at = 1500, tormentor_retry_len = 180 }
+	local later = { tormentor_state = true, tormentor_retry_at = 2500, tormentor_retry_len = 180 }
+	R.EndTeamCall({ lion, silencer, later }, 2428, nil)
+	T.eq(lion.tormentor_state, false)
+	T.eq(lion.tormentor_team_healthy, false)
+	T.eq(lion.tormentor_retry_at, 2428)
+	T.eq(silencer.tormentor_state, false)
+	T.eq(silencer.tormentor_retry_at, 2428, "no call for 90 s")
+	T.eq(silencer.tormentor_retry_len, nil, "a timeout does not double the next wait")
+	T.eq(later.tormentor_retry_at, 2500, "a later retry stays")
+	T.eq(later.tormentor_retry_len, 180)
+	R.EndTeamCall({ lion }, 2600, 90)
+	T.eq(lion.tormentor_retry_len, 90, "a declined gather keeps its wait")
+end)
+
 T.test("tormentor rules: the spot is empty after EMPTY_HOLD seconds of empty reads", function()
 	local R = loadClock()
 	T.ok(not R.SpotEmpty(nil, 2000), "no empty read")
