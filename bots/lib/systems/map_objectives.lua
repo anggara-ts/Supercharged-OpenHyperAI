@@ -1924,8 +1924,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			local Item = require(GetScriptDirectory() .. "/lib/systems/item")
 			-- In the pool, a Healing Lotus stack in a main slot is room too, as in ThinkObjective: the first lotus may fill
 			-- the last slot, and the next one in the pool stacks on it (the stand stays for the team's stock estimate).
-			local mainRoom = Item.GetEmptyNonBackpackInventoryAmount(bot) > 0
-				or beside and dist <= RuneRules.LOTUS_AREA and MapObjectives.HasLotusStackInMain(bot)
+			local mainRoom = MapObjectives.LotusMainRoom(bot, Item.GetEmptyNonBackpackInventoryAmount(bot), dist)
 			local danger = loc ~= nil and MapObjectives.DangerousObjective(bot, loc, 1500)
 			local tripBlock = LotusTripBlock(bot, loc, dist, foes, friends)
 			-- The way there (#15 / #32, live game 179: Crystal Maiden walked past MudBot's wave and two heroes to contest
@@ -2239,6 +2238,15 @@ end
 function MapObjectives.HasLotusStackInMain(bot)
 	local slot = bot:FindItemSlot("item_famango")
 	return slot ~= nil and slot >= 0 and slot <= 5
+end
+-- Room for a lotus on the bot: a free main slot, or in the pool (dist within RuneRules.LOTUS_AREA) a stack to add to.
+-- The stack used to count only in the 45 s after a spawn. Game 251: Silencer t=1046, Lion t=1344 and Techies t=2104 came
+-- 84 to 146 s after one, took a lotus into their last free slot and left (why=room) a pool that had held three.
+function MapObjectives.LotusMainRoom(bot, freeSlots, dist)
+	if (freeSlots or 0) > 0 then
+		return true
+	end
+	return type(dist) == "number" and dist <= RuneRules.LOTUS_AREA and MapObjectives.HasLotusStackInMain(bot)
 end
 
 function MapObjectives.ThinkObjective(bot, loc, kind)
