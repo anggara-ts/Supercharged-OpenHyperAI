@@ -74,6 +74,66 @@ T.test("push: a dead-enemies window near their fountain gathers below the high g
 	T.ok(type(why) == "string", "why")
 end)
 
+-- Game 251 53:24: Life Stealer and Silencer of Dire's strength push went up to Radiant's mid T4 against 4-5.
+T.test("push: a strength push's bots gather below the high ground (game 251)", function()
+	T.stub.reset({ hero = "npc_dota_hero_life_stealer" })
+	T.stub.time = 1802
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	local frontFn = _G.GetLaneFrontLocation
+	_G.GetLaneFrontLocation = function(_, _, delta)
+		local back = -(delta or 0)
+		local sign = GetTeam() == TEAM_RADIANT and 1 or -1
+		return Vector(sign * (4500 - back * 0.7), sign * (4000 - back * 0.7), 0)
+	end
+	-- All ten alive, nobody else near the lane front.
+	for _, unit in ipairs(T.stub.teams[GetOpposingTeam()]) do
+		unit._loc = Vector(-6000, 6000, 0)
+	end
+	local ourTeam = T.stub.teams[GetTeam()]
+	local ally = nil
+	for i = 1, #ourTeam do
+		if ourTeam[i] ~= bot then
+			ourTeam[i]._level = 20
+			ourTeam[i]._loc = Vector(-6000, -6000, 0)
+			ally = ally or ourTeam[i]
+		end
+	end
+	bot._loc = Vector(3000, 2500, 0)
+	local function gathers()
+		local found = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), "hg-gather lane=1 need=3", 1, true) then
+				T.ok(string.find(line, "why=strength", 1, true) ~= nil, line)
+				found = found + 1
+			end
+		end
+		return found
+	end
+	local ok, err = pcall(function()
+		-- Not in the strength push: two together are capped, and the cap is stamped for the strength push's floor.
+		ally._loc = Vector(2900, 2400, 0)
+		Push.GetPushDesire(bot, 1)
+		T.eq(gathers(), 0, "no gather without the strength push")
+		T.ok(bot._hgCap ~= nil and bot._hgCap[1] == 1802, "the cap is stamped")
+		-- Its bots gather: two together, and one alone.
+		T.stub.time = 1803
+		bot._strengthJoin = { lane = 1, at = 1803 }
+		Push.GetPushDesire(bot, 1)
+		T.eq(gathers(), 1, "two of three: gather")
+		T.eq(bot._hgCap[1], 1802, "no new cap")
+		ally._loc = Vector(-6000, -6000, 0)
+		T.stub.time = 1811
+		bot._strengthJoin.at = 1811
+		Push.GetPushDesire(bot, 1)
+		T.eq(gathers(), 2, "alone: gather too, not dropped as alone")
+		T.ok(bot._hgGatherActive ~= nil and bot._hgGatherActive.lane == 1, "PushThink walks to the spot")
+	end)
+	_G.GetLaneFrontLocation = frontFn
+	T.ok(ok, tostring(err))
+end)
+
 T.test("push: a glyphed enemy tower keeps the bot at it (glyph-wait), the end prints glyph-end", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	T.stub.time = 1300

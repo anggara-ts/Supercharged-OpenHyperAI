@@ -850,7 +850,8 @@ end
 --   s.nearEnemyFountain: the lane front is within 5000 of their fountain
 --   s.enemiesAlive, s.alliesAlive; s.alliesNear: allies within 1600 of the bot (itself included);
 --   s.atSpot: allies within 1600 of the gather spot (nil when there is no spot)
---   s.groupAllowed: an advantage window, or a joiner of an all-alive push the later caps let up the high ground
+--   s.groupAllowed: an advantage window, a bot of the running strength push (push.lua Push.InStrengthPush), or a joiner
+--     of an all-alive push the later caps let up the high ground
 --   s.released: the group went up less than ~12s ago (latched, so walking up doesn't drop the count and turn back)
 --   s.gatherAge: seconds this bot has been gathering; s.coolDown: a gather that gave up less than 30s ago
 --   s.atFront: our heroes at this lane's front (PushRules.HgGatherLane's count); 3+ there with no more enemies alive
@@ -2966,6 +2967,23 @@ function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 		return prev.active, prev.why, prev.changedAt, true
 	end
 	return withdraw, why, now, false
+end
+
+-- A walk home ends on the base close-out (why=outnumber) only once its count held WINDOW_END_CLOSE_OUT_HOLD seconds (#87
+-- item 199, game 251 t=2965: `window-end-stay why=outnumber ours=5 theirs=3` for three walking bots, theirs=4 again a
+-- second later; an enemy who has just bought back is for a moment neither alive nor coming back. The walk went on with a
+-- new goal). A first answer (no walk running) applies at once. prev: the last answer { active =, why = }; since: when
+-- this run of outnumber answers began (nil: none). Returns withdraw, why, since. The seconds are a choice.
+PushRules.WINDOW_END_CLOSE_OUT_HOLD = 1.5
+function PushRules.CloseOutSettled(prev, now, withdraw, why, since)
+	if withdraw or why ~= "outnumber" then
+		return withdraw, why, nil
+	end
+	since = since or now
+	if prev ~= nil and prev.active and now - since < PushRules.WINDOW_END_CLOSE_OUT_HOLD then
+		return true, prev.why, since
+	end
+	return withdraw, why, since
 end
 
 -- The Aegis window's losing-fight exit (#12, maintainer decision 2026-12-13: "the recommendation for back off when no

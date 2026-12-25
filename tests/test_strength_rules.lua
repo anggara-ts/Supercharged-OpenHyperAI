@@ -556,6 +556,35 @@ T.test("strength: the floor skips a bot on the window-end walk home (game 213)",
 	T.eq(R.FloorSkip(true, nil), false, "never read")
 end)
 
+T.test("strength push: no floor on a lane the high-ground gate refuses (game 251 t=3204)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_life_stealer" })
+	T.stub.time = 3204
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	T.eq(R.HgCapSkip({ [2] = 3204 }, 2, 3204.5), true, "capped half a second ago")
+	T.eq(R.HgCapSkip({ [2] = 3204 }, 2, 3206), false, "an old cap")
+	T.eq(R.HgCapSkip({ [1] = 3204 }, 2, 3204.5), false, "another lane's cap")
+	T.eq(R.HgCapSkip(nil, 2, 3204), false, "never capped")
+	local state = S.State()
+	state.active, state.lane, state.startedAt, state.lastTick = true, 2, 3159, 3204
+	state.kind, state.targetName = "lead", "goodguys_tower4"
+	bot._level = 25
+	Fu.IsCore = function()
+		return true
+	end
+	bot._retreatFinalDesire, bot._groupPushJoin, bot._strengthPushAt = nil, nil, nil
+	bot._hgCap = { [2] = 3204 }
+	T.eq(S.LaneDesire(bot, 2, 0.15), 0.15, "the gate's cap stays")
+	T.eq(bot._groupPushJoin, nil, "no group-join mark")
+	T.eq(S.FarmCap(bot, 0.85), 0.85, "farm not capped")
+	T.eq(bot._strengthJoin.lane, 2, "still a bot of the strength push: the gate may gather it")
+	bot._hgCap = nil
+	T.eq(S.LaneDesire(bot, 2, 0.15), S.FLOOR, "no cap: raised as before")
+	state.active = false
+	bot._strengthJoin, bot._groupPushJoin, bot._strengthPushAt = nil, nil, nil
+end)
+
 T.test("strength push: a bot on the window-end walk keeps its capped push, no group-join mark (game 213)", function()
 	local bot = T.stub.reset({ hero = "npc_dota_hero_huskar" })
 	T.stub.time = 1723

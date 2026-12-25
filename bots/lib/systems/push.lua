@@ -1364,6 +1364,23 @@ function Push.NoteStrengthHgGo(lane)
 		StrengthPush.NoteHgGo(GetTeam(), lane, DotaTime())
 	end
 end
+-- The lane of this team's running strength push (StrengthPush.State), or nil; required here for the same reason as above.
+function Push.StrengthPushLane(team)
+	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	if not ok or type(StrengthPush) ~= "table" or StrengthPush.State == nil then
+		return nil
+	end
+	local state = StrengthPush.State(team)
+	return state.active and state.lane or nil
+end
+-- Is this bot in the running strength push of this lane (StrengthPush.LaneDesire stamps bot._strengthJoin every think it
+-- joins)? The high-ground gate then lets it gather below and go up with the others, as in an advantage window (game 251
+-- 53:24: Life Stealer and Silencer stood at Radiant's mid T4 with 4-5 enemies alive, `hgMode=cap allies=2`; the
+-- strength push's floor lifted the cap's 0.15 to 0.78 and the two went up alone).
+function Push.InStrengthPush(bot, lane)
+	local join = bot._strengthJoin
+	return join ~= nil and join.lane == lane and DotaTime() - (join.at or -999) <= 1
+end
 -- An advantage window ended (StrengthPush.NoteWindowEnd, game 213 fix); required here for the same reason as above.
 function Push.NoteStrengthWindowEnd(now, why)
 	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
@@ -2419,6 +2436,10 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	if advLane == nil and windowAdv ~= nil and windowAdv.desire ~= nil and now - (windowAdv.at or -999) <= 2 then
 		advLane = windowAdv.lane
 	end
+	-- Without a window the running strength push's lane (Push.InStrengthPush gathers its bots there).
+	if advLane == nil then
+		advLane = Push.StrengthPushLane(team)
+	end
 	local lane, why = PushRules.HgGatherLane({ counts = counts, kept = keptLane, advLane = advLane, hgLanes = hgLanes })
 	local was = pick ~= nil and pick.lane or nil
 	local since = (pick ~= nil and lane == was) and pick.since or now
@@ -3120,6 +3141,10 @@ function Push.GetPushDesireHelper(bot, lane)
 			)
 		end
 	end
+	-- A strength push for a building inside their base (Push.InStrengthPush): its bots gather below the high ground.
+	local strengthGroup = advDesire == nil
+		and Push.InStrengthPush(bot, lane)
+		and getLocationToLocationDistance(laneFrontLocation, enemyFountainTpPoint) < 5000
 	if laneAlliesNear <= 1 and gameState.aliveEnemyCount >= 3 then
 		local group, atFront, spot = 0, 0, nil
 		if #enemiesNearBot == 0 and advDesire == nil and not fiveJoiner then
@@ -3137,6 +3162,11 @@ function Push.GetPushDesireHelper(bot, lane)
 		})
 		-- The join clock runs only while walking to a group; a timed-out join stays out until the bot is not alone.
 		bot._pushJoin[lane] = (gate == "join" or gateWhy == "join-timeout") and join or nil
+		-- A strength push's bot with no group to walk to waits at the gather spot (the high-ground gate below). Dropped
+		-- here it got the strength push's floor and walked up alone.
+		if gate == "drop" and strengthGroup and #enemiesNearBot == 0 then
+			gate = "gather"
+		end
 		if gate == "drop" then
 			return NoPush(bot, gateWhy)
 		elseif gate == "join" then
@@ -3206,16 +3236,24 @@ function Push.GetPushDesireHelper(bot, lane)
 			alliesAlive = gameState.aliveAllyCount,
 			alliesNear = hgAlliesCounted,
 			need = hgAllies,
-			groupAllowed = advDesire ~= nil or fiveJoiner and hgAllies >= PushRules.FewerThanAliveCount(
-				ancientOpen,
-				ahead,
-				gameState.aliveEnemyCount,
-				#enemiesNearBot
-			),
-			why = advDesire ~= nil and ("adv:" .. tostring(adv.why)) or ("join:" .. fiveWhy),
+			groupAllowed = advDesire ~= nil
+				or strengthGroup
+				or fiveJoiner
+					and hgAllies >= PushRules.FewerThanAliveCount(
+						ancientOpen,
+						ahead,
+						gameState.aliveEnemyCount,
+						#enemiesNearBot
+					),
+			why = advDesire ~= nil and ("adv:" .. tostring(adv.why))
+				or strengthGroup and "strength"
+				or ("join:" .. fiveWhy),
 		})
 		if hgMode == "cap" then
 			CapPush(0.15, "hg")
+			-- The strength push's floor stays off while the gate refuses this lane (StrengthPush.LaneDesire).
+			bot._hgCap = bot._hgCap or {}
+			bot._hgCap[lane] = DotaTime()
 		end
 		-- The ordinary push (no advantage window) goes up only with a ready group at the front (Push.HgReadyRead, game
 		-- 122 second task: Dire went on at Radiant's mid T3 and chased into the base while Huskar fell under 0.3);
@@ -9401,6 +9439,7 @@ function Push.WindowEndWithdrawTick(bot)
 		enemyBase = enemyBase,
 		raxDown = raxDown,
 	})
+	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
 	local changedAt, held
 	withdraw, why, changedAt, held = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	state.latch = { active = withdraw, why = why, changedAt = changedAt }

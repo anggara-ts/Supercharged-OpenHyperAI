@@ -648,6 +648,10 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		return baseDesire
 	end
 	local now = DotaTime()
+	-- Read by the high-ground gate (push.lua Push.InStrengthPush): this bot gathers below it with the others.
+	local strengthJoin = bot._strengthJoin or {}
+	strengthJoin.lane, strengthJoin.at = lane, now
+	bot._strengthJoin = strengthJoin
 	local floor = StrengthPush.FLOOR
 	local retreat = bot._retreatFinalDesire
 	if retreat ~= nil and now - (retreat.t or -999) <= 1 and (retreat.d or 0) >= 0.2 then
@@ -673,6 +677,27 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 					floor,
 					base,
 					tostring(walk.why),
+					Fu.GetHP(bot),
+					state.targetName or "-"
+				)
+			)
+		end
+		return baseDesire
+	end
+	-- No floor on a lane the high-ground gate refuses this bot (push.lua stamps bot._hgCap; PushRules.HgGather "cap":
+	-- fewer of ours alive, the team gathers on another lane, or the gather gave up). Line (every 10 s per bot):
+	-- [SHy-PUSH] strength-floor-skip why=hg-cap.
+	if Rules.HgCapSkip(bot._hgCap, lane, now) then
+		if now >= (bot._strengthHgCapLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._strengthHgCapLogAt = now + 10
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-floor-skip why=hg-cap lane=%d floor=%.2f was=%.2f hp=%.2f target=%s",
+					now,
+					ShortName(bot),
+					lane,
+					floor,
+					base,
 					Fu.GetHP(bot),
 					state.targetName or "-"
 				)

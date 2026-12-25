@@ -327,6 +327,13 @@ StrengthRules.FLOOR_SKIP_FRESH = 1
 function StrengthRules.FloorSkip(walking, age)
 	return walking == true and age ~= nil and age <= StrengthRules.FLOOR_SKIP_FRESH
 end
+-- The floor also skips a lane the high-ground gate has just refused this bot (game 251 t=3204-3209, Life Stealer and
+-- Silencer: `lock-capped why=cap desire=0.15 allies=2 alive=4/4 hgMode=cap` under a 0.78 floor). capAt: the game time of
+-- the gate's last cap per lane (push.lua, bot._hgCap; nil: none). Returns skip.
+function StrengthRules.HgCapSkip(capAt, lane, now)
+	local at = capAt ~= nil and capAt[lane] or nil
+	return at ~= nil and now >= at and now - at <= StrengthRules.FLOOR_SKIP_FRESH
+end
 
 -- The close-out read for the walk home after a push window (#405 / #87, game 242 t=1759-1796: Dire held the strength
 -- push 25 s after `advantage-end` on `strength-skip why=window-end` at nwLead 0.88, and walked four bots out of

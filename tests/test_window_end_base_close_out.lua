@@ -87,6 +87,20 @@ T.test("window end: the base close-out keeps the push in their base (game 244 t=
 	)
 end)
 
+T.test("window end: a one-tick close-out read does not end the walk home (game 251 t=2965)", function()
+	local R = rules()
+	local walking = { active = true, why = "deep-base", changedAt = 2962 }
+	local function settled(prev, now, withdraw, why, since)
+		local a, w, at = R.CloseOutSettled(prev, now, withdraw, why, since)
+		return string.format("%s/%s/%s", tostring(a), tostring(w), tostring(at))
+	end
+	T.eq(settled(walking, 2965, false, "outnumber"), "true/deep-base/2965", "theirs=3 for a moment: walks on")
+	T.eq(settled(walking, 2966, true, "deep-base", 2965), "true/deep-base/nil", "theirs=4 again: the run ends")
+	T.eq(settled(walking, 2966.5, false, "outnumber", 2965), "false/outnumber/2965", "held 1.5 s: stays")
+	T.eq(settled(nil, 2962, false, "outnumber"), "false/outnumber/2962", "the first answer applies at once")
+	T.eq(settled(walking, 2965, false, "window", 2964), "false/window/nil", "another stay applies at once")
+end)
+
 T.test("window end: push.lua reads the barracks and prints the stay line", function()
 	local source = T.read("bots/lib/systems/push.lua")
 	T.ok(string.find(source, "raxDown = raxDown,", 1, true) ~= nil, "the tick gives the rule the barracks count")
