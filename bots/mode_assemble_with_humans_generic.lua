@@ -1033,6 +1033,8 @@ function X.IsGoodRighClickDamage()
 end
 local humanPinged = false
 function X.DidHumanPingedOrAtLocation()
+	-- A yes is for one Tormentor. It used to hold for the rest of the game: nothing took it back.
+	humanPinged = humanPinged and X.yesFor == bot.tormentor_kill_time
 	local humanPlayer, ping = Fu.GetHumanPing()
 	if bot.tormentor_state == true and humanPlayer and ping and not humanPinged then
 		if
@@ -1047,10 +1049,18 @@ function X.DidHumanPingedOrAtLocation()
 	if bot.tormentor_state == false then
 		humanPinged = false
 	elseif bot.tormentor_state == true and (humanPinged or X.HumanCame()) then
-		humanPinged = true
+		humanPinged, X.yesFor = true, bot.tormentor_kill_time
 		return true
 	end
 	return false
+end
+-- The same answer while no call is on yet (X.AssumeUp): the check above reads only a running call's.
+function X.HumanSaysGo()
+	local state = bot.tormentor_state
+	bot.tormentor_state = true
+	local go = X.DidHumanPingedOrAtLocation()
+	bot.tormentor_state = state
+	return go
 end
 -- The human came to the Tormentor after a bot asked: a yes, like the ping (TakeRules.CameAfterInvite).
 function X.HumanCame()
@@ -1062,8 +1072,8 @@ function X.HumanCame()
 	return true
 end
 -- Only the human's word is missing (go false): one bot asks for it in team chat and pings the Tormentor
--- (TakeRules.InviteWhy). Logs [SHy-TORMENTOR] invite alive= free= busy= at=, and once the human said yes:
--- [SHy-TORMENTOR] human-go by=ping|came after=<seconds since the question>.
+-- (TakeRules.InviteWhy). Logs [SHy-TORMENTOR] invite up=seen|assumed there=yes|no (a human stands there already) alive=
+-- free= busy= at=, and once the human said yes: [SHy-TORMENTOR] human-go by=ping|came after=<seconds since the question>.
 function X.AskHuman(go, aliveAllyCount)
 	local now, team = DotaTime(), GetTeam()
 	local invite = X.TakeRules.invites[team]
@@ -1098,15 +1108,18 @@ function X.AskHuman(go, aliveAllyCount)
 	if X.TakeRules.InviteWhy(invite, now, humansAlive, X.IsTeamHealthy(), X.freeCount, X.busyCount) ~= nil then
 		return
 	end
-	X.TakeRules.invites[team] = { at = now }
+	local there = (X.humansNear or 0) >= 1
+	X.TakeRules.invites[team] = { at = now, there = there }
 	bot:ActionImmediate_Chat(Localization.Get("say_tormentor_ask"), false)
 	bot:ActionImmediate_Ping(tormentorLocation.x, tormentorLocation.y, true)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s invite alive=%d free=%d busy=%d at=%.0f,%.0f",
+			"[SHy-TORMENTOR] t=%.0f %s invite up=%s there=%s alive=%d free=%d busy=%d at=%.0f,%.0f",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			bot.tormentor_state == true and "seen" or "assumed",
+			there and "yes" or "no",
 			aliveAllyCount,
 			X.freeCount or -1,
 			X.busyCount or -1,
@@ -1321,7 +1334,8 @@ end
 -- Assume the Tormentor is up (#495, TakeRules.AssumedUp): called in the spawn branch of GetDesireHelper, after the level
 -- bar and the right-click damage are known. No sighting by TakeRules.ASSUME_GRACE seconds after it should be back, and
 -- nothing that stops the call next (TakeRules.AssumeBlockWhy): the call starts as if a teammate had seen it
--- (`bot.tormentor_state`, which the team copies). Logs `assumed-up` once, and `assume-wait why=` once per team when the
+-- (`bot.tormentor_state`, which the team copies). A team with a human waits for his yes, and one bot asks for it
+-- (X.AskHuman); the yes starts the call. Logs `assumed-up` once, and `assume-wait why=` once per team when the
 -- time has come but a check stops it (when the why changes, at most every 20s).
 function X.AssumeUp(coreLevel, suppLevel, damageOk, firstSpawnMinutes, respawnMinutes)
 	if bot.tormentor_state == true then
@@ -1339,21 +1353,27 @@ function X.AssumeUp(coreLevel, suppLevel, damageOk, firstSpawnMinutes, respawnMi
 	then
 		return
 	end
+	local levelsOk = X.TakeRules.LevelsReady(coreLevel, suppLevel)
+	local alive = Fu.GetNumOfAliveHeroes(false)
+	-- A ping counts only from the moment the team is ready: an earlier one is not kept for later.
 	local why = X.TakeRules.AssumeBlockWhy(
-		X.TakeRules.LevelsReady(coreLevel, suppLevel),
+		levelsOk,
 		damageOk,
-		hasHumanAlly,
+		hasHumanAlly and not (levelsOk and damageOk and X.HumanSaysGo()),
 		bot.tormentor_kill_time,
-		Fu.GetNumOfAliveHeroes(false),
+		alive,
 		Fu.GetAliveAllyCoreCount(),
 		X.IsTeamHealthy()
 	)
+	if why == "human" then
+		X.AskHuman(false, alive)
+	end
 	-- No guess while the call's start wait would hold it (#495, game 243 t=2004: assumed up while all five were in a
-	-- strength push at 0.78, declined at t=2011). The busy read comes last: X.HealthyAlliesNear reads every ally's
-	-- travel time, and a team with a human ally stops at why=human above for the whole game.
+	-- strength push at 0.78, declined at t=2011); a human's yes is kept, as in the call itself. The busy read comes last:
+	-- X.HealthyAlliesNear reads every ally's travel time.
 	if why == nil then
 		X.HealthyAlliesNear()
-		if X.TakeRules.StartWaitWhy(false, false, X.freeCount, X.busyCount) ~= nil then
+		if X.TakeRules.StartWaitWhy(false, hasHumanAlly, X.freeCount, X.busyCount) ~= nil then
 			why = "busy"
 			X.LogBusy("assume")
 		end

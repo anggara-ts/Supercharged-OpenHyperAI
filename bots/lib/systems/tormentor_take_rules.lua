@@ -301,10 +301,13 @@ end
 -- nobody told them so: game 252, 37:54, Dire had everything else, said nothing, and gave the call up after 151 s.
 -- Maintainer, 2026-12-25: "don't bots chat team when they are going to tormentor? you may add bot ping too". So one bot
 -- asks in team chat and pings the Tormentor, at most once every INVITE_SECONDS per team; coming there within
--- ANSWER_SECONDS of that counts as a yes too, like the ping. Both numbers are choices.
-TormentorRules.INVITE_SECONDS = 180
+-- ANSWER_SECONDS of that counts as a yes too, like the ping. Both numbers are choices. It asks for an unseen Tormentor
+-- too, once the bots of a team without a human would assume it is up (AssumedUp): of six games with a human (243 to 252),
+-- in five the human's word was all that was missing 1 to 4 minutes before anybody saw it, or nobody ever did.
+TormentorRules.INVITE_SECONDS = 300
 TormentorRules.ANSWER_SECONDS = 60
--- team -> { at = DotaTime() of the last invitation, came = the human came, answered = the go was logged }
+-- team -> { at = DotaTime() of the last invitation, there = a human stood there when it came and has not left since,
+-- came = the human came, answered = the go was logged }
 TormentorRules.invites = {}
 
 -- Was the human asked within INVITE_SECONDS?
@@ -328,11 +331,17 @@ function TormentorRules.InviteWhy(invite, now, humansAlive, teamHealthy, freeAll
 end
 
 -- Did the human come after that invitation? humansNear: humans of ours within 1600 of the Tormentor or our waiting spot.
+-- One who stood there already has to ping it, or to leave and come back (invite.there, cleared here): he may only be
+-- farming beside it, or have sent the team away from it with an X-ping (#222) a minute before.
 function TormentorRules.CameAfterInvite(invite, now, humansNear)
-	return invite ~= nil
-		and now >= invite.at
-		and now - invite.at <= TormentorRules.ANSWER_SECONDS
-		and (humansNear or 0) >= 1
+	if invite == nil or now < invite.at or now - invite.at > TormentorRules.ANSWER_SECONDS then
+		return false
+	end
+	if (humansNear or 0) == 0 then
+		invite.there = false
+		return false
+	end
+	return not invite.there
 end
 
 -- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running
@@ -479,19 +488,17 @@ end
 -- What keeps an assumed call from starting (nil: nothing): the checks the call makes next (the mode's do_tormentor
 -- branch), so a guess is not made when nobody could go, which would end in the 60s timeout:
 --   levels / damage  the team level bar (TormentorRules.LevelsReady) / right-click damage (X.IsGoodRighClickDamage)
---   human            a human ally: the call waits for his ping or his sighting, so nothing is assumed for his team
 --   allies           the first take needs all 5 alive; a later one 3 alive with 2 cores (the mode's ally bar)
 --   health           an alive bot under half HP (X.IsTeamHealthy)
+--   human            a human ally who has not said yes yet: last, so then only his word is missing and a bot asks for it
+--                    (X.AskHuman)
 -- X.AssumeUp adds "busy" after these (TormentorRules.StartWaitWhy).
-function TormentorRules.AssumeBlockWhy(levelsOk, damageOk, humanAlly, killTime, aliveAllies, aliveCores, teamHealthy)
+function TormentorRules.AssumeBlockWhy(levelsOk, damageOk, humanMissing, killTime, aliveAllies, aliveCores, teamHealthy)
 	if not levelsOk then
 		return "levels"
 	end
 	if not damageOk then
 		return "damage"
-	end
-	if humanAlly then
-		return "human"
 	end
 	if (killTime or 0) == 0 then
 		if (aliveAllies or 0) < 5 then
@@ -502,6 +509,9 @@ function TormentorRules.AssumeBlockWhy(levelsOk, damageOk, humanAlly, killTime, 
 	end
 	if not teamHealthy then
 		return "health"
+	end
+	if humanMissing then
+		return "human"
 	end
 	return nil
 end
