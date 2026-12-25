@@ -2164,6 +2164,47 @@ T.test("gather act: the creep hit last stays the target when its creep turns awa
 	T.eq(pair(R.GatherAct(s)), "creeps/hit", "creeps on her: hit as before")
 end)
 
+T.test("gather act: one or two creeps on a healthy pusher are no reason to step out (#87 item 95)", function()
+	local R = rules()
+	-- Game 252 t=1939: Primal Beast (why=tower) and Bloodseeker (why=no-target), one creep each, HP 0.98-1.00.
+	local function read(over)
+		local r = { creeps = 1, hp = 0.98, toDie = 99 }
+		for key, value in pairs(over or {}) do
+			r[key] = value
+		end
+		return r
+	end
+	T.ok(R.GatherShrugs(read()), "one creep on a healthy bot")
+	T.ok(R.GatherShrugs(read({ creeps = R.GATHER_SHRUG_CREEPS })), "two")
+	T.ok(not R.GatherShrugs(read({ creeps = R.GATHER_SHRUG_CREEPS + 1 })), "three: the old answers")
+	T.ok(not R.GatherShrugs(read({ creeps = 0 })), "none on it")
+	T.ok(not R.GatherShrugs(read({ hp = R.GATHER_SHRUG_HP - 0.01 })), "hurt")
+	T.ok(not R.GatherShrugs(read({ toDie = R.GATHER_SHRUG_SECONDS - 1 })), "the creeps kill it soon")
+	T.ok(not R.GatherShrugs(read({ towerHit = true })), "a tower hits it")
+	T.ok(not R.GatherShrugs(read({ gathering = true })), "at a gather spot")
+	local s = { heroesNear = 0, creepsOnMe = 1, underTower = true, hp = 1, toDie = 99, noTarget = true, shrug = true }
+	T.eq(pair(R.GatherAct(s)), "nil/shrug", "Primal Beast under the tower: the push's own step")
+	s.underTower = false
+	T.eq(pair(R.GatherAct(s)), "nil/shrug", "Bloodseeker, the creep in the tower's reach: the same")
+	s.waitAge = 1
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "a wait that runs keeps its 2 s")
+	s.waitAge = R.GATHER_WAIT_HOLD
+	T.eq(pair(R.GatherAct(s)), "nil/shrug", "then the push's own step")
+	s.noTarget, s.waitAge = false, nil
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "a creep in reach outside the tower is hit, as before")
+	-- The spot of a longer wait ends for a healthy bot when an ally fights the wave.
+	local hold = { age = R.GATHER_SPOT_MAX, creepsNearSpot = 3, hp = 0.9, allies = 1 }
+	T.eq(pair(R.GatherSpotHold(hold)), "false/ally-fights", "back in")
+	hold.age = R.GATHER_SPOT_MAX - 1
+	T.eq(pair(R.GatherSpotHold(hold)), "true/hold", "not before GATHER_SPOT_MAX")
+	hold.age, hold.hp = 12, 0.5
+	T.eq(pair(R.GatherSpotHold(hold)), "true/hold", "hurt: it stays out")
+	hold.hp, hold.allies = 0.9, 0
+	T.eq(pair(R.GatherSpotHold(hold)), "true/hold", "alone: the game 109 rule, no walk back into the wave")
+	hold.allies, hold.creepsOnMe = 1, 1
+	T.eq(pair(R.GatherSpotHold(hold)), "true/hold", "still hit: it stays out")
+end)
+
 T.test("gather act: the step-out block skips no wait under a tower or too hurt (game 107 fix A.4)", function()
 	local R = rules()
 	T.ok(not R.GatherSpotBlocks("tower"), "under a tower: steps out")

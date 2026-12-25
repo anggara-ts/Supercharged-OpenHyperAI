@@ -10333,6 +10333,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		bot._gatherSpotHold = nil
 	end
 	local act, why = PushRules.GatherAct({
+		shrug = PushRules.GatherShrugs({
+			gathering = where == "gather",
+			towerHit = bot:WasRecentlyDamagedByTower(2.0),
+			creeps = attackers,
+			hp = Fu.GetHP(bot),
+			toDie = toDie,
+		}),
 		waitAge = waitAge,
 		heroesNear = #(bot:GetNearbyHeroes(1000, true, BotMode.None) or {}),
 		creepsOnMe = attackers,
@@ -10375,7 +10382,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	end
 	-- At our own base with no creep to hit (PushRules.GatherAct atOwnBase, #87 item 222): no wait, its spot, its block
 	-- or its block-hold; the push's own step runs. Line (5s per bot): [SHy-PUSH] gather-act-skip why=own-base.
-	if why == "own-base-step" then
+	-- The same for one or two creeps on a healthy pusher (PushRules.GatherShrugs, #87 item 95): why=shrug.
+	if why == "own-base-step" or why == "shrug" then
 		bot._gatherSpotHold = nil
 		bot._gatherSpotBlockUntil = nil
 		bot._gatherWaitState = nil
@@ -10384,9 +10392,10 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s gather-act-skip why=own-base where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
+					"[SHy-PUSH] t=%.0f %s gather-act-skip why=%s where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
 					now,
 					ShortHeroName(bot),
+					why == "shrug" and why or "own-base",
 					where,
 					attackers,
 					math.min(toDie, 99),
@@ -10510,10 +10519,19 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 					end
 				end
 			end
+			-- Another of our heroes at that wave (PushRules.GatherSpotHold allies).
+			local alliesAtWave = 0
+			for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BotMode.None) or {}) do
+				if ally ~= bot and Fu.IsValidHero(ally) and GetUnitToLocationDistance(ally, spotHold.from) <= range then
+					alliesAtWave = alliesAtWave + 1
+				end
+			end
 			local hold, holdWhy = PushRules.GatherSpotHold({
 				age = now - spotHold.start,
 				creepsNearSpot = creepsNearSpot,
 				creepsOnMe = attackers,
+				hp = Fu.GetHP(bot),
+				allies = alliesAtWave,
 			})
 			if not hold then
 				bot._gatherSpotLast = spotHold.location
@@ -10536,6 +10554,12 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 							Fu.GetHP(bot)
 						)
 					)
+				end
+				-- Back into the wave an ally fights (#87 item 95): no block, the push's own step runs.
+				if holdWhy == "ally-fights" then
+					bot._gatherSpotBlockUntil = nil
+					bot._gatherWaitState = nil
+					return false
 				end
 				-- Game 109/111: ending into PushThink while the wave presses, or near a tower, thrashes
 				-- (ES t=993; game 111 approach/tower-step-out after wave-left). Stand at the last spot.

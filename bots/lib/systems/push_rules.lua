@@ -2470,6 +2470,27 @@ PushRules.GATHER_SUMMON_KEEP_SECONDS = 9
 PushRules.GATHER_SUMMON_RANGE = 700
 -- Allies within this distance of the summon add their hits to summonKill.
 PushRules.GATHER_SUMMON_ALLY_RANGE = 1200
+--   shrug        (#87 item 95) a healthy pusher with one or two creeps on it (PushRules.GatherShrugs): under a tower or
+--                with no creep to hit outside one, it does not step out; the push's own step goes on (nil, "shrug").
+-- A step 700 back is no answer to one creep. Games 246-252: 123 of 144 waits were a bot at 60% HP or more with one or
+-- two creeps on it and 15 s or more to live, and 50 of those 123 ended in a push [SHy-STUCK]. Game 252 t=1939-1955:
+-- Primal Beast (why=tower), Bloodseeker and Phantom Lancer (why=no-target), HP 0.98-1.00 with one creep each, stood
+-- 14-16 s behind the wave while Techies and Io alone hit it at Dire's mid T1. s:
+--   creeps, hp, toDie   as creepsOnMe, hp, toDie of GatherAct
+--   towerHit            an enemy tower hit the bot in the last 2 s: the old step out of its reach stays
+--   gathering           at a gather spot the bot stands and waits: the old answers stay
+-- The three limits are choices, not game data.
+PushRules.GATHER_SHRUG_CREEPS = 2
+PushRules.GATHER_SHRUG_HP = 0.6
+PushRules.GATHER_SHRUG_SECONDS = 15
+function PushRules.GatherShrugs(s)
+	return not s.gathering
+		and not s.towerHit
+		and (s.creeps or 0) >= 1
+		and (s.creeps or 0) <= PushRules.GATHER_SHRUG_CREEPS
+		and (s.hp or 0) >= PushRules.GATHER_SHRUG_HP
+		and (s.toDie or 0) >= PushRules.GATHER_SHRUG_SECONDS
+end
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
@@ -2507,6 +2528,10 @@ function PushRules.GatherAct(s)
 	local waiting = s.waitAge ~= nil
 	local holding = waiting and s.waitAge < PushRules.GATHER_WAIT_HOLD
 	if (s.creepsOnMe or 0) > 0 then
+		-- A wait that runs keeps its 2 s hold (it began when the bot was hurt or had more creeps on it).
+		if s.shrug and not holding and (s.underTower or s.noTarget) then
+			return nil, "shrug"
+		end
 		if s.underTower then
 			return "wait", "tower"
 		end
@@ -2645,6 +2670,15 @@ function PushRules.GatherSpotHold(s)
 	end
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MIN and (s.creepsNearSpot or 0) < 1 then
 		return false, "wave-left"
+	end
+	-- (#87 item 95) A healthy bot with no creep on it goes back in after GATHER_SPOT_MAX when another of our heroes is at
+	-- that wave (s.allies): the wave does not leave while the ally fights it (game 252 t=1939-1955: 14-16 s).
+	if
+		(s.hp or 0) >= PushRules.GATHER_SHRUG_HP
+		and (s.allies or 0) >= 1
+		and (s.age or 0) >= PushRules.GATHER_SPOT_MAX
+	then
+		return false, "ally-fights"
 	end
 	-- Wave still near the spot: keep holding. Game 109: timeout at GATHER_SPOT_MAX with creeps=4 (ES t=993) released
 	-- into PushThink thrash under the tower (34 STUCK near gather-act).
