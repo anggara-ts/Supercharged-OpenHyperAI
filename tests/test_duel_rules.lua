@@ -1180,3 +1180,80 @@ T.test("duel: an ally that has just left the same target still counts (game 216 
 	local _, n = string.gsub(src, "far=%%d dropped=%%s leaving=%%d", "")
 	T.eq(n, 3, "the duel lines carry dropped= and leaving=")
 end)
+
+-- Two or more enemy heroes on a laner. Maintainer, 2026-12-25: "agree for the lane fights, leave if the hero would die
+-- sooner".
+T.test("duel: a laner leaves two enemy heroes when he dies first (game 251 t=55)", function()
+	local R = rules()
+	local function gang(hp, toKill, toDie, toDieMeas)
+		local verdict, why = R.LaneGang({ hp = hp, toKill = toKill, toDie = toDie, toDieMeas = toDieMeas })
+		return verdict, why
+	end
+	-- Game 251 t=55, Io against two at 40%: `burst-would ttd=3.5 attackers=2 dmg=243`; he died seconds later.
+	T.eq((gang(0.40, 20, 3.5)), "leave")
+	T.eq(select(2, gang(0.40, 20, 3.5)), "lane-gang")
+	T.eq(select(2, gang(0.40, 2, 3.5)), "kill", "his kill comes first: he stays")
+	T.eq((gang(0.45, 9, 12, 5)), "leave", "the HP he really loses is the shorter time")
+	T.eq(select(2, gang(0.45, 9)), "trade", "none of them reaches him and nothing is lost")
+	-- Above half HP the estimate (every ready spell of two heroes) does not count, only what he really loses.
+	T.eq(select(2, gang(0.90, 13, 4)), "trade", "a lane trade (game 106 decision)")
+	T.eq((gang(0.65, 13, 4, 3.1)), "leave", "0.65 and dead in 3.1 s at this rate")
+	T.eq(select(2, gang(0.65, 13, 4, 8)), "trade", "8 s is no danger")
+	T.eq(select(2, gang(0.65, 2.5, 4, 3.1)), "kill")
+	local lift = R.LeaveLift({ verdict = "leave", why = "lane-gang", now = 55, hp = 0.40, toKill = 20, toDie = 3.5 })
+	T.eq(lift, 0.96, "over Valve's attack 0.95")
+end)
+
+T.test("duel: the two-hero lane read lifts the retreat for 3 s, and only in lane", function()
+	local Stub = T.stub
+	local function scene(time)
+		local bot = Stub.reset({ hero = "npc_dota_hero_wisp", team = TEAM_RADIANT, time = time })
+		package.loaded[GetScriptDirectory() .. "/lib/systems/duel_rules"] = nil
+		local R = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+		local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+		for i = 1, 5 do
+			ours[i]._loc = Vector(-6000 + 100 * i, -6000, 0)
+			theirs[i]._loc = Vector(6000, 6000 + 100 * i, 0)
+		end
+		bot._loc, bot._hp, bot._maxHp = Vector(0, 0, 0), 240, 600
+		theirs[1]._loc, theirs[2]._loc = Vector(200, 0, 0), Vector(300, 100, 0)
+		bot.WasRecentlyDamagedByAnyHero = function()
+			return true
+		end
+		bot.GetEstimatedDamageToTarget = function()
+			return 60
+		end
+		for i = 1, 2 do
+			theirs[i]._hp, theirs[i]._maxHp = 700, 700
+			theirs[i].GetEstimatedDamageToTarget = function()
+				return 105
+			end
+		end
+		local desire = R.WrapRetreat(function()
+			return 0.2
+		end)
+		return bot, R, theirs, desire
+	end
+	local bot, R, theirs, desire = scene(55)
+	local verdict, _, why = R.Read(bot)
+	T.eq(verdict, "leave", "240 HP against 70 a second, 700 HP at 20 a second")
+	T.eq(why, "lane-gang")
+	T.near(desire(), 0.96, 0.001, "the retreat is lifted")
+	local found = false
+	for _, line in ipairs(Stub.printed) do
+		found = found or string.find(line, "lane-gang act=leave why=lane-gang", 1, true) ~= nil
+	end
+	T.ok(found, "the log line")
+	-- They go: the lift runs out 3 s after the last read.
+	theirs[1]._loc, theirs[2]._loc = Vector(5000, 0, 0), Vector(5000, 100, 0)
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return false
+	end
+	Stub.time = 57
+	T.near(desire(), 0.96, 0.001)
+	Stub.time = 58.5
+	T.near(desire(), 0.2, 0.001, "over")
+	-- After the laning stage two enemy heroes are the retreat mode's own business, as before.
+	bot, R = scene(900)
+	T.eq((R.Read(bot)), nil, "15:00")
+end)

@@ -199,6 +199,7 @@ DuelRules.LANE_LEAVES = {
 	["lane-loses"] = true,
 	["lane-creeps"] = true,
 	["lane-missing"] = true,
+	["lane-gang"] = true,
 }
 -- The lane leaves printed as `duel-lane-leave`: creeps= is our lane creeps near, ecreeps= the enemy lane creeps
 -- attacking us (game 188: #330 item 66 read creeps= as the enemy's).
@@ -247,6 +248,32 @@ function DuelRules.LaneLeave(s)
 		return "lane-no-wave"
 	end
 	return nil
+end
+
+-- Two or more enemy heroes on a laner. The duel read needs exactly one of them near, so nothing took a laner out of such
+-- a fight: in 59 of them (games 240-251) only our hero died in 15, only an enemy in 3. Maintainer, 2026-12-25: "agree for
+-- the lane fights, leave if the hero would die sooner". He leaves (why=lane-gang, lifted like the other lane leaves) when
+-- he dies before his target does. What counts as his time to die:
+--   under LANE_SECOND_HP  the shorter of the estimate (all of them that reach him) and the measured one: of 52 such
+--                         reads with a short estimate (games 200-251, burst-would) 18 died within 8 s
+--   above it              only the measured one (HP really lost), under LANE_DANGER_SECONDS (6 of 27 died): the estimate
+--                         counts every ready spell of two heroes, and lane trades stay (game 106 decision)
+-- s: { hp, toKill, toDie (the estimate, nil: none of them reaches him), toDieMeas (nil: unknown) }. Returns "leave" or
+-- nil, the why ("lane-gang", "kill": his kill comes first, "trade") and the time to die used (nil: none).
+DuelRules.LANE_GANG_EVERY = 0.25
+function DuelRules.LaneGang(s)
+	local low = (s.hp or 1) < DuelRules.LANE_SECOND_HP
+	local toDie = low and s.toDie or nil
+	if s.toDieMeas ~= nil and s.toDieMeas > 0 and (toDie == nil or s.toDieMeas < toDie) then
+		toDie = s.toDieMeas
+	end
+	if toDie == nil or not low and toDie >= DuelRules.LANE_DANGER_SECONDS then
+		return nil, "trade", toDie
+	end
+	if s.toKill ~= nil and s.toKill <= toDie then
+		return nil, "kill", toDie
+	end
+	return "leave", "lane-gang", toDie
 end
 
 -- The HP share lost over the last LANE_BURST_SECONDS: samples { t, hp } kept on the bot (one every 0.25 s at most,
@@ -993,6 +1020,109 @@ local function LogMeasPause(bot, now, target, why, modifier, hp, kept)
 end
 
 -- The game read for `bot`, once per think time: returns verdict, target (nil when none), why.
+-- Estimated damage per second over 3 s (attacks and ready spells), 0 when the read fails.
+local function EstimatedDps(from, to)
+	local ok, damage = pcall(function()
+		return from:GetEstimatedDamageToTarget(true, to, 3.0, DAMAGE_TYPE_ALL)
+	end)
+	return ok and type(damage) == "number" and damage / 3 or 0
+end
+
+-- The read of a laner with two or more enemy heroes near (DuelRules.LaneGang), at most every LANE_GANG_EVERY s: his
+-- target is the one he (with the allies who fight it) kills first, of those in his reach, else of all. A leave is held
+-- in bot._duelHeld like a duel's. Returns the target of a leave, or nil.
+-- [SHy-FIGHT] t= <hero> lane-gang act=leave|stay why=lane-gang|kill|trade target= hp= targetHp= toKill= toDie= toDieEst=
+-- toDieMeas= enemies= reach= allies= lane= prev= (on a change of act, else every 3 s): enemies= near, reach= those that
+-- reach him, toDie= the time used (-1: none).
+local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
+	local last = bot._laneGang
+	if last ~= nil and now - last.at < DuelRules.LANE_GANG_EVERY then
+		return last.target
+	end
+	local target, toKill, targetReached, allies = nil, nil, false, 1
+	local theirDps, reach = 0, 0
+	for _, enemy in ipairs(enemies) do
+		if enemy:CanBeSeen() and enemy:GetMaxHealth() > 1 then
+			local dist = GetUnitToUnitDistance(bot, enemy)
+			if DuelRules.TakeInReach(dist, enemy:GetAttackRange()) then
+				theirDps, reach = theirDps + EstimatedDps(enemy, bot), reach + 1
+			end
+			local dps, atk, count = EstimatedDps(bot, enemy), DuelRules.AttackDps(bot, enemy), 1
+			for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}) do
+				if
+					ally ~= nil
+					and ally ~= bot
+					and not ally:IsNull()
+					and ally:IsAlive()
+					and not ally:IsIllusion()
+					and GetUnitToUnitDistance(ally, enemy) <= DuelRules.ALLY_RADIUS
+					and DuelRules.AllyFights(ally:GetActiveMode(), SameHero(ally:GetAttackTarget(), enemy))
+				then
+					local allyAtk = DuelRules.AttackDps(ally, enemy)
+					dps, count = dps + EstimatedDps(ally, enemy), count + 1
+					atk = atk ~= nil and allyAtk ~= nil and atk + allyAtk or nil
+				end
+			end
+			local kill = DuelRules.ToKill(enemy:GetHealth(), dps * DuelRules.ESTIMATE_SECONDS, atk)
+			local reached = DuelRules.TakeInReach(dist, bot:GetAttackRange())
+			if target == nil or reached and not targetReached or reached == targetReached and kill < toKill then
+				target, toKill, targetReached, allies = enemy, kill, reached, count
+			end
+		end
+	end
+	if target == nil then
+		bot._laneGang = { at = now }
+		return nil
+	end
+	local estimate = reach > 0 and bot:GetHealth() / math.max(1, theirDps) or nil
+	local verdict, why, toDie = DuelRules.LaneGang({
+		hp = hp,
+		toKill = toKill,
+		toDie = estimate,
+		toDieMeas = toDieMeas,
+	})
+	local act = verdict == "leave" and "leave" or "stay"
+	if act ~= bot._laneGangAct or now >= (bot._laneGangLogAt or -999) then
+		bot._laneGangAct, bot._laneGangLogAt = act, now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s lane-gang act=%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f toDieEst=%.1f toDieMeas=%.1f enemies=%d reach=%d allies=%d lane=%s prev=%s",
+				now,
+				Short(bot),
+				act,
+				why,
+				Short(target),
+				hp,
+				target:GetHealth() / math.max(1, target:GetMaxHealth()),
+				toKill or -1,
+				toDie or -1,
+				estimate or -1,
+				toDieMeas or -1,
+				#enemies,
+				reach,
+				allies,
+				laneBy,
+				bot._duelHeld ~= nil and tostring(bot._duelHeld.verdict) or "-"
+			)
+		)
+	end
+	bot._laneGang = { at = now, target = verdict == "leave" and target or nil }
+	if verdict == "leave" then
+		bot._duelHeld = {
+			verdict = "leave",
+			at = now,
+			since = now,
+			hp = hp,
+			target = target,
+			why = why,
+			toKill = toKill,
+			toDie = toDie,
+		}
+	end
+	return bot._laneGang.target
+end
+
 function DuelRules.Read(bot)
 	local now = DotaTime()
 	local cache = bot._duelRead
@@ -1046,6 +1176,15 @@ function DuelRules.Read(bot)
 	local laneBy = DuelRules.InLane(now, okMode and botMode or nil)
 	-- The bot's measured time to die (games 114-115): its HP over the last ~2s, sampled by the retreat mode's GetDesire.
 	local toDieMeas = RetreatRules.SecondsToDie(bot._creepLowHpSamples, now, bot:GetHealth())
+	-- Two or more enemy heroes on a laner: he leaves when he dies before his target (DuelRules.LaneGang). A stay goes on
+	-- to the gap read below, which keeps a held leave.
+	if heroHit and laneBy ~= nil and #enemies >= 2 then
+		local gangTarget = LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
+		if gangTarget ~= nil then
+			cache.verdict, cache.target, cache.why = "leave", gangTarget, "lane-gang"
+			return cache.verdict, cache.target, cache.why
+		end
+	end
 	-- A gap frame (game 103 fix): the held verdict stays until it runs out or the target changes (DuelRules.GapKeep).
 	if not heroHit or #enemies ~= 1 then
 		local held = bot._duelHeld
@@ -1202,12 +1341,6 @@ function DuelRules.Read(bot)
 		cache.target = kept ~= nil and held.target or nil
 		cache.why = kept ~= nil and held.why or nil
 		return cache.verdict, cache.target, cache.why
-	end
-	local function EstimatedDps(from, to)
-		local ok, damage = pcall(function()
-			return from:GetEstimatedDamageToTarget(true, to, 3.0, DAMAGE_TYPE_ALL)
-		end)
-		return ok and type(damage) == "number" and damage / 3 or 0
 	end
 	local myDps = EstimatedDps(bot, target)
 	local enemyDps = EstimatedDps(target, bot)
