@@ -2552,7 +2552,7 @@ end
 -- and t=1387-1391 and Io at t=1823-1831; each logged `gather-act act=wait why=no-target attackers=1 toDie=99.0
 -- target=-`, stepped 700 back, held that spot and why=block-hold, walked in again, and ended in [SHy-STUCK] with
 -- enemies=0). Without one the gather act leaves the hit alone: the push's own step fights a unit that targets the bot
--- or walks on, and the kite steps off a camp. s:
+-- (step=hit-unit) or walks on. s:
 --   recentHit    a creep hit the bot in the last second and none is counted on it
 --   laneCreeps   enemy lane creeps within the 1200 Push.GatherAct reads, whoever they hit
 function PushRules.GatherRecentHit(s)
