@@ -161,6 +161,14 @@ since #110. Issue #109.
 
 - **Chat from inside the chat callback (seen once, game 078, #225).** `bot:ActionImmediate_Chat` called inside the function given to `InstallChatCallback` said nothing: `!debug` switched the mode at t=700 (`[SHy-CHAT] heard cmd=!debug`, then 25 decision lines), but its reply never reached the chat, and the game printed no `CLocalize::FindSafe` echo of it. A line said from the bot's own think does show up. Queue anything said in reply to chat and say it from a think (`AboutRules.Note` for `!about` in #217, `callbackChat` in `ability_item_usage_generic.lua`).
 - **Human pings arrive spaced out (games 077-078, #225).** The times of the human's pings as `GetMostRecentPing` sees them came a median 1.5s apart, even when the human clicked fast (game 077: 51 gaps under 6s, the shortest 1.0s; game 078: 90th percentile 3.8s). Pings may be rate-limited or dropped by the game; this is not confirmed. `GetMostRecentPing` keeps only the last ping, so a reader that polls slower than that misses some.
+- **`normal_ping` cannot tell an X-ping (danger ping) from a ping clicked on a unit (game 075, #225, #222).** A ping
+  clicked on a building or a hero arrives with `normal_ping = false`, the same as the X-ping: `[SHy-PING] 6279 -2150 0
+  normal=false` on the Dire bottom T1 (at ~6269,-2240), `6283 -4364 normal=false` on Winter Wyvern, and pings on our
+  fountain building. So a script can only treat a non-normal ping on empty ground, fog or next to an enemy wave as "danger, back off" (a
+  ping clicked on a creep reads as danger too since #549);
+  an X-ping on a building or hero reads like a ping on it (push, defend, focus, gank; `human_order_rules.lua`
+  `Rules.Classify`). The scripts read `location`, `time` and `normal_ping` from `GetMostRecentPing`; whether the table
+  has any field naming the pinged unit is not checked.
 
 ## Names that come from our own scripts
 
@@ -398,3 +406,10 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
   heroes' swings), with `GameTime() - GetLastAttackTime()` telling a backswing from a new wind-up.
   `GetAttackTarget`, `GetAnimActivity` and `GetAnimCycle` work on a human ally's handle (`[SHy-HUMAN] state`, game
   074); `GetLastAttackTime` on one is not checked yet.
+- `GetLastAttackTime()` marks the **release** of the bot's own attack (the projectile launch for a ranged hero), not
+  the start of the wind-up. Game 104 timed it for 7 ranged bots (Sniper, Keeper of the Light, Death Prophet, Lina,
+  Dark Willow, Huskar, Zeus; 20 and 60 attacks each): the value changed 1.02-1.12 wind-ups
+  (`GetAttackPoint() / GetAttackSpeed()`) after the first frame of attack activity 1503, and the new value itself was
+  1.01-1.08 wind-ups after that start. So `GameTime() - GetLastAttackTime()` is the time since the attack went out, and
+  the next wind-up may start `GetSecondsPerAttack()` less the wind-up after it (`KiteRules.Window`, #72). Melee heroes
+  were not timed.
