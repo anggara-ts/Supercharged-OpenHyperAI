@@ -293,7 +293,8 @@ end
 -- (human_order_rules.lua ORDER_SECONDS), the walk, the gather and the kill take longer (game 246: the ping at t=1561,
 -- Roshan dead at t=1590), and the close-out must not pull the team off him halfway. So the call goes on as "take" while
 -- one of our bots is in Roshan mode (roshCallGap s without one ends it) and he may be up, at most roshCallTake s after
--- the order (both choices, not game data). m = { orderAt, botAt } from the last read, or nil; call = the running order
+-- the order has ended, so about 85 s after a plain ping (both choices, not game data). m = { orderAt (the last read with
+-- the order running), botAt (the last one with a bot in Roshan mode) } from the last read, or nil; call = the running order
 -- ("ping", "order" or false); atRoshan = our bots in Roshan mode; maybeUp = he is not surely dead. Returns "ping",
 -- "order", "take" or false, and m for the next read.
 D.roshCallGap = 4
