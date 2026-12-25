@@ -1350,17 +1350,18 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 	ping(-4800, 6000, false)
 	T.eq(Printed("x-ping kind=push "), 1, "200 from the tower")
 	T.eq(Orders.state.order.kind, "push", "a push order")
-	-- Their Ancient: 272 from its centre is still a click on it.
+	-- Their Ancient: 272 from its centre is still a click on it. Away from the stub's enemy heroes (around 4800, 4850), or
+	-- the ping is about one of them.
 	world.enemyBuildings = {
 		T.stub.newUnit({
 			name = "npc_dota_badguys_fort",
 			team = TEAM_DIRE,
-			loc = Vector(5500, 5000, 0),
+			loc = Vector(5500, -5000, 0),
 			hero = false,
 		}),
 	}
 	T.stub.time = 825
-	ping(5228, 5000, false)
+	ping(5228, -5000, false)
 	T.eq(Printed("x-ping kind=push "), 2, "272 from their Ancient")
 	T.eq(Printed(" building=badguys_fort buildingDist=272 "), 1, "the Ancient's name and distance")
 	-- An enemy hero by an X-ping at the pit: still an order on him, and Roshan is not called off by it.
