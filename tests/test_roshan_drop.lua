@@ -1370,7 +1370,8 @@ T.test("roshan drop: no drop or fetch next to a live Roshan; after the kill the 
 	T.eq(world.printed("room skip cheese why=roshan%-alive by=near for=claim"), 1, "the claim skip line")
 	T.eq(world.printed("room skip magic_wand why=roshan%-alive by=near for=return"), 1, "the return skip line")
 	T.eq(Item.RoshanDropDesire(unit), 0, "team roam does not hold the bot in the pit")
-	T.eq(world.printed("tp%-hold"), 0, "and no TP hold")
+	T.eq(world.printed("tp%-hold why=room%-drop"), 1, "the drop's own TP hold, before Roshan showed up")
+	T.eq(world.printed("tp%-hold"), 1, "and no TP hold next to him")
 	T.eq(world.printed("room skip cheese why=roshan%-alive"), 1, "the skip line is not repeated within 10 s")
 	-- Roshan dies: the kill time moves, the sighting no longer counts
 	unit.GetNearbyNeutralCreeps = function()
