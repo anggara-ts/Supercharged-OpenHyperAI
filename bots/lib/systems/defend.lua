@@ -462,9 +462,10 @@ end
 -- in the list used to win a tie, so a group at our tier-4 towers, within 1800 of the top or bottom T3 as well, read
 -- as a siege of that T3: game 232 t=2164, Windranger and Techies grouped on mid read `group-up-skip why=assigned-other
 -- lane=top assigned=mid`, then `lane=bot` 11s later, and their mid defend fell from 0.70 to 0.30 under retreat.
--- Returns the count, the entry ({ building, lane }) and how many buildings shared that count.
+-- Returns the count, the entry ({ building, lane }) and how many buildings shared that count, then the count and the
+-- entry of the kept building (keptLoc: the spot of the siege we had; nil when none, or when that building fell).
 local BASE_SIEGE_RADIUS = 1800
-local function BaseSiegePick(buildings)
+local function BaseSiegePick(buildings, keptLoc)
 	local spots = {}
 	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
 		if IsHeroAlive(playerId) then
@@ -475,6 +476,7 @@ local function BaseSiegePick(buildings)
 		end
 	end
 	local best, bestSum, bestEntry, tied = 0, math.huge, nil, 0
+	local kept, keptEntry = nil, nil
 	for _, entry in ipairs(buildings) do
 		local loc = entry[1]:GetLocation()
 		local n, sum = 0, 0
@@ -483,6 +485,9 @@ local function BaseSiegePick(buildings)
 			if d <= BASE_SIEGE_RADIUS then
 				n, sum = n + 1, sum + d
 			end
+		end
+		if keptLoc ~= nil and getLocationToLocationDistance(keptLoc, loc) < 50 then
+			kept, keptEntry = n, entry
 		end
 		if n > 0 and n == best then
 			tied = tied + 1
@@ -494,7 +499,7 @@ local function BaseSiegePick(buildings)
 			best, bestSum, bestEntry = n, sum, entry
 		end
 	end
-	return best, bestEntry, tied
+	return best, bestEntry, tied, kept, keptEntry
 end
 -- [SHy-DEFEND] base-siege-pick lane=<top|mid|bot|base> n= tied=<buildings with that count> at= was=<last printed lane>
 -- changes=<building changes since the last line>: when the sieged building changes (a new siege included), at most
@@ -534,8 +539,34 @@ function Defend.GetBaseSiege()
 	local now = DotaTime()
 	if now - (states.baseSiegeCheckAt or -99) >= 0.5 then
 		states.baseSiegeCheckAt = now
-		local best, bestEntry, tied = BaseSiegePick(BaseSiegeBuildings(GetTeam()))
+		local held = states.baseSiege
+		local keptLoc = held ~= nil and now - held.at <= BASE_SIEGE_HOLD and held.loc or nil
+		local best, bestEntry, tied, kept, keptEntry = BaseSiegePick(BaseSiegeBuildings(GetTeam()), keptLoc)
 		if best >= BASE_SIEGE_HEROES and bestEntry ~= nil then
+			-- The building we had stays until another one has been the pick for a while (DefendLaneRules.SiegeKeep).
+			-- [SHy-DEFEND] base-siege-keep lane=<kept> over=<the pick> n=<heroes at the pick> kept=<heroes at the kept one>:
+			-- once each time another building becomes the pick. (The rules' own local is further down in this file.)
+			local laneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+			local since = states.baseSiegeOtherSince
+			local keep, otherSince = laneRules.SiegeKeep(now, kept, keptEntry == bestEntry, since)
+			states.baseSiegeOtherSince = otherSince
+			if keep and since == nil and otherSince ~= nil then
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s base-siege-keep lane=%s over=%s n=%d kept=%d",
+						now,
+						GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+						laneNames[keptEntry[2]] or "base",
+						laneNames[bestEntry[2]] or "base",
+						best,
+						kept
+					)
+				)
+			end
+			if keep then
+				bestEntry = keptEntry
+			end
 			BaseSiegePickLog(states, now, best, bestEntry, tied)
 			states.baseSiege = {
 				n = best,

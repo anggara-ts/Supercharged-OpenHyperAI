@@ -204,6 +204,30 @@ function DefendLaneRules.SiegeLane(buildingLane, assignedLane, threatLane)
 	return buildingLane or assignedLane or threatLane
 end
 
+-- The sieged building holds (#294, game 251 50:26-51:01): heroes between our mid barracks and a tier-4 tower 931 away
+-- made the pick jump between the two every 2 to 17s, and each jump broke the group-up at the tier 4
+-- (`group-up-skip why=assigned-other`). The kept building stays until another one has been the pick for
+-- SIEGE_KEEP_SECONDS in a row; one that fell, or that no seen hero is near any more, goes at once. 3s: replayed on the
+-- pick lines of games 237-251, lane changes within 10s of the last one drop from 52 to 13 (4s: 10, 5s: 9).
+--   kept        enemy heroes seen near the kept building now (nil: none kept, or it fell)
+--   same        the pick is the kept building
+--   otherSince  when another building became the pick (nil: it is not)
+-- Returns whether to keep it, and otherSince for the next check.
+DefendLaneRules.SIEGE_KEEP_SECONDS = 3
+function DefendLaneRules.SiegeKeep(now, kept, same, otherSince)
+	if (kept or 0) <= 0 then
+		return false, nil
+	end
+	if same then
+		return true, nil
+	end
+	otherSince = otherSince or now
+	if now - otherSince >= DefendLaneRules.SIEGE_KEEP_SECONDS then
+		return false, nil
+	end
+	return true, otherSince
+end
+
 -- The group-up walk (#294, game 099 35:46-35:53): Keeper of the Light farmed west of the top lane and walked to the
 -- base group-up point straight up the lane, behind the five heroes sieging our top T3 (dead 5s later). A path that
 -- passes this close to a siege hero is blocked. A map-scale choice (about one cast range plus a step), not game data.
