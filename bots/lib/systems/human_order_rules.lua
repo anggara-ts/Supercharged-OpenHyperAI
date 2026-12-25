@@ -157,7 +157,7 @@ end
 
 -- A danger ping at the Roshan pit also calls the team's take off (#222; maintainer, 2026-12-25: "i x-pinged near or at
 -- roshan pit to tell them away"). The back-off alone was not enough: in game 251 (t=3250) it moved the four bots that
--- were hitting Roshan for about 2 s, and at t=3257 all four were in Roshan mode again. So the whole team stays off
+-- were hitting Roshan for about 2 s, and at t=3257 three of them were in Roshan mode again. So the whole team stays off
 -- Roshan for this long, unless a human calls him again (a normal ping on the pit, a click on him, `!rosh`). 60 is a
 -- choice, not a measurement.
 Rules.ROSH_OFF_SECONDS = 60

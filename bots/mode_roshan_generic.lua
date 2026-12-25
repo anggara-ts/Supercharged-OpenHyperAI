@@ -519,9 +519,9 @@ function GetDesireHelper()
 	if Fu.GetEnemiesAroundAncient(bot, 2000) > 2 or Fu.GetHP(GetAncient(bot:GetTeam())) < 0.6 then
 		return Ret(BOT_MODE_DESIRE_NONE, "base-threat")
 	end
-	-- A human's danger ping at the pit called Roshan off (#222, game 251: the X-pinged bots backed off for about 2 s and
-	-- were all back on him 7 s later): the whole team stays off him for 60 s, unless a human calls him again, which ends
-	-- the call-off before the check below. Shows as [SHy-ROSH] ... why=human-off.
+	-- A human's danger ping at the pit called Roshan off (#222, game 251: the four X-pinged bots backed off for about
+	-- 2 s, and three of them were in this mode again 7 s after the ping): the whole team stays off him for 60 s, unless
+	-- a human calls him again, which ends the call-off before the check below. Shows as [SHy-ROSH] ... why=human-off.
 	if HumanOrders.RoshCalledOff() then
 		return Ret(BOT_MODE_DESIRE_NONE, "human-off")
 	end
