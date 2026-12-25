@@ -348,8 +348,8 @@ end
 -- or a neutral one that "he can take control of the unit's ability to move and attack", but a bot's orders did nothing.
 -- An enemy creep was told to walk home for 23 s and ended 306 farther from our fountain. In two stays he and the creep
 -- got 47 Consume orders, and he came out after 23 and 33 s, at full HP. So nobody steers it, and he stays in until it
--- dies. The orders stay here in case they work at another moment: `infest-out` with one or two tries= and a high
--- hostHp=, or with home= well below home0=, would show it.
+-- dies. An enemy creep is on his team by then, and the enemy heroes hit it. The orders stay here in case they work at
+-- another moment: `infest-out` with one or two tries= and a high hostHp=, or with home= well below home0=, would show it.
 function X.MinionThink(hMinionUnit)
 	local creepConsume = hMinionUnit:GetAbilityByName("life_stealer_consume")
 	if not X.IsHost(hMinionUnit, creepConsume) then
