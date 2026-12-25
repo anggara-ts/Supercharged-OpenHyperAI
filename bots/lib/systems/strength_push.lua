@@ -576,9 +576,9 @@ local function TickTeam(bot)
 	if now < 0 then
 		return state
 	end
-	local i = ReadInputs(state, team, bot, now)
 	-- Read on every tick, so a human's Roshan call is known when a window opens after the order.
 	HumanRoshCall(state, team)
+	local i = ReadInputs(state, team, bot, now)
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
