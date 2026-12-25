@@ -161,11 +161,12 @@ since #110. Issue #109.
   fountain building. Only the distance to the target tells them apart, so a script has to pick a radius. In our match
   logs up to game 251, 180 of the 250 non-normal pings within 1000 of a building landed within 250 of it, then only 4-9
   per 50 more up to 550. So `human_order_rules.lua` `Rules.Classify` reads a non-normal ping within
-  `DIRECT_CLICK_RADIUS` (250) of a building, or of Roshan while he is visible, as a click on it (push, defend, rosh;
-  `ANCIENT_CLICK_RADIUS`, 350, for an Ancient: clicks on it landed up to 272 from its centre),
-  one within 500 of an enemy hero as an order on him (focus, gank), and any other one as "danger, back off": beside the
-  Roshan pit, a building, a camp or an enemy wave too (a ping clicked on a creep reads as danger as well). For Roshan
-  the 250 is not measured yet; the `[SHy-PING] ... x-ping` line logs the distances. The scripts read `location`,
+  `DIRECT_CLICK_RADIUS` (250) of a building, or of Roshan or the Tormentor while visible, as a click on it (push,
+  defend, rosh, "go" for the Tormentor; `ANCIENT_CLICK_RADIUS`, 350, for an Ancient: clicks on it landed up to 272
+  from its centre), one within 500 of an enemy hero as an order on him (focus, gank), and any other one as "danger, back
+  off": beside the Roshan pit, the Tormentor, a building, a camp or an enemy wave too (a ping clicked on a creep reads as
+  danger as well). For Roshan and the Tormentor the 250 is not measured yet; the `[SHy-PING] ... x-ping` line logs the
+  distances. The scripts read `location`,
   `time` and `normal_ping` from `GetMostRecentPing`; whether the table has any field naming the pinged unit is not
   checked.
 

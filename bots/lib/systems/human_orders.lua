@@ -19,7 +19,7 @@
 --     off for a few seconds, on top of the running order (it does not replace it).
 --   * A danger ping at the Roshan pit also calls the take off (maintainer, 2026-12-25): a running Roshan order ends
 --     and the whole team stays off him for Rules.ROSH_OFF_SECONDS, unless a human calls Roshan again
---     (Orders.RoshCalledOff).
+--     (Orders.RoshCalledOff). The Tormentor has the same rule (Rules.TORMENTOR_OFF_SECONDS, Orders.TormentorCalledOff).
 --   * The modes read the order through the hooks below: Push.GetPushDesire (push), Defend.GetDefendDesire
 --     (defend), mode_farm_generic.lua (camp), mode_roshan_generic.lua (rosh), the attack override (focus target)
 --     and mode_assemble_generic.lua (gank, chase, fog, group, danger, move; it also runs Tick).
@@ -37,8 +37,10 @@
 -- target= age= dist= at= spot=seen|last-seen|order (where his last spot came from) id=<the order>, once per ping.
 -- Every non-normal ping that was read, with the distances it was read by: <human> x-ping kind= roshDist=<to Roshan, -:
 -- not seen> roshSeen=yes|no pitDist= building=<the nearest one in range|-> buildingDist= campDist= heroDist=<the enemy
--- hero in range|->. A danger ping at the pit: <hero> rosh-off secs= by=<human> id=<the danger ping> renewed=yes|no, a
--- Roshan order it ends: done why=danger-ping, and <hero> rosh-off-end why=timeout|called by=<human> held=<s>.
+-- hero in range|-> tormDist=<to the Tormentor's spot> tormSeen=yes|no (that spot is in sight). A danger ping at the
+-- pit: <hero> rosh-off secs= by=<human> id=<the danger ping> renewed=yes|no, a Roshan order it ends: done
+-- why=danger-ping, and <hero> rosh-off-end why=timeout|called by=<human> held=<s>. By the Tormentor the same:
+-- tormentor-off, tormentor-off-end.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -94,8 +96,9 @@ local state = {
 	-- The last hero order's target death (done why=target-dead): { x =, y =, at = GameTime(), name =, src =,
 	-- orderId = }; a ping on that spot right after it is dropped (Rules.OnTargetDeathSpot).
 	targetDeath = nil,
-	-- A danger ping at the pit called Roshan off: { by = <human>, at =, untilAt = } in DotaTime() (Orders.RoshCalledOff).
-	roshOff = nil,
+	-- What a danger ping called off (CALL_OFFS), by objective, "rosh" and "tormentor": { by = <human>, at =, untilAt = }
+	-- in DotaTime() (Orders.RoshCalledOff, Orders.TormentorCalledOff).
+	callOffs = {},
 	-- Our fountain building's location once found (OwnFountainBuilding), and when it was last looked for.
 	fountainBuilding = nil,
 	fountainLookAt = nil,
@@ -430,6 +433,17 @@ local function SeenRoshan()
 	return nil
 end
 
+-- How far `loc` is from the Tormentor and from our waiting spot for it, and whether we see its spot.
+local function TormentorFacts(loc)
+	local spot = Fu.GetTormentorLocation(GetTeam())
+	return Dist(spot, loc), Dist(Fu.GetTormentorWaitingLocation(GetTeam()), loc), IsLocationVisible(spot)
+end
+
+-- mode_assemble_with_humans_generic.lua: is this ping a human's "go" for the Tormentor (Rules.CallsTormentor)?
+function Orders.CallsTormentor(ping)
+	return Rules.CallsTormentor(ping.normal_ping, TormentorFacts(ping.location))
+end
+
 -- Facts about a ping spot for Rules.Classify, and what was found there. Runs once per new ping (StartPingOrder).
 function Orders.ReadSpot(loc, normal)
 	local facts = { normal = normal, visible = IsLocationVisible(loc) }
@@ -449,6 +463,7 @@ function Orders.ReadSpot(loc, normal)
 	-- Roshan himself matters for a non-normal ping only: a click on him, or the X-ping beside him.
 	local roshan = not normal and SeenRoshan() or nil
 	facts.roshanDist = roshan ~= nil and GetUnitToLocationDistance(roshan, loc) or nil
+	facts.tormentorDist, facts.tormentorWaitDist, facts.tormentorVisible = TormentorFacts(loc)
 	local enemyBuilding, enemyDist, enemyLane, enemyTier =
 		NearestBuilding(UNIT_LIST_ENEMY_BUILDINGS, loc, Rules.ENEMY_BUILDING_RADIUS)
 	local ourBuilding, ourDist, ourLane, ourTier =
@@ -818,41 +833,80 @@ local function EndOrder(why)
 end
 Orders.EndOrder = EndOrder
 
+-- What a human's danger ping calls off for the whole team: for how long, its name in the log, and whether the running
+-- order is part of it (that order ends). For the Tormentor: the walk or the look into fog a normal ping there starts.
+local CALL_OFFS = {
+	rosh = {
+		seconds = Rules.ROSH_OFF_SECONDS,
+		name = "rosh-off",
+		covers = function(order)
+			return order.kind == "rosh"
+		end,
+	},
+	tormentor = {
+		seconds = Rules.TORMENTOR_OFF_SECONDS,
+		name = "tormentor-off",
+		covers = function(order)
+			return (order.kind == "move" or order.kind == "fog")
+				and Rules.CallsTormentor(true, TormentorFacts(order.loc))
+		end,
+	},
+}
+
+local function CalledOff(what)
+	local off = state.callOffs[what]
+	return off ~= nil and DotaTime() < off.untilAt
+end
+
 -- mode_roshan_generic.lua: a human's danger ping at the pit called Roshan off (Rules.CallsRoshanOff), so nobody on the
 -- team takes him for now (why=human-off). A new Roshan call by a human (Orders.Start) or the time ends it (KeepOrder);
 -- `!stop` does not.
 function Orders.RoshCalledOff()
-	return state.roshOff ~= nil and DotaTime() < state.roshOff.untilAt
+	return CalledOff("rosh")
 end
 
--- why: "timeout", or "called" (a human calls Roshan again; `human`).
-local function EndRoshOff(why, tickBot, human)
-	local off = state.roshOff
+-- mode_assemble_with_humans_generic.lua: the same for the Tormentor (Rules.CallsTormentorOff). A human's new "go" ping
+-- there ends it (StartPingOrder).
+function Orders.TormentorCalledOff()
+	return CalledOff("tormentor")
+end
+
+-- why: "timeout", or "called" (a human calls it again; `human`).
+local function EndCallOff(what, why, tickBot, human)
+	local off = state.callOffs[what]
 	if off == nil then
 		return
 	end
-	state.roshOff = nil
-	Log("%s rosh-off-end why=%s by=%s held=%.0f", Short(tickBot), why, Short(human or off.by), DotaTime() - off.at)
+	state.callOffs[what] = nil
+	Log(
+		"%s %s-end why=%s by=%s held=%.0f",
+		Short(tickBot),
+		CALL_OFFS[what].name,
+		why,
+		Short(human or off.by),
+		DotaTime() - off.at
+	)
 end
 
--- The danger ping `order` was made at the pit: a running Roshan order ends and the call-off starts, or starts again.
-local function CallRoshanOff(order, tickBot)
-	local now = DotaTime()
-	local renewed = Orders.RoshCalledOff()
-	state.roshOff = {
+-- The danger ping `order` was made by it: a running order for it ends and the call-off starts, or starts again.
+local function CallOff(what, order, tickBot)
+	local rule, now = CALL_OFFS[what], DotaTime()
+	local renewed = CalledOff(what)
+	state.callOffs[what] = {
 		by = order.from,
-		at = renewed and state.roshOff.at or now,
-		untilAt = now + Rules.ROSH_OFF_SECONDS,
+		at = renewed and state.callOffs[what].at or now,
+		untilAt = now + rule.seconds,
 	}
 	Log(
-		"%s rosh-off secs=%.0f by=%s id=%d renewed=%s",
+		"%s %s secs=%.0f by=%s id=%d renewed=%s",
 		Short(tickBot),
-		Rules.ROSH_OFF_SECONDS,
+		rule.name,
+		rule.seconds,
 		Short(order.from),
 		order.id,
 		renewed and "yes" or "no"
 	)
-	if state.order ~= nil and state.order.kind == "rosh" then
+	if state.order ~= nil and rule.covers(state.order) then
 		EndOrder("danger-ping")
 	end
 end
@@ -932,7 +986,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	-- A human calls Roshan again (a normal ping on the pit, a click on him, `!rosh`): that ends a call-off, also when the
 	-- checks below refuse this call.
 	if kind == "rosh" then
-		EndRoshOff("called", tickBot, human)
+		EndCallOff("rosh", "called", tickBot, human)
 	end
 	local lane = found.lane
 	local building, buildingTier = found.building, found.tier
@@ -1323,7 +1377,7 @@ local function LogXPing(human, kind, facts, found)
 		buildingName = string.gsub(building:GetUnitName(), "npc_dota_", "")
 	end
 	Log(
-		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s campDist=%s heroDist=%s",
+		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s campDist=%s heroDist=%s tormDist=%s tormSeen=%s",
 		Short(human),
 		kind,
 		Num(facts.roshanDist),
@@ -1332,7 +1386,9 @@ local function LogXPing(human, kind, facts, found)
 		buildingName,
 		Num(buildingDist),
 		Num(facts.campDist),
-		Num(facts.heroDist)
+		Num(facts.heroDist),
+		Num(facts.tormentorDist),
+		facts.tormentorVisible and "yes" or "no"
 	)
 end
 
@@ -1342,6 +1398,15 @@ local function StartPingOrder(human, ping, tickBot)
 	local kind = Rules.Classify(facts)
 	if not ping.normal_ping then
 		LogXPing(human, kind, facts, found)
+	end
+	-- A human's "go" for the Tormentor ends its call-off. A ping clicked on it gives no order: the Tormentor mode reads
+	-- that ping itself (Orders.CallsTormentor), and an order would walk the bots that are hitting it to the ping.
+	if Rules.CallsTormentor(ping.normal_ping, facts.tormentorDist, facts.tormentorWaitDist, facts.tormentorVisible) then
+		EndCallOff("tormentor", "called", tickBot, human)
+	end
+	if kind == "tormentor" then
+		state.prevPing = nil
+		return
 	end
 	local targetKey = nil
 	if found.target ~= nil then
@@ -1405,7 +1470,10 @@ local function StartPingOrder(human, ping, tickBot)
 	local via = current.count >= 2 and "insist" or "ping"
 	local order, verdict = Orders.Start(kind, via, human, loc, found, tickBot, tier, current.count, acked)
 	if Rules.CallsRoshanOff(kind, facts.pitDist, facts.roshanDist) then
-		CallRoshanOff(order, tickBot)
+		CallOff("rosh", order, tickBot)
+	end
+	if Rules.CallsTormentorOff(kind, facts.tormentorDist, facts.tormentorWaitDist) then
+		CallOff("tormentor", order, tickBot)
 	end
 	-- The chain's acked bots: the running order's own table when this ping made one (NoteObey adds the bots that say
 	-- their line later; a danger ping's one reply, DecideDangerReply, too), else the ones from before.
@@ -1421,12 +1489,14 @@ local function StartPingOrder(human, ping, tickBot)
 end
 
 -- Keeps the current order up to date: ends it when it is done, lets queued bots go after their fight. Also ends the
--- danger back-off and the Roshan call-off when their time is up (they run without an order too).
+-- danger back-off and the call-offs when their time is up (they run without an order too).
 local function KeepOrder(tickBot)
 	local now = DotaTime()
 	WatchDanger(now)
-	if state.roshOff ~= nil and now >= state.roshOff.untilAt then
-		EndRoshOff("timeout", tickBot)
+	for what, off in pairs(state.callOffs) do
+		if now >= off.untilAt then
+			EndCallOff(what, "timeout", tickBot)
+		end
 	end
 	-- The danger ping's one reply, once the bots that back off have moved (or at the timeout).
 	if state.danger ~= nil then

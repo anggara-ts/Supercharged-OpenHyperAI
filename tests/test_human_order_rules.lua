@@ -308,6 +308,39 @@ T.test("human orders: a danger ping whose radius reaches the pit or Roshan calls
 	end
 end)
 
+-- Maintainer, 2026-12-25, asked whether the Tormentor should work like Roshan: "same x-ping rule".
+T.test("human orders: the Tormentor has Roshan's X-ping rule", function()
+	local R = rules()
+	T.eq(R.TORMENTOR_OFF_SECONDS, 60, "how long the team stays off it")
+	T.eq(R.CallsTormentor(true, 700, 1400, false), true, "a normal ping by it, seen or not")
+	T.eq(R.CallsTormentor(true, 1356, 100, true), true, "a normal ping by our waiting spot")
+	T.eq(R.CallsTormentor(true, 900, 900, true), false, "a normal ping farther out")
+	T.eq(R.CallsTormentor(false, 110, 1400, true), true, "clicked on it")
+	T.eq(R.CallsTormentor(false, 110, 1400, false), false, "its spot is out of our sight: nothing to click on")
+	T.eq(R.CallsTormentor(false, 300, 1400, true), false, "an X-ping beside it")
+	T.eq(R.CallsTormentor(false, 1356, 0, true), false, "an X-ping on our waiting spot")
+	T.eq(R.CallsTormentorOff("danger", 300, 1400), true, "beside it")
+	T.eq(R.CallsTormentorOff("danger", 1356, 0), true, "on our waiting spot")
+	T.eq(R.CallsTormentorOff("danger", 1300, 1300), false, "out of the danger radius")
+	for _, kind in ipairs({ "tormentor", "move", "fog", "gank" }) do
+		T.eq(R.CallsTormentorOff(kind, 0, 0), false, "a ping read as " .. kind .. " calls nothing off")
+	end
+	local function read(normal, dist, enemyHero)
+		return R.Classify({
+			normal = normal,
+			visible = true,
+			enemyHero = enemyHero,
+			tormentorDist = dist,
+			tormentorWaitDist = 1400,
+			tormentorVisible = true,
+		})
+	end
+	T.eq(read(false, 100), "tormentor", "a click on it")
+	T.eq(read(false, 300), "danger", "beside it")
+	T.eq(read(false, 100, true), "gank", "an enemy hero by the ping comes first")
+	T.eq(read(true, 100), "move", "a normal ping gives the same order as before")
+end)
+
 -- Game 075: pings clicked on a target come through as non-normal pings, and every one was read as danger and
 -- refused (`order kind=danger ... verdict=refuse why=nobody-free`).
 T.test("human orders: game 075 pings on a tower and on a hero are read by their target", function()
@@ -1322,6 +1355,98 @@ T.test("human orders: an X-ping out of the pit's reach leaves the Roshan order a
 	T.eq(Orders.state.order, nil, "the order is over")
 end)
 
+-- The Tormentor's spot in the first half of every ten minutes, and Radiant's waiting spot for it (map_info.lua).
+local TORMENTOR = { x = 7714, y = -6016 }
+local TORMENTOR_WAIT = { x = 7090, y = -7220 }
+
+T.test("human orders: an X-ping beside the Tormentor keeps the team off it for 60 s", function()
+	local Orders, ping, _, _, bots = AtThePit(1300)
+	for slot = 1, 4 do
+		bots[slot]._loc = Vector(7000 + slot * 50, -6000, 0)
+	end
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	T.eq(Orders.state.order.kind, "move", "a normal ping there: somebody walks over")
+	T.eq(Orders.TormentorCalledOff(), false, "nothing is called off")
+	T.stub.time = 1306
+	ping(TORMENTOR.x, TORMENTOR.y + 500, false)
+	T.eq(Printed("lion x-ping kind=danger "), 1, "an X-ping 500 beside it")
+	T.eq(Printed(" tormDist=500 tormSeen=yes"), 1, "its distance is logged")
+	T.eq(Orders.TormentorCalledOff(), true, "the Tormentor is called off")
+	T.eq(Printed("juggernaut tormentor-off secs=60 by=lion id="), 1, "logged")
+	T.eq(Orders.state.order, nil, "the walk there is over")
+	T.eq(Orders.RoshCalledOff(), false, "Roshan is not")
+	T.stub.time = 1365
+	Orders.Tick(bots[1])
+	T.eq(Orders.TormentorCalledOff(), true, "59 s later: still off")
+	T.stub.time = 1366
+	Orders.Tick(bots[1])
+	T.eq(Orders.TormentorCalledOff(), false, "60 s later: over")
+	T.eq(Printed("juggernaut tormentor-off-end why=timeout by=lion held=60"), 1, "the end is logged")
+	-- Our waiting spot is 1356 from it: an X-ping there means the same.
+	T.stub.time = 1370
+	ping(TORMENTOR_WAIT.x, TORMENTOR_WAIT.y, false)
+	T.eq(Orders.TormentorCalledOff(), true, "on our waiting spot")
+	-- A new "go" ends it: a ping clicked on it (no order of its own), or a normal ping.
+	T.stub.time = 1380
+	ping(TORMENTOR.x + 100, TORMENTOR.y, false)
+	T.eq(Printed("lion x-ping kind=tormentor "), 1, "clicked on it")
+	T.eq(Orders.TormentorCalledOff(), false, "the call-off is over")
+	T.eq(Printed("tormentor-off-end why=called by=lion held=10"), 1, "logged")
+	T.eq(Orders.state.order, nil, "a click gives no order: the Tormentor mode reads it")
+	T.stub.time = 1390
+	ping(TORMENTOR.x, TORMENTOR.y + 500, false)
+	T.stub.time = 1400
+	ping(TORMENTOR.x + 300, TORMENTOR.y, true)
+	T.eq(Orders.TormentorCalledOff(), false, "a normal ping ends it too")
+	-- Its spot out of our sight: nobody can click on it, so the same click means "stay away".
+	_G.IsLocationVisible = function()
+		return false
+	end
+	T.stub.time = 1410
+	ping(TORMENTOR.x + 100, TORMENTOR.y, false)
+	T.eq(Printed(" tormDist=100 tormSeen=no"), 1, "unseen")
+	T.eq(Orders.TormentorCalledOff(), true, "called off")
+end)
+
+-- The Tormentor mode itself (mode_assemble_with_humans_generic.lua): a "go" ping starts the take, the X-ping ends it,
+-- and after the 60 s the team waits for a new "go".
+T.test("human orders: the Tormentor mode obeys the X-ping and forgets the go before it", function()
+	local Orders, ping, _, _, bots = AtThePit(1300)
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		member._level = 20
+		member.tormentor_state = true
+		member.tormentor_kill_time = 100
+	end
+	for _, id in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		T.stub.towers[TEAM_RADIANT][id] =
+			T.stub.newUnit({ name = "npc_dota_goodguys_tower3_mid", team = TEAM_RADIANT, hero = false })
+	end
+	local ok, err = T.stub.load("mode_assemble_with_humans_generic")
+	T.ok(ok, tostring(err))
+	local function reason()
+		local _, why = GetDesireHelper()
+		return why
+	end
+	T.eq(reason(), "state_false_or_conditions_unmet", "with a human on the team it waits for a ping")
+	T.stub.time = 1302
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	T.eq(reason(), "do_tormentor", "a normal ping: go")
+	T.stub.time = 1304
+	ping(TORMENTOR.x, TORMENTOR.y + 500, false)
+	T.eq(Orders.TormentorCalledOff(), true, "an X-ping beside it")
+	T.eq(reason(), "human-off", "the take ends")
+	T.eq(bots[1].tormentor_state, false, "the call is off")
+	T.stub.time = 1363
+	T.eq(reason(), "human-off", "59 s later: still off")
+	T.stub.time = 1365
+	Orders.Tick(bots[1])
+	T.eq(reason(), "state_false_or_conditions_unmet", "over: it waits for a new ping, the old go does not count")
+	T.stub.time = 1367
+	ping(TORMENTOR.x + 100, TORMENTOR.y, false)
+	T.eq(reason(), "do_tormentor", "clicked on it: go")
+end)
+
 T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an enemy hero", function()
 	local Orders, ping, world = AtThePit(800)
 	-- Roshan in the creep list, but out of our sight: he can't be clicked.
@@ -1365,7 +1490,7 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 	T.eq(Printed("x-ping kind=push "), 2, "272 from their Ancient")
 	T.eq(Printed(" building=badguys_fort buildingDist=272 "), 1, "the Ancient's name and distance")
 	-- An enemy hero by an X-ping at the pit: still an order on him, and Roshan is not called off by it.
-	Orders.state.roshOff = nil
+	Orders.state.callOffs.rosh = nil
 	GetUnitList(UNIT_LIST_ENEMY_HEROES)[1]._loc = Vector(-2482, 2862, 0)
 	T.stub.time = 830
 	ping(-2482, 2662, false)

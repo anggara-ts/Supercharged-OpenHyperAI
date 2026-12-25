@@ -171,6 +171,30 @@ function Rules.CallsRoshanOff(kind, pitDist, roshanDist)
 	return math.min(pitDist or math.huge, roshanDist or math.huge) <= Rules.DANGER_RADIUS
 end
 
+-- The Tormentor follows the same rule (maintainer, 2026-12-25: "same x-ping rule"). Its gather
+-- (mode_assemble_with_humans_generic.lua) read every ping within TORMENTOR_RADIUS of it or of our waiting spot as "go",
+-- an X-ping too. A normal ping there still is one, and so is a ping clicked on it: within DIRECT_CLICK_RADIUS of its
+-- spot while we see that spot (it never moves, npc_units.txt npc_dota_miniboss "MovementSpeed" 0; its "RingRadius" is
+-- 110 and a tower's 120, so the radius measured on the towers fits). An X-ping beside it keeps the team off it for
+-- TORMENTOR_OFF_SECONDS. 60 is Roshan's, a choice.
+Rules.TORMENTOR_RADIUS = 800
+Rules.TORMENTOR_OFF_SECONDS = 60
+
+-- Is this ping a human's "go" for the Tormentor? `spotDist` / `waitDist`: from the ping to it / to our waiting spot;
+-- `visible`: we see its spot.
+function Rules.CallsTormentor(normal, spotDist, waitDist, visible)
+	if normal then
+		return math.min(spotDist or math.huge, waitDist or math.huge) <= Rules.TORMENTOR_RADIUS
+	end
+	return visible == true and (spotDist or math.huge) <= Rules.DIRECT_CLICK_RADIUS
+end
+
+-- Does a ping of this `kind` (Rules.Classify) call its gather and take off? When the danger radius around the ping
+-- reaches it or our waiting spot (up to 1356 from it).
+function Rules.CallsTormentorOff(kind, spotDist, waitDist)
+	return kind == "danger" and math.min(spotDist or math.huge, waitDist or math.huge) <= Rules.DANGER_RADIUS
+end
+
 -- Lane orders (push / defend) during the laning stage (maintainer, game 075: "before ~10:00 don't pull a support
 -- across the map for a lane push"): the ordered lane's own bots and bots within LANE_NEAR of the target come first;
 -- a support off that lane farther than FAR_SUPPORT is not asked for a push. Estimates from the map, not game data
@@ -358,14 +382,17 @@ function Rules.NearestCamp(camps, x, y)
 	return bestIndex, bestDist
 end
 
--- What a non-normal ping was clicked on: "rosh", "push" (an enemy building) or "defend" (ours); nil when neither
--- Roshan nor a building is within DIRECT_CLICK_RADIUS (ANCIENT_CLICK_RADIUS for an Ancient): the X-ping on the ground.
+-- What a non-normal ping was clicked on: "rosh", "tormentor", "push" (an enemy building) or "defend" (ours); nil when
+-- none of them is within DIRECT_CLICK_RADIUS (ANCIENT_CLICK_RADIUS for an Ancient): the X-ping on the ground.
 -- Roshan counts only while we see him
 -- (an unseen Roshan can't be clicked). A camp is no unit, and an enemy wave does not count either (maintainer decision,
 -- 2026-12-23: "yes X-ping should win over creep fight"): a click on a creep reads as danger.
 local function ClickedOn(f)
 	if (f.roshanDist or math.huge) <= Rules.DIRECT_CLICK_RADIUS then
 		return "rosh"
+	end
+	if Rules.CallsTormentor(false, f.tormentorDist, f.tormentorWaitDist, f.tormentorVisible) then
+		return "tormentor"
 	end
 	local dist, kind, isAncient = f.enemyBuildingDist or math.huge, "push", f.enemyIsAncient
 	if (f.ourBuildingDist or math.huge) < dist then
@@ -385,13 +412,16 @@ end
 --   enemyHero       a visible enemy hero within HERO_RADIUS; enemyHeroInFight: an ally hero is fighting near it
 --   roshan          the spot is at the Roshan pit (read for a normal ping)
 --   roshanDist      distance to Roshan himself (nil: we don't see him; read for a non-normal ping)
+--   tormentorDist / tormentorWaitDist  distance to the Tormentor's spot / our waiting spot for it; tormentorVisible: we
+--                   see its spot (read for a non-normal ping)
 --   enemyBuildingDist / ourBuildingDist  distance to the nearest enemy / our lane building in range (nil: none)
 --   enemyIsAncient / ourIsAncient  that building is the Ancient (read for a non-normal ping)
 --   waveSide        "theirs" (an enemy wave nearer their Ancient) / "ours" (nearer ours) / nil (no enemy wave)
 --   campDist        distance to the nearest camp in range (nil: none)
 --   visible         the spot is in our vision
 --   recentEnemySeen an enemy hero was seen within CHASE_SEEN_SECONDS within CHASE_RADIUS of a fogged spot
--- Returns one of: focus, gank, rosh, push, defend, farm, chase, fog, move, danger.
+-- Returns one of: focus, gank, rosh, push, defend, farm, chase, fog, move, danger, or tormentor (a click on it: no
+-- order, the Tormentor mode reads the ping itself).
 function Rules.Classify(f)
 	if f.enemyHero then
 		return f.enemyHeroInFight and "focus" or "gank"

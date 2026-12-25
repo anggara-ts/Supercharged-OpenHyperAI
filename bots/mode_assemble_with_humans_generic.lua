@@ -219,13 +219,14 @@ function GetDesireHelper()
 	-- scout below, which would otherwise walk the caller back at once.
 	-- The whole attempt ends here for every bot, not only the caller (each bot's clock is its own script's): game 110,
 	-- four bots timed out 136-216s after Dark Willow's team give-up on the clock of the declined call.
-	if DotaTime() < math.max(tormentorCooldownUntil, bot.tormentor_retry_at or 0) then
+	local calledOff = X.CalledOff()
+	if calledOff or DotaTime() < math.max(tormentorCooldownUntil, bot.tormentor_retry_at or 0) then
 		bot.tormentor_state = false
 		bot.tormentor_team_healthy = false
 		tormentorStartTime = 0
 		canDoTormentor = false
 		X.RestartAcks()
-		return BOT_MODE_DESIRE_NONE, "tormentor_cooldown"
+		return BOT_MODE_DESIRE_NONE, calledOff and "human-off" or "tormentor_cooldown"
 	end
 	if
 		#alliesNearTormentor <= 1
@@ -827,16 +828,24 @@ function X.IsGoodRighClickDamage()
 	return totalDamage >= 500.0
 end
 local humanPinged = false
+X.HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+-- A human's X-ping beside the Tormentor (or our waiting spot) called it off for the whole team (#222; maintainer,
+-- 2026-12-25: "same x-ping rule" as Roshan's): no gather, no take, no scout. A "go" ping from before it is forgotten, so
+-- the team waits for a new one when it is over. Shows as [SHy-PING] tormentor-off and [SHy-TORMENTOR] not-ready
+-- why=human-off.
+function X.CalledOff()
+	if not X.HumanOrders.TormentorCalledOff() then
+		return false
+	end
+	humanPinged = false
+	return true
+end
 function X.DidHumanPingedOrAtLocation()
 	local humanPlayer, ping = Fu.GetHumanPing()
 	if bot.tormentor_state == true and humanPlayer and ping and not humanPinged then
-		if
-			Fu.GetDistance(ping.location, tormentorWaitingLocation) <= 800
-			or Fu.GetDistance(ping.location, tormentorLocation) <= 800
-		then
-			if GameTime() < ping.time + 15 then
-				humanPinged = true
-			end
+		-- A normal ping there or one clicked on it; an X-ping beside it is no "go".
+		if GameTime() < ping.time + 15 and X.HumanOrders.CallsTormentor(ping) then
+			humanPinged = true
 		end
 	end
 	if bot.tormentor_state == false then
