@@ -777,3 +777,85 @@ T.test("tormentor rules: a late call waits while our T2s are down and all five e
 	T.ok(R.DefendFirstLogDue(stamps, 3, 2566 + R.DEFEND_FIRST_LOG_GAP), "a minute later")
 	T.ok(R.DefendFirstLogDue(stamps, 3, 100), "a clock jump back prints")
 end)
+
+-- Game 252, 37:54: Dire had the levels, the damage and all five alive, only the human's ping was missing. No bot said so,
+-- and the call ran out after 151 s. Maintainer, 2026-12-25: "don't bots chat team when they are going to tormentor? you
+-- may add bot ping too".
+T.test("tormentor rules: when a bot asks the human, and what counts as a yes (game 252)", function()
+	local R = loadClock()
+	T.eq(R.InviteWhy(nil, 2274, 1, true, 5, 0), nil, "37:54: ask")
+	T.eq(R.InviteWhy({ at = 2274 }, 2400, 1, true, 5, 0), "asked", "126 s later: not again")
+	T.eq(R.InviteWhy({ at = 2274 }, 2274 + R.INVITE_SECONDS, 1, true, 5, 0), nil, "three minutes later")
+	T.eq(R.InviteWhy({ at = 2274 }, 100, 1, true, 5, 0), nil, "a clock jump back")
+	T.eq(R.InviteWhy(nil, 2274, 0, true, 4, 0), "human-dead")
+	T.eq(R.InviteWhy(nil, 2274, 1, false, 5, 0), "health", "a hurt team would go home first")
+	T.eq(R.InviteWhy(nil, 2274, 1, true, 2, 3), "busy_allies", "three bots defend: the call would wait anyway")
+	T.eq(R.CameAfterInvite({ at = 2274 }, 2300, 1), true, "there 26 s later")
+	T.eq(R.CameAfterInvite({ at = 2274 }, 2300, 0), false, "not there")
+	T.eq(R.CameAfterInvite({ at = 2274 }, 2340, 1), false, "66 s later: only passing by")
+	T.eq(R.CameAfterInvite(nil, 2300, 1), false, "nobody asked")
+end)
+
+T.test("tormentor mode: with only the human's word missing one bot asks once; coming there is a yes", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_juggernaut", time = 1300 })
+	local human = GetTeamMember(5)
+	T.ok(human ~= bot, "the human is another hero")
+	human.IsBot = function()
+		return false
+	end
+	human.GetMostRecentPing = function()
+		return { time = -100, location = Vector(0, 0, 0), normal_ping = true }
+	end
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		member._level = 20
+		member.tormentor_state = true
+		member.tormentor_kill_time = 100
+	end
+	for _, id in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		Stub.towers[TEAM_RADIANT][id] =
+			Stub.newUnit({ name = "npc_dota_goodguys_tower3_mid", team = TEAM_RADIANT, hero = false })
+	end
+	local said, pinged = {}, {}
+	bot.ActionImmediate_Chat = function(_, text, allChat)
+		said[#said + 1] = { text = text, allChat = allChat }
+	end
+	bot.ActionImmediate_Ping = function(_, x, y, normal)
+		pinged[#pinged + 1] = { x = x, y = y, normal = normal }
+	end
+	local ok, err = Stub.load("mode_assemble_with_humans_generic")
+	T.ok(ok, tostring(err))
+	local function reason()
+		local _, why = GetDesireHelper()
+		return why
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	local spot = Fu.GetTormentorLocation(GetTeam())
+	T.eq(reason(), "state_false_or_conditions_unmet", "it waits for the human")
+	T.eq(#said, 1, "one question")
+	T.eq(said[1].text, Localization.Get("say_tormentor_ask"))
+	T.eq(said[1].allChat, false, "in team chat")
+	T.eq(#pinged, 1, "and a ping")
+	T.eq(pinged[1].x, spot.x)
+	T.eq(pinged[1].y, spot.y)
+	T.eq(pinged[1].normal, true)
+	Stub.time = 1310
+	T.eq(reason(), "state_false_or_conditions_unmet", "no answer yet")
+	T.eq(#said, 1, "not asked again")
+	-- The human walks there.
+	human._loc = Vector(spot.x * 0.9, spot.y * 0.9, 0)
+	Stub.time = 1320
+	T.eq(reason(), "do_tormentor", "the team goes")
+	local go = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "human-go by=came after=20", 1, true) then
+			go = go + 1
+		end
+	end
+	T.eq(go, 1, "[SHy-TORMENTOR] human-go by=came")
+	-- Leaving the spot does not take the yes back.
+	human._loc = Vector(0, 0, 0)
+	Stub.time = 1330
+	T.eq(reason(), "do_tormentor", "still on")
+end)

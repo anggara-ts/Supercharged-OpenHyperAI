@@ -34,6 +34,7 @@ local strings = {
 		say_will_win_2 = "We estimate our chance of winning is above 90%. Fate is predictable. So are you.",
 		can_try_tormentor = "Let's try tormentor?",
 		say_tormentor_ready = "Tormentor threshold met..",
+		say_tormentor_ask = "Tormentor? Ping it and we go.",
 		say_come_def = "Please come defending",
 		got_first_blood = {
 			"First blood. The first lesson is free; the tuition comes later.",
@@ -319,6 +320,7 @@ local strings = {
 		say_will_win_2 = "我们估计胜率高于 90%",
 		can_try_tormentor = "我们尝试挑战 痛苦魔方 吗？",
 		say_tormentor_ready = "可以打痛苦魔方了。",
+		say_tormentor_ask = "打痛苦魔方吗？标记它，我们就去。",
 		say_come_def = "请来防守",
 		got_a_kill = {
 			"享受复活计时吧，你会一直看自己倒数的",
@@ -564,6 +566,7 @@ local strings = {
 		say_will_win_2 = "Мы оцениваем вероятность победы выше 90%.",
 		can_try_tormentor = "Попробуем сразиться с Торментором?",
 		say_tormentor_ready = "Готовы к Торментору.",
+		say_tormentor_ask = "Торментор? Отметьте его, и мы идём.",
 		say_come_def = "Пожалуйста, приходите защищать",
 		got_a_kill = {
 			"Наслаждайся таймерами возрождения, ты будешь считать их всю игру",
@@ -866,6 +869,7 @@ local strings = {
 		say_will_win_2 = "勝率が90％以上と推定されます。",
 		can_try_tormentor = "トーメンターを試してみませんか？",
 		say_tormentor_ready = "トーメンターに挑める。",
+		say_tormentor_ask = "トーメンターに行く？ピンしてくれれば行くよ。",
 		say_come_def = "防御に来てください",
 		got_a_kill = {
 			"リスポーンタイマーを楽しんでね、ゲーム中ずっと数えることになるよ",
@@ -1155,6 +1159,7 @@ local strings = {
 		say_will_win_2 = "Peluang menang kami di atas 90%. Nasib bisa ditebak. Kamu juga.",
 		can_try_tormentor = "Coba Tormentor?",
 		say_tormentor_ready = "Siap lawan Tormentor.",
+		say_tormentor_ask = "Tormentor? Ping, kita berangkat.",
 		say_come_def = "Tolong datang defend",
 		got_first_blood = {
 			"First blood. Pelajaran pertamanya gratis. Biayanya menyusul.",

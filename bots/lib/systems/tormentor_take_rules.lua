@@ -297,6 +297,44 @@ function TormentorRules.DefendFirstLogDue(stamps, team, now)
 	return true
 end
 
+-- The human's word (#495). A team with a human goes only once the human has pinged the Tormentor or our waiting spot, and
+-- nobody told them so: game 252, 37:54, Dire had everything else, said nothing, and gave the call up after 151 s.
+-- Maintainer, 2026-12-25: "don't bots chat team when they are going to tormentor? you may add bot ping too". So one bot
+-- asks in team chat and pings the Tormentor, at most once every INVITE_SECONDS per team; coming there within
+-- ANSWER_SECONDS of that counts as a yes too, like the ping. Both numbers are choices.
+TormentorRules.INVITE_SECONDS = 180
+TormentorRules.ANSWER_SECONDS = 60
+-- team -> { at = DotaTime() of the last invitation, came = the human came, answered = the go was logged }
+TormentorRules.invites = {}
+
+-- Was the human asked within INVITE_SECONDS?
+function TormentorRules.AskedLately(invite, now)
+	return invite ~= nil and now >= invite.at and now - invite.at < TormentorRules.INVITE_SECONDS
+end
+
+-- Why no bot asks now, or nil to ask: only when the team could set off at once after a yes. humansAlive: living humans of
+-- the team; teamHealthy: X.IsTeamHealthy, the call's own health bar; free / busy: as in StartWaitWhy.
+function TormentorRules.InviteWhy(invite, now, humansAlive, teamHealthy, freeAllies, busyAllies)
+	if TormentorRules.AskedLately(invite, now) then
+		return "asked"
+	end
+	if (humansAlive or 0) == 0 then
+		return "human-dead"
+	end
+	if not teamHealthy then
+		return "health"
+	end
+	return TormentorRules.StartWaitWhy(false, false, freeAllies, busyAllies)
+end
+
+-- Did the human come after that invitation? humansNear: humans of ours within 1600 of the Tormentor or our waiting spot.
+function TormentorRules.CameAfterInvite(invite, now, humansNear)
+	return invite ~= nil
+		and now >= invite.at
+		and now - invite.at <= TormentorRules.ANSWER_SECONDS
+		and (humansNear or 0) >= 1
+end
+
 -- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running
 -- call (callOn false). It used to return for every bot when at most one ally stood within 900 of the Tormentor: nobody
 -- stands there before a call, so after 40:00 no call could start (game 207: 106 `not-ready why=late_no_allies`), and a

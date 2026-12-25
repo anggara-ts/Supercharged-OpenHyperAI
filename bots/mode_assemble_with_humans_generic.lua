@@ -473,19 +473,22 @@ function GetDesireHelper()
 	if bot.tormentor_state == false then
 		tormentorStartTime = 0
 	end
-	if
-		bot.tormentor_state == true
+	local teamReady = bot.tormentor_state == true
 		and isGoodRightClickDamage
 		and coreLevelSum >= 13
 		and supportLevelSum >= 11
-		and (not hasHumanAlly or hasHumanAlly and X.DidHumanPingedOrAtLocation())
+	local humanGo = teamReady and (not hasHumanAlly or X.DidHumanPingedOrAtLocation())
+	local enoughAlive = teamReady
 		and (
 			bot.tormentor_kill_time == 0 and aliveAllyCount >= 5
 			or bot.tormentor_kill_time == 0 and aliveAllyCount >= 4 and coresNearTormentor >= 3 and supportsNearTormentor >= 1
 			or bot.tormentor_kill_time > 0 and aliveAllyCount >= 3 and Fu.GetAliveAllyCoreCount() >= 2
 			or alliesAttackingTormentor >= 2 and coresNearTormentor >= 2
 		)
-	then
+	if enoughAlive and hasHumanAlly then
+		X.AskHuman(humanGo, aliveAllyCount)
+	end
+	if humanGo and enoughAlive then
 		if bot.tormentor_state == true and bot.tormentor_team_healthy == false and bot == Fu.GetFirstBotInTeam() then
 			if X.IsTeamHealthy() then
 				bot.tormentor_team_healthy = true
@@ -1019,7 +1022,8 @@ function X.IsGoodRighClickDamage()
 		not Fu.IsDoingTormentor(bot)
 		and Fu.GetFirstBotInTeam() == bot
 		and bot.tormentor_state == true
-		and DotaTime() - lastThresholdChatTime < 30
+		-- It read "< 30" since the first version, so the line could only come in the first 30 s of a game: never.
+		and DotaTime() - lastThresholdChatTime >= X.TakeRules.INVITE_SECONDS
 		and totalDamage >= X.TakeRules.DAMAGE_BAR
 	then
 		ChatRules.SayDecision(bot, Localization.Get("say_tormentor_ready"), "tormentor_threshold")
@@ -1042,10 +1046,74 @@ function X.DidHumanPingedOrAtLocation()
 	end
 	if bot.tormentor_state == false then
 		humanPinged = false
-	elseif bot.tormentor_state == true and humanPinged then
+	elseif bot.tormentor_state == true and (humanPinged or X.HumanCame()) then
+		humanPinged = true
 		return true
 	end
 	return false
+end
+-- The human came to the Tormentor after a bot asked: a yes, like the ping (TakeRules.CameAfterInvite).
+function X.HumanCame()
+	local invite = X.TakeRules.invites[GetTeam()]
+	if not X.TakeRules.CameAfterInvite(invite, DotaTime(), X.humansNear) then
+		return false
+	end
+	invite.came = true
+	return true
+end
+-- Only the human's word is missing (go false): one bot asks for it in team chat and pings the Tormentor
+-- (TakeRules.InviteWhy). Logs [SHy-TORMENTOR] invite alive= free= busy= at=, and once the human said yes:
+-- [SHy-TORMENTOR] human-go by=ping|came after=<seconds since the question>.
+function X.AskHuman(go, aliveAllyCount)
+	local now, team = DotaTime(), GetTeam()
+	local invite = X.TakeRules.invites[team]
+	if go then
+		if invite ~= nil and not invite.answered and now - invite.at <= X.TakeRules.INVITE_SECONDS then
+			invite.answered = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s human-go by=%s after=%.0f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					invite.came and "came" or "ping",
+					now - invite.at
+				)
+			)
+		end
+		return
+	end
+	-- Before the team read below: this runs every frame.
+	if X.TakeRules.AskedLately(invite, now) then
+		return
+	end
+	local humansAlive = 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and not member:IsBot() and member:IsAlive() then
+			humansAlive = humansAlive + 1
+		end
+	end
+	X.HealthyAlliesNear()
+	if X.TakeRules.InviteWhy(invite, now, humansAlive, X.IsTeamHealthy(), X.freeCount, X.busyCount) ~= nil then
+		return
+	end
+	X.TakeRules.invites[team] = { at = now }
+	bot:ActionImmediate_Chat(Localization.Get("say_tormentor_ask"), false)
+	bot:ActionImmediate_Ping(tormentorLocation.x, tormentorLocation.y, true)
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s invite alive=%d free=%d busy=%d at=%.0f,%.0f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			aliveAllyCount,
+			X.freeCount or -1,
+			X.busyCount or -1,
+			tormentorLocation.x,
+			tormentorLocation.y
+		)
+	)
 end
 -- The allies who can come to a late call (the late gate, #495; TakeRules.LateAllyCanCome): alive, with
 -- TakeRules.LATE_ALLY_HP or more, not in a fight, and at the Tormentor within TakeRules.LATE_ALLY_ETA seconds
