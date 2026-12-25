@@ -52,7 +52,6 @@ function getDefendState(bot)
 			defendLoc = GetLaneFrontLocation(ourTeam, Lane.Mid, 0),
 			weAreStronger = false,
 			nInRangeAlly = {},
-			nInRangeEnemy = {},
 			distanceToLane = { [Lane.Top] = 0, [Lane.Mid] = 0, [Lane.Bot] = 0 },
 		}
 	end
@@ -1663,7 +1662,6 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	end
 	defendState.distanceToLane[lane] = GetUnitToLocationDistance(bot, defendState.defendLoc)
 	defendState.nInRangeAlly = Fu.GetNearbyHeroes(bot, 1600, false, BotMode.None)
-	defendState.nInRangeEnemy = Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 1600)
 	defendState.weAreStronger = Fu.WeAreStronger(bot, 2500)
 	local position = Fu.GetPosition(bot)
 	local isAssignedLane = bot:GetAssignedLane() == lane
@@ -2105,7 +2103,7 @@ function Defend.GetDefendDesire(bot, lane)
 	-- helper returns early.
 	Defend.GetBaseSiege()
 	-- A human's defend order (#222, bots/lib/systems/human_orders.lua: `!def top`, a ping on our building or on an
-	-- enemy wave coming to it): before the group cap and the skirmish cut below.
+	-- enemy wave coming to it): before the group cap below.
 	local orderDesire = HumanOrders.DefendDesire(bot, lane)
 	if orderDesire ~= nil then
 		bot._defendWhy = "order"
@@ -2128,41 +2126,10 @@ function Defend.GetDefendDesire(bot, lane)
 		end
 		desire = math.min(desire, 0.55)
 	end
+	-- A "skirmish cut" stood here until 2026-12-25 (#13): desire x 0.35 with an enemy hero within 1200 and no base
+	-- threat. It never applied: it walked the player ids of Fu.GetLastSeenEnemiesNearLoc as heroes, so
+	-- Fu.IsValidHero was false for each of them. The idea is parked in #568.
 	local gameState = getGameState()
-	-- Treat any HG presence as base defense so nearby skirmishes do not zero desire.
-	local isBaseThreat = gameState.enemiesAtAncient >= 1 or gameState.enemiesOnHG >= 1 or desire >= 0.45
-	if not isBaseThreat then
-		local botLocation = bot:GetLocation()
-		local attackRange = bot:GetAttackRange()
-		local searchRadius = math.max(1600, attackRange)
-		for _, enemyHero in ipairs(Fu.GetLastSeenEnemiesNearLoc(botLocation, searchRadius)) do
-			do
-				local continued
-				repeat
-					if not Fu.IsValidHero(enemyHero) then
-						continued = true
-						break
-					end
-					local distance = GetUnitToUnitDistance(bot, enemyHero)
-					if
-						distance <= 1200
-						or distance <= attackRange
-						or distance <= 1600 and distance <= enemyHero:GetAttackRange()
-					then
-						if desire > 0 then
-							why = why .. "+skirmish"
-						end
-						desire = desire * 0.35
-						break
-					end
-					continued = true
-				until true
-				if not continued then
-					break
-				end
-			end
-		end
-	end
 	-- Don't call a defence the team is already holding. Game 038, 17:50: "They're pushing bot!" while four of
 	-- ours were at the bottom T2 winning 4v1.
 	local defenceHeld = false
@@ -2226,7 +2193,7 @@ function Defend.OnEnd() end
 -- go for a moment; mid (8 creeps) then read 0.85 against bottom's 0.37, the engine switched him to mid, and he TP'd
 -- to the far end of the map. A defender keeps the lane whose defend mode it is in (and for 10s after it leaves that
 -- mode) unless another lane is clearly worse (DefendLaneRules.KeepLane); that lane is capped just below the held one.
--- Compares the final desires (after the group cap and the skirmish cut), so it wraps Defend.GetDefendDesire.
+-- Compares the final desires (after the group cap), so it wraps Defend.GetDefendDesire.
 local function HoldDefendLane(bot, lane, desire, reason)
 	local now = DotaTime()
 	local activeLane = defendModeLane[bot:GetActiveMode()]
