@@ -224,11 +224,17 @@ T.test(
 		local count = { top = 4, mid = 0, base = 0 }
 		local pooled = R.PoolGroupRims(windowRims(2768), assign, count, team(2768))
 		T.eq(table.concat(pooled.mid, ","), "primal_beast,wisp", "the fixture takes the pair the game took")
+		-- Mid's group 7 s out, not 3: under 6 s its four count (PullHeroes, game 251) and the pull goes to mid (below).
+		local function poolRims(now)
+			local list = windowRims(now)
+			list[2].heroEta = 7
+			return list
+		end
 		-- Now: the same chain through PlanRims, the pull held on top (PickHeroRim: mid's 3 against top's 2 is no switch).
 		local since, held = since2763(), { lane = "top", at = 2763, heroes = 1 }
 		local moves, skips = {}, {}
 		for now = 2764, 2770 do
-			local plan = R.PlanRims(windowRims(now), team(now), { since = since, heldHero = held, now = now })
+			local plan = R.PlanRims(poolRims(now), team(now), { since = since, heldHero = held, now = now })
 			held = plan.held
 			T.eq(held.lane, "top", "the pull stays on top")
 			for _, m in ipairs(plan.moves) do
@@ -257,6 +263,146 @@ T.test(
 		T.eq(#skipped, 0)
 	end
 )
+
+-- The same window as logged: the pull followed top's 2 heroes until t=2781 while a group of 4 to 5 reached mid.
+T.test("pull by groups: game 242 t=2764-2781, the pull goes to mid at t=2768 and stays there", function()
+	local R = rules()
+	local held, lanes = { lane = "top", at = 2763, heroes = 1 }, {}
+	for now = 2764, 2781 do
+		local rim, _, at = R.PickHeroRim(windowRims(now), held, now)
+		held = { lane = rim.lane, at = at, heroes = rim.atRim or rim.heroes, count = rim.heroes, over = rim.over }
+		if lanes[#lanes] ~= rim.lane then
+			lanes[#lanes + 1] = rim.lane
+		end
+	end
+	T.eq(table.concat(lanes, ","), "top,mid", "one switch")
+end)
+
+-- Game 251, Radiant. t=2830 all five go to mid (`gather=on heroes=4`). t=2832 `lane=top ... heroes=1 why=heroes
+-- heroesSeen=1 heroEta=5`, `lane=mid wave=6 atRim=0 ours=2 heroes=0 why=pushed heroesSeen=4 heroEta=2`: all five
+-- `base-assign-move from=mid to=top why=heroes-pull`, and back at t=2838.
+local function rims2832()
+	return {
+		{ lane = "top", why = "heroes", need = 5, alive = true, heroes = 1, heroesOnWay = 1, heroEta = 5 },
+		{
+			lane = "mid",
+			why = "pushed",
+			need = 5,
+			alive = true,
+			heroes = 0,
+			heroesOnWay = 4,
+			heroEta = 2,
+			enemyNear = 6,
+		},
+		{ lane = "base", why = nil, need = 0, alive = false, heroes = 0, heroesOnWay = 0 },
+	}
+end
+
+T.test("pull by groups: four heroes 2 s from mid count against the one at top (game 251 t=2832)", function()
+	local R = rules()
+	local function pick(change, held, now)
+		local rims = rims2832()
+		if change ~= nil then
+			change(rims[1], rims[2], rims[3])
+		end
+		return R.PickHeroRim(rims, held, now or 2832)
+	end
+	local rim, why, at = pick()
+	T.eq(rim.lane, "mid")
+	T.eq(rim.heroes, 4, "with the group")
+	T.eq(rim.atRim, 0, "nobody at the rim yet")
+	T.eq(rim.over, "top", "[SHy-DEFEND] base-pull-group over=top")
+	T.eq(why, "heroes")
+	T.eq(at, 2832)
+	T.eq(
+		pick(function(_, mid)
+			mid.heroEta = 6
+		end).lane,
+		"top",
+		"6 s out or more: as before"
+	)
+	T.eq(
+		pick(function(_, mid)
+			mid.heroesOnWay = 2
+		end).lane,
+		"top",
+		"two are no group"
+	)
+	T.eq(
+		pick(function(top)
+			top.heroes, top.heroesOnWay = 4, 4
+		end).lane,
+		"top",
+		"as many at top already"
+	)
+	-- The heroes at the Ancient come first, and a group alone starts no pull.
+	T.eq(
+		pick(function(top, _, base)
+			top.why, top.heroes = nil, 0
+			base.why, base.heroes = "heroes", 1
+		end).lane,
+		"base"
+	)
+	T.eq(
+		pick(function(top)
+			top.why, top.heroes = nil, 0
+		end),
+		nil,
+		"no heroes at a rim: the gather sends them"
+	)
+	-- During the hold (t=2827: `lane=top heroes=0`, `lane=mid heroes=1 heroesSeen=4 heroEta=4`).
+	local top1 = { lane = "top", at = 2825, heroes = 1, count = 1 }
+	rim, why = pick(function(top, mid)
+		top.why, top.heroes, top.heroesOnWay, top.heroEta = nil, 0, 0, nil
+		mid.why, mid.heroes, mid.heroEta = "heroes", 1, 4
+	end, top1, 2827)
+	T.eq(rim.lane, "mid", "four against the one that stood at top")
+	T.eq(why, "more-heroes")
+	rim, why = pick(function(top, mid)
+		top.why, top.heroes, top.heroesOnWay, top.heroEta = nil, 0, 0, nil
+		mid.heroesOnWay = 3
+	end, { lane = "top", at = 2825, heroes = 2, count = 2 }, 2827)
+	T.eq(rim.lane, "top", "one more is not enough inside the hold")
+	T.eq(why, "hold")
+	-- Taken for its group, mid is kept while the group walks, whoever shows up at top.
+	rim, why, at = pick(nil, { lane = "mid", at = 2830, heroes = 0, count = 4, over = "top" }, 2833)
+	T.eq(rim.lane, "mid")
+	T.eq(why, "heroes")
+	T.eq(at, 2833)
+	rim, why = pick(function(top, mid)
+		top.heroes, top.heroesOnWay = 2, 2
+		mid.heroesOnWay, mid.heroEta = 0, nil
+	end, { lane = "mid", at = 2832, heroes = 0, count = 4, over = "top" }, 2833)
+	T.eq(rim.lane, "mid", "the group out of sight for a second: held")
+	T.eq(why, "hold")
+	T.eq(rim.over, "top")
+	-- Two at the Ancient end that hold: nobody has reached mid.
+	rim, why = pick(function(top, mid, base)
+		top.why, top.heroes = nil, 0
+		mid.heroesOnWay, mid.heroEta = 0, nil
+		base.why, base.heroes = "heroes", 2
+	end, { lane = "mid", at = 2832, heroes = 0, count = 4, over = "top" }, 2833)
+	T.eq(rim.lane, "base")
+	T.eq(why, "more-heroes")
+end)
+
+T.test("pull by groups through PlanRims: the five bots on mid stay there (game 251 t=2832)", function()
+	local R = rules()
+	local team, since = {}, {}
+	for i, id in ipairs({ "bloodseeker", "phantom_lancer", "primal_beast", "techies", "wisp" }) do
+		team[i] = { id = id, dist = { top = 1700 + 50 * i, mid = 600 + 50 * i, base = 1300 }, hp = 0.9 }
+		since[id] = { lane = "mid", at = 2830, on = true, pull = false, movedAt = 2830, start = "pull" }
+	end
+	local plan = R.PlanRims(rims2832(), team, { since = since, now = 2832 })
+	T.eq(#plan.moves, 0, "nobody moves (before: all five to top)")
+	T.eq(plan.held.lane, "mid")
+	T.eq(plan.held.over, "top")
+	T.eq(plan.held.count, 4)
+	T.eq(plan.held.heroes, 0)
+	for _, b in ipairs(team) do
+		T.eq(plan.assign[b.id], "mid", b.id)
+	end
+end)
 
 T.test("pull hold through PlanRims: a team switch under 5 s after the bots' move waits (#295's more-heroes)", function()
 	local R = rules()

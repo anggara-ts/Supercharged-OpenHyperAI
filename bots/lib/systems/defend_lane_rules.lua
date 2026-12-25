@@ -506,7 +506,8 @@ end
 -- nearest pair first. A bot no rim needs gets nothing (it leaves the defence).
 -- Returns { [bot id] = lane }, { [lane] = assigned count }, the map to pass as previous next time (empty after a
 -- hero pull: once the heroes leave, the bots are reassigned by need, not kept where the heroes were), the hero-rim
--- hold { lane, at, heroes } (nil when no hero rim) and why the hero rim was picked.
+-- hold { lane, at, heroes = at the rim, count = with a group about to reach it, over } (nil when no hero rim;
+-- PickHeroRim) and why the hero rim was picked.
 --   held   the previous hold (nil: none)
 --   now    game time, for the 5s hold (#295)
 -- How long a hero rim is kept, and how many more heroes another rim needs before it takes over now (#295). Choices,
@@ -528,7 +529,14 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 			assign[b.id] = heroRim.lane
 			count[heroRim.lane] = count[heroRim.lane] + 1
 		end
-		return assign, count, {}, { lane = heroRim.lane, at = heldAt, heroes = heroRim.heroes or 0 }, why
+		local hold = {
+			lane = heroRim.lane,
+			at = heldAt,
+			heroes = heroRim.atRim or heroRim.heroes or 0,
+			count = heroRim.heroes or 0,
+			over = heroRim.over,
+		}
+		return assign, count, {}, hold, why
 	end
 	previous = previous or {}
 	local free = {}
@@ -2369,10 +2377,52 @@ function DefendLaneRules.ChooseBaseLane(assignedLane, seenLane)
 	return seenLane, "seen", false
 end
 
+-- The enemy heroes a rim counts with against another lane's pull: the ones at it, or for a lane rim a group
+-- (RIM_GROUP_HEROES or more on the way) whose nearest hero reaches it within MOVE_HERO_ETA seconds. Game 251 t=2832:
+-- one hero stood at the top rim and four were 2 s from the mid rim (`lane=mid ... heroes=0 why=pushed heroesSeen=4
+-- heroEta=2`). The pull compared 1 with 0 and took all five bots off mid; at t=2838 they were sent back. Over games 242
+-- to 251, 7 of the 8 pulls off a rim that a bigger group was about to reach were undone within 10 s, against 9 of 58
+-- other pulls between lanes.
+function DefendLaneRules.PullHeroes(rim)
+	local heroes, onWay = rim.heroes or 0, rim.heroesOnWay or 0
+	if
+		rim.lane ~= "base"
+		and onWay >= DefendLaneRules.RIM_GROUP_HEROES
+		and rim.heroEta ~= nil
+		and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+	then
+		return math.max(heroes, onWay)
+	end
+	return heroes
+end
+-- pick: the lane rim the heroes at the rims choose (nil: none, only a hold runs); pulled: its lane, or the held one.
+-- Returns pick, or the lane rim with more heroes by PullHeroes: { lane, why, heroes = that count, atRim, over = pulled }.
+local function PickWithGroups(rims, pick, pulled)
+	local most = 0
+	for _, rim in ipairs(rims) do
+		if rim.lane == pulled then
+			most = DefendLaneRules.PullHeroes(rim)
+		end
+	end
+	if pick ~= nil and most > (pick.heroes or 0) then
+		pick = { lane = pick.lane, why = pick.why, heroes = most, atRim = pick.heroes or 0 }
+	end
+	for _, rim in ipairs(rims) do
+		local heroes = DefendLaneRules.PullHeroes(rim)
+		if rim.lane ~= "base" and rim.lane ~= pulled and heroes > most then
+			pick = { lane = rim.lane, why = "heroes", heroes = heroes, atRim = rim.heroes or 0, over = pulled }
+			most = heroes
+		end
+	end
+	return pick
+end
+
 -- Which hero rim the team takes (#294 tie: the base rim wins; #295: keep the last one).
---   rims   list of { lane, why, heroes }
---   held   { lane, at } from the last pick, or nil
+--   rims   list of { lane, why, heroes, heroesOnWay, heroEta }
+--   held   { lane, at, heroes, count } from the last pick, or nil
 --   now    game time
+-- Between lane rims a group about to reach one counts too (PullHeroes); against the base rim only the heroes at a rim
+-- do, because the heroes at the Ancient come first. A group alone starts no pull (StickyRims' gather sends the bots).
 -- Returns the rim, why ("heroes" | "hold" | "more-heroes" | "hold-over"), and the time the hold started.
 -- The hold lasts HERO_RIM_HOLD seconds even when that entrance is empty for a frame (heroes walking
 -- between the Ancient and a lane). Another rim takes over immediately when it has HERO_RIM_MARGIN
@@ -2390,6 +2440,11 @@ function DefendLaneRules.PickHeroRim(rims, held, now)
 		end
 	end
 	local holding = held ~= nil and held.lane ~= nil and now - (held.at or -999) < DefendLaneRules.HERO_RIM_HOLD
+	local pulled = best ~= nil and best.lane or holding and held.lane or nil
+	if pulled ~= nil and pulled ~= "base" and not (holding and held.lane == "base") then
+		best = PickWithGroups(rims, best, pulled)
+	end
+	local toBase = best ~= nil and best.lane == "base"
 	if holding then
 		local heldRim = nil
 		for _, rim in ipairs(rims) do
@@ -2402,14 +2457,21 @@ function DefendLaneRules.PickHeroRim(rims, held, now)
 			-- Game 093, 50:33: Dire's rim went bot to base to mid in 2s, both why=hold-over. An
 			-- empty frame dropped the hold, so the next entrance won at once. Keep the lane, and
 			-- compare a new rim to the count we stored, not to zero.
-			local stored = held.heroes or 0
+			if best ~= nil and best.lane == held.lane then
+				return best, "heroes", now -- its group is about to reach it
+			end
+			local stored = not toBase and held.count or held.heroes or 0
 			if best ~= nil and (best.heroes or 0) - stored >= DefendLaneRules.HERO_RIM_MARGIN then
 				return best, "more-heroes", now
 			end
-			return { lane = held.lane, heroes = stored, why = "heroes" }, "hold", held.at
+			local kept = held.count or held.heroes or 0
+			return { lane = held.lane, heroes = kept, atRim = held.heroes, over = held.over, why = "heroes" },
+				"hold",
+				held.at
 		end
 		if best ~= nil and best.lane ~= heldRim.lane then
-			local extra = (best.heroes or 0) - (heldRim.heroes or 0)
+			local heldHeroes = toBase and (heldRim.heroes or 0) or DefendLaneRules.PullHeroes(heldRim)
+			local extra = (best.heroes or 0) - heldHeroes
 			if extra < DefendLaneRules.HERO_RIM_MARGIN then
 				return heldRim, "hold", held.at
 			end

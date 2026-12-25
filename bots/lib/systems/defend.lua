@@ -1465,6 +1465,26 @@ local function BaseAssignment()
 			)
 		)
 	end
+	-- The pull takes the lane a bigger group is about to reach, not the one with heroes at it (over=;
+	-- DefendLaneRules.PullHeroes, game 251 t=2832). heroes= with that group, atRim= at the rim already.
+	if
+		held ~= nil
+		and held.over ~= nil
+		and (heldHero == nil or heldHero.lane ~= held.lane or heldHero.over ~= held.over)
+	then
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s base-pull-group lane=%s over=%s heroes=%d atRim=%d",
+				now,
+				ourTeam == TEAM_DIRE and "dire" or "radiant",
+				tostring(laneNames[held.lane] or held.lane),
+				tostring(laneNames[held.over] or held.over),
+				held.count or 0,
+				held.heroes or 0
+			)
+		)
+	end
 	for _, rim in ipairs(rimList) do
 		local who = {}
 		for id, lane in pairs(assign) do
@@ -4097,6 +4117,11 @@ function Defend.DefendThink(bot, lane)
 				)
 			)
 		then
+			-- heroes= / allies= within 1200 of the bot on the T4 spot's line too (0 on every one until game 251).
+			if bot._defendGroupUpSpot ~= "t3" then
+				info.heroes = #Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
+				info.allies = #Fu.GetAlliesNearLoc(bot:GetLocation(), 1200)
+			end
 			return DefendStep(bot, lane, "group-up", "enemy-in-reach", "attack", closeEnemies[1], info)
 		end
 		if GetUnitToLocationDistance(bot, point) > 300 then
