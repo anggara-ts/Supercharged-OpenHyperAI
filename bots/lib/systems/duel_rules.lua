@@ -623,6 +623,10 @@ function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
 		-- An agreeing read restarts the hold (held.at; the hp / toKill / toDie it compares with stay those of the first
 		-- read), so a different read must last VERDICT_HOLD_SECONDS after the last agreeing one to replace it.
 		held.at = now
+		-- The kill time of the newest read, for DuelRules.LaneCreepCap: live game 71cae08 t=528, Bloodseeker at 83% HP
+		-- turned away from a Sniper near death under 3 creeps on the 3.2 s of a read 2 s before (the limit is 3 s), and
+		-- came back at t=529 when a new read said 2.8 s.
+		held.killNow = toKill
 	else
 		local keep = 1 - DuelRules.READ_MOVE
 		if held.verdict == "take" and toDie ~= nil and held.toDie ~= nil and toDie <= held.toDie * keep then
@@ -1689,7 +1693,8 @@ function DuelRules.WrapRetreat(getDesire)
 				out = lift
 			end
 			-- Game 189 fix (DuelRules.LaneCreepCap): no fight mode under 3+ enemy lane creeps in the laning stage.
-			-- [SHy-FIGHT] t= <hero> lane-creep-cap mode= desire= creeps= (when it starts, at most every 2s).
+			-- [SHy-FIGHT] t= <hero> lane-creep-cap mode= desire= creeps= hp= kill= (the kill time of a held take, -1 without
+			-- one; when it starts, at most every 2s).
 			local activeMode = bot:GetActiveMode()
 			local fightName = DuelRules.LANE_CREEP_FIGHT_MODES[activeMode]
 			if now < DuelRules.LANING_SECONDS and (fightName ~= nil or bot._laneCreepCapUntil ~= nil) then
@@ -1702,7 +1707,7 @@ function DuelRules.WrapRetreat(getDesire)
 					fightMode = fightName ~= nil,
 					creepHitters = creeps,
 					untilAt = bot._laneCreepCapUntil,
-					takeToKill = held ~= nil and held.toKill or nil,
+					takeToKill = held ~= nil and (held.killNow or held.toKill) or nil,
 				})
 				if capDesire ~= nil and out < capDesire then
 					if fightName ~= nil and now >= (bot._laneCreepCapLogAt or -999) then
@@ -1710,13 +1715,14 @@ function DuelRules.WrapRetreat(getDesire)
 						pcall(
 							print,
 							string.format(
-								"[SHy-FIGHT] t=%.0f %s lane-creep-cap mode=%s desire=%.2f creeps=%d hp=%.2f",
+								"[SHy-FIGHT] t=%.0f %s lane-creep-cap mode=%s desire=%.2f creeps=%d hp=%.2f kill=%.1f",
 								now,
 								Short(bot),
 								fightName,
 								capDesire,
 								creeps,
-								bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+								bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+								held ~= nil and (held.killNow or held.toKill) or -1
 							)
 						)
 					end

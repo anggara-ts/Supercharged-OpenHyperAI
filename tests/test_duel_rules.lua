@@ -21,6 +21,22 @@ T.test("duel: take a hero we kill well first, leave one that kills us first", fu
 	T.eq(select(2, R.Verdict(s)), "tower", "under their tower: not a duel")
 end)
 
+T.test("duel: the lane creep cap reads the kill time of the newest agreeing read", function()
+	-- Live game 71cae08 t=526-529: Bloodseeker's take on Sniper, 3 creeps on him.
+	local R = rules()
+	local held = { verdict = "take", at = 526, hp = 0.93, target = "sniper", toKill = 3.2, toDie = 20 }
+	local function cap(toKill)
+		return (R.LaneCreepCap({ now = 528, inLane = true, fightMode = true, creepHitters = 3, takeToKill = toKill }))
+	end
+	T.eq(cap(held.toKill), 0.96, "the first read's 3.2 s: he turns away")
+	T.eq(R.Keep(held, 528, 0.83, "take", "sniper", "wins", 2.1, 18), "take")
+	T.eq(held.killNow, 2.1, "the newest read")
+	T.eq(cap(held.killNow), nil, "the kill is 2.1 s away: he goes on")
+	T.eq(held.toKill, 3.2, "what the hold compares with stays the first read")
+	R.Keep(held, 528.5, 0.83, "leave", "sniper", "loses", 9, 18)
+	T.eq(held.killNow, 2.1, "a read that disagrees does not set it")
+end)
+
 T.test("duel: a verdict is kept 3s unless HP fell 20%", function()
 	local R = rules()
 	local held = { verdict = "take", at = 100, hp = 0.6, target = "dis" }
