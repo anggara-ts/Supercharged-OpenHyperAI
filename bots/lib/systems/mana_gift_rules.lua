@@ -6,6 +6,9 @@
 -- and "we can't "bound" them to lion with mana drain, as it may mess with the positioning or their action". So the ally is
 -- never told to stay: Lion picks one who already stands still close to him, in peace. Game 251: three of four gifts broke
 -- after 0.5 to 1.5 s, two of them with the ally 750 to 800 away at the start.
+-- Game 252, 44:13 (maintainer: "i'm low on mana and near lion. he ignored me not giving mana"): Lion had 1004 of 1378, Sniper
+-- 369 of 1443. He used to give only from 80% of his mana on, a number of ours; 37 of that game's 58 skips were that bar.
+-- Now he keeps what his two disables cost. Finger of Death (600 at level 3) is not kept: with it he would need 91% at level 18.
 --
 -- Game file npc_dota_hero_lion.txt (2026-12-11), lion_mana_drain: ally_pct 50 of mana_per_second 20 / 40 / 60 / 120,
 -- duration 5, AbilityCastRange 850, break_distance 1100 (Shard +200). It lists only enemies as the spell's target team,
@@ -14,7 +17,6 @@
 local ManaGiftRules = {}
 
 -- Choices, not game data.
-ManaGiftRules.MIN_OWN = 0.8 -- his own mana share: he gives what he does not need
 ManaGiftRules.MAX_ALLY = 0.5 -- an ally under this mana share is low
 ManaGiftRules.MIN_AMOUNT = 100 -- mana of one whole channel (level 1 gives 50 for 5 s of standing still)
 ManaGiftRules.START_RANGE = 600 -- the ally is this near when a gift starts: 500 of room until the channel breaks
@@ -80,8 +82,9 @@ end
 -- Why Lion has nothing to give, or nil. o:
 --   fails       refused gifts this game (ManaGiftRules.Refused)
 --   wait        seconds left of the pause after a gift that never channelled
---   own         his mana share
---   amount      ManaGiftRules.Amount
+--   own         his mana
+--   keep        what Earth Spike and Hex cost now: he has that much left after the gift
+--   amount      ManaGiftRules.Amount (what he pays, too: game 249, 5 s at level 2: ally +117, Lion -83, both with regen)
 function ManaGiftRules.OwnWhy(o)
 	if (o.fails or 0) >= ManaGiftRules.MAX_FAILS then
 		return "refused"
@@ -89,7 +92,7 @@ function ManaGiftRules.OwnWhy(o)
 	if (o.wait or 0) > 0 then
 		return "wait"
 	end
-	if (o.own or 0) < ManaGiftRules.MIN_OWN then
+	if (o.own or 0) - (o.amount or 0) < (o.keep or 0) then
 		return "own-mana"
 	end
 	if (o.amount or 0) < ManaGiftRules.MIN_AMOUNT then
@@ -99,8 +102,8 @@ function ManaGiftRules.OwnWhy(o)
 end
 
 -- What a hero is at that comes before mana, or nil. o: true for each of these. order: he carries out a human's order or
--- backs off from a danger ping; roam: a team roam with a target. Laning, farming, pushing and gathering are not here: they
--- are fine while no enemy hero is near (EnemyWhy).
+-- backs off from a danger ping; roshan: the take has begun; roam: a team roam with a target. Laning, farming, pushing and
+-- gathering (for Roshan too) are not here: they are fine while no enemy hero is near (EnemyWhy).
 local URGENT = { "order", "retreat", "dodge", "attack", "defend", "roshan", "tormentor", "roam" }
 function ManaGiftRules.UrgentWhy(o)
 	for _, what in ipairs(URGENT) do
@@ -146,6 +149,7 @@ function ManaGiftRules.PlaceWhy(o)
 end
 
 -- Why this ally gets nothing now, or nil. o:
+--   share, leftShare  his mana share now, and Lion's after the gift: Lion never ends emptier than he was
 --   dist, range       how far he is, and how far he may be
 --   running           he walks right now
 --   still, watched    ManaGiftRules.Stand
@@ -154,6 +158,9 @@ end
 --   urgent            ManaGiftRules.UrgentWhy of him
 -- "looking" is no reason to report: he was noticed less than STILL_SECONDS ago.
 function ManaGiftRules.AllyWhy(o)
+	if (o.share or 0) > (o.leftShare or 1) then
+		return "ally-fuller"
+	end
 	if (o.dist or 0) > (o.range or ManaGiftRules.START_RANGE) then
 		return "far"
 	end

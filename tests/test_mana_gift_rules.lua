@@ -17,14 +17,16 @@ end)
 T.test("mana gift: he gives only spare mana, and stops after two refusals", function()
 	local R = rules()
 	local function why(over)
-		local o = { fails = 0, wait = 0, own = 0.9, amount = 300 }
+		local o = { fails = 0, wait = 0, own = 1004, keep = 350, amount = 300 }
 		for k, v in pairs(over or {}) do
 			o[k] = v
 		end
 		return R.OwnWhy(o)
 	end
-	T.eq(why(), nil, "full of mana")
-	T.eq(why({ own = 0.7 }), "own-mana")
+	-- Game 252 (level 18: Earth Spike 150 + Hex 200, a gift of 300).
+	T.eq(why(), nil, "44:13: 1004 mana, 704 left")
+	T.eq(why({ own = 650 }), nil, "just enough for both disables after it")
+	T.eq(why({ own = 597 }), "own-mana", "44:03: 297 left")
 	T.eq(why({ amount = 50 }), "small", "level 1 is not worth 5 s")
 	T.eq(why({ wait = 5 }), "wait")
 	T.eq(why({ fails = 1 }), nil, "one refusal: he may try again")
@@ -107,6 +109,9 @@ T.test("mana gift: the ally is close, still, free and in peace", function()
 	T.eq(why({ busy = true }), "ally-busy")
 	T.eq(why({ hit = true }), "ally-hit")
 	T.eq(why({ urgent = "attack" }), "ally-attack")
+	-- Game 252: Lion with 1004 of 1378 and Sniper with 369 of 1443; Lion with 774 of 1510 and Silencer with 1152 of 2388.
+	T.eq(why({ share = 369 / 1443, leftShare = 704 / 1378 }), nil, "Lion keeps the bigger share")
+	T.eq(why({ share = 1152 / 2388, leftShare = 474 / 1510 }), "ally-fuller", "he would end emptier than the ally was")
 end)
 
 T.test("mana gift: an enemy hero within 2000 now, or lost from sight there within 8 s", function()
@@ -390,7 +395,7 @@ T.test("lion: no gift to an ally who walks or stands 700 away", function()
 	s.ally._loc = s.bot._loc + Vector(700, 0, 0)
 	skips(s, "far", "an ally in cast range but not within 600")
 	T.ok(
-		printedLine("mana%-gift%-skip why=far .* dist=700 still=0.0 allyMode=%S+ mode=%S+ enemySeen=%-1$"),
+		printedLine("mana%-gift%-skip why=far .* dist=700 still=0.0 allyMode=%S+ mode=%S+ enemySeen=%-1 keep=0$"),
 		"the fields"
 	)
 end)
@@ -439,7 +444,7 @@ T.test("lion: an enemy lost from sight near them counts for 8 s", function()
 		return {}
 	end
 	skips(s, "enemy", "seen 5 s ago")
-	T.ok(printedLine("mana%-gift%-skip why=enemy .* enemySeen=5$"), "how long ago")
+	T.ok(printedLine("mana%-gift%-skip why=enemy .* enemySeen=5 keep="), "how long ago")
 	ago = 9
 	Stub.time = 620
 	T.eq(s.gives(3), true, "9 s ago: he gives")
@@ -482,7 +487,6 @@ T.test("lion: no gift while he or the ally is at something urgent", function()
 		{ BOT_MODE_RETREAT, "retreat" },
 		{ BOT_MODE_EVASIVE_MANEUVERS, "dodge" },
 		{ BOT_MODE_DEFEND_TOWER_TOP, "defend" },
-		{ BOT_MODE_ROSHAN, "roshan" },
 		{ BOT_MODE_ASSEMBLE_WITH_HUMANS, "tormentor" },
 		{ BOT_MODE_TEAM_ROAM, "roam", true },
 	}
@@ -509,6 +513,7 @@ T.test("lion: laning, farming, pushing, gathering and a roam without a target ar
 		BOT_MODE_FARM,
 		BOT_MODE_PUSH_TOWER_MID,
 		BOT_MODE_ASSEMBLE,
+		BOT_MODE_ROSHAN,
 		BOT_MODE_TEAM_ROAM,
 		BOT_MODE_RUNE,
 	}
@@ -522,6 +527,60 @@ T.test("lion: laning, farming, pushing, gathering and a roam without a target ar
 		T.eq(s.gives(3), true, "mode " .. mode)
 	end
 end)
+
+T.test(
+	"lion: he gives while the team walks to Roshan or gathers there, not once the take has begun (game 252)",
+	function()
+		local s = pair()
+		for _, who in ipairs({ "bot", "ally" }) do
+			local unit, prefix = s[who], who == "ally" and "ally-" or ""
+			unit.GetActiveMode = function()
+				return BOT_MODE_ROSHAN
+			end
+			unit._roshCommitUntil = Stub.time + 25
+			skips(s, prefix .. "roshan", who .. " committed to the take")
+			unit._roshCommitUntil = nil
+			Stub.printed, Stub.time = {}, Stub.time + 20
+			local roshan = Stub.newUnit({ name = "npc_dota_roshan", team = TEAM_NEUTRAL, loc = Vector(9000, 9000, 0) })
+			unit._attackTarget = roshan
+			skips(s, prefix .. "roshan", who .. " hits Roshan")
+			unit._attackTarget = nil
+			Stub.printed, Stub.time = {}, Stub.time + 20
+			T.eq(s.gives(3), true, who .. " still walks there: he gives")
+			s.think(Stub.time + 2)
+			Stub.printed, Stub.time = {}, Stub.time + 25
+			unit.GetActiveMode = nil
+		end
+	end
+)
+
+T.test(
+	"lion: he keeps one Earth Spike and one Hex, and is never emptier than the ally was (game 252, 44:13)",
+	function()
+		local s = pair()
+		for slot, cost in pairs({ [0] = 150, [1] = 200 }) do
+			local ability = s.bot:GetAbilityInSlot(slot)
+			ability.IsTrained = function()
+				return true
+			end
+			ability.GetManaCost = function()
+				return cost
+			end
+		end
+		T.eq(s.X.GiftKeep(), 350, "Earth Spike level 4 and Hex level 3 (npc_dota_hero_lion.txt)")
+		s.bot._mana, s.bot._maxMana = 597, 1378
+		s.ally._mana, s.ally._maxMana = 369, 1443
+		T.eq(s.gives(3), false, "597 mana: 297 would be left")
+		T.ok(printedLine("mana%-gift%-skip why=own%-mana .* keep=350"), tostring(printedLine("mana%-gift%-skip")))
+		Stub.printed, Stub.time = {}, Stub.time + 20
+		s.bot._mana, s.ally._mana = 774, 660
+		T.eq(s.gives(3), false, "774 mana: 34% would be left, the ally has 46%")
+		T.ok(printedLine("mana%-gift%-skip why=ally%-fuller "), tostring(printedLine("mana%-gift%-skip")))
+		Stub.time = Stub.time + 20
+		s.bot._mana, s.ally._mana = 1004, 369
+		T.eq(s.gives(3), true, "1004 mana, the ally at 26%: he gives")
+	end
+)
 
 T.test("lion: a human's hero has no bot mode that could stop a gift", function()
 	local s = pair()

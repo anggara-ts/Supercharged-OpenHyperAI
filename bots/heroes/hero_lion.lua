@@ -340,7 +340,7 @@ function X.LogGiftSkip(why, ally)
 	print(
 		string.format(
 			"[SHy-LION] t=%.0f lion mana-gift-skip why=%s ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f still=%.1f "
-				.. "allyMode=%s mode=%s enemySeen=%.0f",
+				.. "allyMode=%s mode=%s enemySeen=%.0f keep=%.0f",
 			now,
 			why,
 			(string.gsub(ally.unit:GetUnitName(), "npc_dota_hero_", "")),
@@ -352,7 +352,8 @@ function X.LogGiftSkip(why, ally)
 			ally.still or -1,
 			X.GiftModeName(ally.unit),
 			X.GiftModeName(bot),
-			ally.enemySeen or -1
+			ally.enemySeen or -1,
+			X.GiftKeep()
 		)
 	)
 end
@@ -367,6 +368,25 @@ function X.IsUnderHumanOrder(hero)
 	end
 	return obeys(state.order) or obeys(state.danger)
 end
+-- The mana Lion keeps for himself: one Earth Spike and one Hex.
+function X.GiftKeep()
+	local keep = 0
+	for _, ability in ipairs({ earthSpikeAbility, hexAbility }) do
+		if ability:IsTrained() then
+			keep = keep + (ability:GetManaCost() or 0)
+		end
+	end
+	return keep
+end
+-- Whether this hero's Roshan take has begun: he committed (mode_roshan_generic.lua) or Roshan is his target. The walk to
+-- the pit and the wait for the team are a quiet time (game 252, 44:13: the team gathered for 14 s, Sniper at 26% mana).
+function X.IsRoshanTakeOn(hero)
+	if not Fu.IsDoingRoshan(hero) then
+		return false
+	end
+	local committed = hero._roshCommitUntil ~= nil and DotaTime() < hero._roshCommitUntil
+	return committed or Fu.IsRoshan(Fu.GetProperTarget(hero))
+end
 -- What a hero of ours is at that comes before mana (ManaGiftRules.UrgentWhy), or nil. A human has no bot mode to read.
 function X.GiftUrgentWhy(hero)
 	if not hero:IsBot() then
@@ -379,7 +399,7 @@ function X.GiftUrgentWhy(hero)
 		dodge = mode == BOT_MODE_EVASIVE_MANEUVERS,
 		attack = mode ~= BOT_MODE_TEAM_ROAM and Fu.IsGoingOnSomeone(hero),
 		defend = Fu.IsDefending(hero),
-		roshan = Fu.IsDoingRoshan(hero),
+		roshan = X.IsRoshanTakeOn(hero),
 		-- Our Tormentor mode is mode_assemble_with_humans_generic.lua.
 		tormentor = mode == BOT_MODE_ASSEMBLE_WITH_HUMANS or Fu.IsDoingTormentor(hero),
 		roam = mode == BOT_MODE_TEAM_ROAM and Fu.GetProperTarget(hero) ~= nil,
@@ -454,9 +474,11 @@ function X.GiftEnemies(lost)
 end
 -- Why this ally gets nothing now, or nil: his own state (ManaGiftRules.AllyWhy), then the enemy heroes around Lion, around
 -- him and at our towers near them. Where an enemy out of sight was seen last is read only when all the rest is fine.
-function X.AllyGiftWhy(ally, range, ownTowers)
+function X.AllyGiftWhy(ally, range, ownTowers, leftShare)
 	local unit = ally.unit
 	local why = ManaGiftRules.AllyWhy({
+		share = ally.mana / math.max(1, ally.maxMana),
+		leftShare = leftShare,
 		dist = ally.dist,
 		range = range,
 		running = Fu.IsRunning(unit),
@@ -523,7 +545,8 @@ function X.ConsiderManaGift(castRange, enemyTowerCount)
 	local why = ManaGiftRules.OwnWhy({
 		fails = manaGiftFails,
 		wait = manaGiftWaitUntil - now,
-		own = mpRatio,
+		own = bot:GetMana(),
+		keep = X.GiftKeep(),
 		amount = amount,
 	})
 	if why == nil then
@@ -538,8 +561,9 @@ function X.ConsiderManaGift(castRange, enemyTowerCount)
 	if why == nil then
 		-- For an order sent again, one step of the ally is fine while the cast still reaches him.
 		local range = manaGift ~= nil and castRange or math.min(castRange, ManaGiftRules.START_RANGE)
+		local leftShare = (bot:GetMana() - amount) / math.max(1, bot:GetMaxMana())
 		for _, ally in ipairs(allies) do
-			local allyWhy = X.AllyGiftWhy(ally, range, place.ownTowers)
+			local allyWhy = X.AllyGiftWhy(ally, range, place.ownTowers, leftShare)
 			if allyWhy == nil then
 				look.still = ally.still
 				return ally.unit
