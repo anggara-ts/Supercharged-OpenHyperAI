@@ -86,7 +86,8 @@ local function RealHero(unit)
 end
 
 -- Reads every player's item cost into the team state, returns ourNw, theirNw, source ("items", "items-staleN" or
--- "unknown"). Item cost on both sides, like with like: an enemy's real net worth can't be read (header).
+-- "unknown"), theirPeak, how many enemies in it were last seen over maxNwAge ago. Item cost on both sides, like with
+-- like: an enemy's real net worth can't be read (header).
 local function ReadNetWorth(state, team, now)
 	local allyIds = GetTeamPlayers(team) or {}
 	local enemyIds = GetTeamPlayers(GetOpposingTeam()) or {}
@@ -117,7 +118,7 @@ local function ReadNetWorth(state, team, now)
 			local read = state.enemyItems[enemyIds[i]]
 			theirPeak = theirPeak + (read ~= nil and (read.peak or read.value) or 0)
 		end
-		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items", theirPeak
+		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items", theirPeak, itemsStale
 	end
 	return ourItems, nil, "unknown"
 end
@@ -264,7 +265,7 @@ local function DefendPinged()
 		and GameTime() - (gameStates.defendPings.pingedTime or -999) <= 5
 end
 local function ReadInputs(state, team, bot, now)
-	local ourNw, theirNw, nwSrc, theirPeak = ReadNetWorth(state, team, now)
+	local ourNw, theirNw, nwSrc, theirPeak, nwStale = ReadNetWorth(state, team, now)
 	-- #294 split defence (maintainer 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing"): a
 	-- lane threatened by creeps alone with a defender on it, and base creeps whose rims all have their bot, do not end
 	-- or block the window (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read). A hero push still does.
@@ -292,6 +293,7 @@ local function ReadInputs(state, team, bot, now)
 		theirNw = theirNw,
 		theirPeak = theirPeak,
 		nwSrc = nwSrc,
+		nwStale = nwStale,
 		ourLvl = AverageLevel(team),
 		theirLvl = AverageLevel(GetOpposingTeam()),
 		aegis = Fu.DoesTeamHaveAegis() == true,

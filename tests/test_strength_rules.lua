@@ -468,6 +468,32 @@ T.test("strength: from 60:00 the late-even push does not count the level gap (#5
 	T.eq(R.DEFAULTS.lateEvenNoLvlTime, 60 * 60, "from 60:00")
 end)
 
+-- Game 251 t=2716: `strength-push why=late-even nw=52280/59145 nwsrc=items-stale1 nwLead=-0.12`, one Dire hero not seen
+-- for over 2 minutes. Dire's own total made it -19%; the push ended after 35 s (why=deaths).
+T.test("strength: a late-even push keeps 5% more room for each enemy not seen for 2 minutes (game 251)", function()
+	local R = rules()
+	local function late(ourNw, theirNw, nwStale)
+		local i = inputs({ now = 2716, teamSize = 5, ultsReadyAll = 5, ourLvl = 18.6, theirLvl = 20.0 })
+		i.ourNw, i.theirNw, i.nwStale = ourNw, theirNw, nwStale
+		local ok, _, _, _, verdict = R.Decide(i)
+		return ok, verdict
+	end
+	local ok, verdict = late(52280, 59145, 1)
+	T.eq(ok, false, "12% behind on an old read: no push")
+	T.eq(verdict, "late-nw-stale")
+	ok, verdict = late(52280, 59145, 0)
+	T.eq(ok, true, "12% behind on fresh reads: pushes as before")
+	T.eq(verdict, "late-even")
+	ok = late(95000, 100000, 1)
+	T.eq(ok, true, "5% behind on an old read: pushes (game 243 t=4794)")
+	ok, verdict = late(95000, 100000, 2)
+	T.eq(ok, false, "5% behind with two of them unseen: no push")
+	T.eq(verdict, "late-nw-stale")
+	ok, verdict = late(80000, 100000, 1)
+	T.eq(verdict, "late-behind-nw", "20% behind: the plain band")
+	T.eq(ok, false)
+end)
+
 T.test("strength: a late-even window ends on a lost fight, not on the missing lead, and re-arms after 90s", function()
 	local R = rules()
 	local state = { startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }

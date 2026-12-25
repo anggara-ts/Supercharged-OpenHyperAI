@@ -112,7 +112,7 @@ end
 -- Whether the team may start (or keep) a strength push. i = the Lead inputs plus
 --   laning (bool), baseThreat (bool: enemy heroes or creeps at our base), defendDesire (max over lanes),
 --   defendPing (bool), aliveUs, aliveThem, ultsReady, ultsTotal (our cores with a learned ultimate), and for the
---   late-even push now, teamSize, ultsReadyAll (StrengthRules.LateEven).
+--   late-even push now, teamSize, ultsReadyAll, nwStale (StrengthRules.LateEven).
 -- Returns ok, why (the skip reason, or the kind when ok: "nw", "lvl" or "late-even"), nwPct, lvlLead, lateWhy (the
 -- LateEven verdict when there was no lead).
 function StrengthRules.Decide(i)
@@ -163,9 +163,14 @@ end
 -- late=late-behind-lvl`), and never pushed again; Dire's levels kept climbing toward the cap, so the gap did not close.
 -- The verdict is "late-even-nolvl" when the level check would have refused. The net worth band still applies; with net
 -- worth unknown (nwPct nil) there is no band, so the level check stays.
+-- An enemy not seen for maxNwAge counts with the items he had then, so the read is too low (i.nwStale: how many such
+-- enemies are in it). Each one takes lateEvenStaleMargin off the band ("late-nw-stale"). Game 251 t=2716: Radiant read
+-- nw=52280/59145 nwsrc=items-stale1 (-12%) and pushed; Dire's own total made it -19%. Over games 243 to 251 one read in
+-- ten was 9% or more too low with one such enemy in it, 5% with none.
 D.lateEvenTime = 35 * 60
 D.lateEvenUlts = 3
 D.lateEvenNwBehind = -0.12
+D.lateEvenStaleMargin = 0.05
 D.lateEvenLvlBehind = -1.5
 D.lateEvenNoLvlTime = 60 * 60
 D.lateEvenCooldown = 90 -- after a lost fight (deaths, outnumbered)
@@ -182,6 +187,9 @@ function StrengthRules.LateEven(i, nwPct, lvlLead)
 	end
 	if nwPct ~= nil and nwPct < D.lateEvenNwBehind then
 		return false, "late-behind-nw"
+	end
+	if nwPct ~= nil and nwPct < D.lateEvenNwBehind + D.lateEvenStaleMargin * (i.nwStale or 0) then
+		return false, "late-nw-stale"
 	end
 	if (lvlLead or 0) < D.lateEvenLvlBehind then
 		if nwPct ~= nil and (i.now or 0) >= D.lateEvenNoLvlTime then
