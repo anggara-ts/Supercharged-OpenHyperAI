@@ -86,7 +86,7 @@ local function scene()
 end
 
 -- He flees at 20% HP, a retreating ally next to him, from three enemy heroes 350, 400 and 450 away who would kill him.
--- s.own, s.hostile and s.neutral: the creeps around him.
+-- s.own and s.hostile: the lane creeps around him; s.neutral: the neutral ones.
 local function fleeing()
 	local s = scene()
 	local ally = Stub.teams[GetTeam()][2]
@@ -116,10 +116,16 @@ local function fleeing()
 		return enemy and s.enemies or { s.bot, ally }
 	end
 	s.bot.GetNearbyLaneCreeps = function(_, _, enemy)
-		return enemy and {} or s.own
+		return enemy and s.hostile or s.own
 	end
 	s.bot.GetNearbyCreeps = function(_, _, enemy)
-		return enemy and s.hostile or {}
+		local creeps = {}
+		for _, list in ipairs(enemy and { s.hostile, s.neutral } or { s.own }) do
+			for _, creep in ipairs(list) do
+				creeps[#creeps + 1] = creep
+			end
+		end
+		return creeps
 	end
 	s.bot.GetNearbyNeutralCreeps = function()
 		return s.neutral
@@ -147,31 +153,33 @@ T.test("infest: he escapes into a creep, never into an allied hero", function()
 	)
 end)
 
-T.test("infest: an enemy's or a neutral creep comes before our own, the nearest first", function()
+-- Game 252: a bot steers neither an enemy's creep nor one of ours from inside, so only the way to it counts.
+T.test("infest: the nearest lane creep, an enemy's or one of ours, and no neutral one", function()
 	local s = fleeing()
-	s.own[1] = s.creep(GetTeam())
+	s.neutral[1] = s.creep(TEAM_NEUTRAL, -50)
+	T.eq(s.flee(), nil, "a neutral creep at its camp may live for minutes")
 	s.hostile[1] = s.creep(GetOpposingTeam(), -600)
-	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "600 away, ours next to him")
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "the only lane creep")
 	T.ok(printedLine("infest host=creep_badguys_melee kind=enemy hp=0%.20 escape=yes besideEnemy=0 dist=600$"), "enemy")
-	s.neutral[1] = s.creep(TEAM_NEUTRAL, -300)
-	T.eq(s.flee(), "life_stealer_infest on npc_dota_neutral_kobold", "a neutral one is nearer")
-	T.ok(printedLine("infest host=neutral_kobold kind=neutral hp=0%.20 escape=yes besideEnemy=0 dist=300$"), "neutral")
-	s.neutral[1].IsAncientCreep = yes
-	s.hostile[1].IsDominated = yes
-	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "an ancient one and a dominated one")
+	s.own[1] = s.creep(GetTeam(), -300)
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "ours is nearer")
+	T.ok(printedLine("infest host=creep_goodguys_melee kind=own hp=0%.20 escape=yes besideEnemy=0 dist=300$"), "own")
+	s.hostile[2] = s.creep(GetOpposingTeam(), -200)
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "theirs is nearer again")
+	s.hostile[2].IsDominated = yes
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "not one that a player controls")
 end)
 
 T.test("infest: not into a creep that stands nearer to an enemy hero than to him", function()
 	local s = fleeing()
 	s.hostile[1] = s.creep(GetOpposingTeam(), 300)
-	s.neutral[1] = s.hostile[1]
 	T.eq(s.flee(), nil, "300 from him, 50 from an enemy hero")
 	s.own[1] = s.creep(GetTeam(), 300)
 	T.eq(s.flee(), nil, "one of ours there is no better")
 	s.own[2] = s.creep(GetTeam(), -500)
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "one of ours on the safe side")
 	T.eq(s.bot._infestStay.host, s.own[2])
-	T.ok(printedLine("kind=own hp=0%.20 escape=yes besideEnemy=1 dist=%d+$"), "the creep he left out is counted once")
+	T.ok(printedLine("kind=own hp=0%.20 escape=yes besideEnemy=2 dist=%d+$"), "the two he left out are counted")
 
 	s = fleeing()
 	s.hostile[1] = s.creep(GetOpposingTeam(), 300)
@@ -388,6 +396,7 @@ T.test("infest: the end line shows how far the creep walked while he was inside"
 	s.cooldown = 80
 	for i = 1, 3 do
 		creep._loc = home + Vector(3000 - 400 * i, 0, 0)
+		creep._hp = (1 - 0.3 * i) * creep._maxHp
 		s.creepThinks(creep, 0.4, 3000)
 	end
 	-- It dies, and so does he, before his next think: at our fountain.
@@ -396,8 +405,10 @@ T.test("infest: the end line shows how far the creep walked while he was inside"
 	Stub.time = Stub.time + 40
 	s.skills(nil)
 	T.ok(
-		printedLine("infest%-out .* secs=43%.0 by=host%-died .* home0=3000 home=1800 thinks=3 byUnit=%-$"),
-		"the creep's own walk"
+		printedLine(
+			"infest%-out .* secs=43%.0 by=host%-died .* hostHp=0%.10 moved=1200 home0=3000 home=1800 thinks=3 byUnit=%-$"
+		),
+		"the creep's own walk, and its HP at the last think"
 	)
 end)
 

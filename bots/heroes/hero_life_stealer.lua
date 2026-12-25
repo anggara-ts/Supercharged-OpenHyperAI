@@ -143,9 +143,8 @@ local nearbyAllies, nearbyEnemies
 -- on an allied hero: inside one the engine calls none of his functions but ItemPurchaseThink, and it does not carry out
 -- a Consume ordered from there. All five stays in the logs ended only when the host died, after 2.2 to 13.5 minutes.
 --
--- An escape (maintainer, 2026-12-25: "can lifestealer control the infested enemy creep/unit to escape?") goes into an
--- enemy's or a neutral creep when it can (X.PickEscapeHost), and he does not leave it by himself below this share of
--- HP.
+-- An escape goes into the nearest lane creep (X.PickEscapeHost), and he does not leave it by himself below this share
+-- of HP.
 local ESCAPE_DONE_HP = 0.9
 local ESCAPE_HOST_RANGE = 777
 -- The running stay, for the log and for the escape rule. It is on the bot handle because MinionThink runs in another
@@ -199,7 +198,7 @@ function X.NoteInfest(host, escape)
 		)
 	end
 	stay.orderAt, stay.skillsAt, stay.dist = now, now, distance
-	stay.home0 = GetUnitToLocationDistance(host, Fu.GetTeamFountain())
+	stay.home0, stay.from = GetUnitToLocationDistance(host, Fu.GetTeamFountain()), host:GetLocation()
 end
 -- From MinionThink of the creep he is inside of. consume: yes (the creep can use it now), no (it has the spell but
 -- cannot use it now) or none (it has no such spell).
@@ -210,6 +209,8 @@ function X.NoteCreepThink(creep, botHp, consume)
 	end
 	stay.thinks, stay.thinkAt = stay.thinks + 1, DotaTime()
 	stay.home = GetUnitToLocationDistance(creep, Fu.GetTeamFountain())
+	stay.moved = GetUnitToLocationDistance(creep, stay.from)
+	stay.hostHp = Fu.GetHP(creep)
 	if stay.thinks == 1 then
 		say(
 			"infest-creep-thinks host=%s kind=%s secs=%.1f hp=%.2f consume=%s",
@@ -222,7 +223,7 @@ function X.NoteCreepThink(creep, botHp, consume)
 	end
 end
 -- With every order to come out. byUnit: who was told to use Consume, "creep" or "hero". An order that works needs one
--- try or two; by=consume after many of them means that the creep died in the meantime.
+-- try or two; by=consume after many of them (game 252: 35 and 12) means that the creep died in the meantime.
 function X.NoteInfestExit(why, byUnit)
 	local stay = bot._infestStay
 	if stay ~= nil then
@@ -236,8 +237,9 @@ end
 -- From his skill think, which does not run inside an allied hero: a silence of a second or more is the stay (secs=).
 -- Should it run inside a creep, the stay goes on while his modifier or a think of the creep shows it.
 -- home0= and home=: how far the host was from our fountain when he went in, and at its last think (without a think: how
--- far he is when he is out). An enemy lane creep may walk toward our side by itself, so only thinks= above 0 with it
--- shows that he steered.
+-- far he is when he is out). moved=: how far from the place where he went in. An enemy lane creep may walk toward our
+-- side by itself, so only thinks= above 0 with it shows that he steered. hostHp=: the creep's share of HP at its last
+-- think (-1: it had none), at most 0.3 s before the end: low, it died with him inside; high, an order brought him out.
 function X.NoteInfestEnd(infestCooldown)
 	local stay = bot._infestStay
 	if stay == nil or bot:HasModifier("modifier_life_stealer_infest") then
@@ -261,8 +263,8 @@ function X.NoteInfestEnd(infestCooldown)
 			by = "host-died"
 		end
 		say(
-			"infest-out host=%s kind=%s secs=%.1f by=%s why=%s tries=%d hp0=%.2f hp=%.2f home0=%.0f home=%.0f thinks=%d "
-				.. "byUnit=%s",
+			"infest-out host=%s kind=%s secs=%.1f by=%s why=%s tries=%d hp0=%.2f hp=%.2f hostHp=%.2f moved=%.0f home0=%.0f "
+				.. "home=%.0f thinks=%d byUnit=%s",
 			stay.name,
 			stay.kind,
 			silent,
@@ -271,6 +273,8 @@ function X.NoteInfestEnd(infestCooldown)
 			stay.tries,
 			stay.hp,
 			Fu.GetHP(bot),
+			stay.hostHp or -1,
+			stay.moved or GetUnitToLocationDistance(bot, stay.from),
 			stay.home0,
 			stay.home or GetUnitToLocationDistance(bot, Fu.GetTeamFountain()),
 			stay.thinks,
@@ -305,6 +309,7 @@ function X.NoteInfestEnd(infestCooldown)
 		stay.skillsAt = now
 		if Fu.IsValid(stay.host) then
 			stay.home0 = GetUnitToLocationDistance(stay.host, Fu.GetTeamFountain())
+			stay.from = stay.host:GetLocation()
 		end
 	end
 end
@@ -339,10 +344,12 @@ function X.OrderConsume(creep, creepConsume, why)
 	end
 	return byUnit
 end
--- An enemy's or a neutral creep is his unit while he is inside of it (game text: "he can take control of the unit's
--- ability to move and attack"). Our own lane creep is not: it carries him until it dies. Unverified for bots: no game
--- has shown yet that such a creep gets this think and walks where it is told (`infest-creep-thinks`; home0= / home= /
--- thinks= on `infest-out`). Without it nobody steers the creep, and he stays in until it dies.
+-- The creep he is inside of gets this think, an enemy's and one of ours (game 252). The game text says of an enemy's
+-- or a neutral one that "he can take control of the unit's ability to move and attack", but a bot's orders did nothing.
+-- An enemy creep was told to walk home for 23 s and ended 306 farther from our fountain. In two stays he and the creep
+-- got 47 Consume orders, and he came out after 23 and 33 s, at full HP. So nobody steers it, and he stays in until it
+-- dies. The orders stay here in case they work at another moment: `infest-out` with one or two tries= and a high
+-- hostHp=, or with home= well below home0=, would show it.
 function X.MinionThink(hMinionUnit)
 	local creepConsume = hMinionUnit:GetAbilityByName("life_stealer_consume")
 	if not X.IsHost(hMinionUnit, creepConsume) then
@@ -630,15 +637,13 @@ function X.ConsiderOpenWounds()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
--- The creep he flees into, or nil. An enemy's or a neutral one first, the nearest: he can steer it (see X.MinionThink),
--- and without control an enemy lane creep should still walk its lane toward our side (not seen in a game). Our own lane
--- creep cannot be steered and walks at the enemy, so it comes last. Never one that stands nearer to an enemy hero than
--- to him: he would have to run into them. Second answer, for the log: how many enemy and neutral creeps in reach were
--- left out for that.
+-- The creep he flees into, or nil: the nearest lane creep, an enemy's or one of ours. Nobody steers it (see
+-- X.MinionThink) and he stays inside until it dies, healing 2 / 3 / 4% of his HP per second. So no neutral creep: at its
+-- camp it can live for minutes. Never one that stands nearer to an enemy hero than to him: he would have to run into
+-- them. Second answer, for the log: how many lane creeps in reach were left out for that.
 function X.PickEscapeHost()
 	local host, hostDistance = nil, math.huge
 	local besideEnemy = 0
-	local seen = {}
 	local function isBesideEnemy(creep, distance)
 		for _, enemyHero in pairs(nearbyEnemies) do
 			if
@@ -651,38 +656,20 @@ function X.PickEscapeHost()
 		end
 		return false
 	end
-	local function look(creep, isOwn)
-		local distance = GetUnitToUnitDistance(bot, creep)
-		if isBesideEnemy(creep, distance) then
-			besideEnemy = besideEnemy + (isOwn and 0 or 1)
-		elseif distance < hostDistance then
-			host, hostDistance = creep, distance
-		end
-	end
-	-- The first list held neutrals too in game 032 (push.lua); the API notes do not say so. Both lists, each creep
-	-- once.
-	for _, creeps in ipairs({
-		bot:GetNearbyCreeps(ESCAPE_HOST_RANGE, true) or {},
-		bot:GetNearbyNeutralCreeps(ESCAPE_HOST_RANGE) or {},
-	}) do
-		for _, creep in ipairs(creeps) do
+	for _, isEnemyCreep in ipairs({ true, false }) do
+		for _, creep in ipairs(bot:GetNearbyLaneCreeps(ESCAPE_HOST_RANGE, isEnemyCreep) or {}) do
 			if
-				not seen[creep]
-				and Fu.IsValid(creep)
-				and not creep:IsAncientCreep()
+				Fu.IsValid(creep)
 				and not creep:IsDominated()
 				and not creep:HasModifier("modifier_chen_holy_persuasion")
 				and not creep:HasModifier("modifier_dominated")
 			then
-				seen[creep] = true
-				look(creep, false)
-			end
-		end
-	end
-	if host == nil then
-		for _, creep in ipairs(bot:GetNearbyLaneCreeps(ESCAPE_HOST_RANGE, false) or {}) do
-			if Fu.IsValid(creep) then
-				look(creep, true)
+				local distance = GetUnitToUnitDistance(bot, creep)
+				if isBesideEnemy(creep, distance) then
+					besideEnemy = besideEnemy + 1
+				elseif distance < hostDistance then
+					host, hostDistance = creep, distance
+				end
 			end
 		end
 	end
