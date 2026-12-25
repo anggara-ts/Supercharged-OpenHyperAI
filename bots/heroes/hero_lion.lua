@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local ManaGiftRules = require(GetScriptDirectory() .. "/lib/systems/mana_gift_rules")
+local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
@@ -139,9 +140,12 @@ local fingerDesire, fingerTarget
 local aetherRange = 0
 local lastEarthSpikeTime = -99
 -- Mana for an ally (#48): one gift from its order to the end of the channel, { ally, name, at, allyMana, ownMana,
--- orders, channelAt, stopWhy }.
+-- orders, duration, breakRange, channelAt, seenAt, stopWhy }.
 local manaGift = nil
 local manaGiftFails, manaGiftWaitUntil = 0, -999
+-- His search for an ally to give to: at (the last look), tracks (where the low ones stand, ManaGiftRules.Stand), still
+-- (how long the one he picked had stood), skipLogAt.
+X.giftLook = { at = -999, tracks = {}, still = 0, skipLogAt = -999 }
 local botLevel, mpRatio, hpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
 	X.TrackManaGift()
@@ -226,6 +230,10 @@ function X.LogDrainTarget(target)
 		)
 	)
 end
+-- A hero's bot mode by name, for the gift's lines.
+function X.GiftModeName(hero)
+	return hero:IsBot() and RoamStats.ModeName(hero:GetActiveMode()) or "human"
+end
 -- Notes a gift at its first order; the order is sent again until the channel starts.
 function X.StartManaGift(ally)
 	if manaGift ~= nil then
@@ -240,23 +248,27 @@ function X.StartManaGift(ally)
 		allyMana = ally:GetMana(),
 		ownMana = bot:GetMana(),
 		startMode = bot:GetActiveMode(),
+		duration = manaDrainAbility:GetSpecialValueFloat("duration"),
+		breakRange = manaDrainAbility:GetSpecialValueInt("break_distance"),
 	}
 	print(
 		string.format(
-			"[SHy-LION] t=%.0f lion mana-gift ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f",
+			"[SHy-LION] t=%.0f lion mana-gift ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f still=%.1f allyMode=%s",
 			manaGift.at,
 			manaGift.name,
 			manaGift.allyMana,
 			ally:GetMaxMana(),
 			manaGift.ownMana,
 			bot:GetMaxMana(),
-			GetUnitToUnitDistance(bot, ally)
+			GetUnitToUnitDistance(bot, ally),
+			X.giftLook.still,
+			X.GiftModeName(ally)
 		)
 	)
 end
--- Follows a gift to its end and prints what the ally got (gained= also holds its own regeneration and casts). dist= is
--- the ally's distance and mode= his mode at the start / at the last look at the channel, act= his action after it: three
--- of four gifts in game 251 ended after 0.5 to 1.5 s with no reason of ours (the channel breaks at 1100, break_distance).
+-- Follows a gift to its end and prints what the ally got (gained= also holds its own regeneration and casts) and why it
+-- ended (ManaGiftRules.EndWhy). dist= is the ally's distance and mode= Lion's mode at the start / at the last look at the
+-- channel, act= his action after it: they say what replaced a channel that ended with why=cut.
 function X.TrackManaGift()
 	if manaGift == nil then
 		return
@@ -265,6 +277,7 @@ function X.TrackManaGift()
 	-- On cooldown while he channels: this is Mana Drain (no mana cost), not a teleport.
 	if bot:IsChanneling() and not manaDrainAbility:IsFullyCastable() then
 		manaGift.channelAt = manaGift.channelAt or now
+		manaGift.seenAt = now
 		manaGift.mode = bot:GetActiveMode()
 		if Fu.IsValidHero(manaGift.ally) then
 			manaGift.dist = GetUnitToUnitDistance(bot, manaGift.ally)
@@ -282,7 +295,11 @@ function X.TrackManaGift()
 			manaGiftFails = manaGiftFails + 1
 		end
 	end
-	local allyMana = Fu.IsValidHero(gift.ally) and gift.ally:GetMana() or gift.allyMana
+	local allyAlive = Fu.IsValidHero(gift.ally)
+	local allyMana = allyAlive and gift.ally:GetMana() or gift.allyMana
+	-- A dead Lion does not think: his channel ended when it was last seen, not at his first think after the respawn.
+	local died = gift.channelAt ~= nil and now - gift.seenAt > 1
+	local secs = gift.channelAt ~= nil and (died and gift.seenAt or now) - gift.channelAt or 0
 	print(
 		string.format(
 			"[SHy-LION] t=%.0f lion mana-gift-end ally=%s channel=%s secs=%.1f gained=%.0f paid=%.0f why=%s orders=%d "
@@ -290,10 +307,20 @@ function X.TrackManaGift()
 			now,
 			gift.name,
 			gift.channelAt ~= nil and "yes" or "no",
-			gift.channelAt ~= nil and now - gift.channelAt or 0,
+			secs,
 			allyMana - gift.allyMana,
 			gift.ownMana - bot:GetMana(),
-			gift.stopWhy or (gift.channelAt ~= nil and "done" or "no-channel"),
+			ManaGiftRules.EndWhy({
+				stopWhy = gift.stopWhy,
+				channelled = gift.channelAt ~= nil,
+				secs = secs,
+				duration = gift.duration,
+				allyAlive = allyAlive,
+				allyShare = allyAlive and allyMana / math.max(1, gift.ally:GetMaxMana()) or 0,
+				dist = allyAlive and GetUnitToUnitDistance(bot, gift.ally) or 0,
+				breakRange = gift.breakRange,
+				disabled = died or bot:IsStunned() or bot:IsHexed() or bot:IsSilenced(),
+			}),
 			gift.orders,
 			manaGiftFails,
 			gift.dist or -1,
@@ -303,10 +330,181 @@ function X.TrackManaGift()
 		)
 	)
 end
--- The ally that gets mana now, or nil. A gift that is ordered but not channelled yet keeps its ally.
+-- Says why an ally who is low on mana and in reach gets none: one line in SKIP_LOG_SECONDS.
+function X.LogGiftSkip(why, ally)
+	local now = DotaTime()
+	if why == "looking" or now - X.giftLook.skipLogAt < ManaGiftRules.SKIP_LOG_SECONDS then
+		return
+	end
+	X.giftLook.skipLogAt = now
+	print(
+		string.format(
+			"[SHy-LION] t=%.0f lion mana-gift-skip why=%s ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f still=%.1f "
+				.. "allyMode=%s mode=%s enemySeen=%.0f",
+			now,
+			why,
+			(string.gsub(ally.unit:GetUnitName(), "npc_dota_hero_", "")),
+			ally.mana,
+			ally.maxMana,
+			bot:GetMana(),
+			bot:GetMaxMana(),
+			ally.dist,
+			ally.still or -1,
+			X.GiftModeName(ally.unit),
+			X.GiftModeName(bot),
+			ally.enemySeen or -1
+		)
+	)
+end
+-- Whether a bot carries out a human's order or backs off from a danger ping. It reads the state only: the order
+-- module's own questions (ForBot) also end and log orders.
+function X.IsUnderHumanOrder(hero)
+	local state = require(GetScriptDirectory() .. "/lib/systems/human_orders").state
+	local playerId = hero:GetPlayerID()
+	local function obeys(order)
+		local entry = order ~= nil and order.bots[playerId] or nil
+		return entry ~= nil and entry.state == "obey"
+	end
+	return obeys(state.order) or obeys(state.danger)
+end
+-- What a hero of ours is at that comes before mana (ManaGiftRules.UrgentWhy), or nil. A human has no bot mode to read.
+function X.GiftUrgentWhy(hero)
+	if not hero:IsBot() then
+		return nil
+	end
+	local mode = hero:GetActiveMode()
+	return ManaGiftRules.UrgentWhy({
+		order = X.IsUnderHumanOrder(hero),
+		retreat = mode == BOT_MODE_RETREAT or Fu.IsRetreating(hero),
+		dodge = mode == BOT_MODE_EVASIVE_MANEUVERS,
+		attack = mode ~= BOT_MODE_TEAM_ROAM and Fu.IsGoingOnSomeone(hero),
+		defend = Fu.IsDefending(hero),
+		roshan = Fu.IsDoingRoshan(hero),
+		-- Our Tormentor mode is mode_assemble_with_humans_generic.lua.
+		tormentor = mode == BOT_MODE_ASSEMBLE_WITH_HUMANS or Fu.IsDoingTormentor(hero),
+		roam = mode == BOT_MODE_TEAM_ROAM and Fu.GetProperTarget(hero) ~= nil,
+	})
+end
+-- The allies in reach who are low on mana, emptiest first: { unit, mana, maxMana, dist }. With a gift ordered: its ally.
+function X.GiftAllies(castRange, amount)
+	local allies = {}
+	for _, allyHero in pairs(manaGift ~= nil and { manaGift.ally } or nearbyAllies) do
+		if
+			allyHero ~= bot
+			and Fu.IsValidHero(allyHero)
+			and not Fu.IsMeepoClone(allyHero)
+			and not Fu.IsSuspiciousIllusion(allyHero)
+			and Fu.IsInRange(bot, allyHero, castRange)
+		then
+			allies[#allies + 1] = {
+				unit = allyHero,
+				mana = allyHero:GetMana(),
+				maxMana = allyHero:GetMaxMana(),
+				dist = GetUnitToUnitDistance(bot, allyHero),
+			}
+		end
+	end
+	return manaGift ~= nil and allies or ManaGiftRules.LowAllies(allies, amount)
+end
+-- Lion's place for ManaGiftRules.PlaceWhy, and our towers near him (ownTowers). An enemy in sight answers it alone.
+function X.GiftPlace(enemyTowerCount)
+	local place = { enemies = #nearbyEnemies, towers = enemyTowerCount, ownTowers = {} }
+	if place.enemies > 0 or place.towers > 0 then
+		return place
+	end
+	place.hit = bot:WasRecentlyDamagedByAnyHero(ManaGiftRules.HIT_SECONDS)
+	place.hurt = bot:WasRecentlyDamagedByTower(2.0) or bot:WasRecentlyDamagedByCreep(2.0)
+	place.fight = Fu.IsInTeamFight(bot, 1200)
+	place.urgent = X.GiftUrgentWhy(bot)
+	-- defend.lua Defend.GetBaseSiege, kept 10 s after the last sighting.
+	local states = Fu.Utils.GameStates
+	local siege = states ~= nil and states.baseSiege or nil
+	place.baseSiege = siege ~= nil and DotaTime() - siege.at <= 10
+	place.ownTowers = bot:GetNearbyTowers(1600, false) or {}
+	if #place.ownTowers > 0 then
+		for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+			local creepTarget = Fu.IsValid(creep) and creep:GetAttackTarget() or nil
+			for _, tower in pairs(place.ownTowers) do
+				place.towerSiege = place.towerSiege or creepTarget == tower
+			end
+		end
+	end
+	return place
+end
+-- Enemy heroes as { x, y, ago }: the ones in sight, or with lost where each living one was seen last.
+function X.GiftEnemies(lost)
+	local enemies = {}
+	if not lost then
+		for _, enemyHero in pairs(Fu.GetRealEnemyHeroes()) do
+			local loc = enemyHero:GetLocation()
+			enemies[#enemies + 1] = { x = loc.x, y = loc.y, ago = 0 }
+		end
+		return enemies
+	end
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			if seen ~= nil and seen.location ~= nil then
+				enemies[#enemies + 1] = { x = seen.location.x, y = seen.location.y, ago = seen.time_since_seen or 999 }
+			end
+		end
+	end
+	return enemies
+end
+-- Why this ally gets nothing now, or nil: his own state (ManaGiftRules.AllyWhy), then the enemy heroes around Lion, around
+-- him and at our towers near them. Where an enemy out of sight was seen last is read only when all the rest is fine.
+function X.AllyGiftWhy(ally, range, ownTowers)
+	local unit = ally.unit
+	local why = ManaGiftRules.AllyWhy({
+		dist = ally.dist,
+		range = range,
+		running = Fu.IsRunning(unit),
+		still = ally.still,
+		watched = ally.watched,
+		busy = unit:IsChanneling()
+			or unit:IsInvulnerable()
+			or unit:HasModifier("modifier_fountain_aura_buff")
+			or not Fu.CanCastOnTargetAdvanced(unit),
+		hit = unit:WasRecentlyDamagedByAnyHero(ManaGiftRules.HIT_SECONDS),
+		urgent = X.GiftUrgentWhy(unit),
+	})
+	if why ~= nil then
+		return why
+	end
+	local lionLoc, allyLoc = bot:GetLocation(), unit:GetLocation()
+	local spots = {
+		{ x = lionLoc.x, y = lionLoc.y, range = ManaGiftRules.SAFE_RANGE, why = "enemy" },
+		{ x = allyLoc.x, y = allyLoc.y, range = ManaGiftRules.SAFE_RANGE, why = "ally-enemy" },
+	}
+	for _, tower in pairs(ownTowers) do
+		local loc = tower:GetLocation()
+		spots[#spots + 1] = { x = loc.x, y = loc.y, range = ManaGiftRules.TOWER_RANGE, why = "tower-enemy" }
+	end
+	why, ally.enemySeen = ManaGiftRules.EnemyWhy(spots, X.GiftEnemies(false))
+	if why == nil then
+		why, ally.enemySeen = ManaGiftRules.EnemyWhy(spots, X.GiftEnemies(true))
+	end
+	return why
+end
+-- Calls off a gift that does not channel yet: its order is taken back (Lion would walk after an ally who left) and not
+-- sent again.
+function X.DropManaGift(why)
+	manaGift.stopWhy = why
+	bot:Action_ClearActions(false)
+end
+-- The ally that gets mana now, or nil (#48; maintainer, 2026-12-25: "only to gift mana to low mana ally, when the
+-- surrounding is safe and not in any urgency"). He looks twice a second. An order that did not become a channel is sent
+-- again only after all of it was checked again; a reason that came up calls the gift off (while the order is queued or
+-- cast, Fu.CanNotUseAbility skips this). Nothing tells the ally to stay.
 function X.ConsiderManaGift(castRange, enemyTowerCount)
-	-- The cheap reads first: this runs on every think while the spell is ready.
-	if manaGift == nil and (mpRatio < ManaGiftRules.MIN_OWN or #nearbyEnemies > 0) then
+	local now, look = DotaTime(), X.giftLook
+	if manaGift == nil then
+		if now - look.at < ManaGiftRules.LOOK_SECONDS then
+			return nil
+		end
+		look.at = now
+	elseif manaGift.stopWhy ~= nil then
 		return nil
 	end
 	local amount = ManaGiftRules.Amount(
@@ -314,57 +512,60 @@ function X.ConsiderManaGift(castRange, enemyTowerCount)
 		manaDrainAbility:GetSpecialValueInt("ally_pct"),
 		manaDrainAbility:GetSpecialValueFloat("duration")
 	)
-	local skipWhy = ManaGiftRules.SkipWhy({
-		fails = manaGiftFails,
-		wait = manaGiftWaitUntil - DotaTime(),
-		own = mpRatio,
-		amount = amount,
-		retreating = Fu.IsRetreating(bot),
-		hurt = bot:WasRecentlyDamagedByAnyHero(2.0)
-			or bot:WasRecentlyDamagedByTower(2.0)
-			or bot:WasRecentlyDamagedByCreep(2.0),
-		fight = Fu.IsInTeamFight(bot, 1200),
-		enemies = #nearbyEnemies,
-		towers = enemyTowerCount,
-	})
-	if skipWhy ~= nil then
+	local allies = X.GiftAllies(castRange, amount)
+	if #allies == 0 then
 		if manaGift ~= nil then
-			manaGift.stopWhy = manaGift.stopWhy or skipWhy
+			X.DropManaGift("ally-gone")
 		end
 		return nil
 	end
-	if manaGift ~= nil then
-		return Fu.IsValidHero(manaGift.ally) and manaGift.ally or nil
+	local place = nil
+	local why = ManaGiftRules.OwnWhy({
+		fails = manaGiftFails,
+		wait = manaGiftWaitUntil - now,
+		own = mpRatio,
+		amount = amount,
+	})
+	if why == nil then
+		-- Where they stand comes before the other reads: one that fails for a moment must not start the count again.
+		for _, ally in ipairs(allies) do
+			local loc = ally.unit:GetLocation()
+			ally.still, ally.watched = ManaGiftRules.Stand(look.tracks, ally.unit:GetPlayerID(), loc.x, loc.y, now)
+		end
+		place = X.GiftPlace(enemyTowerCount)
+		why = ManaGiftRules.PlaceWhy(place)
 	end
-	local allies, reads = {}, {}
-	for _, allyHero in pairs(nearbyAllies) do
-		if allyHero ~= bot and Fu.IsValidHero(allyHero) and not Fu.IsMeepoClone(allyHero) then
-			allies[#allies + 1] = allyHero
-			reads[#reads + 1] = {
-				mana = allyHero:GetMana(),
-				maxMana = allyHero:GetMaxMana(),
-				ready = Fu.IsInRange(bot, allyHero, castRange)
-					and not Fu.IsRunning(allyHero)
-					and not allyHero:IsChanneling()
-					and not allyHero:IsInvulnerable()
-					and not allyHero:HasModifier("modifier_fountain_aura_buff")
-					and Fu.CanCastOnTargetAdvanced(allyHero),
-			}
+	if why == nil then
+		-- For an order sent again, one step of the ally is fine while the cast still reaches him.
+		local range = manaGift ~= nil and castRange or math.min(castRange, ManaGiftRules.START_RANGE)
+		for _, ally in ipairs(allies) do
+			local allyWhy = X.AllyGiftWhy(ally, range, place.ownTowers)
+			if allyWhy == nil then
+				look.still = ally.still
+				return ally.unit
+			end
+			why = why or allyWhy
 		end
 	end
-	local pick = ManaGiftRules.Pick(reads, amount)
-	return pick ~= nil and allies[pick] or nil
+	if manaGift ~= nil then
+		X.DropManaGift(why)
+	else
+		X.LogGiftSkip(why, allies[1])
+	end
+	return nil
 end
 function X.ConsiderStopDrain()
 	if manaGift ~= nil and manaGift.channelAt ~= nil and bot:IsChanneling() then
 		local ally = manaGift.ally
 		local allyAlive = Fu.IsValidHero(ally)
-		manaGift.stopWhy = ManaGiftRules.StopWhy({
-			retreating = Fu.IsRetreating(bot),
-			enemyNear = #Fu.GetEnemiesNearLoc(bot:GetLocation(), ManaGiftRules.STOP_RANGE) > 0,
-			allyAlive = allyAlive,
-			allyShare = allyAlive and ally:GetMana() / math.max(1, ally:GetMaxMana()) or 0,
-		}) or manaGift.stopWhy
+		manaGift.stopWhy = manaGift.stopWhy
+			or ManaGiftRules.StopWhy({
+				enemyNear = #Fu.GetEnemiesNearLoc(bot:GetLocation(), ManaGiftRules.STOP_RANGE) > 0
+					or allyAlive and #Fu.GetEnemiesNearLoc(ally:GetLocation(), ManaGiftRules.STOP_RANGE) > 0,
+				urgent = X.GiftUrgentWhy(bot),
+				allyAlive = allyAlive,
+				allyShare = allyAlive and ally:GetMana() / math.max(1, ally:GetMaxMana()) or 0,
+			})
 		return manaGift.stopWhy ~= nil and BOT_ACTION_DESIRE_HIGH or BOT_ACTION_DESIRE_NONE
 	end
 	if X.IsAbilityEChanneling() and Fu.IsRetreating(bot) then
