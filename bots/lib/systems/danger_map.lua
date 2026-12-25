@@ -8,6 +8,7 @@
 --   DangerMap.SeenDanger(loc)       like Danger, only the enemies seen in the last 2s
 --   DangerMap.OwnTower(loc)         our nearest living tower: distance, covers a lane wave there, the tower
 --   DangerMap.FarmSkip(bot, loc, enemyCamp, isWave)   why the farm skips a spot (nil = keep), and its numbers
+--   DangerMap.LastHp(playerId)      the enemy's HP share when he was last in sight (nil: not seen since his respawn)
 -- The last-seen info is read from the asking bot's team, so a snapshot is only rebuilt for GetTeam().
 local Rules = require(GetScriptDirectory() .. "/lib/systems/danger_map_rules")
 
@@ -61,11 +62,17 @@ local function Rebuild(snap, team, now)
 	local enemyTeam = GetOpposingTeam()
 	-- The latest speed seen per enemy, at least DEFAULT_SPEED (a slow reads low for a moment). Not the fastest ever:
 	-- one haste rune or Charge of Darkness would keep a huge reach for the rest of the game.
+	-- Also his HP share, kept while he is out of sight (LastHp). An illusion carries his player id but its own HP, so a
+	-- unit that looks like one is left out (Phantom Lancer; the required module is loaded long before the first build).
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	for _, hero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
 		if hero ~= nil and hero:IsAlive() and hero:IsHero() and not hero:IsIllusion() then
 			local pid = hero:GetPlayerID()
 			if pid ~= nil then
 				snap.speeds[pid] = math.max(hero:GetCurrentMovementSpeed() or 0, Rules.DEFAULT_SPEED)
+				if not Fu.IsSuspiciousIllusion(hero) then
+					snap.lastHp[pid] = hero:GetHealth() / math.max(1, hero:GetMaxHealth())
+				end
 			end
 		end
 	end
@@ -90,11 +97,19 @@ local function Rebuild(snap, team, now)
 			else
 				x, y, unseen = fx, fy, math.max(now, 0)
 			end
-			local entry = { pid = pid, x = x, y = y, unseen = unseen, speed = snap.speeds[pid] or Rules.DEFAULT_SPEED }
+			local entry = {
+				pid = pid,
+				x = x,
+				y = y,
+				unseen = unseen,
+				speed = snap.speeds[pid] or Rules.DEFAULT_SPEED,
+				hp = snap.lastHp[pid],
+			}
 			enemies[#enemies + 1] = entry
 			byPid[pid] = entry
 		else
 			snap.dead[pid] = true
+			snap.lastHp[pid] = nil -- he comes back with full HP
 		end
 	end
 	local allies = {}
@@ -127,7 +142,17 @@ function DangerMap.Snapshot(team)
 	if fresh or team ~= GetTeam() then
 		return snap
 	end
-	snap = snap or { speeds = {}, dead = {}, respawnAt = {}, sideMemo = {}, coverMemo = {}, memo = {}, seenMemo = {} }
+	snap = snap
+		or {
+			speeds = {},
+			lastHp = {},
+			dead = {},
+			respawnAt = {},
+			sideMemo = {},
+			coverMemo = {},
+			memo = {},
+			seenMemo = {},
+		}
 	DangerMap.byTeam[team] = snap
 	local ok, err = pcall(Rebuild, snap, team, now)
 	if not ok then
@@ -186,6 +211,12 @@ function DangerMap.OwnTower(loc)
 		snap.coverMemo[key] = cached
 	end
 	return cached.d, cached.covered, cached.tower
+end
+
+-- An enemy hero's HP share when he was last in sight (now, while he is); nil when he was not seen since his respawn.
+function DangerMap.LastHp(playerId)
+	local snap = DangerMap.Snapshot()
+	return snap ~= nil and snap.lastHp ~= nil and snap.lastHp[playerId] or nil
 end
 
 function DangerMap.Missing(team)

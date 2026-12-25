@@ -16,7 +16,8 @@
 -- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold; src= fog= forecast=
 -- tier= say what made enemies=; may= deficit= r_raw= nw_lead= lvl_lead= blind= the power read's parts, game 216 fix;
 -- disabled= the enemy heroes at the spot disabled now, night 12-23 fix; hold_out= ours on the far hold counted in
--- ready=R/P's P, game 245 fix), [SHy-BOARD] opener-cast-skip (a cast the call
+-- ready=R/P's P, game 245 fix; left_hurt= the enemies not counted because they left nearly dead, game 252 fix),
+-- [SHy-BOARD] opener-cast-skip (a cast the call
 -- did not follow; r= disabled= cast_ago= retreat_ago=, night 12-23 fix),
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
 -- game 242; near=full r=, game 251), [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why), the followers'
@@ -206,24 +207,28 @@ end
 -- Enemy heroes seen near the spot in the last FOG_SEEN seconds (in sight now included). Since the game 213 fix only a
 -- floor under LaneCounts' fog count (which covers it while the danger map has a snapshot). The second count (game 216
 -- fix) is every alive enemy hero that may be at the spot (TeamBoardRules.MayBeAt: in sight there, or last seen close
--- enough for the time since, or never seen), for the power read only.
+-- enough for the time since, or never seen), for the power read only. The third is the enemies left out of both because
+-- they left nearly dead (TeamBoardRules.LeftHurt, game 252 fix; left_hurt= on the engage line).
 local function FogCount(spotLoc)
-	local count, may = 0, 0
+	local count, may, leftHurt = 0, 0, 0
 	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
 		if IsHeroAlive(pid) then
 			local info = GetHeroLastSeenInfo(pid)
 			local last = info ~= nil and info[1] or nil
 			local dist = last ~= nil and last.location ~= nil and Dist2(last.location, spotLoc) or nil
 			local ago = last ~= nil and last.time_since_seen or nil
-			if dist ~= nil and ago ~= nil and ago <= Rules.FOG_SEEN and dist <= Rules.PRESENT_RADIUS then
-				count = count + 1
-			end
-			if Rules.MayBeAt(dist, ago) then
+			local mayBe = Rules.MayBeAt(dist, ago)
+			if mayBe and Rules.LeftHurt(DangerMap.LastHp(pid), ago) then
+				leftHurt = leftHurt + 1
+			elseif mayBe then
 				may = may + 1
+				if dist ~= nil and ago ~= nil and ago <= Rules.FOG_SEEN and dist <= Rules.PRESENT_RADIUS then
+					count = count + 1
+				end
 			end
 		end
 	end
-	return count, may
+	return count, may, leftHurt
 end
 
 -- The team's lead (nwPct, lvlLead) for the power read's deficit (TeamBoardRules.Deficit), read at most every LEAD_EVERY
@@ -279,7 +284,8 @@ end
 -- The lane read's fog and forecast counts at the spot (#303's defend.lua LaneFogCount, the same danger map snapshot and
 -- numbers): fog = the enemies seen in the last FOG_COUNT_SEEN s that could be within the danger map's RADIUS of the spot
 -- in its HORIZON; forecast = TeamBoardRules.ForecastCount. Fu.TeamGroup's (#303) numbers and ForecastCount when it is
--- loaded, so both reads count alike. 0, 0 without a snapshot.
+-- loaded, so both reads count alike. 0, 0 without a snapshot. An enemy who left nearly dead is in neither
+-- (TeamBoardRules.StillFighting, game 252 fix).
 local function LaneCounts(spotLoc)
 	local snap = DangerMap.Snapshot()
 	if snap == nil or snap.enemies == nil then
@@ -288,13 +294,13 @@ local function LaneCounts(spotLoc)
 	local TeamGroup = Fu.TeamGroup
 	local maxUnseen = TeamGroup ~= nil and TeamGroup.FOG_COUNT_SEEN or Rules.FOG_COUNT_SEEN
 	local DangerRules = DangerMap.Rules
-	local fog =
-		DangerRules.Danger(snap.enemies, spotLoc.x, spotLoc.y, DangerRules.RADIUS, DangerRules.HORIZON, maxUnseen)
+	local enemies = Rules.StillFighting(snap.enemies)
+	local fog = DangerRules.Danger(enemies, spotLoc.x, spotLoc.y, DangerRules.RADIUS, DangerRules.HORIZON, maxUnseen)
 	local forecast
 	if TeamGroup ~= nil and TeamGroup.ForecastCount ~= nil then
-		forecast = TeamGroup.ForecastCount(snap.enemies, spotLoc.x, spotLoc.y)
+		forecast = TeamGroup.ForecastCount(enemies, spotLoc.x, spotLoc.y)
 	else
-		forecast = Rules.ForecastCount(snap.enemies, spotLoc.x, spotLoc.y)
+		forecast = Rules.ForecastCount(enemies, spotLoc.x, spotLoc.y)
 	end
 	return fog, forecast
 end
@@ -479,7 +485,7 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 		end
 	end
 	local fog, forecast = LaneCounts(spotLoc)
-	local fogFloor, may = FogCount(spotLoc)
+	local fogFloor, may, leftHurt = FogCount(spotLoc)
 	fog = math.max(fog, fogFloor)
 	local counted, src = Rules.SpotCount(seen, fog, forecast)
 	local powerEnemies = math.max(counted, may)
@@ -565,6 +571,7 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 		nwPct = nwPct,
 		lvlLead = lvlLead,
 		powerEnemies = powerEnemies,
+		leftHurt = leftHurt,
 		blind = blind,
 		ally = allyPower,
 		enemy = enemyPower,
@@ -590,7 +597,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d hold_out=%d",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d hold_out=%d left_hurt=%d",
 			now,
 			ShortName(bot),
 			spot,
@@ -625,7 +632,8 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.blind or 0,
 			s.openerCast ~= nil and (tostring(s.openerCast.name) .. ":" .. tostring(s.openerCast.spell)) or "-",
 			s.disabled or 0,
-			s.holdOut or 0
+			s.holdOut or 0,
+			s.leftHurt or 0
 		)
 	)
 end

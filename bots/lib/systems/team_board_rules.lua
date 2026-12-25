@@ -111,6 +111,16 @@ TeamBoardRules.DEFICIT_MAX = 1
 -- unverified; a TP is faster and is not covered). It feeds only the power read (EnemyPower, Against), not the head
 -- count, the MIN_ENEMIES gate or the far hold.
 TeamBoardRules.REACH_SPEED = 350
+-- An enemy hero out of sight who was under LEFT_HURT_HP when last seen has left the fight: for LEFT_HURT_SECONDS he
+-- counts neither in the spot's number of enemies nor in the power read (LeftHurt). Game 252, Dire bottom T1: Bloodseeker
+-- teleported home at 0.10 HP (t=842-845) and the call counted him until t=855: `hold why=timeout-power power=even
+-- r=0.95 enemies=4 seen=2 may=4` at t=845, three of ours fight-ready 1500 behind the tower. Without him that read is
+-- 462 against 364 (r=1.27) and the ready-check of t=836 ends in a go; the three went in at t=855, on the maintainer's
+-- ping, and killed two for none.
+-- 20 s: at the fountain he went from 0.08 to 0.82 HP in 13 s (t=845-858), and a second TP waits 80 s (items.txt
+-- item_tpscroll AbilityCooldown). 0.25 is a choice, below READY_HP, where a hero of ours stops counting as ready.
+TeamBoardRules.LEFT_HURT_HP = 0.25
+TeamBoardRules.LEFT_HURT_SECONDS = 20
 -- Game 242 (the spot's count reads it since the game 245 fix; a map-scale choice of the fix plan, not game data):
 --   HOLD_NEAR: a hero within this of its own hold point (team_board.lua HoldSpot) waits there; HoldOut counts those the
 --     spot count leaves out (farther than PRESENT_RADIUS from the tower: the far spot, 1500 behind it with a 150 spread,
@@ -319,6 +329,34 @@ function TeamBoardRules.MayBeAt(dist, ago)
 		return true
 	end
 	return dist <= TeamBoardRules.PRESENT_RADIUS + TeamBoardRules.REACH_SPEED * math.max(0, ago)
+end
+
+-- Has an enemy hero left the fight nearly dead? hp = his HP share when last in sight (nil: unknown), ago = the seconds
+-- since (nil: never seen). One in sight never has: the reads weigh him by his HP.
+function TeamBoardRules.LeftHurt(hp, ago)
+	return hp ~= nil
+		and ago ~= nil
+		and ago > 0
+		and ago <= TeamBoardRules.LEFT_HURT_SECONDS
+		and hp < TeamBoardRules.LEFT_HURT_HP
+end
+
+-- The danger map's enemies without those who left nearly dead (LeftHurt); the same table when none did.
+function TeamBoardRules.StillFighting(enemies)
+	local kept = nil
+	for index, e in ipairs(enemies or {}) do
+		if TeamBoardRules.LeftHurt(e.hp, e.unseen) then
+			if kept == nil then
+				kept = {}
+				for i = 1, index - 1 do
+					kept[i] = enemies[i]
+				end
+			end
+		elseif kept ~= nil then
+			kept[#kept + 1] = e
+		end
+	end
+	return kept or enemies or {}
 end
 
 -- The power read: "blind" (no enemy hero in sight to read), "losing", "against", "even" or "for", the ratio and the raw

@@ -1294,6 +1294,93 @@ T.test("team board: the power read counts an enemy that may be there, not one se
 	T.ok(string.find(line, "need=2 ", 1, true) ~= nil, "the head count stays on the placed three: " .. line)
 end)
 
+-- Game 252, Dire bottom T1: Bloodseeker went home at 0.10 HP and stayed in the count until t=855.
+T.test("team board rules: an enemy who left nearly dead is not counted (game 252 t=845)", function()
+	local R = rules()
+	T.ok(R.LeftHurt(0.10, 3), "last seen at 0.10 HP 3 s ago")
+	T.eq(R.LeftHurt(0.10, 0), false, "in sight: weighed by his HP, not left out")
+	T.eq(R.LeftHurt(0.25, 3), false, "0.25 HP: still a fighter")
+	T.eq(R.LeftHurt(0.10, 21), false, "after 20 s he may be back, healed")
+	T.eq(R.LeftHurt(nil, 3), false, "HP never seen: counts")
+	T.eq(R.LeftHurt(0.10, nil), false, "never seen: counts")
+	-- The danger map's five entries at t=845; the leaver was 2100 from the tower when he vanished.
+	local all = {
+		{ x = 0, y = 0, unseen = 0, hp = 0.8 },
+		{ x = 2100, y = 0, unseen = 1, hp = 0.10 },
+		{ x = 500, y = 0, unseen = 0, hp = 0.9 },
+		{ x = 900, y = 0, unseen = 2 },
+	}
+	T.eq(R.ForecastCount(all, 0, 0), 4)
+	local kept = R.StillFighting(all)
+	T.eq(#kept, 3)
+	T.eq(R.ForecastCount(kept, 0, 0), 3)
+	T.eq(#all, 4, "the danger map's own list is not changed")
+	T.ok(R.StillFighting(kept) == kept, "nobody left: the same table")
+	-- The call: ready-check since t=836 (ready=3/3 opener=-), ally=462, the two in sight worth 242.5 together.
+	local function read(counted)
+		local power, ratio = R.PowerTag(462, R.EnemyPower(242.5, 2, counted), 2)
+		local call = { state = "ready-check", why = "opener", at = 836, checkSince = 836, latchUntil = 841 }
+		local s = {
+			need = R.FollowersNeeded(counted),
+			present = 3,
+			ready = 3,
+			power = power,
+			ratio = ratio,
+			enemies = counted,
+			powerEnemies = counted,
+			seen = 2,
+			towerHp = 0.85,
+			inTower = 0,
+			tier = 1,
+		}
+		return R.Step(call, s, 845), power, ratio
+	end
+	local call, power, ratio = read(4)
+	T.eq(power, "even", "as played: r=0.95")
+	T.near(ratio, 0.95, 0.01)
+	T.eq(call.state .. " " .. call.why, "hold timeout-power")
+	call, power, ratio = read(3)
+	T.eq(power, "for", "without him: r=1.27")
+	T.near(ratio, 1.27, 0.01)
+	T.eq(call.state .. " " .. call.why, "go timeout")
+end)
+
+T.test("team board: the spot's count leaves out an enemy who went home at 0.10 HP (game 252)", function()
+	local Stub = T.stub
+	local function engageLine(hpShare)
+		local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 845 })
+		local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		B.Reset()
+		local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+		local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+		at(ours[1], TOP_T2.x - 100, TOP_T2.y - 600)
+		at(ours[2], TOP_T2.x - 200, TOP_T2.y - 600)
+		for i = 1, 3 do
+			at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+		end
+		at(theirs[5], 5000, 5000)
+		theirs[4]._hp = theirs[4]:GetMaxHealth() * hpShare
+		local original = GetHeroLastSeenInfo
+		_G.GetHeroLastSeenInfo = function(pid)
+			if pid == theirs[4]:GetPlayerID() then
+				return { { location = Vector(TOP_T2.x + 2100, TOP_T2.y, 0), time_since_seen = 3 } }
+			end
+			return original(pid)
+		end
+		B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2], theirs[3] }, { tier = 2 }, function() end)
+		_G.GetHeroLastSeenInfo = original
+		return printedMatch("engage spot=top2") or "no board line"
+	end
+	local hurt = engageLine(0.10)
+	T.ok(string.find(hurt, "enemies=3 seen=3", 1, true) ~= nil, hurt)
+	T.ok(string.find(hurt, "may=3 ", 1, true) ~= nil, hurt)
+	T.ok(string.find(hurt, "left_hurt=1", 1, true) ~= nil, hurt)
+	local healthy = engageLine(0.60)
+	T.ok(string.find(healthy, "enemies=4 seen=3", 1, true) ~= nil, healthy)
+	T.ok(string.find(healthy, "may=4 ", 1, true) ~= nil, healthy)
+	T.ok(string.find(healthy, "left_hurt=0", 1, true) ~= nil, healthy)
+end)
+
 T.test("team board: with no call the count is redone each think and a third enemy calls at once (t=2112)", function()
 	local Stub = T.stub
 	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 2112 })
