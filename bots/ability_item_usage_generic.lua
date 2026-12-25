@@ -14857,4 +14857,14 @@ do
 	Perf.WrapDetailIn(Dispel, "ShouldUseSelfDispelItem", "Dispel.Self")
 	Perf.WrapDetailIn(Dispel, "ShouldUseAllyDispelItem", "Dispel.Ally")
 end
+-- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
+-- last, so it is the outermost wrapper and its lines bracket everything the engine calls.
+do
+	local MeepoTrace = require(GetScriptDirectory() .. "/lib/systems/meepo_trace")
+	ItemUsageThink = MeepoTrace.Wrap("ItemUsageThink", ItemUsageThink)
+	AbilityUsageThink = MeepoTrace.Wrap("AbilityUsageThink", AbilityUsageThink)
+	BuybackUsageThink = MeepoTrace.Wrap("BuybackUsageThink", BuybackUsageThink)
+	CourierUsageThink = MeepoTrace.Wrap("CourierUsageThink", CourierUsageThink)
+	AbilityLevelUpThink = MeepoTrace.Wrap("AbilityLevelUpThink", AbilityLevelUpThink)
+end
 return Usage

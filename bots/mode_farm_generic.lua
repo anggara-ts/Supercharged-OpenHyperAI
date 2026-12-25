@@ -3092,3 +3092,12 @@ do
 		return StrengthPush.FarmCap(bot, farmGetDesire(...))
 	end
 end
+-- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
+-- last, so it is the outermost wrapper and its lines bracket everything the engine calls.
+do
+	local MeepoTrace = require(GetScriptDirectory() .. "/lib/systems/meepo_trace")
+	GetDesire = MeepoTrace.Wrap("farm.GetDesire", GetDesire)
+	Think = MeepoTrace.Wrap("farm.Think", Think)
+	OnStart = MeepoTrace.Wrap("farm.OnStart", OnStart)
+	OnEnd = MeepoTrace.Wrap("farm.OnEnd", OnEnd)
+end

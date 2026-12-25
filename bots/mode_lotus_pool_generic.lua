@@ -243,3 +243,12 @@ do
 	GetDesire = Perf.Wrap("lotus_pool.GetDesire", GetDesire)
 	Think = Perf.Wrap("lotus_pool.Think", Think)
 end
+-- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
+-- last, so it is the outermost wrapper and its lines bracket everything the engine calls.
+do
+	local MeepoTrace = require(GetScriptDirectory() .. "/lib/systems/meepo_trace")
+	GetDesire = MeepoTrace.Wrap("lotus_pool.GetDesire", GetDesire)
+	Think = MeepoTrace.Wrap("lotus_pool.Think", Think)
+	OnStart = MeepoTrace.Wrap("lotus_pool.OnStart", OnStart)
+	OnEnd = MeepoTrace.Wrap("lotus_pool.OnEnd", OnEnd)
+end

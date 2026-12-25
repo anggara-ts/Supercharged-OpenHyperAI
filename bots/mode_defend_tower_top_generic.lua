@@ -27,3 +27,12 @@ do
 	GetDesire = Perf.Wrap("defend_tower_top.GetDesire", GetDesire)
 	Think = Perf.Wrap("defend_tower_top.Think", Think)
 end
+-- [SHy-MTRACE] Meepo call trace (#139): bots/lib/systems/meepo_trace.lua. Off unless Customize.Debug_Meepo_Trace;
+-- last, so it is the outermost wrapper and its lines bracket everything the engine calls.
+do
+	local MeepoTrace = require(GetScriptDirectory() .. "/lib/systems/meepo_trace")
+	GetDesire = MeepoTrace.Wrap("defend_tower_top.GetDesire", GetDesire)
+	Think = MeepoTrace.Wrap("defend_tower_top.Think", Think)
+	OnStart = MeepoTrace.Wrap("defend_tower_top.OnStart", OnStart)
+	OnEnd = MeepoTrace.Wrap("defend_tower_top.OnEnd", OnEnd)
+end
