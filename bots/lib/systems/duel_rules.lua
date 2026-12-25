@@ -157,7 +157,7 @@ end
 --                are stunned while another enemy hero is within LANE_STUN_ALLY_RADIUS of the target
 --   lane-meas    the measured time to die (toDieMeas, the HP really lost over ~2 s) is under LANE_DANGER_SECONDS while
 --                our HP share is under LANE_MEAS_HP (Sniper: 3.1 s at 0.42; the estimate read 7.2)
---   lane-no-wave no lane creep of ours within LANE_WAVE_RADIUS (Sniper t=493: ours=0)
+--   lane-no-wave no lane creep of ours within LANE_WAVE_RADIUS (Sniper t=493: ours=0), from LANE_WAVE_FROM on
 -- s: { hp, toDieMeas, towerNear, hpDrop, stunnedWithAlly, ourCreeps (nil: not counted) }. Returns the why or nil.
 -- The values are choices, not game data (the tower range is read from the tower).
 DuelRules.LANE_TOWER_PAD = 300
@@ -166,6 +166,16 @@ DuelRules.LANE_BURST_SECONDS = 3
 DuelRules.LANE_STUN_ALLY_RADIUS = 900
 DuelRules.LANE_MEAS_HP = 0.75
 DuelRules.LANE_WAVE_RADIUS = 1200
+-- Before this time nobody has a wave in the lane, so a missing one is no reason to leave: in games 244, 246, 251 and 252
+-- `duel-lane-leave why=no-wave` ended fights before the horn (Techies t=-36, three of ours against one). The creeps
+-- leave the barracks at 0:00 and walk at 325 (npc_units.txt), about 17 s to the middle of the mid lane.
+DuelRules.LANE_WAVE_FROM = 20
+function DuelRules.LaneWave(now, creeps)
+	if now < DuelRules.LANE_WAVE_FROM then
+		return nil
+	end
+	return creeps
+end
 -- Game 188 fix (#330 item 64): the only laning death came 2 s after `duel-lane-stay ... act=edge`. Lion t=475
 -- `duel-lane-stay target=crystal_maiden hp=0.64 toKill=16.0 toDie=7.6 lane=time act=edge`, with 6 enemy creeps on him
 -- since t=474 (`[SHy-RETREAT] creep-aggro-hold start creeps=6`), rooted, 0.80 -> 0 in 3.5 s, dead at t=477 with an
@@ -1402,7 +1412,7 @@ function DuelRules.Read(bot)
 				end
 			end
 		end
-		ourCreeps = #(bot:GetNearbyLaneCreeps(DuelRules.LANE_WAVE_RADIUS, false) or {})
+		ourCreeps = DuelRules.LaneWave(now, #(bot:GetNearbyLaneCreeps(DuelRules.LANE_WAVE_RADIUS, false) or {}))
 		-- Game 188 fix (DuelRules.LaneLoses): enemy lane creeps attacking us, and enemy heroes seen near us in the last
 		-- LANE_MISSING_SECONDS that are out of sight now.
 		creepHitters = 0

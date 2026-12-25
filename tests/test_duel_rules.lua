@@ -773,6 +773,11 @@ T.test("duel: game 186 lane leaves: measured time, no wave, burst, tower (Sniper
 	-- Sniper t=493: our wave gone.
 	T.eq(select(2, laneRead(0.72, 20, 10, { ourCreeps = 0 })), "lane-no-wave", "no creep of ours")
 	T.eq(select(2, laneRead(0.72, 20, 10, { ourCreeps = nil })), "lane-trade", "not counted")
+	-- Game 252 t=-36: no lane creep exists before the horn, and the first wave needs its walk.
+	T.eq(R.LaneLeave({ hp = 0.72, ourCreeps = R.LaneWave(-36, 0) }), nil, "before the horn")
+	T.eq(R.LaneLeave({ hp = 0.72, ourCreeps = R.LaneWave(10, 0) }), nil, "the first wave is on its way")
+	T.eq(R.LaneLeave({ hp = 0.72, ourCreeps = R.LaneWave(493, 0) }), "lane-no-wave", "later it counts")
+	T.eq(R.LaneLeave({ hp = 0.72, ourCreeps = R.LaneWave(493, 3) }), nil, "our wave is there")
 	-- Bex t=313-315: 0.73 -> 0.32 in 2 s: a burst.
 	T.eq(select(2, laneRead(0.32, 24.6, 9, { hpDrop = 0.41 })), "lane-burst", "Bex HP fell 0.41")
 	T.eq(
