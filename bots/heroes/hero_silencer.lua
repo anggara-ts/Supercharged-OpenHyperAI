@@ -649,9 +649,9 @@ function X.ConsiderE()
 end
 -- The area search of the team-fight rule below: a circle of 600 whose centre is within 1400 of the ally.
 local FIGHT_REACH, FIGHT_RADIUS = 1400, 600
--- Two real enemy heroes such a circle can cover, and how many real ones are near. The engine's search counts illusions
--- as heroes, so an enemy's images alone could draw the 120 s ultimate (#48); Fu.GetEnemiesNearLoc leaves illusions and
--- clones out.
+-- Two real enemy heroes such a circle can cover, and how many real ones are near. Whether the engine's search counts
+-- illusions as heroes is not known (the skip line below shows it); if it does, an enemy's images alone could draw the
+-- 120 s ultimate (#48). Fu.GetEnemiesNearLoc leaves illusions and clones out.
 local function realPairNear(location)
 	local enemies = Fu.GetEnemiesNearLoc(location, FIGHT_REACH + FIGHT_RADIUS)
 	for i = 1, #enemies do
