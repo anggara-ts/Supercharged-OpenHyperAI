@@ -10,8 +10,11 @@
 --   DangerMap.OwnTower(loc)         our nearest living tower: distance, covers a lane wave there, the tower
 --   DangerMap.FarmSkip(bot, loc, enemyCamp, isWave)   why the farm skips a spot (nil = keep), and its numbers
 --   DangerMap.LastHp(playerId)      the enemy's HP share when he was last in sight (nil: not seen since his respawn)
+--   DangerMap.LastPower(playerId)   the enemy's fight power, at full HP, when he was last in sight (nil: never seen)
 -- The last-seen info is read from the asking bot's team, so a snapshot is only rebuilt for GetTeam().
 local Rules = require(GetScriptDirectory() .. "/lib/systems/danger_map_rules")
+-- Pure rules, no requires of their own: HeroPower, the one formula of the team call's strength read (LastPower).
+local BoardRules = require(GetScriptDirectory() .. "/lib/systems/team_board_rules")
 
 local DangerMap = { byTeam = {}, REFRESH = 0.5, TOWER_REFRESH = 5, Rules = Rules }
 -- How cautious the map is: 1 = default, 0 = off (no farm skips, no isolated bonus), between 0 and 1 a shorter
@@ -63,8 +66,9 @@ local function Rebuild(snap, team, now)
 	local enemyTeam = GetOpposingTeam()
 	-- The latest speed seen per enemy, at least DEFAULT_SPEED (a slow reads low for a moment). Not the fastest ever:
 	-- one haste rune or Charge of Darkness would keep a huge reach for the rest of the game.
-	-- Also his HP share, kept while he is out of sight (LastHp). An illusion carries his player id but its own HP, so a
-	-- unit that looks like one is left out (Phantom Lancer; the required module is loaded long before the first build).
+	-- Also his HP share and his fight power, kept while he is out of sight (LastHp, LastPower). An illusion carries his
+	-- player id but its own HP, so a unit that looks like one is left out (Phantom Lancer; the required module is loaded
+	-- long before the first build).
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	for _, hero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
 		if hero ~= nil and hero:IsAlive() and hero:IsHero() and not hero:IsIllusion() then
@@ -73,6 +77,12 @@ local function Rebuild(snap, team, now)
 				snap.speeds[pid] = math.max(hero:GetCurrentMovementSpeed() or 0, Rules.DEFAULT_SPEED)
 				if not Fu.IsSuspiciousIllusion(hero) then
 					snap.lastHp[pid] = hero:GetHealth() / math.max(1, hero:GetMaxHealth())
+					snap.lastPower[pid] = BoardRules.HeroPower(
+						hero:GetRawOffensivePower(),
+						hero:GetAttackDamage(),
+						hero:GetAttackSpeed(),
+						1
+					)
 				end
 			end
 		end
@@ -147,6 +157,7 @@ function DangerMap.Snapshot(team)
 		or {
 			speeds = {},
 			lastHp = {},
+			lastPower = {},
 			dead = {},
 			respawnAt = {},
 			sideMemo = {},
@@ -218,6 +229,13 @@ end
 function DangerMap.LastHp(playerId)
 	local snap = DangerMap.Snapshot()
 	return snap ~= nil and snap.lastHp ~= nil and snap.lastHp[playerId] or nil
+end
+
+-- An enemy hero's fight power at full HP (TeamBoardRules.HeroPower) when he was last in sight; nil when he never was. It
+-- outlives his death: he comes back as strong as he was.
+function DangerMap.LastPower(playerId)
+	local snap = DangerMap.Snapshot()
+	return snap ~= nil and snap.lastPower ~= nil and snap.lastPower[playerId] or nil
 end
 
 function DangerMap.Missing(team)

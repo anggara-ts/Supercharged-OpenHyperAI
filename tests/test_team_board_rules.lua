@@ -756,8 +756,10 @@ T.test("team board rules: a far hold is kept through a dip in the count (game 24
 end)
 
 -- Game 251, Radiant bottom T2, t=1125-1145: five of ours, the read close (0.98 with one unseen, 0.82, 0.88), all of them
--- 1500 behind the tower while it went from full HP to 0.44. Maintainer, 2026-12-25: "let's try closer".
-T.test("team board rules: a full team waits near its T2 on a close read (game 251 t=1125)", function()
+-- 1500 behind the tower while it went from full HP to 0.44. Maintainer, 2026-12-25: "let's try closer". Game 252, Radiant
+-- bottom T2, t=928-960: four or five of ours at 0.60 to 0.75, 1500 behind it while it went from full HP to 0.27; the same
+-- day: "let's try bots wait closer to t2, and let them chip when waiting for allies to arrive".
+T.test("team board rules: four or five of ours wait near a T2 on a read that is not losing (games 251, 252)", function()
 	local R = rules()
 	local function read(enemies, present, power, ratio, tier)
 		return {
@@ -776,28 +778,30 @@ T.test("team board rules: a full team waits near its T2 on a close read (game 25
 	T.eq(select(2, R.FarHold("chip", "power-fog", read(4, 5, "even", 0.98), nil, 1132)), "full", "t=1132, one unseen")
 	T.eq(select(2, R.FarHold("chip", "power", read(5, 5, "against", 0.82), nil, 1137)), "full", "t=1137, five of them")
 	T.eq(select(2, R.FarHold("hold", "tower-falling-power", read(5, 5, "against", 0.88), nil, 1145)), "full", "falling")
-	-- What stays far: a clearly worse read, four of ours, a T1, nobody in sight.
-	T.eq(R.FarHold("hold", "power", read(4, 5, "against", 0.78), nil, 1125), true, "0.78")
+	T.eq(select(2, R.FarHold("chip", "power", read(5, 4, "against", 0.71), nil, 928)), "full", "game 252 t=928, four")
+	T.eq(select(2, R.FarHold("chip", "power", read(5, 4, "against", 0.6), nil, 953)), "full", "game 252 t=953")
+	-- What stays far: a losing read, three of ours, a T1, nobody in sight.
+	T.eq(R.FarHold("hold", "power", read(4, 5, "losing", 0.59), nil, 960), true, "0.59")
 	T.eq(R.FarHold("chip", "power", read(5, 5, "losing", 0.34), nil, 1993), true, "game 251 top T2 t=1993: 0.34")
-	T.eq(R.FarHold("chip", "power", read(5, 4, "against", 0.85), nil, 1986), true, "four of ours")
+	T.eq(R.FarHold("chip", "power", read(5, 3, "against", 0.85), nil, 1986), true, "three of ours")
 	T.eq(R.FarHold("hold", "power", read(4, 5, "against", 0.85, 1), nil, 900), true, "a T1")
 	T.eq(R.FarHold("hold", "power", read(4, 5, "blind", 0), nil, 1125), true, "nobody in sight")
 end)
 
-T.test("team board rules: a full team near its T2 goes back only on a clear change", function()
+T.test("team board rules: ours near their T2 go back only on a clear change", function()
 	local R = rules()
 	local function near(s, fullAt, now)
 		s.tier = 2
 		return R.FullNear(s, fullAt, now)
 	end
-	T.eq(near({ present = 5, power = "against", ratio = 0.72 }, 1130, 1131), true, "0.72 a second after a near read")
-	T.eq(near({ present = 4, power = "against", ratio = 0.85 }, 1130, 1131), true, "one of ours died")
-	T.eq(near({ present = 3, power = "against", ratio = 0.85 }, 1130, 1131), false, "two died")
-	T.eq(near({ present = 5, power = "against", ratio = 0.68 }, 1130, 1131), false, "0.68")
+	T.eq(near({ present = 5, power = "losing", ratio = 0.52 }, 1130, 1131), true, "0.52 a second after a near read")
+	T.eq(near({ present = 3, power = "against", ratio = 0.62 }, 1130, 1131), true, "one of four died")
+	T.eq(near({ present = 2, power = "against", ratio = 0.62 }, 1130, 1131), false, "two died")
+	T.eq(near({ present = 5, power = "losing", ratio = 0.48 }, 1130, 1131), false, "0.48")
 	T.eq(near({ present = 5, power = "blind", ratio = 0 }, 1130, 1133), true, "they stepped into the fog")
 	T.eq(near({ present = 5, power = "blind", ratio = 0 }, 1130, 1136), false, "6 s with nobody in sight")
-	T.eq(near({ present = 5, power = "against", ratio = 0.72 }, 1120, 1131), false, "an old near read does not count")
-	-- The 5 s of a far read (FarKeep) do not hold a full team back.
+	T.eq(near({ present = 5, power = "losing", ratio = 0.52 }, 1120, 1131), false, "an old near read does not count")
+	-- The 5 s of a far read (FarKeep) do not hold them back.
 	local far, why, kept = R.FarKeep(false, "full", "hold", { enemies = 4 }, { at = 1124, why = "power" }, 1125)
 	T.eq(far, false, "near at once")
 	T.eq(why, "full")
@@ -856,6 +860,7 @@ T.test("team board: five at a T2 wait 700 behind it, and a ranged one hits the w
 	T.ok(line ~= nil and string.find(line, "hold_behind=700 far=no", 1, true) ~= nil, tostring(line))
 	T.ok(line ~= nil and string.find(line, "near=full r=0.85 tier=2", 1, true) ~= nil, tostring(line))
 	T.eq(steps[1].step, "lane-hold", "no creep there: the hold")
+	T.eq(bot._boardHoldAt, 1125, "the hold's stamp, for hold_poke.lua")
 	local d = math.sqrt((steps[1].target.x - TOP_T2.x) ^ 2 + (steps[1].target.y - TOP_T2.y) ^ 2)
 	T.ok(d >= 500 and d <= 900, "700 behind the tower (got " .. d .. ")")
 	-- A creep hits the tower and no enemy hero reaches the spot 550 behind it: walk there, then hit it.
@@ -958,13 +963,15 @@ T.test("team board rules: an even read against 4+ with some unseen is against us
 	T.eq((R.Against({ power = "even", enemies = 3, seen = 2 })), false, "against three the head count decides")
 	T.eq((R.Against({ power = "for", enemies = 5, seen = 1 })), false)
 	same2(true, "power", nil, R.Against({ power = "blind", enemies = 3, seen = 0 }))
-	-- The t=1436 call: four of ours, three ready, Puck's opener up, a hero under the tower: chip, not go, and far back.
+	-- The t=1436 call: four of ours, three ready, Puck's opener up, a hero under the tower: chip, not go. Four of them on a
+	-- read this close wait near their T2 (FullNear, 2026-12-25); three would wait far back.
 	local s = {
 		need = R.FollowersNeeded(4),
 		present = 4,
 		ready = 3,
 		opener = PB,
 		power = power,
+		ratio = ratio,
 		enemies = 4,
 		seen = 3,
 		tier = 2,
@@ -974,6 +981,8 @@ T.test("team board rules: an even read against 4+ with some unseen is against us
 	local call = R.Step(nil, s, 1436)
 	T.eq(call.state, "chip", "the old call: go why=ready")
 	T.eq(call.why, "power-fog")
+	same2(false, "full", nil, R.FarHold(call.state, call.why, s))
+	s.present = 3
 	same2(true, "power", nil, R.FarHold(call.state, call.why, s))
 	-- t=1051: counted as the forecast's 4, the even 0.94 read turns against (503 vs 535 * 4 / 3).
 	local power1051 = R.PowerTag(503, R.EnemyPower(535, 3, 4), 3)
@@ -1256,6 +1265,23 @@ T.test("team board rules: a blind bot is never the opener (game 216 t=2113, Puck
 	T.eq(skipped, 1)
 end)
 
+-- Game 244, Radiant top T2: with one of the four in sight the read said enemy=2307 (his 577 four times, t=2681), five
+-- seconds later, all four in sight, 1010. Maintainer, 2026-12-25: "let's try using average last known strength".
+T.test("team board rules: an unseen enemy counts with the average last known power (game 244 t=2681)", function()
+	local R = rules()
+	T.near(R.EnemyPower(576.75, 1, 4), 2307, 0.1, "nothing known: the one in sight, four times")
+	T.near(R.EnemyPower(576.75, 1, 4, 433.25, 3), 1010, 0.1, "the other three as last seen")
+	T.near(R.EnemyPower(500, 1, 4, 300, 2), 1300, 0.1, "one of the three never seen: as the one in sight")
+	T.near(R.EnemyPower(500, 2, 3, 600, 2), 800, 0.1, "two may be the one who is missing: their average")
+	T.near(R.EnemyPower(500, 3, 3, 600, 2), 500, 0.1, "all counted are in sight")
+	T.eq(R.EnemyPower(0, 0, 4, 900, 4), 0, "nobody in sight: a blind read, as before")
+	-- His HP when last seen counts for 20 s, then he is healed.
+	T.near(R.LastKnownPower(400, 0.25, 5), 200, 0.1)
+	T.near(R.LastKnownPower(400, 0.25, 21), 400, 0.1)
+	T.near(R.LastKnownPower(400, nil, 5), 400, 0.1, "back from a death: full HP")
+	T.eq(R.LastKnownPower(nil, 1, 5), nil, "never seen")
+end)
+
 T.test("team board: the power read counts an enemy that may be there, not one seen elsewhere (game 216)", function()
 	local Stub = T.stub
 	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 2113 })
@@ -1271,6 +1297,18 @@ T.test("team board: the power read counts an enemy that may be there, not one se
 	at(theirs[4], 5000, 5000)
 	at(theirs[5], 5000, 5100)
 	at(theirs[3], 5000, 5200)
+	-- Two strong ones in sight (103 each), the two that may be there weaker when last seen (62 each).
+	for i = 1, 4 do
+		theirs[i].GetRawOffensivePower = function()
+			return 99
+		end
+		theirs[i].GetAttackDamage = function()
+			return i <= 2 and 100 or 36
+		end
+		theirs[i].GetAttackSpeed = function()
+			return 1
+		end
+	end
 	local original = GetHeroLastSeenInfo
 	_G.GetHeroLastSeenInfo = function(pid)
 		if pid == theirs[3]:GetPlayerID() then
@@ -1292,6 +1330,8 @@ T.test("team board: the power read counts an enemy that may be there, not one se
 	T.ok(string.find(line, "enemies=3 seen=2", 1, true) ~= nil, line)
 	T.ok(string.find(line, "may=4 ", 1, true) ~= nil, line)
 	T.ok(string.find(line, "need=2 ", 1, true) ~= nil, "the head count stays on the placed three: " .. line)
+	T.ok(string.find(line, "enemy=329 ", 1, true) ~= nil, "2 x 103 in sight and 2 x 62 as last seen: " .. line)
+	T.ok(string.find(line, "known=2 enemy_sight=411", 1, true) ~= nil, "the old read, four times 103: " .. line)
 end)
 
 -- Game 252, Dire bottom T1: Bloodseeker went home at 0.10 HP and stayed in the count until t=855.
@@ -1705,7 +1745,7 @@ T.test("team board rules: FreshCall, the call a read makes on its own (out_call=
 	T.eq(state, "ready-check")
 	T.eq(why, "opener")
 	T.eq(far, false)
-	-- Game 245 top T2 (t=958-973), all four counted: still far, for power.
+	-- Game 245 top T2 (t=958-973), all four counted: held for power, near the tower since 2026-12-25 (r=0.7, FullNear).
 	state, why, far = read({
 		need = 4,
 		present = 4,
@@ -1720,7 +1760,7 @@ T.test("team board rules: FreshCall, the call a read makes on its own (out_call=
 	})
 	T.eq(state, "chip")
 	T.eq(why, "power")
-	T.eq(far, true)
+	T.eq(far, false)
 end)
 
 local function countMatch(pattern)

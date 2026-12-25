@@ -139,7 +139,7 @@ T.test("danger map: team snapshot from the last-seen info", function()
 	T.eq(info.ownTower, -1, "no tower of ours in the stub")
 end)
 
-T.test("danger map: an enemy's last-seen HP is kept, a clone's is not, a death clears it", function()
+T.test("danger map: an enemy's last-seen HP and power are kept, a clone's are not, a death clears the HP", function()
 	local Stub = T.stub
 	Stub.reset({ hero = "npc_dota_hero_lich", time = 845 })
 	local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
@@ -147,7 +147,18 @@ T.test("danger map: an enemy's last-seen HP is kept, a clone's is not, a death c
 	local hero = enemies[1]
 	local pid = hero:GetPlayerID()
 	hero._hp = hero:GetMaxHealth() * 0.10
+	hero.GetRawOffensivePower = function()
+		return 99
+	end
+	hero.GetAttackDamage = function()
+		return 100
+	end
+	hero.GetAttackSpeed = function()
+		return 1
+	end
 	T.near(DangerMap.LastHp(pid), 0.10, 0.01)
+	-- His fight power is kept at full HP (TeamBoardRules.HeroPower): log(100) * sqrt(500).
+	T.near(DangerMap.LastPower(pid), 102.97, 0.01)
 	-- Out of sight: the list no longer holds him, his last HP stays.
 	local originalList = GetUnitList
 	local listed = {}
@@ -173,6 +184,7 @@ T.test("danger map: an enemy's last-seen HP is kept, a clone's is not, a death c
 	end
 	Stub.time = 851
 	T.eq(DangerMap.LastHp(pid), nil)
+	T.near(DangerMap.LastPower(pid), 102.97, 0.01, "he comes back as strong as he was")
 	_G.IsHeroAlive, _G.GetUnitList = originalAlive, originalList
 end)
 

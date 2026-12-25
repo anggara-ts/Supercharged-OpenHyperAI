@@ -132,16 +132,20 @@ TeamBoardRules.HOLD_NEAR = 600
 -- in the game). Map-scale choices of the fix plan, not game data.
 TeamBoardRules.FAR_KEEP_SECONDS = 5
 TeamBoardRules.FAR_RELEASE_ENEMIES = 2
--- A full team waits near its T2 (FullNear). Maintainer, 2026-12-25: "yes they were too far and not chipping to defend.
+-- Enough of us wait near our T2 (FullNear). Maintainer, 2026-12-25: "yes they were too far and not chipping to defend.
 -- let's try closer". Game 251, Radiant bottom T2: all five stood at the far spot (t=1125-1145 `hold_behind=1500 far=power
 -- present=5`, r 0.98 / 0.82 / 0.88 against 4-5) while the tower went from full HP to 0.44 in 10 s. At a tower of
 -- FULL_TIER with FULL_PRESENT of ours there and a power ratio of FULL_RATIO or more the hold stays at the near spot,
 -- whatever its reason, and goes back only under FULL_KEEP_PRESENT or FULL_KEEP_RATIO. Choices, not game data.
+-- It asked for all five and 0.8 at first, and that was too rare: game 252, Radiant bottom T2, four or five there at 0.60 to
+-- 0.75 from t=928 on, near for 2 s only (t=958-960), and the tower went from full HP to 0.08. In games 240 to 252 it fits
+-- 8 of 175 T2 hold lines against 4+; four at 0.6 (LOSING_RATIO: every read that is not losing) fits 48. Maintainer,
+-- 2026-12-25: "let's try bots wait closer to t2, and let them chip when waiting for allies to arrive".
 TeamBoardRules.FULL_TIER = 2
-TeamBoardRules.FULL_PRESENT = 5
-TeamBoardRules.FULL_RATIO = 0.8
-TeamBoardRules.FULL_KEEP_PRESENT = 4
-TeamBoardRules.FULL_KEEP_RATIO = 0.7
+TeamBoardRules.FULL_PRESENT = 4
+TeamBoardRules.FULL_RATIO = 0.6
+TeamBoardRules.FULL_KEEP_PRESENT = 3
+TeamBoardRules.FULL_KEEP_RATIO = 0.5
 -- A cast is an escape, not an opener (OpenerCastGate's "retreat", night 12-23 fix, items 7 and 24), when the caster
 -- retreated (retreat mode, or a retreat desire of 0.9 or more: hero_state.lua bot._retreatHighAt) from ESCAPE_WINDOW s
 -- before the cast on. On a read against us (Against) the call follows a cast only with an enemy hero at the spot
@@ -299,14 +303,37 @@ function TeamBoardRules.SpotCount(seen, fog, forecast)
 	return counted, "forecast"
 end
 
--- The enemy side of the read: the power of the heroes in sight plus, for each enemy counted at the spot but not in
--- sight (fog), the average power of those in sight. A read that sees fewer than are there is not in our favour.
-function TeamBoardRules.EnemyPower(seenPower, seen, counted)
-	seen, counted = seen or 0, counted or 0
-	if seen <= 0 then
-		return seenPower or 0
+-- An enemy hero's power as last known: power = HeroPower at full HP when last in sight (DangerMap.LastPower; nil: never
+-- seen), hp = his HP share then, ago = the seconds since. After LEFT_HURT_SECONDS he counts as healed. nil when unknown.
+function TeamBoardRules.LastKnownPower(power, hp, ago)
+	if power == nil then
+		return nil
 	end
-	return (seenPower or 0) + (seenPower or 0) / seen * math.max(0, counted - seen)
+	if hp == nil or ago == nil or ago > TeamBoardRules.LEFT_HURT_SECONDS then
+		hp = 1
+	end
+	return power * TeamBoardRules.HpWeight(hp)
+end
+
+-- The enemy side of the read: the power of the heroes in sight plus, for each enemy counted at the spot but not in
+-- sight, the average last known power of the unseen ones that may be there (knownPower = their sum, known = how many;
+-- LastKnownPower). One of whom nothing is known counts with the average of those in sight, as every unseen one did
+-- before. Maintainer, 2026-12-25: "yes let's try using average last known strength". The old number moved with who
+-- happened to be in sight: game 252 bottom T2 from r=0.83 (t=958) to 0.59 (t=960) with the same four counted, game 244
+-- top T2 from enemy=2307 (one in sight) to 1010 (all four) in 5 s (t=2681-2686). In games 240 to 252 somebody counted was
+-- out of sight in 436 of 557 board lines.
+function TeamBoardRules.EnemyPower(seenPower, seen, counted, knownPower, known)
+	seenPower, seen, counted, known = seenPower or 0, seen or 0, counted or 0, known or 0
+	if seen <= 0 then
+		return seenPower
+	end
+	local missing = math.max(0, counted - seen)
+	local asKnown = math.min(missing, known)
+	local power = seenPower + seenPower / seen * (missing - asKnown)
+	if asKnown > 0 then
+		power = power + (knownPower or 0) / known * asKnown
+	end
+	return power
 end
 
 -- The team's deficit for the power read (0 when not behind): nwPct = (our net worth - theirs) / theirs (nil: unknown,
@@ -546,8 +573,8 @@ end
 -- Is the power read against us? s.power "against", "losing" or "blind" is; an "even" one is too while the team is behind
 -- (s.deficit > 0, Deficit; why "power-behind", game 216 fix), and against FAR_HOLD_ENEMIES or more when some of them are
 -- not in sight (s.seen below the count: the larger of s.enemies and s.powerEnemies, the heroes that may be there):
--- EnemyPower gave each unseen one the average power of those in sight, a guess. Live game 213 t=1436, Radiant mid T2: the
--- board saw 3 of the 4 the lane read counted (`fog=4 forecast=4`) and the lane rule held on `power=no allyRaw=692
+-- where they are is a guess (until 2026-12-25 their power was one too, EnemyPower). Live game 213 t=1436, Radiant mid
+-- T2: the board saw 3 of the 4 the lane read counted (`fog=4 forecast=4`) and the lane rule held on `power=no allyRaw=692
 -- enemyRaw=843 raw_enemies=4`; counted as 4, the board's read is 715 against 516 * 4 / 3 = 688, r=1.04 "even", and it
 -- went in (`go why=ready ready=3/4`): Puck, Techies and Io died within 8 s. Returns against and the hold's why: "power",
 -- "power-behind" for an even read while behind, or "power-fog" for the guessed even read.
@@ -681,7 +708,7 @@ function TeamBoardRules.Step(call, s, now)
 	return newCall(prev, want, why, now, s), prevState ~= want
 end
 
--- Does a full team stay near its T2 (the constants above)? fullAt: the last read that said so with a ratio (nil: none);
+-- Do enough of us stay near our T2 (the constants above)? fullAt: the last read that said so with a ratio (nil: none);
 -- within FAR_KEEP_SECONDS of it the lower keep numbers count, and a read with nobody in sight (power "blind", ratio 0)
 -- changes nothing.
 function TeamBoardRules.FullNear(s, fullAt, now)
@@ -706,8 +733,8 @@ end
 -- against 4+ is far too: the call does not go in there. Against fewer than FAR_HOLD_ENEMIES (but more than
 -- FAR_RELEASE_ENEMIES) a losing or blind read holds far too (night 12-23 fix, item 14: game 242 t=843, mid2
 -- `state=chip why=power enemies=3 power=losing` held at 700 between two far holds). Returns far (bool) and why ("short",
--- "power", "power-losing", "power-blind", "override", "read-losing" / "read-blind" against fewer than 4, "full" for a full
--- team that stays near its T2 (FullNear, fullAt), or nil when near).
+-- "power", "power-losing", "power-blind", "override", "read-losing" / "read-blind" against fewer than 4, "full" when
+-- enough of us stay near our T2 (FullNear, fullAt), or nil when near).
 function TeamBoardRules.FarHold(state, why, s, fullAt, now)
 	s = s or {}
 	if state ~= "hold" and state ~= "chip" then
@@ -744,7 +771,7 @@ end
 -- call's state; s its inputs; kept the spot's record from the last read ({ at = the last far read, why = its reason },
 -- nil: none). A far read renews the record. A near read on a hold or chip stays far (why "kept") while the last far read
 -- is under FAR_KEEP_SECONDS old and more than FAR_RELEASE_ENEMIES enemy heroes are counted; a ready-check or go ends
--- it, and so does a full team near its T2 (farWhy "full"). Returns far, its why and the record to keep (nil when none).
+-- it, and so do enough of us near our T2 (farWhy "full"). Returns far, its why and the record to keep (nil when none).
 function TeamBoardRules.FarKeep(far, farWhy, state, s, kept, now)
 	if far then
 		return true, farWhy, { at = now, why = farWhy }

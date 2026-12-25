@@ -208,9 +208,11 @@ end
 -- floor under LaneCounts' fog count (which covers it while the danger map has a snapshot). The second count (game 216
 -- fix) is every alive enemy hero that may be at the spot (TeamBoardRules.MayBeAt: in sight there, or last seen close
 -- enough for the time since, or never seen), for the power read only. The third is the enemies left out of both because
--- they left nearly dead (TeamBoardRules.LeftHurt, game 252 fix; left_hurt= on the engage line).
+-- they left nearly dead (TeamBoardRules.LeftHurt, game 252 fix; left_hurt= on the engage line). The last two are the summed
+-- last known power of those of the second count who are not in sight, and how many of them have one
+-- (TeamBoardRules.LastKnownPower; known= on the engage line).
 local function FogCount(spotLoc)
-	local count, may, leftHurt = 0, 0, 0
+	local count, may, leftHurt, knownPower, known = 0, 0, 0, 0, 0
 	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
 		if IsHeroAlive(pid) then
 			local info = GetHeroLastSeenInfo(pid)
@@ -222,13 +224,19 @@ local function FogCount(spotLoc)
 				leftHurt = leftHurt + 1
 			elseif mayBe then
 				may = may + 1
+				if ago == nil or ago > 0 then
+					local power = Rules.LastKnownPower(DangerMap.LastPower(pid), DangerMap.LastHp(pid), ago)
+					if power ~= nil then
+						knownPower, known = knownPower + power, known + 1
+					end
+				end
 				if dist ~= nil and ago ~= nil and ago <= Rules.FOG_SEEN and dist <= Rules.PRESENT_RADIUS then
 					count = count + 1
 				end
 			end
 		end
 	end
-	return count, may, leftHurt
+	return count, may, leftHurt, knownPower, known
 end
 
 -- The team's lead (nwPct, lvlLead) for the power read's deficit (TeamBoardRules.Deficit), read at most every LEAD_EVERY
@@ -485,7 +493,7 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 		end
 	end
 	local fog, forecast = LaneCounts(spotLoc)
-	local fogFloor, may, leftHurt = FogCount(spotLoc)
+	local fogFloor, may, leftHurt, knownPower, known = FogCount(spotLoc)
 	fog = math.max(fog, fogFloor)
 	local counted, src = Rules.SpotCount(seen, fog, forecast)
 	local powerEnemies = math.max(counted, may)
@@ -546,7 +554,7 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 	end
 	-- Our tower counts as Fu.WeAreStronger counts it: sqrt(damage * attack speed * 5).
 	allyPower = allyPower + math.sqrt(math.max(0, building:GetAttackDamage() * building:GetAttackSpeed() * 5))
-	local enemyPower = Rules.EnemyPower(seenPower, seen, powerEnemies)
+	local enemyPower = Rules.EnemyPower(seenPower, seen, powerEnemies, knownPower, known)
 	local power, ratio, rawRatio = Rules.PowerTag(allyPower, enemyPower, seen, deficit)
 	local present, ready, opener, caught, skipped = Rules.Count(entries)
 	return {
@@ -572,9 +580,12 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 		lvlLead = lvlLead,
 		powerEnemies = powerEnemies,
 		leftHurt = leftHurt,
+		known = known,
 		blind = blind,
 		ally = allyPower,
 		enemy = enemyPower,
+		-- What the read was before the last known power (enemy_sight= on the engage line).
+		enemySight = Rules.EnemyPower(seenPower, seen, powerEnemies),
 		towerHp = Fu.GetHP(building),
 		inTower = inTower,
 		disabled = disabled,
@@ -597,7 +608,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d hold_out=%d left_hurt=%d",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s src=%s fog=%d forecast=%d tier=%d may=%d deficit=%.2f r_raw=%.2f nw_lead=%s lvl_lead=%s blind=%d cast=%s disabled=%d hold_out=%d left_hurt=%d known=%d enemy_sight=%d",
 			now,
 			ShortName(bot),
 			spot,
@@ -633,7 +644,9 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.openerCast ~= nil and (tostring(s.openerCast.name) .. ":" .. tostring(s.openerCast.spell)) or "-",
 			s.disabled or 0,
 			s.holdOut or 0,
-			s.leftHurt or 0
+			s.leftHurt or 0,
+			s.known or 0,
+			math.floor(s.enemySight or 0)
 		)
 	)
 end
@@ -656,7 +669,7 @@ end
 
 -- The far hold of a spot's call (TeamBoardRules.FarHold, kept through a dip in the count by FarKeep: night 12-23 fix,
 -- item 14), worked out once per read so every defender there waits at the same spot: rec.far, rec.farWhy, rec.farKept;
--- rec.fullAt: the last read that kept a full team near its T2 (FullNear), ended by a far read.
+-- rec.fullAt: the last read that kept enough of us near our T2 (FullNear), ended by a far read.
 local function UpdateFar(rec, now)
 	local call, s = rec.call, rec.inputs or {}
 	if call == nil then
@@ -1132,8 +1145,8 @@ end
 -- s (a hold <-> chip flip each read, or a far reason that alternates with far=kept, does not print each time):
 -- `[SHy-BOARD] t= <hero> hold-spot spot= state= why= order=hold|attack|move hold_behind= far=short|power|power-losing|
 -- power-blind|override|read-losing|read-blind|kept|no chip=hero|wave|-|none|stand-only enemies= present= need= power=
--- hold_out= out_call= near=full|- r= tier=` (hold_behind=0 on a chip order, chip= then what it hits; near=full: a full
--- team kept near its T2, FullNear, r= its power ratio; far=kept: a far hold kept through a dip in the count, FarKeep;
+-- hold_out= out_call= near=full|- r= tier=` (hold_behind=0 on a chip order, chip= then what it hits; near=full: enough of
+-- us kept near our T2, FullNear, r= the power ratio; far=kept: a far hold kept through a dip in the count, FarKeep;
 -- read-losing / read-blind: a losing or blind read against 3; hold_out= our heroes on the far hold outside
 -- PRESENT_RADIUS, counted in present= and power= since the game 245 fix; out_call=<state>:<why>:<far|near>:<power> the
 -- call this read makes on its own, without the latch or far=kept, TeamBoardRules.FreshCall, or - when hold_out=0).
@@ -1276,6 +1289,9 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 		far, farWhy = Rules.FarHold(state, call.why, s)
 	end
 	local behind = far and TeamBoard.FAR_HOLD_BEHIND or TeamBoard.HOLD_BEHIND
+	-- The team holds here instead of fighting, for hold_poke.lua (#380): a waiting hero may use its area spells then, also
+	-- when as many of us as of them stand here.
+	bot._boardHoldAt = (state == "hold" or state == "chip") and now or nil
 	local chip = "-"
 	if (s.inTower or 0) > 0 then
 		local order, target = ChipOrder(bot, building, enemies, far)
