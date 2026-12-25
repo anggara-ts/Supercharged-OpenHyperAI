@@ -135,16 +135,17 @@ X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalent
 X["bDefaultItem"] = false
 local botTarget, unused1, unused2
 local nearbyAllies, nearbyEnemies
--- (#14) Infest goes on creeps, and with Aghanim's Scepter on an enemy hero, who throws him out after 4 seconds. Never on
--- an allied hero: inside one the engine calls none of his functions but ItemPurchaseThink, and it does not carry out a
--- Consume ordered from there. All five stays in the logs ended only when the host died, after 2.2 to 13.5 minutes.
+-- (#14) Infest goes on creeps, and with Aghanim's Scepter on an enemy hero, who throws him out after 4 seconds. Never
+-- on an allied hero: inside one the engine calls none of his functions but ItemPurchaseThink, and it does not carry out
+-- a Consume ordered from there. All five stays in the logs ended only when the host died, after 2.2 to 13.5 minutes.
 --
 -- An escape (maintainer, 2026-12-25: "can lifestealer control the infested enemy creep/unit to escape?") goes into an
--- enemy's or a neutral creep when it can (X.PickEscapeHost), and he does not leave it by himself below this share of HP.
+-- enemy's or a neutral creep when it can (X.PickEscapeHost), and he does not leave it by himself below this share of
+-- HP.
 local ESCAPE_DONE_HP = 0.9
 local ESCAPE_HOST_RANGE = 777
--- The running stay, for the log and for the escape rule. It is on the bot handle because MinionThink runs in another copy
--- of this file.
+-- The running stay, for the log and for the escape rule. It is on the bot handle because MinionThink runs in another
+-- copy of this file.
 local function say(text, ...)
 	print(string.format("[SHy-LIFESTEALER] t=%.0f life_stealer " .. text, DotaTime(), ...))
 end
@@ -152,7 +153,9 @@ function X.IsEscapeStay()
 	local stay = bot._infestStay
 	return stay ~= nil and stay.escape
 end
--- With every Infest order; it repeats while he walks to the host. escape: { besideEnemy }, see X.PickEscapeHost, or nil.
+-- With every Infest order; it repeats while he walks to the host. escape: { besideEnemy }, see X.PickEscapeHost, or
+-- nil. The `infest` line proves the order, not the cast: without an `infest-out` after it he never got in (game 251:
+-- two of three orders).
 function X.NoteInfest(host, escape)
 	local now = DotaTime()
 	local stay = bot._infestStay
@@ -189,8 +192,8 @@ function X.NoteInfest(host, escape)
 	stay.orderAt, stay.skillsAt = now, now
 	stay.home0 = GetUnitToLocationDistance(host, Fu.GetTeamFountain())
 end
--- From MinionThink of the creep he is inside of. consume: yes (the creep can use it now), no (it has the spell but cannot
--- use it now) or none (it has no such spell).
+-- From MinionThink of the creep he is inside of. consume: yes (the creep can use it now), no (it has the spell but
+-- cannot use it now) or none (it has no such spell).
 function X.NoteCreepThink(creep, botHp, consume)
 	local stay = bot._infestStay
 	if stay == nil then
@@ -209,19 +212,19 @@ function X.NoteCreepThink(creep, botHp, consume)
 		)
 	end
 end
--- With every order to come out. byUnit: who was told to use Consume, "creep" or "hero". An order that works needs one try or
--- two; by=consume after many of them means that the creep died in the meantime.
+-- With every order to come out. byUnit: who was told to use Consume, "creep" or "hero". An order that works needs one
+-- try or two; by=consume after many of them means that the creep died in the meantime.
 function X.NoteInfestExit(why, byUnit)
 	local stay = bot._infestStay
 	if stay ~= nil then
 		stay.tries, stay.why, stay.byUnit, stay.exitAt = stay.tries + 1, why, byUnit, DotaTime()
 	end
 end
--- From his skill think, which does not run inside an allied hero: a silence of a second or more is the stay (secs=). Should
--- it run inside a creep, the stay goes on.
--- home0= and home=: how far the host was from our fountain when he went in, and at its last think (without a think: how far
--- he is when he is out). An enemy lane creep walks toward our side by itself, so only thinks= above 0 with it shows that he
--- steered.
+-- From his skill think, which does not run inside an allied hero: a silence of a second or more is the stay (secs=).
+-- Should it run inside a creep, the stay goes on.
+-- home0= and home=: how far the host was from our fountain when he went in, and at its last think (without a think: how
+-- far he is when he is out). An enemy lane creep may walk toward our side by itself, so only thinks= above 0 with it
+-- shows that he steered.
 function X.NoteInfestEnd(infestCooldown)
 	local stay = bot._infestStay
 	if stay == nil or bot:HasModifier("modifier_life_stealer_infest") then
@@ -229,8 +232,9 @@ function X.NoteInfestEnd(infestCooldown)
 	end
 	local now = DotaTime()
 	local silent = now - stay.skillsAt
-	-- The cooldown tells a stay from an order that never landed. It runs while he is inside (game 251: 79 after a second), and
-	-- a stay can outlast it (80 / 65 / 50 s, 20 with Scepter): 15 s of silence are a stay too, unless he died in them.
+	-- The cooldown tells a stay from an order that never landed. It runs while he is inside (game 251: 79 after a
+	-- second), and a stay can outlast it (80 / 65 / 50 s, 20 with Scepter): 15 s of silence are a stay too, unless he
+	-- died in them.
 	local wasInside = infestCooldown > 0 or silent >= 15 and GetHeroDeaths(bot:GetPlayerID()) == stay.deaths
 	if silent >= 1.0 and wasInside then
 		local by = "itself"
@@ -267,16 +271,17 @@ function X.NoteInfestEnd(infestCooldown)
 		end
 	end
 end
--- Is this unit of his the creep he is inside of? The game files name Consume only among his own abilities, so the creep may
--- not have it. Then its name tells: he builds nothing else that gives him a creep. Not modifier_life_stealer_infest: no
--- log has shown that it reads on him while he is inside. An illusion of him has the spell and is no host.
+-- Is this unit of his the creep he is inside of? The game files name Consume only among his own abilities, so the creep
+-- may not have it. Then its name tells: he builds nothing else that gives him a creep. Not
+-- modifier_life_stealer_infest: no log has shown that it reads on him while he is inside. An illusion of him has the
+-- spell and is no host.
 function X.IsHost(unit, unitConsume)
 	local stay = bot._infestStay
 	return not unit:IsIllusion() and (unitConsume ~= nil or stay ~= nil and stay.unitName == unit:GetUnitName())
 end
--- The order to come out: "creep" or "hero", who got it, or nil when neither can use Consume. Nobody knows which of the two
--- the engine takes (his own was never cast from the think of an allied host, game 251): the creep first, he when the creep
--- cannot, and after three tries they take turns.
+-- The order to come out: "creep" or "hero", who got it, or nil when neither can use Consume. Nobody knows which of the
+-- two the engine takes (his own was never cast from the think of an allied host, game 251): the creep first, he when
+-- the creep cannot, and after three tries they take turns.
 function X.OrderConsume(creep, creepConsume, why)
 	local stay = bot._infestStay
 	local tries = stay ~= nil and stay.tries or 0
@@ -297,10 +302,10 @@ function X.OrderConsume(creep, creepConsume, why)
 	end
 	return byUnit
 end
--- An enemy's or a neutral creep is his unit while he is inside of it (game text: "he can take control of the unit's ability
--- to move and attack"). Our own lane creep is not: it carries him until it dies. Unverified for bots: no game has shown
--- yet that such a creep gets this think and walks where it is told (`infest-creep-thinks`; home0= / home= / thinks= on
--- `infest-out`). Without it nobody steers the creep, and he stays in until it dies.
+-- An enemy's or a neutral creep is his unit while he is inside of it (game text: "he can take control of the unit's
+-- ability to move and attack"). Our own lane creep is not: it carries him until it dies. Unverified for bots: no game
+-- has shown yet that such a creep gets this think and walks where it is told (`infest-creep-thinks`; home0= / home= /
+-- thinks= on `infest-out`). Without it nobody steers the creep, and he stays in until it dies.
 function X.MinionThink(hMinionUnit)
 	local creepConsume = hMinionUnit:GetAbilityByName("life_stealer_consume")
 	if not X.IsHost(hMinionUnit, creepConsume) then
@@ -588,10 +593,11 @@ function X.ConsiderOpenWounds()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
--- The creep he flees into, or nil. An enemy's or a neutral one first, the nearest: he can steer it (see X.MinionThink), and
--- without control an enemy lane creep still walks its lane toward our side. Our own lane creep cannot be steered and walks
--- at the enemy, so it comes last. Never one that stands nearer to an enemy hero than to him: he would have to run into
--- them. Second answer, for the log: how many enemy and neutral creeps in reach were left out for that.
+-- The creep he flees into, or nil. An enemy's or a neutral one first, the nearest: he can steer it (see X.MinionThink),
+-- and without control an enemy lane creep should still walk its lane toward our side (not seen in a game). Our own lane
+-- creep cannot be steered and walks at the enemy, so it comes last. Never one that stands nearer to an enemy hero than
+-- to him: he would have to run into them. Second answer, for the log: how many enemy and neutral creeps in reach were
+-- left out for that.
 function X.PickEscapeHost()
 	local host, hostDistance = nil, math.huge
 	local besideEnemy = 0
@@ -616,7 +622,8 @@ function X.PickEscapeHost()
 			host, hostDistance = creep, distance
 		end
 	end
-	-- The first list held neutrals too in game 032 (push.lua); the API notes do not say so. Both lists, each creep once.
+	-- The first list held neutrals too in game 032 (push.lua); the API notes do not say so. Both lists, each creep
+	-- once.
 	for _, creeps in ipairs({
 		bot:GetNearbyCreeps(ESCAPE_HOST_RANGE, true) or {},
 		bot:GetNearbyNeutralCreeps(ESCAPE_HOST_RANGE) or {},

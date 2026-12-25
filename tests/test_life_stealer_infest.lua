@@ -1,5 +1,5 @@
--- Life Stealer's Infest (#14), bots/heroes/hero_life_stealer.lua: creeps only, which creep he flees into, when he comes out
--- of it, and the log lines that show how a stay in one ends.
+-- Life Stealer's Infest (#14), bots/heroes/hero_life_stealer.lua: creeps only, which creep he flees into, when he comes
+-- out of it, and the log lines that show how a stay in one ends.
 local T = ...
 local Stub = T.stub
 
@@ -21,8 +21,8 @@ local function no()
 	return false
 end
 
--- Life Stealer in slot 1 with his hero file loaded. s.sent holds the casts he and the creep order, s.caster who gave the
--- last one without a target, s.walk the creep's last move order.
+-- Life Stealer in slot 1 with his hero file loaded. s.sent holds the casts he and the creep order, s.caster who gave
+-- the last one without a target, s.walk the creep's last move order.
 local function scene()
 	local bot = Stub.reset({ hero = "npc_dota_hero_life_stealer", time = 900 })
 	local s = { bot = bot, cooldown = 0, sent = {} }
@@ -212,8 +212,8 @@ T.test("infest: a stay that is no escape ends as before, above 50% HP with an en
 	T.eq(s.sent[2], "life_stealer_consume")
 end)
 
--- No game has shown that his own think runs inside a creep. If it does, it keeps to the same rule for longer than the 5 s
--- after which an order that never landed is dropped.
+-- No game has shown that his own think runs inside a creep. If it does, it keeps to the same rule for longer than the 5
+-- s after which an order that never landed is dropped.
 T.test("infest: his own think does not bring him out of an escape below 90% HP either", function()
 	for _, escape in ipairs({ ESCAPE, false }) do
 		local s = scene()
