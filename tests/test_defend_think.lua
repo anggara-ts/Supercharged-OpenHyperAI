@@ -833,7 +833,22 @@ T.test("defend think: hg-meet walks out to a wave below the step-down, not with 
 	end
 	g.bot._loc = Vector(MID_T3.x - 150, MID_T3.y - 150, 0)
 	local waveCreep = creep(g, MID_T3.x + 1400, MID_T3.y + 1400)
+	-- All five Dire heroes seen far away: the rim's own wave already reaches out to it (#294, RIM_CLEAR_RADIUS).
 	local order = think(g)
+	T.eq(lastStep(), "hg-wave")
+	T.eq(order[3], waveCreep, "hits the wave")
+	-- One of them not seen for a minute may stand anywhere, so the rim's wave ends at the step-down: the meet step.
+	local unseenFor = 60
+	local missing = Stub.teams[TEAM_DIRE][1]:GetPlayerID()
+	local lastSeen = GetHeroLastSeenInfo
+	_G.GetHeroLastSeenInfo = function(pid)
+		local info = lastSeen(pid)
+		if pid == missing and info ~= nil and info[1] ~= nil then
+			info[1].time_since_seen = unseenFor
+		end
+		return info
+	end
+	order = think(g)
 	T.eq(lastStep(), "hg-meet")
 	T.eq(order[1], "attack")
 	T.eq(order[3], waveCreep, "hits the wave")
@@ -843,6 +858,7 @@ T.test("defend think: hg-meet walks out to a wave below the step-down, not with 
 	end
 	T.ok(meetLine ~= nil and string.find(meetLine, "waveTowerDist=", 1, true) ~= nil, "logs waveTowerDist=")
 	-- A Dire hero seen on the lane: the bot holds the rim and says why.
+	unseenFor = 0
 	Stub.teams[TEAM_DIRE][1]._loc = Vector(-1500, -1300, 0)
 	order = think(g)
 	T.eq(lastStep(), "hg-spot")
@@ -853,6 +869,7 @@ T.test("defend think: hg-meet walks out to a wave below the step-down, not with 
 	end
 	T.ok(skipped, "hg-meet-skip why=lane-hero")
 	-- The hero gone, but the bot still far from the rim (walking in): to the rim first.
+	unseenFor = 60
 	Stub.teams[TEAM_DIRE][1]._loc = Vector(6000, 6000, 0)
 	g.bot._loc = Vector(-6500, 1500, 0)
 	order = think(g)
@@ -869,6 +886,13 @@ T.test("defend think: a lone ranged support hits the creeps on the barracks, a m
 	end
 	think(g) -- the T3 seen standing
 	g.towers[g.Dota.Tower.Mid3]._alive = false
+	-- A Dire hero by the top T3, off the mid lane: the zone reads lanes, so the rim's steps decide. With no hero near our
+	-- high ground every defender hits the nearest creep there (hg-sweep, #294).
+	_G.GetAmountAlongLane = function(lane, loc)
+		local onMid = loc ~= nil and loc.x < 0 and loc.y < -1000
+		return { amount = 0.3, distance = onMid == (lane == LANE_MID) and 100 or 3000 }
+	end
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(-6600, 300, 0)
 	local rax = building("npc_dota_goodguys_melee_rax_mid", { x = -4400, y = -3900 })
 	g.barracks[g.Dota.Barracks.MidMelee] = rax
 	-- Our other four far away: alone against six creeps, so LoneWaveBackOff sends the bot behind the Ancient.
