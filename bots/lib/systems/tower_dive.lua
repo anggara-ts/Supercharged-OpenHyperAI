@@ -196,6 +196,10 @@ function TowerDive.Allows(bot, target, tower, gate)
 	if tower == nil then
 		return false, "no-tower"
 	end
+	-- The usual case at a tower, answered without a read: the target is not nearly dead and no dive runs.
+	if bot._towerDive == nil and Fu.GetHP(target) > Rules.TARGET_HP then
+		return false, "target-hp"
+	end
 	local pid, frame = target:GetPlayerID(), GameTime()
 	local kept = bot._towerDiveRead
 	if kept ~= nil and kept.frame == frame and kept.pid == pid and kept.tower == tower then

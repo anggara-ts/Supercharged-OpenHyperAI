@@ -80,7 +80,10 @@ local function installCombat(Fu)
 		end
 		local effectiveHealth = target:GetHealth() + target:GetHealthRegen() * 3
 		if target:GetActualIncomingDamage(incomingDamage, DAMAGE_TYPE_PHYSICAL) < effectiveHealth then
-			return true
+			-- Not reckless: a healthy bot finishes a nearly dead lone hero there (#12). Required here, not at the top:
+			-- tower_dive.lua requires func_utils.lua, which builds this file.
+			local TowerDive = require(GetScriptDirectory() .. "/lib/systems/tower_dive")
+			return not TowerDive.Allows(bot, target, nearbyTowers[1], "roam")
 		end
 		return false
 	end

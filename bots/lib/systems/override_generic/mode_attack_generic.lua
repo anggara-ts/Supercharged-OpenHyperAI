@@ -713,6 +713,18 @@ function AttackHelpers.IsRecklesslyDivingTower()
 			end
 			local actualDamage = attackTarget.unit:GetActualIncomingDamage(incomingDamage, DAMAGE_TYPE_PHYSICAL)
 			local targetHealth = attackTarget.unit:GetHealth() + attackTarget.unit:GetHealthRegen() * 3
+			-- A healthy bot finishes a nearly dead lone hero under a T1 / T2 (#12, tower_dive.lua).
+			if
+				actualDamage < targetHealth
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					attackTarget.unit,
+					enemyTowers[1],
+					"attack"
+				)
+			then
+				return 0
+			end
 			-- #12 (game 050): which dives this check skipped, at any game time, so a game shows them.
 			if actualDamage < targetHealth and DotaTime() >= (bot._diveSkipLogAt or -999) then
 				bot._diveSkipLogAt = DotaTime() + 5

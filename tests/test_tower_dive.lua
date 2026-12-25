@@ -230,3 +230,79 @@ T.test("tower dive: a healthy target or no tower prints nothing", function()
 	T.eq(why, "no-tower", "reason")
 	T.eq(lines("SHy%-DIVE"), 0, "no line")
 end)
+
+-- The places that turned Bloodseeker round in game 251, on the same scene: Sniper 500 away under the T1 (farther than the
+-- chase stop's "committed" reach), Bloodseeker in attack mode on him. backup: Lion 1200 behind Sniper.
+local function chase(time, backup)
+	local _, bot, sniper, tower = scene()
+	T.stub.time = time
+	sniper._loc = Vector(-2500, 3000, 0)
+	if backup then
+		T.stub.teams[TEAM_DIRE][4]._loc = Vector(-1300, 3000, 0)
+	end
+	tower.GetAttackRange = function()
+		return 700
+	end
+	bot.GetNearbyTowers = function(_, radius, enemy)
+		return enemy and GetUnitToUnitDistance(bot, tower) <= radius and { tower } or {}
+	end
+	bot.GetTarget = function()
+		return sniper
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	return bot, sniper, tower
+end
+
+local function retreatDesire()
+	local ok, err = T.stub.load("mode_retreat_generic")
+	T.ok(ok, tostring(err))
+	return ok and GetDesire() or -1
+end
+
+T.test("tower dive: the chase stop lets him finish Sniper, and stops him with Lion behind (game 251 t=728)", function()
+	chase(728, false)
+	T.ok(retreatDesire() < 0.9, "no retreat")
+	T.eq(lines("tower%-entry%-stop"), 0, "no stop")
+	T.eq(lines("tower%-dive act=go why=tank target=sniper"), 1, "the dive line")
+
+	local bot = chase(728, true)
+	T.ok(retreatDesire() >= 0.9, "Lion near: he turns round")
+	T.eq(lines("tower%-entry%-stop why=not%-killable"), 1, "the stop as before")
+	T.ok(bot._towerChaseHold ~= nil, "and keeps off the tower for 9 s")
+	-- Lion leaves: the hold does not keep him off a hero he may finish.
+	T.stub.teams[TEAM_DIRE][4]._loc = Vector(6000, 6000, 0)
+	T.stub.time = 730
+	GetDesire()
+	T.eq(bot._towerChaseHold, nil, "the hold is over")
+	T.eq(lines("tower%-hold%-clear why=dive stop=not%-killable"), 1, "with its line")
+end)
+
+T.test("tower dive: before 10:00 the tower's shots do not turn him round either", function()
+	local bot, _, tower = chase(500, false)
+	tower.GetAttackTarget = function()
+		return bot
+	end
+	T.ok(retreatDesire() < 0.9, "8:20, a T1 on him, Sniper nearly dead and alone")
+	bot, _, tower = chase(500, true)
+	tower.GetAttackTarget = function()
+		return bot
+	end
+	T.ok(retreatDesire() >= 0.9, "Lion near: out, as before")
+end)
+
+T.test("tower dive: the laning hand-over and team roam's check agree (game 251 t=727)", function()
+	local bot, sniper = chase(727, false)
+	local GoingOn = require(GetScriptDirectory() .. "/lib/systems/lane_going_on")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	T.eq(GoingOn.Allow(bot, sniper), true, "laning hands him to the attack mode")
+	T.eq(Fu.IsRecklesslyDivingTower(bot, sniper), false, "not reckless")
+
+	bot, sniper = chase(727, true)
+	GoingOn = require(GetScriptDirectory() .. "/lib/systems/lane_going_on")
+	Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	T.eq(GoingOn.Allow(bot, sniper), false, "Lion near: laning keeps him")
+	T.eq(lines("going%-on%-skip why=tower enemy=sniper"), 1, "for the tower, as before")
+	T.eq(Fu.IsRecklesslyDivingTower(bot, sniper), true, "reckless")
+end)

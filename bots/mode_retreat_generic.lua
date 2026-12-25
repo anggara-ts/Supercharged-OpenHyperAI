@@ -4,6 +4,9 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
+-- The shared dive rule (#12): a healthy bot may finish a nearly dead lone hero under a T1 / T2. On the module table: this
+-- file gets no new top-level local.
+Retreat.TowerDive = require(GetScriptDirectory() .. "/lib/systems/tower_dive")
 local bot = GetBot()
 local hpRatio, mpRatio, botName, botHealth, healthRegen, manaRegen, botLocation, botTarget
 local botLevel, activeMode
@@ -758,6 +761,8 @@ function GetDesire()
 	if not bot:IsAlive() and bot._towerChaseHold ~= nil then
 		Retreat.TowerChaseHoldRun()
 	end
+	-- Closes a dive that is over ([SHy-DIVE] tower-dive-end); free without one.
+	Retreat.TowerDive.Settle(bot)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -1502,12 +1507,41 @@ local PUSH_LANE_SUFFIX = {
 	[BOT_MODE_PUSH_TOWER_MID] = "_mid",
 	[BOT_MODE_PUSH_TOWER_BOT] = "_bot",
 }
+-- May the bot finish its target under this tower (TowerDive.Allows)? Every stop below asks it before it turns the bot
+-- away, so they agree with the pick-off and the laning hand-over (game 251, 12:06: three of them stopped one chase).
+function Retreat.MayDive(tower, gate)
+	return Fu.IsValidHero(botTarget) and Retreat.TowerDive.Allows(bot, botTarget, tower, gate) == true
+end
 local function TowerHoldCheck()
 	local hold = bot._towerChaseHold
 	if hold == nil then
 		return 0
 	end
 	local now = DotaTime()
+	-- The hold keeps the bot off this tower for 9 s after a stop; a target there that is nearly dead now ends it.
+	if bot:IsAlive() and Fu.IsValidHero(botTarget) then
+		local targetTower = Retreat.TowerDive.TowerBy(botTarget)
+		if
+			targetTower ~= nil
+			and targetTower:GetUnitName() == hold.name
+			and Retreat.MayDive(targetTower, "tower-hold")
+		then
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s tower-hold-clear why=dive stop=%s tower=%s age=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					tostring(hold.why),
+					tostring(hold.name),
+					now - (hold.startTime or now),
+					hpRatio
+				)
+			)
+			bot._towerChaseHold = nil
+			return 0
+		end
+	end
 	local pushing = Fu.IsPushing(bot)
 	local dist = GetUnitToLocationDistance(bot, hold.loc)
 	-- The tower handle: valid = not null, seen and alive (not Fu.IsValidBuilding: that also fails on invulnerable,
@@ -2121,6 +2155,11 @@ local function TowerChaseRun()
 	if act == nil then
 		return 0
 	end
+	-- "not-killable" is two tower shots' worth of damage (about 1.6 s): a nearly dead lone hero a healthy bot can finish
+	-- in the next seconds is no reason to turn round (game 251 t=728).
+	if act == "leave" and hasTarget and Retreat.MayDive(tower, "chase-stop") then
+		return 0
+	end
 	if act == "leave" then
 		-- A stop before the edge keeps the bot out of range + APPROACH_MARGIN, not only range + HOLD_MARGIN.
 		StartTowerHold(tower, towerRange, approaching and DiveRules.APPROACH_MARGIN or DiveRules.HOLD_MARGIN, why)
@@ -2333,7 +2372,7 @@ function Retreat.ShouldRun()
 				end
 				return 2.88
 			end
-			if not killable and not lowTarget then
+			if not killable and not lowTarget and not Retreat.MayDive(tower, "anti-dive") then
 				if DotaTime() >= (bot._antiDiveLogAt or -999) then
 					bot._antiDiveLogAt = DotaTime() + 5
 					pcall(
@@ -2466,7 +2505,11 @@ function Retreat.RetreatWhenTowerTargetedDesire()
 		return 0
 	end
 	local nearbyEnemyTowers = bot:GetNearbyTowers(900, true)
-	if Fu.IsValidBuilding(nearbyEnemyTowers[1]) and not Fu.IsPushing(bot) then
+	if
+		Fu.IsValidBuilding(nearbyEnemyTowers[1])
+		and not Fu.IsPushing(bot)
+		and not Retreat.MayDive(nearbyEnemyTowers[1], "tower-target")
+	then
 		local towerReach = (nearbyEnemyTowers[1]:GetAttackRange() or 700) + 160
 		local underTower = GetUnitToUnitDistance(bot, nearbyEnemyTowers[1]) < towerReach
 		if nearbyEnemyTowers[1]:GetAttackTarget() == bot or bot:WasRecentlyDamagedByTower(1.5) then

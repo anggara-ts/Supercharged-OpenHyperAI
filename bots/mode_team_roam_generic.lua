@@ -430,13 +430,24 @@ function GetDesireHelper()
 			local towerTarget = enemyTowers[1]:GetAttackTarget()
 			local allyCreeps = bot:GetNearbyLaneCreeps(900, false)
 			local properTarget = Fu.GetProperTarget(bot)
+			-- #12 (tower_dive.lua): the tower's shots do not end the chase of a nearly dead lone hero.
+			local diving = Fu.IsValidHero(properTarget)
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					properTarget,
+					enemyTowers[1],
+					"tower-escape"
+				)
 			if
-				towerTarget == bot
-				or #allyCreeps == 0
-					and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
-						bot,
-						properTarget
-					))
+				not diving
+				and (
+					towerTarget == bot
+					or #allyCreeps == 0
+						and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
+							bot,
+							properTarget
+						))
+				)
 			then
 				isEscapingTower = true
 				towerEscapeLocation = Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), 1200)
