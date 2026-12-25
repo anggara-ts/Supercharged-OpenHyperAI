@@ -898,15 +898,20 @@ local function heroesNear(listType, loc, radius, skipA, skipB)
 	end
 	return count
 end
--- Whether an ally is after an enemy hero now, the allied heroes near it (not Io, not itself) and the real enemy heroes
--- near it (RelocateRules.ChaseStays).
+-- For RelocateRules.ChaseStays: is an ally after an enemy hero now, the allied heroes near it (not Io, not itself), the
+-- real enemy heroes near it (visible, or more by the last 5s) and the HP share of the one in sight.
 local function chaseRead(ally)
 	local location = ally:GetLocation()
-	local enemies = #Fu.GetEnemiesNearLoc(location, 1200)
+	local visible = Fu.GetEnemiesNearLoc(location, 1200)
+	local seen = enemiesSeenNear(location, 1200)
 	local target = ally:GetAttackTarget()
 	local hitsHero = IsValidHero(target) and target:GetTeam() ~= bot:GetTeam()
-	local chasing = enemies > 0 and (hitsHero or Fu.IsGoingOnSomeone(ally))
-	return chasing, heroesNear(UnitType.AlliedHeroes, location, 1200, bot, ally), enemies
+	return {
+		chasing = #visible > 0 and (hitsHero or Fu.IsGoingOnSomeone(ally)),
+		alliesThere = heroesNear(UnitType.AlliedHeroes, location, 1200, bot, ally),
+		enemiesThere = math.max(#visible, seen),
+		preyHp = visible[1] ~= nil and Fu.GetHP(visible[1]) or nil,
+	}
 end
 -- Seconds to Io's return: the return modifier when the API shows it, else the timer from the cast.
 local function returnLeft(state, now)
@@ -1187,10 +1192,7 @@ local function relocateTick()
 			local enemiesAtOrigin = math.max(visible, seen)
 			local alliesAtOrigin = heroesNear(UnitType.AlliedHeroes, state.origin, 1500, bot, state.ally)
 			local offense = state.kind == "join" or state.kind == "rescue"
-			local chasing, alliesThere, enemiesThere = false, 0, 0
-			if offense and allyAlive then
-				chasing, alliesThere, enemiesThere = chaseRead(state.ally)
-			end
+			local chase = offense and allyAlive and chaseRead(state.ally) or {}
 			local decision, why = RelocateRules.ReturnDecision({
 				allyAlive = allyAlive,
 				tetherUp = isTethered(),
@@ -1198,13 +1200,14 @@ local function relocateTick()
 				alliesAtOrigin = alliesAtOrigin,
 				enemiesAtOrigin = enemiesAtOrigin,
 				offense = offense,
-				chasing = chasing,
-				alliesThere = alliesThere,
-				enemiesThere = enemiesThere,
+				chasing = chase.chasing,
+				alliesThere = chase.alliesThere,
+				enemiesThere = chase.enemiesThere,
+				preyHp = chase.preyHp,
 			})
 			print(
 				string.format(
-					"[SHy-WISP] t=%.0f wisp relocate-return %s why=%s ally=%s hp=%.2f left=%.1f src=%s ours=%d enemies=%d visible=%d seen=%d kind=%s chase=%s there=%dv%d",
+					"[SHy-WISP] t=%.0f wisp relocate-return %s why=%s ally=%s hp=%.2f left=%.1f src=%s ours=%d enemies=%d visible=%d seen=%d kind=%s chase=%s there=%dv%d prey=%.2f",
 					now,
 					decision,
 					why,
@@ -1217,9 +1220,10 @@ local function relocateTick()
 					visible,
 					seen,
 					tostring(state.kind),
-					tostring(chasing),
-					alliesThere + 1,
-					enemiesThere
+					tostring(chase.chasing or false),
+					(chase.alliesThere or 0) + 1,
+					chase.enemiesThere or 0,
+					chase.preyHp or -1
 				)
 			)
 			if decision == "break" then

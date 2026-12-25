@@ -40,7 +40,8 @@ RelocateRules.FOCUS_HP = 0.45
 RelocateRules.LOW_HP = 0.2
 -- After the return the ally goes back with Io only when healed this far.
 RelocateRules.RETURN_KEEP_HP = 0.7
--- An ally Io brought into a fight that still chases an enemy hero at the return stays from this HP on (a choice).
+-- An ally Io brought into a fight that chases one lone enemy with less HP than its own stays from this HP on; any other
+-- chase needs RETURN_KEEP_HP (a choice).
 RelocateRules.CHASE_MIN_HP = 0.4
 -- An order is re-sent every think until the cooldown shows the cast; after this long it counts as lost. Games 075-078:
 -- 34 lost orders, all after the difficulty layer (#234) came into the build (none in 070, 072-074; one in 071). Its
@@ -219,9 +220,9 @@ end
 -- often fogged because the allies there died: games 071 t=1164 and 073 t=1272). Returns "keep" (both go back), "break"
 -- (break the tether so the ally stays where it is) or "none" (no tethered ally to decide for), and why.
 -- o.offense: Io jumped into a fight (join, rescue), so "where it is" is that fight, not our fountain:
---   an ally in a chase it can finish without Io stays (ChaseStays, #47; it was pulled home in the middle of it);
---   a hurt ally that is not in one goes back with Io. The healing rule left it there alone: games 243 t=4849
---   (Primal Beast, 64% HP, 11,900 from our fountain) and 245 t=810.
+--   an ally in a chase it can finish without Io stays (ChaseStays, #47);
+--   any other hurt ally goes back with Io. The healing rule left it there: game 243 t=4864, Primal Beast at 64% HP,
+--   11,900 from our fountain, died alone 7 s later.
 function RelocateRules.ReturnDecision(o)
 	if not o.allyAlive or not o.tetherUp then
 		return "none", "no-tether"
@@ -240,14 +241,18 @@ function RelocateRules.ReturnDecision(o)
 	return "keep", hurt and "hurt" or "healed"
 end
 
--- Whether the ally's chase goes on without Io: o.chasing (it is after an enemy hero), o.allyHp, and no more enemy heroes
--- near it (o.enemiesThere) than the ally and the allied heroes near it, Io not counted (o.alliesThere).
+-- Whether the ally's chase goes on without Io: o.chasing (it is after an enemy hero) and no more enemy heroes near it
+-- (o.enemiesThere) than the ally and the allied heroes near it, Io not counted (o.alliesThere). It needs RETURN_KEEP_HP,
+-- or CHASE_MIN_HP when the only enemy there has a smaller share of its HP left (o.preyHp).
 function RelocateRules.ChaseStays(o)
 	local enemies = o.enemiesThere or 0
-	return o.chasing == true
-		and enemies >= 1
-		and o.allyHp >= RelocateRules.CHASE_MIN_HP
-		and 1 + (o.alliesThere or 0) >= enemies
+	if o.chasing ~= true or enemies < 1 or 1 + (o.alliesThere or 0) < enemies then
+		return false
+	end
+	if o.allyHp >= RelocateRules.RETURN_KEEP_HP then
+		return true
+	end
+	return enemies == 1 and o.allyHp >= RelocateRules.CHASE_MIN_HP and (o.preyHp or 1) < o.allyHp
 end
 
 -- Rescue Relocate (maintainer, 2026-11-22: tether a healthy, ready ally and Relocate onto a gank in another lane,
