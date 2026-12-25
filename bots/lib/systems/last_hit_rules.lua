@@ -95,6 +95,38 @@ end
 -- game 063: npc_dota_creep_goodguys_flagbearer, npc_dota_goodguys_siege (no "creep" in it), *_ranged*.
 LastHitRules.KIND_VALUE = { flag = 4, siege = 3, ranged = 2, melee = 1 }
 
+-- Our hit's low roll (maintainer, live game 173: "use the lowest heroes' attack damage as calculation?"). The pickers
+-- and the wind-up used GetAttackDamage() - 3 for every hero: a flat guess at the low end of the damage spread. Now the
+-- amount taken off is the hero's GetBaseDamageVariance() when that read is sane, never less than the old 3. Whether
+-- GetAttackDamage() is the average roll and whether the variance is the half or the full spread is unverified (not in
+-- docs/BOT_API_RUNTIME.md); [SHy-LH] dmg-read prints the reads once per bot. A read below 0 or above VARIANCE_SANE of the
+-- attack damage counts as unread (the old 3).
+-- Live game 183 (maintainer: "WK failed to last hit 3 creeps (almost sure hit but he cancel)"): the floor of 3 took 3 off
+-- Wraith King's hit although his read was variance=1, and the Valve datafeed (hero_id=42: damage_min 62, damage_max 64)
+-- says his spread is +-1 around the 63 average, so the read is the half spread. At 1:42 he cancelled a swing on a 64 HP
+-- (predicted) creep with hit=62; the real low roll is 64. A sane positive read is now used as it is, below 3 too; 0 or
+-- unread keeps the old 3.
+-- Live game 185 (maintainer: "my request to calculate based on lowest attack damage make him more hesitate to last hit,
+-- and be late because enemy sniper would deny first. let's revert?"): the low roll is now a flat 1 for every hero, the
+-- average roll less a rounding margin. Sniper reads variance=3 (datafeed hero_id=35: damage 40-46), so the old 3 and the
+-- variance gave the same hit; the margin itself was the hesitation: game 185 0:57 cancel predicted=44 hit=43 why=survives
+-- on a swing whose average (46) kills, and his first minute had cancelled=10 cancel-lost=4. A swing the average roll
+-- kills is now taken: a low roll misses it now and then, while a cancel gives the creep to the enemy's deny.
+-- The arguments stay for the callers and the dmg-read line.
+-- Order lag (#71, games 188-189, maintainer: "it's like sniper missed by a millisecond"): an attack ordered now releases
+-- later than turn + wind-up. Measured on [SHy-LH] got / missed lines with walk=0 cancels=0 (launch = GetLastAttackTime -
+-- order time, less turn=): Sniper median 0.17 s in both games (n=24 each) against a wind-up of about 0.13 s (attack
+-- point 0.17 at his early attack speed of about 1.3); Wraith King median 0.52 s (game 188, n=12) against about 0.47 s
+-- (0.56 at about 1.18). About 0.04 s, between one and two frames, for both. Added to a fresh attack's predicted hit
+-- (Fu.GetAttackProDelayTime) and to the restart check after a cancel (CommitDecision); not to a swing already seen
+-- winding up, which is timed from its own start.
+LastHitRules.ORDER_LAG = 0.04
+
+LastHitRules.LOW_ROLL = 1
+function LastHitRules.LowRoll(_attackDamage, _variance)
+	return LastHitRules.LOW_ROLL
+end
+
 function LastHitRules.CreepKind(unitName)
 	unitName = unitName or ""
 	if string.find(unitName, "flagbearer", 1, true) then
@@ -148,6 +180,43 @@ function LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly)
 		return "early"
 	end
 	return nil
+end
+
+-- A contested early start (#71, games 186-188): a visible enemy ranged hero already in attack range of the creep (its
+-- gap, distance less range, below CONTEST_GAP), and the creep above CONTEST_HITS of our hit. Game 187: Sniper ordered
+-- last hits on creeps at 79-208 HP (1.4-3.7 of his 56 hit), cancelled when they survived, and MudBot's Sniper (level 8
+-- against 7) took 23 of his 26 misses. A contested creep gets no early swing (an early pick is dropped or pre-positioned,
+-- see ContestAct; a sure pick is timed sure-only). Game 188: the hero counted up to 150 outside his range too (it is
+-- in range only now), and denies no longer use the rule (7 denies before 10:00 against 13-15 in games 171-172: a deny
+-- is there to beat the enemy's last hit; deny_timing.lua).
+-- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
+LastHitRules.CONTEST_HITS = 1.3
+LastHitRules.CONTEST_GAP = 0
+-- Ranged heroes only (the value deny_rules used since game 186): melee ranges sit well below it.
+LastHitRules.CONTEST_MIN_RANGE = 300
+function LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)
+	if (creepHp or 0) <= (ourHit or 0) * LastHitRules.CONTEST_HITS then
+		return false
+	end
+	for _, gap in ipairs(heroGaps or {}) do
+		if gap < LastHitRules.CONTEST_GAP then
+			return true
+		end
+	end
+	return false
+end
+
+-- What a contested early pick does instead of the swing (#71, game 188). At PREPOS_HITS or more of our hits the creep
+-- is a while from a sure read: the bot walks to its attack spot now (range - 50, the side away from the enemies;
+-- lane_walk_spot.lua), so the later sure hit needs no walk ("prepos"). Closer to a sure read it is "skip": no swing,
+-- no move, the sure pick times it. Game 188: 21 of Sniper's 39 contested skips were at 2+ hits; t=50 (2.02 hits) left
+-- him 991 away and the sure read then came too late for the walk (walk-skip why=too-late).
+LastHitRules.PREPOS_HITS = 2
+function LastHitRules.ContestAct(creepHp, ourHit)
+	if (ourHit or 0) > 0 and (creepHp or 0) >= ourHit * LastHitRules.PREPOS_HITS then
+		return "prepos"
+	end
+	return "skip"
 end
 
 -- An early start needs at least two looks inside the wind-up, or the hit is released before it can be checked.
@@ -208,9 +277,25 @@ function LastHitRules.WindupDecision(s)
 	return "release", "sure"
 end
 
+-- Commit instead of a cancel that cannot pay off (#71, game 188: 8 of Sniper's 18 misses before 10:00 had 1-3 cancels,
+-- e.g. t=63 expect=0.32 launch=0.90 cancels=2, t=244 and t=584 cancels=3). A cancel at the last look ("survives")
+-- only helps when a fresh swing can still land on the creep alive: restartKills is "the other hits alone kill it
+-- before a restart's hit lands" (X.Predict's incomingKills at now + lag + wind-up + flight). When they do, the cancel
+-- loses the creep for certain while the release at least lands if the forecast is a little off (a release that
+-- survives costs nothing more: the creep is gone either way). Returns "release", "commit" then; else nil (keep the
+-- WindupDecision). Not for a backup's or a yield's cancel (those give the creep to an ally).
+function LastHitRules.CommitDecision(decision, why, restartKills)
+	if decision == "cancel" and why == "survives" and restartKills then
+		return "release", "commit"
+	end
+	return nil
+end
+
 -- After a cancel the bot holds (standing, facing the creep) and attacks again: at once when the hit is sure now,
 -- early again while it has cancelled fewer than MAX_EARLY_RESTARTS times on this creep, else it waits.
-LastHitRules.MAX_EARLY_RESTARTS = 3
+-- Game 188 (#71): one early restart at most. Each early restart winds up, is cancelled again at its last look and costs
+-- a full wind-up (cancels=2-3 on 5 of the 8 cancelled misses); after one cancel the bot waits for the sure read.
+LastHitRules.MAX_EARLY_RESTARTS = 1
 function LastHitRules.RestartDecision(kind, cancels)
 	if kind == "sure" then
 		return "sure"
@@ -365,9 +450,36 @@ function LastHitRules.DeathEta(hp, dps)
 	return hp / dps
 end
 
+-- Our tower's shots on a creep that land before our hit (#71, game 183): firstLand seconds until its next shot lands,
+-- spa its seconds per attack, hitDelay seconds until our hit lands. Counted up to TOWER_SHOTS_MAX. Before only the next
+-- shot counted, so a 2.5 s walk-in under our tower (a T1 fires every 0.82 s: npc_units.txt AttackRate 0.9 at attack
+-- speed 110, 88-92 damage) saw one 80 damage shot where three landed: Wraith King 5:14 (creep 181 HP, hit at 2.52 s,
+-- dead at 1.30 s) and Mars 3:25 / 7:23 walked in to creeps the tower killed first.
+LastHitRules.TOWER_SHOTS_MAX = 4
+function LastHitRules.TowerShotsBefore(firstLand, spa, hitDelay)
+	if type(firstLand) ~= "number" or type(hitDelay) ~= "number" or firstLand >= hitDelay then
+		return 0
+	end
+	spa = math.max(0.1, spa or 1)
+	local shots = 1 + math.floor((hitDelay - firstLand) / spa - 1e-9)
+	return math.max(1, math.min(LastHitRules.TOWER_SHOTS_MAX, shots))
+end
+
 -- A walk-in is not opened when our hit (expect: walk, turn, wind-up, flight) lands after the creep's estimated death.
 function LastHitRules.WalkTooLate(expect, death)
 	return expect > death
+end
+
+-- Grace before WalkTooLate (docs/LANING_LH_DENY_IMPROVEMENT.md phase 1): in-range picks skip walk-late in the mode;
+-- out of range, a sure kill gets a small slack for think jitter.
+function LastHitRules.WalkSlack(walk, class, expect)
+	if not walk then
+		return 0
+	end
+	if class == "sure" and type(expect) == "number" then
+		return math.min(0.25, 0.15 * expect)
+	end
+	return 0
 end
 
 -- Supports deny first (#71, maintainer game 064), but a deny does not stop a last hit the per-frame timing is holding
@@ -498,5 +610,26 @@ LastHitRules.RECHECK_CANCEL = {
 	["core-on-way"] = true,
 	["core-hold"] = true,
 }
+
+-- A race the enemy hero wins (#71, game 189). With the contested skip narrowed in game 188, Sniper swung at creeps
+-- MudBot's Sniper took first: 28 misses before 10:00 (game 188: 18), 13 of them dying before his hit could land
+-- (game 188: 6), e.g. t=47 creep 40 HP, his hit 51, expected to land at 0.39 s, dead at 0.27 s. A creep an enemy
+-- ranged hero (within its attack range + RACE_REACH, its attack target the creep or none) kills with its own next hit,
+-- landing RACE_MARGIN or more before ours, gets no swing: the bot holds ([SHy-LH] lh-skip why=prepos act=hold race=).
+-- creepHp: the creep's HP now; ourEta: seconds until our hit lands; rivals: { { eta = seconds until its hit lands,
+-- hit = its hit after armour } }.
+LastHitRules.RACE_MARGIN = 0.15
+LastHitRules.RACE_REACH = 100
+function LastHitRules.RaceLost(creepHp, ourEta, rivals)
+	for _, rival in ipairs(rivals or {}) do
+		if
+			(rival.hit or 0) >= (creepHp or math.huge)
+			and (rival.eta or math.huge) < (ourEta or 0) - LastHitRules.RACE_MARGIN
+		then
+			return true, rival
+		end
+	end
+	return false, nil
+end
 
 return LastHitRules

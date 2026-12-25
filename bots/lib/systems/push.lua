@@ -751,6 +751,7 @@ function Push.GetPushDesireHelper(bot, lane)
 		and #alliesNearBot >= 2
 		and #enemiesNearBot < #alliesNearBot
 		and (teamPushLane == nil or teamPushLane == lane)
+		and not Push.KillPushRimHeld(bot, lane, killWindow)
 	then
 		-- One death beats farm (VERYHIGH ~0.9) and loses to a close outpost (0.95).
 		-- Two deaths beat the outpost channel itself (0.98 on the point).
@@ -971,6 +972,118 @@ function Push.GetSpecialUnitsNearby(bot, units, range)
 end
 function Push.IsHealthyInsideFountain(unit)
 	return unit:HasModifier("modifier_fountain_aura_buff") and Fu.GetHP(unit) > 0.9 and Fu.GetMP(unit) > 0.85
+end
+-- The enemy creep in attack range to hit while pushing (#400, maintainer 2026-12-07: "when pushing or defending,
+-- always hit enemy creeps"): the lowest-HP one, or the current target while its swing may be on the way
+-- (WaveClearRules.PickCreep). units: the push Think's list (enemy creeps and summons within 1600); keep(unit): the
+-- Think's own filters (no Roshan / Tormentor, no neutral that is not hitting us, nothing past the enemy tower). nil
+-- when none is in range: the Think's old walk to the nearest one runs. The overlay no longer holds a pushing bot for a
+-- last hit (RoamRules.PushHitSkipWhy), so the last hits come from here.
+-- [SHy-PUSH] wave-hit target= hp= pick=lowest|current inRange= : at most every 5 s per bot.
+local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
+-- Creeps an enemy Roshan's Banner makes damage immune are skipped (#400, BannerGuard; live game on 63eb5ea ~46:00).
+local BannerGuard = require(GetScriptDirectory() .. "/lib/systems/banner_guard")
+function Push.WaveCreep(bot, units, attackRange, keep)
+	local cands, list = {}, {}
+	local current = bot:GetAttackTarget()
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
+	for _, unit in ipairs(units or {}) do
+		if
+			Fu.IsValid(unit)
+			and not unit:IsHero()
+			and Fu.CanBeAttacked(unit)
+			and keep(unit)
+			and not BannerGuard.Protected(unit, bannerLocs)
+		then
+			list[#list + 1] = unit
+			cands[#cands + 1] = {
+				hp = unit:GetHealth(),
+				inRange = GetUnitToUnitDistance(bot, unit) <= attackRange + 50,
+				current = unit == current,
+			}
+		end
+	end
+	-- An enemy Roshan's Banner in range goes first: its creeps take no damage while it stands, and it dies to a fixed
+	-- number of hero hits (pips), so the lowest-HP read against creeps' health means nothing for it (#400).
+	for i, unit in ipairs(list) do
+		if cands[i].inRange and string.find(unit:GetUnitName() or "", "roshans_banner", 1, true) then
+			return unit
+		end
+	end
+	local index, pick = WaveClearRules.PickCreep(cands, function(i)
+		local unit = list[i]
+		-- A banner's health is in pips: every hero hit takes the same, whatever the damage (#400).
+		if string.find(unit:GetUnitName() or "", "roshans_banner", 1, true) then
+			return WaveClearRules.BannerHitKills(unit:GetHealth(), unit:GetMaxHealth())
+		end
+		return Fu.WillKillTarget(
+			unit,
+			bot:GetAttackDamage() - 1,
+			DAMAGE_TYPE_PHYSICAL,
+			Fu.GetAttackProDelayTime(bot, unit)
+		)
+	end)
+	if index == nil then
+		return nil
+	end
+	local target = list[index]
+	if DotaTime() >= (bot._pushWaveHitLogAt or -999) then
+		bot._pushWaveHitLogAt = DotaTime() + 5
+		local inRange = 0
+		for _, c in ipairs(cands) do
+			if c.inRange then
+				inRange = inRange + 1
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s wave-hit target=%s hp=%d pick=%s inRange=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				(string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")),
+				target:GetHealth(),
+				pick,
+				inRange
+			)
+		)
+	end
+	return target
+end
+-- #400 (live game on 38657b6, 55:43): a bot the base assignment holds on a rim with an enemy wave at it gets no kill
+-- floor, on any lane, its rim's lane included (Huskar: mid rim, push_tower_mid). defend.lua basePushWindow.Floor
+-- stamps the hold; DefendLaneRules.KillPushRimHold reads it. The floor's HP check stays live: it is read every call.
+-- Line when the rim changes, else every 5 s, per bot (the helper runs for each lane):
+-- [SHy-PUSH] kill-push-skip why=base-assigned rim= wave= lane= floor= dead= hp=
+do
+	local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local laneLabel = { [Lane.Top] = "top", [Lane.Mid] = "mid", [Lane.Bot] = "bot" }
+	function Push.KillPushRimHeld(bot, lane, killWindow)
+		local now = DotaTime()
+		if not DefendLaneRules.KillPushRimHold(bot._baseRimHoldAt, bot._baseRimHoldWave, now) then
+			return false
+		end
+		local rim = laneLabel[bot._baseRimHoldLane] or tostring(bot._baseRimHoldLane)
+		if rim ~= bot._killPushSkipRim or now >= (bot._killPushSkipLogAt or -999) then
+			bot._killPushSkipRim, bot._killPushSkipLogAt = rim, now + 5
+			local hp = Fu.GetHP(bot)
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s kill-push-skip why=base-assigned rim=%s wave=%d lane=%s floor=%.2f dead=%d hp=%.2f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					rim,
+					bot._baseRimHoldWave or 0,
+					laneLabel[lane] or tostring(lane),
+					((killWindow.fresh or 0) >= 2 and hp >= 0.4) and 0.99 or 0.91,
+					killWindow.fresh or 0,
+					hp
+				)
+			)
+		end
+		return true
+	end
 end
 function Push.GetAllyHeroesAttackingUnit(unit)
 	local unitState = getUnitState()
@@ -1322,6 +1435,11 @@ function Push.EstimateBaseDamage()
 	end
 	local hits = {}
 	local raw = false
+	-- The engine refuses GetActualIncomingDamage and GetArmor on a building we cannot see (v0.15 verification game:
+	-- "[Developer] 'CDOTA_Bot_Script::GetActualIncomingDamage' called on an entity (npc_dota_badguys_tower4 ...) that
+	-- cannot be seen!", several a second) and answers 0, which is the raw case below. So an unseen T4 or Ancient is
+	-- that raw case at once, without asking (#348); the decision is the one the 0 gave.
+	local targetSeen = target:CanBeSeen() == true
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if
@@ -1330,7 +1448,7 @@ function Push.EstimateBaseDamage()
 			and GetUnitToUnitDistance(member, ancient) <= Push.BASE_ESTIMATE_RADIUS
 		then
 			local damage = member:GetAttackDamage() or 0
-			local reduced = target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0
+			local reduced = targetSeen and (target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0) or 0
 			-- A building that reads no damage at all would turn the estimate off (and base-first on through the
 			-- unmeasured rule): take the raw attack instead, and say so (src=estimate-raw).
 			if reduced <= 0 and damage > 0 then
@@ -1364,9 +1482,13 @@ function Push.LogBaseFirstRaw(bot, target, estimate, heroesNear)
 			modifiers[#modifiers + 1] = (string.gsub(name, "modifier_", ""))
 		end
 	end
-	local okArmor, armor = pcall(function()
-		return target:GetArmor()
-	end)
+	-- Armor only of a seen building: the engine refuses GetArmor on an unseen one (#348).
+	local okArmor, armor = false, nil
+	if target:CanBeSeen() then
+		okArmor, armor = pcall(function()
+			return target:GetArmor()
+		end)
+	end
 	pcall(
 		print,
 		string.format(
@@ -1384,6 +1506,64 @@ function Push.LogBaseFirstRaw(bot, target, estimate, heroesNear)
 		)
 	)
 end
+-- Our lane creeps at the enemy T4s (#501): count = our lane creeps within TempoRules.BACKDOOR_RADIUS of a live T4 now
+-- (each creep once), off[id] = that T4's backdoor protection is off (TempoRules.BackdoorOff: a creep of ours near it
+-- now or in the last BACKDOOR_ACTIVATION seconds). Every 0.5s per team, like Push.SampleBuildingDamage.
+Push.baseCreeps = {}
+function Push.CreepsAtT4(now)
+	local team = GetTeam()
+	local state = Push.baseCreeps[team]
+	if state == nil then
+		state = { at = -999, count = 0, off = {}, lastSeen = {} }
+		Push.baseCreeps[team] = state
+	end
+	if now - state.at < 0.5 then
+		return state
+	end
+	state.at = now
+	local enemyTeam = GetOpposingTeam()
+	local live = {}
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and t4:IsAlive() then
+			live[#live + 1] = { id = id, unit = t4, near = 0 }
+		end
+	end
+	local count = 0
+	if #live > 0 then
+		for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+			if creep ~= nil and not creep:IsNull() and creep:IsAlive() then
+				local name = creep:GetUnitName() or ""
+				local laneCreep = string.find(name, "creep_goodguys", 1, true) ~= nil
+					or string.find(name, "creep_badguys", 1, true) ~= nil
+					or string.find(name, "goodguys_siege", 1, true) ~= nil
+					or string.find(name, "badguys_siege", 1, true) ~= nil
+				if laneCreep then
+					local counted = false
+					for _, entry in ipairs(live) do
+						if GetUnitToUnitDistance(creep, entry.unit) <= TempoRules.BACKDOOR_RADIUS then
+							entry.near = entry.near + 1
+							if not counted then
+								count, counted = count + 1, true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	state.count = count
+	state.off = {}
+	for _, entry in ipairs(live) do
+		if entry.near > 0 then
+			state.lastSeen[entry.id] = now
+		end
+		local seen = state.lastSeen[entry.id]
+		state.off[entry.id] = TempoRules.BackdoorOff(entry.near, seen ~= nil and now - seen or nil)
+	end
+	return state
+end
+
 -- Does base-first fit the window (TempoRules.BaseFirstFits)? Once per frame per team. Log: [SHy-PUSH] base-first-check
 -- on a change of the answer, and every 10s while it is not "fits".
 Push.baseFirstCache = {}
@@ -1408,18 +1588,26 @@ function Push.BaseFirstFit(bot)
 		Push.LogBaseFirstRaw(bot, rawTarget, estimate, heroesNear)
 	end
 	local enemyTeam = GetOpposingTeam()
-	local hpLeft, t4Alive = 0, 0
+	-- hpLeft: the live T4s and the Ancient (#501: taking both T4s alone does not end the game); towers: each live T4's
+	-- HP and whether our creeps keep its backdoor protection off (Push.CreepsAtT4).
+	local creeps = Push.CreepsAtT4(now)
+	local hpLeft, t4Alive, covered, towers = 0, 0, 0, {}
 	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
 		local t4 = GetTower(enemyTeam, id)
 		if t4 ~= nil and t4:IsAlive() then
 			hpLeft = hpLeft + t4:GetHealth()
 			t4Alive = t4Alive + 1
+			local off = creeps.off[id] == true
+			if off then
+				covered = covered + 1
+			end
+			towers[#towers + 1] = { hp = t4:GetHealth(), covered = off }
 		end
 	end
-	if t4Alive == 0 then
-		local ancient = GetAncient(enemyTeam)
-		hpLeft = ancient ~= nil and ancient:IsAlive() and ancient:GetHealth() or 0
-	end
+	local ancient = GetAncient(enemyTeam)
+	local ancientHp = ancient ~= nil and ancient:IsAlive() and ancient:GetHealth() or 0
+	hpLeft = hpLeft + ancientHp
+	local barracksStanding = false
 	local barracksHit = false
 	for _, id in ipairs({
 		Barracks.TopMelee,
@@ -1430,12 +1618,22 @@ function Push.BaseFirstFit(bot)
 		Barracks.BotRanged,
 	}) do
 		local rax = GetBarracks(enemyTeam, id)
-		if rax ~= nil and rax:IsAlive() and rax:GetHealth() < rax:GetMaxHealth() then
-			barracksHit = true
+		if rax ~= nil and rax:IsAlive() then
+			barracksStanding = true
+			if rax:GetHealth() < rax:GetMaxHealth() then
+				barracksHit = true
+			end
 		end
 	end
 	local window = KillWindow.WindowLeft()
-	local fits, need, why = TempoRules.BaseFirstFits(hpLeft, dmg5s, window, barracksHit, rawRead)
+	-- #501: barracks first unless the window ends the game with our creeps at a T4 (TempoRules.BaseFirstFits base).
+	local fits, need, why = TempoRules.BaseFirstFits(hpLeft, dmg5s, window, barracksHit, rawRead, {
+		towers = towers,
+		ancientHp = ancientHp,
+		measured = src == "measured",
+		covered = covered,
+		barracksStanding = barracksStanding,
+	})
 	local last = cache
 	cache = {
 		at = now,
@@ -1451,6 +1649,9 @@ function Push.BaseFirstFit(bot)
 		hpLeft = hpLeft,
 		t4Alive = t4Alive,
 		barracksHit = barracksHit,
+		ancientHp = ancientHp,
+		creepsAtT4 = creeps.count,
+		covered = covered,
 		logAt = last ~= nil and last.logAt or -999,
 	}
 	Push.baseFirstCache[team] = cache
@@ -1465,7 +1666,7 @@ function Push.BaseFirstFit(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s base-first-check fits=%s why=%s need=%s window=%s dmg5s=%d hpLeft=%d t4=%d barracksHit=%s src=%s est=%d heroesNear=%d hitters=%d",
+				"[SHy-PUSH] t=%.0f %s base-first-check fits=%s why=%s need=%s window=%s dmg5s=%d hpLeft=%d t4=%d barracksHit=%s src=%s est=%d heroesNear=%d hitters=%d ancient=%d creepsAtT4=%d t4Covered=%d rax=%s",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(fits),
@@ -1479,7 +1680,11 @@ function Push.BaseFirstFit(bot)
 				src,
 				math.floor(estimate),
 				heroesNear,
-				damage.hitters or 0
+				damage.hitters or 0,
+				math.floor(ancientHp),
+				creeps.count,
+				covered,
+				tostring(barracksStanding)
 			)
 		)
 	end
@@ -1553,7 +1758,8 @@ local function getBuildingCost(bot, building, targetLocation)
 			end
 		end
 		-- Only when the window covers both T4s at the team's measured damage (#316, game 100); otherwise a barracks
-		-- that has taken hits is kept (Push.BaseFirstFit, TempoRules.BaseFirstFits).
+		-- that has taken hits is kept (Push.BaseFirstFit, TempoRules.BaseFirstFits). While a barracks stands, only
+		-- when the window covers both T4s and the Ancient with our creeps at a T4 (#501).
 		local fits = nil
 		if enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
 			fits = Push.BaseFirstFit(bot)
@@ -1939,6 +2145,22 @@ function Push.PushThink(bot, lane)
 				bot:Action_AttackUnit(weakestEnemy, true)
 				return
 			end
+		end
+	end
+	-- A creep in attack range first, the lowest-HP one (#400, Push.WaveCreep), with the filters of the loop below.
+	do
+		local waveCreep = Push.WaveCreep(bot, specialUnits, attackRange, function(unit)
+			if Fu.IsTormentor(unit) or Fu.IsRoshan(unit) then
+				return false
+			end
+			if unit:GetTeam() == TEAM_NEUTRAL and unit:GetAttackTarget() ~= bot then
+				return false
+			end
+			return not hasEnemyTower or GetUnitToLocationDistance(unit, teamFountain) < towerDistanceToFountain + 500
+		end)
+		if waveCreep ~= nil then
+			bot:Action_AttackUnit(waveCreep, true)
+			return
 		end
 	end
 	-- Attack the first special unit that qualifies; skip the rest (was a repeat/break "continue").

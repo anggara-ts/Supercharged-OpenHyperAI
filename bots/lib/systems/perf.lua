@@ -20,6 +20,8 @@
 -- and [SHy-PERFSUM] prints the same for every bot every 5 minutes, over budget or not: the sum of those lines is
 -- the whole game's script time, comparable between builds.
 local Perf = {}
+-- #543: the once-a-minute count of engine work outside these timed calls (orders, callbacks, heap, units).
+local PerfEngine = require(GetScriptDirectory() .. "/lib/systems/perf_engine")
 local WINDOW = 10 -- seconds of game time per report
 local BUDGET = 0.020 -- seconds of our code per second of game time, per bot, before it prints
 local SUM_WINDOW = 300 -- seconds of game time per [SHy-PERFSUM] line
@@ -28,7 +30,9 @@ local SUM_WINDOW = 300 -- seconds of game time per [SHy-PERFSUM] line
 local SLOW_CALL = 0.002
 local SHORT_LIMITS = { top = 3, parts = 5, detail = 6, slow = 3 }
 -- The console cuts a line at about 1024 characters (longest script lines in game 050: 1050 with the time stamp).
-local SUM_LIMITS = { top = 6, parts = 5, detail = 10, slow = 4 }
+-- parts=16 (#52, game 129): ItemUsageThink has 15 named parts and unsplit. The longest [SHy-PERFSUM] line of game 129
+-- was 736 characters with 4 parts; 11 more of about 17 characters each stay under the cut.
+local SUM_LIMITS = { top = 6, parts = 16, detail = 10, slow = 4 }
 
 -- collectgarbage("count") is in the game's Lua (docs/BOT_API_RUNTIME.md lists the global); checked once.
 local memoryKb = nil
@@ -110,6 +114,15 @@ local function TopMs(map, limit)
 	return #out > 0 and table.concat(out, ",") or "-"
 end
 
+-- parts= as TopMs, with unsplit always in it: a line without it cannot say how much of ItemUsageThink is named (#52).
+local function PartsMs(parts, limit)
+	local text = TopMs(parts, limit)
+	if parts ~= nil and parts.unsplit ~= nil and not string.find(text, "unsplit=", 1, true) then
+		text = text .. string.format(",unsplit=%.0fms", parts.unsplit * 1000)
+	end
+	return text
+end
+
 -- One report line. Pure: tests read it.
 function Perf.Format(tag, now, heroName, why, perf, span, limits)
 	span = math.max(span, 0.001)
@@ -148,7 +161,7 @@ function Perf.Format(tag, now, heroName, why, perf, span, limits)
 		perf.calls,
 		span,
 		#top > 0 and table.concat(top, ",") or "-",
-		TopMs(parts, limits.parts),
+		PartsMs(parts, limits.parts),
 		TopMs(perf.detail, limits.detail),
 		perf.slowCalls or 0,
 		perf.slowGc or 0,
@@ -191,6 +204,37 @@ local function TrackMemory(bot, now)
 	memoryLast = kb
 end
 
+-- Laps (#52): Perf.Lap cuts ItemUsageThink into back-to-back parts, one clock reading per boundary. Lap and
+-- Perf.DetailSince times wait here until the timed call ends (Record), so a boundary costs no GetBot(). One Lua state
+-- runs one bot's call at a time, so what waits belongs to the call that is running.
+local pendingParts, pendingDetail = {}, {}
+local pendingAny = false
+local lapName, lapAt = nil, 0
+
+local function AddPending(map, name, seconds)
+	map[name] = (map[name] or 0) + seconds
+	pendingAny = true
+end
+
+-- Moves what waits into the bot's window, as Perf.Part / Perf.Detail add to it.
+local function MergePending(perf)
+	for name, seconds in pairs(pendingParts) do
+		if seconds > 0 then
+			perf.parts = perf.parts or {}
+			perf.parts[name] = (perf.parts[name] or 0) + seconds
+			pendingParts[name] = 0
+		end
+	end
+	for name, seconds in pairs(pendingDetail) do
+		if seconds > 0 then
+			perf.detail = perf.detail or {}
+			perf.detail[name] = (perf.detail[name] or 0) + seconds
+			pendingDetail[name] = 0
+		end
+	end
+	pendingAny = false
+end
+
 local function Record(name, seconds, kbDelta)
 	local bot = GetBot()
 	if bot == nil then
@@ -199,9 +243,13 @@ local function Record(name, seconds, kbDelta)
 	local perf = bot._perf
 	local now = DotaTime()
 	TrackMemory(bot, now)
+	PerfEngine.Tick(now, bot)
 	if perf == nil then
 		perf = NewWindow(now)
 		bot._perf = perf
+	end
+	if pendingAny then
+		MergePending(perf)
 	end
 	perf.total = perf.total + seconds
 	perf.calls = perf.calls + 1
@@ -263,9 +311,21 @@ local detailRunning = false
 -- otherwise, and then a timed call pays the two tests below and nothing else.
 local watchBefore, watchAfter = nil, nil
 
+-- Lua memory at the end of the last timed call (#543): the next call's start compares with it, so a collection that
+-- ran between our calls (in the engine's own time, outside every Perf.Wrap) shows as a drop.
+local lastEndKb = nil
+
 local function Finish(name, startedAt, kbBefore, ...)
-	local seconds = RealTime() - startedAt
-	local kbDelta = kbBefore ~= nil and (memoryKb() - kbBefore) or nil
+	local endedAt = RealTime()
+	local seconds = endedAt - startedAt
+	-- A lap still running when the call returns (every early return of ItemUsageThink) ends with it.
+	if lapName ~= nil then
+		AddPending(pendingParts, lapName, endedAt - lapAt)
+		lapName = nil
+	end
+	local kbAfter = kbBefore ~= nil and memoryKb() or nil
+	local kbDelta = kbAfter ~= nil and (kbAfter - kbBefore) or nil
+	lastEndKb = kbAfter
 	if watchAfter ~= nil then
 		watchAfter(seconds, kbDelta)
 	end
@@ -289,6 +349,49 @@ function Perf.Part(name, seconds)
 	end
 	bot._perf.parts = bot._perf.parts or {}
 	bot._perf.parts[name] = (bot._perf.parts[name] or 0) + seconds
+end
+
+-- Ends the running lap (its time goes to the part it was started as) and starts the part `name` (nil: none). Returns
+-- the clock reading, nil without RealTime. One clock read per boundary; a lap running when the timed call returns
+-- ends there (Finish). Parts must not overlap: unsplit is the timed call less all its parts.
+function Perf.Lap(name)
+	if RealTime == nil then
+		return nil
+	end
+	local now = RealTime()
+	if lapName ~= nil then
+		AddPending(pendingParts, lapName, now - lapAt)
+	end
+	lapName, lapAt = name, now
+	return now
+end
+
+-- The stretch from startedAt (a Perf.Lap reading) to now is the part `name`; then the lap `nextName` starts (nil:
+-- none). For a part timed by a start and an end, such as ItemUsageThink's items and hero spells.
+function Perf.PartSince(name, startedAt, nextName)
+	if startedAt == nil or RealTime == nil then
+		return
+	end
+	local now = RealTime()
+	AddPending(pendingParts, name, now - startedAt)
+	lapName, lapAt = nextName, now
+end
+
+-- The clock reading for Perf.DetailSince (nil without RealTime).
+function Perf.Clock()
+	return RealTime ~= nil and RealTime() or nil
+end
+
+-- Adds the time since startedAt to detail `name` and returns the clock reading, so the next step starts from it:
+--   local at = Perf.Clock(); <step 1>; at = Perf.DetailSince("blink.retreat", at); <step 2>; ...
+-- Works inside a helper timed by Perf.WrapDetail (the Blink rule's steps, #52). nil in, nil out.
+function Perf.DetailSince(name, startedAt)
+	if startedAt == nil or RealTime == nil then
+		return nil
+	end
+	local now = RealTime()
+	AddPending(pendingDetail, name, now - startedAt)
+	return now
 end
 
 -- Time spent inside one named helper, wherever it is called from. Like the parts, apart from the totals.
@@ -355,7 +458,11 @@ function Perf.Wrap(name, fn)
 		if watchBefore ~= nil then
 			watchBefore()
 		end
-		return Finish(name, RealTime(), memoryKb ~= nil and memoryKb() or nil, fn(...))
+		local kbBefore = memoryKb ~= nil and memoryKb() or nil
+		if kbBefore ~= nil and lastEndKb ~= nil then
+			PerfEngine.Between(kbBefore - lastEndKb)
+		end
+		return Finish(name, RealTime(), kbBefore, fn(...))
 	end
 end
 

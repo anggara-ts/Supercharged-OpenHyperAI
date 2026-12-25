@@ -32,10 +32,13 @@ local function installBotMode(Fu)
 			return false
 		end
 		local mode = unit:GetActiveMode()
+		-- A defender that covers an ally from its waiting spot (hold_cover.lua, #294) goes on that enemy hero too.
+		local cover = unit._holdCover
 		return mode == BOT_MODE_ROAM
 			or mode == BOT_MODE_TEAM_ROAM
 			or mode == BOT_MODE_ATTACK
 			or mode == BOT_MODE_DEFEND_ALLY
+			or cover ~= nil and DotaTime() < cover.untilAt and Fu.IsDefending(unit)
 	end
 	function Fu.IsDefending(unit)
 		if not Fu.IsUnitValid(unit) then
@@ -82,6 +85,14 @@ local function installBotMode(Fu)
 			roshanHpRatio = Fu.GetHP(roshanHandle)
 		end
 		if roshanHpRatio <= 0.5 then
+			unit._roshHoldOut = false
+			return false
+		end
+		-- A hurt hitter rotates out of Roshan's hits and stays in a short take with no enemy hero near, instead of
+		-- leaving it (#404, game 132: Muerta, Techies and Lina left at ~40% HP with Roshan at 82-57%, and Dire took
+		-- the Aegis). Logs [SHy-ROSH] rosh-rotate / rosh-leave ttk= foes=.
+		local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+		if RoshanRotate.Stay(Fu, unit, hpRatio, roshanHpRatio, roshanHandle) then
 			unit._roshHoldOut = false
 			return false
 		end

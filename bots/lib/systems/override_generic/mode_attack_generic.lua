@@ -185,6 +185,15 @@ function AttackMode.GetDesire()
 			if not Fu.CanBeAttacked(enemyHero) then
 				score = score * 0.2
 			end
+			-- #482: an enemy Wraith King in his Wraith form dies when it ends; no attack target (disables still go out).
+			if Fu.IsDamageWasted(enemyHero) then
+				score = 0
+				require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+					bot:GetUnitName(),
+					"attack",
+					"src=attack-mode"
+				)
+			end
 			if score > bestScore then
 				bestTarget = enemyHero
 				bestScore = score
@@ -515,7 +524,13 @@ function AttackMode.GetDesire()
 					-- Only a human's ping (#222): a bot's own pings were followed too.
 					if teammate and teammate == allyHero and not teammate:IsBot() then
 						local ping = teammate:GetMostRecentPing()
-						if ping ~= nil and ping.normal_ping and GameTime() < ping.time + 5.5 then
+						-- A ward spot ping (#523 `!wardrec`) is no attack call.
+						if
+							ping ~= nil
+							and ping.normal_ping
+							and GameTime() < ping.time + 5.5
+							and Fu.Utils.GameStates.wardRecord ~= true
+						then
 							local enemiesNearPing = Fu.GetEnemiesNearLoc(ping.location, 300)
 							local skipWhy = FollowSkipWhy(ping.location)
 							if Fu.IsValidHero(enemiesNearPing[1]) and skipWhy ~= nil then
@@ -525,6 +540,22 @@ function AttackMode.GetDesire()
 								-- Think only walks to attackTarget.location with hidden1 set; without it this
 								-- desire did nothing and dropped to 0 next think.
 								attackTarget.hidden1 = true
+								-- #222: shows the follow is a human's ping (bots' pings no longer count).
+								if DotaTime() >= (bot._followPingLogAt or -999) then
+									bot._followPingLogAt = DotaTime() + 5
+									pcall(
+										print,
+										string.format(
+											"[SHy-ATTACK] t=%.0f %s follow-ping from=%s human=%s target=%s dist=%d",
+											DotaTime(),
+											(string.gsub(botName, "npc_dota_hero_", "")),
+											(string.gsub(teammate:GetUnitName(), "npc_dota_hero_", "")),
+											tostring(not teammate:IsBot()),
+											(string.gsub(enemiesNearPing[1]:GetUnitName(), "npc_dota_hero_", "")),
+											GetUnitToLocationDistance(bot, ping.location)
+										)
+									)
+								end
 								return BOT_MODE_DESIRE_VERYHIGH + 0.05
 							end
 						end

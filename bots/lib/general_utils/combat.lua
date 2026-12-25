@@ -379,7 +379,7 @@ local function installCombat(Fu)
 	function Fu.GetAttackProDelayTime(bot, creep)
 		if creep == nil then
 			log("[ERROR] nil creep target")
-			log("Stack Trace:", debug.traceback())
+			log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 			return 0
 		end
 		local botName = bot:GetUnitName()
@@ -397,7 +397,8 @@ local function installCombat(Fu)
 		-- The turn to face the creep runs while the attack cooldown counts down, before the wind-up starts. Mid-swing on
 		-- this creep (below) the hero already faces it.
 		local turnTime = Fu.GetTurnTime(bot, creep)
-		local delay = attackPointTime + math.max(cooldownLeft * 0.98, turnTime)
+		-- LastHitRules.ORDER_LAG: the release comes about 0.04 s after turn + wind-up (games 188-189 measurement).
+		local delay = attackPointTime + math.max(cooldownLeft * 0.98, turnTime) + LastHitRules.ORDER_LAG
 		local distance = GetUnitToUnitDistance(bot, creep)
 		if
 			bot:CanBeSeen()
@@ -420,12 +421,22 @@ local function installCombat(Fu)
 				travelDistance = attackRange - 32
 			end
 			delay = delay + travelDistance / projectileSpeed
-			if distance > attackRange + projectileOffset / 1.2 and botName ~= "npc_dota_hero_sniper" then
+			-- The walk into range, for every ranged hero. Sniper was left out (old upstream code, from when Take Aim gave
+			-- him a long range): the engine reports his range as 550 ([SHy-LH] eta-check range=550, games 169-170), so
+			-- from 700-780 away his hit was timed 0.5-0.8 s early and the walk-in came too late (#71, live game 170).
+			if distance > attackRange + projectileOffset / 1.2 then
 				delay = delay + (distance - attackRange - projectileOffset / 1.2) / moveSpeed
+				-- The measured walk-in bias (#71, live game 181; deny_rules.lua WalkBias, last_hit_timing.lua noteArrive).
+				delay = delay + (bot._lhWalkBias or 0)
+				-- The walk-in's side spot adds this much walk (lane_walk_spot.lua, #71 live game 186).
+				local kept = bot._lhWalkSpot
+				if kept ~= nil and kept.id == creep and GameTime() - (kept.at or -math.huge) < 1 then
+					delay = delay + (kept.extra or 0) / math.max(100, moveSpeed)
+				end
 			end
 		end
 		if attackRange < 326 and distance > attackRange + 50 and botName ~= "npc_dota_hero_templar_assassin" then
-			delay = delay + (distance - attackRange - 50) / moveSpeed
+			delay = delay + (distance - attackRange - 50) / moveSpeed + (bot._lhWalkBias or 0)
 		end
 		return delay
 	end
@@ -526,7 +537,7 @@ local function installCombat(Fu)
 		local readiness = 1
 		local unitName = hero:GetUnitName()
 		local hpScore = Fu.GetHP(hero) + hero:GetHealthRegen() * 5.0 / hero:GetMaxHealth()
-		local mpScore = Fu.GetMP(hero) + hero:GetManaRegen() * 5.0 / hero:GetMaxMana()
+		local mpScore = Fu.GetMP(hero) + hero:GetManaRegen() * 5.0 / math.max(1, hero:GetMaxMana())
 		if unitName == "npc_dota_hero_huskar" then
 			hpScore = getEffectiveHealth(hero:GetHealth(), hero:GetArmor()) / hero:GetMaxHealth()
 				+ hero:GetHealthRegen() * 5.0 / hero:GetMaxHealth()

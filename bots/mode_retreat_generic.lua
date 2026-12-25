@@ -107,9 +107,77 @@ local function RetreatTag(line, desire)
 	retreatLine = line
 	return desire
 end
+-- An ancient-stand buyback keeps the stand (#294, game 243 t=3884-3892; LastStandRules.BuybackStand). The buyback
+-- (ability_item_usage_generic.lua) stamps bot._buybackStand; this tick, once per think at any HP (GetDesireHelper, before
+-- the hard retreat), ends it when the base siege clears (Fu.Utils.GameStates.baseSiege, Defend.GetBaseSiege), the HP
+-- falls under the last stand's hurt line (a death since the last tick counts as 0 HP) or BUYBACK_STAND_SECONDS pass.
+-- Line, once per stand: [SHy-RETREAT] buyback-stand-end why=siege-clear|hp|timeout age= hp=.
+Retreat.LastStandRules = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+function Retreat.BuybackStandTick()
+	local stand = bot._buybackStand
+	if stand == nil then
+		return
+	end
+	local now = DotaTime()
+	local states = Fu.Utils.GameStates
+	local siege = states ~= nil and states.baseSiege or nil
+	local hp = Fu.GetHP(bot)
+	if stand.tickAt ~= nil and (bot._retreatDeadAt or -999) > stand.tickAt then
+		hp = 0
+	end
+	local hold, why, left =
+		Retreat.LastStandRules.BuybackStand(stand.at, now, siege ~= nil and now - (siege.at or -999) or nil, hp)
+	stand.tickAt, stand.hold, stand.left, stand.siege = now, hold, left, siege ~= nil and siege.n or 0
+	if hold then
+		return
+	end
+	bot._buybackStand = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s buyback-stand-end why=%s age=%.0f hp=%.2f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(why),
+			now - stand.at,
+			hp
+		)
+	)
+end
+-- Whether the stand holds this think (the tick above ran and said so). Asked by the hard retreat only (AncientLastStand,
+-- both call sites), whose healthy-HP rules it switches off; rule= names that check (hard-retreat, or hard-retreat-held
+-- for a hold already running). The 350 / 360 skips print their own ancient-last-stand retreat-skip= line. Both call sites
+-- ask only from 40% HP (hpRatio >= 0.4, as for the Ancient's own last stand): under 40% the hard retreat runs again, and
+-- the stand itself ends under the hurt line (35%).
+-- Line: [SHy-RETREAT] buyback-stand-hold why=ancient-stand left= hp= enemies= siege= rule=, at most every 5 s.
+function Retreat.BuybackStandHolds()
+	local stand = bot._buybackStand
+	local now = DotaTime()
+	if stand == nil or not stand.hold or now - (stand.tickAt or -999) > 1 then
+		return false
+	end
+	if now >= (bot._buybackStandLogAt or -999) then
+		bot._buybackStandLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s buyback-stand-hold why=ancient-stand left=%.0f hp=%.2f enemies=%d siege=%d rule=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				stand.left or 0,
+				Fu.GetHP(bot),
+				#(nearby.enemyHeroes or {}),
+				stand.siege or 0,
+				bot._hardRetreatUntil ~= nil and "hard-retreat-held" or "hard-retreat"
+			)
+		)
+	end
+	return true
+end
 -- Our Ancient is being fought over: enemy heroes seen within 1600 of it while it is hurt
 -- (under 95%) or both T4s are gone. Game 036, 55:00-55:28: Slark and Ogre left at full HP on
 -- low mana (tag 350) and the Ancient went from 0.77 to 0.13 with all five Radiant alive.
+-- Or a bot that bought back for it (Retreat.BuybackStandHolds, #294) while the base siege lasts.
 local function AncientLastStand()
 	local ancient = GetAncient(GetTeam())
 	if ancient == nil or not ancient:IsAlive() then
@@ -119,11 +187,11 @@ local function AncientLastStand()
 		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
 			local tower = GetTower(GetTeam(), towerId)
 			if tower ~= nil and tower:IsAlive() then
-				return false
+				return Retreat.BuybackStandHolds()
 			end
 		end
 	end
-	return #(Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or {}) >= 1
+	return #(Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or {}) >= 1 or Retreat.BuybackStandHolds()
 end
 local function LastStandLog(skipped)
 	if DotaTime() >= (bot._lastStandLogAt or -999) then
@@ -515,6 +583,18 @@ local function HardRetreatDesire(lastStand)
 	alliesNearby = math.max(1, alliesNearby)
 	local enemiesNearby = Fu.GetEnemyCount(bot, 1400)
 	local lastSeen = Fu.GetLastSeenEnemiesNearLoc and Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2000) or {}
+	-- Bex only (bot._bexMadOut, hero_bex.lua): enemies Mad on their own team, or turned within 2s by her Mass, are not
+	-- fighting her (game 133, 15:50).
+	local madOut = bot._bexMadOut
+	local madCount = madOut ~= nil and now - madOut.at < 1 and madOut.n or 0
+	enemiesNearby = math.max(0, enemiesNearby - madCount)
+	if madCount > 0 then
+		local kept = {}
+		for i = 1, math.max(0, #lastSeen - madCount) do
+			kept[i] = lastSeen[i]
+		end
+		lastSeen = kept
+	end
 	local pressure = math.max(enemiesNearby, #lastSeen)
 	local freeKill = FinishKillExempt("hard-retreat")
 	local stronger = Fu.WeAreStronger(bot, 1400)
@@ -853,8 +933,12 @@ function GetDesireHelper()
 		or bot:HasModifier("modifier_item_satanic_unholy")
 		or Fu.GetModifierTime(bot, "modifier_abaddon_borrowed_time") > 2
 		or Fu.GetModifierTime(bot, "modifier_muerta_pierce_the_veil_buff") > 2
-		or Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3
+		-- #375: not while the bot TPs home under the buff (ability_item_usage_generic.lua Usage.GraveTp): retreat stays
+		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP.
+		or (Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3 or Fu.GetModifierTime(
+			bot,
+			"modifier_oracle_false_promise_timer"
+		) > 3) and not bot:HasModifier("modifier_teleporting") and DotaTime() >= (bot._graveTpUntil or -999)
 		or JinguFightOn()
 	then
 		bot._towerEscapeUntil = nil
@@ -898,7 +982,10 @@ function GetDesireHelper()
 	-- Disarmed in a fight: game 029, 29:25, Mirana, disarmed by Techies' Reactive Tazer, 46% HP,
 	-- 4 enemies near, stood idle in attack mode (0.95). 2+ enemy heroes within 1200 under 60% HP,
 	-- or 1 under 35%: retreat, above the attack mode.
-	if bot:IsDisarmed() then
+	-- Bex (#406, live match 9142687804 ~14:00): skip while The Howling Mass is up (Mass does not right-click;
+	-- Shriek self-disarms) or her intentional Shriek is tracked. Tag 143 then broke the Mass hold and steered
+	-- her to the fountain while the team was winning. Real danger / hard-retreat still apply.
+	if bot:IsDisarmed() and not bot:HasModifier("modifier_bex_howling_mass") and bot._bexShriek == nil then
 		local enemyCount = #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {})
 		local hpNow = Fu.GetHP(bot)
 		if enemyCount >= 2 and hpNow < 0.6 or enemyCount >= 1 and hpNow < 0.35 then
@@ -919,6 +1006,7 @@ function GetDesireHelper()
 	RefreshNearby()
 	allyHeroes = nearby.allyHeroes
 	enemyHeroes = nearby.enemyHeroes
+	Retreat.BuybackStandTick()
 	local allyTowers = nearby.allyTowers1200
 	local enemyTowers = nearby.enemyTowers1200
 	local enemyLaneCreeps = nearby.enemyLaneCreeps1200
@@ -1224,7 +1312,9 @@ function GetDesireHelper()
 				return RetreatTag(360, BOT_MODE_DESIRE_ABSOLUTE)
 			end
 		end
-		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) then
+		-- Not in the last stand (#294): a bot that bought back for the Ancient respawns here, its T4s up.
+		-- Game 243 t=3924: Techies read 0.53 here at full HP; his base defend read 0.30-0.55 at t=3885 and t=3905.
+		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) and not lastStand then
 			return RetreatTag(363, BOT_MODE_DESIRE_HIGH)
 		end
 	end
@@ -1304,7 +1394,7 @@ function GetDesireHelper()
 		end
 	end
 	hpRatio = Clamp(hpRatio + healthRegen * 5.0 / bot:GetMaxHealth(), 0, 1)
-	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / bot:GetMaxMana(), 0, 1)
+	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / math.max(1, bot:GetMaxMana()), 0, 1)
 	local healthScore = 0
 	if botName == "npc_dota_hero_medusa" then
 		local effectiveHealth = botHealth - bot:GetMana() * 0.98 * (2 + 0.1 * botLevel)
@@ -1620,7 +1710,10 @@ function Retreat.ShouldRun()
 	end
 	if (enemyAncientDistance <= 2000 or enemyFountainDistance <= 3000) and not isCommitted then
 		local nearbyAllyCreeps = bot:GetNearbyLaneCreeps(900, false)
-		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0) and #nearbyAllyCreeps < 2
+		-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+		-- take the tower's shots.
+		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0)
+			and require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, nearbyAllyCreeps) < 2
 		if towerHitWithoutCreeps or hpRatio < 0.9 then
 			local canLastHitTarget = false
 			if
@@ -1781,6 +1874,19 @@ function Retreat.ConsiderCompleteItem()
 	end
 	return 0
 end
+-- Weaver's escape Shukuchi (#161, bots/heroes/hero_weaver.lua sets _shukuchiEscape): while the invisibility lasts,
+-- retreat sits above every other mode (team roam reads up to 1.50 in game 063) so no mode orders an attack, and the
+-- rooted fight-back and the low-HP creep rules (which can hand her to attack mode) do not run. Game 063: 7 of 9
+-- escapes ended 1-2s after the cast.
+do
+	local baseGetDesire = GetDesire
+	GetDesire = function(...)
+		if bot._shukuchiEscape ~= nil and bot:IsAlive() and bot:HasModifier("modifier_weaver_shukuchi") then
+			return BOT_DESIRE_OVERRIDE * 2
+		end
+		return baseGetDesire(...)
+	end
+end
 -- Retreat is held only below 60% HP. Game 030: held at any HP it kept healthy bots running 2s after
 -- the danger was gone. Game 031, 1:20-1:37: without it Earthshaker (30-57% HP, no enemy near)
 -- flipped retreat 0.70 / laning 0.30 27 times and stood in place.
@@ -1799,6 +1905,11 @@ if SafeCall then
 		GetDesire = SafeCall(originalGetDesire, 0, "RETREAT_GetDesire")
 	end
 end
+-- #410: Huskar stays or leaves on absolute HP (bots/lib/systems/huskar_rules.lua), outside the holds above: a leave
+-- is 0.98, and in a stand / trade / kill the percentage rules (over-evasive, creep-low, the fountain line, the HP
+-- formula, a held desire) give no retreat; the hard retreat is overruled only by a stand or a kill (game 128).
+-- [SHy-HUSKAR] fight-read, [SHy-RETREAT] rule-skip.
+GetDesire = require(GetScriptDirectory() .. "/lib/systems/huskar_fight").WrapRetreat(GetDesire)
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
@@ -1811,6 +1922,18 @@ do
 	local retreatGetDesire = GetDesire
 	GetDesire = function(...)
 		local desire = retreatGetDesire(...)
+		-- #510: standing still under Rupture / in an active minefield (bots/lib/systems/hold_still.lua). Valve's retreat
+		-- Think (this file has none) would walk the bot home and no guard reaches it, so retreat steps aside meanwhile.
+		local holdStill = bot._holdStill
+		if
+			type(desire) == "number"
+			and desire > 0
+			and holdStill ~= nil
+			and holdStill.untilAt ~= nil
+			and DotaTime() < holdStill.untilAt
+		then
+			desire = BOT_MODE_DESIRE_NONE
+		end
 		if type(desire) == "number" then
 			local last = bot._retreatFinalDesire
 			if last == nil then
@@ -1819,6 +1942,8 @@ do
 			end
 			last.d, last.t = desire, DotaTime()
 		end
+		-- #375: retreating when a grave / False Promise lands decides the TP home under it (Fu.NoteSaveLanding).
+		pcall(Fu.NoteSaveLanding, bot, desire)
 		return desire
 	end
 end

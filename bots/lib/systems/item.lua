@@ -480,6 +480,10 @@ function Item.GetComponentList(itemName)
 	return components
 end
 local sCompositeItems = {
+	-- 7.42 items (game 204: [SHy-API] item ... parts= from GetItemComponents): Sabatons = Phase Boots + Armlet + recipe,
+	-- Caduceus = Force Staff + Phylactery + recipe.
+	"item_berserkers_sabatons",
+	"item_caduceus",
 	"item_abyssal_blade",
 	"item_aether_lens",
 	"item_arcane_boots",
@@ -1798,5 +1802,12 @@ local ManaRules = nil
 function Item.WantsLowManaClarity(bot)
 	ManaRules = ManaRules or require(GetScriptDirectory() .. "/lib/systems/mana_rules")
 	return ManaRules.LowManaClarity(bot)
+end
+-- The Lone Druid -> bear item hand-off (#341, bots/lib/systems/ld_handoff.lua), loaded on first use: the root
+-- scripts reach it through Item / Fu.Item without a new chunk local.
+local LdHandoffModule = nil
+function Item.LdHandoff()
+	LdHandoffModule = LdHandoffModule or require(GetScriptDirectory() .. "/lib/systems/ld_handoff")
+	return LdHandoffModule
 end
 return Item

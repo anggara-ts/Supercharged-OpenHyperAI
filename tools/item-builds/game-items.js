@@ -12,71 +12,13 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
+const { parseKeyValues } = require("../shared");
 
 const ROOT = path.join(__dirname, "..", "..");
 const source = process.argv[2];
 if (!source || !fs.existsSync(source)) {
 	console.error("usage: node tools/item-builds/game-items.js <path to scripts/npc/items.txt>");
 	process.exit(1);
-}
-
-// Valve KeyValues: "key" "value" pairs and "key" { ... } blocks, // comments.
-function parseKeyValues(text) {
-	let at = 0;
-	const size = text.length;
-	const skip = () => {
-		for (;;) {
-			while (at < size && /\s/.test(text[at])) at++;
-			if (text[at] === "/" && text[at + 1] === "/") {
-				while (at < size && text[at] !== "\n") at++;
-				continue;
-			}
-			break;
-		}
-	};
-	const token = () => {
-		skip();
-		if (at >= size) return null;
-		const ch = text[at];
-		if (ch === "{" || ch === "}") {
-			at++;
-			return ch;
-		}
-		if (ch === '"') {
-			let end = at + 1;
-			let value = "";
-			while (end < size && text[end] !== '"') {
-				if (text.charCodeAt(end) === 92) {
-					value += text[end + 1];
-					end += 2;
-					continue;
-				}
-				value += text[end++];
-			}
-			at = end + 1;
-			return { value };
-		}
-		let end = at;
-		while (end < size && !/[\s{}"]/.test(text[end])) end++;
-		const value = text.slice(at, end);
-		at = end;
-		return { value };
-	};
-	const block = () => {
-		const out = {};
-		for (;;) {
-			const key = token();
-			if (key === null || key === "}") return out;
-			const value = token();
-			out[key.value] = value === "{" ? block() : value.value;
-			skip();
-			if (text[at] === "[") {
-				while (at < size && text[at] !== "]") at++;
-				at++;
-			}
-		}
-	};
-	return block();
 }
 
 const parsed = parseKeyValues(fs.readFileSync(source, "utf8"));

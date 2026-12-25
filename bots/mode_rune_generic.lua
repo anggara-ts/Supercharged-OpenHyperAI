@@ -377,6 +377,8 @@ local function IsHumanClaimingRune(runeId)
 			local ping = member:GetMostRecentPing()
 			if
 				ping ~= nil
+				-- A ward spot ping (#523 `!wardrec`) is no rune claim.
+				and Fu.Utils.GameStates.wardRecord ~= true
 				and ping.normal_ping
 				and Fu.GetDistance(ping.location, runeLocation) < 800
 				and GameTime() - ping.time < 5
@@ -1139,9 +1141,40 @@ function GetDesire()
 			return leftoverDesire
 		end
 	end
-	local desire = GetDesireRaw()
+	local desire = RuneMode.ClaimYield(GetDesireRaw())
 	RuneMode.RuneDbg(desire)
 	return desire
+end
+-- No rune while the bot walks to a creep wave at our tower (#333, game 245 t=1185: Techies left the claim's walk at 0.60
+-- for a bounty at 0.97). Only a claim with inTime=tower, until the bot is at the wave (wave_watch.lua WalkClaim).
+-- [SHy-RUNE] claim-yield: the rune would have won over the active mode; at most every 5s per bot.
+function RuneMode.ClaimYield(desire)
+	if (desire or 0) <= 0 then
+		return desire
+	end
+	local ok, claim, dist = pcall(require(GetScriptDirectory() .. "/lib/systems/wave_watch").WalkClaim, bot)
+	if not ok or claim == nil then
+		return desire
+	end
+	if desire > bot:GetActiveModeDesire() and DotaTime() >= (bot._runeClaimYieldLogAt or -999) then
+		bot._runeClaimYieldLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] t=%.0f %s claim-yield lane=%s was=%.2f why=%s dist=%d age=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(claim.lane),
+				desire,
+				tostring(runeWhy),
+				math.floor(dist),
+				DotaTime() - claim.at
+			)
+		)
+	end
+	runeWhy = "wave-claim"
+	bot._mapObjKind, bot._mapObjLoc = nil, nil
+	return 0
 end
 -- Another Meepo body with an enemy hero within 1200 that took hero damage in the last 3s.
 function RuneMode.MeepoBodyInFight()
@@ -2410,33 +2443,78 @@ function RuneMode.RuneReachFailed(id, dist)
 	return now - reach.since >= limit
 end
 -- The bot's lane needs it: laning phase, the bot within 1500 of its lane's creep front, an enemy
--- lane creep within 1000 of it, and the lane not pushed (its front farther than 1000 from the
--- enemy T1 of that lane).
+-- lane creep within 1000 of that front, and the lane not pushed (its front farther than 1600 from
+-- the enemy T1 of that lane, and our creeps at the front not clearly outnumbering theirs).
+-- The creeps are counted at the front, not around the bot (game 159, 2:28-2:36: the mid walked
+-- toward the power rune beside the mid wave, the wave came within 1000 of him and left again, the
+-- answer flipped every 1-2s and so did the rune desire, laning-hold 0.60 / lane-busy 0.00, and he
+-- went back and forth for 8s). An answer is also held RuneMode.LANE_BUSY_HOLD seconds.
 local LANE_T1 = { [LANE_TOP] = TOWER_TOP_1, [LANE_MID] = TOWER_MID_1, [LANE_BOT] = TOWER_BOT_1 }
-function RuneMode.LaneBusy()
+RuneMode.LANE_BUSY_HOLD = 4
+function RuneMode.LaneCreepsNear(list, loc, radius)
+	local count = 0
+	for _, creep in pairs(GetUnitList(list) or {}) do
+		if
+			creep ~= nil
+			and creep:IsAlive()
+			and string.find(creep:GetUnitName() or "", "guys", 1, true) ~= nil
+			and GetUnitToLocationDistance(creep, loc) <= radius
+		then
+			count = count + 1
+		end
+	end
+	return count
+end
+function RuneMode.LaneBusyNow()
 	if not Fu.IsInLaningPhase() or not bot:IsAlive() then
-		return false
+		return false, "-"
 	end
 	local lane = assignedLane or bot:GetAssignedLane()
 	local front = GetLaneFrontLocation(GetTeam(), lane, 0)
 	if front == nil or GetUnitToLocationDistance(bot, front) > 1500 then
-		return false
+		return false, "far"
 	end
-	local theirs = #(bot:GetNearbyLaneCreeps(1000, true) or {})
+	local theirs = RuneMode.LaneCreepsNear(UNIT_LIST_ENEMY_CREEPS, front, 1000)
 	if theirs == 0 then
-		return false
+		return false, "no-wave"
 	end
-	-- Pushed: the front within 1600 of their T1 (was 1000), or our creeps near him clearly
+	-- Pushed: the front within 1600 of their T1 (was 1000), or our creeps at the front clearly
 	-- outnumber theirs (game 023, 3:00: Disruptor's lane pushed, he was by the bottom lotus pool
 	-- and the deferral still held).
 	local t1 = LANE_T1[lane] and GetTower(GetOpposingTeam(), LANE_T1[lane]) or nil
 	if t1 ~= nil and GetUnitToLocationDistance(t1, front) <= 1600 then
-		return false
+		return false, "pushed"
 	end
-	if #(bot:GetNearbyLaneCreeps(1000, false) or {}) >= theirs + 2 then
-		return false
+	local ours = RuneMode.LaneCreepsNear(UNIT_LIST_ALLIED_CREEPS, front, 1000)
+	-- Winning only with at most one enemy creep left (maintainer, games 159 and 166: the rune trip left a wave that was
+	-- not cleared; game 166: Phantom Assassin read "winning" from 0:47 to 3:35 and walked to both water spawns).
+	if ours >= theirs + 2 and theirs <= 1 then
+		return false, "winning"
 	end
-	return true
+	return true, string.format("wave:%d/%d", theirs, ours)
+end
+function RuneMode.LaneBusy()
+	local now = DotaTime()
+	local held = bot._laneBusyHeld
+	if held ~= nil and now >= held.from and now < held.from + RuneMode.LANE_BUSY_HOLD then
+		return held.busy
+	end
+	local busy, why = RuneMode.LaneBusyNow()
+	if held == nil or held.busy ~= busy then
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] %s t=%.0f lane-busy=%s why=%s held=%.1f",
+				HeroTag(),
+				now,
+				tostring(busy),
+				why,
+				held ~= nil and now - held.from or -1
+			)
+		)
+	end
+	bot._laneBusyHeld = { busy = busy, from = now }
+	return busy
 end
 -- Once per 10s per bot: a rune or objective was set aside for the lane.
 function RuneMode.NoteLaneDefer()
@@ -2649,7 +2727,8 @@ function RuneMode.IsPingedByHumanPlayer(location, radius)
 		local member = GetTeamMember(playerIndex)
 		if Fu.IsValidHero(member) and not member:IsBot() and GetUnitToLocationDistance(member, location) <= radius then
 			local ping = member:GetMostRecentPing()
-			if ping then
+			-- A sentry spot ping (#523 `!wardrec`) is no danger.
+			if ping and Fu.Utils.GameStates.wardRecord ~= true then
 				if
 					not ping.normal_ping
 					and Fu.GetDistance(ping.location, location) <= 800
@@ -2865,6 +2944,8 @@ function RuneMode.IsHumanDangerPingedRune(runeId)
 			local ping = member:GetMostRecentPing()
 			if
 				ping ~= nil
+				-- A sentry spot ping (#523 `!wardrec`) is no danger.
+				and Fu.Utils.GameStates.wardRecord ~= true
 				and not ping.normal_ping
 				and Fu.GetDistance(ping.location, runeLocation) <= 400
 				and GameTime() - ping.time < 30
