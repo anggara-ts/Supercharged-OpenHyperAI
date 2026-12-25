@@ -140,7 +140,7 @@ local nearbyAllies, nearbyEnemies
 -- Consume ordered from there. All five stays in the logs ended only when the host died, after 2.2 to 13.5 minutes.
 --
 -- An escape (maintainer, 2026-12-25: "can lifestealer control the infested enemy creep/unit to escape?") goes into an
--- enemy's or a neutral creep when it can (X.PickEscapeHost), and he does not leave it by himself before this share of HP.
+-- enemy's or a neutral creep when it can (X.PickEscapeHost), and he does not leave it by himself below this share of HP.
 local ESCAPE_DONE_HP = 0.9
 local ESCAPE_HOST_RANGE = 777
 -- The running stay, for the log and for the escape rule. It is on the bot handle because MinionThink runs in another copy
@@ -167,6 +167,7 @@ function X.NoteInfest(host, escape)
 		end
 		stay = {
 			host = host,
+			unitName = host:GetUnitName(),
 			name = (string.gsub(host:GetUnitName(), "^npc_dota_", "")),
 			kind = kind,
 			hp = Fu.GetHP(bot),
@@ -188,14 +189,13 @@ function X.NoteInfest(host, escape)
 	stay.orderAt, stay.skillsAt = now, now
 	stay.home0 = GetUnitToLocationDistance(host, Fu.GetTeamFountain())
 end
--- From MinionThink of the creep he is inside of. why: the reason he is ordered out in this think, or nil. canLeave: the
--- creep can use Consume now.
-function X.NoteCreepThink(creep, why, botHp, canLeave)
+-- From MinionThink of the creep he is inside of. consume: yes (the creep can use it now), no (it has the spell but cannot
+-- use it now) or none (it has no such spell).
+function X.NoteCreepThink(creep, botHp, consume)
 	local stay = bot._infestStay
 	if stay == nil then
 		return
 	end
-	local now = DotaTime()
 	stay.thinks = stay.thinks + 1
 	stay.home = GetUnitToLocationDistance(creep, Fu.GetTeamFountain())
 	if stay.thinks == 1 then
@@ -203,13 +203,18 @@ function X.NoteCreepThink(creep, why, botHp, canLeave)
 			"infest-creep-thinks host=%s kind=%s secs=%.1f hp=%.2f consume=%s",
 			stay.name,
 			stay.kind,
-			now - stay.skillsAt,
+			DotaTime() - stay.skillsAt,
 			botHp,
-			canLeave and "yes" or "no"
+			consume
 		)
 	end
-	if why ~= nil then
-		stay.tries, stay.why, stay.exitAt = stay.tries + 1, why, now
+end
+-- With every order to come out. byUnit: who was told to use Consume, "creep" or "hero". An order that works needs one try or
+-- two; by=consume after many of them means that the creep died in the meantime.
+function X.NoteInfestExit(why, byUnit)
+	local stay = bot._infestStay
+	if stay ~= nil then
+		stay.tries, stay.why, stay.byUnit, stay.exitAt = stay.tries + 1, why, byUnit, DotaTime()
 	end
 end
 -- From his skill think, which does not run inside an allied hero: a silence of a second or more is the stay (secs=). Should
@@ -235,7 +240,8 @@ function X.NoteInfestEnd(infestCooldown)
 			by = "host-died"
 		end
 		say(
-			"infest-out host=%s kind=%s secs=%.1f by=%s why=%s tries=%d hp0=%.2f hp=%.2f home0=%.0f home=%.0f thinks=%d",
+			"infest-out host=%s kind=%s secs=%.1f by=%s why=%s tries=%d hp0=%.2f hp=%.2f home0=%.0f home=%.0f thinks=%d "
+				.. "byUnit=%s",
 			stay.name,
 			stay.kind,
 			silent,
@@ -246,7 +252,8 @@ function X.NoteInfestEnd(infestCooldown)
 			Fu.GetHP(bot),
 			stay.home0,
 			stay.home or GetUnitToLocationDistance(bot, Fu.GetTeamFountain()),
-			stay.thinks
+			stay.thinks,
+			stay.byUnit or "-"
 		)
 		bot._infestStay = nil
 	elseif now - stay.orderAt > 5.0 then
@@ -260,48 +267,74 @@ function X.NoteInfestEnd(infestCooldown)
 		end
 	end
 end
+-- Is this unit of his the creep he is inside of? The game files name Consume only among his own abilities, so the creep may
+-- not have it. Then its name tells: he builds nothing else that gives him a creep. Not modifier_life_stealer_infest: no
+-- log has shown that it reads on him while he is inside. An illusion of him has the spell and is no host.
+function X.IsHost(unit, unitConsume)
+	local stay = bot._infestStay
+	return not unit:IsIllusion() and (unitConsume ~= nil or stay ~= nil and stay.unitName == unit:GetUnitName())
+end
+-- The order to come out: "creep" or "hero", who got it, or nil when neither can use Consume. Nobody knows which of the two
+-- the engine takes (his own was never cast from the think of an allied host, game 251): the creep first, he when the creep
+-- cannot, and after three tries they take turns.
+function X.OrderConsume(creep, creepConsume, why)
+	local stay = bot._infestStay
+	local tries = stay ~= nil and stay.tries or 0
+	local botConsume = bot:GetAbilityByName("life_stealer_consume")
+	local botCan = Fu.CanCastAbility(botConsume)
+	local isBotsTurn = botCan and tries >= 3 and tries % 2 == 1
+	local byUnit = nil
+	if creepConsume ~= nil and creepConsume:IsFullyCastable() and not isBotsTurn then
+		byUnit = "creep"
+		creep:Action_UseAbility(creepConsume)
+	elseif botCan then
+		byUnit = "hero"
+		bot:Action_UseAbility(botConsume)
+	end
+	if byUnit ~= nil then
+		X.NoteInfestExit(why, byUnit)
+		bot._infestTime = nil
+	end
+	return byUnit
+end
 -- An enemy's or a neutral creep is his unit while he is inside of it (game text: "he can take control of the unit's ability
 -- to move and attack"). Our own lane creep is not: it carries him until it dies. Unverified for bots: no game has shown
 -- yet that such a creep gets this think and walks where it is told (`infest-creep-thinks`; home0= / home= / thinks= on
 -- `infest-out`). Without it nobody steers the creep, and he stays in until it dies.
 function X.MinionThink(hMinionUnit)
-	local minionConsumeAbility = hMinionUnit:GetAbilityByName("life_stealer_consume")
-	-- An illusion of him has the spell too. It is no host.
-	if not minionConsumeAbility or hMinionUnit:IsIllusion() then
+	local creepConsume = hMinionUnit:GetAbilityByName("life_stealer_consume")
+	if not X.IsHost(hMinionUnit, creepConsume) then
 		Minion.MinionThink(hMinionUnit)
 		return
 	end
 	local botHp = Fu.GetHP(bot)
-	local canLeave = minionConsumeAbility:IsFullyCastable()
+	local creepCan = creepConsume ~= nil and creepConsume:IsFullyCastable()
+	X.NoteCreepThink(hMinionUnit, botHp, creepConsume == nil and "none" or creepCan and "yes" or "no")
 	-- Real heroes: an enemy's illusions made him come out next to them.
 	local enemyCount = #Fu.GetEnemiesNearLoc(hMinionUnit:GetLocation(), 1200)
 	-- Fit to fight: he comes out next to an enemy hero, and the creep walks to a team fight. After an escape that takes
 	-- more, or he would be back with the heroes who chased him.
 	local isEscape = X.IsEscapeStay()
 	local fightHp = isEscape and ESCAPE_DONE_HP or 0.5
-	local why = nil
-	if canLeave then
-		if not bot._infestTime then
-			bot._infestTime = DotaTime()
-		end
-		local infestDuration = DotaTime() - bot._infestTime
-		if botHp > 0.9 and hMinionUnit:HasModifier("modifier_fountain_aura_buff") then
-			why = "fountain"
-		elseif enemyCount > 0 and botHp > fightHp then
-			why = "enemies"
-		elseif botHp > 0.95 and infestDuration > 2 then
-			why = "healed"
-		end
+	if not bot._infestTime then
+		bot._infestTime = DotaTime()
 	end
-	X.NoteCreepThink(hMinionUnit, why, botHp, canLeave)
-	if why ~= nil then
-		hMinionUnit:Action_UseAbility(minionConsumeAbility)
-		bot._infestTime = nil
+	local infestDuration = DotaTime() - bot._infestTime
+	local why = nil
+	if botHp > 0.9 and hMinionUnit:HasModifier("modifier_fountain_aura_buff") then
+		why = "fountain"
+	elseif enemyCount > 0 and botHp > fightHp then
+		why = "enemies"
+	elseif botHp > 0.95 and infestDuration > 2 then
+		why = "healed"
+	end
+	-- An order to him leaves the creep free to walk on.
+	if why ~= nil and X.OrderConsume(hMinionUnit, creepConsume, why) == "creep" then
 		return
 	end
-	-- Chased, the creep walks home even while it cannot use Consume: the shared think attacks the nearest enemy hero.
+	-- Chased, the creep walks home even without a Consume it can use: the shared think attacks the nearest enemy hero.
 	local isChased = isEscape and enemyCount > 0
-	if not canLeave and not isChased then
+	if not creepCan and not isChased then
 		Minion.MinionThink(hMinionUnit)
 		return
 	end
@@ -339,6 +372,7 @@ function X.SkillsComplement()
 	isRetreating = Fu.IsRetreating(bot)
 	consumeDesire = X.ConsiderConsume()
 	if consumeDesire > 0 then
+		X.NoteInfestExit("own-think", "hero")
 		bot:Action_UseAbility(consumeAbility)
 		return
 	end
