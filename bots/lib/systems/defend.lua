@@ -456,20 +456,117 @@ local function BaseSiegeRecount(states, now)
 		)
 	)
 end
+-- The sieged building (#294, game 101 18:24-18:30 and 35:08-35:27, game 232 t=2157-2180): the most enemy heroes seen in
+-- the last 5s within 1800, and on a tie the building nearest to them (the smallest summed distance). The first building
+-- in the list used to win a tie, so a group at our tier-4 towers, within 1800 of the top or bottom T3 as well, read
+-- as a siege of that T3: game 232 t=2164, Windranger and Techies grouped on mid read `group-up-skip why=assigned-other
+-- lane=top assigned=mid`, then `lane=bot` 11s later, and their mid defend fell from 0.70 to 0.30 under retreat.
+-- Returns the count, the entry ({ building, lane }) and how many buildings shared that count, then the count and the
+-- entry of the kept building (keptLoc: the spot of the siege we had; nil when none, or when that building fell).
+local BASE_SIEGE_RADIUS = 1800
+local function BaseSiegePick(buildings, keptLoc)
+	local spots = {}
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			if info ~= nil and info[1] ~= nil and info[1].time_since_seen <= 5 then
+				spots[#spots + 1] = info[1].location
+			end
+		end
+	end
+	local best, bestSum, bestEntry, tied = 0, math.huge, nil, 0
+	local kept, keptEntry = nil, nil
+	for _, entry in ipairs(buildings) do
+		local loc = entry[1]:GetLocation()
+		local n, sum = 0, 0
+		for _, spot in ipairs(spots) do
+			local d = getLocationToLocationDistance(spot, loc)
+			if d <= BASE_SIEGE_RADIUS then
+				n, sum = n + 1, sum + d
+			end
+		end
+		if keptLoc ~= nil and getLocationToLocationDistance(keptLoc, loc) < 50 then
+			kept, keptEntry = n, entry
+		end
+		if n > 0 and n == best then
+			tied = tied + 1
+		end
+		if n > best or (n > 0 and n == best and sum < bestSum) then
+			if n > best then
+				tied = 1
+			end
+			best, bestSum, bestEntry = n, sum, entry
+		end
+	end
+	return best, bestEntry, tied, kept, keptEntry
+end
+-- [SHy-DEFEND] base-siege-pick lane=<top|mid|bot|base> n= tied=<buildings with that count> at= was=<last printed lane>
+-- changes=<building changes since the last line>: when the sieged building changes (a new siege included), at most
+-- once per 2s per team; a change inside the 2s is printed with the next line (changes= above 1).
+local BASE_SIEGE_PICK_LOG_GAP = 2
+local function BaseSiegePickLog(states, now, n, entry, tied)
+	local loc = entry[1]:GetLocation()
+	local key = string.format("%.0f,%.0f", loc.x, loc.y)
+	if states.baseSiegePickKey ~= key then
+		states.baseSiegePickKey = key
+		states.baseSiegePickChanges = (states.baseSiegePickChanges or 0) + 1
+	end
+	if (states.baseSiegePickChanges or 0) == 0 or now < (states.baseSiegePickLogAt or -999) then
+		return
+	end
+	local lane = laneNames[entry[2]] or "base"
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s base-siege-pick lane=%s n=%d tied=%d at=%s was=%s changes=%d",
+			now,
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			lane,
+			n,
+			tied,
+			key,
+			states.baseSiegePickLane or "-",
+			states.baseSiegePickChanges
+		)
+	)
+	states.baseSiegePickLane, states.baseSiegePickChanges = lane, 0
+	states.baseSiegePickLogAt = now + BASE_SIEGE_PICK_LOG_GAP
+end
 function Defend.GetBaseSiege()
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
 	local states = Fu.Utils.GameStates
 	local now = DotaTime()
 	if now - (states.baseSiegeCheckAt or -99) >= 0.5 then
 		states.baseSiegeCheckAt = now
-		local best, bestEntry = 0, nil
-		for _, entry in ipairs(BaseSiegeBuildings(GetTeam())) do
-			local n = countRecentlySeenEnemies(entry[1]:GetLocation(), 1800, 5)
-			if n > best then
-				best, bestEntry = n, entry
-			end
-		end
+		local held = states.baseSiege
+		local keptLoc = held ~= nil and now - held.at <= BASE_SIEGE_HOLD and held.loc or nil
+		local best, bestEntry, tied, kept, keptEntry = BaseSiegePick(BaseSiegeBuildings(GetTeam()), keptLoc)
 		if best >= BASE_SIEGE_HEROES and bestEntry ~= nil then
+			-- The building we had stays until another one has been the pick for a while (DefendLaneRules.SiegeKeep).
+			-- [SHy-DEFEND] base-siege-keep lane=<kept> over=<the pick> n=<heroes at the pick> kept=<heroes at the kept one>:
+			-- once each time another building becomes the pick. (The rules' own local is further down in this file.)
+			local laneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+			local since = states.baseSiegeOtherSince
+			local keep, otherSince = laneRules.SiegeKeep(now, kept, keptEntry == bestEntry, since)
+			states.baseSiegeOtherSince = otherSince
+			if keep and since == nil and otherSince ~= nil then
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s base-siege-keep lane=%s over=%s n=%d kept=%d",
+						now,
+						GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+						laneNames[keptEntry[2]] or "base",
+						laneNames[bestEntry[2]] or "base",
+						best,
+						kept
+					)
+				)
+			end
+			if keep then
+				bestEntry = keptEntry
+			end
+			BaseSiegePickLog(states, now, best, bestEntry, tied)
 			states.baseSiege = {
 				n = best,
 				loc = bestEntry[1]:GetLocation(),
@@ -477,8 +574,12 @@ function Defend.GetBaseSiege()
 				at = now,
 				alive = AliveEnemyHeroes(),
 			}
-		elseif states.baseSiege ~= nil then
-			BaseSiegeRecount(states, now)
+		else
+			-- No siege count this check: the next one prints as new (base-siege-pick).
+			states.baseSiegePickKey = nil
+			if states.baseSiege ~= nil then
+				BaseSiegeRecount(states, now)
+			end
 		end
 	end
 	local siege = states.baseSiege
@@ -1325,6 +1426,66 @@ function Defend.ShouldDefend(bot, building, radius)
 	end
 	return shouldDefend
 end
+local HgOutnumberedRules = require(GetScriptDirectory() .. "/lib/systems/hg_outnumbered_rules")
+-- The high-ground outnumbered cut's hold for one bot (HgOutnumberedRules, #294, PR #548). bot._hgOutHold is the rule's
+-- state plus logAt (the hold line's throttle) and didHold (the hold covered a clear reading in this cut).
+-- [SHy-DEFEND] hg-outnumbered-hold-end why=clear|last-stand|no-hg secs=<cut length> lane=: once per cut the hold covered.
+local function HgOutnumberedHoldEnded(bot, lane, state, ended)
+	if ended ~= nil and state.didHold then
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s hg-outnumbered-hold-end why=%s secs=%.1f lane=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				ended.why,
+				ended.secs,
+				tostring(laneNames[lane])
+			)
+		)
+	end
+	if ended ~= nil then
+		state.didHold, state.logAt = nil, nil
+	end
+end
+-- Returns true while the cut applies (its own reading, or the hold after it).
+-- [SHy-DEFEND] hg-outnumbered-hold lane= left= desire= enemies= allies= stronger=: the hold cut a reading whose own
+-- conditions were clear (enemies / allies / stronger: that reading; - when not counted); at most every HOLD s per bot.
+local function HgOutnumberedHold(bot, lane, fired, desire, enemies, allies, stronger)
+	local state = bot._hgOutHold
+	if state == nil then
+		state = {}
+		bot._hgOutHold = state
+	end
+	local now = DotaTime()
+	local cut, held, left, ended = HgOutnumberedRules.Step(state, fired, now)
+	if held then
+		state.didHold = true
+		if now >= (state.logAt or -999) then
+			state.logAt = now + HgOutnumberedRules.HOLD
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s hg-outnumbered-hold lane=%s left=%.1f desire=%.2f enemies=%d allies=%s stronger=%s",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(laneNames[lane]),
+					left,
+					desire,
+					enemies or 0,
+					allies ~= nil and tostring(allies) or "-",
+					stronger ~= nil and tostring(stronger) or "-"
+				)
+			)
+		end
+	end
+	HgOutnumberedHoldEnded(bot, lane, state, ended)
+	return cut
+end
+local function HgOutnumberedHoldEnd(bot, lane, why)
+	local state = bot._hgOutHold
+	HgOutnumberedHoldEnded(bot, lane, state, HgOutnumberedRules.End(state, why, DotaTime()))
+end
 function pingForDefense(bot, lane, desire, building, tier, alliesComing, enemyCount)
 	local gameState = getGameState()
 	if gameState.isLaningPhase or gameState.aliveAllyCount == 0 then
@@ -1574,7 +1735,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	elseif siege ~= nil and not lastStand and not ancientLow and Fu.GetHP(bot) >= 0.3 then
 		local group = SiegeGroupUp(bot, siege)
 		if group ~= nil then
-			local siegeLane = siege.lane or threatLane
+			local siegeLane = DefendLaneRules.SiegeLane(siege.lane, assignedLane, threatLane)
 			local takeGroup = DefendLaneRules.TakeGroupUp(lane, siegeLane, assignedLane)
 			local keepAssigned = assignedLane ~= nil and lane == assignedLane
 			if
@@ -1643,19 +1804,26 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local outnumberedDesire = maxDefendDesire * 0.5
 	if enemiesOnHG >= 1 and not lastStand then
 		local nearbyEnemies = Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2000)
+		local fired, alliesNearby, weAreStronger = false, nil, nil
 		if #nearbyEnemies >= 2 then
-			local alliesNearby = 0
+			alliesNearby = 0
 			for _, ally in ipairs(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)) do
 				if Fu.IsValidHero(ally) and ally ~= bot then
 					alliesNearby = alliesNearby + 1
 				end
 			end
-			local weAreStronger = Fu.WeAreStronger(bot, 2500)
-			if not weAreStronger and #nearbyEnemies >= alliesNearby then
-				bot._defendWhy = "hg-outnumbered"
-				return lane == threatLane and maxDefendDesire * 0.2 or maxDefendDesire * 0.1
-			end
+			weAreStronger = Fu.WeAreStronger(bot, 2500)
+			fired = not weAreStronger and #nearbyEnemies >= alliesNearby
 		end
+		-- The cut holds HgOutnumberedRules.HOLD seconds after its last reading (#294, PR #548; game 242 t=2770-2776:
+		-- read fresh it went 0.55 / 0.06 every 1-2 s, and a 0.17 retreat won on and off).
+		local cutDesire = lane == threatLane and maxDefendDesire * 0.2 or maxDefendDesire * 0.1
+		if HgOutnumberedHold(bot, lane, fired, cutDesire, #nearbyEnemies, alliesNearby, weAreStronger) then
+			bot._defendWhy = "hg-outnumbered"
+			return cutDesire
+		end
+	elseif bot._hgOutHold ~= nil and bot._hgOutHold.at ~= nil then
+		HgOutnumberedHoldEnd(bot, lane, lastStand and "last-stand" or "no-hg")
 	end
 	local baseFloor = { active = false, floor = 0 }
 	-- Lane creeps hit the Ancient or the T4s with no hero nearby. Only the closest bot answers.
