@@ -283,16 +283,23 @@ T.test("tower dive: the chase stop lets him finish Sniper, and stops him with Li
 end)
 
 T.test("tower dive: before 10:00 the tower's shots do not turn him round either", function()
-	local bot, _, tower = chase(500, false)
-	tower.GetAttackTarget = function()
-		return bot
+	-- The tower's shots turn a bot round with BOT_MODE_DESIRE_ABSOLUTE (tag 166); global_overrides.lua makes that 0.7.
+	local function shotAt(backup)
+		local bot, _, tower = chase(500, backup)
+		tower.GetAttackTarget = function()
+			return bot
+		end
+		local desire = retreatDesire()
+		return desire, bot._retreatLineNow
 	end
-	T.ok(retreatDesire() < 0.9, "8:20, a T1 on him, Sniper nearly dead and alone")
-	bot, _, tower = chase(500, true)
-	tower.GetAttackTarget = function()
-		return bot
-	end
-	T.ok(retreatDesire() >= 0.9, "Lion near: out, as before")
+	local desire, line = shotAt(false)
+	T.ok(
+		desire < BOT_MODE_DESIRE_ABSOLUTE,
+		string.format("8:20, a T1 on him, Sniper nearly dead and alone: %.2f by %s", desire, tostring(line))
+	)
+	desire, line = shotAt(true)
+	T.eq(desire, BOT_MODE_DESIRE_ABSOLUTE, "Lion near: out, as before")
+	T.eq(line, 166, "by the tower rule")
 end)
 
 T.test("tower dive: the laning hand-over and team roam's check agree (game 251 t=727)", function()
