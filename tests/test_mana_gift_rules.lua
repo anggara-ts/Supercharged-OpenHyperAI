@@ -142,6 +142,7 @@ T.test("lion: full of mana and safe, he fills an empty ally and reports what it 
 		printedLine("mana%-gift%-end ally=juggernaut channel=yes secs=5.0 gained=300 paid=300 why=done"),
 		"end line: " .. tostring(printedLine("mana%-gift%-end"))
 	)
+	T.ok(printedLine("mana%-gift%-end .* dist=447 mode="), "the slot 5 and slot 1 spots are 447 apart")
 end)
 
 T.test("lion: an enemy hero in the open ends a gift", function()
@@ -185,4 +186,25 @@ T.test("lion: an enemy illusion is no Mana Drain target", function()
 	end
 	s.X.SkillsComplement()
 	T.eq(#s.orders, 0, "no order at an image at full health (he drained it for 5 s before)")
+end)
+
+T.test("lion: the drain line shows how far the target is from the real hero", function()
+	local s = lion()
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = Vector(400, 0, 0)
+	-- The engine last saw the real one 700 away from this unit.
+	local lastSeen = GetHeroLastSeenInfo
+	GetHeroLastSeenInfo = function()
+		return { { location = Vector(1100, 0, 0), time_since_seen = 0.1 } }
+	end
+	s.X.LogDrainTarget(enemy)
+	s.X.LogDrainTarget(enemy)
+	GetHeroLastSeenInfo = lastSeen
+	local count = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "lion drain%-target target=.* realDist=700 seen=0.1") then
+			count = count + 1
+		end
+	end
+	T.eq(count, 1, "one line per cast")
 end)

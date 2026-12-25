@@ -164,6 +164,8 @@ function X.SkillsComplement()
 	if manaDrainDesire > 0 then
 		if manaDrainTarget:GetTeam() == bot:GetTeam() then
 			X.StartManaGift(manaDrainTarget)
+		else
+			X.LogDrainTarget(manaDrainTarget)
 		end
 		bot:Action_ClearActions(false)
 		bot:ActionQueue_UseAbilityOnEntity(manaDrainAbility, manaDrainTarget)
@@ -202,6 +204,28 @@ function X.SkillsComplement()
 		return
 	end
 end
+-- One line per drain on an enemy hero (#48: no drain on an image). realDist is his distance to where the engine last saw
+-- the real hero (seen= seconds ago): it does not come from our own illusion test, so it can show that test wrong.
+function X.LogDrainTarget(target)
+	local now = DotaTime()
+	if not Fu.IsValidHero(target) or now - (bot._drainTargetLogAt or -99) < 3 then
+		return
+	end
+	bot._drainTargetLogAt = now
+	local info = GetHeroLastSeenInfo(target:GetPlayerID())
+	local seen = info ~= nil and info[1] or nil
+	print(
+		string.format(
+			"[SHy-LION] t=%.0f lion drain-target target=%s image=%s realDist=%.0f seen=%.1f dist=%.0f",
+			now,
+			(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			Fu.IsSuspiciousIllusion(target) and "yes" or "no",
+			seen ~= nil and GetUnitToLocationDistance(target, seen.location) or -1,
+			seen ~= nil and seen.time_since_seen or -1,
+			GetUnitToUnitDistance(bot, target)
+		)
+	)
+end
 -- Notes a gift at its first order; the order is sent again until the channel starts.
 function X.StartManaGift(ally)
 	if manaGift ~= nil then
@@ -215,6 +239,7 @@ function X.StartManaGift(ally)
 		at = DotaTime(),
 		allyMana = ally:GetMana(),
 		ownMana = bot:GetMana(),
+		startMode = bot:GetActiveMode(),
 	}
 	print(
 		string.format(
@@ -229,7 +254,9 @@ function X.StartManaGift(ally)
 		)
 	)
 end
--- Follows a gift to its end and prints what the ally got (gained= also holds its own regeneration and casts).
+-- Follows a gift to its end and prints what the ally got (gained= also holds its own regeneration and casts). dist= is
+-- the ally's distance and mode= his mode at the start / at the last look at the channel, act= his action after it: three
+-- of four gifts in game 251 ended after 0.5 to 1.5 s with no reason of ours (the channel breaks at 1100, break_distance).
 function X.TrackManaGift()
 	if manaGift == nil then
 		return
@@ -238,6 +265,10 @@ function X.TrackManaGift()
 	-- On cooldown while he channels: this is Mana Drain (no mana cost), not a teleport.
 	if bot:IsChanneling() and not manaDrainAbility:IsFullyCastable() then
 		manaGift.channelAt = manaGift.channelAt or now
+		manaGift.mode = bot:GetActiveMode()
+		if Fu.IsValidHero(manaGift.ally) then
+			manaGift.dist = GetUnitToUnitDistance(bot, manaGift.ally)
+		end
 		return
 	end
 	if manaGift.channelAt == nil and now - manaGift.at < ManaGiftRules.START_SECONDS then
@@ -255,7 +286,7 @@ function X.TrackManaGift()
 	print(
 		string.format(
 			"[SHy-LION] t=%.0f lion mana-gift-end ally=%s channel=%s secs=%.1f gained=%.0f paid=%.0f why=%s orders=%d "
-				.. "refused=%d",
+				.. "refused=%d dist=%.0f mode=%s/%s act=%s",
 			now,
 			gift.name,
 			gift.channelAt ~= nil and "yes" or "no",
@@ -264,7 +295,11 @@ function X.TrackManaGift()
 			gift.ownMana - bot:GetMana(),
 			gift.stopWhy or (gift.channelAt ~= nil and "done" or "no-channel"),
 			gift.orders,
-			manaGiftFails
+			manaGiftFails,
+			gift.dist or -1,
+			tostring(gift.startMode),
+			tostring(gift.mode or bot:GetActiveMode()),
+			tostring(bot:GetCurrentActionType())
 		)
 	)
 end
