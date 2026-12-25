@@ -2172,6 +2172,7 @@ local function ConsiderItems()
 					)
 					if string.find(itemName, "tpscroll", 1, true) or string.find(itemName, "travel_boots", 1, true) then
 						Usage.LogTeleport(itemName, target, castReason, botMode)
+						Usage.LogTpLanding(target)
 						-- #53: the last defend TP (lane, time) for DefendLaneRules.DefendTpBlock, stamped at the cast.
 						if string.find(tostring(castReason), "前往守塔", 1, true) ~= nil then
 							bot._defendTpLane, bot._defendTpAt = bot._defendTpCandidateLane, DotaTime()
@@ -2183,6 +2184,37 @@ local function ConsiderItems()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- #400: which of our buildings a TP aimed at a point lands at (Fu.GetNearbyTpBuilding: towers, barracks, fillers,
+-- outposts; "fountain" when the fountain is nearer) and how far that building is from the aimed point.
+-- [SHy-TP] t= <hero> tp-landing building= dist= (at most every 10s per bot).
+function Usage.LogTpLanding(target)
+	if DotaTime() < (bot._tpLandingLogAt or -999) then
+		return
+	end
+	local ok, targetX = pcall(function()
+		return target.x
+	end)
+	if not ok or type(targetX) ~= "number" then
+		return
+	end
+	bot._tpLandingLogAt = DotaTime() + 10
+	local okB, building = pcall(Fu.GetNearbyTpBuilding, target)
+	local name, distance = "fountain", Fu.GetLocationToLocationDistance(target, Fu.GetTeamFountain())
+	if okB and building ~= nil and GetUnitToLocationDistance(building, target) < distance then
+		name = string.gsub(building:GetUnitName() or "?", "npc_dota_", "")
+		distance = GetUnitToLocationDistance(building, target)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s tp-landing building=%s dist=%.0f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			name,
+			distance
+		)
+	)
 end
 -- [SHy-TP]: every teleport with its reason, where from and to, and which lane the target is
 -- on next to the lane this bot is laning in (by position) and the engine's assignment.
