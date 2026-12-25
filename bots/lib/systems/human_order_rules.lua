@@ -195,6 +195,11 @@ Rules.CAMP_RADIUS = 600
 -- more up to 550. For Roshan it is borrowed from the buildings, not measured (the logs hold one non-normal ping that
 -- close to a pit): the x-ping line's roshDist= is there to tune it.
 Rules.DIRECT_CLICK_RADIUS = 250
+-- The Ancient is much bigger than a tower or a barracks, and clicks on it land farther out: four in a row on the enemy's
+-- in game 096 (t=2156-2160) were 222 to 272 from its centre, and 250 would read three of them as "go away". So it has its
+-- own radius, the game's selection ring (npc_units.txt "RingRadius": npc_dota_goodguys_fort / npc_dota_badguys_fort 350,
+-- barracks 220, towers 120).
+Rules.ANCIENT_CLICK_RADIUS = 350
 -- A fog ping is a "chase here" when an enemy hero was seen this recently this close to it.
 Rules.CHASE_SEEN_SECONDS = 5
 Rules.CHASE_RADIUS = 1000
@@ -354,16 +359,20 @@ function Rules.NearestCamp(camps, x, y)
 end
 
 -- What a non-normal ping was clicked on: "rosh", "push" (an enemy building) or "defend" (ours); nil when neither
--- Roshan nor a building is within DIRECT_CLICK_RADIUS: the X-ping on the ground. Roshan counts only while we see him
+-- Roshan nor a building is within DIRECT_CLICK_RADIUS (ANCIENT_CLICK_RADIUS for an Ancient): the X-ping on the ground.
+-- Roshan counts only while we see him
 -- (an unseen Roshan can't be clicked). A camp is no unit, and an enemy wave does not count either (maintainer decision,
 -- 2026-12-23: "yes X-ping should win over creep fight"): a click on a creep reads as danger.
 local function ClickedOn(f)
 	if (f.roshanDist or math.huge) <= Rules.DIRECT_CLICK_RADIUS then
 		return "rosh"
 	end
-	local enemyDist, ourDist = f.enemyBuildingDist or math.huge, f.ourBuildingDist or math.huge
-	if math.min(enemyDist, ourDist) <= Rules.DIRECT_CLICK_RADIUS then
-		return enemyDist <= ourDist and "push" or "defend"
+	local dist, kind, isAncient = f.enemyBuildingDist or math.huge, "push", f.enemyIsAncient
+	if (f.ourBuildingDist or math.huge) < dist then
+		dist, kind, isAncient = f.ourBuildingDist, "defend", f.ourIsAncient
+	end
+	if dist <= (isAncient and Rules.ANCIENT_CLICK_RADIUS or Rules.DIRECT_CLICK_RADIUS) then
+		return kind
 	end
 	return nil
 end
@@ -377,6 +386,7 @@ end
 --   roshan          the spot is at the Roshan pit (read for a normal ping)
 --   roshanDist      distance to Roshan himself (nil: we don't see him; read for a non-normal ping)
 --   enemyBuildingDist / ourBuildingDist  distance to the nearest enemy / our lane building in range (nil: none)
+--   enemyIsAncient / ourIsAncient  that building is the Ancient (read for a non-normal ping)
 --   waveSide        "theirs" (an enemy wave nearer their Ancient) / "ours" (nearer ours) / nil (no enemy wave)
 --   campDist        distance to the nearest camp in range (nil: none)
 --   visible         the spot is in our vision

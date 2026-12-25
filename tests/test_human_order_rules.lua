@@ -272,6 +272,18 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 200 }), "defend", "a click on our tower")
 	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 300 }), "danger", "300 from our tower")
 	T.eq(R.Classify({ normal = false, enemyBuildingDist = 600, ourBuildingDist = 100 }), "defend", "the nearer one")
+	-- The Ancient is bigger: four clicks on the enemy's in game 096 (t=2156-2160), 222 to 272 from its centre.
+	for _, dist in ipairs({ 222, 262, 272, 350 }) do
+		local spot = { normal = false, visible = true, enemyBuildingDist = dist, enemyIsAncient = true }
+		T.eq(R.Classify(spot), "push", dist .. " from their Ancient: a click on it")
+		spot = { normal = false, visible = true, ourBuildingDist = dist, ourIsAncient = true }
+		T.eq(R.Classify(spot), "defend", dist .. " from ours")
+	end
+	local beside = { normal = false, visible = true, enemyBuildingDist = 351, enemyIsAncient = true }
+	T.eq(R.Classify(beside), "danger", "351 from their Ancient: beside it")
+	-- The nearer building decides, and with its own radius.
+	local ourTower = { normal = false, ourBuildingDist = 300, enemyBuildingDist = 340, enemyIsAncient = true }
+	T.eq(R.Classify(ourTower), "danger", "300 from a tower of ours, their Ancient farther off")
 	-- A camp is no unit: always danger, unless a building beside it was clicked.
 	T.eq(R.Classify({ normal = false, visible = true, campDist = 20 }), "danger", "on a camp")
 	T.eq(R.Classify({ normal = false, campDist = 100, ourBuildingDist = 200 }), "defend", "our tower by a camp")
@@ -1338,6 +1350,19 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 	ping(-4800, 6000, false)
 	T.eq(Printed("x-ping kind=push "), 1, "200 from the tower")
 	T.eq(Orders.state.order.kind, "push", "a push order")
+	-- Their Ancient: 272 from its centre is still a click on it.
+	world.enemyBuildings = {
+		T.stub.newUnit({
+			name = "npc_dota_badguys_fort",
+			team = TEAM_DIRE,
+			loc = Vector(5500, 5000, 0),
+			hero = false,
+		}),
+	}
+	T.stub.time = 825
+	ping(5228, 5000, false)
+	T.eq(Printed("x-ping kind=push "), 2, "272 from their Ancient")
+	T.eq(Printed(" building=badguys_fort buildingDist=272 "), 1, "the Ancient's name and distance")
 	-- An enemy hero by an X-ping at the pit: still an order on him, and Roshan is not called off by it.
 	Orders.state.roshOff = nil
 	GetUnitList(UNIT_LIST_ENEMY_HEROES)[1]._loc = Vector(-2482, 2862, 0)

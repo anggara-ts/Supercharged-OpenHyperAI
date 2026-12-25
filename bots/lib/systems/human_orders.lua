@@ -454,6 +454,8 @@ function Orders.ReadSpot(loc, normal)
 	local ourBuilding, ourDist, ourLane, ourTier =
 		NearestBuilding(UNIT_LIST_ALLIED_BUILDINGS, loc, Rules.OUR_BUILDING_RADIUS)
 	facts.enemyBuildingDist, facts.ourBuildingDist = enemyDist, ourDist
+	-- Tier 5 is the Ancient (Rules.BuildingInfo).
+	facts.enemyIsAncient, facts.ourIsAncient = enemyTier == 5, ourTier == 5
 	found.enemyBuilding, found.enemyLane, found.enemyTier = enemyBuilding, enemyLane, enemyTier
 	found.ourBuilding, found.ourLane, found.ourTier = ourBuilding, ourLane, ourTier
 	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
