@@ -112,7 +112,7 @@ end
 -- Whether the team may start (or keep) a strength push. i = the Lead inputs plus
 --   laning (bool), baseThreat (bool: enemy heroes or creeps at our base), defendDesire (max over lanes),
 --   defendPing (bool), aliveUs, aliveThem, ultsReady, ultsTotal (our cores with a learned ultimate), and for the
---   late-even push now, teamSize, ultsReadyAll, nwStale (StrengthRules.LateEven).
+--   late-even push now, teamSize, ultsReadyAll (StrengthRules.LateEven).
 -- Returns ok, why (the skip reason, or the kind when ok: "nw", "lvl" or "late-even"), nwPct, lvlLead, lateWhy (the
 -- LateEven verdict when there was no lead).
 function StrengthRules.Decide(i)
