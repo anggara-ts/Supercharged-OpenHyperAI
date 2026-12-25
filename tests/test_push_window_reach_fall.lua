@@ -68,7 +68,7 @@ local function printed(pattern)
 	return false
 end
 
--- Dire's top T2 and bottom T1 stand; our five are together at (3300, 0).
+-- Dire's top T2, mid T1 and bottom T1 stand; our five are together at (3300, 0).
 local function towerScene()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	T.stub.time = 1228
@@ -89,27 +89,40 @@ local function towerScene()
 		maxHp = 1800,
 		hp = 1500,
 	})
+	local midT1 = T.stub.newUnit({
+		name = "npc_dota_badguys_tower1_mid",
+		team = TEAM_DIRE,
+		hero = false,
+		loc = Vector(500, 650, 0),
+		maxHp = 1800,
+		hp = 1800,
+	})
 	T.stub.towers[TEAM_DIRE][TOWER_TOP_2] = topT2
+	T.stub.towers[TEAM_DIRE][TOWER_MID_1] = midT1
 	T.stub.towers[TEAM_DIRE][TOWER_BOT_1] = botT1
 	for _, member in ipairs(T.stub.teams[TEAM_RADIANT]) do
 		member._loc = Vector(3300, 0, 0)
 	end
 	local adv = { desire = 0.9, why = "wipe", deadHgLeft = 90, firstLeft = 60, minLeft = 60, enemiesAlive = 0 }
-	return Push, adv, topT2, botT1
+	return Push, adv, topT2, botT1, midT1
 end
 
 T.test("Push.WindowReachPick: a lane the hold would drop gives way to one it keeps (stub)", function()
-	local Push, adv, topT2, botT1 = towerScene()
+	local Push, adv, topT2, botT1, midT1 = towerScene()
 	local asked = nil
 	Push.WindowHoldAnswers = function(askedAdv, buildings)
 		T.ok(askedAdv == adv, "asked about this window")
 		asked = buildings
-		return { [1] = { why = "reach", fallSecs = 72.04 }, [3] = { why = "fits", fallSecs = 12.3 } }
+		return {
+			[1] = { why = "reach", fallSecs = 72.04 },
+			[2] = { why = "reach", fallSecs = 40 },
+			[3] = { why = "fits", fallSecs = 12.3 },
+		}
 	end
 	T.eq(Push.WindowReachPick(adv, 1, nil), 3, "the bottom T1")
-	T.ok(asked ~= nil and asked[1] == topT2 and asked[3] == botT1, "asked about each lane's building")
+	T.ok(asked[1] == topT2 and asked[2] == midT1 and asked[3] == botT1, "asked about each lane's building")
 	T.ok(printed("window-reach pick=1 to=3 why=reach"), "the line")
-	T.ok(printed(" gate=- holdCheck=1:reach@72.0,3:fits@12.3"), "the hold's answers in the line")
+	T.ok(printed(" gate=- holdCheck=1:reach@72.0,2:reach@40.0,3:fits@12.3"), "the hold's answers in the line")
 	T.eq((adv.reach or {}).lane, 3, "the TP route is for that lane")
 	-- No lane passes: the clock keeps the pick, and the line says so.
 	Push.WindowHoldAnswers = function()
