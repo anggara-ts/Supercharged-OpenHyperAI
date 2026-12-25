@@ -224,7 +224,12 @@ end
 local function isVector(v)
 	return getmetatable(v) == VectorMeta
 end
+-- The game's Vector also answers v[1], v[2] and v[3] (Fu.GetDistance reads a ping's location so).
+local VECTOR_AXES = { "x", "y", "z" }
 VectorMeta.__index = function(v, key)
+	if VECTOR_AXES[key] ~= nil then
+		return v[VECTOR_AXES[key]]
+	end
 	local data = vectorData[v]
 	if data ~= nil and data[key] ~= nil then
 		return data[key]
