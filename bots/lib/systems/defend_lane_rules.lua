@@ -506,10 +506,10 @@ end
 -- nearest pair first. A bot no rim needs gets nothing (it leaves the defence).
 -- Returns { [bot id] = lane }, { [lane] = assigned count }, the map to pass as previous next time (empty after a
 -- hero pull: once the heroes leave, the bots are reassigned by need, not kept where the heroes were), the hero-rim
--- hold { lane, at, heroes = at the rim, count = with a group about to reach it, over } (nil when no hero rim;
--- PickHeroRim) and why the hero rim was picked.
+-- hold { lane, at, heroes } (nil when no hero rim) and why the hero rim was picked.
 --   held   the previous hold (nil: none)
 --   now    game time, for the 5s hold (#295)
+-- The hold also has count (its heroes with a group about to reach it) and over (PickHeroRim).
 -- How long a hero rim is kept, and how many more heroes another rim needs before it takes over now (#295). Choices,
 -- not game data. Game 092: the rim flipped base / mid / top every 1-5s while heroes stood on the T4s.
 DefendLaneRules.HERO_RIM_HOLD = 5
