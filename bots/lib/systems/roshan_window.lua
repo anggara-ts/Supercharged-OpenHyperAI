@@ -544,6 +544,31 @@ function RoshanWindow.NoteTeamDrop(team, why, who, holdSeconds)
 	state.dropHoldUntil = untilAt
 	state.dropHoldWhy = why
 end
+-- Our heroes (other than `bot`) within `range` of `location` that stepped out of Roshan's hits
+-- (RoshanRules.SteppedOut: their step-out or a rotation; #12 game 132 fix). `skipNear`: leave out those within that
+-- distance of `location` (already counted by the caller). Returns the count.
+function RoshanWindow.SteppedOutNear(bot, location, range, skipNear)
+	local count, now = 0, DotaTime()
+	if location == nil then
+		return count
+	end
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member ~= bot
+			and not member:IsNull()
+			and member:IsAlive()
+			and RoshanRules.SteppedOut(member._roshStepOutUntil, member._roshRotateUntil, now)
+		then
+			local distance = GetUnitToLocationDistance(member, location)
+			if distance <= range and (skipNear == nil or distance > skipNear) then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
 -- Seconds left on the team's drop hold (0 when none) and the drop that set it.
 function RoshanWindow.TeamDropLeft(team)
 	local state = TeamState(team or GetTeam())
@@ -591,12 +616,26 @@ function RoshanWindow.TakeLocation(bot)
 	if bot ~= nil and bot._roshCommitPit ~= nil and now < (bot._roshCommitUntil or -999) then
 		commitPit = bot._roshCommitPit
 	end
-	return RoshanRules.TakeLocation(
+	local loc, src = RoshanRules.TakeLocation(
 		seen ~= nil and seen.loc or nil,
 		seen ~= nil and now - seen.at or nil,
 		commitPit,
-		Fu.GetCurrentRoshanLocation()
+		Fu.GetCurrentRoshanLocation(),
+		{ Utils.RadiantRoshanLoc, Utils.DireRoshanLoc }
 	)
+	-- #404 game 189: a commit made at a spot on Roshan's walk between the lairs follows him to the clock pit.
+	if src == "follow-lair" and bot ~= nil and now >= (bot._roshFollowLairLogAt or -999) then
+		bot._roshFollowLairLogAt = now + 5
+		RoshLog(
+			"%s follow-lair from=%d,%d to=%d,%d",
+			ShortName(bot),
+			math.floor(commitPit.x),
+			math.floor(commitPit.y),
+			math.floor(loc.x),
+			math.floor(loc.y)
+		)
+	end
+	return loc, src
 end
 RoshanWindow._Tick = Tick
 

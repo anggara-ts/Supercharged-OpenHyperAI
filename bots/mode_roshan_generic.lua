@@ -21,7 +21,7 @@ local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 -- Roshan first (Push.RoshanFirstState, #12): read once per GetDesireHelper; the numbers rule and the call use it.
 local aegisFirstNow = false
--- Roshan's HP ratio this think: seen now, or last seen within 10s (RoshanHpSeen); nil when unknown.
+-- Roshan's HP ratio this think: seen now, or last seen within 15s (RoshanHpSeen); nil when unknown.
 local roshRatioNow = nil
 local isRoshanAlive = false
 Fu.Utils.GameStates = Fu.Utils.GameStates or {}
@@ -40,6 +40,20 @@ local dipUntil = 0
 local nextDipAllowedAt = 0
 local dipDuration = 1.5
 local dipCooldown = 8
+-- Defined before AdjustDesireForHealth, its first caller (game 136: 4 errors "attempt to call global 'RoshLog'"
+-- while it was defined further down).
+local function RoshLog(fmt, ...)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s %s " .. fmt,
+			DotaTime(),
+			GetTeam() == TEAM_DIRE and "dire" or "radiant",
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			...
+		)
+	)
+end
 local function AdjustDesireForHealth(desire)
 	if botName ~= "npc_dota_hero_huskar" and Fu.ShouldLeaveRoshanFight(bot) then
 		bot._roshDipActive = false
@@ -49,11 +63,52 @@ local function AdjustDesireForHealth(desire)
 	-- Tank steps out (#12, game 048 29:07: Sniper stayed at 18% HP with Roshan on him and died to Roshan; under
 	-- 50% Roshan HP nobody leaves). Roshan's next 3s would kill him, and Roshan isn't about to die: 3s out, so
 	-- Roshan turns to someone else.
+	-- During the step-out the take's desire stays (RoshanRules.StepOutDesire, game 132 fix): Think walks the bot out
+	-- and back, and base-assign, retreat's roshan-aggro and the heal-trip TP no longer take it away.
+	-- Hold out (RoshanRules.StepOutHolds): the step-out ended but the HP still sits under the margin it was made at,
+	-- and Roshan is under 50%: another 1s out, until the cap. The stamp is renewed here so the team's one-out rule sees
+	-- this bot as out.
+	if
+		DotaTime() >= (bot._roshStepOutUntil or -999)
+		and RoshanRules.StepOutHolds(
+			bot:GetHealth(),
+			bot._roshStepOutNeed,
+			DotaTime(),
+			bot._roshStepOutCapAt,
+			roshRatioNow
+		)
+	then
+		bot._roshStepOutUntil = DotaTime() + 1
+		local states = Fu.Utils.GameStates
+		states.roshStepOutTeam = states.roshStepOutTeam or {}
+		states.roshStepOutTeam[GetTeam()] = { hero = botName, unit = bot, untilAt = bot._roshStepOutUntil }
+		if DotaTime() >= (bot._roshHoldLogAt2 or -999) then
+			bot._roshHoldLogAt2 = DotaTime() + 3
+			RoshLog(
+				"step-out-hold hp=%d need=%d roshHp=%.2f",
+				bot:GetHealth(),
+				bot._roshStepOutNeed or 0,
+				roshRatioNow or -1
+			)
+		end
+	end
 	if DotaTime() < (bot._roshStepOutUntil or -999) then
 		bot._roshCutWhy = "step-out"
-		return 0
+		return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
 	end
-	if desire > 0 and Fu.Utils.IsValidUnit(roshan) and roshan:GetAttackTarget() == bot then
+	-- Roshan's attack target, or near him and hit by a creep with no enemy hero hitting (RoshanRules.StepOutTarget,
+	-- game 188 t=1510: Lion died to Roshan walking to the other pit with no step-out line).
+	local stepVia = "-"
+	local stepCheck = false
+	if desire > 0 and Fu.Utils.IsValidUnit(roshan) then
+		stepCheck, stepVia = RoshanRules.StepOutTarget(
+			roshan:GetAttackTarget() == bot,
+			GetUnitToUnitDistance(bot, roshan),
+			bot:WasRecentlyDamagedByCreep(1.0),
+			bot:WasRecentlyDamagedByAnyHero(1.0)
+		)
+	end
+	if stepCheck then
 		-- Untested on Roshan: fall back to his attack damage over 3s if the estimate fails or reads 0.
 		local okD, estimate = pcall(function()
 			return roshan:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_PHYSICAL)
@@ -66,23 +121,89 @@ local function AdjustDesireForHealth(desire)
 		-- Step out with margin to walk away (games 114-115, #317): at exactly 1x the 3s damage Pudge had ~2.5s left
 		-- and died at the pit (game 115 t=2300-2302).
 		local stepOutFactor = 1.75
-		if bot:GetHealth() <= roshDmg * stepOutFactor and Fu.GetHP(roshan) > 0.08 then
+		local hurt = bot:GetHealth() <= roshDmg * stepOutFactor and Fu.GetHP(roshan) > 0.08
+		-- One step-out at a time per team while Roshan is under 50% (RoshanRules.StepOutGate, game 135 t=1956-1987: the
+		-- four hitters stepped out in turn and nobody hit him). A second hurt hitter waits unless he would die within
+		-- 1.5s at Roshan's current damage.
+		if hurt then
+			local states = Fu.Utils.GameStates
+			states.roshStepOutTeam = states.roshStepOutTeam or {}
+			local out = states.roshStepOutTeam[GetTeam()]
+			if out ~= nil and (not Fu.Utils.IsValidUnit(out.unit) or not out.unit:IsAlive()) then
+				out = nil
+			end
+			local ttd = bot:GetHealth() / math.max(1, roshDmg / 3)
+			local allow, gateWhy = RoshanRules.StepOutGate(out, botName, DotaTime(), Fu.GetHP(roshan), ttd)
+			if not allow then
+				hurt = false
+				if bot._roshWaitOut ~= out.hero then
+					bot._roshWaitOut = out.hero
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROSH] t=%.0f %s step-out-wait why=%s out=%s ttd=%.1f hp=%d roshHp=%.2f",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							gateWhy,
+							(string.gsub(out.hero, "npc_dota_hero_", "")),
+							ttd,
+							bot:GetHealth(),
+							Fu.GetHP(roshan)
+						)
+					)
+				end
+			end
+		end
+		if hurt then
 			bot._roshStepOutUntil = DotaTime() + 3
+			bot._roshWaitOut = nil
+			-- Hold out: after the 3s the bot comes back only when its HP clears the step-out margin again (game 135
+			-- t=1987: Shadow Demon at 401 HP stepped out, Roshan unseen so no new step-out, the 3s ended and he walked
+			-- back in). Capped at ROSH_HOLD_OUT_MAX seconds from the first step-out of the spell.
+			bot._roshStepOutNeed = roshDmg * stepOutFactor
+			if DotaTime() > (bot._roshStepOutCapAt or -999) then
+				bot._roshStepOutCapAt = DotaTime() + RoshanRules.STEP_OUT_HOLD_MAX
+			end
+			local states = Fu.Utils.GameStates
+			states.roshStepOutTeam = states.roshStepOutTeam or {}
+			states.roshStepOutTeam[GetTeam()] = { hero = botName, unit = bot, untilAt = DotaTime() + 3 }
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f",
+					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f via=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					bot:GetHealth(),
 					math.floor(roshDmg),
 					stepOutFactor,
-					Fu.GetHP(roshan)
+					Fu.GetHP(roshan),
+					stepVia
 				)
 			)
 			bot._roshCutWhy = "step-out"
-			return 0
+			return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
 		end
+	end
+	-- What a hurt hitter in the take saw when no step-out came (game 188 t=1510, Lion): Roshan seen, his attack target,
+	-- the distance and whether a creep hit. Every 2s per bot, only under 50% HP in Roshan mode.
+	if
+		desire > 0
+		and bot:GetActiveMode() == BOT_MODE_ROSHAN
+		and Fu.GetHP(bot) < 0.5
+		and DotaTime() >= (bot._roshHitTraceAt or -999)
+	then
+		bot._roshHitTraceAt = DotaTime() + 2
+		local seenNow = Fu.Utils.IsValidUnit(roshan)
+		local roshTarget = seenNow and roshan:GetAttackTarget() or nil
+		RoshLog(
+			"rosh-hit-trace hp=%d seen=%s target=%s dist=%d creepHit=%s heroHit=%s",
+			bot:GetHealth(),
+			tostring(seenNow),
+			roshTarget ~= nil and (string.gsub(tostring(roshTarget:GetUnitName()), "npc_dota_hero_", "")) or "-",
+			seenNow and math.floor(GetUnitToUnitDistance(bot, roshan)) or -1,
+			tostring(bot:WasRecentlyDamagedByCreep(1.0)),
+			tostring(bot:WasRecentlyDamagedByAnyHero(1.0))
+		)
 	end
 	if desire <= 0 then
 		return desire
@@ -110,18 +231,6 @@ local function AdjustDesireForHealth(desire)
 	return desire
 end
 local lastLogTime = 0
-local function RoshLog(fmt, ...)
-	pcall(
-		print,
-		string.format(
-			"[SHy-ROSH] t=%.0f %s %s " .. fmt,
-			DotaTime(),
-			GetTeam() == TEAM_DIRE and "dire" or "radiant",
-			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-			...
-		)
-	)
-end
 -- One line when this bot's Roshan desire turns on or off, with the reason.
 local function LogDesireChange(final)
 	local on = final >= 0.3
@@ -664,7 +773,7 @@ local function GroupFitAt(roshanLocation, countArrivals)
 	})
 	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
 end
--- Roshan's HP ratio: seen now (remembered per team), or last seen within 10s while he is alive (#12, game 069 24:18:
+-- Roshan's HP ratio: seen now (remembered per team), or last seen within 15s while he is alive (#12, game 069 24:18:
 -- every Dire bot stepped out at 28-36%, Roshan dropped out of sight, and the finishing check fell back to the
 -- fresh-take numbers, `drop why=even(5v5) roshHp=-1.00`).
 local function RoshanHpSeen()
@@ -672,11 +781,11 @@ local function RoshanHpSeen()
 	states.roshSeenHp = states.roshSeenHp or {}
 	if Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen() then
 		local ratio = roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
-		states.roshSeenHp[GetTeam()] = { at = DotaTime(), ratio = ratio }
+		states.roshSeenHp[GetTeam()] = { at = DotaTime(), ratio = ratio, loc = roshan:GetLocation() }
 		return ratio
 	end
 	local seen = states.roshSeenHp[GetTeam()]
-	if seen ~= nil and DotaTime() - seen.at <= 10 and Fu.IsRoshanAlive() then
+	if seen ~= nil and DotaTime() - seen.at <= RoshanRules.HP_SEEN_WINDOW and Fu.IsRoshanAlive() then
 		return seen.ratio
 	end
 	return nil
@@ -903,6 +1012,17 @@ function GetDesireHelper()
 		-- finish it): allies next to Roshan, not only somewhere in the pit.
 		local alliesAtRoshan = Fu.Utils.IsValidUnit(roshan) and #(Fu.GetAlliesNearLoc(roshan:GetLocation(), 900) or {})
 			or alliesInPit
+		-- Allies stepped out of his hits (their step-out, or a rotation) within FINISH_HITTER_RANGE still hit him (game
+		-- 132 t=3965: Visage dropped few-hitters at 58% while Techies and Shadow Demon had stepped out).
+		local steppedOut = roshanLocation ~= nil
+				and require(GetScriptDirectory() .. "/lib/systems/roshan_window").SteppedOutNear(
+					bot,
+					Fu.Utils.IsValidUnit(roshan) and roshan:GetLocation() or roshanLocation,
+					RoshanRules.FINISH_HITTER_RANGE,
+					900
+				)
+			or 0
+		alliesAtRoshan = alliesAtRoshan + steppedOut
 		-- Low Roshan and no enemy hero near the pit (RoshanRules.FinishClear, #12 game 088: t=1347 Radiant at 34% and
 		-- t=1724 Dire at 18% dropped as few-hitters, t=1352 and t=1727 as finish-unsafe(pit=1 foes=0), while the heroes
 		-- he had hit stood 700-2000 from the pit after a step-out): allies within RoshanRules.FINISH_HITTER_RANGE count
@@ -948,8 +1068,55 @@ function GetDesireHelper()
 				end
 			end
 		end
-		if safeFinish and alliesAtRoshan < 2 and pitGroup >= 2 and not soloFinish then
+		-- Roshan walked out of our vision while low (RoshanRules.ChaseFinishKeeps, game 188 t=1516-1519: the day / night
+		-- change took him to the other pit at 30%; few-hitters, then finish-unsafe(pit=0 foes=0) counted the empty clock
+		-- pit). The finish keeps and the group walks to the take location after him.
+		local fewHitters = safeFinish and alliesAtRoshan < 2 and pitGroup >= 2 and not soloFinish
+		local finishes = safeFinish and (pitGroup >= 2 or soloFinish)
+		if (fewHitters or not finishes) and not Fu.Utils.IsValidUnit(roshan) then
+			local seen = (Fu.Utils.GameStates.roshSeenHp or {})[GetTeam()]
+			local foesNear = 0
+			local foeChecks = { bot:GetLocation() }
+			if roshanLocation ~= nil then
+				table.insert(foeChecks, roshanLocation)
+			end
+			if seen ~= nil and seen.loc ~= nil then
+				table.insert(foeChecks, seen.loc)
+			end
+			for _, loc in ipairs(foeChecks) do
+				foesNear = math.max(foesNear, #(Fu.GetLastSeenEnemiesNearLoc(loc, 1600) or {}))
+			end
+			local chaseState = {
+				seen = false,
+				roshRatio = seen ~= nil and seen.ratio or nil,
+				age = seen ~= nil and DotaTime() - seen.at or nil,
+				foesNear = foesNear,
+				alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), RoshanRules.FINISH_HITTER_RANGE) or {}),
+			}
+			local chaseKeep = RoshanRules.ChaseFinishKeeps(chaseState)
+			if chaseKeep then
+				if DotaTime() >= (bot._roshChaseLogAt or -999) then
+					bot._roshChaseLogAt = DotaTime() + 5
+					RoshLog(
+						"drop-skip why=safe-finish was=%s roshHp=%.2f age=%.0f allies=%d foes=%d dist=%d",
+						fewHitters and "few-hitters" or tostring(safeFinish and "finish-no-dps" or finishWhy),
+						chaseState.roshRatio,
+						chaseState.age,
+						chaseState.alliesNear,
+						foesNear,
+						roshanLocation ~= nil and math.floor(GetUnitToLocationDistance(bot, roshanLocation)) or -1
+					)
+				end
+				local chaseDesire = RemapValClamped(chaseState.roshRatio, 0.8, 0.0, 0.9, 1.0)
+				return Ret(chaseDesire, "finishing", chaseDesire)
+			end
+		end
+		if fewHitters then
 			return Ret(BOT_MODE_DESIRE_NONE, "few-hitters")
+		end
+		if steppedOut > 0 and safeFinish and DotaTime() >= (bot._roshSteppedLogAt or -999) then
+			bot._roshSteppedLogAt = DotaTime() + 10
+			RoshLog("hitters-stepped-out counted=%d atRoshan=%d roshHp=%.2f", steppedOut, alliesAtRoshan, roshRatioNow)
 		end
 		if safeFinish and (pitGroup >= 2 or soloFinish) then
 			if clearSrc ~= nil then
@@ -1254,6 +1421,14 @@ function Think()
 		bot:Action_MoveToLocation(away)
 		return
 	end
+	-- The step-out keeps Roshan mode (RoshanRules.StepOutDesire, game 132 fix): out of his hits toward our fountain for
+	-- its 3s, then back to the take.
+	if DotaTime() < (bot._roshStepOutUntil or -999) then
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, RoshanRules.STEP_OUT_OFFSET)
+		)
+		return
+	end
 	if bot._roshDipActive then
 		local dipLocation = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, 300)
 		bot:Action_MoveToLocation(dipLocation)
@@ -1495,6 +1670,18 @@ function Think()
 		if now >= (bot._roshNoAckUntil or -999) then
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
+		-- A human's call nobody else can join ends with the same answer as the weak-group and commit-fit drops below.
+		-- Game 120 t=349-375: an insisted ping at 5:49 sent Dazzle and Templar Assassin, Dazzle left on low HP, Templar
+		-- dropped as nobody-acked at t=356, and the human heard nothing until the order timed out at t=375.
+		local noAckKey = bot._roshGatherAt or now
+		if humanOrder and HumanOrders.RoshCalled(bot) and bot._roshTooWeakKey ~= noAckKey then
+			bot._roshTooWeakKey = noAckKey
+			pcall(HumanOrders.EndOrder, "too-weak")
+			pcall(function()
+				bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
+			end)
+			RoshLog("too-weak why=nobody-acked")
+		end
 		bot._roshNoAckUntil = now + 30
 		-- The whole team holds its calls as long (RoshanRules.TeamDropUntil, #12 game 099). Same for the two drops below.
 		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
@@ -1509,9 +1696,41 @@ function Think()
 	end
 	-- The allies who acked are not enough to kill Roshan (the desire check counts every living
 	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
+	-- A take well under way is kept (RoshanRules.WeakGroupKeeps, game 132 t=3966: Visage dropped weak-group at 58% with
+	-- no Dire hero near the pit while two allies had stepped out). Counted once per gather for the log.
+	local weakKeep = false
 	if
 		elapsed >= ACK_GRACE
 		and not keepTake
+		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
+		and not Fu.HasEnoughDPSForRoshan(coming)
+		and Fu.Utils.IsValidUnit(roshan)
+	then
+		local RoshanWindowLib = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+		local steppedOut = RoshanWindowLib.SteppedOutNear(bot, roshanLocation, RoshanRules.FINISH_HITTER_RANGE, nil)
+		local foesNear = #(Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 1600) or {})
+		local keepWhy
+		weakKeep, keepWhy = RoshanRules.WeakGroupKeeps({
+			roshRatio = Fu.GetHP(roshan),
+			foesNear = foesNear,
+			coming = #coming,
+			steppedOut = steppedOut,
+		})
+		if weakKeep and bot._roshWeakKeepKey ~= bot._roshGatherAt then
+			bot._roshWeakKeepKey = bot._roshGatherAt
+			RoshLog(
+				"weak-group-keep why=%s roshHp=%.2f coming=%d steppedOut=%d foes=%d",
+				keepWhy,
+				Fu.GetHP(roshan),
+				#coming,
+				steppedOut,
+				foesNear
+			)
+		end
+	end
+	if
+		elapsed >= ACK_GRACE
+		and not weakKeep
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
@@ -1587,6 +1806,7 @@ function Think()
 	-- per gather. The old commit-wait (pending beyond RoshanRules.COMMIT_RANGE, and not a tight window, and not the
 	-- 40s cap) could not run: full and arrived already mean nobody is that far.
 	local commitFit = finishing and "finishing" or "-"
+	local lairHold = false
 	if safe and not committed and not finishing and (full or arrived or windowTight or capped) then
 		-- Stragglers count only when the gather waits for them (not windowTight, not capped: cursor review fix A.2).
 		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped)
@@ -1601,6 +1821,26 @@ function Think()
 				fitOk = false
 				dropKind = "pit-switch"
 				dropWhy = string.format("pit-switch(kill=%.0f switch=%.0f)", killTime, switchLeft)
+			end
+		end
+		-- No commit while Roshan walks between the lairs (RoshanRules.LairMoveBlocks, #404 game 189 t=1819), unless he
+		-- is seen standing at a lair. Not a drop: the gather keeps waiting, so the commit comes once he is there.
+		if fitOk and not humanOrder then
+			local seenAtLair = Fu.Utils.IsValidUnit(roshan)
+				and roshan:CanBeSeen()
+				and RoshanRules.AtLair(roshan:GetLocation(), { Fu.Utils.RadiantRoshanLoc, Fu.Utils.DireRoshanLoc })
+			if RoshanRules.LairMoveBlocks(now, seenAtLair) then
+				lairHold = true
+				if now >= (bot._roshLairSkipLogAt or -999) then
+					bot._roshLairSkipLogAt = now + 5
+					RoshLog(
+						"commit-skip why=lair-move since=%.0f seen=%s grouped=%d/%d",
+						RoshanRules.SinceLairChange(now) or -1,
+						Fu.Utils.IsValidUnit(roshan) and "yes" or "no",
+						grouped,
+						required
+					)
+				end
 			end
 		end
 		if not fitOk then
@@ -1635,7 +1875,7 @@ function Think()
 			return
 		end
 	end
-	if safe and (full or arrived or windowTight or capped) then
+	if safe and not lairHold and (full or arrived or windowTight or capped) then
 		local fresh = not committed
 		bot._roshCommitUntil = now + 25
 		committed = true
@@ -1667,7 +1907,7 @@ function Think()
 			RoshLog("armor-seen armor=%.1f", value)
 		end
 	end
-	local ready = safe and (committed or full or arrived or windowTight or capped)
+	local ready = safe and (committed or (not lairHold and (full or arrived or windowTight or capped)))
 	if not ready and now >= (bot._roshGatherLogAt or -999) then
 		bot._roshGatherLogAt = now + 5
 		local _, safeWhy = IsRoshanEngageSafe(roshanLocation, finishing)

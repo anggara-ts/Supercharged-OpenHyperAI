@@ -15,7 +15,8 @@
 -- window (strength-push why=late-even), for the whole team; it ends on a lost fight and re-arms after 90s.
 --
 -- Logs: [SHy-PUSH] strength-push why=lead|late-even (start), strength-end why= kind=, strength-skip why= / strength-compare (the compare once
--- per 30s per team, always), strength-join (a bot raised by a window); [SHy-FARM]
+-- per 30s per team, always; why=window-end: the walk home after an advantage window, game 213 fix), strength-join (a bot
+-- raised by a window), strength-floor-skip why=window-end (a bot on that walk keeps its push); [SHy-FARM]
 -- yield-strength-push.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -488,10 +489,17 @@ local function TickTeam(bot)
 		else
 			LogCompare(state, team, now, nil, i)
 		end
+		-- The close-out (StrengthRules.CloseOutRead, #405 / #87) while the window runs, at its end factor (the window's
+		-- own keep-going read; the ults waiver's lead and dead counts are not scaled). StrengthPush.CloseOutGo gives it
+		-- to push.lua's walk home (none once the window ended above).
+		state.closeOut = Rules.CloseOutState(i, now)
 		return state
 	end
 	local ok, why, nwPct, lvlLead, lateWhy = Rules.Decide(i)
 	i.lateWhy = lateWhy
+	-- The close-out at factor 1 (StrengthRules.CloseOutRead, #405 / #87): the window-end hold below reads it.
+	state.closeOut = Rules.CloseOutState(i, now)
+	local closeGo, closeWhy = state.closeOut.go, state.closeOut.why
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
 	local afterAegis = ok and i.aegis and state.roshanFirstAt ~= nil
 	state.roshanFirstOn = false
@@ -505,6 +513,26 @@ local function TickTeam(bot)
 	end
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
+	end
+	-- The walk home after an advantage window (StrengthRules.WindowEndHold, game 213 fix): strength-skip why=window-end.
+	-- Not in a won game (the close-out above, #405 / #87). Line (once per window end): strength-hold-skip why=close-out.
+	if ok and Rules.WindowEndHold(now, state.advEndAt, PushRules.WINDOW_END_WITHDRAW_SECONDS, afterAegis) then
+		if not closeGo then
+			ok, why = false, "window-end"
+		elseif state.closeOutLoggedEnd ~= state.advEndAt then
+			state.closeOutLoggedEnd = state.advEndAt
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-hold-skip why=close-out close=%s since=%.0f alive=%d/%d",
+					now,
+					TeamName(team),
+					tostring(closeWhy),
+					now - state.advEndAt,
+					i.aliveUs or 0,
+					i.aliveThem or 0
+				)
+			)
+		end
 	end
 	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
 	if ok and pick == nil then
@@ -622,12 +650,61 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		return baseDesire
 	end
 	local now = DotaTime()
+	-- Read by the high-ground gate (push.lua Push.InStrengthPush): this bot gathers below it with the others.
+	local strengthJoin = bot._strengthJoin or {}
+	strengthJoin.lane, strengthJoin.at = lane, now
+	bot._strengthJoin = strengthJoin
 	local floor = StrengthPush.FLOOR
 	local retreat = bot._retreatFinalDesire
 	if retreat ~= nil and now - (retreat.t or -999) <= 1 and (retreat.d or 0) >= 0.2 then
 		floor = math.min(floor, retreat.d - 0.02)
 	end
 	if floor <= base then
+		return baseDesire
+	end
+	-- No floor on the window-end walk home (push.lua Push.WindowEndWithdrawTick stamps bot._windowEndWithdraw; game 213
+	-- t=1713-1730: Huskar and Pudge got `window-end-withdraw` and `yield-group-push farm=0.70 push=0.78 why=strength` in
+	-- the same second, the floor lifting push's 0.25 cap). No group-join mark either, so farm's walk is not yielded.
+	-- Line (once per window end per bot): [SHy-PUSH] strength-floor-skip why=window-end.
+	local walk = bot._windowEndWithdraw
+	if Rules.FloorSkip(walk ~= nil and walk.active == true, walk ~= nil and now - (walk.at or -999) or nil) then
+		if bot._strengthFloorSkipEnd ~= walk.endAt and not Fu.IsMeepoClone(bot) then
+			bot._strengthFloorSkipEnd = walk.endAt
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-floor-skip why=window-end lane=%d floor=%.2f was=%.2f walk=%s hp=%.2f target=%s",
+					now,
+					ShortName(bot),
+					lane,
+					floor,
+					base,
+					tostring(walk.why),
+					Fu.GetHP(bot),
+					state.targetName or "-"
+				)
+			)
+		end
+		return baseDesire
+	end
+	-- No floor on a lane the high-ground gate refuses this bot (push.lua stamps bot._hgCap; PushRules.HgGather "cap":
+	-- fewer of ours alive, the team gathers on another lane, or the gather gave up). Line (every 10 s per bot):
+	-- [SHy-PUSH] strength-floor-skip why=hg-cap.
+	if Rules.HgCapSkip(bot._hgCap, lane, now) then
+		if now >= (bot._strengthHgCapLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._strengthHgCapLogAt = now + 10
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-floor-skip why=hg-cap lane=%d floor=%.2f was=%.2f hp=%.2f target=%s",
+					now,
+					ShortName(bot),
+					lane,
+					floor,
+					base,
+					Fu.GetHP(bot),
+					state.targetName or "-"
+				)
+			)
+		end
 		return baseDesire
 	end
 	-- #87's group-push mark (farm stays under it there) and our own one for StrengthPush.FarmCap.
@@ -745,11 +822,29 @@ function StrengthPush.NoteHgGo(team, lane, now)
 	)
 end
 
+-- An advantage window of this team ended (called by bots/lib/systems/push.lua, Push.NoteStrengthWindowEnd): no new
+-- window starts while the walk home after it runs (StrengthRules.WindowEndHold, game 213 fix). A running window goes on.
+-- now nil: a new advantage window started (the walk home is off, so is the hold).
+function StrengthPush.NoteWindowEnd(team, now, why)
+	local state = TeamState(team)
+	state.advEndAt, state.advEndWhy = now, why
+end
+
 -- For tests: the team tick.
 StrengthPush._Tick = TickTeam
 -- For tests and other systems: the team's window (active, lane, targetName, startedAt).
 function StrengthPush.State(team)
 	return TeamState(team or GetTeam())
+end
+-- The close-out for push.lua's walk home after a push window (PushRules.WindowEndWithdraw closeOut, #405 / #87): go and
+-- why ("lead" or "dead") while a strength window runs and the team's last read said go within
+-- StrengthRules.CLOSE_OUT_FRESH seconds; else false. Without PR #558's StrengthRules.CloseOut it is always false.
+function StrengthPush.CloseOutGo(team)
+	local state = states[team or GetTeam()]
+	if state == nil or not state.active or not Rules.CloseOutFresh(state.closeOut, DotaTime()) then
+		return false, nil
+	end
+	return true, state.closeOut.why
 end
 
 -- The lane and target an advantage window should take from the strength push (#12, game 101 t=1633-1680: the strength

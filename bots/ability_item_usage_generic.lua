@@ -2181,6 +2181,43 @@ function Usage.FarmTpWindowSkip(unit, reason)
 	end
 	return true
 end
+-- The hp<0.2 heal-state TP home (`回复状态`) waits like the retreat TPs (#12, game 121 t=1755: Viper, the Aegis holder,
+-- at 0.14 HP in a dead3+aegis window, `tp-skip why=window reason=boots-lane` then `tpscroll why=回复状态` to the top
+-- lane in the same second and out of the push for ~45s). why=aegis: the bot holds the Aegis while a window runs
+-- (Usage.AegisStay's rule); why=window: the retreat TP hold (Usage.RetreatTpHeld, under 0.15 HP it lets the TP go).
+-- Called last in the TP's condition, so it logs only a TP it stops. The window hold also sets _retreatTpHeldUntil (the
+-- push keeps the bot out of the towers' reach) and prints its own retreat-tp-hold line, as for `撤退:3`.
+-- Line (once per 10s per bot): [SHy-TP] tp-skip why=aegis|window reason=heal-state window= hp= foes=.
+-- The stale lane target it used to take: [SHy-TP] tp-skip why=stale-target reason=heal-state (at the TP block).
+function Usage.HealStateTpSkip(unit, enemiesNear, hpRatio)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local why = nil
+	if Fu.IsHaveAegis(unit) and Push.AdvantageActive(GetTeam()) then
+		why = "aegis"
+	elseif Usage.RetreatTpHeld(unit, enemiesNear, hpRatio) then
+		why = "window"
+	end
+	if why == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._healStateTpSkipLogAt or -999) then
+		unit._healStateTpSkipLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=%s reason=heal-state window=%s hp=%.2f foes=%d",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				tostring((Push.AdvantageWindow(GetTeam()))),
+				hpRatio,
+				enemiesNear or 0
+			)
+		)
+	end
+	return true
+end
 -- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
 -- emergency buy just ordered (item_purchase_generic.lua, bot._emergencyHealAt / _emergencyHealName) that is not in
 -- any slot yet. Game 053, 7:05: Alchemist TP'd home on a heal trip (bag=15, his Magic Wand) with a Salve he had
@@ -7349,6 +7386,15 @@ end
 function Usage.GetDefendTPLocation(lane)
 	return GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
 end
+-- The advantage window's TP route for this bot on `lane` (push.lua Push.WindowTpTick, #12 game 132 fix): our TP spot
+-- nearest the window's building, while push.lua renewed it within the last second. nil otherwise.
+function Usage.WindowTpTo(lane)
+	local hint = bot._windowTp
+	if hint == nil or hint.lane ~= lane or DotaTime() - hint.at > 1 then
+		return nil
+	end
+	return hint.to
+end
 function Usage.GetPushTPLocation(lane)
 	local laneFront = GetLaneFrontLocation(team, lane, 0)
 	local tpLocation = Fu.GetNearbyLocationToTp(laneFront)
@@ -7943,6 +7989,12 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if activeMode == BOT_MODE_PUSH_TOWER_BOT then
 			pushLane, towerLabel = LANE_BOT, "tower_bot"
 		end
+		-- A window's target across the map (game 132 fix): TP to our spot nearest it when push.lua says the TP route is
+		-- faster for this bot. The lane-front rule below only TPs a bot that is behind our own lane front.
+		local windowTpTo = Usage.WindowTpTo(pushLane)
+		if windowTpTo ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, windowTpTo, castType, "window-tp:" .. towerLabel
+		end
 		local laneAmount = GetAmountAlongLane(pushLane, botLocation)
 		local laneFrontAmount = GetLaneFrontAmount(team, pushLane, false)
 		if
@@ -8468,11 +8520,12 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_juggernaut_healing_ward_heal")
 			and not bot:HasModifier("modifier_bottle_regeneration")
 			and not bot:HasModifier("modifier_tango_heal")
+			and not Usage.HealStateTpSkip(bot, nearbyEnemyCount, hpRatio)
 		then
-			tpLocation = Fu.GetTeamFountain()
-		end
-		if tpLocation ~= nil then
-			hEffectTarget = tpLocation
+			-- Only to the fountain (#12, game 121 t=1755): `tpLocation` could still hold a lane point from a farm, push
+			-- or defend TP above that was not taken (here `tp-skip why=window reason=boots-lane`), and this TP went
+			-- there instead of home.
+			hEffectTarget = Fu.GetTeamFountain()
 			castReason = "回复状态"
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")
@@ -8484,6 +8537,22 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
+		-- The TP this used to take (game 121 t=1755): a lane point left by a TP above that was not taken.
+		if tpLocation ~= nil and DotaTime() >= (bot._healStateStaleLogAt or -999) then
+			bot._healStateStaleLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=stale-target reason=heal-state to=%.0f,%.0f hp=%.2f foes=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					tpLocation.x,
+					tpLocation.y,
+					hpRatio,
+					nearbyEnemyCount
+				)
+			)
+		end
 	end
 	if
 		bot:HasModifier("modifier_bloodseeker_rupture")
@@ -8491,11 +8560,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and Fu.GetModifierTime(bot, "modifier_bloodseeker_rupture") >= 3.1
 	then
 		local nearbyAllyHeroes = Fu.GetNearbyHeroes(bot, 1000, false, BOT_MODE_NONE)
+		-- Only to the fountain, like the heal-state TP above (a stale lane point in `tpLocation`, #12 game 121).
 		if #nearbyAllyHeroes <= 1 and Usage.CanJuke() then
-			tpLocation = Fu.GetTeamFountain()
-		end
-		if tpLocation ~= nil then
-			hEffectTarget = tpLocation
+			hEffectTarget = Fu.GetTeamFountain()
 			castReason = "躲血魔大"
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")
@@ -11995,6 +12062,22 @@ function Usage.LogModeFlip()
 		)
 	)
 end
+-- The push's last order for the [SHy-STUCK] line (push.lua Push.NoteOrder): " push=<step>@<age> for=<s it had the
+-- bot> was=<the step before>". Empty when the push gave none in the last 10s; an age over a think or two means the
+-- push's unnamed steps or something outside the push orders the bot now.
+function Usage.PushOrderText(now)
+	local order = bot._pushOrder
+	if order == nil or now - order.at > 10 then
+		return ""
+	end
+	return string.format(
+		" push=%s@%.1f for=%.1f was=%s",
+		tostring(order.src),
+		now - order.at,
+		order.at - order.since,
+		tostring(order.was or "-")
+	)
+end
 function Usage.LogStuck()
 	-- Laning holds position between last hits by design (239 of 855 lines in one game).
 	if
@@ -12068,7 +12151,7 @@ function Usage.LogStuck()
 				activeName,
 				lastCast,
 				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
-				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
+				(bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or "") .. Usage.PushOrderText(now)
 			)
 		)
 	end
@@ -12283,9 +12366,10 @@ end
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|stalled|out|timeout phase=start|walk: the walk-out is not
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|finish|stalled|out|timeout phase=start|walk: the walk-out is not
 -- started (start) or ends (walk), so the items, Last Stand and the hero's spells run on this think
--- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); stalled: three
+-- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); finish: its
+-- finish hold on a low tower keeps it hitting (Usage.DeflectFinishYield); stalled: three
 -- stalled seconds; out / timeout: it got past the exit distance, or its time ran out. Once per walk-out: the hold is
 -- gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
@@ -12335,6 +12419,12 @@ function Usage.WalkAfterDeflect(force)
 	-- Bloodseeker on Warlock under the Dire top T2; Usage.DeflectKillSkip). The post-switch creep wait moves nothing.
 	if not walk.waiting and Usage.DeflectKillSkip(tower, true) then
 		Usage.EndDeflectWalk("kill", "walk", dist)
+		return false
+	end
+	-- A back-off walk-out (no creep to click: walk.from) ends for this bot's finish hold on the tower
+	-- (Usage.DeflectFinishYield, #87 game 244 fix), and its mode hold with it.
+	if walk.from ~= nil and not walk.waiting and Usage.DeflectFinishYield(tower, walk.from, "walk") then
+		Usage.EndDeflectWalk("finish", "walk", dist)
 		return false
 	end
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
@@ -13010,6 +13100,16 @@ function Usage.DeflectKillSkip(tower, walking)
 	end
 	return true
 end
+-- A back-off walk-out (no creep to click) yields to this bot's finish hold on the tower: under 25% HP, two or more of
+-- our other heroes at it, and the bot outlives its shots until it falls (push.lua Push.FinishDeflectYieldNow, which
+-- prints [SHy-PUSH] deflect-yield; #87 game 244 fix, the maintainer's default of 2026-12-24). True: no walk-out.
+function Usage.DeflectFinishYield(tower, from, phase)
+	local hold = bot._finishHold
+	if hold == nil or hold.tower ~= tower then
+		return false
+	end
+	return require(GetScriptDirectory() .. "/lib/systems/push").FinishDeflectYieldNow(bot, tower, from, phase)
+end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
 function GlyphLeave.Remaining(tower)
@@ -13361,7 +13461,13 @@ function Usage.DeflectTowerAggro()
 			-- still-on-me): the multishot hits 5 more targets, so moving its aggro to a creep does not take it off the
 			-- bot. Push mode walks out on its own. Outside push, Usage.LeaveGlyphedTower walks out (game 092: this
 			-- skip ran in attack mode and the heroes stayed). At most one line per 3s.
-			if tower:HasModifier("modifier_fountain_glyph") then
+			-- Not for a bot that stays at this glyphed tier 1 (#87, push.lua Push.GlyphStayThink): a T1 has no multishot,
+			-- so the deflect moves its shots to our creep, and the stay leaves only when it does not (1s).
+			local glyphStay = bot._glyphWait
+			if
+				tower:HasModifier("modifier_fountain_glyph")
+				and not (type(glyphStay) == "table" and glyphStay.staying == true and glyphStay.tower == tower)
+			then
 				if now - (bot._deaggroGlyphLogAt or -99) >= 3 then
 					bot._deaggroGlyphLogAt = now
 					pcall(
@@ -13428,6 +13534,11 @@ function Usage.BackOffTower(tower, why)
 	if yieldWhy ~= nil then
 		return yieldWhy
 	end
+	-- A finish hold on this low tower with allies there: no walk-out, the push keeps hitting it (walk=finish on the
+	-- skip line; Usage.DeflectFinishYield, #87 game 244 fix).
+	if Usage.DeflectFinishYield(tower, why, "start") then
+		return "finish"
+	end
 	local now = DotaTime()
 	-- A walk-out on this tower just ended stalled (LaneTowerRules.DeflectWalkGiveUp): the mode acts for
 	-- DEFLECT_STALL_REST before the next one (logged walk=stalled on the skip line).
@@ -13465,7 +13576,7 @@ end
 -- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
 -- At most one line per 3s per bot. A back-off (why=siege-only|no-creep, Usage.BackOffTower) has its own 3s stamp, so a
 -- repeat/failed line does not hide it, and ends in walk=walk (the walk-out started) or the reason it did not
--- (retreat, channel, low-hp, none).
+-- (retreat, channel, low-hp, finish, none).
 function Usage.LogDeflectSkip(tower, why, creeps, walkWhy)
 	local now = DotaTime()
 	local stampKey = walkWhy ~= nil and "_deaggroBackOffLogAt" or "_deaggroSkipLogAt"
