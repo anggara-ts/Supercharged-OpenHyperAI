@@ -39,7 +39,8 @@ local function RefreshNearby()
 	nearby.allyTowers1200 = bot:GetNearbyTowers(1200, false)
 	nearby.enemyTowers1200 = bot:GetNearbyTowers(1200, true)
 	nearby.enemyLaneCreeps1200 = bot:GetNearbyLaneCreeps(1200, true)
-	local allUnits = GetUnitList(UNIT_LIST_ALL)
+	Fu.UnitScan.Tick(Fu, bot)
+	local allUnits = Fu.UnitScan.ForRetreat()
 	for _, unit in pairs(allUnits) do
 		if
 			Fu.IsValid(unit)

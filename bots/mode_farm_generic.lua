@@ -1515,7 +1515,8 @@ function GetDesireHelper()
 			end
 		end
 	end
-	local loneDruid = Fu.CheckLoneDruid()
+	-- Only the bear reads the answer (canFarm below).
+	local loneDruid = Fu.UnitScan.SkipLoneDruid(bot) and {} or Fu.CheckLoneDruid()
 	local botMode = bot:GetActiveMode()
 	local botModeDesire = bot:GetActiveModeDesire()
 	local isAlive = bot:IsAlive()
