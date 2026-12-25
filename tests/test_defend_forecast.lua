@@ -188,12 +188,18 @@ T.test("defend forecast (#405): a running strength push goes on without the bot 
 	state.active, state.kind, state.lane = true, "late-even", LANE_MID
 	state.target, state.targetName = g.midT2, "goodguys_tower2_mid"
 	state.startedAt, state.aliveAtStart, state.lastTargetHp, state.lastTick = 855, 5, 1, -999
+	-- The four it keeps are in their push mode (set after the forecast read them: it only reads the window here).
+	for slot = 2, 5 do
+		Stub.teams[TEAM_DIRE][slot].GetActiveMode = function()
+			return BOT_MODE_PUSH_TOWER_MID
+		end
+	end
 	local okTick, err = pcall(S._Tick, bot)
 	T.ok(okTick, "tick: " .. tostring(err))
 	T.eq(state.active, true, "the strength push goes on")
 	local on = lines("strength-goes-on")
 	T.eq(#on, 1, "one strength-goes-on line")
-	T.ok(string.find(on[1], "dire strength-goes-on sent=juggernaut pushers=4 need=3 alive=5/5", 1, true), on[1])
+	T.ok(string.find(on[1], "dire strength-goes-on sent=juggernaut pushers=4 left=4 need=3 alive=5/5", 1, true), on[1])
 	T.eq(#lines("strength-end"), 0, "no strength-end line")
 	-- The window's floor (0.78) does not pull the sent bot back: its push stays capped.
 	T.eq(S.LaneDesire(bot, LANE_MID, 0.2), 0.2, "the sent bot is not raised to the floor")

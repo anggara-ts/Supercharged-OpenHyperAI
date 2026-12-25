@@ -21,8 +21,8 @@ StrengthRules.DEFAULTS = {
 	aegisFactor = 0.6, -- with the Aegis the lead thresholds are this much of normal
 	endFactor = 0.5, -- during a window the lead may drop to this much of the start threshold
 	minAlive = 4, -- our alive heroes at least
-	-- #405 (maintainer, 2026-12-25): the pushers a running window needs while the team pre-defends, with the bots the
-	-- defend forecast sent home left out (StrengthRules.EndWhy "few-pushers"). Three is a choice: with one or two of
+	-- #405 (maintainer, 2026-12-25): how many of ours must take part in a running window while the team pre-defends, the
+	-- bots the defend forecast sent home left out (StrengthRules.EndWhy "few-pushers"). Three is a choice: with one or two of
 	-- five sent the others go on; minAlive (4) would end it on the second send.
 	minPushers = 3,
 	defendDesire = 0.4, -- any GetDefendLaneDesire at or above this: defend first
@@ -209,8 +209,9 @@ end
 -- front), kind ("late-even" or nil) }, i = the Decide inputs at the end threshold (factor = endFactor) plus targetAlive (bool), targetDropping
 -- (the target lost HP since the last tick), enemiesAtFront, alliesAtFront (visible heroes near the lane front).
 -- sentOff (#405): our alive bots the defend forecast sent home (DefendForecast.SentOff). They are alive but not
--- pushers: alliesAtFront comes without them, and while the team pre-defends (preDefend) fewer than minPushers left to
--- push ends the window ("few-pushers").
+-- pushers: alliesAtFront comes without them, and while the team pre-defends (preDefend) fewer than minPushers taking
+-- part in the push ends the window ("few-pushers"). pushing: how many of ours take part (strength_push.lua PushingNow);
+-- nil: not read, every alive hero that is not sent counts.
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
@@ -257,11 +258,13 @@ function StrengthRules.EndWhy(state, now, i)
 	-- push goes on for the bots it keeps ... Only the sent bot leaves, and the push ends by its own rules when too few
 	-- are left"): a team pre-defend (i.preDefend) alone no longer ends the window. Games 245 and 246: `strength-end
 	-- why=pre-defend ... held=3 ... alive=5/5` at t=1922 and t=1518, one bot sent (`forecast-lane ... sent=earthshaker`,
-	-- `sent=puck`) and the others on act=keep-push. Too few: fewer than minPushers left to push.
+	-- `sent=puck`) and the others on act=keep-push. Too few: fewer than minPushers take part. Until game 249 every alive
+	-- hero that was not sent counted, so two windows went on with one bot pushing (t=985 and t=2376, `pushers=3` with a
+	-- farming bot and an absent human in it).
 	-- Only while the team pre-defends, where the old rule ended the window and Decide starts no new one. Without a team
 	-- pre-defend (a keep-push trade's split bots) nothing ended a window before, and Decide would start the next one
 	-- after the cooldown only to end it at its first tick.
-	if i.preDefend and pushers < D.minPushers then
+	if i.preDefend and (i.pushing or pushers) < D.minPushers then
 		return "few-pushers"
 	end
 	-- A late-even window (StrengthRules.LateEven) started without a lead: no lead check.

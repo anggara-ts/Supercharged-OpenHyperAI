@@ -72,6 +72,11 @@ T.test("strength sent-off: fewer than three pushers left ends the window, why=fe
 	four.sentOff = 2
 	T.eq(endWhy(R, four), "few-pushers", "four alive, two sent: two left")
 	-- The rules before it keep their reasons.
+	-- Alive and not sent is not pushing (game 249 t=985: a farming bot and an absent human counted as pushers).
+	T.eq(endWhy(R, { preDefend = true, sentOff = 2, pushing = 1 }), "few-pushers", "three left, one of them pushes")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 1, pushing = 3 }), nil, "three push: goes on")
+	T.eq(endWhy(R, { preDefend = true, sentOff = 3, pushing = 2 }), "few-pushers", "two left and both push: too few")
+	T.eq(endWhy(R, { pushing = 0 }), nil, "read only while the team pre-defends")
 	T.eq(endWhy(R, { preDefend = true, sentOff = 3, defendDesire = 0.5 }), "defend", "a lane to defend is named first")
 	T.eq(endWhy(R, { preDefend = true, sentOff = 3, targetAlive = false }), "building-down", "the building fell")
 	T.eq(endWhy(R, { preDefend = true, sentOff = 3 }, nil, 140), "timeout", "the hold ran out")
@@ -152,8 +157,10 @@ end
 -- A late-even window on the enemy Ancient, started 10s ago, nobody at the lane front yet: nothing else ends it on the
 -- stub (no lead to read, Roshan dead). sentSlots: the team slots the forecast holds off the push
 -- (DefendForecast.SentOff; nil: that read fails); it is read again on every tick. preDefend: DefendForecast.TeamPreDefend.
--- atFront: the team slots that stand at the mid lane front. Radiant's slots: bloodseeker, lina, tidehunter, rubick, lion.
-local function windowTick(sentSlots, preDefend, atFront)
+-- atFront: the team slots that stand at the mid lane front. modes: the active mode per slot, read on every tick (nil:
+-- the mid push mode; "human": a human whose mode reads as a push, which must not count). Radiant's slots: bloodseeker,
+-- lina, tidehunter, rubick, lion.
+local function windowTick(sentSlots, preDefend, atFront, modes)
 	local bot = T.stub.reset({ hero = "npc_dota_hero_bloodseeker", time = 1518 })
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
@@ -186,6 +193,20 @@ local function windowTick(sentSlots, preDefend, atFront)
 	for _, slot in ipairs(atFront or {}) do
 		GetTeamMember(slot)._loc = Vector(0, 0, 0)
 	end
+	for slot = 1, 5 do
+		GetTeamMember(slot).GetActiveMode = function()
+			local mode = modes ~= nil and modes[slot] or BOT_MODE_PUSH_TOWER_MID
+			return mode == "human" and BOT_MODE_PUSH_TOWER_MID or mode
+		end
+	end
+	IsPlayerBot = function(playerId)
+		for slot = 1, 5 do
+			if GetTeamMember(slot):GetPlayerID() == playerId then
+				return modes == nil or modes[slot] ~= "human"
+			end
+		end
+		return true
+	end
 	local state = S.State()
 	state.active, state.kind, state.lane = true, "late-even", LANE_MID
 	state.target, state.targetName = GetAncient(GetOpposingTeam()), "badguys_fort"
@@ -206,7 +227,10 @@ T.test("strength sent-off tick: the window goes on without the sent bots and end
 	T.eq(state.active, true, "one of five sent home: the window goes on")
 	local on = lines("strength-goes-on")
 	T.eq(#on, 1, "one strength-goes-on line")
-	T.ok(string.find(on[1], "radiant strength-goes-on sent=lina pushers=4 need=3 alive=5/5 front=0/0", 1, true), on[1])
+	T.ok(
+		string.find(on[1], "radiant strength-goes-on sent=lina pushers=4 left=4 need=3 alive=5/5 front=0/0", 1, true),
+		on[1]
+	)
 	T.eq(#lines("strength-end"), 0, "no strength-end line")
 	-- The next tick comes from a kept bot's push desire (the game's way in): it is raised to the window's floor, and
 	-- the same sent bot prints no second line.
@@ -222,14 +246,14 @@ T.test("strength sent-off tick: the window goes on without the sent bots and end
 	tickAt(S, bot, 1524)
 	on = lines("strength-goes-on")
 	T.eq(#on, 2, "a second line for the change")
-	T.ok(string.find(on[2], "sent=lina,tidehunter pushers=3 need=3", 1, true), on[2])
+	T.ok(string.find(on[2], "sent=lina,tidehunter pushers=3 left=3 need=3", 1, true), on[2])
 	T.eq(state.active, true, "three pushers: the window goes on")
 	-- A third: two pushers left, the window ends by its own floor.
 	sent[3] = 4
 	tickAt(S, bot, 1527)
 	local few = lines("strength-few-pushers")
 	T.eq(#few, 1, "one strength-few-pushers line")
-	T.ok(string.find(few[1], "sent=lina,rubick,tidehunter pushers=2 need=3 alive=5/5", 1, true), few[1])
+	T.ok(string.find(few[1], "sent=lina,rubick,tidehunter pushers=2 left=2 need=3 alive=5/5", 1, true), few[1])
 	T.eq(#lines("strength-end why=few-pushers kind=late-even"), 1, "the window's end line")
 	T.eq(state.active, false, "the window is over")
 	T.eq(#lines("strength-goes-on"), 2, "no goes-on line for the end")
@@ -242,7 +266,7 @@ T.test("strength sent-off tick: a sent bot at the lane front is not counted ther
 	T.eq(state.arrivedAt, nil, "lina (sent) and tidehunter at the front: one pusher there, the hold clock waits")
 	local on = lines("strength-goes-on")
 	T.eq(#on, 1, "one strength-goes-on line")
-	T.ok(string.find(on[1], "pushers=4 need=3 alive=5/5 front=1/0", 1, true), on[1])
+	T.ok(string.find(on[1], "pushers=4 left=4 need=3 alive=5/5 front=1/0", 1, true), on[1])
 	GetTeamMember(4)._loc = Vector(0, 0, 0)
 	tickAt(S, bot, 1521)
 	T.eq(state.arrivedAt, 1521, "a second pusher at the front: gathered")
@@ -275,7 +299,64 @@ T.test("strength sent-off tick: a forecast read that fails counts nobody out", f
 	T.eq(state.active, true, "the window goes on")
 	local on = lines("strength-goes-on")
 	T.eq(#on, 1, "one strength-goes-on line")
-	T.ok(string.find(on[1], "sent=- pushers=5 need=3", 1, true), on[1])
+	T.ok(string.find(on[1], "sent=- pushers=5 left=5 need=3", 1, true), on[1])
+end)
+
+-- Game 249: `t=985 radiant strength-goes-on sent=lion,silencer pushers=3 need=3 alive=5/5 front=0/0`, and the forecast
+-- three seconds later: `forecast-lane ... push=bot pushers=1 sent=lion,silencer`. Slardar pushed, Life Stealer farmed
+-- (`forecast-act act=keep-farm`), the human Crystal Maiden was not at the lane front.
+T.test("strength sent-off tick: only heroes that take part in the push count as pushers (game 249)", function()
+	local _, state = windowTick({ 4, 5 }, true, nil, { BOT_MODE_FARM, BOT_MODE_PUSH_TOWER_MID, "human" })
+	T.eq(state.active, false, "one of the three left pushes: the window ends")
+	local few = lines("strength-few-pushers")
+	T.eq(#few, 1, "one strength-few-pushers line")
+	T.ok(string.find(few[1], "sent=lion,rubick pushers=1 left=3 need=3 alive=5/5 front=0/0", 1, true), few[1])
+	T.eq(#lines("strength-end why=few-pushers"), 1, "the window's end line")
+	-- Any lane's push mode counts: at the enemy base the bots of a mid window run the bottom push mode (game 246).
+	_, state = windowTick(
+		{ 4, 5 },
+		true,
+		nil,
+		{ BOT_MODE_PUSH_TOWER_BOT, BOT_MODE_PUSH_TOWER_BOT, BOT_MODE_PUSH_TOWER_MID }
+	)
+	T.eq(state.active, true, "three in a push mode: the window goes on")
+	-- A bot this window just raised is on its way: its mode has not switched yet. The read lasts three seconds.
+	local modes = { BOT_MODE_PUSH_TOWER_MID, BOT_MODE_PUSH_TOWER_MID, BOT_MODE_FARM, nil, BOT_MODE_ATTACK }
+	local S, kept, bot = windowTick({ 4 }, true, { 5 }, modes)
+	T.eq(kept.active, true, "two in the push mode and one fighting at the lane front: the window goes on")
+	modes[2] = BOT_MODE_RUNE
+	GetTeamMember(2)._strengthPushAt = 1520
+	tickAt(S, bot, 1521)
+	T.eq(kept.active, true, "raised a second ago, taking a rune: still a pusher")
+	tickAt(S, bot, 1524)
+	T.eq(kept.active, false, "raised four seconds ago: no pusher, two are left")
+	T.eq(#lines("strength-push tick"), 0, "no error in the tick")
+end)
+
+T.test("strength sent-off tick: a human counts as a pusher only at the lane front", function()
+	local _, state = windowTick({ 4, 5 }, true, { 3 }, { nil, nil, "human" })
+	T.eq(state.active, true, "two bots push and the human stands at the lane front: three")
+	_, state = windowTick({ 4, 5 }, true, nil, { nil, nil, "human" })
+	T.eq(state.active, false, "the human is elsewhere: two pushers")
+end)
+
+-- Game 249, t=2377-2411: `strength-goes-on sent=silencer,slardar` at t=2376, Lion sent too a second later, and no line
+-- of the window until the forecast ended at t=2411: every bot held off the push returned before the team tick.
+T.test("strength sent-off: a bot held off the push still ticks the window", function()
+	local sent = { 2 }
+	local S, state, bot = windowTick(sent, true)
+	T.eq(state.active, true, "one sent: the window goes on")
+	local F = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+	F.PushDesire = function(_, desire)
+		return desire, true
+	end
+	sent[2], sent[3] = 3, 4
+	T.stub.time = 1521
+	T.eq(S.LaneDesire(bot, LANE_MID, 0.2), 0.2, "held off: its push desire is not raised")
+	T.eq(state.lastTick, 1521, "but the team was ticked")
+	T.eq(state.active, false, "three sent: the window ended")
+	T.eq(#lines("strength-end why=few-pushers"), 1, "by the pusher floor")
+	T.eq(#lines("strength-push tick"), 0, "no error in the tick")
 end)
 
 -- The push's other raise: during a Roshan first it lifts its bots' Roshan desire (StrengthPush.RoshanDesire; the
