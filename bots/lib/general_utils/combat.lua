@@ -1,6 +1,10 @@
 -- Shared helper: combat.
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local function installCombat(Fu)
+	-- A tower's attack values from the game files (#348): every script reads them through Fu.TowerValues, never the
+	-- engine's GetAttackDamage / GetSecondsPerAttack / GetAttackSpeed on a tower.
+	local TowerValues = require(GetScriptDirectory() .. "/lib/systems/tower_values")
+	Fu.TowerValues = TowerValues
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
 		if not Fu.IsValid(target) then
 			return false
@@ -502,7 +506,7 @@ local function installCombat(Fu)
 				local travelReach = projectileSpeed * timeWindow * 0.95
 				local distance = GetUnitToLocationDistance(unit, projectile.location)
 				if travelReach > distance * 1.02 then
-					totalDamage = totalDamage + projectile.caster:GetAttackDamage() * 1
+					totalDamage = totalDamage + TowerValues.UnitDamage(projectile.caster) * 1
 				end
 			end
 		end
@@ -521,7 +525,7 @@ local function installCombat(Fu)
 				and projectile.caster ~= nil
 				and GetUnitToLocationDistance(unit, projectile.location) < radius
 			then
-				totalDamage = totalDamage + projectile.caster:GetAttackDamage() * 1
+				totalDamage = totalDamage + TowerValues.UnitDamage(projectile.caster) * 1
 			end
 		end
 		return totalDamage
@@ -725,7 +729,10 @@ local function installCombat(Fu)
 					* math.sqrt(
 						Max(
 							0,
-							enemyTowers[1]:GetAttackDamage() * enemyTowers[1]:GetAttackSpeed() * 5.0 * glyphMultiplier
+							(TowerValues.Damage(enemyTowers[1]) or 0)
+								* (TowerValues.AttackSpeed(enemyTowers[1]) or 0)
+								* 5.0
+								* glyphMultiplier
 						)
 					)
 		end

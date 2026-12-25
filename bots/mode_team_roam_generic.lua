@@ -1443,7 +1443,7 @@ function TeamRoam.CarryFindTarget()
 			local enemyLaneCreeps = mostDamageAlly:GetNearbyLaneCreeps(1600, true)
 			local allyTowers = bot:GetNearbyTowers(1400, false)
 			if allyTowers[1] ~= nil and allyTowers[1]:GetAttackTarget() ~= nil then
-				local towerDamage = allyTowers[1]:GetAttackDamage()
+				local towerDamage = Fu.TowerValues.Damage(allyTowers[1]) or 0
 				local towerTarget = allyTowers[1]:GetAttackTarget()
 				for _, creep in pairs(enemyLaneCreeps) do
 					if
@@ -1974,6 +1974,14 @@ function TeamRoam.IsLastHitCreep(creep, damage)
 	return false
 end
 function TeamRoam.GetLastHitHealth(attacker, creep)
+	-- A tower's hit from the game files (#348): no item bonus, never the engine's GetAttackDamage.
+	local towerDamage = Fu.TowerValues.TierFromName(attacker:GetUnitName()) ~= nil and Fu.TowerValues.Damage(attacker)
+	if towerDamage then
+		if TeamRoam.CanBeAttacked(creep) then
+			return creep:GetActualIncomingDamage(towerDamage, DAMAGE_TYPE_PHYSICAL)
+		end
+		return towerDamage
+	end
 	if TeamRoam.CanBeAttacked(creep) then
 		local damage = TeamRoam.GetAttackDamageToCreep(attacker) * 1
 		return creep:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL)

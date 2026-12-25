@@ -299,7 +299,7 @@ function AttackMode.GetDesire()
 			allyDamage = allyDamage
 				+ #towersNearTarget
 					* attackTarget.unit:GetActualIncomingDamage(
-						towersNearTarget[1]:GetAttackDamage() * 3,
+						(Fu.TowerValues.Damage(towersNearTarget[1]) or 0) * 3,
 						DAMAGE_TYPE_PHYSICAL
 					)
 		end
@@ -332,7 +332,10 @@ function AttackMode.GetDesire()
 		if Fu.IsValidBuilding(enemyTowers[1]) and (Fu.IsEarlyGame() or not Fu.CanBeAttacked(enemyTowers[1])) then
 			enemyDamage = enemyDamage
 				+ #enemyTowers
-					* bot:GetActualIncomingDamage(enemyTowers[1]:GetAttackDamage() * 3, DAMAGE_TYPE_PHYSICAL)
+					* bot:GetActualIncomingDamage(
+						(Fu.TowerValues.Damage(enemyTowers[1]) or 0) * 3,
+						DAMAGE_TYPE_PHYSICAL
+					)
 		end
 		if enemyHealth > 0 and Fu.IsValidHero(attackTarget.unit) then
 			local killRatio = allyDamage / Max(attackTarget.unit:GetHealth(), 1)

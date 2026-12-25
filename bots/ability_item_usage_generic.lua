@@ -12369,12 +12369,12 @@ end
 local GlyphLeave = { KILL_WINDOW = 2 }
 function GlyphLeave.TowerDamagePerSecond(tower)
 	local okDamage, attackDamage = pcall(function()
-		return tower:GetAttackDamage()
+		return Fu.TowerValues.Damage(tower)
 	end)
 	-- GetAttackSpeed is a multiplier, not hits per second (docs/BOT_API_RUNTIME.md, Attack timing).
 	-- The tower's hit rate is GetSecondsPerAttack, the same divisor push.lua uses for survive time.
 	local okInterval, interval = pcall(function()
-		return tower:GetSecondsPerAttack()
+		return Fu.TowerValues.SecondsPerAttack(tower)
 	end)
 	if
 		not (

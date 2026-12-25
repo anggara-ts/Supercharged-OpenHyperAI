@@ -80,9 +80,11 @@ local function RefreshNearby()
 					then
 						nearby.enemyNearbyExtra = nearby.enemyNearbyExtra + 1
 					end
-					if string.find(unitName, "tower") then
+					-- A tower's damage and attack speed from the game files (#348), never the engine; a name with no
+					-- tier (a watch tower) reads none.
+					if Fu.TowerValues.TierFromName(unitName) ~= nil then
 						local towerDamage = bot:GetActualIncomingDamage(
-							unit:GetAttackDamage() * unit:GetAttackSpeed() * 5.0,
+							Fu.TowerValues.Damage(unit) * Fu.TowerValues.AttackSpeed(unit) * 5.0,
 							DAMAGE_TYPE_PHYSICAL
 						) - healthRegen * 5.0
 						if towerDamage / botHealth >= 0.5 then
