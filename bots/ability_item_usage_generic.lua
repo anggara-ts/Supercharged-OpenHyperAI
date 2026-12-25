@@ -74,16 +74,16 @@ local function LogHumanPing()
 	end
 	Ping.lastHumanPingTime = ping.time
 	local loc = ping.location
-	print(
-		string.format(
-			"[SHy-PING] %.0f %.0f %.0f normal=%s t=%.1f",
-			loc.x,
-			loc.y,
-			loc.z or 0,
-			tostring(ping.normal_ping),
-			DotaTime()
-		)
-	)
+	print(string.format(
+		"[SHy-PING] %.0f %.0f %.0f normal=%s t=%.1f from=%s",
+		loc.x,
+		loc.y,
+		loc.z or 0,
+		tostring(ping.normal_ping),
+		DotaTime(),
+		-- Whose ping (#222): Utils.GetHumanPing reads the newest among all the team's humans.
+		(string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
+	))
 end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
