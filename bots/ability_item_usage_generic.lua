@@ -74,16 +74,16 @@ local function LogHumanPing()
 	end
 	Ping.lastHumanPingTime = ping.time
 	local loc = ping.location
-	print(
-		string.format(
-			"[SHy-PING] %.0f %.0f %.0f normal=%s t=%.1f",
-			loc.x,
-			loc.y,
-			loc.z or 0,
-			tostring(ping.normal_ping),
-			DotaTime()
-		)
-	)
+	print(string.format(
+		"[SHy-PING] %.0f %.0f %.0f normal=%s t=%.1f from=%s",
+		loc.x,
+		loc.y,
+		loc.z or 0,
+		tostring(ping.normal_ping),
+		DotaTime(),
+		-- Whose ping (#222): Utils.GetHumanPing reads the newest among all the team's humans.
+		(string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
+	))
 end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
@@ -2172,6 +2172,7 @@ local function ConsiderItems()
 					)
 					if string.find(itemName, "tpscroll", 1, true) or string.find(itemName, "travel_boots", 1, true) then
 						Usage.LogTeleport(itemName, target, castReason, botMode)
+						Usage.LogTpLanding(target)
 						-- #53: the last defend TP (lane, time) for DefendLaneRules.DefendTpBlock, stamped at the cast.
 						if string.find(tostring(castReason), "前往守塔", 1, true) ~= nil then
 							bot._defendTpLane, bot._defendTpAt = bot._defendTpCandidateLane, DotaTime()
@@ -2183,6 +2184,37 @@ local function ConsiderItems()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- #400: which of our buildings a TP aimed at a point lands at (Fu.GetNearbyTpBuilding: towers, barracks, fillers,
+-- outposts; "fountain" when the fountain is nearer) and how far that building is from the aimed point.
+-- [SHy-TP] t= <hero> tp-landing building= dist= (at most every 10s per bot).
+function Usage.LogTpLanding(target)
+	if DotaTime() < (bot._tpLandingLogAt or -999) then
+		return
+	end
+	local ok, targetX = pcall(function()
+		return target.x
+	end)
+	if not ok or type(targetX) ~= "number" then
+		return
+	end
+	bot._tpLandingLogAt = DotaTime() + 10
+	local okB, building = pcall(Fu.GetNearbyTpBuilding, target)
+	local name, distance = "fountain", Fu.GetLocationToLocationDistance(target, Fu.GetTeamFountain())
+	if okB and building ~= nil and GetUnitToLocationDistance(building, target) < distance then
+		name = string.gsub(building:GetUnitName() or "?", "npc_dota_", "")
+		distance = GetUnitToLocationDistance(building, target)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s tp-landing building=%s dist=%.0f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			name,
+			distance
+		)
+	)
 end
 -- [SHy-TP]: every teleport with its reason, where from and to, and which lane the target is
 -- on next to the lane this bot is laning in (by position) and the engine's assignment.
@@ -7570,7 +7602,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		local laneAmount = GetAmountAlongLane(defendLane, botLocation)
 		local laneFrontAmount = GetLaneFrontAmount(team, defendLane, false)
-		if laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5 then
+		-- #294 (game 242): the lane rule never TPs a bot near the lane's path (#388), such as a pusher at the enemy T4
+		-- sent back to our mid T1. The split picked the bot it sent to an open creep-only lane on an eta that counted a
+		-- ready TP (DefendSplit.Eta), so that bot TPs too (the 20s repeat and base-threat blocks below still hold).
+		if
+			laneAmount.distance > tpDistance
+			or laneAmount.amount < laneFrontAmount / 5
+			or require(GetScriptDirectory() .. "/lib/systems/defend_split").SendOf(bot) == defendLane
+		then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
@@ -11824,6 +11863,10 @@ end
 -- Game 111: GetAttackTarget never showed the creep during that walk (stopped=0 target=none|other every time), so the
 -- cancel is by timer + creepDist vs atkRange (LaneTowerRules.DeflectStopChase), not by GetAttackTarget.
 function Usage.StopDeflectChase()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local creep = bot._deaggroCreep
 	if creep == nil then
 		return false
@@ -11911,6 +11954,10 @@ end
 -- stay and hit. Game 109: fountain-offset path dipped into the tower — GlyphExitDir + dip hold.
 -- force: issue the move on the first think that starts the hold (WatchDeflectResult).
 function Usage.WalkAfterDeflect(force)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local walk = bot._deaggroWalk
 	if walk == nil then
 		return false
@@ -12712,6 +12759,10 @@ end
 -- Think, so the move replaces the attack. One [SHy-AGGRO] glyph-leave per entry into the reach, and not again for 3s.
 -- Push mode is left alone (its own Think walks out), except a running walk-out under 40% HP.
 function Usage.LeaveGlyphedTower()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	-- A hold from before a death ends as why=death (game 106: Earth Spirit died at t=996 in a walk-out, and the hold
 	-- printed why=fell held=32.5 at t=1025, after his respawn). The item think does not run while the bot is dead, so
 	-- the death shows as a higher death count (GetHeroDeaths) than when the hold started.
@@ -12941,6 +12992,10 @@ function Usage.LeaveGlyphedTower()
 	return true
 end
 function Usage.DeflectTowerAggro()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local now = DotaTime()
 	if not bot:IsAlive() or bot:IsInvulnerable() then
 		return false
@@ -13864,6 +13919,10 @@ end
 -- stood for 1.5s. Runs from the item think, which acts after the mode thinks, so no mode turns the
 -- bot back into the ring. Logged once per escape.
 function Usage.WalkOutOfSnakes()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local now = DotaTime()
 	if not bot:IsAlive() then
 		bot._snakeExit = nil
