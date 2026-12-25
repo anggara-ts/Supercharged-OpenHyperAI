@@ -323,8 +323,10 @@ TechiesMineRules.AIR_RESULT_AFTER = 0.3
 TechiesMineRules.AIR_FAILS_OFF = 2
 -- Kept inside the cast range: there is no walking in the air.
 TechiesMineRules.AIR_RANGE_MARGIN = 25
--- A mine of his this close to the vertex is the mid-air one.
-TechiesMineRules.AIR_MINE_NEAR = 120
+-- A mine of his this close to the vertex is the mid-air one: a vertex keeps PLACEMENT (350) from every mine that stood
+-- before. It was 120, and 33 of the 185 mid-air mines cast in games 213 to 251 read as not placed: they lay farther off
+-- (the landing plan then refused that corner because a mine of his stood by it: `first=mine`, games 213 and 216).
+TechiesMineRules.AIR_MINE_NEAR = 300
 -- A normal landing ends this close to the landing spot (games 191-212: toLand=15-50 at the result line).
 TechiesMineRules.AIR_FLIGHT_CUT = 150
 -- Farther than this at the landing time, with the mine really cast, the mid-air order cut the flight short. Game 212
@@ -337,7 +339,9 @@ TechiesMineRules.AIR_OFF_SECONDS = 180
 -- The mid-air mine's result. o: placed (one of his mines stands at the vertex), cdSeen (the mines' cooldown ran after
 -- the order), chargeUsed (the charge count dropped), toLand (his distance from the landing spot at the landing time),
 -- fails (failed mid-air mines so far). A mine that stands, a cooldown or a charge drop is a cast. A flight cut needs a
--- cast and toLand past AIR_FLIGHT_CUT_FAR; a mine that is not there is a fail, and AIR_FAILS_OFF fails switch it off.
+-- cast and toLand past AIR_FLIGHT_CUT_FAR; a mine never cast is a fail, and AIR_FAILS_OFF fails switch it off. A cast
+-- whose mine was not found is no fail (19 of the 39 switch-offs in games 213 to 251 counted one, and Techies then
+-- planted nothing in the air for 180 s: game 251 t=1005 and t=1615).
 -- Returns the verdict (ok | fail | flight-cut), the new fails count and offWhy (flight-cut | refused | nil).
 function TechiesMineRules.AirVerdict(o)
 	local fails = o.fails or 0
@@ -345,7 +349,7 @@ function TechiesMineRules.AirVerdict(o)
 	if cast and (o.toLand or 0) > TechiesMineRules.AIR_FLIGHT_CUT_FAR then
 		return "flight-cut", fails, "flight-cut"
 	end
-	if o.placed then
+	if cast then
 		return "ok", fails, nil
 	end
 	fails = fails + 1

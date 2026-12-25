@@ -3324,7 +3324,8 @@ end
 -- The flight is read from the ability, not from a modifier: its first think with Blast Off's cooldown running and no
 -- cast phase is the flight's start (an order in the cast point would cancel Blast Off). The flight modifier's name is
 -- not in the game files, so modifier_techies_suicide_leap is a guess that is only printed (mod=). Lines: mine-air
--- order=yes, then mine-air-result once (placed=yes when one of his mines stands at the vertex), or mine-air-drop
+-- order=yes, then mine-air-result once (placed=yes when one of his mines stands near the vertex, mineDist= how far
+-- from it; verdict=fail only when no mine was cast), or mine-air-drop
 -- why=died|late when that result is read after his death or long after the landing (no verdict); mine-air order=no
 -- why=<last reason> when the flight passed without one; two results placed=no (or one real flight cut) switch it
 -- off for MineRules.AIR_OFF_SECONDS or until the next level (mine-air-off, then mine-air-on). Returns true when it
@@ -3505,8 +3506,8 @@ function X.DeathCount()
 	end
 	return nil
 end
--- Where his mine nearest the mid-air spot stands (within MineRules.AIR_MINE_NEAR), or nil: the two other corners keep
--- the 350 spacing from the mine itself.
+-- Where his mine nearest the mid-air spot stands (within MineRules.AIR_MINE_NEAR) and its distance from the spot, or
+-- nil: the two other corners keep the 350 spacing from the mine itself.
 function X.AirMineLocation(spot)
 	local best, bestDist = nil, MineRules.AIR_MINE_NEAR
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
@@ -3517,7 +3518,7 @@ function X.AirMineLocation(spot)
 			end
 		end
 	end
-	return best
+	return best, best ~= nil and bestDist or nil
 end
 -- The mid-air mine's result, once: on the first think at or after the landing and at least
 -- MineRules.AIR_RESULT_AFTER after the order (the landing plan waits for it; it cannot start before the Delay queued to
@@ -3530,24 +3531,15 @@ function X.AirMineResult(air, now)
 	if cdLeft > 0 then
 		air.cdSeen = true
 	end
-	local mineNear = false
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
-		if
-			unit ~= nil
-			and not unit:IsNull()
-			and Techies.IsMines(unit)
-			and GetUnitToLocationDistance(unit, air.spot) <= MineRules.AIR_MINE_NEAR
-		then
-			mineNear = true
-			break
-		end
-	end
+	local mineLocation, mineDist = X.AirMineLocation(air.spot)
+	local mineNear = mineLocation ~= nil
 	local age = now - air.orderedAt
 	if age < MineRules.AIR_RESULT_AFTER or now < air.land then
 		return
 	end
 	local toLand = GetUnitToLocationDistance(bot, bot._blastLoc)
-	air.placed = mineNear
+	-- Cast (its cooldown ran after the order) but not found: the landing plan leaves that corner to it all the same.
+	air.placed = mineNear or air.cdSeen == true
 	air.ended = true
 	local chargesNow = X.MineCharges()
 	-- Game 245 fix (MineRules.AirResultDrop): a result read after he died (this think does not run while he is dead, so
@@ -3597,7 +3589,7 @@ function X.AirMineResult(air, now)
 		print,
 		string.format(
 			"[SHy-TECHIES] t=%.0f techies mine-air-result placed=%s charges=%d chargesAt=%d cd=%s mod=%s"
-				.. " landed=%s toLand=%d queued=%d age=%.2f verdict=%s fails=%d",
+				.. " landed=%s toLand=%d queued=%d age=%.2f verdict=%s fails=%d mineDist=%d",
 			now,
 			mineNear and "yes" or "no",
 			chargesNow,
@@ -3609,7 +3601,8 @@ function X.AirMineResult(air, now)
 			bot:NumQueuedActions(),
 			age,
 			verdict,
-			fails
+			fails,
+			math.floor(mineDist or -1)
 		)
 	)
 	if offWhy ~= nil and not bot._airOff then

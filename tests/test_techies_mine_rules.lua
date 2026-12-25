@@ -522,7 +522,10 @@ T.test("techies mines: the mid-air verdict needs a cast for a flight cut", funct
 		"flight-cut 0 flight-cut",
 		"charge spent: a cast"
 	)
-	T.eq(verdict({ placed = false, chargeUsed = true, toLand = 40 }), "fail 1 nil", "cast but no mine at the vertex")
+	-- Game 251 t=1005 and t=3269: `placed=no charges=2 chargesAt=3 cd=seen`, a fail each until then.
+	T.eq(verdict({ placed = false, cdSeen = true, toLand = 20 }), "ok 0 nil", "cast, the mine not found: no fail")
+	T.eq(verdict({ placed = false, chargeUsed = true, toLand = 40, fails = 1 }), "ok 1 nil", "a charge spent: no fail")
+	T.ok(R.AIR_MINE_NEAR < R.PLACEMENT, "a mine from before cannot stand that near the vertex")
 	T.ok(R.AIR_FLIGHT_CUT_FAR > 163, "the game 212 reading stays under the cut")
 end)
 
