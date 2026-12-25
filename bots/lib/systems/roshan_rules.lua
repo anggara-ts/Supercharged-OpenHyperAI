@@ -200,6 +200,85 @@ end
 -- Winter Wyvern 1993 at t=1727, Underlord 2014 at t=1347).
 RoshanRules.FINISH_CLEAR_BELOW = 0.36
 RoshanRules.FINISH_HITTER_RANGE = 2200
+-- A hitter that stepped out of Roshan's hits is still a hitter (#12, game 132 t=3954-3966: Techies and Shadow Demon
+-- stepped out, then Visage dropped the take as few-hitters at roshHp 0.58, and as weak-group a second later; Dire took
+-- that Roshan and the Aegis ended the game). Stepped out: this mode's own step-out (stepOutUntil, 3s) runs, or a
+-- rotation (rotateUntil: hero._roshRotateUntil, set by the Roshan rotation of another PR; read as a plain field, so
+-- this file does not need that one) ended less than STEPPED_OUT_ROTATE_GRACE seconds ago (walk back in).
+RoshanRules.STEPPED_OUT_ROTATE_GRACE = 5
+function RoshanRules.SteppedOut(stepOutUntil, rotateUntil, now)
+	return now < (stepOutUntil or -math.huge)
+		or now < (rotateUntil or -math.huge) + RoshanRules.STEPPED_OUT_ROTATE_GRACE
+end
+-- The desire during a step-out (game 132 t=3954-3963): the take's desire stays (at least BOT_MODE_DESIRE_HIGH, passed
+-- in as `high`) instead of 0, so the bot stays in Roshan mode and walks out (STEP_OUT_OFFSET from the pit toward our
+-- fountain, Think) and back. The 0 let base-assign take Shadow Demon (0.70) and let retreat's roshan-aggro (it only
+-- fires outside Roshan mode) and the heal-trip TP run. 0 when the take is off (desire 0).
+RoshanRules.STEP_OUT_OFFSET = 900
+function RoshanRules.StepOutDesire(desire, high)
+	if (desire or 0) <= 0 then
+		return 0
+	end
+	return math.max(desire, high or 0)
+end
+-- How long Roshan's last seen HP ratio stays good (RoshanHpSeen in the Roshan mode, Fu.ShouldLeaveRoshanFight; same
+-- number as #416's RoshanRotateRules.LAST_LOW_AGE). Game 135 t=1948-1992: hitters stood out of his sight 10-15s while
+-- they took turns stepping out, so the old 10s read Roshan as unknown (roshHp=-1.00) before the take was done.
+RoshanRules.HP_SEEN_WINDOW = 15
+-- One step-out at a time per team while Roshan is under STEP_OUT_ONE_BELOW of his HP (game 135 t=1956-1987: Techies,
+-- Visage, Muerta, Shadow Demon and then all four again stepped out in turn; with nobody hitting, Roshan regenerated
+-- out of sight and the take was dropped at 11%). `out` is the team's stamp {hero =, untilAt =} or nil. A second hurt
+-- hitter waits at the pit, unless his time to die at Roshan's current damage (ttd, seconds) is under STEP_OUT_TTD_FREE:
+-- he would die before the first one is back. Returns allow, why (roshan-high / free / mine / ttd / one-out).
+RoshanRules.STEP_OUT_ONE_BELOW = 0.5
+RoshanRules.STEP_OUT_TTD_FREE = 1.5
+function RoshanRules.StepOutGate(out, me, now, roshRatio, ttd)
+	if type(roshRatio) ~= "number" or roshRatio >= RoshanRules.STEP_OUT_ONE_BELOW then
+		return true, "roshan-high"
+	end
+	if out == nil or now >= (out.untilAt or -math.huge) then
+		return true, "free"
+	end
+	if out.hero == me then
+		return true, "mine"
+	end
+	if type(ttd) == "number" and ttd < RoshanRules.STEP_OUT_TTD_FREE then
+		return true, "ttd"
+	end
+	return false, "one-out"
+end
+-- The step-out's hold (game 135 t=1987: Shadow Demon stepped out at 401 HP, Roshan was unseen so no new step-out came,
+-- the 3s ended and he walked back in at 17% HP; roshDmg3s=519). After the 3s the bot stays out while its HP is still
+-- at or under the margin the step-out was made at (need), Roshan is seen or last seen under STEP_OUT_ONE_BELOW, and the
+-- cap (capAt, STEP_OUT_HOLD_MAX seconds after the first step-out) has not passed.
+RoshanRules.STEP_OUT_HOLD_MAX = 10
+function RoshanRules.StepOutHolds(hp, need, now, capAt, roshRatio)
+	if type(hp) ~= "number" or type(need) ~= "number" or type(capAt) ~= "number" then
+		return false
+	end
+	if type(roshRatio) ~= "number" or roshRatio >= RoshanRules.STEP_OUT_ONE_BELOW then
+		return false
+	end
+	return hp <= need and now < capAt
+end
+-- The weak-group drop of a take well under way (game 132 t=3966: Visage dropped weak-group with Roshan at 58%, no Dire
+-- hero seen near the pit, Techies and Muerta counted as declined while they had stepped out or left on low HP). The
+-- take is kept when Roshan is at WEAK_GROUP_KEEP_BELOW or less, no enemy hero was seen within 1600 of the pit in the
+-- last 5s (s.foesNear), and the heroes coming plus those stepped out (s.coming, s.steppedOut) are 2 or more. Returns
+-- keep, why: kept, or roshan-high / foes / alone. The 40% done is the coordinator's number, a choice.
+RoshanRules.WEAK_GROUP_KEEP_BELOW = 0.6
+function RoshanRules.WeakGroupKeeps(s)
+	if type(s.roshRatio) ~= "number" or s.roshRatio > RoshanRules.WEAK_GROUP_KEEP_BELOW then
+		return false, "roshan-high"
+	end
+	if (s.foesNear or 0) > 0 then
+		return false, "foes"
+	end
+	if (s.coming or 0) + (s.steppedOut or 0) < 2 then
+		return false, "alone"
+	end
+	return true, "kept"
+end
 -- An ally (a human too) already hitting a clear finish calls back the bots within this range of the pit (#306, game
 -- 095 t=3819: the bots were 2313-5904 away when they dropped `finish-no-dps` at 19%). A map estimate: about 12s of
 -- walking at 330 speed.
@@ -398,14 +477,63 @@ end
 -- (the pit it committed at) until the commit ends; else the clock pit. Returns the location and its source:
 -- "seen" | "commit" | "pit".
 RoshanRules.SEEN_MEMORY = 3
-function RoshanRules.TakeLocation(seenLoc, seenAge, commitPit, clockPit)
+-- lairs (optional, #404 game 189): { radiantLair, direLair }. A commit made while Roshan walked between the lairs kept
+-- the spot where he was seen (game 189 t=1819, 19s after the 30:00 change: the five bots hovered at -1000,600 for 60s
+-- with Roshan out of sight, `[SHy-STUCK] mode=roshan/0.96 moved=35-58`, then dropped). A commit spot that is no lair
+-- follows the clock pit, where he walks to: src "follow-lair".
+function RoshanRules.TakeLocation(seenLoc, seenAge, commitPit, clockPit, lairs)
 	if seenLoc ~= nil and seenAge ~= nil and seenAge <= RoshanRules.SEEN_MEMORY then
 		return seenLoc, "seen"
 	end
 	if commitPit ~= nil then
+		if lairs ~= nil and clockPit ~= nil and not RoshanRules.AtLair(commitPit, lairs) then
+			return clockPit, "follow-lair"
+		end
 		return commitPit, "commit"
 	end
 	return clockPit, "pit"
+end
+
+-- True when loc is within LAIR_RANGE of one of the lairs ({ radiantLair, direLair }, Vectors or {x=, y=} tables).
+RoshanRules.LAIR_RANGE = 700
+function RoshanRules.AtLair(loc, lairs)
+	if loc == nil or lairs == nil then
+		return false
+	end
+	for _, lair in ipairs(lairs) do
+		if lair ~= nil then
+			local dx, dy = loc.x - lair.x, loc.y - lair.y
+			if dx * dx + dy * dy <= RoshanRules.LAIR_RANGE * RoshanRules.LAIR_RANGE then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Seconds since the last lair change (day / night: every PIT_SWITCH_PERIOD from PIT_SWITCH_FIRST on), or nil before
+-- the first one.
+function RoshanRules.SinceLairChange(now)
+	local t = now or 0
+	if t < RoshanRules.PIT_SWITCH_FIRST then
+		return nil
+	end
+	return (t - RoshanRules.PIT_SWITCH_FIRST) % RoshanRules.PIT_SWITCH_PERIOD
+end
+
+-- No new commit while Roshan walks between the lairs (#404, game 189 t=1819: commit 19s after the 30:00 change,
+-- Roshan seen at t=1821/1826 on the way and never again, the group hovered 60s and dropped `why=even(5v5)` /
+-- `nobody-acked`). The walk takes LAIR_MOVE_SECONDS at most (unverified: the lairs are about 8,000 apart and his walk
+-- speed is not in the datafeed; 40s is an estimate, the commit-skip and follow-lair lines will show it).
+-- seenAtLair: Roshan is seen standing within LAIR_RANGE of a lair: he arrived, the take may start. Returns true when
+-- blocked.
+RoshanRules.LAIR_MOVE_SECONDS = 40
+function RoshanRules.LairMoveBlocks(now, seenAtLair)
+	if seenAtLair then
+		return false
+	end
+	local since = RoshanRules.SinceLairChange(now)
+	return since ~= nil and since < RoshanRules.LAIR_MOVE_SECONDS
 end
 
 -- Seconds until the clock pit changes sides (Fu.GetCurrentRoshanLocation: day / night every 300s of DotaTime, Dire's
@@ -468,6 +596,58 @@ RoshanRules.PEEK_UNSEEN_SECONDS = 10
 RoshanRules.PEEK_ESCORT_RANGE = 1200
 function RoshanRules.PeekUnseenBlocks(unseen, escorted)
 	return (unseen or 0) >= RoshanRules.PEEK_UNSEEN_COUNT and not escorted
+end
+
+-- Who steps out of Roshan's hits (game 188 t=1500-1510): the step-out read Roshan's attack target only. Roshan walked
+-- to the other pit at the 25:00 day / night change with the team hitting him on the way (roshHp 0.36 -> 0.30), he
+-- went in and out of our vision, and Lion died to him at 45% HP in Roshan mode with no step-out line and no enemy
+-- hero within 4000. A hero also counts as hit when it is within STEP_OUT_HIT_RANGE of Roshan, a creep hit it in the
+-- last second and no enemy hero did. Whether WasRecentlyDamagedByCreep counts Roshan is unverified: the step-out line
+-- says via=target|hit, and `rosh-hit-trace` shows what a hurt hitter saw. Returns step, via.
+RoshanRules.STEP_OUT_HIT_RANGE = 400
+function RoshanRules.StepOutTarget(targetIsMe, dist, hitByCreep, hitByHero)
+	if targetIsMe == true then
+		return true, "target"
+	end
+	if
+		hitByCreep == true
+		and hitByHero ~= true
+		and type(dist) == "number"
+		and dist <= RoshanRules.STEP_OUT_HIT_RANGE
+	then
+		return true, "hit"
+	end
+	return false, "-"
+end
+
+-- A low Roshan walking out of our vision (game 188 t=1516-1519): at the day / night change Roshan walked from the top
+-- pit to the bottom one at 30% HP. Once he was out of sight the take location fell back to the clock pit 4400-7400
+-- away, and the finish checks counted the allies there (none): Mars dropped `few-hitters hitting=0` and then all four
+-- `finish-unsafe(pit=0 foes=0)`, with no enemy hero seen. Roshan was back at full HP for the next take at 27:24.
+-- The finish keeps (the group walks after him to the take location) while he is unseen, was last seen at or under
+-- SWITCH_FINISH_BELOW within CHASE_FINISH_AGE seconds (the last-seen HP window), no enemy hero was seen near the
+-- bot, the take location or where he was last seen, and two or more allied heroes (the bot included) are within
+-- FINISH_HITTER_RANGE of the bot.
+-- s = { seen, roshRatio, age, foesNear, alliesNear }. Returns keep, why (safe-finish | seen | roshan-high | old | foes
+-- | alone).
+RoshanRules.CHASE_FINISH_AGE = RoshanRules.HP_SEEN_WINDOW
+function RoshanRules.ChaseFinishKeeps(s)
+	if s.seen == true then
+		return false, "seen"
+	end
+	if type(s.roshRatio) ~= "number" or s.roshRatio > RoshanRules.SWITCH_FINISH_BELOW then
+		return false, "roshan-high"
+	end
+	if type(s.age) ~= "number" or s.age > RoshanRules.CHASE_FINISH_AGE then
+		return false, "old"
+	end
+	if (s.foesNear or 0) > 0 then
+		return false, "foes"
+	end
+	if (s.alliesNear or 0) < 2 then
+		return false, "alone"
+	end
+	return true, "safe-finish"
 end
 
 return RoshanRules

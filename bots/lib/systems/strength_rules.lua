@@ -16,6 +16,10 @@ StrengthRules.DEFAULTS = {
 	nwLeadPct = 0.2, -- net worth lead (our - their) / their
 	lvlLeadAlone = 2.5, -- average level lead that is enough on its own (net worth not behind)
 	lvlLeadWithNw = 1.0, -- average level lead needed next to a net worth lead (net worth reads are a lower bound)
+	-- The level lead needed next to a net worth lead shrinks as that lead grows: lvlLeadWithNw at nwLeadPct, down to
+	-- 0 (levels not behind) at nwStrongPct, in a straight line (games 191-192: `strength-skip why=no-lead` with nwLead
+	-- 0.28 lvlLead 0.4 at 25:04, and nwLead 0.32 lvlLead 0.8 alive=5/3 at 36:46; both teams then lost the lead).
+	nwStrongPct = 0.3,
 	nwBehindPct = -0.05, -- net worth this far behind blocks the level route
 	lvlBehind = -1.0, -- average level this far behind: always skip
 	aegisFactor = 0.6, -- with the Aegis the lead thresholds are this much of normal
@@ -69,6 +73,15 @@ function StrengthRules.TeamTotal(playerIds, reads, now, maxAge, maxStale)
 	return total, stale
 end
 
+-- The average level lead needed next to a net worth lead of nwPct (StrengthRules.DEFAULTS nwStrongPct): the full
+-- lvlLeadWithNw at nwLeadPct, falling in a straight line to 0 at nwStrongPct (all scaled by factor).
+function StrengthRules.LvlNeedWithNw(nwPct, factor)
+	factor = factor or 1
+	local low, high = D.nwLeadPct * factor, D.nwStrongPct * factor
+	local share = (high - (nwPct or 0)) / math.max(0.0001, high - low)
+	return D.lvlLeadWithNw * factor * math.max(0, math.min(1, share))
+end
+
 -- The lead. i = { ourNw, theirNw (nil = unknown), ourLvl, theirLvl, aegis, factor (1 = start, endFactor = in a
 -- window) }. Returns ok, lead ("nw" | "lvl"), why (when not ok), nwPct (nil when unknown), lvlLead.
 function StrengthRules.Lead(i)
@@ -87,7 +100,7 @@ function StrengthRules.Lead(i)
 	if nwPct ~= nil and nwPct <= D.nwBehindPct then
 		return false, nil, "behind-nw", nwPct, lvlLead
 	end
-	if nwPct ~= nil and nwPct >= D.nwLeadPct * factor and lvlLead >= D.lvlLeadWithNw * factor then
+	if nwPct ~= nil and nwPct >= D.nwLeadPct * factor and lvlLead >= StrengthRules.LvlNeedWithNw(nwPct, factor) then
 		return true, "nw", nil, nwPct, lvlLead
 	end
 	if lvlLead >= D.lvlLeadAlone * factor then
@@ -106,7 +119,7 @@ function StrengthRules.Decide(i)
 	if i.laning then
 		return false, "laning"
 	end
-	if i.baseThreat then
+	if i.baseThreat and not i.baseCreepsCovered then
 		return false, "base"
 	end
 	if i.defendPing then
@@ -254,7 +267,7 @@ function StrengthRules.EndWhy(state, now, i)
 	then
 		return "outnumbered"
 	end
-	if i.baseThreat then
+	if i.baseThreat and not i.baseCreepsCovered then
 		return "base"
 	end
 	if i.defendPing then
@@ -287,6 +300,64 @@ function StrengthRules.Cooldown(endWhy, kind)
 		return (endWhy == "deaths" or endWhy == "outnumbered") and D.lateEvenCooldown or D.lateEvenRetry
 	end
 	return D.cooldown
+end
+
+-- No new window while the walk home after an advantage window runs (#12, game 213 28:43-29:12): the advantage window
+-- ended at t=1709 (`advantage-end why=respawn`), the strength window's tower fell at t=1718 (`strength-end
+-- why=building-down`, 5s re-arm) and a new window took the bottom T3 at t=1723 with alive=5/4: three bots joined it at
+-- 0.78 while Huskar and Pudge were on the window-end walk, and Warlock, Riki, Sniper (Aegis) and Pudge died there
+-- 1736-1752. advEndAt: when our last advantage window ended (nil: none); seconds: how long the
+-- walk home runs (PushRules.WINDOW_END_WITHDRAW_SECONDS); afterAegis: the Aegis of a Roshan first (it starts at once).
+-- Returns hold, left (seconds until a window may start).
+function StrengthRules.WindowEndHold(now, advEndAt, seconds, afterAegis)
+	if afterAegis or advEndAt == nil or seconds == nil then
+		return false, 0
+	end
+	local left = advEndAt + seconds - now
+	if left > 0 then
+		return true, left
+	end
+	return false, 0
+end
+
+-- The window's floor (StrengthPush.FLOOR) skips a bot on the window-end walk home (game 213 t=1713-1730: the floor
+-- lifted push's 0.25 cap, PushRules.WINDOW_END_PUSH_CAP, to 0.78 and farm's walk yielded to it). walking: push.lua's
+-- window-end withdraw is on for the bot; age: seconds since that answer was read (nil: never). Returns skip.
+StrengthRules.FLOOR_SKIP_FRESH = 1
+function StrengthRules.FloorSkip(walking, age)
+	return walking == true and age ~= nil and age <= StrengthRules.FLOOR_SKIP_FRESH
+end
+-- The floor also skips a lane the high-ground gate has just refused this bot (game 251 t=3204-3209, Life Stealer and
+-- Silencer: `lock-capped why=cap desire=0.15 allies=2 alive=4/4 hgMode=cap` under a 0.78 floor). capAt: the game time of
+-- the gate's last cap per lane (push.lua, bot._hgCap; nil: none). Returns skip.
+function StrengthRules.HgCapSkip(capAt, lane, now)
+	local at = capAt ~= nil and capAt[lane] or nil
+	return at ~= nil and now >= at and now - at <= StrengthRules.FLOOR_SKIP_FRESH
+end
+
+-- The close-out read for the walk home after a push window (#405 / #87, game 242 t=1759-1796: Dire held the strength
+-- push 25 s after `advantage-end` on `strength-skip why=window-end` at nwLead 0.88, and walked four bots out of
+-- Radiant's base on `window-end-withdraw why=deep-base` at alive=4/2, nwLead 0.78, lvlLead 4.4). StrengthRules.CloseOut
+-- is PR #558's rule (the game is won: the push's checks pass and an overwhelming lead or 3+ enemies dead for a while
+-- waive the ultimates); this branch works with and without it. i: the tick's inputs (at factor 1 between windows, at
+-- the end factor while one runs). Returns go, why
+-- ("lead" or "dead" when go; "no-rule" without #558; else CloseOut's own why).
+function StrengthRules.CloseOutRead(i)
+	if type(StrengthRules.CloseOut) ~= "function" then
+		return false, "no-rule"
+	end
+	local go, why = StrengthRules.CloseOut(i)
+	return go == true, why
+end
+-- The read as strength_push.lua's team state keeps it: { go =, why =, at = now }.
+function StrengthRules.CloseOutState(i, now)
+	local go, why = StrengthRules.CloseOutRead(i)
+	return { go = go, why = why, at = now }
+end
+-- How long a close-out read stands for push.lua (Push.StrengthCloseOut): two strength ticks (TICK_SECONDS 2.5).
+StrengthRules.CLOSE_OUT_FRESH = 5
+function StrengthRules.CloseOutFresh(read, now)
+	return read ~= nil and read.go == true and now - (read.at or -999) <= StrengthRules.CLOSE_OUT_FRESH
 end
 
 -- Roshan first (maintainer: "would they take aegis first when available?"; on #87: "Aegis first rather than forcing a

@@ -59,6 +59,7 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   - **Spirit Breaker's Charge of Darkness is listed in the charged hero's `GetIncomingTrackingProjectiles()`** (one sample, game 104 t=1295): Death Prophet's Eul's read it as a tracking projectile, `[SHy-DODGE] ... spell=spirit_breaker_charge_of_darkness dist=407 why=projectile kind=tracking tti=0.38 src=default`, with `is_attack=false` and the charge's `ability` handle (no speed field, so the time to impact was the default). Whether it is listed for the whole charge or only near its end is not known yet. In that sample the self-Eul's ended the charge: his `charge-land ... targetState=invulnerable`, `charge-end-read took=0.7 targetDist=192`, and no bash (`[SHy-DODGE] result ... hit=false`). The earlier read of a charge comes from Spirit Breaker's own `modifier_spirit_breaker_charge_of_darkness`, his velocity and the closing distance (`Fu.IncomingCharge`); the dodge items answer the projectile first, and one item per charge (#343).
   - `WasRecentlyDamagedByHero(ally, 1.0)` on an enemy hero handle never read true: 33 of 33 reads in game 069, 9 of them with 1-3 allied heroes attacking that hero (`[SHy-ALCHEMIST] concoction start ... byHit=0`, no `ally-hit-read error=`). Not usable to tell whether our heroes are damaging an enemy. The tracker samples the enemy's HP instead (`EnemySpells.HealthLossRate`); `InstallDamageCallback` is untested (#122).
   - `GetModifierRemainingDuration(GetModifierByName(name))` reads the time left of an enemy hero's own escape modifier, not only `modifier_teleporting`: Nyx Assassin's Vendetta read 47.3s left of the 50s buff (level 2, datafeed hero 88) 2.7s after she cast it (game 069 t=2754, `[SHy-ENEMYCD] ... via=modifier remaining=47.3 castAgo=2.7`; her own `vendetta-engage` line says t=2751; one sample, #122).
+  - `GetModifierRemainingDuration` on `modifier_wisp_relocate_return` reads -2.0 for bot scripts (game 237): treat a negative value as unknown.
   - **Spirit Breaker's charge modifiers never read on the hero he charges.** `HasModifier("modifier_spirit_breaker_charge_of_darkness_target")` and `HasModifier("modifier_spirit_breaker_charge_of_darkness_vision")` (both in the 7.42 server modifier list) read false on Dark Willow every time she was the one charged: game 102 t=195 (sbDist=829) and game 103 t=472, 638 and 1440 (Spirit Breaker's own `charge ... target=dark_willow` lines), each `[SHy-DW] charge-probe ... target=no vision=no mine=-` (no modifier of hers names spirit_breaker or charge either). The charge itself does read on the charging Spirit Breaker (`modifier_spirit_breaker_charge_of_darkness` on the enemy hero). Workaround: read a visible charging Spirit Breaker's heading and closing speed toward her, within 2500 (`Fu.IncomingCharge`, `bots/lib/systems/incoming_charge_rules.lua`, #343). Whether an untargetable hero (Dark Willow's Shadow Realm) drops a charge that is already running is unverified; the maintainer reported (2026-12-01) that it still reaches her, so her realm is not cast against a charge (`[SHy-DW] realm-skip why=charge-not-dodged`). Charges ordered at her while the realm was already on never started (game 103 t=274, 632, 635, `charge-land started=0`; #136).
   - A hero that vanishes from sight while its last spot is still in our vision is not a sign it used an invisibility spell: 0 of 11 such vanishes in game 068 were new casts (two were the observer's own deaths), so the tracker no longer counts them (#122).
   - A mode file that defines only `GetDesire` still replaces that Valve mode entirely: Valve's `Think` does not run behind it (the item-mode trial, #141, game 063).
@@ -155,6 +156,14 @@ since #110. Issue #109.
 
 - **Chat from inside the chat callback (seen once, game 078, #225).** `bot:ActionImmediate_Chat` called inside the function given to `InstallChatCallback` said nothing: `!debug` switched the mode at t=700 (`[SHy-CHAT] heard cmd=!debug`, then 25 decision lines), but its reply never reached the chat, and the game printed no `CLocalize::FindSafe` echo of it. A line said from the bot's own think does show up. Queue anything said in reply to chat and say it from a think (`AboutRules.Note` for `!about` in #217, `callbackChat` in `ability_item_usage_generic.lua`).
 - **Human pings arrive spaced out (games 077-078, #225).** The times of the human's pings as `GetMostRecentPing` sees them came a median 1.5s apart, even when the human clicked fast (game 077: 51 gaps under 6s, the shortest 1.0s; game 078: 90th percentile 3.8s). Pings may be rate-limited or dropped by the game; this is not confirmed. `GetMostRecentPing` keeps only the last ping, so a reader that polls slower than that misses some.
+- **`normal_ping` cannot tell an X-ping (danger ping) from a ping clicked on a unit (game 075, #225, #222).** A ping
+  clicked on a building or a hero arrives with `normal_ping = false`, the same as the X-ping: `[SHy-PING] 6279 -2150 0
+  normal=false` on the Dire bottom T1 (at ~6269,-2240), `6283 -4364 normal=false` on Winter Wyvern, and pings on our
+  fountain building. So a script can only treat a non-normal ping on empty ground, fog or next to an enemy wave as "danger, back off" (a
+  ping clicked on a creep reads as danger too since #549);
+  an X-ping on a building or hero reads like a ping on it (push, defend, focus, gank; `human_order_rules.lua`
+  `Rules.Classify`). The scripts read `location`, `time` and `normal_ping` from `GetMostRecentPing`; whether the table
+  has any field naming the pinged unit is not checked.
 
 ## Names that come from our own scripts
 
@@ -343,6 +352,13 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
     called on an ability that is not a teammate!". It never gave a value there anyway (game 068: 0 `cdSrc=api` in 235
     `[SHy-ENEMYCD] seen` lines). `bots/lib/systems/enemy_spell_tracker.lua` no longer asks it and takes the cooldown
     from the game data. Our own and our teammates' abilities read it (`item_ability.lua`, the hero files).
+  - `GetCooldownTimeRemaining()` on any ability or item that is not our team's: an enemy hero's, and Roshan's
+    (`roshan_spell_block`): "'CDOTABaseAbility_BotScript::GetCooldownTimeRemaining' called on an ability that is not a
+    teammate!" (live game 236: many lines a second whenever enemy heroes were in sight, from the laning stun-chain read
+    over every visible enemy's spells, Alchemist's disable checks and the Roshan spell-block read). It returns 0 there
+    (game 067). `bots/lib/systems/ability_guard.lua` (#545) answers both cooldown reads with 0 for a handle whose caster
+    is not on our team, without asking the engine, and prints `[SHy-APIGUARD] ... refused-read at=<file:line>` once
+    per calling line. Read an enemy's cooldowns from `EnemySpells.State` (the casts the team saw) instead.
   - Any order (move, attack, cast) on a unit whose commands are restricted (game 138, #348): the **server** console,
     which the `-condebug` log does hold, prints "tried to execute invalid order (74). Unit can't perform command, unit
     has commands restricted." for each one, without the unit or the order. Game 138 had 342: 210 from 1 s before to
@@ -385,3 +401,10 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
   heroes' swings), with `GameTime() - GetLastAttackTime()` telling a backswing from a new wind-up.
   `GetAttackTarget`, `GetAnimActivity` and `GetAnimCycle` work on a human ally's handle (`[SHy-HUMAN] state`, game
   074); `GetLastAttackTime` on one is not checked yet.
+- `GetLastAttackTime()` marks the **release** of the bot's own attack (the projectile launch for a ranged hero), not
+  the start of the wind-up. Game 104 timed it for 7 ranged bots (Sniper, Keeper of the Light, Death Prophet, Lina,
+  Dark Willow, Huskar, Zeus; 20 and 60 attacks each): the value changed 1.02-1.12 wind-ups
+  (`GetAttackPoint() / GetAttackSpeed()`) after the first frame of attack activity 1503, and the new value itself was
+  1.01-1.08 wind-ups after that start. So `GameTime() - GetLastAttackTime()` is the time since the attack went out, and
+  the next wind-up may start `GetSecondsPerAttack()` less the wind-up after it (`KiteRules.Window`, #72). Melee heroes
+  were not timed.

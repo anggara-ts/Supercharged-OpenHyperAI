@@ -19,6 +19,8 @@ local OPTIONAL = {
 	["bots/lib/systems/roshan_rules"] = "the Roshan take's fit from #87; bots/lib/systems/wave_watch.lua loads it with pcall (#333)",
 	["bots/lib/data/game_values"] = "on main since #535, not yet on #327's branch; push.lua's window walk loads it with pcall (#405)",
 	["bots/customize/build_info"] = "git-ignored, written by tools/build-info.js; bots/customize/version.lua loads it with pcall",
+	-- Remove this entry once PR #401 (which adds the module) is on main.
+	["bots/lib/systems/banner_guard"] = "comes with PR #401; push.lua's gather act loads it with pcall (#12)",
 }
 
 -- Known bugs: "<file> -> <module>" = reason. Reported as expected failures until fixed (then XPASS).

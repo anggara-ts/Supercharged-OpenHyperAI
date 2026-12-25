@@ -4,8 +4,9 @@
 --     "step-out") and the push's own-HP cap in push.lua (lifted while "stay"). Worked out once per frame per bot.
 --     Line: [SHy-RETREAT] window-stay act= why= hp= dead= deadLong= respawnIn= alive= allies= allyDist= seen= (on a
 --     change, else every 5s while in the window). allies: allied heroes within WindowRules.ALLY_NEAR, not on a TP.
---   WindowStay.OpenedLane(was, counts): the lane the team opened (WindowRules.OpenedLane), for the window's lane
---     and the high-ground gather lane in push.lua.
+--   WindowStay.OpenedLane(was, counts): the lane the team opened (WindowRules.OpenedLane), for the window's lane in
+--     push.lua; WindowStay.GatherOpenedLane(was, counts, window) for the high-ground gather lane
+--     (WindowRules.GatherOpenedLane: the window's lane first).
 local WindowStay = {}
 local WindowRules = require(GetScriptDirectory() .. "/lib/systems/window_rules")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
@@ -140,9 +141,8 @@ local LANE_RAX = {
 	{ BARRACKS_BOT_MELEE, BARRACKS_BOT_RANGED },
 }
 
--- The lane the team opened (T3 down, a barracks of it standing and hit), or nil. was: the lane picked before (kept
--- while open). counts: our heroes per lane (optional, PushRules.HgGatherLane's count).
-function WindowStay.OpenedLane(was, counts)
+-- The lanes as WindowRules.OpenedLane reads them (counts: our heroes per lane, optional).
+function WindowStay.LaneInfo(counts)
 	local enemyTeam = GetOpposingTeam()
 	local lanes = {}
 	for lane = 1, 3 do
@@ -170,7 +170,19 @@ function WindowStay.OpenedLane(was, counts)
 		end
 		lanes[lane] = info
 	end
-	return WindowRules.OpenedLane({ lanes = lanes, was = was })
+	return lanes
+end
+
+-- The lane the team opened (T3 down, a barracks of it standing and hit), or nil. was: the lane picked before (kept
+-- while open). counts: our heroes per lane (optional, PushRules.HgGatherLane's count).
+function WindowStay.OpenedLane(was, counts)
+	return WindowRules.OpenedLane({ lanes = WindowStay.LaneInfo(counts), was = was })
+end
+
+-- The high-ground gather's lane in a window (WindowRules.GatherOpenedLane): lane, why, or nil. was: the gather's last
+-- pick; counts: our heroes per lane; window: the window's lane (nil: none).
+function WindowStay.GatherOpenedLane(was, counts, window)
+	return WindowRules.GatherOpenedLane({ lanes = WindowStay.LaneInfo(counts), was = was, window = window })
 end
 
 return WindowStay

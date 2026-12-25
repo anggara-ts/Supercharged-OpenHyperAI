@@ -19,6 +19,7 @@
 local ObjectiveTravel = {}
 
 local TP_CHANNEL = 3
+local BOT2_CHANNEL = 2 -- item_travel_boots_2 tp_channel_time (7.42 items.txt)
 local MIN_SAVED = 8 -- seconds a TP or gate has to save over walking
 local GATE_CHANNEL = 4 -- twin_gate_portal_warp AbilityChannelTime (7.42 game data, above)
 local GATE_RANGE = 200 -- twin_gate_portal_warp AbilityCastRange
@@ -128,7 +129,10 @@ function ObjectiveTravel.Best(unit, loc)
 	if tp ~= nil then
 		local towerLoc, towerToTarget = TpSpot(loc)
 		if towerLoc ~= nil and Dist(here, towerLoc) > 2500 then
-			local tpTime = TP_CHANNEL + 1 + towerToTarget / speed
+			-- Boots of Travel 2 channel 2s, the scroll and Boots of Travel 1 3s (7.42 items.txt: item_travel_boots_2
+			-- tp_channel_time 2; bots/lib/systems/concoction_rules.lua cites the same).
+			local channel = tp:GetName() == "item_travel_boots_2" and BOT2_CHANNEL or TP_CHANNEL
+			local tpTime = channel + 1 + towerToTarget / speed
 			if tpTime + MIN_SAVED < best then
 				best, how, extra, spot = tpTime, "tp", tp, towerLoc
 			end

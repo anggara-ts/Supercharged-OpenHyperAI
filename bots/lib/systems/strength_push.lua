@@ -15,7 +15,8 @@
 -- window (strength-push why=late-even), for the whole team; it ends on a lost fight and re-arms after 90s.
 --
 -- Logs: [SHy-PUSH] strength-push why=lead|late-even (start), strength-end why= kind=, strength-skip why= / strength-compare (the compare once
--- per 30s per team, always), strength-join (a bot raised by a window); [SHy-FARM]
+-- per 30s per team, always; why=window-end: the walk home after an advantage window, game 213 fix), strength-join (a bot
+-- raised by a window), strength-floor-skip why=window-end (a bot on that walk keeps its push); [SHy-FARM]
 -- yield-strength-push.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -26,6 +27,7 @@ local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
+local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -259,10 +261,12 @@ local function DefendPinged()
 end
 local function ReadInputs(state, team, bot, now)
 	local ourNw, theirNw, nwSrc = ReadNetWorth(state, team, now)
-	local defendDesire = 0
-	for _, lane in ipairs(LANES) do
-		defendDesire = math.max(defendDesire, GetDefendLaneDesire(lane) or 0)
-	end
+	-- #294 split defence (maintainer 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing"): a
+	-- lane threatened by creeps alone with a defender on it, and base creeps whose rims all have their bot, do not end
+	-- or block the window (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read). A hero push still does.
+	-- Game 242 (#294 / #405 cause B): an open creep-only T1 / T2 lane neither: the split sends one bot to it
+	-- ([SHy-DEFEND] split-open-send), and when nobody can go (split-open-none) the window goes on anyway.
+	local defendDesire, baseCovered, rawDefend = DefendSplit.DefendDesire(Rules.DEFAULTS.defendDesire, team, true)
 	local ourAncient = GetAncient(team)
 	local baseHeroes = ourAncient ~= nil and Utils.CountEnemyHeroesNear(ourAncient:GetLocation(), BASE_HERO_RADIUS) or 0
 	local ultsReady, ultsTotal, ultsReadyAll, ultsTotalAll = UltsReady(team)
@@ -280,6 +284,9 @@ local function ReadInputs(state, team, bot, now)
 		}),
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
+		rawDefend = rawDefend,
+		-- #294 split defence: creeps alone at our base with a bot on every threatened rim (StrengthRules: no base threat).
+		baseCreepsCovered = baseHeroes == 0 and baseCovered == true,
 		aliveUs = AliveCount(team),
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
@@ -296,7 +303,7 @@ local function ReadInputs(state, team, bot, now)
 end
 local function Fields(i, nwPct, lvlLead)
 	return string.format(
-		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s",
+		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s defendRaw=%.2f baseCreeps=%s",
 		i.ourNw ~= nil and string.format("%.0f", i.ourNw) or "-",
 		i.theirNw ~= nil and string.format("%.0f", i.theirNw) or "-",
 		tostring(i.nwSrc),
@@ -315,7 +322,9 @@ local function Fields(i, nwPct, lvlLead)
 		tostring(i.aegis),
 		i.defendDesire or 0,
 		Rules.GetScale(),
-		tostring(i.lateWhy or "-")
+		tostring(i.lateWhy or "-"),
+		i.rawDefend or i.defendDesire or 0,
+		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-"
 	)
 end
 local function TargetName(target)
@@ -436,6 +445,8 @@ local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
 	local now = DotaTime()
+	-- The team's push lane switch, on every call (StrengthPush.FollowLaneSwitch, PR #327 item 23).
+	StrengthPush.FollowLaneSwitch(state, team, now)
 	if now - state.lastTick < TICK_SECONDS then
 		return state
 	end
@@ -478,10 +489,17 @@ local function TickTeam(bot)
 		else
 			LogCompare(state, team, now, nil, i)
 		end
+		-- The close-out (StrengthRules.CloseOutRead, #405 / #87) while the window runs, at its end factor (the window's
+		-- own keep-going read; the ults waiver's lead and dead counts are not scaled). StrengthPush.CloseOutGo gives it
+		-- to push.lua's walk home (none once the window ended above).
+		state.closeOut = Rules.CloseOutState(i, now)
 		return state
 	end
 	local ok, why, nwPct, lvlLead, lateWhy = Rules.Decide(i)
 	i.lateWhy = lateWhy
+	-- The close-out at factor 1 (StrengthRules.CloseOutRead, #405 / #87): the window-end hold below reads it.
+	state.closeOut = Rules.CloseOutState(i, now)
+	local closeGo, closeWhy = state.closeOut.go, state.closeOut.why
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
 	local afterAegis = ok and i.aegis and state.roshanFirstAt ~= nil
 	state.roshanFirstOn = false
@@ -495,6 +513,26 @@ local function TickTeam(bot)
 	end
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
+	end
+	-- The walk home after an advantage window (StrengthRules.WindowEndHold, game 213 fix): strength-skip why=window-end.
+	-- Not in a won game (the close-out above, #405 / #87). Line (once per window end): strength-hold-skip why=close-out.
+	if ok and Rules.WindowEndHold(now, state.advEndAt, PushRules.WINDOW_END_WITHDRAW_SECONDS, afterAegis) then
+		if not closeGo then
+			ok, why = false, "window-end"
+		elseif state.closeOutLoggedEnd ~= state.advEndAt then
+			state.closeOutLoggedEnd = state.advEndAt
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-hold-skip why=close-out close=%s since=%.0f alive=%d/%d",
+					now,
+					TeamName(team),
+					tostring(closeWhy),
+					now - state.advEndAt,
+					i.aliveUs or 0,
+					i.aliveThem or 0
+				)
+			)
+		end
 	end
 	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
 	if ok and pick == nil then
@@ -593,6 +631,13 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		end
 		return yield
 	end
+	-- #294 split defence: a bot the base assignment gave a creep-only rim leaves the push for it (its push desire stays
+	-- under its rim's defend desire, no strength floor); the rest of the window goes on. [SHy-PUSH] push-yield
+	-- why=split-defend.
+	local okSplit, splitDesire, _, splitDefender = pcall(DefendSplit.PushDesire, bot, base, lane)
+	if okSplit and splitDefender then
+		return splitDesire
+	end
 	local okTick, state = pcall(TickTeam, bot)
 	if not okTick then
 		if not StrengthPush._errorLogged then
@@ -605,12 +650,61 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		return baseDesire
 	end
 	local now = DotaTime()
+	-- Read by the high-ground gate (push.lua Push.InStrengthPush): this bot gathers below it with the others.
+	local strengthJoin = bot._strengthJoin or {}
+	strengthJoin.lane, strengthJoin.at = lane, now
+	bot._strengthJoin = strengthJoin
 	local floor = StrengthPush.FLOOR
 	local retreat = bot._retreatFinalDesire
 	if retreat ~= nil and now - (retreat.t or -999) <= 1 and (retreat.d or 0) >= 0.2 then
 		floor = math.min(floor, retreat.d - 0.02)
 	end
 	if floor <= base then
+		return baseDesire
+	end
+	-- No floor on the window-end walk home (push.lua Push.WindowEndWithdrawTick stamps bot._windowEndWithdraw; game 213
+	-- t=1713-1730: Huskar and Pudge got `window-end-withdraw` and `yield-group-push farm=0.70 push=0.78 why=strength` in
+	-- the same second, the floor lifting push's 0.25 cap). No group-join mark either, so farm's walk is not yielded.
+	-- Line (once per window end per bot): [SHy-PUSH] strength-floor-skip why=window-end.
+	local walk = bot._windowEndWithdraw
+	if Rules.FloorSkip(walk ~= nil and walk.active == true, walk ~= nil and now - (walk.at or -999) or nil) then
+		if bot._strengthFloorSkipEnd ~= walk.endAt and not Fu.IsMeepoClone(bot) then
+			bot._strengthFloorSkipEnd = walk.endAt
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-floor-skip why=window-end lane=%d floor=%.2f was=%.2f walk=%s hp=%.2f target=%s",
+					now,
+					ShortName(bot),
+					lane,
+					floor,
+					base,
+					tostring(walk.why),
+					Fu.GetHP(bot),
+					state.targetName or "-"
+				)
+			)
+		end
+		return baseDesire
+	end
+	-- No floor on a lane the high-ground gate refuses this bot (push.lua stamps bot._hgCap; PushRules.HgGather "cap":
+	-- fewer of ours alive, the team gathers on another lane, or the gather gave up). Line (every 10 s per bot):
+	-- [SHy-PUSH] strength-floor-skip why=hg-cap.
+	if Rules.HgCapSkip(bot._hgCap, lane, now) then
+		if now >= (bot._strengthHgCapLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._strengthHgCapLogAt = now + 10
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-floor-skip why=hg-cap lane=%d floor=%.2f was=%.2f hp=%.2f target=%s",
+					now,
+					ShortName(bot),
+					lane,
+					floor,
+					base,
+					Fu.GetHP(bot),
+					state.targetName or "-"
+				)
+			)
+		end
 		return baseDesire
 	end
 	-- #87's group-push mark (farm stays under it there) and our own one for StrengthPush.FarmCap.
@@ -728,11 +822,29 @@ function StrengthPush.NoteHgGo(team, lane, now)
 	)
 end
 
+-- An advantage window of this team ended (called by bots/lib/systems/push.lua, Push.NoteStrengthWindowEnd): no new
+-- window starts while the walk home after it runs (StrengthRules.WindowEndHold, game 213 fix). A running window goes on.
+-- now nil: a new advantage window started (the walk home is off, so is the hold).
+function StrengthPush.NoteWindowEnd(team, now, why)
+	local state = TeamState(team)
+	state.advEndAt, state.advEndWhy = now, why
+end
+
 -- For tests: the team tick.
 StrengthPush._Tick = TickTeam
 -- For tests and other systems: the team's window (active, lane, targetName, startedAt).
 function StrengthPush.State(team)
 	return TeamState(team or GetTeam())
+end
+-- The close-out for push.lua's walk home after a push window (PushRules.WindowEndWithdraw closeOut, #405 / #87): go and
+-- why ("lead" or "dead") while a strength window runs and the team's last read said go within
+-- StrengthRules.CLOSE_OUT_FRESH seconds; else false. Without PR #558's StrengthRules.CloseOut it is always false.
+function StrengthPush.CloseOutGo(team)
+	local state = states[team or GetTeam()]
+	if state == nil or not state.active or not Rules.CloseOutFresh(state.closeOut, DotaTime()) then
+		return false, nil
+	end
+	return true, state.closeOut.why
 end
 
 -- The lane and target an advantage window should take from the strength push (#12, game 101 t=1633-1680: the strength
@@ -759,6 +871,57 @@ function StrengthPush.LaneHint(team, aegisWindow)
 		return state.roshanLane, state.roshanTarget, "aegis-strength"
 	end
 	return nil
+end
+
+-- The team's push lane switch (PR #327 item 23, maintainer 2026-12-24; bots/lib/systems/lane_switch_rules.lua): a
+-- running window moves to the lane and T3 of the team's fresh switch record (push.lua Push.NoteLaneSwitch,
+-- Utils.GameStates.pushLaneSwitch[team]), once per record and window, so it agrees with the advantage window. Game 216
+-- t=2220-2221: the hold's `switch-lane lane=1` inside this window on lane 2 changed nothing here. The move starts the
+-- window's clocks again (StrengthRules.EndWhy): the gather from now (startedAt, so strength-join prints again for the
+-- new lane), the arrival, and the high-ground go (a T3 is a high-ground target). Line (per move):
+-- [SHy-PUSH] strength-lane why=switch lane= was= target= wasTarget= from= (the bot that picked it) age= (the record's).
+local LaneSwitchRules = require(GetScriptDirectory() .. "/lib/systems/lane_switch_rules")
+function StrengthPush.FollowLaneSwitch(state, team, now)
+	if state == nil or not state.active then
+		return
+	end
+	local records = type(Utils.GameStates) == "table" and Utils.GameStates.pushLaneSwitch or nil
+	local record = records ~= nil and records[team] or nil
+	-- Most calls: no fresh switch (no table built for the rule then).
+	if not LaneSwitchRules.Fresh(record, now) then
+		return
+	end
+	local taken = state.laneSwitchTaken
+	local lane = LaneSwitchRules.Follow({
+		record = record,
+		now = now,
+		lane = state.lane,
+		seen = taken ~= nil and taken.startedAt == state.startedAt and taken.at or nil,
+		standing = Alive(record.target),
+	})
+	if lane == nil then
+		return
+	end
+	local was, wasTarget = state.lane, state.targetName
+	state.lane, state.target, state.targetName = lane, record.target, TargetName(record.target)
+	state.startedAt, state.arrivedAt, state.hgGoAt = now, nil, nil
+	state.highGround = Rules.HighGroundTier(3)
+	-- Unseen (a T3 in fog): counted as full, as the window's own pick does (LaneEntries).
+	state.lastTargetHp = SeenHpRatio(record.target) or 1
+	state.laneSwitchTaken = { at = record.at, startedAt = now }
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-lane why=switch lane=%d was=%s target=%s wasTarget=%s from=%s age=%.0f",
+			now,
+			TeamName(team),
+			lane,
+			tostring(was),
+			state.targetName or "-",
+			tostring(wasTarget or "-"),
+			tostring(record.by or "-"),
+			now - record.at
+		)
+	)
 end
 
 return StrengthPush

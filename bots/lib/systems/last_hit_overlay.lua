@@ -208,8 +208,29 @@ function X.LogAggroSkip(bot, at, rule, aggro)
 	)
 end
 
--- The state OverlaySkipWhy reads.
-function X.State(bot, desire)
+-- Farm's withdraw walks the bot home (bot._farmWithdrawUntil: the enemy-half / window-end walk) and the unit stands
+-- inside an enemy tower's attack range + WITHDRAW_TOWER_SLACK (#12, game 132 t=1762: Visage's overlay hit a
+-- flagbearer by Dire's mid T2 during the walk, `overlay-hit rule=hunt-carry/lane mode=farm`; he died there at t=1769).
+-- Team roam's snipe already skips a creep in their half during the walk (TeamRoam.LastHitWithdrawWhy); its hunt on a
+-- creep did not.
+local WITHDRAW_TOWER_SLACK = 100
+function X.WithdrawTowerHit(bot, unit)
+	if unit == nil or (bot._farmWithdrawUntil or -1) <= DotaTime() then
+		return false
+	end
+	for _, tower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if
+			Fu.IsValidBuilding(tower)
+			and GetUnitToUnitDistance(tower, unit) <= tower:GetAttackRange() + WITHDRAW_TOWER_SLACK
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- The state OverlaySkipWhy reads (unit: the unit the hit would go to).
+function X.State(bot, desire, unit)
 	local mode = bot:GetActiveMode()
 	local busy = busyWhy(bot)
 	return {
@@ -228,6 +249,7 @@ function X.State(bot, desire)
 		busy = busy ~= nil,
 		busyWhy = busy,
 		valveMode = not X.ModeHoldable(bot),
+		withdrawTower = X.WithdrawTowerHit(bot, unit),
 	}
 end
 
@@ -424,12 +446,22 @@ local function noteReplaced(bot)
 	end
 end
 
+-- Our next hit on the unit kills it when it lands (the snipe's own test, TeamRoam.GetLastHitCreep: the hero's attack
+-- damage less 1, no Quelling Blade bonus), for RoamRules.PushHitSkipWhy (#400).
+local function killsNow(bot, unit)
+	return Fu.WillKillTarget(unit, bot:GetAttackDamage() - 1, DAMAGE_TYPE_PHYSICAL, Fu.GetAttackProDelayTime(bot, unit))
+end
+
 function X.Think(bot)
 	local now = DotaTime()
 	-- Every frame, so the HP samples behind the creep-damage rule have no gaps.
 	X.CreepAggro(bot)
 	resolveTries(bot, now)
 	noteReplaced(bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return
+	end
 	local own = bot._lhOwn
 	if own ~= nil and not X.Owns(bot) then
 		own = nil
@@ -458,8 +490,12 @@ function X.Think(bot)
 		end
 		return false
 	end
-	local state = X.State(bot, desire)
+	local state = X.State(bot, desire, unit)
 	local skip = Rules.OverlaySkipWhy(state)
+	-- A snipe already held ends when the no-wave back-off starts (#71, game 186 8:19; lane_no_wave.lua, #387).
+	if skip == nil and why == "snipe" and bot._noWave ~= nil then
+		skip = "no-wave-back"
+	end
 	local s = stats(bot)
 	if skip == nil and (own == nil or own.unit ~= unit) then
 		-- A unit whose hold ran out (cap) gets no second one: the mode keeps the bot.
@@ -471,9 +507,46 @@ function X.Think(bot)
 		-- A long walk for a hunt-* hit, or a snipe an allied core reaches first (RoamRules.NewHitSkipWhy).
 		if skip == nil then
 			local gap = GetUnitToUnitDistance(bot, unit) - bot:GetAttackRange()
-			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit))
+			-- The laning mode runs its own last-hit order (last_hit_timing.lua bot._lhTiming on a live creep).
+			local lhState = bot._lhTiming
+			local laning = bot:GetActiveMode() == BOT_MODE_LANING
+			local laningOwns = laning
+				and lhState ~= nil
+				and lhState.creep ~= nil
+				and not lhState.creep:IsNull()
+				and lhState.creep:IsAlive()
+			-- A ranged laner, and the no-wave back-off (bot._noWave, lane_no_wave.lua #387; nil without it): #71 game 186.
+			-- In the laning phase other modes near the lane front count too (rune, team roam; live game 187).
+			local frontDist = nil
+			if not laning and bot.isInLanePhase == true and type(GetLaneFrontLocation) == "function" then
+				local front = GetLaneFrontLocation(GetTeam(), bot:GetAssignedLane(), 0)
+				if front ~= nil then
+					frontDist = GetUnitToLocationDistance(bot, front)
+				end
+			end
+			local laner = {
+				laning = Rules.LanerActive(laning, bot.isInLanePhase == true, frontDist),
+				ranged = bot:GetAttackRange() > Rules.RANGED_LANER,
+				backingOff = bot._noWave ~= nil,
+			}
+			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit), laningOwns, laner)
 			if skip ~= nil then
 				logSkip(bot, skip, why, unit, string.format("gap=%d", math.floor(gap)))
+				return false
+			end
+			-- In a push mode only a hit that lands now: no deny, no walk, no wait for the creep's HP (#400,
+			-- RoamRules.PushHitSkipWhy). [SHy-ROAM] overlay-skip why=push detail=deny|walk|wait gap=.
+			local detail
+			skip, detail = Rules.PushHitSkipWhy(
+				holdModeName(bot:GetActiveMode()) or "?",
+				unit:GetTeam() == bot:GetTeam(),
+				gap,
+				function()
+					return killsNow(bot, unit)
+				end
+			)
+			if skip ~= nil then
+				logSkip(bot, skip, why, unit, string.format("%s gap=%d", detail, math.floor(gap)))
 				return false
 			end
 		end
@@ -515,7 +588,7 @@ function X.Think(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROAM] t=%.0f %s overlay-hit rule=%s unit=%s mode=%s des=%.2f modeDes=%.2f dist=%.0f",
+					"[SHy-ROAM] t=%.0f %s overlay-hit rule=%s unit=%s mode=%s des=%.2f modeDes=%.2f dist=%.0f push=%s deny=%s gap=%d",
 					now,
 					shortName(bot),
 					why,
@@ -523,7 +596,10 @@ function X.Think(bot)
 					modeName,
 					desire,
 					bot:GetActiveModeDesire(),
-					GetUnitToUnitDistance(bot, unit)
+					GetUnitToUnitDistance(bot, unit),
+					Rules.PUSH_MODES[modeName] and "yes" or "no",
+					unit:GetTeam() == bot:GetTeam() and "yes" or "no",
+					try.gap
 				)
 			)
 		end

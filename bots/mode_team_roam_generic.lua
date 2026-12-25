@@ -378,6 +378,12 @@ function GetDesireHelper()
 	local helpTarget
 	if not Fu.IsInLaningPhase() then
 		helpTarget, isHelpingCore = TeamRoam.ConsiderHelpWhenCoreIsTargeted()
+		-- Not deeper into their half while the window-end withdraw walks this bot home (game 131 fix).
+		if isHelpingCore and Fu.IsValidHero(helpTarget) and TeamRoam.HelpCoreBlockedAfterWindow(helpTarget) then
+			isHelpingCore = false
+			-- No mode_hold bridge of a running help-core over the walk home.
+			roamNoHold = true
+		end
 		if isHelpingCore and Fu.IsValidHero(helpTarget) then
 			local distance = GetUnitToUnitDistance(bot, helpTarget)
 			if distance < 3000 or Fu.GetHP(helpTarget) < 0.3 then
@@ -2100,6 +2106,53 @@ function TeamRoam.UpdateCommonCamp(creep, camps)
 	end
 	return camps
 end
+-- Help-core after a push window (RoamRules.HelpCoreAfterWindow, #12 game 131 fix): true while push.lua's window-end
+-- withdraw (bot._windowEndWithdraw) runs and helping would take this bot deeper into their half, unless the core
+-- fights within RoamRules.HELP_CORE_FIGHT_RADIUS of it and the fight read (Fu.WeAreStronger at the core) wins. Line
+-- (at most every 3s per bot): [SHy-ROAM] help-core-skip why=enemy-half-after-window target= core= coreDist= fights=
+-- stronger=.
+function TeamRoam.HelpCoreBlockedAfterWindow(target)
+	local windowEnd = bot._windowEndWithdraw
+	if windowEnd == nil or not windowEnd.active or DotaTime() - windowEnd.at > 1 then
+		return false
+	end
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local deeper = enemyAncient ~= nil
+		and GetUnitToUnitDistance(target, enemyAncient) < GetUnitToUnitDistance(bot, enemyAncient)
+	local radius = RoamRules.HELP_CORE_FIGHT_RADIUS
+	local core = Fu.GetClosestCore(bot, 3500)
+	local coreDist = core ~= nil and GetUnitToUnitDistance(bot, core) or nil
+	local coreFights = core ~= nil and (core:WasRecentlyDamagedByAnyHero(2) or Fu.IsValidHero(core:GetAttackTarget()))
+	local stronger = coreFights and coreDist ~= nil and coreDist <= radius and Fu.WeAreStronger(core, radius) or false
+	local help, why = RoamRules.HelpCoreAfterWindow({
+		withdraw = true,
+		deeper = deeper,
+		coreDist = coreDist,
+		coreFights = coreFights,
+		stronger = stronger,
+	})
+	if help then
+		return false
+	end
+	if DotaTime() >= (bot._helpCoreSkipLogAt or -999) then
+		bot._helpCoreSkipLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROAM] t=%.0f %s help-core-skip why=%s target=%s core=%s coreDist=%d fights=%s stronger=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				core ~= nil and (string.gsub(core:GetUnitName(), "npc_dota_hero_", "")) or "-",
+				math.floor(coreDist or -1),
+				tostring(coreFights),
+				tostring(stronger)
+			)
+		)
+	end
+	return true
+end
 function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 	if Fu.GetHP(bot) < 0.4 then
 		return nil, false
@@ -2138,12 +2191,89 @@ function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 					or Fu.IsChasingTarget(enemyHero, core)
 					or core:WasRecentlyDamagedByHero(enemyHero, 2.5)
 				then
+					-- #228: not into a fight the whole enemy group wins (RoamRules.HelpCoreFogSkipWhy).
+					if TeamRoam.HelpCoreFogSkip(core, enemyHero) then
+						return nil, false
+					end
 					return enemyHero, true
 				end
 			end
 		end
 	end
 	return nil, false
+end
+-- #228 (game 237 t=2742-2748): the enemy heroes known near the help's target (in sight, or last seen in the last
+-- RoamRules.HELP_CORE_FOG_SECONDS) against our heroes there. Returns the skip's why, or nil to help. Logs
+-- [SHy-ROAM] help-core-skip why=fog-outnumbered|fog-loses (at most every 3 s per bot).
+function TeamRoam.HelpCoreFogSkip(core, target)
+	local targetLoc = target:GetLocation()
+	local radius = RoamRules.HELP_CORE_FOG_RADIUS
+	local near = #Fu.GetEnemiesNearLoc(targetLoc, radius)
+	local missing = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			local since = seen ~= nil and seen.time_since_seen or nil
+			if
+				since ~= nil
+				and seen.location ~= nil
+				and since > RoamRules.HELP_CORE_VISIBLE_SECONDS
+				and since <= RoamRules.HELP_CORE_FOG_SECONDS
+				and Fu.GetLocationToLocationDistance(seen.location, targetLoc) <= radius
+			then
+				missing = missing + 1
+			end
+		end
+	end
+	if near + missing <= 1 then
+		return nil
+	end
+	local ours, botCounted = 0, false
+	for _, ally in pairs(Fu.GetAlliesNearLoc(targetLoc, RoamRules.HELP_CORE_ALLY_RADIUS)) do
+		if ally == bot then
+			botCounted = true
+			ours = ours + 1
+		elseif ally:GetActiveMode() ~= BOT_MODE_RETREAT then
+			ours = ours + 1
+		end
+	end
+	if not botCounted then
+		ours = ours + 1
+	end
+	-- The fight read (it scans every unit) only where the verdict needs it: one fewer or as many.
+	local foes = near + missing
+	local stronger = nil
+	if ours == foes or ours == foes - 1 then
+		stronger = Fu.WeAreStronger(core, 1600)
+	end
+	local why = RoamRules.HelpCoreFogSkipWhy({ ours = ours, near = near, missing = missing, stronger = stronger })
+	if why ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
+		-- A running help that stops here is not bridged by mode_hold: the bot leaves the fight on this think.
+		roamNoHold = true
+	end
+	if why ~= nil and DotaTime() >= (bot._helpCoreFogLogAt or -99) then
+		bot._helpCoreFogLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROAM] t=%.0f %s help-core-skip why=%s target=%s core=%s ours=%d near=%d missing=%d stronger=%s dist=%.0f inRoam=%s hp=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				(string.gsub(core:GetUnitName(), "npc_dota_hero_", "")),
+				ours,
+				near,
+				missing,
+				tostring(stronger),
+				GetUnitToUnitDistance(bot, target),
+				tostring(bot:GetActiveMode() == BOT_MODE_TEAM_ROAM),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return why
 end
 function TeamRoam.IsModeSuitToHitCreep(unit)
 	local botMode = unit:GetActiveMode()
