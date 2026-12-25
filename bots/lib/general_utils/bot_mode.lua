@@ -32,10 +32,13 @@ local function installBotMode(Fu)
 			return false
 		end
 		local mode = unit:GetActiveMode()
+		-- A defender that covers an ally from its waiting spot (hold_cover.lua, #294) goes on that enemy hero too.
+		local cover = unit._holdCover
 		return mode == BOT_MODE_ROAM
 			or mode == BOT_MODE_TEAM_ROAM
 			or mode == BOT_MODE_ATTACK
 			or mode == BOT_MODE_DEFEND_ALLY
+			or cover ~= nil and DotaTime() < cover.untilAt and Fu.IsDefending(unit)
 	end
 	function Fu.IsDefending(unit)
 		if not Fu.IsUnitValid(unit) then
