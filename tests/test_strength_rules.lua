@@ -240,11 +240,18 @@ T.test("strength: a window ends on the building, the timeout, deaths, outnumbere
 		"game 098 t=3179: 5 alive against 3 at the fort, nobody at the front yet: keeps going"
 	)
 	T.eq(endWhy(120, { defendDesire = 0.5 }), "defend", "a lane needs defending")
-	T.eq(endWhy(120, { preDefend = true }), "pre-defend", "the team pre-defends a tower (#388, game 131)")
+	-- #405 (decision of 2026-12-25): a team pre-defend alone no longer ends a running window; the bots the forecast
+	-- sent home are left out of the pushers (tests/test_strength_sent_off.lua has the cases).
+	T.eq(endWhy(120, { preDefend = true }), nil, "the team pre-defends a tower: the window goes on")
+	T.eq(endWhy(120, { preDefend = true, sentOff = 1 }), nil, "one bot sent home: four go on pushing")
 	T.eq(
-		endWhy(120, { preDefend = true }, { startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }),
-		"pre-defend",
-		"a late-even window ends too"
+		endWhy(
+			120,
+			{ preDefend = true, sentOff = 3 },
+			{ startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }
+		),
+		"few-pushers",
+		"a late-even window too: three sent home, two left to push"
 	)
 	T.eq(endWhy(120, { ourLvl = 19, theirNw = 75000 }), "no-lead", "+0.2 levels and 7%: lead lost")
 	T.eq(R.Cooldown("building-down"), 5, "chain to the next building")

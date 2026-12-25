@@ -21,6 +21,9 @@ StrengthRules.DEFAULTS = {
 	aegisFactor = 0.6, -- with the Aegis the lead thresholds are this much of normal
 	endFactor = 0.5, -- during a window the lead may drop to this much of the start threshold
 	minAlive = 4, -- our alive heroes at least
+	-- #405 (maintainer, 2026-12-25): the pushers a running window needs, with the bots the defend forecast sent home
+	-- left out (StrengthRules.EndWhy "few-pushers"). Three is a choice: a keep-push trade sends up to two of five.
+	minPushers = 3,
 	defendDesire = 0.4, -- any GetDefendLaneDesire at or above this: defend first
 	holdSeconds = 40, -- window length from the arrival at the lane front (the card asks ~30-45s)
 	gatherSeconds = 45, -- no 2+ allies at the lane front this long after the start: end
@@ -204,6 +207,8 @@ end
 -- Whether a running window ends. state = { startedAt, aliveAtStart, arrivedAt (nil until 2+ allies reached the lane
 -- front), kind ("late-even" or nil) }, i = the Decide inputs at the end threshold (factor = endFactor) plus targetAlive (bool), targetDropping
 -- (the target lost HP since the last tick), enemiesAtFront, alliesAtFront (visible heroes near the lane front).
+-- sentOff (#405): our alive bots the defend forecast sent home (DefendForecast.SentOff). They are alive but not
+-- pushers: alliesAtFront comes without them, and fewer than minPushers left to push ends the window ("few-pushers").
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
@@ -225,12 +230,15 @@ function StrengthRules.EndWhy(state, now, i)
 	if aliveUs < (state.aliveAtStart or 0) - 1 or aliveUs < aliveThem or aliveUs < D.minAlive then
 		return "deaths"
 	end
+	-- #405: the bots the defend forecast sent home are alive (the deaths rule above counts them: 5 against 5 with one
+	-- sent is no lost fight) but they do not push.
+	local pushers = aliveUs - (i.sentOff or 0)
 	-- 2+ more of us alive keeps the window (game 098 t=3179: `strength-end why=outnumbered ... target=badguys_fort
 	-- front=0/3 alive=5/3`, both T4s down; TempoRules.LaneFrontBlocks "alive-lead").
 	if
 		(i.enemiesAtFront or 0) >= 2
 		and (i.enemiesAtFront or 0) > (i.alliesAtFront or 0)
-		and aliveUs < aliveThem + 2
+		and pushers < aliveThem + 2
 	then
 		return "outnumbered"
 	end
@@ -243,8 +251,13 @@ function StrengthRules.EndWhy(state, now, i)
 	if (i.defendDesire or 0) >= D.defendDesire then
 		return "defend"
 	end
-	if i.preDefend then
-		return "pre-defend"
+	-- #405 (the decision the maintainer applied on 2026-12-25: "when the defend forecast sends one bot home, the strength
+	-- push goes on for the bots it keeps ... Only the sent bot leaves, and the push ends by its own rules when too few
+	-- are left"): a team pre-defend (i.preDefend) alone no longer ends the window. Games 245 and 246: `strength-end
+	-- why=pre-defend ... held=3 ... alive=5/5` at t=1922 and t=1518, one bot sent (`forecast-lane ... sent=earthshaker`,
+	-- `sent=puck`) and the others on act=keep-push. Too few: fewer than minPushers left to push.
+	if pushers < D.minPushers then
+		return "few-pushers"
 	end
 	-- A late-even window (StrengthRules.LateEven) started without a lead: no lead check.
 	if state.kind == "late-even" then
