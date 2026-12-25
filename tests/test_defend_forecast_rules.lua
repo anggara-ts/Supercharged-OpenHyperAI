@@ -36,6 +36,21 @@ T.test("forecast: the lane with the most heroes, kept a few seconds when they dr
 	T.eq(held.lane, 3)
 	T.eq(held.held, true)
 	T.eq(R.PickLane({}, forecast, 860 + R.HOLD + 1), nil)
+	-- Game 251 t=3382-3388: a wave with Bloodseeker and Phantom Lancer, both dead while the forecast was held.
+	local dead = {}
+	local function isAlive(id)
+		return not dead[id]
+	end
+	forecast =
+		R.PickLane({ { lane = 3, why = "wave", enemies = 3, tier = 2, ids = { 11, 12, 13 } } }, nil, 3382, isAlive)
+	T.eq(R.PickLane({}, forecast, 3384, isAlive).enemies, 3, "all three live")
+	dead[11] = true
+	held = R.PickLane({}, forecast, 3386, isAlive)
+	T.eq(held.enemies, 2, "one died: the other two still count")
+	dead[12] = true
+	local none, why = R.PickLane({}, held, 3388, isAlive)
+	T.eq(none, nil, "one left is no forecast")
+	T.eq(why, "dead")
 	-- Equal heroes: the fallen tower's lane wins.
 	local tie = R.PickLane({
 		{ lane = 1, why = "group-near", enemies = 3, tier = 2 },

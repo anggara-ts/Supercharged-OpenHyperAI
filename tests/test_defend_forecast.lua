@@ -439,6 +439,23 @@ T.test("defend forecast (game 132 fix): a sent bot still far after 10s prints fo
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
 
+T.test("defend forecast (game 251): it ends when its heroes die, not when the 8 s hold runs out", function()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	g.t1._alive, g.midT1._alive = false, false
+	Stub.time = 858
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "sent to the bottom T2")
+	-- Their five die there. The next read has nobody, inside the hold.
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._alive = false
+	end
+	Stub.time = 860
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.1, "nobody to defend against")
+	T.eq(#lines("forecast-end lane=bot tier=2 why=dead"), 1, "the end line names it")
+	T.eq(F.PushDesire(bot, 0.65), 0.65, "its push is free again")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
 T.test("defend forecast: no forecast while enemies are at our base, nor for two heroes", function()
 	local g = setup()
 	local F, bot = g.Forecast, g.bot

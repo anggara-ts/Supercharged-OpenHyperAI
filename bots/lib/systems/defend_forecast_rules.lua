@@ -42,9 +42,12 @@ function DefendForecastRules.LaneWhy(s)
 end
 
 -- The lane to forecast: the one with the most heroes (a fallen tower and a deeper tier break ties). lanes: list of
--- { lane, why, enemies, tier }. previous: the last forecast { lane, why, enemies, tier, lastAt } (nil: none), kept for
--- HOLD seconds when no lane holds now. Returns the forecast (a copy with lastAt / held set) or nil.
-function DefendForecastRules.PickLane(lanes, previous, now)
+-- { lane, why, enemies, tier, ids }. previous: the last forecast { lane, why, enemies, tier, lastAt, ids } (nil: none),
+-- kept for HOLD seconds when no lane holds now, with only those of its heroes that still live (ids: the player IDs it
+-- counted, isAlive: a function of a player ID). Under FRONT_HEROES of them it ends: nil, "dead" (game 251 t=3388: the
+-- two heroes of a held forecast were dead, and it still called the Aegis holder home from a winning T4 push).
+-- Returns the forecast (a copy with lastAt / held set) or nil.
+function DefendForecastRules.PickLane(lanes, previous, now, isAlive)
 	local best, bestScore = nil, 0
 	for _, entry in ipairs(lanes or {}) do
 		if entry.why ~= nil then
@@ -60,20 +63,39 @@ function DefendForecastRules.PickLane(lanes, previous, now)
 			why = best.why,
 			enemies = best.enemies or 0,
 			tier = best.tier,
+			ids = best.ids,
 			seenAge = best.seenAge,
 			lastAt = now,
 			since = (previous ~= nil and previous.lane == best.lane) and previous.since or now,
 		}
 	end
 	if previous ~= nil and now - (previous.lastAt or -math.huge) <= DefendForecastRules.HOLD then
+		local living = DefendForecastRules.Living(previous, isAlive)
+		if living < DefendForecastRules.FRONT_HEROES then
+			return nil, "dead"
+		end
 		local kept = {}
 		for k, v in pairs(previous) do
 			kept[k] = v
 		end
 		kept.held = true
+		kept.enemies = living
 		return kept
 	end
 	return nil
+end
+-- How many heroes of a forecast still live; its own count when it has no player IDs.
+function DefendForecastRules.Living(forecast, isAlive)
+	if forecast.ids == nil or isAlive == nil then
+		return forecast.enemies or 0
+	end
+	local count = 0
+	for _, id in ipairs(forecast.ids) do
+		if isAlive(id) then
+			count = count + 1
+		end
+	end
+	return count
 end
 
 -- Time for a group to take a building: walk there, then its HP at HERO_TOWER_DPS per hero (creeps and armour left out;
@@ -865,10 +887,10 @@ function DefendForecastRules.ResendLeft(block, lane, tier, enemies, hp, hit, now
 	end
 	return left
 end
--- Which ended forecast blocks a re-send: it ended because the enemies left (gone), its tower was not hit, and the bot
--- was sent from another lane (its assigned lane is not the forecast lane).
+-- Which ended forecast blocks a re-send: it ended because the enemies left or died (gone, dead), its tower was not hit,
+-- and the bot was sent from another lane (its assigned lane is not the forecast lane).
 function DefendForecastRules.BlocksResend(why, hit, offLane)
-	return why == "gone" and not hit and offLane == true
+	return (why == "gone" or why == "dead") and not hit and offLane == true
 end
 
 -- LaneOwnFirst: until LANE_OWN_END, a T1 forecast against LANE_OWN_ENEMIES or fewer heroes (a wave with a lane's

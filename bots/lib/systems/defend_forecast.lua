@@ -34,6 +34,7 @@
 --                  first loses HP: ours = our heroes there; the forecast worked when ours>=1; sent=0 when nobody could
 --                  arrive in time; sentNear = sent bots within Rules.ABSENT_DIST, nearestSent = the nearest one's distance)
 --   forecast-end tradeFlips= churn=, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
+--   forecast-end why=dead (game 251: a held forecast whose heroes died, Rules.PickLane; why=gone: they left)
 --   lone-pick ... via=tp|walk, lone-tp-unused dist= walkEta= (game 212: a counted TP not cast, the walk counts then)
 --   lone-pick ... pick=rim|none pool=rim|free|all assigned= sent= hurt= there= (game 242: the base assignment's rim
 --                  bots answer, else only free bots), lone-keep lane= desire= mode= dist= (a free pick kept through the
@@ -174,21 +175,22 @@ local function EnemySightings(enemyTeam)
 			local info = GetHeroLastSeenInfo(playerId)
 			local seen = info ~= nil and info[1] or nil
 			if seen ~= nil and seen.location ~= nil and seen.time_since_seen <= Rules.SEEN_AGE then
-				list[#list + 1] = { loc = seen.location, age = seen.time_since_seen }
+				list[#list + 1] = { id = playerId, loc = seen.location, age = seen.time_since_seen }
 			end
 		end
 	end
 	return list
 end
 -- Sightings within radius of loc (and of loc2 when given), seen within maxAge: count, youngest age, nearest distance
--- to loc, and that nearest one's spot.
+-- to loc, that nearest one's spot, and the player IDs counted.
 local function CountNear(sightings, loc, radius, maxAge, loc2)
-	local count, minAge, minDist, nearestLoc = 0, nil, math.huge, nil
+	local count, minAge, minDist, nearestLoc, ids = 0, nil, math.huge, nil, {}
 	for _, s in ipairs(sightings) do
 		if s.age <= (maxAge or Rules.SEEN_AGE) then
 			local d = Dist(s.loc, loc)
 			if d <= radius or (loc2 ~= nil and Dist(s.loc, loc2) <= radius) then
 				count = count + 1
+				ids[count] = s.id
 				minAge = minAge == nil and s.age or math.min(minAge, s.age)
 				if d < minDist then
 					minDist, nearestLoc = d, s.loc
@@ -196,7 +198,7 @@ local function CountNear(sightings, loc, radius, maxAge, loc2)
 			end
 		end
 	end
-	return count, minAge, minDist, nearestLoc
+	return count, minAge, minDist, nearestLoc, ids
 end
 
 local function IsUp(unit)
@@ -260,14 +262,16 @@ local function ReadLane(st, team, enemyTeam, lane, sightings, now)
 	end
 	local towerLoc = tower:GetLocation()
 	local previousSpot = tier == 2 and st.spots[lane * 10 + 1] or nil
-	local enemies, seenAge, enemyDist, enemyLoc = CountNear(sightings, towerLoc, Rules.NEAR_RADIUS, nil, previousSpot)
+	local enemies, seenAge, enemyDist, enemyLoc, ids =
+		CountNear(sightings, towerLoc, Rules.NEAR_RADIUS, nil, previousSpot)
 	local fellAt = tier == 2 and st.fell[lane * 10 + 1] or nil
 	local front = GetLaneFrontLocation(enemyTeam, lane, 0)
 	local theirs = EnemyLaneTarget(enemyTeam, lane)
 	local frontPast = front ~= nil and theirs ~= nil and Dist(front, towerLoc) < Dist(front, theirs:GetLocation())
-	local frontHeroes, frontAge = 0, nil
+	local frontHeroes, frontAge, frontIds = 0, nil, nil
 	if front ~= nil then
-		frontHeroes, frontAge = CountNear(sightings, front, Rules.FRONT_RADIUS)
+		local _
+		frontHeroes, frontAge, _, _, frontIds = CountNear(sightings, front, Rules.FRONT_RADIUS)
 	end
 	local why = Rules.LaneWhy({
 		enemies = enemies,
@@ -276,6 +280,9 @@ local function ReadLane(st, team, enemyTeam, lane, sightings, now)
 		frontHeroes = frontHeroes,
 	})
 	if why == "wave" then
+		if frontHeroes >= enemies then
+			ids = frontIds
+		end
 		enemies, seenAge = math.max(enemies, frontHeroes), frontAge
 		enemyDist = front ~= nil and Dist(front, towerLoc) or enemyDist
 		enemyLoc = front or enemyLoc
@@ -285,6 +292,7 @@ local function ReadLane(st, team, enemyTeam, lane, sightings, now)
 		tier = tier,
 		why = why,
 		enemies = enemies,
+		ids = ids,
 		seenAge = seenAge,
 		enemyDist = enemyDist,
 		enemyLoc = enemyLoc,
@@ -795,7 +803,10 @@ local function Tick()
 		st.forecast, st.acts, st.decision, st.theirTake, st.stayer = nil, {}, nil, nil, nil
 		previous = nil
 	end
-	local forecast = not baseThreat and Rules.PickLane(lanes, previous, now) or nil
+	local forecast, endWhy = nil, nil
+	if not baseThreat then
+		forecast, endWhy = Rules.PickLane(lanes, previous, now, IsHeroAlive)
+	end
 	local tower = nil
 	if forecast ~= nil then
 		local entry = byLane[forecast.lane]
@@ -824,7 +835,7 @@ local function Tick()
 	end
 	if forecast == nil then
 		if previous ~= nil then
-			EndForecast(st, previous, now, baseThreat and "base-threat" or "gone")
+			EndForecast(st, previous, now, baseThreat and "base-threat" or endWhy or "gone")
 		end
 		st.forecast, st.acts, st.decision, st.theirTake, st.stayer = nil, {}, nil, nil, nil
 		return st
