@@ -1,7 +1,10 @@
--- Life Stealer's Infest (#14), bots/heroes/hero_life_stealer.lua: creeps only, and the log lines that show how a stay in
--- one ends.
+-- Life Stealer's Infest (#14), bots/heroes/hero_life_stealer.lua: creeps only, which creep he flees into, when he comes out
+-- of it, and the log lines that show how a stay in one ends.
 local T = ...
 local Stub = T.stub
+
+-- What X.ConsiderInfest gives with an escape.
+local ESCAPE = { besideEnemy = 0 }
 
 local function printedLine(pattern)
 	for _, line in ipairs(Stub.printed) do
@@ -11,8 +14,15 @@ local function printedLine(pattern)
 	end
 	return nil
 end
+local function yes()
+	return true
+end
+local function no()
+	return false
+end
 
--- Life Stealer in slot 1 with his hero file loaded. s.sent holds the casts he and the creep order.
+-- Life Stealer in slot 1 with his hero file loaded. s.sent holds the casts he and the creep order, s.walk the creep's last
+-- move order.
 local function scene()
 	local bot = Stub.reset({ hero = "npc_dota_hero_life_stealer", time = 900 })
 	local s = { bot = bot, cooldown = 0, sent = {} }
@@ -22,6 +32,8 @@ local function scene()
 	local ok, hero = Stub.load("bots/heroes/hero_life_stealer")
 	T.ok(ok, "hero_life_stealer loads: " .. tostring(hero))
 	s.hero = hero
+	s.Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	s.enemy = Stub.teams[GetOpposingTeam()][1]
 	bot.Action_UseAbilityOnEntity = function(_, ability, target)
 		s.sent[#s.sent + 1] = ability:GetName() .. " on " .. target:GetUnitName()
 	end
@@ -29,38 +41,55 @@ local function scene()
 	s.infest.GetCooldownTimeRemaining = function()
 		return s.cooldown
 	end
-	-- His own skill think; target: what he wants to infest, or nil.
-	function s.skills(target)
+	-- His own skill think; target: what he wants to infest, or nil. escape: ESCAPE or nil.
+	function s.skills(target, escape)
 		hero.ConsiderInfest = function()
-			return target ~= nil and BOT_ACTION_DESIRE_HIGH or BOT_ACTION_DESIRE_NONE, target
+			return target ~= nil and BOT_ACTION_DESIRE_HIGH or BOT_ACTION_DESIRE_NONE, target, escape
 		end
 		hero.SkillsComplement()
 	end
-	-- A lane creep next to him. It can use Consume, which is hidden as in the game file.
-	function s.creep(team)
-		local name = team == TEAM_RADIANT and "npc_dota_creep_goodguys_melee" or "npc_dota_creep_badguys_melee"
-		local creep = Stub.newUnit({ name = name, team = team, loc = bot._loc })
+	-- A lane creep or a neutral one, dx from him. It can use Consume, which is hidden as in the game file.
+	function s.creep(team, dx)
+		local name = "npc_dota_creep_badguys_melee"
+		if team == TEAM_RADIANT then
+			name = "npc_dota_creep_goodguys_melee"
+		elseif team == TEAM_NEUTRAL then
+			name = "npc_dota_neutral_kobold"
+		end
+		local creep = Stub.newUnit({ name = name, team = team, loc = bot._loc + Vector(dx or 0, 0, 0) })
 		local consume = creep:GetAbilityByName("life_stealer_consume")
 		consume._hidden = true
-		consume.IsFullyCastable = function()
-			return true
+		consume.IsFullyCastable = yes
+		creep.Action_MoveToLocation = function(_, location)
+			s.walk = location
 		end
 		return creep
+	end
+	-- One think of the creep a second later, with him at this share of HP and the enemy hero this far away.
+	function s.creepThinks(creep, hp, enemyDistance)
+		bot._hp = hp * bot._maxHp
+		s.enemy._loc = bot._loc + Vector(enemyDistance, 0, 0)
+		s.walk = nil
+		Stub.time = Stub.time + 1
+		hero.MinionThink(creep)
+		return s.walk
 	end
 	return s
 end
 
-T.test("infest: he escapes into a creep, never into an allied hero", function()
+-- He flees at 20% HP, a retreating ally next to him, from three enemy heroes 350, 400 and 450 away who would kill him.
+-- s.own, s.hostile and s.neutral: the creeps around him.
+local function fleeing()
 	local s = scene()
 	local ally = Stub.teams[GetTeam()][2]
-	local enemies = {}
+	s.enemies, s.own, s.hostile, s.neutral = {}, {}, {}, {}
 	for i = 1, 3 do
 		local enemy = Stub.teams[GetOpposingTeam()][i]
 		enemy._loc = s.bot._loc + Vector(300 + 50 * i, 0, 0)
 		enemy.GetEstimatedDamageToTarget = function()
 			return 1000
 		end
-		enemies[i] = enemy
+		s.enemies[i] = enemy
 	end
 	ally._loc = s.bot._loc + Vector(-100, 0, 0)
 	for _, hero in ipairs({ s.bot, ally }) do
@@ -76,34 +105,185 @@ T.test("infest: he escapes into a creep, never into an allied hero", function()
 		end
 	end
 	s.bot.GetNearbyHeroes = function(_, _, enemy)
-		return enemy and enemies or { s.bot, ally }
+		return enemy and s.enemies or { s.bot, ally }
 	end
-	local laneCreeps = {}
 	s.bot.GetNearbyLaneCreeps = function(_, _, enemy)
-		return enemy and {} or laneCreeps
+		return enemy and {} or s.own
 	end
-	s.infest.IsTrained = function()
-		return true
+	s.bot.GetNearbyCreeps = function(_, _, enemy)
+		return enemy and s.hostile or {}
 	end
-	s.infest.IsFullyCastable = s.infest.IsTrained
-	s.hero.SkillsComplement()
-	T.eq(#s.sent, 0, "a retreating ally next to him, no creep")
-	laneCreeps[1] = s.creep(GetTeam())
-	Stub.time = Stub.time + 1 / 30
-	s.hero.SkillsComplement()
-	T.eq(s.sent[1], "life_stealer_infest on " .. laneCreeps[1]:GetUnitName())
-	T.ok(printedLine("infest host=creep_goodguys_melee kind=own hp=0%.20"), "the order is logged")
+	s.bot.GetNearbyNeutralCreeps = function()
+		return s.neutral
+	end
+	s.infest.IsTrained = yes
+	s.infest.IsFullyCastable = yes
+	-- His next skill think: the cast he orders, or nil.
+	function s.flee()
+		s.sent = {}
+		Stub.time = Stub.time + 1 / 30
+		s.hero.SkillsComplement()
+		return s.sent[1]
+	end
+	return s
+end
+
+T.test("infest: he escapes into a creep, never into an allied hero", function()
+	local s = fleeing()
+	T.eq(s.flee(), nil, "a retreating ally next to him, no creep")
+	s.own[1] = s.creep(GetTeam())
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee")
+	T.ok(printedLine("infest host=creep_goodguys_melee kind=own hp=0%.20 escape=yes besideEnemy=0$"), "the log line")
+end)
+
+T.test("infest: an enemy's or a neutral creep comes before our own, the nearest first", function()
+	local s = fleeing()
+	s.own[1] = s.creep(GetTeam())
+	s.hostile[1] = s.creep(GetOpposingTeam(), -600)
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "600 away, ours next to him")
+	T.ok(printedLine("infest host=creep_badguys_melee kind=enemy hp=0%.20 escape=yes besideEnemy=0$"), "enemy")
+	s.neutral[1] = s.creep(TEAM_NEUTRAL, -300)
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_neutral_kobold", "a neutral one is nearer")
+	T.ok(printedLine("infest host=neutral_kobold kind=neutral hp=0%.20 escape=yes besideEnemy=0$"), "neutral")
+	s.neutral[1].IsAncientCreep = yes
+	s.hostile[1].IsDominated = yes
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "an ancient one and a dominated one")
+end)
+
+T.test("infest: not into a creep that stands nearer to an enemy hero than to him", function()
+	local s = fleeing()
+	s.hostile[1] = s.creep(GetOpposingTeam(), 300)
+	s.neutral[1] = s.hostile[1]
+	T.eq(s.flee(), nil, "300 from him, 50 from an enemy hero")
+	s.own[1] = s.creep(GetTeam(), 300)
+	T.eq(s.flee(), nil, "one of ours there is no better")
+	s.own[2] = s.creep(GetTeam(), -500)
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "one of ours on the safe side")
+	T.eq(s.bot._infestStay.host, s.own[2])
+	T.ok(printedLine("kind=own hp=0%.20 escape=yes besideEnemy=1$"), "the creep he left out is counted once")
+
+	s = fleeing()
+	s.hostile[1] = s.creep(GetOpposingTeam(), 300)
+	s.enemies[1].HasModifier = function(_, name)
+		return name == "modifier_illusion"
+	end
+	for i = 2, 3 do
+		s.enemies[i]._loc = s.bot._loc + Vector(-700, 0, 0)
+	end
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "only an image stands by it")
+end)
+
+T.test("infest: after an escape he comes out above 90% HP, and the creep walks home until then", function()
+	local s = scene()
+	local creep = s.creep(GetOpposingTeam())
+	local home = s.Fu.GetTeamFountain()
+	local fight = s.bot._loc + Vector(2000, 0, 0)
+	s.Fu.GetTeamFightLocation = function()
+		return fight
+	end
+	s.skills(creep, ESCAPE)
+	s.cooldown = 80
+	T.eq(s.creepThinks(creep, 0.6, 400), home, "60%, an enemy hero near")
+	T.eq(s.creepThinks(creep, 0.9, 400), home, "90%, an enemy hero near")
+	T.eq(s.creepThinks(creep, 0.6, 3000), home, "60%, nobody near: the way to the fight leads back to them")
+	T.eq(s.creepThinks(creep, 0.93, 3000), fight, "93%, nobody near")
+	T.eq(#s.sent, 1, "only the Infest so far")
+	T.eq(s.creepThinks(creep, 0.93, 400), nil, "93%, an enemy hero near")
+	T.eq(s.sent[2], "life_stealer_consume")
+	T.eq(s.bot._infestStay.why, "enemies")
+end)
+
+T.test("infest: a stay that is no escape ends as before, above 50% HP with an enemy hero near", function()
+	local s = scene()
+	local creep = s.creep(GetOpposingTeam())
+	s.skills(creep)
+	T.ok(printedLine("infest host=creep_badguys_melee kind=enemy hp=1%.00 escape=no besideEnemy=0$"), "the log line")
+	T.eq(s.creepThinks(creep, 0.5, 400), s.Fu.GetTeamFountain())
+	T.eq(#s.sent, 1)
+	s.creepThinks(creep, 0.6, 400)
+	T.eq(s.sent[2], "life_stealer_consume")
+end)
+
+-- No game has shown that his own think runs inside a creep. If it does, it keeps to the same rule for longer than the 5 s
+-- after which an order that never landed is dropped.
+T.test("infest: his own think does not bring him out of an escape below 90% HP either", function()
+	for _, escape in ipairs({ ESCAPE, false }) do
+		local s = scene()
+		local isInside = false
+		local function inside()
+			return isInside
+		end
+		local consume = s.bot:GetAbilityByName("life_stealer_consume")
+		consume.IsTrained, consume.IsFullyCastable = inside, inside
+		s.infest.GetSpecialValueInt = function(_, key)
+			return key == "radius" and 600 or 0
+		end
+		s.bot.HasModifier = function(_, name)
+			return isInside and name == "modifier_life_stealer_infest"
+		end
+		s.bot.GetActiveMode = function()
+			return BOT_MODE_ATTACK
+		end
+		s.bot.GetTarget = function()
+			return s.enemy
+		end
+		s.enemy._loc = s.bot._loc + Vector(300, 0, 0)
+		s.skills(s.creep(GetOpposingTeam()), escape or nil)
+		isInside, s.cooldown = true, 80
+		s.bot._hp = 0.85 * s.bot._maxHp
+		for _ = 1, 8 do
+			Stub.time = Stub.time + 1
+			s.skills(nil)
+		end
+		if escape then
+			T.eq(#s.sent, 1, "85%, his target in reach, 8 s inside")
+			s.bot._hp = 0.91 * s.bot._maxHp
+			s.skills(nil)
+		end
+		T.eq(s.sent[2], "life_stealer_consume", escape and "91%" or "no escape, 85%")
+		T.eq(printedLine("infest%-out"), nil, "the stay is not over while he is inside")
+	end
+end)
+
+T.test("infest: his illusions are no host, and a chased creep never gets the shared minion think", function()
+	local s = scene()
+	local shared = {}
+	require(GetScriptDirectory() .. "/lib/hero/minion").MinionThink = function(unit)
+		shared[#shared + 1] = unit
+	end
+	local creep = s.creep(GetOpposingTeam())
+	s.skills(creep, ESCAPE)
+	local image = Stub.newUnit({ name = "npc_dota_hero_life_stealer", team = GetTeam(), loc = s.bot._loc })
+	image.IsIllusion = yes
+	image:GetAbilityByName("life_stealer_consume").IsFullyCastable = yes
+	s.creepThinks(image, 1, 400)
+	T.eq(shared[1], image, "an illusion of his has the spell too")
+	T.eq(#s.sent, 1, "but does not use it")
+	T.eq(printedLine("infest%-creep%-thinks"), nil, "and is no proof that he steers the creep")
+
+	creep:GetAbilityByName("life_stealer_consume").IsFullyCastable = no
+	T.eq(s.creepThinks(creep, 0.4, 400), s.Fu.GetTeamFountain(), "chased, before it can use Consume")
+	T.eq(#shared, 1, "the shared think would attack the hero")
+	T.ok(printedLine("infest%-creep%-thinks host=creep_badguys_melee kind=enemy .* consume=no$"), "the log line")
+	s.creepThinks(creep, 0.4, 3000)
+	T.eq(shared[2], creep, "nobody near")
 end)
 
 T.test("infest: a stay in our lane creep ends when it dies", function()
 	local s = scene()
 	local creep = s.creep(GetTeam())
-	s.skills(creep)
+	s.skills(creep, ESCAPE)
 	s.cooldown = 80
 	Stub.time = Stub.time + 12
 	creep._alive = false
+	s.bot._loc = s.bot._loc + Vector(1000, 1000, 0)
 	s.skills(nil)
-	T.ok(printedLine("infest%-out host=creep_goodguys_melee kind=own secs=12%.0 by=host%-died why=%- tries=0"))
+	local line = printedLine(
+		"infest%-out host=creep_goodguys_melee kind=own secs=12%.0 by=host%-died why=%- tries=0 .* thinks=0$"
+	)
+	T.ok(line, "the end line")
+	local home0, home = string.match(line, "home0=(%d+) home=(%d+)")
+	T.ok(tonumber(home) > tonumber(home0) + 1000, "it carried him away from our fountain")
 	T.eq(s.bot._infestStay, nil, "the stay is over")
 end)
 
@@ -116,7 +296,7 @@ T.test("infest: the creep he controls lets him out when he is healed", function(
 	Stub.time = Stub.time + 1
 	s.hero.MinionThink(creep)
 	T.eq(#s.sent, 1, "only the Infest: he still heals")
-	T.ok(printedLine("infest%-creep%-thinks host=creep_badguys_melee kind=enemy secs=1%.0 hp=0%.40"))
+	T.ok(printedLine("infest%-creep%-thinks host=creep_badguys_melee kind=enemy secs=1%.0 hp=0%.40 consume=yes$"))
 	s.bot._hp = s.bot._maxHp
 	Stub.time = Stub.time + 4
 	s.hero.MinionThink(creep)
@@ -125,6 +305,48 @@ T.test("infest: the creep he controls lets him out when he is healed", function(
 	creep._alive = false
 	s.skills(nil)
 	T.ok(printedLine("infest%-out host=creep_badguys_melee kind=enemy secs=5%.3 by=consume why=healed tries=1"))
+end)
+
+T.test("infest: the end line shows how far the creep walked while he was inside", function()
+	local s = scene()
+	local home = s.Fu.GetTeamFountain()
+	local creep = s.creep(GetOpposingTeam())
+	s.skills(creep, ESCAPE)
+	-- Half a second on his way to it, while it walks on.
+	creep._loc = home + Vector(3000, 0, 0)
+	Stub.time = Stub.time + 0.5
+	s.skills(nil)
+	s.cooldown = 80
+	for i = 1, 3 do
+		creep._loc = home + Vector(3000 - 400 * i, 0, 0)
+		s.creepThinks(creep, 0.4, 3000)
+	end
+	-- It dies, and so does he, before his next think: at our fountain.
+	creep._alive = false
+	s.bot._loc = home
+	Stub.time = Stub.time + 40
+	s.skills(nil)
+	T.ok(
+		printedLine("infest%-out .* secs=43%.0 by=host%-died .* home0=3000 home=1800 thinks=3$"),
+		"the creep's own walk"
+	)
+end)
+
+T.test("infest: a stay that outlasts the cooldown is logged, a death on the way to the creep is not", function()
+	for _, deaths in ipairs({ 0, 1 }) do
+		local s = scene()
+		local creep = s.creep(TEAM_NEUTRAL)
+		s.skills(creep, ESCAPE)
+		creep._alive = false
+		GetHeroDeaths = function()
+			return deaths
+		end
+		Stub.time = Stub.time + 100
+		s.skills(nil)
+		local line = printedLine("infest%-out host=neutral_kobold kind=neutral secs=100%.0 by=host%-died")
+		T.eq(line ~= nil, deaths == 0, deaths .. " deaths since the order")
+		T.eq(s.bot._infestStay, nil)
+	end
 end)
 
 T.test("infest: an order that never landed is no stay", function()
