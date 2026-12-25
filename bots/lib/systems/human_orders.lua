@@ -1463,6 +1463,17 @@ function Orders.TeamRoshCall()
 	return order.tier == "ask" and "ping" or "order"
 end
 
+-- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.
+function Orders.IsHumanUnit(unit)
+	if unit == nil or unit.IsBot == nil then
+		return false
+	end
+	local ok, isBot = pcall(function()
+		return unit:IsBot()
+	end)
+	return ok and isBot == false
+end
+
 -- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
 -- and the desire, else nil.
 function Orders.FarmCamp(bot)
