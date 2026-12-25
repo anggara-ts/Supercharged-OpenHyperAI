@@ -114,7 +114,7 @@ end
 -- A peek trip: someone walks to see the pit (or wards it) while Roshan may be up and nobody has seen him, at most one
 -- trip every PEEK_INTERVAL seconds. p = { phase, seen (Roshan seen alive since the kill), pitVisible (our team sees
 -- the pit now: a ward or a hero there), tripActive, lastTripEnd, now, siege (nil, or why the team is busy at the enemy
--- base: "strength", "advantage" or "their-hg") }. Returns due, why.
+-- base: "strength", "advantage" or "their-hg"; or at our own: "our-base") }. Returns due, why.
 -- No peek during a siege (#12, game 087 35:27: Ringmaster, pos 1, was sent 7251 away from the Dire base push and the
 -- trip timed out after 44s).
 TempoRules.PEEK_INTERVAL = 60
@@ -138,6 +138,19 @@ function TempoRules.PeekDue(p)
 		return false, "interval"
 	end
 	return true, "due"
+end
+
+-- Our own base before the peek (#388, game 251 39:46-40:17): Io went to look with three allies dead and eight creeps on
+-- the bottom high ground that nobody was assigned to, kept the Roshan desire over the lone pick and died alone. While a
+-- peek runs the bot is left out of the base assignment, so the open entrance stays open. baseWhy: the split defence's
+-- read of our base entrances (defend_split_rules.lua BaseCovered: "open" one under creeps with nobody assigned,
+-- "heroes" enemy heroes at one, "covered", "no-rim"). Returns "our-base", else nil. Over games 240-251, 5 of 70 peeks
+-- began with an entrance short of defenders.
+function TempoRules.PeekHomeWhy(baseWhy)
+	if baseWhy == "open" or baseWhy == "heroes" then
+		return "our-base"
+	end
+	return nil
 end
 
 -- Who peeks: candidates = list of { id, support (bool), dist (to the pit), ok (alive bot, HP 60%+, not hit by a
