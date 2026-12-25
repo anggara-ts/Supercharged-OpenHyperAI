@@ -1372,12 +1372,17 @@ function Utils.RecentlyTookDamage(bot, duration)
 		or bot:WasRecentlyDamagedByTower(duration)
 		or bot:WasRecentlyDamagedByCreep(duration)
 end
+-- Is name part of the unit's name (a plain find, no patterns)? It used to wrap the find in a table, which is never nil,
+-- so it was true for every unit (#385): Invoker's minion code ran its Forged Spirit branch for every minion, his
+-- Chaos Meteor helper took any unit as Roshan / a boss, and the outpost mode's Tombstone run never started.
 function Utils.IsUnitWithName(unit, name)
-	local matches = { string.find(unit:GetUnitName(), name) }
-	return matches ~= nil
+	if unit == nil or name == nil then
+		return false
+	end
+	local okName, unitName = pcall(unit.GetUnitName, unit)
+	return okName and type(unitName) == "string" and string.find(unitName, name, 1, true) ~= nil
 end
--- Not through IsUnitWithName: its { string.find(...) } table is never nil, so it said true for every unit, and the
--- bear's hand-off pickup in item_purchase_generic.lua ran for Lone Druid too and took his drop back (#341, game 121).
+-- The bear's own test (#341, game 121: the pickup took Lone Druid's drop back while IsUnitWithName was true for all).
 function Utils.IsBear(unit)
 	return string.find(unit:GetUnitName(), "lone_druid_bear", 1, true) ~= nil
 end
