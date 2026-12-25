@@ -4,7 +4,6 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
-local InfestExit = require(GetScriptDirectory() .. "/lib/systems/infest_exit")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -136,33 +135,109 @@ X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalent
 X["bDefaultItem"] = false
 local botTarget, unused1, unused2
 local nearbyAllies, nearbyEnemies
--- The creep he is inside of. An allied hero as the host is not his minion: bots/lib/systems/infest_exit.lua.
+-- (#14) Infest goes on creeps, and with Aghanim's Scepter on an enemy hero, who throws him out after 4 seconds. Never on
+-- an allied hero: inside one the engine calls none of his functions but ItemPurchaseThink, and it does not carry out a
+-- Consume ordered from there. All five stays in the logs ended only when the host died, after 2.2 to 13.5 minutes.
+--
+-- The running stay, for the log. It is on the bot handle because MinionThink runs in another copy of this file.
+local function say(text, ...)
+	print(string.format("[SHy-LIFESTEALER] t=%.0f life_stealer " .. text, DotaTime(), ...))
+end
+-- With every Infest order; it repeats while he walks to the host.
+function X.NoteInfest(host)
+	local now = DotaTime()
+	local stay = bot._infestStay
+	if stay == nil or stay.host ~= host then
+		local kind = "enemy"
+		if host:IsHero() then
+			kind = "hero"
+		elseif host:GetTeam() == bot:GetTeam() then
+			kind = "own"
+		elseif host:GetTeam() == TEAM_NEUTRAL then
+			kind = "neutral"
+		end
+		stay = {
+			host = host,
+			name = (string.gsub(host:GetUnitName(), "^npc_dota_", "")),
+			kind = kind,
+			hp = Fu.GetHP(bot),
+			tries = 0,
+		}
+		bot._infestStay = stay
+		say("infest host=%s kind=%s hp=%.2f", stay.name, kind, stay.hp)
+	end
+	stay.orderAt, stay.skillsAt = now, now
+end
+-- From MinionThink of the creep he is inside of. why: the reason he is ordered out in this think, or nil.
+function X.NoteCreepThink(why, botHp)
+	local stay = bot._infestStay
+	if stay == nil then
+		return
+	end
+	local now = DotaTime()
+	if not stay.creepThinks then
+		stay.creepThinks = true
+		say("infest-creep-thinks host=%s kind=%s secs=%.1f hp=%.2f", stay.name, stay.kind, now - stay.orderAt, botHp)
+	end
+	if why ~= nil then
+		stay.tries, stay.why, stay.exitAt = stay.tries + 1, why, now
+	end
+end
+-- From his skill think, which does not run inside a host: a silence of a second or more is the stay.
+function X.NoteInfestEnd(infestCooldown)
+	local stay = bot._infestStay
+	if stay == nil then
+		return
+	end
+	local now = DotaTime()
+	local silent = now - stay.skillsAt
+	stay.skillsAt = now
+	if silent >= 1.0 and infestCooldown > 0 then
+		local by = "itself"
+		if stay.exitAt ~= nil and now - stay.exitAt <= 1.0 then
+			by = "consume"
+		elseif stay.host:IsNull() or not stay.host:IsAlive() then
+			by = "host-died"
+		end
+		say(
+			"infest-out host=%s kind=%s secs=%.1f by=%s why=%s tries=%d hp0=%.2f hp=%.2f",
+			stay.name,
+			stay.kind,
+			now - stay.orderAt,
+			by,
+			stay.why or "-",
+			stay.tries,
+			stay.hp,
+			Fu.GetHP(bot)
+		)
+		bot._infestStay = nil
+	elseif now - stay.orderAt > 5.0 then
+		-- The order never landed.
+		bot._infestStay = nil
+	end
+end
+-- An enemy's or a neutral creep is his unit while he is inside of it. Our own lane creep is not: it carries him until it
+-- dies.
 function X.MinionThink(hMinionUnit)
 	local botHp = Fu.GetHP(bot)
 	local minionConsumeAbility = hMinionUnit:GetAbilityByName("life_stealer_consume")
 	if minionConsumeAbility and minionConsumeAbility:IsFullyCastable() then
 		-- Real heroes: an enemy's illusions made him come out next to them.
-		local minionEnemies = Fu.GetEnemiesNearLoc(hMinionUnit:GetLocation(), 1200)
+		local enemyCount = #Fu.GetEnemiesNearLoc(hMinionUnit:GetLocation(), 1200)
 		if not bot._infestTime then
 			bot._infestTime = DotaTime()
 		end
 		local infestDuration = DotaTime() - bot._infestTime
+		local why = nil
 		if botHp > 0.9 and hMinionUnit:HasModifier("modifier_fountain_aura_buff") then
-			hMinionUnit:Action_UseAbility(minionConsumeAbility)
-			bot._infestTime = nil
-			return
+			why = "fountain"
+		elseif enemyCount > 0 and botHp > 0.5 then
+			why = "enemies"
+		elseif botHp > 0.95 and infestDuration > 2 then
+			why = "healed"
 		end
-		if #minionEnemies >= 2 and botHp > 0.7 then
-			hMinionUnit:Action_UseAbility(minionConsumeAbility)
-			bot._infestTime = nil
-			return
-		end
-		if botHp > 0.95 and infestDuration > 2 then
-			hMinionUnit:Action_UseAbility(minionConsumeAbility)
-			bot._infestTime = nil
-			return
-		end
-		if #minionEnemies > 0 and botHp > 0.5 then
+		X.NoteCreepThink(why, botHp)
+		if why ~= nil then
 			hMinionUnit:Action_UseAbility(minionConsumeAbility)
 			bot._infestTime = nil
 			return
@@ -191,12 +266,12 @@ local hpRatio
 local isGoingOnSomeone
 local isRetreating
 function X.SkillsComplement()
-	InfestExit.SkillsRan()
 	rageAbility = SafeAbility(bot:GetAbilityByName("life_stealer_rage"), "life_stealer_rage", "life_stealer")
 	openWoundsAbility =
 		SafeAbility(bot:GetAbilityByName("life_stealer_open_wounds"), "life_stealer_open_wounds", "life_stealer")
 	infestAbility = SafeAbility(bot:GetAbilityByName("life_stealer_infest"), "life_stealer_infest", "life_stealer")
 	consumeAbility = SafeAbility(bot:GetAbilityByName("life_stealer_consume"), "life_stealer_consume", "life_stealer")
+	X.NoteInfestEnd(infestAbility:GetCooldownTimeRemaining())
 	isAttacking = Fu.IsAttacking(bot)
 	hpRatio = Fu.GetHP(bot)
 	botTarget = Fu.GetProperTarget(bot)
@@ -227,11 +302,7 @@ function X.SkillsComplement()
 	if infestDesire > 0 and infestTarget ~= nil then
 		-- A creep stay is timed from its own order: the time of a stay that the creep's death ended was left over.
 		bot._infestTime = DotaTime()
-		if infestTarget:IsHero() and infestTarget:GetTeam() == bot:GetTeam() then
-			InfestExit.Order(bot, infestTarget)
-		else
-			InfestExit.Forget()
-		end
+		X.NoteInfest(infestTarget)
 		bot:Action_UseAbilityOnEntity(infestAbility, infestTarget)
 		return
 	end
@@ -452,28 +523,6 @@ function X.ConsiderInfest()
 					return BOT_ACTION_DESIRE_HIGH, botTarget
 				end
 			end
-			local enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), 900)
-			if #enemiesNearTarget >= 2 and InfestExit.AllyHostsAllowed() then
-				local infestAlly = nil
-				for _, allyHero in pairs(nearbyAllies) do
-					if
-						bot ~= allyHero
-						and Fu.IsValidHero(allyHero)
-						and Fu.IsInRange(bot, allyHero, 900)
-						and Fu.IsGoingOnSomeone(allyHero)
-						and (allyHero:GetAttackTarget() == botTarget or Fu.IsChasingTarget(allyHero, botTarget))
-						and not allyHero:IsIllusion()
-						and not Fu.IsMeepoClone(allyHero)
-						and allyHero:GetAttackRange() <= 324
-					then
-						infestAlly = allyHero
-					end
-				end
-				if infestAlly ~= nil then
-					bot.infest_target = "hero"
-					return BOT_ACTION_DESIRE_HIGH, infestAlly
-				end
-			end
 		end
 	end
 	if isRetreating and not Fu.IsRealInvisible(bot) then
@@ -487,19 +536,6 @@ function X.ConsiderInfest()
 				if Fu.IsChasingTarget(enemyHero, bot) or #nearbyEnemies > #nearbyAllies and hpRatio < 0.5 then
 					local totalEstimatedDamage = Fu.GetTotalEstimatedDamageToTarget(nearbyEnemies, bot, 5.0)
 					if totalEstimatedDamage > bot:GetHealth() + bot:GetHealthRegen() * 5.0 then
-						for _, allyHero in ipairs(InfestExit.AllyHostsAllowed() and nearbyAllies or {}) do
-							if
-								bot ~= allyHero
-								and Fu.IsValidHero(allyHero)
-								and Fu.IsInRange(bot, allyHero, castRange + 500)
-								and Fu.IsRetreating(allyHero)
-								and not Fu.IsSuspiciousIllusion(allyHero)
-								and not Fu.IsMeepoClone(allyHero)
-							then
-								bot.infest_target = "hero"
-								return BOT_ACTION_DESIRE_HIGH, allyHero
-							end
-						end
 						local allyLaneCreeps = bot:GetNearbyLaneCreeps(777, false)
 						for _, creep in ipairs(allyLaneCreeps) do
 							if Fu.IsValid(creep) then

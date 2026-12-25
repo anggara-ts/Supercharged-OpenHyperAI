@@ -849,7 +849,7 @@ end
 -- Map and system abilities every hero carries hidden: outpost capture (ability_capture),
 -- lamps, Twin Gates (twin_gate_portal_warp), Underlord portals, plus/seasonal. They are
 -- meant to be cast while hidden; refusing them left heroes standing at an outpost forever.
--- Life Stealer's Consume is hidden in the game file and may still read so while he is inside a host (#14).
+-- Life Stealer's Consume has the hidden flag in the game file; the creep he is inside of casts it (#14).
 local function IsHiddenByDesign(ability)
 	local ok, name = pcall(function()
 		return ability:GetName()
