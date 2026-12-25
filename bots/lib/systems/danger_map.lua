@@ -4,6 +4,7 @@
 -- bots/lib/systems/danger_map_rules.lua (pure, tested).
 --   DangerMap.Danger(loc[, team])   enemies that could be within 1200 of loc in the next 5s
 --   DangerMap.Missing([team])       alive enemies unseen for 10s+
+--   DangerMap.Enemies([team])       the alive enemies' last-seen spots and seconds unseen
 --   DangerMap.Isolated(enemy)       seen within 3s and no other enemy could be within 1500 of it
 --   DangerMap.SeenDanger(loc)       like Danger, only the enemies seen in the last 2s
 --   DangerMap.OwnTower(loc)         our nearest living tower: distance, covers a lane wave there, the tower
@@ -222,6 +223,13 @@ end
 function DangerMap.Missing(team)
 	local snap = DangerMap.Snapshot(team)
 	return snap ~= nil and snap.missing or 0
+end
+
+-- The snapshot's alive enemies { pid =, x =, y =, unseen =, speed = } (last-seen spot, seconds unseen; read-only), for
+-- the TP fog rule's near count (wave_watch_rules.lua MissingNear; #333). Empty before the first build.
+function DangerMap.Enemies(team)
+	local snap = DangerMap.Snapshot(team)
+	return snap ~= nil and snap.enemies or {}
 end
 
 -- Allied heroes within radius of loc, not counting `except` (the asking bot).

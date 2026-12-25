@@ -605,6 +605,19 @@ T.test("group-up: an assigned bot groups up only for a siege on its own rim (#29
 	T.eq(R.TakeGroupUp(3, 1, nil), false, "no assignment: another lane")
 end)
 
+T.test("group-up: a siege at the tier-4 towers is the assigned lane's (#294, game 101 35:08)", function()
+	local R = rules()
+	-- Keeper of the Light, assigned mid; the team's most threatened lane read top. The siege at a T4 (no lane) is
+	-- mid's for him, so his mid read takes the group-up and the top read does not.
+	local siegeLane = R.SiegeLane(nil, 2, 1)
+	T.eq(siegeLane, 2, "the assigned lane")
+	T.eq(R.TakeGroupUp(2, siegeLane, 2), true, "mid read takes it")
+	T.eq(R.TakeGroupUp(1, siegeLane, 2), false, "top read does not")
+	-- A T3 or barracks siege keeps its own lane; no assignment: the team's lane.
+	T.eq(R.SiegeLane(3, 2, 1), 3, "a building's lane")
+	T.eq(R.SiegeLane(nil, nil, 1), 1, "no assignment")
+end)
+
 T.test("group-up route: no walk past the siege heroes (#294, game 099 35:46)", function()
 	local R = rules()
 	-- Keeper of the Light at the camp west of the top lane (camp-switch to=-3911,4829), five Radiant heroes at the Dire
