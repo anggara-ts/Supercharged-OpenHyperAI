@@ -13,6 +13,10 @@ local tAllAbilityBuildList = { { 3, 2, 3, 1, 3, 6, 3, 1, 1, 1, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
+-- (#14) Blink Dagger after Radiance and Armlet in every position (tools/item-builds/pins.json): he cannot Infest an ally,
+-- so nothing else brings him to a target (maintainer, 2026-12-25: "sure let's try blink on LS"). Only 4 to 10% of the
+-- players buy it on him. Six slots: it takes the place of Sange and Yasha (positions 1 to 3) or Vladmir's Offering.
+-- items.txt: 1200 range, 15 s cooldown, blocked for 3 s by damage from a hero: it starts fights, it rarely saves him.
 -- Stratz 7.42a, week of 10 Dec 2026: pos 1, 111,805 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
@@ -23,7 +27,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_phase_boots",
 	"item_radiance",
 	"item_armlet",
-	"item_sange_and_yasha",
+	"item_blink",
 	"item_ultimate_scepter",
 	"item_basher",
 	"item_berserkers_sabatons",
@@ -45,7 +49,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_phase_boots",
 	"item_armlet",
 	"item_radiance",
-	"item_sange_and_yasha",
+	"item_blink",
 	"item_basher",
 	"item_ultimate_scepter",
 	"item_berserkers_sabatons",
@@ -67,7 +71,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_radiance",
-	"item_sange_and_yasha",
+	"item_blink",
 	"item_basher",
 	"item_ultimate_scepter",
 	"item_abyssal_blade",
@@ -90,6 +94,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_phase_boots",
 	"item_radiance",
 	"item_armlet",
+	"item_blink",
 	"item_basher",
 	"item_ultimate_scepter",
 	"item_berserkers_sabatons",
@@ -97,7 +102,6 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_ultimate_scepter_2",
 	"item_manta",
 	"item_desolator",
-	"item_vladmir",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
@@ -113,6 +117,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_phase_boots",
 	"item_radiance",
 	"item_armlet",
+	"item_blink",
 	"item_basher",
 	"item_ultimate_scepter",
 	"item_berserkers_sabatons",
@@ -120,7 +125,6 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_ultimate_scepter_2",
 	"item_manta",
 	"item_desolator",
-	"item_vladmir",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
