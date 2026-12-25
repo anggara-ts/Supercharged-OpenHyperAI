@@ -18,6 +18,7 @@
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
+local HpTimeline = require(GetScriptDirectory() .. "/lib/systems/hp_timeline")
 
 local X = {}
 
@@ -56,9 +57,10 @@ function X.TravelTime(bot, creep)
 	return math.max(0, distance) / math.max(1, bot:GetAttackProjectileSpeed())
 end
 
--- Our tower's next shot on a creep (#71, game 045): when an allied tower is attacking this creep and its next shot
--- lands before our hit (hitDelay seconds from now), the damage it deals, else 0. On a deny (our own creep, #71 game
--- 102, deny_timing.lua) the enemy tower's shot.
+-- Our tower's shots on a creep (#71, game 045): when an allied tower is attacking this creep, the damage of its shots
+-- that land before our hit (hitDelay seconds from now), else 0. On a deny (our own creep, #71 game 102,
+-- deny_timing.lua) the enemy tower's shots. Every shot in the window since game 183 (LastHitRules.TowerShotsBefore),
+-- before only the next one.
 function X.TowerShotBefore(bot, creep, hitDelay)
 	-- An unreachable hit (delay inf, game 046: a melee bot far from the creep) has no timing to plan.
 	if hitDelay == nil or hitDelay ~= hitDelay or hitDelay > 3 then
@@ -66,10 +68,13 @@ function X.TowerShotBefore(bot, creep, hitDelay)
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, creep:GetTeam() == bot:GetTeam()) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == creep then
-			local nextShot = tower:GetLastAttackTime() + tower:GetSecondsPerAttack()
+			local now = GameTime()
+			local spa = tower:GetSecondsPerAttack()
+			local nextShot = math.max(now, tower:GetLastAttackTime() + spa)
 			local travel = GetUnitToUnitDistance(tower, creep) / math.max(1, tower:GetAttackProjectileSpeed())
-			if nextShot + travel < GameTime() + hitDelay then
-				return creep:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+			local shots = Rules.TowerShotsBefore(nextShot + travel - now, spa, hitDelay)
+			if shots > 0 then
+				return shots * creep:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
 			end
 		end
 	end
@@ -465,7 +470,7 @@ local function classifyNow(bot, st)
 		delay,
 		skippedKill
 	)
-	return class, predictedHp, ourHit
+	return class, predictedHp, ourHit, delay
 end
 
 -- Per-minute counts for the [SHy-LH] minute summary.
@@ -490,6 +495,7 @@ function X.Stats(bot)
 			backupCore = 0,
 			walkSkip = 0,
 			walkSkipped = {},
+			swingKept = 0,
 		}
 		bot._lhtStats = stats
 	end
@@ -539,7 +545,7 @@ function X.LogMinute(bot)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s minute got=%d missed=%d late=%d early=%d cancelled=%d cancel-lost=%d released=%d sure-short=%d stop-ok=%d stop-fail=%d backup=%d backupGot=%d backupCore=%d walk-skip=%d deny-cancelled=%d",
+			"[SHy-LH] t=%.0f %s minute got=%d missed=%d late=%d early=%d cancelled=%d cancel-lost=%d released=%d sure-short=%d stop-ok=%d stop-fail=%d backup=%d backupGot=%d backupCore=%d walk-skip=%d deny-cancelled=%d swing-kept=%d",
 			DotaTime(),
 			heroName(bot),
 			stats.got,
@@ -556,14 +562,98 @@ function X.LogMinute(bot)
 			stats.backupGot,
 			stats.backupCore,
 			stats.walkSkip,
-			stats.denyCancelled
+			stats.denyCancelled,
+			stats.swingKept
 		)
 	)
 end
 
+local function throttledLog(bot, key, fmt, ...)
+	bot._lhtLogAt = bot._lhtLogAt or {}
+	if DotaTime() < (bot._lhtLogAt[key] or -99) then
+		return
+	end
+	bot._lhtLogAt[key] = DotaTime() + LOG_EVERY
+	pcall(print, string.format(fmt, ...))
+end
+
+-- The walk clock of a walk-in (#71, game 183; DenyRules.WalkSample): set when the walk is first armed. walkExpect is
+-- the turn plus the straight walk to WalkReach at move speed, without the bias (a sample measures the raw error).
+local function startWalkClock(bot, st)
+	local creep = st.creep
+	local reach = DenyRules.WalkReach(bot:GetAttackRange(), bot:GetBoundingRadius(), creep:GetBoundingRadius())
+	local speed = math.max(100, bot:GetCurrentMovementSpeed())
+	st.walkReach = reach
+	-- A ranged walk-in to its side spot (lane_walk_spot.lua, #71 live game 186): the walk along that path.
+	local ok, walk = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").WalkToReach(bot, creep, reach)
+	end)
+	if not ok or walk == nil then
+		walk = math.max(0, GetUnitToUnitDistance(bot, creep) - reach)
+	end
+	st.walkExpect = Fu.GetTurnTime(bot, creep) + walk / speed
+end
+
+-- The walk-in reached the creep (#71, game 183): the walk's own error (arrival - walkExpect) feeds the bot's walk bias
+-- (bot._lhWalkBias, read by Fu.GetAttackProDelayTime's walk terms). Last hits and denies share the timing state, so
+-- both are measured here. Before: took - expect of every walk-in outcome (took: the creep's death), which counted holds,
+-- cancels and other units' kills as a slow walk and pinned the bias at its cap.
+-- [SHy-LH] t= <hero> walk-arrive kind= took= expect= sample= bias= n=   at most every LOG_EVERY s per bot.
+local function noteArrive(bot, st, now)
+	if GetUnitToUnitDistance(bot, st.creep) > st.walkReach then
+		return
+	end
+	st.walkArrived = true
+	local took = now - st.walkAt
+	local sample = DenyRules.WalkSample(took, st.walkExpect)
+	if sample ~= nil then
+		bot._lhWalkSamples = DenyRules.WalkBiasAdd(bot._lhWalkSamples, sample)
+		bot._lhWalkBias = DenyRules.WalkBias(bot._lhWalkSamples)
+	end
+	throttledLog(
+		bot,
+		"walkArrive",
+		"[SHy-LH] t=%.0f %s walk-arrive kind=%s took=%.2f expect=%.2f sample=%s bias=%.2f n=%d",
+		DotaTime(),
+		heroName(bot),
+		st.kind or "lh",
+		took,
+		st.walkExpect,
+		sample ~= nil and string.format("%.2f", sample) or "-",
+		bot._lhWalkBias or 0,
+		#(bot._lhWalkSamples or {})
+	)
+end
+
+-- A sure walk-in still on its way that can no longer land before the creep dies (#71, live game 181: Wraith King's
+-- walk-ins that never launched): the keep ends and the pick looks again, which skips it (walk-skip why=too-late).
+local function sureWalkLost(bot, st)
+	local creep = st.creep
+	if st.windupAt ~= nil or not Fu.IsValid(creep) then
+		return false
+	end
+	local walk = GetUnitToUnitDistance(bot, creep) - bot:GetAttackRange() - (creep:GetBoundingRadius() or 0)
+	if walk <= 0 then
+		return false
+	end
+	-- The side spot's detour (lane_walk_spot.lua, #71 live game 186).
+	local kept = bot._lhWalkSpot
+	if kept ~= nil and kept.id == creep and GameTime() - (kept.at or -math.huge) < 1 then
+		walk = walk + (kept.extra or 0)
+	end
+	local ok, death = pcall(X.DeathEta, bot, creep)
+	if not ok then
+		return false
+	end
+	local windup = bot:GetAttackPoint() / math.max(0.1, bot:GetAttackSpeed())
+	return DenyRules.WalkLost(walk, bot:GetCurrentMovementSpeed(), bot._lhWalkBias, windup, death)
+end
+X.SureWalkLost = sureWalkLost
+
 -- A walk-in left out because it lands after the creep's death (counted once per creep per minute), with a throttled
 -- [SHy-LH] walk-skip line.
 function X.NoteWalkSkip(bot, creep, expect, death, dps, backup)
+	bot._lhtLastSkip = { creep = creep, at = GameTime() }
 	local stats = X.Stats(bot)
 	if not stats.walkSkipped[creep] then
 		stats.walkSkipped[creep] = true
@@ -588,15 +678,6 @@ function X.NoteWalkSkip(bot, creep, expect, death, dps, backup)
 			backup and 1 or 0
 		)
 	)
-end
-
-local function throttledLog(bot, key, fmt, ...)
-	bot._lhtLogAt = bot._lhtLogAt or {}
-	if DotaTime() < (bot._lhtLogAt[key] or -99) then
-		return
-	end
-	bot._lhtLogAt[key] = DotaTime() + LOG_EVERY
-	pcall(print, string.format(fmt, ...))
 end
 
 -- The core's hit on its way (seconds until it lands), or "-".
@@ -656,6 +737,67 @@ function X.BeginThink(bot)
 	end
 end
 
+-- Why the laning Think did not re-arm a walk-in (walk-end why=rethink-*): the creep was just skipped as too late, the
+-- pick chose another creep, or it chose none.
+local function rethinkWhy(bot, st)
+	local skip = bot._lhtLastSkip
+	if skip ~= nil and skip.creep == st.creep and GameTime() - skip.at < ARM_MAX_AGE then
+		return "too-late"
+	end
+	local pick = st.kind == "deny" and bot._denyPick or bot._lhPick
+	if pick == nil then
+		return "rethink-none"
+	end
+	if pick.creep ~= st.creep then
+		return "rethink-other"
+	end
+	return "rethink-same"
+end
+
+-- [SHy-LH] walk-end (plan step 2 of docs/LANING_LH_DENY_IMPROVEMENT.md): a walk-in whose timing ends before our attack
+-- was released (83 core walk-in misses in games 138-140 never released one). Once per creep, laning phase only.
+-- why: mode | tower | rethink-* / too-late | age | dead | switch (another creep armed) | overlay | clear;
+-- phase: walk (never reached the swing) or attack / windup / hold / decided; last: the walk's last per-frame read
+-- (sure, early-far: early but not yet in reach, wait, backup-wait, -: no read).
+local function walkEndLog(bot, st, why)
+	if st == nil or not st.walked or st.walkEndLogged or st.released or not Fu.IsInLaningPhase() then
+		return
+	end
+	-- Our attack went out on the frame the creep died (a melee hit kills at the release): Tick drops the timing as
+	-- "dead" before it sees the release, so the release is read here (game 157: 68 of 77 why=dead phase=decided were
+	-- our own last hits and denies).
+	if bot:GetLastAttackTime() > (st.lastAttackSeen or -99) then
+		return
+	end
+	st.walkEndLogged = true
+	local creep = st.creep
+	local alive = creep ~= nil and not creep:IsNull() and creep:IsAlive()
+	if why == "rethink" then
+		why = rethinkWhy(bot, st)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-LH] t=%.0f %s walk-end why=%s kind=%s phase=%s last=%s looks=%d walked=%.2f dist=%d range=%d creep-hp=%d",
+			DotaTime(),
+			heroName(bot),
+			why,
+			st.kind or "lh",
+			st.phase or "-",
+			st.walkLast or "-",
+			st.walkLooks or 0,
+			GameTime() - (st.walkAt or GameTime()),
+			alive and GetUnitToUnitDistance(bot, creep) or -1,
+			bot:GetAttackRange(),
+			alive and creep:GetHealth() or 0
+		)
+	)
+end
+-- A log only: an error in it never stops the timing.
+local function walkEnd(bot, st, why)
+	pcall(walkEndLog, bot, st, why)
+end
+
 -- Team roam's last-hit overlay (#171, bots/lib/systems/last_hit_overlay.lua, not on main yet) owns a hit while
 -- bot._lhOwn is set: from its attack order until the attack is released, the unit dies or 1s passes. It runs after
 -- this module in ItemUsageThink, so an order from here would replace its swing. While it owns one: no arm, no order;
@@ -682,6 +824,7 @@ local function overlayOwns(bot)
 			st ~= nil and st.phase or "-"
 		)
 	end
+	walkEnd(bot, bot._lhTiming, "overlay")
 	bot._lhTiming = nil
 	return true
 end
@@ -696,6 +839,7 @@ function X.Arm(bot, creep, info)
 	local now = GameTime()
 	local st = bot._lhTiming
 	if st == nil or st.creep ~= creep then
+		walkEnd(bot, st, "switch")
 		-- The creep's cancels so far, kept over a re-arm (game 102: Sniper cancelled 15 times in a minute; a state
 		-- dropped and re-armed between two thinks started again at 0, so MAX_EARLY_RESTARTS could restart too).
 		st = {
@@ -706,6 +850,7 @@ function X.Arm(bot, creep, info)
 		bot._lhTiming = st
 	end
 	st.armedAt = now
+	st.kind = info.kind or "lh"
 	st.damage = info.damage
 	st.allowEarly = info.allowEarly and X.EarlyAllowed(bot)
 	st.backupCore = info.backupCore
@@ -720,6 +865,13 @@ function X.Arm(bot, creep, info)
 		return st
 	end
 	st.phase = info.walk and "walk" or "attack"
+	if info.walk then
+		st.walked = true
+		if st.walkAt == nil then
+			st.walkAt = now
+			pcall(startWalkClock, bot, st)
+		end
+	end
 	return st
 end
 
@@ -750,9 +902,134 @@ function X.IsTiming(bot)
 	return st ~= nil and (st.phase == "hold" or st.phase == "windup" or st.phase == "decided")
 end
 
--- The creep (and backup core) of the hit being timed now (X.IsTiming), else nil.
+-- A swing whose release is decided ([SHy-LH] release) and has not launched yet (#71, game 110 fix): TA 4:21 and Sniper
+-- 6:03 printed release, then the next laning Think's pick no longer returned that creep (walk-skip why=too-late: the
+-- pick counts a fresh walk and wind-up), so nothing re-armed it, Tick dropped the state and the wave-won engage's
+-- attack order replaced the swing (missed launch=-1.00). The laning Think keeps such a swing (X.KeepTimed) and gives
+-- no order. Until the launch (Tick moves "decided" to "released") or the attack point + SWING_LAUNCH_SLACK seconds,
+-- whichever comes first; a swing that stops moves it back to "attack".
+local SWING_LAUNCH_SLACK = 0.1
+function X.SwingDecided(bot)
+	local st = bot._lhTiming
+	if st == nil or st.phase ~= "decided" then
+		return false
+	end
+	if st.windupAt == nil then
+		return true
+	end
+	local pointTime = bot:GetAttackPoint() / math.max(0.1, bot:GetAttackSpeed())
+	return GameTime() <= st.windupAt + pointTime + SWING_LAUNCH_SLACK
+end
+
+-- The laning Think's step for X.SwingDecided and X.SureAttack: keeps the swing or the sure attack armed and returns
+-- true (the Think then gives no order). Counted once per swing in the minute line's swing-kept=.
+function X.KeepDecided(bot)
+	local sure = not X.SwingDecided(bot) and X.SureAttack(bot)
+	if sure and sureWalkLost(bot, bot._lhTiming) then
+		local st = bot._lhTiming
+		st.sureUntil = GameTime() - 1
+		local okDeath, death, dps = pcall(X.DeathEta, bot, st.creep)
+		pcall(X.NoteWalkSkip, bot, st.creep, -1, okDeath and death or -1, okDeath and dps or 0, false)
+		sure = false
+	end
+	-- A kept sure deny that still needs a walk, by a melee core while an ally laner trades with 2+ enemy heroes
+	-- (#71, game 189 0:40: Wraith King's keep-sure-held kind=deny at t=41 while Crystal Maiden traded): dropped.
+	if sure then
+		local st = bot._lhTiming
+		if
+			st.kind == "deny"
+			and GetUnitToUnitDistance(bot, st.creep) > bot:GetAttackRange()
+			and require(GetScriptDirectory() .. "/lib/systems/lane_ally_trade").Skip(bot, st.creep, "keep")
+		then
+			st.sureUntil = GameTime() - 1
+			local attempt = bot._denyAttempt
+			if attempt ~= nil and attempt.creep == st.creep and attempt.dropped == nil then
+				attempt.dropped = "ally-trade"
+			end
+			if st.phase == "walk" then
+				X.Clear(bot)
+			end
+			sure = false
+		end
+	end
+	if not sure and not X.SwingDecided(bot) then
+		return false
+	end
+	local st = bot._lhTiming
+	st.armedAt = GameTime()
+	-- The keep of a sure attack applied (not only noted): once per hit, with the target the engine reports.
+	if sure and not st.sureHeldLogged then
+		st.sureHeldLogged = true
+		throttledLog(
+			bot,
+			"keepSureHeld",
+			"[SHy-LH] t=%.0f %s keep-sure-held kind=%s creep-hp=%d left=%.2f target=%s dist=%d",
+			DotaTime(),
+			heroName(bot),
+			st.kind or "lh",
+			st.creep:GetHealth(),
+			st.sureUntil - GameTime(),
+			bot:GetAttackTarget() == st.creep and "creep" or "none",
+			GetUnitToUnitDistance(bot, st.creep)
+		)
+	end
+	if not st.keptCounted then
+		st.keptCounted = true
+		local stats = X.Stats(bot)
+		stats.swingKept = stats.swingKept + 1
+	end
+	return true
+end
+
+-- An attack this timing ordered on a sure read (watchWalk: the walk-in's hit became sure), for SURE_KEEP_SLACK s past
+-- its predicted landing (game 157: 21 of 22 deny walk-ins whose sure attack the next laning Think dropped were lost,
+-- [SHy-LH] walk-end why=rethink-none phase=attack last=sure; the deny pick's walk-late rule had dropped them: 30 deny
+-- dropped drop=walk-late in game 157, 31 in game 158). The laning Think keeps it (X.KeepDecided) and the deny pick does
+-- not skip or drop it (deny_timing.lua X.Pick) until the wind-up starts (then the wind-up watch decides), the creep
+-- dies, or the time is up.
+local SURE_KEEP_SLACK = 0.3
+function X.NoteSure(bot, st, delay)
+	-- Set once per armed hit: a later sure read does not move the window (the keep always ends).
+	if st.sureUntil ~= nil then
+		return
+	end
+	st.sureAt = GameTime()
+	st.sureUntil = st.sureAt + (type(delay) == "number" and delay or 0.5) + SURE_KEEP_SLACK
+	throttledLog(
+		bot,
+		"keepSure",
+		"[SHy-LH] t=%.0f %s keep-sure kind=%s creep-hp=%d eta=%.2f dist=%d",
+		DotaTime(),
+		heroName(bot),
+		st.kind or "lh",
+		st.creep:GetHealth(),
+		type(delay) == "number" and delay or -1,
+		GetUnitToUnitDistance(bot, st.creep)
+	)
+end
+
+-- True while the bot's attack ordered on a sure read (X.NoteSure) is still on its way: the wind-up has not started,
+-- the creep lives and the bot attacks nothing else (whether GetAttackTarget names the creep during the walk, before
+-- the wind-up, is unverified: nil is accepted). creep: only for this creep (nil: any).
+function X.SureAttack(bot, creep)
+	local st = bot._lhTiming
+	if
+		st == nil
+		or st.sureUntil == nil
+		or st.phase ~= "attack"
+		or GameTime() > st.sureUntil
+		or (creep ~= nil and st.creep ~= creep)
+		or not Fu.IsValid(st.creep)
+	then
+		return false
+	end
+	local target = bot:GetAttackTarget()
+	return target == nil or target == st.creep
+end
+
+-- The creep (and backup core) of the hit being timed now (X.IsTiming, or a sure attack on its way), else nil.
 function X.TimedHit(bot)
-	if not X.IsTiming(bot) then
+	if not X.IsTiming(bot) and not X.SureAttack(bot) then
 		return nil, nil
 	end
 	local st = bot._lhTiming
@@ -768,6 +1045,7 @@ function X.KeepTimed(bot)
 end
 
 function X.Clear(bot)
+	walkEnd(bot, bot._lhTiming, "clear")
 	bot._lhTiming = nil
 end
 
@@ -798,6 +1076,12 @@ end
 -- The creep was dropped under creep aggro (#223, game 102): the pick takes it again only as a sure hit, no early swing.
 function X.Dropped(bot, creep)
 	return X.CreepMemory(bot, "_lhtDropped", creep) == true
+end
+
+-- The creep's early restarts are used up (#71, game 188: LastHitRules.MAX_EARLY_RESTARTS, one cancel per creep): the
+-- laning pick takes it again only as a sure hit, so a re-arm cannot open a second early swing that is cancelled again.
+function X.EarlySpent(bot, creep)
+	return (X.CreepMemory(bot, "_lhtCreepCancels", creep) or 0) >= Rules.MAX_EARLY_RESTARTS
 end
 
 -- Enemy lane creeps attacking the bot now (0 unless a creep hit it in the last 1.5s; the radius is
@@ -948,24 +1232,36 @@ local function watchWindup(bot, st, now, recheck)
 	})
 	-- Game 108: a last-look cancel that was within a sliver of killing after hero damage lost the restart to the hero
 	-- (hero-hit>0 got 2 vs miss/cancel 4). Game 109: why=hero-close never fired (hero-hit=0 / hero=-); beat cancels
-	-- lost with launch=-1, and cancels next to an in-range hero left phase=off for that hero. Release instead
-	-- (DenyRules.HeroCloseRelease: chip, beat, or near). Near is inlined here (no require of deny_timing: it requires
-	-- this file). Reach margin matches deny_timing's HERO_REACH_MARGIN (50).
+	-- lost with launch=-1. Release instead (DenyRules.HeroCloseRelease: chip or beat). The "near" release (an enemy
+	-- hero merely in reach of the creep) is gone: live game 173, Sniper's near releases mostly missed.
 	if decision == "cancel" and why == "survives" and lastLook and st.heroHits ~= nil then
-		local near = false
-		if not heroBeat and st.creep ~= nil and not st.creep:IsNull() then
-			for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
-				if Fu.IsValidHero(hero) then
-					local reach = hero:GetAttackRange() + st.creep:GetBoundingRadius() + 50
-					if GetUnitToUnitDistance(hero, st.creep) <= reach then
-						near = true
-						break
-					end
-				end
-			end
-		end
-		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat, near) then
+		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat) then
 			decision, why = "release", "hero-close"
+		end
+	end
+	-- A cancel no restart can pay off (#71, game 188, LastHitRules.CommitDecision): the other hits kill the creep before
+	-- a fresh swing ordered now would land (order lag + wind-up + flight + a frame), so the swing is kept.
+	if decision == "cancel" and why == "survives" then
+		local restartDelay = Rules.ORDER_LAG + pointTime + X.TravelTime(bot, st.creep) + X.FrameGap(bot)
+		local restartHp, _, restartKills =
+			X.Predict(st.creep, st.damage, restartDelay, X.TowerShotBefore(bot, st.creep, restartDelay))
+		restartHp, restartKills = withHeroHits(bot, st, restartDelay, restartHp, restartKills)
+		local committed, commitWhy = Rules.CommitDecision(decision, why, restartKills)
+		if committed ~= nil then
+			throttledLog(
+				bot,
+				"commit",
+				"[SHy-LH] t=%.0f %s cancel-skip why=commit creep-hp=%d predicted=%.0f hit=%.0f restart=%.2f restart-hp=%.0f n=%d",
+				DotaTime(),
+				heroName(bot),
+				st.creep:GetHealth(),
+				predictedHp,
+				ourHit,
+				restartDelay,
+				restartHp,
+				st.cancels
+			)
+			decision, why = committed, commitWhy
 		end
 	end
 	if recheck and not (decision == "cancel" and Rules.RECHECK_CANCEL[why]) then
@@ -1003,6 +1299,9 @@ local function watchWindup(bot, st, now, recheck)
 	end
 	if decision == "release" then
 		st.phase = "decided"
+		st.keptCounted = nil
+		-- For [SHy-LH] hit-landed: what this release expected when our hit lands.
+		st.relPredicted, st.relHit, st.relHp = predictedHp, ourHit, st.creep:GetHealth()
 		local stats = X.Stats(bot)
 		stats.released = stats.released + 1
 		if why == "sure" then
@@ -1081,6 +1380,7 @@ end
 
 -- Walking in: attack on the frame the hit becomes sure, or early once in range.
 local function watchWalk(bot, st)
+	st.walkLooks = (st.walkLooks or 0) + 1
 	local core = backupCoreOf(st)
 	if core ~= nil then
 		-- A backup hit: only once the core's hit is due to land first (or the core cannot take it).
@@ -1093,12 +1393,15 @@ local function watchWalk(bot, st)
 			return true
 		end
 		logBackupWait(bot, st.creep, facts, why, "walk")
+		st.walkLast = "backup-wait"
 		return false
 	end
-	local kind = classifyNow(bot, st)
+	local kind, _, _, delay = classifyNow(bot, st)
+	st.walkLast = kind == "early" and "early-far" or kind or "wait"
 	if kind == "sure" then
 		bot:Action_AttackUnit(st.creep, true)
 		st.phase = "attack"
+		X.NoteSure(bot, st, delay)
 		return true
 	end
 	if
@@ -1113,10 +1416,78 @@ local function watchWalk(bot, st)
 	return false
 end
 
+-- [SHy-LH] t= <hero> hit-landed kind=lh|deny alive=yes|no hp-at-release= predicted= hit= hp-after= err=
+--   one frame after our released hit should have landed (#71, live game 173: misses could not tell our damage from the
+--   others' forecast). predicted: the HP the wind-up expected just before our hit; hit: our hit after armour; hp-after:
+--   the creep's HP then (-1 dead). With alive=yes, err = hp-after + hit - predicted: above 0, the creep had more HP than
+--   forecast (the others hit it less) or our hit did less than read. At most one line every LAND_LOG_GAP s per bot.
+local LAND_LOG_GAP = 1.5
+local function checkLanded(bot, now)
+	local land = bot._lhLand
+	if land == nil or now < land.at then
+		return
+	end
+	bot._lhLand = nil
+	if DotaTime() < (bot._lhLandLogAt or -99) then
+		return
+	end
+	bot._lhLandLogAt = DotaTime() + LAND_LOG_GAP
+	local creep = land.creep
+	local alive = creep ~= nil and not creep:IsNull() and creep:IsAlive()
+	local hpAfter = alive and creep:GetHealth() or -1
+	pcall(
+		print,
+		string.format(
+			"[SHy-LH] t=%.0f %s hit-landed kind=%s alive=%s hp-at-release=%d predicted=%.0f hit=%.0f hp-after=%d err=%s",
+			DotaTime(),
+			heroName(bot),
+			land.kind,
+			alive and "yes" or "no",
+			land.hpAtRelease or -1,
+			land.predicted or -1,
+			land.hit or -1,
+			hpAfter,
+			alive and string.format("%.0f", hpAfter + (land.hit or 0) - (land.predicted or 0)) or "-"
+		)
+	)
+end
+
+-- [SHy-LH] t= <hero> dmg-read attack= base= variance= low=   once per bot (the first low-roll read): the API reads
+-- behind LastHitRules.LowRoll, to check in the next game what GetAttackDamage / GetBaseDamageVariance return.
+-- The amount taken off GetAttackDamage() for our hit's low roll (LastHitRules.LowRoll).
+function X.LowRoll(bot)
+	local attack = bot:GetAttackDamage()
+	local variance = bot:GetBaseDamageVariance()
+	local low = Rules.LowRoll(attack, variance)
+	if not bot._lhDmgRead then
+		bot._lhDmgRead = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-LH] t=%.0f %s dmg-read attack=%s base=%s variance=%s low=%s",
+				DotaTime(),
+				heroName(bot),
+				tostring(attack),
+				tostring(bot:GetBaseDamage()),
+				tostring(variance),
+				tostring(low)
+			)
+		)
+	end
+	return low
+end
+
 -- Every frame (ItemUsageThink). Returns true while it owns the bot's order this frame (the caller then issues none).
 function X.Tick(bot)
 	local now = GameTime()
 	noteFrame(bot, now)
+	pcall(checkLanded, bot, now)
+	-- The eta-check probes (hp_timeline.lua): their own list, read every frame whatever the timing below does.
+	pcall(HpTimeline.Tick, bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	if overlayOwns(bot) then
 		return false
 	end
@@ -1125,21 +1496,30 @@ function X.Tick(bot)
 		return false
 	end
 	local creep = st.creep
-	if
-		bot:GetActiveMode() ~= BOT_MODE_LANING
+	-- The timing ends (the checks in their old order; why= only names it for walk-end).
+	local ended = nil
+	if bot:GetActiveMode() ~= BOT_MODE_LANING then
+		ended = "mode"
+	elseif bot:WasRecentlyDamagedByTower(1.0) then
 		-- An enemy tower on us: the tower-aggro step after this hook comes first.
-		or bot:WasRecentlyDamagedByTower(1.0)
+		ended = "tower"
+	elseif st.thinkAt ~= nil and st.thinkAt > (st.armedAt or -99) then
 		-- The last laning Think did not re-arm it (it gave another order: a deny, a harass hit). Before: only when that
 		-- Think ran in this same frame, so a Think that ran after the frame's Tick left the walk / attack armed for up to
 		-- ARM_MAX_AGE, and the next Tick could replace the Think's deny with the old last-hit attack.
-		or (st.thinkAt ~= nil and st.thinkAt > (st.armedAt or -99))
-		or now - (st.armedAt or -99) > ARM_MAX_AGE
-		or creep == nil
-		or creep:IsNull()
-		or not creep:IsAlive()
-	then
+		ended = "rethink"
+	elseif now - (st.armedAt or -99) > ARM_MAX_AGE then
+		ended = "age"
+	elseif creep == nil or creep:IsNull() or not creep:IsAlive() then
+		ended = "dead"
+	end
+	if ended ~= nil then
+		walkEnd(bot, st, ended)
 		bot._lhTiming = nil
 		return false
+	end
+	if st.walkExpect ~= nil and not st.walkArrived then
+		pcall(noteArrive, bot, st, now)
 	end
 	-- Our attack released (GetLastAttackTime moves at the release: game 063's probe read 5-200s since the last attack
 	-- while the swing was winding up).
@@ -1173,7 +1553,19 @@ function X.Tick(bot)
 			end
 		end
 		st.phase = "released"
+		st.released = true
 		st.windupAt = nil
+		if st.relPredicted ~= nil and creep ~= nil and not creep:IsNull() then
+			bot._lhLand = {
+				creep = creep,
+				at = now + X.TravelTime(bot, creep) + X.FrameGap(bot),
+				predicted = st.relPredicted,
+				hit = st.relHit,
+				hpAtRelease = st.relHp,
+				kind = creep:GetTeam() == bot:GetTeam() and "deny" or "lh",
+			}
+			st.relPredicted = nil
+		end
 		return false
 	end
 	local phase = st.phase

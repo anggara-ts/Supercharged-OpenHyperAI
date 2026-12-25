@@ -224,7 +224,10 @@ T.test("human orders: what a ping is on", function()
 	T.eq(R.Classify({ normal = false, visible = true, enemyHero = true }), "gank", "a ping on an enemy hero")
 	T.eq(R.Classify({ normal = false, roshan = true }), "rosh", "a ping on Roshan")
 	T.eq(R.Classify({ normal = false, visible = true, campDist = 150 }), "farm", "a ping on a camp")
-	T.eq(R.Classify({ normal = false, visible = true, waveSide = "theirs" }), "push", "a ping on their wave")
+	-- Maintainer decision (2026-12-23): "yes X-ping should win over creep fight". A non-normal ping near an enemy wave
+	-- (no building, camp, hero or Roshan under it) is a danger ping, not a push / defend.
+	T.eq(R.Classify({ normal = false, visible = true, waveSide = "theirs" }), "danger", "an X-ping by their wave")
+	T.eq(R.Classify({ normal = false, visible = true, waveSide = "ours" }), "danger", "an X-ping by a wave at ours")
 	T.eq(R.Classify({ normal = true, enemyHero = true, enemyHeroInFight = true }), "focus", "hero in a fight")
 	T.eq(R.Classify({ normal = true, enemyHero = true }), "gank", "hero alone")
 	T.eq(R.Classify({ normal = true, roshan = true, visible = false }), "rosh", "Roshan pit")
@@ -277,7 +280,7 @@ T.test("human orders: a danger ping needs no responders", function()
 	T.eq(decisions[3].answer, "far", "1300 away: not affected")
 	T.eq(R.DANGER_RADIUS, 1200, "maintainer: ~1200")
 	T.ok(R.DANGER_SAFE > R.DANGER_RADIUS, "backs off past the radius")
-	T.eq(#R.ReplyPlan("danger", "go", "agree", nil, {}), 0, "no chat reply")
+	T.eq(#R.ReplyPlan("danger", "go", "agree", nil, {}), 0, "nothing planned at the start (Rules.DangerReply answers)")
 	-- Three X-pings stay a danger ping: never forced (no team TP onto the danger spot).
 	obey = R.PickResponders("danger", {
 		{ id = 1, dist = 900, state = "ok" },
@@ -358,7 +361,7 @@ T.test(
 		T.eq(R.ShouldAck("push", { [9] = true }, 9), false, "said it for this chain already")
 		T.eq(R.ShouldAck("push", { [9] = true }, 7), true, "another bot of the chain")
 		T.eq(R.ShouldAck("push", nil, 7), true, "no acked table yet")
-		T.eq(R.ShouldAck("danger", {}, 7), false, "a danger ping: no line")
+		T.eq(R.ShouldAck("danger", {}, 7), false, "a danger ping: no line per bot (one reply per ping, DangerReply)")
 		-- Everyone joins later (fighting / dead): nothing now, each says its line at its first obey.
 		T.eq(#R.ReplyPlan("push", "queue", "forced", nil, { now = 500 }), 0, "queue: no reply")
 		-- Nobody goes: one short reason, said after the 3s a repeated ping has to force the order.
@@ -416,7 +419,8 @@ T.test("human orders: each order kind has its own reply line", function()
 	T.eq(R.AckKey("fog", nil, false), "on-my-way", "fog")
 	T.eq(R.AckKey("move", nil, false), "on-my-way", "move")
 	T.eq(R.AckKey("scout", nil, false), "on-my-way", "anything else")
-	for _, kind in ipairs({ "push", "defend", "gank", "farm", "rosh", "group", "fog" }) do
+	T.eq(R.AckKey("danger", nil, false), "backing-off", "an X-ping: backing off (2026-12-24)")
+	for _, kind in ipairs({ "push", "defend", "gank", "farm", "rosh", "group", "fog", "danger" }) do
 		T.ok(R.ACK_KEYS[R.AckKey(kind, "top", true)], kind .. " gives a known reply key")
 	end
 end)
@@ -612,12 +616,12 @@ T.test("human orders: reply lines per language", function()
 		"Leshrac, which lane? !push top / mid / bot",
 		"!push with !push"
 	)
-	for _, locale in ipairs({ "zh", "ru", "ja" }) do
+	for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
 		local line = Lines.Get(locale, "which_lane", "Leshrac", nil, { cmd = "!def" })
 		T.ok(line:find("!def", 1, true) ~= nil and line:find("!push", 1, true) == nil, locale .. " names !def")
 		T.ok(line:find("{cmd}", 1, true) == nil, locale .. " fills {cmd}")
 	end
-	for _, locale in ipairs({ "en", "zh", "ru", "ja" }) do
+	for _, locale in ipairs({ "en", "zh", "ru", "ja", "id" }) do
 		for key in pairs(Lines.en) do
 			T.ok(Lines[locale][key] ~= nil, locale .. " has " .. key)
 		end
@@ -740,4 +744,350 @@ T.test("human orders: a forced walk stops before enemy heroes on its way (#307, 
 	T.eq(R.WalkBlocked(3, 3), false, "as many of ours with the bot")
 	T.eq(R.WalkBlocked(4, 3), true, "outnumbered by more than the group")
 	T.eq(R.WalkBlocked(nil, nil), false, "nothing seen")
+end)
+
+-- #222: an X-ping never moved a bot. Game 080 t=2094-2101: the danger orders printed `affected=-` and Largo, 793-1404
+-- from the spot and pushing mid, was `ignore/busy:push-mid`; the back-off's desire (at most 0.85) was under that push.
+T.test("human orders: a danger ping moves the bots busy near it, at a desire above their team call", function()
+	local R = rules()
+	T.eq(R.Answer("danger", "busy:push-mid"), "obey", "a pushing bot backs off")
+	T.eq(R.Answer("danger", "busy:farm"), "obey", "a farming bot backs off")
+	T.eq(R.Answer("danger", "fight"), "ignore", "a fight is not left for an X-ping")
+	T.eq(R.Answer("danger", "losing"), "ignore", "nor a losing fight (its retreat decides)")
+	T.eq(R.Answer("danger", "retreat"), "ignore", "a retreat moves it away anyway")
+	T.eq(R.Answer("danger", "base"), "ignore", "a base defence stays")
+	T.eq(R.Answer("danger", "dead"), "ignore", "dead")
+	T.eq(R.Answer("farm", "busy:roshan"), "ignore", "a request still skips a busy bot")
+	local obey, _, _, decisions = R.PickResponders("danger", {
+		{ id = 1, dist = 1753, state = "busy:push-bot" },
+		{ id = 2, dist = 793, state = "busy:push-mid" },
+	}, R.Need("danger", {}))
+	T.eq(#obey, 1, "the bot within the radius")
+	T.eq(obey[1], 2, "Largo, 793 away, pushing mid")
+	T.eq(decisions[2].answer, "far", "1753 away: not affected")
+	T.eq(R.DangerDesire(nil), R.DANGER_DESIRE, "no retreat read")
+	T.ok(R.DangerDesire(nil) > 0.96, "above the Roshan gather (0.96) and a defend last stand (0.9)")
+	T.ok(R.DangerDesire(nil) > R.ASK_DESIRE + 0.05, "above the old back-off (a request + 0.05)")
+	T.ok(R.DangerDesire(nil) <= R.FORCED_DESIRE, "not above a forced order")
+	T.eq(R.DangerDesire(0.5), R.DANGER_DESIRE, "a weak retreat does not cut it")
+	T.near(R.DangerDesire(0.98), 0.96, 1e-9, "under a strong retreat")
+end)
+
+-- Maintainer decisions (2026-12-23): "X ping interrupt chase, farming, and roshan even already fight. human may see
+-- danger that may compromise the whole team" and "X-ping do not take off defend".
+T.test("human orders: an X-ping interrupts a chase, farming and a Roshan take, not a tower defence", function()
+	local R = rules()
+	-- Who joins the back-off.
+	T.eq(R.Answer("danger", "fight", false, true), "obey", "a chasing bot backs off")
+	T.eq(R.Answer("danger", "losing", false, true), "obey", "a chase it is losing too")
+	T.eq(R.Answer("danger", "fight", false, false), "ignore", "a bot trading hits stays in its fight")
+	T.eq(R.Answer("danger", "losing", false, false), "ignore", "a losing trade: its retreat decides")
+	T.eq(R.Answer("danger", "busy:roshan"), "obey", "a Roshan take backs off")
+	T.eq(R.Answer("danger", "busy:farm"), "obey", "farming backs off")
+	T.eq(R.Answer("danger", "busy:ally-defend"), "obey", "going on the hero that hits an ally is a chase")
+	T.eq(R.Answer("danger", "busy:defend-mid"), "ignore", "a tower defence keeps defending")
+	T.eq(R.Answer("danger", "busy:defend-top"), "ignore", "any lane")
+	T.ok(R.IsDefendState("busy:defend-bot"), "defend-bot is a tower defence")
+	T.ok(not R.IsDefendState("busy:ally-defend"), "ally-defend is not")
+	T.ok(not R.IsDefendState(nil), "nil is not")
+	-- Every other kind treats a chase as the fight it is.
+	T.eq(R.Answer("push", "fight", false, true), "queue", "a push waits for the chase")
+	T.eq(R.Answer("push", "losing", false, true), "obey", "a lost one may be left, as before")
+	T.eq(R.Answer("focus", "fight", false, true), "obey", "focus, as before")
+	T.eq(R.Answer("farm", "fight", false, true), "queue", "a camp waits")
+	local obey = R.PickResponders("danger", {
+		{ id = 1, dist = 600, state = "fight", chasing = true },
+		{ id = 2, dist = 500, state = "fight", chasing = false },
+		{ id = 3, dist = 700, state = "busy:defend-mid" },
+		{ id = 4, dist = 800, state = "busy:roshan" },
+	}, R.Need("danger", {}))
+	T.eq(#obey, 2, "the chaser and the Roshan bot")
+	T.eq(obey[1], 1, "the chaser (600)")
+	T.eq(obey[2], 4, "the Roshan bot (800)")
+	-- Winning the desire race: game 236 had Valve's attack mode at 1.22, Roshan finishing at 1.00, team roam at 1.02.
+	local latch = R.DangerLatch(nil, "attack", 1.22)
+	T.ok(R.DangerDesire(nil, latch) > 1.22, "above Valve's attack mode")
+	T.ok(R.DangerDesire(nil, R.DangerLatch(nil, "roshan", 1.0)) > 1.0, "above a Roshan take that is finishing")
+	T.ok(R.DangerDesire(nil, R.DangerLatch(nil, "team-roam", 1.02)) > 1.02, "above team roam")
+	T.eq(R.DangerLatch(nil, "defend-mid", 1.0), nil, "a tower defence is never outbid")
+	T.eq(R.DangerLatch(nil, "push-mid", 0.99), nil, "a push is capped instead (Orders.CapForOrder)")
+	T.eq(R.DangerDesire(nil, R.DangerLatch(nil, "farm", 0.5)), R.DANGER_DESIRE, "a low mode: the flat back-off")
+	T.eq(R.DangerLatch(latch, "roshan", 0.9), latch, "the outbid only goes up during one back-off")
+	T.near(R.DangerLatch(1.0, "roshan", 1.05), 1.07, 1e-9, "a rising Roshan desire raises it")
+	T.near(R.DangerDesire(0.98, latch), 0.96, 1e-9, "a strong retreat still wins")
+	T.eq(R.DangerDesire(0.5, latch), latch, "a weak retreat does not cut it")
+end)
+
+-- #222: with two humans on the team, every reader takes the newest ping of either, not the first human's.
+T.test("human orders: the newest ping among all the team's humans is read", function()
+	T.stub.reset({ hero = "npc_dota_hero_alchemist", time = 600 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local bot = GetBot()
+	local humans = {}
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if member ~= nil and member ~= bot and #humans < 2 then
+			humans[#humans + 1] = member
+			member.IsBot = function()
+				return false
+			end
+		end
+	end
+	T.eq(#humans, 2, "two humans in the stub team")
+	local times = { 590, 595 }
+	for i, human in ipairs(humans) do
+		human.GetMostRecentPing = function()
+			return { time = times[i], location = Vector(100 * i, 0, 0), normal_ping = true }
+		end
+	end
+	local who, ping = Fu.GetHumanPing()
+	T.ok(who == humans[2], "Fu: the second human pinged last")
+	T.eq(ping.time, 595, "Fu: the newest ping")
+	who, ping = Fu.Utils.GetHumanPing()
+	T.ok(who == humans[2], "Utils: the second human pinged last")
+	T.eq(ping.time, 595, "Utils: the newest ping")
+	who, ping = Orders.NewestHumanPing()
+	T.ok(who == humans[2], "orders: the second human pinged last")
+	T.eq(ping.time, 595, "orders: the newest ping")
+	times[1] = 599
+	who = Orders.NewestHumanPing()
+	T.ok(who == humans[1], "the first human pings again: his ping is read")
+end)
+
+-- Maintainer, 2026-12-24: "make bot reply when X-pinged". One reply per ping chain: the nearest bot it moved says
+-- "Backing off"; with none moved, the nearest tower defender says its busy line; nobody near: nothing.
+T.test("human orders: an X-ping gets one reply, from the nearest bot it moved", function()
+	local R = rules()
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	-- Two bots backed off: the nearer one answers.
+	local reply, why = R.DangerReply({
+		moved = { { id = 13, dist = 900 }, { id = 11, dist = 400 } },
+		pending = 0,
+		now = 100.2,
+		firstMoveAt = 100,
+	})
+	T.eq(why, "moved", "the ping moved bots")
+	T.eq(reply.id, 11, "the bot nearest the spot (400)")
+	T.eq(reply.key, "backing-off", "its back-off line")
+	T.eq(Lines.Get("en", reply.key, "Lina"), "Backing off", "what the player reads")
+	T.ok(R.ACK_KEYS[reply.key] and not R.IsRefusalKey(reply.key), "an ack: no refusal limit, no insist drop")
+	-- An asked bot has not moved yet: wait a moment, so the nearest of the bots moving at once speaks.
+	local settling = { moved = { { id = 13, dist = 900 } }, pending = 1, now = 100.2, firstMoveAt = 100 }
+	T.eq(R.DangerReply(settling), "wait", "settling")
+	settling.now = 100 + R.DANGER_REPLY_SETTLE
+	T.eq(R.DangerReply(settling).id, 13, "after the settle time the bot that moved answers")
+	T.eq(R.DangerReply({ moved = {}, pending = 2, now = 100 }), "wait", "nobody moved yet")
+	-- The same X-ping again within 3 s (a chain): answered already.
+	reply, why = R.DangerReply({ moved = { { id = 11, dist = 400 } }, chainReplied = true, now = 100 })
+	T.eq(reply, nil, "no second reply in a chain")
+	T.eq(why, "chain", "why: chain")
+	-- Nobody moved, tower defenders near the spot: the nearest says its busy line, with its lane.
+	local defenders = {
+		{ id = 12, dist = 1100, state = "busy:defend-top" },
+		{ id = 14, dist = 700, state = "busy:defend-mid" },
+	}
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 900 })
+	T.eq(why, "busy", "kept by a tower defence")
+	T.eq(reply.id, 14, "the nearest defender")
+	T.eq(reply.key, "busy-defend", "Rules.BusyKey")
+	T.eq(reply.lane, "mid", "its lane")
+	T.eq(Lines.Get("en", reply.key, "Lina", nil, { lane = reply.lane }), "Defending mid", "what the player reads")
+	-- A bot it moved beats a defender: still one reply.
+	reply = R.DangerReply({ moved = { { id = 11, dist = 1000 } }, pending = 0, defenders = defenders, now = 900 })
+	T.eq(reply.key, "backing-off", "the bot it moved answers")
+	-- Asked bots still pending: no busy line yet; once the back-off is over it comes.
+	T.eq(R.DangerReply({ moved = {}, pending = 1, defenders = defenders, now = 900 }), "wait", "wait for the asked bot")
+	reply = R.DangerReply({ moved = {}, pending = 1, defenders = defenders, now = 906, ended = true })
+	T.eq(reply.id, 14, "the back-off ended without a move: the defender")
+	-- The busy line is a reason: the team's 30 s limit applies.
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 900, lastRefusalAt = 890 })
+	T.eq(reply, nil, "a reason 10 s ago: quiet")
+	T.eq(why, "limit", "why: limit")
+	-- Nobody moved and nobody defends near the spot: no reply.
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = {}, now = 900 })
+	T.eq(reply, nil, "nobody near: nothing")
+	T.eq(why, "nobody", "why: nobody")
+	T.eq(select(2, R.DangerReply({ now = 900 })), "nobody", "empty input")
+end)
+
+-- The runtime of the reply above: the bots back off (the assemble mode's think), the next order tick picks the speaker
+-- and the reply queue says it, once.
+T.test("human orders: an X-ping is answered once, through the reply queue", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bots = {}
+	for slot = 1, 4 do
+		bots[slot] = GetTeamMember(slot)
+	end
+	-- 300 from slot 1; slot 3 is the nearest (about 141 away).
+	local loc = Vector(-4600, -4950, 0)
+	local order = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
+	T.eq(Orders.state.danger, order, "the back-off runs")
+	T.eq(#Orders.state.replies, 0, "nothing said before a bot moves")
+	for slot = 1, 4 do
+		T.ok(Orders.AssembleThink(bots[slot]), "slot " .. slot .. " backs off")
+	end
+	T.stub.time = 900.6
+	Orders.Tick(bots[1])
+	T.eq(#Orders.state.replies, 1, "one reply for the ping")
+	local reply = Orders.state.replies[1]
+	T.eq(reply.key, "backing-off", "the back-off line")
+	T.eq(reply.kind, "danger", "for the danger ping")
+	T.eq(reply.speakerId, bots[3]:GetPlayerID(), "said by the bot nearest the spot")
+	Orders.Tick(bots[3])
+	T.eq(#Orders.state.replies, 0, "said")
+	local said = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "said id=" .. order.id .. " kind=danger reply=backing-off", 1, true) then
+			said = said + 1
+		end
+	end
+	T.eq(said, 1, "[SHy-PING] said ... kind=danger reply=backing-off, once")
+	T.stub.time = 901.2
+	Orders.Tick(bots[1])
+	T.eq(#Orders.state.replies, 0, "no second reply on later ticks")
+	-- The same X-ping again (a chain): answered already.
+	local again = Orders.Start("danger", "insist", human, loc, {}, bots[1], "ask", 2, order.acked)
+	for slot = 1, 4 do
+		Orders.AssembleThink(bots[slot])
+	end
+	T.stub.time = 901.8
+	Orders.Tick(bots[1])
+	T.eq(again.reply, "none", "the chain's second ping: no reply")
+	T.eq(#Orders.state.replies, 0, "nothing queued")
+end)
+
+T.test("human orders: an X-ping that moves nobody gets one tower defender's busy line", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bots = {}
+	for slot = 1, 4 do
+		local member = GetTeamMember(slot)
+		member.GetActiveMode = function()
+			return BOT_MODE_DEFEND_TOWER_TOP
+		end
+		member.GetActiveModeDesire = function()
+			return 0.9
+		end
+		bots[slot] = member
+	end
+	local loc = Vector(-4600, -4950, 0)
+	local order = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
+	T.eq(Orders.state.danger, nil, "nobody backs off")
+	T.eq(order.reply, "busy-defend", "decided at the start")
+	T.eq(#Orders.state.replies, 1, "one reply")
+	T.eq(Orders.state.replies[1].speakerId, bots[3]:GetPlayerID(), "the defender nearest the spot")
+	-- Another X-ping 10 s later: the team's refusal limit keeps it quiet.
+	T.stub.time = 910
+	local second = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
+	T.eq(second.reply, "none", "no second busy line within 30 s")
+	T.eq(#Orders.state.replies, 1, "only the first one queued")
+end)
+
+-- Live game 36f2112, 48:32-48:36: the human alt-clicked ("Attack <hero>") Shadow Demon three times. The third click,
+-- right after he died, landed on empty ground where he had stood and read as an X-ping (order kind=danger count=3),
+-- so all four bots left the kill spot. A ping there within 3 s of the death is dropped.
+T.test("human orders: a ping where the order's hero just died is dropped, not read as danger", function()
+	local R = rules()
+	-- Times are GameTime() (a ping's clock); the order saw him dead at 2915.7.
+	local death = { x = 3250, y = 2600, at = 2915.7 }
+	local skip, dist, age = R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2915.8 }, false)
+	T.eq(skip, true, "t=2916: the third click, 17 from his last spot, is dropped")
+	T.near(dist, 17, 1, "its distance from the spot")
+	T.near(age, 0.1, 0.01, "its age after the death")
+	T.eq(
+		R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2915.5 }, false),
+		true,
+		"a click made just before the order saw the death is the same click"
+	)
+	T.eq(R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2918.6 }, false), true, "2.9 s after: still dropped")
+	-- 4 s after the death the same X-ping reads as danger, as before.
+	T.eq(R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2919.7 }, false), false, "4 s after: not dropped")
+	T.eq(R.Classify({ normal = false, visible = true }), "danger", "an X-ping on empty ground is danger")
+	-- The radius: HERO_RADIUS (500) plus 300.
+	T.eq(R.TARGET_DEAD_SPOT_RADIUS, R.HERO_RADIUS + 300, "the radius")
+	T.eq(R.OnTargetDeathSpot(death, { x = 3250 + 790, y = 2600, time = 2916 }, false), true, "790 away: dropped")
+	T.eq(R.OnTargetDeathSpot(death, { x = 3250 + 810, y = 2600, time = 2916 }, false), false, "810 away: read")
+	-- A living enemy hero on the spot: the ping is an order on him, as before. Any ping type counts.
+	T.eq(R.OnTargetDeathSpot(death, { x = 3265, y = 2608, time = 2915.8 }, true), false, "a living hero there: read")
+	T.eq(R.OnTargetDeathSpot(nil, { x = 3265, y = 2608, time = 2915.8 }, false), false, "no death: read")
+	T.eq(R.OnTargetDeathSpot(death, nil, false), false, "no ping")
+end)
+
+-- The runtime of the rule above: the click comes on the same think as the death, before the order tick saw it.
+T.test("human orders: the click right after the order's hero dies is skipped (skip why=target-dead-spot)", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 2915 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bot = GetTeamMember(1)
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	local enemy = enemies[1]
+	enemy._loc = Vector(3250, 2600, 0)
+	Orders.state.order = {
+		id = 29,
+		kind = "gank",
+		tier = "force-near",
+		target = enemy,
+		targetId = enemy:GetPlayerID(),
+		loc = Vector(3149, 2554, 0),
+		bots = {},
+		untilAt = 99999,
+		startedAt = 2915,
+	}
+	Orders.Tick(bot)
+	T.ok(Orders.state.order ~= nil, "he is alive: the gank runs")
+	T.eq(Orders.state.order.targetLoc.x, 3250, "his spot is kept while he is seen")
+	-- He dies; the next click lands where he stood, before the order's next tick.
+	enemy._alive = false
+	T.stub.time = 2915.1
+	local pingTime = T.stub.time + 90
+	human.GetMostRecentPing = function()
+		return { time = pingTime, location = Vector(3265, 2608, 0), normal_ping = false }
+	end
+	Orders.Tick(bot)
+	T.eq(Orders.state.order, nil, "the gank ended: target-dead")
+	T.eq(Orders.state.danger, nil, "no danger back-off")
+	T.eq(Orders.state.targetDeath.src, "seen", "his last seen spot")
+	local function skips()
+		local count = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, "skip why=target-dead-spot target=", 1, true) then
+				count = count + 1
+			end
+		end
+		return count
+	end
+	T.eq(skips(), 1, "[SHy-PING] skip why=target-dead-spot, once")
+	T.stub.time = 2915.4
+	Orders.Tick(bot)
+	T.eq(skips(), 1, "the same ping is not read again")
+	-- A click 1 s later: dropped too.
+	T.stub.time = 2916.1
+	pingTime = T.stub.time + 90
+	Orders.Tick(bot)
+	T.eq(skips(), 2, "the next click: one more skip line")
+	T.eq(Orders.state.danger, nil, "still no back-off")
+	-- A living enemy hero on the spot: an order on him, not dropped.
+	local other = enemies[2]
+	local otherLoc = other._loc
+	other._loc = Vector(3300, 2650, 0)
+	local ping = { time = T.stub.time + 90, location = Vector(3265, 2608, 0), normal_ping = false }
+	T.eq(Orders.SkipTargetDeathSpot(bot, ping), false, "a living hero there: read as usual")
+	other._loc = otherLoc
+	-- 4 s after the death: read as usual (an X-ping there is danger again).
+	T.stub.time = 2919.2
+	ping = { time = T.stub.time + 90, location = Vector(3265, 2608, 0), normal_ping = false }
+	T.eq(Orders.SkipTargetDeathSpot(bot, ping), false, "4 s after: not dropped")
 end)

@@ -14,8 +14,9 @@ local tTalentTreeList = {
 	{ ["t25"] = { 10, 0 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 10, 0 } },
 	{ ["t25"] = { 10, 0 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 10, 0 } },
 }
+-- Silence at level 2 (maintainer, 2026-12-07, #398: "death prophet add silence in the first 3 level").
 local tAllAbilityBuildList =
-	{ { 1, 3, 1, 3, 1, 6, 1, 3, 3, 2, 6, 2, 2, 2, 6 }, { 1, 3, 1, 3, 1, 6, 1, 3, 3, 2, 6, 2, 2, 2, 6 } }
+	{ { 1, 2, 1, 3, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 }, { 1, 2, 1, 3, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList
 local nTalentBuildList
 if sRole == "pos_2" then
@@ -27,28 +28,29 @@ else
 end
 local sRoleItemsBuyList = {}
 -- No starting Circlet (user report, game 033 20:00: still in her bag): nothing in these builds uses it.
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 98,742 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 23,892 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_circlet",
 	"item_mantle",
+	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_witch_blade",
 	"item_cyclone",
-	"item_ultimate_scepter",
 	"item_aghanims_shard",
 	"item_black_king_bar",
-	"item_ultimate_scepter_2",
-	"item_consecrated_wraps",
+	"item_ultimate_scepter",
 	"item_wind_waker",
+	"item_ultimate_scepter_2",
+	"item_witch_blade",
+	"item_consecrated_wraps",
 	"item_devastator",
 	"item_heart",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 64,867 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 15,517 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -57,41 +59,39 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_power_treads",
+	"item_phase_boots",
 	"item_cyclone",
-	"item_ultimate_scepter",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
 	"item_black_king_bar",
+	"item_wind_waker",
 	"item_ultimate_scepter_2",
 	"item_witch_blade",
-	"item_blink",
-	"item_wind_waker",
-	"item_devastator",
 	"item_heart",
+	"item_devastator",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 10,578 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,125 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_circlet",
 	"item_faerie_fire",
-	"item_mantle",
-	"item_null_talisman",
 	"item_magic_wand",
+	"item_null_talisman",
 	"item_power_treads",
 	"item_witch_blade",
-	"item_manta",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_black_king_bar",
 	"item_devastator",
 	"item_ultimate_scepter_2",
-	"item_mjollnir",
 	"item_cyclone",
-	"item_aghanims_shard",
+	"item_shivas_guard",
+	"item_kaya_and_sange",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 17,598 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 4,855 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -101,16 +101,17 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_cyclone",
-	"item_consecrated_wraps",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_wind_waker",
+	"item_shivas_guard",
+	"item_consecrated_wraps",
 	"item_kaya_and_sange",
-	"item_spirit_vessel",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_blink",
+	"item_wind_waker",
+	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 12,311 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 3,418 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -123,12 +124,11 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_spirit_vessel",
-	"item_rod_of_atos",
-	"item_ultimate_scepter_2",
+	"item_heart",
+	"item_kaya_and_sange",
 	"item_wind_waker",
-	"item_crellas_crozier",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_ultimate_scepter", "item_magic_wand", "item_black_king_bar", "item_magic_wand" }

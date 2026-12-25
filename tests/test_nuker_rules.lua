@@ -52,6 +52,100 @@ T.test("lane harass: Dragon Slave goes when it pushes the enemy under 60%", func
 	T.eq(R.HarassPushesOut(100, 0, 50), false, "no max HP")
 end)
 
+-- Dragon Slave line, datafeed hero_id 25: dragon_slave_distance 1075, width 275 at the start, 200 at the end.
+T.test("slave line: inside the narrowing wave, not behind her or past its reach", function()
+	local R = rules()
+	local function on(px, py)
+		return R.OnSlaveLine(0, 0, 500, 0, px, py, 1075, 275, 200)
+	end
+	T.eq(on(300, 0), true, "on the aim line")
+	T.eq(on(900, 0), true, "past the aim point, inside the reach")
+	T.eq(on(1100, 0), false, "past the reach")
+	T.eq(on(-50, 0), false, "behind her")
+	T.eq(on(0, 270), true, "270 to the side at the start (width 275)")
+	T.eq(on(1000, 220), false, "220 to the side near the end (width ~205)")
+	T.eq(on(1000, 190), true, "190 to the side near the end")
+	T.eq(R.OnSlaveLine(0, 0, 0, 0, 100, 0, 1075, 275, 200), false, "no direction")
+end)
+
+local function lane(overrides)
+	local s = {
+		ox = 0,
+		oy = 0,
+		length = 1075,
+		widthStart = 275,
+		widthEnd = 200,
+		creeps = {},
+		heroes = {},
+		spare = true,
+		canSpend = true,
+		inTowerRange = false,
+	}
+	for key, value in pairs(overrides or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("lane slave: spare mana sends the wave through 2+ killable creeps, with no hero", function()
+	local R = rules()
+	local creeps =
+		{ { x = 600, y = 0, kill = true }, { x = 700, y = 50, kill = true }, { x = 0, y = 700, kill = true } }
+	local r = R.LaneSlave(lane({ creeps = creeps }))
+	T.eq(r.why, "lane-wave", "two creeps die on one line")
+	T.eq(r.kills, 2, "kills")
+	T.eq(r.aim, "creep", "aimed at a creep")
+	T.eq(r.hero, nil, "no hero")
+	r = R.LaneSlave(lane({ creeps = { { x = 600, y = 0, kill = true }, { x = 700, y = 0, kill = false } } }))
+	T.eq(r.why, nil, "one creep dies: no wave")
+	T.eq(r.skip, "no-hero-few-kills", "skip reason")
+	r = R.LaneSlave(lane({ creeps = creeps, spare = false }))
+	T.eq(r.why, nil, "no spare mana: creeps alone are not worth it")
+end)
+
+T.test("lane slave: a line through the creeps and a hero wins over a wave-only line", function()
+	local R = rules()
+	local creeps = {
+		{ x = 600, y = 0, kill = true },
+		{ x = 650, y = 30, kill = true },
+		{ x = 700, y = -30, kill = true },
+		{ x = 0, y = 600, kill = true },
+		{ x = 50, y = 650, kill = true },
+	}
+	local heroes = { { x = 0, y = 900, pushOut = false } }
+	local r = R.LaneSlave(lane({ creeps = creeps, heroes = heroes }))
+	T.eq(r.why, "lane-both", "two creeps and the hero beat three creeps alone")
+	T.eq(r.kills, 2, "kills")
+	T.eq(r.hero, 1, "the hero is on the line")
+	-- Without spare mana the old rule still takes creeps together with a hero.
+	r = R.LaneSlave(lane({ creeps = creeps, heroes = heroes, spare = false }))
+	T.eq(r.why, "lane-both", "old rule: creeps plus a hero")
+end)
+
+T.test("lane slave: spare mana harasses the nearest hero; without it only a push-out hit", function()
+	local R = rules()
+	local heroes = { { x = 700, y = 0, pushOut = false }, { x = 0, y = 800, pushOut = true } }
+	local r = R.LaneSlave(lane({ heroes = heroes }))
+	T.eq(r.why, "lane-harass", "spare: harass")
+	T.eq(r.aim, "hero", "aimed at a hero")
+	T.eq(r.index, 1, "the nearest")
+	r = R.LaneSlave(lane({ heroes = heroes, spare = false }))
+	T.eq(r.why, "lane-harass", "not spare: the hit pushes the second hero out")
+	T.eq(r.index, 2, "the one it pushes out")
+	r = R.LaneSlave(lane({ heroes = { heroes[1] }, spare = false }))
+	T.eq(r.skip, "no-push-out", "not spare, nobody pushed out")
+	r = R.LaneSlave(lane({ heroes = heroes, spare = false, canSpend = false }))
+	T.eq(r.skip, "mana", "no spare and the reserve would break")
+end)
+
+T.test("lane slave: nothing inside an enemy tower's range", function()
+	local R = rules()
+	local creeps = { { x = 600, y = 0, kill = true }, { x = 700, y = 0, kill = true } }
+	local r = R.LaneSlave(lane({ creeps = creeps, heroes = { { x = 700, y = 0 } }, inTowerRange = true }))
+	T.eq(r.why, nil, "no cast")
+	T.eq(r.skip, "tower", "skip reason")
+end)
+
 local function combo(overrides)
 	local s = {
 		disabled = false,

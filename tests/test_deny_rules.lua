@@ -454,11 +454,12 @@ T.test("deny rules: an enemy hero's killing hit on an in-range deny, skip or bea
 	T.eq(R.HeroCloseRelease(70, 53, 52), false, "too far above our hit: still cancel")
 	T.eq(R.HeroCloseRelease(46, 45, 0), false, "no hero damage counted: no close release")
 	T.eq(R.HeroCloseRelease(40, 45, 46), false, "already kills: WindupDecision releases as kills")
-	-- Game 109: beat / near commit without chip this frame.
+	-- Game 109: beat commits without chip this frame.
 	T.eq(R.HeroCloseRelease(59, 42, 0, true), true, "beat race: 17 HP short within HERO_CLOSE_BEAT")
 	T.eq(R.HeroCloseRelease(80, 42, 0, true), false, "beat race: too far above our hit")
-	T.eq(R.HeroCloseRelease(59, 42, 0, false, true), true, "hero near creep: commit within HERO_CLOSE_NEAR")
-	T.eq(R.HeroCloseRelease(80, 42, 0, false, true), false, "hero near but creep still too high")
+	-- Live game 173: a hero merely near the creep no longer releases a swing that survives (the "near" case is gone).
+	T.eq(R.HeroCloseRelease(59, 42, 0, false, true), false, "hero near creep, no chip, no beat: cancel")
+	T.eq(R.HERO_CLOSE_NEAR, nil, "no near constant left")
 end)
 
 -- An enemy hero in range of the creep (100 away) attacking it: 0.4 s wind-up, 1.7 s per attack (stub).
@@ -581,7 +582,12 @@ T.test("deny pick in range: winding-up hero without attack target still skips (g
 	end
 	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "in-range anim hero kills first: no deny")
 	T.eq(skipLines("hero-first"), 1, "[SHy-LH] deny-skip why=hero-first")
-	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 70, "HeroHitsBefore counts the anim threat")
+	-- Game 188 (#71): the anim read still skips the deny (above) but no longer lowers the HP forecast.
+	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 0, "HeroHitsBefore: no attack target on the creep, no hit counted")
+	enemy.GetAttackTarget = function()
+		return creep
+	end
+	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 70, "targeting the creep: its hit counts")
 end)
 
 T.test("deny pick in range: an enemy hero's hit that lands first skips the creep (game 106)", function()
@@ -657,4 +663,103 @@ T.test("deny attempt: a beat pick after the first order still prints hero=beat (
 		end
 	end
 	T.eq(found, 1, "[SHy-LH] deny got ... hero=beat")
+end)
+
+T.test("attack delay: a ranged hero's walk into range counts for Sniper too (#71, live game 170)", function()
+	local src = T.read("bots/lib/general_utils/combat.lua")
+	local from = src:find("function Fu.GetAttackProDelayTime", 1, true)
+	local body = src:sub(from, src:find("function Fu.GetCreepAttackActivityWillRealDamage", from, true))
+	T.ok(body:find("npc_dota_hero_sniper", 1, true) == nil, "no Sniper exception in the walk term")
+	T.ok(body:find("(distance - attackRange - projectileOffset / 1.2) / moveSpeed", 1, true) ~= nil, "walk term kept")
+end)
+
+T.test("walk bias: the mean of the last 8 walk-in errors, clamped to 0..0.6 (#71, live game 181)", function()
+	local R = rules()
+	T.eq(R.WalkBias(nil), 0, "no samples")
+	local samples = nil
+	-- Game 181, Wraith King's walk-in misses: took - expect.
+	for _, sample in ipairs({ 0.68, -0.83, 0.76, 0.41, -0.05, 0.04, -0.26, 1.55 }) do
+		samples = R.WalkBiasAdd(samples, sample)
+	end
+	T.near(R.WalkBias(samples), 0.2875, 1e-6, "mean of 8")
+	samples = R.WalkBiasAdd(samples, 2.0)
+	T.eq(#samples, 8, "keeps the last 8")
+	T.near(samples[1], -0.83, 1e-6, "oldest dropped")
+	T.eq(R.WalkBias({ 1.5, 1.2 }), R.WALK_BIAS_MAX, "clamped high")
+	T.eq(R.WalkBias({ -0.5, -0.2 }), 0, "clamped low")
+	T.eq(#R.WalkBiasAdd({}, 0 / 0), 0, "NaN ignored")
+end)
+
+T.test("walk lost: a walk-in on its way that lands after the creep's death is dropped (#71, live game 181)", function()
+	local R = rules()
+	-- 300 units at 300 speed + 0.3 bias + 0.43 wind-up = 1.73 s, the creep dies in 1.2 s: lost.
+	T.eq(R.WalkLost(300, 300, 0.3, 0.43, 1.2), true, "too late")
+	T.eq(R.WalkLost(300, 300, 0.3, 0.43, 2.0), false, "in time")
+	T.eq(R.WalkLost(0, 300, 0.3, 0.43, 0.1), false, "in range: no walk")
+	T.eq(R.WalkLost(300, 300, 0.3, 0.43, math.huge), false, "nothing hits it")
+end)
+
+T.test("walk bias: the delay's walk terms add the bot's bias, melee and ranged (#71, live game 181)", function()
+	local src = T.read("bots/lib/general_utils/combat.lua")
+	local from = src:find("function Fu.GetAttackProDelayTime", 1, true)
+	local body = src:sub(from, src:find("function Fu.GetCreepAttackActivityWillRealDamage", from, true))
+	local _, count = body:gsub("bot%._lhWalkBias", "")
+	T.eq(count, 2, "both walk terms")
+end)
+
+T.test("walk bias samples: the walk to reach only, holds and stops left out (#71, game 183)", function()
+	local R = rules()
+	-- Game 183 clean walk-ins read +0.1 to +0.4 s late.
+	T.near(R.WalkSample(1.25, 1.0), 0.25, 1e-6, "a walk 0.25 s slower than the straight line")
+	T.near(R.WalkSample(0.9, 1.0), -0.1, 1e-6, "a little early")
+	T.eq(R.WalkSample(0.25, 0.1), nil, "too short a walk to measure")
+	T.eq(R.WalkSample(3.0, 1.0), nil, "stopped on the way (a hold or another order)")
+	T.eq(R.WalkSample(0.4, 1.0), nil, "moved by another order")
+	T.eq(R.WalkSample(nil, 1.0), nil, "no clock")
+	-- Melee 150 range, hero 24, creep 16: arrived within 200.
+	T.eq(R.WalkReach(150, 24, 16), 200, "reach: range, both bodies, slack")
+end)
+
+T.test("walk bias: fed by the walk's arrival, not by the creep's death (#71, game 183)", function()
+	local laning = T.read("bots/mode_laning_generic.lua")
+	local deny = T.read("bots/lib/systems/deny_timing.lua")
+	T.ok(laning:find("LastHitTiming.NoteWalk,", 1, true) == nil, "no outcome sample from last hits")
+	T.ok(deny:find("LastHitTiming.NoteWalk,", 1, true) == nil, "no outcome sample from denies")
+	local timing = T.read("bots/lib/systems/last_hit_timing.lua")
+	T.ok(timing:find("DenyRules.WalkSample(", 1, true) ~= nil, "arrival sample")
+end)
+
+T.test("deny rules: the shared contest rule (#71, games 186-188; the deny pick no longer applies it)", function()
+	local R = rules()
+	-- Game 186: early starts on creeps at 100-140 HP, our hit 58-66, MudBot's Sniper in range: lost (killer=hero).
+	T.eq(R.EarlyContested(128, 58, { -200 }), true, "128 HP, a ranged hero in range")
+	T.eq(R.EarlyContested(128, 58, { 140 }), false, "game 188: a hero 140 outside his range is not a contest")
+	T.eq(R.EarlyContested(128, 58, { 400 }), false, "the hero too far")
+	T.eq(R.EarlyContested(70, 58, { -200 }), false, "70 HP is within 1.3 of our hit: the early swing stays")
+	T.eq(R.EarlyContested(128, 58, {}), false, "no ranged enemy hero")
+	T.eq(R.EarlyContested(128, 58, nil), false, "no list")
+end)
+
+T.test("deny rules: a melee core's walk-in waits while an ally trades with 2+ heroes (#71, game 189 0:40)", function()
+	local R = rules()
+	-- Game 189 t=41: Wraith King (range 150, pos 1) walked to a deny while Crystal Maiden traded Mars and Lion.
+	T.eq(R.AllyTradeSkip(150, 1, true, 2), true, "WK, a walk, 2 enemy heroes at the trading ally")
+	T.eq(R.AllyTradeSkip(150, 1, false, 2), false, "in range: the deny stays")
+	T.eq(R.AllyTradeSkip(550, 2, true, 2), false, "a ranged core (Sniper) is not held")
+	T.eq(R.AllyTradeSkip(150, 4, true, 2), false, "a support is not held")
+	T.eq(R.AllyTradeSkip(150, 1, true, 1), false, "one enemy hero is no trade to hold for")
+	T.eq(R.AllyTradeSkip(150, 1, true, 0), false, "no ally trading")
+	T.eq(R.AllyTrading(true, false, false), true, "the ally attacks a hero")
+	T.eq(R.AllyTrading(false, true, false), true, "a hero hit the ally in the last 2 s")
+	T.eq(R.AllyTrading(false, false, true), true, "an enemy hero targets the ally")
+	T.eq(R.AllyTrading(false, false, false), false, "no trade")
+end)
+
+T.test("deny rules: the ally-trade skip is wired at the pick and the kept sure deny (#71, game 189; source)", function()
+	local deny = T.read("bots/lib/systems/deny_timing.lua")
+	T.ok(deny:find('lane_ally_trade").Skip(bot, creep, "pick")', 1, true) ~= nil, "pick")
+	local timing = T.read("bots/lib/systems/last_hit_timing.lua")
+	T.ok(timing:find('lane_ally_trade").Skip(bot, st.creep, "keep")', 1, true) ~= nil, "kept sure deny")
+	local trade = T.read("bots/lib/systems/lane_ally_trade.lua")
+	T.ok(trade:find("deny-skip why=ally-trade", 1, true) ~= nil, "log line")
 end)

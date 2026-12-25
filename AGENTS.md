@@ -17,7 +17,7 @@ else is tooling, tests and docs. The one exception is `bots/dev/`: a test game g
 | `bots/lib/func_utils.lua` (`Fu`) | Shared helpers, assembled from `bots/lib/general_utils/*.lua`. |
 | `bots/lib/systems/` | Shared systems: push, defend, wards, items, roles, logging, version. |
 | `bots/lib/hero/` | Shared hero code: minions/illusions, Rubick's stolen spells (`rubick_hero/`), sub-units. |
-| `bots/lib/data/` | Static tables (hero names, matchups, position weights, spell lists). |
+| `bots/lib/data/` | Static tables (hero names, matchups, position weights, spell lists; `game_values.lua` is generated from the game files by `tools/game-values.js`). |
 | `bots/lib/dota/` | Dota API names and constants (`index`, `enums`, `interfaces`, `heroes`). |
 | `bots/lib/vendor/` | Generic libraries: `json` (dkjson), `native_operators`. |
 | `bots/mode_*_generic.lua` | Bot modes (laning, farm, retreat, push, defend, roshan, rune, ward, ...). |
@@ -68,6 +68,14 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
   (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
   lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
   ~35s). Do not add the file back.
+- **Outpost (`mode_outpost_generic.lua`, #111) - ours, trial answered: no.** Our outpost mode can't capture since
+  7.42 (no `ability_capture`), but it also carries the hero holds, the Chain Frost spread, Tinker's heal and the
+  roaming, so the file stays. `Customize.Outpost_Native_Trial = true` (local test lineup only) makes it define no
+  callbacks, so Valve's outpost mode runs for that game; `bots/lib/systems/outpost_native.lua` logs its visits
+  (`[SHy-OUTPOST] native-trial=on|off`, `native-enter` / `native-channel` / `native-exit`, `owner`) and rescues a
+  stalled one like the watcher's. Answer (two trial games, 2026-12): Valve's outpost mode does not capture either.
+  It never had `ability_capture` (`capture=nil` on all 163 `native-exit` lines of game 130, closest visit ~120),
+  never channelled it, and the game's own count was 0 captures. So our mode stays; keep the switch off.
 
 Prefix a file with `--` only for a short local test, never as a long-term "disabled" copy: delete it instead.
 
@@ -186,6 +194,11 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   installed game files (`scripts/npc` inside the VPKs) or the Valve datafeed
   (`https://www.dota2.com/datafeed/herodata?language=english&hero_id=N`). Cite the source in a comment when it
   drives a number.
+- **Game values the code needs go into the generated table** (#535): `bots/lib/data/game_values.lua` is written by
+  `node tools/game-values.js` from the extracted game files (tower stats, ability cast ranges and radii per level;
+  never edit it by hand). A new table of game values (another unit, an item value) goes into the tool's `MANIFEST`
+  and is read through `GameValues`, not written as a literal. After a patch the regenerated file's diff is the
+  changed-value list, and `node tools/game-values.js --check` lists comments that still cite an old number.
 - The bot API differs from online docs; see `docs/BOT_API_RUNTIME.md` (e.g. no vector-targeted cast order).
 - **Known limitations** (what bots can't do because the API or engine doesn't allow it) are listed in the main post
   of [discussion #50](https://github.com/anggara-ts/Supercharged-OpenHyperAI/discussions/50). When a game, test or source
@@ -199,6 +212,11 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
 - Diagnostic lines use `print(string.format("[SHy-<TAG>] t=%.0f <hero> <what> key=value ...", DotaTime(), ...))`.
   (The prefix was OHA until #221; the tools read both, so old logs, tracker items and PR texts still match.)
   Always include `t=` (game seconds) and the hero name.
+- **The console switch** (#538): `Customize.Debug_Log` in `bots/customize/general.lua`. The shipped value is `false`:
+  a Workshop player's console shows only `[SHy-BUILD]`, `[SHy-MATCH]` and `[SHy-ERROR]`
+  (`DEBUG_LOG_KEEP` in `bots/lib/systems/global_overrides.lua`). The local test lineup sets it to `true`; unset
+  (the line removed) means on in a build with `bots/customize/build_info.lua` (a git clone or a test-game export).
+  A line a player's bug report needs goes into `DEBUG_LOG_KEEP`; the tests force the switch on (`OHA_DEBUG_LOG`).
 - Throttle: at most once per few seconds per bot, or only when the decision changes. A line printed every think
   is a bug (it floods the console and costs FPS).
 - Add a log to every new or uncertain behaviour so the next game proves it works. Remove or mute logs for
@@ -295,9 +313,11 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    agent when running live game"). The game runs the exported copy in `vscripts/bots`, not the clone, so an
    obvious fix (a clear bug with a known cause, or a decision the maintainer just made) starts at once in a
    background fix agent in that PR's worktree (`.worktree/...`) with the shared fix brief; the lead keeps answering
-   live notes. A judgement call waits for the maintainer. During the game nobody touches the main clone or
-   `test/next`, and nobody runs `tools/test-build.js` or `tools/export-bots.js`; the fixes go into the next build
-   after "game ended".
+   live notes. A judgement call waits for the maintainer. A running game keeps the scripts it loaded at the start:
+   editing the clone, rebuilding `test/next` or exporting into `vscripts/bots` changes nothing in it until the
+   game ends, unless the maintainer types `dota_bot_reload_scripts` (maintainer, 2026-12-21: "you may change the
+   script even when i am running it"). So the next build may be prepared during a game; say so when it is exported,
+   so a reload is not typed by mistake.
 8. **Review the game** (below), then for the tracked PRs. "game ended" (or the game is over and the maintainer
    asked for an after-action) is the go-ahead for the whole review: run `node tools/after-game.js` at once, analyse
    the game, file or update the issues for the findings and the maintainer's live notes, and start the fixes
@@ -343,6 +363,7 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
 
 Observations and requests from the maintainer (in chat, PR comments or issues) can be wrong: a misread of the
 game, an outdated mechanic, or an idea that has a better alternative. Not every comment has to be implemented.
+The maintainer is open to being wrong (2026-11-28): argue when a request does not make sense, and do not carry out every request.
 - Check each one against the log, the game data and, where it helps, online sources (the Valve datafeed,
   Liquipedia / the Dota 2 wiki, patch notes) before acting on it. Cite what you found.
 - If the evidence disagrees, or you see a better approach, say so plainly and suggest the alternative instead
@@ -400,6 +421,10 @@ came with (or a small `docs/` PR).
   command or a human on Dire) and which lineup hero the seat leaves out. Pick the seat that leaves out the
   lineup hero whose pending items matter least. Record every decision the maintainer makes on the issue card or PR it is about (a comment
   that quotes it), so later sessions and agents see it.
+- **Questions come with a default** (maintainer, 2026-12-23: "when need a decision for me, please always give your
+  default answer with reasoning. but final verdict is from me"). Every question to the maintainer (in chat, a
+  morning report, an issue or PR) states the answer you would pick and why, from the log, the game data or the code.
+  It stays a question: do not act on the default until the maintainer decides.
 - **GitHub account.** Every GitHub call in this repo uses `gh_personal` (the anggara-ts login). The tools
   (`tools/github_cli.js`) pick `gh_personal` when it is on PATH, and `gh` only when that wrapper is missing.
   `GH` names another binary only in that fallback (maintainer, 2026-11-26).
@@ -428,7 +453,7 @@ came with (or a small `docs/` PR).
 - **Local test settings.** The maintainer's uncommitted `bots/customize/general.lua` keeps `Weak_Hero_Cap = 5` while
   testing (shipped default 1): remind the maintainer to set it back when a test series ends.
 - **After every Dota patch** run [`/patch-update`](.claude/skills/patch-update/SKILL.md) (sources:
-  `docs/PATCH_UPDATE.md`): it diffs the `[SHy-API]` dump. Also check whether outposts work for bots
+  `docs/PATCH_UPDATE.md`): it diffs the `[SHy-API]` dump and regenerates `bots/lib/data/game_values.lua`. Also check whether outposts work for bots
   again (since 7.42 our outpost mode never has `ability_capture`, `[SHy-OUTPOST] capture-off`; watchers work through
   Valve's own watcher mode, see "Valve default modes we keep on purpose";
   #111, discussion #50); remind the maintainer to re-implement them when Valve fixes it.
@@ -447,5 +472,5 @@ came with (or a small `docs/` PR).
 - Do not merge or rebase a pull request into `main`. Squash-merge it (`gh_personal pr merge <pr> --squash`).
 - Do not merge a PR with game-visible changes before its tracker items pass in a game.
 - Do not close an issue while any of its task items is open; do not write `Closes #N` in a PR.
-- Do not push `test/next`. While a test game is running, do not touch the main clone, `test/next` or
-  `vscripts/bots` (no test-build, no export); fixes go to PR worktrees only (step 7).
+- Do not push `test/next`. Exporting during a game is allowed (the game keeps what it loaded, step 7), but tell
+  the maintainer, since `dota_bot_reload_scripts` would load the new copy mid-game.

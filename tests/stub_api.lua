@@ -108,6 +108,7 @@ local CONSTANTS = {
 	UNIT_LIST_ALLIED_CREEPS = 3,
 	UNIT_LIST_ALLIED_WARDS = 4,
 	UNIT_LIST_ALLIED_BUILDINGS = 5,
+	UNIT_LIST_ALLIED_OTHER = 6,
 	UNIT_LIST_ENEMIES = 7,
 	UNIT_LIST_ENEMY_HEROES = 8,
 	UNIT_LIST_ENEMY_CREEPS = 9,
@@ -518,7 +519,7 @@ function UnitImpl:GetSecondsPerAttack()
 	return 1.7
 end
 function UnitImpl:GetBoundingRadius()
-	return 24
+	return self._radius or 24
 end
 function UnitImpl:GetCurrentVisionRange()
 	return 1800
@@ -579,7 +580,7 @@ function UnitImpl:IsFacingLocation()
 	return true
 end
 function UnitImpl:GetAttackTarget()
-	return nil
+	return self._attackTarget
 end
 UnitImpl.GetTarget = UnitImpl.GetAttackTarget
 UnitImpl.GetAbilityTarget = UnitImpl.GetAttackTarget
@@ -1194,6 +1195,8 @@ function Stub.install(root)
 		rawset(_G, name, f)
 	end
 	rawset(_G, "dofile", stubDofile)
+	-- #538: every [SHy-*] line prints in the tests (global_overrides.lua's console switch), whatever general.lua says.
+	rawset(_G, "OHA_DEBUG_LOG", true)
 	rawset(_G, "CDOTA_Bot_Script", UnitClass)
 	rawset(_G, "CDOTABaseAbility_BotScript", AbilityClass)
 	math.random = stubRandom

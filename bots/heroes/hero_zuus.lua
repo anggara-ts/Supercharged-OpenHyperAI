@@ -36,7 +36,7 @@ if sRole == "pos_5" then
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 79,836 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 43,152 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -48,38 +48,41 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_arcane_boots",
 	"item_kaya",
 	"item_ultimate_scepter",
+	"item_cyclone",
 	"item_yasha_and_kaya",
 	"item_refresher",
-	"item_travel_boots",
 	"item_octarine_core",
+	"item_wind_waker",
 	"item_ultimate_scepter_2",
 	"item_phylactery",
-	"item_aether_lens",
+	"item_caduceus",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 3,389 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 2,313 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_branches",
+	"item_enchanted_mango",
 	"item_mantle",
 	"item_circlet",
-	"item_enchanted_mango",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_yasha_and_kaya",
 	"item_refresher",
 	"item_octarine_core",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_aether_lens",
 	"item_phylactery",
-	"item_aghanims_shard",
+	"item_cyclone",
+	"item_wind_waker",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,475 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,132 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -88,20 +91,20 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_yasha_and_kaya",
 	"item_ultimate_scepter",
-	"item_soul_booster",
+	"item_yasha_and_kaya",
 	"item_refresher",
-	"item_octarine_core",
+	"item_soul_booster",
 	"item_travel_boots",
+	"item_octarine_core",
 	"item_ultimate_scepter_2",
 	"item_aether_lens",
-	"item_black_king_bar",
-	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_phylactery",
+	"item_aghanims_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 92,338 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 50,115 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -113,16 +116,16 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_arcane_boots",
 	"item_kaya",
 	"item_ultimate_scepter",
-	"item_refresher",
 	"item_yasha_and_kaya",
+	"item_refresher",
 	"item_octarine_core",
 	"item_ultimate_scepter_2",
 	"item_aether_lens",
-	"item_force_staff",
+	"item_cyclone",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 52,956 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 30,427 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -132,13 +135,12 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_kaya",
 	"item_ultimate_scepter",
-	"item_yasha_and_kaya",
 	"item_refresher",
 	"item_octarine_core",
 	"item_ultimate_scepter_2",
 	"item_aether_lens",
+	"item_cyclone",
 	"item_force_staff",
 	"item_aghanims_shard",
 	"item_moon_shard",

@@ -12,12 +12,14 @@ local tAllAbilityBuildList = { { 1, 3, 1, 2, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 1, 144,411 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 95,555 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
-	"item_double_branches",
+	"item_branches",
+	"item_circlet",
 	"item_magic_stick",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_radiance",
@@ -30,22 +32,24 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_ultimate_scepter_2",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 3,593 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,913 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_double_branches",
 	"item_circlet",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_radiance",
 	"item_manta",
 	"item_basher",
 	"item_skadi",
-	"item_aghanims_shard",
 	"item_abyssal_blade",
+	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_black_king_bar",
+	"item_disperser",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 4 has 702 matches, built from pos 5 (1,122) (tools/item-builds/generate.js).
@@ -86,12 +90,14 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 5,815 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 3,925 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
-	"item_double_branches",
+	"item_branches",
 	"item_magic_stick",
+	"item_circlet",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_blade_mail",
@@ -100,8 +106,8 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_basher",
 	"item_heart",
 	"item_aghanims_shard",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 -- Sell pair { owned item, item to sell }: Quelling Blade goes once Manta Style is owned. The old trigger was
