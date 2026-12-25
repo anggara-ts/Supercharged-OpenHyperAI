@@ -2769,8 +2769,9 @@ local function RoshanGuardSpot(bot)
 	end
 	return spot, what, owner
 end
--- The effect line, once per Aegis per team: who took it, and was it the claimer. A taker outside the team (an
--- enemy snatch) or an Aegis that is just gone prints lost=yes and no match= field.
+-- The effect line, once per Aegis per team: who took it, and was it the claimer. A human may take it at any time, also
+-- after the claim went on to a bot (game 252, both of them): match=human. A taker outside the team (an enemy snatch) or
+-- an Aegis that is just gone prints lost=yes and no match= field.
 local function AegisTakenCheck()
 	local state = aegisClaims[GetTeam()]
 	local now = DotaTime()
@@ -2789,6 +2790,14 @@ local function AegisTakenCheck()
 	end
 	state.reported = true
 	local claimer = state.unit
+	local result = "match=no"
+	if taker == nil then
+		result = "lost=yes"
+	elseif taker == claimer then
+		result = "match=yes"
+	elseif taker.IsBot ~= nil and not taker:IsBot() then
+		result = "match=human"
+	end
 	pcall(
 		print,
 		string.format(
@@ -2797,7 +2806,7 @@ local function AegisTakenCheck()
 			taker ~= nil and HeroShort(taker) or "team",
 			taker ~= nil and HeroShort(taker) or "none",
 			claimer ~= nil and HeroShort(claimer) or "none",
-			taker == nil and "lost=yes" or (taker == claimer and "match=yes" or "match=no"),
+			result,
 			state.why or "-"
 		)
 	)
@@ -3373,6 +3382,9 @@ local function RoshanRemember(bot, item, fields)
 	bot._roshReturn = bot._roshReturn or {}
 	table.insert(bot._roshReturn, entry)
 	bot._roshDropAt = DotaTime()
+	-- The hold starts with the drop: the next team-roam think sets it too late. Game 252 t=769: Lion put his lotus down
+	-- at the fountain (`backpack-move`) and took the forecast TP in the same frame; it lay there for 421 s.
+	RoshanHoldTp(bot, "room-drop")
 	bot:Action_DropItem(item, bot:GetLocation())
 end
 -- A put-aside item seen out of the bag has left it (the drop landed): RoshanReturnTarget's picked-up why=gone versus

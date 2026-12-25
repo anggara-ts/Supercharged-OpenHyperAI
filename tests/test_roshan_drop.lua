@@ -301,6 +301,11 @@ T.test("roshan drop: a backpack item goes into a free main slot by a drop and a 
 	T.ok(Item.TryPickupRoshanDrop(unit), "puts it down")
 	T.eq(world.orders[#world.orders], "drop item_gem", "the Gem first (main-only), not the cheaper ward")
 	T.eq(world.printed("backpack%-move item=gem from=7"), 1, "the move line")
+	T.ok(
+		(unit._noTpUntil or -999) > Stub.time,
+		"no TP in the same instant (game 252 t=769: Lion's lotus stayed behind)"
+	)
+	T.eq(world.printed("tp%-hold why=room%-drop"), 1, "the hold line")
 	world.land()
 	T.ok(Item.TryPickupRoshanDrop(unit), "picks it up")
 	T.eq(world.orders[#world.orders], "pick item_gem", "pick order")
@@ -598,6 +603,31 @@ T.test("aegis claim: one claimer for the team (best KDA of one rank), one line",
 	Stub.time = 1880
 	Item.RoshanDropDesire(team[1])
 	T.eq(printed("aegis%-taken"), 1, "once")
+end)
+
+T.test("aegis claim: a human who takes the Aegis late is no mismatch", function()
+	-- Game 252 t=1946-1954 and t=2959-2966: the human's 5 s ran out, the claim went to a bot 2683 and 2119 away, and the
+	-- human picked the Aegis up 3 s and 2 s later: `aegis-taken hero=sniper claimer=earthshaker match=no`.
+	local _, Item, team, loc, printed, short = claimScene({ 1, 2, 9, 0, 3 })
+	Stub.time = 1951
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "a bot has the claim")
+	team[2].IsBot = function()
+		return false
+	end
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	team[2].FindItemSlot = function(_, name)
+		return name == "item_aegis" and 2 or -1
+	end
+	team[2]._items[2] = {
+		GetName = function()
+			return "item_aegis"
+		end,
+	}
+	Stub.time = 1954
+	Item.RoshanDropDesire(team[1])
+	T.eq(printed("aegis%-taken hero=" .. short(2) .. " claimer=" .. short(3) .. " match=human"), 1, "match=human")
 end)
 
 T.test("aegis claim: a claimer that makes no progress is released to the next best KDA", function()
