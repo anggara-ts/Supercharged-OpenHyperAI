@@ -21,6 +21,10 @@ Rules.ALLY_ZONE = 1300
 -- Outside a defend mode the bot must be this close to the tower, and the tower hit by a hero, to hold there.
 Rules.NEAR_TOWER = 1300
 Rules.MIN_HEROES = 2
+-- The team's defend call holds at a T1 / T2 instead of fighting (team_board.lua stamps bot._boardHoldAt on every step of
+-- such a hold, #466) while the stamp is this fresh. Maintainer, 2026-12-25: "let them chip when waiting for allies to
+-- arrive": that hold is about strength, so it also waits with as many of us there as of them.
+Rules.TEAM_HOLD_SECONDS = 1
 -- An ultimate needs this many heroes in reach, or the tower below ULT_TOWER_HP of its health.
 Rules.ULT_MIN_HEROES = 3
 Rules.ULT_TOWER_HP = 0.25
@@ -67,6 +71,7 @@ end
 --   towerHit       the tower was hit by an enemy hero just now
 --   enemies        enemy heroes within TOWER_ZONE of the tower
 --   allies         our heroes within ALLY_ZONE of the tower (the bot included)
+--   teamHold       the team's defend call holds there (Rules.TeamHold): our number does not matter then
 --   botToEnemies   the bot's distance to the middle of those enemies
 --   towerToEnemies the tower's distance to it
 -- Returns ok, why.
@@ -80,7 +85,7 @@ function Rules.Trigger(s)
 	if (s.enemies or 0) < Rules.MIN_HEROES then
 		return false, "few-heroes"
 	end
-	if (s.allies or 0) >= s.enemies then
+	if (s.allies or 0) >= s.enemies and not s.teamHold then
 		return false, "not-outnumbered"
 	end
 	-- Behind the tower: the group reaches the tower before it reaches the bot.
@@ -88,6 +93,11 @@ function Rules.Trigger(s)
 		return false, "in-front"
 	end
 	return true, "hold"
+end
+
+-- Is the team's hold on? holdAt: the bot's last step of it (bot._boardHoldAt; nil: none, or a build without that stamp).
+function Rules.TeamHold(holdAt, now)
+	return holdAt ~= nil and now >= holdAt and now - holdAt <= Rules.TEAM_HOLD_SECONDS
 end
 
 -- The point toward `point` from `origin` that is at most range - CAST_MARGIN away.

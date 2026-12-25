@@ -101,6 +101,11 @@ T.test("trigger: holds behind the tower, outnumbered, in a defend mode", functio
 	T.eq((R.Trigger(with({ defending = false, nearTower = true, towerHit = true }))), true, "holding at a hit tower")
 	T.eq(select(2, R.Trigger(with({ enemies = 1 }))), "few-heroes", "one hero")
 	T.eq(select(2, R.Trigger(with({ allies = 3 }))), "not-outnumbered", "3 vs 3: the fight logic, not a poke")
+	T.eq((R.Trigger(with({ allies = 3, teamHold = true }))), true, "3 vs 3, and the team holds for strength (#466)")
+	T.eq(select(2, R.Trigger(with({ teamHold = true, enemies = 1 }))), "few-heroes", "still two heroes at least")
+	T.eq(R.TeamHold(100, 100.5), true)
+	T.eq(R.TeamHold(100, 101.5), false, "the hold is over")
+	T.eq(R.TeamHold(nil, 100), false, "no team call")
 	T.eq(select(2, R.Trigger(with({ botToEnemies = 300 }))), "in-front", "the bot is nearer the group than the tower")
 end)
 
@@ -345,7 +350,9 @@ T.test("module: a bot holding behind our Ancient casts at the heroes hitting it 
 	T.eq(s.orders[1].ability, s.rite, "Blood Rite")
 	T.ok((s.orders[1].loc - s.ancient._loc):Length2D() <= 900, "on the group in front of the Ancient")
 	T.ok(
-		s.printed("%[SHy%-POKE%] t=2995 bloodseeker cast spell=bloodseeker_blood_bath heroes=4 need=2 .* at=ancient$"),
+		s.printed(
+			"%[SHy%-POKE%] t=2995 bloodseeker cast spell=bloodseeker_blood_bath heroes=4 need=2 .* at=ancient hold=%-$"
+		),
 		"the line: " .. tostring(s.printed("SHy%-POKE"))
 	)
 end)
@@ -384,5 +391,22 @@ T.test("module: a tower with the same heroes at it goes before the Ancient", fun
 		return { tower }
 	end
 	T.eq(s.HoldPoke.Think(s.bot), true)
-	T.ok(s.printed("cast spell=bloodseeker_blood_bath .* at=tower$"), tostring(s.printed("SHy%-POKE")))
+	T.ok(s.printed("cast spell=bloodseeker_blood_bath .* at=tower hold=%-$"), tostring(s.printed("SHy%-POKE")))
+end)
+
+-- Maintainer, 2026-12-25: "let them chip when waiting for allies to arrive". The team's defend call holds at a tower for
+-- strength with as many of us there as of them (#466); before, the poke waited for a smaller number of ours.
+T.test("module: while the team's defend call holds, a poke needs no smaller number of ours (#466)", function()
+	local s = behindAncient()
+	for i, ally in ipairs(Stub.teams[TEAM_RADIANT]) do
+		if ally ~= s.bot then
+			ally._loc = s.ancient._loc + Vector(-100 * i, -300, 0)
+		end
+	end
+	s.bot._boardHoldAt = 2993
+	T.eq(s.HoldPoke.Think(s.bot), false, "five against four, and the hold ended 2 s ago")
+	s.bot._boardHoldAt = 2994.8
+	Stub.time = 2995.5
+	T.eq(s.HoldPoke.Think(s.bot), true, "the hold is on")
+	T.ok(s.printed("cast spell=bloodseeker_blood_bath .* allies=5 .* hold=team$"), tostring(s.printed("SHy%-POKE")))
 end)

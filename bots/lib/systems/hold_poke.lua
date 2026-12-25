@@ -9,6 +9,7 @@
 --
 -- Logs:
 --   [SHy-POKE] t= <hero> cast spell= heroes= need= aim= dist= towerDist= enemies= allies= mode= mana= at=tower|ancient
+--              hold=team|-   (team: the team's defend call holds there, #466, so as many of us as of them may be there)
 --   [SHy-POKE] t= <hero> result spell= hit= hpTaken= wait= order= towerDist= towerDistAfter= stepIn=
 --              why=hold|mode-changed|died mode= left= died=   (2s after an instant cast; a channelled one after its
 --              channel and wave, #381 game 121. stepIn: the move during the poke's own order (`order` seconds: turn,
@@ -395,6 +396,7 @@ function HoldPoke.Think(bot)
 	local botLoc = bot:GetLocation()
 	local allies = CountAllies(tower)
 	local mode = bot:GetActiveMode()
+	local teamHold = Rules.TeamHold(bot._boardHoldAt, now)
 	local ok, why = Rules.Trigger({
 		retreating = mode == BOT_MODE_RETREAT,
 		defending = Fu.IsDefending(bot),
@@ -402,6 +404,7 @@ function HoldPoke.Think(bot)
 		towerHit = tower:WasRecentlyDamagedByAnyHero(3.0),
 		enemies = #enemies,
 		allies = allies,
+		teamHold = teamHold,
 		botToEnemies = Rules.Dist(botLoc, center),
 		towerToEnemies = Rules.Dist(towerLoc, center),
 	})
@@ -480,7 +483,7 @@ function HoldPoke.Think(bot)
 	Say(
 		bot,
 		"cast spell=%s heroes=%d need=%d aim=%.0f,%.0f dist=%.0f towerDist=%.0f enemies=%d allies=%d mode=%s mana=%.0f"
-			.. " at=%s",
+			.. " at=%s hold=%s",
 		pick.name,
 		pick.count,
 		pick.needed,
@@ -492,7 +495,8 @@ function HoldPoke.Think(bot)
 		allies,
 		ModeName(mode),
 		mana,
-		at
+		at,
+		teamHold and "team" or "-"
 	)
 	return true
 end
