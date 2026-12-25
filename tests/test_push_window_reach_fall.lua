@@ -218,11 +218,22 @@ T.test("Push.WindowHoldAnswers: the hold's rule gets the hold's read, a second l
 	T.eq(pair(t2.heroes, tostring(t2.hasData)), "4/true", "heroes read, data there")
 	T.eq(pair(t2.near, t1.near), "false/false", "nobody at a tower")
 	T.eq(pair(t2.backdoor, t1.backdoor), "true/false", "a T2 has backdoor protection, a T1 none")
-	-- Our creep at the T2 and one of ours next to it.
+	-- Our creep at the T2 and one of ours next to it. The answer stands for half a second (the pick can run on every
+	-- desire call), another building on the lane is asked at once.
 	creep._loc = Vector(-100, 5200, 0)
 	ours[2]._loc = Vector(-100, 4700, 0)
+	reads = {}
+	T.stub.time = 1228.4
+	answers = Push.WindowHoldAnswers(adv, { [1] = topT2, [3] = topT2 })
+	T.eq(answers[1].why .. "@" .. answers[1].fallSecs, "reach@32", "the kept answer")
+	T.eq(pair(answers[3].why, reads[2].near), "reach/true", "the other lane's new building is read")
+	reads = {}
+	T.stub.time = 1228.6
 	Push.WindowHoldAnswers(adv, { [1] = topT2 })
 	T.eq(pair(reads[2].near, reads[2].backdoor), "true/false", "near, and the creep turns the protection off")
+	reads = {}
+	Push.WindowHoldAnswers(adv, { [1] = topT2 })
+	T.eq(next(reads), nil, "not read again in the same moment")
 end)
 
 -- #12 game 245 t=2021, 2347: `window-reach pick=1 why=fits` on Radiant's top T3, then the gate moved the window to the

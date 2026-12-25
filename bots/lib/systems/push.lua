@@ -1963,17 +1963,31 @@ end
 -- Per lane of buildings ({ [lane] = building }): { why = PushRules.WindowHoldDrop's why, fallSecs = the fall time with
 -- the walk or nil }. The hold reads the window up to about half a second after the pick, on the first respawn
 -- (adv.minLeft): asked for WINDOW_HOLD_PICK_LEAD seconds later, so a lane right at the line is not picked and dropped.
+-- An answer is kept on the window (adv.holdAnswers) for WINDOW_HOLD_ANSWER_SECONDS, the hold's own time between reads;
+-- another building on the lane is asked at once. The pick can run on every desire call once the window's building fell
+-- (game 136: 42-51 a second), and this read goes over our heroes and creeps.
 Push.WINDOW_HOLD_PICK_LEAD = 1
+Push.WINDOW_HOLD_ANSWER_SECONDS = 0.5
 function Push.WindowHoldAnswers(adv, buildings)
 	local answers = {}
 	if PushRules.WindowHoldDrop == nil or Push.WindowGroupRead == nil or Push.WindowGameValues == nil then
 		return answers
 	end
-	local members = Push.WindowHoldGroup()
+	local now = DotaTime()
 	local left = adv.minLeft ~= nil and adv.minLeft - Push.WINDOW_HOLD_PICK_LEAD or nil
+	local kept = adv.holdAnswers or {}
+	adv.holdAnswers = kept
+	local members = nil
 	for lane, building in pairs(buildings) do
-		local _, why, fallSecs = PushRules.WindowHoldDrop(Push.WindowHoldRead(members, building, left))
-		answers[lane] = { why = why, fallSecs = fallSecs }
+		local name = building:GetUnitName()
+		local answer = kept[lane]
+		if answer == nil or answer.name ~= name or now - answer.at >= Push.WINDOW_HOLD_ANSWER_SECONDS then
+			members = members or Push.WindowHoldGroup()
+			local _, why, fallSecs = PushRules.WindowHoldDrop(Push.WindowHoldRead(members, building, left))
+			answer = { why = why, fallSecs = fallSecs, name = name, at = now }
+			kept[lane] = answer
+		end
+		answers[lane] = answer
 	end
 	return answers
 end
