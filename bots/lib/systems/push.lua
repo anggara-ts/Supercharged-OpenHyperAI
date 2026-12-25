@@ -5376,25 +5376,31 @@ function Push.GlyphStayFightTimes(bot, tower, target, underTower)
 	return killSeconds, dieSeconds
 end
 -- glyph-stay-end: why (a PushRules.GlyphStayBlock reason, the wait's back reason, or glyph-<why> when the wait ended),
--- held (seconds), hpLost (share of max HP since the stay started), the waves, the acts taken (thinks), and swings: the
--- thinks the bot's attack target was a unit that still had the Glyph (proof that it swings at damage-immune units).
+-- held (seconds) and hpLost (share of max HP) from the stay's start to its last think (wait.stayLastAt, stayLastHp),
+-- hp (now), the waves, the acts taken (thinks), and swings: the thinks the bot's attack target was a unit that still had
+-- the Glyph (proof that it swings at damage-immune units).
 -- hurt: the most HP lost to anything but the tower in 2s during the stay (why=hurt from 0.15, PushRules.GlyphStayHurt);
 -- holdDist: the bot's distance from the tower at its last hold think (-1: none; the hold spot is past the reach + 100).
+-- after: seconds from the stay's last think to this line. GlyphWaitTick sees a bot that left the push up to 2s late, and
+-- what happens to it by then is not the stay's (game 246 t=1540-1542: Keeper of the Light had one stay think, was hit in
+-- team_roam and outpost mode, and the line said held=2.2 hpLost=0.40).
 function Push.GlyphStayEnd(bot, wait, why, hp)
 	if Fu.IsMeepoClone(bot) then
 		return
 	end
 	local acts = wait.stayActs or {}
+	local now = DotaTime()
+	local lastAt, lastHp = wait.stayLastAt or now, wait.stayLastHp or hp or 0
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-stay-end why=%s tower=%s held=%.1f hpLost=%.2f hp=%.2f ours=%s theirs=%s hero=%d creeps=%d tower=%d hold=%d swings=%d hurt=%.2f holdDist=%d",
-			DotaTime(),
+			"[SHy-PUSH] t=%.0f %s glyph-stay-end why=%s tower=%s held=%.1f hpLost=%.2f hp=%.2f ours=%s theirs=%s hero=%d creeps=%d tower=%d hold=%d swings=%d hurt=%.2f holdDist=%d after=%.1f",
+			now,
 			ShortHeroName(bot),
 			tostring(why),
 			tostring(wait.name),
-			DotaTime() - (wait.stayStart or DotaTime()),
-			math.max(0, (wait.stayHp or hp or 0) - (hp or 0)),
+			lastAt - (wait.stayStart or lastAt),
+			math.max(0, (wait.stayHp or lastHp) - lastHp),
 			hp or 0,
 			tostring(wait.stayOurs),
 			tostring(wait.stayTheirs),
@@ -5404,7 +5410,8 @@ function Push.GlyphStayEnd(bot, wait, why, hp)
 			acts.hold or 0,
 			wait.staySwings or 0,
 			wait.stayHurt or 0,
-			math.floor(wait.stayHoldDist or -1)
+			math.floor(wait.stayHoldDist or -1),
+			now - lastAt
 		)
 	)
 end
@@ -6054,6 +6061,11 @@ local function GlyphWaitThink(bot, lane)
 	wait.stayOurs = string.format("%d/%d", math.floor(ours.hp), ours.n)
 	wait.stayTheirs = string.format("%d/%d", math.floor(theirs.hp), theirs.n)
 	wait.staying = mode == "stay"
+	-- The stay's last think (glyph-stay-end held=, hpLost=): every stay think, and the think that ends the stay unless the
+	-- bot was out of the wait just before it (gap: the loss came in another mode).
+	if mode == "stay" or wait.stayStart ~= nil and not wait.stayOff and gap <= Push.GLYPH_GAP then
+		wait.stayLastAt, wait.stayLastHp = now, hp
+	end
 	if mode == "stay" and wait.stayStart == nil then
 		wait.stayStart, wait.stayHp = now, hp
 		wait.stayActs = { hold = 0, creeps = 0, hero = 0, tower = 0 }

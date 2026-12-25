@@ -1,6 +1,7 @@
 -- bots/lib/systems/push_rules.lua: a tier 1 Glyph stay with nothing to hit stands past the tower's reach
 -- (PushRules.GlyphStayHoldPoint's minDist), and it ends on the HP lost to anything but the tower in 2s
 -- (PushRules.GlyphStayHurt, GlyphStayBlock "hurt"). #87, game 244 t=868-879 (Keeper at Radiant's top T1).
+-- Below: what push.lua's glyph-stay-end line counts as the stay's (Push.GlyphStayEnd; game 246 t=1540-1542).
 local T = ...
 
 local function rules()
@@ -62,4 +63,112 @@ T.test("glyph stay: 0.15 of max HP lost in 2s to anything but the tower ends it 
 	local gap = { { t = 20.0, hp = 0.9, towerOn = false }, { t = 23.0, hp = 0.6, towerOn = false } }
 	T.near(R.GlyphStayHurt(gap, 23.0), 0.3, 1e-6, "0.3 since the last look")
 	T.near(R.GlyphStayHurt({}, 5), 0, 1e-6, "no samples")
+end)
+
+-- A stay at Dire's glyphed bottom T1 (Push.GlyphStayThink): three of our creeps at it, nothing to hit. think and desire
+-- set the clock and the bot's HP ratio, then run one push think, or only the desire (another mode has the bot).
+local function stayScene()
+	T.stub.reset({ hero = "npc_dota_hero_keeper_of_the_light" })
+	T.stub.time = 1540
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	for _, ally in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		ally._loc = Vector(-6000, -6000, 0)
+	end
+	for _, enemy in ipairs(T.stub.teams[TEAM_DIRE]) do
+		enemy._loc = Vector(-6000, 6000, 0)
+	end
+	bot._loc = Vector(6000, -2800, 0)
+	local tower = T.stub.newUnit({
+		name = "npc_dota_badguys_tower1_bot",
+		team = TEAM_DIRE,
+		loc = Vector(6100, -2200, 0),
+		hero = false,
+	})
+	tower.HasModifier = function(_, name)
+		return name == "modifier_fountain_glyph"
+	end
+	tower.GetModifierRemainingDuration = function()
+		return 5
+	end
+	tower.GetAttackRange = function()
+		return 700
+	end
+	tower.IsTower = function()
+		return true
+	end
+	tower.IsBuilding = tower.IsTower
+	local ours = {}
+	for i = 1, 3 do
+		ours[i] = T.stub.newUnit({
+			name = "npc_dota_creep_melee",
+			team = TEAM_RADIANT,
+			loc = Vector(5950 + 50 * i, -2550, 0),
+			hero = false,
+			maxHp = 550,
+		})
+	end
+	bot.GetNearbyTowers = function(_, _, enemy)
+		return enemy and { tower } or {}
+	end
+	bot.GetNearbyLaneCreeps = function(_, _, enemy)
+		return enemy and {} or ours
+	end
+	local scene = { bot = bot }
+	local function run(fn, time, hp)
+		T.stub.time = time
+		bot._hp = hp * bot._maxHp
+		local ok, err = pcall(fn, bot, 3)
+		T.ok(ok, tostring(err))
+	end
+	function scene.think(time, hp)
+		run(Push.PushThink, time, hp)
+	end
+	function scene.desire(time, hp)
+		run(Push.GetPushDesire, time, hp)
+	end
+	-- The glyph-stay-end line, "" while there is none.
+	function scene.line()
+		for _, printed in ipairs(T.stub.printed) do
+			if string.find(printed, "glyph-stay-end", 1, true) then
+				return printed
+			end
+		end
+		return ""
+	end
+	return scene
+end
+
+local function has(line, text)
+	T.ok(string.find(line, text, 1, true) ~= nil, "want '" .. text .. "' in: " .. line)
+end
+
+T.test("glyph-stay-end: HP lost after the bot left the push is not the stay's (game 246 t=1540-1542)", function()
+	local s = stayScene()
+	s.think(1540, 1.0)
+	T.ok(s.bot._glyphWait ~= nil and s.bot._glyphWait.staying == true, "the stay started")
+	s.think(1540.4, 0.9)
+	T.eq(s.line(), "", "the stay goes on")
+	-- Another mode has the bot from here on; it is hit there, and the wait is closed 2s after its last think.
+	s.desire(1542.6, 0.5)
+	has(s.line(), "why=glyph-left")
+	has(s.line(), " held=0.4 hpLost=0.10 hp=0.50 ")
+	has(s.line(), " after=2.2")
+end)
+
+T.test("glyph-stay-end: a stay that its own think ends counts that think's HP", function()
+	local s = stayScene()
+	s.think(1540, 1.0)
+	s.think(1540.4, 0.7)
+	has(s.line(), "why=hp-lost")
+	has(s.line(), " held=0.4 hpLost=0.30 hp=0.70 ")
+	has(s.line(), " after=0.0")
+	-- Back in the push after 1.5s in another mode: the loss came in between.
+	s = stayScene()
+	s.think(1540, 1.0)
+	s.think(1541.5, 0.7)
+	has(s.line(), "why=hp-lost")
+	has(s.line(), " held=0.0 hpLost=0.00 hp=0.70 ")
+	has(s.line(), " after=1.5")
 end)
