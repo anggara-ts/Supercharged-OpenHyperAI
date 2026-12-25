@@ -5,6 +5,7 @@ local X = {}
 local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
+local ManaGiftRules = require(GetScriptDirectory() .. "/lib/systems/mana_gift_rules")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
@@ -137,8 +138,13 @@ local manaDrainDesire, manaDrainTarget
 local fingerDesire, fingerTarget
 local aetherRange = 0
 local lastEarthSpikeTime = -99
+-- Mana for an ally (#48): one gift from its order to the end of the channel, { ally, name, at, allyMana, ownMana,
+-- orders, channelAt, stopWhy }.
+local manaGift = nil
+local manaGiftFails, manaGiftWaitUntil = 0, -999
 local botLevel, mpRatio, hpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
+	X.TrackManaGift()
 	if X.ConsiderStopDrain() > 0 then
 		bot:Action_ClearActions(true)
 		return
@@ -156,6 +162,9 @@ function X.SkillsComplement()
 	nearbyAllies = context.allies
 	manaDrainDesire, manaDrainTarget = X.ConsiderE()
 	if manaDrainDesire > 0 then
+		if manaDrainTarget:GetTeam() == bot:GetTeam() then
+			X.StartManaGift(manaDrainTarget)
+		end
 		bot:Action_ClearActions(false)
 		bot:ActionQueue_UseAbilityOnEntity(manaDrainAbility, manaDrainTarget)
 		return
@@ -193,7 +202,136 @@ function X.SkillsComplement()
 		return
 	end
 end
+-- Notes a gift at its first order; the order is sent again until the channel starts.
+function X.StartManaGift(ally)
+	if manaGift ~= nil then
+		manaGift.orders = manaGift.orders + 1
+		return
+	end
+	manaGift = {
+		orders = 1,
+		ally = ally,
+		name = (string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+		at = DotaTime(),
+		allyMana = ally:GetMana(),
+		ownMana = bot:GetMana(),
+	}
+	print(
+		string.format(
+			"[SHy-LION] t=%.0f lion mana-gift ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f",
+			manaGift.at,
+			manaGift.name,
+			manaGift.allyMana,
+			ally:GetMaxMana(),
+			manaGift.ownMana,
+			bot:GetMaxMana(),
+			GetUnitToUnitDistance(bot, ally)
+		)
+	)
+end
+-- Follows a gift to its end and prints what the ally got (gained= also holds its own regeneration and casts).
+function X.TrackManaGift()
+	if manaGift == nil then
+		return
+	end
+	local now = DotaTime()
+	-- On cooldown while he channels: this is Mana Drain (no mana cost), not a teleport.
+	if bot:IsChanneling() and not manaDrainAbility:IsFullyCastable() then
+		manaGift.channelAt = manaGift.channelAt or now
+		return
+	end
+	if manaGift.channelAt == nil and now - manaGift.at < ManaGiftRules.START_SECONDS then
+		return
+	end
+	local gift = manaGift
+	manaGift = nil
+	if gift.channelAt == nil then
+		manaGiftWaitUntil = now + ManaGiftRules.RETRY_SECONDS
+		if ManaGiftRules.Refused(gift) then
+			manaGiftFails = manaGiftFails + 1
+		end
+	end
+	local allyMana = Fu.IsValidHero(gift.ally) and gift.ally:GetMana() or gift.allyMana
+	print(
+		string.format(
+			"[SHy-LION] t=%.0f lion mana-gift-end ally=%s channel=%s secs=%.1f gained=%.0f paid=%.0f why=%s orders=%d "
+				.. "refused=%d",
+			now,
+			gift.name,
+			gift.channelAt ~= nil and "yes" or "no",
+			gift.channelAt ~= nil and now - gift.channelAt or 0,
+			allyMana - gift.allyMana,
+			gift.ownMana - bot:GetMana(),
+			gift.stopWhy or (gift.channelAt ~= nil and "done" or "no-channel"),
+			gift.orders,
+			manaGiftFails
+		)
+	)
+end
+-- The ally that gets mana now, or nil. A gift that is ordered but not channelled yet keeps its ally.
+function X.ConsiderManaGift(castRange, enemyTowerCount)
+	-- The cheap reads first: this runs on every think while the spell is ready.
+	if manaGift == nil and (mpRatio < ManaGiftRules.MIN_OWN or #nearbyEnemies > 0) then
+		return nil
+	end
+	local amount = ManaGiftRules.Amount(
+		manaDrainAbility:GetSpecialValueInt("mana_per_second"),
+		manaDrainAbility:GetSpecialValueInt("ally_pct"),
+		manaDrainAbility:GetSpecialValueFloat("duration")
+	)
+	local skipWhy = ManaGiftRules.SkipWhy({
+		fails = manaGiftFails,
+		wait = manaGiftWaitUntil - DotaTime(),
+		own = mpRatio,
+		amount = amount,
+		retreating = Fu.IsRetreating(bot),
+		hurt = bot:WasRecentlyDamagedByAnyHero(2.0)
+			or bot:WasRecentlyDamagedByTower(2.0)
+			or bot:WasRecentlyDamagedByCreep(2.0),
+		fight = Fu.IsInTeamFight(bot, 1200),
+		enemies = #nearbyEnemies,
+		towers = enemyTowerCount,
+	})
+	if skipWhy ~= nil then
+		if manaGift ~= nil then
+			manaGift.stopWhy = manaGift.stopWhy or skipWhy
+		end
+		return nil
+	end
+	if manaGift ~= nil then
+		return Fu.IsValidHero(manaGift.ally) and manaGift.ally or nil
+	end
+	local allies, reads = {}, {}
+	for _, allyHero in pairs(nearbyAllies) do
+		if allyHero ~= bot and Fu.IsValidHero(allyHero) and not Fu.IsMeepoClone(allyHero) then
+			allies[#allies + 1] = allyHero
+			reads[#reads + 1] = {
+				mana = allyHero:GetMana(),
+				maxMana = allyHero:GetMaxMana(),
+				ready = Fu.IsInRange(bot, allyHero, castRange)
+					and not Fu.IsRunning(allyHero)
+					and not allyHero:IsChanneling()
+					and not allyHero:IsInvulnerable()
+					and not allyHero:HasModifier("modifier_fountain_aura_buff")
+					and Fu.CanCastOnTargetAdvanced(allyHero),
+			}
+		end
+	end
+	local pick = ManaGiftRules.Pick(reads, amount)
+	return pick ~= nil and allies[pick] or nil
+end
 function X.ConsiderStopDrain()
+	if manaGift ~= nil and manaGift.channelAt ~= nil and bot:IsChanneling() then
+		local ally = manaGift.ally
+		local allyAlive = Fu.IsValidHero(ally)
+		manaGift.stopWhy = ManaGiftRules.StopWhy({
+			retreating = Fu.IsRetreating(bot),
+			enemyNear = #Fu.GetEnemiesNearLoc(bot:GetLocation(), ManaGiftRules.STOP_RANGE) > 0,
+			allyAlive = allyAlive,
+			allyShare = allyAlive and ally:GetMana() / math.max(1, ally:GetMaxMana()) or 0,
+		}) or manaGift.stopWhy
+		return manaGift.stopWhy ~= nil and BOT_ACTION_DESIRE_HIGH or BOT_ACTION_DESIRE_NONE
+	end
 	if X.IsAbilityEChanneling() and Fu.IsRetreating(bot) then
 		return BOT_ACTION_DESIRE_HIGH
 	end
@@ -613,30 +751,11 @@ function X.ConsiderE()
 			end
 		end
 	end
-	if #nearbyEnemies >= 1 then
-		local strongestIllusion = nil
-		local maxHealth = 0
-		local illusionCount = 0
-		for _, enemyHero in pairs(nearbyEnemies) do
-			if
-				Fu.IsValidHero(enemyHero)
-				and enemyHero:GetUnitName() ~= "npc_dota_hero_chaos_knight"
-				and enemyHero:GetUnitName() ~= "npc_dota_hero_vengefulspirit"
-				and Fu.IsInRange(enemyHero, bot, castRange + 300)
-				and Fu.IsSuspiciousIllusion(enemyHero)
-			then
-				illusionCount = illusionCount + 1
-				if enemyHero:GetHealth() > maxHealth then
-					strongestIllusion = enemyHero
-					maxHealth = enemyHero:GetHealth()
-				end
-			end
-		end
-		if strongestIllusion ~= nil and (illusionCount >= 2 or Fu.GetHP(strongestIllusion) > 0.9) then
-			return BOT_ACTION_DESIRE_HIGH,
-				strongestIllusion,
-				"E-清理幻像:" .. Fu.Chat.GetNormName(strongestIllusion)
-		end
+	-- No illusion target: Mana Drain has not destroyed illusions since 7.38 (Valve's patch notes), it only held him still
+	-- for 5 s. The hero targets below skip illusions through Fu.CanCastOnTargetAdvanced.
+	local giftAlly = X.ConsiderManaGift(castRange, #enemyTowers)
+	if giftAlly ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, giftAlly, "mana-gift"
 	end
 	if X.IsOtherAbilityFullyCastable() or abilityLevel <= 1 then
 		return 0
