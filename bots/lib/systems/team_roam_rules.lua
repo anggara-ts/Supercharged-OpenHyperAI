@@ -310,11 +310,45 @@ end
 -- ally-first: a snipe the bot has to walk to while an allied core is closer to its swing. Games 063-067: 37 of 41
 --   snipe misses in push modes had an allied hero within 700 of the creep (hits: 20 of 30); in farm, tries with an
 --   ally went 11 hit / 19 miss against 261 / 24 alone. In range already (gap <= 0) it still swings.
+-- laning-owns: a snipe the bot has to walk to while the laning mode runs its own last-hit order (laningOwns). Game 182:
+--   6 of Wraith King's 12 laning walk-ins that never swung before 10:00 ended `walk-end why=overlay` when a snipe took
+--   the bot to another creep (`overlay-hit rule=snipe ... gap=165..298`), and those snipes missed too
+--   (`overlay-try result=miss`). The laning timing counts the walk, other hitters and the swing; the snipe has no walk
+--   model. In range (gap <= 0) the snipe still swings.
+-- laner (optional) = { laning (the laning mode is active), ranged (attack range above RANGED_LANER), backingOff (the
+--   no-wave back-off walks it out of the enemy creeps' reach: bot._noWave of lane_no_wave.lua, #387) }.
+-- no-wave-back: no snipe while the back-off runs (#71, game 186 8:19: Sniper's `no-wave-back wave=none` at t=493, then
+--   `overlay-hit rule=snipe ... gap=-181` at t=494 put him back on the enemy wave; dead at t=499).
+-- ranged-laner: no snipe at all for a ranged laner while LanerActive (the laning mode, or near its lane front in the
+--   laning phase), in range too (#71, game 186: 6 of the 15 Sniper
+--   orders before 10:00 that started more than 250 inside his range came right after an `overlay-hit rule=snipe`, gap
+--   -181..-418: the snipe hits from wherever he stands, the laning last-hit picks keep him at the range edge). The
+--   laning mode's own scan and timing take that creep.
 Rules.HUNT_GAP_MAX = 300
 Rules.ALLY_FIRST_RADIUS = 700
-function Rules.NewHitSkipWhy(rule, gap, allyGaps)
+Rules.RANGED_LANER = 300
+-- Whether the laner skips count this think (laner.laning). The laning mode, or any other mode (rune, team roam, ...)
+-- in the laning phase while the bot is within LANER_FRONT_RADIUS of its lane front. Live game 187 at 1:20: Sniper in
+-- the rune mode, still in his lane, took `overlay-hit rule=snipe ... mode=rune dist=132 gap=-419`.
+Rules.LANER_FRONT_RADIUS = 1600
+function Rules.LanerActive(laningMode, laningPhase, frontDist)
+	if laningMode then
+		return true
+	end
+	return laningPhase == true and frontDist ~= nil and frontDist <= Rules.LANER_FRONT_RADIUS
+end
+function Rules.NewHitSkipWhy(rule, gap, allyGaps, laningOwns, laner)
 	if type(rule) == "string" and string.sub(rule, 1, 5) == "hunt-" and gap > Rules.HUNT_GAP_MAX then
 		return "far"
+	end
+	if rule == "snipe" and laner ~= nil and laner.backingOff then
+		return "no-wave-back"
+	end
+	if rule == "snipe" and laner ~= nil and laner.laning and laner.ranged then
+		return "ranged-laner"
+	end
+	if rule == "snipe" and gap > 0 and laningOwns then
+		return "laning-owns"
 	end
 	if rule == "snipe" and gap > 0 then
 		for _, allyGap in ipairs(allyGaps or {}) do
@@ -322,6 +356,31 @@ function Rules.NewHitSkipWhy(rule, gap, allyGaps)
 				return "ally-first"
 			end
 		end
+	end
+	return nil
+end
+
+-- Push modes (#400, maintainer 2026-12-07: "make bots wait for last hit only for early game when laning. when pushing
+-- or defending, always hit enemy creeps or use skills to clear wave"). The overlay used to hold a pushing bot for a
+-- last hit or a deny (game vs mudbot, build 499d4dd: t=614 Death Prophet held 1.1 s in push_tower_mid on a deny of our
+-- own melee creep, t=618 a 1.3 s hold on a lane creep 297 away that missed). In a push mode it now starts only a hit
+-- that lands now: an enemy unit already in attack range (gap <= 0) that our next hit kills. Anything else stays with
+-- the push Think, which keeps hitting the wave (lowest-HP creep in range first, push.lua). Returns "push" and the
+-- detail ("deny", "walk", "wait"), or nil. modeName as RoamStats.ModeName; killsNow is asked only when it matters
+-- (a function, so the caller's damage read runs only for an in-range enemy unit).
+Rules.PUSH_MODES = { push_tower_top = true, push_tower_mid = true, push_tower_bot = true }
+function Rules.PushHitSkipWhy(modeName, deny, gap, killsNow)
+	if not Rules.PUSH_MODES[modeName] then
+		return nil
+	end
+	if deny then
+		return "push", "deny"
+	end
+	if gap > 0 then
+		return "push", "walk"
+	end
+	if not killsNow() then
+		return "push", "wait"
 	end
 	return nil
 end
