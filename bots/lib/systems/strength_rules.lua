@@ -289,6 +289,30 @@ function StrengthRules.RoshanKeep(s)
 	end
 	return StrengthRules.CloseOutHolds(s)
 end
+-- How long a human's Roshan call goes before the close-out (#405 / #558). The order ends after 25 s
+-- (human_order_rules.lua ORDER_SECONDS), the walk, the gather and the kill take longer (game 246: the ping at t=1561,
+-- Roshan dead at t=1590), and the close-out must not pull the team off him halfway. So the call goes on as "take" while
+-- one of our bots is in Roshan mode (roshCallGap s without one ends it) and he may be up, at most roshCallTake s after
+-- the order (both choices, not game data). m = { orderAt, botAt } from the last read, or nil; call = the running order
+-- ("ping", "order" or false); atRoshan = our bots in Roshan mode; maybeUp = he is not surely dead. Returns "ping",
+-- "order", "take" or false, and m for the next read.
+D.roshCallGap = 4
+D.roshCallTake = 60
+function StrengthRules.HumanRosh(m, now, call, atRoshan, maybeUp)
+	if call then
+		return call, { orderAt = now, botAt = now }
+	end
+	if m == nil or not maybeUp or now - m.orderAt > D.roshCallTake then
+		return false, nil
+	end
+	if (atRoshan or 0) > 0 then
+		m.botAt = now
+	end
+	if now - m.botAt > D.roshCallGap then
+		return false, nil
+	end
+	return "take", m
+end
 -- The Roshan desire of a bot of a window the close-out keeps (#405 / #558): kept under the bot's push floor, so one
 -- bot's walk to Roshan does not take the rest. Game 244 t=2880-2881: Io and Bloodseeker took the team's Roshan window
 -- call (`rosh-window call desire=0.90`), and one second later Techies and Puck took the Roshan mode's

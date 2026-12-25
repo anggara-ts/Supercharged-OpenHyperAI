@@ -421,9 +421,10 @@ local function ReadRoshan(state, team, now, aegis)
 	state.lastRoshWhy = why
 	return on, why
 end
--- The team's running human Roshan call, "ping" or "order", else false (Orders.TeamRoshCall). Loaded on first use.
+-- The human Roshan call the team follows: "ping" or "order" while the order runs (Orders.TeamRoshCall), "take" while
+-- our bots carry it out after that (StrengthRules.HumanRosh), else false. The orders module is loaded on first use.
 local HumanOrders = nil
-local function HumanRoshCall()
+local function HumanRoshCall(state, team)
 	if HumanOrders == nil then
 		local ok, orders = pcall(require, GetScriptDirectory() .. "/lib/systems/human_orders")
 		HumanOrders = ok and type(orders) == "table" and orders or false
@@ -431,19 +432,37 @@ local function HumanRoshCall()
 	if not HumanOrders or HumanOrders.TeamRoshCall == nil then
 		return false
 	end
-	local ok, call = pcall(HumanOrders.TeamRoshCall)
-	return ok and call or false
+	local ok, order = pcall(HumanOrders.TeamRoshCall)
+	order = ok and order or false
+	local atRoshan, maybeUp = 0, false
+	if not order and state.roshCall ~= nil then
+		maybeUp = HumanOrders.RoshanMaybeUp()
+		for slot = 1, #(GetTeamPlayers(team) or {}) do
+			local member = GetTeamMember(slot)
+			if
+				member ~= nil
+				and member:IsAlive()
+				and IsPlayerBot(member:GetPlayerID())
+				and member:GetActiveMode() == BOT_MODE_ROSHAN
+			then
+				atRoshan = atRoshan + 1
+			end
+		end
+	end
+	local call
+	call, state.roshCall = Rules.HumanRosh(state.roshCall, DotaTime(), order, atRoshan, maybeUp)
+	return call
 end
 -- The base close-out (StrengthRules.RoshanKeep, #405 / #558): a window on a base building with one of their barracks
 -- down, 3 or fewer of theirs alive or back within 10 s, and more of ours alive, and no human Roshan call. Returns keep,
 -- the read, why.
-local function CloseOutRead(i, tier)
+local function CloseOutRead(state, team, i, tier)
 	local c = {
 		tier = tier,
 		raxDown = TheirBarracksDown(),
 		ours = i.aliveUs or 0,
 		theirs = (i.aliveThem or 0) + (i.respawnSoon or 0),
-		humanRosh = HumanRoshCall(),
+		humanRosh = HumanRoshCall(state, team),
 	}
 	local keep, why = Rules.RoshanKeep(c)
 	return keep, c, why
@@ -558,6 +577,8 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	-- Read on every tick, so a human's Roshan call is known when a window opens after the order.
+	HumanRoshCall(state, team)
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
@@ -580,7 +601,7 @@ local function TickTeam(bot)
 		-- Roshan first does not end the window.
 		local keep, keepRead, keepWhy = false, nil, nil
 		if i.targetAlive then
-			keep, keepRead, keepWhy = CloseOutRead(i, state.tier)
+			keep, keepRead, keepWhy = CloseOutRead(state, team, i, state.tier)
 			NoteKeep(state, team, now, keep, keepRead, keepWhy, i)
 		end
 		state.closeOutKeepAt = keep and now or nil
@@ -618,7 +639,7 @@ local function TickTeam(bot)
 		-- below once the window has started).
 		if roshOn then
 			local keepPick = Rules.PickLane(LaneEntries(team), why)
-			local keep, keepRead = CloseOutRead(i, keepPick ~= nil and keepPick.tier or 0)
+			local keep, keepRead = CloseOutRead(state, team, i, keepPick ~= nil and keepPick.tier or 0)
 			if keep then
 				state.closeOutKeepAt = now
 				startKeep = keepRead
@@ -815,12 +836,13 @@ end
 -- the last two ticks. For the Roshan window call (bots/lib/systems/roshan_window.lua), which does not read it yet.
 -- A human's Roshan call ends it at once, not on the next tick.
 function StrengthPush.CloseOutKeeps(team)
-	local state = states[team or GetTeam()]
+	team = team or GetTeam()
+	local state = states[team]
 	return state ~= nil
 		and state.active == true
 		and state.closeOutKeepAt ~= nil
 		and DotaTime() - state.closeOutKeepAt <= 2 * TICK_SECONDS + 1
-		and not HumanRoshCall()
+		and not HumanRoshCall(state, team)
 end
 -- A bot's push floor in the window, as StrengthPush.LaneDesire sets it: FLOOR, under the bot's own retreat desire.
 local function PushFloor(bot, now)

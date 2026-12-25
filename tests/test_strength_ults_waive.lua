@@ -266,6 +266,7 @@ local function roshanFirstTick(deadEnemies, humanCall)
 	state.startedAt, state.aliveAtStart, state.lastTargetHp = 2871, 5, 1
 	-- A fresh tick, also if the module outlived the stub reset.
 	state.lastTick, state.closeOutKeepLogAt, state.roshanFirstAt, state.roshBlockedUntil = -999, nil, nil, nil
+	state.roshCall, state.keepSince, state.keepOffLogAt = nil, nil, nil
 	T.stub.printed = {}
 	local okTick, err = pcall(S._Tick, bot)
 	T.ok(okTick, "tick: " .. tostring(err))
@@ -322,6 +323,44 @@ T.test("strength base close-out: a human's Roshan call takes the whole team off 
 	)
 end)
 
+T.test("strength base close-out: a human's Roshan call counts until the take is over", function()
+	local R = rules()
+	local call, m = R.HumanRosh(nil, 1561, "ping", 0, true)
+	T.eq(call, "ping", "the order runs")
+	call, m = R.HumanRosh(m, 1585, "ping", 4, true)
+	T.eq(call, "ping")
+	call, m = R.HumanRosh(m, 1588, false, 4, true)
+	T.eq(call, "take", "game 246: the order is over after 25 s, four bots are at Roshan")
+	call, m = R.HumanRosh(m, 1591, false, 4, false)
+	T.eq(call, false, "Roshan is dead")
+	T.eq(m, nil)
+	T.eq(R.HumanRosh(nil, 1600, false, 4, true), false, "a take that no human called")
+	call, m = R.HumanRosh({ orderAt = 1585, botAt = 1585 }, 1588, false, 0, true)
+	T.eq(call, "take", "one read without a bot in Roshan mode")
+	T.eq(R.HumanRosh(m, 1590, false, 0, true), false, "nobody goes")
+	T.eq(R.HumanRosh({ orderAt = 1585, botAt = 1644 }, 1646, false, 4, true), false, "a minute after the order")
+end)
+
+T.test("strength base close-out: the order's end does not pull the team off Roshan", function()
+	local S, state = roshanFirstTick(2, "ping")
+	require(GetScriptDirectory() .. "/lib/systems/human_orders").TeamRoshCall = function()
+		return false
+	end
+	local taker, mode = GetTeamMember(2), BOT_MODE_ROSHAN
+	taker.GetActiveMode = function()
+		return mode
+	end
+	-- A window that would keep the bots on the building, 3 s and 6 s after the order.
+	state.active, state.tier = true, 4
+	for _, t in ipairs({ 2884, 2887 }) do
+		T.stub.time, state.closeOutKeepAt = t, t
+		T.eq(S.CloseOutKeeps(), false, "one of ours is still taking Roshan")
+	end
+	mode = BOT_MODE_LANING
+	T.stub.time, state.closeOutKeepAt = 2892, 2892
+	T.eq(S.CloseOutKeeps(), true, "nobody is at Roshan any more")
+end)
+
 T.test("strength base close-out: the end of a keep is logged with its reason", function()
 	local S, state = roshanFirstTick(2)
 	T.eq(S.CloseOutKeeps(), true)
@@ -365,6 +404,7 @@ local function closeOutWindow()
 	local state = S.State()
 	state.active, state.kind, state.lane, state.tier = true, "late-even", 2, 4
 	state.targetName, state.startedAt, state.lastTick, state.closeOutKeepAt = "badguys_tower4", 2871, 2881, 2881
+	state.roshCall = nil
 	bot._level = 20
 	return bot, S, state
 end
@@ -395,7 +435,9 @@ T.test("strength base close-out: a team-call does not take the window's bots, al
 	T.eq(S.CloseOutKeeps(), false, "a human's call between two ticks counts at once")
 	T.eq(S.RoshanDesire(bot, 0.96), 0.96, "every bot of the window is free to go")
 	Orders.TeamRoshCall = teamRoshCall
-	T.eq(S.CloseOutKeeps(), true, "the call is over: the close-out holds again")
+	T.eq(S.CloseOutKeeps(), false, "the order is over, but this bot is still at Roshan")
+	state.roshCall = nil
+	T.eq(S.CloseOutKeeps(), true, "no human call: the close-out holds")
 	bot._roshWhy = "finishing"
 	T.eq(S.RoshanDesire(bot, 0.95), 0.95, "finishing Roshan: left alone")
 	bot._roshWhy = "order"
