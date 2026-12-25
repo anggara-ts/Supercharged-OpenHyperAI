@@ -2392,7 +2392,7 @@ end
 -- they took the tower fight low. Maintainer, 2026-12-01: "when waiting they can attack the creeps or clear nearby camp
 -- instead idling back and forth"). s:
 --   heroesNear   enemy heroes within 1000 (the push's own hero rules answer then)
---   creepsOnMe   enemy lane creeps hitting the bot
+--   creepsOnMe   enemy lane creeps hitting the bot (or one, for a creep hit in the last second: GatherRecentHit)
 --   underTower   a standing enemy tower's reach covers the bot
 --   hp, toDie    the bot's HP ratio, seconds the creeps on it need to kill it
 --   gathering    waiting for the group at a gather spot (the hg-gather below their high ground)
@@ -2535,6 +2535,18 @@ function PushRules.GatherAct(s)
 		return "camp", "camp"
 	end
 	return nil, "none"
+end
+-- Does a creep hit in the last second count as the wave's when no enemy lane creep targets the bot any more (the push's
+-- old creep check, Push.GatherAct at the lane front)? Only with an enemy lane creep near: the engine's
+-- WasRecentlyDamagedByCreep also answers for a neutral's hit (#12, game 246: a jungle camp hit Bloodseeker at t=1318-1329
+-- and t=1387-1391 and Io at t=1823-1831; each logged `gather-act act=wait why=no-target attackers=1 toDie=99.0
+-- target=-`, stepped 700 back, held that spot and why=block-hold, walked in again, and ended in [SHy-STUCK] with
+-- enemies=0). Without one the gather act leaves the hit alone: the push's own step fights a unit that targets the bot
+-- or walks on, and the kite steps off a camp. s:
+--   recentHit    a creep hit the bot in the last second and none is counted on it
+--   laneCreeps   enemy lane creeps within the 1200 Push.GatherAct reads, whoever they hit
+function PushRules.GatherRecentHit(s)
+	return s.recentHit == true and (s.laneCreeps or 0) > 0
 end
 -- Is an enemy Roshan's Banner in reach of a gather act (PushRules.GatherAct banner)? dist: the bot's distance to it;
 -- radius: its radius (600 / 900 / 1200 by level, game data item_roshans_banner). In reach within the larger of its

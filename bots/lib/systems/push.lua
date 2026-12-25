@@ -9793,6 +9793,41 @@ function Push.GatherSummon(bot, units, keep)
 	end
 	return best, bestOnMe
 end
+-- A creep hit the gather act does not read as the wave's (PushRules.GatherRecentHit: no enemy lane creep within 1200): a
+-- jungle camp hits the bot, or the wave's last creep died right after its hit. units: the act's nearby-creep list
+-- (neutrals are in it). Line (5s per bot): [SHy-PUSH] gather-act-skip why=no-lane-creep where= by=<the neutral hitting
+-- the bot, else the nearest one|-> byDist= onMe=<1: it hits the bot> hp= waited=. byDist=, not dist=: on a
+-- gather-act-skip line dist= is the window target's distance (why=window-far).
+function Push.NoteGatherCampHit(bot, where, units)
+	local now = DotaTime()
+	if now < (bot._gatherCampHitLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._gatherCampHitLogAt = now + 5
+	local by, byDist, onMe = nil, -1, false
+	for _, unit in ipairs(units or {}) do
+		if Fu.IsValid(unit) and unit:GetTeam() == TEAM_NEUTRAL then
+			local hits, dist = unit:GetAttackTarget() == bot, GetUnitToUnitDistance(bot, unit)
+			if by == nil or hits and not onMe or hits == onMe and dist < byDist then
+				by, byDist, onMe = unit, dist, hits
+			end
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s gather-act-skip why=no-lane-creep where=%s by=%s byDist=%d onMe=%d hp=%.2f waited=%.1f",
+			now,
+			ShortHeroName(bot),
+			tostring(where),
+			by ~= nil and (string.gsub(by:GetUnitName(), "npc_dota_", "")) or "-",
+			math.floor(byDist),
+			onMe and 1 or 0,
+			Fu.GetHP(bot),
+			Push.GatherWaitAge(bot) or -1
+		)
+	)
+end
 function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
 	-- would walk under it).
@@ -9846,12 +9881,19 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		end
 	end
 	local attackers, creepDps, target, protectedNear = 0, 0, nil, 0
+	-- The wave near the bot, whoever it hits: a creep hit counts as the wave's only with one here
+	-- (PushRules.GatherRecentHit).
+	local laneCreeps = 0
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, true) or {}) do
-		local protected = Fu.IsValid(creep) and Push.GatherCreepProtected(creep, bannerLocs)
+		local valid = Fu.IsValid(creep)
+		local protected = valid and Push.GatherCreepProtected(creep, bannerLocs)
+		if valid then
+			laneCreeps = laneCreeps + 1
+		end
 		if protected then
 			protectedNear = protectedNear + 1
 		end
-		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+		if valid and creep:GetAttackTarget() == bot then
 			attackers = attackers + 1
 			local okDps, value = pcall(function()
 				return creep:GetAttackDamage() / math.max(0.5, creep:GetSecondsPerAttack())
@@ -9872,7 +9914,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	-- lane creep on it and the summon in the summon's attack range + 200 counts it as on the bot too (its attack target
 	-- may read nil). summonKill: seconds the bot and its allies within PushRules.GATHER_SUMMON_ALLY_RANGE of the summon
 	-- need for it, after its armour (GetActualIncomingDamage on the summon).
-	local summon, summonOnMe = Push.GatherSummon(bot, bot:GetNearbyCreeps(1200, true), function(unit)
+	local nearCreeps = bot:GetNearbyCreeps(1200, true)
+	local summon, summonOnMe = Push.GatherSummon(bot, nearCreeps, function(unit)
 		return outsideTowers(unit) and not Push.GatherCreepProtected(unit, bannerLocs)
 	end)
 	local summonKill = nil
@@ -9907,9 +9950,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			okDealt and type(dealt) == "number" and dealt > 0 and dealt or groupDps
 		)
 	end
-	-- Hit by a creep that no longer targets it (the push's old creep check): the wave in reach.
-	if attackers == 0 and where == "front" and bot:WasRecentlyDamagedByCreep(1.0) then
+	-- Hit by a creep that no longer targets it (the push's old creep check): the wave in reach, never a jungle camp
+	-- (PushRules.GatherRecentHit, game 246). Line: gather-act-skip why=no-lane-creep (Push.NoteGatherCampHit).
+	local recentHit = attackers == 0 and where == "front" and bot:WasRecentlyDamagedByCreep(1.0)
+	if PushRules.GatherRecentHit({ recentHit = recentHit, laneCreeps = laneCreeps }) then
 		attackers = 1
+	elseif recentHit then
+		Push.NoteGatherCampHit(bot, where, nearCreeps)
 	end
 	if attackers > 0 and target == nil then
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 200, 1600), true) or {}) do
