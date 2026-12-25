@@ -19,8 +19,7 @@
 -- ready=R/P's P, game 245 fix), [SHy-BOARD] opener-cast-skip (a cast the call
 -- did not follow; r= disabled= cast_ago= retreat_ago=, night 12-23 fix),
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
--- game 242), [SHy-BOARD] hold-ally-hit (a holder next to an ally the enemy hits, game 242, diagnostic only),
--- [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why), the followers'
+-- game 242; near=full r=, game 251), [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why), the followers'
 -- [SHy-DEFEND] lane-initiate why=board (once per go per bot), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
 -- go per bot: the go took the think from the defend forecast's pre-defend hold, defend.lua).
 local TeamBoard = {}
@@ -648,15 +647,21 @@ local function EarlyCount(building, enemies)
 end
 
 -- The far hold of a spot's call (TeamBoardRules.FarHold, kept through a dip in the count by FarKeep: night 12-23 fix,
--- item 14), worked out once per read so every defender there waits at the same spot: rec.far, rec.farWhy, rec.farKept.
+-- item 14), worked out once per read so every defender there waits at the same spot: rec.far, rec.farWhy, rec.farKept;
+-- rec.fullAt: the last read that kept a full team near its T2 (FullNear), ended by a far read.
 local function UpdateFar(rec, now)
 	local call, s = rec.call, rec.inputs or {}
 	if call == nil then
-		rec.far, rec.farWhy, rec.farKept = false, nil, nil
+		rec.far, rec.farWhy, rec.farKept, rec.fullAt = false, nil, nil, nil
 		return
 	end
-	local far, farWhy = Rules.FarHold(call.state, call.why, s)
+	local far, farWhy = Rules.FarHold(call.state, call.why, s, rec.fullAt, now)
 	rec.far, rec.farWhy, rec.farKept = Rules.FarKeep(far, farWhy, call.state, s, rec.farKept, now)
+	if rec.far then
+		rec.fullAt = nil
+	elseif rec.farWhy == "full" and s.power ~= "blind" then
+		rec.fullAt = now
+	end
 end
 
 -- How long a go's named opener (a CanOpen opener; not a cast one) has neither committed (bot._boardGoAt, LaneStep or
@@ -964,11 +969,50 @@ local function InReach(loc, enemies)
 	return false
 end
 
+-- Hit this unit from outside every enemy hero's reach: from where the bot stands, or (not standOnly, and with
+-- CHIP_MIN_RANGE of attack range) after a walk to a spot at its range on our side of the unit. Returns order, target, or
+-- nil when neither place is safe.
+local function ChipAt(bot, unit, enemies, standOnly)
+	local range = bot:GetAttackRange()
+	if GetUnitToUnitDistance(bot, unit) <= range + 50 and not InReach(bot:GetLocation(), enemies) then
+		return "attack", unit
+	end
+	if standOnly or range < TeamBoard.CHIP_MIN_RANGE then
+		return nil
+	end
+	local spot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(unit:GetLocation(), Fu.GetTeamFountain(), range - 50)
+	if InReach(spot, enemies) then
+		return nil
+	end
+	return "move", spot
+end
+
+-- The wave part of the chip (maintainer, 2026-12-25: "not chipping to defend"), on a near hold when no hero can be
+-- chipped: the enemy lane creep of lowest HP inside our tower's range. With the wave dead a T2 gets its backdoor
+-- protection back (npc_abilities.txt backdoor_protection: radius 900, activation_time 15, regen_rate 90).
+local function WaveChip(bot, building, enemies)
+	local towerRange = TowerRange(building)
+	local best = nil
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and GetUnitToUnitDistance(creep, building) <= towerRange
+			and (best == nil or creep:GetHealth() < best:GetHealth())
+		then
+			best = creep
+		end
+	end
+	if best == nil then
+		return nil
+	end
+	return ChipAt(bot, best, enemies, false)
+end
+
 -- The chip: hit an enemy hero inside our tower's range from outside every enemy hero's reach (a melee bot holds).
 -- standOnly (a far hold): only the chip from where the bot stands, no walk to a chip spot. Returns order, target, or nil.
 local function ChipOrder(bot, building, enemies, standOnly)
 	local towerRange = TowerRange(building)
-	local range = bot:GetAttackRange()
 	local best, bestDist = nil, math.huge
 	for _, enemy in ipairs(enemies or {}) do
 		if
@@ -985,17 +1029,7 @@ local function ChipOrder(bot, building, enemies, standOnly)
 	if best == nil then
 		return nil
 	end
-	if bestDist <= range + 50 and not InReach(bot:GetLocation(), enemies) then
-		return "attack", best
-	end
-	if standOnly or range < TeamBoard.CHIP_MIN_RANGE then
-		return nil
-	end
-	local spot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(best:GetLocation(), Fu.GetTeamFountain(), range - 50)
-	if InReach(spot, enemies) then
-		return nil
-	end
-	return "move", spot
+	return ChipAt(bot, best, enemies, standOnly)
 end
 
 -- after= counts from the go's own start (call.goAt: set when the call changes into go, kept by a re-latch); waited= is the
@@ -1089,13 +1123,15 @@ end
 -- A hold / chip step's spot, per bot when the spot or its distance behind the tower changes, else at most every LOG_EVERY
 -- s (a hold <-> chip flip each read, or a far reason that alternates with far=kept, does not print each time):
 -- `[SHy-BOARD] t= <hero> hold-spot spot= state= why= order=hold|attack|move hold_behind= far=short|power|power-losing|
--- power-blind|override|read-losing|read-blind|kept|no chip=-|none|stand-only enemies= present= need= power= hold_out=
--- out_call=` (hold_behind=0 on a chip order; far=kept: a far hold kept through a dip in the count, FarKeep;
+-- power-blind|override|read-losing|read-blind|kept|no chip=hero|wave|-|none|stand-only enemies= present= need= power=
+-- hold_out= out_call= near=full|- r= tier=` (hold_behind=0 on a chip order, chip= then what it hits; near=full: a full
+-- team kept near its T2, FullNear, r= its power ratio; far=kept: a far hold kept through a dip in the count, FarKeep;
 -- read-losing / read-blind: a losing or blind read against 3; hold_out= our heroes on the far hold outside
 -- PRESENT_RADIUS, counted in present= and power= since the game 245 fix; out_call=<state>:<why>:<far|near>:<power> the
 -- call this read makes on its own, without the latch or far=kept, TeamBoardRules.FreshCall, or - when hold_out=0).
-local function LogHold(bot, spot, call, s, farWhy, behind, order, now)
+local function LogHold(bot, spot, call, s, farWhy, behind, order, now, chipOn)
 	local isChip = order == "attack" or order == "move"
+	local full = farWhy == "full"
 	local key = tostring(spot) .. ":" .. tostring(behind)
 	if bot._boardHoldKey == key and now < (bot._boardHoldLogAt or -999) then
 		return
@@ -1110,7 +1146,7 @@ local function LogHold(bot, spot, call, s, farWhy, behind, order, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s hold-spot spot=%s state=%s why=%s order=%s hold_behind=%d far=%s chip=%s enemies=%d present=%d need=%d power=%s hold_out=%d out_call=%s",
+			"[SHy-BOARD] t=%.0f %s hold-spot spot=%s state=%s why=%s order=%s hold_behind=%d far=%s chip=%s enemies=%d present=%d need=%d power=%s hold_out=%d out_call=%s near=%s r=%.2f tier=%d",
 			now,
 			ShortName(bot),
 			tostring(spot),
@@ -1118,88 +1154,17 @@ local function LogHold(bot, spot, call, s, farWhy, behind, order, now)
 			tostring(call.why),
 			isChip and order or "hold",
 			isChip and 0 or behind,
-			farWhy or "no",
-			isChip and "-" or tostring(order),
+			full and "no" or farWhy or "no",
+			isChip and tostring(chipOn or "-") or tostring(order),
 			s.enemies or 0,
 			s.present or 0,
 			s.need or 0,
 			tostring(s.power),
 			holdOut,
-			outCall
-		)
-	)
-end
-
--- [SHy-BOARD] t= <holder> hold-ally-hit step= why= ally= allyHp= enemy= src= dist= enemies= allies= (game 242,
--- diagnostic only: whether a holder should then fight is the maintainer's decision). defend.lua's DefendStep calls it on
--- every step; on a hold step (Rules.IsHoldStep) the holder looks at most every HOLD_ALLY_SCAN s for an allied hero under
--- HOLD_ALLY_HP within HOLD_ALLY_DIST that an enemy hero hit in the last HOLD_ALLY_HIT s (Rules.HitAlly), and prints at
--- most every HOLD_ALLY_LOG_EVERY s. enemy= the enemy hero that hit it (src=hit: its damage read; src=target: the one
--- attacking it; - when neither reads), enemies= the enemy heroes in sight and allies= our other heroes within
--- HOLD_ALLY_NEAR of the ally.
-function TeamBoard.NoteHoldAllyHit(bot, step, why, now)
-	if not Rules.IsHoldStep(step) then
-		return
-	end
-	now = now or DotaTime()
-	if now < (bot._holdAllyScanAt or -999) or now < (bot._holdAllyLogAt or -999) then
-		return
-	end
-	bot._holdAllyScanAt = now + Rules.HOLD_ALLY_SCAN
-	local pid = bot:GetPlayerID()
-	local candidates = {}
-	for slot = 1, 5 do
-		local member = GetTeamMember(slot)
-		if member ~= nil and member:GetPlayerID() ~= pid and member:IsAlive() then
-			local dist = GetUnitToUnitDistance(bot, member)
-			if dist <= Rules.HOLD_ALLY_DIST then
-				candidates[#candidates + 1] = {
-					unit = member,
-					dist = dist,
-					hp = Fu.GetHP(member),
-					hit = member:WasRecentlyDamagedByAnyHero(Rules.HOLD_ALLY_HIT) == true,
-				}
-			end
-		end
-	end
-	local hit = Rules.HitAlly(candidates)
-	if hit == nil then
-		return
-	end
-	bot._holdAllyLogAt = now + Rules.HOLD_ALLY_LOG_EVERY
-	local ally = hit.unit
-	local allyLoc = ally:GetLocation()
-	local enemies = Fu.GetEnemiesNearLoc(allyLoc, Rules.HOLD_ALLY_NEAR)
-	local hitter, src = nil, "-"
-	for _, enemy in ipairs(enemies) do
-		if ally:WasRecentlyDamagedByHero(enemy, Rules.HOLD_ALLY_HIT) == true then
-			hitter, src = enemy, "hit"
-			break
-		end
-	end
-	if hitter == nil then
-		for _, enemy in ipairs(enemies) do
-			if enemy:GetAttackTarget() == ally then
-				hitter, src = enemy, "target"
-				break
-			end
-		end
-	end
-	pcall(
-		print,
-		string.format(
-			"[SHy-BOARD] t=%.0f %s hold-ally-hit step=%s why=%s ally=%s allyHp=%.2f enemy=%s src=%s dist=%d enemies=%d allies=%d",
-			now,
-			ShortName(bot),
-			tostring(step),
-			tostring(why),
-			ShortName(ally),
-			hit.hp or 0,
-			hitter ~= nil and ShortName(hitter) or "-",
-			src,
-			math.floor(hit.dist or 0),
-			#enemies,
-			math.max(0, #Fu.GetAlliesNearLoc(allyLoc, Rules.HOLD_ALLY_NEAR) - 1)
+			outCall,
+			full and "full" or "-",
+			s.ratio or 0,
+			s.tier or 0
 		)
 	)
 end
@@ -1296,7 +1261,8 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	end
 	-- The far hold (TeamBoardRules.FarHold: 4+ enemies, too few of us or a hold for power; a losing or blind read against
 	-- 3; kept through a dip in the count, FarKeep) keeps only a chip the bot can make where it stands; it does not walk
-	-- in to chip (live game 213 t=1002: Huskar's chip walk, then Rupture). Worked out at the spot's read (UpdateFar).
+	-- in to chip (live game 213 t=1002: Huskar's chip walk, then Rupture). Worked out at the spot's read (UpdateFar). A
+	-- near hold chips a hero in the tower's range, else the wave there.
 	local far, farWhy = rec.far, rec.farWhy
 	if far == nil then
 		far, farWhy = Rules.FarHold(state, call.why, s)
@@ -1306,11 +1272,19 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	if (s.inTower or 0) > 0 then
 		local order, target = ChipOrder(bot, building, enemies, far)
 		if order ~= nil then
-			LogHold(bot, spot, call, s, farWhy, behind, order, now)
+			LogHold(bot, spot, call, s, farWhy, behind, order, now, "hero")
 			stepFn(bot, lane, "lane-chip", "board-" .. state, order, target, info)
 			return true
 		end
 		chip = far and "stand-only" or "none"
+	end
+	if not far then
+		local order, target = WaveChip(bot, building, enemies)
+		if order ~= nil then
+			LogHold(bot, spot, call, s, farWhy, behind, order, now, "wave")
+			stepFn(bot, lane, "lane-chip", "board-wave", order, target, info)
+			return true
+		end
 	end
 	LogHold(bot, spot, call, s, farWhy, behind, chip, now)
 	-- A move, not an attack-move: an attack-move would walk the waiting bot into the first hero that passes.

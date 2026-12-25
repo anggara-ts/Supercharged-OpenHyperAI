@@ -111,27 +111,27 @@ TeamBoardRules.DEFICIT_MAX = 1
 -- unverified; a TP is faster and is not covered). It feeds only the power read (EnemyPower, Against), not the head
 -- count, the MIN_ENEMIES gate or the far hold.
 TeamBoardRules.REACH_SPEED = 350
--- Game 242 (HOLD_ALLY_*: log only, no call reads them; HOLD_NEAR: the spot's count since the game 245 fix; map-scale
--- choices of the fix plan, not game data):
+-- Game 242 (the spot's count reads it since the game 245 fix; a map-scale choice of the fix plan, not game data):
 --   HOLD_NEAR: a hero within this of its own hold point (team_board.lua HoldSpot) waits there; HoldOut counts those the
 --     spot count leaves out (farther than PRESENT_RADIUS from the tower: the far spot, 1500 behind it with a 150 spread,
 --     is 1350-1650 out).
---   HOLD_ALLY_*: the hold-ally-hit line (HitAlly): an allied hero under HOLD_ALLY_HP HP within HOLD_ALLY_DIST of a bot on
---     a hold step that an enemy hero hit in the last HOLD_ALLY_HIT s; the holder looks at most every HOLD_ALLY_SCAN s and
---     prints at most every HOLD_ALLY_LOG_EVERY s; enemies= / allies= count the heroes within HOLD_ALLY_NEAR of the ally.
 TeamBoardRules.HOLD_NEAR = 600
-TeamBoardRules.HOLD_ALLY_HP = 0.5
-TeamBoardRules.HOLD_ALLY_DIST = 700
-TeamBoardRules.HOLD_ALLY_HIT = 1
-TeamBoardRules.HOLD_ALLY_SCAN = 0.5
-TeamBoardRules.HOLD_ALLY_LOG_EVERY = 5
-TeamBoardRules.HOLD_ALLY_NEAR = 1200
 -- The far hold is kept (FarKeep, night 12-23 fix, item 14) FAR_KEEP_SECONDS after its last far read, while the call
 -- stays a hold or chip and more than FAR_RELEASE_ENEMIES enemy heroes are counted at the spot. Game 242 mid2
 -- t=841-848: Techies, Bloodseeker and Io went 700, 1500, 700, 1500 as the count went 3, 4, 3, 4 (44 flips within 6 s
 -- in the game). Map-scale choices of the fix plan, not game data.
 TeamBoardRules.FAR_KEEP_SECONDS = 5
 TeamBoardRules.FAR_RELEASE_ENEMIES = 2
+-- A full team waits near its T2 (FullNear). Maintainer, 2026-12-25: "yes they were too far and not chipping to defend.
+-- let's try closer". Game 251, Radiant bottom T2: all five stood at the far spot (t=1125-1145 `hold_behind=1500 far=power
+-- present=5`, r 0.98 / 0.82 / 0.88 against 4-5) while the tower went from full HP to 0.44 in 10 s. At a tower of
+-- FULL_TIER with FULL_PRESENT of ours there and a power ratio of FULL_RATIO or more the hold stays at the near spot,
+-- whatever its reason, and goes back only under FULL_KEEP_PRESENT or FULL_KEEP_RATIO. Choices, not game data.
+TeamBoardRules.FULL_TIER = 2
+TeamBoardRules.FULL_PRESENT = 5
+TeamBoardRules.FULL_RATIO = 0.8
+TeamBoardRules.FULL_KEEP_PRESENT = 4
+TeamBoardRules.FULL_KEEP_RATIO = 0.7
 -- A cast is an escape, not an opener (OpenerCastGate's "retreat", night 12-23 fix, items 7 and 24), when the caster
 -- retreated (retreat mode, or a retreat desire of 0.9 or more: hero_state.lua bot._retreatHighAt) from ESCAPE_WINDOW s
 -- before the cast on. On a read against us (Against) the call follows a cast only with an enemy hero at the spot
@@ -643,6 +643,21 @@ function TeamBoardRules.Step(call, s, now)
 	return newCall(prev, want, why, now, s), prevState ~= want
 end
 
+-- Does a full team stay near its T2 (the constants above)? fullAt: the last read that said so with a ratio (nil: none);
+-- within FAR_KEEP_SECONDS of it the lower keep numbers count, and a read with nobody in sight (power "blind", ratio 0)
+-- changes nothing.
+function TeamBoardRules.FullNear(s, fullAt, now)
+	if s.tier ~= TeamBoardRules.FULL_TIER then
+		return false
+	end
+	local on = fullAt ~= nil and (now or fullAt) - fullAt < TeamBoardRules.FAR_KEEP_SECONDS
+	if s.power == "blind" then
+		return on
+	end
+	return (s.present or 0) >= (on and TeamBoardRules.FULL_KEEP_PRESENT or TeamBoardRules.FULL_PRESENT)
+		and (s.ratio or 0) >= (on and TeamBoardRules.FULL_KEEP_RATIO or TeamBoardRules.FULL_RATIO)
+end
+
 -- Does a hold or chip call wait at the far hold spot (team_board.lua FAR_HOLD_BEHIND, 1500 behind the tower) instead
 -- of the near one (HOLD_BEHIND, 700)? Against FAR_HOLD_ENEMIES or more enemy heroes at the spot, when too few of us are
 -- there (present < need), or when the hold is for power: the call's why is "power" / "timeout-power", or the read is
@@ -653,9 +668,9 @@ end
 -- against 4+ is far too: the call does not go in there. Against fewer than FAR_HOLD_ENEMIES (but more than
 -- FAR_RELEASE_ENEMIES) a losing or blind read holds far too (night 12-23 fix, item 14: game 242 t=843, mid2
 -- `state=chip why=power enemies=3 power=losing` held at 700 between two far holds). Returns far (bool) and why ("short",
--- "power", "power-losing", "power-blind", "override", "read-losing" / "read-blind" against fewer than 4, or nil when
--- near).
-function TeamBoardRules.FarHold(state, why, s)
+-- "power", "power-losing", "power-blind", "override", "read-losing" / "read-blind" against fewer than 4, "full" for a full
+-- team that stays near its T2 (FullNear, fullAt), or nil when near).
+function TeamBoardRules.FarHold(state, why, s, fullAt, now)
 	s = s or {}
 	if state ~= "hold" and state ~= "chip" then
 		return false, nil
@@ -665,6 +680,9 @@ function TeamBoardRules.FarHold(state, why, s)
 			return true, "read-" .. s.power
 		end
 		return false, nil
+	end
+	if TeamBoardRules.FullNear(s, fullAt, now) then
+		return false, "full"
 	end
 	if (s.present or 0) < (s.need or 0) then
 		return true, "short"
@@ -688,10 +706,13 @@ end
 -- call's state; s its inputs; kept the spot's record from the last read ({ at = the last far read, why = its reason },
 -- nil: none). A far read renews the record. A near read on a hold or chip stays far (why "kept") while the last far read
 -- is under FAR_KEEP_SECONDS old and more than FAR_RELEASE_ENEMIES enemy heroes are counted; a ready-check or go ends
--- it. Returns far, its why and the record to keep (nil when none).
+-- it, and so does a full team near its T2 (farWhy "full"). Returns far, its why and the record to keep (nil when none).
 function TeamBoardRules.FarKeep(far, farWhy, state, s, kept, now)
 	if far then
 		return true, farWhy, { at = now, why = farWhy }
+	end
+	if farWhy == "full" then
+		return false, farWhy, nil
 	end
 	if state ~= "hold" and state ~= "chip" then
 		return false, nil, nil
@@ -733,31 +754,6 @@ end
 function TeamBoardRules.FreshCall(s, now)
 	local call = TeamBoardRules.Step(nil, s, now or 0)
 	return call.state, call.why, TeamBoardRules.FarHold(call.state, call.why, s) == true
-end
-
--- Is a defend step a wait at a hold spot (the hold-ally-hit line)? The board's lane-hold (hold, chip without a chip
--- order, ready-check and a go's wait) and the defend forecast's forecast-hold (#388; its build only).
-function TeamBoardRules.IsHoldStep(step)
-	return step == "lane-hold" or step == "forecast-hold"
-end
-
--- The ally a holder's hold-ally-hit line names: candidates = { { hp, dist, hit }, ... } (dist from the holder, hit: an
--- enemy hero damaged it in the last HOLD_ALLY_HIT s). The lowest HP of those under HOLD_ALLY_HP, within HOLD_ALLY_DIST
--- and hit; nil when none. Game 242 t=758: Puck at 0.19 died ~300 from Bloodseeker and Primal Beast on the forecast's
--- hold at mid (`forecast-hold why=hold-only`), with only Death Prophet near him (`[SHy-DEATH] ... enemies=1`).
-function TeamBoardRules.HitAlly(candidates)
-	local best = nil
-	for _, candidate in ipairs(candidates or {}) do
-		if
-			candidate.hit == true
-			and (candidate.hp or 1) < TeamBoardRules.HOLD_ALLY_HP
-			and (candidate.dist or math.huge) <= TeamBoardRules.HOLD_ALLY_DIST
-			and (best == nil or candidate.hp < best.hp)
-		then
-			best = candidate
-		end
-	end
-	return best
 end
 
 -- Does a go at a spot hold for a bot this far from it (dist), so the go's step comes before the defend forecast's

@@ -755,6 +755,128 @@ T.test("team board rules: a far hold is kept through a dip in the count (game 24
 	T.eq(read(912, "hold", "power", { enemies = 3, present = 2, need = 2, power = "against" }), false)
 end)
 
+-- Game 251, Radiant bottom T2, t=1125-1145: five of ours, the read close (0.98 with one unseen, 0.82, 0.88), all of them
+-- 1500 behind the tower while it went from full HP to 0.44. Maintainer, 2026-12-25: "let's try closer".
+T.test("team board rules: a full team waits near its T2 on a close read (game 251 t=1125)", function()
+	local R = rules()
+	local function read(enemies, present, power, ratio, tier)
+		return {
+			enemies = enemies,
+			seen = enemies,
+			present = present,
+			need = R.FollowersNeeded(enemies),
+			power = power,
+			ratio = ratio,
+			tier = tier or 2,
+		}
+	end
+	local far, why = R.FarHold("hold", "power", read(4, 5, "against", 0.85), nil, 1125)
+	T.eq(far, false, "t=1125: near")
+	T.eq(why, "full")
+	T.eq(select(2, R.FarHold("chip", "power-fog", read(4, 5, "even", 0.98), nil, 1132)), "full", "t=1132, one unseen")
+	T.eq(select(2, R.FarHold("chip", "power", read(5, 5, "against", 0.82), nil, 1137)), "full", "t=1137, five of them")
+	T.eq(select(2, R.FarHold("hold", "tower-falling-power", read(5, 5, "against", 0.88), nil, 1145)), "full", "falling")
+	-- What stays far: a clearly worse read, four of ours, a T1, nobody in sight.
+	T.eq(R.FarHold("hold", "power", read(4, 5, "against", 0.78), nil, 1125), true, "0.78")
+	T.eq(R.FarHold("chip", "power", read(5, 5, "losing", 0.34), nil, 1993), true, "game 251 top T2 t=1993: 0.34")
+	T.eq(R.FarHold("chip", "power", read(5, 4, "against", 0.85), nil, 1986), true, "four of ours")
+	T.eq(R.FarHold("hold", "power", read(4, 5, "against", 0.85, 1), nil, 900), true, "a T1")
+	T.eq(R.FarHold("hold", "power", read(4, 5, "blind", 0), nil, 1125), true, "nobody in sight")
+end)
+
+T.test("team board rules: a full team near its T2 goes back only on a clear change", function()
+	local R = rules()
+	local function near(s, fullAt, now)
+		s.tier = 2
+		return R.FullNear(s, fullAt, now)
+	end
+	T.eq(near({ present = 5, power = "against", ratio = 0.72 }, 1130, 1131), true, "0.72 a second after a near read")
+	T.eq(near({ present = 4, power = "against", ratio = 0.85 }, 1130, 1131), true, "one of ours died")
+	T.eq(near({ present = 3, power = "against", ratio = 0.85 }, 1130, 1131), false, "two died")
+	T.eq(near({ present = 5, power = "against", ratio = 0.68 }, 1130, 1131), false, "0.68")
+	T.eq(near({ present = 5, power = "blind", ratio = 0 }, 1130, 1133), true, "they stepped into the fog")
+	T.eq(near({ present = 5, power = "blind", ratio = 0 }, 1130, 1136), false, "6 s with nobody in sight")
+	T.eq(near({ present = 5, power = "against", ratio = 0.72 }, 1120, 1131), false, "an old near read does not count")
+	-- The 5 s of a far read (FarKeep) do not hold a full team back.
+	local far, why, kept = R.FarKeep(false, "full", "hold", { enemies = 4 }, { at = 1124, why = "power" }, 1125)
+	T.eq(far, false, "near at once")
+	T.eq(why, "full")
+	T.eq(kept, nil, "the far record is gone")
+end)
+
+T.test("team board: five at a T2 wait 700 behind it, and a ranged one hits the wave", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", team = TEAM_RADIANT, time = 1125 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	-- Five of ours against four at 0.85: 5 * sqrt(46) / (4 * sqrt(100)).
+	local function power(unit, damage)
+		unit.GetRawOffensivePower = function()
+			return 99
+		end
+		unit.GetAttackDamage = function()
+			return damage
+		end
+		unit.GetAttackSpeed = function()
+			return 1
+		end
+	end
+	bot.GetAttackRange = function()
+		return 600
+	end
+	for i = 1, 5 do
+		at(ours[i], TOP_T2.x - 200 + 100 * i, TOP_T2.y - 700)
+		power(ours[i], 46)
+	end
+	local enemies = {}
+	for i = 1, 4 do
+		at(theirs[i], TOP_T2.x - 300 + 150 * i, TOP_T2.y + 1000)
+		power(theirs[i], 100)
+		enemies[i] = theirs[i]
+	end
+	at(theirs[5], 6000, 6000)
+	local creep = Stub.newUnit({
+		name = "npc_dota_creep_badguys_melee",
+		team = TEAM_DIRE,
+		loc = Vector(TOP_T2.x, TOP_T2.y + 200, 0),
+		hero = false,
+	})
+	local creeps = {}
+	bot.GetNearbyLaneCreeps = function()
+		return creeps
+	end
+	local steps = {}
+	local function stepFn(_, _, step, why, order, target)
+		steps[#steps + 1] = { step = step, why = why, order = order, target = target }
+	end
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, { tier = 2 }, stepFn))
+	local line = printedMatch("hold%-spot spot=top2")
+	T.ok(line ~= nil and string.find(line, "hold_behind=700 far=no", 1, true) ~= nil, tostring(line))
+	T.ok(line ~= nil and string.find(line, "near=full r=0.85 tier=2", 1, true) ~= nil, tostring(line))
+	T.eq(steps[1].step, "lane-hold", "no creep there: the hold")
+	local d = math.sqrt((steps[1].target.x - TOP_T2.x) ^ 2 + (steps[1].target.y - TOP_T2.y) ^ 2)
+	T.ok(d >= 500 and d <= 900, "700 behind the tower (got " .. d .. ")")
+	-- A creep hits the tower and no enemy hero reaches the spot 550 behind it: walk there, then hit it.
+	creeps = { creep }
+	Stub.time = 1125.1
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, { tier = 2 }, stepFn))
+	T.eq(steps[2].step, "lane-chip")
+	T.eq(steps[2].why, "board-wave")
+	T.eq(steps[2].order, "move", "900 away: into range first")
+	at(bot, TOP_T2.x, TOP_T2.y - 350)
+	Stub.time = 1125.2
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, { tier = 2 }, stepFn))
+	T.eq(steps[3].order, "attack", "in range")
+	T.eq(steps[3].target, creep)
+	-- An enemy hero whose attack reaches that spot: back to the hold.
+	at(theirs[1], TOP_T2.x, TOP_T2.y - 150)
+	Stub.time = 1125.3
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, { tier = 2 }, stepFn))
+	T.eq(steps[4].step, "lane-hold", "not into his reach")
+end)
+
 T.test("team board: a ranged defender out of chip range holds 1500 back against 4 on a losing read", function()
 	local Stub = T.stub
 	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", team = TEAM_RADIANT, time = 1004 })
@@ -1514,26 +1636,6 @@ T.test("team board rules: FreshCall, the call a read makes on its own (out_call=
 	T.eq(far, true)
 end)
 
-T.test("team board rules: the hold-ally-hit pick, a hit ally under half HP within 700 (game 242 t=758)", function()
-	local R = rules()
-	T.ok(R.IsHoldStep("lane-hold"))
-	T.ok(R.IsHoldStep("forecast-hold"))
-	T.eq(R.IsHoldStep("lane-fight"), false)
-	T.eq(R.IsHoldStep("lane-chip"), false)
-	T.eq(R.IsHoldStep(nil), false)
-	local puck = { name = "puck", hp = 0.19, dist = 300, hit = true }
-	local pick = R.HitAlly({
-		{ name = "wisp", hp = 0.9, dist = 200, hit = true },
-		puck,
-		{ name = "techies", hp = 0.1, dist = 900, hit = true },
-		{ name = "primal_beast", hp = 0.3, dist = 100, hit = false },
-		{ name = "bloodseeker", hp = 0.4, dist = 650, hit = true },
-	})
-	T.eq(pick, puck, "the lowest HP of the hit ones in reach")
-	T.eq(R.HitAlly({ { hp = 0.5, dist = 100, hit = true } }), nil, "half HP is not under half")
-	T.eq(R.HitAlly(nil), nil)
-end)
-
 local function countMatch(pattern)
 	local count = 0
 	for _, line in ipairs(T.stub.printed) do
@@ -1547,51 +1649,6 @@ end
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
-
-T.test("team board: a holder prints hold-ally-hit for a hit ally next to it, throttled (game 242 t=758)", function()
-	local Stub = T.stub
-	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 758 })
-	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
-	B.Reset()
-	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
-	-- Primal Beast on the forecast hold, Puck at 0.19 HP ~300 from him, hit by Death Prophet (the first Dire hero here).
-	at(bot, -2224, -1940)
-	local puck, killer = ours[2], theirs[1]
-	at(puck, -1932, -1883)
-	puck._hp = 0.19 * puck._maxHp
-	puck.WasRecentlyDamagedByAnyHero = function()
-		return true
-	end
-	puck.WasRecentlyDamagedByHero = function(_, enemy)
-		return enemy == killer
-	end
-	at(killer, -1700, -1700)
-	for i = 3, 5 do
-		at(ours[i], -6000 + 100 * i, -6000)
-	end
-	for i = 2, 5 do
-		at(theirs[i], 5000, 5000 + 100 * i)
-	end
-	B.NoteHoldAllyHit(bot, "lane-fight", "board", 758)
-	T.eq(countMatch("hold%-ally%-hit"), 0, "not on a fight step")
-	B.NoteHoldAllyHit(bot, "forecast-hold", "hold-only", 758)
-	local line = printedMatch("hold%-ally%-hit")
-	T.ok(line ~= nil, "the line")
-	local want = "step=forecast-hold why=hold-only ally="
-		.. shortName(puck)
-		.. " allyHp=0.19 enemy="
-		.. shortName(killer)
-		.. " src=hit dist=297 enemies=1 allies=1"
-	T.ok(line ~= nil and string.find(line, want, 1, true) ~= nil, tostring(line))
-	B.NoteHoldAllyHit(bot, "lane-hold", "board-hold", 760)
-	T.eq(countMatch("hold%-ally%-hit"), 1, "at most every 5 s per holder")
-	B.NoteHoldAllyHit(bot, "lane-hold", "board-hold", 763.1)
-	T.eq(countMatch("hold%-ally%-hit"), 2, "again after 5 s")
-	-- An ally at full HP, or one nobody hit, is not named.
-	puck._hp = puck._maxHp
-	B.NoteHoldAllyHit(bot, "lane-hold", "board-hold", 769)
-	T.eq(countMatch("hold%-ally%-hit"), 2, "full HP")
-end)
 
 T.test("team board: the call counts ours at the far spot outside the 1600 count (game 245)", function()
 	local Stub = T.stub

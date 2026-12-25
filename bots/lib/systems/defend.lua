@@ -2782,9 +2782,6 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 	end
 	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
 	bot._hgPrevStep, bot._hgPrevStepAt = step, now
-	-- #466 (game 242): a holder next to an ally the enemy heroes hit (diagnostic only, [SHy-BOARD] hold-ally-hit; an
-	-- error in it must not cost the step its order).
-	pcall(require(GetScriptDirectory() .. "/lib/systems/team_board").NoteHoldAllyHit, bot, step, why, now)
 	-- Throttled per step name, so two steps that alternate print at most twice per 5s.
 	bot._defendStepLogAt = bot._defendStepLogAt or {}
 	if info.forceLog or now >= (bot._defendStepLogAt[step] or -999) then
