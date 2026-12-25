@@ -140,12 +140,12 @@ local fingerDesire, fingerTarget
 local aetherRange = 0
 local lastEarthSpikeTime = -99
 -- Mana for an ally (#48): one gift from its order to the end of the channel, { ally, name, at, allyMana, ownMana,
--- orders, duration, breakRange, channelAt, seenAt, stopWhy }.
+-- orders, duration, breakRange, walk, channelAt, seenAt, stopWhy }.
 local manaGift = nil
 local manaGiftFails, manaGiftWaitUntil = 0, -999
 -- His search for an ally to give to: at (the last look), tracks (where the low ones stand, ManaGiftRules.Stand), still
--- (how long the one he picked had stood), skipLogAt.
-X.giftLook = { at = -999, tracks = {}, still = 0, skipLogAt = -999 }
+-- (how long the one he picked had stood), walk (a human who walks), skipLogAt.
+X.giftLook = { at = -999, tracks = {}, still = 0, walk = false, skipLogAt = -999 }
 local botLevel, mpRatio, hpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
 	X.TrackManaGift()
@@ -250,10 +250,11 @@ function X.StartManaGift(ally)
 		startMode = bot:GetActiveMode(),
 		duration = manaDrainAbility:GetSpecialValueFloat("duration"),
 		breakRange = manaDrainAbility:GetSpecialValueInt("break_distance"),
+		walk = X.giftLook.walk,
 	}
 	print(
 		string.format(
-			"[SHy-LION] t=%.0f lion mana-gift ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f still=%.1f allyMode=%s",
+			"[SHy-LION] t=%.0f lion mana-gift ally=%s mana=%.0f/%.0f own=%.0f/%.0f dist=%.0f still=%.1f allyMode=%s walk=%s",
 			manaGift.at,
 			manaGift.name,
 			manaGift.allyMana,
@@ -262,7 +263,8 @@ function X.StartManaGift(ally)
 			bot:GetMaxMana(),
 			GetUnitToUnitDistance(bot, ally),
 			X.giftLook.still,
-			X.GiftModeName(ally)
+			X.GiftModeName(ally),
+			manaGift.walk and "yes" or "no"
 		)
 	)
 end
@@ -300,33 +302,38 @@ function X.TrackManaGift()
 	-- A dead Lion does not think: his channel ended when it was last seen, not at his first think after the respawn.
 	local died = gift.channelAt ~= nil and now - gift.seenAt > 1
 	local secs = gift.channelAt ~= nil and (died and gift.seenAt or now) - gift.channelAt or 0
+	local why = ManaGiftRules.EndWhy({
+		stopWhy = gift.stopWhy,
+		channelled = gift.channelAt ~= nil,
+		secs = secs,
+		duration = gift.duration,
+		allyAlive = allyAlive,
+		allyShare = allyAlive and allyMana / math.max(1, gift.ally:GetMaxMana()) or 0,
+		dist = allyAlive and GetUnitToUnitDistance(bot, gift.ally) or 0,
+		breakRange = gift.breakRange,
+		disabled = died or bot:IsStunned() or bot:IsHexed() or bot:IsSilenced(),
+	})
+	if ManaGiftRules.WalkedOff(gift.walk, why) then
+		manaGiftWaitUntil = now + ManaGiftRules.RETRY_SECONDS
+	end
 	print(
 		string.format(
 			"[SHy-LION] t=%.0f lion mana-gift-end ally=%s channel=%s secs=%.1f gained=%.0f paid=%.0f why=%s orders=%d "
-				.. "refused=%d dist=%.0f mode=%s/%s act=%s",
+				.. "refused=%d dist=%.0f mode=%s/%s act=%s walk=%s",
 			now,
 			gift.name,
 			gift.channelAt ~= nil and "yes" or "no",
 			secs,
 			allyMana - gift.allyMana,
 			gift.ownMana - bot:GetMana(),
-			ManaGiftRules.EndWhy({
-				stopWhy = gift.stopWhy,
-				channelled = gift.channelAt ~= nil,
-				secs = secs,
-				duration = gift.duration,
-				allyAlive = allyAlive,
-				allyShare = allyAlive and allyMana / math.max(1, gift.ally:GetMaxMana()) or 0,
-				dist = allyAlive and GetUnitToUnitDistance(bot, gift.ally) or 0,
-				breakRange = gift.breakRange,
-				disabled = died or bot:IsStunned() or bot:IsHexed() or bot:IsSilenced(),
-			}),
+			why,
 			gift.orders,
 			manaGiftFails,
 			gift.dist or -1,
 			tostring(gift.startMode),
 			tostring(gift.mode or bot:GetActiveMode()),
-			tostring(bot:GetCurrentActionType())
+			tostring(bot:GetCurrentActionType()),
+			gift.walk and "yes" or "no"
 		)
 	)
 end
@@ -476,14 +483,16 @@ end
 -- him and at our towers near them. Where an enemy out of sight was seen last is read only when all the rest is fine.
 function X.AllyGiftWhy(ally, range, ownTowers, leftShare)
 	local unit = ally.unit
+	ally.running = Fu.IsRunning(unit)
 	local why = ManaGiftRules.AllyWhy({
 		share = ally.mana / math.max(1, ally.maxMana),
 		leftShare = leftShare,
 		dist = ally.dist,
 		range = range,
-		running = Fu.IsRunning(unit),
+		running = ally.running,
 		still = ally.still,
 		watched = ally.watched,
+		human = not unit:IsBot(),
 		busy = unit:IsChanneling()
 			or unit:IsInvulnerable()
 			or unit:HasModifier("modifier_fountain_aura_buff")
@@ -565,7 +574,7 @@ function X.ConsiderManaGift(castRange, enemyTowerCount)
 		for _, ally in ipairs(allies) do
 			local allyWhy = X.AllyGiftWhy(ally, range, place.ownTowers, leftShare)
 			if allyWhy == nil then
-				look.still = ally.still
+				look.still, look.walk = ally.still, ManaGiftRules.Walks(ally)
 				return ally.unit
 			end
 			why = why or allyWhy

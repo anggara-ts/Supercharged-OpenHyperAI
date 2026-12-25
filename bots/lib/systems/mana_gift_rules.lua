@@ -9,6 +9,9 @@
 -- Game 252, 44:13 (maintainer: "i'm low on mana and near lion. he ignored me not giving mana"): Lion had 1004 of 1378, Sniper
 -- 369 of 1443. He used to give only from 80% of his mana on, a number of ours; 37 of that game's 58 skips were that bar.
 -- Now he keeps what his two disables cost. Finger of Death (600 at level 3) is not kept: with it he would need 91% at level 18.
+-- A human may walk (maintainer, 2026-12-25: "yes when walking nearby. the mana gift won't break as long as inside the
+-- range"): he sees the beam and can stop. At most START_RANGE away he has 500 of room, 1.5 s when he walks straight away.
+-- If he walks out of it anyway, Lion waits RETRY_SECONDS (WalkedOff). A bot cannot be told to stop, so it has to stand.
 --
 -- Game file npc_dota_hero_lion.txt (2026-12-11), lion_mana_drain: ally_pct 50 of mana_per_second 20 / 40 / 60 / 120,
 -- duration 5, AbilityCastRange 850, break_distance 1100 (Shard +200). It lists only enemies as the spell's target team,
@@ -32,7 +35,7 @@ ManaGiftRules.STOP_RANGE = 1200 -- a real enemy hero this near to Lion or to the
 ManaGiftRules.FULL = 0.95 -- the ally needs no more
 ManaGiftRules.START_SECONDS = 1.5 -- an order without a channel by then failed (cast point 0.3 s, and the turn)
 ManaGiftRules.FAIL_ORDERS = 5 -- fewer orders than this in that time: something else took over, not a refusal
-ManaGiftRules.RETRY_SECONDS = 20 -- the pause after a gift that never channelled
+ManaGiftRules.RETRY_SECONDS = 20 -- the pause after a gift that never channelled, or that a walking human left
 ManaGiftRules.MAX_FAILS = 2 -- refused gifts after which he stops for the game
 ManaGiftRules.SKIP_LOG_SECONDS = 10 -- one mana-gift-skip line in this time
 
@@ -148,11 +151,22 @@ function ManaGiftRules.PlaceWhy(o)
 	return nil
 end
 
+-- Whether an ally walks, or has not stood for STILL_SECONDS yet. o: running, still (ManaGiftRules.AllyWhy).
+function ManaGiftRules.Walks(o)
+	return o.running == true or (o.still or 0) < ManaGiftRules.STILL_SECONDS
+end
+
+-- Whether a gift ended (endWhy, ManaGiftRules.EndWhy) because a human who walked when it started walked on.
+function ManaGiftRules.WalkedOff(walk, endWhy)
+	return walk == true and endWhy == "range"
+end
+
 -- Why this ally gets nothing now, or nil. o:
 --   share, leftShare  his mana share now, and Lion's after the gift: Lion never ends emptier than he was
 --   dist, range       how far he is, and how far he may be
 --   running           he walks right now
 --   still, watched    ManaGiftRules.Stand
+--   human             a human plays him: he may walk
 --   busy              he channels, is invulnerable, at the fountain, or no target for a spell
 --   hit               a hero hit him in the last HIT_SECONDS
 --   urgent            ManaGiftRules.UrgentWhy of him
@@ -164,11 +178,8 @@ function ManaGiftRules.AllyWhy(o)
 	if (o.dist or 0) > (o.range or ManaGiftRules.START_RANGE) then
 		return "far"
 	end
-	if o.running then
-		return "moving"
-	end
-	if (o.still or 0) < ManaGiftRules.STILL_SECONDS then
-		return (o.watched or 0) < ManaGiftRules.STILL_SECONDS and "looking" or "moving"
+	if not o.human and ManaGiftRules.Walks(o) then
+		return not o.running and (o.watched or 0) < ManaGiftRules.STILL_SECONDS and "looking" or "moving"
 	end
 	if o.busy then
 		return "ally-busy"

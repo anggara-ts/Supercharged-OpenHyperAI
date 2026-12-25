@@ -106,6 +106,9 @@ T.test("mana gift: the ally is close, still, free and in peace", function()
 	T.eq(why({ running = true }), "moving")
 	T.eq(why({ still = 1.5 }), "moving")
 	T.eq(why({ still = 1.5, watched = 1.5 }), "looking", "only just noticed: nothing to report yet")
+	T.eq(why({ running = true, still = 0, watched = 0, human = true }), nil, "a human may walk: he sees the beam")
+	T.eq(why({ running = true, human = true, dist = 700 }), "far", "but within 600")
+	T.eq(why({ running = true, human = true, hit = true }), "ally-hit", "and in peace")
 	T.eq(why({ busy = true }), "ally-busy")
 	T.eq(why({ hit = true }), "ally-hit")
 	T.eq(why({ urgent = "attack" }), "ally-attack")
@@ -281,7 +284,9 @@ T.test("lion: full of mana and safe, he fills an empty ally who stands still, an
 	T.eq(s.orders[1].ability, s.drain, "Mana Drain")
 	T.eq(s.orders[1].target, s.ally, "on the ally at 10%")
 	T.ok(
-		printedLine("lion mana%-gift ally=juggernaut mana=100/1000 own=950/1000 dist=447 still=2%.%d allyMode=%S+$"),
+		printedLine(
+			"lion mana%-gift ally=juggernaut mana=100/1000 own=950/1000 dist=447 still=2%.%d allyMode=%S+ walk=no$"
+		),
 		"start line: " .. tostring(printedLine("mana%-gift "))
 	)
 	s.channel = true
@@ -591,7 +596,39 @@ T.test("lion: a human's hero has no bot mode that could stop a gift", function()
 		return BOT_MODE_ATTACK
 	end
 	T.eq(s.gives(3), true)
-	T.ok(printedLine("mana%-gift ally=juggernaut .* allyMode=human$"), tostring(printedLine("mana%-gift ")))
+	T.ok(printedLine("mana%-gift ally=juggernaut .* allyMode=human walk="), tostring(printedLine("mana%-gift ")))
+end)
+
+-- Maintainer, 2026-12-25: "yes when walking nearby. the mana gift won't break as long as inside the range".
+T.test("lion: a human near him gets mana while he still walks; if he walks on, the next one waits 20 s", function()
+	local s = pair()
+	s.ally.IsBot = function()
+		return false
+	end
+	-- 300 units per second to and fro in front of him.
+	T.eq(
+		s.gives(3, function(t)
+			s.ally._loc = s.bot._loc + Vector((t * 300) % 600 - 300, 200, 0)
+		end),
+		true,
+		"he does not wait until the human stands"
+	)
+	T.ok(printedLine("mana%-gift ally=juggernaut .* allyMode=human walk=yes$"), tostring(printedLine("mana%-gift ")))
+	-- The channel runs for a second, then the human is 1150 away.
+	local at = Stub.time
+	s.channel = true
+	for i = 1, 10 do
+		s.think(at + i / 10)
+	end
+	s.ally._loc = s.bot._loc + Vector(1150, 0, 0)
+	s.channel = false
+	s.think(at + 1.1)
+	T.ok(printedLine("mana%-gift%-end .* why=range .* walk=yes$"), tostring(printedLine("mana%-gift%-end")))
+	-- Back beside Lion.
+	s.ally._loc = s.bot._loc + Vector(300, 0, 0)
+	T.eq(s.gives(15), false, "no second beam behind him at once")
+	Stub.time = at + 22
+	T.eq(s.gives(3), true, "20 s later again")
 end)
 
 T.test("lion: no gift while he or the ally carries out a human's order", function()
