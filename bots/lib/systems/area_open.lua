@@ -37,6 +37,16 @@ function AreaOpen.ReadyBlinkRange(unit)
 	return nil
 end
 
+-- An ally that hits a building stays on it while the opener goes in. Game 252 t=2019: `open via=blink-slam caught=4
+-- followers=2` counted Lion and Life Stealer, both on the melee barracks, and Earthshaker died alone 2 s later.
+function AreaOpen.OnBuilding(member)
+	local ok, onBuilding = pcall(function()
+		local target = member:GetAttackTarget()
+		return target ~= nil and target:IsBuilding()
+	end)
+	return ok and onBuilding == true
+end
+
 -- How many allied heroes can follow an opener at loc within limit seconds (Rules.IsFollower), and the eta of the
 -- nearest ally who may follow (Rules.NearestEta, nil with none): team slots 1-5, humans too, not the opener.
 function AreaOpen.Followers(bot, loc, limit)
@@ -50,6 +60,7 @@ function AreaOpen.Followers(bot, loc, limit)
 				illusion = member:IsIllusion(),
 				hp = Fu.GetHP(member),
 				retreating = Fu.IsRetreating(member),
+				onBuilding = AreaOpen.OnBuilding(member),
 				dist = GetUnitToLocationDistance(member, loc),
 				speed = member:GetCurrentMovementSpeed(),
 				blinkRange = okBlink and blinkRange or nil,

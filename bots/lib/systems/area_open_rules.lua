@@ -100,12 +100,13 @@ function AreaOpenRules.FollowSeconds(byBlink)
 end
 
 -- The follower checks that are not about time: an allied hero other than the opener, alive, not an illusion, above
--- FOLLOWER_HP and not retreating. a: { self, alive, illusion, hp (0-1), retreating, dist, speed, blinkRange }.
+-- FOLLOWER_HP, not retreating and not hitting a building (it stays on that). a: { self, alive, illusion, hp (0-1),
+-- retreating, onBuilding, dist, speed, blinkRange }.
 function AreaOpenRules.MayFollow(a)
 	if a == nil or a.self or not a.alive or a.illusion then
 		return false
 	end
-	if (a.hp or 0) <= AreaOpenRules.FOLLOWER_HP or a.retreating then
+	if (a.hp or 0) <= AreaOpenRules.FOLLOWER_HP or a.retreating or a.onBuilding then
 		return false
 	end
 	return true

@@ -149,6 +149,8 @@ T.test("area open rules: the nearest ally who may follow (the lines' eta)", func
 	T.ok(not R.MayFollow(ally({ hp = 0.5 })), "at 50% HP: not above half")
 	T.ok(not R.MayFollow(ally({ self = true })), "the opener himself")
 	T.ok(not R.MayFollow(ally({ illusion = true })), "an illusion")
+	T.ok(not R.MayFollow(ally({ onBuilding = true })), "hits a building: it stays on it (game 252 t=2019)")
+	T.eq(R.CountFollowers({ ally(), ally({ onBuilding = true }) }), 1, "so it is no follower")
 	T.ok(not R.MayFollow(nil), "no ally")
 end)
 
