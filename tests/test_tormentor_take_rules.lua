@@ -888,7 +888,7 @@ T.test(
 		T.eq(#said, 1, "one question")
 		T.eq(#pinged, 1, "and a ping")
 		Stub.time = 1310
-		human.ping = { time = 1310, location = Vector(spot.x + 300, spot.y, 0), normal_ping = true }
+		human.ping = { time = GameTime(), location = Vector(spot.x + 300, spot.y, 0), normal_ping = true }
 		T.eq(reason(), "do_tormentor", "the human pings it: go")
 		T.eq(#said, 1, "not asked again")
 	end
