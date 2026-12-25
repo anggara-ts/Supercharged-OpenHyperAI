@@ -430,13 +430,75 @@ local function LogCompare(state, team, now, why, i)
 	end
 end
 -- #388 (live game 131, second-opinion review): the defend forecast has a sent bot holding its defend lift under a
--- pre-defend trade (DefendForecast.TeamPreDefend): no new window, and a running one ends (StrengthRules.Decide / EndWhy
--- why=pre-defend). A forecast whose sent bots are all refused, or a given-up tower, does not hold the team.
+-- pre-defend trade (DefendForecast.TeamPreDefend): no new window (StrengthRules.Decide why=pre-defend). A forecast
+-- whose sent bots are all refused, or a given-up tower, does not hold the team. A running window ended for it too
+-- until the decision of 2026-12-25 (#405); now it goes on without the sent bots (SentOffNow, LogSentOff below).
 local function PreDefendNow(team)
 	local ok, on = pcall(function()
 		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").TeamPreDefend(team)
 	end)
 	return ok and on == true
+end
+-- #405 (decision of 2026-12-25: "Only the sent bot leaves"): a bot the defend forecast sent home is no pusher while the
+-- forecast holds it off the push (DefendForecast.SentOff, the read that keeps the strength floor off that bot in
+-- StrengthPush.LaneDesire). Returns how many of our alive bots that is, how many of them stand at the lane front, and
+-- their names. A read that fails counts nobody out.
+local function SentOffNow(front)
+	local ok, sent = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentOff()
+	end)
+	local atFront, names = 0, {}
+	if ok and type(sent) == "table" then
+		for _, member in ipairs(sent) do
+			names[#names + 1] = ShortName(member)
+			if front ~= nil and GetUnitToLocationDistance(member, front) <= FRONT_RADIUS then
+				atFront = atFront + 1
+			end
+		end
+	end
+	table.sort(names)
+	return #names, atFront, names
+end
+-- [SHy-PUSH] strength-goes-on: a running window kept while the team pre-defends, the spot where it ended for all five
+-- until 2026-12-25 (strength-end why=pre-defend). sent= the bots the forecast sent home, pushers= our alive heroes
+-- without them, need= StrengthRules.DEFAULTS.minPushers. Once per change of the sent bots or the pusher count, per
+-- window. [SHy-PUSH] strength-few-pushers: the same read when it ends the window (StrengthRules.EndWhy "few-pushers"),
+-- right before its strength-end line. The sent bot's own leave is the forecast's line ([SHy-DEFEND] forecast-act).
+local function LogSentOff(state, team, now, i, names, why)
+	local what = nil
+	if why == "few-pushers" then
+		what = "strength-few-pushers"
+	elseif why == nil and i.preDefend then
+		what = "strength-goes-on"
+	end
+	if what == nil then
+		return
+	end
+	local sent = #names > 0 and table.concat(names, ",") or "-"
+	local pushers = (i.aliveUs or 0) - (i.sentOff or 0)
+	local key = string.format("%s|%s|%s|%d", what, tostring(state.startedAt), sent, pushers)
+	if key == state.sentOffLogKey then
+		return
+	end
+	state.sentOffLogKey = key
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s %s sent=%s pushers=%d need=%d alive=%d/%d front=%d/%d kind=%s lane=%s target=%s",
+			now,
+			TeamName(team),
+			what,
+			sent,
+			pushers,
+			Rules.DEFAULTS.minPushers,
+			i.aliveUs or 0,
+			i.aliveThem or 0,
+			i.alliesAtFront or 0,
+			i.enemiesAtFront or 0,
+			tostring(state.kind or "lead"),
+			tostring(state.lane),
+			state.targetName or "-"
+		)
+	)
 end
 local function TickTeam(bot)
 	local team = GetTeam()
@@ -456,6 +518,11 @@ local function TickTeam(bot)
 		local front = GetLaneFrontLocation(team, state.lane, 0)
 		i.enemiesAtFront = #Fu.GetEnemiesNearLoc(front, FRONT_RADIUS)
 		i.alliesAtFront = #Fu.GetAlliesNearLoc(front, FRONT_RADIUS)
+		-- #405: the bots the defend forecast sent home are no pushers (SentOffNow): not in the front and gathered counts
+		-- here, nor in the pushers of StrengthRules.EndWhy (i.sentOff). i.aliveUs stays our alive heroes.
+		local sentAtFront, sentNames
+		i.sentOff, sentAtFront, sentNames = SentOffNow(front)
+		i.alliesAtFront = i.alliesAtFront - sentAtFront
 		-- The hold clock starts when 2+ of ours reach the lane front (StrengthRules.EndWhy).
 		if state.arrivedAt == nil and i.alliesAtFront >= 2 then
 			state.arrivedAt = now
@@ -480,6 +547,7 @@ local function TickTeam(bot)
 		end
 		i.preDefend = PreDefendNow(team)
 		local why = Rules.EndWhy(state, now, i)
+		LogSentOff(state, team, now, i, sentNames, why)
 		if why ~= nil then
 			EndWindow(state, team, now, why, i)
 		else

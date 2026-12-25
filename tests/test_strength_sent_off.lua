@@ -119,3 +119,140 @@ T.test("strength sent-off: the start gate is unchanged, no new window while the 
 	T.eq(ok, false, "the team pre-defends: no new window")
 	T.eq(why, "pre-defend", "strength-skip why=pre-defend, as before")
 end)
+
+-- The game side (bots/lib/systems/strength_push.lua TickTeam) on the stub API. The defend forecast's two answers are
+-- set by the test (tests/test_defend_forecast.lua runs the same tick with the real forecast).
+local function lines(word)
+	local found = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, word, 1, true) then
+			found[#found + 1] = line
+		end
+	end
+	return found
+end
+
+-- A late-even window on the enemy Ancient, started 10s ago, nobody at the lane front yet: nothing else ends it on the
+-- stub (no lead to read, Roshan dead). sentSlots: the team slots the forecast holds off the push
+-- (DefendForecast.SentOff; nil: that read fails); it is read again on every tick. preDefend: DefendForecast.TeamPreDefend.
+-- atFront: the team slots that stand at the mid lane front. Radiant's slots: bloodseeker, lina, tidehunter, rubick, lion.
+local function windowTick(sentSlots, preDefend, atFront)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_bloodseeker", time = 1518 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local F = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+	Fu.IsRoshanAlive = function()
+		return false
+	end
+	Fu.GetCurrentRoshanLocation = function()
+		return Vector(-2900, 2300, 0)
+	end
+	Fu.GetLastSeenEnemiesNearLoc = function()
+		return {}
+	end
+	Fu.DoesTeamHaveAegis = function()
+		return false
+	end
+	F.TeamPreDefend = function()
+		return preDefend
+	end
+	F.SentOff = function()
+		if sentSlots == nil then
+			error("no forecast read")
+		end
+		local list = {}
+		for _, slot in ipairs(sentSlots) do
+			list[#list + 1] = GetTeamMember(slot)
+		end
+		return list
+	end
+	for _, slot in ipairs(atFront or {}) do
+		GetTeamMember(slot)._loc = Vector(0, 0, 0)
+	end
+	local state = S.State()
+	state.active, state.kind, state.lane = true, "late-even", LANE_MID
+	state.target, state.targetName = GetAncient(GetOpposingTeam()), "badguys_fort"
+	state.startedAt, state.aliveAtStart, state.lastTargetHp, state.lastTick = 1508, 5, 1, -999
+	local okTick, err = pcall(S._Tick, bot)
+	T.ok(okTick, "tick: " .. tostring(err))
+	return S, state, bot
+end
+local function tickAt(S, bot, time)
+	T.stub.time = time
+	local okTick, err = pcall(S._Tick, bot)
+	T.ok(okTick, "tick at " .. time .. ": " .. tostring(err))
+end
+
+T.test("strength sent-off tick: the window goes on without the sent bots and ends with two pushers left", function()
+	local sent = { 2 }
+	local S, state, bot = windowTick(sent, true)
+	T.eq(state.active, true, "one of five sent home: the window goes on")
+	local on = lines("strength-goes-on")
+	T.eq(#on, 1, "one strength-goes-on line")
+	T.ok(string.find(on[1], "radiant strength-goes-on sent=lina pushers=4 need=3 alive=5/5 front=0/0", 1, true), on[1])
+	T.eq(#lines("strength-end"), 0, "no strength-end line")
+	-- The next tick comes from a kept bot's push desire (the game's way in): it is raised to the window's floor, and
+	-- the same sent bot prints no second line.
+	local kept = GetTeamMember(3)
+	kept._level = 20
+	T.stub.time = 1521
+	T.eq(S.LaneDesire(kept, LANE_MID, 0.2), S.FLOOR, "a kept bot goes on pushing")
+	T.eq(state.lastTick, 1521, "that push desire ticked the team")
+	T.eq(#lines("strength-push tick"), 0, "no error in the tick")
+	T.eq(#lines("strength-goes-on"), 1, "once per change of the sent bots")
+	-- A second bot is sent: three pushers go on.
+	sent[2] = 3
+	tickAt(S, bot, 1524)
+	on = lines("strength-goes-on")
+	T.eq(#on, 2, "a second line for the change")
+	T.ok(string.find(on[2], "sent=lina,tidehunter pushers=3 need=3", 1, true), on[2])
+	T.eq(state.active, true, "three pushers: the window goes on")
+	-- A third: two pushers left, the window ends by its own floor.
+	sent[3] = 4
+	tickAt(S, bot, 1527)
+	local few = lines("strength-few-pushers")
+	T.eq(#few, 1, "one strength-few-pushers line")
+	T.ok(string.find(few[1], "sent=lina,rubick,tidehunter pushers=2 need=3 alive=5/5", 1, true), few[1])
+	T.eq(#lines("strength-end why=few-pushers kind=late-even"), 1, "the window's end line")
+	T.eq(state.active, false, "the window is over")
+	T.eq(#lines("strength-goes-on"), 2, "no goes-on line for the end")
+	T.eq(#lines("why=pre-defend"), 0, "the old end reason is gone")
+	T.eq(#lines("strength-push tick"), 0, "no error in the tick")
+end)
+
+T.test("strength sent-off tick: a sent bot at the lane front is not counted there, nor as gathered", function()
+	local S, state, bot = windowTick({ 2 }, true, { 2, 3 })
+	T.eq(state.arrivedAt, nil, "lina (sent) and tidehunter at the front: one pusher there, the hold clock waits")
+	local on = lines("strength-goes-on")
+	T.eq(#on, 1, "one strength-goes-on line")
+	T.ok(string.find(on[1], "pushers=4 need=3 alive=5/5 front=1/0", 1, true), on[1])
+	GetTeamMember(4)._loc = Vector(0, 0, 0)
+	tickAt(S, bot, 1521)
+	T.eq(state.arrivedAt, 1521, "a second pusher at the front: gathered")
+	T.eq(state.active, true, "the window goes on")
+	-- Without a sent bot the same two are gathered at once.
+	S, state = windowTick({}, false, { 2, 3 })
+	T.eq(state.arrivedAt, 1518, "nobody sent: two of ours at the front are gathered")
+	T.eq(state.active, true, "the window goes on")
+	T.eq(#lines("strength-goes-on"), 0, "no team pre-defend: no line")
+end)
+
+T.test("strength sent-off tick: split bots under a keep-push trade are counted out without a line", function()
+	local sent = { 2, 3 }
+	local S, state, bot = windowTick(sent, false)
+	T.eq(state.active, true, "two split bots of five: three go on, as before")
+	T.eq(#lines("strength-goes-on"), 0, "no team pre-defend: no strength-goes-on line")
+	sent[3] = 4
+	tickAt(S, bot, 1521)
+	T.eq(state.active, false, "three sent: two pushers left, the window ends")
+	T.eq(#lines("strength-few-pushers"), 1, "one strength-few-pushers line")
+	T.eq(#lines("strength-end why=few-pushers"), 1, "the window's end line")
+end)
+
+T.test("strength sent-off tick: a forecast read that fails counts nobody out", function()
+	local _, state = windowTick(nil, true)
+	T.eq(state.active, true, "the window goes on")
+	local on = lines("strength-goes-on")
+	T.eq(#on, 1, "one strength-goes-on line")
+	T.ok(string.find(on[1], "sent=- pushers=5 need=3", 1, true), on[1])
+end)

@@ -145,6 +145,62 @@ T.test(
 	end
 )
 
+-- #405, the decision the maintainer applied on 2026-12-25: "when the defend forecast sends one bot home, the strength
+-- push goes on for the bots it keeps ... Only the sent bot leaves". Until then one sent bot with a lift ended a running
+-- strength push for all five (games 245 and 246: `strength-end why=pre-defend ... held=3 ... alive=5/5`). The same
+-- game as above with a strength window on the Radiant mid T2: Juggernaut is sent to the bottom T2 and holds its lift,
+-- the other four are refused by their defend mode and keep their push.
+T.test("defend forecast (#405): a running strength push goes on without the bot the forecast sent home", function()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t1._alive = false
+	Stub.time = 856
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0, "keep-push: nobody is sent")
+	T.eq(#F.SentOff(), 0, "nobody is held off the push")
+	g.midT1._alive = false
+	Stub.time = 858
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "juggernaut is sent to the bottom T2")
+	-- The level cut is never lifted: a refused bot keeps its push (forecast-skip) and stays a pusher.
+	for slot = 2, 5 do
+		F.DefendDesire(Stub.teams[TEAM_DIRE][slot], LANE_BOT, 0.1, "level")
+	end
+	local sent = F.SentOff()
+	T.eq(#sent, 1, "one bot is held off the push")
+	T.ok(sent[1] == bot, "the sent bot whose lift holds")
+	T.eq((F.TeamPreDefend()), true, "the team pre-defends: the old rule ended the window here")
+	-- The team tick of a running window (late-even: no lead to read on the stub), Roshan dead.
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.IsRoshanAlive = function()
+		return false
+	end
+	Fu.GetCurrentRoshanLocation = function()
+		return Vector(-2900, 2300, 0)
+	end
+	Fu.GetLastSeenEnemiesNearLoc = function()
+		return {}
+	end
+	Fu.DoesTeamHaveAegis = function()
+		return false
+	end
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	state.active, state.kind, state.lane = true, "late-even", LANE_MID
+	state.target, state.targetName = g.midT2, "goodguys_tower2_mid"
+	state.startedAt, state.aliveAtStart, state.lastTargetHp, state.lastTick = 855, 5, 1, -999
+	local okTick, err = pcall(S._Tick, bot)
+	T.ok(okTick, "tick: " .. tostring(err))
+	T.eq(state.active, true, "the strength push goes on")
+	local on = lines("strength-goes-on")
+	T.eq(#on, 1, "one strength-goes-on line")
+	T.ok(string.find(on[1], "dire strength-goes-on sent=juggernaut pushers=4 need=3 alive=5/5", 1, true), on[1])
+	T.eq(#lines("strength-end"), 0, "no strength-end line")
+	-- The window's floor (0.78) does not pull the sent bot back: its push stays capped.
+	T.eq(S.LaneDesire(bot, LANE_MID, 0.2), 0.2, "the sent bot is not raised to the floor")
+	T.eq(S.LaneDesire(bot, LANE_MID, 0.65), 0.3, "and its push is capped")
+	T.eq(#lines("strength-push tick"), 0, "no strength push error")
+end)
+
 -- Maintainer after game 131: "when both team have same number of heroes alive and available to defend, then try to
 -- defend." The bottom T2 under 25% with their five at it: our five can TP in (eta 3), so it is contested, not given up.
 -- Live game 137: a tower is given up only to a hero push (their heroes within Rules.GIVE_UP_RADIUS of it), under 25% only

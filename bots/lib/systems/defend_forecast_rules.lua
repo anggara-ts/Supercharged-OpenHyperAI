@@ -907,7 +907,8 @@ end
 -- TeamPreDefend: the team is pre-defending. This needs a pre-defend trade and a sent bot whose defend lift holds on
 -- the forecast lane, read within LIFT_FRESH seconds, with the forecast itself read within LIFT_FRESH seconds too. A
 -- forecast whose every sent bot is refused (forecast-skip) does not count, and neither does a given-up tower. The
--- strength push reads it: no new window, and a running one ends (StrengthRules.Decide / EndWhy, why=pre-defend). s:
+-- strength push reads it: no new window (StrengthRules.Decide, why=pre-defend). A running window ended for it too
+-- until the decision of 2026-12-25 (#405): now it goes on without the sent bots (StrengthRules.EndWhy sentOff). s:
 --   lane, decision, age      the team's forecast lane, its trade, seconds since it was read (nil lane: none)
 --   liftLane, liftAge        the lane of the last lift, seconds since it (nil: none)
 DefendForecastRules.LIFT_FRESH = 2

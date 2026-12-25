@@ -12,6 +12,8 @@
 --   DefendForecast.PushDesire    bots/lib/systems/strength_push.lua, StrengthPush.LaneDesire (every push mode's
 --                                GetDesire goes through it): a sent bot's push is capped and the strength floor does
 --                                not pull it back.
+--   DefendForecast.SentOff       strength_push.lua, the team tick of a running window: the bots held off the push
+--                                right now are not counted as its pushers (#405).
 --   DefendForecast.SentGatePass  defend.lua's commit gate: Valve's lane pick does not zero a sent bot's forecast lane.
 --   DefendForecast.HoldSpot      Defend.DefendThink for a T1 / T2: a sent bot waits behind the tower before the hits,
 --                                and a hold-only bot (1-2 of ours against 3+) waits 1200+ back, out of the group's reach.
@@ -48,7 +50,8 @@
 --                  why=hp|alone|outnumbered|no-forecast|base-threat / contest-end result=held|fell dur=, each
 --                  with lane= tier= hp= ours= theirs= (after game 131: a given-up tower defended when we are as many as
 --                  they are, Rules.Contest); [SHy-GLYPH] glyph-skip why=given-up (a given-up T1 / T2 gets no save Glyph)
--- The team pre-defends (TeamPreDefend): [SHy-PUSH] strength-skip / strength-end why=pre-defend (strength_push.lua).
+-- The team pre-defends (TeamPreDefend): [SHy-PUSH] strength-skip why=pre-defend (no new strength push); a running one
+-- goes on without the sent bots (SentOff; [SHy-PUSH] strength-goes-on / strength-few-pushers, strength_push.lua).
 local DefendForecast = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -1440,6 +1443,21 @@ function DefendForecast.PushDesire(bot, desire)
 	return Rules.PushCap(CurrentAct(bot), desire)
 end
 
+-- The head counts of a running strength push (strength_push.lua TickTeam, #405): our alive bots that are held off the
+-- push right now, by PushDesire's own read (a sent act, pre-defend or split, that is not refused). So the push counts
+-- out exactly the bots its floor skips, and they are back in its counts the moment they are no longer sent. A read
+-- only, no tick.
+function DefendForecast.SentOff()
+	local list = {}
+	for _, member in ipairs(OurBots(GetTeam())) do
+		local _, heldOff = DefendForecast.PushDesire(member, 0)
+		if heldOff then
+			list[#list + 1] = member
+		end
+	end
+	return list
+end
+
 -- The team's forecast tower's contest (Rules.Contest) when it is on and read within 2s, and that tower is this lane's
 -- (and this tier's, when given). tick: tick the forecast first (defend.lua's desire reads it before the forecast's own
 -- desire hook ticks it).
@@ -1500,7 +1518,8 @@ end
 -- The team is pre-defending (Rules.TeamPreDefend, live game 131): a pre-defend trade and a sent bot whose defend lift
 -- holds on the forecast lane (DefendDesire stamps it), both read within Rules.LIFT_FRESH seconds. A read of the team's
 -- last forecast, no tick (every bot's defend desire ticks it). Returns on, the forecast lane, and the lift's age.
--- strength_push.lua reads it (StrengthRules.Decide / EndWhy why=pre-defend).
+-- strength_push.lua reads it: no new window starts (StrengthRules.Decide why=pre-defend). A running window goes on
+-- without the sent bots (#405, decision of 2026-12-25: SentOff above; [SHy-PUSH] strength-goes-on).
 function DefendForecast.TeamPreDefend(team)
 	local st = teams[team or GetTeam()]
 	local forecast = st ~= nil and st.forecast or nil
