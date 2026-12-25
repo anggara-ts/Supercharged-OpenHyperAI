@@ -1092,6 +1092,140 @@ T.test("human orders: an X-ping that moves nobody gets one tower defender's busy
 	T.eq(#Orders.state.replies, 1, "only the first one queued")
 end)
 
+-- Game 252, t=855: the human on Dire pinged Techies 690 from the bottom T1. Lion was free, Earthshaker and Life Stealer
+-- defended that tower and counted as busy: `verdict=refuse why=outnumbered` with four enemies there. Maintainer,
+-- 2026-12-25: "yes answer the ping. jus tmake sure it would not mess their action".
+T.test("human orders: a tower's defenders answer a single ping on an enemy there (game 252 t=855)", function()
+	local R = rules()
+	local cands = {
+		{ id = 1, dist = 1903, state = "ok", hp = 0.9 },
+		{ id = 2, dist = 2014, state = "busy:defend-bot", hp = 0.9, defendLane = "bot" },
+		{ id = 3, dist = 2114, state = "busy:defend-bot", hp = 0.9, defendLane = "bot" },
+		{ id = 4, dist = math.huge, state = "dead", hp = 0 },
+	}
+	local function ask(kind, defended)
+		local obey, queue, _, decisions =
+			R.PickResponders(kind, cands, 4, { now = 855, tier = "ask", defended = defended })
+		local facts = { available = R.Available(decisions), enemiesNear = 4, humanNear = true }
+		return #obey, #queue, (R.Check(kind, "ask", facts))
+	end
+	local going, _, verdict = ask("gank", { bot = true })
+	T.eq(going, 3, "Lion and the two defenders")
+	T.eq(verdict, "go", "three bots and the human against four")
+	going, _, verdict = ask("gank", nil)
+	T.eq(going, 1, "away from our towers the defenders stay, as before")
+	T.eq(verdict, "refuse", "one bot and the human against four")
+	T.eq((ask("gank", { mid = true })), 1, "an enemy at another lane's tower: they stay at theirs")
+	T.eq((ask("fog", { bot = true })), 1, "a scout into the fog does not take a defender")
+	-- What the defenders are doing comes first: hurt, retreating and base-holding ones stay out, a fighting one waits.
+	cands[2].state, cands[3].state = "retreat", "low-hp"
+	T.eq((ask("gank", { bot = true })), 1, "retreating, low")
+	cands[2].state, cands[3].state = "base", "fight"
+	local obeying, waiting = ask("gank", { bot = true })
+	T.eq(obeying, 1, "holding the base")
+	T.eq(waiting, 1, "in a fight: after it")
+	-- The order takes the defend mode's place at its own level, and that mode stays under it. Not in a last stand.
+	T.near(R.DefenderDesire(0.75, 0.6), 0.75)
+	T.near(R.DefenderDesire(0.55, 0.7), 0.7, 1e-6, "a hurt bot's request fades, the defence does not")
+	T.near(R.DefenderDesire(0.75, 0.97), 0.89)
+	T.near(R.DefenderDesire(0.75, nil), 0.75, 1e-6, "not read yet")
+	T.near(R.DefenderCap(0.75), 0.35)
+	T.near(R.DefenderCap(0.2), 0.2)
+	T.near(R.DefenderCap(0.965), 0.965, 1e-6, "the base's last stand is not held down")
+end)
+
+T.test("human orders: a defender on a single ping defends again once the enemy left its tower", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local towerLoc = Vector(4859, -6380, 0)
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = GetTeam(),
+		loc = towerLoc,
+		hero = false,
+	})
+	local originalList = GetUnitList
+	_G.GetUnitList = function(listType)
+		return listType == UNIT_LIST_ALLIED_BUILDINGS and { tower } or originalList(listType)
+	end
+	local bot = GetTeamMember(1)
+	bot._loc = Vector(4300, -6380, 0)
+	human._loc = Vector(4500, -6200, 0)
+	bot.GetActiveMode = function()
+		return BOT_MODE_DEFEND_TOWER_BOT
+	end
+	bot.GetActiveModeDesire = function()
+		return 0.83
+	end
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	local enemy = enemies[1]
+	enemy._loc = Vector(6400, -6300, 0)
+	local order, verdict = Orders.Start(
+		"gank",
+		"ping",
+		human,
+		enemy:GetLocation(),
+		{ target = enemy, targetId = enemy:GetPlayerID() },
+		bot,
+		"ask",
+		1,
+		nil
+	)
+	T.eq(verdict, "go")
+	local entry = order.bots[bot:GetPlayerID()]
+	T.ok(entry ~= nil, "the defender is on it")
+	T.eq(entry.defendLane, "bot")
+	T.near(Orders.DefenderDesire(bot, LANE_BOT, 0.75), 0.75, 1e-6, "the assemble mode has not asked yet")
+	T.near(Orders.AssembleDesire(bot), 0.75, 1e-6)
+	T.near(Orders.DefenderDesire(bot, LANE_BOT, 0.86), 0.35, 1e-6, "its defend mode steps back")
+	T.near(Orders.AssembleDesire(bot), 0.86, 1e-6, "and the order reads what that mode read")
+	T.near(Orders.DefenderDesire(bot, LANE_MID, 0.7), 0.7, 1e-6, "another lane's defence is untouched")
+	T.near(Orders.DefenderDesire(bot, LANE_BOT, 0.965), 0.965, 1e-6, "a last stand is untouched")
+	-- The defend mode as the engine asks it: the last step holds it down too.
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	Orders.AssembleDesire(bot)
+	entry.defendDesire = nil
+	local read = Defend.GetDefendDesire(bot, LANE_BOT)
+	T.ok(entry.defendDesire ~= nil, "its last step asks the order")
+	T.near(read, Orders.Rules.DefenderCap(entry.defendDesire), 1e-6, "Defend.GetDefendDesire on the order")
+	Orders.AssembleThink(bot)
+	-- A second single ping on him while the bot is on its way (it is in the assemble mode now): still the defender's order.
+	bot.GetActiveMode = function()
+		return BOT_MODE_ASSEMBLE
+	end
+	order = Orders.Start(
+		"gank",
+		"ping",
+		human,
+		enemy:GetLocation(),
+		{ target = enemy, targetId = enemy:GetPlayerID() },
+		bot,
+		"ask",
+		1,
+		nil
+	)
+	entry = order.bots[bot:GetPlayerID()]
+	T.eq(entry.defendLane, "bot", "kept over a new ping")
+	T.ok(Orders.AssembleDesire(bot) ~= nil, "on it")
+	-- He walks off: 3041 from the tower.
+	enemy._loc = Vector(7900, -6380, 0)
+	T.eq(Orders.AssembleDesire(bot), nil, "not after him")
+	T.eq(entry.state, "done")
+	T.near(Orders.DefenderDesire(bot, LANE_BOT, 0.75), 0.75, 1e-6, "it defends again")
+	local left = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "done id=" .. order.id .. " kind=gank why=left-tower", 1, true) then
+			left = left + 1
+		end
+	end
+	T.eq(left, 1, "[SHy-PING] done ... why=left-tower")
+	_G.GetUnitList = originalList
+end)
+
 -- Live game 36f2112, 48:32-48:36: the human alt-clicked ("Attack <hero>") Shadow Demon three times. The third click,
 -- right after he died, landed on empty ground where he had stood and read as an X-ping (order kind=danger count=3),
 -- so all four bots left the kill spot. A ping there within 3 s of the death is dropped.

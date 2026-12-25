@@ -20,6 +20,9 @@
 --   * A danger ping at the Roshan pit also calls the take off (maintainer, 2026-12-25): a running Roshan order ends
 --     and the whole team stays off him for Rules.ROSH_OFF_SECONDS, unless a human calls Roshan again
 --     (Orders.RoshCalledOff). The Tormentor has the same rule (Rules.TORMENTOR_OFF_SECONDS, Orders.TormentorCalledOff).
+--   * A single ping on an enemy at a tower the bots defend takes those defenders too (maintainer, 2026-12-25: "yes
+--     answer the ping"): the order stands in for their defend mode until the enemy is dead or away from the tower, then
+--     they defend again (Rules.DefendsThere, Orders.DefenderDesire).
 --   * The modes read the order through the hooks below: Push.GetPushDesire (push), Defend.GetDefendDesire
 --     (defend), mode_farm_generic.lua (camp), mode_roshan_generic.lua (rosh), the attack override (focus target)
 --     and mode_assemble_generic.lua (gank, chase, fog, group, danger, move; it also runs Tick).
@@ -27,7 +30,8 @@
 --
 -- Logs: [SHy-PING] t= <hero> order kind= from= via=ping|insist|chat tier=ask|force-near|force-all count= lane=
 -- target= verdict=go|refuse|queue why= responders= queued= reply= replies= cands=<hero>:<answer>[/<state>]:<dist>,...
--- (danger: affected=) once per order; per bot obey ack=yes|no / queue why= / ignore why= / done why=, and <hero> said id= reply=
+-- (danger: affected=) once per order; per bot obey ack=yes|no [defends=<the lane it defended>] / queue why= / ignore why= /
+-- done why= (left-tower: a defender whose target left its tower), and <hero> said id= reply=
 -- for every chat reply. A bot whose order gives way to Valve's dodge (#225): <hero> yield id= to=evasive des= evasive=
 -- order= tier= (at the start, then every 3s), and <hero> resume id= after=evasive held= des= when the dodge ends. A forced bot that goes by TP prints [SHy-TRAVEL] ... for=order; a far one that walks
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
@@ -300,6 +304,33 @@ local function BotState(member)
 	})
 end
 
+-- The lane whose tower `member` defends: the one of its defend mode, or the one it left for the order it is on now.
+local function DefendLaneOf(member)
+	local name = BUSY_MODE_NAMES[member:GetActiveMode()]
+	local lane = name ~= nil and name:match("^defend%-(%a+)$") or nil
+	if lane == nil and state.order ~= nil then
+		local entry = state.order.bots[member:GetPlayerID()]
+		lane = entry ~= nil and entry.state == "obey" and entry.defendLane or nil
+	end
+	return lane
+end
+
+-- Our lanes with a building within Rules.DEFENDED_RADIUS of `loc`: lane name -> the nearest one's location; nil for none.
+local function DefendedLanes(loc)
+	local lanes, dists = nil, {}
+	for _, building in pairs(GetUnitList(UNIT_LIST_ALLIED_BUILDINGS) or {}) do
+		if building ~= nil and not building:IsNull() and building:IsAlive() then
+			local lane = Rules.BuildingInfo(building:GetUnitName())
+			local dist = lane ~= nil and GetUnitToLocationDistance(building, loc) or math.huge
+			if dist <= Rules.DEFENDED_RADIUS and dist < (dists[lane] or math.huge) then
+				lanes = lanes or {}
+				lanes[lane], dists[lane] = building:GetLocation(), dist
+			end
+		end
+	end
+	return lanes
+end
+
 -- A bot within this distance of the ordered lane's path stands "on" it (force near takes it), outside both bases
 -- (every lane's path starts at the Ancients, so a bot in a base is near all three). Map estimates.
 local ON_LANE_DISTANCE = 1200
@@ -327,6 +358,7 @@ local function Candidates(loc, laneName)
 			lane = LANE_NAME[member:GetAssignedLane()],
 			hp = alive and Fu.GetHP(member) or 0,
 			channeling = alive and member:IsChanneling(),
+			defendLane = alive and DefendLaneOf(member) or nil,
 			onLane = onLane,
 			-- A chase, not a trade (Rules.Answer: an X-ping pulls it off): going on someone, not hit by a hero lately
 			-- (the same 2.5 s InFight reads).
@@ -1024,8 +1056,14 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		facts.roshanAlive = not Rules.RoshanSurelyDead(Fu.GetRoshanKillTime(), DotaTime(), Fu.IsModeTurbo())
 	end
 	local need = Rules.Need(kind, facts)
+	-- A request about an enemy hero at our tower: its defenders may answer (Rules.DefendsThere).
+	local defended = tier == "ask" and Rules.DEFENDER_KINDS[kind] and DefendedLanes(loc) or nil
+	local defendLaneById = {}
+	for _, cand in ipairs(cands) do
+		defendLaneById[cand.id] = Rules.DefendsThere(kind, cand, defended) and cand.defendLane or nil
+	end
 	local obey, queue, ignore, decisions =
-		Rules.PickResponders(kind, cands, need, { lane = lane, now = DotaTime(), tier = tier })
+		Rules.PickResponders(kind, cands, need, { lane = lane, now = DotaTime(), tier = tier, defended = defended })
 	facts.available = Rules.Available(decisions)
 	local checkVerdict, why = Rules.Check(kind, tier, facts)
 	if checkVerdict ~= "go" then
@@ -1071,6 +1109,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		acked = {},
 		startedAt = DotaTime(),
 		untilAt = DotaTime() + Rules.OrderSeconds(kind, tier, maxEta),
+		defended = defended,
 		bots = {},
 	}
 	if order.camp ~= nil then
@@ -1098,7 +1137,13 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		end
 	end
 	for _, id in ipairs(obey) do
-		order.bots[id] = { state = "obey", unit = unitById[id], was = stateById[id], dist = distById[id] }
+		order.bots[id] = {
+			state = "obey",
+			unit = unitById[id],
+			was = stateById[id],
+			dist = distById[id],
+			defendLane = defendLaneById[id],
+		}
 	end
 	for _, id in ipairs(queue) do
 		order.bots[id] = { state = "queue", unit = unitById[id], why = queueWhy[id] }
@@ -1574,8 +1619,11 @@ local function KeepOrder(tickBot)
 				join = Rules.ForceRejoin(entry.why, ForceFacts(entry.unit))
 			else
 				local botState = BotState(entry.unit)
-				if botState == "ok" then
+				local lane = DefendLaneOf(entry.unit)
+				local defends = Rules.DefendsThere(order.kind, { defendLane = lane }, order.defended)
+				if botState == "ok" or (defends and Rules.IsDefendState(botState)) then
 					join = true
+					entry.defendLane = defends and lane or nil
 				elseif botState == "dead" or botState == "retreat" or botState == "low-hp" then
 					LeaveOrder(order, entry, botState)
 					if state.order ~= order then
@@ -1800,7 +1848,7 @@ local function NoteObey(bot, order, entry)
 		QueueReply(order.id, order.kind, id, ackKey, order.from, nil, nil, ackFill)
 	end
 	Log(
-		"%s obey id=%d kind=%s via=%s tier=%s mode=%d dist=%.0f ack=%s%s",
+		"%s obey id=%d kind=%s via=%s tier=%s mode=%d dist=%.0f ack=%s%s%s",
 		Short(bot),
 		order.id,
 		order.kind,
@@ -1809,6 +1857,7 @@ local function NoteObey(bot, order, entry)
 		bot:GetActiveMode(),
 		GetUnitToLocationDistance(bot, order.loc),
 		ack and "yes" or "no",
+		entry.defendLane ~= nil and (" defends=" .. entry.defendLane) or "",
 		entry.after ~= nil and (" after=" .. (entry.after == "in-fight" and "fight" or entry.after)) or ""
 	)
 end
@@ -1867,9 +1916,14 @@ local function BaseDesire(bot, order)
 	return Rules.OrderDesire(order ~= nil and order.tier or "ask", Fu.GetHP(bot), RetreatDesireNow(bot))
 end
 
--- The order's desire for this bot: BaseDesire, under a running dodge (YieldToDodge).
-local function Desire(bot, order)
-	return YieldToDodge(bot, order, BaseDesire(bot, order))
+-- The order's desire for this bot: BaseDesire, under a running dodge (YieldToDodge). `entry`: given by the assemble mode; a
+-- defender's order reads at least what its defend mode read last (Rules.DefenderDesire).
+local function Desire(bot, order, entry)
+	local desire = BaseDesire(bot, order)
+	if entry ~= nil and entry.defendLane ~= nil then
+		desire = Rules.DefenderDesire(desire, entry.defendDesire)
+	end
+	return YieldToDodge(bot, order, desire)
 end
 
 -- Modes the back-off logs pulling a bot out of (danger-yield); the assemble mode is the back-off itself, and a retreat
@@ -1941,6 +1995,22 @@ function Orders.DefendDesire(bot, lane)
 		NoteObey(bot, order, entry)
 	end
 	return Desire(bot, order)
+end
+
+-- Defend.GetDefendDesire's last step: `desire`, held down to Rules.DefenderCap on the lane this bot defended before it
+-- answered a single ping (Rules.DefendsThere), while the assemble mode asks for that order (entry.askedAt: not during a
+-- fight that mode leaves alone, nor once the order is over).
+local DEFENDER_ASK_FRESH = 0.5
+function Orders.DefenderDesire(bot, lane, desire)
+	local entry = EntryOf(state.order, bot)
+	if entry == nil or entry.defendLane == nil or LANE_OF[entry.defendLane] ~= lane then
+		return desire
+	end
+	entry.defendDesire = desire
+	if DotaTime() - (entry.askedAt or -999) > DEFENDER_ASK_FRESH or Orders.ForBot(bot) == nil then
+		return desire
+	end
+	return Rules.DefenderCap(desire)
 end
 
 -- mode_roshan_generic.lua: while this bot is called to Roshan, "ping" (a single Roshan ping the team agreed with:
@@ -2217,12 +2287,17 @@ local function TargetOf(order)
 end
 
 -- Normal chase limits for a gank or chase: no tower dive alone, not into more enemies than we have there. A forced
--- order skips the outnumbered limit (the human insisted, and a force brings more bots), not the tower dive.
-local function ChaseStopWhy(bot, order, target)
+-- order skips the outnumbered limit (the human insisted, and a force brings more bots), not the tower dive. A defender
+-- (entry.defendLane) also goes back once the enemy is Rules.DEFENDER_LEASH away from its tower.
+local function ChaseStopWhy(bot, order, entry, target)
+	local targetLoc = target ~= nil and target:GetLocation() or order.loc
+	local towerLoc = entry.defendLane ~= nil and order.defended ~= nil and order.defended[entry.defendLane] or nil
+	if towerLoc ~= nil and Dist(towerLoc, targetLoc) > Rules.DEFENDER_LEASH then
+		return "left-tower"
+	end
 	if order.kind ~= "gank" and order.kind ~= "chase" then
 		return nil
 	end
-	local targetLoc = target ~= nil and target:GetLocation() or order.loc
 	local allies = #(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {})
 	for _, building in pairs(GetUnitList(UNIT_LIST_ENEMY_BUILDINGS) or {}) do
 		if
@@ -2273,11 +2348,12 @@ function Orders.AssembleDesire(bot)
 	end
 	if TARGET_KINDS[kind] then
 		local target = TargetOf(order)
-		local stopWhy = ChaseStopWhy(bot, order, target)
+		local stopWhy = ChaseStopWhy(bot, order, entry, target)
 		if stopWhy ~= nil then
 			LeaveOrder(order, entry, stopWhy)
 			return nil
 		end
+		entry.askedAt = DotaTime()
 		-- Already fighting it in the attack mode (with this target, FocusTarget): a lower desire keeps the attack mode,
 		-- which casts the hero's spells; the assemble mode walks to the target and hits it otherwise.
 		if
@@ -2288,7 +2364,7 @@ function Orders.AssembleDesire(bot)
 			return 0.4
 		end
 	end
-	return Desire(bot, order)
+	return Desire(bot, order, entry)
 end
 
 -- mode_assemble_generic.lua Think: carries out the order. Returns true when it gave the bot an action.

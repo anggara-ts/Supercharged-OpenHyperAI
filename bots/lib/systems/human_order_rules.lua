@@ -569,6 +569,46 @@ function Rules.IsDefendState(state)
 	return type(state) == "string" and state:sub(1, 12) == "busy:defend-"
 end
 
+-- A single ping on an enemy hero at a tower the bots already defend (kinds gank, focus, chase). Its defenders counted as
+-- busy, so the ping was refused: game 252 t=855, four enemies at Dire's bottom T1, three bots and the human near them
+-- (`refuse why=outnumbered cands=lion:obey,earthshaker:ignore/busy:defend-bot,life_stealer:ignore/busy:defend-bot`).
+-- Maintainer, 2026-12-25: "yes answer the ping. jus tmake sure it would not mess their action". So a defender answers:
+--   - only while the enemy is within DEFENDED_RADIUS of a building of the lane it defends (game 252 t=691: 2330 in front
+--     of the T1), and it leaves the order (done why=left-tower) once he is DEFENDER_LEASH away from that building;
+--   - with its state rules as they were: a retreating, low or base-holding bot stays out, a fighting one finishes its fight
+--     first, a cast or a channel runs on (mode_assemble_generic.lua Think);
+--   - in the place of its defend mode: the order reads that mode's own desire (DefenderDesire), so what would take the bot
+--     off the defence takes it off the order too, and that lane's defend mode reads at most DEFENDER_CAP meanwhile
+--     (DefenderCap; under the 0.4 the order leaves to the attack mode), so the two never take turns. A defend desire of
+--     DEFENDER_LAST_STAND or more (the base's last stand) is never held down.
+Rules.DEFENDED_RADIUS = 2500
+Rules.DEFENDER_LEASH = 3000
+Rules.DEFENDER_CAP = 0.35
+Rules.DEFENDER_LAST_STAND = 0.9
+Rules.DEFENDER_KINDS = { gank = true, focus = true, chase = true }
+
+-- Does candidate `c` defend a tower the pinged enemy is at? c.defendLane: the lane of its defend mode (nil: none).
+-- `defended`: the lanes with a building of ours within DEFENDED_RADIUS of him, or nil.
+function Rules.DefendsThere(kind, c, defended)
+	return Rules.DEFENDER_KINDS[kind] == true
+		and defended ~= nil
+		and c.defendLane ~= nil
+		and defended[c.defendLane] ~= nil
+end
+
+-- The order's desire for such a bot: `desire` (Rules.OrderDesire), at least what its defend mode read last.
+function Rules.DefenderDesire(desire, defendDesire)
+	return math.max(desire, math.min(defendDesire or 0, Rules.DEFENDER_LAST_STAND - 0.01))
+end
+
+-- What that defend mode may read while the bot is on the order.
+function Rules.DefenderCap(defendDesire)
+	if defendDesire >= Rules.DEFENDER_LAST_STAND then
+		return defendDesire
+	end
+	return math.min(defendDesire, Rules.DEFENDER_CAP)
+end
+
 -- What a bot in `state` does with an order of `kind`: "obey", "queue" (after its fight) or "ignore".
 -- A fighting bot finishes its fight first (a focus or chase call is about that fight, so it obeys); a bot losing
 -- its fight may leave it for an order. A danger ping (the X-ping) is about the bots that are not fighting: one busy
@@ -578,9 +618,10 @@ end
 -- tower defence (Rules.IsDefendState) does not. Every other kind treats a chase as the fight it is. A bot already at
 -- the ordered lane (`atLane`: its own lane in the laning stage, or within LANE_NEAR of the target) obeys a push or
 -- defend there even while it trades: it is already there (game 075: Alchemist, harassed by Undying in the bottom
--- lane, was left out of `!push bot`). Retreating, low, dead and base-holding bots don't go.
-function Rules.Answer(kind, state, atLane, chasing)
-	if state == "ok" then
+-- lane, was left out of `!push bot`). Retreating, low, dead and base-holding bots don't go. `defendsThere`: the bot
+-- defends the tower the pinged enemy is at (Rules.DefendsThere), so its defence does not keep it from the order.
+function Rules.Answer(kind, state, atLane, chasing, defendsThere)
+	if state == "ok" or (defendsThere and Rules.IsDefendState(state)) then
 		return "obey"
 	end
 	if kind == "danger" and type(state) == "string" and state:sub(1, 5) == "busy:" then
@@ -628,10 +669,10 @@ function Rules.ForceRejoin(why, c)
 end
 
 -- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane =,
--- chasing = }
+-- chasing =, defendLane = }
 -- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane; chasing: see
--- Rules.Answer). `ctx` (optional):
--- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all" }.
+-- Rules.Answer; defendLane: see Rules.DefendsThere). `ctx` (optional):
+-- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all", defended = }.
 -- Ask: for a lane order (push / defend with a lane), bots at that lane first (its own laners in the laning stage, or
 -- within LANE_NEAR of the target); then nearest first (a core first for a camp: a core within CORE_FIRST_SLACK
 -- farther than the nearest support still gets it), up to `need`. Only bots in the force-near range are asked
@@ -700,7 +741,7 @@ function Rules.PickResponders(kind, cands, need, ctx)
 				answer = "far"
 			end
 		else
-			answer = Rules.Answer(kind, c.state, here, c.chasing)
+			answer = Rules.Answer(kind, c.state, here, c.chasing, Rules.DefendsThere(kind, c, ctx.defended))
 			if c.dist > maxDist or (kind ~= "rosh" and kind ~= "danger" and not nearRange(c)) then
 				answer = "far"
 			elseif
