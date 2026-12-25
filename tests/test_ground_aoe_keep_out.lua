@@ -40,9 +40,12 @@ T.test("ground aoe keep-out on the stub: inside a kept area the bot is walked ou
 	}
 	T.ok(GroundAoe.KeepOutThink(bot, 808), "inside: turned back")
 	T.eq(bot._aoeArea.turns, 1)
-	-- The stub lists no avoidance zone: the Shrapnel is gone.
+	-- The stub lists no avoidance zone: after three reads in a row (game 251: one read missed a live one) it is gone.
 	bot._aoeArea.zone = true
-	T.ok(not GroundAoe.KeepOutThink(bot, 808.5), "the zone is no longer listed: the keep-out ends")
+	T.ok(GroundAoe.KeepOutThink(bot, 808.5), "one missed read: still turned back")
+	T.ok(GroundAoe.KeepOutThink(bot, 808.7), "no new read yet")
+	T.ok(GroundAoe.KeepOutThink(bot, 809), "two missed reads")
+	T.ok(not GroundAoe.KeepOutThink(bot, 809.5), "three: the keep-out ends")
 	T.eq(bot._aoeArea, nil)
 	bot._aoeArea = { x = 0, y = 0, radius = 475, untilAt = 800, zone = false, checkAt = 0, turns = 0 }
 	T.ok(not GroundAoe.KeepOutThink(bot, 808), "past the area's duration: over")

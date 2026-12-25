@@ -180,7 +180,13 @@ T.test("ground aoe 246 on the stub: other steps with no listed zone go on, and p
 	T.stub.time = 67.5
 	GroundAoe.Tick(bot)
 	T.ok(bot._aoeStep ~= nil, "inside by distance: a step-out")
-	has(printed("step-out")[1], "centre=- body=24 again=1.5 edge=-134")
+	-- Game 251 t=1151: from the centre it knows, not 599 back toward the fountain.
+	has(printed("step-out")[1], "src=last")
+	has(printed("step-out")[1], "centre=0,0 body=24 again=1.5 edge=-134")
+	T.near(bot._aoeStep.x, 524, 60, "to the near side, 100 past the radius and body")
+	T.near(bot._aoeStep.y, 0, 60)
+	T.near(bot._aoeArea.untilAt, bot._aoeLast.untilAt, 0.01)
+	T.ok(bot._aoeArea.untilAt < 67.5 + 10, "the missed read does not make the area last longer")
 	-- More than 60 past the edge.
 	bot, GroundAoe, game = stubGame(66)
 	cutStep(bot, GroundAoe, game)

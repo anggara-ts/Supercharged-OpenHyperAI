@@ -34,9 +34,10 @@
 -- every ZONE_CHECK_GAP.
 --
 -- Log (once per step, so once per area): [SHy-AOE] t= <hero> step-out why=<modifier> mode= from=x,y to=x,y
---   src=zone|caster-centre|caster|back radius= dist= centre=x,y|- body= again=<s since the last step-out of this
+--   src=zone|last|caster-centre|caster|back radius= dist= centre=x,y|- body= again=<s since the last step-out of this
 --   area>|-1 edge=<dist to the centre - radius - body>|- target=<the mode's enemy hero>|- (src=zone: GetAvoidanceZones
---   listed the area; centre=-: again= and edge= are the last area's with a known centre, while its duration runs);
+--   listed the area; src=last: this read missed it and the bot stands in the area it last stepped out of; centre=-:
+--   again= and edge= are the last area's with a known centre, while its duration runs);
 --   [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= at=step|keep-out (once per 5s per bot; reason=edge has its
 --   own pace, the area's linger + 0.5s, and ends with again= edge=, so a review can count the step-outs it replaced;
 --   reason=chase-kept has its own 5s and ends with ago=<s since the last think with a chase>);
@@ -54,6 +55,9 @@ local CASTER_RADIUS = 2500 -- a caster further than this is not the area's (Shra
 -- ability counts as the same area, and the line's gap. Choices, not game data.
 local ZONE_CHECK_GAP = 0.5
 local ZONE_MATCH = 100
+-- Reads in a row without the zone before a kept area counts as gone (one a ZONE_CHECK_GAP). One was too few: the engine's
+-- list misses a live area now and then (game 251 t=1151: a Shrapnel listed at t=1149 and t=1154).
+local ZONE_MISSES = 3
 local KEEP_OUT_LOG_GAP = 3
 -- A seen enemy hero this near blocks a step toward it (Rules.StepOutPoint enemies; a choice, the maintainer's plan).
 local ENEMY_NEAR = 1200
@@ -410,6 +414,13 @@ local function startStep(bot, now, modifier, area)
 			printSkip(bot, now, modifier, "edge", "step", extra)
 			return
 		end
+		-- Inside the area it last stepped out of, while that area's time runs: this read missed the zone. The step goes
+		-- out from the known centre (game 251 t=1151 and t=2166: six bots inside a listed Shrapnel walked 599 back
+		-- toward their fountain, src=back). Not for an area that stands on its caster, who may have moved.
+		if edge ~= nil and edge < 0 and not area.centred then
+			local last = bot._aoeLast
+			centre, radius, centreFrom = { x = last.x, y = last.y }, last.radius, "last"
+		end
 	end
 	local casterPoint = nil
 	if centre == nil and caster ~= nil then
@@ -443,7 +454,12 @@ local function startStep(bot, now, modifier, area)
 	end
 	-- A repeat of an area (the same centre within its duration): again= and edge= (game 244: 30 of 31 repeats began
 	-- 0-24 outside the drawn radius, at the body's edge). With no centre they are the last area's (lastEdge, above).
+	local untilAt = now + (area.duration or 0)
 	if centre ~= nil then
+		-- A missed zone does not make its area last longer.
+		if centreFrom == "last" then
+			untilAt = bot._aoeLast.untilAt
+		end
 		local centreDist = math.sqrt((botLoc.x - centre.x) ^ 2 + (botLoc.y - centre.y) ^ 2)
 		again, edge = Rules.Repeat({
 			last = bot._aoeLast,
@@ -462,7 +478,7 @@ local function startStep(bot, now, modifier, area)
 			radius = radius,
 			body = body,
 			at = now,
-			untilAt = now + (area.duration or 0),
+			untilAt = untilAt,
 		}
 	end
 	local target = heroTarget(bot)
@@ -485,9 +501,9 @@ local function startStep(bot, now, modifier, area)
 			y = centre.y,
 			radius = radius,
 			body = body,
-			untilAt = now + (area.duration or 0),
+			untilAt = untilAt,
 			-- Where the centre came from (not the step's src, which may fall back to "back" when a point is blocked).
-			zone = centreFrom == nil,
+			zone = centreFrom == nil or centreFrom == "last",
 			caster = centreFrom == "caster-centre" and caster or nil,
 			src = centreFrom or "zone",
 			checkAt = now + ZONE_CHECK_GAP,
@@ -540,8 +556,8 @@ end
 -- After a step-out, the bot is turned back at the area's edge while the area lasts (Rules.KeepOut; PR #327 item 20,
 -- game 235 t=807-809: Bloodseeker's push gather walked him back into the Shrapnel he had just left). It runs in the item
 -- think, after the mode's think, so its order replaces the mode's walk in for this frame; no mode is held, so a bot
--- walking elsewhere (retreat, another lane) goes on. The area ends when its zone is no longer listed (checked every
--- ZONE_CHECK_GAP), when Crystal Maiden stops channelling Freezing Field, or after the area's duration from the step.
+-- walking elsewhere (retreat, another lane) goes on. The area ends when its zone is not listed in ZONE_MISSES reads in a
+-- row (one a ZONE_CHECK_GAP), when Crystal Maiden stops channelling Freezing Field, or after its duration from the step.
 -- The step's own gate applies (Rules.MayStep: no turn-back while casting, fighting or chasing a hero, sieging,
 -- retreating, ...), and so do the other areas and the enemy heroes (no turn-back into either: reason=cornered). After
 -- RELEASE_HOLD s of turn-backs in a row (Rules.KeepOutRow) the area is given up on: no keep-out and no step-out from it
@@ -573,9 +589,12 @@ function X.KeepOutThink(bot, now)
 	if now >= (area.checkAt or 0) and (area.zone or not area.accepted) then
 		area.checkAt = now + ZONE_CHECK_GAP
 		local zones = readZones()
-		if area.zone and not zoneStill(area, zones) then
-			bot._aoeArea = nil
-			return false
+		if area.zone then
+			area.missed = zoneStill(area, zones) and 0 or (area.missed or 0) + 1
+			if area.missed >= ZONE_MISSES then
+				bot._aoeArea = nil
+				return false
+			end
 		end
 		area.others = otherAreas(bot, zones, { x = cx, y = cy })
 	end
