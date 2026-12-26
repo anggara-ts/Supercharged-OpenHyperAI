@@ -109,37 +109,4 @@ function TeamOrder.LogOnce(bot, roleAssignment)
 	)
 end
 
--- The bot names in the order the engine hands them out, so that each name fits the position its bot plays. The
--- engine gives the k-th bot of a team the k-th name of GetBotNames and skips nobody for a human (game 254: the
--- human played pos 2 on Dire, and the four bots were named pos1 to pos4 while they played positions 1, 3, 4 and 5).
--- Each bot of engineIds (the engine's order; isBot tells the bots) gets names[pos], pos being its Role.RoleAssignment
--- entry (roles, indexed by our order, rolePlayers); the names nobody takes follow, in their old order. Returns the
--- list and whether it changed; the list unchanged when a position is missing, has no name or comes twice (all-mid).
-function TeamOrder.BotNames(names, engineIds, rolePlayers, roles, isBot)
-	if type(names) ~= "table" or type(engineIds) ~= "table" or type(roles) ~= "table" then
-		return names, false
-	end
-	local ordered, used, changed, bots = {}, {}, false, 0
-	for slot, playerId in ipairs(engineIds) do
-		if isBot(playerId) then
-			bots = bots + 1
-			local pos = roles[TeamOrder.RoleIndex(rolePlayers, playerId, slot)]
-			if type(pos) ~= "number" or names[pos] == nil or used[pos] then
-				return names, false
-			end
-			ordered[bots], used[pos] = names[pos], true
-			changed = changed or pos ~= bots
-		end
-	end
-	if bots == 0 then
-		return names, false
-	end
-	for i = 1, #names do
-		if not used[i] then
-			ordered[#ordered + 1] = names[i]
-		end
-	end
-	return ordered, changed
-end
-
 return TeamOrder

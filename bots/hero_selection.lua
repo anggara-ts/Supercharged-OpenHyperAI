@@ -1102,51 +1102,25 @@ if CustomLoader then
 	end
 end
 local botNames = TeamNames.generateTeams(customBotNames)
--- The team's names in the order of the positions its bots play (TeamOrder.BotNames): with a human on the team the
--- engine still gives the first names to the bots. Line (once per team): [SHy-PICK] bot-names order=kept|moved names=
--- <player id>:<name>,...
-function HeroSelection.BotNamesByPosition(names)
-	local team = GetTeam()
-	local engineIds = GetTeamPlayers(team, true)
-	local ordered, changed = TeamOrder.BotNames(
-		names,
-		engineIds,
-		GetTeamPlayers(team),
-		Role.RoleAssignment[team == TEAM_RADIANT and "TEAM_RADIANT" or "TEAM_DIRE"],
-		IsPlayerBot
-	)
-	if not HeroSelection._botNamesLogged then
-		HeroSelection._botNamesLogged = true
-		local given, bots = {}, 0
-		for _, playerId in ipairs(engineIds or {}) do
-			if IsPlayerBot(playerId) then
-				bots = bots + 1
-				given[#given + 1] = string.format("%d:%s", playerId, tostring(ordered[bots]))
-			end
-		end
-		print(
-			string.format(
-				"[SHy-PICK] t=%.0f %s bot-names order=%s names=%s",
-				DotaTime(),
-				team == TEAM_RADIANT and "radiant" or "dire",
-				changed and "moved" or "kept",
-				#given > 0 and table.concat(given, ",") or "-"
-			)
-		)
-	end
-	return ordered
-end
+-- The names in list order: the engine names the k-th bot of the team with the k-th name. GetBotNames runs in the
+-- lobby, before any player is on a team (game 256: GetTeamPlayers gave nothing there), so it reads no players and moves
+-- no names (maintainer, 2026-12-26: "find the lightest way to generate name when lobby is full bots. mismatch name
+-- when a human join is acceptable"). On an all-bot team with custom names the slots keep their order
+-- (HeroSelection.KeepPickOrder, why=custom-names), so slot k plays pos k and wears name k; random names carry no
+-- position, and ShufflePickOrder moves the roles under them. Line (once per team):
+-- [SHy-PICK] t= <radiant|dire> bot-names names=<name>,... (the first five)
 function GetBotNames()
 	local names = GetTeam() == TEAM_RADIANT and botNames.Radiant or botNames.Dire
-	local ok, ordered = pcall(HeroSelection.BotNamesByPosition, names)
-	if ok and type(ordered) == "table" then
-		return ordered
-	end
-	if not ok and not HeroSelection._botNamesErrorLogged then
-		HeroSelection._botNamesErrorLogged = true
-		pcall(function()
-			print(string.format("[SHy-ERROR] t=%.0f bot-names: %s", DotaTime(), tostring(ordered)))
-		end)
+	if not HeroSelection._botNamesLogged then
+		HeroSelection._botNamesLogged = true
+		print(
+			string.format(
+				"[SHy-PICK] t=%.0f %s bot-names names=%s",
+				DotaTime(),
+				GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+				table.concat(names, ",", 1, math.min(5, #names))
+			)
+		)
 	end
 	return names
 end
