@@ -282,6 +282,25 @@ T.test("tower dive: the chase stop lets him finish Sniper, and stops him with Li
 	T.eq(lines("tower%-hold%-clear why=dive stop=not%-killable"), 1, "with its line")
 end)
 
+T.test("tower dive: a fight one of ours opened there is not left for the tower (game 253 t=1734)", function()
+	local bot = chase(728, true)
+	bot._openFightUntil = 731
+	T.ok(retreatDesire() < 0.9, "Lion near, but the fight is open")
+	T.eq(lines("tower%-entry%-stop"), 0, "no stop")
+
+	bot = chase(728, true)
+	T.ok(retreatDesire() >= 0.9, "stopped before anybody opened")
+	bot._openFightUntil = 733
+	T.stub.time = 730
+	GetDesire()
+	T.eq(bot._towerChaseHold, nil, "the hold ends")
+	T.eq(lines("tower%-hold%-clear why=open%-fight stop=not%-killable"), 1, "with its line")
+	-- The fight is over: the tower counts again.
+	T.stub.time = 734
+	GetDesire()
+	T.ok(bot._towerChaseHold ~= nil, "stopped again")
+end)
+
 T.test("tower dive: before 10:00 the tower's shots do not turn him round either", function()
 	-- The tower's shots turn a bot round with BOT_MODE_DESIRE_ABSOLUTE (tag 166); global_overrides.lua makes that 0.7.
 	local function shotAt(backup)

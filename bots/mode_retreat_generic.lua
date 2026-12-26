@@ -1518,6 +1518,25 @@ local function TowerHoldCheck()
 		return 0
 	end
 	local now = DotaTime()
+	-- A fight one of ours just opened and the bot is in (#228: open_fight.lua keeps the time on the handle) ends it
+	-- too. Game 253 t=1734: Earthshaker slammed five at Radiant's mid T3 and Life Stealer, at full HP, was held out for
+	-- 9 s.
+	if now < (bot._openFightUntil or -math.huge) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-hold-clear why=open-fight stop=%s tower=%s age=%.1f hp=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(hold.why),
+				tostring(hold.name),
+				now - (hold.startTime or now),
+				hpRatio
+			)
+		)
+		bot._towerChaseHold = nil
+		return 0
+	end
 	-- The hold keeps the bot off this tower for 9 s after a stop; a target there that is nearly dead now ends it.
 	if bot:IsAlive() and Fu.IsValidHero(botTarget) then
 		local targetTower = Retreat.TowerDive.TowerBy(botTarget)
@@ -2042,6 +2061,10 @@ local function TowerChaseRun()
 	local holdRun = Retreat.TowerChaseHoldRun()
 	if holdRun > 0 then
 		return holdRun
+	end
+	-- In an opened fight (TowerHoldCheck) no tower stops the bot either.
+	if DotaTime() < (bot._openFightUntil or -math.huge) then
+		return 0
 	end
 	local highGroundRun = HighGroundChaseRun()
 	if highGroundRun > 0 then
