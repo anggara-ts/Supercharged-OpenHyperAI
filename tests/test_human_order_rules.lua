@@ -1834,6 +1834,86 @@ T.test("human orders: an X-ping in their base: everybody leaves it and nobody pu
 	T.eq(Printed("base-off-end why=timeout by=lion held=60 inside="), 1, "the end is logged")
 end)
 
+-- Game 256, t=4115-4175: the X-ping in Radiant's base called the siege off, both bots it moved left the back-off to retreat
+-- within 4 s, and from t=4127 three bots stood 13.5 bot-seconds in there in the attack mode, after Magnus and Terrorblade
+-- (`base-off-end why=timeout ... inside=13.5`). The walk out now holds for the whole call-off.
+T.test("human orders: who walks out of their base while its siege is called off", function()
+	local R = rules()
+	T.eq(R.BaseOutStep(false, 2012, "obey", false), "go", "a chase that came in")
+	T.eq(R.BaseOutStep(false, 3200, "obey", false), nil, "on the rim: not in there yet")
+	T.eq(R.BaseOutStep(true, 3200, "obey", false), "go", "walking: on until 3500")
+	T.eq(R.BaseOutStep(true, 3600, "obey", false), "out", "out")
+	T.eq(R.BaseOutStep(false, 2000, "queue", false), nil, "a fight it holds: that fight first")
+	T.eq(R.BaseOutStep(true, 2000, "queue", false), "go", "a fight on the way does not stop the walk")
+	T.eq(R.BaseOutStep(false, 2000, "ignore", false), nil, "a retreat leads out anyway")
+	T.eq(R.BaseOutStep(true, 2000, "ignore", false), "ignore", "a walk that turns into a retreat ends")
+	T.eq(R.BaseOutStep(false, 2000, "obey", true), nil, "a human's order for the bot")
+	T.eq(R.BaseOutStep(true, 2000, "obey", true), "human-order", "ends the walk")
+	T.eq(R.BaseOutStep(false, nil, "obey", false), nil, "no Ancient")
+end)
+
+T.test("human orders: a bot that comes into their base while its siege is called off walks out again", function()
+	local Orders, ping, _, _, bots = AtTheirBase(4103)
+	ping(4500, 4300, false)
+	T.eq(Printed("base-off secs=60"), 1, "called off")
+	T.eq(Orders.state.danger.bots[bots[4]:GetPlayerID()], nil, "bot 4 was outside")
+	-- 15 s later bot 4 chases a hero into the base in the attack mode (2012 from their Ancient).
+	T.stub.time = 4118
+	bots[4]._loc = Vector(4600, 3200, 0)
+	bots[4].GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bots[4].GetActiveModeDesire = function()
+		return 1.05
+	end
+	Orders.Tick(bots[2])
+	T.eq(Printed(" base-out id="), 1, "it is asked to leave")
+	T.eq(Printed("mode=attack des=1.05 dist=2012 state=ok"), 1, "with what held it")
+	T.near(Orders.AssembleDesire(bots[4]), 1.07, 1e-9, "above the attack mode")
+	T.near(Orders.CapForOrder(bots[4]), 1.06, 1e-9, "every push stays under it")
+	local moved = nil
+	bots[4].Action_MoveToLocation = function(_, loc)
+		moved = loc
+	end
+	T.eq(Orders.AssembleThink(bots[4]), true, "it moves")
+	T.ok(moved ~= nil and moved.x < 0 and moved.y < 0, "toward our fountain")
+	-- Its own walk runs now: the outbid stays; 3265 from their Ancient it walks on.
+	bots[4].GetActiveMode = function()
+		return BOT_MODE_ASSEMBLE
+	end
+	bots[4]._loc = Vector(3000, 2900, 0)
+	T.stub.time = 4119
+	Orders.Tick(bots[2])
+	T.near(Orders.AssembleDesire(bots[4]), 1.07, 1e-9, "on until 3500")
+	bots[4]._loc = Vector(2600, 2600, 0)
+	T.stub.time = 4120
+	Orders.Tick(bots[2])
+	T.eq(Printed(" base-out-end id="), 1, "out")
+	T.eq(Printed("why=out held=2.0 dist=3764"), 1, "how long and how far")
+	T.eq(Orders.AssembleDesire(bots[4]), nil, "it goes on with its game")
+	-- In again, retreating this time: the retreat leads it out anyway.
+	bots[4]._loc = Vector(4600, 3200, 0)
+	bots[4].GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	bots[4].GetActiveModeDesire = function()
+		return 0.9
+	end
+	bots[4].DistanceFromFountain = function()
+		return 12000
+	end
+	T.stub.time = 4121
+	Orders.Tick(bots[2])
+	T.eq(Printed(" base-out id="), 1, "not asked")
+	T.eq(Orders.AssembleDesire(bots[4]), nil, "no walk")
+	-- The end line says who stood in there, in which mode, and how many walked out.
+	T.stub.time = 4163
+	Orders.Tick(bots[2])
+	T.eq(Printed("base-off-end why=timeout "), 1, "over")
+	T.eq(Printed(" pulled=1"), 1, "one walk out")
+	T.ok(Printed(":retreat") >= 1, "bot 4's seconds in there, retreating at the end")
+end)
+
 T.test("human orders: what ends the call-off of a siege early", function()
 	local Orders, ping, world, _, bots = AtTheirBase(2607)
 	ping(4500, 4300, false)
@@ -2168,6 +2248,65 @@ T.test(
 		T.eq(Printed("tormentor-corner"), 0, "no second move")
 	end
 )
+
+-- Game 256, t=2671-2681: Naga was called to the Tormentor and Valve's roam mode held her for 10 s
+-- (`tormentor-held id=68 mode=roam des=0.81 order=0.75`). Only a defence, a fight or a retreat may keep a called bot.
+T.test("human orders: a roam does not keep a bot called to the Tormentor", function()
+	local Orders, ping, _, bots = TormentorTeam(2069)
+	ping(7886, -6094, true)
+	T.eq(Orders.state.order.kind, "tormentor", "an order")
+	bots[1].GetActiveMode = function()
+		return BOT_MODE_ROAM
+	end
+	bots[1].GetActiveModeDesire = function()
+		return 0.81
+	end
+	T.near(Orders.TormentorDesire(bots[1]), 0.83, 1e-9, "it outbids the roam")
+	T.eq(Printed("juggernaut tormentor-outbid id=1 mode=roam des=0.81 order=0.83"), 1, "logged")
+	-- Its own mode runs now (the roam can't be read): the outbid stays, and is not logged again.
+	bots[1].GetActiveMode = function()
+		return BOT_MODE_ASSEMBLE_WITH_HUMANS
+	end
+	bots[1].GetActiveModeDesire = function()
+		return 0.83
+	end
+	T.near(Orders.TormentorDesire(bots[1]), 0.83, 1e-9, "kept")
+	T.eq(Printed("tormentor-outbid"), 1, "once")
+	-- A team roam at 1.02: up to the cap, under a defence's last stand (0.9).
+	bots[2].GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	bots[2].GetActiveModeDesire = function()
+		return 1.02
+	end
+	T.near(Orders.TormentorDesire(bots[2]), 0.89, 1e-9, "capped")
+	-- A push keeps the request's desire: it stands down by itself (Orders.TormentorCalled).
+	T.eq(Orders.TormentorDesire(bots[3]), 0.75, "a push")
+	-- A retreat that beats the request takes the bot: no outbid then.
+	bots[1]._retreatFinalDesire = { d = 0.8, t = DotaTime() }
+	T.eq(Orders.TormentorDesire(bots[1]), 0.75, "the retreat wins")
+	bots[1]._retreatFinalDesire = nil
+	-- A gank is no fight: next to an enemy hero, not hit, the order still asks; a trade (hit by him) keeps the bot.
+	local enemy = GetUnitList(UNIT_LIST_ENEMY_HEROES)[1]
+	enemy._loc = Vector(100, 0, 0)
+	bots[1].GetActiveMode = function()
+		return BOT_MODE_ROAM
+	end
+	bots[1].GetActiveModeDesire = function()
+		return 0.81
+	end
+	T.near(Orders.TormentorDesire(bots[1]), 0.83, 1e-9, "a chase")
+	bots[1].WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	T.eq(Orders.TormentorDesire(bots[1]), nil, "a trade")
+	-- A mode that holds it for 3 s says what the order asked.
+	T.stub.time = 2072
+	Orders.TormentorCalled(bots[1])
+	T.stub.time = 2076
+	Orders.TormentorCalled(bots[1])
+	T.eq(Printed("juggernaut tormentor-held id=1 mode=roam des=0.81 order=0.75 asked=fight"), 1, "held by its fight")
+end)
 
 T.test("human orders: the team gathers at the Tormentor, hits it and knows when it is dead", function()
 	local Orders, ping, human, bots, appear, vanish = TormentorTeam(1300)

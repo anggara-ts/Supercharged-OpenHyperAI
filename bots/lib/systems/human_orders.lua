@@ -52,9 +52,14 @@
 -- why=danger-ping, and <hero> rosh-off-end why=timeout|called by=<human> held=<s>. By the Tormentor the same:
 -- tormentor-off, tormentor-off-end. In the enemy base (the x-ping line's ancientDist=): base-off, <hero> push-held
 -- why=base-off lane= des=<the push it was in> once per bot, done ... out=<how far from their Ancient it got>, and base-off-end
--- why=timeout|called|enemies-dead ... inside=<seconds our bots were in there after the walk out, summed over the bots>.
+-- why=timeout|called|enemies-dead ... inside=<seconds our bots were in there after the walk out, summed over the bots>
+-- who=<bot>:<seconds>:<its mode then>,... pulled=<walks out started after the ping>. While it runs, a bot that comes in:
+-- <hero> base-out id=<the danger ping> mode= des=<that mode's desire> dist=<from their Ancient> state=, and its end
+-- base-out-end id= why=out|human-order|ignore|back-off|dead held= dist=.
 -- A Tormentor order: the order line's lane= (its corner) and in=<seconds until it is there, 0: now>;
--- <hero> tormentor-held id= mode= des= order= (a called bot that another mode has held for 3 s, once per mode);
+-- <hero> tormentor-held id= mode= des= order= asked=<what the order's mode asked last: its desire, or fight> (a called
+-- bot that another mode has held for 3 s, once per mode); <hero> tormentor-outbid id= mode=roam|team-roam des= order=
+-- (the order outbids a roam that holds the bot, Rules.TormentorLatch; once per mode);
 -- <hero> tormentor-corner id= to= in= (it moves, or moved); <hero> tormentor-renew id= tier= count= (another ping);
 -- <hero> tormentor-start id= why= here= cores= coming= after=<seconds since the ping>;
 -- <human> tormentor-end id= why=taken|not-there|timeout|... lane= most=<ours there at once> hit=<seconds from the first
@@ -1020,6 +1025,18 @@ local function PushesBase(kind, tier, loc)
 	return (EnemyAncientDist(loc) or math.huge) <= Rules.BASE_RADIUS
 end
 
+-- A bot's mode in the base call-off's lines: the busy names, and the modes that are no request's business.
+local function BaseModeName(mode)
+	if mode == BOT_MODE_ATTACK then
+		return "attack"
+	elseif mode == BOT_MODE_RETREAT then
+		return "retreat"
+	elseif mode == BOT_MODE_EVASIVE_MANEUVERS then
+		return "evasive"
+	end
+	return BUSY_MODE_NAMES[mode] or tostring(mode)
+end
+
 -- The seconds our bots stand in the enemy base once the walk out after the last ping there should be over, summed over the
 -- bots (off.inside).
 local function CountInside(off, now)
@@ -1031,6 +1048,66 @@ local function CountInside(off, now)
 	for _, member in ipairs(Members(true)) do
 		if member:IsAlive() and (EnemyAncientDist(member:GetLocation()) or math.huge) <= Rules.BASE_RADIUS then
 			off.inside = (off.inside or 0) + step
+			-- Who it was and in which mode, for the end line (who=).
+			local name = Short(member)
+			off.who = off.who or {}
+			local seen = off.who[name]
+			if seen == nil then
+				seen = { secs = 0 }
+				off.who[name] = seen
+				off.whoOrder = off.whoOrder or {}
+				off.whoOrder[#off.whoOrder + 1] = name
+			end
+			seen.secs = seen.secs + step
+			seen.mode = BaseModeName(member:GetActiveMode())
+		end
+	end
+end
+
+-- The walk out of their base for the whole call-off (Rules.BaseOutStep): off.out[playerId] = { at = } while a bot walks
+-- out; Orders.AssembleDesire / AssembleThink carry it out (BaseOutDesire). Bots in the danger ping's own back-off are
+-- left to it. Logs base-out and base-out-end (on a change).
+local function KeepBaseOut(off, now)
+	off.out = off.out or {}
+	for _, member in ipairs(Members(true)) do
+		local id = member:GetPlayerID()
+		local walk = off.out[id]
+		local alive = member:IsAlive()
+		local dist = alive and EnemyAncientDist(member:GetLocation()) or nil
+		local danger = state.danger ~= nil and state.danger.bots[id] or nil
+		local step, botState = nil, nil
+		if not alive then
+			step = walk ~= nil and "dead" or nil
+		elseif danger ~= nil and (danger.state == "obey" or danger.state == "queue") then
+			step = walk ~= nil and "back-off" or nil
+		elseif walk ~= nil or (dist or math.huge) <= Rules.BASE_RADIUS then
+			local orderEntry = state.order ~= nil and state.order.bots[id] or nil
+			botState = BotState(member)
+			local answer = Rules.Answer("danger", botState, false, IsChasing(member), false, true)
+			step = Rules.BaseOutStep(walk ~= nil, dist, answer, orderEntry ~= nil and orderEntry.state == "obey")
+		end
+		if step == "go" and walk == nil then
+			off.out[id] = { at = now }
+			off.pulled = (off.pulled or 0) + 1
+			Log(
+				"%s base-out id=%d mode=%s des=%.2f dist=%.0f state=%s",
+				Short(member),
+				off.id or -1,
+				BaseModeName(member:GetActiveMode()),
+				member:GetActiveModeDesire() or -1,
+				dist or -1,
+				tostring(botState)
+			)
+		elseif walk ~= nil and step ~= "go" then
+			off.out[id] = nil
+			Log(
+				"%s base-out-end id=%d why=%s held=%.1f dist=%.0f",
+				Short(member),
+				off.id or -1,
+				tostring(step),
+				now - walk.at,
+				dist or -1
+			)
 		end
 	end
 end
@@ -1064,12 +1141,23 @@ local CALL_OFFS = {
 		end,
 		tick = function(off, now)
 			CountInside(off, now)
+			KeepBaseOut(off, now)
 			local enemies = Fu.GetNumOfAliveHeroes(true)
 			off.enemies = off.enemies or enemies
 			return Rules.BaseDangerOver(enemies, off.enemies) and "enemies-dead" or nil
 		end,
 		note = function(off)
-			return string.format(" inside=%.1f", off.inside or 0)
+			local who = {}
+			for _, name in ipairs(off.whoOrder or {}) do
+				local seen = off.who[name]
+				who[#who + 1] = string.format("%s:%.1f:%s", name, seen.secs, tostring(seen.mode))
+			end
+			return string.format(
+				" inside=%.1f who=%s pulled=%d",
+				off.inside or 0,
+				#who > 0 and table.concat(who, ",") or "-",
+				off.pulled or 0
+			)
 		end,
 	},
 }
@@ -1115,10 +1203,18 @@ end
 local function CallOff(what, order, tickBot)
 	local rule, now = CALL_OFFS[what], DotaTime()
 	local renewed = CalledOff(what)
+	local old = renewed and state.callOffs[what] or nil
 	state.callOffs[what] = {
 		by = order.from,
-		at = renewed and state.callOffs[what].at or now,
+		at = old ~= nil and old.at or now,
 		untilAt = now + rule.seconds,
+		id = order.id,
+		-- A renewed call-off keeps its walks out and its counts (the base's: KeepBaseOut, CountInside).
+		out = old ~= nil and old.out or nil,
+		inside = old ~= nil and old.inside or nil,
+		who = old ~= nil and old.who or nil,
+		whoOrder = old ~= nil and old.whoOrder or nil,
+		pulled = old ~= nil and old.pulled or nil,
 	}
 	Log(
 		"%s %s secs=%.0f by=%s id=%d renewed=%s",
@@ -2451,6 +2547,24 @@ local function DangerBackoff(bot, order, entry)
 	return Rules.DangerDesire(retreatDesire, entry.outbid)
 end
 
+-- This bot's walk out of their base while its siege is called off (KeepBaseOut), else nil.
+local function BaseOutFor(bot)
+	local off = state.callOffs.base
+	if off == nil or off.out == nil or DotaTime() >= off.untilAt then
+		return nil
+	end
+	return off.out[bot:GetPlayerID()]
+end
+
+-- The walk out's desire: the danger back-off's (Rules.DangerDesire), outbidding a chase, farm or Roshan mode that holds
+-- the bot (Rules.DangerLatch, kept on the walk).
+local function BaseOutDesire(bot, walk)
+	local mode = bot:GetActiveMode()
+	local name = mode == BOT_MODE_ATTACK and "attack" or BUSY_MODE_NAMES[mode]
+	walk.outbid = Rules.DangerLatch(walk.outbid, name, bot:GetActiveModeDesire())
+	return Rules.DangerDesire(RetreatDesireNow(bot), walk.outbid)
+end
+
 -- Push.GetPushDesire for a lane the bot is not ordered to: the most that lane may return while the bot carries out a
 -- forced order (just under the order's desire, so a kill push at 0.99 does not pull it away; maintainer, game 078:
 -- the human insisting outranks the team's calls), else nil.
@@ -2459,6 +2573,10 @@ function Orders.CapForOrder(bot)
 	local danger, dangerEntry = DangerFor(bot)
 	if danger ~= nil then
 		return DangerBackoff(bot, danger, dangerEntry) - 0.01
+	end
+	local baseOut = BaseOutFor(bot)
+	if baseOut ~= nil then
+		return BaseOutDesire(bot, baseOut) - 0.01
 	end
 	local order = Orders.ForBot(bot)
 	if order == nil or order.tier == "ask" or order.kind == "danger" then
@@ -2512,13 +2630,15 @@ function Orders.TormentorCalled(bot)
 		entry.held = entry.held or {}
 		if not entry.held[mode] then
 			entry.held[mode] = true
+			local asked = entry.asked
 			Log(
-				"%s tormentor-held id=%d mode=%s des=%.2f order=%.2f",
+				"%s tormentor-held id=%d mode=%s des=%.2f order=%.2f asked=%s",
 				Short(bot),
 				order.id,
 				BUSY_MODE_NAMES[mode] or tostring(mode),
 				bot:GetActiveModeDesire(),
-				BaseDesire(bot, order)
+				BaseDesire(bot, order),
+				type(asked) == "number" and string.format("%.2f", asked) or tostring(asked or "-")
 			)
 		end
 	end
@@ -2526,13 +2646,43 @@ function Orders.TormentorCalled(bot)
 end
 
 -- mode_assemble_with_humans_generic.lua GetDesire: the desire of a human's Tormentor order for this bot, else nil (the
--- mode's own call decides then, or a fight the bot is in).
+-- mode's own call decides then, or a fight the bot is in). A fight is a trade (a hero hit the bot), not a chase: a gank
+-- or a roam holds no called bot (game 256, t=2675). The order outbids a roam or team roam that holds the bot
+-- (Rules.TormentorLatch, once per mode: tormentor-outbid). entry.asked: what it asked last (tormentor-held asked=).
 function Orders.TormentorDesire(bot)
-	local order = Orders.ForBot(bot)
-	if order == nil or order.tormentor == nil or (order.tier == "ask" and InFight(bot)) then
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or order.tormentor == nil then
 		return nil
 	end
-	return Desire(bot, order)
+	if order.tier == "ask" and InFight(bot) and not IsChasing(bot) then
+		entry.asked = "fight"
+		return nil
+	end
+	local mode = bot:GetActiveMode()
+	local name = BUSY_MODE_NAMES[mode]
+	local modeDesire = bot:GetActiveModeDesire()
+	local latch = Rules.TormentorLatch(entry.tormentorOutbid, name, modeDesire)
+	if latch ~= entry.tormentorOutbid then
+		entry.tormentorOutbid = latch
+		if entry.tormentorOutbidMode ~= name then
+			entry.tormentorOutbidMode = name
+			Log(
+				"%s tormentor-outbid id=%d mode=%s des=%.2f order=%.2f",
+				Short(bot),
+				order.id,
+				tostring(name),
+				modeDesire or -1,
+				latch
+			)
+		end
+	end
+	local desire = YieldToDodge(
+		bot,
+		order,
+		Rules.TormentorOrderDesire(BaseDesire(bot, order), entry.tormentorOutbid, RetreatDesireNow(bot))
+	)
+	entry.asked = desire
+	return desire
 end
 
 -- Defend.GetDefendDesire: the order's desire for the ordered lane, else nil.
@@ -2876,6 +3026,11 @@ function Orders.AssembleDesire(bot)
 	if danger ~= nil then
 		return YieldToDodge(bot, nil, DangerBackoff(bot, danger, dangerEntry))
 	end
+	-- A bot that came into their base while its siege is called off walks out (KeepBaseOut).
+	local baseOut = BaseOutFor(bot)
+	if baseOut ~= nil then
+		return YieldToDodge(bot, nil, BaseOutDesire(bot, baseOut))
+	end
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return nil
@@ -2928,6 +3083,10 @@ function Orders.AssembleThink(bot)
 		else
 			bot:Action_MoveToLocation(Fu.VectorAway(bot:GetLocation(), danger.loc, 800))
 		end
+		return true
+	end
+	if BaseOutFor(bot) ~= nil then
+		bot:Action_MoveToLocation(Fu.GetTeamFountain())
 		return true
 	end
 	local order, entry = Orders.ForBot(bot)

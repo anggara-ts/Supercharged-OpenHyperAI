@@ -226,6 +226,33 @@ function Rules.TormentorSeconds(wait)
 	return math.max(Rules.TORMENTOR_SECONDS, wait + 60)
 end
 
+-- Only a defence, a fight or a retreat may keep a bot called to the Tormentor (game 256, t=2671-2681: Naga was called and
+-- Valve's roam mode held her at 0.81 over the request's 0.75 for 10 s, `tormentor-held ... mode=roam des=0.81`). The
+-- team's pushes and farming stand down (Orders.TormentorCalled), but no script can lower Valve's roam, so the order
+-- outbids a roam or a team roam that holds the bot, by DANGER_OUTBID, up to TORMENTOR_OUTBID_CAP: under a defence's
+-- last stand (0.9, defend.lua) and a strong retreat (RETREAT_YIELD). The outbid is kept for the order (once the order's
+-- mode runs, the roam's desire can't be read). A choice, not game data.
+Rules.TORMENTOR_OUTBID_MODES = { roam = true, ["team-roam"] = true }
+Rules.TORMENTOR_OUTBID_CAP = 0.89
+
+-- The Tormentor order's outbid after the bot was seen in `modeName` at `modeDesire`, from the outbid so far (`latch`, nil
+-- at first). Any other mode leaves it as it is.
+function Rules.TormentorLatch(latch, modeName, modeDesire)
+	if not Rules.TORMENTOR_OUTBID_MODES[modeName or ""] or modeDesire == nil then
+		return latch
+	end
+	return math.max(latch or 0, math.min(modeDesire + Rules.DANGER_OUTBID, Rules.TORMENTOR_OUTBID_CAP))
+end
+
+-- The Tormentor order's desire: the order's own `desire` (Rules.OrderDesire), or its outbid (`latch`) when that is
+-- higher, unless the bot's retreat (`retreatDesire`, nil: not known) already beats the order's own desire.
+function Rules.TormentorOrderDesire(desire, latch, retreatDesire)
+	if latch == nil or latch <= desire or (retreatDesire ~= nil and retreatDesire >= desire) then
+		return desire
+	end
+	return latch
+end
+
 -- Do ours start hitting it? `c`: here (ours at the gather, the human too), cores (of them), coming (bots still on their
 -- way), three / four (seconds since that many are there), humanHits (the human hits it already). Returns why, or nil:
 -- wait.
@@ -282,6 +309,33 @@ end
 -- Is that danger over before its time is up: at most one enemy hero is alive, and more were when it was called?
 function Rules.BaseDangerOver(enemiesAlive, enemiesAtPing)
 	return enemiesAlive <= 1 and enemiesAtPing > enemiesAlive
+end
+
+-- The walk out holds for the whole call-off, not only for the bots in there at the ping (game 256: the ping at t=4115
+-- called the siege off, both bots it moved left the back-off within 4 s to retreat, and from t=4127 three bots stood 13.5
+-- bot-seconds in their base, `base-off-end ... inside=13.5`, in the attack mode after Magnus and Terrorblade, t=4128-4133).
+-- So while it runs, every bot that comes within BASE_RADIUS of their Ancient is asked again as at the ping (Rules.Answer
+-- with leaveBase: a chase, a push, a farm or a fight it loses leaves; one that holds its own fights on first) and walks
+-- out until it is BASE_OUT away; a fight that starts on the way does not stop it, as for the bots the ping moved. A
+-- retreat (it leads out anyway), a tower defence and a human's order for the bot leave it alone. `walking`: the bot
+-- walks out already; `ancientDist`: from it to their Ancient; `answer`: Rules.Answer; `onOrder`: a human's order holds
+-- the bot. Returns "go" (walk out, or on), nil (not in there, or not now), or why a walk ends: "out", "human-order", or
+-- the answer ("ignore": retreating, low, dead, defending).
+function Rules.BaseOutStep(walking, ancientDist, answer, onOrder)
+	local dist = ancientDist or math.huge
+	if dist >= Rules.BASE_OUT then
+		return walking and "out" or nil
+	end
+	if not walking and dist > Rules.BASE_RADIUS then
+		return nil
+	end
+	if onOrder then
+		return walking and "human-order" or nil
+	end
+	if answer == "obey" or (walking and answer == "queue") then
+		return "go"
+	end
+	return walking and answer or nil
 end
 
 -- Lane orders (push / defend) during the laning stage (maintainer, game 075: "before ~10:00 don't pull a support
