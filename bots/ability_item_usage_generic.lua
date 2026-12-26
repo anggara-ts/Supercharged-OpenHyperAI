@@ -8454,6 +8454,24 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 		then
 			hEffectTarget = botTarget
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
+			-- #592: a mid Invoker owns the Urn to chain it with Cold Snap; [SHy-ITEM] urn-attack shows whether the
+			-- target had Cold Snap on it (at most once per 3s per bot).
+			if DotaTime() >= (bot._urnAttackLogAt or -99) then
+				bot._urnAttackLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s urn-attack item=%s target=%s coldSnap=%s freeze=%s hp=%.2f",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						(string.gsub(tostring(item:GetName()), "^item_", "")),
+						(string.gsub(tostring(botTarget:GetUnitName()), "npc_dota_hero_", "")),
+						tostring(botTarget:HasModifier("modifier_invoker_cold_snap")),
+						tostring(botTarget:HasModifier("modifier_invoker_cold_snap_freeze")),
+						Fu.GetHP(botTarget)
+					)
+				)
+			end
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
