@@ -137,6 +137,15 @@ local function fleeing()
 	end
 	s.infest.IsTrained = yes
 	s.infest.IsFullyCastable = yes
+	-- One of ours stands at 60% of its health: Infest at level 1 wears that down in 40 s.
+	local newCreep = s.creep
+	function s.creep(team, dx)
+		local creep = newCreep(team, dx)
+		if team == GetTeam() then
+			creep._hp = 0.6 * creep._maxHp
+		end
+		return creep
+	end
 	-- His next skill think: the cast he orders, or nil.
 	function s.flee()
 		s.sent = {}
@@ -205,15 +214,34 @@ T.test("infest: not into one of our own creeps that would live on", function()
 	T.eq(s.flee(), nil, "level 3: nothing takes its health")
 	T.ok(printedLine("infest%-none besideEnemy=0 tooLong=1 hp=0%.20$"), "the line")
 	s.drain = 0.75
-	T.eq(s.flee(), nil, "level 2: 133 s from full health")
-	s.own[1]._hp = 0.5 * s.own[1]._maxHp
-	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "half its health: 67 s")
+	T.eq(s.flee(), nil, "level 2: 80 s from 60% of its health")
+	s.own[1]._hp = 0.3 * s.own[1]._maxHp
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "30% of its health: 40 s")
+	s.drain = 1.5
+	s.own[1]._hp = s.own[1]._maxHp
+	T.eq(s.flee(), nil, "level 1: 67 s from full health")
+	s.own[1]._hp = 0.6 * s.own[1]._maxHp
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "60% of its health: 40 s")
 
 	s = fleeing()
 	s.drain = 0
 	s.own[1] = s.creep(GetTeam(), -100)
 	s.hostile[1] = s.creep(GetOpposingTeam(), -600)
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "one of theirs, though farther away")
+end)
+
+-- Live game c8b4b8f, t=922-967: at 100% HP, not hit once, into our siege creep for 44 s while his team fought.
+T.test("infest: he hides in a creep only when he is hurt, in one of theirs too", function()
+	local s = fleeing()
+	s.own[1] = s.creep(GetTeam(), -100)
+	s.hostile[1] = s.creep(GetOpposingTeam(), -200)
+	for _, share in ipairs({ 1, 0.8, 0.51 }) do
+		s.bot._hp = share * s.bot._maxHp
+		T.eq(s.flee(), nil, "at " .. share .. " of his health")
+	end
+	T.eq(printedLine("infest%-none"), nil, "a healthy one was not looking for a creep: no line")
+	s.bot._hp = 0.49 * s.bot._maxHp
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "below half")
 end)
 
 T.test("infest: a long stay prints a line every 20 s from the purchase think", function()

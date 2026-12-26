@@ -146,12 +146,18 @@ local nearbyAllies, nearbyEnemies
 -- An escape goes into the nearest lane creep (X.PickEscapeHost), and he does not leave it by himself below this share
 -- of HP.
 local ESCAPE_DONE_HP = 0.9
+-- He flees into a creep only below this share of HP. Live game c8b4b8f, t=922 (maintainer: "LS still cant move infested
+-- creep and won;t come out for a long time"): five enemies near could have killed him within 5 s, so he went into one of
+-- our siege creeps at 100% HP, not hit once, and sat out 44 s of the fight at the mid T1. In games 252 and 253 the
+-- stays that began at 76% HP or more healed him by 16 to 19%, those at 14 to 22% are what the spell is for. A choice.
+local ESCAPE_START_HP = 0.5
 local ESCAPE_HOST_RANGE = 777
 -- One of our own creeps is a host only when it dies by itself within this time (seconds, X.OwnHostSeconds). The enemies
 -- kill one of theirs soon (5 to 23 s in games 252 and 253), because it is on his team while he is inside. One of ours
 -- may live on: in game 253, at Infest level 3, he went into a healthy flagbearer at t=2640 and was still in it when the
--- game ended 186 s later. A death would have been shorter. The number is a choice.
-local OWN_HOST_SECONDS = 70
+-- game ended 186 s later. A death would have been shorter. From half his health he is healed after about 20 s at
+-- level 1, so a longer stay is only waiting. The number is a choice.
+local OWN_HOST_SECONDS = 45
 -- The running stay, for the log and for the escape rule. It is on the bot handle because MinionThink runs in another
 -- copy of this file.
 local function say(text, ...)
@@ -644,7 +650,8 @@ function X.ConsiderOpenWounds()
 end
 -- How long one of our own creeps lives at most with him inside. Infest takes 1.5 / 0.75 / 0% of the host's maximum
 -- health a second (npc_dota_hero_life_stealer.txt, creep_max_hp_drain_pct_per_second): 67 s at level 1 from full
--- health, twice that at level 2, for ever at level 3 if nobody attacks it.
+-- health, twice that at level 2, for ever at level 3 if nobody attacks it. Within OWN_HOST_SECONDS: at most 67% of its
+-- health at level 1, 33% at level 2.
 function X.OwnHostSeconds(creep)
 	local drain = infestAbility:GetSpecialValueFloat("creep_max_hp_drain_pct_per_second") or 0
 	return drain > 0 and 100 * Fu.GetHP(creep) / drain or math.huge
@@ -727,7 +734,7 @@ function X.ConsiderInfest()
 			end
 		end
 	end
-	if isRetreating and not Fu.IsRealInvisible(bot) then
+	if isRetreating and hpRatio < ESCAPE_START_HP and not Fu.IsRealInvisible(bot) then
 		for _, enemyHero in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemyHero)
@@ -735,7 +742,7 @@ function X.ConsiderInfest()
 				and not Fu.IsSuspiciousIllusion(enemyHero)
 				and not enemyHero:IsDisarmed()
 			then
-				if Fu.IsChasingTarget(enemyHero, bot) or #nearbyEnemies > #nearbyAllies and hpRatio < 0.5 then
+				if Fu.IsChasingTarget(enemyHero, bot) or #nearbyEnemies > #nearbyAllies then
 					local totalEstimatedDamage = Fu.GetTotalEstimatedDamageToTarget(nearbyEnemies, bot, 5.0)
 					if totalEstimatedDamage > bot:GetHealth() + bot:GetHealthRegen() * 5.0 then
 						local host, besideEnemy, tooLong = X.PickEscapeHost()
