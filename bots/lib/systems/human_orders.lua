@@ -221,6 +221,17 @@ local function EnemyAncientDist(loc)
 	return ancient ~= nil and GetUnitToLocationDistance(ancient, loc) or nil
 end
 
+-- Does `member` run from something? Fu.IsRetreating also counts a farm mode above 0.7, and a request about a camp puts the
+-- bot in the farm mode at 0.75: every single ping on a camp ended itself (`done kind=farm why=retreat`, mostly within a
+-- second; 29 such pings in 45 games, none cleared its camp, only repeated pings did). A farming bot only runs from a
+-- Rupture, the one part of Fu.IsRetreating that holds in every mode.
+local function IsLeaving(member)
+	if member:GetActiveMode() ~= BOT_MODE_FARM then
+		return Fu.IsRetreating(member)
+	end
+	return member:HasModifier("modifier_bloodseeker_rupture") and member:WasRecentlyDamagedByAnyHero(2.0)
+end
+
 local function InFight(member)
 	local enemies = member:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}
 	local count = 0
@@ -320,7 +331,7 @@ local function BotState(member)
 	return Rules.BotState({
 		alive = alive,
 		hp = alive and Fu.GetHP(member) or 0,
-		retreating = alive and Fu.IsRetreating(member),
+		retreating = alive and IsLeaving(member),
 		inFight = inFight,
 		losing = losing,
 		holdingBase = holdingBase,
@@ -1123,8 +1134,51 @@ local function CallOff(what, order, tickBot)
 	end
 end
 
+-- The team agreed to an order, and then every bot left it before one of them did anything for it: one bot says why, as
+-- for an order refused at once (Rules.LostReply; INSIST_SECONDS after the ping, so a repeated ping drops it; the team's
+-- refusal limit). Game 253, 13:16: the human pinged Phantom Lancer at Dire's mid tower, four of them there; three bots were
+-- picked (`verdict=go`), all three left in the same second (why=outnumbered), and nobody said a word. The check at the
+-- ping counts every bot that could come, a bot on its way only who is near it (ChaseStopWhy).
+-- Logs [SHy-PING] <hero|-> order-lost id= kind= tier= reply=<key>|none after= left=<bot>:<why>,...
+local function SayLost(order)
+	if order.obeyed or order.kind == "danger" or order.tormentor ~= nil then
+		return
+	end
+	local left, names = {}, {}
+	for id, entry in pairs(order.bots) do
+		left[#left + 1] = { id = id, why = entry.left, hp = entry.leftHp }
+	end
+	table.sort(left, function(a, b)
+		return a.id < b.id
+	end)
+	for _, bot in ipairs(left) do
+		names[#names + 1] = Short(MemberById(bot.id)) .. ":" .. tostring(bot.why)
+	end
+	local reply = Rules.LostReply(left)
+	if reply ~= nil and not Rules.RefusalAllowed(DotaTime(), state.refusalAt) then
+		reply = nil
+	end
+	local after = DotaTime() - order.startedAt
+	if reply ~= nil then
+		local delay = math.max(0, Rules.INSIST_SECONDS - after)
+		QueueReply(order.id, order.kind, reply.id, reply.key, order.from, nil, delay)
+	end
+	Log(
+		"%s order-lost id=%d kind=%s tier=%s reply=%s after=%.1f left=%s",
+		Short(reply ~= nil and MemberById(reply.id) or nil),
+		order.id,
+		order.kind,
+		tostring(order.tier),
+		reply ~= nil and reply.key or "none",
+		after,
+		#names > 0 and table.concat(names, ",") or "-"
+	)
+end
+
 local function LeaveOrder(order, entry, why)
 	entry.state = "done"
+	local unit = entry.unit
+	entry.left, entry.leftHp = why, unit ~= nil and not unit:IsNull() and unit:IsAlive() and Fu.GetHP(unit) or 0
 	LogDone(order, entry, why)
 	for _, other in pairs(order.bots) do
 		if other.state == "obey" or other.state == "queue" then
@@ -1133,6 +1187,7 @@ local function LeaveOrder(order, entry, why)
 	end
 	if state.order == order then
 		state.order = nil
+		SayLost(order)
 	elseif state.danger == order then
 		state.danger = nil
 		DecideDangerReply(order, true)
@@ -2169,7 +2224,7 @@ local function DangerFor(bot)
 		LeaveOrder(order, entry, "dead")
 		return nil
 	end
-	if Fu.IsRetreating(bot) then
+	if IsLeaving(bot) then
 		LeaveOrder(order, entry, "retreat")
 		return nil
 	end
@@ -2213,7 +2268,7 @@ function Orders.ForBot(bot)
 			why = "dead"
 		elseif Fu.GetHP(bot) < (order.tier == "ask" and Orders.LEAVE_HP or Rules.FORCE_MIN_HP) then
 			why = "low-hp"
-		elseif order.tier == "ask" and Fu.IsRetreating(bot) then
+		elseif order.tier == "ask" and IsLeaving(bot) then
 			why = "retreat"
 		end
 		if why ~= nil then
@@ -2231,7 +2286,7 @@ function Orders.ForBot(bot)
 		LeaveOrder(order, entry, "low-hp")
 		return nil
 	end
-	if Fu.IsRetreating(bot) then
+	if IsLeaving(bot) then
 		LeaveOrder(order, entry, "retreat")
 		return nil
 	end
@@ -2245,6 +2300,7 @@ local function NoteObey(bot, order, entry)
 		return
 	end
 	entry.logged = true
+	order.obeyed = true
 	local id = bot:GetPlayerID()
 	-- A danger back-off: the bot moved, so it may be the one that answers the ping (DecideDangerReply).
 	if order.kind == "danger" then

@@ -1229,6 +1229,182 @@ T.test("human orders: a defender on a single ping defends again once the enemy l
 	_G.GetUnitList = originalList
 end)
 
+-- Game 253, 13:16 (t=796): the human pinged Phantom Lancer at Dire's mid tower, four enemies there. Life Stealer (1370
+-- away), Silencer (2663) and Earthshaker (2869) were picked (`verdict=go why=agree`), all three left in the same second
+-- (`done why=outnumbered`: nobody else within 1600 of any of them), and nobody answered the human.
+local function LostOrder(options)
+	T.stub.reset({ hero = "npc_dota_hero_life_stealer", time = 796 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	human._loc = Vector(-9000, 9000, 0)
+	-- Each bot at its distance from the target, on its own side of it: no two within 1600 of each other.
+	local places = { Vector(-1370, 0, 0), Vector(0, 2663, 0), Vector(0, -2869, 0), Vector(4817, 0, 0) }
+	for slot = 1, 4 do
+		GetTeamMember(slot)._loc = places[slot]
+	end
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	for i = 1, 5 do
+		enemies[i]._loc = i <= options.enemies and Vector(i * 10, 0, 0) or Vector(9000, 9000, 0)
+	end
+	local order, verdict = Orders.Start(
+		"gank",
+		"ping",
+		human,
+		enemies[1]:GetLocation(),
+		{ target = enemies[1], targetId = enemies[1]:GetPlayerID() },
+		GetTeamMember(1),
+		"ask",
+		1,
+		nil
+	)
+	return Orders, order, verdict
+end
+
+T.test("human orders: a request that every bot leaves at once is answered (game 253 t=796)", function()
+	local Orders, order, verdict = LostOrder({ enemies = 3 })
+	T.eq(verdict, "go", "three bots could come")
+	T.eq(#Orders.state.replies, 0, "nothing said yet")
+	for slot = 1, 3 do
+		T.ok(order.bots[GetTeamMember(slot):GetPlayerID()] ~= nil, "slot " .. slot .. " was picked")
+		T.eq(Orders.AssembleDesire(GetTeamMember(slot)), nil, "slot " .. slot .. " alone against three")
+	end
+	T.eq(Orders.state.order, nil, "nobody is on it any more")
+	T.eq(Printed("order-lost id=" .. order.id .. " kind=gank tier=ask reply=outnumbered"), 1, "one order-lost line")
+	T.eq(#Orders.state.replies, 1, "one bot answers")
+	T.eq(Orders.state.replies[1].key, "outnumbered")
+	-- Said after the time a repeated ping has (that one forces the order), not before.
+	local speaker = nil
+	for slot = 1, 3 do
+		if GetTeamMember(slot):GetPlayerID() == Orders.state.replies[1].speakerId then
+			speaker = GetTeamMember(slot)
+		end
+	end
+	T.stub.time = 798
+	Orders.Tick(speaker)
+	T.eq(Printed("reply=outnumbered for=") + Printed("said id=" .. order.id), 0, "not within 3 s of the ping")
+	T.stub.time = 799.2
+	Orders.Tick(speaker)
+	T.eq(Printed("said id=" .. order.id .. " kind=gank reply=outnumbered"), 1, "said once")
+	-- Another one within the team's 30 s: only logged.
+	T.stub.time = 805
+	local second = Orders.Start("gank", "ping", GetTeamMember(5), order.loc, {
+		target = order.target,
+		targetId = order.targetId,
+	}, GetTeamMember(1), "ask", 1, nil)
+	for slot = 1, 3 do
+		Orders.AssembleDesire(GetTeamMember(slot))
+	end
+	T.eq(Printed("order-lost id=" .. second.id .. " kind=gank tier=ask reply=none"), 1, "the refusal limit")
+	T.eq(#Orders.state.replies, 0)
+end)
+
+T.test("human orders: a request that a bot started on is not answered as lost", function()
+	-- Two enemies: a lone bot goes (one more than it has there is allowed).
+	local Orders, order = LostOrder({ enemies = 2 })
+	local bot = GetTeamMember(1)
+	T.near(Orders.AssembleDesire(bot), 0.75, 1e-6, "on its way")
+	Orders.AssembleThink(bot)
+	T.eq(order.obeyed, true)
+	-- Three more of them come: everybody leaves. The bot said "Attacking ..." before, so no reason follows.
+	for _, enemy in ipairs(GetUnitList(UNIT_LIST_ENEMY_HEROES)) do
+		enemy._loc = Vector(50, 0, 0)
+	end
+	for slot = 1, 3 do
+		Orders.AssembleDesire(GetTeamMember(slot))
+	end
+	T.eq(Orders.state.order, nil, "over")
+	T.eq(Printed("order-lost"), 0)
+end)
+
+T.test("human orders: what a bot says when everybody left an order", function()
+	local R = rules()
+	local function key(left)
+		local reply = R.LostReply(left)
+		return reply ~= nil and reply.key or nil, reply ~= nil and reply.id or nil
+	end
+	-- Life Stealer's own retreat (healthy, a second after 13:16) is not the reason that tells the human most.
+	local said, id = key({ { id = 1, why = "retreat", hp = 1 }, { id = 2, why = "outnumbered", hp = 0.9 } })
+	T.eq(said, "outnumbered")
+	T.eq(id, 2, "said by the bot that had that reason")
+	T.eq(key({ { id = 1, why = "retreat", hp = 0.8 }, { id = 2, why = "tower-dive", hp = 1 } }), "tower-dive")
+	T.eq(key({ { id = 1, why = "retreat", hp = 0.9 } }), "busy", 'a healthy bot does not say "Low HP"')
+	T.eq(key({ { id = 1, why = "retreat", hp = 0.3 } }), "retreat", "Low HP")
+	T.eq(key({ { id = 1, why = "low-hp", hp = 0.2 } }), "low-hp")
+	T.eq(key({ { id = 1, why = "dead", hp = 0 } }), "busy")
+	for _, why in ipairs({ "nothing-there", "arrived", "left-tower", "human-dead" }) do
+		T.eq(key({ { id = 1, why = why, hp = 1 } }), nil, why .. ": nothing kept them from it")
+	end
+	T.eq(key({}), nil)
+	T.eq(key(nil), nil)
+	-- Every key it can give is a reason (the team's 30 s limit and the insist drop apply) with a line of its own.
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	for _, reason in ipairs({ "outnumbered", "tower-dive", "low-hp", "retreat", "busy" }) do
+		T.ok(R.IsRefusalKey(reason), reason .. " is a reason")
+		T.ok(Lines.en[reason] ~= nil, reason .. " has a line")
+	end
+end)
+
+-- 29 single pings on a jungle camp in 45 games: none cleared it, 22 ended as `why=retreat`, mostly within a second.
+-- Fu.IsRetreating counts a farm mode above 0.7, and the order itself puts the bot there (0.75, read as 0.825).
+T.test("human orders: a single camp ping survives the bot's own farm mode", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	local bot = GetTeamMember(1)
+	local mode, desire = BOT_MODE_LANING, 0.4
+	bot.GetActiveMode = function()
+		return mode
+	end
+	bot.GetActiveModeDesire = function()
+		return desire
+	end
+	local loc = bot:GetLocation() + Vector(1500, 0, 0)
+	for slot = 2, 4 do
+		GetTeamMember(slot)._loc = loc + Vector(6000, 0, 0)
+	end
+	local camp = { idx = 1, type = "medium", location = loc }
+	local order, verdict = Orders.Start("farm", "ping", human, loc, { camp = camp }, bot, "ask", 1, nil)
+	T.eq(verdict, "go")
+	local entry = order.bots[bot:GetPlayerID()]
+	T.ok(entry ~= nil, "the nearest bot is sent")
+	local target, wish = Orders.FarmCamp(bot)
+	T.ok(target ~= nil, "it has a camp")
+	T.near(wish, 0.75, 1e-6)
+	-- The engine then reads the farm mode 10% above what it returned.
+	mode, desire = BOT_MODE_FARM, 0.825
+	T.eq(Fu.IsRetreating(bot), true, "what ended the order")
+	T.ok(Orders.FarmCamp(bot) ~= nil, "still on it")
+	T.eq(entry.state, "obey")
+	T.eq(order.obeyed, true)
+	T.eq(Printed("done id=" .. order.id), 0)
+	-- What makes a farming bot run still ends it: a Rupture that hurts it.
+	local ruptured = false
+	bot.HasModifier = function(_, name)
+		return ruptured and name == "modifier_bloodseeker_rupture"
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	T.ok(Orders.FarmCamp(bot) ~= nil, "a hit alone does not end it, as before")
+	ruptured = true
+	T.eq(Orders.FarmCamp(bot), nil)
+	T.eq(Printed("done id=" .. order.id .. " kind=farm why=retreat"), 1)
+	-- And so does the retreat mode.
+	ruptured, mode, desire = false, BOT_MODE_LANING, 0.4
+	order = Orders.Start("farm", "ping", human, loc, { camp = camp }, bot, "ask", 1, nil)
+	T.ok(Orders.FarmCamp(bot) ~= nil)
+	mode, desire = BOT_MODE_RETREAT, 0.8
+	T.eq(Orders.FarmCamp(bot), nil)
+	T.eq(Printed("done id=" .. order.id .. " kind=farm why=retreat"), 1)
+end)
+
 -- Live game 36f2112, 48:32-48:36: the human alt-clicked ("Attack <hero>") Shadow Demon three times. The third click,
 -- right after he died, landed on empty ground where he had stood and read as an X-ping (order kind=danger count=3),
 -- so all four bots left the kill spot. A ping there within 3 s of the death is dropped.

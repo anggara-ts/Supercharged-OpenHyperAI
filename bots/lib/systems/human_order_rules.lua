@@ -990,6 +990,28 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	return plan
 end
 
+-- What one bot says when an order the team agreed to is over because every bot left it before one of them did anything
+-- for it (human_orders.lua SayLost). `left`: list of { id =, why = (its `done` reason), hp = }. The reason that tells the
+-- human most comes first, whichever bot had it. A bot that retreats while it is healthy (a big enemy group near it) says
+-- "Can't now", not "Low HP". Returns { id =, key = }, or nil when nothing kept them from it: the spot was empty, the enemy
+-- left our tower, the human died.
+Rules.LOST_REASONS = { "outnumbered", "tower-dive", "low-hp", "retreat", "dead" }
+Rules.LOST_LOW_HP = 0.5
+function Rules.LostReply(left)
+	for _, why in ipairs(Rules.LOST_REASONS) do
+		for _, bot in ipairs(left or {}) do
+			if bot.why == why then
+				local key = why
+				if why == "dead" or (why == "retreat" and (bot.hp or 0) >= Rules.LOST_LOW_HP) then
+					key = "busy"
+				end
+				return { id = bot.id, key = key }
+			end
+		end
+	end
+	return nil
+end
+
 -- Does a bot say its "what I do" line (Rules.AckKey) at its first obey of an order of `kind`? Once per ping chain:
 -- `acked[id]` is set when it said it for this order or an earlier ping of the same chain. A danger ping: not per bot;
 -- one bot answers for the whole ping (Rules.DangerReply).
