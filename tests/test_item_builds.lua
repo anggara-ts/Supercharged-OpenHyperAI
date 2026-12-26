@@ -179,6 +179,17 @@ end)
 
 -- #114, maintainer in game 204: Pudge pos 3 builds Shiva's Guard, then Sabatons of Mordiggian (from his Phase Boots)
 -- before the Moon Shard, and his Vanguard becomes Crimson Guard.
+-- #47 (maintainer, 2026-12-26): "probably build glimmer so that when the relocate almost ends, she can use it on herself".
+T.test("Io pos 4/5: Glimmer Cape first, then Arcane Boots and Holy Locket", function()
+	for slot = 4, 5 do
+		local list = buyList("hero_wisp", slot)
+		local cape = indexOf(list, "item_glimmer_cape")
+		T.ok(cape ~= nil, "pos " .. slot .. " has the Cape")
+		T.ok(cape < indexOf(list, "item_arcane_boots"), "pos " .. slot .. " Cape before the boots")
+		T.ok(indexOf(list, "item_arcane_boots") < indexOf(list, "item_holy_locket"), "pos " .. slot .. " boots second")
+	end
+end)
+
 T.test("Pudge pos 3: Shiva's Guard, then Sabatons before the Moon Shard; Vanguard upgraded to Crimson Guard", function()
 	local list = buyList("hero_pudge", 3)
 	local shivas, sabatons = indexOf(list, "item_shivas_guard"), indexOf(list, "item_berserkers_sabatons")

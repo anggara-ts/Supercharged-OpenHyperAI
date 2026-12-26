@@ -411,6 +411,28 @@ T.test("relocate: hold other orders off a slow order, briefly", function()
 	T.ok(not R.HoldWanted(3.0, 2.0), "2s of hold used: no more")
 end)
 
+-- Maintainer, 2026-12-26: "probably build glimmer so that when the relocate almost ends, she can use it on herself".
+T.test("relocate: Glimmer Cape on Io just before the return, when an enemy waits there", function()
+	local R = load()
+	local function ask(changes)
+		local o = { left = 1.4, have = true, ready = true, on = false, enemies = 1 }
+		for key, value in pairs(changes) do
+			o[key] = value
+		end
+		local cast, why = R.GlimmerReturn(o)
+		return (cast and "cast " or "no ") .. why
+	end
+	T.eq(ask({}), "cast enemies")
+	T.eq(ask({ left = 1.6 }), "no early")
+	T.eq(ask({ left = 0.2 }), "cast enemies", "a late one still helps")
+	T.eq(ask({ left = 0.1 }), "no late")
+	T.eq(ask({ have = false }), "no no-item")
+	T.eq(ask({ on = true }), "no on")
+	T.eq(ask({ enemies = 0 }), "no no-enemy")
+	T.eq(ask({ ready = false }), "no not-ready")
+	T.ok(R.GLIMMER_LEAD > R.RETURN_DECIDE, "before the tether decision")
+end)
+
 T.test("relocate: the tether goes to the most hurt candidate (#47, game 240)", function()
 	local R = load()
 	T.eq(R.LowestHp({}), nil)

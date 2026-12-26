@@ -86,9 +86,9 @@ local heroConfig = buildHeroConfig(bot, {
 			"item_ring_of_regen",
 			"item_headdress",
 			"item_ring_of_basilius",
-			"item_holy_locket",
-			"item_arcane_boots",
 			"item_glimmer_cape",
+			"item_arcane_boots",
+			"item_holy_locket",
 			"item_guardian_greaves",
 			"item_vladmir",
 			"item_pipe",
@@ -105,10 +105,10 @@ local heroConfig = buildHeroConfig(bot, {
 			"item_faerie_fire",
 			"item_headdress",
 			"item_ring_of_basilius",
-			"item_holy_locket",
-			"item_arcane_boots",
-			"item_buckler",
 			"item_glimmer_cape",
+			"item_arcane_boots",
+			"item_holy_locket",
+			"item_buckler",
 			"item_vladmir",
 			"item_guardian_greaves",
 			"item_heart",
@@ -1082,6 +1082,81 @@ local function disableDuringCast()
 	end
 	return nil
 end
+-- Enemy heroes at the spot Io returns to: the visible ones, or more by the last-seen info since Io left (2s before the
+-- teleport on). Games 071 t=1164 and 073 t=1272: the allies there had died, the spot was fogged, the visible count was
+-- low, and "keep" sent both back into 4-5 enemies (both dead 4-7s later). Returns the count, visible, seen.
+local function enemiesAtReturn(state, now)
+	local visible = heroesNear(UnitType.EnemyHeroes, state.origin, 1500)
+	local seen = enemiesSeenNear(state.origin, 1500, now - state.teleportAt + 2)
+	return math.max(visible, seen), visible, seen
+end
+-- Glimmer Cape on Io herself before the return (RelocateRules.GlimmerReturn), ordered again every think until its
+-- cooldown shows the cast: a single order can be lost (see the pending Relocate above). Returns true when it ordered.
+-- Line (once per Relocate): [SHy-WISP] relocate-glimmer cast=true|false why= left= enemies= hp= mana=.
+local function glimmerBeforeReturn(state, now, left)
+	if state.glimmerDone or left > RelocateRules.GLIMMER_LEAD then
+		return false
+	end
+	local glimmer = Fu.GetComboItem(bot, "item_glimmer_cape")
+	local cast = state.glimmerOrdered == true and glimmer ~= nil and glimmer:GetCooldownTimeRemaining() > 0
+	local order, why = false, "cast"
+	if not cast then
+		state.glimmerEnemies = enemiesAtReturn(state, now)
+		order, why = RelocateRules.GlimmerReturn({
+			left = left,
+			have = glimmer ~= nil,
+			ready = glimmer ~= nil and glimmer:IsFullyCastable(),
+			on = bot:HasModifier("modifier_item_glimmer_cape_fade"),
+			enemies = state.glimmerEnemies,
+		})
+	end
+	if order then
+		state.glimmerOrdered = true
+		bot:Action_UseAbilityOnEntity(glimmer, bot)
+		return true
+	end
+	-- Not cast yet: an enemy may still show up at the spot, the mana or the cooldown may come back, until the last moment.
+	if not cast and why ~= "late" and why ~= "no-item" then
+		state.glimmerWhy = why
+		return false
+	end
+	state.glimmerDone = true
+	state.glimmerCast = cast
+	print(
+		string.format(
+			"[SHy-WISP] t=%.0f wisp relocate-glimmer cast=%s why=%s left=%.1f enemies=%d hp=%.2f mana=%.0f",
+			now,
+			tostring(cast),
+			why == "late" and (state.glimmerWhy or why) or why,
+			left,
+			state.glimmerEnemies or 0,
+			Fu.GetHP(bot),
+			bot:GetMana()
+		)
+	)
+	return false
+end
+-- Did Io live through the return? Set when the return is over (relocateTick), read every think; Io's own think may not
+-- run while she is dead, so her deaths are counted. Line, RelocateRules.RETURN_WATCH s after the return:
+-- [SHy-WISP] relocate-after died= glimmer= enemies= hp=.
+local returnWatch = nil
+local function watchReturn()
+	local watch = returnWatch
+	if watch == nil or DotaTime() < watch.at then
+		return
+	end
+	returnWatch = nil
+	print(
+		string.format(
+			"[SHy-WISP] t=%.0f wisp relocate-after died=%s glimmer=%s enemies=%d hp=%.2f",
+			DotaTime(),
+			tostring(GetHeroDeaths(bot:GetPlayerID()) > watch.deaths),
+			tostring(watch.glimmer),
+			watch.enemies,
+			bot:IsAlive() and Fu.GetHP(bot) or 0
+		)
+	)
+end
 -- Follows one Relocate from the order to the return: the cast line once the cooldown shows it went off, the result
 -- after the teleport, the keep / break decision before the return, and where both ended up. Returns true when it
 -- issued an order this think.
@@ -1307,18 +1382,17 @@ local function relocateTick()
 		return false
 	end
 	local left, leftSource = returnLeft(state, now)
+	-- Glimmer Cape first, then the tether decision and its break; a Cape not cast by then is tried again after them.
+	if left > RelocateRules.RETURN_DECIDE and glimmerBeforeReturn(state, now, left) then
+		return true
+	end
 	if not state.decided then
 		if state.kind == "self" or state.ally == nil then
 			state.decided = true
-		elseif left <= 1.0 then
+		elseif left <= RelocateRules.RETURN_DECIDE then
 			state.decided = true
 			local allyAlive = unitAlive(state.ally)
-			-- Enemies at the spot they return to: the visible ones, or more by the last-seen info since Io left
-			-- (2s before the teleport on). Games 071 t=1164 and 073 t=1272: the allies there had died, the spot was
-			-- fogged, the visible count was low, and "keep" sent both back into 4-5 enemies (both dead 4-7s later).
-			local visible = heroesNear(UnitType.EnemyHeroes, state.origin, 1500)
-			local seen = enemiesSeenNear(state.origin, 1500, now - state.teleportAt + 2)
-			local enemiesAtOrigin = math.max(visible, seen)
+			local enemiesAtOrigin, visible, seen = enemiesAtReturn(state, now)
 			local alliesAtOrigin = heroesNear(UnitType.AlliedHeroes, state.origin, 1500, bot, state.ally)
 			local offense = state.kind == "join" or state.kind == "rescue"
 			local chase = offense and allyAlive and chaseRead(state.ally) or {}
@@ -1371,16 +1445,27 @@ local function relocateTick()
 			return true
 		end
 	end
+	if left <= RelocateRules.RETURN_DECIDE and glimmerBeforeReturn(state, now, left) then
+		return true
+	end
 	if now >= state.returnAt + 1.5 then
 		print(
 			string.format(
-				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d",
+				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d glimmer=%s invisible=%s",
 				now,
 				state.allyName,
 				Fu.GetDistanceFromAllyFountain(bot),
-				unitAlive(state.ally) and Fu.GetDistanceFromAllyFountain(state.ally) or -1
+				unitAlive(state.ally) and Fu.GetDistanceFromAllyFountain(state.ally) or -1,
+				tostring(state.glimmerCast == true),
+				tostring(bot:IsInvisible())
 			)
 		)
+		returnWatch = {
+			at = state.returnAt + RelocateRules.RETURN_WATCH,
+			deaths = state.ioDeaths,
+			glimmer = state.glimmerCast == true,
+			enemies = state.glimmerEnemies or 0,
+		}
 		clearRelocate()
 	end
 	return false
@@ -1883,6 +1968,7 @@ local function skillsComplement()
 	sampleHp()
 	watchTether()
 	watchLaneMana()
+	watchReturn()
 	local ordered = guardedRelocateTick()
 	local released = escapeTick()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or ordered or released then

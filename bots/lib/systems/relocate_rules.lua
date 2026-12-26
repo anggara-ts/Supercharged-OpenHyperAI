@@ -255,6 +255,43 @@ function RelocateRules.ChaseStays(o)
 	return enemies == 1 and o.allyHp >= RelocateRules.CHASE_MIN_HP and (o.preyHp or 1) < o.allyHp
 end
 
+-- Glimmer Cape on Io herself just before the forced return (maintainer, 2026-12-26: "io should still save cores, even if
+-- sacrificing her. probably build glimmer so that when the relocate almost ends, she can use it on herself"). In games
+-- 200-253 she died within 8 s of 11 of 90 returns: 10 of the 38 with an enemy at the return spot, 1 of the 52 without.
+-- item_glimmer_cape (game data 2026-12-11): initial_fade_delay 0.5, secondary_fade_delay 0.5 (after another cast, such
+-- as the tether break), duration 5, barrier_block 375. Ordered GLIMMER_LEAD before the return, half a second before the
+-- tether decision (RETURN_DECIDE), it has faded by the landing and lasts about 3.5 s after it.
+-- o = { left = seconds to the return, have = the item is in a main slot, ready = it can be cast (cooldown, mana),
+-- on = its invisibility is already on her, enemies = enemy heroes at the return spot (seen now, or since Io left) }.
+-- Returns cast, why: true "enemies"; false "early" | "late" | "no-item" | "on" | "no-enemy" | "not-ready".
+RelocateRules.RETURN_DECIDE = 1.0
+RelocateRules.GLIMMER_LEAD = 1.5
+RelocateRules.GLIMMER_LAST = 0.1
+-- Seconds after the return until the log says whether Io lived through it.
+RelocateRules.RETURN_WATCH = 8
+function RelocateRules.GlimmerReturn(o)
+	local left = o.left or math.huge
+	if left > RelocateRules.GLIMMER_LEAD then
+		return false, "early"
+	end
+	if left <= RelocateRules.GLIMMER_LAST then
+		return false, "late"
+	end
+	if not o.have then
+		return false, "no-item"
+	end
+	if o.on then
+		return false, "on"
+	end
+	if (o.enemies or 0) < 1 then
+		return false, "no-enemy"
+	end
+	if not o.ready then
+		return false, "not-ready"
+	end
+	return true, "enemies"
+end
+
 -- Rescue Relocate (maintainer, 2026-11-22: tether a healthy, ready ally and Relocate onto a gank in another lane,
 -- like Nature's Prophet's save-teleport). wisp_tether AbilityCastRange 1600 (7.42 game file): the partner must be
 -- within it.
