@@ -1,0 +1,1063 @@
+-- bots/lib/systems/tormentor_take_rules.lua and Fu.IsDoingTormentor (#495). Our Tormentor take runs in
+-- mode_assemble_with_humans_generic.lua (BOT_MODE_ASSEMBLE_WITH_HUMANS, `bot.tormentor_state`); Fu.IsDoingTormentor read
+-- the side shop / watcher modes, so in game 204 (take logged as `modes=assemble_with_humans:0.60`, side_shop 0 times)
+-- no Tormentor branch fired during a take, and they fired during Valve's watcher visits instead.
+local T = ...
+local Stub = T.stub
+
+local WATCHER = BOT_MODE_WATCHER or 28
+
+local function load()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 1500 })
+	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	return bot, R, Fu
+end
+
+local function setMode(unit, mode)
+	unit.GetActiveMode = function()
+		return mode
+	end
+end
+
+local function doingLines()
+	local found = {}
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "[SHy-TORMENTOR]", 1, true) and string.find(line, "doing-tormentor", 1, true) then
+			found[#found + 1] = line
+		end
+	end
+	return found
+end
+
+T.test("tormentor rules: the take is the assemble-with-humans mode with the Tormentor state on", function()
+	local _, R = load()
+	T.eq(R.MODE, 15, "BOT_MODE_ASSEMBLE_WITH_HUMANS (docs/BOT_API_RUNTIME.md)")
+	T.ok(R.IsTake(15, true), "our mode, state on")
+	T.ok(not R.IsTake(15, false), "our mode, state off: the scout walk (scout_go)")
+	T.ok(not R.IsTake(15, nil), "our mode, state never set")
+	T.ok(not R.IsTake(WATCHER, true), "Valve's watcher mode is not a take")
+	T.ok(not R.IsTake(BOT_MODE_SIDE_SHOP, true), "side shop mode is not a take")
+	T.ok(not R.IsTake(BOT_MODE_ROSHAN, true), "another mode while the state is on")
+end)
+
+T.test("tormentor rules: the retreat exemption holds only in the Tormentor fight", function()
+	local _, R = load()
+	T.ok(R.RetreatExempt(300, true), "hitting the Tormentor")
+	T.ok(R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS, true), "target is the Tormentor, at the edge")
+	T.ok(not R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS + 1, true), "past it")
+	-- The gather spots are ~870 to ~1360 from their Tormentor (map_info.lua): waiting there is not the fight.
+	T.ok(not R.RetreatExempt(870, false), "waiting at the Dire day gather spot")
+	T.ok(not R.RetreatExempt(1360, false), "waiting at the Radiant day gather spot")
+	T.ok(not R.RetreatExempt(6000, false), "on the walk")
+	T.ok(not R.RetreatExempt(nil, true), "no distance")
+end)
+
+T.test("Fu.IsDoingTormentor: watcher and side shop trips are not the Tormentor", function()
+	local bot, _, Fu = load()
+	bot.tormentor_state = true
+	setMode(bot, WATCHER)
+	T.ok(not Fu.IsDoingTormentor(bot), "watcher mode")
+	setMode(bot, BOT_MODE_SIDE_SHOP)
+	T.ok(not Fu.IsDoingTormentor(bot), "side shop mode")
+	bot.tormentor_state = false
+	setMode(bot, BOT_MODE_ASSEMBLE_WITH_HUMANS)
+	T.ok(not Fu.IsDoingTormentor(bot), "our mode with the state off (scout walk)")
+	T.eq(#doingLines(), 0, "no doing-tormentor line")
+end)
+
+T.test("Fu.IsDoingTormentor: true on our take, logged once per take", function()
+	local bot, _, Fu = load()
+	bot.tormentor_state = true
+	setMode(bot, BOT_MODE_ASSEMBLE_WITH_HUMANS)
+	T.ok(Fu.IsDoingTormentor(bot), "take on")
+	T.ok(Fu.IsDoingTormentor(bot), "still on")
+	T.eq(#doingLines(), 1, "one line for the take")
+	local line = doingLines()[1]
+	T.ok(string.find(line, "lich", 1, true) ~= nil and string.find(line, "t=", 1, true) ~= nil, "names the hero and t=")
+	-- Another mode wins for a moment inside the take: no second line when ours comes back.
+	setMode(bot, BOT_MODE_RETREAT)
+	T.ok(not Fu.IsDoingTormentor(bot), "retreat active")
+	setMode(bot, BOT_MODE_ASSEMBLE_WITH_HUMANS)
+	T.ok(Fu.IsDoingTormentor(bot), "back on")
+	T.eq(#doingLines(), 1, "same take, still one line")
+	-- The take ends (state off) and a new one starts: a new line.
+	bot.tormentor_state = false
+	T.ok(not Fu.IsDoingTormentor(bot), "take over")
+	bot.tormentor_state = true
+	T.ok(Fu.IsDoingTormentor(bot), "next take")
+	T.eq(#doingLines(), 2, "a line for the next take")
+end)
+
+-- The team's level bar (#495, game 207: `not-ready why=supp_lvl_low suppLvl=0.0`). The old running sums went back to 0
+-- at every member under the bar, so the answer depended on the member order.
+local function levels(rows)
+	local lv, core = {}, {}
+	for i, row in ipairs(rows) do
+		lv[i], core[i] = row[1], row[2]
+	end
+	return lv, core, #rows
+end
+
+T.test("tormentor rules: level averages do not depend on the member order", function()
+	local _, R = load()
+	-- Cores 15, 12, 14 and 14, 15, 12; supports 12, 12.
+	local coreAvg, suppAvg, coreOld, suppOld =
+		R.LevelAverages(levels({ { 15, true }, { 12, true }, { 14, true }, { 12, false }, { 12, false } }))
+	T.near(coreAvg, 41 / 3, 1e-9, "cores 15, 12, 14 average")
+	T.near(suppAvg, 12, 1e-9, "supports average")
+	T.near(coreOld, 14 / 3, 1e-9, "old sum: 4.7")
+	T.near(suppOld, 12, 1e-9, "old supports")
+	T.ok(R.LevelsReady(coreAvg, suppAvg), "averages pass")
+	T.ok(not R.LevelsReady(coreOld, suppOld), "the old sums blocked")
+	local coreAvg2, _, coreOld2 =
+		R.LevelAverages(levels({ { 14, true }, { 15, true }, { 12, true }, { 12, false }, { 12, false } }))
+	T.near(coreAvg2, coreAvg, 1e-9, "same average in the other order")
+	T.eq(coreOld2, 0, "old sum: 0 in this order")
+end)
+
+T.test("tormentor rules: one support under 11 no longer blocks the team", function()
+	local _, R = load()
+	local coreAvg, suppAvg, _, suppOld =
+		R.LevelAverages(levels({ { 16, true }, { 15, false }, { 14, true }, { 10, false }, { 15, true } }))
+	T.near(suppAvg, 12.5, 1e-9, "supports 15 and 10")
+	T.eq(suppOld, 0, "old: the support at 10 came last and reset the sum")
+	T.ok(R.LevelsReady(coreAvg, suppAvg), "the team goes")
+	-- The bars themselves are the same: on average under 13 / 11 still blocks.
+	local c, s = R.LevelAverages(levels({ { 13, true }, { 12, true }, { 13, true }, { 11, false }, { 11, false } }))
+	T.ok(not R.LevelsReady(c, s), "cores average 12.7")
+	c, s = R.LevelAverages(levels({ { 13, true }, { 13, true }, { 13, true }, { 11, false }, { 10, false } }))
+	T.ok(not R.LevelsReady(c, s), "supports average 10.5")
+	c, s = R.LevelAverages(levels({ { 13, true }, { 13, true }, { 13, true }, { 11, false }, { 11, false } }))
+	T.ok(R.LevelsReady(c, s), "exactly at the bars")
+	-- coreLevelSum holds 3x the average and is divided by 3 in the mode: the bar still holds exactly.
+	T.ok(c * 3 / 3 >= R.CORE_LEVEL and s * 2 / 2 >= R.SUPPORT_LEVEL, "scaled and divided back")
+end)
+
+T.test("tormentor rules: only the members that exist count; an empty group averages 0", function()
+	local _, R = load()
+	local c, s = R.LevelAverages(levels({ { 14, true }, { 14, true }, { 12, false } }))
+	T.near(c, 14, 1e-9, "two cores")
+	T.near(s, 12, 1e-9, "one support")
+	T.ok(R.LevelsReady(c, s), "four members missing a core and a support still go")
+	c, s = R.LevelAverages(levels({ { 20, true }, { 20, true }, { 20, true } }))
+	T.eq(s, 0, "no support: 0, not NaN")
+	T.ok(not R.LevelsReady(c, s), "an empty group does not pass its bar")
+	c, s = R.LevelAverages({}, {}, 0)
+	T.eq(c, 0, "no member")
+	T.eq(s, 0, "no member")
+	T.ok(not R.LevelsReady(nil, nil), "nil levels")
+end)
+
+T.test("tormentor rules: the late gate stops a new call, not a running one", function()
+	local _, R = load()
+	T.ok(not R.IsLate(40 * 60, false), "40:00 is not late yet")
+	T.ok(R.IsLate(40 * 60 + 1, false), "after 40:00")
+	T.ok(not R.IsLate(25 * 60, true), "Turbo 25:00")
+	T.ok(R.IsLate(25 * 60 + 1, true), "Turbo after 25:00")
+	-- Before 40:00 nothing changes: no gate.
+	T.eq(R.LateGateWhy(false, false, 0, 0), nil, "early, nobody near")
+	-- After 40:00, no call yet.
+	T.eq(R.LateGateWhy(true, false, 0, 0), "late_few_allies", "nobody near")
+	T.eq(R.LateGateWhy(true, false, 0, 2), "late_few_allies", "two healthy allies near")
+	T.eq(R.LateGateWhy(true, false, 0, 3), nil, "three healthy allies near: a call may start")
+	T.eq(R.LateGateWhy(true, false, 1, 0), nil, "a human near the Tormentor")
+	-- A running call goes on for every bot, also the ones still on the walk.
+	T.eq(R.LateGateWhy(true, true, 0, 0), nil, "call running")
+	T.eq(R.LateGateWhy(true, true, 0, 1), nil, "call running, one ally near")
+end)
+
+T.test("tormentor rules: the call-ok why names the old gate the call passes", function()
+	local _, R = load()
+	T.ok(R.OldLateBlocked(true, 1, 0), "old: late, one ally at the Tormentor")
+	T.ok(not R.OldLateBlocked(true, 2, 0), "old: two allies at the Tormentor")
+	T.ok(not R.OldLateBlocked(true, 0, 1), "old: a human near")
+	T.ok(not R.OldLateBlocked(false, 0, 0), "old: not late")
+	T.eq(R.CallOkWhy(false, false), nil, "nothing new: no line")
+	T.eq(R.CallOkWhy(true, false), "levels-avg")
+	T.eq(R.CallOkWhy(false, true), "late-allies")
+	T.eq(R.CallOkWhy(true, true), "levels-avg,late-allies")
+end)
+
+T.test("tormentor rules: a take is ours hitting it, then the Tormentor gone in vision with an ally near", function()
+	local _, R = load()
+	local now, hitAt = 1600, 1599.9
+	T.eq(R.TakeOutcome(nil, now, false, 3, true, 100), "none", "nobody hit it")
+	T.eq(R.TakeOutcome(hitAt, now, false, 3, true, 100), "taken", "hit, gone next frame (it has 1 HP: no low read)")
+	T.eq(R.TakeOutcome(hitAt, now, true, 3, true, 100), "wait", "still alive")
+	T.eq(R.TakeOutcome(hitAt, now, false, 0, true, 100), "wait", "nobody near the spot")
+	T.eq(R.TakeOutcome(hitAt, now, false, 3, false, 100), "wait", "spot out of vision")
+	T.eq(R.TakeOutcome(hitAt, now, false, 3, true, 2), "wait", "it changed its corner 2 s ago: moved, not dead")
+	T.eq(R.TakeOutcome(now - R.TAKEN_WINDOW - 0.1, now, false, 3, true, 100), "drop", "the last hit is too old")
+	T.eq(R.TakeRuns(1590, 1597, now), true, "hit 3 s ago: the take goes on")
+	T.eq(R.TakeRuns(1590, 1594, now), false, "nobody hits it any more")
+	T.eq(R.TakeRuns(now - R.TAKE_SECONDS - 1, now, now), false, "too weak: over a minute without a kill")
+	T.eq(R.TakeRuns(nil, nil, now), false, "no hit at all")
+end)
+
+T.test("tormentor rules: a yes is for one call (game 253: the yes of t=2069 started a call at t=2341)", function()
+	local _, R = load()
+	T.eq(R.YesHolds(0, 2069, 0, nil), true, "34:29: the call it started")
+	T.eq(R.YesHolds(0, 2240, 0, nil), true, "as long as that call runs")
+	T.eq(R.YesHolds(0, 2240, 0, 2339), false, "given up at t=2249, the next one from t=2339: ask again")
+	T.eq(R.YesHolds(0, 2345, 0, 2339), true, "a new yes")
+	T.eq(R.YesHolds(0, 2345, 2400, 2339), false, "it was taken since")
+	T.eq(R.YesHolds(nil, nil, 0, nil), false, "nobody said yes")
+end)
+
+-- Game 215: after 40:00 the team never had 3 healthy allies within 4000 of the Tormentor before a call (85
+-- `not-ready why=late_few_allies coresNear=0 suppsNear=0`). The gate now counts the allies who can come soon.
+T.test("tormentor rules: a late call counts the allies who can come, not the ones already near", function()
+	local _, R = load()
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 12), "healthy, free, 12s away")
+	T.ok(R.LateAllyCanCome(true, R.LATE_ALLY_HP, false, R.LATE_ALLY_ETA), "at both bars exactly")
+	T.ok(not R.LateAllyCanCome(false, 0.9, false, 12), "dead")
+	T.ok(not R.LateAllyCanCome(true, 0.3, false, 12), "hurt")
+	T.ok(not R.LateAllyCanCome(true, 0.9, true, 12), "in a fight")
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, R.LATE_ALLY_ETA + 1), "too far to come soon")
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, nil), "no time known")
+	-- Across the map with a TP (3s channel + walk from our nearest tower) is soon; walking 9000 at 300 speed is 30s.
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 3 + 1 + 2500 / 300), "TP to the nearest tower")
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 9000 / 300), "walk 9000")
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, 12000 / 300), "walk 12000")
+end)
+
+T.test("tormentor rules: an unseen Tormentor is assumed up a grace minute after it should be back", function()
+	local _, R = load()
+	local grace = R.ASSUME_GRACE
+	-- No kill yet: up at 20:00, assumed up a grace after (Turbo: up at 10:00).
+	T.ok(not R.AssumedUp(20 * 60, 0, 20, 10), "20:00, never seen: the scout looks first")
+	T.ok(not R.AssumedUp(20 * 60 + grace - 1, 0, 20, 10), "just before the grace ends")
+	T.ok(R.AssumedUp(20 * 60 + grace, 0, 20, 10), "the grace is over")
+	T.ok(not R.AssumedUp(10 * 60, 0, 10, 5), "Turbo 10:00")
+	T.ok(R.AssumedUp(10 * 60 + grace, 0, 10, 5), "Turbo after the grace")
+	-- Our last kill (or the spot seen empty) at 35:00: back at 45:00, assumed up a grace after.
+	T.ok(not R.AssumedUp(45 * 60, 35 * 60, 20, 10), "45:00 after a kill at 35:00")
+	T.ok(R.AssumedUp(45 * 60 + grace, 35 * 60, 20, 10), "after the grace, kill at 35:00")
+	T.ok(not R.AssumedUp(31 * 60, 22 * 60, 20, 10), "31:00 after the spot was empty at 22:00")
+	-- An assumed call that ended without a sighting: no new guess for ASSUME_RETRY seconds.
+	local now = 50 * 60
+	T.ok(not R.AssumedUp(now, 0, 20, 10, now - R.ASSUME_RETRY + 1), "a blank guess just ended")
+	T.ok(R.AssumedUp(now, 0, 20, 10, now - R.ASSUME_RETRY), "the retry wait is over")
+end)
+
+T.test("tormentor rules: no guess when the call could not start", function()
+	local _, R = load()
+	T.eq(R.AssumeBlockWhy(true, true, false, 0, 5, 3, true), nil, "first take: all ready")
+	T.eq(R.AssumeBlockWhy(false, true, false, 0, 5, 3, true), "levels")
+	T.eq(R.AssumeBlockWhy(true, false, false, 0, 5, 3, true), "damage", "game 215, 31-39 min: damage=false")
+	T.eq(R.AssumeBlockWhy(true, true, true, 0, 5, 3, true), "human", "only the human's yes is missing: a bot asks")
+	T.eq(R.AssumeBlockWhy(true, true, true, 0, 4, 3, true), "allies", "no question while one is dead")
+	T.eq(R.AssumeBlockWhy(true, true, true, 0, 5, 3, false), "health", "nor while one is hurt")
+	T.eq(R.AssumeBlockWhy(true, true, false, 0, 4, 3, true), "allies", "first take needs all 5 alive")
+	T.eq(R.AssumeBlockWhy(true, true, false, 2400, 3, 2, true), nil, "a later take: 3 alive with 2 cores")
+	T.eq(R.AssumeBlockWhy(true, true, false, 2400, 3, 1, true), "allies", "a later take: one core alive")
+	T.eq(R.AssumeBlockWhy(true, true, false, 2400, 2, 2, true), "allies", "a later take: 2 alive")
+	T.eq(R.AssumeBlockWhy(true, true, false, 0, 5, 3, false), "health", "a bot under half HP")
+end)
+
+T.test("tormentor rules: an assumed call names how it ended", function()
+	local _, R = load()
+	local at = 1800
+	T.eq(R.AssumedEndWhy(at, at + 40, true, at + 41), "taken", "take line after the assumption")
+	T.eq(R.AssumedEndWhy(at, at - 600, true, 0), "seen", "seen, an older take does not count")
+	T.eq(R.AssumedEndWhy(at, nil, false, at + 30), "empty", "kill time written, nothing seen")
+	T.eq(R.AssumedEndWhy(at, nil, false, 0), "ended", "a gate or a give-up")
+end)
+
+T.test("tormentor rules: the late-gate line prints when the answer changes, at most every 20s per team", function()
+	local _, R = load()
+	local stamps = {}
+	T.ok(R.LateLogDue(stamps, 2, "closed:late_few_allies", 2401), "first line")
+	T.ok(not R.LateLogDue(stamps, 2, "closed:late_few_allies", 2500), "same answer: no line")
+	T.ok(not R.LateLogDue(stamps, 2, "open:base_threatened", 2410), "changed within 20s: no line")
+	T.ok(R.LateLogDue(stamps, 2, "open:base_threatened", 2421), "changed after 20s")
+	T.ok(R.LateLogDue(stamps, 3, "closed:late_few_allies", 2421), "the other team has its own stamp")
+end)
+
+T.test("tormentor rules: a damage reading is skipped only for a damage or attack-speed buff (game 216)", function()
+	local _, R = load()
+	local function has(set)
+		return function(name)
+			return set[name] == true
+		end
+	end
+	T.eq(R.DamageSkip("npc_dota_hero_bloodseeker", 0.9, has({})), nil, "no modifier: counts")
+	T.eq(
+		R.DamageSkip(
+			"npc_dota_hero_bloodseeker",
+			0.9,
+			has({ modifier_tango_heal = true, modifier_item_phase_boots_active = true })
+		),
+		nil,
+		"a Tango or Phase Boots no longer skips the core"
+	)
+	T.eq(
+		R.DamageSkip("npc_dota_hero_bloodseeker", 0.9, has({ modifier_bloodseeker_bloodrage = true })),
+		"bloodseeker_bloodrage",
+		"Bloodrage skips"
+	)
+	T.eq(R.DamageSkip("npc_dota_hero_sven", 0.9, has({ modifier_rune_doubledamage = true })), "rune_doubledamage")
+	T.eq(R.DamageSkip("npc_dota_hero_huskar", 0.5, has({})), "huskar-low-hp", "Berserker's Blood is a passive")
+	T.eq(R.DamageSkip("npc_dota_hero_huskar", 0.7, has({})), nil, "a healthy Huskar counts")
+end)
+
+T.test("tormentor rules: a core's reading is weighted by its position", function()
+	local _, R = load()
+	T.near(R.CoreDamage(200, 2, 1), 200, 1e-9, "pos 1 x0.5")
+	T.near(R.CoreDamage(200, 2, 2), 100, 1e-9, "pos 2 x0.25")
+	T.near(R.CoreDamage(200, 2, 3), 100, 1e-9, "pos 3 x0.25")
+	T.near(R.CoreDamage(200, 2, 4), 400, 1e-9, "another position x1")
+	T.near(R.CoreDamage(nil, 2, 1), 0, 1e-9, "no reading")
+end)
+
+T.test(
+	"tormentor rules: the damage-parts line prints once a minute per team, from 5 min before the first spawn",
+	function()
+		local _, R = load()
+		local stamps = {}
+		T.ok(not R.DamageLogDue(stamps, 2, 899, 20), "before 15:00: no line")
+		T.ok(R.DamageLogDue(stamps, 2, 900, 20), "15:00: first line")
+		T.ok(not R.DamageLogDue(stamps, 2, 950, 20), "within a minute: no line")
+		T.ok(R.DamageLogDue(stamps, 3, 950, 20), "the other team has its own stamp")
+		T.ok(R.DamageLogDue(stamps, 2, 960, 20), "a minute later")
+		T.ok(R.DamageLogDue({}, 2, 300, 10), "Turbo: from 5:00")
+	end
+)
+
+local function loadClock()
+	local _, R = load()
+	local Gather = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+	return R, Gather
+end
+
+T.test("tormentor rules: the timeout counts from the arrival, not from the call (game 242)", function()
+	local R, Gather = loadClock()
+	local timeout = Gather.TIMEOUT_SECONDS
+	-- Game 242 t=2427 call: Windrunner's walk read 28s (late-gate allies=windrunn:28); all five held by
+	-- `stay why=defend-lane2` from t=2453 to about t=2478 (25s); the old clock gave up at t=2487, 60s after the call.
+	local start, why = R.TimeoutStart(2427, 28, nil, 25, timeout)
+	T.near(start, 2480, 1e-9, "call + walk + held")
+	T.eq(why, "walk")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2487, nil)), false, "no give-up at the old time")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2540, nil)), false, "60s after the start: not yet")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2541, nil)), true, "past 60s")
+	-- The bot at the spot (here=1 at t=2442): its 60s count from its arrival, and the hold after it.
+	start, why = R.TimeoutStart(2427, 14, 2440, 0, timeout)
+	T.near(start, 2440, 1e-9, "arrival")
+	T.eq(why, "arrived")
+	start = R.TimeoutStart(2427, 14, 2440, 20, timeout)
+	T.near(start, 2460, 1e-9, "arrival + held after it")
+	-- An arrival earlier than the walk read is the arrival; one later than it too (the walk read is only the
+	-- deadline of a bot that has not arrived).
+	T.near((R.TimeoutStart(2427, 28, 2435, 0, timeout)), 2435, 1e-9, "early arrival")
+	T.near((R.TimeoutStart(2427, 28, 2470, 0, timeout)), 2470, 1e-9, "late arrival")
+end)
+
+T.test("tormentor rules: the team's clock waits for the last ally's due time", function()
+	local R, Gather = loadClock()
+	local timeout = Gather.TIMEOUT_SECONDS
+	-- The scout saw the Tormentor at t=2000 and is at the spot; the farthest ally's walk read 45s. The scout used to
+	-- give up 60s after the call with the Tormentor in view, which writes the kill time and ends the team's call.
+	local start, why = R.TimeoutStart(2000, 0, 2000, 0, timeout, 2045)
+	T.near(start, 2045, 1e-9, "the last ally's due time")
+	T.eq(why, "ally")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2061, 1.0)), false, "no give-up at the old time")
+	T.eq((Gather.TimeoutGiveUp(true, start, 2106, 1.0)), true, "60s after the last one was due")
+	start, why = R.TimeoutStart(2000, 0, 2000, 0, timeout, 1990)
+	T.near(start, 2000, 1e-9, "an earlier ally due time does not move it")
+	T.eq(why, "arrived")
+	start, why = R.TimeoutStart(2000, 0, 2000, 0, timeout, 2500)
+	T.near(start, 2000 + R.CLOCK_CAP - timeout, 1e-9, "an ally held for long: the cap")
+	T.eq(why, "cap")
+end)
+
+T.test("tormentor rules: the timeout clock's walk read and the cap from the call", function()
+	local R, Gather = loadClock()
+	local timeout = Gather.TIMEOUT_SECONDS
+	T.near((R.TimeoutStart(1945, 500, nil, 0, timeout)), 1945 + R.WALK_MAX, 1e-9, "a far walk counts WALK_MAX")
+	T.near((R.TimeoutStart(1945, nil, nil, 0, timeout)), 1945, 1e-9, "no walk read: the call")
+	T.near((R.TimeoutStart(1945, -5, nil, 0, timeout)), 1945, 1e-9, "a negative read counts 0")
+	-- Game 242 t=1945: nobody entered the mode; smoke, push-window and defend-lane holds came after. The call ends by
+	-- CLOCK_CAP from its start at the latest.
+	local start, why = R.TimeoutStart(1945, 40, nil, 300, timeout)
+	T.near(start, 1945 + R.CLOCK_CAP - timeout, 1e-9, "capped")
+	T.eq(why, "cap")
+	T.eq((Gather.TimeoutGiveUp(true, start, 1945 + R.CLOCK_CAP + 1, nil)), true, "gives up past the cap")
+	start, why = R.TimeoutStart(1945, 40, 2000, 500, timeout)
+	T.eq(why, "cap", "an arrived bot is capped too")
+	T.ok(start + timeout <= 1945 + R.CLOCK_CAP, "never past the cap")
+end)
+
+T.test("tormentor rules: the clock holds are the gather's waits, not its declines", function()
+	local R = loadClock()
+	for _, reason in ipairs({
+		"base_threatened",
+		"base_siege",
+		"lane_threatened",
+		"smoke",
+		"push-window",
+		"team_not_healthy",
+	}) do
+		T.ok(R.CLOCK_HOLDS[reason], reason .. " holds the clock")
+	end
+	for _, reason in ipairs({ "do_tormentor", "near_enemy_ancient_or_rosh", "state_false_or_conditions_unmet" }) do
+		T.ok(not R.CLOCK_HOLDS[reason], reason .. " does not")
+	end
+	T.ok(R.CLOCK_HOLDS[nil] == nil, "no reason")
+end)
+
+-- Game 251: `give-up why=timeout` of one Dire call at t=2338 lion, 2349 silencer, 2357 life_stealer, 2399 earthshaker.
+T.test("tormentor rules: the first timeout ends the call for the team (game 251)", function()
+	local _, R = load()
+	T.eq(R.TimeoutForTeam(0), true, "nobody hits it: everyone's call is over")
+	T.eq(R.TimeoutForTeam(nil), true)
+	T.eq(R.TimeoutForTeam(1), false, "an ally hits it: only this bot gives up")
+	local lion = { tormentor_state = true, tormentor_team_healthy = true }
+	local silencer = { tormentor_state = true, tormentor_retry_at = 1500, tormentor_retry_len = 180 }
+	local later = { tormentor_state = true, tormentor_retry_at = 2500, tormentor_retry_len = 180 }
+	R.EndTeamCall({ lion, silencer, later }, 2428, nil)
+	T.eq(lion.tormentor_state, false)
+	T.eq(lion.tormentor_team_healthy, false)
+	T.eq(lion.tormentor_retry_at, 2428)
+	T.eq(silencer.tormentor_state, false)
+	T.eq(silencer.tormentor_retry_at, 2428, "no call for 90 s")
+	T.eq(silencer.tormentor_retry_len, nil, "a timeout does not double the next wait")
+	T.eq(later.tormentor_retry_at, 2500, "a later retry stays")
+	T.eq(later.tormentor_retry_len, 180)
+	R.EndTeamCall({ lion }, 2600, 90)
+	T.eq(lion.tormentor_retry_len, 90, "a declined gather keeps its wait")
+end)
+
+T.test("tormentor rules: the spot is empty after EMPTY_HOLD seconds of empty reads", function()
+	local R = loadClock()
+	T.ok(not R.SpotEmpty(nil, 2000), "no empty read")
+	T.ok(not R.SpotEmpty(2000, 2000.5), "one short read")
+	T.ok(R.SpotEmpty(2000, 2000 + R.EMPTY_HOLD), "held")
+	T.eq(R.EMPTY_RADIUS, R.TAKEN_RADIUS, "the take line's radius (atSpot=)")
+end)
+
+T.test("tormentor rules: the team's damage readings are one table per team (game 242)", function()
+	local R = loadClock()
+	local radiant = R.TeamDamage(TEAM_RADIANT or 2)
+	radiant[3] = 542
+	T.eq(R.TeamDamage(TEAM_RADIANT or 2)[3], 542, "every bot of a team reads the same table")
+	T.eq(R.TeamDamage(TEAM_DIRE or 3)[3], nil, "the other team has its own")
+end)
+
+-- Game 243: all 10 of Dire's calls ended `give-up why=declined` 7-22s after the call. The call's desire (0.6, logged
+-- `mode=15/0.58`) lost to a push (strength push 0.78, push group 0.70), a farm (0.75) or a defend (0.77-0.94).
+T.test("tormentor rules: an ally held by a defend, or by a mode above the call's desire, is busy (game 243)", function()
+	local _, R = load()
+	local push, defendMid, defendBot = BOT_MODE_PUSH_TOWER_BOT, BOT_MODE_DEFEND_TOWER_MID, BOT_MODE_DEFEND_TOWER_BOT
+	local farm = BOT_MODE_FARM or 17
+	T.near(R.CallDesire(), 0.6, 1e-9, "the call's top desire")
+	T.eq(R.BusyNow(true, push, 0.78), "push_bot", "t=3579: strength push")
+	T.eq(R.BusyNow(true, push, 0.70), "push_bot", "t=3601: push group")
+	T.eq(R.BusyNow(true, push, 0.41), nil, "t=3601: lock-capped push, the call wins")
+	T.eq(R.BusyNow(true, push, R.CallDesire()), nil, "at the call's desire exactly: not above it")
+	T.eq(R.BusyNow(true, defendMid, 0.77), "defend_mid", "t=2922: defend")
+	T.eq(R.BusyNow(true, defendBot, 0.0), "defend_bot", "a defend whose desire reads 0.00 this frame")
+	T.eq(R.BusyNow(true, farm, 0.75), "farm", "t=2215: Windrunner farm/0.75")
+	T.eq(R.BusyNow(true, farm, 0.39), nil, "a farm under the call")
+	T.eq(R.BusyNow(true, R.MODE, 0.58), nil, "on the call")
+	T.eq(R.BusyNow(false, push, 0.9), nil, "a human is never read busy")
+	T.eq(R.BusyNow(true, nil, 0.9), nil, "no mode read")
+	T.eq(R.BusyNow(true, 99, 0.9), "mode99", "a mode without a label")
+end)
+
+T.test("tormentor rules: a busy read holds BUSY_HOLD seconds, and the call's mode clears it", function()
+	local _, R = load()
+	local push = BOT_MODE_PUSH_TOWER_BOT
+	-- Earthshaker, game 243: push 0.70 at t=3601, lock-capped 0.40 at t=3603, 0.70 again at t=3612.
+	local at, why = R.BusyRead(nil, nil, push, "push_bot/0.70", 3601)
+	T.eq(at, 3601, "a busy read stamps the time")
+	T.eq(why, "push_bot/0.70")
+	at, why = R.BusyRead(at, why, push, nil, 3603)
+	T.eq(at, 3601, "a free read keeps the last busy one")
+	T.ok(R.BusyHeld(at, 3603), "t=3603: still busy")
+	T.ok(not R.BusyHeld(at, 3601 + R.BUSY_HOLD), "free once BUSY_HOLD has passed")
+	T.ok(not R.BusyHeld(at, 3600), "a stamp in the future (a clock jump) is not busy")
+	T.ok(not R.BusyHeld(nil, 3603), "never busy")
+	at, why = R.BusyRead(3601, "push_bot/0.70", R.MODE, nil, 3602)
+	T.eq(at, nil, "an ally that entered our mode is on the call")
+	T.eq(why, nil)
+end)
+
+T.test("tormentor rules: a late call does not count busy allies (game 243)", function()
+	local _, R = load()
+	T.ok(not R.LateAllyCanCome(true, 0.9, false, 12, true), "busy")
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 12, false), "free")
+	T.ok(R.LateAllyCanCome(true, 0.9, false, 12, nil), "no busy read: counts, as before")
+	-- t=3600 (late-gate open canCome=5 next=push-window): all five were in the strength push at 0.78.
+	T.ok(R.BusyClosed(0, 5), "t=3600: only busy allies kept the gate closed")
+	T.ok(R.BusyClosed(2, 1), "two can come, one more is busy")
+	T.ok(not R.BusyClosed(3, 2), "enough can come: the gate is open")
+	T.ok(not R.BusyClosed(1, 1), "short even with the busy one")
+	T.ok(not R.BusyClosed(nil, nil), "no read")
+end)
+
+T.test("tormentor rules: a call waits for free allies before the bots set off (game 243)", function()
+	local R, Gather = loadClock()
+	T.eq(Gather.MIN_ALLIES, 3, "the smallest group the gather starts with")
+	-- t=2922: the call was on since a base-siege hold; the four alive were in a defend at 0.77-0.94.
+	T.eq(R.StartWaitWhy(false, false, 0, 4), "busy_allies", "t=2922")
+	-- t=3601: Windrunner and Keeper lock-capped (0.41, free), the other three in the push group at 0.70.
+	T.eq(R.StartWaitWhy(false, false, 2, 3), "busy_allies", "t=3601")
+	T.eq(R.StartWaitWhy(false, false, 3, 2), nil, "three free: the call goes")
+	T.eq(R.StartWaitWhy(true, false, 0, 5), nil, "the acks started: the declined give-up takes over")
+	T.eq(R.StartWaitWhy(false, true, 0, 5), nil, "a human's call is kept")
+	T.eq(R.StartWaitWhy(false, false, 2, 0), nil, "short of allies but none busy: the call's other bars decide")
+	T.ok(R.CLOCK_HOLDS.busy_allies, "the wait holds the timeout clock, like the other waits")
+end)
+
+T.test("tormentor rules: no TP before 3 allies answered (game 243)", function()
+	local R, Gather = loadClock()
+	T.eq(R.TpHoldWhy(nil, 5), "waiting-answers", "the acks have not started")
+	T.eq(R.TpHoldWhy(1, 4), "waiting-answers", "t=2923: Earthshaker's TP at call age 1")
+	T.eq(R.TpHoldWhy(3, 5), "waiting-answers", "t=3604: Death Prophet's TP at call age 3")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS - 0.1, 5), "waiting-answers", "just before ACK_SECONDS")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 3, 3), nil, "after ACK_SECONDS with 3 answered and committed")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 2), "few-allies", "two answered: the old coming < 2")
+	T.eq(R.TpHoldWhy(6, 1), "few-allies", "t=2927: here=0/1, the rest declined")
+end)
+
+-- Game 244 (Dire, t=2566-2576): the call at t=2566 had all five in our mode at once; Keeper of the Light TP'd at
+-- t=2571 (call age 5); Windrunner, Death Prophet and Shadow Demon went to a base defence at t=2574; the call was given
+-- up why=declined at t=2576. Replays the five allies' answers frame by frame (1/30 s) and returns the hold of each
+-- frame. leaveAt: slot -> the time that ally stops answering (nil: it stays); gaps: slot -> { from, to } of a break.
+local function replayCommit(R, callAt, toTime, leaveAt, gaps)
+	local since, seen = {}, {}
+	local holds = {}
+	-- k / 30 is exact on whole seconds, so the replay lands on t=2576 and t=2585 exactly.
+	local k = 0
+	local now = callAt
+	while now <= toTime + 1e-9 do
+		local answered, committed = 0, 0
+		for slot = 1, 5 do
+			local isAnswer = leaveAt[slot] == nil or now < leaveAt[slot]
+			local gap = gaps ~= nil and gaps[slot] or nil
+			if gap ~= nil and now >= gap[1] and now < gap[2] then
+				isAnswer = false
+			end
+			since[slot], seen[slot] = R.AnswerStreak(since[slot], seen[slot], isAnswer, now)
+			if isAnswer then
+				answered = answered + 1
+				if R.IsCommitted(since[slot], seen[slot], callAt, now) then
+					committed = committed + 1
+				end
+			end
+		end
+		holds[#holds + 1] = { now = now, why = R.TpHoldWhy(now - callAt, answered, committed), committed = committed }
+		k = k + 1
+		now = callAt + k / 30
+	end
+	return holds
+end
+
+local function firstAllowed(holds)
+	for _, row in ipairs(holds) do
+		if row.why == nil then
+			return row.now
+		end
+	end
+	return nil
+end
+
+T.test("tormentor rules: no TP before the allies committed (game 244, t=2571)", function()
+	local R, Gather = loadClock()
+	-- Keeper's TP: call age 5, five answered, all since the call's first second: only the answer time has passed.
+	T.ok(not R.IsCommitted(2566, 2571, 2566, 2571), "in our mode since the call: not committed at age 5")
+	T.eq(R.TpHoldWhy(5, 5, 0), "commit", "t=2571: Keeper's TP waits")
+	-- The game: slots 1-3 (Windrunner, Death Prophet, Shadow Demon) leave at t=2574; no frame lets a TP through before
+	-- the give-up at t=2576.
+	local holds = replayCommit(R, 2566, 2576, { [1] = 2574, [2] = 2574, [3] = 2574 })
+	T.eq(firstAllowed(holds), nil, "no TP from t=2566 to the give-up at t=2576")
+	T.eq(holds[#holds].why, "few-allies", "t=2576: two left on the call")
+	-- The same call with all five staying: the first TP comes once the answer time and the commit time have run.
+	holds = replayCommit(R, 2566, 2580, {})
+	local first = firstAllowed(holds)
+	T.ok(first ~= nil, "a call that holds gets its TP")
+	T.near(first, 2566 + Gather.ACK_SECONDS + R.COMMIT_SECONDS, 0.05, "first TP 10s into the call")
+	-- Game 243's TPs stay held (call age 0-5).
+	T.eq(R.TpHoldWhy(1, 4, 0), "waiting-answers", "t=2923: Earthshaker's TP at call age 1")
+	T.eq(R.TpHoldWhy(Gather.ACK_SECONDS, 5, 2), "commit", "two committed")
+	T.eq(R.TP_NEED, Gather.MIN_ALLIES, "the hold and the cancel need the gather's MIN_ALLIES")
+end)
+
+T.test("tormentor rules: a short break keeps an ally's answer streak (game 244)", function()
+	local R = loadClock()
+	-- One frame out of our mode (the mode flips on single frames) keeps the streak.
+	local since, seen = R.AnswerStreak(nil, nil, true, 100)
+	T.eq(since, 100, "a streak starts")
+	since, seen = R.AnswerStreak(since, seen, false, 100.5)
+	T.eq(since, 100, "a break under COMMIT_GAP keeps it")
+	T.eq(seen, 100, "the last answered read stays")
+	since, seen = R.AnswerStreak(since, seen, true, 100.6)
+	T.eq(since, 100, "back on the call: the same streak")
+	T.eq(seen, 100.6)
+	-- A break longer than COMMIT_GAP ends it; the next answer starts a new one.
+	since, seen = R.AnswerStreak(since, seen, false, 100.6 + R.COMMIT_GAP + 0.1)
+	T.eq(since, nil, "a long break ends the streak")
+	T.eq(seen, nil)
+	since, seen = R.AnswerStreak(since, seen, true, 102)
+	T.eq(since, 102, "a new streak")
+	-- A clock jump back starts a new streak.
+	since = R.AnswerStreak(100, 101, true, 99)
+	T.eq(since, 99, "a read before the last one starts again")
+	-- A committed ally that is in a break is not counted after COMMIT_GAP.
+	T.ok(R.IsCommitted(100, 110, 100, 110.5), "committed, in a short break")
+	T.ok(not R.IsCommitted(100, 110, 100, 110 + R.COMMIT_GAP + 0.1), "a long break")
+	T.ok(not R.IsCommitted(nil, nil, 100, 110), "no streak")
+	T.ok(not R.IsCommitted(100, 110, nil, 110), "no call")
+	-- The replay: Earthshaker (slot 4) out for 0.3s at t=2572 still commits with the others at age 10; a 2s break
+	-- puts his commit 5s after his return.
+	local holds = replayCommit(R, 2566, 2580, {}, { [4] = { 2572, 2572.3 } })
+	T.near(firstAllowed(holds), 2576, 0.05, "a short break does not delay the TP")
+	holds = replayCommit(R, 2566, 2587, {}, { [1] = { 2572, 2580 }, [2] = { 2572, 2580 }, [4] = { 2572, 2580 } })
+	T.near(firstAllowed(holds), 2585, 0.05, "three allies back at t=2580 commit at t=2585")
+end)
+
+T.test("tormentor rules: a TP channel the call no longer needs is cancelled (game 244)", function()
+	local R = loadClock()
+	T.eq(R.TpCancelWhy(true, 5, false), nil, "the call goes on")
+	T.eq(R.TpCancelWhy(true, nil, false), nil, "no fresh ack read: no few-allies cancel")
+	T.eq(R.TpCancelWhy(false, 5, false), "call-off", "the call was given up")
+	T.eq(R.TpCancelWhy(true, 5, true), "defend", "a defence started")
+	-- t=2574: Windrunner, Death Prophet and Shadow Demon left for the base defence: two on the call.
+	T.eq(R.TpCancelWhy(true, 2, false), "few-allies", "t=2574")
+	T.eq(R.TpCancelWhy(true, 3, false), nil, "three still on the call")
+	-- The hold: an ended call cancels at once; a defend or few-allies read must last CANCEL_HOLD.
+	local cancel, since = R.TpCancelHeld("call-off", nil, 2574)
+	T.ok(cancel, "call-off: at once")
+	cancel, since = R.TpCancelHeld("few-allies", nil, 2574)
+	T.ok(not cancel, "few-allies: the first read waits")
+	T.eq(since, 2574)
+	cancel, since = R.TpCancelHeld("defend", since, 2574 + R.CANCEL_HOLD - 0.1)
+	T.ok(not cancel, "still inside CANCEL_HOLD")
+	cancel, since = R.TpCancelHeld("few-allies", since, 2574 + R.CANCEL_HOLD + 0.01)
+	T.ok(cancel, "held CANCEL_HOLD: cancel")
+	cancel, since = R.TpCancelHeld(nil, since, 2575)
+	T.ok(not cancel, "a clear read")
+	T.eq(since, nil, "a clear read resets the hold")
+	cancel, since = R.TpCancelHeld("defend", 2580, 2575)
+	T.ok(not cancel, "a start in the future (a clock jump) starts again")
+	T.eq(since, 2575)
+end)
+
+T.test("tormentor rules: the late-gate label is the gate's own answer (game 243)", function()
+	local _, R = load()
+	T.eq(R.LateGateLabel(3, 0), "open", "three can come")
+	T.eq(R.LateGateLabel(5, 1), "open", "five can come, a human near too")
+	T.eq(R.LateGateLabel(2, 1), "human", "a human near opens it")
+	-- t=3026 `late-gate open canCome=2 ... next=tormentor_cooldown`: an earlier gate answered, the label said open.
+	T.eq(R.LateGateLabel(2, 0), "closed", "t=3026")
+	T.eq(R.LateGateLabel(0, 0), "closed", "t=4709: canCome=0 next=base_threatened")
+	T.eq(R.LateGateLabel(nil, nil), "closed", "no read")
+	-- The label matches the gate.
+	for _, row in ipairs({ { 3, 0 }, { 2, 1 }, { 2, 0 }, { 0, 0 } }) do
+		local open = R.LateGateWhy(true, false, row[2], row[1]) == nil
+		T.eq(R.LateGateLabel(row[1], row[2]) ~= "closed", open, "canCome=" .. row[1] .. " humans=" .. row[2])
+	end
+end)
+
+T.test("tormentor tp: the shared ack read and the tp-hold throttle (game 244)", function()
+	load()
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local reader = { _tormentorAckAt = 100, _tormentorCallAt = 95, _tormentorAnswered = 4, _tormentorCommitted = 2 }
+	local answered, committed = Tp.AckRead(reader, 100.5)
+	T.eq(answered, 4, "a fresh read")
+	T.eq(committed, 2)
+	T.eq(Tp.AckRead(reader, 100 + Tp.READ_FRESH + 0.1), nil, "a stale read (the mode stopped reading the acks)")
+	T.eq(Tp.AckRead(reader, 99), nil, "a read from the future")
+	reader._tormentorCallAt = nil
+	T.eq(Tp.AckRead(reader, 100.5), nil, "a hold restarted the acks")
+	local logger = {}
+	T.ok(Tp.HoldLogDue(logger, "waiting-answers", 2566), "the first line")
+	T.ok(not Tp.HoldLogDue(logger, "waiting-answers", 2570), "the same reason within 10s")
+	T.ok(Tp.HoldLogDue(logger, "commit", 2571), "t=2571: why=commit prints although waiting-answers just did")
+	T.ok(Tp.HoldLogDue(logger, "waiting-answers", 2576), "10s later")
+end)
+
+T.test("tormentor tp: the channel watch cancels a TP the call no longer needs (game 244)", function()
+	local bot, R = load()
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local teleporting = false
+	local cleared, moved = 0, 0
+	bot.HasModifier = function(_, name)
+		return name == "modifier_teleporting" and teleporting
+	end
+	bot.Action_ClearActions = function()
+		cleared = cleared + 1
+	end
+	bot.Action_MoveToLocation = function()
+		moved = moved + 1
+	end
+	setMode(bot, R.MODE)
+	bot.tormentor_state = true
+	bot._tormentorCallAt = 2566
+	local function ackRead(answered, committed)
+		bot._tormentorAckAt, bot._tormentorAnswered, bot._tormentorCommitted = Stub.time, answered, committed
+	end
+	local function printed(pattern)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern, 1, true) then
+				return line
+			end
+		end
+		return nil
+	end
+	-- Keeper's TP at t=2571 (with the commit hold it would come at t=2576 at the earliest; the watch is the same).
+	Stub.time = 2571
+	ackRead(5, 3)
+	Tp.Stamp(bot)
+	teleporting = true
+	Stub.time = 2571.1
+	Tp.Tick(bot)
+	T.eq(cleared, 0, "the call goes on: the channel goes on")
+	-- t=2574: Windrunner, Death Prophet and Shadow Demon left for the base defence; two on the call.
+	Stub.time = 2574
+	ackRead(2, 2)
+	Tp.Tick(bot)
+	T.eq(cleared, 0, "the first few-allies read waits")
+	Stub.time = 2574.3
+	ackRead(2, 2)
+	Tp.Tick(bot)
+	T.eq(cleared, 0, "inside CANCEL_HOLD")
+	Stub.time = 2574.7
+	ackRead(2, 2)
+	Tp.Tick(bot)
+	T.eq(cleared, 1, "cancelled: the actions are cleared")
+	T.eq(moved, 1, "and the bot moves off")
+	T.ok(printed("tp-cancel why=few-allies answered=2 need=3") ~= nil, "the tp-cancel line")
+	teleporting = false
+	Stub.time = 2575.3
+	Tp.Tick(bot)
+	T.ok(printed("tp-cancel-result stopped=yes") ~= nil, "the result line")
+	T.eq(bot._tormentorTpAt, nil, "the watch is done")
+	-- A given-up call cancels at once.
+	Stub.time = 2580
+	ackRead(5, 5)
+	Tp.Stamp(bot)
+	teleporting = true
+	bot.tormentor_state = false
+	Stub.time = 2580.1
+	Tp.Tick(bot)
+	T.eq(cleared, 2, "call-off: at once")
+	T.ok(printed("tp-cancel why=call-off") ~= nil, "the call-off line")
+	-- A channel that lands is left alone, and a cast that never channels ends the watch.
+	bot.tormentor_state = true
+	Stub.time = 2590
+	ackRead(5, 5)
+	Tp.Stamp(bot)
+	teleporting = true
+	Stub.time = 2590.1
+	Tp.Tick(bot)
+	teleporting = false
+	Stub.time = 2593.2
+	Tp.Tick(bot)
+	T.eq(bot._tormentorTpAt, nil, "landed: the watch is done")
+	T.eq(cleared, 2, "no cancel on a call that held")
+	Stub.time = 2600
+	Tp.Stamp(bot)
+	Stub.time = 2600 + Tp.START_WAIT + 0.1
+	Tp.Tick(bot)
+	T.eq(bot._tormentorTpAt, nil, "no channel within START_WAIT: the watch ends")
+	T.eq(cleared, 2)
+end)
+
+-- Maintainer, 2026-12-24, on game 244: "yes defending is more important than tormentor".
+T.test("tormentor rules: a late call waits while our T2s are down and all five enemies live (game 244)", function()
+	local R = loadClock()
+	-- Game 244: Dire's last T2 fell at 41:39, the call came at t=2566 with all five Radiant heroes alive.
+	T.ok(R.IsLate(2566, false), "t=2566 is a late call")
+	T.eq(R.DefendFirstWhy(R.IsLate(2566, false), 0, 5), "defend_first", "t=2566: the call waits")
+	T.eq(R.DefendFirstWhy(true, 1, 5), nil, "a T2 still stands")
+	T.eq(R.DefendFirstWhy(true, 0, 4), nil, "an enemy is dead")
+	T.eq(R.DefendFirstWhy(false, 0, 5), nil, "before 40:00")
+	T.eq(R.DefendFirstWhy(R.IsLate(24 * 60, true), 0, 5), nil, "Turbo before 25:00")
+	T.eq(R.DefendFirstWhy(R.IsLate(26 * 60, true), 0, 5), "defend_first", "Turbo after 25:00")
+	T.eq(R.DefendFirstWhy(true, nil, 5), nil, "no tower read")
+	T.eq(R.DefendFirstWhy(true, 0, nil), nil, "no alive read")
+	T.ok(R.CLOCK_HOLDS.defend_first, "the wait holds the timeout clock, like base_threatened")
+	-- The line: once per team a minute.
+	local stamps = {}
+	T.ok(R.DefendFirstLogDue(stamps, 3, 2566), "the first line")
+	T.ok(not R.DefendFirstLogDue(stamps, 3, 2600), "the same team within a minute")
+	T.ok(R.DefendFirstLogDue(stamps, 2, 2600), "the other team")
+	T.ok(R.DefendFirstLogDue(stamps, 3, 2566 + R.DEFEND_FIRST_LOG_GAP), "a minute later")
+	T.ok(R.DefendFirstLogDue(stamps, 3, 100), "a clock jump back prints")
+end)
+
+-- Game 252, 37:54: Dire had the levels, the damage and all five alive, only the human's ping was missing. No bot said so,
+-- and the call ran out after 151 s. Maintainer, 2026-12-25: "don't bots chat team when they are going to tormentor? you
+-- may add bot ping too".
+T.test("tormentor rules: when a bot asks the human, and what counts as a yes (game 252)", function()
+	local R = loadClock()
+	T.eq(R.InviteWhy(nil, 2274, 1, true, 5, 0), nil, "37:54: ask")
+	T.eq(R.InviteWhy({ at = 2274 }, 2400, 1, true, 5, 0), "asked", "126 s later: not again")
+	T.eq(R.InviteWhy({ at = 2274 }, 2274 + R.INVITE_SECONDS, 1, true, 5, 0), nil, "five minutes later")
+	T.eq(R.InviteWhy({ at = 2274 }, 100, 1, true, 5, 0), nil, "a clock jump back")
+	T.eq(R.InviteWhy(nil, 2274, 0, true, 4, 0), "human-dead")
+	T.eq(R.InviteWhy(nil, 2274, 1, false, 5, 0), "health", "a hurt team would go home first")
+	T.eq(R.InviteWhy(nil, 2274, 1, true, 2, 3), "busy_allies", "three bots defend: the call would wait anyway")
+	T.eq(R.InviteWhy(nil, 2065, 1, true, 5, 0, "push"), "push", "game 253, 34:25: a push has just started")
+	T.eq(R.CameAfterInvite({ at = 2274 }, 2300, 1), true, "there 26 s later")
+	T.eq(R.CameAfterInvite({ at = 2274 }, 2300, 0), false, "not there")
+	T.eq(R.CameAfterInvite({ at = 2274 }, 2340, 1), false, "66 s later: only passing by")
+	T.eq(R.CameAfterInvite(nil, 2300, 1), false, "nobody asked")
+	local invite = { at = 2274, there = true }
+	T.eq(R.CameAfterInvite(invite, 2275, 1), false, "he stood there already: he has to ping it")
+	T.eq(R.CameAfterInvite(invite, 2290, 0), false, "he leaves")
+	T.eq(R.CameAfterInvite(invite, 2300, 1), true, "and comes back")
+end)
+
+-- Our five at level 20 with a human in slot 5 and the first Tormentor dead at t=100; seen: somebody sees the next one.
+local function atTormentor(time, seen)
+	local bot = Stub.reset({ hero = "npc_dota_hero_juggernaut", time = time })
+	local human = GetTeamMember(5)
+	T.ok(human ~= bot, "the human is another hero")
+	human.IsBot = function()
+		return false
+	end
+	human.ping = { time = -100, location = Vector(0, 0, 0), normal_ping = true }
+	human.GetMostRecentPing = function()
+		return human.ping
+	end
+	local function team(state, killTime)
+		for slot = 1, 5 do
+			local member = GetTeamMember(slot)
+			member._level = 20
+			member.tormentor_state = state
+			member.tormentor_kill_time = killTime
+		end
+	end
+	team(seen, 100)
+	for _, id in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		Stub.towers[TEAM_RADIANT][id] =
+			Stub.newUnit({ name = "npc_dota_goodguys_tower3_mid", team = TEAM_RADIANT, hero = false })
+	end
+	local said, pinged = {}, {}
+	bot.ActionImmediate_Chat = function(_, text, allChat)
+		said[#said + 1] = { text = text, allChat = allChat }
+	end
+	bot.ActionImmediate_Ping = function(_, x, y, normal)
+		pinged[#pinged + 1] = { x = x, y = y, normal = normal }
+	end
+	local ok, err = Stub.load("mode_assemble_with_humans_generic")
+	T.ok(ok, tostring(err))
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local function reason()
+		local _, why = GetDesireHelper()
+		return why
+	end
+	return human, reason, said, pinged, Fu.GetTormentorLocation(GetTeam()), team
+end
+
+T.test("tormentor mode: with only the human's word missing one bot asks once; coming there is a yes", function()
+	local human, reason, said, pinged, spot, team = atTormentor(1300, true)
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	T.eq(reason(), "state_false_or_conditions_unmet", "it waits for the human")
+	T.eq(#said, 1, "one question")
+	T.eq(said[1].text, Localization.Get("say_tormentor_ask"))
+	T.eq(said[1].allChat, false, "in team chat")
+	T.eq(#pinged, 1, "and a ping")
+	T.eq(pinged[1].x, spot.x)
+	T.eq(pinged[1].y, spot.y)
+	T.eq(pinged[1].normal, true)
+	Stub.time = 1310
+	T.eq(reason(), "state_false_or_conditions_unmet", "no answer yet")
+	T.eq(#said, 1, "not asked again")
+	-- The human walks there.
+	human._loc = Vector(spot.x * 0.9, spot.y * 0.9, 0)
+	Stub.time = 1320
+	T.eq(reason(), "do_tormentor", "the team goes")
+	local go = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "human-go by=came after=20", 1, true) then
+			go = go + 1
+		end
+	end
+	T.eq(go, 1, "[SHy-TORMENTOR] human-go by=came")
+	-- Leaving the spot does not take the yes back.
+	human._loc = Vector(0, 0, 0)
+	Stub.time = 1330
+	T.eq(reason(), "do_tormentor", "still on")
+	-- It is dead. The next one gets its own question.
+	team(false, 1340)
+	Stub.time = 1340 + 600 + 61
+	T.eq(reason(), "state_false_or_conditions_unmet", "the old yes does not count")
+	T.eq(#said, 2, "asked again")
+end)
+
+T.test(
+	"tormentor mode: nobody has seen the Tormentor, but it should be up: a bot asks, the ping starts the call",
+	function()
+		local human, reason, said, pinged, spot = atTormentor(1300, false)
+		T.eq(reason(), "state_false_or_conditions_unmet", "no guess without the human")
+		T.eq(#said, 1, "one question")
+		T.eq(#pinged, 1, "and a ping")
+		Stub.time = 1310
+		human.ping = { time = GameTime(), location = Vector(spot.x + 300, spot.y, 0), normal_ping = true }
+		T.eq(reason(), "do_tormentor", "the human pings it: go")
+		T.eq(#said, 1, "not asked again")
+	end
+)
+
+T.test("tormentor mode: the next call needs a new yes, and no bot asks during a push (game 253)", function()
+	local human, reason, said, _, spot, team = atTormentor(1210, true)
+	local push = require(GetScriptDirectory() .. "/lib/systems/strength_push").State(GetTeam())
+	push.active, push.lastTick = true, 1210
+	T.eq(reason(), "state_false_or_conditions_unmet", "it waits for the human")
+	T.eq(#said, 0, "no question in a push")
+	push.active = false
+	Stub.time = 1215
+	reason()
+	T.eq(#said, 1, "after it")
+	Stub.time = 1220
+	human.ping = { time = GameTime(), location = spot, normal_ping = true }
+	T.eq(reason(), "do_tormentor", "the human says yes")
+	-- The call times out for the whole team at t=1290: no new one before t=1380.
+	Stub.time = 1290
+	team(false, 100)
+	for slot = 1, 5 do
+		GetTeamMember(slot).tormentor_retry_at = 1380
+	end
+	T.eq(reason(), "tormentor_cooldown", "given up")
+	team(true, 100)
+	Stub.time = 1385
+	T.eq(reason(), "state_false_or_conditions_unmet", "somebody sees it again: the old yes does not start a call")
+	human.ping = { time = GameTime(), location = spot, normal_ping = true }
+	T.eq(reason(), "do_tormentor", "a new one does")
+end)
+
+-- The Tormentor's corners in the day and the night half (map_info.lua).
+local BOTTOM, TOP = { x = 7714, y = -6016 }, { x = -7678, y = 6337 }
+T.test("tormentor mode: shortly before it changes its corner the team is asked for the next one", function()
+	local human, reason, said, pinged = atTormentor(1470, true)
+	local bot = GetTeamMember(1)
+	T.eq(reason(), "state_false_or_conditions_unmet")
+	T.eq(#said, 1, "one question")
+	T.eq(pinged[1].x, TOP.x, "30 s before the change the ping is at the top")
+	T.eq(pinged[1].y, TOP.y)
+	Stub.time = 1475
+	human.ping = { time = GameTime(), location = Vector(TOP.x, TOP.y, 0), normal_ping = true }
+	T.eq(reason(), "do_tormentor", "the human pings it there: go")
+	-- The first bot is there early: the empty spot is no kill yet.
+	bot._loc = Vector(TOP.x + 100, TOP.y, 0)
+	Stub.time = 1495
+	reason()
+	T.eq(bot.tormentor_kill_time, 100, "5 s before the change")
+	Stub.time = 1505
+	reason()
+	T.eq(bot.tormentor_kill_time, 100, "5 s after it")
+	Stub.time = 1511
+	reason()
+	T.eq(bot.tormentor_kill_time, 1511, "11 s after it: somebody else took it")
+	-- With time enough it is the corner it is in.
+	local _, laterReason, _, laterPinged = atTormentor(1300, true)
+	laterReason()
+	T.eq(laterPinged[1].x, BOTTOM.x, "200 s before the change")
+end)
+
+T.test("tormentor mode: hits on it and then an empty spot are a take", function()
+	atTormentor(1300, true)
+	local bot = GetTeamMember(1)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	bot._loc = Vector(BOTTOM.x - 200, BOTTOM.y, 0)
+	bot.GetNearbyNeutralCreeps = function()
+		return tormentor._alive and { tormentor } or {}
+	end
+	bot.GetAttackTarget = function()
+		return tormentor
+	end
+	Fu.IsAttacking = function(unit)
+		return unit == bot
+	end
+	GetDesire()
+	Stub.time = 1304
+	GetDesire()
+	T.eq(bot.tormentor_kill_time, 100, "it lives")
+	tormentor._alive = false
+	Stub.time = 1305
+	GetDesire()
+	T.eq(bot.tormentor_kill_time, 1305, "it is dead")
+	T.eq(bot.tormentor_state, false, "the call is over")
+	local taken = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "juggernaut taken secs=5 hitters=1 by=radiant", 1, true) then
+			taken = taken + 1
+		end
+	end
+	T.eq(taken, 1, "[SHy-TORMENTOR] taken")
+end)
+
+T.test("tormentor mode: a take goes on while two of ours are left there", function()
+	atTormentor(1300, true)
+	local bot, mate = GetTeamMember(1), GetTeamMember(2)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	bot._loc, mate._loc = Vector(BOTTOM.x - 100, BOTTOM.y, 0), Vector(BOTTOM.x + 100, BOTTOM.y, 0)
+	local hits = 0
+	for _, member in ipairs({ bot, mate }) do
+		member.GetNearbyNeutralCreeps = function()
+			return { tormentor }
+		end
+		member.GetAttackTarget = function()
+			return tormentor
+		end
+	end
+	bot.GetAttackRange = function()
+		return 150
+	end
+	bot.Action_AttackUnit = function(_, target)
+		hits = hits + (target == tormentor and 1 or 0)
+	end
+	local attacking = false
+	Fu.IsAttacking = function()
+		return attacking
+	end
+	GetDesire()
+	Think()
+	T.eq(hits, 0, "two alone do not start it")
+	attacking = true
+	Stub.time = 1302
+	GetDesire()
+	Think()
+	T.eq(hits, 1, "started with more, two are left: they hit on")
+	mate._loc = Vector(-4900, -4950, 0)
+	Stub.time = 1304
+	GetDesire()
+	Think()
+	T.eq(hits, 1, "one alone stops")
+end)
+
+T.test("tormentor take: the chat line about a bot that won't defend names it in every language", function()
+	-- "I'm %s, not defending." (mode_farm_generic.lua) takes its words from the bot's active mode. Ours for the Tormentor is
+	-- the assemble-with-humans mode; until #495 only Valve's side shop and watcher modes said "doing Tormentor".
+	local code = T.read("bots/mode_farm_generic.lua")
+	T.ok(code:find('[BOT_MODE_ASSEMBLE_WITH_HUMANS or 15] = "mode_tormentor"', 1, true) ~= nil, "our mode")
+	local _, count = code:gsub('"mode_tormentor"', "")
+	T.eq(count, 1, "and no other mode")
+	T.ok(code:find("FarmMode.GetModeLocaleKey(bot:GetActiveMode())", 1, true) ~= nil, "the line asks the active mode")
+	load()
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	-- The same module name localization.lua uses when GetScriptDirectory() is "bots".
+	local CustomLoader = require("bots.lib.systems.custom_loader")
+	local saved = CustomLoader.Localization
+	for locale, word in pairs({
+		en = "Tormentor",
+		zh = "魔方",
+		ru = "мучителя",
+		ja = "トーメンター",
+		id = "Tormentor",
+	}) do
+		CustomLoader.Localization = locale
+		local line = string.format(Localization.Get("say_not_defending"), Localization.Get("mode_tormentor"))
+		T.ok(line:find(word, 1, true) ~= nil, locale .. ": " .. line)
+	end
+	CustomLoader.Localization = saved
+end)

@@ -621,6 +621,8 @@ function GetDesireHelper()
 					or heroMode == BOT_MODE_ROSHAN
 					or heroMode == BOT_MODE_SIDE_SHOP
 					or heroMode == BOT_MODE_WATCHER
+					-- Our Tormentor take (#495): the side shop / watcher entries meant the Tormentor before.
+					or Fu.IsDoingTormentor(loneDruid.hero)
 				) and heroDistance > 700
 			then
 				bot._bearFollowHero = true

@@ -636,6 +636,18 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	return floor
 end
 
+-- A living bot of ours is in our Tormentor mode: on the way there, waiting at the gather spot or hitting it.
+local function IsTormentorGather()
+	local mode = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").MODE
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		if ally ~= nil and ally:IsAlive() and ally:IsBot() and ally:GetActiveMode() == mode then
+			return true
+		end
+	end
+	return false
+end
+
 -- Farm desire during a window for a bot raised by it: at most FARM_CAP, so the bot walks to the lane.
 function StrengthPush.FarmCap(bot, desire)
 	if type(desire) ~= "number" or desire <= StrengthPush.FARM_CAP then
@@ -674,6 +686,11 @@ function StrengthPush.RoshanDesire(bot, desire)
 		return desire
 	end
 	if not Rules.ROSH_BOOSTABLE[Rules.RoshBase(bot._roshWhy)] then
+		return desire
+	end
+	-- Not during a Tormentor gather (#495). Game 253, t=2110: four had answered the Tormentor call, one of them was
+	-- raised to Roshan, the others followed him in the same second (why=team-call), and both takes fell apart.
+	if IsTormentorGather() then
 		return desire
 	end
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
