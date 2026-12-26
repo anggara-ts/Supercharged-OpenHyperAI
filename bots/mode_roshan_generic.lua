@@ -1189,6 +1189,17 @@ function GetDesireHelper()
 			return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
 		end
 	end
+	-- The next enemy base building in reach while their dead stay dead goes first (Push.RoshanWaitsForBaseTarget, #405
+	-- game 256 t=5457-5467): no new call (team-call, kill window, timer, Aegis first), so the push takes it and Roshan
+	-- comes after. A finish and a human's order were answered above; a committed take and 3+ of ours at the pit go on.
+	if
+		isRoshanAlive
+		and not committedNow
+		and alliesInPit < RoshanRules.KILL_WINDOW_PIT_GROUP
+		and Push.RoshanWaitsForBaseTarget(bot)
+	then
+		return Ret(BOT_MODE_DESIRE_NONE, "target-in-reach")
+	end
 	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)

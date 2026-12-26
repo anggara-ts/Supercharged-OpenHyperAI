@@ -628,6 +628,10 @@ local function ReadAdvantage(gameState, bot)
 	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now, PushRules.LongDead(dead, minLeft)) then
 		baseCreeps = false
 	end
+	-- Nor while a defender is on them and no enemy hero is at our base (PushRules.BaseCreepsDefended, #405 game 256).
+	if baseCreeps and baseHeroes == 0 and advantage.desire ~= nil and Push.BaseCreepsDefendedRead(advantage, now) then
+		baseCreeps = false
+	end
 	local baseHit = baseHeroes >= 1 and small == nil or baseCreeps
 	-- The Aegis read flickers while its holder reincarnates (#324 game 100 t=3112-3115: four advantage-end
 	-- why=aegis-gone / advantage-start pairs while Dark Willow's Aegis was in use, each start re-picked the window lane);
@@ -938,6 +942,200 @@ function Push.BaseCreepsEnd(running, now, longDead)
 		)
 	end
 	return false
+end
+-- Creeps alone at our base with a defender on them keep a running window (PushRules.BaseCreepsDefended, #405 game 256
+-- t=5445). The rims and their bots come from the team's base assignment (DefendSplit.TeamRead, required lazily as
+-- roshan_window.lua does). Line (per team, on a change of the rims or defenders, else every
+-- 10s): [SHy-PUSH] <team> advantage-keep why=creeps-defended rim=<lane:creeps,...> defender=<names> anc= window=.
+function Push.BaseCreepsDefendedRead(advantage, now)
+	local team = GetTeam()
+	local okR, read = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/defend_split").TeamRead(team)
+	end)
+	local assignment = okR and type(read) == "table" and read.assignment or nil
+	if assignment == nil or not assignment.active then
+		return false
+	end
+	local rims = {}
+	for lane, rim in pairs(assignment.rims or {}) do
+		rims[#rims + 1] = {
+			lane = lane,
+			why = rim.why,
+			heroes = rim.heroes or 0,
+			need = rim.need,
+			near = rim.enemyNear or 0,
+			assigned = (assignment.count or {})[lane] or 0,
+		}
+	end
+	local defended = PushRules.BaseCreepsDefended(0, rims)
+	if not defended then
+		return false
+	end
+	-- The defend-ping gate of Push.GetPushDesire reads this: a ping for these creeps does not stop the kept window.
+	advantage.creepsDefendedAt = now
+	table.sort(rims, function(a, b)
+		return tostring(a.lane) < tostring(b.lane)
+	end)
+	local rimParts, names = {}, {}
+	for _, rim in ipairs(rims) do
+		if rim.why ~= nil and rim.near >= 1 then
+			rimParts[#rimParts + 1] = string.format("%s:%d", Push.LaneText(rim.lane), rim.near)
+		end
+	end
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and (assignment.assign or {})[member:GetPlayerID()] ~= nil then
+			names[#names + 1] = ShortHeroName(member)
+		end
+	end
+	table.sort(names)
+	local rimText = #rimParts > 0 and table.concat(rimParts, ",") or "-"
+	local defenderText = #names > 0 and table.concat(names, ",") or "-"
+	local key = rimText .. "|" .. defenderText
+	if key ~= advantage.creepsDefendedKey or now >= (advantage.creepsDefendedLogAt or -999) then
+		advantage.creepsDefendedKey, advantage.creepsDefendedLogAt = key, now + 10
+		local ancient = GetAncient(team)
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s advantage-keep why=creeps-defended rim=%s defender=%s anc=%.2f window=%s",
+				now,
+				team == TEAM_DIRE and "dire" or "radiant",
+				rimText,
+				defenderText,
+				ancient ~= nil and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) or 0,
+				tostring(advantage.why)
+			)
+		)
+	end
+	return true
+end
+-- A lane id (1-3) or the base rim's "base" as text for a log line.
+function Push.LaneText(lane)
+	return ({ [Lane.Top] = "top", [Lane.Mid] = "mid", [Lane.Bot] = "bot" })[lane] or tostring(lane)
+end
+-- The running window was kept for defended base creeps in the last second (Push.BaseCreepsDefendedRead).
+function Push.CreepsDefendedNow(advantage, now)
+	return advantage ~= nil and advantage.desire ~= nil and now - (advantage.creepsDefendedAt or -999) <= 1
+end
+-- [SHy-PUSH] <hero> push-gate-skip why=defend-ping covered=creeps-defended lane= window=: a defend ping did not stop
+-- this bot's push in a window kept for defended base creeps. Once per 10s per bot.
+function Push.LogDefendPingSkip(bot, lane, advantage)
+	local now = DotaTime()
+	if now < (bot._defendPingSkipLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._defendPingSkipLogAt = now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s push-gate-skip why=defend-ping covered=creeps-defended lane=%s window=%s",
+			now,
+			ShortHeroName(bot),
+			tostring(lane),
+			tostring(advantage ~= nil and advantage.why or "-")
+		)
+	)
+end
+-- Roshan waits for the next enemy base building in reach (PushRules.RoshanWaitsForTarget, #405 game 256 t=5457-5467).
+-- Read from mode_roshan_generic.lua before a new call; once a second per team. The building: a standing barracks, T4
+-- or Ancient that can be hit now, the one nearest to our second-nearest living hero (ROSHAN_WAIT_HEROES). The clock:
+-- the shortest respawn of their dead (the window's read when fresh, else KillWindow.DeadCounts). The take: that
+-- hero's walk and the building's fall at the team's damage (the base-first estimate, as Push.DeadHgTarget reads it).
+-- Line (per team, on a change of the answer or the building, else every 5s while it waits): [SHy-PUSH] <hero>
+-- wipe-vs-roshan team= winner=push why=target-in-reach target= dist= take= respawnLeft= dead= window=; when the wait
+-- ends: winner=roshan why=far|short|no-window|no-target.
+Push.roshanWait = {}
+function Push.RoshanWaitsForBaseTarget(bot)
+	local team = GetTeam()
+	local now = DotaTime()
+	local state = Push.roshanWait[team]
+	if state == nil then
+		state = { at = -999, on = false, target = nil, logAt = -999, logKey = nil }
+		Push.roshanWait[team] = state
+	end
+	if now - state.at < 1 and now >= state.at then
+		return state.on
+	end
+	state.at = now
+	local adv = advantageByTeam[team]
+	local dead, minLeft
+	if adv ~= nil and now - (adv.at or -999) <= 2 then
+		dead, minLeft = adv.dead, adv.minLeft
+	else
+		local deadNow, _, left = KillWindow.DeadCounts()
+		dead, minLeft = deadNow, left
+	end
+	local group = Push.DeadHgGroup()
+	local enemyTeam = GetOpposingTeam()
+	local buildings = {}
+	local function add(unit)
+		if Push.IsBuildingStanding(unit) and not unit:IsInvulnerable() then
+			buildings[#buildings + 1] = unit
+		end
+	end
+	add(GetAncient(enemyTeam))
+	add(GetTower(enemyTeam, Tower.Base1))
+	add(GetTower(enemyTeam, Tower.Base2))
+	for barracksId = 0, 5 do
+		add(GetBarracks(enemyTeam, barracksId))
+	end
+	local best, bestDist, bestSpeed = nil, nil, nil
+	for _, building in ipairs(buildings) do
+		local location = building:GetLocation()
+		local list = {}
+		for _, member in ipairs(group.members or {}) do
+			list[#list + 1] = {
+				dist = math.sqrt((member.x - location.x) ^ 2 + (member.y - location.y) ^ 2),
+				speed = member.speed,
+			}
+		end
+		local dist, speed = PushRules.ReachDist(list, PushRules.ROSHAN_WAIT_HEROES)
+		if dist ~= nil and (bestDist == nil or dist < bestDist) then
+			best, bestDist, bestSpeed = building, dist, speed
+		end
+	end
+	local take = nil
+	if best ~= nil then
+		local baseFirst = Push.baseFirstCache ~= nil and Push.baseFirstCache[team] or nil
+		local dmg5s = baseFirst ~= nil
+				and now - (baseFirst.at or -999) <= Push.BASE_FIRST_T4_FRESH
+				and baseFirst.src ~= "estimate-raw"
+				and baseFirst.dmg5s
+			or nil
+		take = PushRules.ReachTake(bestDist, bestSpeed, PushRules.FallSeconds(best:GetHealth(), dmg5s))
+	end
+	local on, why = PushRules.RoshanWaitsForTarget({
+		dist = bestDist,
+		respawnLeft = minLeft,
+		take = take,
+		was = state.on and state.target == best,
+	})
+	local wasOn = state.on
+	state.on, state.target = on, on and best or nil
+	local targetName = best ~= nil and (string.gsub(best:GetUnitName(), "npc_dota_", "")) or "-"
+	local key = tostring(on) .. "|" .. targetName
+	if (on and (key ~= state.logKey or now >= state.logAt)) or (wasOn and not on) then
+		state.logKey, state.logAt = key, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s winner=%s why=%s target=%s dist=%s take=%s respawnLeft=%s dead=%d window=%s",
+				now,
+				ShortHeroName(bot),
+				team == TEAM_DIRE and "dire" or "radiant",
+				on and "push" or "roshan",
+				why,
+				targetName,
+				Push.WipeRoshText(bestDist, "%.0f"),
+				Push.WipeRoshText(take, "%.0f"),
+				Push.WipeRoshText(minLeft, "%.0f"),
+				dead or 0,
+				adv ~= nil and adv.desire ~= nil and tostring(adv.why) or "-"
+			)
+		)
+	end
+	return on
 end
 -- The team's advantage window is running (for bots/lib/systems/roshan_window.lua's peek): read within the last 2s.
 function Push.AdvantageActive(team)
@@ -2955,8 +3153,14 @@ function Push.GetPushDesireHelper(bot, lane)
 	if gameState.aliveAllyCount <= gameState.aliveEnemyCount - 2 then
 		return NoPush(bot, "outnumbered-alive")
 	end
+	-- Not in a window kept for defended base creeps (Push.CreepsDefendedNow, #405 game 256): the defender's own ping
+	-- for them would stop every pusher for 5s.
 	if wasDefendPinged then
-		return NoPush(bot, "defend-ping")
+		if advDesire ~= nil and Push.CreepsDefendedNow(adv, DotaTime()) then
+			Push.LogDefendPingSkip(bot, lane, adv)
+		else
+			return NoPush(bot, "defend-ping")
+		end
 	end
 	-- Base threat still cancels most pushes, but allow finishing a live HG fight.
 	if enemyHeroesAtAncient >= 1 then

@@ -399,6 +399,98 @@ function PushRules.BaseCreepsEnd(s)
 	return true
 end
 
+-- Enemy creeps alone at our base with a defender on them do not end a running window (#405, game 256 90:45-91:07,
+-- maintainer 2026-12-26 "go build"). Radiant's dead3 window ended at t=5445 (`advantage-end why=base-threat
+-- baseHeroes=0 baseCreeps=true`, our Ancient under BASE_CREEPS_KEEP_HP) while Magnus already defended those creeps
+-- (`push-yield why=split-defend`, `base-assign ... assigned=magnataur`); the four pushers walked to Roshan instead of the
+-- mid barracks next to them. Read after BaseCreepsEnd, whatever our Ancient's HP.
+--   heroes  enemy heroes on our high ground or at our Ancient (push.lua baseThreat.heroes)
+--   rims    the base assignment's rims (defend.lua BaseAssignment, through DefendSplit.TeamRead): { why = RimThreat
+--           reason or nil, heroes =, need = RimNeed, near = enemy creeps within the rim's wave radius, assigned = bots
+--           assigned there }
+-- A threatened rim with creeps there (near >= 1, or the Ancient hit) needs a bot assigned unless the defence needs none
+-- there (need 0). An "early" rim whose wave has not come yet (near 0) does not count either way. Returns defended, why:
+-- true "creeps-defended"; false "heroes" (an enemy hero at our base), "open" (creeps there and nobody on them) or
+-- "no-rim" (no threatened rim has a defender: creeps the assignment does not see).
+function PushRules.BaseCreepsDefended(heroes, rims)
+	if (heroes or 0) > 0 then
+		return false, "heroes"
+	end
+	local defended = 0
+	for _, rim in ipairs(rims or {}) do
+		if rim.why ~= nil then
+			if rim.why == "heroes" or (rim.heroes or 0) > 0 then
+				return false, "heroes"
+			end
+			if (rim.near or 0) >= 1 or rim.why == "ancient-hit" then
+				if (rim.assigned or 0) >= 1 then
+					defended = defended + 1
+				elseif (rim.need or 1) >= 1 then
+					return false, "open"
+				end
+			end
+		end
+	end
+	if defended == 0 then
+		return false, "no-rim"
+	end
+	return true, "creeps-defended"
+end
+
+-- Roshan waits for the next enemy base building in reach (#405, game 256 t=5457-5467, maintainer 2026-12-26 "go
+-- build"): four of ours stood 576-949 from Dire's mid melee barracks (`base-target-pick ... dist=576`) with four Dire
+-- heroes dead for 35s more, and a kill-window Roshan call (`rosh-window call ... why=kill-window`, `call
+-- why=team-call`) walked all four to the pit, where `drop why=base-threat` let it go: neither was taken. While the
+-- window has time left and the building is within ROSHAN_WAIT_REACH of our heroes, a new Roshan call yields to the push;
+-- Roshan comes after it falls. Numbers are choices, not game data.
+--   ROSHAN_WAIT_HEROES  how many of ours have to be there (the dist read is the one of that many-th nearest)
+--   ROSHAN_WAIT_REACH   in reach at this distance; ROSHAN_WAIT_KEEP while it already was (no flip at the edge)
+PushRules.ROSHAN_WAIT_HEROES = 2
+PushRules.ROSHAN_WAIT_REACH = 1200
+PushRules.ROSHAN_WAIT_KEEP = 1500
+-- The n-th smallest distance of `list` ({ { dist =, speed = } }; the largest when it has fewer) and that entry's
+-- speed. nil for an empty list.
+function PushRules.ReachDist(list, n)
+	local sorted = {}
+	for _, entry in ipairs(list or {}) do
+		if entry.dist ~= nil then
+			sorted[#sorted + 1] = entry
+		end
+	end
+	if #sorted == 0 then
+		return nil, nil
+	end
+	table.sort(sorted, function(a, b)
+		return a.dist < b.dist
+	end)
+	local entry = sorted[math.min(math.max(1, n or 1), #sorted)]
+	return entry.dist, entry.speed
+end
+-- Seconds to take a building `dist` away: the walk at `speed` (under 100: 300) and its fall (`fall`,
+-- PushRules.FallSeconds; DEAD_HG_TOWER_TIME when unknown).
+function PushRules.ReachTake(dist, speed, fall)
+	local walk = math.max(0, dist or 0) / ((speed or 0) >= 100 and speed or 300)
+	return walk + (fall or PushRules.DEAD_HG_TOWER_TIME)
+end
+-- s.dist (ReachDist to the building), s.respawnLeft (the first dead enemy's respawn left; nil: none dead), s.take
+-- (ReachTake), s.was (this building was in reach at the last read). Returns wait, why: true "target-in-reach"; false
+-- "no-target" | "no-window" | "far" | "short".
+function PushRules.RoshanWaitsForTarget(s)
+	if s == nil or s.dist == nil then
+		return false, "no-target"
+	end
+	if s.respawnLeft == nil then
+		return false, "no-window"
+	end
+	if s.dist > (s.was and PushRules.ROSHAN_WAIT_KEEP or PushRules.ROSHAN_WAIT_REACH) then
+		return false, "far"
+	end
+	if s.respawnLeft <= (s.take or math.huge) then
+		return false, "short"
+	end
+	return true, "target-in-reach"
+end
+
 -- The Aegis counts as held for AEGIS_GRACE seconds after it was last seen (#324 game 100 t=3112-3115: its holder's
 -- reincarnation and the bots' 2s team-Aegis caches flickered the read, four window end / start pairs in 3s). The
 -- reincarnation delay is 5s (Aegis of the Immortal, reincarnate_time; unverified against the 7.42 item data).
