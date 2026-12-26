@@ -1403,6 +1403,45 @@ T.test("human orders: an X-ping at the pit ends the Roshan order and keeps the t
 	T.eq(Printed("rosh-off-end"), 1, "once")
 end)
 
+-- Game 253, t=1387: four bots answered "busy pushing" to a Roshan ping and in the same second called Roshan
+-- why=team-call, because the human's own hero read the Roshan mode.
+T.test("human orders: a refused Roshan ping does not start the bots' own Roshan call", function()
+	local _, _, _, human, bots = AtThePit(1387)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.IsRoshanAlive = function()
+		return true
+	end
+	Fu.HasEnoughDPSForRoshan = Fu.IsRoshanAlive
+	Fu.GetNumOfAliveHeroes = function(isEnemy)
+		return isEnemy and 2 or 5
+	end
+	local ok, err = T.stub.load("mode_roshan_generic")
+	T.ok(ok, tostring(err))
+	local function why()
+		T.stub.time = T.stub.time + 2
+		GetDesire()
+		return bots[1]._roshWhy
+	end
+	local mode = BOT_MODE_ROSHAN
+	local function rosh()
+		return mode
+	end
+	human.GetActiveMode = rosh
+	T.ok(why() ~= "team-call", "the human's hero reads the Roshan mode: " .. tostring(why()))
+	bots[2].GetActiveMode = rosh
+	T.eq(why(), "team-call", "a bot in it: the rest joins")
+	mode = 0
+	T.ok(why() ~= "team-call", "nobody in it")
+	-- He started Roshan himself, without a ping.
+	local roshan = NewRoshan(-2950, 2300)
+	Fu.Utils.GameStates.roshHandle = roshan
+	T.ok(why() ~= "team-call", "Roshan is seen, nobody hits him")
+	human.GetAttackTarget = function()
+		return roshan
+	end
+	T.eq(why(), "team-call", "the human hits him: the rest joins")
+end)
+
 T.test("human orders: another X-ping at the pit starts the 60 s again", function()
 	local Orders, ping, _, _, bots = AtThePit(800)
 	ping(-2482, 2662, false)

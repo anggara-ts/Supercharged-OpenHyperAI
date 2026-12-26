@@ -234,12 +234,21 @@ end
 -- A teammate is on the call. That is what pulls the rest of the team. Any distance: it used
 -- to count only allies within 2800 of the rally, so heroes further out never joined and the
 -- gather sat at grouped=0/5 (game 014).
+-- A human's mode is no answer (#222): the engine gives his hero the Roshan mode after a ping at the pit, so a ping that
+-- all four bots had just refused still took them off their push in the same second (game 253, t=1387). He is on the
+-- call while he hits Roshan. A ping the bots agree with comes in through HumanOrders.RoshCalled.
 local function TeamRoshanCall(pit)
 	local players = GetTeamPlayers(GetTeam())
 	for wasRoshanAlive = 1, #players do
 		local ally = GetTeamMember(wasRoshanAlive)
 		if ally ~= nil and ally ~= bot and ally:IsAlive() and ally:IsHero() and not ally:IsIllusion() then
-			if AllyActiveMode(ally) == BOT_MODE_ROSHAN then
+			local isOnCall
+			if ally:IsBot() then
+				isOnCall = AllyActiveMode(ally) == BOT_MODE_ROSHAN
+			else
+				isOnCall = Fu.Utils.IsValidUnit(roshan) and ally:GetAttackTarget() == roshan
+			end
+			if isOnCall then
 				return true
 			end
 		end
