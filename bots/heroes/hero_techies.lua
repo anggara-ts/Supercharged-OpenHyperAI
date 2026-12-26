@@ -1222,7 +1222,11 @@ function X.ConsiderStickyBomb()
 		-- bomb from outside pit"): `step-out-hold hp=794 need=945` for 7 s, about 950 from Roshan, with no cast,
 		-- because the cast needed him to be attacking.
 		local now = DotaTime()
-		local steppedOut = now < (bot._roshStepOutUntil or -999) or now < (bot._roshRotateUntil or -999)
+		-- A #518 hold-back at the pit (`_roshHoldbackUntil`) counts too (maintainer, 2026-12-27; game 257 t=2248-2275:
+		-- held ~950 from Roshan for 27 s against an unseen Echo Slam, no cast).
+		local steppedOut = now < (bot._roshStepOutUntil or -999)
+			or now < (bot._roshRotateUntil or -999)
+			or now < (bot._roshHoldbackUntil or -999)
 		local roshan = Fu.IsRoshan(botTarget) and botTarget or nil
 		if roshan == nil and steppedOut then
 			for _, creep in pairs(bot:GetNearbyNeutralCreeps(castRange) or {}) do
