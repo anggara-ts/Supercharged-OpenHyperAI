@@ -435,10 +435,34 @@ end)
 
 T.test("relocate: the tether goes to the most hurt candidate (#47, game 240)", function()
 	local R = load()
-	T.eq(R.LowestHp({}), nil)
-	T.eq(R.LowestHp({ { hp = 1.0 }, { hp = 0.36 }, { hp = 0.6 } }), 2)
+	T.eq(R.TetherPick({}), nil)
+	T.eq(R.TetherPick({ { hp = 1.0 }, { hp = 0.36 }, { hp = 0.6 } }), 2)
 	-- A tie keeps the earlier one.
-	T.eq(R.LowestHp({ { hp = 0.5 }, { hp = 0.5 } }), 1)
+	T.eq(R.TetherPick({ { hp = 0.5 }, { hp = 0.5 } }), 1)
+end)
+
+T.test("relocate: a core goes before a support (#47, 2026-12-26)", function()
+	local R = load()
+	T.eq(R.TetherPick({ { hp = 0.2 }, { hp = 0.45, coreInDanger = true }, { hp = 0.1 } }), 2, "the core in danger")
+	T.eq(
+		R.TetherPick({ { hp = 0.45, coreInDanger = true }, { hp = 0.3, coreInDanger = true }, { hp = 0.1 } }),
+		2,
+		"the more hurt of two"
+	)
+	T.eq(R.SkipsSupport(false, 0.29, 2), true, "a support nearly dead, two on him")
+	T.eq(R.SkipsSupport(true, 0.05, 5), false, "a core is always tried")
+	T.eq(R.SkipsSupport(false, 0.3, 5), false, "30% is enough")
+	T.eq(R.SkipsSupport(false, 0.1, 1), false, "one enemy")
+	-- The switch: whatever the support on the tether is doing, but not before the tether is ready.
+	local o = { coreInDanger = true, tetheredHp = 0.3, tetheredFighting = true, hurtHp = 0.45, hurtFighting = true }
+	T.eq(select(2, R.TetherSwitch(o)), "not-ready")
+	o.breakReady, o.tetherReady = true, true
+	T.eq(R.TetherSwitch(o), true)
+	T.eq(select(2, R.TetherSwitch(o)), "core")
+	o.sinceSwitch = 3
+	T.eq(select(2, R.TetherSwitch(o)), "throttle")
+	o.sinceSwitch, o.coreInDanger = nil, false
+	T.eq(select(2, R.TetherSwitch(o)), "tethered-busy", "the old rule for everybody else")
 end)
 
 T.test("relocate: tether switch off a full-HP idle ally to a hurt one (#47, game 240)", function()

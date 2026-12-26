@@ -282,12 +282,13 @@ local function considerTether(trip)
 				end
 			end
 			if reason ~= nil then
-				candidates[#candidates + 1] = { hero = allyHero, hp = facts.allyHp }
+				local coreInDanger = TetherRules.InDanger(facts) and Fu.IsCore(allyHero)
+				candidates[#candidates + 1] = { hero = allyHero, hp = facts.allyHp, coreInDanger = coreInDanger }
 				why[#candidates] = reason
 			end
 		end
 	end
-	local pick = RelocateRules.LowestHp(candidates)
+	local pick = RelocateRules.TetherPick(candidates)
 	if pick == nil then
 		if trip ~= nil then
 			logTether("trip-" .. trip, "tether-skip why=trip task=" .. trip)
@@ -314,17 +315,21 @@ end
 -- Break a tether held on a full-HP ally out of a fight when another ally in cast range is under half HP and out of a
 -- fight (#47, game 240 78:07), so the next think tethers the hurt one (RelocateRules.TetherSwitch). Returns true when
 -- it ordered the break. Not during a Relocate (the caller checks: the tether there is the Relocate's own).
-local function considerTetherSwitch()
+-- coreOnly: the other reason, a core in danger while a support is on the tether (maintainer, 2026-12-26: "Io can skip
+-- saving a support. core is more crucial"). It is asked before the support's own save.
+local function considerTetherSwitch(coreOnly)
 	local tethered = bot.stateTetheredHero
 	if not isTethered() or not IsValidHero(tethered) or tetherBreakAbility == nil then
 		return false
 	end
 	-- Not in lane: the hurt ally is in no fight, which is no lane reason (TetherRules.LaneReason), so the break would
-	-- leave Io without a tether.
-	if Fu.IsInLaningPhase() then
+	-- leave Io without a tether. A core in danger is one.
+	local laning = Fu.IsInLaningPhase()
+	if coreOnly and Fu.IsCore(tethered) or laning and not coreOnly then
 		return false
 	end
 	local castRange = tetherAbility:GetCastRange()
+	local ioLow = ioLowNow()
 	local hurt, hurtHp = nil, nil
 	for _, allyHero in ipairs(bot:GetNearbyHeroes(castRange, false, BotMode.None) or {}) do
 		if
@@ -333,6 +338,12 @@ local function considerTetherSwitch()
 			and allyHero:IsAlive()
 			and not allyHero:IsIllusion()
 			and (hurtHp == nil or Fu.GetHP(allyHero) < hurtHp)
+			and (
+				not coreOnly
+				or allyHero:WasRecentlyDamagedByAnyHero(2.0)
+					and Fu.IsCore(allyHero)
+					and TetherRules.SwitchOk(tetherFacts(allyHero, ioLow, laning))
+			)
 		then
 			hurt, hurtHp = allyHero, Fu.GetHP(allyHero)
 		end
@@ -341,7 +352,8 @@ local function considerTetherSwitch()
 		return false
 	end
 	local now = DotaTime()
-	local switch = RelocateRules.TetherSwitch({
+	local switch, why = RelocateRules.TetherSwitch({
+		coreInDanger = coreOnly,
 		tetheredHp = Fu.GetHP(tethered),
 		tetheredFighting = isFighting(tethered),
 		hurtHp = hurtHp,
@@ -358,13 +370,14 @@ local function considerTetherSwitch()
 	pcall(
 		print,
 		string.format(
-			"[SHy-WISP] t=%.0f wisp tether-switch from=%s fromHp=%.2f to=%s toHp=%.2f dist=%d",
+			"[SHy-WISP] t=%.0f wisp tether-switch from=%s fromHp=%.2f to=%s toHp=%.2f dist=%d why=%s",
 			now,
 			string.gsub(tethered:GetUnitName(), "npc_dota_hero_", ""),
 			Fu.GetHP(tethered),
 			string.gsub(hurt:GetUnitName(), "npc_dota_hero_", ""),
 			hurtHp,
-			GetUnitToUnitDistance(bot, hurt)
+			GetUnitToUnitDistance(bot, hurt),
+			why
 		)
 	)
 	bot:Action_UseAbility(tetherBreakAbility)
@@ -524,8 +537,26 @@ local function considerRelocateSave()
 	-- The short-window loss (RelocateRules.ShortLoss) reads a burst sooner than the 1.25s rate (game 216, #199).
 	local rate = RelocateRules.LossRate(allySamples.samples)
 	local short = RelocateRules.ShortLoss(allySamples.samples)
-	local needed, why, ttd, ramp =
-		RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, enemyHeroCount(ally, 1200), short)
+	local allyEnemies = enemyHeroCount(ally, 1200)
+	local needed, why, ttd, ramp = RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, allyEnemies, short)
+	if needed and RelocateRules.SkipsSupport(Fu.IsCore(ally), Fu.GetHP(ally), allyEnemies) then
+		-- A support that will be dead before the teleport: Io keeps Relocate for a core. Once per 5s per bot.
+		needed = false
+		local now = DotaTime()
+		if now >= (bot._wispSkipSupportAt or -999) then
+			bot._wispSkipSupportAt = now + 5
+			print(
+				string.format(
+					"[SHy-WISP] t=%.0f wisp relocate-skip why=support ally=%s hp=%.2f enemies=%d would=%s",
+					now,
+					shortName(ally),
+					Fu.GetHP(ally),
+					allyEnemies,
+					why
+				)
+			)
+		end
+	end
 	if not needed and why == "too-late" then
 		-- The ally dies before the delay ends (game 231): Io keeps Relocate. Once per 5s per bot.
 		local now = DotaTime()
@@ -716,9 +747,11 @@ local function rescueCheck(hero, delay)
 		alliesThere = math.max(0, #(hero:GetNearbyHeroes(1200, false, BotMode.None) or {}) - 1),
 	})
 end
--- A far ally to go to: ganked (RescueCheck) or in a teamfight (the old join rule: in a fight and hit by a hero).
+-- A far ally to go to: ganked (RescueCheck) or in a teamfight (the old join rule: in a fight and hit by a hero). A
+-- ganked core goes before everybody else, then the first one found.
 local function findOffenseTarget(delay)
 	local now = DotaTime()
+	local first = nil
 	local tooLate, tooLateTtd, held = nil, nil, false
 	for _, hero in ipairs(GetUnitList(UnitType.AlliedHeroes)) do
 		if
@@ -733,17 +766,23 @@ local function findOffenseTarget(delay)
 			local ok, why, ttd = rescueCheck(hero, delay)
 			local holding = now < (rescueTooLateUntil[id] or -999)
 			if ok and not holding then
-				return { ally = hero, kind = "rescue", ttd = ttd }
-			end
-			if why == "too-late" or holding then
+				local plan = { ally = hero, kind = "rescue", ttd = ttd }
+				if Fu.IsCore(hero) then
+					return plan
+				end
+				first = first or plan
+			elseif why == "too-late" or holding then
 				if why == "too-late" then
 					rescueTooLateUntil[id] = now + RelocateRules.RESCUE_TOO_LATE_HOLD
 				end
 				tooLate, tooLateTtd, held = hero, ttd, why ~= "too-late"
-			elseif Fu.IsInTeamFight(hero, 1200) and hero:WasRecentlyDamagedByAnyHero(2) then
-				return { ally = hero, kind = "join", ttd = ttd }
+			elseif first == nil and Fu.IsInTeamFight(hero, 1200) and hero:WasRecentlyDamagedByAnyHero(2) then
+				first = { ally = hero, kind = "join", ttd = ttd }
 			end
 		end
+	end
+	if first ~= nil then
+		return first
 	end
 	if tooLate ~= nil then
 		logSkip(
@@ -1975,6 +2014,10 @@ local function skillsComplement()
 		return
 	end
 	nearbyEnemies = bot:GetNearbyHeroes(1600, true, BotMode.None) or {}
+	-- A core in danger goes before a support on the tether, also before that support's save.
+	if relocateState == nil and considerTetherSwitch(true) then
+		return
+	end
 	-- The save goes first: a danger think used to cast Spirits or Overcharge instead (#47). Only a Relocate for Io
 	-- herself waits for the escape Tether: that one works at once, Relocate takes 3 to 3.5 s and can follow from the
 	-- new spot.

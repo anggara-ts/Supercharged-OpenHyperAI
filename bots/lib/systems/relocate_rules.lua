@@ -214,6 +214,17 @@ function RelocateRules.SaveNeeded(hp, dps, delay, enemiesNear, short)
 	return false, nil, ttd, ramp
 end
 
+-- Cores before supports (maintainer, 2026-12-26: "Io can skip saving a support. core is more crucial"). A support under
+-- SUPPORT_SKIP_HP with SUPPORT_SKIP_ENEMIES or more enemy heroes near gets no Relocate: 10 of 13 allies in that state
+-- died before the teleport. A core is always tried.
+RelocateRules.SUPPORT_SKIP_HP = 0.3
+RelocateRules.SUPPORT_SKIP_ENEMIES = 2
+function RelocateRules.SkipsSupport(isCore, hp, enemiesNear)
+	return not isCore
+		and hp < RelocateRules.SUPPORT_SKIP_HP
+		and (enemiesNear or 0) >= RelocateRules.SUPPORT_SKIP_ENEMIES
+end
+
 -- Shortly before the return: does the tethered ally go back with Io? o.allyAlive, o.tetherUp, o.allyHp (ratio),
 -- o.alliesAtOrigin (allied heroes near the spot they return to, not counting Io and the ally), o.enemiesAtOrigin
 -- (enemy heroes there: the visible ones, or more when the last-seen info since Io left says so; by then the spot is
@@ -386,14 +397,15 @@ RelocateRules.TETHER_SWITCH_FULL_HP = 0.9
 RelocateRules.TETHER_SWITCH_HURT_HP = 0.5
 RelocateRules.TETHER_SWITCH_EVERY = 5
 
--- The index of the lowest-HP entry of candidates ({ hp = ratio }, ...), or nil for an empty list. A tie keeps the
--- earlier entry.
-function RelocateRules.LowestHp(candidates)
-	local best, bestHp = nil, math.huge
+-- Who gets the tether: the index of the lowest-HP entry of candidates ({ hp = ratio, coreInDanger }, ...), or nil for
+-- an empty list. A core in danger (TetherRules.InDanger) goes before everybody else (maintainer, 2026-12-26: "core is
+-- more crucial"). A tie keeps the earlier entry.
+function RelocateRules.TetherPick(candidates)
+	local best, bestHp, bestCore = nil, math.huge, false
 	for i, candidate in ipairs(candidates or {}) do
-		local hp = candidate.hp or 1
-		if hp < bestHp then
-			best, bestHp = i, hp
+		local hp, core = candidate.hp or 1, candidate.coreInDanger == true
+		if core and not bestCore or core == bestCore and hp < bestHp then
+			best, bestHp, bestCore = i, hp, core
 		end
 	end
 	return best
@@ -402,16 +414,19 @@ end
 -- Break the tether so the next think tethers a hurt ally instead? o.tetheredHp / o.tetheredFighting (the ally on the
 -- tether now), o.hurtHp / o.hurtFighting (the most hurt other ally in cast range; hurtHp nil when none), o.sinceSwitch
 -- (seconds since the last switch, nil: never), o.breakReady (the break is castable), o.tetherReady (the tether's 12s
--- cooldown is over and Io has its 40 mana, so the new tether goes out at once). Returns switch, why.
+-- cooldown is over and Io has its 40 mana, so the new tether goes out at once). o.coreInDanger: a support is on the
+-- tether and a core in cast range is in danger; he goes first, whatever the support is doing. Returns switch, why.
 function RelocateRules.TetherSwitch(o)
-	if o.hurtHp == nil then
-		return false, "no-hurt"
-	end
-	if (o.tetheredHp or 0) < RelocateRules.TETHER_SWITCH_FULL_HP or o.tetheredFighting then
-		return false, "tethered-busy"
-	end
-	if o.hurtHp >= RelocateRules.TETHER_SWITCH_HURT_HP or o.hurtFighting then
-		return false, "hurt-busy"
+	if not o.coreInDanger then
+		if o.hurtHp == nil then
+			return false, "no-hurt"
+		end
+		if (o.tetheredHp or 0) < RelocateRules.TETHER_SWITCH_FULL_HP or o.tetheredFighting then
+			return false, "tethered-busy"
+		end
+		if o.hurtHp >= RelocateRules.TETHER_SWITCH_HURT_HP or o.hurtFighting then
+			return false, "hurt-busy"
+		end
 	end
 	if o.sinceSwitch ~= nil and o.sinceSwitch < RelocateRules.TETHER_SWITCH_EVERY then
 		return false, "throttle"
@@ -419,7 +434,7 @@ function RelocateRules.TetherSwitch(o)
 	if not o.breakReady or not o.tetherReady then
 		return false, "not-ready"
 	end
-	return true, "switch"
+	return true, o.coreInDanger and "core" or "hurt"
 end
 
 return RelocateRules
