@@ -228,12 +228,13 @@ end
 
 -- Only a defence, a fight or a retreat may keep a bot called to the Tormentor (game 256, t=2671-2681: Naga was called and
 -- Valve's roam mode held her at 0.81 over the request's 0.75 for 10 s, `tormentor-held ... mode=roam des=0.81`). The
--- team's pushes and farming stand down (Orders.TormentorCalled), but no script can lower Valve's roam, so the order
--- outbids a roam or a team roam that holds the bot, by DANGER_OUTBID, up to TORMENTOR_OUTBID_CAP: under a defence's
--- last stand (0.9, defend.lua) and a strong retreat (RETREAT_YIELD). The outbid is kept for the order (once the order's
--- mode runs, the roam's desire can't be read). A choice, not game data.
-Rules.TORMENTOR_OUTBID_MODES = { roam = true, ["team-roam"] = true }
-Rules.TORMENTOR_OUTBID_CAP = 0.89
+-- team's pushes, farming and team roam stand down (Orders.TormentorCalled, Orders.TormentorRoamOff), but no script can
+-- lower Valve's roam, so the order outbids a roam that holds the bot, by DANGER_OUTBID, up to TORMENTOR_OUTBID_CAP (a
+-- forced order's desire: a request is never above it). The outbid is kept for the order (once the order's mode runs, the
+-- roam's desire can't be read), and it is not used while the bot's retreat or one of its tower defences reads at least
+-- the order's own desire (Rules.TormentorOrderDesire), so those still take the bot. A choice, not game data.
+Rules.TORMENTOR_OUTBID_MODES = { roam = true }
+Rules.TORMENTOR_OUTBID_CAP = Rules.FORCED_DESIRE
 
 -- The Tormentor order's outbid after the bot was seen in `modeName` at `modeDesire`, from the outbid so far (`latch`, nil
 -- at first). Any other mode leaves it as it is.
@@ -245,9 +246,13 @@ function Rules.TormentorLatch(latch, modeName, modeDesire)
 end
 
 -- The Tormentor order's desire: the order's own `desire` (Rules.OrderDesire), or its outbid (`latch`) when that is
--- higher, unless the bot's retreat (`retreatDesire`, nil: not known) already beats the order's own desire.
-function Rules.TormentorOrderDesire(desire, latch, retreatDesire)
-	if latch == nil or latch <= desire or (retreatDesire ~= nil and retreatDesire >= desire) then
+-- higher, unless the bot's retreat (`retreatDesire`) or its strongest tower defence (`defendDesire`; nil: not known)
+-- already reads at least the order's own desire.
+function Rules.TormentorOrderDesire(desire, latch, retreatDesire, defendDesire)
+	if latch == nil or latch <= desire then
+		return desire
+	end
+	if (retreatDesire ~= nil and retreatDesire >= desire) or (defendDesire ~= nil and defendDesire >= desire) then
 		return desire
 	end
 	return latch

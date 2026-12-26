@@ -58,8 +58,9 @@
 -- base-out-end id= why=out|human-order|ignore|back-off|dead held= dist=.
 -- A Tormentor order: the order line's lane= (its corner) and in=<seconds until it is there, 0: now>;
 -- <hero> tormentor-held id= mode= des= order= asked=<what the order's mode asked last: its desire, or fight> (a called
--- bot that another mode has held for 3 s, once per mode); <hero> tormentor-outbid id= mode=roam|team-roam des= order=
--- (the order outbids a roam that holds the bot, Rules.TormentorLatch; once per mode);
+-- bot that another mode has held for 3 s, once per mode); <hero> tormentor-outbid id= mode=roam des= order= (the order
+-- outbids Valve's roam that holds the bot, Rules.TormentorLatch; once per mode); <hero> tormentor-roam-off id= des=
+-- (the team roam stands down for a called bot, Orders.TormentorRoamOff; once per order);
 -- <hero> tormentor-corner id= to= in= (it moves, or moved); <hero> tormentor-renew id= tier= count= (another ping);
 -- <hero> tormentor-start id= why= here= cores= coming= after=<seconds since the ping>;
 -- <human> tormentor-end id= why=taken|not-there|timeout|... lane= most=<ours there at once> hit=<seconds from the first
@@ -2645,16 +2646,49 @@ function Orders.TormentorCalled(bot)
 	return true
 end
 
+-- The bot's strongest tower defence desire from the last second (Orders.DefenderDesire keeps every lane's, as the
+-- engine reads it), else nil.
+local function DefendDesireNow(bot)
+	local best = nil
+	for _, read in pairs(bot._defendRead or {}) do
+		if DotaTime() - read.t <= 1 and (best == nil or read.d > best) then
+			best = read.d
+		end
+	end
+	return best
+end
+
+-- A trade: a hero hit the bot in a fight. A gank or a chase near an enemy is none (game 256, t=2675).
+local function Trading(bot)
+	return InFight(bot) and not IsChasing(bot)
+end
+
+-- mode_team_roam_generic.lua GetDesire: is this bot called to the Tormentor by a human and not trading blows with a hero?
+-- The team roam stands down then, as the push and farm modes do (Orders.TormentorCalled; game 256). `desire`: the team
+-- roam's own. Logs, once per order while that was above 0.5: <hero> tormentor-roam-off id= des=.
+function Orders.TormentorRoamOff(bot, desire)
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or order.tormentor == nil or Trading(bot) then
+		return false
+	end
+	if (desire or 0) > 0.5 and not entry.roamOffLogged then
+		entry.roamOffLogged = true
+		Log("%s tormentor-roam-off id=%d des=%.2f", Short(bot), order.id, desire)
+	end
+	return true
+end
+
 -- mode_assemble_with_humans_generic.lua GetDesire: the desire of a human's Tormentor order for this bot, else nil (the
--- mode's own call decides then, or a fight the bot is in). A fight is a trade (a hero hit the bot), not a chase: a gank
--- or a roam holds no called bot (game 256, t=2675). The order outbids a roam or team roam that holds the bot
--- (Rules.TormentorLatch, once per mode: tormentor-outbid). entry.asked: what it asked last (tormentor-held asked=).
+-- mode's own call decides then, or a fight the bot is in). A fight is a trade (Trading), not a chase: a gank or a roam
+-- holds no called bot (game 256, t=2675). The order outbids Valve's roam when it holds the bot (Rules.TormentorLatch,
+-- once per mode: tormentor-outbid), unless a retreat or a defence reads as much as the order (Rules.TormentorOrderDesire).
+-- entry.asked: what it asked last (tormentor-held asked=).
 function Orders.TormentorDesire(bot)
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or order.tormentor == nil then
 		return nil
 	end
-	if order.tier == "ask" and InFight(bot) and not IsChasing(bot) then
+	if order.tier == "ask" and Trading(bot) then
 		entry.asked = "fight"
 		return nil
 	end
@@ -2679,7 +2713,12 @@ function Orders.TormentorDesire(bot)
 	local desire = YieldToDodge(
 		bot,
 		order,
-		Rules.TormentorOrderDesire(BaseDesire(bot, order), entry.tormentorOutbid, RetreatDesireNow(bot))
+		Rules.TormentorOrderDesire(
+			BaseDesire(bot, order),
+			entry.tormentorOutbid,
+			RetreatDesireNow(bot),
+			DefendDesireNow(bot)
+		)
 	)
 	entry.asked = desire
 	return desire
@@ -2702,6 +2741,14 @@ end
 -- fight that mode leaves alone, nor once the order is over).
 local DEFENDER_ASK_FRESH = 0.5
 function Orders.DefenderDesire(bot, lane, desire)
+	-- Every lane's final defend desire, for a Tormentor order's outbid (DefendDesireNow).
+	bot._defendRead = bot._defendRead or {}
+	local read = bot._defendRead[lane]
+	if read == nil then
+		read = {}
+		bot._defendRead[lane] = read
+	end
+	read.d, read.t = desire, DotaTime()
 	local entry = EntryOf(state.order, bot)
 	if entry == nil or entry.defendLane == nil or LANE_OF[entry.defendLane] ~= lane then
 		return desire

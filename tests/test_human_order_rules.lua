@@ -2252,7 +2252,7 @@ T.test(
 -- Game 256, t=2671-2681: Naga was called to the Tormentor and Valve's roam mode held her for 10 s
 -- (`tormentor-held id=68 mode=roam des=0.81 order=0.75`). Only a defence, a fight or a retreat may keep a called bot.
 T.test("human orders: a roam does not keep a bot called to the Tormentor", function()
-	local Orders, ping, _, bots = TormentorTeam(2069)
+	local Orders, ping, human, bots = TormentorTeam(2069)
 	ping(7886, -6094, true)
 	T.eq(Orders.state.order.kind, "tormentor", "an order")
 	bots[1].GetActiveMode = function()
@@ -2272,16 +2272,33 @@ T.test("human orders: a roam does not keep a bot called to the Tormentor", funct
 	end
 	T.near(Orders.TormentorDesire(bots[1]), 0.83, 1e-9, "kept")
 	T.eq(Printed("tormentor-outbid"), 1, "once")
-	-- A team roam at 1.02: up to the cap, under a defence's last stand (0.9).
-	bots[2].GetActiveMode = function()
-		return BOT_MODE_TEAM_ROAM
-	end
-	bots[2].GetActiveModeDesire = function()
-		return 1.02
-	end
-	T.near(Orders.TormentorDesire(bots[2]), 0.89, 1e-9, "capped")
+	-- Our team roam stands down for it instead (1.02 in game 256 lines), as the push and farm do.
+	T.eq(Orders.TormentorRoamOff(bots[2], 1.02), true, "the team roam stands down")
+	T.eq(Printed("tormentor-roam-off id=1 des=1.02"), 1, "logged")
+	Orders.TormentorRoamOff(bots[2], 1.02)
+	T.eq(Printed("tormentor-roam-off"), 1, "once")
+	T.eq(Orders.TormentorRoamOff(human, 1.02), false, "not for the human")
 	-- A push keeps the request's desire: it stands down by itself (Orders.TormentorCalled).
 	T.eq(Orders.TormentorDesire(bots[3]), 0.75, "a push")
+	-- Valve's roam at 0.96: up to a forced order's 0.97.
+	bots[4].GetActiveMode = function()
+		return BOT_MODE_ROAM
+	end
+	bots[4].GetActiveModeDesire = function()
+		return 0.96
+	end
+	T.near(Orders.TormentorDesire(bots[4]), 0.97, 1e-9, "capped at a forced order's")
+	-- A tower defence that reads as much as the request keeps the bot: no outbid (bot 3 in a roam, its top defence 0.80).
+	bots[3].GetActiveMode = function()
+		return BOT_MODE_ROAM
+	end
+	bots[3].GetActiveModeDesire = function()
+		return 0.81
+	end
+	T.eq(Orders.DefenderDesire(bots[3], LANE_TOP, 0.8), 0.8, "its defence, read as the engine reads it")
+	T.eq(Orders.TormentorDesire(bots[3]), 0.75, "the defence wins")
+	T.stub.time = 2070.5
+	T.near(Orders.TormentorDesire(bots[3]), 0.83, 1e-9, "a defence read more than a second ago does not count")
 	-- A retreat that beats the request takes the bot: no outbid then.
 	bots[1]._retreatFinalDesire = { d = 0.8, t = DotaTime() }
 	T.eq(Orders.TormentorDesire(bots[1]), 0.75, "the retreat wins")
