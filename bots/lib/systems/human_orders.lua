@@ -1855,6 +1855,10 @@ local function StartPingOrder(human, ping, tickBot)
 	local loc = ping.location
 	local facts, found = Orders.ReadSpot(loc, ping.normal_ping)
 	local kind = Rules.Classify(facts)
+	-- A building was clicked, not the enemy hero farther off (Rules.Classify): the order is not about him.
+	if facts.enemyHero and kind ~= "focus" and kind ~= "gank" then
+		found.target, found.targetId = nil, nil
+	end
 	if not ping.normal_ping then
 		LogXPing(human, kind, facts, found)
 	end

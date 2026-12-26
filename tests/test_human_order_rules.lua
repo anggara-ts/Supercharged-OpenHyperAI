@@ -289,6 +289,18 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	T.eq(R.Classify({ normal = false, campDist = 100, ourBuildingDist = 200 }), "defend", "our tower by a camp")
 	-- An enemy hero near the spot keeps his meaning, at the pit too.
 	T.eq(R.Classify({ normal = false, enemyHero = true, roshan = true, roshanDist = 400 }), "gank", "a hero at the pit")
+	-- Clicked on something nearer than he is: about that (game 254 t=1488, Magnus by the tower).
+	local function near(heroDist, over)
+		over.enemyHero, over.heroDist = true, heroDist
+		over.normal = over.normal or false
+		return R.Classify(over)
+	end
+	T.eq(near(462, { enemyBuildingDist = 25 }), "push", "on the tower")
+	T.eq(near(462, { ourBuildingDist = 25 }), "defend", "on ours")
+	T.eq(near(300, { roshanDist = 80 }), "rosh", "on Roshan")
+	T.eq(near(90, { enemyBuildingDist = 200 }), "gank", "on him, beside the tower")
+	T.eq(near(462, { enemyBuildingDist = 300 }), "gank", "on neither: about him, as before")
+	T.eq(near(462, { enemyBuildingDist = 25, normal = true }), "gank", "a normal ping: as before")
 	-- Normal pings at the same distances: as before.
 	T.eq(R.Classify({ normal = true, visible = true, roshan = true, roshanDist = 592 }), "rosh", "normal, at the pit")
 	T.eq(R.Classify({ normal = true, visible = true, enemyBuildingDist = 650 }), "push", "normal, 650 from their tower")
@@ -1859,6 +1871,28 @@ T.test("human orders: an X-ping out of the pit's reach leaves the Roshan order a
 	T.eq(Printed("x-ping kind=danger roshDist=844 roshSeen=yes pitDist=1234 "), 1, "beside Roshan himself")
 	T.eq(Orders.RoshCalledOff(), true, "called off")
 	T.eq(Orders.state.order, nil, "the order is over")
+end)
+
+T.test("human orders: a click on a tower is about the tower, with an enemy hero near it too (game 254)", function()
+	local Orders, ping, world = AtThePit(1488)
+	world.enemyBuildings = {
+		T.stub.newUnit({
+			name = "npc_dota_badguys_tower1_top",
+			team = TEAM_DIRE,
+			loc = Vector(-5000, 6000, 0),
+			hero = false,
+		}),
+	}
+	local enemy = GetUnitList(UNIT_LIST_ENEMY_HEROES)[1]
+	enemy._loc = Vector(-4538, 6000, 0)
+	ping(-4975, 6000, false)
+	T.eq(Printed("lion x-ping kind=push "), 1, "25 from the tower, 437 from him")
+	T.eq(Orders.state.order.kind, "push", "a push order")
+	T.eq(Orders.state.order.targetId, nil, "not about him")
+	T.stub.time = 1500
+	ping(-4600, 6000, false)
+	T.eq(Printed("lion x-ping kind=gank "), 1, "62 from him")
+	T.eq(Orders.state.order.targetId, enemy:GetPlayerID(), "about him")
 end)
 
 -- The Tormentor's spot in the first half of every ten minutes, and Radiant's waiting spot for it (map_info.lua).

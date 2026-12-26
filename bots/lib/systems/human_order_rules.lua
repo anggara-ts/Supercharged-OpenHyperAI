@@ -471,34 +471,37 @@ function Rules.NearestCamp(camps, x, y)
 	return bestIndex, bestDist
 end
 
--- What a non-normal ping was clicked on: "rosh", "tormentor", "push" (an enemy building) or "defend" (ours); nil when
--- none of them is within DIRECT_CLICK_RADIUS (ANCIENT_CLICK_RADIUS for an Ancient): the X-ping on the ground.
+-- What a non-normal ping was clicked on: "rosh", "tormentor", "push" (an enemy building) or "defend" (ours), and how far
+-- the ping is from it; nil when none of them is within DIRECT_CLICK_RADIUS (ANCIENT_CLICK_RADIUS for an Ancient): the X-ping on the ground.
 -- Roshan counts only while we see him
 -- (an unseen Roshan can't be clicked). A camp is no unit, and an enemy wave does not count either (maintainer decision,
 -- 2026-12-23: "yes X-ping should win over creep fight"): a click on a creep reads as danger.
 local function ClickedOn(f)
 	if (f.roshanDist or math.huge) <= Rules.DIRECT_CLICK_RADIUS then
-		return "rosh"
+		return "rosh", f.roshanDist
 	end
 	if f.tormentorUp and Rules.CallsTormentor(false, f.tormentorDist, f.tormentorWaitDist, f.tormentorVisible) then
-		return "tormentor"
+		return "tormentor", f.tormentorDist
 	end
 	local dist, kind, isAncient = f.enemyBuildingDist or math.huge, "push", f.enemyIsAncient
 	if (f.ourBuildingDist or math.huge) < dist then
 		dist, kind, isAncient = f.ourBuildingDist, "defend", f.ourIsAncient
 	end
 	if dist <= (isAncient and Rules.ANCIENT_CLICK_RADIUS or Rules.DIRECT_CLICK_RADIUS) then
-		return kind
+		return kind, dist
 	end
 	return nil
 end
 
--- What a ping means. By an enemy hero it is about him, whatever the ping type. A normal ping is then read by what is
+-- What a ping means. By an enemy hero it is about him, whatever the ping type, unless a building, Roshan or the Tormentor
+-- was clicked and is nearer (game 254 t=1488: an X-ping 25 from Radiant's tower, with Magnus 462 away, was read as a call
+-- to kill him; the bots refused, and the human had to click again). A normal ping is then read by what is
 -- near it (Roshan's pit, a camp, a building), then by a wave, fog or open ground. A non-normal ping is a click on
 -- Roshan or on a building (ClickedOn), else danger, "go away" (#222, game 251 t=3249: an X-ping 592 from the pit, meant
 -- to pull four bots off Roshan, was read as a Roshan call). `f` (facts about the spot):
 --   normal          a normal ping (false: a click on a unit, or the X / danger ping on the ground)
---   enemyHero       a visible enemy hero within HERO_RADIUS; enemyHeroInFight: an ally hero is fighting near it
+--   enemyHero       a visible enemy hero within HERO_RADIUS; heroDist: how far from the ping; enemyHeroInFight: an ally
+--                   hero is fighting near it
 --   roshan          the spot is at the Roshan pit (read for a normal ping)
 --   roshanDist      distance to Roshan himself (nil: we don't see him; read for a non-normal ping)
 --   tormentorUp     the Tormentor may be up (TormentorRules.SpawnUp); if not, nothing below is about it
@@ -512,11 +515,15 @@ end
 --   recentEnemySeen an enemy hero was seen within CHASE_SEEN_SECONDS within CHASE_RADIUS of a fogged spot
 -- Returns one of: focus, gank, tormentor, rosh, push, defend, farm, chase, fog, move, danger.
 function Rules.Classify(f)
-	if f.enemyHero then
+	local clicked, clickDist = nil, nil
+	if not f.normal then
+		clicked, clickDist = ClickedOn(f)
+	end
+	if f.enemyHero and (clicked == nil or (f.heroDist or 0) <= clickDist) then
 		return f.enemyHeroInFight and "focus" or "gank"
 	end
 	if not f.normal then
-		return ClickedOn(f) or "danger"
+		return clicked or "danger"
 	end
 	if f.tormentorUp and Rules.CallsTormentor(true, f.tormentorDist, f.tormentorWaitDist) then
 		return "tormentor"
