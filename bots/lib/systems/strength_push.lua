@@ -236,6 +236,17 @@ local function TheirBarracksDown()
 	end
 	return down
 end
+-- Their tier 3 and tier 4 towers standing, of five: with none left, five of ours push on against four (#405).
+local function TheirBaseTowersUp()
+	local enemyTeam = GetOpposingTeam()
+	local up = 0
+	for _, towerId in ipairs({ Tower.Top3, Tower.Mid3, Tower.Bot3, Tower.Base1, Tower.Base2 }) do
+		if Alive(GetTower(enemyTeam, towerId)) then
+			up = up + 1
+		end
+	end
+	return up
+end
 local function CoresAverageDistance(team, location)
 	local total, count, allTotal, allCount = 0, 0, 0, 0
 	for i = 1, #(GetTeamPlayers(team) or {}) do
@@ -454,14 +465,15 @@ local function HumanRoshCall(state, team)
 	return call
 end
 -- The base close-out (StrengthRules.RoshanKeep, #405 / #558): a window on a base building with one of their barracks
--- down, 3 or fewer of theirs alive or back within 10 s, and more of ours alive, and no human Roshan call. Returns keep,
--- the read, why.
+-- down, 3 or fewer of theirs alive or back within 10 s (4 with no tower of their base left), and more of ours alive, and
+-- no human Roshan call. Returns keep, the read, why.
 local function CloseOutRead(state, team, i, tier)
 	local c = {
 		tier = tier,
 		raxDown = TheirBarracksDown(),
 		ours = i.aliveUs or 0,
 		theirs = (i.aliveThem or 0) + (i.respawnSoon or 0),
+		towersUp = TheirBaseTowersUp(),
 		humanRosh = HumanRoshCall(state, team),
 	}
 	local keep, why = Rules.RoshanKeep(c)
@@ -480,6 +492,7 @@ function StrengthPush.BaseCloseOut(team)
 			raxDown = TheirBarracksDown(),
 			ours = AliveCount(team),
 			theirs = AliveCount(GetOpposingTeam()) + RespawnSoon(Rules.DEFAULTS.ultsWaiveRespawnSoon),
+			towersUp = TheirBaseTowersUp(),
 		})
 	end
 	return state.baseOpen == true

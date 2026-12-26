@@ -251,10 +251,12 @@ end
 -- buyback and still outnumbering then continue. 4/5 enemy alive then we should get back"). With one of their barracks
 -- down, the push stays on while closeOutMaxAlive or fewer of theirs are alive and more of ours are; with 4 or 5 of
 -- theirs, or not more of ours, the old rule runs. The same question, inputs and answers as #87's PushRules.CloseOutHolds
--- (the window-end walk home), so one rule serves both once both are on main. s = { raxDown (their barracks down),
--- ours (our heroes alive), theirs (theirs alive, plus their dead back within ultsWaiveRespawnSoon s) }. Returns holds,
--- why: "outnumber", or "no-rax" / "no-read" / "their-alive" / "not-more". closeOutMaxAlive is the maintainer's number,
--- not game data.
+-- (the window-end walk home), so one rule serves both once both are on main. With every tier 3 and tier 4 tower of
+-- theirs down, four of theirs are no reason to stop while five of ours live (maintainer, 2026-12-26: "when all tower
+-- down, 5v4 is okay"). s = { raxDown (their barracks down), ours (our heroes alive), theirs (theirs alive, plus their
+-- dead back within ultsWaiveRespawnSoon s), towersUp (their tier 3 and tier 4 towers standing, nil: not read) }. Returns
+-- holds, why: "outnumber" / "towers-down", or "no-rax" / "no-read" / "their-alive" / "not-more". closeOutMaxAlive is
+-- the maintainer's number, not game data.
 D.closeOutMaxAlive = 3
 function StrengthRules.CloseOutHolds(s)
 	if s == nil or (s.raxDown or 0) < 1 then
@@ -263,13 +265,14 @@ function StrengthRules.CloseOutHolds(s)
 	if s.ours == nil or s.theirs == nil then
 		return false, "no-read"
 	end
-	if s.theirs > D.closeOutMaxAlive then
+	local many = s.theirs > D.closeOutMaxAlive
+	if many and s.towersUp ~= 0 then
 		return false, "their-alive"
 	end
 	if s.ours <= s.theirs then
 		return false, "not-more"
 	end
-	return true, "outnumber"
+	return true, many and "towers-down" or "outnumber"
 end
 -- The strength push's Roshan first in the base close-out (#405 / #558): a Roshan call neither ends nor blocks a window
 -- on a base building (tier 4: barracks, T4, Ancient) while StrengthRules.CloseOutHolds holds. Game 244: Dire's mid

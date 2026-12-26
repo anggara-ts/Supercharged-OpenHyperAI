@@ -205,6 +205,16 @@ T.test(
 		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 5 })
 		T.eq(holds, false, "all five of theirs alive")
 		T.eq(why, "their-alive", "why")
+		-- The maintainer, 2026-12-26: "when all tower down, 5v4 is okay".
+		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 4, towersUp = 0 })
+		T.eq(holds, true, "5 against 4 with no tower of their base left")
+		T.eq(why, "towers-down", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 4, towersUp = 1 })
+		T.eq(holds, false, "one tower stands: the old rule")
+		T.eq(why, "their-alive", "why")
+		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 5, theirs = 5, towersUp = 0 })
+		T.eq(holds, false, "5 against 5")
+		T.eq(why, "not-more", "why")
 		holds, why = R.CloseOutHolds({ raxDown = 2, ours = 3, theirs = 3 })
 		T.eq(holds, false, "3 against 3: we don't outnumber them")
 		T.eq(why, "not-more", "why")
@@ -232,6 +242,12 @@ T.test(
 	end
 )
 
+-- One tower of their base stands (the stub has none).
+local function towerUp()
+	local enemyTeam = GetOpposingTeam()
+	T.stub.towers[enemyTeam][TOWER_BASE_1] =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemyTeam, hero = false })
+end
 -- The team tick on the stub API with a window on their T4 and Roshan up, all five of ours past the Roshan mode's checks
 -- (the t=2881 shape above). The stub has no barracks: GetBarracks reads nil, so all six count as down.
 local function roshanFirstTick(deadEnemies, humanCall)
@@ -257,6 +273,7 @@ local function roshanFirstTick(deadEnemies, humanCall)
 		GetTeamMember(slot)._roshWhy = "kill-window"
 	end
 	local enemyTeam = GetOpposingTeam()
+	towerUp()
 	for slot = 1, deadEnemies do
 		T.stub.teams[enemyTeam][slot]._alive = false
 	end
@@ -524,7 +541,10 @@ T.test("strength base close-out: a Roshan ping goes before every push, also the 
 	T.near(Orders.PushCap(bot, 0.9), 0.74, 0.001, "the push after the wipe stays under the ping's 0.75")
 	T.ok(printedLine("push%-cap id=22 why=rosh%-call from=0.90 to=0.74"), "one line says so")
 	dead(1)
-	T.eq(S.BaseCloseOut(), false, "5 against 4")
+	T.eq(S.BaseCloseOut(), true, "5 against 4 with no tower of their base left")
+	towerUp()
+	dead(1)
+	T.eq(S.BaseCloseOut(), false, "5 against 4, one tower stands")
 	T.eq(Orders.PushCap(bot, 0.9), nil, "4 of theirs alive: a ping asks, the push may go on")
 	dead(3)
 	order.kind = "farm"
