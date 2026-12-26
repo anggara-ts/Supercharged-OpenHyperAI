@@ -1017,8 +1017,8 @@ function GetDesireHelper()
 	local enemyLaneCreeps = nearby.enemyLaneCreeps1200
 	Fu.UnitScan.Lap("strength")
 	local weAreStronger = Fu.WeAreStronger(bot, 1600)
-	local isInTeamFight = Fu.IsInTeamFight(bot, 1200)
 	Fu.UnitScan.Lap("holds")
+	local isInTeamFight = Fu.IsInTeamFight(bot, 1200)
 	-- A hard retreat in progress (below) keeps priority over the rules in between.
 	if bot._hardRetreatUntil ~= nil then
 		local held, heldTag = HardRetreatDesire(hpRatio >= 0.4 and AncientLastStand())
@@ -1036,6 +1036,7 @@ function GetDesireHelper()
 	-- hero stood in a spiderling swarm until its HP alone was low enough to retreat.
 	Fu.UnitScan.Lap("summons")
 	local unitRun = Retreat.GetUnitDesire(1000)
+	Fu.UnitScan.Lap("hard")
 	if unitRun > 0 then
 		if DotaTime() >= (bot._unitRunLogAt or -999) then
 			bot._unitRunLogAt = DotaTime() + 5
@@ -1053,7 +1054,6 @@ function GetDesireHelper()
 		end
 		return RetreatTag(184, unitRun)
 	end
-	Fu.UnitScan.Lap("hard")
 	local lastStand = hpRatio >= 0.4 and AncientLastStand()
 	local hardRetreat, hardRetreatTag = HardRetreatDesire(lastStand)
 	if hardRetreat > 0 then

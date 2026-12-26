@@ -288,7 +288,8 @@ local STEPS = {
 	"after",
 }
 local STEP_ARMS = { off = "off", off2 = "off", ["units.all"] = "all" }
-local stepTotals = { off = { polls = 0 }, all = { polls = 0 } }
+-- `other` is not printed. Its arms are timed all the same: the clock reads must cost every arm alike.
+local stepTotals = { off = { polls = 0 }, all = { polls = 0 }, other = { polls = 0 } }
 local pollTotals, stepName, stepAt = nil, nil, nil
 
 function UnitScan.Lap(name)
@@ -314,10 +315,8 @@ function UnitScan.TimePoll(getDesire)
 		return getDesire
 	end
 	return function(...)
-		pollTotals, stepName = stepTotals[STEP_ARMS[PerfAb.Arm()]], nil
-		if pollTotals ~= nil then
-			pollTotals.polls = pollTotals.polls + 1
-		end
+		pollTotals, stepName = stepTotals[STEP_ARMS[PerfAb.Arm()] or "other"], nil
+		pollTotals.polls = pollTotals.polls + 1
 		UnitScan.Lap("entry")
 		return EndPoll(getDesire(...))
 	end
