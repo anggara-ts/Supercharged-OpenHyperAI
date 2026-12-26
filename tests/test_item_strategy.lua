@@ -81,95 +81,6 @@ T.test("team items: a hero whose pin forbids Mekansm passes it on", function()
 	T.eq(S.PlanOwners(members, {}).mek, 104, "Night Stalker pos 5: Mekansm to pos 4")
 end)
 
--- #592 (maintainer, 2026-12-27): "early items -> null tallisman -> basic shoe -> power thread -> urn -> orchid ->
--- bloodthorn". A mid Invoker owns the team's Urn (item_strategy.lua CLAIMS); elsewhere, or as a human, he does not.
-T.test("team items: a mid Invoker bot claims the Urn ahead of the supports", function()
-	local S = load("item_strategy")
-	for _, pos in ipairs({ 1, 2 }) do
-		local members = team()
-		members[pos].name = "npc_dota_hero_invoker"
-		local owners = S.PlanOwners(members, {})
-		T.eq(owners.urn, 100 + pos, "Invoker pos " .. pos .. " owns the Urn")
-		T.eq(owners.mek, 105, "Mekansm stays with pos 5")
-	end
-	for _, pos in ipairs({ 3, 4, 5 }) do
-		local members = team()
-		members[pos].name = "npc_dota_hero_invoker"
-		T.eq(S.PlanOwners(members, {}).urn, 104, "Invoker pos " .. pos .. ": the Urn by position as before")
-	end
-	local members = team({ 2 })
-	members[2].name = "npc_dota_hero_invoker"
-	T.eq(S.PlanOwners(members, {}).urn, 104, "a human Invoker: the Urn stays with pos 4")
-end)
-
-T.test("the mid Invoker's Urn goes right after his Power Treads, before Orchid; pos 4 loses its Vessel", function()
-	local S = load("item_strategy")
-	local list = {
-		"item_tango",
-		"item_null_talisman",
-		"item_magic_wand",
-		"item_power_treads",
-		"item_orchid",
-		"item_bloodthorn",
-		"item_travel_boots",
-	}
-	local owners = { urn = 102, mek = 105 }
-	local out, stripped, inserted, _, _, _, after = S.ApplyPlan(list, 102, nil, owners, partsOf, { items = {} })
-	T.eq(
-		table.concat(out, ","),
-		"item_tango,item_null_talisman,item_magic_wand,item_power_treads,item_urn_of_shadows,item_orchid,"
-			.. "item_bloodthorn,item_travel_boots"
-	)
-	T.eq(after.item_urn_of_shadows, "item_power_treads", "insertedAfter= for the log")
-	T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
-	T.eq(#stripped, 0, "nothing stripped")
-	-- The pos 4 support of that team: no Urn and no Spirit Vessel.
-	out = S.ApplyPlan(
-		{ "item_tango", "item_tranquil_boots", "item_spirit_vessel", "item_blink" },
-		104,
-		nil,
-		owners,
-		partsOf
-	)
-	T.ok(not has(out, "item_urn_of_shadows") and not has(out, "item_spirit_vessel"), "pos 4 leaves it to Invoker")
-end)
-
--- Every claim has the build pin that goes with it (tools/item-builds/pins.json), and the pin does not forbid the item.
-T.test("every hero that claims a team item has a build pin at those positions", function()
-	local S = load("item_strategy")
-	local json = assert(loadstring(T.read("bots/lib/vendor/json.lua"), "json"))()
-	local pins = json.decode(T.read("tools/item-builds/pins.json")).pins
-	local familyOf = {}
-	for _, family in ipairs(S.TEAM_FAMILIES) do
-		familyOf[family.key] = family
-	end
-	for heroName, claims in pairs(S.CLAIMS) do
-		local hero = string.gsub(heroName, "^npc_dota_hero_", "")
-		for key, positions in pairs(claims) do
-			T.ok(familyOf[key] ~= nil, heroName .. ": " .. key .. " is a team-item family")
-			for _, pos in ipairs(positions) do
-				local pinned = false
-				for _, pin in ipairs(pins) do
-					-- A pin that names the position (not one for every position, like Invoker's Scepter pin).
-					local named = false
-					for _, other in ipairs(pin.pos or {}) do
-						named = named or other == pos
-					end
-					if pin.hero == hero and (named or pin.pos == nil) then
-						pinned = pinned or named
-						for _, name in ipairs(pin.forbid or {}) do
-							for _, item in ipairs(familyOf[key].items) do
-								T.ok(name ~= item, heroName .. " pos " .. pos .. ": a pin forbids " .. item)
-							end
-						end
-					end
-				end
-				T.ok(pinned, heroName .. " pos " .. pos .. " has a build pin")
-			end
-		end
-	end
-end)
-
 T.test("team items: the flexible slot's Pipe or Crimson Guard wins over the position", function()
 	local S = load("item_strategy")
 	local members = team()
@@ -647,4 +558,93 @@ T.test("the Urn owner drops a standalone Urn part listed after the inserted Urn;
 	T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
 	T.eq(table.concat(out, ","), "item_tango,item_circlet,item_tranquil_boots,item_urn_of_shadows,item_force_staff")
 	T.eq(table.concat(partDropped, ","), "item_ring_of_protection")
+end)
+
+-- #592 (maintainer, 2026-12-27): "early items -> null tallisman -> basic shoe -> power thread -> urn -> orchid ->
+-- bloodthorn". A mid Invoker owns the team's Urn (item_strategy.lua CLAIMS); elsewhere, or as a human, he does not.
+T.test("team items: a mid Invoker bot claims the Urn ahead of the supports", function()
+	local S = load("item_strategy")
+	for _, pos in ipairs({ 1, 2 }) do
+		local members = team()
+		members[pos].name = "npc_dota_hero_invoker"
+		local owners = S.PlanOwners(members, {})
+		T.eq(owners.urn, 100 + pos, "Invoker pos " .. pos .. " owns the Urn")
+		T.eq(owners.mek, 105, "Mekansm stays with pos 5")
+	end
+	for _, pos in ipairs({ 3, 4, 5 }) do
+		local members = team()
+		members[pos].name = "npc_dota_hero_invoker"
+		T.eq(S.PlanOwners(members, {}).urn, 104, "Invoker pos " .. pos .. ": the Urn by position as before")
+	end
+	local members = team({ 2 })
+	members[2].name = "npc_dota_hero_invoker"
+	T.eq(S.PlanOwners(members, {}).urn, 104, "a human Invoker: the Urn stays with pos 4")
+end)
+
+T.test("the mid Invoker's Urn goes right after his Power Treads, before Orchid; pos 4 loses its Vessel", function()
+	local S = load("item_strategy")
+	local list = {
+		"item_tango",
+		"item_null_talisman",
+		"item_magic_wand",
+		"item_power_treads",
+		"item_orchid",
+		"item_bloodthorn",
+		"item_travel_boots",
+	}
+	local owners = { urn = 102, mek = 105 }
+	local out, stripped, inserted, _, _, _, after = S.ApplyPlan(list, 102, nil, owners, partsOf, { items = {} })
+	T.eq(
+		table.concat(out, ","),
+		"item_tango,item_null_talisman,item_magic_wand,item_power_treads,item_urn_of_shadows,item_orchid,"
+			.. "item_bloodthorn,item_travel_boots"
+	)
+	T.eq(after.item_urn_of_shadows, "item_power_treads", "insertedAfter= for the log")
+	T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
+	T.eq(#stripped, 0, "nothing stripped")
+	-- The pos 4 support of that team: no Urn and no Spirit Vessel.
+	out = S.ApplyPlan(
+		{ "item_tango", "item_tranquil_boots", "item_spirit_vessel", "item_blink" },
+		104,
+		nil,
+		owners,
+		partsOf
+	)
+	T.ok(not has(out, "item_urn_of_shadows") and not has(out, "item_spirit_vessel"), "pos 4 leaves it to Invoker")
+end)
+
+-- Every claim has the build pin that goes with it (tools/item-builds/pins.json), and the pin does not forbid the item.
+T.test("every hero that claims a team item has a build pin at those positions", function()
+	local S = load("item_strategy")
+	local json = assert(loadstring(T.read("bots/lib/vendor/json.lua"), "json"))()
+	local pins = json.decode(T.read("tools/item-builds/pins.json")).pins
+	local familyOf = {}
+	for _, family in ipairs(S.TEAM_FAMILIES) do
+		familyOf[family.key] = family
+	end
+	for heroName, claims in pairs(S.CLAIMS) do
+		local hero = string.gsub(heroName, "^npc_dota_hero_", "")
+		for key, positions in pairs(claims) do
+			T.ok(familyOf[key] ~= nil, heroName .. ": " .. key .. " is a team-item family")
+			for _, pos in ipairs(positions) do
+				local pinned = false
+				for _, pin in ipairs(pins) do
+					-- A pin that names the position (not one for every position, like Invoker's Scepter pin).
+					local named = false
+					for _, other in ipairs(pin.pos or {}) do
+						named = named or other == pos
+					end
+					if pin.hero == hero and (named or pin.pos == nil) then
+						pinned = pinned or named
+						for _, name in ipairs(pin.forbid or {}) do
+							for _, item in ipairs(familyOf[key].items) do
+								T.ok(name ~= item, heroName .. " pos " .. pos .. ": a pin forbids " .. item)
+							end
+						end
+					end
+				end
+				T.ok(pinned, heroName .. " pos " .. pos .. " has a build pin")
+			end
+		end
+	end
 end)
