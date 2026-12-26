@@ -28,7 +28,7 @@ local function arraySome(self, callback, thisArg)
 	return false
 end
 local Push = {}
-local refreshThreatState, getGameState, getLocationState, getUnitState, discountLaneCost, getLaneTargetBuilding, enemyAncient, lastThreatTick, teamPushLane, enemyHeroesAtAncient, enemyHeroesOnHighGround, laneFrontHasEnemies, wasDefendPinged, recentDefendTime, maxPushDesire, lockedPushLane, lockedPushLaneUntil, isBotOnlyGame, pushAfterDefendUntil, lastDefendDesire, pushAfterDefendSeconds, stateCacheSeconds, gameStateCache, locationStateCache, unitStateCache, ancientThreatRadius, laneTargetCache
+local refreshThreatState, getGameState, getLocationState, getUnitState, discountLaneCost, getLaneTargetBuilding, enemyAncient, lastThreatTick, teamPushLane, enemyHeroesAtAncient, enemyHeroesOnHighGround, laneFrontHasEnemies, wasDefendPinged, recentDefendTime, maxPushDesire, lockedPushLane, lockedPushLaneUntil, cohesionBoosts, pushAfterDefendUntil, lastDefendDesire, pushAfterDefendSeconds, stateCacheSeconds, gameStateCache, locationStateCache, unitStateCache, ancientThreatRadius, laneTargetCache
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Barracks = Dota.Barracks
@@ -46,6 +46,7 @@ local radiantFountainTpPoint = Utils.RadiantFountainTpPoint
 local direFountainTpPoint = Utils.DireFountainTpPoint
 local Cache = require(GetScriptDirectory() .. "/lib/systems/cache")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+local HgMany = require(GetScriptDirectory() .. "/lib/systems/hg_many")
 local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 -- Our base is being hit. A fresh kill must not pull the team away from it, since
 -- defend desire tops out at 0.6 and the kill floor is 0.91 or 0.99.
@@ -624,7 +625,18 @@ local function ReadAdvantage(gameState, bot)
 	local baseCreeps = (baseHeroes == 0 or small ~= nil) and Utils.BaseUnderCreeps(bot) or false
 	-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5; PushRules.BaseCreepsEnd), nor
 	-- block one from starting in a long dead window (PushRules.LongDead, game 138 74:07-75:06).
+	local creepsThere = baseCreeps
 	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now, PushRules.LongDead(dead, minLeft)) then
+		baseCreeps = false
+	end
+	-- Nor while a defender is on them and no enemy hero is at our base (PushRules.BaseCreepsDefended, #405 game 256). Read
+	-- whenever they are there in a running window: the defend-ping gate needs it with a healthy Ancient too.
+	if
+		creepsThere
+		and baseHeroes == 0
+		and advantage.desire ~= nil
+		and Push.BaseCreepsDefendedRead(advantage, now, baseCreeps)
+	then
 		baseCreeps = false
 	end
 	local baseHit = baseHeroes >= 1 and small == nil or baseCreeps
@@ -698,24 +710,15 @@ local function ReadAdvantage(gameState, bot)
 		advantage.restartTarget, advantage.longLaneAt = nil, nil
 		local endWhy = why
 		if desire == nil then
-			if baseHit then
-				endWhy = "base-threat"
-			elseif why == "aegis-hg" or Push.IsDeadHgSkip(why) then
-				endWhy = why
-			elseif string.find(advantage.why or "", "aegis", 1, true) and not aegisHeld then
-				endWhy = "aegis-gone"
-			elseif PushRules.AdvantageLostToOurDeaths(input, #(GetTeamPlayers(GetTeam()) or {})) then
-				-- The enemy dead still open a window with all of ours alive: our deaths ended it, not their respawn
-				-- (#324 game 100 t=1732: advantage-end why=respawn with alive=3/2).
-				endWhy = "our-deaths"
-			elseif KillWindow.Tick().buyback then
-				endWhy = "buyback"
-			elseif advantage.why == "keep" then
-				-- A kept window (Push.AdvantageKeep) whose lead, Ancient or heroes at it went.
-				endWhy = "keep-lost"
-			else
-				endWhy = "respawn"
-			end
+			endWhy = PushRules.WindowEndReason({
+				base = baseHit,
+				why = why,
+				hgSkip = Push.IsDeadHgSkip(why),
+				was = advantage.why,
+				aegisHeld = aegisHeld,
+				ourDeaths = PushRules.AdvantageLostToOurDeaths(input, #(GetTeamPlayers(GetTeam()) or {})),
+				buyback = KillWindow.Tick().buyback,
+			})
 		end
 		pcall(
 			print,
@@ -946,6 +949,243 @@ function Push.BaseCreepsEnd(running, now, longDead)
 		)
 	end
 	return false
+end
+-- Creeps alone at our base with a defender on them keep a running window (PushRules.BaseCreepsDefended, #405 game 256
+-- t=5445). The rims and their bots come from the team's base assignment (DefendSplit.TeamRead, required lazily as
+-- roshan_window.lua does). `ending`: the creeps would end the window now (the line prints only then; with a healthy
+-- Ancient BaseCreepsEnd keeps it already). A read that is not defended still keeps it for PushRules.CREEPS_DEFENDED_GRACE
+-- seconds after the last one that was (why=grace). Line (per team, on a change of the rims, defenders or why, else every
+-- 10s): [SHy-PUSH] <team> advantage-keep why=creeps-defended|grace rim=<lane:creeps,...> defender=<names> anc= window=.
+-- Sets advantage.creepsDefendedLanes ({ [lane] = true }: the base lanes, for the defend-ping gate).
+function Push.BaseCreepsDefendedRead(advantage, now, ending)
+	local ok, kept = pcall(Push.BaseCreepsDefendedReadRaw, advantage, now, ending)
+	if not ok then
+		if not Push.creepsDefendedErrorLogged then
+			Push.creepsDefendedErrorLogged = true
+			pcall(print, string.format("[SHy-ERROR] t=%.0f push creeps-defended: %s", now, tostring(kept)))
+		end
+		return false
+	end
+	return kept == true
+end
+function Push.BaseCreepsDefendedReadRaw(advantage, now, ending)
+	local team = GetTeam()
+	local read = require(GetScriptDirectory() .. "/lib/systems/defend_split").TeamRead(team)
+	local assignment = type(read) == "table" and read.assignment or nil
+	if assignment == nil or not assignment.active then
+		return false
+	end
+	local rims = {}
+	for lane, rim in pairs(assignment.rims or {}) do
+		rims[#rims + 1] = {
+			lane = lane,
+			why = rim.why,
+			heroes = rim.heroes or 0,
+			need = rim.need,
+			near = rim.enemyNear or 0,
+			assigned = (assignment.count or {})[lane] or 0,
+		}
+	end
+	local defended, readWhy = PushRules.BaseCreepsDefended(0, rims)
+	local why = "creeps-defended"
+	if defended then
+		advantage.creepsDefendedAt = now
+	elseif readWhy ~= "heroes" and PushRules.CreepsDefendedGrace(advantage.creepsDefendedAt, now) then
+		why = "grace"
+	else
+		return false
+	end
+	-- The defend-ping gate of Push.GetPushDesire reads these: a ping from a base lane does not stop the kept window.
+	advantage.creepsDefendedLanes = {}
+	for _, rim in ipairs(rims) do
+		if type(rim.lane) == "number" then
+			advantage.creepsDefendedLanes[rim.lane] = true
+		end
+	end
+	advantage.creepsKeptAt = now
+	if not ending then
+		return true
+	end
+	table.sort(rims, function(a, b)
+		return tostring(a.lane) < tostring(b.lane)
+	end)
+	local rimParts, names = {}, {}
+	for _, rim in ipairs(rims) do
+		if rim.near >= 1 then
+			rimParts[#rimParts + 1] = string.format("%s:%d", Push.LaneText(rim.lane), rim.near)
+		end
+	end
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and (assignment.assign or {})[member:GetPlayerID()] ~= nil then
+			names[#names + 1] = ShortHeroName(member)
+		end
+	end
+	table.sort(names)
+	local rimText = #rimParts > 0 and table.concat(rimParts, ",") or "-"
+	local defenderText = #names > 0 and table.concat(names, ",") or "-"
+	local key = why .. "|" .. rimText .. "|" .. defenderText
+	if key ~= advantage.creepsDefendedKey or now >= (advantage.creepsDefendedLogAt or -999) then
+		advantage.creepsDefendedKey, advantage.creepsDefendedLogAt = key, now + 10
+		local ancient = GetAncient(team)
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s advantage-keep why=%s rim=%s defender=%s anc=%.2f window=%s",
+				now,
+				team == TEAM_DIRE and "dire" or "radiant",
+				why,
+				rimText,
+				defenderText,
+				ancient ~= nil and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) or 0,
+				tostring(advantage.why)
+			)
+		)
+	end
+	return true
+end
+-- A lane id (1-3) or the base rim's "base" as text for a log line.
+function Push.LaneText(lane)
+	return ({ [Lane.Top] = "top", [Lane.Mid] = "mid", [Lane.Bot] = "bot" })[lane] or tostring(lane)
+end
+-- The running window was kept for defended base creeps in the last second (Push.BaseCreepsDefendedRead), and `lane`
+-- (a defend ping's lane) is one of our base lanes then (nil: no lane given, not covered).
+function Push.CreepsDefendedNow(advantage, now, lane)
+	return advantage ~= nil
+		and advantage.desire ~= nil
+		and now - (advantage.creepsKeptAt or -999) <= 1
+		and lane ~= nil
+		and (advantage.creepsDefendedLanes or {})[lane] == true
+end
+-- [SHy-PUSH] <hero> push-gate-skip why=defend-ping covered=creeps-defended lane= window=: a defend ping did not stop
+-- this bot's push in a window kept for defended base creeps. Once per 10s per bot.
+function Push.LogDefendPingSkip(bot, lane, advantage)
+	local now = DotaTime()
+	if now < (bot._defendPingSkipLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._defendPingSkipLogAt = now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s push-gate-skip why=defend-ping covered=creeps-defended lane=%s window=%s",
+			now,
+			ShortHeroName(bot),
+			tostring(lane),
+			tostring(advantage ~= nil and advantage.why or "-")
+		)
+	)
+end
+-- Roshan waits for the next enemy base building in reach (PushRules.RoshanWaitsForTarget, #405 game 256 t=5457-5467).
+-- Read from mode_roshan_generic.lua before a new call; once a second per team. The building: a standing barracks, T4
+-- or Ancient that can be hit now, the one nearest to our second-nearest living hero (ROSHAN_WAIT_HEROES). The clock:
+-- the shortest respawn of their dead (the window's read when fresh, else KillWindow.DeadCounts). The take: that
+-- hero's walk and the building's fall at the team's damage (the base-first estimate, as Push.DeadHgTarget reads it).
+-- Line (per team, on a change of the answer or the building, else every 5s while it waits): [SHy-PUSH] <hero>
+-- wipe-vs-roshan team= winner=push why=target-in-reach target= dist= take= respawnLeft= dead= window=; when the wait
+-- ends: winner=roshan why=far|short|no-window|no-target.
+Push.roshanWait = {}
+function Push.RoshanWaitsForBaseTarget(bot)
+	local ok, wait = pcall(Push.RoshanWaitsForBaseTargetRaw, bot)
+	if not ok then
+		if not Push.roshanWaitErrorLogged then
+			Push.roshanWaitErrorLogged = true
+			pcall(print, string.format("[SHy-ERROR] t=%.0f push roshan-wait: %s", DotaTime(), tostring(wait)))
+		end
+		return false
+	end
+	return wait == true
+end
+function Push.RoshanWaitsForBaseTargetRaw(bot)
+	local team = GetTeam()
+	local now = DotaTime()
+	local state = Push.roshanWait[team]
+	if state == nil then
+		state = { at = -999, on = false, target = nil, logAt = -999, logKey = nil }
+		Push.roshanWait[team] = state
+	end
+	if now - state.at < 1 and now >= state.at then
+		return state.on
+	end
+	state.at = now
+	local adv = advantageByTeam[team]
+	local dead, minLeft
+	if adv ~= nil and now - (adv.at or -999) <= 2 then
+		dead, minLeft = adv.dead, adv.minLeft
+	else
+		local deadNow, _, left = KillWindow.DeadCounts()
+		dead, minLeft = deadNow, left
+	end
+	local group = Push.DeadHgGroup()
+	local enemyTeam = GetOpposingTeam()
+	local buildings = {}
+	local function add(unit)
+		if Push.IsBuildingStanding(unit) and not unit:IsInvulnerable() then
+			buildings[#buildings + 1] = unit
+		end
+	end
+	add(GetAncient(enemyTeam))
+	add(GetTower(enemyTeam, Tower.Base1))
+	add(GetTower(enemyTeam, Tower.Base2))
+	for barracksId = 0, 5 do
+		add(GetBarracks(enemyTeam, barracksId))
+	end
+	local best, bestDist, bestSpeed = nil, nil, nil
+	for _, building in ipairs(buildings) do
+		local location = building:GetLocation()
+		local list = {}
+		for _, member in ipairs(group.members or {}) do
+			list[#list + 1] = {
+				dist = math.sqrt((member.x - location.x) ^ 2 + (member.y - location.y) ^ 2),
+				speed = member.speed,
+			}
+		end
+		local dist, speed = PushRules.ReachDist(list, PushRules.ROSHAN_WAIT_HEROES)
+		if dist ~= nil and (bestDist == nil or dist < bestDist) then
+			best, bestDist, bestSpeed = building, dist, speed
+		end
+	end
+	local take = nil
+	if best ~= nil then
+		local baseFirst = Push.baseFirstCache ~= nil and Push.baseFirstCache[team] or nil
+		local dmg5s = baseFirst ~= nil
+				and now - (baseFirst.at or -999) <= Push.BASE_FIRST_T4_FRESH
+				and baseFirst.src ~= "estimate-raw"
+				and baseFirst.dmg5s
+			or nil
+		take = PushRules.ReachTake(bestDist, bestSpeed, PushRules.FallSeconds(best:GetHealth(), dmg5s))
+	end
+	local on, why = PushRules.RoshanWaitsForTarget({
+		dist = bestDist,
+		respawnLeft = minLeft,
+		take = take,
+		was = state.on and state.target == best,
+	})
+	local wasOn = state.on
+	state.on, state.target = on, on and best or nil
+	local targetName = best ~= nil and (string.gsub(best:GetUnitName(), "npc_dota_", "")) or "-"
+	local key = tostring(on) .. "|" .. targetName
+	if (on and (key ~= state.logKey or now >= state.logAt)) or (wasOn and not on) then
+		state.logKey, state.logAt = key, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s winner=%s why=%s target=%s dist=%s take=%s respawnLeft=%s dead=%d window=%s",
+				now,
+				ShortHeroName(bot),
+				team == TEAM_DIRE and "dire" or "radiant",
+				on and "push" or "roshan",
+				why,
+				targetName,
+				Push.WipeRoshText(bestDist, "%.0f"),
+				Push.WipeRoshText(take, "%.0f"),
+				Push.WipeRoshText(minLeft, "%.0f"),
+				dead or 0,
+				adv ~= nil and adv.desire ~= nil and tostring(adv.why) or "-"
+			)
+		)
+	end
+	return on
 end
 -- The team's advantage window is running (for bots/lib/systems/roshan_window.lua's peek): read within the last 2s.
 -- A window whose hold dropped (Push.WindowHoldTick, #405: the push group can't take its target) is not running for
@@ -3016,8 +3256,15 @@ function Push.GetPushDesireHelper(bot, lane)
 	if gameState.aliveAllyCount <= gameState.aliveEnemyCount - 2 then
 		return NoPush(bot, "outnumbered-alive")
 	end
+	-- Not in a window kept for defended base creeps (Push.CreepsDefendedNow, #405 game 256): the defender's own ping
+	-- for them would stop every pusher for 5s.
 	if wasDefendPinged then
-		return NoPush(bot, "defend-ping")
+		local pings = (Fu.Utils.GameStates or {}).defendPings
+		if advDesire ~= nil and Push.CreepsDefendedNow(adv, DotaTime(), pings ~= nil and pings.lane or nil) then
+			Push.LogDefendPingSkip(bot, lane, adv)
+		else
+			return NoPush(bot, "defend-ping")
+		end
 	end
 	-- Base threat still cancels most pushes, but allow finishing a live HG fight.
 	if enemyHeroesAtAncient >= 1 then
@@ -3281,7 +3528,16 @@ function Push.GetPushDesireHelper(bot, lane)
 	})
 	local hgMode = "none"
 	local hgReadyRead = nil
-	if isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
+	-- Four or five of theirs living: their towers and the net worth decide whether an ordinary push goes up (hg_many.lua,
+	-- #405). A strength push asks for itself; a push window (dead enemies, the Aegis) is not asked.
+	local manyHold = isNearEnemyFountain
+		and advDesire == nil
+		and not strengthGroup
+		and not HgMany.Allows(team, lane, "gate")
+	if manyHold then
+		hgMode = "hold"
+		CapPush(0.15, "hg-many")
+	elseif isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
 			team = team,
 			enemyFountain = enemyFountainTpPoint,
@@ -3525,9 +3781,29 @@ function Push.GetPushDesireHelper(bot, lane)
 			i = i + 1
 		end
 	end
-	if isBotOnlyGame == nil then
-		isBotOnlyGame = not Fu.Utils.IsHumanPlayerInTeam(GetTeam())
-			and not Fu.Utils.IsHumanPlayerInTeam(GetOpposingTeam())
+	-- The cohesion boosts below (lane lock, push floors, supports following a lane, push after a defend) were off in any
+	-- game with a human on either team, which also took them from the bots next to the human (#303). Now they apply to
+	-- every team that has bots (TeamGroup.CohesionBoosts); one line per team says so.
+	if cohesionBoosts == nil then
+		local botCount = 0
+		for _, playerId in ipairs(GetTeamPlayers(GetTeam())) do
+			if IsPlayerBot(playerId) then
+				botCount = botCount + 1
+			end
+		end
+		cohesionBoosts = Fu.TeamGroup.CohesionBoosts(botCount)
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f cohesion-boosts team=%s on=%s bots=%d human_on_team=%s human_on_other=%s",
+				DotaTime(),
+				GetTeam() == Team.Radiant and "radiant" or "dire",
+				tostring(cohesionBoosts),
+				botCount,
+				tostring(Fu.Utils.IsHumanPlayerInTeam(GetTeam())),
+				tostring(Fu.Utils.IsHumanPlayerInTeam(GetOpposingTeam()))
+			)
+		)
 	end
 	-- Finish a tower the group can kill (#12, game 047 ~18:00: Radiant went back and forth under Dire's bottom T2 while
 	-- it was nearly dead, the backdoor and low-HP caps holding push at 0.25). Under 25% HP, or the damage of the allies
@@ -3722,7 +3998,7 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 		return false
 	end
-	if isBotOnlyGame and not gameState.isLaningPhase and not gameState.isEarlyGame then
+	if cohesionBoosts and not gameState.isLaningPhase and not gameState.isEarlyGame then
 		if pushingTeammates >= 2 and lane == teamPushLane then
 			local laneFront = GetLaneFrontLocation(team, lane, 0)
 			local ourFountainTpPoint = team == Team.Radiant and radiantFountainTpPoint or direFountainTpPoint
@@ -3986,7 +4262,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			groupHurt = true
 		end
 	end
-	if isBotOnlyGame then
+	if cohesionBoosts then
 		if not gameState.isLaningPhase then
 			pushDesire = math.max(pushDesire, 0.02)
 		end
@@ -4022,7 +4298,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			end
 		end
 	end
-	if isBotOnlyGame then
+	if cohesionBoosts then
 		local defendDesire = GetDefendLaneDesire(lane)
 		local previousDefendDesire = lastDefendDesire[lane] or 0
 		lastDefendDesire[lane] = defendDesire
@@ -4150,15 +4426,12 @@ function Push.WhichLaneToPush(bot, lane)
 			if botLaneTarget ~= nil then
 				botCost = botCost + GetUnitToUnitDistance(allyHero, botLaneTarget) * 0.9 * 0.4
 			end
-			if Fu.IsCore(allyHero) and allyHero and not allyHero:IsBot() then
-				topCost = topCost * 0.2
-				midCost = midCost * 0.2
-				botCost = botCost * 0.2
-			elseif not Fu.IsCore(allyHero) then
-				topCost = topCost * 1.5
-				midCost = midCost * 1.5
-				botCost = botCost * 1.5
-			end
+			-- A human core no longer pulls the team push lane to where they stand (x0.2 before #303): the human is
+			-- one hero like the others, and the bots do not walk into a lane in pieces after them.
+			local laneWeight = Fu.TeamGroup.LaneCostWeight(Fu.IsCore(allyHero))
+			topCost = topCost * laneWeight
+			midCost = midCost * laneWeight
+			botCost = botCost * laneWeight
 			topLaneCost = topLaneCost + topCost
 			midLaneCost = midLaneCost + midCost
 			botLaneCost = botLaneCost + botCost
@@ -4497,7 +4770,7 @@ recentDefendTime = 0
 maxPushDesire = 0.525
 lockedPushLane = nil
 lockedPushLaneUntil = 0
-isBotOnlyGame = nil
+cohesionBoosts = nil
 pushAfterDefendUntil = {}
 lastDefendDesire = {}
 pushAfterDefendSeconds = 10
@@ -10810,9 +11083,36 @@ function Push.WindowEndWithdrawTick(bot)
 		alliesNear = math.max(alliesNear, sample.n)
 	end
 	local enemyHalf = Fu.IsInEnemyArea(bot)
-	local alliesAlive, enemiesAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
 	-- Enemies back within WINDOW_END_RESPAWN_SOON count as alive for the allies / join stays (game 215 fix, t=4950).
-	local respawnSoon = KillWindow.EnemiesBackWithin(PushRules.WINDOW_END_RESPAWN_SOON)
+	-- Both counts come from one read now (KillWindow.EnemiesAliveAndBack, #87 game 257 fix): the alive count kept a
+	-- second per bot (Fu.GetNumOfAliveHeroes) missed an enemy who had just respawned, so the base close-out stayed on
+	-- theirs=3 for one tick. Ours is read now too (Utils.GetNumOfAliveHeroes, no cache).
+	local alliesAlive = Utils.GetNumOfAliveHeroes(false)
+	local enemiesAlive, respawnSoon = KillWindow.EnemiesAliveAndBack(PushRules.WINDOW_END_RESPAWN_SOON)
+	-- The kept counts, only to log when they differ (the case the fix is for). Line (once per 5s per bot):
+	-- [SHy-PUSH] window-end-count ours= theirs= alive= soon= keptOurs= keptAlive=.
+	local keptOurs, keptAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
+	if
+		(keptOurs ~= alliesAlive or keptAlive ~= enemiesAlive)
+		and now >= (bot._windowEndCountLogAt or -999)
+		and not Fu.IsMeepoClone(bot)
+	then
+		bot._windowEndCountLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-count ours=%d theirs=%d alive=%d soon=%d keptOurs=%d keptAlive=%d",
+				now,
+				ShortHeroName(bot),
+				alliesAlive,
+				enemiesAlive + respawnSoon,
+				enemiesAlive,
+				respawnSoon,
+				keptOurs,
+				keptAlive
+			)
+		)
+	end
 	-- Deep in their base (near their Ancient) after their respawn ended the window: kept for this window end, so a bot
 	-- walking out does not stay again at the radius' edge (game 215 fix, t=4424).
 	local respawnEnd = adv.windowEndWhy == "respawn"
@@ -10833,6 +11133,8 @@ function Push.WindowEndWithdrawTick(bot)
 			or enemyAncient ~= nil and GetUnitToUnitDistance(bot, enemyAncient) <= PushRules.WINDOW_END_DEEP_RADIUS
 	end
 	local theirs = enemiesAlive + respawnSoon
+	-- Their tier 3 and tier 4 towers standing: with none left, more of ours stay against four too (#405).
+	local towersUp = HgMany.BaseTowersUp(GetTeam())
 	-- A group push this bot was asked into lately (the group-join in Push.GetPushDesireHelper), game 186 fix.
 	local join = bot._groupJoinSeen
 	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
@@ -10864,6 +11166,7 @@ function Push.WindowEndWithdrawTick(bot)
 		-- The base close-out (why=outnumber).
 		enemyBase = enemyBase,
 		raxDown = raxDown,
+		towersUp = towersUp,
 	})
 	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
 	local changedAt, held
@@ -10948,7 +11251,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f",
+				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f towers=%d soon=%d",
 				now,
 				ShortHeroName(bot),
 				alliesAlive,
@@ -10958,7 +11261,9 @@ function Push.WindowEndWithdrawTick(bot)
 				deepBase and 1 or 0,
 				now - adv.windowEndAt,
 				tostring(adv.windowEndWhy or "-"),
-				Fu.GetHP(bot)
+				Fu.GetHP(bot),
+				towersUp,
+				respawnSoon
 			)
 		)
 	end
@@ -11630,6 +11935,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		bot._gatherSpotHold = nil
 	end
 	local act, why = PushRules.GatherAct({
+		shrug = PushRules.GatherShrugs({
+			gathering = where == "gather",
+			towerHit = bot:WasRecentlyDamagedByTower(2.0),
+			creeps = attackers,
+			hp = Fu.GetHP(bot),
+			toDie = toDie,
+		}),
 		waitAge = waitAge,
 		heroesNear = #(bot:GetNearbyHeroes(1000, true, BotMode.None) or {}),
 		creepsOnMe = attackers,
@@ -11672,7 +11984,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	end
 	-- At our own base with no creep to hit (PushRules.GatherAct atOwnBase, #87 item 222): no wait, its spot, its block
 	-- or its block-hold; the push's own step runs. Line (5s per bot): [SHy-PUSH] gather-act-skip why=own-base.
-	if why == "own-base-step" then
+	-- The same for one or two creeps on a healthy pusher (PushRules.GatherShrugs, #87 item 95): why=shrug.
+	if why == "own-base-step" or why == "shrug" then
 		bot._gatherSpotHold = nil
 		bot._gatherSpotBlockUntil = nil
 		bot._gatherWaitState = nil
@@ -11681,9 +11994,10 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s gather-act-skip why=own-base where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
+					"[SHy-PUSH] t=%.0f %s gather-act-skip why=%s where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
 					now,
 					ShortHeroName(bot),
+					why == "shrug" and why or "own-base",
 					where,
 					attackers,
 					math.min(toDie, 99),
@@ -11807,10 +12121,19 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 					end
 				end
 			end
+			-- Another of our heroes at that wave (PushRules.GatherSpotHold allies).
+			local alliesAtWave = 0
+			for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BotMode.None) or {}) do
+				if ally ~= bot and Fu.IsValidHero(ally) and GetUnitToLocationDistance(ally, spotHold.from) <= range then
+					alliesAtWave = alliesAtWave + 1
+				end
+			end
 			local hold, holdWhy = PushRules.GatherSpotHold({
 				age = now - spotHold.start,
 				creepsNearSpot = creepsNearSpot,
 				creepsOnMe = attackers,
+				hp = Fu.GetHP(bot),
+				allies = alliesAtWave,
 			})
 			if not hold then
 				bot._gatherSpotLast = spotHold.location
@@ -11833,6 +12156,12 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 							Fu.GetHP(bot)
 						)
 					)
+				end
+				-- Back into the wave an ally fights (#87 item 95): no block, the push's own step runs.
+				if holdWhy == "ally-fights" then
+					bot._gatherSpotBlockUntil = nil
+					bot._gatherWaitState = nil
+					return false
 				end
 				-- Game 109/111: ending into PushThink while the wave presses, or near a tower, thrashes
 				-- (ES t=993; game 111 approach/tower-step-out after wave-left). Stand at the last spot.

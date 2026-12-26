@@ -146,9 +146,15 @@ end
 -- Why the team is busy at the enemy base, else nil (#12, game 087 35:27: the peek picked Ringmaster, pos 1, during
 -- the strength push on the Radiant base): a strength push runs (bots/lib/systems/strength_push.lua), an advantage
 -- window runs (bots/lib/systems/push.lua), or 2+ of ours are within 1600 of one of their T3s, T4s or their Ancient.
+-- Also "our-base": one of our own base entrances needs someone (TempoRules.PeekHomeWhy, #388 game 251).
 local THEIR_HG_RADIUS = 1600
 local THEIR_HG_TOWERS = { TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3, TOWER_BASE_1, TOWER_BASE_2 }
 local function SiegeWhy(team)
+	local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+	local home = Rules.PeekHomeWhy(DefendSplit.TeamRead(team).baseWhy)
+	if home ~= nil then
+		return home
+	end
 	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
 	if StrengthPush.State(team).active == true then
 		return "strength"

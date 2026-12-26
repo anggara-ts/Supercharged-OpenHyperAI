@@ -640,7 +640,8 @@ local function installCombat(Fu)
 		local allyRawPower = 0
 		local enemyRawPower = 0
 		local regenBuffer = bot:GetHealthRegen() * 2.0
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ALL)) do
+		-- Heroes only count here: the hero lists, map-wide, not every unit (#486).
+		for _, unit in pairs(Fu.UnitScan.Heroes()) do
 			if
 				Fu.IsValidHero(unit)
 				and GetUnitToUnitDistance(bot, unit) <= radius
@@ -764,6 +765,15 @@ local function installCombat(Fu)
 			end
 		end
 		local result = allyRawPower > enemyRawPower
+		-- The inputs of the last real read, for logs (#303, game 120: the lane-initiate line prints allyRaw / enemyRaw).
+		-- One table per bot, updated in place; the cached answer above leaves it as it was.
+		local read = bot._weAreStrongerRead
+		if read == nil then
+			read = {}
+			bot._weAreStrongerRead = read
+		end
+		read.allyRaw, read.enemyRaw, read.radius, read.at = allyRawPower, enemyRawPower, radius, DotaTime()
+		read.allies, read.enemies = #allyHeroes, #enemyHeroes
 		if CacheKeys then
 			Fu.Utils.SetCachedVars(CacheKeys.WE_ARE_STRONGER + bot:GetPlayerID(), result)
 		end

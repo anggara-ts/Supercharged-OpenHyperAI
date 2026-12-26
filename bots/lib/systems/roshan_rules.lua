@@ -650,4 +650,39 @@ function RoshanRules.ChaseFinishKeeps(s)
 	return true, "safe-finish"
 end
 
+-- The take's members without the support #518 will hold back from the pit (maintainer, 2026-12-27: "since the support
+-- no longer be able to hit roshan from outside pit, do you need to adjust the strength calculation to start roshan?").
+-- That support neither right-clicks nor tanks, only casts (Fu.IsSteppedOutOfRoshan): its right-click damage and its HP
+-- leave the fit, its spell damage stays. Game 257 t=1438: Radiant committed at fit=group(tank=20,half=17,n=5) and
+-- Techies was held back from t=1453. members: the fit's entries, each with unit, id, dps, spellDps. Returns members,
+-- groupDps, spellDps, heldName (nil: nobody held, or a build without #518's Spread.RoshanHeld).
+function RoshanRules.WithoutHeld(members, groupDps, spellDps)
+	local ok, kept, dps, spell, heldName = pcall(function()
+		local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+		local SpreadRules = require(GetScriptDirectory() .. "/lib/systems/spread_rules")
+		if Spread.RoshanHeld == nil or SpreadRules.SplitHeld == nil then
+			return nil
+		end
+		local units = {}
+		for _, member in ipairs(members or {}) do
+			if member.unit ~= nil then
+				units[#units + 1] = member.unit
+			end
+		end
+		local heldId, name = Spread.RoshanHeld(units)
+		if heldId == nil then
+			return nil
+		end
+		local rest, restDps, allSpell, held = SpreadRules.SplitHeld(members, heldId)
+		if held == nil then
+			return nil
+		end
+		return rest, restDps, allSpell, name
+	end)
+	if not ok or kept == nil then
+		return members, groupDps, spellDps, nil
+	end
+	return kept, dps, spell, heldName
+end
+
 return RoshanRules

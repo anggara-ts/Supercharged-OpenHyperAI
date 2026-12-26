@@ -236,7 +236,9 @@ end
 -- own camps in our half only.
 --   cands: { kind = "wave"|"camp", key =, dist =, enemyHalf =, enemyCamp =, taken = }
 -- Returns the chosen candidate, or nil (the walk goes to our nearest tower, kind=none).
-FarmRules.WINDOW_END_GOAL_RANGE = 7000
+-- 8300: what a hero walks in the 25 s the walk home lasts at most (PushRules.WINDOW_END_WITHDRAW_SECONDS), at a move speed
+-- of about 330. It was 7000: in game 252, 14 walks from deep in their half had no goal, the nearest one 7199 to 9103 away.
+FarmRules.WINDOW_END_GOAL_RANGE = 8300
 FarmRules.WINDOW_END_OWN_HALF = 20
 FarmRules.WINDOW_END_GOAL_CLAIM = 30
 -- A goal camp not reached by then (the walk is at most 25s, the own-half pick 20s after it) is not taken.

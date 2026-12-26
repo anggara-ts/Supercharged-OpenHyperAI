@@ -523,6 +523,31 @@ function KillWindow.EnemiesBackWithin(seconds)
 	end
 	return count
 end
+-- The enemy heroes alive now and the dead ones back within `seconds`, from one IsHeroAlive read per player, so an
+-- enemy who respawns this second is in one of the two counts (#87 game 257 fix). Game 257 t=2533: Bloodseeker's base
+-- close-out read theirs=3 (`window-end-stay why=outnumber ours=5 theirs=3`) the second Primal Beast came back: the
+-- alive count (Fu.GetNumOfAliveHeroes, kept a second per bot) still had him dead and EnemiesBackWithin, which reads
+-- IsHeroAlive now, had him back; his walk home was cleared and taken up again 1 s later. Returns alive, back.
+function KillWindow.EnemiesAliveAndBack(seconds)
+	local now = Now()
+	local alive, back = 0, 0
+	for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			alive = alive + 1
+		else
+			local slot = enemies[pid]
+			if
+				slot ~= nil
+				and not slot.alive
+				and slot.deathAt ~= nil
+				and slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now <= seconds
+			then
+				back = back + 1
+			end
+		end
+	end
+	return alive, back
+end
 function KillWindow.WindowLeft()
 	local now = Now()
 	local left = nil

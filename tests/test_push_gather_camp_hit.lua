@@ -21,6 +21,7 @@ local function hitGame(opts)
 	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
 	local bot = GetBot()
 	bot._loc = Vector(4649, -3699, 0)
+	bot._hp = bot._maxHp * (opts.hp or 1)
 	local game = { bot = bot, Push = Push, laneCreeps = {}, nearCreeps = {} }
 	if opts.neutral then
 		local neutral = T.stub.newUnit({
@@ -122,8 +123,8 @@ T.test("Push.GatherAct: a lane creep past 1200 is not the wave near the bot (stu
 end)
 
 T.test("Push.GatherAct: hit by a wave creep that turned to something else -> the old answers (stub)", function()
-	-- Within 1200 but out of the bot's hits: the no-target step-out.
-	local g = hitGame({ laneCreepAt = 900 })
+	-- Within 1200 but out of the bot's hits: the no-target step-out of a bot at half HP.
+	local g = hitGame({ laneCreepAt = 900, hp = 0.5 })
 	T.eq(g.act(), true, "a gather act")
 	T.ok(g.moved ~= nil and g.attacked == nil, "a step back")
 	T.eq(#g.lines("gather-act act=wait why=no-target where=front attackers=1"), 1, "the no-target wait")
@@ -135,8 +136,50 @@ T.test("Push.GatherAct: hit by a wave creep that turned to something else -> the
 	T.eq(#g.lines("gather-act act=creeps why=hit where=front attackers=1"), 1, "the creep hit")
 end)
 
+T.test("Push.GatherAct: one creep on a healthy pusher -> no step back (#87 item 95, game 252 t=1939; stub)", function()
+	local g = hitGame({ laneCreepAt = 900, hp = 0.98 })
+	T.eq(g.act(), false, "the push's own step runs")
+	T.ok(g.attacked == nil and g.moved == nil, "no order")
+	T.ok(not g.Push.GatherWaitHolding(g.bot), "no wait and no spot hold")
+	T.eq(#g.lines("gather-act act="), 0, "no gather-act line")
+	T.eq(#g.lines("gather-act-skip why=shrug where=front attackers=1"), 1, "the skip line")
+	-- A tower that hits the bot: the old step back.
+	g = hitGame({ laneCreepAt = 900, hp = 0.98 })
+	g.bot.WasRecentlyDamagedByTower = function()
+		return true
+	end
+	T.eq(g.act(), true, "hit by a tower: a gather act")
+	T.ok(g.moved ~= nil, "it steps back")
+end)
+
+T.test("Push.GatherAct: a healed bot leaves its spot when an ally fights the wave (#87 item 95; stub)", function()
+	local g = hitGame({ laneCreepAt = 900, hp = 0.5 })
+	T.eq(g.act(), true, "at half HP: the step-out starts")
+	local ally = nil
+	for _, hero in ipairs(T.stub.teams[g.bot:GetTeam()]) do
+		if hero ~= g.bot then
+			ally = ally or hero
+			hero._loc = Vector(0, 0, 0)
+		end
+	end
+	ally._loc = Vector(4649, -4000, 0)
+	g.bot.GetNearbyHeroes = function(_, _, enemy)
+		return enemy and {} or { g.bot, ally }
+	end
+	g.bot.WasRecentlyDamagedByCreep = function()
+		return false
+	end
+	for second = 1, 5 do
+		T.eq(g.act(1), true, second .. "s: at the spot, the wave is near")
+	end
+	g.bot._hp = g.bot._maxHp
+	T.eq(g.act(1), false, "6s, healed, the ally at the wave: back in")
+	T.eq(#g.lines("gather-spot-end why=ally-fights"), 1, "the end line")
+	T.ok(not g.Push.GatherSpotBlocked(g.bot), "no block, so no why=block-hold")
+end)
+
 T.test("Push.GatherAct: a camp's hits do not keep a step-out from a wave that left (game 246 Io, held=7.2)", function()
-	local g = hitGame({ neutral = true, laneCreepAt = 900 })
+	local g = hitGame({ neutral = true, laneCreepAt = 900, hp = 0.5 })
 	T.eq(g.act(), true, "the wave near: the step-out starts")
 	-- The wave is gone, the camp still hits the bot: the hold runs out as after any wave (GATHER_SPOT_MIN).
 	g.laneCreeps, g.nearCreeps[2] = {}, nil

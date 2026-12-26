@@ -21,6 +21,9 @@ local OPTIONAL = {
 	["bots/customize/build_info"] = "git-ignored, written by tools/build-info.js; bots/customize/version.lua loads it with pcall",
 	-- Remove this entry once PR #401 (which adds the module) is on main.
 	["bots/lib/systems/banner_guard"] = "comes with PR #401; push.lua's gather act loads it with pcall (#12)",
+	-- Remove these two once PR #518 (which adds the modules) is on main.
+	["bots/lib/systems/spread"] = "comes with PR #518; RoshanRules.WithoutHeld loads it inside a pcall (#12)",
+	["bots/lib/systems/spread_rules"] = "comes with PR #518; RoshanRules.WithoutHeld loads it inside a pcall (#12)",
 }
 
 -- Known bugs: "<file> -> <module>" = reason. Reported as expected failures until fixed (then XPASS).

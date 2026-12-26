@@ -1489,6 +1489,10 @@ function ItemPurchaseThink()
 	now = DotaTime()
 	-- #15: what a pause changed in the stash, bag and gold ([SHy-BUY] pause-diff).
 	pcall(PauseDiff.Watch, bot)
+	-- #14: Life Stealer inside a creep; no other think of his runs then.
+	if bot._infestStay ~= nil then
+		pcall(require(GetScriptDirectory() .. "/lib/systems/infest_watch").Tick, bot)
+	end
 	local isStale, currentHero, currentName = Fu.IsStaleARDMHero(bot, botName)
 	if isStale then
 		return
