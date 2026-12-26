@@ -1355,7 +1355,28 @@ end
 -- four Dire heroes were dead as the fort fell and no buyback line said why). cost / cd: the buyback's gold cost and
 -- cooldown; base: enemy heroes seen within 1600 of our Ancient.
 -- Buyback helpers share one chunk local (the 200-local limit).
-local Buyback = {}
+local Buyback = {
+	LastStand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules"),
+	KillWindowRules = require(GetScriptDirectory() .. "/lib/systems/kill_window_rules"),
+}
+-- While alive (once a second): the reincarnation delay a death now would have, nil when none is ready (#294).
+-- Own hero only: the Aegis in the inventory, or Wraith King's Reincarnation learned and off cooldown.
+function Buyback.NoteReincarnation()
+	if DotaTime() < (Buyback.reincarnationReadAt or -99) + 1 then
+		return
+	end
+	Buyback.reincarnationReadAt = DotaTime()
+	local delay = nil
+	if bot:FindItemSlot("item_aegis") >= 0 then
+		delay = Buyback.KillWindowRules.AEGIS_REINCARNATE
+	elseif bot:GetUnitName() == "npc_dota_hero_skeleton_king" then
+		local reincarnation = bot:GetAbilityByName("skeleton_king_reincarnation")
+		if reincarnation ~= nil and reincarnation:GetLevel() > 0 and reincarnation:GetCooldownTimeRemaining() <= 0 then
+			delay = Buyback.KillWindowRules.WK_REINCARNATE
+		end
+	end
+	Buyback.reincarnateDelay = delay
+end
 function Buyback.BuybackLog(what, why, ancientHp, remaining)
 	local ancient = GetAncient(GetTeam())
 	ancientHp = ancientHp or (ancient ~= nil and Fu.GetHP(ancient) or 1)
@@ -1583,7 +1604,7 @@ local function ConsiderBuyback()
 	end
 	Usage.SetTalkMessage()
 	Usage.AnswerAboutRequest()
-	if bot:GetLevel() <= 15 or bot:HasModifier("modifier_arc_warden_tempest_double") or not Fu.Role.ShouldBuyBack() then
+	if bot:HasModifier("modifier_arc_warden_tempest_double") or not Fu.Role.ShouldBuyBack() then
 		return
 	end
 	if bot:IsAlive() and deathTime ~= 0 then
@@ -1595,6 +1616,7 @@ local function ConsiderBuyback()
 		end
 	end
 	if bot:IsAlive() then
+		Buyback.NoteReincarnation()
 		return
 	end
 	if not bot:HasBuyback() then
@@ -1602,10 +1624,34 @@ local function ConsiderBuyback()
 		Buyback.BuybackSkipLog("no-buyback", nil, Usage.GetRemainingRespawnTime())
 		return
 	end
+	-- Reincarnating (the Aegis, or Wraith King's ultimate): a buyback would buy nothing (#294).
+	if Buyback.LastStand.Reincarnating(Buyback.reincarnateDelay, DotaTime() - deathTime) then
+		return
+	end
 	local ancient = GetAncient(GetTeam())
 	local respawnTime = bot:GetRespawnTime()
 	local remainingRespawnTime = Usage.GetRemainingRespawnTime()
 	local ancientHp = ancient ~= nil and Fu.GetHP(ancient) or 1
+	-- The last stand (#294, maintainer 2026-12-23: "always buyback"): enemy heroes at our Ancient or its T4s, seen or
+	-- last seen within 5s, and a buyback that saves more than a few seconds: any level, any position. The rules below
+	-- keep a dead bot out at level 15 or lower, with fewer enemies at the base than our alive heroes, or as a support
+	-- while the Ancient is above 80%.
+	if
+		ancient ~= nil
+		and Buyback.LastStand.AncientBuyback(
+			#Fu.GetLastSeenEnemiesNearLoc(ancient:GetLocation(), Buyback.LastStand.BUYBACK_RADIUS),
+			remainingRespawnTime
+		)
+	then
+		Buyback.BuybackNow("ancient-stand", ancientHp, remainingRespawnTime)
+		-- The stand it buys back for (game 243 t=3884-3892): the retreat mode keeps the bot in it while the base siege
+		-- lasts (mode_retreat_generic.lua Retreat.BuybackStandTick, LastStandRules.BuybackStand).
+		bot._buybackStand = { at = DotaTime() }
+		return
+	end
+	if bot:GetLevel() <= 15 then
+		return
+	end
 	-- Game 037: this compared the Ancient's absolute HP with 0.8 and a table with 0, so it never fired.
 	-- Fu.GetEnemiesAroundLoc returns a threat score, not a count.
 	if ancient ~= nil and ancientHp < 0.8 then
