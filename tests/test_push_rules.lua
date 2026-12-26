@@ -1821,6 +1821,30 @@ T.test("window end: a group-join wins over the walk home, which holds 6s (game 1
 	T.ok(R.WINDOW_END_ALLIES_RADIUS >= R.WINDOW_END_WITHDRAW_RADIUS, "the allies count reads at least as far")
 end)
 
+T.test("window end: a lost fight keeps its name, so the group walks home (game 254 t=1986)", function()
+	local R = rules()
+	-- Dire at Radiant's mid tier 2 with the Aegis still held, 4 of ours against 4: stored as respawn, and three of the four
+	-- stayed for the allies near.
+	local s = { why = "losing-fight", was = "aegis", aegisHeld = true, base = false }
+	T.eq(R.WindowEndReason(s), "losing-fight", "not respawn")
+	s.ourDeaths, s.buyback = true, true
+	T.eq(R.WindowEndReason(s), "losing-fight", "nor our deaths or a buyback of the same second")
+	-- The other ends, as before.
+	T.eq(R.WindowEndReason({ base = true, was = "dead2" }), "base-threat")
+	T.eq(R.WindowEndReason({ why = "aegis-hg", was = "aegis", aegisHeld = true }), "aegis-hg")
+	T.eq(R.WindowEndReason({ why = "dead-hg-time", hgSkip = true, was = "dead2" }), "dead-hg-time")
+	T.eq(R.WindowEndReason({ was = "aegis+dead2", aegisHeld = false }), "aegis-gone")
+	T.eq(R.WindowEndReason({ was = "dead2", ourDeaths = true }), "our-deaths")
+	T.eq(R.WindowEndReason({ was = "dead2", buyback = true }), "buyback")
+	T.eq(R.WindowEndReason({ was = "keep" }), "keep-lost")
+	T.eq(R.WindowEndReason({ was = "dead3" }), "respawn")
+	T.eq(R.WindowEndReason({}), "respawn", "no reason read")
+	-- push.lua stores it and the walk home reads it.
+	local source = T.read("bots/lib/systems/push.lua")
+	T.ok(string.find(source, "endWhy = PushRules.WindowEndReason({", 1, true) ~= nil, "the read stores it")
+	T.ok(string.find(source, 'adv.windowEndWhy == "losing-fight"', 1, true) ~= nil, "the walk reads it")
+end)
+
 T.test("Aegis window: the losing-fight exit (maintainer decision 2026-12-13, game 133 t=2194-2304)", function()
 	local R = rules()
 	-- No enemy died for 40s (Keeper died at t=2230, the window ran to t=2304 and lost five heroes).

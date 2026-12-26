@@ -699,24 +699,15 @@ local function ReadAdvantage(gameState, bot)
 		advantage.restartTarget, advantage.longLaneAt = nil, nil
 		local endWhy = why
 		if desire == nil then
-			if baseHit then
-				endWhy = "base-threat"
-			elseif why == "aegis-hg" or Push.IsDeadHgSkip(why) then
-				endWhy = why
-			elseif string.find(advantage.why or "", "aegis", 1, true) and not aegisHeld then
-				endWhy = "aegis-gone"
-			elseif PushRules.AdvantageLostToOurDeaths(input, #(GetTeamPlayers(GetTeam()) or {})) then
-				-- The enemy dead still open a window with all of ours alive: our deaths ended it, not their respawn
-				-- (#324 game 100 t=1732: advantage-end why=respawn with alive=3/2).
-				endWhy = "our-deaths"
-			elseif KillWindow.Tick().buyback then
-				endWhy = "buyback"
-			elseif advantage.why == "keep" then
-				-- A kept window (Push.AdvantageKeep) whose lead, Ancient or heroes at it went.
-				endWhy = "keep-lost"
-			else
-				endWhy = "respawn"
-			end
+			endWhy = PushRules.WindowEndReason({
+				base = baseHit,
+				why = why,
+				hgSkip = Push.IsDeadHgSkip(why),
+				was = advantage.why,
+				aegisHeld = aegisHeld,
+				ourDeaths = PushRules.AdvantageLostToOurDeaths(input, #(GetTeamPlayers(GetTeam()) or {})),
+				buyback = KillWindow.Tick().buyback,
+			})
 		end
 		pcall(
 			print,

@@ -3060,6 +3060,35 @@ function PushRules.LosingFight(hps, lastEnemyDeathAge)
 	return hurt >= PushRules.LOSING_HURT_COUNT or average < PushRules.LOSING_AVG_HP, hurt, average
 end
 
+-- Why an advantage window ended (push.lua ReadAdvantage), for the advantage-end line and for the walk home after it: the
+-- walk reads "respawn" and "losing-fight". s: base (enemies or creeps in our base), why (what the reads answered), hgSkip
+-- (that answer is the high-ground check of a dead2 / dead3 window), was (the window's own reason), aegisHeld, ourDeaths
+-- (AdvantageLostToOurDeaths), buyback.
+-- A lost fight keeps its name since game 254: until then every one of the 62 losing-fight exits in the logs was stored as
+-- respawn, our-deaths or buyback, so the group never took the walk home that exit is for (game 254 t=1986: three of four
+-- stayed at Radiant's mid tier 2 and died there within 3 s).
+function PushRules.WindowEndReason(s)
+	if s.base then
+		return "base-threat"
+	end
+	if s.why == "aegis-hg" or s.why == "losing-fight" or s.hgSkip then
+		return s.why
+	end
+	if string.find(s.was or "", "aegis", 1, true) and not s.aegisHeld then
+		return "aegis-gone"
+	end
+	if s.ourDeaths then
+		-- The enemy dead still open a window with all of ours alive: our deaths ended it, not their respawn (#324 game 100
+		-- t=1732: advantage-end why=respawn with alive=3/2).
+		return "our-deaths"
+	end
+	if s.buyback then
+		return "buyback"
+	end
+	-- A kept window (Push.AdvantageKeep) whose lead, Ancient or heroes at it went.
+	return s.was == "keep" and "keep-lost" or "respawn"
+end
+
 -- The walk home outbids attack mode (#12, game 132 t=1754-1769): farm's window-end walk ran at
 -- WINDOW_END_WITHDRAW_DESIRE (0.7), and attack mode (0.71-0.95) kept the bots at Dire's mid T2: Shadow Demon tanked the
 -- tower for 8s (0.99 -> 0.47), Visage died there. Their attack mode is Valve's (they are not on
