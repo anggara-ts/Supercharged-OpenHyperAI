@@ -665,6 +665,51 @@ table.dense th {
 	display: block;
 	margin-bottom: 2px;
 }
+.life {
+	font-size: 13.5px;
+	line-height: 1.45;
+}
+.life .lr {
+	display: grid;
+	grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 0.95fr);
+	gap: 4px 12px;
+	padding: 8px 0 8px 10px;
+	border-left: 4px solid var(--axis);
+	border-bottom: 1px solid var(--grid);
+}
+.life .lr.a {
+	border-left-color: var(--s1);
+}
+.life .lr.b {
+	border-left-color: var(--s2);
+}
+.life .lr.d {
+	border-left-color: var(--s3);
+}
+.life .lr.head {
+	border-left-color: transparent;
+	color: var(--ink2);
+	font-size: 12.5px;
+	font-weight: 600;
+}
+.life .ln {
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+.life .bar {
+	padding: 8px 12px;
+	margin: 8px 0;
+	border-radius: 6px;
+	background: var(--band);
+}
+.life small {
+	display: block;
+	color: var(--ink2);
+	font-size: 12.5px;
+}
+.strip .cells.twelve {
+	grid-template-columns: repeat(12, minmax(0, 1fr));
+}
 .cols {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -775,6 +820,15 @@ footer.end {
 	.strip {
 		grid-template-columns: minmax(0, 1fr);
 	}
+	.life .lr {
+		grid-template-columns: 26px minmax(0, 1fr);
+	}
+	.life .lr > :nth-child(n + 3) {
+		grid-column: 2;
+	}
+	.life .lr.head {
+		display: none;
+	}
 	.hbar {
 		grid-template-columns: minmax(96px, 40%) minmax(0, 1fr) 76px;
 	}
@@ -825,7 +879,7 @@ footer.end {
 		<span>Capture: 56.8 minutes, 162,130 frames</span>
 		<span>Core Ultra 5 225H, Arc 130T, 1920x1200, D3D11</span>
 		<span>Control games: ten Valve bots, then our ten, both watched, 40 minutes each (section 10)</span>
-		<span>Written 2026-12-24</span>
+		<span>Written 2026-12-24, section 3 revised 2026-12-25</span>
 	</div>
 	<div class="note" style="margin-top:14px">
 		<div class="h">How to read this report</div>
@@ -1024,7 +1078,7 @@ footer.end {
 
 <section id="engine">
 <h2><span class="n">3</span>How the engine runs the bots every tick</h2>
-<p class="about">Based on the project's own notes from test games (<code>docs/BOT_API_RUNTIME.md</code>), the code on test/next, and the call counts in the game-244 log. Valve documents very little of this. Points that are inferred, not proven, are marked.</p>
+<p class="about">Based on the project's own notes from test games (<code>docs/BOT_API_RUNTIME.md</code>), the code on test/next, the call counts in the game-244 log, the names inside the game's <code>server.dll</code> (installed version of 2026-12-24), and the engine's own "Script function ... took" warnings in the logs of 252 games. Valve documents very little of this. Points that are inferred, not proven, are marked.</p>
 
 <div class="short">
 	<div class="h">Short version</div>
@@ -1033,12 +1087,13 @@ footer.end {
 		<li><b>There are three clocks.</b> Six "think" functions run on every server tick, 30 times a second for each bot. Every mode is asked for its desire about 3 times a second. The winning mode's <code>Think</code> runs about 5 to 6 times a second.</li>
 		<li><b>A mode is one job</b> (laning, farm, retreat, push top). Each mode returns a number: how much it wants to run now. The engine runs the mode with the highest number.</li>
 		<li><b>Valve's code runs wherever we define nothing.</b> That is whole modes (item, evasive maneuvers, watcher, roam), the attack mode for most heroes, and the walking in retreat.</li>
-		<li><b>The item think gets the last word on a frame.</b> An order it gives replaces the mode's order of the same frame.</li>
+		<li><b>One tick has a fixed order for each bot:</b> buy, level up, ask the modes, spells, items, the active mode's <code>Think</code>, courier, buyback, minions (<a href="#tick">the tick, step by step</a>).</li>
+		<li><b>The mode's <code>Think</code> comes after the item think, not before it.</b> On the 5 to 6 ticks a second when it runs, its order is the later one. The item think wins the other ticks because it runs on all 30. An earlier version of this report had this order the wrong way round.</li>
 	</ul>
 </div>
 
 <h3>The functions the engine calls</h3>
-<p>The engine looks for these files in the root of the <code>bots</code> folder, by exact name, and for these function names inside them. Nothing else is called by the engine; everything in <code>bots/lib</code> and <code>bots/heroes</code> is our own code, reached from these functions.</p>
+<p>The engine looks for these files in the root of the <code>bots</code> folder, by exact name, and for these function names inside them. Everything in <code>bots/lib</code> and <code>bots/heroes</code> is our own code, reached from these functions. The one other way in is a callback we hand to the engine ourselves: <code>InstallChatCallback</code> (a chat line) and <code>InstallCastCallback</code> (a spell or item was used). Those run when the event happens, not on a clock.</p>
 <div class="tblwrap"><table class="keepcode">
 <thead><tr><th>File</th><th>Function</th><th>When the engine calls it</th><th>What it gives back</th></tr></thead>
 <tbody>
@@ -1056,7 +1111,9 @@ footer.end {
 <tr><td><code>CourierUsageThink()</code></td></tr>
 <tr><td><code>BuybackUsageThink()</code></td></tr>
 <tr><td><code>item_purchase_generic.lua</code></td><td><code>ItemPurchaseThink()</code></td><td>every server tick</td><td>nothing; it buys and sells</td></tr>
+<tr><td><code>team_desires.lua</code><br><span class="small">we do not have this file</span></td><td><code>TeamThink()</code>, <code>UpdatePushLaneDesires()</code>, <code>UpdateDefendLaneDesires()</code>, <code>UpdateFarmLaneDesires()</code>, <code>UpdateRoamDesire()</code>, <code>UpdateRoshanDesire()</code></td><td>every frame, once per team <span class="unv">from the Valve wiki</span></td><td>team-wide desires. Valve's own code (<code>CDOTA_TeamCommander</code>) answers instead.</td></tr>
 </tbody></table></div>
+<p>The names are fixed because they are written into the game. <code>server.dll</code> holds the file patterns (<code>mode_%s_%%s.lua</code>, <code>ability_item_usage_%%s.lua</code>, <code>item_purchase_%%s.lua</code>, <code>bot_%%s.lua</code>, <code>hero_selection.lua</code>, <code>team_desires.lua</code>) and every function name in this table. The open end of a pattern is <code>generic</code> or a hero's name.</p>
 <p>Each call is made for one bot. Inside the call, <code>GetBot()</code> gives that bot. The engine loads every root file once per bot, so a <code>local</code> at the top of a mode file belongs to one bot.</p>
 
 <h3>One second in the life of one bot</h3>
@@ -1103,15 +1160,97 @@ footer.end {
 	<li><code>bot:ActionImmediate_...</code> happens at once and interrupts nothing: buy an item, level a skill, glyph, chat, send the courier.</li>
 </ul>
 
-<h3>What happens on one tick, in order</h3>
-<ol class="flow">
-	<li><b class="t">Ask the modes (about 3 times a second)</b>The engine calls <code>GetDesire()</code> of every mode. The highest number wins.</li>
-	<li><b class="t">Switch if the winner changed</b><code>OnEnd()</code> of the old mode, <code>OnStart()</code> of the new one.</li>
-	<li><b class="t">Run the active mode (about 5 to 6 times a second)</b>Its <code>Think()</code> gives the bot an order: where to walk, what to hit.</li>
-	<li><b class="t">Run the think functions (every tick)</b>Item use, spell use, level-ups, buying, courier, buyback. An order given here replaces the mode's order of this tick. <span class="unv">order inferred</span></li>
-	<li><b class="t">The engine carries out the orders</b>Path finding, turning, the attack or cast animation. This is engine time. It does not show up in any script timer.</li>
-</ol>
-<p>Step 4 after step 3 is inferred from test games, not documented: in game 206 a walk ordered from the item think held against the push mode's moves of the same frames. The other side of it was seen in game 064: an attack ordered from the item think was replaced by the mode's next <code>Think</code> before the swing landed. So code that needs a few frames (a last hit, a cast) asks our own modes to hold still for that time (<code>OhaCastGuard</code>). A mode run by Valve cannot be asked.</p>
+<h3 id="tick">One server tick, step by step</h3>
+<p>The left column is Valve's code, the middle column is the function of ours that it calls. The engine calls, waits until our function returns, and goes on to the next step. Nothing runs side by side.</p>
+<figure class="card" id="fig-life">
+	<figcaption><div class="ft">What the engine calls for one bot on one tick, from top to bottom</div><div class="fs">The colour is the clock: a step runs only on the ticks when its clock is due. Most ticks have only the blue steps.</div></figcaption>
+	<div class="legend"><span><span class="k" style="background:var(--s1)"></span>every tick, 30 a second</span><span><span class="k" style="background:var(--s2)"></span>desire clock, about 3.2 a second</span><span><span class="k" style="background:var(--s3)"></span>mode clock, 5 to 6 a second</span></div>
+	<div class="life">
+		<div class="bar"><b>The server starts a tick</b> and takes the bots one after the other (<code>CDOTA_Bot::Think</code>). For each bot:</div>
+		<div class="lr head"><span></span><span>The engine (native)</span><span>calls our function</span><span>When</span></div>
+		<div class="lr a"><span class="ln">1</span><div><code>DoBotScriptItemPurchaseThink</code></div><div><code>ItemPurchaseThink()</code><small>buy, sell</small></div><div>every tick, also while dead</div></div>
+		<div class="lr a"><span class="ln">2</span><div><code>DoBotScriptAbilityLevelUpThink</code></div><div><code>AbilityLevelUpThink()</code><small>spend a skill point</small></div><div>every tick, also while dead<small>before step 5; before or after step 3 is not settled</small></div></div>
+		<div class="lr b"><span class="ln">3</span><div><code>CDOTA_Bot::GetMostDesiredMode</code><small>asks <code>CDOTA_BotMode_...::GetDesire</code> of every mode, in one go</small></div><div><code>GetDesire()</code> of each mode file<small>returns a number; a mode without a file of ours answers with Valve's number</small></div><div>about 3.2 a second, also while dead</div></div>
+		<div class="lr b"><span class="ln">4</span><div><code>CDOTA_Bot::UpdateMode</code><small>the highest number becomes the active mode</small></div><div><code>OnEnd()</code> of the old mode, <code>OnStart()</code> of the new one</div><div>only when the winner changed <span class="unv">place inferred</span></div></div>
+		<div class="lr a"><span class="ln">5</span><div><code>DoBotScriptAbilityUsageThink</code></div><div><code>AbilityUsageThink()</code><small>ours only wakes an idle bot; the hero's spells are cast in step 6</small></div><div>every tick, only while alive</div></div>
+		<div class="lr a"><span class="ln">6</span><div><code>DoBotScriptItemUsageThink</code></div><div><code>ItemUsageThink()</code><small>last hits, dodges, kiting, items, hero spells</small></div><div>every tick, only while alive</div></div>
+		<div class="lr d"><span class="ln">7</span><div><code>CDOTA_Bot::DoModeThink</code></div><div><code>Think()</code> of the active mode<small>walk, attack; Valve's own code when the mode has no <code>Think</code> of ours (retreat, attack, item)</small></div><div>5 to 6 a second, only while alive</div></div>
+		<div class="lr a"><span class="ln">8</span><div><code>DoBotScriptCourierUsageThink</code></div><div><code>CourierUsageThink()</code></div><div>every tick, also while dead <span class="unv">dead: inferred</span></div></div>
+		<div class="lr a"><span class="ln">9</span><div><code>DoBotScriptBuybackUsageThink</code></div><div><code>BuybackUsageThink()</code><small>buyback, and in our code also glyph and chat</small></div><div>every tick, also while dead <span class="unv">dead: inferred</span></div></div>
+		<div class="lr a"><span class="ln">10</span><div><code>CDOTA_Bot::DoMinionThink</code></div><div><code>MinionThink(unit)</code><small>once for each illusion or summon</small></div><div>only with such a unit <span class="unv">place seen once</span></div></div>
+		<div class="bar">Then the next bot, from step 1.</div>
+		<div class="bar"><b>The engine carries out the orders that stand:</b> path finding, turning, the attack or cast animation. This is engine time. It does not show up in any script timer.</div>
+	</div>
+	<div class="foot"><span>Native names: <code>server.dll</code>. They are matched to our functions by name; the engine's code was not taken apart.</span></div>
+</figure>
+
+<h4>Most ticks are short</h4>
+<div class="tblwrap"><table class="dense">
+<thead><tr><th>Kind of tick, for one living bot</th><th>Steps that run</th><th class="num">Ticks of 30</th></tr></thead>
+<tbody>
+<tr><td>plain tick</td><td>1, 2, 5, 6, 8, 9</td><td class="num">21 or more</td></tr>
+<tr><td>the modes are asked</td><td>the same, plus 3 (and 4 when the winner changed)</td><td class="num">about 3</td></tr>
+<tr><td>the active mode thinks</td><td>the same, plus 7</td><td class="num">5 to 6</td></tr>
+</tbody></table></div>
+<p>Steps 3 and 7 can also fall on the same tick. While the bot is dead, only 1, 2, 3, 8 and 9 run.</p>
+
+<h4>How the order was found</h4>
+<p>The engine prints a line of its own when a script call takes more than 2 ms: <code>Script function '...' on bot ... took ...ms</code>. The logs of 252 games hold 351,150 of these lines. When a tick is slow enough, several calls of one bot are printed one after the other, and that shows the order. Two such ticks (times are the engine's):</p>
+<pre><code>game 246, skywrath_mage                 game 074, largo
+  ItemPurchaseThink      17.6 ms          AbilityLevelUpThink     7.6 ms
+  GetDesire (5 calls)   123.2 ms          ItemUsageThink         64.0 ms
+  AbilityUsageThink      18.3 ms          Think                  49.8 ms
+  ItemUsageThink        222.1 ms          CourierUsageThink      18.0 ms
+  Think                  37.6 ms          BuybackUsageThink       7.2 ms
+                                          MinionThink             4.7 ms</code></pre>
+<p>A log time is only exact to the second, so two lines in a row can also come from two ticks. The slower the calls, the less likely that is. The table counts both ways round, for all lines and for very slow ones.</p>
+<div class="tblwrap"><table class="dense wrapth keepcode">
+<thead><tr><th>First</th><th>Then</th><th class="num">Printed between two other bots' lines: this way / the other way</th><th class="num">Calls of 15 ms or more on average: this way / the other way</th></tr></thead>
+<tbody>
+<tr><td><code>ItemPurchaseThink</code></td><td><code>GetDesire</code></td><td class="num">15 / 6</td><td class="num">13 / 0</td></tr>
+<tr><td><code>AbilityLevelUpThink</code></td><td><code>ItemUsageThink</code></td><td class="num">17 / 3</td><td class="num">1 / 0</td></tr>
+<tr><td><code>GetDesire</code></td><td><code>AbilityUsageThink</code></td><td class="num">13 / 8</td><td class="num">2 / 0</td></tr>
+<tr><td><code>GetDesire</code></td><td><code>ItemUsageThink</code></td><td class="num">762 / 350</td><td class="num">5 / 1</td></tr>
+<tr><td><code>AbilityUsageThink</code></td><td><code>ItemUsageThink</code></td><td class="num">29 / 9</td><td class="num">2 / 1</td></tr>
+<tr><td><b><code>ItemUsageThink</code></b></td><td><b>the mode's <code>Think</code></b></td><td class="num"><b>88 / 24</b></td><td class="num"><b>4 / 0</b></td></tr>
+<tr><td><code>ItemUsageThink</code></td><td><code>CourierUsageThink</code></td><td class="num">18 / 3</td><td class="num">3 / 0</td></tr>
+<tr><td>the mode's <code>Think</code></td><td><code>BuybackUsageThink</code></td><td class="num">3 / 0</td><td class="num">1 / 0</td></tr>
+</tbody></table></div>
+<ul>
+	<li><b>Step 1 has a second proof.</b> Our timer closes a bot's first 10-second window at the first timed call of a tick. <code>ItemPurchaseThink</code> has exactly one call more than the other think functions in 1,571 of the 1,616 windows that show both. That happens only when it opens the window and closes it, so it comes first.</li>
+	<li><b>Steps 8 to 10 rest on few samples.</b> The courier after the mode's <code>Think</code>, the buyback after the courier, and the minions last were each seen in one very slow tick only.</li>
+	<li><b>What would settle it:</b> the call trace <code>Customize.Debug_Meepo_Trace</code> (<code>bots/lib/systems/meepo_trace.lua</code>) prints every call with its start and end. One game with a bot Meepo and that switch on gives the exact order. No log on this laptop holds such lines yet.</li>
+</ul>
+
+<h4>Whose order stands</h4>
+<p>A plain order (<code>Action_...</code>) replaces the one before it. So the last step that gives one decides what the bot does on that tick.</p>
+<figure class="card">
+	<figcaption><div class="ft">Twelve ticks in which the item think and the mode want different things</div><div class="fs">An example, not a recording: the item think gives an order on every tick, the mode's Think on every sixth.</div></figcaption>
+	<div class="strip">
+		<div class="lab"><b>Step 6: item think</b><small>gives an order on every tick</small></div>
+		<div class="cells twelve" aria-label="all 12 ticks"><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span></div>
+		<div class="lab"><b>Step 7: the mode's Think</b><small>gives an order when it runs</small></div>
+		<div class="cells twelve" aria-label="ticks 4 and 10 of 12"><span class="c"></span><span class="c"></span><span class="c"></span><span class="c d"></span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c d"></span><span class="c"></span><span class="c"></span></div>
+		<div class="lab"><b>The order that stands</b><small>at the end of the tick</small></div>
+		<div class="cells twelve" aria-label="the mode's order on ticks 4 and 10, the item think's on the others"><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c d"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c a"></span><span class="c d"></span><span class="c a"></span><span class="c a"></span></div>
+	</div>
+</figure>
+<ul>
+	<li><b>A walk from the item think wins</b> when it is ordered again on every tick: the mode's order lasts one tick, about 33 ms. Seen in game 206, where such a walk held against the push mode's moves.</li>
+	<li><b>A single attack or cast from the item think can lose.</b> It needs several ticks to land, and the next <code>Think</code> replaces it. Seen in game 064: the attack was gone before the swing landed. So code that needs a few ticks asks our own modes to hold still for that time (<code>OhaCastGuard</code>). A mode run by Valve cannot be asked.</li>
+	<li><b>An item used in step 6 is at risk on the same tick</b> when step 7 follows it. <span class="unv">follows from the order, not seen in a log</span></li>
+</ul>
+
+<h4>From the native call to our code and back</h4>
+<p>The engine does not call our function directly. When a root file loads, we put wrappers around it under the same name, and the engine finds the outermost one:</p>
+<pre><code>engine: DoBotScriptItemUsageThink          starts its own clock
+  Perf.Wrap                                reads the clock and the Lua memory
+    OHA_Guard                              catches an error, prints [SHy-ERROR]
+      ItemUsageThink                       our rules; Action_... stores an order in the engine
+    OHA_Guard
+  Perf.Wrap                                adds the time to [SHy-PERF] and [SHy-PERFSUM]
+engine: prints "Script function 'ItemUsageThink' ... took" if it was over 2 ms, then step 7</code></pre>
+<p>Without a function of that name the engine runs Valve's own code for the step. The next part says where that happens.</p>
 
 <h3>When Valve's code runs</h3>
 <p>The rule is simple: a function we define replaces Valve's, and a function we leave out stays Valve's.</p>
@@ -1137,13 +1276,13 @@ footer.end {
 <ul>
 	<li><b>One script state per team.</b> The five bots of a team, and <code>hero_selection.lua</code>, share every module loaded with <code>require</code> (everything in <code>bots/lib</code>). A table in such a module is team memory. The other team has its own copy and sees none of it.</li>
 	<li><b>The bots are not all asked on the same tick.</b> The tick frames in the capture are even; there is no heavy tick three times a second. So the engine seems to spread the desire calls of the bots over different ticks. <span class="unv">inferred</span> This matters for caches: an answer kept "for this frame" is almost never reused by a teammate. Team facts need a short life in time (0.1 to 0.3 s) instead.</li>
-	<li><b>Dead bots are not asked.</b> <code>ItemUsageThink</code> is not called while the hero is dead (30.0 calls a second in every window, 25.9 on average over the game).</li>
+	<li><b>A dead bot is still asked for most things.</b> Only <code>ItemUsageThink</code>, <code>AbilityUsageThink</code> and the mode's <code>Think</code> stop (<code>ItemUsageThink</code>: 25.9 calls a second on average over the game instead of 30.0). In the five minutes to 18:31 Bloodseeker missed 1,804 item thinks, but his desires were asked 937 times (about 947 is normal) and <code>AbilityLevelUpThink</code> ran all 9,000 times. For six of the bots the total falls by 2.0 to 2.2 calls for each missed item think: that fits these three and leaves the courier and buyback thinks running. So a <code>GetDesire</code> that does not leave early for a dead hero is paid for nothing.</li>
 </ul>
 
 <h3>What follows for the design</h3>
 <ul>
 	<li><b>Put each rule on the slowest clock that still reacts in time.</b> Reflexes (dodge, last-hit timing, cancel a cast) belong on the 30-a-second clock. Choices like "use Mekansm now" are fine a few times a second. Strategy belongs in <code>GetDesire</code>. Section 7 builds on this.</li>
-	<li><b>Time inside our calls is not the whole cost.</b> Orders make the engine work after the call returns (step 5). Our timers do not see that part. Section 9 says how to measure it.</li>
+	<li><b>Time inside our calls is not the whole cost.</b> Orders make the engine work after the call returns (the last bar of the <a href="#tick">tick chart</a>). Our timers do not see that part. Section 9 says how to measure it.</li>
 	<li><b>Fight entry and target choice are mostly Valve's.</b> Any plan for better team fights (section 8) has to work through desires and item-think orders, or move more heroes to our own attack mode.</li>
 </ul>
 </section>
