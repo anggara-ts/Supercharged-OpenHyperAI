@@ -302,6 +302,47 @@ T.test("infest: after an escape he comes out above 90% HP, and the creep walks h
 	T.eq(s.bot._infestStay.why, "enemies")
 end)
 
+-- No order has moved the creep yet, so a stay tries the ways to give one, four seconds each.
+T.test("infest: the creep gets its walk order in other ways when the first does nothing", function()
+	local s = scene()
+	local creep = s.creep(GetOpposingTeam())
+	local home = s.Fu.GetTeamFountain()
+	local direct, attack = 0, 0
+	creep.Action_MoveDirectly = function()
+		direct = direct + 1
+	end
+	creep.Action_AttackMove = function()
+		attack = attack + 1
+	end
+	s.skills(creep, ESCAPE)
+	s.cooldown = 80
+	for i = 1, 4 do
+		T.eq(s.creepThinks(creep, 0.4, 400), home, "think " .. i)
+	end
+	creep._loc = creep._loc + (home - creep._loc) * 0.5
+	local gained = GetUnitToLocationDistance(creep, home)
+	T.eq(s.creepThinks(creep, 0.4, 400), nil, "the second way")
+	T.eq(s.sent[#s.sent], "life_stealer_control", "the hidden spell, when the creep has it")
+	T.eq(s.caster, creep)
+	local line = printedLine("infest%-try way=move secs=4%.0 gained=%d+ host=creep_badguys_melee kind=enemy$")
+	T.ok(line, "the line of the first way")
+	T.near(tonumber(string.match(line, "gained=(%d+)")), gained, 1, "half of the way home")
+	for _ = 1, 4 do
+		s.creepThinks(creep, 0.4, 400)
+	end
+	T.ok(printedLine("infest%-try way=control secs=4%.0 gained=0 "))
+	T.eq(direct, 0, "no order at all for comparison")
+	for _ = 1, 8 do
+		s.creepThinks(creep, 0.4, 400)
+	end
+	T.eq(direct, 4)
+	T.eq(attack, 1)
+	T.ok(printedLine("infest%-try way=none "))
+	T.ok(printedLine("infest%-try way=direct "))
+	T.eq(printedLine("infest%-try way=attack "), nil, "still running")
+	T.eq(printedLine("format%-error"), nil)
+end)
+
 T.test("infest: a stay that is no escape ends as before, above 50% HP with an enemy hero near", function()
 	local s = scene()
 	local creep = s.creep(GetOpposingTeam())

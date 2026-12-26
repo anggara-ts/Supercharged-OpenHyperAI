@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local InfestProbe = require(GetScriptDirectory() .. "/lib/systems/infest_probe")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -355,6 +356,58 @@ function X.OrderConsume(creep, creepConsume, why)
 	end
 	return byUnit
 end
+-- The creep's walk, while no order has moved one yet (games 252 to 254): each stay tries the ways an order can be given,
+-- WALK_TRY_SECONDS each. "control": life_stealer_control, if the creep or he has it. "none" shows what the creep does by
+-- itself. infest-try gained=: how much nearer it came to where it was sent; a creep that obeys gains about 1300 in 4 s
+-- (creep speed 325).
+local WALK_WAYS = { "move", "control", "none", "direct", "attack", "hero", "push" }
+local WALK_TRY_SECONDS = 4
+function X.WalkHost(creep, target)
+	local control, controller = creep:GetAbilityByName("life_stealer_control"), creep
+	if control == nil then
+		control, controller = bot:GetAbilityByName("life_stealer_control"), bot
+	end
+	local stay = bot._infestStay
+	local way = "move"
+	if stay ~= nil then
+		local now = DotaTime()
+		local try = stay.walkTry
+		if try == nil or now - try.at >= WALK_TRY_SECONDS then
+			local index = 1
+			if try ~= nil then
+				say(
+					"infest-try way=%s secs=%.1f gained=%.0f host=%s kind=%s",
+					try.way,
+					now - try.at,
+					try.dist - GetUnitToLocationDistance(creep, try.target),
+					stay.name,
+					stay.kind
+				)
+				index = try.index % #WALK_WAYS + 1
+				if WALK_WAYS[index] == "control" and control == nil then
+					index = index + 1
+				end
+			end
+			try = { index = index, way = WALK_WAYS[index], at = now, target = target }
+			try.dist = GetUnitToLocationDistance(creep, target)
+			stay.walkTry = try
+		end
+		way = try.way
+	end
+	if way == "move" then
+		creep:Action_MoveToLocation(target)
+	elseif way == "control" then
+		controller:Action_UseAbility(control)
+	elseif way == "direct" then
+		creep:Action_MoveDirectly(target)
+	elseif way == "attack" then
+		creep:Action_AttackMove(target)
+	elseif way == "hero" then
+		bot:Action_MoveToLocation(target)
+	elseif way == "push" then
+		creep:ActionPush_MoveToLocation(target)
+	end
+end
 -- The creep he is inside of gets this think, an enemy's and one of ours (game 252). The game text says of an enemy's
 -- or a neutral one that "he can take control of the unit's ability to move and attack", but a bot's orders did nothing.
 -- An enemy creep was told to walk home for 23 s and ended 306 farther from our fountain. In two stays he and the creep
@@ -370,6 +423,7 @@ function X.MinionThink(hMinionUnit)
 	local botHp = Fu.GetHP(bot)
 	local creepCan = creepConsume ~= nil and creepConsume:IsFullyCastable()
 	X.NoteCreepThink(hMinionUnit, botHp, creepConsume == nil and "none" or creepCan and "yes" or "no")
+	pcall(InfestProbe.Note, "bot", bot, hMinionUnit)
 	-- Real heroes: an enemy's illusions made him come out next to them.
 	local enemyCount = #Fu.GetEnemiesNearLoc(hMinionUnit:GetLocation(), 1200)
 	-- Fit to fight: he comes out next to an enemy hero, and the creep walks to a team fight. After an escape that takes
@@ -399,7 +453,7 @@ function X.MinionThink(hMinionUnit)
 		return
 	end
 	local teamFightLocation = botHp > fightHp and not isChased and Fu.GetTeamFightLocation(bot)
-	hMinionUnit:Action_MoveToLocation(teamFightLocation or Fu.GetTeamFountain())
+	X.WalkHost(hMinionUnit, teamFightLocation or Fu.GetTeamFountain())
 end
 local rageAbility = SafeAbility(bot:GetAbilityByName("life_stealer_rage"), "life_stealer_rage", "life_stealer")
 local openWoundsAbility =
