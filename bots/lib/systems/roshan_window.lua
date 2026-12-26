@@ -238,7 +238,9 @@ end
 local function LeadPushActive(team)
 	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
 	local strength = StrengthPush.State(team)
-	return strength.active == true and strength.kind ~= "late-even"
+	-- A late-even window the base close-out keeps (#405 / #558) counts too: game 244 t=2880 `rosh-window call
+	-- desire=0.90` pulled Io and Bloodseeker out of a late-even window at Dire's T4.
+	return strength.active == true and (strength.kind ~= "late-even" or StrengthPush.CloseOutKeeps(team))
 end
 
 local function UpdateCall(state, team, now, roshAlive)

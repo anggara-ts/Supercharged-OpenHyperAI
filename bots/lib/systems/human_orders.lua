@@ -892,6 +892,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	if kind == "rosh" then
 		-- Refuse only while Roshan is surely dead: between 8 and 11 minutes he may be up (Rules.RoshanSurelyDead).
 		facts.roshanAlive = not Rules.RoshanSurelyDead(Fu.GetRoshanKillTime(), DotaTime(), Fu.IsModeTurbo())
+		if Orders.RoshBeatsPush() then
+			Rules.FreePushers(cands)
+		end
 	end
 	local need = Rules.Need(kind, facts)
 	local obey, queue, ignore, decisions =
@@ -1735,6 +1738,39 @@ function Orders.CapForOrder(bot)
 	return Desire(bot, order) - 0.01
 end
 
+-- A human's Roshan call goes before any push now: their base is open and we are more (StrengthPush.BaseCloseOut; the
+-- whole team follows it then, maintainer 2026-12-25). strength_push.lua loads this module on first use, so this side
+-- does the same.
+function Orders.RoshBeatsPush()
+	if Orders.strengthPush == nil then
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+		Orders.strengthPush = ok and type(module) == "table" and module or false
+	end
+	return Orders.strengthPush ~= false and Orders.strengthPush.BaseCloseOut() == true
+end
+
+-- Push.GetPushDesire: the most a lane the bot is not ordered to may return, else nil. CapForOrder for a forced order;
+-- and for a Roshan ping the team agreed with, just under its 0.75 while Orders.RoshBeatsPush. Game 252: the ping of
+-- t=2883 waited for the fight to end, and from t=2895 two bots read `call desire=0.75 why=ping` against
+-- `advantage-push desire=0.90`: nobody went until a forced ping at t=2907. Line, once per order and bot, with the
+-- `desire` it holds down: [SHy-PING] <hero> push-cap id= why=rosh-call from= to=.
+function Orders.PushCap(bot, desire)
+	local cap = Orders.CapForOrder(bot)
+	if cap ~= nil then
+		return cap
+	end
+	local order = Orders.ForBot(bot)
+	if order == nil or order.kind ~= "rosh" or not Orders.RoshBeatsPush() then
+		return nil
+	end
+	cap = Desire(bot, order) - 0.01
+	if (desire or 0) > cap and bot._roshPushCapId ~= order.id then
+		bot._roshPushCapId = order.id
+		Log("%s push-cap id=%d why=rosh-call from=%.2f to=%.2f", Short(bot), order.id or -1, desire, cap)
+	end
+	return cap
+end
+
 -- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
 function Orders.PushDesire(bot, lane)
 	local order, entry = Orders.ForBot(bot)
@@ -1776,6 +1812,36 @@ function Orders.RoshCalled(bot)
 		NoteObey(bot, order, entry)
 	end
 	return order.tier == "ask" and "ping" or "order", Desire(bot, order)
+end
+
+-- The team's Roshan order, whichever bots it holds: "ping" (a Roshan ping the team agreed with), "order" (a forced
+-- call), else false. mode_roshan_generic.lua counts the human in the take with this, so every bot agrees on it
+-- (cursor review fix A.4: Orders.RoshCalled is nil for a bot that did not obey the order or is backing off a danger
+-- ping, so the bots disagreed whether the human counts). No NoteObey: it reads only.
+function Orders.TeamRoshCall()
+	local order = state.order
+	if order == nil or order.kind ~= "rosh" then
+		return false
+	end
+	-- The order's human is on our team (the module state is the team's own; this guards it anyway).
+	local ok, team = pcall(function()
+		return order.from:GetTeam()
+	end)
+	if ok and team ~= nil and team ~= GetTeam() then
+		return false
+	end
+	return order.tier == "ask" and "ping" or "order"
+end
+
+-- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.
+function Orders.IsHumanUnit(unit)
+	if unit == nil or unit.IsBot == nil then
+		return false
+	end
+	local ok, isBot = pcall(function()
+		return unit:IsBot()
+	end)
+	return ok and isBot == false
 end
 
 -- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
