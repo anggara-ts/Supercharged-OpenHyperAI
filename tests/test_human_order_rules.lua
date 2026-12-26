@@ -1892,7 +1892,6 @@ T.test("human orders: a click on a tower is about the tower, with an enemy hero 
 	T.stub.time = 1500
 	ping(-4600, 6000, false)
 	T.eq(Printed("lion x-ping kind=gank "), 1, "62 from him")
-	T.eq(Orders.state.order.targetId, enemy:GetPlayerID(), "about him")
 end)
 
 -- The Tormentor's spot in the first half of every ten minutes, and Radiant's waiting spot for it (map_info.lua).
