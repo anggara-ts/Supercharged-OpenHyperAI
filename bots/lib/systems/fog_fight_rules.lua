@@ -42,7 +42,7 @@
 --   low    HP under LASTSEEN_LOW_HP
 --   away   its distance from our hero (from, else the spot) grew by AWAY_MIN or more between its last two samples
 --          (the target may flee with it, so the spot is not the reference)
--- Skipped, not counted half: the duel compares whole heroes (DuelRules.Verdict: allies == foes - 1), and a hero that
+-- Skipped, not counted at its HP (HpWeight below): the duel reads whole heroes from the weight, and a hero that
 -- fled at low HP does not come back inside the leave's hold. It still counts by a later cast (cast-reach / cast-vis /
 -- cast-fog: Sniper's Assassinate from the fog), not by the pit. A record with no sample (or a sample from an older
 -- sighting, TRACK_MATCH_SECONDS) counts as before. dropped= on the duel lines names them.
@@ -50,6 +50,13 @@
 -- 459 no-target item casts carried a stale one, t=2746 Puck's Power Treads at a watcher Techies lit at t=8).
 -- Each hero counts once, with the first source that fits, in the order above. The radii and times are choices, not
 -- game data, unless a comment names the source.
+-- Each counted hero also has a weight, its HP share (#330, maintainer 2026-12-27: "1 vs 3 low HP enemies should be
+-- triple kill. should we not check by head count but also average/total health?"; FogFightRules.HpWeight): a seen or
+-- lastseen hero weighs its last sample's HP share when that sample is from its last sighting (the Leaving gate), any
+-- other source or a hero with no such sample weighs 1 (a whole hero: unknown HP counts full). Count sums them
+-- (out.weight) and DuelRules.Verdict reads whole heroes from that sum (FogFightRules.Heads). Live game bebd18b t=1768:
+-- Terrorblade left Dazzle (45%, toKill 2.1 against toDie 15.4) on earthshaker:seen (0.77) and naga_siren:lastseen
+-- (under 0.3, Shallow Grave on her at t=1761) as two whole heroes.
 local FogFightRules = {}
 
 FogFightRules.VISIBLE_SECONDS = 0.5 -- time_since_seen up to this: in sight (the duel's lane-missing read uses 0.5 too)
@@ -165,6 +172,56 @@ function FogFightRules.Leaving(now, e, spot, from)
 		end
 	end
 	return nil
+end
+
+-- The weight of one counted enemy (see the header): its HP share, 0..1, from e.track when the sample is from its last
+-- sighting (TRACK_MATCH_SECONDS, as Leaving), else 1. source: the source it was counted by (FogFightRules.Source);
+-- only "seen" and "lastseen" read the sample (a cast or the pit may come long after it). Returns the weight and
+-- whether the HP was read (false: the whole hero).
+function FogFightRules.HpWeight(now, e, source)
+	if source ~= "seen" and source ~= "lastseen" then
+		return 1, false
+	end
+	local track = e ~= nil and e.track or nil
+	if track == nil or track.at == nil or type(track.hp) ~= "number" then
+		return 1, false
+	end
+	if math.abs((now - track.at) - (e.ago or 0)) > FogFightRules.TRACK_MATCH_SECONDS then
+		return 1, false
+	end
+	return math.max(0, math.min(1, track.hp)), true
+end
+
+-- Whole heroes from a weight sum (Count's out.weight): the part of a hero left over counts as one when it is
+-- LASTSEEN_LOW_HP (0.4) or more, the HP under which a lastseen hero is already not counted (Leaving). Whole numbers
+-- stay as they are, so a count with no HP read gives the old head count. 0.86 (0.77 + 0.09) -> 1, 0.3 -> 0, 1.4 -> 2.
+function FogFightRules.Heads(weight)
+	if weight == nil or weight <= 0 then
+		return 0
+	end
+	return math.floor(weight + 1 - FogFightRules.LASTSEEN_LOW_HP + 1e-9)
+end
+
+-- The unit to sample when several enemy units in sight share one hero name (Naga Siren's Mirror Image, other
+-- illusions the illusion checks miss: live game bebd18b, t=1754 `[SHy-DAZZLE] grave-skip why=illusion on=naga_siren
+-- hp=0.47` while Naga herself was at 0.28, and t=1768 she still counted as lastseen, not as low). cands: { loc, hp };
+-- lastLoc: the hero's last-seen spot (GetHeroLastSeenInfo, the player's own hero; nil when unread). Returns the index of
+-- the candidate nearest lastLoc, or, with no lastLoc, the one with the most HP (an unknown pick counts the hero more,
+-- not less). nil for an empty list.
+function FogFightRules.PickTrack(cands, lastLoc)
+	local best, bestKey = nil, nil
+	for i, c in ipairs(cands or {}) do
+		local key = nil
+		if lastLoc ~= nil and c.loc ~= nil then
+			key = Dist(c.loc, lastLoc)
+		else
+			key = -(c.hp or 0)
+		end
+		if bestKey == nil or key < bestKey then
+			best, bestKey = i, key
+		end
+	end
+	return best
 end
 
 -- Whether a cast's spot places its caster: a short cast range (see the header), not a global spell.
@@ -297,13 +354,15 @@ end
 -- total, unplaced, far, src, heroes, dropped }: seen / unseen the counts by source kind, unplaced / far the recent
 -- casts not placed (see the header), src the distinct sources joined with "+" ("-" when none), heroes
 -- "name:source,..." ("-" when none), dropped the lastseen heroes left out as leaving, "name:low|away,..." ("-" when
--- none).
+-- none). weight: the counted heroes' HpWeight sum (0 when none); hps: "name:0.77,..." per counted hero, "name:1?"
+-- when its HP was not read ("-" when none).
 function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan, from)
 	local out = { seen = 0, unseen = 0, total = 0, unplaced = 0, far = 0, src = "-", heroes = "-", dropped = "-" }
+	out.weight, out.hps = 0, "-"
 	if spot == nil then
 		return out
 	end
-	local sources, heroes, used, dropped = {}, {}, {}, {}
+	local sources, heroes, used, dropped, hps = {}, {}, {}, {}, {}
 	for _, e in ipairs(enemies or {}) do
 		if e ~= nil and not (exclude ~= nil and e.name ~= nil and exclude[e.name]) then
 			local source, unplaced, far, leaving = FogFightRules.Source(spot, now, e, pits, roshan, from)
@@ -325,6 +384,11 @@ function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan, from)
 					sources[#sources + 1] = source
 				end
 				heroes[#heroes + 1] = (string.gsub(tostring(e.name), "npc_dota_hero_", "")) .. ":" .. source
+				local weight, read = FogFightRules.HpWeight(now, e, source)
+				out.weight = out.weight + weight
+				hps[#hps + 1] = (string.gsub(tostring(e.name), "npc_dota_hero_", ""))
+					.. ":"
+					.. (read and string.format("%.2f", weight) or "1?")
 			end
 		end
 	end
@@ -332,11 +396,41 @@ function FogFightRules.Count(spot, now, enemies, exclude, pits, roshan, from)
 	if #sources > 0 then
 		out.src = table.concat(sources, "+")
 		out.heroes = table.concat(heroes, ",")
+		out.hps = table.concat(hps, ",")
 	end
 	if #dropped > 0 then
 		out.dropped = table.concat(dropped, ",")
 	end
 	return out
+end
+
+-- The enemy heroes the hard retreat counts as pressure (mode_retreat_generic.lua: last seen within `radius` of `from`
+-- in the last `maxAgo` seconds, in sight or not; Fu.GetLastSeenEnemiesNearLoc's read), other than `exclude` (a set of
+-- hero names: the bot's target), each by its HpWeight (in sight: "seen", else "lastseen"). enemies: records as Count
+-- takes. Returns the weight sum, the heroes counted and "name:0.77,..." ("name:1?" unread, "-" when none).
+function FogFightRules.OthersWeight(now, enemies, from, radius, maxAgo, exclude)
+	local weight, n, hps = 0, 0, {}
+	if from == nil then
+		return weight, n, "-"
+	end
+	for _, e in ipairs(enemies or {}) do
+		if
+			e ~= nil
+			and e.alive
+			and not (exclude ~= nil and e.name ~= nil and exclude[e.name])
+			and e.loc ~= nil
+			and e.ago ~= nil
+			and e.ago < maxAgo
+			and Dist(e.loc, from) <= radius
+		then
+			local w, read = FogFightRules.HpWeight(now, e, e.visible and "seen" or "lastseen")
+			weight, n = weight + w, n + 1
+			hps[#hps + 1] = (string.gsub(tostring(e.name), "npc_dota_hero_", ""))
+				.. ":"
+				.. (read and string.format("%.2f", w) or "1?")
+		end
+	end
+	return weight, n, #hps > 0 and table.concat(hps, ",") or "-"
 end
 
 return FogFightRules

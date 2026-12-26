@@ -396,3 +396,112 @@ T.test("fog fight: the enemy heroes in sight are sampled for the leaving read", 
 	end
 	T.ok(record ~= nil and record.track == F.track[name], "the count's record carries the sample")
 end)
+
+T.test("fog fight: each counted hero weighs its HP share (maintainer, 2026-12-27; live game bebd18b t=1768)", function()
+	local R = rules()
+	-- Terrorblade on Dazzle: Earthshaker in sight past the duel radius at 0.77, Naga Siren last seen 4 s ago at 0.09
+	-- (Shallow Grave on her at t=1761, then a TP out).
+	local spot, now = at(5000, -500), 1768
+	local es = { name = "npc_dota_hero_earthshaker", alive = true, visible = true, loc = at(5900, -500), ago = 0 }
+	es.track = { at = now - 0.2, hp = 0.77, loc = at(5900, -500) }
+	local naga = { name = "npc_dota_hero_naga_siren", alive = true, visible = false, loc = at(4400, -300), ago = 4 }
+	naga.track = { at = now - 4.3, hp = 0.09, loc = at(4400, -300) }
+	local dazzle = { name = "npc_dota_hero_dazzle", alive = true, visible = true, loc = spot, ago = 0 }
+	-- Her own sample (0.09, from her last sighting): dropped as low, Earthshaker weighs 0.77.
+	local out = R.Count(spot, now, { dazzle, es, naga }, { npc_dota_hero_dazzle = true })
+	T.eq(out.total, 1, "Earthshaker only")
+	T.eq(out.dropped, "naga_siren:low")
+	T.near(out.weight, 0.77, 1e-6)
+	T.eq(out.hps, "earthshaker:0.77")
+	-- A lastseen hero over the drop line weighs its HP.
+	naga.track.hp = 0.45
+	out = R.Count(spot, now, { dazzle, es, naga }, { npc_dota_hero_dazzle = true })
+	T.eq(out.total, 2, "two heads")
+	T.near(out.weight, 1.22, 1e-6, "0.77 + 0.45")
+	T.eq(out.hps, "earthshaker:0.77,naga_siren:0.45")
+	-- A sample from an older sighting (the Leaving gate; what the log showed at t=1768: counted, not dropped): the
+	-- whole hero.
+	naga.track = { at = now - 7, hp = 0.09, loc = at(4400, -300) }
+	T.eq(select(2, R.HpWeight(now, naga, "lastseen")), false, "not read")
+	T.eq((R.HpWeight(now, naga, "lastseen")), 1, "an unread hero counts full")
+	out = R.Count(spot, now, { dazzle, es, naga }, { npc_dota_hero_dazzle = true })
+	T.near(out.weight, 1.77, 1e-6, "0.77 + 1")
+	T.eq(out.hps, "earthshaker:0.77,naga_siren:1?")
+	naga.track.at = now - 4.3
+	-- A cast or the pit does not read the sample.
+	T.eq((R.HpWeight(now, naga, "cast-vis")), 1, "cast: whole")
+	T.eq((R.HpWeight(now, naga, "pit")), 1, "pit: whole")
+	T.eq((R.HpWeight(now, { name = "x", ago = 0 }, "seen")), 1, "no sample: whole")
+	-- The count with no sample at all: weight = heads, "1?" per hero.
+	local out2 =
+		R.Count(spot, now, { { name = "npc_dota_hero_axe", alive = true, visible = true, loc = spot, ago = 0 } })
+	T.eq(out2.weight, 1)
+	T.eq(out2.hps, "axe:1?")
+	T.eq(R.Count(spot, now, {}).weight, 0, "none: 0")
+	T.eq(R.Count(spot, now, {}).hps, "-")
+end)
+
+T.test("fog fight: whole heroes from a weight sum", function()
+	local R = rules()
+	T.eq(R.Heads(nil), 0)
+	T.eq(R.Heads(0), 0)
+	T.eq(R.Heads(0.3), 0, "a hero at 30%: under the 0.4 line")
+	T.eq(R.Heads(0.4), 1, "0.4: a hero")
+	T.eq(R.Heads(0.86), 1, "Earthshaker 0.77 + Naga 0.09")
+	T.eq(R.Heads(1), 1, "whole numbers stay")
+	T.eq(R.Heads(1.39), 1)
+	T.eq(R.Heads(1.4), 2)
+	T.eq(R.Heads(2), 2)
+	T.eq(R.Heads(3), 3)
+end)
+
+T.test("fog fight: the sample of a hero with an illusion beside it (live game bebd18b t=1754)", function()
+	local R = rules()
+	T.eq(R.PickTrack({}, at(0, 0)), nil, "none")
+	local cands = { { hp = 0.47, loc = at(900, 0) }, { hp = 0.28, loc = at(100, 0) } }
+	T.eq(R.PickTrack(cands, at(0, 0)), 2, "the unit at the last-seen spot")
+	T.eq(R.PickTrack(cands, nil), 1, "no last-seen spot: the one with more HP")
+	-- The API side: Naga at 0.28 and a Mirror Image at 0.47 the illusion checks miss, sampled after her.
+	package.loaded[GetScriptDirectory() .. "/lib/systems/fog_fight"] = nil
+	local F = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
+	local enemyTeam = GetOpposingTeam()
+	local real = T.stub.teams[enemyTeam][1]
+	real._hp = real._maxHp * 0.28
+	local image = T.stub.newUnit({
+		name = real._name,
+		team = real._team,
+		pid = real._pid,
+		level = real._level,
+		maxHp = real._maxHp,
+		hp = real._maxHp * 0.47,
+		loc = real._loc + Vector(800, 0, 0),
+	})
+	T.stub.teams[enemyTeam][#T.stub.teams[enemyTeam] + 1] = image
+	F.Sample(200)
+	T.near(F.track[real._name].hp, 0.28, 1e-6, "the real hero's HP, not the image's")
+	T.ok(
+		string.find(T.read("bots/lib/systems/fog_fight.lua"), "track-pick hero=%s why=%s units=%d", 1, true) ~= nil,
+		"logged"
+	)
+end)
+
+T.test("fog fight: the hard retreat's others by HP (live game bebd18b t=1768)", function()
+	local R = rules()
+	local from, now = at(5094, -512), 1768
+	local dazzle = { name = "npc_dota_hero_dazzle", alive = true, visible = true, loc = at(5300, -500), ago = 0 }
+	local es = { name = "npc_dota_hero_earthshaker", alive = true, visible = true, loc = at(5700, -400), ago = 0 }
+	es.track = { at = now - 0.3, hp = 0.77, loc = es.loc }
+	local naga = { name = "npc_dota_hero_naga_siren", alive = true, visible = false, loc = at(4400, -300), ago = 4 }
+	naga.track = { at = now - 4.2, hp = 0.09, loc = naga.loc }
+	local far = { name = "npc_dota_hero_wisp", alive = true, visible = false, loc = at(9000, 0), ago = 1 }
+	local old = { name = "npc_dota_hero_magnataur", alive = true, visible = false, loc = from, ago = 6 }
+	local dead = { name = "npc_dota_hero_axe", alive = false, visible = false, loc = from, ago = 1 }
+	local enemies = { dazzle, es, naga, far, old, dead }
+	local weight, n, hps = R.OthersWeight(now, enemies, from, 2000, 5.0, { npc_dota_hero_dazzle = true })
+	T.eq(n, 2, "Earthshaker and Naga: the target, a far one, an old sighting and a dead one are not")
+	T.near(weight, 0.86, 1e-6)
+	T.eq(hps, "earthshaker:0.77,naga_siren:0.09")
+	naga.track = nil
+	T.near((R.OthersWeight(now, enemies, from, 2000, 5.0, { npc_dota_hero_dazzle = true })), 1.77, 1e-6, "unread: 1")
+	T.eq((R.OthersWeight(now, enemies, nil, 2000, 5.0)), 0, "no spot")
+end)

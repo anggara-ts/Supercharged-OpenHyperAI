@@ -1262,3 +1262,57 @@ T.test("duel: the two-hero lane read lifts the retreat for 3 s, and only in lane
 	bot, R = scene(900)
 	T.eq((R.Read(bot)), nil, "15:00")
 end)
+
+T.test("duel: the fog count by HP (maintainer, 2026-12-27; live game bebd18b t=1768)", function()
+	local R = rules()
+	-- Terrorblade (55%) on Dazzle (45%): toKill 2.1 (525 HP at 250 a second), toDie 15.4 (1540 HP at 100 a second),
+	-- alone, with Earthshaker (seen, 0.77) and Naga Siren (lastseen) as the fog count's others.
+	local s =
+		{ enemiesNear = 1, myHealth = 1540, enemyDps = 100, enemyHealth = 525, myDps = 250, allies = 1, hp = 0.55 }
+	s.fogOthers = 2
+	local verdict, why, toKill, toDie = R.Verdict(s)
+	T.eq(why, "fog-outnumbered", "by heads: the logged leave")
+	T.near(toKill, 2.1, 1e-6)
+	T.near(toDie, 15.4, 1e-6)
+	-- Her own sample (0.09): dropped as low by the fog count, one other at 0.77. A clear take: take.
+	s.fogOthers, s.fogWeight = 1, 0.77
+	verdict, why = R.Verdict(s)
+	T.eq(verdict, "take", "1 against Dazzle and a 77% Earthshaker, 2.1 s to kill")
+	T.eq(why, "wins")
+	-- Counted at her sample's HP: 0.77 + 0.09, still under one hero.
+	s.fogOthers, s.fogWeight = 2, 0.86
+	T.eq((R.Verdict(s)), "take", "0.86: a take")
+	T.ok(R.FogClearTake(2.1, 15.4, 0.86, 1), "the clear take")
+	-- Naga unread (a whole hero): 1.77 rounds to 2 others, the leave as before.
+	s.fogWeight = 1.77
+	T.eq(select(2, R.Verdict(s)), "fog-outnumbered", "unread HP counts full")
+	-- Full-HP others count fully: one full other is not under one hero (fog-even, as by heads), two leave.
+	s.fogOthers, s.fogWeight = 1, 1
+	T.eq(select(2, R.Verdict(s)), "fog-even", "one full other: no take")
+	s.fogOthers, s.fogWeight = 2, 2
+	T.eq(select(2, R.Verdict(s)), "fog-outnumbered", "two full others: leave")
+	-- Not a clear take (a slow kill): the others count as whole heroes from the weight.
+	s.enemyHealth = 1500 -- 6 s to kill
+	s.fogOthers, s.fogWeight = 2, 0.86
+	T.eq(select(2, R.Verdict(s)), "fog-even", "0.86 -> one hero: 1 against 2 with a winning read")
+	s.fogOthers, s.fogWeight = 2, 0.5
+	T.eq(select(2, R.Verdict(s)), "fog-even", "0.5 -> one hero")
+	s.fogOthers, s.fogWeight = 2, 0.3
+	T.eq((R.Verdict(s)), "take", "0.3 -> no hero: the plain read")
+	s.fogOthers, s.fogWeight = 3, 2.5
+	T.eq(select(2, R.Verdict(s)), "fog-outnumbered", "2.5 -> 3 heroes")
+	-- A lost read with a light other: the plain read (leave, loses), not a fog leave.
+	s.enemyHealth, s.enemyDps = 1500, 400
+	s.fogOthers, s.fogWeight = 1, 0.2
+	T.eq(select(2, R.Verdict(s)), "loses", "the bot dies first: still a leave")
+	-- The clear take's numbers.
+	T.ok(not R.FogClearTake(3.5, 20, 0.2, 1), "over 3 s to kill: not clear")
+	T.ok(not R.FogClearTake(2, 5, 0.2, 1), "toDie under 3 times toKill: not clear")
+	T.ok(not R.FogClearTake(2, 15, 1, 1), "others weigh one of ours")
+	T.ok(R.FogClearTake(2, 15, 1.9, 2), "two of ours against others under two")
+	T.ok(not R.FogClearTake(2, 15, nil, 1), "no weight")
+	-- The duel line carries the weight, and the weight read has its own line.
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "dropped=%s leaving=%d fogw=%.2f hps=%s", 1, true) ~= nil, "fogw= hps= on the duel lines")
+	T.ok(string.find(src, "duel-fog-weight clear=%s", 1, true) ~= nil, "duel-fog-weight")
+end)

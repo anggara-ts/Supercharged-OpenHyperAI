@@ -791,6 +791,76 @@ local function HardRetreatDesire(lastStand)
 		return 0, 201
 	end
 	if hpRatio < 0.6 or holding and hpRatio < 0.7 then
+		-- #330 (maintainer, 2026-12-27: "1 vs 3 low HP enemies should be triple kill"): the head count gives way to a
+		-- clear take on the bot's hero target in reach when the others weigh less than our heroes near
+		-- (RetreatRules.ClearTakeStays; live game bebd18b t=1768, Terrorblade at 55% on Dazzle at 45%). toKill: the
+		-- target's HP over the damage of the bot and its allies near; toDie: the bot's HP over the damage of every enemy
+		-- hero in sight within 1400 (3 s estimates, as the healthy leave below). The others: FogFight.OthersNear, the
+		-- pressure heroes but the target by HP share. [SHy-RETREAT] t= <hero> hard-retreat-clear stay= why= hp= allies=
+		-- pressure= target= targetHp= toKill= toDie= others= othersW= hps= holding= mode=, every 3 s per bot once a
+		-- target is in reach.
+		local clearToKill, clearToDie = nil, nil
+		if
+			Fu.IsValidHero(botTarget)
+			and not Fu.IsSuspiciousIllusion(botTarget)
+			and GetUnitToUnitDistance(bot, botTarget) <= (bot:GetAttackRange() or 150) + 400
+		then
+			local teamDamage, incoming = 0, 0
+			for _, ally in pairs(bot:GetNearbyHeroes(1400, false, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(ally) and not ally:IsIllusion() then
+					teamDamage = teamDamage
+						+ (ally:GetEstimatedDamageToTarget(true, botTarget, 3.0, DAMAGE_TYPE_ALL) or 0)
+				end
+			end
+			for _, enemyHero in pairs(bot:GetNearbyHeroes(1400, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+					incoming = incoming + (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
+				end
+			end
+			clearToKill = botTarget:GetHealth() / math.max(1, teamDamage / 3)
+			clearToDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
+		end
+		local othersWeight, othersCount, othersHps = nil, 0, "-"
+		if clearToKill ~= nil and RetreatRules.ClearTake(clearToKill, clearToDie) then
+			local okFog, FogFight = pcall(require, GetScriptDirectory() .. "/lib/systems/fog_fight")
+			if okFog and FogFight ~= nil and FogFight.OthersNear ~= nil then
+				local okWeight, weight, count, hps =
+					pcall(FogFight.OthersNear, bot:GetLocation(), 2000, 5.0, botTarget:GetUnitName())
+				if okWeight then
+					othersWeight, othersCount, othersHps = weight, count, hps
+				end
+			end
+		end
+		local clearStay, clearWhy = RetreatRules.ClearTakeStays(clearToKill, clearToDie, othersWeight, alliesNearby)
+		if clearToKill ~= nil and now >= (bot._hardRetreatClearLogAt or -999) then
+			bot._hardRetreatClearLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s hard-retreat-clear stay=%s why=%s hp=%.2f allies=%d pressure=%d target=%s targetHp=%.2f toKill=%.1f toDie=%.1f others=%d othersW=%.2f hps=%s holding=%s mode=%d",
+					now,
+					HeroName(),
+					tostring(clearStay),
+					clearWhy,
+					hpRatio,
+					alliesNearby,
+					pressure,
+					(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
+					botTarget:GetHealth() / math.max(1, botTarget:GetMaxHealth()),
+					clearToKill,
+					clearToDie,
+					othersCount,
+					othersWeight or -1,
+					othersHps,
+					tostring(holding),
+					activeMode or -1
+				)
+			)
+		end
+		if clearStay then
+			bot._hardRetreatUntil = nil
+			return 0, 201
+		end
 		bot._hardRetreatUntil = now + 3
 		if now >= (bot._hardRetreatLogAt or -999) then
 			bot._hardRetreatLogAt = now + 3

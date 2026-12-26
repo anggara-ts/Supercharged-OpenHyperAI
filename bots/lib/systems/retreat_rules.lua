@@ -662,6 +662,42 @@ function RetreatRules.SkipHighGroundBonus(hp, defendAgo, alliesNear, hgEnemies)
 		and (alliesNear or 0) >= 1
 end
 
+-- A clear take (#330, maintainer 2026-12-27: "1 vs 3 low HP enemies should be triple kill"): the target dies in
+-- CLEAR_TAKE_SECONDS or less and the bot lasts CLEAR_TAKE_RATIO times that or more. The numbers are the PR #330
+-- suggestion of 2026-12-27 (live game bebd18b t=1768: Terrorblade's toKill 2.1 against toDie 15.4), a choice, not game
+-- data. Read by DuelRules.FogClearTake and RetreatRules.ClearTakeStays.
+RetreatRules.CLEAR_TAKE_SECONDS = 3
+RetreatRules.CLEAR_TAKE_RATIO = 3
+function RetreatRules.ClearTake(toKill, toDie)
+	if toKill == nil or toDie == nil or toKill < 0 or toKill > RetreatRules.CLEAR_TAKE_SECONDS then
+		return false
+	end
+	return toDie >= RetreatRules.CLEAR_TAKE_RATIO * toKill
+end
+
+-- The hurt hard retreat (HardRetreatOutnumbered under 60% HP, mode_retreat_generic.lua tag 201 over-attack / 202 hold)
+-- counts heads: Terrorblade at 55% (live game bebd18b t=1768, `hard-retreat over-attack allies=1 pressure=3`) went
+-- home from Dazzle at 45% with Earthshaker (0.77) and Naga Siren (under 0.3, in the fog) as the other two. It stays
+-- instead when
+--   - the bot's hero target is in reach and a clear take (ClearTake) on toKill (the target's HP over the damage of the
+--     bot and its allies near, 3 s estimate) and toDie (the bot's HP over the damage of every enemy hero in sight
+--     within 1400, 3 s estimate: the others in sight are in it), and
+--   - the others (every pressure hero but the target, OthersWeight: each by its HP share, unread ones whole) weigh
+--     less than our heroes near (othersWeight < allies): one full-HP other against a lone bot still leaves.
+-- Returns stay and why ("clear-take" | "slow-kill" | "heavy" | "no-target").
+function RetreatRules.ClearTakeStays(toKill, toDie, othersWeight, allies)
+	if toKill == nil then
+		return false, "no-target"
+	end
+	if not RetreatRules.ClearTake(toKill, toDie) then
+		return false, "slow-kill"
+	end
+	if othersWeight == nil or othersWeight >= (allies or 1) then
+		return false, "heavy"
+	end
+	return true, "clear-take"
+end
+
 -- Is a bot that is attacking outnumbered enough to break off (mode_retreat_generic.lua, hard retreat)?
 --   allies   heroes of ours near it, itself and Meepo clones included (they fight), illusions not
 --   visible  enemy heroes seen near it right now

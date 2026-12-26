@@ -17,6 +17,7 @@
 -- (RetreatHold), so the bot does not walk back in every think.
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 local FogFight = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
+local FogFightRules = require(GetScriptDirectory() .. "/lib/systems/fog_fight_rules")
 
 local DuelRules = {}
 
@@ -417,6 +418,23 @@ DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-
 DuelRules.FOG_LEAVES = { ["fog-outnumbered"] = true, ["fog-loses"] = true }
 DuelRules.FOG_KILL_SECONDS = 2
 
+-- The others by HP (DuelRules.FogClearTake; maintainer, 2026-12-27, PR #330: "1 vs 3 low HP enemies should be
+-- triple kill. should we not check by head count but also average/total health?"). s.fogWeight is the others' HP sum
+-- (fog_fight_rules.lua FogFightRules.HpWeight: a seen or lastseen hero by its last sample's HP share, anything unread
+-- by 1):
+--   - a clear take (RetreatRules.ClearTake: the target dies in CLEAR_TAKE_SECONDS or less and the bot lasts
+--     CLEAR_TAKE_RATIO times that) against others weighing less than our fighting heroes (fogWeight < allies) gets no
+--     fog read: the read below decides (a take). The duel's toDie counts the target's damage only, so the others'
+--     weight is the guard: one full-HP other against a lone bot (weight 1) is not under it.
+--   - otherwise the fog rules above count whole heroes from the weight (FogFightRules.Heads: a part of 0.4 or more is
+--     a hero), so others with no HP read count as before.
+-- Live game bebd18b t=1768: Terrorblade (55%) `duel-leave why=fog-outnumbered target=dazzle targetHp=0.45 toKill=2.1
+-- toDie=15.4 allies=1 fog=naga_siren:lastseen,earthshaker:seen` (Earthshaker 0.77, Naga under 0.3): weight about
+-- 0.86 < 1 and a clear take, so a take now.
+function DuelRules.FogClearTake(toKill, toDie, fogWeight, allies)
+	return fogWeight ~= nil and fogWeight < (allies or 1) and RetreatRules.ClearTake(toKill, toDie)
+end
+
 -- Finish a ruptured target (maintainer's decision, 2026-12-24, PR #330 question 2): a target under Bloodseeker's Rupture
 -- that is within RUPTURE_FINISH_HITS of the bot's own hits of dying may be finished even with fogged or last-seen
 -- enemies near. Moving under Rupture costs it HP (45/50/55% of the distance moved, pure, for 7/9/11 s:
@@ -491,7 +509,8 @@ end
 -- toDieMeas / teamDpsMeas (measured, see MEAS_DYING_SECONDS above; nil when unknown), myAtk / teamAtk (attack damage
 -- per second against the target, the bot's and the fighting team's with the bot's; nil when unknown: the old read,
 -- DuelRules.ToKill), and in the laning stage (game 186 fix, DuelRules.LaneLeave): towerNear, hpDrop, stunnedWithAlly,
--- ourCreeps; ruptureFinish (the target is ruptured and within RUPTURE_FINISH_HITS: no fog leave; nil: the old read) }.
+-- ourCreeps; ruptureFinish (the target is ruptured and within RUPTURE_FINISH_HITS: no fog leave; nil: the old read);
+-- fogOthers (the fog count's heroes) and fogWeight (their HP sum, DuelRules.FogClearTake; nil: the head count) }.
 -- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie (both after the measured caps), and the burst
 -- and attack rate the toKill used (nil when the attack rate is unknown).
 function DuelRules.Verdict(s)
@@ -528,6 +547,16 @@ function DuelRules.Verdict(s)
 	-- The fog count (FOG_LEAVES above): outside the laning stage only. Not for a ruptured target within
 	-- RUPTURE_FINISH_HITS (s.ruptureFinish, 2026-12-24 decision): the read below decides.
 	local fogOthers = not s.laning and (s.fogOthers or 0) or 0
+	-- By HP (DuelRules.FogClearTake above): whole heroes from the others' HP sum, and no fog read at all for a clear
+	-- take against others weighing less than our heroes. s.fogWeight nil: the head count, as before.
+	local fogWeight = s.fogWeight
+	if fogOthers > 0 and fogWeight ~= nil then
+		if DuelRules.FogClearTake(toKill, toDie, fogWeight, s.allies) then
+			fogOthers = 0
+		else
+			fogOthers = FogFightRules.Heads(fogWeight)
+		end
+	end
 	if fogOthers > 0 and toKill > DuelRules.FOG_KILL_SECONDS and not s.ruptureFinish then
 		local foes = 1 + fogOthers
 		local allies = s.allies or 1
@@ -1452,6 +1481,7 @@ function DuelRules.Read(bot)
 	local readIn = {
 		ruptureFinish = ruptureHits ~= nil,
 		fogOthers = fog ~= nil and fog.total or 0,
+		fogWeight = fog ~= nil and (fog.total or 0) > 0 and fog.weight or nil,
 		laning = laneBy ~= nil,
 		laneOthers = laneOthers,
 		enemiesNear = #enemies,
@@ -1483,6 +1513,59 @@ function DuelRules.Read(bot)
 		local _, plainWhy = DuelRules.Verdict(readIn)
 		if DuelRules.FOG_LEAVES[plainWhy] or plainWhy == "fog-even" then
 			fogWhy = plainWhy
+		end
+	end
+	-- The others by HP (DuelRules.FogClearTake, maintainer 2026-12-27): what the head count would have said (fog-
+	-- outnumbered | fog-loses | fog-even), read again only when the weight changed the read. A clear take also ends a
+	-- held fog leave on the same target and its lift, as the rupture finish does below.
+	-- [SHy-FIGHT] t= <hero> duel-fog-weight clear= read= readWhy= heads= target= hp= targetHp= toKill= toDie= allies=
+	-- fog= hps= fogw= cleared=: every 3 s per bot, and on each cleared hold.
+	if readIn.fogWeight ~= nil and readIn.fogOthers > 0 and not readIn.ruptureFinish then
+		local weight = readIn.fogWeight
+		readIn.fogWeight = nil
+		local _, headsWhy = DuelRules.Verdict(readIn)
+		readIn.fogWeight = weight
+		if headsWhy ~= why and (DuelRules.FOG_LEAVES[headsWhy] or headsWhy == "fog-even") then
+			local clear = DuelRules.FogClearTake(toKill, toDie, weight, allies)
+			local weightHeld = bot._duelHeld
+			local cleared = false
+			if
+				verdict ~= "leave"
+				and weightHeld ~= nil
+				and weightHeld.verdict == "leave"
+				and DuelRules.FOG_LEAVES[weightHeld.why]
+				and DuelRules.SameHero(weightHeld.target, target)
+			then
+				bot._duelHeld = nil
+				bot._duelLeaveUntil = nil
+				bot._duelLeaveHighUntil = nil
+				cleared = true
+			end
+			if cleared or now >= (bot._duelFogWeightLogAt or -999) then
+				bot._duelFogWeightLogAt = now + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-FIGHT] t=%.0f %s duel-fog-weight clear=%s read=%s readWhy=%s heads=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d fog=%s hps=%s fogw=%.2f cleared=%s",
+						now,
+						Short(bot),
+						tostring(clear),
+						tostring(verdict or "-"),
+						tostring(why or "-"),
+						tostring(headsWhy),
+						Short(target),
+						hp,
+						target:GetHealth() / math.max(1, target:GetMaxHealth()),
+						toKill or -1,
+						toDie or -1,
+						allies,
+						fog ~= nil and fog.heroes or "-",
+						fog ~= nil and fog.hps or "-",
+						weight,
+						tostring(cleared)
+					)
+				)
+			end
 		end
 	end
 	-- #503: the Aegis carrier counts its second life before a why=loses leave (DuelRules.AegisLeave). A held why=loses
@@ -1587,7 +1670,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-fog-skip why=fog-even target=%s hp=%.2f toKill=%.1f toDie=%.1f allies=%d kept=%s unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d fogw=%.2f hps=%s",
 				now,
 				Short(bot),
 				Short(target),
@@ -1603,7 +1686,9 @@ function DuelRules.Read(bot)
 				fog ~= nil and fog.unplaced or 0,
 				fog ~= nil and fog.far or 0,
 				fog ~= nil and fog.dropped or "-",
-				leaving
+				leaving,
+				fog ~= nil and fog.weight or 0,
+				fog ~= nil and fog.hps or "-"
 			)
 		)
 	end
@@ -1613,7 +1698,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d fogw=%.2f hps=%s",
 				now,
 				Short(bot),
 				Short(target),
@@ -1634,7 +1719,9 @@ function DuelRules.Read(bot)
 				fog ~= nil and fog.unplaced or 0,
 				fog ~= nil and fog.far or 0,
 				fog ~= nil and fog.dropped or "-",
-				leaving
+				leaving,
+				fog ~= nil and fog.weight or 0,
+				fog ~= nil and fog.hps or "-"
 			)
 		)
 	end
@@ -1740,7 +1827,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f unseen=%d seen=%d src=%s fog=%s unplaced=%d far=%d dropped=%s leaving=%d fogw=%.2f hps=%s",
 					now,
 					Short(bot),
 					kept,
@@ -1767,7 +1854,9 @@ function DuelRules.Read(bot)
 					fog ~= nil and fog.unplaced or 0,
 					fog ~= nil and fog.far or 0,
 					fog ~= nil and fog.dropped or "-",
-					leaving
+					leaving,
+					fog ~= nil and fog.weight or 0,
+					fog ~= nil and fog.hps or "-"
 				)
 			)
 		end

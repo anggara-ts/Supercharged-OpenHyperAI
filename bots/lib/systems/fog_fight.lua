@@ -250,10 +250,19 @@ function FogFight.Ensure()
 end
 
 -- Samples the enemy heroes in sight (FogFight.track, see the header): only a real hero in sight with a max HP read (an
--- unseen hero's HP reads as our wrapper's 666, DuelRules.SkipRead), no illusion.
+-- unseen hero's HP reads as our wrapper's 666, DuelRules.SkipRead), no illusion. Several units with one hero name
+-- (illusions the checks miss: Naga Siren's Mirror Image, live game bebd18b t=1754) give one sample, of the unit
+-- FogFightRules.PickTrack picks: the one nearest the hero's last-seen spot. While the hero itself is out of sight
+-- (GetHeroLastSeenInfo older than VISIBLE_SECONDS) the units in sight with its name are images: no sample (an image
+-- left at the fight would keep a fled hero's sample fresh and its HP the image's; whether that is what kept Naga
+-- counted at t=1768 is unverified). [SHy-FOGCAST] t= <our team> track-pick hero= why=pick|unseen
+-- units= hp= dist= other= ago=: at most every 10 s per hero.
+FogFight.TRACK_PICK_LOG_EVERY = 10
+local trackPickLogAt = {}
 function FogFight.Sample(now)
 	local ok, enemies = pcall(GetUnitList, UNIT_LIST_ENEMY_HEROES)
 	local okFu, Fu = pcall(require, GetScriptDirectory() .. "/lib/func_utils")
+	local byName, order = {}, {}
 	for _, enemy in ipairs(ok and enemies or {}) do
 		pcall(function()
 			if enemy == nil or enemy:IsNull() or not enemy:IsAlive() or enemy:IsIllusion() or not enemy:CanBeSeen() then
@@ -271,19 +280,84 @@ function FogFight.Sample(now)
 			end
 			local name = enemy:GetUnitName()
 			local at = enemy:GetLocation()
+			local cands = byName[name]
+			if cands == nil then
+				cands = {}
+				byName[name] = cands
+				order[#order + 1] = name
+			end
+			cands[#cands + 1] = { hp = enemy:GetHealth() / maxHealth, loc = { x = at.x, y = at.y } }
+		end)
+	end
+	-- The hero's own last sighting, by name (one GetTeamPlayers loop): ago and spot.
+	local lastInfo = {}
+	if #order > 0 then
+		local okPlayers, players = pcall(GetTeamPlayers, GetOpposingTeam())
+		for _, pid in ipairs(okPlayers and players or {}) do
+			local okName, heroName = pcall(GetSelectedHeroName, pid)
+			if okName and heroName ~= nil and byName[heroName] ~= nil then
+				local ago, loc = LastSeen(pid)
+				lastInfo[heroName] = { ago = ago, loc = loc }
+			end
+		end
+	end
+	for _, name in ipairs(order) do
+		local cands = byName[name]
+		local info = lastInfo[name] or {}
+		local lastLoc = info.loc
+		-- The hero itself is out of sight (its last sighting older than VISIBLE_SECONDS): the units in sight with its
+		-- name are images, so no sample.
+		local unseen = info.ago ~= nil and info.ago > FogFightRules.VISIBLE_SECONDS
+		local pick = nil
+		if not unseen then
+			pick = #cands > 1 and FogFightRules.PickTrack(cands, lastLoc) or 1
+		end
+		if (unseen or #cands > 1) and now >= (trackPickLogAt[name] or -999) then
+			trackPickLogAt[name] = now + FogFight.TRACK_PICK_LOG_EVERY
+			local others = {}
+			for i, c in ipairs(cands) do
+				if i ~= pick then
+					others[#others + 1] = string.format("%.2f", c.hp)
+				end
+			end
+			local dist = "-"
+			if lastLoc ~= nil and pick ~= nil then
+				local dx, dy = cands[pick].loc.x - lastLoc.x, cands[pick].loc.y - lastLoc.y
+				dist = string.format("%d", math.floor(math.sqrt(dx * dx + dy * dy)))
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-FOGCAST] t=%.0f %s track-pick hero=%s why=%s units=%d hp=%s dist=%s other=%s ago=%s",
+					now,
+					GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+					(string.gsub(name, "npc_dota_hero_", "")),
+					unseen and "unseen" or "pick",
+					#cands,
+					pick ~= nil and string.format("%.2f", cands[pick].hp) or "-",
+					dist,
+					#others > 0 and table.concat(others, ",") or "-",
+					info.ago ~= nil and string.format("%.1f", info.ago) or "-"
+				)
+			)
+		end
+		if pick ~= nil then
+			local c = cands[pick]
 			local old = FogFight.track[name]
 			local prevLoc = nil
 			if old ~= nil and now - old.at <= FogFightRules.TRACK_GAP_MAX then
 				prevLoc = old.loc
 			end
-			FogFight.track[name] = {
-				at = now,
-				hp = enemy:GetHealth() / maxHealth,
-				loc = { x = at.x, y = at.y },
-				prevLoc = prevLoc,
-			}
-		end)
+			FogFight.track[name] = { at = now, hp = c.hp, loc = c.loc, prevLoc = prevLoc }
+		end
 	end
+end
+
+-- The hard retreat's pressure by HP (FogFightRules.OthersWeight): enemy heroes last seen within radius of from in the
+-- last maxAgo seconds, other than excludeName. Returns the weight sum, the count and the per-hero string.
+function FogFight.OthersNear(from, radius, maxAgo, excludeName)
+	local exclude = excludeName ~= nil and { [excludeName] = true } or nil
+	return FogFightRules.OthersWeight(DotaTime(), FogFight.Enemies(), from, radius, maxAgo, exclude)
 end
 
 -- Ensure, the samples of the enemy heroes in sight every TRACK_EVERY, then once a second per team's Lua state: a new
