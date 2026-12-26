@@ -359,7 +359,7 @@ function X.ConsiderDecay()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and abilityLevel >= 3
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
@@ -523,7 +523,7 @@ function X.ConsiderSoulRip()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			local healTarget = nil
 			local lowestHealth = math.huge -- was 1000 (absolute HP): no ally above 1000 HP was ever healed

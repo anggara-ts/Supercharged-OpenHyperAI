@@ -818,7 +818,7 @@ function X.ConsiderIlluminate()
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange)
 			and Fu.CanBeAttacked(botTarget)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "roshan"
 		end

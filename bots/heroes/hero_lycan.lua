@@ -256,7 +256,7 @@ function X.ConsiderSummonWolves()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 400) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 400) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
@@ -356,7 +356,7 @@ function X.ConsiderHowl()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 400) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 400) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end

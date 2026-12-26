@@ -207,7 +207,7 @@ function X.ConsiderSavageRoar()
 	-- grants allies attack speed (datafeed shard text, shard_attack_speed 40).
 	local hasShard = bot:HasModifier("modifier_item_aghanims_shard")
 	if Fu.IsDoingRoshan(bot) and hasShard then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsAttacking(bot) then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end

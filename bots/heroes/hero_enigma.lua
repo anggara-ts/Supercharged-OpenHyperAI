@@ -493,7 +493,11 @@ function X.ConsiderDemonicSummoning()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) and Fu.GetHealthAfter(hpCost) > 0.5 then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, bot:GetAttackRange()) and isAttacking then
+		if
+			Fu.IsRoshan(botTarget)
+			and Fu.IsInRange(bot, botTarget, bot:GetAttackRange())
+			and Fu.IsHittingRoshan(bot)
+		then
 			return BOT_ACTION_DESIRE_HIGH, bot:GetLocation()
 		end
 	end
@@ -567,7 +571,7 @@ function X.ConsiderMidnightPulse()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end

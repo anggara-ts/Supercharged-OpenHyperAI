@@ -389,7 +389,7 @@ function X.ConsiderWildAxes()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
@@ -451,7 +451,7 @@ function X.ConsiderCallOfTheWildBoar()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 400) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 400) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
@@ -478,7 +478,12 @@ function X.ConsiderSummonThunderhide()
 	if Fu.IsPushing(bot) and isAttacking and #bot:GetNearbyTowers(700, true) > 0 then
 		return "tower"
 	end
-	if Fu.IsDoingRoshan(bot) and Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 600) and isAttacking then
+	if
+		Fu.IsDoingRoshan(bot)
+		and Fu.IsRoshan(botTarget)
+		and Fu.IsInRange(bot, botTarget, 600)
+		and Fu.IsHittingRoshan(bot)
+	then
 		return "roshan"
 	end
 	if Fu.IsDoingTormentor(bot) and Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 600) and isAttacking then

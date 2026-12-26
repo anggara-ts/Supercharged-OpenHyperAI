@@ -422,7 +422,7 @@ function X.ConsiderQ()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and Fu.IsAttacking(bot)
+			and Fu.IsHittingRoshan(bot)
 			and Fu.GetManaAfter(manaCost) > 0.3
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget, "Q-Roshan"
@@ -526,7 +526,11 @@ function X.ConsiderW()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, bot:GetAttackRange()) and Fu.IsAttacking(bot) then
+		if
+			Fu.IsRoshan(botTarget)
+			and Fu.IsInRange(bot, botTarget, bot:GetAttackRange())
+			and Fu.IsHittingRoshan(bot)
+		then
 			if voodooRestorationAbility:GetToggleState() == false then
 				return BOT_ACTION_DESIRE_HIGH
 			else

@@ -256,7 +256,7 @@ function X.ConsiderGraveChill()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
@@ -345,7 +345,7 @@ function X.ConsiderSoulAssumption()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and soulStacks == stackLimit
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget

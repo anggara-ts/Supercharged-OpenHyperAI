@@ -443,7 +443,7 @@ function X.ConsiderIonShell()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, radius)
-			and Fu.IsAttacking(bot)
+			and Fu.IsHittingRoshan(bot)
 			and not bot:HasModifier("modifier_dark_seer_ion_shell")
 		then
 			return BOT_ACTION_DESIRE_HIGH, bot

@@ -681,7 +681,7 @@ function X.ConsiderAdaptiveStrikeAGI()
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > manaThreshold
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget

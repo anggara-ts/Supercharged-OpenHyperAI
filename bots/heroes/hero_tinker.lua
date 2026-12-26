@@ -423,7 +423,7 @@ function X.ConsiderLaser()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
 	end
@@ -525,7 +525,7 @@ function X.ConsiderMarchOfTheMachines()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, marchDistance)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, Fu.Site.GetXUnitsTowardsLocation(bot, botTarget:GetLocation(), castRange)
 		end
@@ -596,7 +596,7 @@ function X.ConsiderDeployTurrets()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
@@ -906,7 +906,7 @@ function X.ConsiderRearm()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 800)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and (
 				deployTurretsAbility ~= nil and deployTurretsAbility:GetCooldownTimeRemaining() > channelTime
 				or marchOfTheMachinesAbility ~= nil

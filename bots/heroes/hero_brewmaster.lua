@@ -293,7 +293,7 @@ function X.ConsiderThunderClap()
 			and not botTarget:IsDisarmed()
 			and Fu.CanCastOnMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end
@@ -400,7 +400,7 @@ function X.ConsiderCinderBrew()
 			and not botTarget:IsInvulnerable()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end

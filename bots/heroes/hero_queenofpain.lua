@@ -548,7 +548,7 @@ function X.ConsiderE()
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(botTarget, bot, radius)
 			and Fu.CanBeAttacked(botTarget)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end

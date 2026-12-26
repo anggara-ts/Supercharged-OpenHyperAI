@@ -337,7 +337,7 @@ function X.ConsiderVenomousGale()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
@@ -525,7 +525,7 @@ function X.ConsiderSnakebite()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > manaThreshold + 0.1
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
