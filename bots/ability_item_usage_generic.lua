@@ -8602,17 +8602,22 @@ Usage.ConsiderItemDesire["item_essence_ring"] = function(item)
 	end
 	return Usage.ConsiderItemDesire["item_faerie_fire"](item)
 end
+-- Ash Legion Shield: a damage block for our units within block_radius (800, 6 s; items.txt 2026-12-11). Cast in a fight
+-- we are in, hit by a hero in the last 2 s, with 2+ summons or illusions near (a Warlock golem counts as enough).
+-- The cheap fight gate comes first (game 239: the old order walked every allied unit, creeps, wards and buildings,
+-- on every item think, and Keeper's consider cost up to 587 ms per 10 s window, [SHy-PERF] detail=item_ash_legion_shield;
+-- the golem return also cast it outside fights). Only units within the radius are read (GetNearbyCreeps covers
+-- summons; GetNearbyHeroes the illusions and Lone Druid's bear).
 Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
-	local blockRadius = item:GetSpecialValueInt("block_radius")
-	local allyUnits = GetUnitList(UNIT_LIST_ALLIES)
+	if not Fu.IsGoingOnSomeone(bot) or not bot:WasRecentlyDamagedByAnyHero(2.0) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local blockRadius = math.min(item:GetSpecialValueInt("block_radius"), 1600)
 	local summonCount = 0
 	local illusionCount = 0
-	for _, allyUnit in pairs(allyUnits) do
-		if Fu.IsValid(allyUnit) and Fu.IsInRange(bot, allyUnit, blockRadius) then
+	for _, allyUnit in ipairs(bot:GetNearbyCreeps(blockRadius, false) or {}) do
+		if Fu.IsValid(allyUnit) then
 			local unitName = allyUnit:GetUnitName()
-			if allyUnit:IsHero() and (allyUnit:IsIllusion() or string.find(unitName, "bear")) then
-				illusionCount = illusionCount + 1
-			end
 			if string.find(unitName, "golem") then
 				return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
 			end
@@ -8621,7 +8626,6 @@ Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
 				-- npc_dota_visage_familiar. The plural / "forge_spirit" spellings never matched.
 				string.find(unitName, "broodmother_spider")
 				or string.find(unitName, "forged_spirit")
-				or string.find(unitName, "golem")
 				or string.find(unitName, "boar")
 				or string.find(unitName, "furion_treant")
 				or string.find(unitName, "familiar")
@@ -8632,10 +8636,13 @@ Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
 			end
 		end
 	end
-	if Fu.IsGoingOnSomeone(bot) then
-		if bot:WasRecentlyDamagedByAnyHero(2.0) and (summonCount >= 2 or illusionCount >= 2) then
-			return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
+	for _, allyHero in ipairs(bot:GetNearbyHeroes(blockRadius, false, BOT_MODE_NONE) or {}) do
+		if Fu.IsValid(allyHero) and (allyHero:IsIllusion() or string.find(allyHero:GetUnitName(), "bear")) then
+			illusionCount = illusionCount + 1
 		end
+	end
+	if summonCount >= 2 or illusionCount >= 2 then
+		return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
@@ -10302,14 +10309,8 @@ Usage.ConsiderItemDesire["item_ninja_gear"] = function(item)
 		end
 	end
 	if Fu.IsDefending(bot) then
-		local activeMode = bot:GetActiveMode()
-		local lane = LANE_MID
-		if activeMode == BOT_MODE_PUSH_TOWER_TOP then
-			lane = LANE_TOP
-		end
-		if activeMode == BOT_MODE_PUSH_TOWER_BOT then
-			lane = LANE_BOT
-		end
+		-- Was a check of the PUSH modes inside this defend branch, so the lane was always mid.
+		local lane = Fu.GetModeLane(bot:GetActiveMode()) or LANE_MID
 		local laneFront = GetLaneFrontLocation(team, lane, 0)
 		if GetUnitToLocationDistance(bot, laneFront) > 3200 then
 			return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
@@ -14371,6 +14372,18 @@ function ItemUsageThink()
 		-- Once per bot: a broken hook would silently remove every last hit.
 		bot._lhOverlayErr = true
 		pcall(print, string.format("[SHy-ROAM] t=%.0f %s overlay error=%s", DotaTime(), botName, tostring(errLH)))
+	end
+	-- A passing hit while a walk mode moves the bot (#392): attack, walk on from the attack point, attack again. No
+	-- return, as the overlay above.
+	do
+		local okWH, errWH = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/walk_hit").Think(bot, okLH and errLH == true)
+		end)
+		if not okWH and not bot._walkHitErr then
+			-- Once per bot: a broken hook would silently drop every passing hit.
+			bot._walkHitErr = true
+			pcall(print, string.format("[SHy-ROAM] t=%.0f %s walk-hit error=%s", DotaTime(), botName, tostring(errWH)))
+		end
 	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
 	if ShouldThrottleHeavyThink() then
