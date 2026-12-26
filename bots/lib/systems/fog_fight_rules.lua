@@ -106,6 +106,11 @@ FogFightRules.LASTSEEN_LOW_HP = 0.4
 FogFightRules.AWAY_MIN = 150
 FogFightRules.TRACK_GAP_MAX = 1.6
 FogFightRules.TRACK_MATCH_SECONDS = 1.5
+-- A unit in sight is sampled as its hero only while the hero's own last sighting (GetHeroLastSeenInfo) is this fresh
+-- (FogFight.Sample): a looser bound (VISIBLE_SECONDS, the sample step) let one sample land on an image in the half
+-- second after the hero left sight, and that sample matches its last sighting. A choice; that a hero in sight reads
+-- under it is unverified (the [SHy-FOGCAST] track-pick why=unseen lines print ago=).
+FogFightRules.SAMPLE_SEEN_SECONDS = 0.1
 -- Ability behaviour bits: a spell with any of them targets a unit or a point. The values of the engine's
 -- ABILITY_BEHAVIOR_UNIT_TARGET, _POINT, _OPTIONAL_UNIT_TARGET and _OPTIONAL_POINT (docs/BOT_API_RUNTIME.md enum dump),
 -- written out: the tests' stub gives unknown constants made-up values.

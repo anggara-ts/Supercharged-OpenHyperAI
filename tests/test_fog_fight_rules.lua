@@ -479,6 +479,23 @@ T.test("fog fight: the sample of a hero with an illusion beside it (live game be
 	T.stub.teams[enemyTeam][#T.stub.teams[enemyTeam] + 1] = image
 	F.Sample(200)
 	T.near(F.track[real._name].hp, 0.28, 1e-6, "the real hero's HP, not the image's")
+	-- 0.3 s after she left sight (a TP out), only the image is in view: no sample, the last one stays hers.
+	real.CanBeSeen = function()
+		return false
+	end
+	_G.GetHeroLastSeenInfo = function(pid)
+		local unit = nil
+		for _, u in ipairs(T.stub.teams[enemyTeam]) do
+			if u._pid == pid and unit == nil then
+				unit = u
+			end
+		end
+		local ago = unit == real and 0.3 or 0
+		return { { location = unit ~= nil and unit._loc or Vector(0, 0, 0), time_since_seen = ago } }
+	end
+	F.Sample(200.5)
+	T.eq(F.track[real._name].at, 200, "the image is not sampled as her")
+	T.near(F.track[real._name].hp, 0.28, 1e-6, "still her own HP")
 	T.ok(
 		string.find(T.read("bots/lib/systems/fog_fight.lua"), "track-pick hero=%s why=%s units=%d", 1, true) ~= nil,
 		"logged"

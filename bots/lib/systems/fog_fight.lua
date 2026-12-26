@@ -253,7 +253,7 @@ end
 -- unseen hero's HP reads as our wrapper's 666, DuelRules.SkipRead), no illusion. Several units with one hero name
 -- (illusions the checks miss: Naga Siren's Mirror Image, live game bebd18b t=1754) give one sample, of the unit
 -- FogFightRules.PickTrack picks: the one nearest the hero's last-seen spot. While the hero itself is out of sight
--- (GetHeroLastSeenInfo older than VISIBLE_SECONDS) the units in sight with its name are images: no sample (an image
+-- (GetHeroLastSeenInfo older than SAMPLE_SEEN_SECONDS) the units in sight with its name are images: no sample (an image
 -- left at the fight would keep a fled hero's sample fresh and its HP the image's; whether that is what kept Naga
 -- counted at t=1768 is unverified). [SHy-FOGCAST] t= <our team> track-pick hero= why=pick|unseen
 -- units= hp= dist= other= ago=: at most every 10 s per hero.
@@ -305,9 +305,9 @@ function FogFight.Sample(now)
 		local cands = byName[name]
 		local info = lastInfo[name] or {}
 		local lastLoc = info.loc
-		-- The hero itself is out of sight (its last sighting older than VISIBLE_SECONDS): the units in sight with its
+		-- The hero itself is out of sight (its last sighting older than SAMPLE_SEEN_SECONDS): the units in sight with its
 		-- name are images, so no sample.
-		local unseen = info.ago ~= nil and info.ago > FogFightRules.VISIBLE_SECONDS
+		local unseen = info.ago ~= nil and info.ago > FogFightRules.SAMPLE_SEEN_SECONDS
 		local pick = nil
 		if not unseen then
 			pick = #cands > 1 and FogFightRules.PickTrack(cands, lastLoc) or 1

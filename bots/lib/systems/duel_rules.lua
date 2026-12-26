@@ -423,16 +423,26 @@ DuelRules.FOG_KILL_SECONDS = 2
 -- (fog_fight_rules.lua FogFightRules.HpWeight: a seen or lastseen hero by its last sample's HP share, anything unread
 -- by 1):
 --   - a clear take (RetreatRules.ClearTake: the target dies in CLEAR_TAKE_SECONDS or less and the bot lasts
---     CLEAR_TAKE_RATIO times that) against others weighing less than our fighting heroes (fogWeight < allies) gets no
---     fog read: the read below decides (a take). The duel's toDie counts the target's damage only, so the others'
---     weight is the guard: one full-HP other against a lone bot (weight 1) is not under it.
+--     CLEAR_TAKE_RATIO times that) against others that are hurt (fogWeight at least FOG_HURT_MARGIN under their head
+--     count) and weigh less than our fighting heroes (fogWeight < allies) gets no fog read: the read below decides (a
+--     take). The duel's toDie counts the target's damage only, so the others' weight is the guard: full-HP others
+--     count as the head count did (one against a lone bot: fog-even; two of ours against the target and one: fog-even).
 --   - otherwise the fog rules above count whole heroes from the weight (FogFightRules.Heads: a part of 0.4 or more is
 --     a hero), so others with no HP read count as before.
 -- Live game bebd18b t=1768: Terrorblade (55%) `duel-leave why=fog-outnumbered target=dazzle targetHp=0.45 toKill=2.1
--- toDie=15.4 allies=1 fog=naga_siren:lastseen,earthshaker:seen` (Earthshaker 0.77, Naga under 0.3): weight about
--- 0.86 < 1 and a clear take, so a take now.
-function DuelRules.FogClearTake(toKill, toDie, fogWeight, allies)
-	return fogWeight ~= nil and fogWeight < (allies or 1) and RetreatRules.ClearTake(toKill, toDie)
+-- toDie=15.4 allies=1 fog=naga_siren:lastseen,earthshaker:seen` (Earthshaker 0.77, Naga under 0.3). With Naga's own
+-- sample she is dropped as low and Earthshaker weighs 0.77 < 1: a take. With her HP unread (1 + 0.77): the leave as
+-- before. 0.1 is a choice.
+DuelRules.FOG_HURT_MARGIN = 0.1
+-- heads: the fog count's heroes (s.fogOthers; nil: no head gate).
+function DuelRules.FogClearTake(toKill, toDie, fogWeight, allies, heads)
+	if fogWeight == nil or fogWeight >= (allies or 1) then
+		return false
+	end
+	if heads ~= nil and fogWeight > heads - DuelRules.FOG_HURT_MARGIN then
+		return false
+	end
+	return RetreatRules.ClearTake(toKill, toDie)
 end
 
 -- Finish a ruptured target (maintainer's decision, 2026-12-24, PR #330 question 2): a target under Bloodseeker's Rupture
@@ -551,7 +561,7 @@ function DuelRules.Verdict(s)
 	-- take against others weighing less than our heroes. s.fogWeight nil: the head count, as before.
 	local fogWeight = s.fogWeight
 	if fogOthers > 0 and fogWeight ~= nil then
-		if DuelRules.FogClearTake(toKill, toDie, fogWeight, s.allies) then
+		if DuelRules.FogClearTake(toKill, toDie, fogWeight, s.allies, fogOthers) then
 			fogOthers = 0
 		else
 			fogOthers = FogFightRules.Heads(fogWeight)
@@ -1526,7 +1536,7 @@ function DuelRules.Read(bot)
 		local _, headsWhy = DuelRules.Verdict(readIn)
 		readIn.fogWeight = weight
 		if headsWhy ~= why and (DuelRules.FOG_LEAVES[headsWhy] or headsWhy == "fog-even") then
-			local clear = DuelRules.FogClearTake(toKill, toDie, weight, allies)
+			local clear = DuelRules.FogClearTake(toKill, toDie, weight, allies, readIn.fogOthers)
 			local weightHeld = bot._duelHeld
 			local cleared = false
 			if

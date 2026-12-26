@@ -1310,6 +1310,18 @@ T.test("duel: the fog count by HP (maintainer, 2026-12-27; live game bebd18b t=1
 	T.ok(not R.FogClearTake(2, 5, 0.2, 1), "toDie under 3 times toKill: not clear")
 	T.ok(not R.FogClearTake(2, 15, 1, 1), "others weigh one of ours")
 	T.ok(R.FogClearTake(2, 15, 1.9, 2), "two of ours against others under two")
+	-- Full-HP others count as the head count did: two of ours against the target and one full other stay fog-even.
+	T.ok(not R.FogClearTake(2, 15, 1, 2, 1), "one full other against two of ours: no clear take")
+	T.ok(not R.FogClearTake(2, 15, 0.95, 2, 1), "0.95: as good as full")
+	T.ok(R.FogClearTake(2, 15, 0.85, 2, 1), "a hurt other")
+	local even = { enemiesNear = 1, myHealth = 1540, enemyDps = 100, enemyHealth = 525, myDps = 250, allies = 2 }
+	even.hp, even.teamDps = 0.55, 250
+	even.fogOthers, even.fogWeight = 1, 1
+	T.eq(select(2, R.Verdict(even)), "fog-even", "2 against 2 at full HP: no take, as by heads")
+	even.fogOthers, even.fogWeight = 2, 2
+	T.eq(select(2, R.Verdict(even)), "fog-even", "2 against 3 at full HP, winning read: as by heads")
+	even.fogOthers, even.fogWeight = 1, 0.5
+	T.eq((R.Verdict(even)), "take", "2 against the target and a half-HP other: a take")
 	T.ok(not R.FogClearTake(2, 15, nil, 1), "no weight")
 	-- The duel line carries the weight, and the weight read has its own line.
 	local src = T.read("bots/lib/systems/duel_rules.lua")
