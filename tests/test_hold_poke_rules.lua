@@ -241,6 +241,17 @@ T.test("result: an instant poke is read 2s after the cast", function()
 	local R = rules()
 	T.eq(R.ResultAt({ t = 10 }), 12, "Shrapnel, Nethertoxin, Bramble Maze")
 	T.eq(R.ResultAt({ t = 10, channel = false, travelSeconds = 5 }), 12, "travel counts only for a channel")
+	-- Game 253: Blood Rite (cast point 0.3, delay 2.6) was read before it hit and always said hit=0; Torrent 0.4 + 1.6.
+	T.near(R.ResultAt({ t = 10, landSeconds = 2.9 }), 13.4, 0.001, "Blood Rite: after it hit")
+	T.near(R.ResultAt({ t = 10, landSeconds = 2.0 }), 12.5, 0.001, "Torrent")
+	T.eq(R.ResultAt({ t = 10, landSeconds = 1.0 }), 12, "an early hit keeps the 2 s")
+end)
+
+T.test("result: the spells that hit after the 2 s read name their delay", function()
+	rules()
+	local list = require(GetScriptDirectory() .. "/lib/data/hold_poke_spells")
+	T.eq(list.bloodseeker[1].delay, "delay", "Blood Rite")
+	T.eq(list.kunkka[1].delay, "delay", "Torrent")
 end)
 
 T.test("result: a channelled Illuminate is read after the channel and the wave (game 121)", function()

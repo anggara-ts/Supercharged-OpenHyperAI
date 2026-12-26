@@ -11,9 +11,10 @@
 --   [SHy-POKE] t= <hero> cast spell= heroes= need= aim= dist= towerDist= enemies= allies= mode= mana= at=tower|ancient
 --              hold=team|-   (team: the team's defend call holds there, #466, so as many of us as of them may be there)
 --   [SHy-POKE] t= <hero> result spell= hit= hpTaken= wait= order= towerDist= towerDistAfter= stepIn=
---              why=hold|mode-changed|died mode= left= died=   (2s after an instant cast; a channelled one after its
---              channel and wave, #381 game 121. stepIn: the move during the poke's own order (`order` seconds: turn,
---              cast point, channel; -1 when it still ran); -1 when the bot left its hold then, `left` names that mode)
+--              why=hold|mode-changed|died mode= left= died= (2s after an instant cast, or 0.5s after a delayed hit; a
+--              channelled one after its channel and wave, #381 game 121. stepIn: the move during the poke's own order
+--              (`order` seconds: turn, cast point, channel; -1 when it still ran); -1 when the bot left its hold then,
+--              `left` names that mode)
 --   [SHy-POKE] t= <hero> release spell= why=close|hit dist=   (a channelled poke stopped)
 --   [SHy-POKE] t= <hero> skip why= enemies= allies= spells= at=   (5s throttle per bot; only with 2+ enemy heroes at
 --                                                               a tower or the Ancient and a listed spell ready)
@@ -146,6 +147,15 @@ local function WaveSeconds(bot, ability, spell, geo)
 	end
 	local travel = (geo.travel or 0) > 0 and geo.travel or geo.castRange
 	return Rules.TravelSeconds(travel, Special(bot, ability, spell, spell.speed))
+end
+
+-- Seconds from the order to the hit of a spell with a delay (its cast point and the `delay` key's value); nil: no such
+-- key.
+local function LandSeconds(ability, spell)
+	if spell.delay == nil then
+		return nil
+	end
+	return (ability:GetCastPoint() or 0) + (ability:GetSpecialValueFloat(spell.delay) or 0)
 end
 
 local function IsHero(unit)
@@ -479,6 +489,7 @@ function HoldPoke.Think(bot)
 		channel = pick.spell.channel == true,
 		maxChannel = pick.spell.channel and ChannelTime(pick.ability) or 0,
 		travelSeconds = WaveSeconds(bot, pick.ability, pick.spell, pick.geo),
+		landSeconds = LandSeconds(pick.ability, pick.spell),
 	}
 	Say(
 		bot,

@@ -28,6 +28,9 @@
 --   zone     special-value key of how long the area stays: no second cast on the same spot while it stands
 --   speed    special-value key of a channelled line's wave speed: its result is read after the channel plus the
 --            wave's travel (travel / speed; #381, game 121)
+--   delay    special-value key of the seconds between the cast point and the hit, for a spell that hits later than the
+--            usual 2 s read of the result (#381, game 253: Blood Rite lands 2.9 s after the order and always read
+--            hit=0)
 --
 -- Checked and left out (game file numbers):
 --   keeper_of_the_light_blinding_light  725 + 500: in reach, but its knockback throws the group out of Illuminate's
@@ -160,11 +163,11 @@ return {
 	},
 	kunkka = {
 		-- Cast range 1300, radius 250, erupts after delay 1.6.
-		{ name = "kunkka_torrent", aim = "circle", radius = "radius" },
+		{ name = "kunkka_torrent", aim = "circle", radius = "radius", delay = "delay" },
 	},
 	bloodseeker = {
 		-- Cast range 1500, radius 600, lands after delay 2.6.
-		{ name = "bloodseeker_blood_bath", aim = "circle", radius = "radius" },
+		{ name = "bloodseeker_blood_bath", aim = "circle", radius = "radius", delay = "delay" },
 	},
 	crystal_maiden = {
 		-- AbilityCastRange 700, radius 425 (1125).

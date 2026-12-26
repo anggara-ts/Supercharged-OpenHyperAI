@@ -37,8 +37,10 @@ Rules.CAST_MARGIN = 25
 -- The same spell is not poked again for this long (a spell with charges, such as Shrapnel, could go three times in a
 -- second otherwise).
 Rules.RECAST_SECONDS = 3
--- The result of an instant poke is read this long after the cast.
+-- The result of an instant poke is read this long after the cast; one that hits later (Blood Rite, Torrent) is read
+-- this long after its hit.
 Rules.RESULT_SECONDS = 2
+Rules.LAND_SLACK_SECONDS = 0.5
 -- A channelled poke that has not begun channelling this long after the order (turn + cast point) never will.
 Rules.CHANNEL_START_SECONDS = 1.5
 -- A channelled poke's result is read this long after its wave reached the end of its travel.
@@ -275,11 +277,12 @@ end
 --   endAt          when the channel was seen to end or was released (nil: not yet)
 --   maxChannel     the spell's channel time (the latest end when no end was seen)
 --   travelSeconds  the wave's travel time after the channel (TravelSeconds)
--- An instant spell: RESULT_SECONDS after the cast. Game 121: 3 of 4 Illuminates read hit=0 at +2s, while Keeper still
--- channelled (up to 3s) and before the wave (1550 at 900/s) left him.
+--   landSeconds    an instant spell with a delay: its cast point plus the delay (nil: it hits at once)
+-- An instant spell: RESULT_SECONDS after the cast, or LAND_SLACK_SECONDS after a later hit. Game 121: 3 of 4
+-- Illuminates read hit=0 at +2s, while Keeper still channelled (up to 3s) and before the wave (1550 at 900/s) left him.
 function Rules.ResultAt(p)
 	if not p.channel then
-		return p.t + Rules.RESULT_SECONDS
+		return p.t + math.max(Rules.RESULT_SECONDS, (p.landSeconds or 0) + Rules.LAND_SLACK_SECONDS)
 	end
 	local endAt = p.endAt or (p.t + Rules.CHANNEL_START_SECONDS + (p.maxChannel or 0))
 	return endAt + (p.travelSeconds or 0) + Rules.WAVE_SLACK_SECONDS
