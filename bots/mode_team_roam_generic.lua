@@ -41,13 +41,11 @@ local towerAvoidUntil = 0
 local towerAvoidDuration = 3
 local itemToPickUp = nil
 local minPickupItemCost = 200
+-- With enemy heroes at our Ancient, only Roshan items (the Aegis, an item put aside for it) this close still pull a
+-- bot into team roam (Item.RoshanDropDesire maxRange): the claimer at the pit, not one walking in from afar.
+local ROSH_DROP_RANGE_BASE_THREAT = 1500
 local ignoredItems, pickupAttempts = {}, 0
 local lastItemScanTime = -90
-local lastCheeseSwapTime = -90
-local lastClaritySwapTime = -90
-local lastFlaskSwapTime = -90
-local lastRefresherShardSwapTime = -90
-local lastMoonShardSwapTime = -90
 local lastSellCheckTime = 0
 local shouldAvoidEffects = false
 local isEscapingTower = false
@@ -240,6 +238,26 @@ function GetDesire()
 		return RoamDone(0, 0)
 	end
 	if Fu.GetEnemiesAroundAncient(bot, 3200) > 0 then
+		-- The Roshan items close by still count (#15, game 085, 59:00: with this gate first, nobody went for the Aegis
+		-- or kept away from it, and Valve's item mode gave it to the nearest hero instead of the claimer).
+		local dropDesire = Item.RoshanDropDesire(bot, ROSH_DROP_RANGE_BASE_THREAT)
+		if dropDesire > 0 then
+			roamWhy = "rosh-drop"
+			if DotaTime() >= (bot._roshThreatLogAt or -99) then
+				bot._roshThreatLogAt = DotaTime() + 10
+				pcall(
+					print,
+					string.format(
+						"[SHy-ROSH] t=%.0f %s drop-under-threat desire=%.2f mode=%d",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						dropDesire,
+						bot:GetActiveMode() or -1
+					)
+				)
+			end
+			return RoamDone(dropDesire, dropDesire)
+		end
 		roamWhy = "ancient-threat"
 		return RoamDone(BOT_MODE_DESIRE_NONE, BOT_MODE_DESIRE_NONE)
 	end
@@ -251,6 +269,11 @@ function GetDesire()
 		end
 	end
 	local desire = GetDesireHelper()
+	if roamWhy == "rosh-drop" then
+		-- Not cut by the push / laning caps: in a push mode right after Roshan 0.97 became 0.5, below Valve's
+		-- item mode, and another hero picked the Aegis up (#15).
+		return RoamDone(desire, desire)
+	end
 	if offerUnit ~= nil then
 		LastHitOverlay.Offer(bot, offerUnit, adjustDesire(offerDesire), offerWhy)
 	end
@@ -993,6 +1016,9 @@ function Think()
 		return
 	end
 	if Item.TryPickupRoshanDrop(bot) then
+		return
+	end
+	if Item.TryGuardRoshanDrop(bot) then
 		return
 	end
 	if isAvoidingTower and towerAvoidLocation ~= nil then
@@ -2463,11 +2489,6 @@ function ItemOpsDesire()
 		lastItemScanTime = DotaTime()
 	end
 	TrySellOrDropItem()
-	TrySwapInvItemForCheese()
-	TrySwapInvItemForRefresherShard()
-	TrySwapInvItemForClarity()
-	TrySwapInvItemForFlask()
-	TrySwapInvItemForMoonshard()
 end
 function ItemOpsThink()
 	-- Picked before the hand-off began (#341): Lone Druid leaves it for the bear.
@@ -2509,108 +2530,6 @@ function GoPickUpItem(droppedItem)
 		pickupAttempts = pickupAttempts + 1
 		bot:Action_PickUpItem(droppedItem.item)
 		return
-	end
-end
--- item_purchase_generic.lua sets bot._pullBackoff[name] when a backpack-to-inventory pull of that
--- item was reverted; the swaps below wait it out too instead of pulling the item again.
-local function SwapBackedOff(itemName)
-	if bot._pullBackoff == nil or (bot._pullBackoff[itemName] or -1) <= DotaTime() then
-		return false
-	end
-	local slot = bot:FindItemSlot(itemName)
-	if slot >= 6 and slot <= 8 and DotaTime() >= (bot._roamSwapSkipLogAt or -999) then
-		bot._roamSwapSkipLogAt = DotaTime() + 10
-		pcall(
-			print,
-			string.format(
-				"[SHy-ITEM] t=%.0f %s roam-swap-skip %s backoff=%.0fs",
-				DotaTime(),
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				itemName,
-				bot._pullBackoff[itemName] - DotaTime()
-			)
-		)
-	end
-	return true
-end
-function TrySwapInvItemForClarity()
-	if
-		DotaTime() >= lastClaritySwapTime + 6.3
-		and bot:GetActiveMode() ~= BOT_MODE_WARD
-		and not SwapBackedOff("item_clarity")
-	then
-		local slot = bot:FindItemSlot("item_clarity")
-		if slot and bot:GetItemSlotType(slot) == ITEM_SLOT_TYPE_BACKPACK then
-			local targetSlot = Fu.Item.GetMainInvLessValItemSlot(bot)
-			if targetSlot ~= -1 then
-				bot:ActionImmediate_SwapItems(slot, targetSlot)
-			end
-		end
-		lastClaritySwapTime = DotaTime()
-	end
-end
-function TrySwapInvItemForFlask()
-	if
-		DotaTime() >= lastFlaskSwapTime + 6.2
-		and bot:GetActiveMode() ~= BOT_MODE_WARD
-		and not SwapBackedOff("item_flask")
-	then
-		local slot = bot:FindItemSlot("item_flask")
-		if slot and bot:GetItemSlotType(slot) == ITEM_SLOT_TYPE_BACKPACK then
-			local targetSlot = Fu.Item.GetMainInvLessValItemSlot(bot)
-			if targetSlot ~= -1 then
-				bot:ActionImmediate_SwapItems(slot, targetSlot)
-			end
-		end
-		lastFlaskSwapTime = DotaTime()
-	end
-end
-function TrySwapInvItemForMoonshard()
-	if
-		DotaTime() >= lastMoonShardSwapTime + 10.0
-		and bot:GetActiveMode() ~= BOT_MODE_WARD
-		and not SwapBackedOff("item_moon_shard")
-	then
-		local slot = bot:FindItemSlot("item_moon_shard")
-		if slot and bot:GetItemSlotType(slot) == ITEM_SLOT_TYPE_BACKPACK then
-			local targetSlot = Fu.Item.GetMainInvLessValItemSlot(bot)
-			if targetSlot ~= -1 then
-				bot:ActionImmediate_SwapItems(slot, targetSlot)
-			end
-		end
-		lastMoonShardSwapTime = DotaTime()
-	end
-end
-function TrySwapInvItemForCheese()
-	if
-		DotaTime() >= lastCheeseSwapTime + 2.3
-		and bot:GetActiveMode() ~= BOT_MODE_WARD
-		and not SwapBackedOff("item_cheese")
-	then
-		local slot = bot:FindItemSlot("item_cheese")
-		if bot:GetItemSlotType(slot) == ITEM_SLOT_TYPE_BACKPACK then
-			local targetSlot = Fu.Item.GetMainInvLessValItemSlot(bot)
-			if targetSlot ~= -1 then
-				bot:ActionImmediate_SwapItems(slot, targetSlot)
-			end
-		end
-		lastCheeseSwapTime = DotaTime()
-	end
-end
-function TrySwapInvItemForRefresherShard()
-	if
-		DotaTime() >= lastRefresherShardSwapTime + 2.2
-		and bot:GetActiveMode() ~= BOT_MODE_WARD
-		and not SwapBackedOff("item_refresher_shard")
-	then
-		local slot = bot:FindItemSlot("item_refresher_shard")
-		if bot:GetItemSlotType(slot) == ITEM_SLOT_TYPE_BACKPACK then
-			local targetSlot = Fu.Item.GetMainInvLessValItemSlot(bot)
-			if targetSlot ~= -1 then
-				bot:ActionImmediate_SwapItems(slot, targetSlot)
-			end
-		end
-		lastRefresherShardSwapTime = DotaTime()
 	end
 end
 function TrySellOrDropItem()

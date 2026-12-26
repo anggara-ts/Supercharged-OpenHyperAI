@@ -126,7 +126,6 @@ local keepBuybackGold = false
 local lastBuybackCheckTime = -90
 bot.lastInvCheck = -90
 bot.fullInvCheck = -90
-bot.switchTime = 0
 bot.hasBuyClarity = false
 local lastBootsCheckTime = -90
 local hasBoots = false
@@ -134,7 +133,7 @@ local wasPreGame = false
 local unusedTime = -999
 local unusedCount = 0
 local unusedFlag = false
-local now, botLevel, gold, netWorth, activeMode, courierValue, stashValue, fountainDistance
+local now, botLevel, gold, netWorth, courierValue, stashValue, fountainDistance
 local function CountItem(unit, itemName)
 	local count = 0
 	for slot = 0, 14 do
@@ -426,81 +425,12 @@ local function QueueRightclickCounters()
 		end
 	end
 end
-local tPromoteFromBackpack = {
-	item_orchid = true,
-	item_bloodthorn = true,
-	item_sheepstick = true,
-	item_heavens_halberd = true,
-	item_abyssal_blade = true,
-	item_ghost = true,
-	item_black_king_bar = true,
-	item_force_staff = true,
-	item_hurricane_pike = true,
-	item_blade_mail = true,
-	item_glimmer_cape = true,
-	item_nullifier = true,
-	-- Cast from a main slot only (game 032, 11:51: Grimstroke's Dust ended up in the backpack).
-	item_dust = true,
-	-- Used once, at a moment the bot cannot see 6s ahead (the backpack cooldown), so they are
-	-- brought into the main inventory as soon as they sit in the backpack, and never moved out
-	-- again (sCanNotSwitchItems). A Gem gives no true sight from the backpack.
-	item_cheese = true,
-	item_famango = true,
-	item_great_famango = true,
-	item_greater_famango = true,
-	item_refresher_shard = true,
-	item_gem = true,
-}
--- Promoted whatever they cost: these items cost little or nothing (Roshan and lotus drops), so the
--- "only replace something cheaper" rule would never find them a slot.
-local tPromoteAnyCost = {
-	item_dust = true,
-	item_cheese = true,
-	item_famango = true,
-	item_great_famango = true,
-	item_greater_famango = true,
-	item_refresher_shard = true,
-	item_gem = true,
-}
-local promoteNextCheck = 0
--- Consumables that can sit in the backpack. A branch cannot: it is a wand component,
--- and parking it makes the game pull it straight back on cooldown.
-local PARK_IN_BACKPACK = {
-	item_tango = true,
-	item_tango_single = true,
-	item_clarity = true,
-	item_faerie_fire = true,
-	item_enchanted_mango = true,
-	item_flask = true,
-}
-local function ForceSwap(fromSlot, toSlot)
-	bot._swapDespiteEnemies = true
-	bot:ActionImmediate_SwapItems(fromSlot, toSlot)
-	bot._swapDespiteEnemies = nil
-end
-local function MainSlotForBackpackItem()
-	for slot = 0, 5 do
-		if bot:GetItemInSlot(slot) == nil then
-			return slot
-		end
-	end
-	for slot = 0, 5 do
-		local it = bot:GetItemInSlot(slot)
-		if it ~= nil and PARK_IN_BACKPACK[it:GetName()] then
-			return slot
-		end
-	end
-	return nil
-end
 -- A full bag puts the grenade in the backpack, where it cannot be thrown.
 -- The grenade takes a main slot ahead of a branch. Do not pull that branch back out.
 local function PreferBloodGrenadeOverBranch()
-	if VerifyLastSwap then
-		VerifyLastSwap(bot)
-	end
 	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
-	-- Log every slot change of the grenade with the main inventory and the mode. A move into
-	-- the backpack that no logged swap made was something outside the swap wrapper.
+	-- Log every slot change of the grenade with the main inventory and the mode (no script swaps it any more,
+	-- #218: a move is the engine's, or a drop and pick-up).
 	if grenadeSlot ~= (bot._grenadeLastSlot or -1) then
 		if grenadeSlot >= 0 or (bot._grenadeLastSlot or -1) >= 0 then
 			local main = {}
@@ -584,100 +514,6 @@ local function PreferBloodGrenadeOverBranch()
 			)
 		)
 	end
-end
--- Game 037: a backpack item pulled into the main inventory was back in the backpack a few seconds
--- later, and the routine pulled it again at every swap-pair gap (Night Stalker's Clarity every 12s,
--- t=1162-1203; Lion's healing lotus every 12s; Hoodwink's Dust every 2 minutes). No Lua routine in
--- our code moves a Clarity, a lotus or Dust out of the main inventory (every ActionImmediate_SwapItems
--- call site checked), and the swap wrapper refuses the reverse swap of the same pair for 11s, so the
--- swap itself does not stick (games 008-012: 216 of 217 swaps checked 0.5s later had not happened).
--- Each pull is now checked 1.5s later: [SHy-ITEM] pull-check result=stuck/reverted/gone. A reverted
--- item is not pulled again for 30s, so the routines stop re-ordering it.
-local PULL_CHECK_AFTER = 1.5
-local PULL_BACKOFF = 30
-local function WatchPull(tag, item, dest)
-	if item == nil or item:IsNull() then
-		return
-	end
-	bot._pullWatch = bot._pullWatch or {}
-	bot._pullWatch[#bot._pullWatch + 1] = {
-		tag = tag,
-		item = item,
-		name = item:GetName(),
-		dest = dest,
-		at = DotaTime(),
-		charges = item:GetCurrentCharges() or 0,
-	}
-end
--- True when the swap wrapper (global_overrides.lua) passed the swap a<->b on to the engine just now
--- (it records _swapCheck only then; a swap it refused for the pair gap or a fight leaves none).
-local function SwapIssued(slotA, slotB)
-	local check = bot._swapCheck
-	return check ~= nil and check.at == DotaTime() and check.a == slotA and check.b == slotB
-end
-local function PullBackedOff(name)
-	return bot._pullBackoff ~= nil and (bot._pullBackoff[name] or -1) > DotaTime()
-end
-local function CheckPulls()
-	local list = bot._pullWatch
-	if list == nil or #list == 0 then
-		return
-	end
-	local now = DotaTime()
-	local keep = {}
-	for _, watch in ipairs(list) do
-		if now - watch.at < PULL_CHECK_AFTER then
-			keep[#keep + 1] = watch
-		else
-			local slot = -1
-			for s = 0, 8 do
-				if bot:GetItemInSlot(s) == watch.item then
-					slot = s
-					break
-				end
-			end
-			local result = slot < 0 and "gone" or (slot <= 5 and "stuck" or "reverted")
-			local inDest = bot:GetItemInSlot(watch.dest)
-			if slot < 0 then
-				-- Item handles may not compare equal across calls: fall back to names.
-				if inDest ~= nil and not inDest:IsNull() and inDest:GetName() == watch.name then
-					result, slot = "stuck", watch.dest
-				else
-					for s = 6, 8 do
-						local it = bot:GetItemInSlot(s)
-						if it ~= nil and not it:IsNull() and it:GetName() == watch.name then
-							result, slot = "reverted", s
-							break
-						end
-					end
-				end
-			end
-			if result == "reverted" then
-				bot._pullBackoff = bot._pullBackoff or {}
-				bot._pullBackoff[watch.name] = now + PULL_BACKOFF
-			end
-			local found = slot >= 0 and bot:GetItemInSlot(slot) or nil
-			pcall(
-				print,
-				string.format(
-					"[SHy-ITEM] t=%.0f %s pull-check %s %s result=%s slot=%d dest=%d(%s) after=%.1f charges=%d->%d%s",
-					now,
-					(string.gsub(botName, "npc_dota_hero_", "")),
-					watch.tag,
-					(string.gsub(watch.name, "^item_", "")),
-					result,
-					slot,
-					watch.dest,
-					inDest ~= nil and (string.gsub(inDest:GetName(), "^item_", "")) or "-",
-					now - watch.at,
-					watch.charges,
-					found ~= nil and not found:IsNull() and (found:GetCurrentCharges() or 0) or -1,
-					result == "reverted" and string.format(" backoff=%ds", PULL_BACKOFF) or ""
-				)
-			)
-		end
-	end
-	bot._pullWatch = keep
 end
 -- [SHy-NEUTRAL] madstone (#116): the first neutral item came at 11-19 min in games 050-062 although tier 1 opens at
 -- 0:00. 7.42 rules (resource/localization/dota_english.txt, DOTA_Madstone_Explaination_1/2): "Fully clear a neutral
@@ -825,7 +661,6 @@ local function LogMadstone(neutralName)
 	end
 end
 local function PromoteBackpackCounters()
-	CheckPulls()
 	-- [SHy-NEUTRAL]: which neutral item the bot carries (slot 16), printed when it changes. Game 039: the
 	-- maintainer saw no neutral item on Keeper of the Light and nothing in the log could say (#15).
 	local neutralItem = bot:GetItemInSlot(16)
@@ -845,68 +680,6 @@ local function PromoteBackpackCounters()
 	-- An innate's item in slot 16 (Winter Wyvern's Eldwurm's Edda, Witch Doctor's Gris-Gris) is not a neutral item:
 	-- game 070 printed first-neutral item=item_eldwurms_edda at t=0 (#47).
 	pcall(LogMadstone, EddaRules.IsInnateSlotItem(neutralName) and "none" or neutralName)
-	if DotaTime() < promoteNextCheck then
-		return
-	end
-	promoteNextCheck = DotaTime() + 2
-	for nBpSlot = 6, 8 do
-		local hBpItem = bot:GetItemInSlot(nBpSlot)
-		-- Game 032: Dust (promoted since build 055) picked the Ward Dispenser as the cheapest main item;
-		-- the engine ignored every swap and it was tried every 12s all game (Oracle 325 tries, 708 for
-		-- four supports), keeping the 11s swap gap running for every other swap. Wards are never moved
-		-- out for it, and an item that two swaps did not move is left for 120s.
-		bot._promoteTries = bot._promoteTries or {}
-		local tries = hBpItem ~= nil and bot._promoteTries[hBpItem:GetName()] or nil
-		if tries ~= nil and DotaTime() > tries.untilAt then
-			bot._promoteTries[hBpItem:GetName()] = nil
-			tries = nil
-		end
-		if
-			hBpItem ~= nil
-			and tPromoteFromBackpack[hBpItem:GetName()]
-			and not (tries ~= nil and tries.n >= 2)
-			and not PullBackedOff(hBpItem:GetName())
-		then
-			local nBpCost = tPromoteAnyCost[hBpItem:GetName()] and math.huge or GetItemCost(hBpItem:GetName())
-			local nBestSlot, nBestCost = -1, nBpCost
-			for nSlot = 0, 5 do
-				local hItem = bot:GetItemInSlot(nSlot)
-				if hItem == nil then
-					nBestSlot, nBestCost = nSlot, -1
-					break
-				end
-				local sName = hItem:GetName()
-				local nCost = GetItemCost(sName)
-				if
-					nCost < nBestCost
-					and not tPromoteFromBackpack[sName]
-					and not Item.IsCanNotSwitchItem(sName)
-					and not string.find(sName, "boots")
-					and not string.find(sName, "item_ward", 1, true)
-					and sName ~= "item_power_treads"
-					and sName ~= "item_guardian_greaves"
-					-- Never give up an item with an active on a cooldown (Mekansm, Magic Wand, Urn, Glimmer...):
-					-- moving it through the backpack puts it on cooldown, and the engine often reverts the swap,
-					-- so it went back and forth. Game 039, ~40:00: Rubick's Mekansm, swapped out for Dust twice.
-					and not (not hItem:IsPassive() and (hItem:GetCooldown() or 0) > 0)
-				then
-					nBestSlot, nBestCost = nSlot, nCost
-				end
-			end
-			if nBestSlot ~= -1 then
-				log("[Item] %s backpack -> main: %s", botName, hBpItem:GetName())
-				local tryRecord = bot._promoteTries[hBpItem:GetName()] or { n = 0, untilAt = 0 }
-				tryRecord.n = tryRecord.n + 1
-				tryRecord.untilAt = DotaTime() + 120
-				bot._promoteTries[hBpItem:GetName()] = tryRecord
-				bot:ActionImmediate_SwapItems(nBpSlot, nBestSlot)
-				if SwapIssued(nBpSlot, nBestSlot) then
-					WatchPull("promote", hBpItem, nBestSlot)
-				end
-				return
-			end
-		end
-	end
 end
 local function ShortItem(name)
 	return (string.gsub(tostring(name), "^item_", ""))
@@ -1728,7 +1501,6 @@ function ItemPurchaseThink()
 	botLevel = bot:GetLevel()
 	gold = bot:GetGold()
 	netWorth = bot:GetNetWorth()
-	activeMode = bot:GetActiveMode()
 	courierValue = bot:GetCourierValue()
 	stashValue = bot:GetStashValue()
 	fountainDistance = bot:DistanceFromFountain()
@@ -1756,6 +1528,12 @@ function ItemPurchaseThink()
 			and drop.item:GetName() ~= "item_ward_sentry"
 			and drop.item:GetName() ~= "item_ward_dispenser"
 			and Item.RoshanClaimKind(drop.item:GetName()) == nil
+			-- Not with all nine slots full: the engine refuses the pick-up (the backpack item a full bag leaves for a
+			-- Cheese / Shard lies at its feet, #15 game 244; Item.RoshanLostTarget fetches it once a slot is free).
+			and Item.RoshanHasRoom(bot)
+			-- Not next to a live Roshan: an item a bot put down in the pit is walked to here too once the Roshan item
+			-- code lets it go (live game 2026-12-24, t=3837-3847: Techies died in the pit by his own Wand).
+			and not Item.RoshanDangerAt(bot, drop.location)
 			-- Not another player's item this bot dropped (#141): whether drop.owner names the buyer or whoever
 			-- dropped it is unverified, and the second would walk the bot straight back to it.
 			and not ForeignItems.WasDropped(bot, drop.item:GetName())
@@ -2010,8 +1788,9 @@ function ItemPurchaseThink()
 			end
 		end
 	elseif Fu.GetPosition(bot) <= 3 then
-		-- Cores should not hold wards. Only drop when a support is close enough to take it;
-		-- otherwise stow in backpack (never drop at own feet — that caused pick↔drop loops).
+		-- Cores should not hold wards. Only drop when a support is close enough to take it; otherwise keep it (never
+		-- drop at own feet — that caused pick↔drop loops). The stow into the backpack is gone: bot swaps never take
+		-- effect (#218 probe, game 236: every main/backpack swap result=noop).
 		if now > (bot._lastCoreWardDrop or -100) + 3.0 then
 			local nearbySupport = nil
 			for _, ally in pairs(bot:GetNearbyHeroes(450, false, BOT_MODE_NONE) or {}) do
@@ -2030,14 +1809,6 @@ function ItemPurchaseThink()
 							MatchTrace.Buy(bot, wardName, "core handoff to support")
 							bot:Action_DropItem(wardItem, nearbySupport:GetLocation())
 							return
-						elseif wardSlot <= 5 then
-							for pack = 6, 8 do
-								if bot:GetItemInSlot(pack) == nil then
-									bot:ActionImmediate_SwapItems(wardSlot, pack)
-									MatchTrace.Buy(bot, wardName, "core stow backpack")
-									break
-								end
-							end
 						end
 					end
 				end
@@ -2103,54 +1874,6 @@ function ItemPurchaseThink()
 			end
 		end
 	end
-	if now > 180 and now < 1800 and bot.switchTime < now - 5.6 then
-		local raindropSlot = bot:FindItemSlot("item_infused_raindrop")
-		local raindropCharges = Item.GetItemCharges(bot, "item_infused_raindrop")
-		local nearbyEnemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
-		if
-			raindropSlot >= 0
-			and raindropSlot <= 5
-			and (nearbyEnemies[1] ~= nil or activeMode == BOT_MODE_ROSHAN or bot:WasRecentlyDamagedByAnyHero(3.1))
-			and (raindropCharges == 1 or raindropCharges >= 7)
-		then
-			bot.switchTime = now
-			bot:ActionImmediate_SwapItems(raindropSlot, 6)
-		end
-	end
-	if Fu.GetPosition(bot) >= 4 and now > (bot._lastWardSwapTime or 0) + 3 then
-		local isWarding = activeMode == BOT_MODE_WARD
-		local wardItemNames = { "item_ward_observer", "item_ward_sentry", "item_ward_dispenser" }
-		for _, wardItemName in ipairs(wardItemNames) do
-			local wardSlot = bot:FindItemSlot(wardItemName)
-			if wardSlot >= 0 then
-				if isWarding then
-					if wardSlot >= 6 and wardSlot <= 8 then
-						for mainSlot = 0, 5 do
-							local mainItem = bot:GetItemInSlot(mainSlot)
-							if mainItem == nil then
-								bot:ActionImmediate_SwapItems(wardSlot, mainSlot)
-								bot._lastWardSwapTime = now
-								break
-							end
-						end
-					end
-				else
-					-- Stash observers only. A sentry or a sentry-only dispenser
-					-- goes on cooldown when it is swapped back into the bag.
-					if wardItemName == "item_ward_observer" and wardSlot >= 0 and wardSlot <= 5 then
-						for backpackSlot = 6, 8 do
-							local backpackItem = bot:GetItemInSlot(backpackSlot)
-							if backpackItem == nil then
-								bot:ActionImmediate_SwapItems(wardSlot, backpackSlot)
-								bot._lastWardSwapTime = now
-								break
-							end
-						end
-					end
-				end
-			end
-		end
-	end
 	-- Witch Doctor: when packed, consume Gris-Gris (right-click Consume == Action_UseAbility; not SellItem).
 	-- Skip early game — starting consumables fill the bag; keep Gris-Gris until ~15m (turbo ~9m).
 	local grisMinTime = (GetGameMode() == GAMEMODE_TURBO or GetGameMode() == 23) and (9 * 60) or (15 * 60)
@@ -2177,28 +1900,8 @@ function ItemPurchaseThink()
 							bot:GetGold()
 						)
 					)
-					if grisSlot == 16 or grisSlot >= 6 then
-						for slot = 0, 8 do
-							local junk = bot:GetItemInSlot(slot)
-							if
-								junk ~= nil
-								and junk:GetName() ~= "item_grisgris"
-								and junk:GetName() ~= "item_tpscroll"
-								and (GetItemCost(junk:GetName()) or 0) < 600
-							then
-								bot:ActionImmediate_SellItem(junk)
-								break
-							end
-						end
-						for slot = 0, 5 do
-							if bot:GetItemInSlot(slot) == nil then
-								bot:ActionImmediate_SwapItems(grisSlot, slot)
-								grisSlot = slot
-								gris = bot:GetItemInSlot(slot)
-								break
-							end
-						end
-					end
+					-- Consumed where it is. The sale of a cheap item and the swap into the freed main slot are gone:
+					-- swaps never take effect (#218) and Gris-Gris can't be dropped (7.42 items.txt ItemDroppable 0).
 					if gris ~= nil then
 						bot:Action_ClearActions(false)
 						bot:Action_UseAbility(gris)
@@ -2340,188 +2043,13 @@ function ItemPurchaseThink()
 		end
 		return nil, -1, nil
 	end
-	local function BackpackForage()
-		for slot = 6, 8 do
-			local it = bot:GetItemInSlot(slot)
-			if it ~= nil and not it:IsNull() then
-				local name = it:GetName()
-				local backedOff = bot._forageSwapBackoff ~= nil and now < (bot._forageSwapBackoff[name] or -999)
-				-- Not another player's mushroom (#141; game 062, 44:39: Medusa swapped Nature's Prophet's into a main
-				-- slot): it can't be eaten, and the item think drops it.
-				if
-					(name == "item_foragers_health" or name == "item_foragers_stats" or name == "item_foragers_mana")
-					and not backedOff
-					and not ForeignItems.Check(bot, it)
-				then
-					return name, slot, it
-				end
-			end
-		end
-		return nil, -1, nil
-	end
-	-- Vital Toadstool, Ironwood Nut, Tomo'kan Ringcap. They land in the backpack, which cannot cast them.
-	-- Swap one into a main slot and eat it. A drop leaves it on the ground.
-	local forageCalm = #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) == 0
-		and not bot:WasRecentlyDamagedByAnyHero(3.0)
-	if forageCalm and now > (bot._lastBackpackForage or -100) + 3.0 then
-		local forageName, forageSlot, forageItem = BackpackForage()
-		if forageItem ~= nil then
-			bot._lastBackpackForage = now
-			local dest = MainSlotForBackpackItem()
-			if dest == nil then
-				local cheap = Item.GetMainInvLessValItemSlot(bot)
-				if cheap ~= nil and cheap >= 0 then
-					dest = cheap
-				end
-			end
-			-- A mushroom that can't be used here (another hero's Forager's Kit) went back and forth every 4s for the
-			-- rest of the game (game 045: Weaver, 34 swap lines). After 2 swaps of the same forage within 60s, leave it
-			-- for 120s.
-			bot._forageSwaps = bot._forageSwaps or {}
-			local swaps = bot._forageSwaps[forageName]
-			if swaps == nil or now - swaps.since > 60 then
-				swaps = { n = 0, since = now }
-			end
-			swaps.n = swaps.n + 1
-			bot._forageSwaps[forageName] = swaps
-			if swaps.n > 2 then
-				bot._forageSwapBackoff = bot._forageSwapBackoff or {}
-				bot._forageSwapBackoff[forageName] = now + 120
-				bot._forageSwaps[forageName] = nil
-				pcall(
-					print,
-					string.format(
-						"[SHy-FORAGE] t=%.0f %s swap-giveup %s why=not-used backoff=120s",
-						now,
-						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-						forageName
-					)
-				)
-				dest = nil
-			end
-			if dest ~= nil then
-				ForceSwap(forageSlot, dest)
-				local moved = bot:GetItemInSlot(dest)
-				-- Game 031: Dazzle kept a Forager mushroom in the backpack for the rest of the game,
-				-- and this step never logged a use. Log each try (once per 15s).
-				if now >= (bot._forageLogAt or -999) then
-					bot._forageLogAt = now + 15
-					pcall(
-						print,
-						string.format(
-							"[SHy-FORAGE] t=%.0f %s swap %s slot%d->%d moved=%s",
-							now,
-							(string.gsub(botName, "npc_dota_hero_", "")),
-							forageName,
-							forageSlot,
-							dest,
-							moved ~= nil and not moved:IsNull() and moved:GetName() or "-"
-						)
-					)
-				end
-				if moved ~= nil and not moved:IsNull() and moved:GetName() == forageName then
-					MatchTrace.Buy(bot, forageName, "backpack forage swap and use")
-					if forageName == "item_foragers_stats" or forageName == "item_foragers_mana" then
-						bot:Action_UseAbility(moved)
-					else
-						bot:Action_UseAbilityOnEntity(moved, bot)
-					end
-				end
-				return
-			end
-		end
-	end
-	-- Mana consumables parked in the backpack (Clarity, Enchanted Mango) were never brought back, so a bot
-	-- with an empty mana pool kept them unused (game 036, 30:00+: Slark's Clarity arrived in slot 6).
-	-- Game data: Clarity 6 mana/s for 25s (the usage rule skips it within 4s of hero damage), Mango 100
-	-- mana at once. Below 35% mana, swap one into a main slot: a free slot, a parked consumable, else the
-	-- cheapest swappable item that is not one the backpack-promote routine would pull straight back.
-	-- The usage rules (item_clarity / item_enchanted_mango) cast it once the 6s backpack cooldown ends.
-	if now > (bot._lastBackpackMana or -100) + 3.0 and Fu.GetMP(bot) < 0.35 and bot:DistanceFromFountain() > 2000 then
-		local manaSlot, manaName = -1, nil
-		for slot = 6, 8 do
-			local it = bot:GetItemInSlot(slot)
-			if it ~= nil and not it:IsNull() then
-				local name = it:GetName()
-				if
-					(
-						name == "item_enchanted_mango"
-						or name == "item_clarity" and not bot:WasRecentlyDamagedByAnyHero(4.0)
-					) and not PullBackedOff(name)
-				then
-					manaSlot, manaName = slot, name
-					if name == "item_enchanted_mango" then
-						break
-					end
-				end
-			end
-		end
-		if manaName ~= nil then
-			bot._lastBackpackMana = now
-			local dest = nil
-			for slot = 0, 5 do
-				local it = bot:GetItemInSlot(slot)
-				if it == nil then
-					dest = slot
-					break
-				end
-			end
-			if dest == nil then
-				local bestCost = math.huge
-				for slot = 0, 5 do
-					local it = bot:GetItemInSlot(slot)
-					local name = it ~= nil and not it:IsNull() and it:GetName() or nil
-					if
-						name ~= nil
-						and name ~= "item_clarity"
-						and name ~= "item_enchanted_mango"
-						and not tPromoteFromBackpack[name]
-						and not Item.IsCanNotSwitchItem(name)
-						and not string.find(name, "item_ward", 1, true)
-					then
-						local cost = PARK_IN_BACKPACK[name] and 0 or (GetItemCost(name) or 0)
-						if cost < bestCost then
-							bestCost, dest = cost, slot
-						end
-					end
-				end
-			end
-			local out = dest ~= nil and bot:GetItemInSlot(dest) or nil
-			local manaItem = bot:GetItemInSlot(manaSlot)
-			local issued = false
-			if dest ~= nil then
-				bot:ActionImmediate_SwapItems(manaSlot, dest)
-				issued = SwapIssued(manaSlot, dest)
-				if issued then
-					-- Checked 1.5s later (CheckPulls); a reverted pull backs off 30s.
-					WatchPull("mana", manaItem, dest)
-				end
-			end
-			-- moved= shows what sits in the main slot right after the order; issued=false means the
-			-- swap wrapper held it (pair gap or fight), which game 037 printed as a repeat every 4s.
-			local moved = dest ~= nil and bot:GetItemInSlot(dest) or nil
-			pcall(
-				print,
-				string.format(
-					"[SHy-MANA] t=%.0f %s backpack %s slot%d->%s out=%s moved=%s issued=%s mp=%.2f",
-					now,
-					(string.gsub(botName, "npc_dota_hero_", "")),
-					(string.gsub(manaName, "item_", "")),
-					manaSlot,
-					dest ~= nil and tostring(dest) or "none",
-					out ~= nil and not out:IsNull() and (string.gsub(out:GetName(), "item_", "")) or "-",
-					moved ~= nil and not moved:IsNull() and (string.gsub(moved:GetName(), "item_", "")) or "-",
-					tostring(issued),
-					Fu.GetMP(bot)
-				)
-			)
-		end
-	end
-	-- A lotus in the backpack is never cast. Hand it to a support, swap it out and use it, or drop it.
+	-- A lotus in the backpack is never cast. Hand it to a support. Otherwise it waits: with a main slot free it is put
+	-- down and picked up into that slot (Item.BackpackMoveDue, team roam); the swap into the cheapest main slot is
+	-- gone (#218: bot swaps never take effect), and so is the drop at its own feet, which only reached that path when
+	-- no main item could be swapped out (Valve's item mode picks such a drop straight back up).
 	if now > (bot._lastBackpackLotus or -100) + 3.0 then
-		local lotusName, lotusSlot, lotusItem = BackpackLotus()
-		-- A pull that reverted (CheckPulls) waits 30s; Lion re-pulled a lotus every 12s in game 037.
-		if lotusItem ~= nil and not PullBackedOff(lotusName) then
+		local lotusName, _, lotusItem = BackpackLotus()
+		if lotusItem ~= nil then
 			bot._lastBackpackLotus = now
 			local hp = Fu.GetHP(bot)
 			local mp = Fu.GetMP(bot)
@@ -2534,22 +2062,6 @@ function ItemPurchaseThink()
 				bot:Action_DropItem(lotusItem, ally:GetLocation())
 				return
 			end
-			local dest = Item.GetMainInvLessValItemSlot(bot)
-			if dest ~= nil and dest >= 0 then
-				bot:ActionImmediate_SwapItems(lotusSlot, dest)
-				if SwapIssued(lotusSlot, dest) then
-					WatchPull("lotus", lotusItem, dest)
-				end
-				local moved = bot:GetItemInSlot(dest)
-				if moved ~= nil and not moved:IsNull() and moved:GetName() == lotusName then
-					MatchTrace.Buy(bot, lotusName, "backpack lotus swap and use")
-					bot:Action_UseAbilityOnEntity(moved, bot)
-				end
-				return
-			end
-			MatchTrace.Buy(bot, lotusName, "backpack lotus drop")
-			bot:Action_DropItem(lotusItem, bot:GetLocation())
-			return
 		end
 	end
 	if Fu.GetPosition(bot) <= 3 and now > (bot._lastLotusHandoff or -100) + 4.0 then
@@ -2613,18 +2125,9 @@ function ItemPurchaseThink()
 					bot:Action_DropItem(lotusItem, ally:GetLocation())
 					return
 				end
-				-- Consume (even near full) — cannot sell; opens a slot for the next buy.
-				if lotusSlot > 5 then
-					for slot = 0, 5 do
-						if bot:GetItemInSlot(slot) == nil then
-							bot:ActionImmediate_SwapItems(lotusSlot, slot)
-							lotusSlot = slot
-							lotusItem = bot:GetItemInSlot(slot)
-							break
-						end
-					end
-				end
-				if lotusItem ~= nil and lotusSlot >= 0 and lotusSlot <= 5 then
+				-- Consume (even near full) — cannot sell; opens a slot for the next buy. Only from a main slot: the main
+				-- row is full here, so the old swap of a backpack lotus into a free main slot never had one to use.
+				if lotusSlot >= 0 and lotusSlot <= 5 then
 					bot._lastLotusFreeSlot = now
 					MatchTrace.Buy(bot, lotusName, "late full-bag consume")
 					bot:Action_UseAbilityOnEntity(lotusItem, bot)

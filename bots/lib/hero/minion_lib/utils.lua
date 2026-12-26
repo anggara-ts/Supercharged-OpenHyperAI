@@ -195,6 +195,29 @@ function X.IsAttackingWard(unit)
 		or string.find(unitName, "npc_dota_venomancer_plague_ward")
 		or string.find(unitName, "npc_dota_witch_doctor_death_ward")
 end
+-- Summons that can neither move nor attack ("MovementCapabilities" DOTA_UNIT_CAP_MOVE_NONE, "AttackCapabilities"
+-- DOTA_UNIT_CAP_NO_ATTACK, "MovementSpeed" 0 in npc_units.txt, game files 2026-12-11) and are not in CantBeControlled.
+-- Any move or attack order on one is refused by the engine. Game 132: the planted Roshan's Banner got the move
+-- fallback of SimpleAttackThink and the server printed "invalid order (31) ... DOTA_UNIT_CAP_MOVE_NONE" ~30 times
+-- a second for the banner's 2 minutes. The banner is matched by name part, as special_units.lua and banner_guard.lua
+-- do; the others are preventive (no game showed them driven by MinionThink).
+local IMMOBILE_SUMMONS = {
+	npc_dota_lich_ice_spire = true,
+	npc_dota_templar_assassin_psionic_trap = true,
+	npc_dota_ignis_fatuus = true,
+	npc_dota_unit_tidehunter_anchor = true,
+	npc_dota_muerta_ofrenda = true,
+	npc_dota_bex_tendril = true,
+	npc_dota_ringmaster_wheel = true,
+	npc_dota_phantom_assassin_ground_dagger = true,
+	npc_dota_phantomassassin_gravestone = true,
+	npc_dota_bounty_hunter_lookout = true,
+	npc_dota_furion_tree_fey = true,
+}
+function X.IsImmobileSummon(unit)
+	local unitName = unit:GetUnitName()
+	return IMMOBILE_SUMMONS[unitName] == true or string.find(unitName, "roshans_banner", 1, true) ~= nil
+end
 function X.CantBeControlled(unit)
 	local unitName = unit:GetUnitName()
 	return unitName == "npc_dota_zeus_cloud"
