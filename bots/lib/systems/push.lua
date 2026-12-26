@@ -9786,9 +9786,36 @@ function Push.WindowEndWithdrawTick(bot)
 		alliesNear = math.max(alliesNear, sample.n)
 	end
 	local enemyHalf = Fu.IsInEnemyArea(bot)
-	local alliesAlive, enemiesAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
 	-- Enemies back within WINDOW_END_RESPAWN_SOON count as alive for the allies / join stays (game 215 fix, t=4950).
-	local respawnSoon = KillWindow.EnemiesBackWithin(PushRules.WINDOW_END_RESPAWN_SOON)
+	-- Both counts come from one read now (KillWindow.EnemiesAliveAndBack, #87 game 257 fix): the alive count kept a
+	-- second per bot (Fu.GetNumOfAliveHeroes) missed an enemy who had just respawned, so the base close-out stayed on
+	-- theirs=3 for one tick. Ours is read now too (Utils.GetNumOfAliveHeroes, no cache).
+	local alliesAlive = Utils.GetNumOfAliveHeroes(false)
+	local enemiesAlive, respawnSoon = KillWindow.EnemiesAliveAndBack(PushRules.WINDOW_END_RESPAWN_SOON)
+	-- The kept counts, only to log when they differ (the case the fix is for). Line (once per 5s per bot):
+	-- [SHy-PUSH] window-end-count ours= theirs= alive= soon= keptOurs= keptAlive=.
+	local keptOurs, keptAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
+	if
+		(keptOurs ~= alliesAlive or keptAlive ~= enemiesAlive)
+		and now >= (bot._windowEndCountLogAt or -999)
+		and not Fu.IsMeepoClone(bot)
+	then
+		bot._windowEndCountLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-count ours=%d theirs=%d alive=%d soon=%d keptOurs=%d keptAlive=%d",
+				now,
+				ShortHeroName(bot),
+				alliesAlive,
+				enemiesAlive + respawnSoon,
+				enemiesAlive,
+				respawnSoon,
+				keptOurs,
+				keptAlive
+			)
+		)
+	end
 	-- Deep in their base (near their Ancient) after their respawn ended the window: kept for this window end, so a bot
 	-- walking out does not stay again at the radius' edge (game 215 fix, t=4424).
 	local respawnEnd = adv.windowEndWhy == "respawn"
@@ -9927,7 +9954,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f towers=%d",
+				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f towers=%d soon=%d",
 				now,
 				ShortHeroName(bot),
 				alliesAlive,
@@ -9938,7 +9965,8 @@ function Push.WindowEndWithdrawTick(bot)
 				now - adv.windowEndAt,
 				tostring(adv.windowEndWhy or "-"),
 				Fu.GetHP(bot),
-				towersUp
+				towersUp,
+				respawnSoon
 			)
 		)
 	end

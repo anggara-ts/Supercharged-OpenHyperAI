@@ -796,6 +796,15 @@ T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, 
 	T.eq(KillWindow.EnemiesBackWithin(-1e9), 0, "none back before now")
 	enemyTeam[1]._alive = true
 	T.eq(KillWindow.EnemiesBackWithin(1e9), 2, "one already back (not ticked yet): not counted twice")
+	-- One read per player (#87 game 257 fix): the enemy back this second is alive, so he is in one count, not neither.
+	local alive, back = KillWindow.EnemiesAliveAndBack(1e9)
+	T.eq(alive, 3, "two never died, one just back")
+	T.eq(back, 2, "two still dead, back some time")
+	alive, back = KillWindow.EnemiesAliveAndBack(-1e9)
+	T.eq(alive + back, 3, "none back before now: only the living")
+	enemyTeam[2]._alive = true
+	alive, back = KillWindow.EnemiesAliveAndBack(1e9)
+	T.eq(alive + back, 5, "a second one back: still five in all")
 end)
 
 T.test("push: the ordinary push's high-ground go holds while the group is hurt (#12, game 122 second task)", function()
