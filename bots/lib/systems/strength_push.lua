@@ -636,6 +636,18 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	return floor
 end
 
+-- A living bot of ours is in our Tormentor mode: on the way there, waiting at the gather spot or hitting it.
+local function IsTormentorGather()
+	local mode = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").MODE
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		if ally ~= nil and ally:IsAlive() and ally:IsBot() and ally:GetActiveMode() == mode then
+			return true
+		end
+	end
+	return false
+end
+
 -- Farm desire during a window for a bot raised by it: at most FARM_CAP, so the bot walks to the lane.
 function StrengthPush.FarmCap(bot, desire)
 	if type(desire) ~= "number" or desire <= StrengthPush.FARM_CAP then
@@ -658,18 +670,6 @@ function StrengthPush.FarmCap(bot, desire)
 		)
 	end
 	return StrengthPush.FARM_CAP
-end
-
--- A living bot of ours is in our Tormentor mode: on the way there, waiting at the gather spot or hitting it.
-local function IsTormentorGather()
-	local mode = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").MODE
-	for slot = 1, #GetTeamPlayers(GetTeam()) do
-		local ally = GetTeamMember(slot)
-		if ally ~= nil and ally:IsAlive() and ally:IsBot() and ally:GetActiveMode() == mode then
-			return true
-		end
-	end
-	return false
 end
 
 -- Roshan desire (wrapped at the end of mode_roshan_generic.lua): raised to ROSH_BOOST for a bot of a team in a Roshan
