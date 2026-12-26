@@ -77,3 +77,39 @@ T.test("naga song rules: old casts are dropped", function()
 	T.eq(kept[1], casts[1], "the kept one")
 	T.eq(#R.Prune(nil, 100), 0, "no list")
 end)
+
+T.test("naga song rules: no save Song while our team holds the enemies (Black Hole without a blink)", function()
+	local R = rules()
+	T.ok(R.FoesHeld(2, 1), "two foes, one in a Black Hole")
+	T.ok(R.FoesHeld(4, 2), "four foes, two held")
+	T.ok(not R.FoesHeld(3, 1), "three foes, one stunned: the save Song may go")
+	T.ok(not R.FoesHeld(2, 0), "nobody held")
+	T.ok(not R.FoesHeld(nil, 1), "no count")
+end)
+
+T.test("naga song rules: when the Song ends early", function()
+	local R = rules()
+	local save = { at = 100, reason = "save" }
+	local echo = { at = 101, kind = "ult", spell = "earthshaker_echo_slam", by = "earthshaker", x = 0, y = 0 }
+	T.eq(
+		R.EndWhy(save, { now = 101, allyCast = echo }),
+		"ally-spell",
+		"an ally's ultimate into the sleepers ends it at once"
+	)
+	T.eq(
+		R.EndWhy({ at = 100, reason = "ambush" }, { now = 100.5, allyCast = echo }),
+		"ally-spell",
+		"also an ambush Song"
+	)
+	T.eq(R.EndWhy(save, { now = 101, allyHp = 0.9, allyFoeDist = 2000 }), nil, "a save Song runs 2 s first")
+	T.eq(R.EndWhy(save, { now = 103, allyHp = 0.65, allyFoeDist = 400 }), "save-healed", "the ally is healed")
+	T.eq(R.EndWhy(save, { now = 103, allyHp = 0.2, allyFoeDist = 1300 }), "save-away", "the ally got away")
+	T.eq(R.EndWhy(save, { now = 103, allyHp = 0.2, allyFoeDist = 500 }), nil, "still low and near: keep it")
+	T.eq(R.EndWhy(save, { now = 103 }), nil, "the ally is dead or unseen: keep it")
+	T.eq(
+		R.EndWhy({ at = 100, reason = "escape" }, { now = 104, allyHp = 0.9, allyFoeDist = 2000 }),
+		nil,
+		"her escape Song is not ended for an ally"
+	)
+	T.eq(R.EndWhy(nil, { now = 104 }), nil, "no Song")
+end)

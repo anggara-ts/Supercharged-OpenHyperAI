@@ -103,4 +103,47 @@ function NagaSongRules.SkipFor(casts, now, foes, reach, exceptBy)
 	return best, bestAgo
 end
 
+-- Whether our team already holds enough of the enemies the save Song would catch (stunned, hexed, in a Black Hole,
+-- a Chronosphere or a Ravage): a Song now would free them from it, whatever the cast time was (a long ultimate such as
+-- Black Hole lasts 4 s, AbilityChannelTime 4.0 in npc_dota_hero_enigma.txt, past the 3 s cast window), and a cast
+-- the listener never saw still counts (maintainer, 2026-12-26: "what about enigma black hole without blink").
+-- A root is not counted: her own Ensnare roots, and a rooted hero still hits the ally. foes: the enemy heroes in the
+-- Song radius; held: how many of them are held. Two foes: one held is enough; more: at least half.
+function NagaSongRules.FoesHeld(foes, held)
+	if type(foes) ~= "number" or type(held) ~= "number" or held < 1 then
+		return false
+	end
+	return held * 2 >= foes
+end
+
+-- Ending the Song early (her Song End, naga_siren_song_of_the_siren_cancel; the Song lasts 7 s, "duration" in
+-- npc_dota_hero_naga_siren.txt). The sleeping enemies cannot be attacked or hit, so a Song that has done its job only
+-- gives them free safety (maintainer, 2026-12-26: "also can she stop the song earlier?").
+NagaSongRules.SAVE_MIN_SECONDS = 2 -- a save Song runs at least this long before it can end for the save
+NagaSongRules.SAVE_HEALED_HP = 0.6 -- the saved ally is healed
+NagaSongRules.SAVE_AWAY_DIST = 1200 -- the saved ally is this far from the nearest sleeping enemy
+-- song = { at, reason }: when and why she sang ("save", "ambush", "escape").
+-- facts = { now, allyHp, allyFoeDist, allyCast } where allyHp / allyFoeDist describe the saved ally (nil: unknown or
+-- dead) and allyCast is an allied ultimate or blink seen after the Song began, within the Song radius of a sleeping
+-- enemy (from SkipFor on the casts after song.at). Returns the reason to end now, or nil.
+function NagaSongRules.EndWhy(song, facts)
+	if type(song) ~= "table" or type(facts) ~= "table" or type(facts.now) ~= "number" then
+		return nil
+	end
+	-- An ally's big spell is coming into the sleepers: end at once so it can land.
+	if facts.allyCast ~= nil then
+		return "ally-spell"
+	end
+	if song.reason ~= "save" or facts.now - (song.at or facts.now) < NagaSongRules.SAVE_MIN_SECONDS then
+		return nil
+	end
+	if type(facts.allyHp) == "number" and facts.allyHp >= NagaSongRules.SAVE_HEALED_HP then
+		return "save-healed"
+	end
+	if type(facts.allyFoeDist) == "number" and facts.allyFoeDist >= NagaSongRules.SAVE_AWAY_DIST then
+		return "save-away"
+	end
+	return nil
+end
+
 return NagaSongRules

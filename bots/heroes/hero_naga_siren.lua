@@ -173,7 +173,8 @@ function X.SkillsComplement()
 	nearbyEnemies = context.enemies
 	mirrorImageDesire = X.ConsiderQ()
 	ensnareDesire, ensnareTarget = X.ConsiderW()
-	songDesire = X.ConsiderR()
+	local songTarget, songReason
+	songDesire, songTarget, songReason = X.ConsiderR()
 	songCancelDesire = X.ConsiderSR()
 	if mirrorImageDesire > 0 then
 		bot:Action_ClearActions(false)
@@ -192,6 +193,11 @@ function X.SkillsComplement()
 		return
 	end
 	if songDesire > 0 then
+		-- Why she sang, for the early end (X.ConsiderSR): the saved ally is followed until the save is done.
+		local why = songReason == "R-save" and "save"
+			or (type(songReason) == "string" and string.find(songReason, "^R%-撤退") and "escape")
+			or "ambush"
+		bot._nagaSong = { at = DotaTime(), reason = why, ally = why == "save" and songTarget or nil }
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbility(songOfTheSirenAbility)
 		return
@@ -424,6 +430,7 @@ function X.ConsiderR()
 	-- or waste the spell still to come (4 of 6 Songs came within 3 s of the human Earthshaker's Echo Slam).
 	if Fu.IsInTeamFight(bot, 1200) then
 		local foes = 0
+		local held = 0
 		local foePoints = {}
 		for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, radius - 50, true, BOT_MODE_NONE) or {}) do
 			if
@@ -432,11 +439,30 @@ function X.ConsiderR()
 				and not Fu.IsSuspiciousIllusion(enemyHero)
 			then
 				foes = foes + 1
+				-- Held by our team (stun, hex, nightmare; a Black Hole or Chronosphere is a stun). Not a root.
+				if enemyHero:IsStunned() or enemyHero:IsHexed() or enemyHero:IsNightmared() then
+					held = held + 1
+				end
 				local at = enemyHero:GetLocation()
 				foePoints[#foePoints + 1] = { x = at.x, y = at.y }
 			end
 		end
-		if foes >= 2 then
+		if foes >= 2 and NagaSongRules.FoesHeld(foes, held) then
+			-- Our team already holds them: a Song would free them (NagaSongRules.FoesHeld). The ambush and
+			-- escape Songs below still run.
+			if DotaTime() >= (bot._nagaSongSkipLogAt or -999) then
+				bot._nagaSongSkipLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-NAGA] t=%.0f naga_siren song-skip why=foes-held held=%d foes=%d",
+						DotaTime(),
+						held,
+						foes
+					)
+				)
+			end
+		elseif foes >= 2 then
 			for _, ally in pairs(Fu.GetNearbyHeroes(bot, radius - 50, false, BOT_MODE_NONE) or {}) do
 				if
 					Fu.IsValidHero(ally)
@@ -525,6 +551,59 @@ end
 function X.ConsiderSR()
 	if songCancelAbility:IsHidden() or not songCancelAbility:IsTrained() or not songCancelAbility:IsFullyCastable() then
 		return 0
+	end
+	local song = bot._nagaSong
+	if song ~= nil and DotaTime() - song.at <= 8 then
+		local now = DotaTime()
+		local radius = songOfTheSirenAbility:GetSpecialValueInt("radius")
+		local sleepers = {}
+		for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE) or {}) do
+			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+				local at = enemyHero:GetLocation()
+				sleepers[#sleepers + 1] = { x = at.x, y = at.y, unit = enemyHero }
+			end
+		end
+		-- Allied ultimates and blinks seen after the Song began (the same casts as the skip rule).
+		local later = {}
+		for _, cast in ipairs(allyCasts) do
+			if cast.at > song.at then
+				later[#later + 1] = cast
+			end
+		end
+		local ally = song.ally
+		local allyName = ally ~= nil and Fu.IsValid(ally) and (string.gsub(ally:GetUnitName(), "npc_dota_hero_", ""))
+			or nil
+		-- The saved ally's own blink away is his escape, not a spell on the sleepers.
+		local allyCast = #sleepers > 0 and NagaSongRules.SkipFor(later, now, sleepers, radius, allyName) or nil
+		local allyHp, allyFoeDist = nil, nil
+		if ally ~= nil and Fu.IsValidHero(ally) then
+			allyHp = Fu.GetHP(ally)
+			allyFoeDist = 99999
+			for _, foe in ipairs(sleepers) do
+				allyFoeDist = math.min(allyFoeDist, GetUnitToUnitDistance(ally, foe.unit))
+			end
+		end
+		local why =
+			NagaSongRules.EndWhy(song, { now = now, allyHp = allyHp, allyFoeDist = allyFoeDist, allyCast = allyCast })
+		if why ~= nil then
+			bot._nagaSong = nil
+			pcall(
+				print,
+				string.format(
+					"[SHy-NAGA] t=%.0f naga_siren song-end why=%s song=%s secs=%.1f by=%s ally=%s hp=%s foeDist=%s sleepers=%d",
+					now,
+					why,
+					song.reason,
+					now - song.at,
+					allyCast ~= nil and tostring(allyCast.by) or "-",
+					allyName or "-",
+					allyHp ~= nil and string.format("%.2f", allyHp) or "-",
+					allyFoeDist ~= nil and string.format("%.0f", allyFoeDist) or "-",
+					#sleepers
+				)
+			)
+			return BOT_ACTION_DESIRE_HIGH, nil, "SR-" .. why
+		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
 		if Fu.IsValidHero(botTarget) and Fu.IsInRange(bot, botTarget, 300) then
