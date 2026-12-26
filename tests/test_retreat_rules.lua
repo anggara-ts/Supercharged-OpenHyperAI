@@ -412,6 +412,47 @@ T.test("grave tp: an ally's grave keeps a fighting hero in, a retreating one goe
 	T.ok(string.find(src, "Fu.NoteSaveLanding, bot, desire", 1, true) ~= nil, "retreat notes the landing")
 end)
 
+T.test(
+	"hard retreat: a clear take stays against light others (maintainer, 2026-12-27; live game bebd18b t=1768)",
+	function()
+		local R = rules()
+		T.ok(R.ClearTake(2.1, 15.4), "Terrorblade on Dazzle")
+		T.ok(R.ClearTake(3, 9), "the edges")
+		T.ok(not R.ClearTake(3.1, 30), "over 3 s")
+		T.ok(not R.ClearTake(2, 5.9), "under 3 times")
+		T.ok(not R.ClearTake(nil, 10), "no kill read")
+		T.ok(not R.ClearTake(-1, 10), "a bad read")
+		-- Terrorblade at 55%, alone: the head count said hard retreat (pressure 3).
+		T.eq(R.HardRetreatOutnumbered(1, 2, 3, 0.55, true, false), true, "by heads")
+		-- Dazzle the target; Earthshaker 0.77 and Naga 0.09 the others (0.86): stay.
+		local stay, why = R.ClearTakeStays(2.1, 7.5, 0.86, 1)
+		T.eq(stay, true, "0.86 against one of ours")
+		T.eq(why, "clear-take")
+		-- Naga unread: 1.77, a full hero more: leave.
+		T.eq(select(2, R.ClearTakeStays(2.1, 7.5, 1.77, 1)), "heavy")
+		-- One full other against a lone bot: leave; with an ally: stay.
+		T.eq(select(2, R.ClearTakeStays(2.1, 7.5, 1, 1)), "heavy")
+		T.eq((R.ClearTakeStays(2.1, 7.5, 1, 2)), true, "two of ours")
+		-- 1 against 3 low ones (the decision's case): target plus two at 30%.
+		T.eq((R.ClearTakeStays(1.5, 6, 0.6, 1)), true, "triple kill")
+		-- The kill is not clear: leave.
+		T.eq(select(2, R.ClearTakeStays(4, 30, 0.2, 1)), "slow-kill")
+		T.eq(select(2, R.ClearTakeStays(2, 5, 0.2, 1)), "slow-kill", "they kill the bot too fast")
+		T.eq(select(2, R.ClearTakeStays(nil, 5, 0.2, 1)), "no-target")
+		T.eq(select(2, R.ClearTakeStays(2, 15, nil, 1)), "heavy", "no weight read")
+		local src = T.read("bots/mode_retreat_generic.lua")
+		T.ok(string.find(src, "hard-retreat-clear stay=%s why=%s", 1, true) ~= nil, "logged")
+		T.ok(
+			string.find(
+				src,
+				"RetreatRules.ClearTakeStays(clearToKill, clearToDie, othersWeight, alliesNearby)",
+				1,
+				true
+			) ~= nil
+		)
+	end
+)
+
 T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", function()
 	local R = rules()
 	-- Clinkz t=126 / Dark Willow t=398: low in a lane near the pit, never in the Roshan fight: other rules decide.
@@ -696,44 +737,3 @@ T.test("hard retreat: still breaks off when it should", function()
 	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
 end)
-
-T.test(
-	"hard retreat: a clear take stays against light others (maintainer, 2026-12-27; live game bebd18b t=1768)",
-	function()
-		local R = rules()
-		T.ok(R.ClearTake(2.1, 15.4), "Terrorblade on Dazzle")
-		T.ok(R.ClearTake(3, 9), "the edges")
-		T.ok(not R.ClearTake(3.1, 30), "over 3 s")
-		T.ok(not R.ClearTake(2, 5.9), "under 3 times")
-		T.ok(not R.ClearTake(nil, 10), "no kill read")
-		T.ok(not R.ClearTake(-1, 10), "a bad read")
-		-- Terrorblade at 55%, alone: the head count said hard retreat (pressure 3).
-		T.eq(R.HardRetreatOutnumbered(1, 2, 3, 0.55, true, false), true, "by heads")
-		-- Dazzle the target; Earthshaker 0.77 and Naga 0.09 the others (0.86): stay.
-		local stay, why = R.ClearTakeStays(2.1, 7.5, 0.86, 1)
-		T.eq(stay, true, "0.86 against one of ours")
-		T.eq(why, "clear-take")
-		-- Naga unread: 1.77, a full hero more: leave.
-		T.eq(select(2, R.ClearTakeStays(2.1, 7.5, 1.77, 1)), "heavy")
-		-- One full other against a lone bot: leave; with an ally: stay.
-		T.eq(select(2, R.ClearTakeStays(2.1, 7.5, 1, 1)), "heavy")
-		T.eq((R.ClearTakeStays(2.1, 7.5, 1, 2)), true, "two of ours")
-		-- 1 against 3 low ones (the decision's case): target plus two at 30%.
-		T.eq((R.ClearTakeStays(1.5, 6, 0.6, 1)), true, "triple kill")
-		-- The kill is not clear: leave.
-		T.eq(select(2, R.ClearTakeStays(4, 30, 0.2, 1)), "slow-kill")
-		T.eq(select(2, R.ClearTakeStays(2, 5, 0.2, 1)), "slow-kill", "they kill the bot too fast")
-		T.eq(select(2, R.ClearTakeStays(nil, 5, 0.2, 1)), "no-target")
-		T.eq(select(2, R.ClearTakeStays(2, 15, nil, 1)), "heavy", "no weight read")
-		local src = T.read("bots/mode_retreat_generic.lua")
-		T.ok(string.find(src, "hard-retreat-clear stay=%s why=%s", 1, true) ~= nil, "logged")
-		T.ok(
-			string.find(
-				src,
-				"RetreatRules.ClearTakeStays(clearToKill, clearToDie, othersWeight, alliesNearby)",
-				1,
-				true
-			) ~= nil
-		)
-	end
-)
