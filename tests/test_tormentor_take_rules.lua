@@ -196,7 +196,7 @@ T.test("tormentor rules: a take is ours hitting it, then the Tormentor gone in v
 end)
 
 T.test("tormentor rules: a yes is for one call (game 253: the yes of t=2069 started a call at t=2341)", function()
-	local R = loadClock()
+	local _, R = load()
 	T.eq(R.YesHolds(0, 2069, 0, nil), true, "34:29: the call it started")
 	T.eq(R.YesHolds(0, 2240, 0, nil), true, "as long as that call runs")
 	T.eq(R.YesHolds(0, 2240, 0, 2339), false, "given up at t=2249, the next one from t=2339: ask again")
