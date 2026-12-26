@@ -1034,3 +1034,30 @@ T.test("tormentor mode: a take goes on while two of ours are left there", functi
 	Think()
 	T.eq(hits, 1, "one alone stops")
 end)
+
+T.test("tormentor take: the chat line about a bot that won't defend names it in every language", function()
+	-- "I'm %s, not defending." (mode_farm_generic.lua) takes its words from the bot's active mode. Ours for the Tormentor is
+	-- the assemble-with-humans mode; until #495 only Valve's side shop and watcher modes said "doing Tormentor".
+	local code = T.read("bots/mode_farm_generic.lua")
+	T.ok(code:find('[BOT_MODE_ASSEMBLE_WITH_HUMANS or 15] = "mode_tormentor"', 1, true) ~= nil, "our mode")
+	local _, count = code:gsub('"mode_tormentor"', "")
+	T.eq(count, 1, "and no other mode")
+	T.ok(code:find("FarmMode.GetModeLocaleKey(bot:GetActiveMode())", 1, true) ~= nil, "the line asks the active mode")
+	load()
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	-- The same module name localization.lua uses when GetScriptDirectory() is "bots".
+	local CustomLoader = require("bots.lib.systems.custom_loader")
+	local saved = CustomLoader.Localization
+	for locale, word in pairs({
+		en = "Tormentor",
+		zh = "魔方",
+		ru = "мучителя",
+		ja = "トーメンター",
+		id = "Tormentor",
+	}) do
+		CustomLoader.Localization = locale
+		local line = string.format(Localization.Get("say_not_defending"), Localization.Get("mode_tormentor"))
+		T.ok(line:find(word, 1, true) ~= nil, locale .. ": " .. line)
+	end
+	CustomLoader.Localization = saved
+end)
