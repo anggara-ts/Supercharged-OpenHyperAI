@@ -156,3 +156,67 @@ T.test("blood rite: Bloodseeker's cast on a target and its two log lines", funct
 	)
 	T.eq(count(" rite-result "), 1, "once")
 end)
+
+-- Games 254 and 255: the target went (an illusion that died) between the order and the cast, and naming it in the cast
+-- line threw "Invalid object passed to GetUnitName" out of his whole skill think.
+T.test("blood rite: a target gone before the cast is named gone, no error", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_bloodseeker", time = 900 })
+	local ok, X = Stub.load("bots/heroes/hero_bloodseeker")
+	T.ok(ok, tostring(X))
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local enemy = Stub.teams[TEAM_DIRE][1]
+	local from = bot:GetLocation()
+	enemy._loc = Vector(from.x + 700, from.y, 0)
+	enemy.GetExtrapolatedLocation = function(self)
+		return self._loc
+	end
+	enemy.GetMovementDirectionStability = function()
+		return 1
+	end
+	Fu.IsGoingOnSomeone = function()
+		return true
+	end
+	Fu.GetProperTarget = function()
+		return enemy
+	end
+	Fu.IsChasingTarget = function()
+		return false
+	end
+	local rite = bot:GetAbilityInSlot(1)
+	local castable, cooldown = true, 0
+	rite.IsFullyCastable = function()
+		return castable
+	end
+	rite.GetCastRange = function()
+		return 1500
+	end
+	rite.GetCooldownTimeRemaining = function()
+		return cooldown
+	end
+	local casts = 0
+	bot.ActionQueue_UseAbilityOnLocation = function(_, ability)
+		if ability == rite then
+			casts = casts + 1
+		end
+	end
+	X.SkillsComplement()
+	T.eq(casts, 1, "ordered")
+	-- The target is gone: its handle is null and the engine refuses its name.
+	enemy.IsNull = function()
+		return true
+	end
+	enemy.GetUnitName = function()
+		error("Invalid object passed to GetUnitName.")
+	end
+	castable, cooldown = false, 14
+	Stub.time = 900.3
+	local okThink, err = pcall(X.SkillsComplement)
+	T.ok(okThink, tostring(err))
+	local named = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, " rite why=chase target=gone ", 1, true) then
+			named = named + 1
+		end
+	end
+	T.eq(named, 1, "the cast line names it gone")
+end)

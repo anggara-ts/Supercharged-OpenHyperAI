@@ -32,7 +32,12 @@ local function Radius(ability)
 	return Value(ability:GetSpecialValueInt("radius"), Rules.RADIUS)
 end
 
+-- A target handle can go stale between the order and the cast (an illusion that dies: games 254 and 255, "Invalid
+-- object passed to GetUnitName" in Bloodseeker's SkillsComplement): it reads "gone".
 local function Short(unit)
+	if unit:IsNull() then
+		return "gone"
+	end
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
 
