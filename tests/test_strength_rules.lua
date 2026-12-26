@@ -331,6 +331,16 @@ T.test("strength push: Roshan desire boost only during a Roshan first, for boost
 	bot._roshWhy = "even(5v5)"
 	T.eq(S.RoshanDesire(bot, 0), 0, "a refusal: unchanged")
 	bot._roshWhy = "timer"
+	-- Game 253, t=2110: a Tormentor gather is on (our Tormentor mode is Valve's assemble-with-humans mode, 15).
+	local mate = GetTeamMember(3)
+	mate.GetActiveMode = function()
+		return 15
+	end
+	T.eq(S.RoshanDesire(bot, 0.3), 0.3, "a teammate is on the way to the Tormentor: unchanged")
+	mate.IsBot = function()
+		return false
+	end
+	T.eq(S.RoshanDesire(bot, 0.3), S.ROSH_BOOST, "a human's mode says nothing: raised")
 	bot._retreatFinalDesire = { d = 0.5, t = 1800 }
 	T.near(S.RoshanDesire(bot, 0.3), 0.48, 0.001, "under the bot's retreat")
 	T.stub.time = 1810
