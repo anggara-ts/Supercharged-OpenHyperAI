@@ -1350,10 +1350,6 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		lane = lane or found.ourLane or found.waveLane
 		building, buildingTier = building or found.ourBuilding, buildingTier or found.ourTier
 	end
-	-- A new push order into their base ends the call-off of its siege, as a Roshan call does above.
-	if PushesBase(kind, buildingTier, loc) then
-		EndCallOff("base", "called", tickBot, human)
-	end
 	local cands = Candidates(loc, lane)
 	local aliveAllies = 0
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
@@ -1366,6 +1362,10 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	if kind == "push" and lane ~= nil and building ~= nil then
 		local front = GetLaneFrontLocation(GetTeam(), LANE_OF[lane], 0)
 		ourCreepsNear = front ~= nil and GetUnitToLocationDistance(building, front) <= 1600
+	end
+	-- A new push order into their base ends the call-off of its siege, as a Roshan call does above.
+	if PushesBase(kind, buildingTier, loc) then
+		EndCallOff("base", "called", tickBot, human)
 	end
 	local facts = {
 		now = DotaTime(),
@@ -2383,6 +2383,18 @@ function Orders.CapForOrder(bot)
 	return Desire(bot, order) - 0.01
 end
 
+-- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
+function Orders.PushDesire(bot, lane)
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or order.kind ~= "push" or LANE_OF[order.lane] ~= lane then
+		return nil
+	end
+	if bot:GetActiveMode() == PUSH_MODE[lane] then
+		NoteObey(bot, order, entry)
+	end
+	return Desire(bot, order)
+end
+
 -- Push.GetPushDesire: a human's danger ping called the siege of the enemy base off (Rules.CallsBaseOff) and `lane` leads
 -- into it (its tier 1 and tier 2 towers are down), so nobody pushes it for now. A human's new push order there (Orders.Start)
 -- or the time ends it.
@@ -2435,18 +2447,6 @@ function Orders.TormentorDesire(bot)
 	local order = Orders.ForBot(bot)
 	if order == nil or order.tormentor == nil or (order.tier == "ask" and InFight(bot)) then
 		return nil
-	end
-	return Desire(bot, order)
-end
-
--- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
-function Orders.PushDesire(bot, lane)
-	local order, entry = Orders.ForBot(bot)
-	if order == nil or order.kind ~= "push" or LANE_OF[order.lane] ~= lane then
-		return nil
-	end
-	if bot:GetActiveMode() == PUSH_MODE[lane] then
-		NoteObey(bot, order, entry)
 	end
 	return Desire(bot, order)
 end
