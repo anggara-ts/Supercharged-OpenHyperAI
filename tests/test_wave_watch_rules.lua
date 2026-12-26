@@ -1456,6 +1456,7 @@ T.test("ClaimEnd: a fountain claim ends on an enemy group or FOUNTAIN_MAX (#333,
 			towerAlive = true,
 			visible = true,
 			seen = 0,
+			fountainSeen = 0,
 			fountain = true,
 		}
 		for k, v in pairs(over or {}) do
@@ -1465,9 +1466,14 @@ T.test("ClaimEnd: a fountain claim ends on an enemy group or FOUNTAIN_MAX (#333,
 	end
 	T.eq(why(), nil, "at the wave: he holds it")
 	T.eq(why({ onJob = false, busyFor = 30 }), nil, "another mode at the wave: still there")
-	T.eq(why({ seen = 1 }), nil, "one enemy hero: the retreat mode decides")
-	T.eq(why({ seen = R.FOUNTAIN_GROUP }), "heroes", "an enemy group at the wave")
-	T.eq(why({ seen = R.FOUNTAIN_GROUP, fountain = false }), nil, "an ordinary claim at the wave: unchanged")
+	T.eq(why({ seen = 1, fountainSeen = 1 }), nil, "one enemy hero: the retreat mode decides")
+	T.eq(why({ seen = 2, fountainSeen = 1 }), nil, "one hero, counted twice by the danger read: still one")
+	T.eq(why({ seen = 2, fountainSeen = R.FOUNTAIN_GROUP }), "heroes", "an enemy group at the wave")
+	T.eq(
+		why({ seen = 2, fountainSeen = R.FOUNTAIN_GROUP, fountain = false }),
+		nil,
+		"an ordinary claim at the wave: unchanged"
+	)
 	T.eq(why({ arrivedFor = R.FOUNTAIN_MAX }), "timeout", "the hold's limit")
 	T.eq(why({ arrivedFor = R.FOUNTAIN_MAX, fountain = false }), nil, "an ordinary claim: CLAIM_MAX")
 	T.eq(why({ creepsLeft = 0 }), "cleared")

@@ -497,7 +497,8 @@ end
 --   towerAlive the tower the wave walks to still stands
 --   seen       enemy heroes seen at the wave
 --   fountain   the claim a fountain TP made (kind=fountain, WaveWatch.FountainTower): an enemy group at the wave
---              (FOUNTAIN_GROUP seen) ends it there too, and it lasts FOUNTAIN_MAX at the wave, not CLAIM_MAX
+--              (fountainSeen >= FOUNTAIN_GROUP) ends it there too, and it lasts FOUNTAIN_MAX at the wave, not CLAIM_MAX
+--   fountainSeen  enemy heroes last seen near the wave, each once (seen also counts the danger read)
 -- }
 -- Reasons: cleared | tower-lost | dead | no-ack | busy | heroes | late | timeout.
 -- FOUNTAIN_GROUP and FOUNTAIN_MAX are choices, not game data (#333, game 257: the bot back from the fountain is alone
@@ -523,7 +524,7 @@ function Rules.ClaimEnd(s)
 	if (s.seen or 0) > 0 and (s.atWave or math.huge) > Rules.AT_WAVE then
 		return "heroes"
 	end
-	if s.fountain and (s.seen or 0) >= Rules.FOUNTAIN_GROUP then
+	if s.fountain and (s.fountainSeen or 0) >= Rules.FOUNTAIN_GROUP then
 		return "heroes"
 	end
 	if not s.onJob and (s.atWave or math.huge) > Rules.AT_WAVE and (s.busyFor or 0) >= Rules.BUSY_SECONDS then

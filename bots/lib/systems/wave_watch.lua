@@ -451,6 +451,8 @@ local function TickClaims(state, waves, enemyCreeps, now)
 			visible = IsLocationVisible(claim.loc),
 			seen = SeenNear(claim.loc),
 			fountain = claim.kind == "fountain",
+			-- The heroes themselves, once each (SeenNear adds DangerMap.SeenDanger, which counts them again).
+			fountainSeen = claim.kind == "fountain" and #Fu.GetLastSeenEnemiesNearLoc(claim.loc, 1600) or 0,
 		})
 		if why ~= nil then
 			EndClaim(state, lane, claim, why, now)
