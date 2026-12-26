@@ -1435,9 +1435,11 @@ local function relocateTick()
 			local alliesAtOrigin = heroesNear(UnitType.AlliedHeroes, state.origin, 1500, bot, state.ally)
 			local offense = state.kind == "join" or state.kind == "rescue"
 			local chase = offense and allyAlive and chaseRead(state.ally) or {}
+			-- The tether to this ally, not just any: game 255 t=2371-2376, the one to Techies broke on range, she
+			-- tethered Magnus, and the return read "keep why=hurt" for Techies at 9% HP, who stayed in the enemy base.
 			local decision, why = RelocateRules.ReturnDecision({
 				allyAlive = allyAlive,
-				tetherUp = isTethered(),
+				tetherUp = isTethered() and bot.stateTetheredHero == state.ally,
 				allyHp = allyAlive and Fu.GetHP(state.ally) or 0,
 				alliesAtOrigin = alliesAtOrigin,
 				enemiesAtOrigin = enemiesAtOrigin,

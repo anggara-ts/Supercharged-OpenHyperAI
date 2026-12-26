@@ -154,6 +154,19 @@ T.test("io: no Glimmer Cape before the return when nobody waits there, or when s
 	T.ok(printedLine("relocate%-glimmer cast=false why=no%-item"), "no Cape")
 end)
 
+-- Game 255 t=2371-2376: the tether to the ally she brought broke on range and she tethered another hero; the return
+-- still read keep for the first one, who stayed behind at 9% HP.
+T.test("io: the return reads the tether to the ally she brought, not one to another hero", function()
+	local s = scene({ ally = true })
+	s.bot.stateTetheredHero = Stub.teams[GetTeam()][3]
+	s.run(s.returnAt - 0.875)
+	T.ok(printedLine("relocate%-return none why=no%-tether"), "no tether to him: nothing to keep or break")
+	T.eq(printedLine("relocate%-return keep"), nil, "not kept")
+	for _, sent in ipairs(s.sent) do
+		T.ok(sent ~= "wisp_tether_break", "the other hero's tether is not broken for him")
+	end
+end)
+
 T.test("io: the Glimmer Cape goes before the tether break, and never in its way", function()
 	local s = scene({ ally = true })
 	s.run(s.returnAt - 1.5)
