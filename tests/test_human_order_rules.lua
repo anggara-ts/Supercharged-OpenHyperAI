@@ -1823,11 +1823,16 @@ T.test("human orders: an X-ping in their base: everybody leaves it and nobody pu
 	Orders.Tick(bots[4])
 	T.eq(danger.bots[bots[2]:GetPlayerID()].state, "obey", "now it leaves")
 	T.ok(Orders.AssembleDesire(bots[2]) ~= nil, "and has its own 12 s for it")
-	T.eq(Orders.AssembleDesire(bots[3]), nil, "bot 3 had 12 s")
+	T.eq(
+		Orders.AssembleDesire(bots[3]),
+		nil,
+		"bot 3 had 12 s: its back-off is over (the call-off's walk out takes it at the next tick)"
+	)
 	-- 60 s after the ping.
 	T.stub.time = 2666
 	Orders.Tick(bots[4])
 	T.eq(Orders.BaseHeld(bots[1], LANE_MID), true, "59 s: still held")
+	T.eq(Printed(" base-out id="), 1, "bot 3, still in there after its back-off, walks out again")
 	T.stub.time = 2667
 	Orders.Tick(bots[4])
 	T.eq(Orders.BaseHeld(bots[1], LANE_MID), false, "60 s: over")
