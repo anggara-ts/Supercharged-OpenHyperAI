@@ -8,7 +8,7 @@
 -- player of both teams, humans included. Net worth has no per-player-ID call, and unit:GetNetWorth() on an enemy hero is
 -- refused by the engine (it returns -1 and prints a "not a teammate" warning: game 105 `strength-nw-probe ... nw=-1`
 -- for all ten heroes, #348). So the compare uses the item cost of the six slots + backpack (unit:GetItemInSlot,
--- GetItemCost) for both teams, the highest seen per enemy, and levels only when an enemy has not been seen for 2
+-- GetItemCost) for both teams, the latest read per enemy (#533: not the highest), and levels only when an enemy has not been seen for 2
 -- minutes. Enemy ultimates are not readable (no enemy cooldowns).
 --
 -- Late-even (#12, StrengthRules.LateEven): after 35:00 an even game with all five alive and 3+ ultimates ready also opens a
@@ -86,7 +86,8 @@ local function RealHero(unit)
 end
 
 -- Reads every player's item cost into the team state, returns ourNw, theirNw, source ("items", "items-staleN" or
--- "unknown"). Item cost on both sides, like with like: an enemy's real net worth can't be read (header).
+-- "unknown"), theirPeak, how many enemies in it were last seen over maxNwAge ago. Item cost on both sides, like with
+-- like: an enemy's real net worth can't be read (header).
 local function ReadNetWorth(state, team, now)
 	local allyIds = GetTeamPlayers(team) or {}
 	local enemyIds = GetTeamPlayers(GetOpposingTeam()) or {}
@@ -101,8 +102,8 @@ local function ReadNetWorth(state, team, now)
 		if RealHero(enemy) then
 			local pid = enemy:GetPlayerID()
 			local items = ItemCost(enemy)
-			local prev = state.enemyItems[pid]
-			state.enemyItems[pid] = { value = math.max(items, prev and prev.value or 0), at = now }
+			local value, peak = Rules.EnemyItemsRead(items, state.enemyItems[pid])
+			state.enemyItems[pid] = { value = value, peak = peak, at = now }
 		end
 	end
 	local maxAge = Rules.DEFAULTS.maxNwAge
@@ -111,7 +112,13 @@ local function ReadNetWorth(state, team, now)
 	local ourItems = Rules.TeamTotal(allyIds, state.allyItems, now, nil)
 	local theirItems, itemsStale = Rules.TeamTotal(enemyIds, state.enemyItems, now, maxAge, maxStale)
 	if ourItems ~= nil and theirItems ~= nil then
-		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items"
+		-- The old rule's total (the highest read of each enemy), for the log only (theirPeak=, #533).
+		local theirPeak = 0
+		for i = 1, #enemyIds do
+			local read = state.enemyItems[enemyIds[i]]
+			theirPeak = theirPeak + (read ~= nil and (read.peak or read.value) or 0)
+		end
+		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items", theirPeak, itemsStale
 	end
 	return ourItems, nil, "unknown"
 end
@@ -258,7 +265,7 @@ local function DefendPinged()
 		and GameTime() - (gameStates.defendPings.pingedTime or -999) <= 5
 end
 local function ReadInputs(state, team, bot, now)
-	local ourNw, theirNw, nwSrc = ReadNetWorth(state, team, now)
+	local ourNw, theirNw, nwSrc, theirPeak, nwStale = ReadNetWorth(state, team, now)
 	-- #294 split defence (maintainer 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing"): a
 	-- lane threatened by creeps alone with a defender on it, and base creeps whose rims all have their bot, do not end
 	-- or block the window (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read). A hero push still does.
@@ -284,7 +291,9 @@ local function ReadInputs(state, team, bot, now)
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
 		theirNw = theirNw,
+		theirPeak = theirPeak,
 		nwSrc = nwSrc,
+		nwStale = nwStale,
 		ourLvl = AverageLevel(team),
 		theirLvl = AverageLevel(GetOpposingTeam()),
 		aegis = Fu.DoesTeamHaveAegis() == true,
@@ -296,7 +305,7 @@ local function ReadInputs(state, team, bot, now)
 end
 local function Fields(i, nwPct, lvlLead)
 	return string.format(
-		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s defendRaw=%.2f baseCreeps=%s",
+		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s defendRaw=%.2f baseCreeps=%s theirPeak=%s",
 		i.ourNw ~= nil and string.format("%.0f", i.ourNw) or "-",
 		i.theirNw ~= nil and string.format("%.0f", i.theirNw) or "-",
 		tostring(i.nwSrc),
@@ -317,7 +326,8 @@ local function Fields(i, nwPct, lvlLead)
 		Rules.GetScale(),
 		tostring(i.lateWhy or "-"),
 		i.rawDefend or i.defendDesire or 0,
-		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-"
+		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-",
+		i.theirPeak ~= nil and string.format("%.0f", i.theirPeak) or "-"
 	)
 end
 local function TargetName(target)
