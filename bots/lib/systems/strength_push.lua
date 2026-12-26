@@ -449,6 +449,8 @@ local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
 	local now = DotaTime()
+	-- The team's push lane switch, on every call (StrengthPush.FollowLaneSwitch, PR #327 item 23).
+	StrengthPush.FollowLaneSwitch(state, team, now)
 	if now - state.lastTick < TICK_SECONDS then
 		return state
 	end
@@ -890,6 +892,57 @@ function StrengthPush.LaneHint(team, aegisWindow)
 		return state.roshanLane, state.roshanTarget, "aegis-strength"
 	end
 	return nil
+end
+
+-- The team's push lane switch (PR #327 item 23, maintainer 2026-12-24; bots/lib/systems/lane_switch_rules.lua): a
+-- running window moves to the lane and T3 of the team's fresh switch record (push.lua Push.NoteLaneSwitch,
+-- Utils.GameStates.pushLaneSwitch[team]), once per record and window, so it agrees with the advantage window. Game 216
+-- t=2220-2221: the hold's `switch-lane lane=1` inside this window on lane 2 changed nothing here. The move starts the
+-- window's clocks again (StrengthRules.EndWhy): the gather from now (startedAt, so strength-join prints again for the
+-- new lane), the arrival, and the high-ground go (a T3 is a high-ground target). Line (per move):
+-- [SHy-PUSH] strength-lane why=switch lane= was= target= wasTarget= from= (the bot that picked it) age= (the record's).
+local LaneSwitchRules = require(GetScriptDirectory() .. "/lib/systems/lane_switch_rules")
+function StrengthPush.FollowLaneSwitch(state, team, now)
+	if state == nil or not state.active then
+		return
+	end
+	local records = type(Utils.GameStates) == "table" and Utils.GameStates.pushLaneSwitch or nil
+	local record = records ~= nil and records[team] or nil
+	-- Most calls: no fresh switch (no table built for the rule then).
+	if not LaneSwitchRules.Fresh(record, now) then
+		return
+	end
+	local taken = state.laneSwitchTaken
+	local lane = LaneSwitchRules.Follow({
+		record = record,
+		now = now,
+		lane = state.lane,
+		seen = taken ~= nil and taken.startedAt == state.startedAt and taken.at or nil,
+		standing = Alive(record.target),
+	})
+	if lane == nil then
+		return
+	end
+	local was, wasTarget = state.lane, state.targetName
+	state.lane, state.target, state.targetName = lane, record.target, TargetName(record.target)
+	state.startedAt, state.arrivedAt, state.hgGoAt = now, nil, nil
+	state.highGround = Rules.HighGroundTier(3)
+	-- Unseen (a T3 in fog): counted as full, as the window's own pick does (LaneEntries).
+	state.lastTargetHp = SeenHpRatio(record.target) or 1
+	state.laneSwitchTaken = { at = record.at, startedAt = now }
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-lane why=switch lane=%d was=%s target=%s wasTarget=%s from=%s age=%.0f",
+			now,
+			TeamName(team),
+			lane,
+			tostring(was),
+			state.targetName or "-",
+			tostring(wasTarget or "-"),
+			tostring(record.by or "-"),
+			now - record.at
+		)
+	)
 end
 
 return StrengthPush
