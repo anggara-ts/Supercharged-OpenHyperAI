@@ -9,19 +9,19 @@ lobby settings or the client's frame rate.
 
 ```
 node tools/export-bots.js --test-game      # what the server plays: Dota's vscripts/bots
-node tools/headless-game.js                # 4x speed, stops when the game ends (cap 30 min wall clock)
+node tools/headless-game.js                # as fast as the CPU allows, stops when the game ends (cap 30 min wall clock)
 node tools/after-game.js                   # the review, as after a lobby game
 ```
 
 `node tools/headless-game.js --dry-run` prints the command line to start it by hand. Options: `--timescale N`
-(default 4, 1 = real time), `--minutes M` (wall-clock cap), `--dota <game/dota>`, `--force` (start even when a
+(default 10, 1 = real time), `--minutes M` (wall-clock cap), `--dota <game/dota>`, `--force` (start even when a
 `dota2.exe` runs: both would write `console.log`, so close the client first). A `console.log` that already holds a match
 is kept as `console.headless-prev-<time>.log` first.
 
 By hand, from `dota 2 beta/game/bin/win64`:
 
 ```
-.\dota2.exe -dedicated -console -insecure -condebug -fill_with_bots +sv_cheats 1 +host_force_frametime_to_equal_tick_interval 1 +host_timescale 4 +sv_hibernate_when_empty 0 +sv_lan 1 +dota_force_gamemode 1 +dota_surrender_on_disconnect 0 +map dota
+.\dota2.exe -dedicated -console -insecure -condebug -fill_with_bots +sv_cheats 1 +host_force_frametime_to_equal_tick_interval 1 +host_timescale 10 +sv_hibernate_when_empty 0 +sv_lan 1 +dota_force_gamemode 1 +dota_surrender_on_disconnect 0 +map dota
 ```
 
 ## What each part does, and what was found (2026-12-27, Dota build 7052)
@@ -40,7 +40,9 @@ By hand, from `dota 2 beta/game/bin/win64`:
   keeps up (the tool prints the game seconds per wall second since its last line). Measured on the maintainer's
   laptop (2026-12-27, timescale 4, build bebd18b): about 3.4x from 0:30 to 10:41 game time (206, 206 and 197 game
   seconds per wall minute), so the CPU, not the setting, sets the pace there; a late game with more units may run
-  slower. **Not measured yet**: whether a bot's per-frame script time is the same as at 1x (it should be: a bot thinks
+  slower. At `host_timescale 10` (same build, 4 min) the pace was the same, 3.2x-3.6x (150 -> 768 game seconds), with
+  every tick still played (`[SHy-FRAMECACHE] window=300s frames=8998` / `9000`) and Dota at about 8% of the
+  laptop's CPU: one core runs the server, so a higher setting only means "as fast as that core goes". **Not measured yet**: whether a bot's per-frame script time is the same as at 1x (it should be: a bot thinks
   once per tick).
 - `+sv_hibernate_when_empty 0`: an empty server keeps running.
 - `+dota_surrender_on_disconnect 0`: no surrender with no human: the 4x run played on to 10:41 with 10 bots (the run

@@ -3,9 +3,10 @@
 // game ends. The game plays whatever is in Dota's vscripts/bots: run `node tools/export-bots.js --test-game` first.
 // Steps and what was found: docs/HEADLESS_GAME.md.
 //
-//   node tools/headless-game.js [--timescale 4] [--minutes 30] [--dota <dir>] [--dry-run] [--force]
+//   node tools/headless-game.js [--timescale 10] [--minutes 30] [--dota <dir>] [--dry-run] [--force]
 //
-//   --timescale N   host_timescale (default 4: four game seconds per second; 1 = real time)
+//   --timescale N   host_timescale (default 10; 1 = real time). The CPU sets the real pace: about 3.4x on the
+//                   maintainer's laptop at 4 and at 10 alike (one core busy), with every tick still played
 //   --minutes M     wall-clock cap in minutes (default 30); the server is stopped then, ended game or not
 //   --dota <dir>    the "dota 2 beta/game/dota" folder, when it is not found automatically
 //   --dry-run       print the command line and exit
@@ -85,7 +86,7 @@ function selfTest() {
 		[read.errors === 0, "errors"],
 		[!read.over, "not over"],
 		[readConsole(sample + "\nentering state 'DOTA_GAMERULES_STATE_POST_GAME'").over, "over"],
-		[commandLine(4).join(" ").includes("+host_timescale 4 "), "timescale"],
+		[commandLine(10).join(" ").includes("+host_timescale 10 "), "timescale"],
 	];
 	const failed = checks.filter(([ok]) => !ok).map(([, name]) => name);
 	console.log(failed.length ? `self-test FAILED: ${failed.join(", ")}` : "self-test ok");
@@ -126,7 +127,7 @@ function arg(args, name, fallback) {
 function main() {
 	const args = process.argv.slice(2);
 	if (args.includes("--self-test")) return selfTest();
-	const timescale = Number(arg(args, "--timescale", "4"));
+	const timescale = Number(arg(args, "--timescale", "10"));
 	const minutes = Number(arg(args, "--minutes", "30"));
 	if (!(timescale > 0) || !(minutes > 0)) throw new Error("--timescale and --minutes take a number above 0");
 	const dota = arg(args, "--dota", null) || findDota();
