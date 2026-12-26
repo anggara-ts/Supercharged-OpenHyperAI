@@ -1526,8 +1526,8 @@ function GetDesireHelper()
 			end
 		end
 	end
-	-- Only the bear reads the answer (canFarm below).
-	local loneDruid = Fu.UnitScan.SkipLoneDruid(bot) and {} or Fu.CheckLoneDruid()
+	-- Only the bear reads the answer (canFarm below), so only the bear walks every unit for it (#486).
+	local loneDruid = bot:GetUnitName() == "npc_dota_hero_lone_druid_bear" and Fu.CheckLoneDruid() or {}
 	local botMode = bot:GetActiveMode()
 	local botModeDesire = bot:GetActiveModeDesire()
 	local isAlive = bot:IsAlive()

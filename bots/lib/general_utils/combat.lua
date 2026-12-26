@@ -631,7 +631,8 @@ local function installCombat(Fu)
 		local allyRawPower = 0
 		local enemyRawPower = 0
 		local regenBuffer = bot:GetHealthRegen() * 2.0
-		for _, unit in pairs(Fu.UnitScan.ForFight()) do
+		-- Heroes only count here: the hero lists, map-wide, not every unit (#486).
+		for _, unit in pairs(Fu.UnitScan.Heroes()) do
 			if
 				Fu.IsValidHero(unit)
 				and GetUnitToUnitDistance(bot, unit) <= radius

@@ -39,7 +39,7 @@ local function RefreshNearby()
 	nearby.allyTowers1200 = bot:GetNearbyTowers(1200, false)
 	nearby.enemyTowers1200 = bot:GetNearbyTowers(1200, true)
 	nearby.enemyLaneCreeps1200 = bot:GetNearbyLaneCreeps(1200, true)
-	local allUnits = Fu.UnitScan.ForRetreat()
+	local allUnits = Fu.UnitScan.ForRetreat(bot)
 	for _, unit in pairs(allUnits) do
 		if
 			Fu.IsValid(unit)
@@ -827,9 +827,7 @@ function GetDesire()
 	-- Bramble Maze probe (#310): logs what the bot API shows of an enemy Bramble Maze; nothing reads it yet.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/bramble_probe").Tick, bot)
 	retreatLine = 0
-	Fu.UnitScan.Lap("exits")
 	local desire = GetDesireHelper()
-	Fu.UnitScan.Lap("after")
 	-- Read by hero scripts that must not start a long cast while the bot wants to run (hero_alchemist.lua: no brew;
 	-- the active mode alone misses it, game 063 t=2060: retreat 1.10 line 383 while another mode was active).
 	-- bot._retreatDesireAt (set above) says how fresh they are.
@@ -1005,9 +1003,6 @@ function GetDesireHelper()
 	botLevel = bot:GetLevel()
 	allyAncient = GetAncient(GetTeam())
 	enemyAncient = GetAncient(GetOpposingTeam())
-	Fu.UnitScan.Lap("check")
-	Fu.UnitScan.Tick(Fu, bot)
-	Fu.UnitScan.Lap("near")
 	RefreshNearby()
 	allyHeroes = nearby.allyHeroes
 	enemyHeroes = nearby.enemyHeroes
@@ -1015,9 +1010,7 @@ function GetDesireHelper()
 	local allyTowers = nearby.allyTowers1200
 	local enemyTowers = nearby.enemyTowers1200
 	local enemyLaneCreeps = nearby.enemyLaneCreeps1200
-	Fu.UnitScan.Lap("strength")
 	local weAreStronger = Fu.WeAreStronger(bot, 1600)
-	Fu.UnitScan.Lap("holds")
 	local isInTeamFight = Fu.IsInTeamFight(bot, 1200)
 	-- A hard retreat in progress (below) keeps priority over the rules in between.
 	if bot._hardRetreatUntil ~= nil then
@@ -1034,9 +1027,7 @@ function GetDesireHelper()
 	-- Summons and illusions chewing on us: spiderlings, golems, eidolons, illusions whose next
 	-- 5s of damage is a big share of our HP. This check existed but nothing called it, so a
 	-- hero stood in a spiderling swarm until its HP alone was low enough to retreat.
-	Fu.UnitScan.Lap("summons")
 	local unitRun = Retreat.GetUnitDesire(1000)
-	Fu.UnitScan.Lap("hard")
 	if unitRun > 0 then
 		if DotaTime() >= (bot._unitRunLogAt or -999) then
 			bot._unitRunLogAt = DotaTime() + 5
@@ -1074,7 +1065,6 @@ function GetDesireHelper()
 	-- 5s, or already sent out of this fight (RetreatRules.RoshanLeaveApplies; game 065: it fired for lane bots near
 	-- the pit and for Primal Beast after Roshan died, cutting their creep-low holds). In the fight the creep-low rule
 	-- runs first, so its 0.98 (and the src=roshan hold near the pit) is not cut to 0.70.
-	Fu.UnitScan.Lap("roshan")
 	local roshanPit = Fu.GetCurrentRoshanLocation()
 	local nearPit = roshanPit ~= nil and GetUnitToLocationDistance(bot, roshanPit) < 2500
 	local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
@@ -1168,7 +1158,6 @@ function GetDesireHelper()
 			return RetreatTag(232, BOT_MODE_DESIRE_NONE)
 		end
 	end
-	Fu.UnitScan.Lap("status")
 	local enemiesAroundAncient = Fu.GetEnemiesAroundAncient(bot, 3200)
 	if enemiesAroundAncient > 0 then
 		local ancientLocation = GetAncient(bot:GetTeam()):GetLocation()
@@ -1296,7 +1285,6 @@ function GetDesireHelper()
 		end
 	end
 	-- Before tag 350 (0.6 within 4000 of the fountain, below attack), after the Huskar HP rewrite above.
-	Fu.UnitScan.Lap("creepLow")
 	local creepLow = CreepLowDesire()
 	if creepLow > 0 then
 		return RetreatTag(340, creepLow)
@@ -1342,7 +1330,6 @@ function GetDesireHelper()
 		else
 			runStartTime = 0
 		end
-		Fu.UnitScan.Lap("run")
 		runDuration = Retreat.ShouldRun()
 		if runDuration ~= 0 then
 			if runStartTime == 0 then
@@ -1351,7 +1338,6 @@ function GetDesireHelper()
 			return RetreatTag(383, BOT_DESIRE_OVERRIDE * 1.1)
 		end
 	end
-	Fu.UnitScan.Lap("score")
 	local completeItemDesire = Retreat.ConsiderCompleteItem()
 	if completeItemDesire > 0 then
 		return RetreatTag(388, completeItemDesire)
@@ -1749,9 +1735,8 @@ function Retreat.IsOnBot(unit)
 	return Fu.IsChasingTarget(unit, bot) or unit:GetAttackTarget() == bot
 end
 function Retreat.GetUnitDesire(radius)
-	-- #486, measured: each branch below weighs all units of one name together, so a second unit of that name gives the
-	-- same answer. With the switch on a name is weighed once, and only the units that need it are asked whom they chase.
-	local once = Fu.UnitScan.switch.summons
+	-- #486: each branch below weighs all units of one name together, so a second unit of that name gives the same
+	-- answer. A name is weighed once, and only the units whose rule reads it are asked whom they chase.
 	local weighed = {}
 	local enemyUnits = GetUnitList(UNIT_LIST_ENEMIES)
 	for _, unit in pairs(enemyUnits) do
@@ -1759,11 +1744,10 @@ function Retreat.GetUnitDesire(radius)
 			Fu.IsValid(unit)
 			and not unit:IsBuilding()
 			and Fu.IsInRange(bot, unit, radius)
-			and not (once and weighed[unit:GetUnitName()])
+			and not weighed[unit:GetUnitName()]
 		then
 			local unitName = unit:GetUnitName()
 			local totalDamage = 0
-			local isChasingBot = not once and Retreat.IsOnBot(unit)
 			-- Only a real illusion. The suspicion check alone matched real heroes (Razor, Chaos Knight).
 			if
 				not unit:HasModifier("modifier_arc_warden_tempest_double")
@@ -1786,7 +1770,7 @@ function Retreat.GetUnitDesire(radius)
 						return 0.75
 					end
 				end
-			elseif string.find(unitName, "warlock_golem") and (isChasingBot or once and Retreat.IsOnBot(unit)) then
+			elseif string.find(unitName, "warlock_golem") and Retreat.IsOnBot(unit) then
 				weighed[unitName] = true
 				local golems = Fu.GetSameUnitType(bot, 1600, unitName, false)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, golems, 5.0)
@@ -1797,7 +1781,7 @@ function Retreat.GetUnitDesire(radius)
 				end
 			elseif
 				string.find(unitName, "broodmother_spider")
-				and (isChasingBot or once and Retreat.IsOnBot(unit))
+				and Retreat.IsOnBot(unit)
 				and not Fu.IsInTeamFight(bot, 1600)
 			then
 				-- npc_dota_broodmother_spiderling / _spiderite. "spiderlings" (plural) never matched.
@@ -1809,11 +1793,7 @@ function Retreat.GetUnitDesire(radius)
 					bot._unitRunBy = unitName
 					return 0.75
 				end
-			elseif
-				string.find(unitName, "eidolon")
-				and (isChasingBot or once and Retreat.IsOnBot(unit))
-				and not Fu.IsInTeamFight(bot, 1600)
-			then
+			elseif string.find(unitName, "eidolon") and Retreat.IsOnBot(unit) and not Fu.IsInTeamFight(bot, 1600) then
 				weighed[unitName] = true
 				local eidolons = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, eidolons, 5.0)
@@ -1951,7 +1931,7 @@ GetDesire = require(GetScriptDirectory() .. "/lib/systems/huskar_fight").WrapRet
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
-	GetDesire = Perf.Wrap("retreat.GetDesire", Fu.UnitScan.TimePoll(GetDesire))
+	GetDesire = Perf.Wrap("retreat.GetDesire", GetDesire)
 	Think = Perf.Wrap("retreat.Think", Think)
 end
 -- Retreat's final desire (after the hold) for team roam's special-unit cap (#165): a special unit never goes above
