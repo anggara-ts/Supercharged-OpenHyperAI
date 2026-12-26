@@ -17,17 +17,22 @@ Rules.INSIDE_PAD = 50
 -- A shorter way than this in the whole time is standing still.
 Rules.PATH_MIN = 60
 -- GetMovementDirectionStability: under STEADY he turns all the time (last hits, juking) and stays about where he is;
--- from FLEE_STEADY a target who runs away from us in a chase runs straight on.
+-- from FLEE_STEADY he runs straight on.
 Rules.STEADY = 0.5
 Rules.FLEE_STEADY = 0.9
+-- The furthest the centre goes ahead of a target who walks on, as a share of the radius; STRAIGHT: who runs straight on.
+-- Game 254: at most 300 ahead of five who ran straight on (path 908 to 1179) the ring hit two, 500 ahead it would have
+-- hit three. Both keep him inside when it is drawn.
+Rules.AHEAD = 1 / 2
+Rules.AHEAD_STRAIGHT = 5 / 6
 
 -- How far ahead of the target the centre goes; nil: no ring can have him inside when it is drawn and when it hits.
 --   path       how far he gets until the ring hits if he walks on (0: he stands)
 --   stability  his GetMovementDirectionStability, 0 to 1
 --   fleeing    he runs straight away from us in a chase
 --   drawnAt    the share of that way he has done when the ring is drawn (cast point / (cast point + delay))
--- Half the way has both "he stops here" and "he walks on" in the ring, and never more than half the radius, so that he
--- can turn back too. A fleeing hero does not turn back: the middle between where the ring is drawn and where it hits
+-- Half the way has both "he stops here" and "he walks on" in the ring, and never more than half the radius (AHEAD), so
+-- that he can turn back too, or five sixths when he runs straight on. A fleeing hero does not turn back: the middle between where the ring is drawn and where it hits
 -- him.
 function Rules.Lead(path, stability, fleeing, radius, drawnAt)
 	if path < Rules.PATH_MIN then
@@ -42,7 +47,7 @@ function Rules.Lead(path, stability, fleeing, radius, drawnAt)
 	if stability < Rules.STEADY then
 		return math.min(path / 4, radius / 4)
 	end
-	return math.min(path / 2, radius / 2)
+	return math.min(path / 2, radius * (stability >= Rules.FLEE_STEADY and Rules.AHEAD_STRAIGHT or Rules.AHEAD))
 end
 
 local function dist(ax, ay, bx, by)

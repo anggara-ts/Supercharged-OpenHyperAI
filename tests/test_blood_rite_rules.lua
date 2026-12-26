@@ -21,7 +21,9 @@ T.test("blood rite: how far ahead the ring goes", function()
 	T.eq(lead(400, 0.3), 100, "he turns all the time: a quarter of the way")
 	T.eq(lead(870, 0.3), 150, "at most a quarter of the radius")
 	T.eq(lead(500, 0.95), 250, "he walks on: half the way")
-	T.eq(lead(870, 0.95), 300, "300 a second: half the radius (it was 600)")
+	T.eq(lead(870, 0.8), 300, "300 a second: half the radius (it was 600)")
+	T.eq(lead(870, 0.95), 435, "straight on: half the way")
+	T.near(lead(1179, 1), 500, 0.01, "at most five sixths of the radius")
 	T.near(lead(1015, 1, true), 560, 0.5, "he flees at 350 a second: between where it is drawn and where it hits")
 	T.eq(lead(1300, 1, true), nil, "at 450 he runs out of any ring")
 end)
@@ -133,13 +135,13 @@ T.test("blood rite: Bloodseeker's cast on a target and its two log lines", funct
 	end
 	X.SkillsComplement()
 	T.eq(#spots, 1, "one cast")
-	T.near(spots[1].x, start.x + 300, 0.01, "300 ahead of him, not 870")
+	T.near(spots[1].x, start.x + 435, 0.01, "435 ahead of him, not 870")
 	T.eq(count(" rite why="), 0, "ordered, not cast yet")
 	castable, cooldown = false, 14
 	Stub.time = 900.3
 	X.SkillsComplement()
 	local cast = " rite why=chase target=" .. string.gsub(enemy:GetUnitName(), "npc_dota_hero_", "")
-	T.eq(count(cast .. " dist=700 path=870 stab=1.00 fleeing=no lead=300 inside=1"), 1, "the cast")
+	T.eq(count(cast .. " dist=700 path=870 stab=1.00 fleeing=no lead=435 inside=1"), 1, "the cast")
 	-- He walks on.
 	enemy._loc = Vector(start.x + 870, start.y, 0)
 	Stub.time = 902.5
