@@ -7478,7 +7478,12 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			)
 		end
-		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
+		-- Not while our base needs the bot (#294, game 245 t=2004: [SHy-TP] fountain-tp skip why=base-assigned|heroes-at-rim).
+		if
+			fountainTpLocation ~= nil
+			and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500
+			and not require(GetScriptDirectory() .. "/lib/systems/defend").FountainTpHold(bot, fountainTpLocation)
+		then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600)
 			local alliesAtFront = Fu.GetAlliesNearLoc(fountainTpLocation, 1600)

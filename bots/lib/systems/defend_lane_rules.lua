@@ -105,6 +105,61 @@ function DefendLaneRules.CreepLane(distances, lanes, ancientDist)
 	end
 	return best
 end
+-- The defend mode lane of a bot on the "base" rim (#294, live game on 1c4f294, 56:00-56:25). Dire's Huskar held the
+-- base rim alone in defend_tower_top (his mode when he got the rim) while the siege group at the Ancient had come up
+-- the bottom lane: `base-lane-conflict own=bot(fallback) assigned=top fixed=top`, `base-desire lane=bot rim=base
+-- desire=0.85->0.00 why=base-assigned-other was=hg-creeps-big`, and top raised to 0.70 instead. The lane is the one
+-- whose creeps are at the Ancient / the T4s (weights: the base rim's creeps by the lane they came up, a siege or mega
+-- creep BASE_BIG_CREEP_WEIGHT, a choice); on a tie the bot's current lane. With no creeps there: the current lane, else
+-- the first base lane (as before).
+--   weights  { [lane] = weight } (nil: none)
+--   current  the bot's current defend lane (nil: not defending)
+--   isBase   { [lane] = true } the lanes down to their T3 or deeper
+--   lanes    the lane ids in order (ties between other lanes go to the first)
+-- Returns the lane (nil: no base lane) and why: "creeps-at-ancient" (the creeps chose a lane other than the current
+-- one), "current", "first".
+DefendLaneRules.BASE_BIG_CREEP_WEIGHT = 3
+function DefendLaneRules.BaseRimLane(weights, current, isBase, lanes)
+	weights, isBase = weights or {}, isBase or {}
+	local best, bestWeight = nil, 0
+	for _, lane in ipairs(lanes or {}) do
+		local w = weights[lane] or 0
+		if isBase[lane] and w > bestWeight then
+			best, bestWeight = lane, w
+		end
+	end
+	local onCurrent = current ~= nil and isBase[current]
+	if best ~= nil and not (onCurrent and (weights[current] or 0) >= bestWeight) then
+		return best, "creeps-at-ancient"
+	end
+	if onCurrent then
+		return current, "current"
+	end
+	for _, lane in ipairs(lanes or {}) do
+		if isBase[lane] then
+			return lane, "first"
+		end
+	end
+	return nil, "first"
+end
+-- Which enemy creep at our Ancient the base rim hits (#294, same game, 56:00-56:25): only creeps hitting the Ancient or
+-- within BASE_CREEP_REACH of it counted, so with the rest of the wave on the T4s, 900-1400 out, Huskar's step went
+-- `ancient-creeps ... order=attack` -> `ancient-heroes ... wave=0 heroes=0 order=move toSpot=600-850` every ~5s and
+-- walked him back to the home spot. A creep hitting one of our units (a T4, a hero, a creep) within the base counts too.
+-- Returns the score bonus (a creep on the Ancient first, then one on our units) or nil (not a target).
+DefendLaneRules.BASE_CREEP_REACH = 900
+function DefendLaneRules.BaseCreepBonus(onAncient, onOurs, ancientDist)
+	if onAncient then
+		return 100000
+	end
+	if onOurs then
+		return 50000
+	end
+	if ancientDist ~= nil and ancientDist <= DefendLaneRules.BASE_CREEP_REACH then
+		return 0
+	end
+	return nil
+end
 -- Does a creep of creepLane, anchorDist from the lane's furthest building (tier), count as that lane's threat? Base
 -- creeps count for every lane whose furthest building is the T4s or the Ancient.
 function DefendLaneRules.CountsForLane(creepLane, lane, tier, anchorDist)
@@ -246,13 +301,21 @@ function DefendLaneRules.SegmentDistance(a, b, p)
 	return math.sqrt(cx * cx + cy * cy)
 end
 
--- Siege heroes within radius of the walk a-b. A hero this close to the end point does not count: every route ends
--- there, so going round would not help.
+-- Siege heroes within radius of the walk a-b. A hero at the end point (within GROUP_UP_END_RADIUS) does not count:
+-- every route ends there, so going round would not help. Nor does one past the end point (within radius of it, on the
+-- far side): the walk stops before it. Until #294 game 122 every hero within radius of the end was skipped; with the
+-- group-up point at the T4s, siege heroes at a mid T3 / barracks ~1080 from it were skipped on a walk in through them.
+-- GROUP_UP_END_RADIUS is a choice.
+DefendLaneRules.GROUP_UP_END_RADIUS = 600
 local function Blockers(a, b, blockers, radius)
 	local n = 0
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
 	for _, p in ipairs(blockers or {}) do
 		local toEnd = math.sqrt((p.x - b.x) ^ 2 + (p.y - b.y) ^ 2)
-		if toEnd > radius and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
+		local past = lengthSq > 0 and ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq >= 1
+		local atEnd = toEnd <= DefendLaneRules.GROUP_UP_END_RADIUS or (past and toEnd <= radius)
+		if not atEnd and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
 			n = n + 1
 		end
 	end
@@ -314,6 +377,46 @@ function DefendLaneRules.LoneWaveBackOff(wave, helpers, isSupport, hp)
 		return false
 	end
 	return isSupport or (hp or 1) < DefendLaneRules.LONE_WAVE_CORE_HP
+end
+
+-- The rim's wave reaches further out while one of our heroes fights that lane's creeps (#294, game 122 39:42-39:55:
+-- Huskar met the mega wave ~1200 out from the top rim and fought it alone, his creeps ~1600-1750 from the rim, while
+-- Templar Assassin, Lone Druid and the bear stood on the rim spot with `hg-spot wave=0`: only creeps within
+-- RIM_STEP_DOWN of the rim counted). Map-scale choices, not game data:
+--   RIM_STEP_DOWN      how far out from the rim a defender walks to meet a wave (the ramp below the T3, not the T2 area)
+--   ALLY_FIGHT_RADIUS  a creep of the rim's lane this close to the rim that fights one of our heroes (its attack target
+--                      is our hero, or our hero attacks it) widens the rim's wave to this radius
+--   ALLY_FIGHT_HOLD    seconds the wider radius stays after the last such creep was seen (attack targets drop between
+--                      swings and casts)
+DefendLaneRules.RIM_STEP_DOWN = 1600
+DefendLaneRules.ALLY_FIGHT_RADIUS = 2000
+DefendLaneRules.ALLY_FIGHT_HOLD = 2
+-- Is a creep rimDist from the rim in the band where a fight with our hero widens the wave (beyond the step-down, within
+-- ALLY_FIGHT_RADIUS)? Only those are checked for a fight: inside the step-down the creep counts anyway.
+function DefendLaneRules.InAllyFightBand(rimDist)
+	return rimDist ~= nil and rimDist > DefendLaneRules.RIM_STEP_DOWN and rimDist <= DefendLaneRules.ALLY_FIGHT_RADIUS
+end
+-- The radius within which a creep of the rim's lane is the rim's wave.
+--   engagedNow     a creep in the fight band fights one of our heroes this think
+--   lastEngagedAt  when this bot last saw that for this rim (nil: never); now: game time
+-- Returns ALLY_FIGHT_RADIUS and true while widened, else RIM_STEP_DOWN and false.
+function DefendLaneRules.RimWaveRadius(engagedNow, lastEngagedAt, now)
+	if engagedNow or (lastEngagedAt ~= nil and now - lastEngagedAt < DefendLaneRules.ALLY_FIGHT_HOLD) then
+		return DefendLaneRules.ALLY_FIGHT_RADIUS, true
+	end
+	return DefendLaneRules.RIM_STEP_DOWN, false
+end
+-- Is a creep the rim's wave? isBase: a base creep (counted for a bot without a rim of its own), rimDist: its distance to
+-- the rim, radius: RimWaveRadius's answer. The second value is true when only the widened radius counts it (the bot's
+-- step then logs why=ally-fighting).
+function DefendLaneRules.InRimWave(isBase, rimDist, radius)
+	if isBase then
+		return true, false
+	end
+	if rimDist == nil or rimDist > radius then
+		return false, false
+	end
+	return true, rimDist > DefendLaneRules.RIM_STEP_DOWN
 end
 
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
@@ -529,6 +632,32 @@ function DefendLaneRules.RimNeed(why, creeps, siege)
 	end
 	return math.min(5, need)
 end
+-- Early start latch (#165, game 138). Walking to the rim lowers myEta, so StartEarly turned false again, the push mode
+-- walked the bot back out and it turned true again: Keeper at 48:46-49:01 read waveEta 16-17 against myEta 12-16
+-- (start threshold 13-14) and flipped every ~0.5 s between defend top 0.92 and push mid 0.58 (15 mode changes); the
+-- same at 49:14-49:17 (waveEta 10, myEta 7-8), and Bex at 48:28-48:39. Once a bot starts for an early rim it keeps
+-- going while it keeps reading that rim's early wave. The latch ends when the bot has not read that rim for
+-- EARLY_LATCH_GAP s: the wave arrived (the rim is no longer "early"), the rim cleared, or the bot got another lane.
+-- EARLY_LATCH_GAP is a choice (a bot reads its rim every think).
+--   latch    the state returned by the last call (nil: none)
+--   rimLane  the early rim's lane; waveEta / myEta as in StartEarly; now the game time
+-- Returns start, held (only the latch kept it: StartEarly alone says not yet) and the latch to keep (nil: none).
+DefendLaneRules.EARLY_LATCH_GAP = 2
+function DefendLaneRules.StartEarlyLatched(latch, rimLane, waveEta, myEta, now)
+	local live = latch ~= nil
+		and latch.lane == rimLane
+		and latch.seen ~= nil
+		and now - latch.seen <= DefendLaneRules.EARLY_LATCH_GAP
+	local start = DefendLaneRules.StartEarly(waveEta, myEta)
+	if not start and not live then
+		return false, false, nil
+	end
+	if not live then
+		latch = { lane = rimLane, since = now }
+	end
+	latch.seen = now
+	return true, not start, latch
+end
 -- Assign defenders to rims.
 --   rims     list of { lane = key, why = RimThreat reason or nil, need = RimNeed, alive = RimAlive,
 --            heroes = enemy heroes there }
@@ -542,6 +671,7 @@ end
 -- hold { lane, at, heroes } (nil when no hero rim) and why the hero rim was picked.
 --   held   the previous hold (nil: none)
 --   now    game time, for the 5s hold (#295)
+-- The hold also has count (its heroes with a group about to reach it) and over (PickHeroRim).
 -- How long a hero rim is kept, and how many more heroes another rim needs before it takes over now (#295). Choices,
 -- not game data. Game 092: the rim flipped base / mid / top every 1-5s while heroes stood on the T4s.
 DefendLaneRules.HERO_RIM_HOLD = 5
@@ -561,7 +691,14 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 			assign[b.id] = heroRim.lane
 			count[heroRim.lane] = count[heroRim.lane] + 1
 		end
-		return assign, count, {}, { lane = heroRim.lane, at = heldAt, heroes = heroRim.heroes or 0 }, why
+		local hold = {
+			lane = heroRim.lane,
+			at = heldAt,
+			heroes = heroRim.atRim or heroRim.heroes or 0,
+			count = heroRim.heroes or 0,
+			over = heroRim.over,
+		}
+		return assign, count, {}, hold, why
 	end
 	previous = previous or {}
 	local free = {}
@@ -604,6 +741,1766 @@ function DefendLaneRules.RimAlive(why, enemyNear, sinceThreat)
 		return true
 	end
 	return (enemyNear or 0) >= 1 and (sinceThreat or math.huge) <= DefendLaneRules.RELEASE_SECONDS
+end
+
+-- Enemy heroes walking up a lane behind their wave (#294, game 122): `rim.heroes` counts only heroes seen in the last
+-- 5s within 1600 of the rim, so a group behind its wave read 0 and one bot was sent alone. Keeper of the Light at the
+-- bot rim (t=923-938: the Radiant five had just taken the bot T2 at ~6300,-400, dead vs 3), Huskar at the top rim
+-- (t=2009-2018: the aegis push walking up the top lane from ~1300,5700), Templar Assassin at the bot rim
+-- (t=2311-2322, the five on the bot lane). A hero counts for a lane rim when its last sighting (GetHeroLastSeenInfo
+-- gives only the latest one, so "seen lately" and "missing, last seen there" are one test) is within
+-- RIM_HEROES_SECONDS and within RIM_PATH_RADIUS of the lane from the rim to its enemy lane front, continued
+-- RIM_BEHIND_FRONT past the front (the heroes walk behind their creeps). Map-scale choices, not game data:
+-- 15s is about the walk from a fallen T2 to the T3 rim (~4000 at ~300 move speed).
+DefendLaneRules.RIM_HEROES_SECONDS = 15
+DefendLaneRules.RIM_PATH_RADIUS = 1600
+DefendLaneRules.RIM_BEHIND_FRONT = 2500
+-- With this many on the way the rim needs everyone, and a bot that would be there alone holds at the T4s instead.
+DefendLaneRules.RIM_GROUP_HEROES = 3
+--   seen   list of { x, y, age } (the enemy heroes' last sightings, alive heroes only)
+--   front  the lane's enemy front ({ x, y }; nil: only the rim itself counts)
+--   rim    the rim spot ({ x, y })
+-- Returns the number of heroes on the way, and the seconds the nearest of them needs to reach the rim (nil: none).
+-- That ETA (#294, live game on 7132d75, 57:27): the straight distance from its last sighting at HERO_SPEED, less the
+-- sighting's age (it may have walked on since; at least 0). t=3436 `lane=mid ... heroesSeen=4 nextEta=25 lone=hold`
+-- sent bex, huskar and templar_assassin to the Ancient while Lina and Muerta stood at the north outpost (~2700,-1220,
+-- ~5400 from the mid rim: ~18s). Game 122 t=932 (the five seen 9-11s before at the fallen bottom T2, 3350-3860 from
+-- the bottom rim) reads ~0s. HERO_SPEED is a choice (about a hero's move speed; unverified for every hero).
+DefendLaneRules.HERO_SPEED = 300
+function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
+	local far = rim
+	if front ~= nil then
+		local dx, dy = front.x - rim.x, front.y - rim.y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0 then
+			local scale = (length + DefendLaneRules.RIM_BEHIND_FRONT) / length
+			far = { x = rim.x + dx * scale, y = rim.y + dy * scale }
+		else
+			far = front
+		end
+	end
+	local n, eta = 0, nil
+	for _, s in ipairs(seen or {}) do
+		if
+			(s.age or math.huge) <= DefendLaneRules.RIM_HEROES_SECONDS
+			and DefendLaneRules.SegmentDistance(rim, far, s) <= DefendLaneRules.RIM_PATH_RADIUS
+		then
+			n = n + 1
+			local dx, dy = s.x - rim.x, s.y - rim.y
+			local secs = math.max(0, math.sqrt(dx * dx + dy * dy) / DefendLaneRules.HERO_SPEED - (s.age or 0))
+			if eta == nil or secs < eta then
+				eta = secs
+			end
+		end
+	end
+	return n, eta
+end
+-- The heroes on the way count for the group rules (RimNeedWithHeroes, PoolGroupRims, LoneRimHold) only when the nearest
+-- reaches the rim within LONE_HOLD_HERO_ETA seconds (#294, live game on 7132d75, 57:27: far sightings must not pull
+-- every bot to the Ancient). A choice: the walk from the rim to the T4s and back. heroEta nil (not given) counts as near.
+DefendLaneRules.LONE_HOLD_HERO_ETA = 10
+local function HeroesNear(heroEta)
+	return heroEta == nil or heroEta <= DefendLaneRules.LONE_HOLD_HERO_ETA
+end
+-- A lane rim RIM_GROUP_HEROES or more enemy heroes walk to, the nearest within LONE_HOLD_HERO_ETA.
+local function HeroGroupRim(rim)
+	return rim.lane ~= "base" and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES and HeroesNear(rim.heroEta)
+end
+-- Defenders a lane rim needs with heroes on the way: everyone when RIM_GROUP_HEROES or more come within
+-- LONE_HOLD_HERO_ETA (the rim is threatened at all), else RimNeed's count.
+function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay, heroEta)
+	if why ~= nil and (heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES and HeroesNear(heroEta) then
+		return 5
+	end
+	return need
+end
+-- The rim's wave is lane creeps only (#294, live game 213, 39:25): `hg-step step=hg-wave ... wave=1 heroes=0
+-- order=attack target=warlock_minor_imp` walked Bloodseeker, Primal Beast and Techies down off the top high ground to
+-- Warlock's imp while four enemy heroes walked up behind it (`base-assign lane=top ... heroesSeen=4 heroEta=8`); dead at
+-- 39:29. The enemy creep list also holds summons (imps, treants, wolves, spiderlings). Lane creeps are
+-- npc_dota_creep_goodguys_* / npc_dota_creep_badguys_* and the siege npc_dota_goodguys_siege / npc_dota_badguys_siege
+-- (the names bots/lib/systems/wave_watch.lua and lane_pull.lua already read).
+function DefendLaneRules.IsLaneCreepName(name)
+	if type(name) ~= "string" then
+		return false
+	end
+	return string.find(name, "creep_goodguys", 1, true) ~= nil
+		or string.find(name, "creep_badguys", 1, true) ~= nil
+		or string.find(name, "goodguys_siege", 1, true) ~= nil
+		or string.find(name, "badguys_siege", 1, true) ~= nil
+end
+-- A rim's bots step down to a wave creep (hg-near / hg-wave) only when the enemy heroes with that wave are fewer than
+-- the bots there (#294, live game 213, 39:25; plan: "do not step down to a wave when enemy heroes seen on that lane
+-- stand with it and we are not more"). The heroes: the larger of those seen (last 5s) within RIM_WAVE_HEROES_RADIUS of
+-- the wave creep and the rim's heroes on the way up its lane path (RimHeroesOnWay, its heroEta within
+-- LONE_HOLD_HERO_ETA). A count, not Fu.WeAreStronger: with the heroes in the fog the strength read is blind (game 213
+-- 39:04 `lane-initiate ... power=blind`). A creep within RIM_ON_RIM of the rim is not a step down (the bot hits it from
+-- the rim, by the tower). Map-scale choices, not game data: 1600 the rim's own hero radius; 700 about a tower's reach.
+DefendLaneRules.RIM_WAVE_HEROES_RADIUS = 1600
+DefendLaneRules.RIM_ON_RIM = 700
+--   s.rimDist       the wave creep's distance to the rim (nil: a base creep or the zone: no step down)
+--   s.heroesByWave  enemy heroes seen within RIM_WAVE_HEROES_RADIUS of that creep
+--   s.heroesOnWay   the rim's heroes on the way (base-assign heroesSeen; nil: no rim read)
+--   s.heroEta       the nearest of them, seconds (nil: counts as near)
+--   s.allies        our heroes at the rim (this bot only when it is there itself: RimStepAllies)
+--   s.hold          the last outnumbered read { heroes, at } (nil: none), s.now
+-- The last outnumbered read's heroes still count for RIM_WAVE_HOLD seconds (#294 item 44, game 245 t=2011-2013: Io and
+-- Techies, ~4000 from the top rim, read heroes=4 allies=4, two seconds later fewer heroes were in sight and both walked
+-- to the wave; dead at 2020). More of ours at the rim than that count still steps down at once. 5s is a choice.
+-- Returns true when the bot may step down, the enemy heroes it counted, and true when only the held count stops it.
+DefendLaneRules.RIM_WAVE_HOLD = 5
+function DefendLaneRules.RimWaveStepDown(s)
+	if s.rimDist == nil or s.rimDist <= DefendLaneRules.RIM_ON_RIM then
+		return true, 0, false
+	end
+	local allies = s.allies or 1
+	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
+	local heroes = math.max(s.heroesByWave or 0, onWay)
+	if heroes > 0 and allies <= heroes then
+		return false, heroes, false
+	end
+	local hold = s.hold
+	if
+		hold ~= nil
+		and s.now ~= nil
+		and s.now >= hold.at
+		and s.now - hold.at < DefendLaneRules.RIM_WAVE_HOLD
+		and allies <= hold.heroes
+	then
+		return false, hold.heroes, true
+	end
+	return true, heroes, false
+end
+-- Our heroes at the rim for RimWaveStepDown. withBot: the count that always holds this bot; botRimDist: its distance to
+-- the rim; radius: the one the other allies are counted in. A bot further out (still on its way) is not one of them
+-- (game 245: Io ~4300 out).
+function DefendLaneRules.RimStepAllies(withBot, botRimDist, radius)
+	return botRimDist > radius and withBot - 1 or withBot
+end
+-- hg-fight's leash (#294 item 44, night 12-23 fix; a behaviour choice, low-medium confidence). Game 242: 7 deaths came
+-- within 10s of `hg-wave-skip why=heroes-behind`. t=1768 the skip read heroes=5 allies=5; Bloodseeker's hg-fight (one
+-- hero at the rim, five of ours: HighGroundStep's count) chased a hero 822 away (`hg-step step=hg-fight order=attack
+-- target=hero dist=822`) and he died at 1770. hg-fight counted only the heroes at the rim, not those coming up the lane.
+-- The enemy heroes: the larger of those at the rim and the rim's heroes on the way (RimHeroesOnWay, heroEta within
+-- LONE_HOLD_HERO_ETA, as RimWaveStepDown). Unless our heroes at the rim outnumber them by HG_FIGHT_FREE_MARGIN, a bot
+-- hits only a hero within HG_FIGHT_LEASH of the rim, and walks back to it once more than HG_FIGHT_LEASH +
+-- HG_FIGHT_LEASH_SLACK out. Choices, not game data: 500 is about how far in front of the rim a standing T3 still hits
+-- (the rim is 250 behind it, AttackRange 700; see RIM_CLEAR_RADIUS), the slack keeps one step out from flipping.
+DefendLaneRules.HG_FIGHT_LEASH = 500
+DefendLaneRules.HG_FIGHT_LEASH_SLACK = 300
+DefendLaneRules.HG_FIGHT_FREE_MARGIN = 2
+--   s { allies = our heroes at the rim (the bot counted), heroesAtRim, heroesOnWay, heroEta, targetRimDist = the hero
+--     it would hit, distance to the rim (nil: none in reach), botRimDist }
+-- Returns the act ("attack": the target is inside the leash; "back": walk back to the rim; "hold": attack-move on the
+-- rim; nil: no leash, as before) and the enemy heroes it counted.
+function DefendLaneRules.HgFightLeash(s)
+	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
+	local enemies = math.max(s.heroesAtRim or 0, onWay)
+	if (s.allies or 1) >= enemies + DefendLaneRules.HG_FIGHT_FREE_MARGIN then
+		return nil, enemies
+	end
+	if s.targetRimDist ~= nil and s.targetRimDist <= DefendLaneRules.HG_FIGHT_LEASH then
+		return "attack", enemies
+	end
+	if (s.botRimDist or 0) > DefendLaneRules.HG_FIGHT_LEASH + DefendLaneRules.HG_FIGHT_LEASH_SLACK then
+		return "back", enemies
+	end
+	return "hold", enemies
+end
+-- The rim's wave out to the base-assign read while no enemy hero can be near (#294, game 231 32:52-33:13, maintainer:
+-- "io and primal beast do not clear creep wave in front of mid t3"). Primal Beast, then Io too, stood on the mid rim
+-- behind the standing T3 with `hg-step step=hg-spot ... wave=0`, while the rim read `base-assign lane=mid wave=11 atRim=0
+-- ... nextEta=5..8 need=2` (the wave 1600-2600 out, fighting our creeps) and all five enemy heroes were seen on the top
+-- lane. Only lane creeps within RIM_STEP_DOWN of the rim were the step's wave. "The T3's attack range + 500 in front of
+-- it" would not have reached that wave: a T3 hits 700 out (scripts/npc/npc_units.txt, npc_dota_goodguys_tower3_mid
+-- AttackRange 700), so 1200 from the T3 is about 1450 from the rim, inside RIM_STEP_DOWN already. With no enemy hero
+-- able to be near, the rim's wave is every lane creep within RIM_CLEAR_RADIUS: HIGH_GROUND_RADIUS, the radius the rim's
+-- base-assign wave count and need come from. Map-scale choices, not game data:
+--   RIM_CLEAR_RADIUS         the rim's wave reach while no enemy hero can be near
+--   RIM_CLEAR_HEROES_RADIUS  an enemy hero this close to the rim keeps the step-down limit (the clear radius plus the
+--                            radius of heroes counted by a wave creep, RIM_WAVE_HEROES_RADIUS)
+DefendLaneRules.RIM_CLEAR_RADIUS = DefendLaneRules.HIGH_GROUND_RADIUS
+DefendLaneRules.RIM_CLEAR_HEROES_RADIUS = DefendLaneRules.HIGH_GROUND_RADIUS + DefendLaneRules.RIM_WAVE_HEROES_RADIUS
+-- The enemy heroes that may be near a rim. A sighting counts by its distance less the walk the hero may have made since
+-- (HERO_SPEED per second of its age): a fresh one by where he stands, one in the fog for long almost always (a hero in
+-- the fog for 20s may be anywhere within 6000 of his last sighting). An alive hero with no sighting at all counts too.
+--   seen   list of { x, y, age } (the alive enemy heroes' last sightings; nil age: unknown, counts as near)
+--   rim    the rim spot ({ x, y })
+--   alive  the alive enemy heroes (nil: #seen)
+-- Returns the count (0: the rim's wave reaches RIM_CLEAR_RADIUS).
+function DefendLaneRules.RimClearHeroes(seen, rim, alive)
+	local near, count = 0, 0
+	for _, s in ipairs(seen or {}) do
+		count = count + 1
+		local dx, dy = s.x - rim.x, s.y - rim.y
+		local age = s.age ~= nil and math.max(0, s.age) or math.huge
+		if
+			math.sqrt(dx * dx + dy * dy) - DefendLaneRules.HERO_SPEED * age <= DefendLaneRules.RIM_CLEAR_HEROES_RADIUS
+		then
+			near = near + 1
+		end
+	end
+	return near + math.max(0, (alive or count) - count)
+end
+-- The rim's wave radius: radius (RimWaveRadius's answer), or RIM_CLEAR_RADIUS while clearHeroes (RimClearHeroes) is 0.
+-- nil (no rim read: the base rim, the zone, a lane not on our high ground) keeps radius. Every high-ground lane has a
+-- rim read, assigned bot or not. Returns the radius and true when the clear radius is on.
+function DefendLaneRules.RimClearRadius(radius, clearHeroes)
+	if clearHeroes == nil or clearHeroes > 0 then
+		return radius, false
+	end
+	return math.max(radius, DefendLaneRules.RIM_CLEAR_RADIUS), true
+end
+-- Why a bot walks to a wave creep rimDist out from its rim: nil inside the step-down (the rim's own wave),
+-- "ally-fighting" when an ally's fight widened the wave (allyWide, RimWaveRadius) and the creep is within that band,
+-- "wave-out" when only the clear radius counts it (clearOn, RimClearRadius), else nil.
+function DefendLaneRules.RimOutWhy(rimDist, allyWide, clearOn)
+	if rimDist == nil or rimDist <= DefendLaneRules.RIM_STEP_DOWN then
+		return nil
+	end
+	if allyWide and rimDist <= DefendLaneRules.ALLY_FIGHT_RADIUS then
+		return "ally-fighting"
+	end
+	if clearOn then
+		return "wave-out"
+	end
+	return nil
+end
+-- Bots a rim keeps from the last second, before AssignRims (#294, live game on 77ed2d5, 40:55, maintainer: "dire bots
+-- still idle behind ancient when mid tower is under attack"). AssignRims keeps a bot on its rim while that rim is alive,
+-- also after its threat is over (RimAlive's RELEASE_SECONDS) and beyond its need: t=2441-2442
+-- `base-assign lane=base ... need=0 assigned=keeper_of_the_light,templar_assassin why=none` (one creep left at the
+-- Ancient) while `lane=mid ... need=5 assigned=-` (8 creeps, 3 heroes on the way). When another rim needs more bots
+-- than it keeps, a rim keeps only its need (the nearest of its bots; none when its need is 0) and the rest are free
+-- for the others. With no unmet need elsewhere nothing changes (a cleared rim's bots still finish its wave).
+--   rims      list of { lane, need, alive, heroesOnWay, heroEta }
+--   bots      list of { id, dist = { [lane] = distance to that rim } }
+--   previous  { [bot id] = lane } (AssignRims' previous)
+--   sticky    { [bot id] = true } the bots StickyRims keeps (optional): freed only for a rim RIM_GROUP_HEROES or more
+--             enemy heroes reach within LONE_HOLD_HERO_ETA (#294, live game on 7132d75, 57:27)
+-- Returns the previous map to pass to AssignRims, how many bots are free this second (not kept by an alive rim), and
+-- { [bot id] = true } for the sticky bots it freed.
+function DefendLaneRules.FreeIdleRims(rims, bots, previous, sticky)
+	previous = previous or {}
+	local freedSticky = {}
+	local byLane, keptOn = {}, {}
+	for _, rim in ipairs(rims or {}) do
+		byLane[rim.lane] = rim
+		keptOn[rim.lane] = {}
+	end
+	for _, b in ipairs(bots or {}) do
+		local rim = byLane[previous[b.id] or ""]
+		if rim ~= nil and rim.alive then
+			local list = keptOn[rim.lane]
+			list[#list + 1] = b
+		end
+	end
+	local unmet, heroUnmet = false, false
+	for _, rim in ipairs(rims or {}) do
+		if (rim.need or 0) > #keptOn[rim.lane] then
+			unmet = true
+			if HeroGroupRim(rim) then
+				heroUnmet = true
+			end
+		end
+	end
+	local result = previous
+	if unmet then
+		result = {}
+		for id, lane in pairs(previous) do
+			result[id] = lane
+		end
+		for _, rim in ipairs(rims or {}) do
+			local list = keptOn[rim.lane]
+			local keep = math.max(0, rim.need or 0)
+			if #list > keep then
+				table.sort(list, function(a, b)
+					return ((a.dist or {})[rim.lane] or math.huge) < ((b.dist or {})[rim.lane] or math.huge)
+				end)
+				for i = #list, keep + 1, -1 do
+					local id = list[i].id
+					local isSticky = sticky ~= nil and sticky[id]
+					if heroUnmet or not isSticky then
+						if isSticky then
+							freedSticky[id] = true
+						end
+						result[id] = nil
+						table.remove(list, i)
+					end
+				end
+			end
+		end
+	end
+	local kept = 0
+	for _, list in pairs(keptOn) do
+		kept = kept + #list
+	end
+	return result, #(bots or {}) - kept, freedSticky
+end
+-- Do these bots of a lane rim go in together (LoneRimHold's test)? RIM_GO_TOGETHER of them within RIM_PRESENT_REACH of
+-- the rim or within AT_GROUP_POINT of the hold point (b.holdDist), or the two nearest arriving together (their
+-- distances to the rim within RIM_ARRIVE_WINDOW).
+local function RimGoesTogether(lane, members)
+	local present, dists = 0, {}
+	for _, b in ipairs(members) do
+		local d = (b.dist or {})[lane] or math.huge
+		dists[#dists + 1] = d
+		if d <= DefendLaneRules.RIM_PRESENT_REACH or (b.holdDist or math.huge) <= DefendLaneRules.AT_GROUP_POINT then
+			present = present + 1
+		end
+	end
+	if present >= DefendLaneRules.RIM_GO_TOGETHER then
+		return true
+	end
+	table.sort(dists)
+	return #dists >= 2 and dists[2] < math.huge and dists[2] - dists[1] <= DefendLaneRules.RIM_ARRIVE_WINDOW
+end
+-- The bots of a lane rim RIM_GROUP_HEROES or more enemy heroes walk to go as one group, after AssignRims (#294, live game
+-- on 77ed2d5, 40:55). AssignRims fills each rim nearest pair first, so a nearer creep rim can take the bots and leave the
+-- hero rim one, whom LoneRimHold then holds: t=2443 `lane=mid ... need=5 assigned=- why=pushed heroesSeen=3 lone=hold
+-- held=keeper_of_the_light` next to `lane=bot ... need=1 assigned=templar_assassin`. The hero rims, highest threat first
+-- (wave at the rim + heroes on the way), take every unassigned bot up to their need, and when that is still fewer than
+-- RIM_GO_TOGETHER, the bots of rims with fewer heroes on the way (not the base rim), nearest first, until the group has
+-- RIM_GO_TOGETHER; when there are not that many, or they would not go in together (RimGoesTogether: they would only be
+-- held), nothing is taken (a creep rim keeps its lone bot).
+--   rims    list of { lane, why, need, enemyNear, heroesOnWay, heroEta }
+--   assign  { [bot id] = lane } from AssignRims (changed in place)
+--   count   { [lane] = assigned count } (changed in place)
+--   bots    list of { id, dist = { [lane] = distance to that rim } }
+--   sticky  { [bot id] = true } (optional, StickyRims): such a bot is taken off its creep rim only when the hero rim's
+--           heroes arrive within MOVE_HERO_ETA (#294, live game on 7132d75, 57:27)
+-- Only rims whose nearest hero is within LONE_HOLD_HERO_ETA count (HeroGroupRim).
+--   keepLane  the hero rim of a hero pull (AssignRims' held lane; nil: no pull). Its bots are not taken (maintainer
+--             decision 2026-12-24, "yes" to stopping it: game 242 t=2768 and t=2770, the pull put every Radiant bot on
+--             the top rim, 2 heroes there, and this took two of them to the mid rim, 3 heroes walking up; the next
+--             second the pull put them back. That made 4 of the 5 short flips of t=2764-2781.)
+-- Returns { [lane] = list of the bot ids that go together } for each hero rim with RIM_GO_TOGETHER or more bots, and
+-- the takes keepLane stopped: a list of { id, from = keepLane, to = the group rim } ([SHy-DEFEND] pool-skip).
+function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky, keepLane)
+	local group, byLane = {}, {}
+	for _, rim in ipairs(rims or {}) do
+		byLane[rim.lane] = rim
+		if rim.why ~= nil and HeroGroupRim(rim) then
+			group[#group + 1] = rim
+		end
+	end
+	table.sort(group, function(a, b)
+		return (a.enemyNear or 0) + (a.heroesOnWay or 0) > (b.enemyNear or 0) + (b.heroesOnWay or 0)
+	end)
+	local pooled, skipped = {}, {}
+	for _, rim in ipairs(group) do
+		local lane = rim.lane
+		local function nearest(list)
+			table.sort(list, function(a, b)
+				return ((a.dist or {})[lane] or math.huge) < ((b.dist or {})[lane] or math.huge)
+			end)
+			return list
+		end
+		local function move(b)
+			local from = assign[b.id]
+			if from ~= nil then
+				count[from] = (count[from] or 1) - 1
+			end
+			assign[b.id] = lane
+			count[lane] = (count[lane] or 0) + 1
+		end
+		local unassigned = {}
+		for _, b in ipairs(bots or {}) do
+			if assign[b.id] == nil then
+				unassigned[#unassigned + 1] = b
+			end
+		end
+		for _, b in ipairs(nearest(unassigned)) do
+			if (count[lane] or 0) >= (rim.need or 0) then
+				break
+			end
+			move(b)
+		end
+		if (count[lane] or 0) < DefendLaneRules.RIM_GO_TOGETHER then
+			local others, kept, all = {}, {}, {}
+			local arriving = rim.heroEta == nil or rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+			for _, b in ipairs(bots or {}) do
+				local from = byLane[assign[b.id] or ""]
+				if
+					from ~= nil
+					and from.lane ~= "base"
+					and from.lane ~= lane
+					and not HeroGroupRim(from)
+					and (arriving or sticky == nil or not sticky[b.id])
+				then
+					all[#all + 1] = b
+					if from.lane == keepLane then
+						kept[#kept + 1] = b
+					else
+						others[#others + 1] = b
+					end
+				end
+			end
+			-- The bots it would take from these, nearest first, if the group then goes together (nil: none).
+			local function pick(cands)
+				local members, take = {}, {}
+				for _, b in ipairs(bots or {}) do
+					if assign[b.id] == lane then
+						members[#members + 1] = b
+					end
+				end
+				for _, b in ipairs(nearest(cands)) do
+					if #members >= DefendLaneRules.RIM_GO_TOGETHER then
+						break
+					end
+					members[#members + 1] = b
+					take[#take + 1] = b
+				end
+				if #members >= DefendLaneRules.RIM_GO_TOGETHER and RimGoesTogether(lane, members) then
+					return take
+				end
+				return nil
+			end
+			local take = pick(others)
+			if take == nil and #kept > 0 then
+				for _, b in ipairs(pick(all) or {}) do
+					if assign[b.id] == keepLane then
+						skipped[#skipped + 1] = { id = b.id, from = keepLane, to = lane }
+					end
+				end
+			end
+			for _, b in ipairs(take or {}) do
+				move(b)
+			end
+		end
+		if (count[lane] or 0) >= DefendLaneRules.RIM_GO_TOGETHER then
+			local ids = {}
+			for _, b in ipairs(bots or {}) do
+				if assign[b.id] == lane then
+					ids[#ids + 1] = b.id
+				end
+			end
+			pooled[lane] = ids
+		end
+	end
+	return pooled, skipped
+end
+-- Nobody goes alone to a lane rim RIM_GROUP_HEROES or more enemy heroes walk to (#294, game 122). Counting the bots
+-- assigned is not enough: at t=932 all five Dire bots were assigned to the bottom rim, Keeper of the Light 544 from it
+-- and the others 2900-5400 out (`hg-step toSpot=`), and he fought the three heroes there alone. A rim's bots go only
+-- when RIM_GO_TOGETHER of them are within RIM_PRESENT_REACH of it; until then every bot of that rim holds at the T4s
+-- ("base"). The reach covers the T4 hold point (DefendLaneRules.T4HoldPoint: ~1140-1780 from the Dire rims), so the
+-- bots that gathered there go together. The base rim (the T4s / the Ancient) is the last stand and keeps whoever it
+-- has. RIM_GO_TOGETHER and RIM_PRESENT_REACH are choices.
+-- With both T4s down the hold point is 900 behind the Ancient (defend.lua GroupUpPoint), ~2400 from the Dire mid rim:
+-- out of the reach, so the held bots never counted and held for good (live game on 77ed2d5, 40:55: both Dire T4s fell at
+-- t=2154 and t=2421; t=2446-2460 `lane=mid ... need=5 assigned=- lone=hold` while Huskar, Keeper of the Light and
+-- Templar Assassin stood there). A bot within DefendLaneRules.AT_GROUP_POINT of the hold point (b.holdDist) counts as
+-- there too. And the rim's two nearest bots go when they arrive together: their distances to the rim differ by at most
+-- RIM_ARRIVE_WINDOW (t=2443: Keeper of the Light at the hold point ~2450 from the mid rim, Templar Assassin ~2300 from it
+-- by the bottom rim; positions approximate). A choice: ~3s at 300 move speed. The game 122 cases keep holding: t=932
+-- 544 against 2888, t=2311 3694 against 6000, t=2012 619 against 5000.
+DefendLaneRules.RIM_GO_TOGETHER = 2
+DefendLaneRules.RIM_PRESENT_REACH = 2200
+DefendLaneRules.RIM_ARRIVE_WINDOW = 1000
+--   rims    list of { lane, heroesOnWay, heroEta }
+--   assign  { [bot id] = lane } from AssignRims (changed in place)
+--   count   { [lane] = assigned count } (changed in place)
+--   bots    list of { id, dist = { [lane] = distance to that rim }, holdDist = distance to the hold point (nil: unknown) }
+--   pooled  PoolGroupRims' answer (optional; a held rim's entry is removed: its group does not go)
+--   gatherLane  the lane StickyRims gathers on (info.gather, also while GATHER_HOLD keeps it; nil: none)
+-- A rim 3+ heroes walk to from further than LONE_HOLD_HERO_ETA holds its bots only when it is the gather's rim (#294,
+-- game 136): t=4319 `lane=mid need=0 why=none heroesSeen=3 lone=hold held=muerta heroEta=20`, t=4749 and t=4819
+-- `lane=bot ... heroEta=11|18 lone=hold held=shadow_demon` walked Shadow Demon 1842 and 2264 to the Ancient for heroes
+-- 11-18s away. On another such rim the bots that would not go together are released instead (taken off the rim, not
+-- sent to the T4s): free to push or farm until the gather forms or the heroes come within LONE_HOLD_HERO_ETA.
+-- Returns { [bot id] = the lane it was taken off } for the held bots and the same for the released ones.
+function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled, gatherLane)
+	local byId = {}
+	for _, b in ipairs(bots or {}) do
+		byId[b.id] = b
+	end
+	local held, released = {}, {}
+	for _, rim in ipairs(rims or {}) do
+		-- Only for heroes near the rim (HeroGroupRim: within LONE_HOLD_HERO_ETA; #294, live game on 7132d75, 57:27).
+		-- Also a rim 3+ heroes walk to at any ETA when other bots exist to wait for (#294, game 133): held only on the
+		-- gather's rim, else released (game 136).
+		local near = HeroGroupRim(rim)
+		local farGroup = rim.lane ~= "base"
+			and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+			and #(bots or {}) >= 2
+		if near or farGroup then
+			local members = {}
+			for id, lane in pairs(assign) do
+				if lane == rim.lane then
+					members[#members + 1] = byId[id] or { id = id }
+				end
+			end
+			if not RimGoesTogether(rim.lane, members) then
+				local into = (near or rim.lane == gatherLane) and held or released
+				for _, b in ipairs(members) do
+					into[b.id] = rim.lane
+				end
+				if pooled ~= nil then
+					pooled[rim.lane] = nil
+				end
+			end
+		end
+	end
+	for id, lane in pairs(held) do
+		assign[id] = "base"
+		count[lane] = (count[lane] or 1) - 1
+		count.base = (count.base or 0) + 1
+	end
+	for id, lane in pairs(released) do
+		assign[id] = nil
+		count[lane] = (count[lane] or 1) - 1
+	end
+	return held, released
+end
+-- Sticky rims and split first (#294, live game on 7132d75, 57:27; maintainer: "dire is being pushed on top and bottom
+-- lane, with creep wave distance relatively equals to the dire highground. the defenders seems to be back and forth
+-- rather than split-defending assigning a hero for each top and bottom lane"). The Dire bots changed rims every few
+-- seconds: t=3430 top=huskar,templar_assassin; t=3434 top dropped both (`wave=3 ours=7 need=0`: our creeps held the
+-- wave for 5s, RimAlive let go); t=3436 a mid sighting far down the lane (`heroesSeen=4 nextEta=25 lone=hold`) sent
+-- bex, huskar and templar_assassin to the Ancient; t=3439 top=bex,huskar bot=templar_assassin; t=3444 top=bex
+-- bot=huskar,templar_assassin; t=3451 mid=bex bot=huskar. Before AssignRims (all numbers are choices):
+--   STICKY_MIN        a bot keeps the rim it was given at least this many seconds,
+--   STICKY_NEXT_WAVE  and after that until the rim is cleared (RimCleared: no enemy creep in its wave radius or at the
+--                     rim, and the next wave more than this many seconds away), whatever our creeps do there.
+--   MOVE_HERO_ETA     a kept bot moves only to a rim enemy heroes reach within this many seconds (RimHeroesOnWay's
+--                     ETA), and only when it is that rim's nearest bot.
+--   split first       when two or more rims need defenders, each rim with nobody gets one first: the free bots are
+--                     matched to those rims together, least total distance, so a bot nearest to both rims does not
+--                     leave the other one empty. AssignRims then fills each rim's need, nearest first (a bigger wave
+--                     needs more, RimNeed). A rim with a wave at it (not an early one) and no free bot left takes a
+--                     spare: a bot kept STICKY_MIN or more on a rim with more bots than it needs (that rim keeps at
+--                     least one, its nearest).
+-- Enemy heroes at a rim still pull everyone there (AssignRims, PickHeroRim): nothing here changes that.
+DefendLaneRules.STICKY_MIN = 10
+DefendLaneRules.STICKY_NEXT_WAVE = 15
+DefendLaneRules.MOVE_HERO_ETA = 6
+--   rim  { enemyNear, enemyAtRim, waveEta, waveCreeps }
+function DefendLaneRules.RimCleared(rim)
+	if (rim.enemyNear or 0) > 0 or (rim.enemyAtRim or 0) > 0 then
+		return false
+	end
+	return rim.waveEta == nil or (rim.waveCreeps or 0) == 0 or rim.waveEta > DefendLaneRules.STICKY_NEXT_WAVE
+end
+-- An idle rim (#294, live game on b6e489d, 30:15-31:27): nothing to defend there this second. Radiant's top rim read
+-- `base-assign lane=top wave=0 atRim=0 heroes=0 next=5 nextOurs=5 nextEta=13 need=0 assigned=primal_beast why=none
+-- kept=primal_beast:top:1` from t=1815 to t=1887: our creeps held the next wave at the lane front, so its ETA stayed
+-- 13-15s and RimCleared never let go, and the assignment's 0.70 floor (`base-desire lane=top desire=0.00->0.70
+-- why=base-assign was=no-heroes` every 5s) held Primal Beast on the top T3 for 72s while 2-4 enemy heroes took the mid
+-- T2 (`given-up-on lane=mid tier=2 hp=0.17`) and Techies died in the fight.
+-- Idle: no threat (why nil), need 0, no enemy creep near or at the rim, no enemy hero there or on the way within
+-- LONE_HOLD_HERO_ETA.
+--   rim  { why, need, enemyNear, enemyAtRim, heroes, heroesOnWay, heroEta }
+function DefendLaneRules.RimIdle(rim)
+	return rim ~= nil
+		and rim.why == nil
+		and (rim.need or 0) == 0
+		and (rim.enemyNear or 0) == 0
+		and (rim.enemyAtRim or 0) == 0
+		and (rim.heroes or 0) == 0
+		and ((rim.heroesOnWay or 0) == 0 or not HeroesNear(rim.heroEta))
+end
+-- An idle rim gives its bot no defend floor unless the next wave is in this bot's early-start window (StartEarly: it
+-- would reach the rim with or after that wave). The bot then reads the desire the normal defend rules gave.
+--   rim    as RimIdle, plus waveEta / waveCreeps (the next wave); myEta: this bot's seconds to the rim
+function DefendLaneRules.RimIdleFloor(rim, myEta)
+	if not DefendLaneRules.RimIdle(rim) then
+		return true
+	end
+	return (rim.waveCreeps or 0) > 0 and DefendLaneRules.StartEarly(rim.waveEta, myEta)
+end
+-- A rim idle for IDLE_RELEASE seconds or more (rim.idleSecs, kept by defend.lua) keeps no bot: StickyRims (also within
+-- STICKY_MIN) and the window cap's KeptHere let go ([SHy-DEFEND] base-assign-release). A choice.
+DefendLaneRules.IDLE_RELEASE = 5
+function DefendLaneRules.RimIdleRelease(rim)
+	return rim ~= nil and (rim.idleSecs or 0) >= DefendLaneRules.IDLE_RELEASE
+end
+-- The lane rim RIM_GROUP_HEROES or more enemy heroes walk to, whatever their ETA (StickyRims' gather step, #294, game
+-- 133): the one with the most heroes, then the nearest. GATHER_FAR: a bot at least this far from it (map units, a
+-- choice) may stay on a creep-only rim.
+DefendLaneRules.GATHER_FAR = 3500
+-- Gather hysteresis (#294, live game on 38657b6, 51:43-52:04): the mid gather went on, off and on again while five
+-- heroes stayed in sight 20-29s down the lane, because the rim's own threat flipped (`lane=mid ... why=early heroesSeen=5
+-- gather=on` t=3103, `why=none heroesSeen=5` t=3109 when our creeps met the next wave, `why=early ... gather=on` t=3119),
+-- and the bots walked mid -> top -> mid in between. Once a rim gathers, it keeps the gather GATHER_HOLD seconds after
+-- GatherRim stops naming it, unless RIM_GROUP_HEROES or more heroes are on the way to another rim. A choice.
+DefendLaneRules.GATHER_HOLD = 10
+-- A creep-only rim needs one defender (#294, live game on 38657b6, 50:00-52:10; maintainer decision, 2026-12-13:
+-- "around min 50+ dire team seems to be disoriented between pushing bottom and defending top, instead of assigning a
+-- defender that could hold the push and the rest keep pushing until radiant defender appear"). t=3049 all five Dire
+-- bots joined a strength push on the Radiant bottom T3; t=3080-3084 `base-assign lane=top ... heroes=0 next=8-12
+-- need=2-3 assigned=bex,huskar,templar_assassin why=early` (RimNeed: one per CREEPS_PER_HERO creeps) took three of them
+-- for a creep wave; t=3097 `strength-end why=no-hg-go ... targetHp=1.00`: the T3 was never hit.
+-- Creep-only: a lane rim threatened by creeps (not "heroes"), no enemy hero at it, none on the way within
+-- LONE_HOLD_HERO_ETA and fewer than RIM_GROUP_HEROES on the way at all (those are the gather's). It needs
+-- CREEP_ONLY_NEED bots plus one per CREEP_ONLY_BIG_PER_HERO big creeps (rim.big, IsBigCreepName), at most
+-- CREEP_ONLY_MAX (#388's wave-clearer pick, when it is in the build, fills a rim that needs 1-2 with one clearer).
+-- Maintainer decision (#294, 2026-12-23): "team can even send more than one, depending on push size / lanes (eg:
+-- multiple lanes or many big creeps)"; the plan's numbers: 1 + floor(big / 3), at most 3 (one siege creep alone: 1).
+-- The big-creep term is not capped by RimNeed's count (an early wave of five mega creeps reads RimNeed 1).
+DefendLaneRules.CREEP_ONLY_NEED = 1
+DefendLaneRules.CREEP_ONLY_BIG_PER_HERO = 3
+DefendLaneRules.CREEP_ONLY_MAX = 3
+-- A big lane creep: a siege creep (any tier) or a super / mega melee or ranged creep; a flagbearer, at any tier, counts
+-- as a normal creep (maintainer plan, 2026-12-23). Names from scripts/npc/npc_units.txt (game files 2026-12-11):
+-- npc_dota_{goodguys,badguys}_siege[_upgraded[_mega]], npc_dota_creep_{goodguys,badguys}_{melee,ranged}_upgraded[_mega]
+-- (super / mega), npc_dota_creep_{goodguys,badguys}_flagbearer[_upgraded[_mega]] (normal here).
+function DefendLaneRules.IsBigCreepName(name)
+	if type(name) ~= "string" or string.find(name, "flagbearer", 1, true) ~= nil then
+		return false
+	end
+	return string.find(name, "siege", 1, true) ~= nil or string.find(name, "_upgraded", 1, true) ~= nil
+end
+function DefendLaneRules.CreepOnlyRim(rim)
+	if rim == nil or rim.lane == "base" or rim.why == nil or rim.why == "heroes" or rim.why == "ancient-hit" then
+		return false
+	end
+	if (rim.heroes or 0) > 0 then
+		return false
+	end
+	local onWay = rim.heroesOnWay or 0
+	if onWay == 0 then
+		return true
+	end
+	return onWay < DefendLaneRules.RIM_GROUP_HEROES
+		and rim.heroEta ~= nil
+		and rim.heroEta > DefendLaneRules.LONE_HOLD_HERO_ETA
+end
+--   rim  { need (RimNeed's), big (the big creeps RimNeed's count covers: at the rim, or in the next wave for "early") }
+function DefendLaneRules.CreepOnlyNeed(rim)
+	if (rim.need or 0) <= 0 then
+		return 0
+	end
+	local extra = math.floor((rim.big or 0) / DefendLaneRules.CREEP_ONLY_BIG_PER_HERO)
+	return math.min(DefendLaneRules.CREEP_ONLY_MAX, DefendLaneRules.CREEP_ONLY_NEED + extra)
+end
+-- PlanRims' answer (rim.creepOnly) when it ran, else CreepOnlyRim's (StickyRims called on its own, in tests).
+local function CreepRim(rim)
+	if rim.creepOnly ~= nil then
+		return rim.creepOnly
+	end
+	return DefendLaneRules.CreepOnlyRim(rim)
+end
+-- A lane rim RIM_GROUP_HEROES or more heroes walk to, the nearest further than LONE_HOLD_HERO_ETA. When no gather forms
+-- there (StickyRims: fewer than two bots to send), nobody is sent to it (need 0) until they come nearer: a lone bot
+-- would only wait at the T4s (LoneRimHold's game-133 hold) instead of pushing or farming. The 57:27 churn replay in
+-- tests/test_defend_lane_rules.lua: Templar Assassin, freed by the one-defender rule, would have waited at the Ancient
+-- for four heroes 25s down mid.
+function DefendLaneRules.FarGroupRim(rim)
+	return rim.lane ~= "base"
+		and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+		and not HeroesNear(rim.heroEta)
+end
+-- The bots in an active push (b.pusher: defend.lua marks a bot in a push mode or raised by the strength push, kept
+-- PUSHER_LATCH seconds) are the last picks for a creep-only rim: while the rims pick their bots (StickyRims' split,
+-- FreeIdleRims, AssignRims) such a bot counts PUSHER_DIST further from each creep-only rim, and PUSHER_DIST / HERO_SPEED
+-- seconds later on #388's eta. A bot not pushing goes first; with only pushers, the nearest of them goes and the rest
+-- keep pushing. Choices.
+DefendLaneRules.PUSHER_DIST = 20000
+DefendLaneRules.PUSHER_LATCH = 10
+local function CopyTable(t)
+	local copy = {}
+	for k, v in pairs(t or {}) do
+		copy[k] = v
+	end
+	return copy
+end
+-- Puts the pushers' penalised distances in place; returns what RestorePushers puts back.
+local function PenalisePushers(rims, bots)
+	local saved = {}
+	for _, b in ipairs(bots) do
+		if b.pusher then
+			local dist, eta = nil, nil
+			for _, rim in ipairs(rims) do
+				if rim.creepOnly or rim.capped then
+					dist = dist or CopyTable(b.dist)
+					dist[rim.lane] = (dist[rim.lane] or math.huge) + DefendLaneRules.PUSHER_DIST
+					if type(b.eta) == "table" and b.eta[rim.lane] ~= nil then
+						eta = eta or CopyTable(b.eta)
+						eta[rim.lane] = eta[rim.lane] + DefendLaneRules.PUSHER_DIST / DefendLaneRules.HERO_SPEED
+					end
+				end
+			end
+			if dist ~= nil then
+				saved[#saved + 1] = { b = b, dist = b.dist, eta = b.eta }
+				b.dist = dist
+				if eta ~= nil then
+					b.eta = eta
+				end
+			end
+		end
+	end
+	return saved
+end
+local function RestorePushers(saved)
+	for _, s in ipairs(saved) do
+		s.b.dist, s.b.eta = s.dist, s.eta
+	end
+end
+-- No ping-pong (#294, live game on 38657b6, 51:43-52:14): Templar Assassin went top -> mid (t=3103) -> top (t=3114) ->
+-- mid (t=3124) -> top (t=3134), each move 9-11s after the last (StickyRims keeps a rim STICKY_MIN seconds, the gather
+-- and the rims' need moved it on the next second). A bot moved by base-assign-move is not moved to another rim again
+-- for MOVE_HOLD seconds, unless enemy heroes are at the new rim or reach it within MOVE_HERO_ETA. MOVE_HOLD is a
+-- choice: twice STICKY_MIN, longer than the 9-11s flips of the log. A move in a hero pull is not MoveHold's: it was
+-- never held until game 242 (t=2764-2781, Io's rim top / mid / top / mid / top / mid with five heroes between the two
+-- rims); since the maintainer's decision of 2026-12-24 DefendPullHoldRules holds it about 5 s instead.
+DefendLaneRules.MOVE_HOLD = 20
+-- A rim RIM_GROUP_HEROES or more heroes reach within LONE_HOLD_HERO_ETA (HeroGroupRim) is never held either: it needs
+-- everyone (#294, game 136: a bot held on its creep rim would leave the hero rim's bot alone, the 1+1 split).
+local function HeroesArriving(rim)
+	return rim ~= nil
+		and (
+			(rim.heroes or 0) > 0
+			or (rim.heroesOnWay or 0) > 0 and rim.heroEta ~= nil and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+			or HeroGroupRim(rim)
+		)
+end
+-- Why a bot's move off its rim is not held (nil: held). #294 items 18 / 25 (night 12-23 fix), game 242: 15 moves went
+-- back within 20s of the move before. Most were let through on purpose (the old rim's wave was done, or heroes came to
+-- the new rim), but the move that ends a hero pull (heroes-gone) set no hold, so the split took the bot back 12s later
+-- (t=2285 Wisp mid -> bot heroes-gone, t=2297 bot -> mid split held=12, the bottom rim's wave still there). Now that
+-- move starts the hold too (RimMoves). Let through, and logged as unheld= on base-assign-move:
+--   pull-end   the bot was in a hero pull until now (it leaves the pulled rim; its next move is held)
+--   first      its rim is its first assignment (StickyRims' STICKY_MIN applies, as before)
+--   gone / done   the old rim is not a rim any more, or has no work left (alive: never stranded on a finished rim)
+--   expired    MOVE_HOLD seconds passed
+--   tower      the old rim's T3 fell since the move (the rim the bot was sent to is not the one it holds now)
+--   heroes     enemy heroes at the new rim or reaching it soon (HeroesArriving)
+--   uncovered  the new rim has creeps at it and the old one none near (game 242 t=2607: Primal Beast held on a mid
+--              rim whose wave had not come, the top rim 12 creeps at it)
+function DefendLaneRules.MoveUnheldWhy(entry, from, to, now)
+	if entry.pull then
+		return "pull-end"
+	end
+	if entry.movedAt == nil then
+		return "first"
+	end
+	if from == nil then
+		return "gone"
+	end
+	if not from.alive then
+		return "done"
+	end
+	local age = now - entry.movedAt
+	if age < 0 or age >= DefendLaneRules.MOVE_HOLD then
+		return "expired"
+	end
+	if entry.t3 == true and from.t3Alive == false then
+		return "tower"
+	end
+	if HeroesArriving(to) then
+		return "heroes"
+	end
+	if to ~= nil and (to.enemyAtRim or 0) > 0 and (from.enemyNear or 0) == 0 then
+		return "uncovered"
+	end
+	return nil
+end
+--   since   RimMoves' table (movedAt: when the bot's last move was; start: "move", or "pull" when that move ended a hero
+--           pull; t3: the new rim's T3 was standing then)
+-- Puts a held bot back on its rim (assign and count changed in place). Returns a list of { id, from, to, left, start }
+-- and { [bot id] = MoveUnheldWhy's answer } for the moves it let through.
+function DefendLaneRules.MoveHold(rims, assign, count, since, now)
+	local byLane = {}
+	for _, rim in ipairs(rims or {}) do
+		byLane[rim.lane] = rim
+	end
+	local holds, unheld = {}, {}
+	for id, lane in pairs(assign or {}) do
+		local entry = (since or {})[id]
+		if entry ~= nil and entry.on and lane ~= entry.lane then
+			local why = DefendLaneRules.MoveUnheldWhy(entry, byLane[entry.lane], byLane[lane], now)
+			if why == nil then
+				holds[#holds + 1] = {
+					id = id,
+					from = entry.lane,
+					to = lane,
+					left = DefendLaneRules.MOVE_HOLD - (now - entry.movedAt),
+					start = entry.start or "move",
+				}
+			else
+				unheld[id] = why
+			end
+		end
+	end
+	table.sort(holds, function(a, b)
+		return tostring(a.id) < tostring(b.id)
+	end)
+	for _, h in ipairs(holds) do
+		count[h.to] = (count[h.to] or 1) - 1
+		assign[h.id] = h.from
+		count[h.from] = (count[h.from] or 0) + 1
+	end
+	return holds, unheld
+end
+function DefendLaneRules.GatherRim(rims)
+	local best = nil
+	for _, rim in ipairs(rims or {}) do
+		if rim.lane ~= "base" and rim.why ~= nil and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+			local more = best == nil or rim.heroesOnWay > best.heroesOnWay
+			if best ~= nil and rim.heroesOnWay == best.heroesOnWay then
+				more = (rim.heroEta or 99) < (best.heroEta or 99)
+			end
+			if more then
+				best = rim
+			end
+		end
+	end
+	return best
+end
+-- Which rim without a defender gets one first: heroes on the way within LONE_HOLD_HERO_ETA, the Ancient losing HP, then
+-- the bigger wave (creeps at the rim count twice, a siege or mega creep 3 more). Weights are choices.
+local function RimUrgency(rim)
+	local score = 2 * (rim.enemyAtRim or 0) + (rim.enemyNear or 0)
+	if rim.why == "early" then
+		score = score + (rim.waveCreeps or 0)
+	end
+	if rim.siege then
+		score = score + 3
+	end
+	if rim.why == "ancient-hit" then
+		score = score + 50
+	end
+	if (rim.heroesOnWay or 0) > 0 and rim.heroEta ~= nil and rim.heroEta <= DefendLaneRules.LONE_HOLD_HERO_ETA then
+		score = score + 100
+	end
+	return score
+end
+local function MoreUrgent(a, b)
+	local ua, ub = RimUrgency(a), RimUrgency(b)
+	if ua ~= ub then
+		return ua > ub
+	end
+	return tostring(a.lane) < tostring(b.lane)
+end
+local function ById(a, b)
+	return tostring(a.id) < tostring(b.id)
+end
+local function RimDist(b, lane)
+	return (b.dist or {})[lane] or math.huge
+end
+-- One candidate for each rim (#rims <= #cands), the least total distance (brute force: at most 4 rims and 5 bots).
+-- Returns { [lane] = bot }.
+local function SplitPick(rims, cands)
+	local best, bestCost = {}, math.huge
+	local used, pick = {}, {}
+	local function walk(i, cost)
+		if cost >= bestCost then
+			return
+		end
+		if i > #rims then
+			best, bestCost = {}, cost
+			for lane, b in pairs(pick) do
+				best[lane] = b
+			end
+			return
+		end
+		local lane = rims[i].lane
+		for j, b in ipairs(cands) do
+			if not used[j] then
+				used[j], pick[lane] = true, b
+				walk(i + 1, cost + math.min(RimDist(b, lane), 1e9))
+				used[j], pick[lane] = false, nil
+			end
+		end
+	end
+	walk(1, 0)
+	return best
+end
+--   rims   list of { lane, why, need, alive, enemyNear, enemyAtRim, waveEta, waveCreeps, heroesOnWay, heroEta, siege }
+--          (alive set to true in place for a rim that keeps a bot)
+--   bots   list of { id, dist = { [lane] = distance to that rim } }
+--   since  { [bot id] = { lane, at, on, pull } } (RimMoves keeps it): the rim each bot had last second
+--   now    game time
+--   memo   { lane, at } (optional, changed in place): the last gather, for GATHER_HOLD
+-- Returns the previous map for FreeIdleRims / AssignRims, { [bot id] = true } for the bots kept, and
+-- { kept = { [bot id] = { lane, secs } }, moved = { [bot id] = "heroes" | "split" },
+--   split = list of { lane, id } (one defender per rim, when two or more rims that need defenders each have one),
+--   gather = the gathering rim's lane, gatherHeld = the seconds its hold has left (nil: GatherRim named it),
+--   heroShort = the lane of a hero rim short of its need with no gather (creep-only rims get nobody meanwhile),
+--   released = { [bot id] = { lane, secs = idle seconds, held = seconds it had the rim } } let go by RimIdleRelease }.
+function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
+	since, rims, bots = since or {}, rims or {}, bots or {}
+	local byLane, previous, sticky = {}, {}, {}
+	local info = { kept = {}, moved = {}, split = {}, released = {} }
+	local pull = false
+	for _, rim in ipairs(rims) do
+		byLane[rim.lane] = rim
+		if rim.why == "heroes" then
+			pull = true
+		end
+	end
+	for _, b in ipairs(bots) do
+		local s = since[b.id]
+		local rim = s ~= nil and s.on and not s.pull and byLane[s.lane] or nil
+		if rim ~= nil then
+			previous[b.id] = s.lane
+			-- A negative age (the clock went back) counts as expired.
+			local secs = now - (s.at or now)
+			if DefendLaneRules.RimIdleRelease(rim) then
+				-- Idle IDLE_RELEASE seconds: let go (AssignRims keeps the bot only if the rim is alive another way).
+				info.released[b.id] = { lane = s.lane, secs = rim.idleSecs, held = math.max(0, secs) }
+			elseif (secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim) then
+				sticky[b.id] = true
+				info.kept[b.id] = { lane = s.lane, secs = math.max(0, secs) }
+				rim.alive = true
+			end
+		end
+	end
+	if pull then
+		return previous, sticky, info
+	end
+	-- Heroes arriving: the rim's nearest bot goes there, from wherever it is.
+	local arriving, taken = {}, {}
+	for _, rim in ipairs(rims) do
+		if
+			rim.why ~= nil
+			and (rim.heroesOnWay or 0) > 0
+			and rim.heroEta ~= nil
+			and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+		then
+			arriving[#arriving + 1] = rim
+		end
+	end
+	table.sort(arriving, function(a, b)
+		if a.heroEta ~= b.heroEta then
+			return a.heroEta < b.heroEta
+		end
+		return tostring(a.lane) < tostring(b.lane)
+	end)
+	for _, rim in ipairs(arriving) do
+		local nearest = nil
+		for _, b in ipairs(bots) do
+			if not taken[b.id] and (nearest == nil or RimDist(b, rim.lane) < RimDist(nearest, rim.lane)) then
+				nearest = b
+			end
+		end
+		if nearest ~= nil then
+			taken[nearest.id] = true
+			if previous[nearest.id] ~= rim.lane then
+				if previous[nearest.id] ~= nil then
+					info.moved[nearest.id] = "heroes"
+				end
+				previous[nearest.id] = rim.lane
+				info.kept[nearest.id] = nil
+			end
+			sticky[nearest.id] = true
+			rim.alive = true
+		end
+	end
+	-- Gather on a hero rim (#294, game 133, 48:15-49:20: five Dire heroes sieged the bottom range barracks, 28s away
+	-- when the Radiant bots left Roshan: `base-assign ... split=mid:techies,bot:visage heroesSeen=5 heroEta=28`, three
+	-- bots on the creep-only mid rim, Visage alone on the bottom, and four of them died one by one). Whatever the ETA,
+	-- a lane rim RIM_GROUP_HEROES or more heroes walk to takes every bot but one far from it (GATHER_FAR) that stays
+	-- on a creep-only rim; it needs everyone (need 5), and the split-first step below sends nobody alone to a
+	-- creep-only rim meanwhile. LoneRimHold holds a bot that would still go there alone.
+	local gatherRim = DefendLaneRules.GatherRim(rims)
+	-- GATHER_HOLD: the last gather stays a while after GatherRim stops naming it (#294, live game on 38657b6).
+	local gatherHeld = nil
+	if gatherRim == nil and memo ~= nil and memo.lane ~= nil and byLane[memo.lane] ~= nil then
+		local age = now - (memo.at or -math.huge)
+		local other = false
+		for _, rim in ipairs(rims) do
+			if
+				rim.lane ~= memo.lane
+				and rim.lane ~= "base"
+				and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+			then
+				other = true
+			end
+		end
+		if age >= 0 and age <= DefendLaneRules.GATHER_HOLD and not other then
+			gatherRim = byLane[memo.lane]
+			gatherHeld = DefendLaneRules.GATHER_HOLD - age
+		end
+	end
+	local movers = {}
+	if gatherRim ~= nil then
+		local stay = nil
+		for _, b in ipairs(bots) do
+			local rim = byLane[previous[b.id] or ""]
+			if
+				rim ~= nil
+				and rim ~= gatherRim
+				and (rim.heroesOnWay or 0) < DefendLaneRules.RIM_GROUP_HEROES
+				and RimDist(b, gatherRim.lane) >= DefendLaneRules.GATHER_FAR
+				and (stay == nil or RimDist(b, gatherRim.lane) > RimDist(stay, gatherRim.lane))
+			then
+				stay = b
+			end
+		end
+		-- While the heroes are further than LONE_HOLD_HERO_ETA, one defender stays on each creep-only rim (CreepOnlyRim;
+		-- maintainer decision 2026-12-13, live game on 38657b6: one bot holds a creep push): the far one above, else the
+		-- nearest of the bots on that rim. Heroes nearer: everyone goes, as before.
+		local keepers = {}
+		if stay ~= nil then
+			keepers[previous[stay.id]] = stay
+		end
+		local far = not HeroesNear(gatherRim.heroEta)
+		for _, b in ipairs(bots) do
+			local rim = byLane[previous[b.id] or ""]
+			if far and rim ~= nil and rim ~= gatherRim and rim.creepOnly and not taken[b.id] then
+				local current = keepers[rim.lane]
+				if current == nil or (current ~= stay and RimDist(b, rim.lane) < RimDist(current, rim.lane)) then
+					keepers[rim.lane] = b
+				end
+			end
+		end
+		local staying = {}
+		for _, b in pairs(keepers) do
+			staying[b.id] = true
+		end
+		-- A bot on a creep rim our creeps hold (need 0) keeps it (the 57:27 rule: far sightings pull nobody off a
+		-- held wave); the free bots and the others on a creep rim that needs them go.
+		for _, b in ipairs(bots) do
+			local rim = byLane[previous[b.id] or ""]
+			if not taken[b.id] and not staying[b.id] and (rim == nil or rim == gatherRim or (rim.need or 0) > 0) then
+				movers[#movers + 1] = b
+			end
+		end
+		if #movers < 2 then
+			gatherRim = nil
+		end
+	end
+	if gatherRim ~= nil then
+		gatherRim.need = math.max(gatherRim.need or 0, 5)
+		gatherRim.alive = true
+		for _, b in ipairs(movers) do
+			if previous[b.id] ~= nil and previous[b.id] ~= gatherRim.lane then
+				info.moved[b.id] = "gather"
+			end
+			info.kept[b.id] = nil
+			previous[b.id] = gatherRim.lane
+			sticky[b.id] = true
+			taken[b.id] = true
+		end
+		info.gather = gatherRim.lane
+		info.gatherHeld = gatherHeld
+		if memo ~= nil and gatherHeld == nil then
+			memo.lane, memo.at = gatherRim.lane, now
+		end
+	end
+	-- Split first.
+	local covered, free, needy, uncovered = {}, {}, {}, {}
+	for _, b in ipairs(bots) do
+		local lane = previous[b.id]
+		local rim = lane ~= nil and byLane[lane] or nil
+		if rim ~= nil and rim.alive then
+			covered[lane] = covered[lane] or {}
+			table.insert(covered[lane], b)
+		else
+			free[#free + 1] = b
+		end
+	end
+	-- Hero rim short (#294, game 136): with no gather formed, a threatened rim RIM_GROUP_HEROES or more heroes reach
+	-- within LONE_HOLD_HERO_ETA that has fewer bots than it needs. t=3546 `lane=mid ... need=5 why=pushed heroesSeen=5
+	-- heroEta=6 split=mid:necrolyte,bot:visage`: the arriving step took Necrophos for mid, so the gather had one bot to
+	-- move (Visage) and did not form, and the split sent Visage to the creep-only bottom rim (pulled back at t=3547).
+	-- t=4834 `lane=bot ... need=5 why=pushed heroesSeen=4 heroEta=6 lone=hold held=necrolyte split=mid:shadow_demon,...`:
+	-- Necrophos held alone at the T4s while Shadow Demon kept the mid creeps; the bottom barracks fell at t=4856. While a
+	-- hero rim is short, no creep-only rim gets a bot here, and PlanRims sets the creep-only rims' need to 0 so the bots
+	-- on them go to the hero rim too (info.heroShort = its lane). Only with RIM_GO_TOGETHER or more bots: a single bot
+	-- keeps its creep rim (the 40:55 rule; alone it would only wait at the T4s).
+	if gatherRim == nil and #bots >= DefendLaneRules.RIM_GO_TOGETHER then
+		for _, rim in ipairs(rims) do
+			if
+				rim.why ~= nil
+				and HeroGroupRim(rim)
+				and #(covered[rim.lane] or {}) < (rim.need or 0)
+				and (info.heroShort == nil or (rim.heroesOnWay or 0) > (byLane[info.heroShort].heroesOnWay or 0))
+			then
+				info.heroShort = rim.lane
+			end
+		end
+	end
+	for _, rim in ipairs(rims) do
+		-- No bot is sent alone to a creep-only rim while a hero rim gathers (the far one that stays has it already), nor
+		-- to a rim 3+ heroes walk to from far when no gather formed (FarGroupRim; PlanRims sets its need to 0), nor to a
+		-- creep-only rim while a hero rim is short (heroShort).
+		if
+			rim.why ~= nil
+			and (rim.need or 0) > 0
+			and (gatherRim == nil or rim == gatherRim)
+			and (rim == gatherRim or not DefendLaneRules.FarGroupRim(rim))
+			and (info.heroShort == nil or not CreepRim(rim))
+		then
+			needy[#needy + 1] = rim
+			if covered[rim.lane] == nil then
+				uncovered[#uncovered + 1] = rim
+			end
+		end
+	end
+	local function give(b, lane)
+		previous[b.id] = lane
+		sticky[b.id] = true
+		taken[b.id] = true
+		covered[lane] = { b }
+		byLane[lane].alive = true
+	end
+	if #uncovered > 0 and (#needy >= 2 or #free == 0) then
+		table.sort(uncovered, MoreUrgent)
+		table.sort(free, ById)
+		local first, rest = {}, {}
+		for i, rim in ipairs(uncovered) do
+			if i <= #free then
+				first[#first + 1] = rim
+			elseif rim.why ~= "early" then
+				rest[#rest + 1] = rim
+			end
+		end
+		for lane, b in pairs(SplitPick(first, free)) do
+			give(b, lane)
+		end
+		if #rest > 0 then
+			local spares = {}
+			for _, rim in ipairs(rims) do
+				local list = covered[rim.lane]
+				local keep = math.max(1, rim.need or 0)
+				if list ~= nil and #list > keep then
+					table.sort(list, function(a, b)
+						return RimDist(a, rim.lane) < RimDist(b, rim.lane)
+					end)
+					for i = keep + 1, #list do
+						local kept = info.kept[list[i].id]
+						if not taken[list[i].id] and (kept == nil or kept.secs >= DefendLaneRules.STICKY_MIN) then
+							spares[#spares + 1] = list[i]
+						end
+					end
+				end
+			end
+			table.sort(spares, ById)
+			while #rest > #spares do
+				rest[#rest] = nil
+			end
+			for lane, b in pairs(SplitPick(rest, spares)) do
+				info.moved[b.id] = "split"
+				info.kept[b.id] = nil
+				give(b, lane)
+			end
+		end
+	end
+	if #needy >= 2 then
+		for _, rim in ipairs(needy) do
+			local list = covered[rim.lane]
+			if list ~= nil and #list > 0 then
+				local nearest = list[1]
+				for _, b in ipairs(list) do
+					if RimDist(b, rim.lane) < RimDist(nearest, rim.lane) then
+						nearest = b
+					end
+				end
+				info.split[#info.split + 1] = { lane = rim.lane, id = nearest.id }
+			end
+		end
+		if #info.split < 2 then
+			info.split = {}
+		end
+	end
+	return previous, sticky, info
+end
+-- Who changed rims this second, and why ([SHy-DEFEND] base-assign-move, #294 live game on 7132d75, 57:27).
+--   since   { [bot id] = { lane, at, on, pull, off, pullAt } } (changed in place; StickyRims reads it next second;
+--           pullAt: when its last heroes-pull move was, for DefendPullHoldRules)
+--   assign  this second's { [bot id] = lane } (after PoolGroupRims and LoneRimHold)
+--   now     game time
+--   s       { before = assign before PoolGroupRims, loneHold = LoneRimHold's answer (a held bot counts on the rim it
+--           is held off), moved = StickyRims' info.moved, pull = enemy heroes at a rim pulled everyone, unheld =
+--           MoveHold's second answer, t3Alive = { [lane] = rim.t3Alive } }
+-- A move is a bot that had another rim this second or up to STICKY_MIN seconds ago. why: heroes-pull, heroes-gone (the
+-- pull ended), heroes (StickyRims), heroes-free (FreeIdleRims for a hero rim), split, heroes-pool, need.
+-- Returns a list of { id, from, to, why, held = seconds it had the old rim, unheld = why MoveHold let it through
+-- ("pull" in a hero pull, nil: MoveHold did not see it) }, sorted by id.
+function DefendLaneRules.RimMoves(since, assign, now, s)
+	s = s or {}
+	local loneHold, before, moved = s.loneHold or {}, s.before or {}, s.moved or {}
+	local unheld, t3Alive = s.unheld or {}, s.t3Alive or {}
+	local pull = s.pull and true or false
+	local current = {}
+	for id, lane in pairs(assign or {}) do
+		current[id] = loneHold[id] or lane
+	end
+	for id, entry in pairs(since) do
+		if current[id] == nil and entry.on then
+			entry.on, entry.off = false, now
+		end
+	end
+	local moves = {}
+	for id, lane in pairs(current) do
+		local entry = since[id]
+		if entry ~= nil and entry.lane == lane then
+			-- Back on the same rim after a gap or a hero pull: its time starts again.
+			if not entry.on or entry.pull then
+				entry.at = now
+			end
+			entry.on, entry.pull = true, pull
+		else
+			local movedAt, start, pullAt = nil, nil, nil
+			if entry ~= nil and (entry.on or now - (entry.off or -math.huge) <= DefendLaneRules.STICKY_MIN) then
+				-- MoveHold reads movedAt and never holds a move in a hero pull; DefendPullHoldRules reads pullAt and
+				-- holds the next heroes-pull move about 5 s (maintainer decision 2026-12-24, game 242 t=2764-2781: Io's
+				-- rim flipped top / mid every 1-6 s). The move that ends a pull (heroes-gone) is not held either, but it
+				-- starts MoveHold's hold for the next move (#294 items 18 / 25, night 12-23 fix: start=pull).
+				if not pull then
+					movedAt, start = now, entry.pull and "pull" or "move"
+				else
+					pullAt = now
+				end
+				local why = "need"
+				if pull then
+					why = "heroes-pull"
+				elseif entry.pull then
+					why = "heroes-gone"
+				elseif moved[id] ~= nil then
+					why = moved[id]
+				elseif before[id] ~= lane then
+					why = "heroes-pool"
+				end
+				moves[#moves + 1] = {
+					id = id,
+					from = entry.lane,
+					to = lane,
+					why = why,
+					held = now - (entry.at or now),
+					unheld = pull and "pull" or unheld[id],
+				}
+			end
+			since[id] = {
+				lane = lane,
+				at = now,
+				on = true,
+				pull = pull,
+				movedAt = movedAt,
+				start = start,
+				pullAt = pullAt,
+				t3 = t3Alive[lane],
+			}
+		end
+	end
+	table.sort(moves, ById)
+	return moves
+end
+-- Rims during an enemy-dead window (#405 task item "(game 138, 68:55-69:31)", worked on #294's branch). t=4134
+-- `advantage-start why=dead3 dead=4 deadLong=4 respawnLeft=48`: four Radiant heroes dead, the five Dire bots pushing
+-- the Radiant bottom T3. The creep waves at our rims then took four of them in turn: t=4135 `lane=bot ... need=1
+-- assigned=bex creepOnly=on pusherKept=4`, t=4137 `lane=mid ... assigned=huskar`, t=4141 `lane=base ... wave=4 atRim=4
+-- assigned=keeper_of_the_light`, t=4150 `lane=top ... assigned=dazzle` (Bex still on the bottom rim), and the push did
+-- not hit the T3 (`strength-end why=no-hg-go targetHp=1.00`). With WINDOW_CAP_DEAD or more enemy heroes dead and that
+-- many of them still dead for more than WINDOW_CAP_RESPAWN seconds (window.respawnLeft: the WINDOW_CAP_DEAD-th longest
+-- respawn left, which is the shortest of them when exactly WINDOW_CAP_DEAD are dead), the rims with no enemy hero keep
+-- at most ONE bot for the whole team; the others are released to push. Both numbers are choices (the issue card's
+-- dead3 and 40s).
+DefendLaneRules.WINDOW_CAP_DEAD = 3
+DefendLaneRules.WINDOW_CAP_RESPAWN = 40
+--   window  { dead = enemy heroes dead (IsHeroAlive), respawnLeft = seconds (nil: unknown) } or nil
+function DefendLaneRules.WindowCapOn(window)
+	return window ~= nil
+		and (window.dead or 0) >= DefendLaneRules.WINDOW_CAP_DEAD
+		and window.respawnLeft ~= nil
+		and window.respawnLeft > DefendLaneRules.WINDOW_CAP_RESPAWN
+end
+-- A rim the window cap covers: no enemy hero at it and none on the way within LONE_HOLD_HERO_ETA; a creep-only lane
+-- rim (CreepOnlyRim), a lane rim with no threat left (its bots finishing a wave), or the base rim with creeps only. The
+-- Ancient being hit is never capped (the last stand).
+function DefendLaneRules.WindowCapRim(rim)
+	if rim == nil or (rim.heroes or 0) > 0 or rim.why == "heroes" or rim.why == "ancient-hit" then
+		return false
+	end
+	if rim.creepOnly or rim.lane == "base" then
+		return true
+	end
+	return rim.why == nil and ((rim.heroesOnWay or 0) == 0 or not HeroesNear(rim.heroEta))
+end
+local function HasIncumbent(rim, since)
+	for _, entry in pairs(since or {}) do
+		if entry.on and not entry.pull and entry.lane == rim.lane then
+			return true
+		end
+	end
+	return false
+end
+-- A bot holds this rim and StickyRims would keep it there: it has had the rim under STICKY_MIN seconds, or the rim's
+-- wave is not cleared (RimCleared), and the rim has not been idle IDLE_RELEASE seconds (RimIdleRelease).
+local function KeptHere(rim, since, now)
+	for _, entry in pairs(since or {}) do
+		if entry.on and not entry.pull and entry.lane == rim.lane then
+			local secs = (now or 0) - (entry.at or now or 0)
+			if
+				not DefendLaneRules.RimIdleRelease(rim)
+				and ((secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim))
+			then
+				return true
+			end
+		end
+	end
+	return false
+end
+-- The one rim the cap keeps a bot on: the base rim's wave first; then the rim whose bot StickyRims would keep there
+-- (KeptHere: no hop to the next early wave a second later; the one-second flickers of "early" in the log, top at
+-- t=4150 and none at t=4151); then a threatened rim before one with no threat left; then a rim a bot holds; then the
+-- more urgent (RimUrgency). nil: none (no threat and nobody on a capped rim).
+function DefendLaneRules.WindowCapLane(capRims, since, now)
+	local function before(a, b)
+		local ba, bb = a.why ~= nil and a.lane == "base", b.why ~= nil and b.lane == "base"
+		if ba ~= bb then
+			return ba
+		end
+		local ka, kb = KeptHere(a, since, now), KeptHere(b, since, now)
+		if ka ~= kb then
+			return ka
+		end
+		local ta, tb = a.why ~= nil, b.why ~= nil
+		if ta ~= tb then
+			return ta
+		end
+		local ia, ib = HasIncumbent(a, since), HasIncumbent(b, since)
+		if ia ~= ib then
+			return ia
+		end
+		return MoreUrgent(a, b)
+	end
+	local best = nil
+	for _, rim in ipairs(capRims or {}) do
+		if best == nil or before(rim, best) then
+			best = rim
+		end
+	end
+	if best == nil or (best.why == nil and not HasIncumbent(best, since)) then
+		return nil
+	end
+	return best.lane
+end
+-- After AssignRims and MoveHold: of the bots on capped rims, only one stays, on keptLane: the one already there, else
+-- the one the cap kept on another capped rim last second (it follows the cap from rim to rim, so the same hero stays
+-- out of the push instead of a new one each time the cap's rim changes; a bot another rim took is not taken), else
+-- one not pushing, else the nearest. The others are taken off (assign and count changed in place); RimMoves then ends
+-- their rim (no move line). Returns { lane = keptLane, kept = bot id or nil, released = sorted ids of the bots taken
+-- off a rim they held last second (a bot picked and taken off in the same second never left the push) }.
+function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, keptLane)
+	local capped = {}
+	for _, rim in ipairs(capRims or {}) do
+		capped[rim.lane] = true
+	end
+	local function there(b)
+		local entry = (since or {})[b.id]
+		return entry ~= nil and entry.on and not entry.pull and entry.lane == keptLane
+	end
+	local function onOther(b)
+		local entry = (since or {})[b.id]
+		local lane = assign[b.id]
+		return entry ~= nil
+			and entry.on
+			and not entry.pull
+			and capped[entry.lane]
+			and entry.lane ~= keptLane
+			and (lane == nil or capped[lane])
+	end
+	local keep = nil
+	for _, b in ipairs(bots or {}) do
+		if keptLane ~= nil and (assign[b.id] == keptLane or onOther(b)) then
+			local better = keep == nil
+			if not better and there(b) ~= there(keep) then
+				better = there(b)
+			elseif not better and onOther(b) ~= onOther(keep) then
+				better = onOther(b)
+			elseif not better and (not b.pusher) ~= not keep.pusher then
+				better = not b.pusher
+			elseif not better then
+				better = RimDist(b, keptLane) < RimDist(keep, keptLane)
+			end
+			if better then
+				keep = b
+			end
+		end
+	end
+	if keep ~= nil and assign[keep.id] ~= keptLane then
+		local from = assign[keep.id]
+		if from ~= nil then
+			count[from] = math.max(0, (count[from] or 1) - 1)
+		end
+		assign[keep.id] = keptLane
+		count[keptLane] = (count[keptLane] or 0) + 1
+	end
+	local released = {}
+	for _, b in ipairs(bots or {}) do
+		local lane = assign[b.id]
+		if lane ~= nil and capped[lane] and b ~= keep then
+			assign[b.id] = nil
+			count[lane] = math.max(0, (count[lane] or 1) - 1)
+			local entry = (since or {})[b.id]
+			if entry ~= nil and entry.on then
+				released[#released + 1] = b.id
+			end
+		end
+	end
+	table.sort(released, function(a, b)
+		return tostring(a) < tostring(b)
+	end)
+	return { lane = keptLane, kept = keep ~= nil and keep.id or nil, released = released }
+end
+local DefendPullHoldRules = require(GetScriptDirectory() .. "/lib/systems/defend_pull_hold_rules")
+-- The base assignment for one second, in order: the creep-only cap (CreepOnlyRim: rim.creepOnly and rim.need set in
+-- place), StickyRims, FreeIdleRims, AssignRims (pushers last for creep-only rims), MoveHold, PoolGroupRims,
+-- DefendPullHoldRules.PullHold, LoneRimHold, RimMoves (defend.lua BaseAssignment calls this; the tests replay the same
+-- chain). Also returned: poolSkips (PoolGroupRims' second answer), pullHolds and pullEnds (PullHold's).
+--   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now, gather (StickyRims' memo, optional,
+--      changed in place), window (WindowCapOn's { dead, respawnLeft }, optional: the enemy-dead window cap; info.rimCap
+--      = WindowCapStrip's answer plus dead, respawnLeft and rims = how many rims it covered) }
+-- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, loneRelease (LoneRimHold's released
+-- bots: off a far group rim that is not the gather's), freeBots, info (StickyRims; kept and
+-- split emptied during a hero pull; pusherKept = the pushers no rim took), moves, holds and unheld (MoveHold) }.
+-- rims[i].t3Alive (optional): the rim's T3 stands (MoveHold's tower exemption).
+function DefendLaneRules.PlanRims(rims, bots, s)
+	local now = s.now or 0
+	s.since = s.since or {}
+	-- The lane of a gather that may still be held (GATHER_HOLD) is not capped: the hold gives it everyone.
+	local gather = s.gather
+	local heldLane = nil
+	if gather ~= nil and gather.lane ~= nil and gather.at ~= nil then
+		local age = now - gather.at
+		if age >= 0 and age <= DefendLaneRules.GATHER_HOLD then
+			heldLane = gather.lane
+		end
+	end
+	for _, rim in ipairs(rims) do
+		rim.creepOnly = rim.lane ~= heldLane and DefendLaneRules.CreepOnlyRim(rim)
+		if rim.creepOnly then
+			rim.need = DefendLaneRules.CreepOnlyNeed(rim)
+		end
+	end
+	-- The enemy-dead window cap (WindowCapOn): one capped rim keeps a need of at most 1, the others need nobody (the
+	-- split sends nobody there); WindowCapStrip takes the extra bots off after AssignRims and MoveHold.
+	local capRims, capLane = nil, nil
+	for _, rim in ipairs(rims) do
+		rim.capped = false
+	end
+	if DefendLaneRules.WindowCapOn(s.window) then
+		capRims = {}
+		for _, rim in ipairs(rims) do
+			if rim.lane ~= heldLane and DefendLaneRules.WindowCapRim(rim) then
+				rim.capped = true
+				capRims[#capRims + 1] = rim
+			end
+		end
+		capLane = DefendLaneRules.WindowCapLane(capRims, s.since, now)
+		for _, rim in ipairs(capRims) do
+			rim.need = rim.lane == capLane and math.min(rim.need or 0, 1) or 0
+		end
+	end
+	local saved = PenalisePushers(rims, bots)
+	local previous, sticky, info = DefendLaneRules.StickyRims(rims, bots, s.since, now, gather)
+	for _, rim in ipairs(rims) do
+		if info.gather ~= rim.lane and DefendLaneRules.FarGroupRim(rim) then
+			rim.need = 0
+		end
+		-- A hero rim short of its need with no gather (StickyRims' heroShort, #294 game 136): the creep-only rims need
+		-- nobody, so FreeIdleRims frees their bots (heroUnmet) and AssignRims sends them to the hero rim, not by
+		-- nearest pair to a creep wave.
+		if info.heroShort ~= nil and rim.creepOnly then
+			rim.need = 0
+		end
+	end
+	local plan = { info = info }
+	local freedSticky
+	previous, plan.freeBots, freedSticky = DefendLaneRules.FreeIdleRims(rims, bots, previous, sticky)
+	for id in pairs(freedSticky or {}) do
+		info.moved[id] = info.moved[id] or "heroes-free"
+	end
+	plan.assign, plan.count, plan.keep, plan.held, plan.switchWhy =
+		DefendLaneRules.AssignRims(rims, bots, previous, s.heldHero, now)
+	RestorePushers(saved)
+	plan.holds, plan.unheld = {}, {}
+	if plan.held == nil then
+		plan.holds, plan.unheld = DefendLaneRules.MoveHold(rims, plan.assign, plan.count, s.since, now)
+	end
+	local t3Alive = {}
+	for _, rim in ipairs(rims) do
+		t3Alive[rim.lane] = rim.t3Alive
+	end
+	if capRims ~= nil and plan.held == nil then
+		info.rimCap = DefendLaneRules.WindowCapStrip(capRims, plan.assign, plan.count, bots, s.since, capLane)
+		info.rimCap.dead, info.rimCap.respawnLeft, info.rimCap.rims = s.window.dead, s.window.respawnLeft, #capRims
+	end
+	local before = {}
+	for id, lane in pairs(plan.assign) do
+		before[id] = lane
+	end
+	-- In a hero pull the pull's rim keeps its bots (PoolGroupRims' keepLane), and a bot's next heroes-pull move waits
+	-- about 5 s (DefendPullHoldRules; maintainer decisions 2026-12-24, game 242 t=2764-2781). The hold runs before
+	-- LoneRimHold, so a bot it keeps on a rim 3+ heroes walk to still waits at the T4s until two can go.
+	local keepLane = plan.held ~= nil and plan.held.lane or nil
+	plan.pooled, plan.poolSkips = DefendLaneRules.PoolGroupRims(rims, plan.assign, plan.count, bots, sticky, keepLane)
+	plan.pullHolds, plan.pullEnds = DefendPullHoldRules.PullHold(rims, plan.assign, plan.count, s.since, bots, now, {
+		pull = plan.held ~= nil,
+		arriving = HeroesArriving,
+		pooled = plan.pooled,
+	})
+	plan.loneHold, plan.loneRelease =
+		DefendLaneRules.LoneRimHold(rims, plan.assign, plan.count, bots, plan.pooled, info.gather)
+	info.pusherKept = 0
+	for _, b in ipairs(bots) do
+		if b.pusher and plan.assign[b.id] == nil then
+			info.pusherKept = info.pusherKept + 1
+		end
+	end
+	plan.moves = DefendLaneRules.RimMoves(s.since, plan.assign, now, {
+		before = before,
+		loneHold = plan.loneHold,
+		moved = info.moved,
+		pull = plan.held ~= nil,
+		unheld = plan.unheld,
+		t3Alive = t3Alive,
+	})
+	if plan.held ~= nil then
+		info.kept, info.split, info.released = {}, {}, {}
+	end
+	return plan
+end
+-- Lone poke (#294, live game on 7132d75, 35:50; maintainer: "kotl is only one dire hero alive. he did not cast
+-- illuminate to defend mid t3 and instead standing near ancient"). A bot LoneRimHold holds at the T4s, with a long-range
+-- area spell ready, steps out to a spot from which the spell reaches the heroes or the wave at the held rim, casts and
+-- walks back. t=2152-2171: Keeper of the Light held ~500 from the Ancient, ~1900 from Lina, Muerta and Visage at
+-- the mid T3 (`[SHy-POKE] skip why=no-aim` every 5s): Illuminate travels 1550.
+-- The spot is on the line from the held rim (DefendLaneRules' rim: behind our T3, or where it stood) toward our
+-- Ancient, so the bot never walks past our tower toward them; within the spell's reach (less LONE_POKE_REACH_MARGIN)
+-- of the aim; and at least LONE_POKE_HERO_DIST from every visible enemy hero (LONE_POKE_HERO_DIST_SPIRIT in Keeper's
+-- Spirit Form, where the spirit channels Illuminate and Keeper can walk away). Of the spots that qualify, the one
+-- furthest back (the safest). All four numbers are choices (the maintainer's 1200 / 1000).
+DefendLaneRules.LONE_POKE_HERO_DIST = 1200
+DefendLaneRules.LONE_POKE_HERO_DIST_SPIRIT = 1000
+DefendLaneRules.LONE_POKE_REACH_MARGIN = 100
+DefendLaneRules.LONE_POKE_STEP = 100
+-- The aim: an enemy hero within LONE_POKE_TARGET_RADIUS of the rim (the nearest to it), else the held lane's creep
+-- nearest to it. A choice.
+DefendLaneRules.LONE_POKE_TARGET_RADIUS = 1200
+-- The spells, keyed by the hero's short name: long-range area spells cast at a point without moving the hero. The
+-- reach is read from the ability at run time: the special value `travel` (a wave that travels that far from the
+-- hero), else the cast range. Which spells qualify follows the game-file notes of the hold-poke list (#380 / #381,
+-- scripts/npc/heroes in pak01_dir.vpk, 7.42): Illuminate travels range 1550 (cast range 1800, radius 400), Powershot
+-- arrow_range 3000, Shrapnel cast range 1800, Fissure 1600, Shadow Poison / Wild Axes / Blood Rite 1500, Wave of
+-- Terror 1400. A spell whose reach is under LONE_POKE_HERO_DIST never finds a spot (why=out-of-reach).
+DefendLaneRules.LONE_POKE_SPELLS = {
+	keeper_of_the_light = { name = "keeper_of_the_light_illuminate", travel = "range" },
+	windrunner = { name = "windrunner_powershot", travel = "arrow_range" },
+	sniper = { name = "sniper_shrapnel" },
+	earthshaker = { name = "earthshaker_fissure" },
+	shadow_demon = { name = "shadow_demon_shadow_poison" },
+	beastmaster = { name = "beastmaster_wild_axes" },
+	bloodseeker = { name = "bloodseeker_blood_bath" },
+	vengefulspirit = { name = "vengefulspirit_wave_of_terror" },
+}
+function DefendLaneRules.LonePokeHeroDist(spiritForm)
+	return spiritForm and DefendLaneRules.LONE_POKE_HERO_DIST_SPIRIT or DefendLaneRules.LONE_POKE_HERO_DIST
+end
+local function PlaneDist(a, b)
+	local dx, dy = a.x - b.x, a.y - b.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+-- The nearest enemy hero's distance from p (math.huge with none).
+local function NearestHeroDist(p, heroes)
+	local nearest = math.huge
+	for _, h in ipairs(heroes or {}) do
+		nearest = math.min(nearest, PlaneDist(p, h))
+	end
+	return nearest
+end
+-- May the bot cast from p: not past the rim toward the enemy (on the Ancient's side of the line through the rim at a
+-- right angle to the rim-Ancient line, LONE_POKE_STEP of slack), the aim in reach, every hero minHeroDist away?
+--   p, rim, ancient, aim  { x, y };  heroes  list of { x, y };  reach  the spell's reach;  minHeroDist  the hero rule
+-- Returns ok, the nearest hero's distance.
+function DefendLaneRules.LonePokeFrom(p, rim, ancient, aim, heroes, reach, minHeroDist)
+	local heroDist = NearestHeroDist(p, heroes)
+	local dx, dy = ancient.x - rim.x, ancient.y - rim.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length > 0 and ((p.x - rim.x) * dx + (p.y - rim.y) * dy) / length < -DefendLaneRules.LONE_POKE_STEP then
+		return false, heroDist
+	end
+	return PlaneDist(p, aim) <= reach - DefendLaneRules.LONE_POKE_REACH_MARGIN and heroDist >= minHeroDist, heroDist
+end
+-- The spot to poke from: every LONE_POKE_STEP on the line from the rim to the Ancient, the one furthest back that
+-- LonePokeFrom allows. Returns x, y, the nearest hero's distance from it; or nil, why ("out-of-reach": no spot on the
+-- line reaches the aim; "too-close": the spots that reach it are within minHeroDist of a hero), the nearest hero's
+-- distance from the best spot in reach (-1 with none).
+function DefendLaneRules.LonePokeSpot(rim, ancient, aim, heroes, reach, minHeroDist)
+	local dx, dy = ancient.x - rim.x, ancient.y - rim.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	local ux, uy = 0, 0
+	if length > 0 then
+		ux, uy = dx / length, dy / length
+	end
+	local steps = math.floor(length / DefendLaneRules.LONE_POKE_STEP)
+	local inReachDist = -1
+	for k = steps, 0, -1 do
+		local d = k * DefendLaneRules.LONE_POKE_STEP
+		local p = { x = rim.x + ux * d, y = rim.y + uy * d }
+		local ok, heroDist = DefendLaneRules.LonePokeFrom(p, rim, ancient, aim, heroes, reach, minHeroDist)
+		if ok then
+			return p.x, p.y, heroDist
+		end
+		if PlaneDist(p, aim) <= reach - DefendLaneRules.LONE_POKE_REACH_MARGIN and heroDist > inReachDist then
+			inReachDist = heroDist
+		end
+	end
+	return nil, inReachDist >= 0 and "too-close" or "out-of-reach", inReachDist
+end
+
+-- Where the team holds while it waits for respawns or for more defenders (#294, game 122 49:04-50:20: Lone Druid and
+-- Keeper of the Light held the siege group-up point 900 behind the Ancient, ~350 from the fountain, while the
+-- tier-4 towers fell). At the standing T4s: their middle, HOLD_TO_ANCIENT closer to the Ancient (behind the towers).
+-- nil when both T4s are down (the caller keeps its old point). HOLD_TO_ANCIENT is a choice.
+DefendLaneRules.HOLD_TO_ANCIENT = 200
+--   t4s      list of { x, y } (the standing T4s)
+--   ancient  { x, y }
+-- Returns x, y or nil.
+function DefendLaneRules.T4HoldPoint(t4s, ancient)
+	if t4s == nil or #t4s == 0 then
+		return nil
+	end
+	local x, y = 0, 0
+	for _, t in ipairs(t4s) do
+		x, y = x + t.x, y + t.y
+	end
+	x, y = x / #t4s, y / #t4s
+	if ancient ~= nil then
+		local dx, dy = ancient.x - x, ancient.y - y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0 then
+			local step = math.min(DefendLaneRules.HOLD_TO_ANCIENT, length)
+			x, y = x + dx / length * step, y + dy / length * step
+		end
+	end
+	return x, y
+end
+-- While the sieged lane's T3 stands, the team waits on our high ground just behind it, not at the T4s (#294, live game
+-- 213 39:31-40:05, maintainer: "the wait rule is correct. but primal beast and techies waited too far, no t3 were down
+-- so they can't defend top t3 by chipping when that happened": `group-up lane=top siege=4 ... spot=t4` and
+-- `hg-step step=group-up why=hold ancDist=341-371` while Huskar still hit the top T3 at 381 HP). T3_HOLD_BEHIND from the
+-- T3 toward our Ancient: the high-ground hg-back spot (the rim, 250 behind the T3, plus 400), so a hero hitting the
+-- T3 is one step away for the group-up's hit (its reach: max(700, attack range + 150)) and the tower covers the spot.
+-- A choice from the existing hold-behind distances, not game data. nil without a T3 (the caller uses the T4 point).
+DefendLaneRules.T3_HOLD_BEHIND = 650
+--   t3       { x, y } of the sieged lane's standing T3 (nil: none)
+--   ancient  { x, y }
+-- Returns x, y or nil.
+function DefendLaneRules.T3HoldPoint(t3, ancient)
+	if t3 == nil then
+		return nil
+	end
+	if ancient == nil then
+		return t3.x, t3.y
+	end
+	local dx, dy = ancient.x - t3.x, ancient.y - t3.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length <= 0 then
+		return t3.x, t3.y
+	end
+	local step = math.min(DefendLaneRules.T3_HOLD_BEHIND, length)
+	return t3.x + dx / length * step, t3.y + dy / length * step
+end
+-- Outnumbered at the T3 group-up spot (#294 item 46, night 12-23 fix). Game 242 t=2246-2258: Techies and Bloodseeker
+-- held the top T3 spot (`group-up ... grouped=2 spot=t3`) with three enemy heroes at the rim; Bloodseeker left, Death
+-- Prophet hit Techies from 2250 (`hit-hero-take target=techies`), and he died at 2258, 389 from the spot, while Wisp
+-- (982 away) and Bloodseeker (1647) were still on their way. When the enemy heroes seen near the spot outnumber our
+-- heroes near the bot, a bot near the spot falls back to the nearest ally behind it (nearer our Ancient than the spot,
+-- within GROUP_UP_FALLBACK_REACH), else to the T4 point, and walks back once the numbers are even for
+-- GROUP_UP_FALLBACK_LATCH seconds. All four numbers are choices: GROUP_UP_OUTNUMBERED_RADIUS about 3s of a hero's walk,
+-- GROUP_UP_ALLY_RADIUS a fight's reach, GROUP_UP_FALLBACK_NEAR the group-up's own reach (AT_GROUP_POINT).
+DefendLaneRules.GROUP_UP_OUTNUMBERED_RADIUS = 1000
+DefendLaneRules.GROUP_UP_ALLY_RADIUS = 800
+DefendLaneRules.GROUP_UP_FALLBACK_REACH = 3000
+DefendLaneRules.GROUP_UP_FALLBACK_LATCH = 3
+DefendLaneRules.GROUP_UP_FALLBACK_NEAR = 1200
+--   s  { enemies = enemy heroes seen near the spot or the bot, allies = our heroes within GROUP_UP_ALLY_RADIUS of the bot (it
+--      counted), spot / ancient / bot = { x, y }, behind = list of { x, y } (our other heroes further than
+--      GROUP_UP_ALLY_RADIUS from the bot), t4 = { x, y } (the T4 group point), latchUntil, now }
+-- Returns nil (hold the spot as before), or the point to fall back to and "ally" | "t4"; the third answer is true when
+-- the bot is outnumbered now (the caller then sets latchUntil = now + GROUP_UP_FALLBACK_LATCH).
+function DefendLaneRules.GroupUpFallback(s)
+	local outnumbered = (s.enemies or 0) > (s.allies or 0)
+	local latched = s.latchUntil ~= nil and s.now ~= nil and s.now < s.latchUntil
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	-- A walker far from the spot walks on; once falling back, the bot keeps going while the latch runs.
+	local near = s.bot ~= nil and s.spot ~= nil and dist(s.bot, s.spot) <= DefendLaneRules.GROUP_UP_FALLBACK_NEAR
+	if not latched and not (outnumbered and near) then
+		return nil, nil, outnumbered
+	end
+	local best, bestDist = nil, math.huge
+	if s.bot ~= nil and s.spot ~= nil and s.ancient ~= nil then
+		local spotDist = dist(s.spot, s.ancient)
+		for _, ally in ipairs(s.behind or {}) do
+			local d = dist(ally, s.bot)
+			if dist(ally, s.ancient) < spotDist and d <= DefendLaneRules.GROUP_UP_FALLBACK_REACH and d < bestDist then
+				best, bestDist = ally, d
+			end
+		end
+	end
+	if best ~= nil then
+		return best, "ally", outnumbered
+	end
+	if s.t4 ~= nil then
+		return s.t4, "t4", outnumbered
+	end
+	return nil, nil, outnumbered
+end
+-- May a bot waiting at the T3 group-up spot hit an enemy hero in reach (hg-step why=enemy-in-reach)? Not while the enemy
+-- heroes at that rim or near it outnumber ours there (#294 item 46, game 245 t=1088: Techies, 931 from the spot, hit
+-- Death Prophet with four heroes on the way to the top rim (`heroesSeen=4 heroEta=5`) against two of ours; dead at 1095).
+-- An outnumbered read lasts GROUP_UP_FALLBACK_LATCH seconds.
+--   s  { nearHeroes = enemy heroes seen near the spot or the bot, rimHeroes = those at the rim, heroesOnWay / heroEta =
+--      the rim's heroes on the way (as HgFightLeash), allies = our heroes at the rim, holdUntil, now }
+-- Returns true when it may hit, the enemy heroes counted, and true when it is outnumbered now (the caller then sets
+-- holdUntil = now + GROUP_UP_FALLBACK_LATCH).
+function DefendLaneRules.GroupUpHitOk(s)
+	local onWay = HeroesNear(s.heroEta) and (s.heroesOnWay or 0) or 0
+	local heroes = math.max(s.nearHeroes or 0, s.rimHeroes or 0, onWay)
+	local outnumbered = heroes > (s.allies or 1)
+	local held = s.holdUntil ~= nil and s.now ~= nil and s.now < s.holdUntil
+	return not outnumbered and not held, heroes, outnumbered
+end
+-- No fountain TP out of the base while it needs the bot (#294, game 245 t=2004-2006: Io and Techies TP'd from the
+-- fountain to the mid outpost while the top rim read `need=5 ... heroesSeen=4 heroEta=8`; both walked back and died at
+-- t=2020). Held when the base assignment names the bot for a rim that is not idle (RimIdle), or when RIM_GROUP_HEROES
+-- enemy heroes are at a rim or reach it within LONE_HOLD_HERO_ETA. A landing within FOUNTAIN_TP_HOME of our Ancient
+-- stays in the base (the reach of the base-siege TP hold, ability_item_usage_generic.lua TpHoldReason; a choice).
+DefendLaneRules.FOUNTAIN_TP_HOME = 5000
+--   s  { landDist = the landing's distance to our Ancient, rim = the bot's assigned rim (nil: none), rims = { [lane] =
+--      rim } }
+-- Returns nil (go), or "base-assigned" | "heroes-at-rim", the rim's lane and the enemy heroes counted there.
+function DefendLaneRules.FountainTpHold(s)
+	local function heroesAt(rim)
+		return math.max(rim.heroes or 0, HeroesNear(rim.heroEta) and rim.heroesOnWay or 0)
+	end
+	if s.landDist ~= nil and s.landDist <= DefendLaneRules.FOUNTAIN_TP_HOME then
+		return nil
+	end
+	if s.rim ~= nil and not DefendLaneRules.RimIdle(s.rim) then
+		return "base-assigned", s.rim.lane, heroesAt(s.rim)
+	end
+	local lane, most = nil, 0
+	for _, rim in pairs(s.rims or {}) do
+		local heroes = heroesAt(rim)
+		if heroes > most then
+			lane, most = rim.lane, heroes
+		end
+	end
+	if most >= DefendLaneRules.RIM_GROUP_HEROES then
+		return "heroes-at-rim", lane, most
+	end
+	return nil
+end
+-- Is a bot already at the siege (it fights there instead of grouping up)? Within SIEGE_REACH of the siege building
+-- and not at the group point: a group point at the T4s can be within that reach of a T3 or barracks siege
+-- (game 122: the siege at 4336,4183 and 4702,3824), and a bot holding there is grouping, not fighting.
+-- AT_GROUP_POINT is the group-up's own reach (it hits an enemy hero within 1200 of the point), so a bot that steps
+-- out to hit one does not drop the group-up.
+DefendLaneRules.SIEGE_REACH = 1800
+DefendLaneRules.AT_GROUP_POINT = 1200
+function DefendLaneRules.AtSiege(botToSiege, botToPoint)
+	if (botToSiege or math.huge) > DefendLaneRules.SIEGE_REACH then
+		return false
+	end
+	return botToPoint == nil or botToPoint > DefendLaneRules.AT_GROUP_POINT
 end
 
 -- T1 / T2 lane defence: after a lane-back (outnumbered at the tower) the bot stays back LANE_BACK_SECONDS, unless the
@@ -752,10 +2649,52 @@ function DefendLaneRules.ChooseBaseLane(assignedLane, seenLane)
 	return seenLane, "seen", false
 end
 
+-- The enemy heroes a rim counts with against another lane's pull: the ones at it, or for a lane rim a group
+-- (RIM_GROUP_HEROES or more on the way) whose nearest hero reaches it within MOVE_HERO_ETA seconds. Game 251 t=2832:
+-- one hero stood at the top rim and four were 2 s from the mid rim (`lane=mid ... heroes=0 why=pushed heroesSeen=4
+-- heroEta=2`). The pull compared 1 with 0 and took all five bots off mid; at t=2838 they were sent back. Over games 242
+-- to 251, 7 of the 8 pulls off a rim that a bigger group was about to reach were undone within 10 s, against 9 of 58
+-- other pulls between lanes.
+function DefendLaneRules.PullHeroes(rim)
+	local heroes, onWay = rim.heroes or 0, rim.heroesOnWay or 0
+	if
+		rim.lane ~= "base"
+		and onWay >= DefendLaneRules.RIM_GROUP_HEROES
+		and rim.heroEta ~= nil
+		and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+	then
+		return math.max(heroes, onWay)
+	end
+	return heroes
+end
+-- pick: the lane rim the heroes at the rims choose (nil: none, only a hold runs); pulled: its lane, or the held one.
+-- Returns pick, or the lane rim with more heroes by PullHeroes: { lane, why, heroes = that count, atRim, over = pulled }.
+local function PickWithGroups(rims, pick, pulled)
+	local most = 0
+	for _, rim in ipairs(rims) do
+		if rim.lane == pulled then
+			most = DefendLaneRules.PullHeroes(rim)
+		end
+	end
+	if pick ~= nil and most > (pick.heroes or 0) then
+		pick = { lane = pick.lane, why = pick.why, heroes = most, atRim = pick.heroes or 0 }
+	end
+	for _, rim in ipairs(rims) do
+		local heroes = DefendLaneRules.PullHeroes(rim)
+		if rim.lane ~= "base" and rim.lane ~= pulled and heroes > most then
+			pick = { lane = rim.lane, why = "heroes", heroes = heroes, atRim = rim.heroes or 0, over = pulled }
+			most = heroes
+		end
+	end
+	return pick
+end
+
 -- Which hero rim the team takes (#294 tie: the base rim wins; #295: keep the last one).
---   rims   list of { lane, why, heroes }
---   held   { lane, at } from the last pick, or nil
+--   rims   list of { lane, why, heroes, heroesOnWay, heroEta }
+--   held   { lane, at, heroes, count } from the last pick, or nil
 --   now    game time
+-- Between lane rims a group about to reach one counts too (PullHeroes); against the base rim only the heroes at a rim
+-- do, because the heroes at the Ancient come first. A group alone starts no pull (StickyRims' gather sends the bots).
 -- Returns the rim, why ("heroes" | "hold" | "more-heroes" | "hold-over"), and the time the hold started.
 -- The hold lasts HERO_RIM_HOLD seconds even when that entrance is empty for a frame (heroes walking
 -- between the Ancient and a lane). Another rim takes over immediately when it has HERO_RIM_MARGIN
@@ -773,6 +2712,11 @@ function DefendLaneRules.PickHeroRim(rims, held, now)
 		end
 	end
 	local holding = held ~= nil and held.lane ~= nil and now - (held.at or -999) < DefendLaneRules.HERO_RIM_HOLD
+	local pulled = best ~= nil and best.lane or holding and held.lane or nil
+	if pulled ~= nil and pulled ~= "base" and not (holding and held.lane == "base") then
+		best = PickWithGroups(rims, best, pulled)
+	end
+	local toBase = best ~= nil and best.lane == "base"
 	if holding then
 		local heldRim = nil
 		for _, rim in ipairs(rims) do
@@ -785,14 +2729,21 @@ function DefendLaneRules.PickHeroRim(rims, held, now)
 			-- Game 093, 50:33: Dire's rim went bot to base to mid in 2s, both why=hold-over. An
 			-- empty frame dropped the hold, so the next entrance won at once. Keep the lane, and
 			-- compare a new rim to the count we stored, not to zero.
-			local stored = held.heroes or 0
+			if best ~= nil and best.lane == held.lane then
+				return best, "heroes", now -- its group is about to reach it
+			end
+			local stored = not toBase and held.count or held.heroes or 0
 			if best ~= nil and (best.heroes or 0) - stored >= DefendLaneRules.HERO_RIM_MARGIN then
 				return best, "more-heroes", now
 			end
-			return { lane = held.lane, heroes = stored, why = "heroes" }, "hold", held.at
+			local kept = held.count or held.heroes or 0
+			return { lane = held.lane, heroes = kept, atRim = held.heroes, over = held.over, why = "heroes" },
+				"hold",
+				held.at
 		end
 		if best ~= nil and best.lane ~= heldRim.lane then
-			local extra = (best.heroes or 0) - (heldRim.heroes or 0)
+			local heldHeroes = toBase and (heldRim.heroes or 0) or DefendLaneRules.PullHeroes(heldRim)
+			local extra = (best.heroes or 0) - heldHeroes
 			if extra < DefendLaneRules.HERO_RIM_MARGIN then
 				return heldRim, "hold", held.at
 			end
@@ -900,6 +2851,210 @@ function DefendLaneRules.CommitZero(
 		return "other-lane", priority, true
 	end
 	return nil, priority, true
+end
+
+-- The high-ground zone rule (#294, maintainer 2026-12-19: "yes please try to build high ground rule"). Inside our
+-- high ground the base defence follows one zone instead of a spot per lane: game 210 (56:00-56:25) Huskar defended the
+-- Ancient alone and paced between the creeps on it and his spot while the rest of the wave hit the T4s; game 208
+-- (30:15-31:27) Primal Beast stood at an empty top T3. The zone is the area inside our T3 line plus HG_ZONE_FRONT in
+-- front of each T3 spot (standing or fallen: defend.lua Tier3Spot). Map-scale choices, not game data:
+--   HG_ZONE_FRONT    a wave hitting a T3 stands within this of it
+--   HG_ZONE_NEAR     an enemy hero this close to a T3 spot is near the zone (about 8s of walk at HERO_SPEED)
+--   HG_HERO_LATCH    the zone's hero states last this long after the last sighting that made them (seen or last seen
+--                    in the fog: the sighting's own time, so a hero 3s in the fog still counts)
+--   HG_TARGET_LATCH  a sweeping bot keeps its creep target this long (or until it dies)
+--   HG_GROUP_RADIUS  in the heroes state the bots hit only the creeps this close to them (the group)
+--   HG_SIEGE_PICK    a siege / mega creep, or a creep on the Ancient, wins over a nearer creep up to this much nearer
+--   HG_SWEEP_REACH   a zone creep this close keeps a bot's defend floor and its rim from the idle release
+DefendLaneRules.HG_ZONE_FRONT = 800
+DefendLaneRules.HG_ZONE_NEAR = 2500
+DefendLaneRules.HG_HERO_LATCH = 10
+DefendLaneRules.HG_TARGET_LATCH = 2
+DefendLaneRules.HG_GROUP_RADIUS = 600
+DefendLaneRules.HG_SIEGE_PICK = 600
+DefendLaneRules.HG_SWEEP_REACH = 2500
+-- The zone from our Ancient and the T3 spots ({x, y} each; a lane whose T3 was never seen is left out). nil without
+-- an Ancient or a T3 spot.
+function DefendLaneRules.HgZone(ancient, spots)
+	if ancient == nil then
+		return nil
+	end
+	local zone = { ancient = { x = ancient.x, y = ancient.y }, spots = {} }
+	for _, spot in ipairs(spots or {}) do
+		zone.spots[#zone.spots + 1] = { x = spot.x, y = spot.y, reach = PlaneDist(spot, ancient) }
+	end
+	if #zone.spots == 0 then
+		return nil
+	end
+	return zone
+end
+-- Where a point is: "inside" (past the T3 line: no further from our Ancient than the T3 spot nearest to it),
+-- "front" (within HG_ZONE_FRONT of a T3 spot), "near" (within HG_ZONE_NEAR of one), or nil (outside).
+function DefendLaneRules.HgZonePlace(zone, p)
+	if zone == nil or p == nil then
+		return nil
+	end
+	local nearest, nearestDist = nil, math.huge
+	for _, spot in ipairs(zone.spots) do
+		local d = PlaneDist(spot, p)
+		if d < nearestDist then
+			nearest, nearestDist = spot, d
+		end
+	end
+	if PlaneDist(zone.ancient, p) <= nearest.reach then
+		return "inside"
+	end
+	if nearestDist <= DefendLaneRules.HG_ZONE_FRONT then
+		return "front"
+	end
+	if nearestDist <= DefendLaneRules.HG_ZONE_NEAR then
+		return "near"
+	end
+	return nil
+end
+-- A creep in the zone: inside or in front of a T3.
+function DefendLaneRules.InHgZone(zone, p)
+	local place = DefendLaneRules.HgZonePlace(zone, p)
+	return place == "inside" or place == "front"
+end
+-- The zone's state for the team:
+--   "heroes"  an enemy hero past a T3 (inside) within HG_HERO_LATCH: the base defenders group where those heroes stand
+--   "lanes"   an enemy hero at a T3 front or near the zone within HG_HERO_LATCH, none inside: the per-lane rims as
+--             before, so the bots group at that lane before the heroes arrive
+--   "sweep"   no enemy hero in or near the zone for HG_HERO_LATCH: every base defender hits the zone creep nearest to
+--             it, whatever its lane
+-- Both hero states end only HG_HERO_LATCH seconds after the last sighting, so a hero who steps into the fog, or one
+-- that flickers in and out of sight, does not flip the state (the Huskar back-and-forth at 56:32 was such a switch).
+--   insideAt / nearAt  game time of the latest sighting inside / in or near the zone (nil: none)
+-- Returns the state and why ("hero-inside" | "hero-near" | "no-heroes").
+function DefendLaneRules.HgZoneMode(insideAt, nearAt, now)
+	if insideAt ~= nil and now - insideAt < DefendLaneRules.HG_HERO_LATCH then
+		return "heroes", "hero-inside"
+	end
+	if nearAt ~= nil and now - nearAt < DefendLaneRules.HG_HERO_LATCH then
+		return "lanes", "hero-near"
+	end
+	return "sweep", "no-heroes"
+end
+-- A zone state lasts at least HG_STATE_MIN from the switch into it before the zone steps down (heroes -> lanes or sweep,
+-- lanes -> sweep); a step up (sweep -> lanes -> heroes) is at once (#294 item 40, night 12-23 fix). Game 242: Radiant
+-- had 36 hg-zone switches, 7 of them a step down within 10s of the switch before (t=1810 lanes, 1817 sweep, 1819 lanes,
+-- 1829 sweep; 2557 lanes, 2559 sweep; 2330 heroes, 2340 sweep; 2589 heroes, 2598 sweep; 2810 lanes, 2817 sweep).
+-- HgZoneMode's latch runs from the last sighting, which can be older than the switch (2598: a sighting 1s old at
+-- 2589), and a hero seen near for a moment after the heroes state ended started a second latch. HG_STATE_MIN is
+-- HG_HERO_LATCH plus a 2s margin (one read a second, game times printed rounded), a choice.
+DefendLaneRules.HG_STATE_MIN = 12
+DefendLaneRules.HG_STATE_RANK = { sweep = 0, lanes = 1, heroes = 2 }
+--   mode / why  HgZoneMode's read; current / at  the state the team is in and since when (nil: none yet)
+-- Returns the state to use, its why ("hold" while a step down waits) and, while it waits, { want = the state the read
+-- asks for, left = seconds until it may step down }.
+function DefendLaneRules.HgZoneHold(mode, why, current, at, now)
+	local rank = DefendLaneRules.HG_STATE_RANK
+	if current == nil or at == nil or mode == current or (rank[mode] or 0) > (rank[current] or 0) then
+		return mode, why, nil
+	end
+	local held = now - at
+	if held >= 0 and held < DefendLaneRules.HG_STATE_MIN then
+		return current, "hold", { want = mode, left = DefendLaneRules.HG_STATE_MIN - held }
+	end
+	return mode, why, nil
+end
+-- The team's zone read, once a second (defend.lua BaseAssignment): the enemy heroes' sightings, kept in memo so the
+-- latches outlive the sighting that started them (the engine keeps only each hero's latest sighting: a hero seen inside,
+-- then at the T3 front a second later, must still hold the heroes state).
+--   sightings  list of { x, y, age } (age: seconds since seen)
+--   memo       { insideAt, nearAt, point, mode, at } kept by the caller between reads (updated in place; mode / at: the
+--              team's state and since when, HgZoneHold)
+-- Returns the state, why, and { heroes = fresh sightings inside, near = fresh sightings in or near the zone, point =
+-- the heroes state's threat point: the centre of the fresh sightings inside, else of those at a T3 front, else the
+-- last inside centre; nil outside the heroes state; switched = true on a switch, with from = the state before (nil: the
+-- first read), since = its seconds (nil: none) and dir = "up" | "down" | "first"; hold = HgZoneHold's wait (nil: none) }.
+-- Fresh: seen within HG_HERO_LATCH.
+function DefendLaneRules.HgZoneRead(zone, sightings, memo, now)
+	local inside, front, near = { n = 0, x = 0, y = 0 }, { n = 0, x = 0, y = 0 }, 0
+	for _, s in ipairs(sightings or {}) do
+		local place = DefendLaneRules.HgZonePlace(zone, s)
+		local age = s.age or math.huge
+		local fresh = age < DefendLaneRules.HG_HERO_LATCH
+		if place ~= nil then
+			memo.nearAt = math.max(memo.nearAt or -math.huge, now - age)
+			near = near + (fresh and 1 or 0)
+		end
+		if place == "inside" then
+			memo.insideAt = math.max(memo.insideAt or -math.huge, now - age)
+		end
+		local sum = place == "inside" and inside or place == "front" and front or nil
+		if fresh and sum ~= nil then
+			sum.n, sum.x, sum.y = sum.n + 1, sum.x + s.x, sum.y + s.y
+		end
+	end
+	if inside.n > 0 then
+		memo.point = { x = inside.x / inside.n, y = inside.y / inside.n }
+	end
+	local rawMode, rawWhy = DefendLaneRules.HgZoneMode(memo.insideAt, memo.nearAt, now)
+	local mode, why, hold = DefendLaneRules.HgZoneHold(rawMode, rawWhy, memo.mode, memo.at, now)
+	local switch = { switched = memo.mode ~= mode, from = memo.mode, hold = hold }
+	if switch.switched then
+		local rank = DefendLaneRules.HG_STATE_RANK
+		switch.since = memo.at ~= nil and now - memo.at or nil
+		switch.dir = memo.mode == nil and "first" or ((rank[mode] or 0) > (rank[memo.mode] or 0) and "up" or "down")
+		memo.mode, memo.at = mode, now
+	end
+	local point = nil
+	if mode == "heroes" then
+		if inside.n > 0 then
+			point = memo.point
+		elseif front.n > 0 then
+			point = { x = front.x / front.n, y = front.y / front.n }
+		else
+			point = memo.point
+		end
+	end
+	switch.heroes, switch.near, switch.point = inside.n, near, point
+	return mode, why, switch
+end
+-- The creep a zone defender hits: the nearest, except that a priority creep (siege / mega, or one hitting the Ancient)
+-- up to HG_SIEGE_PICK further wins. The last pick is kept HG_TARGET_LATCH seconds while it is still a candidate (alive,
+-- in the zone, and within the radius the caller used).
+--   cands  list of { key = <any>, dist = distance to the bot, prio = true for a priority creep }
+--   memo   the last pick { key, at } (nil: none)
+-- Returns the candidate (nil: none), the new memo, and true when the last pick was kept.
+function DefendLaneRules.HgSweepTarget(cands, memo, now)
+	cands = cands or {}
+	if memo ~= nil and now - (memo.at or -math.huge) < DefendLaneRules.HG_TARGET_LATCH then
+		for _, c in ipairs(cands) do
+			if c.key == memo.key then
+				return c, memo, true
+			end
+		end
+	end
+	local nearest = nil
+	for _, c in ipairs(cands) do
+		if nearest == nil or c.dist < nearest.dist then
+			nearest = c
+		end
+	end
+	if nearest == nil then
+		return nil, nil, false
+	end
+	local pick = nearest
+	if not nearest.prio then
+		for _, c in ipairs(cands) do
+			if
+				c.prio
+				and c.dist <= nearest.dist + DefendLaneRules.HG_SIEGE_PICK
+				and (not pick.prio or c.dist < pick.dist)
+			then
+				pick = c
+			end
+		end
+	end
+	return pick, { key = pick.key, at = now }, false
+end
+-- In the sweep state a zone creep within HG_SWEEP_REACH of a bot (or a rim) keeps the bot's defend floor and the rim
+-- from the idle release; with none that close (or no zone creep) the idle rules apply as before.
+function DefendLaneRules.HgSweepHolds(mode, nearestDist)
+	return mode == "sweep" and nearestDist ~= nil and nearestDist <= DefendLaneRules.HG_SWEEP_REACH
 end
 
 return DefendLaneRules

@@ -368,9 +368,10 @@ T.test("defend outnumbered: a rim fight against more heroes than ours near the r
 	local order = think(g)
 	T.eq(lastStep(), "hg-back", "back, not the rim fight")
 	T.ok(dist(order[2], ANCIENT) <= 800, "back at the Ancient (the T3 is down): " .. dist(order[2], ANCIENT))
-	local line = printedSince(from, "hg%-fight%-leash lane=mid act=fall%-back why=outnumbered")
+	-- The T3 is down and they stand behind it: the heroes state's spot (lane=zone), not the mid rim.
+	local line = printedSince(from, "hg%-fight%-leash lane=zone act=fall%-back why=outnumbered")
 	T.ok(line ~= nil and string.find(line, "enemies=3 seen=1 allies=2", 1, true) ~= nil, tostring(line))
-	local team = printedSince(from, "radiant rim%-verdict rim=mid act=fall%-back why=outnumbered allies=2 enemies=3")
+	local team = printedSince(from, "radiant rim%-verdict rim=zone act=fall%-back why=outnumbered allies=2 enemies=3")
 	T.ok(team ~= nil, "the team's verdict line")
 	-- Two more allies come by the Ancient (four against three): the fight again once the holds are over.
 	radiant[3]._loc = Vector(ANCIENT.x + 300, ANCIENT.y + 900, 0)
@@ -379,7 +380,40 @@ T.test("defend outnumbered: a rim fight against more heroes than ours near the r
 	order = thinkAt(g, 4) -- past both 3s holds
 	T.eq(lastStep(), "hg-fight", "with the team at the rim")
 	T.ok(dist(order[2], MID_T3) <= 1200, "at the rim")
-	T.ok(printedSince(from, "radiant rim%-verdict rim=mid act=free") ~= nil, "the change is logged")
+	T.ok(printedSince(from, "radiant rim%-verdict rim=zone act=free") ~= nil, "the change is logged")
+end)
+
+T.test("defend outnumbered: outnumbered at the Ancient, one strong read sends nobody out (game 253 t=2508)", function()
+	local g = setup()
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local dire, radiant = Stub.teams[TEAM_DIRE], Stub.teams[TEAM_RADIANT]
+	-- Two of theirs behind our mid T3 (three would start the siege's group-up); the bot is alone at the Ancient.
+	for i = 1, 2 do
+		dire[i]._loc = Vector(MID_T3.x - 180 + 60 * i, MID_T3.y - 180, 0)
+	end
+	g.bot._loc = Vector(ANCIENT.x + 100, ANCIENT.y + 100, 0)
+	for i = 2, 5 do
+		radiant[i]._loc, radiant[i]._alive = Vector(-7000, -6500, 0), false
+	end
+	-- Game 253: the strength read said stronger, with four of theirs there and three of ours.
+	g.Fu.WeAreStronger = function()
+		return true
+	end
+	local from = #Stub.printed
+	local order = think(g)
+	T.eq(lastStep(), "hg-back", "stays back")
+	T.ok(dist(order[2], ANCIENT) <= 800, "at the Ancient: " .. dist(order[2], ANCIENT))
+	local line = printedSince(from, "hg%-fight%-leash lane=zone act=fall%-back why=outnumbered")
+	T.ok(line ~= nil and string.find(line, "enemies=2 seen=2 allies=1", 1, true) ~= nil, tostring(line))
+	-- Two dead allies are back, behind the Ancient and about 3100 from the spot: they count, three against two, out
+	-- they go.
+	for i = 2, 3 do
+		radiant[i]._loc, radiant[i]._alive = Vector(ANCIENT.x - 700 - 100 * i, ANCIENT.y - 800, 0), true
+	end
+	order = thinkAt(g, 4)
+	T.eq(lastStep(), "hg-fight", "three against two")
+	T.ok(dist(order[2], MID_T3) <= 1200, "where they stand")
 end)
 
 T.test("defend outnumbered: a bot that entered hg-fight a second ago goes back with the team's verdict", function()

@@ -104,7 +104,17 @@ local function RimVerdictRead(laneName, rim, rimHeroes, now)
 	end
 	local seen, fog = EnemyCounts(rim)
 	local enemies = math.max(fog, rimHeroes or 0)
-	local allies, tp = TeamOurs(Fu.GetAlliesNearLoc(rim, Rules.RIM_ALLY_RADIUS), rim)
+	local near = Fu.GetAlliesNearLoc(rim, Rules.RIM_ALLY_RADIUS)
+	local ancient = laneName == "zone" and GetAncient(GetTeam()) or nil
+	if ancient ~= nil then
+		-- The spot where their heroes stand moves, and can be further from the Ancient than a lane rim: ours who fell
+		-- back there still count, or five of them would wait there for two (game 249 t=2775: two of ours 1015 and 1218
+		-- from the Ancient were 2670 to 2780 from the spot).
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(ancient:GetLocation(), DefendLaneRules.BASE_RADIUS)) do
+			near[#near + 1] = ally
+		end
+	end
+	local allies, tp = TeamOurs(near, rim)
 	verdict = Rules.RimVerdict(verdict, enemies, allies, now)
 	verdict.seen, verdict.enemies, verdict.allies, verdict.tp = seen, enemies, allies, tp
 	store[key] = verdict
@@ -189,8 +199,9 @@ end
 -- The high-ground step at a lane rim (defend.lua, right after DefendLaneRules.HighGroundStep): while the team's
 -- verdict at the rim is fall-back (Rules.RimVerdict: the enemies counted near the rim RIM_MARGIN more than our heroes
 -- within RIM_ALLY_RADIUS of it, held FALL_BACK_HOLD), an hg-fight becomes hg-back, which walks behind the T3 (to the
--- Ancient once the T3 is down). laneName: the rim's lane name, nil for the base rim (the Ancient keeps its own rules)
--- or any other spot. info.heroes: the rim's own hero count. Returns the step to use.
+-- Ancient once the T3 is down). laneName: the rim's lane name, "zone" for the spot in our base where their heroes stand
+-- (defend.lua, the heroes state), nil for the base rim (the Ancient keeps its own rules) or any other spot.
+-- info.heroes: the rim's own hero count. Returns the step to use.
 function DefendOutnumbered.RimStep(bot, step, laneName, rim, info)
 	if step ~= "hg-fight" or laneName == nil or rim == nil then
 		return step
