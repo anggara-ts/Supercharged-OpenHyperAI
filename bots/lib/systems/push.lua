@@ -625,11 +625,18 @@ local function ReadAdvantage(gameState, bot)
 	local baseCreeps = (baseHeroes == 0 or small ~= nil) and Utils.BaseUnderCreeps(bot) or false
 	-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5; PushRules.BaseCreepsEnd), nor
 	-- block one from starting in a long dead window (PushRules.LongDead, game 138 74:07-75:06).
+	local creepsThere = baseCreeps
 	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now, PushRules.LongDead(dead, minLeft)) then
 		baseCreeps = false
 	end
-	-- Nor while a defender is on them and no enemy hero is at our base (PushRules.BaseCreepsDefended, #405 game 256).
-	if baseCreeps and baseHeroes == 0 and advantage.desire ~= nil and Push.BaseCreepsDefendedRead(advantage, now) then
+	-- Nor while a defender is on them and no enemy hero is at our base (PushRules.BaseCreepsDefended, #405 game 256). Read
+	-- whenever they are there in a running window: the defend-ping gate needs it with a healthy Ancient too.
+	if
+		creepsThere
+		and baseHeroes == 0
+		and advantage.desire ~= nil
+		and Push.BaseCreepsDefendedRead(advantage, now, baseCreeps)
+	then
 		baseCreeps = false
 	end
 	local baseHit = baseHeroes >= 1 and small == nil or baseCreeps
@@ -945,14 +952,26 @@ function Push.BaseCreepsEnd(running, now, longDead)
 end
 -- Creeps alone at our base with a defender on them keep a running window (PushRules.BaseCreepsDefended, #405 game 256
 -- t=5445). The rims and their bots come from the team's base assignment (DefendSplit.TeamRead, required lazily as
--- roshan_window.lua does). Line (per team, on a change of the rims or defenders, else every
--- 10s): [SHy-PUSH] <team> advantage-keep why=creeps-defended rim=<lane:creeps,...> defender=<names> anc= window=.
-function Push.BaseCreepsDefendedRead(advantage, now)
+-- roshan_window.lua does). `ending`: the creeps would end the window now (the line prints only then; with a healthy
+-- Ancient BaseCreepsEnd keeps it already). A read that is not defended still keeps it for PushRules.CREEPS_DEFENDED_GRACE
+-- seconds after the last one that was (why=grace). Line (per team, on a change of the rims, defenders or why, else every
+-- 10s): [SHy-PUSH] <team> advantage-keep why=creeps-defended|grace rim=<lane:creeps,...> defender=<names> anc= window=.
+-- Sets advantage.creepsDefendedLanes ({ [lane] = true }: the base lanes, for the defend-ping gate).
+function Push.BaseCreepsDefendedRead(advantage, now, ending)
+	local ok, kept = pcall(Push.BaseCreepsDefendedReadRaw, advantage, now, ending)
+	if not ok then
+		if not Push.creepsDefendedErrorLogged then
+			Push.creepsDefendedErrorLogged = true
+			pcall(print, string.format("[SHy-ERROR] t=%.0f push creeps-defended: %s", now, tostring(kept)))
+		end
+		return false
+	end
+	return kept == true
+end
+function Push.BaseCreepsDefendedReadRaw(advantage, now, ending)
 	local team = GetTeam()
-	local okR, read = pcall(function()
-		return require(GetScriptDirectory() .. "/lib/systems/defend_split").TeamRead(team)
-	end)
-	local assignment = okR and type(read) == "table" and read.assignment or nil
+	local read = require(GetScriptDirectory() .. "/lib/systems/defend_split").TeamRead(team)
+	local assignment = type(read) == "table" and read.assignment or nil
 	if assignment == nil or not assignment.active then
 		return false
 	end
@@ -967,18 +986,32 @@ function Push.BaseCreepsDefendedRead(advantage, now)
 			assigned = (assignment.count or {})[lane] or 0,
 		}
 	end
-	local defended = PushRules.BaseCreepsDefended(0, rims)
-	if not defended then
+	local defended, readWhy = PushRules.BaseCreepsDefended(0, rims)
+	local why = "creeps-defended"
+	if defended then
+		advantage.creepsDefendedAt = now
+	elseif readWhy ~= "heroes" and PushRules.CreepsDefendedGrace(advantage.creepsDefendedAt, now) then
+		why = "grace"
+	else
 		return false
 	end
-	-- The defend-ping gate of Push.GetPushDesire reads this: a ping for these creeps does not stop the kept window.
-	advantage.creepsDefendedAt = now
+	-- The defend-ping gate of Push.GetPushDesire reads these: a ping from a base lane does not stop the kept window.
+	advantage.creepsDefendedLanes = {}
+	for _, rim in ipairs(rims) do
+		if type(rim.lane) == "number" then
+			advantage.creepsDefendedLanes[rim.lane] = true
+		end
+	end
+	advantage.creepsKeptAt = now
+	if not ending then
+		return true
+	end
 	table.sort(rims, function(a, b)
 		return tostring(a.lane) < tostring(b.lane)
 	end)
 	local rimParts, names = {}, {}
 	for _, rim in ipairs(rims) do
-		if rim.why ~= nil and rim.near >= 1 then
+		if rim.near >= 1 then
 			rimParts[#rimParts + 1] = string.format("%s:%d", Push.LaneText(rim.lane), rim.near)
 		end
 	end
@@ -991,16 +1024,17 @@ function Push.BaseCreepsDefendedRead(advantage, now)
 	table.sort(names)
 	local rimText = #rimParts > 0 and table.concat(rimParts, ",") or "-"
 	local defenderText = #names > 0 and table.concat(names, ",") or "-"
-	local key = rimText .. "|" .. defenderText
+	local key = why .. "|" .. rimText .. "|" .. defenderText
 	if key ~= advantage.creepsDefendedKey or now >= (advantage.creepsDefendedLogAt or -999) then
 		advantage.creepsDefendedKey, advantage.creepsDefendedLogAt = key, now + 10
 		local ancient = GetAncient(team)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s advantage-keep why=creeps-defended rim=%s defender=%s anc=%.2f window=%s",
+				"[SHy-PUSH] t=%.0f %s advantage-keep why=%s rim=%s defender=%s anc=%.2f window=%s",
 				now,
 				team == TEAM_DIRE and "dire" or "radiant",
+				why,
 				rimText,
 				defenderText,
 				ancient ~= nil and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) or 0,
@@ -1014,9 +1048,14 @@ end
 function Push.LaneText(lane)
 	return ({ [Lane.Top] = "top", [Lane.Mid] = "mid", [Lane.Bot] = "bot" })[lane] or tostring(lane)
 end
--- The running window was kept for defended base creeps in the last second (Push.BaseCreepsDefendedRead).
-function Push.CreepsDefendedNow(advantage, now)
-	return advantage ~= nil and advantage.desire ~= nil and now - (advantage.creepsDefendedAt or -999) <= 1
+-- The running window was kept for defended base creeps in the last second (Push.BaseCreepsDefendedRead), and `lane`
+-- (a defend ping's lane) is one of our base lanes then (nil: no lane given, not covered).
+function Push.CreepsDefendedNow(advantage, now, lane)
+	return advantage ~= nil
+		and advantage.desire ~= nil
+		and now - (advantage.creepsKeptAt or -999) <= 1
+		and lane ~= nil
+		and (advantage.creepsDefendedLanes or {})[lane] == true
 end
 -- [SHy-PUSH] <hero> push-gate-skip why=defend-ping covered=creeps-defended lane= window=: a defend ping did not stop
 -- this bot's push in a window kept for defended base creeps. Once per 10s per bot.
@@ -1047,6 +1086,17 @@ end
 -- ends: winner=roshan why=far|short|no-window|no-target.
 Push.roshanWait = {}
 function Push.RoshanWaitsForBaseTarget(bot)
+	local ok, wait = pcall(Push.RoshanWaitsForBaseTargetRaw, bot)
+	if not ok then
+		if not Push.roshanWaitErrorLogged then
+			Push.roshanWaitErrorLogged = true
+			pcall(print, string.format("[SHy-ERROR] t=%.0f push roshan-wait: %s", DotaTime(), tostring(wait)))
+		end
+		return false
+	end
+	return wait == true
+end
+function Push.RoshanWaitsForBaseTargetRaw(bot)
 	local team = GetTeam()
 	local now = DotaTime()
 	local state = Push.roshanWait[team]
@@ -3156,7 +3206,8 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- Not in a window kept for defended base creeps (Push.CreepsDefendedNow, #405 game 256): the defender's own ping
 	-- for them would stop every pusher for 5s.
 	if wasDefendPinged then
-		if advDesire ~= nil and Push.CreepsDefendedNow(adv, DotaTime()) then
+		local pings = (Fu.Utils.GameStates or {}).defendPings
+		if advDesire ~= nil and Push.CreepsDefendedNow(adv, DotaTime(), pings ~= nil and pings.lane or nil) then
 			Push.LogDefendPingSkip(bot, lane, adv)
 		else
 			return NoPush(bot, "defend-ping")

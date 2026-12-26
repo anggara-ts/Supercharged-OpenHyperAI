@@ -409,9 +409,12 @@ end
 --           reason or nil, heroes =, need = RimNeed, near = enemy creeps within the rim's wave radius, assigned = bots
 --           assigned there }
 -- A threatened rim with creeps there (near >= 1, or the Ancient hit) needs a bot assigned unless the defence needs none
--- there (need 0). An "early" rim whose wave has not come yet (near 0) does not count either way. Returns defended, why:
--- true "creeps-defended"; false "heroes" (an enemy hero at our base), "open" (creeps there and nobody on them) or
--- "no-rim" (no threatened rim has a defender: creeps the assignment does not see).
+-- there (need 0: the enemy-dead window cap of a later defence branch sends one bot to one rim and nobody to the others,
+-- on purpose). An "early" rim whose wave has not come yet (near 0) does not count either way. A rim no longer
+-- threatened (why nil) whose kept bot still fights its last creeps counts as defended (game 256 t=5455: base `wave=1
+-- ... assigned=magnataur why=none`). Returns defended, why: true "creeps-defended"; false "heroes" (an enemy hero at our
+-- base), "open" (creeps there and nobody on them) or "no-rim" (no rim with creeps has a defender: creeps the
+-- assignment does not see).
 function PushRules.BaseCreepsDefended(heroes, rims)
 	if (heroes or 0) > 0 then
 		return false, "heroes"
@@ -429,12 +432,23 @@ function PushRules.BaseCreepsDefended(heroes, rims)
 					return false, "open"
 				end
 			end
+		elseif (rim.heroes or 0) > 0 then
+			return false, "heroes"
+		elseif (rim.near or 0) >= 1 and (rim.assigned or 0) >= 1 then
+			defended = defended + 1
 		end
 	end
 	if defended == 0 then
 		return false, "no-rim"
 	end
 	return true, "creeps-defended"
+end
+-- A defender moving between rims leaves one for a second (game 256 t=5446: `base-assign-move from=bot to=base`, the
+-- bot rim's last 4 creeps with nobody for that read). The keep holds CREEPS_DEFENDED_GRACE seconds after the last
+-- defended read (lastAt), so one such read does not end the window. A choice, not game data.
+PushRules.CREEPS_DEFENDED_GRACE = 2
+function PushRules.CreepsDefendedGrace(lastAt, now)
+	return lastAt ~= nil and now ~= nil and now - lastAt >= 0 and now - lastAt <= PushRules.CREEPS_DEFENDED_GRACE
 end
 
 -- Roshan waits for the next enemy base building in reach (#405, game 256 t=5457-5467, maintainer 2026-12-26 "go

@@ -24,7 +24,8 @@ T.test("base creeps defended: the game 256 assignment rows keep the window", fun
 		"true/creeps-defended",
 		"t=5441: the bot rim has Magnus"
 	)
-	-- t=5446: the bot rim needs nobody now (need=0, assigned=-), the base rim has Magnus.
+	-- t=5446 (test/next build, with a later branch's enemy-dead window cap): the bot rim needs nobody (need=0,
+	-- assigned=-), the base rim has Magnus.
 	T.eq(
 		pair(R.BaseCreepsDefended(0, {
 			{ lane = 3, why = "wave", near = 4, need = 0, assigned = 0 },
@@ -32,6 +33,28 @@ T.test("base creeps defended: the game 256 assignment rows keep the window", fun
 		})),
 		"true/creeps-defended",
 		"t=5446: a rim the defence needs nobody on is not open"
+	)
+	-- The same second on this branch alone (RimNeed gives every threatened rim 1+): the bot rim is open for the second
+	-- Magnus moves to the base rim; the grace keeps the window over it.
+	T.eq(
+		pair(R.BaseCreepsDefended(0, {
+			{ lane = 3, why = "wave", near = 4, need = 1, assigned = 0 },
+			{ lane = "base", why = "wave", near = 3, need = 1, assigned = 1 },
+		})),
+		"false/open",
+		"t=5446 without the cap: open"
+	)
+	T.ok(R.CreepsDefendedGrace(5445, 5446), "one second after the last defended read: kept")
+	T.ok(not R.CreepsDefendedGrace(5445, 5448), "three seconds after: ends")
+	T.ok(not R.CreepsDefendedGrace(nil, 5446), "never defended: ends")
+	-- t=5455: the base rim's threat is gone (`wave=1 ... assigned=magnataur why=none`), top is early with no creeps.
+	T.eq(
+		pair(R.BaseCreepsDefended(0, {
+			{ lane = 1, why = "early", near = 0, need = 3, assigned = 0 },
+			{ lane = "base", why = nil, near = 1, need = 0, assigned = 1 },
+		})),
+		"true/creeps-defended",
+		"t=5455: the kept bot on the last creep"
 	)
 	-- t=5454: top is "early" (its wave not there yet, need=3, assigned=-), the base rim has Magnus.
 	T.eq(
@@ -70,6 +93,11 @@ T.test("base creeps defended: heroes or creeps nobody is on still end the window
 		pair(R.BaseCreepsDefended(0, { { lane = 3, why = nil, near = 2, need = 0, assigned = 0 } })),
 		"false/no-rim",
 		"creeps the assignment does not see"
+	)
+	T.eq(
+		pair(R.BaseCreepsDefended(0, { { lane = 3, why = nil, heroes = 1, near = 2, need = 0, assigned = 1 } })),
+		"false/heroes",
+		"a hero seen at a quiet rim"
 	)
 	T.eq(pair(R.BaseCreepsDefended(0, nil)), "false/no-rim", "no base assignment")
 	-- The old rule stays as it was (game 104 fix 5).
