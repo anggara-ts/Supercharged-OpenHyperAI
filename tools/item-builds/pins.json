@@ -17,6 +17,7 @@
 		{"hero":"weaver","pos":[4],"require":["item_spirit_vessel"],"before":[["item_urn_of_shadows","item_spirit_vessel"]],"reason":"#38: Urn then Spirit Vessel; #15: one Urn per team, put in right after the owner's boots in game (item_strategy.lua TEAM_FAMILIES), so no list holds the Urn and only the pos 4 list keeps the Vessel"},
 		{"hero":"weaver","pos":[1,2,3],"forbid":["item_ultimate_scepter"],"reason":"#38: the ally Time Lapse is not a core pick"},
 		{"hero":"invoker","forbid":["item_ultimate_scepter","item_ultimate_scepter_2","item_aghanims_shard"],"reason":"7.41: his Scepter and Shard stay inert until an upgrade is picked, and the bot API cannot pick (games 016, 017)"},
+		{"hero":"wisp","pos":[4,5],"require":["item_glimmer_cape"],"before":[["item_glimmer_cape","item_arcane_boots"],["item_arcane_boots","item_holy_locket"]],"reason":"#47 (PR #573): she casts the Cape on herself just before the forced return of Relocate (maintainer, 2026-12-26: \"probably build glimmer so that when the relocate almost ends, she can use it on herself\"); in games 245-253 she had it at minute 42 or later, or never"},
 		{"hero":"grimstroke","pos":[5],"boots":"item_arcane_boots","reason":"#38 (PR #115): the boots the data buys"},
 		{"hero":"jakiro","pos":[5],"boots":"item_arcane_boots","reason":"#38 (PR #115): the boots the data buys"},
 		{"hero":"hoodwink","pos":[5],"boots":"item_arcane_boots","reason":"#38 (PR #115): the boots the data buys"},

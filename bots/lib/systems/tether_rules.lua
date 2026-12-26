@@ -101,12 +101,17 @@ TetherRules.SAVE_HP = 0.5
 TetherRules.SAVE_TTD = 6
 TetherRules.ENGAGE_HP = 0.6
 TetherRules.ENGAGE_IO_HP = 0.4
+-- The test for "save" on its own: such a core also goes before a support (RelocateRules.TetherPick, SwitchOk below).
+function TetherRules.InDanger(o)
+	local low = (o.allyHp or 1) < TetherRules.SAVE_HP or (o.allyTtd or math.huge) <= TetherRules.SAVE_TTD
+	return o.allyHit == true and low
+end
 function TetherRules.LaneReason(o)
 	if o.ioLow then
 		return o.allyRetreating and (o.allyHit or o.ioHit) and "retreat" or nil
 	end
 	local allyHp = o.allyHp or 1
-	if o.allyHit and (allyHp < TetherRules.SAVE_HP or (o.allyTtd or math.huge) <= TetherRules.SAVE_TTD) then
+	if TetherRules.InDanger(o) then
 		return "save"
 	end
 	if o.preyHp ~= nil and o.preyHp <= TetherRules.ENGAGE_HP and (o.ioHp or 1) >= TetherRules.ENGAGE_IO_HP then
@@ -162,6 +167,14 @@ function TetherRules.PullOk(o)
 		return true
 	end
 	return o.landNear == nil or o.landNear >= TetherRules.PULL_CLEAR
+end
+
+-- May she take the tether off a support for this ally, a core (maintainer, 2026-12-26: "core is more crucial")? He is in
+-- danger, and the new cast goes out at once: there is a reason for it, and it does not pull a hurt Io to him.
+function TetherRules.SwitchOk(o)
+	return TetherRules.InDanger(o)
+		and TetherRules.CastReason(o) ~= nil
+		and ((o.dist or 0) < TetherRules.LATCH_AT or (o.ioHp or 1) >= TetherRules.PULL_HP)
 end
 
 -- Why a tether held in the laning stage is kept, or nil (none: the idle clock runs). Same fields as CastReason, and

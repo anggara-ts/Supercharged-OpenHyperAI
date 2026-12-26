@@ -201,11 +201,67 @@ T.test("relocate: return keep or break", function()
 	T.eq(decide({ allyAlive = false }), "none")
 end)
 
+T.test("relocate: an ally Io brought into a fight finishes its chase when it can without him", function()
+	local R = load()
+	local function decide(over)
+		local o = {
+			allyAlive = true,
+			tetherUp = true,
+			allyHp = 0.9,
+			alliesAtOrigin = 0,
+			enemiesAtOrigin = 0,
+			offense = true,
+			chasing = true,
+			alliesThere = 0,
+			enemiesThere = 1,
+		}
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		local decision, why = R.ReturnDecision(o)
+		return decision .. " " .. why
+	end
+	T.eq(decide(), "break chase", "one against one")
+	T.eq(decide({ alliesThere = 2, enemiesThere = 2 }), "break chase", "three against two: it stays to finish")
+	T.eq(decide({ enemiesThere = 2 }), "keep healed", "alone against two once Io is gone")
+	T.eq(decide({ alliesThere = 1, enemiesThere = 3 }), "keep healed", "two against three")
+	T.eq(decide({ allyHp = 0.5, preyHp = 0.2 }), "break chase", "half HP after a lone enemy with 20%")
+	T.eq(decide({ allyHp = 0.5, preyHp = 0.8 }), "keep hurt", "the enemy has more left than it does")
+	T.eq(decide({ allyHp = 0.5 }), "keep hurt", "the enemy's HP is not known")
+	T.eq(decide({ allyHp = 0.3, preyHp = 0.1 }), "keep hurt", "too low to fight on")
+	T.eq(
+		decide({ allyHp = 0.64, preyHp = 0.3, alliesThere = 2, enemiesThere = 2 }),
+		"keep hurt",
+		"game 243 t=4864: two enemies there, Primal Beast stayed at 64% and died 7 s later"
+	)
+	T.eq(decide({ chasing = false }), "keep healed", "the fight is over")
+	T.eq(decide({ enemiesThere = 0 }), "keep healed", "nobody left to chase")
+	T.eq(decide({ tetherUp = false }), "none no-tether")
+end)
+
+T.test("relocate: a hurt ally goes back with Io after a trip into a fight, and stays home after a save", function()
+	local R = load()
+	local function decide(offense, enemiesAtOrigin)
+		local decision, why = R.ReturnDecision({
+			allyAlive = true,
+			tetherUp = true,
+			allyHp = 0.64,
+			alliesAtOrigin = 0,
+			enemiesAtOrigin = enemiesAtOrigin or 0,
+			offense = offense,
+		})
+		return decision .. " " .. why
+	end
+	T.eq(decide(true), "keep hurt", "left alone in their half before")
+	T.eq(decide(false), "break hp", "at our fountain it stays and heals")
+	T.eq(decide(true, 3), "break outnumbered", "three enemies wait where they would land")
+end)
+
 T.test("relocate: the ally holds at the fountain until the return", function()
 	local R = load()
 	local rec = { teleportAt = 10, returnAt = 22, released = false }
-	local hold, move = R.AllyHold(rec, 9, 300, 200)
-	T.ok(not hold, "before the teleport")
+	local hold, move = R.AllyHold(rec, 9, 6000, 200)
+	T.ok(hold and not move, "in the cast delay, far from the fountain: no TP of its own (live game 2026-12-26)")
 	hold, move = R.AllyHold(rec, 12, 300, 200)
 	T.ok(hold and not move, "at the fountain next to Io")
 	hold, move = R.AllyHold(rec, 15, 900, 800)
@@ -355,12 +411,91 @@ T.test("relocate: hold other orders off a slow order, briefly", function()
 	T.ok(not R.HoldWanted(3.0, 2.0), "2s of hold used: no more")
 end)
 
+-- Maintainer, 2026-12-26: "probably build glimmer so that when the relocate almost ends, she can use it on herself".
+T.test("relocate: Glimmer Cape on Io just before the return, when an enemy waits there", function()
+	local R = load()
+	local function ask(changes)
+		local o = { left = 1.4, have = true, ready = true, on = false, enemies = 1 }
+		for key, value in pairs(changes) do
+			o[key] = value
+		end
+		local cast, why = R.GlimmerReturn(o)
+		return (cast and "cast " or "no ") .. why
+	end
+	T.eq(ask({}), "cast enemies")
+	T.eq(ask({ left = 1.6 }), "no early")
+	T.eq(ask({ left = 0.2 }), "cast enemies", "a late one still helps")
+	T.eq(ask({ left = 0.1 }), "no late")
+	T.eq(ask({ have = false }), "no no-item")
+	T.eq(ask({ on = true }), "no on")
+	T.eq(ask({ enemies = 0 }), "no no-enemy")
+	T.eq(ask({ ready = false }), "no not-ready")
+	T.ok(R.GLIMMER_LEAD > R.RETURN_DECIDE, "before the tether decision")
+end)
+
+-- Game 256 t=3092-3094 and t=6002-6005: attack orders within 2 s of the Cape, relocate-back read invisible=false.
+T.test("relocate: move orders only while Io's own Glimmer Cape hides her around the return (game 256)", function()
+	local R = load()
+	local function ask(changes)
+		local o = {
+			ordered = true,
+			orderAt = 98.5,
+			done = true,
+			cast = true,
+			on = true,
+			alive = true,
+			now = 99,
+			returnAt = 100,
+		}
+		for key, value in pairs(changes) do
+			o[key] = value
+		end
+		local hold, why = R.GlimmerHold(o)
+		return (hold and "hold " or "free ") .. why
+	end
+	T.eq(ask({}), "hold invisible")
+	T.eq(ask({ ordered = false }), "free none", "no Cape on this Relocate")
+	T.eq(ask({ alive = false }), "free dead")
+	T.eq(ask({ cast = false }), "free not-cast", "the order never went out")
+	T.eq(ask({ done = false, cast = false, on = false, now = 98.6 }), "hold fading", "ordered, not seen yet")
+	T.eq(ask({ on = false, now = 99.25 }), "hold fading", "the fade delay")
+	T.eq(ask({ on = false, now = 99.375 }), "free gone", "dispelled or never on")
+	T.eq(ask({ now = 101.4 }), "hold invisible", "after the landing too")
+	T.eq(ask({ now = 100 + R.GLIMMER_HOLD_AFTER }), "free landed", "the relocate-back line has read it")
+	T.ok(R.GLIMMER_FADE_GRACE > 0.5, "covers initial_fade_delay 0.5 (items.txt 2026-12-11)")
+	T.ok(R.GLIMMER_HOLD_STEP < R.GLIMMER_FADE_GRACE, "a stopped think lets go soon")
+end)
+
 T.test("relocate: the tether goes to the most hurt candidate (#47, game 240)", function()
 	local R = load()
-	T.eq(R.LowestHp({}), nil)
-	T.eq(R.LowestHp({ { hp = 1.0 }, { hp = 0.36 }, { hp = 0.6 } }), 2)
+	T.eq(R.TetherPick({}), nil)
+	T.eq(R.TetherPick({ { hp = 1.0 }, { hp = 0.36 }, { hp = 0.6 } }), 2)
 	-- A tie keeps the earlier one.
-	T.eq(R.LowestHp({ { hp = 0.5 }, { hp = 0.5 } }), 1)
+	T.eq(R.TetherPick({ { hp = 0.5 }, { hp = 0.5 } }), 1)
+end)
+
+T.test("relocate: a core goes before a support (#47, 2026-12-26)", function()
+	local R = load()
+	T.eq(R.TetherPick({ { hp = 0.2 }, { hp = 0.45, coreInDanger = true }, { hp = 0.1 } }), 2, "the core in danger")
+	T.eq(
+		R.TetherPick({ { hp = 0.45, coreInDanger = true }, { hp = 0.3, coreInDanger = true }, { hp = 0.1 } }),
+		2,
+		"the more hurt of two"
+	)
+	T.eq(R.SkipsSupport(false, 0.29, 2), true, "a support nearly dead, two on him")
+	T.eq(R.SkipsSupport(true, 0.05, 5), false, "a core is always tried")
+	T.eq(R.SkipsSupport(false, 0.3, 5), false, "30% is enough")
+	T.eq(R.SkipsSupport(false, 0.1, 1), false, "one enemy")
+	-- The switch: whatever the support on the tether is doing, but not before the tether is ready.
+	local o = { coreInDanger = true, tetheredHp = 0.3, tetheredFighting = true, hurtHp = 0.45, hurtFighting = true }
+	T.eq(select(2, R.TetherSwitch(o)), "not-ready")
+	o.breakReady, o.tetherReady = true, true
+	T.eq(R.TetherSwitch(o), true)
+	T.eq(select(2, R.TetherSwitch(o)), "core")
+	o.sinceSwitch = 3
+	T.eq(select(2, R.TetherSwitch(o)), "throttle")
+	o.sinceSwitch, o.coreInDanger = nil, false
+	T.eq(select(2, R.TetherSwitch(o)), "tethered-busy", "the old rule for everybody else")
 end)
 
 T.test("relocate: tether switch off a full-HP idle ally to a hurt one (#47, game 240)", function()

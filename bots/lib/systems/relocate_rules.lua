@@ -40,6 +40,9 @@ RelocateRules.FOCUS_HP = 0.45
 RelocateRules.LOW_HP = 0.2
 -- After the return the ally goes back with Io only when healed this far.
 RelocateRules.RETURN_KEEP_HP = 0.7
+-- An ally Io brought into a fight that chases one lone enemy with less HP than its own stays from this HP on; any other
+-- chase needs RETURN_KEEP_HP (a choice).
+RelocateRules.CHASE_MIN_HP = 0.4
 -- An order is re-sent every think until the cooldown shows the cast; after this long it counts as lost. Games 075-078:
 -- 34 lost orders, all after the difficulty layer (#234) came into the build (none in 070, 072-074; one in 071). Its
 -- reaction hold sends a cast only when the same order is asked again within 0.6s, and Io asked once. Each skip roll
@@ -211,22 +214,131 @@ function RelocateRules.SaveNeeded(hp, dps, delay, enemiesNear, short)
 	return false, nil, ttd, ramp
 end
 
+-- Cores before supports (maintainer, 2026-12-26: "Io can skip saving a support. core is more crucial"). A support under
+-- SUPPORT_SKIP_HP with SUPPORT_SKIP_ENEMIES or more enemy heroes near gets no Relocate: 10 of 13 allies in that state
+-- died before the teleport. A core is always tried.
+RelocateRules.SUPPORT_SKIP_HP = 0.3
+RelocateRules.SUPPORT_SKIP_ENEMIES = 2
+function RelocateRules.SkipsSupport(isCore, hp, enemiesNear)
+	return not isCore
+		and hp < RelocateRules.SUPPORT_SKIP_HP
+		and (enemiesNear or 0) >= RelocateRules.SUPPORT_SKIP_ENEMIES
+end
+
 -- Shortly before the return: does the tethered ally go back with Io? o.allyAlive, o.tetherUp, o.allyHp (ratio),
 -- o.alliesAtOrigin (allied heroes near the spot they return to, not counting Io and the ally), o.enemiesAtOrigin
 -- (enemy heroes there: the visible ones, or more when the last-seen info since Io left says so; by then the spot is
--- often fogged because the allies there died: games 071 t=1164 and 073 t=1272). Returns "keep" (both go back), "break" (break the tether so the ally stays home) or
--- "none" (no tethered ally to decide for), and why.
+-- often fogged because the allies there died: games 071 t=1164 and 073 t=1272). Returns "keep" (both go back), "break"
+-- (break the tether so the ally stays where it is) or "none" (no tethered ally to decide for), and why.
+-- o.offense: Io jumped into a fight (join, rescue), so "where it is" is that fight, not our fountain:
+--   an ally in a chase it can finish without Io stays (ChaseStays, #47);
+--   any other hurt ally goes back with Io. The healing rule left it there: game 243 t=4864, Primal Beast at 64% HP,
+--   11,900 from our fountain, died alone 7 s later.
 function RelocateRules.ReturnDecision(o)
 	if not o.allyAlive or not o.tetherUp then
 		return "none", "no-tether"
 	end
-	if o.allyHp < RelocateRules.RETURN_KEEP_HP then
+	local hurt = o.allyHp < RelocateRules.RETURN_KEEP_HP
+	if o.offense then
+		if RelocateRules.ChaseStays(o) then
+			return "break", "chase"
+		end
+	elseif hurt then
 		return "break", "hp"
 	end
 	if (o.enemiesAtOrigin or 0) > 2 + (o.alliesAtOrigin or 0) then
 		return "break", "outnumbered"
 	end
-	return "keep", "healed"
+	return "keep", hurt and "hurt" or "healed"
+end
+
+-- Whether the ally's chase goes on without Io: o.chasing (it is after an enemy hero) and no more enemy heroes near it
+-- (o.enemiesThere) than the ally and the allied heroes near it, Io not counted (o.alliesThere). It needs RETURN_KEEP_HP,
+-- or CHASE_MIN_HP when the only enemy there has a smaller share of its HP left (o.preyHp).
+function RelocateRules.ChaseStays(o)
+	local enemies = o.enemiesThere or 0
+	if o.chasing ~= true or enemies < 1 or 1 + (o.alliesThere or 0) < enemies then
+		return false
+	end
+	if o.allyHp >= RelocateRules.RETURN_KEEP_HP then
+		return true
+	end
+	return enemies == 1 and o.allyHp >= RelocateRules.CHASE_MIN_HP and (o.preyHp or 1) < o.allyHp
+end
+
+-- Glimmer Cape on Io herself just before the forced return (maintainer, 2026-12-26: "io should still save cores, even if
+-- sacrificing her. probably build glimmer so that when the relocate almost ends, she can use it on herself"). In games
+-- 200-253 she died within 8 s of 11 of 90 returns: 10 of the 38 with an enemy at the return spot, 1 of the 52 without.
+-- item_glimmer_cape (game data 2026-12-11): initial_fade_delay 0.5, secondary_fade_delay 0.5 (after another cast, such
+-- as the tether break), duration 5, barrier_block 375. Ordered GLIMMER_LEAD before the return, half a second before the
+-- tether decision (RETURN_DECIDE), it has faded by the landing and lasts about 3.5 s after it.
+-- o = { left = seconds to the return, have = the item is in a main slot, ready = it can be cast (cooldown, mana),
+-- on = its invisibility is already on her, enemies = enemy heroes at the return spot (seen now, or since Io left) }.
+-- Returns cast, why: true "enemies"; false "early" | "late" | "no-item" | "on" | "no-enemy" | "not-ready".
+RelocateRules.RETURN_DECIDE = 1.0
+RelocateRules.GLIMMER_LEAD = 1.5
+RelocateRules.GLIMMER_LAST = 0.1
+-- Seconds after the return until the log says whether Io lived through it.
+RelocateRules.RETURN_WATCH = 8
+function RelocateRules.GlimmerReturn(o)
+	local left = o.left or math.huge
+	if left > RelocateRules.GLIMMER_LEAD then
+		return false, "early"
+	end
+	if left <= RelocateRules.GLIMMER_LAST then
+		return false, "late"
+	end
+	if not o.have then
+		return false, "no-item"
+	end
+	if o.on then
+		return false, "on"
+	end
+	if (o.enemies or 0) < 1 then
+		return false, "no-enemy"
+	end
+	if not o.ready then
+		return false, "not-ready"
+	end
+	return true, "enemies"
+end
+
+-- The glimmer hold: from the Cape's order until the relocate-back line reads her invisibility (GLIMMER_HOLD_AFTER s
+-- after the return), Io gives move orders only, no attack and no cast. Game 256: 2 of 4 returns with the Cape read
+-- invisible=false, after the defend mode's attack-move / attack orders (t=3092, t=6002-6005) and her own Tether
+-- (t=3093) within 2 s of the Cape. What breaks the Cape's invisibility is unverified: items.txt (2026-12-11) and the
+-- datafeed (item 254) name only initial_fade_delay 0.5 and secondary_fade_delay 0.5, not the breakers; the hold
+-- assumes an attack or a cast does, as for the other invisibility items. The tether break (RelocateRules.ReturnDecision)
+-- still goes out: the ally stays home only by it.
+-- o = { ordered = the Cape was ordered on this Relocate, orderAt = when its cast showed (else the first order),
+-- done = the cast is settled, cast = it went off, on = her invisibility or the Cape's modifier is on, alive, now,
+-- returnAt }.
+-- Returns hold, why: true "invisible" | "fading"; false "none" | "dead" | "not-cast" | "landed" | "gone".
+RelocateRules.GLIMMER_HOLD_AFTER = 1.5
+-- Seconds from the order in which neither the modifier nor the invisibility shows yet (initial_fade_delay 0.5 + thinks).
+RelocateRules.GLIMMER_FADE_GRACE = 0.8
+-- The cast hold (bot._castHoldUntil) is set this far ahead, every think: it runs out by itself if her think stops.
+RelocateRules.GLIMMER_HOLD_STEP = 0.3
+function RelocateRules.GlimmerHold(o)
+	if not o.ordered then
+		return false, "none"
+	end
+	if not o.alive then
+		return false, "dead"
+	end
+	if o.done and not o.cast then
+		return false, "not-cast"
+	end
+	if o.now >= (o.returnAt or 0) + RelocateRules.GLIMMER_HOLD_AFTER then
+		return false, "landed"
+	end
+	if o.on then
+		return true, "invisible"
+	end
+	if o.now - (o.orderAt or o.now) <= RelocateRules.GLIMMER_FADE_GRACE then
+		return true, "fading"
+	end
+	return false, "gone"
 end
 
 -- Rescue Relocate (maintainer, 2026-11-22: tether a healthy, ready ally and Relocate onto a gank in another lane,
@@ -303,12 +415,21 @@ function RelocateRules.PartnerScore(o)
 	return (o.readySpells or 0) + (o.ultReady and 2 or 0) + o.hp
 end
 
--- The relocated ally's own think: rec = { teleportAt, returnAt, released } from Io's cast. Holds TPs (and pulls the
+-- The relocated ally's own think: rec = { teleportAt, returnAt, released } from Io's cast. Holds TPs from the cast (and pulls the
 -- ally back to Io when farther than 700, so the tether holds for the return) from the teleport until the return,
 -- while the ally is at its fountain (distFountain under 2500: it really came along) and Io has not let it go
 -- (released: Io broke the tether, the ally stays home). Returns holdTp, moveBack.
+-- Also during the cast delay, before the teleport: the ally does not start a TP of its own then, since the Relocate
+-- takes it home anyway (live game 2026-12-26 16:44: Magnus at 15% HP began a TP home 1 s after Io's Relocate cast; it
+-- was cancelled for another reason and the Relocate landed). A cancelled Relocate clears the record, so the hold ends.
 function RelocateRules.AllyHold(rec, now, distFountain, distIo)
-	if rec == nil or rec.released or now < rec.teleportAt or now >= rec.returnAt or distFountain >= 2500 then
+	if rec == nil or rec.released or now >= rec.returnAt then
+		return false, false
+	end
+	if now < rec.teleportAt then
+		return true, false
+	end
+	if distFountain >= 2500 then
 		return false, false
 	end
 	return true, distIo ~= nil and distIo > 700
@@ -323,14 +444,15 @@ RelocateRules.TETHER_SWITCH_FULL_HP = 0.9
 RelocateRules.TETHER_SWITCH_HURT_HP = 0.5
 RelocateRules.TETHER_SWITCH_EVERY = 5
 
--- The index of the lowest-HP entry of candidates ({ hp = ratio }, ...), or nil for an empty list. A tie keeps the
--- earlier entry.
-function RelocateRules.LowestHp(candidates)
-	local best, bestHp = nil, math.huge
+-- Who gets the tether: the index of the lowest-HP entry of candidates ({ hp = ratio, coreInDanger }, ...), or nil for
+-- an empty list. A core in danger (TetherRules.InDanger) goes before everybody else (maintainer, 2026-12-26: "core is
+-- more crucial"). A tie keeps the earlier entry.
+function RelocateRules.TetherPick(candidates)
+	local best, bestHp, bestCore = nil, math.huge, false
 	for i, candidate in ipairs(candidates or {}) do
-		local hp = candidate.hp or 1
-		if hp < bestHp then
-			best, bestHp = i, hp
+		local hp, core = candidate.hp or 1, candidate.coreInDanger == true
+		if core and not bestCore or core == bestCore and hp < bestHp then
+			best, bestHp, bestCore = i, hp, core
 		end
 	end
 	return best
@@ -339,16 +461,19 @@ end
 -- Break the tether so the next think tethers a hurt ally instead? o.tetheredHp / o.tetheredFighting (the ally on the
 -- tether now), o.hurtHp / o.hurtFighting (the most hurt other ally in cast range; hurtHp nil when none), o.sinceSwitch
 -- (seconds since the last switch, nil: never), o.breakReady (the break is castable), o.tetherReady (the tether's 12s
--- cooldown is over and Io has its 40 mana, so the new tether goes out at once). Returns switch, why.
+-- cooldown is over and Io has its 40 mana, so the new tether goes out at once). o.coreInDanger: a support is on the
+-- tether and a core in cast range is in danger; he goes first, whatever the support is doing. Returns switch, why.
 function RelocateRules.TetherSwitch(o)
-	if o.hurtHp == nil then
-		return false, "no-hurt"
-	end
-	if (o.tetheredHp or 0) < RelocateRules.TETHER_SWITCH_FULL_HP or o.tetheredFighting then
-		return false, "tethered-busy"
-	end
-	if o.hurtHp >= RelocateRules.TETHER_SWITCH_HURT_HP or o.hurtFighting then
-		return false, "hurt-busy"
+	if not o.coreInDanger then
+		if o.hurtHp == nil then
+			return false, "no-hurt"
+		end
+		if (o.tetheredHp or 0) < RelocateRules.TETHER_SWITCH_FULL_HP or o.tetheredFighting then
+			return false, "tethered-busy"
+		end
+		if o.hurtHp >= RelocateRules.TETHER_SWITCH_HURT_HP or o.hurtFighting then
+			return false, "hurt-busy"
+		end
 	end
 	if o.sinceSwitch ~= nil and o.sinceSwitch < RelocateRules.TETHER_SWITCH_EVERY then
 		return false, "throttle"
@@ -356,7 +481,7 @@ function RelocateRules.TetherSwitch(o)
 	if not o.breakReady or not o.tetherReady then
 		return false, "not-ready"
 	end
-	return true, "switch"
+	return true, o.coreInDanger and "core" or "hurt"
 end
 
 return RelocateRules

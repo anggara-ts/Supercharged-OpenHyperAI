@@ -86,9 +86,9 @@ local heroConfig = buildHeroConfig(bot, {
 			"item_ring_of_regen",
 			"item_headdress",
 			"item_ring_of_basilius",
-			"item_holy_locket",
-			"item_arcane_boots",
 			"item_glimmer_cape",
+			"item_arcane_boots",
+			"item_holy_locket",
 			"item_guardian_greaves",
 			"item_vladmir",
 			"item_pipe",
@@ -105,10 +105,10 @@ local heroConfig = buildHeroConfig(bot, {
 			"item_faerie_fire",
 			"item_headdress",
 			"item_ring_of_basilius",
-			"item_holy_locket",
-			"item_arcane_boots",
-			"item_buckler",
 			"item_glimmer_cape",
+			"item_arcane_boots",
+			"item_holy_locket",
+			"item_buckler",
 			"item_vladmir",
 			"item_guardian_greaves",
 			"item_heart",
@@ -282,12 +282,13 @@ local function considerTether(trip)
 				end
 			end
 			if reason ~= nil then
-				candidates[#candidates + 1] = { hero = allyHero, hp = facts.allyHp }
+				local coreInDanger = TetherRules.InDanger(facts) and Fu.IsCore(allyHero)
+				candidates[#candidates + 1] = { hero = allyHero, hp = facts.allyHp, coreInDanger = coreInDanger }
 				why[#candidates] = reason
 			end
 		end
 	end
-	local pick = RelocateRules.LowestHp(candidates)
+	local pick = RelocateRules.TetherPick(candidates)
 	if pick == nil then
 		if trip ~= nil then
 			logTether("trip-" .. trip, "tether-skip why=trip task=" .. trip)
@@ -314,17 +315,21 @@ end
 -- Break a tether held on a full-HP ally out of a fight when another ally in cast range is under half HP and out of a
 -- fight (#47, game 240 78:07), so the next think tethers the hurt one (RelocateRules.TetherSwitch). Returns true when
 -- it ordered the break. Not during a Relocate (the caller checks: the tether there is the Relocate's own).
-local function considerTetherSwitch()
+-- coreOnly: the other reason, a core in danger while a support is on the tether (maintainer, 2026-12-26: "Io can skip
+-- saving a support. core is more crucial"). It is asked before the support's own save.
+local function considerTetherSwitch(coreOnly)
 	local tethered = bot.stateTetheredHero
 	if not isTethered() or not IsValidHero(tethered) or tetherBreakAbility == nil then
 		return false
 	end
 	-- Not in lane: the hurt ally is in no fight, which is no lane reason (TetherRules.LaneReason), so the break would
-	-- leave Io without a tether.
-	if Fu.IsInLaningPhase() then
+	-- leave Io without a tether. A core in danger is one.
+	local laning = Fu.IsInLaningPhase()
+	if coreOnly and Fu.IsCore(tethered) or laning and not coreOnly then
 		return false
 	end
 	local castRange = tetherAbility:GetCastRange()
+	local ioLow = ioLowNow()
 	local hurt, hurtHp = nil, nil
 	for _, allyHero in ipairs(bot:GetNearbyHeroes(castRange, false, BotMode.None) or {}) do
 		if
@@ -333,6 +338,12 @@ local function considerTetherSwitch()
 			and allyHero:IsAlive()
 			and not allyHero:IsIllusion()
 			and (hurtHp == nil or Fu.GetHP(allyHero) < hurtHp)
+			and (
+				not coreOnly
+				or allyHero:WasRecentlyDamagedByAnyHero(2.0)
+					and Fu.IsCore(allyHero)
+					and TetherRules.SwitchOk(tetherFacts(allyHero, ioLow, laning))
+			)
 		then
 			hurt, hurtHp = allyHero, Fu.GetHP(allyHero)
 		end
@@ -341,7 +352,8 @@ local function considerTetherSwitch()
 		return false
 	end
 	local now = DotaTime()
-	local switch = RelocateRules.TetherSwitch({
+	local switch, why = RelocateRules.TetherSwitch({
+		coreInDanger = coreOnly,
 		tetheredHp = Fu.GetHP(tethered),
 		tetheredFighting = isFighting(tethered),
 		hurtHp = hurtHp,
@@ -358,13 +370,14 @@ local function considerTetherSwitch()
 	pcall(
 		print,
 		string.format(
-			"[SHy-WISP] t=%.0f wisp tether-switch from=%s fromHp=%.2f to=%s toHp=%.2f dist=%d",
+			"[SHy-WISP] t=%.0f wisp tether-switch from=%s fromHp=%.2f to=%s toHp=%.2f dist=%d why=%s",
 			now,
 			string.gsub(tethered:GetUnitName(), "npc_dota_hero_", ""),
 			Fu.GetHP(tethered),
 			string.gsub(hurt:GetUnitName(), "npc_dota_hero_", ""),
 			hurtHp,
-			GetUnitToUnitDistance(bot, hurt)
+			GetUnitToUnitDistance(bot, hurt),
+			why
 		)
 	)
 	bot:Action_UseAbility(tetherBreakAbility)
@@ -524,8 +537,26 @@ local function considerRelocateSave()
 	-- The short-window loss (RelocateRules.ShortLoss) reads a burst sooner than the 1.25s rate (game 216, #199).
 	local rate = RelocateRules.LossRate(allySamples.samples)
 	local short = RelocateRules.ShortLoss(allySamples.samples)
-	local needed, why, ttd, ramp =
-		RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, enemyHeroCount(ally, 1200), short)
+	local allyEnemies = enemyHeroCount(ally, 1200)
+	local needed, why, ttd, ramp = RelocateRules.SaveNeeded(Fu.GetHP(ally), rate, delay, allyEnemies, short)
+	if needed and RelocateRules.SkipsSupport(Fu.IsCore(ally), Fu.GetHP(ally), allyEnemies) then
+		-- A support that will be dead before the teleport: Io keeps Relocate for a core. Once per 5s per bot.
+		needed = false
+		local now = DotaTime()
+		if now >= (bot._wispSkipSupportAt or -999) then
+			bot._wispSkipSupportAt = now + 5
+			print(
+				string.format(
+					"[SHy-WISP] t=%.0f wisp relocate-skip why=support ally=%s hp=%.2f enemies=%d would=%s",
+					now,
+					shortName(ally),
+					Fu.GetHP(ally),
+					allyEnemies,
+					why
+				)
+			)
+		end
+	end
 	if not needed and why == "too-late" then
 		-- The ally dies before the delay ends (game 231): Io keeps Relocate. Once per 5s per bot.
 		local now = DotaTime()
@@ -716,9 +747,11 @@ local function rescueCheck(hero, delay)
 		alliesThere = math.max(0, #(hero:GetNearbyHeroes(1200, false, BotMode.None) or {}) - 1),
 	})
 end
--- A far ally to go to: ganked (RescueCheck) or in a teamfight (the old join rule: in a fight and hit by a hero).
+-- A far ally to go to: ganked (RescueCheck) or in a teamfight (the old join rule: in a fight and hit by a hero). A
+-- ganked core goes before everybody else, then the first one found.
 local function findOffenseTarget(delay)
 	local now = DotaTime()
+	local first = nil
 	local tooLate, tooLateTtd, held = nil, nil, false
 	for _, hero in ipairs(GetUnitList(UnitType.AlliedHeroes)) do
 		if
@@ -733,17 +766,23 @@ local function findOffenseTarget(delay)
 			local ok, why, ttd = rescueCheck(hero, delay)
 			local holding = now < (rescueTooLateUntil[id] or -999)
 			if ok and not holding then
-				return { ally = hero, kind = "rescue", ttd = ttd }
-			end
-			if why == "too-late" or holding then
+				local plan = { ally = hero, kind = "rescue", ttd = ttd }
+				if Fu.IsCore(hero) then
+					return plan
+				end
+				first = first or plan
+			elseif why == "too-late" or holding then
 				if why == "too-late" then
 					rescueTooLateUntil[id] = now + RelocateRules.RESCUE_TOO_LATE_HOLD
 				end
 				tooLate, tooLateTtd, held = hero, ttd, why ~= "too-late"
-			elseif Fu.IsInTeamFight(hero, 1200) and hero:WasRecentlyDamagedByAnyHero(2) then
-				return { ally = hero, kind = "join", ttd = ttd }
+			elseif first == nil and Fu.IsInTeamFight(hero, 1200) and hero:WasRecentlyDamagedByAnyHero(2) then
+				first = { ally = hero, kind = "join", ttd = ttd }
 			end
 		end
+	end
+	if first ~= nil then
+		return first
 	end
 	if tooLate ~= nil then
 		logSkip(
@@ -921,6 +960,13 @@ local function releaseOrderHold(state)
 		end
 		state.holdUntil = nil
 	end
+	-- The glimmer hold (glimmerHold below) is held the same way.
+	if state ~= nil and state.glimmerHoldUntil ~= nil then
+		if bot._castHoldUntil == state.glimmerHoldUntil then
+			bot._castHoldUntil = nil
+		end
+		state.glimmerHoldUntil = nil
+	end
 end
 local function logOrderDropped(state, why)
 	print(
@@ -1027,6 +1073,21 @@ local function heroesNear(listType, loc, radius, skipA, skipB)
 	end
 	return count
 end
+-- For RelocateRules.ChaseStays: is an ally after an enemy hero now, the allied heroes near it (not Io, not itself), the
+-- real enemy heroes near it (visible, or more by the last 5s) and the HP share of the one in sight.
+local function chaseRead(ally)
+	local location = ally:GetLocation()
+	local visible = Fu.GetEnemiesNearLoc(location, 1200)
+	local seen = enemiesSeenNear(location, 1200)
+	local target = ally:GetAttackTarget()
+	local hitsHero = IsValidHero(target) and target:GetTeam() ~= bot:GetTeam()
+	return {
+		chasing = #visible > 0 and (hitsHero or Fu.IsGoingOnSomeone(ally)),
+		alliesThere = heroesNear(UnitType.AlliedHeroes, location, 1200, bot, ally),
+		enemiesThere = math.max(#visible, seen),
+		preyHp = visible[1] ~= nil and Fu.GetHP(visible[1]) or nil,
+	}
+end
 -- Seconds to Io's return: the return modifier when the API shows it, else the timer from the cast.
 local function returnLeft(state, now)
 	local ok, left = pcall(function()
@@ -1066,6 +1127,176 @@ local function disableDuringCast()
 		return "cycloned"
 	end
 	return nil
+end
+-- Enemy heroes at the spot Io returns to: the visible ones, or more by the last-seen info since Io left (2s before the
+-- teleport on). Games 071 t=1164 and 073 t=1272: the allies there had died, the spot was fogged, the visible count was
+-- low, and "keep" sent both back into 4-5 enemies (both dead 4-7s later). Returns the count, visible, seen.
+local function enemiesAtReturn(state, now)
+	local visible = heroesNear(UnitType.EnemyHeroes, state.origin, 1500)
+	local seen = enemiesSeenNear(state.origin, 1500, now - state.teleportAt + 2)
+	return math.max(visible, seen), visible, seen
+end
+-- Glimmer Cape on Io herself before the return (RelocateRules.GlimmerReturn), ordered again every think until its
+-- cooldown shows the cast: a single order can be lost (see the pending Relocate above). Returns true when it ordered.
+-- Line (once per Relocate): [SHy-WISP] relocate-glimmer cast=true|false why= left= enemies= hp= mana=.
+local function glimmerBeforeReturn(state, now, left)
+	if state.glimmerDone or left > RelocateRules.GLIMMER_LEAD then
+		return false
+	end
+	local glimmer = Fu.GetComboItem(bot, "item_glimmer_cape")
+	local cast = state.glimmerOrdered == true and glimmer ~= nil and glimmer:GetCooldownTimeRemaining() > 0
+	local order, why = false, "cast"
+	if not cast then
+		state.glimmerEnemies = enemiesAtReturn(state, now)
+		order, why = RelocateRules.GlimmerReturn({
+			left = left,
+			have = glimmer ~= nil,
+			ready = glimmer ~= nil and glimmer:IsFullyCastable(),
+			on = bot:HasModifier("modifier_item_glimmer_cape_fade"),
+			enemies = state.glimmerEnemies,
+		})
+	end
+	if order then
+		state.glimmerOrdered = true
+		state.glimmerOrderAt = state.glimmerOrderAt or now
+		-- The glimmer hold from the first order on: a mode's attack-move in the next frame would break the fade.
+		state.glimmerHoldUntil = now + RelocateRules.GLIMMER_HOLD_STEP
+		bot._castHoldUntil = math.max(bot._castHoldUntil or -1, state.glimmerHoldUntil)
+		bot:Action_UseAbilityOnEntity(glimmer, bot)
+		return true
+	end
+	-- Not cast yet: an enemy may still show up at the spot, the mana or the cooldown may come back, until the last moment.
+	if not cast and why ~= "late" and why ~= "no-item" then
+		state.glimmerWhy = why
+		return false
+	end
+	state.glimmerDone = true
+	state.glimmerCast = cast
+	-- The fade grace of the glimmer hold counts from here: the cooldown can show the cast a few thinks after the order.
+	state.glimmerCastAt = cast and now or nil
+	print(
+		string.format(
+			"[SHy-WISP] t=%.0f wisp relocate-glimmer cast=%s why=%s left=%.1f enemies=%d hp=%.2f mana=%.0f",
+			now,
+			tostring(cast),
+			why == "late" and (state.glimmerWhy or why) or why,
+			left,
+			state.glimmerEnemies or 0,
+			Fu.GetHP(bot),
+			bot:GetMana()
+		)
+	)
+	return false
+end
+-- Was Io's current order an attack (Valve's attack mode is not held by the cast hold; our move replaces it)?
+local function attackOrderNow()
+	local ok, action = pcall(function()
+		return bot:GetCurrentActionType()
+	end)
+	if not ok or action == nil then
+		return false
+	end
+	return (BOT_ACTION_TYPE_ATTACK ~= nil and action == BOT_ACTION_TYPE_ATTACK)
+		or (BOT_ACTION_TYPE_ATTACKMOVE ~= nil and action == BOT_ACTION_TYPE_ATTACKMOVE)
+end
+-- The glimmer hold (RelocateRules.GlimmerHold): while Io's own Cape fades or hides her around the return, move orders
+-- only. The cast hold (bot._castHoldUntil, renewed every think) skips our Lua mode Thinks (OhaCastGuard) and the item
+-- think, which calls X.CastHoldTick and so this; Io's own casts wait as this returns true. The move goes out after the
+-- mode Think of the frame, so it also replaces an attack from Valve's attack mode. She walks to the ally who comes
+-- along on the tether (it holds), else stands until the return and walks home after it. Returns true when it ordered.
+-- Lines (once per Relocate): [SHy-WISP] glimmer-hold start left= tethered= and glimmer-hold end why= secs= moves=
+-- attacks= atReturn= invisible= (attacks: thinks that found an attack order to replace; atReturn: invisible at the
+-- first think after the return).
+local function glimmerHold(state, now)
+	local hold, why = RelocateRules.GlimmerHold({
+		ordered = state.glimmerOrdered == true,
+		orderAt = state.glimmerCastAt or state.glimmerOrderAt,
+		done = state.glimmerDone == true,
+		cast = state.glimmerCast == true,
+		on = bot:IsInvisible() or bot:HasModifier("modifier_item_glimmer_cape_fade"),
+		alive = bot:IsAlive(),
+		now = now,
+		returnAt = state.returnAt,
+	})
+	local h = state.glimmerHoldLog
+	-- Once ended it stays ended (one start and one end line per Relocate).
+	if not hold or (h ~= nil and h.ended) then
+		releaseOrderHold(state)
+		if h ~= nil and not h.ended then
+			h.ended = true
+			print(
+				string.format(
+					"[SHy-WISP] t=%.0f wisp glimmer-hold end why=%s secs=%.1f moves=%d attacks=%d atReturn=%s invisible=%s",
+					now,
+					why,
+					now - h.at,
+					h.moves,
+					h.attacks,
+					h.atReturn == nil and "-" or tostring(h.atReturn),
+					tostring(bot:IsInvisible())
+				)
+			)
+		end
+		return false
+	end
+	if h == nil then
+		h = { at = now, moves = 0, attacks = 0 }
+		state.glimmerHoldLog = h
+		print(
+			string.format(
+				"[SHy-WISP] t=%.0f wisp glimmer-hold start left=%.1f tethered=%s",
+				now,
+				state.returnAt - now,
+				tostring(isTethered())
+			)
+		)
+	end
+	if h.atReturn == nil and now >= state.returnAt then
+		h.atReturn = bot:IsInvisible()
+	end
+	state.glimmerHoldUntil = now + RelocateRules.GLIMMER_HOLD_STEP
+	bot._castHoldUntil = math.max(bot._castHoldUntil or -1, state.glimmerHoldUntil)
+	if attackOrderNow() then
+		h.attacks = h.attacks + 1
+	end
+	local tethered = bot.stateTetheredHero
+	local target
+	if
+		not state.breakTether
+		and isTethered()
+		and unitAlive(tethered)
+		and GetUnitToUnitDistance(bot, tethered) > 250
+	then
+		target = tethered:GetLocation()
+	elseif now >= state.returnAt then
+		target = Fu.GetTeamFountain()
+	else
+		target = bot:GetLocation()
+	end
+	bot:Action_MoveToLocation(target)
+	h.moves = h.moves + 1
+	return true
+end
+-- Did Io live through the return? Set when the return is over (relocateTick), read every think; Io's own think may not
+-- run while she is dead, so her deaths are counted. Line, RelocateRules.RETURN_WATCH s after the return:
+-- [SHy-WISP] relocate-after died= glimmer= enemies= hp=.
+local returnWatch = nil
+local function watchReturn()
+	local watch = returnWatch
+	if watch == nil or DotaTime() < watch.at then
+		return
+	end
+	returnWatch = nil
+	print(
+		string.format(
+			"[SHy-WISP] t=%.0f wisp relocate-after died=%s glimmer=%s enemies=%d hp=%.2f",
+			DotaTime(),
+			tostring(GetHeroDeaths(bot:GetPlayerID()) > watch.deaths),
+			tostring(watch.glimmer),
+			watch.enemies,
+			bot:IsAlive() and Fu.GetHP(bot) or 0
+		)
+	)
 end
 -- Follows one Relocate from the order to the return: the cast line once the cooldown shows it went off, the result
 -- after the teleport, the keep / break decision before the return, and where both ended up. Returns true when it
@@ -1292,29 +1523,37 @@ local function relocateTick()
 		return false
 	end
 	local left, leftSource = returnLeft(state, now)
+	-- Glimmer Cape first, then the tether decision and its break; a Cape not cast by then is tried again after them.
+	if left > RelocateRules.RETURN_DECIDE and glimmerBeforeReturn(state, now, left) then
+		return true
+	end
 	if not state.decided then
 		if state.kind == "self" or state.ally == nil then
 			state.decided = true
-		elseif left <= 1.0 then
+		elseif left <= RelocateRules.RETURN_DECIDE then
 			state.decided = true
 			local allyAlive = unitAlive(state.ally)
-			-- Enemies at the spot they return to: the visible ones, or more by the last-seen info since Io left
-			-- (2s before the teleport on). Games 071 t=1164 and 073 t=1272: the allies there had died, the spot was
-			-- fogged, the visible count was low, and "keep" sent both back into 4-5 enemies (both dead 4-7s later).
-			local visible = heroesNear(UnitType.EnemyHeroes, state.origin, 1500)
-			local seen = enemiesSeenNear(state.origin, 1500, now - state.teleportAt + 2)
-			local enemiesAtOrigin = math.max(visible, seen)
+			local enemiesAtOrigin, visible, seen = enemiesAtReturn(state, now)
 			local alliesAtOrigin = heroesNear(UnitType.AlliedHeroes, state.origin, 1500, bot, state.ally)
+			local offense = state.kind == "join" or state.kind == "rescue"
+			local chase = offense and allyAlive and chaseRead(state.ally) or {}
+			-- The tether to this ally, not just any: game 255 t=2371-2376, the one to Techies broke on range, she
+			-- tethered Magnus, and the return read "keep why=hurt" for Techies at 9% HP, who stayed in the enemy base.
 			local decision, why = RelocateRules.ReturnDecision({
 				allyAlive = allyAlive,
-				tetherUp = isTethered(),
+				tetherUp = isTethered() and bot.stateTetheredHero == state.ally,
 				allyHp = allyAlive and Fu.GetHP(state.ally) or 0,
 				alliesAtOrigin = alliesAtOrigin,
 				enemiesAtOrigin = enemiesAtOrigin,
+				offense = offense,
+				chasing = chase.chasing,
+				alliesThere = chase.alliesThere,
+				enemiesThere = chase.enemiesThere,
+				preyHp = chase.preyHp,
 			})
 			print(
 				string.format(
-					"[SHy-WISP] t=%.0f wisp relocate-return %s why=%s ally=%s hp=%.2f left=%.1f src=%s ours=%d enemies=%d visible=%d seen=%d",
+					"[SHy-WISP] t=%.0f wisp relocate-return %s why=%s ally=%s hp=%.2f left=%.1f src=%s ours=%d enemies=%d visible=%d seen=%d kind=%s chase=%s there=%dv%d prey=%.2f",
 					now,
 					decision,
 					why,
@@ -1325,7 +1564,12 @@ local function relocateTick()
 					alliesAtOrigin + 2,
 					enemiesAtOrigin,
 					visible,
-					seen
+					seen,
+					tostring(state.kind),
+					tostring(chase.chasing or false),
+					(chase.alliesThere or 0) + 1,
+					chase.enemiesThere or 0,
+					chase.preyHp or -1
 				)
 			)
 			if decision == "break" then
@@ -1344,16 +1588,31 @@ local function relocateTick()
 			return true
 		end
 	end
-	if now >= state.returnAt + 1.5 then
+	if left <= RelocateRules.RETURN_DECIDE and glimmerBeforeReturn(state, now, left) then
+		return true
+	end
+	-- Hidden by the Cape: move orders only until the line below reads the invisibility (game 256).
+	if glimmerHold(state, now) then
+		return true
+	end
+	if now >= state.returnAt + RelocateRules.GLIMMER_HOLD_AFTER then
 		print(
 			string.format(
-				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d",
+				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d glimmer=%s invisible=%s",
 				now,
 				state.allyName,
 				Fu.GetDistanceFromAllyFountain(bot),
-				unitAlive(state.ally) and Fu.GetDistanceFromAllyFountain(state.ally) or -1
+				unitAlive(state.ally) and Fu.GetDistanceFromAllyFountain(state.ally) or -1,
+				tostring(state.glimmerCast == true),
+				tostring(bot:IsInvisible())
 			)
 		)
+		returnWatch = {
+			at = state.returnAt + RelocateRules.RETURN_WATCH,
+			deaths = state.ioDeaths,
+			glimmer = state.glimmerCast == true,
+			enemies = state.glimmerEnemies or 0,
+		}
 		clearRelocate()
 	end
 	return false
@@ -1856,12 +2115,17 @@ local function skillsComplement()
 	sampleHp()
 	watchTether()
 	watchLaneMana()
+	watchReturn()
 	local ordered = guardedRelocateTick()
 	local released = escapeTick()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or ordered or released then
 		return
 	end
 	nearbyEnemies = bot:GetNearbyHeroes(1600, true, BotMode.None) or {}
+	-- A core in danger goes before a support on the tether, also before that support's save.
+	if relocateState == nil and considerTetherSwitch(true) then
+		return
+	end
 	-- The save goes first: a danger think used to cast Spirits or Overcharge instead (#47). Only a Relocate for Io
 	-- herself waits for the escape Tether: that one works at once, Relocate takes 3 to 3.5 s and can follow from the
 	-- new spot.
