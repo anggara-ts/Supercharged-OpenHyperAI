@@ -32,8 +32,8 @@ Rules.AHEAD_STRAIGHT = 5 / 6
 --   fleeing    he runs straight away from us in a chase
 --   drawnAt    the share of that way he has done when the ring is drawn (cast point / (cast point + delay))
 -- Half the way has both "he stops here" and "he walks on" in the ring, and never more than half the radius (AHEAD), so
--- that he can turn back too, or five sixths when he runs straight on. A fleeing hero does not turn back: the middle between where the ring is drawn and where it hits
--- him.
+-- that he can turn back too, or five sixths when he runs straight on. A fleeing hero does not turn back: the middle
+-- between where the ring is drawn and where it hits him.
 function Rules.Lead(path, stability, fleeing, radius, drawnAt)
 	if path < Rules.PATH_MIN then
 		return 0
