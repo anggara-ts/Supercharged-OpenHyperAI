@@ -406,9 +406,10 @@ T.test("defend outnumbered: outnumbered at the Ancient, one strong read sends no
 	T.ok(dist(order[2], ANCIENT) <= 800, "at the Ancient: " .. dist(order[2], ANCIENT))
 	local line = printedSince(from, "hg%-fight%-leash lane=zone act=fall%-back why=outnumbered")
 	T.ok(line ~= nil and string.find(line, "enemies=2 seen=2 allies=1", 1, true) ~= nil, tostring(line))
-	-- Two dead allies are back at the Ancient: three against two, out they go.
+	-- Two dead allies are back, behind the Ancient and about 3100 from the spot: they count, three against two, out
+	-- they go.
 	for i = 2, 3 do
-		radiant[i]._loc, radiant[i]._alive = Vector(ANCIENT.x + 200, ANCIENT.y + 200 * i, 0), true
+		radiant[i]._loc, radiant[i]._alive = Vector(ANCIENT.x - 700 - 100 * i, ANCIENT.y - 800, 0), true
 	end
 	order = thinkAt(g, 4)
 	T.eq(lastStep(), "hg-fight", "three against two")
