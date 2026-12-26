@@ -960,6 +960,13 @@ local function releaseOrderHold(state)
 		end
 		state.holdUntil = nil
 	end
+	-- The glimmer hold (glimmerHold below) is held the same way.
+	if state ~= nil and state.glimmerHoldUntil ~= nil then
+		if bot._castHoldUntil == state.glimmerHoldUntil then
+			bot._castHoldUntil = nil
+		end
+		state.glimmerHoldUntil = nil
+	end
 end
 local function logOrderDropped(state, why)
 	print(
@@ -1151,6 +1158,10 @@ local function glimmerBeforeReturn(state, now, left)
 	end
 	if order then
 		state.glimmerOrdered = true
+		state.glimmerOrderAt = state.glimmerOrderAt or now
+		-- The glimmer hold from the first order on: a mode's attack-move in the next frame would break the fade.
+		state.glimmerHoldUntil = now + RelocateRules.GLIMMER_HOLD_STEP
+		bot._castHoldUntil = math.max(bot._castHoldUntil or -1, state.glimmerHoldUntil)
 		bot:Action_UseAbilityOnEntity(glimmer, bot)
 		return true
 	end
@@ -1174,6 +1185,94 @@ local function glimmerBeforeReturn(state, now, left)
 		)
 	)
 	return false
+end
+-- Was Io's current order an attack (Valve's attack mode is not held by the cast hold; our move replaces it)?
+local function attackOrderNow()
+	local ok, action = pcall(function()
+		return bot:GetCurrentActionType()
+	end)
+	if not ok or action == nil then
+		return false
+	end
+	return (BOT_ACTION_TYPE_ATTACK ~= nil and action == BOT_ACTION_TYPE_ATTACK)
+		or (BOT_ACTION_TYPE_ATTACKMOVE ~= nil and action == BOT_ACTION_TYPE_ATTACKMOVE)
+end
+-- The glimmer hold (RelocateRules.GlimmerHold): while Io's own Cape fades or hides her around the return, move orders
+-- only. The cast hold (bot._castHoldUntil, renewed every think) skips our Lua mode Thinks (OhaCastGuard) and the item
+-- think, which calls X.CastHoldTick and so this; Io's own casts wait as this returns true. The move goes out after the
+-- mode Think of the frame, so it also replaces an attack from Valve's attack mode. She walks to the ally who comes
+-- along on the tether (it holds), else stands until the return and walks home after it. Returns true when it ordered.
+-- Lines (once per Relocate): [SHy-WISP] glimmer-hold start left= tethered= and glimmer-hold end why= secs= moves=
+-- attacks= atReturn= invisible= (attacks: thinks that found an attack order to replace; atReturn: invisible at the
+-- first think after the return).
+local function glimmerHold(state, now)
+	local hold, why = RelocateRules.GlimmerHold({
+		ordered = state.glimmerOrdered == true,
+		orderAt = state.glimmerOrderAt,
+		done = state.glimmerDone == true,
+		cast = state.glimmerCast == true,
+		on = bot:IsInvisible() or bot:HasModifier("modifier_item_glimmer_cape_fade"),
+		alive = bot:IsAlive(),
+		now = now,
+		returnAt = state.returnAt,
+	})
+	local h = state.glimmerHoldLog
+	if not hold then
+		releaseOrderHold(state)
+		if h ~= nil and not h.ended then
+			h.ended = true
+			print(
+				string.format(
+					"[SHy-WISP] t=%.0f wisp glimmer-hold end why=%s secs=%.1f moves=%d attacks=%d atReturn=%s invisible=%s",
+					now,
+					why,
+					now - h.at,
+					h.moves,
+					h.attacks,
+					h.atReturn == nil and "-" or tostring(h.atReturn),
+					tostring(bot:IsInvisible())
+				)
+			)
+		end
+		return false
+	end
+	if h == nil then
+		h = { at = now, moves = 0, attacks = 0 }
+		state.glimmerHoldLog = h
+		print(
+			string.format(
+				"[SHy-WISP] t=%.0f wisp glimmer-hold start left=%.1f tethered=%s",
+				now,
+				state.returnAt - now,
+				tostring(isTethered())
+			)
+		)
+	end
+	if h.atReturn == nil and now >= state.returnAt then
+		h.atReturn = bot:IsInvisible()
+	end
+	state.glimmerHoldUntil = now + RelocateRules.GLIMMER_HOLD_STEP
+	bot._castHoldUntil = math.max(bot._castHoldUntil or -1, state.glimmerHoldUntil)
+	if attackOrderNow() then
+		h.attacks = h.attacks + 1
+	end
+	local tethered = bot.stateTetheredHero
+	local target
+	if
+		not state.breakTether
+		and isTethered()
+		and unitAlive(tethered)
+		and GetUnitToUnitDistance(bot, tethered) > 250
+	then
+		target = tethered:GetLocation()
+	elseif now >= state.returnAt then
+		target = Fu.GetTeamFountain()
+	else
+		target = bot:GetLocation()
+	end
+	bot:Action_MoveToLocation(target)
+	h.moves = h.moves + 1
+	return true
 end
 -- Did Io live through the return? Set when the return is over (relocateTick), read every think; Io's own think may not
 -- run while she is dead, so her deaths are counted. Line, RelocateRules.RETURN_WATCH s after the return:
@@ -1489,7 +1588,11 @@ local function relocateTick()
 	if left <= RelocateRules.RETURN_DECIDE and glimmerBeforeReturn(state, now, left) then
 		return true
 	end
-	if now >= state.returnAt + 1.5 then
+	-- Hidden by the Cape: move orders only until the line below reads the invisibility (game 256).
+	if glimmerHold(state, now) then
+		return true
+	end
+	if now >= state.returnAt + RelocateRules.GLIMMER_HOLD_AFTER then
 		print(
 			string.format(
 				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d glimmer=%s invisible=%s",

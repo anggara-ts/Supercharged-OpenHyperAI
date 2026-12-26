@@ -433,6 +433,39 @@ T.test("relocate: Glimmer Cape on Io just before the return, when an enemy waits
 	T.ok(R.GLIMMER_LEAD > R.RETURN_DECIDE, "before the tether decision")
 end)
 
+-- Game 256 t=3092-3094 and t=6002-6005: attack orders within 2 s of the Cape, relocate-back read invisible=false.
+T.test("relocate: move orders only while Io's own Glimmer Cape hides her around the return (game 256)", function()
+	local R = load()
+	local function ask(changes)
+		local o = {
+			ordered = true,
+			orderAt = 98.5,
+			done = true,
+			cast = true,
+			on = true,
+			alive = true,
+			now = 99,
+			returnAt = 100,
+		}
+		for key, value in pairs(changes) do
+			o[key] = value
+		end
+		local hold, why = R.GlimmerHold(o)
+		return (hold and "hold " or "free ") .. why
+	end
+	T.eq(ask({}), "hold invisible")
+	T.eq(ask({ ordered = false }), "free none", "no Cape on this Relocate")
+	T.eq(ask({ alive = false }), "free dead")
+	T.eq(ask({ cast = false }), "free not-cast", "the order never went out")
+	T.eq(ask({ done = false, cast = false, on = false, now = 98.6 }), "hold fading", "ordered, not seen yet")
+	T.eq(ask({ on = false, now = 99.25 }), "hold fading", "the fade delay")
+	T.eq(ask({ on = false, now = 99.375 }), "free gone", "dispelled or never on")
+	T.eq(ask({ now = 101.4 }), "hold invisible", "after the landing too")
+	T.eq(ask({ now = 100 + R.GLIMMER_HOLD_AFTER }), "free landed", "the relocate-back line has read it")
+	T.ok(R.GLIMMER_FADE_GRACE > 0.5, "covers initial_fade_delay 0.5 (items.txt 2026-12-11)")
+	T.ok(R.GLIMMER_HOLD_STEP < R.GLIMMER_FADE_GRACE, "a stopped think lets go soon")
+end)
+
 T.test("relocate: the tether goes to the most hurt candidate (#47, game 240)", function()
 	local R = load()
 	T.eq(R.TetherPick({}), nil)

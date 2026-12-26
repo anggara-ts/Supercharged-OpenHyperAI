@@ -303,6 +303,43 @@ function RelocateRules.GlimmerReturn(o)
 	return true, "enemies"
 end
 
+-- The glimmer hold: from the Cape's order until the relocate-back line reads her invisibility (GLIMMER_HOLD_AFTER s
+-- after the return), Io gives move orders only, no attack and no cast. Game 256: 2 of 4 returns with the Cape read
+-- invisible=false, after the defend mode's attack-move / attack orders (t=3092, t=6002-6005) and her own Tether
+-- (t=3093) within 2 s of the Cape. What breaks the Cape's invisibility is unverified: items.txt (2026-12-11) and the
+-- datafeed (item 254) name only initial_fade_delay 0.5 and secondary_fade_delay 0.5, not the breakers; the hold
+-- assumes an attack or a cast does, as for the other invisibility items. The tether break (RelocateRules.ReturnDecision)
+-- still goes out: the ally stays home only by it.
+-- o = { ordered = the Cape was ordered on this Relocate, orderAt = the first order, done = the cast is settled,
+-- cast = it went off, on = her invisibility or the Cape's modifier is on, alive, now, returnAt }.
+-- Returns hold, why: true "invisible" | "fading"; false "none" | "dead" | "not-cast" | "landed" | "gone".
+RelocateRules.GLIMMER_HOLD_AFTER = 1.5
+-- Seconds from the order in which neither the modifier nor the invisibility shows yet (initial_fade_delay 0.5 + thinks).
+RelocateRules.GLIMMER_FADE_GRACE = 0.8
+-- The cast hold (bot._castHoldUntil) is set this far ahead, every think: it runs out by itself if her think stops.
+RelocateRules.GLIMMER_HOLD_STEP = 0.3
+function RelocateRules.GlimmerHold(o)
+	if not o.ordered then
+		return false, "none"
+	end
+	if not o.alive then
+		return false, "dead"
+	end
+	if o.done and not o.cast then
+		return false, "not-cast"
+	end
+	if o.now >= (o.returnAt or 0) + RelocateRules.GLIMMER_HOLD_AFTER then
+		return false, "landed"
+	end
+	if o.on then
+		return true, "invisible"
+	end
+	if o.now - (o.orderAt or o.now) <= RelocateRules.GLIMMER_FADE_GRACE then
+		return true, "fading"
+	end
+	return false, "gone"
+end
+
 -- Rescue Relocate (maintainer, 2026-11-22: tether a healthy, ready ally and Relocate onto a gank in another lane,
 -- like Nature's Prophet's save-teleport). wisp_tether AbilityCastRange 1600 (7.42 game file): the partner must be
 -- within it.

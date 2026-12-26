@@ -43,7 +43,8 @@ local function scene(o)
 		end
 	end
 	bot.HasModifier = function(_, name)
-		return s.tethered and name == "modifier_wisp_tether"
+		return (s.tethered and name == "modifier_wisp_tether")
+			or (s.capeOn == true and name == "modifier_item_glimmer_cape_fade")
 	end
 	bot.IsInvisible = function()
 		return s.invisible == true
@@ -186,4 +187,68 @@ T.test("io: the Glimmer Cape goes before the tether break, and never in its way"
 	s.tethered = false
 	s.run(s.returnAt - 0.875)
 	T.eq(s.sent[#s.sent], CAPE, "the ally is free")
+end)
+
+-- Game 256 t=3091-3094: she came back alone (Magnus had died); within 2 s of the Cape the defend mode gave an attack-move
+-- and she tethered Techies, and relocate-back read invisible=false. Now: move orders only, from the Cape's order until
+-- that line, with the mode Thinks held.
+T.test("io: move orders only from the Cape until the line after the return reads it (game 256)", function()
+	local s = scene()
+	local hurt = Stub.teams[GetTeam()][3]
+	local moves = 0
+	s.bot.Action_MoveToLocation = function()
+		moves = moves + 1
+	end
+	s.bot.Action_AttackUnit = function(_, unit)
+		s.sent[#s.sent + 1] = "attack " .. unit:GetUnitName()
+	end
+	s.bot.Action_AttackMove = function()
+		s.sent[#s.sent + 1] = "attack-move"
+	end
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	s.run(s.returnAt - 1.625)
+	hurt._loc = s.bot:GetLocation()
+	hurt._hp = 0.4 * hurt._maxHp
+	s.run(s.returnAt - 1.5)
+	T.eq(table.concat(s.sent, ", "), CAPE)
+	T.ok(OhaCastGuard(s.bot), "the mode Thinks wait from the order on")
+	s.capeCd, s.capeOn = 15, true
+	s.run(s.returnAt - 1)
+	s.invisible = true
+	s.run(s.returnAt)
+	s.bot._loc = Vector(0, 0, 0)
+	s.run(s.returnAt + 1.375)
+	T.eq(table.concat(s.sent, ", "), CAPE, "no Tether, no attack, no other cast")
+	T.ok(moves >= 20, "a move every think: " .. moves)
+	T.ok(OhaCastGuard(s.bot), "still held after the landing")
+	T.ok(printedLine("glimmer%-hold start left=1%.%d tethered=false$"), "the start line")
+	T.eq(printedLine("glimmer%-hold end"), nil, "not over yet")
+	s.run(s.returnAt + 2)
+	T.ok(
+		printedLine("glimmer%-hold end why=landed secs=2%.%d moves=%d+ attacks=0 atReturn=true invisible=true$"),
+		"the end line"
+	)
+	T.ok(printedLine("relocate%-back .* glimmer=true invisible=true$"), "the line after the return")
+	T.eq(s.bot._castHoldUntil, nil, "the hold is let go")
+	T.ok(not OhaCastGuard(s.bot), "the mode Thinks run again")
+end)
+
+T.test("io: the glimmer hold lets go when the Cape does not hide her, or its order never went out", function()
+	-- Cast (the cooldown shows it), but neither the invisibility nor the modifier comes: dispelled, say.
+	local s = scene()
+	s.run(s.returnAt - 1.5)
+	T.eq(s.sent[1], CAPE)
+	s.capeCd = 15
+	s.run(s.returnAt - 0.75)
+	T.eq(printedLine("glimmer%-hold end"), nil, "the fade time")
+	s.run(s.returnAt - 0.5)
+	T.ok(printedLine("glimmer%-hold end why=gone .* atReturn=%- invisible=false$"), "let go")
+	T.eq(s.bot._castHoldUntil, nil)
+
+	-- The order never went out: the hold ends with the last try.
+	s = scene()
+	s.run(s.returnAt + 2)
+	T.eq(s.sent[1], CAPE)
+	T.ok(printedLine("relocate%-glimmer cast=false"), "never cast")
+	T.eq(s.bot._castHoldUntil, nil)
 end)
