@@ -67,6 +67,9 @@ Measured on the maintainer's laptop (build bebd18b, Dota client closed):
   timescale 4 and at 10. Above about 3.4 the setting changes nothing there; a late game with more units may run slower.
 - More games, not a faster game: two servers each kept 3.5x, so N servers give about N games in the time of one
   while N stays under the core count (memory per server not measured).
+- Each server showed about 8% of the laptop's CPU in Task Manager (maintainer, 2026-12-27: "same ~8% cpu usage each
+  instance so i think we can run up to 4 instances in parallel when you need it, or in series depending on your
+  needs"): up to `--instance 4` side by side.
 - The default stays at 4, the measured ceiling.
 
 ## Does a sped-up game play like a normal one?
