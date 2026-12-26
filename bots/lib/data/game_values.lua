@@ -7,6 +7,7 @@
 -- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues
 -- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and
 -- npc_abilities.txt; a list is per ability level, one number is the same on every level. 738 abilities.
+-- Hero[name]: AttackRange and Melee (AttackCapabilities DOTA_UNIT_CAP_MELEE_ATTACK) from scripts/npc/heroes. 129 heroes.
 local GameValues = {}
 
 GameValues.source = "2026-12-11"
@@ -2992,6 +2993,525 @@ GameValues.Ability = {
 
 GameValues.Item = {}
 
+GameValues.Hero = {
+	npc_dota_hero_abaddon = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_abyssal_underlord = {
+		AttackRange = 200,
+		Melee = true,
+	},
+	npc_dota_hero_alchemist = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_ancient_apparition = {
+		AttackRange = 675,
+		Melee = false,
+	},
+	npc_dota_hero_antimage = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_arc_warden = {
+		AttackRange = 625,
+		Melee = false,
+	},
+	npc_dota_hero_axe = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_bane = {
+		AttackRange = 425,
+		Melee = false,
+	},
+	npc_dota_hero_batrider = {
+		AttackRange = 400,
+		Melee = false,
+	},
+	npc_dota_hero_beastmaster = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_bex = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_bloodseeker = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_bounty_hunter = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_brewmaster = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_bristleback = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_broodmother = {
+		AttackRange = 175,
+		Melee = true,
+	},
+	npc_dota_hero_centaur = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_chaos_knight = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_chen = {
+		AttackRange = 650,
+		Melee = false,
+	},
+	npc_dota_hero_clinkz = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_crystal_maiden = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_dark_seer = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_dark_willow = {
+		AttackRange = 475,
+		Melee = false,
+	},
+	npc_dota_hero_dawnbreaker = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_dazzle = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_death_prophet = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_disruptor = {
+		AttackRange = 625,
+		Melee = false,
+	},
+	npc_dota_hero_doom_bringer = {
+		AttackRange = 175,
+		Melee = true,
+	},
+	npc_dota_hero_dragon_knight = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_drow_ranger = {
+		AttackRange = 625,
+		Melee = false,
+	},
+	npc_dota_hero_earth_spirit = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_earthshaker = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_elder_titan = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_ember_spirit = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_enchantress = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_enigma = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_faceless_void = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_furion = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_grimstroke = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_gyrocopter = {
+		AttackRange = 365,
+		Melee = false,
+	},
+	npc_dota_hero_hoodwink = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_huskar = {
+		AttackRange = 400,
+		Melee = false,
+	},
+	npc_dota_hero_invoker = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_jakiro = {
+		AttackRange = 400,
+		Melee = false,
+	},
+	npc_dota_hero_juggernaut = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_keeper_of_the_light = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_kez = {
+		AttackRange = 225,
+		Melee = true,
+	},
+	npc_dota_hero_kunkka = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_largo = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_legion_commander = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_leshrac = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_lich = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_life_stealer = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_lina = {
+		AttackRange = 670,
+		Melee = false,
+	},
+	npc_dota_hero_lion = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_lone_druid = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_luna = {
+		AttackRange = 330,
+		Melee = false,
+	},
+	npc_dota_hero_lycan = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_magnataur = {
+		AttackRange = 200,
+		Melee = true,
+	},
+	npc_dota_hero_marci = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_mars = {
+		AttackRange = 250,
+		Melee = true,
+	},
+	npc_dota_hero_medusa = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_meepo = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_mirana = {
+		AttackRange = 630,
+		Melee = false,
+	},
+	npc_dota_hero_monkey_king = {
+		AttackRange = 300,
+		Melee = true,
+	},
+	npc_dota_hero_morphling = {
+		AttackRange = 350,
+		Melee = false,
+	},
+	npc_dota_hero_muerta = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_naga_siren = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_necrolyte = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_nevermore = {
+		AttackRange = 525,
+		Melee = false,
+	},
+	npc_dota_hero_night_stalker = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_nyx_assassin = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_obsidian_destroyer = {
+		AttackRange = 450,
+		Melee = false,
+	},
+	npc_dota_hero_ogre_magi = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_omniknight = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_oracle = {
+		AttackRange = 625,
+		Melee = false,
+	},
+	npc_dota_hero_pangolier = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_phantom_assassin = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_phantom_lancer = {
+		AttackRange = 225,
+		Melee = true,
+	},
+	npc_dota_hero_phoenix = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_primal_beast = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_puck = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_pudge = {
+		AttackRange = 175,
+		Melee = true,
+	},
+	npc_dota_hero_pugna = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_queenofpain = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_rattletrap = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_razor = {
+		AttackRange = 475,
+		Melee = false,
+	},
+	npc_dota_hero_riki = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_ringmaster = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_rubick = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_sand_king = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_shadow_demon = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_shadow_shaman = {
+		AttackRange = 400,
+		Melee = false,
+	},
+	npc_dota_hero_shredder = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_silencer = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_skeleton_king = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_skywrath_mage = {
+		AttackRange = 625,
+		Melee = false,
+	},
+	npc_dota_hero_slardar = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_slark = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_snapfire = {
+		AttackRange = 400,
+		Melee = false,
+	},
+	npc_dota_hero_sniper = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_spectre = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_spirit_breaker = {
+		AttackRange = 170,
+		Melee = true,
+	},
+	npc_dota_hero_storm_spirit = {
+		AttackRange = 480,
+		Melee = false,
+	},
+	npc_dota_hero_sven = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_target_dummy = {
+		AttackRange = 700,
+		Melee = false,
+	},
+	npc_dota_hero_techies = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_templar_assassin = {
+		AttackRange = 250,
+		Melee = false,
+	},
+	npc_dota_hero_terrorblade = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_tidehunter = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_tinker = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_tiny = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_treant = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_troll_warlord = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_tusk = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_undying = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_ursa = {
+		AttackRange = 150,
+		Melee = true,
+	},
+	npc_dota_hero_vengefulspirit = {
+		AttackRange = 400,
+		Melee = false,
+	},
+	npc_dota_hero_venomancer = {
+		AttackRange = 450,
+		Melee = false,
+	},
+	npc_dota_hero_viper = {
+		AttackRange = 575,
+		Melee = false,
+	},
+	npc_dota_hero_visage = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_void_spirit = {
+		AttackRange = 200,
+		Melee = true,
+	},
+	npc_dota_hero_warlock = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_weaver = {
+		AttackRange = 425,
+		Melee = false,
+	},
+	npc_dota_hero_windrunner = {
+		AttackRange = 600,
+		Melee = false,
+	},
+	npc_dota_hero_winter_wyvern = {
+		AttackRange = 450,
+		Melee = false,
+	},
+	npc_dota_hero_wisp = {
+		AttackRange = 500,
+		Melee = false,
+	},
+	npc_dota_hero_witch_doctor = {
+		AttackRange = 550,
+		Melee = false,
+	},
+	npc_dota_hero_zuus = {
+		AttackRange = 365,
+		Melee = false,
+	},
+}
+
 local function atLevel(value, level)
 	if type(value) ~= "table" then
 		return value
@@ -3016,6 +3536,16 @@ end
 -- reach is an AbilityValues key such as "range"); 0 for a no-target or self skill that lists 0.
 function GameValues.CastRange(abilityName, level)
 	return GameValues.Get(abilityName, "AbilityCastRange", level)
+end
+
+-- A hero's base attack range and whether it attacks melee (game files; items and forms not included), or nil
+-- for an unknown hero name.
+function GameValues.HeroAttack(heroName)
+	local hero = GameValues.Hero[heroName]
+	if hero == nil then
+		return nil, nil
+	end
+	return hero.AttackRange, hero.Melee
 end
 
 -- A tower's damage per second against an unarmoured target: average damage times attacks per second, where

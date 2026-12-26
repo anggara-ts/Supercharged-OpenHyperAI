@@ -785,6 +785,18 @@ function Think()
 			MoveToPit()
 		end
 	end
+	-- #517 (game 231 31:51: Rain of Chaos caught all 5 at the pit): a bot about to hit Roshan reports a wait at the pit;
+	-- against an unseen enemy with a big area spell ready or unknown, one support of a group of 3+ stands at the rally
+	-- point instead of hitting (Spread.RoshanHold; [SHy-SPREAD] holdback ... kind=roshan).
+	local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+	local function HoldOutsidePit()
+		local spot = Spread.RoshanHold(bot, roshanLocation)
+		if spot == nil then
+			return false
+		end
+		bot:Action_MoveToLocation(spot)
+		return true
+	end
 	local rally = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, rallyOffset)
 	local pitAllies = Fu.GetAlliesNearLoc(roshanLocation, 700) or {}
 	local pitCount = 0
@@ -797,6 +809,9 @@ function Think()
 	-- A hitter that stepped out of Roshan's reach (rotate or step-out) still counts for RoshanRotateRules.GRACE seconds
 	-- (#404, game 132).
 	if finishing and safe and pitCount + RoshanRotate.SteppedOut(Fu, roshanLocation) >= 2 then
+		if HoldOutsidePit() then
+			return
+		end
 		AttackRoshanOrMove()
 		return
 	end
@@ -1130,6 +1145,9 @@ function Think()
 				Fu.ModeAnnounce(bot, "say_roshan", 20, true)
 			end
 		end
+		return
+	end
+	if HoldOutsidePit() then
 		return
 	end
 	if not isInPit then
