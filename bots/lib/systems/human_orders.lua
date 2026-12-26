@@ -522,14 +522,15 @@ local function TormentorFacts(loc)
 	return spotDist, waitDist, IsLocationVisible(corner.spot)
 end
 
--- May the Tormentor be up? By the newest kill time the team knows (mode_assemble_with_humans_generic.lua keeps it on
--- the bots' handles).
+-- May the Tormentor be up? Not before its first spawn, and not within a respawn of our own last take
+-- (tormentor_taken_at). A spot seen empty does not count: the enemy took it some time before that, and the human sees
+-- its timer on the minimap.
 local function TormentorMaybeUp()
-	local killTime = 0
+	local takenAt = 0
 	for _, member in ipairs(Members(true)) do
-		killTime = math.max(killTime, member.tormentor_kill_time or 0)
+		takenAt = math.max(takenAt, member.tormentor_taken_at or 0)
 	end
-	return TormentorRules.SpawnUp(DotaTime(), Fu.IsModeTurbo(), killTime)
+	return TormentorRules.SpawnUp(DotaTime(), Fu.IsModeTurbo(), takenAt)
 end
 
 -- One of ours at the Tormentor's corner: near our waiting spot, or near it.
@@ -946,13 +947,19 @@ local function DecideDangerReply(order, ended)
 	)
 end
 
--- A Tormentor order is over: the Tormentor mode's own call starts afresh, and it is dead when ours were hitting it.
+-- A Tormentor order is over, and with it the Tormentor mode's own call (mode_assemble_with_humans_generic.lua keeps it
+-- on the bots' handles): after a take or a look at an empty spot no new one before the next spawn (its kill time), else
+-- not for RETRY_SECONDS.
 local function EndTormentor(order, why)
 	local torm, now = order.tormentor, DotaTime()
 	for _, member in ipairs(Members(true)) do
 		member.tormentor_state, member.tormentor_team_healthy = false, false
-		if why == "taken" then
+		if why == "taken" or why == "not-there" then
 			member.tormentor_kill_time = now
+			member.tormentor_taken_at = why == "taken" and now or member.tormentor_taken_at
+		else
+			member.tormentor_retry_at = math.max(member.tormentor_retry_at or 0, now + TormentorRules.RETRY_SECONDS)
+			member.tormentor_retry_len = nil
 		end
 	end
 	Log(
@@ -1156,7 +1163,7 @@ local function RenewTormentor(human, tier, count, tickBot)
 	return true
 end
 
--- Keeps a Tormentor order up to date, every order tick: which corner (Rules.TormentorAim), who is there, whether to
+-- Keeps a Tormentor order up to date, every order tick: which corner (TormentorRules.Aim), who is there, whether to
 -- start hitting it (Rules.TormentorStart), whether it is dead or not there (Rules.TormentorGone); a bot that could not
 -- go joins once it can, and one that left for a while comes back. A single ping's order also ends when our base is
 -- under siege or they outnumber us there.
@@ -1186,7 +1193,7 @@ local function KeepTormentor(order, tickBot)
 		torm.lookSince = nil
 	end
 	local stays = hitting or (read.unit ~= nil and torm.half ~= half)
-	local aim = Rules.TormentorAim(torm.half, half, left, read.here, stays)
+	local aim = TormentorRules.Aim(torm.half, now, read.here, stays)
 	if aim ~= torm.half then
 		local wait = aim ~= half and left or 0
 		order.tormentor = TormentorCorner(aim)
@@ -1802,9 +1809,8 @@ local function StartPingOrder(human, ping, tickBot)
 	end
 	-- Where the team goes: the corner it is in, or the next one when it moves there soon.
 	if kind == "tormentor" then
-		local half, left = TormentorRules.Half(DotaTime()), TormentorRules.CornerLeft(DotaTime())
-		local here = ReadTormentor(TormentorCorner(half)).here
-		found.tormentor = TormentorCorner(Rules.TormentorAim(nil, half, left, here, false))
+		local here = ReadTormentor(TormentorCorner(TormentorRules.Half(DotaTime()))).here
+		found.tormentor = TormentorCorner(TormentorRules.Aim(nil, DotaTime(), here, false))
 		found.lane = found.tormentor.lane
 	end
 	local targetKey = nil

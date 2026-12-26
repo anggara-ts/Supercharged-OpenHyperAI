@@ -325,11 +325,12 @@ T.test("human orders: the Tormentor has Roshan's X-ping rule", function()
 	for _, kind in ipairs({ "tormentor", "move", "fog", "gank" }) do
 		T.eq(R.CallsTormentorOff(kind, 0, 0), false, "a ping read as " .. kind .. " calls nothing off")
 	end
-	local function read(normal, dist, enemyHero)
+	local function read(normal, dist, enemyHero, isDead)
 		return R.Classify({
 			normal = normal,
 			visible = true,
 			enemyHero = enemyHero,
+			tormentorUp = not isDead,
 			tormentorDist = dist,
 			tormentorWaitDist = 1400,
 			tormentorVisible = true,
@@ -338,7 +339,9 @@ T.test("human orders: the Tormentor has Roshan's X-ping rule", function()
 	T.eq(read(false, 100), "tormentor", "a click on it")
 	T.eq(read(false, 300), "danger", "beside it")
 	T.eq(read(false, 100, true), "gank", "an enemy hero by the ping comes first")
-	T.eq(read(true, 100), "move", "a normal ping gives the same order as before")
+	T.eq(read(true, 100), "tormentor", "a normal ping sends the team too (game 253)")
+	T.eq(read(true, 100, false, true), "move", "we have just taken it: a walk there, as before")
+	T.eq(read(false, 100, false, true), "danger", "and nothing to click on")
 end)
 
 -- Game 075: pings clicked on a target come through as non-normal pings, and every one was read as danger and
@@ -1758,13 +1761,13 @@ T.test("human orders: which corner a Tormentor order goes to, when it starts and
 	T.eq(Torm.CornerLeft(2069), 31, "31 s before it moves")
 	T.eq(Torm.Half(2100), "night", "35:00: the other corner")
 	T.eq(Torm.CornerLeft(2100), 300, "for five minutes")
-	T.eq(R.TormentorAim(nil, "day", 31, 1, false), "night", "31 s left: straight to the next corner")
-	T.eq(R.TormentorAim(nil, "day", 31, 3, false), "day", "three of ours are here already")
-	T.eq(R.TormentorAim("day", "day", 20, 4, false), "night", "too late for them as well")
-	T.eq(R.TormentorAim("night", "day", 25, 3, false), "night", "no way back once they go")
-	T.eq(R.TormentorAim("day", "night", 300, 4, false), "night", "it moved")
-	T.eq(R.TormentorAim("day", "day", 5, 4, true), "day", "they are hitting it")
-	T.eq(R.TormentorAim(nil, "night", 200, 0, false), "night", "time enough")
+	T.eq(Torm.Aim(nil, 2069, 1, false), "night", "31 s left: straight to the next corner")
+	T.eq(Torm.Aim(nil, 2069, 3, false), "day", "three of ours are here already")
+	T.eq(Torm.Aim("day", 2080, 4, false), "night", "too late for them as well")
+	T.eq(Torm.Aim("night", 2075, 3, false), "night", "no way back once they go")
+	T.eq(Torm.Aim("day", 2100, 4, false), "night", "it moved")
+	T.eq(Torm.Aim("day", 2095, 4, true), "day", "they are hitting it")
+	T.eq(Torm.Aim(nil, 2200, 0, false), "night", "time enough")
 	T.eq(R.TormentorSeconds(0), 90, "it is there")
 	T.eq(R.TormentorSeconds(31), 91, "it comes in 31 s")
 	local function start(here, cores, coming, three, four, humanHits)
@@ -1978,7 +1981,7 @@ T.test("human orders: the team gathers at the Tormentor, hits it and knows when 
 	-- A ping there now is no call: it can't be up.
 	T.stub.time = 1500
 	ping(TORMENTOR.x, TORMENTOR.y, true)
-	T.eq(Orders.state.order.kind, "move", "somebody walks over, as before")
+	T.eq(Printed("order kind=move "), 1, "a walk there, as before")
 end)
 
 T.test("human orders: the Tormentor changes its corner under an order, unless we still see it", function()
@@ -2048,7 +2051,8 @@ T.test("human orders: an empty Tormentor spot, !stop, and a bot that leaves for 
 	T.eq(Printed("lion tormentor-end id=1 why=not-there lane=bot most=1 hit=0 after=11"), 1, "logged")
 	local said = Orders.state.replies[#Orders.state.replies]
 	T.eq(said.text, "No Tormentor there", "one bot says so")
-	T.eq(bots[1].tormentor_kill_time or 0, 0, "that is no kill")
+	T.eq(bots[1].tormentor_kill_time, 1311, "the bots' own call waits for the next spawn")
+	T.eq(bots[1].tormentor_taken_at, nil, "but that was no take: a ping still sends them")
 	-- `!stop`: the Tormentor mode's own call stays off too.
 	bots[1]._loc = Vector(0, 0, 0)
 	T.stub.time = 1320
@@ -2064,6 +2068,7 @@ T.test("human orders: an empty Tormentor spot, !stop, and a bot that leaves for 
 	T.eq(Orders.state.order, nil, "cancelled")
 	T.eq(Printed("tormentor-end id=2 why=cancelled "), 1, "logged")
 	T.eq(Orders.TormentorCalledOff(), true, "and called off")
+	T.eq(bots[1].tormentor_retry_at, 1321 + 90, "the bots' own call waits as well")
 end)
 
 -- The Tormentor mode itself (mode_assemble_with_humans_generic.lua): a "go" ping starts the take, the X-ping ends it,

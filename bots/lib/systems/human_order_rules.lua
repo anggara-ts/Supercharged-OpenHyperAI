@@ -207,11 +207,8 @@ end
 -- TORMENTOR_LOST are choices, not game data.
 Rules.TORMENTOR_SECONDS = 90
 Rules.TORMENTOR_HIT_SECONDS = 75
--- It changes its corner every 300 s (tormentor_rules.lua). With this many seconds left or fewer the team goes to the
--- next corner at once (a gather and a kill take longer), with TORMENTOR_MIN of ours already here only under
--- TORMENTOR_NEXT_GATHERED. A ping on either corner within TORMENTOR_SLACK of the change means the Tormentor.
-Rules.TORMENTOR_NEXT = 45
-Rules.TORMENTOR_NEXT_GATHERED = 20
+-- It changes its corner every 300 s, and the team goes to the next one in time (TormentorRules.Aim). A ping on either
+-- corner within TORMENTOR_SLACK of the change means the Tormentor.
 Rules.TORMENTOR_SLACK = 60
 Rules.TORMENTOR_MIN = 3
 -- How long the team waits for the rest once four, or three, are there.
@@ -223,23 +220,6 @@ Rules.TORMENTOR_LOST = 5
 Rules.TORMENTOR_RETREAT_GAP = 3
 -- Close enough to its spot to say it is not there (its own vision is 1200, npc_units.txt npc_dota_miniboss).
 Rules.TORMENTOR_LOOK = 1200
-
--- The corner a Tormentor order goes to, "day" or "night". `aimed`: the order's corner so far (nil: a new order); `half`
--- /
--- `left`: the corner it is in and the seconds until it leaves it (TormentorRules); `gathered`: ours at the aimed
--- corner;
--- `hitting`: they are hitting it now.
-function Rules.TormentorAim(aimed, half, left, gathered, hitting)
-	if hitting then
-		return aimed
-	end
-	local other = half == "day" and "night" or "day"
-	if aimed == other and left <= Rules.TORMENTOR_NEXT then
-		return aimed
-	end
-	local lead = gathered >= Rules.TORMENTOR_MIN and Rules.TORMENTOR_NEXT_GATHERED or Rules.TORMENTOR_NEXT
-	return left <= lead and other or half
-end
 
 -- How long a Tormentor order lasts from now when it is in its corner in `wait` seconds (0: it is there).
 function Rules.TormentorSeconds(wait)
