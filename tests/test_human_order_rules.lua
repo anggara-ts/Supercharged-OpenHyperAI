@@ -1400,6 +1400,9 @@ T.test("human orders: a single camp ping survives the bot's own farm mode", func
 	ruptured, mode, desire = false, BOT_MODE_LANING, 0.4
 	order = Orders.Start("farm", "ping", human, loc, { camp = camp }, bot, "ask", 1, nil)
 	T.ok(Orders.FarmCamp(bot) ~= nil)
+	bot.DistanceFromFountain = function()
+		return 5000
+	end
 	mode, desire = BOT_MODE_RETREAT, 0.8
 	T.eq(Orders.FarmCamp(bot), nil)
 	T.eq(Printed("done id=" .. order.id .. " kind=farm why=retreat"), 1)
