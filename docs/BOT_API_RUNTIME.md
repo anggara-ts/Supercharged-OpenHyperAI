@@ -169,6 +169,11 @@ since #110. Issue #109.
   distances. The scripts read `location`,
   `time` and `normal_ping` from `GetMostRecentPing`; whether the table has any field naming the pinged unit is not
   checked.
+- **An alt-click on a unit the team cannot see is a plain ping (games 255-256).** Roshan in the pit, a neutral or the
+  Tormentor with no vision of it: the client sends the alt-click as a normal ground ping (`normal_ping = true`), not as
+  a ping on the unit, and our scripts read it as a normal one. The maintainer, game 256: "i alt ping directly at roshan
+  just now and it become normal ping". With vision the same click arrives as `normal = false`. So a human who wants
+  Roshan without vision of the pit X-pings (danger ping) beside it, or types `!rosh`.
 
 ## Names that come from our own scripts
 
