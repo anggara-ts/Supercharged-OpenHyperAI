@@ -1415,11 +1415,16 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	end
 	-- Our lane front within 1600 of the pinged building: a push on it. Without it a tier 2+ building reads as "push that
 	-- lane" (Rules.IsLanePush, push-lane below).
-	local ourCreepsNear, frontDist = false, nil
+	local ourCreepsNear, front, frontDist = false, nil, nil
 	if kind == "push" and lane ~= nil and building ~= nil then
-		local front = GetLaneFrontLocation(GetTeam(), LANE_OF[lane], 0)
+		front = GetLaneFrontLocation(GetTeam(), LANE_OF[lane], 0)
 		frontDist = front ~= nil and GetUnitToLocationDistance(building, front) or nil
 		ourCreepsNear = frontDist ~= nil and frontDist <= 1600
+	end
+	-- A lane push is fought at our lane front, so the enemies (and the human) are counted there, not at the far building.
+	local factsLoc = loc
+	if front ~= nil and Rules.IsLanePush(kind, tier, { tier = buildingTier, ourCreepsNear = ourCreepsNear }) then
+		factsLoc = front
 	end
 	-- A new push order into their base ends the call-off of its siege, as a Roshan call does above.
 	if PushesBase(kind, buildingTier, loc) then
@@ -1428,9 +1433,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	local facts = {
 		now = DotaTime(),
 		aliveAllies = aliveAllies,
-		enemiesNear = #(Fu.GetLastSeenEnemiesNearLoc(loc, 1600) or {}),
-		humanNear = human ~= nil and human:IsAlive() and GetUnitToLocationDistance(human, loc) <= 2500,
-		baseUnderAttack = kind ~= "defend" and BaseSiegeAwayFrom(loc),
+		enemiesNear = #(Fu.GetLastSeenEnemiesNearLoc(factsLoc, 1600) or {}),
+		humanNear = human ~= nil and human:IsAlive() and GetUnitToLocationDistance(human, factsLoc) <= 2500,
+		baseUnderAttack = kind ~= "defend" and BaseSiegeAwayFrom(factsLoc),
 		tier = buildingTier,
 		ourCreepsNear = ourCreepsNear,
 	}
@@ -1505,13 +1510,14 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	}
 	if order.lanePush then
 		Log(
-			"%s push-lane why=far-building id=%d target=%s tier=%s lane=%s front=%.0f responders=%s queued=%s",
+			"%s push-lane why=far-building id=%d target=%s tier=%s lane=%s front=%.0f enemies=%d responders=%s queued=%s",
 			Short(tickBot),
 			order.id,
 			building ~= nil and (string.gsub(building:GetUnitName(), "npc_dota_", "")) or "-",
 			tostring(buildingTier or "-"),
 			tostring(lane or "-"),
 			frontDist or -1,
+			facts.enemiesNear,
 			NamesOf(obey),
 			NamesOf(queue)
 		)
