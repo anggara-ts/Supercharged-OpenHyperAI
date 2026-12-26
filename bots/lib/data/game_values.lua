@@ -11,6 +11,14 @@ local GameValues = {}
 
 GameValues.source = "2026-12-11"
 
+-- BlinkRange[item]: blink_range of the Blinks from scripts/npc/items.txt (a cast past it lands short).
+GameValues.BlinkRange = {
+	item_arcane_blink = 1400,
+	item_blink = 1200,
+	item_overwhelming_blink = 1200,
+	item_swift_blink = 1200,
+}
+
 GameValues.Tower = {
 	[1] = {
 		ArmorPhysical = 12,
@@ -2150,6 +2158,7 @@ GameValues.Ability = {
 		caustic_finale_radius = 400,
 	},
 	sandking_epicenter = {
+		epicenter_radius_base = 450,
 		shard_radius = 0,
 	},
 	sandking_sand_storm = {

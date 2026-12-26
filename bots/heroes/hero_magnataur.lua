@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -650,7 +651,19 @@ function X.ConsiderBlinkRP()
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
+		else
+			return X.AreaOpenBlink(castPoint)
 		end
+	end
+	return BOT_ACTION_DESIRE_NONE
+end
+-- (#228) No team fight yet: Blink + Reverse Polarity (+ Skewer) into 3+ packed enemy heroes when 2+ allies can follow
+-- within 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-rp).
+function X.AreaOpenBlink(castPoint)
+	local open, spot = AreaOpen.Try(bot, "blink-rp", 1199, { needsBlink = true, blinkReady = true, delay = castPoint })
+	if open then
+		blinkLocation = spot
+		return BOT_ACTION_DESIRE_HIGH
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
@@ -747,6 +760,8 @@ function X.ConsiderBlinkRPSkewer()
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
+		else
+			return X.AreaOpenBlink(castPoint)
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE

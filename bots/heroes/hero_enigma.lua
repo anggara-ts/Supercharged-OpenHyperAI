@@ -5,6 +5,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local TalentWatch = require(GetScriptDirectory() .. "/lib/systems/talent_watch")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -717,7 +718,18 @@ function X.ConsiderBlinkHole()
 			if enemiesInRadius ~= nil and #enemiesInRadius >= 2 then
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 			end
+		else
+			return X.AreaOpenBlink()
 		end
+	end
+	return BOT_ACTION_DESIRE_NONE
+end
+-- (#228) No team fight yet: Blink (+ Midnight Pulse) + Black Hole into 3+ packed enemy heroes when 2+ allies can
+-- follow within 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-hole).
+function X.AreaOpenBlink()
+	local open, spot = AreaOpen.Try(bot, "blink-hole", 1199, { needsBlink = true, blinkReady = true })
+	if open then
+		return BOT_ACTION_DESIRE_HIGH, spot
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
@@ -741,6 +753,8 @@ function X.ConsiderBlinkPulseHole()
 			if enemiesInRadius ~= nil and #enemiesInRadius >= 2 then
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 			end
+		else
+			return X.AreaOpenBlink()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE

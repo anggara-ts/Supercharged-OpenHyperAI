@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -157,6 +158,9 @@ function X.SkillsComplement()
 	isGoingOnSomeone = context.isEngaging
 	isAttacking = Fu.IsAttacking(bot)
 	isInTeamFight = context.isTeamFight
+	if X.SlamAfterJump() then
+		return
+	end
 	if Fu.CanNotUseAbility(bot) or bot:NumQueuedActions() > 0 then
 		return
 	end
@@ -167,6 +171,7 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(blinkItem, blinkSlamLocation)
 		bot:ActionQueue_Delay(0.1)
 		bot:ActionQueue_UseAbility(echoSlamAbility)
+		X.RememberJump("blink", blinkItem, 0)
 		return
 	end
 	totemSlamDesire, totemSlamLocation = X.ConsiderTotemSlam()
@@ -176,6 +181,7 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(enchantTotemAbility, totemSlamLocation)
 		bot:ActionQueue_Delay(leapDuration + 0.1)
 		bot:ActionQueue_UseAbility(echoSlamAbility)
+		X.RememberJump("totem", enchantTotemAbility, enchantTotemAbility:GetCastPoint() + leapDuration)
 		return
 	end
 	echoSlamDesire = X.ConsiderEchoSlam()
@@ -307,7 +313,10 @@ function X.ConsiderFissure()
 		then
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
 			local enemiesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, false, BOT_MODE_NONE)
-			if alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget then
+			if
+				alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget
+				or X.FissureOpens(botTarget)
+			then
 				enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius)
 				if enemiesNearTarget ~= nil and #enemiesNearTarget >= 1 then
 					return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesNearTarget)
@@ -628,11 +637,97 @@ local function LogSlam(why, heroCount, echoes, kills)
 		)
 	)
 end
+-- The slam after a jump (#228). Blink Slam and the Scepter leap are three orders in a row: the jump, a short wait, Echo
+-- Slam. The next order of the active mode throws the rest of the row away, and the slam had to be decided again: of 114
+-- Blink Slams in games 238 to 253 only 17 came out of the row, 57 came after a second decision within a second, 20
+-- after 2 to 9 s and 20 never (game 253, t=2625: he landed next to three, went into the retreat mode and slammed at
+-- t=2629). So the jump is remembered, and for SLAM_AFTER_JUMP seconds after the landing the slam goes first, whatever
+-- his mode is, when it catches two heroes or is worth it by the normal rule. Logs: [SHy-ES] slam
+-- why=after-blink|after-totem, and jump-slam-missed when the time is over with the slam still ready (secs= since the
+-- landing: many mean that he died there).
+local SLAM_AFTER_JUMP = 1.0
+-- via: "blink" or "totem" (the log). ability: what he jumps with. seconds: from the order to the landing.
+function X.RememberJump(via, ability, seconds)
+	local landAt = DotaTime() + seconds
+	bot._slamJump = { via = via, ability = ability, landAt = landAt, untilAt = landAt + SLAM_AFTER_JUMP }
+end
+-- True when it ordered the slam.
+function X.SlamAfterJump()
+	local jump = bot._slamJump
+	if jump == nil then
+		return false
+	end
+	local now = DotaTime()
+	if not echoSlamAbility:IsFullyCastable() then
+		bot._slamJump = nil
+		return false
+	end
+	-- On cooldown: he did jump.
+	local hasJumped = not jump.ability:IsFullyCastable()
+	if now > jump.untilAt then
+		bot._slamJump = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-ES] t=%.0f jump-slam-missed via=%s jumped=%s secs=%.1f heroes=%d",
+				now,
+				jump.via,
+				hasJumped and "yes" or "no",
+				now - jump.landAt,
+				(X.EchoSlamValue(bot:GetLocation()))
+			)
+		)
+		return false
+	end
+	if now < jump.landAt or not hasJumped or Fu.CanNotUseAbility(bot) then
+		return false
+	end
+	local worth, heroCount, echoes, kills = X.EchoSlamWorth(bot:GetLocation())
+	if not worth and heroCount < 2 then
+		return false
+	end
+	if not jump.logged then
+		jump.logged = true
+		LogSlam("after-" .. jump.via, heroCount, echoes, kills)
+	end
+	bot:Action_UseAbility(echoSlamAbility)
+	return true
+end
+-- Area opener (#228, AreaOpen.Try): ES's own slam value has to call the spot worth it too (EchoSlamWorth).
+function X.SlamOpenCheck(loc)
+	if not X.EchoSlamWorth(loc) then
+		return "worth"
+	end
+	return nil
+end
+-- The Fissure engage's count rule (allies near the target against enemies near it) gives way when Echo Slam can open
+-- on the target's pack (#228): Echo Slam ready, 3+ enemy heroes within its radius of the target, 2+ allies who can
+-- follow, and Earthshaker within a FOLLOW_SECONDS walk of slam range (the Fissure holds them while he walks in; with
+-- Blink and Echo Slam ready the Blink Slam goes first). He walks in here, so both times stay the walking 2s
+-- (FOLLOW_SECONDS, not the Blink paths' FOLLOW_SECONDS_BLINK).
+function X.FissureOpens(target)
+	local open = AreaOpen.Try(bot, "fissure", 0, {
+		at = target:GetLocation(),
+		check = function(loc)
+			local walk = GetUnitToLocationDistance(bot, loc) - SLAM_RADIUS
+			if walk > bot:GetCurrentMovementSpeed() * AreaOpen.Rules.FOLLOW_SECONDS then
+				return "reach"
+			end
+			return X.SlamOpenCheck(loc)
+		end,
+	})
+	return open
+end
 function X.ConsiderEchoSlam()
 	if not echoSlamAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if not (isInTeamFight or isGoingOnSomeone) then
+		-- (#228) No fight yet: slam a pack around him when 2+ allies can follow ([SHy-AREAOPEN] open via=slam).
+		if AreaOpen.Try(bot, "slam", 0, { at = bot:GetLocation(), check = X.SlamOpenCheck }) then
+			LogSlam("open", X.EchoSlamValue(bot:GetLocation()))
+			return BOT_ACTION_DESIRE_HIGH
+		end
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local worth, heroCount, echoes, kills = X.EchoSlamWorth(bot:GetLocation())
@@ -667,6 +762,18 @@ function X.ConsiderBlinkSlam()
 					LogSlam("blink", heroCount, echoes, kills)
 					return BOT_ACTION_DESIRE_HIGH, spot
 				end
+			end
+		else
+			-- (#228) No fight yet: Blink Slam into 3+ packed enemy heroes when 2+ allies can follow within 3.5s (a
+			-- path that lands by Blink; a walking path keeps 2s) ([SHy-AREAOPEN] open via=blink-slam).
+			local open, spot = AreaOpen.Try(bot, "blink-slam", blinkRange, {
+				needsBlink = true,
+				blinkReady = true,
+				check = X.SlamOpenCheck,
+			})
+			if open then
+				LogSlam("open", X.EchoSlamValue(spot))
+				return BOT_ACTION_DESIRE_HIGH, spot
 			end
 		end
 	end

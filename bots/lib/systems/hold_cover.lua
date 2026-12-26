@@ -2,16 +2,20 @@
 -- back to its wait. The rules and the maintainer's words are in hold_cover_rules.lua; defend.lua's DefendStep asks on
 -- every step.
 --
+-- A fight one of ours just opened (two or more of theirs disabled, open_fight.lua, #228) comes first: the bot goes in,
+-- also from a step that backs off, and its leash is counted from that fight (kind "open").
+--
 -- While it runs bot._holdCover = { foe, ally, anchor, kind, at, untilAt, seenAt } and Fu.IsGoingOnSomeone(bot) is true
 -- (bot_mode.lua), so spells and items are used on him as in the attack mode.
 --
--- Logs: [SHy-DEFEND] t= <hero> hold-cover step= why= ally= allyHp= allyDist= enemy= enemyHp= src=hit|target dist=
+-- Logs: [SHy-DEFEND] t= <hero> hold-cover step= why= ally= allyHp= allyDist= enemy= enemyHp= src=hit|target|open dist=
 -- enemies= allies= hp= (once per cover), hold-cover-end why=dead|lost|far|hp|quiet|outnumbered|step|mode enemy= ally=
 -- allyAlive= secs= hp=, and hold-cover-skip why=hp|poke|outnumbered|unseen|far (at most every SKIP_LOG_EVERY s).
 local HoldCover = {}
 
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/hold_cover_rules")
+local OpenFight = require(GetScriptDirectory() .. "/lib/systems/open_fight")
 
 HoldCover.SKIP_LOG_EVERY = 5
 
@@ -24,7 +28,25 @@ local function InLeash(kind, anchor, enemy)
 		local ancient = GetAncient(GetTeam())
 		return ancient ~= nil and GetUnitToUnitDistance(enemy, ancient) <= Rules.LEASH.base
 	end
-	return GetUnitToLocationDistance(enemy, anchor) <= Rules.LEASH.lane
+	return GetUnitToLocationDistance(enemy, anchor) <= (kind == "open" and OpenFight.Rules.LEASH or Rules.LEASH.lane)
+end
+
+-- The read of a cover into an opened fight; nil: nobody there can be attacked. spot: the fight's middle.
+local function OpenRead(bot)
+	local foe, ally, fight = OpenFight.Foe(bot)
+	if foe == nil then
+		return nil
+	end
+	return {
+		ally = ally,
+		dist = GetUnitToUnitDistance(bot, ally),
+		hp = Fu.GetHP(ally),
+		foe = foe,
+		src = "open",
+		enemies = fight.all,
+		allies = fight.ours,
+		spot = Vector(fight.x, fight.y, 0),
+	}
 end
 
 -- Who is on this ally: of the enemy heroes in sight that hit him in the last HIT s or attack him now, the nearest one's
@@ -161,7 +183,8 @@ end
 -- step would do.
 function HoldCover.Target(bot, step, why, order, target, now)
 	local kind = Rules.Kind(step, why)
-	if kind == nil or (order == "attack" and Fu.IsValidHero(target)) then
+	local open = OpenFight.Joins(bot) and Rules.LeftForOpen(step, why)
+	if kind == nil and not open or (order == "attack" and Fu.IsValidHero(target)) then
 		End(bot, "step", now)
 		return nil
 	end
@@ -171,10 +194,16 @@ function HoldCover.Target(bot, step, why, order, target, now)
 		End(bot, "mode", now)
 		cover = nil
 	end
-	if now >= (bot._holdCoverLookAt or -999) then
+	if now >= (bot._holdCoverLookAt or -999) or open and cover == nil then
 		bot._holdCoverLookAt = now + Rules.SCAN
 		local anchor = cover ~= nil and cover.anchor or WaitSpot(bot, order, target)
-		local read, refused = Look(bot, kind, anchor)
+		local read, refused = nil, nil
+		if open then
+			read = OpenRead(bot)
+		end
+		if read == nil and kind ~= nil then
+			read, refused = Look(bot, kind, anchor)
+		end
 		if read ~= nil then
 			if cover == nil then
 				cover = {
@@ -182,8 +211,8 @@ function HoldCover.Target(bot, step, why, order, target, now)
 					foeName = ShortName(read.foe),
 					ally = read.ally,
 					allyName = ShortName(read.ally),
-					anchor = anchor,
-					kind = kind,
+					anchor = read.spot or anchor,
+					kind = read.spot ~= nil and "open" or kind,
 					at = now,
 				}
 				bot._holdCover = cover
