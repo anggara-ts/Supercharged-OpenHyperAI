@@ -104,7 +104,8 @@ T.test("blood rite: Bloodseeker's cast on a target and its two log lines", funct
 	Fu.IsChasingTarget = function()
 		return false
 	end
-	local rite = bot:GetAbilityByName("bloodseeker_blood_bath")
+	-- The stub calls the slots bloodseeker_ability_1 to 3; the hero file casts Blood Rite from the second.
+	local rite = bot:GetAbilityInSlot(1)
 	local castable, cooldown = true, 0
 	rite.IsFullyCastable = function()
 		return castable
@@ -117,7 +118,7 @@ T.test("blood rite: Bloodseeker's cast on a target and its two log lines", funct
 	end
 	local spots = {}
 	bot.ActionQueue_UseAbilityOnLocation = function(_, ability, loc)
-		if ability:GetName() == "bloodseeker_blood_bath" then
+		if ability == rite then
 			spots[#spots + 1] = loc
 		end
 	end
