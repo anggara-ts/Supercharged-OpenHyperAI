@@ -20,11 +20,16 @@ OpenFightRules.REACH = 1400
 OpenFightRules.HP = 0.5
 OpenFightRules.STAY_HP = 0.35
 -- Two of ours at least, not fewer of us than of theirs who can fight now, and at most More() more of them once the
--- disables end: one with two caught, two with three or more. Game 254: with three of ours there, bots twice went in on
+-- disables end: none with two caught, two with three or more. Game 254: with three of ours there, bots twice went in on
 -- two caught of five (t=1666, 2386) and lost three heroes for no kill; with three or more caught a fight gave 2.0 kills
--- for 0.6 deaths.
+-- for 0.6 deaths. Game 255: two caught and one more of theirs than ours still lost, 6 fights, 8 kills for 11 deaths
+-- (t=2236: four in on five, 0 kills, 5 deaths); two caught and no more of theirs gave 4 kills for 2 deaths (7 fights),
+-- three or more caught and one or two more of theirs 16 for 9 (14 fights).
 OpenFightRules.MIN_OURS = 2
 function OpenFightRules.More(caught)
+	if caught <= 2 then
+		return 0
+	end
 	return math.min(2, caught - 1)
 end
 -- A hero under FIGHT_HP counts on neither side.

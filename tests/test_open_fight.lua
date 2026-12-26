@@ -104,10 +104,12 @@ T.test("open fight rules: who goes in, who stays, who does not", function()
 	T.eq(why({ ours = 2, free = 3, all = 4 }), "outnumbered")
 	T.eq(why({ ours = 2, free = 2, all = 5 }), "outnumbered", "five on two once they wake up")
 	T.eq((decide({ ours = 3, free = 4, joined = true })), true, "they woke up: he does not turn round at once")
-	-- Two caught: one more of theirs is the most.
+	-- Two caught: no more of theirs than ours (game 255: one more lost 8 kills for 11 deaths in 6 fights).
 	T.eq(why({ caught = 2, ours = 3, free = 3, all = 5 }), "outnumbered", "game 254 t=2386")
 	T.eq((decide({ caught = 3, ours = 3, free = 2, all = 5 })), true, "three caught of five")
-	T.eq((decide({ caught = 2, ours = 4, free = 3, all = 5 })), true)
+	T.eq(why({ caught = 2, ours = 4, free = 3, all = 5 }), "outnumbered", "game 255 t=2236: 0 kills, 5 deaths")
+	T.eq((decide({ caught = 2, ours = 4, free = 2, all = 4 })), true, "two caught of four, four of ours")
+	T.eq((decide({ caught = 4, ours = 3, free = 1, all = 5 })), true, "four caught: two more is fine")
 	T.eq((decide({ caught = 2, ours = 2, free = 0, all = 2 })), true)
 end)
 
