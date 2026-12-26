@@ -274,8 +274,8 @@ function GetDesire()
 	-- The walk home from behind an enemy tower, round its range (#12, bots/lib/systems/home_detour.lua).
 	homeDetourOn = false
 	if bot:IsHero() and not bot:IsIllusion() then
-		local okD, detourDesire = pcall(HomeDetour.Desire, bot)
-		if okD and detourDesire ~= nil then
+		local detourDesire = HomeDetour.SafeDesire(bot)
+		if detourDesire ~= nil then
 			homeDetourOn = true
 			return detourDesire
 		end

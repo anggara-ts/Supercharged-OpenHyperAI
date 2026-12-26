@@ -451,6 +451,31 @@ function DiveRules.HomeDetourStop(s)
 	return nil
 end
 
+-- What GeneratePath handed its callback, read in either order: the path's length, its waypoints as {x=, y=, z=} and
+-- the two Lua types for the log. Valve's docs say (distance, waypoints). In 165 games with this walk (074 to 253) no
+-- tower-detour line came out, though Puck met every start condition in games 227 (0:38) and 235 (8:27): reading the
+-- answer raised an error nobody saw. What can't be read is an empty list (used=no skip=no-path).
+function DiveRules.PathResult(first, second)
+	local distance, points = first, second
+	if type(first) ~= "number" and type(second) == "number" then
+		distance, points = second, first
+	end
+	local list = {}
+	if type(points) == "table" then
+		for _, point in ipairs(points) do
+			local ok, x, y, z = pcall(function()
+				return point.x, point.y, point.z
+			end)
+			if not ok or type(x) ~= "number" or type(y) ~= "number" then
+				list = {}
+				break
+			end
+			list[#list + 1] = { x = x, y = y, z = type(z) == "number" and z or 0 }
+		end
+	end
+	return type(distance) == "number" and distance or 0, list, type(first) .. "," .. type(second)
+end
+
 -- Does a path (a list of {x=, y=} points from the bot's spot sx, sy) keep out of the ring round tx, ty? A path that
 -- cuts through it means the avoidance zones were not used: walk it not.
 function DiveRules.PathAvoids(sx, sy, points, tx, ty, ring)

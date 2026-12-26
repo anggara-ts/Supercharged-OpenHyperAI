@@ -1,14 +1,15 @@
 -- Shared bot system: the walk home from behind an enemy tower round its range (#12, game 072 19:48-19:56: Puck walked
 -- home down the lane through Dire's mid T2 after a dive and died). The rules are DiveRules.BehindTower /
 -- HomeDetourStart / HomeDetourStop / PathAvoids (bots/lib/systems/dive_rules.lua, tested). mode_outpost_generic.lua
--- hosts it: its GetDesire returns HomeDetour.Desire(bot) and its Think calls HomeDetour.Think(bot) while it is on
+-- hosts it: its GetDesire returns HomeDetour.SafeDesire(bot) and its Think calls HomeDetour.Think(bot) while it is on
 -- (our retreat mode has no Think, Valve's retreat walk goes down the lane).
 --
 -- The path comes from the engine's GeneratePath(start, goal, zones, callback) with this bot's own avoidance zones:
 -- the tower's range + DETOUR_RING_MARGIN and the enemy heroes last seen near (AddAvoidanceZone would be team-wide and
 -- keep pushers off towers). The zone format (Vector(x, y, radius), as AddAvoidanceZone takes) and the callback's
 -- arguments (distance, waypoints) are from Valve's bot scripting docs and unverified in game: the start line prints
--- what came back, and a path that still cuts the tower's range is not walked (used=no why=crosses).
+-- what came back (back= the two Lua types), and a path that still cuts the tower's range is not walked (used=no
+-- skip=crosses).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
 
@@ -91,11 +92,21 @@ local function EndDetour(bot, why)
 	bot._homeDetourCooldownUntil = DotaTime() + COOLDOWN
 end
 
+-- An error in the detour: the detour is dropped, and the first 3 per bot are printed.
+local function Failed(bot, err)
+	bot._homeDetour = nil
+	bot._homeDetourCooldownUntil = DotaTime() + COOLDOWN
+	bot._homeDetourErrors = (bot._homeDetourErrors or 0) + 1
+	if bot._homeDetourErrors <= 3 then
+		pcall(print, string.format("[SHy-ERROR] t=%.1f %s home-detour: %s", DotaTime(), ShortName(bot), tostring(err)))
+	end
+end
+
 local function LogStart(bot, detour, pathLength, count, used, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-RETREAT] t=%.0f %s tower-detour why=behind-tower tower=%s path=%d waypoints=%d used=%s%s dist=%d range=%d zones=%d hp=%.2f mode=%d",
+			"[SHy-RETREAT] t=%.0f %s tower-detour why=behind-tower tower=%s path=%d waypoints=%d used=%s%s dist=%d range=%d zones=%d hp=%.2f mode=%d back=%s",
 			DotaTime(),
 			ShortName(bot),
 			tostring(detour.name),
@@ -107,7 +118,8 @@ local function LogStart(bot, detour, pathLength, count, used, why)
 			math.floor(detour.range),
 			detour.zoneCount,
 			Fu.GetHP(bot),
-			bot:GetActiveMode()
+			bot:GetActiveMode(),
+			tostring(detour.back or "-")
 		)
 	)
 end
@@ -147,17 +159,16 @@ local function RequestPath(bot, tower, range, home)
 	end
 	detour.zoneCount = #zones
 	local start = bot:GetLocation()
-	local ok = pcall(generatePath, start, home, zones, function(distance, waypoints)
+	local ok, err = pcall(generatePath, start, home, zones, function(first, second)
 		-- The bot may have died or ended the detour meanwhile.
 		if bot._homeDetour ~= detour then
 			return
 		end
-		detour.pathLength = distance
-		detour.points = waypoints or {}
+		detour.pathLength, detour.points, detour.back = DiveRules.PathResult(first, second)
 	end)
 	if not ok then
 		LogStart(bot, detour, 0, 0, false, "error")
-		EndDetour(bot, "error")
+		Failed(bot, err)
 	end
 end
 
@@ -180,7 +191,7 @@ local function AcceptPath(bot, detour)
 	return true, nil
 end
 
--- mode_outpost_generic.lua GetDesire: the detour desire, or nil.
+-- The detour desire, or nil.
 function HomeDetour.Desire(bot)
 	if not bot:IsAlive() then
 		EndDetour(bot, "dead")
@@ -274,6 +285,17 @@ function HomeDetour.Desire(bot)
 	return DETOUR_DESIRE
 end
 
+-- mode_outpost_generic.lua GetDesire: Desire, with its errors shown. Until game 253 the caller's pcall dropped them:
+-- after one the detour stayed half set up, and every later think of that game failed the same way.
+function HomeDetour.SafeDesire(bot)
+	local ok, desire = pcall(HomeDetour.Desire, bot)
+	if ok then
+		return desire
+	end
+	Failed(bot, desire)
+	return nil
+end
+
 -- mode_outpost_generic.lua Think, while the detour desire won: walk to the next waypoint.
 function HomeDetour.Think(bot)
 	local detour = bot._homeDetour
@@ -284,7 +306,7 @@ function HomeDetour.Think(bot)
 	if point == nil then
 		return false
 	end
-	bot:Action_MoveToLocation(point)
+	bot:Action_MoveToLocation(Vector(point.x, point.y, point.z))
 	return true
 end
 
