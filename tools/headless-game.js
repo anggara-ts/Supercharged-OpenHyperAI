@@ -156,6 +156,7 @@ function main() {
 	const child = cp.spawn(exe, line, { cwd: bin, stdio: "ignore", windowsHide: true });
 	const started = Date.now();
 	let lastReport = 0;
+	let lastSample = null; // { wall, t } at the last report, for the speed since then
 	let endedAt = null;
 	const timer = setInterval(() => {
 		const text = fs.existsSync(consoleLog) ? fs.readFileSync(consoleLog, "utf8") : "";
@@ -167,7 +168,11 @@ function main() {
 		if (done || Date.now() - lastReport >= 60000) {
 			lastReport = Date.now();
 			const state = (read.states[read.states.length - 1] || "-").replace("DOTA_GAMERULES_STATE_", "");
-			const speed = read.lastT !== null && read.lastT > 0 ? ` (${(read.lastT / wall).toFixed(1)}x incl. load)` : "";
+			let speed = "";
+			if (lastSample && read.lastT !== null && wall > lastSample.wall) {
+				speed = ` (${((read.lastT - lastSample.t) / (wall - lastSample.wall)).toFixed(1)}x since the last line)`;
+			}
+			if (read.lastT !== null) lastSample = { wall, t: read.lastT };
 			console.log(
 				`wall ${Math.round(wall)}s  state ${state}  game t=${read.lastT ?? "-"}${speed}  bots ${read.bots}  errors ${read.errors}  build ${read.build || "-"}`
 			);

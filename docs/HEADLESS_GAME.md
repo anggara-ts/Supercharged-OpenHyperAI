@@ -37,11 +37,15 @@ By hand, from `dota 2 beta/game/bin/win64`:
 - `+sv_cheats 1`: needed by the `host_*` commands.
 - `+host_force_frametime_to_equal_tick_interval 1 +host_timescale 4`: each server frame advances the game by exactly one
   1/30 s tick, and the timescale runs the frames four times as fast, so a 40 min game takes about 10 min if the CPU
-  keeps up (the tool prints the measured game seconds per wall second). **Not measured yet**: whether 4x holds through a late
-  game, and whether a bot's per-frame script time is the same as at 1x (it should be: a bot thinks once per tick).
+  keeps up (the tool prints the game seconds per wall second since its last line). Measured on the maintainer's
+  laptop (2026-12-27, timescale 4, build bebd18b): about 3.4x from 0:30 to 10:41 game time (206, 206 and 197 game
+  seconds per wall minute), so the CPU, not the setting, sets the pace there; a late game with more units may run
+  slower. **Not measured yet**: whether a bot's per-frame script time is the same as at 1x (it should be: a bot thinks
+  once per tick).
 - `+sv_hibernate_when_empty 0`: an empty server keeps running.
-- `+dota_surrender_on_disconnect 0`: meant to stop the 60 s no-human surrender. **Not confirmed yet** (the run that
-  had it stopped in pre-game).
+- `+dota_surrender_on_disconnect 0`: no surrender with no human: the 4x run played on to 10:41 with 10 bots (the run
+  without bots and without this setting had its fort killed after 60 s; which of the two made the difference is not
+  separated).
 - `+dota_force_gamemode 1 +map dota`: All Pick on the normal map. Our `[SHy-MATCH]` line printed `mode=0`.
 
 ## Limits
