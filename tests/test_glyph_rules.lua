@@ -58,6 +58,92 @@ T.test("glyph rules: fight under a tower", function()
 	T.eq(fortified, "fortified", "already fortified")
 end)
 
+T.test("glyph rules: two towers covering the enemies (fight-overlap)", function()
+	local R = load()
+	-- Live game on 1c4f294, 45:30 (t=2730): three Radiant heroes inside both Dire T4s' range, one Dire hero there, the
+	-- T4 not hit yet, one charge left. Before: glyph-skip why=not-hit (then reserve).
+	local ok, why = R.ShouldFight(fight({
+		tier = 4,
+		enemies = 3,
+		aliveEnemies = 5,
+		allies = 1,
+		hit = false,
+		charges = 1,
+		towers = 2,
+		overlapEnemies = 3,
+	}))
+	T.eq(ok, true, "2 towers covering 3 enemies: fires without a hit and with the last charge")
+	T.eq(why, "fight-overlap", "why=fight-overlap")
+	-- One tower: the old rules.
+	local _, oneNotHit =
+		R.ShouldFight(fight({ tier = 4, enemies = 3, allies = 1, hit = false, charges = 1, towers = 1 }))
+	T.eq(oneNotHit, "not-hit", "one tower: still not-hit")
+	local _, oneReserve =
+		R.ShouldFight(fight({ tier = 4, enemies = 3, allies = 1, hit = true, charges = 1, towers = 1 }))
+	T.eq(oneReserve, "reserve", "one tower: still reserve")
+	T.eq(select(2, R.ShouldFight(fight({ towers = 1 }))), "fight", "one tower, hit, 2 charges: plain fight")
+	-- Two towers but only 2 of 5 enemies shared: the old rules.
+	local _, fewShared =
+		R.ShouldFight(fight({ enemies = 3, allies = 1, hit = false, charges = 2, towers = 2, overlapEnemies = 2 }))
+	T.eq(fewShared, "not-hit", "2 of 5 shared is not an overlap")
+	local _, noCharge = R.ShouldFight(fight({ hit = false, charges = 0, towers = 2, overlapEnemies = 3 }))
+	T.eq(noCharge, "no-charge", "overlap with no charge left")
+	local _, noAllies = R.ShouldFight(fight({ allies = 0, hit = false, towers = 2, overlapEnemies = 3 }))
+	T.eq(noAllies, "no-allies", "overlap still needs one of ours there")
+	local _, fortified = R.ShouldFight(fight({ fortified = true, towers = 2, overlapEnemies = 3 }))
+	T.eq(fortified, "fortified", "overlap on a fortified tower")
+	local _, tier1 = R.ShouldFight(fight({ tier = 1, towers = 2, overlapEnemies = 3 }))
+	T.eq(tier1, "tier1", "a T1 never fights")
+	T.eq(
+		select(
+			2,
+			R.ShouldFight(
+				fight({ enemies = 2, aliveEnemies = 2, hit = false, charges = 1, towers = 2, overlapEnemies = 2 })
+			)
+		),
+		"fight-overlap",
+		"two alive enemies, both in the overlap"
+	)
+end)
+
+T.test("glyph rules: no second fight Glyph within 30 s of a fight-overlap", function()
+	local R = load()
+	local overlap = { enemies = 3, allies = 1, hit = false, charges = 1, towers = 2, overlapEnemies = 3 }
+	-- fight-overlap at t (charges 2 -> 1); t+8: the same group still in the overlap.
+	overlap.sinceOverlap = 8
+	local ok, why = R.ShouldFight(fight(overlap))
+	T.eq(ok, false, "a second fight-overlap 8 s later is refused")
+	T.eq(why, "fight-repeat", "why=fight-repeat")
+	local _, single = R.ShouldFight(fight({ hit = true, charges = 2, sinceOverlap = 8 }))
+	T.eq(single, "fight-repeat", "a one-tower fight Glyph is refused too")
+	overlap.sinceOverlap = R.FIGHT_REPEAT
+	T.eq(select(2, R.ShouldFight(fight(overlap))), "fight-overlap", "30 s later it may go out again")
+	-- A save at t+8 may still use the second charge (one of ours fighting at the T4).
+	local saveOk, saveWhy =
+		R.ShouldSpendSave({ kind = "tower", tier = 4, charges = 1, sinceSame = 8, allies = 1, coming = 0 })
+	T.eq(saveOk, true, "a save at t+8 is allowed")
+	T.eq(saveWhy, "save", "why=save")
+end)
+
+T.test("glyph rules: overlap count", function()
+	local R = load()
+	local towers, shared = R.Overlap({ { 1, 2, 3 }, { 1, 2, 3 } }, 1, 3)
+	T.eq(towers, 2, "both T4s see all three")
+	T.eq(shared, 3, "three in the overlap")
+	towers, shared = R.Overlap({ { 1, 2, 3 }, { 4, 5 } }, 1, 3)
+	T.eq(towers, 1, "disjoint: one tower")
+	T.eq(shared, 3, "own count")
+	towers, shared = R.Overlap({ { 1, 2, 3 }, { 1, 2 } }, 1, 3)
+	T.eq(towers, 1, "2 shared of 3 needed: one tower")
+	T.eq(shared, 3, "own count")
+	towers, shared = R.Overlap({ { 1, 2, 3 }, { 1, 2, 3, 4 }, { 2, 3, 1 } }, 1, 3)
+	T.eq(towers, 3, "a T3 and two T4s")
+	T.eq(shared, 3, "three shared")
+	towers, shared = R.Overlap({ {}, { 1, 2 } }, 1, 2)
+	T.eq(towers, 1, "no enemies here")
+	T.eq(shared, 0, "none")
+end)
+
 T.test("glyph rules: hp falling", function()
 	local R = load()
 	T.eq(R.HpFalling(nil, 1500), false, "no sample yet")

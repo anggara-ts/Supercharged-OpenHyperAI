@@ -562,6 +562,85 @@ function LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
 	return targetSeconds < botSeconds
 end
 
+-- Damage per second of a stream of attacks: one hit every GetSecondsPerAttack seconds. GetAttackSpeed is a multiplier,
+-- not hits per second (docs/BOT_API_RUNTIME.md, Attack timing; #12 game 093: damage times GetAttackSpeed read a tower
+-- that kills the bot first as a finish). minInterval floors the interval so a bad read cannot make a huge number.
+-- nil when the damage or the interval is unknown or not positive.
+LaneTowerRules.TOWER_ATTACK_INTERVAL_MIN = 0.5
+LaneTowerRules.HERO_ATTACK_INTERVAL_MIN = 0.1
+function LaneTowerRules.AttackDamagePerSecond(damage, secondsPerAttack, minInterval)
+	if type(damage) ~= "number" or type(secondsPerAttack) ~= "number" or damage <= 0 or secondsPerAttack <= 0 then
+		return nil
+	end
+	return damage / math.max(minInterval or 0, secondsPerAttack)
+end
+
+-- Under a Glyphed enemy tower the bot keeps attacking a unit inside the reach (LaneTowerRules.GlyphLeave
+-- targetDiesFirst) only when all of these hold:
+--   targetGlyphed  false: a unit with the Glyph is invulnerable (tooltip: structures 7s, lane creeps 3s)
+--   otherHeroes    0: enemy heroes within 1200 of the bot other than the target are damage the tower formula does
+--                  not count (game 092, Clinkz under the tower). The target itself is not counted: a hero target
+--                  always stood in that list, so the bot walked off a 50-HP hero under the Glyph (cursor review).
+--   targetSeconds  the target dies within GLYPH_KILL_WINDOW seconds of the bot's damage (game 093)
+--   botSeconds     and before the bot dies to the tower (DiesFirst)
+LaneTowerRules.GLYPH_KILL_WINDOW = 2
+-- The enemy heroes in a list other than the target (the otherHeroes count above).
+function LaneTowerRules.OtherHeroes(enemies, target)
+	local count = 0
+	for _, enemy in ipairs(enemies or {}) do
+		if enemy ~= target then
+			count = count + 1
+		end
+	end
+	return count
+end
+function LaneTowerRules.GlyphFinish(targetGlyphed, otherHeroes, targetSeconds, botSeconds)
+	if targetGlyphed == true or (otherHeroes or 0) > 0 then
+		return false
+	end
+	if type(targetSeconds) ~= "number" or targetSeconds > LaneTowerRules.GLYPH_KILL_WINDOW then
+		return false
+	end
+	return LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
+end
+
+-- A walk-out move from a Glyphed tower in retreat mode or under GLYPH_HOLD_PUSH_HP lets the items, Last Stand and
+-- the hero's spells run after it (cursor review: the leave returned before them, so a low-HP bot walking out of the
+-- multishot used no Force Staff, Blink, BKB, salve or escape spell for up to 7 s). Otherwise the move stands alone.
+-- Game 111 t=2696-2698: Earth Spirit's escape yield at dist=683 (inside reach=868) let orders keep him under the
+-- tower (glyph-leave-end maxDist=706 < reach). Escape items/spells only after the walk-out is already past the reach.
+function LaneTowerRules.GlyphLeaveEscape(retreating, hp, dist, reach)
+	if type(dist) == "number" and type(reach) == "number" and dist <= reach then
+		return false
+	end
+	return retreating == true or (type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP)
+end
+-- True when the walk-out has been farther from the tower than its attack reach at least once (game 111: keep the
+-- leave until then, even after an escape yield or a push).
+function LaneTowerRules.GlyphHoldClear(maxDist, reach)
+	return type(maxDist) == "number" and type(reach) == "number" and maxDist > reach
+end
+-- After a latch (dipped), a cast yield that skips the exit move can walk the bot back under the tower (game 111
+-- t=1990-1991: Huskar cast at 1095, next think dip at 461, refall=634). No cast yield while latched and either still
+-- inside the reach or already under the peak: the ExitDirect move must keep running.
+function LaneTowerRules.GlyphHoldCastYield(dipped, underPeak, dist, reach)
+	if
+		dipped == true and (underPeak == true or (type(dist) == "number" and type(reach) == "number" and dist <= reach))
+	then
+		return false
+	end
+	return true
+end
+-- After a latch, refresh the ExitDirect goal when the bot is falling toward the tower again (game 111: home=away
+-- walks still dipped 945→813 / 741→461 because a fixed goal from an earlier think was not re-aimed after the fall).
+-- Only while falling: a recovering walk keeps one goal (game 110: a new direct goal every think jittered the path).
+function LaneTowerRules.GlyphHoldRefreshDirect(dipped, underPeak, lastDist, dist)
+	if dipped ~= true or type(lastDist) ~= "number" or type(dist) ~= "number" or dist >= lastDist then
+		return false
+	end
+	return underPeak == true or lastDist - dist >= LaneTowerRules.GLYPH_DIP
+end
+
 -- The walk-out direction from a Glyphed tower (#12 game 100 t=700-706, Sniper beyond the Dire mid T1: the old blend
 -- of the raw tower->bot and tower->fountain vectors was almost all fountain, so the stand-off spot lay on our side of
 -- the tower and the walk to it crossed the tower; 621 -> 366, dead at t=706). (ax, ay): tower -> bot, (hx, hy):
@@ -625,6 +704,166 @@ function LaneTowerRules.GlyphHomeGoal(ax, ay, lx, ly, fx, fy, radius)
 	return dx * radius, dy * radius, "fountain"
 end
 
+-- The straight walk from the bot to a goal, seen from the tower. (ax, ay): tower -> bot, (gx, gy): tower -> goal.
+-- Returns exitLen and minDist:
+--   exitLen  units walked until the walk is past `reach` for good (0 when it is never inside it), nil when the goal
+--            itself is inside the reach (or no reach is given)
+--   minDist  the walk's closest point to the tower
+-- The distance from the tower along a straight line is convex, so the part inside the reach is one stretch and the
+-- walk is out for good after its far end.
+function LaneTowerRules.GlyphWalkExit(ax, ay, gx, gy, reach)
+	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
+	local dx, dy = gx - ax, gy - ay
+	local dd = dx * dx + dy * dy
+	local ad = ax * dx + ay * dy
+	local aa = ax * ax + ay * ay
+	local minDist = math.sqrt(aa)
+	if dd > 1e-9 then
+		local t = math.max(0, math.min(1, -ad / dd))
+		local px, py = ax + t * dx, ay + t * dy
+		minDist = math.sqrt(px * px + py * py)
+	end
+	if type(reach) ~= "number" or gx * gx + gy * gy <= reach * reach then
+		return nil, minDist
+	end
+	if minDist > reach then
+		return 0, minDist
+	end
+	-- The far root of |a + t d| = reach (dd > 0 here: the goal is outside the reach and the walk is not).
+	local disc = ad * ad - dd * (aa - reach * reach)
+	local t = (-ad + math.sqrt(math.max(0, disc))) / dd
+	return math.max(0, t) * math.sqrt(dd), minDist
+end
+
+-- How much farther from the enemy fountain a goal is than the bot (#12, maintainer 2026-12-12: "away from the tower may
+-- lead to side ways. but away from enemy fountain should be align with lane direction"). (ax, ay): tower -> bot,
+-- (gx, gy): tower -> goal, (ex, ey): tower -> the enemy fountain. nil when no fountain is given.
+function LaneTowerRules.GlyphFountainGain(ax, ay, gx, gy, ex, ey)
+	if type(ex) ~= "number" or type(ey) ~= "number" then
+		return nil
+	end
+	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
+	return math.sqrt((gx - ex) ^ 2 + (gy - ey) ^ 2) - math.sqrt((ax - ex) ^ 2 + (ay - ey) ^ 2)
+end
+-- No walk-out goal may end nearer the enemy fountain than the bot, less GLYPH_FOUNTAIN_SLACK for a lane that runs
+-- sideways near the tower (game 106 t=993: Earth Spirit's away goal from the Dire top T2 took him about 400 nearer
+-- their fountain, and he died there). Returns ok and the gain (GlyphFountainGain; ok when there is no fountain).
+LaneTowerRules.GLYPH_FOUNTAIN_SLACK = 100
+function LaneTowerRules.GlyphFountainOk(ax, ay, gx, gy, ex, ey)
+	local gain = LaneTowerRules.GlyphFountainGain(ax, ay, gx, gy, ex, ey)
+	return gain == nil or gain >= -LaneTowerRules.GLYPH_FOUNTAIN_SLACK, gain
+end
+-- The walk-out goal straight away from the enemy fountain (the fountain -> bot direction, from the bot's own spot),
+-- where that ray is `radius` from the tower (its far crossing). Along a lane that is the lane direction toward our
+-- side; a bot off the lane or at a lane bend gets a ray into the trees, which the walkable check then drops. (ax, ay):
+-- tower -> bot, (ex, ey): tower -> the enemy fountain. Returns the goal's offset from the tower, or nil (no fountain,
+-- the bot on it, or the ray never reaches that radius ahead of the bot).
+function LaneTowerRules.GlyphFountainAwayGoal(ax, ay, ex, ey, radius)
+	if type(ex) ~= "number" or type(ey) ~= "number" or type(radius) ~= "number" then
+		return nil
+	end
+	ax, ay = ax or 0, ay or 0
+	local ux, uy = ax - ex, ay - ey
+	local length = math.sqrt(ux * ux + uy * uy)
+	if length < 1e-6 then
+		return nil
+	end
+	ux, uy = ux / length, uy / length
+	local along = ax * ux + ay * uy
+	local disc = along * along - (ax * ax + ay * ay - radius * radius)
+	if disc < 0 then
+		return nil
+	end
+	local s = -along + math.sqrt(disc)
+	if s <= 0 then
+		return nil
+	end
+	return ax + s * ux, ay + s * uy
+end
+
+-- No clear straight walk-out goal (GlyphRingGoals all blocked, pick=none): walk toward our side along the lane, not
+-- straight away into the trees (#12, test game on 63eb5ea 39:45, Dire bottom T2 at about 6400,384: Viper, Death
+-- Prophet and Winter Wyvern stood west of it; the straight-away goal led into the jungle trees, they stalled 3-4
+-- times, and Wyvern never got out: maxDist 509 of reach 868, 0.83 -> 0.03 HP).
+--   (ax, ay)     tower -> bot
+--   candidates   { x =, y =, kind =, clear = } offsets from the tower: points on the lane toward our base and on the
+--                ray away from the enemy fountain (GlyphFountainAwayGoal); clear: the straight walk there is passable
+--                (the caller samples it)
+--   reach        the tower's reach
+--   (ex, ey)     tower -> the enemy fountain (optional): a goal nearer that fountain than the bot fails
+--                (GlyphFountainOk), and between two walks that leave the reach within GLYPH_EXIT_TIE of each other the
+--                larger gain from the fountain wins (maintainer 2026-12-12)
+--   clearOnly    only clear walks count, and none that comes more than GLYPH_FIRST_DIP nearer the tower than the
+--                bot (the caller's first pass, before the straight ring goals, which never come nearer: a bot beyond
+--                the tower is not walked back past it, game 100 t=700-706)
+-- A walk counts when its goal is past the reach and it never comes nearer the tower than GLYPH_FALLBACK_NEAR (or the
+-- bot's own distance, when the bot is nearer already). Inside the reach the tower hits as hard at 300 as at 800, so a
+-- chord along the lane may dip (that game: Wyvern 384 -> 348, Death Prophet 519 -> 309); a walk through the tower or
+-- round its body may not. A bot already past the reach takes only a walk that stays past it. Clear walks first, then
+-- the one that leaves the reach soonest (exitLen, GlyphWalkExit), then the larger fountain gain.
+-- Returns the chosen candidate as a new table with exitLen, minDist and gain added, or nil and why: "stay" (past the reach
+-- and no walk stays past it: hold the spot) or "none" (nothing usable: the caller keeps its old goal).
+-- Tower reach 868 = attack range 700 + 168 of bounding radii (LaneTowerRules.Reach), so 250 is about 80 past the
+-- tower's body (a tuning value, unverified in game).
+LaneTowerRules.GLYPH_FALLBACK_NEAR = 250
+LaneTowerRules.GLYPH_EXIT_TIE = 50
+LaneTowerRules.GLYPH_FIRST_DIP = 100
+function LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach, ex, ey, clearOnly)
+	ax, ay = ax or 0, ay or 0
+	local dist = math.sqrt(ax * ax + ay * ay)
+	local outside = type(reach) == "number" and dist > reach
+	local best = nil
+	for _, candidate in ipairs(candidates or {}) do
+		if type(candidate) == "table" and type(candidate.x) == "number" and type(candidate.y) == "number" then
+			local exitLen, minDist = LaneTowerRules.GlyphWalkExit(ax, ay, candidate.x, candidate.y, reach)
+			local fountainOk, gain = LaneTowerRules.GlyphFountainOk(ax, ay, candidate.x, candidate.y, ex, ey)
+			local clear = candidate.clear == true
+			local usable = exitLen ~= nil
+				and minDist >= math.min(dist, LaneTowerRules.GLYPH_FALLBACK_NEAR)
+				and (not outside or minDist > reach)
+				and fountainOk
+				and (clearOnly ~= true or (clear and minDist >= dist - LaneTowerRules.GLYPH_FIRST_DIP))
+			if usable then
+				local better = best == nil or (clear and not best.clear)
+				if not better and clear == best.clear then
+					local tie = math.abs(exitLen - best.exitLen) <= LaneTowerRules.GLYPH_EXIT_TIE
+					if tie and gain ~= nil and best.gain ~= nil and gain ~= best.gain then
+						better = gain > best.gain
+					else
+						better = exitLen < best.exitLen
+					end
+				end
+				if better then
+					best = {
+						x = candidate.x,
+						y = candidate.y,
+						kind = candidate.kind,
+						clear = clear,
+						exitLen = exitLen,
+						minDist = minDist,
+						gain = gain,
+					}
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	return nil, outside and "stay" or "none"
+end
+
+-- A dip on a lane walk-out (GlyphLaneFallback) that goes no deeper than the walk's own closest point (minDist, less
+-- GLYPH_DIP) is the walk along the lane, not a walk back in: it does not count as a new dip (which would throw the goal
+-- away and aim straight out again, into the trees) or as a fall back. Only until the walk has been past the reach
+-- (beenOut): from there the chord only rises, and any fall is a real one.
+function LaneTowerRules.GlyphFallbackDip(fallbackMin, dist, beenOut)
+	return beenOut ~= true
+		and type(fallbackMin) == "number"
+		and type(dist) == "number"
+		and dist >= fallbackMin - LaneTowerRules.GLYPH_DIP
+end
+
 -- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,
 -- then the farm withdraw and evasive mode walked him back inside; the leave was re-decided from scratch on every
 -- think). Returns "walk" (inside reach + EXIT_MARGIN: keep walking to the same stand-off spot, whatever the mode),
@@ -662,6 +901,219 @@ end
 -- hold's farthest point.
 function LaneTowerRules.GlyphHoldDipped(maxDist, dist)
 	return type(maxDist) == "number" and type(dist) == "number" and maxDist - dist >= LaneTowerRules.GLYPH_DIP
+end
+-- True only on the think that first goes under the peak (wasUnderPeak was not set). Game 109: Viper at t=1151
+-- stayed 978↔992 under maxDist~1027 and logged glyph-leave-repath why=dip n=1..18 in one second because every
+-- under-peak think counted as a new dip.
+function LaneTowerRules.GlyphHoldDipBegin(wasUnderPeak, maxDist, dist)
+	return LaneTowerRules.GlyphHoldDipped(maxDist, dist) and wasUnderPeak ~= true
+end
+-- A new dip of a walk-out: the first think under the peak (GlyphHoldDipBegin) or a one-think drop of GLYPH_DIP, and
+-- only once per dip episode. dipPeak is maxDist when the last dip was counted (nil: none yet); the next one counts
+-- only after maxDist passed it by GLYPH_DIP. Game 110 t=1955-1956: Death Prophet hovered at 959-977 around
+-- maxDist - 25, every crossing of that edge counted again (glyph-leave-repath why=dip n=2 to n=9 in about a second).
+function LaneTowerRules.GlyphHoldNewDip(wasUnderPeak, lastDist, maxDist, dist, dipPeak)
+	local dipped = LaneTowerRules.GlyphHoldDipBegin(wasUnderPeak, maxDist, dist)
+		or LaneTowerRules.GlyphHoldDipped(lastDist or dist, dist)
+	if not dipped then
+		return false
+	end
+	return type(dipPeak) ~= "number" or (type(maxDist) == "number" and maxDist >= dipPeak + LaneTowerRules.GLYPH_DIP)
+end
+-- The hold's state after the dip check: "out" turns into "walk" while the bot is under the peak, and for the rest
+-- of the Glyph once the walk-out has dipped (dipped). Game 110 t=546-553, Sniper in laning mode: each time dist
+-- recovered to the peak the hold handed him back to the laning mode ("out"), which walked him in again: why=dip
+-- n=2 to n=9 while the peak crept from 1132 to 1387. A mode that walked the bot back toward the Glyphed tower once
+-- gets no second go until the Glyph ends. released: a retreating bot standing at the dipped walk-out's goal gets
+-- its retreat back (the hold would keep it standing there); a walk back under the peak still takes it over.
+function LaneTowerRules.GlyphHoldLatch(state, underPeak, dipped, released)
+	if state ~= "out" then
+		return state
+	end
+	if underPeak == true or (dipped == true and released ~= true) then
+		return "walk"
+	end
+	return state
+end
+-- The retreat's release from a dipped walk-out (GlyphHoldLatch's released): it starts when a retreating bot stands at
+-- the goal and lasts while the bot retreats, so the retreat's first step away from the goal is not walked back to it
+-- (a release read only at the goal would tether the bot to it). Ends when the bot stops retreating.
+function LaneTowerRules.GlyphHoldRelease(wasReleased, atGoal, retreating)
+	return retreating == true and (wasReleased == true or atGoal == true)
+end
+-- Who had the bot when a latched walk-out started to fall back toward the tower (#297 item 25, games 114-115: refall
+-- 61 / 45 / 144 on latch=yes ends, while the bot stayed 44 to 300 outside the reach). The [SHy-AGGRO]
+-- glyph-leave-refall line prints it once a fall from the latch's peak passes GLYPH_REFALL_LOG.
+--   skipWhy  set by Usage.LeaveGlyphedTower's own early returns since the last hold think (stunned, glyph-fight,
+--            invulnerable): that return had the bot
+--   gap      seconds since the last hold think: over GLYPH_REFALL_GAP, another item-think step returned first
+--            ("skipped")
+--   rose     dist has been above the latch's first dist (the dip that latched it): false means the bot is still
+--            finishing that dip, turning round under the new move ("turn"; Phantom Lancer t=1349, 957 -> about 896)
+--   lastAct  what the hold did on its last think: "walk" (its own move stood), "escape" (items and spells ran after
+--            the move), "cast" (a cast point ran, no move), "released" (the retreat had the bot)
+--   fall     how far the bot has fallen from the latch's peak (nil: 0). A turn is a short overshoot: a fall of
+--            GLYPH_REFALL_TURN or more is not a turn any more but the hold's last act (game 120 t=2417-2418: Techies'
+--            "turn" of 36 went on to 311 while the hold's own move walked him down the ramp past the tower).
+-- Returns one of those words.
+LaneTowerRules.GLYPH_REFALL_LOG = 30
+LaneTowerRules.GLYPH_REFALL_GAP = 0.5
+LaneTowerRules.GLYPH_REFALL_TURN = 100
+-- After the first glyph-leave-refall line of a fall, one more line each time the fall passes another this many units
+-- (game 120: the lines said 36 / 33, the end lines 311 / 178).
+LaneTowerRules.GLYPH_REFALL_STEP = 100
+function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct, fall)
+	if type(skipWhy) == "string" then
+		return skipWhy
+	end
+	if type(gap) == "number" and gap > LaneTowerRules.GLYPH_REFALL_GAP then
+		return "skipped"
+	end
+	if rose ~= true and (type(fall) ~= "number" or fall < LaneTowerRules.GLYPH_REFALL_TURN) then
+		return "turn"
+	end
+	return type(lastAct) == "string" and lastAct or "walk"
+end
+-- The reason a fall keeps while it goes deeper (one fall, one reason, until it is named better). oldWhy: the reason
+-- so far, nowWhy: GlyphRefallWhy on this think, skipped: this think follows a return before the hold's think (a
+-- skipWhy, or a gap over GLYPH_REFALL_GAP). A skip names the fall (that return had the bot), and a "turn" that went
+-- past GLYPH_REFALL_TURN takes the new reason; otherwise the first reason stays.
+function LaneTowerRules.GlyphRefallUpdate(oldWhy, nowWhy, skipped)
+	if oldWhy == nil or skipped == true then
+		return nowWhy
+	end
+	if oldWhy == "turn" and nowWhy ~= "turn" then
+		return nowWhy
+	end
+	return oldWhy
+end
+-- Goals for a walk-out that goes straight out from the tower (the ExitDirect move and the away goal), best first
+-- (#297 items 10 and 27, game 120 t=2416-2420 at the Dire mid T3: Techies fell 846 -> 538 and Viper 739 -> 535 while
+-- walking to a goal 1146 from the tower; the way there ran down the ramp next to the tower, Techies came out at 1171).
+-- Every goal lies farther from the tower than the bot, and the straight walk to it never comes closer to the tower
+-- (a . g >= |a|^2, the rule of GlyphHomeGoal). The caller keeps the first whose straight walk is clear (passable, on
+-- the bot's height level); with none clear it keeps its old goal.
+--   (ax, ay)     tower -> bot
+--   (dx, dy)     the preferred direction (unit vector from the tower, e.g. GlyphExitDir)
+--   radius       the goal's distance from the tower
+--   nearRadius   a shorter ring tried after every full-radius goal (nil or not above the bot's dist: none)
+-- Returns a list of { x =, y =, kind = } offsets from the tower. kind: "bent" (the preferred direction), "away"
+-- (straight away from the tower), "rot+N" / "rot-N" (away turned N degrees, toward the preferred side first), with
+-- a "near-" prefix on the short ring.
+LaneTowerRules.GLYPH_RING_TURNS = { 25, 50 }
+function LaneTowerRules.GlyphRingGoals(ax, ay, dx, dy, radius, nearRadius)
+	local goals = {}
+	ax, ay = ax or 0, ay or 0
+	local length = math.sqrt(ax * ax + ay * ay)
+	if length < 1e-6 or type(radius) ~= "number" then
+		return goals
+	end
+	local awayX, awayY = ax / length, ay / length
+	local side = 1
+	if type(dx) == "number" and type(dy) == "number" and awayX * dy - awayY * dx < 0 then
+		side = -1
+	end
+	local function add(x, y, r, kind)
+		local gx, gy = x * r, y * r
+		if r > length and ax * gx + ay * gy >= length * length then
+			goals[#goals + 1] = { x = gx, y = gy, kind = kind }
+		end
+	end
+	local function ring(r, prefix)
+		if type(dx) == "number" and type(dy) == "number" then
+			local dl = math.sqrt(dx * dx + dy * dy)
+			if dl > 1e-6 and (math.abs(dx / dl - awayX) > 1e-6 or math.abs(dy / dl - awayY) > 1e-6) then
+				add(dx / dl, dy / dl, r, prefix .. "bent")
+			end
+		end
+		add(awayX, awayY, r, prefix .. "away")
+		for _, degrees in ipairs(LaneTowerRules.GLYPH_RING_TURNS) do
+			for _, sign in ipairs({ side, -side }) do
+				local angle = math.rad(degrees * sign)
+				local c, s = math.cos(angle), math.sin(angle)
+				add(
+					awayX * c - awayY * s,
+					awayX * s + awayY * c,
+					r,
+					string.format("%srot%s%d", prefix, sign > 0 and "+" or "-", degrees)
+				)
+			end
+		end
+	end
+	ring(radius, "")
+	if type(nearRadius) == "number" and nearRadius < radius then
+		ring(nearRadius, "near-")
+	end
+	return goals
+end
+-- latchGap= on glyph-leave-end: the closest the bot came to the tower after the latch, minus the reach. Under 0: it
+-- walked back inside the reach after the latch (a real re-entry); refall= alone also counts a fall far outside it.
+function LaneTowerRules.GlyphLatchGap(latchMin, reach)
+	if type(latchMin) ~= "number" or type(reach) ~= "number" then
+		return nil
+	end
+	return latchMin - reach
+end
+-- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
+-- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
+LaneTowerRules.GLYPH_REPATH_SECS = 1.0
+function LaneTowerRules.GlyphHoldRepathDue(lastAt, now)
+	if type(now) ~= "number" then
+		return false
+	end
+	return type(lastAt) ~= "number" or now - lastAt >= LaneTowerRules.GLYPH_REPATH_SECS
+end
+-- How far an Onslaught charge may carry Primal Beast (#297 item 28). Game files (npc_dota_hero_primal_beast.txt,
+-- 2026-12-11): max_distance 2000, chargeup_time 2.2, max_charge_time 1.7, charge_speed 1200; tooltip "The longer the
+-- charge duration, the farther Primal Beast's momentum will carry him" and he "runs in the chosen direction". How the
+-- distance follows the charge time is not in the files (unverified): the cast code sets the charge time from the
+-- target's distance out of chargeup_time, so if max_distance is reached at max_charge_time the charge runs past the
+-- target. The longer of the two, never more than max_distance.
+function LaneTowerRules.ChargeLength(targetDist, chargeTime, maxDistance, maxChargeTime)
+	local len = type(targetDist) == "number" and targetDist or 0
+	if
+		type(chargeTime) == "number"
+		and type(maxChargeTime) == "number"
+		and maxChargeTime > 0
+		and type(maxDistance) == "number"
+	then
+		len = math.max(len, maxDistance * math.min(1, chargeTime / maxChargeTime))
+	end
+	if type(maxDistance) == "number" and maxDistance > 0 then
+		len = math.min(len, maxDistance)
+	end
+	return len
+end
+-- An Onslaught line into a Glyphed enemy tower (#297 item 28: game 240 t=4460 and game 215 t=4432, the engage charge
+-- started during the Glyph and carried Primal Beast from 1513 to 810 and from 948 to 498 of the tower, reach 868).
+-- (ax, ay): tower -> bot, (gx, gy): tower -> the charge's end. The zone is the reach plus CHARGE_REACH_PAD, because
+-- the charge is steered at the target on every think. Returns why it is refused ("glyph-end": the line ends in the
+-- zone, "glyph-through": it runs through it) or nil, and the line's closest distance to the tower. A line that never
+-- comes more than CHARGE_CLOSER_PAD closer to the tower than the bot is now (sideways, or the way out from under it)
+-- is never refused.
+LaneTowerRules.CHARGE_REACH_PAD = LaneTowerRules.EXIT_MARGIN
+LaneTowerRules.CHARGE_CLOSER_PAD = 50
+function LaneTowerRules.GlyphChargeBlock(ax, ay, gx, gy, reach)
+	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
+	local _, lineDist = LaneTowerRules.GlyphWalkExit(ax, ay, gx, gy, nil)
+	if type(reach) ~= "number" then
+		return nil, lineDist
+	end
+	local zone = reach + LaneTowerRules.CHARGE_REACH_PAD
+	local startDist = math.sqrt(ax * ax + ay * ay)
+	if lineDist > zone or lineDist >= startDist - LaneTowerRules.CHARGE_CLOSER_PAD then
+		return nil, lineDist
+	end
+	if gx * gx + gy * gy <= zone * zone then
+		return "glyph-end", lineDist
+	end
+	return "glyph-through", lineDist
+end
+-- A walk-out that dipped stands at its fixed goal once it is there (within GLYPH_GOAL_NEAR): no stall check, which
+-- would read standing still as a stall and send the goal 300 farther every second.
+LaneTowerRules.GLYPH_GOAL_NEAR = 100
+function LaneTowerRules.GlyphHoldAtGoal(dipped, goalDist)
+	return dipped == true and type(goalDist) == "number" and goalDist <= LaneTowerRules.GLYPH_GOAL_NEAR
 end
 
 -- A walk-out that gains nothing (#12 game 104 t=949-952, Death Prophet: glyph-leave hold at 725 of 868 for 3 s in
@@ -717,9 +1169,17 @@ end
 
 -- Push mode walks out with its own code, so a push ends the walk-out hold, except under GLYPH_HOLD_PUSH_HP (#12 game
 -- 104 t=947, Earth Spirit: glyph-leave-end why=push at hp 0.29 after 1 s, still at 401 of 868 under the multishot;
--- the push's low-hp wait kept him there and he died at t=950).
+-- the push's low-hp wait kept him there and he died at t=950). Game 111: also keep while the walk-out has never been
+-- past the reach (maxDist <= reach; Earth Spirit t=2698 maxDist=706), and while a latched walk-out is under its peak
+-- (Earth Spirit t=1154 ended why=push at dist=813 after latch, refall=152; Huskar/Zuus/Sniper refall 76-634).
 LaneTowerRules.GLYPH_HOLD_PUSH_HP = 0.4
-function LaneTowerRules.GlyphHoldKeepInPush(hp)
+function LaneTowerRules.GlyphHoldKeepInPush(hp, maxDist, reach, underPeak, dipped)
+	if not LaneTowerRules.GlyphHoldClear(maxDist, reach) then
+		return true
+	end
+	if dipped == true and underPeak == true then
+		return true
+	end
 	return type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP
 end
 

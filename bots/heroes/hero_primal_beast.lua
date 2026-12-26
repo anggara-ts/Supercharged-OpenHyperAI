@@ -5,6 +5,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local InterruptRules = require(GetScriptDirectory() .. "/lib/systems/interrupt_rules")
+local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -143,6 +144,21 @@ local rockThrowDesire, rockThrowLocation
 local pulverizeDesire, pulverizeTarget
 local onslaughtCastTime = 0
 local onslaughtChargeTime = 0
+-- Why the last ConsiderOnslaught said cast (engage, teleport, retreat, farm), for the onslaught-cast line.
+local onslaughtCastInfo
+local ENEMY_TOWER_IDS = {
+	TOWER_TOP_1,
+	TOWER_TOP_2,
+	TOWER_TOP_3,
+	TOWER_MID_1,
+	TOWER_MID_2,
+	TOWER_MID_3,
+	TOWER_BOT_1,
+	TOWER_BOT_2,
+	TOWER_BOT_3,
+	TOWER_BASE_1,
+	TOWER_BASE_2,
+}
 local isGoingOnSomeone
 local isRetreating
 local isAttacking
@@ -234,11 +250,13 @@ function X.SkillsComplement()
 		onslaughtChargeTime = 0
 		return
 	end
+	onslaughtCastInfo = nil
 	onslaughtDesire, onslaughtLocation = X.ConsiderOnslaught()
 	if onslaughtDesire > 0 then
 		bot:Action_UseAbilityOnLocation(onslaughtAbility, onslaughtLocation)
 		bot.onslaught_location = onslaughtLocation
 		onslaughtCastTime = DotaTime()
+		X.LogOnslaughtCast(onslaughtCastInfo)
 		return
 	end
 	rockThrowDesire, rockThrowLocation = X.ConsiderRockThrow()
@@ -264,9 +282,16 @@ function X.ConsiderOnslaught()
 			local enemiesNearEnemy = Fu.GetEnemiesNearLoc(enemyHero:GetLocation(), 1200)
 			if #alliesNearEnemy >= #enemiesNearEnemy and enemyHero:HasModifier("modifier_teleporting") then
 				local distance = GetUnitToUnitDistance(bot, enemyHero)
-				onslaughtChargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
-				bot.onslaught_status = { "engage", botTarget }
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+				local chargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
+				local castInfo = X.OnslaughtGlyphCheck("teleport", enemyHero, enemyHero:GetLocation(), chargeTime)
+				if castInfo ~= nil then
+					onslaughtChargeTime = chargeTime
+					-- The charge is steered at status[2] (mode_outpost_generic.lua): the hero that teleports, not
+					-- botTarget, which may be nil or another hero.
+					bot.onslaught_status = { "engage", enemyHero }
+					onslaughtCastInfo = castInfo
+					return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+				end
 			end
 		end
 	end
@@ -284,9 +309,14 @@ function X.ConsiderOnslaught()
 			local enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), 1200)
 			if #alliesNearTarget >= #enemiesNearTarget then
 				local distance = GetUnitToUnitDistance(bot, botTarget)
-				onslaughtChargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
-				bot.onslaught_status = { "engage", botTarget }
-				return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
+				local chargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
+				local castInfo = X.OnslaughtGlyphCheck("engage", botTarget, botTarget:GetLocation(), chargeTime)
+				if castInfo ~= nil then
+					onslaughtChargeTime = chargeTime
+					bot.onslaught_status = { "engage", botTarget }
+					onslaughtCastInfo = castInfo
+					return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
+				end
 			end
 		end
 	end
@@ -344,6 +374,8 @@ function X.ConsiderOnslaught()
 			onslaughtChargeTime = chargeTime
 			X.LogOnslaughtRetreat(onslaughtChargeTime, chasers)
 			bot.onslaught_status = { "retreat", Fu.GetTeamFountain() }
+			-- The escape charge is not checked against Glyphed towers: refusing it could leave him to die.
+			onslaughtCastInfo = { why = "retreat", target = nearbyEnemies[1], charge = chargeTime }
 			return BOT_ACTION_DESIRE_HIGH, Fu.GetTeamFountain()
 		end
 	end
@@ -365,9 +397,14 @@ function X.ConsiderOnslaught()
 				or #nearbyCreeps >= 2 and aoeLocation.count >= 2 and nearbyCreeps[1]:IsAncientCreep()
 			then
 				local distance = GetUnitToLocationDistance(bot, aoeLocation.targetloc)
-				onslaughtChargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
-				bot.onslaught_status = { "farm", aoeLocation.targetloc }
-				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
+				local chargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
+				local castInfo = X.OnslaughtGlyphCheck("farm", nearbyCreeps[1], aoeLocation.targetloc, chargeTime)
+				if castInfo ~= nil then
+					onslaughtChargeTime = chargeTime
+					bot.onslaught_status = { "farm", aoeLocation.targetloc }
+					onslaughtCastInfo = castInfo
+					return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
+				end
 			end
 		end
 	end
@@ -387,6 +424,149 @@ function X.LogOnslaughtRetreat(chargeTime, chasers)
 			chargeTime,
 			hpRatio,
 			chasers or 0
+		)
+	)
+end
+-- A unit's name for the log lines; also a tower (Fu.IsValid is false for every building).
+function X.UnitLabel(unit)
+	if unit == nil or unit:IsNull() then
+		return "-"
+	end
+	local name = unit:GetUnitName() or "-"
+	name = string.gsub(name, "npc_dota_hero_", "")
+	name = string.gsub(name, "npc_dota_", "")
+	return name
+end
+-- #297 item 28 (game 240 t=4460, game 215 t=4432): the engage Onslaught started during the enemy's Glyph, and the
+-- charge carried Primal Beast from 1513 to 810 and from 948 to 498 of the Glyphed tower (reach 868). The Glyph keeps
+-- the tower from taking damage and gives a T2+ tower 5 more targets for 7 s. No Onslaught whose line ends in or runs
+-- through a Glyphed enemy tower's reach (LaneTowerRules.GlyphChargeBlock); the line runs from here toward castLoc for
+-- the charge's length (LaneTowerRules.ChargeLength). Returns the cast info, or nil when it is refused.
+function X.OnslaughtGlyphCheck(why, target, castLoc, chargeTime)
+	local info = { why = why, target = target, charge = chargeTime }
+	if castLoc == nil then
+		return info
+	end
+	local botLoc = bot:GetLocation()
+	local dist = GetUnitToLocationDistance(bot, castLoc)
+	local len = LaneTowerRules.ChargeLength(
+		dist,
+		chargeTime,
+		onslaughtAbility:GetSpecialValueInt("max_distance"),
+		onslaughtAbility:GetSpecialValueFloat("max_charge_time")
+	)
+	local endX, endY = botLoc.x, botLoc.y
+	if dist > 1 then
+		endX = botLoc.x + (castLoc.x - botLoc.x) / dist * len
+		endY = botLoc.y + (castLoc.y - botLoc.y) / dist * len
+	end
+	info.dist, info.len = dist, len
+	local hold = bot._glyphLeaveHold
+	local now = DotaTime()
+	local enemyTeam = GetOpposingTeam()
+	for _, id in ipairs(ENEMY_TOWER_IDS) do
+		local tower = GetTower(enemyTeam, id)
+		-- Not Fu.IsValidBuilding: it also asks CanBeSeen and not IsInvulnerable, and a Glyphed tower out of sight
+		-- must still count through the walk-out's hold below.
+		if
+			tower ~= nil
+			and not tower:IsNull()
+			and tower:IsAlive()
+			and GetUnitToUnitDistance(bot, tower) <= len + 1200
+		then
+			-- The walk-out's own hold counts while its Glyph time runs: HasModifier can flicker on lost sight (game 108).
+			local glyphed = tower:HasModifier("modifier_fountain_glyph")
+				or type(hold) == "table" and hold.tower == tower and (hold.untilAt or 0) > now
+			if glyphed then
+				local okRange, rawRange = pcall(tower.GetAttackRange, tower)
+				local reach = LaneTowerRules.Reach(
+					okRange and rawRange or nil,
+					tower:GetBoundingRadius(),
+					bot:GetBoundingRadius()
+				)
+				local towerLoc = tower:GetLocation()
+				local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+				local startDist = math.sqrt(ax * ax + ay * ay)
+				local block, lineDist =
+					LaneTowerRules.GlyphChargeBlock(ax, ay, endX - towerLoc.x, endY - towerLoc.y, reach)
+				if block ~= nil then
+					X.LogOnslaughtSkip(block, info, tower, startDist, lineDist, reach)
+					return nil
+				end
+				-- glyphGap= on the cast line: how far outside the reach the line stays from a Glyphed tower it closes in on.
+				if lineDist < startDist - LaneTowerRules.CHARGE_CLOSER_PAD then
+					local gap = lineDist - reach
+					if info.glyphGap == nil or gap < info.glyphGap then
+						info.glyphGap, info.glyphTower = gap, tower
+					end
+				end
+			end
+		end
+	end
+	return info
+end
+-- [SHy-PRIMAL_BEAST] onslaught-skip: an Onslaught refused by the Glyph check, at most every 3 s for the same reason,
+-- cast kind and tower (and at most once a second in all).
+function X.LogOnslaughtSkip(block, info, tower, startDist, lineDist, reach)
+	local now = DotaTime()
+	local key = block .. info.why .. X.UnitLabel(tower)
+	if now < (bot._onslaughtGlyphSkipAnyAt or -999) then
+		return
+	end
+	if key == bot._onslaughtGlyphSkipKey and now < (bot._onslaughtGlyphSkipAt or -999) then
+		return
+	end
+	bot._onslaughtGlyphSkipKey = key
+	bot._onslaughtGlyphSkipAt = now + 3
+	bot._onslaughtGlyphSkipAnyAt = now + 1
+	pcall(
+		print,
+		string.format(
+			"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught-skip why=%s from=%s tower=%s target=%s dist=%d len=%d towerDist=%d lineDist=%d reach=%d hp=%.2f",
+			now,
+			block,
+			info.why,
+			X.UnitLabel(tower),
+			X.UnitLabel(info.target),
+			math.floor(info.dist or -1),
+			math.floor(info.len or -1),
+			math.floor(startDist or -1),
+			math.floor(lineDist or -1),
+			math.floor(reach or -1),
+			hpRatio or -1
+		)
+	)
+end
+-- [SHy-PRIMAL_BEAST] onslaught-cast: why the Onslaught went out (engage, teleport, retreat, farm; #297 item 28: games
+-- 240 and 215 did not say), at most every 3 s unless the reason changes. glyphGap= only when the line closes in on a
+-- Glyphed enemy tower: how far outside its reach the line's closest point stays. dist=/len= are -1 for the escape.
+function X.LogOnslaughtCast(info)
+	if info == nil then
+		return
+	end
+	local now = DotaTime()
+	if info.why == bot._onslaughtCastLogWhy and now < (bot._onslaughtCastLogAt or -999) then
+		return
+	end
+	bot._onslaughtCastLogWhy = info.why
+	bot._onslaughtCastLogAt = now + 3
+	local glyph = ""
+	if info.glyphGap ~= nil then
+		glyph = string.format(" glyphGap=%d glyphTower=%s", math.floor(info.glyphGap), X.UnitLabel(info.glyphTower))
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught-cast why=%s target=%s dist=%d len=%d charge=%.2f hp=%.2f mode=%d%s",
+			now,
+			info.why,
+			X.UnitLabel(info.target),
+			math.floor(info.dist or -1),
+			math.floor(info.len or -1),
+			info.charge or -1,
+			hpRatio or -1,
+			bot:GetActiveMode() or -1,
+			glyph
 		)
 	)
 end
