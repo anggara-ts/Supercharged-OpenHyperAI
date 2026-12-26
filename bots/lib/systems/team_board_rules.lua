@@ -615,8 +615,8 @@ end
 --   inTower    enemy heroes inside our tower's attack range
 --   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit, retreating, pid };
 --              OpenerCastNow), or nil; the call follows it only when OpenerCastGate allows
---   ratio PowerTag's ratio; disabled enemy heroes at the spot disabled now (both for OpenerCastGate; disabled also
---              for OPEN_DISABLED)
+--   ratio      PowerTag's ratio (for OpenerCastGate)
+--   disabled   enemy heroes at the spot disabled now (for OpenerCastGate and OPEN_DISABLED)
 --   openerHeld seconds the current go's named opener has neither committed nor cast (0 or nil: not held; a go at
 --              OPENER_HELD_MAX or more drops to a hold, why=opener-held)
 -- }. Returns the call and whether its state changed.
