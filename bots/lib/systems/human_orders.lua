@@ -1677,10 +1677,156 @@ local function YieldToDodge(bot, order, desire)
 	return cut
 end
 
+-- Seconds between two order-yield lines of one bot while it stays outnumbered.
+local ON_WAY_LOG_SECONDS = 3
+
+-- Does the on-way back-off take this bot (Rules.OnWayBackWanted: not in our own base)?
+local function OnWayBackWanted(bot)
+	local ancient = GetAncient(GetTeam())
+	return Rules.OnWayBackWanted(ancient ~= nil and GetUnitToUnitDistance(bot, ancient) or nil)
+end
+
+-- Is this bot's forced order giving way on the way, outnumbered (#306, Rules.OutnumberedOnWay with the hold of
+-- Rules.OnWayYield)? Then the order lets go of the bot and the on-way back-off (OnWayBackDesire / OnWayBackThink, in
+-- the assemble mode) walks it out, until it has left: ON_WAY_BACK_DIST from where it last counted outnumbered
+-- (entry.onWayAnchor). Counted once per frame per bot (BaseDesire runs for every push, defend and Roshan hook). The
+-- enemy heroes are the last-seen ones (one per player, so illusions do not count; seen in the last 5 s), ours are every
+-- living team member, humans included. Logs:
+-- [SHy-PING] t= <hero> order-yield why=outnumbered-on-way id= kind= tier= enemies= allies= dist= retreat= order= back=
+-- (at the start, then every 3 s; back=: the back-off's desire, or home: none in our base) and
+-- <hero> order-resume id= kind= why=arrived|left held= dist= moved= (moved=: from the anchor).
+local function OnWayYield(bot, order)
+	if order == nil or order.tier == "ask" or not Rules.ON_WAY_KINDS[order.kind or ""] or order.loc == nil then
+		return false
+	end
+	local entry = order.bots[bot:GetPlayerID()]
+	if entry == nil then
+		return false
+	end
+	local frame = GameTime()
+	if entry.onWayFrame == frame then
+		return entry.onWayYield == true
+	end
+	entry.onWayFrame = frame
+	local now = DotaTime()
+	local here = bot:GetLocation()
+	local dist = GetUnitToLocationDistance(bot, order.loc)
+	local arrived = dist <= Rules.ON_WAY_ARRIVE
+	local enemies, allies = 0, 1
+	if not arrived then
+		enemies = #(Fu.GetLastSeenEnemiesNearLoc(here, Rules.ON_WAY_RADIUS) or {})
+		if enemies >= 2 then
+			allies = #(Fu.GetAlliesNearLoc(here, Rules.ON_WAY_RADIUS) or {})
+		end
+	end
+	local outnumbered = Rules.OutnumberedOnWay(order.kind, order.tier, dist, enemies, allies)
+	if outnumbered then
+		entry.onWayAnchor = here
+	end
+	local movedBack = entry.onWayAnchor ~= nil and Dist(here, entry.onWayAnchor) or 0
+	local was = entry.onWayYield == true
+	local yield, heldUntil = Rules.OnWayYield(outnumbered, entry.onWayUntil, now, arrived, movedBack)
+	entry.onWayYield, entry.onWayUntil = yield, heldUntil
+	if yield then
+		if not was then
+			entry.onWaySince = now
+		end
+		if outnumbered and (not was or now >= (entry.onWayLogAt or -999)) then
+			entry.onWayLogAt = now + ON_WAY_LOG_SECONDS
+			local retreat = RetreatDesireNow(bot)
+			Log(
+				"%s order-yield why=outnumbered-on-way id=%d kind=%s tier=%s enemies=%d allies=%d dist=%.0f retreat=%s order=%.2f back=%s",
+				Short(bot),
+				order.id,
+				order.kind,
+				tostring(order.tier),
+				enemies,
+				allies,
+				dist,
+				retreat ~= nil and string.format("%.2f", retreat) or "-",
+				Rules.OrderDesire(order.tier, Fu.GetHP(bot), retreat, true),
+				OnWayBackWanted(bot) and string.format("%.2f", Rules.OnWayBackDesire(retreat, entry.onWayOutbid))
+					or "home"
+			)
+		end
+	elseif was then
+		Log(
+			"%s order-resume id=%d kind=%s why=%s held=%.1f dist=%.0f moved=%.0f",
+			Short(bot),
+			order.id,
+			order.kind,
+			arrived and "arrived" or "left",
+			now - (entry.onWaySince or now),
+			dist,
+			movedBack
+		)
+		entry.onWayAnchor, entry.onWayOutbid, entry.onWayOutbidMode, entry.onWayBackLogAt = nil, nil, nil, nil
+	end
+	return yield
+end
+
+-- The on-way back-off (#306): while this bot's forced order gives way (OnWayYield) out of our base (OnWayBackWanted),
+-- the assemble mode takes it at Rules.OnWayBackDesire (outbidding the mode seen holding it, Rules.DangerLatch, kept on
+-- the entry for this yield), under a strong retreat and a dodge.
+local function OnWayBackDesire(bot, order, entry)
+	local mode = bot:GetActiveMode()
+	local name = mode == BOT_MODE_ATTACK and "attack" or BUSY_MODE_NAMES[mode]
+	if name ~= nil and mode ~= BOT_MODE_ASSEMBLE then
+		entry.onWayOutbid = Rules.DangerLatch(entry.onWayOutbid, name, bot:GetActiveModeDesire())
+		entry.onWayOutbidMode = name
+	end
+	return YieldToDodge(bot, order, Rules.OnWayBackDesire(RetreatDesireNow(bot), entry.onWayOutbid))
+end
+
+-- The back-off's step (Rules.OnWayBackStep): away from the last-seen enemy heroes within ON_WAY_RADIUS, toward our
+-- fountain. Logs at the start of a yield's walk and every ON_WAY_LOG_SECONDS: [SHy-PING] <hero> order-back id= kind=
+-- enemies= dist= moved=<from the anchor> from=<the mode it was pulled out of> to=x,y.
+local function OnWayBackThink(bot, order, entry)
+	local here = bot:GetLocation()
+	local sumX, sumY, n = 0, 0, 0
+	for _, playerId in ipairs(Fu.GetLastSeenEnemiesNearLoc(here, Rules.ON_WAY_RADIUS) or {}) do
+		local info = GetHeroLastSeenInfo(playerId)
+		local seen = info ~= nil and info[1] or nil
+		if seen ~= nil and seen.location ~= nil then
+			sumX, sumY, n = sumX + seen.location.x, sumY + seen.location.y, n + 1
+		end
+	end
+	local home = Fu.GetTeamFountain()
+	local x, y =
+		Rules.OnWayBackStep(here.x, here.y, n > 0 and sumX / n or nil, n > 0 and sumY / n or nil, home.x, home.y)
+	local to = Vector(x, y, here.z or 0)
+	if not IsLocationPassable(to) then
+		to = Fu.AdjustLocationWithOffsetTowardsFountain(here, Rules.ON_WAY_STEP)
+	end
+	local now = DotaTime()
+	if now >= (entry.onWayBackLogAt or -999) then
+		entry.onWayBackLogAt = now + ON_WAY_LOG_SECONDS
+		Log(
+			"%s order-back id=%d kind=%s enemies=%d dist=%.0f moved=%.0f from=%s to=%.0f,%.0f",
+			Short(bot),
+			order.id,
+			order.kind,
+			n,
+			GetUnitToLocationDistance(bot, order.loc),
+			entry.onWayAnchor ~= nil and Dist(here, entry.onWayAnchor) or 0,
+			tostring(entry.onWayOutbidMode or "-"),
+			to.x,
+			to.y
+		)
+	end
+	bot:Action_MoveToLocation(to)
+end
+
 -- The order's desire for this bot before a dodge (Rules.OrderDesire): a request 0.75, a forced order 0.97, fading
--- with HP and kept under a strong retreat. A danger back-off: Rules.DangerDesire.
+-- with HP and kept under a strong retreat, and 0 while it gives way on the way (OnWayYield; the back-off,
+-- OnWayBackThink, walks it out). A danger back-off: Rules.DangerDesire.
 local function BaseDesire(bot, order)
-	return Rules.OrderDesire(order ~= nil and order.tier or "ask", Fu.GetHP(bot), RetreatDesireNow(bot))
+	return Rules.OrderDesire(
+		order ~= nil and order.tier or "ask",
+		Fu.GetHP(bot),
+		RetreatDesireNow(bot),
+		OnWayYield(bot, order)
+	)
 end
 
 -- The order's desire for this bot: BaseDesire, under a running dodge (YieldToDodge).
@@ -1789,6 +1935,225 @@ function Orders.FarmCamp(bot)
 		NoteObey(bot, order, entry)
 	end
 	return order.campObj, Desire(bot, order)
+end
+
+-- The waypoint of a regroup (Rules.REGROUP_OUT_DIST): walking home along `laneName` from `from`, the first lane point
+-- that far from the enemy ancient; else our front tower of that lane; else 3000 toward our fountain. Also the unit
+-- direction toward home there (for the walkers' slots) and where the waypoint came from.
+local function RegroupWaypoint(from, laneName)
+	local lane = LANE_OF[laneName]
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local home = Fu.GetTeamFountain()
+	local along = lane ~= nil and GetAmountAlongLane(lane, from) or nil
+	if along ~= nil and along.amount ~= nil and enemyAncient ~= nil then
+		local fwd = GetLocationAlongLane(lane, math.min(1, along.amount + 0.05))
+		local back = GetLocationAlongLane(lane, math.max(0, along.amount - 0.05))
+		local step = (fwd ~= nil and back ~= nil and Dist(fwd, home) < Dist(back, home)) and 0.02 or -0.02
+		local amount = along.amount
+		for _ = 1, 50 do
+			amount = amount + step
+			if amount < 0 or amount > 1 then
+				break
+			end
+			local point = GetLocationAlongLane(lane, amount)
+			if point == nil then
+				break
+			end
+			if GetUnitToLocationDistance(enemyAncient, point) >= Rules.REGROUP_OUT_DIST then
+				local ahead = GetLocationAlongLane(lane, math.max(0, math.min(1, amount + step)))
+				local dx, dy = home.x - point.x, home.y - point.y
+				if ahead ~= nil and Dist(ahead, point) > 1 then
+					dx, dy = ahead.x - point.x, ahead.y - point.y
+				end
+				local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+				return point, dx / len, dy / len, "lane"
+			end
+		end
+	end
+	local tower = FrontTower(GetTeam(), laneName or "mid")
+	local point, how = nil, "tower"
+	if tower ~= nil then
+		point = tower:GetLocation()
+	else
+		point, how = Fu.AdjustLocationWithOffsetTowardsFountain(from, 3000), "fountain"
+	end
+	local dx, dy = home.x - point.x, home.y - point.y
+	local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+	return point, dx / len, dy / len, how
+end
+
+-- A forced Roshan order's regroup (Rules.RegroupWanted), worked out once per order on the first think of one of its
+-- bots (`bot`, for the log): the bots on the order in the enemy base, one waypoint for all of them (from the lane they
+-- stand nearest to as a group) and a slot each (Rules.RegroupSlots; the one nearest the waypoint gets the slot nearest
+-- home). It needs `needSeconds` for the detour (ExtendForRegroup). False when there is no regroup.
+local function SetupRegroup(order, bot)
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	if enemyAncient == nil then
+		return false
+	end
+	local enemiesAlive = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			enemiesAlive = enemiesAlive + 1
+		end
+	end
+	local walkers, sumX, sumY = {}, 0, 0
+	for id, entry in pairs(order.bots) do
+		local unit = entry.unit
+		if entry.state == "obey" and unit ~= nil and not unit:IsNull() and unit:IsAlive() then
+			local inBase = GetUnitToUnitDistance(unit, enemyAncient) <= Rules.ENEMY_BASE_RADIUS
+			if Rules.RegroupWanted(order.kind, order.tier, inBase, enemiesAlive) then
+				local here = unit:GetLocation()
+				walkers[#walkers + 1] = { id = id, unit = unit }
+				sumX, sumY = sumX + here.x, sumY + here.y
+			end
+		end
+	end
+	if #walkers == 0 then
+		return false
+	end
+	local centre = Vector(sumX / #walkers, sumY / #walkers, 0)
+	local laneName = NearestLane(centre)
+	local waypoint, dirX, dirY, how = RegroupWaypoint(centre, laneName)
+	table.sort(walkers, function(a, b)
+		return GetUnitToLocationDistance(a.unit, waypoint) < GetUnitToLocationDistance(b.unit, waypoint)
+	end)
+	local offsets = Rules.RegroupSlots(#walkers, dirX, dirY)
+	local regroup = {
+		at = waypoint,
+		lane = laneName,
+		how = how,
+		startedAt = DotaTime(),
+		slots = {},
+		-- Per walker: { step = "waypoint"|"wait"|"go", arrivedAt = }; kept with the plan, so a repeated ping keeps it.
+		steps = {},
+		names = {},
+		needSeconds = 0,
+	}
+	local longest = 0
+	for k, walker in ipairs(walkers) do
+		local slot = Vector(waypoint.x + offsets[k].x, waypoint.y + offsets[k].y, waypoint.z or 0)
+		if not IsLocationPassable(slot) then
+			slot = waypoint
+		end
+		regroup.slots[walker.id] = slot
+		regroup.steps[walker.id] = {}
+		regroup.names[#regroup.names + 1] = Short(walker.unit)
+		local speed = math.max(200, walker.unit:GetCurrentMovementSpeed() or 300)
+		longest = math.max(longest, (GetUnitToLocationDistance(walker.unit, slot) + Dist(slot, order.loc)) / speed)
+	end
+	regroup.needSeconds = longest + Rules.REGROUP_WAIT_SECONDS + Rules.FORCE_SLACK_SECONDS
+	Log(
+		"%s regroup-plan id=%d kind=%s lane=%s at=%.0f,%.0f how=%s walkers=%s enemiesAlive=%d",
+		Short(bot),
+		order.id,
+		order.kind,
+		laneName,
+		waypoint.x,
+		waypoint.y,
+		how,
+		table.concat(regroup.names, ","),
+		enemiesAlive
+	)
+	return regroup
+end
+
+-- The order lasts long enough for the regroup's detour, up to Rules.FORCE_MAX_SECONDS from the order's start.
+local function ExtendForRegroup(order, regroup)
+	local untilAt = math.min(order.startedAt + Rules.FORCE_MAX_SECONDS, regroup.startedAt + regroup.needSeconds)
+	order.untilAt = math.max(order.untilAt, untilAt)
+end
+
+-- mode_roshan_generic.lua Think: a bot of a forced Roshan order that started in the enemy base walks to its slot at
+-- the regroup waypoint first, waits there for the other walkers (at most Rules.REGROUP_WAIT_SECONDS), then the
+-- Roshan Think takes it to the pit as usual. True when it gave the bot an action. A walker that died, dropped off the
+-- order or went on does not hold the others; one already out past the waypoint (after a retreat, a TP or a respawn,
+-- Rules.RegroupPassed) goes on. A forced Roshan order that replaces one (the human pings again) keeps the running
+-- plan while it is fresh (Rules.RegroupFresh), so the walkers keep their slots and their wait. Logs, when the step
+-- changes: [SHy-PING] t= <hero> order-regroup step=waypoint|wait|go id= kind= at=<its slot> waited= others=<walkers
+-- not there> dist= passed=; once per plan: <hero> regroup-plan id= kind= lane= at= how=lane|tower|fountain walkers=
+-- enemiesAlive=; and <hero> regroup-keep id= plan-age= until= when a new order keeps the plan.
+function Orders.RegroupThink(bot)
+	local order = Orders.ForBot(bot)
+	if order == nil or order.kind ~= "rosh" or order.tier == "ask" then
+		return false
+	end
+	local now = DotaTime()
+	if order.regroup == nil then
+		local kept = state.regroupPlan
+		if kept and Rules.RegroupFresh(now - kept.startedAt) then
+			order.regroup = kept
+			Log(
+				"%s regroup-keep id=%d plan-age=%.0f until=%.0f",
+				Short(bot),
+				order.id,
+				now - kept.startedAt,
+				order.untilAt - now
+			)
+		else
+			order.regroup = SetupRegroup(order, bot)
+		end
+		if order.regroup then
+			ExtendForRegroup(order, order.regroup)
+		end
+		state.regroupPlan = order.regroup or nil
+	end
+	local regroup = order.regroup
+	local id = bot:GetPlayerID()
+	local slot = regroup and regroup.slots[id] or nil
+	local mine = regroup and regroup.steps[id] or nil
+	if slot == nil or mine == nil or mine.step == "go" then
+		return false
+	end
+	if mine.arrivedAt == nil and GetUnitToLocationDistance(bot, slot) <= Rules.REGROUP_ARRIVE then
+		mine.arrivedAt = now
+	end
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local passed = mine.arrivedAt == nil
+		and enemyAncient ~= nil
+		and Rules.RegroupPassed(GetUnitToUnitDistance(bot, enemyAncient))
+	local othersOut = 0
+	for otherId, other in pairs(regroup.steps) do
+		local entry = order.bots[otherId]
+		if
+			otherId ~= id
+			and other.step ~= "go"
+			and entry ~= nil
+			and entry.state == "obey"
+			and entry.unit ~= nil
+			and not entry.unit:IsNull()
+			and entry.unit:IsAlive()
+			and GetUnitToLocationDistance(entry.unit, regroup.at) > Rules.REGROUP_JOIN
+		then
+			othersOut = othersOut + 1
+		end
+	end
+	local step = Rules.RegroupStep(mine.arrivedAt, now, now - regroup.startedAt, othersOut, passed)
+	if step ~= mine.step then
+		Log(
+			"%s order-regroup step=%s id=%d kind=%s at=%.0f,%.0f waited=%.1f others=%d dist=%.0f passed=%s",
+			Short(bot),
+			step,
+			order.id,
+			order.kind,
+			slot.x,
+			slot.y,
+			mine.arrivedAt ~= nil and now - mine.arrivedAt or 0,
+			othersOut,
+			GetUnitToLocationDistance(bot, slot),
+			passed and "yes" or "no"
+		)
+	end
+	mine.step = step
+	if step == "go" then
+		return false
+	end
+	if GetUnitToLocationDistance(bot, slot) > 60 then
+		bot:Action_MoveToLocation(slot)
+	else
+		bot:Action_ClearActions(false)
+	end
+	return true
 end
 
 -- A forced bot this far from the spot that walks logs why it did not TP (order-walk).
@@ -2068,6 +2433,10 @@ function Orders.AssembleDesire(bot)
 		return YieldToDodge(bot, nil, DangerBackoff(bot, danger, dangerEntry))
 	end
 	local order, entry = Orders.ForBot(bot)
+	-- Outnumbered on the way of a forced order (#306): out of their reach first, whatever the order's kind.
+	if order ~= nil and OnWayYield(bot, order) and OnWayBackWanted(bot) then
+		return OnWayBackDesire(bot, order, entry)
+	end
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return nil
 	end
@@ -2116,6 +2485,10 @@ function Orders.AssembleThink(bot)
 		return true
 	end
 	local order, entry = Orders.ForBot(bot)
+	if order ~= nil and OnWayYield(bot, order) and OnWayBackWanted(bot) then
+		OnWayBackThink(bot, order, entry)
+		return true
+	end
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return false
 	end
