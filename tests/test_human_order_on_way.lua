@@ -7,11 +7,12 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 end
 
--- Game 254, t=2623: Chaos Knight under a force-all Roshan order, 96% HP, retreat 0.70, 3 of ours against 4 of theirs,
--- about 5000 from the pit. Maintainer, 2026-12-26: "sure the bots can retreat than feed the enemies".
+-- Game 254, t=2623: Chaos Knight under a force-all Roshan order, 96% HP, retreat 0.70, about 5000 from the pit; the
+-- lane rule counted 3 of ours against 4 of theirs within 1200 (the rule here counts within 1600, where his three
+-- allies near him made it even). Maintainer, 2026-12-26: "sure the bots can retreat than feed the enemies".
 T.test("human orders: a forced order outnumbered on the way stays under the bot's retreat", function()
 	local R = rules()
-	T.eq(R.OutnumberedOnWay("rosh", "force-all", 4993, 4, 3), true, "game 254: 4 against 3, far from the pit")
+	T.eq(R.OutnumberedOnWay("rosh", "force-all", 4993, 4, 3), true, "4 against 3, far from the pit")
 	T.near(R.OrderDesire("force-all", 0.96, 0.70, true), 0.68, 1e-9, "the order stays under a 0.70 retreat")
 	T.ok(R.OrderDesire("force-all", 0.96, 0.70, true) < 0.70, "so the retreat mode wins")
 	T.near(R.OrderDesire("force-all", 1, 0.70, false), 0.97, 1e-9, "not outnumbered: the order as before")
@@ -75,4 +76,13 @@ T.test("human orders: a forced Roshan order from the enemy base regroups, spread
 	T.eq(R.RegroupStep(10, 12, 12, 2), "wait", "at its slot, others still coming")
 	T.eq(R.RegroupStep(10, 12, 12, 0), "go", "everyone there: go")
 	T.eq(R.RegroupStep(10, 10 + R.REGROUP_WAIT_SECONDS, 20, 1), "go", "the wait is capped")
+	-- A walker already out past the waypoint (it retreated, TP'd or respawned) does not walk back in.
+	T.eq(R.RegroupStep(nil, 10, 5, 2, true), "go", "out past the waypoint: go")
+	T.eq(R.RegroupPassed(R.REGROUP_OUT_DIST), false, "at the waypoint's distance: not past it")
+	T.eq(R.RegroupPassed(R.REGROUP_OUT_DIST + R.REGROUP_JOIN), true, "well past it")
+	T.eq(R.RegroupPassed(nil), false, "no distance: not past")
+	-- A repeated ping (game 254: orders 39 and 40 one second apart) keeps a young plan.
+	T.eq(R.RegroupFresh(1), true, "a plan a second old is kept")
+	T.eq(R.RegroupFresh(R.REGROUP_WALK_SECONDS + R.REGROUP_WAIT_SECONDS), false, "an old plan is made again")
+	T.eq(R.RegroupFresh(nil), false, "no plan")
 end)

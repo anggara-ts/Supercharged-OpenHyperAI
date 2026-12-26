@@ -1856,6 +1856,19 @@ function Orders.RoshCalled(bot)
 	return order.tier == "ask" and "ping" or "order", Desire(bot, order)
 end
 
+-- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
+-- and the desire, else nil.
+function Orders.FarmCamp(bot)
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or order.kind ~= "farm" or order.campObj == nil then
+		return nil
+	end
+	if bot:GetActiveMode() == BOT_MODE_FARM then
+		NoteObey(bot, order, entry)
+	end
+	return order.campObj, Desire(bot, order)
+end
+
 -- The waypoint of a regroup (Rules.REGROUP_OUT_DIST): walking home along `laneName` from `from`, the first lane point
 -- that far from the enemy ancient; else our front tower of that lane; else 3000 toward our fountain. Also the unit
 -- direction toward home there (for the walkers' slots) and where the waypoint came from.
@@ -1902,10 +1915,10 @@ local function RegroupWaypoint(from, laneName)
 end
 
 -- A forced Roshan order's regroup (Rules.RegroupWanted), worked out once per order on the first think of one of its
--- bots: the bots on the order in the enemy base, one waypoint for all of them (from the lane they stand nearest to as
--- a group) and a slot each (Rules.RegroupSlots; the one nearest the waypoint gets the slot nearest home). The order
--- lasts long enough for the detour (up to Rules.FORCE_MAX_SECONDS). False when there is no regroup.
-local function SetupRegroup(order)
+-- bots (`bot`, for the log): the bots on the order in the enemy base, one waypoint for all of them (from the lane they
+-- stand nearest to as a group) and a slot each (Rules.RegroupSlots; the one nearest the waypoint gets the slot nearest
+-- home). It needs `needSeconds` for the detour (ExtendForRegroup). False when there is no regroup.
+local function SetupRegroup(order, bot)
 	local enemyAncient = GetAncient(GetOpposingTeam())
 	if enemyAncient == nil then
 		return false
@@ -1938,7 +1951,17 @@ local function SetupRegroup(order)
 		return GetUnitToLocationDistance(a.unit, waypoint) < GetUnitToLocationDistance(b.unit, waypoint)
 	end)
 	local offsets = Rules.RegroupSlots(#walkers, dirX, dirY)
-	local regroup = { at = waypoint, lane = laneName, how = how, startedAt = DotaTime(), slots = {}, names = {} }
+	local regroup = {
+		at = waypoint,
+		lane = laneName,
+		how = how,
+		startedAt = DotaTime(),
+		slots = {},
+		-- Per walker: { step = "waypoint"|"wait"|"go", arrivedAt = }; kept with the plan, so a repeated ping keeps it.
+		steps = {},
+		names = {},
+		needSeconds = 0,
+	}
 	local longest = 0
 	for k, walker in ipairs(walkers) do
 		local slot = Vector(waypoint.x + offsets[k].x, waypoint.y + offsets[k].y, waypoint.z or 0)
@@ -1946,17 +1969,15 @@ local function SetupRegroup(order)
 			slot = waypoint
 		end
 		regroup.slots[walker.id] = slot
+		regroup.steps[walker.id] = {}
 		regroup.names[#regroup.names + 1] = Short(walker.unit)
 		local speed = math.max(200, walker.unit:GetCurrentMovementSpeed() or 300)
 		longest = math.max(longest, (GetUnitToLocationDistance(walker.unit, slot) + Dist(slot, order.loc)) / speed)
 	end
-	local untilAt = math.min(
-		order.startedAt + Rules.FORCE_MAX_SECONDS,
-		DotaTime() + longest + Rules.REGROUP_WAIT_SECONDS + Rules.FORCE_SLACK_SECONDS
-	)
-	order.untilAt = math.max(order.untilAt, untilAt)
+	regroup.needSeconds = longest + Rules.REGROUP_WAIT_SECONDS + Rules.FORCE_SLACK_SECONDS
 	Log(
-		"regroup-plan id=%d kind=%s lane=%s at=%.0f,%.0f how=%s walkers=%s enemiesAlive=%d until=%.0f",
+		"%s regroup-plan id=%d kind=%s lane=%s at=%.0f,%.0f how=%s walkers=%s enemiesAlive=%d",
+		Short(bot),
 		order.id,
 		order.kind,
 		laneName,
@@ -1964,68 +1985,98 @@ local function SetupRegroup(order)
 		waypoint.y,
 		how,
 		table.concat(regroup.names, ","),
-		enemiesAlive,
-		order.untilAt - order.startedAt
+		enemiesAlive
 	)
 	return regroup
+end
+
+-- The order lasts long enough for the regroup's detour, up to Rules.FORCE_MAX_SECONDS from the order's start.
+local function ExtendForRegroup(order, regroup)
+	local untilAt = math.min(order.startedAt + Rules.FORCE_MAX_SECONDS, regroup.startedAt + regroup.needSeconds)
+	order.untilAt = math.max(order.untilAt, untilAt)
 end
 
 -- mode_roshan_generic.lua Think: a bot of a forced Roshan order that started in the enemy base walks to its slot at
 -- the regroup waypoint first, waits there for the other walkers (at most Rules.REGROUP_WAIT_SECONDS), then the
 -- Roshan Think takes it to the pit as usual. True when it gave the bot an action. A walker that died, dropped off the
--- order or went on does not hold the others. Logs, when the step changes:
--- [SHy-PING] t= <hero> order-regroup step=waypoint|wait|go id= kind= at=<its slot> waited= others=<walkers not there>
--- and once per order: regroup-plan id= kind= lane= at= how=lane|tower|fountain walkers= enemiesAlive= until=.
+-- order or went on does not hold the others; one already out past the waypoint (after a retreat, a TP or a respawn,
+-- Rules.RegroupPassed) goes on. A forced Roshan order that replaces one (the human pings again) keeps the running
+-- plan while it is fresh (Rules.RegroupFresh), so the walkers keep their slots and their wait. Logs, when the step
+-- changes: [SHy-PING] t= <hero> order-regroup step=waypoint|wait|go id= kind= at=<its slot> waited= others=<walkers
+-- not there> dist= passed=; once per plan: <hero> regroup-plan id= kind= lane= at= how=lane|tower|fountain walkers=
+-- enemiesAlive=; and <hero> regroup-keep id= plan-age= until= when a new order keeps the plan.
 function Orders.RegroupThink(bot)
-	local order, entry = Orders.ForBot(bot)
+	local order = Orders.ForBot(bot)
 	if order == nil or order.kind ~= "rosh" or order.tier == "ask" then
 		return false
 	end
+	local now = DotaTime()
 	if order.regroup == nil then
-		order.regroup = SetupRegroup(order)
+		local kept = state.regroupPlan
+		if kept and Rules.RegroupFresh(now - kept.startedAt) then
+			order.regroup = kept
+			Log(
+				"%s regroup-keep id=%d plan-age=%.0f until=%.0f",
+				Short(bot),
+				order.id,
+				now - kept.startedAt,
+				order.untilAt - now
+			)
+		else
+			order.regroup = SetupRegroup(order, bot)
+		end
+		if order.regroup then
+			ExtendForRegroup(order, order.regroup)
+		end
+		state.regroupPlan = order.regroup or nil
 	end
 	local regroup = order.regroup
 	local id = bot:GetPlayerID()
 	local slot = regroup and regroup.slots[id] or nil
-	if slot == nil or entry.regroupStep == "go" then
+	local mine = regroup and regroup.steps[id] or nil
+	if slot == nil or mine == nil or mine.step == "go" then
 		return false
 	end
-	local now = DotaTime()
-	if entry.regroupArrivedAt == nil and GetUnitToLocationDistance(bot, slot) <= Rules.REGROUP_ARRIVE then
-		entry.regroupArrivedAt = now
+	if mine.arrivedAt == nil and GetUnitToLocationDistance(bot, slot) <= Rules.REGROUP_ARRIVE then
+		mine.arrivedAt = now
 	end
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local passed = mine.arrivedAt == nil
+		and enemyAncient ~= nil
+		and Rules.RegroupPassed(GetUnitToUnitDistance(bot, enemyAncient))
 	local othersOut = 0
-	for otherId in pairs(regroup.slots) do
-		local other = order.bots[otherId]
+	for otherId, other in pairs(regroup.steps) do
+		local entry = order.bots[otherId]
 		if
 			otherId ~= id
-			and other ~= nil
-			and other.state == "obey"
-			and other.regroupStep ~= "go"
-			and other.unit ~= nil
-			and not other.unit:IsNull()
-			and other.unit:IsAlive()
-			and GetUnitToLocationDistance(other.unit, regroup.at) > Rules.REGROUP_JOIN
+			and other.step ~= "go"
+			and entry ~= nil
+			and entry.state == "obey"
+			and entry.unit ~= nil
+			and not entry.unit:IsNull()
+			and entry.unit:IsAlive()
+			and GetUnitToLocationDistance(entry.unit, regroup.at) > Rules.REGROUP_JOIN
 		then
 			othersOut = othersOut + 1
 		end
 	end
-	local step = Rules.RegroupStep(entry.regroupArrivedAt, now, now - regroup.startedAt, othersOut)
-	if step ~= entry.regroupStep then
+	local step = Rules.RegroupStep(mine.arrivedAt, now, now - regroup.startedAt, othersOut, passed)
+	if step ~= mine.step then
 		Log(
-			"%s order-regroup step=%s id=%d kind=%s at=%.0f,%.0f waited=%.1f others=%d dist=%.0f",
+			"%s order-regroup step=%s id=%d kind=%s at=%.0f,%.0f waited=%.1f others=%d dist=%.0f passed=%s",
 			Short(bot),
 			step,
 			order.id,
 			order.kind,
 			slot.x,
 			slot.y,
-			entry.regroupArrivedAt ~= nil and now - entry.regroupArrivedAt or 0,
+			mine.arrivedAt ~= nil and now - mine.arrivedAt or 0,
 			othersOut,
-			GetUnitToLocationDistance(bot, slot)
+			GetUnitToLocationDistance(bot, slot),
+			passed and "yes" or "no"
 		)
 	end
-	entry.regroupStep = step
+	mine.step = step
 	if step == "go" then
 		return false
 	end
@@ -2035,19 +2086,6 @@ function Orders.RegroupThink(bot)
 		bot:Action_ClearActions(false)
 	end
 	return true
-end
-
--- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
--- and the desire, else nil.
-function Orders.FarmCamp(bot)
-	local order, entry = Orders.ForBot(bot)
-	if order == nil or order.kind ~= "farm" or order.campObj == nil then
-		return nil
-	end
-	if bot:GetActiveMode() == BOT_MODE_FARM then
-		NoteObey(bot, order, entry)
-	end
-	return order.campObj, Desire(bot, order)
 end
 
 -- A forced bot this far from the spot that walks logs why it did not TP (order-walk).

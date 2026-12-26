@@ -154,12 +154,24 @@ function Rules.RegroupSlots(n, dirX, dirY)
 	return slots
 end
 
+-- A walker this far from the enemy ancient before it reached its slot is already out past the waypoint (it retreated,
+-- TP'd or respawned): it goes on instead of walking back toward the enemy base.
+function Rules.RegroupPassed(distToEnemyAncient)
+	return distToEnemyAncient ~= nil and distToEnemyAncient >= Rules.REGROUP_OUT_DIST + Rules.REGROUP_JOIN
+end
+
+-- A forced Roshan order that replaces another (the human pings again; game 254: orders 39 and 40 one second apart)
+-- keeps the running plan while it is this young (`planAge`, seconds), so the walkers keep their slots and their wait.
+function Rules.RegroupFresh(planAge)
+	return planAge ~= nil and planAge >= 0 and planAge < Rules.REGROUP_WALK_SECONDS + Rules.REGROUP_WAIT_SECONDS
+end
+
 -- A walker's step: "waypoint" (walking to its slot), "wait" (at its slot, others still coming) or "go" (on to the
 -- spot). `arrivedAt`: when it reached its slot (nil: not yet); `walkedFor`: seconds since the regroup began;
--- `othersOut`: other walkers still on the order and not near the waypoint yet.
-function Rules.RegroupStep(arrivedAt, now, walkedFor, othersOut)
+-- `othersOut`: other walkers still on the order and not near the waypoint yet; `passed`: Rules.RegroupPassed.
+function Rules.RegroupStep(arrivedAt, now, walkedFor, othersOut, passed)
 	if arrivedAt == nil then
-		if (walkedFor or 0) >= Rules.REGROUP_WALK_SECONDS then
+		if passed or (walkedFor or 0) >= Rules.REGROUP_WALK_SECONDS then
 			return "go"
 		end
 		return "waypoint"
