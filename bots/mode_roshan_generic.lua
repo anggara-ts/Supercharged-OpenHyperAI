@@ -291,12 +291,21 @@ end
 -- A teammate is on the call. That is what pulls the rest of the team. Any distance: it used
 -- to count only allies within 2800 of the rally, so heroes further out never joined and the
 -- gather sat at grouped=0/5 (game 014).
+-- A human's mode is no answer (#222): the engine gives his hero the Roshan mode after a ping at the pit, so a ping that
+-- all four bots had just refused still took them off their push in the same second (game 253, t=1387). He is on the
+-- call while he hits Roshan. A ping the bots agree with comes in through HumanOrders.RoshCalled.
 local function TeamRoshanCall(pit)
 	local players = GetTeamPlayers(GetTeam())
 	for wasRoshanAlive = 1, #players do
 		local ally = GetTeamMember(wasRoshanAlive)
 		if ally ~= nil and ally ~= bot and ally:IsAlive() and ally:IsHero() and not ally:IsIllusion() then
-			if AllyActiveMode(ally) == BOT_MODE_ROSHAN then
+			local isOnCall
+			if ally:IsBot() then
+				isOnCall = AllyActiveMode(ally) == BOT_MODE_ROSHAN
+			else
+				isOnCall = Fu.Utils.IsValidUnit(roshan) and ally:GetAttackTarget() == roshan
+			end
+			if isOnCall then
 				return true
 			end
 		end
@@ -843,6 +852,16 @@ function GetDesireHelper()
 	hasEnoughDps = Fu.HasEnoughDPSForRoshan(aliveAllies)
 	if Fu.GetEnemiesAroundAncient(bot, 2000) > 2 or Fu.GetHP(GetAncient(bot:GetTeam())) < 0.6 then
 		return Ret(BOT_MODE_DESIRE_NONE, "base-threat")
+	end
+	-- A human's danger ping at the pit called Roshan off (#222, game 251: the four X-pinged bots backed off for about
+	-- 2 s, and three of them were in this mode again 7 s after the ping): the whole team stays off him for 60 s, unless
+	-- a human calls him again, which ends the call-off before the check below. Shows as [SHy-ROSH] ... why=human-off.
+	if HumanOrders.RoshCalledOff() then
+		return Ret(BOT_MODE_DESIRE_NONE, "human-off")
+	end
+	-- A human called this bot to the Tormentor (#222): no Roshan gather meanwhile, unless he is already hurt.
+	if HumanOrders.TormentorCalled(bot) and not (Fu.Utils.IsValidUnit(roshan) and Fu.GetHP(roshan) < 0.9) then
+		return Ret(BOT_MODE_DESIRE_NONE, "human-tormentor")
 	end
 	-- The human's Roshan call (#222, bots/lib/systems/human_orders.lua). A Roshan ping the team agreed with (the request
 	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit, as

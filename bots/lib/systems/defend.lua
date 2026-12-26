@@ -3893,6 +3893,18 @@ do
 		return Defend.LastStandHold(bot, lane, desire)
 	end
 end
+-- A defender that answers a human's single ping on an enemy at its own tower (#222): its order stands in for this lane's
+-- defend mode meanwhile (Orders.DefenderDesire). Wrapped last, so the order sees the desire as the engine would.
+do
+	local getDefendDesire = Defend.GetDefendDesire
+	Defend.GetDefendDesire = function(bot, lane)
+		local desire = getDefendDesire(bot, lane)
+		if bot == nil or not bot:IsAlive() then
+			return desire
+		end
+		return HumanOrders.DefenderDesire(bot, lane, desire)
+	end
+end
 -- A hurt bot's last stand (LastStandRules.HurtAct): hold at the hurt spot, on the line from the Ancient to our fountain
 -- (HURT_BEHIND); hit the plan's target or a lane creep only from there, in its attack range, while no enemy hero hit it in
 -- HURT_SAFE_SECONDS; hit by one, walk into the fountain. A kill the team commits to: hit the target when in reach (its

@@ -5158,6 +5158,14 @@ function Push.GetPushDesire(bot, lane)
 		bot.pushDesire = orderDesire
 		return orderDesire
 	end
+	-- A human's danger ping in the enemy base called its siege off, or a human called this bot to the Tormentor (#222,
+	-- game 253). The mark keeps the strength push (strength_push.lua Joins) from raising the lane again.
+	if HumanOrders.BaseHeld(bot, lane) or HumanOrders.TormentorCalled(bot) then
+		bot._pushHeldAt = bot._pushHeldAt or {}
+		bot._pushHeldAt[lane] = DotaTime()
+		bot.pushDesire = 0
+		return BotModeDesire.None
+	end
 	if bot:GetLevel() < 6 then
 		return BotModeDesire.None
 	end

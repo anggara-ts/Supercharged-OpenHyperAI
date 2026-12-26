@@ -2680,6 +2680,20 @@ if SafeCall then
 		Think = SafeCall(originalThink, nil, "TEAM_ROAM_Think")
 	end
 end
+-- A human called this bot to the Tormentor (#222, game 256): the team roam stands down while the bot does not trade blows
+-- with a hero, as the push and farm modes do (bots/lib/systems/human_orders.lua Orders.TormentorRoamOff).
+do
+	local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local getDesire = GetDesire
+	GetDesire = function()
+		local desire = getDesire()
+		local ok, off = pcall(HumanOrders.TormentorRoamOff, bot, desire)
+		if ok and off then
+			return 0
+		end
+		return desire
+	end
+end
 TeamRoam.GetDesire = GetDesire
 TeamRoam.Think = Think
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua

@@ -87,7 +87,8 @@ local function AliveCount(team)
 	end
 	return count
 end
--- In a fight or a job the peek must not pull it out of.
+-- In a fight or a job the peek must not pull it out of. A Tormentor gather is one too (#222, game 254 t=2515: the look
+-- went to Earthshaker, who stood at the Tormentor with the human).
 local function Busy(member)
 	local mode = member:GetActiveMode()
 	return mode == BOT_MODE_ROSHAN
@@ -99,6 +100,8 @@ local function Busy(member)
 		or mode == BOT_MODE_DEFEND_TOWER_TOP
 		or mode == BOT_MODE_DEFEND_TOWER_MID
 		or mode == BOT_MODE_DEFEND_TOWER_BOT
+		or mode == BOT_MODE_ASSEMBLE
+		or mode == BOT_MODE_ASSEMBLE_WITH_HUMANS
 end
 local function Danger(member)
 	return Fu.GetHP(member) < PEEK_ABORT_HP
@@ -427,6 +430,12 @@ function RoshanWindow.Desire(bot, desire)
 	end
 	local now = DotaTime()
 	if IsPeeker(state, bot) then
+		-- A human's order goes first (#222, game 254 t=2527: called back to the Tormentor, Earthshaker walked on to the
+		-- pit, 0.80 here against the order's 0.75).
+		if require(GetScriptDirectory() .. "/lib/systems/human_orders").ForBot(bot) ~= nil then
+			EndTrip(state, GetTeam(), now, "order", false)
+			return desire
+		end
 		-- Hurt or hit: let go at once, not at the next team tick (the retreat mode exempts a bot in Roshan mode).
 		if Fu.GetHP(bot) < PEEK_ABORT_HP or bot:WasRecentlyDamagedByAnyHero(1.0) then
 			return desire
