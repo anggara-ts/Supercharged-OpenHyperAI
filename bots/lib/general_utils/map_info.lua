@@ -72,12 +72,44 @@ local function installMapInfo(Fu)
 		end
 		return false
 	end
-	function Fu.GetNearbyLocationToTp(location)
-		local team = GetTeam()
-		local fountain = Fu.GetTeamFountain()
-		if Fu.GetLocationToLocationDistance(location, fountain) <= 2500 then
-			return location
+	-- Our fillers (`npc_dota_<side>_fillers`, the base buildings around the Ancient) from the allied building list,
+	-- read at most every 10s and re-checked alive on every use: the TP helper runs per rim per defend think (#52).
+	-- The list holds them: game 129 logged `[SHy-PUSH] fort-window-skip skipped=badguys_fillers` from the enemy one.
+	local tpFillers = { at = -999, list = {} }
+	local function LivingTpFillers()
+		local now = DotaTime()
+		if now >= tpFillers.at + 10 or now < tpFillers.at then
+			tpFillers.at = now
+			tpFillers.list = {}
+			for _, building in pairs(GetUnitList(UNIT_LIST_ALLIED_BUILDINGS) or {}) do
+				if
+					building ~= nil
+					and not building:IsNull()
+					and string.find(building:GetUnitName() or "", "fillers", 1, true) ~= nil
+				then
+					tpFillers.list[#tpFillers.list + 1] = building
+				end
+			end
 		end
+		local living = {}
+		for _, building in ipairs(tpFillers.list) do
+			if not building:IsNull() and building:IsAlive() then
+				living[#living + 1] = building
+			end
+		end
+		return living
+	end
+	-- Our building a TP aimed at location lands at: the one nearest it among our towers, barracks and fillers, or an
+	-- outpost of ours 1300 nearer than those (and not contested). Returns the building, or nil (none left).
+	-- #400 (maintainer, live game 7132d75 74:33: "it only need 3 second to cast TP to reach top lane t3"): with every
+	-- Dire tower dead this looked at towers and outposts only and fell back to the fountain (`tp-skip why=not-worth
+	-- walk=18s tp=16s`), while the top melee barracks and the fillers still stood by the wave. The TP targets "a
+	-- target friendly building" (abilities_english.txt DOTA_Tooltip_ability_item_tpscroll_Description; items.txt
+	-- item_tpscroll: DOTA_UNIT_TARGET_TEAM_FRIENDLY, DOTA_UNIT_TARGET_BUILDING, DOTA_UNIT_TARGET_FLAG_INVULNERABLE), so
+	-- a barracks or a filler counts. The Ancient is left out: the game data has nothing fort-specific either way, so
+	-- whether a TP lands at it is unverified.
+	function Fu.GetNearbyTpBuilding(location)
+		local team = GetTeam()
 		local bestBuilding = nil
 		local bestDistance = 99999
 		for towerId = 0, 10, 1 do
@@ -85,6 +117,25 @@ local function installMapInfo(Fu)
 			if tower ~= nil and GetUnitToLocationDistance(tower, location) < bestDistance then
 				bestBuilding = tower
 				bestDistance = GetUnitToLocationDistance(tower, location)
+			end
+		end
+		-- BARRACKS_TOP_MELEE (0) .. BARRACKS_BOT_RANGED (5), docs/BOT_API_RUNTIME.md.
+		for barracksId = 0, 5, 1 do
+			local barracks = GetBarracks(team, barracksId)
+			if
+				barracks ~= nil
+				and not barracks:IsNull()
+				and barracks:IsAlive()
+				and GetUnitToLocationDistance(barracks, location) < bestDistance
+			then
+				bestBuilding = barracks
+				bestDistance = GetUnitToLocationDistance(barracks, location)
+			end
+		end
+		for _, filler in ipairs(LivingTpFillers()) do
+			if GetUnitToLocationDistance(filler, location) < bestDistance then
+				bestBuilding = filler
+				bestDistance = GetUnitToLocationDistance(filler, location)
 			end
 		end
 		local watchTowers = Fu.Site.GetAllWatchTower()
@@ -102,6 +153,17 @@ local function installMapInfo(Fu)
 				bestDistance = GetUnitToLocationDistance(watchTower, location) + 1300
 			end
 		end
+		return bestBuilding
+	end
+	-- Where to aim a TP toward location: location itself near our fountain, else 575 from our building nearest it
+	-- (Fu.GetNearbyTpBuilding) toward it; the engine lands at the building nearest the aimed point. One value only:
+	-- Tinker passes it as the last argument of GetUnitToLocationDistance.
+	function Fu.GetNearbyLocationToTp(location)
+		local fountain = Fu.GetTeamFountain()
+		if Fu.GetLocationToLocationDistance(location, fountain) <= 2500 then
+			return location
+		end
+		local bestBuilding = Fu.GetNearbyTpBuilding(location)
 		if bestBuilding ~= nil then
 			return Fu.GetLocationTowardDistanceLocation(bestBuilding, location, 575)
 		end

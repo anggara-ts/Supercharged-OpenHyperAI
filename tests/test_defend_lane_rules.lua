@@ -367,6 +367,207 @@ T.test("base split (#295): a hero rim holds for 5s unless another has 2 more her
 	T.eq(held.at, 100)
 end)
 
+T.test("kill window (#400, 7132d75 t=2788): Dazzle defends the top rim, far pushers stay in the push", function()
+	local R = rules()
+	-- The enemy five dead; top rim: 13 creeps (9 at the rim), no enemy hero; mid rim: a wave (t=2796).
+	T.eq(R.PushWindowOpen(5), true, "wipe")
+	T.eq(R.PushWindowOpen(1), false, "one dead is no window")
+	local function rimsAt(topDist, midDist)
+		return {
+			{ lane = "top", why = "wave", dist = topDist },
+			{ lane = "mid", why = "wave", dist = midDist },
+			{ lane = "base", why = nil, dist = 1000 },
+		}
+	end
+	-- Dazzle in push_tower_bot at 0.90, ~1,400 from the top rim: walks there in ~4.5s, so he is a defender.
+	local skip = R.BaseAssignSkip({ window = true, pushing = true, speed = 310, rims = rimsAt(1376, 2200) })
+	T.eq(skip, false, "Dazzle stays in the assignment")
+	-- Templar Assassin pushing bot ~11,900 away (36s walking; the window holds her TP): left out, mid stays short.
+	local taSkip, taWhy, taRim, taEta = R.BaseAssignSkip({
+		window = true,
+		pushing = true,
+		speed = 330,
+		tpReady = true,
+		rims = rimsAt(12400, 11900),
+	})
+	T.eq(taSkip, true, "TA is no defender")
+	T.eq(taWhy, "far")
+	T.eq(taRim, "mid")
+	T.near(taEta, 11900 / 330, 0.01, "walking: the window holds her TP")
+	-- Out of a push mode her ready TP counts (3 s channel + the walk from the landing): a defender.
+	local tpRims = rimsAt(12400, 11900)
+	tpRims[2].tpWalk = 600
+	T.eq((R.BaseAssignSkip({ window = true, pushing = false, speed = 330, tpReady = true, rims = tpRims })), false)
+	-- Since game 132 a far bot is skipped without a window too (no TP: 36 s walking).
+	T.eq((R.BaseAssignSkip({ window = false, pushing = true, speed = 330, rims = rimsAt(12400, 11900) })), true)
+	-- Not with enemy heroes at a rim, nor with the Ancient losing HP.
+	local heroRims = rimsAt(12400, 11900)
+	heroRims[3].why = "heroes"
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
+	heroRims[3].why = "ancient-hit"
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
+	-- An early rim: its wave's ETA counts (25s away + 10s grace covers a 30s walk).
+	local early = { { lane = "top", why = "early", waveEta = 25, dist = 9300 } }
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 310, rims = early })), false)
+	-- The assignment without the skipped pushers: Dazzle gets top, nobody is sent to mid.
+	local rims = {
+		{ lane = "top", why = "wave", need = 4, alive = true },
+		{ lane = "mid", why = "wave", need = 1, alive = true },
+	}
+	local assign = R.AssignRims(rims, { { id = "dazzle", dist = { top = 1376, mid = 2200 } } }, {
+		bex = "top",
+		huskar = "top",
+		templar_assassin = "mid",
+	})
+	T.eq(assign.dazzle, "top")
+	T.eq(assign.templar_assassin, nil, "TA is not kept on mid")
+	-- His rim floor: 0.85 for 13 creeps, raised over the window's 0.90 push while the window is open.
+	-- He walks the 1,376 in ~4.4s; the wave is at the rim (threat 0).
+	local floor, raised = R.WindowBaseFloor(0.85, true, 1376 / 310, 0)
+	T.eq(floor, 0.92)
+	T.eq(raised, true)
+	T.ok(floor > 0.9, "beats the advantage push")
+	T.eq((R.WindowBaseFloor(0.85, false, 4, 0)), 0.85, "no window: unchanged")
+	T.eq((R.WindowBaseFloor(0.95, true, 4, 0)), 0.95, "never lowered")
+	-- A far bot assigned while it was not in a push mode (e.g. attack right after the kills, 36s walking, no TP):
+	-- its floor stays 0.85, so it stays with the push instead of walking home.
+	T.eq((R.WindowBaseFloor(0.85, true, 11900 / 330, 0)), 0.85, "far bot: unchanged")
+	-- The same bot with a ready TP (4s, as bex / huskar read `rim-early ... myEta=4 via=tp`): raised.
+	T.eq((R.WindowBaseFloor(0.85, true, 4, 0)), 0.92, "TP in time")
+	T.eq((R.WindowBaseFloor(0.85, true, nil, 0)), 0.85, "no ETA: unchanged")
+end)
+
+T.test("base-assign skip (#400, game 132): fight, roshan, far and the latch", function()
+	local R = rules()
+	-- t=4054: the bottom rim "pushed" (10 creeps, ours 9, wave ETA 5); muerta 13,248 away at the Dire T4 with a ready
+	-- TP (`eta=3,3`), blinking on huskar with bex, keeper and huskar around (attack mode).
+	local bot = { { lane = "bot", why = "pushed", waveEta = 5, dist = 13248, tpWalk = 300 } }
+	local fight = {
+		speed = 340,
+		tpReady = true,
+		enemyHalf = true,
+		heroesNear = 3,
+		rims = bot,
+		now = 4054,
+	}
+	local skip, why, lane, eta, threat, latch = R.BaseAssignSkip(fight)
+	T.eq(skip, true, "a fight in the enemy half keeps him")
+	T.eq(why, "fight")
+	T.eq(lane, "bot")
+	T.ok(eta < 5, "in time by TP, skipped anyway: " .. tostring(eta))
+	T.eq(threat, 5)
+	T.eq(latch.why, "fight")
+	-- Retreating, in our half, or no enemy hero near: no fight skip (the TP brings him in time).
+	fight.retreating = true
+	T.eq((R.BaseAssignSkip(fight)), false, "retreating")
+	fight.retreating, fight.enemyHalf = false, false
+	T.eq((R.BaseAssignSkip(fight)), false, "our half")
+	fight.enemyHalf, fight.heroesNear = true, 0
+	T.eq((R.BaseAssignSkip(fight)), false, "no hero near")
+	-- The latch: a second later his mode flipped (no hero read this second); still skipped, still the fight.
+	fight.heroesNear, fight.latch, fight.now = 0, latch, 4055
+	skip, why = R.BaseAssignSkip(fight)
+	T.eq(skip, true, "latched")
+	T.eq(why, "fight")
+	-- The latch ends: the rim's threat ends, he reaches the rim, or BASE_SKIP_LATCH passes.
+	T.eq(
+		(R.BaseAssignSkip({ speed = 340, rims = { { lane = "bot", dist = 13248 } }, latch = latch, now = 4055 })),
+		false
+	)
+	local arrived = { { lane = "bot", why = "pushed", waveEta = 5, dist = 900 } }
+	T.eq((R.BaseAssignSkip({ speed = 340, rims = arrived, latch = latch, now = 4060 })), false, "arrived")
+	fight.now = 4054 + R.BASE_SKIP_LATCH + 1
+	T.eq((R.BaseAssignSkip(fight)), false, "latch over")
+	-- A hero rim pulls him whatever the latch.
+	local heroRim = { { lane = "bot", why = "heroes", dist = 13248 } }
+	T.eq((R.BaseAssignSkip({ speed = 340, rims = heroRim, latch = latch, now = 4056 })), false)
+	-- Roshan (t=3965): a bot committed to the take is never sent to an early rim, even 1,000 away.
+	local early = { { lane = "mid", why = "early", waveEta = 10, dist = 1000 } }
+	skip, why = R.BaseAssignSkip({ speed = 300, roshan = true, rims = early, now = 3965 })
+	T.eq(skip, true)
+	T.eq(why, "roshan")
+	-- Far (t=2305-2320, kill window, muerta pushing mid, no TP): the early rim turned "pushed" with the wave 7 s out.
+	-- The pushed rim keeps its wave ETA (13 s walking against 7 + 10): a defender, no flip at the rim change.
+	local pushed = { { lane = "bot", why = "pushed", waveEta = 7, dist = 13 * 330 } }
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = pushed, now = 2307 })), false)
+	-- A wave at the rim (threat 0) and 13 s out: far. The next seconds read 10 s (in time), still latched.
+	local atRim = { { lane = "bot", why = "wave", dist = 13 * 330 } }
+	local farSkip, farWhy, _, _, _, farLatch =
+		R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = atRim, now = 2307 })
+	T.eq(farSkip, true)
+	T.eq(farWhy, "far")
+	atRim[1].dist = 10 * 330
+	skip, why = R.BaseAssignSkip({ window = false, speed = 330, rims = atRim, latch = farLatch, now = 2310 })
+	T.eq(skip, true, "no flip back at the grace line")
+	T.eq(why, "far")
+	-- No threatened rim: nothing to skip.
+	T.eq((R.BaseAssignSkip({ speed = 330, rims = { { lane = "bot", dist = 9000 } } })), false)
+end)
+
+T.test("lane hero (#400): a hero on the lane, at its front or by the wave keeps the defender back", function()
+	local R = rules()
+	-- Our T3 at amount 0.8 of the lane, their T1 at 0.3 (either order works).
+	local function hero(fields)
+		local h = { seenAgo = 0, laneDist = 3000, amount = 0.5, frontDist = 6000, waveDist = 5000 }
+		for k, v in pairs(fields) do
+			h[k] = v
+		end
+		return h
+	end
+	T.eq(R.LaneHero({}, 0.8, 0.3), nil, "no heroes")
+	T.eq(R.LaneHero({ hero({}) }, 0.8, 0.3), nil, "in the jungle, away from the front and the wave")
+	local index, where = R.LaneHero({ hero({}), hero({ laneDist = 300, amount = 0.55 }) }, 0.8, 0.3)
+	T.eq(index, 2, "visible on the lane between our T3 and their T1")
+	T.eq(where, "lane")
+	T.eq(select(1, R.LaneHero({ hero({ laneDist = 300, amount = 0.55 }) }, 0.3, 0.8)), 1, "ends in either order")
+	T.eq(R.LaneHero({ hero({ laneDist = 300, amount = 0.2 }) }, 0.8, 0.3), nil, "behind their T1")
+	T.eq(select(2, R.LaneHero({ hero({ frontDist = 1800 }) }, 0.8, 0.3)), "front", "by the lane front")
+	T.eq(select(2, R.LaneHero({ hero({ waveDist = 1500 }) }, 0.8, 0.3)), "wave", "by the wave")
+	-- Fog memory: seen 3 s ago counts, 6 s ago does not.
+	T.eq(select(1, R.LaneHero({ hero({ seenAgo = 3, waveDist = 1500 }) }, 0.8, 0.3)), 1, "seen 3 s ago")
+	T.eq(R.LaneHero({ hero({ seenAgo = 6, waveDist = 1500 }) }, 0.8, 0.3), nil, "seen 6 s ago")
+	-- No lane ends known: the whole lane.
+	T.eq(select(1, R.LaneHero({ hero({ laneDist = 300, amount = 0.05 }) })), 1, "the whole lane")
+end)
+
+T.test("high ground meet (#400, test game df7ed7d 37:00): walk out to a wave below the step-down", function()
+	local R = rules()
+	-- Keeper of the Light at the top rim, the wave ~2200 out fighting our creeps, no enemy hero, 82% HP.
+	T.eq(R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60 }), true, "meets the wave")
+	local ok, why = R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60, waveAtRim = true })
+	T.eq(ok, false)
+	T.eq(why, "no-wave", "a wave at the rim: the existing steps")
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2700, hp = 0.82, botRimDist = 60 })), "no-wave", "past the reach")
+	T.eq(select(2, R.HighGroundMeet({ hp = 0.82, botRimDist = 60 })), "no-wave", "no creep")
+	-- "if enemy were visible on top lane, waiting behind tower is better" (maintainer, 2026-12-12).
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60, laneHero = true })), "lane-hero")
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 0.45, botRimDist = 60 })), "low-hp")
+	-- Still walking in (t=2242: 5100 from the rim): to the rim first, not through the jungle to the wave.
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 1, botRimDist = 5100 })), "far")
+	T.eq(R.HighGroundMeet({ waveRimDist = 2200, hp = 1, botRimDist = 2400 }), true, "walked out with the wave: kept")
+end)
+
+T.test("lone wave hit (#400, test game df7ed7d 42:00): a ranged defender hits the creeps on our building", function()
+	local R = rules()
+	-- Keeper of the Light behind the Ancient, six creeps hitting the mid barracks, no enemy hero, no other creep.
+	local onRax = {}
+	for i = 1, 6 do
+		onRax[i] = { hitsBuilding = true, botDist = 1500 + 20 * i }
+	end
+	T.eq(R.LoneWaveHit({ attackRange = 600, cands = onRax }), 1, "the nearest creep on the barracks")
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 150, cands = onRax })), "melee", "melee keeps the back-off")
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, laneHero = true, cands = onRax })), "lane-hero")
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, cands = {} })), "no-creep")
+	-- The nearest one's hit spot is 100 outside a free creep's reach, the next one's 400: the next one.
+	local mixed = {
+		{ hitsBuilding = true, botDist = 900, clearance = 100 },
+		{ hitsBuilding = true, botDist = 1100, clearance = 400 },
+	}
+	T.eq(R.LoneWaveHit({ attackRange = 600, cands = mixed }), 2, "keeps 150 outside the free creeps' reach")
+	mixed[2].clearance = 149
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, cands = mixed })), "too-close")
+end)
+
 T.test("high ground: hg-fight and hg-back do not flip inside the hold (#294, game 095 t=4043)", function()
 	local R = rules()
 	T.eq(R.HoldHighGroundStep("hg-back", "hg-fight", 0.5), "hg-fight", "keeps the fight a second in")
@@ -402,6 +603,19 @@ T.test("group-up: an assigned bot groups up only for a siege on its own rim (#29
 	T.eq(R.TakeGroupUp(1, 1, 1), true, "assigned to the siege lane")
 	T.eq(R.TakeGroupUp(1, 1, nil), true, "no assignment: the siege lane")
 	T.eq(R.TakeGroupUp(3, 1, nil), false, "no assignment: another lane")
+end)
+
+T.test("group-up: a siege at the tier-4 towers is the assigned lane's (#294, game 101 35:08)", function()
+	local R = rules()
+	-- Keeper of the Light, assigned mid; the team's most threatened lane read top. The siege at a T4 (no lane) is
+	-- mid's for him, so his mid read takes the group-up and the top read does not.
+	local siegeLane = R.SiegeLane(nil, 2, 1)
+	T.eq(siegeLane, 2, "the assigned lane")
+	T.eq(R.TakeGroupUp(2, siegeLane, 2), true, "mid read takes it")
+	T.eq(R.TakeGroupUp(1, siegeLane, 2), false, "top read does not")
+	-- A T3 or barracks siege keeps its own lane; no assignment: the team's lane.
+	T.eq(R.SiegeLane(3, 2, 1), 3, "a building's lane")
+	T.eq(R.SiegeLane(nil, nil, 1), 1, "no assignment")
 end)
 
 T.test("group-up route: no walk past the siege heroes (#294, game 099 35:46)", function()

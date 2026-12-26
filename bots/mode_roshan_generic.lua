@@ -552,6 +552,14 @@ function GetDesireHelper()
 	if DotaTime() < (bot._roshNoAckUntil or -999) then
 		return Ret(BOT_MODE_DESIRE_NONE, "nobody-acked")
 	end
+	-- Split defence (#294, bots/lib/systems/defend_split.lua, maintainer 2026-12-23): a bot the base assignment gave a
+	-- creep-only rim leaves the take (the others keep taking Roshan), and the take is dropped when enemy heroes are seen
+	-- at our base rims and Roshan can't be killed before the building they push falls. A human's Roshan call above
+	-- still wins. Logs [SHy-ROSH] split-yield, base-drop, base-keep.
+	local splitYield = require(GetScriptDirectory() .. "/lib/systems/defend_split").RoshanYield(bot, isRoshanAlive)
+	if splitYield ~= nil then
+		return Ret(BOT_MODE_DESIRE_NONE, splitYield)
+	end
 	if roshLow then
 		local safeFinish, finishWhy = IsRoshanEngageSafe(roshanLocation, true)
 		-- Finishing needs company in the pit, unless he can finish Roshan alone in about 5s.

@@ -5,11 +5,18 @@
 local OHA_MUTED = {
 	-- #421: the buyback reserve hold (187 lines in game 212; effect: huskar and puck held gold for buyback again once the cooldown ran out).
 	"^%[SHy%-BUY%] t=%S+ %S+ hold%-for%-buyback",
+	-- #520: the enemy-half withdraw (344 lines in game 243; effect: 23 of 26 tracked withdraws walked home).
+	"^%[SHy%-FARM%] t=%S+ %S+ enemy%-half%-withdraw",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
+	-- #532: the stand-still move line (313 [SHy-HOLDSTILL] lines in game 243; every PR item passed by game 243). The end
+	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it.
+	"^%[SHy%-HOLDSTILL%].-act=move",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
+	-- #552: the split-defence read (944 lines in game 243; every PR item passed by game 243).
+	"^%[SHy%-DEFEND%] t=%S+ %S+ split%-read",
 	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
 	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
@@ -230,6 +237,14 @@ function HandleIdleBotState(bot)
 end
 function _HandleIdleBotStateInner(bot)
 	if not bot:IsHero() or not bot:IsAlive() or bot:IsIllusion() then
+		return false
+	end
+	-- #510: a bot standing still under Rupture / in a minefield is idle on purpose: no nudge to the lane front.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
+		if bot._idleCheck ~= nil then
+			bot._idleCheck.idleSince = 0
+		end
 		return false
 	end
 	if bot._idleCheck == nil then
@@ -848,14 +863,45 @@ local function IsHiddenByDesign(ability)
 end
 -- Filled in below, once CastRefused exists.
 local CastRefusedEarly = function() end
+-- #510: while a bot stands still under Rupture / in a minefield (bots/lib/systems/hold_still.lua), a cast that moves
+-- it or would walk it into range, and an attack that would walk it, do not go out ([SHy-HOLDSTILL] cast-skip).
+-- Only units with a hold (bot._holdStill) load the module. Loaded on first use.
+local HoldStill = nil
+local function HoldStillBlocks(self, ability, target, kind)
+	if self == nil or self._holdStill == nil then
+		return false
+	end
+	if HoldStill == nil then
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/hold_still")
+		HoldStill = ok and module or false
+	end
+	if HoldStill == false then
+		return false
+	end
+	local ok, blocked
+	if kind == "attack" then
+		ok, blocked = pcall(HoldStill.AttackBlocked, self, target)
+	elseif kind == "sent" then
+		-- The order goes out now: counted for the end line (casts=).
+		pcall(HoldStill.CastSent, self, ability)
+		return false
+	else
+		ok, blocked = pcall(HoldStill.CastBlocked, self, ability, target, kind)
+	end
+	return ok and blocked == true
+end
 local originalActionUseAbility = CDOTA_Bot_Script.Action_UseAbility
 function CDOTA_Bot_Script:Action_UseAbility(ability)
 	if ability == nil or ability:IsHidden() and not IsHiddenByDesign(ability) then
 		CastRefusedEarly(self, ability, "Action_UseAbility")
 		return nil
 	end
+	if HoldStillBlocks(self, ability, nil, "none") then
+		return nil
+	end
 	-- The last cast order, for [SHy-STUCK] last= (#203, game 101 t=1660: action=6 using=true active=-).
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
+	HoldStillBlocks(self, ability, nil, "sent")
 	return originalActionUseAbility(self, ability)
 end
 local originalActionPushUseAbility = CDOTA_Bot_Script.ActionPush_UseAbility
@@ -864,7 +910,11 @@ function CDOTA_Bot_Script:ActionPush_UseAbility(ability)
 		CastRefusedEarly(self, ability, "ActionPush_UseAbility")
 		return nil
 	end
+	if HoldStillBlocks(self, ability, nil, "none") then
+		return nil
+	end
 	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
+	HoldStillBlocks(self, ability, nil, "sent")
 	return originalActionPushUseAbility(self, ability)
 end
 -- Every targeted or queued cast refuses a hidden ability or a missing/wrong target before it
@@ -1072,6 +1122,11 @@ local function GuardCast(method, targetKind)
 		if targetKind == "entity" and WraithCastBlocked(self, ability, target) then
 			return nil
 		end
+		-- #510: a standing bot casts nothing that moves it or walks it into range; before the cast stamp, which marks
+		-- an order that goes out (hold_still.lua gives no stop or attack order right after it).
+		if HoldStillBlocks(self, ability, target, targetKind) then
+			return nil
+		end
 		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
@@ -1084,8 +1139,13 @@ local function GuardCast(method, targetKind)
 			end
 			if redirect ~= nil then
 				target = redirect
+				-- #510: the focus hero may stand further away than the first target.
+				if HoldStillBlocks(self, ability, target, targetKind) then
+					return nil
+				end
 			end
 		end
+		HoldStillBlocks(self, ability, target, "sent")
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
 		if targetKind == "none" then
 			return original(self, ability)
@@ -1158,6 +1218,10 @@ function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
 			tostring(self and self:GetUnitName()),
 			getStackTrace(2)
 		)
+		return
+	end
+	-- #510: a bot standing still under Rupture / in a minefield gives no attack order that walks it.
+	if HoldStillBlocks(self, nil, target, "attack") then
 		return
 	end
 	-- #482: no hits on an enemy Wraith: another enemy hero in reach takes the attack, or none goes out.
@@ -1683,6 +1747,32 @@ end
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
+-- #510: while a bot stands still under Rupture / in a minefield, IsFullyCastable reads false for a spell or item that
+-- moves its caster (hold_still_rules.lua MOVES_CASTER), so the hero file's Consider skips it and goes on to its next
+-- spell instead of ordering it every think into the cast guard (which drops it) and returning (game 227 review: a
+-- dropped Celestial Hammer order would end Dawnbreaker's think before Solar Guardian). One next() per call while
+-- nobody stands. Read on the caster's hold (ability:GetCaster, as aeon_hold.lua does), so an enemy's Blink stays
+-- castable.
+do
+	local okRules, HoldRules = pcall(require, GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+	local AbilityClass = CDOTABaseAbility_BotScript
+	if okRules and type(HoldRules) == "table" and AbilityClass ~= nil and AbilityClass.IsFullyCastable ~= nil then
+		local originalIsFullyCastable = AbilityClass.IsFullyCastable
+		AbilityClass.IsFullyCastable = function(self)
+			local castable = originalIsFullyCastable(self)
+			if not castable or next(HoldRules.STANDERS) == nil then
+				return castable
+			end
+			local okName, name = pcall(self.GetName, self)
+			if not okName or HoldRules.MOVES_CASTER[name] ~= true then
+				return castable
+			end
+			local okCaster, caster = pcall(self.GetCaster, self)
+			local hold = okCaster and caster ~= nil and caster._holdStill or nil
+			return not (hold ~= nil and hold.untilAt ~= nil and DotaTime() < hold.untilAt)
+		end
+	end
+end
 -- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.

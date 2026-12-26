@@ -737,6 +737,28 @@ function X.ConsiderIlluminate()
 		then
 			local aoeLocation = bot:FindAoELocation(true, false, nearbyCreeps[1]:GetLocation(), 0, radius, 0, 0)
 			if aoeLocation.count >= 3 or aoeLocation.count >= 2 and nearbyCreeps[1]:IsAncientCreep() then
+				-- Not while the farm mode walks him home (#519, game 242 t=2791: CastRules.IlluminateFarmBlock).
+				local farmBlock = CastRules.IlluminateFarmBlock({
+					withdraw = DotaTime() < (bot._farmWithdrawUntil or -1),
+					retreat = bot:GetActiveMode() == BOT_MODE_RETREAT,
+				})
+				if farmBlock ~= nil then
+					if DotaTime() >= (bot._kotlFarmSkipLogAt or -999) then
+						bot._kotlFarmSkipLogAt = DotaTime() + 3
+						pcall(
+							print,
+							string.format(
+								"[SHy-KOTL] t=%.0f keeper_of_the_light illuminate-farm-skip why=%s creeps=%d mode=%d hp=%.2f",
+								DotaTime(),
+								farmBlock,
+								aoeLocation.count,
+								bot:GetActiveMode(),
+								Fu.GetHP(bot)
+							)
+						)
+					end
+					return BOT_ACTION_DESIRE_NONE, 0
+				end
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc, "farm"
 			end
 		end

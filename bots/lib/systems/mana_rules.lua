@@ -78,4 +78,43 @@ function ManaRules.LowManaClarity(bot)
 	return wants
 end
 
+-- Wave-clear spells while defending (#400, maintainer 2026-12-07: "when pushing or defending, always hit enemy creeps
+-- or use skills to clear wave"). Fu.IsAllowedToSpam, the shared mana gate of the heroes' push / defend / farm AoE
+-- branches, wants 39% of the pool left after the cast; a defender at our building with a wave on it now also passes
+-- when the mana left after the cast still pays for the hero's dearest spell (one fight spell kept). It only adds a
+-- yes to the old rule, never a no. s:
+--   defending    the bot is in a defend mode
+--   creeps       enemy lane creeps within 1200 of the bot
+--   atBuilding   one of our towers, barracks or the Ancient within 1600 of the bot
+--   mana, cost   the bot's mana now, and the cost the caller passed (some callers pass a share of the real cost)
+--   reserve      the dearest trained spell's mana cost (FightReserve)
+ManaRules.DEFEND_WAVE_CREEPS = 3
+function ManaRules.DefendWaveSpam(s)
+	return s.defending == true
+		and s.atBuilding == true
+		and (s.creeps or 0) >= ManaRules.DEFEND_WAVE_CREEPS
+		and (s.mana or 0) - (s.cost or 0) >= (s.reserve or 0)
+end
+
+-- Wave / jungle clear while pushing or farming (maintainer 2026-12-14: "pushing / farming use short cooldown
+-- skills to clear faster"). Same reserve as DefendWaveSpam: keep the dearest spell. Only adds a yes to the 39%
+-- rule. s: pushing, farming, creeps (enemy lane creeps or neutrals within 1200), mana, cost, reserve.
+ManaRules.PUSH_FARM_CREEPS = 3
+function ManaRules.PushFarmSpam(s)
+	return (s.pushing == true or s.farming == true)
+		and (s.creeps or 0) >= ManaRules.PUSH_FARM_CREEPS
+		and (s.mana or 0) - (s.cost or 0) >= (s.reserve or 0)
+end
+
+-- Pure. costs: as in AnyManaCost. The dearest one (0 without any).
+function ManaRules.FightReserve(costs)
+	local reserve = 0
+	for _, cost in ipairs(costs or {}) do
+		if (cost or 0) > reserve then
+			reserve = cost
+		end
+	end
+	return reserve
+end
+
 return ManaRules

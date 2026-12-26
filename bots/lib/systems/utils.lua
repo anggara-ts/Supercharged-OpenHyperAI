@@ -520,8 +520,8 @@ local HeroName = Heroes.HeroName
 local CacheKeys = require(GetScriptDirectory() .. "/lib/systems/cache_keys")
 function Utils.IsValidUnit(unit)
 	-- A number reached here from the defend desire in every game ("attempt to index local
-	-- E (a number value)", pos 4 heroes, all three lanes); the caller could not be traced (no
-	-- debug.traceback in the game sandbox). Not a unit, so not valid.
+	-- E (a number value)", pos 4 heroes, all three lanes). One caller was its skirmish cut, which walked the player
+	-- ids of Fu.GetLastSeenEnemiesNearLoc as heroes (found and removed 2026-12-25, #13). Not a unit, so not valid.
 	if unit == nil or type(unit) == "number" or type(unit) == "string" or type(unit) == "boolean" then
 		return false
 	end

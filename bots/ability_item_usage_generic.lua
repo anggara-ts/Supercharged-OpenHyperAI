@@ -74,16 +74,16 @@ local function LogHumanPing()
 	end
 	Ping.lastHumanPingTime = ping.time
 	local loc = ping.location
-	print(
-		string.format(
-			"[SHy-PING] %.0f %.0f %.0f normal=%s t=%.1f",
-			loc.x,
-			loc.y,
-			loc.z or 0,
-			tostring(ping.normal_ping),
-			DotaTime()
-		)
-	)
+	print(string.format(
+		"[SHy-PING] %.0f %.0f %.0f normal=%s t=%.1f from=%s",
+		loc.x,
+		loc.y,
+		loc.z or 0,
+		tostring(ping.normal_ping),
+		DotaTime(),
+		-- Whose ping (#222): Utils.GetHumanPing reads the newest among all the team's humans.
+		(string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
+	))
 end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
@@ -1351,14 +1351,39 @@ function Usage.SetReplyHumanTime(chatEvent)
 		)
 	end
 end
--- [SHy-BUYBACK]: every buyback with its reason, and a support's skipped one (once per 10s).
+-- [SHy-BUYBACK]: every buyback with its reason, and while dead a skipped one with its reason (BuybackSkipLog; game 110:
+-- four Dire heroes were dead as the fort fell and no buyback line said why). cost / cd: the buyback's gold cost and
+-- cooldown; base: enemy heroes seen within 1600 of our Ancient.
 -- Buyback helpers share one chunk local (the 200-local limit).
-local Buyback = {}
+local Buyback = {
+	LastStand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules"),
+	KillWindowRules = require(GetScriptDirectory() .. "/lib/systems/kill_window_rules"),
+}
+-- While alive (once a second): the reincarnation delay a death now would have, nil when none is ready (#294).
+-- Own hero only: the Aegis in the inventory, or Wraith King's Reincarnation learned and off cooldown.
+function Buyback.NoteReincarnation()
+	if DotaTime() < (Buyback.reincarnationReadAt or -99) + 1 then
+		return
+	end
+	Buyback.reincarnationReadAt = DotaTime()
+	local delay = nil
+	if bot:FindItemSlot("item_aegis") >= 0 then
+		delay = Buyback.KillWindowRules.AEGIS_REINCARNATE
+	elseif bot:GetUnitName() == "npc_dota_hero_skeleton_king" then
+		local reincarnation = bot:GetAbilityByName("skeleton_king_reincarnation")
+		if reincarnation ~= nil and reincarnation:GetLevel() > 0 and reincarnation:GetCooldownTimeRemaining() <= 0 then
+			delay = Buyback.KillWindowRules.WK_REINCARNATE
+		end
+	end
+	Buyback.reincarnateDelay = delay
+end
 function Buyback.BuybackLog(what, why, ancientHp, remaining)
+	local ancient = GetAncient(GetTeam())
+	ancientHp = ancientHp or (ancient ~= nil and Fu.GetHP(ancient) or 1)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BUYBACK] t=%.0f %s %s why=%s pos=%d anc=%.2f remaining=%.0f gold=%d",
+			"[SHy-BUYBACK] t=%.0f %s %s why=%s pos=%d anc=%.2f remaining=%.0f gold=%d cost=%d cd=%.0f base=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			what,
@@ -1366,7 +1391,10 @@ function Buyback.BuybackLog(what, why, ancientHp, remaining)
 			Fu.GetPosition(bot),
 			ancientHp,
 			remaining,
-			bot:GetGold()
+			bot:GetGold(),
+			bot:GetBuybackCost(),
+			bot:GetBuybackCooldown(),
+			ancient ~= nil and #Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or -1
 		)
 	)
 end
@@ -1375,11 +1403,14 @@ function Buyback.BuybackNow(why, ancientHp, remaining)
 	Buyback.BuybackLog("buyback", why, ancientHp, remaining)
 	bot:ActionImmediate_Buyback()
 end
+-- Once per 20s while the reason stays the same; a changed reason after 5s.
 function Buyback.BuybackSkipLog(why, ancientHp, remaining)
-	if DotaTime() < (bot._buybackSkipLogAt or -99) + 10 then
+	local wait = why == bot._buybackSkipWhy and 20 or 5
+	if DotaTime() < (bot._buybackSkipLogAt or -99) + wait then
 		return
 	end
 	bot._buybackSkipLogAt = DotaTime()
+	bot._buybackSkipWhy = why
 	Buyback.BuybackLog("skip", why, ancientHp, remaining)
 end
 -- `!about` (#215): the team's first bot (GetTeamPlayers order) says the script name, the version (the welcome's
@@ -1573,7 +1604,7 @@ local function ConsiderBuyback()
 	end
 	Usage.SetTalkMessage()
 	Usage.AnswerAboutRequest()
-	if bot:GetLevel() <= 15 or bot:HasModifier("modifier_arc_warden_tempest_double") or not Fu.Role.ShouldBuyBack() then
+	if bot:HasModifier("modifier_arc_warden_tempest_double") or not Fu.Role.ShouldBuyBack() then
 		return
 	end
 	if bot:IsAlive() and deathTime ~= 0 then
@@ -1585,15 +1616,42 @@ local function ConsiderBuyback()
 		end
 	end
 	if bot:IsAlive() then
+		Buyback.NoteReincarnation()
 		return
 	end
 	if not bot:HasBuyback() then
+		-- No gold for it or on cooldown: the line's gold / cost / cd say which.
+		Buyback.BuybackSkipLog("no-buyback", nil, Usage.GetRemainingRespawnTime())
+		return
+	end
+	-- Reincarnating (the Aegis, or Wraith King's ultimate): a buyback would buy nothing (#294).
+	if Buyback.LastStand.Reincarnating(Buyback.reincarnateDelay, DotaTime() - deathTime) then
 		return
 	end
 	local ancient = GetAncient(GetTeam())
 	local respawnTime = bot:GetRespawnTime()
 	local remainingRespawnTime = Usage.GetRemainingRespawnTime()
 	local ancientHp = ancient ~= nil and Fu.GetHP(ancient) or 1
+	-- The last stand (#294, maintainer 2026-12-23: "always buyback"): enemy heroes at our Ancient or its T4s, seen or
+	-- last seen within 5s, and a buyback that saves more than a few seconds: any level, any position. The rules below
+	-- keep a dead bot out at level 15 or lower, with fewer enemies at the base than our alive heroes, or as a support
+	-- while the Ancient is above 80%.
+	if
+		ancient ~= nil
+		and Buyback.LastStand.AncientBuyback(
+			#Fu.GetLastSeenEnemiesNearLoc(ancient:GetLocation(), Buyback.LastStand.BUYBACK_RADIUS),
+			remainingRespawnTime
+		)
+	then
+		Buyback.BuybackNow("ancient-stand", ancientHp, remainingRespawnTime)
+		-- The stand it buys back for (game 243 t=3884-3892): the retreat mode keeps the bot in it while the base siege
+		-- lasts (mode_retreat_generic.lua Retreat.BuybackStandTick, LastStandRules.BuybackStand).
+		bot._buybackStand = { at = DotaTime() }
+		return
+	end
+	if bot:GetLevel() <= 15 then
+		return
+	end
 	-- Game 037: this compared the Ancient's absolute HP with 0.8 and a table with 0, so it never fired.
 	-- Fu.GetEnemiesAroundLoc returns a threat score, not a count.
 	if ancient ~= nil and ancientHp < 0.8 then
@@ -1605,6 +1663,7 @@ local function ConsiderBuyback()
 		end
 	end
 	if respawnTime < 45 then
+		Buyback.BuybackSkipLog("short-respawn", ancientHp, remainingRespawnTime)
 		return
 	end
 	local wantWhy = nil
@@ -1619,6 +1678,8 @@ local function ConsiderBuyback()
 		end
 	end
 	if wantWhy == nil then
+		-- No fight to join and no more enemies at our base than allies alive (base= on the line).
+		Buyback.BuybackSkipLog("no-reason", ancientHp, remainingRespawnTime)
 		return
 	end
 	-- Game 037: Lion (pos 5) bought back with five Dire on our high ground and died again 39s later. A
@@ -2157,6 +2218,7 @@ local function ConsiderItems()
 					)
 					if string.find(itemName, "tpscroll", 1, true) or string.find(itemName, "travel_boots", 1, true) then
 						Usage.LogTeleport(itemName, target, castReason, botMode)
+						Usage.LogTpLanding(target)
 						-- #53: the last defend TP (lane, time) for DefendLaneRules.DefendTpBlock, stamped at the cast.
 						if string.find(tostring(castReason), "前往守塔", 1, true) ~= nil then
 							bot._defendTpLane, bot._defendTpAt = bot._defendTpCandidateLane, DotaTime()
@@ -2168,6 +2230,37 @@ local function ConsiderItems()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- #400: which of our buildings a TP aimed at a point lands at (Fu.GetNearbyTpBuilding: towers, barracks, fillers,
+-- outposts; "fountain" when the fountain is nearer) and how far that building is from the aimed point.
+-- [SHy-TP] t= <hero> tp-landing building= dist= (at most every 10s per bot).
+function Usage.LogTpLanding(target)
+	if DotaTime() < (bot._tpLandingLogAt or -999) then
+		return
+	end
+	local ok, targetX = pcall(function()
+		return target.x
+	end)
+	if not ok or type(targetX) ~= "number" then
+		return
+	end
+	bot._tpLandingLogAt = DotaTime() + 10
+	local okB, building = pcall(Fu.GetNearbyTpBuilding, target)
+	local name, distance = "fountain", Fu.GetLocationToLocationDistance(target, Fu.GetTeamFountain())
+	if okB and building ~= nil and GetUnitToLocationDistance(building, target) < distance then
+		name = string.gsub(building:GetUnitName() or "?", "npc_dota_", "")
+		distance = GetUnitToLocationDistance(building, target)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s tp-landing building=%s dist=%.0f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			name,
+			distance
+		)
+	)
 end
 -- [SHy-TP]: every teleport with its reason, where from and to, and which lane the target is
 -- on next to the lane this bot is laning in (by position) and the engine's assignment.
@@ -7555,7 +7648,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		local laneAmount = GetAmountAlongLane(defendLane, botLocation)
 		local laneFrontAmount = GetLaneFrontAmount(team, defendLane, false)
-		if laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5 then
+		-- #294 (game 242): the lane rule never TPs a bot near the lane's path (#388), such as a pusher at the enemy T4
+		-- sent back to our mid T1. The split picked the bot it sent to an open creep-only lane on an eta that counted a
+		-- ready TP (DefendSplit.Eta), so that bot TPs too (the 20s repeat and base-threat blocks below still hold).
+		if
+			laneAmount.distance > tpDistance
+			or laneAmount.amount < laneFrontAmount / 5
+			or require(GetScriptDirectory() .. "/lib/systems/defend_split").SendOf(bot) == defendLane
+		then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
@@ -11809,6 +11909,10 @@ end
 -- Game 111: GetAttackTarget never showed the creep during that walk (stopped=0 target=none|other every time), so the
 -- cancel is by timer + creepDist vs atkRange (LaneTowerRules.DeflectStopChase), not by GetAttackTarget.
 function Usage.StopDeflectChase()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local creep = bot._deaggroCreep
 	if creep == nil then
 		return false
@@ -11896,6 +12000,10 @@ end
 -- stay and hit. Game 109: fountain-offset path dipped into the tower — GlyphExitDir + dip hold.
 -- force: issue the move on the first think that starts the hold (WatchDeflectResult).
 function Usage.WalkAfterDeflect(force)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local walk = bot._deaggroWalk
 	if walk == nil then
 		return false
@@ -12697,6 +12805,10 @@ end
 -- Think, so the move replaces the attack. One [SHy-AGGRO] glyph-leave per entry into the reach, and not again for 3s.
 -- Push mode is left alone (its own Think walks out), except a running walk-out under 40% HP.
 function Usage.LeaveGlyphedTower()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	-- A hold from before a death ends as why=death (game 106: Earth Spirit died at t=996 in a walk-out, and the hold
 	-- printed why=fell held=32.5 at t=1025, after his respawn). The item think does not run while the bot is dead, so
 	-- the death shows as a higher death count (GetHeroDeaths) than when the hold started.
@@ -12926,6 +13038,10 @@ function Usage.LeaveGlyphedTower()
 	return true
 end
 function Usage.DeflectTowerAggro()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local now = DotaTime()
 	if not bot:IsAlive() or bot:IsInvulnerable() then
 		return false
@@ -13849,6 +13965,10 @@ end
 -- stood for 1.5s. Runs from the item think, which acts after the mode thinks, so no mode turns the
 -- bot back into the ring. Logged once per escape.
 function Usage.WalkOutOfSnakes()
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local now = DotaTime()
 	if not bot:IsAlive() then
 		bot._snakeExit = nil
