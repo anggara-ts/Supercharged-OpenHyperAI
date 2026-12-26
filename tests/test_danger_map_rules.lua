@@ -139,6 +139,55 @@ T.test("danger map: team snapshot from the last-seen info", function()
 	T.eq(info.ownTower, -1, "no tower of ours in the stub")
 end)
 
+T.test("danger map: an enemy's last-seen HP and power are kept, a clone's are not, a death clears the HP", function()
+	local Stub = T.stub
+	Stub.reset({ hero = "npc_dota_hero_lich", time = 845 })
+	local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	local hero = enemies[1]
+	local pid = hero:GetPlayerID()
+	hero._hp = hero:GetMaxHealth() * 0.10
+	hero.GetRawOffensivePower = function()
+		return 99
+	end
+	hero.GetAttackDamage = function()
+		return 100
+	end
+	hero.GetAttackSpeed = function()
+		return 1
+	end
+	T.near(DangerMap.LastHp(pid), 0.10, 0.01)
+	-- His fight power is kept at full HP (TeamBoardRules.HeroPower): log(100) * sqrt(500).
+	T.near(DangerMap.LastPower(pid), 102.97, 0.01)
+	-- Out of sight: the list no longer holds him, his last HP stays.
+	local originalList = GetUnitList
+	local listed = {}
+	_G.GetUnitList = function(listType)
+		return listType == UNIT_LIST_ENEMY_HEROES and listed or originalList(listType)
+	end
+	Stub.time = 847
+	T.near(DangerMap.LastHp(pid), 0.10, 0.01)
+	-- A unit with his player id that looks like a clone (Phantom Lancer): its HP is not his.
+	hero._hp = hero:GetMaxHealth()
+	hero.HasModifier = function(_, name)
+		return name == "modifier_phantom_lancer_juxtapose_illusion"
+	end
+	hero.is_suspicious_illusion = nil
+	listed = { hero }
+	Stub.time = 849
+	T.near(DangerMap.LastHp(pid), 0.10, 0.01)
+	-- Dead: he comes back with full HP, so nothing is known until he is seen.
+	listed = {}
+	local originalAlive = IsHeroAlive
+	_G.IsHeroAlive = function(id)
+		return id ~= pid and originalAlive(id)
+	end
+	Stub.time = 851
+	T.eq(DangerMap.LastHp(pid), nil)
+	T.near(DangerMap.LastPower(pid), 102.97, 0.01, "he comes back as strong as he was")
+	_G.IsHeroAlive, _G.GetUnitList = originalAlive, originalList
+end)
+
 T.test("danger map: own-tower cover in the team snapshot", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	-- One tier 2 tower of ours 707 from the spot, before the first snapshot reads the towers.

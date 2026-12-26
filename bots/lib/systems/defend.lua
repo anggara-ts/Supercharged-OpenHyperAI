@@ -3968,6 +3968,11 @@ local function LaneDefendThink(bot, lane, building, info)
 	local allies = Fu.GetAlliesNearLoc(defendLocation, defendRadius)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
 	if #enemies >= 1 then
+		-- 3+ enemy heroes at the tower: every defender follows the team's engage call (#466, team_board.lua).
+		local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		if TeamBoard.LaneStep(bot, lane, laneNames[lane], building, enemies, info, DefendStep) then
+			return
+		end
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
@@ -4168,6 +4173,18 @@ function Defend.DefendThink(bot, lane)
 			info.heroes = #enemiesNearMe
 			local away = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 600)
 			return DefendStep(bot, lane, "back-off", "hit-outnumbered", "move", away, info)
+		end
+	end
+	-- #466: the team's go at this T1 / T2 (the bot within the call's reach) comes before any pre-defend hold. Live game
+	-- 5037a70 t=875-881: the defend forecast's hold (#388, `forecast-hold why=wait|hold-only`) took Puck's think in the
+	-- same second as the go's `lane-fight why=board`. LaneStep logs hg-step why=board-over-forecast when it did.
+	if building ~= nil and tier ~= nil and tier <= 2 then
+		local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		if TeamBoard.GoHere(bot, tostring(laneNames[lane]) .. tostring(tier), now) then
+			if TeamBoard.Rules.OverForecast(bot._hgPrevStep, bot._hgPrevStepAt, bot._defendWhy, now) then
+				info.boardOver = "forecast"
+			end
+			return LaneDefendThink(bot, lane, building, info)
 		end
 	end
 	local baseDefence = building == nil or tier >= 4
