@@ -1,4 +1,4 @@
--- bots/lib/systems/human_order_rules.lua (#306): a forced order gives way to retreat on the way when outnumbered, and a
+-- bots/lib/systems/human_order_rules.lua (#306): a forced order outnumbered on the way backs off out of reach, and a
 -- forced Roshan order out of the enemy base regroups at one waypoint, spread, before the pit.
 local T = ...
 
@@ -10,14 +10,12 @@ end
 -- Game 254, t=2623: Chaos Knight under a force-all Roshan order, 96% HP, retreat 0.70, about 5000 from the pit; the
 -- lane rule counted 3 of ours against 4 of theirs within 1200 (the rule here counts within 1600, where his three
 -- allies near him made it even). Maintainer, 2026-12-26: "sure the bots can retreat than feed the enemies".
-T.test("human orders: a forced order outnumbered on the way stays under the bot's retreat", function()
+T.test("human orders: a forced order outnumbered on the way lets go of the bot", function()
 	local R = rules()
 	T.eq(R.OutnumberedOnWay("rosh", "force-all", 4993, 4, 3), true, "4 against 3, far from the pit")
-	T.near(R.OrderDesire("force-all", 0.96, 0.70, true), 0.68, 1e-9, "the order stays under a 0.70 retreat")
-	T.ok(R.OrderDesire("force-all", 0.96, 0.70, true) < 0.70, "so the retreat mode wins")
+	T.near(R.OrderDesire("force-all", 0.96, 0.70, true), 0, 1e-9, "the order lets go (the back-off takes the bot)")
+	T.near(R.OrderDesire("force-all", 1, nil, true), 0, 1e-9, "also with no retreat desire known")
 	T.near(R.OrderDesire("force-all", 1, 0.70, false), 0.97, 1e-9, "not outnumbered: the order as before")
-	T.near(R.OrderDesire("force-all", 1, 0.01, true), 0, 1e-9, "never under 0")
-	T.near(R.OrderDesire("force-all", 1, nil, true), 0.97, 1e-9, "no retreat desire known: not cut")
 	T.near(R.OrderDesire("ask", 1, 0.5, true), 0.75, 1e-9, "a request is not changed by it")
 	-- At the spot nothing changes (the game 078 rule).
 	T.eq(R.OutnumberedOnWay("rosh", "force-all", R.ON_WAY_ARRIVE, 5, 2), false, "at the spot: no yield")
@@ -35,15 +33,61 @@ T.test("human orders: a forced order outnumbered on the way stays under the bot'
 	T.near(R.OrderDesire("force-near", 1, 0.5), 0.97, 1e-9, "a mild retreat still does not cut it")
 end)
 
-T.test("human orders: the outnumbered yield holds a few seconds, arriving ends it", function()
+T.test("human orders: the outnumbered yield holds until the bot has left, arriving ends it", function()
 	local R = rules()
-	local yield, held = R.OnWayYield(true, nil, 100, false)
+	local far = R.ON_WAY_BACK_DIST
+	local yield, held = R.OnWayYield(true, nil, 100, false, 0)
 	T.eq(yield, true, "outnumbered: yields")
 	T.near(held, 100 + R.ON_WAY_HOLD_SECONDS, 1e-9, "held for ON_WAY_HOLD_SECONDS")
-	T.eq(R.OnWayYield(false, held, 101, false), true, "still held a second later")
-	T.eq(R.OnWayYield(false, held, 100 + R.ON_WAY_HOLD_SECONDS, false), false, "the hold ends")
-	T.eq(R.OnWayYield(true, held, 101, true), false, "arrived at the spot: no yield")
-	T.eq(select(2, R.OnWayYield(false, held, 101, true)), nil, "and no hold left")
+	T.eq(R.OnWayYield(false, held, 101, false, far), true, "still held a second later, even far away")
+	T.eq(R.OnWayYield(false, held, 100 + R.ON_WAY_HOLD_SECONDS, false, far), false, "held out and left: goes on")
+	T.eq(R.OnWayYield(false, held, 100 + R.ON_WAY_HOLD_SECONDS, false, far - 1), true, "not far enough: still yields")
+	T.eq(R.OnWayYield(false, held, 100 + R.ON_WAY_HOLD_SECONDS, false, nil), true, "distance unknown: still yields")
+	T.eq(R.OnWayYield(false, nil, 200, false, 0), false, "never yielded: nothing to hold")
+	T.eq(R.OnWayYield(true, held, 101, true, 0), false, "arrived at the spot: no yield")
+	T.eq(select(2, R.OnWayYield(false, held, 101, true, 0)), nil, "and no hold left")
+end)
+
+-- Game 256, t=5828-5845 (a forced push into Radiant's base, 5 enemy heroes against 2-4 of ours): the old yield only
+-- dropped the order (retreat=0.00 order=0.00), the attack mode (0.95) and the farm mode kept the bots in the fight, and
+-- one read of fewer enemies resumed it at the same spot (Life Stealer, under Rupture, t=5836 held=7.8 dist=2878, then
+-- yielded again t=5837 at dist=2878). Naga died t=5839, Necrophos t=5845.
+T.test("human orders: the on-way yield walks the bot out and resumes only once it left", function()
+	local R = rules()
+	-- Life Stealer: outnumbered at t=5828, the enemy heroes drop out of the count at t=5836 while he stands.
+	local yield, held = R.OnWayYield(true, nil, 5828, false, 0)
+	T.eq(yield, true, "t=5828 yields")
+	yield, held = R.OnWayYield(true, held, 5832, false, 0)
+	yield, held = R.OnWayYield(false, held, 5836, false, 30)
+	T.eq(yield, true, "t=5836, held out but still where he was: no resume")
+	-- Dazzle: yields t=5832 at dist 3017, the count drops t=5836 after a short walk, then he has walked out.
+	yield, held = R.OnWayYield(true, nil, 5832, false, 0)
+	T.eq(R.OnWayYield(false, held, 5836, false, 400), true, "t=5836, 400 from the anchor: still backing off")
+	T.eq(R.OnWayYield(false, held, 5840, false, R.ON_WAY_BACK_DIST + 100), false, "t=5840, out of reach: goes on")
+	-- The back-off outbids the attack mode that held Necrophos (0.95 at t=5839) and stays under a strong retreat.
+	T.near(R.OnWayBackDesire(0, nil), R.FORCED_DESIRE, 1e-9, "no retreat: a forced order's desire")
+	T.ok(R.OnWayBackDesire(0, nil) > 0.95, "above the 0.95 attack")
+	local latch = R.DangerLatch(nil, "attack", 1.22)
+	T.near(R.OnWayBackDesire(0.3, latch), 1.24, 1e-9, "a 1.22 attack seen holding it is outbid")
+	T.near(R.OnWayBackDesire(0.98, latch), 0.96, 1e-9, "a 0.98 retreat keeps its mode (Naga t=5831)")
+	T.near(R.OnWayBackDesire(nil, nil), R.FORCED_DESIRE, 1e-9, "no retreat known")
+	-- The step: away from the enemy heroes, toward our fountain.
+	local x, y = R.OnWayBackStep(0, 0, 1000, 0, -5000, 0)
+	T.near(x, -R.ON_WAY_STEP, 1e-6, "enemies east, home west: straight west")
+	T.near(y, 0, 1e-6, "no sideways drift")
+	x, y = R.OnWayBackStep(0, 0, 0, 1000, -5000, 0)
+	local len = math.sqrt(x * x + y * y)
+	T.near(len, R.ON_WAY_STEP, 1e-6, "one step long")
+	T.ok(x < 0 and y < 0, "enemies north, home west: south-west")
+	x, y = R.OnWayBackStep(0, 0, nil, nil, 0, -5000)
+	T.near(x, 0, 1e-6, "no enemy known: toward home")
+	T.near(y, -R.ON_WAY_STEP, 1e-6, "toward home, one step")
+	x, y = R.OnWayBackStep(0, 0, 0, 0, 0, 0)
+	T.eq(x == 0 and y == 0, true, "no direction at all: the fountain itself")
+	-- In our own base the base's modes decide (a forced push elsewhere while the enemy sieges us).
+	T.eq(R.OnWayBackWanted(R.ON_WAY_HOME_RADIUS), false, "in our base: no back-off")
+	T.eq(R.OnWayBackWanted(R.ON_WAY_HOME_RADIUS + 1), true, "out of it: back off")
+	T.eq(R.OnWayBackWanted(nil), true, "no Ancient known: back off")
 end)
 
 -- Game 254, 43:39: Dire at Radiant's mid barracks when the order came; each bot walked alone. Maintainer, 2026-12-26:

@@ -1680,12 +1680,21 @@ end
 -- Seconds between two order-yield lines of one bot while it stays outnumbered.
 local ON_WAY_LOG_SECONDS = 3
 
--- Is this bot's forced order giving way to its retreat on the way, outnumbered (#306, Rules.OutnumberedOnWay with the
--- hold of Rules.OnWayYield)? Counted once per frame per bot (BaseDesire runs for every push, defend and Roshan hook).
--- The enemy heroes are the last-seen ones (one per player, so illusions do not count; seen in the last 5 s), ours are
--- every living team member, humans included. Logs:
--- [SHy-PING] t= <hero> order-yield why=outnumbered-on-way id= kind= tier= enemies= allies= dist= retreat= order=
--- (at the start, then every 3 s) and <hero> order-resume id= kind= why=arrived|not-outnumbered held= dist=.
+-- Does the on-way back-off take this bot (Rules.OnWayBackWanted: not in our own base)?
+local function OnWayBackWanted(bot)
+	local ancient = GetAncient(GetTeam())
+	return Rules.OnWayBackWanted(ancient ~= nil and GetUnitToUnitDistance(bot, ancient) or nil)
+end
+
+-- Is this bot's forced order giving way on the way, outnumbered (#306, Rules.OutnumberedOnWay with the hold of
+-- Rules.OnWayYield)? Then the order lets go of the bot and the on-way back-off (OnWayBackDesire / OnWayBackThink, in
+-- the assemble mode) walks it out, until it has left: ON_WAY_BACK_DIST from where it last counted outnumbered
+-- (entry.onWayAnchor). Counted once per frame per bot (BaseDesire runs for every push, defend and Roshan hook). The
+-- enemy heroes are the last-seen ones (one per player, so illusions do not count; seen in the last 5 s), ours are every
+-- living team member, humans included. Logs:
+-- [SHy-PING] t= <hero> order-yield why=outnumbered-on-way id= kind= tier= enemies= allies= dist= retreat= order= back=
+-- (at the start, then every 3 s; back=: the back-off's desire, or home: none in our base) and
+-- <hero> order-resume id= kind= why=arrived|left held= dist= moved= (moved=: from the anchor).
 local function OnWayYield(bot, order)
 	if order == nil or order.tier == "ask" or not Rules.ON_WAY_KINDS[order.kind or ""] or order.loc == nil then
 		return false
@@ -1711,8 +1720,12 @@ local function OnWayYield(bot, order)
 		end
 	end
 	local outnumbered = Rules.OutnumberedOnWay(order.kind, order.tier, dist, enemies, allies)
+	if outnumbered then
+		entry.onWayAnchor = here
+	end
+	local movedBack = entry.onWayAnchor ~= nil and Dist(here, entry.onWayAnchor) or 0
 	local was = entry.onWayYield == true
-	local yield, heldUntil = Rules.OnWayYield(outnumbered, entry.onWayUntil, now, arrived)
+	local yield, heldUntil = Rules.OnWayYield(outnumbered, entry.onWayUntil, now, arrived, movedBack)
 	entry.onWayYield, entry.onWayUntil = yield, heldUntil
 	if yield then
 		if not was then
@@ -1722,7 +1735,7 @@ local function OnWayYield(bot, order)
 			entry.onWayLogAt = now + ON_WAY_LOG_SECONDS
 			local retreat = RetreatDesireNow(bot)
 			Log(
-				"%s order-yield why=outnumbered-on-way id=%d kind=%s tier=%s enemies=%d allies=%d dist=%.0f retreat=%s order=%s",
+				"%s order-yield why=outnumbered-on-way id=%d kind=%s tier=%s enemies=%d allies=%d dist=%.0f retreat=%s order=%.2f back=%s",
 				Short(bot),
 				order.id,
 				order.kind,
@@ -1731,27 +1744,82 @@ local function OnWayYield(bot, order)
 				allies,
 				dist,
 				retreat ~= nil and string.format("%.2f", retreat) or "-",
-				retreat ~= nil and string.format("%.2f", Rules.OrderDesire(order.tier, Fu.GetHP(bot), retreat, true))
-					or "kept"
+				Rules.OrderDesire(order.tier, Fu.GetHP(bot), retreat, true),
+				OnWayBackWanted(bot) and string.format("%.2f", Rules.OnWayBackDesire(retreat, entry.onWayOutbid))
+					or "home"
 			)
 		end
 	elseif was then
 		Log(
-			"%s order-resume id=%d kind=%s why=%s held=%.1f dist=%.0f",
+			"%s order-resume id=%d kind=%s why=%s held=%.1f dist=%.0f moved=%.0f",
 			Short(bot),
 			order.id,
 			order.kind,
-			arrived and "arrived" or "not-outnumbered",
+			arrived and "arrived" or "left",
 			now - (entry.onWaySince or now),
-			dist
+			dist,
+			movedBack
 		)
+		entry.onWayAnchor, entry.onWayOutbid, entry.onWayOutbidMode, entry.onWayBackLogAt = nil, nil, nil, nil
 	end
 	return yield
 end
 
+-- The on-way back-off (#306): while this bot's forced order gives way (OnWayYield) out of our base (OnWayBackWanted),
+-- the assemble mode takes it at Rules.OnWayBackDesire (outbidding the mode seen holding it, Rules.DangerLatch, kept on
+-- the entry for this yield), under a strong retreat and a dodge.
+local function OnWayBackDesire(bot, order, entry)
+	local mode = bot:GetActiveMode()
+	local name = mode == BOT_MODE_ATTACK and "attack" or BUSY_MODE_NAMES[mode]
+	if name ~= nil and mode ~= BOT_MODE_ASSEMBLE then
+		entry.onWayOutbid = Rules.DangerLatch(entry.onWayOutbid, name, bot:GetActiveModeDesire())
+		entry.onWayOutbidMode = name
+	end
+	return YieldToDodge(bot, order, Rules.OnWayBackDesire(RetreatDesireNow(bot), entry.onWayOutbid))
+end
+
+-- The back-off's step (Rules.OnWayBackStep): away from the last-seen enemy heroes within ON_WAY_RADIUS, toward our
+-- fountain. Logs at the start of a yield's walk and every ON_WAY_LOG_SECONDS: [SHy-PING] <hero> order-back id= kind=
+-- enemies= dist= moved=<from the anchor> from=<the mode it was pulled out of> to=x,y.
+local function OnWayBackThink(bot, order, entry)
+	local here = bot:GetLocation()
+	local sumX, sumY, n = 0, 0, 0
+	for _, playerId in ipairs(Fu.GetLastSeenEnemiesNearLoc(here, Rules.ON_WAY_RADIUS) or {}) do
+		local info = GetHeroLastSeenInfo(playerId)
+		local seen = info ~= nil and info[1] or nil
+		if seen ~= nil and seen.location ~= nil then
+			sumX, sumY, n = sumX + seen.location.x, sumY + seen.location.y, n + 1
+		end
+	end
+	local home = Fu.GetTeamFountain()
+	local x, y =
+		Rules.OnWayBackStep(here.x, here.y, n > 0 and sumX / n or nil, n > 0 and sumY / n or nil, home.x, home.y)
+	local to = Vector(x, y, here.z or 0)
+	if not IsLocationPassable(to) then
+		to = Fu.AdjustLocationWithOffsetTowardsFountain(here, Rules.ON_WAY_STEP)
+	end
+	local now = DotaTime()
+	if now >= (entry.onWayBackLogAt or -999) then
+		entry.onWayBackLogAt = now + ON_WAY_LOG_SECONDS
+		Log(
+			"%s order-back id=%d kind=%s enemies=%d dist=%.0f moved=%.0f from=%s to=%.0f,%.0f",
+			Short(bot),
+			order.id,
+			order.kind,
+			n,
+			GetUnitToLocationDistance(bot, order.loc),
+			entry.onWayAnchor ~= nil and Dist(here, entry.onWayAnchor) or 0,
+			tostring(entry.onWayOutbidMode or "-"),
+			to.x,
+			to.y
+		)
+	end
+	bot:Action_MoveToLocation(to)
+end
+
 -- The order's desire for this bot before a dodge (Rules.OrderDesire): a request 0.75, a forced order 0.97, fading
--- with HP and kept under a strong retreat, and under any retreat while outnumbered on the way (OnWayYield). A danger
--- back-off: Rules.DangerDesire.
+-- with HP and kept under a strong retreat, and 0 while it gives way on the way (OnWayYield; the back-off,
+-- OnWayBackThink, walks it out). A danger back-off: Rules.DangerDesire.
 local function BaseDesire(bot, order)
 	return Rules.OrderDesire(
 		order ~= nil and order.tier or "ask",
@@ -2365,6 +2433,10 @@ function Orders.AssembleDesire(bot)
 		return YieldToDodge(bot, nil, DangerBackoff(bot, danger, dangerEntry))
 	end
 	local order, entry = Orders.ForBot(bot)
+	-- Outnumbered on the way of a forced order (#306): out of their reach first, whatever the order's kind.
+	if order ~= nil and OnWayYield(bot, order) and OnWayBackWanted(bot) then
+		return OnWayBackDesire(bot, order, entry)
+	end
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return nil
 	end
@@ -2413,6 +2485,10 @@ function Orders.AssembleThink(bot)
 		return true
 	end
 	local order, entry = Orders.ForBot(bot)
+	if order ~= nil and OnWayYield(bot, order) and OnWayBackWanted(bot) then
+		OnWayBackThink(bot, order, entry)
+		return true
+	end
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return false
 	end

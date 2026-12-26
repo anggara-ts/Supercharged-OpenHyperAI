@@ -51,14 +51,17 @@ end
 
 -- The mode desire of an order of `tier` for a bot at `hp` (0-1); `retreatDesire`: the bot's own retreat desire from
 -- its last think, or nil. `outnumberedOnWay` (#306, Rules.OutnumberedOnWay / Rules.OnWayYield): a forced order then
--- stays under the bot's retreat desire whatever that desire is (with no retreat desire known it is not cut).
+-- lets go of the bot (0): the on-way back-off (Rules.OnWayBackDesire, in the assemble mode) walks it out instead.
 function Rules.OrderDesire(tier, hp, retreatDesire, outnumberedOnWay)
 	local forced = tier ~= nil and tier ~= "ask"
+	if forced and outnumberedOnWay then
+		return 0
+	end
 	local base = forced and Rules.FORCED_DESIRE or Rules.ASK_DESIRE
 	local low = forced and Rules.FORCE_MIN_HP or Rules.LEAVE_HP
 	local desire = base * Remap(hp or 1, low, 0.6, 0.6, 1)
-	if forced and retreatDesire ~= nil and (retreatDesire >= Rules.RETREAT_YIELD or outnumberedOnWay) then
-		desire = math.max(0, math.min(desire, retreatDesire - 0.02))
+	if forced and retreatDesire ~= nil and retreatDesire >= Rules.RETREAT_YIELD then
+		desire = math.min(desire, retreatDesire - 0.02)
 	end
 	return desire
 end
@@ -68,8 +71,9 @@ end
 -- walked from Radiant's mid barracks toward the pit at 96% HP; his retreat read 0.70 (`enemies1200=2 allies1200=3`),
 -- the lane rule counted 3 of ours against 4 of theirs within 1200, the order held him at 0.97 and he was dead 3.5 s
 -- later (`SHy-CORNERED enemies=4 allies=1`). While the bot is farther than ON_WAY_ARRIVE from the order's spot and
--- more enemy heroes than ours (the bot and humans included) are within ON_WAY_RADIUS of it, the order stays under its
--- retreat desire. At the spot nothing changes (the game 078 rule: the human insisting outranks the team's calls).
+-- more enemy heroes than ours (the bot and humans included) are within ON_WAY_RADIUS of it, the order lets go of the
+-- bot and a back-off walks it out of their reach (Rules.OnWayYield, Rules.OnWayBackDesire; a strong retreat keeps its
+-- own mode). At the spot nothing changes (the game 078 rule: the human insisting outranks the team's calls).
 -- ON_WAY_ARRIVE is at least ON_WAY_RADIUS, so enemy heroes standing at the spot itself (a contested pit, a sieged
 -- tower) do not make a bot that is already there give way. Map estimates, not game data.
 Rules.ON_WAY_RADIUS = 1600
@@ -77,6 +81,21 @@ Rules.ON_WAY_ARRIVE = 1600
 -- The yield holds this long after the bot last counted outnumbered, so it does not flip between retreat and the order
 -- every think (enemy heroes stay in the last-seen count 5 s after they were seen).
 Rules.ON_WAY_HOLD_SECONDS = 3
+-- ... and until the bot is this far from where it last counted outnumbered (the anchor): it has left the group's reach.
+-- Game 256, t=5828-5837: the old yield only dropped the order (retreat=0.00 order=0.00); the attack mode (0.95) and the
+-- farm mode kept the bots in the fight, and one read of fewer enemies at the same spot resumed the order (Life Stealer
+-- t=5836 held=7.8 dist=2878, yielded again t=5837 at the same dist). A map estimate, not game data.
+Rules.ON_WAY_BACK_DIST = 1200
+-- One back-off step: this far, away from the enemy heroes it counted and toward our fountain.
+Rules.ON_WAY_STEP = 800
+-- No back-off within this distance of our own Ancient: walking toward the fountain there leads nowhere, and the base's
+-- own modes (defend, last stand, retreat) decide once the order lets go. The enemy base's radius (ENEMY_BASE_RADIUS).
+Rules.ON_WAY_HOME_RADIUS = 4000
+
+-- Does a bot whose order gives way on the way back off (the assemble mode), `distToOurAncient` from our Ancient?
+function Rules.OnWayBackWanted(distToOurAncient)
+	return distToOurAncient == nil or distToOurAncient > Rules.ON_WAY_HOME_RADIUS
+end
 -- Orders to a fixed spot. A hero order (focus, gank, chase, fog) is about the fight with that hero, so being near
 -- enemy heroes is the order itself; a danger back-off moves the bot away anyway.
 Rules.ON_WAY_KINDS = { rosh = true, push = true, defend = true, farm = true, move = true, group = true }
@@ -94,18 +113,55 @@ function Rules.OutnumberedOnWay(kind, tier, dist, enemies, allies)
 end
 
 -- The yield with its hold: `outnumbered` now (Rules.OutnumberedOnWay), `heldUntil` (the last answer's hold end, or
--- nil), `now`. Returns whether the order yields, and the new hold end. Arriving ends the hold at once (`arrived`).
-function Rules.OnWayYield(outnumbered, heldUntil, now, arrived)
+-- nil), `now`, `movedBack`: how far the bot is from where it last counted outnumbered (nil: unknown, 0). Returns
+-- whether the order yields, and the new hold end. It goes on after the hold only once the bot has left
+-- (ON_WAY_BACK_DIST), not on one read of fewer enemies (they drop out of the last-seen count in the fog). Arriving ends
+-- it at once (`arrived`).
+function Rules.OnWayYield(outnumbered, heldUntil, now, arrived, movedBack)
 	if arrived then
 		return false, nil
 	end
 	if outnumbered then
 		return true, now + Rules.ON_WAY_HOLD_SECONDS
 	end
-	if heldUntil ~= nil and now < heldUntil then
+	if heldUntil == nil then
+		return false, nil
+	end
+	if now < heldUntil or (movedBack or 0) < Rules.ON_WAY_BACK_DIST then
 		return true, heldUntil
 	end
 	return false, nil
+end
+
+-- The on-way back-off's mode desire (the assemble mode, #306): the danger back-off's (Rules.DangerDesire: a forced
+-- order's 0.97, above the attack mode that held the bots in game 256 at 0.95, outbidding a chase, farm or Roshan mode
+-- seen holding the bot, `latch`, Rules.DangerLatch). A strong retreat (RETREAT_YIELD or more) keeps its mode: it moves
+-- the bot away anyway, with its escape items and spells.
+function Rules.OnWayBackDesire(retreatDesire, latch)
+	return Rules.DangerDesire(retreatDesire, latch)
+end
+
+-- One back-off step from (hx, hy): ON_WAY_STEP along the sum of the unit vector away from the enemy heroes' centre
+-- (ex, ey; nil: none known) and the unit vector toward our fountain (fx, fy). Returns the step's end x, y.
+function Rules.OnWayBackStep(hx, hy, ex, ey, fx, fy)
+	local dx, dy = 0, 0
+	if ex ~= nil and ey ~= nil then
+		local ax, ay = hx - ex, hy - ey
+		local al = math.sqrt(ax * ax + ay * ay)
+		if al > 0 then
+			dx, dy = ax / al, ay / al
+		end
+	end
+	local tx, ty = fx - hx, fy - hy
+	local tl = math.sqrt(tx * tx + ty * ty)
+	if tl > 0 then
+		dx, dy = dx + tx / tl, dy + ty / tl
+	end
+	local dl = math.sqrt(dx * dx + dy * dy)
+	if dl <= 0 then
+		return fx, fy
+	end
+	return hx + dx / dl * Rules.ON_WAY_STEP, hy + dy / dl * Rules.ON_WAY_STEP
 end
 
 -- Out of the enemy base the group walks back together, spread (#306; maintainer decision 2026-12-26: "be careful when
