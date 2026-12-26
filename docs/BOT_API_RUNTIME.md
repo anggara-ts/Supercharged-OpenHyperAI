@@ -155,6 +155,14 @@ since #110. Issue #109.
 
 - **Chat from inside the chat callback (seen once, game 078, #225).** `bot:ActionImmediate_Chat` called inside the function given to `InstallChatCallback` said nothing: `!debug` switched the mode at t=700 (`[SHy-CHAT] heard cmd=!debug`, then 25 decision lines), but its reply never reached the chat, and the game printed no `CLocalize::FindSafe` echo of it. A line said from the bot's own think does show up. Queue anything said in reply to chat and say it from a think (`AboutRules.Note` for `!about` in #217, `callbackChat` in `ability_item_usage_generic.lua`).
 - **Human pings arrive spaced out (games 077-078, #225).** The times of the human's pings as `GetMostRecentPing` sees them came a median 1.5s apart, even when the human clicked fast (game 077: 51 gaps under 6s, the shortest 1.0s; game 078: 90th percentile 3.8s). Pings may be rate-limited or dropped by the game; this is not confirmed. `GetMostRecentPing` keeps only the last ping, so a reader that polls slower than that misses some.
+- **`normal_ping` cannot tell an X-ping (danger ping) from a ping clicked on a unit (game 075, #225, #222).** A ping
+  clicked on a building or a hero arrives with `normal_ping = false`, the same as the X-ping: `[SHy-PING] 6279 -2150 0
+  normal=false` on the Dire bottom T1 (at ~6269,-2240), `6283 -4364 normal=false` on Winter Wyvern, and pings on our
+  fountain building. So a script can only treat a non-normal ping on empty ground, fog or next to an enemy wave as "danger, back off" (a
+  ping clicked on a creep reads as danger too since #549);
+  an X-ping on a building or hero reads like a ping on it (push, defend, focus, gank; `human_order_rules.lua`
+  `Rules.Classify`). The scripts read `location`, `time` and `normal_ping` from `GetMostRecentPing`; whether the table
+  has any field naming the pinged unit is not checked.
 
 ## Names that come from our own scripts
 
@@ -181,6 +189,13 @@ with the dump up to game 062 (n=167). The files do not share one private table e
 `[SHy-WARD] ... objective-ward`); with one shared table, the last file loaded would have replaced the others. So the
 engine runs each of those files with its own environment, and a top-level helper there needs no `local` to stay
 apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is shared by every bot and every file.
+
+A hero file is loaded twice per bot: `bot_generic.lua` and `ability_item_usage_generic.lua` each `dofile`
+`bots/heroes/hero_<name>.lua`, so its file locals are two separate copies. State that `MinionThink` (bot_generic)
+and the ability use (`X.SkillsComplement`, `X.Consider*`) must both see belongs in a `require`d module, which is one
+table per team's Lua state. Game 121 (#390): Templar Assassin's traps were recorded by `MinionThink` and never seen by
+her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up); the fix keeps them in
+`bots/lib/systems/ta_trap_state.lua`.
 
 ## Counts
 

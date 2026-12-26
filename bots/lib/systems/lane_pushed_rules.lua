@@ -20,7 +20,7 @@ PushedRules.RETURN_DIST = PushedRules.TOWER_RANGE + 300
 -- An enemy lane creep on our side of their T1 and outside its range is farmable: within the bot's attack range plus this
 -- it keeps the core in (or brings it back, creeps-out) ...
 PushedRules.REACH_PAD = 300
--- ... and within this of our lane front it brings an outing back (wave-near), and keeps a mid laner in.
+-- ... and within this of our lane front it brings an outing back (wave-near), and keeps a core in.
 PushedRules.WAVE_NEAR = 1500
 -- Mid: while out with no camp, the wait is this far behind our lane front on our side (the meeting point), not at our
 -- T1's rim (the short mid lane: the next wave meets ours well before our tower).
@@ -83,13 +83,13 @@ function PushedRules.Decide(s)
 	if (s.creepsInReach or 0) > 0 then
 		return nil, "creeps-out"
 	end
-	if s.mid then
-		if not s.towerHitting then
-			return nil, "mid-no-tower"
-		end
-		if (s.creepsOut or 0) > 0 then
-			return nil, "creeps-out"
-		end
+	if s.mid and not s.towerHitting then
+		return nil, "mid-no-tower"
+	end
+	-- Their wave is near our front: it would end the outing at once (wave-near), so none starts, in every lane. Only mid
+	-- read it until game 252, where Life Stealer went out and in 37 times in 6 s (t=422-428, `front-to-T1=743 out=1`).
+	if (s.creepsOut or 0) > 0 then
+		return nil, "creeps-out"
 	end
 	return "out", outWhy
 end
