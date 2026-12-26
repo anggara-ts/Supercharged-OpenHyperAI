@@ -5480,10 +5480,13 @@ function Defend.DefendThink(bot, lane)
 	-- Outnumbered at a lane rim, the heroes seen near it in the last seconds counted: hg-back, not a fight held at
 	-- the rim (#294, game 243 t=2164: three bots held the top rim against five and died at t=2173;
 	-- DefendOutnumbered.RimStep, log hg-fight-leash act=fall-back). The base rim keeps its own rules.
+	-- The heroes state has it too, as lane=zone: one verdict for the team at the spot in our base where they stand.
+	-- Game 253 t=2508: three of ours were back at the Ancient from four, one strength read said stronger, they walked
+	-- out again, and all of ours died for one of theirs.
 	step = require(GetScriptDirectory() .. "/lib/systems/defend_outnumbered").RimStep(
 		bot,
 		step,
-		laneNames[spotLane],
+		zoneHeroes and "zone" or laneNames[spotLane],
 		rim,
 		info
 	)
