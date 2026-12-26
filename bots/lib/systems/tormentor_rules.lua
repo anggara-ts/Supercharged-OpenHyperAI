@@ -105,6 +105,20 @@ function TormentorRules.SpawnUp(now, turbo, killTime)
 		and now - (killTime or 0) >= TormentorRules.RespawnMinutes(turbo) * 60
 end
 
+-- Which corner it is in. Valve's patch notes: one Tormentor at a time, "dependent on the day and night cycle" and
+-- always on the side where Roshan is not (7.38; 7.41 switched the two sides). A day and a night are 300 s each
+-- (Fu.CheckTimeOfDay); Fu.GetTormentorLocation(team, half) has both corners. Game 253: the team asked for it at 34:25,
+-- the human pinged it at 34:29, and at 35:00 it was in the other corner.
+TormentorRules.HALF_SECONDS = 300
+-- The half it is at `now`, "day" or "night".
+function TormentorRules.Half(now)
+	return now % (2 * TormentorRules.HALF_SECONDS) < TormentorRules.HALF_SECONDS and "day" or "night"
+end
+-- Seconds until it changes its corner.
+function TormentorRules.CornerLeft(now)
+	return TormentorRules.HALF_SECONDS - now % TormentorRules.HALF_SECONDS
+end
+
 -- The first gate of the gather that is not met (the mode's last check before "do_tormentor"), for the not-ready line:
 --   unseen      nobody has seen the Tormentor alive yet (the scout did not go: see the line's scout= field)
 --   damage      the team's right-click damage is too low (X.IsGoodRighClickDamage)

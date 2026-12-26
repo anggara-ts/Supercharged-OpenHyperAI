@@ -865,6 +865,23 @@ if SafeCall then
 		Think = SafeCall(think, nil, "WATCHER_Think")
 	end
 end
+-- A human's Tormentor order (#222, bots/lib/systems/human_orders.lua) goes before this mode's own call for the bots on
+-- it.
+do
+	local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local safe = SafeCall or function(fn)
+		return fn
+	end
+	local getDesire, think = GetDesire, Think
+	GetDesire = safe(function()
+		return HumanOrders.TormentorDesire(bot) or getDesire()
+	end, 0, "TORMENTOR_ORDER_GetDesire")
+	Think = safe(function()
+		if not HumanOrders.TormentorThink(bot) then
+			think()
+		end
+	end, nil, "TORMENTOR_ORDER_Think")
+end
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")

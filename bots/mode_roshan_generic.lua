@@ -525,6 +525,10 @@ function GetDesireHelper()
 	if HumanOrders.RoshCalledOff() then
 		return Ret(BOT_MODE_DESIRE_NONE, "human-off")
 	end
+	-- A human called this bot to the Tormentor (#222): no Roshan gather meanwhile, unless he is already hurt.
+	if HumanOrders.TormentorCalled(bot) and not (Fu.Utils.IsValidUnit(roshan) and Fu.GetHP(roshan) < 0.9) then
+		return Ret(BOT_MODE_DESIRE_NONE, "human-tormentor")
+	end
 	-- The human's Roshan call (#222, bots/lib/systems/human_orders.lua). A Roshan ping the team agreed with (the request
 	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit, as
 	-- before; an insisted ping or `!rosh` goes anyway. Before the early-game and window checks below.

@@ -1171,6 +1171,10 @@ function GetDesire()
 		SetPreferredCamp(orderCamp, "human-order")
 		return orderDesire
 	end
+	-- A human called this bot to the Tormentor (#222): no farming meanwhile.
+	if HumanOrders.TormentorCalled(bot) then
+		return 0
+	end
 	local ok, desire = pcall(GetDesireHelper)
 	if not ok then
 		if IsDebug then

@@ -20,6 +20,9 @@
 --   * A danger ping at the Roshan pit also calls the take off (maintainer, 2026-12-25): a running Roshan order ends
 --     and the whole team stays off him for Rules.ROSH_OFF_SECONDS, unless a human calls Roshan again
 --     (Orders.RoshCalledOff). The Tormentor has the same rule (Rules.TORMENTOR_OFF_SECONDS, Orders.TormentorCalledOff).
+--   * A normal ping at the Tormentor (or a click on it) sends the whole team there (maintainer, game 253: "I pinged,
+--     teleported to bottom but they left me"): they gather, go to the other corner when it is about to move there, and
+--     hit it once enough are there (KeepTormentor). The Tormentor mode carries it out (Orders.TormentorDesire).
 --   * One inside the enemy base calls the siege off (maintainer, game 253: "seconds later continue pushing"): every bot in
 --     there walks out toward our side, and nobody pushes a lane that leads into it for Rules.BASE_OFF_SECONDS, unless a
 --     human orders that push again (Orders.BaseHeld).
@@ -50,6 +53,12 @@
 -- tormentor-off, tormentor-off-end. In the enemy base (the x-ping line's ancientDist=): base-off, <hero> push-held
 -- why=base-off lane= des=<the push it was in> once per bot, done ... out=<how far from their Ancient it got>, and base-off-end
 -- why=timeout|called|enemies-dead ... inside=<seconds our bots were in there after the walk out, summed over the bots>.
+-- A Tormentor order: the order line's lane= (its corner) and in=<seconds until it is there, 0: now>;
+-- <hero> tormentor-held id= mode= des= order= (a called bot that another mode has held for 3 s, once per mode);
+-- <hero> tormentor-corner id= to= in= (it moves, or moved); <hero> tormentor-renew id= tier= count= (another ping);
+-- <hero> tormentor-start id= why= here= cores= coming= after=<seconds since the ping>;
+-- <human> tormentor-end id= why=taken|not-there|timeout|... lane= most=<ours there at once> hit=<seconds from the first
+-- hit to the last> after=.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -64,6 +73,7 @@ local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display
 local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
 local WardRecord = require(GetScriptDirectory() .. "/lib/systems/ward_record")
+local TormentorRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
 
 local Orders = {}
 Orders.Rules = Rules
@@ -249,6 +259,7 @@ for _, pair in ipairs({
 	{ BOT_MODE_SECRET_SHOP, "shop" },
 	{ BOT_MODE_SIDE_SHOP, "shop" },
 	{ BOT_MODE_ASSEMBLE, "assemble" },
+	{ BOT_MODE_ASSEMBLE_WITH_HUMANS, "tormentor" },
 }) do
 	if pair[1] ~= nil then
 		BUSY_MODE_NAMES[pair[1]] = pair[2]
@@ -265,6 +276,8 @@ local function OrderMode(order)
 		return DEFEND_MODE[LANE_OF[order.lane or ""] or -1]
 	elseif order.kind == "rosh" then
 		return BOT_MODE_ROSHAN
+	elseif order.kind == "tormentor" then
+		return BOT_MODE_ASSEMBLE_WITH_HUMANS
 	elseif order.kind == "farm" then
 		return BOT_MODE_FARM
 	elseif ASSEMBLE_KINDS[order.kind] then
@@ -481,10 +494,76 @@ local function SeenRoshan()
 	return nil
 end
 
--- How far `loc` is from the Tormentor and from our waiting spot for it, and whether we see its spot.
+-- The Tormentor's corner in the day or the night half: its spot, our waiting spot for it and the lane it is at.
+local function TormentorCorner(half)
+	local spot = Fu.GetTormentorLocation(GetTeam(), half)
+	return {
+		half = half,
+		spot = spot,
+		wait = Fu.GetTormentorWaitingLocation(GetTeam(), half),
+		lane = spot.x > spot.y and "bot" or "top",
+	}
+end
+
+-- How far `loc` is from the Tormentor and from our waiting spot for it, and whether we see its spot. Shortly before and
+-- after it changes its corner (Rules.TORMENTOR_SLACK) the other corner counts too, when it is the nearer one: nobody
+-- sees the Tormentor there, so a ping there is no click on it.
 local function TormentorFacts(loc)
-	local spot = Fu.GetTormentorLocation(GetTeam())
-	return Dist(spot, loc), Dist(Fu.GetTormentorWaitingLocation(GetTeam()), loc), IsLocationVisible(spot)
+	local half, left = TormentorRules.Half(DotaTime()), TormentorRules.CornerLeft(DotaTime())
+	local corner = TormentorCorner(half)
+	local spotDist, waitDist = Dist(corner.spot, loc), Dist(corner.wait, loc)
+	if left <= Rules.TORMENTOR_SLACK or left >= TormentorRules.HALF_SECONDS - Rules.TORMENTOR_SLACK then
+		local other = TormentorCorner(half == "day" and "night" or "day")
+		local otherSpot, otherWait = Dist(other.spot, loc), Dist(other.wait, loc)
+		if math.min(otherSpot, otherWait) < math.min(spotDist, waitDist) then
+			return otherSpot, otherWait, false
+		end
+	end
+	return spotDist, waitDist, IsLocationVisible(corner.spot)
+end
+
+-- May the Tormentor be up? By the newest kill time the team knows (mode_assemble_with_humans_generic.lua keeps it on
+-- the bots' handles).
+local function TormentorMaybeUp()
+	local killTime = 0
+	for _, member in ipairs(Members(true)) do
+		killTime = math.max(killTime, member.tormentor_kill_time or 0)
+	end
+	return TormentorRules.SpawnUp(DotaTime(), Fu.IsModeTurbo(), killTime)
+end
+
+-- One of ours at the Tormentor's corner: near our waiting spot, or near it.
+local function AtTormentor(unit, corner)
+	return GetUnitToLocationDistance(unit, corner.wait) <= 1600
+		or GetUnitToLocationDistance(unit, corner.spot) <= Rules.TORMENTOR_LOOK
+end
+
+-- Our heroes at `corner`, the human too: { here =, cores =, unit = <the Tormentor, when one of them sees it>, hitting
+-- =, humanHits =, looks = (one is near enough to say it is not there) }.
+local function ReadTormentor(corner)
+	local read = { here = 0, cores = 0 }
+	for _, bots in ipairs({ true, false }) do
+		for _, member in ipairs(Members(bots)) do
+			if member:IsAlive() and AtTormentor(member, corner) then
+				read.here = read.here + 1
+				read.cores = read.cores + (Fu.IsCore(member) and 1 or 0)
+				read.looks = read.looks or GetUnitToLocationDistance(member, corner.spot) <= Rules.TORMENTOR_LOOK
+				if read.unit == nil then
+					for _, creep in ipairs(member:GetNearbyNeutralCreeps(1600) or {}) do
+						if Fu.IsTormentor(creep) then
+							read.unit = creep
+							break
+						end
+					end
+				end
+				if Fu.IsTormentor(member:GetAttackTarget()) and Fu.IsAttacking(member) then
+					read.hitting = true
+					read.humanHits = read.humanHits or not bots
+				end
+			end
+		end
+	end
+	return read
 end
 
 -- mode_assemble_with_humans_generic.lua: is this ping a human's "go" for the Tormentor (Rules.CallsTormentor)?
@@ -511,6 +590,7 @@ function Orders.ReadSpot(loc, normal)
 	-- Roshan himself matters for a non-normal ping only: a click on him, or the X-ping beside him.
 	local roshan = not normal and SeenRoshan() or nil
 	facts.roshanDist = roshan ~= nil and GetUnitToLocationDistance(roshan, loc) or nil
+	facts.tormentorUp = TormentorMaybeUp()
 	facts.tormentorDist, facts.tormentorWaitDist, facts.tormentorVisible = TormentorFacts(loc)
 	facts.enemyAncientDist = EnemyAncientDist(loc)
 	local enemyBuilding, enemyDist, enemyLane, enemyTier =
@@ -679,6 +759,9 @@ local function SayPendingReply(bot)
 			table.remove(state.replies, i)
 			state.replySaidAt = now
 			Say(bot, reply.text)
+			if reply.ping ~= nil then
+				bot:ActionImmediate_Ping(reply.ping.x, reply.ping.y, true)
+			end
 			Log(
 				"%s said id=%d kind=%s reply=%s%s",
 				Short(bot),
@@ -863,6 +946,27 @@ local function DecideDangerReply(order, ended)
 	)
 end
 
+-- A Tormentor order is over: the Tormentor mode's own call starts afresh, and it is dead when ours were hitting it.
+local function EndTormentor(order, why)
+	local torm, now = order.tormentor, DotaTime()
+	for _, member in ipairs(Members(true)) do
+		member.tormentor_state, member.tormentor_team_healthy = false, false
+		if why == "taken" then
+			member.tormentor_kill_time = now
+		end
+	end
+	Log(
+		"%s tormentor-end id=%d why=%s lane=%s most=%d hit=%.0f after=%.0f",
+		Short(order.from),
+		order.id,
+		why,
+		order.lane,
+		torm.most or 0,
+		(torm.hitAt or 0) - (torm.hitSince or torm.hitAt or 0),
+		now - order.startedAt
+	)
+end
+
 local function Finish(slot, why)
 	local order = state[slot]
 	if order == nil then
@@ -871,6 +975,8 @@ local function Finish(slot, why)
 	state[slot] = nil
 	if slot == "danger" then
 		StartDangerWatch(order)
+	elseif order.tormentor ~= nil then
+		EndTormentor(order, why)
 	end
 	for _, entry in pairs(order.bots) do
 		if entry.state == "obey" or entry.state == "queue" then
@@ -912,9 +1018,9 @@ local function CountInside(off, now)
 end
 
 -- What a human's danger ping calls off for the whole team: for how long, its name in the log, and whether the running
--- order is part of it (that order ends). For the Tormentor: the walk or the look into fog a normal ping there starts.
--- Optional: tick(off, now), run every order tick, returns why the call-off is over early (nil: it goes on); note(off): more
--- fields for its end line.
+-- order is part of it (that order ends). For the Tormentor: its order, or the walk or the look into fog that a normal
+-- ping there starts while it can't be up. Optional: tick(off, now), run every order tick, returns why the call-off is
+-- over early (nil: it goes on); note(off): more fields for its end line.
 local CALL_OFFS = {
 	rosh = {
 		seconds = Rules.ROSH_OFF_SECONDS,
@@ -927,8 +1033,9 @@ local CALL_OFFS = {
 		seconds = Rules.TORMENTOR_OFF_SECONDS,
 		name = "tormentor-off",
 		covers = function(order)
-			return (order.kind == "move" or order.kind == "fog")
-				and Rules.CallsTormentor(true, TormentorFacts(order.loc))
+			return order.kind == "tormentor"
+				or (order.kind == "move" or order.kind == "fog")
+					and Rules.CallsTormentor(true, TormentorFacts(order.loc))
 		end,
 	},
 	base = {
@@ -1023,6 +1130,144 @@ local function LeaveOrder(order, entry, why)
 		state.danger = nil
 		DecideDangerReply(order, true)
 		StartDangerWatch(order)
+	end
+end
+
+-- Tells the team where the Tormentor goes (`wait`: the seconds until it is there, 0: it is there now), by chat and a
+-- map ping there: the human went to the corner it was pinged at.
+local function SayCorner(order, speakerId, wait)
+	local key = wait > 0 and "tormentor-moves" or "tormentor-moved"
+	QueueReply(order.id, order.kind, speakerId, key, order.from, wait, nil, { lane = order.lane })
+	state.replies[#state.replies].ping = order.tormentor.spot
+end
+
+-- Another ping at the Tormentor while the team is on its way: the same order goes on, longer (and forced when it was
+-- repeated), and nobody says its line again. False: no such order runs.
+local function RenewTormentor(human, tier, count, tickBot)
+	local order = state.order
+	if order == nil or order.kind ~= "tormentor" then
+		return false
+	end
+	order.tier = tier ~= "ask" and tier or order.tier
+	order.count, order.from = count, human
+	order.tormentor.hitSince = nil
+	order.untilAt = math.max(order.untilAt, DotaTime() + Rules.TORMENTOR_SECONDS)
+	Log("%s tormentor-renew id=%d tier=%s count=%d", Short(tickBot), order.id, order.tier, count)
+	return true
+end
+
+-- Keeps a Tormentor order up to date, every order tick: which corner (Rules.TormentorAim), who is there, whether to
+-- start hitting it (Rules.TormentorStart), whether it is dead or not there (Rules.TormentorGone); a bot that could not
+-- go joins once it can, and one that left for a while comes back. A single ping's order also ends when our base is
+-- under siege or they outnumber us there.
+local function KeepTormentor(order, tickBot)
+	local now, torm = DotaTime(), order.tormentor
+	local half, left = TormentorRules.Half(now), TormentorRules.CornerLeft(now)
+	local read = ReadTormentor(torm)
+	torm.most = math.max(torm.most or 0, read.here)
+	torm.unit, torm.seen = read.unit, torm.seen or read.unit ~= nil
+	if read.unit ~= nil and read.hitting then
+		torm.hitSince, torm.hitAt = torm.hitSince or now, now
+		order.untilAt = math.min(math.max(order.untilAt, now + 10), torm.hitSince + Rules.TORMENTOR_HIT_SECONDS)
+	end
+	local hitting = torm.hitAt ~= nil and now - torm.hitAt <= Rules.TORMENTOR_LOST
+	-- It is in this corner: we see it (whatever the clock says), or by the clock.
+	local isHere = read.unit ~= nil or torm.half == half
+	if read.unit == nil and read.looks and isHere and IsLocationVisible(torm.spot) then
+		torm.lookSince = torm.lookSince or now
+		local why = Rules.TormentorGone(now - torm.lookSince, hitting, TormentorRules.HALF_SECONDS - left)
+		if why == "not-there" then
+			QueueReply(order.id, order.kind, tickBot:GetPlayerID(), "no-tormentor", order.from)
+		end
+		if why ~= nil then
+			return EndOrder(why)
+		end
+	else
+		torm.lookSince = nil
+	end
+	local stays = hitting or (read.unit ~= nil and torm.half ~= half)
+	local aim = Rules.TormentorAim(torm.half, half, left, read.here, stays)
+	if aim ~= torm.half then
+		local wait = aim ~= half and left or 0
+		order.tormentor = TormentorCorner(aim)
+		order.tormentor.most = torm.most
+		order.lane, order.loc = order.tormentor.lane, order.tormentor.wait
+		order.untilAt = math.max(order.untilAt, now + Rules.TormentorSeconds(wait))
+		Log("%s tormentor-corner id=%d to=%s in=%.0f", Short(tickBot), order.id, order.lane, wait)
+		return SayCorner(order, tickBot:GetPlayerID(), wait)
+	end
+	-- Who comes, and who looks: the bot nearest its spot goes near it until somebody sees it.
+	local coming, scoutDist = 0, math.huge
+	torm.scout = nil
+	for _, member in ipairs(Members(true)) do
+		local id = member:GetPlayerID()
+		local entry = order.bots[id]
+		if entry == nil then
+			entry = { state = "queue", unit = member, why = "not-asked" }
+			order.bots[id] = entry
+		end
+		if entry.state == "queue" then
+			local joins = false
+			if order.tier ~= "ask" then
+				joins = Rules.ForceRejoin(entry.why, ForceFacts(member))
+			elseif entry.why ~= "retreat" or now - entry.leftAt >= Rules.TORMENTOR_RETREAT_GAP then
+				joins = Rules.Answer("tormentor", BotState(member)) == "obey"
+					and (entry.why ~= "low-hp" or Fu.GetHP(member) >= Rules.FORCE_REJOIN_HP)
+			end
+			if joins then
+				entry.state, entry.logged, entry.after = "obey", false, entry.why
+			end
+		end
+		if entry.state == "obey" and member:IsAlive() then
+			if not AtTormentor(member, torm) then
+				coming = coming + 1
+			elseif isHere and not torm.seen then
+				local dist = GetUnitToLocationDistance(member, torm.spot)
+				if dist < scoutDist then
+					torm.scout, scoutDist = id, dist
+				end
+			end
+		end
+	end
+	if order.tier == "ask" then
+		local why = nil
+		if BaseSiegeAwayFrom(torm.wait) then
+			why = "base-under-attack"
+		elseif #(Fu.GetLastSeenEnemiesNearLoc(torm.spot, 1600) or {}) > read.here + coming then
+			why = "outnumbered"
+		end
+		if why ~= nil then
+			if Rules.RefusalAllowed(now, state.refusalAt) then
+				QueueReply(order.id, order.kind, tickBot:GetPlayerID(), why, order.from)
+			end
+			return EndOrder(why)
+		end
+	end
+	torm.threeSince = read.here >= Rules.TORMENTOR_MIN and (torm.threeSince or now) or nil
+	torm.fourSince = read.here >= 4 and (torm.fourSince or now) or nil
+	if read.here < 2 then
+		torm.start = nil
+	elseif torm.start == nil and isHere then
+		torm.start = Rules.TormentorStart({
+			here = read.here,
+			cores = read.cores,
+			coming = coming,
+			three = torm.threeSince ~= nil and now - torm.threeSince or 0,
+			four = torm.fourSince ~= nil and now - torm.fourSince or 0,
+			humanHits = read.humanHits,
+		})
+		if torm.start ~= nil then
+			Log(
+				"%s tormentor-start id=%d why=%s here=%d cores=%d coming=%d after=%.0f",
+				Short(tickBot),
+				order.id,
+				torm.start,
+				read.here,
+				read.cores,
+				coming,
+				now - order.startedAt
+			)
+		end
 	end
 end
 
@@ -1188,8 +1433,17 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		untilAt = DotaTime() + (baseLoc ~= nil and Rules.BASE_OFF_SECONDS or Rules.OrderSeconds(kind, tier, maxEta)),
 		defended = defended,
 		baseLoc = baseLoc,
+		tormentor = found.tormentor,
 		bots = {},
 	}
+	-- The Tormentor: how long until it is in the corner the team goes to.
+	local tormentorWait = 0
+	if order.tormentor ~= nil then
+		if order.tormentor.half ~= TormentorRules.Half(DotaTime()) then
+			tormentorWait = TormentorRules.CornerLeft(DotaTime())
+		end
+		order.untilAt = DotaTime() + Rules.TormentorSeconds(tormentorWait)
+	end
 	if order.camp ~= nil then
 		order.campObj = { idx = order.camp.idx, cattr = order.camp }
 	end
@@ -1272,6 +1526,8 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif kind == "danger" then
 		-- wave=theirs|ours: an enemy wave within WAVE_RADIUS of the spot (it read as push / defend before 2026-12-23).
 		extra = " affected=" .. NamesOf(obey) .. " wave=" .. tostring((found or {}).waveSide or "-")
+	elseif kind == "tormentor" then
+		extra = string.format(" in=%.0f", tormentorWait)
 	end
 	Log(
 		"%s order kind=%s from=%s via=%s tier=%s count=%d lane=%s target=%s verdict=%s why=%s responders=%s queued=%s reply=%s need=%s until=%.0f at=%.0f,%.0f id=%d%s replies=%s cands=%s",
@@ -1322,6 +1578,12 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif verdict ~= "refuse" then
 		EndOrder("replaced")
 		state.order = order
+		-- It is about to move: one bot says where the team goes instead of its "Going Tormentor" line.
+		if tormentorWait > 0 then
+			local speakerId = obey[1] or tickId
+			order.acked[speakerId] = true
+			SayCorner(order, speakerId, tormentorWait)
+		end
 	end
 	return order, verdict, why
 end
@@ -1380,8 +1642,12 @@ end
 local function StartChatOrder(chat, tickBot)
 	local human = MemberById(chat.senderId)
 	if chat.kind == "stop" then
-		local hadOrder = state.order ~= nil or state.danger ~= nil
+		local hadOrder, order = state.order ~= nil or state.danger ~= nil, state.order
 		EndOrder("cancelled")
+		-- The Tormentor mode has a call of its own: `!stop` keeps it quiet too, as an X-ping there does.
+		if order ~= nil and order.kind == "tormentor" then
+			CallOff("tormentor", order, tickBot)
+		end
 		Finish("danger", "cancelled")
 		Log("%s order kind=stop from=%s via=chat verdict=%s", Short(tickBot), Short(human), hadOrder and "go" or "none")
 		if hadOrder then
@@ -1530,17 +1796,21 @@ local function StartPingOrder(human, ping, tickBot)
 	if not ping.normal_ping then
 		LogXPing(human, kind, facts, found)
 	end
-	-- A human's "go" for the Tormentor ends its call-off. A ping clicked on it gives no order: the Tormentor mode reads
-	-- that ping itself (Orders.CallsTormentor), and an order would walk the bots that are hitting it to the ping.
+	-- A human's "go" for the Tormentor ends its call-off.
 	if Rules.CallsTormentor(ping.normal_ping, facts.tormentorDist, facts.tormentorWaitDist, facts.tormentorVisible) then
 		EndCallOff("tormentor", "called", tickBot, human)
 	end
+	-- Where the team goes: the corner it is in, or the next one when it moves there soon.
 	if kind == "tormentor" then
-		state.prevPing = nil
-		return
+		local half, left = TormentorRules.Half(DotaTime()), TormentorRules.CornerLeft(DotaTime())
+		local here = ReadTormentor(TormentorCorner(half)).here
+		found.tormentor = TormentorCorner(Rules.TormentorAim(nil, half, left, here, false))
+		found.lane = found.tormentor.lane
 	end
 	local targetKey = nil
-	if found.target ~= nil then
+	if kind == "tormentor" then
+		targetKey = "tormentor"
+	elseif found.target ~= nil then
 		targetKey = "hero" .. tostring(found.targetId)
 	elseif found.enemyBuilding ~= nil or found.ourBuilding ~= nil then
 		targetKey = (found.enemyBuilding or found.ourBuilding):GetUnitName()
@@ -1600,7 +1870,11 @@ local function StartPingOrder(human, ping, tickBot)
 	end
 	local via = current.count >= 2 and "insist" or "ping"
 	found.baseOff = Rules.CallsBaseOff(kind, facts.enemyAncientDist)
-	local order, verdict = Orders.Start(kind, via, human, loc, found, tickBot, tier, current.count, acked)
+	local order, verdict = state.order, "go"
+	if kind ~= "tormentor" or not RenewTormentor(human, tier, current.count, tickBot) then
+		local orderLoc = found.tormentor ~= nil and found.tormentor.wait or loc
+		order, verdict = Orders.Start(kind, via, human, orderLoc, found, tickBot, tier, current.count, acked)
+	end
 	if found.baseOff then
 		CallOff("base", order, tickBot)
 	end
@@ -1677,6 +1951,9 @@ local function KeepOrder(tickBot)
 	end
 	if EndIfTargetDead() then
 		return
+	end
+	if order.tormentor ~= nil then
+		return KeepTormentor(order, tickBot)
 	end
 	if order.kind == "push" and order.building ~= nil and (order.building:IsNull() or not order.building:IsAlive()) then
 		return EndOrder("building-dead")
@@ -1922,16 +2199,19 @@ function Orders.ForBot(bot)
 		return nil
 	end
 	-- A forced bot that dies or drops under FORCE_MIN_HP queues again and rejoins when it is back (KeepOrder); a
-	-- retreat does not end its part (its own desire decides which mode runs meanwhile).
-	if order.tier ~= "ask" then
+	-- retreat does not end its part (its own desire decides which mode runs meanwhile). A bot called to the Tormentor
+	-- queues too, also under a request and when it retreats (KeepTormentor).
+	if order.tier ~= "ask" or order.tormentor ~= nil then
 		local why = nil
 		if not bot:IsAlive() then
 			why = "dead"
-		elseif Fu.GetHP(bot) < Rules.FORCE_MIN_HP then
+		elseif Fu.GetHP(bot) < (order.tier == "ask" and Orders.LEAVE_HP or Rules.FORCE_MIN_HP) then
 			why = "low-hp"
+		elseif order.tier == "ask" and Fu.IsRetreating(bot) then
+			why = "retreat"
 		end
 		if why ~= nil then
-			entry.state, entry.why = "queue", why
+			entry.state, entry.why, entry.leftAt = "queue", why, DotaTime()
 			Log("%s queue id=%d kind=%s tier=%s why=%s", Short(bot), order.id, order.kind, order.tier, why)
 			return nil
 		end
@@ -2116,6 +2396,43 @@ function Orders.BaseHeld(bot, lane)
 	return true
 end
 
+-- The push, farm and Roshan modes: is this bot called to the Tormentor by a human? They stand down for it then (Roshan
+-- only before the take has started). Logs a mode that holds the bot all the same, once per mode: tormentor-held.
+function Orders.TormentorCalled(bot)
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or order.tormentor == nil then
+		return false
+	end
+	local mode, now = bot:GetActiveMode(), DotaTime()
+	if entry.mode ~= mode then
+		entry.mode, entry.modeSince = mode, now
+	elseif mode ~= BOT_MODE_ASSEMBLE_WITH_HUMANS and now - entry.modeSince >= 3 then
+		entry.held = entry.held or {}
+		if not entry.held[mode] then
+			entry.held[mode] = true
+			Log(
+				"%s tormentor-held id=%d mode=%s des=%.2f order=%.2f",
+				Short(bot),
+				order.id,
+				BUSY_MODE_NAMES[mode] or tostring(mode),
+				bot:GetActiveModeDesire(),
+				BaseDesire(bot, order)
+			)
+		end
+	end
+	return true
+end
+
+-- mode_assemble_with_humans_generic.lua GetDesire: the desire of a human's Tormentor order for this bot, else nil (the
+-- mode's own call decides then, or a fight the bot is in).
+function Orders.TormentorDesire(bot)
+	local order = Orders.ForBot(bot)
+	if order == nil or order.tormentor == nil or (order.tier == "ask" and InFight(bot)) then
+		return nil
+	end
+	return Desire(bot, order)
+end
+
 -- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
 function Orders.PushDesire(bot, lane)
 	local order, entry = Orders.ForBot(bot)
@@ -2247,16 +2564,16 @@ local function TpState(bot)
 	return held and "cooldown" or "none"
 end
 
--- A forced order (force near or force all, every kind): a TP (or Twin Gate) toward loc at once when it is clearly
--- faster than walking (objective_travel.lua: 8s saved; it prints [SHy-TRAVEL] ... for=order). Game 077: under a
--- force-all push Spirit Breaker (12857 away) walked 15s before the push mode's own TP rule fired, and Largo (10066)
--- walked and was caught, so push and defend call this too (Orders.TravelThink), before their modes walk. No TP under
--- Orders.LEAVE_HP or while hit by a hero (ObjectiveTravel.Go). A far bot that walks logs why, at most every 5s
+-- A forced order (force near or force all, every kind) or a Tormentor call: a TP (or Twin Gate) toward loc at once when
+-- it is clearly faster than walking (objective_travel.lua: 8s saved; it prints [SHy-TRAVEL] ... for=order). Game 077:
+-- under a force-all push Spirit Breaker (12857 away) walked 15s before the push mode's own TP rule fired, and Largo
+-- (10066) walked and was caught, so push and defend call this too (Orders.TravelThink), before their modes walk. No TP
+-- under Orders.LEAVE_HP or while hit by a hero (ObjectiveTravel.Go). A far bot that walks logs why, at most every 5s
 -- (`order-walk why=enemy-near|low-hp|danger|rooted|no-scroll|cooldown|eta`). With a visible enemy hero within
--- TP_ENEMY_RADIUS it walks clear of it toward our side first; a TP that was broken is tried again once the guards
--- allow (`order-tp-retry try=`). True when it gave the bot an action (also while it channels the TP).
+-- TP_ENEMY_RADIUS it walks clear of it toward our side first; a TP that was broken is tried again once the guards allow
+-- (`order-tp-retry try=`). True when it gave the bot an action (also while it channels the TP).
 local function TravelFar(bot, order, loc)
-	if order.tier == "ask" or loc == nil then
+	if (order.tier == "ask" and order.tormentor == nil) or loc == nil then
 		return false
 	end
 	-- A TP being channelled: no other order on top of it (game 079: the push Think's moves must not cancel it).
@@ -2585,6 +2902,35 @@ function Orders.AssembleThink(bot)
 		return true
 	end
 	bot:Action_MoveToLocation(order.loc)
+	return true
+end
+
+-- mode_assemble_with_humans_generic.lua Think: carries out a human's Tormentor order (KeepTormentor decides): go there,
+-- wait at our spot beside it, then hit it. True when this bot is on it (the mode's own Think waits then).
+function Orders.TormentorThink(bot)
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or order.tormentor == nil then
+		return false
+	end
+	NoteObey(bot, order, entry)
+	local torm = order.tormentor
+	if Fu.CanNotUseAction(bot) or TravelFar(bot, order, torm.wait) then
+		return true
+	end
+	if torm.start ~= nil then
+		if Fu.IsTormentor(torm.unit) and GetUnitToUnitDistance(bot, torm.unit) <= 1600 then
+			-- The hero scripts use their spells on it while this is set (Fu.IsDoingTormentor).
+			bot.tormentor_state = true
+			bot:Action_AttackUnit(torm.unit, true)
+		else
+			bot:Action_MoveToLocation(torm.spot)
+		end
+	elseif torm.scout == bot:GetPlayerID() then
+		bot:Action_MoveToLocation(torm.spot)
+	elseif DotaTime() >= (entry.stepAt or -999) then
+		entry.stepAt = DotaTime() + 1.5
+		bot:Action_MoveToLocation(torm.wait + RandomVector(250))
+	end
 	return true
 end
 

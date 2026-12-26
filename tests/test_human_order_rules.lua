@@ -1543,7 +1543,7 @@ T.test("human orders: an X-ping in their base: everybody leaves it and nobody pu
 	bots[1]._level = 20
 	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
 	T.eq(Push.GetPushDesire(bots[1], LANE_MID), 0, "the push mode's desire")
-	T.eq(bots[1]._baseHeldAt[LANE_MID], DotaTime(), "marked for the strength push")
+	T.eq(bots[1]._pushHeldAt[LANE_MID], DotaTime(), "marked for the strength push")
 	-- The walk out goes toward our side, not straight away from the ping, and on until 3500 from their Ancient.
 	local moved = nil
 	bots[1].Action_MoveToLocation = function(_, loc)
@@ -1650,7 +1650,7 @@ T.test("human orders: an X-ping beside the Tormentor keeps the team off it for 6
 		bots[slot]._loc = Vector(7000 + slot * 50, -6000, 0)
 	end
 	ping(TORMENTOR.x, TORMENTOR.y, true)
-	T.eq(Orders.state.order.kind, "move", "a normal ping there: somebody walks over")
+	T.eq(Orders.state.order.kind, "tormentor", "a normal ping there: the team goes")
 	T.eq(Orders.TormentorCalledOff(), false, "nothing is called off")
 	T.stub.time = 1306
 	ping(TORMENTOR.x, TORMENTOR.y + 500, false)
@@ -1658,7 +1658,8 @@ T.test("human orders: an X-ping beside the Tormentor keeps the team off it for 6
 	T.eq(Printed(" tormDist=500 tormSeen=yes"), 1, "its distance is logged")
 	T.eq(Orders.TormentorCalledOff(), true, "the Tormentor is called off")
 	T.eq(Printed("juggernaut tormentor-off secs=60 by=lion id="), 1, "logged")
-	T.eq(Orders.state.order, nil, "the walk there is over")
+	T.eq(Orders.state.order, nil, "the order is over")
+	T.eq(Printed("lion tormentor-end id=1 why=danger-ping lane=bot most=4 "), 1, "logged")
 	T.eq(Orders.RoshCalledOff(), false, "Roshan is not")
 	T.stub.time = 1365
 	Orders.Tick(bots[1])
@@ -1671,13 +1672,13 @@ T.test("human orders: an X-ping beside the Tormentor keeps the team off it for 6
 	T.stub.time = 1370
 	ping(TORMENTOR_WAIT.x, TORMENTOR_WAIT.y, false)
 	T.eq(Orders.TormentorCalledOff(), true, "on our waiting spot")
-	-- A new "go" ends it: a ping clicked on it (no order of its own), or a normal ping.
+	-- A new "go" ends it: a ping clicked on it, or a normal ping.
 	T.stub.time = 1380
 	ping(TORMENTOR.x + 100, TORMENTOR.y, false)
 	T.eq(Printed("lion x-ping kind=tormentor "), 1, "clicked on it")
 	T.eq(Orders.TormentorCalledOff(), false, "the call-off is over")
 	T.eq(Printed("tormentor-off-end why=called by=lion held=10"), 1, "logged")
-	T.eq(Orders.state.order, nil, "a click gives no order: the Tormentor mode reads it")
+	T.eq(Orders.state.order.kind, "tormentor", "a click sends the team too")
 	T.stub.time = 1390
 	ping(TORMENTOR.x, TORMENTOR.y + 500, false)
 	T.stub.time = 1400
@@ -1691,6 +1692,378 @@ T.test("human orders: an X-ping beside the Tormentor keeps the team off it for 6
 	ping(TORMENTOR.x + 100, TORMENTOR.y, false)
 	T.eq(Printed(" tormDist=100 tormSeen=no"), 1, "unseen")
 	T.eq(Orders.TormentorCalledOff(), true, "called off")
+end)
+
+-- Game 253, 34:29: Dire's bots asked "Tormentor? Ping it and we go.", the human pinged it and teleported there, and
+-- nobody came. Maintainer: "I pinged, teleported to bottom but they left me".
+T.test("human orders: which ping sends the team to the Tormentor, and who goes", function()
+	local R = rules()
+	local spot = { normal = true, visible = false, tormentorUp = true, tormentorDist = 189, tormentorWaitDist = 850 }
+	T.eq(R.Classify(spot), "tormentor", "34:29: in the fog, 189 from it")
+	spot.campDist, spot.roshan = 100, true
+	T.eq(R.Classify(spot), "tormentor", "before a camp and the pit")
+	spot.enemyHero = true
+	T.eq(R.Classify(spot), "gank", "not before an enemy hero")
+	local early = { normal = true, visible = true, tormentorUp = false, tormentorDist = 0 }
+	T.eq(R.Classify(early), "move", "while it can't be up: as before")
+	T.eq(
+		R.Classify({ normal = false, tormentorUp = true, tormentorDist = 100, tormentorVisible = true }),
+		"tormentor",
+		"click"
+	)
+	T.eq(
+		R.Classify({ normal = false, tormentorUp = true, tormentorDist = 400, tormentorVisible = true }),
+		"danger",
+		"X-ping"
+	)
+	-- The four bots: pushing, 11000 away, and one that defends a tower.
+	local cands = {
+		{ id = 1, dist = 11000, state = "busy:push-mid", core = true },
+		{ id = 2, dist = 12000, state = "busy:farm" },
+		{ id = 3, dist = 9000, state = "busy:roshan" },
+		{ id = 4, dist = 4100, state = "busy:defend-bot" },
+	}
+	for _, tier in ipairs({ "ask", "force-near" }) do
+		local obey, _, _, decisions = R.PickResponders("tormentor", cands, R.Need("tormentor", {}), { tier = tier })
+		T.eq(#obey, tier == "ask" and 3 or 4, tier .. ": however far")
+		T.eq(R.Verdict("go", #obey, 0, "tormentor"), "go", tier)
+		T.eq(R.Available(decisions), #obey, tier .. ": available")
+	end
+	T.eq(R.Answer("tormentor", "fight"), "queue", "after its fight")
+	T.eq(R.Answer("tormentor", "retreat"), "ignore", "not while it retreats")
+	local ask = { now = 2069, aliveAllies = 5, available = 4, enemiesNear = 0 }
+	T.eq(R.Check("tormentor", "ask", ask), "go", "agreed")
+	ask.enemiesNear = 5
+	T.eq(select(2, R.Check("tormentor", "ask", ask)), "outnumbered", "five of them there")
+	ask.enemiesNear, ask.aliveAllies = 0, 2
+	T.eq(select(2, R.Check("tormentor", "ask", ask)), "too-few-alive", "two alive")
+	ask.aliveAllies, ask.baseUnderAttack = 5, true
+	T.eq(select(2, R.Check("tormentor", "ask", ask)), "base-under-attack", "our base is under siege")
+	T.eq(R.Check("tormentor", "force-near", ask), "go", "pinged twice: go anyway")
+	T.eq(R.AckKey("tormentor", "bot"), "going-tormentor", "what a bot says")
+	T.ok(not R.IsRefusalKey("no-tormentor"), "news, not a refusal")
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(Lines.Get("en", "going-tormentor", "", 0, { lane = "top" }), "Going Tormentor top", "the line")
+	T.eq(
+		Lines.Get("id", "tormentor-moves", "", 31, { lane = "top" }),
+		"Tormentor pindah ke atas 31 detik lagi, kita ke sana",
+		"and the one before it moves"
+	)
+end)
+
+T.test("human orders: which corner a Tormentor order goes to, when it starts and when it is over", function()
+	local R = rules()
+	local Torm = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+	T.eq(Torm.Half(2069), "day", "34:29")
+	T.eq(Torm.CornerLeft(2069), 31, "31 s before it moves")
+	T.eq(Torm.Half(2100), "night", "35:00: the other corner")
+	T.eq(Torm.CornerLeft(2100), 300, "for five minutes")
+	T.eq(R.TormentorAim(nil, "day", 31, 1, false), "night", "31 s left: straight to the next corner")
+	T.eq(R.TormentorAim(nil, "day", 31, 3, false), "day", "three of ours are here already")
+	T.eq(R.TormentorAim("day", "day", 20, 4, false), "night", "too late for them as well")
+	T.eq(R.TormentorAim("night", "day", 25, 3, false), "night", "no way back once they go")
+	T.eq(R.TormentorAim("day", "night", 300, 4, false), "night", "it moved")
+	T.eq(R.TormentorAim("day", "day", 5, 4, true), "day", "they are hitting it")
+	T.eq(R.TormentorAim(nil, "night", 200, 0, false), "night", "time enough")
+	T.eq(R.TormentorSeconds(0), 90, "it is there")
+	T.eq(R.TormentorSeconds(31), 91, "it comes in 31 s")
+	local function start(here, cores, coming, three, four, humanHits)
+		return R.TormentorStart({
+			here = here,
+			cores = cores,
+			coming = coming,
+			three = three or 0,
+			four = four or 0,
+			humanHits = humanHits,
+		})
+	end
+	T.eq(start(5, 3, 0), "all", "all five")
+	T.eq(start(4, 2, 1), nil, "one is still coming")
+	T.eq(start(4, 2, 1, 12, 10), "four", "10 s later")
+	T.eq(start(3, 2, 0), "nobody-coming", "three, and nobody else can come")
+	T.eq(start(3, 2, 2, 25), "three", "three have waited 25 s")
+	T.eq(start(3, 0, 0), nil, "no core")
+	T.eq(start(2, 1, 3, 0, 0, true), "human", "the human hits it already")
+	T.eq(start(1, 1, 3, 0, 0, true), nil, "alone")
+	T.eq(R.TormentorGone(0.5, true, 100), nil, "a look takes a second")
+	T.eq(R.TormentorGone(1, true, 100), "taken", "they were hitting it")
+	T.eq(R.TormentorGone(1, true, 2), nil, "or it has just moved")
+	T.eq(R.TormentorGone(1, false, 100), "not-there", "an empty spot")
+	T.eq(R.TormentorGone(1, false, 5), nil, "it may still arrive")
+end)
+
+-- Dire's team as in game 253: the bots push mid, far from both corners; nobody is near the Tormentor.
+local function TormentorTeam(time)
+	local Orders, ping, _, human, bots = AtThePit(time)
+	for _, enemy in ipairs(GetUnitList(UNIT_LIST_ENEMY_HEROES)) do
+		enemy._loc = Vector(5500, 5000, 0)
+	end
+	local seen = {}
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		member._level = 20
+		member._loc = Vector(slot * 50, 0, 0)
+		member.GetActiveMode = function()
+			return slot < 5 and BOT_MODE_PUSH_TOWER_MID or BOT_MODE_NONE
+		end
+		member.GetActiveModeDesire = function()
+			return 0.86
+		end
+		member.GetNearbyNeutralCreeps = function(self, radius)
+			local near = {}
+			for _, unit in ipairs(seen) do
+				if GetUnitToUnitDistance(self, unit) <= radius then
+					near[#near + 1] = unit
+				end
+			end
+			return near
+		end
+	end
+	local function appear(x, y)
+		seen[1] =
+			T.stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = Vector(x, y, 0), hero = false })
+		return seen[1]
+	end
+	return Orders, ping, human, bots, appear, function()
+		seen[1] = nil
+	end
+end
+
+T.test(
+	"human orders: a ping at the Tormentor takes the bots off their push, to its next corner (game 253, 34:29)",
+	function()
+		local Orders, ping, human, bots = TormentorTeam(2069)
+		-- The human's ping, 189 from it, while it still is at the bottom.
+		ping(7886, -6094, true)
+		local order = Orders.state.order
+		T.eq(order.kind, "tormentor", "an order")
+		T.eq(order.lane, "top", "to the top corner: it is there in 31 s")
+		T.eq(Printed("order kind=tormentor from=lion via=ping tier=ask count=1 lane=top "), 1, "the order line")
+		T.eq(Printed(" in=31 replies="), 1, "with the time until it is there")
+		T.eq(order.untilAt - order.startedAt, 91, "time for the gather and the kill")
+		for slot = 1, 4 do
+			T.eq(
+				order.bots[bots[slot]:GetPlayerID()].state,
+				"obey",
+				"bot " .. slot .. " goes, " .. slot * 50 .. " from mid"
+			)
+		end
+		T.eq(#Orders.state.replies, 1, "one bot says where")
+		T.eq(Orders.state.replies[1].text, "Tormentor moves top in 31s, going there", "in team chat")
+		local pinged = nil
+		bots[1].ActionImmediate_Ping = function(_, x, y, normal)
+			pinged = { x = x, y = y, normal = normal }
+		end
+		-- Every push and farm of a called bot stands down, the strength push too; the order is above them.
+		local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+		T.eq(Push.GetPushDesire(bots[1], LANE_MID), 0, "the push that held them")
+		T.eq(bots[1]._pushHeldAt[LANE_MID], DotaTime(), "marked for the strength push")
+		T.eq(Orders.TormentorCalled(bots[1]), true, "farm and Roshan ask this")
+		T.eq(Orders.TormentorCalled(human), false, "not for the human")
+		T.eq(Orders.TormentorDesire(bots[1]), 0.75, "a request's desire")
+		T.eq(Orders.TormentorDesire(human), nil, "bots only")
+		-- A mode that holds it all the same for 3 s is logged, once.
+		T.stub.time = 2072
+		Orders.TormentorCalled(bots[1])
+		Orders.TormentorCalled(bots[1])
+		T.eq(Printed("juggernaut tormentor-held id=1 mode=push-mid des=0.86 order=0.75"), 1, "held")
+		-- They walk to our waiting spot at the top (no TP in the stub).
+		local moved = nil
+		bots[1].Action_MoveToLocation = function(_, loc)
+			moved = loc
+		end
+		T.eq(Orders.TormentorThink(bots[1]), true, "it goes")
+		T.ok(moved ~= nil and GetUnitToLocationDistance(bots[1], moved) > 9000, "far")
+		T.ok(moved.x < -7000 and moved.y > 4500, "to the top corner")
+		-- Another ping: the same order, nobody says a line again.
+		T.stub.time = 2078
+		ping(7886, -6094, true)
+		T.eq(Orders.state.order, order, "the same order")
+		T.eq(Printed("tormentor-renew id=1 tier=ask count=1"), 1, "renewed")
+		T.eq(pinged.x, -7678, "the bot's line came with a map ping there")
+		T.eq(pinged.y, 6337, "at the top")
+		T.eq(#Orders.state.replies, 0, "and there is no new line")
+		-- 35:00: it is at the top now; the human at the bottom pings there once more, a second after the change.
+		T.stub.time = 2101
+		ping(7886, -6094, true)
+		T.eq(Orders.state.order, order, "still the same order")
+		T.eq(order.lane, "top", "and the right corner")
+		T.eq(Printed("tormentor-corner"), 0, "no second move")
+	end
+)
+
+T.test("human orders: the team gathers at the Tormentor, hits it and knows when it is dead", function()
+	local Orders, ping, human, bots, appear, vanish = TormentorTeam(1300)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.IsCore = function(unit)
+		return unit == bots[1]
+	end
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	local order = Orders.state.order
+	T.eq(order.lane, "bot", "200 s left: this corner")
+	T.eq(#Orders.state.replies, 0, "each bot says its own line when it goes")
+	local attacked, moved = {}, {}
+	for slot = 1, 4 do
+		bots[slot].Action_AttackUnit = function(_, unit)
+			attacked[slot] = unit
+		end
+		bots[slot].Action_MoveToLocation = function(_, loc)
+			moved[slot] = loc
+		end
+	end
+	Orders.TormentorThink(bots[1])
+	T.eq(Orders.state.replies[1].text, "Going Tormentor bot", "bot 1 says it")
+	-- Two bots and the human arrive; nobody has seen it: the nearest bot looks.
+	bots[1]._loc = Vector(7090, -7220, 0)
+	bots[2]._loc = Vector(7400, -7000, 0)
+	human._loc = Vector(7090, -7000, 0)
+	_G.IsLocationVisible = function()
+		return false
+	end
+	T.stub.time = 1310
+	Orders.Tick(bots[1])
+	T.eq(order.tormentor.scout, bots[2]:GetPlayerID(), "the nearest one")
+	Orders.TormentorThink(bots[2])
+	T.eq(moved[2].x, TORMENTOR.x, "goes to it")
+	Orders.TormentorThink(bots[1])
+	T.ok(GetUnitToLocationDistance(bots[1], moved[1]) <= 360, "the other one waits at our spot")
+	-- He sees it: he waits too. Three are there, two more are on their way.
+	local tormentor = appear(TORMENTOR.x, TORMENTOR.y)
+	_G.IsLocationVisible = function()
+		return true
+	end
+	T.stub.time = 1311
+	Orders.Tick(bots[1])
+	T.eq(order.tormentor.scout, nil, "seen: no more looking")
+	T.eq(order.tormentor.start, nil, "waiting for the others")
+	-- One is dead now, the other one arrives: four, and nobody else can come.
+	bots[3]._alive = false
+	Orders.TormentorDesire(bots[3])
+	bots[4]._loc = Vector(7200, -7200, 0)
+	T.stub.time = 1315
+	Orders.Tick(bots[1])
+	T.eq(order.bots[bots[3]:GetPlayerID()].state, "queue", "the dead one may come back")
+	T.eq(Printed("tormentor-start id=1 why=nobody-coming here=4 cores=1 coming=0 after=15"), 1, "they start")
+	Orders.TormentorThink(bots[1])
+	T.eq(attacked[1], tormentor, "bot 1 hits it")
+	T.eq(bots[1].tormentor_state, true, "and may use its spells on it")
+	-- While they hit it the order goes on past its 90 s, for at most 75 s of hitting.
+	local isAttacking = Fu.IsAttacking
+	Fu.IsAttacking = function(unit)
+		return unit == bots[1]
+	end
+	bots[1].GetAttackTarget = function()
+		return tormentor
+	end
+	T.stub.time = 1385
+	Orders.Tick(bots[1])
+	T.eq(order.untilAt, 1395, "longer than the 1390 of its start")
+	-- The dead one is back and joins again.
+	bots[3]._alive = true
+	T.stub.time = 1387
+	Orders.Tick(bots[1])
+	T.eq(order.bots[bots[3]:GetPlayerID()].state, "obey", "back again")
+	-- It dies.
+	vanish()
+	Fu.IsAttacking = isAttacking
+	T.stub.time = 1388
+	Orders.Tick(bots[1])
+	T.ok(Orders.state.order ~= nil, "one look is not enough")
+	T.stub.time = 1389.5
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, nil, "it is dead")
+	T.eq(Printed("lion tormentor-end id=1 why=taken lane=bot most=4 hit=2 after=90"), 1, "logged")
+	T.eq(bots[2].tormentor_kill_time, 1389.5, "every bot knows when")
+	T.eq(bots[1].tormentor_state, false, "no call any more")
+	-- A ping there now is no call: it can't be up.
+	T.stub.time = 1500
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	T.eq(Orders.state.order.kind, "move", "somebody walks over, as before")
+end)
+
+T.test("human orders: the Tormentor changes its corner under an order, unless we still see it", function()
+	local Orders, ping, human, bots, appear, vanish = TormentorTeam(1430)
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	local order = Orders.state.order
+	T.eq(order.lane, "bot", "70 s left: this corner")
+	bots[1]._loc = Vector(7200, -6500, 0)
+	appear(TORMENTOR.x, TORMENTOR.y)
+	T.stub.time = 1456
+	Orders.Tick(bots[1])
+	T.eq(order.lane, "top", "44 s left and one bot there: to the next corner")
+	T.eq(Printed("tormentor-corner id=1 to=top in=44"), 1, "logged")
+	T.eq(Orders.state.replies[#Orders.state.replies].text, "Tormentor moves top in 44s, going there", "and said")
+	T.eq(order.loc.y, 5450, "they gather there")
+	T.eq(order.untilAt, 1560, "with the time for it")
+	-- A second order, right before the change: two bots and the human stand there and see it, also after the change.
+	Orders, ping, human, bots, appear, vanish = TormentorTeam(1475)
+	bots[1]._loc = Vector(7200, -6500, 0)
+	bots[2]._loc = Vector(7100, -6500, 0)
+	human._loc = Vector(7000, -6500, 0)
+	appear(TORMENTOR.x, TORMENTOR.y)
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	order = Orders.state.order
+	T.eq(order.lane, "bot", "25 s left, three are there")
+	T.stub.time = 1501
+	Orders.Tick(bots[1])
+	T.eq(order.lane, "bot", "we still see it: stay")
+	vanish()
+	T.stub.time = 1502
+	Orders.Tick(bots[1])
+	T.eq(order.lane, "top", "it is gone: to the other corner")
+	T.eq(Printed("tormentor-corner id=1 to=top in=0"), 1, "it moved")
+	T.eq(Orders.state.replies[#Orders.state.replies].text, "Tormentor is top now, going there", "said")
+end)
+
+T.test("human orders: an empty Tormentor spot, !stop, and a bot that leaves for a while", function()
+	local Orders, ping, human, bots = TormentorTeam(1300)
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	local order = Orders.state.order
+	-- A retreating bot leaves and comes back 3 s after its retreat.
+	local mode = BOT_MODE_RETREAT
+	bots[2].GetActiveMode = function()
+		return mode
+	end
+	bots[2].DistanceFromFountain = function()
+		return 5000
+	end
+	T.eq(Orders.TormentorDesire(bots[2]), nil, "it retreats")
+	local entry = order.bots[bots[2]:GetPlayerID()]
+	T.eq(entry.state, "queue", "and waits")
+	T.eq(entry.why, "retreat", "for that")
+	mode = BOT_MODE_NONE
+	T.stub.time = 1302
+	Orders.Tick(bots[1])
+	T.eq(entry.state, "queue", "2 s later: not yet")
+	T.stub.time = 1303
+	Orders.Tick(bots[1])
+	T.eq(entry.state, "obey", "3 s later")
+	-- Bot 1 stands at the spot and sees nothing there.
+	bots[1]._loc = Vector(7200, -6500, 0)
+	T.stub.time = 1310
+	Orders.Tick(bots[1])
+	T.stub.time = 1311
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, nil, "not there: the order is over")
+	T.eq(Printed("lion tormentor-end id=1 why=not-there lane=bot most=1 hit=0 after=11"), 1, "logged")
+	local said = Orders.state.replies[#Orders.state.replies]
+	T.eq(said.text, "No Tormentor there", "one bot says so")
+	T.eq(bots[1].tormentor_kill_time or 0, 0, "that is no kill")
+	-- `!stop`: the Tormentor mode's own call stays off too.
+	bots[1]._loc = Vector(0, 0, 0)
+	T.stub.time = 1320
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	T.eq(Orders.state.order.kind, "tormentor", "called again")
+	local isPlayerBot = IsPlayerBot
+	_G.IsPlayerBot = function(playerId)
+		return playerId ~= human:GetPlayerID() and isPlayerBot(playerId)
+	end
+	Orders.OnChat({ string = "!stop", player_id = human:GetPlayerID(), team_only = true })
+	T.stub.time = 1321
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, nil, "cancelled")
+	T.eq(Printed("tormentor-end id=2 why=cancelled "), 1, "logged")
+	T.eq(Orders.TormentorCalledOff(), true, "and called off")
 end)
 
 -- The Tormentor mode itself (mode_assemble_with_humans_generic.lua): a "go" ping starts the take, the X-ping ends it,

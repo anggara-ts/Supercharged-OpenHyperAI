@@ -195,6 +195,92 @@ function Rules.CallsTormentorOff(kind, spotDist, waitDist)
 	return kind == "danger" and math.min(spotDist or math.huge, waitDist or math.huge) <= Rules.DANGER_RADIUS
 end
 
+-- That "go" is an order for the whole team (#222; maintainer, game 253: "dire called 'Tormentor? ping then we go'. I
+-- pinged, teleported to bottom but they left me"). The ping (34:29) was read as a look into the fog, and the Tormentor
+-- mode's own call (0.60 at most, 0.52 there) lost to the strength push (0.78; a running mode reads 1.1 times its
+-- desire). So every bot is asked, however far or busy it is, by TP when that is faster; only a tower's defenders, a bot
+-- in a fight (until it is over) and one that is low, retreating or dead stay out, and they join once they can. Its
+-- desire stays a request's, so a fight, a defence or a retreat still takes a bot off it for a while; the team's pushes,
+-- farming and a Roshan gather that has not started yet stand down instead (Orders.TormentorCalled). An order lasts
+-- TORMENTOR_SECONDS; while somebody hits the Tormentor it goes on, for at most TORMENTOR_HIT_SECONDS from the first hit
+-- (its shield grows back all the time, so a team that is too weak would hit it forever). The numbers from here to
+-- TORMENTOR_LOST are choices, not game data.
+Rules.TORMENTOR_SECONDS = 90
+Rules.TORMENTOR_HIT_SECONDS = 75
+-- It changes its corner every 300 s (tormentor_rules.lua). With this many seconds left or fewer the team goes to the
+-- next corner at once (a gather and a kill take longer), with TORMENTOR_MIN of ours already here only under
+-- TORMENTOR_NEXT_GATHERED. A ping on either corner within TORMENTOR_SLACK of the change means the Tormentor.
+Rules.TORMENTOR_NEXT = 45
+Rules.TORMENTOR_NEXT_GATHERED = 20
+Rules.TORMENTOR_SLACK = 60
+Rules.TORMENTOR_MIN = 3
+-- How long the team waits for the rest once four, or three, are there.
+Rules.TORMENTOR_WAIT_FOUR = 10
+Rules.TORMENTOR_WAIT_THREE = 25
+-- Not seen for this long after a hit: nobody is hitting it any more.
+Rules.TORMENTOR_LOST = 5
+-- A bot that left to retreat comes back after this long at the earliest, once it no longer retreats.
+Rules.TORMENTOR_RETREAT_GAP = 3
+-- Close enough to its spot to say it is not there (its own vision is 1200, npc_units.txt npc_dota_miniboss).
+Rules.TORMENTOR_LOOK = 1200
+
+-- The corner a Tormentor order goes to, "day" or "night". `aimed`: the order's corner so far (nil: a new order); `half`
+-- /
+-- `left`: the corner it is in and the seconds until it leaves it (TormentorRules); `gathered`: ours at the aimed
+-- corner;
+-- `hitting`: they are hitting it now.
+function Rules.TormentorAim(aimed, half, left, gathered, hitting)
+	if hitting then
+		return aimed
+	end
+	local other = half == "day" and "night" or "day"
+	if aimed == other and left <= Rules.TORMENTOR_NEXT then
+		return aimed
+	end
+	local lead = gathered >= Rules.TORMENTOR_MIN and Rules.TORMENTOR_NEXT_GATHERED or Rules.TORMENTOR_NEXT
+	return left <= lead and other or half
+end
+
+-- How long a Tormentor order lasts from now when it is in its corner in `wait` seconds (0: it is there).
+function Rules.TormentorSeconds(wait)
+	return math.max(Rules.TORMENTOR_SECONDS, wait + 60)
+end
+
+-- Do ours start hitting it? `c`: here (ours at the gather, the human too), cores (of them), coming (bots still on their
+-- way), three / four (seconds since that many are there), humanHits (the human hits it already). Returns why, or nil:
+-- wait.
+function Rules.TormentorStart(c)
+	if c.cores < 1 or c.here < 2 then
+		return nil
+	end
+	if c.humanHits then
+		return "human"
+	elseif c.here >= 5 then
+		return "all"
+	elseif c.here >= Rules.TORMENTOR_MIN and c.coming == 0 then
+		return "nobody-coming"
+	elseif c.here >= 4 and c.four >= Rules.TORMENTOR_WAIT_FOUR then
+		return "four"
+	elseif c.here >= Rules.TORMENTOR_MIN and c.three >= Rules.TORMENTOR_WAIT_THREE then
+		return "three"
+	end
+	return nil
+end
+
+-- One of ours has looked at its spot for `looked` seconds and does not see it: "taken" (they were `hitting` it),
+-- "not-there", or nil: too soon to say, also right after a change of the corner (`sinceChange`). Its health does not
+-- tell: it has 1 HP behind a shield (npc_units.txt npc_dota_miniboss "StatusHealth" 1, miniboss_unyielding_shield), so
+-- it reads full until it is dead.
+function Rules.TormentorGone(looked, hitting, sinceChange)
+	if looked < 1 then
+		return nil
+	end
+	if hitting then
+		return sinceChange > Rules.TORMENTOR_LOST and "taken" or nil
+	end
+	return sinceChange >= 2 * Rules.TORMENTOR_LOST and "not-there" or nil
+end
+
 -- A danger ping inside the enemy base calls the siege off (#222; maintainer, game 253: "when i x-ping at enemy base they
 -- were backing off, but seconds later continue pushing"). The three pings there (t=2607, 2618, 2623; 1070 to 2060 from
 -- the Radiant Ancient) moved the bots 1500 away for 1.7 to 3.7 s, then the mid push (0.78) took them back in, and three of
@@ -414,7 +500,7 @@ local function ClickedOn(f)
 	if (f.roshanDist or math.huge) <= Rules.DIRECT_CLICK_RADIUS then
 		return "rosh"
 	end
-	if Rules.CallsTormentor(false, f.tormentorDist, f.tormentorWaitDist, f.tormentorVisible) then
+	if f.tormentorUp and Rules.CallsTormentor(false, f.tormentorDist, f.tormentorWaitDist, f.tormentorVisible) then
 		return "tormentor"
 	end
 	local dist, kind, isAncient = f.enemyBuildingDist or math.huge, "push", f.enemyIsAncient
@@ -435,6 +521,7 @@ end
 --   enemyHero       a visible enemy hero within HERO_RADIUS; enemyHeroInFight: an ally hero is fighting near it
 --   roshan          the spot is at the Roshan pit (read for a normal ping)
 --   roshanDist      distance to Roshan himself (nil: we don't see him; read for a non-normal ping)
+--   tormentorUp     the Tormentor may be up (TormentorRules.SpawnUp); if not, nothing below is about it
 --   tormentorDist / tormentorWaitDist  distance to the Tormentor's spot / our waiting spot for it; tormentorVisible: we
 --                   see its spot (read for a non-normal ping)
 --   enemyBuildingDist / ourBuildingDist  distance to the nearest enemy / our lane building in range (nil: none)
@@ -443,14 +530,16 @@ end
 --   campDist        distance to the nearest camp in range (nil: none)
 --   visible         the spot is in our vision
 --   recentEnemySeen an enemy hero was seen within CHASE_SEEN_SECONDS within CHASE_RADIUS of a fogged spot
--- Returns one of: focus, gank, rosh, push, defend, farm, chase, fog, move, danger, or tormentor (a click on it: no
--- order, the Tormentor mode reads the ping itself).
+-- Returns one of: focus, gank, tormentor, rosh, push, defend, farm, chase, fog, move, danger.
 function Rules.Classify(f)
 	if f.enemyHero then
 		return f.enemyHeroInFight and "focus" or "gank"
 	end
 	if not f.normal then
 		return ClickedOn(f) or "danger"
+	end
+	if f.tormentorUp and Rules.CallsTormentor(true, f.tormentorDist, f.tormentorWaitDist) then
+		return "tormentor"
 	end
 	if f.roshan then
 		return "rosh"
@@ -512,12 +601,12 @@ function Rules.Check(kind, tier, f)
 	if tier ~= "ask" then
 		return "go", "forced"
 	end
-	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "farm" then
+	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "farm" or kind == "tormentor" then
 		if f.baseUnderAttack then
 			return "refuse", "base-under-attack"
 		end
 	end
-	if kind == "push" or kind == "rosh" then
+	if kind == "push" or kind == "rosh" or kind == "tormentor" then
 		if (f.now or 0) < Rules.EARLY_SECONDS then
 			return "refuse", "too-early"
 		end
@@ -525,7 +614,7 @@ function Rules.Check(kind, tier, f)
 			return "refuse", "too-few-alive"
 		end
 	end
-	if kind == "push" or kind == "gank" or kind == "rosh" then
+	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "tormentor" then
 		if (f.enemiesNear or 0) > (f.available or 0) + (f.humanNear and 1 or 0) then
 			return "refuse", "outnumbered"
 		end
@@ -549,7 +638,7 @@ function Rules.Need(kind, f)
 	elseif kind == "defend" then
 		return math.max(2, math.min(5, enemies + 1))
 	end
-	-- focus, rosh, group, danger: everyone in range.
+	-- focus, rosh, tormentor, group, danger: everyone in range.
 	return 5
 end
 
@@ -645,6 +734,8 @@ end
 -- defends the tower the pinged enemy is at (Rules.DefendsThere), so its defence does not keep it from the order.
 -- `leaveBase`: the bot is in the enemy base and a danger ping calls the siege off (Rules.CallsBaseOff): one that loses its
 -- fight there leaves at once, one that holds its own leaves after it.
+-- A Tormentor call needs the team, so a bot busy with a team call (push, farm, a Roshan gather) goes too, as for a
+-- danger ping; a tower's defenders stay.
 function Rules.Answer(kind, state, atLane, chasing, defendsThere, leaveBase)
 	if state == "ok" or (defendsThere and Rules.IsDefendState(state)) then
 		return "obey"
@@ -652,7 +743,7 @@ function Rules.Answer(kind, state, atLane, chasing, defendsThere, leaveBase)
 	if leaveBase and kind == "danger" and not chasing and (state == "fight" or state == "losing") then
 		return state == "losing" and "obey" or "queue"
 	end
-	if kind == "danger" and type(state) == "string" and state:sub(1, 5) == "busy:" then
+	if (kind == "danger" or kind == "tormentor") and type(state) == "string" and state:sub(1, 5) == "busy:" then
 		-- A tower defence keeps defending (maintainer decision, 2026-12-23: "X-ping do not take off defend").
 		return Rules.IsDefendState(state) and "ignore" or "obey"
 	end
@@ -707,11 +798,11 @@ end
 -- farther than the nearest support still gets it), up to `need`. Only bots in the force-near range are asked
 -- (Rules.InNearRange: within FORCE_NEAR_RADIUS, or at / on the ordered lane; game 079, 5:50: one ping on the mid
 -- tower pulled Alchemist 7509 away out of the bottom lane); far bots come on force all. A Roshan ping is the
--- exception: the take needs the team. Bots beyond MaxDistance, and in the laning stage a support off the lane
--- farther than FAR_SUPPORT from a push, are not asked either ("far").
--- Force near: every bot within FORCE_NEAR_RADIUS or at / on the ordered lane; force all: every bot. Both ignore
--- `need` (a camp still takes one bot), MaxDistance and the far-support rule, and the bot's state (Rules.ForceAnswer:
--- only dead, channelling and very low bots queue). A dead bot is not near anything: force near leaves it out.
+-- exception, and one on the Tormentor: the take needs the team. Bots beyond MaxDistance, and in the laning stage a
+-- support off the lane farther than FAR_SUPPORT from a push, are not asked either ("far"). Force near: every bot within
+-- FORCE_NEAR_RADIUS or at / on the ordered lane; force all: every bot. Both ignore `need` (a camp still takes one bot),
+-- MaxDistance and the far-support rule, and the bot's state (Rules.ForceAnswer: only dead, channelling and very low
+-- bots queue). A dead bot is not near anything: force near leaves it out.
 -- Returns obey (list of ids), queue (ids), ignore (list of { id =, why = }) and every candidate's answer in the
 -- order of preference: { id =, state =, dist =, answer = obey | queue | ignore | far | spare (free, not needed) |
 -- wait (fighting, not needed), why = (queue: why it waits) }.
@@ -732,8 +823,9 @@ function Rules.PickResponders(kind, cands, need, ctx)
 	local function nearRange(c)
 		return c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
 	end
+	local wholeTeam = kind == "rosh" or kind == "danger" or kind == "tormentor"
 	local function forcedIn(c)
-		return tier == "force-all" or nearRange(c)
+		return tier == "force-all" or kind == "tormentor" or nearRange(c)
 	end
 	local sorted = {}
 	for _, c in ipairs(cands or {}) do
@@ -772,7 +864,7 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		else
 			local leaveBase = ctx.baseOff == true and c.inBase == true
 			answer = Rules.Answer(kind, c.state, here, c.chasing, Rules.DefendsThere(kind, c, ctx.defended), leaveBase)
-			if (c.dist > maxDist and not leaveBase) or (kind ~= "rosh" and kind ~= "danger" and not nearRange(c)) then
+			if (c.dist > maxDist and not leaveBase) or (not wholeTeam and not nearRange(c)) then
 				answer = "far"
 			elseif
 				kind == "push"
@@ -862,10 +954,12 @@ end
 
 -- How long an order lasts: ORDER_SECONDS for a request; a forced order until its farthest bot can be there
 -- (`maxEta`: seconds, the slowest responder's travel or respawn + travel) plus FORCE_SLACK_SECONDS, within
--- ORDER_SECONDS..FORCE_MAX_SECONDS. A danger ping: DANGER_SECONDS.
+-- ORDER_SECONDS..FORCE_MAX_SECONDS. A danger ping: DANGER_SECONDS. The Tormentor: TORMENTOR_SECONDS.
 function Rules.OrderSeconds(kind, tier, maxEta)
 	if kind == "danger" then
 		return Rules.DANGER_SECONDS
+	elseif kind == "tormentor" then
+		return Rules.TORMENTOR_SECONDS
 	end
 	if tier == nil or tier == "ask" then
 		return Rules.ORDER_SECONDS
@@ -991,6 +1085,11 @@ Rules.ACK_KEYS = {
 	attacking = true,
 	["clearing-camp"] = true,
 	["going-roshan"] = true,
+	["going-tormentor"] = true,
+	-- News about a running Tormentor order: said even while a refusal waits for its limit.
+	["tormentor-moves"] = true,
+	["tormentor-moved"] = true,
+	["no-tormentor"] = true,
 	grouping = true,
 	-- A danger ping's one reply (Rules.DangerReply): an ack, not a reason, so the refusal limit and the insist drop
 	-- leave it alone.
@@ -1007,6 +1106,8 @@ function Rules.AckKey(kind, lane, hasTarget)
 		return "clearing-camp"
 	elseif kind == "rosh" then
 		return "going-roshan"
+	elseif kind == "tormentor" and lane ~= nil then
+		return "going-tormentor"
 	elseif kind == "group" then
 		return "grouping"
 	elseif kind == "danger" then
