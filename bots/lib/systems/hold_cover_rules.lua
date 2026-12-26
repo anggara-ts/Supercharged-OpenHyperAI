@@ -77,6 +77,24 @@ function HoldCoverRules.Kind(step, why)
 	return STEPS[step]
 end
 
+-- Steps a fight one of ours just opened (open_fight.lua, #228) takes the bot out of too: those that back off from their
+-- numbers, and a go's wait for its opener.
+local OPEN_LEFT = { "back-off", "outnumbered-fallback", "pressed", "board-wait" }
+
+-- Does the bot leave this defend step for an opened fight? Every wait (Kind), and OPEN_LEFT.
+function HoldCoverRules.LeftForOpen(step, why)
+	if HoldCoverRules.Kind(step, why) ~= nil then
+		return true
+	end
+	local text = tostring(step) .. "/" .. tostring(why)
+	for _, word in ipairs(OPEN_LEFT) do
+		if string.find(text, word, 1, true) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
 -- Does the bot leave its wait for this ally? s = {
 --   kind      Kind's answer
 --   hp        the bot's HP ratio

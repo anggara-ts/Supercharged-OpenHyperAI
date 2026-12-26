@@ -567,7 +567,10 @@ end
 -- Now held for 3s while retreat is active, renewed while still outnumbered under 70% HP.
 -- Returns desire, tag (201 start, 202 held).
 local function HardRetreatDesire(lastStand)
-	if lastStand then
+	-- A fight one of ours just opened (#228, open_fight.lua): who is in it, the opener too, does not leave it for being
+	-- outnumbered. The rules below count a stunned hero as a head (game 253 t=2353: Earthshaker left his own slam).
+	Retreat.OpenFight = Retreat.OpenFight or require(GetScriptDirectory() .. "/lib/systems/open_fight")
+	if Retreat.OpenFight.Joins(bot) or lastStand then
 		bot._hardRetreatUntil = nil
 		return 0, 201
 	end
