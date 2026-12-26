@@ -496,8 +496,15 @@ end
 --   visible    the wave's spot is in our vision (none left there means gone, not only unseen)
 --   towerAlive the tower the wave walks to still stands
 --   seen       enemy heroes seen at the wave
+--   fountain   the claim a fountain TP made (kind=fountain, WaveWatch.FountainTower): an enemy group at the wave
+--              (fountainSeen >= FOUNTAIN_GROUP) ends it there too, and it lasts FOUNTAIN_MAX at the wave, not CLAIM_MAX
+--   fountainSeen  enemy heroes last seen near the wave, each once (seen also counts the danger read)
 -- }
 -- Reasons: cleared | tower-lost | dead | no-ack | busy | heroes | late | timeout.
+-- FOUNTAIN_GROUP and FOUNTAIN_MAX are choices, not game data (#333, game 257: the bot back from the fountain is alone
+-- at the wave, and a team fight elsewhere may need him once the creeps are dealt with).
+Rules.FOUNTAIN_GROUP = 2
+Rules.FOUNTAIN_MAX = 25
 function Rules.ClaimEnd(s)
 	if not s.alive then
 		return "dead"
@@ -517,11 +524,14 @@ function Rules.ClaimEnd(s)
 	if (s.seen or 0) > 0 and (s.atWave or math.huge) > Rules.AT_WAVE then
 		return "heroes"
 	end
+	if s.fountain and (s.fountainSeen or 0) >= Rules.FOUNTAIN_GROUP then
+		return "heroes"
+	end
 	if not s.onJob and (s.atWave or math.huge) > Rules.AT_WAVE and (s.busyFor or 0) >= Rules.BUSY_SECONDS then
 		return "busy"
 	end
 	if s.arrivedFor ~= nil then
-		if s.arrivedFor >= Rules.CLAIM_MAX then
+		if s.arrivedFor >= (s.fountain and Rules.FOUNTAIN_MAX or Rules.CLAIM_MAX) then
 			return "timeout"
 		end
 	elseif (s.age or 0) >= (s.travelLimit or Rules.CLAIM_MAX) then
@@ -664,6 +674,48 @@ function Rules.PreferBaseWave(b)
 		return false, slack
 	end
 	return Rules.WaveInReach(b.waveDist, b.campDist, slack), slack
+end
+
+-- Where a bot that leaves the fountain by TP lands instead of its own lane (#333; live game c8b4b8f, 17:34, the
+-- maintainer: "min 18 dire won't defend bottom lane"): one of our outer towers that creeps alone are hitting. Chaos
+-- Knight came back to life and teleported to a camp at the top while three or four creeps took the bottom T1 from 81%
+-- to 58%, and nobody else could get there. In games 246-253, 14 of 154 such TPs after 12:00 went past a tower like that.
+-- t = { hitAgo (seconds since the tower last lost health, nil: not lately), creeps, own (theirs and ours at the tower),
+-- taken (another bot has the claim or the split send), allies (our heroes near it), seen (enemy heroes near it), tpOk
+-- (Rules.TpClaimCheck), towerHp (share) }. Returns why not: "no-hit" | "held" | "taken" | "ally" | "enemy" | "danger",
+-- or nil. FOUNTAIN_HIT and FOUNTAIN_CREEPS are choices.
+Rules.FOUNTAIN_HIT = 5
+Rules.FOUNTAIN_CREEPS = 2
+function Rules.FountainTowerWhy(t)
+	if t.hitAgo == nil or t.hitAgo > Rules.FOUNTAIN_HIT or (t.creeps or 0) < Rules.FOUNTAIN_CREEPS then
+		return "no-hit"
+	end
+	if (t.own or 0) >= t.creeps then
+		return "held"
+	end
+	if t.taken then
+		return "taken"
+	end
+	if (t.allies or 0) > 0 then
+		return "ally"
+	end
+	if (t.seen or 0) > 0 then
+		return "enemy"
+	end
+	if not t.tpOk then
+		return "danger"
+	end
+	return nil
+end
+-- The index of the tower to land at (the lowest health first), or nil.
+function Rules.FountainTower(towers)
+	local best = nil
+	for index, t in ipairs(towers) do
+		if Rules.FountainTowerWhy(t) == nil and (best == nil or (t.towerHp or 1) < (towers[best].towerHp or 1)) then
+			best = index
+		end
+	end
+	return best
 end
 
 -- Which lane wave the bot farms (#333, 2026-12-24 decision): the one nearest our base, not the one nearest the bot.
