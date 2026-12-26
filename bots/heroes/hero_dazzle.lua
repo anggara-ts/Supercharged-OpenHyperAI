@@ -188,6 +188,24 @@ function X.SkillsComplement()
 				)
 			)
 		end
+		-- One line per Grave order, with the target and whether it is an illusion, so a game proves
+		-- the illusion rule without watching (#586). Throttled: the order is given again while the
+		-- cast point runs.
+		if DotaTime() >= (bot._graveCastLogAt or -999) then
+			bot._graveCastLogAt = DotaTime() + 2
+			pcall(function()
+				print(
+					string.format(
+						"[SHy-DAZZLE] t=%.0f dazzle grave-cast on=%s illusion=%s self=%s hp=%.2f",
+						DotaTime(),
+						shallowGraveTarget:GetUnitName(),
+						shallowGraveTarget:IsIllusion() and "yes" or "no",
+						shallowGraveTarget == bot and "yes" or "no",
+						Fu.GetHP(shallowGraveTarget)
+					)
+				)
+			end)
+		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(shallowGraveAbility, shallowGraveTarget)
 		pcall(Fu.NoteSaveCast, bot, shallowGraveAbility, shallowGraveTarget)
