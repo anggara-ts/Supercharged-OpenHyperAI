@@ -95,6 +95,27 @@ T.test("dodge rules: closing speed from two samples", function()
 	T.eq(R.ClosingSpeed(900, 10, 1000, 10.1), nil, "moving away")
 end)
 
+T.test("dodge rules: tracking projectile speed and time to hit (live game 5037a70)", function()
+	local R = rules()
+	-- Two samples give the speed: 250 closer in 0.1s is 2500/s, and it wins over the spell's value.
+	local measured = R.ClosingSpeed(1100, 600, 850, 600.1)
+	T.near(measured, 2500, 1e-6, "two samples: 2500")
+	local speed, src = R.TrackingSpeed(measured, 1000)
+	T.near(speed, 2500, 1e-6, "measured speed first")
+	T.eq(src, "measured", "src measured")
+	-- One sample: the spell's projectile_speed (Assassinate 2500, local/game-data/2026-12-11).
+	speed, src = R.TrackingSpeed(R.ClosingSpeed(nil, nil, 850, 600), 2500)
+	T.eq(speed, 2500, "one sample: the ability speed")
+	T.eq(src, "ability", "src ability")
+	-- Neither: the default.
+	speed, src = R.TrackingSpeed(nil, 0)
+	T.eq(speed, R.DEFAULT_SPEED, "no ability speed: default")
+	T.eq(src, "default", "src default")
+	T.eq(select(2, R.TrackingSpeed(nil, nil)), "default", "nil ability speed: default")
+	-- A 2500-speed shot 400 away lands in 0.16s.
+	T.near(R.TimeToImpact(400, (R.TrackingSpeed(nil, 2500))), 0.16, 1e-9, "Assassinate at 400: 0.16s")
+end)
+
 T.test("dodge rules: which tool answers which skillshot, and when it is worth it", function()
 	local R = rules()
 	local arrow, hook, wave = R.LINEAR.mirana_arrow, R.LINEAR.pudge_meat_hook, R.LINEAR.queenofpain_sonic_wave
@@ -110,4 +131,24 @@ T.test("dodge rules: which tool answers which skillshot, and when it is worth it
 	for name, spec in pairs(R.LINEAR) do
 		T.ok(spec.radius > 0 and spec.speed > 0 and spec.range > 0 and type(spec.why) == "string", name)
 	end
+end)
+
+T.test("dodge rules: a friendly spell's projectile is not a threat (live game 213, Io's Tether)", function()
+	local R = rules()
+	-- Tether: AbilityUnitTargetTeam DOTA_UNIT_TARGET_TEAM_FRIENDLY (local/game-data/2026-12-11 npc_dota_hero_wisp.txt)
+	T.eq(R.FriendlySpellProjectile(1, nil, TEAM_RADIANT, false), true, "allies-only spell, no caster: skipped")
+	T.eq(select(2, R.FriendlySpellProjectile(1, nil, TEAM_RADIANT, false)), "target-team", "by=target-team")
+	-- an enemy spell (ENEMY = 2) with no caster known: kept
+	T.eq(R.FriendlySpellProjectile(2, nil, TEAM_RADIANT, false), false, "enemy spell, no caster: kept")
+	-- BOTH (3, e.g. Mist Coil): decided by the caster's team
+	T.eq(R.FriendlySpellProjectile(3, TEAM_DIRE, TEAM_RADIANT, false), false, "both, enemy caster: kept")
+	local friendly, by = R.FriendlySpellProjectile(3, TEAM_RADIANT, TEAM_RADIANT, false)
+	T.eq(friendly, true, "both, ally caster: skipped")
+	T.eq(by, "caster", "by=caster")
+	-- the API answers nothing: the ally-only name list decides
+	friendly, by = R.FriendlySpellProjectile(nil, nil, TEAM_RADIANT, true)
+	T.eq(friendly, true, "no API answer, ally-only name: skipped")
+	T.eq(by, "name", "by=name")
+	T.eq(R.FriendlySpellProjectile(nil, nil, TEAM_RADIANT, false), false, "nothing known: kept")
+	T.eq(R.FriendlySpellProjectile(0, nil, nil, false), false, "target team 0, no teams: kept")
 end)

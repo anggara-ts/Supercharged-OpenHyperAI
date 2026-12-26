@@ -279,6 +279,57 @@ T.test("tracking window: closing speed between thinks", function()
 	T.eq(found ~= nil and found.ability:GetName(), "sven_storm_bolt", "the near one passes the time check")
 end)
 
+-- A unit-target spell projectile whose ability answers projectile_speed.
+local function shotAt(unit, distance, abilityName, caster, speed)
+	local projectile = projectileAt(unit, distance, abilityName, caster)
+	projectile.ability._behavior = ABILITY_BEHAVIOR_UNIT_TARGET
+	projectile.ability.GetSpecialValueInt = function(_, key)
+		return key == "projectile_speed" and speed or 0
+	end
+	return projectile
+end
+
+T.test("unit-target threat: time to hit by range or time (live game 5037a70)", function()
+	local Fu, bot, enemy = load()
+	Stub.time = 600
+	local hull = 24
+	-- One sample, the spell's speed: Assassinate 2500 at 400 -> (400 - hull) / 2500.
+	incoming(bot, { shotAt(bot, 400, "sniper_assassinate", enemy, 2500) })
+	local threat = Fu.FindUnitTargetProjectileThreat(bot, 400.5, nil)
+	T.ok(threat ~= nil, "within range")
+	T.eq(threat.src, "ability", "one sample: the ability speed")
+	T.near(threat.tti, (400 - hull) / 2500, 1e-6, "tti from 2500")
+	T.eq(threat.name, "sniper_assassinate", "name")
+	-- The old boolean helper is unchanged.
+	T.eq(Fu.IsUnitTargetProjectileIncoming(bot, 400.5), true, "boolean helper")
+end)
+
+T.test("unit-target threat: a fast shot past the range is caught by time; two samples measure it", function()
+	local Fu, bot, enemy = load()
+	Stub.time = 600
+	local hull = 24
+	-- 1500 away at 2500: 0.59s, outside range 400 and outside 0.46s: none (but sampled).
+	incoming(bot, { shotAt(bot, 1500, "sniper_assassinate", enemy, 2500) })
+	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 400, 0.46), nil, "far and slow enough")
+	-- 0.1s later at 1200: closing 3000/s (measured, not the 2500 value) -> 0.39s: caught by time.
+	Stub.time = 600.1
+	incoming(bot, { shotAt(bot, 1200, "sniper_assassinate", enemy, 2500) })
+	local threat = Fu.FindUnitTargetProjectileThreat(bot, 400, 0.46)
+	T.ok(threat ~= nil, "caught by time")
+	T.eq(threat.src, "measured", "two samples: measured")
+	T.near(threat.tti, (1200 - hull) / 3000, 1e-6, "tti from the measured speed")
+	-- Range only (no time limit): not yet.
+	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 400, nil), nil, "range only")
+	-- No ability speed and one sample: the default speed.
+	local Fu2, bot2, enemy2 = load()
+	Stub.time = 700
+	incoming(bot2, { shotAt(bot2, 300, "lion_finger_of_death", enemy2, nil) })
+	local slow = Fu2.FindUnitTargetProjectileThreat(bot2, 400, 0.46)
+	T.ok(slow ~= nil, "within range")
+	T.eq(slow.src, "default", "default speed")
+	T.near(slow.tti, (300 - hull) / Fu2.DodgeRules.DEFAULT_SPEED, 1e-6, "tti default")
+end)
+
 T.test("[SHy-DODGE]: Eul's and Blink answer a Sacred Arrow; the line has kind and tti", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 600 })
 	local ok, Usage = Stub.load("ability_item_usage_generic")
@@ -369,4 +420,65 @@ T.test("[SHy-DODGE]: too-late only on first sight; reader errors print [SHy-ERRO
 	end
 	T.eq(Usage.TimedTrackingProjectile(euls, bot, throwing, 2000), nil, "tracking error: no dodge")
 	T.ok(string.find(Stub.printed[2] or "", "dodge tracking", 1, true), Stub.printed[2])
+end)
+
+T.test("projectile finders: an ally's Tether without a caster is not a threat (live game 213, t=1279)", function()
+	local Fu, bot, enemy, ally = load()
+	Stub.time = 1279
+	-- game 213: Puck shifted on ally Io's Tether; the projectile had no caster, so the enemy-caster filter passed it
+	local tether = projectileAt(bot, 300, nil, nil)
+	tether.ability = Stub.newAbility("wisp_tether", ally, false)
+	tether.ability._targetTeam = 1
+	incoming(bot, { tether })
+	Stub.printed = {}
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "tether: FindUnitTargetProjectileIncoming")
+	T.eq(Fu.IsUnitTargetProjectileIncoming(bot, 1200), false, "tether: IsUnitTargetProjectileIncoming")
+	T.eq(Fu.FindProjectileIncoming(bot, 1200), nil, "tether: FindProjectileIncoming")
+	T.eq(Fu.FindNotAttackProjectileIncoming(bot, 1200), nil, "tether: FindNotAttackProjectileIncoming")
+	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 1200, 1), nil, "tether: no dodge threat for Phase Shift")
+	-- Only its own lines: other systems print once per bot too ([SHy-DIFF] of #234).
+	local skips = {}
+	for _, printed in ipairs(Stub.printed) do
+		if string.find(printed, "dodge-skip", 1, true) then
+			skips[#skips + 1] = printed
+		end
+	end
+	local line = skips[1] or ""
+	T.ok(string.find(line, "dodge-skip why=ally-spell spell=wisp_tether target=self by=target-team", 1, true), line)
+	T.eq(#skips, 1, "one skip line per 5s")
+	-- no target team from the API, but the ability's caster is an ally: skipped (by=caster)
+	local coil = projectileAt(bot, 300, nil, nil)
+	coil.ability = Stub.newAbility("abaddon_death_coil", ally, false)
+	incoming(bot, { coil })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "no caster, the ability's caster is an ally: skipped")
+	-- the ability's caster is an enemy: kept
+	local bolt = projectileAt(bot, 300, nil, nil)
+	bolt.ability = Stub.newAbility("sven_storm_bolt", enemy, false)
+	incoming(bot, { bolt })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), bolt, "no caster, the ability's caster is an enemy: kept")
+	T.eq(Fu.FindProjectileIncoming(bot, 1200), bolt, "enemy bolt: FindProjectileIncoming")
+	-- a handle without GetTargetTeam / GetCaster: kept, no error
+	local bare = projectileAt(bot, 300, nil, nil)
+	bare.ability = {
+		GetName = function()
+			return "sven_storm_bolt"
+		end,
+		GetBehavior = function()
+			return 0
+		end,
+	}
+	incoming(bot, { bare })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), bare, "bare handle: kept")
+	-- the ally-only name list is the fallback when the API answers nothing
+	local bareTether = projectileAt(bot, 300, nil, nil)
+	bareTether.ability = {
+		GetName = function()
+			return "wisp_tether"
+		end,
+		GetBehavior = function()
+			return 0
+		end,
+	}
+	incoming(bot, { bareTether })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "bare tether handle: skipped by name")
 end)
