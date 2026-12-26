@@ -436,9 +436,16 @@ T.test("projectile finders: an ally's Tether without a caster is not a threat (l
 	T.eq(Fu.FindProjectileIncoming(bot, 1200), nil, "tether: FindProjectileIncoming")
 	T.eq(Fu.FindNotAttackProjectileIncoming(bot, 1200), nil, "tether: FindNotAttackProjectileIncoming")
 	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 1200, 1), nil, "tether: no dodge threat for Phase Shift")
-	local line = Stub.printed[1] or ""
+	-- Only its own lines: other systems print once per bot too ([SHy-DIFF] of #234).
+	local skips = {}
+	for _, printed in ipairs(Stub.printed) do
+		if string.find(printed, "dodge-skip", 1, true) then
+			skips[#skips + 1] = printed
+		end
+	end
+	local line = skips[1] or ""
 	T.ok(string.find(line, "dodge-skip why=ally-spell spell=wisp_tether target=self by=target-team", 1, true), line)
-	T.eq(#Stub.printed, 1, "one skip line per 5s")
+	T.eq(#skips, 1, "one skip line per 5s")
 	-- no target team from the API, but the ability's caster is an ally: skipped (by=caster)
 	local coil = projectileAt(bot, 300, nil, nil)
 	coil.ability = Stub.newAbility("abaddon_death_coil", ally, false)
