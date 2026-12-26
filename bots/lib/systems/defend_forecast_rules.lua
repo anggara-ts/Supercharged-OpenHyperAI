@@ -519,6 +519,54 @@ function DefendForecastRules.LonePool(entries, rimKey, active)
 	return pool, active and "free" or "all", skipped
 end
 
+-- A free lone pick once enemy heroes come near its wave (game 257, dire mid T3). Primal Beast was named for 5 creeps
+-- at t=2464 (lone-pick pool=free eta=3) and kept (lone-keep, hg-step hg-wave). Techies came into sight near the T3 at
+-- about t=2471 (hg-zone why=hero-near). defend.lua's creep-only read needs no enemy hero within 2600 of the tower, so
+-- it stopped, the read fell through to the plain lane rule (why=lane, 0.60), and the base assignment cut it (t=2473
+-- base-desire 0.60->0.00 why=base-not-needed) because he had no rim: the rim counted no creeps and no heroes in its
+-- own radius until t=2476. The pick and the assignment disagreed while the wave stood. He died at t=2478, alone
+-- against four. LoneHeroesHold decides whether the pick still holds on that read.
+-- s: { creeps = the lane's enemy creeps (defend.lua LaneThreat), enemies = enemy heroes counted at the tower (the
+-- larger of those in sight and those seen in the last DefendOutnumberedRules.FOG_SEEN seconds, the rim verdict's
+-- count), ours = our heroes there (the bot itself, the allies near and the TPs coming), rim = the base assignment gave
+-- the bot a rim now, sent = the forecast sent it to another lane, readOutnumbered = the lane read itself is an
+-- outnumbered cut (defend.lua why=outnumbered / hg-outnumbered), hp = its HP ratio, since = seconds since the pick
+-- was last read on the creep-only path }. Returns keep and why:
+--   keep  "even" (heroes near, not more than ours) or "creeps" (none counted)
+--   end   "got-rim" (the assignment takes over), "sent", "hurt" (under LONE_FREE_HP, the assignment's own cut),
+--         "wave-gone" (under LONE_WAVE_MIN creeps: the branch's own threshold), "outnumbered" (enemies at least
+--         LONE_HEROES_MARGIN more than ours: DefendOutnumberedRules.RIM_MARGIN, the margin the rim verdict falls back
+--         at), "timeout" (LONE_HEROES_MAX seconds since the last creep-only read: a choice, so a pick that walked off
+--         does not come back to life on the next wave)
+DefendForecastRules.LONE_WAVE_MIN = 2
+DefendForecastRules.LONE_HEROES_MARGIN = 1
+DefendForecastRules.LONE_HEROES_MAX = 20
+function DefendForecastRules.LoneHeroesHold(s)
+	if s.rim then
+		return false, "got-rim"
+	end
+	if s.sent then
+		return false, "sent"
+	end
+	if s.readOutnumbered then
+		return false, "outnumbered"
+	end
+	if (s.hp or 1) < DefendForecastRules.LONE_FREE_HP then
+		return false, "hurt"
+	end
+	if (s.creeps or 0) < DefendForecastRules.LONE_WAVE_MIN then
+		return false, "wave-gone"
+	end
+	if (s.since or 0) > DefendForecastRules.LONE_HEROES_MAX then
+		return false, "timeout"
+	end
+	local enemies = s.enemies or 0
+	if enemies - math.max(s.ours or 1, 1) >= DefendForecastRules.LONE_HEROES_MARGIN then
+		return false, "outnumbered"
+	end
+	return true, enemies > 0 and "even" or "creeps"
+end
+
 -- The hold-only spot (game 212). A hold-only bot (SPLIT_MAX or fewer of ours against HOLD_ONLY_ENEMIES or more) waited
 -- 350 behind its tower, inside the group's reach: Warlock (dire bot T2, t=1640, forecast-hold why=hold-only at the
 -- spot) was hit by five at t=1643 and died at t=1646; Techies (radiant bot T2, t=3287) died at t=3293, both alone. It

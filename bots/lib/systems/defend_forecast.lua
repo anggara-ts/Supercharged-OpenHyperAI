@@ -39,6 +39,9 @@
 --   lone-pick ... pick=rim|none pool=rim|free|all assigned= sent= hurt= there= (game 242: the base assignment's rim
 --                  bots answer, else only free bots), lone-keep lane= desire= mode= dist= (a free pick kept through the
 --                  base assignment's cut)
+--   lone-heroes act=keep|end why=even|creeps|outnumbered|wave-gone|got-rim|sent|hurt|timeout|repicked lane= enemies=
+--                  seen= ours= creeps= for= desire= (game 257: a free pick whose wave enemy heroes came near,
+--                  Rules.LoneHeroesHold)
 --   forecast-hold-spot why=wait|hold-only back= groupEta= fromGroup= (game 212: a hold-only bot's spot, on change)
 --   forecast-gate-pass lane= why=other-lane|committed-other (game 212: Valve's lane pick let through for a sent bot)
 --   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
@@ -1827,6 +1830,9 @@ end
 -- desire= mode= dist= at most every 5s per bot and lane (a bot can be the free pick of two lanes).
 function DefendForecast.LoneKeep(bot, lane, desire, dist)
 	local now = DotaTime()
+	-- Game 257: the pick is remembered, so it still holds when enemy heroes come near its wave (LoneHeroesKeep).
+	local held = bot._loneFree
+	bot._loneFree = { lane = lane, at = now, pickedAt = held ~= nil and held.lane == lane and held.pickedAt or now }
 	bot._loneKeepLogAt = bot._loneKeepLogAt or {}
 	local laneKey = tostring(lane)
 	if now >= (bot._loneKeepLogAt[laneKey] or -999) and not Fu.IsMeepoClone(bot) then
@@ -1845,6 +1851,108 @@ function DefendForecast.LoneKeep(bot, lane, desire, dist)
 		)
 	end
 	return "hg-lone"
+end
+-- [SHy-DEFEND] lone-heroes act=keep|end why= lane= enemies= seen= ours= creeps= for= desire= (game 257): on a change
+-- of act / why, else every 5s while it keeps.
+local function LoneHeroesLog(bot, act, why, lane, info, desire)
+	local now = DotaTime()
+	local key = act .. "|" .. why
+	if Fu.IsMeepoClone(bot) or key == bot._loneHeroesLogKey and now < (bot._loneHeroesLogAt or -999) then
+		return
+	end
+	bot._loneHeroesLogKey, bot._loneHeroesLogAt = key, now + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s lone-heroes act=%s why=%s lane=%s enemies=%d seen=%d ours=%d creeps=%d for=%.0f desire=%.2f",
+			now,
+			ShortName(bot),
+			act,
+			why,
+			tostring(LANE_NAMES[lane]),
+			info.enemies or 0,
+			info.seen or 0,
+			info.ours or 0,
+			info.creeps or 0,
+			info.pickedFor or -1,
+			desire or 0
+		)
+	)
+end
+-- defend.lua's creep-only read reached a bot that is not (or no longer) the free lone pick of this lane: the pick
+-- ends (why=repicked: another bot was named, or an ally is at the spot).
+function DefendForecast.LoneDrop(bot, lane)
+	local held = bot._loneFree
+	if held == nil or held.lane ~= lane then
+		return
+	end
+	bot._loneFree = nil
+	LoneHeroesLog(bot, "end", "repicked", lane, { pickedFor = DotaTime() - (held.pickedAt or DotaTime()) }, 0)
+end
+-- Game 257 (Rules.LoneHeroesHold): a free lone pick whose lane read left the creep-only path (enemy heroes came near
+-- the tower) keeps its desire through the base assignment's cut while its wave stands and those heroes do not
+-- outnumber ours; else the pick ends, with the why logged. Called from defend.lua's Defend.GetDefendDesire wrapper before
+-- the assignment's cut; creeps, anchor: defend.lua LaneThreat(lane) (the lane's enemy creeps, its furthest building).
+-- Returns "hg-lone" (the assignment keeps the desire) or nil.
+local LONE_HEROES_RADIUS = 2600
+function DefendForecast.LoneHeroesKeep(bot, lane, desire, why, assignment, creeps, anchor)
+	local held = bot._loneFree
+	if held == nil or held.lane ~= lane or why == "hg-lone" or (desire or 0) <= 0 or anchor == nil then
+		return nil
+	end
+	if not bot:IsAlive() then
+		bot._loneFree = nil
+		return nil
+	end
+	local now = DotaTime()
+	DefendForecast._dangerMap = DefendForecast._dangerMap or require(GetScriptDirectory() .. "/lib/systems/danger_map")
+	DefendForecast._outnumberedRules = DefendForecast._outnumberedRules
+		or require(GetScriptDirectory() .. "/lib/systems/defend_outnumbered_rules")
+	local OutRules = DefendForecast._outnumberedRules
+	-- The rim verdict's count (defend_outnumbered.lua): heroes seen near the tower in the last FOG_SEEN seconds, or
+	-- in sight now, whichever is more.
+	local seen = #(Fu.GetLastSeenEnemiesNearLoc(anchor, LONE_HEROES_RADIUS) or {})
+	local fog = 0
+	local snap = DefendForecast._dangerMap.Snapshot()
+	if snap ~= nil and snap.enemies ~= nil then
+		fog = OutRules.Count(snap.enemies, anchor.x, anchor.y, OutRules.FOG_RADIUS, OutRules.FOG_SEEN)
+	end
+	local nearIds = {}
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(anchor, OutRules.RIM_ALLY_RADIUS) or {}) do
+		if ally ~= nil and not ally:IsIllusion() then
+			nearIds[#nearIds + 1] = ally:GetPlayerID()
+		end
+	end
+	local ours =
+		OutRules.Ours(nearIds, Fu.Utils.GetAllyIdsInTpToLocation(anchor, OutRules.TP_RADIUS), bot:GetPlayerID())
+	local act = CurrentAct(bot)
+	local info = {
+		creeps = creeps or 0,
+		enemies = math.max(seen, fog),
+		seen = seen,
+		ours = ours,
+		pickedFor = now - (held.pickedAt or now),
+	}
+	local keep, keepWhy = Rules.LoneHeroesHold({
+		creeps = info.creeps,
+		enemies = info.enemies,
+		ours = ours,
+		rim = assignment ~= nil
+			and assignment.active == true
+			and assignment.assign ~= nil
+			and assignment.assign[bot:GetPlayerID()] ~= nil,
+		sent = act ~= nil and Rules.IsSent(act.act) and act.lane ~= lane,
+		readOutnumbered = why == "outnumbered" or why == "hg-outnumbered",
+		hp = Fu.GetHP(bot),
+		since = now - (held.at or now),
+	})
+	if keep then
+		LoneHeroesLog(bot, "keep", keepWhy, lane, info, desire)
+		return "hg-lone"
+	end
+	bot._loneFree = nil
+	LoneHeroesLog(bot, "end", keepWhy, lane, info, desire)
+	return nil
 end
 function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 	local st = TeamState()

@@ -2149,6 +2149,11 @@ function Defend.GetDefendDesireHelper(bot, lane)
 				lonePick, lonePool =
 					DefendForecast.LonePick(bot, hgLoc, { 4, 5, 3 }, "hg-creeps", BaseAssignment(), lane)
 			end
+			-- Game 257: a bot no longer the free pick here (another was named, or an ally is at the spot) drops the
+			-- pick it held for the heroes-near read (DefendForecast.LoneHeroesKeep).
+			if not (lonePick and lonePool == "free") then
+				DefendForecast.LoneDrop(bot, lane)
+			end
 			if
 				myDist <= 2500
 				or others == 0 and (lonePick or myDist <= 4000 or rank == 1)
@@ -2988,6 +2993,15 @@ do
 		local desire = getDefendDesire(bot, lane)
 		if bot == nil or not bot:IsAlive() then
 			return desire
+		end
+		-- #388 (game 257): a free lone pick whose read left the creep-only path because enemy heroes came near keeps its
+		-- desire through the assignment's cut while its wave stands and they do not outnumber ours (why=hg-lone).
+		if bot._loneFree ~= nil and bot._loneFree.lane == lane and not BASE_ASSIGN_KEEP[bot._defendWhy or ""] then
+			local loneWhy =
+				DefendForecast.LoneHeroesKeep(bot, lane, desire, bot._defendWhy, BaseAssignment(), LaneThreat(lane))
+			if loneWhy ~= nil then
+				bot._defendWhy = loneWhy
+			end
 		end
 		desire = BaseAssignDesire(bot, lane, desire, bot._defendWhy)
 		-- #388: a bot the forecast sends reads the pre-defend desire on the forecast lane (why=pre-defend).

@@ -1124,3 +1124,44 @@ T.test(
 		T.eq(R.SentGatePass(2, 2, "defending-other", nil), false, "another gate")
 	end
 )
+
+T.test(
+	"lone pick (game 257 fix): a free pick holds while its wave stands and the heroes near do not outnumber ours",
+	function()
+		local R = rules()
+		local function hold(over)
+			-- Dire mid T3, t=2473: Primal Beast alone (ours=1) on a 2-creep wave, picked 9 s before, the last creep-only
+			-- read 2 s before.
+			local s = { creeps = 2, enemies = 1, ours = 1, hp = 1, since = 2 }
+			for k, v in pairs(over) do
+				s[k] = v
+			end
+			return R.LoneHeroesHold(s)
+		end
+		-- t=2473: one hero (Techies) against him: the pick holds (the old read cut it, base-not-needed).
+		local keep, why = hold({})
+		T.eq(keep, true)
+		T.eq(why, "even")
+		keep, why = hold({ enemies = 0 })
+		T.eq(keep, true)
+		T.eq(why, "creeps")
+		-- t=2476: two heroes against one (rim-verdict act=fall-back allies=1 enemies=2): the pick ends.
+		keep, why = hold({ enemies = 2 })
+		T.eq(keep, false)
+		T.eq(why, "outnumbered")
+		T.eq((hold({ enemies = 2, ours = 2 })), true, "two of ours against two")
+		T.eq((hold({ enemies = 2, ours = 0 })), false, "the bot itself counts at least once")
+		T.eq(select(2, hold({ readOutnumbered = true, enemies = 0 })), "outnumbered", "the lane read's own cut")
+		-- The wave is gone: the pick ends.
+		T.eq(select(2, hold({ creeps = R.LONE_WAVE_MIN - 1 })), "wave-gone")
+		T.eq(select(2, hold({ creeps = 0 })), "wave-gone")
+		-- The assignment or the forecast takes the bot: the pick ends, they rule.
+		T.eq(select(2, hold({ rim = true })), "got-rim")
+		T.eq(select(2, hold({ sent = true })), "sent")
+		T.eq(select(2, hold({ hp = R.LONE_FREE_HP - 0.01 })), "hurt")
+		T.eq((hold({ hp = R.LONE_FREE_HP })), true)
+		-- A pick not read on the creep-only path for LONE_HEROES_MAX seconds is over.
+		T.eq((hold({ since = R.LONE_HEROES_MAX })), true)
+		T.eq(select(2, hold({ since = R.LONE_HEROES_MAX + 1 })), "timeout")
+	end
+)
