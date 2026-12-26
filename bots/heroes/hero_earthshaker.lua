@@ -158,6 +158,9 @@ function X.SkillsComplement()
 	isGoingOnSomeone = context.isEngaging
 	isAttacking = Fu.IsAttacking(bot)
 	isInTeamFight = context.isTeamFight
+	if X.SlamAfterJump() then
+		return
+	end
 	if Fu.CanNotUseAbility(bot) or bot:NumQueuedActions() > 0 then
 		return
 	end
@@ -168,6 +171,7 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(blinkItem, blinkSlamLocation)
 		bot:ActionQueue_Delay(0.1)
 		bot:ActionQueue_UseAbility(echoSlamAbility)
+		X.RememberJump("blink", blinkItem, 0)
 		return
 	end
 	totemSlamDesire, totemSlamLocation = X.ConsiderTotemSlam()
@@ -177,6 +181,7 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(enchantTotemAbility, totemSlamLocation)
 		bot:ActionQueue_Delay(leapDuration + 0.1)
 		bot:ActionQueue_UseAbility(echoSlamAbility)
+		X.RememberJump("totem", enchantTotemAbility, enchantTotemAbility:GetCastPoint() + leapDuration)
 		return
 	end
 	echoSlamDesire = X.ConsiderEchoSlam()
@@ -631,6 +636,62 @@ local function LogSlam(why, heroCount, echoes, kills)
 			kills
 		)
 	)
+end
+-- The slam after a jump (#228). Blink Slam and the Scepter leap are three orders in a row: the jump, a short wait, Echo
+-- Slam. The next order of the active mode throws the rest of the row away, and the slam had to be decided again: of 114
+-- Blink Slams in games 238 to 253 only 17 came out of the row, 57 came after a second decision within a second, 20
+-- after 2 to 9 s and 20 never (game 253, t=2625: he landed next to three, went into the retreat mode and slammed at
+-- t=2629). So the jump is remembered, and for SLAM_AFTER_JUMP seconds after the landing the slam goes first, whatever
+-- his mode is, when it catches two heroes or is worth it by the normal rule. Logs: [SHy-ES] slam
+-- why=after-blink|after-totem, and jump-slam-missed when the time is over with the slam still ready (secs= since the
+-- landing: many mean that he died there).
+local SLAM_AFTER_JUMP = 1.0
+-- via: "blink" or "totem" (the log). ability: what he jumps with. seconds: from the order to the landing.
+function X.RememberJump(via, ability, seconds)
+	local landAt = DotaTime() + seconds
+	bot._slamJump = { via = via, ability = ability, landAt = landAt, untilAt = landAt + SLAM_AFTER_JUMP }
+end
+-- True when it ordered the slam.
+function X.SlamAfterJump()
+	local jump = bot._slamJump
+	if jump == nil then
+		return false
+	end
+	local now = DotaTime()
+	if not echoSlamAbility:IsFullyCastable() then
+		bot._slamJump = nil
+		return false
+	end
+	-- On cooldown: he did jump.
+	local hasJumped = not jump.ability:IsFullyCastable()
+	if now > jump.untilAt then
+		bot._slamJump = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-ES] t=%.0f jump-slam-missed via=%s jumped=%s secs=%.1f heroes=%d",
+				now,
+				jump.via,
+				hasJumped and "yes" or "no",
+				now - jump.landAt,
+				(X.EchoSlamValue(bot:GetLocation()))
+			)
+		)
+		return false
+	end
+	if now < jump.landAt or not hasJumped or Fu.CanNotUseAbility(bot) then
+		return false
+	end
+	local worth, heroCount, echoes, kills = X.EchoSlamWorth(bot:GetLocation())
+	if not worth and heroCount < 2 then
+		return false
+	end
+	if not jump.logged then
+		jump.logged = true
+		LogSlam("after-" .. jump.via, heroCount, echoes, kills)
+	end
+	bot:Action_UseAbility(echoSlamAbility)
+	return true
 end
 -- Area opener (#228, AreaOpen.Try): ES's own slam value has to call the spot worth it too (EchoSlamWorth).
 function X.SlamOpenCheck(loc)
