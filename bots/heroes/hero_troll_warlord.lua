@@ -674,7 +674,7 @@ function X.ConsiderBattleTrance()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and nearbyAllies ~= nil
 			and #nearbyAllies >= 2
 			and Fu.IsAttacking(nearbyAllies[1])

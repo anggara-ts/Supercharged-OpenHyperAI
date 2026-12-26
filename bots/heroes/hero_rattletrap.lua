@@ -268,7 +268,7 @@ function X.ConsiderBatteryAssault()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end
@@ -421,7 +421,7 @@ function X.ConsiderRocketFlare()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end

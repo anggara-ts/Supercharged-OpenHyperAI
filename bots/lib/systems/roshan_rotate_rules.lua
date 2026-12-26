@@ -146,4 +146,98 @@ function RoshanRotateRules.CountsInTake(now, dist, outUntil)
 	return now <= outUntil + RoshanRotateRules.GRACE
 end
 
+-- Take turns tanking (#591). Live game on bebd18b, t=2242-2252 (37:22-37:32): Techies stepped out at 761 HP
+-- (`step-out hp=761 roshDmg3s=540`) and held out for HP only regen could bring (`step-out-hold hp=794 need=945`) while
+-- Terrorblade and Magnus tanked Roshan. Maintainer (2026-12-27): "bots should take turn tanking roshan. get out of the
+-- pit a second then back into the pit if there is healthy ally tanking roshan. if all team are unhealthy, retreat".
+-- A hitter is healthy when its HP is above HEALTHY_FACTOR times Roshan's damage to it over 3s: the margin the
+-- step-out is made at (mode_roshan_generic.lua, stepOutFactor 1.75; a design line, not game data).
+RoshanRotateRules.HEALTHY_FACTOR = 1.75
+-- A stepped-out hitter is out at least this many seconds before it may go back ("get out of the pit a second").
+RoshanRotateRules.TURN_MIN_OUT = 1
+-- It goes back only with more HP than this many times Roshan's 3s damage to it: enough to step out again when he
+-- turns back to it (a design line).
+RoshanRotateRules.BACK_FACTOR = 1
+-- The team leaves when nobody is healthy for this many seconds (one reading can catch a heal or a lifesteal late) ...
+RoshanRotateRules.LEAVE_CONFIRM = 1.5
+-- ... and stays off Roshan this long once it leaves.
+RoshanRotateRules.LEAVE_SECONDS = 12
+-- No team leave while Roshan is about to die: at or under FINISH_HP, or a time to kill of FINISH_TTK seconds or less
+-- (the step-out's own exemption is Roshan above 8%).
+RoshanRotateRules.FINISH_HP = 0.1
+RoshanRotateRules.FINISH_TTK = 6
+
+-- Is a unit with hp HP healthy against roshDmg3s (Roshan's damage to it over 3s)? nil when the damage is unknown.
+function RoshanRotateRules.Healthy(hp, roshDmg3s)
+	if hp == nil or roshDmg3s == nil or roshDmg3s <= 0 then
+		return nil
+	end
+	return hp > roshDmg3s * RoshanRotateRules.HEALTHY_FACTOR
+end
+
+-- Does a stepped-out hitter go back to hit? o = { outFor = seconds out, hp =, dmg3s = (its own HP and Roshan's 3s
+-- damage to it), tankAlly = Roshan's attack target is an ally other than this hitter, tankHp =, tankDmg3s =,
+-- foes = enemy heroes near }. Returns back (bool), why: "back", "short", "foes", "no-tank", "tank-hurt", "own-low".
+function RoshanRotateRules.TurnBack(o)
+	if (o.outFor or 0) < RoshanRotateRules.TURN_MIN_OUT then
+		return false, "short"
+	end
+	if (o.foes or 0) > 0 then
+		return false, "foes"
+	end
+	if not o.tankAlly then
+		return false, "no-tank"
+	end
+	if RoshanRotateRules.Healthy(o.tankHp, o.tankDmg3s) ~= true then
+		return false, "tank-hurt"
+	end
+	if o.hp == nil or o.dmg3s == nil or o.hp <= o.dmg3s * RoshanRotateRules.BACK_FACTOR then
+		return false, "own-low"
+	end
+	return true, "back"
+end
+
+-- Is nobody in the take healthy enough to tank? hitters: a list of { hp =, dmg3s = } (allies in the take); roshHp:
+-- Roshan's HP ratio (nil: unknown); ttk: TimeToKill (nil: unknown). A hitter whose damage is unknown counts as healthy.
+-- Returns leave (bool), why: "nobody-healthy", "healthy", "finishing", "no-hitters".
+function RoshanRotateRules.NobodyHealthy(hitters, roshHp, ttk)
+	if hitters == nil or #hitters == 0 then
+		return false, "no-hitters"
+	end
+	if roshHp ~= nil and roshHp <= RoshanRotateRules.FINISH_HP then
+		return false, "finishing"
+	end
+	if ttk ~= nil and ttk <= RoshanRotateRules.FINISH_TTK then
+		return false, "finishing"
+	end
+	for _, hitter in ipairs(hitters) do
+		if RoshanRotateRules.Healthy(hitter.hp, hitter.dmg3s) ~= false then
+			return false, "healthy"
+		end
+	end
+	return true, "nobody-healthy"
+end
+
+-- One team's leave state across readings: state = { since =, untilAt = } (nil: none); leave: this reading's
+-- NobodyHealthy verdict. A verdict held LEAVE_CONFIRM seconds starts a leave of LEAVE_SECONDS; a running leave is kept
+-- to its end whatever the readings. Returns the new state, leaving (bool), started (bool: this reading started it).
+function RoshanRotateRules.TeamLeaveStep(state, now, leave)
+	state = state or {}
+	if state.untilAt ~= nil and now < state.untilAt then
+		return state, true, false
+	end
+	state.untilAt = nil
+	if not leave then
+		state.since = nil
+		return state, false, false
+	end
+	state.since = state.since or now
+	if now - state.since >= RoshanRotateRules.LEAVE_CONFIRM then
+		state.untilAt = now + RoshanRotateRules.LEAVE_SECONDS
+		state.since = nil
+		return state, true, true
+	end
+	return state, false, false
+end
+
 return RoshanRotateRules

@@ -543,7 +543,7 @@ function X.ConsiderEchoSlash()
 			and Fu.CanBeAttacked(botTarget)
 			and bot:IsFacingLocation(botTarget:GetLocation(), 20)
 			and Fu.IsInRange(bot, botTarget, katanaDistance)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > 0.25
 		then
 			return BOT_ACTION_DESIRE_HIGH, "roshan"
@@ -784,7 +784,7 @@ function X.ConsiderRaptorDance()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
 			and hpRatio < 0.55
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and nearbyEnemies ~= nil
 			and #nearbyEnemies == 0
 		then
@@ -963,7 +963,7 @@ function X.ConsiderFalconRush()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > 0.25
 		then
 			return BOT_ACTION_DESIRE_HIGH

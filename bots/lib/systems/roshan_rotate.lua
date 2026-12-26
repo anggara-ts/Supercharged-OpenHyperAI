@@ -7,9 +7,15 @@
 --   RoshanRotate.Spot      where it stands meanwhile.
 --   RoshanRotate.KeepTake  Roshan unseen but last seen low (<= 50% within 15s) with our team at the pit: the take goes on.
 --   RoshanRotate.SteppedOut  allies outside the pit ring who still count as hitters (RoshanRotateRules.CountsInTake).
+--   RoshanRotate.TakeTurns  take turns tanking (#591): a stepped-out hitter goes back when Roshan hits a healthy ally;
+--                          the team leaves when nobody in the take is healthy.
 -- Logs (throttled per hero):
 --   [SHy-ROSH] t= <team> <hero> rosh-rotate hero= hp= roshHp= ttk= foes= out=yes|no   (rotate starts or steps out)
 --   [SHy-ROSH] t= <team> <hero> rosh-leave why= hp= roshHp= ttk= foes=                 (the take is left, and why)
+--   [SHy-ROSH] t= <team> <hero> rosh-turn back hp= out= tank= tankHp=                  (a stepped-out hitter goes back)
+--   [SHy-ROSH] t= <team> <hero> rosh-turn wait why= hp= out= tank=                     (it stays out, and why)
+--   [SHy-ROSH] t= <team> <hero> rosh-team-leave why=nobody-healthy hitters= roshHp= ttk= list=hero:hp/need,...
+--   [SHy-ROSH] t= <team> <hero> rosh-leave why=nobody-healthy hp= until=               (once per hero per team leave)
 local RoshanRotate = {}
 local Rules = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate_rules")
 
@@ -194,6 +200,185 @@ function RoshanRotate.SteppedOut(Fu, roshanLocation)
 		end
 	end
 	return count
+end
+
+-- Roshan's damage to unit over 3s: the engine's estimate, else his attack damage over 3s (the step-out's formula,
+-- mode_roshan_generic.lua). nil when it can't be read.
+function RoshanRotate.RoshDamage3s(roshanHandle, unit)
+	local okD, estimate = pcall(function()
+		return roshanHandle:GetEstimatedDamageToTarget(true, unit, 3.0, DAMAGE_TYPE_PHYSICAL)
+	end)
+	if okD and type(estimate) == "number" and estimate > 0 then
+		return estimate
+	end
+	local okA, damage = pcall(function()
+		local secondsPerAttack = roshanHandle:GetSecondsPerAttack() or 1
+		return (roshanHandle:GetAttackDamage() or 0) * 3 / math.max(0.5, secondsPerAttack)
+	end)
+	if okA and type(damage) == "number" and damage > 0 then
+		return damage
+	end
+	return nil
+end
+
+-- Is unit stepped out of Roshan's hits right now: a rotate stamp, a step-out stamp, or a step-out hold that may renew
+-- it (another branch's `_roshStepOutNeed` / `_roshStepOutCapAt`)?
+local function OutNow(unit, now)
+	return now < (unit._roshRotateUntil or -999)
+		or now < (unit._roshStepOutUntil or -999)
+		or unit._roshStepOutNeed ~= nil and now < (unit._roshStepOutCapAt or -999)
+end
+
+-- Ends this unit's step-out: the stamps, the hold's margin and cap, the team's one-out slot when it is this unit's.
+local function EndStepOut(Fu, unit)
+	unit._roshRotateUntil = nil
+	unit._roshStepOutUntil = nil
+	unit._roshStepOutNeed = nil
+	unit._roshStepOutCapAt = nil
+	unit._roshHoldOut = false
+	local states = Fu.Utils.GameStates
+	local out = states and states.roshStepOutTeam and states.roshStepOutTeam[unit:GetTeam()]
+	if out ~= nil and out.unit == unit then
+		states.roshStepOutTeam[unit:GetTeam()] = nil
+	end
+end
+
+-- Team leave states (RoshanRotateRules.TeamLeaveStep) and the last reading time per team.
+local teamLeave = {}
+local teamReadAt = {}
+-- The team's hitters are read at most this often (seconds).
+local TEAM_READ_EVERY = 0.5
+
+local function ShortName(unit)
+	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+-- One team reading: the allies in the take (in Roshan mode, hitting him, or stepped out, within TAKE_RANGE of him; no
+-- illusion, no Huskar), each with Roshan's 3s damage to it. Returns the NobodyHealthy verdict and a text list.
+local function ReadTeam(Fu, team, roshanHandle, now)
+	local hitters = {}
+	local names = {}
+	local roshLoc = roshanHandle:GetLocation()
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		if
+			Fu.IsValidHero(ally)
+			and ally:IsAlive()
+			and not ally:IsIllusion()
+			and ally:GetUnitName() ~= "npc_dota_hero_huskar"
+			and GetUnitToLocationDistance(ally, roshLoc) <= Rules.TAKE_RANGE
+			and (
+				ally:GetActiveMode() == BOT_MODE_ROSHAN
+				or ally:GetAttackTarget() == roshanHandle
+				or RoshanRotate.RecentlyOut(ally, now)
+			)
+		then
+			local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
+			hitters[#hitters + 1] = { hp = ally:GetHealth(), dmg3s = dmg }
+			names[#names + 1] = string.format(
+				"%s:%d/%d",
+				ShortName(ally),
+				ally:GetHealth(),
+				math.floor((dmg or 0) * Rules.HEALTHY_FACTOR)
+			)
+		end
+	end
+	local roshHp = roshanHandle:GetHealth() / math.max(1, roshanHandle:GetMaxHealth())
+	-- Stay notes his HP only while he is above 50% (Fu.ShouldLeaveRoshanFight returns before it below that).
+	tracks[team] = Rules.NoteHp(tracks[team], now, roshHp)
+	local ttk = Rules.TimeToKill(roshHp, Rules.DropRate(tracks[team], now))
+	local leave, why = Rules.NobodyHealthy(hitters, roshHp, ttk)
+	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk
+end
+
+-- Take turns tanking (#591), called first by Fu.ShouldLeaveRoshanFight for every hero but Huskar.
+--   A stepped-out hitter goes back to hit after TURN_MIN_OUT seconds when Roshan hits a healthy ally
+--   (RoshanRotateRules.TurnBack): its stamps and hold end ([SHy-ROSH] rosh-turn back).
+--   When nobody in the take is healthy for LEAVE_CONFIRM seconds and Roshan is not about to die
+--   (RoshanRotateRules.NobodyHealthy), the whole team leaves Roshan for LEAVE_SECONDS ([SHy-ROSH] rosh-team-leave, then
+--   rosh-leave why=nobody-healthy per hero): returns true, which sends the hero out of the pit and toward home.
+function RoshanRotate.TakeTurns(Fu, unit)
+	local now = DotaTime()
+	local team = unit:GetTeam()
+	local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
+	local seen = Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen()
+	local out = OutNow(unit, now)
+	local inTake = out or unit:GetActiveMode() == BOT_MODE_ROSHAN
+	-- The team reading, at most every TEAM_READ_EVERY seconds per team, only while this hero is in a take.
+	if seen and inTake and now >= (teamReadAt[team] or -999) then
+		teamReadAt[team] = now + TEAM_READ_EVERY
+		local leave, why, n, list, roshHp, ttk = ReadTeam(Fu, team, roshanHandle, now)
+		local state, _, started = Rules.TeamLeaveStep(teamLeave[team], now, leave)
+		teamLeave[team] = state
+		if started then
+			Log(
+				unit,
+				"rosh-team-leave why=%s hitters=%d roshHp=%.2f ttk=%s list=%s",
+				why,
+				n,
+				roshHp,
+				TtkText(ttk),
+				list
+			)
+		end
+	end
+	local state = teamLeave[team]
+	if state ~= nil and state.untilAt ~= nil and now < state.untilAt then
+		if out then
+			EndStepOut(Fu, unit)
+		end
+		if unit._roshTeamLeaveLogged ~= state.untilAt then
+			unit._roshTeamLeaveLogged = state.untilAt
+			Log(unit, "rosh-leave why=nobody-healthy hp=%.2f until=%.0f", Fu.GetHP(unit), state.untilAt)
+		end
+		return true
+	end
+	if not out then
+		unit._roshTurnOutAt = nil
+		return false
+	end
+	unit._roshTurnOutAt = unit._roshTurnOutAt or now
+	if not seen or now < (unit._roshTurnReadAt or -999) then
+		return false
+	end
+	unit._roshTurnReadAt = now + 0.2
+	local tank = roshanHandle:GetAttackTarget()
+	local tankAlly = Fu.IsUnitValid(tank) and tank ~= unit and tank:GetTeam() == team and tank:IsAlive()
+	local back, why = Rules.TurnBack({
+		outFor = now - unit._roshTurnOutAt,
+		hp = unit:GetHealth(),
+		dmg3s = RoshanRotate.RoshDamage3s(roshanHandle, unit),
+		tankAlly = tankAlly,
+		tankHp = tankAlly and tank:GetHealth() or nil,
+		tankDmg3s = tankAlly and RoshanRotate.RoshDamage3s(roshanHandle, tank) or nil,
+		foes = FoesNear(Fu, unit, roshanHandle:GetLocation()),
+	})
+	local tankName = tankAlly and (string.gsub(tank:GetUnitName(), "npc_dota_hero_", "")) or "-"
+	if back then
+		Log(
+			unit,
+			"rosh-turn back hp=%d out=%.1f tank=%s tankHp=%d",
+			unit:GetHealth(),
+			now - unit._roshTurnOutAt,
+			tankName,
+			tank:GetHealth()
+		)
+		EndStepOut(Fu, unit)
+		unit._roshTurnOutAt = nil
+		return false
+	end
+	if why ~= "short" and (why ~= unit._roshTurnWhy or now >= (unit._roshTurnLogAt or -999)) then
+		unit._roshTurnWhy = why
+		unit._roshTurnLogAt = now + LOG_EVERY
+		Log(
+			unit,
+			"rosh-turn wait why=%s hp=%d out=%.1f tank=%s",
+			why,
+			unit:GetHealth(),
+			now - unit._roshTurnOutAt,
+			tankName
+		)
+	end
+	return false
 end
 
 return RoshanRotate

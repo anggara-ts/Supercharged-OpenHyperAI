@@ -324,7 +324,7 @@ function X.ConsiderSearingChains()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and not Fu.IsDisabled(botTarget)
 			and Fu.GetHP(botTarget) > 0.2
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and #nearbyEnemies == 0
 		then
 			return BOT_ACTION_DESIRE_HIGH
@@ -528,7 +528,7 @@ function X.ConsiderSleightOfFist()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.GetHP(botTarget) > 0.2
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and #nearbyEnemies == 0
 			and DotaTime() >= lastSleight.time + chargeRestoreTime / 1.5
 		then
@@ -618,7 +618,7 @@ function X.ConsiderFlameGuard()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and #nearbyEnemies == 0
 		then
 			return BOT_ACTION_DESIRE_HIGH

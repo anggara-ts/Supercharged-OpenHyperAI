@@ -688,7 +688,7 @@ function X.ConsiderFeastOfSouls()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, attackRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end

@@ -818,7 +818,7 @@ function X.ConsiderIlluminate()
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange)
 			and Fu.CanBeAttacked(botTarget)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "roshan"
 		end
@@ -1104,7 +1104,7 @@ function X.ConsiderSolarBind()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not botTarget:HasModifier("modifier_roshan_spell_block")
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget

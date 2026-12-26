@@ -1153,7 +1153,7 @@ function X.ConsiderAlacrity()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) and bestAlly ~= nil then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bestAlly, botTarget, 1000) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bestAlly, botTarget, 1000) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH, bestAlly
 		end
 	end
@@ -1276,7 +1276,7 @@ function X.ConsiderChaosMeteor()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH, X.AdjustCMLocation(botTarget:GetLocation(), botTarget)
 		end
 	end
@@ -1461,7 +1461,7 @@ function X.ConsiderSunstrike()
 			end
 		end
 	end
-	if Fu.IsDoingRoshan(bot) and Fu.IsRoshan(botTarget) and isAttacking then
+	if Fu.IsDoingRoshan(bot) and Fu.IsRoshan(botTarget) and Fu.IsHittingRoshan(bot) then
 		return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 	end
 	if Fu.IsDoingTormentor(bot) and Fu.IsTormentor(botTarget) and isAttacking then
@@ -1491,7 +1491,7 @@ function X.ConsiderForgeSpirit()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end

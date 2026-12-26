@@ -372,7 +372,7 @@ function X.ConsiderSwashbuckle()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and bot:IsFacingLocation(botTarget:GetLocation(), 10)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
@@ -536,7 +536,7 @@ function X.ConsiderShieldCrash()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and bot:IsFacingLocation(botTarget:GetLocation(), 15)
 		then
 			return BOT_ACTION_DESIRE_HIGH

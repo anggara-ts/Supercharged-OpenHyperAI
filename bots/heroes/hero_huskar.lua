@@ -356,7 +356,7 @@ function X.ConsiderQ()
 			and Fu.IsInRange(bot, botTarget, radius)
 			and Fu.GetHP(botTarget) > 0.3
 			and Fu.GetHP(bot) > 0.45
-			and Fu.IsAttacking(bot)
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end

@@ -326,7 +326,7 @@ function X.ConsiderTelekinesis()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and Fu.IsAttacking(bot)
+			and Fu.IsHittingRoshan(bot)
 			and botTarget:HasModifier("modifier_roshan_spell_block")
 		then
 			return BOT_ACTION_DESIRE_LOW, botTarget

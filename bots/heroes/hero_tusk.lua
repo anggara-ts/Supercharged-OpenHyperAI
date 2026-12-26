@@ -616,7 +616,7 @@ function X.ConsiderDrinkingBuddies()
 					Fu.IsRoshan(botTarget)
 					and Fu.CanBeAttacked(botTarget)
 					and Fu.IsInRange(bot, botTarget, 500)
-					and isAttacking
+					and Fu.IsHittingRoshan(bot)
 				then
 					return BOT_ACTION_DESIRE_HIGH, allyHero
 				end
@@ -805,7 +805,7 @@ function X.ConsiderSnowball()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
@@ -929,7 +929,7 @@ function X.ConsiderTagTeam()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and nearbyAllies ~= nil
 			and #nearbyAllies >= 2
 			and Fu.IsAttacking(nearbyAllies[1])
@@ -1059,7 +1059,7 @@ function X.ConsiderWalrusPunch()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and nearbyAllies ~= nil
 			and #nearbyAllies >= 2
 			and Fu.IsAttacking(nearbyAllies[1])

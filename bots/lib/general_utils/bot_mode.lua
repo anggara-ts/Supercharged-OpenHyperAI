@@ -84,6 +84,23 @@ local function installBotMode(Fu)
 		end
 		return unit:GetActiveMode() == BOT_MODE_ROSHAN
 	end
+	-- The "is attacking" gate of the hero files' Roshan spell rules (#591): attacking (Fu.IsAttacking), or stepped out of
+	-- Roshan's hits in a take (a rotate or step-out stamp) with Roshan in sight. A ranged hero standing out of his reach
+	-- casts its Roshan spells instead of nothing (live game on bebd18b, 37:22-37:45: Techies out for 20s, no cast).
+	function Fu.IsSteppedOutOfRoshan(unit)
+		if not Fu.IsUnitValid(unit) or unit:GetActiveMode() ~= BOT_MODE_ROSHAN then
+			return false
+		end
+		local now = DotaTime()
+		if now >= (unit._roshRotateUntil or -999) and now >= (unit._roshStepOutUntil or -999) then
+			return false
+		end
+		local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
+		return Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen()
+	end
+	function Fu.IsHittingRoshan(unit)
+		return Fu.IsAttacking(unit) or Fu.IsSteppedOutOfRoshan(unit)
+	end
 	-- Leave the pit when this hero is low and Roshan is still healthy. Stay out until
 	-- 60% HP so they do not step back in on the next heal tick. Huskar wants to be low.
 	function Fu.ShouldLeaveRoshanFight(unit)
@@ -92,6 +109,12 @@ local function installBotMode(Fu)
 		end
 		if unit:GetUnitName() == "npc_dota_hero_huskar" then
 			return false
+		end
+		-- Take turns tanking (#591, roshan_rotate.lua): a stepped-out hitter goes back when Roshan hits a healthy ally,
+		-- and the whole team leaves when nobody in the take is healthy (also under 50% Roshan HP). First, so it runs
+		-- before the step-out hold that reads the stamps it ends.
+		if require(GetScriptDirectory() .. "/lib/systems/roshan_rotate").TakeTurns(Fu, unit) then
+			return true
 		end
 		local hpRatio = Fu.GetHP(unit)
 		local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle

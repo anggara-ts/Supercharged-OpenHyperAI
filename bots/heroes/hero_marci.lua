@@ -550,7 +550,7 @@ function X.ConsiderRebound()
 						Fu.IsRoshan(botTarget)
 						and Fu.CanBeAttacked(botTarget)
 						and Fu.IsInRange(allyUnit, botTarget, landingRadius)
-						and isAttacking
+						and Fu.IsHittingRoshan(bot)
 						and manaAfter > manaThreshold + 0.1
 					then
 						return BOT_ACTION_DESIRE_HIGH, allyUnit

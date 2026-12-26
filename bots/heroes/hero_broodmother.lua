@@ -192,7 +192,7 @@ function X.ConsiderInsatiableHunger()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
@@ -295,7 +295,7 @@ function X.ConsiderSpinWeb()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not DoesLocationHaveWeb(botTarget:GetLocation(), radius)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
