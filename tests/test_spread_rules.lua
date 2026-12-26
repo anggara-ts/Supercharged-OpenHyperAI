@@ -899,3 +899,300 @@ T.test("spread pass: an area cast on the group prints caught=, caughtSpread= and
 	T.eq(g.printed("[SHy-SPREAD]", "formation="), 0, "no formation start line or field (2026-12-24 decision)")
 	T.eq(g.printed("[SHy-SPREAD]", "slotted="), 0, "no slotted= field")
 end)
+
+-- #518 push (maintainer 2026-12-27: "#518 also cover push"). The pure rules first.
+T.test("push hold-back rules: group size, centre, wait range, cast reach (#518)", function()
+	local R = rules()
+	T.eq(R.MinGroup("push"), 4, "a push needs 4")
+	T.eq(R.MinGroup("defend"), 3, "a defend wait needs 3")
+	T.eq(R.MinGroup(nil), 3, "no kind: 3")
+	T.ok(R.PushWait(1500, false), "a pusher 1500 from the building reports")
+	T.ok(not R.PushWait(1700, false), "1700 away: no wait")
+	T.ok(R.PushWait(2400, true), "the follower behind the pushers still reports")
+	T.ok(not R.PushWait(nil, true), "no distance: no wait")
+	local points = { { id = 1, x = 0, y = 0 }, { id = 2, x = 100, y = 0 }, { id = 3, x = -900, y = 0 } }
+	local cx, cy = R.PushCentre(points, 3)
+	T.near(cx, 50, 1e-6, "the follower is left out of the centre")
+	T.near(cy, 0, 1e-6)
+	T.eq(R.PushCentre({ { id = 3, x = 0, y = 0 } }, 3), nil, "nobody left: nil")
+	-- Game 257 t=1835: three Dire bots in push mode, Naga and Invoker farming beside them.
+	T.eq(R.PushSize(3, { { x = 200, y = 0 }, { x = 0, y = 650 }, { x = 3000, y = 0 } }, 0, 0), 5, "two heroes beside")
+	T.eq(R.PushSize(3, {}, 0, 0), 3, "three pushers alone")
+	-- Cast reach: the longest ally spell, or the longest unit / point spell of any target team.
+	local spells = {
+		{ name = "lion_impale", team = 2, behavior = 16, range = 650 },
+		{ name = "lion_voodoo", team = 2, behavior = 8, range = 575 },
+		{ name = "lion_passive", team = 2, behavior = 2 + 8, range = 2000 },
+	}
+	local reach, by = R.CastReach(spells)
+	T.eq(reach, 650, "Earth Spike's 650")
+	T.eq(by, "lion_impale")
+	T.eq(R.Reach(spells), nil, "no ally spell")
+	T.eq(R.CastReach({ { name = "lich_frost_shield", team = 1, behavior = 8, range = 800 } }), 800, "an ally spell")
+	T.eq(R.CastReach({}), nil, "none")
+	-- Push hold distance against Reverse Polarity (430): HoldDistance 700, Earth Spike 650 in reach.
+	local dist, covers = R.FollowerDist(R.HoldDistance(430), 650, 430)
+	T.eq(dist, 650, "held at Earth Spike's reach")
+	T.eq(covers, true)
+	-- The start reads why=push and keeps its kind; a push of 3 does not start.
+	local s = { now = 900, gameTime = 900, threat = { vs = "magnataur", spell = "x", radius = 430 }, follower = 5 }
+	s.groupN, s.kind = 3, "push"
+	T.eq(R.HoldStep(nil, s), nil, "3 pushers: no hold")
+	s.groupN = 4
+	local hold, event, why = R.HoldStep(nil, s)
+	T.eq(event, "start")
+	T.eq(why, "push", "its own why")
+	T.eq(hold.kind, "push", "the hold keeps its kind")
+	s.groupN, s.kind = 3, "defend"
+	T.eq(select(3, R.HoldStep(nil, s)), "unseen", "a defend wait of 3 starts why=unseen")
+end)
+
+-- The team pass with five pushers at a building on the mid lane, the stub's Lion (bot 5) the pos 5.
+local function pushGame(opts)
+	opts = opts or {}
+	local g = spreadGame({ unseen = opts.unseen, count = 5, time = opts.time })
+	g.restore = setPositions(g, { 1, 2, 3, 4, 5 })
+	g.building = Vector(1500, 0, 0)
+	for i, unit in ipairs(g.bots) do
+		unit._loc = Vector(1000, -100 + (i - 1) * 50, 0)
+		local pushing = i <= (opts.pushers or 5)
+		unit.GetActiveMode = function()
+			return pushing and BOT_MODE_PUSH_TOWER_MID or BOT_MODE_FARM
+		end
+		-- No learned spells: the follower's reach is the usual distance.
+		T.stub.setSlots(unit, {})
+	end
+	if opts.enemy ~= nil then
+		T.stub.teams[TEAM_DIRE][4]._name = opts.enemy
+	end
+	g.push = function()
+		local spots = {}
+		for i, unit in ipairs(g.bots) do
+			if i <= (opts.pushers or 5) then
+				spots[i] = g.Spread.PushHold(unit, LANE_MID, g.building)
+			end
+		end
+		return spots
+	end
+	return g
+end
+
+T.test("spread pass: five pushers against an unseen Earthshaker hold the pos 5 back, in reach (#518)", function()
+	local g = pushGame({ unseen = true })
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback hero=lion", "why=push", "kind=push", "group=5", "dist=900", "pos=5"),
+		1,
+		"the push hold-back line"
+	)
+	local spots = g.push()
+	for i = 1, 4 do
+		T.eq(spots[i], nil, "pusher " .. i .. " pushes on")
+	end
+	T.ok(spots[5] ~= nil, "the pos 5 gets a spot")
+	-- 900 behind the other four pushers' centre (x = 1000) along the lane (the stub's axis is +x).
+	T.near(spots[5].x, 100, 1e-6, "900 behind the pushers")
+	-- It walks there: the spot stays (the follower is not in the centre), and the hold runs on.
+	g.bots[5]._loc = Vector(spots[5].x, spots[5].y, 0)
+	for _ = 1, 3 do
+		T.stub.time = T.stub.time + 1
+		spots = g.push()
+		g.Spread.Tick(g.bots[1])
+	end
+	spots = g.push()
+	T.near(spots[5].x, 100, 1e-6, "the same spot with the follower standing on it")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "no end (no why=left)")
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "spot=push", "slot=back"), 1, "the follower's pack line")
+	g.restore()
+end)
+
+T.test("spread pass: a push of 3 is unchanged; 3 pushers with 2 heroes beside them hold one back (#518)", function()
+	local alone = pushGame({ unseen = true, pushers = 3 })
+	for _, unit in ipairs({ alone.bots[4], alone.bots[5] }) do
+		unit._loc = Vector(-3000, 0, 0)
+	end
+	alone.push()
+	alone.Spread.Tick(alone.bots[1])
+	T.eq(alone.printed("[SHy-SPREAD]", "holdback"), 0, "3 pushers alone: no hold-back and no skip line")
+	alone.restore()
+	-- Game 257 t=1835: the pushers include the pos 5; the two cores farm beside them.
+	local g = pushGame({ unseen = true, pushers = 3 })
+	g.restore()
+	g.restore = setPositions(g, { 5, 4, 3, 1, 2 })
+	g.bots[1]._name = "npc_dota_hero_lion"
+	g.bots[2]._name = "npc_dota_hero_rubick"
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(
+		g.printed("[SHy-SPREAD]", "holdback hero=lion", "why=push", "group=5"),
+		1,
+		"held: five bodies, a pusher picked"
+	)
+	g.restore()
+end)
+
+T.test("spread pass: a push with no listed hero, or Earthshaker seen far, holds nobody (#518)", function()
+	local none = pushGame({ unseen = true, enemy = "npc_dota_hero_lina" })
+	none.push()
+	none.Spread.Tick(none.bots[1])
+	T.eq(none.printed("[SHy-SPREAD]", "holdback"), 0, "no listed hero: nothing")
+	none.restore()
+	local far = pushGame()
+	_G.GetHeroLastSeenInfo = function()
+		return { { location = Vector(7000, 6000, 0), time_since_seen = 0 } }
+	end
+	far.push()
+	far.Spread.Tick(far.bots[1])
+	T.eq(far.printed("[SHy-SPREAD]", "holdback"), 0, "seen 8000 away: nothing")
+	far.restore()
+	-- Seen 2000 from the pushers (within 4000): a push hold.
+	local near = pushGame()
+	_G.GetHeroLastSeenInfo = function()
+		return { { location = Vector(3000, 0, 0), time_since_seen = 0 } }
+	end
+	near.push()
+	near.Spread.Tick(near.bots[1])
+	T.eq(near.printed("[SHy-SPREAD]", "holdback ", "why=push"), 1, "seen near: held")
+	near.restore()
+	-- A defend wait with Earthshaker in sight still starts none (unchanged).
+	local defend = spreadGame()
+	_G.GetHeroLastSeenInfo = function()
+		return { { location = Vector(3000, 0, 0), time_since_seen = 0 } }
+	end
+	defend.hold()
+	defend.Spread.Tick(defend.bots[1])
+	T.eq(defend.printed("[SHy-SPREAD]", "holdback"), 0, "defend: seen, none")
+end)
+
+T.test("spread pass: Reverse Polarity on a push hold: the follower is out, the hold ends why=cast (#518)", function()
+	local g = pushGame({ unseen = true, enemy = "npc_dota_hero_magnataur" })
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	-- Reverse Polarity's 430 + 200 is under HOLD_MIN: 700 behind the pushers' centre.
+	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=lion", "vs=magnataur", "why=push", "dist=700"), 1, "held at 700")
+	local spot = g.push()[5]
+	g.bots[5]._loc = Vector(spot.x, spot.y, 0)
+	T.stub.time = T.stub.time + 1
+	g.Spread.OnCast({
+		spell = "magnataur_reverse_polarity",
+		team = TEAM_DIRE,
+		heroName = "npc_dota_hero_magnataur",
+		caster = {
+			CanBeSeen = function()
+				return false
+			end,
+			GetLocation = function()
+				return Vector(1000, 0, 0)
+			end,
+		},
+	})
+	T.eq(
+		g.printed("[SHy-SPREAD]", "area-cast", "caught=4", "hold=on", "follower=lion", "out=yes", "kind=push"),
+		1,
+		"the area-cast line: four caught, the follower out"
+	)
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "why=cast", "kind=push"), 1, "ended by the cast")
+	g.restore()
+end)
+
+T.test("Roshan hold-back marker: set while the follower holds at the pit (#518, 2026-12-27)", function()
+	local g = spreadGame({ unseen = true })
+	local restore = setPositions(g, { 1, 2, 3, 4 })
+	local pit = Vector(-2000, 1500, 0)
+	for _, unit in ipairs(g.bots) do
+		unit._loc = Vector(pit.x, pit.y, 0)
+		g.Spread.RoshanHold(unit, pit)
+	end
+	g.Spread.Tick(g.bots[1])
+	for _, unit in ipairs(g.bots) do
+		g.Spread.RoshanHold(unit, pit)
+	end
+	T.near(g.bots[4]._roshHoldbackUntil or -1, T.stub.time + 1, 1e-6, "the follower carries the marker")
+	for i = 1, 3 do
+		T.eq(g.bots[i]._roshHoldbackUntil, nil, "the hitters do not, bot " .. i)
+	end
+	-- Earthshaker dies: the hold ends and the marker is cleared.
+	_G.IsHeroAlive = function(pid)
+		return pid ~= T.stub.PLAYER_IDS[TEAM_DIRE][4]
+	end
+	T.stub.time = T.stub.time + 1
+	for _, unit in ipairs(g.bots) do
+		g.Spread.RoshanHold(unit, pit)
+	end
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "why=dead", "kind=roshan"), 1, "ended")
+	T.eq(g.bots[4]._roshHoldbackUntil, nil, "the marker is cleared")
+	restore()
+end)
+
+-- The Roshan take's held member (maintainer 2026-12-27 on #518: "since the support no longer be able to hit roshan
+-- from outside pit, do you need to adjust the strength calculation to start roshan?").
+T.test("Roshan take: the member the hold-back would keep out, seen or not (#518)", function()
+	local g = spreadGame({ count = 5 })
+	local restore = setPositions(g, { 1, 2, 3, 4, 5 })
+	-- Earthshaker in sight (the default stub): the take still counts him as a threat.
+	local id, name = g.Spread.RoshanHeld(g.bots)
+	T.eq(id, g.bots[5]:GetPlayerID(), "the pos 5 is held")
+	T.eq(name, "lion")
+	-- Two members: no hold-back group, nobody held.
+	T.eq(g.Spread.RoshanHeld({ g.bots[1], g.bots[5] }), nil, "fewer than 3: nobody")
+	restore()
+	local early = spreadGame({ count = 5, time = 300 })
+	T.eq(early.Spread.RoshanHeld(early.bots), nil, "before 6:00: nobody")
+	local R = rules()
+	T.eq(R.TakeThreat({ { alive = false, ult = "ready" }, { alive = true, ult = "cooldown" } }), nil, "none")
+	T.eq(R.TakeThreat({ { vs = "a", alive = true, ult = "unknown" } }).vs, "a", "alive, not on cooldown")
+	T.eq(R.HeldForTake({ ult = "cooldown" }, 900, { {}, {}, {} }), nil, "on cooldown: nobody")
+end)
+
+T.test("Roshan take: the held member counts its spell damage only (game 257 t=1438 numbers, #518)", function()
+	local R = rules()
+	-- Game 257 t=1438 commit: fit=group(tank=20,half=17,avg=0.99,n=5,low=3,dps=886,hit=262,spellDps=61)
+	-- members=terrorblade:0.96,bloodseeker:1.00,magnataur:1.00,techies:1.00,wisp:1.00. The line gives totals only:
+	-- each member's right-click dps, spell dps, HP and Roshan's damage on him below are an assumption that adds up to
+	-- them (Techies 60 of the 886 and 20 of the 61).
+	local members = {
+		{ id = 1, name = "terrorblade", dps = 330, spellDps = 0, hp = 2300, maxHp = 2400, roshDps = 170 },
+		{ id = 2, name = "bloodseeker", dps = 260, spellDps = 21, hp = 2000, maxHp = 2000, roshDps = 170 },
+		{ id = 3, name = "magnataur", dps = 136, spellDps = 20, hp = 2200, maxHp = 2200, roshDps = 170 },
+		{ id = 4, name = "techies", dps = 60, spellDps = 20, hp = 1500, maxHp = 1500, roshDps = 170 },
+		{ id = 5, name = "wisp", dps = 100, spellDps = 0, hp = 1700, maxHp = 1700, roshDps = 170 },
+	}
+	local all, allDps, allSpell, none = R.SplitHeld(members, nil)
+	T.eq(#all, 5, "nobody held: five members")
+	T.near(allDps, 886, 1e-6, "dps=886")
+	T.near(allSpell, 61, 1e-6, "spellDps=61")
+	T.eq(none, nil)
+	local kept, keptDps, keptSpell, held = R.SplitHeld(members, 4)
+	T.eq(#kept, 4, "Techies held: four tank and hit")
+	T.near(keptDps, 826, 1e-6, "his right-click leaves the dps")
+	T.near(keptSpell, 61, 1e-6, "his spells still count")
+	T.eq(held.name, "techies")
+	-- The fit itself (#87's RoshanRules.GroupFit), when this build has it: four tank less and hit less than five.
+	local ok, RoshanRules = pcall(require, GetScriptDirectory() .. "/lib/systems/roshan_rules")
+	if ok and type(RoshanRules) == "table" and type(RoshanRules.GroupFit) == "function" then
+		local roshMax = 6000 + 130 * 1438 / 60
+		local _, _, five = RoshanRules.GroupFit({
+			members = all,
+			groupDps = allDps,
+			spellDps = allSpell,
+			roshHp = roshMax,
+			roshMax = roshMax,
+		})
+		local _, why, four = RoshanRules.GroupFit({
+			members = kept,
+			groupDps = keptDps,
+			spellDps = keptSpell,
+			roshHp = roshMax,
+			roshMax = roshMax,
+		})
+		T.ok(string.find(why, "n=4", 1, true) ~= nil, "the fit reads n=4")
+		T.ok(four.tank < five.tank, "less tanking time without him")
+		T.ok(four.half > five.half, "a longer time to half HP")
+	end
+end)
