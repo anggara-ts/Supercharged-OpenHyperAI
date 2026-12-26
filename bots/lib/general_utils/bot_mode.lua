@@ -92,7 +92,14 @@ local function installBotMode(Fu)
 			return false
 		end
 		local now = DotaTime()
-		if now >= (unit._roshRotateUntil or -999) and now >= (unit._roshStepOutUntil or -999) then
+		-- A support #518 holds back from the pit against a big area spell (`_roshHoldbackUntil`, kind=roshan) counts
+		-- too: it casts at Roshan from where it stands, without walking in (maintainer, 2026-12-27, game 257 t=2248:
+		-- Techies held ~950 from Roshan for 27 s casting nothing).
+		if
+			now >= (unit._roshRotateUntil or -999)
+			and now >= (unit._roshStepOutUntil or -999)
+			and now >= (unit._roshHoldbackUntil or -999)
+		then
 			return false
 		end
 		local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
