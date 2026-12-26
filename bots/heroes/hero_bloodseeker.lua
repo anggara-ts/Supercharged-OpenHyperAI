@@ -397,17 +397,22 @@ function X.ConsiderR()
 				return BOT_ACTION_DESIRE_HIGH, botTarget
 			end
 			-- fix: a0 counts Bloodseeker himself, so ">= 2" meant a solo gank never ruptured. Alone,
-			-- rupture a target already below half HP (it cannot run without bleeding).
-			if Fu.GetHP(botTarget) < 0.5 and not Fu.IsSuspiciousIllusion(botTarget) then
+			-- rupture a target already below half HP (it cannot run without bleeding), or one running from him at
+			-- any HP: Rupture deals 45/50/55% of the distance moved for 7/9/11 s (datafeed hero_id=4), so a fleeing
+			-- hero either bleeds or stops for his hits (live game 236, 10:45-11:15: he chased Windranger from 93% to
+			-- 37% HP before the first Rupture).
+			local fleeing = Fu.IsChasingTarget(bot, botTarget)
+			if (Fu.GetHP(botTarget) < 0.5 or fleeing) and not Fu.IsSuspiciousIllusion(botTarget) then
 				if DotaTime() >= (bot._bsRuptureLogAt or -999) then
 					bot._bsRuptureLogAt = DotaTime() + 10
 					pcall(
 						print,
 						string.format(
-							"[SHy-BLOODSEEKER] t=%.0f rupture solo %s hp=%.2f",
+							"[SHy-BLOODSEEKER] t=%.0f rupture solo %s hp=%.2f fleeing=%s",
 							DotaTime(),
 							(string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")),
-							Fu.GetHP(botTarget)
+							Fu.GetHP(botTarget),
+							tostring(fleeing)
 						)
 					)
 				end

@@ -67,6 +67,17 @@ T.test("Keeper of the Light pos 4/5: Scepter, Urn (pos 4) and Force Staff, no So
 	end
 end)
 
+-- #330 (game 110 review): Huskar's first boots came at 20-26 min with the Armlet first in his lists.
+T.test("Huskar: Boots of Speed before the Armlet, then Phase Boots, in every position", function()
+	for slot = 1, 5 do
+		local list = buyList("hero_huskar", slot)
+		local boots, armlet = indexOf(list, "item_boots"), indexOf(list, "item_armlet")
+		T.ok(boots ~= nil and armlet ~= nil and boots < armlet, "pos " .. slot .. " Boots of Speed before the Armlet")
+		local phase = indexOf(list, "item_phase_boots")
+		T.ok(phase ~= nil and boots < phase, "pos " .. slot .. " Phase Boots after the Boots of Speed")
+	end
+end)
+
 T.test("Arc Warden: no Spirit Vessel, Diffusal Blade or Disperser", function()
 	for slot = 1, 5 do
 		local list = buyList("hero_arc_warden", slot)
