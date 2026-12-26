@@ -7,6 +7,9 @@
 --   stronger   Fu.WeAreStronger counts heroes only
 --   retreat    RefreshNearby (mode_retreat_generic.lua) needs heroes, and three summons: Warlock's golem, Undying's
 --              Tombstone, Phoenix's Supernova. With one of those heroes in the game it keeps the full list.
+-- A fourth switch, `summons`, is in retreat's GetUnitDesire: it walked the whole map once per illusion, golem,
+-- spiderling or eidolon near the bot, with the same answer for every unit of one name. On, it does so once per name,
+-- and asks whom a unit chases only for the three kinds whose rule reads it.
 -- The hero lists cover the whole map. GetNearbyHeroes does not fit: it ends at 1600, and defend asks WeAreStronger
 -- about 2500.
 --
@@ -16,6 +19,9 @@
 --   parity-failed  a hero or a summon the narrow list does not have: the old code runs from then on
 --   bench          every 5 minutes: <call>=<microseconds per call>/<units it gave>, totals of the game so far;
 --                  when=fight is with 2 or more enemy heroes within 1600 of the bot that asked
+--   steps          every 5 minutes: where retreat's GetDesire spends its time, in microseconds per call, in the
+--                  frames of the old code (arm=off) and with every switch on (arm=all). total= is without check=,
+--                  the time of the check and the timing themselves. A call that returns early skips the later steps
 local PerfAb = require(GetScriptDirectory() .. "/dev/perf_ab")
 local UnitScan = {}
 
@@ -25,7 +31,8 @@ UnitScan.switch = PerfAb.Define({
 		{ name = "druid", on = { "druid" } },
 		{ name = "stronger", on = { "stronger" } },
 		{ name = "retreat", on = { "retreat" } },
-		{ name = "all", on = { "druid", "stronger", "retreat" } },
+		{ name = "summons", on = { "summons" } },
+		{ name = "all", on = { "druid", "stronger", "retreat", "summons" } },
 	},
 })
 
@@ -263,6 +270,59 @@ local function TimeOne(Fu, bot)
 	total.batches = total.batches + 1
 end
 
+-- The steps of retreat's GetDesire: Lap(name) ends the running step and starts `name`.
+local STEPS = {
+	"entry",
+	"exits",
+	"check",
+	"near",
+	"strength",
+	"holds",
+	"summons",
+	"hard",
+	"roshan",
+	"status",
+	"creepLow",
+	"run",
+	"score",
+	"after",
+}
+local STEP_ARMS = { off = "off", off2 = "off", ["units.all"] = "all" }
+local stepTotals = { off = { polls = 0 }, all = { polls = 0 } }
+local pollTotals, stepName, stepAt = nil, nil, nil
+
+function UnitScan.Lap(name)
+	if pollTotals == nil then
+		return
+	end
+	local now = RealTime()
+	if stepName ~= nil then
+		pollTotals[stepName] = (pollTotals[stepName] or 0) + now - stepAt
+	end
+	stepName, stepAt = name, now
+end
+
+local function EndPoll(...)
+	UnitScan.Lap(nil)
+	pollTotals = nil
+	return ...
+end
+
+-- Returns retreat's GetDesire with its steps timed.
+function UnitScan.TimePoll(getDesire)
+	if RealTime == nil then
+		return getDesire
+	end
+	return function(...)
+		pollTotals, stepName = stepTotals[STEP_ARMS[PerfAb.Arm()]], nil
+		if pollTotals ~= nil then
+			pollTotals.polls = pollTotals.polls + 1
+		end
+		UnitScan.Lap("entry")
+		return EndPoll(getDesire(...))
+	end
+end
+
 local function Report(bot)
 	local now, name = DotaTime(), HeroName(bot)
 	print(
@@ -303,6 +363,28 @@ local function Report(bot)
 					name,
 					when,
 					batches,
+					table.concat(parts, " ")
+				)
+			)
+		end
+	end
+	for _, arm in ipairs({ "off", "all" }) do
+		local totals = stepTotals[arm]
+		if totals.polls > 0 then
+			local parts, sum = {}, 0
+			for _, step in ipairs(STEPS) do
+				local each = (totals[step] or 0) * 1000000 / totals.polls
+				sum = sum + (step == "check" and 0 or each)
+				parts[#parts + 1] = string.format("%s=%.1f", step, each)
+			end
+			print(
+				string.format(
+					"[SHy-UNITS] t=%.0f %s steps arm=%s polls=%d total=%.1f %s",
+					now,
+					name,
+					arm,
+					totals.polls,
+					sum,
 					table.concat(parts, " ")
 				)
 			)
