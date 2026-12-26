@@ -2323,6 +2323,12 @@ T.test("human orders: a roam does not keep a bot called to the Tormentor", funct
 	T.stub.time = 2076
 	Orders.TormentorCalled(bots[1])
 	T.eq(Printed("juggernaut tormentor-held id=1 mode=roam des=0.81 order=0.75 asked=fight"), 1, "held by its fight")
+	-- The rule alone: an order that gives way for now stays at 0, whatever it outbid before.
+	local R = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
+	T.eq(R.TormentorOrderDesire(0, 0.83, nil, nil), 0, "giving way")
+	T.eq(R.TormentorOrderDesire(0.75, 0.83, 0.3, 0.2), 0.83, "a weak retreat and defence")
+	T.eq(R.TormentorLatch(0.83, "tormentor", 0.95), 0.83, "its own mode changes nothing")
+	T.eq(R.TormentorLatch(nil, "team-roam", 1.02), nil, "the team roam stands down instead")
 end)
 
 T.test("human orders: the team gathers at the Tormentor, hits it and knows when it is dead", function()

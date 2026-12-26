@@ -247,9 +247,9 @@ end
 
 -- The Tormentor order's desire: the order's own `desire` (Rules.OrderDesire), or its outbid (`latch`) when that is
 -- higher, unless the bot's retreat (`retreatDesire`) or its strongest tower defence (`defendDesire`; nil: not known)
--- already reads at least the order's own desire.
+-- already reads at least the order's own desire. An order that gives way for now (a desire of 0) stays at 0.
 function Rules.TormentorOrderDesire(desire, latch, retreatDesire, defendDesire)
-	if latch == nil or latch <= desire then
+	if latch == nil or latch <= desire or desire <= 0 then
 		return desire
 	end
 	if (retreatDesire ~= nil and retreatDesire >= desire) or (defendDesire ~= nil and defendDesire >= desire) then
