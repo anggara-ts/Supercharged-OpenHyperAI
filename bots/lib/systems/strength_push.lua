@@ -28,6 +28,8 @@ local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+-- Up the high ground while four or five of theirs live: their towers and the net worth decide (#405).
+local HgMany = require(GetScriptDirectory() .. "/lib/systems/hg_many")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -453,6 +455,7 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	HgMany.Note(team, i.ourNw, i.theirNw, i.aegis, now)
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
@@ -482,6 +485,12 @@ local function TickTeam(bot)
 			end
 		end
 		local why = Rules.EndWhy(state, now, i)
+		-- Not up yet: the question of the start again, their dead may be back by now (hg_many.lua, #405).
+		if why == nil and state.highGround and state.hgGoAt == nil then
+			if not HgMany.Allows(team, state.lane, "run", state.kind == "late-even") then
+				why = "hg-many"
+			end
+		end
 		if why ~= nil then
 			EndWindow(state, team, now, why, i)
 		else
@@ -532,9 +541,15 @@ local function TickTeam(bot)
 			)
 		end
 	end
-	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
+	local pick, refused = nil, 0
+	if ok then
+		-- Without the lanes up their high ground while four or five of theirs live and we are not far enough ahead (#405).
+		local open
+		open, refused = HgMany.OpenLanes(team, LaneEntries(team), why == "late-even")
+		pick = Rules.PickLane(open, why)
+	end
 	if ok and pick == nil then
-		ok, why = false, "no-target"
+		ok, why = false, refused > 0 and "hg-many" or "no-target"
 	end
 	if not ok then
 		LogCompare(state, team, now, why, i)

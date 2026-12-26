@@ -22,6 +22,15 @@ T.test("base close-out: 3 or fewer of theirs alive and more of ours, a barracks 
 	T.eq(pair(R.CloseOutHolds({ raxDown = 1, ours = 2, theirs = 3 })), "false/not-more", "fewer of ours: back")
 	T.eq(pair(R.CloseOutHolds({ raxDown = 0, ours = 5, theirs = 1 })), "false/no-rax", "no barracks down: as before")
 	T.eq(pair(R.CloseOutHolds({ raxDown = 1, ours = 5 })), "false/no-read", "theirs not read")
+	-- The maintainer, 2026-12-26: "when all tower down, 5v4 is okay".
+	local function towers(ours, theirs, up)
+		return pair(R.CloseOutHolds({ raxDown = 2, ours = ours, theirs = theirs, towersUp = up }))
+	end
+	T.eq(towers(5, 4, 0), "true/towers-down", "5 against 4, no tower left")
+	T.eq(towers(5, 4, 1), "false/their-alive", "a tier 4 stands: back")
+	T.eq(towers(4, 4, 0), "false/not-more", "4 against 4: back")
+	T.eq(towers(5, 5, 0), "false/not-more", "5 against 5: back")
+	T.eq(towers(5, 3, 0), "true/outnumber", "3 of theirs: as before")
 	T.eq(pair(R.CloseOutHolds(nil)), "false/no-rax", "no input")
 end)
 
@@ -50,6 +59,10 @@ T.test("window end: the base close-out keeps the push in their base (game 244 t=
 	-- The same second the others read alive=5/4 (Earthshaker back, Keeper dead with no buyback): 4 of 5 alive.
 	s.enemiesAlive = 4
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "alive=5/4: back, the maintainer's 4/5 line")
+	s.towersUp = 0
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/outnumber", "alive=5/4 and no tower left: stay")
+	s.towersUp = 1
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "a tower stands: back")
 	-- An enemy back within 10 s counts (game 215 t=4950: 5 against 1+3 back in 2-5 s, died in their base).
 	s.enemiesAlive, s.respawnSoon = 3, 1
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "3 alive and one back in 10 s: 4, back")
@@ -104,6 +117,7 @@ end)
 T.test("window end: push.lua reads the barracks and prints the stay line", function()
 	local source = T.read("bots/lib/systems/push.lua")
 	T.ok(string.find(source, "raxDown = raxDown,", 1, true) ~= nil, "the tick gives the rule the barracks count")
+	T.ok(string.find(source, "towersUp = towersUp,", 1, true) ~= nil, "and the towers that stand")
 	T.ok(string.find(source, "window-end-stay why=outnumber ours=%d theirs=%d rax=%d", 1, true) ~= nil, "the line")
 	T.ok(string.find(source, "deep=%d theirs=%d rax=%d", 1, true) ~= nil, "the withdraw line ends in theirs= rax=")
 	T.stub.reset({ hero = "npc_dota_hero_puck" })

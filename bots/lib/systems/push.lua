@@ -46,6 +46,7 @@ local radiantFountainTpPoint = Utils.RadiantFountainTpPoint
 local direFountainTpPoint = Utils.DireFountainTpPoint
 local Cache = require(GetScriptDirectory() .. "/lib/systems/cache")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+local HgMany = require(GetScriptDirectory() .. "/lib/systems/hg_many")
 local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 -- Our base is being hit. A fresh kill must not pull the team away from it, since
 -- defend desire tops out at 0.6 and the kill floor is 0.91 or 0.99.
@@ -3228,7 +3229,16 @@ function Push.GetPushDesireHelper(bot, lane)
 	})
 	local hgMode = "none"
 	local hgReadyRead = nil
-	if isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
+	-- Four or five of theirs living: their towers and the net worth decide whether an ordinary push goes up (hg_many.lua,
+	-- #405). A strength push asks for itself; a push window (dead enemies, the Aegis) is not asked.
+	local manyHold = isNearEnemyFountain
+		and advDesire == nil
+		and not strengthGroup
+		and not HgMany.Allows(team, lane, "gate")
+	if manyHold then
+		hgMode = "hold"
+		CapPush(0.15, "hg-many")
+	elseif isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
 			team = team,
 			enemyFountain = enemyFountainTpPoint,
@@ -9536,6 +9546,8 @@ function Push.WindowEndWithdrawTick(bot)
 			or enemyAncient ~= nil and GetUnitToUnitDistance(bot, enemyAncient) <= PushRules.WINDOW_END_DEEP_RADIUS
 	end
 	local theirs = enemiesAlive + respawnSoon
+	-- Their tier 3 and tier 4 towers standing: with none left, more of ours stay against four too (#405).
+	local towersUp = HgMany.BaseTowersUp(GetTeam())
 	-- A group push this bot was asked into lately (the group-join in Push.GetPushDesireHelper), game 186 fix.
 	local join = bot._groupJoinSeen
 	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
@@ -9567,6 +9579,7 @@ function Push.WindowEndWithdrawTick(bot)
 		-- The base close-out (why=outnumber).
 		enemyBase = enemyBase,
 		raxDown = raxDown,
+		towersUp = towersUp,
 	})
 	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
 	local changedAt, held
@@ -9651,7 +9664,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f",
+				"[SHy-PUSH] t=%.0f %s window-end-stay why=outnumber ours=%d theirs=%d rax=%d base=%s deep=%d since=%.0f end=%s hp=%.2f towers=%d",
 				now,
 				ShortHeroName(bot),
 				alliesAlive,
@@ -9661,7 +9674,8 @@ function Push.WindowEndWithdrawTick(bot)
 				deepBase and 1 or 0,
 				now - adv.windowEndAt,
 				tostring(adv.windowEndWhy or "-"),
-				Fu.GetHP(bot)
+				Fu.GetHP(bot),
+				towersUp
 			)
 		)
 	end

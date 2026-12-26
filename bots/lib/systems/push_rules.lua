@@ -2876,10 +2876,13 @@ end
 -- 4 or 5 of theirs alive, or not more of ours, and they walk home as before. Game 244 t=2876-2877: Dire's mid ranged
 -- barracks fell at t=2866, Earthshaker bought back at t=2876 and the dead2 window ended; Puck read `alive=5/3` and the
 -- others `alive=5/4` (Keeper dead, no buyback), and all four walked out on `window-end-withdraw why=deep-base`.
+-- With every tier 3 and tier 4 tower of theirs down, four of theirs are no reason to leave while five of ours live (the
+-- maintainer, 2026-12-26: "when all tower down, 5v4 is okay").
 -- s: raxDown (their barracks down), ours (our heroes alive), theirs (theirs alive; the window end counts those back
--- within WINDOW_END_RESPAWN_SOON too, PushRules.WindowEndEnemies). Returns holds, why: outnumber, or no-rax / no-read /
--- their-alive / not-more. The strength push's close-out (#558, StrengthRules) asks the same question: one rule once both
--- are on main. CLOSE_OUT_MAX_ALIVE is the maintainer's number, not game data.
+-- within WINDOW_END_RESPAWN_SOON too, PushRules.WindowEndEnemies), towersUp (their tier 3 and tier 4 towers standing,
+-- nil: not read). Returns holds, why: outnumber / towers-down, or no-rax / no-read / their-alive / not-more. The strength
+-- push's close-out (#558, StrengthRules) asks the same question: one rule once both are on main. CLOSE_OUT_MAX_ALIVE is
+-- the maintainer's number, not game data.
 PushRules.CLOSE_OUT_MAX_ALIVE = 3
 function PushRules.CloseOutHolds(s)
 	if s == nil or (s.raxDown or 0) < 1 then
@@ -2888,13 +2891,14 @@ function PushRules.CloseOutHolds(s)
 	if s.ours == nil or s.theirs == nil then
 		return false, "no-read"
 	end
-	if s.theirs > PushRules.CLOSE_OUT_MAX_ALIVE then
+	local many = s.theirs > PushRules.CLOSE_OUT_MAX_ALIVE
+	if many and s.towersUp ~= 0 then
 		return false, "their-alive"
 	end
 	if s.ours <= s.theirs then
 		return false, "not-more"
 	end
-	return true, "outnumber"
+	return true, many and "towers-down" or "outnumber"
 end
 function PushRules.WindowEndWithdraw(s)
 	if s.windowOn then
@@ -2963,7 +2967,12 @@ function PushRules.WindowEndWithdraw(s)
 		s.enemyBase
 		and not s.losing
 		and not (s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1)
-		and PushRules.CloseOutHolds({ raxDown = s.raxDown, ours = s.alliesAlive, theirs = enemies })
+		and PushRules.CloseOutHolds({
+			raxDown = s.raxDown,
+			ours = s.alliesAlive,
+			theirs = enemies,
+			towersUp = s.towersUp,
+		})
 	then
 		return false, "outnumber"
 	end
