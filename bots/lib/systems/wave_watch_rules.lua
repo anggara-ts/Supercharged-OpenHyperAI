@@ -496,8 +496,14 @@ end
 --   visible    the wave's spot is in our vision (none left there means gone, not only unseen)
 --   towerAlive the tower the wave walks to still stands
 --   seen       enemy heroes seen at the wave
+--   fountain   the claim a fountain TP made (kind=fountain, WaveWatch.FountainTower): an enemy group at the wave
+--              (FOUNTAIN_GROUP seen) ends it there too, and it lasts FOUNTAIN_MAX at the wave, not CLAIM_MAX
 -- }
 -- Reasons: cleared | tower-lost | dead | no-ack | busy | heroes | late | timeout.
+-- FOUNTAIN_GROUP and FOUNTAIN_MAX are choices, not game data (#333, game 257: the bot back from the fountain is alone
+-- at the wave, and a team fight elsewhere may need him once the creeps are dealt with).
+Rules.FOUNTAIN_GROUP = 2
+Rules.FOUNTAIN_MAX = 25
 function Rules.ClaimEnd(s)
 	if not s.alive then
 		return "dead"
@@ -517,11 +523,14 @@ function Rules.ClaimEnd(s)
 	if (s.seen or 0) > 0 and (s.atWave or math.huge) > Rules.AT_WAVE then
 		return "heroes"
 	end
+	if s.fountain and (s.seen or 0) >= Rules.FOUNTAIN_GROUP then
+		return "heroes"
+	end
 	if not s.onJob and (s.atWave or math.huge) > Rules.AT_WAVE and (s.busyFor or 0) >= Rules.BUSY_SECONDS then
 		return "busy"
 	end
 	if s.arrivedFor ~= nil then
-		if s.arrivedFor >= Rules.CLAIM_MAX then
+		if s.arrivedFor >= (s.fountain and Rules.FOUNTAIN_MAX or Rules.CLAIM_MAX) then
 			return "timeout"
 		end
 	elseif (s.age or 0) >= (s.travelLimit or Rules.CLAIM_MAX) then
