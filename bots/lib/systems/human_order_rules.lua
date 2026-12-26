@@ -50,16 +50,124 @@ local function Remap(value, fromLow, fromHigh, toLow, toHigh)
 end
 
 -- The mode desire of an order of `tier` for a bot at `hp` (0-1); `retreatDesire`: the bot's own retreat desire from
--- its last think, or nil.
-function Rules.OrderDesire(tier, hp, retreatDesire)
+-- its last think, or nil. `outnumberedOnWay` (#306, Rules.OutnumberedOnWay / Rules.OnWayYield): a forced order then
+-- stays under the bot's retreat desire whatever that desire is (with no retreat desire known it is not cut).
+function Rules.OrderDesire(tier, hp, retreatDesire, outnumberedOnWay)
 	local forced = tier ~= nil and tier ~= "ask"
 	local base = forced and Rules.FORCED_DESIRE or Rules.ASK_DESIRE
 	local low = forced and Rules.FORCE_MIN_HP or Rules.LEAVE_HP
 	local desire = base * Remap(hp or 1, low, 0.6, 0.6, 1)
-	if forced and retreatDesire ~= nil and retreatDesire >= Rules.RETREAT_YIELD then
-		desire = math.min(desire, retreatDesire - 0.02)
+	if forced and retreatDesire ~= nil and (retreatDesire >= Rules.RETREAT_YIELD or outnumberedOnWay) then
+		desire = math.max(0, math.min(desire, retreatDesire - 0.02))
 	end
 	return desire
+end
+
+-- A forced order gives way to retreat on the way when outnumbered (#306; maintainer decision 2026-12-26: "sure the
+-- bots can retreat than feed the enemies"). Game 254, t=2619-2626: under a force-all Roshan order Chaos Knight
+-- walked from Radiant's mid barracks toward the pit at 96% HP; his retreat read 0.70 (`enemies1200=2 allies1200=3`),
+-- the lane rule counted 3 of ours against 4 of theirs within 1200, the order held him at 0.97 and he was dead 3.5 s
+-- later (`SHy-CORNERED enemies=4 allies=1`). While the bot is farther than ON_WAY_ARRIVE from the order's spot and
+-- more enemy heroes than ours (the bot and humans included) are within ON_WAY_RADIUS of it, the order stays under its
+-- retreat desire. At the spot nothing changes (the game 078 rule: the human insisting outranks the team's calls).
+-- ON_WAY_ARRIVE is at least ON_WAY_RADIUS, so enemy heroes standing at the spot itself (a contested pit, a sieged
+-- tower) do not make a bot that is already there give way. Map estimates, not game data.
+Rules.ON_WAY_RADIUS = 1600
+Rules.ON_WAY_ARRIVE = 1600
+-- The yield holds this long after the bot last counted outnumbered, so it does not flip between retreat and the order
+-- every think (enemy heroes stay in the last-seen count 5 s after they were seen).
+Rules.ON_WAY_HOLD_SECONDS = 3
+-- Orders to a fixed spot. A hero order (focus, gank, chase, fog) is about the fight with that hero, so being near
+-- enemy heroes is the order itself; a danger back-off moves the bot away anyway.
+Rules.ON_WAY_KINDS = { rosh = true, push = true, defend = true, farm = true, move = true, group = true }
+
+-- Is a bot under an order of `kind` / `tier`, `dist` from the order's spot, with `enemies` enemy heroes and `allies`
+-- of our heroes (itself included) within ON_WAY_RADIUS, outnumbered on its way?
+function Rules.OutnumberedOnWay(kind, tier, dist, enemies, allies)
+	if tier == nil or tier == "ask" or not Rules.ON_WAY_KINDS[kind or ""] then
+		return false
+	end
+	if dist == nil or dist <= Rules.ON_WAY_ARRIVE then
+		return false
+	end
+	return (enemies or 0) > math.max(1, allies or 1)
+end
+
+-- The yield with its hold: `outnumbered` now (Rules.OutnumberedOnWay), `heldUntil` (the last answer's hold end, or
+-- nil), `now`. Returns whether the order yields, and the new hold end. Arriving ends the hold at once (`arrived`).
+function Rules.OnWayYield(outnumbered, heldUntil, now, arrived)
+	if arrived then
+		return false, nil
+	end
+	if outnumbered then
+		return true, now + Rules.ON_WAY_HOLD_SECONDS
+	end
+	if heldUntil ~= nil and now < heldUntil then
+		return true, heldUntil
+	end
+	return false, nil
+end
+
+-- Out of the enemy base the group walks back together, spread (#306; maintainer decision 2026-12-26: "be careful when
+-- walking together could caught by group damager"). Game 254, 43:39: a force-all Roshan order reached Dire at
+-- Radiant's mid barracks; Life Stealer went down the lane, Earthshaker stayed, Chaos Knight walked alone through
+-- Radiant's side and died. A forced Roshan order given while a bot stands within ENEMY_BASE_RADIUS of the enemy
+-- ancient, with REGROUP_MIN_ENEMIES or more enemy heroes alive, first sends those bots to one waypoint on their lane
+-- out of the enemy base; there they wait for each other at most REGROUP_WAIT_SECONDS, then go to the pit. Each walker
+-- has its own slot at the waypoint, REGROUP_SPACING apart along the way home and REGROUP_LATERAL to either side, so one
+-- area spell does not catch them all ("a few hundred units apart, not in one clump"). Map estimates, not game data:
+-- an ancient to its T3 towers is about 1800-3000, to its mid T2 about 4500.
+Rules.ENEMY_BASE_RADIUS = 4000
+Rules.REGROUP_MIN_ENEMIES = 3
+-- The waypoint: the first point of the bot's lane, walking home, this far from the enemy ancient.
+Rules.REGROUP_OUT_DIST = 5500
+Rules.REGROUP_WAIT_SECONDS = 8
+-- A walker that has not reached its slot after this long goes on (stuck, or held by fights on the way).
+Rules.REGROUP_WALK_SECONDS = 30
+-- At its slot within REGROUP_ARRIVE; the others count as there within REGROUP_JOIN of the waypoint.
+Rules.REGROUP_ARRIVE = 250
+Rules.REGROUP_JOIN = 900
+Rules.REGROUP_SPACING = 350
+Rules.REGROUP_LATERAL = 175
+
+-- Does a forced order of `kind` / `tier` start with a regroup for a bot in the enemy base (`inEnemyBase`), with
+-- `enemiesAlive` enemy heroes alive?
+function Rules.RegroupWanted(kind, tier, inEnemyBase, enemiesAlive)
+	return kind == "rosh"
+		and tier ~= nil
+		and tier ~= "ask"
+		and inEnemyBase == true
+		and (enemiesAlive or 0) >= Rules.REGROUP_MIN_ENEMIES
+end
+
+-- The offsets of `n` walkers' slots from the waypoint, as { x, y } lists, for the unit direction (dirX, dirY) toward
+-- home. Slot 1 is the waypoint's own spot, each next one REGROUP_SPACING farther back the way they come, alternately
+-- REGROUP_LATERAL to the left and to the right: neighbours are about 490 apart, every other one 700.
+function Rules.RegroupSlots(n, dirX, dirY)
+	local slots = {}
+	local perpX, perpY = -(dirY or 0), dirX or 0
+	for k = 1, n or 0 do
+		local along = -(k - 1) * Rules.REGROUP_SPACING
+		local side = (k % 2 == 0) and Rules.REGROUP_LATERAL or -Rules.REGROUP_LATERAL
+		slots[k] = { x = (dirX or 0) * along + perpX * side, y = (dirY or 0) * along + perpY * side }
+	end
+	return slots
+end
+
+-- A walker's step: "waypoint" (walking to its slot), "wait" (at its slot, others still coming) or "go" (on to the
+-- spot). `arrivedAt`: when it reached its slot (nil: not yet); `walkedFor`: seconds since the regroup began;
+-- `othersOut`: other walkers still on the order and not near the waypoint yet.
+function Rules.RegroupStep(arrivedAt, now, walkedFor, othersOut)
+	if arrivedAt == nil then
+		if (walkedFor or 0) >= Rules.REGROUP_WALK_SECONDS then
+			return "go"
+		end
+		return "waypoint"
+	end
+	if (othersOut or 0) <= 0 or now - arrivedAt >= Rules.REGROUP_WAIT_SECONDS then
+		return "go"
+	end
+	return "wait"
 end
 
 -- A dodge always wins over an order (#225, the lead's proposal when the maintainer asked whether forced orders

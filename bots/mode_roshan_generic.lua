@@ -765,6 +765,11 @@ function Think()
 		bot:Action_MoveToLocation(RoshanRotate.Spot(Fu, roshanLocation, roshan))
 		return
 	end
+	-- A human's forced Roshan order given in the enemy base (#306): out of the base together, spread, first
+	-- ([SHy-PING] order-regroup step=waypoint|wait|go).
+	if HumanOrders.RegroupThink(bot) then
+		return
+	end
 	if not Fu.Utils.IsValidUnit(roshan) then
 		FindRoshan()
 	end
