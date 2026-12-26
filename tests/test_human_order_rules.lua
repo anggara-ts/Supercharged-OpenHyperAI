@@ -2104,8 +2104,13 @@ T.test("human orders: the Tormentor mode obeys the X-ping and forgets the go bef
 	T.eq(reason(), "human-off", "59 s later: still off")
 	T.stub.time = 1365
 	Orders.Tick(bots[1])
-	T.eq(reason(), "state_false_or_conditions_unmet", "over: it waits for a new ping, the old go does not count")
-	T.stub.time = 1367
+	T.eq(reason(), "tormentor_cooldown", "over, but an ended order rests the bots' own call for 90 s")
+	-- Then somebody sees it again.
+	T.stub.time = 1395
+	Orders.Tick(bots[1])
+	bots[2].tormentor_state = true
+	T.eq(reason(), "state_false_or_conditions_unmet", "it waits for a new ping, the old go does not count")
+	T.stub.time = 1397
 	ping(TORMENTOR.x + 100, TORMENTOR.y, false)
 	T.eq(reason(), "do_tormentor", "clicked on it: go")
 end)
