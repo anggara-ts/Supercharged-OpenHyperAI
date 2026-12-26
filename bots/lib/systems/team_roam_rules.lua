@@ -105,6 +105,8 @@ end
 --   valveMode            the active mode's Think is Valve's (ModeHoldable): it cannot be held, team roam should not
 --                        have offered (the mode changed after its GetDesire)
 --   creepAggro           enemy lane creeps are hitting the bot (CreepAggroOn): no hit held while they do
+--   withdrawTower        farm's withdraw walks the bot home and the unit is inside an enemy tower's range (#12, game
+--                        132 t=1762: Visage hit a flagbearer by Dire's mid T2 during the walk and died there, t=1769)
 function Rules.OverlaySkipWhy(s)
 	if s.retreat then
 		return "retreat"
@@ -132,6 +134,10 @@ function Rules.OverlaySkipWhy(s)
 	end
 	if s.desire == nil or s.modeDesire == nil or s.desire <= s.modeDesire then
 		return "mode"
+	end
+	-- After the mode check, like creep-aggro: a skip is only counted where the hit would have gone.
+	if s.withdrawTower then
+		return "withdraw-tower"
 	end
 	-- Last, so a creep-aggro skip is only counted where the hit would have gone.
 	if s.creepAggro then
@@ -257,6 +263,26 @@ function Rules.SpecialUnitCapExempt(specialWhy, tombstonePriority, hp, hitsLeft)
 		return "tombstone"
 	end
 	return nil
+end
+
+-- Help-core after a push window (#12, game 131 t=710-716: Lina's help-core at 0.50-0.77 took her back to Dire's
+-- bottom T1 after `advantage-end why=respawn`, while Muerta retreated; she died 1v3 at t=727). While push.lua's
+-- window-end withdraw walks this bot home (s.withdraw), help-core does not take it deeper into their half: only when
+-- the target is no deeper than the bot (s.deeper false: not nearer their Ancient) or the core fights within
+-- HELP_CORE_FIGHT_RADIUS of the bot (s.coreDist, s.coreFights: hit by or hitting an enemy hero) and the fight read wins
+-- (s.stronger). Returns help, why: no-withdraw / not-deeper / core-wins, or enemy-half-after-window.
+Rules.HELP_CORE_FIGHT_RADIUS = 1200
+function Rules.HelpCoreAfterWindow(s)
+	if not s.withdraw then
+		return true, "no-withdraw"
+	end
+	if not s.deeper then
+		return true, "not-deeper"
+	end
+	if (s.coreDist or math.huge) <= Rules.HELP_CORE_FIGHT_RADIUS and s.coreFights and s.stronger then
+		return true, "core-wins"
+	end
+	return false, "enemy-half-after-window"
 end
 
 -- Courier hunt (#165, game 067: Vengeful Spirit walked to the top power-rune spot past a visible enemy courier). Before,

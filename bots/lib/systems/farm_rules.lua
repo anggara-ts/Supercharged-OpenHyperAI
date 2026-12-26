@@ -215,6 +215,73 @@ function FarmRules.CanSwitchCamp(now, chosenAt, hard)
 	return hard or chosenAt == nil or now - chosenAt >= FarmRules.CAMP_KEEP
 end
 
+-- Their half, by the test the enemy-half withdraw uses (Fu.IsInEnemyArea, map_info.lua): a spot more than
+-- ENEMY_HALF_MARGIN closer to their Ancient than to ours. Distances, so a camp or lane front reads the same as a hero.
+FarmRules.ENEMY_HALF_MARGIN = 1280
+function FarmRules.InEnemyHalf(toEnemyAncient, toOwnAncient)
+	return toEnemyAncient + FarmRules.ENEMY_HALF_MARGIN < toOwnAncient
+end
+-- A lane front as a walk-home goal: out of their half and nearer our fountain than theirs. The half test alone is
+-- loose in the corners (Radiant's bottom T1, 4460,-6378, reads as Dire's half by Ancient distance), and a goal there
+-- would hold the walk at their tower. Camps use their side (Site.IsEnemyCamp) instead.
+function FarmRules.WaveOnOurSide(toEnemyAncient, toOwnAncient, toOwnFountain, toEnemyFountain)
+	return not FarmRules.InEnemyHalf(toEnemyAncient, toOwnAncient) and toOwnFountain < toEnemyFountain
+end
+
+-- Window-end goal (#12, game 132 t=1415-1459): after a push window ended, four Dire bots walked home from Radiant's
+-- bottom T2 while the farm picked a camp each think that the withdraw dropped again (`camp-switch why=withdraw>pick`:
+-- Radiant's 3978,-5027, then 336,7696 across the map), so they walked ~45s with no goal. The walk home now goes to a
+-- goal: the nearest of our lane waves and our own camps that is not in their half, not an enemy camp, not taken by an
+-- ally's goal and within WINDOW_END_GOAL_RANGE. For WINDOW_END_OWN_HALF seconds after the walk the camp pick takes our
+-- own camps in our half only.
+--   cands: { kind = "wave"|"camp", key =, dist =, enemyHalf =, enemyCamp =, taken = }
+-- Returns the chosen candidate, or nil (the walk goes to our nearest tower, kind=none).
+-- 8300: what a hero walks in the 25 s the walk home lasts at most (PushRules.WINDOW_END_WITHDRAW_SECONDS), at a move speed
+-- of about 330. It was 7000: in game 252, 14 walks from deep in their half had no goal, the nearest one 7199 to 9103 away.
+FarmRules.WINDOW_END_GOAL_RANGE = 8300
+FarmRules.WINDOW_END_OWN_HALF = 20
+FarmRules.WINDOW_END_GOAL_CLAIM = 30
+-- A goal camp not reached by then (the walk is at most 25s, the own-half pick 20s after it) is not taken.
+FarmRules.WINDOW_END_GOAL_KEEP = 60
+function FarmRules.WindowEndGoal(cands, range)
+	range = range or FarmRules.WINDOW_END_GOAL_RANGE
+	local best = nil
+	for _, cand in ipairs(cands or {}) do
+		if
+			not cand.enemyHalf
+			and not cand.enemyCamp
+			and not cand.taken
+			and cand.dist ~= nil
+			and cand.dist <= range
+			and (best == nil or cand.dist < best.dist)
+		then
+			best = cand
+		end
+	end
+	return best
+end
+
+-- Camp flip-flop count (game 132: camp-switch lines every few seconds while walking home). times: the bot's
+-- switch times, pruned here to the last CAMP_FLIP_WINDOW seconds, now added. Returns the count and whether it is
+-- above CAMP_FLIP_MAX ([SHy-FARM] camp-flip, printed once per window).
+FarmRules.CAMP_FLIP_WINDOW = 20
+FarmRules.CAMP_FLIP_MAX = 3
+function FarmRules.CampFlipStep(times, now)
+	local kept = 0
+	for i = 1, #times do
+		if now - times[i] < FarmRules.CAMP_FLIP_WINDOW then
+			kept = kept + 1
+			times[kept] = times[i]
+		end
+	end
+	for i = #times, kept + 1, -1 do
+		times[i] = nil
+	end
+	times[kept + 1] = now
+	local n = kept + 1
+	return n, n > FarmRules.CAMP_FLIP_MAX
+end
+
 -- Camp memory: farm drops its camp whenever the mode ends, the mode does not suit farming or the enemy-half
 -- withdraw fires, and the next pick took the camp nearest to where the bot then stood. A short team_roam
 -- snipe or a mode flip therefore changed the camp (game 063: 1334 camp switches, 92 back-and-forth pairs
@@ -237,6 +304,94 @@ function FarmRules.ReuseDroppedCamp(now, why, dropWhy, keptAt, keptDist, nearest
 		return false
 	end
 	return nearestDist == nil or keptDist <= nearestDist + FarmRules.CAMP_REMEMBER_MARGIN
+end
+
+-- The window-end goal camp stays the farm's camp for WINDOW_END_GOAL_KEEP after the goal was picked (#12, game 213
+-- fix; tracker #87 item 204): Sniper's goal (t=2483) was dropped on a mode end and the next pick took another own-half
+-- camp (t=2513 `camp-switch why=mode-end>own-half`: the goal was taken once only), and Warlock's goal camp (set t=2507)
+-- lost to the 3s closer-camp switch at t=2522 (`why=closer`).
+-- GoalCampRetake: the goal camp may be picked (again): not used yet, or used and its last drop was a soft one
+-- (SOFT_DROP) of that same camp. used: the goal camp was set before; dropKey / dropWhy: the camp memory (the last soft
+-- drop's camp and reason; nil when a hard drop or a new camp cleared it); goalKey: the goal's camp key.
+function FarmRules.GoalCampRetake(used, dropKey, dropWhy, goalKey)
+	if not used then
+		return true
+	end
+	return goalKey ~= nil and dropKey == goalKey and FarmRules.SOFT_DROP[dropWhy] == true
+end
+-- GoalCampKeep: the camp now held (campKey) is the goal camp, picked goalAt (DotaTime), within WINDOW_END_GOAL_KEEP:
+-- the closer-camp switch leaves it.
+function FarmRules.GoalCampKeep(now, goalAt, goalKey, campKey)
+	return goalKey ~= nil and campKey == goalKey and goalAt ~= nil and now - goalAt <= FarmRules.WINDOW_END_GOAL_KEEP
+end
+-- The strength push's close-out stops a walk home (push.lua `window-end-withdraw-skip why=strength-go`, #405 / #87 game
+-- 244 fix). Game 244: at t=3234 Bloodseeker's walk home took a goal camp in our half 5454 away (`window-end-goal
+-- kind=camp at=1922,-3975`); at t=3236 the close-out stopped the walk, but the farm pick still took that goal
+-- (`camp-switch why=withdraw>window-end-goal`, and `window-end-goal-kept why=retake` at t=3247 once the window-end
+-- state read why=allies), and his farm (0.77) and the strength push (0.78) took turns for 25s (`mode=farm/0.77
+-- moved=3 path=3316`). So the close-out clears what the walk left for the farm pick: the goal of that window end, the
+-- own-half-only pick (FarmMode.OwnHalfOnly) and the own-half camp picked since that window end. s: why (the
+-- window-end state's why, read within a second), endAt (its window end), goalEndAt (the walk goal's window end; nil:
+-- none), ownHalfLeft (seconds left of the own-half-only pick), pickAt (when the own-half camp was picked; nil: none).
+-- Returns { goal =, ownHalf =, pick = } (what to clear), or nil when there is nothing. The base close-out's stay
+-- (why=outnumber, PushRules.CloseOutHolds; #87 game 244 decision) clears them the same way.
+FarmRules.WINDOW_END_CLEAR_WHY = { ["strength-go"] = true, outnumber = true }
+function FarmRules.StrengthGoClear(s)
+	if s == nil or not FarmRules.WINDOW_END_CLEAR_WHY[s.why or ""] or s.endAt == nil then
+		return nil
+	end
+	local clear = {
+		goal = s.goalEndAt ~= nil and s.goalEndAt == s.endAt,
+		ownHalf = (s.ownHalfLeft or 0) > 0,
+		pick = s.pickAt ~= nil and s.pickAt >= s.endAt,
+	}
+	if not (clear.goal or clear.ownHalf or clear.pick) then
+		return nil
+	end
+	return clear
+end
+-- The own-half pick is kept like a goal camp (#87 item 204, game 242): with no goal camp (kind=none or a wave) the camp
+-- the own-half pick took after the walk home was left again within 40 s, by the closer-camp switch (Keeper t=1835,
+-- t=2571: `camp-switch why=closer`) or by a new nearest pick after a soft drop of it (Keeper t=2450 and Techies
+-- t=2169 / t=2179: `withdraw>own-half`, `mode-end>own-half`). For OWN_HALF_PICK_KEEP seconds after that pick (pickAt,
+-- pickKey) the closer switch leaves it (OwnHalfPickKeep), and the own-half pick takes it again after a soft drop of it
+-- (OwnHalfPickRetake; dropKey / dropWhy: the camp memory, as GoalCampRetake). 40 s: the tracker item's window (at most
+-- one camp switch in the 40 s after `window-end-withdraw`), counted here from the pick. A choice, not game data.
+FarmRules.OWN_HALF_PICK_KEEP = 40
+function FarmRules.OwnHalfPickKeep(now, pickAt, pickKey, campKey)
+	return pickKey ~= nil and campKey == pickKey and pickAt ~= nil and now - pickAt <= FarmRules.OWN_HALF_PICK_KEEP
+end
+function FarmRules.OwnHalfPickRetake(now, pickAt, pickKey, dropKey, dropWhy)
+	if pickKey == nil or pickAt == nil or now - pickAt > FarmRules.OWN_HALF_PICK_KEEP then
+		return false
+	end
+	return dropKey == pickKey and FarmRules.SOFT_DROP[dropWhy] == true
+end
+-- Why the window-end goal found nothing (FarmRules.WindowEndGoal nil; #87 item 204, game 242: kind=none on 18 of 28
+-- window-end-goal lines, every one after `window-end-withdraw why=deep-base`). cands, range: as WindowEndGoal. Returns
+-- why ("no-cands": none in our half; "far": none within range; "taken": those within range are allies' goals), the
+-- nearest candidate's distance (nil: none) and how many are within range.
+function FarmRules.WindowEndGoalMiss(cands, range)
+	range = range or FarmRules.WINDOW_END_GOAL_RANGE
+	local nearest, inRange, own = nil, 0, 0
+	for _, cand in ipairs(cands or {}) do
+		if not cand.enemyHalf and not cand.enemyCamp and cand.dist ~= nil then
+			own = own + 1
+			if nearest == nil or cand.dist < nearest then
+				nearest = cand.dist
+			end
+			if cand.dist <= range then
+				inRange = inRange + 1
+			end
+		end
+	end
+	if own == 0 then
+		return "no-cands", nearest, inRange
+	end
+	if inRange == 0 then
+		return "far", nearest, inRange
+	end
+	return "taken", nearest, inRange
 end
 
 -- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be

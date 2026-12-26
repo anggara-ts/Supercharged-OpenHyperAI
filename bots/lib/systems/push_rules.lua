@@ -147,6 +147,10 @@ function PushRules.DeadWindowTarget(s)
 	if not s.targetHg then
 		return true, "outer"
 	end
+	-- Our heroes already at the target, in a long or restarted window (PushRules.HereGoes).
+	if PushRules.HereGoes(s) then
+		return true, "here"
+	end
 	if not PushRules.HgReady(s) then
 		return false, "hg-not-ready"
 	end
@@ -170,6 +174,202 @@ function PushRules.GroupEta(members, x, y)
 	return n > 0 and total / n or 0
 end
 
+-- A window's target within reach (#12, game 132 t=2169-2218): Dire's five died at t=2162-2168 and Radiant's window
+-- (`advantage-start why=dead3 dead=5 respawnLeft=40`) picked Dire's top T2 (about -660,5950) while Radiant stood at
+-- its own top T3 (-6500,-3150), about 10,800 away in a straight line and more along the lane. Nobody TP'd
+-- (`wipe-tp-hold`), the window ended at t=2218 and no building took a hit. The lane pick (push.lua
+-- Push.WhichLaneToPush) weighs distances but not the clock.
+-- RouteEta: one hero's time to a target, walking or by TP then walking. walkDist: hero to target; tpDist: our nearest
+-- TP spot to the target (nil: none); straight lines, times WINDOW_PATH_FACTOR (the lanes bend: top lane from our T3 to
+-- their T2 is an L, about 1.3x the straight line). The TP route counts only when it saves WINDOW_TP_GAIN of walking.
+-- TP_CHANNEL_SECONDS: item_tpscroll AbilityChannelTime 3.0 (scripts/npc/items.txt, game data 2026-12-11); the extra
+-- seconds for the cast and the TP rule's turn, the path factor and the gain are choices. Returns seconds, "walk"|"tp".
+PushRules.TP_CHANNEL_SECONDS = 3.0
+PushRules.WINDOW_TP_EXTRA = 2
+PushRules.WINDOW_TP_GAIN = 3000
+PushRules.WINDOW_PATH_FACTOR = 1.25
+function PushRules.RouteEta(walkDist, tpDist, speed)
+	local pace = math.max(200, speed or 0)
+	local walk = math.max(0, walkDist * PushRules.WINDOW_PATH_FACTOR - PushRules.GROUP_ETA_REACH) / pace
+	if tpDist == nil or walkDist - tpDist < PushRules.WINDOW_TP_GAIN then
+		return walk, "walk"
+	end
+	local tp = PushRules.TP_CHANNEL_SECONDS
+		+ PushRules.WINDOW_TP_EXTRA
+		+ math.max(0, tpDist * PushRules.WINDOW_PATH_FACTOR - PushRules.GROUP_ETA_REACH) / pace
+	if tp < walk then
+		return tp, "tp"
+	end
+	return walk, "walk"
+end
+-- The window TP's landing and go / walk (live game 190, 58:50: `tpscroll why=window-tp:tower_mid from=-5073,-4575
+-- to=-3592,-171`, `tp-landing building=#DOTA_OutpostName_South`; three heroes TP'd from our base to an outpost west
+-- of mid for the mid ranged barracks and walked back to the mid lane). Fu.GetNearbyLocationToTp picks the spot by the
+-- straight line, which favours an outpost off the lane. Now each spot is scored by the walk to the target along the
+-- lane (Push.LanePathDist): the walk from the spot to the lane (OFF_LANE_FACTOR: jungle paths bend, a choice), the lane
+-- itself between the two points, and the target's own distance from the lane.
+--   LanePathCost(offFrom, along, offTo): that walk in units.
+--   WindowTpLandingPick(cands): cands = { { kind = "tower"|"outpost"|"fountain", cost = } }; the cheapest lane spot (a
+--     tower or the fountain), an outpost only when it beats that by WINDOW_TP_OUTPOST_MARGIN (a lane push walks the lane,
+--     so an outpost is taken only when it is clearly better). Returns the index (nil: no candidate) and why:
+--     lane | outpost.
+--   WindowTpDecision(walkSecs, tpSecs): "faster" when the TP route (channel + cast + walk from the landing) is at least
+--     WINDOW_TP_MIN_SAVE seconds faster than walking, else "walk".
+PushRules.OFF_LANE_FACTOR = 1.5
+PushRules.WINDOW_TP_OUTPOST_MARGIN = 1500
+PushRules.WINDOW_TP_MIN_SAVE = 5
+function PushRules.LanePathCost(offFrom, along, offTo)
+	return (offFrom or 0) * PushRules.OFF_LANE_FACTOR + (along or 0) + (offTo or 0) * PushRules.OFF_LANE_FACTOR
+end
+function PushRules.WindowTpLandingPick(cands)
+	local laneBest, laneCost, outBest, outCost = nil, math.huge, nil, math.huge
+	for i, c in ipairs(cands or {}) do
+		if c.cost ~= nil then
+			if c.kind == "outpost" then
+				if c.cost < outCost then
+					outBest, outCost = i, c.cost
+				end
+			elseif c.cost < laneCost then
+				laneBest, laneCost = i, c.cost
+			end
+		end
+	end
+	if outBest ~= nil and outCost + PushRules.WINDOW_TP_OUTPOST_MARGIN < laneCost then
+		return outBest, "outpost"
+	end
+	if laneBest ~= nil then
+		return laneBest, "lane"
+	end
+	return outBest, outBest ~= nil and "outpost" or nil
+end
+function PushRules.WindowTpDecision(walkSecs, tpSecs)
+	if walkSecs == nil or tpSecs == nil then
+		return "walk"
+	end
+	if tpSecs + PushRules.WINDOW_TP_MIN_SAVE <= walkSecs then
+		return "faster"
+	end
+	return "walk"
+end
+-- What keeps a "faster" window TP from going out (games 191-192: `window-tp why=faster` 9 times with no
+-- `tpscroll why=window-tp` after it; Jakiro's at t=1096 came 6s after his heal-trip TP). s = { hasTp (a TP scroll or
+-- Boots of Travel), tpReady (castable now), now, holdUntil (bot._noTpUntil), enemiesNear (enemy heroes within 1600: the
+-- TP rule's push branch needs none), pushMode (the bot's active mode is a push) }. Returns nil (it can go) or why:
+-- no-scroll | cd | hold | enemies | mode. "mode" is the only one where the route is still offered: the TP goes once the
+-- push mode is active.
+function PushRules.WindowTpBlock(s)
+	if not s.hasTp then
+		return "no-scroll"
+	end
+	if not s.tpReady then
+		return "cd"
+	end
+	if (s.now or 0) < (s.holdUntil or -math.huge) then
+		return "hold"
+	end
+	if (s.enemiesNear or 0) > 0 then
+		return "enemies"
+	end
+	if not s.pushMode then
+		return "mode"
+	end
+	return nil
+end
+-- Barracks names (live game 190, 59:00): the unit names are npc_dota_badguys_range_rax_mid and
+-- npc_dota_badguys_melee_rax_mid ("range", not "ranged"). push.lua matched "ranged", so a ranged barracks fell to the
+-- default building cost 2 and a T4 (1.8) beat it: Sniper and Drow Ranger hit badguys_tower4 at 59:47 while
+-- badguys_range_rax_mid stood (`step=hit-target target=badguys_tower4`).
+function PushRules.IsRangedBarracksName(name)
+	return type(name) == "string"
+		and string.find(name, "rax", 1, true) ~= nil
+		and string.find(name, "range", 1, true) ~= nil
+end
+function PushRules.IsMeleeBarracksName(name)
+	return type(name) == "string"
+		and string.find(name, "rax", 1, true) ~= nil
+		and string.find(name, "melee", 1, true) ~= nil
+end
+-- The group's time to a target: the mean RouteEta over `members` ({ x =, y =, speed = }), and how many of them take the
+-- TP route. 0, 0 with no member.
+function PushRules.GroupRouteEta(members, x, y, tpDist)
+	local total, n, tpCount = 0, 0, 0
+	for _, member in ipairs(members or {}) do
+		local eta, route = PushRules.RouteEta(math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2), tpDist, member.speed)
+		total, n = total + eta, n + 1
+		if route == "tp" then
+			tpCount = tpCount + 1
+		end
+	end
+	return n > 0 and total / n or 0, tpCount
+end
+-- The window's lane by the clock: s.pick (the lane Push.WhichLaneToPush chose), s.left (seconds the window has: while
+-- 2+ of theirs stay dead, else to the first respawn; nil: unknown), s.lanes ({ [lane] = { eta =, hold = } }: eta is
+-- GroupRouteEta to that lane's next building, hold the window hold's own answer for it, Push.WindowHoldAnswers).
+-- hold = "fits" or "reach" decides the lane: the hold (PR #550) drops a window on a tower it does not reach in the
+-- second the lane is picked, whatever the clock says (#87 item 211; game 246: `window-reach why=fits|reach` and
+-- `window-drop why=reach` in the same second five times, e.g. t=1228 the mid T2, eta 18 + 10 against left 30, but
+-- fallSecs=212.6 against half of left 26). With any other answer, or none (a T3 or deeper, one of ours at the tower, a
+-- build without that hold), a lane fits when its eta + DEAD_HG_TOWER_TIME is within left.
+-- A lane with refused = true (the high-ground gate does not let the window go there, push.lua Push.WindowReachGate)
+-- never replaces the pick.
+-- Returns lane, why: the pick when it fits ("fits"), or the fastest lane that fits instead ("reach"). No lane fits:
+-- "none-fits" with the lane the clock alone gives, as before the hold's answer (the pick, or the fastest lane within
+-- left; the hold is dropped on it and read again: game 246 t=1331 and 1341, and the mid T2 fell at t=1352). The clock
+-- or the pick's eta is unknown: the pick ("no-clock" / "no-eta").
+function PushRules.WindowReachLane(s)
+	if s.left == nil then
+		return s.pick, "no-clock"
+	end
+	local lanes = s.lanes or {}
+	local picked = lanes[s.pick]
+	if picked == nil or picked.eta == nil then
+		return s.pick, "no-eta"
+	end
+	local function clockFits(info)
+		return info.eta + PushRules.DEAD_HG_TOWER_TIME <= s.left
+	end
+	local function holdFits(info)
+		if info.hold == "fits" or info.hold == "reach" then
+			return info.hold == "fits"
+		end
+		return clockFits(info)
+	end
+	-- The pick when the test passes it, else the fastest lane it passes (nil: none).
+	local function choose(test)
+		if test(picked) then
+			return s.pick
+		end
+		local best, bestEta = nil, math.huge
+		for lane = 1, 3 do
+			local info = lanes[lane]
+			if info ~= nil and info.eta ~= nil and not info.refused and info.eta < bestEta and test(info) then
+				best, bestEta = lane, info.eta
+			end
+		end
+		return best
+	end
+	local lane = choose(holdFits)
+	if lane ~= nil then
+		return lane, lane == s.pick and "fits" or "reach"
+	end
+	return choose(clockFits) or s.pick, "none-fits"
+end
+-- The wipe's TP hold (push.lua GetPushDesire, game 067: Clinkz and Death Prophet TP'd off Radiant's bottom T3 with all
+-- five Radiant dead): a bot within WIPE_TP_HOLD_RANGE of our lane front keeps no TP. Not when that front sits in our
+-- own half (game 132 t=2169-2218: the front was at our top T3 after Dire's push, the target across the map, and the
+-- hold kept every TP). s.frontDist (bot to our lane front), s.frontOwnHalf. Returns hold, why: front-near, or far /
+-- front-own-half.
+PushRules.WIPE_TP_HOLD_RANGE = 3000
+function PushRules.WipeTpHold(s)
+	if (s.frontDist or math.huge) >= PushRules.WIPE_TP_HOLD_RANGE then
+		return false, "far"
+	end
+	if s.frontOwnHalf then
+		return false, "front-own-half"
+	end
+	return true, "front-near"
+end
+
 -- The dead window's lane when its high-ground target does not go (game 122 fix): among `lanes` ({ [lane] = { go =,
 -- dist = } }, dist from the group's centre to that lane's target), the nearest one that goes. nil when none goes (no
 -- window).
@@ -188,13 +388,121 @@ end
 -- 37:32: `advantage-end why=base-threat baseHeroes=0 baseCreeps=true` with our Ancient at 1.00 and theirs at 0.49; the
 -- team scattered and their fort fell only at 38:14. A running window (s.running: the advantage window, or a strength
 -- push) keeps going while our Ancient is at BASE_CREEPS_KEEP_HP or more (s.ancientHp); the defence's base-assign still
--- sends a bot to the creeps. No window yet: the creeps still keep one from starting. Returns true when they count.
+-- sends a bot to the creeps. No window yet: the creeps still keep one from starting, except in a long dead window
+-- (s.longDead, PushRules.LongDead; game 138 74:07-75:06: three Radiant heroes dead for 90s+, our Ancient at 1.00, and no
+-- Dire window for 59s while 15-23 creeps stood at the top rim, `hgcreeps=` of [SHy-DEFEND]). Returns true when they count.
 PushRules.BASE_CREEPS_KEEP_HP = 0.9
 function PushRules.BaseCreepsEnd(s)
-	if s.running and (s.ancientHp or 0) >= PushRules.BASE_CREEPS_KEEP_HP then
+	if (s.running or s.longDead) and (s.ancientHp or 0) >= PushRules.BASE_CREEPS_KEEP_HP then
 		return false
 	end
 	return true
+end
+
+-- Enemy creeps alone at our base with a defender on them do not end a running window (#405, game 256 90:45-91:07,
+-- maintainer 2026-12-26 "go build"). Radiant's dead3 window ended at t=5445 (`advantage-end why=base-threat
+-- baseHeroes=0 baseCreeps=true`, our Ancient under BASE_CREEPS_KEEP_HP) while Magnus already defended those creeps
+-- (`push-yield why=split-defend`, `base-assign ... assigned=magnataur`); the four pushers walked to Roshan instead of the
+-- mid barracks next to them. Read after BaseCreepsEnd, whatever our Ancient's HP.
+--   heroes  enemy heroes on our high ground or at our Ancient (push.lua baseThreat.heroes)
+--   rims    the base assignment's rims (defend.lua BaseAssignment, through DefendSplit.TeamRead): { why = RimThreat
+--           reason or nil, heroes =, need = RimNeed, near = enemy creeps within the rim's wave radius, assigned = bots
+--           assigned there }
+-- A threatened rim with creeps there (near >= 1, or the Ancient hit) needs a bot assigned unless the defence needs none
+-- there (need 0: the enemy-dead window cap of a later defence branch sends one bot to one rim and nobody to the others,
+-- on purpose). An "early" rim whose wave has not come yet (near 0) does not count either way. A rim no longer
+-- threatened (why nil) whose kept bot still fights its last creeps counts as defended (game 256 t=5455: base `wave=1
+-- ... assigned=magnataur why=none`). Returns defended, why: true "creeps-defended"; false "heroes" (an enemy hero at our
+-- base), "open" (creeps there and nobody on them) or "no-rim" (no rim with creeps has a defender: creeps the
+-- assignment does not see).
+function PushRules.BaseCreepsDefended(heroes, rims)
+	if (heroes or 0) > 0 then
+		return false, "heroes"
+	end
+	local defended = 0
+	for _, rim in ipairs(rims or {}) do
+		if rim.why ~= nil then
+			if rim.why == "heroes" or (rim.heroes or 0) > 0 then
+				return false, "heroes"
+			end
+			if (rim.near or 0) >= 1 or rim.why == "ancient-hit" then
+				if (rim.assigned or 0) >= 1 then
+					defended = defended + 1
+				elseif (rim.need or 1) >= 1 then
+					return false, "open"
+				end
+			end
+		elseif (rim.heroes or 0) > 0 then
+			return false, "heroes"
+		elseif (rim.near or 0) >= 1 and (rim.assigned or 0) >= 1 then
+			defended = defended + 1
+		end
+	end
+	if defended == 0 then
+		return false, "no-rim"
+	end
+	return true, "creeps-defended"
+end
+-- A defender moving between rims leaves one for a second (game 256 t=5446: `base-assign-move from=bot to=base`, the
+-- bot rim's last 4 creeps with nobody for that read). The keep holds CREEPS_DEFENDED_GRACE seconds after the last
+-- defended read (lastAt), so one such read does not end the window. A choice, not game data.
+PushRules.CREEPS_DEFENDED_GRACE = 2
+function PushRules.CreepsDefendedGrace(lastAt, now)
+	return lastAt ~= nil and now ~= nil and now - lastAt >= 0 and now - lastAt <= PushRules.CREEPS_DEFENDED_GRACE
+end
+
+-- Roshan waits for the next enemy base building in reach (#405, game 256 t=5457-5467, maintainer 2026-12-26 "go
+-- build"): four of ours stood 576-949 from Dire's mid melee barracks (`base-target-pick ... dist=576`) with four Dire
+-- heroes dead for 35s more, and a kill-window Roshan call (`rosh-window call ... why=kill-window`, `call
+-- why=team-call`) walked all four to the pit, where `drop why=base-threat` let it go: neither was taken. While the
+-- window has time left and the building is within ROSHAN_WAIT_REACH of our heroes, a new Roshan call yields to the push;
+-- Roshan comes after it falls. Numbers are choices, not game data.
+--   ROSHAN_WAIT_HEROES  how many of ours have to be there (the dist read is the one of that many-th nearest)
+--   ROSHAN_WAIT_REACH   in reach at this distance; ROSHAN_WAIT_KEEP while it already was (no flip at the edge)
+PushRules.ROSHAN_WAIT_HEROES = 2
+PushRules.ROSHAN_WAIT_REACH = 1200
+PushRules.ROSHAN_WAIT_KEEP = 1500
+-- The n-th smallest distance of `list` ({ { dist =, speed = } }; the largest when it has fewer) and that entry's
+-- speed. nil for an empty list.
+function PushRules.ReachDist(list, n)
+	local sorted = {}
+	for _, entry in ipairs(list or {}) do
+		if entry.dist ~= nil then
+			sorted[#sorted + 1] = entry
+		end
+	end
+	if #sorted == 0 then
+		return nil, nil
+	end
+	table.sort(sorted, function(a, b)
+		return a.dist < b.dist
+	end)
+	local entry = sorted[math.min(math.max(1, n or 1), #sorted)]
+	return entry.dist, entry.speed
+end
+-- Seconds to take a building `dist` away: the walk at `speed` (under 100: 300) and its fall (`fall`,
+-- PushRules.FallSeconds; DEAD_HG_TOWER_TIME when unknown).
+function PushRules.ReachTake(dist, speed, fall)
+	local walk = math.max(0, dist or 0) / ((speed or 0) >= 100 and speed or 300)
+	return walk + (fall or PushRules.DEAD_HG_TOWER_TIME)
+end
+-- s.dist (ReachDist to the building), s.respawnLeft (the first dead enemy's respawn left; nil: none dead), s.take
+-- (ReachTake), s.was (this building was in reach at the last read). Returns wait, why: true "target-in-reach"; false
+-- "no-target" | "no-window" | "far" | "short".
+function PushRules.RoshanWaitsForTarget(s)
+	if s == nil or s.dist == nil then
+		return false, "no-target"
+	end
+	if s.respawnLeft == nil then
+		return false, "no-window"
+	end
+	if s.dist > (s.was and PushRules.ROSHAN_WAIT_KEEP or PushRules.ROSHAN_WAIT_REACH) then
+		return false, "far"
+	end
+	if s.respawnLeft <= (s.take or math.huge) then
+		return false, "short"
+	end
+	return true, "target-in-reach"
 end
 
 -- The Aegis counts as held for AEGIS_GRACE seconds after it was last seen (#324 game 100 t=3112-3115: its holder's
@@ -210,6 +518,242 @@ end
 
 -- A window that starts again within this many seconds of its end keeps the ended window's lane (push.lua WindowLane).
 PushRules.WINDOW_LANE_KEEP = 5
+
+-- A long window and the heroes already at their high ground (#324, live game 7132d75 64:25-64:55, maintainer: "TA went
+-- home instead of getting barracks. 4 radiant heroes down only lina left"). Dire's dead2 window restarted on the mid
+-- lane (`window-lane lane=2 why=kept target=goodguys_range_rax_mid`) with Templar Assassin next to Radiant's mid
+-- barracks, and in the same second the high-ground gate swapped it to the bot T2 (`advantage-skip why=hg-not-ready
+-- target=goodguys_range_rax_mid to=goodguys_tower2_bot ... minHp=0.01 far=5`): the gate judged the whole team, so a
+-- 1% Dazzle across the map kept TA off a barracks she stood next to. The gate checked each target once, so when the
+-- window grew to dead3 with one enemy alive and 74s to the first respawn nothing looked again, and every bot walked
+-- 23-39s to the bot T2 (22%). Numbers here are choices (the plan's), not game data.
+-- A long window: at most LONG_WINDOW_ALIVE enemy heroes alive and LONG_WINDOW_LEFT seconds or more to the first
+-- respawn (`firstLeft`: KillWindow.DeadCounts' shortest respawn left, the window's respawnLeft).
+PushRules.LONG_WINDOW_ALIVE = 1
+PushRules.LONG_WINDOW_LEFT = 40
+function PushRules.IsLongWindow(enemiesAlive, firstLeft)
+	return enemiesAlive ~= nil
+		and enemiesAlive <= PushRules.LONG_WINDOW_ALIVE
+		and firstLeft ~= nil
+		and firstLeft >= PushRules.LONG_WINDOW_LEFT
+end
+
+-- A small base threat does not end (or block) a long dead3 window (#12, game 138 74:02: `dire advantage-end
+-- why=base-threat dead=3 deadLong=3 respawnLeft=96 alive=5/2 baseHeroes=1` one second after it started, with one
+-- Radiant hero on Dire's top high ground and a 22-creep wave at that rim; the next window started only at t=4506 with
+-- respawnLeft=33). With SMALL_THREAT_DEAD or more enemy heroes dead and their shortest respawn over LONG_WINDOW_LEFT
+-- seconds, at most SMALL_THREAT_HEROES enemy hero on our high ground (none at our Ancient) is answered by one hero
+-- (SmallThreatSend) and the rest keep pushing. 2+ heroes, a hero at our Ancient, fewer dead or a short respawn: the
+-- old base-threat end. Creeps go through BaseCreepsEnd as without a hero. Numbers are choices (the plan's), not game data.
+--   s.heroes     enemy heroes (no illusions) seen on our high ground or at our Ancient, each counted once
+--   s.atAncient  enemy heroes within the Ancient's threat radius (push.lua ancientThreatRadius)
+--   s.dead       enemy heroes dead with more than 5s left (KillWindow.DeadCounts); s.minLeft their shortest respawn left
+-- Returns keep, why: true "small-threat"; false "heroes" | "at-ancient" | "dead" | "respawn".
+PushRules.SMALL_THREAT_HEROES = 1
+PushRules.SMALL_THREAT_DEAD = 3
+-- A long dead window: SMALL_THREAT_DEAD or more enemy heroes dead and their shortest respawn over LONG_WINDOW_LEFT
+-- seconds (also BaseCreepsEnd's s.longDead).
+function PushRules.LongDead(dead, minLeft)
+	return (dead or 0) >= PushRules.SMALL_THREAT_DEAD and minLeft ~= nil and minLeft > PushRules.LONG_WINDOW_LEFT
+end
+function PushRules.SmallBaseThreat(s)
+	if s == nil or (s.heroes or 0) > PushRules.SMALL_THREAT_HEROES then
+		return false, "heroes"
+	end
+	if (s.atAncient or 0) > 0 then
+		return false, "at-ancient"
+	end
+	if (s.dead or 0) < PushRules.SMALL_THREAT_DEAD then
+		return false, "dead"
+	end
+	if s.minLeft == nil or s.minLeft <= PushRules.LONG_WINDOW_LEFT then
+		return false, "respawn"
+	end
+	return true, "small-threat"
+end
+-- Who answers a small base threat (SmallBaseThreat). cands: { id =, dist = (to the enemy hero), defending = (in a
+-- defend mode) } for each of our living heroes; previous: the id sent before. The one sent stays while alive (in
+-- cands), so the answer does not flip between two heroes; else a hero already there (within SMALL_THREAT_THERE: one in
+-- a defend mode first, then the nearest); else the nearest. Returns id, why ("kept" | "there" | "nearest"), or nil.
+PushRules.SMALL_THREAT_THERE = 1600
+function PushRules.SmallThreatSend(cands, previous)
+	if cands == nil or #cands == 0 then
+		return nil, "none"
+	end
+	if previous ~= nil then
+		for _, cand in ipairs(cands) do
+			if cand.id == previous then
+				return previous, "kept"
+			end
+		end
+	end
+	local best, bestThere = nil, nil
+	for _, cand in ipairs(cands) do
+		local dist = cand.dist or math.huge
+		if dist <= PushRules.SMALL_THREAT_THERE then
+			if
+				bestThere == nil
+				or cand.defending == true and bestThere.defending ~= true
+				or (cand.defending == true) == (bestThere.defending == true)
+					and dist < (bestThere.dist or math.huge)
+			then
+				bestThere = cand
+			end
+		end
+		if best == nil or dist < (best.dist or math.huge) then
+			best = cand
+		end
+	end
+	if bestThere ~= nil then
+		return bestThere.id, "there"
+	end
+	return best.id, "nearest"
+end
+-- Our heroes "here" at a target: within HERE_RADIUS of it (TA stood 1649 from Radiant's T4 and next to the mid
+-- barracks). `members` { x =, y =, speed =, hp = }. HereGroup returns { n =, avgHp =, minHp =, eta =, ready = } (eta:
+-- PushRules.GroupEta of those heroes; 0 with nobody).
+PushRules.HERE_RADIUS = 2000
+-- One group's numbers (HereGroup): n, avgHp, minHp, eta (PushRules.GroupEta).
+function PushRules.GroupStats(members, x, y)
+	local hpSum, minHp = 0, 1
+	for _, member in ipairs(members) do
+		hpSum, minHp = hpSum + (member.hp or 0), math.min(minHp, member.hp or 0)
+	end
+	local n = #members
+	return {
+		n = n,
+		avgHp = n > 0 and hpSum / n or 0,
+		minHp = n > 0 and minHp or 0,
+		eta = PushRules.GroupEta(members, x, y),
+	}
+end
+-- Returns PushRules.GroupStats of every hero there, with .ready: the same for those of them at DEAD_HG_MIN_HP or more
+-- (live game 7132d75 t=3862: Dazzle at 0.00-0.15 stood next to TA; a hurt hero leaves, he does not hold the others).
+function PushRules.HereGroup(members, x, y)
+	local here, ready = {}, {}
+	for _, member in ipairs(members or {}) do
+		if math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2) <= PushRules.HERE_RADIUS then
+			here[#here + 1] = member
+			if (member.hp or 0) >= PushRules.DEAD_HG_MIN_HP then
+				ready[#ready + 1] = member
+			end
+		end
+	end
+	local stats = PushRules.GroupStats(here, x, y)
+	stats.ready = PushRules.GroupStats(ready, x, y)
+	return stats
+end
+-- Seconds a building of `hp` takes to fall at `dmg5s` (the team's damage over 5s, push.lua's base-first estimate). nil
+-- when unknown.
+function PushRules.FallSeconds(hp, dmg5s)
+	if hp == nil or hp <= 0 or dmg5s == nil or dmg5s <= 0 then
+		return nil
+	end
+	return hp * 5 / dmg5s
+end
+-- The high-ground gate for the heroes already at the target (PushRules.DeadWindowTarget), instead of the whole team:
+--   - in a long window, the ready heroes there (HereGroup .ready: a hurt one beside them goes home, one enemy is alive);
+--   - in a window that restarted on its lane (s.restartKept, push.lua WindowLane why=restart-kept) with at least as
+--     many of ours there as enemy heroes alive, every hero there.
+-- They pass PushRules.HgReady (next to the target, so not "far"), and their walk plus the target's fall (s.need, else
+-- DEAD_HG_TOWER_TIME) fits the clock (s.firstLeft in a long window, else s.respawnLeft).
+--   s.here: PushRules.HereGroup; s.need: PushRules.FallSeconds; s.enemiesAlive, s.firstLeft; s.restartKept;
+--   s.respawnLeft: the gate's own clock (2+ of theirs dead).
+function PushRules.HereGoes(s)
+	local here = s.here
+	if here == nil or (here.n or 0) < 1 then
+		return false
+	end
+	local long = PushRules.IsLongWindow(s.enemiesAlive, s.firstLeft)
+	local restart = s.restartKept and here.n >= (s.enemiesAlive or 5)
+	if not long and not restart then
+		return false
+	end
+	local judged = long and here.ready or here
+	if judged == nil or (judged.n or 0) < 1 then
+		return false
+	end
+	if not PushRules.HgReady({ alive = judged.n, avgHp = judged.avgHp, minHp = judged.minHp, far = 0 }) then
+		return false
+	end
+	local left = long and s.firstLeft or s.respawnLeft
+	return left == nil or (judged.eta or 0) + (s.need or PushRules.DEAD_HG_TOWER_TIME) <= left
+end
+-- A long window's lane: the lane whose target the gate passed for the heroes there (lanes[lane].why == "here"), most
+-- heroes there first, then the shortest walk. It beats another lane's outer tower (the bot T2 at 22% cost a 23-39s
+-- walk); the current lane stays when it is a "here" lane too, or when more of ours are already at its target
+-- (HereGroup n) and the group's walk there is under LONG_WINDOW_WALK seconds.
+--   s.lanes: { [lane] = { why = (the gate's why), here = (heroes there), eta = (the whole group's walk, seconds) } }
+--   s.current: the window's lane.
+-- Returns lane, why ("here": stay; "group-there": stay; "long-window": switch) or nil when no lane has heroes there.
+PushRules.LONG_WINDOW_WALK = 15
+-- Seconds between two looks in a long window without a pass (push.lua Push.DeadHgWindowCheck; t=3866 the hurt heroes
+-- were still beside TA, by t=3869 they had gone).
+PushRules.LONG_WINDOW_RECHECK = 2
+function PushRules.LongWindowLane(s)
+	local lanes = s.lanes or {}
+	local best = nil
+	for lane = 1, 3 do
+		local info = lanes[lane]
+		if info ~= nil and info.why == "here" then
+			local bestInfo = best ~= nil and lanes[best] or nil
+			if
+				bestInfo == nil
+				or (info.here or 0) > (bestInfo.here or 0)
+				or (info.here or 0) == (bestInfo.here or 0)
+					and (info.eta or math.huge) < (bestInfo.eta or math.huge)
+			then
+				best = lane
+			end
+		end
+	end
+	if best == nil then
+		return nil
+	end
+	local current = s.current ~= nil and lanes[s.current] or nil
+	if best == s.current or current ~= nil and current.why == "here" then
+		return s.current, "here"
+	end
+	if
+		current ~= nil
+		and (current.here or 0) > (lanes[best].here or 0)
+		and (current.eta or math.huge) < PushRules.LONG_WINDOW_WALK
+	then
+		return s.current, "group-there"
+	end
+	return best, "long-window"
+end
+-- A window that starts again (push.lua WindowLane, a new window after an end): within WINDOW_RESTART_SPAN seconds of
+-- the end it keeps the ended window's lane while that lane's target stands and either the end was under
+-- WINDOW_LANE_KEEP seconds ago or our heroes are at the target (s.here: HereGroup n). Otherwise it picks again.
+--   s.lastLane, s.ago (seconds since the end), s.standing (the old target), s.here.
+-- Returns "restart-kept", "restart-repick", or nil (no restart: no old lane, or the end is too old).
+PushRules.WINDOW_RESTART_SPAN = 15
+function PushRules.WindowRestart(s)
+	if s.lastLane == nil or s.ago == nil or s.ago > PushRules.WINDOW_RESTART_SPAN then
+		return nil
+	end
+	if s.standing and (s.ago <= PushRules.WINDOW_LANE_KEEP or (s.here or 0) >= 1) then
+		return "restart-kept"
+	end
+	return "restart-repick"
+end
+-- Allies the high-ground gather needs before it goes up (push.lua, PushRules.HgGather's s.need): 3; 2 in a window of 2+
+-- dead or a kept window; 1 in a long window (PushRules.IsLongWindow: one hero may take the high ground with at most
+-- one enemy alive and 40s+ to the first respawn). s.window (an advantage window runs), s.dead, s.why, s.enemiesAlive,
+-- s.firstLeft.
+function PushRules.HgGatherNeed(s)
+	if not s.window then
+		return 3
+	end
+	if PushRules.IsLongWindow(s.enemiesAlive, s.firstLeft) then
+		return 1
+	end
+	if (s.dead or 0) >= 2 or s.why == "keep" then
+		return 2
+	end
+	return 3
+end
 
 -- Did our own deaths end the window (s: the PushRules.Advantage input of the think that ended it)? True when the same
 -- enemy dead would still open a window with all `players` of ours alive (#324 game 100 t=1732: the Aegis window ended
@@ -250,6 +794,31 @@ function PushRules.FiveAliveCap(s)
 		return 0.41, 2, "outer-split"
 	end
 	return 0.41, 2, "even"
+end
+
+-- A bot on a wave claim is no joiner of that all-alive group push (#12, game 243 t=1302-1315): Io took the top wave
+-- claim at t=1302 and teleported to our top T1 (`wave-claim ... how=tp`). At t=1304, still in the TP's channel, the
+-- join raised it to a 0.75 mid push (`group-join why=ahead+outer rank=1/4`) over the claim's farm desire, and the
+-- claim ended at t=1315 with the T1 hit for 189 (`wave-result ... why=busy busyMode=9`). push.lua
+-- (Push.WaveClaimJoinSkip) asks only for a bot the join would raise; a skipped bot keeps the 0.41 cap.
+--   s.claimAcked: the bot holds a wave claim it has taken (bots/lib/systems/wave_watch.lua WaveWatch.HeldBy, acked)
+--   s.teleporting: the bot is in a TP's channel (modifier_teleporting or IsChanneling)
+--   s.claimAge: seconds since the farm mode last held a claim for the bot (bot._waveClaimTpAt; nil: never)
+-- Returns the group-join-skip reason ("wave-claim", "wave-claim-tp") or nil (the bot may join).
+-- JOIN_CLAIM_TP_SECONDS: a claim that ended during the TP's channel keeps the bot out until the TP lands
+-- (item_tpscroll AbilityChannelTime 3.0, items.txt 7.42, plus 1 s).
+PushRules.JOIN_CLAIM_TP_SECONDS = 4
+function PushRules.GroupJoinClaimSkip(s)
+	if s == nil then
+		return nil
+	end
+	if s.claimAcked then
+		return "wave-claim"
+	end
+	if s.teleporting and (s.claimAge or math.huge) <= PushRules.JOIN_CLAIM_TP_SECONDS then
+		return "wave-claim-tp"
+	end
+	return nil
 end
 
 -- A Roshan call the team answers outranks a push (#12, game 067 32:11: a 4-bot kill-window call at 0.60 lost to a
@@ -387,7 +956,8 @@ end
 --   s.nearEnemyFountain: the lane front is within 5000 of their fountain
 --   s.enemiesAlive, s.alliesAlive; s.alliesNear: allies within 1600 of the bot (itself included);
 --   s.atSpot: allies within 1600 of the gather spot (nil when there is no spot)
---   s.groupAllowed: an advantage window, or a joiner of an all-alive push the later caps let up the high ground
+--   s.groupAllowed: an advantage window, a bot of the running strength push (push.lua Push.InStrengthPush), or a joiner
+--     of an all-alive push the later caps let up the high ground
 --   s.released: the group went up less than ~12s ago (latched, so walking up doesn't drop the count and turn back)
 --   s.gatherAge: seconds this bot has been gathering; s.coolDown: a gather that gave up less than 30s ago
 --   s.atFront: our heroes at this lane's front (PushRules.HgGatherLane's count); 3+ there with no more enemies alive
@@ -826,7 +1396,95 @@ function PushRules.FinishKillsSoon(s)
 	if s.glyphed or (s.hp or 0) <= PushRules.FINISH_KILL_SOON_HP or (s.towerHp or 0) <= 0 then
 		return false
 	end
-	return (s.damage5s or 0) / 5 * PushRules.FINISH_KILL_SOON_SECONDS >= s.towerHp
+	-- The measured loss caps the estimate when it is known (#12, game 131 t=863: Huskar tanked Radiant's bottom T1 on
+	-- dmg5s=1932 against 267 HP while the tower lost real=110 in 5s).
+	local damage5s = s.damage5s or 0
+	if s.real5s ~= nil then
+		damage5s = math.min(damage5s, s.real5s)
+	end
+	return damage5s / 5 * PushRules.FINISH_KILL_SOON_SECONDS >= s.towerHp
+end
+-- A finish hold needs real hits on the tower (#12, game 131 t=857-872, maintainer: "huskar still standing at bottom
+-- radiant t1 rim and still hit by the tower"): armed `finish-tower hp=428 ... real=140 hitting=2 arm=low`, then held
+-- at the rim (`finish-hold why=gate:cap dmg5s=1932 towerHp=267 real=110`) for 10s of tower shots with no creep, his
+-- own `tower-deflect-walk from=no-creep` and the hold's attack in turn, HP 0.87 to 0.57, until `finish-drop
+-- why=timeout real=76`. The 5s estimate counts every bot near the tower, hitting or not. After FINISH_REAL_HITS_GRACE
+-- seconds of a hold (the walk in), the measured loss (s.real5s) must kill it within the hold's time left (at least
+-- FINISH_KILL_SOON_SECONDS); while there are too few samples for it (nil), one of our heroes must attack it now
+-- (s.hitting; nil: not read). The measured loss decides when known: games 130/131 armed `hitting=0` holds that our
+-- creeps and heroes finished (game 131 t=2017 `real=173 hitting=0 arm=low` on 414 HP, fell at t=2028). True: drop
+-- it, "no-real-hits". Choices, not game data.
+PushRules.FINISH_REAL_HITS_GRACE = 2
+PushRules.FINISH_HOLD_SECONDS = 15
+-- Returns drop and, when the quick-finish wait (PushRules.FinishHitsWait) kept a hold this check would have dropped,
+-- a second value true (the caller's [SHy-PUSH] finish-over=no-real-hits line); when the grace from attack range
+-- (PushRules.FinishGraceAge) kept it, a third value true (the caller's finish-hold-keep why=walk-in line).
+function PushRules.FinishNoRealHits(s)
+	if s.hitting == nil or s.glyphed or (s.age or 0) < PushRules.FINISH_REAL_HITS_GRACE then
+		return false
+	end
+	local drop
+	if s.real5s == nil then
+		drop = s.hitting < 1
+	else
+		local left = math.max(PushRules.FINISH_KILL_SOON_SECONDS, PushRules.FINISH_HOLD_SECONDS - (s.age or 0))
+		drop = s.real5s / 5 * left < (s.towerHp or 0)
+	end
+	if drop and PushRules.FinishHitsWait(s) then
+		return false, true
+	end
+	if drop and PushRules.FinishGraceAge(s) < PushRules.FINISH_REAL_HITS_GRACE then
+		return false, false, true
+	end
+	return drop
+end
+-- The no-real-hits grace counts from this bot's attack reach on the tower, not from the arm (#87 item 149, maintainer
+-- 2026-12-24: "use your default answers"). Game 242 t=794-796: Windranger armed Radiant's mid T1 at 393 HP from 1154
+-- away and dropped `finish-hold-skip why=no-real-hits held=2 real=0 hitting=0` before her first hit; the tower stood
+-- until t=836. s.reachAge: seconds since this bot was first within its attack reach of the tower on this hold (Glyph
+-- seconds left out); false: not yet; nil: not read (the grace counts from the arm, as before). For a bot that never
+-- gets there the grace starts FINISH_WALK_IN_MAX seconds into the hold: a hold arms within 1200 of the tower
+-- (FinishTower's GetNearbyTowers(1200), LOW_IN_REACH_RANGE), and a melee hero at 300 move speed walks the about 1000
+-- to its reach in about 3.5s. Returns the seconds the grace has run (under 0 while it waits). A choice.
+PushRules.FINISH_WALK_IN_MAX = 5
+function PushRules.FinishGraceAge(s)
+	local age = s.age or 0
+	if s.reachAge == nil then
+		return age
+	end
+	local capped = age - PushRules.FINISH_WALK_IN_MAX
+	if s.reachAge == false then
+		return capped
+	end
+	return math.max(s.reachAge, capped)
+end
+-- A finish the group ends at once waits for its real hits (#12, live game 213 30:00, maintainer: "it seems that 'get
+-- back when the ally creep is <3' rule take over 'tower hp is low and we can finish fast, keep attacking even if no
+-- ally creep nearby'"). Radiant's four armed Dire's bottom T1 at 448 HP on dmg5s=1373-2491, and 2s later each one
+-- dropped `finish-hold-skip why=no-real-hits`: t=1791 `real=86 hitting=3` and t=1792 `real=120 hitting=2` (the 3s of
+-- samples still held the walk in), Puck the moment the Glyph ended (t=1799 `held=9 real=- hitting=0`: the grace was
+-- spent before the Glyph, which clears the samples), Primal Beast at t=1804 (`real=52 hitting=1`, his hits cut by the
+-- deflect walk-out). The tower stood 21s. While our 5s estimate is FINISH_QUICK_FACTOR times the tower's HP, the
+-- no-real-hits drop waits until our heroes have hit it for FINISH_REAL_WINDOW seconds (the samples then hold only
+-- hits), at most FINISH_QUICK_WAIT seconds from when the tower could be hit (the hold's start, or the Glyph's end).
+-- Game 131's Huskar (1932 against 267, 7x, hitting for 6s) still drops: the wait is over by then, and his tanking
+-- alone is the tank-alone drop before it. s.sinceGo: seconds since the tower could be hit (nil: not read, no wait);
+-- s.hitFor: seconds our heroes hit it since then. Returns true while the drop waits. Choices, not game data.
+PushRules.FINISH_QUICK_FACTOR = 3
+PushRules.FINISH_QUICK_WAIT = 6
+-- The group ends it at once: not Glyphed, and our 5s estimate is FINISH_QUICK_FACTOR times its HP. Such a hold also
+-- ends this bot's tower-deflect walk-out on that tower (Push.LogFinishOver), so the finish's attack order runs.
+function PushRules.FinishQuick(s)
+	return not s.glyphed and (s.towerHp or 0) > 0 and (s.damage5s or 0) >= s.towerHp * PushRules.FINISH_QUICK_FACTOR
+end
+function PushRules.FinishHitsWait(s)
+	if s.sinceGo == nil or not PushRules.FinishQuick(s) then
+		return false
+	end
+	if s.sinceGo >= PushRules.FINISH_QUICK_WAIT then
+		return false
+	end
+	return (s.hitFor or 0) < PushRules.FINISH_REAL_WINDOW
 end
 -- After a held finish dropped while staying was safe (alone, tanking, slow), the bot may arm it again on that tower
 -- for FINISH_REARM_SECONDS past the lane gates (not-team-lane, the lane front 2500 away; game 106 fix A.1, 24:03: the
@@ -862,6 +1520,21 @@ function PushRules.LowInReach(s)
 		return false, "enemies"
 	end
 	return true, "low-in-reach"
+end
+-- The lane-front gate of the first finish arm (push.lua FinishTower): a tower FINISH_LANE_FRONT_RANGE or more from this
+-- lane's front is refused (`finish-tower-check why=lane-front`), unless it has the Glyph and no backdoor protection
+-- (s.glyphOnly: the group at it still counts) or it is a low tower in reach on this lane (#87 item 149, game 242
+-- t=791-796: Keeper, Earthshaker, Windranger and Shadow Demon printed `why=lane-front front=2728-2908` on Radiant's mid
+-- T1 at 393 HP, ratio 0.22, 1083-1154 away, and `finish-tower why=low-in-reach` in the same second; game 237 t=1271
+-- the same at 0.24 and 851). s.lowInReach: PushRules.LowInReach passed and our 5s damage at it beats its HP (as
+-- Push.FinishExemptArm's); s.sameLane: this lane is the tower's
+-- (Push.LowInReachLane), so the other two lanes' desires do not arm a hold on it. Returns refuse.
+PushRules.FINISH_LANE_FRONT_RANGE = 2500
+function PushRules.FinishLaneFrontRefuses(s)
+	if (s.frontDist or 0) < PushRules.FINISH_LANE_FRONT_RANGE or s.glyphOnly then
+		return false
+	end
+	return not (s.lowInReach and s.sameLane)
 end
 -- The finish arms on damage that is really landing (#12, game 107 fix A.1, 23:55: all five Dire armed
 -- `finish-tower hp=2500 dmg5s=3036 allies=5` on Radiant's full-HP mid T2 while they still walked in
@@ -936,6 +1609,13 @@ PushRules.FINISH_LAST_HIT_GLYPH_LEFT = 2
 -- enemies wear it down. It expires FINISH_LAST_HIT_SLACK seconds after the window it first fired for (glyphLeft + the
 -- window at that moment; the caller stamps it and passes s.lastHitExpired). A choice.
 PushRules.FINISH_LAST_HIT_SLACK = 0.5
+-- The expiry is not for a tower whose measured loss (s.real5s) takes its HP within FINISH_LAST_HIT_SECONDS (#12, live
+-- game 213 t=1350-1351: all four Radiant dropped `finish-drop why=stronger` on Dire's mid T1 at 41 HP with
+-- `real=360-486 hitting=2-3 ourHits1s=46-350`; the override from t=1348 had run out, and the tower stood at 41 HP for
+-- 25s more). The hits are landing, so it falls in the window; the "dies" check still applies.
+function PushRules.FinishRealKills(s)
+	return s.real5s ~= nil and (s.towerHp or 0) > 0 and s.real5s / 5 * PushRules.FINISH_LAST_HIT_SECONDS >= s.towerHp
+end
 -- How many attacks one hero lands in [startAt, startAt + window]: it walks in for `travel` seconds (it may walk while
 -- the Glyph is up), then each attack lands `windup` (+ `flight` for a projectile) after it starts, one every `spa`.
 function PushRules.HitsInWindow(startAt, window, travel, windup, spa, flight)
@@ -955,7 +1635,7 @@ function PushRules.FinishLastHit(s)
 	if s.ourHits == nil or s.health == nil or (s.towerHp or 0) <= 0 then
 		return false, "no-data"
 	end
-	if s.lastHitExpired then
+	if s.lastHitExpired and not PushRules.FinishRealKills(s) then
 		return false, "expired"
 	end
 	local glyphLeft = s.glyphLeft or 0
@@ -1063,13 +1743,26 @@ function PushRules.FinishHold(s)
 	-- The tower shoots this bot and no allied creep is in its reach (#305, game 095: Weaver 92% -> 25% under Dire's
 	-- bottom T1 with holders=0). Also while Glyphed: the multishot hits harder.
 	if s.tanking and not PushRules.FinishKillsSoon(s) then
-		return false, "tanking"
+		-- No other hero of ours hits the tower (s.hitting counts this bot when it hits it, s.selfHitting): it tanks the
+		-- tower alone (game 131 t=860-871, Huskar `onMe=1` with no creep), unless allies walk in
+		-- (PushRules.FinishTankAlone, #87 item 149).
+		local alone = PushRules.FinishTankAlone(s)
+		if alone == "drop" then
+			return false, "tank-alone"
+		elseif alone == nil and not s.deflectYield then
+			-- Not while the deflect walk-out yields to this hold (s.deflectYield: PushRules.FinishDeflectYield, #87
+			-- game 244 fix): the tower's shots would only move to the next of ours that hits it.
+			return false, "tanking"
+		end
 	end
 	if s.glyphed then
 		if overrode then
 			return true, "last-hit", overrode
 		end
 		return true, "glyph"
+	end
+	if not overrode and PushRules.FinishNoRealHits(s) then
+		return false, "no-real-hits"
 	end
 	if (s.damage5s or 0) < (s.towerHp or 0) then
 		return false, "slow"
@@ -1082,6 +1775,150 @@ function PushRules.FinishHold(s)
 	end
 	return true, "ok"
 end
+-- The tank-alone drop waits while allies walk in (#87 item 149, maintainer 2026-12-24). Game 242 t=797-799: Shadow
+-- Demon, Earthshaker and Death Prophet each came to Radiant's mid T1 (393 HP) first, took its shots with no creep and
+-- dropped `finish-hold-skip why=tank-alone held=0-1 allies=3 hitting=0`, one after another, each blocked for 5s; the
+-- tower stood until t=836. s.alliesWalkingIn: our heroes walking in on the tower (PushRules.FinishWalkInSecs);
+-- s.walkInSecs: the FINISH_WALK_IN_ALLIES-th fastest one's seconds to its reach; s.tankKeptFor: seconds since this
+-- hold was first kept this way (nil: not yet). Kept while FINISH_WALK_IN_ALLIES or more walk in, the tower has no Glyph
+-- (multishot), the keep has run under FINISH_TANK_KEEP_SECONDS (the walk-in reach plus 1s for the first attack), and
+-- the tower's damage on this bot (s.towerDamage5s) until they get there leaves it FINISH_TANK_KEEP_HP of its HP: the
+-- low-hp drop's 0.3 plus the walk out of the tower's 700 range under its fire (a tier 1 tower deals about 110 a second
+-- before armor, GameValues.Tower[1]: 88-92 damage, BaseAttackSpeed 110, AttackRate 0.9; a tier 2+ about 210).
+-- Returns nil (another of our heroes hits the tower, or hitting is not read: not alone), "drop" or "kept". Choices.
+PushRules.FINISH_WALK_IN_ALLIES = 2
+PushRules.FINISH_TANK_KEEP_SECONDS = 4
+PushRules.FINISH_TANK_KEEP_HP = 0.4
+function PushRules.FinishTankAlone(s)
+	if s.hitting == nil or s.hitting - (s.selfHitting and 1 or 0) >= 1 then
+		return nil
+	end
+	if s.glyphed or (s.alliesWalkingIn or 0) < PushRules.FINISH_WALK_IN_ALLIES then
+		return "drop"
+	end
+	if (s.tankKeptFor or 0) >= PushRules.FINISH_TANK_KEEP_SECONDS then
+		return "drop"
+	end
+	local hp = s.hp or 0
+	if hp <= 0 or s.health == nil then
+		return "drop"
+	end
+	local after = s.health - (s.towerDamage5s or 0) / 5 * (s.walkInSecs or 0)
+	if after < PushRules.FINISH_TANK_KEEP_HP * s.health / hp then
+		return "drop"
+	end
+	return "kept"
+end
+-- One of our heroes walking in on the tower (PushRules.FinishTankAlone): alive, not retreating, outside its attack
+-- reach of the tower (one already there and not hitting it is not on its way), moving toward it (FINISH_HEADING_SPEED
+-- or more, within acos(FINISH_HEADING_COS) of the direction: BlinkRules.Heading's values), and at its reach within
+-- FINISH_WALK_IN_SECONDS: the no-real-hits grace (2s) plus about one attack, about 900 past its reach at 300 move
+-- speed. a: alive, retreating, gap (its distance to the tower minus its attack reach), speed (its move speed), vx, vy
+-- (its velocity), tx, ty (the tower's position minus its own). Returns its seconds to its reach, or nil. Choices.
+-- An ally already inside its reach whose first hit is pending walks in with 0s (#87 game 244 fix, t=1230: Earthshaker
+-- dropped `finish-hold-skip why=tank-alone allies=3 hitting=0 walkIn=1` while Death Prophet, holding her own finish on
+-- that tower, had just reached it, `reach=0.0 hitting=0`): a.inReachFor, the seconds since her own finish hold on this
+-- tower first had her within her reach (nil: she holds none there), at most FINISH_PENDING_SECONDS (the no-real-hits
+-- grace a hold gives its own first hits), and no other attack target (a.otherTarget). One there longer and not hitting
+-- is not on its way.
+PushRules.FINISH_WALK_IN_SECONDS = 3
+PushRules.FINISH_HEADING_SPEED = 150
+PushRules.FINISH_HEADING_COS = 0.8
+PushRules.FINISH_PENDING_SECONDS = PushRules.FINISH_REAL_HITS_GRACE
+function PushRules.FinishWalkInSecs(a)
+	if not a.alive or a.retreating then
+		return nil
+	end
+	if (a.gap or 0) <= 0 then
+		if a.otherTarget or a.inReachFor == nil or a.inReachFor > PushRules.FINISH_PENDING_SECONDS then
+			return nil
+		end
+		return 0
+	end
+	local vx, vy, tx, ty = a.vx or 0, a.vy or 0, a.tx or 0, a.ty or 0
+	local moving = math.sqrt(vx * vx + vy * vy)
+	local toTower = math.sqrt(tx * tx + ty * ty)
+	if moving < PushRules.FINISH_HEADING_SPEED or toTower < 1 then
+		return nil
+	end
+	if (vx * tx + vy * ty) / (moving * toTower) < PushRules.FINISH_HEADING_COS then
+		return nil
+	end
+	local secs = a.gap / math.max(100, a.speed or moving)
+	if secs > PushRules.FINISH_WALK_IN_SECONDS then
+		return nil
+	end
+	return secs
+end
+-- secsList: PushRules.FinishWalkInSecs of each ally that walks in (sorted here). Returns how many, and the
+-- FINISH_WALK_IN_ALLIES-th fastest one's seconds (nil when fewer).
+function PushRules.FinishWalkInCount(secsList)
+	table.sort(secsList)
+	return #secsList, secsList[PushRules.FINISH_WALK_IN_ALLIES]
+end
+-- Why a kept hold passed a drop of the old rules (#87 item 149), for the caller's [SHy-PUSH] finish-hold-keep line:
+-- "allies-coming" (PushRules.FinishTankAlone kept a lone tank), "tank-yield" (the tanking drop waited for the deflect
+-- yield, PushRules.FinishDeflectYield) or "walk-in" (the no-real-hits grace waits for the attack reach,
+-- PushRules.FinishGraceAge); nil. why: PushRules.FinishHold's second value of the kept hold.
+function PushRules.FinishKeepWhy(s, why)
+	if s.tanking and not PushRules.FinishKillsSoon(s) then
+		local alone = PushRules.FinishTankAlone(s)
+		if alone == "kept" then
+			return "allies-coming"
+		end
+		if alone == nil and s.deflectYield then
+			return "tank-yield"
+		end
+	end
+	if why == "ok" and select(3, PushRules.FinishNoRealHits(s)) then
+		return "walk-in"
+	end
+	return nil
+end
+-- The tower-deflect walk-out yields to a finish hold (#87 game 244 fix; maintainer 2026-12-24, "for open decisions,
+-- let's use your and fable defaults": the walk-out yields to a finish hold on an enemy tower under 25% HP when 2+
+-- allies are within about 1200). Game 242 t=791-800, Radiant's mid T1 at 393 HP (22%) and no creep: Death Prophet,
+-- Keeper, Earthshaker, Shadow Demon and Death Prophet again took its shots one at a time, each walked out to 1118
+-- (`tower-deflect-walk ... exit=1118 from=no-creep`) and lost its hold; the tower stood until t=836. Game 244 t=1228:
+-- Earthshaker's walk-out, ended by the quick finish (`finish-over=deflect-walk`), started again a second later.
+-- While this bot holds a finish on the tower (s.holding), the tower has no Glyph and is under FINISH_REAL_HP of its HP
+-- (the low-in-reach arm's 25%), FINISH_YIELD_ALLIES or more of our other heroes are at it (s.allies: Push.TowerHitters
+-- within 1200, this bot left out), and the tower's damage on this bot until it falls leaves it FINISH_TANK_KEEP_HP of
+-- its HP (as the tank-alone keep reads it; the time: the tower's HP over our 5s estimate, capped by the measured loss
+-- once that is above 0, which it is not before our first hits): the no-creep walk-out does not start (a running one
+-- ends), and the hold's tanking drop waits (PushRules.FinishHold). The hold's other drops (low-hp, outdamaged,
+-- stronger, tank-alone) still end it, and the walk-out with it. s: holding, glyphed, towerHp, towerHpRatio, allies,
+-- health, hp, towerDamage5s, damage5s, real5s. Returns yield, why: "finish", or no-hold | glyph | hp | allies |
+-- no-health | dies. Choices.
+PushRules.FINISH_YIELD_ALLIES = 2
+function PushRules.FinishDeflectYield(s)
+	if not s.holding then
+		return false, "no-hold"
+	end
+	if s.glyphed then
+		return false, "glyph"
+	end
+	if (s.towerHpRatio or 1) >= PushRules.FINISH_REAL_HP or (s.towerHp or 0) <= 0 then
+		return false, "hp"
+	end
+	if (s.allies or 0) < PushRules.FINISH_YIELD_ALLIES then
+		return false, "allies"
+	end
+	local hp = s.hp or 0
+	if hp <= 0 or s.health == nil then
+		return false, "no-health"
+	end
+	local rate = s.damage5s or 0
+	if s.real5s ~= nil and s.real5s > 0 then
+		rate = math.min(rate, s.real5s)
+	end
+	local secs = s.towerHp / math.max(1, rate / 5)
+	local after = s.health - (s.towerDamage5s or 0) / 5 * secs
+	if after < PushRules.FINISH_TANK_KEEP_HP * s.health / hp then
+		return false, "dies"
+	end
+	return true, "finish"
+end
 
 -- Seconds a bot may not start a new finish on the same tower after its hold dropped with this why (#12, game 101
 -- t=953-955: Earth Spirit dropped for enemies at hp 0.31, FinishTower armed a new hold 2s later and it dropped again at
@@ -1089,6 +1926,10 @@ end
 PushRules.FINISH_BLOCK_SECONDS = 5
 function PushRules.FinishBlockSeconds(why)
 	if why == "enemies" or why == "low-hp" or why == "stronger" or why == "outdamaged" or why == "behind" then
+		return PushRules.FINISH_BLOCK_SECONDS
+	end
+	-- No re-arm loop on a tower nobody really hits or this bot tanks alone (game 131 t=868: re-armed at real=0).
+	if why == "no-real-hits" or why == "tank-alone" then
 		return PushRules.FINISH_BLOCK_SECONDS
 	end
 	return 0
@@ -1126,7 +1967,21 @@ end
 -- to t1 glyph ... standing still under t1 ... i like how they dont attack creep under shield"; "agree to walk back and
 -- wait at the edge. but standing still is bad. enemy could easily land disables or setup team fight to standstill
 -- heroes"): game 078 t=508 Puck stood under Dire's mid T1 at 49% HP in mode=stay.
--- s: tier, hp, allies, enemies (heroes within 1200 of the tower), creeps (ours in its range). Returns mode, why.
+-- The tier 1 "stay" came back in another form (maintainer, live game 2026-12-19: "when enemy activated glyph, no need
+-- to leave t1 attack tower area if there are many ally creeps to tank tower attack ... but still consider the 3s enemy
+-- creep immunity"; "standing still is bad, but attacking glyphed creeps/t1 is okay i think, let's try"; "3 creeps is
+-- still to few, lets compare creep count with enemies'. if our wave is bigger we can stay. just make sure we don't
+-- ignore or run from enemy heroes if we outnumber them"):
+--   "stay"  - a tier 1 only (no multishot, so the tower shoots one target: our creeps), when our wave at the tower is
+--             bigger than theirs (PushRules.GlyphWaveBigger), HP 50%+, no more enemy heroes than ours, and the tower
+--             has not stayed on this bot (PushRules.GlyphStayBlock). The bot never stands still there: it attacks
+--             (PushRules.GlyphStayStep). Glyphed units are targetable but take no damage (game files:
+--             DOTA_Tooltip_modifier_fountain_glyph_Description "Impervious to damage"), so an attack on them is a
+--             swing that lands for real once the creeps' 3s end. Once a wait leaves "stay" it does not come back
+--             (s.stayOff), so the bots do not walk in and out under the tower.
+-- s: tier, hp, allies, enemies (heroes within 1200 of the tower), creeps (ours in its range), and for "stay": waveBigger
+-- (bool), towerOnMe (the tower has been on this bot for GLYPH_STAY_TOWER_SECONDS), heroNear (an enemy hero within
+-- GLYPH_FIGHT_REACH of the bot), hpLost (share of max HP lost since the stay started), stayOff. Returns mode, why.
 function PushRules.GlyphWait(s)
 	if (s.hp or 1) < 0.3 then
 		return "back", "low-hp"
@@ -1140,7 +1995,171 @@ function PushRules.GlyphWait(s)
 	if (s.creeps or 0) < 1 then
 		return "edge", "no-creeps"
 	end
+	if PushRules.GlyphStayBlock(s) == nil then
+		return "stay", "bigger-wave"
+	end
 	return "edge", "tier1"
+end
+
+-- Why a tier 1 Glyph wait may not "stay" (nil: it may). Checked in this order: "tier" (tier 2+), "off" (this wait
+-- left the stay already), "wave" (our wave is not bigger, or unknown), "low-hp" (under GLYPH_STAY_HP), "hp-lost"
+-- (GLYPH_STAY_HP_LOST or more of max HP lost since the stay started), "hurt" (s.hurt, PushRules.GlyphStayHurt: the
+-- HP lost to anything but the tower in the last 2s), "outnumbered" (more enemy heroes than ours),
+-- "tower-on-me" (the tower stayed on this bot: the deflect had its chance), "deflect-walk" (the walk-out after a
+-- deflect is running), "hero-near" (an enemy hero within
+-- GLYPH_FIGHT_REACH while we do not outnumber them). Choices from the plan, not game data.
+PushRules.GLYPH_STAY_HP = 0.5
+PushRules.GLYPH_STAY_HP_LOST = 0.25
+PushRules.GLYPH_STAY_TOWER_SECONDS = 1
+-- The HP a staying bot lost to anything but the tower over the last GLYPH_STAY_HURT_SECONDS (#87 game 244 fix; Keeper
+-- at Radiant's top T1, t=868-874: `glyph-stay-step act=hold why=no-hero` 23 times at dist 749 of reach 868 while
+-- Sniper's Shrapnel from the fog and Techies' blast took her from 1.00 to 0.66, `glyph-stay-end hpLost=0.34`; she died
+-- at t=879). samples: { t =, hp = (share of max HP), towerOn = (the tower shot this bot) }, oldest first, pruned here
+-- to the window (the last one at or before its start stays as the baseline). A drop between two samples counts unless
+-- the tower was on the bot at either of them. Returns the share of max HP lost. Choices, not game data.
+PushRules.GLYPH_STAY_HURT = 0.15
+PushRules.GLYPH_STAY_HURT_SECONDS = 2
+function PushRules.GlyphStayHurt(samples, now)
+	while #samples > 1 and samples[2].t <= now - PushRules.GLYPH_STAY_HURT_SECONDS do
+		table.remove(samples, 1)
+	end
+	local lost = 0
+	for i = 2, #samples do
+		local before, after = samples[i - 1], samples[i]
+		if not before.towerOn and not after.towerOn and before.hp > after.hp then
+			lost = lost + before.hp - after.hp
+		end
+	end
+	return lost
+end
+function PushRules.GlyphStayBlock(s)
+	if (s.tier or 1) >= 2 then
+		return "tier"
+	end
+	if s.stayOff then
+		return "off"
+	end
+	if s.waveBigger ~= true then
+		return "wave"
+	end
+	if (s.hp or 1) < PushRules.GLYPH_STAY_HP then
+		return "low-hp"
+	end
+	if (s.hpLost or 0) >= PushRules.GLYPH_STAY_HP_LOST then
+		return "hp-lost"
+	end
+	-- GLYPH_STAY_HURT of max HP lost in the last GLYPH_STAY_HURT_SECONDS to anything but the tower
+	-- (PushRules.GlyphStayHurt): heroes this bot may not see hit it (#87 game 244 fix).
+	if (s.hurt or 0) >= PushRules.GLYPH_STAY_HURT then
+		return "hurt"
+	end
+	if (s.enemies or 0) > (s.allies or 0) then
+		return "outnumbered"
+	end
+	if s.towerOnMe then
+		return "tower-on-me"
+	end
+	-- The deflect's walk-out started (ability_item_usage_generic.lua Usage.WalkAfterDeflect: our creeps in the reach
+	-- are down to 1, an enemy hero came, or 6s): it moves the bot from the item think, after this mode's order.
+	if s.deflectWalk then
+		return "deflect-walk"
+	end
+	if s.heroNear and (s.allies or 0) <= (s.enemies or 0) then
+		return "hero-near"
+	end
+	return nil
+end
+
+-- Is our wave at the tower bigger than theirs? ours, theirs: { hp = summed health, n = count } of the lane creeps
+-- within GLYPH_STAY_WAVE_RADIUS of the tower (a siege creep counts by its HP). Bigger HP wins; equal HP: more creeps.
+-- No creep of ours: false.
+PushRules.GLYPH_STAY_WAVE_RADIUS = 900
+function PushRules.GlyphWaveBigger(ours, theirs)
+	local ourHp, ourCount = (ours or {}).hp or 0, (ours or {}).n or 0
+	local theirHp, theirCount = (theirs or {}).hp or 0, (theirs or {}).n or 0
+	if ourCount < 1 or ourHp <= 0 then
+		return false
+	end
+	if ourHp ~= theirHp then
+		return ourHp > theirHp
+	end
+	return ourCount > theirCount
+end
+
+-- An enemy hero while staying at a glyphed tier 1 (maintainer: "don't ignore or run from enemy heroes if we outnumber
+-- them"). Heroes are not covered by the Glyph. Replaces GlyphFight's allies >= enemies + 2 for this mode: when we
+-- outnumber them (allies > enemies), the hero is fought unless the tower and their heroes kill this bot first.
+-- s: hp, allies, enemies, targetDist (nil: no hero), underTower (the bot or the hero inside the tower's reach: the
+-- tower turns on a hero who hits a hero under it), killSeconds (our heroes' time to kill it), dieSeconds (this bot's
+-- time to die to the tower and their heroes). Unknown times: fight only with two heroes more (the old rule).
+-- Returns fight (bool), why.
+function PushRules.GlyphStayFight(s)
+	if s.targetDist == nil then
+		return false, "no-hero"
+	end
+	if (s.hp or 1) < PushRules.GLYPH_STAY_HP then
+		return false, "low-hp"
+	end
+	if (s.allies or 0) <= (s.enemies or 0) then
+		return false, "not-outnumbering"
+	end
+	if s.targetDist > PushRules.GLYPH_FIGHT_REACH then
+		return false, "far"
+	end
+	if not s.underTower then
+		return true, "outnumber"
+	end
+	if type(s.killSeconds) == "number" and type(s.dieSeconds) == "number" then
+		if s.killSeconds < s.dieSeconds then
+			return true, "kills-first"
+		end
+		return false, "dies-first"
+	end
+	if (s.allies or 0) >= (s.enemies or 0) + 2 then
+		return true, "outnumber-unknown"
+	end
+	return false, "unknown"
+end
+
+-- What a staying bot does this think (never stands still). s: fight (an enemy hero to fight, GlyphStayFight),
+-- creep (an enemy lane creep to attack: during the creeps' 3s too, they are targetable, the first hit that does damage
+-- lands as it ends), secs (seconds since the Glyph went up: GLYPH_STRUCTURE_SECONDS - its time left), tower (the
+-- tower can be attacked). Returns "hero", "creeps", "tower" (from GLYPH_STRUCTURE_SECONDS) or "hold" (a short
+-- re-position behind our creeps, PushRules.GlyphStayHoldPoint).
+function PushRules.GlyphStayStep(s)
+	if s.fight then
+		return "hero"
+	end
+	if s.creep then
+		return "creeps"
+	end
+	if s.tower and (s.secs or 0) >= PushRules.GLYPH_STRUCTURE_SECONDS then
+		return "tower"
+	end
+	return "hold"
+end
+
+-- A hold spot behind our creep line: from the centre of our creeps (cx, cy) `back` further along (bx, by) (the unit
+-- vector tower -> our side), and `lat` to the side (signed). Never closer to the tower (tx, ty) than that centre:
+-- if it would be, it is moved out along the tower -> spot line to the centre's distance + back. minDist (optional):
+-- never closer than that either (Push.GlyphStayThink: the tower's reach + GLYPH_STAY_HOLD_MARGIN, so a stay with
+-- nothing to hit stands at the reach edge, not inside it; #87 game 244 fix: Keeper's hold spot behind our creeps
+-- under Radiant's top T1 was 749 from it, reach 868). Returns x, y.
+PushRules.GLYPH_STAY_HOLD_MARGIN = 100
+function PushRules.GlyphStayHoldPoint(tx, ty, cx, cy, bx, by, back, lat, minDist)
+	local x = cx + bx * back - by * lat
+	local y = cy + by * back + bx * lat
+	local centre = math.sqrt((cx - tx) ^ 2 + (cy - ty) ^ 2)
+	local dx, dy = x - tx, y - ty
+	local dist = math.sqrt(dx * dx + dy * dy)
+	local want = math.max(centre + back, minDist or 0)
+	if dist < want then
+		if dist < 1 then
+			dx, dy, dist = bx, by, 1
+		end
+		x, y = tx + dx / dist * want, ty + dy / dist * want
+	end
+	return x, y
 end
 
 -- A hero under a glyphed tier 1 (#322, game 097 11:32, maintainer: "radiant team should have ganked lanaya instead
@@ -1490,7 +2509,7 @@ end
 -- they took the tower fight low. Maintainer, 2026-12-01: "when waiting they can attack the creeps or clear nearby camp
 -- instead idling back and forth"). s:
 --   heroesNear   enemy heroes within 1000 (the push's own hero rules answer then)
---   creepsOnMe   enemy lane creeps hitting the bot
+--   creepsOnMe   enemy lane creeps hitting the bot (or one, for a creep hit in the last second: GatherRecentHit)
 --   underTower   a standing enemy tower's reach covers the bot
 --   hp, toDie    the bot's HP ratio, seconds the creeps on it need to kill it
 --   gathering    waiting for the group at a gather spot (the hg-gather below their high ground)
@@ -1514,18 +2533,120 @@ PushRules.GATHER_LATCH_MAX = 6
 PushRules.GATHER_LATCH_RANGE = 1200
 -- The maintainer's "~1500" less the walk around the camp: the bot stays inside the 1600 the gather counts as at the spot.
 PushRules.GATHER_CAMP_RADIUS = 1000
+--   ownBase      (#12, live game on build 38657b6, t=3344-3354) an enemy lane creep to hit at our own high ground and no
+--                enemy hero or enemy tower near (PushRules.GatherOwnBase). Dire Huskar, pushing mid at HP 0.31-0.39 after a
+--                kill, met the Radiant wave in front of his own mid barracks: `gather-act act=wait why=low ... toDie=73.1`,
+--                then why=hold and why=spot walked him 700 back from it for 9s while it hit the barracks. At our own base
+--                the wave is a defence, not a push step: it is hit whatever the HP ratio (the hurt wait, its hold and its
+--                spot do not apply), unless the creeps on the bot kill it within GATHER_OWN_BASE_MIN_SECONDS (a choice).
+PushRules.GATHER_OWN_BASE_MIN_SECONDS = 3
+--   banner       (#12, live game on build 64496b0, t=4447-4497) an enemy Roshan's Banner in reach
+--                (PushRules.GatherBannerReach) protects enemy lane creeps near the bot (game data item_roshans_banner:
+--                lane creeps in its radius are damage immune). Radiant planted one by Dire's top T3 at t=4422; Huskar,
+--                Templar Assassin and Dazzle hit or waited on the creeps it protected (`gather-act act=creeps
+--                why=own-base`, `act=wait why=no-target ... attackers=10`) and the banner stood at 12 health for 44s.
+--                The banner is hit first ("banner", "protected"): every hero hit takes the same pips off it, so the
+--                bot's HP ratio does not matter, only that the creeps on it do not kill it within
+--                GATHER_OWN_BASE_MIN_SECONDS. Away from our base (bannerOwnBase false) the hurt floor
+--                GATHER_CREEP_MIN_HP and an enemy tower over the bot still come first.
+--   bannerHeroes enemy heroes within 1600 of the bot or seen within 1000 of the banner: any one leaves the banner to
+--                the fight rules (the own-base hit has the same 1600 read).
+--   window       a base window runs (its T4 or Ancient is the target): a banner away from our base is left, as a far
+--                wave is (GatherActWindowSkip).
+--   summon       (#12, live game on build 1c4f294, 47:28, maintainer: "4 radiant heroes just standing still close to
+--                each other being hit by warlock golem near dire outpost") an enemy unit that is not a lane creep, a
+--                hero, a neutral, Roshan or a Tormentor (a Warlock golem, any summon or controlled unit: Push.GatherSummon)
+--                hits the bot or an ally next to it, or stands next to the bot. The gather read only lane creeps: the
+--                golem's hits counted as `attackers=1` (WasRecentlyDamagedByCreep) with no target and no damage
+--                (`act=wait why=no-target ... toDie=99.0 target=-`), so Bloodseeker, Puck, Primal Beast and Largo
+--                stepped 700 back and held for 20s while it followed them and hit Puck down to 0.30. Only at t=2854 did
+--                Puck's push step hit it (`wave-hit target=warlock_golem hp=1377`).
+--   summonKill   seconds the bot and its allies near the summon need to kill it (GatherSummonKillSeconds)
+--   summonOnMe   the summon hits this bot
+--   summonLatched the bot already hits it (its creep latch): the kill limit is GATHER_SUMMON_KEEP_SECONDS, so an
+--                estimate near the line does not flip hit / step away every think
+-- A summon the group kills within GATHER_SUMMON_KILL_SECONDS is hit ("creeps", "summon"), unless the bot stands under an
+-- enemy tower or dies before it falls (toDie). Otherwise the bot it hits steps away from it ("wait", "summon"), and
+-- the push's step runs for the others. It goes before the wait's hold and the no-target step-out: a summon follows the
+-- bot, so a wait out of its range never ends. GATHER_SUMMON_* are choices, not game data.
+PushRules.GATHER_SUMMON_KILL_SECONDS = 6
+PushRules.GATHER_SUMMON_KEEP_SECONDS = 9
+-- An enemy summon this close to the bot counts though its attack target reads nil, and an ally this close to the bot is
+-- "next to it" (the gather's hit is on the summon, so a farther ally fights it on its own gather).
+PushRules.GATHER_SUMMON_RANGE = 700
+-- Allies within this distance of the summon add their hits to summonKill.
+PushRules.GATHER_SUMMON_ALLY_RANGE = 1200
+--   shrug        (#87 item 95) a healthy pusher with one or two creeps on it (PushRules.GatherShrugs): under a tower or
+--                with no creep to hit outside one, it does not step out; the push's own step goes on (nil, "shrug").
+-- A step 700 back is no answer to one creep. Games 246-252: 123 of 144 waits were a bot at 60% HP or more with one or
+-- two creeps on it and 15 s or more to live, and 50 of those 123 ended in a push [SHy-STUCK]. Game 252 t=1939-1955:
+-- Primal Beast (why=tower), Bloodseeker and Phantom Lancer (why=no-target), HP 0.98-1.00 with one creep each, stood
+-- 14-16 s behind the wave while Techies and Io alone hit it at Dire's mid T1. s:
+--   creeps, hp, toDie   as creepsOnMe, hp, toDie of GatherAct
+--   towerHit            an enemy tower hit the bot in the last 2 s: the old step out of its reach stays
+--   gathering           at a gather spot the bot stands and waits: the old answers stay
+-- The three limits are choices, not game data.
+PushRules.GATHER_SHRUG_CREEPS = 2
+PushRules.GATHER_SHRUG_HP = 0.6
+PushRules.GATHER_SHRUG_SECONDS = 15
+function PushRules.GatherShrugs(s)
+	return not s.gathering
+		and not s.towerHit
+		and (s.creeps or 0) >= 1
+		and (s.creeps or 0) <= PushRules.GATHER_SHRUG_CREEPS
+		and (s.hp or 0) >= PushRules.GATHER_SHRUG_HP
+		and (s.toDie or 0) >= PushRules.GATHER_SHRUG_SECONDS
+end
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
 	end
+	if
+		s.banner
+		and (s.bannerHeroes or 0) == 0
+		and (not s.window or s.bannerOwnBase)
+		and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS
+		and (s.bannerOwnBase or not s.underTower and (s.hp or 1) >= PushRules.GATHER_CREEP_MIN_HP)
+	then
+		return "banner", "protected"
+	end
+	if s.summon and not s.underTower then
+		local limit = s.summonLatched and PushRules.GATHER_SUMMON_KEEP_SECONDS or PushRules.GATHER_SUMMON_KILL_SECONDS
+		local kill = s.summonKill or math.huge
+		if kill <= limit and (s.toDie or math.huge) > math.max(PushRules.GATHER_OWN_BASE_MIN_SECONDS, kill) then
+			return "creeps", "summon"
+		end
+		if s.summonOnMe then
+			return "wait", "summon"
+		end
+	end
+	if s.ownBase and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS then
+		return "creeps", "own-base"
+	end
+	-- s.atOwnBase (#87 item 222, game 242: Io t=1821-1823 at our mid T3, Bloodseeker t=2443-2445 at our bottom T3,
+	-- Primal Beast t=2565-2567, each `act=wait why=no-target attackers=1 toDie=99.0` and then why=hold and why=spot with
+	-- no enemy hero near): the bot stands within GATHER_OWN_BASE_RANGE of our T3s, barracks, T4s or Ancient with no
+	-- enemy hero within 1600 and no enemy tower near (PushRules.GatherOwnBase on the bot alone), and no creep of the
+	-- wave is in its hit range (ownBase found none). At our base the wave is not waited out: no hurt, hold, spot or
+	-- no-target wait, the push's own step walks to it (nil, "own-base-step"). Unless the creeps on it kill it within
+	-- GATHER_OWN_BASE_MIN_SECONDS (the hurt wait then steps out, as for ownBase).
+	local ownBaseStep = s.atOwnBase and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS
 	local waiting = s.waitAge ~= nil
 	local holding = waiting and s.waitAge < PushRules.GATHER_WAIT_HOLD
 	if (s.creepsOnMe or 0) > 0 then
+		-- A wait that runs keeps its 2 s hold (it began when the bot was hurt or had more creeps on it).
+		if s.shrug and not holding and (s.underTower or s.noTarget) then
+			return nil, "shrug"
+		end
 		if s.underTower then
 			return "wait", "tower"
 		end
 		local minSeconds = waiting and PushRules.GATHER_CREEP_RESUME_SECONDS or PushRules.GATHER_CREEP_MIN_SECONDS
-		if (s.hp or 1) < PushRules.GATHER_CREEP_MIN_HP or (s.toDie or math.huge) < minSeconds then
+		local hurt = (s.hp or 1) < PushRules.GATHER_CREEP_MIN_HP or (s.toDie or math.huge) < minSeconds
+		if ownBaseStep and (hurt or holding or s.noTarget) then
+			return nil, "own-base-step"
+		end
+		if hurt then
 			return "wait", "low"
 		end
 		if holding then
@@ -1536,6 +2657,10 @@ function PushRules.GatherAct(s)
 			return "wait", "no-target"
 		end
 		return "creeps", "hit"
+	end
+	-- At our own base a wait from before ends here (s.atOwnBase above).
+	if ownBaseStep and (holding or s.spotHolding) then
+		return nil, "own-base-step"
 	end
 	-- Out of the creeps' range: stand there for the rest of the hold, not straight back into the wave.
 	if holding then
@@ -1552,6 +2677,58 @@ function PushRules.GatherAct(s)
 		return "camp", "camp"
 	end
 	return nil, "none"
+end
+-- Does a creep hit in the last second count as the wave's when no enemy lane creep targets the bot any more (the push's
+-- old creep check, Push.GatherAct at the lane front)? Only with an enemy lane creep near: the engine's
+-- WasRecentlyDamagedByCreep also answers for a neutral's hit (#12, game 246: a jungle camp hit Bloodseeker at t=1318-1329
+-- and t=1387-1391 and Io at t=1823-1831; each logged `gather-act act=wait why=no-target attackers=1 toDie=99.0
+-- target=-`, stepped 700 back, held that spot and why=block-hold, walked in again, and ended in [SHy-STUCK] with
+-- enemies=0). Without one the gather act leaves the hit alone: the push's own step fights a unit that targets the bot
+-- (step=hit-unit) or walks on. s:
+--   recentHit    a creep hit the bot in the last second and none is counted on it
+--   laneCreeps   enemy lane creeps within the 1200 Push.GatherAct reads, whoever they hit
+function PushRules.GatherRecentHit(s)
+	return s.recentHit == true and (s.laneCreeps or 0) > 0
+end
+-- Is an enemy Roshan's Banner in reach of a gather act (PushRules.GatherAct banner)? dist: the bot's distance to it;
+-- radius: its radius (600 / 900 / 1200 by level, game data item_roshans_banner). In reach within the larger of its
+-- radius and GATHER_BANNER_REACH (a choice, the 1600 our base counts): a bot at a wave the banner protects stands
+-- inside its radius or just outside it.
+PushRules.GATHER_BANNER_REACH = 1600
+function PushRules.GatherBannerReach(dist, radius)
+	return dist ~= nil and dist <= math.max(radius or 0, PushRules.GATHER_BANNER_REACH)
+end
+-- A lane creep's unit name (melee, ranged, flagbearer, upgraded and mega creeps, siege): the gather's lane-creep reads
+-- already cover it, so PushRules.GatherAct summon never counts it.
+function PushRules.IsLaneCreepName(name)
+	name = name or ""
+	return string.find(name, "creep_goodguys", 1, true) ~= nil
+		or string.find(name, "creep_badguys", 1, true) ~= nil
+		or string.find(name, "goodguys_siege", 1, true) ~= nil
+		or string.find(name, "badguys_siege", 1, true) ~= nil
+end
+-- Seconds the group needs to kill a summon (PushRules.GatherAct summonKill): its health over the group's attack damage
+-- per second after its armour (dps: the engine's GetActualIncomingDamage on the summon). math.huge with no damage.
+function PushRules.GatherSummonKillSeconds(hp, dps)
+	if (dps or 0) <= 0 then
+		return math.huge
+	end
+	return math.max(0, hp or 0) / dps
+end
+-- Is a gather act at our own base (PushRules.GatherAct ownBase)? s:
+--   heroesNear    enemy heroes within 1600 of the bot (one makes it a fight: the old rules)
+--   enemyTowers   standing enemy towers within 1600 (none stand in our base)
+--   creepDist     the creep's distance to the nearest of our standing T3s, barracks, T4s and Ancient
+--   botDist       the bot's distance to that nearest building
+-- Our base: the creep or the bot within GATHER_OWN_BASE_RANGE of such a building (the maintainer's ~1600; T1 and T2
+-- towers do not count, so a push meeting a wave at our outer towers keeps the hurt wait).
+PushRules.GATHER_OWN_BASE_RANGE = 1600
+function PushRules.GatherOwnBase(s)
+	if (s.heroesNear or 0) > 0 or (s.enemyTowers or 0) > 0 then
+		return false
+	end
+	local range = PushRules.GATHER_OWN_BASE_RANGE
+	return (s.creepDist or math.huge) <= range or (s.botDist or math.huge) <= range
 end
 -- The no-target step-out's spot (game 106 fix A.5: 9 SHy-STUCK push lines with enemies=0 within 10s of a gather-act;
 -- `act=wait why=no-target` and why=hold flipped every second at attackers=1, the hitting creep in a tower's reach, and
@@ -1600,6 +2777,15 @@ function PushRules.GatherSpotHold(s)
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MIN and (s.creepsNearSpot or 0) < 1 then
 		return false, "wave-left"
 	end
+	-- (#87 item 95) A healthy bot with no creep on it goes back in after GATHER_SPOT_MAX when another of our heroes is at
+	-- that wave (s.allies): the wave does not leave while the ally fights it (game 252 t=1939-1955: 14-16 s).
+	if
+		(s.hp or 0) >= PushRules.GATHER_SHRUG_HP
+		and (s.allies or 0) >= 1
+		and (s.age or 0) >= PushRules.GATHER_SPOT_MAX
+	then
+		return false, "ally-fights"
+	end
 	-- Wave still near the spot: keep holding. Game 109: timeout at GATHER_SPOT_MAX with creeps=4 (ES t=993) released
 	-- into PushThink thrash under the tower (34 STUCK near gather-act).
 	if (s.creepsNearSpot or 0) >= 1 then
@@ -1620,9 +2806,15 @@ end
 --   act, where   PushRules.GatherAct's act and the caller's where
 --   windowDist   the bot's distance to the window's target (nil: no such window)
 -- Returns true when the creep step is skipped. GATHER_WINDOW_FAR: the plan's "about 1500" (a choice, not game data).
+-- why: GatherAct's why. A summon hit (why=summon) is never skipped: unlike a wave, a summon follows the group to the
+-- window's target.
 PushRules.GATHER_WINDOW_FAR = 1500
-function PushRules.GatherActWindowSkip(act, where, windowDist)
-	return act == "creeps" and where == "front" and windowDist ~= nil and windowDist > PushRules.GATHER_WINDOW_FAR
+function PushRules.GatherActWindowSkip(act, where, windowDist, why)
+	return act == "creeps"
+		and why ~= "summon"
+		and where == "front"
+		and windowDist ~= nil
+		and windowDist > PushRules.GATHER_WINDOW_FAR
 end
 
 -- A lane our creeps press (#12, maintainer idea 2026-11-22): the lane's next target is their T3 or deeper (tier 3+:
@@ -1639,11 +2831,14 @@ end
 
 -- Aegis first (#12, maintainer decision 2026-11-22: "forcing a 5v5 on the enemy high ground with every enemy alive
 -- is a gamble; taking the Aegis first is safer"). Roshan comes before the high-ground push when:
---   every enemy is alive (s.enemiesAlive >= s.enemyPlayers), their base is open (s.baseOpen: a lane's next target is
+--   their base is open (s.baseOpen: a lane's next target is
 --   a T3 or deeper), Roshan is (assumed) alive, we don't hold the Aegis, no advantage window is open (dead enemies
 --   still push first), our base is not threatened, 4+ of ours are alive, and we are ahead or our creeps press a lane
 --   (s.ahead / s.pressureLanes; an even game has no high-ground push to replace, and a 5v5 Roshan there is the same
 --   gamble).
+-- A dead enemy no longer turns it off (game 191, 25:29: `aegis-first off why=enemy-dead alive=5/4` while 28% ahead,
+-- and Dire took the first Aegis by 28:14): with no advantage window open the dead hero opens no push, and Roshan is
+-- safer with one fewer defender. A window that does open (dead2, dead3, wipe) still pushes first (s.advantage).
 -- Returns on, why.
 function PushRules.RoshanFirst(s)
 	if s == nil then
@@ -1660,9 +2855,6 @@ function PushRules.RoshanFirst(s)
 	end
 	if not s.roshAlive then
 		return false, "rosh-dead"
-	end
-	if (s.enemiesAlive or 0) < (s.enemyPlayers or 5) then
-		return false, "enemy-dead"
 	end
 	if not s.baseOpen then
 		return false, "base-closed"
@@ -1726,6 +2918,312 @@ function PushRules.HgGatherLane(s)
 		end
 	end
 	return 1, "first"
+end
+
+-- The walk home after a push window ends (#12, game 131 t=698-727, maintainer: "why'd lina back and forth near dire
+-- bottom t1? she died ganked afterwards"): Radiant pushed bot in a dead2 window, `advantage-end why=respawn` at t=704,
+-- and Lina stayed at Dire's bottom T1 for 23s in push step-outs, front holds and team roam's help-core with one ally
+-- near (`front-hold ... allies=2` at t=717); farm's enemy-half withdraw (outnumbered) came only at t=719 and Templar
+-- Assassin, Huskar and Keeper killed her at t=727. A bot that pushed in the window, still in their half (or within
+-- WINDOW_END_TOWER_RANGE of an enemy tower) with fewer than WINDOW_END_WITHDRAW_ALLIES of our heroes (itself counted)
+-- within WINDOW_END_WITHDRAW_RADIUS, walks home for up to WINDOW_END_WITHDRAW_SECONDS after the end: farm's
+-- enemy-half withdraw at WINDOW_END_WITHDRAW_DESIRE (above team roam's hunts, under a hurt bot's retreat), the push
+-- under WINDOW_END_PUSH_CAP. Not while a finish hold runs or the bot is in a fight the fight read wins. s:
+--   windowOn   a window runs (a new one, or the same one again)
+--   sinceEnd   seconds since the last window ended (nil: none ended)
+--   pushedIn   this bot pushed in that window
+--   enemyHalf  the bot is in their half (Fu.IsInEnemyArea); towerNear: an enemy tower within WINDOW_END_TOWER_RANGE
+--   alliesNear our heroes within WINDOW_END_WITHDRAW_RADIUS, the bot counted
+--   finishing  a finish hold runs; inFight: hit by a hero lately or attacking one; stronger: the fight read wins
+--   hp         the bot's HP ratio (optional): a fight-wins stay under WINDOW_END_FIGHT_MIN_HP with no ally near
+--              (alliesNear 1: itself) walks home instead (why=low-alone, game 213 fix)
+--   alliesAlive, enemiesAlive  heroes alive on each team (optional): the allies stay holds only while we are not
+--              fewer (game 132 fix, t=1755-1769: Shadow Demon, Lina, Muerta and Visage stood 3-4 together under
+--              Dire's mid T2 with alive=4/5, all on the allies stay; Shadow Demon tanked the tower 0.99 -> 0.47 and
+--              Visage died there at t=1769)
+--   respawnSoon dead enemies back within WINDOW_END_RESPAWN_SOON seconds (optional): counted as alive for the allies
+--              and join stays (game 215 fix, t=4950: Pudge, Huskar and Sniper stayed in Radiant's base on
+--              `alive=5/1 end=respawn` while three Radiant heroes respawned in 2-5 s; Huskar and Pudge died at
+--              t=4968-4970)
+--   respawnEnd, deepBase  the window ended on the enemy's respawn (end=respawn) and the bot was within
+--              WINDOW_END_DEEP_RADIUS of their Ancient at some point after the end (push.lua keeps it for that end,
+--              so a bot walking out does not stay again at the edge): no allies or join stay (why=deep-base; game 215
+--              t=4424: four Radiant bots under Dire's mid high ground, `alive=5/4 end=respawn`, died at t=4435-4446)
+--   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
+--   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
+--              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
+-- Returns withdraw, why: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in / our-half / allies /
+-- finishing / fight-wins / strength-go / outnumber. Numbers are choices (the maintainer's "about 3 allies within 1200"), not
+-- game data.
+PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
+PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
+PushRules.WINDOW_END_WITHDRAW_RADIUS = 1200
+PushRules.WINDOW_END_TOWER_RANGE = 1300
+PushRules.WINDOW_END_WITHDRAW_DESIRE = 0.7
+PushRules.WINDOW_END_PUSH_CAP = 0.25
+-- A choice (the strength push's own join HP, strength_push.lua MIN_HP), not game data.
+PushRules.WINDOW_END_FIGHT_MIN_HP = 0.45
+-- Choices, not game data: an enemy back within 10 s reaches a bot in his base before the walk home is done; 3500 from
+-- their Ancient covers their T3 ring and its ramps (game 215: the staying bots stood 3190-3300 from it; the mid T3 is
+-- about 2000 from it) and stays short of their T2 towers (the mid T2 about 4200, the others 4700 and more; read from
+-- the game 215 push approach points, not exact).
+PushRules.WINDOW_END_RESPAWN_SOON = 10
+PushRules.WINDOW_END_DEEP_RADIUS = 3500
+-- Enemies the allies / join stays count: alive now plus those back within WINDOW_END_RESPAWN_SOON (game 215 fix).
+function PushRules.WindowEndEnemies(s)
+	if s.enemiesAlive == nil then
+		return nil
+	end
+	return s.enemiesAlive + (s.respawnSoon or 0)
+end
+-- The base close-out after a buyback (#87 / #405, the maintainer's decision of 2026-12-24 after game 244: "if only 1
+-- buyback and still outnumbering then continue. 4/5 enemy alive then we should get back"). With one of their barracks
+-- down, our heroes in their base stay on while CLOSE_OUT_MAX_ALIVE or fewer of theirs are alive and more of ours are;
+-- 4 or 5 of theirs alive, or not more of ours, and they walk home as before. Game 244 t=2876-2877: Dire's mid ranged
+-- barracks fell at t=2866, Earthshaker bought back at t=2876 and the dead2 window ended; Puck read `alive=5/3` and the
+-- others `alive=5/4` (Keeper dead, no buyback), and all four walked out on `window-end-withdraw why=deep-base`.
+-- With every tier 3 and tier 4 tower of theirs down, four of theirs are no reason to leave while five of ours live (the
+-- maintainer, 2026-12-26: "when all tower down, 5v4 is okay").
+-- s: raxDown (their barracks down), ours (our heroes alive), theirs (theirs alive; the window end counts those back
+-- within WINDOW_END_RESPAWN_SOON too, PushRules.WindowEndEnemies), towersUp (their tier 3 and tier 4 towers standing,
+-- nil: not read). Returns holds, why: outnumber / towers-down, or no-rax / no-read / their-alive / not-more. The strength
+-- push's close-out (#558, StrengthRules) asks the same question: one rule once both are on main. CLOSE_OUT_MAX_ALIVE is
+-- the maintainer's number, not game data.
+PushRules.CLOSE_OUT_MAX_ALIVE = 3
+function PushRules.CloseOutHolds(s)
+	if s == nil or (s.raxDown or 0) < 1 then
+		return false, "no-rax"
+	end
+	if s.ours == nil or s.theirs == nil then
+		return false, "no-read"
+	end
+	local many = s.theirs > PushRules.CLOSE_OUT_MAX_ALIVE
+	if many and s.towersUp ~= 0 then
+		return false, "their-alive"
+	end
+	if s.ours <= s.theirs then
+		return false, "not-more"
+	end
+	return true, many and "towers-down" or "outnumber"
+end
+function PushRules.WindowEndWithdraw(s)
+	if s.windowOn then
+		return false, "window"
+	end
+	if s.sinceEnd == nil then
+		return false, "no-end"
+	end
+	if s.sinceEnd > PushRules.WINDOW_END_WITHDRAW_SECONDS then
+		return false, "late"
+	end
+	if not s.pushedIn then
+		return false, "not-in"
+	end
+	if not s.enemyHalf and not s.towerNear then
+		return false, "our-half"
+	end
+	local enemies = PushRules.WindowEndEnemies(s)
+	-- Deep in their base after their respawn ended the window: no allies or join stay (game 215 fix).
+	local deep = s.respawnEnd and s.deepBase
+	if
+		not s.losing
+		and not deep
+		and (s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
+		and (s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies)
+	then
+		return false, "allies"
+	end
+	-- A group push this bot was asked into (game 186 fix) holds it there like allies near: the group-join called
+	-- WINDOW_END_WITHDRAW_ALLIES or more joiners, so the others are on their way.
+	if
+		not s.losing
+		and not deep
+		and (s.joiners or 0) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
+		and (s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies)
+	then
+		return false, "join"
+	end
+	if s.finishing then
+		return false, "finishing"
+	end
+	if s.inFight and s.stronger and not s.losing then
+		-- Not for a hurt bot alone (game 213 t=2488: Pudge, `window-end-stay why=fight-wins allies=0 hp=0.30`, died at
+		-- t=2496): it walks home (why=low-alone). hp nil (not read): the stay holds as before.
+		if s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1 then
+			return true, "low-alone"
+		end
+		return false, "fight-wins"
+	end
+	-- s.closeOut: the game is won and the strength push runs now (StrengthRules.CloseOut, PR #558; read by push.lua
+	-- Push.StrengthCloseOut while a strength window is on): no walk home deep in their base, in their half or at their
+	-- tower (why=strength-go; game 242 t=1796: four Dire bots walked out of Radiant's base on `why=deep-base` at
+	-- alive=4/2, nwLead 0.78, lvlLead 4.4, and the strength push was held 25 s after it). Not out of a losing fight, and
+	-- not for a hurt bot alone (the low-alone line above): those still walk.
+	if
+		s.closeOut
+		and not s.losing
+		and not (s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1)
+	then
+		return false, "strength-go"
+	end
+	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): in their base with a barracks of theirs down,
+	-- 3 or fewer of theirs alive (back soon counted) and more of ours, the window end does not walk the bot out, deep
+	-- after end=respawn too (why=outnumber). Not out of a losing fight, and not for a hurt bot alone.
+	if
+		s.enemyBase
+		and not s.losing
+		and not (s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1)
+		and PushRules.CloseOutHolds({
+			raxDown = s.raxDown,
+			ours = s.alliesAlive,
+			theirs = enemies,
+			towersUp = s.towersUp,
+		})
+	then
+		return false, "outnumber"
+	end
+	if deep then
+		return true, "deep-base"
+	end
+	return true, s.enemyHalf and "enemy-half" or "tower"
+end
+
+-- The window-end walk's latch (#12, game 186 t=1629-1652 fix): Bex and Crystal Maiden switched between farm's walk
+-- home and the top T2 group push every 1-3s with no enemy near (`[SHy-FLIP] bex changes=6`, `crystal_maiden
+-- changes=14`): the allies count went 2 -> 1 -> 2 as the group walked, and the group-join came and went. A switch
+-- between the soft answers (allies / join -> enemy-half / tower, or back to allies) waits WINDOW_END_HOLD_SECONDS
+-- after the last switch; the others (a window, late, our half, not in, finishing, fight-wins, and the join taking
+-- over) apply at once, and so does a walk home from a losing fight. The allies near are the most seen within
+-- WINDOW_END_ALLIES_RADIUS over the last WINDOW_END_ALLIES_SECONDS (Push.WindowEndWithdrawTick). Numbers are
+-- choices, not game data.
+-- prev: { active =, why =, changedAt = } (nil: first answer). Returns withdraw, why, changedAt, held.
+PushRules.WINDOW_END_HOLD_SECONDS = 6
+PushRules.WINDOW_END_ALLIES_RADIUS = 1600
+PushRules.WINDOW_END_ALLIES_SECONDS = 3
+local WINDOW_END_SOFT = { allies = true, ["enemy-half"] = true, tower = true }
+function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
+	if prev == nil or prev.active == nil or prev.active == withdraw then
+		local changedAt = (prev ~= nil and prev.active == withdraw) and prev.changedAt or now
+		return withdraw, why, changedAt, false
+	end
+	local fromSoft = WINDOW_END_SOFT[prev.why] or prev.why == "join"
+	if
+		fromSoft
+		and WINDOW_END_SOFT[why]
+		and not (withdraw and losing)
+		and now - (prev.changedAt or -999) < PushRules.WINDOW_END_HOLD_SECONDS
+	then
+		return prev.active, prev.why, prev.changedAt, true
+	end
+	return withdraw, why, now, false
+end
+
+-- A walk home ends on the base close-out (why=outnumber) only once its count held WINDOW_END_CLOSE_OUT_HOLD seconds (#87
+-- item 199, game 251 t=2965: `window-end-stay why=outnumber ours=5 theirs=3` for three walking bots, theirs=4 again a
+-- second later; an enemy who has just bought back is for a moment neither alive nor coming back. The walk went on with a
+-- new goal). A first answer (no walk running) applies at once. prev: the last answer { active =, why = }; since: when
+-- this run of outnumber answers began (nil: none). Returns withdraw, why, since. The seconds are a choice.
+PushRules.WINDOW_END_CLOSE_OUT_HOLD = 1.5
+function PushRules.CloseOutSettled(prev, now, withdraw, why, since)
+	if withdraw or why ~= "outnumber" then
+		return withdraw, why, nil
+	end
+	since = since or now
+	if prev ~= nil and prev.active and now - since < PushRules.WINDOW_END_CLOSE_OUT_HOLD then
+		return true, prev.why, since
+	end
+	return withdraw, why, since
+end
+
+-- The Aegis window's losing-fight exit (#12, maintainer decision 2026-12-13: "the recommendation for back off when no
+-- enemy team died lgtm"; game 133 t=2194-2304: the Radiant Aegis window after Roshan won one fight (Keeper died at
+-- t=2230), stayed, and lost five heroes in 50s). The team leaves the window and backs off together when two of the
+-- group are under LOSING_HURT_HP, or the group's average HP is under LOSING_AVG_HP, and no enemy hero died in the last
+-- LOSING_DEATH_SECONDS (an enemy death keeps the window: the fight is being won). The window-end walk then runs
+-- without its allies / fight-wins stays (s.losing in WindowEndWithdraw). hps: HP ratios of the group's living heroes;
+-- lastEnemyDeathAge: seconds since an enemy hero died (nil: none seen).
+-- Returns losing, hurtCount, averageHp. Numbers are choices (the maintainer's "about 35%" / "about 55%").
+PushRules.LOSING_HURT_HP = 0.35
+PushRules.LOSING_HURT_COUNT = 2
+PushRules.LOSING_AVG_HP = 0.55
+PushRules.LOSING_DEATH_SECONDS = 5
+function PushRules.LosingFight(hps, lastEnemyDeathAge)
+	local count, sum, hurt = 0, 0, 0
+	for _, hp in ipairs(hps or {}) do
+		count = count + 1
+		sum = sum + hp
+		if hp < PushRules.LOSING_HURT_HP then
+			hurt = hurt + 1
+		end
+	end
+	if count == 0 then
+		return false, 0, 1
+	end
+	local average = sum / count
+	if lastEnemyDeathAge ~= nil and lastEnemyDeathAge <= PushRules.LOSING_DEATH_SECONDS then
+		return false, hurt, average
+	end
+	return hurt >= PushRules.LOSING_HURT_COUNT or average < PushRules.LOSING_AVG_HP, hurt, average
+end
+
+-- Why an advantage window ended (push.lua ReadAdvantage), for the advantage-end line and for the walk home after it: the
+-- walk reads "respawn" and "losing-fight". s: base (enemies or creeps in our base), why (what the reads answered), hgSkip
+-- (that answer is the high-ground check of a dead2 / dead3 window), was (the window's own reason), aegisHeld, ourDeaths
+-- (AdvantageLostToOurDeaths), buyback.
+-- A lost fight keeps its name since game 254: until then every one of the 62 losing-fight exits in the logs was stored as
+-- respawn, our-deaths or buyback, so the group never took the walk home that exit is for (game 254 t=1986: three of four
+-- stayed at Radiant's mid tier 2 and died there within 3 s).
+function PushRules.WindowEndReason(s)
+	if s.base then
+		return "base-threat"
+	end
+	if s.why == "aegis-hg" or s.why == "losing-fight" or s.hgSkip then
+		return s.why
+	end
+	if string.find(s.was or "", "aegis", 1, true) and not s.aegisHeld then
+		return "aegis-gone"
+	end
+	if s.ourDeaths then
+		-- The enemy dead still open a window with all of ours alive: our deaths ended it, not their respawn (#324 game 100
+		-- t=1732: advantage-end why=respawn with alive=3/2).
+		return "our-deaths"
+	end
+	if s.buyback then
+		return "buyback"
+	end
+	-- A kept window (Push.AdvantageKeep) whose lead, Ancient or heroes at it went.
+	return s.was == "keep" and "keep-lost" or "respawn"
+end
+
+-- The walk home outbids attack mode (#12, game 132 t=1754-1769): farm's window-end walk ran at
+-- WINDOW_END_WITHDRAW_DESIRE (0.7), and attack mode (0.71-0.95) kept the bots at Dire's mid T2: Shadow Demon tanked the
+-- tower for 8s (0.99 -> 0.47), Visage died there. Their attack mode is Valve's (they are not on
+-- Utils.BuggyHeroesDueToValveTooLazy), so its desire can't be capped from Lua: the walk has to outbid it. Once attack
+-- is the active mode at or above the walk's desire, the walk is held at WINDOW_END_OVER_ATTACK (above attack's 0.95)
+-- for the rest of that window end. Retreat's hard retreat only fires out of attack / roam / team roam, so while the walk
+-- holds only the creep-low retreat (0.98, under 25% HP) beats it: a bot an enemy hero hit in the last second under
+-- WINDOW_END_HELD_HURT_HP (s.hurt) gets the walk's own desire back, so retreat's ordinary desires (0.9) take it. The latch is needed because
+-- attack's desire can't be read while farm is the active mode (without it the two would swap every think). The
+-- fight-wins stay (WindowEndWithdraw) still ends the walk. s: base (the walk's desire), attackActive (attack is the
+-- active mode), attackDesire (the active mode's desire), held (latched for this window end).
+-- Returns desire, held, why: over-attack (latched now) / held / hurt / base.
+-- While held, farm's HP fade runs over WINDOW_END_HELD_FADE_LOW..HIGH instead of 0.2..0.45, so the walk does not fall
+-- back under attack at 0.44 HP (the creep-low retreat takes a bot under 0.25). Numbers are choices, not game data.
+PushRules.WINDOW_END_OVER_ATTACK = 0.96
+PushRules.WINDOW_END_HELD_FADE_LOW = 0.2
+PushRules.WINDOW_END_HELD_FADE_HIGH = 0.3
+PushRules.WINDOW_END_HELD_HURT_HP = 0.6
+function PushRules.WindowEndHold(s)
+	if s.hurt then
+		return s.base, s.held == true, "hurt"
+	end
+	if s.held then
+		return PushRules.WINDOW_END_OVER_ATTACK, true, "held"
+	end
+	if s.attackActive and (s.attackDesire or 0) >= (s.base or 0) then
+		return PushRules.WINDOW_END_OVER_ATTACK, true, "over-attack"
+	end
+	return s.base, false, "base"
 end
 
 -- The pull-out of a lone bot when its high-ground gather ends without the group's "go" (#12, game 101 t=1916-1940:
