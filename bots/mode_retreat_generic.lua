@@ -39,7 +39,7 @@ local function RefreshNearby()
 	nearby.allyTowers1200 = bot:GetNearbyTowers(1200, false)
 	nearby.enemyTowers1200 = bot:GetNearbyTowers(1200, true)
 	nearby.enemyLaneCreeps1200 = bot:GetNearbyLaneCreeps(1200, true)
-	local allUnits = GetUnitList(UNIT_LIST_ALL)
+	local allUnits = Fu.UnitScan.ForRetreat(bot)
 	for _, unit in pairs(allUnits) do
 		if
 			Fu.IsValid(unit)
@@ -107,9 +107,77 @@ local function RetreatTag(line, desire)
 	retreatLine = line
 	return desire
 end
+-- An ancient-stand buyback keeps the stand (#294, game 243 t=3884-3892; LastStandRules.BuybackStand). The buyback
+-- (ability_item_usage_generic.lua) stamps bot._buybackStand; this tick, once per think at any HP (GetDesireHelper, before
+-- the hard retreat), ends it when the base siege clears (Fu.Utils.GameStates.baseSiege, Defend.GetBaseSiege), the HP
+-- falls under the last stand's hurt line (a death since the last tick counts as 0 HP) or BUYBACK_STAND_SECONDS pass.
+-- Line, once per stand: [SHy-RETREAT] buyback-stand-end why=siege-clear|hp|timeout age= hp=.
+Retreat.LastStandRules = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+function Retreat.BuybackStandTick()
+	local stand = bot._buybackStand
+	if stand == nil then
+		return
+	end
+	local now = DotaTime()
+	local states = Fu.Utils.GameStates
+	local siege = states ~= nil and states.baseSiege or nil
+	local hp = Fu.GetHP(bot)
+	if stand.tickAt ~= nil and (bot._retreatDeadAt or -999) > stand.tickAt then
+		hp = 0
+	end
+	local hold, why, left =
+		Retreat.LastStandRules.BuybackStand(stand.at, now, siege ~= nil and now - (siege.at or -999) or nil, hp)
+	stand.tickAt, stand.hold, stand.left, stand.siege = now, hold, left, siege ~= nil and siege.n or 0
+	if hold then
+		return
+	end
+	bot._buybackStand = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s buyback-stand-end why=%s age=%.0f hp=%.2f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(why),
+			now - stand.at,
+			hp
+		)
+	)
+end
+-- Whether the stand holds this think (the tick above ran and said so). Asked by the hard retreat only (AncientLastStand,
+-- both call sites), whose healthy-HP rules it switches off; rule= names that check (hard-retreat, or hard-retreat-held
+-- for a hold already running). The 350 / 360 skips print their own ancient-last-stand retreat-skip= line. Both call sites
+-- ask only from 40% HP (hpRatio >= 0.4, as for the Ancient's own last stand): under 40% the hard retreat runs again, and
+-- the stand itself ends under the hurt line (35%).
+-- Line: [SHy-RETREAT] buyback-stand-hold why=ancient-stand left= hp= enemies= siege= rule=, at most every 5 s.
+function Retreat.BuybackStandHolds()
+	local stand = bot._buybackStand
+	local now = DotaTime()
+	if stand == nil or not stand.hold or now - (stand.tickAt or -999) > 1 then
+		return false
+	end
+	if now >= (bot._buybackStandLogAt or -999) then
+		bot._buybackStandLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s buyback-stand-hold why=ancient-stand left=%.0f hp=%.2f enemies=%d siege=%d rule=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				stand.left or 0,
+				Fu.GetHP(bot),
+				#(nearby.enemyHeroes or {}),
+				stand.siege or 0,
+				bot._hardRetreatUntil ~= nil and "hard-retreat-held" or "hard-retreat"
+			)
+		)
+	end
+	return true
+end
 -- Our Ancient is being fought over: enemy heroes seen within 1600 of it while it is hurt
 -- (under 95%) or both T4s are gone. Game 036, 55:00-55:28: Slark and Ogre left at full HP on
 -- low mana (tag 350) and the Ancient went from 0.77 to 0.13 with all five Radiant alive.
+-- Or a bot that bought back for it (Retreat.BuybackStandHolds, #294) while the base siege lasts.
 local function AncientLastStand()
 	local ancient = GetAncient(GetTeam())
 	if ancient == nil or not ancient:IsAlive() then
@@ -119,11 +187,11 @@ local function AncientLastStand()
 		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
 			local tower = GetTower(GetTeam(), towerId)
 			if tower ~= nil and tower:IsAlive() then
-				return false
+				return Retreat.BuybackStandHolds()
 			end
 		end
 	end
-	return #(Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or {}) >= 1
+	return #(Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or {}) >= 1 or Retreat.BuybackStandHolds()
 end
 local function LastStandLog(skipped)
 	if DotaTime() >= (bot._lastStandLogAt or -999) then
@@ -938,6 +1006,7 @@ function GetDesireHelper()
 	RefreshNearby()
 	allyHeroes = nearby.allyHeroes
 	enemyHeroes = nearby.enemyHeroes
+	Retreat.BuybackStandTick()
 	local allyTowers = nearby.allyTowers1200
 	local enemyTowers = nearby.enemyTowers1200
 	local enemyLaneCreeps = nearby.enemyLaneCreeps1200
@@ -1243,7 +1312,9 @@ function GetDesireHelper()
 				return RetreatTag(360, BOT_MODE_DESIRE_ABSOLUTE)
 			end
 		end
-		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) then
+		-- Not in the last stand (#294): a bot that bought back for the Ancient respawns here, its T4s up.
+		-- Game 243 t=3924: Techies read 0.53 here at full HP; his base defend read 0.30-0.55 at t=3885 and t=3905.
+		if #enemyHeroes > #allyHeroes and not weAreStronger and not Fu.CanBeAttacked(allyAncient) and not lastStand then
 			return RetreatTag(363, BOT_MODE_DESIRE_HIGH)
 		end
 	end
@@ -1660,13 +1731,23 @@ function Retreat.ShouldRun()
 	end
 	return 0
 end
+function Retreat.IsOnBot(unit)
+	return Fu.IsChasingTarget(unit, bot) or unit:GetAttackTarget() == bot
+end
 function Retreat.GetUnitDesire(radius)
+	-- #486: each branch below weighs all units of one name together, so a second unit of that name gives the same
+	-- answer. A name is weighed once, and only the units whose rule reads it are asked whom they chase.
+	local weighed = {}
 	local enemyUnits = GetUnitList(UNIT_LIST_ENEMIES)
 	for _, unit in pairs(enemyUnits) do
-		if Fu.IsValid(unit) and not unit:IsBuilding() and Fu.IsInRange(bot, unit, radius) then
+		if
+			Fu.IsValid(unit)
+			and not unit:IsBuilding()
+			and Fu.IsInRange(bot, unit, radius)
+			and not weighed[unit:GetUnitName()]
+		then
 			local unitName = unit:GetUnitName()
 			local totalDamage = 0
-			local isChasingBot = Fu.IsChasingTarget(unit, bot) or unit:GetAttackTarget() == bot
 			-- Only a real illusion. The suspicion check alone matched real heroes (Razor, Chaos Knight).
 			if
 				not unit:HasModifier("modifier_arc_warden_tempest_double")
@@ -1676,6 +1757,7 @@ function Retreat.GetUnitDesire(radius)
 				-- Only illusions attacking or chasing this hero. Counting every illusion within 1600
 				-- sent full-HP heroes into retreat near a Phantom Lancer army (game 016: 55 of these
 				-- at 100% HP, Disruptor at 61:30-62:15).
+				weighed[unitName] = true
 				local illusions = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, illusions, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
@@ -1688,7 +1770,8 @@ function Retreat.GetUnitDesire(radius)
 						return 0.75
 					end
 				end
-			elseif string.find(unitName, "warlock_golem") and isChasingBot then
+			elseif string.find(unitName, "warlock_golem") and Retreat.IsOnBot(unit) then
+				weighed[unitName] = true
 				local golems = Fu.GetSameUnitType(bot, 1600, unitName, false)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, golems, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
@@ -1696,8 +1779,13 @@ function Retreat.GetUnitDesire(radius)
 					bot._unitRunBy = unitName
 					return 0.9
 				end
-			elseif string.find(unitName, "broodmother_spider") and isChasingBot and not Fu.IsInTeamFight(bot, 1600) then
+			elseif
+				string.find(unitName, "broodmother_spider")
+				and Retreat.IsOnBot(unit)
+				and not Fu.IsInTeamFight(bot, 1600)
+			then
 				-- npc_dota_broodmother_spiderling / _spiderite. "spiderlings" (plural) never matched.
+				weighed[unitName] = true
 				local spiders = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, spiders, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
@@ -1705,7 +1793,8 @@ function Retreat.GetUnitDesire(radius)
 					bot._unitRunBy = unitName
 					return 0.75
 				end
-			elseif string.find(unitName, "eidolon") and isChasingBot and not Fu.IsInTeamFight(bot, 1600) then
+			elseif string.find(unitName, "eidolon") and Retreat.IsOnBot(unit) and not Fu.IsInTeamFight(bot, 1600) then
+				weighed[unitName] = true
 				local eidolons = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, eidolons, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0

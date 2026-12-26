@@ -59,6 +59,52 @@ function LaneTowerRules.ExitReason(towerOnMe, towerOnCreep, hp, reachGap)
 	return nil
 end
 
+-- Live game 187 (maintainer, 2:15: "the issue is not the engage stickiness, but he's standing under tower attack range.
+-- lucky there are still creeps around them. attacking hero would aggro tower to him. it's better to attack the tower, or
+-- walk back outside tower range for safety, not standing still inside"). Mid Sniper stood idle inside the Dire mid T1's
+-- range (t=132 `in-enemy-tower towerOnMe=false target=- hp=0.83 holders=1`): ExitReason lets a bot stay there while the
+-- tower shoots a creep at 70%+ HP, and returns nil (stay) with no enemy hero near at all. Now nobody stands idle inside:
+--   exit   ExitReason's own reasons first, and the tower on the bot always
+--   nil    a last hit or deny under way (busy) goes on: laning takes it
+--   hit    the tower shoots a creep, HOLDERS or more of our lane creeps stand in its reach and it is not about to switch
+--          (its creep dies to its next shot): the bot hits the tower. An attack on a tower does not draw its aggro; an
+--          attack on a hero inside its range does (Dota's tower aggro rule).
+--   exit   otherwise (why=holders: fewer than HOLDERS creeps hold it; why=idle: the tower is free or about to switch)
+-- Returns act, why. HOLDERS is not a game value: one creep dies to two tower shots and the tower then turns.
+LaneTowerRules.HOLDERS = 2
+function LaneTowerRules.IdleAct(exitWhy, towerOnMe, busy, towerOnCreep, holders, switching)
+	if towerOnMe then
+		return "exit", "tower-on-me"
+	end
+	if exitWhy ~= nil then
+		return "exit", exitWhy
+	end
+	if busy then
+		return nil, "busy"
+	end
+	if towerOnCreep and (holders or 0) >= LaneTowerRules.HOLDERS and not switching then
+		return "hit", "holders"
+	end
+	if (holders or 0) < LaneTowerRules.HOLDERS then
+		return "exit", "holders"
+	end
+	return "exit", "idle"
+end
+
+-- Live game 187: the kill exception to "no hero attack inside an enemy tower's reach" (maintainer, through the lead: the
+-- attack goes out when the target dies to our next 2 hits and we survive 2 tower shots plus his hits). The lane duel's
+-- creep-aggro rule (#330) uses the same 2 hits. targetHp: his HP; ourHit: our attack's damage to him after armor;
+-- botHp: our HP; towerHit / targetHit: one tower shot / one of his attacks on us after armor. Not covered: a ready nuke
+-- plus one hit (spell damage is not read here).
+LaneTowerRules.KILL_HITS = 2
+LaneTowerRules.KILL_TOWER_SHOTS = 2
+function LaneTowerRules.TowerKillOk(targetHp, ourHit, botHp, towerHit, targetHit)
+	if (ourHit or 0) <= 0 or targetHp > ourHit * LaneTowerRules.KILL_HITS then
+		return false
+	end
+	return botHp > (towerHit or 0) * LaneTowerRules.KILL_TOWER_SHOTS + (targetHit or 0) * LaneTowerRules.KILL_HITS
+end
+
 -- Retreat over Valve's evasive mode by an enemy tower (game 071 5:47-5:55: Largo at 58% HP, inside Dire's T1 range, hit
 -- by Phantom Assassin; evasive at 0.60 held him there until he died). Returns "start", "hold" or nil.
 --   evasive   the active mode is evasive maneuvers
@@ -834,38 +880,16 @@ end
 -- closes on the attackers (toward their centre: creeps on our side of the bot) would walk through them, so it comes
 -- after every direction that does not. Picked, in that order: safe and cleared, else safe, else the one farthest past
 -- the hazards' ranges (no safer direction exists).
--- Returns { x, y, to, step, cleared, safe, gap, closing } (gap: smallest distance minus range over the hazards, nil:
--- none), or nil when no direction can be worked out (no home, no attackers).
-function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
-	if bot == nil or home == nil or attackers == nil or #attackers == 0 then
-		return nil
-	end
-	local candidates = {}
-	local hx, hy = unit(home.x - bot.x, home.y - bot.y)
-	local ax, ay = 0, 0
-	for _, attacker in ipairs(attackers) do
-		ax, ay = ax + attacker.x, ay + attacker.y
-	end
-	local awayX, awayY = unit(bot.x - ax / #attackers, bot.y - ay / #attackers)
-	if hx ~= nil then
-		candidates[#candidates + 1] = { to = "tower", x = hx, y = hy }
-	end
-	if awayX ~= nil then
-		candidates[#candidates + 1] = { to = "away", x = awayX, y = awayY }
-	end
-	if hx ~= nil then
-		local px, py = rotate(hx, hy, 45)
-		candidates[#candidates + 1] = { to = "tower+45", x = px, y = py }
-		local mx, my = rotate(hx, hy, -45)
-		candidates[#candidates + 1] = { to = "tower-45", x = mx, y = my }
-		local qx, qy = rotate(hx, hy, 90)
-		candidates[#candidates + 1] = { to = "tower+90", x = qx, y = qy }
-		local nx, ny = rotate(hx, hy, -90)
-		candidates[#candidates + 1] = { to = "tower-90", x = nx, y = ny }
-	end
-	if #candidates == 0 then
-		return nil
-	end
+-- Returns { x, y, to, step, cleared, safe, gap, closing, lane } (gap: smallest distance minus range over the hazards,
+-- nil: none; lane: see laneOnly), or nil when no direction can be worked out (no home, no attackers).
+-- laneOnly (#386, maintainer live game on build 7132d75: "dazzle is chased by enemy creep wave and followed him into the jungle"):
+-- home is a point back along the bot's lane and only "tower" and "tower+-45" are tried, never "away" or "tower+-90",
+-- which lead off the lane (Dazzle at t=422-424: creep-aggro-step to=away twice, then he stood at -4632,2955, off the
+-- top lane toward mid). lane= "lane" when such a step was picked; "closing" when every lane direction walks into the
+-- creeps (they are between the bot and home, e.g. it was chased off the lane): then the whole set is tried as
+-- without laneOnly ("unsafe" likewise when no lane direction is safe from the hazards); nil without laneOnly.
+-- pickStepSpot: the step along the first of the candidate directions in that order (AggroStepSpot below).
+local function pickStepSpot(bot, attackers, hazards, candidates, awayX, awayY)
 	local options = {}
 	for _, dir in ipairs(candidates) do
 		local step, cleared = LaneTowerRules.AGGRO_STEP_MAX, false
@@ -931,6 +955,59 @@ function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
 	return options[1]
 end
 
+local LANE_ONLY_DIRS = { tower = true, ["tower+45"] = true, ["tower-45"] = true }
+
+function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards, laneOnly)
+	if bot == nil or home == nil or attackers == nil or #attackers == 0 then
+		return nil
+	end
+	local candidates = {}
+	local hx, hy = unit(home.x - bot.x, home.y - bot.y)
+	local ax, ay = 0, 0
+	for _, attacker in ipairs(attackers) do
+		ax, ay = ax + attacker.x, ay + attacker.y
+	end
+	local awayX, awayY = unit(bot.x - ax / #attackers, bot.y - ay / #attackers)
+	if hx ~= nil then
+		candidates[#candidates + 1] = { to = "tower", x = hx, y = hy }
+	end
+	if awayX ~= nil then
+		candidates[#candidates + 1] = { to = "away", x = awayX, y = awayY }
+	end
+	if hx ~= nil then
+		local px, py = rotate(hx, hy, 45)
+		candidates[#candidates + 1] = { to = "tower+45", x = px, y = py }
+		local mx, my = rotate(hx, hy, -45)
+		candidates[#candidates + 1] = { to = "tower-45", x = mx, y = my }
+		local qx, qy = rotate(hx, hy, 90)
+		candidates[#candidates + 1] = { to = "tower+90", x = qx, y = qy }
+		local nx, ny = rotate(hx, hy, -90)
+		candidates[#candidates + 1] = { to = "tower-90", x = nx, y = ny }
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	if laneOnly then
+		local along = {}
+		for _, dir in ipairs(candidates) do
+			if LANE_ONLY_DIRS[dir.to] then
+				along[#along + 1] = dir
+			end
+		end
+		if #along > 0 then
+			local spot = pickStepSpot(bot, attackers, hazards, along, awayX, awayY)
+			if not spot.closing and spot.safe then
+				spot.lane = "lane"
+				return spot
+			end
+			local fallback = pickStepSpot(bot, attackers, hazards, candidates, awayX, awayY)
+			fallback.lane = spot.closing and "closing" or "unsafe"
+			return fallback
+		end
+	end
+	return pickStepSpot(bot, attackers, hazards, candidates, awayX, awayY)
+end
+
 -- Should the laning Think start a creep-aggro step this think?
 --   why          RoamRules.CreepAggroWhy for this frame ("attackers" / "damage" / nil)
 --   deliberate   the bot took the aggro on purpose and already steps back on its own (harass-and-reset, aggro pull)
@@ -963,12 +1040,20 @@ LaneTowerRules.AGGRO_LH_DUE = 1
 -- is itself time without an attack: without the gap it would step again at once, the game 101 pattern).
 LaneTowerRules.AGGRO_IDLE_ATTACKERS = 1
 LaneTowerRules.AGGRO_IDLE_SECONDS = 5
+-- Sparring game vs mudbot (build 499d4dd, #386, 6:25-6:59): Sniper went from 0.98 to 0.50 HP to enemy lane creeps in
+-- 27 s. Each 2 s step ended with 1-3 creeps still on him (creep-aggro-end attackers=1..3), then the gap held the next
+-- step for 4 s (creep-aggro-skip why=gap since=2.1 idle=2.6 .. since=2.1 idle=15.9) while the wait spot walked him back
+-- into the wave. The gap is there for a core that farms between steps (game 101); one that has not attacked since its
+-- last step started (sinceAttack >= sinceStep) or that was hitting back (hitBack) gains nothing from it, so the gap no
+-- longer holds it.
 -- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), attackers (enemy lane creeps hitting
 -- it), sinceStep (seconds since the last step started, nil: none), lastHitIn (seconds until a due last hit, nil:
--- none), sinceAttack (seconds since its last attack went out, nil: unknown) }. Returns true (and "idle" when the idle
--- rule let it through), or false and why ("hp" | "gap" | "last-hit").
+-- none), sinceAttack (seconds since its last attack went out, nil: unknown), hitBack (it hit back at the creeps since
+-- its last step, AggroHitBack), supportFarm (a support alone in the lane plays it like a core, #386:
+-- lane_creep_wave_rules.lua SupportFarm) }. Returns true (and "idle" when the idle rule let it through), or false and
+-- why ("hp" | "gap" | "last-hit").
 function LaneTowerRules.AggroStepCoreGate(s)
-	if (s.pos or 5) > 3 then
+	if (s.pos or 5) > 3 and not s.supportFarm then
 		return true
 	end
 	local idle = (s.attackers or 0) >= LaneTowerRules.AGGRO_IDLE_ATTACKERS
@@ -982,7 +1067,10 @@ function LaneTowerRules.AggroStepCoreGate(s)
 		return false, "hp"
 	end
 	if s.sinceStep ~= nil and s.sinceStep < LaneTowerRules.AGGRO_STEP_GAP then
-		return false, "gap"
+		local idleSinceStep = s.sinceAttack ~= nil and s.sinceAttack >= s.sinceStep
+		if not idleSinceStep and not s.hitBack then
+			return false, "gap"
+		end
 	end
 	if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
 		return false, "last-hit"
@@ -1016,6 +1104,50 @@ function LaneTowerRules.AggroLhGrace(grace, creep, swing)
 		return true, grace
 	end
 	return first == swing, grace
+end
+
+-- Keep stepping while the creeps still hit (#386, sparring game: 6 of Sniper's step ends had attackers=1-3). A step
+-- whose AGGRO_STEP_TIME is up goes on, from a spot worked out again, while a creep's attack target is still the bot, up
+-- to AGGRO_STEP_MAX_TIME s in all (the API side cuts the last part at that; then it ends, and the gate above lets the
+-- next one start at once while he stays idle). No part shorter than AGGRO_STEP_MIN_PART s is added.
+-- onBot: enemy lane creeps whose attack target is the bot; secs: seconds since this step started.
+LaneTowerRules.AGGRO_STEP_MAX_TIME = 6
+LaneTowerRules.AGGRO_STEP_MIN_PART = 0.5
+function LaneTowerRules.AggroStepExtend(onBot, secs)
+	return (onBot or 0) > 0 and (secs or 0) + LaneTowerRules.AGGRO_STEP_MIN_PART <= LaneTowerRules.AGGRO_STEP_MAX_TIME
+end
+
+-- Hit back (#386, maintainer in the sparring game: Sniper stood "being hit by enemy creeps ... no hitting or kiting"):
+-- a core (pos 1-3) that 2+ enemy lane creeps hit with no enemy hero set to punish (lane_free_wave_rules.lua HERO_PAD:
+-- none within his attack range + 300) attacks the creep on it with the lowest HP instead of standing idle or walking
+-- away from the farm. Not under AGGRO_HITBACK_HP (then it steps), and with 3+ creeps on it only when that creep dies
+-- within AGGRO_HITBACK_HITS of its hits (3 creeps take ~5% of a laner's HP a second; a step drops them faster).
+-- s: { pos, hp (ratio), attackers (enemy lane creeps hitting it), heroNear (an enemy hero set to punish), lowestHits
+-- (the lowest-HP creep on it within the bot's reach, in the bot's hits; nil: none in reach) }. Returns ok, why
+-- ("support" | "few" | "hero" | "hp" | "reach" | "many").
+LaneTowerRules.AGGRO_HITBACK_HP = 0.6
+LaneTowerRules.AGGRO_HITBACK_MIN = 2
+LaneTowerRules.AGGRO_HITBACK_HITS = 2
+function LaneTowerRules.AggroHitBack(s)
+	if (s.pos or 5) > 3 then
+		return false, "support"
+	end
+	if (s.attackers or 0) < LaneTowerRules.AGGRO_HITBACK_MIN then
+		return false, "few"
+	end
+	if s.heroNear then
+		return false, "hero"
+	end
+	if (s.hp or 0) < LaneTowerRules.AGGRO_HITBACK_HP then
+		return false, "hp"
+	end
+	if s.lowestHits == nil then
+		return false, "reach"
+	end
+	if s.attackers > LaneTowerRules.AGGRO_HITBACK_MIN and s.lowestHits > LaneTowerRules.AGGRO_HITBACK_HITS then
+		return false, "many"
+	end
+	return true
 end
 
 -- The creeps' share of max HP taken in the last AGGRO_LOSS_WINDOW s: samples { t, hp } oldest first, the newest now;
