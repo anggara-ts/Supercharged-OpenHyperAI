@@ -10,6 +10,8 @@ Rules: `AGENTS.md` (workflow step 9). The agent decides and merges without askin
 
 1. **Ready?** `node tools/verify.js show <pr>` says READY TO MERGE (every item pass or skip) and the PR's CI is
    green (`gh_personal pr checks <pr>`), and no PR it contains (stacked base) is still unready. Otherwise stop and say why.
+   A pass from a game reviewer (a parallel agent) counts only after its final report: while it still runs it may
+   withdraw one (#553 went in on a pass that was withdrawn a minute later, game 252).
    A ready but blocked PR keeps the **Ready to merge** label and the "blocked by #N" line that
    `node tools/verify.js sync <pr>` writes; run it after any status change.
 2. **Mute proven noise** (only lines whose effect a game proved, and only noisy ones; AGENTS.md, Logging): `node tools/verify.js mute-suggest <pr>` lists the passed `[SHy-*]` tags; add the

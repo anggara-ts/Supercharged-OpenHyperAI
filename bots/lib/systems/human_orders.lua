@@ -13,8 +13,8 @@
 --   * What a ping means comes from what it is on, whatever the ping type: an enemy hero (focus in a fight, gank
 --     elsewhere), an enemy building or wave near their tower (push), our building or a wave coming to ours
 --     (defend), a neutral camp (one bot, a core first, clears it), Roshan, or fog (chase a hero seen there a moment
---     ago, or scout). Only a non-normal ping on empty ground or fog is "danger": the bots near it back off for a
---     few seconds, on top of the running order (it does not replace it).
+--     ago, or scout). A non-normal ping on empty ground, fog or next to an enemy wave (maintainer, 2026-12-23) is
+--     "danger": the bots near it back off for a few seconds, on top of the running order (it does not replace it).
 --   * The modes read the order through the hooks below: Push.GetPushDesire (push), Defend.GetDefendDesire
 --     (defend), mode_farm_generic.lua (camp), mode_roshan_generic.lua (rosh), the attack override (focus target)
 --     and mode_assemble_generic.lua (gank, chase, fog, group, danger, move; it also runs Tick).
@@ -28,11 +28,19 @@
 -- order-walk why=. A quick ping that did not chain: <human> insist-miss dist= age= kind= lane=. A ping at our
 -- fountain: skip why=own-fountain near=spawn|building; the fountain building once found: fountain-building at=.
 -- While `!wardrec` is on (#523): skip why=wardrec at= for every ping (a ward spot, bots/lib/systems/ward_record.lua).
+-- A ping on the spot where the hero order's target just died (Rules.OnTargetDeathSpot): skip why=target-dead-spot
+-- target= age= dist= at= spot=seen|last-seen|order (where his last spot came from) id=<the order>, once per ping.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
 local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
 local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
+-- [SHy-PING] a danger back-off's end: <hero> done id= kind=danger why=safe|timeout|retreat|dead|defend
+-- dist=<from the spot> was=ok|busy:<mode>|chase (its state when pinged) held= enemy= enemyAt= (enemy heroes at the
+-- spot so far), and <human> danger-after id= during= after= ... once the spot's watch ends (WatchDanger). The mode
+-- it pulls the bot out of, once per mode: <hero> danger-yield id= mode= des= backoff= was= (DangerBackoff). Its one
+-- reply, once per ping: <hero> danger-reply id= reply=backing-off|busy-defend|none why= dist= moved=
+-- (DecideDangerReply), then the usual <hero> said id= kind=danger reply=<key>.
 local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
 local WardRecord = require(GetScriptDirectory() .. "/lib/systems/ward_record")
@@ -69,8 +77,14 @@ local state = {
 	refusalAt = nil,
 	-- A danger ping's back-off runs beside the order (it does not replace it).
 	danger = nil,
+	-- The last danger ping's spot, still watched for enemy heroes for DANGER_WATCH_AFTER seconds after its back-off
+	-- ended: { order =, endedAt =, untilAt =, max =, firstAt = } (WatchDanger).
+	dangerAfter = nil,
 	-- GameTime() of the last insist-miss line (at most one per second).
 	insistMissLogAt = nil,
+	-- The last hero order's target death (done why=target-dead): { x =, y =, at = GameTime(), name =, src =,
+	-- orderId = }; a ping on that spot right after it is dropped (Rules.OnTargetDeathSpot).
+	targetDeath = nil,
 	-- Our fountain building's location once found (OwnFountainBuilding), and when it was last looked for.
 	fountainBuilding = nil,
 	fountainLookAt = nil,
@@ -233,7 +247,9 @@ end
 -- The mode that keeps `member` from a request (its active mode's desire above the request's, Rules.IsBusy), or nil.
 -- A bot is not busy with the mode that carries out the human's current order for it; a bot still listed for that
 -- order but held by another mode (game 078: Largo, obeying a camp ping, taken by the Roshan gather) is.
-local function BusyMode(member)
+-- wantMode: the mode of the order being asked for; a bot already in it is not busy (#306, game 095 t=1866: a Roshan
+-- ping during the bots' own Roshan gather was refused `reply=busy-roshan`), it joins.
+local function BusyMode(member, wantMode)
 	local order = state.order
 	local entry = order ~= nil and order.bots[member:GetPlayerID()] or nil
 	local orderMode = nil
@@ -241,13 +257,16 @@ local function BusyMode(member)
 		orderMode = BUSY_MODE_NAMES[OrderMode(order) or -1]
 	end
 	local name = BUSY_MODE_NAMES[member:GetActiveMode()]
+	if wantMode ~= nil and name ~= nil and name == BUSY_MODE_NAMES[wantMode] then
+		return nil
+	end
 	if not Rules.IsBusy(name, member:GetActiveModeDesire(), Orders.DESIRE, orderMode) then
 		return nil
 	end
 	return name
 end
 
-local function BotState(member)
+local function BotState(member, wantMode)
 	local alive = member:IsAlive()
 	local inFight, losing = false, false
 	if alive then
@@ -268,7 +287,7 @@ local function BotState(member)
 		inFight = inFight,
 		losing = losing,
 		holdingBase = holdingBase,
-		busy = alive and BusyMode(member) or nil,
+		busy = alive and BusyMode(member, wantMode) or nil,
 	})
 end
 
@@ -277,7 +296,7 @@ end
 local ON_LANE_DISTANCE = 1200
 local ON_LANE_MIN_AMOUNT, ON_LANE_MAX_AMOUNT = 0.15, 0.85
 
-local function Candidates(loc, laneName)
+local function Candidates(loc, laneName, wantMode)
 	local list = {}
 	for _, member in ipairs(Members(true)) do
 		local alive = member:IsAlive()
@@ -294,12 +313,15 @@ local function Candidates(loc, laneName)
 			id = member:GetPlayerID(),
 			unit = member,
 			dist = alive and GetUnitToLocationDistance(member, loc) or math.huge,
-			state = BotState(member),
+			state = BotState(member, wantMode),
 			core = Fu.IsCore(member),
 			lane = LANE_NAME[member:GetAssignedLane()],
 			hp = alive and Fu.GetHP(member) or 0,
 			channeling = alive and member:IsChanneling(),
 			onLane = onLane,
+			-- A chase, not a trade (Rules.Answer: an X-ping pulls it off): going on someone, not hit by a hero lately
+			-- (the same 2.5 s InFight reads).
+			chasing = alive and Fu.IsGoingOnSomeone(member) and not member:WasRecentlyDamagedByAnyHero(2.5),
 		}
 	end
 	return list
@@ -416,7 +438,7 @@ function Orders.ReadSpot(loc, normal)
 				local toOurs = GetUnitToUnitDistance(creep, ourAncient)
 				local toTheirs = GetUnitToUnitDistance(creep, theirAncient)
 				facts.waveSide = toTheirs < toOurs and "theirs" or "ours"
-				found.waveLane = NearestLane(loc)
+				found.waveLane, found.waveSide = NearestLane(loc), facts.waveSide
 			end
 			break
 		end
@@ -507,6 +529,12 @@ local function ReplyText(key, human, seconds, extra)
 	return Lines.Get(Localization.GetLocale(), key, DisplayName(human), seconds, extra)
 end
 
+-- A reply line in the team's chat language (`!sp`), for a mode file that answers by itself (Roshan's too-weak: #306,
+-- game 095 32:05 printed the English line under `!sp id`).
+function Orders.Line(key)
+	return Lines.Get(Localization.GetLocale(), key, "", 0, nil)
+end
+
 -- `delay`: seconds to hold the line (a refusal waits for a repeated ping that would force the order). `extra`: the
 -- fill-ins of a "what I do" line (AckLine), or nil.
 local function QueueReply(orderId, kind, speakerId, key, human, seconds, delay, extra)
@@ -588,7 +616,163 @@ local function NamesOf(ids)
 end
 
 local function LogDone(order, entry, why)
-	Log("%s done id=%d kind=%s why=%s", Short(entry.unit), order.id, order.kind, why)
+	-- A danger back-off also prints how far the bot got from the spot (#222: did it move?).
+	-- Since 2026-12-23 (maintainer: "let's try that for now, whether 6s/1500 unit is too long/late") also how long it
+	-- backed off (held=) and the most enemy heroes seen within DANGER_RADIUS of the spot so far (enemy=, enemyAt=
+	-- seconds after the ping, -1: none); the spot stays watched after the back-off (danger-after, WatchDanger).
+	local extra = ""
+	if order.kind == "danger" and entry.unit ~= nil and not entry.unit:IsNull() and entry.unit:IsAlive() then
+		extra = string.format(
+			" dist=%.0f was=%s",
+			GetUnitToLocationDistance(entry.unit, order.loc),
+			tostring(entry.was or "-")
+		)
+	end
+	if order.kind == "danger" then
+		extra = extra
+			.. string.format(
+				" held=%.1f enemy=%d enemyAt=%.1f",
+				DotaTime() - order.startedAt,
+				order.enemyMax or 0,
+				order.enemyAt or -1
+			)
+	end
+	Log("%s done id=%d kind=%s why=%s%s", Short(entry.unit), order.id, order.kind, why, extra)
+end
+
+-- How long a danger spot stays watched after its back-off ended (WatchDanger): an enemy hero showing up there only
+-- after the bots came back says the back-off was too short; none during or after, maybe too long or too far.
+local DANGER_WATCH_AFTER = Rules.DANGER_SECONDS
+
+-- The watch after a danger ping's back-off: [SHy-PING] <human> danger-after id= during=<most enemy heroes seen within
+-- DANGER_RADIUS during the back-off> duringAt= after=<most seen in the DANGER_WATCH_AFTER s after it> afterAt=<seconds
+-- after the back-off ended, -1: none> held=<the back-off's length>.
+local function LogDangerAfter(watch)
+	local order = watch.order
+	Log(
+		"%s danger-after id=%d during=%d duringAt=%.1f after=%d afterAt=%.1f held=%.1f",
+		Short(order.from),
+		order.id,
+		order.enemyMax or 0,
+		order.enemyAt or -1,
+		watch.max,
+		watch.firstAt or -1,
+		watch.endedAt - order.startedAt
+	)
+end
+
+-- Visible enemy heroes (not illusions) within DANGER_RADIUS of `loc`. Reads only their location.
+local function EnemyHeroesNear(loc)
+	local count = 0
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and enemy:CanBeSeen()
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and GetUnitToLocationDistance(enemy, loc) <= Rules.DANGER_RADIUS
+		then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Every order tick (KeepOrder, TICK_SECONDS): counts the enemy heroes at the running danger spot (order.enemyMax,
+-- order.enemyAt) and at the last one after its back-off, and prints danger-after when that watch ends.
+local function WatchDanger(now)
+	local order = state.danger
+	if order ~= nil and order.loc ~= nil then
+		local count = EnemyHeroesNear(order.loc)
+		order.enemyMax = math.max(order.enemyMax or 0, count)
+		if count > 0 and order.enemyAt == nil then
+			order.enemyAt = now - order.startedAt
+		end
+	end
+	local watch = state.dangerAfter
+	if watch ~= nil then
+		local count = EnemyHeroesNear(watch.order.loc)
+		watch.max = math.max(watch.max, count)
+		if count > 0 and watch.firstAt == nil then
+			watch.firstAt = now - watch.endedAt
+		end
+		if now >= watch.untilAt then
+			state.dangerAfter = nil
+			LogDangerAfter(watch)
+		end
+	end
+end
+
+-- A danger ping's back-off ended (every bot left it, or Finish): its spot is watched for DANGER_WATCH_AFTER more
+-- seconds (WatchDanger). A watch still running for an earlier ping is printed first.
+local function StartDangerWatch(order)
+	if order == nil or order.loc == nil then
+		return
+	end
+	if state.dangerAfter ~= nil then
+		LogDangerAfter(state.dangerAfter)
+	end
+	local now = DotaTime()
+	state.dangerAfter = { order = order, endedAt = now, untilAt = now + DANGER_WATCH_AFTER, max = 0 }
+end
+
+-- A danger ping's one reply (Rules.DangerReply; maintainer, 2026-12-24: "make bot reply when X-pinged"), decided once
+-- per ping: at the start when the ping asks nobody, on the order ticks while bots back off, and when the back-off ends
+-- (`ended`). Not when a newer danger ping replaces it (that ping answers) or `!stop` cancels it. The line goes through
+-- the reply queue (QueueReply); its speaker joins the chain's acked bots, so a repeated X-ping is not answered again.
+-- Logs once per ping: [SHy-PING] <hero|-> danger-reply id= reply=<key>|none why=moved|busy|chain|nobody|limit
+-- dist=<the speaker's, from the spot when pinged> moved=<bots that backed off so far>.
+local function DecideDangerReply(order, ended)
+	if order == nil or order.kind ~= "danger" or order.reply ~= nil then
+		return
+	end
+	local moved, defenders, pending = {}, {}, 0
+	for id, entry in pairs(order.bots) do
+		if entry.moved then
+			moved[#moved + 1] = { id = id, dist = entry.dist }
+		elseif entry.state == "obey" then
+			pending = pending + 1
+		elseif entry.defendState ~= nil then
+			defenders[#defenders + 1] = { id = id, dist = entry.dist, state = entry.defendState }
+		end
+	end
+	for _, defender in ipairs(order.defenders or {}) do
+		defenders[#defenders + 1] = defender
+	end
+	local reply, why = Rules.DangerReply({
+		moved = moved,
+		pending = pending,
+		defenders = defenders,
+		firstMoveAt = order.firstMoveAt,
+		now = DotaTime(),
+		ended = ended,
+		chainReplied = next(order.acked or {}) ~= nil,
+		lastRefusalAt = state.refusalAt,
+	})
+	if reply == "wait" then
+		return
+	end
+	order.reply = reply ~= nil and reply.key or "none"
+	local speaker, dist = nil, nil
+	if reply ~= nil then
+		order.acked = order.acked or {}
+		order.acked[reply.id] = true
+		QueueReply(order.id, order.kind, reply.id, reply.key, order.from, nil, nil, { lane = reply.lane })
+		speaker = MemberById(reply.id)
+		for _, item in ipairs(why == "moved" and moved or defenders) do
+			if item.id == reply.id then
+				dist = item.dist
+			end
+		end
+	end
+	Log(
+		"%s danger-reply id=%d reply=%s why=%s dist=%s moved=%d",
+		Short(speaker),
+		order.id,
+		order.reply,
+		tostring(why),
+		dist ~= nil and string.format("%.0f", dist) or "-",
+		#moved
+	)
 end
 
 local function Finish(slot, why)
@@ -597,6 +781,9 @@ local function Finish(slot, why)
 		return
 	end
 	state[slot] = nil
+	if slot == "danger" then
+		StartDangerWatch(order)
+	end
 	for _, entry in pairs(order.bots) do
 		if entry.state == "obey" or entry.state == "queue" then
 			entry.state = "done"
@@ -622,6 +809,8 @@ local function LeaveOrder(order, entry, why)
 		state.order = nil
 	elseif state.danger == order then
 		state.danger = nil
+		DecideDangerReply(order, true)
+		StartDangerWatch(order)
 	end
 end
 
@@ -689,7 +878,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		lane = lane or found.ourLane or found.waveLane
 		building, buildingTier = building or found.ourBuilding, buildingTier or found.ourTier
 	end
-	local cands = Candidates(loc, lane)
+	local cands = Candidates(loc, lane, OrderMode({ kind = kind, lane = lane }))
 	local aliveAllies = 0
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
 		local member = GetTeamMember(slot)
@@ -771,8 +960,26 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	for id in pairs(acked or {}) do
 		order.acked[id] = true
 	end
+	-- A danger back-off keeps each bot's state when pinged (`was=` on its done line: ok, or busy:<mode> since #222, or
+	-- chase: a fighting bot that was chasing, 2026-12-23).
+	local stateById, distById = {}, {}
+	if kind == "danger" then
+		for _, cand in ipairs(cands) do
+			local fighting = cand.state == "fight" or cand.state == "losing"
+			stateById[cand.id] = (fighting and cand.chasing) and "chase" or cand.state
+			distById[cand.id] = cand.dist
+		end
+		-- The bots near the spot that a tower defence keeps (not asked, Rules.IsDefendState): one may answer with its
+		-- busy line when the ping moves nobody (DecideDangerReply, 2026-12-24).
+		order.defenders = {}
+		for _, d in ipairs(decisions) do
+			if d.answer == "ignore" and Rules.IsDefendState(d.state) then
+				order.defenders[#order.defenders + 1] = { id = d.id, dist = d.dist, state = d.state }
+			end
+		end
+	end
 	for _, id in ipairs(obey) do
-		order.bots[id] = { state = "obey", unit = unitById[id] }
+		order.bots[id] = { state = "obey", unit = unitById[id], was = stateById[id], dist = distById[id] }
 	end
 	for _, id in ipairs(queue) do
 		order.bots[id] = { state = "queue", unit = unitById[id], why = queueWhy[id] }
@@ -814,7 +1021,8 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif kind == "chase" then
 		extra = string.format(" seen=%.1f", found.seenAgo or -1)
 	elseif kind == "danger" then
-		extra = " affected=" .. NamesOf(obey)
+		-- wave=theirs|ours: an enemy wave within WAVE_RADIUS of the spot (it read as push / defend before 2026-12-23).
+		extra = " affected=" .. NamesOf(obey) .. " wave=" .. tostring((found or {}).waveSide or "-")
 	end
 	Log(
 		"%s order kind=%s from=%s via=%s tier=%s count=%d lane=%s target=%s verdict=%s why=%s responders=%s queued=%s reply=%s need=%s until=%.0f at=%.0f,%.0f id=%d%s replies=%s cands=%s",
@@ -858,6 +1066,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		if #obey > 0 then
 			Finish("danger", "replaced")
 			state.danger = order
+		else
+			-- It moves nobody: a tower defender near the spot may say its busy line now (DecideDangerReply).
+			DecideDangerReply(order, true)
 		end
 	elseif verdict ~= "refuse" then
 		EndOrder("replaced")
@@ -958,6 +1169,80 @@ local function StartChatOrder(chat, tickBot)
 	Orders.Start(chat.kind, "chat", human, loc, found, tickBot, chat.all and "force-all" or "force-near", 1)
 end
 
+-- A hero order's target: his spot while we see him alive (order.targetLoc); once he is dead the order ends (done
+-- why=target-dead) and his last spot and the time go into state.targetDeath, so a ping on the body right after is
+-- dropped (SkipTargetDeathSpot). Run by the order tick and before a new ping is read: the ping is read on every
+-- think, the tick only every TICK_SECONDS, so a click right after the death could come first. Returns true when the
+-- order ended.
+local function EndIfTargetDead()
+	local order = state.order
+	if order == nil or not TARGET_KINDS[order.kind] or order.targetId == nil then
+		return false
+	end
+	if IsHeroAlive(order.targetId) then
+		local target = order.target
+		if Fu.IsValidHero(target) and target:CanBeSeen() and target:GetPlayerID() == order.targetId then
+			local loc = target:GetLocation()
+			order.targetLoc = { x = loc.x, y = loc.y }
+		end
+		return false
+	end
+	-- His last spot: where we last saw him on this order, else the game's last-seen spot, else the order's own spot.
+	local spot, src = order.targetLoc, "seen"
+	if spot == nil then
+		local okInfo, info = pcall(GetHeroLastSeenInfo, order.targetId)
+		local last = okInfo and type(info) == "table" and info[1] or nil
+		if last ~= nil and last.location ~= nil then
+			spot, src = last.location, "last-seen"
+		else
+			spot, src = order.loc, "order"
+		end
+	end
+	if spot ~= nil then
+		local ok, unitName = pcall(GetSelectedHeroName, order.targetId)
+		local name = Short(order.target)
+		if ok and type(unitName) == "string" and unitName ~= "" then
+			name = string.gsub(unitName, "npc_dota_hero_", "")
+		end
+		state.targetDeath = { x = spot.x, y = spot.y, at = GameTime(), name = name, src = src, orderId = order.id }
+	end
+	EndOrder("target-dead")
+	return true
+end
+
+-- A ping on the spot where the hero order's target just died is the human still clicking on him (live game 36f2112,
+-- 48:36), not a new order: dropped (Rules.OnTargetDeathSpot), unless a living enemy hero is on the spot. Returns true
+-- when it is dropped.
+local function SkipTargetDeathSpot(bot, ping)
+	EndIfTargetDead()
+	local death = state.targetDeath
+	if death == nil then
+		return false
+	end
+	local loc = ping.location
+	local skip, dist, age = Rules.OnTargetDeathSpot(
+		death,
+		{ x = loc.x, y = loc.y, time = ping.time },
+		VisibleEnemyHero(loc, Rules.HERO_RADIUS) ~= nil
+	)
+	if not skip then
+		return false
+	end
+	Log(
+		"%s skip why=target-dead-spot target=%s age=%.1f dist=%.0f at=%.0f,%.0f spot=%s id=%d",
+		Short(bot),
+		tostring(death.name),
+		age,
+		dist,
+		loc.x,
+		loc.y,
+		death.src,
+		death.orderId or -1
+	)
+	return true
+end
+Orders.SkipTargetDeathSpot = SkipTargetDeathSpot
+
 local function StartPingOrder(human, ping, tickBot)
 	local loc = ping.location
 	local facts, found = Orders.ReadSpot(loc, ping.normal_ping)
@@ -1014,15 +1299,18 @@ local function StartPingOrder(human, ping, tickBot)
 	local acked = nil
 	if current.count >= 2 then
 		-- The order is forced now: a reason not said yet is dropped, and the bots that already said their line for
-		-- this chain don't say it again.
-		DropRefusals()
+		-- this chain don't say it again. A danger ping is never forced, so it drops nothing (a defender's busy line
+		-- stays the chain's one reply).
+		if kind ~= "danger" then
+			DropRefusals()
+		end
 		acked = prev.acked
 	end
 	local via = current.count >= 2 and "insist" or "ping"
 	local order, verdict = Orders.Start(kind, via, human, loc, found, tickBot, tier, current.count, acked)
 	-- The chain's acked bots: the running order's own table when this ping made one (NoteObey adds the bots that say
-	-- their line later), else the ones from before.
-	if verdict ~= "refuse" and kind ~= "danger" then
+	-- their line later; a danger ping's one reply, DecideDangerReply, too), else the ones from before.
+	if verdict ~= "refuse" then
 		current.acked = order.acked
 	else
 		current.acked = {}
@@ -1036,6 +1324,11 @@ end
 -- Keeps the current order up to date: ends it when it is done, lets queued bots go after their fight.
 local function KeepOrder()
 	local now = DotaTime()
+	WatchDanger(now)
+	-- The danger ping's one reply, once the bots that back off have moved (or at the timeout).
+	if state.danger ~= nil then
+		DecideDangerReply(state.danger, now > state.danger.untilAt)
+	end
 	if state.danger ~= nil and now > state.danger.untilAt then
 		Finish("danger", "timeout")
 	end
@@ -1046,8 +1339,8 @@ local function KeepOrder()
 	if now > order.untilAt then
 		return EndOrder("timeout")
 	end
-	if TARGET_KINDS[order.kind] and order.targetId ~= nil and not IsHeroAlive(order.targetId) then
-		return EndOrder("target-dead")
+	if EndIfTargetDead() then
+		return
 	end
 	if order.kind == "push" and order.building ~= nil and (order.building:IsNull() or not order.building:IsAlive()) then
 		return EndOrder("building-dead")
@@ -1212,7 +1505,7 @@ function Orders.Tick(bot)
 					ping.location.y
 				)
 			)
-		else
+		elseif not SkipTargetDeathSpot(bot, ping) then
 			StartPingOrder(human, ping, bot)
 		end
 	end
@@ -1242,7 +1535,7 @@ local function EntryOf(order, bot)
 end
 
 -- This bot's part in a danger ping's back-off (Rules.DANGER_RADIUS around it when pinged), else nil. It ends when
--- the bot is DANGER_SAFE away, dies or retreats (the retreat mode moves it away anyway).
+-- the bot is DANGER_SAFE away, dies, retreats (the retreat mode moves it away anyway) or defends a tower.
 local function DangerFor(bot)
 	local order = state.danger
 	local entry = EntryOf(order, bot)
@@ -1257,6 +1550,17 @@ local function DangerFor(bot)
 		LeaveOrder(order, entry, "retreat")
 		return nil
 	end
+	-- A tower defence that took the bot during its back-off keeps it (maintainer decision, 2026-12-23: "X-ping do not
+	-- take off defend"; a bot already defending when pinged is not asked, Rules.IsDefendState).
+	if Fu.IsDefending(bot) then
+		-- Taken before it moved: it may answer the ping with its busy line, as a defender that was not asked
+		-- (DecideDangerReply).
+		if not entry.moved then
+			entry.defendState = "busy:" .. tostring(BUSY_MODE_NAMES[bot:GetActiveMode()] or "defend")
+		end
+		LeaveOrder(order, entry, "defend")
+		return nil
+	end
 	if GetUnitToLocationDistance(bot, order.loc) >= Rules.DANGER_SAFE then
 		LeaveOrder(order, entry, "safe")
 		return nil
@@ -1265,7 +1569,7 @@ local function DangerFor(bot)
 end
 
 -- This bot's part in the current order: the order and its entry, else nil. While the bot backs off from a danger
--- ping (DangerFor) the order waits: a forced order (0.97) would beat the back-off (0.85) otherwise.
+-- ping (DangerFor) the order waits (the back-off, DangerBackoff, is at least a forced order's 0.97).
 function Orders.ForBot(bot)
 	local order = state.order
 	local entry = EntryOf(order, bot)
@@ -1311,6 +1615,11 @@ local function NoteObey(bot, order, entry)
 	end
 	entry.logged = true
 	local id = bot:GetPlayerID()
+	-- A danger back-off: the bot moved, so it may be the one that answers the ping (DecideDangerReply).
+	if order.kind == "danger" then
+		entry.moved = true
+		order.firstMoveAt = order.firstMoveAt or DotaTime()
+	end
 	local ack = order.acked ~= nil and Rules.ShouldAck(order.kind, order.acked, id)
 	if ack then
 		order.acked[id] = true
@@ -1380,7 +1689,7 @@ local function YieldToDodge(bot, order, desire)
 end
 
 -- The order's desire for this bot before a dodge (Rules.OrderDesire): a request 0.75, a forced order 0.97, fading
--- with HP and kept under a strong retreat. A danger back-off (order nil) uses the request's.
+-- with HP and kept under a strong retreat. A danger back-off: Rules.DangerDesire.
 local function BaseDesire(bot, order)
 	return Rules.OrderDesire(order ~= nil and order.tier or "ask", Fu.GetHP(bot), RetreatDesireNow(bot))
 end
@@ -1390,10 +1699,46 @@ local function Desire(bot, order)
 	return YieldToDodge(bot, order, BaseDesire(bot, order))
 end
 
+-- Modes the back-off logs pulling a bot out of (danger-yield); the assemble mode is the back-off itself, and a retreat
+-- or a dodge ends or pauses it (DangerFor, YieldToDodge).
+local DANGER_SKIP_LOG = { assemble = true }
+
+-- The danger back-off's desire for this bot: Rules.DangerDesire, outbidding a chase, farm or Roshan mode that held the
+-- bot above 0.97 (Rules.DangerLatch, kept on the entry for this ping: maintainer decision 2026-12-23, "X ping interrupt
+-- chase, farming, and roshan even already fight"). Logs, once per mode the bot is pulled out of:
+-- [SHy-PING] <hero> danger-yield id= mode=<name> des=<that mode's desire> backoff=<the back-off's> was=<state pinged>.
+local function DangerBackoff(bot, order, entry)
+	local mode = bot:GetActiveMode()
+	local name = mode == BOT_MODE_ATTACK and "attack" or BUSY_MODE_NAMES[mode]
+	local retreatDesire = RetreatDesireNow(bot)
+	if name ~= nil and not DANGER_SKIP_LOG[name] then
+		local modeDesire = bot:GetActiveModeDesire()
+		entry.outbid = Rules.DangerLatch(entry.outbid, name, modeDesire)
+		if entry.outbidMode ~= name then
+			entry.outbidMode = name
+			Log(
+				"%s danger-yield id=%d mode=%s des=%.2f backoff=%.2f was=%s",
+				Short(bot),
+				order.id,
+				name,
+				modeDesire or -1,
+				Rules.DangerDesire(retreatDesire, entry.outbid),
+				tostring(entry.was or "-")
+			)
+		end
+	end
+	return Rules.DangerDesire(retreatDesire, entry.outbid)
+end
+
 -- Push.GetPushDesire for a lane the bot is not ordered to: the most that lane may return while the bot carries out a
 -- forced order (just under the order's desire, so a kill push at 0.99 does not pull it away; maintainer, game 078:
 -- the human insisting outranks the team's calls), else nil.
+-- While the bot backs off from a danger ping (#222), every lane stays under the back-off.
 function Orders.CapForOrder(bot)
+	local danger, dangerEntry = DangerFor(bot)
+	if danger ~= nil then
+		return DangerBackoff(bot, danger, dangerEntry) - 0.01
+	end
 	local order = Orders.ForBot(bot)
 	if order == nil or order.tier == "ask" or order.kind == "danger" then
 		return nil
@@ -1442,6 +1787,36 @@ function Orders.RoshCalled(bot)
 		NoteObey(bot, order, entry)
 	end
 	return order.tier == "ask" and "ping" or "order", Desire(bot, order)
+end
+
+-- The team's Roshan order, whichever bots it holds: "ping" (a Roshan ping the team agreed with), "order" (a forced
+-- call), else false. mode_roshan_generic.lua counts the human in the take with this, so every bot agrees on it
+-- (cursor review fix A.4: Orders.RoshCalled is nil for a bot that did not obey the order or is backing off a danger
+-- ping, so the bots disagreed whether the human counts). No NoteObey: it reads only.
+function Orders.TeamRoshCall()
+	local order = state.order
+	if order == nil or order.kind ~= "rosh" then
+		return false
+	end
+	-- The order's human is on our team (the module state is the team's own; this guards it anyway).
+	local ok, team = pcall(function()
+		return order.from:GetTeam()
+	end)
+	if ok and team ~= nil and team ~= GetTeam() then
+		return false
+	end
+	return order.tier == "ask" and "ping" or "order"
+end
+
+-- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.
+function Orders.IsHumanUnit(unit)
+	if unit == nil or unit.IsBot == nil then
+		return false
+	end
+	local ok, isBot = pcall(function()
+		return unit:IsBot()
+	end)
+	return ok and isBot == false
 end
 
 -- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
@@ -1725,10 +2100,13 @@ local function ChaseStopWhy(bot, order, target)
 end
 
 -- mode_assemble_generic.lua GetDesire: the desire for the kinds the assemble mode carries out, else nil.
--- A danger ping's back-off comes first: just above an order's desire, so it also beats an ordered push or defend.
+-- A danger ping's back-off comes first, at DangerBackoff (#222: at 0.80 it never beat the push that held the bots
+-- near the spot; since 2026-12-23 it also outbids a chase, farm or Roshan take); the order the bot is on waits
+-- meanwhile (Orders.ForBot).
 function Orders.AssembleDesire(bot)
-	if DangerFor(bot) ~= nil then
-		return YieldToDodge(bot, nil, math.min(0.85, BaseDesire(bot) + 0.05))
+	local danger, dangerEntry = DangerFor(bot)
+	if danger ~= nil then
+		return YieldToDodge(bot, nil, DangerBackoff(bot, danger, dangerEntry))
 	end
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then

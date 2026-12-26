@@ -748,4 +748,15 @@ if (require.main === module) {
 	}
 }
 
-module.exports = { isBotScript, exportPath, missingRequires, assertDestSafe, plan, apply, removeExport, workshopProblems, folderProblems };
+module.exports = {
+	isBotScript,
+	exportPath,
+	missingRequires,
+	assertDestSafe,
+	plan,
+	apply,
+	removeExport,
+	workshopProblems,
+	folderProblems,
+	findDota,
+};
