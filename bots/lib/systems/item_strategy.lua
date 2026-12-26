@@ -65,6 +65,19 @@ local REFUSES = {
 }
 Strategy.REFUSES = REFUSES
 
+-- Heroes that own a family at these positions, ahead of the family's order (a core whose build needs the item; the
+-- pin in tools/item-builds/pins.json has the rest of the build). The base item then goes in right after the hero's
+-- boots like any owner's, and the support at the family's order gets a filler instead.
+--   * Invoker pos 1/2: Urn of Shadows right after his Power Treads, before Orchid and Bloodthorn (#592, maintainer,
+--     2026-12-27: "early items -> null tallisman -> basic shoe -> power thread -> urn -> orchid -> bloodthorn"). The
+--     Urn's damage ticks (25 per second for 8 s, Valve datafeed itemdata id 92) should keep re-triggering Cold Snap,
+--     which freezes on damage over its damage_trigger (npc_dota_hero_invoker.txt); unverified whether an Urn tick
+--     counts (#592 checks it in a game).
+local CLAIMS = {
+	npc_dota_hero_invoker = { urn = { 1, 2 } },
+}
+Strategy.CLAIMS = CLAIMS
+
 -- The flexible slot hands these out one per team, so two flexible heroes do not both pick the same one.
 local FLEX_ONE = {
 	item_pipe = true,
@@ -264,7 +277,8 @@ function Strategy.FlexPlan(members, rank)
 end
 
 -- Pure. The owner of every team-item family: family key -> player ID (nil: no bot gets it). Pipe and Crimson Guard go
--- to the flexible slot that picked them, else by position like the rest. A human at a position passes the item on.
+-- to the flexible slot that picked them, then a bot whose hero claims the family (CLAIMS), else by position like the
+-- rest. A human at a position passes the item on.
 function Strategy.PlanOwners(members, flexOwner)
 	local byIdx = {}
 	for _, member in ipairs(members) do
@@ -278,6 +292,16 @@ function Strategy.PlanOwners(members, flexOwner)
 		local owner = nil
 		for _, item in ipairs(family.items) do
 			owner = owner or (flexOwner or {})[item]
+		end
+		-- A bot whose hero claims the family at its position (CLAIMS) comes first.
+		for _, member in ipairs(byIdx) do
+			if owner ~= nil then
+				break
+			end
+			local claim = (CLAIMS[member.name] or {})[family.key]
+			if member.isBot and claim ~= nil and Has(claim, member.pos) then
+				owner = member.id
+			end
 		end
 		for _, pos in ipairs(family.order) do
 			if owner ~= nil then

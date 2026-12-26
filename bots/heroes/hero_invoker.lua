@@ -27,6 +27,12 @@ local sRoleItemsBuyList = {}
 -- of three upgrades. Tested (games 016 and 017): bought, they sit in the inventory as castable
 -- items with no buff; cast by the bot, nothing changes (same abilities, still inert). The bot API
 -- cannot make the pick, so he does not buy them.
+-- #592 (maintainer, 2026-12-27): "mid invoker do not build boot of travel early game. aim for power thread instead.
+-- then bloodthorn / early items -> null tallisman -> basic shoe -> power thread -> urn -> orchid -> bloodthorn". Pos 1
+-- and 2 buy Power Treads (Boots of Speed first, item.lua), Orchid and Bloodthorn, and Boots of Travel only after the
+-- Bloodthorn; the team-item plan puts the team's Urn of Shadows in right after the Treads (item_strategy.lua CLAIMS).
+-- No Meteor Hammer: the bot cannot time its 2 s channel. Hand-edited (the generator's cache holds another week);
+-- tools/item-builds/pins.json keeps the decision for the next regeneration.
 -- Stratz 7.42a, week of 10 Dec 2026: pos 2, 145,329 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
@@ -36,8 +42,9 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_faerie_fire",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_boots",
-	"item_meteor_hammer",
+	"item_power_treads",
+	"item_orchid",
+	"item_bloodthorn",
 	"item_travel_boots",
 	"item_octarine_core",
 	"item_black_king_bar",
@@ -55,8 +62,9 @@ sRoleItemsBuyList["pos_2_qe"] = {
 	"item_faerie_fire",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_boots",
-	"item_meteor_hammer",
+	"item_power_treads",
+	"item_orchid",
+	"item_bloodthorn",
 	"item_travel_boots",
 	"item_octarine_core",
 	"item_black_king_bar",
@@ -74,8 +82,9 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_faerie_fire",
 	"item_null_talisman",
 	"item_magic_wand",
-	"item_boots",
-	"item_meteor_hammer",
+	"item_power_treads",
+	"item_orchid",
+	"item_bloodthorn",
 	"item_witch_blade",
 	"item_travel_boots",
 	"item_soul_booster",
@@ -159,6 +168,8 @@ else
 		nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 	end
 end
+-- #592: a mid Invoker owns the team's Urn of Shadows (item_strategy.lua CLAIMS) and sells it for the Refresher Orb's
+-- slot (the seventh item of the pos 1/2 lists).
 X["sSellList"] = {
 	"item_black_king_bar",
 	"item_quelling_blade",
@@ -166,6 +177,8 @@ X["sSellList"] = {
 	"item_hand_of_midas",
 	"item_octarine_core",
 	"item_null_talisman",
+	"item_refresher",
+	"item_urn_of_shadows",
 }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_antimage" }, {}
