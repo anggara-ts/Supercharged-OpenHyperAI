@@ -20,6 +20,9 @@
 --   * A danger ping at the Roshan pit also calls the take off (maintainer, 2026-12-25): a running Roshan order ends
 --     and the whole team stays off him for Rules.ROSH_OFF_SECONDS, unless a human calls Roshan again
 --     (Orders.RoshCalledOff). The Tormentor has the same rule (Rules.TORMENTOR_OFF_SECONDS, Orders.TormentorCalledOff).
+--   * One inside the enemy base calls the siege off (maintainer, game 253: "seconds later continue pushing"): every bot in
+--     there walks out toward our side, and nobody pushes a lane that leads into it for Rules.BASE_OFF_SECONDS, unless a
+--     human orders that push again (Orders.BaseHeld).
 --   * A single ping on an enemy at a tower the bots defend takes those defenders too (maintainer, 2026-12-25: "yes
 --     answer the ping"): the order stands in for their defend mode until the enemy is dead or away from the tower, then
 --     they defend again (Rules.DefendsThere, Orders.DefenderDesire).
@@ -44,7 +47,9 @@
 -- hero in range|-> tormDist=<to the Tormentor's spot> tormSeen=yes|no (that spot is in sight). A danger ping at the
 -- pit: <hero> rosh-off secs= by=<human> id=<the danger ping> renewed=yes|no, a Roshan order it ends: done
 -- why=danger-ping, and <hero> rosh-off-end why=timeout|called by=<human> held=<s>. By the Tormentor the same:
--- tormentor-off, tormentor-off-end.
+-- tormentor-off, tormentor-off-end. In the enemy base (the x-ping line's ancientDist=): base-off, <hero> push-held
+-- why=base-off lane= des=<the push it was in> once per bot, done ... out=<how far from their Ancient it got>, and base-off-end
+-- why=timeout|called|enemies-dead ... inside=<seconds our bots were in there after the walk out, summed over the bots>.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -100,8 +105,8 @@ local state = {
 	-- The last hero order's target death (done why=target-dead): { x =, y =, at = GameTime(), name =, src =,
 	-- orderId = }; a ping on that spot right after it is dropped (Rules.OnTargetDeathSpot).
 	targetDeath = nil,
-	-- What a danger ping called off (CALL_OFFS), by objective, "rosh" and "tormentor": { by = <human>, at =, untilAt = }
-	-- in DotaTime() (Orders.RoshCalledOff, Orders.TormentorCalledOff).
+	-- What a danger ping called off (CALL_OFFS), by objective, "rosh", "tormentor" and "base": { by = <human>, at =,
+	-- untilAt = } in DotaTime() (Orders.RoshCalledOff, Orders.TormentorCalledOff, Orders.BaseHeld).
 	callOffs = {},
 	-- Our fountain building's location once found (OwnFountainBuilding), and when it was last looked for.
 	fountainBuilding = nil,
@@ -198,6 +203,12 @@ local function BaseSiegeAwayFrom(loc)
 		return false
 	end
 	return loc == nil or Dist(siege.loc, loc) > 3000
+end
+
+-- From `loc` to the enemy Ancient (nil: we don't have it).
+local function EnemyAncientDist(loc)
+	local ancient = GetAncient(GetOpposingTeam())
+	return ancient ~= nil and GetUnitToLocationDistance(ancient, loc) or nil
 end
 
 local function InFight(member)
@@ -331,6 +342,12 @@ local function DefendedLanes(loc)
 	return lanes
 end
 
+-- A chase, not a trade (Rules.Answer: an X-ping pulls it off): going on someone, not hit by a hero lately (the same
+-- 2.5 s InFight reads).
+local function IsChasing(member)
+	return Fu.IsGoingOnSomeone(member) and not member:WasRecentlyDamagedByAnyHero(2.5)
+end
+
 -- A bot within this distance of the ordered lane's path stands "on" it (force near takes it), outside both bases
 -- (every lane's path starts at the Ancients, so a bot in a base is near all three). Map estimates.
 local ON_LANE_DISTANCE = 1200
@@ -360,9 +377,8 @@ local function Candidates(loc, laneName)
 			channeling = alive and member:IsChanneling(),
 			defendLane = alive and DefendLaneOf(member) or nil,
 			onLane = onLane,
-			-- A chase, not a trade (Rules.Answer: an X-ping pulls it off): going on someone, not hit by a hero lately
-			-- (the same 2.5 s InFight reads).
-			chasing = alive and Fu.IsGoingOnSomeone(member) and not member:WasRecentlyDamagedByAnyHero(2.5),
+			chasing = alive and IsChasing(member),
+			inBase = alive and (EnemyAncientDist(member:GetLocation()) or math.huge) < Rules.BASE_OUT,
 		}
 	end
 	return list
@@ -496,6 +512,7 @@ function Orders.ReadSpot(loc, normal)
 	local roshan = not normal and SeenRoshan() or nil
 	facts.roshanDist = roshan ~= nil and GetUnitToLocationDistance(roshan, loc) or nil
 	facts.tormentorDist, facts.tormentorWaitDist, facts.tormentorVisible = TormentorFacts(loc)
+	facts.enemyAncientDist = EnemyAncientDist(loc)
 	local enemyBuilding, enemyDist, enemyLane, enemyTier =
 		NearestBuilding(UNIT_LIST_ENEMY_BUILDINGS, loc, Rules.ENEMY_BUILDING_RADIUS)
 	local ourBuilding, ourDist, ourLane, ourTier =
@@ -695,6 +712,9 @@ local function LogDone(order, entry, why)
 			GetUnitToLocationDistance(entry.unit, order.loc),
 			tostring(entry.was or "-")
 		)
+		if order.baseLoc ~= nil then
+			extra = extra .. string.format(" out=%.0f", GetUnitToLocationDistance(entry.unit, order.baseLoc))
+		end
 	end
 	if order.kind == "danger" then
 		extra = extra
@@ -797,7 +817,7 @@ local function DecideDangerReply(order, ended)
 	for id, entry in pairs(order.bots) do
 		if entry.moved then
 			moved[#moved + 1] = { id = id, dist = entry.dist }
-		elseif entry.state == "obey" then
+		elseif entry.state == "obey" or entry.state == "queue" then
 			pending = pending + 1
 		elseif entry.defendState ~= nil then
 			defenders[#defenders + 1] = { id = id, dist = entry.dist, state = entry.defendState }
@@ -865,8 +885,36 @@ local function EndOrder(why)
 end
 Orders.EndOrder = EndOrder
 
+-- A push order (the building's tier, the spot) that leads into the enemy base: at a tier 3 tower, a barracks or behind them.
+local function PushesBase(kind, tier, loc)
+	if kind ~= "push" then
+		return false
+	end
+	if tier ~= nil then
+		return tier >= 3
+	end
+	return (EnemyAncientDist(loc) or math.huge) <= Rules.BASE_RADIUS
+end
+
+-- The seconds our bots stand in the enemy base once the walk out after the last ping there should be over, summed over the
+-- bots (off.inside).
+local function CountInside(off, now)
+	local step = math.min(now - (off.tickAt or now), 1)
+	off.tickAt = now
+	if off.untilAt - now > Rules.BASE_OFF_SECONDS - Rules.BASE_WALK_SECONDS then
+		return
+	end
+	for _, member in ipairs(Members(true)) do
+		if member:IsAlive() and (EnemyAncientDist(member:GetLocation()) or math.huge) <= Rules.BASE_RADIUS then
+			off.inside = (off.inside or 0) + step
+		end
+	end
+end
+
 -- What a human's danger ping calls off for the whole team: for how long, its name in the log, and whether the running
 -- order is part of it (that order ends). For the Tormentor: the walk or the look into fog a normal ping there starts.
+-- Optional: tick(off, now), run every order tick, returns why the call-off is over early (nil: it goes on); note(off): more
+-- fields for its end line.
 local CALL_OFFS = {
 	rosh = {
 		seconds = Rules.ROSH_OFF_SECONDS,
@@ -881,6 +929,22 @@ local CALL_OFFS = {
 		covers = function(order)
 			return (order.kind == "move" or order.kind == "fog")
 				and Rules.CallsTormentor(true, TormentorFacts(order.loc))
+		end,
+	},
+	base = {
+		seconds = Rules.BASE_OFF_SECONDS,
+		name = "base-off",
+		covers = function(order)
+			return PushesBase(order.kind, order.buildingTier, order.loc)
+		end,
+		tick = function(off, now)
+			CountInside(off, now)
+			local enemies = Fu.GetNumOfAliveHeroes(true)
+			off.enemies = off.enemies or enemies
+			return Rules.BaseDangerOver(enemies, off.enemies) and "enemies-dead" or nil
+		end,
+		note = function(off)
+			return string.format(" inside=%.1f", off.inside or 0)
 		end,
 	},
 }
@@ -903,20 +967,22 @@ function Orders.TormentorCalledOff()
 	return CalledOff("tormentor")
 end
 
--- why: "timeout", or "called" (a human calls it again; `human`).
+-- why: "timeout", "called" (a human calls it again; `human`), or what the call-off's own tick says (CALL_OFFS).
 local function EndCallOff(what, why, tickBot, human)
 	local off = state.callOffs[what]
 	if off == nil then
 		return
 	end
 	state.callOffs[what] = nil
+	local rule = CALL_OFFS[what]
 	Log(
-		"%s %s-end why=%s by=%s held=%.0f",
+		"%s %s-end why=%s by=%s held=%.0f%s",
 		Short(tickBot),
-		CALL_OFFS[what].name,
+		rule.name,
 		why,
 		Short(human or off.by),
-		DotaTime() - off.at
+		DotaTime() - off.at,
+		rule.note ~= nil and rule.note(off) or ""
 	)
 end
 
@@ -1020,6 +1086,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	if kind == "rosh" then
 		EndCallOff("rosh", "called", tickBot, human)
 	end
+	-- A danger ping that calls the siege of their base off: the Ancient's spot (every bot in there is asked, below).
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local baseLoc = found.baseOff and enemyAncient ~= nil and enemyAncient:GetLocation() or nil
 	local lane = found.lane
 	local building, buildingTier = found.building, found.tier
 	if kind == "push" then
@@ -1028,6 +1097,10 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif kind == "defend" then
 		lane = lane or found.ourLane or found.waveLane
 		building, buildingTier = building or found.ourBuilding, buildingTier or found.ourTier
+	end
+	-- A new push order into their base ends the call-off of its siege, as a Roshan call does above.
+	if PushesBase(kind, buildingTier, loc) then
+		EndCallOff("base", "called", tickBot, human)
 	end
 	local cands = Candidates(loc, lane)
 	local aliveAllies = 0
@@ -1062,8 +1135,12 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	for _, cand in ipairs(cands) do
 		defendLaneById[cand.id] = Rules.DefendsThere(kind, cand, defended) and cand.defendLane or nil
 	end
-	local obey, queue, ignore, decisions =
-		Rules.PickResponders(kind, cands, need, { lane = lane, now = DotaTime(), tier = tier, defended = defended })
+	local obey, queue, ignore, decisions = Rules.PickResponders(
+		kind,
+		cands,
+		need,
+		{ lane = lane, now = DotaTime(), tier = tier, defended = defended, baseOff = baseLoc ~= nil }
+	)
 	facts.available = Rules.Available(decisions)
 	local checkVerdict, why = Rules.Check(kind, tier, facts)
 	if checkVerdict ~= "go" then
@@ -1108,8 +1185,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		targetId = found.targetId,
 		acked = {},
 		startedAt = DotaTime(),
-		untilAt = DotaTime() + Rules.OrderSeconds(kind, tier, maxEta),
+		untilAt = DotaTime() + (baseLoc ~= nil and Rules.BASE_OFF_SECONDS or Rules.OrderSeconds(kind, tier, maxEta)),
 		defended = defended,
+		baseLoc = baseLoc,
 		bots = {},
 	}
 	if order.camp ~= nil then
@@ -1143,10 +1221,17 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			was = stateById[id],
 			dist = distById[id],
 			defendLane = defendLaneById[id],
+			untilAt = baseLoc ~= nil and DotaTime() + Rules.BASE_WALK_SECONDS or nil,
 		}
 	end
 	for _, id in ipairs(queue) do
-		order.bots[id] = { state = "queue", unit = unitById[id], why = queueWhy[id] }
+		order.bots[id] = {
+			state = "queue",
+			unit = unitById[id],
+			why = queueWhy[id],
+			was = stateById[id],
+			dist = distById[id],
+		}
 	end
 	-- Replies (Rules.ReplyPlan): one reason only when nobody goes. A bot that goes says what it does ("Pushing bot",
 	-- Rules.AckKey) at its first obey (NoteObey), not here.
@@ -1227,7 +1312,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	-- A danger ping runs beside the current order (only for the bots near it); a refused request leaves the current
 	-- order running; an accepted one replaces it.
 	if kind == "danger" then
-		if #obey > 0 then
+		if #obey + #queue > 0 then
 			Finish("danger", "replaced")
 			state.danger = order
 		else
@@ -1422,7 +1507,7 @@ local function LogXPing(human, kind, facts, found)
 		buildingName = string.gsub(building:GetUnitName(), "npc_dota_", "")
 	end
 	Log(
-		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s campDist=%s heroDist=%s tormDist=%s tormSeen=%s",
+		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s campDist=%s heroDist=%s tormDist=%s tormSeen=%s ancientDist=%s",
 		Short(human),
 		kind,
 		Num(facts.roshanDist),
@@ -1433,7 +1518,8 @@ local function LogXPing(human, kind, facts, found)
 		Num(facts.campDist),
 		Num(facts.heroDist),
 		Num(facts.tormentorDist),
-		facts.tormentorVisible and "yes" or "no"
+		facts.tormentorVisible and "yes" or "no",
+		Num(facts.enemyAncientDist)
 	)
 end
 
@@ -1513,7 +1599,11 @@ local function StartPingOrder(human, ping, tickBot)
 		acked = prev.acked
 	end
 	local via = current.count >= 2 and "insist" or "ping"
+	found.baseOff = Rules.CallsBaseOff(kind, facts.enemyAncientDist)
 	local order, verdict = Orders.Start(kind, via, human, loc, found, tickBot, tier, current.count, acked)
+	if found.baseOff then
+		CallOff("base", order, tickBot)
+	end
 	if Rules.CallsRoshanOff(kind, facts.pitDist, facts.roshanDist) then
 		CallOff("rosh", order, tickBot)
 	end
@@ -1533,14 +1623,41 @@ local function StartPingOrder(human, ping, tickBot)
 	state.prevPing = current
 end
 
+-- A danger ping in the enemy base asked the bots fighting there too (Rules.Answer leaveBase): each walks out once its fight
+-- is over or lost, as long as the call-off runs.
+local function KeepBaseQueue(now)
+	local order = state.danger
+	if order == nil or order.baseLoc == nil then
+		return
+	end
+	for _, entry in pairs(order.bots) do
+		if entry.state == "queue" then
+			local unit = entry.unit
+			local botState = BotState(unit)
+			local answer = Rules.Answer("danger", botState, false, unit:IsAlive() and IsChasing(unit), false, true)
+			if answer == "obey" and GetUnitToLocationDistance(unit, order.baseLoc) < Rules.BASE_OUT then
+				entry.state, entry.after = "obey", "in-fight"
+				entry.untilAt = now + Rules.BASE_WALK_SECONDS
+			elseif answer ~= "queue" then
+				LeaveOrder(order, entry, answer == "obey" and "safe" or botState)
+				if state.danger ~= order then
+					return
+				end
+			end
+		end
+	end
+end
+
 -- Keeps the current order up to date: ends it when it is done, lets queued bots go after their fight. Also ends the
 -- danger back-off and the call-offs when their time is up (they run without an order too).
 local function KeepOrder(tickBot)
 	local now = DotaTime()
 	WatchDanger(now)
 	for what, off in pairs(state.callOffs) do
-		if now >= off.untilAt then
-			EndCallOff(what, "timeout", tickBot)
+		local tick = CALL_OFFS[what].tick
+		local over = now >= off.untilAt and "timeout" or (tick ~= nil and tick(off, now)) or nil
+		if over ~= nil then
+			EndCallOff(what, over, tickBot)
 		end
 	end
 	-- The danger ping's one reply, once the bots that back off have moved (or at the timeout).
@@ -1550,6 +1667,7 @@ local function KeepOrder(tickBot)
 	if state.danger ~= nil and now > state.danger.untilAt then
 		Finish("danger", "timeout")
 	end
+	KeepBaseQueue(now)
 	local order = state.order
 	if order == nil then
 		return
@@ -1756,7 +1874,8 @@ local function EntryOf(order, bot)
 end
 
 -- This bot's part in a danger ping's back-off (Rules.DANGER_RADIUS around it when pinged), else nil. It ends when
--- the bot is DANGER_SAFE away, dies, retreats (the retreat mode moves it away anyway) or defends a tower.
+-- the bot is DANGER_SAFE away, dies, retreats (the retreat mode moves it away anyway) or defends a tower. A ping in the
+-- enemy base (order.baseLoc): when it is also out of that base (BASE_OUT), or after BASE_WALK_SECONDS.
 local function DangerFor(bot)
 	local order = state.danger
 	local entry = EntryOf(order, bot)
@@ -1782,8 +1901,13 @@ local function DangerFor(bot)
 		LeaveOrder(order, entry, "defend")
 		return nil
 	end
-	if GetUnitToLocationDistance(bot, order.loc) >= Rules.DANGER_SAFE then
+	local inBase = order.baseLoc ~= nil and GetUnitToLocationDistance(bot, order.baseLoc) < Rules.BASE_OUT
+	if not inBase and GetUnitToLocationDistance(bot, order.loc) >= Rules.DANGER_SAFE then
 		LeaveOrder(order, entry, "safe")
+		return nil
+	end
+	if entry.untilAt ~= nil and DotaTime() > entry.untilAt then
+		LeaveOrder(order, entry, "timeout")
 		return nil
 	end
 	return order, entry
@@ -1971,6 +2095,25 @@ function Orders.CapForOrder(bot)
 		return nil
 	end
 	return Desire(bot, order) - 0.01
+end
+
+-- Push.GetPushDesire: a human's danger ping called the siege of the enemy base off (Rules.CallsBaseOff) and `lane` leads
+-- into it (its tier 1 and tier 2 towers are down), so nobody pushes it for now. A human's new push order there (Orders.Start)
+-- or the time ends it.
+function Orders.BaseHeld(bot, lane)
+	if not CalledOff("base") then
+		return false
+	end
+	local _, tier = FrontTower(GetOpposingTeam(), LANE_NAME[lane])
+	if tier < 3 then
+		return false
+	end
+	local off = state.callOffs.base
+	if bot:GetActiveMode() == PUSH_MODE[lane] and bot._baseHeldFor ~= off then
+		bot._baseHeldFor = off
+		Log("%s push-held why=base-off lane=%s des=%.2f", Short(bot), LANE_NAME[lane], bot:GetActiveModeDesire())
+	end
+	return true
 end
 
 -- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
@@ -2372,7 +2515,12 @@ function Orders.AssembleThink(bot)
 	local danger, dangerEntry = DangerFor(bot)
 	if danger ~= nil then
 		NoteObey(bot, danger, dangerEntry)
-		bot:Action_MoveToLocation(Fu.VectorAway(bot:GetLocation(), danger.loc, 800))
+		-- Out of their base: toward our side. Straight away from the ping can lead deeper into it.
+		if danger.baseLoc ~= nil then
+			bot:Action_MoveToLocation(Fu.GetTeamFountain())
+		else
+			bot:Action_MoveToLocation(Fu.VectorAway(bot:GetLocation(), danger.loc, 800))
+		end
 		return true
 	end
 	local order, entry = Orders.ForBot(bot)

@@ -195,6 +195,29 @@ function Rules.CallsTormentorOff(kind, spotDist, waitDist)
 	return kind == "danger" and math.min(spotDist or math.huge, waitDist or math.huge) <= Rules.DANGER_RADIUS
 end
 
+-- A danger ping inside the enemy base calls the siege off (#222; maintainer, game 253: "when i x-ping at enemy base they
+-- were backing off, but seconds later continue pushing"). The three pings there (t=2607, 2618, 2623; 1070 to 2060 from
+-- the Radiant Ancient) moved the bots 1500 away for 1.7 to 3.7 s, then the mid push (0.78) took them back in, and three of
+-- them died at t=2634-2637. So for BASE_OFF_SECONDS (Roshan's 60 s, a choice) nobody pushes a lane whose tier 1 and
+-- tier 2 towers are down (Orders.BaseHeld), and every bot in the base walks out, toward our side, until it is BASE_OUT
+-- from their Ancient, for at most BASE_WALK_SECONDS.
+-- BASE_RADIUS: their high ground. The tier 3 towers stand 1760 to 2110 from the Ancient, the mid tier 2 about 3500 (building
+-- places read from the push lines of games 220-253).
+Rules.BASE_RADIUS = 3000
+Rules.BASE_OUT = 3500
+Rules.BASE_OFF_SECONDS = 60
+Rules.BASE_WALK_SECONDS = 12
+
+-- Does a ping of this `kind` (Rules.Classify) call the siege off? `ancientDist`: from the ping to the enemy Ancient.
+function Rules.CallsBaseOff(kind, ancientDist)
+	return kind == "danger" and (ancientDist or math.huge) <= Rules.BASE_RADIUS
+end
+
+-- Is that danger over before its time is up: at most one enemy hero is alive, and more were when it was called?
+function Rules.BaseDangerOver(enemiesAlive, enemiesAtPing)
+	return enemiesAlive <= 1 and enemiesAtPing > enemiesAlive
+end
+
 -- Lane orders (push / defend) during the laning stage (maintainer, game 075: "before ~10:00 don't pull a support
 -- across the map for a lane push"): the ordered lane's own bots and bots within LANE_NEAR of the target come first;
 -- a support off that lane farther than FAR_SUPPORT is not asked for a push. Estimates from the map, not game data
@@ -620,9 +643,14 @@ end
 -- defend there even while it trades: it is already there (game 075: Alchemist, harassed by Undying in the bottom
 -- lane, was left out of `!push bot`). Retreating, low, dead and base-holding bots don't go. `defendsThere`: the bot
 -- defends the tower the pinged enemy is at (Rules.DefendsThere), so its defence does not keep it from the order.
-function Rules.Answer(kind, state, atLane, chasing, defendsThere)
+-- `leaveBase`: the bot is in the enemy base and a danger ping calls the siege off (Rules.CallsBaseOff): one that loses its
+-- fight there leaves at once, one that holds its own leaves after it.
+function Rules.Answer(kind, state, atLane, chasing, defendsThere, leaveBase)
 	if state == "ok" or (defendsThere and Rules.IsDefendState(state)) then
 		return "obey"
+	end
+	if leaveBase and kind == "danger" and not chasing and (state == "fight" or state == "losing") then
+		return state == "losing" and "obey" or "queue"
 	end
 	if kind == "danger" and type(state) == "string" and state:sub(1, 5) == "busy:" then
 		-- A tower defence keeps defending (maintainer decision, 2026-12-23: "X-ping do not take off defend").
@@ -669,10 +697,11 @@ function Rules.ForceRejoin(why, c)
 end
 
 -- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane =,
--- chasing =, defendLane = }
+-- chasing =, defendLane =, inBase = }
 -- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane; chasing: see
--- Rules.Answer; defendLane: see Rules.DefendsThere). `ctx` (optional):
--- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all", defended = }.
+-- Rules.Answer; defendLane: see Rules.DefendsThere; inBase: within BASE_OUT of the enemy Ancient). `ctx` (optional):
+-- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all", defended =,
+-- baseOff = a danger ping that calls the siege off: every bot in their base is asked, however far from the ping }.
 -- Ask: for a lane order (push / defend with a lane), bots at that lane first (its own laners in the laning stage, or
 -- within LANE_NEAR of the target); then nearest first (a core first for a camp: a core within CORE_FIRST_SLACK
 -- farther than the nearest support still gets it), up to `need`. Only bots in the force-near range are asked
@@ -741,8 +770,9 @@ function Rules.PickResponders(kind, cands, need, ctx)
 				answer = "far"
 			end
 		else
-			answer = Rules.Answer(kind, c.state, here, c.chasing, Rules.DefendsThere(kind, c, ctx.defended))
-			if c.dist > maxDist or (kind ~= "rosh" and kind ~= "danger" and not nearRange(c)) then
+			local leaveBase = ctx.baseOff == true and c.inBase == true
+			answer = Rules.Answer(kind, c.state, here, c.chasing, Rules.DefendsThere(kind, c, ctx.defended), leaveBase)
+			if (c.dist > maxDist and not leaveBase) or (kind ~= "rosh" and kind ~= "danger" and not nearRange(c)) then
 				answer = "far"
 			elseif
 				kind == "push"

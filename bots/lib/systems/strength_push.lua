@@ -552,6 +552,10 @@ local function Joins(bot, lane, everyone)
 	then
 		return false
 	end
+	-- A human's danger ping called the siege of their base off (Push.GetPushDesire marks the lane, #222).
+	if bot._baseHeldAt ~= nil and DotaTime() - (bot._baseHeldAt[lane] or -999) <= 0.5 then
+		return false
+	end
 	local location = bot:GetLocation()
 	local enemiesNear = #Fu.GetEnemiesNearLoc(location, 1600)
 	if enemiesNear >= 2 and enemiesNear > #Fu.GetAlliesNearLoc(location, 1600) then

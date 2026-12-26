@@ -1469,6 +1469,157 @@ T.test("human orders: a human's new Roshan call ends the call-off", function()
 	end
 end)
 
+-- Game 253, 43:27-43:43: the human on Dire X-pinged three times in Radiant's base. Each back-off ended 1500 from the ping
+-- after 1.7 to 3.7 s (the first moved two of the four bots: the others were 2201 and 2667 away), the mid push took them
+-- back in, and three died at 43:54. Maintainer: "they were backing off, but seconds later continue pushing".
+T.test("human orders: which ping calls the siege of their base off, and who leaves", function()
+	local R = rules()
+	T.eq(R.CallsBaseOff("danger", 1071), true, "43:27")
+	T.eq(R.CallsBaseOff("danger", 2055), true, "43:42, in front of the mid tier 3")
+	T.eq(R.CallsBaseOff("danger", 3400), false, "at the mid tier 2: not their base")
+	T.eq(R.CallsBaseOff("push", 300), false, "a click on a tier 4 is a push")
+	T.eq(R.CallsBaseOff("danger", nil), false, "no Ancient")
+	T.eq(R.BaseDangerOver(1, 4), true, "one of four left")
+	T.eq(R.BaseDangerOver(2, 4), false, "two left")
+	T.eq(R.BaseDangerOver(1, 1), false, "one alive when it was pinged: the human knew")
+	T.eq(R.BaseDangerOver(0, 1), true, "and he died")
+	-- A fighting bot: Rules.Answer without the base stays as it was (an X-ping does not end a trade).
+	T.eq(R.Answer("danger", "fight", false, false, false, true), "queue", "in their base: after its fight")
+	T.eq(R.Answer("danger", "losing", false, false, false, true), "obey", "a fight it loses there: at once")
+	T.eq(R.Answer("danger", "fight", false, true, false, true), "obey", "a chase, as everywhere")
+	T.eq(R.Answer("danger", "busy:push-mid", false, false, false, true), "obey", "the push")
+	T.eq(R.Answer("danger", "retreat", false, false, false, true), "ignore", "a retreat leads out anyway")
+	T.eq(R.Answer("danger", "fight", false, false, false, false), "ignore", "elsewhere: a trade goes on")
+	-- The four bots at 43:27.
+	local cands = {
+		{ id = 1, dist = 302, state = "busy:push-mid", inBase = true },
+		{ id = 2, dist = 509, state = "ok", inBase = true },
+		{ id = 3, dist = 2201, state = "busy:push-mid", inBase = true },
+		{ id = 4, dist = 2667, state = "ok", inBase = true },
+	}
+	T.eq(#R.PickResponders("danger", cands, 5, {}), 2, "the danger radius alone: two of them")
+	T.eq(#R.PickResponders("danger", cands, 5, { baseOff = true }), 4, "all four")
+	cands[4].inBase = false
+	T.eq(#R.PickResponders("danger", cands, 5, { baseOff = true }), 3, "not one that stands outside it")
+end)
+
+-- Radiant's bots besiege the Dire base; their Ancient is at 5500,5000 in the stub, the enemy heroes are far away.
+local function AtTheirBase(time)
+	local Orders, ping, world, human, bots = AtThePit(time)
+	for _, enemy in ipairs(GetUnitList(UNIT_LIST_ENEMY_HEROES)) do
+		enemy._loc = Vector(-6000, 6000, 0)
+	end
+	bots[1]._loc = Vector(4300, 4100, 0)
+	bots[2]._loc = Vector(5400, 2600, 0)
+	bots[3]._loc = Vector(5000, 2500, 0)
+	bots[4]._loc = Vector(0, 0, 0)
+	return Orders, ping, world, human, bots
+end
+
+T.test("human orders: an X-ping in their base: everybody leaves it and nobody pushes into it for 60 s", function()
+	local Orders, ping, _, _, bots = AtTheirBase(2607)
+	-- Bot 2 trades there (bot 3 beside it), 1924 from the ping.
+	local enemy = GetUnitList(UNIT_LIST_ENEMY_HEROES)[1]
+	enemy._loc = Vector(5700, 2300, 0)
+	bots[2].WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), false, "nothing is called off")
+	ping(4500, 4300, false)
+	T.eq(Printed("x-ping kind=danger "), 1, "danger")
+	T.eq(Printed(" ancientDist=1221"), 1, "its distance from their Ancient is logged")
+	T.eq(Printed("juggernaut base-off secs=60 by=lion id="), 1, "the siege is called off")
+	local danger = Orders.state.danger
+	T.eq(danger.bots[bots[1]:GetPlayerID()].state, "obey", "bot 1 leaves")
+	T.eq(danger.bots[bots[2]:GetPlayerID()].state, "queue", "bot 2 after its fight")
+	T.eq(danger.bots[bots[3]:GetPlayerID()].state, "obey", "bot 3 leaves, 1868 from the ping")
+	T.eq(danger.bots[bots[4]:GetPlayerID()], nil, "bot 4 is not in there")
+	-- No lane that leads into the base is pushed; one with its tier 1 or 2 standing is.
+	T.stub.towers[TEAM_DIRE][TOWER_TOP_2] =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower2_top", team = TEAM_DIRE, hero = false })
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), true, "mid leads into the base")
+	T.eq(Orders.BaseHeld(bots[1], LANE_BOT), true, "bottom too")
+	T.eq(Orders.BaseHeld(bots[1], LANE_TOP), false, "the top tier 2 still stands")
+	bots[1]._level = 20
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	T.eq(Push.GetPushDesire(bots[1], LANE_MID), 0, "the push mode's desire")
+	T.eq(bots[1]._baseHeldAt[LANE_MID], DotaTime(), "marked for the strength push")
+	-- The walk out goes toward our side, not straight away from the ping, and on until 3500 from their Ancient.
+	local moved = nil
+	bots[1].Action_MoveToLocation = function(_, loc)
+		moved = loc
+	end
+	T.ok((Orders.AssembleDesire(bots[1]) or 0) >= 0.97, "above the push")
+	T.eq(Orders.AssembleThink(bots[1]), true, "it moves")
+	T.ok(moved ~= nil and moved.x < 0 and moved.y < 0, "toward our fountain")
+	bots[1]._loc = Vector(3000, 2900, 0)
+	T.ok(Orders.AssembleDesire(bots[1]) ~= nil, "2052 from the ping, 3265 from the Ancient: it walks on")
+	bots[1]._loc = Vector(2600, 2600, 0)
+	T.eq(Orders.AssembleDesire(bots[1]), nil, "3764 from the Ancient: out")
+	T.eq(Printed("juggernaut done id=1 kind=danger why=safe "), 1, "logged")
+	T.eq(Printed(" out=3764"), 1, "how far out")
+	-- The fight of bot 2 is over at 43:40: it leaves too.
+	T.stub.time = 2620
+	Orders.Tick(bots[4])
+	T.eq(danger.bots[bots[2]:GetPlayerID()].state, "queue", "still fighting after 13 s")
+	bots[2].WasRecentlyDamagedByAnyHero = nil
+	T.stub.time = 2621
+	Orders.Tick(bots[4])
+	T.eq(danger.bots[bots[2]:GetPlayerID()].state, "obey", "now it leaves")
+	T.ok(Orders.AssembleDesire(bots[2]) ~= nil, "and has its own 12 s for it")
+	T.eq(Orders.AssembleDesire(bots[3]), nil, "bot 3 had 12 s")
+	-- 60 s after the ping.
+	T.stub.time = 2666
+	Orders.Tick(bots[4])
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), true, "59 s: still held")
+	T.stub.time = 2667
+	Orders.Tick(bots[4])
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), false, "60 s: over")
+	T.eq(Printed("base-off-end why=timeout by=lion held=60 inside="), 1, "the end is logged")
+end)
+
+T.test("human orders: what ends the call-off of a siege early", function()
+	local Orders, ping, world, _, bots = AtTheirBase(2607)
+	ping(4500, 4300, false)
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), true, "called off")
+	-- A new push order by the human: a normal ping on their mid tier 3.
+	world.enemyBuildings = {
+		T.stub.newUnit({
+			name = "npc_dota_badguys_tower3_mid",
+			team = TEAM_DIRE,
+			loc = Vector(4272, 3758, 0),
+			hero = false,
+		}),
+	}
+	T.stub.time = 2620
+	ping(4272, 3758, true)
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), false, "a push order there ends it")
+	T.eq(Printed("base-off-end why=called by=lion held=13 "), 1, "logged")
+	-- The same ping again forces the push; an X-ping in the base ends that order.
+	T.stub.time = 2621
+	ping(4272, 3758, true)
+	T.eq(Orders.state.order.kind, "push", "a push order runs")
+	T.stub.time = 2630
+	ping(5000, 4700, false)
+	T.eq(Orders.state.order, nil, "it is over")
+	T.ok(Printed("kind=push why=danger-ping") >= 1, "ended by the ping")
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), true, "called off again")
+	-- Four of the five enemies die: nothing to be afraid of.
+	Orders.Tick(bots[2])
+	for i, enemy in ipairs(GetUnitList(UNIT_LIST_ENEMY_HEROES)) do
+		enemy._alive = i == 1
+	end
+	T.stub.time = 2640
+	Orders.Tick(bots[2])
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), false, "one enemy left")
+	T.eq(Printed("base-off-end why=enemies-dead by=lion held=10 "), 1, "logged")
+	-- An X-ping at a lane tower outside the base holds nothing.
+	T.stub.time = 2700
+	ping(1200, 1500, false)
+	T.eq(Printed("base-off secs="), 2, "no third call-off")
+	T.eq(Orders.BaseHeld(bots[1], LANE_MID), false, "the push goes on")
+end)
+
 T.test("human orders: an X-ping out of the pit's reach leaves the Roshan order alone", function()
 	local Orders, ping, world = AtThePit(800)
 	ping(-2984, 2349, true)
