@@ -78,7 +78,7 @@ end)
 T.test("open fight rules: who goes in, who stays, who does not", function()
 	local R = rules()
 	-- Lion at t=2353: three of ours, one of their four can fight.
-	local lion = { dist = 950, hp = 1, ours = 3, free = 1, all = 4 }
+	local lion = { caught = 3, dist = 950, hp = 1, ours = 3, free = 1, all = 4 }
 	local function decide(over)
 		local s = {}
 		for k, v in pairs(lion) do
@@ -104,6 +104,11 @@ T.test("open fight rules: who goes in, who stays, who does not", function()
 	T.eq(why({ ours = 2, free = 3, all = 4 }), "outnumbered")
 	T.eq(why({ ours = 2, free = 2, all = 5 }), "outnumbered", "five on two once they wake up")
 	T.eq((decide({ ours = 3, free = 4, joined = true })), true, "they woke up: he does not turn round at once")
+	-- Two caught: one more of theirs is the most.
+	T.eq(why({ caught = 2, ours = 3, free = 3, all = 5 }), "outnumbered", "game 254 t=2386")
+	T.eq((decide({ caught = 3, ours = 3, free = 2, all = 5 })), true, "three caught of five")
+	T.eq((decide({ caught = 2, ours = 4, free = 3, all = 5 })), true)
+	T.eq((decide({ caught = 2, ours = 2, free = 0, all = 2 })), true)
 end)
 
 T.test("open fight rules: the weakest in reach, else the nearest", function()
@@ -198,9 +203,6 @@ T.test("open fight: the result line counts who followed and what it brought", fu
 	local bot, ours, theirs = scene()
 	local OpenFight = require(GetScriptDirectory() .. "/lib/systems/open_fight")
 	T.eq(OpenFight.Joins(bot), true)
-	theirs[1].WasRecentlyDamagedByHero = function(_, unit)
-		return unit == bot
-	end
 	Stub.time = 2353.2
 	OpenFight.Joins(bot)
 	_G.GetHeroKills = function(playerId)
@@ -217,7 +219,7 @@ T.test("open fight: the result line counts who followed and what it brought", fu
 	T.eq(lines(" result "), 0, "not before 10 s")
 	Stub.time = 2363.1
 	OpenFight.Joins(bot)
-	T.eq(lines("result side=radiant at=2353 caught=3 ours=3 all=4 in=1 hit=1 kills=2 deaths=1"), 1)
+	T.eq(lines("result side=radiant at=2353 caught=3 ours=3 all=4 in=1 kills=2 deaths=1"), 1)
 	Stub.time = 2364
 	OpenFight.Joins(bot)
 	T.eq(lines(" result "), 1)

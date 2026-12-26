@@ -5,9 +5,10 @@
 -- Log, once per fight and bot:
 --   [SHy-OPENFIGHT] t= <hero> join|skip why= caught= free= all= ours= dist= hp= mode=   (skip: near, but not in it)
 -- and once per fight with two of ours there:
---   [SHy-OPENFIGHT] t= <hero> result side= at= caught= ours= all= in= hit= kills= deaths=
--- caught: disabled at once; free / all: theirs who can fight now / with the disabled ones; in: bots that went in; hit:
--- how many of those hurt an enemy hero there; kills, deaths: our team's, 10 s on.
+--   [SHy-OPENFIGHT] t= <hero> result side= at= caught= ours= all= in= kills= deaths=
+-- caught: disabled at once; free / all: theirs who can fight now / with the disabled ones; in: bots that went in;
+-- kills, deaths: our team's, 10 s on. Whether a bot hurt an enemy hero cannot be read (docs/BOT_API_RUNTIME.md:
+-- WasRecentlyDamagedByHero on an enemy never reads true; a hit= key here was 0 in all 25 fights of game 254).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/open_fight_rules")
 
@@ -41,7 +42,7 @@ local function EnemyHeroes()
 	return heroes
 end
 
--- Who is at the fight now: fight.ours, fight.free, fight.all; and which bots in it hurt an enemy hero (fight.hit).
+-- Who is at the fight now: fight.ours, fight.free, fight.all.
 local function Count(fight)
 	local spot = Vector(fight.x, fight.y, 0)
 	local weak, disabled = {}, {}
@@ -49,11 +50,6 @@ local function Count(fight)
 		local playerId = enemy:GetPlayerID()
 		weak[playerId] = Fu.GetHP(enemy) < Rules.FIGHT_HP
 		disabled[playerId] = Fu.IsDisabled(enemy)
-		for pid, member in pairs(fight.joined) do
-			if not fight.hit[pid] and Fu.IsValidHero(member) and enemy:WasRecentlyDamagedByHero(member, 1) then
-				fight.hit[pid] = true
-			end
-		end
 	end
 	fight.free, fight.all = 0, 0
 	for _, playerId in pairs(Fu.GetLastSeenEnemiesNearLoc(spot, Rules.REACH)) do
@@ -90,7 +86,7 @@ end
 local function LogResult(bot, fight, now)
 	print(
 		string.format(
-			"[SHy-OPENFIGHT] t=%.0f %s result side=%s at=%.0f caught=%d ours=%d all=%d in=%d hit=%d kills=%d deaths=%d",
+			"[SHy-OPENFIGHT] t=%.0f %s result side=%s at=%.0f caught=%d ours=%d all=%d in=%d kills=%d deaths=%d",
 			now,
 			ShortName(bot),
 			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
@@ -99,7 +95,6 @@ local function LogResult(bot, fight, now)
 			fight.oursAtStart,
 			fight.allAtStart,
 			Size(fight.joined),
-			Size(fight.hit),
 			TeamScore(GetHeroKills) - fight.kills,
 			TeamScore(GetHeroDeaths) - fight.deaths
 		)
@@ -129,7 +124,7 @@ local function Read(bot, now)
 	team.fight = fight
 	if fight ~= nil then
 		if opened then
-			fight.joined, fight.hit = {}, {}
+			fight.joined = {}
 			fight.kills, fight.deaths = TeamScore(GetHeroKills), TeamScore(GetHeroDeaths)
 			team.due[#team.due + 1] = fight
 		end
@@ -161,6 +156,7 @@ function OpenFight.Joins(bot)
 	local dist, hp = GetUnitToLocationDistance(bot, Vector(fight.x, fight.y, 0)), Fu.GetHP(bot)
 	local go, why = Rules.Decide({
 		joined = joined,
+		caught = fight.caught,
 		dist = dist,
 		hp = hp,
 		ours = fight.ours,

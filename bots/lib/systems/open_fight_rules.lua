@@ -19,10 +19,14 @@ OpenFightRules.KEEP = 3
 OpenFightRules.REACH = 1400
 OpenFightRules.HP = 0.5
 OpenFightRules.STAY_HP = 0.35
--- Two of ours at least, not fewer of us than of theirs who can fight now, and at most MORE more of them once the
--- disables end.
+-- Two of ours at least, not fewer of us than of theirs who can fight now, and at most More() more of them once the
+-- disables end: one with two caught, two with three or more. Game 254: with three of ours there, bots twice went in on
+-- two caught of five (t=1666, 2386) and lost three heroes for no kill; with three or more caught a fight gave 2.0 kills
+-- for 0.6 deaths.
 OpenFightRules.MIN_OURS = 2
-OpenFightRules.MORE = 2
+function OpenFightRules.More(caught)
+	return math.min(2, caught - 1)
+end
 -- A hero under FIGHT_HP counts on neither side.
 OpenFightRules.FIGHT_HP = 0.25
 -- The hero a bot goes for stands within LEASH of the pack's middle.
@@ -68,6 +72,7 @@ end
 -- Does this bot go in, or stay in? s = {
 --   joined  it is in this fight already
 --   dist    its distance to the pack; hp: its HP ratio
+--   caught  the most of theirs disabled at once
 --   ours    our heroes there who can fight, the bot included
 --   free    theirs there who can fight now; all: the disabled ones too
 -- }. Returns go and why: "in", or "far", "hp", "alone", "outnumbered".
@@ -81,7 +86,7 @@ function OpenFightRules.Decide(s)
 	if s.ours < OpenFightRules.MIN_OURS then
 		return false, "alone"
 	end
-	if not s.joined and (s.free > s.ours or s.all > s.ours + OpenFightRules.MORE) then
+	if not s.joined and (s.free > s.ours or s.all > s.ours + OpenFightRules.More(s.caught)) then
 		return false, "outnumbered"
 	end
 	return true, "in"
