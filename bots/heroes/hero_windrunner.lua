@@ -660,7 +660,7 @@ function X.ConsiderFocusFire()
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
 			and Fu.GetHP(botTarget) > 0.25
-			and Fu.IsHittingRoshan(bot)
+			and isAttacking
 			and not botTarget:HasModifier("modifier_roshan_spell_block")
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
