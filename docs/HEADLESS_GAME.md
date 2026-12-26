@@ -48,6 +48,28 @@ By hand, from `dota 2 beta/game/bin/win64`:
   separated).
 - `+dota_force_gamemode 1 +map dota`: All Pick on the normal map. Our `[SHy-MATCH]` line printed `mode=0`.
 
+## Does a sped-up game play like a normal one?
+
+Yes, as far as the bots can tell (checked 2026-12-27 against the lobby game 257 of the same build bebd18b):
+
+- **No skipped thinks.** With `host_force_frametime_to_equal_tick_interval 1` every server frame is one 1/30 s tick;
+  the timescale only runs the frames sooner. When the CPU cannot keep up, the game runs slower in wall time (3.4x
+  instead of 4x here), it does not drop ticks. Each bot thought once per tick: `ItemUsageThink=.../300` in every
+  10 s `[SHy-PERF]` window (30 per game second, as in game 257: 432 of 435 windows read 300) and
+  `[SHy-FRAMECACHE] ... window=300s frames=8988` / `9000` (game 257: 8998 / 9000).
+- **The scripts decide on game time only.** Every decision reads `DotaTime()` / `GameTime()`, which the timescale
+  speeds up with the game. `RealTime()` (wall clock) is read only to time our own code (`[SHy-PERF]`, the A/B harness,
+  match trace) and by `pause_diff.lua`, which calls a think gap a pause when wall time runs ahead of game time: at a
+  timescale above 1 it can miss a pause, never invent one. No script uses the engine's asynchronous path query
+  (`GeneratePath`), whose answer could come back after more ticks in a sped-up game.
+- **Script cost per tick is comparable.** `[SHy-PERF]` ms are CPU time per game second; the first 11 minutes read about
+  25 ms/s per bot headless and about 20 ms/s in game 257 (few samples, other load on the laptop). Each bot's first
+  over-budget window after the pre-game start reads about 10x (`ItemUsageThink=.../3002`): the game clock goes from
+  -5 back to -90 when pre-game starts, so that "10 s" window covers about 100 game seconds. Ignore it.
+- Commonly repeated advice that does not apply here: `fps_max` and graphics settings (a dedicated server draws
+  nothing), and "bots break above 2.5x" (no source found; with the forced frame time a tick is the same at any speed).
+  Values above 4 are not tried.
+
 ## Limits
 
 - No lobby: no lobby bot difficulty (#234 reads it), no lobby options; the lineup in `bots/customize/general.lua` still
