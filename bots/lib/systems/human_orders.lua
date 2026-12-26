@@ -705,7 +705,7 @@ end
 -- The reply key and fill-ins for a bot's "what I do" line (Rules.AckKey): the order's lane and the enemy hero.
 local function AckLine(order)
 	local target = TargetName(order)
-	return Rules.AckKey(order.kind, order.lane, target ~= nil), { lane = order.lane, target = target }
+	return Rules.AckKey(order.kind, order.lane, target ~= nil, order.lanePush), { lane = order.lane, target = target }
 end
 
 local function ReplyText(key, human, seconds, extra)
@@ -1413,10 +1413,13 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			aliveAllies = aliveAllies + 1
 		end
 	end
-	local ourCreepsNear = false
+	-- Our lane front within 1600 of the pinged building: a push on it. Without it a tier 2+ building reads as "push that
+	-- lane" (Rules.IsLanePush, push-lane below).
+	local ourCreepsNear, frontDist = false, nil
 	if kind == "push" and lane ~= nil and building ~= nil then
 		local front = GetLaneFrontLocation(GetTeam(), LANE_OF[lane], 0)
-		ourCreepsNear = front ~= nil and GetUnitToLocationDistance(building, front) <= 1600
+		frontDist = front ~= nil and GetUnitToLocationDistance(building, front) or nil
+		ourCreepsNear = frontDist ~= nil and frontDist <= 1600
 	end
 	-- A new push order into their base ends the call-off of its siege, as a Roshan call does above.
 	if PushesBase(kind, buildingTier, loc) then
@@ -1496,8 +1499,23 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		defended = defended,
 		baseLoc = baseLoc,
 		tormentor = found.tormentor,
+		-- A far building read as the push of its lane (Rules.IsLanePush): "Pushing bot lane" (AckLine).
+		lanePush = why == "lane-push" and verdict ~= "refuse",
 		bots = {},
 	}
+	if order.lanePush then
+		Log(
+			"%s push-lane why=far-building id=%d target=%s tier=%s lane=%s front=%.0f responders=%s queued=%s",
+			Short(tickBot),
+			order.id,
+			building ~= nil and (string.gsub(building:GetUnitName(), "npc_dota_", "")) or "-",
+			tostring(buildingTier or "-"),
+			tostring(lane or "-"),
+			frontDist or -1,
+			NamesOf(obey),
+			NamesOf(queue)
+		)
+	end
 	-- The Tormentor: how long until it is in the corner the team goes to.
 	local tormentorWait = 0
 	if order.tormentor ~= nil then

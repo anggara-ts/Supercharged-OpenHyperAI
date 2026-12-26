@@ -560,7 +560,8 @@ end
 --   enemiesNear     enemy heroes seen near the target
 --   baseUnderAttack our base is under siege (defend.lua Defend.GetBaseSiege) and the order is elsewhere
 --   tier            the target building's tier (push)
---   ourCreepsNear   our wave is near the target building (push)
+--   ourCreepsNear   our wave is near the target building (push; without it a tier 2+ push is a lane push,
+--                   Rules.IsLanePush)
 --   roshanAlive     (rosh)
 -- Roshan respawns 8-11 minutes after his death (turbo: half). Fu.IsRoshanAlive answers "alive" only after the
 -- longest wait (11 min), so between 8 and 11 minutes he may be up and the bots can't tell. A human's `!rosh` / Roshan
@@ -606,10 +607,22 @@ function Rules.Check(kind, tier, f)
 			return "refuse", "outnumbered"
 		end
 	end
-	if kind == "push" and (f.tier or 1) >= 2 and not f.ourCreepsNear then
-		return "refuse", "no-creeps"
+	if Rules.IsLanePush(kind, tier, f) then
+		return "go", "lane-push"
 	end
 	return "go", "agree"
+end
+
+-- A single ping on a tier 2+ building of theirs with none of our creeps near it reads as "push that lane" (the
+-- order is the push of the building's lane, from its front with our waves), not as "hit that building now". Until
+-- game 256 it was refused (`why=no-creeps`, "No creeps of ours there"; t=3382, 4819, 5361, 5790), but the human
+-- meant the lane (maintainer, 2026-12-26: "i alt-clicked bottom barrack when creep wave still far away to tell bot
+-- 'push bottom lane' but they replied 'no our creeps there'"; "translate the far building as 'pushing X lane'").
+-- The lane push keeps the backdoor protection in mind by itself: the push mode walks with the lane front and stands
+-- back while a target is backdoor-protected (push.lua Push.IsAnyTargetBackdooredAt). With our creeps near the
+-- building the ping stays a push on it; a repeated ping or a chat command (`tier` not "ask") is unchanged.
+function Rules.IsLanePush(kind, tier, f)
+	return kind == "push" and tier == "ask" and (f.tier or 1) >= 2 and not f.ourCreepsNear
 end
 
 -- How many bots an order needs (design: as many as the target needs, more near the enemy base).
@@ -1090,6 +1103,7 @@ end
 Rules.ACK_KEYS = {
 	["on-my-way"] = true,
 	pushing = true,
+	["pushing-lane"] = true,
 	defending = true,
 	attacking = true,
 	["clearing-camp"] = true,
@@ -1104,9 +1118,10 @@ Rules.ACK_KEYS = {
 	-- leave it alone.
 	["backing-off"] = true,
 }
-function Rules.AckKey(kind, lane, hasTarget)
+-- `lanePush`: a push order read as "push that lane" (Rules.IsLanePush): "Pushing bot lane".
+function Rules.AckKey(kind, lane, hasTarget, lanePush)
 	if kind == "push" and lane ~= nil then
-		return "pushing"
+		return lanePush and "pushing-lane" or "pushing"
 	elseif kind == "defend" and lane ~= nil then
 		return "defending"
 	elseif (kind == "gank" or kind == "focus" or kind == "chase") and hasTarget then

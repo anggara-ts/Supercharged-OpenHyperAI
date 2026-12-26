@@ -523,6 +523,8 @@ T.test("human orders: each order kind has its own reply line", function()
 	T.eq(R.AckKey("push", "bot", false), "pushing", "push")
 	T.eq(R.AckKey("defend", "mid", false), "defending", "defend")
 	T.eq(R.AckKey("push", nil, false), "on-my-way", "push without a lane")
+	T.eq(R.AckKey("push", "bot", false, true), "pushing-lane", "a far building read as its lane (game 256)")
+	T.ok(R.ACK_KEYS["pushing-lane"] and not R.IsRefusalKey("pushing-lane"), "the lane push line is an ack")
 	T.eq(R.AckKey("gank", nil, true), "attacking", "gank on a hero")
 	T.eq(R.AckKey("focus", nil, true), "attacking", "focus on a hero")
 	T.eq(R.AckKey("chase", nil, true), "attacking", "chase a hero")
@@ -645,7 +647,24 @@ T.test("human orders: a ping is a request, insist and chat are orders", function
 	T.eq(R.Check("push", "ask", facts), "go", "push at 15:00")
 	facts.tier = 2
 	facts.ourCreepsNear = false
-	T.eq(select(2, R.Check("push", "ask", facts)), "no-creeps", "T2 without our creeps")
+	-- Game 256 (maintainer, 2026-12-26): a ping on a far T2+ building is the push of its lane, not a refusal.
+	T.eq(R.Check("push", "ask", facts), "go", "T2 without our creeps: goes")
+	T.eq(select(2, R.Check("push", "ask", facts)), "lane-push", "T2 without our creeps: a lane push")
+	T.eq(R.IsLanePush("push", "ask", facts), true, "a lane push")
+	T.eq(R.IsLanePush("push", "force-near", facts), false, "a repeated ping: unchanged")
+	T.eq(select(2, R.Check("push", "force-all", facts)), "forced", "a chat command: unchanged")
+	facts.tier = 3
+	T.eq(select(2, R.Check("push", "ask", facts)), "lane-push", "a far barracks: a lane push")
+	facts.ourCreepsNear = true
+	T.eq(select(2, R.Check("push", "ask", facts)), "agree", "our creeps at the barracks: a push on it")
+	T.eq(R.IsLanePush("push", "ask", facts), false, "our creeps there: not a lane push")
+	facts.tier, facts.ourCreepsNear = 1, false
+	T.eq(R.IsLanePush("push", "ask", facts), false, "a T1 without our creeps: a push on it, as before")
+	T.eq(R.IsLanePush("defend", "ask", { tier = 2 }), false, "only a push")
+	facts.tier = 2
+	facts.now = 200
+	T.eq(select(2, R.Check("push", "ask", facts)), "too-early", "the other checks still come first")
+	facts.now = 900
 	facts.tier, facts.ourCreepsNear = 1, true
 	facts.enemiesNear = 5
 	T.eq(select(2, R.Check("push", "ask", facts)), "outnumbered", "5 enemies, 4 of us")
@@ -825,6 +844,10 @@ T.test("human orders: a forced order's desire beats the team's calls, not a stro
 	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
 	T.eq(Lines.Get("en", "busy-roshan", "Leshrac"), "Going Roshan", "busy with Roshan")
 	T.eq(Lines.Get("en", "busy-push", "Leshrac", nil, { lane = "top" }), "Pushing top", "busy pushing top")
+	T.eq(Lines.Get("en", "pushing-lane", "Leshrac", nil, { lane = "bot" }), "Pushing bot lane", "a lane push")
+	for _, locale in ipairs({ "en", "zh", "ru", "ja", "id" }) do
+		T.ok(Lines[locale]["pushing-lane"] ~= nil, locale .. " has the lane push line")
+	end
 	T.eq(Lines.Get("en", "busy-defend", "Leshrac", nil, { lane = "mid" }), "Defending mid", "busy defending mid")
 end)
 
