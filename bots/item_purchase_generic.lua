@@ -830,6 +830,11 @@ local function PromoteBackpackCounters()
 	-- maintainer saw no neutral item on Keeper of the Light and nothing in the log could say (#15).
 	local neutralItem = bot:GetItemInSlot(16)
 	local neutralName = neutralItem ~= nil and not neutralItem:IsNull() and neutralItem:GetName() or "none"
+	-- Remember the Forager's Kit as soon as slot 16 shows it (ForeignItems.HadKit): a bot that swaps the kit for
+	-- another neutral still owns, and can eat, the mushrooms the kit grew (maintainer, D8 2026-11-27).
+	if neutralName == "item_foragers_kit" then
+		bot._hadForagersKit = true
+	end
 	if neutralName ~= bot._neutralLogged and DotaTime() > 0 then
 		bot._neutralLogged = neutralName
 		pcall(
@@ -1759,6 +1764,8 @@ function ItemPurchaseThink()
 			-- Not another player's item this bot dropped (#141): whether drop.owner names the buyer or whoever
 			-- dropped it is unverified, and the second would walk the bot straight back to it.
 			and not ForeignItems.WasDropped(bot, drop.item:GetName())
+			-- Nor a mushroom it gave up on (#116, [SHy-FORAGE] give-up)
+			and not (bot._forageDropped ~= nil and bot._forageDropped[drop.item:GetName()] ~= nil)
 		then
 			local distance = GetUnitToLocationDistance(bot, drop.location)
 			if distance > 200 and distance < 1000 then
@@ -2294,6 +2301,10 @@ function ItemPurchaseThink()
 	pcall(SellMarkedItems)
 	if Item.HasItem(bot, "item_mask_of_madness") and Item.HasItem(bot, "item_satanic") then
 		bot:ActionImmediate_SellItem(bot:GetItemInSlot(bot:FindItemSlot("item_mask_of_madness")))
+	end
+	-- An own Forager mushroom behind six full main slots waits, and is dropped after 3 minutes (#116, game 100).
+	if ForeignItems.ForageWaitThink(bot, now) then
+		return
 	end
 	-- Healing Lotus (item_famango*) cannot be sold — stack / use / drop to free a slot.
 	-- Prefer supports holding them: healthy cores hand off to a nearby support with space.
