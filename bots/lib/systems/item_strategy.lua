@@ -62,6 +62,8 @@ Strategy.FAMILY_OF = FAMILY_OF
 local REFUSES = {
 	npc_dota_hero_keeper_of_the_light = { mek = true },
 	npc_dota_hero_night_stalker = { mek = true },
+	-- #376 (maintainer, 2026-12-07): Soul Ring and Arcane Boots first; game 122's team Urn came before both.
+	npc_dota_hero_techies = { urn = true },
 }
 Strategy.REFUSES = REFUSES
 
