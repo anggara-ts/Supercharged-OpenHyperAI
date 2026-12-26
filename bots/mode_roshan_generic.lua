@@ -652,6 +652,8 @@ local function TakeTimeNeeded(roshanLocation)
 					hp = ally:GetHealth(),
 					maxHp = ally:GetMaxHealth(),
 					roshDps = RoshanDpsOn(ally),
+					unit = ally,
+					id = ally:GetPlayerID(),
 				}
 			end
 		end
@@ -698,6 +700,8 @@ end
 -- The group coming can tank Roshan to half HP (RoshanRules.GroupFit, #12 game 068). Returns ok, why.
 local function GroupFitsTake(roshanLocation)
 	local _, _, _, members, groupDps, roshHp, roshMax, spellDps = TakeTimeNeeded(roshanLocation)
+	local heldName
+	members, groupDps, spellDps, heldName = RoshanRules.WithoutHeld(members, groupDps, spellDps)
 	local ok, why = RoshanRules.GroupFit({
 		members = members,
 		groupDps = groupDps,
@@ -705,7 +709,7 @@ local function GroupFitsTake(roshanLocation)
 		roshHp = roshHp,
 		roshMax = roshMax,
 	})
-	return ok, why, #members
+	return ok, why .. (heldName ~= nil and (" held=" .. heldName) or ""), #members
 end
 -- The same fit with the allies in Roshan mode within RoshanRules.COMMIT_RANGE at the commit (#12, game 069
 -- 20:17-21:14: the call fit with five, the commit went with 3/5 and they left one by one, Roshan never under 56%. Game
@@ -741,8 +745,17 @@ local function GroupFitAt(roshanLocation, countArrivals)
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
 			groupDps = groupDps + hit
-			spellDps = spellDps + require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally)
-			members[#members + 1] = { hp = ally:GetHealth(), maxHp = ally:GetMaxHealth(), roshDps = RoshanDpsOn(ally) }
+			local allySpellDps = require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally)
+			spellDps = spellDps + allySpellDps
+			members[#members + 1] = {
+				hp = ally:GetHealth(),
+				maxHp = ally:GetMaxHealth(),
+				roshDps = RoshanDpsOn(ally),
+				unit = ally,
+				id = ally:GetPlayerID(),
+				dps = hit,
+				spellDps = allySpellDps,
+			}
 			names[#names + 1] = string.format(
 				"%s:%.2f",
 				(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
@@ -764,6 +777,8 @@ local function GroupFitAt(roshanLocation, countArrivals)
 			armor = string.format("%.1f", value)
 		end
 	end
+	local heldName
+	members, groupDps, spellDps, heldName = RoshanRules.WithoutHeld(members, groupDps, spellDps)
 	local ok, why = RoshanRules.GroupFit({
 		members = members,
 		groupDps = groupDps,
@@ -771,7 +786,12 @@ local function GroupFitAt(roshanLocation, countArrivals)
 		roshHp = roshHp,
 		roshMax = roshMax,
 	})
-	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
+	return ok,
+		why .. " held=" .. (heldName or "-") .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(
+			names,
+			","
+		) or "-"),
+		#members
 end
 -- Roshan's HP ratio: seen now (remembered per team), or last seen within 15s while he is alive (#12, game 069 24:18:
 -- every Dire bot stepped out at 28-36%, Roshan dropped out of sight, and the finishing check fell back to the
