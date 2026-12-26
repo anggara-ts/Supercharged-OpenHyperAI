@@ -7460,15 +7460,6 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				return BOT_ACTION_DESIRE_NONE
 			end
 		end
-		-- One of our outer towers that creeps alone are hitting comes before the own lane, when nobody else goes there
-		-- (WaveWatch.FountainTower, #333). Not in the laning stage.
-		if not Fu.IsInLaningPhase() and DotaTime() > 10 * 60 then
-			local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
-			local towerLocation = WaveWatch.FountainTower(bot, lane)
-			if towerLocation ~= nil and GetUnitToLocationDistance(bot, towerLocation) > 3500 then
-				return BOT_ACTION_DESIRE_HIGH, towerLocation, castType, "fountain TP tower"
-			end
-		end
 		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 		-- Printed every think while at the fountain (6,541 lines in one game); once per 10s now.
@@ -7491,6 +7482,15 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600)
 			local alliesAtFront = Fu.GetAlliesNearLoc(fountainTpLocation, 1600)
+			-- One of our outer towers that creeps alone are hitting comes before the own lane, when nobody else goes
+			-- there (WaveWatch.FountainTower, #333). Not in the laning stage.
+			if not Fu.IsInLaningPhase() and DotaTime() > 10 * 60 then
+				local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+				local towerLocation = WaveWatch.FountainTower(bot, lane)
+				if towerLocation ~= nil then
+					return BOT_ACTION_DESIRE_HIGH, towerLocation, castType, "fountain TP tower"
+				end
+			end
 			if #enemiesAtFront <= 1 or #alliesAtFront >= #enemiesAtFront then
 				return BOT_ACTION_DESIRE_HIGH, fountainTpLocation, castType, "fountain TP out"
 			end
