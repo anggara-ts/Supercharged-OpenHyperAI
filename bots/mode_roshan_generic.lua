@@ -1937,7 +1937,13 @@ do
 	local RoshanWindow = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
 	local roshanGetDesire, roshanThink = GetDesire, Think
 	GetDesire = function(...)
-		return RoshanWindow.Desire(bot, roshanGetDesire(...))
+		-- Defend forecast (#388, live game 188 t=2317, bots/lib/systems/defend_forecast.lua): a bot the forecast sent to a
+		-- tower keeps its Roshan desire (the peek included) under the defend lift unless it is committed to a take. Log
+		-- [SHy-DEFEND] forecast-rosh-hold.
+		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").RoshanDesire(
+			bot,
+			RoshanWindow.Desire(bot, roshanGetDesire(...))
+		)
 	end
 	Think = function(...)
 		if RoshanWindow.Think(bot) then

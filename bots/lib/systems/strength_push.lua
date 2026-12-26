@@ -440,6 +440,106 @@ local function LogCompare(state, team, now, why, i)
 		)
 	end
 end
+-- #388 (live game 131, second-opinion review): the defend forecast has a sent bot holding its defend lift under a
+-- pre-defend trade (DefendForecast.TeamPreDefend): no new window (StrengthRules.Decide why=pre-defend). A forecast
+-- whose sent bots are all refused, or a given-up tower, does not hold the team. A running window ended for it too
+-- until the decision of 2026-12-25 (#405); now it goes on without the sent bots (SentOffNow, LogSentOff below).
+local function PreDefendNow(team)
+	local ok, on = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").TeamPreDefend(team)
+	end)
+	return ok and on == true
+end
+-- #405 (decision of 2026-12-25: "Only the sent bot leaves"): a bot the defend forecast sent home is no pusher while the
+-- forecast holds it off the push (DefendForecast.SentOff, the read that keeps the strength floor off that bot in
+-- StrengthPush.LaneDesire). Returns how many of our alive bots that is, how many of them stand at the lane front,
+-- their names and a set of their player IDs. A read that fails counts nobody out.
+local function SentOffNow(front)
+	local ok, sent = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentOff()
+	end)
+	local atFront, names, ids = 0, {}, {}
+	if ok and type(sent) == "table" then
+		for _, member in ipairs(sent) do
+			names[#names + 1] = ShortName(member)
+			ids[member:GetPlayerID()] = true
+			if front ~= nil and GetUnitToLocationDistance(member, front) <= FRONT_RADIUS then
+				atFront = atFront + 1
+			end
+		end
+	end
+	table.sort(names)
+	return #names, atFront, names, ids
+end
+-- Our heroes that take part in the running push, the bots sent home (sentIds) left out: at the lane front (a human has
+-- no mode to read), in a push mode (any lane: at the enemy base the lanes meet, game 246 t=1517 read `push=bot
+-- pushers=4` in a window on a T4), or raised by the window within JOIN_FRESH seconds (its mode has not switched yet).
+-- Alive and not sent is not enough. Game 249: `t=985 radiant strength-goes-on sent=lion,silencer pushers=3 ...
+-- front=0/0` counted a farming Life Stealer and the human elsewhere on the map; the forecast read one pusher.
+local PUSH_MODES =
+	{ [BOT_MODE_PUSH_TOWER_TOP] = true, [BOT_MODE_PUSH_TOWER_MID] = true, [BOT_MODE_PUSH_TOWER_BOT] = true }
+local JOIN_FRESH = 3
+local function PushingNow(team, now, front, sentIds)
+	local count = 0
+	for i = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(i)
+		if member ~= nil and not member:IsNull() and member:IsAlive() and not sentIds[member:GetPlayerID()] then
+			local pushing = front ~= nil and GetUnitToLocationDistance(member, front) <= FRONT_RADIUS
+			if not pushing and IsPlayerBot(member:GetPlayerID()) then
+				pushing = PUSH_MODES[member:GetActiveMode()] == true
+					or now - (member._strengthPushAt or -999) <= JOIN_FRESH
+			end
+			if pushing then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
+-- [SHy-PUSH] strength-goes-on: a running window kept while the team pre-defends, the spot where it ended for all five
+-- until 2026-12-25 (strength-end why=pre-defend). sent= the bots the forecast sent home, pushers= our heroes that take
+-- part in the push (PushingNow), left= our alive heroes without the sent bots, need= StrengthRules.DEFAULTS.minPushers.
+-- Once per change of the sent bots or the pusher count, per window. [SHy-PUSH] strength-few-pushers: the same read when
+-- it ends the window (StrengthRules.EndWhy "few-pushers"), right before its strength-end line. The sent bot's own leave
+-- is the forecast's line ([SHy-DEFEND] forecast-act).
+local function LogSentOff(state, team, now, i, names, why)
+	local what = nil
+	if why == "few-pushers" then
+		what = "strength-few-pushers"
+	elseif why == nil and i.preDefend then
+		what = "strength-goes-on"
+	end
+	if what == nil then
+		return
+	end
+	local sent = #names > 0 and table.concat(names, ",") or "-"
+	local left = (i.aliveUs or 0) - (i.sentOff or 0)
+	local pushers = i.pushing or left
+	local key = string.format("%s|%s|%s|%d", what, tostring(state.startedAt), sent, pushers)
+	if key == state.sentOffLogKey then
+		return
+	end
+	state.sentOffLogKey = key
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s %s sent=%s pushers=%d left=%d need=%d alive=%d/%d front=%d/%d kind=%s lane=%s target=%s",
+			now,
+			TeamName(team),
+			what,
+			sent,
+			pushers,
+			left,
+			Rules.DEFAULTS.minPushers,
+			i.aliveUs or 0,
+			i.aliveThem or 0,
+			i.alliesAtFront or 0,
+			i.enemiesAtFront or 0,
+			tostring(state.kind or "lead"),
+			tostring(state.lane),
+			state.targetName or "-"
+		)
+	)
+end
 local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
@@ -463,6 +563,11 @@ local function TickTeam(bot)
 		local front = GetLaneFrontLocation(team, state.lane, 0)
 		i.enemiesAtFront = #Fu.GetEnemiesNearLoc(front, FRONT_RADIUS)
 		i.alliesAtFront = #Fu.GetAlliesNearLoc(front, FRONT_RADIUS)
+		-- #405: the bots the defend forecast sent home are no pushers (SentOffNow): not in the front and gathered counts
+		-- here, nor in the pushers of StrengthRules.EndWhy (i.sentOff, i.pushing). i.aliveUs stays our alive heroes.
+		local sentAtFront, sentNames, sentIds
+		i.sentOff, sentAtFront, sentNames, sentIds = SentOffNow(front)
+		i.alliesAtFront = i.alliesAtFront - sentAtFront
 		-- The hold clock starts when 2+ of ours reach the lane front (StrengthRules.EndWhy).
 		if state.arrivedAt == nil and i.alliesAtFront >= 2 then
 			state.arrivedAt = now
@@ -485,7 +590,12 @@ local function TickTeam(bot)
 				return state
 			end
 		end
+		i.preDefend = PreDefendNow(team)
+		if i.preDefend then
+			i.pushing = PushingNow(team, now, front, sentIds)
+		end
 		local why = Rules.EndWhy(state, now, i)
+		LogSentOff(state, team, now, i, sentNames, why)
 		if why ~= nil then
 			EndWindow(state, team, now, why, i)
 		else
@@ -493,6 +603,7 @@ local function TickTeam(bot)
 		end
 		return state
 	end
+	i.preDefend = PreDefendNow(team)
 	local ok, why, nwPct, lvlLead, lateWhy = Rules.Decide(i)
 	i.lateWhy = lateWhy
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
@@ -584,7 +695,22 @@ end
 
 -- The lane push desire with the strength push: baseDesire (Push.GetPushDesire) raised to FLOOR on the window's lane
 -- for a bot that joins, kept under the bot's own retreat desire (mode_retreat_generic.lua bot._retreatFinalDesire).
+local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
 function StrengthPush.LaneDesire(bot, lane, baseDesire)
+	-- The team tick first, whichever bot asks: a bot held off the push below still keeps the window's clock. Game 249,
+	-- t=2377-2411: Lion, Silencer and Slardar were sent home and returned before the tick, and Life Stealer's push modes
+	-- were not asked, so nobody ticked and the window stood open for 34s with nobody pushing.
+	local okTick, state = pcall(TickTeam, bot)
+	if not okTick and not StrengthPush._errorLogged then
+		StrengthPush._errorLogged = true
+		print(string.format("[SHy-ERROR] t=%.0f strength-push tick: %s", DotaTime(), tostring(state)))
+	end
+	-- #388: a bot the defend forecast sends to a tower leaves the push (its desire capped, a kill push excepted), and
+	-- the strength floor below does not pull it back (also when its desire was already under the cap).
+	local forecastCap, heldOff = DefendForecast.PushDesire(bot, baseDesire)
+	if heldOff then
+		return forecastCap
+	end
 	local base = type(baseDesire) == "number" and baseDesire or 0
 	-- A support the wave watch sent out of the push group for a creep wave at our tower (#333, game 101 t=773 / t=1755;
 	-- mode_farm_generic.lua FarmMode.WaveClaimDesire stamps bot._pushSpareClaimAt every desire of that claim): its
@@ -613,12 +739,7 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	if okSplit and splitDefender then
 		return splitDesire
 	end
-	local okTick, state = pcall(TickTeam, bot)
 	if not okTick then
-		if not StrengthPush._errorLogged then
-			StrengthPush._errorLogged = true
-			print(string.format("[SHy-ERROR] t=%.0f strength-push tick: %s", DotaTime(), tostring(state)))
-		end
 		return baseDesire
 	end
 	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even") then
@@ -697,6 +818,25 @@ function StrengthPush.RoshanDesire(bot, desire)
 		return desire
 	end
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
+		return desire
+	end
+	-- #405 ("Only the sent bot leaves"): a bot the defend forecast holds off the push keeps defending, so the Roshan
+	-- first does not raise it either (the read of StrengthPush.LaneDesire and DefendForecast.SentOff). A window kept
+	-- through a forecast can still decide a Roshan first: TickTeam reads Roshan before the forecast.
+	local _, heldOff = DefendForecast.PushDesire(bot, 0)
+	if heldOff then
+		if now >= (bot._strengthRoshSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._strengthRoshSkipLogAt = now + 10
+			print(
+				string.format(
+					"[SHy-ROSH] t=%.0f %s boost-skip why=forecast desire=%.2f rosh=%s",
+					now,
+					ShortName(bot),
+					desire,
+					tostring(bot._roshWhy)
+				)
+			)
+		end
 		return desire
 	end
 	local boost = StrengthPush.ROSH_BOOST

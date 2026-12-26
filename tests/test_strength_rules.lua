@@ -116,6 +116,8 @@ T.test("strength: base, defend, laning and alive counts hold it back", function(
 	T.eq(why({ baseThreat = true }), "base", "enemies at our base")
 	T.eq(why({ defendPing = true }), "defend-ping", "a defend ping")
 	T.eq(why({ defendDesire = 0.45 }), "defend", "a lane needs defending")
+	-- #388, live game 131: the defend forecast's sent bots hold their lift (DefendForecast.TeamPreDefend).
+	T.eq(why({ preDefend = true }), "pre-defend", "the team pre-defends a tower")
 	T.eq(why({ aliveUs = 4, aliveThem = 5 }), "alive", "fewer alive than them")
 	T.eq(why({ aliveUs = 3, aliveThem = 2 }), "alive", "under 4 alive")
 	local ok = R.Decide(inputs(ahead))
@@ -238,6 +240,19 @@ T.test("strength: a window ends on the building, the timeout, deaths, outnumbere
 		"game 098 t=3179: 5 alive against 3 at the fort, nobody at the front yet: keeps going"
 	)
 	T.eq(endWhy(120, { defendDesire = 0.5 }), "defend", "a lane needs defending")
+	-- #405 (decision of 2026-12-25): a team pre-defend alone no longer ends a running window; the bots the forecast
+	-- sent home are left out of the pushers (tests/test_strength_sent_off.lua has the cases).
+	T.eq(endWhy(120, { preDefend = true }), nil, "the team pre-defends a tower: the window goes on")
+	T.eq(endWhy(120, { preDefend = true, sentOff = 1 }), nil, "one bot sent home: four go on pushing")
+	T.eq(
+		endWhy(
+			120,
+			{ preDefend = true, sentOff = 3 },
+			{ startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }
+		),
+		"few-pushers",
+		"a late-even window too: three sent home, two left to push"
+	)
 	T.eq(endWhy(120, { ourLvl = 19, theirNw = 75000 }), "no-lead", "+0.2 levels and 7%: lead lost")
 	T.eq(R.Cooldown("building-down"), 5, "chain to the next building")
 	T.eq(R.Cooldown("timeout"), 20, "cooldown")

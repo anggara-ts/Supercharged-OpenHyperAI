@@ -7747,8 +7747,46 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				return BOT_ACTION_DESIRE_NONE
 			end
 		end
-		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
+		-- #388 (live game 188, t=2314-2318): a bot the defend forecast sent TPs out of the fountain to the forecast lane,
+		-- with the defend TP's target and reason, not to its own lane. Sniper was sent to the top T2 from the fountain and
+		-- the TP out took him to the bottom T2 (his lane by position): the TP was spent (forecast-absent why=tp-spent)
+		-- and the top fight had three of ours. Log [SHy-TP] fountain-tp why=forecast.
+		do
+			local forecastLane, byForecast =
+				require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules").FountainTpLane(
+					require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentLane(bot),
+					lane
+				)
+			if byForecast then
+				local defendSpot = Usage.GetDefendTPLocation(forecastLane)
+				local far = defendSpot ~= nil and GetUnitToLocationDistance(bot, defendSpot) > 3500
+				if DotaTime() >= (bot._fountainForecastLogAt or -999) then
+					bot._fountainForecastLogAt = DotaTime() + 10
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s fountain-tp why=forecast lane=%s own=%s act=%s",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							tostring(laneNames[forecastLane] or forecastLane),
+							tostring(laneNames[lane] or lane),
+							far and "tp" or "walk"
+						)
+					)
+				end
+				if far then
+					bot._defendTpCandidateLane = forecastLane
+					return BOT_ACTION_DESIRE_HIGH,
+						defendSpot,
+						castType,
+						"前往守塔:tower_" .. tostring(laneNames[forecastLane] or forecastLane)
+				end
+				-- The forecast tower is a short walk: no TP out to another lane.
+				return BOT_ACTION_DESIRE_NONE
+			end
+		end
+		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		-- Printed every think while at the fountain (6,541 lines in one game); once per 10s now.
 		if DotaTime() >= (bot._diagFountainLogAt or -999) then
 			bot._diagFountainLogAt = DotaTime() + 10
@@ -7908,6 +7946,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
 		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
 		and not Usage.JustTeleported()
+		-- #388 (live game 188): a bot the defend forecast sent keeps its TP for the forecast tower.
+		and require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentLane(bot) == nil
 	then
 		if DotaTime() >= (bot._waveTpLogAt or -999) then
 			bot._waveTpLogAt = DotaTime() + 10
@@ -7944,6 +7984,19 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			or require(GetScriptDirectory() .. "/lib/systems/defend_split").SendOf(bot) == defendLane
 		then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
+		end
+		-- #388 (live game on build 38657b6, t=601-691): the rule above never TPs a bot that is near the lane's path, such
+		-- as a mid laner sent to a side T1. A bot the defend forecast sent from more than 5000 TPs to the forecast tower
+		-- (DefendForecast.SentTpSpot); the [SHy-TP] defend-tp-try / skip line below says src=forecast. Game 212: the lone
+		-- pick for creeps at our high ground / Ancient TPs where its arrival time counted a TP (LoneTpSpot, src=lone).
+		local forecastTp = false
+		if tpLocation == nil then
+			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentTpSpot(bot, defendLane)
+			forecastTp = tpLocation ~= nil and "forecast" or false
+		end
+		if tpLocation == nil then
+			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").LoneTpSpot(bot)
+			forecastTp = tpLocation ~= nil and "lone" or false
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
 		-- out the same way again. No repeat to the same lane within 20s, and no TP away from our base while enemy creeps
@@ -7983,7 +8036,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				pcall(
 					print,
 					string.format(
-						"[SHy-TP] t=%.0f %s %s lane=%s to=%.0f,%.0f ourFront=%.0f,%.0f enemyFront=%.0f,%.0f botAnc=%d toAnc=%d base=%s last=%s ago=%s",
+						"[SHy-TP] t=%.0f %s %s lane=%s to=%.0f,%.0f ourFront=%.0f,%.0f enemyFront=%.0f,%.0f botAnc=%d toAnc=%d base=%s last=%s ago=%s src=%s",
 						DotaTime(),
 						(string.gsub(botName, "npc_dota_hero_", "")),
 						blockWhy ~= nil and ("defend-tp-skip why=" .. blockWhy) or "defend-tp-try",
@@ -7998,7 +8051,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 						math.floor(targetToAncient),
 						tostring(baseThreat),
 						tostring(bot._defendTpLane),
-						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-"
+						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-",
+						forecastTp or "lane"
 					)
 				)
 			end
@@ -8033,6 +8087,30 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and (laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5)
 		then
 			tpLocation = Usage.GetPushTPLocation(pushLane)
+		end
+		-- #388 (live game 131, Huskar t=2251: a 0.21 push TP'd him to the top T2 while the mid T2 fell): no push TP under
+		-- TempoRules.PUSH_TP_MIN_DESIRE; the bot walks. [SHy-TP] tp-skip why=push-low, at most every 5s per bot.
+		if
+			tpLocation ~= nil
+			and GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 600
+			and GetAmountAlongLane(pushLane, tpLocation).amount > laneAmount.amount
+			and require(GetScriptDirectory() .. "/lib/systems/tempo_rules").PushTpLow(modeDesire)
+		then
+			if DotaTime() >= (bot._pushTpLowLogAt or -999) then
+				bot._pushTpLowLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-skip why=push-low desire=%.2f floor=%.2f lane=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						modeDesire or 0,
+						require(GetScriptDirectory() .. "/lib/systems/tempo_rules").PUSH_TP_MIN_DESIRE,
+						towerLabel
+					)
+				)
+			end
+			tpLocation = nil
 		end
 		if
 			tpLocation ~= nil
@@ -11787,6 +11865,11 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 	local help, tp = GlyphHelpComing(building, prevLoc)
 	local last = GlyphState.lastAt[name]
 	local sinceSame = last ~= nil and now - last or nil
+	-- #388: a T1 / T2 the defend forecast gave up (and does not contest) gets no save (glyph-skip why=given-up).
+	local givenUp = kind == "tower" and tier ~= nil and tier <= 2
+	if givenUp then
+		givenUp = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").GivenUpTower(building)
+	end
 	local ok, why, rule = GlyphRules.ShouldSpendSave({
 		kind = kind,
 		tier = tier,
@@ -11794,6 +11877,7 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 		sinceSame = sinceSame,
 		allies = allies,
 		coming = help,
+		givenUp = givenUp,
 	})
 	if ok then
 		GlyphCast("save", building, name, #enemies, allies, help, tp, rule)
