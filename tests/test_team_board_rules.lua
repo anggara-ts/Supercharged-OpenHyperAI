@@ -1478,6 +1478,89 @@ T.test("team board rules: a cast opener turns the call to go for the others (liv
 	T.eq(call.openerReach, 300, "the go keeps the caster's reach for the board line")
 end)
 
+-- Game 253, 39:12-39:13, Dire's top T1: the reads one second apart, before and after Earthshaker's Echo Slam.
+local function spot2353(R, over)
+	local s = {
+		need = R.FollowersNeeded(4),
+		present = 3,
+		ready = 0,
+		power = "for",
+		ratio = 1.29,
+		enemies = 4,
+		seen = 4,
+		powerEnemies = 5,
+		tier = 1,
+		towerHp = 0.38,
+		inTower = 3,
+		disabled = 3,
+	}
+	for k, v in pairs(over or {}) do
+		s[k] = v
+	end
+	return s
+end
+
+T.test("team board rules: two or more of theirs disabled at once is a go for everybody (game 253 t=2353)", function()
+	local R = rules()
+	local before = R.Step(nil, spot2353(R, { power = "against", ratio = 0.75, ready = 2, disabled = 0 }), 2347)
+	T.eq(before.state, "chip", "before the slam")
+	local call, changed = R.Step(before, spot2353(R), 2353)
+	T.eq(call.state, "go", "it was ready-check why=opener")
+	T.eq(call.why, "disabled")
+	T.ok(changed)
+	T.eq(call.opener, nil)
+	local ok, why = R.Release(call, 2353, { isOpener = false, openerCast = false, openerAlive = true })
+	T.eq(ok, true, "nobody waits")
+	T.eq(why, "no-opener")
+	-- They wake up and the read turns: the go is kept for its latch.
+	T.eq(R.Step(call, spot2353(R, { power = "against", disabled = 0 }), 2355).state, "go")
+	-- Somebody else's ready opener is not waited for either.
+	T.eq(R.Step(before, spot2353(R, { opener = PB }), 2353).opener, nil)
+	-- One disabled, too few of us, or a read against us: as before.
+	T.eq(R.Step(before, spot2353(R, { disabled = 1 }), 2353).state, "ready-check")
+	T.eq(R.Step(nil, spot2353(R, { present = 2 }), 2353).state, "chip")
+	T.eq(R.Step(nil, spot2353(R, { power = "against", ratio = 0.8 }), 2353).state, "chip")
+	T.eq(R.Step(nil, spot2353(R, { power = "even" }), 2353).state, "chip", "even, and one of them is unseen (Against)")
+	-- A falling T1 against four was given up; with three of the four stunned it is not.
+	T.eq(R.Step(nil, spot2353(R, { towerHp = 0.2, disabled = 0 }), 2353).why, "tower-falling-outnumbered")
+	T.eq(R.Step(nil, spot2353(R, { towerHp = 0.2 }), 2353).why, "disabled")
+end)
+
+T.test("team board: two stunned enemies at the tower: the defenders go in without an opener (game 253)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_lion", team = TEAM_RADIANT, time = 2352 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	for i = 1, 3 do
+		at(ours[i], TOP_T2.x - 100 * i, TOP_T2.y - 600)
+		at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+	end
+	local enemies = { theirs[1], theirs[2], theirs[3] }
+	local steps = {}
+	local function stepFn(_, _, step, why)
+		steps[#steps + 1] = step .. "/" .. tostring(why)
+	end
+	local info = { tier = 2 }
+	B.LaneStep(bot, LANE_TOP, "top", tower, enemies, info, stepFn)
+	T.ok(string.find(steps[1] or "", "lane-fight", 1, true) == nil, "nobody opened: " .. tostring(steps[1]))
+	for i = 1, 2 do
+		theirs[i].IsStunned = function()
+			return true
+		end
+	end
+	Stub.time = 2352.6
+	B.LaneStep(bot, LANE_TOP, "top", tower, enemies, info, stepFn)
+	T.ok(printedMatch("engage spot=top2 state=go why=disabled ") ~= nil, "the board line")
+	T.ok(string.find(steps[2] or "", "lane-fight", 1, true) ~= nil, tostring(steps[2]))
+	T.ok(printedMatch("lane%-initiate.-why=board role=follower") ~= nil, "a follower's line")
+	-- Three seconds later nobody was named as the opener, so the go does not end for one who held.
+	Stub.time = 2355.8
+	B.LaneStep(bot, LANE_TOP, "top", tower, enemies, info, stepFn)
+	T.eq(B.CallAt(TEAM_RADIANT, "top2").state, "go")
+end)
+
 T.test("team board rules: a cast is not followed with too few of us or out of reach (game 237)", function()
 	local R = rules()
 	T.eq(R.CastReach(0), R.READY_REACH, "no cast range: READY_REACH")

@@ -759,7 +759,7 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		if call.openerCast and s.openerCast ~= nil then
 			-- The caster (night 12-23 fix): its spell is cast, so only its unit (alive, where it stands) is read.
 			call.openerUnit, call.openerAbility = s.openerCast.unit, nil
-		elseif s.opener ~= nil then
+		elseif s.opener ~= nil and call.opener ~= nil then
 			call.openerUnit, call.openerAbility = s.opener.unit, s.opener.openerAbility
 		end
 		-- Who was in reach at the go: their commit is a follower's; anyone else joins later.

@@ -88,6 +88,13 @@ TeamBoardRules.GO_MIN_READY = 2
 -- an enemy hero (its reach read, within CastReach of the spell it cast).
 TeamBoardRules.OPENER_CAST_WINDOW = 3
 TeamBoardRules.OPENER_CAST_MIN_PRESENT = 2
+-- This many enemy heroes disabled at once at the spot is an opened fight, whoever opened it and with what spell: the
+-- call goes when enough of us are there and the read is not against us (why=disabled), without waiting for an opener or
+-- for ready followers. Game 253 t=2353, Dire's top T1, after Earthshaker's Echo Slam (not in OPENERS):
+-- `state=ready-check why=opener ready=0/3 power=for r=1.29 enemies=4 present=3 need=3 disabled=3`; Life Stealer and
+-- Lion, 700 away, were sent back and Earthshaker died (maintainer: "min 39 ES initiation did not followed up by
+-- others"). A choice, not game data; the allies outside a defend call follow by open_fight.lua (#228).
+TeamBoardRules.OPEN_DISABLED = 2
 -- Against this many enemy heroes or more: a hold waits at the far spot (FarHold), an even read with some of them unseen
 -- is against us (Against), and a falling T1 is not defended (Step's override).
 TeamBoardRules.FAR_HOLD_ENEMIES = 4
@@ -551,7 +558,7 @@ local function newCall(prev, state, why, now, s)
 		call.openerCast = true
 		-- The caster's reach at the go and its limit (CastReach), for the board line (opener_reach= / opener_limit=).
 		call.openerReach, call.openerLimit = s.openerCast.reach, s.openerCast.limit
-	elseif state == "go" then
+	elseif state == "go" and why ~= "disabled" then
 		local opener = s.opener
 		call.opener = opener ~= nil and opener.name or nil
 		call.openerPid = opener ~= nil and opener.pid or nil
@@ -608,7 +615,8 @@ end
 --   inTower    enemy heroes inside our tower's attack range
 --   openerCast an ally at the spot that just cast a listed opener ({ name, spell, reach, limit, retreating, pid };
 --              OpenerCastNow), or nil; the call follows it only when OpenerCastGate allows
---   ratio      PowerTag's ratio; disabled  enemy heroes at the spot disabled now (both for OpenerCastGate)
+--   ratio PowerTag's ratio; disabled enemy heroes at the spot disabled now (both for OpenerCastGate; disabled also
+--              for OPEN_DISABLED)
 --   openerHeld seconds the current go's named opener has neither committed nor cast (0 or nil: not held; a go at
 --              OPENER_HELD_MAX or more drops to a hold, why=opener-held)
 -- }. Returns the call and whether its state changed.
@@ -638,6 +646,14 @@ function TeamBoardRules.Step(call, s, now)
 		-- Someone went in: follow at once, through the latch (a go's latch is kept above). A cast the gate refuses falls
 		-- through to the rules below, as with no cast.
 		want, why, free = "go", "opener-cast", true
+	elseif
+		prevState ~= "go"
+		and not against
+		and (s.disabled or 0) >= TeamBoardRules.OPEN_DISABLED
+		and present >= math.max(need, TeamBoardRules.OPENER_CAST_MIN_PRESENT)
+	then
+		-- The fight is open already: no opener is named (newCall), so every follower commits at once (Release).
+		want, why, free = "go", "disabled", true
 	elseif falling or s.caught then
 		local reason = falling and "tower-falling" or "ally-caught"
 		if power == "losing" or power == "blind" then
