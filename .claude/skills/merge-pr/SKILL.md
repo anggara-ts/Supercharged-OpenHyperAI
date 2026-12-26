@@ -18,6 +18,11 @@ Rules: `AGENTS.md` (workflow step 9). The agent decides and merges without askin
    branch squash-merges into that branch, not into `main` (#550, 2026-12-27: READY, merged, and it landed on #327's
    branch). Merge the base PR first, or change the base to `main` (`gh_personal pr edit <pr> --base main`) when its
    branch holds no unmerged PR.
+   **Nor may the PR's branch hold another open PR's branch.** `git log --merges --oneline origin/main..origin/<branch>`
+   lists the merges: a line "Merge ... 'origin/<other branch>' into ..." for a branch with an open PR means its squash
+   brings that PR's code onto `main` too. #304 (2026-12-27) had merged #87's branch twice and landed an older #87 on
+   `main` while #87 was still testing. `verify.js` does not see this (it reads only the base). Such a PR waits for the
+   other PR, or is rebuilt from `origin/main` with its own commits only.
 2. **Mute proven noise** (only lines whose effect a game proved, and only noisy ones; AGENTS.md, Logging): `node tools/verify.js mute-suggest <pr>` lists the passed `[SHy-*]` tags; add the
    noisy ones to `OHA_MUTED` in `bots/lib/systems/global_overrides.lua` in this PR (keep logs that report
    errors or rare decisions). Commit, push, wait for CI.
