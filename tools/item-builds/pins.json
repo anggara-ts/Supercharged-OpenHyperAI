@@ -22,7 +22,7 @@
 		{"hero":"hoodwink","pos":[5],"boots":"item_arcane_boots","reason":"#38 (PR #115): the boots the data buys"},
 		{"hero":"snapfire","pos":[5],"boots":"item_arcane_boots","reason":"#38 (PR #115): the boots the data buys"},
 		{"hero":"tusk","pos":[3],"boots":"item_phase_boots","reason":"#38 (PR #115): the boots the data buys"},
-		{"hero":"invoker","pos":[2],"boots":"item_boots","reason":"#38 (PR #115): plain Boots, then Boots of Travel"},
+		{"hero":"invoker","pos":[1,2],"boots":"item_power_treads","require":["item_orchid","item_bloodthorn"],"forbid":["item_meteor_hammer"],"before":[["item_bloodthorn","item_travel_boots"],["item_orchid","item_bloodthorn"]],"reason":"#592: mid Invoker buys Power Treads, Orchid, then Bloodthorn, and Boots of Travel only after it; no Meteor Hammer (maintainer, 2026-12-27: \"mid invoker do not build boot of travel early game. aim for power thread instead. then bloodthorn / early items -> null tallisman -> basic shoe -> power thread -> urn -> orchid -> bloodthorn\"; 2026-12-26: the bot cannot time Meteor Hammer's 2 s channel). The Urn of Shadows is a team item the generator takes out of every list: bots/lib/systems/item_strategy.lua CLAIMS gives it to a pos 1/2 Invoker and puts it in right after his Treads. Replaces #38's plain Boots then Boots of Travel (PR #115)"},
 		{"hero":"lina","pos":[1],"boots":"item_boots","reason":"#38 (PR #115): plain Boots, then Boots of Travel"},
 		{"hero":"necrolyte","pos":[3],"boots":"item_boots","reason":"#38 (PR #115): plain Boots, then Boots of Travel"},
 		{"hero":"tinker","pos":[2],"next":["item_bottle"],"require":["item_bottle"],"forbid":["item_circlet"],"reason":"#38 (PR #115): mid Tinker starts without Circlets and buys Bottle next"},

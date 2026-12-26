@@ -531,11 +531,6 @@ return {
 			{ "item_black_king_bar", 18000 },
 		},
 	},
-	invoker = {
-		[2] = {
-			{ "item_meteor_hammer", 6500 },
-		},
-	},
 	jakiro = {
 		[1] = {
 			{ "item_witch_blade", 8000, done = { "item_devastator" } },

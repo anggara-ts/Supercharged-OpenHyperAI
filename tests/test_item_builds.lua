@@ -242,7 +242,9 @@ T.test("the heroes whose boots changed name one pair of boots, with its upgrade 
 		{ "hero_hoodwink", 5, "arcane" },
 		{ "hero_snapfire", 5, "arcane" },
 		{ "hero_tusk", 3, "phase" },
-		{ "hero_invoker", 2, "boots" },
+		-- #592: Power Treads (Boots of Speed first, as their part) in place of plain Boots, then Boots of Travel.
+		{ "hero_invoker", 2, "treads" },
+		{ "hero_invoker", 1, "treads" },
 		{ "hero_lina", 1, "boots" },
 		{ "hero_necrolyte", 3, "boots" },
 	}
@@ -256,6 +258,55 @@ T.test("the heroes whose boots changed name one pair of boots, with its upgrade 
 		end
 		T.eq(table.concat(families, ","), case[3], case[1] .. " pos " .. case[2] .. " boots")
 	end
+end)
+
+-- #592 (maintainer, 2026-12-27): "mid invoker do not build boot of travel early game. aim for power thread instead.
+-- then bloodthorn / early items -> null tallisman -> basic shoe -> power thread -> urn -> orchid -> bloodthorn". In the
+-- stub team every ally is a bot, so the mid Invoker owns the team's Urn (item_strategy.lua CLAIMS).
+T.test(
+	"mid Invoker: Null Talisman, Power Treads, Urn, Orchid, Bloodthorn, then Boots of Travel; no Meteor Hammer",
+	function()
+		for slot = 1, 2 do
+			local list = buyList("hero_invoker", slot)
+			local order = {
+				"item_null_talisman",
+				"item_power_treads",
+				"item_urn_of_shadows",
+				"item_orchid",
+				"item_bloodthorn",
+				"item_travel_boots",
+			}
+			for i = 2, #order do
+				local first, second = indexOf(list, order[i - 1]), indexOf(list, order[i])
+				T.ok(
+					first ~= nil and second ~= nil and first < second,
+					"pos " .. slot .. " " .. order[i - 1] .. " before " .. order[i]
+				)
+			end
+			T.eq(
+				indexOf(list, "item_urn_of_shadows"),
+				indexOf(list, "item_power_treads") + 1,
+				"pos " .. slot .. " Urn right after the Treads"
+			)
+			for _, gone in ipairs({ "item_meteor_hammer", "item_boots", "item_spirit_vessel" }) do
+				T.eq(indexOf(list, gone), nil, "pos " .. slot .. " " .. gone)
+			end
+		end
+	end
+)
+
+T.test("a team with a mid Invoker: the pos 4 support leaves the Urn to him", function()
+	local allies = {
+		"npc_dota_hero_juggernaut",
+		"npc_dota_hero_invoker",
+		"npc_dota_hero_tidehunter",
+		"npc_dota_hero_keeper_of_the_light",
+		"npc_dota_hero_lion",
+	}
+	Stub.reset({ hero = "npc_dota_hero_keeper_of_the_light", slot = 4, allies = allies })
+	local ok, result = Stub.load("bots/heroes/hero_keeper_of_the_light")
+	T.ok(ok, "hero_keeper_of_the_light loads: " .. tostring(result))
+	T.eq(indexOf(result.sBuyList, "item_urn_of_shadows"), nil, "Keeper pos 4 has no Urn")
 end)
 
 -- #94 (maintainer, 2026-11-21): Burning Barrage comes from Aghanim's Shard in 7.42, so the Shard comes first.
