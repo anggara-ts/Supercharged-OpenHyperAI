@@ -430,13 +430,24 @@ function GetDesireHelper()
 			local towerTarget = enemyTowers[1]:GetAttackTarget()
 			local allyCreeps = bot:GetNearbyLaneCreeps(900, false)
 			local properTarget = Fu.GetProperTarget(bot)
+			-- #12 (tower_dive.lua): the tower's shots do not end the chase of a nearly dead lone hero.
+			local diving = Fu.IsValidHero(properTarget)
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					properTarget,
+					enemyTowers[1],
+					"tower-escape"
+				)
 			if
-				towerTarget == bot
-				or #allyCreeps == 0
-					and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
-						bot,
-						properTarget
-					))
+				not diving
+				and (
+					towerTarget == bot
+					or #allyCreeps == 0
+						and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
+							bot,
+							properTarget
+						))
+				)
 			then
 				isEscapingTower = true
 				towerEscapeLocation = Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), 1200)
@@ -456,6 +467,12 @@ function GetDesireHelper()
 		local lastHitCreep = TeamRoam.GetLastHitCreep()
 		if Fu.IsValid(lastHitCreep) and Fu.CanBeAttacked(lastHitCreep) then
 			local why = TeamRoam.LastHitWithdrawWhy(lastHitCreep)
+			-- No snipe while a tower hold is on and not paused (mode_retreat_generic.lua TowerHoldCheck): game 069,
+			-- t=748-751, Alchemist's snipe (1.50) beat the hold's retreat (1.10) twice at Dire's mid T1.
+			local towerHold = bot._towerChaseHold
+			if why == nil and towerHold ~= nil and not towerHold.paused then
+				why = "tower-hold"
+			end
 			local path = nil
 			-- Enemy lane creeps hitting the bot (RoamRules.CreepAggroWhy, #165 game 078: Winter Wyvern held on snipes
 			-- with 2 creeps on her): no snipe, neither through the overlay nor as a mode; the active mode and the kite
