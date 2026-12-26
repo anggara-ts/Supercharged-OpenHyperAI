@@ -147,8 +147,8 @@ function RoshanRotateRules.CountsInTake(now, dist, outUntil)
 end
 
 -- Take turns tanking (#591). Live game on bebd18b, t=2242-2252 (37:22-37:32): Techies stepped out at 761 HP
--- (`step-out hp=761 roshDmg3s=540`) and held out for HP only regen could bring (`step-out-hold hp=794 need=945`) while
--- Terrorblade and Magnus tanked Roshan. Maintainer (2026-12-27): "bots should take turn tanking roshan. get out of the
+-- (`step-out hp=761 roshDmg3s=540`) and held out for HP only regen could bring (`step-out-hold hp=794 need=945`, 832
+-- at t=2249) while Terrorblade and Magnus tanked Roshan. Maintainer (2026-12-27): "bots should take turn tanking roshan. get out of the
 -- pit a second then back into the pit if there is healthy ally tanking roshan. if all team are unhealthy, retreat".
 -- A hitter is healthy when its HP is above HEALTHY_FACTOR times Roshan's damage to it over 3s: the margin the
 -- step-out is made at (mode_roshan_generic.lua, stepOutFactor 1.75; a design line, not game data).
@@ -160,8 +160,9 @@ RoshanRotateRules.TURN_MIN_OUT = 1
 RoshanRotateRules.BACK_FACTOR = 1
 -- The team leaves when nobody is healthy for this many seconds (one reading can catch a heal or a lifesteal late) ...
 RoshanRotateRules.LEAVE_CONFIRM = 1.5
--- ... and stays off Roshan this long once it leaves.
-RoshanRotateRules.LEAVE_SECONDS = 12
+-- ... and stays off Roshan this long once it leaves: longer than the 15s Roshan-HP memories that keep a take going
+-- (KeepTake's LAST_LOW_AGE, the step-out's roshSeenHp), so a hurt group does not walk straight back in.
+RoshanRotateRules.LEAVE_SECONDS = 20
 -- No team leave while Roshan is about to die: at or under FINISH_HP, or a time to kill of FINISH_TTK seconds or less
 -- (the step-out's own exemption is Roshan above 8%).
 RoshanRotateRules.FINISH_HP = 0.1
@@ -177,7 +178,7 @@ end
 
 -- Does a stepped-out hitter go back to hit? o = { outFor = seconds out, hp =, dmg3s = (its own HP and Roshan's 3s
 -- damage to it), tankAlly = Roshan's attack target is an ally other than this hitter, tankHp =, tankDmg3s =,
--- foes = enemy heroes near }. Returns back (bool), why: "back", "short", "foes", "no-tank", "tank-hurt", "own-low".
+-- tankDecoy = that ally is an illusion or a summon (it tanks whatever its HP), foes = enemy heroes near }. Returns back (bool), why: "back", "short", "foes", "no-tank", "tank-hurt", "own-low".
 function RoshanRotateRules.TurnBack(o)
 	if (o.outFor or 0) < RoshanRotateRules.TURN_MIN_OUT then
 		return false, "short"
@@ -188,7 +189,7 @@ function RoshanRotateRules.TurnBack(o)
 	if not o.tankAlly then
 		return false, "no-tank"
 	end
-	if RoshanRotateRules.Healthy(o.tankHp, o.tankDmg3s) ~= true then
+	if not o.tankDecoy and RoshanRotateRules.Healthy(o.tankHp, o.tankDmg3s) ~= true then
 		return false, "tank-hurt"
 	end
 	if o.hp == nil or o.dmg3s == nil or o.hp <= o.dmg3s * RoshanRotateRules.BACK_FACTOR then
@@ -198,11 +199,15 @@ function RoshanRotateRules.TurnBack(o)
 end
 
 -- Is nobody in the take healthy enough to tank? hitters: a list of { hp =, dmg3s = } (allies in the take); roshHp:
--- Roshan's HP ratio (nil: unknown); ttk: TimeToKill (nil: unknown). A hitter whose damage is unknown counts as healthy.
--- Returns leave (bool), why: "nobody-healthy", "healthy", "finishing", "no-hitters".
-function RoshanRotateRules.NobodyHealthy(hitters, roshHp, ttk)
+-- Roshan's HP ratio (nil: unknown); ttk: TimeToKill (nil: unknown); decoy: Roshan is hitting an allied illusion or
+-- summon (it tanks for the team). A hitter whose damage is unknown counts as healthy.
+-- Returns leave (bool), why: "nobody-healthy", "healthy", "decoy", "finishing", "no-hitters".
+function RoshanRotateRules.NobodyHealthy(hitters, roshHp, ttk, decoy)
 	if hitters == nil or #hitters == 0 then
 		return false, "no-hitters"
+	end
+	if decoy then
+		return false, "decoy"
 	end
 	if roshHp ~= nil and roshHp <= RoshanRotateRules.FINISH_HP then
 		return false, "finishing"

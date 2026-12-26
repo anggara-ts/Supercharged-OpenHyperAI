@@ -487,7 +487,7 @@ function X.ConsiderTrample()
 			Fu.IsRoshan(botTarget)
 			and not botTarget:IsAttackImmune()
 			and Fu.IsInRange(bot, botTarget, radius)
-			and Fu.IsHittingRoshan(bot)
+			and isAttacking
 		then
 			bot.trample_status = { "miniboss", botTarget:GetLocation(), botTarget }
 			return BOT_ACTION_DESIRE_HIGH

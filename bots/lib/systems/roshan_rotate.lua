@@ -253,12 +253,21 @@ local function ShortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
 
+-- An allied illusion or summon (not a real hero) that Roshan is hitting: it tanks for the team whatever its HP.
+local function IsDecoy(Fu, target, team)
+	return Fu.IsUnitValid(target)
+		and target:IsAlive()
+		and target:GetTeam() == team
+		and (not target:IsHero() or target:IsIllusion())
+end
+
 -- One team reading: the allies in the take (in Roshan mode, hitting him, or stepped out, within TAKE_RANGE of him; no
 -- illusion, no Huskar), each with Roshan's 3s damage to it. Returns the NobodyHealthy verdict and a text list.
 local function ReadTeam(Fu, team, roshanHandle, now)
 	local hitters = {}
 	local names = {}
 	local roshLoc = roshanHandle:GetLocation()
+	local decoy = IsDecoy(Fu, roshanHandle:GetAttackTarget(), team)
 	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
 		if
 			Fu.IsValidHero(ally)
@@ -286,7 +295,7 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 	-- Stay notes his HP only while he is above 50% (Fu.ShouldLeaveRoshanFight returns before it below that).
 	tracks[team] = Rules.NoteHp(tracks[team], now, roshHp)
 	local ttk = Rules.TimeToKill(roshHp, Rules.DropRate(tracks[team], now))
-	local leave, why = Rules.NobodyHealthy(hitters, roshHp, ttk)
+	local leave, why = Rules.NobodyHealthy(hitters, roshHp, ttk, decoy)
 	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk
 end
 
@@ -337,6 +346,18 @@ function RoshanRotate.TakeTurns(Fu, unit)
 		return false
 	end
 	unit._roshTurnOutAt = unit._roshTurnOutAt or now
+	-- A cast while out (Fu.IsHittingRoshan, the Roshan spell rules): one line per 3s per hero.
+	if unit:IsCastingAbility() and now >= (unit._roshOutCastLogAt or -999) then
+		unit._roshOutCastLogAt = now + 3
+		local active = unit:GetCurrentActiveAbility()
+		Log(
+			unit,
+			"rosh-out-cast ability=%s dist=%d hp=%d",
+			active ~= nil and active:GetName() or "-",
+			seen and GetUnitToUnitDistance(unit, roshanHandle) or -1,
+			unit:GetHealth()
+		)
+	end
 	if not seen or now < (unit._roshTurnReadAt or -999) then
 		return false
 	end
@@ -345,6 +366,7 @@ function RoshanRotate.TakeTurns(Fu, unit)
 	local tankAlly = Fu.IsUnitValid(tank) and tank ~= unit and tank:GetTeam() == team and tank:IsAlive()
 	local back, why = Rules.TurnBack({
 		outFor = now - unit._roshTurnOutAt,
+		tankDecoy = tankAlly and IsDecoy(Fu, tank, team),
 		hp = unit:GetHealth(),
 		dmg3s = RoshanRotate.RoshDamage3s(roshanHandle, unit),
 		tankAlly = tankAlly,

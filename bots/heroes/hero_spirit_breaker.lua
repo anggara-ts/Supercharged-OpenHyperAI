@@ -568,7 +568,7 @@ function X.ConsiderChargeOfDarkness()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and Fu.IsHittingRoshan(bot)
+			and isAttacking
 			and X.CreepCharge("roshan", botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget

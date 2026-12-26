@@ -532,7 +532,7 @@ function X.ConsiderEnchantTotem()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and Fu.IsHittingRoshan(bot)
+			and isAttacking
 		then
 			return BOT_ACTION_DESIRE_HIGH, 0, false
 		end

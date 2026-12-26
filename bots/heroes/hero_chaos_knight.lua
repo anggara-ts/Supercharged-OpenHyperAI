@@ -304,7 +304,7 @@ function X.ConsiderW()
 			and Fu.IsInRange(bot, botTarget, 800)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.GetHP(botTarget) > 0.5
-			and Fu.IsHittingRoshan(bot)
+			and Fu.IsAttacking(bot)
 			and (Fu.IsEarlyGame() or Fu.IsMidGame())
 			and Fu.GetManaAfter(phantasmAbility:GetManaCost()) > 0.35
 		then

@@ -616,7 +616,7 @@ function X.ConsiderDrinkingBuddies()
 					Fu.IsRoshan(botTarget)
 					and Fu.CanBeAttacked(botTarget)
 					and Fu.IsInRange(bot, botTarget, 500)
-					and Fu.IsHittingRoshan(bot)
+					and isAttacking
 				then
 					return BOT_ACTION_DESIRE_HIGH, allyHero
 				end
@@ -805,7 +805,7 @@ function X.ConsiderSnowball()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and Fu.IsHittingRoshan(bot)
+			and isAttacking
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end

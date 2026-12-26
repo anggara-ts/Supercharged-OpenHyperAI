@@ -146,8 +146,8 @@ T.test("KeepLastSeen: a reading 20s old, above 50%, or none is the normal re-che
 end)
 
 -- Take turns tanking (#591). Live game on bebd18b, t=2242-2254: Techies stepped out at 761 HP with Roshan's 3s damage
--- 540 (`step-out hp=761 roshDmg3s=540`, need 945), held out to 868-891 HP while Roshan hit Terrorblade, then Magnus
--- (`rosh-hit-trace hp=868 seen=true target=terrorblade dist=948`).
+-- 540 (`step-out hp=761 roshDmg3s=540`, need 945) and held out at 794-832 HP (`step-out-hold`, t=2245-2249) while Roshan hit
+-- Terrorblade, then Magnus (`rosh-hit-trace hp=868 seen=true target=terrorblade dist=948` at t=2252).
 T.test("Healthy: above 1.75x Roshan's 3s damage; unknown damage reads nil", function()
 	local R = rules()
 	T.eq(R.HEALTHY_FACTOR, 1.75, "the step-out margin")
@@ -174,6 +174,9 @@ T.test("TurnBack: Techies at 868 HP goes back after a second out while Terrorbla
 	o.tankAlly = true
 	o.tankHp = 700
 	T.eq(select(2, R.TurnBack(o)), "tank-hurt", "the tank is under its own margin")
+	o.tankDecoy = true
+	T.eq(select(2, R.TurnBack(o)), "back", "a hurt illusion or summon tanks: back in")
+	o.tankDecoy = nil
 	o.tankHp = 2400
 	o.hp = 500
 	T.eq(select(2, R.TurnBack(o)), "own-low", "under one 3s of hits")
@@ -202,11 +205,12 @@ T.test("NobodyHealthy: everyone under the margin leaves, unless Roshan is about 
 	T.eq(select(2, R.NobodyHealthy(hurt, 0.1, 20)), "finishing", "Roshan at 10%")
 	T.eq(select(2, R.NobodyHealthy(hurt, 0.3, 6)), "finishing", "6s to kill")
 	T.eq(select(2, R.NobodyHealthy({}, 0.41, 20)), "no-hitters", "nobody in the take")
+	T.eq(select(2, R.NobodyHealthy(hurt, 0.41, 20, true)), "decoy", "Roshan hits an illusion or a summon")
 	hurt[#hurt + 1] = { hp = 900, dmg3s = nil }
 	T.eq(R.NobodyHealthy(hurt, 0.41, 20), false, "a hitter with no damage reading counts as healthy")
 end)
 
-T.test("TeamLeaveStep: 1.5s of nobody healthy starts a 12s leave, kept to its end", function()
+T.test("TeamLeaveStep: 1.5s of nobody healthy starts a 20s leave, kept to its end", function()
 	local R = rules()
 	local state, leaving, started = R.TeamLeaveStep(nil, 100, true)
 	T.eq(leaving, false, "first reading")
@@ -217,11 +221,13 @@ T.test("TeamLeaveStep: 1.5s of nobody healthy starts a 12s leave, kept to its en
 	state, leaving, started = R.TeamLeaveStep(state, 105, false)
 	T.eq(leaving, true, "kept while running, whatever the reading")
 	T.eq(started, false, "not started again")
-	state, leaving = R.TeamLeaveStep(state, 113.6, false)
-	T.eq(leaving, false, "ended after 12s")
-	state, leaving = R.TeamLeaveStep(state, 114, true)
-	state, leaving = R.TeamLeaveStep(state, 114.5, false)
-	state, leaving = R.TeamLeaveStep(state, 115.5, true)
+	state, leaving = R.TeamLeaveStep(state, 115, false)
+	T.eq(leaving, true, "still running at 13.5s (past the old 12s)")
+	state, leaving = R.TeamLeaveStep(state, 121.6, false)
+	T.eq(leaving, false, "ended after 20s")
+	state, leaving = R.TeamLeaveStep(state, 122, true)
+	state, leaving = R.TeamLeaveStep(state, 122.5, false)
+	state, leaving = R.TeamLeaveStep(state, 123.5, true)
 	T.eq(leaving, false, "a healthy reading resets the count")
 end)
 
@@ -308,7 +314,9 @@ T.test("TakeTurns: nobody healthy in the take for 1.5s sends the team out (rosh-
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), true, "Techies leaves with them")
 	T.eq(g.techies._roshStepOutNeed, nil, "his hold ended")
 	T.stub.time = 2265
-	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), false, "the leave ends after 12s")
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), true, "still off Roshan 12s later")
+	T.stub.time = 2273
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), false, "the leave ends after 20s")
 end)
 
 T.test("TakeTurns: Roshan at 5% keeps the take even with nobody healthy", function()
@@ -335,4 +343,25 @@ T.test("IsHittingRoshan / GetProperTarget: a stepped-out hitter still sees Rosha
 		return false
 	end
 	T.eq(g.Fu.IsSteppedOutOfRoshan(g.techies), false, "rotating, but Roshan out of sight")
+end)
+
+T.test("TakeTurns: a Terrorblade illusion tanking counts as a tank, whatever its HP", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700 })
+	local illusion = T.stub.newUnit({
+		name = "npc_dota_hero_terrorblade",
+		team = T.stub.CONSTANTS.TEAM_RADIANT,
+		loc = g.roshan._loc,
+		hp = 300,
+	})
+	illusion.IsIllusion = function()
+		return true
+	end
+	g.roshan._attackTarget = illusion
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	T.stub.time = 2252.2
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "no team leave")
+	T.eq(g.techies._roshStepOutNeed, nil, "Techies goes back while the illusion tanks")
+	T.stub.time = 2253
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), false, "still no team leave 2s on")
+	T.ok(printedWith("rosh-team-leave") == nil, "no rosh-team-leave line")
 end)
