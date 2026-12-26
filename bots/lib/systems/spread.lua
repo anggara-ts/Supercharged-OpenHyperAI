@@ -10,7 +10,10 @@
 --     (LaneAxis); the enemy draft once; per second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell
 --     heroes in it, and their spell's state from enemy_spell_tracker.lua (a table read). No unit list scan.
 --   * When a hold could start: the supports' ability slots (SupportReach), at most every REACH_TTL per bot.
---   * A waiting bot's think only writes its wait (Spread.WaitGoal, Spread.NoteDefendStep) and reads its spot.
+--   * A waiting bot's think only writes its wait (Spread.WaitGoal, Spread.NoteDefendStep, Spread.PushHold) and reads
+--     its spot.
+--   * Spread.RoshanHeld (#87's Roshan fit, several calls per think): its answer is kept per team for Spread.TICK for
+--     the same members; a fresh read is the enemy draft's state and a FollowerCandidate per member.
 --   * The death tag, the cast release and the spell's state come from the cast callback the team already has installed
 --     (enemy_spell_tracker.lua AddCastListener; bramble_probe.lua installs it for every bot): a name lookup per cast.
 --     A listed hero's listed spell is recorded in the tracker (EnemySpells.Record, the game-data cooldown) by this
@@ -991,38 +994,60 @@ end
 -- counts), the one the Roshan hold-back keeps out of the pit: the running kind=roshan hold's follower, else the one it
 -- would pick (SpreadRules.HeldForTake: the same pick and the same enemy-spell read, with the caster seen or not).
 -- Returns its player id and short name, or nil. Its caller (#87's group fit, mode_roshan_generic.lua) counts that
--- member with its spell damage only (SpreadRules.SplitHeld). Never throws.
+-- member with its spell damage only (SpreadRules.SplitHeld). Only bots: a human never reports a wait at the pit, so
+-- the hold-back never holds one. The answer is kept per team for Spread.TICK for the same members (the fit is read
+-- several times per think). Never throws.
 function Spread.RoshanHeld(units)
 	local ok, id, name = pcall(function()
 		local now = DotaTime()
 		local state = State(GetTeam())
-		local hold = state.hold
-		if hold ~= nil and hold.kind == "roshan" then
-			for _, unit in ipairs(units or {}) do
-				if unit:GetPlayerID() == hold.follower then
-					return hold.follower, ShortName(unit)
-				end
-			end
-			return nil, nil
-		end
-		ReadThreat(state, now)
-		local threat = SpreadRules.TakeThreat(state.draft)
-		local candidates = {}
+		local ids = {}
 		for _, unit in ipairs(units or {}) do
-			candidates[#candidates + 1] = FollowerCandidate(unit, unit:GetPlayerID(), nil)
+			ids[#ids + 1] = tostring(unit:GetPlayerID())
 		end
-		local heldId = SpreadRules.HeldForTake(threat, now, candidates)
-		for _, c in ipairs(candidates) do
-			if c.id == heldId then
-				return heldId, ShortName(c.unit)
-			end
+		local key = table.concat(ids, ",")
+		local cached = state.heldCache
+		if cached ~= nil and cached.key == key and now >= cached.at and now - cached.at < Spread.TICK then
+			return cached.id, cached.name
 		end
-		return nil, nil
+		local heldId, heldName = Spread.RoshanHeldNow(state, now, units)
+		state.heldCache = { key = key, at = now, id = heldId, name = heldName }
+		return heldId, heldName
 	end)
 	if not ok then
 		return nil, nil
 	end
 	return id, name
+end
+
+-- Spread.RoshanHeld's read (not kept).
+function Spread.RoshanHeldNow(state, now, units)
+	local hold = state.hold
+	if hold ~= nil and hold.kind == "roshan" then
+		for _, unit in ipairs(units or {}) do
+			if unit:GetPlayerID() == hold.follower then
+				return hold.follower, ShortName(unit)
+			end
+		end
+		return nil, nil
+	end
+	ReadThreat(state, now)
+	local threat = SpreadRules.TakeThreat(state.draft)
+	local candidates = {}
+	for _, unit in ipairs(units or {}) do
+		local pid = unit:GetPlayerID()
+		local okBot, isBot = pcall(IsPlayerBot, pid)
+		if not okBot or isBot then
+			candidates[#candidates + 1] = FollowerCandidate(unit, pid, nil)
+		end
+	end
+	local heldId = SpreadRules.HeldForTake(threat, now, candidates)
+	for _, c in ipairs(candidates) do
+		if c.id == heldId then
+			return heldId, ShortName(c.unit)
+		end
+	end
+	return nil, nil
 end
 
 -- push.lua PushThink (#518, maintainer 2026-12-27: "#518 also cover push"): a bot pushing the lane's target tower or

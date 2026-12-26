@@ -1141,6 +1141,16 @@ T.test("Roshan take: the member the hold-back would keep out, seen or not (#518)
 	T.eq(name, "lion")
 	-- Two members: no hold-back group, nobody held.
 	T.eq(g.Spread.RoshanHeld({ g.bots[1], g.bots[5] }), nil, "fewer than 3: nobody")
+	-- The same members within a second: the kept answer, even when a read would change.
+	T.eq(g.Spread.RoshanHeld(g.bots), g.bots[5]:GetPlayerID(), "read again for these members")
+	local humanId = g.bots[5]:GetPlayerID()
+	_G.IsPlayerBot = function(pid)
+		return pid ~= humanId
+	end
+	T.eq(g.Spread.RoshanHeld(g.bots), humanId, "kept for a second")
+	-- A human pos 5 is never held (he reports no wait at the pit): the bot pos 4 is.
+	T.stub.time = T.stub.time + 1
+	T.eq(g.Spread.RoshanHeld(g.bots), g.bots[4]:GetPlayerID(), "a human is not held, the pos 4 is")
 	restore()
 	local early = spreadGame({ count = 5, time = 300 })
 	T.eq(early.Spread.RoshanHeld(early.bots), nil, "before 6:00: nobody")
