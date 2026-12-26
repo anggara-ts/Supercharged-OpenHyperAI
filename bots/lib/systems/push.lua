@@ -948,9 +948,15 @@ function Push.BaseCreepsEnd(running, now, longDead)
 	return false
 end
 -- The team's advantage window is running (for bots/lib/systems/roshan_window.lua's peek): read within the last 2s.
+-- A window whose hold dropped (Push.WindowHoldTick, #405: the push group can't take its target) is not running for
+-- its readers: the heal-trip and retreat-TP holds, the farm-TP skip, Roshan's yield, the wave watch's base window and
+-- the window walk all let go. Its bookkeeping (lane, target, the hold's re-read) goes on in ReadAdvantage.
 function Push.AdvantageActive(team)
 	local advantage = advantageByTeam[team or GetTeam()]
-	return advantage ~= nil and advantage.desire ~= nil and DotaTime() - (advantage.at or -999) <= 2
+	return advantage ~= nil
+		and advantage.desire ~= nil
+		and not advantage.holdDropped
+		and DotaTime() - (advantage.at or -999) <= 2
 end
 -- The running advantage window's why and the seconds until its first dead enemy respawns (for the heal-trip hold in
 -- ability_item_usage_generic.lua, PushRules.HealTripHold), else nil. Third and fourth: the enemy heroes dead now, and
@@ -2996,6 +3002,11 @@ function Push.GetPushDesireHelper(bot, lane)
 		return NoPush(bot, "small-threat-sent")
 	end
 	local advDesire = (not gameState.isLaningPhase) and adv.desire or nil
+	-- The window's hold drops when the bots left in the push group can't take its target (#405,
+	-- Push.WindowHoldTick): the push goes back to its normal desire and caps.
+	if advDesire ~= nil and Push.WindowHoldTick(bot, adv) then
+		advDesire = nil
+	end
 	if advDesire ~= nil then
 		maxPushDesire = math.max(maxPushDesire, advDesire)
 	end
@@ -7099,6 +7110,7 @@ local function LogPushGate(bot, lane, desire)
 	if
 		adv ~= nil
 		and adv.desire ~= nil
+		and not adv.holdDropped
 		and adv.startAt ~= nil
 		and desire < 0.5
 		and (adv.lane == nil or adv.lane == lane)
@@ -8684,6 +8696,11 @@ function Push.PushThink(bot, lane)
 	if Push.HealTripHeldThink(bot, lane) then
 		return
 	end
+	-- A window whose outer tower is far or unseen: the group walks to it when it would take it (#405 game 236,
+	-- Push.WindowAdvanceThink), before the walk back to our lane front below.
+	if Push.WindowAdvanceThink(bot, lane) then
+		return
+	end
 	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
 	-- alternated every few seconds at the enemy T4 with no enemy near (game 101 t=1109-1120, 1503-1514).
 	if Push.StepHoldThink(bot, lane) then
@@ -9820,6 +9837,283 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
+end
+-- The tower values from bots/lib/data/game_values.lua, read once (false: the file is missing in this build; the
+-- window walk's gate then says no-data and the hold read keeps the hold).
+function Push.WindowGameValues()
+	if Push.gameValues == nil then
+		local okData, values = pcall(require, GetScriptDirectory() .. "/lib/data/game_values")
+		Push.gameValues = okData and type(values) == "table" and values or false
+	end
+	return Push.gameValues
+end
+-- A group's read on a window target (the window walk and the window's hold read, #405): units (ours), the target
+-- tower and its values (game_values.lua Tower[tier]). Returns their attack damage on it per second after its armor
+-- (TempoRules.HeroBuildingDmg5s / 5), how many heroes that is, and their mean walk in seconds into attack range (the
+-- straight line x WINDOW_ADVANCE_PATH_FACTOR; nil: no hero read). A unit whose reads fail is left out.
+function Push.WindowGroupRead(units, target, towerValues)
+	local armor = towerValues ~= nil and towerValues.ArmorPhysical or 0
+	local armorShare = 1 - 0.06 * armor / (1 + 0.06 * math.abs(armor))
+	local hits, walkSum = {}, 0
+	for _, ally in ipairs(units) do
+		if ally ~= nil and not ally:IsNull() and ally:IsAlive() and not ally:IsIllusion() then
+			local okHit, hit, allyWalk = pcall(function()
+				local reach = ally:GetAttackRange() + ally:GetBoundingRadius()
+				return {
+					damage = (ally:GetAttackDamage() or 0) * armorShare,
+					secondsPerAttack = ally:GetSecondsPerAttack() or 1,
+				},
+					math.max(0, GetUnitToUnitDistance(ally, target) * PushRules.WINDOW_ADVANCE_PATH_FACTOR - reach)
+						/ math.max(100, ally:GetCurrentMovementSpeed() or 0)
+			end)
+			if okHit and type(hit) == "table" and type(allyWalk) == "number" then
+				hits[#hits + 1] = hit
+				walkSum = walkSum + allyWalk
+			end
+		end
+	end
+	local heroes = #hits
+	return TempoRules.HeroBuildingDmg5s(hits) / 5, heroes, heroes > 0 and walkSum / heroes or nil
+end
+-- The window walk to a far or unseen outer tower (#405, game 236 18:28-18:51; PushRules.WindowAdvance): in a window on
+-- this lane whose target is a T1 or T2, the group walks to it when it would take it on arrival, instead of waiting for
+-- creeps at our lane front (which was at our own T2). The group's read is ours within 1600 of this bot: their attack
+-- damage on the tower after its armor, their mean walk (straight line x WINDOW_ADVANCE_PATH_FACTOR) into attack range.
+-- An unseen tower is not asked anything (the engine refuses or fakes reads on unseen units, docs/BOT_API_RUNTIME.md):
+-- its HP, armor and damage come from bots/lib/data/game_values.lua (StatusHealth, ArmorPhysical, TowerDps; from
+-- npc_units.txt); a seen one gives its HP. The walk goes to the push's approach spot (the tower, our attack range
+-- toward our fountain); once the tower is seen within WINDOW_ADVANCE_NEAR the push's own steps take it. Returns true
+-- when it gave an order. Line (on a change of act / why, else every 5s per bot, only while the window's target is out
+-- of the push's reach): [SHy-PUSH] window-advance act=walk|skip why= lane= target= dist= seen= left= fallSecs= dps=
+-- heroes= walk= towerHp= hp=.
+function Push.WindowAdvanceThink(bot, lane)
+	local windowOn, windowLeft, target = Push.AdvantageWindowOnLane(lane)
+	if not windowOn or target == nil then
+		return false
+	end
+	-- The tier from the name: no other read on a tower that may be unseen.
+	local name = target:GetUnitName()
+	local tier = tonumber(string.match(name, "_tower(%d)"))
+	local seen = target:CanBeSeen()
+	local dist = GetUnitToUnitDistance(bot, target)
+	-- The gate's first answers (not-outer, near) before the reads below: at the tower this runs every think.
+	if tier ~= 1 and tier ~= 2 or seen and dist <= PushRules.WINDOW_ADVANCE_NEAR then
+		return false
+	end
+	local GameValues = Push.WindowGameValues()
+	local towerValues = GameValues and GameValues.Tower ~= nil and GameValues.Tower[tier] or nil
+	local enemiesNear = 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			enemiesNear = enemiesNear + 1
+		end
+	end
+	local s = {
+		window = true,
+		tier = tier,
+		dist = dist,
+		seen = seen,
+		enemiesNear = enemiesNear,
+		recentlyHit = bot:WasRecentlyDamagedByAnyHero(3),
+		creepsOnMe = bot:WasRecentlyDamagedByCreep(1.0),
+		hp = Fu.GetHP(bot),
+		alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {}),
+		hasData = towerValues ~= nil,
+	}
+	local act, why, fallSecs = nil, PushRules.WindowAdvanceGate(s), nil
+	if why == "no-window" or why == "not-outer" or why == "near" then
+		return false
+	end
+	local dps, heroes, walk = 0, 0, nil
+	if why == nil then
+		dps, heroes, walk =
+			Push.WindowGroupRead(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {}, target, towerValues)
+		local okTowerDps, towerDps = pcall(function()
+			return bot:GetActualIncomingDamage(GameValues.TowerDps(tier) or 0, DAMAGE_TYPE_PHYSICAL)
+		end)
+		s.windowLeft = windowLeft
+		s.windowDps = dps
+		s.heroes = heroes
+		s.walk = walk
+		s.towerHp = seen and target:GetHealth() or towerValues.StatusHealth
+		s.towerDps = okTowerDps and type(towerDps) == "number" and towerDps or 0
+		s.health = bot:GetHealth()
+		-- Backdoor protection: the T2s have it, the T1s not (npc_units.txt; as Push.TowerNoCreepHoldThink).
+		s.backdoor = tier >= 2
+		act, why, fallSecs = PushRules.WindowAdvance(s)
+	end
+	local now = DotaTime()
+	local logKey = tostring(act) .. "|" .. tostring(why)
+	-- A change prints at once unless the last line is under a second old (the gate's enemies / creeps can flip).
+	if
+		(
+			bot._windowAdvanceLogKey ~= logKey and now >= (bot._windowAdvanceLogAt or -999) - 4
+			or now >= (bot._windowAdvanceLogAt or -999)
+		) and not Fu.IsMeepoClone(bot)
+	then
+		bot._windowAdvanceLogKey, bot._windowAdvanceLogAt = logKey, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-advance act=%s why=%s lane=%s target=%s dist=%d seen=%s left=%s fallSecs=%s dps=%d heroes=%d walk=%s towerHp=%s hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				act or "skip",
+				tostring(why),
+				tostring(lane),
+				(string.gsub(name, "npc_dota_", "")),
+				math.floor(dist),
+				tostring(seen),
+				windowLeft ~= nil and string.format("%.0f", windowLeft) or "-",
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(dps),
+				heroes,
+				walk ~= nil and string.format("%.1f", walk) or "-",
+				s.towerHp ~= nil and tostring(math.floor(s.towerHp)) or "-",
+				s.hp
+			)
+		)
+	end
+	if act ~= "walk" then
+		return false
+	end
+	-- A building's location reads in fog (global_overrides.lua answers nil only for an unseen non-building).
+	local towerLoc = target:GetLocation()
+	if towerLoc == nil then
+		return false
+	end
+	-- A held step from before the walk (Push.StepHoldThink) would order the old step again: it ends here.
+	bot._stepHold = nil
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, bot:GetAttackRange())
+	bot:Action_MoveToLocation(add(spot, RandomVector(50)))
+	return true
+end
+-- The window's hold read (#405, PushRules.WindowHoldDrop; maintainer, 2026-12-23: "yes drop if the reading after
+-- headcount reassigned will not reach the push target"). Per team, from any bot's push desire (GetPushDesireHelper),
+-- so it is read again while the bots are out of push mode too. The push group is our heroes alive and not in a defend
+-- mode (Fu.IsDefending: a bot that went to defend is out of it, whoever sent it); a human counts while alive. It is
+-- read on the window's first target, on a new target, and on a headcount that changed and stayed
+-- PushRules.WINDOW_HOLD_SETTLE seconds, and while dropped every PushRules.WINDOW_HOLD_DROPPED_REREAD seconds
+-- (PushRules.WindowHoldReread); between those the last read stands (adv.hold).
+-- The read is the window walk's own (Push.WindowGroupRead, PushRules.TowerNoCreepWindowGo) on the whole group: its
+-- damage on the target after armor, its mean walk, the tower's HP (seen) or game_values.lua's (unseen), the backdoor
+-- protection of a T2 with no creep of ours within 900 of it (npc_abilities.txt backdoor_protection radius 900), the
+-- tower's hits on the group's mean HP. Returns true while the hold is dropped (adv.holdDropped, which also ends the
+-- window for Push.AdvantageActive's readers). Line (per team, on a read of a T1/T2 target whose answer, headcount or
+-- target changed):
+-- [SHy-PUSH] window-drop|window-hold why= group= need= lane= target= seen= left= fallSecs= dps= walk= towerHp= was=.
+function Push.WindowHoldTick(bot, adv)
+	-- The hold read starts again with each window: a hold kept from another window (its startAt) is cleared.
+	if adv ~= nil and adv.hold ~= nil and adv.hold.startAt ~= adv.startAt then
+		adv.hold, adv.holdDropped = nil, nil
+	end
+	if adv == nil or adv.desire == nil or adv.lane == nil then
+		return false
+	end
+	local target = Push.IsBuildingStanding(adv.laneTarget) and adv.laneTarget or nil
+	if target == nil then
+		adv.holdDropped = nil
+		return false
+	end
+	local now = DotaTime()
+	local h = adv.hold
+	if h ~= nil and now - (h.at or -999) < 0.5 then
+		return adv.holdDropped == true
+	end
+	local members = {}
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and member:IsAlive() and not Fu.IsDefending(member) then
+			members[#members + 1] = member
+		end
+	end
+	local group = #members
+	local name = target:GetUnitName()
+	local reread, since = PushRules.WindowHoldReread(h, group, name, now)
+	if h == nil then
+		h = { startAt = adv.startAt }
+		adv.hold = h
+	end
+	h.at = now
+	if not reread then
+		h.pending, h.pendingSince = since ~= nil and group or nil, since
+		return adv.holdDropped == true
+	end
+	local wasGroup, wasTarget, wasDropped = h.group, h.target, adv.holdDropped == true
+	h.group, h.target, h.readAt, h.pending, h.pendingSince = group, name, now, nil, nil
+	-- The tier from the name: no other read on a tower that may be unseen.
+	local tier = tonumber(string.match(name, "_tower(%d)"))
+	local seen = target:CanBeSeen()
+	local near = false
+	if seen then
+		for _, member in ipairs(members) do
+			if GetUnitToUnitDistance(member, target) <= PushRules.WINDOW_ADVANCE_NEAR then
+				near = true
+				break
+			end
+		end
+	end
+	local GameValues = Push.WindowGameValues()
+	local towerValues = GameValues and GameValues.Tower ~= nil and tier ~= nil and GameValues.Tower[tier] or nil
+	local s = { tier = tier, near = near, group = group, hasData = towerValues ~= nil, windowLeft = adv.minLeft }
+	if (tier == 1 or tier == 2) and towerValues ~= nil then
+		s.windowDps, s.heroes, s.walk = Push.WindowGroupRead(members, target, towerValues)
+		s.towerHp = seen and target:GetHealth() or towerValues.StatusHealth
+		local incoming, health, read = 0, 0, 0
+		for _, member in ipairs(members) do
+			local okTowerDps, towerDps = pcall(function()
+				return member:GetActualIncomingDamage(GameValues.TowerDps(tier) or 0, DAMAGE_TYPE_PHYSICAL)
+			end)
+			if okTowerDps and type(towerDps) == "number" then
+				incoming, health, read = incoming + towerDps, health + member:GetHealth(), read + 1
+			end
+		end
+		s.towerDps = read > 0 and incoming / read or 0
+		s.health = read > 0 and health / read or 0
+		-- Backdoor protection: the T2s have it, the T1s not (npc_units.txt); a creep of ours within its 900 turns it off.
+		s.backdoor = tier >= 2
+		if s.backdoor then
+			local towerLoc = target:GetLocation()
+			for _, creep in ipairs(towerLoc ~= nil and GetUnitList(UnitType.AlliedCreeps) or {}) do
+				if
+					creep ~= nil
+					and not creep:IsNull()
+					and creep:IsAlive()
+					and GetUnitToLocationDistance(creep, towerLoc) <= 900
+				then
+					s.backdoor = false
+					break
+				end
+			end
+		end
+	end
+	local dropped, why, fallSecs = PushRules.WindowHoldDrop(s)
+	adv.holdDropped, h.dropped = dropped or nil, dropped
+	if (tier == 1 or tier == 2) and (dropped ~= wasDropped or group ~= wasGroup or name ~= wasTarget) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-%s why=%s group=%d need=%d lane=%s target=%s seen=%s left=%s fallSecs=%s dps=%d walk=%s towerHp=%s was=%s by=%s",
+				now,
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				dropped and "drop" or "hold",
+				tostring(why),
+				group,
+				PushRules.WINDOW_ADVANCE_ALLIES,
+				tostring(adv.lane),
+				(string.gsub(name, "npc_dota_", "")),
+				tostring(seen),
+				adv.minLeft ~= nil and string.format("%.0f", adv.minLeft) or "-",
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(s.windowDps or 0),
+				s.walk ~= nil and string.format("%.1f", s.walk) or "-",
+				s.towerHp ~= nil and tostring(math.floor(s.towerHp)) or "-",
+				wasGroup ~= nil and tostring(wasGroup) or "-",
+				ShortHeroName(bot)
+			)
+		)
+	end
+	return dropped
 end
 -- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
 Push.stepOutFrontByTeam = {}
@@ -11928,7 +12222,7 @@ function Push.RoshanFirstState(bot)
 		baseOpen = baseOpen,
 		roshAlive = Fu.IsRoshanAlive(),
 		ourAegis = gameState.hasAegis == true,
-		advantage = adv.desire ~= nil and not gameState.isLaningPhase,
+		advantage = adv.desire ~= nil and not adv.holdDropped and not gameState.isLaningPhase,
 		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot),
 		ahead = ahead,
 		pressureLanes = pressure,
