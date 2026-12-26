@@ -530,51 +530,48 @@ async function main() {
 
 	const games = [];
 	let current = null;
-	const lines = [];
+	// One console at a time: all of them (1.5 GB after 250 games) as one list of lines ran out of memory (2026-12-27).
 	for (const log of logs) {
 		const id = path.basename(log).match(/^console\.(\d+)\.log$/)[1];
 		for (const line of fs.readFileSync(log, "utf8").split(/\r?\n/)) {
-			lines.push({ line, id });
-		}
-	}
-	for (const { line, id } of lines) {
-		const m = normTags(line).match(MARKER);
-		if (m) {
-			const [, phase, team, rest] = m;
-			const rank = PHASE_RANK[phase];
-			const wentBack = current !== null && current.rank[team] !== undefined && rank < current.rank[team];
-			if (phase !== "end" && (current === null || current.ended || wentBack)) {
-				current = newGame(games.length + 1);
-				games.push(current);
+			const m = normTags(line).match(MARKER);
+			if (m) {
+				const [, phase, team, rest] = m;
+				const rank = PHASE_RANK[phase];
+				const wentBack = current !== null && current.rank[team] !== undefined && rank < current.rank[team];
+				if (phase !== "end" && (current === null || current.ended || wentBack)) {
+					current = newGame(games.length + 1);
+					games.push(current);
+				}
+				if (current !== null) {
+					current.rank[team] = Math.max(current.rank[team] ?? rank, rank);
+					current.matchId = current.matchId || id;
+					current.version = current.version || field(rest, "version");
+					if (phase === "game") {
+						current.radiant = current.radiant || field(rest, "radiant");
+						current.dire = current.dire || field(rest, "dire");
+					} else if (phase === "end") {
+						current.ended = true;
+						current.winner = current.winner || field(rest, "winner");
+						current.endBy = current.endBy || "bot marker";
+					}
+				}
 			}
 			if (current !== null) {
-				current.rank[team] = Math.max(current.rank[team] ?? rank, rank);
-				current.matchId = current.matchId || id;
-				current.version = current.version || field(rest, "version");
-				if (phase === "game") {
-					current.radiant = current.radiant || field(rest, "radiant");
-					current.dire = current.dire || field(rest, "dire");
-				} else if (phase === "end") {
+				const end = engineEnd(line);
+				if (end) {
 					current.ended = true;
-					current.winner = current.winner || field(rest, "winner");
-					current.endBy = current.endBy || "bot marker";
+					if (!current.winner || current.winner === "unknown") {
+						current.winner = end.winner;
+					}
+					current.endBy = current.endBy || end.by;
+					if (end.t != null) {
+						current.endClock = end.t;
+					}
 				}
+				current.lines.push(line);
+				current.matchId = current.matchId || id;
 			}
-		}
-		if (current !== null) {
-			const end = engineEnd(line);
-			if (end) {
-				current.ended = true;
-				if (!current.winner || current.winner === "unknown") {
-					current.winner = end.winner;
-				}
-				current.endBy = current.endBy || end.by;
-				if (end.t != null) {
-					current.endClock = end.t;
-				}
-			}
-			current.lines.push(line);
-			current.matchId = current.matchId || id;
 		}
 	}
 
