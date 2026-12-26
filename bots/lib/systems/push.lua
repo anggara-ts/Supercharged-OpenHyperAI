@@ -1880,6 +1880,27 @@ function Push.PushThink(bot, lane)
 	if Fu.TryDenyAllyHero(bot) then
 		return
 	end
+	-- #518 (maintainer 2026-12-27: "#518 also cover push"): a push of 4+ at the lane's tower or barracks against a big
+	-- area spell keeps one support behind the other pushers, in cast range (spread.lua PushHold; [SHy-SPREAD] holdback
+	-- why=push kind=push). At its spot it hits only a lane creep already in attack range.
+	do
+		local building = getLaneTargetBuilding(lane)
+		if building ~= nil and Fu.IsValidBuilding(building) and (building:IsTower() or isBarracks(building)) then
+			local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+			local holdSpot = Spread.PushHold(bot, lane, building:GetLocation())
+			if holdSpot ~= nil then
+				local creeps = GetUnitToLocationDistance(bot, holdSpot) <= 150
+						and bot:GetNearbyLaneCreeps(bot:GetAttackRange(), true)
+					or {}
+				if #creeps > 0 and Fu.CanBeAttacked(creeps[1]) then
+					bot:Action_AttackUnit(creeps[1], true)
+				else
+					bot:Action_MoveToLocation(holdSpot)
+				end
+				return
+			end
+		end
+	end
 	local enemyFountainTpPoint = GetTeam() == Team.Radiant and direFountainTpPoint or radiantFountainTpPoint
 	local botUnit = bot
 	if getLocationToLocationDistance(bot:GetLocation(), enemyFountainTpPoint) < 1500 then

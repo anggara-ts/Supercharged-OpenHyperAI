@@ -20,6 +20,12 @@
 --     on cooldown (UltState). The hold ends when that spell is cast, not on any other cast (game 231 t=1566: Fatal
 --     Bonds ended the hold and Rain of Chaos came 2s later, caught=5). The Roshan pit is a wait too (kind "roshan":
 --     only the follower gets a spot, outside the pit; the hitters keep hitting).
+--   * Push (maintainer 2026-12-27 on #518: "#518 also cover push"): a push of PUSH_MIN_GROUP+ of ours at the lane's
+--     target tower or barracks is a wait too (kind "push", every pusher's wait at the building): one support of it is
+--     held back the same way, behind the other pushers (PushCentre), no farther than its longest spell reaches
+--     (CastReach: it stays in cast range of the fight). The threat there is a listed hero alive with his spell not known
+--     on cooldown, unseen or seen within SEEN_NEAR of the pushers (game 257 t=1835-1846: Reverse Polarity caught 4 of
+--     Dire's 5 pushers at the Radiant bottom T2, hold=off, and all five died).
 --   * The death tag: a listed area spell cast near a bot just before it died.
 local SpreadRules = {}
 
@@ -32,6 +38,13 @@ SpreadRules.GROUP_RADIUS = 800
 -- REARM seconds after a release.
 SpreadRules.HOLD_AFTER = 360
 SpreadRules.HOLD_MIN_GROUP = 3
+-- A push group needs at least this many pushers (maintainer plan 2026-12-27 for #518: "a group of 4 or more of ours
+-- pushes a building"); a push of 3 is unchanged.
+SpreadRules.PUSH_MIN_GROUP = 4
+-- A bot in push mode reports a push wait at the lane's target building while it stands within this of it (the hitters
+-- at attack range and the ones walking up); the push hold-back's follower also within PUSH_NEAR + HOLD_MAX, so its spot
+-- behind the pushers does not take it out of the group (why=left).
+SpreadRules.PUSH_NEAR = 1600
 SpreadRules.HOLD_QUIET = 10
 SpreadRules.REARM = 10
 -- A hold ends (why=left) when its follower has had no hold-back spot (no wait in a group of HOLD_MIN_GROUP+) for this
@@ -93,6 +106,35 @@ for spell, entry in pairs(SpreadRules.AREA) do
 	end
 end
 
+-- The smallest wait group of this kind that gets a hold-back: PUSH_MIN_GROUP for a push, else HOLD_MIN_GROUP.
+function SpreadRules.MinGroup(kind)
+	return kind == "push" and SpreadRules.PUSH_MIN_GROUP or SpreadRules.HOLD_MIN_GROUP
+end
+
+-- Whether a pushing bot dist from the lane's target building reports a push wait there (follower: it is the running
+-- push hold-back's follower).
+function SpreadRules.PushWait(dist, follower)
+	if dist == nil then
+		return false
+	end
+	return dist <= SpreadRules.PUSH_NEAR + (follower and SpreadRules.HOLD_MAX or 0)
+end
+
+-- The centre of a push group: the mean of the pushers' own positions (points: { id =, x =, y = }) with the follower
+-- (excludeId) left out, so its spot does not drift back with it. nil, nil with no point left.
+function SpreadRules.PushCentre(points, excludeId)
+	local sx, sy, n = 0, 0, 0
+	for _, point in ipairs(points or {}) do
+		if excludeId == nil or point.id ~= excludeId then
+			sx, sy, n = sx + point.x, sy + point.y, n + 1
+		end
+	end
+	if n == 0 then
+		return nil, nil
+	end
+	return sx / n, sy / n
+end
+
 local function Clamp(value, low, high)
 	if value < low then
 		return low
@@ -105,6 +147,21 @@ end
 
 local function Distance(ax, ay, bx, by)
 	return math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+end
+
+-- A push group's size (MinGroup): its pushers (reporting, the bots in push mode with a push wait) plus our other living
+-- heroes (others: { x =, y = }, any mode) within PUSH_BODIES of the pushers' centre (cx, cy). Game 257 t=1835-1841: three
+-- Dire bots in push mode at the Radiant bottom T2, Naga and Invoker farming the camp beside them; Earthshaker's pack
+-- line read allies430=4, and Reverse Polarity caught 4. Only a pusher can be the follower (push.lua moves it).
+SpreadRules.PUSH_BODIES = 700
+function SpreadRules.PushSize(reporting, others, cx, cy)
+	local size = reporting or 0
+	for _, other in ipairs(others or {}) do
+		if Distance(other.x, other.y, cx, cy) <= SpreadRules.PUSH_BODIES then
+			size = size + 1
+		end
+	end
+	return size
 end
 
 -- The follower's distance behind the group's centre for a spell of this radius.
@@ -266,6 +323,25 @@ function SpreadRules.Reach(spells)
 	return best, bestName
 end
 
+-- How far a support's spells reach in a push hold-back, so it stays in cast range of the fight: its longest ally spell
+-- (Reach), or its longest unit- or point-target spell of any target team (a stun, a nuke) when that is longer. Returns
+-- the reach and its spell's name, or nil, nil.
+function SpreadRules.CastReach(spells)
+	local best, bestName = SpreadRules.Reach(spells)
+	for _, spell in ipairs(spells or {}) do
+		local behavior = spell.behavior or 0
+		if
+			bit.band(behavior, BEHAVIOR_PASSIVE) == 0
+			and bit.band(behavior, BEHAVIOR_UNIT_TARGET + BEHAVIOR_POINT) ~= 0
+			and (spell.range or 0) > 0
+			and (best == nil or spell.range > best)
+		then
+			best, bestName = spell.range, spell.name
+		end
+	end
+	return best, bestName
+end
+
 -- The follower's distance behind the centre, and whether its ally spells reach the centre from there: base
 -- (HoldDistance, or the Roshan pit's), no farther than its reach (Reach; nil: no ally spell, base), and never nearer
 -- than the spell's radius + COVER_CLEAR (nor than base when base is nearer still).
@@ -315,6 +391,54 @@ function SpreadRules.PickFollower(candidates)
 	return best and best.id or nil, skipped, far
 end
 
+-- The Roshan take's prediction of the hold-back (maintainer 2026-12-27 on #518: "since the support no longer be able to
+-- hit roshan from outside pit, do you need to adjust the strength calculation to start roshan?"). The fit is read at
+-- the call and the commit, before the hold-back can start at the pit (game 257: Radiant committed at t=1438, and
+-- Techies was held back from t=1453), and the caster's sight changes in between. So the threat is the first listed hero
+-- in the enemy draft (spread.lua's draft entries { vs =, spell =, radius =, alive =, ult = }) alive with his spell not
+-- known on cooldown, seen or not. nil: none.
+function SpreadRules.TakeThreat(draft)
+	for _, entry in ipairs(draft or {}) do
+		if entry.alive and entry.ult ~= "cooldown" then
+			return entry
+		end
+	end
+	return nil
+end
+
+-- The member a Roshan take's hold-back would keep out: threat (TakeThreat), now (DotaTime), candidates (the members
+-- the take counts, as PickFollower takes them, toGroup nil: they are not at the pit yet). The same gates as a hold's
+-- start (HOLD_AFTER, MinGroup "roshan") and the same pick (PickFollower: a ranged pos 5, else 4; never Io, a core or a
+-- melee support). Returns its id or nil.
+function SpreadRules.HeldForTake(threat, now, candidates)
+	candidates = candidates or {}
+	if threat == nil or threat.ult == "cooldown" or (now or 0) < SpreadRules.HOLD_AFTER then
+		return nil
+	end
+	if #candidates < SpreadRules.MinGroup("roshan") then
+		return nil
+	end
+	return (SpreadRules.PickFollower(candidates))
+end
+
+-- The Roshan group fit's inputs with the held member (HeldForTake) counted by its spell damage only: no right-click
+-- damage, no tanking HP, not in the average HP. members: { { id =, dps = (right-click per second), spellDps =, hp =,
+-- maxHp =, roshDps = }, ... } (#87's TakeTimeNeeded members). Returns the members without the held one, their
+-- right-click dps, the spell dps of all (the held one's included), and the held member (nil: none of them).
+function SpreadRules.SplitHeld(members, heldId)
+	local kept, groupDps, spellDps, held = {}, 0, 0, nil
+	for _, member in ipairs(members or {}) do
+		spellDps = spellDps + (member.spellDps or 0)
+		if heldId ~= nil and member.id == heldId then
+			held = member
+		else
+			kept[#kept + 1] = member
+			groupDps = groupDps + (member.dps or 0)
+		end
+	end
+	return kept, groupDps, spellDps, held
+end
+
 -- One step of the team's hold-back (once a second). hold: the current hold or nil ({ vs =, spell =, radius =,
 -- follower =, since =, lastThreat = }). s: now, gameTime (DotaTime), rearmAt, threat (nil, or { vs =, spell =,
 -- radius =, ult = }: a listed hero in the enemy draft, alive and out of sight; ult: its spell's UltState), groupN (the
@@ -325,7 +449,9 @@ end
 -- walked into a fight since the hold started: a defend fight step, IsDefendFight, or the attack mode; it ends the hold
 -- at once, not LEFT_AFTER later: game 243 t=2757-2759), casterNear (the held hero is in sight within SEEN_NEAR of the
 -- group and his spell is not known on cooldown), followerOut (the hold's follower has no
--- wait in a group of HOLD_MIN_GROUP+ this pass, so it gets no hold-back spot: it left the wait, LEFT_AFTER).
+-- wait in a group of its kind's MinGroup this pass, so it gets no hold-back spot: it left the wait, LEFT_AFTER), kind
+-- (the largest group's kind: a push needs PUSH_MIN_GROUP and starts why=push, the others why=unseen; a hold keeps the
+-- kind it started with).
 -- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
 function SpreadRules.HoldStep(hold, s)
 	local now = s.now
@@ -351,7 +477,7 @@ function SpreadRules.HoldStep(hold, s)
 			hold.outSince = nil
 		end
 		local threatened = s.casterNear or s.threat ~= nil and s.threat.vs == hold.vs
-		if threatened and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP then
+		if threatened and (s.groupN or 0) >= SpreadRules.MinGroup(hold.kind) then
 			hold.lastThreat = now
 		end
 		if now - (hold.lastThreat or hold.since) >= SpreadRules.HOLD_QUIET then
@@ -366,7 +492,7 @@ function SpreadRules.HoldStep(hold, s)
 		and not s.fight
 		and (s.gameTime or 0) >= SpreadRules.HOLD_AFTER
 		and now >= (s.rearmAt or -1)
-		and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP
+		and (s.groupN or 0) >= SpreadRules.MinGroup(s.kind)
 	then
 		return {
 			vs = s.threat.vs,
@@ -377,9 +503,10 @@ function SpreadRules.HoldStep(hold, s)
 			reach = s.followerReach,
 			since = now,
 			lastThreat = now,
+			kind = s.kind,
 		},
 			"start",
-			"unseen"
+			s.kind == "push" and "push" or "unseen"
 	end
 	return nil, nil, nil
 end

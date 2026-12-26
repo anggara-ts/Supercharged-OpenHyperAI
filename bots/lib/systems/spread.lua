@@ -24,18 +24,28 @@
 --   StableOffset too (SpreadRules.IsDefendWait).
 --   mode_roshan_generic.lua Think: a bot about to hit Roshan (the join and the go-in) reports a wait at the pit
 --   (RoshanHold, kind "roshan"); the hold-back follower gets a spot ROSHAN_BACK from the pit toward our fountain
---   (the gather's rally point).
--- Nothing changes while a bot walks into a fight, hits something, or is in another mode.
+--   (the gather's rally point). While it holds, the follower carries `_roshHoldbackUntil` (DotaTime() + 1, refreshed
+--   every think; read on other branches by #594's Fu.IsSteppedOutOfRoshan and #396's Techies Sticky Bomb rule).
+--   push.lua PushThink (#518, maintainer 2026-12-27: "#518 also cover push"): a bot in push mode near the lane's target
+--   tower or barracks reports a push wait at it (PushHold, kind "push"); a group of SpreadRules.PUSH_MIN_GROUP (its
+--   pushers plus our heroes of any mode beside them, PushSize) against a listed hero alive with his spell not known on
+--   cooldown, unseen or seen within SEEN_NEAR, holds one pusher back behind the others, no farther than its longest
+--   spell reaches (CastReach). Called after TryDenyAllyHero, before the rest of PushThink (also #87's version).
+--   mode_roshan_generic.lua's group fit (#87's branch): Spread.RoshanHeld names the member the Roshan hold-back would
+--   keep out, and SpreadRules.SplitHeld counts it with its spell damage only.
+-- Nothing else changes while a bot walks into a fight, hits something, or is in another mode.
 --
 -- Logs:
 --   [SHy-SPREAD] t= <hero> pack mode= allies430= allies700= closest= spot= slot= : a bot in a push, defend or team-roam
---     mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it reports (-: none), slot= back
+--     mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it reports (defend, glyph, roshan,
+--     push; -: none), slot= back
 --     (it is the hold-back follower) or -.
 --   [SHy-SPREAD] t= <hero> error where=tick err= : the team pass failed (at most every 30s).
---   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= ult= (ready | unknown) pos= (the follower's
---     team position) reach= reachBy= (its longest ally spell and that spell, SpreadRules.Reach; -1 / -: none, held at the
---     usual distance) covers= (yes: dist= is within reach; no: the spell reaches less than radius + COVER_CLEAR, so it
---     stands just outside) toGroup= (the follower's distance to the group's centre when picked: FOLLOWER_NEAR at most)
+--   [SHy-SPREAD] t= holdback hero= vs= why=unseen (kind=push: why=push) spell= dist= group= kind= ult= (ready |
+--     unknown) pos= (the follower's team position) reach= reachBy= (its longest ally spell and that spell,
+--     SpreadRules.Reach; a push: its longest spell of any kind, CastReach; -1 / -: none, held at the usual distance)
+--     covers= (yes: dist= is within reach; no: the spell reaches less than radius + COVER_CLEAR, so it stands just
+--     outside) toGroup= (the follower's distance to the group's centre when picked: FOLLOWER_NEAR at most)
 --     / holdback-end hero=
 --     vs= why= (dead | cast | fight | joined: the follower walked into a fight, joinStep= | left: the follower had no
 --     hold-back spot for LEFT_AFTER | quiet) held= back= maxBack=
@@ -44,6 +54,7 @@
 --     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured) group= (the size of the
 --     follower's wait group at the end; 0: it has no wait. why=left with group=0: it left its wait; 1-2: the others left)
 --     joinStep= (why=joined: the defend step that took it in, SpreadRules.IsDefendFight, or attack-mode; else -)
+--     kind= (the hold's kind: defend, glyph, roshan or push)
 --   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee | far: SpreadRules.FollowerSkip) next= (the
 --     follower picked instead, -: nobody) vs= kind= dist= (the hero's distance to the group's centre) : the hero the pick
 --     passed over, when a hold starts, or every SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
@@ -52,7 +63,7 @@
 --     follower= out= (the follower stood outside the radius: yes | no | -) endWhy= endAgo= : a listed enemy area
 --     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded);
 --     caughtSpread= (the mean distance between the caught heroes, 0 with fewer than two), near= (our heroes within the
---     radius + NEAR_MARGIN of the cast point).
+--     radius + NEAR_MARGIN of the cast point), kind= (the running or just-ended hold's kind: defend, glyph, roshan, push; -).
 --   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
 local Spread = {}
 
@@ -297,7 +308,9 @@ local function SupportReach(unit)
 		end)
 		add(ok and ability or nil)
 	end
-	return SpreadRules.Reach(spells)
+	local reach, by = SpreadRules.Reach(spells)
+	local castReach, castBy = SpreadRules.CastReach(spells)
+	return reach, by, castReach, castBy
 end
 
 -- enemy_spell_tracker.lua (required once; nil when it does not load).
@@ -308,6 +321,17 @@ local function Tracker()
 		tracker = ok and module or false
 	end
 	return tracker or nil
+end
+
+-- Whether a draft entry's hero is in sight within SpreadRules.SEEN_NEAR of (x, y).
+local function SeenNear(entry, x, y)
+	local okSeen, info = pcall(GetHeroLastSeenInfo, entry.pid)
+	local last = okSeen and type(info) == "table" and info[1] or nil
+	if last == nil or last.location == nil or (last.time_since_seen or 999) > SpreadRules.UNSEEN_AFTER then
+		return false
+	end
+	local dx, dy = last.location.x - x, last.location.y - y
+	return dx * dx + dy * dy <= SpreadRules.SEEN_NEAR * SpreadRules.SEEN_NEAR
 end
 
 -- The listed spell of a draft entry: its state (SpreadRules.UltState) and when it was last reported cast (nil: never).
@@ -325,8 +349,9 @@ end
 
 -- The enemy draft's listed area-spell heroes (read once), each { pid =, hero =, vs =, spell =, radius =, alive =,
 -- ult = }; refreshes alive and ult, and returns the first alive one out of sight whose spell is not known on cooldown
--- (a second listed hero still gets a hold while the first one's spell is down), or nil.
-local function ReadThreat(state, now)
+-- (a second listed hero still gets a hold while the first one's spell is down), or nil. near ({ x =, y = }, a push
+-- group's centre; nil for the other kinds): a hero in sight within SEEN_NEAR of it counts too (#518 push).
+local function ReadThreat(state, now, near)
 	if state.draft == nil then
 		local draft = {}
 		local ok = pcall(function()
@@ -359,7 +384,7 @@ local function ReadThreat(state, now)
 			local okSeen, info = pcall(GetHeroLastSeenInfo, entry.pid)
 			local last = okSeen and type(info) == "table" and info[1] or nil
 			local unseen = last == nil or (last.time_since_seen or 999) > SpreadRules.UNSEEN_AFTER
-			if unseen then
+			if unseen or (near ~= nil and SeenNear(entry, near.x, near.y)) then
 				first = entry
 			end
 		end
@@ -374,6 +399,37 @@ local function DraftEntry(state, vs)
 		end
 	end
 	return nil
+end
+
+-- A hold-back candidate for SpreadRules.PickFollower: our hero unit with player id, toGroup its distance to the wait
+-- group's centre (nil: not measured, the far rule is not used), and its FollowerSkip why (skip, nil: it fits). The
+-- hold-back's pick (TickTeam) and the Roshan take's prediction (Spread.RoshanHeld) both build theirs here.
+local function FollowerCandidate(unit, id, toGroup)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+	local okPos, pos = pcall(Fu.GetPosition, unit)
+	local okSpeed, speed = pcall(function()
+		return unit:GetCurrentMovementSpeed()
+	end)
+	local okName, name = pcall(function()
+		return unit:GetUnitName()
+	end)
+	name = okName and name or nil
+	local okTether, tethered = pcall(function()
+		return unit:HasModifier("modifier_wisp_tether")
+	end)
+	local c = {
+		id = id,
+		name = name,
+		pos = okPos and pos or 3,
+		speed = okSpeed and speed or 300,
+		tethered = okTether and tethered == true,
+		melee = name ~= nil and select(2, GameValues.HeroAttack(name)) == true,
+		toGroup = toGroup,
+		unit = unit,
+	}
+	c.skip = SpreadRules.FollowerSkip(c)
+	return c
 end
 
 local function FightAt(members, cx, cy)
@@ -423,7 +479,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d joinStep=%s",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d joinStep=%s kind=%s",
 				now,
 				name,
 				hold.vs,
@@ -436,7 +492,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				math.floor(hold.dist or -1),
 				math.floor(hold.minToSpot or -1),
 				extra.groupN or 0,
-				why == "joined" and tostring(hold.joinStep) or "-"
+				why == "joined" and tostring(hold.joinStep) or "-",
+				tostring(hold.kind)
 			)
 		)
 	end
@@ -487,31 +544,64 @@ TickTeam = function(state, now)
 		return a.id < b.id
 	end)
 	local groups = SpreadRules.Groups(waits)
-	local biggest = nil
+	-- A group's size is its waiting bots. A push group (every pusher's wait is at the building) is centred on the pushers
+	-- themselves, the running hold's follower left out (SpreadRules.PushCentre), and its size also counts our living
+	-- heroes of any mode standing within PUSH_BODIES of that centre (SpreadRules.PushSize; game 257 t=1835: three Dire
+	-- bots in push mode, two farming the camp beside them, all five within 430 of Earthshaker).
 	for _, group in ipairs(groups) do
-		if biggest == nil or #group.members > #biggest.members then
-			biggest = group
+		group.size = #group.members
+		if group.kind == "push" then
+			local points, reporting = {}, {}
+			for _, wait in ipairs(group.members) do
+				local member = byId[wait.id]
+				points[#points + 1] = { id = wait.id, x = member.x, y = member.y }
+				reporting[wait.id] = true
+			end
+			local cx, cy = SpreadRules.PushCentre(points, state.hold ~= nil and state.hold.follower or nil)
+			if cx ~= nil then
+				group.cx, group.cy = cx, cy
+				local others = {}
+				for _, member in ipairs(members) do
+					if not reporting[member.id] then
+						others[#others + 1] = member
+					end
+				end
+				group.size = SpreadRules.PushSize(#group.members, others, cx, cy)
+			end
 		end
 	end
-	local groupN = biggest ~= nil and #biggest.members or 0
-	-- Whether the running hold's follower gets no hold-back spot this pass (no wait in a group of HOLD_MIN_GROUP+):
+	-- The largest group that is big enough for its kind (a push of 3 does not hide a defend wait of 3), else the largest.
+	local biggest, biggestFits = nil, false
+	for _, group in ipairs(groups) do
+		local fits = group.size >= SpreadRules.MinGroup(group.kind)
+		if biggest == nil or (fits and not biggestFits) or (fits == biggestFits and group.size > biggest.size) then
+			biggest, biggestFits = group, fits
+		end
+	end
+	local groupN = biggest ~= nil and biggest.size or 0
+	-- Whether the running hold's follower gets no hold-back spot this pass (no wait in a group of its kind's MinGroup):
 	-- after LEFT_AFTER of it the hold ends why=left (HoldStep). followerGroupN: the size of the follower's wait group
 	-- (0: it has no wait), printed on the end line (group=0: it left; 1-2: the others left it).
 	local followerOut, followerGroupN = false, 0
 	if state.hold ~= nil then
+		local followerKind = state.hold.kind
 		for _, group in ipairs(groups) do
 			for _, wait in ipairs(group.members) do
 				if wait.id == state.hold.follower then
-					followerGroupN = #group.members
+					followerGroupN, followerKind = group.size, group.kind
 				end
 			end
 		end
-		followerOut = followerGroupN < SpreadRules.HOLD_MIN_GROUP
+		followerOut = followerGroupN < SpreadRules.MinGroup(followerKind)
 	end
 
 	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
-	if state.hold ~= nil or (now >= SpreadRules.HOLD_AFTER and groupN >= SpreadRules.HOLD_MIN_GROUP) then
-		local threat = ReadThreat(state, now)
+	if
+		state.hold ~= nil
+		or (now >= SpreadRules.HOLD_AFTER and biggest ~= nil and groupN >= SpreadRules.MinGroup(biggest.kind))
+	then
+		local pushNear = biggest ~= nil and biggest.kind == "push" and { x = biggest.cx, y = biggest.cy } or nil
+		local threat = ReadThreat(state, now, pushNear)
 		local follower, skipped, farSkipped, picked = nil, nil, nil, nil
 		if
 			state.hold == nil
@@ -520,44 +610,29 @@ TickTeam = function(state, now)
 			and now >= state.rearmAt
 			and biggest ~= nil
 		then
-			local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
-			local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 			local candidates = {}
 			for _, wait in ipairs(biggest.members) do
 				local member = byId[wait.id]
-				local okPos, pos = pcall(Fu.GetPosition, member.unit)
-				local okSpeed, speed = pcall(function()
-					return member.unit:GetCurrentMovementSpeed()
-				end)
-				pos = okPos and pos or 3
-				local okName, name = pcall(function()
-					return member.unit:GetUnitName()
-				end)
-				name = okName and name or nil
-				local okTether, tethered = pcall(function()
-					return member.unit:HasModifier("modifier_wisp_tether")
-				end)
-				local c = {
-					id = wait.id,
-					name = name,
-					pos = pos,
-					speed = okSpeed and speed or 300,
-					tethered = okTether and tethered == true,
-					melee = name ~= nil and select(2, GameValues.HeroAttack(name)) == true,
-					-- Its distance to the group's centre: a support still walking in from far is not picked (far).
-					toGroup = math.sqrt((member.x - biggest.cx) ^ 2 + (member.y - biggest.cy) ^ 2),
-					unit = member.unit,
-				}
+				-- Its distance to the group's centre: a support still walking in from far is not picked (far).
+				local c = FollowerCandidate(
+					member.unit,
+					wait.id,
+					math.sqrt((member.x - biggest.cx) ^ 2 + (member.y - biggest.cy) ^ 2)
+				)
 				-- The ally-spell reach only for a support that can still fit (a few engine reads, at a hold's start).
-				c.skip = SpreadRules.FollowerSkip(c)
 				if c.skip == nil then
 					local known = state.reach[wait.id]
 					if known == nil or now - known.at >= Spread.REACH_TTL then
-						local reach, by = SupportReach(member.unit)
-						known = { at = now, reach = reach, by = by }
+						local reach, by, castReach, castBy = SupportReach(member.unit)
+						known = { at = now, reach = reach, by = by, castReach = castReach, castBy = castBy }
 						state.reach[wait.id] = known
 					end
-					c.reach, c.reachBy = known.reach, known.by
+					-- A push: its longest spell of any kind (SpreadRules.CastReach), so it stays in cast range of the fight.
+					if biggest.kind == "push" then
+						c.reach, c.reachBy = known.castReach, known.castBy
+					else
+						c.reach, c.reachBy = known.reach, known.by
+					end
 				end
 				candidates[#candidates + 1] = c
 			end
@@ -582,12 +657,7 @@ TickTeam = function(state, now)
 		-- The held hero in sight near the group with his spell ready (SpreadRules.SEEN_NEAR).
 		local casterNear = false
 		if entry ~= nil and entry.ult ~= "cooldown" and biggest ~= nil then
-			local okSeen, info = pcall(GetHeroLastSeenInfo, entry.pid)
-			local last = okSeen and type(info) == "table" and info[1] or nil
-			if last ~= nil and last.location ~= nil and (last.time_since_seen or 999) <= SpreadRules.UNSEEN_AFTER then
-				local dx, dy = last.location.x - biggest.cx, last.location.y - biggest.cy
-				casterNear = dx * dx + dy * dy <= SpreadRules.SEEN_NEAR * SpreadRules.SEEN_NEAR
-			end
+			casterNear = SeenNear(entry, biggest.cx, biggest.cy)
 		end
 		-- The follower walked into a fight: a defend fight step (NoteDefendStep set joinStep) or the attack mode.
 		if held ~= nil and held.joinStep == nil and byId[held.follower] ~= nil then
@@ -613,6 +683,7 @@ TickTeam = function(state, now)
 			followerJoined = held ~= nil and held.joinStep ~= nil,
 			casterNear = casterNear,
 			followerOut = followerOut,
+			kind = biggest ~= nil and biggest.kind or nil,
 		})
 		-- The skip line: when a hold starts with another follower, or (at most every SKIP_LOG_EVERY) when the skip left no
 		-- follower (e.g. at Roshan with Io the only pos 4 / 5 there). A support skipped only for standing far gets its
@@ -663,7 +734,12 @@ TickTeam = function(state, now)
 				groupN = followerGroupN,
 			})
 			state.rearmAt = now + SpreadRules.REARM
-			state.lastEnd = { why = why, at = now, follower = held.follower }
+			state.lastEnd = { why = why, at = now, follower = held.follower, kind = held.kind }
+			-- The Roshan hold-back's marker ends with the hold (Spread.RoshanHold).
+			local endedFollower = byId[held.follower]
+			if endedFollower ~= nil then
+				endedFollower.unit._roshHoldbackUntil = nil
+			end
 		end
 		state.hold = hold
 	end
@@ -675,7 +751,7 @@ TickTeam = function(state, now)
 	for _, group in ipairs(groups) do
 		local cz = byId[group.members[1].id].z
 		for _, wait in ipairs(group.members) do
-			if hold ~= nil and wait.id == hold.follower and #group.members >= SpreadRules.HOLD_MIN_GROUP then
+			if hold ~= nil and wait.id == hold.follower and group.size >= SpreadRules.MinGroup(group.kind) then
 				local ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
 				local base = group.kind == "roshan" and Spread.ROSHAN_BACK or SpreadRules.HoldDistance(hold.radius)
 				local back = hold.dist or base
@@ -809,11 +885,12 @@ function Spread.OnCast(cast)
 	-- The hold-back at the cast: running (on), ended within END_RECENT (ended), or none (off); out= whether its
 	-- follower stood outside the radius.
 	local hold, lastEnd = state.hold, state.lastEnd
-	local holdText, followerId, endWhy, endAgo = "off", nil, "-", -1
+	local holdText, followerId, endWhy, endAgo, holdKind = "off", nil, "-", -1, "-"
 	if hold ~= nil then
-		holdText, followerId = "on", hold.follower
+		holdText, followerId, holdKind = "on", hold.follower, tostring(hold.kind)
 	elseif lastEnd ~= nil and now - lastEnd.at <= Spread.END_RECENT then
 		holdText, followerId, endWhy, endAgo = "ended", lastEnd.follower, lastEnd.why, now - lastEnd.at
+		holdKind = tostring(lastEnd.kind)
 	end
 	local followerName, out = "-", "-"
 	local caught, near = 0, 0
@@ -858,7 +935,7 @@ function Spread.OnCast(cast)
 	pcall(
 		print,
 		string.format(
-			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d",
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s",
 			now,
 			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
 			cast.spell,
@@ -871,7 +948,8 @@ function Spread.OnCast(cast)
 			endWhy,
 			endAgo,
 			SpreadRules.MeanSpread(caughtAt),
-			near
+			near,
+			holdKind
 		)
 	)
 end
@@ -897,6 +975,74 @@ function Spread.RoshanHold(bot, pit)
 	local goal = Spread.WaitGoal(bot, pit, "roshan", "roshan", 0)
 	local slot = State(GetTeam()).slots[bot:GetPlayerID()]
 	if slot ~= nil and slot.follower and slot.kind == "roshan" then
+		-- The Roshan hold-back marker (maintainer 2026-12-27 on #518, asked "Should a support held back at Roshan by #518
+		-- cast its spells at Roshan from where it stands?": "ok"; game 257 t=2248-2275: Techies stood about 950 from
+		-- Roshan for 27 s casting nothing). Refreshed every think while it holds, cleared at holdback-end (TickTeam); it
+		-- runs out 1 s after the last think in any case. Readers on other branches treat it like a step-out (spells
+		-- only, no walking in, no attack): #594's Fu.IsSteppedOutOfRoshan and #396's Techies Sticky Bomb rule.
+		bot._roshHoldbackUntil = DotaTime() + 1
+		return goal
+	end
+	return nil
+end
+
+-- The Roshan take's held member (maintainer 2026-12-27 on #518: "since the support no longer be able to hit roshan from
+-- outside pit, do you need to adjust the strength calculation to start roshan?"): of units (our heroes the take
+-- counts), the one the Roshan hold-back keeps out of the pit: the running kind=roshan hold's follower, else the one it
+-- would pick (SpreadRules.HeldForTake: the same pick and the same enemy-spell read, with the caster seen or not).
+-- Returns its player id and short name, or nil. Its caller (#87's group fit, mode_roshan_generic.lua) counts that
+-- member with its spell damage only (SpreadRules.SplitHeld). Never throws.
+function Spread.RoshanHeld(units)
+	local ok, id, name = pcall(function()
+		local now = DotaTime()
+		local state = State(GetTeam())
+		local hold = state.hold
+		if hold ~= nil and hold.kind == "roshan" then
+			for _, unit in ipairs(units or {}) do
+				if unit:GetPlayerID() == hold.follower then
+					return hold.follower, ShortName(unit)
+				end
+			end
+			return nil, nil
+		end
+		ReadThreat(state, now)
+		local threat = SpreadRules.TakeThreat(state.draft)
+		local candidates = {}
+		for _, unit in ipairs(units or {}) do
+			candidates[#candidates + 1] = FollowerCandidate(unit, unit:GetPlayerID(), nil)
+		end
+		local heldId = SpreadRules.HeldForTake(threat, now, candidates)
+		for _, c in ipairs(candidates) do
+			if c.id == heldId then
+				return heldId, ShortName(c.unit)
+			end
+		end
+		return nil, nil
+	end)
+	if not ok then
+		return nil, nil
+	end
+	return id, name
+end
+
+-- push.lua PushThink (#518, maintainer 2026-12-27: "#518 also cover push"): a bot pushing the lane's target tower or
+-- barracks at buildingLoc reports a "push" wait there while it stands near it (SpreadRules.PushWait). Returns the spot
+-- to stand on when it is the push hold-back's follower (behind the other pushers, in cast range of the fight), else
+-- nil (push on as before).
+function Spread.PushHold(bot, lane, buildingLoc)
+	if buildingLoc == nil then
+		return nil
+	end
+	local id = bot:GetPlayerID()
+	local state = State(GetTeam())
+	local hold = state.hold
+	local follower = hold ~= nil and hold.follower == id and hold.kind == "push"
+	if not SpreadRules.PushWait(GetUnitToLocationDistance(bot, buildingLoc), follower) then
+		return nil
+	end
+	local goal = Spread.WaitGoal(bot, buildingLoc, lane, "push", 0)
+	local slot = state.slots[id]
+	if slot ~= nil and slot.follower and slot.kind == "push" then
 		return goal
 	end
 	return nil
