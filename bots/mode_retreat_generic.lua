@@ -39,7 +39,7 @@ local function RefreshNearby()
 	nearby.allyTowers1200 = bot:GetNearbyTowers(1200, false)
 	nearby.enemyTowers1200 = bot:GetNearbyTowers(1200, true)
 	nearby.enemyLaneCreeps1200 = bot:GetNearbyLaneCreeps(1200, true)
-	local allUnits = GetUnitList(UNIT_LIST_ALL)
+	local allUnits = Fu.UnitScan.ForRetreat(bot)
 	for _, unit in pairs(allUnits) do
 		if
 			Fu.IsValid(unit)
@@ -1822,13 +1822,23 @@ function Retreat.ShouldRun()
 	end
 	return 0
 end
+function Retreat.IsOnBot(unit)
+	return Fu.IsChasingTarget(unit, bot) or unit:GetAttackTarget() == bot
+end
 function Retreat.GetUnitDesire(radius)
+	-- #486: each branch below weighs all units of one name together, so a second unit of that name gives the same
+	-- answer. A name is weighed once, and only the units whose rule reads it are asked whom they chase.
+	local weighed = {}
 	local enemyUnits = GetUnitList(UNIT_LIST_ENEMIES)
 	for _, unit in pairs(enemyUnits) do
-		if Fu.IsValid(unit) and not unit:IsBuilding() and Fu.IsInRange(bot, unit, radius) then
+		if
+			Fu.IsValid(unit)
+			and not unit:IsBuilding()
+			and Fu.IsInRange(bot, unit, radius)
+			and not weighed[unit:GetUnitName()]
+		then
 			local unitName = unit:GetUnitName()
 			local totalDamage = 0
-			local isChasingBot = Fu.IsChasingTarget(unit, bot) or unit:GetAttackTarget() == bot
 			-- Only a real illusion. The suspicion check alone matched real heroes (Razor, Chaos Knight).
 			if
 				not unit:HasModifier("modifier_arc_warden_tempest_double")
@@ -1838,6 +1848,7 @@ function Retreat.GetUnitDesire(radius)
 				-- Only illusions attacking or chasing this hero. Counting every illusion within 1600
 				-- sent full-HP heroes into retreat near a Phantom Lancer army (game 016: 55 of these
 				-- at 100% HP, Disruptor at 61:30-62:15).
+				weighed[unitName] = true
 				local illusions = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, illusions, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
@@ -1850,7 +1861,8 @@ function Retreat.GetUnitDesire(radius)
 						return 0.75
 					end
 				end
-			elseif string.find(unitName, "warlock_golem") and isChasingBot then
+			elseif string.find(unitName, "warlock_golem") and Retreat.IsOnBot(unit) then
+				weighed[unitName] = true
 				local golems = Fu.GetSameUnitType(bot, 1600, unitName, false)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, golems, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
@@ -1858,8 +1870,13 @@ function Retreat.GetUnitDesire(radius)
 					bot._unitRunBy = unitName
 					return 0.9
 				end
-			elseif string.find(unitName, "broodmother_spider") and isChasingBot and not Fu.IsInTeamFight(bot, 1600) then
+			elseif
+				string.find(unitName, "broodmother_spider")
+				and Retreat.IsOnBot(unit)
+				and not Fu.IsInTeamFight(bot, 1600)
+			then
 				-- npc_dota_broodmother_spiderling / _spiderite. "spiderlings" (plural) never matched.
+				weighed[unitName] = true
 				local spiders = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, spiders, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
@@ -1867,7 +1884,8 @@ function Retreat.GetUnitDesire(radius)
 					bot._unitRunBy = unitName
 					return 0.75
 				end
-			elseif string.find(unitName, "eidolon") and isChasingBot and not Fu.IsInTeamFight(bot, 1600) then
+			elseif string.find(unitName, "eidolon") and Retreat.IsOnBot(unit) and not Fu.IsInTeamFight(bot, 1600) then
+				weighed[unitName] = true
 				local eidolons = Fu.GetSameUnitType(bot, 1600, unitName, true)
 				totalDamage = Fu.GetUnitListTotalAttackDamage(bot, eidolons, 5.0)
 				local netDamage = bot:GetActualIncomingDamage(totalDamage, DAMAGE_TYPE_PHYSICAL) - healthRegen * 5.0
