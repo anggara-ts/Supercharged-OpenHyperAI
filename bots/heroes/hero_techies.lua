@@ -1216,13 +1216,47 @@ function X.ConsiderStickyBomb()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
+		-- Also while he stands out of Roshan's reach (a step-out or a rotate of mode_roshan_generic.lua): Sticky Bomb
+		-- reaches 1000 (npc_dota_hero_techies.txt, techies_sticky_bomb AbilityCastRange), farther than the step-out
+		-- spot. Live game on bebd18b, 37:37 (maintainer: "techies just standing outside roshan ... he can cast sticky
+		-- bomb from outside pit"): `step-out-hold hp=794 need=945` for 7 s, about 950 from Roshan, with no cast,
+		-- because the cast needed him to be attacking.
+		local now = DotaTime()
+		local steppedOut = now < (bot._roshStepOutUntil or -999) or now < (bot._roshRotateUntil or -999)
+		local roshan = Fu.IsRoshan(botTarget) and botTarget or nil
+		if roshan == nil and steppedOut then
+			for _, creep in pairs(bot:GetNearbyNeutralCreeps(castRange) or {}) do
+				if Fu.IsRoshan(creep) then
+					roshan = creep
+					break
+				end
+			end
+		end
 		if
-			Fu.IsRoshan(botTarget)
-			and Fu.CanCastOnNonMagicImmune(botTarget)
-			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			roshan ~= nil
+			and Fu.CanCastOnNonMagicImmune(roshan)
+			and Fu.IsInRange(bot, roshan, castRange)
+			and (isAttacking or steppedOut)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
+			if steppedOut and now >= (bot._stickyRoshLogAt or -999) then
+				bot._stickyRoshLogAt = now + 5
+				print(
+					string.format(
+						"[SHy-TECHIES] t=%.0f techies sticky-rosh why=stepped-out dist=%.0f roshHp=%.2f hp=%.2f mp=%.2f",
+						now,
+						GetUnitToUnitDistance(bot, roshan),
+						Fu.GetHP(roshan),
+						Fu.GetHP(bot),
+						Fu.GetMP(bot)
+					)
+				)
+			end
+			if steppedOut then
+				-- The step-out's walk is a mode Think order and would replace the cast: a short cast hold
+				-- (OhaCastGuard) keeps the mode Thinks off until the bomb is out.
+				bot._castHoldUntil = math.max(bot._castHoldUntil or -999, now + stickyBombAbility:GetCastPoint() + 0.3)
+			end
+			return BOT_ACTION_DESIRE_HIGH, roshan:GetLocation()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
