@@ -13,6 +13,7 @@
 --   DefendSplit.DefenderOf(bot)         this bot's creep-only rim or sent lane and its defend desire (nil: not a split
 --                                       defender)
 --   DefendSplit.SendOf(bot)             the open lane this bot was sent to (nil: none)
+--   DefendSplit.SentTo(team, lane)      the name of the bot sent to the lane (nil: none), without a new read
 --   DefendSplit.SendDesire(bot, l, d)   the sent bot's defend desire on its lane (defend.lua wraps the defend modes)
 --   DefendSplit.PushDesire(bot, d)      a split defender's push desire, kept under its defend desire
 --   DefendSplit.RoshanYield(bot, alive) the Roshan mode yields for a split defender, and drops for enemy heroes at our base
@@ -353,18 +354,51 @@ local function LogNone(state, team, entry, why, busyWhy, now)
 	)
 end
 
+-- [SHy-DEFEND] split-tp-fog-pass (#333, 2026-12-24 live): the near count let a TP to the lane through that the whole
+-- missing count would refuse (WaveRules.TpFogPass). At most once per 10s per team and lane.
+local fogPassLogAt = {}
+local function LogSplitFogPass(team, entry, read)
+	if not WaveRules.TpFogPass(read) then
+		return
+	end
+	local now, key = DotaTime(), team * 10 + (entry.lane or 0)
+	if now < (fogPassLogAt[key] or -999) then
+		return
+	end
+	fogPassLogAt[key] = now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s split-tp-fog-pass lane=%s tier=%d missing=%d missingNear=%d danger=%d strength=%d",
+			now,
+			TeamName(team),
+			LaneName(entry.lane),
+			entry.tier or 0,
+			read.missing or 0,
+			read.missingNear or 0,
+			read.danger or 0,
+			read.strength or 0
+		)
+	)
+end
+
 -- The wave watch's TP check at the lane's tower (WaveRules.TpClaimCheck; #333 game 120: a lone TP to a river T1 with
 -- enemies in the fog). Returns "fog" | "danger" when a TP there is refused, else nil.
 local function TpRisk(team, entry)
 	local loc = entry.loc
-	local ok, why = WaveRules.TpClaimCheck({
+	local read = {
 		missing = DangerMap.Missing(team),
+		-- Like the wave watch: only the missing that could reach the building count for the fog rule (#333,
+		-- 2026-12-24 live t=1880: `split-open-none ... tp-fog:2` with three of the four missing last seen top).
+		missingNear = WaveRules.MissingNear(DangerMap.Enemies(team), { loc }),
 		riverSide = WaveRules.RiverSide(entry.tier or 1, DangerMap.FarSide(loc)),
 		danger = DangerMap.Danger(loc, team),
 		strength = 1 + DangerMap.AlliesNear(loc, DangerMap.Rules.ALLY_RADIUS),
 		strictness = DangerMap.Strictness,
-	})
+	}
+	local ok, why = WaveRules.TpClaimCheck(read)
 	if ok then
+		LogSplitFogPass(team, entry, read)
 		return nil
 	end
 	return why or "danger"
@@ -672,6 +706,20 @@ function DefendSplit.SendOf(bot)
 		end
 	end
 	return nil, nil
+end
+
+-- The living bot the split keeps sent to lane (nil: none), for the wave watch: it claims no wave there (#333, game 245
+-- t=2191-2193). The team's last read only, like SendOf.
+function DefendSplit.SentTo(team, lane)
+	local state = states[team]
+	if state == nil or state.sends == nil or math.abs(DotaTime() - (state.at or -999)) > 3 then
+		return nil
+	end
+	local send = state.sends[lane]
+	if send == nil or send.unit == nil or send.unit:IsNull() or not send.unit:IsAlive() then
+		return nil
+	end
+	return send.name
 end
 
 -- The sent bot's defend desire on its lane (defend.lua wraps Defend.GetDefendDesire with it): at least
