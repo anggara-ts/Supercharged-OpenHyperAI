@@ -12,6 +12,7 @@ local HasAnyEffect = Utils.HasAnyEffect
 local IsValidHero = Utils.IsValidHero
 local RelocateRules = require(GetScriptDirectory() .. "/lib/systems/relocate_rules")
 local TetherRules = require(GetScriptDirectory() .. "/lib/systems/tether_rules")
+local WispManaRules = require(GetScriptDirectory() .. "/lib/systems/wisp_mana_rules")
 local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
 local HeroBuilder = require(GetScriptDirectory() .. "/lib/hero/hero_builder")
 local buildHeroConfig = HeroBuilder.buildHeroConfig
@@ -153,17 +154,45 @@ local function heroFight(hero)
 	local target = hero:GetAttackTarget()
 	return IsValidHero(target) and target:GetTeam() ~= hero:GetTeam() and GameTime() - hero:GetLastAttackTime() < 1
 end
+-- HP history for the damage rate: Io and the tethered ally, sampled every think before any early return (sampleHp).
+local selfSamples = {}
+local allySamples = { unit = nil, samples = {} }
+-- Every other allied hero by player ID: the rescue needs a far ally's loss rate.
+local allyHeroSamples = {}
+-- The HP share of the enemy hero an ally hits or goes on within 900 of him, or nil.
+local function preyHp(allyHero)
+	local prey = allyHero:GetAttackTarget()
+	if not IsValidHero(prey) and Fu.IsGoingOnSomeone(allyHero) then
+		prey = Fu.GetProperTarget(allyHero)
+	end
+	if
+		not IsValidHero(prey)
+		or prey:GetTeam() == allyHero:GetTeam()
+		or GetUnitToUnitDistance(allyHero, prey) > 900
+		or Fu.IsSuspiciousIllusion(prey)
+	then
+		return nil
+	end
+	return Fu.GetHP(prey)
+end
 -- What TetherRules.CastReason / KeepReason read about an ally.
 local function tetherFacts(allyHero, ioLow, laning)
+	local allyHp = Fu.GetHP(allyHero)
+	local loss = RelocateRules.LossRate(allyHeroSamples[allyHero:GetPlayerID()] or {})
 	return {
+		dist = GetUnitToUnitDistance(bot, allyHero),
 		ioLow = ioLow,
+		ioHp = Fu.GetHP(bot),
+		ioMp = Fu.GetMP(bot),
+		ioHit = bot:WasRecentlyDamagedByAnyHero(2.0),
+		ioHealing = isHealing(bot),
 		allyRetreating = Fu.IsRetreating(allyHero),
-		allyHp = Fu.GetHP(allyHero),
-		allyMp = allyHero:GetMaxMana() > 0 and Fu.GetMP(allyHero) or nil,
+		allyHp = allyHp,
+		allyHit = allyHero:WasRecentlyDamagedByAnyHero(2.0),
+		allyTtd = loss > 0 and allyHp / loss or nil,
 		allyFighting = isFighting(allyHero),
 		allyHeroFight = heroFight(allyHero),
-		ioMp = Fu.GetMP(bot),
-		ioHealing = isHealing(bot),
+		preyHp = preyHp(allyHero),
 		laning = laning,
 	}
 end
@@ -180,11 +209,35 @@ local function logTether(key, line)
 	tetherLog.key, tetherLog.at = key, now
 	pcall(print, string.format("[SHy-WISP] t=%.0f wisp %s", now, line))
 end
+-- Where every living enemy hero was seen in the last 5 s, { x, y } each: what a pull may land her next to.
+local function enemySpots()
+	local spots = {}
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			if seen ~= nil and seen.time_since_seen < 5 then
+				spots[#spots + 1] = { x = seen.location.x, y = seen.location.y }
+			end
+		end
+	end
+	return spots
+end
+-- Every Tether order goes through here. The target stays noted until its modifier shows (ORDER_GRACE), and why= is what
+-- the tether-up line prints. escaping: the target is not her tethered ally (bot.stateTetheredHero), because the outpost
+-- mode and the follow step would walk her back to it.
+local ORDER_GRACE = 0.5
+local tetherOrder = { unit = nil, why = "-", at = -999 }
+local function orderTether(unit, why, escaping)
+	tetherOrder = { unit = unit, why = why, at = DotaTime() }
+	bot:Action_UseAbilityOnEntity(tetherAbility, unit)
+	bot.stateTetheredHero = not escaping and unit or nil
+end
 -- trip: Io's own support trip with no fight on ("pull" | "stack" | "ward" | "lotus" | "rune"), or nil. Then only an
 -- ally in trouble (TetherRules.AllyInTrouble: hurt and in a hero fight) is tethered: a cast from 700 or more latches
 -- Io back to 300 from the ally (Note0), off its camp or ward spot.
 local function considerTether(trip)
-	if not isTethered() then
+	if not isTethered() and DotaTime() - tetherOrder.at > ORDER_GRACE then
 		bot.stateTetheredHero = nil
 	end
 	if not tetherAbility:IsFullyCastable() or not tetherBreakAbility:IsHidden() then
@@ -194,11 +247,11 @@ local function considerTether(trip)
 	local nearbyAllies = bot:GetNearbyHeroes(castRange, false, BotMode.None) or {}
 	local ioLow = ioLowNow()
 	local laning = Fu.IsInLaningPhase()
-	-- Every qualifying ally, then the most hurt of them (#47, game 240: the first one in the list was a full-HP Techies).
-	-- The reasons: TetherRules.CastReason (in the laning stage "mana" only for an ally that needs HP or mana, and a
-	-- fight only with heroes; live note 2026-12-24).
+	-- Every qualifying ally, then the most hurt of them (#47, game 240: the first one in the list was a full-HP
+	-- Techies). The reasons: TetherRules.CastReason (in the laning stage only to save, engage or heal an ally, or to
+	-- run together; game 251).
 	local candidates, why = {}, {}
-	local noNeed = nil
+	local spots = nil
 	for _, allyHero in ipairs(nearbyAllies) do
 		-- Tether is SPELL_IMMUNITY_ALLIES_YES: a BKB carry can be tethered (the magic-immune
 		-- skip dropped Io's main fight target). Illusions of allies are skipped instead.
@@ -208,13 +261,29 @@ local function considerTether(trip)
 			if trip ~= nil and not TetherRules.AllyInTrouble(facts.allyHp, facts.allyHeroFight) then
 				reason = nil
 			end
+			if reason ~= nil and facts.dist >= TetherRules.LATCH_AT and facts.ioHp < TetherRules.PULL_HP then
+				spots = spots or enemySpots()
+				local from, to = bot:GetLocation(), allyHero:GetLocation()
+				local x, y = TetherRules.LandingSpot(from.x, from.y, to.x, to.y)
+				facts.landNear = TetherRules.NearestTo(x, y, spots)
+				if not TetherRules.PullOk(facts) then
+					logTether(
+						"pull-" .. allyHero:GetUnitName(),
+						string.format(
+							"tether-skip why=pull reason=%s ally=%s dist=%d landNear=%d hp=%.2f",
+							reason,
+							shortName(allyHero),
+							facts.dist,
+							facts.landNear,
+							facts.ioHp
+						)
+					)
+					reason = nil
+				end
+			end
 			if reason ~= nil then
 				candidates[#candidates + 1] = { hero = allyHero, hp = facts.allyHp }
 				why[#candidates] = reason
-			elseif noNeed == nil and laning and not ioLow and facts.ioMp > TetherRules.MANA_MP then
-				-- The old rule's "mana" tether, now skipped.
-				noNeed = facts
-				noNeed.hero = allyHero
 			end
 		end
 	end
@@ -222,16 +291,6 @@ local function considerTether(trip)
 	if pick == nil then
 		if trip ~= nil then
 			logTether("trip-" .. trip, "tether-skip why=trip task=" .. trip)
-		elseif noNeed ~= nil then
-			logTether(
-				"no-need",
-				string.format(
-					"tether-skip why=no-need ally=%s hp=%.2f mp=%s",
-					shortName(noNeed.hero),
-					noNeed.allyHp,
-					noNeed.allyMp ~= nil and string.format("%.2f", noNeed.allyMp) or "-"
-				)
-			)
 		end
 		return BotActionDesire.None, nil
 	end
@@ -250,7 +309,7 @@ local function considerTether(trip)
 			)
 		)
 	end
-	return BotActionDesire.High, ally
+	return BotActionDesire.High, ally, why[pick]
 end
 -- Break a tether held on a full-HP ally out of a fight when another ally in cast range is under half HP and out of a
 -- fight (#47, game 240 78:07), so the next think tethers the hurt one (RelocateRules.TetherSwitch). Returns true when
@@ -258,6 +317,11 @@ end
 local function considerTetherSwitch()
 	local tethered = bot.stateTetheredHero
 	if not isTethered() or not IsValidHero(tethered) or tetherBreakAbility == nil then
+		return false
+	end
+	-- Not in lane: the hurt ally is in no fight, which is no lane reason (TetherRules.LaneReason), so the break would
+	-- leave Io without a tether.
+	if Fu.IsInLaningPhase() then
 		return false
 	end
 	local castRange = tetherAbility:GetCastRange()
@@ -307,23 +371,93 @@ local function considerTetherSwitch()
 	bot.stateTetheredHero = nil
 	return true
 end
+-- What a spell costs now: 0 while it is not learned (or, with ready, while it is on cooldown).
+local function costOf(ability, ready)
+	if ability == nil or not ability:IsTrained() or ready and ability:GetCooldownTimeRemaining() > 0 then
+		return 0
+	end
+	return ability:GetManaCost()
+end
 local function considerOvercharge()
 	if not overchargeAbility:IsFullyCastable() then
 		return BotActionDesire.None
 	end
-	if isTethered() and bot.stateTetheredHero ~= nil and isFighting(bot.stateTetheredHero) then
-		return BotActionDesire.High
+	local ally = bot.stateTetheredHero
+	if not isTethered() or not IsValidHero(ally) then
+		return BotActionDesire.None
 	end
-	return BotActionDesire.None
+	-- In lane only on an ally that goes on a hurt hero (WispManaRules.OverchargeCast; game 251).
+	local laning = Fu.IsInLaningPhase()
+	local cast = WispManaRules.OverchargeCast({
+		laning = laning,
+		allyFighting = isFighting(ally),
+		preyHp = laning and preyHp(ally) or nil,
+		engageHp = TetherRules.ENGAGE_HP,
+	})
+	return cast and BotActionDesire.High or BotActionDesire.None
+end
+-- The nearest real enemy hero in sight, and whether Io is chased by one (TetherRules.Chased).
+local function nearestEnemy()
+	local near = nil
+	for _, enemyHero in ipairs(nearbyEnemies) do
+		if IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if near == nil or dist < near then
+				near = dist
+			end
+		end
+	end
+	return near
+end
+local function chasedNow()
+	if #nearbyEnemies == 0 then
+		return false
+	end
+	local hp, loss = Fu.GetHP(bot), RelocateRules.LossRate(selfSamples)
+	return TetherRules.Chased({
+		retreating = Fu.IsRetreating(bot),
+		enemyDist = nearestEnemy(),
+		hit = bot:WasRecentlyDamagedByAnyHero(2.0),
+		hp = hp,
+		ttd = loss > 0 and hp / loss or nil,
+	})
+end
+-- A real fight in lane, for the Spirits' mana: she is chased, or an ally within 1200 is being saved or goes on a hurt
+-- hero (the Tether's own reasons).
+local function laneFight()
+	if chasedNow() then
+		return true
+	end
+	for _, allyHero in ipairs(bot:GetNearbyHeroes(1200, false, BotMode.None) or {}) do
+		if allyHero ~= bot and allyHero:IsAlive() and not allyHero:IsIllusion() then
+			local reason = TetherRules.LaneReason(tetherFacts(allyHero, false, true))
+			if reason == "save" or reason == "engage" then
+				return true
+			end
+		end
+	end
+	return false
 end
 local function considerSpirits()
 	if not spiritsAbility:IsFullyCastable() then
 		return BotActionDesire.None
 	end
-	-- Was "#nearbyEnemies >= 1" (any enemy hero within 1600): spirits circle Io at 200-650 range, so they
-	-- were cast (90-120 mana) at heroes they could not reach. Now: an enemy hero within 800.
-	for _, enemyHero in ipairs(nearbyEnemies) do
-		if IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= 800 then
+	-- An enemy hero the Spirits can reach (WispManaRules.REACH); in lane a harass cast also needs him where the circle
+	-- hits and keeps the mana for a Tether and the next fight (game 251: 25% mana at 5:25).
+	local dist = nearestEnemy()
+	if dist ~= nil and dist <= WispManaRules.REACH then
+		local laning = Fu.IsInLaningPhase()
+		local cast, why = WispManaRules.SpiritsCast({
+			dist = dist,
+			laning = laning,
+			fight = laning and laneFight(),
+			mana = bot:GetMana(),
+			spiritsCost = spiritsAbility:GetManaCost(),
+			tetherCost = costOf(tetherAbility),
+			relocateCost = costOf(relocateAbility, true),
+		})
+		bot._wispSpiritsWhy = why
+		if cast then
 			return BotActionDesire.High
 		end
 	end
@@ -343,11 +477,6 @@ end
 local function enemyHeroCount(unit, radius)
 	return #(unit:GetNearbyHeroes(radius, true, BotMode.None) or {})
 end
--- HP history for the damage rate: Io and the tethered ally, sampled every think before any early return.
-local selfSamples = {}
-local allySamples = { unit = nil, samples = {} }
--- Every other allied hero by player ID: the rescue needs a far ally's loss rate.
-local allyHeroSamples = {}
 local function sampleHp()
 	local now = DotaTime()
 	for _, hero in ipairs(GetUnitList(UnitType.AlliedHeroes)) do
@@ -1287,6 +1416,195 @@ local function breakTether(line)
 	bot._wispTetherBreakAt = now
 	return true
 end
+-- The escape Tether (#47, game 251; the rules: TetherRules.Chased, EscapePick, EscapeStep). One at a time, from its
+-- order to the moment it is let go: { unit, kind ("hero" | "creep"), name, at, x, y, near, hp, speed (at the order),
+-- up, landed, disabled }.
+local escape = nil
+-- The outcome line 6 s after an escape: { at, hp, kind, deaths }. The death count tells it: this file does not run while
+-- she is dead, so the line can come after the respawn.
+local escapeCheck = nil
+-- Whether the game lets her tether a creep is not known (AbilityUnitTargetType CUSTOM in the game file): the first cast
+-- on one that brings no tether, while she could act, ends the tries on creeps for the game.
+local creepRefused = false
+local function unitThere(unit)
+	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
+end
+-- Allied heroes and lane creeps in cast range: the positions for the rule and the units behind them.
+local function escapeTargets()
+	local spots, units = {}, {}
+	local function add(unit, hero)
+		local loc = unit:GetLocation()
+		spots[#spots + 1] = { x = loc.x, y = loc.y, hero = hero }
+		units[#units + 1] = unit
+	end
+	for _, allyHero in ipairs(bot:GetNearbyHeroes(TetherRules.CAST_RANGE, false, BotMode.None) or {}) do
+		if allyHero ~= bot and IsValidHero(allyHero) and not allyHero:IsIllusion() then
+			add(allyHero, true)
+		end
+	end
+	if not creepRefused then
+		for _, creep in ipairs(bot:GetNearbyLaneCreeps(TetherRules.CAST_RANGE, false) or {}) do
+			if unitThere(creep) then
+				add(creep, false)
+			end
+		end
+	end
+	return spots, units
+end
+-- Chased and Tether can go out: pull herself to an ally or creep on her way home, breaking the current tether first.
+-- Returns true when it gave an order.
+local function considerEscapeTether()
+	if escape ~= nil or relocateState ~= nil or not tetherAbility:IsTrained() then
+		return false
+	end
+	local step = TetherRules.EscapeStep({
+		tethered = isTethered(),
+		breakReady = tetherBreakAbility ~= nil
+			and not tetherBreakAbility:IsHidden()
+			and tetherBreakAbility:IsFullyCastable(),
+		cooldown = tetherAbility:GetCooldownTimeRemaining(),
+		mana = bot:GetMana(),
+		cost = tetherAbility:GetManaCost(),
+	})
+	if step == nil or step == "cast" and not tetherAbility:IsFullyCastable() then
+		return false
+	end
+	local spots, units = escapeTargets()
+	local me, home = bot:GetLocation(), Fu.GetTeamFountain()
+	local pick, spot = TetherRules.EscapePick({ x = me.x, y = me.y }, spots, enemySpots(), { x = home.x, y = home.y })
+	if pick == nil then
+		logTether("escape-none", string.format("escape-skip why=no-target units=%d hp=%.2f", #units, Fu.GetHP(bot)))
+		return false
+	end
+	local unit = units[pick]
+	local text = string.format(
+		"to=%s kind=%s dist=%d near=%d nearThere=%d home=%d hp=%.2f",
+		shortName(unit),
+		spots[pick].hero and "hero" or "creep",
+		GetUnitToUnitDistance(bot, unit),
+		spot.was,
+		spot.near,
+		spot.home,
+		Fu.GetHP(bot)
+	)
+	if step == "break" then
+		local ally = bot.stateTetheredHero
+		if breakTether(string.format("escape-break from=%s %s", ally ~= nil and shortName(ally) or "-", text)) then
+			bot.stateTetheredHero = nil
+			return true
+		end
+		return false
+	end
+	pcall(
+		print,
+		string.format("[SHy-WISP] t=%.0f wisp escape-tether %s rooted=%s", DotaTime(), text, tostring(bot:IsRooted()))
+	)
+	escape = {
+		unit = unit,
+		kind = spots[pick].hero and "hero" or "creep",
+		name = shortName(unit),
+		at = DotaTime(),
+		x = me.x,
+		y = me.y,
+		near = spot.was,
+		hp = Fu.GetHP(bot),
+		speed = bot:GetCurrentMovementSpeed(),
+		deaths = GetHeroDeaths(bot:GetPlayerID()),
+	}
+	orderTether(unit, "escape", true)
+	return true
+end
+-- Follows the escape Tether: did the game take it, where the pull put her, and when it is let go. Every think, before
+-- the early returns. Returns true when it ordered the break.
+local function escapeTick()
+	local now = DotaTime()
+	if escapeCheck ~= nil and now - escapeCheck.at >= 6 then
+		local died = GetHeroDeaths(bot:GetPlayerID()) > escapeCheck.deaths
+		pcall(
+			print,
+			string.format(
+				"[SHy-WISP] t=%.0f wisp escape-after kind=%s alive=%s hp0=%.2f hp=%.2f",
+				now,
+				escapeCheck.kind,
+				died and "no" or "yes",
+				escapeCheck.hp,
+				died and 0 or Fu.GetHP(bot)
+			)
+		)
+		escapeCheck = nil
+	end
+	local e = escape
+	if e == nil then
+		return false
+	end
+	if not bot:IsAlive() then
+		escape = nil
+		return false
+	end
+	local tethered = isTethered()
+	e.up = e.up or tethered
+	e.disabled = e.disabled or bot:IsStunned() or bot:IsSilenced() or bot:IsHexed()
+	if not e.landed then
+		local dist = unitThere(e.unit) and GetUnitToUnitDistance(bot, e.unit) or 0
+		if not e.up and now - e.at < ORDER_GRACE then
+			return false
+		end
+		if e.up and tethered and dist > TetherRules.LATCH_STOP + 100 and now - e.at < 2 then
+			return false
+		end
+		e.landed = true
+		local me = bot:GetLocation()
+		local near = TetherRules.NearestTo(me.x, me.y, enemySpots())
+		pcall(
+			print,
+			string.format(
+				"[SHy-WISP] t=%.0f wisp escape-result took=%s to=%s kind=%s secs=%.1f moved=%d near0=%d near=%d "
+					.. "speed0=%d speed=%d disabled=%s",
+				now,
+				e.up and "yes" or "no",
+				e.name,
+				e.kind,
+				now - e.at,
+				math.sqrt((me.x - e.x) ^ 2 + (me.y - e.y) ^ 2),
+				e.near,
+				near or -1,
+				e.speed,
+				bot:GetCurrentMovementSpeed(),
+				e.disabled and "yes" or "no"
+			)
+		)
+		if not e.up then
+			creepRefused = creepRefused or e.kind == "creep" and not e.disabled
+			escape = nil
+			return false
+		end
+		escapeCheck = { at = e.at, hp = e.hp, kind = e.kind, deaths = e.deaths }
+	end
+	if not tethered then
+		escape = nil
+		return false
+	end
+	local running = Fu.IsRetreating(bot)
+	local release = TetherRules.EscapeRelease({
+		hero = e.kind == "hero",
+		speed = bot:GetCurrentMovementSpeed(),
+		speedBefore = e.speed,
+		running = running,
+	})
+	if release ~= nil then
+		if breakTether(string.format("escape-release why=%s to=%s kind=%s", release, e.name, e.kind)) then
+			escape = nil
+			return true
+		end
+		return false
+	end
+	-- She no longer runs: an allied hero becomes her tethered ally, and the usual rules follow or release him.
+	if not running and IsValidHero(e.unit) then
+		bot.stateTetheredHero = e.unit
+		escape = nil
+	end
+	return false
+end
 -- In the laning stage a tether no reason keeps (TetherRules.KeepReason) is let go after TetherRules.IDLE_RELEASE s
 -- (live note 2026-12-24: the t=102 tether on Bloodseeker stayed up through 12:00). Not during a Relocate or a rescue
 -- (their tether is their own). Checked every 0.5s. Returns true when it ordered the break.
@@ -1335,21 +1653,41 @@ end
 -- how many attacks Io released while it was up (hits, counted from GetLastAttackTime changes), and in the laning stage
 -- the last reason that kept it (keep=, considerTetherKeep; "-" outside it). It shows whether a tethered Io attacks, how
 -- often a tether breaks by range, and why a long lane tether was held. Every think, before the early returns.
+-- Its first frame prints tether-up with the reason of the order: one line per cast that took. The watch runs on Io's
+-- own modifier: an ally that is invulnerable for a moment (Phantom Lancer's Doppelganger) used to end it and start a
+-- new one, so the end lines counted up to a third too many tethers (game 251).
 local tetherWatch = nil
 local function watchTether()
 	local now = DotaTime()
-	local ally = bot.stateTetheredHero
-	if bot:IsAlive() and isTethered() and IsValidHero(ally) then
+	if bot:IsAlive() and isTethered() then
+		local ally = escape ~= nil and escape.unit or bot.stateTetheredHero
 		local last = bot:GetLastAttackTime()
-		if tetherWatch == nil or tetherWatch.ally ~= ally then
+		if unitThere(ally) and (tetherWatch == nil or tetherWatch.ally ~= ally) then
 			tetherWatch = { ally = ally, name = shortName(ally), since = now, hits = 0, last = last }
-		elseif last ~= tetherWatch.last then
+			tetherWatch.dist = GetUnitToUnitDistance(bot, ally)
+			pcall(
+				print,
+				string.format(
+					"[SHy-WISP] t=%.0f wisp tether-up why=%s ally=%s dist=%d mp=%.2f lane=%s",
+					now,
+					tetherOrder.unit == ally and tetherOrder.why or "-",
+					tetherWatch.name,
+					tetherWatch.dist,
+					Fu.GetMP(bot),
+					Fu.IsInLaningPhase() and "yes" or "no"
+				)
+			)
+		elseif tetherWatch ~= nil and last ~= tetherWatch.last then
 			tetherWatch.hits = tetherWatch.hits + 1
 			tetherWatch.last = last
 		end
-		tetherWatch.dist = GetUnitToUnitDistance(bot, ally)
-		tetherWatch.seenAt = now
-		return
+		if tetherWatch ~= nil then
+			if IsValidHero(tetherWatch.ally) then
+				tetherWatch.dist = GetUnitToUnitDistance(bot, tetherWatch.ally)
+			end
+			tetherWatch.seenAt = now
+			return
+		end
 	end
 	local watch = tetherWatch
 	if watch == nil then
@@ -1377,6 +1715,47 @@ local function watchTether()
 			bot._wispKeepWhy or "-"
 		)
 	)
+end
+-- What Io's mana went into in lane, one line a minute (#47, game 251): the casts of each spell, counted when its
+-- cooldown starts, their mana, the lowest mana share of the minute and why the last Spirits went out or not
+-- (WispManaRules).
+local laneMana = nil
+local function watchLaneMana()
+	local now = DotaTime()
+	if now < 0 or not Fu.IsInLaningPhase() then
+		laneMana = nil
+		return
+	end
+	local minute = math.floor(now / 60)
+	if laneMana ~= nil and laneMana.minute ~= minute then
+		pcall(
+			print,
+			string.format(
+				"[SHy-WISP] t=%.0f wisp lane-mana min=%d tether=%d spirits=%d overcharge=%d spent=%d mp=%.2f mpLow=%.2f "
+					.. "spiritsWhy=%s",
+				now,
+				laneMana.minute,
+				laneMana.casts[1],
+				laneMana.casts[2],
+				laneMana.casts[3],
+				laneMana.spent,
+				Fu.GetMP(bot),
+				laneMana.low,
+				bot._wispSpiritsWhy or "-"
+			)
+		)
+		laneMana = { minute = minute, casts = { 0, 0, 0 }, spent = 0, low = 1, cooldowns = laneMana.cooldowns }
+	end
+	laneMana = laneMana or { minute = minute, casts = { 0, 0, 0 }, spent = 0, low = 1, cooldowns = {} }
+	laneMana.low = math.min(laneMana.low, bot:IsAlive() and Fu.GetMP(bot) or 1)
+	for index, ability in ipairs({ tetherAbility, spiritsAbility, overchargeAbility }) do
+		local left = ability:GetCooldownTimeRemaining()
+		if left > (laneMana.cooldowns[index] or left) + 1 then
+			laneMana.casts[index] = laneMana.casts[index] + 1
+			laneMana.spent = laneMana.spent + ability:GetManaCost()
+		end
+		laneMana.cooldowns[index] = left
+	end
 end
 -- Io's attack target when Io is attacking an enemy unit (hero, creep or building) in reach now, or released an attack
 -- in the last second; else nil. Io's attack range is AttackRange 500 in the game file (bot:GetAttackRange() reads it
@@ -1406,8 +1785,8 @@ end
 -- "Io never attacking enemy or creeps in range when tethering"). The old step moved Io to the ally on every think past
 -- 650, which cancelled each attack the mode gave, and Io hovered at 650-663. Now, inside the limit (800, or the old
 -- 650 while a Relocate is under way), the follow gives no order and the mode's attack runs.
--- task / fight: Io's support trip (supportTask) and whether a fight with heroes is on; on a trip with no fight Io is not
--- walked back, and it breaks the tether once it would break anyway (TetherRules.TASK_RELEASE_AT).
+-- task / fight: Io's support trip (supportTask) and whether a fight with heroes is on; on a trip with no fight Io is
+-- not walked back, and it breaks the tether once it would break anyway (TetherRules.TASK_RELEASE_AT).
 local function followTether(ally, task, fight)
 	local dist = GetUnitToUnitDistance(bot, ally)
 	local soon = GetUnitToLocationDistance(bot, ally:GetExtrapolatedLocation(TetherRules.LOOKAHEAD))
@@ -1450,7 +1829,8 @@ local function followTether(ally, task, fight)
 		bot:Action_MoveToLocation(ally:GetLocation())
 		return
 	end
-	-- What the old step would have walked away from: an attack past 650, or the latch / a dropping tether past the radius.
+	-- What the old step would have walked away from: an attack past 650, or the latch / a dropping tether past the
+	-- radius.
 	if why == "beyond" then
 		logFollow("skip", string.format("follow-skip why=beyond ally=%s dist=%d", shortName(ally), dist))
 	elseif dist > TetherRules.OLD_FOLLOW_AT then
@@ -1475,13 +1855,21 @@ local function skillsComplement()
 	-- whatever Io is doing.
 	sampleHp()
 	watchTether()
+	watchLaneMana()
 	local ordered = guardedRelocateTick()
-	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or ordered then
+	local released = escapeTick()
+	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or ordered or released then
 		return
 	end
 	nearbyEnemies = bot:GetNearbyHeroes(1600, true, BotMode.None) or {}
-	-- The save goes first: a danger think used to cast Spirits or Overcharge instead (#47).
+	-- The save goes first: a danger think used to cast Spirits or Overcharge instead (#47). Only a Relocate for Io
+	-- herself waits for the escape Tether: that one works at once, Relocate takes 3 to 3.5 s and can follow from the
+	-- new spot.
 	local savePlan = considerRelocateSave()
+	local saveOther = savePlan ~= nil and string.sub(savePlan.why, 1, 5) ~= "self-"
+	if not saveOther and chasedNow() and considerEscapeTether() then
+		return
+	end
 	if savePlan ~= nil then
 		issueRelocate(savePlan)
 		return
@@ -1489,8 +1877,7 @@ local function skillsComplement()
 	if relocateState == nil then
 		local rescueStep, rescueTarget = considerOffense()
 		if rescueStep == "tether" then
-			bot:Action_UseAbilityOnEntity(tetherAbility, rescueTarget)
-			bot.stateTetheredHero = rescueTarget
+			orderTether(rescueTarget, "rescue")
 			return
 		elseif rescueStep == "relocate" then
 			issueRelocate(rescueTarget)
@@ -1499,7 +1886,7 @@ local function skillsComplement()
 	end
 	-- No new tether while the ally is being let go before the return (it would bring the ally back after all).
 	local releasing = relocateState ~= nil and relocateState.breakTether
-	local tetherDesire, tetherTarget = BotActionDesire.None, nil
+	local tetherDesire, tetherTarget, tetherWhy = BotActionDesire.None, nil, nil
 	-- Io's own support trip (a pull, stack, ward walk, lotus walk or rune) with no fight on: no tether switch, a new
 	-- tether only for an ally in trouble, and the follow step lets the trip run (#47, live note 2026-12-24). A fight:
 	-- Io in a hero fight, or the tethered ally hurt and in one (TetherRules.AllyInTrouble; one harass hit on a healthy
@@ -1523,11 +1910,10 @@ local function skillsComplement()
 		return
 	end
 	if not releasing then
-		tetherDesire, tetherTarget = considerTether(trip)
+		tetherDesire, tetherTarget, tetherWhy = considerTether(trip)
 	end
 	if tetherDesire > 0 and tetherTarget then
-		bot:Action_UseAbilityOnEntity(tetherAbility, tetherTarget)
-		bot.stateTetheredHero = tetherTarget
+		orderTether(tetherTarget, tetherWhy)
 		return
 	end
 	local overchargeDesire = considerOvercharge()

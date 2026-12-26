@@ -252,6 +252,11 @@ function _HandleIdleBotStateInner(bot)
 	end
 	local idleCheck = bot._idleCheck
 	local now = DotaTime()
+	-- A hero file's hold stands still on purpose (Templar's Meld hide, up to ~6 s, #390): no idle nudge meanwhile.
+	if bot._castHoldUntil ~= nil and now < bot._castHoldUntil then
+		idleCheck.idleSince = 0
+		return false
+	end
 	if now - idleCheck.lastTime < 1.0 then
 		return false
 	end
@@ -489,9 +494,25 @@ local function LastHitHold(bot)
 	end
 	return LastHitOverlay ~= false and LastHitOverlay.HoldModeThink(bot)
 end
+-- A passing hit while walking (#392, bots/lib/systems/walk_hit.lua) holds the mode's Think until its attack point, so
+-- the mode's move order does not cancel the wind-up. Loaded on first use.
+local WalkHit = nil
+local function WalkHitHold(bot)
+	if bot._walkHit == nil then
+		return false
+	end
+	if WalkHit == nil then
+		local ok, walkHit = pcall(require, GetScriptDirectory() .. "/lib/systems/walk_hit")
+		WalkHit = ok and walkHit or false
+	end
+	return WalkHit ~= false and WalkHit.HoldModeThink(bot)
+end
 function OhaCastGuard(bot)
 	-- The last-hit overlay holds its hit (#165); checked first so it sits apart from other guard edits (#36).
 	if bot ~= nil and bot:IsAlive() and LastHitHold(bot) then
+		return true
+	end
+	if bot ~= nil and bot:IsAlive() and WalkHitHold(bot) then
 		return true
 	end
 	if bot == nil or not bot:IsAlive() then
@@ -849,6 +870,7 @@ end
 -- Map and system abilities every hero carries hidden: outpost capture (ability_capture),
 -- lamps, Twin Gates (twin_gate_portal_warp), Underlord portals, plus/seasonal. They are
 -- meant to be cast while hidden; refusing them left heroes standing at an outpost forever.
+-- Life Stealer's Consume has the hidden flag in the game file; the creep he is inside of casts it (#14).
 local function IsHiddenByDesign(ability)
 	local ok, name = pcall(function()
 		return ability:GetName()
@@ -857,6 +879,7 @@ local function IsHiddenByDesign(ability)
 		return false
 	end
 	return string.sub(name, 1, 8) == "ability_"
+		or name == "life_stealer_consume"
 		or string.find(name, "_portal_warp", 1, true) ~= nil
 		or string.sub(name, 1, 5) == "plus_"
 		or string.sub(name, 1, 9) == "seasonal_"

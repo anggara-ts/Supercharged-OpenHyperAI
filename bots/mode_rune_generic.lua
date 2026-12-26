@@ -1141,9 +1141,40 @@ function GetDesire()
 			return leftoverDesire
 		end
 	end
-	local desire = GetDesireRaw()
+	local desire = RuneMode.ClaimYield(GetDesireRaw())
 	RuneMode.RuneDbg(desire)
 	return desire
+end
+-- No rune while the bot walks to a creep wave at our tower (#333, game 245 t=1185: Techies left the claim's walk at 0.60
+-- for a bounty at 0.97). Only a claim with inTime=tower, until the bot is at the wave (wave_watch.lua WalkClaim).
+-- [SHy-RUNE] claim-yield: the rune would have won over the active mode; at most every 5s per bot.
+function RuneMode.ClaimYield(desire)
+	if (desire or 0) <= 0 then
+		return desire
+	end
+	local ok, claim, dist = pcall(require(GetScriptDirectory() .. "/lib/systems/wave_watch").WalkClaim, bot)
+	if not ok or claim == nil then
+		return desire
+	end
+	if desire > bot:GetActiveModeDesire() and DotaTime() >= (bot._runeClaimYieldLogAt or -999) then
+		bot._runeClaimYieldLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] t=%.0f %s claim-yield lane=%s was=%.2f why=%s dist=%d age=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(claim.lane),
+				desire,
+				tostring(runeWhy),
+				math.floor(dist),
+				DotaTime() - claim.at
+			)
+		)
+	end
+	runeWhy = "wave-claim"
+	bot._mapObjKind, bot._mapObjLoc = nil, nil
+	return 0
 end
 -- Another Meepo body with an enemy hero within 1200 that took hero damage in the last 3s.
 function RuneMode.MeepoBodyInFight()

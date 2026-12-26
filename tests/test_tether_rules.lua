@@ -108,17 +108,20 @@ T.test("tether: on a support trip with no fight Io is not walked back (live note
 	T.eq(action, "follow")
 end)
 
--- An ally's facts in lane: full HP and mana, no fight, Io with spare mana.
+-- A healthy lane pair with nothing going on; over: the fields that differ.
 local function idle(over)
 	local o = {
+		dist = 400,
 		ioLow = false,
+		ioHp = 0.9,
+		ioMp = 0.95,
+		ioHit = false,
+		ioHealing = false,
 		allyRetreating = false,
 		allyHp = 1,
-		allyMp = 1,
+		allyHit = false,
 		allyFighting = false,
 		allyHeroFight = false,
-		ioMp = 0.95,
-		ioHealing = false,
 		laning = true,
 	}
 	for k, v in pairs(over or {}) do
@@ -127,47 +130,77 @@ local function idle(over)
 	return o
 end
 
-T.test("tether: in lane spare mana alone is no reason (live note 2026-12-24)", function()
+T.test("tether: in lane only to save, engage, heal or run together (game 251)", function()
 	local R = load()
-	T.eq(R.CastReason(idle()), nil, "full ally, Io with spare mana")
-	T.eq(R.CastReason(idle({ allyHp = 0.85 })), "mana", "the ally can use the HP")
-	T.eq(R.CastReason(idle({ allyMp = 0.5 })), "mana", "the ally can use the mana")
-	local noPool = idle()
-	noPool.allyMp = nil
-	T.eq(R.CastReason(noPool), nil, "no mana pool, full HP")
-	noPool.allyHp = 0.85
-	T.eq(R.CastReason(noPool), "mana", "no mana pool, the HP counts")
-	T.eq(R.CastReason(idle({ ioMp = 0.5, allyHp = 0.85 })), nil, "Io without spare mana")
-	-- Outside the laning stage the old reason stays.
+	T.eq(R.CastReason(idle()), nil, "spare mana alone")
+	T.eq(R.CastReason(idle({ allyHp = 0.85 })), nil, "a topped-up ally")
+	T.eq(R.CastReason(idle({ allyHp = 0.45 })), nil, "hurt, nobody on him")
+	T.eq(R.CastReason(idle({ allyHp = 0.8, allyHit = true, allyHeroFight = true })), nil, "one harass hit")
+	T.eq(R.CastReason(idle({ allyFighting = true })), nil, "a core farming the wave")
+	T.eq(R.CastReason(idle({ allyHp = 0.45, allyHit = true })), "save", "low and just hit")
+	T.eq(R.CastReason(idle({ allyHp = 0.8, allyHit = true, allyTtd = 5 })), "save", "he dies in 5 s")
+	T.eq(R.CastReason(idle({ allyHp = 0.8, allyHit = true, allyTtd = 9 })), nil)
+	T.eq(R.CastReason(idle({ preyHp = 0.5 })), "engage", "he goes on a hurt hero")
+	T.eq(R.CastReason(idle({ preyHp = 0.9 })), nil, "a trade with a full hero")
+	T.eq(R.CastReason(idle({ preyHp = 0.5, ioHp = 0.3 })), nil, "Io too hurt to come along")
+	T.eq(R.CastReason(idle({ ioHealing = true })), nil, "a full ally needs no share of her salve")
+	T.eq(R.CastReason(idle({ ioHealing = true, allyHp = 0.4 })), "healing")
+	T.eq(R.CastReason(idle({ ioLow = true, allyRetreating = true })), nil, "both walk back, nobody hits them")
+	T.eq(R.CastReason(idle({ ioLow = true, allyRetreating = true, ioHit = true })), "retreat")
+	T.eq(R.CastReason(idle({ ioLow = true, allyHp = 0.3, allyHit = true })), nil, "a low Io saves nobody")
+end)
+
+T.test("tether: after the laning stage the old reasons stay", function()
+	local R = load()
 	T.eq(R.CastReason(idle({ laning = false })), "mana")
+	T.eq(R.CastReason(idle({ laning = false, ioMp = 0.5 })), nil)
+	T.eq(R.CastReason(idle({ laning = false, ioMp = 0.5, allyHp = 0.6 })), "hurt")
+	T.eq(R.CastReason(idle({ laning = false, ioMp = 0.5, allyFighting = true })), "fight")
+	T.eq(R.CastReason(idle({ laning = false, ioMp = 0.5, ioHealing = true })), "healing")
+	T.eq(R.CastReason(idle({ laning = false, ioLow = true, allyRetreating = true })), "retreat")
 end)
 
-T.test("tether: in lane a fight means heroes, not creeps", function()
+T.test("tether: a retreating Io is not pulled to a far ally (game 251, 2:15)", function()
 	local R = load()
-	-- The old test counted an ally hitting creeps (3+ enemy creeps within 200) as a fight.
-	T.eq(R.CastReason(idle({ ioMp = 0.5, allyFighting = true })), nil, "a core farming the wave")
-	T.eq(R.CastReason(idle({ ioMp = 0.5, allyFighting = true, allyHeroFight = true })), "fight")
-	T.eq(R.CastReason(idle({ ioMp = 0.5, allyFighting = true, laning = false })), "fight", "after the laning stage")
+	-- Io at 51% HP, retreating; Phantom Lancer, retreating too, 1549 away with a Dire hero 205 from him.
+	for _, laning in ipairs({ true, false }) do
+		T.eq(
+			R.CastReason(idle({ laning = laning, ioLow = true, allyRetreating = true, ioHit = true, dist = 1549 })),
+			nil
+		)
+		T.eq(
+			R.CastReason(idle({ laning = laning, ioLow = true, allyRetreating = true, ioHit = true, dist = 699 })),
+			"retreat"
+		)
+	end
 end)
 
-T.test("tether: hurt, healing and retreat reasons are kept", function()
+T.test("tether: a hurt Io is not pulled next to an enemy (game 251, 27:54)", function()
 	local R = load()
-	T.eq(R.CastReason(idle({ allyHp = 0.6 })), "hurt")
-	T.eq(R.CastReason(idle({ ioMp = 0.5, ioHealing = true })), "healing")
-	T.eq(R.CastReason(idle({ ioLow = true, allyRetreating = true })), "retreat")
-	T.eq(R.CastReason(idle({ ioLow = true, allyHp = 0.3 })), nil, "a low Io tethers only an ally that runs too")
+	T.eq(R.PullOk({ dist = 1289, ioHp = 0.44, landNear = 300 }), false)
+	T.eq(R.PullOk({ dist = 1289, ioHp = 0.44, landNear = 900 }), true, "nobody near the spot")
+	T.eq(R.PullOk({ dist = 1289, ioHp = 0.44 }), true, "no enemy seen")
+	T.eq(R.PullOk({ dist = 1289, ioHp = 0.8, landNear = 300 }), true, "a healthy Io joins the fight")
+	T.eq(R.PullOk({ dist = 500, ioHp = 0.3, landNear = 300 }), true, "no pull at this distance")
 end)
 
 T.test("tether: a lane tether is kept while a reason holds, then let go after 10s", function()
 	local R = load()
 	T.eq(R.KeepReason(idle()), nil)
-	T.eq(R.KeepReason(idle({ allyHp = 0.8 })), "hurt", "cast under 0.75, kept to 0.9")
-	T.eq(R.KeepReason(idle({ allyMp = 0.6 })), "mana")
+	T.eq(R.KeepReason(idle({ allyHp = 0.7 })), "hurt", "cast under 0.5, kept to 0.75")
+	T.eq(R.KeepReason(idle({ allyHp = 0.8 })), nil)
 	T.eq(R.KeepReason(idle({ allyHeroFight = true })), "fight")
-	T.eq(R.KeepReason(idle({ ioHealing = true })), "healing")
+	T.eq(R.KeepReason(idle({ ioHealing = true, allyHp = 0.8 })), "healing")
 	T.eq(R.KeepReason(idle({ ioLow = true, allyRetreating = true })), "retreat")
-	-- Every cast reason in lane keeps the tether at the moment of the cast.
-	for _, over in ipairs({ { allyHp = 0.6 }, { allyHp = 0.85 }, { allyMp = 0.5 }, { allyHeroFight = true } }) do
+	-- Every cast reason in lane keeps the tether at the moment of the cast (an ally that was hit or goes on a hero is in
+	-- a hero fight).
+	for _, over in ipairs({
+		{ allyHp = 0.45, allyHit = true, allyHeroFight = true },
+		{ allyHp = 0.8, allyHit = true, allyTtd = 5, allyHeroFight = true },
+		{ preyHp = 0.5, allyHeroFight = true },
+		{ ioHealing = true, allyHp = 0.4 },
+		{ ioLow = true, allyRetreating = true, ioHit = true },
+	}) do
 		local facts = idle(over)
 		T.ok(R.CastReason(facts) ~= nil and R.KeepReason(facts) ~= nil, "cast and kept")
 	end
@@ -179,6 +212,67 @@ T.test("tether: a lane tether is kept while a reason holds, then let go after 10
 	release, idleFor = R.IdleRelease(90, 100)
 	T.eq(release, true)
 	T.eq(idleFor, 10)
+end)
+
+T.test("tether: when Io needs the escape", function()
+	local R = load()
+	T.eq(R.Chased({ enemyDist = 500, hp = 0.4, retreating = true, hit = true }), true)
+	T.eq(R.Chased({ enemyDist = 500, hp = 0.8, retreating = true, hit = true }), false, "one harass hit")
+	T.eq(R.Chased({ enemyDist = 500, hp = 0.8, retreating = true, hit = true, ttd = 3.5 }), true, "she loses it fast")
+	T.eq(R.Chased({ enemyDist = 600, hp = 0.4, retreating = true }), true, "low, and he is close behind")
+	T.eq(R.Chased({ enemyDist = 1000, hp = 0.4, retreating = true }), false, "low, and he is far")
+	T.eq(R.Chased({ enemyDist = 500, hp = 0.4 }), false, "she fights on")
+	T.eq(R.Chased({ enemyDist = 500, hp = 0.55, ttd = 2 }), true, "dying in a fight, whatever the mode")
+	T.eq(R.Chased({ hp = 0.1, retreating = true, hit = true }), false, "nobody in sight")
+end)
+
+T.test("tether: the escape goes to a unit on her way home", function()
+	local R = load()
+	local me, home = { x = 0, y = 0 }, { x = -8000, y = 0 }
+	local behind = { { x = 400, y = 0 } }
+	-- A creep 1200 toward home: she lands 300 short of it, 900 away from where she stood.
+	local pick, spot = R.EscapePick(me, { { x = -1200, y = 0 } }, behind, home)
+	T.eq(pick, 1)
+	T.near(spot.was, 400, 0.01)
+	T.near(spot.near, 1300, 0.01)
+	T.near(spot.home, 900, 0.01)
+	T.eq(R.EscapePick(me, { { x = -600, y = 0 } }, behind, home), nil, "no pull under 700")
+	T.eq(R.EscapePick(me, { { x = -1700, y = 0 } }, behind, home), nil, "out of cast range")
+	T.eq(R.EscapePick(me, { { x = 1300, y = 0 } }, behind, home), nil, "past the enemy, away from home")
+	T.eq(
+		R.EscapePick(me, { { x = -1200, y = 0 } }, { { x = 400, y = 0 }, { x = -1100, y = 0 } }, home),
+		nil,
+		"one waits there"
+	)
+	T.eq(R.EscapePick(me, { { x = -1200, y = 0 } }, {}, home), nil, "no enemy known")
+	-- The farthest one that helps; at about the same spot the hero.
+	T.eq(R.EscapePick(me, { { x = -800, y = 0 }, { x = -1500, y = 0 } }, behind, home), 2)
+	T.eq(R.EscapePick(me, { { x = -1250, y = 0 }, { x = -1200, y = 0, hero = true } }, behind, home), 2)
+end)
+
+T.test("tether: she breaks a tether only when the next one can go out", function()
+	local R = load()
+	T.eq(R.EscapeStep({ tethered = false, cooldown = 0, mana = 100, cost = 40 }), "cast")
+	T.eq(R.EscapeStep({ tethered = true, breakReady = true, cooldown = 0, mana = 100, cost = 40 }), "break")
+	T.eq(R.EscapeStep({ tethered = true, breakReady = false, cooldown = 0, mana = 100, cost = 40 }), nil)
+	T.eq(R.EscapeStep({ tethered = true, breakReady = true, cooldown = 3, mana = 100, cost = 40 }), nil, "on cooldown")
+	T.eq(R.EscapeStep({ tethered = true, breakReady = true, cooldown = 0, mana = 30, cost = 40 }), nil, "no mana")
+end)
+
+T.test("tether: after the pull a slow unit is let go", function()
+	local R = load()
+	T.eq(R.EscapeRelease({ hero = false, speed = 330, speedBefore = 400, running = true }), "slow")
+	T.eq(
+		R.EscapeRelease({ hero = false, speed = 420, speedBefore = 400, running = true }),
+		nil,
+		"it does not hold her back"
+	)
+	T.eq(R.EscapeRelease({ hero = false, speed = 420, speedBefore = 400, running = false }), "done")
+	T.eq(
+		R.EscapeRelease({ hero = true, speed = 420, speedBefore = 400, running = false }),
+		nil,
+		"a hero stays tethered"
+	)
 end)
 
 T.test("tether: on a trip only an ally in trouble counts as a fight", function()

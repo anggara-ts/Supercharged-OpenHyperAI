@@ -203,6 +203,18 @@ T.test("Pudge pos 3: Shiva's Guard, then Sabatons before the Moon Shard; Vanguar
 end)
 
 -- #114, maintainer in game 204: "abaddon to upgrade phylactery + force staff to caduceus".
+-- #14, maintainer, 2026-12-25: "should we build blink dagger for lifestealer to initiate / escape? since he can't infest
+-- into ally hero", then "sure let's try blink on LS".
+T.test("Life Stealer: a Blink Dagger after Radiance and Armlet in every position", function()
+	for slot = 1, 5 do
+		local list = buyList("hero_life_stealer", slot)
+		local blink = indexOf(list, "item_blink")
+		T.ok(blink ~= nil, "pos " .. slot .. " has item_blink")
+		T.ok(indexOf(list, "item_radiance") < blink, "pos " .. slot .. " Radiance first")
+		T.ok((indexOf(list, "item_armlet") or 0) < blink, "pos " .. slot .. " Armlet first")
+	end
+end)
+
 T.test("Abaddon pos 3/4/5 buy Caduceus", function()
 	for slot = 3, 5 do
 		T.ok(indexOf(buyList("hero_abaddon", slot), "item_caduceus") ~= nil, "pos " .. slot .. " has item_caduceus")
