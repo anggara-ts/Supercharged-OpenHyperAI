@@ -1159,7 +1159,7 @@ local strings = {
 		say_will_win_2 = "Peluang menang kami di atas 90%. Nasib bisa ditebak. Kamu juga.",
 		can_try_tormentor = "Coba Tormentor?",
 		say_tormentor_ready = "Siap lawan Tormentor.",
-		say_tormentor_ask = "Tormentor? Ping, kita berangkat.",
+		say_tormentor_ask = "Tormentor? Ping kalo oke, kita berangkat.",
 		say_come_def = "Tolong datang defend",
 		got_first_blood = {
 			"First blood. Pelajaran pertamanya gratis. Biayanya menyusul.",
