@@ -125,7 +125,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
-X["sSellList"] = { "item_ultimate_scepter", "item_magic_wand", "item_cyclone", "item_magic_wand" }
+X["sSellList"] = {}
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_antimage" }, {}
 end

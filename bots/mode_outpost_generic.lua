@@ -204,6 +204,28 @@ local function WardReturnTarget()
 		bot._wardReturn = nil
 		return nil
 	end
+	-- No walk home into enemies (#15, game 215: Io's walk at 0.9 took over from his retreat at -0:02 with Riki, Pudge and
+	-- Sniper on him, hp 0.41, and he gave first blood at 0:02 in it): an enemy hero within 1200 or a hero's hit in the
+	-- last 2 s ends the walk, and the retreat or the lane modes take over.
+	local enemies = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
+	local enemyCount = enemies ~= nil and #enemies or 0
+	local hit = bot:WasRecentlyDamagedByAnyHero(2)
+	if enemyCount > 0 or hit then
+		pcall(
+			print,
+			string.format(
+				"[SHy-WARD] t=%.0f %s return-done why=%s enemies=%d hp=%.2f dist=%.0f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				enemyCount > 0 and "enemy" or "hit",
+				enemyCount,
+				Fu.GetHP(bot),
+				GetUnitToLocationDistance(bot, wardReturn.to)
+			)
+		)
+		bot._wardReturn = nil
+		return nil
+	end
 	return wardReturn.to
 end
 local function EnemyFountainEscape()

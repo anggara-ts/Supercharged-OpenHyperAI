@@ -125,8 +125,6 @@ X["sSellList"] = {
 	"item_quelling_blade",
 	"item_basher",
 	"item_quelling_blade",
-	"item_satanic",
-	"item_magic_wand",
 	"item_consecrated_wraps",
 	"item_bracer",
 	"item_assault",
