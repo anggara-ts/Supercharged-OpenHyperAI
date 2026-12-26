@@ -147,6 +147,11 @@ local nearbyAllies, nearbyEnemies
 -- of HP.
 local ESCAPE_DONE_HP = 0.9
 local ESCAPE_HOST_RANGE = 777
+-- One of our own creeps is a host only when it dies by itself within this time (seconds, X.OwnHostSeconds). The enemies
+-- kill one of theirs soon (5 to 23 s in games 252 and 253), because it is on his team while he is inside. One of ours
+-- may live on: in game 253, at Infest level 3, he went into a healthy flagbearer at t=2640 and was still in it when the
+-- game ended 186 s later. A death would have been shorter. The number is a choice.
+local OWN_HOST_SECONDS = 70
 -- The running stay, for the log and for the escape rule. It is on the bot handle because MinionThink runs in another
 -- copy of this file.
 local function say(text, ...)
@@ -637,13 +642,30 @@ function X.ConsiderOpenWounds()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
+-- How long one of our own creeps lives at most with him inside. Infest takes 1.5 / 0.75 / 0% of the host's maximum
+-- health a second (npc_dota_hero_life_stealer.txt, creep_max_hp_drain_pct_per_second): 67 s at level 1 from full
+-- health, twice that at level 2, for ever at level 3 if nobody attacks it.
+function X.OwnHostSeconds(creep)
+	local drain = infestAbility:GetSpecialValueFloat("creep_max_hp_drain_pct_per_second") or 0
+	return drain > 0 and 100 * Fu.GetHP(creep) / drain or math.huge
+end
+-- He wanted to flee into a creep and every one in reach was left out: X.PickEscapeHost's counts, at most every 10 s.
+function X.NoteNoHost(besideEnemy, tooLong)
+	local now = DotaTime()
+	if besideEnemy + tooLong == 0 or now < (bot._infestNoneAt or -math.huge) then
+		return
+	end
+	bot._infestNoneAt = now + 10
+	say("infest-none besideEnemy=%d tooLong=%d hp=%.2f", besideEnemy, tooLong, Fu.GetHP(bot))
+end
 -- The creep he flees into, or nil: the nearest lane creep, an enemy's or one of ours. Nobody steers it (see
 -- X.MinionThink) and he stays inside until it dies, healing 2 / 3 / 4% of his HP per second. So no neutral creep: at its
 -- camp it can live for minutes. Never one that stands nearer to an enemy hero than to him: he would have to run into
--- them. Second answer, for the log: how many lane creeps in reach were left out for that.
+-- them. Nor one of ours that would live too long (OWN_HOST_SECONDS). Second and third answer, for the log: how many
+-- lane creeps in reach were left out for each of the two.
 function X.PickEscapeHost()
 	local host, hostDistance = nil, math.huge
-	local besideEnemy = 0
+	local besideEnemy, tooLong = 0, 0
 	local function isBesideEnemy(creep, distance)
 		for _, enemyHero in pairs(nearbyEnemies) do
 			if
@@ -667,13 +689,15 @@ function X.PickEscapeHost()
 				local distance = GetUnitToUnitDistance(bot, creep)
 				if isBesideEnemy(creep, distance) then
 					besideEnemy = besideEnemy + 1
+				elseif not isEnemyCreep and X.OwnHostSeconds(creep) > OWN_HOST_SECONDS then
+					tooLong = tooLong + 1
 				elseif distance < hostDistance then
 					host, hostDistance = creep, distance
 				end
 			end
 		end
 	end
-	return host, besideEnemy
+	return host, besideEnemy, tooLong
 end
 -- Desire, target and, for an escape, { besideEnemy } (X.NoteInfest).
 function X.ConsiderInfest()
@@ -714,8 +738,9 @@ function X.ConsiderInfest()
 				if Fu.IsChasingTarget(enemyHero, bot) or #nearbyEnemies > #nearbyAllies and hpRatio < 0.5 then
 					local totalEstimatedDamage = Fu.GetTotalEstimatedDamageToTarget(nearbyEnemies, bot, 5.0)
 					if totalEstimatedDamage > bot:GetHealth() + bot:GetHealthRegen() * 5.0 then
-						local host, besideEnemy = X.PickEscapeHost()
+						local host, besideEnemy, tooLong = X.PickEscapeHost()
 						if host == nil then
+							X.NoteNoHost(besideEnemy, tooLong)
 							return BOT_ACTION_DESIRE_NONE, nil
 						end
 						bot.infest_target = "creep"

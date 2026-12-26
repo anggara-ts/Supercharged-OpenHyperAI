@@ -42,6 +42,11 @@ local function scene()
 	s.infest.GetCooldownTimeRemaining = function()
 		return s.cooldown
 	end
+	-- What Infest takes from the host each second, in percent: 1.5 / 0.75 / 0 by level.
+	s.drain = 1.5
+	s.infest.GetSpecialValueFloat = function(_, key)
+		return key == "creep_max_hp_drain_pct_per_second" and s.drain or 0
+	end
 	-- His own skill think; target: what he wants to infest, or nil. escape: ESCAPE or nil.
 	function s.skills(target, escape)
 		hero.ConsiderInfest = function()
@@ -190,6 +195,63 @@ T.test("infest: not into a creep that stands nearer to an enemy hero than to him
 		s.enemies[i]._loc = s.bot._loc + Vector(-700, 0, 0)
 	end
 	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "only an image stands by it")
+end)
+
+-- Game 253, t=2640: Infest at level 3, one of our own flagbearers, and he was inside until the game ended.
+T.test("infest: not into one of our own creeps that would live on", function()
+	local s = fleeing()
+	s.own[1] = s.creep(GetTeam(), -100)
+	s.drain = 0
+	T.eq(s.flee(), nil, "level 3: nothing takes its health")
+	T.ok(printedLine("infest%-none besideEnemy=0 tooLong=1 hp=0%.20$"), "the line")
+	s.drain = 0.75
+	T.eq(s.flee(), nil, "level 2: 133 s from full health")
+	s.own[1]._hp = 0.5 * s.own[1]._maxHp
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_goodguys_melee", "half its health: 67 s")
+
+	s = fleeing()
+	s.drain = 0
+	s.own[1] = s.creep(GetTeam(), -100)
+	s.hostile[1] = s.creep(GetOpposingTeam(), -600)
+	T.eq(s.flee(), "life_stealer_infest on npc_dota_creep_badguys_melee", "one of theirs, though farther away")
+end)
+
+T.test("infest: a long stay prints a line every 20 s from the purchase think", function()
+	local s = scene()
+	local Watch = require(GetScriptDirectory() .. "/lib/systems/infest_watch")
+	Watch.Tick(s.bot)
+	local creep = s.creep(GetTeam())
+	s.skills(creep, ESCAPE)
+	s.cooldown = 80
+	Stub.time = Stub.time + 19
+	Watch.Tick(s.bot)
+	T.eq(printedLine("infest%-inside"), nil, "19 s: not yet")
+	creep._loc = creep._loc + Vector(300, 0, 0)
+	Stub.time = Stub.time + 2
+	Watch.Tick(s.bot)
+	T.ok(
+		printedLine(
+			"infest%-inside host=creep_goodguys_melee kind=own secs=21 hp=1%.00 hostAlive=yes hostHp=1%.00 moved=300 thinks=0 thinkAgo=%-1%.0 tries=0$"
+		),
+		"the line"
+	)
+	local function count()
+		local n = 0
+		for _, line in ipairs(Stub.printed) do
+			n = n + (string.find(line, "infest%-inside") and 1 or 0)
+		end
+		return n
+	end
+	Stub.time = Stub.time + 10
+	Watch.Tick(s.bot)
+	T.eq(count(), 1, "10 s later: no second one")
+	Stub.time = Stub.time + 10
+	Watch.Tick(s.bot)
+	T.eq(count(), 2, "20 s later")
+	s.bot._alive = false
+	Stub.time = Stub.time + 40
+	Watch.Tick(s.bot)
+	T.eq(count(), 2, "dead is not inside")
 end)
 
 T.test("infest: after an escape he comes out above 90% HP, and the creep walks home until then", function()
