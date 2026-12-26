@@ -1172,6 +1172,8 @@ local function glimmerBeforeReturn(state, now, left)
 	end
 	state.glimmerDone = true
 	state.glimmerCast = cast
+	-- The fade grace of the glimmer hold counts from here: the cooldown can show the cast a few thinks after the order.
+	state.glimmerCastAt = cast and now or nil
 	print(
 		string.format(
 			"[SHy-WISP] t=%.0f wisp relocate-glimmer cast=%s why=%s left=%.1f enemies=%d hp=%.2f mana=%.0f",
@@ -1208,7 +1210,7 @@ end
 local function glimmerHold(state, now)
 	local hold, why = RelocateRules.GlimmerHold({
 		ordered = state.glimmerOrdered == true,
-		orderAt = state.glimmerOrderAt,
+		orderAt = state.glimmerCastAt or state.glimmerOrderAt,
 		done = state.glimmerDone == true,
 		cast = state.glimmerCast == true,
 		on = bot:IsInvisible() or bot:HasModifier("modifier_item_glimmer_cape_fade"),
@@ -1217,7 +1219,8 @@ local function glimmerHold(state, now)
 		returnAt = state.returnAt,
 	})
 	local h = state.glimmerHoldLog
-	if not hold then
+	-- Once ended it stays ended (one start and one end line per Relocate).
+	if not hold or (h ~= nil and h.ended) then
 		releaseOrderHold(state)
 		if h ~= nil and not h.ended then
 			h.ended = true

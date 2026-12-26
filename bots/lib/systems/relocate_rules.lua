@@ -310,8 +310,9 @@ end
 -- datafeed (item 254) name only initial_fade_delay 0.5 and secondary_fade_delay 0.5, not the breakers; the hold
 -- assumes an attack or a cast does, as for the other invisibility items. The tether break (RelocateRules.ReturnDecision)
 -- still goes out: the ally stays home only by it.
--- o = { ordered = the Cape was ordered on this Relocate, orderAt = the first order, done = the cast is settled,
--- cast = it went off, on = her invisibility or the Cape's modifier is on, alive, now, returnAt }.
+-- o = { ordered = the Cape was ordered on this Relocate, orderAt = when its cast showed (else the first order),
+-- done = the cast is settled, cast = it went off, on = her invisibility or the Cape's modifier is on, alive, now,
+-- returnAt }.
 -- Returns hold, why: true "invisible" | "fading"; false "none" | "dead" | "not-cast" | "landed" | "gone".
 RelocateRules.GLIMMER_HOLD_AFTER = 1.5
 -- Seconds from the order in which neither the modifier nor the invisibility shows yet (initial_fade_delay 0.5 + thinks).

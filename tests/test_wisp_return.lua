@@ -252,3 +252,21 @@ T.test("io: the glimmer hold lets go when the Cape does not hide her, or its ord
 	T.ok(printedLine("relocate%-glimmer cast=false"), "never cast")
 	T.eq(s.bot._castHoldUntil, nil)
 end)
+
+T.test("io: the glimmer hold's fade time counts from the cast, not from the first order", function()
+	-- The cooldown shows the cast half a second after the first order (game 256: cast=true at left=1.0 and 1.3), and
+	-- the Cape's modifier comes half a second after that.
+	local s = scene()
+	s.run(s.returnAt - 1)
+	T.eq(s.sent[1], CAPE)
+	s.capeCd = 15
+	s.run(s.returnAt - 0.5)
+	s.capeOn = true
+	s.run(s.returnAt + 1.375)
+	T.eq(printedLine("glimmer%-hold end"), nil, "not let go in the fade time")
+	for _, sent in ipairs(s.sent) do
+		T.eq(sent, CAPE, "only the Cape's orders")
+	end
+	s.run(s.returnAt + 2)
+	T.ok(printedLine("glimmer%-hold end why=landed"), "held until the line after the return")
+end)
