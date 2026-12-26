@@ -454,8 +454,9 @@ local function installMapInfo(Fu)
 			return direRoshanLocation
 		end
 	end
-	function Fu.GetTormentorLocation(_)
-		if Fu.CheckTimeOfDay() == "day" then
+	-- half: "day" or "night" (TormentorRules.Half), nil: now.
+	function Fu.GetTormentorLocation(_, half)
+		if (half or Fu.CheckTimeOfDay()) == "day" then
 			return tormentorDayLocation
 		else
 			return tormentorNightLocation
@@ -487,8 +488,8 @@ local function installMapInfo(Fu)
 		end
 		return nil
 	end
-	function Fu.GetTormentorWaitingLocation(_)
-		local timeOfDay = Fu.CheckTimeOfDay()
+	function Fu.GetTormentorWaitingLocation(_, half)
+		local timeOfDay = half or Fu.CheckTimeOfDay()
 		if timeOfDay == "day" then
 			return GetTeam() == TEAM_RADIANT and radiantDayWaitLocation or direDayWaitLocation
 		else

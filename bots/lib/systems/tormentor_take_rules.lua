@@ -316,8 +316,10 @@ function TormentorRules.AskedLately(invite, now)
 end
 
 -- Why no bot asks now, or nil to ask: only when the team could set off at once after a yes. humansAlive: living humans of
--- the team; teamHealthy: X.IsTeamHealthy, the call's own health bar; free / busy: as in StartWaitWhy.
-function TormentorRules.InviteWhy(invite, now, humansAlive, teamHealthy, freeAllies, busyAllies)
+-- the team; teamHealthy: X.IsTeamHealthy, the call's own health bar; free / busy: as in StartWaitWhy; teamCall: what
+-- the team is on (X.TeamCallWhy), nil: nothing. Game 253, 34:25: the question came 2 s after a strength push had
+-- started.
+function TormentorRules.InviteWhy(invite, now, humansAlive, teamHealthy, freeAllies, busyAllies, teamCall)
 	if TormentorRules.AskedLately(invite, now) then
 		return "asked"
 	end
@@ -327,7 +329,7 @@ function TormentorRules.InviteWhy(invite, now, humansAlive, teamHealthy, freeAll
 	if not teamHealthy then
 		return "health"
 	end
-	return TormentorRules.StartWaitWhy(false, false, freeAllies, busyAllies)
+	return teamCall or TormentorRules.StartWaitWhy(false, false, freeAllies, busyAllies)
 end
 
 -- Did the human come after that invitation? humansNear: humans of ours within 1600 of the Tormentor or our waiting spot.
@@ -551,33 +553,49 @@ function TormentorRules.CallOkWhy(oldLevelsBlocked, oldLateBlocked)
 	return nil
 end
 
--- The take line (#495): a bot that saw the Tormentor under this HP during a call, and sees it gone within TAKEN_WINDOW
--- seconds while an ally stands within TAKEN_RADIUS of the spot and the spot is in vision, logs the take. No line said
--- the Tormentor died before (the engine's end-of-game `tormentor_kills:` matched the Roshan kills in games 200-207).
-TormentorRules.TAKEN_HP = 0.30
+-- The take (#495). Its health says nothing: the Tormentor has 1 HP behind a shield (npc_units.txt npc_dota_miniboss
+-- "StatusHealth" 1, miniboss_unyielding_shield), so it reads 100% until it is dead. The take line used to ask for a
+-- read under 30% and never printed in 104 games (150 to 253). Now our hits say it: ours hit it within the last
+-- TAKEN_WINDOW seconds, it is gone, its spot is in vision with an ally within TAKEN_RADIUS of it, and it has not just
+-- changed its corner (TormentorRules.CornerLeft).
 TormentorRules.TAKEN_WINDOW = 5
 TormentorRules.TAKEN_RADIUS = 900
 
--- What a bot's last sight of the Tormentor means now. lastHp / lastSeenAt: its last read during a call (nil: none);
--- alive: the Tormentor is still there (its handle alive, or found near the bot); alliesNearSpot: allied heroes within
--- TAKEN_RADIUS of the spot; spotVisible: the spot is in our vision.
--- Returns "none" (nothing kept), "wait" (keep the read), "drop" (forget it: too old, or it was not low) or "taken".
-function TormentorRules.TakeOutcome(lastHp, lastSeenAt, now, alive, alliesNearSpot, spotVisible)
-	if lastHp == nil or lastSeenAt == nil then
+-- What the team's last hit on the Tormentor means now. hitAt: when it was (nil: nobody hit it); alive: it is still
+-- there (its handle alive, or found near the bot); alliesNearSpot: allied heroes within TAKEN_RADIUS of the spot;
+-- spotVisible: the spot is in our vision; sinceChange: seconds since it last changed its corner.
+-- Returns "none" (no hit kept), "wait" (keep it), "drop" (forget it: too old) or "taken".
+function TormentorRules.TakeOutcome(hitAt, now, alive, alliesNearSpot, spotVisible, sinceChange)
+	if hitAt == nil then
 		return "none"
 	end
-	if now - lastSeenAt > TormentorRules.TAKEN_WINDOW then
+	if now - hitAt > TormentorRules.TAKEN_WINDOW then
 		return "drop"
 	end
-	if alive then
-		return "wait"
-	end
-	if lastHp < TormentorRules.TAKEN_HP and (alliesNearSpot or 0) >= 1 and spotVisible == true then
+	local seesSpot = spotVisible == true and (alliesNearSpot or 0) >= 1
+	if not alive and seesSpot and sinceChange > TormentorRules.TAKEN_WINDOW then
 		return "taken"
 	end
-	-- Gone at high HP (out of vision, or a stale handle), or nobody near to see it: wait for the window to pass.
 	return "wait"
 end
+
+-- Is a take under way? Ours hit it within TAKEN_WINDOW, and for at most TAKE_SECONDS: its shield grows back all the
+-- time, so a team that is too weak would hit it forever (a choice). Then no timeout ends the call, nobody leaves for
+-- the next corner, and the others hit on when somebody leaves the group.
+TormentorRules.TAKE_SECONDS = 75
+function TormentorRules.TakeRuns(hitSince, hitAt, now)
+	return hitAt ~= nil and now - hitAt <= TormentorRules.TAKEN_WINDOW and now - hitSince <= TormentorRules.TAKE_SECONDS
+end
+
+-- Is the human's yes still good? It is for one call: for this Tormentor (yesFor: its kill time then) and not from
+-- before the team's last give-up (yesAt before retryAt, when the next call may start). Game 253: the yes of t=2069
+-- started another call at t=2341, long after the first one had timed out, and it ran until t=2710.
+function TormentorRules.YesHolds(yesFor, yesAt, killTime, retryAt)
+	return yesFor == killTime and (yesAt or -math.huge) >= (retryAt or 0)
+end
+
+-- How long after a change of its corner an empty spot is read as empty.
+TormentorRules.SETTLE = 10
 
 -- The call's timeout clock (#495, game 242). The timeout (TormentorRules.TIMEOUT_SECONDS of tormentor_rules.lua, 60s)
 -- used to count from the call, and the walk takes 30-45s: game 242's t=2427 call (late-gate canCome=3) had one bot at

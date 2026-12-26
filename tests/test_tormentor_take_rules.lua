@@ -179,22 +179,31 @@ T.test("tormentor rules: the call-ok why names the old gate the call passes", fu
 	T.eq(R.CallOkWhy(true, true), "levels-avg,late-allies")
 end)
 
-T.test(
-	"tormentor rules: the take line needs a low HP read, then the Tormentor gone in vision with an ally near",
-	function()
-		local _, R = load()
-		local now = 1500
-		T.eq(R.TakeOutcome(nil, nil, now, false, 3, true), "none", "nothing read")
-		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 3, true), "taken", "seen at 12%, gone next frame")
-		T.eq(R.TakeOutcome(0.12, now - 0.1, now, true, 3, true), "wait", "still alive")
-		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 0, true), "wait", "nobody near the spot")
-		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 3, false), "wait", "spot out of vision")
-		T.eq(R.TakeOutcome(0.80, now - 0.1, now, false, 3, true), "wait", "gone at 80%: not a kill")
-		T.eq(R.TakeOutcome(R.TAKEN_HP, now - 0.1, now, false, 3, true), "wait", "at the HP bar exactly: not under it")
-		T.eq(R.TakeOutcome(0.12, now - R.TAKEN_WINDOW - 0.1, now, false, 3, true), "drop", "read too old")
-		T.eq(R.TakeOutcome(0.80, now - R.TAKEN_WINDOW - 0.1, now, true, 3, true), "drop", "old read, still alive")
-	end
-)
+T.test("tormentor rules: a take is ours hitting it, then the Tormentor gone in vision with an ally near", function()
+	local _, R = load()
+	local now, hitAt = 1600, 1599.9
+	T.eq(R.TakeOutcome(nil, now, false, 3, true, 100), "none", "nobody hit it")
+	T.eq(R.TakeOutcome(hitAt, now, false, 3, true, 100), "taken", "hit, gone next frame (it has 1 HP: no low read)")
+	T.eq(R.TakeOutcome(hitAt, now, true, 3, true, 100), "wait", "still alive")
+	T.eq(R.TakeOutcome(hitAt, now, false, 0, true, 100), "wait", "nobody near the spot")
+	T.eq(R.TakeOutcome(hitAt, now, false, 3, false, 100), "wait", "spot out of vision")
+	T.eq(R.TakeOutcome(hitAt, now, false, 3, true, 2), "wait", "it changed its corner 2 s ago: moved, not dead")
+	T.eq(R.TakeOutcome(now - R.TAKEN_WINDOW - 0.1, now, false, 3, true, 100), "drop", "the last hit is too old")
+	T.eq(R.TakeRuns(1590, 1597, now), true, "hit 3 s ago: the take goes on")
+	T.eq(R.TakeRuns(1590, 1594, now), false, "nobody hits it any more")
+	T.eq(R.TakeRuns(now - R.TAKE_SECONDS - 1, now, now), false, "too weak: over a minute without a kill")
+	T.eq(R.TakeRuns(nil, nil, now), false, "no hit at all")
+end)
+
+T.test("tormentor rules: a yes is for one call (game 253: the yes of t=2069 started a call at t=2341)", function()
+	local R = loadClock()
+	T.eq(R.YesHolds(0, 2069, 0, nil), true, "34:29: the call it started")
+	T.eq(R.YesHolds(0, 2240, 0, nil), true, "as long as that call runs")
+	T.eq(R.YesHolds(0, 2240, 0, 2339), false, "given up at t=2249, the next one from t=2339: ask again")
+	T.eq(R.YesHolds(0, 2345, 0, 2339), true, "a new yes")
+	T.eq(R.YesHolds(0, 2345, 2400, 2339), false, "it was taken since")
+	T.eq(R.YesHolds(nil, nil, 0, nil), false, "nobody said yes")
+end)
 
 -- Game 215: after 40:00 the team never had 3 healthy allies within 4000 of the Tormentor before a call (85
 -- `not-ready why=late_few_allies coresNear=0 suppsNear=0`). The gate now counts the allies who can come soon.
@@ -792,6 +801,7 @@ T.test("tormentor rules: when a bot asks the human, and what counts as a yes (ga
 	T.eq(R.InviteWhy(nil, 2274, 0, true, 4, 0), "human-dead")
 	T.eq(R.InviteWhy(nil, 2274, 1, false, 5, 0), "health", "a hurt team would go home first")
 	T.eq(R.InviteWhy(nil, 2274, 1, true, 2, 3), "busy_allies", "three bots defend: the call would wait anyway")
+	T.eq(R.InviteWhy(nil, 2065, 1, true, 5, 0, "push"), "push", "game 253, 34:25: a push has just started")
 	T.eq(R.CameAfterInvite({ at = 2274 }, 2300, 1), true, "there 26 s later")
 	T.eq(R.CameAfterInvite({ at = 2274 }, 2300, 0), false, "not there")
 	T.eq(R.CameAfterInvite({ at = 2274 }, 2340, 1), false, "66 s later: only passing by")
@@ -893,3 +903,134 @@ T.test(
 		T.eq(#said, 1, "not asked again")
 	end
 )
+
+T.test("tormentor mode: the next call needs a new yes, and no bot asks during a push (game 253)", function()
+	local human, reason, said, _, spot, team = atTormentor(1210, true)
+	local push = require(GetScriptDirectory() .. "/lib/systems/strength_push").State(GetTeam())
+	push.active, push.lastTick = true, 1210
+	T.eq(reason(), "state_false_or_conditions_unmet", "it waits for the human")
+	T.eq(#said, 0, "no question in a push")
+	push.active = false
+	Stub.time = 1215
+	reason()
+	T.eq(#said, 1, "after it")
+	Stub.time = 1220
+	human.ping = { time = GameTime(), location = spot, normal_ping = true }
+	T.eq(reason(), "do_tormentor", "the human says yes")
+	-- The call times out for the whole team at t=1290: no new one before t=1380.
+	Stub.time = 1290
+	team(false, 100)
+	for slot = 1, 5 do
+		GetTeamMember(slot).tormentor_retry_at = 1380
+	end
+	T.eq(reason(), "tormentor_cooldown", "given up")
+	team(true, 100)
+	Stub.time = 1385
+	T.eq(reason(), "state_false_or_conditions_unmet", "somebody sees it again: the old yes does not start a call")
+	human.ping = { time = GameTime(), location = spot, normal_ping = true }
+	T.eq(reason(), "do_tormentor", "a new one does")
+end)
+
+-- The Tormentor's corners in the day and the night half (map_info.lua).
+local BOTTOM, TOP = { x = 7714, y = -6016 }, { x = -7678, y = 6337 }
+T.test("tormentor mode: shortly before it changes its corner the team is asked for the next one", function()
+	local human, reason, said, pinged = atTormentor(1470, true)
+	local bot = GetTeamMember(1)
+	T.eq(reason(), "state_false_or_conditions_unmet")
+	T.eq(#said, 1, "one question")
+	T.eq(pinged[1].x, TOP.x, "30 s before the change the ping is at the top")
+	T.eq(pinged[1].y, TOP.y)
+	Stub.time = 1475
+	human.ping = { time = GameTime(), location = Vector(TOP.x, TOP.y, 0), normal_ping = true }
+	T.eq(reason(), "do_tormentor", "the human pings it there: go")
+	-- The first bot is there early: the empty spot is no kill yet.
+	bot._loc = Vector(TOP.x + 100, TOP.y, 0)
+	Stub.time = 1495
+	reason()
+	T.eq(bot.tormentor_kill_time, 100, "5 s before the change")
+	Stub.time = 1505
+	reason()
+	T.eq(bot.tormentor_kill_time, 100, "5 s after it")
+	Stub.time = 1511
+	reason()
+	T.eq(bot.tormentor_kill_time, 1511, "11 s after it: somebody else took it")
+	-- With time enough it is the corner it is in.
+	local _, laterReason, _, laterPinged = atTormentor(1300, true)
+	laterReason()
+	T.eq(laterPinged[1].x, BOTTOM.x, "200 s before the change")
+end)
+
+T.test("tormentor mode: hits on it and then an empty spot are a take", function()
+	atTormentor(1300, true)
+	local bot = GetTeamMember(1)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	bot._loc = Vector(BOTTOM.x - 200, BOTTOM.y, 0)
+	bot.GetNearbyNeutralCreeps = function()
+		return tormentor._alive and { tormentor } or {}
+	end
+	bot.GetAttackTarget = function()
+		return tormentor
+	end
+	Fu.IsAttacking = function(unit)
+		return unit == bot
+	end
+	GetDesire()
+	Stub.time = 1304
+	GetDesire()
+	T.eq(bot.tormentor_kill_time, 100, "it lives")
+	tormentor._alive = false
+	Stub.time = 1305
+	GetDesire()
+	T.eq(bot.tormentor_kill_time, 1305, "it is dead")
+	T.eq(bot.tormentor_state, false, "the call is over")
+	local taken = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "juggernaut taken secs=5 hitters=1 by=radiant", 1, true) then
+			taken = taken + 1
+		end
+	end
+	T.eq(taken, 1, "[SHy-TORMENTOR] taken")
+end)
+
+T.test("tormentor mode: a take goes on while two of ours are left there", function()
+	atTormentor(1300, true)
+	local bot, mate = GetTeamMember(1), GetTeamMember(2)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	bot._loc, mate._loc = Vector(BOTTOM.x - 100, BOTTOM.y, 0), Vector(BOTTOM.x + 100, BOTTOM.y, 0)
+	local hits = 0
+	for _, member in ipairs({ bot, mate }) do
+		member.GetNearbyNeutralCreeps = function()
+			return { tormentor }
+		end
+		member.GetAttackTarget = function()
+			return tormentor
+		end
+	end
+	bot.GetAttackRange = function()
+		return 150
+	end
+	bot.Action_AttackUnit = function(_, target)
+		hits = hits + (target == tormentor and 1 or 0)
+	end
+	local attacking = false
+	Fu.IsAttacking = function()
+		return attacking
+	end
+	GetDesire()
+	Think()
+	T.eq(hits, 0, "two alone do not start it")
+	attacking = true
+	Stub.time = 1302
+	GetDesire()
+	Think()
+	T.eq(hits, 1, "started with more, two are left: they hit on")
+	mate._loc = Vector(-4900, -4950, 0)
+	Stub.time = 1304
+	GetDesire()
+	Think()
+	T.eq(hits, 1, "one alone stops")
+end)

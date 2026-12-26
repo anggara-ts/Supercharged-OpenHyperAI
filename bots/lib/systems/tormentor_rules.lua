@@ -56,6 +56,8 @@ end
 -- (state), and a team give-up clears it. tormentorHp: the Tormentor's HP read by this bot now (nil: not in its view).
 -- Returns giveUp, writeKillTime: the kill time is written only when this bot has the Tormentor in view (a failed
 -- attempt on a live Tormentor blocks a respawn interval, as before); a bot that never got there just retries later.
+-- Its HP reads 1.00 as long as it lives (1 HP behind a shield), so TIMEOUT_KEEP_HP never holds in a game; a take that
+-- is under way is kept by the hits on it (tormentor_take_rules.lua TakeRuns).
 TormentorRules.TIMEOUT_SECONDS = 60
 TormentorRules.TIMEOUT_KEEP_HP = 0.3
 function TormentorRules.TimeoutGiveUp(state, startTime, now, tormentorHp)
@@ -86,9 +88,10 @@ function TormentorRules.StayWhy(smoked, killFresh, buyback, alliesAlive, enemies
 	return nil
 end
 
--- Spawn times: the values mode_assemble_with_humans_generic.lua has always used (first spawn at 20 minutes, 10 in
--- turbo; back 10 minutes after a kill, 5 in turbo). Not checked against the game data here (unverified).
-TormentorRules.FIRST_SPAWN_MINUTES = 20
+-- Spawn times: the first one at 15 minutes (Valve's patch notes, 7.38: "Tormentor now spawns for the first time at
+-- 15:00"; it was 20 here), and back 10 minutes after a kill. Turbo (10 and 5) and the respawn: the values the mode has
+-- always used, not checked against the game data (unverified).
+TormentorRules.FIRST_SPAWN_MINUTES = 15
 TormentorRules.FIRST_SPAWN_MINUTES_TURBO = 10
 TormentorRules.RESPAWN_MINUTES = 10
 TormentorRules.RESPAWN_MINUTES_TURBO = 5
@@ -103,6 +106,40 @@ end
 function TormentorRules.SpawnUp(now, turbo, killTime)
 	return now >= TormentorRules.FirstSpawnMinutes(turbo) * 60
 		and now - (killTime or 0) >= TormentorRules.RespawnMinutes(turbo) * 60
+end
+
+-- Which corner it is in. Valve's patch notes: one Tormentor at a time, "dependent on the day and night cycle" and
+-- always on the side where Roshan is not (7.38; 7.41 switched the two sides). A day and a night are 300 s each
+-- (Fu.CheckTimeOfDay); Fu.GetTormentorLocation(team, half) has both corners. Game 253: the team asked for it at 34:25,
+-- the human pinged it at 34:29, and at 35:00 it was in the other corner.
+TormentorRules.HALF_SECONDS = 300
+-- The half it is at `now`, "day" or "night".
+function TormentorRules.Half(now)
+	return now % (2 * TormentorRules.HALF_SECONDS) < TormentorRules.HALF_SECONDS and "day" or "night"
+end
+-- Seconds until it changes its corner.
+function TormentorRules.CornerLeft(now)
+	return TormentorRules.HALF_SECONDS - now % TormentorRules.HALF_SECONDS
+end
+-- The corner a call goes to, "day" or "night": the one it is in, or the next one when it moves there within NEXT_CORNER
+-- seconds (a gather and a kill take longer), with MIN_ALLIES of ours here already only within NEXT_CORNER_GATHERED. A
+-- call that goes to the next corner stays with it, and nobody leaves a Tormentor they are hitting. Both numbers are
+-- choices. `aimed`: the call's corner so far (nil: a new call); `gathered`: ours at that corner; `hitting`: they are
+-- hitting it now.
+TormentorRules.NEXT_CORNER = 45
+TormentorRules.NEXT_CORNER_GATHERED = 20
+function TormentorRules.Aim(aimed, now, gathered, hitting)
+	if hitting and aimed ~= nil then
+		return aimed
+	end
+	local half, left = TormentorRules.Half(now), TormentorRules.CornerLeft(now)
+	local other = half == "day" and "night" or "day"
+	if aimed == other and left <= TormentorRules.NEXT_CORNER then
+		return aimed
+	end
+	local lead = gathered >= TormentorRules.MIN_ALLIES and TormentorRules.NEXT_CORNER_GATHERED
+		or TormentorRules.NEXT_CORNER
+	return left <= lead and other or half
 end
 
 -- The first gate of the gather that is not met (the mode's last check before "do_tormentor"), for the not-ready line:

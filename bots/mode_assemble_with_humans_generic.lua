@@ -19,6 +19,8 @@ local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_
 -- On X, not new chunk locals: this root script counts toward the engine's local limit (AGENTS.md).
 X.Rules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
 X.KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+X.StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+X.HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 local tormentorUnit = nil
 local tormentorLocation = 0
 local tormentorWaitingLocation = 0
@@ -116,8 +118,7 @@ end
 function GetDesireHelper()
 	-- The scout's why for the not-ready line is this frame's (set in the scout block below; "-" when it was not reached).
 	bot._tormentorScout, bot._tormentorScoutBy = nil, nil
-	tormentorLocation = Fu.GetTormentorLocation(GetTeam())
-	tormentorWaitingLocation = Fu.GetTormentorWaitingLocation(GetTeam())
+	X.AimCorner()
 	local alliesNearTormentor = Fu.GetAlliesNearLoc(tormentorLocation, 900)
 	local alliesNearWaitingSpot = Fu.GetAlliesNearLoc(tormentorWaitingLocation, 900)
 	local aliveAllyCount = 0
@@ -162,8 +163,7 @@ function GetDesireHelper()
 						humansNearTormentor = humansNearTormentor + 1
 					end
 				end
-				local memberTarget = Fu.GetProperTarget(member)
-				if Fu.IsTormentor(memberTarget) and Fu.IsAttacking(member) then
+				if Fu.IsTormentor(member:GetAttackTarget()) and Fu.IsAttacking(member) then
 					alliesAttackingTormentor = alliesAttackingTormentor + 1
 				end
 				if member.tormentor_team_healthy == nil then
@@ -214,6 +214,10 @@ function GetDesireHelper()
 	end
 	-- For the late-gate line's label (X.LogLate, TakeRules.LateGateLabel).
 	X.humansNear = humansNearTormentor
+	-- The team's hits on it, for the take (X.TrackTake, TakeRules.TakeOutcome).
+	if alliesAttackingTormentor >= 1 then
+		X.hitSince, X.hitAt = X.hitSince or DotaTime(), DotaTime()
+	end
 	-- No call starts before the team's retry time, so a clock that started before it is stale: a bot dead for the whole
 	-- retry never ran the cooldown branch below (dead bots skip GetDesire), and its old clock would time out at once
 	-- in the next call.
@@ -418,6 +422,7 @@ function GetDesireHelper()
 		bot.tormentor_state == true
 		and tormentorStartTime > 0
 		and DotaTime() - X.ClockStart() > X.Rules.TIMEOUT_SECONDS
+		and not X.TakeRules.TakeRuns(X.hitSince, X.hitAt, DotaTime())
 	then
 		local tormentor = nil
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(1600)
@@ -579,8 +584,16 @@ function Think()
 			return
 		end
 	end
-	if bot.tormentor_state == true and not X.IsEnoughAllies(tormentorWaitingLocation, 1600) then
-		if X.GetClosestBot() == bot and DotaTime() > lastScoutCheckTime + 15.0 then
+	-- A take that has begun goes on while two of ours are left there (its HP never reads low, TakeRules).
+	local taking = X.TakeRules.TakeRuns(X.hitSince, X.hitAt, DotaTime())
+		and #Fu.GetAlliesNearLoc(tormentorLocation, 900) >= 2
+	-- X.early: it is not in this corner yet, so everybody waits.
+	if
+		bot.tormentor_state == true
+		and not taking
+		and (X.early or not X.IsEnoughAllies(tormentorWaitingLocation, 1600))
+	then
+		if not X.early and X.GetClosestBot() == bot and DotaTime() > lastScoutCheckTime + 15.0 then
 			if GetUnitToLocationDistance(bot, tormentorLocation) <= 350 then
 				local neutralCreeps = bot:GetNearbyNeutralCreeps(900)
 				for i = #neutralCreeps, 1, -1 do
@@ -589,7 +602,7 @@ function Think()
 						isTormentorSeen = true
 					end
 				end
-				if not isTormentorSeen then
+				if not isTormentorSeen and X.settled then
 					bot.tormentor_kill_time = DotaTime()
 					bot.tormentor_state = false
 					isTormentorSeen = false
@@ -624,7 +637,7 @@ function Think()
 						bot:Action_MoveDirectly(tormentorLocation)
 						return
 					else
-						if X.IsEnoughAllies(tormentorLocation, 900) or Fu.GetHP(creep) < 0.25 then
+						if taking or X.IsEnoughAllies(tormentorLocation, 900) then
 							bot:Action_AttackUnit(creep, true)
 							return
 						end
@@ -652,7 +665,10 @@ function X.IsTormentorAlive()
 							return true
 						end
 					end
-					member.tormentor_kill_time = DotaTime()
+					-- Not while it is on its way here (X.AimCorner).
+					if X.settled then
+						member.tormentor_kill_time = DotaTime()
+					end
 				end
 			end
 		end
@@ -1033,8 +1049,9 @@ function X.IsGoodRighClickDamage()
 end
 local humanPinged = false
 function X.DidHumanPingedOrAtLocation()
-	-- A yes is for one Tormentor. It used to hold for the rest of the game: nothing took it back.
-	humanPinged = humanPinged and X.yesFor == bot.tormentor_kill_time
+	-- A yes is for one call. It used to hold for the rest of the game: nothing took it back.
+	humanPinged = humanPinged
+		and X.TakeRules.YesHolds(X.yesFor, X.yesAt, bot.tormentor_kill_time, bot.tormentor_retry_at)
 	local humanPlayer, ping = Fu.GetHumanPing()
 	if bot.tormentor_state == true and humanPlayer and ping and not humanPinged then
 		if
@@ -1049,7 +1066,7 @@ function X.DidHumanPingedOrAtLocation()
 	if bot.tormentor_state == false then
 		humanPinged = false
 	elseif bot.tormentor_state == true and (humanPinged or X.HumanCame()) then
-		humanPinged, X.yesFor = true, bot.tormentor_kill_time
+		humanPinged, X.yesFor, X.yesAt = true, bot.tormentor_kill_time, DotaTime()
 		return true
 	end
 	return false
@@ -1105,7 +1122,8 @@ function X.AskHuman(go, aliveAllyCount)
 		end
 	end
 	X.HealthyAlliesNear()
-	if X.TakeRules.InviteWhy(invite, now, humansAlive, X.IsTeamHealthy(), X.freeCount, X.busyCount) ~= nil then
+	local healthy, teamCall = X.IsTeamHealthy(), X.TeamCallWhy(now)
+	if X.TakeRules.InviteWhy(invite, now, humansAlive, healthy, X.freeCount, X.busyCount, teamCall) ~= nil then
 		return
 	end
 	local there = (X.humansNear or 0) >= 1
@@ -1128,6 +1146,71 @@ function X.AskHuman(go, aliveAllyCount)
 		)
 	)
 end
+-- What the team is on, so that no bot asks for the Tormentor now (TakeRules.InviteWhy): "push" (a strength push),
+-- "order" (a human's order) or "roshan" (two bots in the Roshan mode); nil: nothing.
+function X.TeamCallWhy(now)
+	local push = X.StrengthPush.State(GetTeam())
+	if push.active and now - push.lastTick <= 5 then
+		return "push"
+	end
+	if X.HumanOrders.state.order ~= nil then
+		return "order"
+	end
+	local atRoshan = 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member:IsAlive() and member:IsBot() and member:GetActiveMode() == BOT_MODE_ROSHAN then
+			atRoshan = atRoshan + 1
+		end
+	end
+	return atRoshan >= 2 and "roshan" or nil
+end
+-- The corner this frame's call is about, with its spot and our waiting spot (TormentorRules.Aim): the Tormentor changes
+-- its corner with day and night, so shortly before that a call goes to the next one. X.early: it is not there yet.
+-- X.settled: it has been there for TakeRules.SETTLE seconds, so a spot that looks empty is empty. When the corner of a
+-- running call changes, its timeout starts again for the walk there. Log: [SHy-TORMENTOR] corner to=top|bot in=<seconds
+-- until it is there> (once per bot and change).
+function X.AimCorner()
+	local now, team = DotaTime(), GetTeam()
+	local left = X.Rules.CornerLeft(now)
+	local gathered, stays = 0, false
+	if X.half ~= nil then
+		-- Our heroes there count only when the change is near.
+		if left <= X.Rules.NEXT_CORNER then
+			gathered = #Fu.GetAlliesNearLoc(Fu.GetTormentorWaitingLocation(team, X.half), 1600)
+		end
+		-- Hitting it, or still seeing it there after the change.
+		stays = X.TakeRules.TakeRuns(X.hitSince, X.hitAt, now)
+			or Fu.IsTormentor(tormentorUnit)
+				and X.half ~= X.Rules.Half(now)
+				and GetUnitToLocationDistance(tormentorUnit, Fu.GetTormentorLocation(team, X.half)) <= 900
+	end
+	local half = X.Rules.Aim(X.half, now, gathered, stays)
+	local early = half ~= X.Rules.Half(now) and not stays
+	if X.half ~= nil and half ~= X.half then
+		tormentorUnit, isTormentorSeen = nil, false
+		X.takeUnit, X.hitAt, X.hitSince = nil, nil, nil
+		if tormentorStartTime > 0 then
+			tormentorStartTime = now
+		end
+		if bot.tormentor_state == true then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s corner to=%s in=%.0f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					half == "day" and "bot" or "top",
+					early and left or 0
+				)
+			)
+		end
+	end
+	X.half, X.early = half, early
+	X.settled = not early and X.Rules.HALF_SECONDS - left >= X.TakeRules.SETTLE
+	tormentorLocation = Fu.GetTormentorLocation(team, half)
+	tormentorWaitingLocation = Fu.GetTormentorWaitingLocation(team, half)
+end
 -- The allies who can come to a late call (the late gate, #495; TakeRules.LateAllyCanCome): alive, with
 -- TakeRules.LATE_ALLY_HP or more, not in a fight, and at the Tormentor within TakeRules.LATE_ALLY_ETA seconds
 -- (ObjectiveTravel.Eta: walk, or a ready TP to our tower nearest it). This bot counts too. It used to count the allies
@@ -1142,7 +1225,7 @@ function X.HealthyAlliesNear()
 	if X.canComeAt ~= nil and now - X.canComeAt < 1 and now >= X.canComeAt then
 		return X.canComeCount
 	end
-	local location = Fu.GetTormentorLocation(GetTeam())
+	local location = tormentorLocation
 	local count, detail = 0, {}
 	local free, busyCount, busyBlocked, busyDetail = 0, 0, 0, {}
 	for i = 1, 5 do
@@ -1271,7 +1354,7 @@ end
 -- Allied heroes alive with TakeRules.LATE_ALLY_HP or more within TakeRules.LATE_ALLY_RADIUS of our Tormentor (the
 -- old late-gate count, now only the call-ok line's alliesNear4000= field).
 function X.HealthyAlliesNear4000()
-	local location = Fu.GetTormentorLocation(GetTeam())
+	local location = tormentorLocation
 	local count = 0
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
@@ -1421,7 +1504,7 @@ function X.TrackAssumed()
 		return
 	end
 	if bot.tormentor_state == true then
-		if X.takeAt ~= nil or Fu.IsTormentor(tormentorUnit) then
+		if X.hitAt ~= nil or Fu.IsTormentor(tormentorUnit) then
 			X.assumedSeen = true
 		end
 		return
@@ -1438,7 +1521,7 @@ function X.TrackAssumed()
 		-- Nothing seen: the team makes no new guess for TakeRules.ASSUME_RETRY seconds (X.AssumeUp).
 		bot.tormentor_assume_blank_end = DotaTime()
 	end
-	local spot = Fu.GetTormentorLocation(GetTeam())
+	local spot = tormentorLocation
 	pcall(
 		print,
 		string.format(
@@ -1482,21 +1565,18 @@ function X.LogCallOk(alliesAtTormentor, humansNear)
 		)
 	)
 end
--- [SHy-TORMENTOR] taken (#495): during a call, a bot within TakeRules.TAKEN_RADIUS of the Tormentor keeps its last HP
--- read; when the Tormentor is gone soon after a read under TakeRules.TAKEN_HP (TakeRules.TakeOutcome), the team logs
--- the take once. Runs every GetDesire, also after the call's state went off at the kill.
+-- [SHy-TORMENTOR] taken (#495): ours hit the Tormentor (X.hitAt, GetDesireHelper) and it is gone
+-- (TakeRules.TakeOutcome): the team logs the take once, and the call ends with the kill time of now. Runs every
+-- GetDesire. secs=: since the first hit; hitters=: our heroes there.
 function X.TrackTake()
-	if bot.tormentor_state ~= true and X.takeAt == nil then
-		X.takeStart = nil
+	if X.hitAt == nil then
 		return
 	end
 	local now = DotaTime()
-	local spot = Fu.GetTormentorLocation(GetTeam())
-	local distance = GetUnitToLocationDistance(bot, spot)
 	local found = nil
 	if Fu.IsTormentor(tormentorUnit) then
 		found = tormentorUnit
-	elseif distance <= 1600 then
+	elseif GetUnitToLocationDistance(bot, tormentorLocation) <= 1600 then
 		for _, creep in pairs(bot:GetNearbyNeutralCreeps(1600)) do
 			if Fu.IsTormentor(creep) then
 				found = creep
@@ -1504,18 +1584,15 @@ function X.TrackTake()
 			end
 		end
 	end
-	if found ~= nil and bot.tormentor_state == true and distance <= X.TakeRules.TAKEN_RADIUS then
-		X.takeUnit, X.takeHp, X.takeAt = found, Fu.GetHP(found), now
-		X.takeStart = X.takeStart or now
-		return
-	end
+	X.takeUnit = found or X.takeUnit
+	local hitters = #Fu.GetAlliesNearLoc(tormentorLocation, X.TakeRules.TAKEN_RADIUS)
 	local outcome = X.TakeRules.TakeOutcome(
-		X.takeHp,
-		X.takeAt,
+		X.hitAt,
 		now,
 		found ~= nil or Fu.IsTormentor(X.takeUnit),
-		#Fu.GetAlliesNearLoc(spot, X.TakeRules.TAKEN_RADIUS),
-		IsLocationVisible(spot)
+		hitters,
+		IsLocationVisible(tormentorLocation),
+		X.Rules.HALF_SECONDS - X.Rules.CornerLeft(now)
 	)
 	if outcome == "taken" then
 		local logged = false
@@ -1526,23 +1603,23 @@ function X.TrackTake()
 			end
 		end
 		if not logged then
-			bot.tormentor_taken_at = now
 			pcall(
 				print,
 				string.format(
-					"[SHy-TORMENTOR] t=%.0f %s taken lastHp=%.2f secs=%.0f hitters=%d by=%s",
+					"[SHy-TORMENTOR] t=%.0f %s taken secs=%.0f hitters=%d by=%s",
 					now,
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-					X.takeHp,
-					now - (X.takeStart or now),
-					#Fu.GetAlliesNearLoc(spot, X.TakeRules.TAKEN_RADIUS),
+					now - X.hitSince,
+					hitters,
 					GetTeam() == TEAM_RADIANT and "radiant" or "dire"
 				)
 			)
 		end
+		bot.tormentor_taken_at, bot.tormentor_kill_time = now, now
+		bot.tormentor_state, bot.tormentor_team_healthy = false, false
 	end
 	if outcome == "taken" or outcome == "drop" then
-		X.takeUnit, X.takeHp, X.takeAt, X.takeStart = nil, nil, nil, nil
+		X.takeUnit, X.hitAt, X.hitSince = nil, nil, nil
 	end
 end
 -- The call's timeout clock (#495, game 242; TakeRules.TimeoutStart). This bot's due time: its first arrival at the
@@ -1587,7 +1664,7 @@ function X.TrackClock(reason)
 			)
 		)
 		clock.arrivedAt, clock.held = now, 0
-	elseif X.TakeRules.CLOCK_HOLDS[reason] then
+	elseif X.TakeRules.CLOCK_HOLDS[reason] or X.early then
 		clock.held = clock.held + step
 	end
 	local timeout = X.Rules.TIMEOUT_SECONDS
@@ -1618,12 +1695,12 @@ function X.CheckEmpty(clock, now)
 	if clock.saw then
 		return
 	end
-	if X.takeAt ~= nil or Fu.IsTormentor(tormentorUnit) then
+	if X.hitAt ~= nil or Fu.IsTormentor(tormentorUnit) then
 		clock.saw, clock.emptySince = true, nil
 		return
 	end
 	local distance = GetUnitToLocationDistance(bot, tormentorLocation)
-	if distance > X.TakeRules.EMPTY_RADIUS or not IsLocationVisible(tormentorLocation) then
+	if distance > X.TakeRules.EMPTY_RADIUS or not X.settled or not IsLocationVisible(tormentorLocation) then
 		clock.emptySince = nil
 		return
 	end
