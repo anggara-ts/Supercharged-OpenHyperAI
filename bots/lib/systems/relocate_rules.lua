@@ -415,12 +415,21 @@ function RelocateRules.PartnerScore(o)
 	return (o.readySpells or 0) + (o.ultReady and 2 or 0) + o.hp
 end
 
--- The relocated ally's own think: rec = { teleportAt, returnAt, released } from Io's cast. Holds TPs (and pulls the
+-- The relocated ally's own think: rec = { teleportAt, returnAt, released } from Io's cast. Holds TPs from the cast (and pulls the
 -- ally back to Io when farther than 700, so the tether holds for the return) from the teleport until the return,
 -- while the ally is at its fountain (distFountain under 2500: it really came along) and Io has not let it go
 -- (released: Io broke the tether, the ally stays home). Returns holdTp, moveBack.
+-- Also during the cast delay, before the teleport: the ally does not start a TP of its own then, since the Relocate
+-- takes it home anyway (live game 2026-12-26 16:44: Magnus at 15% HP began a TP home 1 s after Io's Relocate cast; it
+-- was cancelled for another reason and the Relocate landed). A cancelled Relocate clears the record, so the hold ends.
 function RelocateRules.AllyHold(rec, now, distFountain, distIo)
-	if rec == nil or rec.released or now < rec.teleportAt or now >= rec.returnAt or distFountain >= 2500 then
+	if rec == nil or rec.released or now >= rec.returnAt then
+		return false, false
+	end
+	if now < rec.teleportAt then
+		return true, false
+	end
+	if distFountain >= 2500 then
 		return false, false
 	end
 	return true, distIo ~= nil and distIo > 700
