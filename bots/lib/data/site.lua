@@ -100,6 +100,9 @@ local Rune = Dota.Rune
 local Shop = Dota.Shop
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
+-- #116: the Madstone a bot still needs lifts quick camps in the pick (MadstoneRules.CampBonus).
+local Madstone = require(GetScriptDirectory() .. "/lib/systems/madstone")
+local MadstoneRules = require(GetScriptDirectory() .. "/lib/systems/madstone_rules")
 local HasItem = Utils.HasItem
 local GetLocationToLocationDistance = Utils.GetLocationToLocationDistance
 local GetOffsetLocationTowardsTargetLocation = Utils.GetOffsetLocationTowardsTargetLocation
@@ -688,9 +691,11 @@ end
 -- also make bot choose which camp to farm?"), among the allowed camps no farming ally is nearer to. An enemy camp's
 -- walk counts 1.5 times, as in GetClosestNeutralSpwan. keyOf(camp) gives a camp's key; keepKey: the camp held a
 -- moment ago, kept unless another scores 30% more. Returns the camp and { score, gold, walk, kill, type,
--- secondKey, secondScore } (nil, nil: no camp). laneCreeps: the lane creeps the laning-phase limit counts (nil: the
--- ones near the bot; lane_pushed.lua passes 0: its own pushed wave is why the core leaves). gateDistOf(camp) / laneDist:
--- the laning-phase distance and limit for Site.CampAllowed (nil: the bot's own distance and LANE_CAMP_DIST).
+-- secondKey, secondScore, madstone } (nil, nil: no camp). #116: while the bot still needs Madstone for the open
+-- neutral tier, each camp's score gets MadstoneRules.CampBonus (madstone = the picked camp's bonus). laneCreeps:
+-- the lane creeps the laning-phase limit counts (nil: the ones near the bot; lane_pushed.lua passes 0: its own
+-- pushed wave is why the core leaves). gateDistOf(camp) / laneDist: the laning-phase distance and limit for
+-- Site.CampAllowed (nil: the bot's own distance and LANE_CAMP_DIST).
 Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateDistOf, laneDist)
 	if laneCreeps == nil then
 		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
@@ -698,6 +703,7 @@ Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateD
 	end
 	local speed = bot:GetCurrentMovementSpeed()
 	local dps = bot:GetAttackDamage() / math.max(0.3, bot:GetSecondsPerAttack() or 1.7)
+	local need, cost = Madstone.Need(bot)
 	local cands, campOf = {}, {}
 	for _, camp in ipairs(camps or {}) do
 		local loc = camp.cattr ~= nil and camp.cattr.location or nil
@@ -712,13 +718,23 @@ Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateD
 			end
 			local score, gold, walk, kill =
 				FarmRules.CampScore({ type = CampData(camp).type, dist = dist, speed = speed, dps = dps })
+			local campType = FarmRules.CampType(CampData(camp).type)
+			local bonus = MadstoneRules.CampBonus({
+				score = score,
+				walk = walk,
+				kill = kill,
+				type = campType,
+				need = need,
+				cost = cost,
+			})
 			cands[#cands + 1] = {
 				key = keyOf(camp),
-				score = score,
+				score = score + bonus,
 				gold = gold,
 				walk = walk,
 				kill = kill,
-				type = FarmRules.CampType(CampData(camp).type),
+				type = campType,
+				madstone = bonus,
 			}
 			campOf[#cands] = camp
 		end
@@ -746,7 +762,7 @@ Site.PickValueCamp = function(bot, camps, pick)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s",
+				"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s madstone=+%.2f",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(info.key),
@@ -756,7 +772,8 @@ Site.PickValueCamp = function(bot, camps, pick)
 				info.walk,
 				info.kill,
 				bot:GetLevel(),
-				info.secondKey ~= nil and string.format("%s:%.2f", tostring(info.secondKey), info.secondScore) or "-"
+				info.secondKey ~= nil and string.format("%s:%.2f", tostring(info.secondKey), info.secondScore) or "-",
+				info.madstone or 0
 			)
 		)
 	end
