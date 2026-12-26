@@ -1102,8 +1102,53 @@ if CustomLoader then
 	end
 end
 local botNames = TeamNames.generateTeams(customBotNames)
+-- The team's names in the order of the positions its bots play (TeamOrder.BotNames): with a human on the team the
+-- engine still gives the first names to the bots. Line (once per team): [SHy-PICK] bot-names order=kept|moved names=
+-- <player id>:<name>,...
+function HeroSelection.BotNamesByPosition(names)
+	local team = GetTeam()
+	local engineIds = GetTeamPlayers(team, true)
+	local ordered, changed = TeamOrder.BotNames(
+		names,
+		engineIds,
+		GetTeamPlayers(team),
+		Role.RoleAssignment[team == TEAM_RADIANT and "TEAM_RADIANT" or "TEAM_DIRE"],
+		IsPlayerBot
+	)
+	if not HeroSelection._botNamesLogged then
+		HeroSelection._botNamesLogged = true
+		local given, bots = {}, 0
+		for _, playerId in ipairs(engineIds or {}) do
+			if IsPlayerBot(playerId) then
+				bots = bots + 1
+				given[#given + 1] = string.format("%d:%s", playerId, tostring(ordered[bots]))
+			end
+		end
+		print(
+			string.format(
+				"[SHy-PICK] t=%.0f %s bot-names order=%s names=%s",
+				DotaTime(),
+				team == TEAM_RADIANT and "radiant" or "dire",
+				changed and "moved" or "kept",
+				#given > 0 and table.concat(given, ",") or "-"
+			)
+		)
+	end
+	return ordered
+end
 function GetBotNames()
-	return GetTeam() == TEAM_RADIANT and botNames.Radiant or botNames.Dire
+	local names = GetTeam() == TEAM_RADIANT and botNames.Radiant or botNames.Dire
+	local ok, ordered = pcall(HeroSelection.BotNamesByPosition, names)
+	if ok and type(ordered) == "table" then
+		return ordered
+	end
+	if not ok and not HeroSelection._botNamesErrorLogged then
+		HeroSelection._botNamesErrorLogged = true
+		pcall(function()
+			print(string.format("[SHy-ERROR] t=%.0f bot-names: %s", DotaTime(), tostring(ordered)))
+		end)
+	end
+	return names
 end
 local chatCallbackInstalled = false
 function UpdateLaneAssignments()

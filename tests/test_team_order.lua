@@ -50,6 +50,45 @@ T.test("team order: the GetTeamPlayers wrapper reorders a Dire team with a human
 	T.eq(TeamOrder.RoleIndex(ours, engine[1], 1), 2, "the human, engine index 1: role index 2")
 end)
 
+-- The engine names the k-th bot of a team with the k-th name and skips nobody for a human (game 254: the human on
+-- pos 2 of Dire, the bots named pos1 to pos4 while playing positions 1, 3, 4 and 5).
+T.test("team order: BotNames gives each bot the name of its position (game 254)", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	local TeamOrder = Load()
+	local names = { "pos1", "pos2", "pos3", "pos4", "pos5" }
+	local roles = { 1, 2, 3, 4, 5 }
+	local notOne = function(playerId)
+		return playerId ~= 1
+	end
+	-- Game 254: the human (1) second in our order, so pos 2; the bots play 1, 3, 4 and 5.
+	local ordered, changed = TeamOrder.BotNames(names, { 1, 6, 7, 8, 9 }, { 6, 1, 7, 8, 9 }, roles, notOne)
+	T.eq(table.concat(ordered, ","), "pos1,pos3,pos4,pos5,pos2", "the human's pos2 is skipped")
+	T.eq(changed, true, "changed")
+	-- The human on pos 1 (first lobby slot): the bots play 2 to 5.
+	ordered = TeamOrder.BotNames(names, { 1, 6, 7, 8, 9 }, { 1, 6, 7, 8, 9 }, roles, notOne)
+	T.eq(table.concat(ordered, ","), "pos2,pos3,pos4,pos5,pos1", "the human's pos1 is skipped")
+	-- No human: unchanged.
+	local all = function()
+		return true
+	end
+	ordered, changed = TeamOrder.BotNames(names, { 0, 2, 3, 4, 5 }, { 0, 2, 3, 4, 5 }, roles, all)
+	T.eq(table.concat(ordered, ","), "pos1,pos2,pos3,pos4,pos5", "all bots: unchanged")
+	T.eq(changed, false, "not changed")
+	-- A swapped lineup position follows the role, not the slot.
+	ordered = TeamOrder.BotNames(names, { 0, 2, 3, 4, 5 }, { 0, 2, 3, 4, 5 }, { 2, 1, 3, 4, 5 }, all)
+	T.eq(table.concat(ordered, ","), "pos2,pos1,pos3,pos4,pos5", "roles 2,1: names swapped")
+	-- All mid (every role 2) or a missing role: the old list.
+	ordered, changed = TeamOrder.BotNames(names, { 0, 2, 3, 4, 5 }, { 0, 2, 3, 4, 5 }, { 2, 2, 2, 2, 2 }, all)
+	T.eq(ordered, names, "all mid: the old list")
+	T.eq(changed, false, "all mid: not changed")
+	T.eq(TeamOrder.BotNames(names, { 0, 2 }, { 0, 2 }, {}, all), names, "no roles: the old list")
+	T.eq(TeamOrder.BotNames(names, nil, nil, roles, all), names, "no players: the old list")
+	-- Five custom names and more random ones after them (the name list has 12): the rest keep their order.
+	local long = { "a", "b", "c", "d", "e", "f", "g" }
+	ordered = TeamOrder.BotNames(long, { 1, 6, 7, 8, 9 }, { 6, 1, 7, 8, 9 }, roles, notOne)
+	T.eq(table.concat(ordered, ","), "a,c,d,e,b,f,g", "the rest follow")
+end)
+
 T.test("team order: Describe shows both orders and flags the mix", function()
 	Stub.reset({ hero = "npc_dota_hero_lich" })
 	local TeamOrder = Load()
