@@ -3254,9 +3254,17 @@ function SellMarkedItems()
 			)
 		end
 	end
+	-- An item locked for the Aegis (bot._roshKeep, bots/lib/systems/item.lua) is refused by the sell wrapper in
+	-- global_overrides.lua (sell-skip why=aegis-aside): no order for it, so no false sell-failed one second later (games
+	-- 279 and 280: ten such lines for Bloodseeker's Quelling Blade, each right after a sell-skip).
 	for name, why in pairs(MarkedForSale()) do
 		local slot = bot:FindItemSlot(name)
-		if slot >= 0 and slot <= 14 and now >= (bot._sellBlock[name] or -999) then
+		if
+			slot >= 0
+			and slot <= 14
+			and now >= (bot._sellBlock[name] or -999)
+			and (bot._roshKeep == nil or (bot._roshKeep[name] or -1) <= now)
+		then
 			local it = bot:GetItemInSlot(slot)
 			if it ~= nil then
 				bot._sellTry = { name = name, at = now, held = CountItem(bot, name) }
@@ -3275,6 +3283,9 @@ function SetPairedItems(sellPairs)
 			and firstSlot >= 0
 			and secondSlot >= 0
 			and not KeepForBuild(sellPairs[i], "pair:" .. ShortItem(sellPairs[i - 1]))
+			-- Locked for the Aegis: the sell wrapper refuses it, so the order and its sell-pair line would repeat every
+			-- second (game 279, t=2390-2392).
+			and (bot._roshKeep == nil or (bot._roshKeep[sellPairs[i]] or -1) <= DotaTime())
 		then
 			-- This sale printed nothing (game 104: Keeper's Magic Wand vanished at 9:58 with no line).
 			BuyLog("sell-pair %s for=%s slot=%d", ShortItem(sellPairs[i]), ShortItem(sellPairs[i - 1]), secondSlot)
