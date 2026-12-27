@@ -12,6 +12,11 @@ local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local TetherRules = {}
 
 TetherRules.RADIUS = GameValues.Get("wisp_tether", "radius") or 1000
+TetherRules.CAST_RANGE = GameValues.Get("wisp_tether", "AbilityCastRange") or 1600
+-- A cast on a unit this far or farther pulls Io to it (Note0); the pull ends LATCH_STOP from the unit ("to a distance
+-- of 300", Note0: not a value of the ability).
+TetherRules.LATCH_AT = GameValues.Get("wisp_tether", "latch_distance") or 700
+TetherRules.LATCH_STOP = 300
 
 -- Follow only before the tether is at risk (live note 2026-12-24: "Io never attacking enemy or creeps in range when
 -- tethering"; the old step walked Io back to the ally past 650 on every think, which cancelled each attack, 113
@@ -66,15 +71,12 @@ function TetherRules.FollowDecision(o)
 end
 
 -- Tether reasons (live note 2026-12-24: "early game io tether too often she did not pull creeps when lane pushed too
--- much, or take lotus"). The old rule tethered any ally in cast range whenever Io's mana was over MANA_MP ("mana"), and
--- its fight test counted an ally hitting creeps, so in lane a reason always held; and nothing let a tether go (it has
--- no duration), so the t=102 tether on Bloodseeker stayed up through 12:00.
+-- much, or take lotus"; game 251: "should be used only to engage/chase/save ally"). The first rule tethered any ally in
+-- cast range whenever Io's mana was over MANA_MP ("mana"), and its fight test counted an ally hitting creeps, so in
+-- lane a reason always held; and nothing let a tether go (it has no duration).
 TetherRules.HURT_HP = 0.75
 TetherRules.MANA_MP = 0.8
--- What the ally "needs" from a tether: HP or mana to top up (the tether passes on 55-115% of what Io restores). In the
--- laning stage the "mana" reason counts only for such an ally, and a tether is kept only while a reason holds.
 TetherRules.NEED_HP = 0.9
-TetherRules.NEED_MP = 0.75
 -- In the laning stage a tether with no reason left is let go after this long: a short lull between two lane trades
 -- keeps it (a new one costs 40 mana and waits for the 12 s cooldown from the last cast).
 TetherRules.IDLE_RELEASE = 10
@@ -86,31 +88,62 @@ function TetherRules.AllyInTrouble(allyHp, allyHeroFight)
 	return allyHeroFight == true and (allyHp or 1) < TetherRules.HURT_HP
 end
 
--- The ally needs HP or mana. allyMp is nil for a hero with no mana pool.
-function TetherRules.AllyNeeds(allyHp, allyMp)
-	return (allyHp or 1) < TetherRules.NEED_HP or allyMp ~= nil and allyMp < TetherRules.NEED_MP
+-- The laning stage. Tether is rank 1 there (the skill build adds no point before level 12): 6% speed, a 15% slow on
+-- enemies that touch it, and 55% of what Io restores, for 40 mana. Game 251: at most 11 casts (440 mana) in 11 minutes,
+-- most of them for a topped-up mana bar, an ally at 0.6-0.7 HP or one harass hit; she had 25% mana at 5:25. So there it
+-- goes out only as
+--   "save"     the ally was just hit by an enemy hero and is under SAVE_HP, or dies within SAVE_TTD s at its HP loss;
+--   "engage"   the ally goes on (or hits) an enemy hero at ENGAGE_HP or less, and Io has ENGAGE_IO_HP;
+--   "healing"  Io is healing herself next to an ally under SAVE_HP: the ally gets its share of the salve;
+--   "retreat"  Io and the ally both run and one of them was just hit by a hero.
+-- The four numbers are choices, not game data.
+TetherRules.SAVE_HP = 0.5
+TetherRules.SAVE_TTD = 6
+TetherRules.ENGAGE_HP = 0.6
+TetherRules.ENGAGE_IO_HP = 0.4
+function TetherRules.LaneReason(o)
+	if o.ioLow then
+		return o.allyRetreating and (o.allyHit or o.ioHit) and "retreat" or nil
+	end
+	local allyHp = o.allyHp or 1
+	if o.allyHit and (allyHp < TetherRules.SAVE_HP or (o.allyTtd or math.huge) <= TetherRules.SAVE_TTD) then
+		return "save"
+	end
+	if o.preyHp ~= nil and o.preyHp <= TetherRules.ENGAGE_HP and (o.ioHp or 1) >= TetherRules.ENGAGE_IO_HP then
+		return "engage"
+	end
+	if o.ioHealing and allyHp < TetherRules.SAVE_HP then
+		return "healing"
+	end
+	return nil
 end
 
--- Why Io would tether this ally now, or nil. o.ioLow (Io retreating or under 25% HP), o.allyRetreating, o.allyHp,
--- o.allyMp (nil: no mana pool), o.allyFighting (the old test: going on someone, hitting any enemy unit, or 3+ enemy
--- creeps within 200), o.allyHeroFight (a fight with heroes: going on someone, hitting an enemy hero, or hit by one in
--- the last 2 s), o.ioMp, o.ioHealing, o.laning (the laning stage). Outside the laning stage the old reasons stay: there
+-- Why Io would tether this ally now, or nil. o.laning (the laning stage), o.dist (Io to the ally), o.ioLow (Io
+-- retreating or under 25% HP), o.ioHp, o.ioMp, o.ioHit / o.allyHit (hit by an enemy hero in the last 2 s), o.ioHealing,
+-- o.allyRetreating, o.allyHp, o.allyTtd (seconds until the ally dies at the HP it loses, nil: not losing any), o.preyHp
+-- (the HP share of the enemy hero the ally goes on or hits near him, nil: none), o.allyFighting (the old test: going on
+-- someone, hitting any enemy unit, or 3+ enemy creeps within 200). Outside the laning stage the old reasons stay: there
 -- Io's tether on a core is its usual play.
 function TetherRules.CastReason(o)
+	-- A low Io is never pulled to an ally this way (game 251, 2:15: at 51% HP and retreating she latched 1000 units to
+	-- Phantom Lancer, a Dire hero 205 from him, and both Dire heroes went on her). EscapePick makes that cast: it looks
+	-- at where she lands.
+	if o.ioLow and (o.dist or 0) >= TetherRules.LATCH_AT then
+		return nil
+	end
+	if o.laning then
+		return TetherRules.LaneReason(o)
+	end
 	if o.ioLow then
 		return o.allyRetreating and "retreat" or nil
 	end
 	if (o.allyHp or 1) < TetherRules.HURT_HP then
 		return "hurt"
 	end
-	if o.laning then
-		if o.allyHeroFight then
-			return "fight"
-		end
-	elseif o.allyFighting then
+	if o.allyFighting then
 		return "fight"
 	end
-	if (o.ioMp or 0) > TetherRules.MANA_MP and (not o.laning or TetherRules.AllyNeeds(o.allyHp, o.allyMp)) then
+	if (o.ioMp or 0) > TetherRules.MANA_MP then
 		return "mana"
 	end
 	if o.ioHealing then
@@ -119,9 +152,22 @@ function TetherRules.CastReason(o)
 	return nil
 end
 
--- Why a tether held in the laning stage is kept, or nil (none: the idle clock runs). Same fields as CastReason. Every
--- reason that casts one keeps it, with room above the cast's HP line (NEED_HP over HURT_HP), so a tether cast for a
--- hurt ally is not let go the moment it heals past 0.75.
+-- May a cast on an ally go out that pulls her? o.dist (Io to the ally), o.ioHp, o.landNear (from the spot she lands on
+-- to the nearest enemy hero seen there; nil: none). Under PULL_HP she is not pulled next to an enemy hero (game 251,
+-- 27:54: at 44% HP a cast on a hurt Bloodseeker 1289 away; she died during the pull with three Dire heroes near).
+TetherRules.PULL_HP = 0.5
+TetherRules.PULL_CLEAR = 700
+function TetherRules.PullOk(o)
+	if (o.dist or 0) < TetherRules.LATCH_AT or (o.ioHp or 1) >= TetherRules.PULL_HP then
+		return true
+	end
+	return o.landNear == nil or o.landNear >= TetherRules.PULL_CLEAR
+end
+
+-- Why a tether held in the laning stage is kept, or nil (none: the idle clock runs). Same fields as CastReason, and
+-- o.allyHeroFight (going on someone, hitting an enemy hero, or hit by one in the last 2 s). Every reason that casts one
+-- keeps it, with room above the cast's HP line (HURT_HP over SAVE_HP), so a tether cast for a hurt ally is not let go
+-- the moment it heals past 0.5.
 function TetherRules.KeepReason(o)
 	if o.ioLow and o.allyRetreating then
 		return "retreat"
@@ -129,14 +175,136 @@ function TetherRules.KeepReason(o)
 	if o.allyHeroFight then
 		return "fight"
 	end
-	if (o.allyHp or 1) < TetherRules.NEED_HP then
+	if (o.allyHp or 1) < TetherRules.HURT_HP then
 		return "hurt"
 	end
-	if o.allyMp ~= nil and o.allyMp < TetherRules.NEED_MP then
-		return "mana"
-	end
-	if o.ioHealing then
+	if o.ioHealing and (o.allyHp or 1) < TetherRules.NEED_HP then
 		return "healing"
+	end
+	return nil
+end
+
+-- The escape Tether (#47, game 251, maintainer: "use tether to hero / creep that is in her escape path ... she could
+-- break the current tether when needed (if she died, the current tethered ally would lose Io anyway)"). A cast on a
+-- unit LATCH_AT or more away pulls her to it at 1000 speed (latch_speed), about three times her walk, with no cast
+-- point: she has no other quick way out (Relocate takes 3 to 3.5 s).
+
+-- Does she need it now? o.enemyDist (the nearest enemy hero in sight, nil: none), o.hp, o.ttd (seconds until she dies at
+-- the HP she loses, nil: not losing any), o.retreating, o.hit (hit by a hero in the last 2 s). Yes when an enemy hero is
+-- within CHASE_RANGE and she
+--   dies within DYING_TTD s under DYING_HP, whatever her mode (game 251: 78% to 7% HP in 3.5 s in attack mode, 21:39);
+--   or retreats, was just hit, and is under CHASE_HP or dies within CHASE_TTD s;
+--   or retreats under CHASE_HP with him within CHASE_NEAR.
+-- One harass hit at good HP is no chase: the cast costs 40 mana. The numbers are choices, not game data.
+TetherRules.CHASE_RANGE = 1200
+TetherRules.CHASE_NEAR = 700
+TetherRules.CHASE_HP = 0.5
+TetherRules.CHASE_TTD = 4
+TetherRules.DYING_HP = 0.6
+TetherRules.DYING_TTD = 3
+function TetherRules.Chased(o)
+	local dist, hp, ttd = o.enemyDist or math.huge, o.hp or 1, o.ttd or math.huge
+	if dist > TetherRules.CHASE_RANGE then
+		return false
+	end
+	if hp < TetherRules.DYING_HP and ttd <= TetherRules.DYING_TTD then
+		return true
+	end
+	if not o.retreating then
+		return false
+	end
+	if o.hit then
+		return hp < TetherRules.CHASE_HP or ttd <= TetherRules.CHASE_TTD
+	end
+	return hp < TetherRules.CHASE_HP and dist <= TetherRules.CHASE_NEAR
+end
+
+local function distance(ax, ay, bx, by)
+	return math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+end
+
+-- From (x, y) to the nearest of enemies ({ x, y } each), or nil when there is none.
+function TetherRules.NearestTo(x, y, enemies)
+	local near = nil
+	for _, enemy in ipairs(enemies or {}) do
+		local dist = distance(x, y, enemy.x, enemy.y)
+		if near == nil or dist < near then
+			near = dist
+		end
+	end
+	return near
+end
+
+-- Where a cast on a unit at (tx, ty) puts her: the pull ends LATCH_STOP from the unit, a nearer unit pulls nothing.
+function TetherRules.LandingSpot(x, y, tx, ty)
+	local dist = distance(x, y, tx, ty)
+	if dist < TetherRules.LATCH_AT then
+		return x, y, dist
+	end
+	local share = (dist - TetherRules.LATCH_STOP) / dist
+	return x + (tx - x) * share, y + (ty - y) * share, dist
+end
+
+-- The unit to tether for the escape. me { x, y }; targets: { x, y, hero } each (allied heroes and lane creeps);
+-- enemies: { x, y } each (enemy heroes seen lately); home { x, y } (our fountain). The unit pulls her (LATCH_AT to
+-- CAST_RANGE away), and the spot she lands on is ESCAPE_GAIN farther from the nearest enemy than she stands now, has no
+-- enemy within ESCAPE_CLEAR, and is ESCAPE_HOME nearer home. Among those the farthest from the enemies and nearest
+-- home, an allied hero before a creep at about the same spot (HERO_BONUS). Returns its index and { near, was, home }
+-- (the enemy's distance there and now, and the way home gained), or nil. The numbers are choices, not game data.
+TetherRules.ESCAPE_GAIN = 300
+TetherRules.ESCAPE_CLEAR = 700
+TetherRules.ESCAPE_HOME = 100
+TetherRules.HERO_BONUS = 200
+local FAR = 2000 -- past this an enemy's distance no longer matters
+function TetherRules.EscapePick(me, targets, enemies, home)
+	local nowNear = TetherRules.NearestTo(me.x, me.y, enemies)
+	if nowNear == nil then
+		return nil
+	end
+	local nowHome = distance(me.x, me.y, home.x, home.y)
+	local best, bestScore, bestSpot = nil, nil, nil
+	for index, target in ipairs(targets or {}) do
+		local x, y, dist = TetherRules.LandingSpot(me.x, me.y, target.x, target.y)
+		if dist >= TetherRules.LATCH_AT and dist <= TetherRules.CAST_RANGE then
+			local near = TetherRules.NearestTo(x, y, enemies)
+			local homeGain = nowHome - distance(x, y, home.x, home.y)
+			if
+				near >= nowNear + TetherRules.ESCAPE_GAIN
+				and near >= TetherRules.ESCAPE_CLEAR
+				and homeGain >= TetherRules.ESCAPE_HOME
+			then
+				local score = math.min(near, FAR) + homeGain + (target.hero and TetherRules.HERO_BONUS or 0)
+				if bestScore == nil or score > bestScore then
+					best, bestScore, bestSpot = index, score, { near = near, was = nowNear, home = homeGain }
+				end
+			end
+		end
+	end
+	return best, bestSpot
+end
+
+-- What she orders for it now: "cast" (Tether is free), "break" (a tether is up; only with Tether off cooldown and paid
+-- for, else the break leaves her with nothing), or nil. o.tethered, o.breakReady, o.cooldown (seconds left), o.mana,
+-- o.cost.
+function TetherRules.EscapeStep(o)
+	if (o.cooldown or 0) > 0 or (o.mana or 0) < (o.cost or 0) then
+		return nil
+	end
+	if not o.tethered then
+		return "cast"
+	end
+	return o.breakReady and "break" or nil
+end
+
+-- After the pull: why the escape Tether is let go, or nil. o.hero (an allied hero, not a creep), o.speed /
+-- o.speedBefore (Note2: her move speed "matches the tethered unit's", so a slow creep would hold her back), o.chased
+-- (she still runs).
+function TetherRules.EscapeRelease(o)
+	if (o.speed or 0) < (o.speedBefore or 0) - 5 then
+		return "slow"
+	end
+	if not o.hero and not o.running then
+		return "done"
 	end
 	return nil
 end

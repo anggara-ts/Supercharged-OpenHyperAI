@@ -92,6 +92,7 @@ local function Try(unit, method, ...)
 	end
 	return value, true
 end
+P.Try = Try
 
 local function PidOf(unit)
 	local pid, ok = Try(unit, "GetPlayerID")
@@ -597,6 +598,10 @@ local function Tick(bot)
 	state.checkAt = now
 	for _, human in ipairs(state.humans) do
 		Sample(state, bot, human, now)
+		if NameOf(human.unit) == "life_stealer" then
+			-- What a player's Infest looks like from here (#14).
+			pcall(require(GetScriptDirectory() .. "/lib/systems/infest_probe").Human, human.unit)
+		end
 	end
 end
 
