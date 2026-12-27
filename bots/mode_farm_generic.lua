@@ -802,8 +802,9 @@ local function BehindLaneNear(radius)
 end
 -- The window-end walk stopped by a stay answer (FarmRules.WindowEndWalkStops, #87 game 276 fix: Undying's deep-base
 -- walk of t=2827 stopped within 1.5 s with no line; he died in Radiant's base at t=2832, allies=1 against 4). Line
--- (once per window end and why per bot): [SHy-FARM] window-end-walk-stop why= walk= since= hp= allies= alive= deep=
--- at=. walk: the walk's own why; since: seconds the walk ran; allies: our other heroes within 1600; deep: within
+-- (once per window end and why per bot): [SHy-FARM] window-end-walk-stop why= walk= since= hp= allies= near= alive=
+-- deep= at=. walk: the walk's own why; since: seconds the walk ran; allies: our other heroes within 1600 now (the
+-- allies stay reads the most within 1600 over 3 s); near: within 1200 (the death line's allies=); deep: within
 -- PushRules.WINDOW_END_DEEP_RADIUS of their Ancient now.
 function FarmMode.LogWindowEndWalkStop(windowEnd)
 	local key = tostring(windowEnd.endAt) .. ":" .. tostring(windowEnd.why)
@@ -818,7 +819,7 @@ function FarmMode.LogWindowEndWalkStop(windowEnd)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s window-end-walk-stop why=%s walk=%s since=%.1f hp=%.2f allies=%d alive=%d/%d deep=%d at=%.0f,%.0f",
+			"[SHy-FARM] t=%.0f %s window-end-walk-stop why=%s walk=%s since=%.1f hp=%.2f allies=%d near=%d alive=%d/%d deep=%d at=%.0f,%.0f",
 			DotaTime(),
 			ShortName(bot),
 			tostring(windowEnd.why),
@@ -826,6 +827,7 @@ function FarmMode.LogWindowEndWalkStop(windowEnd)
 			DotaTime() - (bot._farmWithdrawStart or DotaTime()),
 			Fu.GetHP(bot),
 			math.max(0, #(Fu.GetAlliesNearLoc(loc, 1600) or {}) - 1),
+			math.max(0, #(Fu.GetAlliesNearLoc(loc, 1200) or {}) - 1),
 			Fu.GetNumOfAliveHeroes(false),
 			Fu.GetNumOfAliveHeroes(true),
 			deep and 1 or 0,
