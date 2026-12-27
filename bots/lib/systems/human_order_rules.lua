@@ -573,6 +573,32 @@ function Rules.RoshanSurelyDead(killTime, now, turbo)
 	return now - killTime < wait
 end
 
+-- Is the living team strong enough for a human's Roshan order (#306; maintainer, 2026-12-27: "all roshan ping should
+-- not wait for dead bots. reject if current living power not enough")? Every Roshan order, a ping or `!rosh`, asked
+-- or forced, is checked once when it starts, with the team's own reads: the damage (Fu.HasEnoughDPSForRoshan) and the
+-- group fit (RoshanRules.GroupFit) of the living allies that could join (human_orders.lua RoshanPower). Before, a
+-- forced order skipped every check and only the commit fit at the pit could drop it, after the walk. `p`: { known =
+-- (we could read their damage), running = (Roshan is being hit: seen under RUNNING_ROSHAN_HP), dpsOk =, fitOk = }.
+-- Returns true (strong enough), false (too weak: `f.roshPower` for Rules.Check) or nil (not checked) and why.
+-- A take that runs is not stopped here: the fit checks the HP of a group that fights him (group-hurt), and the pit's own
+-- fit decides that.
+Rules.RUNNING_ROSHAN_HP = 0.95
+function Rules.RoshanPower(p)
+	if p == nil or not p.known then
+		return nil, "unknown"
+	end
+	if p.running then
+		return nil, "take-running"
+	end
+	if not p.dpsOk then
+		return false, "dps"
+	end
+	if not p.fitOk then
+		return false, "fit"
+	end
+	return true, "ok"
+end
+
 -- Returns "go" or "refuse", and the reason.
 function Rules.Check(kind, tier, f)
 	if kind == "rosh" and f.roshanAlive == false then
@@ -580,6 +606,10 @@ function Rules.Check(kind, tier, f)
 	end
 	if (f.available or 0) == 0 and kind ~= "danger" then
 		return "refuse", "nobody-free"
+	end
+	-- The living team is too weak for Roshan (Rules.RoshanPower): forced orders too.
+	if kind == "rosh" and f.roshPower == false then
+		return "refuse", "too-weak-roshan"
 	end
 	if tier ~= "ask" then
 		return "go", "forced"
@@ -757,7 +787,8 @@ function Rules.PickResponders(kind, cands, need, ctx)
 	-- A Roshan order counts as near for every living bot, so force near (`!rosh`, two pings on the pit) takes the
 	-- whole team like one ask ping on the pit does (live game 1207f6c, 67:10: `!rosh` while the team pushed mid ~6900
 	-- from the pit got `refuse why=nobody-free`, one ask ping 3 s later went with two bots; maintainer: "i typed !rosh
-	-- ... they did not respond. only when i pinged roshan they replied"). A dead bot still waits for force all.
+	-- ... they did not respond. only when i pinged roshan they replied"). A dead bot is never asked nor waited for, under
+	-- force all neither (below).
 	local function nearRange(c)
 		return kind == "rosh" or c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
 	end
@@ -791,7 +822,9 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		local here = atLane(c)
 		local answer, why = nil, nil
 		if forced then
-			if c.state == "dead" and tier ~= "force-all" then
+			-- A Roshan order never waits for a dead bot, in any tier (maintainer, 2026-12-27: "all roshan ping should not
+			-- wait for dead bots"): the living team goes, or is refused as too weak (Rules.RoshanPower).
+			if c.state == "dead" and (tier ~= "force-all" or kind == "rosh") then
 				answer = "far"
 			elseif forcedIn(c) then
 				answer, why = Rules.ForceAnswer(c)

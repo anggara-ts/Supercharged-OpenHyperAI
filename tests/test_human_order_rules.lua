@@ -751,13 +751,102 @@ T.test("human orders: a chat Roshan order (force near) takes every living bot, w
 	local obey, queue, _, decisions =
 		R.PickResponders("rosh", cands, R.Need("rosh", {}), { now = 4020, tier = "force-near" })
 	T.eq(#obey, 4, "every living bot obeys, 6900+ away, busy, fighting or retreating")
-	T.eq(#queue, 0, "a dead bot waits for force all")
+	T.eq(#queue, 0, "a dead bot is not waited for")
 	T.eq(R.Available(decisions), 4, "so the check sees four free bots, not nobody-free")
 	T.eq(R.Check("rosh", "force-near", { now = 4020, available = R.Available(decisions), roshanAlive = true }), "go")
 	T.eq(R.Verdict("go", #obey, #queue, "rosh"), "go", "the order goes")
 	-- Other kinds keep the 4000 radius under force near.
 	obey = R.PickResponders("gank", cands, 5, { now = 4020, tier = "force-near" })
 	T.eq(#obey, 0, "a forced gank 6900 away: nobody")
+end)
+
+-- Maintainer, 2026-12-27: "all roshan ping should not wait for dead bots. reject if current living power not enough".
+T.test("human orders: a Roshan order never waits for a dead bot, in any tier", function()
+	local R = rules()
+	local cands = {
+		{ id = 1, dist = 3000, state = "ok", hp = 0.9 },
+		{ id = 2, dist = 5000, state = "ok", hp = 0.8 },
+		{ id = 3, dist = math.huge, state = "dead", hp = 0 },
+	}
+	local function has(list, id)
+		for _, other in ipairs(list) do
+			if other == id then
+				return true
+			end
+		end
+		return false
+	end
+	for _, tier in ipairs({ "ask", "force-near", "force-all" }) do
+		local obey, queue, _, decisions = R.PickResponders("rosh", cands, 5, { now = 2400, tier = tier })
+		T.eq(#obey, 2, tier .. ": both living bots go")
+		T.ok(not has(obey, 3) and not has(queue, 3), tier .. ": the dead bot is in neither obey nor queue")
+		T.eq(R.Available(decisions), 2, tier .. ": only the living count as available")
+	end
+	-- Other kinds keep their rule: three pings on a push still queue the dead bot for its respawn.
+	local _, queue = R.PickResponders("push", cands, 5, { now = 2400, tier = "force-all" })
+	T.ok(has(queue, 3), "force all on a push: the dead bot joins on respawn")
+end)
+
+T.test("human orders: a Roshan order the living team is too weak for is refused, forced too", function()
+	local R = rules()
+	T.eq(R.RoshanPower({ known = true, dpsOk = true, fitOk = true }), true, "damage and fit: strong enough")
+	T.eq(select(2, R.RoshanPower({ known = true, dpsOk = false, fitOk = true })), "dps", "too little damage")
+	T.eq(R.RoshanPower({ known = true, dpsOk = true, fitOk = false }), false, "cannot tank him to half")
+	T.eq(R.RoshanPower({ known = false, dpsOk = false, fitOk = false }), nil, "nothing read: not checked")
+	T.eq(
+		select(2, R.RoshanPower({ known = true, running = true, dpsOk = false, fitOk = false })),
+		"take-running",
+		"a take that runs is left to the pit's own fit"
+	)
+	local base = { now = 2400, available = 3, aliveAllies = 4, roshanAlive = true }
+	for _, tier in ipairs({ "ask", "force-near", "force-all" }) do
+		local f = {}
+		for key, value in pairs(base) do
+			f[key] = value
+		end
+		f.roshPower = false
+		local verdict, why = R.Check("rosh", tier, f)
+		T.eq(verdict, "refuse", tier .. ": refused")
+		T.eq(why, "too-weak-roshan", tier .. ": why=too-weak-roshan")
+		f.roshPower = true
+		T.eq(R.Check("rosh", tier, f), "go", tier .. ": strong enough goes")
+		f.roshPower = nil
+		T.eq(R.Check("rosh", tier, f), "go", tier .. ": not checked goes as before")
+	end
+	-- Other kinds never read it.
+	T.eq(R.Check("push", "force-near", { now = 2400, available = 3, roshPower = false }), "go", "a push ignores it")
+	-- The reply is the Roshan mode's own "Too weak for Roshan".
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	local plan = R.ReplyPlan("rosh", "refuse", "too-weak-roshan", nil, { now = 2400 })
+	T.eq(plan[1] and plan[1].key, "too-weak-roshan", "the reply line")
+	T.eq(Lines.Get("en", "too-weak-roshan", "Lion"), "Too weak for Roshan", "in English")
+end)
+
+-- The runtime: `!rosh` (force near) with a team whose damage reads far too low is refused at once, with the numbers.
+T.test("human orders: Orders.Start refuses a forced Roshan order the living team cannot do", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 1500 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	for slot = 1, 5 do
+		GetTeamMember(slot).GetAttackDamage = function()
+			return 1
+		end
+	end
+	local _, verdict, why =
+		Orders.Start("rosh", "chat", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "force-near", 1)
+	T.eq(verdict, "refuse", "refused")
+	T.eq(why, "too-weak-roshan", "why=too-weak-roshan")
+	T.eq(Orders.state.order, nil, "no order runs")
+	local power = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "human-order-power ok=no why=dps via=chat tier=force-near", 1, true) then
+			power = power + 1
+		end
+	end
+	T.eq(power, 1, "[SHy-ROSH] human-order-power ok=no, once")
 end)
 
 T.test("human orders: a forced walk stops before enemy heroes on its way (#307, game 095 t=3641)", function()

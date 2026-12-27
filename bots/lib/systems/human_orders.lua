@@ -862,6 +862,89 @@ local function EtaOf(unit, loc)
 	return ObjectiveTravel.Eta(unit, loc)
 end
 
+-- Is the living team strong enough for a Roshan order (Rules.RoshanPower, #306; maintainer, 2026-12-27)? The team's
+-- own reads on the allies that could join, as the Roshan mode's take (TakeTimeNeeded / AllyShouldJoin there): living
+-- heroes, not illusions, at 45% HP or more (Huskar at any HP), not held at our Ancient by an enemy hero there; bots
+-- wherever they are (a forced order brings them all), a human when he made the order or stands at the pit. Their
+-- damage: Fu.HasEnoughDPSForRoshan; their tanking: RoshanRules.GroupFit with the inputs mode_roshan_generic.lua's
+-- GroupFitAt gives it (Roshan's last seen damage on a hero, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS; his
+-- HP 6000 + 130 per minute, times his last seen ratio within 10 s). Logs `[SHy-ROSH] t= <hero> human-order-power ok=`
+-- once per Roshan order. Returns true / false / nil (Rules.RoshanPower).
+local function RoshanPower(human, tickBot, via, tier)
+	local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
+	local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
+	local states = Fu.Utils.GameStates or {}
+	local pit = Fu.GetCurrentRoshanLocation()
+	local ancient = GetAncient(GetTeam())
+	local ancientHeld = ancient ~= nil and Fu.Utils.CountEnemyHeroesNear(ancient:GetLocation(), 2500) >= 1
+	local heroes, members, names = {}, {}, {}
+	local groupDps, spellDps = 0, 0
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		local joins = ally ~= nil and ally:IsAlive() and ally:IsHero() and not ally:IsIllusion()
+		if joins and ally:GetUnitName() ~= "npc_dota_hero_huskar" and Fu.GetHP(ally) < 0.45 then
+			joins = false
+		end
+		if joins and ancientHeld and GetUnitToUnitDistance(ally, ancient) < 2500 then
+			joins = false
+		end
+		if joins and Orders.IsHumanUnit(ally) and ally ~= human then
+			joins = pit ~= nil and GetUnitToLocationDistance(ally, pit) <= RoshanRules.HUMAN_AT_PIT_RANGE
+		end
+		if joins then
+			heroes[#heroes + 1] = ally
+			local secondsPerAttack = ally:GetSecondsPerAttack()
+			if secondsPerAttack ~= nil and secondsPerAttack > 0 then
+				groupDps = groupDps + ally:GetAttackDamage() / secondsPerAttack
+			end
+			spellDps = spellDps + RoshanSpells.SpellDps(ally)
+			members[#members + 1] = {
+				hp = ally:GetHealth(),
+				maxHp = ally:GetMaxHealth(),
+				roshDps = states.roshDpsSeen or RoshanRules.FALLBACK_DPS,
+			}
+			names[#names + 1] = string.format("%s:%.2f", Short(ally), Fu.GetHP(ally))
+		end
+	end
+	local dpsOk, dps, needDps = Fu.HasEnoughDPSForRoshan(heroes)
+	local roshMax = 6000 + 130 * math.max(0, DotaTime() / 60)
+	local seen = (states.roshSeenHp or {})[GetTeam()]
+	local ratio = (seen ~= nil and DotaTime() - (seen.at or -999) <= 10) and seen.ratio or nil
+	local fitOk, fitWhy = RoshanRules.GroupFit({
+		members = members,
+		groupDps = groupDps,
+		spellDps = spellDps,
+		roshHp = roshMax * (ratio or 1),
+		roshMax = roshMax,
+	})
+	local ok, why = Rules.RoshanPower({
+		-- Nobody can join is a real answer (too weak); joiners whose damage reads 0 are not (the API gave nothing).
+		known = #members == 0 or groupDps > 0,
+		running = ratio ~= nil and ratio < Rules.RUNNING_ROSHAN_HP,
+		dpsOk = dpsOk,
+		fitOk = fitOk,
+	})
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f n=%d fit=%s roshHp=%s members=%s",
+			DotaTime(),
+			Short(tickBot),
+			ok == nil and "skip" or (ok and "yes" or "no"),
+			why,
+			tostring(via),
+			tostring(tier),
+			dps or 0,
+			needDps or 0,
+			#members,
+			tostring(fitWhy),
+			ratio ~= nil and string.format("%.2f", ratio) or "-",
+			#names > 0 and table.concat(names, ",") or "-"
+		)
+	)
+	return ok
+end
+
 -- Starts an order. `found`: what Orders.ReadSpot found (target, buildings, camp), or the chat command's target.
 -- `tier`: "ask" (default) / "force-near" / "force-all"; `count`: pings in a row (1 for a chat command); `acked`:
 -- bots that already said their line for this ping chain (they don't say it again; order.acked starts as a copy and
@@ -908,6 +991,15 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	local obey, queue, ignore, decisions =
 		Rules.PickResponders(kind, cands, need, { lane = lane, now = DotaTime(), tier = tier })
 	facts.available = Rules.Available(decisions)
+	-- Every Roshan order (asked or forced, the invite's yes too) is checked against the living team's power (#306).
+	if kind == "rosh" and facts.roshanAlive ~= false and facts.available > 0 then
+		local okPower, power = pcall(RoshanPower, human, tickBot, via, tier)
+		if okPower then
+			facts.roshPower = power
+		else
+			Log("%s roshan-power-error err=%s", Short(tickBot), tostring(power))
+		end
+	end
 	local checkVerdict, why = Rules.Check(kind, tier, facts)
 	if checkVerdict ~= "go" then
 		obey, queue = {}, {}
