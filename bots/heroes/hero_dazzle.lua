@@ -188,6 +188,24 @@ function X.SkillsComplement()
 				)
 			)
 		end
+		-- One line per Grave order, with the target and whether it is an illusion, so a game proves
+		-- the illusion rule without watching (#586). Throttled: the order is given again while the
+		-- cast point runs.
+		if DotaTime() >= (bot._graveCastLogAt or -999) then
+			bot._graveCastLogAt = DotaTime() + 2
+			pcall(function()
+				print(
+					string.format(
+						"[SHy-DAZZLE] t=%.0f dazzle grave-cast on=%s illusion=%s self=%s hp=%.2f",
+						DotaTime(),
+						shallowGraveTarget:GetUnitName(),
+						shallowGraveTarget:IsIllusion() and "yes" or "no",
+						shallowGraveTarget == bot and "yes" or "no",
+						Fu.GetHP(shallowGraveTarget)
+					)
+				)
+			end)
+		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(shallowGraveAbility, shallowGraveTarget)
 		pcall(Fu.NoteSaveCast, bot, shallowGraveAbility, shallowGraveTarget)
@@ -564,6 +582,31 @@ function X.ConsiderQ()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- An ally Shallow Grave may go on: a real hero without a grave. Never an illusion (maintainer, 2026-12-26: "dazzle
+-- often used shallow grave on illusion"): Fu.IsValidHero passes our own illusions (Terrorblade's, Phantom Lancer's,
+-- Naga Siren's, Manta Style's), and a low-HP image read as an ally about to die. Line, at most every 10 s:
+-- [SHy-DAZZLE] grave-skip why=illusion on=<hero> hp=
+function X.IsGraveTarget(ally)
+	if not Fu.IsValidHero(ally) or ally:HasModifier("modifier_dazzle_shallow_grave") then
+		return false
+	end
+	if ally:IsIllusion() then
+		if Fu.GetHP(ally) < 0.5 and DotaTime() >= (bot._graveIllusionLogAt or -999) then
+			bot._graveIllusionLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-DAZZLE] t=%.0f dazzle grave-skip why=illusion on=%s hp=%.2f",
+					DotaTime(),
+					(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+					Fu.GetHP(ally)
+				)
+			)
+		end
+		return false
+	end
+	return true
+end
 function X.ConsiderW()
 	if not shallowGraveAbility:IsFullyCastable() then
 		return 0
@@ -578,12 +621,7 @@ function X.ConsiderW()
 	local castTarget = nil
 	local castReason = nil
 	for _, ally in pairs(nearbyAllies) do
-		if
-			Fu.IsValidHero(ally)
-			and Fu.IsInRange(bot, ally, castRange + 200)
-			and not ally:HasModifier("modifier_dazzle_shallow_grave")
-			and Fu.GetHP(ally) < 0.5
-		then
+		if X.IsGraveTarget(ally) and Fu.IsInRange(bot, ally, castRange + 200) and Fu.GetHP(ally) < 0.5 then
 			local incomingDamage = Fu.GetAttackProjectileDamageByRange(ally, 1600)
 			if incomingDamage > 0 and incomingDamage >= ally:GetHealth() then
 				castTarget = ally
@@ -594,9 +632,8 @@ function X.ConsiderW()
 	end
 	for _, ally in pairs(nearbyAllies) do
 		if
-			Fu.IsValidHero(ally)
+			X.IsGraveTarget(ally)
 			and Fu.IsInRange(bot, ally, castRange + 600)
-			and not ally:HasModifier("modifier_dazzle_shallow_grave")
 			and Fu.GetHP(ally) < 0.4
 			and ally:WasRecentlyDamagedByAnyHero(3.5)
 		then

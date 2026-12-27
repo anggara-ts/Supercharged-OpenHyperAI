@@ -2167,6 +2167,19 @@ heroSpecificDesire["npc_dota_hero_dark_willow"] = function()
 	end
 	return BOT_MODE_DESIRE_NONE
 end
+-- Templar Assassin's Meld hide (#390, game 132 request): hero_templar_assassin.lua asks (bot._taMeldHideUntil) while
+-- she retreats from a chaser, casts Meld once this mode has her, and clears it when the hide ends. Meld lasts only while
+-- she stands still, and the retreat Think is Valve's (the cast hold can't pause it): this mode takes her and gives no
+-- order. 1.5: above retreat, as Dark Willow's escape realm. Her lone pick (bot._taPickHoldUntil: trap, Blink, Meld,
+-- hit) holds the same way; its own tick gives the orders.
+heroSpecificDesire["npc_dota_hero_templar_assassin"] = function()
+	local now = DotaTime()
+	if now < (bot._taMeldHideUntil or -1) or now < (bot._taPickHoldUntil or -1) then
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
+	return BOT_MODE_DESIRE_NONE
+end
 heroSpecificDesire["npc_dota_hero_drow_ranger"] = function()
 	return CheckHighPriorityChannelAbility("drow_ranger_multishot")
 end
