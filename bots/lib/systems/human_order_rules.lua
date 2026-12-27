@@ -601,7 +601,8 @@ end
 
 -- Is the living team strong enough for a human's Tormentor order (#306; maintainer, 2026-12-27: "is there any power
 -- calculation for tormentor like roshan? they may reject if too weak (excluding the dead ones)")? Game 272, 42:09: a
--- Tormentor ping went with one core dead (Terrorblade) and a core at 70 damage; four bots hit it 27 s, fell to 24-41%
+-- Tormentor ping from the dead human (Weaver) went with a second core dead (Terrorblade), so the one living core read
+-- 70 damage (Primal Beast, `damage-parts` t=2525); four bots hit it 27 s, fell to 24-41%
 -- HP and the order timed out after 95 s. Every Tormentor order, a ping or a chat command, asked or forced, is checked
 -- once when it starts against the living allies that would come (human_orders.lua TormentorPower), with the two gates
 -- the Tormentor mode's own call has (mode_assemble_with_humans_generic.lua):

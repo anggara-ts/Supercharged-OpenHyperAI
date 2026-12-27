@@ -870,7 +870,7 @@ T.test("human orders: Orders.Start refuses a forced Roshan order the living team
 end)
 
 -- Maintainer, 2026-12-27: "is there any power calculation for tormentor like roshan? they may reject if too weak
--- (excluding the dead ones)". Game 272, 42:09: a Tormentor ping went with a core dead and timed out after 95 s.
+-- (excluding the dead ones)". Game 272, 42:09: a Tormentor ping went with two cores dead and timed out after 95 s.
 T.test("human orders: a Tormentor order never waits for a dead bot, in any tier", function()
 	local R = rules()
 	-- Within the force-near radius, so the forced tiers take every living bot with or without the whole-team rule.
@@ -911,9 +911,9 @@ T.test("human orders: a Tormentor order the living team is too weak for is refus
 		end
 		return p
 	end
-	-- Game 272, t=2529: Terrorblade dead; the living cores read weaver p2 327 and primal_beast p3 70 (weighted).
-	local ok, why = R.TormentorPower(with({ damage = 397 }))
-	T.eq(ok, false, "game 272: 397 damage without the dead core: too weak")
+	-- Game 272, t=2529: the human (Weaver) and Terrorblade dead; the one living core, Primal Beast (p3), read 70.
+	local ok, why = R.TormentorPower(with({ damage = 70, n = 3, cores = 1 }))
+	T.eq(ok, false, "game 272: 70 damage without the dead cores: too weak")
 	T.eq(why, "damage", "why=damage")
 	T.eq(select(2, R.TormentorPower(with({ n = 2 }))), "allies", "two after a take: too few")
 	T.eq(R.TormentorPower(with({ n = 3, cores = 1 })), true, "three with a core after a take: the mode's later bar")
