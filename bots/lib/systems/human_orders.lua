@@ -1588,9 +1588,11 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	local need = Rules.Need(kind, facts)
 	-- A request about an enemy hero at our tower: its defenders may answer (Rules.DefendsThere).
 	local defended = tier == "ask" and Rules.DEFENDER_KINDS[kind] and DefendedLanes(loc) or nil
-	local defendLaneById = {}
+	local defendLaneById, ownPushById = {}, {}
 	for _, cand in ipairs(cands) do
 		defendLaneById[cand.id] = Rules.DefendsThere(kind, cand, defended) and cand.defendLane or nil
+		-- Pushing the ordered lane already when pinged: a request keeps its own push desire (Orders.PushDesire).
+		ownPushById[cand.id] = kind == "push" and lane ~= nil and cand.pushLane == lane or nil
 	end
 	local obey, queue, ignore, decisions = Rules.PickResponders(
 		kind,
@@ -1703,6 +1705,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			was = stateById[id],
 			dist = distById[id],
 			defendLane = defendLaneById[id],
+			ownPush = ownPushById[id],
 			untilAt = baseLoc ~= nil and DotaTime() + Rules.BASE_WALK_SECONDS or nil,
 		}
 	end
@@ -2641,9 +2644,10 @@ function Orders.CapForOrder(bot)
 end
 
 -- Push.GetPushDesire: the order's desire for the ordered lane, else nil; and whether the bot keeps its own push
--- desire when that is higher (`keepOwn`: a request, and the bot is in that lane's push mode already). A request does
--- not lower a push the bot is in (game 276, t=2799: the team pushed mid at 0.90, `advantage-push`, and a request
--- reads ASK_DESIRE 0.75); the order is the floor then (Orders.NoteOwnPush logs it).
+-- desire when that is higher (`keepOwn`: a request, the bot pushed that lane when it was pinged (entry.ownPush,
+-- Orders.Start) and is in that lane's push mode now; a bot the order brought there reads the order as before). A
+-- request does not lower a push the bot is in (game 276, t=2799: the team pushed mid at 0.90, `advantage-push`, and a
+-- request reads ASK_DESIRE 0.75); the order is the floor then (Orders.NoteOwnPush logs it).
 function Orders.PushDesire(bot, lane)
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or order.kind ~= "push" or LANE_OF[order.lane] ~= lane then
@@ -2653,7 +2657,7 @@ function Orders.PushDesire(bot, lane)
 	if pushing then
 		NoteObey(bot, order, entry)
 	end
-	return Desire(bot, order), pushing and order.tier == "ask"
+	return Desire(bot, order), pushing and order.tier == "ask" and entry.ownPush == true
 end
 
 -- Push.GetPushDesire, under a request the bot keeps its own push for (Orders.PushDesire keepOwn): logs once per order

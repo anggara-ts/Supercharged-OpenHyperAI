@@ -2737,6 +2737,9 @@ T.test("human orders: a push ping on the lane the bots push already - they obey,
 		"earthshaker:obey:5994:push-mid,necrolyte:obey:6205:push-mid,undying:obey:6388:push-mid,puck:obey:6831:push-mid",
 		"the order line shows each bot's mode"
 	)
+	-- A double ping (force near) takes them too: at the lane.
+	obey = R.PickResponders("push", cands, 5, { lane = "mid", now = 2799, tier = "force-near" })
+	T.eq(#obey, 4, "force near: the four pushing mid")
 	-- A push on another lane is not the ordered one: still far.
 	cands[1].pushLane, cands[1].mode = "top", "push-top"
 	obey, _, _, decisions = R.PickResponders("push", { cands[1] }, 5, { lane = "mid", now = 2799, tier = "ask" })
@@ -2776,6 +2779,7 @@ end)
 T.test("human orders: a push request on the lane a bot pushes keeps the bot's own push desire", function()
 	local R = rules()
 	T.stub.reset({ hero = "npc_dota_hero_earthshaker" })
+	T.stub.time = 1800
 	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 	local bot = GetBot()
 	local mode = BOT_MODE_PUSH_TOWER_MID
@@ -2791,14 +2795,27 @@ T.test("human orders: a push request on the lane a bot pushes keeps the bot's ow
 		bots = { [bot:GetPlayerID()] = { state = "obey", unit = bot } },
 	}
 	Orders.state.order = order
+	local entry = order.bots[bot:GetPlayerID()]
 	local desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
 	T.ok(desire ~= nil and desire <= R.ASK_DESIRE, "the request's desire")
-	T.eq(keepOwn, true, "pushing mid already: keeps its own")
+	T.eq(keepOwn, false, "brought into the push by the order: the order's desire as before")
+	entry.ownPush = true
+	desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
+	T.eq(keepOwn, true, "pushing mid already when pinged: keeps its own")
 	T.eq(Orders.PushDesire(bot, LANE_TOP), nil, "another lane: no order desire")
 	Orders.NoteOwnPush(bot, LANE_MID, 0.9, desire)
 	Orders.NoteOwnPush(bot, LANE_MID, 0.9, desire)
 	T.eq(Printed("push-own id=41 lane=mid own=0.90"), 1, "logged once per order")
 	T.eq(Printed("use=own"), 1, "its own push is higher")
+	-- Through the push mode: at least the order's desire, logged once (here the line above already did).
+	entry.ownPushLogged = nil
+	bot._level = 20
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local pushDesire = Push.GetPushDesire(bot, LANE_MID)
+	T.ok(type(pushDesire) == "number" and pushDesire >= desire - 1e-6, "the push mode reads at least the order")
+	T.eq(Printed(" push-own id=41 lane=mid "), 2, "the push mode logged it")
+	Push.GetPushDesire(bot, LANE_MID)
+	T.eq(Printed(" push-own id=41 lane=mid "), 2, "once per order")
 	order.tier = "force-near"
 	desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
 	T.eq(keepOwn, false, "a forced order sets the desire as before")
