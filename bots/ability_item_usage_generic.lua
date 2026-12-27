@@ -7094,6 +7094,30 @@ local function DistillerGroundSpot()
 	end
 	return nil
 end
+-- #15: one throttled line per Urn family cast decision (attack or heal), with the distance to the target and the
+-- range used (base from game values plus Aether Lens); over = dist - range (> 0: the bot walks in first).
+-- [SHy-ITEM] t= <hero> urn-cast item= kind= target= dist= range= over= (at most every 2s per bot).
+function Usage.LogUrnCast(itemName, kind, target, range)
+	if DotaTime() < (bot._urnCastLogAt or -999) or target == nil then
+		return
+	end
+	bot._urnCastLogAt = DotaTime() + 2
+	local dist = GetUnitToUnitDistance(bot, target) or 0
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s urn-cast item=%s kind=%s target=%s dist=%d range=%d over=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(tostring(itemName), "^item_", "")),
+			kind,
+			(string.gsub(tostring(target:GetUnitName()), "npc_dota_hero_", "")),
+			math.floor(dist),
+			math.floor(range),
+			math.floor(dist - range)
+		)
+	)
+end
 Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 	if item:GetCurrentCharges() == 0 then
 		return BOT_ACTION_DESIRE_NONE
@@ -8852,31 +8876,6 @@ do
 		return tpRuleNoTp(item)
 	end
 end
--- #15: one throttled line per Urn family cast decision (attack or heal), with the distance to the target and the
--- range used (base from game values plus Aether Lens); over = dist - range (> 0: the bot walks in first).
--- [SHy-ITEM] t= <hero> urn-cast item= kind= target= dist= range= over= (at most every 2s per bot).
-function Usage.LogUrnCast(itemName, kind, target, range)
-	if DotaTime() < (bot._urnCastLogAt or -999) or target == nil then
-		return
-	end
-	bot._urnCastLogAt = DotaTime() + 2
-	local dist = GetUnitToUnitDistance(bot, target) or 0
-	pcall(
-		print,
-		string.format(
-			"[SHy-ITEM] t=%.0f %s urn-cast item=%s kind=%s target=%s dist=%d range=%d over=%d",
-			DotaTime(),
-			(string.gsub(botName, "npc_dota_hero_", "")),
-			(string.gsub(tostring(itemName), "^item_", "")),
-			kind,
-			(string.gsub(tostring(target:GetUnitName()), "npc_dota_hero_", "")),
-			math.floor(dist),
-			math.floor(range),
-			math.floor(dist - range)
-		)
-	)
-end
--- Spirit Vessel shares this rule (ConsiderItemDesire["item_spirit_vessel"]); the range is read for the item cast.
 Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 	if item:GetCurrentCharges() == 0 then
 		return BOT_ACTION_DESIRE_NONE
@@ -8901,9 +8900,9 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 				or botTarget:HasModifier("modifier_invoker_cold_snap_freeze")
 			)
 		then
+			Usage.LogUrnCast(itemName, "attack", botTarget, castRange)
 			hEffectTarget = botTarget
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
-			Usage.LogUrnCast(itemName, "attack", hEffectTarget, castRange)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end

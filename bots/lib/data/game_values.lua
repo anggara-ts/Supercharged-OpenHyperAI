@@ -7,7 +7,6 @@
 -- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues
 -- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and
 -- npc_abilities.txt; a list is per ability level, one number is the same on every level. 738 abilities.
--- Item[name]: the keys the tool's MANIFEST.item names for that item, from scripts/npc/items.txt.
 local GameValues = {}
 
 GameValues.source = "2026-12-11"
@@ -2991,17 +2990,7 @@ GameValues.Ability = {
 	},
 }
 
-GameValues.Item = {
-	item_essence_distiller = {
-		AbilityCastRange = 850,
-	},
-	item_spirit_vessel = {
-		AbilityCastRange = 750,
-	},
-	item_urn_of_shadows = {
-		AbilityCastRange = 750,
-	},
-}
+GameValues.Item = {}
 
 local function atLevel(value, level)
 	if type(value) ~= "table" then
@@ -3029,21 +3018,6 @@ function GameValues.CastRange(abilityName, level)
 	return GameValues.Get(abilityName, "AbilityCastRange", level)
 end
 
--- An item's value by game key (nil: the item or the key is not in the manifest). Base values only: Aether Lens
--- and other cast range bonuses are not in it.
-function GameValues.GetItem(itemName, key, level)
-	local item = GameValues.Item[itemName]
-	if item == nil then
-		return nil
-	end
-	return atLevel(item[key], level)
-end
-
--- An item's AbilityCastRange (nil when the manifest does not list it).
-function GameValues.ItemCastRange(itemName)
-	return GameValues.GetItem(itemName, "AbilityCastRange")
-end
-
 -- A tower's damage per second against an unarmoured target: average damage times attacks per second, where
 -- attacks per second = BaseAttackSpeed / 100 / AttackRate (the usual attack speed rule, applied to the tower's
 -- own BaseAttackSpeed; unverified for towers). nil for an unknown tier.
@@ -3054,6 +3028,19 @@ function GameValues.TowerDps(tier)
 	end
 	local damage = (tower.AttackDamageMin + tower.AttackDamageMax) / 2
 	return damage * (tower.BaseAttackSpeed / 100) / tower.AttackRate
+end
+
+-- ItemRange[name]: scripts/npc/items.txt AbilityCastRange of the items in the tool's MANIFEST.itemCastRange (#15).
+GameValues.ItemRange = {
+	item_essence_distiller = 850,
+	item_spirit_vessel = 750,
+	item_urn_of_shadows = 750,
+}
+
+-- An item's base AbilityCastRange at a level (nil: the highest), or nil when the manifest does not list it.
+-- Aether Lens and other cast range bonuses are not in it.
+function GameValues.ItemCastRange(itemName, level)
+	return atLevel(GameValues.ItemRange[itemName], level)
 end
 
 return GameValues
