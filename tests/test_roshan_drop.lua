@@ -1816,3 +1816,65 @@ T.test("roshan drop: a full bag next to a Banner and a Shard says each pass once
 	T.eq(printed("room pass refresher_shard why=bag%-full .* self=yes"), 1, "the Shard pass once")
 	T.eq(printed("room pass"), 2, "two lines in 3 s")
 end)
+
+T.test("roshan drop: two items put aside for one Aegis each come back with their own line", function()
+	-- Game 256, t=4926: Naga put her Travel Boots down for the Aegis, the engine moved a backpack item that may not go
+	-- down (here a Refresher Shard) into the freed slot, and she put her Manta down too. The one aside record kept only
+	-- the Manta: it got aegis-restore at t=4961, the Travel Boots got no line and stayed in the backpack. Game 264,
+	-- t=2487: the same with Quelling Blade and Power Treads.
+	local unit, Item, world = scene(FULL_MAIN, { "item_refresher_shard" })
+	world.putOnGround("item_aegis")
+	Stub.time = 2294
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the first item put aside")
+	world.land()
+	-- the engine moves the Refresher Shard into the freed slot; it is not a refill drop (it may not go down)
+	world.bag[1], world.bag[6] = world.bag[6], nil
+	Stub.time = Stub.time + 3.5
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.printed("room dropped .* for=aegis"), 2, "a second fresh drop for the same Aegis")
+	T.eq(world.printed("room drop%-again"), 0, "not a drop-again")
+	T.eq(world.orders[#world.orders], "drop item_boots", "the second item put aside")
+	world.land()
+	T.eq(#unit._roshAside, 2, "two aside records")
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_aegis", "the Aegis into the freed slot")
+	world.land()
+	for _ = 1, 6 do
+		Stub.time = Stub.time + 1.5
+		Item.TryPickupRoshanDrop(unit)
+		world.land()
+	end
+	T.eq(world.printed("aegis%-room item=magic_wand how=drop pickedBack=yes"), 1, "the Magic Wand came back")
+	T.eq(world.printed("aegis%-room item=boots how=drop pickedBack=yes"), 1, "the boots came back")
+	T.ok(unit:FindItemSlot("item_magic_wand") >= 6, "the Magic Wand waits in the backpack")
+	T.ok(unit:FindItemSlot("item_boots") >= 6, "the boots wait in the backpack")
+	-- The Aegis is used and the Shard eaten: two main slots are free.
+	for slot = 0, 5 do
+		local name = world.bag[slot] ~= nil and world.bag[slot]:GetName() or nil
+		if name == "item_aegis" or name == "item_refresher_shard" then
+			world.bag[slot] = nil
+		end
+	end
+	Stub.time = Stub.time + 60
+	for _, ally in ipairs(Stub.teams[unit:GetTeam()]) do
+		if ally ~= unit then
+			ally._loc = Vector(ally._loc.x + 3000, ally._loc.y, 0)
+		end
+	end
+	unit.GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	for _ = 1, 8 do
+		Item.TryPickupRoshanDrop(unit)
+		world.land()
+		Stub.time = Stub.time + 1.5
+	end
+	T.eq(world.printed("aegis%-restore item=boots how=drop pickedBack=yes"), 1, "the boots' restore line")
+	T.eq(world.printed("aegis%-restore item=magic_wand how=drop pickedBack=yes"), 1, "the Magic Wand's restore line")
+	T.ok(unit:FindItemSlot("item_boots") <= 5, "the boots back in a main slot")
+	T.ok(unit:FindItemSlot("item_magic_wand") <= 5, "the Magic Wand back in a main slot")
+	T.eq(world.printed("aegis%-aside%-clear"), 0, "no item ended without its restore")
+	T.eq(unit._roshAside, nil, "no aside record left")
+	T.eq(Item.RoshanDropDesire(unit), 0, "nothing left to do")
+end)

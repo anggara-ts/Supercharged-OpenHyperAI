@@ -2661,7 +2661,8 @@ local function RoshanReturnTarget(bot)
 	local onGround = GetDroppedItemList() or {}
 	local aegisOnGround = AegisOnGround()
 	local claiming = AegisStillInPlay(bot)
-	local hadAegis = Item.HasItem(bot, "item_aegis") or (bot._roshAside ~= nil and bot._roshAside.hadAegis == true)
+	local newestAside = RoshanDropRules.AsideNewest(bot._roshAside)
+	local hadAegis = Item.HasItem(bot, "item_aegis") or (newestAside ~= nil and newestAside.hadAegis == true)
 	for index = #pending, 1, -1 do
 		local entry = pending[index]
 		local found = Item.FindOwnGroundDrop(bot, entry, onGround)
@@ -2991,65 +2992,81 @@ end
 -- swaps from the backpack into a main slot did nothing, `swap-noop`, games 032-070). Drop it and pick it up:
 -- a picked-up item goes into a free main slot. Only in team roam (this Think) with no enemy hero near.
 local function RoshanRestoreDue(bot)
-	local aside = bot._roshAside
-	if aside == nil then
+	local asides = bot._roshAside
+	if asides == nil then
 		return nil
 	end
 	if Item.HasItem(bot, "item_aegis") then
-		aside.hadAegis = true
-		return nil
-	end
-	local slot = bot:FindItemSlot(aside.name)
-	local age = DotaTime() - aside.at
-	-- Match 9142687804: do not clear aside with already-main/gone while the Aegis claim is still open or the Aegis
-	-- is on the ground (a failed drop leaves the item in a main slot; clearing kills drop-again).
-	local holdWhy = RoshanDropRules.AsideHoldWhy({
-		forAegis = true,
-		hadAegis = aside.hadAegis == true,
-		slot = slot,
-		aegisOnGround = AegisOnGround(),
-		claiming = AegisStillInPlay(bot),
-	})
-	if holdWhy ~= nil then
-		return nil
-	end
-	local endWhy = nil
-	if slot < 0 then
-		endWhy = "gone"
-	elseif slot <= 5 then
-		endWhy = "already-main"
-	elseif age > ROSH_KEEP_SECONDS then
-		endWhy = "too-old"
-	elseif not aside.hadAegis and age > ROSHAN_RETURN_SECONDS then
-		endWhy = "no-aegis"
-	end
-	if endWhy ~= nil then
-		-- Gone, already back in a main slot, too old, or the Aegis never came: nothing to restore. Each end prints
-		-- one line (game 122, 42:04: Viper's wand was back in a main slot and nothing said so). Back in a main slot
-		-- is the restore done (aegis-restore); the others are an end without it (aegis-aside-clear).
-		pcall(
-			print,
-			string.format(
-				"[SHy-ROSH] t=%.0f %s %s item=%s pickedBack=%s why=%s hadAegis=%s age=%.0f slot=%d",
-				DotaTime(),
-				HeroShort(bot),
-				endWhy == "already-main" and "aegis-restore" or "aegis-aside-clear",
-				ItemShort(aside.name),
-				endWhy == "already-main" and "yes" or "no",
-				endWhy,
-				aside.hadAegis and "yes" or "no",
-				age,
-				slot
-			)
-		)
-		bot._roshAside = nil
-		if bot._roshKeep ~= nil then
-			bot._roshKeep[aside.name] = nil
+		for _, aside in ipairs(asides) do
+			aside.hadAegis = true
 		end
 		return nil
 	end
+	-- Every item put aside gets its own end (games 256 and 264: two items went down for one Aegis and only the second
+	-- one's record was kept). The one to bring back now: the dearest that is due (the others wait their turn).
+	local aegisOnGround = AegisOnGround()
+	local claiming = AegisStillInPlay(bot)
+	local due, dueCost = nil, -1
+	for index = #asides, 1, -1 do
+		local aside = asides[index]
+		local slot = bot:FindItemSlot(aside.name)
+		local age = DotaTime() - aside.at
+		-- Match 9142687804: do not clear aside with already-main/gone while the Aegis claim is still open or the Aegis
+		-- is on the ground (a failed drop leaves the item in a main slot; clearing kills drop-again).
+		local holdWhy = RoshanDropRules.AsideHoldWhy({
+			forAegis = true,
+			hadAegis = aside.hadAegis == true,
+			slot = slot,
+			aegisOnGround = aegisOnGround,
+			claiming = claiming,
+		})
+		local endWhy = nil
+		if holdWhy == nil then
+			if slot < 0 then
+				endWhy = "gone"
+			elseif slot <= 5 then
+				endWhy = "already-main"
+			elseif age > ROSH_KEEP_SECONDS then
+				endWhy = "too-old"
+			elseif not aside.hadAegis and age > ROSHAN_RETURN_SECONDS then
+				endWhy = "no-aegis"
+			end
+		end
+		if endWhy ~= nil then
+			-- Gone, already back in a main slot, too old, or the Aegis never came: nothing to restore. Each end prints
+			-- one line (game 122, 42:04: Viper's wand was back in a main slot and nothing said so). Back in a main slot
+			-- is the restore done (aegis-restore); the others are an end without it (aegis-aside-clear).
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROSH] t=%.0f %s %s item=%s pickedBack=%s why=%s hadAegis=%s age=%.0f slot=%d",
+					DotaTime(),
+					HeroShort(bot),
+					endWhy == "already-main" and "aegis-restore" or "aegis-aside-clear",
+					ItemShort(aside.name),
+					endWhy == "already-main" and "yes" or "no",
+					endWhy,
+					aside.hadAegis and "yes" or "no",
+					age,
+					slot
+				)
+			)
+			table.remove(asides, index)
+			if bot._roshKeep ~= nil then
+				bot._roshKeep[aside.name] = nil
+			end
+		elseif holdWhy == nil and aside.hadAegis then
+			local cost = GetItemCost(aside.name) or 0
+			if cost > dueCost then
+				due, dueCost = aside, cost
+			end
+		end
+	end
+	if #asides == 0 then
+		bot._roshAside = nil
+	end
 	if
-		not aside.hadAegis
+		due == nil
 		or not bot:IsAlive()
 		or Item.GetEmptyNonBackpackInventoryAmount(bot) <= 0
 		or EnemyHeroesNear(bot, 1600)
@@ -3064,7 +3081,7 @@ local function RoshanRestoreDue(bot)
 			return nil
 		end
 	end
-	return slot
+	return bot:FindItemSlot(due.name), due.name
 end
 -- Backpack items moved into a free main slot: the ones the removed swaps moved (they do nothing, or can't be cast,
 -- from the backpack): the backpack promote list, Forager mushrooms, the low-mana Clarity / Mango, the team roam
@@ -3680,12 +3697,13 @@ function Item.TryPickupRoshanDrop(bot)
 				return true
 			end
 			-- The Aegis is gone: bring the item put aside for it back into a main slot.
-			local slot = RoshanRestoreDue(bot)
+			local slot, asideName = RoshanRestoreDue(bot)
 			if slot ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM and RoshanDangerWhy(bot, nil) == nil then
 				local item = bot:GetItemInSlot(slot)
 				if item ~= nil then
 					RoshanRoomLog(bot, "restore-drop", item:GetName(), string.format(" slot=%d", slot))
-					bot._roshAside = nil
+					-- Only this item's record ends here; another item put aside for the same Aegis waits its turn.
+					bot._roshAside = RoshanDropRules.AsideRemove(bot._roshAside, asideName)
 					RoshanRemember(bot, item, { restore = true })
 					return true
 				end
@@ -3807,11 +3825,12 @@ function Item.TryPickupRoshanDrop(bot)
 		-- 50:27: Weaver dropped a Wraith Band and, 3s later, a Magic Wand for one Aegis). The same item goes down
 		-- again instead of a second one. An Aegis aside is retried past the usual return window while the claim is
 		-- still open (match 9142687804: clearing the entry early left no drop-again).
+		local newestAside = RoshanDropRules.AsideNewest(bot._roshAside)
 		for _, entry in ipairs(bot._roshReturn or {}) do
 			local awaitingAegis = entry.forAegis
 				and not entry.restore
 				and not Item.HasItem(bot, "item_aegis")
-				and not (bot._roshAside ~= nil and bot._roshAside.hadAegis)
+				and not (newestAside ~= nil and newestAside.hadAegis)
 			local slot = not entry.restore
 					and (DotaTime() - entry.at <= ROSHAN_RETURN_SECONDS or awaitingAegis)
 					and bot:FindItemSlot(entry.name)
@@ -3837,16 +3856,12 @@ function Item.TryPickupRoshanDrop(bot)
 				return true
 			end
 		end
-		-- Aside tracking survived without a return entry (or the entry was cleared): re-arm drop-again from _roshAside.
-		if
-			bestKind == "aegis"
-			and bot._roshAside ~= nil
-			and not bot._roshAside.hadAegis
-			and not Item.HasItem(bot, "item_aegis")
-		then
-			local asideSlot = bot:FindItemSlot(bot._roshAside.name)
-			if asideSlot >= 0 and asideSlot <= 5 then
-				local asideItem = bot:GetItemInSlot(asideSlot)
+		-- Aside tracking survived without a return entry (or the entry was cleared): re-arm drop-again from _roshAside
+		-- (each item put aside for this Aegis that is still in a main slot).
+		if bestKind == "aegis" and bot._roshAside ~= nil and not Item.HasItem(bot, "item_aegis") then
+			for _, aside in ipairs(bot._roshAside) do
+				local asideSlot = not aside.hadAegis and bot:FindItemSlot(aside.name) or -1
+				local asideItem = asideSlot >= 0 and asideSlot <= 5 and bot:GetItemInSlot(asideSlot) or nil
 				if asideItem ~= nil then
 					RoshanRoomLog(
 						bot,
@@ -3982,7 +3997,8 @@ function Item.TryPickupRoshanDrop(bot)
 			-- global_overrides.lua reads bot._roshKeep), then brought back into a main slot (RoshanRestoreDue).
 			bot._roshKeep = bot._roshKeep or {}
 			bot._roshKeep[item:GetName()] = DotaTime() + ROSH_KEEP_SECONDS
-			bot._roshAside = { name = item:GetName(), at = DotaTime() }
+			-- One record per item (RoshanDropRules.AsideAdd): a second item put down for the same Aegis keeps the first.
+			bot._roshAside = RoshanDropRules.AsideAdd(bot._roshAside, item:GetName(), DotaTime())
 		end
 		RoshanRemember(bot, item, { forAegis = kind == "aegis", forItem = bestName })
 		return true

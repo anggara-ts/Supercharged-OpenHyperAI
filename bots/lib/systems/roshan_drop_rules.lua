@@ -413,6 +413,47 @@ function RoshanDropRules.AsideHoldWhy(o)
 	return nil
 end
 
+-- The items a bot put aside for the Aegis: bot._roshAside = { { name, at, hadAegis }, ... } in drop order, nil when
+-- empty. One record per item: games 256 (t=4926, Travel Boots then Manta) and 264 (t=2487, Quelling Blade then Power
+-- Treads) put two main items down for one Aegis (an engine-moved backpack item that may not go down refilled the
+-- slot), and the single record kept only the second, so the first never got an aegis-restore / aegis-aside-clear
+-- line and stayed in the backpack. A second drop of the same item replaces its record. Returns the list.
+function RoshanDropRules.AsideAdd(list, name, at)
+	list = list or {}
+	for index = #list, 1, -1 do
+		if list[index].name == name then
+			table.remove(list, index)
+		end
+	end
+	list[#list + 1] = { name = name, at = at }
+	return list
+end
+
+-- The list without the record for name, or nil once it is empty.
+function RoshanDropRules.AsideRemove(list, name)
+	if list == nil then
+		return nil
+	end
+	for index = #list, 1, -1 do
+		if list[index].name == name then
+			table.remove(list, index)
+		end
+	end
+	return #list > 0 and list or nil
+end
+
+-- The record of the last item put aside (the current Aegis claim's), or nil. The hold and drop-again read its
+-- hadAegis: an older record (an item still waiting from an earlier Aegis) must not end the hold for this one.
+function RoshanDropRules.AsideNewest(list)
+	local newest = nil
+	for _, record in ipairs(list or {}) do
+		if newest == nil or (record.at or 0) >= (newest.at or 0) then
+			newest = record
+		end
+	end
+	return newest
+end
+
 -- Game 215, 77:04 and 63:44: two bots put down a Magic Wand next to each other at the pit (one for a Cheese, one for
 -- the Aegis). The fetch matched the ground by name and place only, so Techies picked up Bloodseeker's Wand as well as
 -- his own (`drop-foreign item=item_magic_wand owner=bloodseeker slot=8`), and Bloodseeker's was lost
