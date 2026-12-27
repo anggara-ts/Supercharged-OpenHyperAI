@@ -1560,9 +1560,10 @@ function Think()
 		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 		return
 	end
+	-- The human whose Roshan order runs counts among the acked allies (RoshanGather's humanSet), as in the
+	-- order's power read.
 	-- The allies who acked are not enough to kill Roshan (the desire check counts every living
-	-- ally, decliners included): drop and do not re-call for 30s. Not once committed. The human whose Roshan order runs
-	-- is among them (RoshanGather's humanSet), as in the order's power read.
+	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
 	if
 		elapsed >= ACK_GRACE
 		and not keepTake
