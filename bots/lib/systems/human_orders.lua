@@ -868,8 +868,9 @@ end
 -- wherever they are (a forced order brings them all), a human when he made the order or stands at the pit. Their
 -- damage: Fu.HasEnoughDPSForRoshan; their tanking: RoshanRules.GroupFit with the inputs mode_roshan_generic.lua's
 -- GroupFitAt gives it (Roshan's last seen damage on a hero, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS; his
--- HP 6000 + 130 per minute, times his last seen ratio within 10 s). Logs `[SHy-ROSH] t= <hero> human-order-power ok=`
--- once per Roshan order. Returns true / false / nil (Rules.RoshanPower).
+-- HP 6000 + 130 per minute, times his ratio seen now or within 10 s). Not checked while a Roshan order runs or Roshan
+-- is being hit. Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per Roshan order. Returns true / false / nil
+-- (Rules.RoshanPower).
 local function RoshanPower(human, tickBot, via, tier)
 	local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 	local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
@@ -908,26 +909,40 @@ local function RoshanPower(human, tickBot, via, tier)
 	end
 	local dpsOk, dps, needDps = Fu.HasEnoughDPSForRoshan(heroes)
 	local roshMax = 6000 + 130 * math.max(0, DotaTime() / 60)
-	local seen = (states.roshSeenHp or {})[GetTeam()]
-	local ratio = (seen ~= nil and DotaTime() - (seen.at or -999) <= 10) and seen.ratio or nil
-	local fitOk, fitWhy = RoshanRules.GroupFit({
+	-- Roshan's HP: seen now (the Roshan mode's handle, GameStates.roshHandle), else its memory of the last 10 s. Under a
+	-- human's order the mode returns before it refreshes that memory, so the handle comes first.
+	local ratio = nil
+	local roshan = states.roshHandle
+	if Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen() then
+		ratio = roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
+		roshMax = roshan:GetMaxHealth()
+	else
+		local seen = (states.roshSeenHp or {})[GetTeam()]
+		ratio = (seen ~= nil and DotaTime() - (seen.at or -999) <= 10) and seen.ratio or nil
+	end
+	local fitOk, fitWhy, numbers = RoshanRules.GroupFit({
 		members = members,
 		groupDps = groupDps,
 		spellDps = spellDps,
 		roshHp = roshMax * (ratio or 1),
 		roshMax = roshMax,
 	})
+	numbers = numbers or {}
+	-- A Roshan order runs already (the human pings again while the team walks or hits him): it passed this check when
+	-- it started, and the pit's own fit decides from there.
+	local current = state.order
+	local orderRuns = current ~= nil and current.kind == "rosh"
 	local ok, why = Rules.RoshanPower({
 		-- Nobody can join is a real answer (too weak); joiners whose damage reads 0 are not (the API gave nothing).
 		known = #members == 0 or groupDps > 0,
-		running = ratio ~= nil and ratio < Rules.RUNNING_ROSHAN_HP,
+		running = orderRuns or (ratio ~= nil and ratio < Rules.RUNNING_ROSHAN_HP),
 		dpsOk = dpsOk,
 		fitOk = fitOk,
 	})
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f n=%d fit=%s roshHp=%s members=%s",
+			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f tank=%.0f half=%.0f avg=%.2f n=%d order=%s fit=%s roshHp=%s members=%s",
 			DotaTime(),
 			Short(tickBot),
 			ok == nil and "skip" or (ok and "yes" or "no"),
@@ -936,7 +951,11 @@ local function RoshanPower(human, tickBot, via, tier)
 			tostring(tier),
 			dps or 0,
 			needDps or 0,
+			numbers.tank or 0,
+			numbers.half or 0,
+			numbers.avg or 0,
 			#members,
+			orderRuns and "rosh" or "-",
 			tostring(fitWhy),
 			ratio ~= nil and string.format("%.2f", ratio) or "-",
 			#names > 0 and table.concat(names, ",") or "-"

@@ -847,6 +847,26 @@ T.test("human orders: Orders.Start refuses a forced Roshan order the living team
 		end
 	end
 	T.eq(power, 1, "[SHy-ROSH] human-order-power ok=no, once")
+	-- A Roshan order that runs already (the team walks or hits him, hurt): a new ping on it is not refused as too weak.
+	Orders.state.order = {
+		id = 41,
+		kind = "rosh",
+		tier = "force-near",
+		loc = Vector(-2984, 2349, 0),
+		bots = {},
+		acked = {},
+		untilAt = 99999,
+		startedAt = 1500,
+	}
+	_, verdict, why = Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
+	T.ok(why ~= "too-weak-roshan", "a running take: not refused as too weak")
+	local skipped = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "human-order-power ok=skip why=take-running via=ping", 1, true) then
+			skipped = skipped + 1
+		end
+	end
+	T.eq(skipped, 1, "[SHy-ROSH] human-order-power ok=skip why=take-running")
 end)
 
 T.test("human orders: a forced walk stops before enemy heroes on its way (#307, game 095 t=3641)", function()
