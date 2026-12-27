@@ -208,3 +208,87 @@ T.test("purchase: a Magic Wand with one Branch held buys the second Branch befor
 	T.ok(recipe ~= nil, "the recipe is bought: " .. seen)
 	T.ok(branch ~= nil and branch < recipe, "a second Branch before the recipe: " .. seen)
 end)
+
+-- #15 (game 276, t=1204): Necrophos held two plain Boots, sold one at the fountain and still printed sell-failed,
+-- because the check one second later found the other pair. Two pairs, an empty plan, the bot in its fountain: the
+-- spare pair is sold; sell-failed prints only when the sale did not go through.
+local function sellSecondBoots(sellWorks)
+	local unit = Stub.reset({ hero = "npc_dota_hero_necrolyte", slot = 1 })
+	local bag = {}
+	local function newItem(name)
+		return {
+			GetName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+			GetCurrentCharges = function()
+				return 1
+			end,
+		}
+	end
+	bag[0] = newItem("item_boots")
+	bag[4] = newItem("item_boots")
+	unit.GetItemInSlot = function(_, slot)
+		return bag[slot]
+	end
+	unit.FindItemSlot = function(_, name)
+		for slot = 0, 16 do
+			if bag[slot] ~= nil and bag[slot]:GetName() == name then
+				return slot
+			end
+		end
+		return -1
+	end
+	unit.DistanceFromFountain = function()
+		return 0
+	end
+	local sold = 0
+	unit.ActionImmediate_SellItem = function(_, item)
+		sold = sold + 1
+		if sellWorks then
+			for slot = 0, 16 do
+				if bag[slot] == item then
+					bag[slot] = nil
+				end
+			end
+		end
+	end
+	local ok, err = Stub.load("item_purchase_generic")
+	T.ok(ok, "item_purchase_generic loads: " .. tostring(err))
+	unit.purchaseListInReverseOrder = {}
+	unit.currBuyingItemInPurchaseList = nil
+	Stub.printed = {}
+	for _ = 1, 3 do
+		Stub.time = Stub.time + 1.1
+		pcall(_G.SellMarkedItems)
+	end
+	local failed = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "sell-failed boots", 1, true) then
+			failed = failed + 1
+		end
+	end
+	local held = 0
+	for slot = 0, 16 do
+		if bag[slot] ~= nil then
+			held = held + 1
+		end
+	end
+	return sold, failed, held
+end
+
+T.test("purchase: selling one of two plain Boots is not logged as sell-failed", function()
+	local sold, failed, held = sellSecondBoots(true)
+	T.eq(sold, 1, "one sell order")
+	T.eq(held, 1, "one pair is kept")
+	T.eq(failed, 0, "no sell-failed line after the sale went through")
+end)
+
+T.test("purchase: a sale that does not go through still prints sell-failed", function()
+	local sold, failed, held = sellSecondBoots(false)
+	T.eq(sold, 1, "one sell order, then the 30 s block")
+	T.eq(held, 2, "both pairs still held")
+	T.eq(failed, 1, "one sell-failed line")
+end)

@@ -33,3 +33,22 @@ T.test("pause diff: new and gone items are counted as multisets", function()
 	local _, gone2 = R.Changes({ "tango", "clarity" }, { "tango" })
 	T.eq(table.concat(gone2, ","), "clarity")
 end)
+
+T.test("pause diff: the new items the gold drop pays for are buys", function()
+	local R = load()
+	local costs = { boots = 500, tango = 90, tpscroll = 100, mantle = 140 }
+	local costOf = function(name)
+		return costs[name] or 0
+	end
+	-- Game 276, t=1166 (22 s pause): Necrophos 1253 -> 514 gold, new Boots and Tango.
+	local bought = R.Bought({ "boots", "tango" }, 1253, 514, costOf)
+	T.eq(#bought, 2)
+	T.eq(bought[1].name, "boots")
+	T.eq(bought[2].cost, 90)
+	-- Puck 259 -> 160 for a 100-gold TP: a few gold short is still a buy.
+	T.eq(#R.Bought({ "tpscroll" }, 259, 160, costOf), 1)
+	-- No gold spent: a courier delivery or a pickup, not a buy.
+	T.eq(#R.Bought({ "mantle" }, 800, 810, costOf), 0)
+	-- Only the part the drop pays for.
+	T.eq(#R.Bought({ "boots", "mantle" }, 800, 650, costOf), 1)
+end)

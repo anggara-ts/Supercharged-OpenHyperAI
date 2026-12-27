@@ -4,6 +4,11 @@
 -- so the change is read on the first think after it: the items and gold of the last think before the pause against
 -- the ones now, once at the resume and once PAUSE_SETTLE seconds later (the copies may arrive a moment after).
 -- Log: [SHy-BUY] pause-diff when=resume|settled paused= gold=before->after new= gone=.
+-- Game 276 (t=1166, a 22 s pause): Necrophos got Boots and a Tango, Puck a TP and Earthshaker a Tango with no bought
+-- line. No VScript line prints between the engine's Pause = true and Pause = false lines, and every script buy order
+-- prints one (Purchase in item_purchase_generic.lua), so the buyer is outside our scripts (Valve's own bot buying or a
+-- player's shared control; unverified). The settled report now prints `bought <item> via=pause` for each new item the
+-- gold drop pays for, so "every buy is logged" holds for these too.
 local PauseDiff = {}
 
 -- A think gap with this much more real time than game time is a pause (game time stops while paused).
@@ -15,6 +20,25 @@ PauseDiff.LAST_SLOT = 16
 -- realGap / gameGap: seconds of RealTime() and DotaTime() between two thinks.
 function PauseDiff.IsPause(realGap, gameGap)
 	return realGap ~= nil and gameGap ~= nil and realGap - gameGap >= PauseDiff.PAUSE_GAP
+end
+
+-- A pause buy may land a few gold short of its cost in the drop (income in the seconds around the pause).
+PauseDiff.GOLD_SLACK = 50
+
+-- The new items that the gold drop pays for: those are buys, not a courier delivery or a pickup (those cost no gold).
+-- added: sorted item names (Changes); goldBefore / goldAfter: gold of the two snapshots; costOf(name): item cost.
+-- Greedy in list order; a death in the pause also drops gold, so this may call an unpaid item bought (rare).
+function PauseDiff.Bought(added, goldBefore, goldAfter, costOf)
+	local budget = (goldBefore or 0) - (goldAfter or 0) + PauseDiff.GOLD_SLACK
+	local bought = {}
+	for _, name in ipairs(added or {}) do
+		local cost = costOf(name) or 0
+		if cost > 0 and cost <= budget then
+			budget = budget - cost
+			bought[#bought + 1] = { name = name, cost = cost }
+		end
+	end
+	return bought
 end
 
 -- Items in `after` that `before` did not have, and the other way round, counted as multisets (two Boots after one is
@@ -69,6 +93,29 @@ local function Report(bot, when, before, now, paused)
 			#gone > 0 and table.concat(gone, ",") or "-"
 		)
 	)
+	if when ~= "settled" then
+		return
+	end
+	-- The lower of the two gold reads after the pause: the settled one already holds a few seconds of income.
+	local goldAfter = math.min(now.gold, before.goldResume or now.gold)
+	local costOf = function(name)
+		local ok, cost = pcall(GetItemCost, "item_" .. name)
+		return ok and type(cost) == "number" and cost or 0
+	end
+	for _, buy in ipairs(PauseDiff.Bought(added, before.gold, goldAfter, costOf)) do
+		print(
+			string.format(
+				"[SHy-BUY] t=%.0f %s bought %s via=pause for=%s gold=%d cost=%d paused=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				buy.name,
+				buy.name,
+				now.gold,
+				buy.cost,
+				paused
+			)
+		)
+	end
 end
 
 -- Call once per think (ItemPurchaseThink). Cheap: one snapshot of 17 slots per think.
@@ -87,6 +134,7 @@ function PauseDiff.Watch(bot)
 	if last ~= nil and PauseDiff.IsPause(now.real - last.real, now.t - last.t) then
 		local paused = (now.real - last.real) - (now.t - last.t)
 		pcall(Report, bot, "resume", last, now, paused)
+		last.goldResume = now.gold
 		bot._pauseDiffPending = { before = last, at = now.t + PauseDiff.PAUSE_SETTLE, paused = paused }
 	end
 end

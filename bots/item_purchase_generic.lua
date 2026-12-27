@@ -3216,12 +3216,14 @@ function SellMarkedItems()
 	-- to 13 minutes (Magnus Helm of Iron Will 173 times, Medusa Power Treads 172) with no error
 	-- line, far from the fountain. The item still in the bag 1s after the order counts as failed:
 	-- logged once with the shop distances and where it is (sell-failed), then left alone for 30s.
+	-- Game 276 (t=1204): Necrophos sold one of two plain Boots and still printed sell-failed, because the slot check
+	-- found the other pair. The order failed only when the bot holds as many copies as when it was given.
 	bot._sellBlock = bot._sellBlock or {}
 	local last = bot._sellTry
 	if last ~= nil and now - last.at >= 1 then
 		bot._sellTry = nil
 		local slot0 = bot:FindItemSlot(last.name)
-		if slot0 >= 0 then
+		if slot0 >= 0 and CountItem(bot, last.name) >= (last.held or 1) then
 			bot._sellBlock[last.name] = now + 30
 			local myLocation = bot:GetLocation()
 			local function shopAt(kind)
@@ -3257,7 +3259,7 @@ function SellMarkedItems()
 		if slot >= 0 and slot <= 14 and now >= (bot._sellBlock[name] or -999) then
 			local it = bot:GetItemInSlot(slot)
 			if it ~= nil then
-				bot._sellTry = { name = name, at = now }
+				bot._sellTry = { name = name, at = now, held = CountItem(bot, name) }
 				bot:ActionImmediate_SellItem(it)
 				return
 			end
