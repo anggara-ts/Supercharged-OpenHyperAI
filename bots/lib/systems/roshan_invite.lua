@@ -9,7 +9,7 @@
 --     free= alive= cooldown= answer= since=<seconds since the team's last question, 9999: none> asker=picked|fallback
 --     at=x,y power=yes|skip dps= need=
 --   [SHy-ROSH] t= <team> <hero> invite-hold why=waiting mode=<this bot's active mode> ask=<the question's why>
---   [SHy-ROSH] t= <team> <hero> invite-skip why=too-weak|power-unknown ask= dps= need= tank= half= n=
+--   [SHy-ROSH] t= <team> <hero> invite-skip why=too-weak ask= power=<the read's why> dps= need= tank= half= n=
 --   [SHy-ROSH] t= <team> <hero> human-go by=ping|chat|came after=<seconds since the question> verdict= id=
 --     (by=came also prints the request's why=)
 --   [SHy-ROSH] t= <team> <hero> invite-end why=went|refused|danger|other-order|no-answer|window-closed after=
