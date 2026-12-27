@@ -402,8 +402,8 @@ local LANE_WORDS = {
 
 -- "!push top" -> { kind = "push", lane = "top", all = false, cmd = "!push" }; "!push top all" -> the same with all =
 -- true (FORCE ALL; without it FORCE NEAR); "!push" -> { kind = "push" } (no lane: the bots ask which, naming `cmd`,
--- the command word as typed); "!rosh all", "!group all", "!def mid all" likewise; "!stop" takes no words. Any other
--- text -> nil.
+-- the command word as typed); "!group all", "!def mid all" likewise ("!rosh all" parses, but a Roshan command is
+-- always FORCE NEAR: Rules.ChatTier); "!stop" takes no words. Any other text -> nil.
 function Rules.ParseChat(text)
 	if type(text) ~= "string" then
 		return nil
@@ -471,6 +471,18 @@ function Rules.PingCount(prev, ping)
 		return (prev.count or 1) + 1
 	end
 	return 1
+end
+
+-- The tier of a chat command (`chat`: Rules.ParseChat's answer): FORCE NEAR, with "all" FORCE ALL (maintainer,
+-- 2026-11-23). A Roshan command is FORCE NEAR whatever it says (maintainer, 2026-12-27: "no need `!rosh all`, we
+-- already have power calculation ... so we will still go without the dead if we are strong enough, or reject if not
+-- enough power"): FORCE ALL would also wait for the dead bots (Rules.PickResponders), while at the pit the group fit
+-- (GroupFitAt, mode_roshan_generic.lua) counts only the allies alive and there, and drops a team too weak without them.
+function Rules.ChatTier(chat)
+	if chat ~= nil and chat.all and chat.kind ~= "rosh" then
+		return "force-all"
+	end
+	return "force-near"
 end
 
 -- The tier for a ping count: 1 "ask", 2 "force-near", 3+ "force-all".
@@ -1149,11 +1161,50 @@ function Rules.DangerReply(c)
 end
 
 -- The reason a busy bot gives when nobody goes (a refusal key, not the ack line of the same words, so the team's
--- refusal limit and the insist drop apply): its mode's line, else "busy" ("Can't now").
-Rules.BUSY_KEYS = { roshan = "busy-roshan", push = "busy-push", defend = "busy-defend" }
+-- refusal limit and the insist drop apply): what it is busy with (maintainer, 2026-12-27: "update the reply "Can't
+-- now" with the reason (still pushing/farming/killing/etc)"). `state`: Rules.BotState's answer; busy:<mode> uses the
+-- mode names of human_orders.lua BUSY_MODE_NAMES (a push / defend with its lane: busy:push-top), fight / losing a bot
+-- in a fight. "busy" ("Can't now") only for a state with no mode (or a mode with no line yet). Our outpost mode can't
+-- capture since 7.42 (AGENTS.md); it holds and roams heroes, so its line is "Roaming".
+Rules.BUSY_KEYS = {
+	roshan = "busy-roshan",
+	push = "busy-push",
+	defend = "busy-defend",
+	farm = "busy-farm",
+	laning = "busy-laning",
+	rune = "busy-rune",
+	ward = "busy-ward",
+	item = "busy-item",
+	outpost = "busy-roam",
+	["team-roam"] = "busy-gank",
+	roam = "busy-roam",
+	["ally-defend"] = "busy-ally",
+	shop = "busy-shop",
+	assemble = "busy-group",
+	tormentor = "busy-tormentor",
+}
+Rules.BUSY_STATE_KEYS = { fight = "busy-fight", losing = "busy-fight" }
+Rules.BUSY_LANES = { top = true, mid = true, bot = true }
 function Rules.BusyKey(state)
-	local mode = type(state) == "string" and state:match("^busy:(%a+)") or nil
-	return mode ~= nil and Rules.BUSY_KEYS[mode] or "busy"
+	if type(state) ~= "string" then
+		return "busy"
+	end
+	if Rules.BUSY_STATE_KEYS[state] ~= nil then
+		return Rules.BUSY_STATE_KEYS[state]
+	end
+	local mode = state:match("^busy:(.+)$")
+	if mode == nil then
+		return "busy"
+	end
+	if Rules.BUSY_KEYS[mode] ~= nil then
+		return Rules.BUSY_KEYS[mode]
+	end
+	-- A push or defend on a lane (busy:push-top, busy:defend-mid).
+	local base, lane = mode:match("^(%a+)%-(%a+)$")
+	if base ~= nil and Rules.BUSY_LANES[lane] then
+		return Rules.BUSY_KEYS[base] or "busy"
+	end
+	return "busy"
 end
 
 -- What a bot that goes says (maintainer, game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my

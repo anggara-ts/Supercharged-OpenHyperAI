@@ -4,10 +4,11 @@
 -- reply for 'cant do'"; game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my way' (when checking
 -- fog), 'attacking medusa'"): the key comes from human_order_rules.lua Rules.AckKey. Only when nobody goes does one
 -- bot say one short reason from this file (at most once per 30s per team); a bot busy with a team call gives that
--- call's words (busy-roshan / busy-push / busy-defend, game 078). {name} is the human's hero (the replies to
--- a command), {s} the seconds until a dead bot respawns, {lane} the lane (lane_top / lane_mid / lane_bot of the same
--- language), {target} the enemy hero's display name, {cmd} the command word the human typed (which_lane: `!def` for
--- a defend, `!push` when none is given).
+-- call's words (busy-roshan / busy-push / busy-defend, game 078), any other busy bot what it is doing (busy-farm
+-- "Farming", busy-fight "Fighting", ...: Rules.BusyKey, maintainer 2026-12-27). {name} is the human's hero (the
+-- replies to a command), {s} the seconds until a dead bot respawns, {lane} the lane (lane_top / lane_mid / lane_bot of
+-- the same language), {target} the enemy hero's display name, {cmd} the command word the human typed (which_lane:
+-- `!def` for a defend, `!push` when none is given).
 local Lines = {
 	en = {
 		which_lane = "{name}, which lane? {cmd} top / mid / bot",
@@ -42,6 +43,18 @@ local Lines = {
 		["busy-roshan"] = "Going Roshan",
 		["busy-push"] = "Pushing {lane}",
 		["busy-defend"] = "Defending {lane}",
+		["busy-fight"] = "Fighting",
+		["busy-farm"] = "Farming",
+		["busy-laning"] = "Laning",
+		["busy-rune"] = "Getting the rune",
+		["busy-ward"] = "Placing a ward",
+		["busy-item"] = "Picking up an item",
+		["busy-roam"] = "Roaming",
+		["busy-gank"] = "Ganking",
+		["busy-ally"] = "Helping an ally",
+		["busy-shop"] = "Shopping",
+		["busy-group"] = "Grouping up",
+		["busy-tormentor"] = "Going Tormentor",
 		["too-weak-roshan"] = "Too weak for Roshan",
 	},
 	zh = {
@@ -77,6 +90,18 @@ local Lines = {
 		["busy-roshan"] = "去打肉山",
 		["busy-push"] = "去推{lane}",
 		["busy-defend"] = "去守{lane}",
+		["busy-fight"] = "正在打架",
+		["busy-farm"] = "在刷钱",
+		["busy-laning"] = "在对线",
+		["busy-rune"] = "去拿神符",
+		["busy-ward"] = "去插眼",
+		["busy-item"] = "去捡物品",
+		["busy-roam"] = "在游走",
+		["busy-gank"] = "去抓人",
+		["busy-ally"] = "去帮队友",
+		["busy-shop"] = "在买东西",
+		["busy-group"] = "在集合",
+		["busy-tormentor"] = "去打痛苦魔方",
 		["too-weak-roshan"] = "我们打不过肉山",
 	},
 	ru = {
@@ -112,6 +137,18 @@ local Lines = {
 		["busy-roshan"] = "Иду на Рошана",
 		["busy-push"] = "Пушу {lane}",
 		["busy-defend"] = "Защищаю {lane}",
+		["busy-fight"] = "Я в бою",
+		["busy-farm"] = "Фармлю",
+		["busy-laning"] = "Стою на линии",
+		["busy-rune"] = "Иду за руной",
+		["busy-ward"] = "Ставлю вард",
+		["busy-item"] = "Подбираю предмет",
+		["busy-roam"] = "Роумлю",
+		["busy-gank"] = "Иду на ганк",
+		["busy-ally"] = "Помогаю союзнику",
+		["busy-shop"] = "Закупаюсь",
+		["busy-group"] = "Собираемся",
+		["busy-tormentor"] = "Иду к Торментору",
 		["too-weak-roshan"] = "Слишком слабы для Рошана",
 	},
 	ja = {
@@ -147,6 +184,18 @@ local Lines = {
 		["busy-roshan"] = "ロシャンに行く",
 		["busy-push"] = "{lane}をプッシュ",
 		["busy-defend"] = "{lane}を防衛",
+		["busy-fight"] = "戦闘中",
+		["busy-farm"] = "ファーム中",
+		["busy-laning"] = "レーン中",
+		["busy-rune"] = "ルーンを取りに行く",
+		["busy-ward"] = "ワードを置く",
+		["busy-item"] = "アイテムを拾う",
+		["busy-roam"] = "ローム中",
+		["busy-gank"] = "ガンクに行く",
+		["busy-ally"] = "味方を助ける",
+		["busy-shop"] = "買い物中",
+		["busy-group"] = "集合中",
+		["busy-tormentor"] = "トーメンターに行く",
 		["too-weak-roshan"] = "ロシャンにはまだ弱い",
 	},
 	id = {
@@ -182,6 +231,18 @@ local Lines = {
 		["busy-roshan"] = "Menuju Roshan",
 		["busy-push"] = "Push {lane}",
 		["busy-defend"] = "Def {lane}",
+		["busy-fight"] = "Lagi war",
+		["busy-farm"] = "Lagi farming",
+		["busy-laning"] = "Lagi di lane",
+		["busy-rune"] = "Ambil rune",
+		["busy-ward"] = "Pasang ward",
+		["busy-item"] = "Ambil item",
+		["busy-roam"] = "Lagi roaming",
+		["busy-gank"] = "Mau gank",
+		["busy-ally"] = "Bantu teman",
+		["busy-shop"] = "Lagi belanja",
+		["busy-group"] = "Lagi kumpul",
+		["busy-tormentor"] = "Menuju Tormentor",
 		-- #87's Roshan refusal (mode_roshan_generic.lua); the en/zh/ru/ja lines come with #87.
 		["too-weak-roshan"] = "Belum kuat lawan Roshan",
 	},

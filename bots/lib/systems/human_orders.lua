@@ -1462,8 +1462,8 @@ local function NearestRefuser(decisions, unitById)
 	if nearest == nil then
 		return nil
 	end
-	-- A bot busy with a team call says that call (game 078: "Going Roshan" for a Roshan gather), with its lane for a
-	-- push or defend (Rules.BusyKey).
+	-- A bot busy with something says what (game 078: "Going Roshan" for a Roshan gather; 2026-12-27: "Farming",
+	-- "Fighting", ...), with its lane for a push or defend (Rules.BusyKey).
 	local key = Rules.BusyKey(nearest.state)
 	if
 		nearest.state == "dead"
@@ -1874,8 +1874,9 @@ local function StartChatOrder(chat, tickBot)
 	if loc == nil then
 		return
 	end
-	-- A chat command is FORCE NEAR; with "all" (`!push top all`) FORCE ALL (maintainer, 2026-11-23).
-	Orders.Start(chat.kind, "chat", human, loc, found, tickBot, chat.all and "force-all" or "force-near", 1)
+	-- A chat command is FORCE NEAR; with "all" (`!push top all`) FORCE ALL (maintainer, 2026-11-23); `!rosh` always
+	-- FORCE NEAR (Rules.ChatTier, 2026-12-27).
+	Orders.Start(chat.kind, "chat", human, loc, found, tickBot, Rules.ChatTier(chat), 1)
 end
 
 -- A hero order's target: his spot while we see him alive (order.targetLoc); once he is dead the order ends (done

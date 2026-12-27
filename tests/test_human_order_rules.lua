@@ -41,6 +41,14 @@ T.test("human orders: chat commands parse, other commands do not", function()
 	T.eq(R.ParseChat("!push all top").lane, "top", "all first")
 	T.eq(R.ParseChat("!def mid all").kind, "defend", "!def mid all")
 	T.eq(R.ParseChat("!rosh all").all, true, "!rosh all")
+	-- Maintainer, 2026-12-27: "no need `!rosh all`": a Roshan command is FORCE NEAR whatever it says; the pit's group fit
+	-- (alive allies only) decides whether the team is strong enough. "all" stays for the other commands.
+	T.eq(R.ChatTier(R.ParseChat("!rosh all")), "force-near", "!rosh all: force near")
+	T.eq(R.ChatTier(R.ParseChat("!rosh")), "force-near", "!rosh: force near")
+	T.eq(R.ChatTier(R.ParseChat("!roshan all")), "force-near", "!roshan all: force near")
+	T.eq(R.ChatTier(R.ParseChat("!push bot all")), "force-all", "!push bot all: force all")
+	T.eq(R.ChatTier(R.ParseChat("!group all")), "force-all", "!group all: force all")
+	T.eq(R.ChatTier(R.ParseChat("!def mid")), "force-near", "!def mid: force near")
 	T.eq(R.ParseChat("!group all").kind, "group", "!group all")
 	T.eq(R.ParseChat("!push all").lane, nil, "!push all without a lane: which lane")
 	T.eq(R.ParseChat("!push top mid").lane, nil, "two lanes: which lane")
@@ -496,8 +504,15 @@ T.test(
 		T.eq(plan[1].lane, "top", "its own push lane")
 		T.eq(R.BusyKey("busy:push-top"), "busy-push", "push")
 		T.eq(R.BusyKey("busy:defend-mid"), "busy-defend", "defend")
-		T.eq(R.BusyKey("busy:farm"), "busy", "farm: can't now")
-		T.eq(R.BusyKey("fight"), "busy", "not a busy state")
+		-- Maintainer, 2026-12-27: "update the reply "Can't now" with the reason (still pushing/farming/killing/etc)".
+		T.eq(R.BusyKey("busy:farm"), "busy-farm", "farm: Farming")
+		T.eq(R.BusyKey("fight"), "busy-fight", "in a fight: Fighting")
+		T.eq(R.BusyKey("losing"), "busy-fight", "losing a fight: Fighting")
+		T.eq(R.BusyKey("ok"), "busy", "no mode: can't now")
+		T.eq(R.BusyKey(nil), "busy", "no state: can't now")
+		T.eq(R.BusyKey("busy:defend"), "busy-defend", "a defend with no lane")
+		T.eq(R.BusyKey("busy:push-left"), "busy", "not a lane")
+		T.eq(R.BusyKey("busy:something-new"), "busy", "a mode with no line: can't now")
 		T.ok(R.IsRefusalKey("busy-roshan") and R.IsRefusalKey("busy-push"), "busy lines are reasons")
 		-- At most one reason per 30s per team.
 		T.eq(
@@ -840,8 +855,36 @@ T.test("human orders: a forced order's desire beats the team's calls, not a stro
 	-- Largo had obeyed the camp ping (id=31) when the gather took him: on the order, but not in its mode.
 	T.eq(R.IsBusy("roshan", 0.96, 0.75, "farm"), true, "obeying a camp order, held by the Roshan gather: busy")
 	T.eq(R.IsBusy("farm", 0.97, 0.75, "farm"), false, "in the mode of its own forced order: not busy")
-	T.eq(R.BusyKey("busy:ally-defend"), "busy", "defending an ally: can't now, no lane")
+	T.eq(R.BusyKey("busy:ally-defend"), "busy-ally", "defending an ally: its own line, no lane")
 	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	-- Every busy mode name human_orders.lua gives (BUSY_MODE_NAMES) has its own line in every language.
+	local busyLines = {
+		roshan = "Going Roshan",
+		farm = "Farming",
+		laning = "Laning",
+		rune = "Getting the rune",
+		ward = "Placing a ward",
+		item = "Picking up an item",
+		outpost = "Roaming",
+		["team-roam"] = "Ganking",
+		roam = "Roaming",
+		["ally-defend"] = "Helping an ally",
+		shop = "Shopping",
+		assemble = "Grouping up",
+		tormentor = "Going Tormentor",
+	}
+	for mode, line in pairs(busyLines) do
+		local key = R.BusyKey("busy:" .. mode)
+		T.ok(key ~= "busy", mode .. " has its own key")
+		T.eq(Lines.Get("en", key, "Leshrac"), line, mode .. " line")
+		T.ok(R.IsRefusalKey(key), mode .. " line is a reason")
+		for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
+			T.ok(Lines[locale][key] ~= nil, locale .. " has " .. key)
+		end
+	end
+	T.eq(Lines.Get("en", R.BusyKey("fight"), "Leshrac"), "Fighting", "a fight")
+	T.eq(Lines.Get("en", R.BusyKey("busy:defend-bot"), "Leshrac", nil, { lane = "bot" }), "Defending bot", "defend")
+	T.eq(Lines.Get("en", "busy", "Leshrac"), "Can't now", "no mode: can't now")
 	T.eq(Lines.Get("en", "busy-roshan", "Leshrac"), "Going Roshan", "busy with Roshan")
 	T.eq(Lines.Get("en", "busy-push", "Leshrac", nil, { lane = "top" }), "Pushing top", "busy pushing top")
 	T.eq(Lines.Get("en", "pushing-lane", "Leshrac", nil, { lane = "bot" }), "Pushing bot lane", "a lane push")
