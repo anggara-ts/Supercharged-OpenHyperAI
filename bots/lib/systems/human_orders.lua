@@ -2643,16 +2643,17 @@ function Orders.CapForOrder(bot)
 	return Desire(bot, order) - 0.01
 end
 
--- Push.GetPushDesire: the order's desire for the ordered lane, else nil; and whether the bot keeps its own push
--- desire when that is higher (`keepOwn`: a request, the bot pushed that lane when it was pinged (entry.ownPush,
--- Orders.Start) and is in that lane's push mode now; a bot the order brought there reads the order as before). A
--- request does not lower a push the bot is in (game 276, t=2799: the team pushed mid at 0.90, `advantage-push`, and a
--- request reads ASK_DESIRE 0.75); the order is the floor then (Orders.NoteOwnPush logs it).
+-- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
 function Orders.PushDesire(bot, lane)
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or order.kind ~= "push" or LANE_OF[order.lane] ~= lane then
 		return nil
 	end
+	-- The second value, keepOwn: does the bot keep its own push desire when that is higher? Under a request, for a
+	-- bot that pushed that lane when it was pinged (entry.ownPush, Orders.Start) and is in that lane's push mode now;
+	-- a bot the order brought there reads the order as before. A request does not lower a push the bot is in (game
+	-- 276, t=2799: the team pushed mid at 0.90, `advantage-push`, and a request reads ASK_DESIRE 0.75); the order is
+	-- the floor then (Orders.NoteOwnPush logs it).
 	local pushing = bot:GetActiveMode() == PUSH_MODE[lane]
 	if pushing then
 		NoteObey(bot, order, entry)
