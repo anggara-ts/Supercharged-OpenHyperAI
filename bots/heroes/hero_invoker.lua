@@ -188,6 +188,37 @@ X["sSellList"] = {
 	"item_refresher",
 	"item_urn_of_shadows",
 }
+-- PR #593 round 4 (maintainer, 2026-12-27, "agree to both"): against an enemy hero that heals or regenerates a lot
+-- (bots/lib/data/healer_heroes.lua) a pos 1/2 Invoker upgrades his Urn to Spirit Vessel right after the Bloodthorn
+-- (PlayRules.AddVessel). The Vessel then takes the Urn's place in the sell list: sold for the Refresher Orb's slot once
+-- the bag is full (the seventh item: the buyer moves the cheapest one, the Vessel, to the backpack). Decided once, when
+-- the file loads (t=-90 in game: the enemy draft is known then, [SHy-TEAMITEMS] enemy=). The team-item plan keeps the
+-- Vessel in his list as his Urn's upgrade and strips it from every other ally's (item_strategy.lua CLAIMS, ApplyPlan).
+-- [SHy-BUY] t= invoker vessel-plan why=healer heroes=<names> | vessel-skip why=no-healer enemies=<known names>, once.
+if sRole == "pos_1" or sRole == "pos_2" then
+	local enemyNames = {}
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		enemyNames[#enemyNames + 1] = GetSelectedHeroName(playerId)
+	end
+	local healers, known =
+		PlayRules.VesselHealers(enemyNames, require(GetScriptDirectory() .. "/lib/data/healer_heroes"))
+	local vesselLine = nil
+	if #healers > 0 then
+		local withVessel, added = PlayRules.AddVessel(X["sBuyList"])
+		if added then
+			X["sBuyList"] = withVessel
+			X["sSellList"][#X["sSellList"] + 1] = "item_refresher"
+			X["sSellList"][#X["sSellList"] + 1] = "item_spirit_vessel"
+			vesselLine = string.format("vessel-plan why=healer heroes=%s", table.concat(healers, ","))
+		end
+	else
+		vesselLine = string.format("vessel-skip why=no-healer enemies=%d", known)
+	end
+	if vesselLine ~= nil and bot._shyVesselLine ~= vesselLine then
+		bot._shyVesselLine = vesselLine
+		print(string.format("[SHy-BUY] t=%.0f invoker %s", DotaTime(), vesselLine))
+	end
+end
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_antimage" }, {}
 end

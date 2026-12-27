@@ -309,4 +309,69 @@ function Rules.HuntKeep(s)
 	return "hold", "walk"
 end
 
+-- Spirit Vessel against healers (PR #593 round 4) -------------------------------------------------------------------
+-- Maintainer, 2026-12-27 ("agree to both"): a mid Invoker upgrades his Urn of Shadows to Spirit Vessel right after
+-- Bloodthorn, only when the enemy team has a hero that heals or regenerates a lot (bots/lib/data/healer_heroes.lua);
+-- otherwise the Urn stays and is sold for the Refresher Orb's slot. Spirit Vessel (items.txt, 2026-12-11): Urn of
+-- Shadows + Diadem + recipe 850, ItemCost 2725, bonus_all_stats 10, enemy_hp_drain 4 (% current HP per second),
+-- restoration_reduction_enemy 70.
+
+-- enemyNames: the enemy heroes' unit names ("" or nil: not picked yet). healers: unit name -> ability.
+-- Returns the short names of the enemy healers, in draft order, and how many enemy names were known.
+function Rules.VesselHealers(enemyNames, healers)
+	local found, known = {}, 0
+	for _, name in ipairs(enemyNames or {}) do
+		if name ~= nil and name ~= "" then
+			known = known + 1
+			if (healers or {})[name] ~= nil then
+				found[#found + 1] = (string.gsub(name, "^npc_dota_hero_", ""))
+			end
+		end
+	end
+	return found, known
+end
+
+-- A copy of the buy list with item_spirit_vessel right after item_bloodthorn. Returns the list and true, or the list
+-- itself and false when it has no Bloodthorn or already has a Vessel.
+function Rules.AddVessel(list)
+	local at = nil
+	for i, name in ipairs(list or {}) do
+		if name == "item_spirit_vessel" then
+			return list, false
+		end
+		if name == "item_bloodthorn" and at == nil then
+			at = i
+		end
+	end
+	if at == nil then
+		return list, false
+	end
+	local out = {}
+	for i, name in ipairs(list) do
+		out[#out + 1] = name
+		if i == at then
+			out[#out + 1] = "item_spirit_vessel"
+		end
+	end
+	return out, true
+end
+
+-- The Vessel's target once the Urn's attack rule took his target. s = { healer (the target is on the healer list),
+-- snapped (it has Cold Snap on it), healers (how many other enemy heroes on the list are in range and castable) }.
+-- Returns "target" or "healer" (the nearest such healer), and why: a target that heals keeps it, a Cold Snapped one
+-- too (the Urn's Cold Snap chain, #592; unverified whether a tick re-triggers the freeze), else a healer in range comes
+-- first.
+function Rules.VesselTarget(s)
+	if s.healer then
+		return "target", "healer-target"
+	end
+	if s.snapped then
+		return "target", "cold-snap"
+	end
+	if (s.healers or 0) > 0 then
+		return "healer", "healer"
+	end
+	return "target", "target"
+end
+
 return Rules

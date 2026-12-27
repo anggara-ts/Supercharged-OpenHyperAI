@@ -239,3 +239,43 @@ T.test("invoker snap: the cast rule keeps mana, last hits and escapes; a kill go
 	T.eq(select(2, R.SnapCast(with({ procs = 2, mana = 150, kills = true }))), "kill")
 	T.eq(select(2, R.SnapCast(with({ kills = true, escape = true }))), "escape")
 end)
+
+-- PR #593 round 4 (maintainer, 2026-12-27): Spirit Vessel after Bloodthorn only against an enemy healer.
+T.test("invoker vessel: the enemy healers in draft order, and how many enemy picks were known", function()
+	local R = rules()
+	local healers =
+		{ npc_dota_hero_necrolyte = "necrolyte_death_pulse", npc_dota_hero_huskar = "huskar_berserkers_blood" }
+	local found, known = R.VesselHealers({
+		"npc_dota_hero_huskar",
+		"npc_dota_hero_sven",
+		"",
+		"npc_dota_hero_necrolyte",
+	}, healers)
+	T.eq(table.concat(found, ","), "huskar,necrolyte")
+	T.eq(known, 3, "an empty pick does not count")
+	local none, knownNone = R.VesselHealers({ "npc_dota_hero_sven", "npc_dota_hero_axe" }, healers)
+	T.eq(#none, 0)
+	T.eq(knownNone, 2)
+end)
+
+T.test("invoker vessel: the Vessel goes right after the Bloodthorn, once, in a copy of the list", function()
+	local R = rules()
+	local list = { "item_power_treads", "item_orchid", "item_bloodthorn", "item_travel_boots" }
+	local out, added = R.AddVessel(list)
+	T.eq(added, true)
+	T.eq(table.concat(out, ","), "item_power_treads,item_orchid,item_bloodthorn,item_spirit_vessel,item_travel_boots")
+	T.eq(#list, 4, "the list itself is not changed")
+	local again, addedAgain = R.AddVessel(out)
+	T.eq(addedAgain, false, "a list with a Vessel gets no second one")
+	T.eq(#again, 5)
+	local _, noBloodthorn = R.AddVessel({ "item_boots", "item_blink" })
+	T.eq(noBloodthorn, false, "no Bloodthorn: no Vessel")
+end)
+
+T.test("invoker vessel: a healer target or a Cold Snapped one keeps it, else a healer in range comes first", function()
+	local R = rules()
+	T.eq(table.concat({ R.VesselTarget({ healer = true, snapped = false, healers = 1 }) }, ","), "target,healer-target")
+	T.eq(table.concat({ R.VesselTarget({ healer = false, snapped = true, healers = 1 }) }, ","), "target,cold-snap")
+	T.eq(table.concat({ R.VesselTarget({ healer = false, snapped = false, healers = 2 }) }, ","), "healer,healer")
+	T.eq(table.concat({ R.VesselTarget({ healer = false, snapped = false, healers = 0 }) }, ","), "target,target")
+end)
