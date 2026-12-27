@@ -843,8 +843,9 @@ end
 function X.DidHumanPingedOrAtLocation()
 	local humanPlayer, ping = Fu.GetHumanPing()
 	if bot.tormentor_state == true and humanPlayer and ping and not humanPinged then
-		-- A normal ping there or one clicked on it; an X-ping beside it is no "go".
-		if GameTime() < ping.time + 15 and X.HumanOrders.CallsTormentor(ping) then
+		-- A normal ping there or one clicked on it; an X-ping beside it is no "go", nor a ping whose order was refused as
+		-- too weak (#576, Orders.CallsTormentor).
+		if GameTime() < ping.time + 15 and X.HumanOrders.CallsTormentor(ping, bot) then
 			humanPinged = true
 		end
 	end

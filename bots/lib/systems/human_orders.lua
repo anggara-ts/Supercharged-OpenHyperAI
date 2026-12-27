@@ -127,6 +127,8 @@ local state = {
 	-- Our fountain building's location once found (OwnFountainBuilding), and when it was last looked for.
 	fountainBuilding = nil,
 	fountainLookAt = nil,
+	-- Pings whose order was refused as too weak (Rules.NoteRefusedPing): no "go" for the Tormentor mode's own call.
+	refusedPings = nil,
 }
 Orders.state = state
 
@@ -589,9 +591,43 @@ local function ReadTormentor(corner)
 	return read
 end
 
--- mode_assemble_with_humans_generic.lua: is this ping a human's "go" for the Tormentor (Rules.CallsTormentor)?
-function Orders.CallsTormentor(ping)
-	return Rules.CallsTormentor(ping.normal_ping, TormentorFacts(ping.location))
+-- mode_assemble_with_humans_generic.lua: is this ping a human's "go" for the Tormentor (Rules.CallsTormentor)? Not while
+-- the order tick has not read it yet (Rules.PingUndecided), and not when its order was refused as too weak
+-- (Rules.RefusalBlocksGo; `[SHy-TORMENTOR] human-go-skip`, once per ping). `bot`: the asking bot, for the log line.
+function Orders.CallsTormentor(ping, bot)
+	if not Rules.CallsTormentor(ping.normal_ping, TormentorFacts(ping.location)) then
+		return false
+	end
+	if Rules.PingUndecided(ping.time, state.lastPingTime, GameTime(), PING_FRESH_SECONDS) then
+		return false
+	end
+	local refused = Rules.RefusedPing(state.refusedPings, ping)
+	if refused == nil then
+		return true
+	end
+	if not refused.logged then
+		refused.logged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s human-go-skip why=refused:%s id=%s age=%.1f",
+				DotaTime(),
+				Short(bot),
+				refused.why,
+				tostring(refused.id),
+				GameTime() - ping.time
+			)
+		)
+	end
+	return false
+end
+
+-- StartPingOrder: a ping whose order Orders.Start refused as too weak is remembered (Rules.NoteRefusedPing), so it is
+-- no "go" for the Tormentor mode's own call (Orders.CallsTormentor).
+function Orders.NoteRefusal(ping, verdict, why, id)
+	if Rules.RefusalBlocksGo(verdict, why) then
+		state.refusedPings = Rules.NoteRefusedPing(state.refusedPings, ping, why, id, GameTime())
+	end
 end
 
 -- Facts about a ping spot for Rules.Classify, and what was found there. Runs once per new ping (StartPingOrder).
@@ -2074,7 +2110,9 @@ local function StartPingOrder(human, ping, tickBot)
 	local order, verdict = state.order, "go"
 	if kind ~= "tormentor" or not RenewTormentor(human, tier, current.count, tickBot) then
 		local orderLoc = found.tormentor ~= nil and found.tormentor.wait or loc
-		order, verdict = Orders.Start(kind, via, human, orderLoc, found, tickBot, tier, current.count, acked)
+		local why
+		order, verdict, why = Orders.Start(kind, via, human, orderLoc, found, tickBot, tier, current.count, acked)
+		Orders.NoteRefusal(ping, verdict, why, order ~= nil and order.id or nil)
 	end
 	if found.baseOff then
 		CallOff("base", order, tickBot)

@@ -195,6 +195,56 @@ function Rules.CallsTormentorOff(kind, spotDist, waitDist)
 	return kind == "danger" and math.min(spotDist or math.huge, waitDist or math.huge) <= Rules.DANGER_RADIUS
 end
 
+-- A ping whose order was refused because the living team is too weak for it (why `too-weak-roshan`, or
+-- `too-weak-tormentor` from #306) is no "go" for the Tormentor mode's own call (mode_assemble_with_humans_generic.lua
+-- X.DidHumanPingedOrAtLocation, through Orders.CallsTormentor): without this the team's own call could start right
+-- after the "Too weak for the Tormentor" reply (maintainer, 2026-12-27: "they may reject if too weak (excluding the dead
+-- ones)"). Other refusals (busy, nobody-free) still count as the human's go, as before.
+function Rules.RefusalBlocksGo(verdict, why)
+	return verdict == "refuse" and type(why) == "string" and string.sub(why, 1, 8) == "too-weak"
+end
+
+-- How long a refused ping is remembered: the Tormentor mode reads a ping as a "go" for 15 seconds after it.
+Rules.REFUSED_PING_KEEP = 20
+
+-- Remembers a ping refused as too weak: `list` is { { time =, x =, y =, why =, id = } } (nil: empty), `ping` the
+-- human's ping (time = its GameTime(), location), `now` GameTime(). Entries older than REFUSED_PING_KEEP are dropped.
+-- Returns the new list.
+function Rules.NoteRefusedPing(list, ping, why, id, now)
+	local kept = {}
+	for _, entry in ipairs(list or {}) do
+		if now - entry.time <= Rules.REFUSED_PING_KEEP and entry.time ~= ping.time then
+			kept[#kept + 1] = entry
+		end
+	end
+	kept[#kept + 1] = { time = ping.time, x = ping.location.x, y = ping.location.y, why = why, id = id }
+	return kept
+end
+
+-- The entry of `list` for this ping (the same time and spot), nil: the ping was not refused as too weak.
+function Rules.RefusedPing(list, ping)
+	if ping == nil or ping.time == nil or ping.location == nil then
+		return nil
+	end
+	for _, entry in ipairs(list or {}) do
+		if
+			entry.time == ping.time
+			and math.abs(entry.x - ping.location.x) <= 1
+			and math.abs(entry.y - ping.location.y) <= 1
+		then
+			return entry
+		end
+	end
+	return nil
+end
+
+-- Has the order tick (Orders.Tick, run from mode_assemble_generic.lua) not read this ping yet? Within a frame the
+-- Tormentor mode may think before it, so a fresh ping it has not read is not a "go" yet: its verdict is not known.
+-- `fresh`: how long after the ping the tick still reads it (PING_FRESH_SECONDS); an older one counts as before.
+function Rules.PingUndecided(pingTime, lastPingTime, now, fresh)
+	return pingTime ~= lastPingTime and now - pingTime <= fresh
+end
+
 -- That "go" is an order for the whole team (#222; maintainer, game 253: "dire called 'Tormentor? ping then we go'. I
 -- pinged, teleported to bottom but they left me"). The ping (34:29) was read as a look into the fog, and the Tormentor
 -- mode's own call (0.60 at most, 0.52 there) lost to the strength push (0.78; a running mode reads 1.1 times its

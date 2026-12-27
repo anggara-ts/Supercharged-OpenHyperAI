@@ -336,6 +336,58 @@ T.test("human orders: a danger ping whose radius reaches the pit or Roshan calls
 	end
 end)
 
+-- #576 round 4 (maintainer, 2026-12-27: "they may reject if too weak (excluding the dead ones)"): a ping whose order was
+-- refused as too weak is no "go" for the Tormentor mode's own call; other refusals still are.
+T.test("human orders: a ping refused as too weak is no Tormentor go", function()
+	local R = rules()
+	T.eq(R.RefusalBlocksGo("refuse", "too-weak-tormentor"), true, "too weak for the Tormentor")
+	T.eq(R.RefusalBlocksGo("refuse", "too-weak-roshan"), true, "too weak for Roshan")
+	T.eq(R.RefusalBlocksGo("refuse", "nobody-free"), false, "nobody free: still a go")
+	T.eq(R.RefusalBlocksGo("refuse", "busy"), false, "busy: still a go")
+	T.eq(R.RefusalBlocksGo("refuse", nil), false, "no why")
+	T.eq(R.RefusalBlocksGo("go", "too-weak-tormentor"), false, "an order that went")
+	local ping = { time = 1000, location = { x = 7000, y = -7000 }, normal_ping = true }
+	local list = R.NoteRefusedPing(nil, ping, "too-weak-tormentor", 7, 1000)
+	T.eq(#list, 1, "remembered")
+	T.eq(R.RefusedPing(list, ping).why, "too-weak-tormentor", "the same ping is found")
+	T.eq(R.RefusedPing(list, { time = 1003, location = { x = 7000, y = -7000 } }), nil, "a new ping on the same spot")
+	T.eq(R.RefusedPing(list, { time = 1000, location = { x = 7400, y = -7000 } }), nil, "another spot")
+	T.eq(R.RefusedPing(list, nil), nil, "no ping")
+	list = R.NoteRefusedPing(list, { time = 1030, location = { x = 0, y = 0 } }, "too-weak-roshan", 8, 1030)
+	T.eq(#list, 1, "the old one is dropped after REFUSED_PING_KEEP")
+	T.eq(list[1].id, 8, "the new one kept")
+	T.eq(R.PingUndecided(1000, 990, 1000.5, 2), true, "a fresh ping the tick has not read")
+	T.eq(R.PingUndecided(1000, 1000, 1000.5, 2), false, "read by the tick")
+	T.eq(R.PingUndecided(1000, 990, 1005, 2), false, "too old for the tick: counts as before")
+end)
+
+-- The same through Orders.CallsTormentor with a stubbed ping on the Tormentor.
+T.test("human orders: Orders.CallsTormentor skips a ping refused as too weak, once logged", function()
+	T.stub.reset({ hero = "npc_dota_hero_alchemist", time = 1500 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local TormentorRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local bot = GetBot()
+	local spot = Fu.GetTormentorLocation(GetTeam(), TormentorRules.Half(DotaTime()))
+	local ping = { time = GameTime() - 0.5, location = Vector(spot.x, spot.y, 0), normal_ping = true }
+	Orders.state.lastPingTime = nil
+	Orders.state.refusedPings = nil
+	T.eq(Orders.CallsTormentor(ping, bot), false, "not read by the order tick yet: no go yet")
+	Orders.state.lastPingTime = ping.time
+	T.eq(Orders.CallsTormentor(ping, bot), true, "read and not refused: the human's go")
+	Orders.NoteRefusal(ping, "refuse", "nobody-free", 3)
+	T.eq(Orders.CallsTormentor(ping, bot), true, "refused as nobody free: still a go")
+	Orders.NoteRefusal(ping, "refuse", "too-weak-tormentor", 4)
+	T.eq(Orders.CallsTormentor(ping, bot), false, "refused as too weak: no go")
+	T.eq(Orders.CallsTormentor(ping, bot), false, "still no go")
+	T.eq(Printed("human-go-skip why=refused:too-weak-tormentor id=4"), 1, "logged once")
+	local newPing = { time = GameTime(), location = ping.location, normal_ping = true }
+	Orders.state.lastPingTime = newPing.time
+	T.eq(Orders.CallsTormentor(newPing, bot), true, "a new ping counts again")
+	Orders.state.lastPingTime = nil
+	Orders.state.refusedPings = nil
+end)
+
 -- Maintainer, 2026-12-25, asked whether the Tormentor should work like Roshan: "same x-ping rule".
 T.test("human orders: the Tormentor has Roshan's X-ping rule", function()
 	local R = rules()
