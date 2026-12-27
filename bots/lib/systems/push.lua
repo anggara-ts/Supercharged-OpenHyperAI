@@ -6660,6 +6660,17 @@ function Push.PushThink(bot, lane)
 			return
 		end
 	end
+	-- Weaver's Swarm (#602, maintainer 2026-12-27: "prioritize below heroes but on top of creeps"): a beetle on this bot
+	-- or an ally in reach, when safe and not outnumbered, after the tower step-out and the Glyph wait above, before the
+	-- wave on the bot (Push.GatherAct "front"; game 273 wisp t=1207: gather-act act=creeps with a beetle on her). With an
+	-- enemy hero within 1200 it waits for the hero hit below (swarm_beetle.lua; [SHy-ROAM] swarm by=push_*).
+	local swarmBy = lane == LANE_TOP and "push_top" or lane == LANE_MID and "push_mid" or "push_bot"
+	if
+		#(bot:GetNearbyHeroes(1200, true, BotMode.None) or {}) == 0
+		and require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").ModeThink(bot, swarmBy)
+	then
+		return
+	end
 	do
 		local enemyLaneCreeps = bot:GetNearbyLaneCreeps(1200, true)
 		local creepOnMe = false
@@ -6800,6 +6811,11 @@ function Push.PushThink(bot, lane)
 				return
 			end
 		end
+	end
+	-- Weaver's Swarm (#602): with an enemy hero within 1200 the hero hit above came first; the beetle still before the
+	-- creeps and buildings.
+	if require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").ModeThink(bot, swarmBy) then
+		return
 	end
 	-- A creep in attack range first, the lowest-HP one (#400, Push.WaveCreep), with the filters of the loop below.
 	do
