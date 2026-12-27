@@ -39,16 +39,14 @@ Rules.REFUSE_AFTER = 1.5
 Rules.COOLDOWN = 8
 Rules.REFUSED_COOLDOWN = 20
 
--- Tower id (TOWER_TOP_1 = 0 .. TOWER_BASE_2 = 10, bots/lib/dota/enums.lua) to tier 1..4.
+-- Tower id to tier 1..4. The ids go by lane (bots/lib/dota/enums.lua: TOWER_TOP_1..3 = 0..2, TOWER_MID_1..3 = 3..5,
+-- TOWER_BOT_1..3 = 6..8, TOWER_BASE_1..2 = 9..10), so the tier is the place in the lane. Game 272: grouping the ids by
+-- thirds refused badguys_tower1_bot as a tier 3 and let goodguys_tower2_top through as a tier 1.
 function Rules.Tier(towerId)
-	if towerId <= 2 then
-		return 1
-	elseif towerId <= 5 then
-		return 2
-	elseif towerId <= 8 then
-		return 3
+	if towerId >= 9 then
+		return 4
 	end
-	return 4
+	return towerId % 3 + 1
 end
 
 function Rules.Reach(attackRange)

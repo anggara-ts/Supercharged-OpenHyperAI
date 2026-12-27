@@ -31,16 +31,21 @@ local function facts(extra)
 	return s
 end
 
-T.test("tower deny: tiers from the tower ids (TOWER_TOP_1 = 0 .. TOWER_BASE_2 = 10)", function()
+-- The ids go by lane (bots/lib/dota/enums.lua: TOP_1..3 = 0..2, MID_1..3 = 3..5, BOT_1..3 = 6..8, BASE_1..2 = 9..10).
+-- Game 272: the old grouping by thirds refused badguys_tower1_bot (id 6) as a tier 3 and let a top tier 2 through.
+T.test("tower deny: tiers from the tower ids, which go by lane (TOP_1 = 0, TOP_2 = 1 .. BASE_2 = 10)", function()
 	local R = rules()
-	T.eq(R.Tier(0), 1)
-	T.eq(R.Tier(2), 1)
-	T.eq(R.Tier(3), 2)
-	T.eq(R.Tier(5), 2)
-	T.eq(R.Tier(6), 3)
-	T.eq(R.Tier(8), 3)
-	T.eq(R.Tier(9), 4)
-	T.eq(R.Tier(10), 4)
+	T.eq(R.Tier(0), 1) -- top 1
+	T.eq(R.Tier(1), 2) -- top 2
+	T.eq(R.Tier(2), 3) -- top 3
+	T.eq(R.Tier(3), 1) -- mid 1
+	T.eq(R.Tier(4), 2) -- mid 2
+	T.eq(R.Tier(5), 3) -- mid 3
+	T.eq(R.Tier(6), 1) -- bot 1
+	T.eq(R.Tier(7), 2) -- bot 2
+	T.eq(R.Tier(8), 3) -- bot 3
+	T.eq(R.Tier(9), 4) -- base 1
+	T.eq(R.Tier(10), 4) -- base 2
 end)
 
 T.test("tower deny: reach is the attack range plus a short walk, 700 to 1100 (no long walk, no TP)", function()
