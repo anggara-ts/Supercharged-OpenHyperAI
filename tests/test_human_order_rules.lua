@@ -2710,3 +2710,100 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 	T.eq(Printed(" heroDist=200"), 1, "his distance")
 	T.eq(Orders.RoshCalledOff(), false, "not called off")
 end)
+
+-- Game 276, t=2799: the human pinged the Radiant Ancient (push mid) while the four Dire bots pushed mid at 0.90
+-- (`advantage-push lane=2`), 5994-6831 from it. Every bot answered "far" and Earthshaker said "Can't now".
+T.test("human orders: a push ping on the lane the bots push already - they obey, no Can't now", function()
+	local R = rules()
+	local cands = {
+		{ id = 1, dist = 5994, state = "ok", core = false, lane = "top", mode = "push-mid", pushLane = "mid" },
+		{ id = 2, dist = 6205, state = "ok", core = true, lane = "bot", mode = "push-mid", pushLane = "mid" },
+		{ id = 3, dist = 6388, state = "ok", core = false, lane = "bot", mode = "push-mid", pushLane = "mid" },
+		{ id = 4, dist = 6831, state = "ok", core = true, lane = "top", mode = "push-mid", pushLane = "mid" },
+	}
+	local obey, queue, _, decisions = R.PickResponders("push", cands, 5, { lane = "mid", now = 2799, tier = "ask" })
+	T.eq(#obey, 4, "all four pushing mid obey")
+	T.eq(#queue, 0, "nobody queued")
+	T.eq(obey[1], 1, "nearest first")
+	T.eq(R.Available(decisions), 4, "four available")
+	local facts = { now = 2799, aliveAllies = 5, available = 4, enemiesNear = 2, tier = 4 }
+	local verdict = R.Verdict(R.Check("push", "ask", facts), #obey, #queue, "push")
+	T.eq(verdict, "go", "the order goes")
+	local names = { [1] = "earthshaker", [2] = "necrolyte", [3] = "undying", [4] = "puck" }
+	T.eq(
+		R.CandsText(decisions, function(id)
+			return names[id]
+		end),
+		"earthshaker:obey:5994:push-mid,necrolyte:obey:6205:push-mid,undying:obey:6388:push-mid,puck:obey:6831:push-mid",
+		"the order line shows each bot's mode"
+	)
+	-- A push on another lane is not the ordered one: still far.
+	cands[1].pushLane, cands[1].mode = "top", "push-top"
+	obey, _, _, decisions = R.PickResponders("push", { cands[1] }, 5, { lane = "mid", now = 2799, tier = "ask" })
+	T.eq(#obey, 0, "pushing top: not at mid")
+	T.eq(decisions[1].answer, "far", "far")
+	-- A defend order is not changed by a push lane.
+	obey = R.PickResponders("defend", { cands[2] }, 5, { lane = "mid", now = 2799, tier = "ask" })
+	T.eq(#obey, 0, "a defend order: the push lane does not count")
+end)
+
+-- Game 276, t=2802: a refusal that is only "far" says no "Can't now"; a named mode, dead, low or retreating still do.
+T.test("human orders: the nearest refuser's line - nothing when only far and idle", function()
+	local R = rules()
+	T.eq(R.RefuserKey("ok", "far"), nil, "far and idle: no line")
+	T.eq(R.RefuserKey("ok", "ignore"), "busy", "near, ignoring with no mode: Can't now as before")
+	T.eq(R.RefuserKey("busy:push-top", "far"), "busy-push", "far and pushing another lane: Pushing <lane>")
+	T.eq(R.RefuserKey("busy:farm", "far"), "busy-farm", "far and farming: Farming")
+	T.eq(R.RefuserKey("dead", "far"), "dead", "dead")
+	T.eq(R.RefuserKey("low-hp", "ignore"), "low-hp", "low")
+	T.eq(R.RefuserKey("retreat", "far"), "retreat", "retreating")
+	T.eq(R.RefuserKey("base", "ignore"), "base", "holding the base")
+	T.eq(R.RefuserKey("fight", "far"), "busy-fight", "far and fighting: Fighting")
+	T.eq(#R.ReplyPlan("push", "refuse", "nobody-free", { id = 1, key = nil }, { now = 2799 }), 0, "no line planned")
+	T.eq(R.ReplyPlan("push", "refuse", "nobody-free", nil, { now = 2799 })[1].key, "busy", "nobody at all: as before")
+	-- A far bot with no mode still prints as before on the order line.
+	T.eq(
+		R.CandsText({ { id = 1, state = "ok", dist = 5994, answer = "far" } }, function()
+			return "earthshaker"
+		end),
+		"earthshaker:far:5994",
+		"no mode: no fourth field"
+	)
+end)
+
+-- Game 276, t=2799: a request on the lane a bot pushes already must not lower its push (0.90 advantage push, the
+-- request reads 0.75): Orders.PushDesire says keepOwn and push.lua takes the higher one (logged push-own).
+T.test("human orders: a push request on the lane a bot pushes keeps the bot's own push desire", function()
+	local R = rules()
+	T.stub.reset({ hero = "npc_dota_hero_earthshaker" })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local bot = GetBot()
+	local mode = BOT_MODE_PUSH_TOWER_MID
+	bot.GetActiveMode = function()
+		return mode
+	end
+	local order = {
+		id = 41,
+		kind = "push",
+		tier = "ask",
+		lane = "mid",
+		acked = {},
+		bots = { [bot:GetPlayerID()] = { state = "obey", unit = bot } },
+	}
+	Orders.state.order = order
+	local desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
+	T.ok(desire ~= nil and desire <= R.ASK_DESIRE, "the request's desire")
+	T.eq(keepOwn, true, "pushing mid already: keeps its own")
+	T.eq(Orders.PushDesire(bot, LANE_TOP), nil, "another lane: no order desire")
+	Orders.NoteOwnPush(bot, LANE_MID, 0.9, desire)
+	Orders.NoteOwnPush(bot, LANE_MID, 0.9, desire)
+	T.eq(Printed("push-own id=41 lane=mid own=0.90"), 1, "logged once per order")
+	T.eq(Printed("use=own"), 1, "its own push is higher")
+	order.tier = "force-near"
+	desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
+	T.eq(keepOwn, false, "a forced order sets the desire as before")
+	order.tier = "ask"
+	mode = BOT_MODE_NONE
+	desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
+	T.eq(keepOwn, false, "not in the push mode yet: the order's desire as before")
+end)

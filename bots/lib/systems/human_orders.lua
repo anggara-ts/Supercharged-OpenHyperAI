@@ -403,6 +403,9 @@ local function Candidates(loc, laneName, wantMode)
 				and (along.amount or 0) >= ON_LANE_MIN_AMOUNT
 				and (along.amount or 1) <= ON_LANE_MAX_AMOUNT
 		end
+		-- The active mode's short name (the order line's cands=) and the lane of a push it is in (Rules.PickResponders:
+		-- a bot pushing the ordered lane is at it; game 276, t=2799).
+		local mode = alive and BUSY_MODE_NAMES[member:GetActiveMode()] or nil
 		list[#list + 1] = {
 			id = member:GetPlayerID(),
 			unit = member,
@@ -416,6 +419,8 @@ local function Candidates(loc, laneName, wantMode)
 			onLane = onLane,
 			chasing = alive and IsChasing(member),
 			inBase = alive and (EnemyAncientDist(member:GetLocation()) or math.huge) < Rules.BASE_OUT,
+			mode = mode,
+			pushLane = mode ~= nil and mode:match("^push%-(%a+)$") or nil,
 		}
 	end
 	return list
@@ -1499,16 +1504,9 @@ local function NearestRefuser(decisions, unitById)
 		return nil
 	end
 	-- A bot busy with something says what (game 078: "Going Roshan" for a Roshan gather; 2026-12-27: "Farming",
-	-- "Fighting", ...), with its lane for a push or defend (Rules.BusyKey).
-	local key = Rules.BusyKey(nearest.state)
-	if
-		nearest.state == "dead"
-		or nearest.state == "low-hp"
-		or nearest.state == "retreat"
-		or nearest.state == "base"
-	then
-		key = nearest.state
-	end
+	-- "Fighting", ...), with its lane for a push or defend (Rules.BusyKey). Only too far and busy with nothing it can
+	-- name: no line (Rules.RefuserKey; key nil, the order line prints reply=quiet-far).
+	local key = Rules.RefuserKey(nearest.state, nearest.answer)
 	local seconds = nearest.state == "dead" and unitById[nearest.id]:GetRespawnTime() or nil
 	local lane = type(nearest.state) == "string" and nearest.state:match("^busy:%a+%-(%a+)$") or nil
 	return { id = nearest.id, key = key, seconds = seconds, lane = LANE_OF[lane or ""] ~= nil and lane or nil }
@@ -1724,6 +1722,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		refuser = NearestRefuser(decisions, unitById)
 	end
 	local replyKey, replies = "none", {}
+	if refuser ~= nil and refuser.key == nil then
+		replyKey = "quiet-far"
+	end
 	local tickId = tickBot ~= nil and tickBot:GetPlayerID() or nil
 	local _, ackFill = AckLine(order)
 	local plan = Rules.ReplyPlan(kind, verdict, why, refuser, {
@@ -2639,16 +2640,39 @@ function Orders.CapForOrder(bot)
 	return Desire(bot, order) - 0.01
 end
 
--- Push.GetPushDesire: the order's desire for the ordered lane, else nil.
+-- Push.GetPushDesire: the order's desire for the ordered lane, else nil; and whether the bot keeps its own push
+-- desire when that is higher (`keepOwn`: a request, and the bot is in that lane's push mode already). A request does
+-- not lower a push the bot is in (game 276, t=2799: the team pushed mid at 0.90, `advantage-push`, and a request
+-- reads ASK_DESIRE 0.75); the order is the floor then (Orders.NoteOwnPush logs it).
 function Orders.PushDesire(bot, lane)
 	local order, entry = Orders.ForBot(bot)
 	if order == nil or order.kind ~= "push" or LANE_OF[order.lane] ~= lane then
 		return nil
 	end
-	if bot:GetActiveMode() == PUSH_MODE[lane] then
+	local pushing = bot:GetActiveMode() == PUSH_MODE[lane]
+	if pushing then
 		NoteObey(bot, order, entry)
 	end
-	return Desire(bot, order)
+	return Desire(bot, order), pushing and order.tier == "ask"
+end
+
+-- Push.GetPushDesire, under a request the bot keeps its own push for (Orders.PushDesire keepOwn): logs once per order
+-- and bot which desire it pushes with: [SHy-PING] <hero> push-own id= lane= own= order= use=own|order.
+function Orders.NoteOwnPush(bot, lane, own, orderDesire)
+	local order, entry = Orders.ForBot(bot)
+	if order == nil or entry == nil or entry.ownPushLogged then
+		return
+	end
+	entry.ownPushLogged = true
+	Log(
+		"%s push-own id=%d lane=%s own=%.2f order=%.2f use=%s",
+		Short(bot),
+		order.id,
+		tostring(LANE_NAME[lane] or lane),
+		own or -1,
+		orderDesire or -1,
+		(own or 0) > (orderDesire or 0) and "own" or "order"
+	)
 end
 
 -- Push.GetPushDesire: a human's danger ping called the siege of the enemy base off (Rules.CallsBaseOff) and `lane` leads

@@ -909,9 +909,14 @@ function Rules.ForceRejoin(why, c)
 end
 
 -- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane =,
--- chasing =, defendLane =, inBase = }
+-- chasing =, defendLane =, inBase =, pushLane =, mode = }
 -- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane; chasing: see
--- Rules.Answer; defendLane: see Rules.DefendsThere; inBase: within BASE_OUT of the enemy Ancient). `ctx` (optional):
+-- Rules.Answer; defendLane: see Rules.DefendsThere; inBase: within BASE_OUT of the enemy Ancient; pushLane: the lane
+-- of the push mode the bot is in now (its own push, an advantage or a group push), nil when it pushes none; mode: its
+-- active mode's short name, for the order line only). A bot already pushing the ordered lane is at that lane for a
+-- push order, however far from the pinged building (game 276, t=2799: four bots in `advantage-push lane=2` 5994-6831
+-- from the pinged Ancient answered "far", and Earthshaker said "Can't now" to the push they were doing).
+-- `ctx` (optional):
 -- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all", defended =,
 -- baseOff = a danger ping that calls the siege off: every bot in their base is asked, however far from the ping }.
 -- Ask: for a lane order (push / defend with a lane), bots at that lane first (its own laners in the laning stage, or
@@ -939,7 +944,12 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		need = math.huge
 	end
 	local function atLane(c)
-		return laneOrder and ((laning and c.lane == ctx.lane) or c.dist <= Rules.LANE_NEAR)
+		return laneOrder
+			and (
+				(laning and c.lane == ctx.lane)
+				or c.dist <= Rules.LANE_NEAR
+				or (kind == "push" and c.pushLane ~= nil and c.pushLane == ctx.lane)
+			)
 	end
 	local function nearRange(c)
 		return c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
@@ -1002,7 +1012,7 @@ function Rules.PickResponders(kind, cands, need, ctx)
 				why = "in-fight"
 			end
 		end
-		local decision = { id = c.id, state = c.state, dist = c.dist, answer = answer, why = why }
+		local decision = { id = c.id, state = c.state, dist = c.dist, answer = answer, why = why, mode = c.mode }
 		decisions[#decisions + 1] = decision
 		if answer == "obey" then
 			if #obey < need then
@@ -1038,7 +1048,8 @@ function Rules.Available(decisions)
 end
 
 -- The candidates for the order line: "alchemist:obey/fight:900,largo:far/ok:14016,zeus:queue/channel:3000" (a dead
--- bot's distance is "-"; a queued bot shows why it waits). `nameOf(id)` gives the hero's short name.
+-- bot's distance is "-"; a queued bot shows why it waits; a bot with a known active mode adds it:
+-- "earthshaker:obey:5994:push-mid"). `nameOf(id)` gives the hero's short name.
 function Rules.CandsText(decisions, nameOf)
 	local parts = {}
 	for _, d in ipairs(decisions or {}) do
@@ -1051,7 +1062,11 @@ function Rules.CandsText(decisions, nameOf)
 			answer = answer .. "/" .. tostring(note)
 		end
 		local dist = (d.dist == nil or d.dist == math.huge) and "-" or string.format("%.0f", d.dist)
-		parts[#parts + 1] = string.format("%s:%s:%s", tostring(nameOf(d.id)), answer, dist)
+		local part = string.format("%s:%s:%s", tostring(nameOf(d.id)), answer, dist)
+		if d.mode ~= nil then
+			part = part .. ":" .. tostring(d.mode)
+		end
+		parts[#parts + 1] = part
 	end
 	return #parts > 0 and table.concat(parts, ",") or "-"
 end
@@ -1102,11 +1117,11 @@ end
 -- (Rules.ShouldAck, at its first obey; game 078, 24:11: Largo said "Clearing the camp" when picked, a Roshan gather
 -- took him and he never went), so an order that goes plans no line here. Only when nobody goes at all (verdict refuse)
 -- one bot says one short reason, if Rules.RefusalAllowed: the check's reason, or with nobody free the nearest bot's own
--- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"). The reason waits INSIST_SECONDS (`delay`) so a
--- repeated ping that forces the order drops it. An order everyone joins later (verdict queue): no reply. A danger
--- ping: nothing planned here; its one reply comes from Rules.DangerReply. `opts`: { now =, lastRefusalAt = }. Returns
--- a list of { id =, key =, seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the
--- order says it.
+-- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"; key nil: no line, Rules.RefuserKey). The reason
+-- waits INSIST_SECONDS (`delay`) so a repeated ping that forces the order drops it. An order everyone joins later
+-- (verdict queue): no reply. A danger ping: nothing planned here; its one reply comes from Rules.DangerReply.
+-- `opts`: { now =, lastRefusalAt = }. Returns a list of { id =, key =, seconds =, lane =, delay = } (said
+-- REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
 Rules.REPLY_GAP_SECONDS = 0.5
 function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	opts = opts or {}
@@ -1119,6 +1134,9 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	end
 	if why ~= "nobody-free" then
 		plan[1] = { key = why, delay = Rules.INSIST_SECONDS }
+	elseif refuser ~= nil and refuser.key == nil then
+		-- The nearest bot is only too far and busy with nothing it can name (Rules.RefuserKey): no line.
+		return plan
 	elseif refuser ~= nil then
 		plan[1] = {
 			id = refuser.id,
@@ -1210,6 +1228,23 @@ function Rules.DangerReply(c)
 	end
 	local lane = type(defender.state) == "string" and defender.state:match("^busy:%a+%-(%a+)$") or nil
 	return { id = defender.id, key = Rules.BusyKey(defender.state), lane = lane }, "busy"
+end
+
+-- What the nearest bot says when nobody goes (human_orders.lua NearestRefuser): dead / low-hp / retreat / base say
+-- so; a bot busy with a mode says what it does (Rules.BusyKey); a bot that is only too far ("far") and busy with no
+-- mode it can name says nothing: nil (game 276, t=2802: Earthshaker said "Can't now" to a push ping from 6000 away
+-- while the team pushed that lane, which reads as "no" to a push they were doing). `answer`: its answer from
+-- Rules.PickResponders.
+Rules.REFUSER_STATE_KEYS = { dead = true, ["low-hp"] = true, retreat = true, base = true }
+function Rules.RefuserKey(state, answer)
+	if Rules.REFUSER_STATE_KEYS[state] then
+		return state
+	end
+	local key = Rules.BusyKey(state)
+	if key == "busy" and answer == "far" then
+		return nil
+	end
+	return key
 end
 
 -- The reason a busy bot gives when nobody goes (a refusal key, not the ack line of the same words, so the team's
