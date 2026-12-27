@@ -11,13 +11,16 @@
 --     + 100, no teamfight, no fight on an enemy hero within 1200, the bot not invisible;
 --   - team roam (X.RoamDesire) asks Rules.DESIRE (0.93) for it after its hero rules (lane cover, help core / ally) and
 --     before the last-hit snipe, unscaled and uncut, only under its outnumbered cap (never above retreat);
---   - the laning and farm modes' Think (X.ModeThink) hit it first when they still run (not outnumbered).
+--   - the laning and farm modes' Think (X.ModeThink) hit it first when they still run (not outnumbered);
+--   - a beetle on one of our creeps is left alone (the old rule hit those too).
 -- Logs:
 -- [SHy-ROAM] t= <hero> swarm act=hit|skip why= host= hits-left= hp=<hp>/<max> dist= enemies= mode=<active> by=
---   roam|laning|farm desire= : the decision, on a change of act / why / beetle, else at most every 3 s per bot.
--- [SHy-ROAM] t= <hero> swarm act=gone why=killed|expired|host-dead after=<s since first seen> host= orders= enemies=:
---   a beetle this bot saw on a host is gone; orders = this bot's attack orders on it, enemies = enemy heroes within
---   1600 of the bot the last time it saw it.
+--   roam|laning|farm desire= : the decision, on a change of act / why / beetle, else at most every 3 s per bot and
+--   caller (by).
+-- [SHy-ROAM] t= <hero> swarm act=skip why=no-host nearest= dist= latch=: a beetle in reach on none of our heroes.
+-- [SHy-ROAM] t= <hero> swarm act=gone why=killed|expired|unknown|host-dead after=<s since first seen> host=
+--   hits=<first>-><last> orders= enemies=: a beetle this bot saw on a host is gone (Rules.GoneWhy); orders = this bot's
+--   attack orders on it, enemies = enemy heroes within 1600 of the bot the last time it saw it.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/swarm_beetle_rules")
 local RoamRules = require(GetScriptDirectory() .. "/lib/systems/team_roam_rules")
@@ -69,21 +72,45 @@ local function alive(unit)
 	return ok and isAlive == true
 end
 
--- The allied hero the beetle rides on (the bot first), and whether it is the bot.
+-- The allied hero the beetle rides on (the bot first), whether it is the bot, and the distance from the beetle to the
+-- nearest allied hero (the bot too) for the no-host line. Rules.LATCH_RANGE is unverified in game: a latched beetle's
+-- distance to its host shows on that line when it does not fit.
 function X.Host(bot, beetle)
-	if GetUnitToUnitDistance(bot, beetle) <= Rules.LATCH_RANGE then
-		return bot, true
+	local selfDist = GetUnitToUnitDistance(bot, beetle)
+	if selfDist <= Rules.LATCH_RANGE then
+		return bot, true, selfDist
 	end
-	local best, bestDist = nil, Rules.LATCH_RANGE
+	local best, bestDist, nearest = nil, Rules.LATCH_RANGE, selfDist
 	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
 		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
 			local dist = GetUnitToUnitDistance(ally, beetle)
+			nearest = math.min(nearest, dist)
 			if dist <= bestDist then
 				best, bestDist = ally, dist
 			end
 		end
 	end
-	return best, false
+	return best, false, nearest
+end
+
+-- [SHy-ROAM] t= <hero> swarm act=skip why=no-host nearest= dist=: a beetle in reach rides on none of our heroes by
+-- Rules.LATCH_RANGE (flying, on a creep, or the range is wrong), at most every 5 s per bot.
+local function logNoHost(bot, nearest, dist)
+	local now = DotaTime()
+	if now < (bot._swarmNoHostAt or -99) + 5 then
+		return
+	end
+	bot._swarmNoHostAt = now
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s swarm act=skip why=no-host nearest=%d dist=%d latch=%d",
+			now,
+			shortName(bot),
+			nearest,
+			dist,
+			Rules.LATCH_RANGE
+		)
+	)
 end
 
 -- Beetles this bot saw on a host: the ones gone since print their act=gone line.
@@ -98,12 +125,14 @@ local function trackGone(bot, now)
 			table.remove(seen, i)
 			print(
 				string.format(
-					"[SHy-ROAM] t=%.0f %s swarm act=gone why=%s after=%.1f host=%s orders=%d enemies=%d",
+					"[SHy-ROAM] t=%.0f %s swarm act=gone why=%s after=%.1f host=%s hits=%d->%d orders=%d enemies=%d",
 					now,
 					shortName(bot),
-					Rules.GoneWhy(now - entry.firstAt, alive(entry.host)),
+					Rules.GoneWhy(now - entry.firstAt, alive(entry.host), entry.firstHits, entry.lastHits),
 					now - entry.firstAt,
 					entry.hostName,
+					entry.firstHits,
+					entry.lastHits,
 					entry.orders,
 					entry.enemies
 				)
@@ -112,12 +141,18 @@ local function trackGone(bot, now)
 	end
 end
 
+local function hitsLeft(beetle)
+	return Rules.HitsLeft(beetle:GetHealth(), beetle:GetMaxHealth())
+end
+
 local function track(bot, cand, enemies, now)
 	bot._swarmSeen = bot._swarmSeen or {}
 	local seen = bot._swarmSeen
+	local hits = hitsLeft(cand.unit)
 	for _, entry in ipairs(seen) do
 		if entry.unit == cand.unit then
 			entry.enemies = enemies
+			entry.lastHits = hits
 			return entry
 		end
 	end
@@ -129,6 +164,8 @@ local function track(bot, cand, enemies, now)
 		host = cand.host,
 		hostName = shortName(cand.host),
 		firstAt = firstSeen[cand.unit],
+		firstHits = hits,
+		lastHits = hits,
 		orders = 0,
 		enemies = enemies,
 	}
@@ -174,16 +211,20 @@ local function decide(bot)
 	end
 	local attackRange = bot:GetAttackRange()
 	local best
+	local cands = {}
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES) or {}) do
 		if unit ~= nil and not unit:IsNull() and unit:GetUnitName() == BEETLE and Fu.CanBeAttacked(unit) then
 			local dist = GetUnitToUnitDistance(bot, unit)
 			if Rules.InReach(dist, attackRange) then
-				local host, isSelf = X.Host(bot, unit)
+				local host, isSelf, nearest = X.Host(bot, unit)
 				if host ~= nil then
 					local cand = { unit = unit, host = host, self = isSelf, dist = dist }
+					cands[#cands + 1] = cand
 					if Rules.Better(cand, best) then
 						best = cand
 					end
+				else
+					logNoHost(bot, nearest, dist)
 				end
 			end
 		end
@@ -192,6 +233,14 @@ local function decide(bot)
 		return nil
 	end
 	local enemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+	-- Every beetle in reach on a host is followed to its end (the act=gone line), not only the one picked.
+	local entry
+	for _, cand in ipairs(cands) do
+		local tracked = track(bot, cand, #enemies, now)
+		if cand == best then
+			entry = tracked
+		end
+	end
 	local attacked, inRange = false, false
 	for _, enemy in pairs(enemies) do
 		if Fu.IsValidHero(enemy) then
@@ -212,19 +261,22 @@ local function decide(bot)
 	if why == nil and bot:IsInvisible() then
 		why = "invisible"
 	end
-	local entry = track(bot, best, #enemies, now)
 	local ctx = { enemies = #enemies, entry = entry }
 	result.cand, result.why, result.ctx = best, why, ctx
 	return best, why, ctx
 end
 
+-- Throttled per caller (by): team roam's GetDesire and the laning / farm Think both decide in one frame, so one shared
+-- key would flip between them and print every think.
 local function logDecision(bot, act, why, cand, ctx, by, desire)
 	local now = DotaTime()
-	local key = act .. "/" .. why .. "/" .. by
-	if not Rules.LogDue(now, bot._swarmLogAt, key, bot._swarmLogKey) and bot._swarmLogUnit == cand.unit then
+	local key = act .. "/" .. why
+	bot._swarmLog = bot._swarmLog or {}
+	local last = bot._swarmLog[by]
+	if last ~= nil and not Rules.LogDue(now, last.at, key, last.key) and last.unit == cand.unit then
 		return
 	end
-	bot._swarmLogAt, bot._swarmLogKey, bot._swarmLogUnit = now, key, cand.unit
+	bot._swarmLog[by] = { at = now, key = key, unit = cand.unit }
 	local beetle = cand.unit
 	print(
 		string.format(
@@ -234,7 +286,7 @@ local function logDecision(bot, act, why, cand, ctx, by, desire)
 			act,
 			why,
 			cand.self and "self" or shortName(cand.host),
-			Rules.HitsLeft(beetle:GetHealth(), beetle:GetMaxHealth()),
+			hitsLeft(beetle),
 			beetle:GetHealth(),
 			beetle:GetMaxHealth(),
 			cand.dist,

@@ -90,15 +90,21 @@ function Rules.HitsLeft(health, maxHealth)
 	return math.ceil(health / maxHealth * Rules.DEFAULT_ATTACKS - 1e-6)
 end
 
--- How a beetle the bot saw went away. age: seconds since it was first seen on a host; hostAlive: the host still lives.
-function Rules.GoneWhy(age, hostAlive)
+-- How a beetle the bot saw went away. age: seconds since this bot first saw it on a host (its latch can be earlier);
+-- hostAlive: the host still lives; firstHits / lastHits: its hits left when first and last seen. Killed only when it
+-- had taken a hit (a beetle dies to attacks, so each hit lowers it): age alone can't tell, a beetle first seen late
+-- expires early by this bot's clock. Not hit and 15+ s old: expired; not hit and younger: unknown.
+function Rules.GoneWhy(age, hostAlive, firstHits, lastHits)
 	if hostAlive == false then
 		return "host-dead"
+	end
+	if firstHits ~= nil and lastHits ~= nil and lastHits < firstHits then
+		return "killed"
 	end
 	if age >= Rules.DURATION - 1 then
 		return "expired"
 	end
-	return "killed"
+	return "unknown"
 end
 
 -- Give the attack order this think? Not when the bot already attacks it and the last order is under ORDER_GAP old.
