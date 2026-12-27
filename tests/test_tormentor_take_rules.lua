@@ -1099,3 +1099,127 @@ T.test("tormentor take: the chat line about a bot that won't defend names it in 
 	end
 	CustomLoader.Localization = saved
 end)
+
+-- Game 276 (t=1717-1732): Radiant's top call gathered 4/4, then stood 15 s. Sniper shot the top wave from the edge of the
+-- 1600 gather ring (`[SHy-STUCK] sniper ... at=-6560,5610`), so the start rule flipped with him and the others went
+-- back and forth between the waiting spot and the Tormentor.
+local TOP_WAIT, BOTTOM_WAIT = { x = -8130, y = 5450 }, { x = 7090, y = -7220 }
+local function dist2(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+T.test("tormentor rules: lane creeps only for a bot that waits inside the gather ring (game 276)", function()
+	local _, R = load()
+	local sniper, invoker = { x = -6560, y = 5610 }, { x = -8128, y = 5362 }
+	T.ok(dist2(sniper, TOP_WAIT) > 1500 and dist2(sniper, TOP_WAIT) < 1600, "Sniper stood on the ring's edge")
+	T.ok(not R.WaitCreepOk(true, dist2(sniper, TOP_WAIT)), "so he walks in instead of shooting the wave")
+	T.ok(R.WaitCreepOk(true, dist2(invoker, TOP_WAIT)), "Invoker at the waiting spot may hit a creep")
+	T.ok(R.WaitCreepOk(true, R.WAIT_CREEP_RADIUS), "the radius itself")
+	T.ok(not R.WaitCreepOk(false, 0), "a gathered team or a take hits no creeps")
+	T.ok(not R.WaitCreepOk(true, nil), "no distance read")
+	T.eq(R.WAIT_CREEP_RADIUS + 300, 1600, "a step of 300 to the creep stays inside the 1600 ring")
+end)
+
+T.test("tormentor rules: an unseen Tormentor at attack range is walked to, not stood at", function()
+	local _, R = load()
+	T.ok(R.ApproachUnseen(false, 650), "a ranged bot at attack range + 50 walks on")
+	T.ok(not R.ApproachUnseen(false, 250), "within 300 it holds: the empty checks read the spot")
+	T.ok(not R.ApproachUnseen(true, 650), "seen: it hits it from where it is")
+end)
+
+T.test("tormentor rules: the order line prints on a change or a flap, at most every 3 s", function()
+	local _, R = load()
+	T.ok(R.OrderLogDue(nil, "wait", 1, nil, 100), "the first order of a call")
+	T.ok(not R.OrderLogDue("wait", "go", 1, 100, 102), "a change within 3 s waits")
+	T.ok(R.OrderLogDue("wait", "go", 1, 100, 103), "and prints after it")
+	T.ok(not R.OrderLogDue("wait", "wait", 0, 100, 110), "the same order is quiet")
+	T.ok(not R.OrderLogDue("wait", "wait", 1, 100, 110), "one change that is still on its way is quiet")
+	T.ok(R.OrderLogDue("wait", "wait", 2, 100, 110), "away and back: a flap prints with its count")
+end)
+
+T.test("tormentor mode: a bot at attack range of a spot it cannot see walks on to it", function()
+	atTormentor(1300, true)
+	local bot = GetTeamMember(1)
+	for slot = 1, 5 do
+		GetTeamMember(slot)._loc = Vector(BOTTOM.x - 600, BOTTOM.y + slot * 10, 0)
+	end
+	bot._loc = Vector(BOTTOM.x - 600, BOTTOM.y, 0)
+	bot.GetAttackRange = function()
+		return 600
+	end
+	bot.GetNearbyNeutralCreeps = function()
+		return {}
+	end
+	local moves, attacks = {}, 0
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	bot.Action_AttackUnit = function()
+		attacks = attacks + 1
+	end
+	GetDesire()
+	bot.tormentor_state = true
+	Think()
+	T.eq(#moves, 1, "it walks")
+	T.near(moves[1].x, BOTTOM.x, 1, "to the spot")
+	T.near(moves[1].y, BOTTOM.y, 1)
+	Stub.time = 1300.1
+	Think()
+	T.eq(#moves, 2, "and on")
+	local approach, order = 0, 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "juggernaut approach why=unseen dist=600", 1, true) then
+			approach = approach + 1
+		end
+		if string.find(line, "juggernaut order=approach", 1, true) then
+			order = order + 1
+		end
+	end
+	T.eq(approach, 1, "[SHy-TORMENTOR] approach once per call")
+	T.eq(order, 1, "[SHy-TORMENTOR] order=approach once")
+	-- Within 300 it holds: the spot is in sight there.
+	bot._loc = Vector(BOTTOM.x - 200, BOTTOM.y, 0)
+	Stub.time = 1300.2
+	Think()
+	T.eq(#moves, 2, "no more walking")
+	T.eq(attacks, 0, "and nothing to hit")
+end)
+
+T.test(
+	"tormentor mode: a waiting bot on the gather ring's edge walks in instead of hitting the wave (game 276)",
+	function()
+		atTormentor(1300, true)
+		local bot = GetTeamMember(1)
+		-- Two at the spot: the gather is short, so the bot waits. The mate at the Tormentor is the closest, so the bot is
+		-- not the scout who walks up to look.
+		for slot = 3, 5 do
+			GetTeamMember(slot)._loc = Vector(0, 0, 0)
+		end
+		GetTeamMember(2)._loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+		bot._loc = Vector(BOTTOM_WAIT.x + 1550, BOTTOM_WAIT.y, 0)
+		local here = { x = bot._loc.x, y = bot._loc.y }
+		T.ok(dist2(here, BOTTOM) > 800 and dist2(here, BOTTOM) < 1800, "in the old lane-creep band")
+		local creep = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, hero = false })
+		bot.GetNearbyLaneCreeps = function()
+			return { creep }
+		end
+		local moves, attacks = {}, 0
+		bot.Action_MoveToLocation = function(_, loc)
+			moves[#moves + 1] = loc
+		end
+		bot.Action_AttackUnit = function()
+			attacks = attacks + 1
+		end
+		GetDesire()
+		bot.tormentor_state = true
+		Think()
+		T.eq(attacks, 0, "no creep from the ring's edge")
+		T.eq(#moves, 1, "it walks to the waiting spot")
+		T.ok(dist2(moves[1], BOTTOM_WAIT) <= 300 + 1, "around it")
+		-- Inside the ring it may hit the creep while it waits.
+		bot._loc = Vector(BOTTOM_WAIT.x + 1000, BOTTOM_WAIT.y, 0)
+		Stub.time = 1300.5
+		Think()
+		T.eq(attacks, 1, "a creep in reach from inside the ring")
+	end
+)

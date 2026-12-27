@@ -725,6 +725,45 @@ function TormentorRules.SpotEmpty(emptySince, now)
 	return emptySince ~= nil and now - emptySince >= TormentorRules.EMPTY_HOLD
 end
 
+-- Lane creeps on the way (#495, game 276). The mode's Think hit an enemy lane creep in reach of any bot 800-1800 from the
+-- Tormentor during a call, ahead of the gather and the take. In game 276 (t=1717-1732, Radiant's top call) Sniper stood
+-- about 1580 from the waiting spot and shot the top wave (`[SHy-STUCK] sniper mode=assemble_with_humans action=2
+-- moved=49 path=698 at=-6560,5610`): he hovered on the 1600 ring of the gather count, so the start rule flipped with
+-- him (in: 4 with 3 cores, or all 5 once Wisp came; out: one core short), and the others went back and forth between
+-- the waiting spot and the Tormentor (Invoker and Techies within 160 of the waiting spot, moved 294 and 119 over
+-- 8 s) until a lane defence took them away at t=1732. Now only a bot that still waits for the gather hits a creep, and only
+-- within WAIT_CREEP_RADIUS of the waiting spot: the creep search reaches 300 past its attack range, so a bot that steps
+-- out to hit stays inside the 1600 ring. A gathered team and a take hit no creeps. 1300 is a choice.
+TormentorRules.WAIT_CREEP_RADIUS = 1300
+--   waiting   the bot is held at the waiting spot (the gather is short, or the corner is still to come)
+--   waitDist  the bot's distance to the waiting spot
+function TormentorRules.WaitCreepOk(waiting, waitDist)
+	return waiting == true and (waitDist or math.huge) <= TormentorRules.WAIT_CREEP_RADIUS
+end
+
+-- An unseen Tormentor at attack range (#495). Think walked to attack range + 50 of the spot and then gave no order when
+-- GetNearbyNeutralCreeps found no Tormentor there (out of vision, not there yet, or gone): a ranged bot stood ~650 from
+-- the spot (see EMPTY_RADIUS). Now it walks on to APPROACH_RADIUS of the spot, where the Tormentor is in sight if it is
+-- there and the empty checks (X.IsTormentorAlive, 350; SpotEmpty) read the spot. 300 is a choice.
+TormentorRules.APPROACH_RADIUS = 300
+--   seen  a Tormentor was found near the bot this think;  dist  the bot's distance to the spot
+function TormentorRules.ApproachUnseen(seen, dist)
+	return not seen and (dist or 0) > TormentorRules.APPROACH_RADIUS
+end
+
+-- The order line (#495, game 276): `[SHy-TORMENTOR] order=` names the branch of the mode's Think (wait, wait-creep,
+-- scout, travel, go, approach, close-in, attack, hold, hold-unseen). It prints when the branch changes, or when it went
+-- away and came back (flips >= 2), and at most every ORDER_LOG_GAP seconds per bot, so a branch that flaps every think
+-- prints one line per gap with its flip count. Choices.
+TormentorRules.ORDER_LOG_GAP = 3
+--   logged  the order the last line named (nil: none in this call);  flips  branch changes since that line
+function TormentorRules.OrderLogDue(logged, order, flips, loggedAt, now)
+	if now - (loggedAt or -math.huge) < TormentorRules.ORDER_LOG_GAP then
+		return false
+	end
+	return order ~= logged or (flips or 0) >= 2
+end
+
 -- The cores' best right-click damage readings, shared by the team's five bots (#495, game 242): each bot used to keep
 -- its own best readings, so the five views differed and one bot's view could stop the call another started (t=1945
 -- Earthshaker `assumed-up damage=542`, t=1981 Windrunner `not-ready why=damage`, her damage-parts total=465). One

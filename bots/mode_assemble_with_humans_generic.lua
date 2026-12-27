@@ -573,28 +573,32 @@ function Think()
 	if Fu.CanNotUseAction(bot) then
 		return
 	end
-	if
-		bot.tormentor_state == true
-		and GetUnitToLocationDistance(bot, tormentorLocation) > 800
-		and GetUnitToLocationDistance(bot, tormentorLocation) < 1800
-	then
-		local laneCreeps = bot:GetNearbyLaneCreeps(Min(1600, bot:GetAttackRange() + 300), true)
-		if Fu.IsValid(laneCreeps[1]) and Fu.CanBeAttacked(laneCreeps[1]) then
-			bot:Action_AttackUnit(laneCreeps[1], false)
-			return
-		end
-	end
 	-- A take that has begun goes on while two of ours are left there (its HP never reads low, TakeRules).
 	local taking = X.TakeRules.TakeRuns(X.hitSince, X.hitAt, DotaTime())
 		and #Fu.GetAlliesNearLoc(tormentorLocation, 900) >= 2
 	-- X.early: it is not in this corner yet, so everybody waits.
-	if
-		bot.tormentor_state == true
+	local waiting = bot.tormentor_state == true
 		and not taking
 		and (X.early or not X.IsEnoughAllies(tormentorWaitingLocation, 1600))
+	local distance = GetUnitToLocationDistance(bot, tormentorLocation)
+	-- Lane creeps only while waiting, and only inside the gather ring (TakeRules.WaitCreepOk, #495 game 276: Sniper shot
+	-- the top wave from the ring's edge and the start rule flipped with him).
+	if
+		waiting
+		and distance > 800
+		and distance < 1800
+		and X.TakeRules.WaitCreepOk(waiting, GetUnitToLocationDistance(bot, tormentorWaitingLocation))
 	then
+		local laneCreeps = bot:GetNearbyLaneCreeps(Min(1600, bot:GetAttackRange() + 300), true)
+		if Fu.IsValid(laneCreeps[1]) and Fu.CanBeAttacked(laneCreeps[1]) then
+			X.LogOrder("wait-creep", distance)
+			bot:Action_AttackUnit(laneCreeps[1], false)
+			return
+		end
+	end
+	if waiting then
 		if not X.early and X.GetClosestBot() == bot and DotaTime() > lastScoutCheckTime + 15.0 then
-			if GetUnitToLocationDistance(bot, tormentorLocation) <= 350 then
+			if distance <= 350 then
 				local neutralCreeps = bot:GetNearbyNeutralCreeps(900)
 				for i = #neutralCreeps, 1, -1 do
 					if Fu.IsValid(neutralCreeps[i]) and string.find(neutralCreeps[i]:GetUnitName(), "miniboss") then
@@ -608,36 +612,45 @@ function Think()
 					isTormentorSeen = false
 				end
 			end
+			X.LogOrder("scout", distance)
 			bot:Action_MoveToLocation(tormentorLocation)
 			return
 		end
 		-- Far from the Tormentor gather spot: TP or Twin Gate when clearly faster, once the allies answered and committed
 		-- (X.TravelGo; a channel already running goes on).
 		if GetUnitToLocationDistance(bot, tormentorWaitingLocation) > 3000 and X.TravelGo(tormentorWaitingLocation) then
+			X.LogOrder("travel", distance)
 			return
 		end
+		X.LogOrder("wait", distance)
 		if DotaTime() >= nextWaitMoveTime then
 			bot:Action_MoveToLocation(tormentorWaitingLocation + RandomVector(300))
 			nextWaitMoveTime = DotaTime() + RandomFloat(0.05, 0.2)
 			return
 		end
 	else
-		if GetUnitToLocationDistance(bot, tormentorLocation) > bot:GetAttackRange() + 50 then
-			if GetUnitToLocationDistance(bot, tormentorLocation) > 3000 and X.TravelGo(tormentorLocation) then
+		if distance > bot:GetAttackRange() + 50 then
+			if distance > 3000 and X.TravelGo(tormentorLocation) then
+				X.LogOrder("travel", distance)
 				return
 			end
+			X.LogOrder("go", distance)
 			bot:Action_MoveToLocation(tormentorLocation)
 			return
 		else
+			local seen = false
 			local neutralCreeps = bot:GetNearbyNeutralCreeps(900)
 			for _, creep in pairs(neutralCreeps) do
 				if Fu.IsValid(creep) and string.find(creep:GetUnitName(), "miniboss") then
+					seen = true
 					tormentorUnit = creep
 					if GetUnitToUnitDistance(bot, creep) > bot:GetAttackRange() + 50 then
+						X.LogOrder("close-in", distance)
 						bot:Action_MoveDirectly(tormentorLocation)
 						return
 					else
 						if taking or X.IsEnoughAllies(tormentorLocation, 900) then
+							X.LogOrder("attack", distance)
 							bot:Action_AttackUnit(creep, true)
 							return
 						end
@@ -650,8 +663,76 @@ function Think()
 					end
 				end
 			end
+			-- No Tormentor in sight at attack range: walk on to the spot (TakeRules.ApproachUnseen); this branch gave no
+			-- order before, so a ranged bot stood ~650 from a spot it could not see.
+			if X.TakeRules.ApproachUnseen(seen, distance) then
+				X.LogOrder("approach", distance)
+				bot:Action_MoveToLocation(tormentorLocation)
+				return
+			end
+			X.LogOrder(seen and "hold" or "hold-unseen", distance)
 		end
 	end
+end
+-- [SHy-TORMENTOR] order=<branch> flips= dist= waitDist= here=<n>/<avail> cores= supps= seen= visible= early= target=
+-- (#495, game 276): which branch of Think gave the order, on a change or a flap, at most every
+-- TakeRules.ORDER_LOG_GAP seconds per bot (TakeRules.OrderLogDue). here/avail/cores/supps: the gather count of the
+-- waiting spot (X.IsEnoughAllies); seen: a Tormentor handle in sight; visible: its spot in our vision; target: the
+-- bot's attack target (another system's attack order shows here). The first approach of a call also prints
+-- `[SHy-TORMENTOR] approach why=unseen dist=` once.
+function X.LogOrder(order, distance)
+	local now = DotaTime()
+	local call = bot._tormentorCallAt or tormentorStartTime
+	if X.orderCall ~= call then
+		X.orderCall, X.orderLogged, X.orderLogAt, X.orderLast, X.orderFlips = call, nil, nil, nil, 0
+		X.approachLogged = false
+	end
+	if order ~= X.orderLast then
+		X.orderFlips = (X.orderFlips or 0) + 1
+		X.orderLast = order
+	end
+	if order == "approach" and not X.approachLogged then
+		X.approachLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s approach why=unseen dist=%.0f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				distance
+			)
+		)
+	end
+	if not X.TakeRules.OrderLogDue(X.orderLogged, order, X.orderFlips, X.orderLogAt, now) then
+		return
+	end
+	local name = (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+	local target = bot:GetAttackTarget()
+	local targetName = "-"
+	if target ~= nil and not target:IsNull() then
+		targetName = (string.gsub(target:GetUnitName() or "?", "npc_dota_", ""))
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s order=%s flips=%d dist=%.0f waitDist=%.0f here=%d/%d cores=%d supps=%d seen=%s visible=%s early=%s target=%s",
+			now,
+			name,
+			order,
+			X.orderFlips or 0,
+			distance,
+			GetUnitToLocationDistance(bot, tormentorWaitingLocation),
+			X.gatherHere or -1,
+			X.gatherAvail or -1,
+			X.gatherCores or -1,
+			X.gatherSupps or -1,
+			Fu.IsTormentor(tormentorUnit) and "yes" or "no",
+			IsLocationVisible(tormentorLocation) and "yes" or "no",
+			X.early and "yes" or "no",
+			targetName
+		)
+	)
+	X.orderLogged, X.orderLogAt, X.orderFlips = order, now, 0
 end
 function X.IsTormentorAlive()
 	if IsLocationVisible(tormentorLocation) then
@@ -698,6 +779,10 @@ function X.IsEnoughAllies(location, radius)
 	local avail, availCores, declined = acks.avail, acks.availCores, acks.declined
 	local needCores = math.min(2, math.max(1, availCores))
 	local allComing = alliesInRange >= math.max(3, avail) and coresInRange >= needCores
+	-- The gather count of the waiting spot, for the order line (X.LogOrder).
+	if radius >= 1600 then
+		X.gatherHere, X.gatherAvail, X.gatherCores, X.gatherSupps = alliesInRange, avail, coresInRange, supportsInRange
+	end
 	if radius >= 1600 and #declined > 0 and DotaTime() >= (bot._tormentorAckLogAt or -999) then
 		bot._tormentorAckLogAt = DotaTime() + 10
 		pcall(
