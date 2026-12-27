@@ -88,7 +88,7 @@ function fence(text) {
 function splitAndPick(o) {
 	let splitOut = "(skipped: --no-split)";
 	if (o.split) {
-		const r = run(process.execPath, [path.join(__dirname, "split-console.js"), o.dota]);
+		const r = run(process.execPath, ["--max-old-space-size=8192", path.join(__dirname, "split-console.js"), o.dota]);
 		splitOut = r.out.trim();
 		if (!r.ok) console.warn(`split-console.js failed, using the existing local/match-logs:\n${splitOut}`);
 		else console.log(splitOut.split(/\r?\n/)[0]);
