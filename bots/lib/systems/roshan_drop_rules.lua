@@ -707,8 +707,11 @@ end
 --   HUMAN_HOLD_RADIUS  a waiting bot this far from the Aegis or nearer waits (it may have stepped out already);
 --   HUMAN_HOLD_DIST    within this it stands where it is (inside the pit it sees the Aegis: from the 1250 of the
 --                      guard step outside the pit wall the team did not); further out it walks to HUMAN_HOLD_STEP.
--- Picking an item up takes an order (Action_PickUpItem), and team roam's 1.02 is above Valve's item mode, so a bot
--- standing next to the Aegis does not take it by itself.
+-- Picking an item up takes an order (Action_PickUpItem), and team roam bids 1.02 for the wait, over Valve's item mode
+-- (1.00 at Roshan drops), so a bot standing next to the Aegis should not take it by itself. That the 1.02 wins the tie
+-- is unverified: the live game shows `[SHy-STUCK] ... mode=team_roam/1.02` at t=2067 with the guards 117-244 from the
+-- Aegis and no item mode in their FLIP lines, but those bots were walking away. #119 item 9 (match!=no) catches a bot
+-- that takes it.
 RoshanDropRules.HUMAN_HOLD_RADIUS = 2000
 RoshanDropRules.HUMAN_HOLD_DIST = 600
 RoshanDropRules.HUMAN_HOLD_STEP = 450

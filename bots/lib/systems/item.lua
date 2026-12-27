@@ -1938,6 +1938,10 @@ function Item.AegisClaim(loc)
 		state = { loc = loc, seen = now, lastSeen = now, excluded = {} }
 		aegisClaims[team] = state
 	end
+	-- Back in sight after a gap: the claimer could not be seen walking, so the no-progress clock starts again.
+	if now - state.lastSeen > 3 then
+		state.bestAt = now
+	end
 	state.lastSeen = now
 	if state.evalAt == now then
 		return state.unit, state.why
@@ -2911,6 +2915,10 @@ function Item.AegisWaitThink(bot, spot, human, dist, dx, dy)
 		bot:Action_MoveToLocation(spot)
 	elseif dist <= RoshanDropRules.HUMAN_HOLD_DIST then
 		act = "stand"
+		-- Idle on purpose: no idle nudge to the lane front (HandleIdleBotState, global_overrides.lua).
+		if bot._idleCheck ~= nil then
+			bot._idleCheck.idleSince = 0
+		end
 		local key = state ~= nil and state.seen or -1
 		if bot._roshWaitStopKey ~= key then
 			bot._roshWaitStopKey = key

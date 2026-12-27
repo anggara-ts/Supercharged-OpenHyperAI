@@ -761,6 +761,17 @@ T.test("aegis claim: an Aegis unseen for over a minute ends with lost=unseen", f
 	T.eq(printed("aegis%-taken hero=none .* lost=unseen"), 1, "over a minute: the result line")
 end)
 
+T.test("aegis claim: a claimer is not released as stuck for the time the Aegis was out of sight", function()
+	local _, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+	Stub.time = 1000
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "slot 3 claims it")
+	-- Out of sight for 12 s (more than the 10 s no-progress release), then seen again at the same spot.
+	Stub.time = 1012
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "still slot 3's")
+	T.eq(printed("released=" .. short(3) .. ":stuck"), 0, "no stuck release")
+	T.eq(printed("aegis%-claim"), 1, "one claim line")
+end)
+
 T.test("aegis claim: while a human holds the claim the next taker waits at the Aegis, then takes it", function()
 	-- Live game b1e1ed2, t=2067-2068: Invoker (next=invoker) stepped out with `aegis-guard ... dist=117` and picked a
 	-- camp at t=2068; the Aegis went to him 23 s after the kill, from 2218 away.
