@@ -3203,7 +3203,12 @@ function SellMarkedItems()
 	bot._sellPending = false
 	if okM and marks ~= nil then
 		for name in pairs(marks) do
-			if bot:FindItemSlot(name) >= 0 and now >= (bot._sellBlock ~= nil and bot._sellBlock[name] or -999) then
+			-- An item locked for the Aegis is not sold (below), so it does not hold the fountain TP-out either.
+			if
+				bot:FindItemSlot(name) >= 0
+				and now >= (bot._sellBlock ~= nil and bot._sellBlock[name] or -999)
+				and (bot._roshKeep == nil or (bot._roshKeep[name] or -1) <= now)
+			then
 				bot._sellPending = true
 				break
 			end
