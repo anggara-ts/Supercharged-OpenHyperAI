@@ -606,8 +606,9 @@ end
 -- HP and the order timed out after 95 s. Every Tormentor order, a ping or a chat command, asked or forced, is checked
 -- once when it starts against the living allies that would come (human_orders.lua TormentorPower), with the two gates
 -- the Tormentor mode's own call has (mode_assemble_with_humans_generic.lua):
---   * the right-click damage (X.IsGoodRighClickDamage): the cores' attack damage x attack speed, weighted by position
---     (TORMENTOR_DAMAGE_WEIGHT), at TORMENTOR_DAMAGE_BAR or more. The mode keeps each core's best reading (a dead
+--   * the right-click damage (X.IsGoodRighClickDamage): the cores' attack damage x attack speed, weighted by damage
+--     rank (TORMENTOR_DAMAGE_WEIGHT, Rules.TormentorRankedDamage), at TORMENTOR_DAMAGE_BAR or more. The mode keeps
+--     each core's best reading (a dead
 --     core's too) and drops the bar after the team's first take; here only the living joiners' damage now counts, and
 --     the bar holds for every take (in game 272 the team had taken one already: the mode's read would have let it go).
 --   * the group by the kill time (X.IsEnoughAllies): before the team's first take five, or four with two cores; after
@@ -624,9 +625,44 @@ Rules.TORMENTOR_FIRST_WITH_CORES = 4
 Rules.TORMENTOR_FIRST_CORES = 2
 Rules.TORMENTOR_LATER_ALLIES = 3
 
--- One core's weighted reading (X.IsGoodRighClickDamage): attack damage x attack speed, times its position's weight.
-function Rules.TormentorCoreDamage(attackDamage, attackSpeed, position)
-	return (attackDamage or 0) * (attackSpeed or 0) * (Rules.TORMENTOR_DAMAGE_WEIGHT[position] or 1)
+-- One core's reading: attack damage x attack speed (not weighted: Rules.TormentorRankedDamage weighs it by rank).
+function Rules.TormentorCoreDamage(attackDamage, attackSpeed)
+	return (attackDamage or 0) * (attackSpeed or 0)
+end
+
+-- The joiners' damage from the cores' readings, weighted by damage rank, not lobby position (game 273; maintainer,
+-- 2026-12-27: "sure by damage rank"). At 44:01 and 46:05 a full-HP Dire of five was refused at dmg=469 and 492 against
+-- 500: the human Weaver, its strongest core (raw 952-1044), counted a quarter as pos 2 and Necrophos (raw 248) a half as
+-- pos 1; by rank the same readings make 645 and 691. Who is a core is unchanged (pos 1-3, a human by his slot).
+-- readings: a list of { name =, damage = } (raw). Sorted high to low (a tie by name); rank i weighs
+-- TORMENTOR_DAMAGE_WEIGHT[i], a fourth or later 0. Ranking gives the biggest weight to the biggest reading, so the total
+-- is never lower than the position-weighted one. Returns the total and the ranked list { { name =, damage =, weight = } }.
+function Rules.TormentorRankedDamage(readings)
+	local ranked = {}
+	for _, reading in ipairs(readings or {}) do
+		ranked[#ranked + 1] = { name = tostring(reading.name), damage = reading.damage or 0 }
+	end
+	table.sort(ranked, function(a, b)
+		if a.damage ~= b.damage then
+			return a.damage > b.damage
+		end
+		return a.name < b.name
+	end)
+	local total = 0
+	for i, entry in ipairs(ranked) do
+		entry.weight = Rules.TORMENTOR_DAMAGE_WEIGHT[i] or 0
+		total = total + entry.damage * entry.weight
+	end
+	return total, ranked
+end
+
+-- The log field rank=<name>:<weight>,... ("-" with no core).
+function Rules.TormentorRankText(ranked)
+	local parts = {}
+	for _, entry in ipairs(ranked or {}) do
+		parts[#parts + 1] = string.format("%s:%.2f", entry.name, entry.weight or 0)
+	end
+	return #parts > 0 and table.concat(parts, ",") or "-"
 end
 
 -- The group bar by the kill time (X.IsEnoughAllies): `n` joiners with `cores` cores; `firstTake`: the team has not

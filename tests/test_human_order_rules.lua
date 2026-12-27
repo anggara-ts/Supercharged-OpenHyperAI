@@ -923,8 +923,34 @@ T.test("human orders: a Tormentor order the living team is too weak for is refus
 	T.eq(R.TormentorPower(with({ firstTake = true, n = 5, cores = 1 })), true, "first take: five with any core")
 	T.eq(R.TormentorPower(with({ known = false })), nil, "nothing read: not checked")
 	T.eq(select(2, R.TormentorPower(with({ running = true, damage = 0 }))), "take-running", "a take that runs")
-	T.near(R.TormentorCoreDamage(200, 2, 1), 200, 0.001, "pos 1 weighs a half")
-	T.near(R.TormentorCoreDamage(200, 2, 3), 100, 0.001, "pos 3 a quarter")
+	T.near(R.TormentorCoreDamage(200, 2), 400, 0.001, "a core's reading is raw")
+	-- Game 273, t=2641 (44:01): refused at dmg=469 (weaver p2 238, necrolyte p1 124, puck p3 107, by position). The raw
+	-- readings 952, 248 and 428 by damage rank: the human Weaver counts a half, 476 + 107 + 62 = 645, over the bar.
+	local ranked645, ranked = R.TormentorRankedDamage({
+		{ name = "necrolyte", damage = 248 },
+		{ name = "puck", damage = 428 },
+		{ name = "weaver", damage = 952 },
+	})
+	T.near(ranked645, 645, 0.001, "t=2641 by rank: 645")
+	T.eq(R.TormentorRankText(ranked), "weaver:0.50,puck:0.25,necrolyte:0.25", "rank=: Weaver, the top core, a half")
+	local game273 = with({ damage = ranked645, n = 5, cores = 3, firstTake = true })
+	T.eq(R.TormentorPower(game273), true, "the full-HP five of game 273 go")
+	-- t=2765 (46:05, dmg=492): weaver raw 1044 -> 522 + 107 + 62 = 691.
+	local ranked691 = R.TormentorRankedDamage({
+		{ name = "weaver", damage = 1044 },
+		{ name = "necrolyte", damage = 248 },
+		{ name = "puck", damage = 428 },
+	})
+	T.near(ranked691, 691, 0.001, "t=2765 by rank: 691")
+	local fourTotal = R.TormentorRankedDamage({
+		{ name = "a", damage = 400 },
+		{ name = "b", damage = 400 },
+		{ name = "c", damage = 400 },
+		{ name = "d", damage = 400 },
+	})
+	T.near(fourTotal, 400, 0.001, "a fourth core counts 0")
+	T.near(R.TormentorRankedDamage({}), 0, 0.001, "no core: 0")
+	T.eq(R.TormentorRankText({}), "-", "no core: rank=-")
 	local base = { now = 2529, available = 3, aliveAllies = 4 }
 	for _, tier in ipairs({ "ask", "force-near", "force-all" }) do
 		local f = {}
@@ -965,7 +991,7 @@ T.test("human orders: the Tormentor power read counts only the living, and Order
 		return false
 	end
 	local loc = Vector(7835, -6078, 0)
-	local cores, best, total = {}, nil, 0
+	local cores, best = {}, nil
 	for slot = 1, 5 do
 		local member = GetTeamMember(slot)
 		member.GetAttackDamage = function()
@@ -977,21 +1003,31 @@ T.test("human orders: the Tormentor power read counts only the living, and Order
 		member.tormentor_kill_time = 1735
 		if Fu.IsCore(member) then
 			cores[#cores + 1] = member
-			local part = R.TormentorCoreDamage(400, 2, Fu.GetPosition(member))
-			total = total + part
-			if best == nil or part > best.part then
-				best = { unit = member, part = part }
+			if best == nil then
+				best = { unit = member }
 			end
 		end
 	end
+	-- Every core reads 400 x 2 = 800: weighted by rank 0.5, 0.25, 0.25 over the living cores.
+	local function rankedOf(units)
+		local readings = {}
+		for _, unit in ipairs(units) do
+			if unit._alive ~= false then
+				readings[#readings + 1] = { name = tostring(unit), damage = R.TormentorCoreDamage(400, 2) }
+			end
+		end
+		return (R.TormentorRankedDamage(readings))
+	end
+	local total = rankedOf(cores)
 	local ok, why, info = Orders.TormentorPower(human, GetTeamMember(1), loc)
 	T.ok(#cores >= 1, "the stub team has a core")
-	T.near(info.damage, total, 0.001, "every living core's weighted damage")
+	T.near(info.damage, total, 0.001, "every living core's damage, weighted by rank")
 	T.eq(ok == true or why == "damage", true, "strong, or too little damage: never unknown")
 	-- The strongest core dies: its damage and its place leave the read.
 	best.unit._alive = false
 	_, _, info = Orders.TormentorPower(human, GetTeamMember(1), loc)
-	T.near(info.damage, total - best.part, 0.001, "the dead core's damage is left out")
+	T.near(info.damage, rankedOf(cores), 0.001, "the dead core's damage is left out, the rest ranked again")
+	T.ok(#cores < 2 or info.damage < total, "less than with him")
 	T.eq(info.n, 4, "four living joiners")
 	best.unit._alive = true
 	-- Too weak: the order is refused at once, force all too, with one power line.
