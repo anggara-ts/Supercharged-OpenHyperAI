@@ -869,9 +869,10 @@ end
 -- damage: Fu.HasEnoughDPSForRoshan; their tanking: RoshanRules.GroupFit with the inputs mode_roshan_generic.lua's
 -- GroupFitAt gives it (Roshan's last seen damage on a hero, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS; his
 -- HP 6000 + 130 per minute, times his ratio seen now or within 10 s). Not checked while a Roshan order runs or Roshan
--- is being hit. Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per Roshan order. Returns true / false / nil
--- (Rules.RoshanPower).
-local function RoshanPower(human, tickBot, via, tier)
+-- is being hit. Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per Roshan order (not when `quiet`: the bots' own
+-- Roshan question reads it before asking, Orders.RoshanPower). Returns true / false / nil (Rules.RoshanPower), its why
+-- and the numbers { dps =, need =, tank =, half =, n = }.
+local function RoshanPower(human, tickBot, via, tier, quiet)
 	local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 	local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 	local states = Fu.Utils.GameStates or {}
@@ -939,6 +940,11 @@ local function RoshanPower(human, tickBot, via, tier)
 		dpsOk = dpsOk,
 		fitOk = fitOk,
 	})
+	local info =
+		{ dps = dps or 0, need = needDps or 0, tank = numbers.tank or 0, half = numbers.half or 0, n = #members }
+	if quiet then
+		return ok, why, info
+	end
 	pcall(
 		print,
 		string.format(
@@ -961,7 +967,13 @@ local function RoshanPower(human, tickBot, via, tier)
 			#names > 0 and table.concat(names, ",") or "-"
 		)
 	)
-	return ok
+	return ok, why, info
+end
+
+-- The same power read for the bots' own Roshan question (#306, roshan_invite.lua: no question when the living team is
+-- too weak), with no log line of its own. human: a living human of the team (he counts as a joiner, as when he answers).
+function Orders.RoshanPower(human, tickBot)
+	return RoshanPower(human, tickBot, "invite", "ask", true)
 end
 
 -- Starts an order. `found`: what Orders.ReadSpot found (target, buildings, camp), or the chat command's target.
@@ -970,6 +982,14 @@ end
 -- NoteObey adds each bot that says it).
 function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	tier = kind == "danger" and "ask" or (tier or "ask")
+	-- A Roshan order while the bots' own Roshan question is open is the human's yes to it (#306, roshan_invite.lua): the
+	-- team asked, so it goes like a forced order (the whole living team, busy bots too; maintainer, 2026-12-27: "kill
+	-- window for roshan should be like tormentor. wait for human answer, and while waiting, push or farm"). The power
+	-- check below still runs.
+	if kind == "rosh" then
+		local InviteRules = require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules")
+		tier = InviteRules.AnswerTier(InviteRules.invites[GetTeam()], DotaTime(), tier)
+	end
 	state.nextId = state.nextId + 1
 	local lane = found.lane
 	local building, buildingTier = found.building, found.tier

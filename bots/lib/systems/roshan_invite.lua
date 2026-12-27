@@ -1,19 +1,25 @@
 -- Shared bot system: the bots ask the human for Roshan (#306, maintainer 2026-12-27; the rules and their reasons are in
 -- bots/lib/systems/roshan_invite_rules.lua). Called from mode_roshan_generic.lua:
---   * Invite.Step: where the team with a human would call Roshan by itself. One bot pings the pit and asks in team
---     chat; while the question waits the bots keep the old soft staging desire (LOW).
+--   * Invite.Step: where the team with a human would call Roshan by itself (the timer, Roshan first, a kill window, a
+--     team call). One bot pings the pit and asks in team chat, if the living team is strong enough (the human orders'
+--     power read); while the question waits no bot goes to the pit (desire 0: they keep pushing or farming).
 --   * Invite.Watch: on every bot's Roshan think, before its own checks, reads the answer of an open question.
--- Logs (once per question, team-wide state):
---   [SHy-ROSH] t= <team> <hero> invite-ask why=timer|aegis-first ping=yes chat=yes there=yes|no free= alive=
---     cooldown= answer= since=<seconds since the team's last question, 9999: none> asker=picked|fallback at=x,y
+-- Logs (once per question, team-wide state; invite-hold once per bot and question; invite-skip every 10 s at most):
+--   [SHy-ROSH] t= <team> <hero> invite-ask why=timer|aegis-first|kill-window|team-call ping=yes chat=yes there=yes|no
+--     free= alive= cooldown= answer= since=<seconds since the team's last question, 9999: none> asker=picked|fallback
+--     at=x,y power=yes|skip dps= need=
+--   [SHy-ROSH] t= <team> <hero> invite-hold why=waiting mode=<this bot's active mode> ask=<the question's why>
+--   [SHy-ROSH] t= <team> <hero> invite-skip why=too-weak|power-unknown ask= dps= need= tank= half= n=
 --   [SHy-ROSH] t= <team> <hero> human-go by=ping|chat|came after=<seconds since the question> verdict= id=
 --     (by=came also prints the request's why=)
---   [SHy-ROSH] t= <team> <hero> invite-end why=went|refused|danger|other-order|no-answer after=
+--   [SHy-ROSH] t= <team> <hero> invite-end why=went|refused|danger|other-order|no-answer|window-closed after=
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
 local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules")
+local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
 
 local Invite = { Rules = Rules }
 
@@ -39,38 +45,35 @@ local function Dist(a, b)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
--- Our living humans, and how many of them stand within HUMAN_AT_PIT_RANGE of the pit (with one of them).
+-- Our living humans, how many of them stand within HUMAN_AT_PIT_RANGE of the pit (with one of them), and one living
+-- human (the one at the pit first).
 local function HumansAt(pit)
-	local alive, near, nearest = 0, 0, nil
+	local alive, near, nearest, any = 0, 0, nil, nil
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
 		local member = GetTeamMember(slot)
 		if member ~= nil and HumanOrders.IsHumanUnit(member) and member:IsAlive() then
 			alive = alive + 1
+			any = any or member
 			if pit ~= nil and GetUnitToLocationDistance(member, pit) <= RoshanRules.HUMAN_AT_PIT_RANGE then
 				near = near + 1
 				nearest = member
 			end
 		end
 	end
-	return alive, near, nearest
+	return alive, near, nearest, nearest or any
 end
 
--- Our living heroes, the bots that could answer a yes (Rules.MIN_FREE: not retreating, not under the request's low-HP
--- line, not held by a mode above a human request's desire, a Roshan mode excepted) and the asker candidates.
+-- Our living heroes, the bots that could answer a yes (Rules.MIN_FREE: the yes is a forced order, so the bots a forced
+-- order takes: not channelling, at the forced order's low-HP line or more; busy bots count) and the asker candidates.
 local function TeamFacts(pit)
 	local aliveAllies, freeBots, members = 0, 0, {}
-	local lowHp = HumanOrders.Rules.LOW_HP or 0.35
+	local lowHp = HumanOrders.Rules.FORCE_MIN_HP or 0.2
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
 		local member = GetTeamMember(slot)
 		if member ~= nil and member:IsAlive() then
 			aliveAllies = aliveAllies + 1
 			if not HumanOrders.IsHumanUnit(member) and not Fu.IsMeepoClone(member) then
-				local mode = member:GetActiveMode()
-				if
-					not Fu.IsRetreating(member)
-					and Fu.GetHP(member) >= lowHp
-					and (mode == BOT_MODE_ROSHAN or (member:GetActiveModeDesire() or 0) <= HumanOrders.DESIRE)
-				then
+				if not member:IsChanneling() and Fu.GetHP(member) >= lowHp then
 					freeBots = freeBots + 1
 				end
 				members[#members + 1] = {
@@ -98,6 +101,15 @@ function Invite.Watch(bot)
 	end
 	local now = DotaTime()
 	local pit = Fu.GetCurrentRoshanLocation()
+	-- A kill-window question ends when the window closes (the enemies are back: no answer makes it a take again).
+	if invite.why == "kill-window" and pit ~= nil then
+		local open = (KillWindow.Tick().fresh or 0) >= 1
+			or KillWindow.EnemiesInTransit(KillWindow.TransitGrace(pit)) >= 1
+		if Rules.WindowClosed(invite, now, open) then
+			End(bot, invite, "window-closed")
+			return
+		end
+	end
 	local s = {}
 	local order = HumanOrders.state.order
 	if order ~= nil and (order.startedAt or -1) >= invite.at then
@@ -153,21 +165,35 @@ function Invite.Watch(bot)
 	end
 end
 
+-- Holds the bot off the pit while the question waits (maintainer, 2026-12-27: "wait for human answer, and while
+-- waiting, push or farm"): desire 0, so its push, farm or other job goes on. Not a reason the strength push raises
+-- (strength_rules.lua ROSH_BOOSTABLE) or the Roshan window does (roshan_window.lua RAISABLE).
+local function Hold(bot, invite)
+	invite.held = invite.held or {}
+	local id = bot:GetPlayerID()
+	if not invite.held[id] and not Fu.IsMeepoClone(bot) then
+		invite.held[id] = true
+		Log(
+			bot,
+			"invite-hold why=waiting mode=%s ask=%s",
+			RoamStats.ModeName(bot:GetActiveMode()),
+			tostring(invite.why)
+		)
+	end
+	return BOT_MODE_DESIRE_NONE, "human-invite-hold"
+end
+
 -- The question, where a team with a human would call Roshan by itself. ready: Roshan is up, the team has the damage
--- and it is past the team's own Roshan time (the caller's other checks passed); why: "timer" or "aegis-first"; push:
--- an advantage push runs. Returns the desire and its reason, or nil: no question now and none running (go on as
--- before).
+-- and it is past the team's own Roshan time or a kill window / team call is on (the caller's other checks passed);
+-- why: "timer", "aegis-first", "kill-window" or "team-call"; push: an advantage push runs. Returns the desire and its
+-- reason, or nil: no question now and none running (the caller returns no desire).
 function Invite.Step(bot, ready, why, push)
 	local team, now = GetTeam(), DotaTime()
 	local turbo = Fu.IsModeTurbo()
 	local invite = Rules.invites[team]
 	local phase = Rules.Phase(invite, now, turbo)
 	if phase == "open" then
-		-- Nobody walks into the pit while the question waits: the soft staging desire, only while a take could go.
-		if ready then
-			return BOT_MODE_DESIRE_LOW, "human-invite"
-		end
-		return BOT_MODE_DESIRE_NONE, "human-invite-hold"
+		return Hold(bot, invite)
 	end
 	if phase == "cooldown" then
 		return BOT_MODE_DESIRE_NONE, "human-cooldown"
@@ -179,7 +205,7 @@ function Invite.Step(bot, ready, why, push)
 	if pit == nil then
 		return nil
 	end
-	local humansAlive, near = HumansAt(pit)
+	local humansAlive, near, _, human = HumansAt(pit)
 	local aliveAllies, freeBots, members = TeamFacts(pit)
 	local whyNot = Rules.InviteWhy(invite, now, turbo, {
 		humansAlive = humansAlive,
@@ -201,15 +227,42 @@ function Invite.Step(bot, ready, why, push)
 	if Fu.IsMeepoClone(bot) or not Rules.ShouldAsk(picked, pend.since, now) then
 		return BOT_MODE_DESIRE_NONE, "human-ask-wait"
 	end
+	-- The last gate: the living team's power, the same read a human's Roshan order gets (human_orders.lua RoshanPower:
+	-- the damage and the group fit of the living allies that could join; maintainer, 2026-12-27: the question is gated
+	-- on the full check). Too weak: no question, and no new read for TOO_WEAK_RECHECK seconds. Not checked (nil): ask.
+	if now < (Rules.weakUntil[team] or -math.huge) then
+		return BOT_MODE_DESIRE_NONE, "human-ask-too-weak"
+	end
+	local okPower, power, powerWhy, info = pcall(HumanOrders.RoshanPower, human, bot)
+	info = okPower and type(info) == "table" and info or {}
+	if not okPower then
+		power, powerWhy = nil, "error"
+	end
+	if power == false then
+		Rules.weakUntil[team] = now + Rules.TOO_WEAK_RECHECK
+		Rules.pending[team] = nil
+		Log(
+			bot,
+			"invite-skip why=too-weak ask=%s power=%s dps=%.0f need=%.0f tank=%.0f half=%.0f n=%d",
+			tostring(why),
+			tostring(powerWhy),
+			info.dps or 0,
+			info.need or 0,
+			info.tank or 0,
+			info.half or 0,
+			info.n or 0
+		)
+		return BOT_MODE_DESIRE_NONE, "human-ask-too-weak"
+	end
 	Rules.pending[team] = nil
-	Rules.invites[team] = { at = now, gameAt = GameTime(), there = near >= 1 }
+	Rules.invites[team] = { at = now, gameAt = GameTime(), there = near >= 1, why = why, windowSeen = now }
 	-- A normal ping (true): a danger ping would add the game's own "caution" chat line (docs/BOT_API_RUNTIME.md).
 	-- The question is for the human, so it is plain team chat, not a narrated decision (ChatRules.SayDecision).
 	pcall(bot.ActionImmediate_Ping, bot, pit.x, pit.y, true)
 	pcall(bot.ActionImmediate_Chat, bot, Localization.Get("say_roshan_ask"), false)
 	Log(
 		bot,
-		"invite-ask why=%s ping=yes chat=yes there=%s free=%d alive=%d cooldown=%d answer=%d since=%.0f asker=%s at=%.0f,%.0f",
+		"invite-ask why=%s ping=yes chat=yes there=%s free=%d alive=%d cooldown=%d answer=%d since=%.0f asker=%s at=%.0f,%.0f power=%s dps=%.0f need=%.0f",
 		tostring(why),
 		near >= 1 and "yes" or "no",
 		freeBots,
@@ -219,9 +272,12 @@ function Invite.Step(bot, ready, why, push)
 		invite ~= nil and now - invite.at or 9999,
 		picked and "picked" or "fallback",
 		pit.x,
-		pit.y
+		pit.y,
+		power == true and "yes" or "skip",
+		info.dps or 0,
+		info.need or 0
 	)
-	return BOT_MODE_DESIRE_LOW, "human-invite"
+	return Hold(bot, Rules.invites[team])
 end
 
 return Invite

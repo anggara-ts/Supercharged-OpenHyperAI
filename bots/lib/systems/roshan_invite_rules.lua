@@ -7,6 +7,12 @@
 -- or coming to the pit within ANSWER_SECONDS. His no: an X-ping (danger) at the pit, or no answer in that time; the
 -- question also ends when he gives another order away from the pit, or his Roshan ping is refused (nobody free). After
 -- any end the team does not ask again for COOLDOWN seconds. Modelled on the Tormentor's question (#495).
+-- Maintainer, 2026-12-27 (round 4): "kill window for roshan should be like tormentor. wait for human answer, and while
+-- waiting, push or farm". Every call the team would make by itself asks him first, the kill window and the team call
+-- too (they went at once before); while the question is open no bot walks to the pit (the Roshan desire is 0, the bots
+-- keep their push or farm); his yes is a forced order (AnswerTier: the bots asked, so busy bots come too); a kill-window
+-- question ends when the window closes (WindowClosed); no question when the living team is too weak (the human orders'
+-- power read, TOO_WEAK_RECHECK).
 local Rules = {}
 
 -- How long the human has to answer. A choice (the plan's 30 s; the Tormentor's question waits 60 s).
@@ -22,9 +28,15 @@ Rules.PING_GRACE = 1.5
 -- The picked asker (PickAsker) may be held by another check of its own Roshan mode (a wave watch, a failed fit). After
 -- this long another bot that is ready asks instead.
 Rules.ASKER_GRACE = 2
--- The question needs this many bots that could answer a yes (alive, not retreating, not low, not held by a mode above a
--- human request's desire). A choice: a take with one bot and the human is not one to ask for.
+-- The question needs this many bots that could answer a yes. The yes is a forced order (AnswerTier), so a bot counts
+-- when a forced order takes it (human_order_rules.lua Rules.ForceAnswer): alive, not channelling, at FORCE_MIN_HP or
+-- more; busy and retreating bots count. A choice: a take with one bot and the human is not one to ask for.
 Rules.MIN_FREE = 2
+-- A kill-window question ends this long after the window was last seen open (KillWindow: a fresh kill or an enemy in
+-- transit). The same 8 s the Roshan mode latches a kill-window call for: the counts flicker.
+Rules.WINDOW_GRACE = 8
+-- After the power read found the living team too weak, no new read (and no question) for this long.
+Rules.TOO_WEAK_RECHECK = 10
 -- A human Roshan request is refused with fewer than 3 heroes of ours alive (human_order_rules.lua Rules.Check), so the
 -- question is not asked then either.
 Rules.MIN_ALIVE = 3
@@ -33,6 +45,8 @@ Rules.MIN_ALIVE = 3
 Rules.invites = {}
 -- team -> { since =, seen = } (DotaTime()): the first and the last time a bot was ready to ask (ASKER_GRACE).
 Rules.pending = {}
+-- team -> DotaTime() until which no power read runs (TOO_WEAK_RECHECK).
+Rules.weakUntil = {}
 
 function Rules.Cooldown(turbo)
 	return turbo and Rules.COOLDOWN_TURBO or Rules.COOLDOWN
@@ -113,6 +127,34 @@ function Rules.CameAfterInvite(invite, now, humansNear)
 		return false
 	end
 	return not invite.there
+end
+
+-- The tier of a human Roshan order: a yes to the team's open question goes as force near (for Roshan that is the whole
+-- living team, human_order_rules.lua PickResponders), whatever it came as; a stronger tier stays. Else unchanged.
+function Rules.AnswerTier(invite, now, tier)
+	if
+		(tier == nil or tier == "ask")
+		and invite ~= nil
+		and invite.endedAt == nil
+		and now >= (invite.at or math.huge)
+	then
+		return "force-near"
+	end
+	return tier
+end
+
+-- Has the kill window of a kill-window question closed? open: the window reads open now (a fresh kill or an enemy in
+-- transit). Notes when it was last seen open (invite.windowSeen, from the question's start) and returns true once it
+-- has been shut WINDOW_GRACE seconds. A question for another reason never closes this way.
+function Rules.WindowClosed(invite, now, open)
+	if invite == nil or invite.why ~= "kill-window" or invite.endedAt ~= nil then
+		return false
+	end
+	if open then
+		invite.windowSeen = now
+		return false
+	end
+	return now - (invite.windowSeen or invite.at or now) >= Rules.WINDOW_GRACE
 end
 
 -- How a human Roshan order says yes: "ping" (a ping or pings in a row), "chat" (`!rosh`), "came", else its own via.

@@ -112,3 +112,48 @@ T.test("roshan invite: the mode asks through the invite module, and the old per-
 	local _, count = lines:gsub("\n\t\tsay_roshan_ask = ", "")
 	T.eq(count, 5, "the question in all five languages")
 end)
+
+-- Round 4 (maintainer, 2026-12-27: "kill window for roshan should be like tormentor. wait for human answer, and while
+-- waiting, push or farm"): the human's yes is a forced order, a kill-window question ends with the window, and the
+-- question waits at Roshan desire 0.
+T.test("roshan invite: the human's yes to an open question goes as a forced order", function()
+	local R = rules()
+	T.eq(R.AnswerTier(nil, 1500, "ask"), "ask", "no question: his ping stays a request")
+	local invite = { at = 1500 }
+	T.eq(R.AnswerTier(invite, 1510, "ask"), "force-near", "a yes: the whole living team comes, busy bots too")
+	T.eq(R.AnswerTier(invite, 1510, nil), "force-near", "no tier given reads as a request")
+	T.eq(R.AnswerTier(invite, 1510, "force-all"), "force-all", "a stronger tier stays")
+	T.eq(R.AnswerTier(invite, 1490, "ask"), "ask", "an order from before the question")
+	invite.endedAt = 1530
+	T.eq(R.AnswerTier(invite, 1540, "ask"), "ask", "an ended question: a request again")
+end)
+
+T.test("roshan invite: a kill-window question ends when the window has been shut 8 s", function()
+	local R = rules()
+	local invite = { at = 1500, why = "kill-window", windowSeen = 1500 }
+	T.eq(R.WindowClosed(invite, 1503, true), false, "the window is open")
+	T.eq(R.WindowClosed(invite, 1506, false), false, "a flicker: shut 3 s")
+	T.eq(R.WindowClosed(invite, 1507, true), false, "open again")
+	T.eq(R.WindowClosed(invite, 1507 + R.WINDOW_GRACE - 1, false), false, "shut 7 s")
+	T.eq(R.WindowClosed(invite, 1507 + R.WINDOW_GRACE, false), true, "shut 8 s: the enemies are back")
+	T.eq(R.WindowClosed({ at = 1500, why = "timer" }, 1600, false), false, "a timer question has no window")
+	T.eq(R.WindowClosed({ at = 1500, why = "kill-window", endedAt = 1510 }, 1600, false), false, "already ended")
+	T.eq(R.WindowClosed(nil, 1600, false), false)
+end)
+
+T.test("roshan invite: the kill window and the team call ask the human, and the question waits at desire 0", function()
+	local code = T.read("bots/mode_roshan_generic.lua")
+	T.ok(
+		code:find("if hasHumanInTeam and not killRosh then", 1, true) == nil,
+		"the kill window no longer skips the ask"
+	)
+	T.ok(code:find("if teamCall and not humanAsks", 1, true) ~= nil, "the team call asks too")
+	local invite = T.read("bots/lib/systems/roshan_invite.lua")
+	T.ok(invite:find("BOT_MODE_DESIRE_LOW", 1, true) == nil, "no staging desire while the question waits")
+	T.ok(invite:find("HumanOrders.RoshanPower", 1, true) ~= nil, "the question reads the order's power check")
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	for _, why in ipairs({ "human-invite-hold", "human-cooldown", "human-too-early", "human-ask-none" }) do
+		T.ok(not S.ROSH_BOOSTABLE[why], why .. ": the strength push does not raise it")
+		T.ok(not S.ROSH_PAST_SAFETY[why], why .. ": nor waits for it")
+	end
+end)
