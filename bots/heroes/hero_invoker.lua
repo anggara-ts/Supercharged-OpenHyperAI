@@ -190,8 +190,9 @@ X["sSellList"] = {
 }
 -- PR #593 round 4 (maintainer, 2026-12-27, "agree to both"): against an enemy hero that heals or regenerates a lot
 -- (bots/lib/data/healer_heroes.lua) a pos 1/2 Invoker upgrades his Urn to Spirit Vessel right after the Bloodthorn
--- (PlayRules.AddVessel). The Vessel then takes the Urn's place in the sell list: sold for the Refresher Orb's slot once
--- the bag is full (the seventh item: the buyer moves the cheapest one, the Vessel, to the backpack). Decided once, when
+-- (PlayRules.AddVessel). The Vessel then takes the Urn's place in the sell list: once he holds the Refresher Orb, it is
+-- sold at the next shop visit (item_purchase_generic.lua SellMarkedItems), as the Urn was; it is the seventh late item
+-- and the cheapest, so the buyer would keep it in the backpack anyway. Decided once, when
 -- the file loads (t=-90 in game: the enemy draft is known then, [SHy-TEAMITEMS] enemy=). The team-item plan keeps the
 -- Vessel in his list as his Urn's upgrade and strips it from every other ally's (item_strategy.lua CLAIMS, ApplyPlan).
 -- [SHy-BUY] t= invoker vessel-plan why=healer heroes=<names> | vessel-skip why=no-healer enemies=<known names>, once.

@@ -8,7 +8,6 @@
 -- scripts/npc/items.txt (restoration_reduction_enemy 70, ItemCost 2725).
 --
 -- Not on the list:
---   * Treant Protector: Living Armor heal_per_second 13 for duration 12 (156), Leech Seed flat_heal 45 per pulse.
 --   * Keeper of the Light: Spirit Form illuminate_heal 60. Snapfire: Firesnap Cookie target_heal 0.
 --   * Terrorblade: Demon Zeal hp_regen 20. Death Prophet: Exorcism / Witchcraft heal a share of damage (25% / 50%).
 --   * Mars: Dauntless health_regen_per_enemy 50: the unit (flat or a percent) is not clear from the file; unverified.
@@ -26,7 +25,8 @@ return {
 	npc_dota_hero_chen = "chen_hand_of_god",
 	-- Solar Guardian base_heal 45 70 95 every pulse_interval 0.5 s in radius 500.
 	npc_dota_hero_dawnbreaker = "dawnbreaker_solar_guardian",
-	-- Shadow Wave damage (heal) 85 105 125 145 on max_targets 3 4 5 6 (plus Dazzle).
+	-- Shadow Wave damage 85 105 125 145 on max_targets 3 4 5 6 (plus Dazzle); the file has no separate heal key, so
+	-- the heal equal to damage is unverified.
 	npc_dota_hero_dazzle = "dazzle_shadow_wave",
 	-- Nature's Attendants heal 4 8 12 16 every heal_interval 0.5 s, wisp_count 9, heal_duration 7-13 s.
 	npc_dota_hero_enchantress = "enchantress_natures_attendants",
@@ -45,20 +45,27 @@ return {
 	npc_dota_hero_omniknight = "omniknight_purification",
 	-- Purifying Flames heal_per_second 15 25 35 45, total_heal_tooltip 150 250 350 450.
 	npc_dota_hero_oracle = "oracle_purifying_flames",
-	-- Sun Ray base_heal 7 10 13 16 plus hp_perc_heal 0.4-1.6% max HP every tick_interval 0.2 s.
+	-- Sun Ray base_heal 7 10 13 16 plus hp_perc_heal 0.4-1.6 (% max HP), tick_interval 0.2 (per tick or per second:
+	-- unverified).
 	npc_dota_hero_phoenix = "phoenix_sun_ray",
 	-- Life Drain life_drain 150 250 350 per second, onto Pugna.
 	npc_dota_hero_pugna = "pugna_life_drain",
 	-- Shadow Dance bonus_regen 60 90 120.
 	npc_dota_hero_slark = "slark_shadow_dance",
-	-- Soul Rip damage_per_unit 14 26 38 50 for max_units 10 (heals an ally as much).
+	-- Leech Seed flat_heal 15 25 35 45 plus leech_heal 10 15 20 25, healing_pulse_count 2, max_heal_units 5 in radius
+	-- 650 (flat heal alone, summed: 45 x 2 x 5 = 450; how leech_heal adds is unverified). Living Armor heal_per_second
+	-- 13 for duration 12.
+	npc_dota_hero_treant = "treant_leech_seed",
+	-- Soul Rip damage_per_unit 14 26 38 50 for max_units 10 (the same amount as a heal on an ally: unverified).
 	npc_dota_hero_undying = "undying_soul_rip",
-	-- Shadow Word damage (heal on an ally) 15 25 35 45 for duration 10, tick_interval 0.5.
+	-- Shadow Word damage 15 25 35 45 for duration 10, tick_interval 0.5 (the same value as a heal on an ally, and per
+	-- second or per tick: unverified; at least 450 either way).
 	npc_dota_hero_warlock = "warlock_shadow_word",
 	-- Cold Embrace heal_additive 32 40 48 56 plus heal_percentage 1.5-4.5% max HP per second for duration 4.
 	npc_dota_hero_winter_wyvern = "winter_wyvern_cold_embrace",
 	-- Tether passes tether_heal_amp 55 75 95 115 (%) of every heal Io gets to the tethered ally.
 	npc_dota_hero_wisp = "wisp_tether",
-	-- Voodoo Restoration heal 20 30 40 50 every heal_interval 0.33 s to every allied hero in radius 650.
+	-- Voodoo Restoration heal 20 30 40 50, heal_interval 0.33, to every allied hero in radius 650 (heal per interval or
+	-- per second: unverified; 50 per second at least).
 	npc_dota_hero_witch_doctor = "witch_doctor_voodoo_restoration",
 }
