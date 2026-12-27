@@ -44,9 +44,6 @@ const MANIFEST = {
 			"StatusHealth",
 		],
 	},
-	// items.txt: AbilityCastRange of these items, written as ItemRange[name] after GameValues.Get (#15: the Urn
-	// family; the Urn rule used 950).
-	itemCastRange: ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"],
 	// Abilities: every hero's AbilityN slots and AbilityDefinitions (heroes/npc_dota_hero_*.txt, npc_abilities.txt),
 	// talents (special_bonus_*) left out, plus the extra non-hero abilities below. Per ability: AbilityCastRange
 	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey.
@@ -200,6 +197,10 @@ function abilityValues(ability, valueKey) {
 	}
 	return values;
 }
+
+// items.txt: AbilityCastRange of these items, written as ItemRange[name] after GameValues.Get (#15: the Urn family;
+// the Urn rule used 950). Set here, next to its reader, so other branches' MANIFEST entries merge cleanly.
+MANIFEST.itemCastRange = ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"];
 
 // ItemRange: name -> AbilityCastRange (one number, or a list per level) of each MANIFEST.itemCastRange item.
 function itemCastRangeTable(items) {
