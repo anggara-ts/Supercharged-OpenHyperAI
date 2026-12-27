@@ -12,10 +12,15 @@
 //   --minutes M     wall-clock cap in minutes (default 30); a server is stopped then, ended game or not
 //   --dota <dir>    the "dota 2 beta/game/dota" folder, when it is not found automatically
 //   --dry-run       print the command lines and exit
-//   --force         start even when a dota2.exe is already running
+//   --force         start even when another server runs or the client is in a match (and do not watch the client)
 //   --allow-sleep   do not keep the PC awake (by default the PC and its screen stay on while a server runs: a laptop in
 //                   Modern Standby froze both servers of a night run, 2026-12-27)
 //   --self-test     check the console reader and the log line format
+//
+// The Dota client may be open (maintainer, 2026-12-27: "allow running dedicated cli when i'm idle"): the tool starts when
+// the client is in the menu, read from the client's own -condebug console (the last game-rules state, or leaving the
+// server, after a match), and stops every server as soon as the client starts a match. With a client open the servers
+// take ports from ${BASE_PORT + CLIENT_PORT_SHIFT} on, away from a lobby's local server.
 //
 // Each server's console (its stdout) goes to <dota>/console.<id>.log, the name Dota gives a match's console, so
 // split-console.js and after-game.js read the game like a lobby game. The id is 1<epoch ms><instance> (15 digits,
@@ -29,6 +34,11 @@ const { findDota } = require("./export-bots");
 
 const IS_WINDOWS = process.platform === "win32";
 const BASE_PORT = 27015;
+// With the client open, the servers' ports move up by this much, away from a lobby's local server on 27015.
+const CLIENT_PORT_SHIFT = 100;
+// The first look at a client console reads only its end; a console older than a day is not read at all.
+const CLIENT_TAIL_BYTES = 4 * 1024 * 1024;
+const CLIENT_LOG_MAX_AGE_MS = 24 * 3600 * 1000;
 
 // -fill_with_bots puts 5 bots on each team; dota_bot_populate on the command line runs before the map exists and
 // adds none (2026-12-27: three tries, only this one gave ten bots). sv_cheats comes before the host_* commands that
@@ -36,13 +46,13 @@ const BASE_PORT = 27015;
 // so host_timescale speeds the game up without skipping ticks. dota_surrender_on_disconnect 0: a game with no human
 // otherwise kills a fort after 60 s ("Players are all disconnected, looking for their fort"). Each server gets its own
 // -port and no SourceTV (tv_enable 0), so two can run side by side.
-function commandLine(timescale, instance) {
+function commandLine(timescale, instance, basePort = BASE_PORT) {
 	return [
 		"-dedicated",
 		"-console",
 		"-insecure",
 		"-port",
-		String(BASE_PORT + 10 * (instance - 1)),
+		String(basePort + 10 * (instance - 1)),
 		"-fill_with_bots",
 		"+sv_cheats",
 		"1",
@@ -91,6 +101,80 @@ function readConsole(text) {
 	return { states, lastT, build, errors, bots, over };
 }
 
+// A console of the Dota client: console.log or a match tear-off console.<match id>.log, not one of this tool's
+// console.1<epoch ms><instance>.log (15 digits or more; a real match id has 10 today).
+function isClientLog(name) {
+	return /^console.*\.log$/i.test(name) && !/^console\.1\d{14,}\.log$/i.test(name);
+}
+
+// The match events in a client console text, each with its "MM/DD hh:mm:ss" stamp: the game-rules states (S: on a
+// local server, C: on any server) and the client leaving a server (the words game_state checks; 2026-12 logs).
+function clientEvents(text) {
+	const events = [];
+	for (const line of text.split(/\r?\n/)) {
+		const stamp = (line.match(/^(\d\d\/\d\d \d\d:\d\d:\d\d) /) || [])[1];
+		if (!stamp) continue;
+		const state = line.match(/[SC]:Gamerules: entering state 'DOTA_GAMERULES_STATE_([A-Z_]+)'/);
+		if (state) events.push({ stamp, what: state[1] });
+		else if (/CL: {2}disconnect|Disconnecting from server/.test(line)) events.push({ stamp, what: "LEFT" });
+	}
+	return events;
+}
+
+// In a match unless the newest event ends one: the post-game, the disconnect state, or leaving the server. An unknown
+// state counts as a match, so a doubt keeps the servers off.
+function clientInMatch(last) {
+	return last != null && !/^(POST_GAME|DISCONNECT|LEFT)$/.test(last.what);
+}
+
+// Follows the client's consoles: the end of each recent one at the first call, then only the lines added since, and
+// returns the newest event of all of them (the stamp has no year: a game across New Year's Eve reads wrong).
+function clientWatch(dota) {
+	const files = new Map();
+	let last = null;
+	return function poll() {
+		let names = [];
+		try {
+			names = fs.readdirSync(dota).filter(isClientLog);
+		} catch {
+			return last;
+		}
+		for (const name of names) {
+			const file = path.join(dota, name);
+			let stat;
+			try {
+				stat = fs.statSync(file);
+			} catch {
+				continue;
+			}
+			let seen = files.get(name);
+			if (!seen) {
+				const recent = Date.now() - stat.mtimeMs < CLIENT_LOG_MAX_AGE_MS;
+				seen = { offset: recent ? Math.max(0, stat.size - CLIENT_TAIL_BYTES) : stat.size, rest: "" };
+				files.set(name, seen);
+			}
+			if (stat.size < seen.offset) seen.offset = 0;
+			if (stat.size === seen.offset) continue;
+			const length = stat.size - seen.offset;
+			const buffer = Buffer.alloc(length);
+			try {
+				const fd = fs.openSync(file, "r");
+				fs.readSync(fd, buffer, 0, length, seen.offset);
+				fs.closeSync(fd);
+			} catch {
+				continue;
+			}
+			seen.offset = stat.size;
+			const lines = (seen.rest + buffer.toString("latin1")).split(/\r?\n/);
+			seen.rest = lines.pop();
+			for (const event of clientEvents(lines.join("\n"))) {
+				if (last === null || event.stamp >= last.stamp) last = event;
+			}
+		}
+		return last;
+	};
+}
+
 function selfTest() {
 	const sample = [
 		"12/27 01:01:36 ClientPutInServer create new player controller [pos1 (Bot)]",
@@ -101,6 +185,11 @@ function selfTest() {
 		"12/27 01:03:04 S:Gamerules: entering state 'DOTA_GAMERULES_STATE_PRE_GAME'",
 	].join("\n");
 	const read = readConsole(sample);
+	const clientSample = [
+		"12/27 23:10:00 Loaded 1 VPK file",
+		"12/27 23:12:00 S:Gamerules: entering state 'DOTA_GAMERULES_STATE_HERO_SELECTION'",
+		"12/27 23:14:00 C:Gamerules: entering state 'DOTA_GAMERULES_STATE_GAME_IN_PROGRESS'",
+	].join("\n");
 	const at = new Date(2026, 11, 27, 1, 2, 3);
 	const checks = [
 		[read.bots === 2, "bots"],
@@ -115,6 +204,13 @@ function selfTest() {
 		],
 		[commandLine(4, 1).join(" ").includes("+host_timescale 4 "), "timescale"],
 		[logLine("[SHy-PERF] t=5 x", at) === "12/27 01:02:03 [VScript] [SHy-PERF] t=5 x", "script line"],
+		[commandLine(4, 1, BASE_PORT + CLIENT_PORT_SHIFT).join(" ").includes("-port 27115 "), "client ports"],
+		[isClientLog("console.log") && isClientLog("console.8612345678.log"), "client logs"],
+		[!isClientLog("console.117670000000001.log") && !isClientLog("console.1176700000000012.log"), "own logs"],
+		[clientInMatch(clientEvents(clientSample).pop()), "client in a match"],
+		[!clientInMatch(clientEvents(clientSample + "\n12/27 23:40:05 CL:  disconnect").pop()), "client left"],
+		[!clientInMatch(clientEvents(clientSample + "\n12/27 23:40:01 C:Gamerules: entering state 'DOTA_GAMERULES_STATE_POST_GAME'").pop()), "client post-game"],
+		[!clientInMatch(null), "client never in a match"],
 		[logLine("S:Gamerules: entering state 'X'", at) === "12/27 01:02:03 S:Gamerules: entering state 'X'", "engine line"],
 	];
 	const failed = checks.filter(([ok]) => !ok).map(([, name]) => name);
@@ -122,17 +218,51 @@ function selfTest() {
 	process.exit(failed.length ? 1 : 0);
 }
 
-function dotaRunning() {
+// How many Dota processes run (cheap: tasklist / pgrep), so the command lines are read only when it changes.
+function dotaCount() {
 	try {
 		if (IS_WINDOWS) {
 			const out = cp.execFileSync("tasklist", ["/FI", "IMAGENAME eq dota2.exe", "/NH"], { encoding: "utf8" });
-			return /dota2\.exe/i.test(out);
+			return (out.match(/dota2\.exe/gi) || []).length;
 		}
-		cp.execFileSync("pgrep", ["-x", "dota2"], { stdio: "ignore" });
-		return true;
+		return cp.execFileSync("pgrep", ["-x", "dota2"], { encoding: "utf8" }).split("\n").filter(Boolean).length;
 	} catch {
-		return false;
+		return 0;
 	}
+}
+
+// The Dota processes with their command lines, split into servers (-dedicated) and clients. A command line that can't
+// be read counts as a client without -condebug.
+function dotaProcesses() {
+	let rows = [];
+	try {
+		if (IS_WINDOWS) {
+			const list =
+				"Get-CimInstance Win32_Process -Filter \"name='dota2.exe'\" | ForEach-Object { [string]$_.ProcessId + ' ' + $_.CommandLine }";
+			const out = cp.execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", list], {
+				encoding: "utf8",
+				windowsHide: true,
+			});
+			rows = out.split(/\r?\n/).filter(Boolean);
+		} else {
+			const out = cp.execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
+			rows = out
+				.split("\n")
+				.map((row) => row.trim())
+				.filter((row) => /^\d+ \S*dota2(\s|$)/.test(row));
+		}
+	} catch {
+		return { servers: [], clients: [] };
+	}
+	const all = rows.map((row) => ({ pid: Number(row.split(" ")[0]), line: ` ${row.slice(row.indexOf(" ") + 1)} ` }));
+	return {
+		servers: all.filter((p) => p.line.includes(" -dedicated ")),
+		clients: all.filter((p) => !p.line.includes(" -dedicated ")),
+	};
+}
+
+function clientReadable(clients) {
+	return clients.every((p) => p.line.includes(" -condebug "));
 }
 
 // Keeps Windows awake while the servers run: a PowerShell child holds SetThreadExecutionState(ES_CONTINUOUS |
@@ -221,8 +351,31 @@ function main() {
 	if (!fs.existsSync(path.join(dota, "scripts", "vscripts", "bots", "hero_selection.lua"))) {
 		throw new Error("no bot scripts in vscripts/bots: run node tools/export-bots.js --test-game first");
 	}
-	if (dotaRunning() && !args.includes("--force")) {
-		throw new Error("dota2 is already running (a client or another server): close it, or pass --force");
+	const force = args.includes("--force");
+	const { servers: otherServers, clients } = dotaProcesses();
+	const watchClient = clientWatch(dota);
+	const lastClientEvent = watchClient();
+	if (!force) {
+		if (otherServers.length) {
+			throw new Error("a Dota server already runs (another headless run?): wait for it to end, or pass --force");
+		}
+		if (!clientReadable(clients)) {
+			throw new Error(
+				"the Dota client runs without -condebug, so its match state can't be read: close it, launch it with -condebug, or pass --force"
+			);
+		}
+		if (clients.length && clientInMatch(lastClientEvent)) {
+			throw new Error(
+				`the Dota client is in a match (${lastClientEvent.what} at ${lastClientEvent.stamp}): wait until it is over, or pass --force`
+			);
+		}
+	}
+	const basePort = clients.length ? BASE_PORT + CLIENT_PORT_SHIFT : BASE_PORT;
+	if (clients.length) {
+		const seen = lastClientEvent ? `last ${lastClientEvent.what} at ${lastClientEvent.stamp}` : "no match in its console";
+		console.log(
+			`the Dota client is open and not in a match (${seen}): starting${force ? "" : "; the servers stop if it starts one"}`
+		);
 	}
 	const stamp = Date.now();
 	const servers = [];
@@ -230,14 +383,29 @@ function main() {
 	if (awake) console.log("keeping the PC and its screen awake while the servers run (--allow-sleep to skip)");
 	for (let i = 1; i <= instances; i++) {
 		const logFile = path.join(dota, `console.1${stamp}${i}.log`);
-		servers.push(startServer(exe, bin, commandLine(timescale, i), logFile));
-		console.log(`instance ${i}: port ${BASE_PORT + 10 * (i - 1)}, log ${path.basename(logFile)}`);
+		servers.push(startServer(exe, bin, commandLine(timescale, i, basePort), logFile));
+		console.log(`instance ${i}: port ${basePort + 10 * (i - 1)}, log ${path.basename(logFile)}`);
 	}
 	console.log(`timescale ${timescale}, cap ${minutes} min`);
 	const started = Date.now();
 	let lastReport = 0;
+	let ticks = 0;
+	let count = dotaCount();
+	let clientsNow = clients;
+	let cut = null;
 	const timer = setInterval(() => {
 		const wall = (Date.now() - started) / 1000;
+		// Every 10 s: a client that starts a match (or opens without -condebug) stops every server (not with --force).
+		if (!force && cut === null && ++ticks % 5 === 0) {
+			const countNow = dotaCount();
+			if (countNow !== count) {
+				count = countNow;
+				clientsNow = dotaProcesses().clients;
+			}
+			const event = watchClient();
+			if (!clientReadable(clientsNow)) cut = "a Dota client without -condebug opened";
+			else if (clientsNow.length && clientInMatch(event)) cut = `the Dota client started a match (${event.what} at ${event.stamp})`;
+		}
 		const report = Date.now() - lastReport >= 60000;
 		for (let i = 0; i < servers.length; i++) {
 			const server = servers[i];
@@ -246,7 +414,10 @@ function main() {
 			if (read.over && server.endedAt === null) server.endedAt = Date.now();
 			const capped = wall >= minutes * 60;
 			const done =
-				server.child.exitCode !== null || capped || (server.endedAt !== null && Date.now() - server.endedAt > 10000);
+				server.child.exitCode !== null ||
+				capped ||
+				cut !== null ||
+				(server.endedAt !== null && Date.now() - server.endedAt > 10000);
 			if (done || report) {
 				const state = (read.states[read.states.length - 1] || "-").replace("DOTA_GAMERULES_STATE_", "");
 				let speed = "";
@@ -263,7 +434,13 @@ function main() {
 				server.done = true;
 				stopServer(server.child);
 				server.out.end();
-				const why = read.over ? "the game ended" : capped ? `the ${minutes} min cap` : "the server exited";
+				const why = read.over
+					? "the game ended"
+					: cut !== null
+						? `${cut}, so the game was cut short`
+						: capped
+							? `the ${minutes} min cap`
+							: "the server exited";
 				console.log(`#${i + 1} stopped: ${why}`);
 			}
 		}
@@ -285,4 +462,4 @@ if (require.main === module) {
 	}
 }
 
-module.exports = { commandLine, readConsole, logLine };
+module.exports = { commandLine, readConsole, logLine, clientEvents, clientInMatch, isClientLog, clientWatch, dotaProcesses };
