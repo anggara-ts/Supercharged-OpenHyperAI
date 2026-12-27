@@ -734,11 +734,7 @@ end
 -- tower pulled Alchemist 7509 away out of the bottom lane); far bots come on force all. A Roshan ping is the
 -- exception: the take needs the team. Bots beyond MaxDistance, and in the laning stage a support off the lane
 -- farther than FAR_SUPPORT from a push, are not asked either ("far").
--- Force near: every bot within FORCE_NEAR_RADIUS or at / on the ordered lane; force all: every bot. A Roshan order
--- is the same exception under force near: every living bot, wherever it is (live game 1207f6c, 67:10: `!rosh` is
--- force near, the team pushed mid ~6900 from the pit, and it got `refuse why=nobody-free`, while one ask ping on the
--- pit 3 s later went with two bots; maintainer: "i typed !rosh ... they did not respond. only when i pinged roshan
--- they replied"). A dead bot still waits for force all. Both ignore
+-- Force near: every bot within FORCE_NEAR_RADIUS or at / on the ordered lane; force all: every bot. Both ignore
 -- `need` (a camp still takes one bot), MaxDistance and the far-support rule, and the bot's state (Rules.ForceAnswer:
 -- only dead, channelling and very low bots queue). A dead bot is not near anything: force near leaves it out.
 -- Returns obey (list of ids), queue (ids), ignore (list of { id =, why = }) and every candidate's answer in the
@@ -758,11 +754,15 @@ function Rules.PickResponders(kind, cands, need, ctx)
 	local function atLane(c)
 		return laneOrder and ((laning and c.lane == ctx.lane) or c.dist <= Rules.LANE_NEAR)
 	end
+	-- A Roshan order counts as near for every living bot, so force near (`!rosh`, two pings on the pit) takes the
+	-- whole team like one ask ping on the pit does (live game 1207f6c, 67:10: `!rosh` while the team pushed mid ~6900
+	-- from the pit got `refuse why=nobody-free`, one ask ping 3 s later went with two bots; maintainer: "i typed !rosh
+	-- ... they did not respond. only when i pinged roshan they replied"). A dead bot still waits for force all.
 	local function nearRange(c)
-		return c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
+		return kind == "rosh" or c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
 	end
 	local function forcedIn(c)
-		return tier == "force-all" or kind == "rosh" or nearRange(c)
+		return tier == "force-all" or nearRange(c)
 	end
 	local sorted = {}
 	for _, c in ipairs(cands or {}) do
