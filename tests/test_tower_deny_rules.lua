@@ -155,7 +155,8 @@ T.test("tower deny tick: a bot next to our tier 1 at 2% attacks it and logs why=
 		hp = 40,
 		hero = false,
 	})
-	Stub.towers[bot:GetTeam()][1] = tower
+	-- The engine's tower ids go by lane: TOWER_MID_1 is 3 (id 1 is TOWER_TOP_2, a tier 2 the rule never denies).
+	Stub.towers[bot:GetTeam()][3] = tower
 	local attacked = nil
 	bot.Action_AttackUnit = function(_, target)
 		attacked = target
