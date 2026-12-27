@@ -28,3 +28,19 @@ T.test("outpost mode: the Tombstone run reads the enemy hero's HP, not the list"
 	T.ok(src:find("Fu.GetHP(nearbyEnemies) > 0.35", 1, true) == nil, "GetHP of the list is always 0")
 	T.ok(src:find("Fu.GetHP(nearbyEnemies[1]) > 0.35", 1, true) ~= nil)
 end)
+
+-- Game 250/276 (#546): the zombies' slow is modifier_undying_tombstone_zombie_deathstrike_slow_counter
+-- (abilities_english.txt "Deathlust Slow"; the logged modifier lists never show the name without _counter), so both
+-- Tombstone rules never ran.
+T.test("outpost mode: the Tombstone slow rules read the Deathlust _counter modifier", function()
+	local src = T.read("bots/mode_outpost_generic.lua")
+	T.ok(
+		src:find('"modifier_undying_tombstone_zombie_deathstrike_slow"', 1, true) == nil,
+		"the name without _counter never matches"
+	)
+	local count = 0
+	for _ in src:gmatch('HasModifier%("modifier_undying_tombstone_zombie_deathstrike_slow_counter"%)') do
+		count = count + 1
+	end
+	T.eq(count, 2, "the Think walk home / Tombstone hit and the desire's run")
+end)

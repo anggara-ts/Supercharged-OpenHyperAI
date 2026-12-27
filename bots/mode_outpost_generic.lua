@@ -1331,7 +1331,10 @@ function ThinkGeneralRoaming()
 		bot:Action_MoveToLocation(Fu.GetTeamFountain())
 		return true
 	end
-	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+	-- The zombies' Deathlust slow is modifier_undying_tombstone_zombie_deathstrike_slow_counter (abilities_english.txt
+	-- DOTA_Tooltip_modifier_undying_tombstone_zombie_deathstrike_slow_counter "Deathlust Slow"; the modifier lists of
+	-- game logs show only that name). The old name without _counter never matched, so these rules never ran (#546).
+	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow_counter") then
 		-- #185: a Tombstone within 400 that dies in 3 hits or fewer: kill it (it stops the zombies) instead of
 		-- running to the fountain slowed.
 		local tombstone, dist, hitsLeft = SpecialUnits.TombstoneToHitWhenSlowed(bot)
@@ -1993,7 +1996,8 @@ function ConsiderGeneralRoamingInConditions()
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
-		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+		-- Deathlust slow: the _counter name (see ThinkGeneralRoaming).
+		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow_counter") then
 			lastTombstoneSlowTime = DotaTime()
 			-- #185: no run while a nearly dead Tombstone is within 400 (team roam's Tombstone rule hits it).
 			local slowTombstone, slowDist, slowHits = SpecialUnits.TombstoneToHitWhenSlowed(bot)
