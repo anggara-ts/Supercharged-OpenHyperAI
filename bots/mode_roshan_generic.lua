@@ -234,21 +234,44 @@ local ACK_GRACE = 4
 -- ackSet: allies who acked inside the grace. A late joiner (decliner whose own mode ended) is
 -- welcome but not waited for: it is neither required nor counted as still walking, so the group
 -- that already gathered does not hold for it (it used to, up to the 40s cap).
-local function RoshanGather(pit, callAge, ackSet)
+-- humanSet: humans whose Roshan order ran during this gather (#306, game 273 t=3435-3501: the human who pinged Roshan,
+-- counted by the order's power read, went to `declined` after the grace and the take dropped `weak-group coming=4
+-- declined=weaver` three times). He stays acked for the gather when his order times out before the commit (an ask
+-- order lasts 25s). RoshanRules.GatherAcked, the same human rule as the power read (RoshanRules.HumanCounts).
+local function RoshanGather(pit, callAge, ackSet, humanSet)
 	-- #404 (game 131 28:35): the grouped ring, shared with the team commit and the wait-camp limit.
 	local ring = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules").GROUP_RING
 	ackSet = ackSet or {}
+	humanSet = humanSet or {}
 	local grouped, pending, required = 0, 0, 0
 	local declined = {}
 	local coming = {}
 	local players = GetTeamPlayers(GetTeam())
+	local _, orderHuman = HumanOrders.TeamRoshCall()
 	for wasRoshanAlive = 1, #players do
 		local ally = GetTeamMember(wasRoshanAlive)
 		if AllyShouldJoin(ally) then
 			local dist = GetUnitToLocationDistance(ally, pit)
-			local acked = ally == bot or (ally:IsBot() and AllyActiveMode(ally) == BOT_MODE_ROSHAN)
-			local inGrace = (callAge or 0) < ACK_GRACE
 			local pid = ally:GetPlayerID()
+			local human = HumanOrders.IsHumanUnit(ally)
+			if human and orderHuman ~= nil and ally == orderHuman and not humanSet[pid] then
+				humanSet[pid] = true
+				-- Once per gather: [SHy-ROSH] gather-human-ack hero=<human> dist= age=.
+				RoshLog(
+					"gather-human-ack hero=%s dist=%.0f age=%.0f",
+					(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+					dist,
+					callAge or 0
+				)
+			end
+			local acked = RoshanRules.GatherAcked({
+				self = ally == bot,
+				human = human,
+				ordered = humanSet[pid] == true,
+				atPit = dist <= RoshanRules.HUMAN_AT_PIT_RANGE,
+				roshMode = not human and AllyActiveMode(ally) == BOT_MODE_ROSHAN,
+			})
+			local inGrace = (callAge or 0) < ACK_GRACE
 			if inGrace and (acked or dist <= ring) then
 				ackSet[pid] = true
 			end
@@ -1498,13 +1521,15 @@ function Think()
 		bot._roshGatherAt = now
 		bot._roshCommitUntil = nil
 		bot._roshAckSet = {}
+		bot._roshHumanSet = {}
 		bot._roshArmorPending = false
 	end
 	bot._roshThinkAt = now
 	bot._roshAckSet = bot._roshAckSet or {}
+	bot._roshHumanSet = bot._roshHumanSet or {}
 	-- (A drop of this bot holds Think above: the think-hold guard.)
 	local grouped, pending, required, declined, coming =
-		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet)
+		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet, bot._roshHumanSet)
 	local elapsed = now - bot._roshGatherAt
 	-- Nobody else acked: drop the call (no solo Roshan) and do not re-call for 30s.
 	if elapsed >= ACK_GRACE and required < 2 and not keepTake then
@@ -1536,7 +1561,8 @@ function Think()
 		return
 	end
 	-- The allies who acked are not enough to kill Roshan (the desire check counts every living
-	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
+	-- ally, decliners included): drop and do not re-call for 30s. Not once committed. The human whose Roshan order runs
+	-- is among them (RoshanGather's humanSet), as in the order's power read.
 	if
 		elapsed >= ACK_GRACE
 		and not keepTake

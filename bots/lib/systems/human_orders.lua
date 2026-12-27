@@ -890,8 +890,11 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 		if joins and ancientHeld and GetUnitToUnitDistance(ally, ancient) < 2500 then
 			joins = false
 		end
-		if joins and Orders.IsHumanUnit(ally) and ally ~= human then
-			joins = pit ~= nil and GetUnitToLocationDistance(ally, pit) <= RoshanRules.HUMAN_AT_PIT_RANGE
+		if joins and Orders.IsHumanUnit(ally) then
+			joins = RoshanRules.HumanCounts(
+				ally == human,
+				pit ~= nil and GetUnitToLocationDistance(ally, pit) <= RoshanRules.HUMAN_AT_PIT_RANGE
+			)
 		end
 		if joins then
 			heroes[#heroes + 1] = ally
@@ -2181,7 +2184,8 @@ function Orders.TeamRoshCall()
 	if ok and team ~= nil and team ~= GetTeam() then
 		return false
 	end
-	return order.tier == "ask" and "ping" or "order"
+	-- Second value: the human who made the order (RoshanGather counts him as coming, #306 game 273).
+	return order.tier == "ask" and "ping" or "order", order.from
 end
 
 -- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.

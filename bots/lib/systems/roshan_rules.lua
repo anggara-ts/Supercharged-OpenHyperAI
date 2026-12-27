@@ -208,7 +208,7 @@ RoshanRules.FINISH_HELP_RANGE = 4000
 -- 400-unit step from the bot's own spot every think walked the team home for 20s). Outside the 1600 pit ring.
 RoshanRules.HOLD_OUT_OFFSET = 1800
 -- A human standing this close to the pit counts in the take and its fit like a bot that acked (#306): the gather's own
--- grouped ring (1800 in RoshanGather), so the gather and the fit agree on who is there.
+-- grouped ring (2100, GatherCampRules.GROUP_RING, in RoshanGather), so a human the fit counts at the pit is grouped.
 RoshanRules.HUMAN_AT_PIT_RANGE = 1800
 -- Allies in Roshan mode this close to the pit count in the commit fit (#12, game 092: the fit used 1800, so a fifth
 -- hero 2150-2240 away was left out and the take dropped tank-short).
@@ -283,6 +283,30 @@ function RoshanRules.CountsForTake(s)
 		return s.pinged == true or s.acked == true or s.onTheWay == true
 	end
 	return s.acked == true or s.onTheWay == true
+end
+
+-- Does a human count as coming to Roshan? (#306, game 273 t=3435-3501: the human pinged Roshan, the order's power read
+-- counted him, `human-order-power ok=yes n=5`, but the gather put him in `declined` after its 4s grace and dropped the
+-- take three times as `weak-group coming=4 declined=weaver`.) He counts when his Roshan order runs, or ran earlier in
+-- this gather (ordered), or he stands within HUMAN_AT_PIT_RANGE of the pit (atPit). The order's power read
+-- (human_orders.lua RoshanPower) and the gather (mode_roshan_generic.lua RoshanGather) both ask this, so they count the
+-- same humans.
+function RoshanRules.HumanCounts(ordered, atPit)
+	return ordered == true or atPit == true
+end
+
+-- Has this ally acked the bot's Roshan gather (it waits for it and counts its damage)? s.self: the bot itself, s.human: a
+-- human hero (his active mode is no answer: HumanCounts with s.ordered, s.atPit), else a bot that is in Roshan mode
+-- (s.roshMode).
+function RoshanRules.GatherAcked(s)
+	s = s or {}
+	if s.self then
+		return true
+	end
+	if s.human then
+		return RoshanRules.HumanCounts(s.ordered, s.atPit)
+	end
+	return s.roshMode == true
 end
 
 -- A walk plus the kill plus WALK_MARGIN seconds has to fit in the window the call already uses (kill time left plus
