@@ -78,6 +78,11 @@ function Window.Think(bot, attackRange)
 	end
 	local now = DotaTime()
 	local target = trade.target
+	if trade.openedAt == nil and (trade.untilTime or now) <= now then
+		-- Expired before the laning Think ran (another mode held the bot): dropped with no lines.
+		bot._laneTrade = nil
+		return false
+	end
 	if trade.openedAt == nil then
 		trade.openedAt, trade.hits, trade.lastAttack = now, 0, bot:GetLastAttackTime()
 		trade.name = ShortName(target)

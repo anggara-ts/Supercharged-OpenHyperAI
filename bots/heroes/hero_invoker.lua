@@ -1258,8 +1258,15 @@ function X.SnapEval(target)
 end
 -- The lane rule's verdict on a Cold Snap at target this frame; a skip prints at most every 10 s.
 function X.SnapLaneOk(target)
+	-- Not while Cold Snap needs an Invoke that is cooling down (the desire would hold every think and starve the rest).
+	if not X.OnSlotOrInvokable(coldSnapAbility) then
+		return false
+	end
 	local eval = snap.eval
-	if eval == nil or eval.target ~= target or eval.at ~= DotaTime() then
+	local now = DotaTime()
+	-- The same frame's verdict, or a no-go of the last 0.3 s for the same target (the count scans creeps and towers;
+	-- the bot printed [SHy-PERF] over-budget in the live game).
+	if eval == nil or eval.target ~= target or (eval.at ~= now and (eval.go or now - eval.at > 0.3)) then
 		eval = X.SnapEval(target)
 	end
 	if not eval.go and DotaTime() - snap.skipAt >= 10 then
@@ -1448,6 +1455,11 @@ function X.SnapTick()
 	end
 	snap.track = nil
 	bot._invokerSnap = nil
+	local trade = bot._laneTrade
+	if type(trade) == "table" and trade.openedAt == nil and trade.target == target then
+		-- The laning Think never ran for it (another mode held the bot): no window lines for a trade that did not run.
+		bot._laneTrade = nil
+	end
 	print(
 		string.format(
 			"[SHy-INVOKER] t=%.0f invoker snap act=end src=%s target=%s dur=%.1f freezes=%d ownHits=%d hpLost=%.0f why=%s",
@@ -2627,6 +2639,10 @@ function X.LaneForgeSpirit()
 		and GetUnitToUnitDistance(bot, target) <= PlayRules.FORGE_OPEN_RANGE
 		and hpRatio >= PlayRules.STANDBY_LANE_HP
 		and not X.IsLastHitting()
+		-- Both on the slots (the standby pair): an opener that needs an Invoke would wait on its cooldown every think,
+		-- starve the spells below it and push Cold Snap off.
+		and X.IsAbilityAvailableOnSlots(forgeSpiritAbility)
+		and X.IsAbilityAvailableOnSlots(coldSnapAbility)
 		and X.CanAbilityPossiblyBeCasted(coldSnapAbility)
 		and TowerReach.HeroAttackBlocked(bot, target, bot:GetAttackRange()) ~= true
 		and bot:GetMana()
@@ -2636,6 +2652,10 @@ function X.LaneForgeSpirit()
 				coldSnapAbility:GetManaCost()
 			)
 	then
+		if DotaTime() - (snap.forgeLogAt or -100) < 5 then
+			return true
+		end
+		snap.forgeLogAt = DotaTime()
 		print(
 			string.format(
 				"[SHy-INVOKER] t=%.0f invoker forge act=open target=%s dist=%.0f mana=%.0f",
@@ -2650,6 +2670,12 @@ function X.LaneForgeSpirit()
 	return isAttacking
 		and mpRatio >= PlayRules.LANE_SWING_MANA
 		and bot:GetMana() - forgeSpiritAbility:GetManaCost() >= laningManaReserve
+		and X.OnSlotOrInvokable(forgeSpiritAbility)
+end
+-- On a slot, or Invoke ready to put it there: a lane rule that returns a desire for a spell he cannot reach would hold
+-- every think while Invoke cools down.
+function X.OnSlotOrInvokable(ability)
+	return X.IsAbilityAvailableOnSlots(ability) or invokeAbility:IsFullyCastable()
 end
 -- Alacrity on himself inside his own lane Cold Snap: the snap is on its target, the count gave him two hits or more,
 -- Exort or Wex is 3 or more, and the snap's mana reserve stays.
@@ -2662,7 +2688,10 @@ function X.SnapAlacrity()
 	if eval == nil or (eval.own or 0) < PlayRules.ALACRITY_MIN_OWN_HITS then
 		return false
 	end
-	if math.max(exortAbility:GetLevel(), wexAbility:GetLevel()) < PlayRules.ALACRITY_ORB_LEVEL then
+	if
+		math.max(exortAbility:GetLevel(), wexAbility:GetLevel()) < PlayRules.ALACRITY_ORB_LEVEL
+		or not X.OnSlotOrInvokable(alacrityAbility)
+	then
 		return false
 	end
 	return bot:GetMana() - alacrityAbility:GetManaCost()
