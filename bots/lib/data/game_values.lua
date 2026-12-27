@@ -6,9 +6,7 @@
 -- Tower[tier]: scripts/npc/npc_units.txt, npc_dota_goodguys_tower<tier>_<lane> (both teams, every lane alike).
 -- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues
 -- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and
--- npc_abilities.txt; a list is per ability level, one number is the same on every level. 740 abilities.
--- Some abilities carry more keys (the tool's MANIFEST.ability.keys); Invoker's are per orb level (quas / wex /
--- exort level, the game's levelkey), not per ability level.
+-- npc_abilities.txt; a list is per ability level, one number is the same on every level. 738 abilities.
 local GameValues = {}
 
 GameValues.source = "2026-12-11"
@@ -3021,16 +3019,6 @@ GameValues.Ability = {
 
 GameValues.Item = {}
 
--- Unit[name]: scripts/npc/npc_units.txt, the non-hero units the code names (the tool's MANIFEST.unit).
-GameValues.Unit = {
-	npc_dota_invoker_forged_spirit = {
-		AttackAnimationPoint = 0.2,
-		AttackRate = 1.35,
-		MovementSpeed = 320,
-		ProjectileSpeed = 1000,
-	},
-}
-
 local function atLevel(value, level)
 	if type(value) ~= "table" then
 		return value
@@ -3068,5 +3056,17 @@ function GameValues.TowerDps(tier)
 	local damage = (tower.AttackDamageMin + tower.AttackDamageMax) / 2
 	return damage * (tower.BaseAttackSpeed / 100) / tower.AttackRate
 end
+
+-- Ability[] also holds the tool's MANIFEST.ability.keys: 8 abilities, 2 of them only for these keys (not in the
+-- count above). Invoker's are per orb level (quas / wex / exort level, the game's levelkey), not per ability level.
+-- Unit[name]: scripts/npc/npc_units.txt, the non-hero units the code names (the tool's MANIFEST.unit).
+GameValues.Unit = {
+	npc_dota_invoker_forged_spirit = {
+		AttackAnimationPoint = 0.2,
+		AttackRate = 1.35,
+		MovementSpeed = 320,
+		ProjectileSpeed = 1000,
+	},
+}
 
 return GameValues
