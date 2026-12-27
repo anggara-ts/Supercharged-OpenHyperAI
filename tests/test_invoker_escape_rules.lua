@@ -58,13 +58,61 @@ T.test("invoker escape: no hero hit within 1200, no Ghost Walk", function()
 	T.eq(why, "no-hit")
 end)
 
-T.test("invoker escape: the laning guard keeps Ghost Walk for under 70% HP", function()
+-- #592 round 3: the laning stage goes through LaneGhostWalk. Wex 1 / Quas 2 values from the game file (self_slow -20,
+-- area_of_effect 450).
+local function lane(extra)
+	local s = { hp = 0.35, enemiesNear = 1, hitters = { { dist = 300, range = 425 } }, selfSlow = -20, aura = 450 }
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("invoker escape: lane Ghost Walk, the 6:11 cast (HP 0.69, Weaver 695 away) is skipped", function()
 	local R = rules()
-	local go, why = R.EscapeGhostWalk(facts({ laning = true, hp = 0.75 }))
+	-- Live game on test/next 089efa0, t=371: hp 0.69, one Weaver (attack range 425, reach 575) 695 away, Wex 1.
+	local s = lane({ hp = 0.69, hitters = { { dist = 695, range = 425 } } })
+	local go, why, over = R.LaneGhostWalk(s)
 	T.eq(go, false)
-	T.eq(why, "laning")
-	go = R.EscapeGhostWalk(facts({ laning = true, hp = 0.5 }))
+	T.eq(why, "lane-safe")
+	T.eq(over, 120, "695 - max(450, 425 + 150)")
+	-- The same through the escape rule: running, laning.
+	go, why = R.EscapeGhostWalk(facts({ laning = true, hp = 0.69, hitDist = 695, lane = s }))
+	T.eq(go, false)
+	T.eq(why, "lane-safe")
+end)
+
+T.test("invoker escape: lane Ghost Walk when hurt and hit inside the aura, or ganked", function()
+	local R = rules()
+	local go, why, over = R.LaneGhostWalk(lane())
 	T.eq(go, true)
+	T.eq(why, "lane-hurt")
+	T.eq(over, -275)
+	-- Hurt, hitter in reach (500 <= 575) but outside the 450 aura at Wex 1: Ghost Walk would slow him for nothing.
+	go = R.LaneGhostWalk(lane({ hitters = { { dist = 500, range = 425 } } }))
+	T.eq(go, false)
+	-- The same at Wex 5 (self_slow 0): no slow, so the reach is enough.
+	go = R.LaneGhostWalk(lane({ hitters = { { dist = 500, range = 425 } }, selfSlow = 0 }))
+	T.eq(go, true)
+	-- Two hitters in reach, both outside the aura: cast.
+	go = R.LaneGhostWalk(lane({ hitters = { { dist = 500, range = 425 }, { dist = 520, range = 600 } } }))
+	T.eq(go, true)
+	-- Healthy but two enemy heroes within 900 and one hit him close: a gank.
+	go, why = R.LaneGhostWalk(lane({ hp = 0.8, enemiesNear = 2 }))
+	T.eq(go, true)
+	T.eq(why, "lane-gank")
+	-- Healthy, one enemy hero: never.
+	go, why = R.LaneGhostWalk(lane({ hp = 0.8 }))
+	T.eq(go, false)
+	T.eq(why, "lane-safe")
+	-- Nobody hit him: no cast, no gap.
+	go, why, over = R.LaneGhostWalk(lane({ hitters = {} }))
+	T.eq(go, false)
+	T.eq(over, nil)
+	-- Through the escape rule: why comes from the lane rule.
+	go, why = R.EscapeGhostWalk(facts({ laning = true, hp = 0.35, hitDist = 300, lane = lane() }))
+	T.eq(go, true)
+	T.eq(why, "lane-hurt")
 end)
 
 T.test("invoker escape: the self slow skips only when it leaves him slower than a close chaser", function()

@@ -39,7 +39,7 @@ T.test("invoker standby: Cold Snap + Forge Spirit early (Quas-Exort), Meteor pai
 	T.eq(table.concat(R.StandbyPair(3, 2, 4), "+"), "ColdSnap+ChaosMeteor", "Meteor learnable, Wex under 4")
 	T.eq(table.concat(R.StandbyPair(4, 4, 6), "+"), "Tornado+ChaosMeteor")
 	T.eq(table.concat(R.StandbyPair(2, 3, 0), "+"), "ColdSnap+Tornado", "QW build, no Exort")
-	T.eq(table.concat(R.StandbyPair(3, 4, 1), "+"), "ColdSnap+Tornado", "QW build, Exort behind Wex")
+	T.eq(table.concat(R.StandbyPair(3, 4, 1), "+"), "ColdSnap+Alacrity", "QW build, Exort trained behind Wex")
 	T.eq(table.concat(R.StandbyPair(1, 0, 0), "+"), "ColdSnap")
 	T.eq(#R.StandbyPair(0, 1, 0), 0)
 end)
@@ -138,4 +138,101 @@ T.test("invoker hunt: holds until 450 away, opens when the walk breaks, drops at
 	act, why = R.HuntKeep({ dist = 3000, timeLeft = 5, speed = 420, invisible = true })
 	T.eq(act, "drop")
 	T.eq(why, "too-far")
+end)
+
+-- #592 round 3: Cold Snap in lane. Quas 2 values from the game file (npc_dota_hero_invoker.txt 2026-12-11): duration 3.4,
+-- freeze_cooldown 0.77; Invoker attack range 600, attack point 0.4 at about 1.2 attack speed, projectile 900.
+local function snap(extra)
+	local s = {
+		duration = 3.4,
+		freezeCd = 0.77,
+		dist = 450,
+		attackRange = 600,
+		windUp = 0.33,
+		interval = 1.45,
+		projectile = 900,
+		targetSpeed = 300,
+		ownSpeed = 300,
+		chase = true,
+		spirits = {},
+		spiritRange = 360,
+		spiritMove = 320,
+		spiritRate = 1.35,
+		spiritPoint = 0.2,
+		allies = 0,
+		creeps = 0,
+	}
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("invoker snap: the t=141 cast from about 950 counts one freeze only", function()
+	local R = rules()
+	local procs, own = R.SnapHits(snap({ dist = 950 }))
+	T.eq(own, 0)
+	T.eq(procs, 1)
+	local go, why = R.SnapCast({ procs = procs, kills = false, mana = 400, cost = 100, reserve = 175 })
+	T.eq(go, false)
+	T.eq(why, "no-followup")
+end)
+
+T.test("invoker snap: two own hits in range make three freezes; a walking target past range gives one hit", function()
+	local R = rules()
+	local procs, own = R.SnapHits(snap())
+	T.eq(own, 2, "hits at 0.33 and 1.78 s; the second after 0.98 s of drift at 120 a second: 450 + 118 <= 600")
+	T.eq(procs, 3)
+	-- No chase: the target walks off at its full speed after the held 0.8 s, the second hit is out of range.
+	procs, own = R.SnapHits(snap({ chase = false }))
+	T.eq(own, 1)
+	T.eq(procs, 2)
+	-- Facing him or mid swing: no drift.
+	procs, own = R.SnapHits(snap({ chase = false, noDrift = true }))
+	T.eq(own, 2)
+	T.eq(procs, 3)
+end)
+
+T.test("invoker snap: Forged Spirits, allies and melee creeps add hits; the freeze cooldown caps the count", function()
+	local R = rules()
+	-- Out of his own range, two spirits 400 from the target (walk 40 / 320 s): 1 + floor((3.4 - 0.125 - 0.2) / 1.35) = 3
+	-- hits each.
+	local procs, own, spiritHits = R.SnapHits(snap({ dist = 900, spirits = { 400, 400 } }))
+	T.eq(own, 0)
+	T.eq(spiritHits, 6)
+	T.eq(procs, 1 + math.floor(3.4 / 0.77), "capped at duration / freeze_cooldown")
+	-- A spirit 800 away needs 1.4 s to walk: not counted.
+	procs, own, spiritHits = R.SnapHits(snap({ dist = 900, spirits = { 800 } }))
+	T.eq(spiritHits, 0)
+	T.eq(procs, 1)
+	local _, _, _, allyHits, creepHits = R.SnapHits(snap({ dist = 900, allies = 1, creeps = 2 }))
+	T.eq(allyHits, 2)
+	T.eq(creepHits, 6)
+end)
+
+T.test("invoker snap: the cast rule keeps mana, last hits and escapes; a kill goes", function()
+	local R = rules()
+	T.eq(R.SnapReserve(true, 175, 100), 175)
+	T.eq(R.SnapReserve(false, 175, 100), 100)
+	local base = { procs = 3, kills = false, mana = 400, cost = 100, reserve = 175 }
+	local function with(extra)
+		local s = {}
+		for key, value in pairs(base) do
+			s[key] = value
+		end
+		for key, value in pairs(extra) do
+			s[key] = value
+		end
+		return s
+	end
+	T.eq((R.SnapCast(base)), true)
+	T.eq(select(2, R.SnapCast(base)), "lane")
+	T.eq(select(2, R.SnapCast(with({ mana = 250 }))), "mana", "250 - 100 < 175")
+	T.eq(select(2, R.SnapCast(with({ lastHitting = true }))), "lasthit")
+	T.eq(select(2, R.SnapCast(with({ escape = true }))), "escape")
+	T.eq(select(2, R.SnapCast(with({ towerBlocked = true }))), "tower")
+	T.eq(select(2, R.SnapCast(with({ procs = 2 }))), "no-followup")
+	-- A kill goes with fewer freezes and under the reserve, but not into a last hit or an escape.
+	T.eq(select(2, R.SnapCast(with({ procs = 2, mana = 150, kills = true }))), "kill")
+	T.eq(select(2, R.SnapCast(with({ kills = true, escape = true }))), "escape")
 end)

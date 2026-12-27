@@ -14,8 +14,6 @@ Rules.HIT_RADIUS = 1200
 Rules.HIT_SECS = 2
 -- Hurt without a retreat: HP at or under this share, outnumbered (enemies >= allies near).
 Rules.HURT_HP = 0.4
--- In the laning stage Ghost Walk keeps the old guard: only under this HP.
-Rules.LANING_HP = 0.7
 -- A chaser this close: Ghost Walk is skipped when it leaves Invoker slower than the chaser.
 Rules.CLOSE_CHASER = 300
 -- The Wex orbs are set again at most this often (seconds).
@@ -25,8 +23,9 @@ Rules.ORB_EVERY = 0.8
 -- npc_dota_hero_invoker.txt (2026-12-11), invoker_ghost_walk: self_slow "-20 -15 -10 -5 0 5 10 15 20" (levelkey
 -- wexlevel), enemy_slow "-20 -25 ... -60" (levelkey quaslevel), area_of_effect 450; the datafeed (hero 74) agrees.
 -- Slower: his own change is negative and below the chaser's. With both orbs trained that never happens (Wex 1 and
--- Quas 1 tie at -20), so the skip only guards a read that is off (whether the bot API's GetSpecialValueFloat follows
--- the levelkey is unverified: the escape line prints both reads).
+-- Quas 1 tie at -20), so the skip only guards a value that is off. The bot API's GetSpecialValueFloat does not follow
+-- the levelkey (live game on test/next 089efa0: enemySlow=-20 at quas=2 and quas=3), so the hero file passes the
+-- generated table's values at his orb levels (GameValues, tools/game-values.js MANIFEST.ability.keys).
 function Rules.GhostWalkLeavesSlower(selfSlow, enemySlow)
 	if type(selfSlow) ~= "number" or type(enemySlow) ~= "number" then
 		return false
@@ -34,15 +33,69 @@ function Rules.GhostWalkLeavesSlower(selfSlow, enemySlow)
 	return selfSlow < 0 and selfSlow < enemySlow
 end
 
+-- Ghost Walk in the laning stage (#592 round 3; maintainer, live game on test/next 089efa0: "6:20 invoker ghost walk
+-- then appear"). t=371 there: `escape act=ghost-walk why=running hp=0.69 chaser=weaver dist=695 wex=1`; the old
+-- laning guard (HP under 0.7) let 0.69 through, Weaver (attack range 425) was out of reach and outside the 450 aura, and
+-- at Wex 1 Ghost Walk slows Invoker himself by 20%; a second later he was at 0.80 HP and last-hitting at t=386. It cost
+-- 175 mana, an Invoke and a 40 s cooldown for nothing. In the laning stage all of these must hold:
+--   1. HP at or under LANE_HURT_HP, or LANE_GANK_HEROES enemy heroes within LANE_GANK_RADIUS;
+--   2. a hero hit him in the last HIT_SECS from within its reach, max(LANE_MIN_REACH, its attack range + LANE_REACH_PAD);
+--   3. while Ghost Walk slows him (self_slow < 0: Wex 1-4, game file), that hitter is inside the slow aura
+--      (area_of_effect 450, npc_dota_hero_invoker.txt 2026-12-11), or two or more heroes hit him.
+Rules.LANE_HURT_HP = 0.4
+Rules.LANE_GANK_HEROES = 2
+Rules.LANE_GANK_RADIUS = 900
+Rules.LANE_MIN_REACH = 450
+Rules.LANE_REACH_PAD = 150
+
+-- s = {
+--   hp, enemiesNear   -- HP share; enemy heroes within LANE_GANK_RADIUS
+--   hitters           -- { { dist = , range = }, ... }: enemy heroes that hit him in the last HIT_SECS (range: their
+--                        attack range)
+--   selfSlow, aura    -- Ghost Walk's self_slow at his Wex level and its area_of_effect (the generated table)
+-- }
+-- Returns go, why (lane-hurt | lane-gank | lane-safe), over: the closest hitter's distance minus its reach (<= 0: in
+-- reach; nil: nobody hit him).
+function Rules.LaneGhostWalk(s)
+	local hurt = s.hp ~= nil and s.hp <= Rules.LANE_HURT_HP
+	local gank = (s.enemiesNear or 0) >= Rules.LANE_GANK_HEROES
+	local over, inReach, inAura = nil, 0, false
+	for _, hitter in ipairs(s.hitters or {}) do
+		local reach = math.max(Rules.LANE_MIN_REACH, (hitter.range or 0) + Rules.LANE_REACH_PAD)
+		local gap = (hitter.dist or math.huge) - reach
+		if over == nil or gap < over then
+			over = gap
+		end
+		if gap <= 0 then
+			inReach = inReach + 1
+			if s.aura ~= nil and (hitter.dist or math.huge) <= s.aura then
+				inAura = true
+			end
+		end
+	end
+	if not hurt and not gank then
+		return false, "lane-safe", over
+	end
+	if inReach == 0 then
+		return false, "lane-safe", over
+	end
+	if type(s.selfSlow) == "number" and s.selfSlow < 0 and not inAura and inReach < 2 then
+		return false, "lane-safe", over
+	end
+	return true, gank and "lane-gank" or "lane-hurt", over
+end
+
 -- s = {
 --   running    -- a retreat over moderate desire (Fu.IsRetreating) or a fresh duel leave
 --   hp         -- HP share
 --   outnumbered-- enemy heroes near >= allied heroes near (the bot counted)
 --   hitDist    -- distance to the nearest enemy hero that hit him in the last HIT_SECS (nil: none)
---   laning     -- laning stage
---   selfSlow, enemySlow -- Ghost Walk's reads (see GhostWalkLeavesSlower)
+--   laning     -- laning stage: Rules.LaneGhostWalk(s.lane) decides instead of the HP guard it replaced
+--   lane       -- LaneGhostWalk's facts
+--   selfSlow, enemySlow -- Ghost Walk's values at his orb levels (see GhostWalkLeavesSlower)
 -- }
--- Returns go, why. An attack swing does not stop it (the old rule's `not isAttacking`).
+-- Returns go, why, over (LaneGhostWalk's, in the laning stage). An attack swing does not stop it (the old rule's
+-- `not isAttacking`).
 function Rules.EscapeGhostWalk(s)
 	local hurt = s.hp ~= nil and s.hp <= Rules.HURT_HP and s.outnumbered == true
 	if not s.running and not hurt then
@@ -51,13 +104,18 @@ function Rules.EscapeGhostWalk(s)
 	if s.hitDist == nil or s.hitDist > Rules.HIT_RADIUS then
 		return false, "no-hit"
 	end
-	if s.laning and (s.hp == nil or s.hp >= Rules.LANING_HP) then
-		return false, "laning"
+	local why, over = s.running and "running" or "hurt", nil
+	if s.laning then
+		local go, laneWhy, laneOver = Rules.LaneGhostWalk(s.lane or {})
+		if not go then
+			return false, laneWhy, laneOver
+		end
+		why, over = laneWhy, laneOver
 	end
 	if s.hitDist <= Rules.CLOSE_CHASER and Rules.GhostWalkLeavesSlower(s.selfSlow, s.enemySlow) then
-		return false, "self-slow"
+		return false, "self-slow", over
 	end
-	return true, s.running and "running" or "hurt"
+	return true, why, over
 end
 
 -- The orb chooser's first branch while running: s = {

@@ -87,6 +87,10 @@ function Rules.StandbyPair(q, w, e)
 		return { "ColdSnap", "ForgeSpirit" }
 	end
 	if q >= 1 and w >= 1 then
+		-- Quas-Wex: Tornado until Exort is trained, then Alacrity (the Cold Snap -> Alacrity chain; #592 round 3).
+		if e >= 1 then
+			return { "ColdSnap", "Alacrity" }
+		end
 		return { "ColdSnap", "Tornado" }
 	end
 	if q >= 1 and e >= 1 then
@@ -118,6 +122,107 @@ function Rules.StandbyNext(s)
 		return nil, "keep-recent"
 	end
 	return missing, "missing"
+end
+
+-- Cold Snap in lane (#592 round 3) ----------------------------------------------------------------------------------
+-- Maintainer, live game on test/next 089efa0: "he often cast cold snap without follow up damages like auto attack or
+-- forge spirit hit nearby. or even his ally creep wave". t=141 there: a Cold Snap on Weaver from about 950 away while he
+-- was denying a creep, and no hit on her until t=191: 100 mana for one 28-damage freeze.
+-- Cold Snap (npc_dota_hero_invoker.txt 2026-12-11, invoker_cold_snap; the datafeed, hero 74, agrees): a freeze on the
+-- cast, then one more for each damage instance over damage_trigger 10, at most once per freeze_cooldown, for duration
+-- (duration 3.0-6.2, freeze_cooldown 0.80-0.56, freeze_damage 28-92 by Quas level; freeze_duration 0.4). So a Cold Snap
+-- pays by the hits that land on the target inside its duration.
+
+-- A lane Cold Snap needs at least this many freezes (the cast's own and two more), or a kill.
+Rules.SNAP_MIN_PROCS = 3
+-- Seconds the target cannot walk off at the start: the cast's freeze and the first hit's freeze (freeze_duration 0.4
+-- each).
+Rules.SNAP_HELD_SECS = 0.8
+-- When he may step after the target, he closes this share of his own speed (he stops to attack).
+Rules.SNAP_CHASE_SHARE = 0.6
+-- A spirit that needs more than this many seconds to walk into its attack range is not counted.
+Rules.SNAP_SPIRIT_WALK_SECS = 1
+-- Each allied hero hitting the target counts for this many hits.
+Rules.SNAP_ALLY_HITS = 2
+
+-- The follow-up hits that land on the target inside the Cold Snap, and the freezes they make. s = {
+--   duration, freezeCd                -- Cold Snap at his Quas level (the generated table)
+--   dist, attackRange                 -- Invoker to the target, his attack range
+--   windUp, interval, projectile      -- his attack point / attack speed, seconds per attack, projectile speed
+--   targetSpeed, ownSpeed             -- move speeds
+--   chase                             -- he may step after the target (HP, creeps, tower and hero counts, the caller)
+--   noDrift                           -- the target is mid swing or facing him: he does not walk off
+--   spirits                           -- { dist, ... }: his Forged Spirits' distances to the target
+--   spiritRange, spiritMove, spiritRate, spiritPoint -- spirit attack range (Quas), move speed, attack rate and point
+--   allies                            -- allied heroes attacking the target
+--   creeps                            -- our melee creeps hitting him for more than damage_trigger
+-- }
+-- Returns procs, own (his own hits), spiritHits, allyHits, creepHits.
+function Rules.SnapHits(s)
+	local duration = s.duration or 0
+	local drift = 0
+	if not s.noDrift then
+		drift = math.max(0, (s.targetSpeed or 0) - Rules.SNAP_CHASE_SHARE * (s.ownSpeed or 0) * (s.chase and 1 or 0))
+	end
+	local dist, range = s.dist or math.huge, s.attackRange or 0
+	local windUp, interval = s.windUp or 0, s.interval or math.huge
+	local own = 0
+	for k = 1, 20 do
+		local at = windUp + (k - 1) * interval
+		local gap = dist + math.max(0, at - Rules.SNAP_HELD_SECS) * drift
+		local land = at + (s.projectile and s.projectile > 0 and gap / s.projectile or 0)
+		if land > duration or gap > range then
+			break
+		end
+		own = k
+	end
+	local spiritHits = 0
+	for _, spiritDist in ipairs(s.spirits or {}) do
+		local walk = math.max(0, spiritDist - (s.spiritRange or 0)) / math.max(1, s.spiritMove or 1)
+		if walk <= Rules.SNAP_SPIRIT_WALK_SECS and (s.spiritRate or 0) > 0 then
+			spiritHits = spiritHits
+				+ math.max(0, 1 + math.floor((duration - walk - (s.spiritPoint or 0)) / s.spiritRate))
+		end
+	end
+	local allyHits = (s.allies or 0) * Rules.SNAP_ALLY_HITS
+	local creepHits = (s.creeps or 0) * math.floor(duration)
+	local followUps = own + spiritHits + allyHits + creepHits
+	local cap = (s.freezeCd or 0) > 0 and math.floor(duration / s.freezeCd) or 0
+	return 1 + math.min(followUps, cap), own, spiritHits, allyHits, creepHits
+end
+
+-- Mana kept after a lane Cold Snap: a Ghost Walk's once Wex is trained, else a second Cold Snap's (the costs are the API's
+-- GetManaCost reads: 175 and 100 in the game file). The file's old 280 made Forge Spirit + Cold Snap cost 455.
+function Rules.SnapReserve(wexTrained, ghostWalkCost, coldSnapCost)
+	if wexTrained then
+		return ghostWalkCost or 0
+	end
+	return coldSnapCost or 0
+end
+
+-- A lane Cold Snap. s = { procs, kills (the freezes plus his own hits kill), mana, cost, reserve, lastHitting (a timed
+-- last hit or deny is his), escape (the target is in an escape, or has one that may be ready), towerBlocked (hitting the
+-- target draws an enemy tower) }. Returns go, why: lane | kill | lasthit | escape | tower | mana | no-followup.
+function Rules.SnapCast(s)
+	if s.lastHitting then
+		return false, "lasthit"
+	end
+	if s.escape then
+		return false, "escape"
+	end
+	if s.kills then
+		return true, "kill"
+	end
+	if s.towerBlocked then
+		return false, "tower"
+	end
+	if (s.mana or 0) - (s.cost or 0) < (s.reserve or 0) then
+		return false, "mana"
+	end
+	if (s.procs or 0) < Rules.SNAP_MIN_PROCS then
+		return false, "no-followup"
+	end
+	return true, "lane"
 end
 
 -- The hunt under Ghost Walk ------------------------------------------------------------------------------------------
