@@ -208,6 +208,9 @@ T.test("invoker snap: Forged Spirits, allies and melee creeps add hits; the free
 	local _, _, _, allyHits, creepHits = R.SnapHits(snap({ dist = 900, allies = 1, creeps = 2 }))
 	T.eq(allyHits, 2)
 	T.eq(creepHits, 6)
+	-- An Urn on him ticks once a second: floor(3.4) = 3 hits.
+	local _, _, _, _, dotHits = R.SnapHits(snap({ dist = 900, dots = 1 }))
+	T.eq(dotHits, 3)
 end)
 
 T.test("invoker snap: the cast rule keeps mana, last hits and escapes; a kill goes", function()

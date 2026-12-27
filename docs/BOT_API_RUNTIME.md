@@ -24,6 +24,11 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   (+10 Eidolon attack speed) and Riki (+50 Smoke Screen radius). The talent's own `"value"` and `"bonus_<key>"` read 0
   (`talentValue=0.00 talentBonus=0.00` in every line), so a hero script adds nothing for the talent. Proven for flat
   links only; a percent link (Dawnbreaker's `"+80%"` hammer range and speed) is watched by `talent_watch.lua`.
+- **`GetSpecialValueFloat` ignores a `levelkey`** (#592). Invoker's spells key most values to an orb level
+  (`"enemy_slow" { "value" "-20 -25 -30 ..." "levelkey" "quaslevel" }`), and the API returned the first value at every
+  orb level: Ghost Walk `enemy_slow` read -20 at Quas 2 and Quas 3 in a game on test/next 089efa0 (the file says -25
+  and -30), `self_slow` -20 at Wex 1. So a value with a levelkey is read from `bots/lib/data/game_values.lua` at the
+  orb's level (`tools/game-values.js` MANIFEST.ability.keys); `[SHy-INVOKER] values` prints both reads per orb level.
 - **A bot's points from level 15** (#45, #488). Every hero with the attribute bonus (`special_bonus_attributes`) gets
   no point at hero levels 15-17 and 19-22: the game puts those seven levels into the attribute bonus by itself, before
   the script's next think (`[SHy-SKILL] level-up level=15 points=0 attr=1` ... `level=22 points=0 attr=7`, the same on

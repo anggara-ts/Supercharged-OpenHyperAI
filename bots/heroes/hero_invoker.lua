@@ -10,6 +10,11 @@ local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local EscapeRules = require(GetScriptDirectory() .. "/lib/systems/invoker_escape_rules")
 local PlayRules = require(GetScriptDirectory() .. "/lib/systems/invoker_play_rules")
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+local TowerReach = require(GetScriptDirectory() .. "/lib/systems/lane_tower_reach")
+-- The team's record of enemy escape casts (Weaver's Shukuchi, ...): a lane Cold Snap waits for the escape to be on
+-- cooldown (X.SnapEscape). The record needs the cast callback, installed here as Rubick does.
+local EnemySpells = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+EnemySpells.InstallCastProbe({})
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -253,10 +258,11 @@ function X.SpiritThink(spirit)
 	end
 	X.LogSpirits(spirit, act, hpShare, target)
 end
--- Invoker's hero target for the spirits: within 1600 of him, and not under an enemy tower near him unless it is nearly
+-- Invoker's hero target for the spirits: the hero his last Cold Snap is on while it lasts (#592 round 3: each spirit hit
+-- is a freeze), else his own hero target; within 1600 of him, and not under an enemy tower near him unless it is nearly
 -- dead (the old rule's tower guard).
 function X.SpiritHeroTarget()
-	local target = Fu.GetProperTarget(bot)
+	local target = X.SnappedTarget() or Fu.GetProperTarget(bot)
 	if not Fu.IsValidHero(target) or target:GetTeam() == GetTeam() or GetUnitToUnitDistance(bot, target) > 1600 then
 		return nil
 	end
@@ -356,6 +362,10 @@ local spiritLog = { act = nil, at = {}, seen = {} }
 function X.LogSpirits(spirit, act, hpShare, target)
 	local now = DotaTime()
 	spiritLog.seen[spirit] = now
+	-- Shared on the bot handle: bot_generic.lua and ability_item_usage_generic.lua each load their own copy of this
+	-- file (dofile), and the spirits think in the first while the Cold Snap count runs in the second.
+	bot._invokerSpirits = bot._invokerSpirits or {}
+	bot._invokerSpirits[spirit] = now
 	if act == spiritLog.act or now - (spiritLog.at[act] or -100) < 3 then
 		return
 	end
@@ -383,6 +393,20 @@ function X.LogSpirits(spirit, act, hpShare, target)
 			GetUnitToUnitDistance(spirit, bot)
 		)
 	)
+end
+-- His living Forged Spirits: the ones whose think ran in the last second (X.SpiritThink every 0.3 s; bot._invokerSpirits
+-- is the copy shared between the two loads of this file).
+function X.LiveSpirits()
+	local now, out = DotaTime(), {}
+	local seen = bot._invokerSpirits or {}
+	for unit, at in pairs(seen) do
+		if now - at > 5 then
+			seen[unit] = nil
+		elseif now - at <= 1 and not unit:IsNull() and unit:IsAlive() then
+			out[#out + 1] = unit
+		end
+	end
+	return out
 end
 local quasAbility = SafeAbility(bot:GetAbilityByName("invoker_quas"), "invoker_quas", "invoker")
 local wexAbility = SafeAbility(bot:GetAbilityByName("invoker_wex"), "invoker_wex", "invoker")
@@ -508,11 +532,19 @@ local isTeamFight
 local isRunning
 local isRetreatOrLeave
 local lastEscapeOrbTime = -100
-local escapeGhostWalkAt = -100
 local escapeOrbPending = false
 local lastEscapeLogTime = {}
+-- Ghost Walk casts as the game shows them (X.GhostWalkEffect): the cooldown's rising edge is the cast, whoever ordered
+-- it. orderSrc / orderAt: the last Ghost Walk order (escape, lane, legacy, hunt); over: the last lane rule's gap.
+local gw = { cdWas = 0, castAt = nil, src = "-", seen = false, orderSrc = "-", orderAt = -100, over = nil }
+-- Cold Snap in lane (#592 round 3): plan (the last cast decision, for the cast line), track (the snap in flight, for
+-- the end line), eval (this frame's lane verdict), skipAt (the skip line's throttle), values (the values line's key).
+local snap = { plan = nil, track = nil, eval = nil, skipAt = -100, values = nil }
 function X.SkillsComplement()
 	CheckAbilityUsage()
+	-- Effects first: an order in flight makes CanNotUseAbility true, and the Ghost Walk and Cold Snap lines must still
+	-- see the cast land (live game on test/next 089efa0: no ghost-walk-on after the t=371 cast).
+	X.TickEffects()
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -527,15 +559,14 @@ function X.SkillsComplement()
 	nearbyAllies = Fu.GetNearbyHeroes(bot, 1600, false)
 	isLaningPhase = Fu.IsInLaningPhase(bot)
 	isRunning, isRetreatOrLeave = X.IsRunning()
-	X.LogEscapeEffect()
-	if
-		bot:HasModifier(modifierGhostWalkSelf)
-		and not bot:HasModifier("modifier_item_dustofappearance")
-		and isRunning
-	then
-		-- The orbs and Invoke carry DOTA_ABILITY_BEHAVIOR_IGNORE_INVISIBLE (npc_dota_hero_invoker.txt): Wex orbs do
-		-- not break the Ghost Walk.
-		X.ConsiderEscapeOrbs()
+	if X.InvisHold() then
+		-- No spell, item or Invoke while invisible in Ghost Walk (maintainer, 2026-12-27). The orbs carry
+		-- DOTA_ABILITY_BEHAVIOR_IGNORE_INVISIBLE (npc_dota_hero_invoker.txt): the Wex presses of a run stay.
+		if isRunning then
+			X.ConsiderEscapeOrbs()
+		end
+		-- The hunt still keeps its state (open / drop lines); it casts nothing while he is invisible.
+		X.ConsiderHunt()
 		return
 	end
 	-- A walk to a lone enemy hero under Ghost Walk (X.ConsiderHunt): no spell breaks it before he is close.
@@ -547,7 +578,7 @@ function X.SkillsComplement()
 		return
 	end
 	botTarget = context.target
-	tornadoLiftDuration = tornadoAbility:GetSpecialValueFloat("lift_duration")
+	tornadoLiftDuration = X.TornadoLift()
 	ConsiderFirstSpell()
 	X.ConsiderClearActions()
 	X.ConsiderPreInvoke()
@@ -720,37 +751,6 @@ function X.SkillsComplement()
 		X.CastInvokerSpell(iceWallAbility)
 		return
 	end
-	if
-		isLaningPhase
-		and bot:GetLevel() >= 2
-		and bot:GetLevel() <= 12
-		and hpRatio > 0.75
-		and #nearbyEnemies <= #nearbyAllies
-		and not isRetreating
-		and not isEngaging
-		and not isTeamFight
-	then
-		local nearbyLaneCreeps = bot:GetNearbyLaneCreeps(300, true)
-		local enemyTowers = bot:GetNearbyTowers(700, true)
-		if nearbyLaneCreeps ~= nil and #nearbyLaneCreeps > 3 and enemyTowers ~= nil and #enemyTowers >= 1 then
-			return
-		end
-		for _, enemyHero in pairs(nearbyEnemies) do
-			if
-				Fu.IsValidHero(enemyHero)
-				and hpRatio >= Fu.GetHP(enemyHero)
-				and bot:GetAttackTarget() ~= enemyHero
-				and (
-					bot:HasModifier(modifierAlacrity)
-					or enemyHero:HasModifier(modifierColdSnapFreeze)
-					or enemyHero:HasModifier(modifierChaosMeteorBurn)
-				)
-			then
-				bot:ActionQueue_AttackUnit(enemyHero, true)
-				return
-			end
-		end
-	end
 end
 function X.ConsiderInvoke()
 	if not invokeAbility:IsFullyCastable() then
@@ -863,6 +863,7 @@ local standbyAbility = {
 	ForgeSpirit = forgeSpiritAbility,
 	Tornado = tornadoAbility,
 	ChaosMeteor = chaosMeteorAbility,
+	Alacrity = alacrityAbility,
 }
 local lastInvokeTime = {}
 local standbyLog = { sig = nil, at = -100 }
@@ -873,11 +874,18 @@ function X.SlotKey(slot)
 	end
 	return spellKeyByAbilityName[ability:GetName()]
 end
+-- The lane exception (#592 round 3): in a 1v1 lane an enemy hero is almost always within 1600, so the pair was rarely
+-- held. Invoke takes 7 - 0.3 per orb level (6.4 s at level 2, longer than a Cold Snap), so both spells of a trade must
+-- be on the slots first. In the laning stage he invokes with an enemy hero near while his HP is at least
+-- PlayRules.STANDBY_LANE_HP (the hero hit check still holds: not hit by a hero for 3 s).
+function X.StandbyInLane()
+	return isLaningPhase == true and (hpRatio or 0) >= PlayRules.STANDBY_LANE_HP
+end
 function X.ConsiderStandby()
 	if
 		not invokeAbility:IsFullyCastable()
 		or isRunning
-		or (nearbyEnemies ~= nil and #nearbyEnemies > 0)
+		or (nearbyEnemies ~= nil and #nearbyEnemies > 0 and not X.StandbyInLane())
 		or bot:WasRecentlyDamagedByAnyHero(3)
 		or X.IsBusyWithAbility()
 	then
@@ -1002,6 +1010,12 @@ function X.CastInvokerSpell(ability, target)
 	if X.IsAbilityReadyForCast(ability) then
 		log("%s - Invoker has it on slot, going to cast %s", DotaTime(), abilityName)
 		bot:Action_ClearActions(false)
+		if ability == ghostWalkAbility then
+			-- The order goes out now: the cooldown edge that follows is this order's (X.GhostWalkEffect).
+			gw.orderAt = DotaTime()
+		elseif ability == coldSnapAbility then
+			X.SnapCastOut(target)
+		end
 		if abilityName == cataclysmName then
 			bot:ActionQueue_UseAbilityOnEntity(ability, bot)
 		elseif ability == forgeSpiritAbility or ability == iceWallAbility or ability == ghostWalkAbility then
@@ -1049,12 +1063,23 @@ function X.ConsiderColdSnap()
 			and (not isLaningPhase or isLaningPhase and Fu.GetManaAfter(coldSnapAbility:GetManaCost()) > 0.5 or Fu.GetHP(
 				enemyHero
 			) < 0.5)
-			and (enemyHero:IsChanneling() or enemyHero:HasModifier("modifier_item_urn_damage") or enemyHero:HasModifier(
-				"modifier_item_spirit_vessel_damage"
-			) or enemyHero:HasModifier("modifier_invoker_chaos_meteor_burn") or Fu.IsChasingTarget(bot, enemyHero))
 			and not Fu.IsSuspiciousIllusion(enemyHero)
 		then
-			return BOT_ACTION_DESIRE_HIGH, enemyHero
+			-- A channel is interrupted in any stage.
+			if enemyHero:IsChanneling() then
+				return X.SnapGo("channel", enemyHero)
+			end
+			local burning = enemyHero:HasModifier("modifier_item_urn_damage")
+				or enemyHero:HasModifier("modifier_item_spirit_vessel_damage")
+				or enemyHero:HasModifier("modifier_invoker_chaos_meteor_burn")
+			if not isLaningPhase and (burning or Fu.IsChasingTarget(bot, enemyHero)) then
+				return X.SnapGo("fight", enemyHero)
+			end
+			-- In lane a damage over time is a follow-up (each tick a freeze), the chase is not (#592 round 3: the t=141
+			-- cast from about 950 was likely this chase branch): the lane rule counts the ticks.
+			if isLaningPhase and burning and X.SnapLaneOk(enemyHero) then
+				return X.SnapGo(snap.eval.src, enemyHero)
+			end
 		end
 	end
 	if isEngaging then
@@ -1063,14 +1088,14 @@ function X.ConsiderColdSnap()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange - rangeBuffer)
 			and not Fu.IsSuspiciousIllusion(botTarget)
-			and (
-				not isLaningPhase
-				or isLaningPhase and Fu.GetManaAfter(coldSnapAbility:GetManaCost()) > 0.5 and isAttacking
-				or isLaningPhase and mpRatio > 0.5 and Fu.IsAttacking(botTarget)
-				or Fu.GetHP(botTarget) < 0.5
-			)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget
+			if isLaningPhase then
+				if X.SnapLaneOk(botTarget) then
+					return X.SnapGo(snap.eval.src, botTarget)
+				end
+			else
+				return X.SnapGo("fight", botTarget)
+			end
 		end
 	end
 	if Fu.IsLaning(bot) then
@@ -1083,15 +1108,11 @@ function X.ConsiderColdSnap()
 		if
 			Fu.IsValidHero(enemyHero)
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
-			and Fu.IsInRange(bot, enemyHero, bot:GetAttackRange() - rangeBuffer)
+			and Fu.IsInRange(bot, enemyHero, castRange - rangeBuffer)
 			and not Fu.IsSuspiciousIllusion(enemyHero)
-			and bot:GetMana() - coldSnapAbility:GetManaCost() >= laningManaReserve
-			and (
-				Fu.GetManaAfter(coldSnapAbility:GetManaCost()) > 0.4 and isAttacking
-				or mpRatio > 0.5 and Fu.IsAttacking(enemyHero)
-			)
+			and X.SnapLaneOk(enemyHero)
 		then
-			return BOT_ACTION_DESIRE_HIGH, enemyHero, "对线消耗:" .. Fu.Chat.GetNormName(enemyHero)
+			return X.SnapGo(snap.eval.src, enemyHero)
 		end
 	end
 	if isRetreating then
@@ -1110,16 +1131,336 @@ function X.ConsiderColdSnap()
 			and not Fu.IsSuspiciousIllusion(enemyHero)
 		then
 			if bot:WasRecentlyDamagedByAnyHero(2) then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero
+				return X.SnapGo("retreat", enemyHero)
 			end
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
 		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget
+			return X.SnapGo("rosh", botTarget)
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
+end
+-- A Cold Snap decision: keeps what the cast line prints (X.SnapCastOut) and returns the desire and target. A lane
+-- decision's plan is the lane rule's (X.SnapLaneOk); another source's count is made once, when the order goes out.
+function X.SnapGo(src, target)
+	local eval = snap.eval
+	if eval ~= nil and (eval.target ~= target or eval.at ~= DotaTime()) then
+		eval = nil
+	end
+	snap.plan = { src = src, target = target, eval = eval, at = DotaTime() }
+	return BOT_ACTION_DESIRE_HIGH, target
+end
+-- The facts PlayRules.SnapHits counts for a Cold Snap on target now, and its verdict. Cached for the frame.
+function X.SnapEval(target)
+	local now = DotaTime()
+	local duration, freezeCd, freezeDamage = X.SnapValues()
+	local dist = GetUnitToUnitDistance(bot, target)
+	local attackRange = bot:GetAttackRange()
+	-- He may step after the target: healthy, few fresh enemy creeps on him, no tower, not outnumbered.
+	local freshCreeps = 0
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(500, true) or {}) do
+		if Fu.IsValid(creep) and Fu.GetHP(creep) > 0.5 then
+			freshCreeps = freshCreeps + 1
+		end
+	end
+	local towerBlocked = TowerReach.HeroAttackBlocked(bot, target, attackRange) == true
+	local chase = hpRatio >= 0.6 and freshCreeps <= 2 and not towerBlocked and #nearbyEnemies <= #nearbyAllies
+	local spirits = {}
+	for _, spirit in ipairs(X.LiveSpirits()) do
+		spirits[#spirits + 1] = GetUnitToUnitDistance(spirit, target)
+	end
+	local allies = 0
+	for _, allyHero in pairs(nearbyAllies or {}) do
+		if allyHero ~= bot and Fu.IsValidHero(allyHero) and allyHero:GetAttackTarget() == target then
+			allies = allies + 1
+		end
+	end
+	-- Our melee creeps hitting him for more than Cold Snap's damage_trigger after his armour.
+	local trigger = GameValues.Get("invoker_cold_snap", "damage_trigger") or 10
+	local creeps = 0
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, false) or {}) do
+		if
+			Fu.IsValid(creep)
+			and creep:GetAttackRange() < 300
+			and creep:GetAttackTarget() == target
+			and target:GetActualIncomingDamage(creep:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL) > trigger
+		then
+			creeps = creeps + 1
+		end
+	end
+	local dots = 0
+	for _, name in ipairs({
+		"modifier_item_urn_damage",
+		"modifier_item_spirit_vessel_damage",
+		"modifier_invoker_chaos_meteor_burn",
+	}) do
+		if target:HasModifier(name) then
+			dots = dots + 1
+		end
+	end
+	local spiritUnit = GameValues.Unit.npc_dota_invoker_forged_spirit
+	local procs, own, spiritHits, allyHits, creepHits = PlayRules.SnapHits({
+		duration = duration,
+		freezeCd = freezeCd,
+		dist = dist,
+		attackRange = attackRange,
+		windUp = bot:GetAttackPoint() / math.max(0.1, bot:GetAttackSpeed()),
+		interval = bot:GetSecondsPerAttack(),
+		projectile = bot:GetAttackProjectileSpeed(),
+		targetSpeed = target:GetCurrentMovementSpeed(),
+		ownSpeed = bot:GetCurrentMovementSpeed(),
+		chase = chase,
+		noDrift = Fu.IsAttacking(target) or target:IsFacingLocation(bot:GetLocation(), 30),
+		spirits = spirits,
+		spiritRange = X.OrbValue("invoker_forge_spirit", "spirit_attack_range", quasAbility),
+		spiritMove = spiritUnit.MovementSpeed,
+		spiritRate = spiritUnit.AttackRate,
+		spiritPoint = spiritUnit.AttackAnimationPoint,
+		allies = allies,
+		creeps = creeps,
+		dots = dots,
+	})
+	local damage = target:GetActualIncomingDamage(procs * freezeDamage, DAMAGE_TYPE_MAGICAL)
+		+ own * target:GetActualIncomingDamage(bot:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+	local go, why = PlayRules.SnapCast({
+		procs = procs,
+		kills = damage >= target:GetHealth(),
+		mana = bot:GetMana(),
+		cost = coldSnapAbility:GetManaCost(),
+		reserve = PlayRules.SnapReserve(
+			wexAbility:IsTrained(),
+			ghostWalkAbility:GetManaCost(),
+			coldSnapAbility:GetManaCost()
+		),
+		lastHitting = X.IsLastHitting(),
+		escape = X.SnapEscape(target, duration) ~= nil,
+		towerBlocked = towerBlocked,
+	})
+	snap.eval = {
+		target = target,
+		at = now,
+		go = go,
+		why = why,
+		src = why == "kill" and "kill" or "lane",
+		dist = dist,
+		procs = procs,
+		own = own,
+		spirits = #spirits,
+		spiritHits = spiritHits,
+		allyHits = allyHits,
+		creepHits = creepHits,
+		chase = chase,
+		duration = duration,
+	}
+	return snap.eval
+end
+-- The lane rule's verdict on a Cold Snap at target this frame; a skip prints at most every 10 s.
+function X.SnapLaneOk(target)
+	local eval = snap.eval
+	if eval == nil or eval.target ~= target or eval.at ~= DotaTime() then
+		eval = X.SnapEval(target)
+	end
+	if not eval.go and DotaTime() - snap.skipAt >= 10 then
+		snap.skipAt = DotaTime()
+		local why = eval.why
+		if why == "escape" then
+			why = "escape:" .. tostring(X.SnapEscape(target, eval.duration))
+		end
+		print(
+			string.format(
+				"[SHy-INVOKER] t=%.0f invoker snap act=skip why=%s target=%s dist=%.0f procs=%d self=%d spirits=%d chase=%s mana=%.0f",
+				DotaTime(),
+				why,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				eval.dist,
+				eval.procs,
+				eval.own,
+				eval.spirits,
+				tostring(eval.chase),
+				bot:GetMana()
+			)
+		)
+	end
+	return eval.go
+end
+-- A timed last hit or deny is his now (mode_laning_generic.lua's pick and attempt, read nil-safe).
+function X.IsLastHitting()
+	local pick = bot._lhPick
+	if type(pick) == "table" and Fu.IsValid(pick.creep) and pick.creep:IsAlive() then
+		return true
+	end
+	local attempt = bot._lhAttempt
+	return type(attempt) == "table" and DotaTime() - (attempt.at or -100) <= 2
+end
+-- The target is in an escape (EnemySpells.EscapeActive), or has a hero escape spell that may be ready inside the Cold
+-- Snap: not seen cast ("unknown") or its cooldown ends within duration. Returns the state ("active", "unknown",
+-- "ready", "short") or nil. Escape spells: EnemySpells.MODIFIERS (Weaver's Shukuchi, Puck's Phase Shift, ...).
+local escapeSpellsByHero = {}
+function X.SnapEscape(target, duration)
+	local name, now = target:GetUnitName(), DotaTime()
+	if EnemySpells.EscapeActive(target, name, now) ~= nil then
+		return "active"
+	end
+	local spells = escapeSpellsByHero[name]
+	if spells == nil then
+		spells = {}
+		for _, spell in pairs(EnemySpells.MODIFIERS) do
+			if string.find(spell, "^item_") == nil and target:GetAbilityByName(spell) ~= nil then
+				spells[#spells + 1] = spell
+			end
+		end
+		escapeSpellsByHero[name] = spells
+	end
+	for _, spell in ipairs(spells) do
+		local ability = target:GetAbilityByName(spell)
+		if ability ~= nil and not ability:IsNull() and ability:GetLevel() > 0 then
+			local state, entry = EnemySpells.State(name, spell, now)
+			if state ~= "cooldown" then
+				return state
+			end
+			if entry ~= nil and (entry.at or 0) + (entry.cooldown or 0) - now < (duration or 0) then
+				return "short"
+			end
+		end
+	end
+	return nil
+end
+-- The Cold Snap order goes out (X.CastInvokerSpell): the cast line, and the snap is tracked for the end line. Once per
+-- target per second (the order repeats until the cast lands).
+function X.SnapCastOut(target)
+	local now = DotaTime()
+	local track = snap.track
+	if track ~= nil and track.target == target and now - track.at < 1 then
+		return
+	end
+	local plan = snap.plan
+	if plan == nil or plan.target ~= target or now - plan.at > 1 then
+		plan = { src = "other", target = target }
+	end
+	if plan.eval == nil and Fu.IsValidHero(target) then
+		plan.eval = X.SnapEval(target)
+	end
+	local eval = plan.eval or {}
+	local name = Fu.IsValid(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-"
+	print(
+		string.format(
+			"[SHy-INVOKER] t=%.0f invoker snap act=cast src=%s target=%s dist=%.0f procs=%d self=%d spirits=%d allies=%d creeps=%d chase=%s mana=%.0f maxMana=%.0f",
+			now,
+			plan.src,
+			name,
+			eval.dist or -1,
+			eval.procs or -1,
+			eval.own or -1,
+			eval.spirits or -1,
+			eval.allyHits or -1,
+			eval.creepHits or -1,
+			tostring(eval.chase),
+			bot:GetMana(),
+			bot:GetMaxMana()
+		)
+	)
+	snap.track = {
+		target = target,
+		name = name,
+		src = plan.src,
+		at = now,
+		hp0 = Fu.IsValid(target) and target:GetHealth() or 0,
+		hpLast = Fu.IsValid(target) and target:GetHealth() or 0,
+		freezes = 0,
+		frozen = false,
+		seen = false,
+		ownHits = 0,
+		lastAttack = bot:GetLastAttackTime(),
+		duration = eval.duration or (X.SnapValues()),
+	}
+	bot._invokerSnap = { target = target, at = now }
+	-- A lane Cold Snap opens the trade window once its debuff reads on the target (X.SnapTick): an attack order before
+	-- that would replace the queued cast.
+	snap.track.trade = isLaningPhase == true and (plan.src == "lane" or plan.src == "kill")
+	snap.track.chase = eval.chase == true
+end
+-- The hero his Cold Snap is on now (nil: none): the spirits hit it first. bot._invokerSnap is shared between the two
+-- loads of this file (the spirits think in bot_generic.lua's copy).
+function X.SnappedTarget()
+	local shared = bot._invokerSnap
+	local target = type(shared) == "table" and shared.target or nil
+	if Fu.IsValidHero(target) and target:HasModifier(modifierColdSnap) then
+		return target
+	end
+	return nil
+end
+-- Every think: the snap in flight. freezes counts the freeze modifier's rising edges, ownHits his attacks released at
+-- the target. [SHy-INVOKER] snap act=end src= target= dur= freezes= ownHits= hpLost= when the debuff ends (or never
+-- came: why=no-debuff).
+function X.SnapTick()
+	local track = snap.track
+	if track == nil then
+		return
+	end
+	local now = DotaTime()
+	local target = track.target
+	local alive = Fu.IsValid(target) and target:IsAlive()
+	local has = false
+	if alive then
+		has = target:HasModifier(modifierColdSnap)
+		local frozen = target:HasModifier(modifierColdSnapFreeze)
+		if frozen and not track.frozen then
+			track.freezes = track.freezes + 1
+		end
+		track.frozen = frozen
+		track.hpLast = target:GetHealth()
+		local lastAttack = bot:GetLastAttackTime()
+		if lastAttack ~= track.lastAttack then
+			track.lastAttack = lastAttack
+			if bot:GetAttackTarget() == target then
+				track.ownHits = track.ownHits + 1
+			end
+		end
+		if has and not track.seen then
+			track.seen = true
+			-- The laning mode's trade window (lane_trade_window.lua; maintainer, 2026-12-27: "yes agree for cold snap"):
+			-- AttackUnit on the target until the debuff ends, no last hit or harass reset in between.
+			if track.trade and Fu.IsValidHero(target) then
+				bot._laneTrade = {
+					target = target,
+					untilTime = track.at + (track.duration or 0) + 0.3,
+					modifier = modifierColdSnap,
+					chase = track.chase,
+					src = "invoker-snap-" .. track.src,
+				}
+			end
+		end
+	end
+	local why = nil
+	if not alive then
+		why = "gone"
+	elseif track.seen and not has then
+		why = "ended"
+	elseif not track.seen and now - track.at > 1.5 then
+		why = "no-debuff"
+	elseif now - track.at > (track.duration or 0) + 1.5 then
+		why = "timeout"
+	end
+	if why == nil then
+		return
+	end
+	snap.track = nil
+	bot._invokerSnap = nil
+	print(
+		string.format(
+			"[SHy-INVOKER] t=%.0f invoker snap act=end src=%s target=%s dur=%.1f freezes=%d ownHits=%d hpLost=%.0f why=%s",
+			now,
+			track.src,
+			track.name,
+			now - track.at,
+			track.freezes,
+			track.ownHits,
+			track.hp0 - track.hpLast,
+			why
+		)
+	)
 end
 -- Returns running (the Wex orbs and the Ghost Walk hold: the retreat mode at any desire, Fu.IsRetreating, or a fresh
 -- duel leave) and retreatOrLeave (the escape Ghost Walk: Fu.IsRetreating, desire over moderate, or a fresh duel leave;
@@ -1131,15 +1472,170 @@ function X.IsRunning()
 	local retreatOrLeave = isRetreating or leaving
 	return retreatOrLeave or bot:GetActiveMode() == BOT_MODE_RETREAT, retreatOrLeave
 end
--- The effect of an escape order: act=ghost-walk-on when the Ghost Walk modifier appears within 3 s of an escape
--- desire; act=wex-on when all three orbs are Wex within 3 s of a push, act=wex-lost when not (a later order, such as
--- a cast's Action_ClearActions, can wipe what was pushed).
+-- Every think, before the early return for an order in flight: the values line, the Ghost Walk cast effect, the Cold
+-- Snap in flight, the Wex orbs' effect.
+function X.TickEffects()
+	X.LogValues()
+	X.GhostWalkEffect()
+	X.SnapTick()
+	X.LogEscapeEffect()
+end
+-- Invoker's orb-keyed values (#592 round 3): the generated table at the orb's level (tools/game-values.js
+-- MANIFEST.ability.keys, from npc_dota_hero_invoker.txt). The bot API reads them at level 1 (live game on test/next
+-- 089efa0: enemySlow=-20 at quas=2 and quas=3). An untrained orb reads level 1.
+function X.OrbValue(abilityName, key, orb)
+	return GameValues.Get(abilityName, key, math.max(1, orb:GetLevel()))
+end
+-- Ghost Walk's own speed change (Wex) and the slow on enemies in its aura (Quas), percent.
+function X.GhostWalkSlows()
+	return X.OrbValue("invoker_ghost_walk", "self_slow", wexAbility),
+		X.OrbValue("invoker_ghost_walk", "enemy_slow", quasAbility)
+end
+function X.SunStrikeDamage()
+	return X.OrbValue("invoker_sun_strike", "damage", exortAbility) or 0
+end
+function X.TornadoLift()
+	return X.OrbValue("invoker_tornado", "lift_duration", quasAbility) or 0
+end
+-- Cold Snap's duration, freeze cooldown and freeze damage at his Quas level.
+function X.SnapValues()
+	return X.OrbValue("invoker_cold_snap", "duration", quasAbility) or 0,
+		X.OrbValue("invoker_cold_snap", "freeze_cooldown", quasAbility) or 1,
+		X.OrbValue("invoker_cold_snap", "freeze_damage", quasAbility) or 0
+end
+-- [SHy-INVOKER] values line, once per orb level change: the table's values next to the API's reads (whether the API
+-- follows the levelkey).
+function X.LogValues()
+	local q, w, e = quasAbility:GetLevel(), wexAbility:GetLevel(), exortAbility:GetLevel()
+	local key = q * 100 + w * 10 + e
+	if snap.values == key then
+		return
+	end
+	snap.values = key
+	local snapDur = X.SnapValues()
+	local selfSlow, enemySlow = X.GhostWalkSlows()
+	print(
+		string.format(
+			"[SHy-INVOKER] t=%.0f invoker values q=%d w=%d e=%d snapDur=%s apiSnapDur=%s selfSlow=%s apiSelfSlow=%s enemySlow=%s apiEnemySlow=%s ssDmg=%s apiSsDmg=%s",
+			DotaTime(),
+			q,
+			w,
+			e,
+			tostring(snapDur),
+			tostring(coldSnapAbility:GetSpecialValueFloat("duration")),
+			tostring(selfSlow),
+			tostring(ghostWalkAbility:GetSpecialValueFloat("self_slow")),
+			tostring(enemySlow),
+			tostring(ghostWalkAbility:GetSpecialValueFloat("enemy_slow")),
+			tostring(X.SunStrikeDamage()),
+			tostring(sunstrikeAbility:GetSpecialValueInt("damage"))
+		)
+	)
+end
+-- Ghost Walk is on him: its modifier, or invisible within its duration of a cast this file saw (the modifier read is
+-- in doubt: no ghost-walk-on line after the t=371 cast on test/next 089efa0). Dust of Appearance cancels it.
+function X.IsGhostWalking()
+	return X.GhostWalkRaw() and X.RevealedBy() == nil
+end
+-- In Ghost Walk, revealed or not.
+function X.GhostWalkRaw()
+	if bot:HasModifier(modifierGhostWalkSelf) then
+		return true
+	end
+	local duration = GameValues.Get("invoker_ghost_walk", "duration") or 0
+	return gw.castAt ~= nil and DotaTime() - gw.castAt <= duration and bot:IsInvisible()
+end
+-- What reveals him: Dust of Appearance (modifier_item_dustofappearance) or true sight from a Sentry, a Gem or a tower
+-- (modifier_truesight); the names are the game's tooltip keys (resource/localization/abilities_english.txt,
+-- DOTA_Tooltip_modifier_item_dustofappearance and DOTA_Tooltip_modifier_truesight, 2026-12-11). Whether the bot API
+-- shows modifier_truesight on the bot itself is unverified. Returns the name or nil.
+function X.RevealedBy()
+	if bot:HasModifier("modifier_item_dustofappearance") then
+		return "dust"
+	end
+	if bot:HasModifier("modifier_truesight") then
+		return "truesight"
+	end
+	return nil
+end
+-- The invisible hold (maintainer, 2026-12-27: "don't cast anything when invisible, unless dusted"): in Ghost Walk and
+-- not revealed, no spell, no item and no Invoke (the escape, the hunt and any walk alike); the hero file still presses
+-- Wex orbs on a run. [SHy-INVOKER] invis-hold act=hold|revealed spell= why= at most once per 3 s per act.
+local invisHoldLogAt = { hold = -100, revealed = -100 }
+function X.InvisHold()
+	if not X.GhostWalkRaw() then
+		return false
+	end
+	local revealed = X.RevealedBy()
+	local act = revealed ~= nil and "revealed" or "hold"
+	local now = DotaTime()
+	if now - invisHoldLogAt[act] >= 3 then
+		invisHoldLogAt[act] = now
+		print(
+			string.format(
+				"[SHy-INVOKER] t=%.0f invoker invis-hold act=%s spell=%s+%s why=%s mode=%s",
+				now,
+				act,
+				tostring(X.SlotKey(3)),
+				tostring(X.SlotKey(4)),
+				revealed or (X.HuntWalking() and "hunt" or isRunning and "running" or "walk"),
+				tostring(bot:GetActiveMode())
+			)
+		)
+	end
+	return revealed == nil
+end
+-- For ability_item_usage_generic.lua: true while the hold is on, so no item is used this frame either.
+function X.HoldCasts()
+	return X.GhostWalkRaw() and X.RevealedBy() == nil
+end
+-- A Ghost Walk order (src: escape, lane, legacy-*, hunt): the cast that follows is named after it.
+function X.NoteGhostWalkOrder(src)
+	gw.orderSrc, gw.orderAt = src, DotaTime()
+end
+-- The Ghost Walk cast as the game shows it: the cooldown's rising edge is the cast, whatever ordered it. Then
+-- act=ghost-walk-on (modifier or invisible within 1 s, mod= / invis= say which read it), act=ghost-walk-lost (neither),
+-- and act=ghost-walk-end when it ends before its duration (after=, attackAgo=: an attack breaks it; the maintainer's
+-- "6:20 invoker ghost walk then appear").
+function X.GhostWalkEffect()
+	local now = DotaTime()
+	local cd = ghostWalkAbility:GetCooldownTimeRemaining() or 0
+	if cd > gw.cdWas + 1 then
+		gw.castAt, gw.seen = now, false
+		gw.src = now - gw.orderAt <= 5 and gw.orderSrc or "other"
+	end
+	gw.cdWas = cd
+	if gw.castAt == nil then
+		return
+	end
+	local mod, invis = bot:HasModifier(modifierGhostWalkSelf), bot:IsInvisible()
+	local extra = string.format(
+		"src=%s mod=%s invis=%s after=%.1f attackAgo=%.1f",
+		gw.src,
+		tostring(mod),
+		tostring(invis),
+		now - gw.castAt,
+		GameTime() - (bot:GetLastAttackTime() or -100)
+	)
+	if not gw.seen then
+		if mod or invis then
+			gw.seen = true
+			X.LogEscape("ghost-walk-on", mod and "modifier" or "invisible", nil, nil, extra)
+		elseif now - gw.castAt > 1 then
+			gw.castAt = nil
+			X.LogEscape("ghost-walk-lost", "no-modifier", nil, nil, extra)
+		end
+	elseif not mod and not invis then
+		gw.castAt = nil
+		X.LogEscape("ghost-walk-end", "visible", nil, nil, extra)
+	elseif now - gw.castAt > (GameValues.Get("invoker_ghost_walk", "duration") or 0) + 1 then
+		gw.castAt = nil
+	end
+end
+-- The Wex orbs' effect: act=wex-on when all three orbs are Wex within 3 s of a push, act=wex-lost when not (a later
+-- order, such as a cast's Action_ClearActions, can wipe what was pushed).
 function X.LogEscapeEffect()
 	local now = DotaTime()
-	if now - escapeGhostWalkAt <= 3 and bot:HasModifier(modifierGhostWalkSelf) then
-		escapeGhostWalkAt = -100
-		X.LogEscape("ghost-walk-on", "modifier", X.GetEscapeChaser(false))
-	end
 	if escapeOrbPending then
 		if
 			bot:HasModifier("modifier_invoker_wex_instance")
@@ -1187,8 +1683,9 @@ function X.IsBusyWithAbility()
 	end
 	return false
 end
--- [SHy-INVOKER] escape line, at most once per 3 s per act.
-function X.LogEscape(act, why, chaser, dist)
+-- [SHy-INVOKER] escape line, at most once per 3 s per act. selfSlow / enemySlow: the table's values at his orb levels;
+-- laning= and over= (the lane rule's gap: the closest hitter's distance minus its reach) and extra at the end.
+function X.LogEscape(act, why, chaser, dist, extra)
 	local now = DotaTime()
 	if now - (lastEscapeLogTime[act] or -100) < 3 then
 		return
@@ -1198,9 +1695,10 @@ function X.LogEscape(act, why, chaser, dist)
 	if chaser ~= nil then
 		chaserName = string.gsub(chaser:GetUnitName(), "npc_dota_hero_", "")
 	end
+	local selfSlow, enemySlow = X.GhostWalkSlows()
 	print(
 		string.format(
-			"[SHy-INVOKER] t=%.0f invoker escape act=%s why=%s hp=%.2f enemies=%d allies=%d chaser=%s dist=%.0f wex=%d quas=%d selfSlow=%s enemySlow=%s mode=%s desire=%.2f",
+			"[SHy-INVOKER] t=%.0f invoker escape act=%s why=%s hp=%.2f enemies=%d allies=%d chaser=%s dist=%.0f wex=%d quas=%d selfSlow=%s enemySlow=%s mode=%s desire=%.2f laning=%s over=%s %s",
 			now,
 			act,
 			tostring(why),
@@ -1211,10 +1709,13 @@ function X.LogEscape(act, why, chaser, dist)
 			dist or -1,
 			wexAbility:GetLevel(),
 			quasAbility:GetLevel(),
-			tostring(ghostWalkAbility:GetSpecialValueFloat("self_slow")),
-			tostring(ghostWalkAbility:GetSpecialValueFloat("enemy_slow")),
+			tostring(selfSlow),
+			tostring(enemySlow),
 			tostring(bot:GetActiveMode()),
-			bot:GetActiveModeDesire() or -1
+			bot:GetActiveModeDesire() or -1,
+			tostring(isLaningPhase == true),
+			gw.over ~= nil and string.format("%.0f", gw.over) or "-",
+			extra or ""
 		)
 	)
 end
@@ -1241,21 +1742,78 @@ function X.ConsiderEscapeOrbs()
 	end
 	return own
 end
+-- Enemy heroes that hit him in the last EscapeRules.HIT_SECS ({ dist, range }) and the count within the lane gank radius,
+-- for EscapeRules.LaneGhostWalk.
+function X.LaneGhostWalkFacts()
+	local hitters, near = {}, 0
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if dist <= EscapeRules.LANE_GANK_RADIUS then
+				near = near + 1
+			end
+			if bot:WasRecentlyDamagedByHero(enemyHero, EscapeRules.HIT_SECS) then
+				hitters[#hitters + 1] = { dist = dist, range = enemyHero:GetAttackRange() }
+			end
+		end
+	end
+	return {
+		hp = hpRatio,
+		enemiesNear = near,
+		hitters = hitters,
+		selfSlow = (X.GhostWalkSlows()),
+		aura = GameValues.Get("invoker_ghost_walk", "area_of_effect"),
+	}
+end
+-- The older Ghost Walk triggers (kept from before #593): a retreat with a hero chasing or in reach, a stun projectile,
+-- or outnumbered by heroes his level. Returns the trigger's name or nil.
+function X.LegacyGhostWalkTrigger()
+	if isRetreating or hpRatio <= 0.4 and #nearbyEnemies >= #nearbyAllies then
+		for _, enemyHero in pairs(nearbyEnemies) do
+			if
+				Fu.IsValidHero(enemyHero)
+				and (Fu.IsChasingTarget(enemyHero, bot) or GetUnitToUnitDistance(enemyHero, bot) < enemyHero:GetAttackRange() + 100)
+				and (isLaningPhase and bot:WasRecentlyDamagedByAnyHero(2) and hpRatio < 0.7 or not isLaningPhase)
+				and not isAttacking
+			then
+				return "legacy-retreat"
+			end
+		end
+	end
+	if Fu.IsStunProjectileIncoming(bot, 1200) then
+		return "legacy-stun"
+	end
+	if
+		#nearbyEnemies >= 2
+		and #nearbyEnemies > #nearbyAllies
+		and Fu.IsValidHero(nearbyEnemies[1])
+		and nearbyEnemies[1]:GetLevel() >= bot:GetLevel() - 2
+	then
+		return "legacy-outnumbered"
+	end
+	return nil
+end
 function X.ConsiderGhostWalk()
 	-- Escape (live game on test/next 1207f6c, 50:30): running, or hurt and outnumbered, and an enemy hero within 1200
-	-- hit him in the last 2 s. An attack swing no longer stops it (EscapeRules.EscapeGhostWalk).
-	if (isRetreatOrLeave or hpRatio <= EscapeRules.HURT_HP) and not bot:HasModifier(modifierGhostWalkSelf) then
+	-- hit him in the last 2 s. An attack swing no longer stops it (EscapeRules.EscapeGhostWalk). In the laning stage
+	-- EscapeRules.LaneGhostWalk decides (#592 round 3).
+	local laneFacts = nil
+	if (isRetreatOrLeave or hpRatio <= EscapeRules.HURT_HP) and not X.IsGhostWalking() then
 		local chaser, chaserDist = X.GetEscapeChaser(true)
 		if chaser ~= nil then
-			local go, why = EscapeRules.EscapeGhostWalk({
+			local selfSlow, enemySlow = X.GhostWalkSlows()
+			laneFacts = isLaningPhase and X.LaneGhostWalkFacts() or nil
+			local go, why, over = EscapeRules.EscapeGhostWalk({
 				running = isRetreatOrLeave,
 				hp = hpRatio,
 				outnumbered = #nearbyEnemies >= #nearbyAllies,
 				hitDist = chaserDist,
 				laning = isLaningPhase,
-				selfSlow = ghostWalkAbility:GetSpecialValueFloat("self_slow"),
-				enemySlow = ghostWalkAbility:GetSpecialValueFloat("enemy_slow"),
+				lane = laneFacts,
+				selfSlow = selfSlow,
+				enemySlow = enemySlow,
 			})
+			gw.over = over
 			if go then
 				if not X.CanAbilityPossiblyBeCasted(ghostWalkAbility) then
 					X.LogEscape(
@@ -1270,41 +1828,34 @@ function X.ConsiderGhostWalk()
 					X.LogEscape("ghost-walk-skip", "invoke-cd", chaser, chaserDist)
 				else
 					X.LogEscape("ghost-walk", why, chaser, chaserDist)
-					escapeGhostWalkAt = DotaTime()
+					X.NoteGhostWalkOrder(isLaningPhase and "lane" or "escape")
 					return BOT_ACTION_DESIRE_HIGH
 				end
-			elseif why == "self-slow" then
+			elseif why == "self-slow" or why == "lane-safe" then
 				X.LogEscape("ghost-walk-skip", why, chaser, chaserDist)
 			end
 		end
 	end
-	if not X.CanAbilityPossiblyBeCasted(ghostWalkAbility) then
+	if not X.CanAbilityPossiblyBeCasted(ghostWalkAbility) or X.IsGhostWalking() then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
-	if isRetreating or hpRatio <= 0.4 and #nearbyEnemies >= #nearbyAllies then
-		for _, enemyHero in pairs(nearbyEnemies) do
-			if
-				Fu.IsValidHero(enemyHero)
-				and (Fu.IsChasingTarget(enemyHero, bot) or GetUnitToUnitDistance(enemyHero, bot) < enemyHero:GetAttackRange() + 100)
-				and (isLaningPhase and bot:WasRecentlyDamagedByAnyHero(2) and hpRatio < 0.7 or not isLaningPhase)
-				and not isAttacking
-			then
-				return BOT_ACTION_DESIRE_HIGH
-			end
+	local trigger = X.LegacyGhostWalkTrigger()
+	if trigger == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if isLaningPhase then
+		-- The older triggers had no HP or laning gate (a stun projectile, two heroes near): the lane rule decides.
+		local go, why, over = EscapeRules.LaneGhostWalk(laneFacts or X.LaneGhostWalkFacts())
+		gw.over = over
+		local chaser, chaserDist = X.GetEscapeChaser(false)
+		if not go then
+			X.LogEscape("ghost-walk-skip", why, chaser, chaserDist, "trigger=" .. trigger)
+			return BOT_ACTION_DESIRE_NONE
 		end
+		X.LogEscape("ghost-walk", why, chaser, chaserDist, "trigger=" .. trigger)
 	end
-	if Fu.IsStunProjectileIncoming(bot, 1200) then
-		return BOT_ACTION_DESIRE_HIGH
-	end
-	if
-		#nearbyEnemies >= 2
-		and #nearbyEnemies > #nearbyAllies
-		and Fu.IsValidHero(nearbyEnemies[1])
-		and nearbyEnemies[1]:GetLevel() >= bot:GetLevel() - 2
-	then
-		return BOT_ACTION_DESIRE_HIGH
-	end
-	return BOT_ACTION_DESIRE_NONE
+	X.NoteGhostWalkOrder(trigger)
+	return BOT_ACTION_DESIRE_HIGH
 end
 -- Solo hunt under Ghost Walk (#350's item: "invoker to hunt solo hero like clinks. he can roam over map using full ghost
 -- walk"; maintainer, 2026-12-27). The walk is the team roam mode's (a pick-off or a hero hunt: bot._roamHeroTarget,
@@ -1351,7 +1902,7 @@ end
 function X.ConsiderHunt()
 	local now = DotaTime()
 	local target = X.HuntTarget(hunt.pid)
-	local invisible = bot:HasModifier(modifierGhostWalkSelf) and not bot:HasModifier("modifier_item_dustofappearance")
+	local invisible = X.IsGhostWalking()
 	if hunt.pid ~= nil then
 		if target == nil or target:GetPlayerID() ~= hunt.pid then
 			-- A frame of another mode or the target out of sight: hold for 1.5 s before it counts as lost.
@@ -1371,6 +1922,7 @@ function X.ConsiderHunt()
 				X.EndHunt("drop", "no-cast", target, dist)
 				return nil
 			else
+				X.NoteGhostWalkOrder("hunt")
 				return "cast"
 			end
 		end
@@ -1393,7 +1945,7 @@ function X.ConsiderHunt()
 		return nil
 	end
 	local dist = GetUnitToUnitDistance(bot, target)
-	local selfSlow = ghostWalkAbility:GetSpecialValueFloat("self_slow")
+	local selfSlow = X.GhostWalkSlows()
 	if now < PlayRules.HUNT_FROM or dist <= PlayRules.HUNT_MIN_DIST then
 		-- The cheap gates first (no enemy list, no tower scan); no line for these.
 		return nil
@@ -1427,6 +1979,7 @@ function X.ConsiderHunt()
 		hunt.pid, hunt.startAt, hunt.castAt = target:GetPlayerID(), now, nil
 		hunt.name = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
 		X.LogHunt("start", why, hunt.name, dist, string.format("need=%.0f vision=%.0f", manaNeed, vision or -1))
+		X.NoteGhostWalkOrder("hunt")
 		return "cast"
 	end
 	if why ~= "early" and now - hunt.skipAt >= 10 then
@@ -1440,6 +1993,10 @@ function X.ConsiderHunt()
 		)
 	end
 	return nil
+end
+-- A hunt walk under Ghost Walk is on (for the invis-hold line).
+function X.HuntWalking()
+	return hunt.castAt ~= nil
 end
 function X.EndHunt(act, why, target, dist)
 	X.LogHunt(
@@ -1462,7 +2019,7 @@ function X.LogHunt(act, why, targetName, dist, extra)
 			dist or -1,
 			wexAbility:GetLevel(),
 			bot:GetMana(),
-			tostring(ghostWalkAbility:GetSpecialValueFloat("self_slow")),
+			tostring((X.GhostWalkSlows())),
 			tostring(why),
 			extra or ""
 		)
@@ -1700,10 +2257,23 @@ function X.ConsiderAlacrity()
 			end
 		end
 	end
+	-- In the laning stage (#592 round 3): on himself after his own Cold Snap when he lands two hits or more in it and
+	-- Exort or Wex is 3 (X.SnapAlacrity), and on a creep swing only with 70% mana or more.
+	if isLaningPhase and Fu.IsLaning(bot) and X.SnapAlacrity() then
+		return BOT_ACTION_DESIRE_HIGH, bot
+	end
 	if Fu.IsLaning(bot) and bot:GetMana() - alacrityAbility:GetManaCost() >= laningManaReserve then
 		local nearbyLaneCreeps = bot:GetNearbyLaneCreeps(700, true)
-		if nearbyLaneCreeps ~= nil and #nearbyLaneCreeps >= 2 and isAttacking then
+		if
+			nearbyLaneCreeps ~= nil
+			and #nearbyLaneCreeps >= 2
+			and isAttacking
+			and (not isLaningPhase or mpRatio >= PlayRules.LANE_SWING_MANA)
+		then
 			return BOT_ACTION_DESIRE_HIGH, bot
+		end
+		if isLaningPhase then
+			return BOT_ACTION_DESIRE_NONE, nil
 		end
 		local enemyHero
 		if nearbyEnemies ~= nil and #nearbyEnemies <= 2 and nearbyEnemies[1] ~= nil then
@@ -1788,7 +2358,7 @@ function X.ConsiderChaosMeteor()
 	local castRange = Fu.GetProperCastRange(false, bot, chaosMeteorAbility:GetCastRange())
 	local landTime = chaosMeteorAbility:GetSpecialValueFloat("land_time")
 	local radius = chaosMeteorAbility:GetSpecialValueInt("area_of_effect")
-	local travelDistance = chaosMeteorAbility:GetSpecialValueInt("travel_distance")
+	local travelDistance = X.OrbValue("invoker_chaos_meteor", "travel_distance", wexAbility)
 	local delay = landTime
 	if DotaTime() - lastCastTime["Tornado"] <= tornadoLiftDuration - landTime then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -1943,7 +2513,7 @@ function X.ConsiderCataclysm()
 	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.GoodTimeToUseCataclysmGlobally()
-	local damage = sunstrikeAbility:GetSpecialValueInt("damage")
+	local damage = X.SunStrikeDamage()
 	local castPoint = sunstrikeAbility:GetCastPoint()
 	local delay = sunstrikeAbility:GetSpecialValueFloat("delay") + castPoint
 	for _, enemyHero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES)) do
@@ -1989,7 +2559,7 @@ function X.ConsiderSunstrike()
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
 	local delay = sunstrikeAbility:GetSpecialValueFloat("delay")
-	local damage = sunstrikeAbility:GetSpecialValueInt("damage")
+	local damage = X.SunStrikeDamage()
 	local attackRange = bot:GetAttackRange()
 	local enemyHeroes = GetUnitList(UNIT_LIST_ENEMY_HEROES)
 	for _, enemyHero in pairs(enemyHeroes) do
@@ -2025,8 +2595,10 @@ function X.ConsiderSunstrike()
 			if damage > enemyHero:GetHealth() and GetUnitToUnitDistance(bot, enemyHero) > attackRange + 50 then
 				return BOT_ACTION_DESIRE_HIGH, Fu.GetCorrectLoc(enemyHero, delay)
 			end
+			-- Not in the laning stage: there Sun Strike is a finisher only (the kill branch above; #592 round 3).
 			if
-				#Fu.GetHeroesNearLocation(false, enemyHero:GetLocation(), 600) >= 1
+				not isLaningPhase
+				and #Fu.GetHeroesNearLocation(false, enemyHero:GetLocation(), 600) >= 1
 				and GetUnitToUnitDistance(bot, enemyHero) > attackRange + 50
 				and Fu.GetHP(enemyHero) < 0.4
 			then
@@ -2042,6 +2614,60 @@ function X.ConsiderSunstrike()
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
 end
+-- Forge Spirit in the laning stage (#592 round 3): the trade opener (no spirit alive, his lane enemy within
+-- PlayRules.FORGE_OPEN_RANGE and not under her tower, HP at least PlayRules.STANDBY_LANE_HP, Cold Snap castable and
+-- mana for both spells plus the snap's reserve), then the Cold Snap counts the spirits. A creep swing only with
+-- PlayRules.LANE_SWING_MANA mana or more and the old 280 kept. [SHy-INVOKER] forge act=open target= dist= mana=.
+function X.LaneForgeSpirit()
+	local target = nearbyEnemies ~= nil and nearbyEnemies[1] or nil
+	if
+		Fu.IsValidHero(target)
+		and not Fu.IsSuspiciousIllusion(target)
+		and #X.LiveSpirits() == 0
+		and GetUnitToUnitDistance(bot, target) <= PlayRules.FORGE_OPEN_RANGE
+		and hpRatio >= PlayRules.STANDBY_LANE_HP
+		and not X.IsLastHitting()
+		and X.CanAbilityPossiblyBeCasted(coldSnapAbility)
+		and TowerReach.HeroAttackBlocked(bot, target, bot:GetAttackRange()) ~= true
+		and bot:GetMana()
+			>= forgeSpiritAbility:GetManaCost() + coldSnapAbility:GetManaCost() + PlayRules.SnapReserve(
+				wexAbility:IsTrained(),
+				ghostWalkAbility:GetManaCost(),
+				coldSnapAbility:GetManaCost()
+			)
+	then
+		print(
+			string.format(
+				"[SHy-INVOKER] t=%.0f invoker forge act=open target=%s dist=%.0f mana=%.0f",
+				DotaTime(),
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				GetUnitToUnitDistance(bot, target),
+				bot:GetMana()
+			)
+		)
+		return true
+	end
+	return isAttacking
+		and mpRatio >= PlayRules.LANE_SWING_MANA
+		and bot:GetMana() - forgeSpiritAbility:GetManaCost() >= laningManaReserve
+end
+-- Alacrity on himself inside his own lane Cold Snap: the snap is on its target, the count gave him two hits or more,
+-- Exort or Wex is 3 or more, and the snap's mana reserve stays.
+function X.SnapAlacrity()
+	local track, plan = snap.track, snap.plan
+	if track == nil or not track.seen or X.SnappedTarget() == nil then
+		return false
+	end
+	local eval = plan ~= nil and plan.target == track.target and plan.eval or nil
+	if eval == nil or (eval.own or 0) < PlayRules.ALACRITY_MIN_OWN_HITS then
+		return false
+	end
+	if math.max(exortAbility:GetLevel(), wexAbility:GetLevel()) < PlayRules.ALACRITY_ORB_LEVEL then
+		return false
+	end
+	return bot:GetMana() - alacrityAbility:GetManaCost()
+		>= PlayRules.SnapReserve(wexAbility:IsTrained(), ghostWalkAbility:GetManaCost(), coldSnapAbility:GetManaCost())
+end
 function X.ConsiderForgeSpirit()
 	if not X.CanAbilityPossiblyBeCasted(forgeSpiritAbility) then
 		return BOT_ACTION_DESIRE_NONE
@@ -2051,7 +2677,12 @@ function X.ConsiderForgeSpirit()
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
-	if
+	if isLaningPhase and Fu.IsLaning(bot) then
+		-- #592 round 3: the trade opener, and a creep swing only with mana to spare (X.LaneForgeSpirit).
+		if X.LaneForgeSpirit() then
+			return BOT_ACTION_DESIRE_HIGH
+		end
+	elseif
 		(Fu.IsLaning(bot) or Fu.IsFarming(bot))
 		and isAttacking
 		and bot:GetMana() - forgeSpiritAbility:GetManaCost() >= laningManaReserve
@@ -2160,7 +2791,7 @@ function X.ConsiderDeafeningBlast()
 	end
 	local castRange = Fu.GetProperCastRange(false, bot, deafeningBlastAbility:GetCastRange())
 	local castPoint = deafeningBlastAbility:GetCastPoint()
-	local damage = deafeningBlastAbility:GetSpecialValueInt("damage")
+	local damage = X.OrbValue("invoker_deafening_blast", "damage", exortAbility)
 	local radius = deafeningBlastAbility:GetSpecialValueInt("radius_end")
 	local travelSpeed = deafeningBlastAbility:GetSpecialValueInt("travel_speed")
 	if travelSpeed == nil then

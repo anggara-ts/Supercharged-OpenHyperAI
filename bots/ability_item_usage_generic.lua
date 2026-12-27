@@ -14618,6 +14618,17 @@ function ItemUsageThink()
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- A hero script that must not break its own invisibility (BotBuild.HoldCasts: Invoker in Ghost Walk, #592;
+	-- maintainer 2026-12-27: "don't cast anything when invisible, unless dusted") holds every item and spell this frame.
+	-- Its SkillsComplement still runs for what it allows (Invoker's orb presses on a run).
+	if BotBuild ~= nil and BotBuild.HoldCasts ~= nil then
+		local okHold, hold = pcall(BotBuild.HoldCasts)
+		if okHold and hold then
+			pcall(BotBuild.SkillsComplement)
+			_perfDone()
+			return
+		end
+	end
 	-- Last will (#48): a bot about to die casts its self-save or a disable on the attacker, before the last-hit,
 	-- deflect and kite steps below can take the frame (bots/lib/systems/last_will.lua).
 	do

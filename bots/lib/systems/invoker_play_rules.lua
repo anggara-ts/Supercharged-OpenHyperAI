@@ -66,6 +66,8 @@ Rules.EXORT_SPELLS_LEVEL = 4
 Rules.STANDBY_KEEP_SECS = 8
 -- No standby Invoke with an enemy hero this close.
 Rules.STANDBY_CLEAR_RADIUS = 1600
+-- ... except in the laning stage at this HP share or more (#592 round 3: a 1v1 lane always has a hero near).
+Rules.STANDBY_LANE_HP = 0.6
 
 -- The two spells to keep on slots 3 and 4 between fights, from the combos X.SkillsComplement chains after a cast:
 --   Cold Snap -> Forge Spirit / Alacrity (and back), Cold Snap -> Chaos Meteor / Tornado, Tornado -> Chaos Meteor.
@@ -156,8 +158,9 @@ Rules.SNAP_ALLY_HITS = 2
 --   spiritRange, spiritMove, spiritRate, spiritPoint -- spirit attack range (Quas), move speed, attack rate and point
 --   allies                            -- allied heroes attacking the target
 --   creeps                            -- our melee creeps hitting him for more than damage_trigger
+--   dots                              -- damage over time on him ticking each second (Urn, Spirit Vessel, Chaos Meteor burn)
 -- }
--- Returns procs, own (his own hits), spiritHits, allyHits, creepHits.
+-- Returns procs, own (his own hits), spiritHits, allyHits, creepHits (creeps and damage over time).
 function Rules.SnapHits(s)
 	local duration = s.duration or 0
 	local drift = 0
@@ -185,11 +188,19 @@ function Rules.SnapHits(s)
 		end
 	end
 	local allyHits = (s.allies or 0) * Rules.SNAP_ALLY_HITS
-	local creepHits = (s.creeps or 0) * math.floor(duration)
+	local creepHits = ((s.creeps or 0) + (s.dots or 0)) * math.floor(duration)
 	local followUps = own + spiritHits + allyHits + creepHits
 	local cap = (s.freezeCd or 0) > 0 and math.floor(duration / s.freezeCd) or 0
 	return 1 + math.min(followUps, cap), own, spiritHits, allyHits, creepHits
 end
+
+-- Forge Spirit opens a lane trade with the enemy hero this close (no spirit alive).
+Rules.FORGE_OPEN_RANGE = 700
+-- A lane Forge Spirit or Alacrity on a creep swing only at this mana share or more.
+Rules.LANE_SWING_MANA = 0.7
+-- Alacrity after a lane Cold Snap: his own hits counted in it, and Exort or Wex at this level.
+Rules.ALACRITY_MIN_OWN_HITS = 2
+Rules.ALACRITY_ORB_LEVEL = 3
 
 -- Mana kept after a lane Cold Snap: a Ghost Walk's once Wex is trained, else a second Cold Snap's (the costs are the API's
 -- GetManaCost reads: 175 and 100 in the game file). The file's old 280 made Forge Spirit + Cold Snap cost 455.
