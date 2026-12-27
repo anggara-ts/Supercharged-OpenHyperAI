@@ -5,7 +5,8 @@
 -- t=3017-3031: Invoker left a lost duel with Terrorblade four times (`duel-leave why=loses`), HP 0.68 -> 0.39 -> 0.16,
 -- and cast no Ghost Walk. The old Ghost Walk rule also needed him not to be in an attack swing (Fu.IsAttacking), which a
 -- bot that just turned from a hit can fail. His orbs went to Exort (Exort level 8 over Wex 7, HP over 0.6), and the
--- Wex orders for a hurt retreat were queued behind the retreat's move orders, which replace the queue.
+-- Wex orders for a hurt retreat were queued (ActionQueue), where a new move order of the retreat may replace them
+-- (unverified: act=wex-on / wex-lost on the escape line shows whether the pushed orbs land).
 local Rules = {}
 
 -- An enemy hero within this of Invoker that hit him in the last HIT_SECS makes the escape.
@@ -34,7 +35,7 @@ function Rules.GhostWalkLeavesSlower(selfSlow, enemySlow)
 end
 
 -- s = {
---   running    -- retreat mode (any desire) or a fresh duel leave
+--   running    -- a retreat over moderate desire (Fu.IsRetreating) or a fresh duel leave
 --   hp         -- HP share
 --   outnumbered-- enemy heroes near >= allied heroes near (the bot counted)
 --   hitDist    -- distance to the nearest enemy hero that hit him in the last HIT_SECS (nil: none)
@@ -60,7 +61,7 @@ function Rules.EscapeGhostWalk(s)
 end
 
 -- The orb chooser's first branch while running: s = {
---   running    -- as above
+--   running    -- the retreat mode at any desire, Fu.IsRetreating, or a fresh duel leave
 --   threat     -- an enemy hero within HIT_RADIUS, or a hit by a hero in the last 3 s
 --   wexTrained
 --   busy       -- casting, channelling, or an ability order already queued (an Invoke in progress needs its orbs)

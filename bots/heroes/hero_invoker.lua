@@ -348,7 +348,10 @@ local hpRatio
 local mpRatio
 local isTeamFight
 local isRunning
+local isRetreatOrLeave
 local lastEscapeOrbTime = -100
+local escapeGhostWalkAt = -100
+local escapeOrbPending = false
 local lastEscapeLogTime = {}
 function X.SkillsComplement()
 	CheckAbilityUsage()
@@ -365,7 +368,8 @@ function X.SkillsComplement()
 	nearbyEnemies = Fu.GetNearbyHeroes(bot, 1600, true)
 	nearbyAllies = Fu.GetNearbyHeroes(bot, 1600, false)
 	isLaningPhase = Fu.IsInLaningPhase(bot)
-	isRunning = X.IsRunning()
+	isRunning, isRetreatOrLeave = X.IsRunning()
+	X.LogEscapeEffect()
 	if
 		bot:HasModifier(modifierGhostWalkSelf)
 		and not bot:HasModifier("modifier_item_dustofappearance")
@@ -892,14 +896,38 @@ function X.ConsiderColdSnap()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
--- Running: a retreat (Fu.IsRetreating, or the retreat mode at any desire), or a fresh duel leave. bot._duelHeld is the
--- duel read's held leave (duel_rules.lua, #325) when the build has it; read nil-safe like defend_forecast.lua does.
+-- Returns running (the Wex orbs and the Ghost Walk hold: the retreat mode at any desire, Fu.IsRetreating, or a fresh
+-- duel leave) and retreatOrLeave (the escape Ghost Walk: Fu.IsRetreating, desire over moderate, or a fresh duel leave;
+-- a brief low retreat flip in a fight does not spend its 40 s cooldown). bot._duelHeld is the duel read's held leave
+-- (duel_rules.lua, #325) when the build has it; read nil-safe like defend_forecast.lua does.
 function X.IsRunning()
-	if isRetreating or bot:GetActiveMode() == BOT_MODE_RETREAT then
-		return true
-	end
 	local held = bot._duelHeld
-	return type(held) == "table" and held.verdict == "leave" and DotaTime() - (held.at or -999) <= 3
+	local leaving = type(held) == "table" and held.verdict == "leave" and DotaTime() - (held.at or -999) <= 3
+	local retreatOrLeave = isRetreating or leaving
+	return retreatOrLeave or bot:GetActiveMode() == BOT_MODE_RETREAT, retreatOrLeave
+end
+-- The effect of an escape order: act=ghost-walk-on when the Ghost Walk modifier appears within 3 s of an escape
+-- desire; act=wex-on when all three orbs are Wex within 3 s of a push, act=wex-lost when not (a later order, such as
+-- a cast's Action_ClearActions, can wipe what was pushed).
+function X.LogEscapeEffect()
+	local now = DotaTime()
+	if now - escapeGhostWalkAt <= 3 and bot:HasModifier(modifierGhostWalkSelf) then
+		escapeGhostWalkAt = -100
+		X.LogEscape("ghost-walk-on", "modifier", X.GetEscapeChaser(false))
+	end
+	if escapeOrbPending then
+		if
+			bot:HasModifier("modifier_invoker_wex_instance")
+			and not bot:HasModifier("modifier_invoker_quas_instance")
+			and not bot:HasModifier("modifier_invoker_exort_instance")
+		then
+			escapeOrbPending = false
+			X.LogEscape("wex-on", "all-wex", X.GetEscapeChaser(false))
+		elseif now - lastEscapeOrbTime > 3 then
+			escapeOrbPending = false
+			X.LogEscape("wex-lost", "not-all-wex", X.GetEscapeChaser(false))
+		end
+	end
 end
 -- The nearest enemy hero within EscapeRules.HIT_RADIUS; with hitOnly, only one that hit Invoker in the last
 -- EscapeRules.HIT_SECS. Returns the hero and its distance (nil, nil: none).
@@ -947,7 +975,7 @@ function X.LogEscape(act, why, chaser, dist)
 	end
 	print(
 		string.format(
-			"[SHy-INVOKER] t=%.0f invoker escape act=%s why=%s hp=%.2f enemies=%d allies=%d chaser=%s dist=%.0f wex=%d quas=%d selfSlow=%s enemySlow=%s mode=%s",
+			"[SHy-INVOKER] t=%.0f invoker escape act=%s why=%s hp=%.2f enemies=%d allies=%d chaser=%s dist=%.0f wex=%d quas=%d selfSlow=%s enemySlow=%s mode=%s desire=%.2f",
 			now,
 			act,
 			tostring(why),
@@ -960,7 +988,8 @@ function X.LogEscape(act, why, chaser, dist)
 			quasAbility:GetLevel(),
 			tostring(ghostWalkAbility:GetSpecialValueFloat("self_slow")),
 			tostring(ghostWalkAbility:GetSpecialValueFloat("enemy_slow")),
-			tostring(bot:GetActiveMode())
+			tostring(bot:GetActiveMode()),
+			bot:GetActiveModeDesire() or -1
 		)
 	)
 end
@@ -982,6 +1011,7 @@ function X.ConsiderEscapeOrbs()
 		bot:ActionPush_UseAbility(wexAbility)
 		bot:ActionPush_UseAbility(wexAbility)
 		bot:ActionPush_UseAbility(wexAbility)
+		escapeOrbPending = true
 		X.LogEscape("wex-orbs", why, chaser, dist)
 	end
 	return own
@@ -989,11 +1019,11 @@ end
 function X.ConsiderGhostWalk()
 	-- Escape (live game on test/next 1207f6c, 50:30): running, or hurt and outnumbered, and an enemy hero within 1200
 	-- hit him in the last 2 s. An attack swing no longer stops it (EscapeRules.EscapeGhostWalk).
-	if (isRunning or hpRatio <= EscapeRules.HURT_HP) and not bot:HasModifier(modifierGhostWalkSelf) then
+	if (isRetreatOrLeave or hpRatio <= EscapeRules.HURT_HP) and not bot:HasModifier(modifierGhostWalkSelf) then
 		local chaser, chaserDist = X.GetEscapeChaser(true)
 		if chaser ~= nil then
 			local go, why = EscapeRules.EscapeGhostWalk({
-				running = isRunning,
+				running = isRetreatOrLeave,
 				hp = hpRatio,
 				outnumbered = #nearbyEnemies >= #nearbyAllies,
 				hitDist = chaserDist,
@@ -1015,6 +1045,7 @@ function X.ConsiderGhostWalk()
 					X.LogEscape("ghost-walk-skip", "invoke-cd", chaser, chaserDist)
 				else
 					X.LogEscape("ghost-walk", why, chaser, chaserDist)
+					escapeGhostWalkAt = DotaTime()
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			elseif why == "self-slow" then
