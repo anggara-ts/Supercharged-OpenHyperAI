@@ -959,7 +959,9 @@ local lastThresholdChatTime = 0
 -- only when the mode got as far as the call check, so each bot's view held whatever reading it once got (game 216:
 -- Puck 53, Techies 408, Bloodseeker 453 for the same team). A reading counts unless a damage or attack-speed buff is
 -- on (TakeRules.DamageSkip); it used to skip a core with any timed modifier (Fu.DoesUnitHaveTemporaryBuff). Each core
--- keeps its best clean reading, the best any bot of the team read (one table per team, so the five bots agree).
+-- keeps its best clean reading, the best any bot of the team read (one table per team, so the five bots agree). The
+-- readings are stored raw (attack damage x attack speed) and weighted by damage rank when summed (X.DamageTotal,
+-- TakeRules.RankedDamage; game 273: they were weighted by lobby position when read).
 -- X.damageParts[playerId] = { name, pos, now, skip }: this bot's last reading, for the damage-parts line.
 X.damageParts = {}
 function X.SampleDamage()
@@ -976,7 +978,7 @@ function X.SampleDamage()
 		local member = GetTeamMember(i)
 		if member ~= nil and member:IsAlive() and member:CanBeSeen() and Fu.IsCore(member) then
 			local position = Fu.GetPosition(member)
-			local rightClickDamage = X.TakeRules.CoreDamage(member:GetAttackDamage(), member:GetAttackSpeed(), position)
+			local rightClickDamage = X.TakeRules.CoreDamage(member:GetAttackDamage(), member:GetAttackSpeed())
 			local skip = X.TakeRules.DamageSkip(member:GetUnitName(), Fu.GetHP(member), function(name)
 				return member:HasModifier(name)
 			end)
@@ -998,8 +1000,9 @@ function X.SampleDamage()
 	X.LogDamageParts()
 end
 -- [SHy-TORMENTOR] damage-parts (#495, game 216): once a minute per team from 15:00 (5:00 in Turbo), this bot's
--- view: total= (the sum of the best readings, the number the bar reads), bar=, and per core name:pN:now=:best=, with
--- skip=<buff> when this second's reading did not count.
+-- view: total= (the best readings weighted by damage rank, the number the bar reads), bar=, and per core
+-- name:pN:now=:best= (raw readings, not weighted, since game 273), with skip=<buff> when this second's reading did not
+-- count; rank=<name>:<weight>,... the cores high to low with the weight each one got.
 function X.LogDamageParts()
 	if not X.TakeRules.DamageLogDue(X.TakeRules.damageLogAt, GetTeam(), DotaTime(), Fu.IsModeTurbo() and 10 or 20) then
 		return
@@ -1016,16 +1019,18 @@ function X.LogDamageParts()
 		)
 	end
 	table.sort(parts)
+	local total, ranked = X.DamageTotal()
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s damage-parts total=%.0f bar=%.0f killTime=%.0f parts=%s",
+			"[SHy-TORMENTOR] t=%.0f %s damage-parts total=%.0f bar=%.0f killTime=%.0f parts=%s rank=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-			X.DamageTotal(),
+			total,
 			X.TakeRules.DAMAGE_BAR,
 			bot.tormentor_kill_time or 0,
-			table.concat(parts, ",")
+			table.concat(parts, ","),
+			X.TakeRules.RankText(ranked)
 		)
 	)
 end
@@ -1369,13 +1374,17 @@ function X.HealthyAlliesNear4000()
 	end
 	return count
 end
--- The team's right-click damage read by X.IsGoodRighClickDamage (its bar is 500), for the late-gate and assumed-up lines.
+-- The team's right-click damage read by X.IsGoodRighClickDamage (its bar is 500), for the late-gate and assumed-up lines:
+-- each core's best raw reading, weighted by its damage rank (TakeRules.RankedDamage, game 273). Returns the total and
+-- the ranked list (TakeRules.RankText). A core's name comes from this bot's last reading of him (X.damageParts), else
+-- his player ID.
 function X.DamageTotal()
-	local total = 0
-	for _, damage in pairs(bestRightClickDamage) do
-		total = total + damage
+	local readings = {}
+	for playerId, damage in pairs(bestRightClickDamage) do
+		local part = X.damageParts[playerId]
+		readings[#readings + 1] = { name = part and part.name or ("id" .. tostring(playerId)), damage = damage }
 	end
-	return total
+	return X.TakeRules.RankedDamage(readings)
 end
 -- [SHy-TORMENTOR] late-gate (#495): after 40:00 (25:00 Turbo), while no call runs, once per team when the gate's answer
 -- or the reason after it changes (TakeRules.LateLogDue). open: allies who can come reach TakeRules.LATE_ALLY_MIN;

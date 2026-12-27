@@ -302,13 +302,51 @@ T.test("tormentor rules: a damage reading is skipped only for a damage or attack
 	T.eq(R.DamageSkip("npc_dota_hero_huskar", 0.7, has({})), nil, "a healthy Huskar counts")
 end)
 
-T.test("tormentor rules: a core's reading is weighted by its position", function()
+T.test("tormentor rules: the cores' raw readings are weighted by damage rank (game 273)", function()
 	local _, R = load()
-	T.near(R.CoreDamage(200, 2, 1), 200, 1e-9, "pos 1 x0.5")
-	T.near(R.CoreDamage(200, 2, 2), 100, 1e-9, "pos 2 x0.25")
-	T.near(R.CoreDamage(200, 2, 3), 100, 1e-9, "pos 3 x0.25")
-	T.near(R.CoreDamage(200, 2, 4), 400, 1e-9, "another position x1")
-	T.near(R.CoreDamage(nil, 2, 1), 0, 1e-9, "no reading")
+	T.near(R.CoreDamage(200, 2), 400, 1e-9, "attack damage x attack speed, not weighted")
+	T.near(R.CoreDamage(nil, 2), 0, 1e-9, "no reading")
+	-- Game 273, 44:01 (t=2641): Dire's cores by position read weaver p2 238, necrolyte p1 124, puck p3 107 (469 < 500),
+	-- the raw readings 952, 248 and 428. By rank the human Weaver, the strongest, counts a half: 476 + 107 + 62 = 645.
+	local total, ranked = R.RankedDamage({
+		{ name = "necrolyt", damage = 248 },
+		{ name = "puck", damage = 428 },
+		{ name = "weaver", damage = 952 },
+	})
+	T.near(total, 645, 1e-9, "t=2641: 645, over the bar")
+	T.ok(total >= R.DAMAGE_BAR, "the full-HP five go")
+	T.eq(ranked[1].name, "weaver", "the strongest core first")
+	T.near(ranked[1].weight, 0.5, 1e-9, "a half")
+	T.eq(ranked[2].name, "puck", "then Puck")
+	T.near(ranked[3].weight, 0.25, 1e-9, "Necrophos a quarter")
+	T.eq(R.RankText(ranked), "weaver:0.50,puck:0.25,necrolyt:0.25", "the rank= field")
+	-- 46:05 (t=2765): weaver 261 (raw 1044) -> 522 + 107 + 62 = 691 (it read 492).
+	T.near(
+		R.RankedDamage({
+			{ name = "weaver", damage = 1044 },
+			{ name = "puck", damage = 428 },
+			{ name = "n", damage = 248 },
+		}),
+		691,
+		1e-9,
+		"t=2765: 691"
+	)
+	-- Never below the position weights: Radiant t=2706 invoker p2 391, magnataur p3 281, sniper p1 530 (1203).
+	T.ok(
+		R.RankedDamage({ { name = "i", damage = 1564 }, { name = "m", damage = 1124 }, { name = "s", damage = 1060 } })
+			>= 1203,
+		"Radiant: not lower"
+	)
+	T.near(R.RankedDamage({}), 0, 1e-9, "no reading: 0")
+	T.eq(R.RankText({}), "-", "no reading: -")
+	local fourTotal, four = R.RankedDamage({
+		{ name = "a", damage = 400 },
+		{ name = "b", damage = 400 },
+		{ name = "c", damage = 400 },
+		{ name = "d", damage = 400 },
+	})
+	T.near(fourTotal, 400, 1e-9, "a fourth reading counts 0")
+	T.eq(R.RankText(four), "a:0.50,b:0.25,c:0.25,d:0.00", "a tie goes by name")
 end)
 
 T.test(

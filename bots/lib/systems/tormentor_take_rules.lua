@@ -394,8 +394,14 @@ function TormentorRules.LateGateLabel(canCome, humansNear)
 end
 
 -- The team's right-click damage for the first take (X.IsGoodRighClickDamage in mode_assemble_with_humans_generic.lua):
--- the sum over the cores of each one's best reading of attack damage x attack speed, weighted by position. The bar
--- (500) and the weights are the mode's own values, unchanged; the maintainer picks the bar from the next game's numbers.
+-- the sum over the cores of each one's best reading of attack damage x attack speed, weighted by its damage rank in
+-- the team (TormentorRules.RankedDamage): the strongest core counts DAMAGE_WEIGHT[1], the next two DAMAGE_WEIGHT[2] and
+-- [3]. The bar (500) and the three weights are the mode's own values, unchanged. The weights went by lobby position
+-- until game 273 (maintainer, 2026-12-27: "sure by damage rank"): at 44:01 and 46:05 a full-HP Dire of five read 469
+-- and 492 against 500, because the human Weaver, its strongest core (raw 952-1044), counted a quarter as pos 2 and
+-- Necrophos (raw 248) a half as pos 1; by rank the same readings make 645 and 691. Who is a core is unchanged (pos 1-3,
+-- a human by his slot). Ranking gives the biggest weight to the biggest reading, so the total never falls below the
+-- position-weighted one.
 TormentorRules.DAMAGE_BAR = 500
 TormentorRules.DAMAGE_WEIGHT = { [1] = 0.5, [2] = 0.25, [3] = 0.25 }
 -- A reading is skipped (not stored as the core's best) while one of these timed buffs raises the core's damage or
@@ -441,9 +447,42 @@ function TormentorRules.DamageSkip(unitName, hpRatio, hasModifier)
 	return nil
 end
 
--- One core's weighted reading: attack damage x attack speed, times the position's weight (1 for any other position).
-function TormentorRules.CoreDamage(attackDamage, attackSpeed, position)
-	return (attackDamage or 0) * (attackSpeed or 0) * (TormentorRules.DAMAGE_WEIGHT[position] or 1)
+-- One core's reading: attack damage x attack speed (not weighted: TormentorRules.RankedDamage weighs it by rank).
+function TormentorRules.CoreDamage(attackDamage, attackSpeed)
+	return (attackDamage or 0) * (attackSpeed or 0)
+end
+
+-- The team's damage from the cores' readings, weighted by rank (game 273, maintainer 2026-12-27: "sure by damage
+-- rank"). readings: a list of { name =, damage = } (raw CoreDamage readings). Sorted high to low (a tie by name, so
+-- every bot of the team prints the same order); rank i weighs DAMAGE_WEIGHT[i], and a fourth or later reading 0 (only
+-- three cores; the team's table is never pruned, so a stale fourth entry must not count at full weight). Returns the
+-- total and the ranked list { { name =, damage =, weight = }, ... } (TormentorRules.RankText prints it).
+function TormentorRules.RankedDamage(readings)
+	local ranked = {}
+	for _, reading in ipairs(readings or {}) do
+		ranked[#ranked + 1] = { name = tostring(reading.name), damage = reading.damage or 0 }
+	end
+	table.sort(ranked, function(a, b)
+		if a.damage ~= b.damage then
+			return a.damage > b.damage
+		end
+		return a.name < b.name
+	end)
+	local total = 0
+	for i, entry in ipairs(ranked) do
+		entry.weight = TormentorRules.DAMAGE_WEIGHT[i] or 0
+		total = total + entry.damage * entry.weight
+	end
+	return total, ranked
+end
+
+-- The log field rank=<name>:<weight>,... ("-" with no reading).
+function TormentorRules.RankText(ranked)
+	local parts = {}
+	for _, entry in ipairs(ranked or {}) do
+		parts[#parts + 1] = string.format("%s:%.2f", entry.name, entry.weight or 0)
+	end
+	return #parts > 0 and table.concat(parts, ",") or "-"
 end
 
 -- The damage reading is taken at most once a second (X.SampleDamage), and the damage-parts line prints once a minute
