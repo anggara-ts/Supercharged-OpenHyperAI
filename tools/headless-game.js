@@ -13,6 +13,8 @@
 //   --dota <dir>    the "dota 2 beta/game/dota" folder, when it is not found automatically
 //   --dry-run       print the command lines and exit
 //   --force         start even when a dota2.exe is already running
+//   --allow-sleep   do not keep the PC awake (by default the PC and its screen stay on while a server runs: a laptop in
+//                   Modern Standby froze both servers of a night run, 2026-12-27)
 //   --self-test     check the console reader and the log line format
 //
 // Each server's console (its stdout) goes to <dota>/console.<id>.log, the name Dota gives a match's console, so
@@ -133,6 +135,30 @@ function dotaRunning() {
 	}
 }
 
+// Keeps Windows awake while the servers run: a PowerShell child holds SetThreadExecutionState(ES_CONTINUOUS |
+// ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED). The display flag too, because on a Modern Standby laptop the screen going
+// off is what starts standby. It ends with the run, or by itself when this process is gone. Elsewhere: nothing
+// (use caffeinate / systemd-inhibit by hand).
+function keepAwake() {
+	if (!IS_WINDOWS) return null;
+	const script = [
+		'$sig = \'[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);\'',
+		"$k = Add-Type -MemberDefinition $sig -Name Awake -Namespace HeadlessGame -PassThru",
+		"[void]$k::SetThreadExecutionState([uint32]2147483651)",
+		`while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 20 }`,
+	].join("; ");
+	try {
+		const child = cp.spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+			stdio: "ignore",
+			windowsHide: true,
+		});
+		child.on("error", () => {});
+		return child;
+	} catch {
+		return null;
+	}
+}
+
 function stopServer(child) {
 	if (child.exitCode !== null) return;
 	if (IS_WINDOWS) {
@@ -200,6 +226,8 @@ function main() {
 	}
 	const stamp = Date.now();
 	const servers = [];
+	const awake = args.includes("--allow-sleep") ? null : keepAwake();
+	if (awake) console.log("keeping the PC and its screen awake while the servers run (--allow-sleep to skip)");
 	for (let i = 1; i <= instances; i++) {
 		const logFile = path.join(dota, `console.1${stamp}${i}.log`);
 		servers.push(startServer(exe, bin, commandLine(timescale, i), logFile));
@@ -242,6 +270,7 @@ function main() {
 		if (report) lastReport = Date.now();
 		if (servers.every((server) => server.done)) {
 			clearInterval(timer);
+			if (awake && awake.exitCode === null) awake.kill();
 			console.log("all stopped. Next: node tools/after-game.js (one review per game: --game NNN)");
 		}
 	}, 2000);
