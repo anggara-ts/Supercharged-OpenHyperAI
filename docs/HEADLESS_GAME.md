@@ -17,7 +17,7 @@ node tools/after-game.js                   # the newest game; --game NNN for the
 
 Options: `--instance N` (servers side by side, default 1), `--timescale N` (default 4, 1 = real time),
 `--minutes M` (wall-clock cap), `--dota <game/dota>`, `--dry-run` (print the command lines), `--force` (start even
-when a `dota2.exe` runs). The tool refuses while a `dota2.exe` runs (a client or another server) unless `--force`.
+when a `dota2.exe` runs), `--allow-sleep` (see below). The tool refuses while a `dota2.exe` runs (a client or another server) unless `--force`.
 
 Each server's console is its standard output: the tool writes it to `dota 2 beta/game/dota/console.<id>.log`, the name
 Dota gives a match's console, with the `MM/DD hh:mm:ss` prefix and the `[VScript]` tag on script lines, so
@@ -94,6 +94,13 @@ Yes, as far as the bots can tell (checked against the lobby game 257 of the same
   nothing), and "bots break above 2.5x" (no source found; with the forced frame time a tick is the same at any speed).
 
 ## Limits
+
+- **Sleep.** A laptop in Modern Standby freezes the servers: on 2026-12-27 both servers of a night run stopped at about
+  35 game minutes from 03:10 to 08:20, and the wall-clock cap fired only on wake. So the tool keeps Windows and the
+  screen awake while servers run (a PowerShell child that holds `SetThreadExecutionState` with the continuous,
+  system and display flags; on a Modern Standby laptop the screen going off is what starts standby). It ends with the
+  run. `--allow-sleep` skips it. A closed lid still sleeps. Linux / macOS: nothing is held, use `systemd-inhibit` /
+  `caffeinate` by hand.
 
 - No lobby: no lobby bot difficulty (#234 reads it), no lobby options; the lineup in `bots/customize/general.lua` still
   forces the picks.
