@@ -3015,8 +3015,9 @@ do
 		desire = DefendForecast.DefendDesire(bot, lane, desire, bot._defendWhy)
 		desire = HoldDefendLane(bot, lane, desire, bot._defendWhy)
 		-- #394 (maintainer, 2026-12-27): a lone pick that ended outnumbered retreats; its lanes read 0 for a few
-		-- seconds (why=lone-yield, [SHy-DEFEND] retreat-yield).
-		if bot._loneYield ~= nil then
+		-- seconds (why=lone-yield, [SHy-DEFEND] retreat-yield). A reason the base assignment keeps (a human's order or
+		-- ping, a group-up, heroes at the Ancient) is not yielded: those are not a lone bot's job.
+		if bot._loneYield ~= nil and (bot._defendWhy == "hg-lone" or not BASE_ASSIGN_KEEP[bot._defendWhy or ""]) then
 			desire = DefendForecast.LoneYieldDesire(bot, lane, desire, bot._defendWhy)
 		end
 		NoteLaneRead(bot, lane, desire, bot._defendWhy)

@@ -1899,7 +1899,7 @@ local function LoneFightRead(bot, snap, OutRules)
 	local radius = Rules.LONE_FIGHT_RADIUS
 	local seen = 0
 	for _, enemy in ipairs(Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() then
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			seen = seen + 1
 		end
 	end
@@ -2032,8 +2032,9 @@ end
 -- 2026-12-27 (maintainer on #394: "PB should retreat when they see enemies outnumbering him"): after the pick ended as
 -- outnumbered (bot._loneYield), the bot's defend desire is 0 for Rules.LONE_YIELD_SECONDS on every lane (a base rim can
 -- read on another lane than the pick's: defend.lua BaseModeLane), so the retreat is not outranked by the lane read, the
--- base assignment's floor or the lane hold. The Ancient's last stand (applied after this) still lifts it. Called last in
--- defend.lua's base-assignment wrapper. Logs [SHy-DEFEND] retreat-yield lane= from= desire=a->0.00 left= retreat= read=
+-- base assignment's floor or the lane hold. A reason the base assignment keeps (defend.lua BASE_ASSIGN_KEEP but hg-lone:
+-- a human's order or ping, a group-up, heroes at the Ancient) is not yielded, and the Ancient's last stand (applied
+-- after this) still lifts it. Called last in defend.lua's base-assignment wrapper. Logs [SHy-DEFEND] retreat-yield lane= from= desire=a->0.00 left= retreat= read=
 -- on its start and every 3s. Returns the desire to use.
 function DefendForecast.LoneYieldDesire(bot, lane, desire, why)
 	local yield = bot._loneYield
