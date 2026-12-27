@@ -737,6 +737,29 @@ T.test("human orders: a single ping takes only bots in the force-near range", fu
 	T.eq(#obey, 1, "Roshan: from anywhere")
 end)
 
+-- Live game 1207f6c, 67:10: `!rosh` (force near) while the team pushed mid ~6900 from the pit was refused
+-- (nobody-free); one ask ping on the pit 3 s later went. A Roshan order asks the whole team under force near too.
+T.test("human orders: a chat Roshan order (force near) takes every living bot, wherever it is", function()
+	local R = rules()
+	local cands = {
+		{ id = 1, dist = 6900, state = "busy:push-mid", hp = 0.9, core = true, lane = "mid" },
+		{ id = 2, dist = 6950, state = "fight", hp = 0.7, core = true, lane = "mid" },
+		{ id = 3, dist = 7100, state = "ok", hp = 0.8, core = false, lane = "mid" },
+		{ id = 4, dist = 7000, state = "retreat", hp = 0.5, core = false, lane = "mid" },
+		{ id = 5, dist = math.huge, state = "dead", hp = 0, core = true, lane = "top" },
+	}
+	local obey, queue, _, decisions =
+		R.PickResponders("rosh", cands, R.Need("rosh", {}), { now = 4020, tier = "force-near" })
+	T.eq(#obey, 4, "every living bot obeys, 6900+ away, busy, fighting or retreating")
+	T.eq(#queue, 0, "a dead bot waits for force all")
+	T.eq(R.Available(decisions), 4, "so the check sees four free bots, not nobody-free")
+	T.eq(R.Check("rosh", "force-near", { now = 4020, available = R.Available(decisions), roshanAlive = true }), "go")
+	T.eq(R.Verdict("go", #obey, #queue, "rosh"), "go", "the order goes")
+	-- Other kinds keep the 4000 radius under force near.
+	obey = R.PickResponders("gank", cands, 5, { now = 4020, tier = "force-near" })
+	T.eq(#obey, 0, "a forced gank 6900 away: nobody")
+end)
+
 T.test("human orders: a forced walk stops before enemy heroes on its way (#307, game 095 t=3641)", function()
 	local R = rules()
 	T.eq(R.WalkBlocked(4, 1), true, "Dawnbreaker alone, four Dire heroes ahead")

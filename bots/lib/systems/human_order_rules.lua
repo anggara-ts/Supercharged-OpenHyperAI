@@ -734,7 +734,11 @@ end
 -- tower pulled Alchemist 7509 away out of the bottom lane); far bots come on force all. A Roshan ping is the
 -- exception: the take needs the team. Bots beyond MaxDistance, and in the laning stage a support off the lane
 -- farther than FAR_SUPPORT from a push, are not asked either ("far").
--- Force near: every bot within FORCE_NEAR_RADIUS or at / on the ordered lane; force all: every bot. Both ignore
+-- Force near: every bot within FORCE_NEAR_RADIUS or at / on the ordered lane; force all: every bot. A Roshan order
+-- is the same exception under force near: every living bot, wherever it is (live game 1207f6c, 67:10: `!rosh` is
+-- force near, the team pushed mid ~6900 from the pit, and it got `refuse why=nobody-free`, while one ask ping on the
+-- pit 3 s later went with two bots; maintainer: "i typed !rosh ... they did not respond. only when i pinged roshan
+-- they replied"). A dead bot still waits for force all. Both ignore
 -- `need` (a camp still takes one bot), MaxDistance and the far-support rule, and the bot's state (Rules.ForceAnswer:
 -- only dead, channelling and very low bots queue). A dead bot is not near anything: force near leaves it out.
 -- Returns obey (list of ids), queue (ids), ignore (list of { id =, why = }) and every candidate's answer in the
@@ -758,7 +762,7 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		return c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
 	end
 	local function forcedIn(c)
-		return tier == "force-all" or nearRange(c)
+		return tier == "force-all" or kind == "rosh" or nearRange(c)
 	end
 	local sorted = {}
 	for _, c in ipairs(cands or {}) do
