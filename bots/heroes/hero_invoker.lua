@@ -216,6 +216,9 @@ function X.SpiritThink(spirit)
 		hitAgo = spirit._shyHitAt ~= nil and now - spirit._shyHitAt or nil,
 		backing = spirit._shyBack == true,
 	})
+	if back and spirit._shyBack ~= true then
+		spirit._shyBackDir, spirit._shyBackSpot = X.SpiritBackDir(spirit), nil
+	end
 	spirit._shyBack = back
 	local heroTarget, creep, tower = nil, nil, nil
 	if not back then
@@ -233,7 +236,14 @@ function X.SpiritThink(spirit)
 	})
 	local target = heroTarget or creep or tower
 	if act == "back" then
-		spirit:Action_MoveToLocation(X.SpiritBackSpot(spirit))
+		local dir = spirit._shyBackDir or X.SpiritBackDir(spirit)
+		local botLoc = bot:GetLocation()
+		local spot = Vector(botLoc.x + dir.x * 250, botLoc.y + dir.y * 250, botLoc.z)
+		local last = spirit._shyBackSpot
+		if last == nil or Fu.GetLocationToLocationDistance(last, spot) >= 100 then
+			spirit._shyBackSpot = spot
+			spirit:Action_MoveToLocation(spot)
+		end
 	elseif target ~= nil then
 		if spirit:GetAttackTarget() ~= target then
 			spirit:Action_AttackUnit(target, false)
@@ -321,26 +331,32 @@ function X.SpiritCreepOrTower()
 	end
 	return nil, nil
 end
--- Behind Invoker, on his far side from the spirit (the spirit stands toward what hits it); toward our fountain when it
--- is on top of him.
-function X.SpiritBackSpot(spirit)
+-- The way to step back, fixed when the step back starts (so the spot does not flip sides once the spirit passes
+-- Invoker): from what the spirit was hitting (else the spirit itself) through Invoker; toward our fountain when that is
+-- on top of him. Returns a unit vector { x, y }.
+function X.SpiritBackDir(spirit)
 	local botLoc = bot:GetLocation()
-	local spiritLoc = spirit:GetLocation()
-	local dx, dy = botLoc.x - spiritLoc.x, botLoc.y - spiritLoc.y
+	local from = spirit:GetLocation()
+	local attackTarget = spirit:GetAttackTarget()
+	if attackTarget ~= nil and not attackTarget:IsNull() and attackTarget:IsAlive() then
+		from = attackTarget:GetLocation()
+	end
+	local dx, dy = botLoc.x - from.x, botLoc.y - from.y
 	local len = math.sqrt(dx * dx + dy * dy)
 	if len < 50 then
 		local fountain = Fu.GetTeamFountain()
 		dx, dy = fountain.x - botLoc.x, fountain.y - botLoc.y
 		len = math.max(1, math.sqrt(dx * dx + dy * dy))
 	end
-	return Vector(botLoc.x + dx / len * 250, botLoc.y + dy / len * 250, botLoc.z)
+	return { x = dx / len, y = dy / len }
 end
--- [SHy-INVOKER] spirits line: when the act changes, at most once per 3 s. n: spirits that thought in the last second.
-local spiritLog = { act = nil, at = -100, seen = {} }
+-- [SHy-INVOKER] spirits line: when the act changes, at most once per 3 s per act. n: spirits that thought in the last
+-- second.
+local spiritLog = { act = nil, at = {}, seen = {} }
 function X.LogSpirits(spirit, act, hpShare, target)
 	local now = DotaTime()
 	spiritLog.seen[spirit] = now
-	if act == spiritLog.act or now - spiritLog.at < 3 then
+	if act == spiritLog.act or now - (spiritLog.at[act] or -100) < 3 then
 		return
 	end
 	local n = 0
@@ -351,7 +367,7 @@ function X.LogSpirits(spirit, act, hpShare, target)
 			spiritLog.seen[unit] = nil
 		end
 	end
-	spiritLog.act, spiritLog.at = act, now
+	spiritLog.act, spiritLog.at[act] = act, now
 	local targetName = "-"
 	if target ~= nil and not target:IsNull() then
 		targetName = string.gsub((string.gsub(target:GetUnitName(), "npc_dota_hero_", "")), "npc_dota_", "")
@@ -1296,7 +1312,7 @@ end
 -- keeps every spell off until he is within PlayRules.HUNT_OPEN_DIST (PlayRules.HuntStart / HuntKeep). The mode's own
 -- attack order can still break it at attack range. Game file (npc_dota_hero_invoker.txt, 2026-12-11): Ghost Walk mana
 -- 175, duration 50, self_slow by Wex level.
-local hunt = { pid = nil, startAt = -100, castAt = nil, name = "-", skipAt = -100 }
+local hunt = { pid = nil, startAt = -100, castAt = nil, name = "-", skipAt = -100, lostAt = nil }
 function X.HuntTarget(pid)
 	local mode = bot:GetActiveMode()
 	if mode == BOT_MODE_ATTACK and pid ~= nil then
@@ -1310,8 +1326,16 @@ function X.HuntTarget(pid)
 	if mode ~= BOT_MODE_TEAM_ROAM then
 		return nil
 	end
-	-- Not an and/or: in team roam a nil target stays nil (the engine target can be a stale hero).
+	-- Not an and/or: in team roam a nil target stays nil (the engine target can be a stale hero). A pick-off (#350)
+	-- sets no _roamHeroTarget: its hero is the bot's target with the run's player ID (bot._pickOffRun).
 	local target = bot._roamHeroTarget
+	local run = bot._pickOffRun
+	if target == nil and type(run) == "table" and run.pid ~= nil then
+		local roamTarget = bot:GetTarget()
+		if Fu.IsValidHero(roamTarget) and roamTarget:GetPlayerID() == run.pid then
+			target = roamTarget
+		end
+	end
 	if Fu.IsValidHero(target) and target:GetTeam() ~= GetTeam() and not Fu.IsSuspiciousIllusion(target) then
 		return target
 	end
@@ -1330,9 +1354,15 @@ function X.ConsiderHunt()
 	local invisible = bot:HasModifier(modifierGhostWalkSelf) and not bot:HasModifier("modifier_item_dustofappearance")
 	if hunt.pid ~= nil then
 		if target == nil or target:GetPlayerID() ~= hunt.pid then
-			X.EndHunt("drop", "lost", nil, -1)
-			return nil
+			-- A frame of another mode or the target out of sight: hold for 1.5 s before it counts as lost.
+			hunt.lostAt = hunt.lostAt or now
+			if now - hunt.lostAt > 1.5 or not invisible then
+				X.EndHunt("drop", "lost", nil, -1)
+				return nil
+			end
+			return invisible and hunt.castAt ~= nil and "hold" or nil
 		end
+		hunt.lostAt = nil
 		local dist = GetUnitToUnitDistance(bot, target)
 		if hunt.castAt == nil then
 			if invisible then
@@ -1364,6 +1394,10 @@ function X.ConsiderHunt()
 	end
 	local dist = GetUnitToUnitDistance(bot, target)
 	local selfSlow = ghostWalkAbility:GetSpecialValueFloat("self_slow")
+	if now < PlayRules.HUNT_FROM or dist <= PlayRules.HUNT_MIN_DIST then
+		-- The cheap gates first (no enemy list, no tower scan); no line for these.
+		return nil
+	end
 	local pair = PlayRules.StandbyPair(quasAbility:GetLevel(), wexAbility:GetLevel(), exortAbility:GetLevel())
 	local second = forgeSpiritAbility
 	for _, key in ipairs(pair) do
@@ -1415,7 +1449,7 @@ function X.EndHunt(act, why, target, dist)
 		dist,
 		string.format("lasted=%.1f walked=%s", DotaTime() - hunt.startAt, tostring(hunt.castAt ~= nil))
 	)
-	hunt.pid, hunt.castAt = nil, nil
+	hunt.pid, hunt.castAt, hunt.lostAt = nil, nil, nil
 end
 -- [SHy-INVOKER] hunt line: start, open and drop once per hunt, skip at most every 10 s.
 function X.LogHunt(act, why, targetName, dist, extra)
