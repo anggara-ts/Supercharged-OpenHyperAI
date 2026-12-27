@@ -1530,6 +1530,11 @@ function Think()
 	-- (A drop of this bot holds Think above: the think-hold guard.)
 	local grouped, pending, required, declined, coming =
 		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet, bot._roshHumanSet)
+	-- A gather that counts the ordering human: no Roshan question to him while it runs (#306 round 8, game 276 t=2764;
+	-- roshan_invite_rules.lua GatherRunning).
+	if next(bot._roshHumanSet) ~= nil then
+		require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules").humanGather[GetTeam()] = now
+	end
 	local elapsed = now - bot._roshGatherAt
 	-- Nobody else acked: drop the call (no solo Roshan) and do not re-call for 30s.
 	if elapsed >= ACK_GRACE and required < 2 and not keepTake then

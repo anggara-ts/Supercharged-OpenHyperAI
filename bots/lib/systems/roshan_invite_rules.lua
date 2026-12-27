@@ -47,6 +47,45 @@ Rules.invites = {}
 Rules.pending = {}
 -- team -> DotaTime() until which no power read runs (TOO_WEAK_RECHECK).
 Rules.weakUntil = {}
+-- No question right after the human's own Roshan order (#306 round 8, game 276 t=2721-2794): his Roshan ping started an
+-- ask order, four bots gathered ~1000 from the pit waiting for him, the order timed out at t=2746 (an ask order lasts
+-- 25 s) while the gather went on, and at t=2764 Puck asked "Roshan? Ping it and we go." and all four dropped
+-- (human-invite-hold): the human had just said yes. The old check (InviteWhy s.order) held only while the order ran.
+-- team -> { at = DotaTime() the order started, id = } of the team's last human Roshan order (NoteHumanOrder).
+Rules.humanOrders = {}
+-- team -> DotaTime() of the last Roshan think of a gather that counts the ordering human (mode_roshan_generic.lua
+-- Think: its humanSet is not empty). Read as running for GATHER_STALE seconds: the gather restarts after a 3 s gap.
+Rules.humanGather = {}
+Rules.GATHER_STALE = 3
+-- team -> the order id whose skip was logged (invite-skip why=human-order, once per order).
+Rules.skipLogged = {}
+
+-- Notes a human Roshan order of the team (order: HumanOrders.state.order, kind "rosh"). Its start is kept until the
+-- next one, so the check outlives the order.
+function Rules.NoteHumanOrder(team, order, now)
+	if order == nil or order.kind ~= "rosh" then
+		return
+	end
+	local rec = Rules.humanOrders[team]
+	if rec == nil or rec.id ~= order.id then
+		Rules.humanOrders[team] = { at = order.startedAt or now, id = order.id }
+	end
+end
+
+-- Seconds since the team's last human Roshan order started, or nil: none seen.
+function Rules.OrderAge(team, now)
+	local rec = Rules.humanOrders[team]
+	if rec == nil or rec.at == nil then
+		return nil
+	end
+	return now - rec.at
+end
+
+-- Does a gather that counts the ordering human run (its last think within GATHER_STALE seconds)?
+function Rules.GatherRunning(team, now)
+	local at = Rules.humanGather[team]
+	return at ~= nil and now >= at and now - at <= Rules.GATHER_STALE
+end
 
 function Rules.Cooldown(turbo)
 	return turbo and Rules.COOLDOWN_TURBO or Rules.COOLDOWN
@@ -67,7 +106,10 @@ function Rules.Phase(invite, now, turbo)
 end
 
 -- Why no bot asks now, or nil to ask. s: humansAlive (living humans of the team), order (a human order of any kind
--- runs), push (an advantage push runs), aliveAllies (our living heroes, humans included), freeBots (see MIN_FREE).
+-- runs), push (an advantage push runs), aliveAllies (our living heroes, humans included), freeBots (see MIN_FREE),
+-- orderAge (OrderAge: seconds since the human's last Roshan order, nil: none), humanGather (GatherRunning). The last
+-- check, "human-order": his Roshan order started less than Cooldown seconds ago, or a gather that counts him runs;
+-- last, so its log line means a question was due.
 function Rules.InviteWhy(invite, now, turbo, s)
 	local phase = Rules.Phase(invite, now, turbo)
 	if phase ~= nil then
@@ -87,6 +129,9 @@ function Rules.InviteWhy(invite, now, turbo, s)
 	end
 	if (s.freeBots or 0) < Rules.MIN_FREE then
 		return "busy"
+	end
+	if s.humanGather or (s.orderAge ~= nil and s.orderAge >= 0 and s.orderAge < Rules.Cooldown(turbo)) then
+		return "human-order"
 	end
 	return nil
 end

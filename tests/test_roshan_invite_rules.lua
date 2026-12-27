@@ -47,6 +47,59 @@ T.test("roshan invite: no question while one runs, in the cooldown, or when the 
 	T.eq(R.InviteWhy(nil, 1500, false, s), "busy", "one free bot is not a take to ask for")
 end)
 
+-- Round 8, game 276: the human pinged Roshan at t=2721 (an ask order, timed out at t=2746), four bots gathered for him,
+-- and at t=2764 Puck asked "Roshan?" anyway: the old check held only while the order ran.
+T.test("roshan invite: no question right after the human's own Roshan order, or while a gather counts him", function()
+	local R = rules()
+	local team = TEAM_DIRE
+	T.eq(R.OrderAge(team, 2764), nil, "no order seen yet")
+	R.NoteHumanOrder(team, { kind = "push", id = 6, startedAt = 2700 }, 2700)
+	T.eq(R.OrderAge(team, 2764), nil, "another kind of order is not noted")
+	R.NoteHumanOrder(team, { kind = "rosh", id = 7, startedAt = 2721 }, 2722)
+	R.NoteHumanOrder(team, { kind = "rosh", id = 7, startedAt = 2721 }, 2740)
+	T.eq(R.OrderAge(team, 2764), 43, "the order's start, kept after it ends")
+	local s = free()
+	s.orderAge = R.OrderAge(team, 2764)
+	T.eq(R.InviteWhy(nil, 2764, false, s), "human-order", "game 276 t=2764: 43 s after his Roshan ping")
+	s.orderAge = 179
+	T.eq(R.InviteWhy(nil, 2764, false, s), "human-order", "inside the 3 min cooldown")
+	s.orderAge = 180
+	T.eq(R.InviteWhy(nil, 2764, false, s), nil, "after it a question may come")
+	s.orderAge = 119
+	T.eq(R.InviteWhy(nil, 2764, true, s), "human-order", "turbo: 2 min")
+	s.orderAge = 120
+	T.eq(R.InviteWhy(nil, 2764, true, s), nil, "turbo: then ask")
+	s.orderAge = nil
+	T.eq(R.InviteWhy(nil, 2764, false, s), nil, "no order: ask")
+	s = free()
+	s.freeBots = 1
+	s.orderAge = 10
+	T.eq(
+		R.InviteWhy(nil, 2764, false, s),
+		"busy",
+		"the human-order check comes last: its skip means a question was due"
+	)
+	-- A gather that counts the ordering human holds the question, whatever the order's age.
+	T.ok(not R.GatherRunning(team, 2764), "no gather noted")
+	R.humanGather[team] = 2763
+	T.ok(R.GatherRunning(team, 2764), "a gather thought 1 s ago runs")
+	T.ok(not R.GatherRunning(team, 2767), "3 s without a think: the gather restarted or ended")
+	s = free()
+	s.orderAge = 400
+	s.humanGather = R.GatherRunning(team, 2764)
+	T.eq(R.InviteWhy(nil, 2764, false, s), "human-order", "a gather with him runs")
+	-- A newer order replaces the noted one.
+	R.NoteHumanOrder(team, { kind = "rosh", id = 9, startedAt = 3000 }, 3000)
+	T.eq(R.OrderAge(team, 3010), 10, "the newest order counts")
+	-- The runtime feeds it: Watch notes the order, the gather's Think notes a gather that counts him.
+	local mode = T.read("bots/mode_roshan_generic.lua")
+	T.ok(mode:find('roshan_invite_rules").humanGather[GetTeam()] = now', 1, true) ~= nil, "the gather notes itself")
+	local invite = T.read("bots/lib/systems/roshan_invite.lua")
+	T.ok(invite:find("Rules.NoteHumanOrder(GetTeam(), order, DotaTime())", 1, true) ~= nil, "Watch notes the order")
+	T.ok(invite:find("orderAge = orderAge,", 1, true) ~= nil, "Step passes the order's age")
+	T.ok(invite:find("humanGather = humanGather,", 1, true) ~= nil, "and the gather")
+end)
+
 T.test("roshan invite: the nearest living core asks, else the nearest bot; another asks after the grace", function()
 	local R = rules()
 	T.eq(

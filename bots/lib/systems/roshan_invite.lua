@@ -7,9 +7,11 @@
 -- Logs (once per question, team-wide state; invite-hold once per bot and question; invite-skip every 10 s at most):
 --   [SHy-ROSH] t= <team> <hero> invite-ask why=timer|aegis-first|kill-window ping=yes chat=yes there=yes|no
 --     free= alive= cooldown= answer= since=<seconds since the team's last question, 9999: none> asker=picked|fallback
---     at=x,y power=yes|skip dps= need=
+--     at=x,y power=yes|skip dps= need= order=<seconds since the human's last Roshan order, 9999: none>
 --   [SHy-ROSH] t= <team> <hero> invite-hold why=waiting mode=<this bot's active mode> ask=<the question's why>
 --   [SHy-ROSH] t= <team> <hero> invite-skip why=too-weak ask= power=<the read's why> dps= need= tank= half= n=
+--   [SHy-ROSH] t= <team> <hero> invite-skip why=human-order age=<seconds since his Roshan order, 9999: none> id=
+--     gather=yes|no ask= mode= (once per order: a question was due right after his own Roshan order, round 8)
 --   [SHy-ROSH] t= <team> <hero> human-go by=ping|chat|came after=<seconds since the question> verdict= id=
 --     (by=came also prints the request's why=)
 --   [SHy-ROSH] t= <team> <hero> invite-end why=went|refused|danger|other-order|no-answer|window-closed after=
@@ -93,8 +95,13 @@ local function End(bot, invite, why, extra)
 	Log(bot, "invite-end why=%s after=%.0f%s", why, invite.endedAt - invite.at, extra or "")
 end
 
--- Reads the answer of the team's open question (Rules.AnswerOf). One table read when no question is open.
+-- Reads the answer of the team's open question (Rules.AnswerOf). One table read when no question is open, and one for
+-- the human's Roshan order: its start is noted (Rules.NoteHumanOrder), so no question comes right after it (round 8).
 function Invite.Watch(bot)
+	local order = HumanOrders.state.order
+	if order ~= nil and order.kind == "rosh" and HumanOrders.TeamRoshCall() ~= false then
+		Rules.NoteHumanOrder(GetTeam(), order, DotaTime())
+	end
 	local invite = Rules.invites[GetTeam()]
 	if invite == nil or invite.endedAt ~= nil then
 		return
@@ -111,7 +118,6 @@ function Invite.Watch(bot)
 		end
 	end
 	local s = {}
-	local order = HumanOrders.state.order
 	if order ~= nil and (order.startedAt or -1) >= invite.at then
 		if order.kind == "rosh" then
 			s.calledVia = order.via
@@ -207,13 +213,34 @@ function Invite.Step(bot, ready, why, push)
 	end
 	local humansAlive, near, _, human = HumansAt(pit)
 	local aliveAllies, freeBots, members = TeamFacts(pit)
+	local orderAge = Rules.OrderAge(team, now)
+	local humanGather = Rules.GatherRunning(team, now)
 	local whyNot = Rules.InviteWhy(invite, now, turbo, {
 		humansAlive = humansAlive,
 		order = HumanOrders.state.order ~= nil,
 		push = push,
 		aliveAllies = aliveAllies,
 		freeBots = freeBots,
+		orderAge = orderAge,
+		humanGather = humanGather,
 	})
+	if whyNot == "human-order" and not Fu.IsMeepoClone(bot) then
+		-- Once per human order (the team's state).
+		local rec = Rules.humanOrders[team]
+		local key = rec ~= nil and rec.id or -1
+		if Rules.skipLogged[team] ~= key then
+			Rules.skipLogged[team] = key
+			Log(
+				bot,
+				"invite-skip why=human-order age=%.0f id=%s gather=%s ask=%s mode=%s",
+				orderAge or 9999,
+				tostring(key),
+				humanGather and "yes" or "no",
+				tostring(why),
+				RoamStats.ModeName(bot:GetActiveMode())
+			)
+		end
+	end
 	if whyNot ~= nil then
 		return BOT_MODE_DESIRE_NONE, "human-ask-" .. whyNot
 	end
@@ -262,7 +289,7 @@ function Invite.Step(bot, ready, why, push)
 	pcall(bot.ActionImmediate_Chat, bot, Localization.Get("say_roshan_ask"), false)
 	Log(
 		bot,
-		"invite-ask why=%s ping=yes chat=yes there=%s free=%d alive=%d cooldown=%d answer=%d since=%.0f asker=%s at=%.0f,%.0f power=%s dps=%.0f need=%.0f",
+		"invite-ask why=%s ping=yes chat=yes there=%s free=%d alive=%d cooldown=%d answer=%d since=%.0f asker=%s at=%.0f,%.0f power=%s dps=%.0f need=%.0f order=%.0f",
 		tostring(why),
 		near >= 1 and "yes" or "no",
 		freeBots,
@@ -275,7 +302,8 @@ function Invite.Step(bot, ready, why, push)
 		pit.y,
 		power == true and "yes" or "skip",
 		info.dps or 0,
-		info.need or 0
+		info.need or 0,
+		orderAge or 9999
 	)
 	return Hold(bot, Rules.invites[team])
 end
