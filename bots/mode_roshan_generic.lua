@@ -31,11 +31,6 @@ local wasRoshanAlive = false
 local hasEnoughDps = false
 local roshan
 local hasHumanInTeam = nil
-local humanInviteStartTime = 0
-local humanInviteCooldownUntil = 0
-local humanInviteDuration = 15
-local humanInviteCooldown = 3 * 60
-local humanInviteCooldownTurbo = 2 * 60
 local dipUntil = 0
 local nextDipAllowedAt = 0
 local dipDuration = 1.5
@@ -807,6 +802,9 @@ function GetDesireHelper()
 	then
 		return Ret(BOT_MODE_DESIRE_NONE, "invalid")
 	end
+	-- The human's answer to the team's Roshan question (#306, bots/lib/systems/roshan_invite.lua), read before this bot's
+	-- own checks so that it is seen whatever holds this bot. One table read when no question is open.
+	require(GetScriptDirectory() .. "/lib/systems/roshan_invite").Watch(bot)
 	local ourAncient = GetAncient(GetTeam())
 	if
 		Fu.Utils.CountEnemyHeroesOnHighGround(GetTeam()) >= 2
@@ -1114,33 +1112,24 @@ function GetDesireHelper()
 		if Fu.IsEarlyGame() then
 			return Ret(BOT_ACTION_DESIRE_NONE, "early-game")
 		end
-		if DotaTime() < humanInviteCooldownUntil then
-			return Ret(BOT_ACTION_DESIRE_NONE, "human-cooldown")
-		end
 		-- A Roshan ping the team agreed with, an insisted one or `!rosh` (#222, bots/lib/systems/human_orders.lua).
 		local isPingAtRoshan = HumanOrders.RoshCalled(bot)
 		if not isPingAtRoshan then
-			-- Soft invite without shouting: quiet staging desire only while safe.
-			-- Old behavior announced then dropped after 15s — looked like false invites.
-			if Fu.IsRoshanAlive() and hasEnoughDps then
-				if humanInviteStartTime == 0 then
-					humanInviteStartTime = DotaTime()
-				end
-				local inviteAge = DotaTime() - humanInviteStartTime
-				if inviteAge < humanInviteDuration then
-					return Ret(BOT_MODE_DESIRE_LOW, "human-invite")
-				else
-					humanInviteStartTime = 0
-					humanInviteCooldownUntil = DotaTime()
-						+ (Fu.IsModeTurbo() and humanInviteCooldownTurbo or humanInviteCooldown)
-					return Ret(BOT_MODE_DESIRE_NONE, "human-invite-expired")
-				end
-			else
-				humanInviteStartTime = 0
+			-- The bots ask the human first (#306, maintainer 2026-12-27: "when doing roshan i think bots should invite
+			-- like tormentor, confirming to human first using ping"; bots/lib/systems/roshan_invite.lua). Where a team
+			-- without a human would call Roshan by itself (every check above passed, Roshan up, the damage, past the
+			-- team's own Roshan time below), one bot pings the pit and asks in team chat. The soft staging desire (LOW)
+			-- holds while the question waits, then a cooldown runs (3 min, turbo 2). It used to be a silent 15 s soft
+			-- invite per bot that nobody told the human about. Logs [SHy-ROSH] invite-ask, human-go, invite-end.
+			local inviteDesire, inviteWhy = require(GetScriptDirectory() .. "/lib/systems/roshan_invite").Step(
+				bot,
+				Fu.IsRoshanAlive() and hasEnoughDps and DotaTime() >= (Fu.IsModeTurbo() and 15 * 60 or 20 * 60),
+				aegisFirstNow and "aegis-first" or "timer",
+				Push.AdvantageActive(GetTeam())
+			)
+			if inviteDesire ~= nil then
+				return Ret(inviteDesire, inviteWhy)
 			end
-		else
-			humanInviteStartTime = 0
-			humanInviteCooldownUntil = 0
 		end
 	end
 	if isRoshanAlive and hasEnoughDps then

@@ -94,6 +94,7 @@ local TEAM_CALL_KEYS = {
 	"say_assemble",
 	"say_assemble_attack",
 	"say_roshan",
+	"say_roshan_ask",
 	"say_push_top",
 	"say_push_mid",
 	"say_push_bot",
