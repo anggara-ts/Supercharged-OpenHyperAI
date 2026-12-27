@@ -1080,10 +1080,12 @@ function GetDesireHelper()
 	end
 	-- With a human on the team, a Roshan call the bots would make by themselves asks him first (#306 round 4,
 	-- maintainer 2026-12-27: "kill window for roshan should be like tormentor. wait for human answer, and while waiting,
-	-- push or farm"): the team call and the kill window too, which went at once before. His own call (RoshCalled:
-	-- his ping, `!rosh`, his yes to the question) was answered at the top.
+	-- push or farm"): the kill window too, which went at once before (below). His own call (RoshCalled: his ping,
+	-- `!rosh`, his yes to the question) was answered at the top. The team call below stays for a human team: with the
+	-- question's hold at 0 and no strength-push raise, an ally is in Roshan mode there only on a take he said yes to (or
+	-- finishing one), so it brings in a bot his order skipped or one whose order ended while the group hits Roshan.
 	local humanAsks = hasHumanInTeam and not HumanOrders.RoshCalled(bot)
-	if teamCall and not humanAsks and not bot:WasRecentlyDamagedByAnyHero(2.0) then
+	if teamCall and not bot:WasRecentlyDamagedByAnyHero(2.0) then
 		local enemiesHere = bot:GetNearbyHeroes(1000, true, BOT_MODE_NONE) or {}
 		-- The team-call answers an ally already in Roshan mode; in a running advantage window it carried the
 		-- kill-window pull on to the next bot (game 100 t=2278: Lina's team-call, push-gate why=roshan). Same rule as
@@ -1122,7 +1124,7 @@ function GetDesireHelper()
 		-- The bots ask the human first (#306, maintainer 2026-12-27: "when doing roshan i think bots should invite
 		-- like tormentor, confirming to human first using ping"; bots/lib/systems/roshan_invite.lua). Where a team
 		-- without a human would call Roshan by itself (every check above passed, Roshan up, the damage, and past the
-		-- team's own Roshan time below, or a kill window, or an ally already in Roshan mode), one bot pings the pit and
+		-- team's own Roshan time below, or a kill window), one bot pings the pit and
 		-- asks in team chat, if the living team is strong enough. While the question waits the Roshan desire is 0 (the
 		-- bots keep pushing or farming); his yes is a forced order; then a cooldown runs (3 min, turbo 2). Logs
 		-- [SHy-ROSH] invite-ask, invite-hold, invite-skip, human-go, invite-end.
@@ -1131,13 +1133,10 @@ function GetDesireHelper()
 		local killAsk = killRosh
 			and Fu.GetNumOfAliveHeroes(true) > 0
 			and not (Fu.Utils.IsTeamPushingSecondTierOrHighGround(bot) and alliesInPit < 3)
-		local askWhy = killAsk and "kill-window"
-			or (teamCall and "team-call" or (aegisFirstNow and "aegis-first" or "timer"))
+		local askWhy = killAsk and "kill-window" or (aegisFirstNow and "aegis-first" or "timer")
 		local inviteDesire, inviteWhy = require(GetScriptDirectory() .. "/lib/systems/roshan_invite").Step(
 			bot,
-			Fu.IsRoshanAlive()
-				and hasEnoughDps
-				and (killAsk or teamCall or DotaTime() >= (Fu.IsModeTurbo() and 15 * 60 or 20 * 60)),
+			Fu.IsRoshanAlive() and hasEnoughDps and (killAsk or DotaTime() >= (Fu.IsModeTurbo() and 15 * 60 or 20 * 60)),
 			askWhy,
 			Push.AdvantageActive(GetTeam())
 		)
@@ -1147,7 +1146,7 @@ function GetDesireHelper()
 		-- No question now: nothing goes without the human's yes. Before the team's own Roshan time it is
 		-- human-too-early, not too-early-no-kill: the strength push's Roshan first raises that one
 		-- (strength_rules.lua ROSH_BOOSTABLE), which would take Roshan without asking.
-		if killRosh or teamCall then
+		if killRosh then
 			return Ret(BOT_MODE_DESIRE_NONE, "human-ask-none")
 		end
 		if isRoshanAlive and hasEnoughDps then

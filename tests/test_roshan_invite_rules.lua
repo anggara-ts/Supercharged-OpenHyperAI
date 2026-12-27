@@ -141,13 +141,12 @@ T.test("roshan invite: a kill-window question ends when the window has been shut
 	T.eq(R.WindowClosed(nil, 1600, false), false)
 end)
 
-T.test("roshan invite: the kill window and the team call ask the human, and the question waits at desire 0", function()
+T.test("roshan invite: the kill window asks the human, and the question waits at desire 0", function()
 	local code = T.read("bots/mode_roshan_generic.lua")
 	T.ok(
 		code:find("if hasHumanInTeam and not killRosh then", 1, true) == nil,
 		"the kill window no longer skips the ask"
 	)
-	T.ok(code:find("if teamCall and not humanAsks", 1, true) ~= nil, "the team call asks too")
 	local invite = T.read("bots/lib/systems/roshan_invite.lua")
 	T.ok(invite:find("BOT_MODE_DESIRE_LOW", 1, true) == nil, "no staging desire while the question waits")
 	T.ok(invite:find("HumanOrders.RoshanPower", 1, true) ~= nil, "the question reads the order's power check")

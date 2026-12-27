@@ -8,8 +8,8 @@
 -- question also ends when he gives another order away from the pit, or his Roshan ping is refused (nobody free). After
 -- any end the team does not ask again for COOLDOWN seconds. Modelled on the Tormentor's question (#495).
 -- Maintainer, 2026-12-27 (round 4): "kill window for roshan should be like tormentor. wait for human answer, and while
--- waiting, push or farm". Every call the team would make by itself asks him first, the kill window and the team call
--- too (they went at once before); while the question is open no bot walks to the pit (the Roshan desire is 0, the bots
+-- waiting, push or farm". Every call the team would make by itself asks him first, the kill window too (it went at
+-- once before); while the question is open no bot walks to the pit (the Roshan desire is 0, the bots
 -- keep their push or farm); his yes is a forced order (AnswerTier: the bots asked, so busy bots come too); a kill-window
 -- question ends when the window closes (WindowClosed); no question when the living team is too weak (the human orders'
 -- power read, TOO_WEAK_RECHECK).

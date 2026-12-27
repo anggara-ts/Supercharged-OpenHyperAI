@@ -1,11 +1,11 @@
 -- Shared bot system: the bots ask the human for Roshan (#306, maintainer 2026-12-27; the rules and their reasons are in
 -- bots/lib/systems/roshan_invite_rules.lua). Called from mode_roshan_generic.lua:
---   * Invite.Step: where the team with a human would call Roshan by itself (the timer, Roshan first, a kill window, a
---     team call). One bot pings the pit and asks in team chat, if the living team is strong enough (the human orders'
+--   * Invite.Step: where the team with a human would call Roshan by itself (the timer, Roshan first, a kill
+--     window). One bot pings the pit and asks in team chat, if the living team is strong enough (the human orders'
 --     power read); while the question waits no bot goes to the pit (desire 0: they keep pushing or farming).
 --   * Invite.Watch: on every bot's Roshan think, before its own checks, reads the answer of an open question.
 -- Logs (once per question, team-wide state; invite-hold once per bot and question; invite-skip every 10 s at most):
---   [SHy-ROSH] t= <team> <hero> invite-ask why=timer|aegis-first|kill-window|team-call ping=yes chat=yes there=yes|no
+--   [SHy-ROSH] t= <team> <hero> invite-ask why=timer|aegis-first|kill-window ping=yes chat=yes there=yes|no
 --     free= alive= cooldown= answer= since=<seconds since the team's last question, 9999: none> asker=picked|fallback
 --     at=x,y power=yes|skip dps= need=
 --   [SHy-ROSH] t= <team> <hero> invite-hold why=waiting mode=<this bot's active mode> ask=<the question's why>
@@ -184,8 +184,8 @@ local function Hold(bot, invite)
 end
 
 -- The question, where a team with a human would call Roshan by itself. ready: Roshan is up, the team has the damage
--- and it is past the team's own Roshan time or a kill window / team call is on (the caller's other checks passed);
--- why: "timer", "aegis-first", "kill-window" or "team-call"; push: an advantage push runs. Returns the desire and its
+-- and it is past the team's own Roshan time or a kill window is on (the caller's other checks passed);
+-- why: "timer", "aegis-first" or "kill-window"; push: an advantage push runs. Returns the desire and its
 -- reason, or nil: no question now and none running (the caller returns no desire).
 function Invite.Step(bot, ready, why, push)
 	local team, now = GetTeam(), DotaTime()
