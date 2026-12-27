@@ -47,7 +47,10 @@ end)
 
 T.test("invoker escape: no hero hit within 1200, no Ghost Walk", function()
 	local R = rules()
-	local go, why = R.EscapeGhostWalk(facts({ hitDist = nil }))
+	-- facts() skips a nil value (pairs), so clear the hit by hand.
+	local noHit = facts()
+	noHit.hitDist = nil
+	local go, why = R.EscapeGhostWalk(noHit)
 	T.eq(go, false)
 	T.eq(why, "no-hit")
 	go, why = R.EscapeGhostWalk(facts({ hitDist = 1300 }))
