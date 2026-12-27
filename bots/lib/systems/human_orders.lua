@@ -1876,6 +1876,9 @@ local function StartChatOrder(chat, tickBot)
 	end
 	-- A chat command is FORCE NEAR; with "all" (`!push top all`) FORCE ALL (maintainer, 2026-11-23); `!rosh` always
 	-- FORCE NEAR (Rules.ChatTier, 2026-12-27).
+	if chat.all and chat.kind == "rosh" then
+		Log("%s rosh-all tier=%s", Short(human), Rules.ChatTier(chat))
+	end
 	Orders.Start(chat.kind, "chat", human, loc, found, tickBot, Rules.ChatTier(chat), 1)
 end
 

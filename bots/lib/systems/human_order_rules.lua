@@ -895,8 +895,10 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		return c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
 	end
 	local wholeTeam = kind == "rosh" or kind == "danger" or kind == "tormentor"
+	-- A forced Roshan order (a chat command is always FORCE NEAR since 2026-12-27, Rules.ChatTier) takes every living
+	-- bot wherever it is, as one ask ping on the pit does; a dead bot is left out above (no wait for it).
 	local function forcedIn(c)
-		return tier == "force-all" or kind == "tormentor" or nearRange(c)
+		return tier == "force-all" or kind == "tormentor" or kind == "rosh" or nearRange(c)
 	end
 	local sorted = {}
 	for _, c in ipairs(cands or {}) do

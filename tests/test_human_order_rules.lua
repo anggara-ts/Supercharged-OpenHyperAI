@@ -49,6 +49,14 @@ T.test("human orders: chat commands parse, other commands do not", function()
 	T.eq(R.ChatTier(R.ParseChat("!push bot all")), "force-all", "!push bot all: force all")
 	T.eq(R.ChatTier(R.ParseChat("!group all")), "force-all", "!group all: force all")
 	T.eq(R.ChatTier(R.ParseChat("!def mid")), "force-near", "!def mid: force near")
+	-- So a forced Roshan order still reaches every living bot, far from the pit too, and never waits for a dead one.
+	local roshObey, roshQueue = R.PickResponders("rosh", {
+		{ id = 1, dist = 6900, state = "busy:push-mid", hp = 0.9 },
+		{ id = 2, dist = 7100, state = "ok", hp = 0.8 },
+		{ id = 3, dist = math.huge, state = "dead", hp = 0 },
+	}, 5, { now = 2400, tier = R.ChatTier(R.ParseChat("!rosh all")) })
+	T.eq(#roshObey, 2, "!rosh all: both living bots, 6900+ from the pit")
+	T.eq(#roshQueue, 0, "!rosh all: the dead bot is not waited for")
 	T.eq(R.ParseChat("!group all").kind, "group", "!group all")
 	T.eq(R.ParseChat("!push all").lane, nil, "!push all without a lane: which lane")
 	T.eq(R.ParseChat("!push top mid").lane, nil, "two lanes: which lane")
