@@ -53,8 +53,13 @@ const MANIFEST = {
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
 	},
-	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
-	item: {},
+	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities).
+	// The Urn family's cast range (#15: the Urn rule used 950; items.txt gives 750 / 750 / 850).
+	item: {
+		item_urn_of_shadows: ["AbilityCastRange"],
+		item_spirit_vessel: ["AbilityCastRange"],
+		item_essence_distiller: ["AbilityCastRange"],
+	},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -293,6 +298,7 @@ function render(folder, data, stats) {
 		"-- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues",
 		"-- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and",
 		`-- npc_abilities.txt; a list is per ability level, one number is the same on every level. ${stats.count} abilities.`,
+		"-- Item[name]: the keys the tool's MANIFEST.item names for that item, from scripts/npc/items.txt.",
 		"local GameValues = {}",
 		"",
 		`GameValues.source = "${source}"`,
@@ -327,6 +333,21 @@ function render(folder, data, stats) {
 		'-- reach is an AbilityValues key such as "range"); 0 for a no-target or self skill that lists 0.',
 		"function GameValues.CastRange(abilityName, level)",
 		'\treturn GameValues.Get(abilityName, "AbilityCastRange", level)',
+		"end",
+		"",
+		"-- An item's value by game key (nil: the item or the key is not in the manifest). Base values only: Aether Lens",
+		"-- and other cast range bonuses are not in it.",
+		"function GameValues.GetItem(itemName, key, level)",
+		"\tlocal item = GameValues.Item[itemName]",
+		"\tif item == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\treturn atLevel(item[key], level)",
+		"end",
+		"",
+		"-- An item's AbilityCastRange (nil when the manifest does not list it).",
+		"function GameValues.ItemCastRange(itemName)",
+		'\treturn GameValues.GetItem(itemName, "AbilityCastRange")',
 		"end",
 		"",
 		"-- A tower's damage per second against an unarmoured target: average damage times attacks per second, where",
@@ -447,9 +468,10 @@ function checkComments(data) {
 			while ((m = keyRe.exec(block.text))) {
 				const at = m.index;
 				const owner = owners.filter((o) => o.at < at).pop();
-				if (!owner || at - owner.at > OWNER_REACH || !data.ability[owner.name]) continue;
+				const values = owner && (data.ability[owner.name] || data.item[owner.name]);
+				if (!owner || at - owner.at > OWNER_REACH || !values) continue;
 				const key = m[1] === "cast range" ? MANIFEST.ability.castRangeKey : m[1];
-				const actual = data.ability[owner.name][key];
+				const actual = values[key];
 				if (actual === undefined) continue;
 				checked++;
 				if (!agrees(citedValues(m[2]), actual)) {
