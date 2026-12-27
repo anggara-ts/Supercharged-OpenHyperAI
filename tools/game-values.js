@@ -52,9 +52,33 @@ const MANIFEST = {
 		valueKey: /^(?:[a-z0-9_]+_)?(?:radius|range|aoe|width|distance)$/i,
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
+		// More keys for named abilities, read from AbilityValues or the ability's top level, where a hero file needs
+		// a value the key rule above leaves out. Invoker's spells (#592 round 3): most values follow an orb level
+		// (levelkey quaslevel / wexlevel / exortlevel), and the bot API reads them at level 1 (live game on test/next
+		// 089efa0: enemySlow=-20 at quas=2 and quas=3), so the hero file reads them here at the orb's level.
+		keys: {
+			invoker_alacrity: ["bonus_attack_speed", "bonus_damage", "duration"],
+			invoker_cold_snap: ["duration", "freeze_cooldown", "freeze_damage", "freeze_duration", "damage_trigger"],
+			invoker_deafening_blast: ["damage"],
+			invoker_forge_spirit: [
+				"spirit_damage",
+				"spirit_duration",
+				"spirit_hp",
+				"extra_spirit_count_quas",
+				"extra_spirit_count_exort",
+			],
+			invoker_ghost_walk: ["duration", "self_slow", "enemy_slow", "area_of_effect"],
+			invoker_invoke: ["AbilityCooldown", "cooldown_reduction_per_orb"],
+			invoker_sun_strike: ["damage", "delay"],
+			invoker_tornado: ["lift_duration"],
+		},
 	},
 	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
 	item: {},
+	// npc_units.txt: non-hero units by name -> keys (include_keys_from and npc_dota_units_base resolved).
+	unit: {
+		npc_dota_invoker_forged_spirit: ["MovementSpeed", "AttackRate", "AttackAnimationPoint", "ProjectileSpeed"],
+	},
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -186,7 +210,7 @@ function towerTable(units) {
 	return out;
 }
 
-function abilityValues(ability, valueKey) {
+function abilityValues(ability, valueKey, namedKeys) {
 	const values = {};
 	const top = numbers(ability[MANIFEST.ability.castRangeKey]);
 	if (top !== undefined) values[MANIFEST.ability.castRangeKey] = top;
@@ -194,6 +218,13 @@ function abilityValues(ability, valueKey) {
 		if (key !== MANIFEST.ability.castRangeKey && !valueKey.test(key)) continue;
 		const value = numbers(raw);
 		if (value !== undefined) values[key] = value;
+	}
+	// A named key: AbilityValues first, else the top level (e.g. invoker_invoke's AbilityCooldown).
+	for (const key of namedKeys || []) {
+		const fromValues = ability.AbilityValues ? numbers(ability.AbilityValues[key]) : undefined;
+		const value = fromValues !== undefined ? fromValues : numbers(ability[key]);
+		if (value === undefined) throw new Error(`MANIFEST.ability.keys: no number for ${key}`);
+		values[key] = value;
 	}
 	return values;
 }
@@ -219,9 +250,28 @@ function abilityTable(game, stats) {
 			stats.unresolved.push(name);
 			continue;
 		}
-		const values = abilityValues(ability, MANIFEST.ability.valueKey);
+		const values = abilityValues(ability, MANIFEST.ability.valueKey, MANIFEST.ability.keys[name]);
 		if (Object.keys(values).length > 0) out[name] = values;
 		else stats.empty++;
+	}
+	for (const name of Object.keys(MANIFEST.ability.keys)) {
+		if (!out[name]) throw new Error("MANIFEST.ability.keys names " + name + ", which no hero has");
+	}
+	return out;
+}
+
+function unitTable(units) {
+	const out = {};
+	for (const [name, keys] of Object.entries(MANIFEST.unit)) {
+		const unit = resolveUnit(units, name);
+		if (!unit) throw new Error("npc_units.txt has no " + name);
+		const values = {};
+		for (const key of keys) {
+			const value = numbers(unit[key]);
+			if (value === undefined) throw new Error(`${name} has no number for ${key}`);
+			values[key] = value;
+		}
+		out[name] = values;
 	}
 	return out;
 }
@@ -293,6 +343,8 @@ function render(folder, data, stats) {
 		"-- Ability[name]: AbilityCastRange and the radius / range / aoe / width / distance values of AbilityValues",
 		"-- (base value, talents and Shard / Scepter bonuses not included) from scripts/npc/heroes/npc_dota_hero_*.txt and",
 		`-- npc_abilities.txt; a list is per ability level, one number is the same on every level. ${stats.count} abilities.`,
+		"-- Some abilities carry more keys (the tool's MANIFEST.ability.keys); Invoker's are per orb level (quas / wex /",
+		"-- exort level, the game's levelkey), not per ability level.",
 		"local GameValues = {}",
 		"",
 		`GameValues.source = "${source}"`,
@@ -302,6 +354,9 @@ function render(folder, data, stats) {
 		...luaAssign("Ability", data.ability),
 		"",
 		...luaAssign("Item", data.item),
+		"",
+		"-- Unit[name]: scripts/npc/npc_units.txt, the non-hero units the code names (the tool's MANIFEST.unit).",
+		...luaAssign("Unit", data.unit),
 		"",
 		"local function atLevel(value, level)",
 		'\tif type(value) ~= "table" then',
@@ -350,7 +405,12 @@ function render(folder, data, stats) {
 function generate(folder) {
 	const game = loadGame(folder);
 	const stats = { unresolved: [], empty: 0, count: 0 };
-	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
+	const data = {
+		tower: towerTable(game.units),
+		ability: abilityTable(game, stats),
+		item: itemTable(game),
+		unit: unitTable(game.units),
+	};
 	stats.count = Object.keys(data.ability).length;
 	return { text: render(folder, data, stats), data, stats };
 }
