@@ -639,6 +639,128 @@ T.test("lone pick (game 212 fix): a counted TP is ordered, and one left unused s
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
 
+T.test("lone pick (game 276 fix): nobody in a live Roshan call is named; three lanes at one spot print once", function()
+	-- Radiant t=2914: all five in the Roshan call (desire 0.96), Techies named via=tp for creeps at our T4 by the lanes
+	-- down to it; he never came. The pick moved to Wisp when his call dropped at t=2920, printed three times.
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	for i, unit in ipairs(units) do
+		unit._loc = Vector(at.x - 7000 - 500 * i, at.y, 0)
+		unit.GetActiveMode = function()
+			return g.Dota.BotMode.Roshan
+		end
+		unit._roshDesireNow, unit._roshDesireAt = 0.96, Stub.time
+	end
+	local assignment = { active = true, assign = {} }
+	local function picked()
+		local who = nil
+		for _, rimKey in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+			for _, unit in ipairs(units) do
+				if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps", assignment, rimKey) then
+					who = unit
+				end
+			end
+		end
+		return who
+	end
+	T.eq(picked(), nil, "every bot in the call: nobody")
+	local none = lines("pick=none")
+	T.eq(#none, 1, "one line for the three lanes: " .. table.concat(none, " / "))
+	T.ok(string.find(none[1], "objective=5", 1, true), none[1])
+	-- Unit 2's call drops: it is named, one line for the three lanes.
+	Stub.time = Stub.time + 1
+	for _, unit in ipairs(units) do
+		unit._roshDesireAt = Stub.time
+	end
+	units[2]._roshDesireNow = 0
+	units[2].GetActiveMode = function()
+		return g.Dota.BotMode.Ward
+	end
+	T.eq(picked(), units[2], "the bot out of the call")
+	local pickLines = lines("pick=nearest")
+	T.eq(#pickLines, 1, "one line: " .. table.concat(pickLines, " / "))
+	T.ok(string.find(pickLines[1], "objective=4", 1, true), pickLines[1])
+	-- Its lone-keep for the three lanes (one spot): one line.
+	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		T.eq(g.Forecast.LoneKeep(units[2], lane, 0.85, 7123), "hg-lone")
+	end
+	T.eq(#lines("lone-keep"), 1, "one lone-keep line for one spot")
+	-- An old call (read over 1 s ago) commits nobody.
+	Stub.time = Stub.time + 1
+	units[2]._roshDesireNow = 0.96
+	units[2]._roshDesireAt = Stub.time - 5
+	T.eq(picked(), units[2], "a stale Roshan desire is no call")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick (game 276 fix): a bot at the Tormentor is named only when nobody else comes within 20 s", function()
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	local tormentorMode = BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
+	for i, unit in ipairs(units) do
+		unit._items[15] = nil
+		unit._loc = Vector(at.x - 9000 - 100 * i, at.y, 0)
+	end
+	units[1]._loc = Vector(at.x - 1000, at.y, 0)
+	units[1].GetActiveMode = function()
+		return tormentorMode
+	end
+	units[2]._loc = Vector(at.x - 4000, at.y, 0)
+	local function picked()
+		local who = nil
+		for _, unit in ipairs(units) do
+			if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps") then
+				who = unit
+			end
+		end
+		return who
+	end
+	T.eq(picked(), units[2], "another bot comes within 20 s")
+	T.ok(string.find(lines("lone-pick")[1], "objective=1", 1, true), lines("lone-pick")[1])
+	-- Unit 2 far too: the bot at the Tormentor is the one who can come.
+	units[2]._loc = Vector(at.x - 9000, at.y, 0)
+	Stub.time = Stub.time + 20
+	T.eq(picked(), units[1], "nobody else within 20 s")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick (game 276 fix): a pick whose TP went unused is read again at once, once per 20 s", function()
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	for i, unit in ipairs(units) do
+		unit._loc = Vector(at.x - 7000 - 500 * i, at.y, 0)
+	end
+	local function picked()
+		local who = nil
+		for _, unit in ipairs(units) do
+			if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "ancient-creeps") then
+				who = unit
+			end
+		end
+		return who
+	end
+	local first = picked()
+	T.ok(first ~= nil, "a pick")
+	-- 4 s on, its TP still unused: another bot with a TP is named in the same read (no 8 s hold for it).
+	Stub.time = Stub.time + 4
+	local second = picked()
+	T.ok(second ~= nil and second ~= first, "re-picked at once")
+	T.eq(#lines("repick=yes"), 1, "lone-tp-unused ... repick=yes")
+	T.eq(#lines("repick=tp-unused"), 1, "the new lone-pick line says why")
+	T.ok(g.Forecast.LoneTpSpot(second) ~= nil, "the new pick's TP goes to the defend TP rule")
+	-- Its TP unused too, 3 s later, and more reads at 3 s steps: no second re-pick inside 20 s.
+	for _ = 1, 5 do
+		Stub.time = Stub.time + 3
+		picked()
+	end
+	T.eq(#lines("repick=yes"), 1, "one re-pick per spot in 20 s")
+	T.ok(#lines("repick=wait") >= 1, "a later unused TP waits: " .. tostring(lines("lone-tp-unused")[2]))
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
 T.test("lone pick (night 12-23 fix): the rim's own bot, else a free one; never one held on another rim", function()
 	-- Game 242 (radiant): the pick named Primal Beast while the base assignment held the rim's creeps with Bloodseeker
 	-- (t=1626) and while it held him on the top rim (t=2266-2273); the assignment zeroed his read each time.

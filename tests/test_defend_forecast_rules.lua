@@ -987,6 +987,54 @@ T.test("lone pick (game 212 fix): a TP counts only where it is cast, and an unus
 	T.eq(R.LoneTpUnused({ via = "walk", pickedFor = 5, tpReady = true, channeling = false }), false, "walk")
 end)
 
+T.test("lone pick (game 276 fix): bots at a team objective, and one re-pick per spot after an unused TP", function()
+	local R = rules()
+	local function ids(pool)
+		local list = {}
+		for _, entry in ipairs(pool) do
+			list[#list + 1] = entry.id
+		end
+		return table.concat(list, ",")
+	end
+	-- Radiant t=2914: all five in the Roshan call (busy=5). Nobody may be named.
+	local five = {}
+	for _, name in ipairs({ "techies", "wisp", "sniper", "invoker", "magnataur" }) do
+		five[#five + 1] = { id = name, committed = true, objective = true, eta = 3 }
+	end
+	local pool, skipped = R.LoneObjectivePool(five)
+	T.eq(#pool, 0, "every bot in the call")
+	T.eq(skipped, 5)
+	-- t=2920: Wisp's call dropped (ward mode): only he.
+	five[2].committed, five[2].objective = false, false
+	pool, skipped = R.LoneObjectivePool(five)
+	T.eq(ids(pool), "wisp")
+	T.eq(skipped, 4)
+	-- At the Roshan / Tormentor mode without a call: left out while another bot arrives within LONE_OBJECTIVE_ETA.
+	pool = R.LoneObjectivePool({
+		{ id = "lion", objective = true, eta = 3 },
+		{ id = "lina", eta = R.LONE_OBJECTIVE_ETA },
+	})
+	T.eq(ids(pool), "lina")
+	pool = R.LoneObjectivePool({
+		{ id = "lion", objective = true, eta = 3 },
+		{ id = "lina", eta = R.LONE_OBJECTIVE_ETA + 1 },
+	})
+	T.eq(ids(pool), "lion,lina", "nobody else within 20 s: the objective bot may come")
+	pool = R.LoneObjectivePool({
+		{ id = "lion", objective = true, eta = 3 },
+		{ id = "lina", retreat = true, eta = 2 },
+	})
+	T.eq(ids(pool), "lion,lina", "a retreating bot is no answer")
+	pool = R.LoneObjectivePool({ { id = "lion", committed = true, eta = 1 }, { id = "lina", eta = 60 } })
+	T.eq(ids(pool), "lina", "a committed bot never, however near")
+	T.eq(R.LONE_COMMIT_DESIRE <= 0.96, true, "the team call (0.96) commits")
+	T.eq(R.LONE_COMMIT_DESIRE > 0.85, true, "above the severe hg-creeps desire")
+	-- The re-pick after an unused TP: the first at once, then not again within LONE_REPICK_EVERY.
+	T.eq(R.LoneRepick(nil), true)
+	T.eq(R.LoneRepick(3), false)
+	T.eq(R.LoneRepick(R.LONE_REPICK_EVERY), true)
+end)
+
 T.test("lone pick (night 12-23 fix): only bots the base assignment and the forecast let come", function()
 	local R = rules()
 	local function ids(pool)

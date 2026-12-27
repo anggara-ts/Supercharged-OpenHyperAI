@@ -127,6 +127,9 @@ local RELEASE_NEAR = 1600
 -- A released bot is not picked again for this long (its mode often flickers: game 130, Visage's FLIP line
 -- defend_tower_mid > attack > defend_tower_mid within 4s).
 local RELEASE_HOLD = 6
+-- A lone pick's team-objective modes (Rules.LoneObjectivePool): Roshan, and the Tormentor (mode_assemble_with_humans,
+-- BOT_MODE_ASSEMBLE_WITH_HUMANS 15; game 276 t=1712 doing-tormentor in mode=assemble_with_humans).
+local OBJECTIVE_MODES = { [BotMode.Roshan] = true, [BOT_MODE_ASSEMBLE_WITH_HUMANS or 15] = true }
 
 local teams = {}
 local function TeamState()
@@ -1814,6 +1817,9 @@ end
 -- (defend.lua BaseAssignment, optional) and rimKey (the spot's rim: its lane, or "base") limit it (Rules.LonePool): the
 -- spot rim's own bots when it has any (pick=rim), else only bots with no rim, no forecast send elsewhere and no other
 -- ally at the spot; a free pick keeps its desire through the assignment's cut (defend.lua why=hg-lone, LoneKeep).
+-- Game 276: a bot in a live Roshan call is never named, one at Roshan / the Tormentor only when nobody else arrives
+-- within 20 s (Rules.LoneObjectivePool, objective=), and a pick whose TP went unused is read again at once
+-- (Rules.LoneRepick, repick=tp-unused); the lanes that share a spot print its line once (LoneLine).
 -- Returns true when that is this bot, and the pool kind ("rim" | "free" | "all"). Log: [SHy-DEFEND] lone-pick on change
 -- (pick=none when nobody may be named), with pool= assigned= sent= hurt= there= (the bots left out).
 local LonePickRead
@@ -1841,11 +1847,20 @@ function DefendForecast.LoneKeep(bot, lane, desire, dist)
 	end
 	-- Game 257: the pick is remembered, so it still holds when enemy heroes come near its wave (LoneHeroesKeep).
 	local held = bot._loneFree
-	bot._loneFree = { lane = lane, at = now, pickedAt = held ~= nil and held.lane == lane and held.pickedAt or now }
+	-- Game 276 t=2920: the three lanes down to one T4 each keep the same pick in one frame, so a lane read within the
+	-- second of another's keeps its start (lone-heroes for= counted 0 each time).
+	local keepStart = held ~= nil and (held.lane == lane or now - (held.at or -999) < 1)
+	bot._loneFree = { lane = lane, at = now, pickedAt = keepStart and held.pickedAt or now }
 	bot._loneKeepLogAt = bot._loneKeepLogAt or {}
 	local laneKey = tostring(lane)
+	-- One line per spot: another lane's line this second with the same desire and distance (the same spot) is enough.
+	local lineKey = string.format("%.0f|%.2f|%.0f", now, desire or 0, dist or -1)
+	if bot._loneKeepLine == lineKey then
+		bot._loneKeepLogAt[laneKey] = now + 5
+	end
 	if now >= (bot._loneKeepLogAt[laneKey] or -999) and not Fu.IsMeepoClone(bot) then
 		bot._loneKeepLogAt[laneKey] = now + 5
+		bot._loneKeepLine = lineKey
 		pcall(
 			print,
 			string.format(
@@ -2070,6 +2085,23 @@ function DefendForecast.LoneYieldDesire(bot, lane, desire, why)
 	bot._defendWhy = "lone-yield"
 	return 0
 end
+-- One lone-pick line per spot and second (game 276 t=2920 and t=2923: the three lanes down to one T4 each read that
+-- spot's pick with their own rim and printed the same line three times). A line that differs (another rim's pool) still
+-- prints.
+local function LoneLine(st, spotKey, line)
+	st.loneLine = st.loneLine or {}
+	local second = math.floor(DotaTime())
+	local seen = st.loneLine[spotKey]
+	if seen == nil or seen.second ~= second then
+		seen = { second = second, lines = {} }
+		st.loneLine[spotKey] = seen
+	end
+	if seen.lines[line] then
+		return
+	end
+	seen.lines[line] = true
+	pcall(print, line)
+end
 function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 	local st = TeamState()
 	local now = DotaTime()
@@ -2081,6 +2113,7 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 		.. math.floor(loc.x / 400)
 		.. ":"
 		.. math.floor(loc.y / 400)
+	local spotKey = tostring(tag) .. ":" .. math.floor(loc.x / 400) .. ":" .. math.floor(loc.y / 400)
 	local cached = st.lone[key]
 	local active = assignment ~= nil and assignment.active == true and assignment.assign ~= nil and rimKey ~= nil
 	if cached == nil or now - cached.at >= 1 then
@@ -2136,19 +2169,32 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				sentLane = (act ~= nil and Rules.IsSent(act.act)) and act.lane or nil,
 				hp = active and Fu.GetHP(member) or nil,
 				there = active and (tpIn + atSpotCount - (atSpot[member:GetPlayerID()] and 1 or 0)) or nil,
+				-- Game 276: a live Roshan call (mode_roshan_generic.lua publishes the bot's desire each think, as
+				-- push.lua reads it) or the Roshan / Tormentor mode (Rules.LoneObjectivePool).
+				committed = now - (member._roshDesireAt or -999) <= 1
+					and (member._roshDesireNow or 0) >= Rules.LONE_COMMIT_DESIRE,
+				objective = OBJECTIVE_MODES[mode] == true,
 			}
 		end
 		-- Game 242: the spot rim's own bots, else only the bots the base assignment and the forecast leave free
 		-- (Rules.LonePool), before the last-pick lookup, so a pick since held elsewhere is not kept (LoneHold).
 		local poolKind, skipped
 		list, poolKind, skipped = Rules.LonePool(list, rimKey, active)
+		-- Game 276: a bot in a live Roshan call is not named, one at Roshan / the Tormentor only when no other bot
+		-- arrives within Rules.LONE_OBJECTIVE_ETA (objective= the bots left out). The rim's own bots are the
+		-- assignment's (it keeps and TPs them), so a rim pick is not filtered.
+		skipped.objective = 0
+		if poolKind ~= "rim" then
+			list, skipped.objective = Rules.LoneObjectivePool(list)
+		end
 		local poolText = string.format(
-			" pool=%s assigned=%d sent=%d hurt=%d there=%d",
+			" pool=%s assigned=%d sent=%d hurt=%d there=%d objective=%d",
 			poolKind,
 			skipped.assigned,
 			skipped.sent,
 			skipped.hurt,
-			skipped.there
+			skipped.there,
+			skipped.objective
 		)
 		-- The spot rim's bots (pick=rim): the assignment keeps and TPs them; the pick only names the nearest, with no
 		-- hold, value pick or TP of its own, and a rim pick is no previous pick for the hold.
@@ -2176,21 +2222,28 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 			end
 			list = pool
 		end
-		local nearestIndex = nil
-		for _, listedOnly in ipairs({ true, false }) do
-			if nearestIndex == nil then
-				for i, entry in ipairs(list) do
-					if
-						(entry.listed or not listedOnly) and (nearestIndex == nil or entry.eta < list[nearestIndex].eta)
-					then
-						nearestIndex = i
+		local readAgo = cached ~= nil and now - cached.at or nil
+		-- The pick among list: the nearest by arrival time (the listed positions first), or a wave clearer within
+		-- Rules.VALUE_ETA_WINDOW of it; the last pick stays through Rules.LoneHold unless it is noHoldId (game 276: the
+		-- bot whose counted TP just went unused, read again at once with its walk). Returns chosen, nearest, pick.
+		local function Choose(noHoldId)
+			local nearestIndex = nil
+			for _, listedOnly in ipairs({ true, false }) do
+				if nearestIndex == nil then
+					for i, entry in ipairs(list) do
+						if
+							(entry.listed or not listedOnly)
+							and (nearestIndex == nil or entry.eta < list[nearestIndex].eta)
+						then
+							nearestIndex = i
+						end
 					end
 				end
 			end
-		end
-		local pickId, pick, pickedAt = nil, "nearest", nil
-		if nearestIndex ~= nil then
-			local index
+			if nearestIndex == nil then
+				return nil, nil, nil
+			end
+			local index, pick
 			if rimPick then
 				-- The last rim pick stays named while it is still this rim's bot (the name does not swap between the
 				-- rim's bots as their arrival times change).
@@ -2204,8 +2257,7 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				index, pick = Rules.ValuePick(list, nearestIndex, "clear")
 			end
 			local chosen, nearest = list[index], list[nearestIndex]
-			local readAgo = cached ~= nil and now - cached.at or nil
-			if previous ~= nil and previous.id ~= chosen.id then
+			if previous ~= nil and previous.id ~= chosen.id and previous.id ~= noHoldId then
 				local keep, keepWhy = Rules.LoneHold({
 					pickedFor = cached.pickedAt ~= nil and now - cached.pickedAt or nil,
 					readAgo = readAgo,
@@ -2221,16 +2273,24 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 					chosen, pick = previous, keepWhy
 				end
 			end
-			pickId = chosen.id
-			local samePick = cached ~= nil
-				and cached.id == pickId
+			return chosen, nearest, pick
+		end
+		local function SamePick(entry)
+			return cached ~= nil
+				and cached.id == entry.id
 				and lastPool == poolKind
 				and cached.pickedAt ~= nil
 				and (readAgo or math.huge) <= Rules.LONE_STALE
-			pickedAt = samePick and cached.pickedAt or now
+		end
+		local repickAt = cached ~= nil and cached.repickAt or nil
+		local chosen, nearest, pick = Choose(nil)
+		if chosen ~= nil then
+			local samePick = SamePick(chosen)
 			-- Game 212: the pick's counted TP is ordered (DefendForecast.LoneTpSpot); one still unused
 			-- Rules.LONE_TP_GRACE seconds on is not counted again for Rules.LONE_TP_RETRY (lone-tp-unused).
+			-- Game 276: the spot is then read again at once with that bot's walk (Rules.LoneRepick, repick=).
 			local tpAt = nil
+			local repicked = false
 			if chosen.via == "tp" and not rimPick then
 				tpAt = (samePick and cached.via == "tp" and cached.tpAt) or now
 				local unit = chosen.unit
@@ -2250,10 +2310,11 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 						false,
 						nil
 					)
+					repicked = Rules.LoneRepick(repickAt ~= nil and now - repickAt or nil)
 					pcall(
 						print,
 						string.format(
-							"[SHy-DEFEND] t=%.0f %s lone-tp-unused at=%s spot=%.0f,%.0f dist=%.0f walkEta=%.0f mode=%s",
+							"[SHy-DEFEND] t=%.0f %s lone-tp-unused at=%s spot=%.0f,%.0f dist=%.0f walkEta=%.0f mode=%s repick=%s",
 							now,
 							chosen.name,
 							tostring(tag),
@@ -2261,22 +2322,35 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 							loc.y,
 							GetUnitToLocationDistance(unit, loc),
 							chosen.eta,
-							tostring(BotMode[unit:GetActiveMode()] or unit:GetActiveMode())
+							tostring(BotMode[unit:GetActiveMode()] or unit:GetActiveMode()),
+							repicked and "yes" or "wait"
 						)
 					)
+					if repicked then
+						repickAt = now
+						chosen, nearest, pick = Choose(chosen.id)
+						samePick = SamePick(chosen)
+						if chosen.via == "tp" then
+							tpAt = (samePick and cached.via == "tp" and cached.tpAt) or now
+							chosen.unit._loneTp = { at = now, loc = tpLoc }
+						end
+					end
 				else
 					unit._loneTp = { at = now, loc = tpLoc }
 				end
 			end
+			local pickId = chosen.id
+			local pickedAt = samePick and cached.pickedAt or now
 			local logKey = tostring(pickId)
 				.. ((pick == "kept" or pick == "min-time" or pick == "rim") and ("|" .. pick) or "")
 				.. "|"
 				.. tostring(chosen.via)
 			if cached == nil or cached.logKey ~= logKey then
-				pcall(
-					print,
+				LoneLine(
+					st,
+					spotKey,
 					string.format(
-						"[SHy-DEFEND] t=%.0f %s lone-pick at=%s spot=%.0f,%.0f pick=%s who=%s value=%s eta=%.0f via=%s nearest=%s nearestEta=%.0f busy=%d%s",
+						"[SHy-DEFEND] t=%.0f %s lone-pick at=%s spot=%.0f,%.0f pick=%s who=%s value=%s eta=%.0f via=%s nearest=%s nearestEta=%.0f busy=%d%s%s",
 						now,
 						TeamName(),
 						tostring(tag),
@@ -2290,7 +2364,8 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 						nearest.name,
 						nearest.eta,
 						busy,
-						poolText
+						poolText,
+						repicked and " repick=tp-unused" or ""
 					)
 				)
 			end
@@ -2302,9 +2377,11 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				via = chosen.via,
 				tpAt = tpAt,
 				pool = poolKind,
+				repickAt = repickAt,
 			}
 		else
-			-- Nobody may be named (game 242: every bot on another rim, sent by the forecast or hurt): once per change.
+			-- Nobody may be named (game 242: every bot on another rim, sent by the forecast or hurt; game 276: every
+			-- bot in a live Roshan call): once per change.
 			local logKey = "none|"
 				.. poolKind
 				.. "|"
@@ -2315,9 +2392,12 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				.. skipped.hurt
 				.. "|"
 				.. skipped.there
+				.. "|"
+				.. skipped.objective
 			if cached == nil or cached.logKey ~= logKey then
-				pcall(
-					print,
+				LoneLine(
+					st,
+					spotKey,
 					string.format(
 						"[SHy-DEFEND] t=%.0f %s lone-pick at=%s spot=%.0f,%.0f pick=none who=-%s",
 						now,
@@ -2329,7 +2409,7 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 					)
 				)
 			end
-			cached = { at = now, id = nil, logKey = logKey, pool = poolKind }
+			cached = { at = now, id = nil, logKey = logKey, pool = poolKind, repickAt = repickAt }
 		end
 		st.lone[key] = cached
 	end

@@ -519,6 +519,51 @@ function DefendForecastRules.LonePool(entries, rimKey, active)
 	return pool, active and "free" or "all", skipped
 end
 
+-- Bots at a team objective in a lone pick that is not a rim pick (game 276, radiant t=2914-2920, #394 item 44). The team
+-- called Roshan at t=2906 (each bot's Roshan desire 0.96, some still in a defend mode while they walked); at t=2914
+-- the pick named Techies via=tp for creeps at our T4 with busy=5. His lone-keep desire 0.85 never beat the call: he
+-- printed lone-keep mode=Roshan, lone-tp-unused mode=Roshan at t=2917, and never came; the pick moved to Wisp only
+-- when the call dropped at t=2920. entries: { committed = the bot's Roshan desire, read this second, is
+-- LONE_COMMIT_DESIRE or more (the team call is 0.96: above both hg-creeps desires, 0.5 and 0.85, so a named bot can
+-- not leave for the creeps); objective = it is in the Roshan or Tormentor mode (mode 15, assemble_with_humans: game
+-- 276 t=1712 doing-tormentor lines) without such a call; retreat; eta }. A committed bot is never named (nobody
+-- left: pick=none); an objective bot is left out while another bot that is neither and not retreating arrives within
+-- LONE_OBJECTIVE_ETA seconds (20 s, a choice: the creeps hit a T3 / T4 for about that long before a second wave).
+-- Returns the entries the pick may choose from and how many were left out.
+DefendForecastRules.LONE_COMMIT_DESIRE = 0.9
+DefendForecastRules.LONE_OBJECTIVE_ETA = 20
+function DefendForecastRules.LoneObjectivePool(entries)
+	local reach = false
+	for _, entry in ipairs(entries) do
+		if
+			not entry.committed
+			and not entry.objective
+			and not entry.retreat
+			and (entry.eta or math.huge) <= DefendForecastRules.LONE_OBJECTIVE_ETA
+		then
+			reach = true
+		end
+	end
+	local pool, skipped = {}, 0
+	for _, entry in ipairs(entries) do
+		if entry.committed or (reach and entry.objective) then
+			skipped = skipped + 1
+		else
+			pool[#pool + 1] = entry
+		end
+	end
+	return pool, skipped
+end
+
+-- A lone pick whose counted TP went unused (lone-tp-unused) is read again at once with that bot's walk (game 276
+-- t=2917: Techies stayed named at eta=17 through his 8 s hold). At most once per spot in LONE_REPICK_EVERY seconds
+-- (LONE_TP_RETRY: the unused bot's TP does not count again for that long), so a spot where no bot can TP does not walk
+-- the name through the team every LONE_TP_GRACE seconds; a second unused TP inside that keeps the walking pick.
+DefendForecastRules.LONE_REPICK_EVERY = DefendForecastRules.LONE_TP_RETRY
+function DefendForecastRules.LoneRepick(lastRepickAgo)
+	return lastRepickAgo == nil or lastRepickAgo >= DefendForecastRules.LONE_REPICK_EVERY
+end
+
 -- A free lone pick once enemy heroes come near its wave (game 257, dire mid T3). Primal Beast was named for 5 creeps
 -- at t=2464 (lone-pick pool=free eta=3) and kept (lone-keep, hg-step hg-wave). Techies came into sight near the T3 at
 -- about t=2471 (hg-zone why=hero-near). defend.lua's creep-only read needs no enemy hero within 2600 of the tower, so
