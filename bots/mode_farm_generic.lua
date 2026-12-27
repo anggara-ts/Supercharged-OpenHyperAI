@@ -800,30 +800,55 @@ local function BehindLaneNear(radius)
 	end
 	return nil
 end
+-- The window-end walk stopped by a stay answer (FarmRules.WindowEndWalkStops, #87 game 276 fix: Undying's deep-base
+-- walk of t=2827 stopped within 1.5 s with no line; he died in Radiant's base at t=2832, allies=1 against 4). Line
+-- (once per window end and why per bot): [SHy-FARM] window-end-walk-stop why= walk= since= hp= allies= alive= deep=
+-- at=. walk: the walk's own why; since: seconds the walk ran; allies: our other heroes within 1600; deep: within
+-- PushRules.WINDOW_END_DEEP_RADIUS of their Ancient now.
+function FarmMode.LogWindowEndWalkStop(windowEnd)
+	local key = tostring(windowEnd.endAt) .. ":" .. tostring(windowEnd.why)
+	if bot._windowEndWalkStopLogged == key or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._windowEndWalkStopLogged = key
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local deep = enemyAncient ~= nil and GetUnitToUnitDistance(bot, enemyAncient) <= PushRules.WINDOW_END_DEEP_RADIUS
+	local loc = bot:GetLocation()
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s window-end-walk-stop why=%s walk=%s since=%.1f hp=%.2f allies=%d alive=%d/%d deep=%d at=%.0f,%.0f",
+			DotaTime(),
+			ShortName(bot),
+			tostring(windowEnd.why),
+			tostring(bot._windowEndWalkWhy or "-"),
+			DotaTime() - (bot._farmWithdrawStart or DotaTime()),
+			Fu.GetHP(bot),
+			math.max(0, #(Fu.GetAlliesNearLoc(loc, 1600) or {}) - 1),
+			Fu.GetNumOfAliveHeroes(false),
+			Fu.GetNumOfAliveHeroes(true),
+			deep and 1 or 0,
+			loc.x,
+			loc.y
+		)
+	)
+end
 local function EnemyHalfWithdrawWhy()
 	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
 	-- (push.lua Push.WindowEndWithdrawTick, #12 game 131 fix): before the laning / 10-minute gates and the camp skip.
 	local windowEnd = bot._windowEndWithdraw
 	if windowEnd ~= nil and DotaTime() - windowEnd.at <= 1 then
 		if windowEnd.active then
+			-- The walk's own why (deep-base / enemy-half / tower / low-alone), for the stop line below.
+			bot._windowEndWalkWhy = windowEnd.why
 			return "window-end"
 		end
-		-- A fight it wins, a finish, allies, a group push it joins (game 186 fix) or a new window stop that walk at once
-		-- (no why=finish walk below).
-		if
-			bot._farmWithdrawWhy == "window-end"
-			and (
-				windowEnd.why == "fight-wins"
-				or windowEnd.why == "finishing"
-				or windowEnd.why == "allies"
-				or windowEnd.why == "join"
-				or windowEnd.why == "window"
-				-- The strength push's close-out runs (PushRules.WindowEndWithdraw closeOut, #405 / #87).
-				or windowEnd.why == "strength-go"
-				-- The base close-out: more of ours alive, 3 or fewer of theirs (#87 game 244 decision).
-				or windowEnd.why == "outnumber"
-			)
-		then
+		-- A fight it wins, a finish, allies, a group push it joins (game 186 fix), a new window, the strength push's
+		-- close-out (#405 / #87) or the base close-out (#87 game 244 decision) stop that walk at once (no why=finish
+		-- walk below; FarmRules.WindowEndWalkStops).
+		if bot._farmWithdrawWhy == "window-end" and FarmRules.WindowEndWalkStops(windowEnd.why) then
+			FarmMode.LogWindowEndWalkStop(windowEnd)
 			bot._farmWithdrawTo, bot._farmWithdrawWhy = nil, nil
 		end
 	end
@@ -918,9 +943,10 @@ local function NearestOwnTower()
 		end
 	end
 	if best == nil then
-		return GetAncient(GetTeam()):GetLocation()
+		return GetAncient(GetTeam()):GetLocation(), nil
 	end
-	return Fu.AdjustLocationWithOffsetTowardsFountain(best:GetLocation(), 400)
+	-- The tower too (second value), for the window-end goal's tower= (FarmRules.WindowEndHomeGoal).
+	return Fu.AdjustLocationWithOffsetTowardsFountain(best:GetLocation(), 400), best
 end
 -- Meepo: another body with an enemy hero within 1200 that took hero damage in the last 3s (as
 -- mode_rune_generic.lua RuneMode.MeepoBodyInFight), unless that fight is clearly lost: 2+ enemy
@@ -1164,16 +1190,22 @@ function FarmMode.OwnHalfCamps(camps)
 	end
 	return own
 end
--- The walk-home goal after a push window ends (#12, game 132 t=1415-1459; FarmRules.WindowEndGoal): the nearest of
--- our lane waves and own camps in our half that no ally's goal holds, once per window end (push.lua stamps endAt).
--- The withdraw walks there instead of to our nearest tower; a camp goal becomes the farm's camp when the walk ends.
--- [SHy-PUSH] window-end-goal kind=wave|camp|none at= dist= key= cands= taken= (once per window end per bot).
+-- The walk-home goal after a push window ends (#12, game 132 t=1415-1459; FarmRules.WindowEndGoal): the nearest of our
+-- lane waves and own camps in our half that no ally's goal holds, once per window end (push.lua stamps endAt). The
+-- withdraw walks there instead of to our nearest tower; a camp goal becomes the farm's camp when the walk ends. With
+-- none, the goal is our nearest standing tower (kind=home-tower tower=, else home-ancient; FarmRules.WindowEndHomeGoal,
+-- game 276 fix), read again whenever the walk asks for its goal later, so a tower that fell meanwhile is not walked to.
+-- [SHy-PUSH] window-end-goal kind=wave|camp|home-tower|home-ancient at= dist= key= cands= taken= miss= nearest= inRange=
+-- tower= (once per window end per bot).
 function FarmMode.PickWindowEndGoal()
 	local now = DotaTime()
 	local state = bot._windowEndWithdraw
 	local endAt = state ~= nil and state.endAt or nil
 	local goal = bot._windowEndGoal
 	if goal ~= nil and endAt ~= nil and goal.endAt == endAt then
+		if goal.home then
+			goal.loc = NearestOwnTower()
+		end
 		return goal.loc ~= nil and goal or nil
 	end
 	local taken, takenCount = {}, 0
@@ -1244,40 +1276,44 @@ function FarmMode.PickWindowEndGoal()
 		end
 	end
 	local best = FarmRules.WindowEndGoal(cands)
-	goal = {
-		endAt = endAt,
-		at = now,
-		kind = best ~= nil and best.kind or "none",
-		key = best ~= nil and best.key or nil,
-		loc = best ~= nil and best.loc or nil,
-		camp = best ~= nil and best.camp or nil,
-	}
+	local homeLoc, homeTower = nil, nil
+	if best == nil then
+		homeLoc, homeTower = NearestOwnTower()
+	end
+	goal = FarmRules.WindowEndHomeGoal(best, {
+		loc = homeLoc,
+		tower = homeTower ~= nil and string.gsub(homeTower:GetUnitName() or "?", "^npc_dota_", "") or nil,
+	})
+	goal.endAt, goal.at = endAt, now
 	bot._windowEndGoal = goal
 	if not Fu.IsMeepoClone(bot) then
-		-- kind=none says why (FarmRules.WindowEndGoalMiss, #87 item 204): miss=far|taken|no-cands nearest= inRange=.
+		-- A home goal says why no wave or camp was found (FarmRules.WindowEndGoalMiss, #87 item 204): miss=far|taken|
+		-- no-cands nearest= inRange=; its dist= is the walk to that tower.
 		local miss, missNearest, missInRange = "-", nil, 0
 		if best == nil then
 			miss, missNearest, missInRange = FarmRules.WindowEndGoalMiss(cands)
 		end
+		local goalDist = best ~= nil and best.dist or goal.loc ~= nil and GetUnitToLocationDistance(bot, goal.loc) or -1
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d miss=%s nearest=%d inRange=%d",
+				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d miss=%s nearest=%d inRange=%d tower=%s",
 				now,
 				ShortName(bot),
 				goal.kind,
 				goal.loc ~= nil and string.format("%.0f,%.0f", goal.loc.x, goal.loc.y) or "-",
-				best ~= nil and math.floor(best.dist) or -1,
+				math.floor(goalDist),
 				tostring(goal.key or "-"),
 				#cands,
 				takenCount,
 				miss,
 				missNearest ~= nil and math.floor(missNearest) or -1,
-				missInRange
+				missInRange,
+				tostring(goal.tower or "-")
 			)
 		)
 	end
-	return best ~= nil and goal or nil
+	return goal.loc ~= nil and goal or nil
 end
 -- The goal camp after the walk (PickCamp): still in the team's camp table and allowed. Taken again after a soft drop
 -- of it (FarmRules.GoalCampRetake, game 213 fix: was once only). Lines (once per goal and why): [SHy-FARM]

@@ -393,6 +393,45 @@ function FarmRules.WindowEndGoalMiss(cands, range)
 	end
 	return "taken", nearest, inRange
 end
+-- The walk-home goal of a window end (#87, game 276 fix): the wave or camp FarmRules.WindowEndGoal picked (best), else
+-- our nearest standing tower (home.tower: its name; home.loc: the spot farm walks to), else our Ancient (no tower
+-- left). The walk went to that tower before too; the goal now names it, so the line reads kind=home-tower tower=
+-- instead of kind=none (game 276 t=2827: Undying `window-end-goal kind=none ... miss=far nearest=8767` deep in
+-- Radiant's base). A home goal has no key and no camp: it holds no claim against an ally's goal and the farm pick does
+-- not take it as a camp. Returns { kind =, key =, loc =, camp =, tower =, home = }; kind: wave / camp / home-tower /
+-- home-ancient.
+function FarmRules.WindowEndHomeGoal(best, home)
+	if best ~= nil then
+		return { kind = best.kind, key = best.key, loc = best.loc, camp = best.camp, home = false }
+	end
+	home = home or {}
+	return {
+		kind = home.tower ~= nil and "home-tower" or "home-ancient",
+		key = nil,
+		loc = home.loc,
+		camp = nil,
+		tower = home.tower,
+		home = true,
+	}
+end
+-- The window-end state's answers that stop farm's walk home at once (mode_farm_generic.lua EnemyHalfWithdrawWhy): a
+-- fight it wins, a finish, allies, a group push it joins (game 186 fix), a new window, the strength push's close-out
+-- (#405 / #87) and the base close-out (#87 game 244 decision). Game 276 t=2827-2828: Undying's deep-base walk stopped
+-- within 1.5 s (farm active at desire 0.00, so the walk was off) and the stay line did not print again (it prints once
+-- per window end and why; his fight-wins stay of t=2820 had used it), so farm now logs each stop
+-- (`[SHy-FARM] window-end-walk-stop`).
+FarmRules.WINDOW_END_WALK_STOPS = {
+	["fight-wins"] = true,
+	finishing = true,
+	allies = true,
+	join = true,
+	window = true,
+	["strength-go"] = true,
+	outnumber = true,
+}
+function FarmRules.WindowEndWalkStops(why)
+	return why ~= nil and FarmRules.WINDOW_END_WALK_STOPS[why] == true
+end
 
 -- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be
 -- soloed earlier. can we also make bot choose which camp to farm?"). Site.IsModeSuitableToFarm let a hero farm only
