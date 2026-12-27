@@ -189,6 +189,9 @@ local function RoamDone(raw, final)
 	return final
 end
 function GetDesire()
+	-- Weaver's Swarm (#602): every think, before the early returns below: the beetles' end (act=gone), the 2 s unsafe
+	-- memory, the HP samples and the outbid line (swarm_beetle.lua).
+	require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").Tick(bot)
 	roamWhy = "none"
 	roamNoHold = false
 	offerUnit, offerDesire, offerWhy = nil, 0, nil
@@ -1119,9 +1122,10 @@ function Think()
 	end
 	if hasSpecialUnitTarget then
 		if Fu.IsValid(bot.special_unit_target) then
-			-- A Swarm beetle (#602): the attack order again only after a second while the bot already hits it.
+			-- A Swarm beetle (#602): the attack order again only after a second while the bot already hits it, and
+			-- the act=hit by=roam line when it is given.
 			if bot._swarmBeetle == bot.special_unit_target then
-				require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").Attack(bot, bot._swarmBeetle)
+				require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamThink(bot, bot._swarmBeetle)
 				return
 			end
 			bot:Action_AttackUnit(bot.special_unit_target, false)
