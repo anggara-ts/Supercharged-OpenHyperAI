@@ -4,8 +4,9 @@
 -- using ping". With a human on the team the bots never took Roshan by themselves (only a kill window does): they stood a
 -- silent 15 s "soft invite" now and then, and nobody told the human. Now, when the team would call Roshan by itself,
 -- one bot pings the pit and asks in team chat. The human's yes: a ping on the pit or `!rosh` (the human order of #222),
--- or coming to the pit within ANSWER_SECONDS. His no: an X-ping (danger) at the pit, or no answer in that time. After
--- either the team does not ask again for COOLDOWN seconds. Modelled on the Tormentor's question (#495).
+-- or coming to the pit within ANSWER_SECONDS. His no: an X-ping (danger) at the pit, or no answer in that time; the
+-- question also ends when he gives another order away from the pit, or his Roshan ping is refused (nobody free). After
+-- any end the team does not ask again for COOLDOWN seconds. Modelled on the Tormentor's question (#495).
 local Rules = {}
 
 -- How long the human has to answer. A choice (the plan's 30 s; the Tormentor's question waits 60 s).

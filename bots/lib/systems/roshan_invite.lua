@@ -103,18 +103,24 @@ function Invite.Watch(bot)
 	if order ~= nil and (order.startedAt or -1) >= invite.at then
 		if order.kind == "rosh" then
 			s.calledVia = order.via
-		else
+		elseif order.loc == nil or pit == nil or Dist(order.loc, pit) > Rules.DANGER_RANGE then
+			-- An order near the pit that is not a Roshan one (a ping beside it reads as a camp or a move) leaves the
+			-- question open: he may still ping the pit or come.
 			s.otherOrder = order.kind
 		end
 	end
 	local _, ping = HumanOrders.NewestHumanPing()
 	if ping ~= nil and ping.location ~= nil and pit ~= nil and (ping.time or 0) >= invite.gameAt then
-		if Dist(ping.location, pit) <= Rules.DANGER_RANGE then
-			if ping.normal_ping == false then
-				s.danger = true
-			elseif GameTime() - ping.time > Rules.PING_GRACE then
-				s.refused = true
-			end
+		local pingDist = Dist(ping.location, pit)
+		if ping.normal_ping == false and pingDist <= Rules.DANGER_RANGE then
+			s.danger = true
+		elseif
+			ping.normal_ping ~= false
+			and pingDist <= (HumanOrders.Rules.ROSHAN_RADIUS or 600)
+			and GameTime() - ping.time > Rules.PING_GRACE
+		then
+			-- A ping on Roshan himself (what the human orders read as a Roshan ping) that started no Roshan order.
+			s.refused = true
 		end
 	end
 	local _, near, nearest = HumansAt(pit)
