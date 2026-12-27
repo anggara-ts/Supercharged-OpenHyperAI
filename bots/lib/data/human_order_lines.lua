@@ -38,6 +38,7 @@ local Lines = {
 		["busy-push"] = "Pushing {lane}",
 		["busy-defend"] = "Defending {lane}",
 		["too-weak-roshan"] = "Too weak for Roshan",
+		["too-weak-tormentor"] = "Too weak for the Tormentor",
 	},
 	zh = {
 		which_lane = "{name}，哪一路？{cmd} top / mid / bot",
@@ -68,6 +69,7 @@ local Lines = {
 		["busy-push"] = "去推{lane}",
 		["busy-defend"] = "去守{lane}",
 		["too-weak-roshan"] = "我们打不过肉山",
+		["too-weak-tormentor"] = "我们打不过痛苦魔方",
 	},
 	ru = {
 		which_lane = "{name}, какая линия? {cmd} top / mid / bot",
@@ -98,6 +100,7 @@ local Lines = {
 		["busy-push"] = "Пушу {lane}",
 		["busy-defend"] = "Защищаю {lane}",
 		["too-weak-roshan"] = "Слишком слабы для Рошана",
+		["too-weak-tormentor"] = "Слишком слабы для Торментора",
 	},
 	ja = {
 		which_lane = "{name}、どのレーン？ {cmd} top / mid / bot",
@@ -128,6 +131,7 @@ local Lines = {
 		["busy-push"] = "{lane}をプッシュ",
 		["busy-defend"] = "{lane}を防衛",
 		["too-weak-roshan"] = "ロシャンにはまだ弱い",
+		["too-weak-tormentor"] = "トーメンターにはまだ弱い",
 	},
 	id = {
 		which_lane = "{name}, jalur mana? {cmd} top / mid / bot",
@@ -159,6 +163,7 @@ local Lines = {
 		["busy-defend"] = "Def {lane}",
 		-- #87's Roshan refusal (mode_roshan_generic.lua); the en/zh/ru/ja lines come with #87.
 		["too-weak-roshan"] = "Belum kuat lawan Roshan",
+		["too-weak-tormentor"] = "Belum kuat lawan Tormentor",
 	},
 }
 

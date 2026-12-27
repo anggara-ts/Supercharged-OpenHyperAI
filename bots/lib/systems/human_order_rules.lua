@@ -599,6 +599,65 @@ function Rules.RoshanPower(p)
 	return true, "ok"
 end
 
+-- Is the living team strong enough for a human's Tormentor order (#306; maintainer, 2026-12-27: "is there any power
+-- calculation for tormentor like roshan? they may reject if too weak (excluding the dead ones)")? Game 272, 42:09: a
+-- Tormentor ping went with one core dead (Terrorblade) and a core at 70 damage; four bots hit it 27 s, fell to 24-41%
+-- HP and the order timed out after 95 s. Every Tormentor order, a ping or a chat command, asked or forced, is checked
+-- once when it starts against the living allies that would come (human_orders.lua TormentorPower), with the two gates
+-- the Tormentor mode's own call has (mode_assemble_with_humans_generic.lua):
+--   * the right-click damage (X.IsGoodRighClickDamage): the cores' attack damage x attack speed, weighted by position
+--     (TORMENTOR_DAMAGE_WEIGHT), at TORMENTOR_DAMAGE_BAR or more. The mode keeps each core's best reading (a dead
+--     core's too) and drops the bar after the team's first take; here only the living joiners' damage now counts, and
+--     the bar holds for every take (in game 272 the team had taken one already: the mode's read would have let it go).
+--   * the group by the kill time (X.IsEnoughAllies): before the team's first take five, or four with two cores; after
+--     it three; a core among them either way.
+-- A joiner: a living hero, not an illusion, not held at our Ancient; a bot over TORMENTOR_JOIN_HP (X.IsTeamHealthy's
+-- bar), the human who made the order, another human only when he stands at the spot. `p`: { known = (their damage
+-- could be read), running = (a Tormentor order runs, or ours hit it), damage =, n = (joiners), cores =, firstTake = }.
+-- Returns true (strong enough), false (too weak: `f.tormentorPower` for Rules.Check) or nil (not checked) and why.
+Rules.TORMENTOR_DAMAGE_BAR = 500
+Rules.TORMENTOR_DAMAGE_WEIGHT = { [1] = 0.5, [2] = 0.25, [3] = 0.25 }
+Rules.TORMENTOR_JOIN_HP = 0.5
+Rules.TORMENTOR_FIRST_ALLIES = 5
+Rules.TORMENTOR_FIRST_WITH_CORES = 4
+Rules.TORMENTOR_FIRST_CORES = 2
+Rules.TORMENTOR_LATER_ALLIES = 3
+
+-- One core's weighted reading (X.IsGoodRighClickDamage): attack damage x attack speed, times its position's weight.
+function Rules.TormentorCoreDamage(attackDamage, attackSpeed, position)
+	return (attackDamage or 0) * (attackSpeed or 0) * (Rules.TORMENTOR_DAMAGE_WEIGHT[position] or 1)
+end
+
+-- The group bar by the kill time (X.IsEnoughAllies): `n` joiners with `cores` cores; `firstTake`: the team has not
+-- taken the Tormentor yet.
+function Rules.TormentorAlliesOk(n, cores, firstTake)
+	n, cores = n or 0, cores or 0
+	if cores < 1 then
+		return false
+	end
+	if firstTake then
+		return n >= Rules.TORMENTOR_FIRST_ALLIES
+			or (n >= Rules.TORMENTOR_FIRST_WITH_CORES and cores >= Rules.TORMENTOR_FIRST_CORES)
+	end
+	return n >= Rules.TORMENTOR_LATER_ALLIES
+end
+
+function Rules.TormentorPower(p)
+	if p == nil or not p.known then
+		return nil, "unknown"
+	end
+	if p.running then
+		return nil, "take-running"
+	end
+	if (p.damage or 0) < Rules.TORMENTOR_DAMAGE_BAR then
+		return false, "damage"
+	end
+	if not Rules.TormentorAlliesOk(p.n, p.cores, p.firstTake) then
+		return false, "allies"
+	end
+	return true, "ok"
+end
+
 -- Returns "go" or "refuse", and the reason.
 function Rules.Check(kind, tier, f)
 	if kind == "rosh" and f.roshanAlive == false then
@@ -610,6 +669,10 @@ function Rules.Check(kind, tier, f)
 	-- The living team is too weak for Roshan (Rules.RoshanPower): forced orders too.
 	if kind == "rosh" and f.roshPower == false then
 		return "refuse", "too-weak-roshan"
+	end
+	-- ... and for the Tormentor (Rules.TormentorPower).
+	if kind == "tormentor" and f.tormentorPower == false then
+		return "refuse", "too-weak-tormentor"
 	end
 	if tier ~= "ask" then
 		return "go", "forced"
@@ -823,8 +886,9 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		local answer, why = nil, nil
 		if forced then
 			-- A Roshan order never waits for a dead bot, in any tier (maintainer, 2026-12-27: "all roshan ping should not
-			-- wait for dead bots"): the living team goes, or is refused as too weak (Rules.RoshanPower).
-			if c.state == "dead" and (tier ~= "force-all" or kind == "rosh") then
+			-- wait for dead bots"): the living team goes, or is refused as too weak (Rules.RoshanPower). A Tormentor order
+			-- neither ("excluding the dead ones", 2026-12-27; Rules.TormentorPower).
+			if c.state == "dead" and (tier ~= "force-all" or kind == "rosh" or kind == "tormentor") then
 				answer = "far"
 			elseif forcedIn(c) then
 				answer, why = Rules.ForceAnswer(c)

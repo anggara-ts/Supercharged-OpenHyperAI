@@ -976,6 +976,97 @@ function Orders.RoshanPower(human, tickBot)
 	return RoshanPower(human, tickBot, "invite", "ask", true)
 end
 
+-- Is the living team strong enough for a Tormentor order at `loc` (Rules.TormentorPower, #306; maintainer, 2026-12-27:
+-- "they may reject if too weak (excluding the dead ones)")? The Tormentor mode's two gates on the allies that would
+-- come: living heroes, not illusions, not held at our Ancient by an enemy hero there; bots over
+-- Rules.TORMENTOR_JOIN_HP, the human who made the order, another human only within 1600 of `loc`. Their cores'
+-- weighted right-click damage now (Rules.TormentorCoreDamage) and their count by the kill time (Rules.TormentorAlliesOk;
+-- the first take: no ally has a tormentor_kill_time or tormentor_taken_at yet). Not checked while a Tormentor order
+-- runs or one of ours hits the Tormentor. Logs `[SHy-TORMENTOR] t= <hero> human-order-power ok=` once per Tormentor
+-- order (not when `quiet`: Orders.TormentorPower). Returns true / false / nil, its why and { damage =, need =, n =,
+-- cores = }.
+local function TormentorPower(human, tickBot, loc, via, tier, quiet)
+	local ancient = GetAncient(GetTeam())
+	local ancientHeld = ancient ~= nil and Fu.Utils.CountEnemyHeroesNear(ancient:GetLocation(), 2500) >= 1
+	local n, cores, damage, firstTake, hitting = 0, 0, 0, true, false
+	local names = {}
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		if ally ~= nil then
+			if (ally.tormentor_kill_time or 0) > 0 or (ally.tormentor_taken_at or 0) > 0 then
+				firstTake = false
+			end
+			local joins = ally:IsAlive() and ally:IsHero() and not ally:IsIllusion()
+			if joins and Fu.IsTormentor(ally:GetAttackTarget()) then
+				hitting = true
+			end
+			local isHuman = joins and Orders.IsHumanUnit(ally)
+			if joins and not isHuman and Fu.GetHP(ally) <= Rules.TORMENTOR_JOIN_HP then
+				joins = false
+			end
+			if joins and ancientHeld and GetUnitToUnitDistance(ally, ancient) < 2500 then
+				joins = false
+			end
+			if joins and isHuman and ally ~= human then
+				joins = loc ~= nil and GetUnitToLocationDistance(ally, loc) <= 1600
+			end
+			if joins then
+				n = n + 1
+				local part = 0
+				if Fu.IsCore(ally) then
+					cores = cores + 1
+					part =
+						Rules.TormentorCoreDamage(ally:GetAttackDamage(), ally:GetAttackSpeed(), Fu.GetPosition(ally))
+					damage = damage + part
+				end
+				names[#names + 1] = string.format("%s:%.2f:%.0f", Short(ally), Fu.GetHP(ally), part)
+			end
+		end
+	end
+	local current = state.order
+	local orderRuns = current ~= nil and current.kind == "tormentor"
+	local ok, why = Rules.TormentorPower({
+		-- No core comes is a real answer (too weak); cores whose damage reads 0 are not (the API gave nothing).
+		known = cores == 0 or damage > 0,
+		running = orderRuns or hitting,
+		damage = damage,
+		n = n,
+		cores = cores,
+		firstTake = firstTake,
+	})
+	local info = { damage = damage, need = Rules.TORMENTOR_DAMAGE_BAR, n = n, cores = cores }
+	if quiet then
+		return ok, why, info
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dmg=%.0f need=%.0f n=%d cores=%d first=%s order=%s hitting=%s members=%s",
+			DotaTime(),
+			Short(tickBot),
+			ok == nil and "skip" or (ok and "yes" or "no"),
+			why,
+			tostring(via),
+			tostring(tier),
+			damage,
+			Rules.TORMENTOR_DAMAGE_BAR,
+			n,
+			cores,
+			firstTake and "yes" or "no",
+			orderRuns and "tormentor" or "-",
+			hitting and "yes" or "no",
+			#names > 0 and table.concat(names, ",") or "-"
+		)
+	)
+	return ok, why, info
+end
+
+-- The same read with no log line of its own, for the bots' own Tormentor question (the invite, #497: not on main yet)
+-- to call before it asks. human: a living human of the team (he counts as a joiner); loc: the Tormentor's spot.
+function Orders.TormentorPower(human, tickBot, loc)
+	return TormentorPower(human, tickBot, loc, "invite", "ask", true)
+end
+
 -- Starts an order. `found`: what Orders.ReadSpot found (target, buildings, camp), or the chat command's target.
 -- `tier`: "ask" (default) / "force-near" / "force-all"; `count`: pings in a row (1 for a chat command); `acked`:
 -- bots that already said their line for this ping chain (they don't say it again; order.acked starts as a copy and
@@ -1037,6 +1128,14 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			facts.roshPower = power
 		else
 			Log("%s roshan-power-error err=%s", Short(tickBot), tostring(power))
+		end
+	elseif kind == "tormentor" and facts.available > 0 then
+		-- Every Tormentor order too, against the living joiners (#306, 2026-12-27).
+		local okPower, power = pcall(TormentorPower, human, tickBot, loc, via, tier)
+		if okPower then
+			facts.tormentorPower = power
+		else
+			Log("%s tormentor-power-error err=%s", Short(tickBot), tostring(power))
 		end
 	end
 	local checkVerdict, why = Rules.Check(kind, tier, facts)
