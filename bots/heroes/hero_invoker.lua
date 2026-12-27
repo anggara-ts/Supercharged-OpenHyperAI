@@ -8,6 +8,8 @@ local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_con
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local EscapeRules = require(GetScriptDirectory() .. "/lib/systems/invoker_escape_rules")
+local PlayRules = require(GetScriptDirectory() .. "/lib/systems/invoker_play_rules")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -189,42 +191,182 @@ nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
 X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
-	if Utils.IsUnitWithName(hMinionUnit, "forged_spirit") then
-		botTarget = Fu.GetProperTarget(bot)
-		local attackTarget = hMinionUnit:GetAttackTarget()
-		if attackTarget == nil then
-			hMinionUnit:GetTarget()
-		end
-		local enemyTowers = bot:GetNearbyTowers(700, true)
-		if botTarget ~= nil and (#enemyTowers < 1 or Fu.GetHP(botTarget) < 0.2) then
-			if botTarget ~= nil then
-				hMinionUnit:Action_AttackUnit(botTarget, false)
-				return
-			end
-		end
-		if attackTarget ~= nil and (#enemyTowers < 1 or Fu.GetHP(attackTarget) < 0.2) then
-			if attackTarget ~= nil then
-				hMinionUnit:Action_AttackUnit(attackTarget, false)
-				return
-			end
-			Minion.MinionThink(hMinionUnit)
-		end
-		if
-			Fu.GetHP(hMinionUnit) < 0.5
-			and botTarget ~= nil
-			and Fu.IsInRange(hMinionUnit, botTarget, botTarget:GetAttackRange())
-		then
-			hMinionUnit:Action_MoveToLocation(Fu.GetTeamFountain())
-			return
-		end
-		if Fu.IsLaning(bot) or Fu.IsFarming(bot) then
-			if GetUnitToUnitDistance(hMinionUnit, bot) > 500 then
-				hMinionUnit:Action_AttackMove(bot:GetLocation() + RandomVector(220))
-			end
-		end
+	if Utils.IsUnitWithName(hMinionUnit, "forged_spirit") and bot:IsAlive() then
+		X.SpiritThink(hMinionUnit)
 	else
 		Minion.MinionThink(hMinionUnit)
 	end
+end
+-- Forged Spirits (maintainer, 2026-12-27: "forge spirit not auto attacking creeps to push when no hero to focus, the
+-- spirits also don't retreat when low HP"). Before, with no target of Invoker's they stood idle, and they walked to the
+-- fountain only under 50% HP inside his target's attack range. Now: (a) Invoker's hero target, (b) else the nearest
+-- enemy lane creep within PlayRules.SPIRIT_CREEP_RADIUS of him (or the creep he hits himself), not under an enemy tower
+-- our creeps do not tank, (c) else such a tower, (d) else stay near him. Hurt (PlayRules.SpiritBack) a spirit steps
+-- behind him. MinionThink runs every 0.3 s per spirit (bot_generic.lua); an attack order goes out only for a new target.
+function X.SpiritThink(spirit)
+	local now = DotaTime()
+	local health = spirit:GetHealth()
+	if spirit._shyLastHp ~= nil and health < spirit._shyLastHp then
+		spirit._shyHitAt = now
+	end
+	spirit._shyLastHp = health
+	local hpShare = Fu.GetHP(spirit)
+	local back = PlayRules.SpiritBack({
+		hp = hpShare,
+		hitAgo = spirit._shyHitAt ~= nil and now - spirit._shyHitAt or nil,
+		backing = spirit._shyBack == true,
+	})
+	spirit._shyBack = back
+	local heroTarget, creep, tower = nil, nil, nil
+	if not back then
+		heroTarget = X.SpiritHeroTarget()
+		if heroTarget == nil then
+			creep, tower = X.SpiritCreepOrTower()
+		end
+	end
+	local act = PlayRules.SpiritAct({
+		back = back,
+		hero = heroTarget ~= nil,
+		creep = creep ~= nil,
+		tower = tower ~= nil,
+		far = GetUnitToUnitDistance(spirit, bot) > PlayRules.SPIRIT_FOLLOW_RANGE,
+	})
+	local target = heroTarget or creep or tower
+	if act == "back" then
+		spirit:Action_MoveToLocation(X.SpiritBackSpot(spirit))
+	elseif target ~= nil then
+		if spirit:GetAttackTarget() ~= target then
+			spirit:Action_AttackUnit(target, false)
+		end
+	elseif act == "follow" then
+		spirit:Action_MoveToLocation(bot:GetLocation() + RandomVector(200))
+	end
+	X.LogSpirits(spirit, act, hpShare, target)
+end
+-- Invoker's hero target for the spirits: within 1600 of him, and not under an enemy tower near him unless it is nearly
+-- dead (the old rule's tower guard).
+function X.SpiritHeroTarget()
+	local target = Fu.GetProperTarget(bot)
+	if not Fu.IsValidHero(target) or target:GetTeam() == GetTeam() or GetUnitToUnitDistance(bot, target) > 1600 then
+		return nil
+	end
+	local enemyTowers = bot:GetNearbyTowers(700, true)
+	if enemyTowers ~= nil and #enemyTowers >= 1 and Fu.GetHP(target) >= 0.2 then
+		return nil
+	end
+	return target
+end
+-- True when an enemy tower near Invoker covers loc and none of our lane creeps stand in its range (the tower would hit
+-- the spirits). Tower range: GameValues.Tower[1].AttackRange (700, npc_units.txt; every tier alike).
+function X.SpiritTowerUntanked(loc, enemyTowers, allyCreeps)
+	local towerRange = GameValues.Tower[1].AttackRange
+	for _, tower in ipairs(enemyTowers) do
+		if Fu.IsValidBuilding(tower) and GetUnitToLocationDistance(tower, loc) <= towerRange + 50 then
+			local tanked = false
+			for _, creep in ipairs(allyCreeps) do
+				if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= towerRange then
+					tanked = true
+					break
+				end
+			end
+			if not tanked then
+				return true
+			end
+		end
+	end
+	return false
+end
+-- The nearest enemy lane creep within PlayRules.SPIRIT_CREEP_RADIUS of Invoker (else the creep he hits himself, a
+-- neutral in the jungle), and else an enemy tower there that our creeps tank. Returns creep, tower (one or both nil).
+function X.SpiritCreepOrTower()
+	local radius = PlayRules.SPIRIT_CREEP_RADIUS
+	local enemyTowers = bot:GetNearbyTowers(1600, true) or {}
+	local allyCreeps = bot:GetNearbyLaneCreeps(1600, false) or {}
+	local best, bestDist = nil, nil
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(radius, true) or {}) do
+		if Fu.IsValid(creep) and not creep:IsInvulnerable() then
+			local dist = GetUnitToUnitDistance(bot, creep)
+			if
+				(bestDist == nil or dist < bestDist)
+				and not X.SpiritTowerUntanked(creep:GetLocation(), enemyTowers, allyCreeps)
+			then
+				best, bestDist = creep, dist
+			end
+		end
+	end
+	if best == nil then
+		local own = bot:GetAttackTarget()
+		if
+			Fu.IsValid(own)
+			and own:IsCreep()
+			and own:GetTeam() ~= GetTeam()
+			and GetUnitToUnitDistance(bot, own) <= radius
+			and not X.SpiritTowerUntanked(own:GetLocation(), enemyTowers, allyCreeps)
+		then
+			best = own
+		end
+	end
+	if best ~= nil then
+		return best, nil
+	end
+	local towerRange = GameValues.Tower[1].AttackRange
+	for _, tower in ipairs(enemyTowers) do
+		if Fu.IsValidBuilding(tower) and not tower:IsInvulnerable() and GetUnitToUnitDistance(bot, tower) <= radius then
+			for _, creep in ipairs(allyCreeps) do
+				if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= towerRange then
+					return nil, tower
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+-- Behind Invoker, on his far side from the spirit (the spirit stands toward what hits it); toward our fountain when it
+-- is on top of him.
+function X.SpiritBackSpot(spirit)
+	local botLoc = bot:GetLocation()
+	local spiritLoc = spirit:GetLocation()
+	local dx, dy = botLoc.x - spiritLoc.x, botLoc.y - spiritLoc.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 50 then
+		local fountain = Fu.GetTeamFountain()
+		dx, dy = fountain.x - botLoc.x, fountain.y - botLoc.y
+		len = math.max(1, math.sqrt(dx * dx + dy * dy))
+	end
+	return Vector(botLoc.x + dx / len * 250, botLoc.y + dy / len * 250, botLoc.z)
+end
+-- [SHy-INVOKER] spirits line: when the act changes, at most once per 3 s. n: spirits that thought in the last second.
+local spiritLog = { act = nil, at = -100, seen = {} }
+function X.LogSpirits(spirit, act, hpShare, target)
+	local now = DotaTime()
+	spiritLog.seen[spirit] = now
+	if act == spiritLog.act or now - spiritLog.at < 3 then
+		return
+	end
+	local n = 0
+	for unit, at in pairs(spiritLog.seen) do
+		if now - at <= 1 then
+			n = n + 1
+		else
+			spiritLog.seen[unit] = nil
+		end
+	end
+	spiritLog.act, spiritLog.at = act, now
+	local targetName = "-"
+	if target ~= nil and not target:IsNull() then
+		targetName = string.gsub((string.gsub(target:GetUnitName(), "npc_dota_hero_", "")), "npc_dota_", "")
+	end
+	print(
+		string.format(
+			"[SHy-INVOKER] t=%.0f invoker spirits act=%s n=%d hp=%.2f target=%s dist=%.0f",
+			now,
+			act,
+			n,
+			hpShare or -1,
+			targetName,
+			GetUnitToUnitDistance(spirit, bot)
+		)
+	)
 end
 local quasAbility = SafeAbility(bot:GetAbilityByName("invoker_quas"), "invoker_quas", "invoker")
 local wexAbility = SafeAbility(bot:GetAbilityByName("invoker_wex"), "invoker_wex", "invoker")
@@ -378,6 +520,14 @@ function X.SkillsComplement()
 		-- The orbs and Invoke carry DOTA_ABILITY_BEHAVIOR_IGNORE_INVISIBLE (npc_dota_hero_invoker.txt): Wex orbs do
 		-- not break the Ghost Walk.
 		X.ConsiderEscapeOrbs()
+		return
+	end
+	-- A walk to a lone enemy hero under Ghost Walk (X.ConsiderHunt): no spell breaks it before he is close.
+	local huntAct = X.ConsiderHunt()
+	if huntAct == "cast" then
+		X.CastInvokerSpell(ghostWalkAbility)
+		return
+	elseif huntAct == "hold" then
 		return
 	end
 	botTarget = context.target
@@ -594,6 +744,7 @@ end
 local lastPreInvokeTime = 0
 function X.ConsiderPreInvoke()
 	local escapeOwnsOrbs = X.ConsiderEscapeOrbs()
+	local swapped = false
 	if quasAbility:IsTrained() and wexAbility:IsTrained() and exortAbility:IsTrained() then
 		local firstSpellSlot = bot:GetAbilityInSlot(3)
 		local secondSpellSlot = bot:GetAbilityInSlot(4)
@@ -604,6 +755,7 @@ function X.ConsiderPreInvoke()
 			and secondSpellSlot:IsFullyCastable()
 			and invokeAbility:IsFullyCastable()
 		then
+			swapped = true
 			if secondSpellSlot == coldSnapAbility then
 				X.InvokeActualSpell(coldSnapAbility)
 			elseif secondSpellSlot == tornadoAbility then
@@ -628,24 +780,10 @@ function X.ConsiderPreInvoke()
 		end
 	end
 	if DotaTime() - lastPreInvokeTime > 1 then
-		if
-			isEngaging
-			and not isAttacking
-			and not bot:WasRecentlyDamagedByAnyHero(4)
-			and invokeAbility:IsFullyCastable()
-		then
-			if nearbyEnemies == nil or #nearbyEnemies <= 0 then
-				if X.CanAbilityPossiblyBeCasted(tornadoAbility) and not X.IsAbilityAvailableOnSlots(tornadoAbility) then
-					log("Invoke Tornado as idel spell")
-					X.InvokeActualSpell(tornadoAbility)
-				end
-				if
-					X.CanAbilityPossiblyBeCasted(coldSnapAbility) and not X.IsAbilityAvailableOnSlots(coldSnapAbility)
-				then
-					log("Invoke ColdSnap as idel spell")
-					X.InvokeActualSpell(coldSnapAbility)
-				end
-			end
+		-- Between fights slots 3 and 4 hold the pair his orbs make best (X.ConsiderStandby; it replaces the old idle
+		-- Tornado + Cold Snap while engaging).
+		if not escapeOwnsOrbs and not swapped then
+			X.ConsiderStandby()
 		end
 		-- Running from an enemy hero: three Wex first (X.ConsiderEscapeOrbs, pushed so the retreat's move orders do
 		-- not wipe them); the Quas / Exort choice below waits until the run ends.
@@ -697,6 +835,77 @@ function X.ConsiderPreInvoke()
 			end
 		end
 		lastPreInvokeTime = DotaTime()
+	end
+end
+-- The standby pair (maintainer, 2026-12-27: "since the `Invoke` now has longer cooldown on early game, we must prepare
+-- the 2 skill slots to standby for combo (eg: forge spirit and cold snap)"). Invoke: cd 7 minus 0.3 per orb level
+-- (npc_dota_hero_invoker.txt, 2026-12-11). With no enemy hero within PlayRules.STANDBY_CLEAR_RADIUS, not hit by a hero
+-- (an escape Ghost Walk may need the Invoke), not casting and Invoke ready, he invokes the one missing spell of
+-- PlayRules.StandbyPair. A spell cast or invoked in the last PlayRules.STANDBY_KEEP_SECS is not pushed off.
+local standbyAbility = {
+	ColdSnap = coldSnapAbility,
+	ForgeSpirit = forgeSpiritAbility,
+	Tornado = tornadoAbility,
+	ChaosMeteor = chaosMeteorAbility,
+}
+local lastInvokeTime = {}
+local standbyLog = { sig = nil, at = -100 }
+function X.SlotKey(slot)
+	local ability = bot:GetAbilityInSlot(slot)
+	if ability == nil or ability:IsNull() then
+		return nil
+	end
+	return spellKeyByAbilityName[ability:GetName()]
+end
+function X.ConsiderStandby()
+	if
+		not invokeAbility:IsFullyCastable()
+		or isRunning
+		or (nearbyEnemies ~= nil and #nearbyEnemies > 0)
+		or bot:WasRecentlyDamagedByAnyHero(3)
+		or X.IsBusyWithAbility()
+	then
+		return
+	end
+	local pair = PlayRules.StandbyPair(quasAbility:GetLevel(), wexAbility:GetLevel(), exortAbility:GetLevel())
+	local slot3, slot4 = X.SlotKey(3), X.SlotKey(4)
+	local now = DotaTime()
+	local slot4Recent = slot4 ~= nil
+		and (
+			now - (lastCastTime[slot4] or -100) <= PlayRules.STANDBY_KEEP_SECS
+			or now - (lastInvokeTime[slot4] or -100) <= PlayRules.STANDBY_KEEP_SECS
+		)
+	local nextKey, why = PlayRules.StandbyNext({
+		pair = pair,
+		slot3 = slot3,
+		slot4 = slot4,
+		slot4Key = slot4,
+		slot4Recent = slot4Recent,
+	})
+	local ability = nextKey ~= nil and standbyAbility[nextKey] or nil
+	if ability ~= nil and X.HaveElementsTrainedToInvokeAbility(ability) then
+		X.InvokeActualSpell(ability)
+	else
+		nextKey = nil
+	end
+	local sig = table.concat(pair, "+") .. "|" .. tostring(slot3) .. "|" .. tostring(slot4) .. "|" .. why
+	if sig ~= standbyLog.sig and now - standbyLog.at >= 1 then
+		standbyLog.sig, standbyLog.at = sig, now
+		print(
+			string.format(
+				"[SHy-INVOKER] t=%.0f invoker standby pair=%s slot3=%s slot4=%s invoked=%s why=%s q=%d w=%d e=%d invokeCd=%.1f",
+				now,
+				table.concat(pair, "+"),
+				tostring(slot3),
+				tostring(slot4),
+				tostring(nextKey),
+				why,
+				quasAbility:GetLevel(),
+				wexAbility:GetLevel(),
+				exortAbility:GetLevel(),
+				invokeAbility:GetCooldown() or -1
+			)
+		)
 	end
 end
 function X.InvokeElements(element1, element2, element3)
@@ -1080,6 +1289,150 @@ function X.ConsiderGhostWalk()
 		return BOT_ACTION_DESIRE_HIGH
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Solo hunt under Ghost Walk (#350's item: "invoker to hunt solo hero like clinks. he can roam over map using full ghost
+-- walk"; maintainer, 2026-12-27). The walk is the team roam mode's (a pick-off or a hero hunt: bot._roamHeroTarget,
+-- set by mode_team_roam_generic.lua in the builds that have it, read nil-safe); this only casts Ghost Walk for it and
+-- keeps every spell off until he is within PlayRules.HUNT_OPEN_DIST (PlayRules.HuntStart / HuntKeep). The mode's own
+-- attack order can still break it at attack range. Game file (npc_dota_hero_invoker.txt, 2026-12-11): Ghost Walk mana
+-- 175, duration 50, self_slow by Wex level.
+local hunt = { pid = nil, startAt = -100, castAt = nil, name = "-", skipAt = -100 }
+function X.HuntTarget(pid)
+	local mode = bot:GetActiveMode()
+	if mode == BOT_MODE_ATTACK and pid ~= nil then
+		-- The walk turned into the attack mode on the same hero.
+		local attackTarget = bot:GetTarget()
+		if Fu.IsValidHero(attackTarget) and attackTarget:GetPlayerID() == pid then
+			return attackTarget
+		end
+		return nil
+	end
+	if mode ~= BOT_MODE_TEAM_ROAM then
+		return nil
+	end
+	-- Not an and/or: in team roam a nil target stays nil (the engine target can be a stale hero).
+	local target = bot._roamHeroTarget
+	if Fu.IsValidHero(target) and target:GetTeam() ~= GetTeam() and not Fu.IsSuspiciousIllusion(target) then
+		return target
+	end
+	return nil
+end
+-- Other visible enemy heroes near the target, and an enemy tower covering him.
+function X.HuntPlace(target)
+	local targetLoc = target:GetLocation()
+	local others = math.max(0, #Fu.GetEnemiesNearLoc(targetLoc, PlayRules.HUNT_ALLY_RADIUS) - 1)
+	return others, Fu.IsLocHaveTower(GameValues.Tower[1].AttackRange, true, targetLoc)
+end
+-- Returns "cast" (order Ghost Walk now), "hold" (walking under it: no spell) or nil (the usual spells).
+function X.ConsiderHunt()
+	local now = DotaTime()
+	local target = X.HuntTarget(hunt.pid)
+	local invisible = bot:HasModifier(modifierGhostWalkSelf) and not bot:HasModifier("modifier_item_dustofappearance")
+	if hunt.pid ~= nil then
+		if target == nil or target:GetPlayerID() ~= hunt.pid then
+			X.EndHunt("drop", "lost", nil, -1)
+			return nil
+		end
+		local dist = GetUnitToUnitDistance(bot, target)
+		if hunt.castAt == nil then
+			if invisible then
+				hunt.castAt = now
+			elseif now - hunt.startAt > 3 then
+				X.EndHunt("drop", "no-cast", target, dist)
+				return nil
+			else
+				return "cast"
+			end
+		end
+		local others, atTower = X.HuntPlace(target)
+		local act, why = PlayRules.HuntKeep({
+			dist = dist,
+			targetAllies = others,
+			targetAtTower = atTower,
+			timeLeft = ghostWalkAbility:GetSpecialValueFloat("duration") - (now - hunt.castAt),
+			speed = bot:GetCurrentMovementSpeed(),
+			invisible = invisible,
+		})
+		if act == "hold" then
+			return "hold"
+		end
+		X.EndHunt(act, why, target, dist)
+		return nil
+	end
+	if target == nil or invisible then
+		return nil
+	end
+	local dist = GetUnitToUnitDistance(bot, target)
+	local selfSlow = ghostWalkAbility:GetSpecialValueFloat("self_slow")
+	local pair = PlayRules.StandbyPair(quasAbility:GetLevel(), wexAbility:GetLevel(), exortAbility:GetLevel())
+	local second = forgeSpiritAbility
+	for _, key in ipairs(pair) do
+		if key ~= "ColdSnap" and standbyAbility[key] ~= nil then
+			second = standbyAbility[key]
+			break
+		end
+	end
+	local manaNeed = ghostWalkAbility:GetManaCost() + coldSnapAbility:GetManaCost() + second:GetManaCost()
+	local others, atTower = X.HuntPlace(target)
+	local vision = target:GetCurrentVisionRange()
+	local go, why = PlayRules.HuntStart({
+		now = now,
+		targetAllies = others,
+		targetAtTower = atTower,
+		selfSlow = selfSlow,
+		mana = bot:GetMana(),
+		manaNeed = manaNeed,
+		dist = dist,
+		targetVision = vision,
+		speed = bot:GetCurrentMovementSpeed() * (1 + (selfSlow or 0) / 100),
+		duration = ghostWalkAbility:GetSpecialValueFloat("duration"),
+		gwReady = X.CanAbilityPossiblyBeCasted(ghostWalkAbility)
+			and (X.IsAbilityAvailableOnSlots(ghostWalkAbility) or invokeAbility:IsFullyCastable()),
+	})
+	if go then
+		hunt.pid, hunt.startAt, hunt.castAt = target:GetPlayerID(), now, nil
+		hunt.name = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		X.LogHunt("start", why, hunt.name, dist, string.format("need=%.0f vision=%.0f", manaNeed, vision or -1))
+		return "cast"
+	end
+	if why ~= "early" and now - hunt.skipAt >= 10 then
+		hunt.skipAt = now
+		X.LogHunt(
+			"skip",
+			why,
+			(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			dist,
+			string.format("need=%.0f vision=%.0f others=%d tower=%s", manaNeed, vision or -1, others, tostring(atTower))
+		)
+	end
+	return nil
+end
+function X.EndHunt(act, why, target, dist)
+	X.LogHunt(
+		act,
+		why,
+		hunt.name,
+		dist,
+		string.format("lasted=%.1f walked=%s", DotaTime() - hunt.startAt, tostring(hunt.castAt ~= nil))
+	)
+	hunt.pid, hunt.castAt = nil, nil
+end
+-- [SHy-INVOKER] hunt line: start, open and drop once per hunt, skip at most every 10 s.
+function X.LogHunt(act, why, targetName, dist, extra)
+	print(
+		string.format(
+			"[SHy-INVOKER] t=%.0f invoker hunt act=%s target=%s dist=%.0f wex=%d mana=%.0f selfSlow=%s why=%s %s",
+			DotaTime(),
+			act,
+			tostring(targetName),
+			dist or -1,
+			wexAbility:GetLevel(),
+			bot:GetMana(),
+			tostring(ghostWalkAbility:GetSpecialValueFloat("self_slow")),
+			tostring(why),
+			extra or ""
+		)
+	)
 end
 function X.ConsiderTornado()
 	local comboWindow = 4
@@ -1864,6 +2217,10 @@ function X.InvokeActualSpell(ability)
 		abilityName = ability:GetName()
 	end
 	log("%s - Invoker going to invoke %s", DotaTime(), abilityName)
+	local invokedKey = abilityName == cataclysmName and "Sunstrike" or spellKeyByAbilityName[abilityName]
+	if invokedKey ~= nil then
+		lastInvokeTime[invokedKey] = DotaTime()
+	end
 	if abilityName == cataclysmName or ability == sunstrikeAbility then
 		X.InvokeSpell(exortAbility, exortAbility, exortAbility)
 	elseif ability == deafeningBlastAbility then
