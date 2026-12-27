@@ -245,4 +245,41 @@ function RoshanRotateRules.TeamLeaveStep(state, now, leave)
 	return state, false, false
 end
 
+-- The walk out after a team leave (#591, game 261 t=1459): Io got `rosh-leave why=nobody-healthy` 198 from Roshan,
+-- moved ~100 in the next 3.5s in retreat mode and Roshan killed her, with no enemy near and no line saying why. The
+-- rosh-leave-walk line follows a hitter that is within reach when it first sees the leave: every WALK_EVERY seconds
+-- until it is further than ROTATE_OFFSET from Roshan (out of his 150 attack range and 350 slam radius), at most
+-- WALK_MAX_LINES walk lines per leave.
+RoshanRotateRules.WALK_EVERY = 1
+RoshanRotateRules.WALK_MAX_LINES = 12
+-- walk: this unit's walk state ({ leaveId =, startAt =, nextAt =, lines =, done = }, nil: none); leaveId: the running
+-- team leave (its untilAt: a new leave starts a new walk); dist: the unit's distance to Roshan. Returns the new walk
+-- state and the line to print: "start", "walk", "out" (it left his reach), "cap" (WALK_MAX_LINES reached), or nil.
+function RoshanRotateRules.LeaveWalkStep(walk, leaveId, now, dist)
+	local out = dist > RoshanRotateRules.ROTATE_OFFSET
+	if walk == nil or walk.leaveId ~= leaveId then
+		if out then
+			return { leaveId = leaveId, done = true }, nil
+		end
+		return { leaveId = leaveId, startAt = now, nextAt = now + RoshanRotateRules.WALK_EVERY, lines = 1 }, "start"
+	end
+	if walk.done then
+		return walk, nil
+	end
+	if out then
+		walk.done = true
+		return walk, "out"
+	end
+	if now < walk.nextAt then
+		return walk, nil
+	end
+	if walk.lines >= RoshanRotateRules.WALK_MAX_LINES then
+		walk.done = true
+		return walk, "cap"
+	end
+	walk.nextAt = now + RoshanRotateRules.WALK_EVERY
+	walk.lines = walk.lines + 1
+	return walk, "walk"
+end
+
 return RoshanRotateRules

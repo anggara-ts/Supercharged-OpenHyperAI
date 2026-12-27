@@ -365,3 +365,55 @@ T.test("TakeTurns: a Terrorblade illusion tanking counts as a tank, whatever its
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), false, "still no team leave 2s on")
 	T.ok(printedWith("rosh-team-leave") == nil, "no rosh-team-leave line")
 end)
+
+-- rosh-leave-walk (#591, game 261 t=1459: Io stayed ~100 from where the team leave caught her, 198 from Roshan).
+T.test("LeaveWalkStep: a hitter in reach logs start, once a second, then out", function()
+	local R = rules()
+	local walk, step = R.LeaveWalkStep(nil, 1479, 1459, 198)
+	T.eq(step, "start", "in reach at the leave: start")
+	walk, step = R.LeaveWalkStep(walk, 1479, 1459.5, 190)
+	T.eq(step, nil, "nothing within the second")
+	walk, step = R.LeaveWalkStep(walk, 1479, 1460, 180)
+	T.eq(step, "walk", "a line each second")
+	walk, step = R.LeaveWalkStep(walk, 1479, 1460.2, R.ROTATE_OFFSET + 1)
+	T.eq(step, "out", "out of reach: one out line")
+	walk, step = R.LeaveWalkStep(walk, 1479, 1461.5, 150)
+	T.eq(step, nil, "done for this leave")
+	walk, step = R.LeaveWalkStep(walk, 1600, 1580, 150)
+	T.eq(step, "start", "a new leave starts a new walk")
+end)
+
+T.test("LeaveWalkStep: a hitter out of reach at the leave logs nothing; a stuck one stops at the cap", function()
+	local R = rules()
+	local walk, step = R.LeaveWalkStep(nil, 1479, 1459, 7824)
+	T.eq(step, nil, "Terrorblade 7824 away: no walk")
+	walk, step = R.LeaveWalkStep(walk, 1479, 1460, 100)
+	T.eq(step, nil, "not started later either")
+	walk = nil
+	local lines, last = 0, nil
+	for at = 0, 30 do
+		walk, step = R.LeaveWalkStep(walk, 1479, 1459 + at, 198)
+		if step ~= nil then
+			lines = lines + 1
+			last = step
+		end
+	end
+	T.eq(lines, R.WALK_MAX_LINES + 1, "start + walk lines up to the cap, then the cap line")
+	T.eq(last, "cap", "ends with the cap line")
+end)
+
+T.test("TakeTurns: the team leave prints rosh-leave-walk for a hitter in Roshan's reach", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	T.stub.time = 2252.6
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves")
+	local line = printedWith("rosh-leave-walk step=start")
+	T.ok(line ~= nil, "start line for Magnus in the pit")
+	T.ok(line ~= nil and string.find(line, "magnataur", 1, true) ~= nil, "names Magnus")
+	T.ok(line ~= nil and string.find(line, "roshOn=false", 1, true) ~= nil, "Roshan hits Terrorblade, not Magnus")
+	g.magnus._loc = T.stub.Vector(2700 - 300, -2700, 0)
+	T.stub.time = 2253.7
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "still leaving")
+	line = printedWith("rosh-leave-walk step=walk")
+	T.ok(line ~= nil and string.find(line, "moved=300", 1, true) ~= nil, "moved since the last line")
+end)

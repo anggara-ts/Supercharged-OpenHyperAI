@@ -16,6 +16,8 @@
 --   [SHy-ROSH] t= <team> <hero> rosh-turn wait why= hp= out= tank=                     (it stays out, and why)
 --   [SHy-ROSH] t= <team> <hero> rosh-team-leave why=nobody-healthy hitters= roshHp= ttk= list=hero:hp/need,...
 --   [SHy-ROSH] t= <team> <hero> rosh-leave why=nobody-healthy hp= until=               (once per hero per team leave)
+--   [SHy-ROSH] t= <team> <hero> rosh-leave-walk step=start|walk|out|cap secs= moved= dist= mode= desire= action=
+--              queued= speed= stun= root= using= casting= channel= roshOn= hp= last=   (each second until out of reach)
 local RoshanRotate = {}
 local Rules = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate_rules")
 
@@ -299,6 +301,54 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk
 end
 
+-- The walk out of Roshan's reach after a team leave (RoshanRotateRules.LeaveWalkStep; game 261 t=1459: Io stood ~100
+-- from where she was told to leave until Roshan killed her). What the bot does each second: moved= since the last line,
+-- its mode (id) and desire, the engine's action type and queue, its speed, a stun or root, a cast or channel, the last
+-- ability it ordered (global_overrides.lua's cast wrappers) and whether Roshan hits it. TakeTurns calls it every think
+-- through the Roshan mode's GetDesire (the retreat GetDesire returns before it when Roshan hits a bot out of Roshan
+-- mode, tag 185).
+local function LeaveWalk(Fu, unit, roshanHandle, leaveId, now)
+	local dist = GetUnitToUnitDistance(unit, roshanHandle)
+	local walk, step = Rules.LeaveWalkStep(unit._roshLeaveWalk, leaveId, now, dist)
+	unit._roshLeaveWalk = walk
+	if step == nil then
+		return
+	end
+	local loc = unit:GetLocation()
+	local moved = walk.loc ~= nil and Fu.GetLocationToLocationDistance(walk.loc, loc) or 0
+	walk.loc = loc
+	local lastCast = "-"
+	local lastAbility = unit._lastCastAbility
+	if lastAbility ~= nil and unit._lastCastAt ~= nil then
+		local okName, lastName = pcall(function()
+			return lastAbility:GetName()
+		end)
+		lastCast = string.format("%s@%.1f", okName and tostring(lastName) or "?", now - unit._lastCastAt)
+	end
+	Log(
+		unit,
+		"rosh-leave-walk step=%s secs=%.1f moved=%d dist=%d mode=%d desire=%.2f action=%s queued=%d speed=%d "
+			.. "stun=%s root=%s using=%s casting=%s channel=%s roshOn=%s hp=%.2f last=%s",
+		step,
+		now - (walk.startAt or now),
+		math.floor(moved),
+		math.floor(dist),
+		unit:GetActiveMode() or -1,
+		unit:GetActiveModeDesire() or 0,
+		tostring(unit:GetCurrentActionType()),
+		unit:NumQueuedActions() or 0,
+		math.floor(unit:GetCurrentMovementSpeed() or 0),
+		tostring(unit:IsStunned()),
+		tostring(unit:IsRooted()),
+		tostring(unit:IsUsingAbility()),
+		tostring(unit:IsCastingAbility()),
+		tostring(unit:IsChanneling()),
+		tostring(roshanHandle:GetAttackTarget() == unit),
+		Fu.GetHP(unit),
+		lastCast
+	)
+end
+
 -- Take turns tanking (#591), called first by Fu.ShouldLeaveRoshanFight for every hero but Huskar.
 --   A stepped-out hitter goes back to hit after TURN_MIN_OUT seconds when Roshan hits a healthy ally
 --   (RoshanRotateRules.TurnBack): its stamps and hold end ([SHy-ROSH] rosh-turn back).
@@ -338,6 +388,9 @@ function RoshanRotate.TakeTurns(Fu, unit)
 		if unit._roshTeamLeaveLogged ~= state.untilAt then
 			unit._roshTeamLeaveLogged = state.untilAt
 			Log(unit, "rosh-leave why=nobody-healthy hp=%.2f until=%.0f", Fu.GetHP(unit), state.untilAt)
+		end
+		if seen then
+			LeaveWalk(Fu, unit, roshanHandle, state.untilAt, now)
 		end
 		return true
 	end
