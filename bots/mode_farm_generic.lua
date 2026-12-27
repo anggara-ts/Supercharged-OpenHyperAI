@@ -2237,6 +2237,12 @@ function Think()
 		)
 		return
 	end
+	-- Weaver's Swarm (#602): a beetle on this bot or an ally in reach is hit before camps and lane creeps when no enemy
+	-- hero engages and we are not outnumbered (swarm_beetle.lua; [SHy-ROAM] swarm by=farm). Before the low-HP walk
+	-- home: the beetle rides along and bites on the way.
+	if require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").ModeThink(bot, "farm") then
+		return
+	end
 	if Fu.GetHP(bot) < 0.35 and bot:WasRecentlyDamagedByAnyHero(3.0) then
 		local fountain = Fu.GetTeamFountain()
 		bot:Action_MoveToLocation(fountain)
