@@ -581,8 +581,8 @@ function Think()
 		and not taking
 		and (X.early or not X.IsEnoughAllies(tormentorWaitingLocation, 1600))
 	local distance = GetUnitToLocationDistance(bot, tormentorLocation)
-	-- Lane creeps only while waiting, and only inside the gather ring (TakeRules.WaitCreepOk, #495 game 276: Sniper shot
-	-- the top wave from the ring's edge and the start rule flipped with him).
+	-- Lane creeps only while waiting, and only inside the gather ring (TakeRules.WaitCreepOk, #495 game 276: Sniper
+	-- likely hit the top wave from the ring's edge, and the start rule flipped with him).
 	if
 		waiting
 		and distance > 800

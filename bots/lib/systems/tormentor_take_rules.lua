@@ -727,11 +727,12 @@ end
 
 -- Lane creeps on the way (#495, game 276). The mode's Think hit an enemy lane creep in reach of any bot 800-1800 from the
 -- Tormentor during a call, ahead of the gather and the take. In game 276 (t=1717-1732, Radiant's top call) Sniper stood
--- about 1580 from the waiting spot and shot the top wave (`[SHy-STUCK] sniper mode=assemble_with_humans action=2
--- moved=49 path=698 at=-6560,5610`): he hovered on the 1600 ring of the gather count, so the start rule flipped with
--- him (in: 4 with 3 cores, or all 5 once Wisp came; out: one core short), and the others went back and forth between
--- the waiting spot and the Tormentor (Invoker and Techies within 160 of the waiting spot, moved 294 and 119 over
--- 8 s) until a lane defence took them away at t=1732. Now only a bot that still waits for the gather hits a creep, and only
+-- stood about 1580 from the waiting spot, in that band with the top wave near (`[SHy-STUCK] sniper
+-- mode=assemble_with_humans action=2 moved=49 path=698 at=-6560,5610`); the likely reading (from the positions, no line
+-- shows his target; the order line now does) is that he hit creeps from the 1600 ring of the gather count, so the start
+-- rule flipped with him (in: 4 with 3 cores, or all 5 once Wisp came; out: one core short), and the others went back
+-- and forth between the waiting spot and the Tormentor (Invoker and Techies within 160 of the waiting spot, moved 294
+-- and 119 over 8 s) until a lane defence took them away at t=1732. Now only a bot that still waits for the gather hits a creep, and only
 -- within WAIT_CREEP_RADIUS of the waiting spot: the creep search reaches 300 past its attack range, so a bot that steps
 -- out to hit stays inside the 1600 ring. A gathered team and a take hit no creeps. 1300 is a choice.
 TormentorRules.WAIT_CREEP_RADIUS = 1300

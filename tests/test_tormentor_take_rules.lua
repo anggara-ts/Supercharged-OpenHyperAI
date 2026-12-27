@@ -1100,9 +1100,9 @@ T.test("tormentor take: the chat line about a bot that won't defend names it in 
 	CustomLoader.Localization = saved
 end)
 
--- Game 276 (t=1717-1732): Radiant's top call gathered 4/4, then stood 15 s. Sniper shot the top wave from the edge of the
--- 1600 gather ring (`[SHy-STUCK] sniper ... at=-6560,5610`), so the start rule flipped with him and the others went
--- back and forth between the waiting spot and the Tormentor.
+-- Game 276 (t=1717-1732): Radiant's top call gathered 4/4, then stood 15 s. Sniper stood on the edge of the
+-- 1600 gather ring (`[SHy-STUCK] sniper ... at=-6560,5610`), likely hitting the top wave (inferred from the positions),
+-- so the start rule flipped with him and the others went back and forth between the waiting spot and the Tormentor.
 local TOP_WAIT, BOTTOM_WAIT = { x = -8130, y = 5450 }, { x = 7090, y = -7220 }
 local function dist2(a, b)
 	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
