@@ -2161,7 +2161,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			then
 				bot._defendWhy = severe and "hg-creeps-big" or "hg-creeps"
 				if lonePick and lonePool == "free" then
-					bot._defendWhy = DefendForecast.LoneKeep(bot, lane, desire, myDist)
+					bot._defendWhy = DefendForecast.LoneKeep(bot, lane, desire, myDist) or bot._defendWhy
 				end
 				return desire
 			end
@@ -2995,8 +2995,15 @@ do
 			return desire
 		end
 		-- #388 (game 257): a free lone pick whose read left the creep-only path because enemy heroes came near keeps its
-		-- desire through the assignment's cut while its wave stands and they do not outnumber ours (why=hg-lone).
-		if bot._loneFree ~= nil and bot._loneFree.lane == lane and not BASE_ASSIGN_KEEP[bot._defendWhy or ""] then
+		-- desire through the assignment's cut while its wave stands and they do not outnumber ours (why=hg-lone). The
+		-- creep-only read itself (hg-lone) is checked too, so the bot's own fight read can end the pick there
+		-- (2026-12-27), and a read at 0 ends a pick whose wave is gone.
+		local loneRead = bot._defendWhy or ""
+		if
+			bot._loneFree ~= nil
+			and bot._loneFree.lane == lane
+			and (loneRead == "hg-lone" or not BASE_ASSIGN_KEEP[loneRead])
+		then
 			local loneWhy =
 				DefendForecast.LoneHeroesKeep(bot, lane, desire, bot._defendWhy, BaseAssignment(), LaneThreat(lane))
 			if loneWhy ~= nil then
@@ -3007,6 +3014,11 @@ do
 		-- #388: a bot the forecast sends reads the pre-defend desire on the forecast lane (why=pre-defend).
 		desire = DefendForecast.DefendDesire(bot, lane, desire, bot._defendWhy)
 		desire = HoldDefendLane(bot, lane, desire, bot._defendWhy)
+		-- #394 (maintainer, 2026-12-27): a lone pick that ended outnumbered retreats; its lanes read 0 for a few
+		-- seconds (why=lone-yield, [SHy-DEFEND] retreat-yield).
+		if bot._loneYield ~= nil then
+			desire = DefendForecast.LoneYieldDesire(bot, lane, desire, bot._defendWhy)
+		end
 		NoteLaneRead(bot, lane, desire, bot._defendWhy)
 		CheckUndefended()
 		return desire

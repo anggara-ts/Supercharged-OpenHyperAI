@@ -1165,3 +1165,63 @@ T.test(
 		T.eq(select(2, hold({ since = R.LONE_HEROES_MAX + 1 })), "timeout")
 	end
 )
+
+T.test(
+	"lone pick (2026-12-27 decision): the bot's own fight read ends it as outnumbered, and that end yields to the retreat",
+	function()
+		local R = rules()
+		local function hold(over)
+			local s = { creeps = 2, enemies = 1, ours = 1, hp = 1, since = 2 }
+			for k, v in pairs(over) do
+				s[k] = v
+			end
+			return R.LoneHeroesHold(s)
+		end
+		-- Game 257 t=2474: the tower count read one hero (even), the fight read left (duel-leave why=fog-outnumbered).
+		local keep, why, src = hold({ fightOutnumbered = true })
+		T.eq(keep, false)
+		T.eq(why, "outnumbered")
+		T.eq(src, "fight")
+		T.eq(select(3, hold({ enemies = 2 })), "tower")
+		T.eq(select(3, hold({ readOutnumbered = true })), "read")
+		-- The fight read outranks the hurt cut, so a hurt outnumbered pick still yields.
+		T.eq(select(2, hold({ fightOutnumbered = true, hp = 0.1 })), "outnumbered")
+		-- Only an outnumbered end yields.
+		T.eq(R.LoneYieldSeconds("outnumbered"), R.LONE_YIELD_SECONDS)
+		T.ok(R.LONE_YIELD_SECONDS > 0)
+		for _, endWhy in ipairs({ "wave-gone", "no-desire", "got-rim", "sent", "hurt", "timeout", "repicked" }) do
+			T.eq(R.LoneYieldSeconds(endWhy), 0, endWhy)
+		end
+		-- The fight read: t=2474 Techies in sight, Magnus seen in the fog, Primal Beast alone.
+		T.eq(R.LoneFightOutnumbered(1, 2, 1, nil), true, "one seen, two in the fog, one of ours")
+		T.eq(R.LoneFightOutnumbered(1, 1, 1, nil), false, "one against one")
+		T.eq(R.LoneFightOutnumbered(2, 2, 2, nil), false, "two against two")
+		T.eq(R.LoneFightOutnumbered(2, 0, 0, nil), true, "the bot itself counts once")
+		T.eq(R.LoneFightOutnumbered(0, 0, 1, "fog-outnumbered"), true, "the duel read's leave")
+		T.eq(R.LoneFightOutnumbered(0, 0, 1, "outnumbered"), true)
+		T.eq(R.LoneFightOutnumbered(0, 0, 1, "loses"), false, "a leave for another reason is not a count")
+	end
+)
+
+T.test("lone pick (2026-12-27 decision): a pick whose read stands at 0 ends (headless games 260 / 261)", function()
+	local R = rules()
+	local function hold(over)
+		local s = { creeps = 2, enemies = 0, ours = 1, hp = 1, since = 2 }
+		for k, v in pairs(over) do
+			s[k] = v
+		end
+		return R.LoneHeroesHold(s)
+	end
+	-- Game 261 t=1832: enemies=0 creeps=0 desire=0.00 for=199: the wave is gone, the pick ends at once.
+	T.eq(select(2, hold({ creeps = 0, zeroFor = 0 })), "wave-gone")
+	-- The wave stands but the read is at 0: a short 0 waits, a long one ends.
+	local keep, why = hold({ zeroFor = 0 })
+	T.eq(keep, true)
+	T.eq(why, "wait")
+	T.eq(select(2, hold({ zeroFor = R.LONE_ZERO_GRACE - 0.1 })), "wait")
+	keep, why = hold({ zeroFor = R.LONE_ZERO_GRACE })
+	T.eq(keep, false)
+	T.eq(why, "no-desire")
+	-- A read above 0 (zeroFor nil) is the old rule.
+	T.eq(select(2, hold({})), "creeps")
+end)

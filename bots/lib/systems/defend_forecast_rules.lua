@@ -531,16 +531,25 @@ end
 -- count), ours = our heroes there (the bot itself, the allies near and the TPs coming), rim = the base assignment gave
 -- the bot a rim now, sent = the forecast sent it to another lane, readOutnumbered = the lane read itself is an
 -- outnumbered cut (defend.lua why=outnumbered / hg-outnumbered), hp = its HP ratio, since = seconds since the pick
--- was last read on the creep-only path }. Returns keep and why:
---   keep  "even" (heroes near, not more than ours) or "creeps" (none counted)
+-- was last read on the creep-only path, fightOutnumbered = the bot's own fight read says the enemies near it outnumber
+-- it (LoneFightOutnumbered), zeroFor = seconds the lane read has stood at 0 desire (nil while above 0) }. Returns keep,
+-- why and, for "outnumbered", which read said it (src "read" | "fight" | "tower"):
+--   keep  "even" (heroes near, not more than ours), "creeps" (none counted) or "wait" (the read is at 0, for less than
+--         LONE_ZERO_GRACE seconds)
 --   end   "got-rim" (the assignment takes over), "sent", "hurt" (under LONE_FREE_HP, the assignment's own cut),
 --         "wave-gone" (under LONE_WAVE_MIN creeps: the branch's own threshold), "outnumbered" (enemies at least
 --         LONE_HEROES_MARGIN more than ours: DefendOutnumberedRules.RIM_MARGIN, the margin the rim verdict falls back
---         at), "timeout" (LONE_HEROES_MAX seconds since the last creep-only read: a choice, so a pick that walked off
---         does not come back to life on the next wave)
+--         at; or the bot's own fight read), "no-desire" (the lane read stood at 0 for LONE_ZERO_GRACE seconds),
+--         "timeout" (LONE_HEROES_MAX seconds since the last creep-only read: a choice, so a pick that walked off does
+--         not come back to life on the next wave)
+-- Headless games 260 / 261 (2026-12-27): the pick was only checked while the lane read was above 0, so a pick whose wave
+-- died stayed remembered until the next pick (lone-heroes act=end why=repicked enemies=0 creeps=0 desire=0.00 for=199,
+-- Primal Beast t=1832) and never printed act=keep; wave-gone and no-desire now end it on the read where it happens.
+-- LONE_ZERO_GRACE (3 s, a choice) lets one frame of a 0 read (the lane rules flick between whys) pass.
 DefendForecastRules.LONE_WAVE_MIN = 2
 DefendForecastRules.LONE_HEROES_MARGIN = 1
 DefendForecastRules.LONE_HEROES_MAX = 20
+DefendForecastRules.LONE_ZERO_GRACE = 3
 function DefendForecastRules.LoneHeroesHold(s)
 	if s.rim then
 		return false, "got-rim"
@@ -549,7 +558,10 @@ function DefendForecastRules.LoneHeroesHold(s)
 		return false, "sent"
 	end
 	if s.readOutnumbered then
-		return false, "outnumbered"
+		return false, "outnumbered", "read"
+	end
+	if s.fightOutnumbered then
+		return false, "outnumbered", "fight"
 	end
 	if (s.hp or 1) < DefendForecastRules.LONE_FREE_HP then
 		return false, "hurt"
@@ -557,14 +569,47 @@ function DefendForecastRules.LoneHeroesHold(s)
 	if (s.creeps or 0) < DefendForecastRules.LONE_WAVE_MIN then
 		return false, "wave-gone"
 	end
+	if s.zeroFor ~= nil and s.zeroFor >= DefendForecastRules.LONE_ZERO_GRACE then
+		return false, "no-desire"
+	end
 	if (s.since or 0) > DefendForecastRules.LONE_HEROES_MAX then
 		return false, "timeout"
 	end
 	local enemies = s.enemies or 0
 	if enemies - math.max(s.ours or 1, 1) >= DefendForecastRules.LONE_HEROES_MARGIN then
-		return false, "outnumbered"
+		return false, "outnumbered", "tower"
+	end
+	if s.zeroFor ~= nil then
+		return true, "wait"
 	end
 	return true, enemies > 0 and "even" or "creeps"
+end
+
+-- The lone pick's own fight read (maintainer, 2026-12-27 on #394: "PB should retreat when they see enemies outnumbering
+-- him"). Game 257 t=2474: Primal Beast's duel read left (duel-leave why=fog-outnumbered seen=1 fog=magnataur, retreat
+-- 0.51) while the kept defend read stood at 0.60 (hg-lone after the round-1 fix); he died at t=2478 against four.
+-- seen = enemy heroes in sight within LONE_FIGHT_RADIUS of the bot, fog = those the danger map last saw there in the
+-- last LONE_FIGHT_SEEN seconds, ours = our heroes within LONE_FIGHT_RADIUS (the bot itself once), duelWhy = the duel
+-- read's held leave why when the build has it (bot._duelHeld, fix #325) and it is fresh, else nil. Outnumbered: the
+-- larger count is LONE_HEROES_MARGIN or more above ours, or the duel read left as outnumbered.
+-- LONE_FIGHT_RADIUS 1600: the duel read's own ally reach (GetNearbyHeroes 1600); LONE_FIGHT_SEEN 5: a last-seen spot
+-- older than that is too far behind a moving fight. Choices, not game data.
+DefendForecastRules.LONE_FIGHT_RADIUS = 1600
+DefendForecastRules.LONE_FIGHT_SEEN = 5
+function DefendForecastRules.LoneFightOutnumbered(seen, fog, ours, duelWhy)
+	if duelWhy ~= nil and string.find(tostring(duelWhy), "outnumbered", 1, true) ~= nil then
+		return true
+	end
+	return math.max(seen or 0, fog or 0) - math.max(ours or 1, 1) >= DefendForecastRules.LONE_HEROES_MARGIN
+end
+
+-- After a lone pick ends as outnumbered the bot retreats: its defend desire on every lane is 0 for LONE_YIELD_SECONDS
+-- (maintainer, 2026-12-27), so neither the kept read nor the base assignment's floor (game 257 t=2477
+-- `base-desire 0.00->0.70 why=lone-hold`) outranks the retreat. 5 s: about the walk out of a T3's reach at the move
+-- speed of a hero (a choice). Returns the seconds to yield for an end why (0: no yield).
+DefendForecastRules.LONE_YIELD_SECONDS = 5
+function DefendForecastRules.LoneYieldSeconds(why)
+	return why == "outnumbered" and DefendForecastRules.LONE_YIELD_SECONDS or 0
 end
 
 -- The hold-only spot (game 212). A hold-only bot (SPLIT_MAX or fewer of ours against HOLD_ONLY_ENEMIES or more) waited
