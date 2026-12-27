@@ -279,3 +279,34 @@ T.test("invoker vessel: a healer target or a Cold Snapped one keeps it, else a h
 	T.eq(table.concat({ R.VesselTarget({ healer = false, snapped = false, healers = 2 }) }, ","), "healer,healer")
 	T.eq(table.concat({ R.VesselTarget({ healer = false, snapped = false, healers = 0 }) }, ","), "target,target")
 end)
+
+-- Game 276 fix: the freeze counter read modifier_invoker_cold_snap_freeze, a name the game never shows (all 71 snap end
+-- lines of games 240-276 said freezes=0). The freeze reads as modifier_stunned while modifier_invoker_cold_snap is on.
+T.test("invoker snap: a freeze is a stun while the Cold Snap is on, counted once per rising edge", function()
+	local R = rules()
+	T.eq(R.SNAP_FREEZE_MODIFIER, "modifier_stunned")
+	-- The cast's freeze, the 0.4 s it lasts, the gap to the next hit, the hit's freeze, the snap's end.
+	local thinks = {
+		{ true, true },
+		{ true, true },
+		{ true, false },
+		{ true, true },
+		{ false, false },
+		{ false, true }, -- a stun after the snap ended: not a freeze
+	}
+	local frozen, freezes = false, 0
+	for _, think in ipairs(thinks) do
+		local started
+		frozen, started = R.SnapFreezeEdge(frozen, think[1], think[2])
+		if started then
+			freezes = freezes + 1
+		end
+	end
+	T.eq(freezes, 2)
+	T.eq(frozen, false)
+	T.eq(select(2, R.SnapFreezeEdge(nil, true, true)), true, "the first think has no last answer yet")
+	T.ok(
+		not T.read("bots/heroes/hero_invoker.lua"):find("modifier_invoker_cold_snap_freeze", 1, true),
+		"no read of the missing freeze modifier"
+	)
+end)

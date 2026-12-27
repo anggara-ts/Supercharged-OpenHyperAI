@@ -461,7 +461,6 @@ local modifierItemWindWaker = "modifier_item_wind_waker"
 local modifierItemCyclone = "modifier_item_cyclone"
 local modifierEulCyclone = "modifier_eul_cyclone"
 local modifierColdSnap = "modifier_invoker_cold_snap"
-local modifierColdSnapFreeze = "modifier_invoker_cold_snap_freeze"
 local modifierGhostWalkSelf = "modifier_invoker_ghost_walk_self"
 local modifierGhostWalkEnemy = "modifier_invoker_ghost_walk_enemy"
 local modifierTornado = "modifier_invoker_tornado"
@@ -1430,9 +1429,9 @@ function X.SnappedTarget()
 	end
 	return nil
 end
--- Every think: the snap in flight. freezes counts the freeze modifier's rising edges, ownHits his attacks released at
--- the target. [SHy-INVOKER] snap act=end src= target= dur= freezes= ownHits= hpLost= when the debuff ends (or never
--- came: why=no-debuff).
+-- Every think: the snap in flight. freezes counts the freezes' rising edges (a stun while the snap is on), ownHits
+-- his attacks released at the target. [SHy-INVOKER] snap act=end src= target= dur= freezes= ownHits= hpLost= when the
+-- debuff ends (or never came: why=no-debuff).
 function X.SnapTick()
 	local track = snap.track
 	if track == nil then
@@ -1444,8 +1443,11 @@ function X.SnapTick()
 	local has = false
 	if alive then
 		has = target:HasModifier(modifierColdSnap)
-		local frozen = target:HasModifier(modifierColdSnapFreeze)
-		if frozen and not track.frozen then
+		-- The freeze reads as modifier_stunned while the Cold Snap is on (PlayRules.SNAP_FREEZE_MODIFIER, game 276 fix);
+		-- IsStunned() as well, in case the enemy-side modifier read differs (unverified until a game shows freezes>0).
+		local stunned = target:HasModifier(PlayRules.SNAP_FREEZE_MODIFIER) or target:IsStunned()
+		local frozen, freezeStarted = PlayRules.SnapFreezeEdge(track.frozen, has, stunned)
+		if freezeStarted then
 			track.freezes = track.freezes + 1
 		end
 		track.frozen = frozen

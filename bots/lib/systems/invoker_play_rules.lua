@@ -135,6 +135,22 @@ end
 -- (duration 3.0-6.2, freeze_cooldown 0.80-0.56, freeze_damage 28-92 by Quas level; freeze_duration 0.4). So a Cold Snap
 -- pays by the hits that land on the target inside its duration.
 
+-- The freeze itself has no Cold Snap modifier of its own (game 276 fix): the game files name only
+-- modifier_invoker_cold_snap (abilities_english.txt 2026-12-11, DOTA_Tooltip_modifier_invoker_cold_snap; no
+-- modifier_invoker_cold_snap_freeze anywhere), and game 276's modifier probe shows the frozen target with
+-- modifier_stunned next to modifier_invoker_cold_snap ([SHy-HOLDSTILL] t=3022 earthshaker probe heroMods=...). The old
+-- check read the missing name, so all 71 snap end lines of games 240-276 said freezes=0.
+Rules.SNAP_FREEZE_MODIFIER = "modifier_stunned"
+-- One think of the snap in flight: hasSnap (modifier_invoker_cold_snap on the target), stunned (modifier_stunned on
+-- it), wasFrozen (the last think's answer). Returns frozen, and true when this think starts a new freeze (a rising
+-- edge). A freeze lasts freeze_duration 0.4 and the next comes after freeze_cooldown 0.56-0.80, so every freeze is its
+-- own edge at the bot's think rate. Another hero's stun inside the snap counts as one freeze too, and a long stun hides
+-- the freezes under it: the count is close, not exact.
+function Rules.SnapFreezeEdge(wasFrozen, hasSnap, stunned)
+	local frozen = hasSnap == true and stunned == true
+	return frozen, frozen and wasFrozen ~= true
+end
+
 -- A lane Cold Snap needs at least this many freezes (the cast's own and two more), or a kill.
 Rules.SNAP_MIN_PROCS = 3
 -- Seconds the target cannot walk off at the start: the cast's freeze and the first hit's freeze (freeze_duration 0.4
