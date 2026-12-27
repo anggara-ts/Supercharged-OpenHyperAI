@@ -56,7 +56,10 @@ function GetDesireHelper()
 			if hasItemToSell then
 				preferredSecretShop = SecretShop.GetPreferedSecretShop()
 				if preferredSecretShop ~= nil then
-					return RemapValClamped(GetUnitToLocationDistance(bot, preferredSecretShop), 6000, 0, 0.75, 0.95)
+					return SecretShop.Gate(
+						RemapValClamped(GetUnitToLocationDistance(bot, preferredSecretShop), 6000, 0, 0.75, 0.95),
+						"sell"
+					)
 				end
 			end
 		end
@@ -67,16 +70,104 @@ function GetDesireHelper()
 	if bot.SecretShop and courierState ~= COURIER_STATE_MOVING then
 		preferredSecretShop = SecretShop.GetPreferedSecretShop()
 		if preferredSecretShop ~= nil and courierState == COURIER_STATE_DEAD then
-			return RemapValClamped(GetUnitToLocationDistance(bot, preferredSecretShop), 6000, 0, 0.7, 0.85)
+			return SecretShop.Gate(
+				RemapValClamped(GetUnitToLocationDistance(bot, preferredSecretShop), 6000, 0, 0.7, 0.85),
+				bot.currBuyingBasicItem
+			)
 		else
 			if preferredSecretShop ~= nil and GetUnitToLocationDistance(bot, preferredSecretShop) <= 3200 then
-				return RemapValClamped(GetUnitToLocationDistance(bot, preferredSecretShop), 3200, 0, 0.7, 0.85)
+				return SecretShop.Gate(
+					RemapValClamped(GetUnitToLocationDistance(bot, preferredSecretShop), 3200, 0, 0.7, 0.85),
+					bot.currBuyingBasicItem
+				)
 			end
 		end
 	end
 	return BOT_MODE_DESIRE_NONE
 end
-function OnStart() end
+-- #609 (game 276, 48:42): a trip that has a desire waits while an enemy hero was seen (within 5 s) within 1600 of the bot
+-- or of the shop, or while our base is being hit (the defend read: enemy heroes at the Ancient or on high ground, the
+-- Ancient losing HP, or two enemy creeps at it). Rules: bots/lib/systems/secret_shop_rules.lua. Read twice a second.
+-- [SHy-SHOP] secret-skip why=base|enemy-near-bot|enemy-near-shop: on a new reason, else at most every 5 s.
+function SecretShop.Gate(desire, item)
+	if desire == nil or desire <= 0 or preferredSecretShop == nil then
+		return desire
+	end
+	SecretShop.rules = SecretShop.rules or require(GetScriptDirectory() .. "/lib/systems/secret_shop_rules")
+	local Rules = SecretShop.rules
+	local now = DotaTime()
+	local read = SecretShop.read
+	if read == nil or now >= read.expires or read.shop ~= preferredSecretShop then
+		local seen = {}
+		for _, playerId in ipairs(GetTeamPlayers(enemyTeam)) do
+			if IsHeroAlive(playerId) then
+				local info = GetHeroLastSeenInfo(playerId)
+				if info ~= nil and info[1] ~= nil and info[1].location ~= nil then
+					seen[#seen + 1] = { location = info[1].location, age = info[1].time_since_seen or 0 }
+				end
+			end
+		end
+		SecretShop.defend = SecretShop.defend or require(GetScriptDirectory() .. "/lib/systems/defend")
+		local okThreat, threat = pcall(SecretShop.defend.BaseThreat)
+		read = {
+			expires = now + 0.5,
+			shop = preferredSecretShop,
+			base = okThreat and threat ~= nil and threat.exposed == true,
+			nearBot = Rules.CountNear(seen, bot:GetLocation()),
+			nearShop = Rules.CountNear(seen, preferredSecretShop),
+		}
+		read.why = Rules.SkipWhy(read)
+		SecretShop.read = read
+		SecretShop.logState = SecretShop.logState or {}
+		if Rules.ShouldLogSkip(SecretShop.logState, now, read.why) then
+			print(
+				string.format(
+					"[SHy-SHOP] t=%.0f %s secret-skip why=%s item=%s shop=%d,%d dist=%d enemies=%d/%d base=%s desire=%.2f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					read.why,
+					item ~= nil and (string.gsub(tostring(item), "item_", "")) or "-",
+					math.floor(preferredSecretShop.x),
+					math.floor(preferredSecretShop.y),
+					math.floor(GetUnitToLocationDistance(bot, preferredSecretShop)),
+					read.nearBot,
+					read.nearShop,
+					tostring(read.base),
+					desire
+				)
+			)
+		end
+	end
+	if read.why ~= nil then
+		return BOT_MODE_DESIRE_NONE
+	end
+	SecretShop.item = item
+	return desire
+end
+-- [SHy-SHOP] secret-go item= shop= dist= enemies= base=: the trip starts (at most every 10 s per bot).
+function OnStart()
+	pcall(function()
+		SecretShop.rules = SecretShop.rules or require(GetScriptDirectory() .. "/lib/systems/secret_shop_rules")
+		SecretShop.logState = SecretShop.logState or {}
+		local read = SecretShop.read
+		if preferredSecretShop == nil or not SecretShop.rules.ShouldLogGo(SecretShop.logState, DotaTime()) then
+			return
+		end
+		print(
+			string.format(
+				"[SHy-SHOP] t=%.0f %s secret-go item=%s shop=%d,%d dist=%d enemies=%d base=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				SecretShop.item ~= nil and (string.gsub(tostring(SecretShop.item), "item_", "")) or "-",
+				math.floor(preferredSecretShop.x),
+				math.floor(preferredSecretShop.y),
+				math.floor(GetUnitToLocationDistance(bot, preferredSecretShop)),
+				read ~= nil and (read.nearBot or 0) + (read.nearShop or 0) or -1,
+				read ~= nil and tostring(read.base) or "-"
+			)
+		)
+	end)
+end
 function OnEnd() end
 function Think()
 	if Fu.CanNotUseAction(bot) then

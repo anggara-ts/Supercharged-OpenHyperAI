@@ -333,6 +333,10 @@ local function ReadBaseThreat(gameState)
 	threat.exposed = threat.heroes >= 1 or threat.hg >= 1 or threat.hit or threat.creeps >= 2
 	return threat
 end
+-- #609: the same read for other modes (the secret shop trip waits while threat.exposed). Read only.
+function Defend.BaseThreat()
+	return ReadBaseThreat(getGameState())
+end
 function getMostThreatenedLane()
 	local lanes = { Lane.Top, Lane.Mid, Lane.Bot }
 	local bestLane = lanes[1]
