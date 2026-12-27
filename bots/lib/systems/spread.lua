@@ -124,8 +124,20 @@ end
 Spread.State = State
 
 -- Clears every team's state (tests).
+-- Whether the [SHy-*] console lines print (global_overrides.lua DebugLogOn, read once). The pack lines need it.
+local logsOn = nil
+function Spread.LogsOn()
+	if logsOn == nil then
+		local ok, overrides = pcall(require, GetScriptDirectory() .. "/lib/systems/global_overrides")
+		logsOn = not (ok and type(overrides) == "table" and type(overrides.DebugLogOn) == "function")
+			or overrides.DebugLogOn() == true
+	end
+	return logsOn
+end
+
 function Spread.Reset()
 	states = {}
+	logsOn = nil
 end
 
 local function ShortName(unit)
@@ -783,6 +795,11 @@ TickTeam = function(state, now)
 	state.slots = slots
 
 	-- The pack lines: spot= the kind of wait the bot reports (its wait group's), slot=back for the hold-back follower.
+	-- They only measure (no formation since 2026-12-24), so with the console lines off (a Workshop copy, #538) none of
+	-- this runs (maintainer, 2026-12-27: "use minimum effort to save cpu usage for no formation").
+	if not Spread.LogsOn() then
+		return
+	end
 	local groupOf = {}
 	for _, group in ipairs(groups) do
 		for _, wait in ipairs(group.members) do
