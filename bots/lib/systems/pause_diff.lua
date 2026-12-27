@@ -8,7 +8,9 @@
 -- line. No VScript line prints between the engine's Pause = true and Pause = false lines, and every script buy order
 -- prints one (Purchase in item_purchase_generic.lua), so the buyer is outside our scripts (Valve's own bot buying or a
 -- player's shared control; unverified). The settled report now prints `bought <item> via=pause` for each new item the
--- gold drop pays for, so "every buy is logged" holds for these too.
+-- gold drop pays for, so "every buy is logged" holds for these too. A bought item the courier already took by then
+-- (Sniper's Tango: `stash=tango` on the courier at the resume, never in his slots) is not seen: the gold the pause
+-- spent beyond the items seen prints as `pause-spend ... unseen=`.
 local PauseDiff = {}
 
 -- A think gap with this much more real time than game time is a pause (game time stops while paused).
@@ -39,6 +41,15 @@ function PauseDiff.Bought(added, goldBefore, goldAfter, costOf)
 		end
 	end
 	return bought
+end
+
+-- Gold the pause spent (before -> the first read after it) that the seen buys do not explain, or 0.
+function PauseDiff.Unseen(goldBefore, goldResume, bought)
+	local spent = (goldBefore or 0) - (goldResume or goldBefore or 0)
+	for _, buy in ipairs(bought or {}) do
+		spent = spent - (buy.cost or 0)
+	end
+	return math.max(0, spent)
 end
 
 -- Items in `after` that `before` did not have, and the other way round, counted as multisets (two Boots after one is
@@ -96,13 +107,15 @@ local function Report(bot, when, before, now, paused)
 	if when ~= "settled" then
 		return
 	end
-	-- The lower of the two gold reads after the pause: the settled one already holds a few seconds of income.
-	local goldAfter = math.min(now.gold, before.goldResume or now.gold)
+	-- The gold of the first read after the pause: it is taken before this think's own buys, so it holds only what the
+	-- pause changed. The settled read can also hold income, a death (Necrophos 665 -> 514 in game 276) or a script buy.
+	local goldAfter = before.goldResume or now.gold
 	local costOf = function(name)
 		local ok, cost = pcall(GetItemCost, "item_" .. name)
 		return ok and type(cost) == "number" and cost or 0
 	end
-	for _, buy in ipairs(PauseDiff.Bought(added, before.gold, goldAfter, costOf)) do
+	local bought = PauseDiff.Bought(added, before.gold, goldAfter, costOf)
+	for _, buy in ipairs(bought) do
 		print(
 			string.format(
 				"[SHy-BUY] t=%.0f %s bought %s via=pause for=%s gold=%d cost=%d paused=%.0f",
@@ -112,6 +125,21 @@ local function Report(bot, when, before, now, paused)
 				buy.name,
 				now.gold,
 				buy.cost,
+				paused
+			)
+		)
+	end
+	local unseen = PauseDiff.Unseen(before.gold, goldAfter, bought)
+	if unseen > PauseDiff.GOLD_SLACK then
+		print(
+			string.format(
+				"[SHy-BUY] t=%.0f %s pause-spend gold=%d->%d seen=%d unseen=%d paused=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				before.gold,
+				goldAfter,
+				#bought,
+				unseen,
 				paused
 			)
 		)

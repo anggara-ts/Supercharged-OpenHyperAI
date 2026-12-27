@@ -40,8 +40,8 @@ T.test("pause diff: the new items the gold drop pays for are buys", function()
 	local costOf = function(name)
 		return costs[name] or 0
 	end
-	-- Game 276, t=1166 (22 s pause): Necrophos 1253 -> 514 gold, new Boots and Tango.
-	local bought = R.Bought({ "boots", "tango" }, 1253, 514, costOf)
+	-- Game 276, t=1166 (22 s pause): Necrophos 1253 -> 665 gold at the resume, new Boots and Tango.
+	local bought = R.Bought({ "boots", "tango" }, 1253, 665, costOf)
 	T.eq(#bought, 2)
 	T.eq(bought[1].name, "boots")
 	T.eq(bought[2].cost, 90)
@@ -51,4 +51,8 @@ T.test("pause diff: the new items the gold drop pays for are buys", function()
 	T.eq(#R.Bought({ "mantle" }, 800, 810, costOf), 0)
 	-- Only the part the drop pays for.
 	T.eq(#R.Bought({ "boots", "mantle" }, 800, 650, costOf), 1)
+	-- The seen buys explain Necrophos' spend; Sniper's Tango went on the courier unseen (553 -> 465).
+	T.eq(R.Unseen(1253, 665, bought), 0)
+	T.eq(R.Unseen(553, 465, {}), 88)
+	T.eq(R.Unseen(800, 810, {}), 0, "income, no spend")
 end)
