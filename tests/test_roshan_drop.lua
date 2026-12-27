@@ -686,6 +686,137 @@ T.test("aegis claim: a human near gets the first 5 s, then a bot takes it", func
 	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "5 s on: the bot with the most kills")
 	T.eq(printed("aegis%-claim hero=" .. short(3) .. " "), 1, "the bot's claim line")
 	T.eq(printed("aegis%-claim"), 2, "two lines: the human's go, then the bot's claim")
+	T.eq(
+		printed("human%-wait%-end aegis human=" .. short(2) .. " after=5 taker=" .. short(3)),
+		1,
+		"the end of the human's go, as for a Cheese, Shard or Banner"
+	)
+	Stub.time = 1596
+	Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis")
+	T.eq(printed("human%-wait%-end"), 1, "once per Aegis")
+end)
+
+T.test("aegis claim: an Aegis out of sight keeps its claim and the human's first 5 s (b1e1ed2)", function()
+	-- `aegis-claim hero=largo why=human dist=421` at t=2066, the team lost sight of the pit at about t=2068,
+	-- `aegis-taken hero=none claimer=largo lost=yes` at t=2071 with the Aegis still there, and at t=2078 a second
+	-- `aegis-claim hero=largo why=human dist=341`: a new 5 s first go. Invoker took it at t=2089.
+	local _, Item, team, loc, printed, short = claimScene({ 1, 5, 9, 0, 3 })
+	team[2].IsBot = function()
+		return false
+	end
+	local inSight = _G.GetDroppedItemList
+	Stub.time = 2066
+	T.ok(not Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the human's first go")
+	T.eq(printed("aegis%-claim hero=" .. short(2) .. " .*why=human "), 1, "the human's claim line")
+	-- Out of the team's sight: not in the dropped list, its spot in the fog.
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	_G.IsLocationVisible = function()
+		return false
+	end
+	for step = 0, 6 do
+		Stub.time = 2067 + step
+		Item.RoshanDropDesire(team[1])
+	end
+	T.eq(printed("aegis%-taken"), 0, "no lost=yes for an Aegis out of sight")
+	T.eq(printed("aegis%-unseen claimer=" .. short(2) .. " since=3"), 1, "the wait is logged once")
+	-- Back in sight at t=2078 (the human walked back in): the claim is the same one, his 5 s are over.
+	_G.GetDroppedItemList = inSight
+	_G.IsLocationVisible = function()
+		return true
+	end
+	Stub.time = 2078
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "the bot with the most kills takes it now")
+	T.eq(printed("why=human"), 1, "no second first go for the human")
+	T.eq(
+		printed("human%-wait%-end aegis human=" .. short(2) .. " after=12 taker=" .. short(3)),
+		1,
+		"the end of the human's go"
+	)
+	-- Gone from a spot in sight, and nobody of the team has it: lost=yes as before.
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	Stub.time = 2082
+	Item.RoshanDropDesire(team[1])
+	T.eq(printed("aegis%-taken hero=none claimer=" .. short(3) .. " lost=yes"), 1, "spot in sight, Aegis gone")
+end)
+
+T.test("aegis claim: an Aegis unseen for over a minute ends with lost=unseen", function()
+	local _, Item, team, loc, printed = claimScene({ 1, 5, 9, 0, 3 })
+	Stub.time = 1000
+	T.ok(Item.ShouldClaimRoshanDrop(team[3], loc, "item_aegis"), "a bot claims it")
+	_G.GetDroppedItemList = function()
+		return {}
+	end
+	_G.IsLocationVisible = function()
+		return false
+	end
+	Stub.time = 1030
+	Item.RoshanDropDesire(team[1])
+	T.eq(printed("aegis%-taken"), 0, "30 s out of sight: still waiting")
+	Stub.time = 1061
+	Item.RoshanDropDesire(team[1])
+	T.eq(printed("aegis%-taken hero=none .* lost=unseen"), 1, "over a minute: the result line")
+end)
+
+T.test("aegis claim: while a human holds the claim the next taker waits at the Aegis, then takes it", function()
+	-- Live game b1e1ed2, t=2067-2068: Invoker (next=invoker) stepped out with `aegis-guard ... dist=117` and picked a
+	-- camp at t=2068; the Aegis went to him 23 s after the kill, from 2218 away.
+	local unit, Item, team, loc, printed, short = claimScene({ 0, 0, 0, 0, 0 })
+	local mySlot, humanSlot = nil, nil
+	for slot, ally in ipairs(team) do
+		if ally == unit then
+			mySlot = slot
+		end
+	end
+	humanSlot = mySlot == 2 and 3 or 2
+	-- The bot is the mid (pos 2), the others supports: it is the next taker by every rule.
+	require(GetScriptDirectory() .. "/lib/systems/role").GetPosition = function(hero)
+		return hero == unit and 2 or 5
+	end
+	local kills = {}
+	for slot, ally in ipairs(team) do
+		kills[ally:GetPlayerID()] = slot == mySlot and 9 or 1
+	end
+	_G.GetHeroKills = function(pid)
+		return kills[pid] or 0
+	end
+	team[humanSlot].IsBot = function()
+		return false
+	end
+	unit._loc = Vector(loc.x + 300, loc.y, loc.z)
+	local moved, stopped = nil, 0
+	unit.Action_MoveToLocation = function(_, where)
+		moved = where
+	end
+	unit.Action_ClearActions = function()
+		stopped = stopped + 1
+	end
+	Stub.time = 2066
+	T.ok(not Item.ShouldClaimRoshanDrop(unit, loc, "item_aegis"), "the human's first go")
+	T.eq(printed("aegis%-claim hero=" .. short(humanSlot) .. " .*why=human .*next=" .. short(mySlot)), 1, "next=")
+	T.eq(Item.RoshanDropDesire(unit), 1.02, "the wait holds team roam above Valve's item mode")
+	T.ok(Item.TryGuardRoshanDrop(unit), "waits")
+	T.eq(moved, nil, "does not step out of the pit")
+	T.eq(stopped, 1, "stops where it is")
+	T.eq(printed("aegis%-wait human=" .. short(humanSlot) .. " dist=300 .* seen=yes act=stand .*next=yes"), 1, "logged")
+	T.eq(printed("aegis%-guard"), 0, "no guard step")
+	Stub.time = 2068
+	Item.TryGuardRoshanDrop(unit)
+	T.eq(stopped, 1, "one stop per wait")
+	-- Walked out to 1500 (another mode): it comes back to 450 from the Aegis.
+	unit._loc = Vector(loc.x + 1500, loc.y, loc.z)
+	Stub.time = 2069
+	T.ok(Item.TryGuardRoshanDrop(unit), "still waits from 1500")
+	T.ok(moved ~= nil and math.abs(moved.x - (loc.x + 450)) < 1, "walks back to 450 from it")
+	-- The human's 5 s are over: the bot that waited takes it.
+	unit._loc = Vector(loc.x + 300, loc.y, loc.z)
+	Stub.time = 2071
+	T.ok(Item.ShouldClaimRoshanDrop(unit, loc, "item_aegis"), "the claim is the bot's")
+	T.ok(not Item.TryGuardRoshanDrop(unit), "no wait, no guard: it picks the Aegis up")
+	T.eq(printed("human%-wait%-end aegis human=" .. short(humanSlot) .. " after=5 taker=" .. short(mySlot)), 1, "end")
 end)
 
 -- The contest (maintainer, 2026-12-25, #15): "when an enemy hero is seen within about 1200 of the Aegis, or the claimer

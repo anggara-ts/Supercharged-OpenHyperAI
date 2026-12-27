@@ -1850,6 +1850,8 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 			near = near + 1
 		end
 	end
+	-- The taker after this one (the next= field): RoshanGuardSpot keeps it at the Aegis while a human holds the claim.
+	state.nextId = runnerUp ~= nil and runnerUp.id or nil
 	-- The contest: the enemy hero last seen at the Aegis (Item.AegisClaim keeps the sighting), and how far from it.
 	local enemy = "-"
 	if state.enemyAt ~= nil and DotaTime() - state.enemyAt <= RoshanDropRules.CONTEST_SECONDS then
@@ -1922,11 +1924,16 @@ function Item.AegisClaim(loc)
 	local team = GetTeam()
 	local now = DotaTime()
 	local state = aegisClaims[team]
+	-- Out of sight is not gone (RoshanDropRules.AegisNewClaim): the claim and the human's first go are kept while the
+	-- Aegis lies unseen at the same spot, so a human walking back in does not get a second 5 s (live game b1e1ed2,
+	-- t=2078).
 	if
 		state == nil
-		or now - state.lastSeen > 5
-		or math.abs(state.loc.x - loc.x) > 100
-		or math.abs(state.loc.y - loc.y) > 100
+		or RoshanDropRules.AegisNewClaim({
+			sameSpot = math.abs(state.loc.x - loc.x) <= 100 and math.abs(state.loc.y - loc.y) <= 100,
+			unseenFor = now - state.lastSeen,
+			reported = state.reported,
+		})
 	then
 		state = { loc = loc, seen = now, lastSeen = now, excluded = {} }
 		aegisClaims[team] = state
@@ -1998,6 +2005,25 @@ function Item.AegisClaim(loc)
 	end
 	state.unit = pick ~= nil and pick.unit or nil
 	state.why = why
+	-- The human who holds the claim now (his first go), or nil; the end of his go prints once per Aegis
+	-- ([SHy-ROSH] human-wait-end aegis, as for a Cheese, Shard or Banner: live game b1e1ed2 printed none for the Aegis).
+	local humanBefore = state.humanUnit
+	state.humanUnit = pick ~= nil and pick.human and pick.unit or nil
+	if humanBefore ~= nil and state.humanUnit == nil and not state.humanEndLogged then
+		state.humanEndLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s human-wait-end aegis human=%s after=%.0f taker=%s why=%s",
+				now,
+				team == TEAM_RADIANT and "radiant" or "dire",
+				HeroShort(humanBefore),
+				now - state.seen,
+				state.unit ~= nil and HeroShort(state.unit) or "none",
+				tostring(why)
+			)
+		)
+	end
 	if state.unit ~= nil and not pick.human then
 		RoshanHoldTp(state.unit, "claimer")
 	end
@@ -2726,6 +2752,23 @@ end
 local AEGIS_GUARD_RADIUS = 1000
 local AEGIS_GUARD_STEP = 1250
 local AEGIS_GUARD_SECONDS = 40
+-- While a human holds the Aegis claim (state.humanUnit), does this bot wait near it (RoshanDropRules.HumanHold)?
+local function AegisHumanHold(bot, state, dist)
+	if state == nil or state.humanUnit == nil or state.humanUnit == bot then
+		return false
+	end
+	return (
+		RoshanDropRules.HumanHold({
+			humanGo = true,
+			pos = Role.GetPosition(bot) or 3,
+			next = state.nextId ~= nil and state.nextId == bot:GetPlayerID(),
+			hp = (bot:GetHealth() or 0) / math.max(1, bot:GetMaxHealth() or 1),
+			dist = dist,
+		})
+	)
+end
+-- Returns location, what, owner: what is "aegis" (step out of the guard radius), "aegis-wait" (a human holds the
+-- claim: wait near it, RoshanDropRules.HumanHold) or the name of an item put down for a Roshan item.
 local function RoshanGuardSpot(bot)
 	if bot == nil or not bot:IsAlive() then
 		return nil
@@ -2733,19 +2776,36 @@ local function RoshanGuardSpot(bot)
 	local now = DotaTime()
 	local spot, what, owner = nil, nil, nil
 	for _, drop in pairs(GetDroppedItemList() or {}) do
-		if
-			drop ~= nil
-			and drop.item ~= nil
-			and not drop.item:IsNull()
-			and drop.item:GetName() == "item_aegis"
-			and GetUnitToLocationDistance(bot, drop.location) <= AEGIS_GUARD_RADIUS
-		then
-			local claimer = Item.AegisClaim(drop.location)
-			local state = aegisClaims[GetTeam()]
-			if claimer ~= nil and claimer ~= bot and state ~= nil and now - state.seen <= AEGIS_GUARD_SECONDS then
-				spot, what, owner = drop.location, "aegis", claimer
-				break
+		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == "item_aegis" then
+			local dist = GetUnitToLocationDistance(bot, drop.location)
+			if dist <= RoshanDropRules.HUMAN_HOLD_RADIUS then
+				local claimer = Item.AegisClaim(drop.location)
+				local state = aegisClaims[GetTeam()]
+				if claimer ~= nil and claimer ~= bot and state ~= nil and now - state.seen <= AEGIS_GUARD_SECONDS then
+					if AegisHumanHold(bot, state, dist) then
+						spot, what, owner = drop.location, "aegis-wait", claimer
+						break
+					elseif dist <= AEGIS_GUARD_RADIUS then
+						spot, what, owner = drop.location, "aegis", claimer
+						break
+					end
+				end
 			end
+		end
+	end
+	-- The Aegis went out of the team's sight while the human held the claim (live game b1e1ed2, t=2068-2078): the bots
+	-- that wait walk back to where it lies, so the team sees it again and the claim can pass on.
+	if spot == nil then
+		local state = aegisClaims[GetTeam()]
+		if
+			state ~= nil
+			and not state.reported
+			and state.humanUnit ~= nil
+			and now - state.lastSeen >= 0.5
+			and now - state.seen <= AEGIS_GUARD_SECONDS
+			and AegisHumanHold(bot, state, GetUnitToLocationDistance(bot, state.loc))
+		then
+			spot, what, owner = state.loc, "aegis-wait", state.humanUnit
 		end
 	end
 	if spot == nil then
@@ -2785,13 +2845,37 @@ local function AegisTakenCheck()
 			taker = ally
 		end
 	end
-	if taker == nil and now - state.lastSeen < 3 then
+	-- Out of the team's sight is not taken (RoshanDropRules.AegisTakenNow): the live game b1e1ed2 printed lost=yes at
+	-- t=2071 with the Aegis still in the pit, unseen since about t=2068.
+	local verdict = RoshanDropRules.AegisTakenNow({
+		taker = taker ~= nil,
+		unseenFor = now - state.lastSeen,
+		spotVisible = taker == nil and now - state.lastSeen >= 3 and IsLocationVisible(state.loc) or false,
+	})
+	if verdict == nil then
+		if taker == nil and now - state.lastSeen >= 3 and not state.unseenLogged then
+			-- Once per Aegis: the result line waits for the spot to come back into sight.
+			state.unseenLogged = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROSH] t=%.0f %s aegis-unseen claimer=%s since=%.0f keep=%d",
+					now,
+					GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+					state.unit ~= nil and HeroShort(state.unit) or "none",
+					now - state.lastSeen,
+					RoshanDropRules.AEGIS_UNSEEN_KEEP
+				)
+			)
+		end
 		return
 	end
 	state.reported = true
 	local claimer = state.unit
 	local result = "match=no"
-	if taker == nil then
+	if verdict == "unseen" then
+		result = "lost=unseen"
+	elseif taker == nil then
 		result = "lost=yes"
 	elseif taker == claimer then
 		result = "match=yes"
@@ -2811,6 +2895,53 @@ local function AegisTakenCheck()
 		)
 	)
 end
+-- The wait while a human holds the Aegis claim (RoshanDropRules.HumanHold): within HUMAN_HOLD_DIST the bot stops where
+-- it is (one stop per wait), further out it walks to HUMAN_HOLD_STEP from the Aegis, on its own side; with the Aegis out
+-- of the team's sight it walks onto its spot (act=look). dist, dx, dy: from the Aegis to the bot. True (Think is done).
+-- [SHy-ROSH] t= <hero> aegis-wait human= dist= left= seen=yes|no act=stand|walk|look pos= next=yes|no : on a change of act
+-- or human, else every 5 s per bot. left: the seconds of the human's first go still to run (0: run out, the Aegis unseen).
+function Item.AegisWaitThink(bot, spot, human, dist, dx, dy)
+	local now = DotaTime()
+	local state = aegisClaims[GetTeam()]
+	local seen = state ~= nil and now - state.lastSeen < 0.5
+	local act = "walk"
+	if not seen then
+		-- Out of sight: walk onto the spot until the team sees the Aegis again (walking over it takes nothing).
+		act = "look"
+		bot:Action_MoveToLocation(spot)
+	elseif dist <= RoshanDropRules.HUMAN_HOLD_DIST then
+		act = "stand"
+		local key = state ~= nil and state.seen or -1
+		if bot._roshWaitStopKey ~= key then
+			bot._roshWaitStopKey = key
+			bot:Action_ClearActions(true)
+		end
+	else
+		local step = RoshanDropRules.HUMAN_HOLD_STEP
+		bot:Action_MoveToLocation(Vector(spot.x + dx * step / dist, spot.y + dy * step / dist, spot.z or 0))
+	end
+	local key = act .. ":" .. tostring(human and human:GetPlayerID())
+	if bot._roshWaitLogKey ~= key or now >= (bot._roshWaitLogAt or -99) then
+		bot._roshWaitLogKey = key
+		bot._roshWaitLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s aegis-wait human=%s dist=%.0f left=%.1f seen=%s act=%s pos=%d next=%s",
+				now,
+				HeroShort(bot),
+				human ~= nil and HeroShort(human) or "-",
+				dist,
+				state ~= nil and math.max(0, RoshanDropRules.HUMAN_TAKER_WAIT - (now - state.seen)) or 0,
+				seen and "yes" or "no",
+				act,
+				Role.GetPosition(bot) or 3,
+				(state ~= nil and state.nextId ~= nil and state.nextId == bot:GetPlayerID()) and "yes" or "no"
+			)
+		)
+	end
+	return true
+end
 -- Team roam's Think: step out of AEGIS_GUARD_RADIUS of what RoshanGuardSpot names. [SHy-ROSH] aegis-guard.
 function Item.TryGuardRoshanDrop(bot)
 	local spot, what, owner = RoshanGuardSpot(bot)
@@ -2822,6 +2953,9 @@ function Item.TryGuardRoshanDrop(bot)
 	local len = math.sqrt(dx * dx + dy * dy)
 	if len < 1 then
 		dx, dy, len = 1, 0, 1
+	end
+	if what == "aegis-wait" then
+		return Item.AegisWaitThink(bot, spot, owner, len, dx, dy)
 	end
 	bot:Action_MoveToLocation(
 		Vector(spot.x + dx * AEGIS_GUARD_STEP / len, spot.y + dy * AEGIS_GUARD_STEP / len, spot.z or 0)

@@ -699,6 +699,79 @@ RoshanDropRules.HUMAN_TAKER_WAIT = 5
 function RoshanDropRules.HumanFirstGo(seenAgo)
 	return (seenAgo or 0) < RoshanDropRules.HUMAN_TAKER_WAIT
 end
+-- The wait at the Aegis while a human holds its claim (#119; live game 2026-12-27, b1e1ed2, t=2066-2089: the human
+-- Largo had the claim (`aegis-claim why=human dist=421`), Invoker, Terrorblade, Earthshaker and Primal Beast stepped out
+-- of the pit (`aegis-guard ... dist=117-244`) and went farming at t=2068; nobody of the team saw the pit any more, the
+-- claim was worked out again from scratch when Largo came back (t=2078, a second 5 s first go) and Invoker took the
+-- Aegis from 2218 away at t=2089, 23 s after the kill). Judgement values, not game data:
+--   HUMAN_HOLD_RADIUS  a waiting bot this far from the Aegis or nearer waits (it may have stepped out already);
+--   HUMAN_HOLD_DIST    within this it stands where it is (inside the pit it sees the Aegis: from the 1250 of the
+--                      guard step outside the pit wall the team did not); further out it walks to HUMAN_HOLD_STEP.
+-- Picking an item up takes an order (Action_PickUpItem), and team roam's 1.02 is above Valve's item mode, so a bot
+-- standing next to the Aegis does not take it by itself.
+RoshanDropRules.HUMAN_HOLD_RADIUS = 2000
+RoshanDropRules.HUMAN_HOLD_DIST = 600
+RoshanDropRules.HUMAN_HOLD_STEP = 450
+-- Does this bot wait near the Aegis for the human's first go to end? o: { humanGo (a human holds the claim and his
+-- first go runs, or the Aegis went out of sight while he held it), pos, next (the claim line's next=: the rule's
+-- taker after him), hp (0-1), dist (to the Aegis) }. The cores wait, and the next taker when that is a support, so the
+-- taker is at the Aegis when the 5 s end. Not under LEAVE_HP (an enemy hero near ends it in item.lua RoshanGuardSpot).
+-- Returns true, or false and why not: "no-human", "not-core", "low-hp", "far".
+function RoshanDropRules.HumanHold(o)
+	if not o.humanGo then
+		return false, "no-human"
+	end
+	if (o.pos or 3) > 3 and not o.next then
+		return false, "not-core"
+	end
+	if (o.hp or 1) < RoshanDropRules.LEAVE_HP then
+		return false, "low-hp"
+	end
+	if (o.dist or math.huge) > RoshanDropRules.HUMAN_HOLD_RADIUS then
+		return false, "far"
+	end
+	return true
+end
+-- How long an Aegis claim is kept while the team does not see the Aegis (GetDroppedItemList holds only what the team
+-- sees, docs/BOT_API_RUNTIME.md). The live game 2026-12-27 (b1e1ed2) lost sight of it from about t=2068 to t=2078: the
+-- claim was thrown away after 5 s, `aegis-taken hero=none lost=yes` printed at t=2071 with the Aegis still in the pit,
+-- and the human got a second first go. Now the claim stays while the Aegis is out of sight, for this long since it was
+-- last seen; `lost=yes` only when its spot is in sight and it is not there (or this ran out: `lost=unseen`). How long
+-- an Aegis lies on the ground before it goes is not in the game files read for this (unverified): a judgement value,
+-- longer than the 40 s the guard keeps away from it (AEGIS_GUARD_SECONDS in item.lua).
+RoshanDropRules.AEGIS_UNSEEN_KEEP = 60
+-- The Aegis claim state, kept or new? o: { sameSpot (the Aegis lies where the state's did, within 100), unseenFor
+-- (seconds since the team last saw it), reported (its aegis-taken line printed) }. True: start a new state.
+function RoshanDropRules.AegisNewClaim(o)
+	if not o.sameSpot then
+		return true
+	end
+	if (o.unseenFor or 0) <= 5 then
+		return false
+	end
+	return o.reported == true or (o.unseenFor or 0) > RoshanDropRules.AEGIS_UNSEEN_KEEP
+end
+-- The aegis-taken line, now or not yet? o: { taker (an ally holds it), unseenFor (seconds since the team last saw it on
+-- the ground), spotVisible (its spot is in the team's sight now) }. Returns nil (not yet), "taken" or "lost" or "unseen".
+function RoshanDropRules.AegisTakenNow(o)
+	local unseen = o.unseenFor or 0
+	if unseen < 0.5 then
+		return nil
+	end
+	if o.taker then
+		return "taken"
+	end
+	if unseen < 3 then
+		return nil
+	end
+	if o.spotVisible then
+		return "lost"
+	end
+	if unseen > RoshanDropRules.AEGIS_UNSEEN_KEEP then
+		return "unseen"
+	end
+	return nil
+end
 -- The backpack item a full bag leaves for a Cheese or Shard (SelfRoom), or nil: the cheapest one that can be dropped,
 -- is not a keep item and costs more than 0 and less than SELF_ROOM_MAX_COST.
 -- spares: { { name, cost, keep (keep item, undroppable or put aside for the Aegis) }, ... }.

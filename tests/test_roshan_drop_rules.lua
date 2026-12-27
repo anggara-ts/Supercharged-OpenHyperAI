@@ -742,3 +742,43 @@ T.test("pit items: a full bag with no ally to take a Cheese or Shard makes room 
 	T.eq(R.SelfRoomSpare({ { name = "item_gem", cost = 900, keep = true }, band }), band, "never a keep item")
 	T.eq(R.SelfRoomSpare({}), nil, "an empty backpack")
 end)
+
+-- Live game 2026-12-27 (b1e1ed2), t=2066-2089: the human Largo had the Aegis claim, the bots stepped out of the pit and
+-- went farming, the team lost sight of the Aegis, `aegis-taken hero=none lost=yes` printed at t=2071 with it still in the
+-- pit, and the human got a second first go at t=2078.
+T.test("aegis rules: the cores (and the next taker) wait near the Aegis while a human holds the claim", function()
+	local R = rules()
+	local function hold(extra)
+		local o = { humanGo = true, pos = 2, next = false, hp = 0.9, dist = 300 }
+		for key, value in pairs(extra or {}) do
+			o[key] = value
+		end
+		return R.HumanHold(o)
+	end
+	T.eq(hold(), true, "a core 300 from it waits")
+	T.eq(hold({ dist = 1250 }), true, "also one that stepped out to the guard spot")
+	T.eq(select(2, hold({ humanGo = false })), "no-human", "no human claim: the usual guard")
+	T.eq(select(2, hold({ pos = 5 })), "not-core", "a support steps out as before")
+	T.eq(hold({ pos = 5, next = true }), true, "unless it is the next taker")
+	T.eq(select(2, hold({ hp = 0.2 })), "low-hp", "not under the leave HP")
+	T.eq(select(2, hold({ dist = 2001 })), "far", "not from across the map")
+end)
+
+T.test("aegis rules: out of sight is not gone", function()
+	local R = rules()
+	T.eq(R.AegisNewClaim({ sameSpot = true, unseenFor = 10 }), false, "unseen for 10 s at the same spot: kept")
+	T.eq(R.AegisNewClaim({ sameSpot = true, unseenFor = 10, reported = true }), true, "its result line printed: new")
+	T.eq(R.AegisNewClaim({ sameSpot = true, unseenFor = 3, reported = true }), false, "a gap of 5 s or less: kept")
+	T.eq(R.AegisNewClaim({ sameSpot = true, unseenFor = 61 }), true, "unseen for over a minute: new")
+	T.eq(R.AegisNewClaim({ sameSpot = false, unseenFor = 0 }), true, "another spot: new")
+	T.eq(R.AegisTakenNow({ taker = false, unseenFor = 0.2 }), nil, "seen just now")
+	T.eq(R.AegisTakenNow({ taker = true, unseenFor = 0.6 }), "taken", "an ally has it")
+	T.eq(R.AegisTakenNow({ taker = false, unseenFor = 2, spotVisible = true }), nil, "gone for under 3 s: wait")
+	T.eq(
+		R.AegisTakenNow({ taker = false, unseenFor = 3, spotVisible = true }),
+		"lost",
+		"spot in sight, Aegis not there"
+	)
+	T.eq(R.AegisTakenNow({ taker = false, unseenFor = 5, spotVisible = false }), nil, "spot out of sight: wait")
+	T.eq(R.AegisTakenNow({ taker = false, unseenFor = 61, spotVisible = false }), "unseen", "out of sight too long")
+end)
