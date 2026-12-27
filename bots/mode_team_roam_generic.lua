@@ -108,11 +108,12 @@ local function adjustDesire(desire)
 end
 -- #185: the Tombstone priority (close, nearly dead, or allies in its radius) stays above attack mode (0.95); the
 -- laning cap (0.72) and the push cap (0.5) would put it under again (game 065: `special-unit,raw=0.95,cap=lane`).
--- A wrapper, so the caps above stay as they are (#165 rewrites them).
+-- A wrapper, so the caps above stay as they are (#165 rewrites them). #602: a Swarm beetle too (the laning cut and the
+-- push cut would put it under the laning and push modes, the creeps it must come before).
 do
 	local cappedDesire = adjustDesire
 	adjustDesire = function(desire)
-		if hasSpecialUnitTarget and bot._tombstonePriority then
+		if hasSpecialUnitTarget and (bot._tombstonePriority or bot._swarmBeetle ~= nil) then
 			return desire
 		end
 		return cappedDesire(desire)
@@ -188,6 +189,9 @@ local function RoamDone(raw, final)
 	return final
 end
 function GetDesire()
+	-- Weaver's Swarm (#602): every think, before the early returns below: the beetles' end (act=gone), the 2 s unsafe
+	-- memory, the HP samples and the outbid line (swarm_beetle.lua).
+	require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").Tick(bot)
 	roamWhy = "none"
 	roamNoHold = false
 	offerUnit, offerDesire, offerWhy = nil, 0, nil
@@ -292,6 +296,7 @@ function GetDesireHelper()
 	local hpRatio = Fu.GetHP(bot)
 	isAvoidingTower = false
 	hasSpecialUnitTarget = false
+	bot._swarmBeetle = nil
 	local runningHunt = huntTarget
 	huntTarget = nil
 	if
@@ -444,6 +449,24 @@ function GetDesireHelper()
 				roamWhy = "tower-escape"
 				return 0.7
 			end
+		end
+	end
+	-- Weaver's Swarm (#602, maintainer 2026-12-27: "kill the swarm when safe, prioritize below heroes but on top of
+	-- creeps"): a beetle on this bot or an ally in reach, when no enemy hero engages. After the hero rules above, before
+	-- the last-hit snipe and the other special units; not scaled by HP, only under the outnumbered cap
+	-- (swarm_beetle.lua; [SHy-ROAM] swarm act=hit|skip by=roam).
+	do
+		local swarmDesire, beetle = require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamDesire(
+			bot,
+			#alliesNear,
+			#enemiesNear,
+			RetreatDesireNow()
+		)
+		if swarmDesire > 0 and Fu.IsValid(beetle) then
+			hasSpecialUnitTarget = true
+			bot.special_unit_target = beetle
+			roamWhy = "swarm"
+			return swarmDesire
 		end
 	end
 	-- The snipe no longer wins team roam as a mode (#165): it is offered to the last-hit overlay at its old desire
@@ -1099,6 +1122,12 @@ function Think()
 	end
 	if hasSpecialUnitTarget then
 		if Fu.IsValid(bot.special_unit_target) then
+			-- A Swarm beetle (#602): the attack order again only after a second while the bot already hits it, and
+			-- the act=hit by=roam line when it is given.
+			if bot._swarmBeetle == bot.special_unit_target then
+				require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamThink(bot, bot._swarmBeetle)
+				return
+			end
 			bot:Action_AttackUnit(bot.special_unit_target, false)
 			return
 		end

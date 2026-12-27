@@ -378,11 +378,9 @@ function X.GetDesire(thinkingBot)
 						return 0.35
 					end
 				end
-				if
-					string.find(unitName, "grimstroke_ink_creature")
-					or string.find(unitName, "weaver_swarm")
-					or string.find(unitName, "tidehunter_anchor")
-				then
+				-- Weaver's Swarm beetles are team roam's own rule now (#602, bots/lib/systems/swarm_beetle.lua): only on our
+				-- heroes in reach and only when safe. This rule took any beetle within 1600, next to enemy heroes too.
+				if string.find(unitName, "grimstroke_ink_creature") or string.find(unitName, "tidehunter_anchor") then
 					if #enemiesNearLoc == 0 then
 						return 0.9
 					end
