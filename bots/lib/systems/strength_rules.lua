@@ -25,6 +25,7 @@ StrengthRules.DEFAULTS = {
 	holdSeconds = 40, -- window length from the arrival at the lane front (the card asks ~30-45s)
 	gatherSeconds = 45, -- no 2+ allies at the lane front this long after the start: end
 	extendSeconds = 20, -- extra hold while the target is still losing HP
+	hgGoSeconds = 45, -- a target inside their base: no high-ground go this long after the arrival ends it (a choice)
 	cooldown = 20, -- seconds after an end before a new window
 	cooldownAfterFall = 5, -- after the target fell (chain to the next building)
 	maxNwAge = 120, -- an enemy net worth read older than this is stale
@@ -44,6 +45,20 @@ function StrengthRules.GetScale()
 	return scale
 end
 local D = StrengthRules.DEFAULTS
+
+-- An enemy's item read (#533, game 243). Returns value, peak. value is the latest read while it has items, else the
+-- earlier value (a read with no items must not drop him to 0). peak is the highest read ever, kept for the log only.
+-- The old compare used the peak against our own current read: at t=5102-5138 Radiant read itself 103,125 and Dire's
+-- read of Radiant was 109,895; Dire read itself 104,545-108,935 and Radiant's read of Dire was 110,515. Each team read
+-- the other 5-7% richer than it read itself (sold, consumed and dropped items stay in a peak).
+function StrengthRules.EnemyItemsRead(items, prev)
+	local prevValue = prev ~= nil and prev.value or 0
+	local peak = math.max(items or 0, prev ~= nil and (prev.peak or prevValue) or 0)
+	if (items or 0) > 0 then
+		return items, peak
+	end
+	return prevValue, peak
+end
 
 -- Team net worth from per-player reads. reads = { [pid] = { value=, at= } } for every player of the team, a missing
 -- or stale (older than maxAge) entry makes the total unknown (nil): an unread hero must not count as 0.
@@ -142,11 +157,23 @@ end
 -- heroes, not only the cores), the group pushes the weakest enemy lane anyway, unless clearly behind (the even band:
 -- net worth not under lateEvenNwBehind, levels not under lateEvenLvlBehind). The window ends on a lost fight (2 of us
 -- dead, StrengthRules.EndWhy "deaths") and re-arms after lateEvenCooldown. i = the Decide inputs plus now (DotaTime),
--- teamSize, ultsReadyAll. Returns ok, why ("late-even" or the reason it does not apply).
+-- teamSize, ultsReadyAll. Returns ok, why ("late-even", "late-even-nolvl" or the reason it does not apply).
+-- From lateEvenNoLvlTime the level gap no longer blocks (#533, a trial; maintainer 2026-12-24: "#533 let's try to not
+-- counting level"). Game 243: from t=4036 to t=5085 Radiant was 2.6-3.4 levels behind at -2% to -9% net worth, often
+-- with all five alive and 5/5 ultimates ready (t=5085: `strength-skip why=behind-lvl nw=102125/110515 lvl=26.4/29.0
+-- late=late-behind-lvl`), and never pushed again; Dire's levels kept climbing toward the cap, so the gap did not close.
+-- The verdict is "late-even-nolvl" when the level check would have refused. The net worth band still applies; with net
+-- worth unknown (nwPct nil) there is no band, so the level check stays.
+-- An enemy not seen for maxNwAge counts with the items he had then, so the read is too low (i.nwStale: how many such
+-- enemies are in it). Each one takes lateEvenStaleMargin off the band ("late-nw-stale"). Game 251 t=2716: Radiant read
+-- nw=52280/59145 nwsrc=items-stale1 (-12%) and pushed; Dire's own total made it -19%. Over games 243 to 251 one read in
+-- ten was 9% or more too low with one such enemy in it, 5% with none.
 D.lateEvenTime = 35 * 60
 D.lateEvenUlts = 3
 D.lateEvenNwBehind = -0.12
+D.lateEvenStaleMargin = 0.05
 D.lateEvenLvlBehind = -1.5
+D.lateEvenNoLvlTime = 60 * 60
 D.lateEvenCooldown = 90 -- after a lost fight (deaths, outnumbered)
 D.lateEvenRetry = 60 -- after a timeout or any other end
 function StrengthRules.LateEven(i, nwPct, lvlLead)
@@ -162,7 +189,13 @@ function StrengthRules.LateEven(i, nwPct, lvlLead)
 	if nwPct ~= nil and nwPct < D.lateEvenNwBehind then
 		return false, "late-behind-nw"
 	end
+	if nwPct ~= nil and nwPct < D.lateEvenNwBehind + D.lateEvenStaleMargin * (i.nwStale or 0) then
+		return false, "late-nw-stale"
+	end
 	if (lvlLead or 0) < D.lateEvenLvlBehind then
+		if nwPct ~= nil and (i.now or 0) >= D.lateEvenNoLvlTime then
+			return true, "late-even-nolvl"
+		end
 		return false, "late-behind-lvl"
 	end
 	return true, "late-even"
@@ -202,6 +235,13 @@ end
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
+-- A strength-push target whose hold clock runs from the high-ground go (StrengthRules.EndWhy state.highGround): a tier 3
+-- tower, or tier 4 (barracks, T4, Ancient; strength_push.lua LaneTarget). Game 105 fix A.3: at t=1613 a strength push
+-- on badguys_tower3_mid got its go at t=1637 and ended why=timeout at t=1658 (hgGo=21: the clock had run from the
+-- arrival); Earth Spirit and Death Prophet died at that T3 at t=1675-1682.
+function StrengthRules.HighGroundTier(tier)
+	return (tier or 0) >= 3
+end
 function StrengthRules.EndWhy(state, now, i)
 	if not i.targetAlive then
 		return "building-down"
@@ -211,8 +251,25 @@ function StrengthRules.EndWhy(state, now, i)
 			return "no-gather"
 		end
 	else
-		local held = now - state.arrivedAt
-		if held >= D.holdSeconds and not (i.targetDropping and held < D.holdSeconds + D.extendSeconds) then
+		-- A target inside their base (state.highGround): the hold clock starts at the high-ground go (state.hgGoAt, game
+		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go".
+		local clockAt = state.arrivedAt
+		if state.highGround then
+			if state.hgGoAt == nil then
+				if now - state.arrivedAt >= D.hgGoSeconds then
+					return "no-hg-go"
+				end
+				clockAt = nil
+			else
+				clockAt = math.max(state.arrivedAt, state.hgGoAt)
+			end
+		end
+		local held = clockAt ~= nil and now - clockAt or 0
+		if
+			clockAt ~= nil
+			and held >= D.holdSeconds
+			and not (i.targetDropping and held < D.holdSeconds + D.extendSeconds)
+		then
 			return "timeout"
 		end
 	end

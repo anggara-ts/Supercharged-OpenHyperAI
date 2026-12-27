@@ -1463,6 +1463,12 @@ do
 		elseif okExit and exited then
 			return
 		end
+		-- Weaver's Swarm (#602): a beetle on this bot or an ally in reach is hit before the pull, the creeps and the last
+		-- hits when no enemy hero engages and we are not outnumbered (swarm_beetle.lua; [SHy-ROAM] swarm by=laning).
+		if require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").ModeThink(bot, "laning") then
+			LastHitTiming.Clear(bot)
+			return
+		end
 		-- Our wave pushes into the enemy T1: a support pulls a camp of ours into the next wave (#408, maintainer
 		-- 2026-12-12). lane_pull.lua; [SHy-PULL] start / hit / result / skip.
 		do
