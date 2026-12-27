@@ -162,6 +162,7 @@ local curseDesire, curseLocation = 0
 local glaivesDesire, glaivesTarget = 0
 local lastWordDesire, lastWordTarget = 0
 local globalSilenceDesire = 0
+local globalSilenceWhy
 local manaReserve, mpRatio, hpRatio, botLevel, nearbyEnemies
 local aetherRange = 0
 local botTarget
@@ -177,8 +178,18 @@ function X.SkillsComplement()
 	hpRatio = context.hp
 	botLevel = context.level
 	nearbyEnemies = context.enemies
-	globalSilenceDesire = X.ConsiderR()
+	globalSilenceDesire, globalSilenceWhy = X.ConsiderR()
 	if globalSilenceDesire > 0 then
+		if DotaTime() >= (bot._globalSilenceLogAt or -999) then
+			bot._globalSilenceLogAt = DotaTime() + 2
+			print(
+				string.format(
+					"[SHy-SILENCER] t=%.0f silencer global-silence %s",
+					DotaTime(),
+					tostring(globalSilenceWhy)
+				)
+			)
+		end
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbility(globalSilenceAbility)
 		return
@@ -636,6 +647,24 @@ function X.ConsiderE()
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
 end
+-- The area search of the team-fight rule below: a circle of 600 whose centre is within 1400 of the ally.
+local FIGHT_REACH, FIGHT_RADIUS = 1400, 600
+-- Two real enemy heroes such a circle can cover, and how many real ones are near. Whether the engine's search counts
+-- illusions as heroes is not known (the skip line below shows it); if it does, an enemy's images alone could draw the
+-- 120 s ultimate (#48). Fu.GetEnemiesNearLoc leaves illusions and clones out.
+local function realPairNear(location)
+	local enemies = Fu.GetEnemiesNearLoc(location, FIGHT_REACH + FIGHT_RADIUS)
+	for i = 1, #enemies do
+		for j = i + 1, #enemies do
+			if GetUnitToUnitDistance(enemies[i], enemies[j]) <= 2 * FIGHT_RADIUS then
+				return true, #enemies
+			end
+		end
+	end
+	return false, #enemies
+end
+-- Returns the desire and, with it, the reason for the log ("why=... real=... seen=...": real heroes, and the heroes the
+-- old count saw, illusions included).
 function X.ConsiderR()
 	if not Fu.CanCastAbility(globalSilenceAbility) then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -651,12 +680,13 @@ function X.ConsiderR()
 			and enemyHero:GetHealth() > 500
 			and X.IsChannelingUltimate(enemyHero)
 		then
-			return BOT_ACTION_DESIRE_HIGH
+			return BOT_ACTION_DESIRE_HIGH, "why=channel"
 		end
 	end
 	if Fu.IsRetreating(bot) then
-		if #nearbyEnemies >= 2 and #closeAllies > 2 then
-			return BOT_ACTION_DESIRE_MODERATE
+		local realEnemies = #Fu.GetEnemiesNearLoc(bot:GetLocation(), 1400)
+		if realEnemies >= 2 and #closeAllies > 2 then
+			return BOT_ACTION_DESIRE_MODERATE, string.format("why=retreat real=%d seen=%d", realEnemies, #nearbyEnemies)
 		end
 	end
 	local teamPlayers = GetTeamPlayers(GetTeam())
@@ -664,9 +694,26 @@ function X.ConsiderR()
 		local member = GetTeamMember(i)
 		if member ~= nil and member:IsAlive() then
 			if Fu.IsInTeamFight(member, 1200) then
-				local aoe = member:FindAoELocation(true, true, member:GetLocation(), 1400, 600, 0, 0)
+				local aoe = member:FindAoELocation(true, true, member:GetLocation(), FIGHT_REACH, FIGHT_RADIUS, 0, 0)
 				if aoe.count >= 2 then
-					return BOT_ACTION_DESIRE_HIGH
+					local isRealFight, realEnemies = realPairNear(member:GetLocation())
+					local allyName = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
+					if isRealFight then
+						return BOT_ACTION_DESIRE_HIGH,
+							string.format("why=teamfight ally=%s real=%d seen=%d", allyName, realEnemies, aoe.count)
+					end
+					if DotaTime() >= (bot._globalSilenceSkipLogAt or -999) then
+						bot._globalSilenceSkipLogAt = DotaTime() + 10
+						print(
+							string.format(
+								"[SHy-SILENCER] t=%.0f silencer global-silence-skip why=illusions ally=%s real=%d seen=%d",
+								DotaTime(),
+								allyName,
+								realEnemies,
+								aoe.count
+							)
+						)
+					end
 				end
 			end
 		end
@@ -675,13 +722,19 @@ function X.ConsiderR()
 		local target = bot:GetTarget()
 		if
 			Fu.IsValidHero(target)
+			and not Fu.IsSuspiciousIllusion(target)
 			and Fu.CanCastOnNonMagicImmune(target)
 			and Fu.IsInRange(target, bot, 1200)
 			and not Fu.IsDisabled(target)
 		then
 			local widerAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
 			if #widerAllies >= 2 then
-				return BOT_ACTION_DESIRE_HIGH
+				return BOT_ACTION_DESIRE_HIGH,
+					string.format(
+						"why=target target=%s real=%d",
+						(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+						#Fu.GetEnemiesNearLoc(target:GetLocation(), 1200)
+					)
 			end
 		end
 	end

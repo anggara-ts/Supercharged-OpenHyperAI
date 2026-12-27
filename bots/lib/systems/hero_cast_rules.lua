@@ -74,6 +74,22 @@ function Rules.SpiritIlluminateHealWorth(allyHp, allyHit, inSpiritForm)
 	return inSpiritForm == true and allyHit == true and allyHp < Rules.SPIRIT_HEAL_ALLY_HP
 end
 
+-- Keeper of the Light, no farm Illuminate on the walk home (#519, game 242 t=2790-2801: `enemy-half-withdraw
+-- why=window-end` in the enemy base, then `illuminate why=farm` at 2791 and 2795; three heroes caught him at 2798, 0.97
+-- to 0.56). The farm mode is the walk home there, so Fu.IsFarming still says yes, and the walk yields to a channel
+-- (mode_farm_generic.lua withdraw-skip why=channel): each farm wave held him 3s where he stood. Same guard as Bex's farm
+-- Cosmic Horrors (bex_rules.lua FarmHorrorsBlock). o: withdraw (the farm walk home is on: bot._farmWithdrawUntil),
+-- retreat (the retreat mode is active). Returns nil (cast) or why it waits: "withdraw" / "retreat".
+function Rules.IlluminateFarmBlock(o)
+	if o.withdraw then
+		return "withdraw"
+	end
+	if o.retreat then
+		return "retreat"
+	end
+	return nil
+end
+
 -- Phoenix, Icarus Dive Stop. Game data (Valve datafeed hero 110, 7.42): dash_length 1100/1200/1300/1400,
 -- dash_width 500, hit_radius 200, dive_duration 2, AbilityCastPoint 0.2; "dives forward in an arc with a fixed
 -- distance in the targeted direction ... and then orbiting back to its original position". A dive left alone ends
@@ -117,6 +133,45 @@ function Rules.IcarusDiveStop(d)
 		end
 	end
 	return false, nil
+end
+
+-- Bloodseeker, Bloodrage on a wave or a camp (#47, maintainer 2026-12-23: "bloodseeker can activate level 3-4
+-- bloodrage to clear waves or camps faster on mid-later game"). Datafeed hero_id=4 (bloodseeker_bloodrage): no target,
+-- no mana, cooldown 14/12/10/8, duration 8, attack speed +55/80/105/130, costs damage_pct 1.2% of max HP per second
+-- (non-lethal), so about 10% of max HP per cast. It was cast in a push or defend only with an enemy hero within 1200.
+-- c: level (Bloodrage's), laning (the laning stage), farming / pushing / defending (the bot's mode), enemyHeroes (within
+-- 1200), creeps (enemy lane creeps or neutrals in reach), creepHp (their total health), attackDamage (one hit), hp (the
+-- bot's HP ratio).
+-- Returns cast, why.
+Rules.BLOODRAGE_CLEAR_LEVEL = 3
+Rules.BLOODRAGE_CLEAR_CREEPS = 3
+Rules.BLOODRAGE_CLEAR_HITS = 2
+Rules.BLOODRAGE_CLEAR_HP = 0.5
+function Rules.BloodrageClear(c)
+	if (c.level or 0) < Rules.BLOODRAGE_CLEAR_LEVEL then
+		return false, "level"
+	end
+	if c.laning then
+		return false, "laning"
+	end
+	if not (c.farming or c.pushing or c.defending) then
+		return false, "mode"
+	end
+	if (c.enemyHeroes or 0) > 0 then
+		return false, "heroes"
+	end
+	if (c.creeps or 0) < Rules.BLOODRAGE_CLEAR_CREEPS then
+		return false, "few-creeps"
+	end
+	-- Not on a last creep or two: the wave must outlast a couple of hits.
+	if (c.creepHp or 0) <= Rules.BLOODRAGE_CLEAR_HITS * math.max(1, c.attackDamage or 0) then
+		return false, "low-creep-hp"
+	end
+	-- Half HP or more: the cast costs about 10% (1.2% x 8 s) and the bot keeps 40% or more.
+	if (c.hp or 0) < Rules.BLOODRAGE_CLEAR_HP then
+		return false, "hp"
+	end
+	return true, "clear"
 end
 
 return Rules

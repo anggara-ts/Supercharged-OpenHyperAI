@@ -7,11 +7,15 @@
 --   enemy | ally | level | armor | hp | lane-type | lane-far | lane-wave; "none": no camp known; "score": none scored)
 --   [SHy-LANE] t= <hero> pushed-in why=front-back|creeps-out|wave-near|enemy-wave|phase|tower|core front-to-T1=
 --   creeps= (enemy creeps outside their tower in reach) out= (within WAVE_NEAR of our front)
+--   [SHy-LANE] t= <hero> pushed-rune rune= kind=up|spawn eta= dist=   (lane_pushed_rune.lua) once per rune
 --   pushed-out why=under-tower|under-tower-mid (game 185: only with our front in their tower's range and nothing to hit
 --   outside it; mid only while their tower hits our creeps)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_pushed_rules")
 local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
+local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+local DangerRules = require(GetScriptDirectory() .. "/lib/systems/lane_danger_rules")
+local PushedRune = require(GetScriptDirectory() .. "/lib/systems/lane_pushed_rune")
 
 local X = {}
 
@@ -121,13 +125,20 @@ local function TowerHittingOurCreep(enemyT1)
 end
 
 -- A last hit the bot can take where it stands: an enemy lane creep in range + 100 that one hit kills, not by their tower.
+-- Live game 188 (maintainer: "no waiting spot in dangerous area"): only a creep in reach without a walk (attack range +
+-- SWING_PAD) and outside the tower's danger zone (its reach + PAD) pulls the bot off the back spot; before, any creep
+-- 750 from the tower within range + 100 did, and the laning Think then walked him in (t=459, 213 from the Dire mid T1).
 local function LastHitReady(bot, enemyT1)
 	local damage = bot:GetAttackDamage()
-	for _, creep in pairs(bot:GetNearbyLaneCreeps(bot:GetAttackRange() + 100, true) or {}) do
+	local safeDist = 750
+	if enemyT1 ~= nil then
+		safeDist = LaneTowerRules.Reach(nil, enemyT1:GetBoundingRadius(), bot:GetBoundingRadius()) + DangerRules.PAD
+	end
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(bot:GetAttackRange() + DangerRules.SWING_PAD, true) or {}) do
 		if
 			Fu.IsValid(creep)
 			and creep:GetHealth() <= damage
-			and (enemyT1 == nil or GetUnitToUnitDistance(creep, enemyT1) > 750)
+			and (enemyT1 == nil or GetUnitToUnitDistance(creep, enemyT1) > safeDist)
 		then
 			return true
 		end
@@ -252,6 +263,10 @@ function X.Desire(bot, desire)
 	if state == nil or DotaTime() - (state.seenAt or -999) > 2 then
 		return desire
 	end
+	-- On the way to a rune (lane_pushed_rune.lua): no hold, so the rune mode or Valve's item mode can take it.
+	if state.act == "rune" then
+		return desire
+	end
 	return Rules.HoldDesire(true, desire)
 end
 
@@ -321,6 +336,13 @@ function X.Think(bot, lane)
 		if okMid and midSpot ~= nil then
 			backSpot = midSpot
 		end
+	end
+	-- Live game 188 (maintainer, 7:40: "he could have go back or take runes instead"): a rune up near, or a power rune
+	-- spot that spawns soon, goes before a camp or the back spot. lane_pushed_rune.lua; [SHy-LANE] pushed-rune.
+	local okRune, runeSpot = pcall(PushedRune.Think, bot, EnemyHeroSeenNear)
+	if okRune and runeSpot then
+		state.act, state.campKey = "rune", nil
+		return true
 	end
 	local camp, info, campWhy = PickCamp(bot, state, backSpot)
 	if camp ~= nil then

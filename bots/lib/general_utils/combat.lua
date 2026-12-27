@@ -1,5 +1,7 @@
 -- Shared helper: combat.
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 local function installCombat(Fu)
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
 		if not Fu.IsValid(target) then
@@ -153,8 +155,15 @@ local function installCombat(Fu)
 			and not unit:HasModifier("modifier_brewmaster_earth_spell_immunity")
 			and not unit:HasModifier("modifier_item_lotus_orb_active")
 			and not unit:HasModifier("modifier_item_aeon_disk_buff")
-			and not unit:HasModifier("modifier_roshan_spell_block")
+			-- Roshan's spell block shows all the time (game 104): after one bot's pop its timer lets the others' spells
+			-- through (#12, game 104 fix 1; RoshanSpells.BlockOpen).
+			and (not unit:HasModifier("modifier_roshan_spell_block") or RoshanSpells.BlockOpen(GetBot(), unit))
 			and (not unit:HasModifier("modifier_dazzle_shallow_grave") or unit:GetHealth() > 300)
+	end
+	-- Roshan's spell block is up for a single-target cast: the modifier shows and no pop's timer says it is down (#12,
+	-- game 104 fix 1). For the hero files' own Roshan casts.
+	function Fu.IsSpellBlockUp(unit)
+		return unit:HasModifier("modifier_roshan_spell_block") and not RoshanSpells.BlockOpen(GetBot(), unit)
 	end
 	function Fu.CanKillTarget(unit, damage, damageType)
 		if damageType == DAMAGE_TYPE_PURE then
@@ -397,7 +406,8 @@ local function installCombat(Fu)
 		-- The turn to face the creep runs while the attack cooldown counts down, before the wind-up starts. Mid-swing on
 		-- this creep (below) the hero already faces it.
 		local turnTime = Fu.GetTurnTime(bot, creep)
-		local delay = attackPointTime + math.max(cooldownLeft * 0.98, turnTime)
+		-- LastHitRules.ORDER_LAG: the release comes about 0.04 s after turn + wind-up (games 188-189 measurement).
+		local delay = attackPointTime + math.max(cooldownLeft * 0.98, turnTime) + LastHitRules.ORDER_LAG
 		local distance = GetUnitToUnitDistance(bot, creep)
 		if
 			bot:CanBeSeen()
@@ -420,12 +430,22 @@ local function installCombat(Fu)
 				travelDistance = attackRange - 32
 			end
 			delay = delay + travelDistance / projectileSpeed
-			if distance > attackRange + projectileOffset / 1.2 and botName ~= "npc_dota_hero_sniper" then
+			-- The walk into range, for every ranged hero. Sniper was left out (old upstream code, from when Take Aim gave
+			-- him a long range): the engine reports his range as 550 ([SHy-LH] eta-check range=550, games 169-170), so
+			-- from 700-780 away his hit was timed 0.5-0.8 s early and the walk-in came too late (#71, live game 170).
+			if distance > attackRange + projectileOffset / 1.2 then
 				delay = delay + (distance - attackRange - projectileOffset / 1.2) / moveSpeed
+				-- The measured walk-in bias (#71, live game 181; deny_rules.lua WalkBias, last_hit_timing.lua noteArrive).
+				delay = delay + (bot._lhWalkBias or 0)
+				-- The walk-in's side spot adds this much walk (lane_walk_spot.lua, #71 live game 186).
+				local kept = bot._lhWalkSpot
+				if kept ~= nil and kept.id == creep and GameTime() - (kept.at or -math.huge) < 1 then
+					delay = delay + (kept.extra or 0) / math.max(100, moveSpeed)
+				end
 			end
 		end
 		if attackRange < 326 and distance > attackRange + 50 and botName ~= "npc_dota_hero_templar_assassin" then
-			delay = delay + (distance - attackRange - 50) / moveSpeed
+			delay = delay + (distance - attackRange - 50) / moveSpeed + (bot._lhWalkBias or 0)
 		end
 		return delay
 	end
@@ -620,7 +640,8 @@ local function installCombat(Fu)
 		local allyRawPower = 0
 		local enemyRawPower = 0
 		local regenBuffer = bot:GetHealthRegen() * 2.0
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ALL)) do
+		-- Heroes only count here: the hero lists, map-wide, not every unit (#486).
+		for _, unit in pairs(Fu.UnitScan.Heroes()) do
 			if
 				Fu.IsValidHero(unit)
 				and GetUnitToUnitDistance(bot, unit) <= radius
@@ -691,24 +712,40 @@ local function installCombat(Fu)
 				end
 			end
 		end
+		-- A glyphed tower (#12, game 074): PushRules.GlyphTowerFactor - 1 for a tier 1 (no multishot, same damage per
+		-- target), the heroes of the other side in its reach (up to 6) for a tier 2+ with multishot. Was 2 for any
+		-- glyphed tower. Reach ~870 with hulls (games 069-074 wait-outside-tower range=852-868): 900.
+		local function glyphFactor(tower, heroes)
+			if not tower:HasModifier("modifier_fountain_glyph") then
+				return 1
+			end
+			local inReach = 0
+			for _, hero in ipairs(heroes) do
+				if GetUnitToUnitDistance(hero, tower) <= 900 then
+					inReach = inReach + 1
+				end
+			end
+			return PushRules.GlyphTowerFactor(tower:GetUnitName(), true, inReach)
+		end
 		local allyTowers = bot:GetNearbyTowers(600, false)
 		if Fu.IsValidBuilding(allyTowers[1]) then
-			if allyTowers[1]:HasModifier("modifier_fountain_glyph") then
-				local towerPower = #allyTowers
-					* math.sqrt(Max(0, allyTowers[1]:GetAttackDamage() * allyTowers[1]:GetAttackSpeed() * 5.0 * 2))
-				allyPower = allyPower + towerPower
-				allyRawPower = allyRawPower + towerPower
-			else
-				local towerPower = #allyTowers
-					* math.sqrt(Max(0, allyTowers[1]:GetAttackDamage() * allyTowers[1]:GetAttackSpeed() * 5.0))
-				allyPower = allyPower + towerPower
-				allyRawPower = allyRawPower + towerPower
-			end
+			local towerPower = #allyTowers
+				* math.sqrt(
+					Max(
+						0,
+						allyTowers[1]:GetAttackDamage()
+							* allyTowers[1]:GetAttackSpeed()
+							* 5.0
+							* glyphFactor(allyTowers[1], enemyHeroes)
+					)
+				)
+			allyPower = allyPower + towerPower
+			allyRawPower = allyRawPower + towerPower
 		end
 		-- Enemy towers count against us the same way ours count for us.
 		local enemyTowers = bot:GetNearbyTowers(600, true)
 		if Fu.IsValidBuilding(enemyTowers[1]) then
-			local glyphMultiplier = enemyTowers[1]:HasModifier("modifier_fountain_glyph") and 2 or 1
+			local glyphMultiplier = glyphFactor(enemyTowers[1], allyHeroes)
 			enemyRawPower = enemyRawPower
 				+ #enemyTowers
 					* math.sqrt(
@@ -728,6 +765,15 @@ local function installCombat(Fu)
 			end
 		end
 		local result = allyRawPower > enemyRawPower
+		-- The inputs of the last real read, for logs (#303, game 120: the lane-initiate line prints allyRaw / enemyRaw).
+		-- One table per bot, updated in place; the cached answer above leaves it as it was.
+		local read = bot._weAreStrongerRead
+		if read == nil then
+			read = {}
+			bot._weAreStrongerRead = read
+		end
+		read.allyRaw, read.enemyRaw, read.radius, read.at = allyRawPower, enemyRawPower, radius, DotaTime()
+		read.allies, read.enemies = #allyHeroes, #enemyHeroes
 		if CacheKeys then
 			Fu.Utils.SetCachedVars(CacheKeys.WE_ARE_STRONGER + bot:GetPlayerID(), result)
 		end

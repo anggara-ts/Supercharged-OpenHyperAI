@@ -240,6 +240,21 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
    the console (`tools/split-console.js`) and writes the review skeleton (see Reviewing a game).
    `local/match-logs/` is git-ignored: the logs contain the host's Steam account ID and server IPs, never commit
    or publish them.
+4. **Headless all-bot games** (maintainer, 2026-12-27: "this may help you to validate rare cases by running full bot
+   headless game. but for any strategy decision and open question you must get back to me"). `node tools/headless-game.js
+   [--instance N]` runs all-bot games on Dota dedicated servers with no client, about 3.4x as fast (one CPU core per
+   server, every tick still played), and writes each console as `console.<15-digit id>.log`, which `after-game.js`
+   reviews like a lobby game and marks **Headless game** (steps, flags, speed and limits: `docs/HEADLESS_GAME.md`).
+   - What it is for: a smoke test of a fresh `test/next` before the maintainer plays (script errors, a lineup hero that
+     does nothing), more samples of a rare case for a pending tracker item, and the `/goodnight` loop.
+   - What it cannot decide: items that need a human, the lobby bot difficulty or the client FPS stay pending, and no
+     strategy decision or open question is settled from a headless game. Write it down for the maintainer (the
+     `/goodnight` morning report, the issue card or PR) with the default answer and the evidence.
+   - A headless pass counts like any game pass for an item's verdict. A behaviour change the maintainer decided on
+     still waits for one game the maintainer watched before its PR merges.
+   - Never while the maintainer plays: a server takes a CPU core from the game. With the client idle in the menu it may
+     run (maintainer, 2026-12-27: "allow running dedicated cli when i'm idle"): the tool reads the client's console,
+     refuses while it is in a match and stops every server as soon as it starts one (`docs/HEADLESS_GAME.md`). Export first: the servers play Dota's `vscripts/bots`, like a lobby game.
 
 ## Issue -> PR -> game test -> merge (the regular workflow)
 
@@ -421,6 +436,10 @@ came with (or a small `docs/` PR).
   command or a human on Dire) and which lineup hero the seat leaves out. Pick the seat that leaves out the
   lineup hero whose pending items matter least. Record every decision the maintainer makes on the issue card or PR it is about (a comment
   that quotes it), so later sessions and agents see it.
+- **Questions come with a default** (maintainer, 2026-12-23: "when need a decision for me, please always give your
+  default answer with reasoning. but final verdict is from me"). Every question to the maintainer (in chat, a
+  morning report, an issue or PR) states the answer you would pick and why, from the log, the game data or the code.
+  It stays a question: do not act on the default until the maintainer decides.
 - **GitHub account.** Every GitHub call in this repo uses `gh_personal` (the anggara-ts login). The tools
   (`tools/github_cli.js`) pick `gh_personal` when it is on PATH, and `gh` only when that wrapper is missing.
   `GH` names another binary only in that fallback (maintainer, 2026-11-26).

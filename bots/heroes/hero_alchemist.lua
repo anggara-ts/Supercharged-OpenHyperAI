@@ -520,13 +520,15 @@ local function ListedSpellsOf(enemyHero, names, includeAll)
 		for slot = 0, 9 do
 			local ability = enemyHero:GetAbilityInSlot(slot)
 			if ability ~= nil and not ability:IsNull() and not ability:IsHidden() then
-				check(ability:GetName(), ability:GetLevel(), ability:GetCooldownTimeRemaining(), ability:GetManaCost())
+				-- No cooldown read on an enemy handle (it reads 0, and the engine refuses it: "called on an ability
+				-- that is not a teammate", #348); EnemySpells.State below carries the cooldown.
+				check(ability:GetName(), ability:GetLevel(), 0, ability:GetManaCost())
 			end
 		end
 		for slot = 0, 5 do
 			local item = enemyHero:GetItemInSlot(slot)
 			if item ~= nil and not item:IsNull() then
-				check(item:GetName(), 1, item:GetCooldownTimeRemaining(), item:GetManaCost(), true)
+				check(item:GetName(), 1, 0, item:GetManaCost(), true)
 			end
 		end
 		return list
@@ -1240,7 +1242,8 @@ local function EscapeKind(enemyHero)
 			if
 				item ~= nil
 				and string.find(item:GetName(), "blink", 1, true) ~= nil
-				and item:GetCooldownTimeRemaining() <= 0
+				-- Not its cooldown (an enemy's reads 0 and the engine refuses it, #348): the team's record of its casts.
+				and EnemySpells.State(enemyHero:GetUnitName(), item:GetName(), DotaTime()) ~= "cooldown"
 			then
 				return true
 			end
