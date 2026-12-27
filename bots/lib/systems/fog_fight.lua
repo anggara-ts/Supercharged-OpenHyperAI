@@ -253,11 +253,40 @@ end
 -- unseen hero's HP reads as our wrapper's 666, DuelRules.SkipRead), no illusion. Several units with one hero name
 -- (illusions the checks miss: Naga Siren's Mirror Image, live game bebd18b t=1754) give one sample, of the unit
 -- FogFightRules.PickTrack picks: the one nearest the hero's last-seen spot. While the hero itself is out of sight
--- (GetHeroLastSeenInfo older than SAMPLE_SEEN_SECONDS) the units in sight with its name are images: no sample (an image
--- left at the fight would keep a fled hero's sample fresh and its HP the image's; whether that is what kept Naga
--- counted at t=1768 is unverified). [SHy-FOGCAST] t= <our team> track-pick hero= why=pick|unseen
--- units= hp= dist= other= ago=: at most every 10 s per hero.
+-- (FogFightRules.SampleSeen: its GetHeroLastSeenInfo older than SAMPLE_SEEN_SECONDS, or for a lone visible unit near its
+-- last-seen spot older than VISIBLE_SECONDS) the units in sight with its name are images, or the hero invisible: no
+-- sample (an image left at the fight would keep a fled hero's sample fresh and its HP the image's; whether that is what
+-- kept Naga counted at t=1768 is unverified). [SHy-FOGCAST] t= <our team> track-pick hero= why=pick|lag|unseen
+-- units= hp= dist= other= ago= reason= invis=: on several units, an unseen hero or a sample through the lag rule
+-- (why=lag), at most every 10 s per hero. dist= is from the nearest unit to the last-seen spot; invis= 1|0|- (no read).
 FogFight.TRACK_PICK_LOG_EVERY = 10
+-- An enemy unit's invisible read (FogFightRules.SampleSeen): IsInvisible(), or a modifier that makes the hero invisible
+-- (the reveal code's list, Fu.IsUnitWillGoInvisible, plus Ghost Walk and Smoke). true / false; nil when IsInvisible
+-- errors and no modifier reads. Whether IsInvisible() answers on an enemy handle is unverified (invis= on the
+-- track-pick lines).
+function FogFight.InvisibleRead(unit, Fu)
+	if unit == nil then
+		return nil
+	end
+	local invisible = nil
+	local okInvis, invis = pcall(function()
+		return unit:IsInvisible()
+	end)
+	if okInvis then
+		invisible = invis == true
+	end
+	if invisible ~= true then
+		local okMod, mod = pcall(function()
+			return unit:HasModifier("modifier_invoker_ghost_walk_self")
+				or unit:HasModifier("modifier_smoke_of_deceit")
+				or (Fu ~= nil and Fu.IsUnitWillGoInvisible ~= nil and Fu.IsUnitWillGoInvisible(unit))
+		end)
+		if okMod and mod then
+			invisible = true
+		end
+	end
+	return invisible
+end
 local trackPickLogAt = {}
 function FogFight.Sample(now)
 	local ok, enemies = pcall(GetUnitList, UNIT_LIST_ENEMY_HEROES)
@@ -286,7 +315,7 @@ function FogFight.Sample(now)
 				byName[name] = cands
 				order[#order + 1] = name
 			end
-			cands[#cands + 1] = { hp = enemy:GetHealth() / maxHealth, loc = { x = at.x, y = at.y } }
+			cands[#cands + 1] = { hp = enemy:GetHealth() / maxHealth, loc = { x = at.x, y = at.y }, unit = enemy }
 		end)
 	end
 	-- The hero's own last sighting, by name (one GetTeamPlayers loop): ago and spot.
@@ -305,14 +334,23 @@ function FogFight.Sample(now)
 		local cands = byName[name]
 		local info = lastInfo[name] or {}
 		local lastLoc = info.loc
-		-- The hero itself is out of sight (its last sighting older than SAMPLE_SEEN_SECONDS): the units in sight with its
-		-- name are images, so no sample.
-		local unseen = info.ago ~= nil and info.ago > FogFightRules.SAMPLE_SEEN_SECONDS
-		local pick = nil
-		if not unseen then
-			pick = #cands > 1 and FogFightRules.PickTrack(cands, lastLoc) or 1
+		-- The hero itself is out of sight (FogFightRules.SampleSeen): the units in sight with its name are images, or
+		-- the hero is invisible, so no sample.
+		local near = #cands > 1 and FogFightRules.PickTrack(cands, lastLoc) or 1
+		local nearDist = nil
+		if lastLoc ~= nil then
+			local dx, dy = cands[near].loc.x - lastLoc.x, cands[near].loc.y - lastLoc.y
+			nearDist = math.sqrt(dx * dx + dy * dy)
 		end
-		if (unseen or #cands > 1) and now >= (trackPickLogAt[name] or -999) then
+		-- The invisible read only where SampleSeen asks it: a lone unit past the fresh bound.
+		local invisRead = nil
+		if #cands == 1 and info.ago ~= nil and info.ago > FogFightRules.SAMPLE_SEEN_SECONDS then
+			invisRead = FogFight.InvisibleRead(cands[1].unit, okFu and Fu or nil)
+		end
+		local seen, reason = FogFightRules.SampleSeen(info.ago, #cands, invisRead, nearDist)
+		local unseen = not seen
+		local pick = seen and near or nil
+		if (unseen or #cands > 1 or reason == "lag") and now >= (trackPickLogAt[name] or -999) then
 			trackPickLogAt[name] = now + FogFight.TRACK_PICK_LOG_EVERY
 			local others = {}
 			for i, c in ipairs(cands) do
@@ -320,24 +358,22 @@ function FogFight.Sample(now)
 					others[#others + 1] = string.format("%.2f", c.hp)
 				end
 			end
-			local dist = "-"
-			if lastLoc ~= nil and pick ~= nil then
-				local dx, dy = cands[pick].loc.x - lastLoc.x, cands[pick].loc.y - lastLoc.y
-				dist = string.format("%d", math.floor(math.sqrt(dx * dx + dy * dy)))
-			end
+			local dist = nearDist ~= nil and string.format("%d", math.floor(nearDist)) or "-"
 			pcall(
 				print,
 				string.format(
-					"[SHy-FOGCAST] t=%.0f %s track-pick hero=%s why=%s units=%d hp=%s dist=%s other=%s ago=%s",
+					"[SHy-FOGCAST] t=%.0f %s track-pick hero=%s why=%s units=%d hp=%s dist=%s other=%s ago=%s reason=%s invis=%s",
 					now,
 					GetTeam() == TEAM_RADIANT and "radiant" or "dire",
 					(string.gsub(name, "npc_dota_hero_", "")),
-					unseen and "unseen" or "pick",
+					unseen and "unseen" or reason == "lag" and "lag" or "pick",
 					#cands,
 					pick ~= nil and string.format("%.2f", cands[pick].hp) or "-",
 					dist,
 					#others > 0 and table.concat(others, ",") or "-",
-					info.ago ~= nil and string.format("%.1f", info.ago) or "-"
+					info.ago ~= nil and string.format("%.1f", info.ago) or "-",
+					reason,
+					invisRead == nil and "-" or invisRead and "1" or "0"
 				)
 			)
 		end

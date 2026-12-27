@@ -106,11 +106,51 @@ FogFightRules.LASTSEEN_LOW_HP = 0.4
 FogFightRules.AWAY_MIN = 150
 FogFightRules.TRACK_GAP_MAX = 1.6
 FogFightRules.TRACK_MATCH_SECONDS = 1.5
--- A unit in sight is sampled as its hero only while the hero's own last sighting (GetHeroLastSeenInfo) is this fresh
--- (FogFight.Sample): a looser bound (VISIBLE_SECONDS, the sample step) let one sample land on an image in the half
--- second after the hero left sight, and that sample matches its last sighting. A choice; that a hero in sight reads
--- under it is unverified (the [SHy-FOGCAST] track-pick why=unseen lines print ago=).
+-- A unit in sight is sampled as its hero while the hero's own last sighting (GetHeroLastSeenInfo) is this fresh
+-- (FogFight.Sample, FogFightRules.SampleSeen): a looser bound for every unit (VISIBLE_SECONDS, the sample step) let one
+-- sample land on an image in the half second after the hero left sight, and that sample matches its last sighting.
 FogFightRules.SAMPLE_SEEN_SECONDS = 0.1
+-- The last sighting lags a hero in sight (#330 item 113): games 272 and 276 printed track-pick why=unseen on a lone,
+-- visible unit at ago=0.1-0.4 (game 276: 13 lines on techies, wisp, magnataur, undying, necrolyte, sniper). And an
+-- invisible enemy (Shukuchi, Ghost Walk) is still listed with CanBeSeen() true and its HP read while its last
+-- sighting stops (game 276: invoker ago=38.0 inside his Ghost Walk; 22 of the 49 Weaver lines within 2 s of a
+-- sentry or dust line on him). So a lone unit (no second unit with its name) whose invisible read is false counts as
+-- the hero up to VISIBLE_SECONDS, when it stands within SAMPLE_LAG_DIST of the last-seen spot: an image left behind
+-- by a hero that went out of sight stands where the image is, not where she was. 300: the 550 move speed cap for
+-- 0.5 s plus a little (unverified against game data). Choices, not game data. Longer ages on heroes with no
+-- invisibility (necrolyte ago=22.6 at t=1305 while targeted at t=1307) stay unseen: no bound the logs support
+-- covers them.
+FogFightRules.SAMPLE_LAG_DIST = 300
+
+-- Whether a unit in sight with a hero's name is sampled as that hero (FogFight.Sample). ago: the hero's own last
+-- sighting (nil when unread); units: how many units in sight carry its name; invisible: the unit's invisible read
+-- (true, false, or nil when it did not read); dist: from the unit (the one PickTrack picks) to the last-seen spot (nil
+-- when unread). Returns seen, reason: "no-read" | "fresh" | "lag" (seen), "images" | "invisible" | "no-invis-read" |
+-- "old" | "far" (not seen).
+function FogFightRules.SampleSeen(ago, units, invisible, dist)
+	if ago == nil then
+		return true, "no-read"
+	end
+	if ago <= FogFightRules.SAMPLE_SEEN_SECONDS then
+		return true, "fresh"
+	end
+	if (units or 0) ~= 1 then
+		return false, "images"
+	end
+	if invisible == true then
+		return false, "invisible"
+	end
+	if invisible == nil then
+		return false, "no-invis-read"
+	end
+	if ago > FogFightRules.VISIBLE_SECONDS then
+		return false, "old"
+	end
+	if dist == nil or dist > FogFightRules.SAMPLE_LAG_DIST then
+		return false, "far"
+	end
+	return true, "lag"
+end
 -- Ability behaviour bits: a spell with any of them targets a unit or a point. The values of the engine's
 -- ABILITY_BEHAVIOR_UNIT_TARGET, _POINT, _OPTIONAL_UNIT_TARGET and _OPTIONAL_POINT (docs/BOT_API_RUNTIME.md enum dump),
 -- written out: the tests' stub gives unknown constants made-up values.

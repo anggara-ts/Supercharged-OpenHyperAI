@@ -522,3 +522,86 @@ T.test("fog fight: the hard retreat's others by HP (live game bebd18b t=1768)", 
 	T.near((R.OthersWeight(now, enemies, from, 2000, 5.0, { npc_dota_hero_dazzle = true })), 1.77, 1e-6, "unread: 1")
 	T.eq((R.OthersWeight(now, enemies, nil, 2000, 5.0)), 0, "no spot")
 end)
+
+T.test("fog fight: a lone unit in sight counts through the last sighting's lag (#330 item 113, game 276)", function()
+	local R = rules()
+	local lag, bound, far = R.SAMPLE_SEEN_SECONDS + 0.2, R.VISIBLE_SECONDS, R.SAMPLE_LAG_DIST
+	local function check(what, wantSeen, wantReason, ...)
+		local seen, reason = R.SampleSeen(...)
+		T.eq(seen, wantSeen, what .. " (seen)")
+		T.eq(reason, wantReason, what .. " (reason)")
+	end
+	check("no last sighting: as before", true, "no-read", nil, 1, nil, nil)
+	check("fresh: any unit count", true, "fresh", 0.05, 3, nil, nil)
+	check("the fresh bound is in", true, "fresh", R.SAMPLE_SEEN_SECONDS, 1, true, nil)
+	-- Game 276: techies, wisp, magnataur, undying, necrolyte and sniper read ago=0.1-0.4 on one visible unit.
+	check("a lone visible unit near the last-seen spot", true, "lag", lag, 1, false, 120)
+	check("both bounds are in", true, "lag", bound, 1, false, far)
+	check("two units: the 0.1 s image guard stays", false, "images", lag, 2, false, 120)
+	-- Game 276: Weaver in Shukuchi, Invoker in Ghost Walk (ago=38.0), listed and seen while invisible.
+	check("an invisible hero stays unseen", false, "invisible", lag, 1, true, 50)
+	check("no invisible read: the 0.1 s bound", false, "no-invis-read", lag, 1, nil, 50)
+	check("past VISIBLE_SECONDS", false, "old", bound + 0.1, 1, false, 50)
+	check("necrolyte ago=22.6: no bound covers it", false, "old", 22.6, 1, false, 50)
+	check("an image away from her last spot", false, "far", lag, 1, false, far + 1)
+	check("no last-seen spot: not through the lag", false, "far", lag, 1, false, nil)
+
+	-- The API side: one enemy hero in sight, its last sighting 0.3 s old.
+	package.loaded[GetScriptDirectory() .. "/lib/systems/fog_fight"] = nil
+	local F = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
+	local enemyTeam = GetOpposingTeam()
+	local hero = T.stub.teams[enemyTeam][1]
+	local name = hero._name
+	local ago, spotShift = 0.3, Vector(100, 0, 0)
+	local savedLastSeen = _G.GetHeroLastSeenInfo
+	_G.GetHeroLastSeenInfo = function(pid)
+		for _, u in ipairs(T.stub.teams[enemyTeam]) do
+			if u._pid == pid then
+				return {
+					{
+						location = u._loc + (u == hero and spotShift or Vector(0, 0, 0)),
+						time_since_seen = u == hero and ago or 0,
+					},
+				}
+			end
+		end
+		return {}
+	end
+	F.Sample(300)
+	T.ok(F.track[name] ~= nil and F.track[name].at == 300, "sampled through the lag")
+	hero.IsInvisible = function()
+		return true
+	end
+	F.Sample(300.5)
+	T.eq(F.track[name].at, 300, "invisible: no sample")
+	hero.IsInvisible = function()
+		return false
+	end
+	hero.HasModifier = function(_, modifier)
+		return modifier == "modifier_weaver_shukuchi"
+	end
+	F.Sample(301)
+	T.eq(F.track[name].at, 300, "an invisibility modifier: no sample")
+	hero.HasModifier = function()
+		return false
+	end
+	hero.IsInvisible = function()
+		error("not a teammate")
+	end
+	F.Sample(301.5)
+	T.eq(F.track[name].at, 300, "no invisible read: the 0.1 s bound")
+	hero.IsInvisible = nil
+	ago = 0.6
+	F.Sample(302)
+	T.eq(F.track[name].at, 300, "past VISIBLE_SECONDS: no sample")
+	ago, spotShift = 0.3, Vector(far + 100, 0, 0)
+	F.Sample(302.5)
+	T.eq(F.track[name].at, 300, "far from the last-seen spot: no sample")
+	spotShift = Vector(100, 0, 0)
+	F.Sample(303)
+	T.eq(F.track[name].at, 303, "back near: sampled")
+	hero.HasModifier = nil
+	_G.GetHeroLastSeenInfo = savedLastSeen
+	local src = T.read("bots/lib/systems/fog_fight.lua")
+	T.ok(string.find(src, "ago=%s reason=%s invis=%s", 1, true) ~= nil, "the reason and the invisible read are logged")
+end)
