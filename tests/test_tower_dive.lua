@@ -282,6 +282,23 @@ T.test("tower dive: the chase stop lets him finish Sniper, and stops him with Li
 	T.eq(lines("tower%-hold%-clear why=dive stop=not%-killable"), 1, "with its line")
 end)
 
+-- Live game e49033b, 15:22: the chase stop kept Techies on a 221 HP Undying ("killable") while the tower-dive gate said
+-- no for backup. The chase stop now reads the same backup count.
+T.test("tower dive: the chase stop leaves a killable target with backup near (live game e49033b)", function()
+	local _, sniper = chase(728, false)
+	sniper._hp = 100
+	T.ok(retreatDesire() < 0.9, "alone: he finishes Sniper")
+	T.eq(lines("tower%-entry%-go why=killable .* backup=0$"), 1, "the go line, backup=0")
+
+	local bot
+	bot, sniper = chase(728, true)
+	sniper._hp = 100
+	T.ok(retreatDesire() >= 0.9, "Lion near: he turns round")
+	T.eq(lines("tower%-entry%-stop why=backup .* backup=1$"), 1, "the stop line names the backup")
+	T.eq(lines("why=killable"), 0, "no killable stay")
+	T.ok(bot._towerChaseHold ~= nil, "and keeps off the tower for 9 s")
+end)
+
 T.test("tower dive: a fight one of ours opened there is not left for the tower (game 253 t=1734)", function()
 	local bot = chase(728, true)
 	bot._openFightUntil = 731

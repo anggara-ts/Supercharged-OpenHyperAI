@@ -2288,9 +2288,11 @@ local function TowerChaseRun()
 	local shotEvery = (okRate and type(rawRate) == "number" and rawRate > 0) and rawRate or 1.0
 	local window = Clamp(shotEvery * 2, 1.5, 3.0)
 	local shotDamage = bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL) or 0
-	local teamDamage, targetHealth = 0, 0
+	local teamDamage, targetHealth, backup = 0, 0, 0
 	if hasTarget and not approaching then
 		targetHealth = botTarget:GetHealth()
+		-- The tower-dive gate's backup count (TowerDive.Backup): a kill with enemy backup near is no stay.
+		backup = Retreat.TowerDive.Backup(bot, botTarget, botTarget:GetPlayerID())
 		teamDamage = bot:GetEstimatedDamageToTarget(true, botTarget, window, DAMAGE_TYPE_ALL) or 0
 		for _, ally in pairs(bot:GetNearbyHeroes(1200, false, BOT_MODE_NONE) or {}) do
 			if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
@@ -2335,6 +2337,7 @@ local function TowerChaseRun()
 			botHealth = botHealth,
 			shotDamage = shotDamage,
 			enemyDamage = enemyDamage,
+			backup = backup,
 		})
 	end
 	if act == nil then
@@ -2376,7 +2379,7 @@ local function TowerChaseRun()
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s %s why=%s tower=%s target=%s hp=%d shot=%d every=%.2f range=%d dmg=%d targetHp=%d mode=%d enemyDmg=%d enemies=%d hold=%d dist=%d allies=%d hpr=%.2f inside=%.1f inMode=%d",
+				"[SHy-RETREAT] t=%.0f %s %s why=%s tower=%s target=%s hp=%d shot=%d every=%.2f range=%d dmg=%d targetHp=%d mode=%d enemyDmg=%d enemies=%d hold=%d dist=%d allies=%d hpr=%.2f inside=%.1f inMode=%d backup=%d",
 				DotaTime(),
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				name,
@@ -2399,7 +2402,9 @@ local function TowerChaseRun()
 				hpRatio,
 				-- Seconds inside the tower's range before this line (-1: not inside) and the mode it walked in with.
 				insideSince ~= nil and DotaTime() - insideSince.since or -1,
-				insideSince ~= nil and insideSince.mode or -1
+				insideSince ~= nil and insideSince.mode or -1,
+				-- Enemy heroes near the target or the bot (the tower-dive gate's count; 0 without a target).
+				backup
 			)
 		)
 	end

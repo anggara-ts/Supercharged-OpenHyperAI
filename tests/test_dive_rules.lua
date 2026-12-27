@@ -758,3 +758,29 @@ T.test("tower hold walk: the jump block reads the hold tower, logs once per 3s a
 	local goingAt = jauntAt and string.find(src, "if isGoingOnSomeone then", jauntAt, true)
 	T.ok(guardAt ~= nil and goingAt ~= nil and guardAt < goingAt, "the Jaunt guard runs before the Jaunt rules")
 end)
+
+T.test("tower chase: enemy backup near vetoes a kill or a committed kill (live game e49033b, 15:22)", function()
+	local R = rules()
+	-- Techies on Undying under Dire's bottom T1, t=923: the tower-dive gate counted 2 other enemy heroes near.
+	local techies = {
+		teamDamage = 532,
+		targetHealth = 221,
+		botHealth = 1043,
+		shotDamage = 58,
+		enemyDamage = 514,
+	}
+	local act, why = R.TowerChaseDecision(situation(techies))
+	T.eq(act, "stay", "no backup: the kill stays")
+	T.eq(why, "killable", "why")
+	techies.backup = 2
+	act, why = R.TowerChaseDecision(situation(techies))
+	T.eq(act, "leave", "backup=2: leave")
+	T.eq(why, "backup", "why")
+	act, why = R.TowerChaseDecision(situation({ committed = true, backup = 1 }))
+	T.eq(act, "leave", "a committed kill with backup leaves too")
+	T.eq(why, "backup", "committed why")
+	act, why = R.TowerChaseDecision(situation({ backup = 1 }))
+	T.eq(why, "not-killable", "no kill: the reason stays not-killable")
+	act, why = R.TowerChaseDecision(situation({ teamDamage = 950, botHealth = 450, backup = 1 }))
+	T.eq(why, "low-hp", "low HP comes first")
+end)

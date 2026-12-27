@@ -82,8 +82,15 @@ function TowerDive.Settle(bot)
 	end
 end
 
--- Other enemy heroes near the target or the bot, seen now or in the last 5 s.
-local function Backup(bot, target, targetId)
+-- Other enemy heroes near the target or the bot, seen now or in the last 5 s. On the module table: the chase stop
+-- (mode_retreat_generic.lua, DiveRules.TowerChaseDecision's backup) asks the same count, for any target HP. One count
+-- per bot, target and frame (bot._towerDiveBackup), so the chase stop and the read in the same think agree.
+function TowerDive.Backup(bot, target, targetId)
+	local frame = GameTime()
+	local kept = bot._towerDiveBackup
+	if kept ~= nil and kept.frame == frame and kept.pid == targetId then
+		return kept.count
+	end
 	local count, seen = 0, {}
 	for _, unit in ipairs({ target, bot }) do
 		for _, playerId in ipairs(Fu.GetLastSeenEnemiesNearLoc(unit:GetLocation(), Rules.BACKUP_RADIUS)) do
@@ -92,6 +99,11 @@ local function Backup(bot, target, targetId)
 				count = count + 1
 			end
 		end
+	end
+	if kept == nil then
+		bot._towerDiveBackup = { frame = frame, pid = targetId, count = count }
+	else
+		kept.frame, kept.pid, kept.count = frame, targetId, count
 	end
 	return count
 end
@@ -142,7 +154,7 @@ function TowerDive.Read(bot, target, tower)
 		exit = towerReach / speed,
 		targetDps = (target:GetEstimatedDamageToTarget(true, bot, window, DAMAGE_TYPE_ALL) or 0) / window,
 		running = running,
-		backup = Backup(bot, target, target:GetPlayerID()),
+		backup = TowerDive.Backup(bot, target, target:GetPlayerID()),
 		dist = dist,
 		towerDist = towerDist,
 	}

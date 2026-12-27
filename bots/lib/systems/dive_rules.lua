@@ -21,8 +21,14 @@ local DiveRules = {}
 --   s.enemyDamage  what the visible enemy heroes near the bot can do to it in the same window. Game 063, 23:44-23:52:
 --                  Earth Spirit was stopped twice at 85-100% HP with the tower doing 60-80 a shot, and three heroes
 --                  killed him 2s after the second stop.
+--   s.backup       other enemy heroes near the target or the bot, seen now or in the last 5 s: the tower-dive gate's
+--                  count (TowerDive.Backup, tower_dive.lua). Live game e49033b, 15:22: all four Radiant chasers printed
+--                  `tower-dive act=no why=backup backup=2` on Undying at Dire's bottom T1, while this rule kept Techies
+--                  and Sniper on him (`dive why=killable hp=1043 shot=58 dmg=532 targetHp=221 enemyDmg=514`);
+--                  Earthshaker, Necrophos and Puck came, both died (t=933, t=935), no kill.
 -- The chase stays only when the target dies within the tower's next 2 shots (or is a committed kill) and the bot
--- survives those 2 shots plus one more to walk out, plus the enemy heroes' damage. Returns "stay" or "leave" and
+-- survives those 2 shots plus one more to walk out, plus the enemy heroes' damage, and no enemy backup is near (the
+-- tower-dive gate's veto: a kill or a committed kill with backup leaves, why=backup). Returns "stay" or "leave" and
 -- the reason, or nil (no decision: the tower is not on the bot and it is not entering after a target, the tower is
 -- a T3/T4, or a push mode handles it).
 function DiveRules.TowerChaseDecision(s)
@@ -39,13 +45,14 @@ function DiveRules.TowerChaseDecision(s)
 	if not s.hasTarget then
 		return "leave", "no-target"
 	end
-	if s.teamDamage >= s.targetHealth then
-		return "stay", "killable"
+	local stayWhy = (s.teamDamage >= s.targetHealth and "killable") or (s.committed and "committed") or nil
+	if stayWhy == nil then
+		return "leave", "not-killable"
 	end
-	if s.committed then
-		return "stay", "committed"
+	if (s.backup or 0) > 0 then
+		return "leave", "backup"
 	end
-	return "leave", "not-killable"
+	return "stay", stayWhy
 end
 
 -- Before the tower edge: a bot going on someone (attack / roam / team roam / defend ally) toward an enemy T2/T3,
