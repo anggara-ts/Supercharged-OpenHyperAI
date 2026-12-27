@@ -2424,6 +2424,14 @@ local function RoshanReturnDone(bot, entry, back, why)
 	if entry.restore and bot._roshKeep ~= nil then
 		bot._roshKeep[entry.name] = nil
 	end
+	-- A refill (drop-again why=refilled) was a backpack item the engine moved into the slot the first drop freed: back in
+	-- the bag it is home again, with no aside record to end its keep. Games 279 and 280 (t=2065, t=2040): Bloodseeker's
+	-- Quelling Blade came back at once but stayed unsellable for the whole 600 s keep (`sell-skip why=aegis-aside`
+	-- from 2150 to 2554, its BKB pair sale refused every time).
+	if back and entry.refillOf ~= nil and bot._roshKeep ~= nil and bot._roshKeep[entry.name] ~= nil then
+		bot._roshKeep[entry.name] = nil
+		RoshanRoomLog(bot, "keep-end", entry.name, " why=refill-back first=" .. ItemShort(entry.refillOf))
+	end
 end
 -- Is the spot in sight, so that an item missing from the ground list there is really gone? Whether the list shows
 -- items in the fog is not known (docs/BOT_API_RUNTIME.md has no answer), so an unseen spot proves nothing.

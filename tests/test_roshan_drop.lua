@@ -431,6 +431,13 @@ T.test("roshan drop: a full bag leaves its cheapest item behind at once, not a p
 	end
 	T.eq(clarityPicks, 0, "no pick-up order for an item with no room")
 	T.eq(world.printed("room lost"), 1, "one item left behind")
+	-- Games 279 and 280: a refill that came back kept its 600 s sale lock (sell-skip why=aegis-aside); the first item,
+	-- put aside for the Aegis, keeps its lock until the Aegis ends.
+	local keep = unit._roshKeep or {}
+	T.eq(keep["item_quarterstaff"], nil, "a refill back in the bag can be sold again")
+	T.eq(keep["item_wraith_band"], nil, "every refill back in the bag")
+	T.ok(keep["item_magic_wand"] ~= nil, "the item put aside for the Aegis stays locked")
+	T.eq(world.printed("room keep%-end quarterstaff why=refill%-back first="), 1, "logged once per refill")
 	T.eq(Item.RoshanDropDesire(unit), 0, "nothing left to stand there for")
 	Stub.time = Stub.time + 1.1
 	T.ok((unit._noTpUntil or -999) < Stub.time, "and the TP hold has lapsed")
