@@ -14,7 +14,8 @@
 --   - team roam (X.RoamDesire) asks Rules.DESIRE (0.93) for it after its hero rules (lane cover, help core / ally) and
 --     before the last-hit snipe, unscaled and uncut, only under its outnumbered cap (never above retreat);
 --   - the laning, farm and push modes' Think (X.ModeThink) hit it first when they run (not outnumbered); in push after
---     its hero hit and before the creeps and buildings (bots/lib/systems/push.lua);
+--     its tower step-out and Glyph wait, before the wave on the bot when no enemy hero is within 1200, else after its
+--     hero hit, before the creeps and buildings (bots/lib/systems/push.lua);
 --   - a beetle on one of our creeps is left alone (the old rule hit those too).
 -- X.Tick (every think, from team roam's GetDesire) follows the beetles to their end, keeps the 2 s unsafe memory and the
 -- bot's HP over the last 2 s, and prints the outbid line.
@@ -393,10 +394,18 @@ local function decide(bot)
 	end
 	local heroDamaged = bot:WasRecentlyDamagedByAnyHero(Rules.UNSAFE_MEMORY) == true
 	local loss = hpLoss(bot, now)
+	-- The bite budget counts the most beetles on the bot in the last UNSAFE_MEMORY: one just killed still bit inside the
+	-- window the loss covers.
+	local held = bot._swarmSelfMax
+	if held == nil or selfBeetles >= held.n or now - held.at > Rules.UNSAFE_MEMORY then
+		held = { n = selfBeetles, at = now }
+		bot._swarmSelfMax = held
+	end
+	local budgetBeetles = math.max(selfBeetles, held.n)
 	local why = Rules.SkipWhy({
 		attacked = threat.attacked,
 		inRange = threat.inRange,
-		heroDamage = Rules.HeroDamageUnsafe(heroDamaged, selfBeetles, loss),
+		heroDamage = Rules.HeroDamageUnsafe(heroDamaged, budgetBeetles, loss),
 		recent = Rules.Recent(now, bot._swarmUnsafeAt),
 		lowHp = Rules.LowHpRetreat(Fu.GetHP(bot), retreatDesireNow(bot)),
 		tower = bot:WasRecentlyDamagedByTower(Rules.UNSAFE_MEMORY),

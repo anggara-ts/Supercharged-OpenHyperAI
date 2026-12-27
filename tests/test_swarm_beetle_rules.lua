@@ -117,13 +117,20 @@ T.test(
 			string.find(T.read("bots/mode_farm_generic.lua"), 'swarm_beetle").ModeThink(bot, "farm")', 1, true) ~= nil,
 			"the farm Think hook"
 		)
-		-- Push (#602 round 2, game 273): after its hero hit, before the wave creep.
+		-- Push (#602 round 2, game 273): with no enemy hero near before the wave on the bot (Push.GatherAct "front"),
+		-- else after its hero hit; before the wave creep.
 		local push = T.read("bots/lib/systems/push.lua")
+		local frontAt = string.find(push, 'Push.GatherAct(bot, "front"', 1, true)
 		local heroAt = string.find(push, "bot:Action_AttackUnit(weakestEnemy, true)", 1, true)
-		local pushSwarmAt = string.find(push, 'swarm_beetle").ModeThink(', 1, true)
+		local firstAt = string.find(push, 'swarm_beetle").ModeThink(bot, swarmBy)', 1, true)
+		local secondAt = firstAt and string.find(push, 'swarm_beetle").ModeThink(bot, swarmBy)', firstAt + 1, true)
 		local creepAt = string.find(push, "local waveCreep = Push.WaveCreep(", 1, true)
-		T.ok(heroAt ~= nil and pushSwarmAt ~= nil and creepAt ~= nil, "the push Think hook")
-		T.ok(heroAt < pushSwarmAt and pushSwarmAt < creepAt, "below the hero hit, above the creeps")
+		T.ok(
+			frontAt ~= nil and heroAt ~= nil and firstAt ~= nil and secondAt ~= nil and creepAt ~= nil,
+			"the push hooks"
+		)
+		T.ok(firstAt < frontAt, "no hero near: before the wave on the bot")
+		T.ok(heroAt < secondAt and secondAt < creepAt, "a hero near: below the hero hit, above the creeps")
 		-- The tick before team roam's early returns, the hit line from its Think.
 		local getDesireAt = string.find(roam, "function GetDesire()", 1, true)
 		local tickAt = string.find(roam, 'swarm_beetle").Tick(bot)', 1, true)

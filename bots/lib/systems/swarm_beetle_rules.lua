@@ -118,7 +118,8 @@ function Rules.Recent(now, unsafeAt)
 	return unsafeAt ~= nil and now - unsafeAt < Rules.UNSAFE_MEMORY
 end
 
--- Unsafe from hero damage? heroDamaged: WasRecentlyDamagedByAnyHero(UNSAFE_MEMORY); selfBeetles: beetles on the bot;
+-- Unsafe from hero damage? heroDamaged: WasRecentlyDamagedByAnyHero(UNSAFE_MEMORY); selfBeetles: the most beetles on
+-- the bot over UNSAFE_MEMORY;
 -- hpLoss: the bot's HP lost over UNSAFE_MEMORY. Unverified whether the beetles' own bites read as hero damage (the
 -- damage is Weaver's): with beetles on the bot the read counts only when the bot lost more than they can bite (an
 -- unseen Weaver's hits on top). A hero the bot can see hitting it is the attacked / inRange read.
