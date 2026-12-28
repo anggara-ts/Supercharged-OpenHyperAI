@@ -109,9 +109,11 @@ local state = {
 	replies = {},
 	replyNextAt = -999,
 	replySaidAt = -999,
-	-- DotaTime() of the team's last "why nobody goes" line per reply key (Rules.RefusalAllowed: the same reason once
-	-- per 30 s, another one at once), no entry: not said yet.
+	-- DotaTime() when the team's last line per reply key is said (Rules.RefusalAllowed: the same line once per 30 s
+	-- unless the last line is 5 s old, another one at once), no entry: not said yet.
 	refusalAt = {},
+	-- The human's current ping burst (Rules.PingBurst: one line per burst), nil: none yet.
+	burst = nil,
 	-- A danger ping's back-off runs beside the order (it does not replace it).
 	danger = nil,
 	-- The last danger ping's spot, still watched for enemy heroes for DANGER_WATCH_AFTER seconds after its back-off
@@ -772,7 +774,7 @@ function Orders.Line(key)
 end
 
 -- `delay`: seconds to hold the line (a refusal waits for a repeated ping that would force the order). `extra`: the
--- fill-ins of a "what I do" line (AckLine), or nil.
+-- fill-ins of a "what I do" line (AckLine), or nil. Returns the queued reply.
 local function QueueReply(orderId, kind, speakerId, key, human, seconds, delay, extra)
 	local now = GameTime()
 	local at = math.max(now + (delay or 0), state.replyNextAt)
@@ -785,12 +787,14 @@ local function QueueReply(orderId, kind, speakerId, key, human, seconds, delay, 
 		text = ReplyText(key, human, seconds, extra),
 		at = at,
 	}
-	if key ~= nil and Rules.IsRefusalKey(key) then
-		-- Counts for the team's limit of this reason now; restored if the line is dropped unsaid (DropRefusals).
+	if key ~= nil then
+		-- Counts for the team's limit of this line now, at the time it is said; restored if a reason is dropped unsaid
+		-- (DropRefusals).
 		reply.prevRefusalAt = state.refusalAt[key]
-		state.refusalAt[key] = DotaTime()
+		state.refusalAt[key] = DotaTime() + (delay or 0)
 	end
 	state.replies[#state.replies + 1] = reply
+	return reply
 end
 
 -- A plain line from `speakerId`, in the same queue (spacing and fallback speaker) as the order replies: the `!wardrec`
@@ -803,13 +807,19 @@ local function QueueText(speakerId, text)
 		{ speakerId = speakerId, key = "wardrec", orderId = 0, kind = "wardrec", text = text, at = at }
 end
 
--- A repeated ping forced the order: the reasons not said yet are dropped (the bots go after all).
-local function DropRefusals()
+-- A repeated ping forced the order: the reasons for the ping before it (`orderId`, its order; nil: every order) not
+-- said yet are dropped (the bots go after all). Another order's line stays (live game 6ef1f7d, t=2836: a forced fog ping
+-- dropped the reason a move order that was lost a second before had queued). A dropped line opens its ping burst
+-- again, so the forced order says its own (Rules.PingBurst).
+local function DropRefusals(orderId)
 	local kept, nextAt = {}, -999
 	for _, reply in ipairs(state.replies) do
-		if Rules.IsRefusalKey(reply.key) then
+		if Rules.IsRefusalKey(reply.key) and (orderId == nil or reply.orderId == orderId) then
 			if reply.key ~= nil then
 				state.refusalAt[reply.key] = reply.prevRefusalAt
+			end
+			if reply.burst ~= nil then
+				reply.burst.replied = false
 			end
 			Log("- drop id=%d kind=%s reply=%s why=forced", reply.orderId, reply.kind, reply.key)
 		else
@@ -990,6 +1000,8 @@ local function DecideDangerReply(order, ended)
 		now = DotaTime(),
 		ended = ended,
 		chainReplied = next(order.acked or {}) ~= nil,
+		burstReplied = order.burst ~= nil and order.burst.replied,
+		nearest = order.nearest,
 		lastRefusalAt = state.refusalAt,
 	})
 	if reply == "wait" then
@@ -1000,9 +1012,14 @@ local function DecideDangerReply(order, ended)
 	if reply ~= nil then
 		order.acked = order.acked or {}
 		order.acked[reply.id] = true
-		QueueReply(order.id, order.kind, reply.id, reply.key, order.from, nil, nil, { lane = reply.lane })
+		local queuedReply =
+			QueueReply(order.id, order.kind, reply.id, reply.key, order.from, nil, nil, { lane = reply.lane })
+		if order.burst ~= nil then
+			order.burst.replied = true
+			queuedReply.burst = order.burst
+		end
 		speaker = MemberById(reply.id)
-		for _, item in ipairs(why == "moved" and moved or defenders) do
+		for _, item in ipairs(why == "moved" and moved or why == "noted" and { order.nearest } or defenders) do
 			if item.id == reply.id then
 				dist = item.dist
 			end
@@ -1351,8 +1368,11 @@ end
 -- map ping there: the human went to the corner it was pinged at.
 local function SayCorner(order, speakerId, wait)
 	local key = wait > 0 and "tormentor-moves" or "tormentor-moved"
-	QueueReply(order.id, order.kind, speakerId, key, order.from, wait, nil, { lane = order.lane })
-	state.replies[#state.replies].ping = order.tormentor.spot
+	local reply = QueueReply(order.id, order.kind, speakerId, key, order.from, wait, nil, { lane = order.lane })
+	reply.ping = order.tormentor.spot
+	if order.burst ~= nil then
+		order.burst.replied = true
+	end
 end
 
 -- Another ping at the Tormentor while the team is on its way: the same order goes on, longer (and forced when it was
@@ -1485,34 +1505,39 @@ local function KeepTormentor(order, tickBot)
 	end
 end
 
--- Nobody can go: the nearest bot and why it can't (dead bots: the first one back), from Rules.PickResponders'
--- decisions.
+-- Nobody can go: which bot says why (Rules.PickRefuser), from Rules.PickResponders' decisions: the nearest bot's reason
+-- (dead bots: the first one back), else the nearest bot that has one it can name, else "Too far". A bot busy with
+-- something says what (game 078: "Going Roshan" for a Roshan gather; 2026-12-27: "Farming", "Fighting", ...), with its
+-- lane for a push or defend (Rules.BusyKey).
 local function NearestRefuser(decisions, unitById)
-	local nearest = nil
+	local list = {}
 	for _, d in ipairs(decisions) do
 		local unit = unitById[d.id]
 		if unit ~= nil then
-			if nearest == nil or d.dist < nearest.dist then
-				nearest = d
-			elseif
-				d.dist == math.huge
-				and nearest.dist == math.huge
-				and unit:GetRespawnTime() < unitById[nearest.id]:GetRespawnTime()
-			then
-				nearest = d
-			end
+			list[#list + 1] = { d = d, unit = unit, respawn = d.dist == math.huge and unit:GetRespawnTime() or 0 }
 		end
 	end
-	if nearest == nil then
-		return nil
+	table.sort(list, function(a, b)
+		if a.d.dist ~= b.d.dist then
+			return a.d.dist < b.d.dist
+		end
+		if a.respawn ~= b.respawn then
+			return a.respawn < b.respawn
+		end
+		return a.d.id < b.d.id
+	end)
+	local refusers = {}
+	for _, item in ipairs(list) do
+		local d = item.d
+		local lane = type(d.state) == "string" and d.state:match("^busy:%a+%-(%a+)$") or nil
+		refusers[#refusers + 1] = {
+			id = d.id,
+			key = Rules.RefuserKey(d.state, d.answer),
+			seconds = d.state == "dead" and item.unit:GetRespawnTime() or nil,
+			lane = LANE_OF[lane or ""] ~= nil and lane or nil,
+		}
 	end
-	-- A bot busy with something says what (game 078: "Going Roshan" for a Roshan gather; 2026-12-27: "Farming",
-	-- "Fighting", ...), with its lane for a push or defend (Rules.BusyKey). Only too far and busy with nothing it can
-	-- name: no line (Rules.RefuserKey; key nil, the order line prints reply=quiet-far).
-	local key = Rules.RefuserKey(nearest.state, nearest.answer)
-	local seconds = nearest.state == "dead" and unitById[nearest.id]:GetRespawnTime() or nil
-	local lane = type(nearest.state) == "string" and nearest.state:match("^busy:%a+%-(%a+)$") or nil
-	return { id = nearest.id, key = key, seconds = seconds, lane = LANE_OF[lane or ""] ~= nil and lane or nil }
+	return Rules.PickRefuser(refusers)
 end
 
 -- How long until `unit` can be at `loc` (a dead bot: its respawn, then the walk from the fountain, roughly).
@@ -1695,6 +1720,12 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		-- The bots near the spot that a tower defence keeps (not asked, Rules.IsDefendState): one may answer with its
 		-- busy line when the ping moves nobody (DecideDangerReply, 2026-12-24).
 		order.defenders = {}
+		-- The nearest living bot says "Noted" when the ping moves nobody and no defender answers (Rules.DangerReply).
+		for _, d in ipairs(decisions) do
+			if d.dist ~= math.huge and (order.nearest == nil or d.dist < order.nearest.dist) then
+				order.nearest = { id = d.id, dist = d.dist }
+			end
+		end
 		for _, d in ipairs(decisions) do
 			if d.answer == "ignore" and Rules.IsDefendState(d.state) then
 				order.defenders[#order.defenders + 1] = { id = d.id, dist = d.dist, state = d.state }
@@ -1721,33 +1752,52 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			dist = distById[id],
 		}
 	end
-	-- Replies (Rules.ReplyPlan): one reason only when nobody goes, "Wait a sec, after this fight" when the bots that
-	-- would go are fighting first. A bot that goes says what it does ("Pushing bot", Rules.AckKey) at its first obey
-	-- (NoteObey), not here.
+	-- Replies (Rules.ReplyPlan; maintainer, 2026-12-28: "yes please respond any ping whether it is rejected, queued, or
+	-- followed up"): one line per ping burst (Rules.PingBurst), said on this tick: the first bot that goes says what it
+	-- does ("Pushing bot", Rules.AckKey; the others at their first obey, NoteObey), a queued bot why it waits ("Wait a
+	-- sec, after this fight"), or one bot why nobody goes. A danger ping answers later (DecideDangerReply).
+	local burst = nil
+	if via == "ping" or via == "insist" then
+		burst = Rules.PingBurst(state.burst, DotaTime())
+		state.burst = burst
+	end
+	order.burst = burst
 	local refuser = nil
 	if verdict == "refuse" and why == "nobody-free" and kind ~= "danger" then
 		refuser = NearestRefuser(decisions, unitById)
 	end
 	local replyKey, replies = "none", {}
-	if refuser ~= nil and refuser.key == nil then
-		replyKey = "quiet-far"
-	end
 	local tickId = tickBot ~= nil and tickBot:GetPlayerID() or nil
-	local _, ackFill = AckLine(order)
+	local ackKey, ackFill = AckLine(order)
+	local ack = nil
+	if verdict == "go" and kind ~= "danger" and tormentorWait == 0 and obey[1] ~= nil and not order.acked[obey[1]] then
+		ack = { id = obey[1], key = ackKey }
+	end
 	local queued = {}
 	for _, id in ipairs(queue) do
-		queued[#queued + 1] = { id = id, why = queueWhy[id] }
+		local unit = unitById[id]
+		local dead = queueWhy[id] == "dead" and unit ~= nil and not unit:IsNull()
+		queued[#queued + 1] = { id = id, why = queueWhy[id], seconds = dead and unit:GetRespawnTime() or nil }
 	end
-	local plan = Rules.ReplyPlan(kind, verdict, why, refuser, {
+	local plan, quiet = Rules.ReplyPlan(kind, verdict, why, refuser, {
 		now = DotaTime(),
 		lastRefusalAt = state.refusalAt,
 		queued = queued,
+		ack = ack,
+		burstReplied = burst ~= nil and burst.replied,
 	})
 	for _, line in ipairs(plan) do
 		local speakerId = line.id or tickId
 		-- A busy bot's "Pushing <lane>" names its own lane, not the order's.
 		local fill = line.lane ~= nil and { lane = line.lane } or ackFill
-		QueueReply(order.id, kind, speakerId, line.key, human, line.seconds, line.delay, fill)
+		local reply = QueueReply(order.id, kind, speakerId, line.key, human, line.seconds, line.delay, fill)
+		if ack ~= nil and line.id == ack.id and line.key == ack.key then
+			order.acked[ack.id] = true
+		end
+		if burst ~= nil then
+			burst.replied = true
+			reply.burst = burst
+		end
 		if replyKey == "none" then
 			replyKey = line.key
 		end
@@ -1771,6 +1821,10 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		extra = " affected=" .. NamesOf(obey) .. " wave=" .. tostring((found or {}).waveSide or "-")
 	elseif kind == "tormentor" then
 		extra = string.format(" in=%.0f", tormentorWait)
+	end
+	if quiet ~= nil then
+		-- Why a ping that had a line says nothing: its burst spoke already, or the same line was just said.
+		extra = extra .. " quiet=" .. quiet
 	end
 	Log(
 		"%s order kind=%s from=%s via=%s tier=%s count=%d lane=%s target=%s verdict=%s why=%s responders=%s queued=%s reply=%s need=%s until=%.0f at=%.0f,%.0f id=%d%s replies=%s cands=%s",
@@ -2114,7 +2168,7 @@ local function StartPingOrder(human, ping, tickBot)
 		-- this chain don't say it again. A danger ping is never forced, so it drops nothing (a defender's busy line
 		-- stays the chain's one reply).
 		if kind ~= "danger" then
-			DropRefusals()
+			DropRefusals(prev.orderId)
 		end
 		acked = prev.acked
 	end
@@ -2146,6 +2200,7 @@ local function StartPingOrder(human, ping, tickBot)
 			current.acked[id] = true
 		end
 	end
+	current.orderId = order ~= nil and order.id or nil
 	state.prevPing = current
 end
 

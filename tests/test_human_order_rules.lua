@@ -574,17 +574,15 @@ T.test(
 		T.eq(R.BusyKey("busy:push-left"), "busy", "not a lane")
 		T.eq(R.BusyKey("busy:something-new"), "busy", "a mode with no line: can't now")
 		T.ok(R.IsRefusalKey("busy-roshan") and R.IsRefusalKey("busy-push"), "busy lines are reasons")
-		-- The same reason at most once per 30s per team.
-		T.eq(
-			#R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 920, lastRefusalAt = { outnumbered = 900 } }),
-			0,
-			"20s later: quiet"
-		)
-		T.eq(
-			#R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 930, lastRefusalAt = { outnumbered = 900 } }),
-			1,
-			"30s later"
-		)
+		-- The same reason at most once per 30s per team, while the team spoke in the last 5 s.
+		T.eq(#R.ReplyPlan("push", "refuse", "outnumbered", nil, {
+			now = 920,
+			lastRefusalAt = { outnumbered = 900, busy = 917 },
+		}), 0, "20s later, another line 3 s ago: quiet")
+		T.eq(#R.ReplyPlan("push", "refuse", "outnumbered", nil, {
+			now = 930,
+			lastRefusalAt = { outnumbered = 900, busy = 927 },
+		}), 1, "30s later")
 		T.ok(R.RefusalAllowed(0, nil), "the first one")
 		T.ok(R.IsRefusalKey("too-early") and R.IsRefusalKey("busy"), "reasons")
 		T.ok(not R.IsRefusalKey("on-my-way") and not R.IsRefusalKey("which_lane"), "not reasons")
@@ -595,69 +593,198 @@ T.test(
 	end
 )
 
+-- Replays pings through the rules the way human_orders.lua Orders.Start uses them: a burst (Rules.PingBurst), the plan
+-- (Rules.ReplyPlan) and the team's record of when each line is said. `ping(t, verdict, why, extra)` returns the key
+-- said for that ping, or "none" and why it was quiet.
+local function ReplySim(R)
+	local sim = { rec = {}, burst = nil, lines = {} }
+	function sim.ping(t, verdict, why, extra)
+		extra = extra or {}
+		sim.burst = R.PingBurst(sim.burst, t)
+		local plan, quiet = R.ReplyPlan(extra.kind or "move", verdict, why, extra.refuser, {
+			now = t,
+			lastRefusalAt = sim.rec,
+			queued = extra.queued,
+			ack = extra.ack,
+			burstReplied = sim.burst.replied,
+		})
+		local line = plan[1]
+		if line == nil then
+			return "none", quiet
+		end
+		sim.rec[line.key] = t + (line.delay or 0)
+		sim.burst.replied = true
+		sim.lines[#sim.lines + 1] = line.key
+		return line.key
+	end
+	return sim
+end
+
 -- Live game 6ef1f7d, 26:26 (maintainer, 2026-12-28: "they didn't respond to my roshan ping"): Undying said "Too weak for
 -- the Tormentor" for a ping at t=1569, and the three Roshan pings at t=1576, 1581 and 1586 were refused too-weak-roshan
--- with reply=none: the team's one 30 s limit covered every reason. Now each reason has its own limit.
-T.test("human orders: another reason is said at once, the same reason once per 30 s (live game 6ef1f7d)", function()
-	local R = rules()
-	local said = {}
-	local function Ping(kind, why, now, refuser)
-		local plan = R.ReplyPlan(kind, "refuse", why, refuser, { now = now, lastRefusalAt = said })
-		for _, line in ipairs(plan) do
-			said[line.key] = now
-		end
-		return plan[1] ~= nil and plan[1].key or "none"
+-- with reply=none: the team's one 30 s limit covered every reason. Now each line has its own limit, and a ping more
+-- than 5 s after the team's last line always gets one (maintainer, 2026-12-28).
+T.test(
+	"human orders: another reason is said at once, the same one again after 5 s quiet (live game 6ef1f7d)",
+	function()
+		local R = rules()
+		local sim = ReplySim(R)
+		T.eq(
+			sim.ping(1569.4, "refuse", "too-weak-tormentor", { kind = "tormentor" }),
+			"too-weak-tormentor",
+			"Tormentor"
+		)
+		T.eq(
+			sim.ping(1576.1, "refuse", "too-weak-roshan", { kind = "rosh" }),
+			"too-weak-roshan",
+			"Roshan 7 s later: said"
+		)
+		local key, quiet = sim.ping(1581.4, "refuse", "too-weak-roshan", { kind = "rosh" })
+		T.eq(key, "none", "the same Roshan line, 2 s after it was said: quiet")
+		T.eq(quiet, "limit", "why: the limit")
+		T.eq(
+			sim.ping(1585.8, "refuse", "too-weak-roshan", { kind = "rosh" }),
+			"too-weak-roshan",
+			"7 s after it: said again"
+		)
+		T.eq(#sim.lines, 3, "three lines for four pings")
+		T.ok(R.RefusalAllowed(1590, { busy = 1588 }, "outnumbered"), "a line never said")
+		T.ok(not R.RefusalAllowed(1590, { busy = 1588 }, "busy"), "the one said 2 s ago")
+		T.ok(R.RefusalAllowed(1600, { busy = 1588 }, "busy"), "the same one, the team quiet for 12 s")
+		T.ok(not R.RefusalAllowed(1600, { busy = 1588, noted = 1597 }, "busy"), "another line 3 s ago: quiet")
+		T.ok(R.RefusalAllowed(1618, { busy = 1588, noted = 1617 }, "busy"), "30 s after it: always")
+		T.ok(R.RefusalAllowed(1590, nil, "busy"), "no record yet")
+		-- A danger ping's busy line has its own limit too.
+		local defenders = { { id = 14, dist = 800, state = "busy:defend-mid" } }
+		local reply, why = R.DangerReply({
+			moved = {},
+			pending = 0,
+			defenders = defenders,
+			now = 1590,
+			lastRefusalAt = { ["too-weak-roshan"] = 1588.8 },
+		})
+		T.eq(reply ~= nil and reply.key, "busy-defend", "a Roshan line 1 s before: still said")
+		T.eq(why, "busy")
 	end
-	T.eq(Ping("tormentor", "too-weak-tormentor", 1569), "too-weak-tormentor", "the Tormentor refusal")
-	T.eq(Ping("rosh", "too-weak-roshan", 1576), "too-weak-roshan", "the Roshan refusal 7 s later: said")
-	T.eq(Ping("rosh", "too-weak-roshan", 1581), "none", "the same Roshan refusal 5 s later: silent")
-	T.eq(Ping("rosh", "too-weak-roshan", 1586), "none", "and 10 s later: silent")
-	T.eq(Ping("tormentor", "too-weak-tormentor", 1590), "none", "the Tormentor one again within 30 s: silent")
-	T.eq(Ping("push", "nobody-free", 1590, nil), "busy", "a third reason: said")
-	T.eq(Ping("rosh", "too-weak-roshan", 1606), "too-weak-roshan", "30 s after the first Roshan line: said again")
-	T.ok(R.RefusalAllowed(1590, said, "outnumbered"), "a reason never said")
-	T.ok(not R.RefusalAllowed(1590, said, "busy"), "the one just said")
-	T.ok(R.RefusalAllowed(1590, nil, "busy"), "no record yet")
-	-- A danger ping's busy line has its own limit too.
-	local defenders = { { id = 14, dist = 800, state = "busy:defend-mid" } }
-	local reply, why =
-		R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 1590, lastRefusalAt = said })
-	T.eq(reply ~= nil and reply.key, "busy-defend", "a Tormentor and a Roshan line before it: still said")
-	T.eq(why, "busy")
-end)
+)
 
 -- Live game 6ef1f7d, 47:15 (t=2835): the human pinged during a fight; Bloodseeker queued
 -- (cands=bloodseeker:queue/in-fight), the order line said verdict=queue reply=none and the ping looked ignored.
--- Maintainer, 2026-12-28: "yea that will make user ensure their ping is heard. "Wait a sec, after this fight"".
-T.test("human orders: a ping the bots take after their fight is answered (live game 6ef1f7d, 47:15)", function()
+-- Maintainer, 2026-12-28: "yea that will make user ensure their ping is heard. "Wait a sec, after this fight"", and
+-- "yes please respond any ping whether it is rejected, queued, or followed up".
+T.test("human orders: a queued ping says why the bot waits (live game 6ef1f7d, 47:15)", function()
 	local R = rules()
-	local said = {}
 	local fighting = { { id = 7, why = "in-fight" } }
-	local plan = R.ReplyPlan("fog", "queue", "agree", nil, { now = 2835, lastRefusalAt = said, queued = fighting })
+	local plan = R.ReplyPlan("fog", "queue", "agree", nil, { now = 2835, lastRefusalAt = {}, queued = fighting })
 	T.eq(#plan, 1, "one line")
 	T.eq(plan[1].key, "queued-fight", "after this fight")
 	T.eq(plan[1].id, 7, "the bot that queued says it")
 	T.eq(plan[1].delay, 0, "at once: the human sees the ping is heard")
-	said[plan[1].key] = 2835
-	-- The first bot that waits for a fight speaks, after a dead one queued ahead of it.
-	local mixed = { { id = 3, why = "dead" }, { id = 8, why = "in-fight" }, { id = 9, why = "in-fight" } }
-	plan = R.ReplyPlan("gank", "queue", "agree", nil, { now = 2840, lastRefusalAt = {}, queued = mixed })
-	T.eq(plan[1] ~= nil and plan[1].id, 8, "the first fighter")
-	-- The same line within 30 s: quiet; after 30 s: said again; another reason is not held by it.
-	T.eq(#R.ReplyPlan("fog", "queue", "agree", nil, { now = 2845, lastRefusalAt = said, queued = fighting }), 0, "10 s")
-	T.eq(#R.ReplyPlan("fog", "queue", "agree", nil, { now = 2865, lastRefusalAt = said, queued = fighting }), 1, "30 s")
-	T.eq(R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 2840, lastRefusalAt = said })[1].key, "outnumbered")
-	-- A queue with nobody in a fight (dead or channelling bots of a forced order): no line, as before.
-	local dead = { { id = 3, why = "dead" }, { id = 4, why = "channel" } }
-	T.eq(#R.ReplyPlan("push", "queue", "forced", nil, { now = 2840, queued = dead }), 0, "no fight: no line")
+	-- The bot that comes soonest speaks: a fighter before a teleport, a low bot and a dead one.
+	local mixed = {
+		{ id = 3, why = "dead", seconds = 20 },
+		{ id = 5, why = "low-hp" },
+		{ id = 4, why = "channel" },
+		{ id = 8, why = "in-fight" },
+	}
+	plan = R.ReplyPlan("gank", "queue", "agree", nil, { now = 2840, queued = mixed })
+	T.eq(plan[1].id, 8, "the fighter")
+	plan = R.ReplyPlan("push", "queue", "forced", nil, { now = 2840, queued = { mixed[1], mixed[2], mixed[3] } })
+	T.eq(plan[1].key, "queued-channel", "a teleport: after this TP")
+	plan = R.ReplyPlan("push", "queue", "forced", nil, { now = 2840, queued = { mixed[1], mixed[2] } })
+	T.eq(plan[1].key, "low-hp", "a low bot: Low HP")
+	plan = R.ReplyPlan("push", "queue", "forced", nil, { now = 2840, queued = { mixed[1] } })
+	T.eq(plan[1].key, "dead", "a dead bot: Dead, back in 20s")
+	T.eq(plan[1].seconds, 20, "with its respawn")
 	T.eq(#R.ReplyPlan("push", "queue", "forced", nil, { now = 2840 }), 0, "no queued list: no line")
-	-- A reason with a per-reason limit (Rules.IsRefusalKey), and a line in every language.
-	T.ok(R.IsRefusalKey("queued-fight"), "counted in the per-reason record, dropped by a forced ping")
+	T.eq(#R.ReplyPlan("push", "queue", "x", nil, { queued = { { id = 1, why = "not-asked" } } }), 0, "no line for it")
+	-- Lines in every language; they count in the record and a forced ping drops them (Rules.IsRefusalKey).
 	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
 	T.eq(Lines.Get("en", "queued-fight", "Enigma"), "Wait a sec, after this fight", "what the player reads")
-	for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
-		T.ok(Lines[locale]["queued-fight"] ~= nil, locale .. " has the line")
+	T.eq(Lines.Get("en", "queued-channel", "Enigma"), "Wait a sec, after this TP")
+	T.eq(Lines.Get("en", "dead", "Enigma", 20), "Dead, back in 20s")
+	for _, key in ipairs({ "queued-fight", "queued-channel", "too-far", "noted" }) do
+		T.ok(R.IsRefusalKey(key), key .. ": a reason line")
+		for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
+			T.ok(Lines[locale][key] ~= nil, locale .. " has " .. key)
+		end
 	end
+	-- The 47:15 pings replayed (ids 40-42): a move order the bots take (On my way at once), Bloodseeker queued for his
+	-- fight a second later, then the repeat of that ping: one burst, one line.
+	local sim = ReplySim(R)
+	T.eq(sim.ping(2834.2, "go", "agree", { ack = { id = 2, key = "on-my-way" } }), "on-my-way", "the first ping")
+	local key, quiet = sim.ping(2835.2, "queue", "agree", { kind = "fog", queued = fighting })
+	T.eq(key, "none", "the next ping of the burst")
+	T.eq(quiet, "burst", "why: the burst spoke")
+	T.eq(sim.ping(2836.4, "go", "forced", { kind = "fog", ack = { id = 3, key = "on-my-way" } }), "none", "its repeat")
+	T.eq(#sim.lines, 1, "one line")
+end)
+
+-- Live game 6ef1f7d, 49:02 (t=2942): a push ping on their bottom barracks, verdict=refuse why=nobody-free
+-- reply=quiet-far: the nearest bot (Necrophos, far:11927, farming with nothing it could name) said nothing while
+-- Undying and the others defended top. Maintainer, 2026-12-28: "yes please respond any ping".
+T.test("human orders: a refused ping always gets one line (live game 6ef1f7d, 49:02)", function()
+	local R = rules()
+	local necro = { id = 1, key = nil }
+	local undying = { id = 2, key = "busy-defend", lane = "top" }
+	local puck = { id = 3, key = "busy" }
+	T.eq(R.PickRefuser({ necro, puck, undying }).id, 2, "the nearest bot with a reason it can name: Undying")
+	T.eq(R.PickRefuser({ necro, puck, undying }).key, "busy-defend", "Defending top")
+	T.eq(R.PickRefuser({ undying, necro }).id, 2, "the nearest says its own")
+	T.eq(R.PickRefuser({ puck, undying }).key, "busy", "the nearest's own line first, as before")
+	local far = R.PickRefuser({ necro, puck })
+	T.eq(far.id, 1, "nobody names a reason: the nearest")
+	T.eq(far.key, "too-far", "Too far")
+	T.eq(R.PickRefuser({}), nil, "no bot")
+	local plan = R.ReplyPlan("push", "refuse", "nobody-free", R.PickRefuser({ necro, undying }), { now = 2942 })
+	T.eq(plan[1].key, "busy-defend", "planned")
+	T.eq(plan[1].lane, "top", "with its lane")
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(Lines.Get("en", "too-far", "Enigma"), "Too far")
+	-- An X-ping that moves nobody, with no defender near: the nearest bot says "Noted".
+	local reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = {}, nearest = { id = 4, dist = 900 } })
+	T.eq(reply ~= nil and reply.key, "noted", "Noted")
+	T.eq(reply.id, 4, "the nearest bot")
+	T.eq(why, "noted")
+	T.eq(Lines.Get("en", "noted", "Enigma"), "Noted")
+	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = {}, nearest = { id = 4 }, burstReplied = true })
+	T.eq(reply, nil, "its burst spoke already")
+	T.eq(why, "burst")
+end)
+
+-- Live game 6ef1f7d, 51:43-51:56 (t=3103-3116): ten pings in 13 s near the bottom barracks during a fight at mid (ids
+-- 55-64: move and fog, ask then force near and force all). Each order was replaced by the next within 1-2 s, before any
+-- bot's first obey, so nobody said a word. Now the first ping says its line on its order tick, and the burst says no
+-- more.
+T.test("human orders: a burst of ten pings says one line, at its first ping (live game 6ef1f7d, 51:43)", function()
+	local R = rules()
+	local sim = ReplySim(R)
+	local pings = {
+		{ 3102.6, "queue", "agree", { queued = { { id = 2, why = "in-fight" } } } },
+		{ 3103.7, "go", "forced", { ack = { id = 3, key = "on-my-way" } } },
+		{ 3105.1, "go", "agree", { kind = "fog", ack = { id = 2, key = "on-my-way" } } },
+		{ 3106.2, "go", "forced", { kind = "fog", ack = { id = 3, key = "on-my-way" } } },
+		{ 3108.2, "queue", "agree", { kind = "fog", queued = { { id = 3, why = "in-fight" } } } },
+		{ 3109.2, "queue", "agree", { queued = { { id = 3, why = "in-fight" } } } },
+		{ 3110.8, "go", "forced", { ack = { id = 2, key = "on-my-way" } } },
+		{ 3113.4, "go", "forced", { ack = { id = 4, key = "on-my-way" } } },
+		{ 3114.6, "go", "forced", { ack = { id = 3, key = "on-my-way" } } },
+		{ 3115.8, "go", "forced", { ack = { id = 4, key = "on-my-way" } } },
+	}
+	local said = {}
+	for i, ping in ipairs(pings) do
+		said[i] = sim.ping(ping[1], ping[2], ping[3], ping[4])
+	end
+	T.eq(said[1], "queued-fight", "the first ping: Wait a sec, after this fight, at once")
+	for i = 2, #pings do
+		T.eq(said[i], "none", "ping " .. i .. ": the burst spoke")
+	end
+	T.eq(#sim.lines, 1, "one line for ten pings")
+	-- A ping more than 5 s after the last one starts a new burst.
+	T.eq(sim.ping(3121, "go", "agree", { ack = { id = 2, key = "pushing" } }), "pushing", "a new burst")
+	T.eq(R.PingBurst({ lastPingAt = 100, replied = true }, 105).replied, true, "5 s: the same burst")
+	T.eq(R.PingBurst({ lastPingAt = 100, replied = true }, 105.1).replied, false, "more than 5 s: a new one")
+	T.eq(R.PingBurst(nil, 100).replied, false, "the first ping")
 end)
 
 -- Maintainer, game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my way' (when checking fog),
@@ -1215,7 +1342,7 @@ T.test("human orders: an X-ping gets one reply, from the nearest bot it moved", 
 		pending = 0,
 		defenders = defenders,
 		now = 900,
-		lastRefusalAt = { ["busy-defend"] = 890 },
+		lastRefusalAt = { ["busy-defend"] = 890, ["on-my-way"] = 897 },
 	})
 	T.eq(reply, nil, "a reason 10 s ago: quiet")
 	T.eq(why, "limit", "why: limit")
@@ -1301,10 +1428,10 @@ T.test("human orders: an X-ping that moves nobody gets one tower defender's busy
 	T.eq(order.reply, "busy-defend", "decided at the start")
 	T.eq(#Orders.state.replies, 1, "one reply")
 	T.eq(Orders.state.replies[1].speakerId, bots[3]:GetPlayerID(), "the defender nearest the spot")
-	-- Another X-ping 10 s later: the team's refusal limit keeps it quiet.
-	T.stub.time = 910
+	-- Another X-ping 3 s later: the same ping burst, which has its line (Rules.PingBurst).
+	T.stub.time = 903
 	local second = Orders.Start("danger", "ping", human, loc, {}, bots[1], "ask", 1, nil)
-	T.eq(second.reply, "none", "no second busy line within 30 s")
+	T.eq(second.reply, "none", "no second busy line in the burst")
 	T.eq(#Orders.state.replies, 1, "only the first one queued")
 end)
 
@@ -1482,7 +1609,11 @@ end
 T.test("human orders: a request that every bot leaves at once is answered (game 253 t=796)", function()
 	local Orders, order, verdict = LostOrder({ enemies = 3 })
 	T.eq(verdict, "go", "three bots could come")
-	T.eq(#Orders.state.replies, 0, "nothing said yet")
+	-- The first bot that goes says it on the order tick (maintainer, 2026-12-28: "yes please respond any ping"); it
+	-- is said here, so the reason below is the only line in the queue.
+	T.eq(#Orders.state.replies, 1, "the first bot that goes says it at once")
+	T.eq(Orders.state.replies[1].key, "attacking", "Attacking <hero>")
+	table.remove(Orders.state.replies, 1)
 	for slot = 1, 3 do
 		T.ok(order.bots[GetTeamMember(slot):GetPlayerID()] ~= nil, "slot " .. slot .. " was picked")
 		T.eq(Orders.AssembleDesire(GetTeamMember(slot)), nil, "slot " .. slot .. " alone against three")
@@ -1514,7 +1645,8 @@ T.test("human orders: a request that every bot leaves at once is answered (game 
 		Orders.AssembleDesire(GetTeamMember(slot))
 	end
 	T.eq(Printed("order-lost id=" .. second.id .. " kind=gank tier=ask reply=none"), 1, "the refusal limit")
-	T.eq(#Orders.state.replies, 0)
+	T.eq(#Orders.state.replies, 1, "only the second order's Attacking line")
+	T.eq(Orders.state.replies[1].key, "attacking")
 end)
 
 -- Live game 6ef1f7d, 26:26: another reason said 7 s before does not keep a lost order's reply quiet, and the team's
@@ -1525,9 +1657,41 @@ T.test("human orders: the refusal limit is per reason in the live module (live g
 		Orders.AssembleDesire(GetTeamMember(slot))
 	end
 	T.eq(Printed("order-lost id=" .. order.id .. " kind=gank tier=ask reply=outnumbered"), 1, "answered")
-	T.eq(#Orders.state.replies, 1, "one line queued")
+	T.eq(#Orders.state.replies, 2, "the Attacking line at the order, then the reason")
+	T.eq(Orders.state.replies[2].key, "outnumbered")
 	T.eq(Orders.state.refusalAt["too-weak-tormentor"], 789, "the other reason's time kept")
-	T.eq(Orders.state.refusalAt.outnumbered, 796, "this reason's time")
+	T.eq(Orders.state.refusalAt.outnumbered, 799, "this reason's time: when it is said, 3 s after the ping")
+	T.eq(Orders.state.refusalAt.attacking, 796, "the Attacking line: at once")
+end)
+
+-- Live game 6ef1f7d, 51:43-51:56: ten pings in 13 s, each order replaced by the next before any bot's first obey; no
+-- line was said. In the module: the first order says its line on its order tick, the next nine say nothing and print
+-- quiet=burst on their order line.
+T.test("human orders: ten pings replaced one after another say one line (live game 6ef1f7d, 51:43)", function()
+	local Orders, order = LostOrder({ enemies = 2 })
+	T.eq(#Orders.state.replies, 1, "the first ping's line")
+	T.eq(Orders.state.replies[1].orderId, order.id, "for the first order")
+	local times = { 797.1, 798.5, 799.6, 801.6, 802.6, 804.2, 806.8, 808, 809.2 }
+	for i, time in ipairs(times) do
+		T.stub.time = time
+		local via, tier, count = "ping", "ask", 1
+		if i % 2 == 1 then
+			via, tier, count = "insist", i > 5 and "force-all" or "force-near", 2
+		end
+		Orders.Start("gank", via, GetTeamMember(5), order.loc, {
+			target = order.target,
+			targetId = order.targetId,
+		}, GetTeamMember(1), tier, count, nil)
+	end
+	T.eq(#Orders.state.replies, 1, "still one line")
+	T.eq(Printed("quiet=burst"), #times, "every later order line says why it is quiet")
+	-- More than 5 s after the last ping: a new burst, its own line.
+	T.stub.time = 815
+	Orders.Start("gank", "ping", GetTeamMember(5), order.loc, {
+		target = order.target,
+		targetId = order.targetId,
+	}, GetTeamMember(1), "ask", 1, nil)
+	T.eq(#Orders.state.replies, 2, "a new burst speaks")
 end)
 
 T.test("human orders: a request that a bot started on is not answered as lost", function()
@@ -2539,7 +2703,7 @@ T.test("human orders: the team gathers at the Tormentor, hits it and knows when 
 	ping(TORMENTOR.x, TORMENTOR.y, true)
 	local order = Orders.state.order
 	T.eq(order.lane, "bot", "200 s left: this corner")
-	T.eq(#Orders.state.replies, 0, "each bot says its own line when it goes")
+	T.eq(#Orders.state.replies, 1, "the first bot says its line at once; the others when they go")
 	local attacked, moved = {}, {}
 	for slot = 1, 4 do
 		bots[slot].Action_AttackUnit = function(_, unit)

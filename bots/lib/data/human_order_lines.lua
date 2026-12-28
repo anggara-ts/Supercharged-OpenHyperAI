@@ -6,7 +6,8 @@
 -- bot say one short reason from this file (at most once per 30s per team); a bot busy with a team call gives that
 -- call's words (busy-roshan / busy-push / busy-defend, game 078), any other busy bot what it is doing (busy-farm
 -- "Farming", busy-fight "Fighting", ...: Rules.BusyKey, maintainer 2026-12-27; queued-fight "Wait a sec, after this
--- fight" when the bots that would go fight first, maintainer 2026-12-28). {name} is the human's hero (the
+-- fight" when the bots that would go fight first, "Too far" when nobody can name a reason, "Noted" for an X-ping that
+-- moves nobody: maintainer 2026-12-28, "yes please respond any ping"). {name} is the human's hero (the
 -- replies to a command), {s} the seconds until a dead bot respawns, {lane} the lane (lane_top / lane_mid / lane_bot of
 -- the same language), {target} the enemy hero's display name, {cmd} the command word the human typed (which_lane:
 -- `!def` for a defend, `!push` when none is given).
@@ -46,6 +47,9 @@ local Lines = {
 		["busy-defend"] = "Defending {lane}",
 		["busy-fight"] = "Fighting",
 		["queued-fight"] = "Wait a sec, after this fight",
+		["queued-channel"] = "Wait a sec, after this TP",
+		["too-far"] = "Too far",
+		noted = "Noted",
 		["busy-farm"] = "Farming",
 		["busy-laning"] = "Laning",
 		["busy-rune"] = "Getting the rune",
@@ -94,6 +98,9 @@ local Lines = {
 		["busy-defend"] = "去守{lane}",
 		["busy-fight"] = "正在打架",
 		["queued-fight"] = "等一下，打完这波",
+		["queued-channel"] = "等一下，传送完就来",
+		["too-far"] = "太远了",
+		noted = "收到",
 		["busy-farm"] = "在刷钱",
 		["busy-laning"] = "在对线",
 		["busy-rune"] = "去拿神符",
@@ -142,6 +149,9 @@ local Lines = {
 		["busy-defend"] = "Защищаю {lane}",
 		["busy-fight"] = "Я в бою",
 		["queued-fight"] = "Секунду, после этой драки",
+		["queued-channel"] = "Секунду, после телепорта",
+		["too-far"] = "Слишком далеко",
+		noted = "Принято",
 		["busy-farm"] = "Фармлю",
 		["busy-laning"] = "Стою на линии",
 		["busy-rune"] = "Иду за руной",
@@ -190,6 +200,9 @@ local Lines = {
 		["busy-defend"] = "{lane}を防衛",
 		["busy-fight"] = "戦闘中",
 		["queued-fight"] = "ちょっと待って、この戦闘の後で",
+		["queued-channel"] = "ちょっと待って、TPの後で",
+		["too-far"] = "遠すぎる",
+		noted = "了解",
 		["busy-farm"] = "ファーム中",
 		["busy-laning"] = "レーン中",
 		["busy-rune"] = "ルーンを取りに行く",
@@ -238,6 +251,9 @@ local Lines = {
 		["busy-defend"] = "Def {lane}",
 		["busy-fight"] = "Lagi war",
 		["queued-fight"] = "Bentar, habis war ini",
+		["queued-channel"] = "Bentar, habis TP",
+		["too-far"] = "Kejauhan",
+		noted = "Siap",
 		["busy-farm"] = "Lagi farming",
 		["busy-laning"] = "Lagi di lane",
 		["busy-rune"] = "Ambil rune",

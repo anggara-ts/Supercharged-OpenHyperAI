@@ -1107,74 +1107,143 @@ function Rules.OrderSeconds(kind, tier, maxEta)
 	return math.max(Rules.ORDER_SECONDS, math.min(Rules.FORCE_MAX_SECONDS, seconds))
 end
 
--- May a bot say this reason why nobody goes? Each reason at most once per REFUSAL_CHAT_SECONDS per team; another reason
+-- May a bot say this line (a reason why nobody goes, a queue line, an ack at the order)? The same line at most once
+-- per REFUSAL_CHAT_SECONDS per team, unless the team's last line is more than REPLY_QUIET_SECONDS old; another line
 -- is said at once (live game 6ef1f7d, 26:26: "they didn't respond to my roshan ping"; a "Too weak for the Tormentor"
--- line at t=1569 kept the three "too weak for Roshan" refusals at t=1576-1586 silent, reply=none). `lastAt`: the
--- team's last line per reply key ({ [key] = DotaTime() }, human_orders.lua state.refusalAt; nil, or no entry for
--- `key`: not said yet).
+-- line at t=1569 kept the three "too weak for Roshan" refusals at t=1576-1586 silent, reply=none; maintainer,
+-- 2026-12-28: a new ping more than 5 s after the last line always gets one, even with the same words). `lastAt`: the
+-- team's line times per reply key ({ [key] = DotaTime() when it is said }, human_orders.lua state.refusalAt; nil, or
+-- no entry for `key`: not said yet). Its newest entry is the team's last line.
+Rules.REPLY_QUIET_SECONDS = 5
 function Rules.RefusalAllowed(now, lastAt, key)
 	local at = lastAt ~= nil and key ~= nil and lastAt[key] or nil
-	return at == nil or (now or 0) - at >= Rules.REFUSAL_CHAT_SECONDS
+	now = now or 0
+	if at == nil or now - at >= Rules.REFUSAL_CHAT_SECONDS then
+		return true
+	end
+	local lastSaid = at
+	for _, time in pairs(lastAt) do
+		if type(time) == "number" and time > lastSaid then
+			lastSaid = time
+		end
+	end
+	return now - lastSaid > Rules.REPLY_QUIET_SECONDS
 end
 
--- Who says what in team chat when an order is made (maintainer, 2026-11-23: "response 'on my way' only when
--- acknowledging. no reply for 'cant do'"). A bot that goes says what it does only when it starts doing it
--- (Rules.ShouldAck, at its first obey; game 078, 24:11: Largo said "Clearing the camp" when picked, a Roshan gather
--- took him and he never went), so an order that goes plans no line here. Only when nobody goes at all (verdict refuse)
--- one bot says one short reason, if Rules.RefusalAllowed: the check's reason, or with nobody free the nearest bot's own
--- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"; key nil: no line, Rules.RefuserKey). The reason
--- waits INSIST_SECONDS (`delay`) so a repeated ping that forces the order drops it. An order everyone joins later
--- (verdict queue): the first bot that waits because it is fighting says "Wait a sec, after this fight" at once
--- (Rules.QUEUED_FIGHT_KEY, within the same per-reason limit); a queue with no bot in a fight (dead or channelling
--- bots of a forced order) says nothing. A danger ping: nothing planned here; its one reply comes from
--- Rules.DangerReply. `opts`: { now =, lastRefusalAt = (per reply key, Rules.RefusalAllowed), queued = { { id =,
--- why = } } (the queued bots in pick order, why: in-fight / dead / channel / low-hp) }. Returns a list of { id =,
--- key =, seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
+-- Pings in a burst: each within BURST_GAP_SECONDS of the one before (live game 6ef1f7d, 51:43-51:56: ten pings in 13 s
+-- near the bottom barracks, each order replaced by the next within 1-2 s). A burst gets one line (Rules.ReplyPlan
+-- `burstReplied`): the first of its pings that has one says it; the others say nothing (`quiet=burst` on their order
+-- line). A line that a repeated ping drops before it is said (a reason for an order that is forced now) opens the
+-- burst again (human_orders.lua DropRefusals), so the forced order says its own. `burst`: the last burst ({ startedAt
+-- =, lastPingAt =, replied = }) or nil. Returns the burst this ping is in (a new one after a gap).
+Rules.BURST_GAP_SECONDS = 5
+function Rules.PingBurst(burst, now)
+	now = now or 0
+	if burst == nil or now - (burst.lastPingAt or -math.huge) > Rules.BURST_GAP_SECONDS then
+		burst = { startedAt = now, replied = false }
+	end
+	burst.lastPingAt = now
+	return burst
+end
+
+-- Who says why nobody goes (human_orders.lua NearestRefuser; maintainer, 2026-12-28: "yes please respond any ping
+-- whether it is rejected, queued, or followed up"; live game 6ef1f7d, 49:02: a push ping on their bottom barracks,
+-- the nearest bot farmed 11927 away with nothing it could name, nobody spoke while Undying defended top). `refusers`:
+-- the bots nearest first, { id =, key = (Rules.RefuserKey; nil: only far, nothing it can name), seconds =, lane = }.
+-- The nearest one says its reason when it has one; else the nearest bot with a reason it can name (not a plain "Can't
+-- now"), "Defending top"; else the nearest one says "Too far" (TOO_FAR_KEY). nil: no bot.
+Rules.TOO_FAR_KEY = "too-far"
+function Rules.PickRefuser(refusers)
+	local nearest = (refusers or {})[1]
+	if nearest == nil then
+		return nil
+	end
+	if nearest.key ~= nil then
+		return nearest
+	end
+	for _, refuser in ipairs(refusers) do
+		if refuser.key ~= nil and refuser.key ~= "busy" then
+			return refuser
+		end
+	end
+	return { id = nearest.id, key = Rules.TOO_FAR_KEY }
+end
+
+-- Who says what in team chat when an order is made (maintainer, 2026-12-28: "yes please respond any ping whether it
+-- is rejected, queued, or followed up"; before, 2026-11-23: "response 'on my way' only when acknowledging. no reply
+-- for 'cant do'"). One line per ping burst (Rules.PingBurst, `opts.burstReplied`: nothing; second value "burst"), and
+-- each line within Rules.RefusalAllowed (else nothing; second value "limit"):
+--   * verdict go: the first bot that goes says what it does at once (`opts.ack`: { id =, key = Rules.AckKey }; live
+--     game 6ef1f7d, 51:43: orders replaced within 1-2 s never reached a first obey, where the line was said before).
+--     The other bots still say theirs at their first obey (Rules.ShouldAck);
+--   * verdict queue: the queued bot that comes soonest says why it waits, at once (QUEUE_REPLY_KEYS: "Wait a sec,
+--     after this fight", "Wait a sec, after this TP", "Low HP", "Dead, back in 20s"; live game 6ef1f7d, 47:15:
+--     Bloodseeker queued for his fight, reply=none, and the ping looked ignored; maintainer: "yea that will make user
+--     ensure their ping is heard. "Wait a sec, after this fight"");
+--   * verdict refuse: one bot says one short reason: the check's reason, or with nobody free the bot of
+--     Rules.PickRefuser (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"; key nil: no line). The reason
+--     waits INSIST_SECONDS (`delay`) so a repeated ping that forces the order drops it.
+-- A danger ping: nothing planned here; its one reply comes from Rules.DangerReply. `opts`: { now =, lastRefusalAt =
+-- (per reply key), queued = { { id =, why =, seconds = } } (the queued bots in pick order, why: in-fight / channel /
+-- low-hp / dead, seconds: a dead bot's respawn), ack =, burstReplied = }. Returns a list of { id =, key =, seconds =,
+-- lane =, delay = } (said REPLY_GAP_SECONDS apart; id nil: the bot that read the order says it), and why it is empty
+-- ("burst" / "limit", nil).
 Rules.REPLY_GAP_SECONDS = 0.5
--- Live game 6ef1f7d, 47:15: the human pinged during a fight, Bloodseeker queued (in-fight), the order line said
--- verdict=queue reply=none and the ping looked ignored. Maintainer, 2026-12-28: "yea that will make user ensure their
--- ping is heard. "Wait a sec, after this fight"".
 Rules.QUEUED_FIGHT_KEY = "queued-fight"
+-- The queued bot that comes soonest speaks: why it waits -> its line.
+Rules.QUEUE_REPLY_KEYS = {
+	{ why = "in-fight", key = Rules.QUEUED_FIGHT_KEY },
+	{ why = "channel", key = "queued-channel" },
+	{ why = "low-hp", key = "low-hp" },
+	{ why = "dead", key = "dead" },
+}
 function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	opts = opts or {}
 	local plan = {}
 	if kind == "danger" then
 		return plan
 	end
-	if verdict == "queue" then
-		for _, queued in ipairs(opts.queued or {}) do
-			if queued.why == "in-fight" then
-				if Rules.RefusalAllowed(opts.now, opts.lastRefusalAt, Rules.QUEUED_FIGHT_KEY) then
-					plan[1] = { id = queued.id, key = Rules.QUEUED_FIGHT_KEY, delay = 0 }
+	local line = nil
+	if verdict == "go" then
+		if opts.ack ~= nil and opts.ack.key ~= nil then
+			line = { id = opts.ack.id, key = opts.ack.key, delay = 0 }
+		end
+	elseif verdict == "queue" then
+		for _, reply in ipairs(Rules.QUEUE_REPLY_KEYS) do
+			for _, queued in ipairs(opts.queued or {}) do
+				if line == nil and queued.why == reply.why then
+					line = { id = queued.id, key = reply.key, seconds = queued.seconds, delay = 0 }
 				end
-				break
 			end
 		end
+	elseif verdict == "refuse" then
+		if why ~= "nobody-free" then
+			line = { key = why, delay = Rules.INSIST_SECONDS }
+		elseif refuser ~= nil and refuser.key == nil then
+			-- No bot to say it (Rules.PickRefuser gives every refuser a line).
+			return plan
+		elseif refuser ~= nil then
+			line = {
+				id = refuser.id,
+				key = refuser.key,
+				seconds = refuser.seconds,
+				lane = refuser.lane,
+				delay = Rules.INSIST_SECONDS,
+			}
+		else
+			line = { key = "busy", delay = Rules.INSIST_SECONDS }
+		end
+	end
+	if line == nil then
 		return plan
 	end
-	if verdict ~= "refuse" then
-		return plan
+	if opts.burstReplied then
+		return plan, "burst"
 	end
-	local line
-	if why ~= "nobody-free" then
-		line = { key = why, delay = Rules.INSIST_SECONDS }
-	elseif refuser ~= nil and refuser.key == nil then
-		-- The nearest bot is only too far and busy with nothing it can name (Rules.RefuserKey): no line.
-		return plan
-	elseif refuser ~= nil then
-		line = {
-			id = refuser.id,
-			key = refuser.key,
-			seconds = refuser.seconds,
-			lane = refuser.lane,
-			delay = Rules.INSIST_SECONDS,
-		}
-	else
-		line = { key = "busy", delay = Rules.INSIST_SECONDS }
+	if not Rules.RefusalAllowed(opts.now, opts.lastRefusalAt, line.key) then
+		return plan, "limit"
 	end
-	if Rules.RefusalAllowed(opts.now, opts.lastRefusalAt, line.key) then
-		plan[1] = line
-	end
+	plan[1] = line
 	return plan
 end
 
@@ -1214,18 +1283,26 @@ end
 --   * none moved: the nearest bot it did not move because it defends a tower (Rules.IsDefendState: not asked, or it
 --     left the back-off for a defence before it moved) says its busy line (Rules.BusyKey, "Defending <lane>"), within
 --     the team's refusal limit for that line (Rules.RefusalAllowed);
---   * nobody moved and nobody defends near the spot: no reply.
+--   * nobody moved and nobody defends near the spot: the nearest bot says "Noted" (NOTED_KEY; maintainer, 2026-12-28:
+--     "yes please respond any ping"), within the refusal limit for that line;
+--   * nobody at all: no reply. Nor when the ping's burst said its line already (Rules.PingBurst, `burstReplied`).
 -- `c`: { moved = { { id =, dist = } } (the bots that backed off; dist: from the spot when pinged), pending = (asked
--- bots that neither moved nor left yet), defenders = { { id =, dist =, state = "busy:defend-<lane>" } }, firstMoveAt =,
--- now =, ended = (the back-off is over), chainReplied = (a bot already answered this ping chain), lastRefusalAt = (per
--- reply key, Rules.RefusalAllowed) }.
+-- bots that neither moved nor left yet), defenders = { { id =, dist =, state = "busy:defend-<lane>" } }, nearest = {
+-- id =, dist = } (the nearest living bot when pinged), firstMoveAt =, now =, ended = (the back-off is over),
+-- chainReplied = (a bot already answered this ping chain), burstReplied =, lastRefusalAt = (per reply key,
+-- Rules.RefusalAllowed) }.
 -- While asked bots are still pending it waits: a mover answers DANGER_REPLY_SETTLE seconds after the first one moved
 -- (so the nearest of the bots that move at once speaks), a busy line only when nobody can move any more.
--- Returns "wait"; or { id =, key =, lane = } and why (moved / busy); or nil and why (chain / nobody / limit).
+-- Returns "wait"; or { id =, key =, lane = } and why (moved / busy / noted); or nil and why (chain / burst / nobody /
+-- limit).
+Rules.NOTED_KEY = "noted"
 Rules.DANGER_REPLY_SETTLE = 0.5
 function Rules.DangerReply(c)
 	if c.chainReplied then
 		return nil, "chain"
+	end
+	if c.burstReplied then
+		return nil, "burst"
 	end
 	local function nearest(list)
 		local best = nil
@@ -1249,7 +1326,13 @@ function Rules.DangerReply(c)
 	end
 	local defender = nearest(c.defenders)
 	if defender == nil then
-		return nil, "nobody"
+		if c.nearest == nil then
+			return nil, "nobody"
+		end
+		if not Rules.RefusalAllowed(c.now, c.lastRefusalAt, Rules.NOTED_KEY) then
+			return nil, "limit"
+		end
+		return { id = c.nearest.id, key = Rules.NOTED_KEY }, "noted"
 	end
 	local key = Rules.BusyKey(defender.state)
 	if not Rules.RefusalAllowed(c.now, c.lastRefusalAt, key) then
@@ -1262,8 +1345,8 @@ end
 -- What the nearest bot says when nobody goes (human_orders.lua NearestRefuser): dead / low-hp / retreat / base say
 -- so; a bot busy with a mode says what it does (Rules.BusyKey); a bot that is only too far ("far") and busy with no
 -- mode it can name says nothing: nil (game 276, t=2802: Earthshaker said "Can't now" to a push ping from 6000 away
--- while the team pushed that lane, which reads as "no" to a push they were doing). `answer`: its answer from
--- Rules.PickResponders.
+-- while the team pushed that lane, which reads as "no" to a push they were doing; since 2026-12-28 Rules.PickRefuser
+-- then lets another bot name its reason, or says "Too far"). `answer`: its answer from Rules.PickResponders.
 Rules.REFUSER_STATE_KEYS = { dead = true, ["low-hp"] = true, retreat = true, base = true }
 function Rules.RefuserKey(state, answer)
 	if Rules.REFUSER_STATE_KEYS[state] then
