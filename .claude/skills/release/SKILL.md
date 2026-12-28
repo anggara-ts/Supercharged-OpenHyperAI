@@ -68,11 +68,12 @@ in one line each. Stop here unless publishing was asked for.
 - `gh_personal release create vX.Y --title "vX.Y" --notes-file <notes.md> --verify-tag`.
 
 ## 8. Workshop copy
-Ask the maintainer whether to put the release into `vscripts/bots` for the Workshop upload now; on yes, run the
-`/prepare-workshop` skill with the new tag (`--ref vX.Y`). It stops first if a test game is prepared or running.
-Never upload: the maintainer does that in the Workshop Tools.
+Right after publishing, without asking (maintainer, 2026-12-27: "always create update changelog bbcode after
+publishing and the folder is ready to upload"), run the `/prepare-workshop` skill with the new tag (`--ref vX.Y`), so
+`vscripts/bots` holds the release copy and prints `READY TO UPLOAD`. It stops first if a test game is prepared or
+running: then say so and do it once the game is over. Never upload: the maintainer does that in the Workshop Tools.
 
-Also give the maintainer the Workshop change notes: the release notes from step 3 in Steam BBCode
+Then always write the Workshop change notes: the release notes from step 3 in Steam BBCode
 (`[h3]` per section, `[list][*]...[/list]`, `[b]` for hero names and commands, `[url=...]...[/url]`), saved to a
 file and shown in a code block. Leave out the PR links (a bare `#N` means nothing on Steam), and put no footer at
 the end: no "Full changelog" line and no link to the GitHub release (maintainer, v0.13). The heading is always `[h2]vX.Y (Dota 2 patch <patch>)[/h2]`, e.g.
