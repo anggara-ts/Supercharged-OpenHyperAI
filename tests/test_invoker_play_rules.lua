@@ -159,16 +159,17 @@ T.test("invoker standby swap: given up after the landing cap, then no new swap o
 	T.eq(R.StandbySwapStep(ep, 100 + R.STANDBY_SWAP_LAND + 0.1, "Sunstrike", "Tornado", false), "cap")
 	T.eq(ep.why, "cap")
 	-- The older slot swap may run again.
-	T.ok(not R.StandbySwapHolds(ep, 104.2))
-	local _, act = R.StandbySwapOrder(ep, "Tornado", 106)
+	T.ok(not R.StandbySwapHolds(ep, 100 + R.STANDBY_SWAP_LAND + 0.2))
+	local _, act = R.StandbySwapOrder(ep, "Tornado", 100 + R.STANDBY_SWAP_LAND + 1)
 	T.eq(act, "wait")
 	-- Another spell is a new swap at once.
-	_, act = R.StandbySwapOrder(ep, "ChaosMeteor", 106)
+	_, act = R.StandbySwapOrder(ep, "ChaosMeteor", 100 + R.STANDBY_SWAP_LAND + 1)
 	T.eq(act, "new")
 	_, act = R.StandbySwapOrder(ep, "Tornado", 100 + R.STANDBY_SWAP_HOLD + 0.1)
 	T.eq(act, "new")
-	-- The cap is longer than the difficulty skip hold (1.0 s) plus the standby's 1 s think.
+	-- The cap is longer than the difficulty skip hold (1.0 s) plus the standby's 1 s think, and below the hold.
 	T.ok(R.STANDBY_SWAP_LAND > 2)
+	T.ok(R.STANDBY_SWAP_LAND < R.STANDBY_SWAP_HOLD)
 	-- A landed swap whose spell then left both slots (a fight invoke) ends the hold; so does the hold cap.
 	local landed = R.StandbySwapOrder(nil, "ColdSnap", 200)
 	T.eq(R.StandbySwapStep(landed, 200.3, "ColdSnap", "Tornado", false), "moved")
@@ -176,6 +177,27 @@ T.test("invoker standby swap: given up after the landing cap, then no new swap o
 	local held = R.StandbySwapOrder(nil, "ColdSnap", 300)
 	T.eq(R.StandbySwapStep(held, 300.3, "ColdSnap", "Tornado", false), "moved")
 	T.eq(R.StandbySwapStep(held, 300 + R.STANDBY_SWAP_HOLD + 0.1, "ColdSnap", "Tornado", false), "release")
+end)
+
+T.test("invoker standby swap: game 284's slow landing (six orders, t=286 to 292) lands, no give-up", function()
+	local R = rules()
+	-- The tick runs every frame before the standby's 1 s order, so step first, then order, as in the hero file.
+	local ep = R.StandbySwapOrder(nil, "ColdSnap", 286)
+	for t = 287, 291 do
+		T.eq(R.StandbySwapStep(ep, t, "Tornado", "ColdSnap", false), nil, "no cap at t=" .. t)
+		local act
+		ep, act = R.StandbySwapOrder(ep, "ColdSnap", t)
+		T.eq(act, "retry", "retry at t=" .. t)
+	end
+	T.eq(ep.tries, 6)
+	T.eq(R.StandbySwapStep(ep, 292, "ColdSnap", "Tornado", false), "moved")
+	-- Game 285: ordered at t=550, landed at t=554 on the fifth order.
+	local ep285 = R.StandbySwapOrder(nil, "ColdSnap", 550)
+	for t = 551, 553 do
+		T.eq(R.StandbySwapStep(ep285, t + 0.97, "Tornado", "ColdSnap", false), nil)
+		ep285 = R.StandbySwapOrder(ep285, "ColdSnap", t + 0.97)
+	end
+	T.eq(R.StandbySwapStep(ep285, 554.97, "ColdSnap", "Tornado", false), "moved")
 end)
 
 local function huntFacts(extra)

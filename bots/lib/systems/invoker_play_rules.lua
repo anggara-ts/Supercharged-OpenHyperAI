@@ -69,9 +69,10 @@ Rules.STANDBY_KEEP_SECS = 8
 -- other. A swap given up (STANDBY_SWAP_LAND) is not ordered again for the same spell before this long after its first
 -- order.
 Rules.STANDBY_SWAP_HOLD = 10
--- A swap that has not shown on slot 3 this long after its first order is given up. Longer than the difficulty skip
--- hold (1.0 s, PR #234) and the standby's 1 s think, so a dropped or cut order gets about three more tries.
-Rules.STANDBY_SWAP_LAND = 4
+-- A swap that has not shown on slot 3 this long after its first order is given up. Longer than the slowest landing
+-- seen (game 284: ordered at t=286, landed at t=292 on the sixth order; game 285: t=550 to 554, the fifth), the
+-- difficulty skip hold (1.0 s, PR #234) and the standby's 1 s think; below STANDBY_SWAP_HOLD.
+Rules.STANDBY_SWAP_LAND = 7
 -- No standby Invoke with an enemy hero this close.
 Rules.STANDBY_CLEAR_RADIUS = 1600
 -- ... except in the laning stage at this HP share or more (#592 round 3: a 1v1 lane always has a hero near).
