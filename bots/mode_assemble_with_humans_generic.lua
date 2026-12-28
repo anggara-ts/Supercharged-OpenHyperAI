@@ -169,6 +169,14 @@ function GetDesireHelper()
 					-- once this one is dead.
 					member._tormentorHitAt = DotaTime()
 				end
+				-- Under TakeRules.FAILED_HP while it hit it (X.FailedTake reads the low point, not the HP when they stop).
+				if
+					member._tormentorHitAt ~= nil
+					and DotaTime() - member._tormentorHitAt <= X.TakeRules.TAKEN_WINDOW
+					and Fu.GetHP(member) < X.TakeRules.FAILED_HP
+				then
+					member._tormentorLowAt = DotaTime()
+				end
 				if member.tormentor_team_healthy == nil then
 					member.tormentor_team_healthy = false
 				end
@@ -1385,6 +1393,10 @@ function X.AimCorner()
 	local half = X.Rules.Aim(X.half, now, gathered, stays)
 	local early = half ~= X.Rules.Half(now) and not stays
 	if X.half ~= nil and half ~= X.half then
+		-- A take that stopped this frame (the stop let the call turn) is judged before its hits are cleared.
+		if X.hitAt ~= nil and now - X.hitAt > X.TakeRules.TAKEN_WINDOW then
+			X.FailedTake(now)
+		end
 		tormentorUnit, isTormentorSeen = nil, false
 		X.takeUnit, X.hitAt, X.hitSince = nil, nil, nil
 		if tormentorStartTime > 0 then
@@ -1849,7 +1861,9 @@ end
 -- The take stopped after a death or with most of ours hurt (TakeRules.TakeFailed, #495 game 303): the team gives up
 -- the call and retries after TormentorRules.RetrySeconds, like a declined gather (the kill time stays). Not when a
 -- human is at the spot (they decide), and not when somebody logged it taken. The hitters are the heroes stamped in
--- GetDesireHelper since this take's first hit; a dead one counts through a teammate's read. Log (once per team: the
+-- GetDesireHelper since this take's first hit; a dead one counts through a teammate's read, a hurt one is under
+-- FAILED_HP now or was while it hit it. Also run by X.AimCorner when the stop turns the call to the next corner (it
+-- clears the hits before X.TrackTake runs). Log (once per team: the
 -- call is off for the others after it):
 -- [SHy-TORMENTOR] give-up why=failed-take by=death|hurt hitters= hurt= dead= secs= retry-after=
 function X.FailedTake(now)
@@ -1867,7 +1881,10 @@ function X.FailedTake(now)
 				hitters = hitters + 1
 				if not member:IsAlive() then
 					dead = dead + 1
-				elseif Fu.GetHP(member) < X.TakeRules.FAILED_HP then
+				elseif
+					(member._tormentorLowAt or -math.huge) >= X.hitSince
+					or Fu.GetHP(member) < X.TakeRules.FAILED_HP
+				then
 					hurt = hurt + 1
 				end
 			end

@@ -648,9 +648,9 @@ end
 -- three TP'd for it. Its health says nothing (the 1 HP behind the shield, above), and a death or a hurt team alone is
 -- no failure: game 280 t=2161, Wisp died at the spot and the take ended 3 s later (`taken secs=13`); games 265, 280
 -- and 294 had most attackers under 0.5 in the seconds before `taken`. Only the stop tells them apart. hitters: our
--- heroes who hit it in this take; hurt: those alive under FAILED_HP; dead: those dead now. FAILED_HP: the retreat's
--- line for a bot out of the Tormentor fight (mode_retreat_generic.lua, `tormentor-exempt-off` at hp < 0.5). Returns
--- "death", "hurt" or nil.
+-- heroes who hit it in this take; hurt: those alive who were under FAILED_HP while they hit it or are now; dead: those
+-- dead now. FAILED_HP: the retreat's line for a bot out of the Tormentor fight (mode_retreat_generic.lua,
+-- `tormentor-exempt-off` at hp < 0.5). FAILED_HP and "most" are choices. Returns "death", "hurt" or nil.
 TormentorRules.FAILED_HP = 0.5
 function TormentorRules.TakeFailed(outcome, hitters, hurt, dead)
 	if outcome ~= "drop" or (hitters or 0) < 1 then

@@ -1487,15 +1487,20 @@ T.test("tormentor mode: the call's corner is on the bot for the TP-scroll rule (
 	T.eq(bot._tormentorStays, false)
 end)
 
--- Game 303 t=1735-1743 in the stub: two of ours hit it at the bottom, then they stop.
-local function failedTake(dies, hurtHp, hitOnUntil, killAt)
-	atTormentor(1300, true)
+-- Game 303 t=1735-1743 in the stub: two of ours hit it, then they stop. opts: start / finish (the seconds played, default
+-- 1300 to 1310, the day corner), spot (default BOTTOM), changeAt (the death or the hurt, default start + 3), healAt
+-- (the hurt are back to full HP).
+local function failedTake(dies, hurtHp, hitOnUntil, killAt, opts)
+	opts = opts or {}
+	local start, finish, spot = opts.start or 1300, opts.finish or 1310, opts.spot or BOTTOM
+	local changeAt = opts.changeAt or start + 3
+	atTormentor(start, true)
 	local bot, mate, human = GetTeamMember(1), GetTeamMember(2), GetTeamMember(5)
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
-	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local loc = Vector(spot.x, spot.y, 0)
 	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
 	human._loc = Vector(0, 0, 0)
-	bot._loc, mate._loc = Vector(BOTTOM.x - 200, BOTTOM.y, 0), Vector(BOTTOM.x + 200, BOTTOM.y, 0)
+	bot._loc, mate._loc = Vector(spot.x - 200, spot.y, 0), Vector(spot.x + 200, spot.y, 0)
 	for _, member in ipairs({ bot, mate }) do
 		member.GetNearbyNeutralCreeps = function()
 			return tormentor._alive and { tormentor } or {}
@@ -1508,15 +1513,18 @@ local function failedTake(dies, hurtHp, hitOnUntil, killAt)
 		return (unit == bot or unit == mate and mate._alive) and Stub.time <= hitOnUntil
 	end
 	Stub.printed = {}
-	for time = 1300, 1310 do
+	for time = start, finish do
 		Stub.time = time
-		if time == 1303 then
+		if time == changeAt then
 			if dies then
 				mate._alive = false
 			end
 			if hurtHp ~= nil then
 				bot._hp, mate._hp = bot._maxHp * hurtHp, mate._maxHp * hurtHp
 			end
+		end
+		if opts.healAt ~= nil and time == opts.healAt then
+			bot._hp, mate._hp = bot._maxHp, mate._maxHp
 		end
 		if killAt ~= nil and time == killAt then
 			tormentor._alive = false
@@ -1542,10 +1550,20 @@ T.test("tormentor mode: the call ends when the take stops after a death at the s
 end)
 
 T.test("tormentor mode: most of ours hurt when the take stops ends the call too (game 303)", function()
-	local bot, _, lines = failedTake(false, 0.3, 1302, nil)
+	local bot, _, lines = failedTake(false, 0.3, 1302, nil, { changeAt = 1302, healAt = 1306 })
 	T.eq(#lines, 1, "one give-up line")
 	T.ok(string.find(lines[1] or "", "by=hurt hitters=2 hurt=2 dead=0", 1, true) ~= nil, lines[1])
-	T.eq(bot.tormentor_state, false)
+	T.eq(bot.tormentor_state, false, "hurt while they hit it, though healed when they stopped")
+end)
+
+T.test("tormentor mode: a take that stops as the call turns to the next corner is still judged (game 303)", function()
+	-- The night half (top): hits until t=1749, so the stop (t=1755, 6 s on) and the turn (45 s left) are one frame.
+	local bot, mate, lines = failedTake(true, nil, 1749, nil, { start = 1745, finish = 1758, spot = TOP })
+	T.eq(#lines, 1, "one give-up line")
+	T.ok(string.find(lines[1] or "", "by=death hitters=2 hurt=0 dead=1", 1, true) ~= nil, lines[1])
+	T.ok(string.find(lines[1] or "", "t=1755", 1, true) ~= nil, "in the frame of the turn")
+	T.eq(bot.tormentor_state, false, "the call is over, not on its way to the next corner")
+	T.ok((mate.tormentor_retry_at or 0) > 1755)
 end)
 
 T.test("tormentor mode: a stop with everybody healthy, or a death and then the take, is no failed take", function()
