@@ -33,3 +33,26 @@ T.test("urn heal: lowest HP fraction, and hold for a hit ally under 50%", functi
 	pick, why = R.PickHeal({ { name = "g", hp = 0.2, ok = false, why = "enemies" } })
 	T.eq(why, "none", "enemies near: nothing, no hold")
 end)
+
+-- #15: the Urn family's cast range comes from the generated game values (scripts/npc/items.txt AbilityCastRange),
+-- not the 950 the rule used.
+T.test("urn cast range: items.txt values through GameValues", function()
+	local R = rules()
+	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+	T.eq(GameValues.ItemCastRange("item_urn_of_shadows"), 750, "items.txt: Urn AbilityCastRange 750")
+	T.eq(GameValues.ItemCastRange("item_spirit_vessel"), 750, "items.txt: Spirit Vessel AbilityCastRange 750")
+	T.eq(GameValues.ItemCastRange("item_essence_distiller"), 850, "items.txt: Essence Distiller AbilityCastRange 850")
+	T.eq(GameValues.ItemCastRange("item_no_such_item"), nil, "an item the manifest does not list")
+	T.eq(R.CastRange("item_urn_of_shadows"), 750)
+	T.eq(R.CastRange("item_spirit_vessel"), 750)
+	T.eq(R.CastRange("item_essence_distiller"), 850)
+	T.eq(R.CastRange("item_no_such_item"), 750, "fallback")
+	-- The rules no longer carry the old literal.
+	local text = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(text, "local castRange = 950 + castRangeBonus", 1, true) == nil, "no 950 cast range left")
+	T.ok(string.find(text, "UrnRules.CastRange(itemName) + castRangeBonus", 1, true) ~= nil, "Urn / Vessel range")
+	T.ok(
+		string.find(text, 'UrnRules.CastRange("item_essence_distiller") + castRangeBonus', 1, true) ~= nil,
+		"Distiller range"
+	)
+end)
