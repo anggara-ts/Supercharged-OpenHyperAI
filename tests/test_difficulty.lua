@@ -293,6 +293,32 @@ T.test("difficulty: gank / help / smoke / dive gates", function()
 	T.ok(D.IsExemptAbility("ancient_apparition_ice_blast_release"), "release exempt")
 	T.ok(D.IsExemptAbility("alchemist_unstable_concoction_throw"), "throw exempt")
 	T.ok(not D.IsExemptAbility("lion_impale"), "a nuke is not")
+	-- Headless game 284: Invoker's orb and Invoke presses only build the next spell; the spell itself is rolled.
+	for _, name in ipairs({ "invoker_quas", "invoker_wex", "invoker_exort", "invoker_invoke" }) do
+		T.ok(D.IsExemptAbility(name), name .. " exempt")
+	end
+	T.ok(not D.IsExemptAbility("invoker_alacrity"), "an invoked spell is not")
+	T.ok(not D.IsExemptAbility("invoker_sun_strike"), "an invoked spell is not (no invoker_ prefix match)")
+end)
+
+-- Headless game 284: on Hard, 58 of Invoker's 61 failed rolls were orb or Invoke presses, so Invoke made another
+-- spell or the standby swap was cut. The presses go out unrolled; the spell they make is still rolled.
+T.test("difficulty hooks: Invoker's orb and Invoke presses are never rolled, the invoked spell is", function()
+	local bot = load(1)
+	local pushCalls = recorder(CDOTA_Bot_Script, "ActionPush_UseAbility")
+	local castCalls = recorder(CDOTA_Bot_Script, "Action_UseAbility")
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local count = scriptedRandom({ 0.99 })
+	for _, name in ipairs({ "invoker_invoke", "invoker_quas", "invoker_wex", "invoker_exort" }) do
+		bot:ActionPush_UseAbility(Stub.newAbility(name, bot, false))
+	end
+	T.eq(#pushCalls, 4, "every press reaches the game")
+	T.eq(count.n, 0, "no roll for a press")
+	T.eq(printed("ability=invoker_"), 0, "no roll or held line names a press")
+	bot:Action_UseAbility(Stub.newAbility("invoker_alacrity", bot, false))
+	T.eq(#castCalls, 0, "Easy: the invoked spell is rolled, 0.99 fails")
+	T.ok(count.n >= 1, "the spell drew a roll")
+	T.ok(printed("ability=invoker_alacrity") >= 1, "its roll line names it")
 end)
 
 T.test("difficulty hooks: Unfair passes every order through unchanged, no roll, no state", function()

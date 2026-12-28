@@ -279,8 +279,18 @@ local RELEASE_NAMES = {
 	puck_ethereal_jaunt = true,
 	techies_focused_detonate = true,
 }
+-- Presses that only build the next spell, not a decision: Invoker's orbs and Invoke. The spell they make is rolled
+-- when it is cast. A dropped orb press does not skip a decision: Invoke still goes out and makes a different spell
+-- from the orbs left, and a dropped Invoke cuts the standby swap (headless game 284: 58 of Invoker's 61 failed
+-- [SHy-DIFF] rolls were orb or Invoke presses).
+local COMBO_PRESS_NAMES = {
+	invoker_quas = true,
+	invoker_wex = true,
+	invoker_exort = true,
+	invoker_invoke = true,
+}
 function D.IsExemptAbility(name)
-	if type(name) ~= "string" or RELEASE_NAMES[name] then
+	if type(name) ~= "string" or RELEASE_NAMES[name] or COMBO_PRESS_NAMES[name] then
 		return true
 	end
 	-- Map and system abilities (outposts, portals, plus / seasonal), as global_overrides.lua IsHiddenByDesign.
