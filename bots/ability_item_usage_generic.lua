@@ -10076,7 +10076,10 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 							(string.gsub(tostring(hEffectTarget:GetUnitName()), "npc_dota_hero_", "")),
 							why,
 							tostring(hEffectTarget:HasModifier("modifier_invoker_cold_snap")),
-							tostring(hEffectTarget:HasModifier("modifier_invoker_cold_snap_freeze")),
+							tostring(
+								hEffectTarget:HasModifier("modifier_invoker_cold_snap")
+									and hEffectTarget:HasModifier("modifier_stunned")
+							),
 							Fu.GetHP(hEffectTarget)
 						)
 					)
@@ -10086,7 +10089,8 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 			end
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
 			-- #592: a mid Invoker owns the Urn to chain it with Cold Snap; [SHy-ITEM] urn-attack shows whether the
-			-- target had Cold Snap on it (at most once per 3s per bot).
+			-- target had Cold Snap on it (at most once per 3s per bot). freeze=: Cold Snap on and modifier_stunned
+			-- (the freeze has no modifier of its own: invoker_play_rules.lua SNAP_FREEZE_MODIFIER; live game 314 fix).
 			if DotaTime() >= (bot._urnAttackLogAt or -99) then
 				bot._urnAttackLogAt = DotaTime() + 3
 				pcall(
@@ -10098,7 +10102,10 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 						(string.gsub(tostring(item:GetName()), "^item_", "")),
 						(string.gsub(tostring(botTarget:GetUnitName()), "npc_dota_hero_", "")),
 						tostring(botTarget:HasModifier("modifier_invoker_cold_snap")),
-						tostring(botTarget:HasModifier("modifier_invoker_cold_snap_freeze")),
+						tostring(
+							botTarget:HasModifier("modifier_invoker_cold_snap")
+								and botTarget:HasModifier("modifier_stunned")
+						),
 						Fu.GetHP(botTarget)
 					)
 				)

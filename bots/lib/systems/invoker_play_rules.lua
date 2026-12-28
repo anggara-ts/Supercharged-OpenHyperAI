@@ -232,6 +232,63 @@ function Rules.SnapFreezeEdge(wasFrozen, hasSnap, stunned)
 	return frozen, frozen and wasFrozen ~= true
 end
 
+-- The snap tracker's end (live game 314 fix). His think does not run while he is dead, so a snap cast just before his
+-- death was read again only at his respawn: `snap act=end ... dur=34.6 ... why=gone` at t=1035 for a t=1000 cast (he
+-- died at t=1005), while Cold Snap lasts at most 6.2 s (the duration row above). Games 300-310 had seven such lines
+-- (dur 49-121, each on an Invoker respawn).
+-- Seconds past the Cold Snap's duration (the generated table, his Quas level) the tracker still reads the target: one
+-- think's lag for the debuff to read gone.
+Rules.SNAP_END_SLACK = 0.3
+-- A think further apart than this from the last one is a gap (he was dead, or another early return held his think).
+Rules.SNAP_THINK_GAP = 1.0
+-- A stun seen on for longer than freeze_duration plus this is not only a Cold Snap freeze (another hero's stun inside
+-- the snap; two freezes merged by a missed think can read up to about 1 s too).
+Rules.SNAP_FREEZE_SLACK = 0.25
+
+-- True while the Cold Snap can still be on the target: within its duration (plus the slack) from the cast. Freezes and
+-- the Urn read count only inside it.
+function Rules.SnapInWindow(now, castAt, duration)
+	return now - castAt <= (duration or 0) + Rules.SNAP_END_SLACK
+end
+
+-- Why the snap tracker ends this think, or nil to keep it. s = { now, at (the cast), lastTick (the last think it read),
+-- duration, alive (the target is seen and alive), seen (the debuff read on once), has (the debuff reads on now) }.
+-- think-gap: his think came back after a gap past the snap's end, so the target read now says nothing about this snap.
+function Rules.SnapEnd(s)
+	local inWindow = Rules.SnapInWindow(s.now, s.at, s.duration)
+	if s.lastTick ~= nil and s.now - s.lastTick > Rules.SNAP_THINK_GAP and not inWindow then
+		return "think-gap"
+	end
+	if not s.alive then
+		return "gone"
+	end
+	if s.seen and not s.has then
+		return "ended"
+	end
+	if not s.seen and s.now - s.at > 1.5 then
+		return "no-debuff"
+	end
+	if not inWindow then
+		return "timeout"
+	end
+	return nil
+end
+
+-- The snap's length for the end line: from the cast to the last think the debuff read on (the cast itself when it never
+-- did), never past its duration. Not the end think's time: after a gap that is his respawn.
+function Rules.SnapDuration(castAt, lastHasAt, duration)
+	local dur = (lastHasAt or castAt) - castAt
+	if duration ~= nil and duration > 0 and dur > duration then
+		return duration
+	end
+	return math.max(0, dur)
+end
+
+-- True when a freeze span, seen frozen from riseAt to lastFrozenAt, is longer than one freeze (freeze_duration 0.4).
+function Rules.SnapLongStun(riseAt, lastFrozenAt, freezeDuration)
+	return lastFrozenAt - riseAt > (freezeDuration or 0) + Rules.SNAP_FREEZE_SLACK
+end
+
 -- A lane Cold Snap needs at least this many freezes (the cast's own and two more), or a kill.
 Rules.SNAP_MIN_PROCS = 3
 -- Seconds the target cannot walk off at the start: the cast's freeze and the first hit's freeze (freeze_duration 0.4

@@ -443,6 +443,44 @@ T.test("invoker snap: a freeze is a stun while the Cold Snap is on, counted once
 	)
 end)
 
+-- Live game 314 fix: a t=1000 Cold Snap on Primal Beast (Quas 4: duration 4.2) was read again only at his t=1035
+-- respawn (he died at t=1005): `snap act=end ... dur=34.6 ... why=gone`.
+T.test("invoker snap: the tracker ends at the debuff's end, and dur= never runs past the Cold Snap", function()
+	local R = rules()
+	local base = { at = 1000, duration = 4.2, alive = true, seen = true, has = true }
+	local function endAt(over)
+		local s = {}
+		for k, v in pairs(base) do
+			s[k] = v
+		end
+		for k, v in pairs(over) do
+			s[k] = v
+		end
+		return R.SnapEnd(s)
+	end
+	T.eq(endAt({ now = 1002, lastTick = 1001.97 }), nil, "on, inside its duration")
+	T.eq(endAt({ now = 1002, lastTick = 1001.97, has = false }), "ended")
+	T.eq(endAt({ now = 1004.6, lastTick = 1004.57 }), "timeout", "past duration + slack: the read is not this snap")
+	T.eq(endAt({ now = 1035, lastTick = 1004.9, alive = false }), "think-gap", "his respawn, the target in the fog")
+	T.eq(endAt({ now = 1035, lastTick = 1004.9, has = false }), "think-gap")
+	T.eq(endAt({ now = 1002.5, lastTick = 1001.2 }), nil, "a gap inside the duration keeps the tracker")
+	T.eq(endAt({ now = 1002.5, lastTick = 1001.2, alive = false }), "gone")
+	T.eq(endAt({ now = 1001.6, lastTick = 1001.57, seen = false, has = false }), "no-debuff")
+	-- dur=: the last think the debuff read on, never past the duration.
+	T.near(R.SnapDuration(1000, 1004.1, 4.2), 4.1, 1e-6)
+	T.near(R.SnapDuration(1000, 1034.9, 4.2), 4.2, 1e-6, "capped")
+	T.eq(R.SnapDuration(1000, nil, 4.2), 0, "never read on")
+	T.ok(R.SnapInWindow(1004.4, 1000, 4.2))
+	T.ok(not R.SnapInWindow(1004.6, 1000, 4.2))
+	-- A 0.4 s freeze is one freeze; a 1.5 s stun inside the snap is another hero's.
+	T.ok(not R.SnapLongStun(1001, 1001.4, 0.4))
+	T.ok(R.SnapLongStun(1001, 1002.5, 0.4))
+	T.ok(
+		T.read("bots/heroes/hero_invoker.lua"):find("PlayRules.SnapDuration(track.at, track.lastHasAt", 1, true) ~= nil,
+		"the end line's dur= comes from the rule, not from the end think's time"
+	)
+end)
+
 T.test("invoker idle orbs: Wex while it is the higher orb, else Exort; Quas or Wex under 60% HP", function()
 	local R = rules()
 	-- Holding three Wex with Wex the higher orb: nothing to press (the old chain pressed Exort, then Wex, every second).

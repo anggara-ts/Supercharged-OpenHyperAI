@@ -1508,7 +1508,24 @@ function X.SnapCastOut(target)
 		ownHits = 0,
 		lastAttack = bot:GetLastAttackTime(),
 		duration = eval.duration or (X.SnapValues()),
+		-- Live game 314 fix: the last think it ran and the last one the debuff read on (the end line's dur=), the
+		-- longest gap between thinks, the freeze rise times from the cast (freezeAt=), the current freeze's rise and
+		-- last frozen read (a span longer than one freeze: long=), and the first think the Urn or Vessel damage read on
+		-- the target (urnAt=, afterUrn=: the freezes that came with it on).
+		lastTick = now,
+		lastHasAt = nil,
+		maxGap = 0,
+		freezeAt = {},
+		riseAt = nil,
+		lastFrozenAt = nil,
+		long = 0,
+		urnAt = nil,
+		afterUrn = 0,
 	}
+	if (snap.track.duration or 0) <= 0 then
+		-- No value read: the longest Cold Snap (the generated table's last level) as the cap.
+		snap.track.duration = GameValues.Get("invoker_cold_snap", "duration") or 0
+	end
 	bot._invokerSnap = { target = target, at = now }
 	-- A lane Cold Snap opens the trade window once its debuff reads on the target (X.SnapTick): an attack order before
 	-- that would replace the queued cast.
@@ -1525,9 +1542,11 @@ function X.SnappedTarget()
 	end
 	return nil
 end
--- Every think: the snap in flight. freezes counts the freezes' rising edges (a stun while the snap is on), ownHits
--- his attacks released at the target. [SHy-INVOKER] snap act=end src= target= dur= freezes= ownHits= hpLost= when the
--- debuff ends (or never came: why=no-debuff).
+-- Every think: the snap in flight. freezes counts the freezes' rising edges (a stun while the snap is on, inside its
+-- duration), ownHits his attacks released at the target. [SHy-INVOKER] snap act=end src= target= dur= freezes= ownHits=
+-- hpLost= why= gap= long= freezeAt= urnAt= afterUrn= when the debuff ends (or never came: why=no-debuff; or his think
+-- came back after the snap was over: why=think-gap). Per think while a snap is tracked (at most its duration + 0.3 s):
+-- three modifier reads, IsStunned, the health and the last attack; two more for the Urn until it reads on.
 function X.SnapTick()
 	local track = snap.track
 	if track == nil then
@@ -1535,16 +1554,48 @@ function X.SnapTick()
 	end
 	local now = DotaTime()
 	local target = track.target
+	local gap = now - (track.lastTick or now)
+	if gap > track.maxGap then
+		track.maxGap = gap
+	end
+	local inWindow = PlayRules.SnapInWindow(now, track.at, track.duration)
 	local alive = Fu.IsValid(target) and target:IsAlive()
 	local has = false
-	if alive then
+	-- After a gap past the snap's end (he was dead) the target read now is not this snap's: no reads.
+	local stale = gap > PlayRules.SNAP_THINK_GAP and not inWindow
+	if alive and not stale then
 		has = target:HasModifier(modifierColdSnap)
+		if has then
+			track.lastHasAt = now
+		end
 		-- The freeze reads as modifier_stunned while the Cold Snap is on (PlayRules.SNAP_FREEZE_MODIFIER, game 276 fix);
-		-- IsStunned() as well, in case the enemy-side modifier read differs (unverified until a game shows freezes>0).
-		local stunned = target:HasModifier(PlayRules.SNAP_FREEZE_MODIFIER) or target:IsStunned()
+		-- IsStunned() as well, in case the enemy-side modifier read differs. Only inside the snap's duration.
+		local stunned = inWindow and (target:HasModifier(PlayRules.SNAP_FREEZE_MODIFIER) or target:IsStunned())
+		if inWindow and track.urnAt == nil then
+			-- Item 8 of PR #593: whether the Urn's (or Vessel's) damage ticks bring more freezes. Names:
+			-- abilities_english.txt 2026-12-11, DOTA_Tooltip_modifier_item_urn_damage / _spirit_vessel_damage.
+			if
+				target:HasModifier("modifier_item_urn_damage")
+				or target:HasModifier("modifier_item_spirit_vessel_damage")
+			then
+				track.urnAt = now
+			end
+		end
 		local frozen, freezeStarted = PlayRules.SnapFreezeEdge(track.frozen, has, stunned)
 		if freezeStarted then
 			track.freezes = track.freezes + 1
+			if #track.freezeAt < 12 then
+				track.freezeAt[#track.freezeAt + 1] = string.format("%.1f", now - track.at)
+			end
+			if track.urnAt ~= nil then
+				track.afterUrn = track.afterUrn + 1
+			end
+			track.riseAt = now
+		end
+		if frozen then
+			track.lastFrozenAt = now
+		elseif track.riseAt ~= nil then
+			X.SnapCloseFreeze(track)
 		end
 		track.frozen = frozen
 		track.hpLast = target:GetHealth()
@@ -1562,7 +1613,7 @@ function X.SnapTick()
 			if track.trade and Fu.IsValidHero(target) then
 				bot._laneTrade = {
 					target = target,
-					untilTime = track.at + (track.duration or 0) + 0.3,
+					untilTime = track.at + (track.duration or 0) + PlayRules.SNAP_END_SLACK,
 					modifier = modifierColdSnap,
 					chase = track.chase,
 					src = "invoker-snap-" .. track.src,
@@ -1570,18 +1621,21 @@ function X.SnapTick()
 			end
 		end
 	end
-	local why = nil
-	if not alive then
-		why = "gone"
-	elseif track.seen and not has then
-		why = "ended"
-	elseif not track.seen and now - track.at > 1.5 then
-		why = "no-debuff"
-	elseif now - track.at > (track.duration or 0) + 1.5 then
-		why = "timeout"
-	end
+	local why = PlayRules.SnapEnd({
+		now = now,
+		at = track.at,
+		lastTick = track.lastTick,
+		duration = track.duration,
+		alive = alive,
+		seen = track.seen,
+		has = has,
+	})
+	track.lastTick = now
 	if why == nil then
 		return
+	end
+	if track.riseAt ~= nil then
+		X.SnapCloseFreeze(track)
 	end
 	snap.track = nil
 	bot._invokerSnap = nil
@@ -1592,17 +1646,37 @@ function X.SnapTick()
 	end
 	print(
 		string.format(
-			"[SHy-INVOKER] t=%.0f invoker snap act=end src=%s target=%s dur=%.1f freezes=%d ownHits=%d hpLost=%.0f why=%s",
+			"[SHy-INVOKER] t=%.0f invoker snap act=end src=%s target=%s dur=%.1f freezes=%d ownHits=%d hpLost=%.0f why=%s gap=%.1f long=%d freezeAt=%s urnAt=%s afterUrn=%d",
 			now,
 			track.src,
 			track.name,
-			now - track.at,
+			PlayRules.SnapDuration(track.at, track.lastHasAt, track.duration),
 			track.freezes,
 			track.ownHits,
 			track.hp0 - track.hpLast,
-			why
+			why,
+			track.maxGap,
+			track.long,
+			#track.freezeAt > 0 and table.concat(track.freezeAt, ",") or "-",
+			track.urnAt ~= nil and string.format("%.1f", track.urnAt - track.at) or "-",
+			track.afterUrn
 		)
 	)
+end
+-- A freeze span closes (the stun read off, or the tracker ends): one seen on for longer than one freeze counts in long=
+-- (another stun inside the snap, so freezes= may read one high).
+function X.SnapCloseFreeze(track)
+	if
+		PlayRules.SnapLongStun(
+			track.riseAt,
+			track.lastFrozenAt or track.riseAt,
+			GameValues.Get("invoker_cold_snap", "freeze_duration")
+		)
+	then
+		track.long = track.long + 1
+	end
+	track.riseAt = nil
+	track.lastFrozenAt = nil
 end
 -- Returns running (the Wex orbs and the Ghost Walk hold: the retreat mode at any desire, Fu.IsRetreating, or a fresh
 -- duel leave) and retreatOrLeave (the escape Ghost Walk: Fu.IsRetreating, desire over moderate, or a fresh duel leave;
