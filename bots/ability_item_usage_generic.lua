@@ -6924,7 +6924,8 @@ Usage.ConsiderItemDesire["item_spirit_vessel"] = function(item)
 	return Usage.ConsiderItemDesire["item_urn_of_shadows"](item)
 end
 -- Essence Distiller on the ground (datafeed: placed on the ground it stays dormant 15s, latches onto
--- the first enemy within 450 and gives True Sight and shared vision on it; cast range 1000). Used
+-- the first enemy within 450 and gives True Sight and shared vision on it; cast range 850, items.txt
+-- AbilityCastRange of item_essence_distiller, 2026-12-11: the datafeed's 1000 is not the game's). Used
 -- on an enemy hero seen turning invisible in the last 4s whose last spot is within cast range and
 -- still in our vision, when the bot has no Dust ready to do it. [SHy-ITEM] distiller-ground.
 -- Enemy heroes seen turning invisible, kept 4s (Dust keeps its own copy with its own logs). The
@@ -7087,7 +7088,8 @@ local function DistillerGroundSpot()
 	if Reveal.ReadyMainItem("item_dust") ~= nil or Reveal.SentryReady() then
 		return nil
 	end
-	local pid, loc, who = Reveal.FaderSpot(1000 + castRangeBonus)
+	local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
+	local pid, loc, who = Reveal.FaderSpot(UrnRules.CastRange("item_essence_distiller") + castRangeBonus)
 	if pid ~= nil then
 		bot._faders[pid] = nil
 		return loc, who
