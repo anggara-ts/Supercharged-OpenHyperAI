@@ -435,13 +435,24 @@ function GetDesireHelper()
 			local towerTarget = enemyTowers[1]:GetAttackTarget()
 			local allyCreeps = bot:GetNearbyLaneCreeps(900, false)
 			local properTarget = Fu.GetProperTarget(bot)
+			-- #12 (tower_dive.lua): the tower's shots do not end the chase of a nearly dead lone hero.
+			local diving = Fu.IsValidHero(properTarget)
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					properTarget,
+					enemyTowers[1],
+					"tower-escape"
+				)
 			if
-				towerTarget == bot
-				or #allyCreeps == 0
-					and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
-						bot,
-						properTarget
-					))
+				not diving
+				and (
+					towerTarget == bot
+					or #allyCreeps == 0
+						and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
+							bot,
+							properTarget
+						))
+				)
 			then
 				isEscapingTower = true
 				towerEscapeLocation = Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), 1200)
@@ -479,6 +490,12 @@ function GetDesireHelper()
 		local lastHitCreep = TeamRoam.GetLastHitCreep()
 		if Fu.IsValid(lastHitCreep) and Fu.CanBeAttacked(lastHitCreep) then
 			local why = TeamRoam.LastHitWithdrawWhy(lastHitCreep)
+			-- No snipe while a tower hold is on and not paused (mode_retreat_generic.lua TowerHoldCheck): game 069,
+			-- t=748-751, Alchemist's snipe (1.50) beat the hold's retreat (1.10) twice at Dire's mid T1.
+			local towerHold = bot._towerChaseHold
+			if why == nil and towerHold ~= nil and not towerHold.paused then
+				why = "tower-hold"
+			end
 			local path = nil
 			-- Enemy lane creeps hitting the bot (RoamRules.CreepAggroWhy, #165 game 078: Winter Wyvern held on snipes
 			-- with 2 creeps on her): no snipe, neither through the overlay nor as a mode; the active mode and the kite
@@ -653,12 +670,28 @@ function GetDesireHelper()
 		end
 	end
 	local specialUnitDesire = SpecialUnits.GetDesire(bot)
+	-- An enemy ward: 0 while retreat wants it, else always scaled by HP (#165, game 276: 1.15 on a sentry pulled
+	-- Techies and Io out of retreat at 13% HP). A refused ward falls through to the rest of team roam.
+	local isWard = specialUnitDesire > 0 and bot._specialUnitWhy == "ward"
+	if isWard then
+		local wardDesire, wardWhy = RoamRules.WardDesire(specialUnitDesire, hpRatio, RetreatDesireNow())
+		if wardWhy ~= nil then
+			SpecialUnits.LogWardSkip(
+				bot,
+				bot.special_unit_target,
+				wardWhy,
+				string.format("%.2f", RetreatDesireNow() or -1),
+				hpRatio
+			)
+		end
+		specialUnitDesire = wardDesire
+	end
 	if specialUnitDesire > 0 then
 		hasSpecialUnitTarget = true
 		roamWhy = "special-unit"
-		-- Deward / serpent-escape / high-priority specials: keep desire even if HP isn't full.
+		-- Serpent-escape / high-priority specials: keep desire even if HP isn't full (a ward was scaled above).
 		local desire = specialUnitDesire
-		if specialUnitDesire < 0.95 then
+		if specialUnitDesire < 0.95 and not isWard then
 			desire = RemapValClamped(hpRatio, 0.1, 0.8, BOT_MODE_DESIRE_NONE, specialUnitDesire)
 		end
 		-- Outnumbered: never above retreat (game 063, 15:38: Zeus left a hard retreat for a special unit at 0.96).
