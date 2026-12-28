@@ -531,14 +531,27 @@ end
 -- Was bot.IsBot() / bot.GetHealth() (dot calls): "IsBot called with 0 arguments" aborted
 -- ItemUsageThink every time this ran (game 014).
 local func_utils = nil
-local function isWorthSelfDispel(bot)
-	if not bot:IsBot() then
-		return true
-	end
+local function loadFuncUtils()
 	if func_utils == nil then
 		local ok, loadedModule = pcall(require, GetScriptDirectory() .. "/lib/func_utils")
 		func_utils = ok and loadedModule or false
 	end
+	return func_utils
+end
+-- (#621) A passive proc's projectile (Rattlecage, ...: Fu.IsPassiveProcProjectile) is no reason for a Manta dodge.
+local function isPassiveProcProjectile(bot, projectile)
+	local fu = loadFuncUtils()
+	if not fu or fu.IsPassiveProcProjectile == nil then
+		return false
+	end
+	local ok, proc = pcall(fu.IsPassiveProcProjectile, bot, projectile)
+	return ok and proc == true
+end
+local function isWorthSelfDispel(bot)
+	if not bot:IsBot() then
+		return true
+	end
+	loadFuncUtils()
 	local okPos, pos = pcall(function()
 		return func_utils and func_utils.GetPosition(bot) or nil
 	end)
@@ -837,7 +850,12 @@ function Dispel.ShouldMantaDodge(bot)
 	local projectiles = bot:GetIncomingTrackingProjectiles()
 	if projectiles then
 		for _, projectile in iterate(projectiles) do
-			if projectile and projectile.is_attack == false and projectile.is_dodgeable then
+			if
+				projectile
+				and projectile.is_attack == false
+				and projectile.is_dodgeable
+				and not isPassiveProcProjectile(bot, projectile)
+			then
 				local distance = GetUnitToLocationDistance(bot, projectile.location)
 				local speed = projectile.speed or 1000
 				local timeToHit = distance / speed

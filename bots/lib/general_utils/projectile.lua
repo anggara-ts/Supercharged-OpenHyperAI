@@ -89,6 +89,7 @@ local function installProjectile(Fu)
 				and not projectile.is_attack
 				and GetUnitToLocationDistance(unit, projectile.location) < range
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= GetTeam())
+				and not Fu.IsPassiveProcProjectile(unit, projectile)
 				and (projectile.ability ~= nil and not Fu.IsOnlyProjectileSpell(projectile.ability:GetName()) and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
 				and not Fu.IsEndedChargeProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
@@ -97,6 +98,45 @@ local function installProjectile(Fu)
 			end
 		end
 		return nil
+	end
+	-- (#621, headless game 294) A projectile from a passive item or ability proc (no cast: Rattlecage, Moon Glaive, ...;
+	-- the rule and its sources: DodgeRules.PassiveProc in bots/lib/systems/dodge_rules.lua) is not dodged: the three
+	-- tracking finders below and Manta's dodge (bots/lib/systems/dispel.lua) skip it. The handle reads are pcall'd
+	-- (whether an enemy's item handle answers IsPassive in game is unverified; GetBehavior answered in game 294).
+	-- [SHy-DODGE] t= <reader> dodge-skip why=passive-proc spell= target= by=list|passive|behavior (the reading bot,
+	-- at most every 3s).
+	function Fu.IsPassiveProcProjectile(unit, projectile)
+		local ability = projectile ~= nil and projectile.ability or nil
+		if ability == nil then
+			return false
+		end
+		local okName, name = pcall(ability.GetName, ability)
+		local okPassive, passive = pcall(ability.IsPassive, ability)
+		local okBehavior, behavior = pcall(ability.GetBehavior, ability)
+		local proc, by = Fu.DodgeRules.PassiveProc(
+			okName and name or nil,
+			okPassive and passive or nil,
+			okBehavior and behavior or nil
+		)
+		if not proc then
+			return false
+		end
+		local reader = GetBot()
+		local now = DotaTime()
+		if reader ~= nil and now >= (reader._passiveProcSkipLogAt or -99) then
+			reader._passiveProcSkipLogAt = now + 3
+			print(
+				string.format(
+					"[SHy-DODGE] t=%.0f %s dodge-skip why=passive-proc spell=%s target=%s by=%s",
+					now,
+					(string.gsub(reader:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(okName and name or "?"),
+					unit == reader and "self" or (string.gsub(tostring(unit:GetUnitName()), "npc_dota_hero_", "")),
+					by
+				)
+			)
+		end
+		return true
 	end
 	-- #344 game 107: tracking projectiles that carry an ability but are attacks in the game (an attack modifier). Lotus
 	-- Orb and Linken's Sphere answer targeted spells only, so a unit-target dodge item is not spent on them. t=1507
@@ -122,6 +162,7 @@ local function installProjectile(Fu)
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= unit:GetTeam() and projectile.caster:IsHero() and projectile.caster:GetUnitName() ~= "npc_dota_hero_antimage" and projectile.caster:GetUnitName() ~= "npc_dota_hero_templar_assassin")
 				and (projectile.ability ~= nil and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
 				and not Fu.IsAttackModifierProjectile(projectile.ability:GetName())
+				and not Fu.IsPassiveProcProjectile(unit, projectile)
 				and (projectile.ability:GetBehavior() == ABILITY_BEHAVIOR_UNIT_TARGET or not Fu.IsOnlyProjectileSpell(
 					projectile.ability:GetName()
 				))
@@ -322,6 +363,7 @@ local function installProjectile(Fu)
 			if
 				not projectile.is_attack
 				and GetUnitToLocationDistance(unit, projectile.location) < range
+				and not Fu.IsPassiveProcProjectile(unit, projectile)
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= unit:GetTeam())
 				and (projectile.ability ~= nil and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
 				and (accept == nil or accept(projectile))
