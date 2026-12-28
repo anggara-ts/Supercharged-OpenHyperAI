@@ -116,6 +116,68 @@ T.test("invoker standby: a held pair spell on slot 4 is invoked again first (swa
 	T.eq(why, "held")
 end)
 
+T.test(
+	"invoker standby swap: one episode per swap; a cut swap is retried, the hold lasts until the pair lands",
+	function()
+		local R = rules()
+		-- Game 284 t=286-290: the Cold Snap swap did not show; each 1 s retry is the same episode, not a new swap.
+		local ep, act = R.StandbySwapOrder(nil, "ColdSnap", 286)
+		T.eq(act, "new")
+		T.eq(ep.tries, 1)
+		T.eq(R.StandbySwapStep(ep, 286.2, "Tornado", "ColdSnap", false), nil)
+		T.ok(R.StandbySwapHolds(ep, 286.2))
+		local same
+		same, act = R.StandbySwapOrder(ep, "ColdSnap", 287)
+		T.eq(act, "retry")
+		T.ok(same == ep)
+		T.eq(ep.tries, 2)
+		same, act = R.StandbySwapOrder(ep, "ColdSnap", 288)
+		T.eq(act, "retry")
+		T.eq(ep.tries, 3)
+		-- It shows on slot 3: one moved line, and the hold stays (the missing Alacrity is not on the slots yet).
+		T.eq(R.StandbySwapStep(ep, 288.3, "ColdSnap", "Tornado", false), "moved")
+		T.eq(R.StandbySwapStep(ep, 288.5, "ColdSnap", "Tornado", false), nil)
+		-- Game 284 t=277: the missing spell was ordered but did not land, Cold Snap on cooldown on slot 3, Tornado
+		-- castable on slot 4. The hold still stands, so the older slot swap does not move Tornado back.
+		T.ok(R.StandbySwapHolds(ep, 290))
+		-- The missing spell lands: both pair spells on the slots, the hold ends.
+		T.eq(R.StandbySwapStep(ep, 291, "Alacrity", "ColdSnap", true), "release")
+		T.ok(not R.StandbySwapHolds(ep, 291))
+		T.eq(R.StandbySwapStep(ep, 291.5, "Alacrity", "ColdSnap", true), nil)
+		-- A later swap of the same spell (it went back to slot 4) is a new episode.
+		local again
+		again, act = R.StandbySwapOrder(ep, "ColdSnap", 295)
+		T.eq(act, "new")
+		T.ok(again ~= ep)
+	end
+)
+
+T.test("invoker standby swap: given up after the landing cap, then no new swap of it until the hold passes", function()
+	local R = rules()
+	local ep = R.StandbySwapOrder(nil, "Tornado", 100)
+	T.eq(R.StandbySwapStep(ep, 100 + R.STANDBY_SWAP_LAND - 0.1, "Sunstrike", "Tornado", false), nil)
+	T.eq(R.StandbySwapStep(ep, 100 + R.STANDBY_SWAP_LAND + 0.1, "Sunstrike", "Tornado", false), "cap")
+	T.eq(ep.why, "cap")
+	-- The older slot swap may run again.
+	T.ok(not R.StandbySwapHolds(ep, 104.2))
+	local _, act = R.StandbySwapOrder(ep, "Tornado", 106)
+	T.eq(act, "wait")
+	-- Another spell is a new swap at once.
+	_, act = R.StandbySwapOrder(ep, "ChaosMeteor", 106)
+	T.eq(act, "new")
+	_, act = R.StandbySwapOrder(ep, "Tornado", 100 + R.STANDBY_SWAP_HOLD + 0.1)
+	T.eq(act, "new")
+	-- The cap is longer than the difficulty skip hold (1.0 s) plus the standby's 1 s think.
+	T.ok(R.STANDBY_SWAP_LAND > 2)
+	-- A landed swap whose spell then left both slots (a fight invoke) ends the hold; so does the hold cap.
+	local landed = R.StandbySwapOrder(nil, "ColdSnap", 200)
+	T.eq(R.StandbySwapStep(landed, 200.3, "ColdSnap", "Tornado", false), "moved")
+	T.eq(R.StandbySwapStep(landed, 201, "EMP", "Tornado", false), "release")
+	local held = R.StandbySwapOrder(nil, "ColdSnap", 300)
+	T.eq(R.StandbySwapStep(held, 300.3, "ColdSnap", "Tornado", false), "moved")
+	T.eq(R.StandbySwapStep(held, 300 + R.STANDBY_SWAP_HOLD + 0.1, "ColdSnap", "Tornado", false), "release")
+end)
+
 local function huntFacts(extra)
 	local s = {
 		now = 1800,

@@ -797,7 +797,8 @@ function X.ConsiderPreInvoke()
 		local firstSpellSlot = bot:GetAbilityInSlot(3)
 		local secondSpellSlot = bot:GetAbilityInSlot(4)
 		-- Slot 4's castable spell re-invoked to slot 3 (a re-invoke of a held spell swaps the two). Not while a standby
-		-- swap waits for its missing spell (X.StandbySwapPending): the two swaps would undo each other.
+		-- swap runs (X.StandbySwapPending: until both pair spells are on the slots): the two would undo each other (game 284
+		-- t=277: Cold Snap on cooldown moved up, Tornado moved straight back).
 		if
 			firstSpellSlot ~= nil
 			and secondSpellSlot ~= nil
@@ -903,7 +904,8 @@ local standbyAbility = {
 	Alacrity = alacrityAbility,
 }
 local lastInvokeTime = {}
-local standbyLog = { sig = nil, at = -100 }
+-- sig / at: the standby line's throttle; swap: the running swap episode (PlayRules.StandbySwapOrder).
+local standbyLog = { sig = nil, at = -100, swap = nil }
 function X.SlotKey(slot)
 	local ability = bot:GetAbilityInSlot(slot)
 	if ability == nil or ability:IsNull() then
@@ -950,14 +952,22 @@ function X.ConsiderStandby()
 		slot3Recent = slot3Recent,
 	})
 	local ability = nextKey ~= nil and standbyAbility[nextKey] or nil
-	if ability ~= nil and X.HaveElementsTrainedToInvokeAbility(ability) then
-		X.InvokeActualSpell(ability)
-		if why == "swap" then
-			-- The held spell moves to slot 3; X.StandbySwapTick prints Invoke's cooldown once the move shows.
-			standbyLog.swapKey, standbyLog.swapAt, standbyLog.swapSeen = nextKey, now, false
-		else
-			standbyLog.swapKey = nil
+	if ability ~= nil and not X.HaveElementsTrainedToInvokeAbility(ability) then
+		ability = nil
+	end
+	if ability ~= nil and why == "swap" then
+		-- One episode per swap (PlayRules.StandbySwapOrder): a swap that has not shown yet is ordered again (tries=),
+		-- one given up waits. The held spell moves to slot 3; X.StandbySwapTick prints the line once it shows or
+		-- is given up, and holds the older slot swap until both pair spells are on the slots. The missing spell's
+		-- Invoke (why=missing) does not end the hold: game 284 t=277, it did not land and the older swap undid this.
+		local act
+		standbyLog.swap, act = PlayRules.StandbySwapOrder(standbyLog.swap, nextKey, now)
+		if act == "wait" then
+			ability, why = nil, "swap-wait"
 		end
+	end
+	if ability ~= nil then
+		X.InvokeActualSpell(ability)
 	else
 		nextKey = nil
 	end
@@ -981,41 +991,88 @@ function X.ConsiderStandby()
 		)
 	end
 end
--- A standby swap is waiting for its missing spell (X.ConsiderPreInvoke's own slot swap holds meanwhile).
+-- The older slot swap (X.ConsiderPreInvoke) waits while a standby swap runs: until both pair spells are on the slots,
+-- the swap is given up, or PlayRules.STANDBY_SWAP_HOLD passes (PlayRules.StandbySwapHolds).
 function X.StandbySwapPending()
-	return standbyLog.swapKey ~= nil and DotaTime() - (standbyLog.swapAt or -100) <= PlayRules.STANDBY_SWAP_HOLD
+	return PlayRules.StandbySwapHolds(standbyLog.swap, DotaTime())
 end
--- The swap's proof (maintainer, 2026-12-28: "... Invoke will not go cooldown"; from memory, unverified in the game
--- files): once the re-invoked spell shows on slot 3, one line with Invoke's remaining cooldown. moved=yes with
--- invokeCdLeft=0.0 means the swap was free; then the standby line's invoked=<missing> follows at once.
--- [SHy-INVOKER] t= invoker standby swap spell= moved=yes|no slot3= slot4= invokeCdLeft= invokeCd= ready= dt=
+-- Invoker's orbs in modifier order (Q / W / E per orb instance; "-" for none), for the swap line's cut reads.
+X.ORB_LETTER = {
+	modifier_invoker_quas_instance = "Q",
+	modifier_invoker_wex_instance = "W",
+	modifier_invoker_exort_instance = "E",
+}
+function X.OrbString()
+	local letters = {}
+	for i = 0, (bot:NumModifiers() or 0) - 1 do
+		local letter = X.ORB_LETTER[bot:GetModifierName(i) or ""]
+		if letter ~= nil then
+			letters[#letters + 1] = letter
+		end
+	end
+	return #letters > 0 and table.concat(letters) or "-"
+end
+-- The swap's line (maintainer, 2026-12-28: "... Invoke will not go cooldown"; from memory, unverified in the game
+-- files; headless games 284/285: every moved=yes read invokeCdLeft=0.0 ready=true). One line per swap episode
+-- (PlayRules.StandbySwapStep): when the re-invoked spell shows on slot 3 (moved=yes why=landed), or when it was given
+-- up after PlayRules.STANDBY_SWAP_LAND (moved=no why=cap). tries= counts the orders of the episode; cuts= has one read
+-- per order that did not show (orbs in modifier order / the current action type / queued actions), taken once the
+-- order left the queue: orbs unchanged = the whole order was dropped or wiped, the orbs of the spell = only the Invoke
+-- was lost, others = an orb press was lost and the Invoke made another spell.
+-- [SHy-INVOKER] t= invoker standby swap spell= moved=yes|no why=landed|cap tries= slot3= slot4= invokeCdLeft= invokeCd=
+-- ready= dt= orbs= cuts=
 function X.StandbySwapTick()
-	local key = standbyLog.swapKey
-	if key == nil then
+	local ep = standbyLog.swap
+	if ep == nil or ep.ended then
 		return
 	end
 	local now = DotaTime()
-	local dt = now - (standbyLog.swapAt or now)
-	if not standbyLog.swapSeen and ((dt >= 0.2 and not X.IsBusyWithAbility()) or dt >= 2) then
-		standbyLog.swapSeen = true
-		local slot3, slot4 = X.SlotKey(3), X.SlotKey(4)
+	local slot3, slot4 = X.SlotKey(3), X.SlotKey(4)
+	if
+		not ep.moved
+		and slot3 ~= ep.key
+		and ep.readTry ~= ep.tries
+		and now - (ep.orderAt or now) >= 0.2
+		and not X.IsBusyWithAbility()
+	then
+		ep.readTry = ep.tries
+		local read = X.OrbString()
+			.. "/"
+			.. tostring(bot:GetCurrentActionType())
+			.. "/"
+			.. tostring(bot:NumQueuedActions())
+		ep.cuts = ep.cuts == nil and read or (ep.cuts .. "," .. read)
+	end
+	local pairHeld = false
+	if ep.moved then
+		local pair = PlayRules.StandbyPair(quasAbility:GetLevel(), wexAbility:GetLevel(), exortAbility:GetLevel())
+		pairHeld = #pair > 0
+		for _, key in ipairs(pair) do
+			if key ~= slot3 and key ~= slot4 then
+				pairHeld = false
+			end
+		end
+	end
+	local event = PlayRules.StandbySwapStep(ep, now, slot3, slot4, pairHeld)
+	if event == "moved" or event == "cap" then
 		print(
 			string.format(
-				"[SHy-INVOKER] t=%.0f invoker standby swap spell=%s moved=%s slot3=%s slot4=%s invokeCdLeft=%.1f invokeCd=%.1f ready=%s dt=%.1f",
+				"[SHy-INVOKER] t=%.0f invoker standby swap spell=%s moved=%s why=%s tries=%d slot3=%s slot4=%s invokeCdLeft=%.1f invokeCd=%.1f ready=%s dt=%.1f orbs=%s cuts=%s",
 				now,
-				key,
-				slot3 == key and "yes" or "no",
+				ep.key,
+				event == "moved" and "yes" or "no",
+				event == "moved" and "landed" or "cap",
+				ep.tries or 1,
 				tostring(slot3),
 				tostring(slot4),
 				invokeAbility:GetCooldownTimeRemaining() or -1,
 				invokeAbility:GetCooldown() or -1,
 				tostring(invokeAbility:IsFullyCastable()),
-				dt
+				now - ep.startAt,
+				X.OrbString(),
+				ep.cuts or "-"
 			)
 		)
-	end
-	if dt > PlayRules.STANDBY_SWAP_HOLD or (standbyLog.swapSeen and X.SlotKey(3) ~= key) then
-		standbyLog.swapKey = nil
 	end
 end
 function X.InvokeElements(element1, element2, element3)

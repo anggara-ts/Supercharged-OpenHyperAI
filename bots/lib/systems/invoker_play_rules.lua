@@ -65,8 +65,13 @@ Rules.EXORT_SPELLS_LEVEL = 4
 -- A spell on a slot that was cast or invoked this recently is not pushed off by the standby.
 Rules.STANDBY_KEEP_SECS = 8
 -- After a standby swap (StandbyNext why=swap) the hero file's older slot swap (X.ConsiderPreInvoke: slot 3 on
--- cooldown, slot 4 castable) waits this long or until the missing spell is invoked, so the two do not undo each other.
+-- cooldown, slot 4 castable) waits this long or until both pair spells are on the slots, so the two do not undo each
+-- other. A swap given up (STANDBY_SWAP_LAND) is not ordered again for the same spell before this long after its first
+-- order.
 Rules.STANDBY_SWAP_HOLD = 10
+-- A swap that has not shown on slot 3 this long after its first order is given up. Longer than the difficulty skip
+-- hold (1.0 s, PR #234) and the standby's 1 s think, so a dropped or cut order gets about three more tries.
+Rules.STANDBY_SWAP_LAND = 4
 -- No standby Invoke with an enemy hero this close.
 Rules.STANDBY_CLEAR_RADIUS = 1600
 -- ... except in the laning stage at this HP share or more (#592 round 3: a 1v1 lane always has a hero near).
@@ -142,6 +147,63 @@ function Rules.StandbyNext(s)
 		return nil, "keep-recent"
 	end
 	return missing, "missing"
+end
+
+-- One standby swap, from its first order until it ends (headless games 284/285 fix). Game 284: the t=276 Cold Snap
+-- swap showed at t=277 and the hold ended when the missing Alacrity was ordered, not when it landed; it did not land,
+-- Cold Snap was on cooldown (cast t=263, cooldown 19) with Tornado castable on slot 4, so the older slot swap invoked
+-- Tornado back to slot 3 at once. At t=286-290 one swap that never showed was logged as five swaps (moved=no each),
+-- and the hold ended with each of them. Now one episode per swap:
+--   ep = nil or { key, startAt, orderAt, tries, moved, ended, why }
+-- Rules.StandbySwapOrder(ep, key, now), when StandbyNext says swap. Returns the episode to keep and:
+--   "new"   a new swap: order it;
+--   "retry" this spell's swap has not shown on slot 3 yet (the order was cut or dropped): order it again, tries + 1;
+--   "wait"  this spell's swap was given up (why=cap) less than STANDBY_SWAP_HOLD ago: no order.
+-- A swap that landed and later reads swap again (the spell went back to slot 4) is a new episode.
+function Rules.StandbySwapOrder(ep, key, now)
+	if ep ~= nil and ep.key == key and now - ep.startAt <= Rules.STANDBY_SWAP_HOLD then
+		if ep.ended and ep.why == "cap" then
+			return ep, "wait"
+		end
+		if not ep.ended and not ep.moved then
+			ep.tries = (ep.tries or 1) + 1
+			ep.orderAt = now
+			return ep, "retry"
+		end
+	end
+	return { key = key, startAt = now, orderAt = now, tries = 1, moved = false, ended = false }, "new"
+end
+
+-- One think of a running swap: slot3 / slot4 (the keys on the slots now), pairHeld (StandbyNext reads held). Returns
+-- nil (nothing new) or the event:
+--   "moved"   the spell shows on slot 3 (the swap line prints); the hold stays until the pair is complete;
+--   "cap"     STANDBY_SWAP_LAND passed with no move: given up (the swap line prints moved=no why=cap);
+--   "release" the hold ends: both pair spells are on the slots, the spell left both slots, or STANDBY_SWAP_HOLD passed.
+function Rules.StandbySwapStep(ep, now, slot3, slot4, pairHeld)
+	if ep == nil or ep.ended then
+		return nil
+	end
+	if not ep.moved then
+		if slot3 == ep.key then
+			ep.moved = true
+			return "moved"
+		end
+		if now - ep.startAt > Rules.STANDBY_SWAP_LAND then
+			ep.ended, ep.why = true, "cap"
+			return "cap"
+		end
+		return nil
+	end
+	if pairHeld or (slot3 ~= ep.key and slot4 ~= ep.key) or now - ep.startAt > Rules.STANDBY_SWAP_HOLD then
+		ep.ended, ep.why = true, "release"
+		return "release"
+	end
+	return nil
+end
+
+-- The older slot swap waits while this is true.
+function Rules.StandbySwapHolds(ep, now)
+	return ep ~= nil and not ep.ended and now - ep.startAt <= Rules.STANDBY_SWAP_HOLD
 end
 
 -- Cold Snap in lane (#592 round 3) ----------------------------------------------------------------------------------
