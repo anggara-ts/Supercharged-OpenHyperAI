@@ -613,7 +613,7 @@ local function ReplySim(R)
 			return "none", quiet
 		end
 		sim.rec[line.key] = t + (line.delay or 0)
-		sim.burst.replied = true
+		R.BurstSaid(sim.burst, t + (line.delay or 0))
 		sim.lines[#sim.lines + 1] = line.key
 		return line.key
 	end
@@ -784,7 +784,7 @@ end)
 -- Live game 6ef1f7d, 51:43-51:56 (t=3103-3116): ten pings in 13 s near the bottom barracks during a fight at mid (ids
 -- 55-64: move and fog, ask then force near and force all). Each order was replaced by the next within 1-2 s, before any
 -- bot's first obey, so nobody said a word. Now the first ping says its line on its order tick, and the burst says no
--- more.
+-- more until a ping comes more than 5 s after that line (the maintainer's rule): three lines for the ten pings.
 T.test("human orders: a burst of ten pings says one line, at its first ping (live game 6ef1f7d, 51:43)", function()
 	local R = rules()
 	local sim = ReplySim(R)
@@ -805,15 +805,47 @@ T.test("human orders: a burst of ten pings says one line, at its first ping (liv
 		said[i] = sim.ping(ping[1], ping[2], ping[3], ping[4])
 	end
 	T.eq(said[1], "queued-fight", "the first ping: Wait a sec, after this fight, at once")
-	for i = 2, #pings do
-		T.eq(said[i], "none", "ping " .. i .. ": the burst spoke")
+	T.eq(said[5], "queued-fight", "3108.2: 5.6 s after that line, a new one")
+	T.eq(said[8], "on-my-way", "3113.4: 5.2 s after it, the forced order's line")
+	for _, i in ipairs({ 2, 3, 4, 6, 7, 9, 10 }) do
+		T.eq(said[i], "none", "ping " .. i .. ": within 5 s of the burst's line")
 	end
-	T.eq(#sim.lines, 1, "one line for ten pings")
+	T.eq(#sim.lines, 3, "three lines for ten pings")
 	-- A ping more than 5 s after the last one starts a new burst.
 	T.eq(sim.ping(3121, "go", "agree", { ack = { id = 2, key = "pushing" } }), "pushing", "a new burst")
 	T.eq(R.PingBurst({ lastPingAt = 100, replied = true }, 105).replied, true, "5 s: the same burst")
 	T.eq(R.PingBurst({ lastPingAt = 100, replied = true }, 105.1).replied, false, "more than 5 s: a new one")
 	T.eq(R.PingBurst(nil, 100).replied, false, "the first ping")
+end)
+
+-- Review of the burst rule (2026-12-28): the gap slid on the previous ping, so a human pinging every 4 s got one line
+-- for the whole run. The maintainer's rule: a new ping more than 5 s after the last line always gets one.
+T.test("human orders: pings every 4 s get a line every few pings, not one for the run", function()
+	local R = rules()
+	local sim = ReplySim(R)
+	local said = {}
+	for t = 0, 20, 4 do
+		said[#said + 1] = sim.ping(1000 + t, "go", "agree", { ack = { id = 2, key = "on-my-way" } })
+	end
+	T.eq(said[1], "on-my-way", "0 s: the first ping")
+	T.eq(said[2], "none", "4 s: within 5 s of the line")
+	T.eq(said[3], "on-my-way", "8 s: more than 5 s after the line")
+	T.eq(said[4], "none", "12 s: 4 s after it")
+	T.eq(said[5], "on-my-way", "16 s: more than 5 s after it")
+	T.eq(said[6], "none", "20 s: 4 s after it")
+	T.eq(#sim.lines, 3, "three lines for six pings")
+	-- A reason held 3 s (said at +3): the next line comes more than 5 s after it is said, not after the ping.
+	sim = ReplySim(R)
+	T.eq(sim.ping(2000, "refuse", "too-early", { kind = "push" }), "too-early", "said at 2003")
+	T.eq(sim.ping(2004, "refuse", "too-early", { kind = "push" }), "none", "1 s after it is said")
+	T.eq(sim.ping(2008, "refuse", "too-early", { kind = "push" }), "none", "5 s after it: not more than 5")
+	T.eq(sim.ping(2012, "refuse", "too-early", { kind = "push" }), "too-early", "9 s after it: a new line")
+	-- A burst whose line was dropped before it was said (a forced repeat) is open again.
+	local burst = R.PingBurst(nil, 3000)
+	R.BurstSaid(burst, 3003)
+	burst.replied, burst.saidAt = false, nil
+	T.eq(R.PingBurst(burst, 3001), burst, "the same burst")
+	T.eq(burst.replied, false, "open for the forced order's line")
 end)
 
 -- Maintainer, game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my way' (when checking fog),
@@ -1700,7 +1732,8 @@ T.test("human orders: ten pings replaced one after another say one line (live ga
 	local Orders, order = LostOrder({ enemies = 2 })
 	T.eq(#Orders.state.replies, 1, "the first ping's line")
 	T.eq(Orders.state.replies[1].orderId, order.id, "for the first order")
-	local times = { 797.1, 798.5, 799.6, 801.6, 802.6, 804.2, 806.8, 808, 809.2 }
+	-- Nine more pings within 5 s of the first line (every 0.5 s): one line for the run.
+	local times = { 796.5, 797, 797.5, 798, 798.5, 799, 799.5, 800, 800.5 }
 	for i, time in ipairs(times) do
 		T.stub.time = time
 		local via, tier, count = "ping", "ask", 1

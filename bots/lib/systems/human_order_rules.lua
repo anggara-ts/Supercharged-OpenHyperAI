@@ -1131,19 +1131,32 @@ function Rules.RefusalAllowed(now, lastAt, key)
 end
 
 -- Pings in a burst: each within BURST_GAP_SECONDS of the one before (live game 6ef1f7d, 51:43-51:56: ten pings in 13 s
--- near the bottom barracks, each order replaced by the next within 1-2 s). A burst gets one line (Rules.ReplyPlan
+-- near the bottom barracks, each order replaced by the next within 1-2 s), and none more than BURST_GAP_SECONDS after
+-- the burst's line is said (maintainer, 2026-12-28: a new ping more than 5 s after the last line always gets one, so a
+-- human who pings every 4 s still gets a line every few pings). A burst gets one line (Rules.ReplyPlan
 -- `burstReplied`): the first of its pings that has one says it; the others say nothing (`quiet=burst` on their order
--- line). A line that a repeated ping drops before it is said (a reason for an order that is forced now) opens the
--- burst again (human_orders.lua DropRefusals), so the forced order says its own. `burst`: the last burst ({ startedAt
--- =, lastPingAt =, replied = }) or nil. Returns the burst this ping is in (a new one after a gap).
+-- line). One burst per team across order kinds: a refusal of another kind inside the burst stays quiet too. A line
+-- that a repeated ping drops before it is said (a reason for an order that is forced now) opens the burst again
+-- (human_orders.lua DropRefusals), so the forced order says its own. `burst`: the last burst ({ startedAt =,
+-- lastPingAt =, replied =, saidAt = (DotaTime() its line is said, Rules.BurstSaid) }) or nil. Returns the burst this
+-- ping is in (a new one after a gap, or after its line).
 Rules.BURST_GAP_SECONDS = 5
 function Rules.PingBurst(burst, now)
 	now = now or 0
-	if burst == nil or now - (burst.lastPingAt or -math.huge) > Rules.BURST_GAP_SECONDS then
+	local afterGap = burst == nil or now - (burst.lastPingAt or -math.huge) > Rules.BURST_GAP_SECONDS
+	local afterLine = burst ~= nil and burst.replied and now - (burst.saidAt or now) > Rules.BURST_GAP_SECONDS
+	if afterGap or afterLine then
 		burst = { startedAt = now, replied = false }
 	end
 	burst.lastPingAt = now
 	return burst
+end
+
+-- The burst's line is queued, to be said at `at` (DotaTime()).
+function Rules.BurstSaid(burst, at)
+	if burst ~= nil then
+		burst.replied, burst.saidAt = true, at
+	end
 end
 
 -- Who says why nobody goes (human_orders.lua NearestRefuser; maintainer, 2026-12-28: "yes please respond any ping

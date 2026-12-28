@@ -819,7 +819,7 @@ local function DropRefusals(orderId)
 				state.refusalAt[reply.key] = reply.prevRefusalAt
 			end
 			if reply.burst ~= nil then
-				reply.burst.replied = false
+				reply.burst.replied, reply.burst.saidAt = false, nil
 			end
 			Log("- drop id=%d kind=%s reply=%s why=forced", reply.orderId, reply.kind, reply.key)
 		else
@@ -1015,7 +1015,7 @@ local function DecideDangerReply(order, ended)
 		local queuedReply =
 			QueueReply(order.id, order.kind, reply.id, reply.key, order.from, nil, nil, { lane = reply.lane })
 		if order.burst ~= nil then
-			order.burst.replied = true
+			Rules.BurstSaid(order.burst, DotaTime())
 			queuedReply.burst = order.burst
 		end
 		speaker = MemberById(reply.id)
@@ -1370,9 +1370,7 @@ local function SayCorner(order, speakerId, wait)
 	local key = wait > 0 and "tormentor-moves" or "tormentor-moved"
 	local reply = QueueReply(order.id, order.kind, speakerId, key, order.from, wait, nil, { lane = order.lane })
 	reply.ping = order.tormentor.spot
-	if order.burst ~= nil then
-		order.burst.replied = true
-	end
+	Rules.BurstSaid(order.burst, DotaTime())
 end
 
 -- Another ping at the Tormentor while the team is on its way: the same order goes on, longer (and forced when it was
@@ -1799,7 +1797,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			order.acked[ack.id] = true
 		end
 		if burst ~= nil then
-			burst.replied = true
+			Rules.BurstSaid(burst, DotaTime() + (line.delay or 0))
 			reply.burst = burst
 		end
 		if replyKey == "none" then
