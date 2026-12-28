@@ -344,6 +344,74 @@ local function TargetName(target)
 	end
 	return (string.gsub(target:GetUnitName(), "^npc_dota_", ""))
 end
+-- The open-lane switch in a running window (#614, bots/lib/systems/open_lane.lua; the maintainer's decisions are quoted
+-- in open_lane_rules.lua). Asked when the window's T3 stands (a neighbouring lane may be open) or its barracks just fell
+-- with the lane's last one; a switch the team made from this lane elsewhere (the held high-ground go) is followed. The
+-- window then takes the new lane and building, and its hold clock restarts (the group is on their high ground
+-- already). A lane whose last barracks fell with no neighbour to take ends the window ("back off instead and do other
+-- things"), and so does a switched building seen protected again. Returns the end reason or nil. Line (per switch):
+-- [SHy-PUSH] strength-open-lane why=switch|follow lane= was= target= switches=.
+local function OpenLaneStep(state, team, bot, now)
+	local function take(lane, target, why)
+		local was = state.lane
+		state.lane, state.target, state.targetName = lane, target, TargetName(target)
+		state.highGround = true
+		state.arrivedAt, state.hgGoAt = now, now
+		state.lastTargetHp = SeenHpRatio(target) or 1
+		state.openLaneAt = now
+		state.openLaneSwitches = (state.openLaneSwitches or 0) + 1
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s strength-open-lane why=%s lane=%d was=%s target=%s switches=%d from=%s",
+				now,
+				TeamName(team),
+				why,
+				lane,
+				tostring(was),
+				state.targetName,
+				state.openLaneSwitches,
+				ShortName(bot)
+			)
+		)
+	end
+	local record = OpenLane.Record(team)
+	if state.openLaneAt ~= nil and record ~= nil and record.ended and record.lane == state.lane then
+		if record.endWhy == "protected" then
+			return "open-lane-protected"
+		end
+	end
+	if (state.openLaneSwitches or 0) >= OpenLane.Rules.MAX_PER_WINDOW then
+		return nil
+	end
+	if
+		record ~= nil
+		and not record.ended
+		and record.from == state.lane
+		and record.lane ~= state.lane
+		and record.at >= (state.startedAt or now)
+		and Alive(record.target)
+	then
+		take(record.lane, record.target, "follow")
+		return nil
+	end
+	local name = state.targetName or ""
+	local targetAlive = Alive(state.target)
+	local t3Up = targetAlive and string.find(name, "tower3", 1, true) ~= nil
+	local raxFell = not targetAlive and string.find(name, "rax", 1, true) ~= nil
+	if not t3Up and not raxFell then
+		return nil
+	end
+	local lane, target, _, trigger, why =
+		OpenLane.Pick(bot, state.lane, t3Up and SeenHpRatio(state.target) or nil, "strength")
+	if lane ~= nil then
+		take(lane, target, "switch")
+		return nil
+	end
+	if raxFell and OpenLane.Rules.BackOff(trigger, why) then
+		return "open-lane-back-off"
+	end
+	return nil
+end
 local function EndWindow(state, team, now, why, i)
 	state.active = false
 	-- A window ended for the Aegis keeps its lane and target for the Aegis window after it (StrengthPush.LaneHint).
@@ -453,74 +521,6 @@ local function LogCompare(state, team, now, why, i)
 			)
 		)
 	end
-end
--- The open-lane switch in a running window (#614, bots/lib/systems/open_lane.lua; the maintainer's decisions are quoted
--- in open_lane_rules.lua). Asked when the window's T3 stands (a neighbouring lane may be open) or its barracks just fell
--- with the lane's last one; a switch the team made from this lane elsewhere (the held high-ground go) is followed. The
--- window then takes the new lane and building, and its hold clock restarts (the group is on their high ground
--- already). A lane whose last barracks fell with no neighbour to take ends the window ("back off instead and do other
--- things"), and so does a switched building seen protected again. Returns the end reason or nil. Line (per switch):
--- [SHy-PUSH] strength-open-lane why=switch|follow lane= was= target= switches=.
-local function OpenLaneStep(state, team, bot, now)
-	local function take(lane, target, why)
-		local was = state.lane
-		state.lane, state.target, state.targetName = lane, target, TargetName(target)
-		state.highGround = true
-		state.arrivedAt, state.hgGoAt = now, now
-		state.lastTargetHp = SeenHpRatio(target) or 1
-		state.openLaneAt = now
-		state.openLaneSwitches = (state.openLaneSwitches or 0) + 1
-		print(
-			string.format(
-				"[SHy-PUSH] t=%.0f %s strength-open-lane why=%s lane=%d was=%s target=%s switches=%d from=%s",
-				now,
-				TeamName(team),
-				why,
-				lane,
-				tostring(was),
-				state.targetName,
-				state.openLaneSwitches,
-				ShortName(bot)
-			)
-		)
-	end
-	local record = OpenLane.Record(team)
-	if state.openLaneAt ~= nil and record ~= nil and record.ended and record.lane == state.lane then
-		if record.endWhy == "protected" then
-			return "open-lane-protected"
-		end
-	end
-	if (state.openLaneSwitches or 0) >= OpenLane.Rules.MAX_PER_WINDOW then
-		return nil
-	end
-	if
-		record ~= nil
-		and not record.ended
-		and record.from == state.lane
-		and record.lane ~= state.lane
-		and record.at >= (state.startedAt or now)
-		and Alive(record.target)
-	then
-		take(record.lane, record.target, "follow")
-		return nil
-	end
-	local name = state.targetName or ""
-	local targetAlive = Alive(state.target)
-	local t3Up = targetAlive and string.find(name, "tower3", 1, true) ~= nil
-	local raxFell = not targetAlive and string.find(name, "rax", 1, true) ~= nil
-	if not t3Up and not raxFell then
-		return nil
-	end
-	local lane, target, _, trigger, why =
-		OpenLane.Pick(bot, state.lane, t3Up and SeenHpRatio(state.target) or nil, "strength")
-	if lane ~= nil then
-		take(lane, target, "switch")
-		return nil
-	end
-	if raxFell and OpenLane.Rules.BackOff(trigger, why) then
-		return "open-lane-back-off"
-	end
-	return nil
 end
 local function TickTeam(bot)
 	local team = GetTeam()
