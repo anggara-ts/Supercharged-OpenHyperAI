@@ -267,7 +267,9 @@ end
 -- the game clock or from Roshan's spawn is unverified; the game clock is the larger, safer read. His cooldown can't be
 -- read (the engine refuses ability reads on a non-teammate, live game 236), so one Slam is counted in every 3 s within
 -- his reach (radius plus SLAM_REACH_MARGIN for the hull and his steps). roshan_bash (15% for 50 magical) is left out:
--- about 10 in 3 s. Returns the damage after magic resistance (0 out of reach).
+-- about 10 in 3 s. Returns the damage after magic resistance (0 out of reach). The damage keys are not in the generated
+-- table yet (tools/game-values.js reads radius keys only; #559 adds per-ability extra keys): read through GameValues so
+-- they come from it once listed there, with the 7.42 values as the fallback.
 RoshanRules.SLAM_DAMAGE = GameValues.Get("roshan_slam", "damage") or 70
 RoshanRules.SLAM_DAMAGE_GROWTH = GameValues.Get("roshan_slam", "damage_growth") or 10
 RoshanRules.SLAM_RADIUS = GameValues.Get("roshan_slam", "radius") or 350
