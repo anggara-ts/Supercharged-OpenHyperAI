@@ -20,7 +20,9 @@
 -- [SHy-BOARD] opener-cast-skip (a cast the call
 -- did not follow; r= disabled= cast_ago= retreat_ago=, night 12-23 fix),
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
--- game 242; near=full r=, game 251), [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why), the followers'
+-- game 242; near=full r=, game 251), [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why),
+-- [SHy-BOARD] go-no-hero (GoStep: a bot not committed yet took the go's step with no enemy hero in sight, game 314
+-- fix), the followers'
 -- [SHy-DEFEND] lane-initiate why=board (once per go per bot), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
 -- go per bot: the go took the think from the defend forecast's pre-defend hold, defend.lua).
 local TeamBoard = {}
@@ -1216,6 +1218,117 @@ local function LogHold(bot, spot, call, s, farWhy, behind, order, now, chipOn)
 	)
 end
 
+-- A go step with no enemy hero in sight at the spot (GoStep, game 314 t=2994: Io's think between the go's read and its
+-- release saw no hero there and took the lane rules' wave-hold; the go went stale before its release, `go-miss
+-- why=stale committed=false`, and it committed 3 s late): `[SHy-BOARD] t= <hero> go-no-hero spot= state=commit|wait
+-- release= dist= go_age= read_age=`, once per go and state per bot.
+local function LogNoHero(bot, rec, laneName, info, state, release, spotLoc, now)
+	local call = rec.call
+	local key = tostring(call.goAt) .. ":" .. state
+	if bot._boardNoHeroKey == key then
+		return
+	end
+	bot._boardNoHeroKey = key
+	pcall(
+		print,
+		string.format(
+			"[SHy-BOARD] t=%.0f %s go-no-hero spot=%s%d state=%s release=%s dist=%d go_age=%.1f read_age=%.1f",
+			now,
+			ShortName(bot),
+			tostring(laneName),
+			info.tier or 0,
+			state,
+			tostring(release),
+			math.floor(GetUnitToLocationDistance(bot, spotLoc)),
+			now - (call.goAt or now),
+			now - (rec.readAt or now)
+		)
+	)
+end
+
+-- The go's own step for a bot at its spot (LaneStep, and GoStep with no enemy hero in sight: noHero): on the think that
+-- read the call the caster and the bots already fighting there commit (CommitAtSpot); the bot commits when its release
+-- comes (TeamBoardRules.Release: once per go, the lane-initiate line) and fights the nearest hero at the spot or walks to
+-- it, else waits at the opener's back. Returns true (the step is made).
+local function GoBranch(bot, lane, laneName, spotLoc, rec, enemies, info, stepFn, now, noHero)
+	local call, s = rec.call, rec.inputs or {}
+	if rec.readAt == now then
+		-- This think read the call: the caster and the bots already fighting at the spot commit (CommitAtSpot). An
+		-- error costs only the commits (the go's own steps below still run) and prints once per game.
+		local ok, err = pcall(CommitAtSpot, rec, laneName, info, now, spotLoc)
+		if not ok and not TeamBoard.commitErrorPrinted then
+			TeamBoard.commitErrorPrinted = true
+			pcall(print, string.format("[SHy-BOARD] t=%.0f %s commit-error err=%s", now, ShortName(bot), tostring(err)))
+		end
+	end
+	if bot._boardGoSeen ~= call.goAt then
+		bot._boardGoSeen, bot._boardGoSeenAt = call.goAt, now
+	end
+	-- The go took the think from the defend forecast's hold (defend.lua sets info.boardOver): its own line, once per
+	-- go per bot (DefendStep throttles per step name, and the plain why=board step may have printed this second).
+	local goWhy, waitWhy = "board", "board-wait"
+	if noHero then
+		goWhy, waitWhy = "board-no-hero", "board-no-hero-wait"
+	end
+	if info.boardOver == "forecast" then
+		goWhy, waitWhy = "board-over-forecast", "board-over-forecast"
+		if bot._boardOverGoAt ~= call.goAt then
+			bot._boardOverGoAt = call.goAt
+			info.forceLog = true
+		end
+	end
+	local isOpener = call.openerPid ~= nil and call.openerPid == bot:GetPlayerID()
+	local openerCast, openerAlive = false, true
+	local opener = call.openerUnit
+	if not isOpener and opener ~= nil then
+		openerAlive = not opener:IsNull() and opener:IsAlive()
+		local ability = call.openerAbility
+		openerCast = openerAlive
+			and (
+				opener:IsCastingAbility()
+				or (
+					ability ~= nil
+					and not ability:IsNull()
+					and (ability:IsInAbilityPhase() or not ability:IsFullyCastable())
+				)
+			)
+	end
+	local ok, release =
+		Rules.Release(call, now, { isOpener = isOpener, openerCast = openerCast, openerAlive = openerAlive })
+	if ok then
+		if bot._boardGoAt ~= call.goAt then
+			bot._boardGoAt = call.goAt
+			local role = "joiner"
+			if isOpener then
+				role = "opener"
+			elseif call.goPids ~= nil and call.goPids[bot:GetPlayerID()] then
+				role = "follower"
+			end
+			LogInitiate(bot, laneName, info, call, s, role, release, now)
+		end
+		if noHero then
+			LogNoHero(bot, rec, laneName, info, "commit", release, spotLoc, now)
+		end
+		local target = NearestHero(bot, spotLoc, enemies)
+		if target ~= nil then
+			stepFn(bot, lane, "lane-fight", goWhy, "attack", target, info)
+		else
+			stepFn(bot, lane, "lane-defend", goWhy, "move", spotLoc, info)
+		end
+		return true
+	end
+	-- Wait for the opener at its back, so the commit lands within about a second of its cast.
+	local waitAt = HoldSpot(bot, spotLoc, TeamBoard.HOLD_BEHIND)
+	if opener ~= nil and openerAlive then
+		waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(opener:GetLocation(), 300)
+	end
+	if noHero then
+		LogNoHero(bot, rec, laneName, info, "wait", release, spotLoc, now)
+	end
+	stepFn(bot, lane, "lane-hold", waitWhy, "move", waitAt, info)
+	return true
+end
+
 -- The defend Think's step at a T1 / T2 with enemy heroes at it, by the team's engage call. stepFn is defend.lua's
 -- DefendStep(bot, lane, step, why, order, target, info). Returns true when it gave the order; false when there is no
 -- call (fewer than MIN_ENEMIES enemy heroes there, or a human's defend order is on), so the old lane rules decide.
@@ -1236,75 +1349,7 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	end
 	local state = call.state
 	if state == "go" then
-		if rec.readAt == now then
-			-- This think read the call: the caster and the bots already fighting at the spot commit (CommitAtSpot). An
-			-- error costs only the commits (the go's own steps below still run) and prints once per game.
-			local ok, err = pcall(CommitAtSpot, rec, laneName, info, now, spotLoc)
-			if not ok and not TeamBoard.commitErrorPrinted then
-				TeamBoard.commitErrorPrinted = true
-				pcall(
-					print,
-					string.format("[SHy-BOARD] t=%.0f %s commit-error err=%s", now, ShortName(bot), tostring(err))
-				)
-			end
-		end
-		if bot._boardGoSeen ~= call.goAt then
-			bot._boardGoSeen, bot._boardGoSeenAt = call.goAt, now
-		end
-		-- The go took the think from the defend forecast's hold (defend.lua sets info.boardOver): its own line, once per
-		-- go per bot (DefendStep throttles per step name, and the plain why=board step may have printed this second).
-		local goWhy, waitWhy = "board", "board-wait"
-		if info.boardOver == "forecast" then
-			goWhy, waitWhy = "board-over-forecast", "board-over-forecast"
-			if bot._boardOverGoAt ~= call.goAt then
-				bot._boardOverGoAt = call.goAt
-				info.forceLog = true
-			end
-		end
-		local isOpener = call.openerPid ~= nil and call.openerPid == bot:GetPlayerID()
-		local openerCast, openerAlive = false, true
-		local opener = call.openerUnit
-		if not isOpener and opener ~= nil then
-			openerAlive = not opener:IsNull() and opener:IsAlive()
-			local ability = call.openerAbility
-			openerCast = openerAlive
-				and (
-					opener:IsCastingAbility()
-					or (
-						ability ~= nil
-						and not ability:IsNull()
-						and (ability:IsInAbilityPhase() or not ability:IsFullyCastable())
-					)
-				)
-		end
-		local ok, release =
-			Rules.Release(call, now, { isOpener = isOpener, openerCast = openerCast, openerAlive = openerAlive })
-		if ok then
-			if bot._boardGoAt ~= call.goAt then
-				bot._boardGoAt = call.goAt
-				local role = "joiner"
-				if isOpener then
-					role = "opener"
-				elseif call.goPids ~= nil and call.goPids[bot:GetPlayerID()] then
-					role = "follower"
-				end
-				LogInitiate(bot, laneName, info, call, s, role, release, now)
-			end
-			local target = NearestHero(bot, spotLoc, enemies)
-			if target ~= nil then
-				stepFn(bot, lane, "lane-fight", goWhy, "attack", target, info)
-			else
-				stepFn(bot, lane, "lane-defend", goWhy, "move", spotLoc, info)
-			end
-			return true
-		end
-		-- Wait for the opener at its back, so the commit lands within about a second of its cast.
-		local waitAt = HoldSpot(bot, spotLoc, TeamBoard.HOLD_BEHIND)
-		if opener ~= nil and openerAlive then
-			waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(opener:GetLocation(), 300)
-		end
-		stepFn(bot, lane, "lane-hold", waitWhy, "move", waitAt, info)
-		return true
+		return GoBranch(bot, lane, laneName, spotLoc, rec, enemies, info, stepFn, now, false)
 	end
 	-- The far hold (TeamBoardRules.FarHold: 4+ enemies, too few of us or a hold for power; a losing or blind read against
 	-- 3; kept through a dip in the count, FarKeep) keeps only a chip the bot can make where it stands; it does not walk
@@ -1340,6 +1385,30 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	-- A move, not an attack-move: an attack-move would walk the waiting bot into the first hero that passes.
 	stepFn(bot, lane, "lane-hold", "board-" .. state, "move", HoldSpot(bot, spotLoc, behind), info)
 	return true
+end
+
+-- The go's step for a defender not yet committed to it, with no enemy hero in sight at the spot (defend.lua
+-- LaneDefendThink, before its no-hero lane rules): while the team's fresh go at this T1 / T2 holds for the bot (GoHere),
+-- it takes the go's step (GoBranch: wait at the opener's back, commit on its release) instead of the wave-hold or the
+-- creeps, so a ready follower commits on time and does not lose the go to the lane rules (game 314 t=2994-2997, item 3:
+-- Io wave-hold, go-miss why=stale committed=false, committed 3 s late at release=cast waited=2.8). A committed bot is
+-- left to the lane rules as before (no hero within 1600 of the tower: the creeps there, not a walk to it). A read only:
+-- the call is not refreshed (no hero in sight to read). Returns true when it made the step. Per think: one table lookup;
+-- one distance only while the spot has a go the bot has not committed to.
+function TeamBoard.GoStep(bot, lane, laneName, building, info, stepFn)
+	if bot._defendWhy == "order" or not Fu.IsValidBuilding(building) or (info.tier or 0) > 2 then
+		return false
+	end
+	local spot = tostring(laneName) .. tostring(info.tier or 0)
+	local rec = Board(bot:GetTeam()).calls[spot]
+	if rec == nil or rec.call == nil or rec.call.state ~= "go" or bot._boardGoAt == rec.call.goAt then
+		return false
+	end
+	local now = DotaTime()
+	if not TeamBoard.GoHere(bot, spot, now) then
+		return false
+	end
+	return GoBranch(bot, lane, laneName, building:GetLocation(), rec, {}, info, stepFn, now, true)
 end
 
 return TeamBoard

@@ -2094,3 +2094,62 @@ T.test("team board: SnipeHeld reads the live go near the bot (game 286 t=1918)",
 	at(bot, TOP_T2.x + 2000, TOP_T2.y)
 	T.eq(B.SnipeHeld(bot, 1918.5), nil, "too far")
 end)
+
+-- Game 314 t=2994-2997 (item 3): the bot T2's go read at t=2994 (opener Techies, the followers 0.4-0.5 s later). Io
+-- saw no enemy hero at the tower on its next think and took the lane rules' `wave-hold why=not-winning`; nobody
+-- refreshed the call (the others fought from attack mode), so at t=2996 it read `go-miss why=stale committed=false` and
+-- committed 3 s late (`release=cast waited=2.8`). Now an uncommitted bot takes the go's step with no hero in sight.
+T.test("team board: a follower with no enemy hero in sight waits for the go and commits on time (game 314)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 955 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	castable(ours[1], "primal_beast_onslaught")
+	castable(ours[2], "largo_catchy_lick")
+	castable(ours[3], "bloodseeker_rupture")
+	for i = 1, 3 do
+		at(ours[i], TOP_T2.x - 100 * i, TOP_T2.y - 600)
+		at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+	end
+	local steps = {}
+	local function stepFn(unit, _, step, why, order)
+		steps[#steps + 1] = { unit = unit, step = step, why = why, order = order }
+	end
+	local info = { tier = 2 }
+	-- No call yet: the lane rules decide.
+	T.eq(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn), false, "no call: the lane rules")
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2], theirs[3] }, info, stepFn))
+	T.ok(printedMatch("engage spot=top2 state=go") ~= nil, "the go")
+	T.eq(B.GoStep(ours[1], LANE_TOP, "top", tower, info, stepFn), false, "the opener committed: the lane rules")
+	-- 0.3 s later Largo sees no hero at the tower: he waits for the opener instead of the wave-hold.
+	Stub.time = 955.3
+	local n = #steps
+	T.ok(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn), "the go's step")
+	T.eq(steps[n + 1].step, "lane-hold")
+	T.eq(steps[n + 1].why, "board-no-hero-wait")
+	T.ok(printedMatch("go%-no%-hero spot=top2 state=wait release=wait") ~= nil, "the wait line")
+	-- 1.1 s after the go, still no hero in sight: he commits on the timer, a follower within about a second.
+	Stub.time = 956.1
+	T.ok(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn))
+	T.eq(steps[n + 2].step, "lane-defend", "no hero to hit: to the spot")
+	T.eq(steps[n + 2].why, "board-no-hero")
+	T.ok(
+		printedMatch("lane%-initiate.-why=board role=follower release=timer after=1%.1 waited=0%.8") ~= nil,
+		"the follower's line"
+	)
+	T.ok(printedMatch("go%-no%-hero spot=top2 state=commit release=timer") ~= nil, "the commit line")
+	-- Committed: the next think with no hero is the lane rules' again (the creeps there, as before).
+	T.eq(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn), false, "committed: the lane rules")
+	-- Bloodseeker, not committed, 2.5 s after the go's last read: the go is stale, the lane rules decide.
+	Stub.time = 957.6
+	T.eq(B.GoStep(ours[3], LANE_TOP, "top", tower, info, stepFn), false, "stale: the lane rules")
+	-- Another spot, a T3 and a human's order never take it.
+	Stub.time = 955.5
+	T.eq(B.GoStep(ours[3], LANE_TOP, "top", tower, { tier = 3 }, stepFn), false, "a T3")
+	ours[3]._defendWhy = "order"
+	T.eq(B.GoStep(ours[3], LANE_TOP, "top", tower, info, stepFn), false, "a defend order")
+	ours[3]._defendWhy = nil
+	T.eq(B.GoStep(ours[3], LANE_MID, "mid", tower, { tier = 1 }, stepFn), false, "no call at mid1")
+end)

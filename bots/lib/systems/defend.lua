@@ -4733,6 +4733,13 @@ local function LaneDefendThink(bot, lane, building, info)
 		)
 	end
 	bot._laneEvenSince = nil
+	-- #466 item 3: no enemy hero in sight, but the team's fresh go here holds for a bot not committed to it yet: the go's
+	-- step (wait for the opener, commit on the release), not the wave-hold or the creeps below (game 314 t=2994: Io's
+	-- `wave-hold why=not-winning` between the go's read and its release; `[SHy-BOARD] go-no-hero`).
+	local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	if TeamBoard.GoStep(bot, lane, laneNames[lane], building, info, DefendStep) then
+		return
+	end
 	-- No enemy hero in sight: those seen near the tower in the last seconds count too, and outnumbered by them the bot
 	-- waits behind the tower instead of walking to the wave (#294, game 243 t=2054: four bots took lane-wave at the top
 	-- T2 with five enemies just out of sight; DefendOutnumbered.LaneWaveSkip, log lane-wave-skip why=fog-outnumbered).
