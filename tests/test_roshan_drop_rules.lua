@@ -820,3 +820,11 @@ T.test("aegis rules: one aside record per item put down for the Aegis", function
 	T.eq(R.AsideRemove(nil, "item_manta"), nil, "nil stays nil")
 	T.eq(R.AsideNewest(nil), nil, "no record")
 end)
+
+T.test("backpack move: waits while the courier carries items for the bot", function()
+	local R = rules()
+	-- Game 314, t=2426: Puck's Ring of Health was on the courier (courierValue=700) and took the free main slot.
+	T.eq(R.BackpackMoveWait(700), "courier")
+	T.eq(R.BackpackMoveWait(0), nil, "an empty courier: the move goes ahead")
+	T.eq(R.BackpackMoveWait(nil), nil)
+end)

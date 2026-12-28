@@ -3173,6 +3173,29 @@ function Item.BackpackMoveDue(bot)
 			return nil
 		end
 	end
+	-- Not while the courier brings this bot items: they take the free main slot (RoshanDropRules.BackpackMoveWait).
+	local courierValue = bot:GetCourierValue() or 0
+	local wait = RoshanDropRules.BackpackMoveWait(courierValue)
+	if wait ~= nil then
+		if now >= (bot._bpMoveWaitLogAt or -999) then
+			bot._bpMoveWaitLogAt = now + 10
+			local item = bot:GetItemInSlot(best)
+			pcall(
+				print,
+				string.format(
+					"[SHy-ITEM] t=%.0f %s backpack-move-skip why=%s item=%s from=%d courierValue=%d mainFree=%d",
+					now,
+					HeroShort(bot),
+					wait,
+					item ~= nil and ItemShort(item:GetName()) or "-",
+					best,
+					courierValue,
+					Item.GetEmptyNonBackpackInventoryAmount(bot)
+				)
+			)
+		end
+		return nil
+	end
 	return best
 end
 -- Seen gone (spot in sight, not on the ground, not in the bag) or back: the remembered item's entry ends. Otherwise

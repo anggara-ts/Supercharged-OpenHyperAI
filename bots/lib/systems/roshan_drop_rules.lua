@@ -851,4 +851,16 @@ function RoshanDropRules.SelfRoomSpare(spares)
 	return best
 end
 
+-- A backpack move (Item.BackpackMoveDue) waits while the courier carries items for the bot: a delivered item lands in
+-- the first free main slot, so the item put down comes back into the backpack. Game 314 (t=2426): Puck put his
+-- famango down with mainFree=1, and the Ring of Health on its way since t=2410 (`[SHy-COURIER] deliver ...
+-- courierValue=700`) took slot 3 at t=2427: `backpack-move-result ... result=backpack why=gone`. courierValue:
+-- bot:GetCourierValue(), the gold value of the items on the courier for this bot. Returns "courier" or nil.
+function RoshanDropRules.BackpackMoveWait(courierValue)
+	if (courierValue or 0) > 0 then
+		return "courier"
+	end
+	return nil
+end
+
 return RoshanDropRules
