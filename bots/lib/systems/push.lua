@@ -9777,7 +9777,8 @@ end
 -- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
 -- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower= pick=own/team|wait-creeps dist= reach=
 -- |base-hit|base-hold why=t4-finish|t4-near|base-window|fort-open target= (Push.NoCreepBaseBlock)
--- |finish-here holdFall= arrive= checkFall= taken= share= (Push.NoCreepStayHere) past=<dist - reach>
+-- |finish-here holdFall= arrive= glyph= real5s= checkFall= taken= share= |finish-end why=no-real-damage holdFall=
+-- inReach= real5s= (Push.NoCreepStayHere) past=<dist - reach>
 -- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
 -- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
@@ -10355,10 +10356,17 @@ end
 -- at the tower land in TOWER_NO_CREEP_FALL_SECONDS; never the check's estimate, headless game 303) takes it within
 -- STAY_FALL_SECONDS, this bot gets there before it falls and passes the check on it, the bot hits it (act=finish-here)
 -- and no switch is picked or followed. Called by Push.TowerNoCreepHoldThink before the out / hold band (headless game
--- 304). Returns act, extra or nil. The hold's line: tower-no-creep-hold act=finish-here holdFall= arrive= checkFall=
--- taken= share=.
+-- 304). Hits that land (LaneSwitchRules.StayReal, #615): in reach STAY_REAL_AFTER s with no measured loss ends the stay
+-- (act=finish-end why=no-real-damage; no stay at that tower for STAY_END_SECONDS); under the Glyph the bot waits out of
+-- reach (glyph=1). Returns act, extra or nil. The hold's line: tower-no-creep-hold act=finish-here holdFall= arrive=
+-- glyph= real5s= checkFall= taken= share=.
 function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 	if holdFallSecs == nil or holdFallSecs > Push.LaneSwitchRules.STAY_FALL_SECONDS or not tower:CanBeSeen() then
+		return nil
+	end
+	local now = DotaTime()
+	local ended = bot._stayEnded
+	if ended ~= nil and ended.tower == tower and now < ended.untilAt then
 		return nil
 	end
 	local speed = bot:GetCurrentMovementSpeed()
@@ -10372,14 +10380,49 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 			arriveSecs = arriveSecs,
 		})
 	then
+		bot._stayReach = nil
 		return nil
 	end
-	bot:Action_AttackUnit(tower, true)
+	-- Hits that land (LaneSwitchRules.StayReal): the time in reach of this tower, the Glyph, the measured loss.
+	local inReach = bot._stayReach
+	if arriveSecs > 0 then
+		inReach = nil
+	elseif inReach == nil or inReach.tower ~= tower then
+		inReach = { tower = tower, since = now }
+	end
+	bot._stayReach = inReach
+	local real5s = Push.TowerRealDamage5s(tower)
+	local realAct = Push.LaneSwitchRules.StayReal({
+		glyph = tower:HasModifier("modifier_fountain_glyph"),
+		inReachSecs = inReach ~= nil and now - inReach.since or nil,
+		real5s = real5s,
+	})
+	if realAct == "no-real-damage" then
+		bot._stayEnded = { tower = tower, untilAt = now + Push.LaneSwitchRules.STAY_END_SECONDS }
+		bot._stayReach = nil
+		return "finish-end",
+			string.format(" why=no-real-damage holdFall=%.1f inReach=%.1f real5s=0", holdFallSecs, now - inReach.since)
+	end
+	if realAct == "glyph-wait" then
+		if inReach ~= nil then
+			inReach.since = now
+		end
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(
+				tower:GetLocation(),
+				TowerReach(bot, tower) + PushRules.STEP_OUT_PAST_REACH
+			)
+		)
+	else
+		bot:Action_AttackUnit(tower, true)
+	end
 	return "finish-here",
 		string.format(
-			" holdFall=%.1f arrive=%.1f checkFall=%s taken=%s share=%d",
+			" holdFall=%.1f arrive=%.1f glyph=%d real5s=%s checkFall=%s taken=%s share=%d",
 			holdFallSecs,
 			arriveSecs,
+			realAct == "glyph-wait" and 1 or 0,
+			real5s ~= nil and string.format("%.0f", real5s) or "-",
 			damage.fallSecs ~= nil and string.format("%.1f", damage.fallSecs) or "-",
 			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
 			math.floor((damage.hpShare or 0) * (damage.health or 0))

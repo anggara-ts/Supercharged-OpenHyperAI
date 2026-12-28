@@ -240,6 +240,30 @@ function LaneSwitchRules.StayHere(s)
 	return s.arriveSecs == nil or s.arriveSecs <= s.holdFallSecs
 end
 
+-- The stay's check on hits that land (maintainer on #615, 2026-12-28: finish the T4 before a switch "if the group can
+-- bring t4 down safely"). The hold's read is a 5 s projection of the bots at the tower (headless game 304 t=2338-2345:
+-- `holdFall=3.7-6.7` while the T3 lost nothing at 1896 HP), so a stay ends when the bot has stood in reach for
+-- STAY_REAL_AFTER seconds and the tower's measured loss (Push.TowerRealDamage5s, its HP over the last 3 s) is 0. While
+-- the tower has the Glyph the stay waits it out out of reach and the count starts again after it. s: glyph,
+-- inReachSecs (nil: not in reach), real5s (nil: under 2 s of samples). Returns "glyph-wait", "no-real-damage" (the
+-- stay ends; no stay at that tower for STAY_END_SECONDS) or "stay". Choices, not game data.
+LaneSwitchRules.STAY_REAL_AFTER = 3
+LaneSwitchRules.STAY_END_SECONDS = 10
+function LaneSwitchRules.StayReal(s)
+	if s.glyph then
+		return "glyph-wait"
+	end
+	if
+		s.inReachSecs ~= nil
+		and s.inReachSecs >= LaneSwitchRules.STAY_REAL_AFTER
+		and s.real5s ~= nil
+		and s.real5s <= 0
+	then
+		return "no-real-damage"
+	end
+	return "stay"
+end
+
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
 -- t3Standing, seen, protected, dist (from the held tower) } (LaneSwitchRules.Candidate); avoid: a lane not to go back to
 -- (the fresh team record's from, while the team is on the record's lane: without the old own-creeps gate a bot at the

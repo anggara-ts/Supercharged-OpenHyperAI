@@ -484,6 +484,18 @@ T.test("lane switch: the stay comes before the out / hold band (headless game 30
 	T.ok(leave ~= nil and leave:find("NoCreepStayHere", 1, true) == nil, "not in the leave")
 end)
 
+-- The stay ends without hits that land (#615 decision): headless game 304 t=2339-2346 the Radiant mid T3 stayed at
+-- 1896 HP (no measured loss) while the hold read `holdFall=4.2-6.7`; before that it fell 1996 -> 1896 in about 1.5 s.
+T.test("lane switch: the stay ends with no real damage after 3 s in reach (headless game 304 t=2339-2346)", function()
+	local R = rules()
+	T.eq(R.StayReal({ inReachSecs = 3, real5s = 0 }), "no-real-damage", "1896 HP held for 3 s in reach")
+	T.eq(R.StayReal({ inReachSecs = 2, real5s = 0 }), "stay", "under 3 s in reach")
+	T.eq(R.StayReal({ inReachSecs = nil, real5s = 0 }), "stay", "walking in")
+	T.eq(R.StayReal({ inReachSecs = 5, real5s = nil }), "stay", "under 2 s of samples")
+	T.eq(R.StayReal({ inReachSecs = 5, real5s = 100 / 1.5 * 5 }), "stay", "1996 -> 1896: hits land")
+	T.eq(R.StayReal({ glyph = true, inReachSecs = 5, real5s = 0 }), "glyph-wait", "the Glyph: wait it out")
+end)
+
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()
 	T.stub.reset({ hero = "npc_dota_hero_sniper" })
 	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")
