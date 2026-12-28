@@ -750,4 +750,20 @@ function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, s
 	return hit and visible >= allies + 2 and not stronger
 end
 
+-- #317 diagnostic (game 096, 9:06-9:38): Zeus and Alchemist each stood alone in the top lane at full HP against Earth
+-- Spirit, Dawnbreaker and Lich and died (`before: mode=laning hp=1.00`). The pre-hit leave (PreHitLeave) is asked only
+-- for an attacking bot, and the healthy rule waits for a hero hit, so a laning bot at full HP is not walked out before
+-- it is hit. This names that case so a game shows how often it happens: in the laning mode before LANE_LONE_UNTIL, no
+-- ally near (allies counts the bot), not hit yet, and 3+ enemy heroes in sight or seen lately near it (pressure, the
+-- hard retreat's max of the two counts).
+RetreatRules.LANE_LONE_UNTIL = 600
+RetreatRules.LANE_LONE_ENEMIES = 3
+function RetreatRules.LaneLoneThree(laning, time, allies, pressure, hit)
+	return laning == true
+		and (time or math.huge) < RetreatRules.LANE_LONE_UNTIL
+		and (allies or 1) <= 1
+		and not hit
+		and (pressure or 0) >= RetreatRules.LANE_LONE_ENEMIES
+end
+
 return RetreatRules
