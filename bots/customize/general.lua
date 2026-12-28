@@ -46,6 +46,10 @@ Customize.MatchTraceWriteFile = false
 -- RealTime() CPU profiler: prints [SHy-PERF spike] / [SHy-PERF top] to console.
 -- Does not need MatchTrace=true. Use to find which bot Think paths tank FPS.
 Customize.MatchTracePerf = false
+-- Meepo freeze trace (#139): true prints [SHy-MTRACE] start/end lines around every call the game makes into the
+-- scripts for a bot Meepo's bodies (thousands of lines per second), so after a freeze the end of the console log
+-- names the call that hung. Only for a test game; leave false.
+Customize.Debug_Meepo_Trace = false
 
 -- Diagnostic console lines ([SHy-...]). false: only the build line, the match line and script errors print, so the
 -- console stays quiet and the bots spend no time writing to it. true: every line prints (turn it on, launch Dota with
