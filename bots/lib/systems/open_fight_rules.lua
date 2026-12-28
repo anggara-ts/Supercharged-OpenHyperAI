@@ -26,11 +26,22 @@ OpenFightRules.STAY_HP = 0.35
 -- (t=2236: four in on five, 0 kills, 5 deaths); two caught and no more of theirs gave 4 kills for 2 deaths (7 fights),
 -- three or more caught and one or two more of theirs 16 for 9 (14 fights).
 OpenFightRules.MIN_OURS = 2
-function OpenFightRules.More(caught)
+-- arm: the A/B below; "old" is the margin before game 256 (one more of theirs with two caught), anything else this one.
+function OpenFightRules.More(caught, arm)
 	if caught <= 2 then
-		return 0
+		return arm == "old" and 1 or 0
 	end
 	return math.min(2, caught - 1)
+end
+-- A/B, temporary (maintainer, 2026-12-28: "i accept the defaults with fable addition"; comes out before merge, with the
+-- losing margin): Customize.OpenFight_AB names the team that plays the two-caught margin above ("radiant" or "dire"),
+-- the other team plays the old one. Read only in a dev build (bots/customize/build_info.lua, devBuild); unset, any
+-- other value or a Workshop copy: nil, both teams play the margin above. Returns "new", "old" or nil.
+function OpenFightRules.Arm(setting, devBuild, side)
+	if not devBuild or setting ~= "radiant" and setting ~= "dire" then
+		return nil
+	end
+	return setting == side and "new" or "old"
 end
 -- A hero under FIGHT_HP counts on neither side.
 OpenFightRules.FIGHT_HP = 0.25
@@ -80,6 +91,7 @@ end
 --   caught  the most of theirs disabled at once
 --   ours    our heroes there who can fight, the bot included
 --   free    theirs there who can fight now; all: the disabled ones too
+--   arm     the A/B arm (Arm), nil: none
 -- }. Returns go and why: "in", or "far", "hp", "alone", "outnumbered".
 function OpenFightRules.Decide(s)
 	if s.dist > OpenFightRules.REACH then
@@ -91,7 +103,7 @@ function OpenFightRules.Decide(s)
 	if s.ours < OpenFightRules.MIN_OURS then
 		return false, "alone"
 	end
-	if not s.joined and (s.free > s.ours or s.all > s.ours + OpenFightRules.More(s.caught)) then
+	if not s.joined and (s.free > s.ours or s.all > s.ours + OpenFightRules.More(s.caught, s.arm)) then
 		return false, "outnumbered"
 	end
 	return true, "in"
