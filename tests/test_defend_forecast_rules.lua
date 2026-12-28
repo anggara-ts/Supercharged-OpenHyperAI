@@ -311,12 +311,10 @@ T.test("churn and lone pick: game 130's changes counted per 10s; the lone pick s
 	-- Trade switches over 20s: four 6s apart (the minimum time) count 4; the fifth second's window drops the first.
 	T.eq(R.Churn({ 100, 106, 112, 118 }, R.TRADE_CHURN_WINDOW), 4)
 	T.eq(R.Churn({ 100, 106, 121 }, R.TRADE_CHURN_WINDOW), 2)
-	-- Games 260, 266, 272: send, release, send again after the old 6 s hold, release: churn=4 (over the bound of 3).
-	T.eq(R.Churn({ 1129, 1130, 1136, 1138 }), 4, "game 266 Bloodseeker under the old hold")
-	-- The hold now covers the window: the earliest re-send after a release one second after the send, and its own
-	-- release, count 2 in any 10 s.
-	T.ok(R.RELEASE_HOLD >= R.CHURN_WINDOW, "the release hold covers the churn window")
-	T.eq(R.Churn({ 1129, 1130, 1130 + R.RELEASE_HOLD, 1131 + R.RELEASE_HOLD }), 2)
+	-- Game 266 Bloodseeker: send, release, send again after the 6 s hold, release: churn=4. The hold stays 6 s (most
+	-- such re-sends stick), so one send / release pair can repeat inside the window.
+	T.eq(R.RELEASE_HOLD, 6)
+	T.eq(R.Churn({ 1129, 1130, 1130 + R.RELEASE_HOLD, 1132 + R.RELEASE_HOLD }), 4, "game 266 Bloodseeker")
 	-- Radiant t=2377-2384: earth_spirit (27) then visage (20) then earth_spirit again: visage stays within 5s.
 	T.eq(R.KeepLone(20, 17), true)
 	T.eq(R.KeepLone(27, 20), false, "7s behind: the new best goes")

@@ -404,14 +404,12 @@ function DefendForecastRules.Churn(times, window)
 end
 
 -- A bot released from its send (forecast-act drop=release:<why>: retreat, Roshan, a fight far from the tower, a
--- refused lift) is not sent again for RELEASE_HOLD seconds. It was 6 s (game 130: Visage's mode flickered for 4 s),
--- and that let a send / release pair repeat inside one CHURN_WINDOW: all four churn=4 forecast-ends of games 256-283
--- were one bot sent, released, sent again 6 s later in the same state, and released again (game 260 dire bot T1,
--- Primal Beast t=641 / 642 Retreat / 648 / 650 refused; game 266 dire mid T1, Bloodseeker t=1129 / 1130 fight-far /
--- 1136 / 1138 fight-far; game 272 top T1, Techies t=912 / 913 fight-far / 919 / 922 refused, and bot T2, Terrorblade
--- t=3543 / 3545 fight-far / 3551 / 3553 refused). Held for the whole window, the next send is the window's third
--- change at most.
-DefendForecastRules.RELEASE_HOLD = DefendForecastRules.CHURN_WINDOW
+-- refused lift) is not sent again for RELEASE_HOLD seconds (game 130: Visage's mode flickered for 4 s). A hold this
+-- short lets a send / release pair repeat inside one CHURN_WINDOW: all four churn=4 forecast-ends of games 256-283
+-- (of about 1900) were one bot sent, released, sent again 6 s later and released again (game 266 dire mid T1,
+-- Bloodseeker t=1129 / 1130 fight-far / 1136 / 1138 fight-far). It stays 6 s: in games 276-283, 136 re-sends came 6-9 s
+-- after a release and 122 of them stuck (no release in the next 10 s), so a 10 s hold would delay those to spare 14.
+DefendForecastRules.RELEASE_HOLD = 6
 
 -- Lone pick stickiness (game 130, radiant t=2377-2404: the pick changed eight times, earth_spirit, visage,
 -- earth_spirit, visage, lina, ...). The bot picked last stays picked while it can still come and arrives within
