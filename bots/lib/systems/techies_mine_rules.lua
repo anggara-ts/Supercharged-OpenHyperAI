@@ -342,6 +342,8 @@ TechiesMineRules.AIR_OFF_SECONDS = 180
 -- cast and toLand past AIR_FLIGHT_CUT_FAR; a mine never cast is a fail, and AIR_FAILS_OFF fails switch it off. A cast
 -- whose mine was not found is no fail (19 of the 39 switch-offs in games 213 to 251 counted one, and Techies then
 -- planted nothing in the air for 180 s: game 251 t=1005 and t=1615).
+-- An ok verdict takes one fail off the count (game 284 fix): a fail used to stay for the whole game, so one fail at
+-- t=1895 and another 20 minutes and six good mid-air mines later would have switched it off.
 -- Returns the verdict (ok | fail | flight-cut), the new fails count and offWhy (flight-cut | refused | nil).
 function TechiesMineRules.AirVerdict(o)
 	local fails = o.fails or 0
@@ -350,7 +352,7 @@ function TechiesMineRules.AirVerdict(o)
 		return "flight-cut", fails, "flight-cut"
 	end
 	if cast then
-		return "ok", fails, nil
+		return "ok", math.max(0, fails - 1), nil
 	end
 	fails = fails + 1
 	if fails >= TechiesMineRules.AIR_FAILS_OFF then
@@ -404,12 +406,43 @@ end
 -- from each other.
 TechiesMineRules.AIR_REST_RADIUS = 230
 
+-- Whether he is really flying (game 284 fix). Blast Off's flight has no modifier the bot API shows: the guessed
+-- modifier_techies_suicide_leap read no on all 23 mid-air orders of game 284 (22 of them placed and landed), and the
+-- 75 `mine-air-mods` dumps of games 201-285, printed on a flight's first think, hold no Blast Off modifier at all. The
+-- cooldown alone is not enough either: game 240 t=3430 ordered the air mine 527 from the landing on the flight's first
+-- think and was 524 from it at the landing time (no flight, `cd=no`). So the flight is read from how far he came:
+-- he flies the whole distance in the flight time, far faster than he walks.
+-- From AIR_FLIGHT_CHECK after the flight's first think, he must have closed at least AIR_FLIGHT_SHARE of the distance
+-- a flight at that pace covers (the first think lags the real start, so a real flight is ahead of it). A short Blast
+-- Off whose expected distance is under AIR_FLIGHT_MIN_MOVE cannot be told from standing: it counts as unknown and the
+-- order may go. o: startDist (to the landing on the flight's first think), dist (now), elapsed (since that think),
+-- flight (the flight's duration). Returns "yes", "unknown" (short), "wait" (too early to tell) or "no".
+TechiesMineRules.AIR_FLIGHT_CHECK = 0.1
+TechiesMineRules.AIR_FLIGHT_SHARE = 0.5
+TechiesMineRules.AIR_FLIGHT_MIN_MOVE = 40
+function TechiesMineRules.AirFlying(o)
+	if (o.elapsed or 0) < TechiesMineRules.AIR_FLIGHT_CHECK then
+		return "wait"
+	end
+	local flight = (o.flight or 0) > 0 and o.flight or 0.75
+	local expected = (o.startDist or 0) * math.min(1, o.elapsed / flight)
+	if expected < TechiesMineRules.AIR_FLIGHT_MIN_MOVE then
+		return "unknown"
+	end
+	if (o.startDist or 0) - (o.dist or 0) < expected * TechiesMineRules.AIR_FLIGHT_SHARE then
+		return "no"
+	end
+	return "yes"
+end
+
 -- One think of the mid-air mine. o: now, castEnd (the first think that saw Blast Off's cooldown running outside its
 -- cast phase: the flight began; nil before), land (castEnd + flight), off (switched off for the game), ordered (sent
 -- for this Blast Off), disabled (silenced, stunned, hexed), spotOk (a vertex was found), enemyNear (an enemy hero the
 -- blast can stun is near the landing), dist (Techies now to the vertex), range (the mine's cast range), cdLeft,
--- charges, sinceLast (seconds since his last mine order). Never during the cast point: an order then would cancel
--- Blast Off. Returns "order", "wait" (not yet; why says what is missing) or "skip" (not this Blast Off), and why.
+-- charges, sinceLast (seconds since his last mine order), flying (AirFlying; nil: not checked). Never during the cast
+-- point: an order then would cancel Blast Off. No order once his position shows no flight (skip no-flight), and none
+-- before that can be told (wait flight-check). Returns "order", "wait" (not yet; why says what is missing) or "skip"
+-- (not this Blast Off), and why.
 function TechiesMineRules.AirStep(o)
 	if o.off then
 		return "skip", "off"
@@ -422,6 +455,12 @@ function TechiesMineRules.AirStep(o)
 	end
 	if o.now >= o.land then
 		return "skip", "landed"
+	end
+	if o.flying == "no" then
+		return "skip", "no-flight"
+	end
+	if o.flying == "wait" then
+		return "wait", "flight-check"
 	end
 	if o.disabled then
 		return "wait", "disabled"

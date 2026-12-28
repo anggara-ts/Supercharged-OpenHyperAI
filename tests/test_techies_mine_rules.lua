@@ -367,7 +367,8 @@ end)
 -- The flight in the hero script: Blast Off ordered at 600, cast point to 601, lands at 601.75; he flies from 1000
 -- west of the landing spot, an enemy hero stands at it. placeMine: the order puts a mine down (else it is refused).
 -- cut: the order stops the flight where he is. stopAtOrder: the thinks end with the mid-air order (he dies there).
-local function runAirFlight(placeMine, blastAt, X, bot, cut, stopAtOrder)
+-- still: a spot where he stays the whole time (Blast Off's cooldown runs, but he never flies).
+local function runAirFlight(placeMine, blastAt, X, bot, cut, stopAtOrder, still)
 	local blast = bot:GetAbilityByName("techies_suicide")
 	local mines = bot:GetAbilityByName("techies_land_mines")
 	local castEnd = blastAt + 1
@@ -419,7 +420,9 @@ local function runAirFlight(placeMine, blastAt, X, bot, cut, stopAtOrder)
 		local t = blastAt + k / 32
 		T.stub.time = t
 		local f = math.min(1, math.max(0, (t - castEnd) / 0.75))
-		if not (cut and #orders > 0) then
+		if still ~= nil then
+			bot._loc = still
+		elseif not (cut and #orders > 0) then
 			bot._loc = Vector(-1000 + 1000 * f, 0, 0)
 		end
 		X.ConsiderAirMine()
@@ -513,7 +516,7 @@ T.test("techies mines: the mid-air verdict needs a cast for a flight cut", funct
 		"fail 2 refused",
 		"the second fail switches it off"
 	)
-	T.eq(verdict({ placed = true, toLand = 50, fails = 1 }), "ok 1 nil", "placed on a normal landing")
+	T.eq(verdict({ placed = true, toLand = 50, fails = 1 }), "ok 0 nil", "placed on a normal landing: one fail off")
 	T.eq(verdict({ placed = true, toLand = 163, fails = 0 }), "ok 0 nil", "cast, 163 off: not well past the cut")
 	T.eq(verdict({ placed = true, toLand = 635, fails = 0 }), "flight-cut 0 flight-cut", "cast and stopped short")
 	T.eq(verdict({ placed = false, cdSeen = true, toLand = 635 }), "flight-cut 0 flight-cut", "cooldown seen: a cast")
@@ -524,9 +527,95 @@ T.test("techies mines: the mid-air verdict needs a cast for a flight cut", funct
 	)
 	-- Game 251 t=1005 and t=3269: `placed=no charges=2 chargesAt=3 cd=seen`, a fail each until then.
 	T.eq(verdict({ placed = false, cdSeen = true, toLand = 20 }), "ok 0 nil", "cast, the mine not found: no fail")
-	T.eq(verdict({ placed = false, chargeUsed = true, toLand = 40, fails = 1 }), "ok 1 nil", "a charge spent: no fail")
+	T.eq(verdict({ placed = false, chargeUsed = true, toLand = 40, fails = 1 }), "ok 0 nil", "a charge spent: no fail")
 	T.ok(R.AIR_MINE_NEAR < R.PLACEMENT, "a mine from before cannot stand that near the vertex")
 	T.ok(R.AIR_FLIGHT_CUT_FAR > 163, "the game 212 reading stays under the cut")
+end)
+
+-- Game 284: one fail at t=1895 (`verdict=fail fails=1`), then six `verdict=ok fails=1` up to t=3323. One more fail would
+-- have switched the mid-air mine off for 3 minutes, as if the two fails came in a row.
+T.test("techies mines: a good mid-air mine takes a fail off the count", function()
+	local R = load()
+	local fails = 0
+	local _, offWhy
+	_, fails, offWhy = R.AirVerdict({ placed = false, cdSeen = false, chargeUsed = false, toLand = 758, fails = fails })
+	T.eq(fails, 1, "game 284 t=1895: one fail")
+	T.eq(offWhy, nil, "still on")
+	for _ = 1, 6 do
+		_, fails = R.AirVerdict({ placed = true, cdSeen = true, toLand = 20, fails = fails })
+	end
+	T.eq(fails, 0, "six good ones later: no fail left")
+	_, fails, offWhy = R.AirVerdict({ placed = false, cdSeen = false, chargeUsed = false, toLand = 20, fails = fails })
+	T.eq(fails, 1, "a later fail is the first again")
+	T.eq(offWhy, nil, "not switched off")
+	-- Two in a row still switch it off.
+	_, fails, offWhy = R.AirVerdict({ placed = false, cdSeen = false, chargeUsed = false, toLand = 20, fails = fails })
+	T.eq(offWhy, "refused", "two fails in a row: off")
+	-- A flight cut leaves the count alone.
+	local verdict, cutFails = R.AirVerdict({ placed = true, toLand = 635, fails = 1 })
+	T.eq(verdict .. " " .. cutFails, "flight-cut 1", "a cut: the count stays")
+end)
+
+-- Blast Off's flight shows no modifier (game 284: `mod=no` on all 23 mid-air orders, 22 of them landed; the 75
+-- `mine-air-mods` dumps of games 201-285 hold none), so the flight is read from his position.
+T.test("techies mines: the flight is read from how far he came", function()
+	local R = load()
+	local function fly(o)
+		if o.flight == nil then
+			o.flight = 0.75
+		end
+		return R.AirFlying(o)
+	end
+	-- Game 284 t=1895: 986 from the landing at the Blast Off order, 629 at the mid-air order 0.2 s into the flight.
+	T.eq(fly({ startDist = 900, dist = 629, elapsed = 0.2 }), "yes", "game 284 t=1895: flying at the order")
+	-- Game 240 t=3430: 527 from the landing at the order on the flight's first think, 524 at the landing time.
+	T.eq(fly({ startDist = 527, dist = 527, elapsed = R.AIR_FLIGHT_CHECK }), "no", "game 240 t=3430: no flight")
+	T.eq(fly({ startDist = 527, dist = 527, elapsed = 0 }), "wait", "the flight's first think: too early to tell")
+	T.eq(fly({ startDist = 1000, dist = 910, elapsed = 0.3 }), "no", "a walk's pace is no flight")
+	T.eq(fly({ startDist = 629, dist = 700, elapsed = 0.3 }), "no", "walking away from the landing")
+	T.eq(fly({ startDist = 1000, dist = 860, elapsed = R.AIR_FLIGHT_CHECK }), "yes", "a full blast's pace")
+	-- Game 284 t=984: a 73-long Blast Off cannot be told from standing.
+	T.eq(fly({ startDist = 136, dist = 136, elapsed = 0.15 }), "unknown", "a short blast")
+	T.eq(fly({ startDist = 136, dist = 0, elapsed = 0.75 }), "yes", "a short blast that landed")
+
+	local function step(flying)
+		local action, why = R.AirStep({
+			now = 601.3,
+			castEnd = 601,
+			land = 601.75,
+			spotOk = true,
+			enemyNear = true,
+			dist = 300,
+			range = 450,
+			cdLeft = 0,
+			charges = 3,
+			flying = flying,
+		})
+		return action .. " " .. tostring(why)
+	end
+	T.eq(step("no"), "skip no-flight", "no flight: no mid-air order")
+	T.eq(step("wait"), "wait flight-check", "too early: wait")
+	T.eq(step("yes"), "order nil", "flying: order")
+	T.eq(step("unknown"), "order nil", "a short blast: order as before")
+	T.eq(step(nil), "order nil", "not checked: as before")
+end)
+
+T.test("techies mines: no mid-air mine when Blast Off's cooldown runs but he does not fly", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	-- He stays 300 west of the landing spot, with the start-side vertex well inside the mine's cast range.
+	T.eq(#runAirFlight(true, 600, X, bot, false, false, Vector(-300, 0, 0)), 0, "no mid-air order")
+	local ended = printedWith("mine-air order=no why=no-flight")
+	T.eq(#ended, 1, "said once")
+	T.ok(string.find(ended[1] or "", "flew=0 startDist=300", 1, true) ~= nil, tostring(ended[1]))
+	T.eq(#printedWith("mine-air order=yes"), 0, "no order line")
+	T.eq(#printedWith("mine-air-result"), 0, "no result line")
+	-- A real flight afterwards still gets one, and its order line says it saw the flight.
+	T.eq(#runAirFlight(true, 640, X, bot), 1, "the next Blast Off: ordered")
+	local orders = printedWith("mine-air order=yes")
+	T.ok(string.find(orders[1] or "", "flight=yes", 1, true) ~= nil, tostring(orders[1]))
 end)
 
 T.test("techies mines: the switched-off air mine comes back on time or the next level", function()

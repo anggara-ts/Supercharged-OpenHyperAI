@@ -1236,10 +1236,18 @@ function X.ConsiderStickyBomb()
 				end
 			end
 		end
+		-- Stepped out: only inside the real cast range (game 287 fix). castRange carries the usual +200 walk-in margin
+		-- (Fu.GetProperCastRange), so at t=2094 he was sent in from 1017 (`sticky-rosh why=stepped-out dist=1017`),
+		-- a walk back toward Roshan in the middle of a step-out.
+		local roshRange = castRange
+		local exactRange = stickyBombAbility:GetCastRange()
+		if steppedOut and exactRange ~= nil and exactRange >= 100 then
+			roshRange = math.min(castRange, exactRange)
+		end
 		if
 			roshan ~= nil
 			and Fu.CanCastOnNonMagicImmune(roshan)
-			and Fu.IsInRange(bot, roshan, castRange)
+			and Fu.IsInRange(bot, roshan, roshRange)
 			and (isAttacking or steppedOut)
 		then
 			if steppedOut and now >= (bot._stickyRoshLogAt or -999) then
@@ -3360,8 +3368,9 @@ end
 -- he is in the air), once it is inside the mine's cast range (MineRules.AirStep), and only with an enemy hero the blast
 -- can stun within its radius of the landing: after landing, the plan backs off with no stunned hero near.
 -- The flight is read from the ability, not from a modifier: its first think with Blast Off's cooldown running and no
--- cast phase is the flight's start (an order in the cast point would cancel Blast Off). The flight modifier's name is
--- not in the game files, so modifier_techies_suicide_leap is a guess that is only printed (mod=). Lines: mine-air
+-- cast phase is the flight's start (an order in the cast point would cancel Blast Off). The flight has no modifier the
+-- bot API shows (game 284 fix: the guessed modifier_techies_suicide_leap was never there, see MineRules.AirFlying), so
+-- the order also waits until his position shows the flight (flight=yes|unknown flew= startDist=). Lines: mine-air
 -- order=yes, then mine-air-result once (placed=yes when one of his mines stands near the vertex, mineDist= how far
 -- from it; verdict=fail only when no mine was cast), or mine-air-drop
 -- why=died|late when that result is read after his death or long after the landing (no verdict); mine-air order=no
@@ -3415,6 +3424,8 @@ function X.ConsiderAirMine()
 		end
 		air.castEnd = now
 		air.land = now + flight
+		air.flight = flight
+		air.startDist = GetUnitToLocationDistance(bot, bot._blastLoc)
 		air.center = bot._blastLoc
 		local airSpots, airInfo = X.MineTriangle(bot._blastLoc, 210)
 		air.spot = airSpots[1] or false
@@ -3457,6 +3468,15 @@ function X.ConsiderAirMine()
 	if range == nil or range < 100 then
 		range = 450
 	end
+	-- The real flight, from how far he came since its first think (MineRules.AirFlying; game 284 fix).
+	local toLandNow = GetUnitToLocationDistance(bot, bot._blastLoc)
+	air.flew = (air.startDist or toLandNow) - toLandNow
+	air.flying = MineRules.AirFlying({
+		startDist = air.startDist,
+		dist = toLandNow,
+		elapsed = now - air.castEnd,
+		flight = air.flight,
+	})
 	local action, why = MineRules.AirStep({
 		now = now,
 		castEnd = air.castEnd,
@@ -3471,6 +3491,7 @@ function X.ConsiderAirMine()
 		cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0,
 		charges = X.MineChargesNow(),
 		sinceLast = now - (bot._mineCastAt or -999),
+		flying = air.flying,
 	})
 	if action == "skip" then
 		X.EndAirMine(air, why == "landed" and (air.why or "landed") or why)
@@ -3484,18 +3505,26 @@ function X.ConsiderAirMine()
 	air.chargesAt = X.MineCharges()
 	-- His death count now: a result read after he died says nothing about the flight (X.AirMineResult).
 	air.deathsAt = X.DeathCount()
+	-- For the result line (X.AirMineResult): what may have ended the flight after this order.
+	air.orderDist = toLandNow
+	air.nearLand = toLandNow
+	air.orderMode = bot:GetActiveMode()
 	bot._mineCastAt = now
 	pcall(ChargeTracker.Issued, bot, proximityMinesAbility)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f techies mine-air order=yes dist=%d spotDist=%d inFlight=time flightLeft=%.2f"
-				.. " mod=%s charges=%d queued=%d at=%.0f,%.0f",
+			"[SHy-TECHIES] t=%.0f techies mine-air order=yes dist=%d spotDist=%d flight=%s flew=%d startDist=%d"
+				.. " flightLeft=%.2f root=%s mode=%d charges=%d queued=%d at=%.0f,%.0f",
 			now,
-			math.floor(GetUnitToLocationDistance(bot, bot._blastLoc)),
+			math.floor(toLandNow),
 			math.floor(GetUnitToLocationDistance(bot, air.spot)),
+			air.flying or "?",
+			math.floor(air.flew or 0),
+			math.floor(air.startDist or -1),
 			air.land - now,
-			bot:HasModifier("modifier_techies_suicide_leap") and "yes" or "no",
+			bot:IsRooted() and "yes" or "no",
+			air.orderMode or -1,
 			air.chargesAt,
 			bot:NumQueuedActions(),
 			air.spot.x,
@@ -3521,17 +3550,22 @@ function X.ConsiderAirMine()
 end
 -- The mid-air mine's flight passed without an order: one line per Blast Off. castable= and tracked= tell why=charges
 -- from a real empty count (X.MineChargesNow reads 0 whenever the mines are not castable with no cooldown running).
+-- flew= / startDist= (game 284 fix): how far he came toward the landing since the flight's first think, and his
+-- distance from it then (-1 before the flight was seen); why=no-flight is MineRules.AirFlying reading no flight.
 function X.EndAirMine(air, why)
 	air.ended = true
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f techies mine-air order=no why=%s thinks=%d castable=%s tracked=%d",
+			"[SHy-TECHIES] t=%.0f techies mine-air order=no why=%s thinks=%d castable=%s tracked=%d"
+				.. " flew=%d startDist=%d",
 			DotaTime(),
 			why or "?",
 			air.thinks or 0,
 			tostring(proximityMinesAbility:IsFullyCastable()),
-			X.MineCharges()
+			X.MineCharges(),
+			math.floor(air.flew or 0),
+			math.floor(air.startDist or -1)
 		)
 	)
 end
@@ -3572,10 +3606,16 @@ function X.AirMineResult(air, now)
 	local mineLocation, mineDist = X.AirMineLocation(air.spot)
 	local mineNear = mineLocation ~= nil
 	local age = now - air.orderedAt
+	-- Log only (game 284 fix): on every think from the order to the result, the closest he came to the landing and
+	-- whether a stun, hex or silence held him, so a flight cut after the order names where it stopped.
+	local toLand = GetUnitToLocationDistance(bot, bot._blastLoc)
+	air.nearLand = math.min(air.nearLand or toLand, toLand)
+	if bot:IsStunned() or bot:IsHexed() or bot:IsSilenced() then
+		air.disSeen = true
+	end
 	if age < MineRules.AIR_RESULT_AFTER or now < air.land then
 		return
 	end
-	local toLand = GetUnitToLocationDistance(bot, bot._blastLoc)
 	-- Cast (its cooldown ran after the order) but not found: the landing plan leaves that corner to it all the same.
 	air.placed = mineNear or air.cdSeen == true
 	air.ended = true
@@ -3626,21 +3666,26 @@ function X.AirMineResult(air, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f techies mine-air-result placed=%s charges=%d chargesAt=%d cd=%s mod=%s"
-				.. " landed=%s toLand=%d queued=%d age=%.2f verdict=%s fails=%d mineDist=%d",
+			"[SHy-TECHIES] t=%.0f techies mine-air-result placed=%s charges=%d chargesAt=%d cd=%s"
+				.. " landed=%s toLand=%d queued=%d age=%.2f verdict=%s fails=%d mineDist=%d orderDist=%d near=%d"
+				.. " dis=%s mode=%d/%d",
 			now,
 			mineNear and "yes" or "no",
 			chargesNow,
 			air.chargesAt or 0,
 			air.cdSeen and "seen" or "no",
-			bot:HasModifier("modifier_techies_suicide_leap") and "yes" or "no",
 			now >= air.land and "yes" or "no",
 			math.floor(toLand),
 			bot:NumQueuedActions(),
 			age,
 			verdict,
 			fails,
-			math.floor(mineDist or -1)
+			math.floor(mineDist or -1),
+			math.floor(air.orderDist or -1),
+			math.floor(air.nearLand or -1),
+			air.disSeen and "yes" or "no",
+			air.orderMode or -1,
+			bot:GetActiveMode() or -1
 		)
 	)
 	if offWhy ~= nil and not bot._airOff then
