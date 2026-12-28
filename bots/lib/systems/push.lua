@@ -8768,6 +8768,8 @@ local function LogPushStep(bot, lane, step, unit, location)
 	)
 end
 function Push.PushThink(bot, lane)
+	-- The lane this bot last pushed: a window-end walk home goes to our tower on it (FarmMode.WindowEndHome, #87).
+	bot._pushThinkLane, bot._pushThinkAt = lane, DotaTime()
 	if Fu.CanNotUseAction(bot) then
 		return
 	end

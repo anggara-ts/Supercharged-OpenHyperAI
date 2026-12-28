@@ -1195,13 +1195,73 @@ function FarmMode.OwnHalfCamps(camps)
 	end
 	return own
 end
+-- The window-end walk's home (FarmRules.WindowEndHomeTower, #87 live game on 3f2b3ab t=2200: Bloodseeker at Radiant's
+-- bottom barracks walked to our mid T2 through Radiant's base): our nearest standing tower on the lane the bot pushed,
+-- else the nearest one whose walk passes no standing enemy tower, else our Ancient. Read only when the walk asks for its
+-- goal (once per window end, and again after 25 s or at the goal); their towers only when the lane has none of ours.
+-- Returns the goal point (400 toward our fountain), the tower (nil: our Ancient), the pick (lane|clear|ancient) and
+-- the push lane (nil: none in the last HOME_TOWER_LANE_SECONDS before the window end).
+FarmMode.HOME_LANE_TOWERS = {
+	{ TOWER_TOP_1, LANE_TOP, 1 },
+	{ TOWER_TOP_2, LANE_TOP, 2 },
+	{ TOWER_TOP_3, LANE_TOP, 3 },
+	{ TOWER_MID_1, LANE_MID, 1 },
+	{ TOWER_MID_2, LANE_MID, 2 },
+	{ TOWER_MID_3, LANE_MID, 3 },
+	{ TOWER_BOT_1, LANE_BOT, 1 },
+	{ TOWER_BOT_2, LANE_BOT, 2 },
+	{ TOWER_BOT_3, LANE_BOT, 3 },
+}
+function FarmMode.WindowEndHome()
+	local state = bot._windowEndWithdraw
+	local endAt = state ~= nil and state.endAt or DotaTime()
+	local lane = bot._pushThinkLane
+	if (bot._pushThinkAt or -999) < endAt - FarmRules.HOME_TOWER_LANE_SECONDS then
+		lane = nil
+	end
+	local here = bot:GetLocation()
+	local from = { x = here.x, y = here.y }
+	local towers = {}
+	for _, entry in ipairs(FarmMode.HOME_LANE_TOWERS) do
+		local tower = GetTower(GetTeam(), entry[1])
+		if tower ~= nil and tower:IsAlive() then
+			local loc = tower:GetLocation()
+			towers[#towers + 1] = { lane = entry[2], x = loc.x, y = loc.y, unit = tower }
+		end
+	end
+	local home, pick = FarmRules.WindowEndHomeLaneTower(from, lane, towers), "lane"
+	if home == nil then
+		local enemies = {}
+		for _, entry in ipairs(FarmMode.HOME_LANE_TOWERS) do
+			local tower = GetTower(GetOpposingTeam(), entry[1])
+			if tower ~= nil and tower:IsAlive() then
+				local loc = tower:GetLocation()
+				enemies[#enemies + 1] = { lane = entry[2], tier = entry[3], x = loc.x, y = loc.y }
+			end
+		end
+		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+			local tower = GetTower(GetOpposingTeam(), towerId)
+			if tower ~= nil and tower:IsAlive() then
+				local loc = tower:GetLocation()
+				enemies[#enemies + 1] = { tier = 4, x = loc.x, y = loc.y }
+			end
+		end
+		local inBase = state ~= nil and state.inBaseEnd ~= nil and state.inBaseEnd == state.endAt
+		home, pick = FarmRules.WindowEndHomeTower(from, nil, towers, enemies, FarmRules.HOME_TOWER_REACH, inBase)
+	end
+	if home == nil then
+		return GetAncient(GetTeam()):GetLocation(), nil, "ancient", lane
+	end
+	return Fu.AdjustLocationWithOffsetTowardsFountain(home.unit:GetLocation(), 400), home.unit, pick, lane
+end
 -- The walk-home goal after a push window ends (#12, game 132 t=1415-1459; FarmRules.WindowEndGoal): the nearest of our
 -- lane waves and own camps in our half that no ally's goal holds, once per window end (push.lua stamps endAt). The
 -- withdraw walks there instead of to our nearest tower; a camp goal becomes the farm's camp when the walk ends. With
--- none, the goal is our nearest standing tower (kind=home-tower tower=, else home-ancient; FarmRules.WindowEndHomeGoal,
--- game 276 fix), read again whenever the walk asks for its goal later, so a tower that fell meanwhile is not walked to.
+-- none, the goal is our tower on the push lane, else one whose walk passes no enemy tower (kind=home-tower tower=, else
+-- home-ancient; FarmMode.WindowEndHome, FarmRules.WindowEndHomeGoal, game 276 fix), read again whenever the walk asks for
+-- its goal later, so a tower that fell meanwhile is not walked to.
 -- [SHy-PUSH] window-end-goal kind=wave|camp|home-tower|home-ancient at= dist= key= cands= taken= miss= nearest= inRange=
--- tower= (once per window end per bot).
+-- tower= lane= pick=lane|clear|ancient|- (once per window end per bot; lane=: the push lane, - none).
 function FarmMode.PickWindowEndGoal()
 	local now = DotaTime()
 	local state = bot._windowEndWithdraw
@@ -1209,7 +1269,7 @@ function FarmMode.PickWindowEndGoal()
 	local goal = bot._windowEndGoal
 	if goal ~= nil and endAt ~= nil and goal.endAt == endAt then
 		if goal.home then
-			goal.loc = NearestOwnTower()
+			goal.loc = FarmMode.WindowEndHome()
 		end
 		return goal.loc ~= nil and goal or nil
 	end
@@ -1281,14 +1341,16 @@ function FarmMode.PickWindowEndGoal()
 		end
 	end
 	local best = FarmRules.WindowEndGoal(cands)
-	local homeLoc, homeTower = nil, nil
+	local homeLoc, homeTower, homePick, homeLane = nil, nil, nil, nil
 	if best == nil then
-		homeLoc, homeTower = NearestOwnTower()
+		homeLoc, homeTower, homePick, homeLane = FarmMode.WindowEndHome()
 	end
 	goal = FarmRules.WindowEndHomeGoal(best, {
 		loc = homeLoc,
 		tower = homeTower ~= nil and string.gsub(homeTower:GetUnitName() or "?", "^npc_dota_", "") or nil,
+		lane = homeLane,
 	})
+	goal.pick = homePick
 	goal.endAt, goal.at = endAt, now
 	bot._windowEndGoal = goal
 	if not Fu.IsMeepoClone(bot) then
@@ -1302,7 +1364,7 @@ function FarmMode.PickWindowEndGoal()
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d miss=%s nearest=%d inRange=%d tower=%s",
+				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d miss=%s nearest=%d inRange=%d tower=%s lane=%s pick=%s",
 				now,
 				ShortName(bot),
 				goal.kind,
@@ -1314,7 +1376,9 @@ function FarmMode.PickWindowEndGoal()
 				miss,
 				missNearest ~= nil and math.floor(missNearest) or -1,
 				missInRange,
-				tostring(goal.tower or "-")
+				tostring(goal.tower or "-"),
+				tostring(homeLane or "-"),
+				tostring(goal.pick or "-")
 			)
 		)
 	end
@@ -2013,12 +2077,13 @@ function GetDesireHelper()
 			-- A window-end walk goes to a goal in our half (a wave or own camp, FarmMode.PickWindowEndGoal), else
 			-- to our nearest tower (game 132: the tower, then ~45s of camp picks across the map).
 			local goal = withdrawWhy == "window-end" and FarmMode.PickWindowEndGoal() or nil
-			bot._farmWithdrawTo = goal ~= nil and goal.loc or NearestOwnTower()
+			bot._farmWithdrawTo = goal ~= nil and goal.loc
+				or (withdrawWhy == "window-end" and FarmMode.WindowEndHome() or NearestOwnTower())
 			bot._farmWithdrawStart = DotaTime()
 		elseif withdrawWhy == "window-end" and GetUnitToLocationDistance(bot, bot._farmWithdrawTo) <= 600 then
-			-- At the goal while push still calls for the walk (an enemy tower near): on to our nearest tower, so the
-			-- walk never holds the bot at their tower.
-			bot._farmWithdrawTo = NearestOwnTower()
+			-- At the goal while push still calls for the walk (an enemy tower near): on to our home tower (the push
+			-- lane's, FarmMode.WindowEndHome), so the walk never holds the bot at their tower.
+			bot._farmWithdrawTo = FarmMode.WindowEndHome()
 		end
 		local to = bot._farmWithdrawTo
 		-- The walk's own why (a why=finish step keeps it): GetDesire's HP fade and the window-end stop read it.

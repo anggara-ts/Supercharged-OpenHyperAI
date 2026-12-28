@@ -2,6 +2,7 @@
 -- Used by bots/lib/data/site.lua (camp side) and mode_farm_generic.lua (enemy camps while behind, idle
 -- fallback, camp keep window).
 local FarmRules = {}
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 -- Which half a neutral camp is on, by position: the side of the lane tower (T1-T3, both teams) nearest to
 -- it. The river runs between the two teams' towers on every lane, so the tower map splits the jungles along
@@ -400,6 +401,72 @@ end
 -- Radiant's base). A home goal has no key and no camp: it holds no claim against an ally's goal and the farm pick does
 -- not take it as a camp. Returns { kind =, key =, loc =, camp =, tower =, home = }; kind: wave / camp / home-tower /
 -- home-ancient.
+-- Which of our towers the window-end walk home goes to when no wave or camp is its goal (#87, live game on 3f2b3ab
+-- t=2198-2212): Bloodseeker at Radiant's bottom barracks (-4032,-5816), pushing the bottom lane, took our nearest tower in
+-- a straight line, badguys_tower2_mid (dist=10922), and the walk to it ran through Radiant's base past their mid T3 and
+-- their standing mid T2 (`tower-detour ... skip=no-path`). Now: our nearest standing tower on the lane the bot pushed
+-- (pick=lane), else the nearest one whose walk passes no standing enemy tower (pick=clear), else none (the caller takes
+-- our Ancient, pick=ancient). The walk is a straight segment, not a read path: a tower passes it when the segment comes
+-- within reach of it. From their base (inBase) the walk leaves by that tower's lane, so that lane's enemy T3 must be down
+-- too (the segment from their base to our mid T2 misses their mid T3 by ~1540 and their mid T2 by ~1180).
+-- from: { x, y }; towers: our standing lane towers { name, lane, x, y }; enemyTowers: theirs standing { lane, tier, x, y }
+-- (nil: not read, the lane pick did not need them); reach: a tower's attack range plus HOME_TOWER_PASS_MARGIN. Returns
+-- the tower entry (nil: none) and the pick.
+FarmRules.HOME_TOWER_PASS_MARGIN = 200
+-- Tower attack range (game_values.lua Tower[n].AttackRange, 700 on every tier, npc_units.txt).
+FarmRules.HOME_TOWER_REACH = (
+	GameValues.Tower ~= nil and GameValues.Tower[3] ~= nil and GameValues.Tower[3].AttackRange or 700
+) + FarmRules.HOME_TOWER_PASS_MARGIN
+-- The push lane counts when the bot ran its push think this long before the window end, or later.
+FarmRules.HOME_TOWER_LANE_SECONDS = 15
+function FarmRules.SegmentPointDistance(ax, ay, bx, by, px, py)
+	local dx, dy = bx - ax, by - ay
+	local len2 = dx * dx + dy * dy
+	local t = len2 > 0 and ((px - ax) * dx + (py - ay) * dy) / len2 or 0
+	t = math.max(0, math.min(1, t))
+	local cx, cy = ax + t * dx, ay + t * dy
+	return math.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
+end
+function FarmRules.WindowEndHomeLaneTower(from, pushLane, towers)
+	local best, bestDist = nil, math.huge
+	if pushLane == nil then
+		return nil
+	end
+	for _, tower in ipairs(towers or {}) do
+		local dist = math.sqrt((tower.x - from.x) * (tower.x - from.x) + (tower.y - from.y) * (tower.y - from.y))
+		if tower.lane == pushLane and dist < bestDist then
+			best, bestDist = tower, dist
+		end
+	end
+	return best
+end
+function FarmRules.WindowEndHomeTower(from, pushLane, towers, enemyTowers, reach, inBase)
+	local laneTower = FarmRules.WindowEndHomeLaneTower(from, pushLane, towers)
+	if laneTower ~= nil then
+		return laneTower, "lane"
+	end
+	local best, bestDist = nil, math.huge
+	for _, tower in ipairs(towers or {}) do
+		local passes = false
+		for _, enemy in ipairs(enemyTowers or {}) do
+			if
+				inBase and enemy.lane == tower.lane and enemy.tier == 3
+				or FarmRules.SegmentPointDistance(from.x, from.y, tower.x, tower.y, enemy.x, enemy.y) <= reach
+			then
+				passes = true
+				break
+			end
+		end
+		local dist = math.sqrt((tower.x - from.x) * (tower.x - from.x) + (tower.y - from.y) * (tower.y - from.y))
+		if not passes and dist < bestDist then
+			best, bestDist = tower, dist
+		end
+	end
+	if best ~= nil then
+		return best, "clear"
+	end
+	return nil, "ancient"
+end
 function FarmRules.WindowEndHomeGoal(best, home)
 	if best ~= nil then
 		return { kind = best.kind, key = best.key, loc = best.loc, camp = best.camp, home = false }
@@ -411,6 +478,7 @@ function FarmRules.WindowEndHomeGoal(best, home)
 		loc = home.loc,
 		camp = nil,
 		tower = home.tower,
+		lane = home.lane,
 		home = true,
 	}
 end
