@@ -25,7 +25,9 @@
 //              pass 10).
 // A line whose seconds are not one game second each (span differs from n: a stall or a skipped second) is left out.
 // The class tables compare each second with the median of its own block, so a game's slow growth does not count as
-// a fight effect. "+-" is the standard error of the mean over the seconds of the class.
+// a fight effect. A class's value is the median of those differences, not the mean: a second with a collection or one
+// long call is many times dearer than its neighbours and would lift every class's mean. "+-" is the standard error
+// of that median, from the median absolute deviation.
 "use strict";
 const fs = require("fs");
 
@@ -122,10 +124,12 @@ function median(xs) {
 	const mid = s.length >> 1;
 	return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
-function standardError(xs) {
+// Standard error of the median of xs, from the median absolute deviation (robust to the few very long seconds).
+function medianError(xs) {
 	if (xs.length < 2) return NaN;
-	const m = mean(xs);
-	return Math.sqrt(xs.reduce((a, x) => a + (x - m) * (x - m), 0) / (xs.length - 1) / xs.length);
+	const m = median(xs);
+	const mad = median(xs.map((x) => Math.abs(x - m)));
+	return (1.2533 * 1.4826 * mad) / Math.sqrt(xs.length);
 }
 function correlation(xs, ys) {
 	const mx = mean(xs);
@@ -206,7 +210,7 @@ for (const list of blocks.values()) {
 	for (const row of list) row.dev = { tick: row.tick - base.tick, script: row.script - base.script, rest: row.rest - base.rest };
 }
 function classTable(title, key, classes) {
-	console.log(`\n${title} (difference from the median of the second's own ${BLOCK} s block, ms per tick)`);
+	console.log(`\n${title} (median difference from the median of the second's own ${BLOCK} s block, ms per tick)`);
 	table(
 		["class", "seconds", "tick", "+-", "script", "+-", "rest", "+-"],
 		classes.map(([label, low, high]) => {
@@ -214,7 +218,7 @@ function classTable(title, key, classes) {
 			const cells = [label, list.length];
 			for (const part of ["tick", "script", "rest"]) {
 				const xs = list.map((r) => r.dev[part]);
-				cells.push(signed(mean(xs)), fmt(standardError(xs)));
+				cells.push(signed(median(xs)), fmt(medianError(xs)));
 			}
 			return cells;
 		})
