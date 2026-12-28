@@ -103,6 +103,14 @@ T.test("techies blast: why an escape Blast Off was not cast", function()
 	T.eq(why({ rooted = true }), "rooted", "rooted")
 	T.eq(why({ moving = true }), "replaced", "t=370 (act=2): a move order replaced it")
 	T.eq(why(), "unknown", "nothing seen")
+	-- Game 276 t=3078: Weaver killed him a second after the escape order, he bought back at once, and the check at
+	-- age 2.4 read him alive at full HP by the fountain (why=unknown dist=798 hp=1.00).
+	T.eq(why({ age = 2.4, dist = 798, died = true }), "nil", "t=3078: a death and buyback since the order: stale")
+	-- Game 294 t=1525: Blast Off in its cast point at the check (active=techies_suicide act=6); he flew at t=1526.
+	T.eq(why({ dist = 912, casting = true }), "nil", "t=1525: the cast point is under way, the cast is coming")
+	T.eq(why({ dist = 912, casting = true, disabled = true }), "nil", "in the cast point: no verdict yet")
+	-- Game 276 t=1763: retreat, team roam on a sentry ward (#611), retreat again, then idle: still unknown.
+	T.eq(why({ dist = 883 }), "unknown", "t=1763: act=1 queue=0, nothing named")
 end)
 
 -- Game 132: t=1750 a blast on Keeper of the Light's farming Illuminate 196 from the Dire tower (Techies alone, died at

@@ -434,7 +434,8 @@ function X.ReportLogError(name, ok, err)
 end
 -- [SHy-TECHIES] escape-not-cast: an escape Blast Off still off cooldown 1.6 s after the order, with what stopped it
 -- (BlastRules.EscapeMissWhy; game 138: 5 lines with stun/hex/silence false and nothing else). Nothing when the check is
--- stale (dead, or a respawn long after the order: game 138 t=2280).
+-- stale (dead, or a respawn long after the order: game 138 t=2280), after a death since the order (a buyback: game 276
+-- t=3078), or while Blast Off is in its cast point (game 294 t=1525).
 function X.LogEscapeNotCast()
 	local age = DotaTime() - (bot._escapeBlastAt or DotaTime())
 	local activeName = nil
@@ -446,8 +447,11 @@ function X.LogEscapeNotCast()
 	local dist = loc ~= nil and GetUnitToLocationDistance(bot, loc) or 0
 	local range = blastOffAbility:GetCastRange() or 0
 	local act = bot:GetCurrentActionType()
+	local deaths = X.DeathCount()
 	local why = BlastRules.EscapeMissWhy({
 		alive = bot:IsAlive(),
+		died = deaths ~= nil and bot._escapeBlastDeaths ~= nil and deaths > bot._escapeBlastDeaths,
+		casting = blastOffAbility:IsInAbilityPhase() or activeName == "techies_suicide",
 		age = age,
 		mana = bot:GetMana(),
 		cost = blastOffAbility:GetManaCost(),
@@ -915,10 +919,17 @@ function X.SkillsComplement()
 		-- A team-fight blast also prints the kill estimate (2026-12-25 decision): killEst= estCombo= estDmg= estHp=,
 		-- `-` when the "kills alone" exception was not what let it through. The 5 s mute reads the line without it,
 		-- so a re-ordered blast is not printed again just because the target's HP moved.
-		-- landDist= is Techies to the ordered spot, kept out of the mute for the same reason.
+		-- landDist= is Techies to the ordered spot, kept out of the mute for the same reason. mode= is his active mode
+		-- at the order (games 276-305 fix, log only): the lost orders' blast-not-cast lines carry mode0=, and this line
+		-- gives the share of all orders per mode to read them against (2 attack, 4 retreat and 19 evasive maneuvers are
+		-- Valve's Thinks for him).
 		local blastLine =
 			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or "")
-		local landDist = string.format(" landDist=%.0f", GetUnitToLocationDistance(bot, blastOffLocation))
+		local landDist = string.format(
+			" landDist=%.0f mode=%d",
+			GetUnitToLocationDistance(bot, blastOffLocation),
+			bot:GetActiveMode()
+		)
 		X.LogTechies(
 			blastLine .. landDist .. (blastOffWhy == "fight" and bot._blastEst or ""),
 			0,
@@ -927,9 +938,16 @@ function X.SkillsComplement()
 		)
 		-- Log only (game 246): follow this order until it is cast or gone (X.WatchBlastOrder).
 		X.ReportLogError("blast-watch-start", pcall(X.StartBlastWatch, blastOffWhy, blastOffLocation))
+		-- The escape check (X.LogEscapeNotCast) follows the newest Blast Off order only: a later order of another kind
+		-- ends it (game 287 t=2679: `escape-not-cast why=unknown queue=2 act=6` with a save order pending), and that
+		-- order has its own watch (blast-not-cast).
+		bot._escapeBlastAt = nil
+		bot._escapeBlastLoc = nil
 		if blastOffWhy == "escape" then
 			bot._escapeBlastAt = DotaTime()
 			bot._escapeBlastLoc = blastOffLocation
+			-- A death since the order makes the check stale (game 276 t=3078: a buyback 2.4 s after it).
+			bot._escapeBlastDeaths = X.DeathCount()
 			-- No mid-air mine on an escape: an earlier Blast Off cut in its cast point leaves _blastAt set, and its
 			-- air step would read this flight as its own.
 			if bot._blastAt ~= nil then

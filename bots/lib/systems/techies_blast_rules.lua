@@ -227,9 +227,13 @@ end
 -- rooted, moving (his current action is a move or an attack, not a cast). Returns nil when the check is stale (dead,
 -- or the order older than ESCAPE_STALE: game 138 t=2280 printed after his respawn, 50 s after the t=2230 order and his
 -- death at t=2231), else mana | disabled | other-cast | out-of-range | rooted | replaced | unknown.
+-- Also nil (game 276 fix) when he died since the order (died: his death count moved), so a buyback inside ESCAPE_STALE
+-- prints nothing (game 276 t=3078: killed a second after the order, bought back at once, `why=unknown hp=1.00` 2.4 s
+-- later while blast-not-cast said why=died), and while Blast Off is in its cast point (casting: game 294 t=1525,
+-- `why=unknown active=techies_suicide act=6`, he flew a second later).
 TechiesBlastRules.ESCAPE_STALE = 3.0
 function TechiesBlastRules.EscapeMissWhy(o)
-	if not o.alive or (o.age or 0) > TechiesBlastRules.ESCAPE_STALE then
+	if not o.alive or o.died or o.casting or (o.age or 0) > TechiesBlastRules.ESCAPE_STALE then
 		return nil
 	end
 	if (o.mana or 0) < (o.cost or 0) then
