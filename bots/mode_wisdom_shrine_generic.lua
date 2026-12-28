@@ -7,6 +7,14 @@ if
 then
 	return
 end
+-- Valve's own wisdom shrine mode on trial (#456, Customize.LotusWisdom_Native_Trial, off by default): with the switch on this
+-- file defines no mode callbacks, so the engine runs its own mode (as with Valve's watcher mode, #370).
+-- bots/lib/systems/objective_native.lua logs Valve's visits ([SHy-WISDOM] native-enter / native-exit).
+pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").LogTrial, "wisdom", GetBot())
+if require(GetScriptDirectory() .. "/lib/systems/objective_native").TrialOn() then
+	GetDesire, Think, OnStart, OnEnd = nil, nil, nil, nil
+	return
+end
 
 local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -43,6 +51,11 @@ end
 
 function Think()
 	if not bot:IsAlive() or Fu.CanNotUseAction and Fu.CanNotUseAction(bot) then
+		return
+	end
+	-- A passing hit on the walk (#392, bots/lib/systems/walk_hit.lua) owns the bot until its attack point: no move
+	-- order that would cancel the wind-up. Only this hold, not the whole OhaCastGuard.
+	if bot._walkHit ~= nil and require(GetScriptDirectory() .. "/lib/systems/walk_hit").HoldModeThink(bot) then
 		return
 	end
 	local loc = targetLoc

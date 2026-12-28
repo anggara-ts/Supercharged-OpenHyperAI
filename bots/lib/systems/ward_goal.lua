@@ -1,0 +1,102 @@
+-- Shared bot system: the spot the ward mode walks to, for the `[SHy-WARD] goal` line (#15, game 087: Dark Willow
+-- went back and forth near the secret shop in ward mode and no line said where to). Pure rules (plain values in, no
+-- bot API), so tests/test_ward_goal.lua can run them; bots/mode_ward_generic.lua calls Step on every ward think and
+-- prints the line when Step says so.
+local WardGoal = {}
+
+-- Target changes are counted over this many seconds (the line's `changed=`).
+WardGoal.WINDOW = 10
+-- At most one line per bot in this many seconds.
+WardGoal.THROTTLE = 2
+-- No ward think for this long: the next one is a new pick (a line), not a change.
+WardGoal.GAP = 1
+
+-- A spot by its point, rounded: some spot lists build new tables on every call, so the table itself can't be compared.
+function WardGoal.Key(x, y)
+	return string.format("%d,%d", math.floor(x + 0.5), math.floor(y + 0.5))
+end
+
+-- One ward think. state: the bot's own table (starts empty), key: Key() of the spot walked to, now: DotaTime().
+-- A target that differs from the last think's counts as a change. Every change and every new pick (the first think,
+-- or the first after GAP without one) owes a line; it goes out once THROTTLE has passed since the last one, so a
+-- spot that flips A -> B -> A within 2s still prints, with changed=2. Returns true when the line is due, and the
+-- number of changes in the last WINDOW seconds.
+function WardGoal.Step(state, key, now)
+	local changes = state.changes
+	if changes == nil then
+		changes = {}
+		state.changes = changes
+	end
+	if state.key == nil or now - (state.lastAt or now) > WardGoal.GAP then
+		state.pending = true
+	elseif state.key ~= key then
+		changes[#changes + 1] = now
+		state.pending = true
+	end
+	state.key = key
+	state.lastAt = now
+	while changes[1] ~= nil and now - changes[1] > WardGoal.WINDOW do
+		table.remove(changes, 1)
+	end
+	if state.pending and now - (state.printedAt or -math.huge) >= WardGoal.THROTTLE then
+		state.pending = false
+		state.printedAt = now
+		return true, #changes
+	end
+	return false, #changes
+end
+
+-- No lone ward walk past a river power rune before the horn (#15, games 106 and 107). Dire pos 5 Zuus planted his
+-- first observer in the top jungle at -0:19, then walked alone along the top river to the mid spot by the top power
+-- rune (-521, 901) and met three Radiant heroes at the rune: CORNERED at -0:03, first blood at 0:17 and 0:18. In game
+-- 107 Radiant pos 5 Dark Willow crossed the bottom river past the other power rune alone the same way (outnumbered at
+-- 0:00, hit at 0:03). The enemy's rune walkers stand at those runes until the horn and are not seen, so the visible-enemy
+-- checks pass. Until PRE_HORN_UNTIL a trip is refused when the spot is within RUNE_SPOT_RADIUS of a power rune, or the
+-- straight line from the bot to it passes within RUNE_PATH_RADIUS of one, unless an allied hero walks with the bot.
+-- The radii are this rule's own choice (not game data): the mid spots by the top rune (-521, 901; -533, 737; Radiant's
+-- -1223, -1) are 1140-1190 from it; the other mid spots (-300, -909; 488, -100; 12, 257) are 1300 or more from both.
+WardGoal.PRE_HORN_UNTIL = 30
+WardGoal.RUNE_SPOT_RADIUS = 1200
+WardGoal.RUNE_PATH_RADIUS = 700
+
+-- Distance from point (px, py) to the segment (ax, ay) - (bx, by).
+function WardGoal.SegmentDistance(ax, ay, bx, by, px, py)
+	local dx = bx - ax
+	local dy = by - ay
+	local len2 = dx * dx + dy * dy
+	local t = 0
+	if len2 > 0 then
+		t = ((px - ax) * dx + (py - ay) * dy) / len2
+		if t < 0 then
+			t = 0
+		elseif t > 1 then
+			t = 1
+		end
+	end
+	local cx = ax + t * dx - px
+	local cy = ay + t * dy - py
+	return math.sqrt(cx * cx + cy * cy)
+end
+
+-- now: DotaTime(); runes: { { x, y }, ... } (the power rune spots); allies: allied heroes walking with the bot.
+-- Returns why ("rune-spot" or "rune-path"), the rune's index in runes and the distance, or nil when the trip is fine.
+function WardGoal.PreHornRisk(now, botX, botY, spotX, spotY, runes, allies)
+	if now >= WardGoal.PRE_HORN_UNTIL or (allies or 0) >= 1 or runes == nil then
+		return nil
+	end
+	for i = 1, #runes do
+		local rx = runes[i][1]
+		local ry = runes[i][2]
+		local spotDist = math.sqrt((spotX - rx) ^ 2 + (spotY - ry) ^ 2)
+		if spotDist <= WardGoal.RUNE_SPOT_RADIUS then
+			return "rune-spot", i, spotDist
+		end
+		local pathDist = WardGoal.SegmentDistance(botX, botY, spotX, spotY, rx, ry)
+		if pathDist <= WardGoal.RUNE_PATH_RADIUS then
+			return "rune-path", i, pathDist
+		end
+	end
+	return nil
+end
+
+return WardGoal

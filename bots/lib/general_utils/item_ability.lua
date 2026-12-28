@@ -1,32 +1,125 @@
 -- Shared helper: item ability.
+local RefresherRules = require(GetScriptDirectory() .. "/lib/systems/refresher_rules")
+local ManaRules = require(GetScriptDirectory() .. "/lib/systems/mana_rules")
 local function installItemAbility(Fu)
 	local isDebugLogEnabled = 1 == 10
 	local spamManaThreshold = 0.39
 	function Fu.GetUltimateAbility(unit)
 		return unit:GetAbilityInSlot(5)
 	end
-	function Fu.CanUseRefresherShard(bot)
-		local ultimate = Fu.GetUltimateAbility(bot)
-		if ultimate ~= nil and ultimate:IsPassive() == false then
-			local cooldown = ultimate:GetCooldown()
-			local manaCost = ultimate:GetManaCost()
-			local minElapsed = 2
-			if
-				bot:GetMana() >= manaCost * 2
-				and ultimate:GetCooldownTimeRemaining() >= cooldown / 2
-				and cooldown - ultimate:GetCooldownTimeRemaining() >= minElapsed
-			then
-				return true
+	-- The refresher in the main inventory (Orb first, then Shard), or nil.
+	function Fu.GetRefresherItem(bot)
+		for _, name in ipairs({ "item_refresher", "item_refresher_shard" }) do
+			local slot = bot:FindItemSlot(name)
+			if slot >= 0 and slot <= 5 then
+				return bot:GetItemInSlot(slot)
 			end
 		end
-		return false
+		return nil
+	end
+	-- The ultimate was cast 2s+ ago and has half its cooldown or more left: a refresh brings back most of it.
+	function Fu.RefresherUltWindow(bot)
+		local ultimate = Fu.GetUltimateAbility(bot)
+		if ultimate == nil or ultimate:IsPassive() then
+			return false
+		end
+		local cooldown = ultimate:GetCooldown()
+		local remaining = ultimate:GetCooldownTimeRemaining()
+		return remaining >= cooldown / 2 and cooldown - remaining >= 2
+	end
+	-- Ultimate window (Fu.RefresherUltWindow) and mana for the refresher plus one more cast of the ultimate
+	-- (bots/lib/systems/refresher_rules.lua, #47). Faceless Void's own rule uses this; the shared rule in
+	-- ability_item_usage_generic.lua adds the 1s hold for ready spells and logs the optional ones (Fu.RefresherPlan).
+	-- refresher: the item (found when nil). Returns ok, then the mana it needs (for the log line).
+	function Fu.CanUseRefresherShard(bot, refresher)
+		local ultimate = Fu.GetUltimateAbility(bot)
+		if ultimate == nil or ultimate:IsPassive() then
+			return false
+		end
+		refresher = refresher or Fu.GetRefresherItem(bot)
+		local refresherCost = refresher ~= nil and refresher:GetManaCost() or 0
+		local needed = RefresherRules.ManaNeeded(refresherCost, { ultimate:GetManaCost() })
+		if bot:GetMana() >= needed and Fu.RefresherUltWindow(bot) then
+			return true, needed
+		end
+		return false, needed
+	end
+	-- The bot's spells as plain tables for RefresherRules.Combo: ability slots 0-9 (talents, hidden and empty slots
+	-- are marked or skipped there).
+	function Fu.RefresherSpells(bot)
+		local ultimate = Fu.GetUltimateAbility(bot)
+		local ultimateName = ultimate ~= nil and ultimate:GetName() or nil
+		local spells = {}
+		for slot = 0, 9 do
+			local ability = bot:GetAbilityInSlot(slot)
+			if ability ~= nil and not ability:IsNull() then
+				local name = ability:GetName()
+				spells[#spells + 1] = {
+					name = name,
+					learned = ability:IsTrained(),
+					passive = ability:IsPassive(),
+					toggle = ability:IsToggle(),
+					hidden = ability:IsHidden(),
+					talent = ability:IsTalent() or string.find(name, "^special_bonus_") ~= nil,
+					cooldown = ability:GetCooldown(),
+					ultimate = name == ultimateName,
+					ready = ability:IsFullyCastable(),
+					onCooldown = not ability:IsCooldownReady(),
+					cost = ability:GetManaCost(),
+				}
+			end
+		end
+		return spells
+	end
+	-- The shared refresh decision (#47): step "window" (the ultimate is not in its refresh window), "hold" (a useful
+	-- spell is still ready: wait up to 1s for the hero's rules to cast it, RefresherRules.HoldStep), "mana" (short of
+	-- the refresher + the ultimate, RefresherRules.Combo's gate; spells on cooldown are optional) or "go". The hold state lives on the bot (bot._refresherHold).
+	function Fu.RefresherPlan(bot, refresher)
+		local state = bot._refresherHold
+		if state == nil then
+			state = {}
+			bot._refresherHold = state
+		end
+		if not Fu.RefresherUltWindow(bot) then
+			RefresherRules.ResetHold(state)
+			return { step = "window" }
+		end
+		local ultimate = Fu.GetUltimateAbility(bot)
+		local refresherCost = refresher ~= nil and refresher:GetManaCost() or 0
+		local othersReady, needed, readyNames, comboNames, optional =
+			RefresherRules.Combo(refresherCost, ultimate:GetName(), ultimate:GetManaCost(), Fu.RefresherSpells(bot))
+		local plan = {
+			othersReady = othersReady,
+			needed = needed,
+			optional = optional,
+			ready = table.concat(readyNames, ","),
+			combo = table.concat(comboNames, "+"),
+		}
+		local step, started = RefresherRules.HoldStep(state, DotaTime(), othersReady)
+		plan.holdStarted = started
+		if step == "hold" then
+			plan.step = "hold"
+		elseif bot:GetMana() >= needed then
+			plan.step = "go"
+		else
+			plan.step = "mana"
+		end
+		return plan
+	end
+	function Fu.RefresherResetHold(bot)
+		if bot._refresherHold ~= nil then
+			RefresherRules.ResetHold(bot._refresherHold)
+		end
 	end
 	function Fu.GetMostUltimateCDUnit()
 		local bestUnit = nil
 		local bestCooldown = 0
-		for index, playerId in pairs(GetTeamPlayers(GetTeam())) do
-			if IsHeroAlive(playerId) then
-				local member = GetTeamMember(index)
+		-- By team slot only (#286): the alive check read GetTeamPlayers' player at the same index, a different player
+		-- on Dire with a human (game 087: GetTeamPlayers 6,1,7,8,9, GetTeamMember(1) the human), so an alive ally was
+		-- skipped while that other player was dead. member:IsAlive() below is the check.
+		for slot = 1, #GetTeamPlayers(GetTeam()) do
+			do
+				local member = GetTeamMember(slot)
 				if
 					member ~= nil
 					and member:IsAlive()
@@ -167,14 +260,144 @@ local function installItemAbility(Fu)
 			return bot:GetItemInSlot(slot)
 		end
 	end
+	-- #400: the wave-clear reads for ManaRules.DefendWaveSpam / PushFarmSpam, once per frame per bot
+	-- (Fu.IsAllowedToSpam runs in many Consider functions per think). The dearest spell's cost is re-read every 10 s.
+	local WAVE_CREEP_RADIUS = 1200
+	local DEFEND_WAVE_BUILDING_RADIUS = 1600
+	local function fightReserve(bot)
+		if bot._fightReserveAt == nil or DotaTime() - bot._fightReserveAt > 10 then
+			bot._fightReserveAt = DotaTime()
+			bot._fightReserve = ManaRules.FightReserve(ManaRules.TrainedCosts(bot))
+		end
+		return bot._fightReserve or 0
+	end
+	local function defendWaveRead(bot)
+		local now = GameTime()
+		local read = bot._defendWaveRead
+		if read ~= nil and read.t == now then
+			return read
+		end
+		read = { t = now, defending = Fu.IsDefending(bot), creeps = 0, atBuilding = false, reserve = 0 }
+		bot._defendWaveRead = read
+		if not read.defending then
+			return read
+		end
+		read.creeps = #(bot:GetNearbyLaneCreeps(WAVE_CREEP_RADIUS, true) or {})
+		if read.creeps < ManaRules.DEFEND_WAVE_CREEPS then
+			return read
+		end
+		local ancient = GetAncient(bot:GetTeam())
+		read.atBuilding = #(bot:GetNearbyTowers(DEFEND_WAVE_BUILDING_RADIUS, false) or {}) > 0
+			or #(bot:GetNearbyBarracks(DEFEND_WAVE_BUILDING_RADIUS, false) or {}) > 0
+			or ancient ~= nil and GetUnitToUnitDistance(bot, ancient) <= DEFEND_WAVE_BUILDING_RADIUS
+		read.reserve = fightReserve(bot)
+		return read
+	end
+	-- Push / farm: lane creeps, or neutrals while farming (maintainer 2026-12-14).
+	local function pushFarmRead(bot)
+		local now = GameTime()
+		local read = bot._pushFarmRead
+		if read ~= nil and read.t == now then
+			return read
+		end
+		read = {
+			t = now,
+			pushing = Fu.IsPushing(bot),
+			farming = Fu.IsFarming(bot),
+			creeps = 0,
+			reserve = 0,
+		}
+		bot._pushFarmRead = read
+		if not read.pushing and not read.farming then
+			return read
+		end
+		read.creeps = #(bot:GetNearbyLaneCreeps(WAVE_CREEP_RADIUS, true) or {})
+		if read.farming then
+			read.creeps = read.creeps + #(bot:GetNearbyNeutralCreeps(WAVE_CREEP_RADIUS) or {})
+		end
+		if read.creeps < ManaRules.PUSH_FARM_CREEPS then
+			return read
+		end
+		read.reserve = fightReserve(bot)
+		return read
+	end
+	-- The shared mana gate of the heroes' AoE push / defend / farm branches: 39% of the pool left after the cast. While
+	-- defending a wave at our building (#400) it also passes when the mana left still pays for the dearest spell.
+	-- While pushing or farming with 3+ creeps (maintainer 2026-12-14) the same reserve rule applies.
+	-- [SHy-DEFEND] wave-spam-ok / [SHy-PUSH] farm-spam-ok: the looser rule said yes where the 39% rule said no
+	-- (a mana check, not a cast), at most every 5 s per bot.
 	function Fu.IsAllowedToSpam(bot, manaCost)
+		-- #410: no mana pool (Huskar: GetMaxMana() is 0), so mana never limits the cast; the share below was 0 / 0.
+		if Fu.HasNoManaPool(bot) then
+			return not bot:HasModifier("modifier_silencer_curse_of_the_silent")
+		end
 		if bot:HasModifier("modifier_silencer_curse_of_the_silent") then
 			return false
 		end
 		if bot:HasModifier("modifier_rune_regen") then
 			return true
 		end
-		return (bot:GetMana() - manaCost) / bot:GetMaxMana() >= spamManaThreshold
+		if (bot:GetMana() - manaCost) / bot:GetMaxMana() >= spamManaThreshold then
+			return true
+		end
+		local defend = defendWaveRead(bot)
+		local defendState = {
+			defending = defend.defending,
+			atBuilding = defend.atBuilding,
+			creeps = defend.creeps,
+			mana = bot:GetMana(),
+			cost = manaCost,
+			reserve = defend.reserve,
+		}
+		if ManaRules.DefendWaveSpam(defendState) then
+			if DotaTime() >= (bot._waveSpamLogAt or -999) then
+				bot._waveSpamLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s wave-spam-ok cost=%d mana=%d reserve=%d left=%d creeps=%d",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						math.floor(manaCost),
+						math.floor(defendState.mana),
+						math.floor(defendState.reserve),
+						math.floor(defendState.mana - manaCost - defendState.reserve),
+						defendState.creeps
+					)
+				)
+			end
+			return true
+		end
+		local pushFarm = pushFarmRead(bot)
+		local pushState = {
+			pushing = pushFarm.pushing,
+			farming = pushFarm.farming,
+			creeps = pushFarm.creeps,
+			mana = bot:GetMana(),
+			cost = manaCost,
+			reserve = pushFarm.reserve,
+		}
+		if not ManaRules.PushFarmSpam(pushState) then
+			return false
+		end
+		if DotaTime() >= (bot._pushFarmSpamLogAt or -999) then
+			bot._pushFarmSpamLogAt = DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s farm-spam-ok cost=%d mana=%d reserve=%d left=%d creeps=%d mode=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					math.floor(manaCost),
+					math.floor(pushState.mana),
+					math.floor(pushState.reserve),
+					math.floor(pushState.mana - manaCost - pushState.reserve),
+					pushState.creeps,
+					pushState.pushing and "push" or "farm"
+				)
+			)
+		end
+		return true
 	end
 	function Fu.SetQueueToInvisible(bot)
 		if bot:IsAlive() and not bot:IsInvisible() and not bot:HasModifier("modifier_item_dustofappearance") then

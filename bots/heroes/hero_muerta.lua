@@ -13,7 +13,7 @@ local tAllAbilityBuildList = { { 1, 2, 1, 3, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 30,825 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 22,561 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -29,14 +29,14 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_black_king_bar",
 	"item_blink",
 	"item_greater_crit",
-	"item_aghanims_shard",
 	"item_swift_blink",
-	"item_moon_shard",
 	"item_travel_boots",
+	"item_moon_shard",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 8,036 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 5,699 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -47,8 +47,9 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_magic_wand",
 	"item_falcon_blade",
 	"item_power_treads",
-	"item_mjollnir",
+	"item_maelstrom",
 	"item_blink",
+	"item_mjollnir",
 	"item_lesser_crit",
 	-- Black King Bar instead of Shadow Blade / Silver Edge (user call: improve her build). Pierce the
 	-- Veil turns her damage magical and she stands in fights; she needs the spell immunity.
@@ -62,70 +63,45 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_ultimate_scepter_2",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 1,319 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_faerie_fire",
-	"item_magic_stick",
-	"item_magic_wand",
-	"item_null_talisman",
-	"item_falcon_blade",
-	"item_power_treads",
-	"item_mjollnir",
-	"item_lesser_crit",
-	-- Black King Bar instead of Shadow Blade / Silver Edge (user call: improve her build). Pierce the
-	-- Veil turns her damage magical and she stands in fights; she needs the spell immunity.
-	"item_black_king_bar",
-	"item_greater_crit",
-	"item_monkey_king_bar",
-	"item_swift_blink",
-	"item_travel_boots",
-	"item_aghanims_shard",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 3,609 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3 has 991 matches, built from pos 1 (22,561) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_1"]
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 2,241 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
+	"item_faerie_fire",
 	"item_magic_stick",
-	"item_circlet",
-	"item_null_talisman",
 	"item_magic_wand",
-	"item_arcane_boots",
+	"item_power_treads",
 	"item_rod_of_atos",
-	"item_force_staff",
+	"item_maelstrom",
 	"item_ultimate_scepter",
-	"item_gungir",
 	"item_black_king_bar",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
 	"item_sheepstick",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 2,052 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,289 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_faerie_fire",
+	"item_magic_stick",
 	"item_magic_wand",
-	"item_arcane_boots",
+	"item_power_treads",
 	"item_rod_of_atos",
+	"item_maelstrom",
 	"item_ultimate_scepter",
-	"item_dragon_lance",
-	"item_blink",
-	"item_black_king_bar",
+	"item_mjollnir",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_sheepstick",
+	"item_hydras_breath",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = {
@@ -141,8 +117,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -455,7 +430,7 @@ function X.ConsiderR()
 			if
 				target:HasModifier("modifier_item_ethereal_blade_ethereal")
 				or target:HasModifier("modifier_necrophos_death_seeker_ethereal")
-				or target:HasModifier("modifier_necrolyte_sadist_active")
+				or target:HasModifier("modifier_necrolyte_ghost_shroud_active")
 				or target:HasModifier("modifier_pugna_decrepify")
 				or target:HasModifier("modifier_ghost_state")
 			then
@@ -474,12 +449,15 @@ function X.ConsiderAS()
 	if not ability4:IsTrained() or not ability4:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
-	local castRange = ability4:GetCastRange() + 200
-	local nearbyEnemies = Fu.GetAroundEnemyHeroList(castRange + 200)
+	-- Every branch casts only on an enemy already in Spectral Slug's cast range (575, game files 7.42). The fight
+	-- and engage branches allowed 150-200 more, so she walked forward to cast it; the enemy list below still
+	-- reaches further, for the count of enemies in the fight.
+	local castRange = ability4:GetCastRange()
+	local nearbyEnemies = Fu.GetAroundEnemyHeroList(castRange + 400)
 	if Fu.IsRetreating(bot) and (bot:WasRecentlyDamagedByAnyHero(3.0) or bot:GetActiveModeDesire() > 0.7) then
 		for _, enemyHero in pairs(nearbyEnemies) do
-			-- Only an enemy already in Spectral Slug's cast range (500, game data): the list reaches 900, so
-			-- she used to walk up to 400 toward the enemy while retreating to cast it.
+			-- The list reaches 400 past the cast range: without the range test she walked toward the enemy
+			-- while retreating to cast it.
 			if
 				Fu.IsValid(enemyHero)
 				and Fu.IsInRange(bot, enemyHero, ability4:GetCastRange())
@@ -514,19 +492,40 @@ function X.ConsiderAS()
 				end
 			end
 		end
-		if bestTarget ~= nil and targetableCount >= 2 and Fu.IsInRange(bot, bestTarget, castRange + 150) then
+		if bestTarget ~= nil and targetableCount >= 2 and Fu.IsInRange(bot, bestTarget, castRange) then
 			local castTarget = bestTarget
 			local castReason = "团战控制输出"
+			X.LogSlug("fight", castTarget)
 			return BOT_ACTION_DESIRE_HIGH, castTarget, castReason
 		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
 		local target = Fu.GetProperTarget(bot)
 		if Fu.IsValidHero(target) and Fu.IsInRange(bot, target, castRange) and Fu.CanCastOnNonMagicImmune(target) then
+			X.LogSlug("engage", target)
 			return BOT_ACTION_DESIRE_HIGH, target
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- [SHy-MUERTA] slug why=fight|engage: a Spectral Slug order and the distance to its target (never beyond the
+-- cast range now), at most once per 3s.
+function X.LogSlug(why, target)
+	if DotaTime() < (bot._slugLogAt or -999) then
+		return
+	end
+	bot._slugLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-MUERTA] t=%.0f slug why=%s target=%s dist=%.0f range=%.0f",
+			DotaTime(),
+			why,
+			(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			GetUnitToUnitDistance(bot, target),
+			ability4:GetCastRange()
+		)
+	)
 end
 function X.ConsiderSpectralSlug()
 	if not Fu.CanCastAbility(spectralSlugAbility) then

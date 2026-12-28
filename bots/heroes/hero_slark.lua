@@ -16,7 +16,7 @@ local tAllAbilityBuildList = { { 1, 2, 3, 1, 1, 6, 1, 3, 2, 2, 6, 2, 3, 3, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 211,204 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 120,097 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -24,44 +24,45 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
+	"item_wraith_band",
 	"item_power_treads",
 	"item_diffusal_blade",
-	"item_invis_sword",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_aghanims_shard",
 	"item_skadi",
 	"item_ultimate_scepter_2",
-	"item_echo_sabre",
 	"item_harpoon",
+	"item_blink",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 39,645 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 20,520 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_faerie_fire",
 	"item_circlet",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_diffusal_blade",
 	"item_invis_sword",
 	"item_ultimate_scepter",
-	"item_aghanims_shard",
 	"item_black_king_bar",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_echo_sabre",
 	"item_abyssal_blade",
+	"item_orchid",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 15,241 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 9,039 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_magic_stick",
-	"item_faerie_fire",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_diffusal_blade",
@@ -69,12 +70,12 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
 	"item_black_king_bar",
-	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
-	"item_echo_sabre",
+	"item_abyssal_blade",
+	"item_monkey_king_bar",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 6,119 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,358 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -87,14 +88,14 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_invis_sword",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_blink",
+	"item_silver_edge",
 	"item_skadi",
-	"item_echo_sabre",
 	"item_disperser",
-	"item_ultimate_scepter_2",
-	"item_consecrated_wraps",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 6,047 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 3,831 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_double_branches",
@@ -107,11 +108,11 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_invis_sword",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	"item_black_king_bar",
 	"item_abyssal_blade",
-	"item_ultimate_scepter_2",
-	"item_echo_sabre",
 	"item_disperser",
+	"item_ultimate_scepter_2",
+	"item_monkey_king_bar",
+	"item_blink",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -122,8 +123,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -222,7 +222,6 @@ function X.ConsiderQ()
 		return 0
 	end
 	local abilityLevel = darkPactAbility:GetLevel()
-	local castRange = darkPactAbility:GetCastRange()
 	local radius = darkPactAbility:GetSpecialValueInt("radius")
 	local castPoint = darkPactAbility:GetCastPoint()
 	local manaCost = darkPactAbility:GetManaCost()
@@ -231,7 +230,6 @@ function X.ConsiderQ()
 	-- was predicted half a second early.
 	local delay = darkPactAbility:GetSpecialValueFloat("delay")
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRadius = Fu.GetAroundEnemyHeroList(radius)
 	local enemiesNearby = Fu.GetAroundEnemyHeroList(800)
 	local target = nil
 	local reason = nil
@@ -399,7 +397,6 @@ function X.ConsiderAS()
 		return 0
 	end
 	local castRange = depthShroudAbility:GetCastRange() + aetherRange
-	local enemiesNear = Fu.GetAroundEnemyHeroList(600)
 	local enemiesNearby = Fu.GetAroundEnemyHeroList(800)
 	for _, allyHero in pairs(nearbyAllies) do
 		if
@@ -434,13 +431,11 @@ function X.ConsiderR()
 		return 0
 	end
 	local abilityLevel = shadowDanceAbility:GetLevel()
-	local castRange = shadowDanceAbility:GetCastRange()
 	local radius = 600
 	local castPoint = shadowDanceAbility:GetCastPoint()
 	local manaCost = shadowDanceAbility:GetManaCost()
 	local damage = 0
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesNear = Fu.GetAroundEnemyHeroList(600)
 	local enemiesNearby = Fu.GetAroundEnemyHeroList(1000)
 	local target = nil
 	local reason = nil

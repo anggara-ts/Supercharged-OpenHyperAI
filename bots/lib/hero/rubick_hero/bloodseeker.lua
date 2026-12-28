@@ -1,15 +1,14 @@
 -- How Rubick plays after stealing a spell from Bloodseeker.
 -- Accidental globals made file-local (#13): every bot shares one Lua state, so these were shared.
-local BloodMistDesire, RuptureDesire, RuptureTarget, BloodrageDesire, BloodrageTarget, BloodRiteDesire, BloodRiteLocation
+local RuptureDesire, RuptureTarget, BloodrageDesire, BloodrageTarget, BloodRiteDesire, BloodRiteLocation
 local bot = GetBot()
 local X = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local BloodRite = require(GetScriptDirectory() .. "/lib/systems/blood_rite")
 local bloodrageAbility
 local bloodRiteAbility
-local bloodMistAbility
 local ruptureAbility
 local botTarget
-local hpRatio
 function X.ConsiderStolenSpell(ability)
 	bot = GetBot()
 	if Fu.CanNotUseAbility(bot) then
@@ -17,38 +16,32 @@ function X.ConsiderStolenSpell(ability)
 	end
 	botTarget = Fu.GetProperTarget(bot)
 	local abilityName = ability:GetName()
-	hpRatio = bot:GetHealth() / bot:GetMaxHealth()
-	if abilityName == "bloodseeker_blood_mist" then
-		bloodMistAbility = ability
-		BloodMistDesire = X.ConsiderBloodMist()
-		if BloodMistDesire > 0 then
-			bot:Action_UseAbility(bloodMistAbility)
-			return
-		end
-	end
 	if abilityName == "bloodseeker_rupture" then
 		ruptureAbility = ability
 		RuptureDesire, RuptureTarget = X.ConsiderRupture()
 		if RuptureDesire > 0 then
 			bot:Action_UseAbilityOnEntity(ruptureAbility, RuptureTarget)
-			return
+			return "cast", RuptureTarget
 		end
+		return true
 	end
 	if abilityName == "bloodseeker_bloodrage" then
 		bloodrageAbility = ability
 		BloodrageDesire, BloodrageTarget = X.ConsiderBloodrage()
 		if BloodrageDesire > 0 then
 			bot:Action_UseAbilityOnEntity(bloodrageAbility, BloodrageTarget)
-			return
+			return "cast", BloodrageTarget
 		end
+		return true
 	end
 	if abilityName == "bloodseeker_blood_bath" then
 		bloodRiteAbility = ability
 		BloodRiteDesire, BloodRiteLocation = X.ConsiderBloodRite()
 		if BloodRiteDesire > 0 then
 			bot:Action_UseAbilityOnLocation(bloodRiteAbility, BloodRiteLocation)
-			return
+			return "cast", BloodRiteLocation
 		end
+		return true
 	end
 end
 function X.ConsiderBloodrage()
@@ -115,7 +108,6 @@ function X.ConsiderBloodRite()
 	local radius = 600
 	local castRange = Fu.GetProperCastRange(false, bot, bloodRiteAbility:GetCastRange())
 	local castPoint = bloodRiteAbility:GetCastPoint()
-	local delay = bloodRiteAbility:GetSpecialValueFloat("delay")
 	local manaCost = bloodRiteAbility:GetManaCost()
 	local damage = bloodRiteAbility:GetSpecialValueInt("damage")
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
@@ -126,10 +118,9 @@ function X.ConsiderBloodRite()
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanKillTarget(enemyHero, damage, DAMAGE_TYPE_PURE)
 		then
-			if enemyHero:GetMovementDirectionStability() >= 0.75 then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetExtrapolatedLocation(delay)
-			else
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+			local castLocation = BloodRite.Aim(bot, enemyHero, bloodRiteAbility, "kill")
+			if castLocation ~= nil then
+				return BOT_ACTION_DESIRE_HIGH, castLocation
 			end
 		end
 	end
@@ -139,9 +130,13 @@ function X.ConsiderBloodRite()
 			return BOT_ACTION_DESIRE_MODERATE, aoeLocation.targetloc
 		end
 	end
+	-- Parenthesised as in hero_bloodseeker.lua: without them "or" let this fire with no push or defend at all whenever
+	-- no enemy hero was near.
 	if
-		(Fu.IsPushing(bot) or Fu.IsDefending(bot)) and Fu.IsAllowedToSpam(bot, manaCost) and nearbyEnemies == nil
-		or #nearbyEnemies == 0 and #nearbyAllies <= 2
+		(Fu.IsPushing(bot) or Fu.IsDefending(bot))
+		and Fu.IsAllowedToSpam(bot, manaCost)
+		and (nearbyEnemies == nil or #nearbyEnemies == 0)
+		and #nearbyAllies <= 2
 	then
 		local nearbyLaneCreeps = bot:GetNearbyLaneCreeps(1000, true)
 		local aoeLocation = bot:FindAoELocation(true, false, bot:GetLocation(), 1000, radius / 2, castPoint, damage)
@@ -176,7 +171,7 @@ function X.ConsiderBloodRite()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange + radius)
 		then
-			local castLocation = Fu.GetDelayCastLocation(bot, botTarget, castRange, radius, 2.0)
+			local castLocation = BloodRite.Aim(bot, botTarget, bloodRiteAbility, "chase")
 			if castLocation ~= nil then
 				return BOT_ACTION_DESIRE_HIGH, castLocation
 			end
@@ -231,31 +226,5 @@ function X.ConsiderRupture()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
-end
-function X.ConsiderBloodMist()
-	if not bot:HasScepter() or not bloodMistAbility:IsFullyCastable() then
-		return BOT_MODE_NONE
-	end
-	local radius = 450
-	local nearbyEnemies = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
-	if bloodMistAbility:GetToggleState() == true then
-		if hpRatio < 0.2 then
-			return BOT_ACTION_DESIRE_HIGH
-		end
-		if #nearbyEnemies == 0 then
-			return BOT_ACTION_DESIRE_ABSOLUTE
-		end
-	end
-	-- Toggle Blood Mist on (it was `not toggle == false`, which only fired while it was already on)
-	if bloodMistAbility:GetToggleState() == false and hpRatio > 0.5 then
-		if
-			Fu.IsValidHero(botTarget)
-			and Fu.IsInRange(bot, botTarget, radius * 0.8)
-			and Fu.CanCastOnNonMagicImmune(botTarget)
-		then
-			return BOT_ACTION_DESIRE_HIGH
-		end
-	end
-	return BOT_MODE_NONE
 end
 return X

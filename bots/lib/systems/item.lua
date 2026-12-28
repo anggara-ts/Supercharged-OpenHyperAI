@@ -307,6 +307,9 @@ Item["tSupportSellWhenFull"] = {
 	"item_blood_grenade",
 	"item_ring_of_basilius",
 	"item_urn_of_shadows",
+	-- The team's one Mekansm, added after a support's boots by the team-item plan (#15, item_strategy.lua): sold for
+	-- room late, like the Urn.
+	"item_mekansm",
 }
 Item["tEarlyConsumableItem"] = {
 	"item_clarity",
@@ -477,6 +480,10 @@ function Item.GetComponentList(itemName)
 	return components
 end
 local sCompositeItems = {
+	-- 7.42 items (game 204: [SHy-API] item ... parts= from GetItemComponents): Sabatons = Phase Boots + Armlet + recipe,
+	-- Caduceus = Force Staff + Phylactery + recipe.
+	"item_berserkers_sabatons",
+	"item_caduceus",
 	"item_abyssal_blade",
 	"item_aether_lens",
 	"item_arcane_boots",
@@ -1788,5 +1795,19 @@ function Item.TryPickupRoshanDrop(bot)
 		bot:Action_PickUpItem(best.item)
 	end
 	return true
+end
+-- The low-mana Clarity rule (#15, bots/lib/systems/mana_rules.lua): the real mana pool, and only for a hero with a
+-- trained ability that costs mana (Huskar bought ten Clarities in game 101).
+local ManaRules = nil
+function Item.WantsLowManaClarity(bot)
+	ManaRules = ManaRules or require(GetScriptDirectory() .. "/lib/systems/mana_rules")
+	return ManaRules.LowManaClarity(bot)
+end
+-- The Lone Druid -> bear item hand-off (#341, bots/lib/systems/ld_handoff.lua), loaded on first use: the root
+-- scripts reach it through Item / Fu.Item without a new chunk local.
+local LdHandoffModule = nil
+function Item.LdHandoff()
+	LdHandoffModule = LdHandoffModule or require(GetScriptDirectory() .. "/lib/systems/ld_handoff")
+	return LdHandoffModule
 end
 return Item

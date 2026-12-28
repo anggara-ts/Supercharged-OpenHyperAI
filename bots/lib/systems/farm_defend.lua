@@ -1,15 +1,17 @@
 -- Decides whether a farming bot should answer a tower/rax/ancient defense call.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local FarmDefendRules = require(GetScriptDirectory() .. "/lib/systems/farm_defend_rules")
 
 local FarmDefend = {}
 
+-- Inner towers and their lanes (#165: the lane says which defend mode would answer).
 local INNER_TOWERS = {
-	TOWER_TOP_2,
-	TOWER_MID_2,
-	TOWER_BOT_2,
-	TOWER_TOP_3,
-	TOWER_MID_3,
-	TOWER_BOT_3,
+	{ TOWER_TOP_2, LANE_TOP },
+	{ TOWER_MID_2, LANE_MID },
+	{ TOWER_BOT_2, LANE_BOT },
+	{ TOWER_TOP_3, LANE_TOP },
+	{ TOWER_MID_3, LANE_MID },
+	{ TOWER_BOT_3, LANE_BOT },
 }
 
 local TOWERS_BY_LANE = {
@@ -115,7 +117,9 @@ local function ObjectiveThreatened(objective, tier)
 		or (tier >= 5 and heroes >= 1)
 end
 
--- True when this bot should drop farming for the current defend call.
+-- True when the current defend call is one this bot should drop farming for, then the threatened lane (nil for the
+-- Ancient, or a ping without a lane) and what triggered it: "tower", "ancient" or "ping". Whether this bot's own
+-- defend mode answers it is FarmDefend.PingAnswer.
 function FarmDefend.ShouldLeaveFarm(bot)
 	local ping = DefendPing()
 	if ping == nil or GameTime() - (ping.pingedTime or 0) > 5 then
@@ -123,10 +127,10 @@ function FarmDefend.ShouldLeaveFarm(bot)
 	end
 
 	local team = GetTeam()
-	for _, id in pairs(INNER_TOWERS) do
-		local tower = GetTower(team, id)
+	for _, entry in ipairs(INNER_TOWERS) do
+		local tower = GetTower(team, entry[1])
 		if tower ~= nil and tower:IsAlive() and #Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) >= 2 then
-			return true
+			return true, entry[2], "tower"
 		end
 	end
 
@@ -134,7 +138,7 @@ function FarmDefend.ShouldLeaveFarm(bot)
 	if ancient ~= nil and ancient:IsAlive() then
 		local nearAncient = #Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600)
 		if nearAncient >= 1 then
-			return true
+			return true, nil, "ancient"
 		end
 	end
 
@@ -153,13 +157,41 @@ function FarmDefend.ShouldLeaveFarm(bot)
 	local hp = objective:GetHealth() / math.max(1, objective:GetMaxHealth())
 	local heroes = #Fu.GetEnemiesNearLoc(objective:GetLocation(), 1600)
 
+	local leave
 	if position == 1 then
-		return tier >= 2 or hp < 0.4 or heroes >= 2
+		leave = tier >= 2 or hp < 0.4 or heroes >= 2
+	elseif position >= 3 then
+		leave = hasTp or distance <= 3500 or hp < 0.45 or tier >= 2
+	else
+		leave = tier >= 2 or hp < 0.45 or hasTp or distance <= 3000
 	end
-	if position >= 3 then
-		return hasTp or distance <= 3500 or hp < 0.45 or tier >= 2
+	if not leave then
+		return false
 	end
-	return tier >= 2 or hp < 0.45 or hasTp or distance <= 3000
+	return true, ping.lane, "ping"
+end
+
+-- #165: does this bot's own defend mode answer the call ShouldLeaveFarm found? Reads the bot's final defend desire for
+-- the threatened lane (Defend.LaneRead, at most 1s old; the best lane when the call has none) and whether the bot holds
+-- that lane's defend mode, then FarmDefendRules.Answer. farmDesire is nil on the first check (GetDesireHelper, before
+-- farm has a desire): then only the reasons that need no farm desire answer, the rest say "pending".
+-- Returns answer, why, the lane read (or nil), its desire and its defend reason.
+function FarmDefend.PingAnswer(bot, lane, trigger, farmDesire)
+	-- Required here, not at load: defend.lua requires this file.
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	local reads = {}
+	for _, id in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local desire, why = Defend.LaneRead(bot, id, 1)
+		if desire ~= nil then
+			reads[id] = { desire = desire, why = why }
+		end
+	end
+	local readLane, read = FarmDefendRules.PickRead(lane, reads)
+	local defendDesire = read ~= nil and read.desire or nil
+	local defendWhy = read ~= nil and read.why or nil
+	local held = readLane ~= nil and bot._defendHeldLane == readLane
+	local answer, why = FarmDefendRules.Answer(trigger, defendDesire, defendWhy, held, farmDesire)
+	return answer, why, readLane or lane, defendDesire, defendWhy
 end
 
 -- One bot may announce a real refusal. The caller checks the final farm desire first.

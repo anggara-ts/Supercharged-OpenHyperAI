@@ -24,7 +24,7 @@ else
 end
 local sUtility = RandomInt(1, 2) == 1 and "item_heavens_halberd" or "item_pipe"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 145,840 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 61,688 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -35,18 +35,18 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_null_talisman",
 	"item_boots",
 	"item_radiance",
+	"item_aghanims_shard",
 	"item_travel_boots",
-	"item_consecrated_wraps",
 	"item_heart",
 	"item_shivas_guard",
 	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_lotus_orb",
 	"item_blink",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 105,650 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 40,821 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -58,18 +58,19 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_boots",
 	-- Radiance: bought in nearly every Necrophos game (Dotabuff, last patch); Veil was not.
 	"item_radiance",
-	"item_consecrated_wraps",
+	"item_aghanims_shard",
 	"item_travel_boots",
 	sUtility,
 	"item_heart",
 	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_wind_waker",
 	"item_kaya_and_sange",
-	"item_aghanims_shard",
+	"item_blink",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 24,079 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 6,642 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -81,39 +82,20 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_boots",
 	"item_radiance",
 	"item_travel_boots",
+	"item_cyclone",
 	"item_heart",
-	"item_black_king_bar",
 	"item_shivas_guard",
 	"item_ultimate_scepter",
 	"item_wind_waker",
 	"item_ultimate_scepter_2",
-	"item_lotus_orb",
+	"item_blink",
+	"item_kaya_and_sange",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 7,344 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,782 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_magic_stick",
-	"item_circlet",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_arcane_boots",
-	"item_radiance",
-	"item_aghanims_shard",
-	"item_heart",
-	"item_ultimate_scepter",
-	"item_ultimate_scepter_2",
-	"item_lotus_orb",
-	"item_black_king_bar",
-	"item_wind_waker",
-	"item_blade_mail",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 3,947 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_branches",
 	"item_magic_stick",
@@ -123,13 +105,31 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_arcane_boots",
 	"item_radiance",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_heart",
+	"item_shivas_guard",
 	"item_ultimate_scepter_2",
 	"item_lotus_orb",
 	"item_blade_mail",
-	"item_black_king_bar",
 	"item_moon_shard",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 2,068 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
+	"item_tango",
+	"item_branches",
+	"item_magic_stick",
+	"item_magic_wand",
+	"item_ring_of_basilius",
+	"item_arcane_boots",
+	"item_headdress",
+	"item_radiance",
+	"item_aghanims_shard",
+	"item_guardian_greaves",
+	"item_heart",
+	"item_blink",
+	"item_consecrated_wraps",
+	"item_lotus_orb",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade", "item_wind_waker", "item_radiance" }
@@ -139,14 +139,15 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
 local deathPulseAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "sAbilityList[1]", "necrolyte")
 local ghostShroudAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "necrolyte")
-local deathSeekerAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[4]), "sAbilityList[4]", "necrolyte")
+-- Shard: Death Seeker (#184), by name: the slot list only lines up while the granted spell sits in slot 3.
+local deathSeekerAbility =
+	SafeAbility(bot:GetAbilityByName("necrolyte_death_seeker"), "necrolyte_death_seeker", "necrolyte")
 local reapersScytheAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "necrolyte")
 local deathPulseDesire
 local ghostShroudDesire
@@ -174,8 +175,24 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbility(ghostShroudAbility)
 		return
 	end
-	deathSeekerDesire, deathSeekerTarget = X.ConsiderAS()
+	local deathSeekerWhy
+	deathSeekerDesire, deathSeekerTarget, deathSeekerWhy = X.ConsiderAS()
 	if deathSeekerDesire > 0 then
+		-- [SHy-GRANTED] the order, at most once per 3 s (a refused order repeats every think).
+		if DotaTime() >= (bot._grantedLogAt or -999) then
+			bot._grantedLogAt = DotaTime() + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-GRANTED] t=%.0f necrolyte cast=necrolyte_death_seeker why=%s target=%s dist=%d hp=%.2f",
+					DotaTime(),
+					deathSeekerWhy or "-",
+					(string.gsub(deathSeekerTarget:GetUnitName(), "npc_dota_hero_", "")),
+					math.floor(GetUnitToUnitDistance(bot, deathSeekerTarget)),
+					hpRatio or 0
+				)
+			)
+		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(deathSeekerAbility, deathSeekerTarget)
 		return
@@ -522,7 +539,7 @@ function X.ConsiderAS()
 					)
 				)
 			end
-			return BOT_ACTION_DESIRE_HIGH, bestUnit
+			return BOT_ACTION_DESIRE_HIGH, bestUnit, "escape"
 		end
 	end
 	if Fu.IsInTeamFight(bot, 1400) and #nearbyEnemies >= 3 then
@@ -550,7 +567,7 @@ function X.ConsiderAS()
 			end
 		end
 		if bestTarget ~= nil then
-			return BOT_ACTION_DESIRE_HIGH, bestTarget, "AS-团战AOE"
+			return BOT_ACTION_DESIRE_HIGH, bestTarget, "teamfight"
 		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
@@ -560,7 +577,7 @@ function X.ConsiderAS()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "engage"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0

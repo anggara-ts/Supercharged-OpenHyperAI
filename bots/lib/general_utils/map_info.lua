@@ -72,12 +72,44 @@ local function installMapInfo(Fu)
 		end
 		return false
 	end
-	function Fu.GetNearbyLocationToTp(location)
-		local team = GetTeam()
-		local fountain = Fu.GetTeamFountain()
-		if Fu.GetLocationToLocationDistance(location, fountain) <= 2500 then
-			return location
+	-- Our fillers (`npc_dota_<side>_fillers`, the base buildings around the Ancient) from the allied building list,
+	-- read at most every 10s and re-checked alive on every use: the TP helper runs per rim per defend think (#52).
+	-- The list holds them: game 129 logged `[SHy-PUSH] fort-window-skip skipped=badguys_fillers` from the enemy one.
+	local tpFillers = { at = -999, list = {} }
+	local function LivingTpFillers()
+		local now = DotaTime()
+		if now >= tpFillers.at + 10 or now < tpFillers.at then
+			tpFillers.at = now
+			tpFillers.list = {}
+			for _, building in pairs(GetUnitList(UNIT_LIST_ALLIED_BUILDINGS) or {}) do
+				if
+					building ~= nil
+					and not building:IsNull()
+					and string.find(building:GetUnitName() or "", "fillers", 1, true) ~= nil
+				then
+					tpFillers.list[#tpFillers.list + 1] = building
+				end
+			end
 		end
+		local living = {}
+		for _, building in ipairs(tpFillers.list) do
+			if not building:IsNull() and building:IsAlive() then
+				living[#living + 1] = building
+			end
+		end
+		return living
+	end
+	-- Our building a TP aimed at location lands at: the one nearest it among our towers, barracks and fillers, or an
+	-- outpost of ours 1300 nearer than those (and not contested). Returns the building, or nil (none left).
+	-- #400 (maintainer, live game 7132d75 74:33: "it only need 3 second to cast TP to reach top lane t3"): with every
+	-- Dire tower dead this looked at towers and outposts only and fell back to the fountain (`tp-skip why=not-worth
+	-- walk=18s tp=16s`), while the top melee barracks and the fillers still stood by the wave. The TP targets "a
+	-- target friendly building" (abilities_english.txt DOTA_Tooltip_ability_item_tpscroll_Description; items.txt
+	-- item_tpscroll: DOTA_UNIT_TARGET_TEAM_FRIENDLY, DOTA_UNIT_TARGET_BUILDING, DOTA_UNIT_TARGET_FLAG_INVULNERABLE), so
+	-- a barracks or a filler counts. The Ancient is left out: the game data has nothing fort-specific either way, so
+	-- whether a TP lands at it is unverified.
+	function Fu.GetNearbyTpBuilding(location)
+		local team = GetTeam()
 		local bestBuilding = nil
 		local bestDistance = 99999
 		for towerId = 0, 10, 1 do
@@ -85,6 +117,25 @@ local function installMapInfo(Fu)
 			if tower ~= nil and GetUnitToLocationDistance(tower, location) < bestDistance then
 				bestBuilding = tower
 				bestDistance = GetUnitToLocationDistance(tower, location)
+			end
+		end
+		-- BARRACKS_TOP_MELEE (0) .. BARRACKS_BOT_RANGED (5), docs/BOT_API_RUNTIME.md.
+		for barracksId = 0, 5, 1 do
+			local barracks = GetBarracks(team, barracksId)
+			if
+				barracks ~= nil
+				and not barracks:IsNull()
+				and barracks:IsAlive()
+				and GetUnitToLocationDistance(barracks, location) < bestDistance
+			then
+				bestBuilding = barracks
+				bestDistance = GetUnitToLocationDistance(barracks, location)
+			end
+		end
+		for _, filler in ipairs(LivingTpFillers()) do
+			if GetUnitToLocationDistance(filler, location) < bestDistance then
+				bestBuilding = filler
+				bestDistance = GetUnitToLocationDistance(filler, location)
 			end
 		end
 		local watchTowers = Fu.Site.GetAllWatchTower()
@@ -102,6 +153,17 @@ local function installMapInfo(Fu)
 				bestDistance = GetUnitToLocationDistance(watchTower, location) + 1300
 			end
 		end
+		return bestBuilding
+	end
+	-- Where to aim a TP toward location: location itself near our fountain, else 575 from our building nearest it
+	-- (Fu.GetNearbyTpBuilding) toward it; the engine lands at the building nearest the aimed point. One value only:
+	-- Tinker passes it as the last argument of GetUnitToLocationDistance.
+	function Fu.GetNearbyLocationToTp(location)
+		local fountain = Fu.GetTeamFountain()
+		if Fu.GetLocationToLocationDistance(location, fountain) <= 2500 then
+			return location
+		end
+		local bestBuilding = Fu.GetNearbyTpBuilding(location)
 		if bestBuilding ~= nil then
 			return Fu.GetLocationTowardDistanceLocation(bestBuilding, location, 575)
 		end
@@ -162,15 +224,36 @@ local function installMapInfo(Fu)
 	function Fu.IsLateGame()
 		return DotaTime() >= (Fu.IsModeTurbo() and 20 * 60 or 26 * 60)
 	end
+	-- Game mode cannot change during a match. GAMEMODE_TURBO = 23 is in the API constants, and the
+	-- bot-side GetGameMode() read 23 from t=-60 onward in all 344 lines of two Turbo games (#486).
+	-- The old courier-speed scan walked GetUnitList(UNIT_LIST_ALLIES) on every frame (33-79 units,
+	-- 30 us median, 122 us max in those games) and said false while no courier was on the list.
+	local TURBO_GAME_MODE = GAMEMODE_TURBO or 23
+	local turboMode = nil
 	function Fu.IsModeTurbo()
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES)) do
-			if unit ~= nil and unit:GetUnitName() == "npc_dota_courier" then
-				if unit:GetCurrentMovementSpeed() == 1100 then
-					return true
+		local mode = GetGameMode()
+		if turboMode == nil or turboMode.mode ~= mode then
+			local isTurbo = mode == TURBO_GAME_MODE
+			turboMode = { mode = mode, turbo = isTurbo }
+			local heroName = "-"
+			pcall(function()
+				local b = GetBot()
+				if b ~= nil then
+					heroName = string.gsub(b:GetUnitName(), "npc_dota_", "")
 				end
-			end
+			end)
+			pcall(
+				print,
+				string.format(
+					"[SHy-TURBO] t=%.0f %s src=Fu mode=%s turbo=%s",
+					DotaTime(),
+					heroName,
+					tostring(mode),
+					tostring(isTurbo)
+				)
+			)
 		end
-		return false
+		return turboMode.turbo
 	end
 	function Fu.CheckTimeOfDay()
 		local dayNightCycle = 600
@@ -183,14 +266,63 @@ local function installMapInfo(Fu)
 		end
 	end
 	local lastRoshanKillTime = 0.0
-	function Fu.IsRoshanAlive()
-		if GetRoshanKillTime() > lastRoshanKillTime then
-			lastRoshanKillTime = GetRoshanKillTime()
+	-- Roshan's last kill on the DotaTime() clock (0 = never killed). GetRoshanKillTime() is not on that clock: in game
+	-- 084 it read ~195s ahead of DotaTime() for both kills (#12; the kill at t~2097 was counted from t=2292, so the
+	-- first "11 minutes up" call came at t=2952 = 2292 + 660; the kill at t~3016 gave `seen-alive since-kill=406` at
+	-- t=3617, a kill time of 3211). That matches GameTime(), which also counts the time before the horn (unverified).
+	-- So the DotaTime() of the first think that sees a new value is kept instead (every bot's Roshan mode reads it each
+	-- think, so that is the kill within a frame), and the raw value is logged once per kill:
+	-- [SHy-ROSH] kill-time raw= dota= game=.
+	local rawRoshanKillTime = 0
+	function Fu.GetRoshanKillTime()
+		local raw = GetRoshanKillTime() or 0
+		if raw > 0 and raw ~= rawRoshanKillTime then
+			rawRoshanKillTime = raw
+			lastRoshanKillTime = DotaTime()
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROSH] t=%.0f %s kill-time raw=%.1f dota=%.1f game=%.1f rawAhead=%.1f",
+					DotaTime(),
+					GetTeam() == TEAM_DIRE and "dire" or "radiant",
+					raw,
+					DotaTime(),
+					GameTime(),
+					raw - DotaTime()
+				)
+			)
 		end
-		if GetRoshanKillTime() == 0 or DotaTime() - lastRoshanKillTime > (Fu.IsModeTurbo() and 6 * 60 or 11 * 60) then
+		return raw > 0 and lastRoshanKillTime or 0
+	end
+	-- Roshan seen alive after his last kill (any unit of ours sees him: the neutral unit list holds the visible ones).
+	-- Without it he counted as dead until the longest respawn wait (11 min), though a bot or the human can see him back
+	-- in the pit from 8 min on (game 082, maintainer: "can't bot see roshan is up even after we peek into his pit?").
+	local roshanSeenAt, roshanScanAt = -math.huge, -math.huge
+	function Fu.IsRoshanAlive()
+		local killTime = Fu.GetRoshanKillTime()
+		if killTime == 0 or DotaTime() - killTime > (Fu.IsModeTurbo() and 6 * 60 or 11 * 60) then
 			return true
 		end
-		return false
+		local now = DotaTime()
+		if roshanSeenAt <= lastRoshanKillTime and now >= roshanScanAt then
+			roshanScanAt = now + 1
+			for _, unit in pairs(GetUnitList(UNIT_LIST_NEUTRAL_CREEPS) or {}) do
+				if unit ~= nil and not unit:IsNull() and unit:IsAlive() and unit:GetUnitName() == "npc_dota_roshan" then
+					roshanSeenAt = now
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROSH] t=%.0f %s seen-alive since-kill=%.0f",
+							now,
+							GetTeam() == TEAM_DIRE and "dire" or "radiant",
+							now - lastRoshanKillTime
+						)
+					)
+					break
+				end
+			end
+		end
+		return roshanSeenAt > lastRoshanKillTime
 	end
 	function Fu.IsInLaningPhase()
 		local bot = GetBot()

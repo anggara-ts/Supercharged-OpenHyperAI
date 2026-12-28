@@ -1,6 +1,9 @@
 -- Override for the built-in mode_laning_generic mode.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local ChatRules = require(GetScriptDirectory() .. "/lib/systems/chat_rules")
+local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
 BotsInit = require("game/botsinit")
 local X = BotsInit.CreateGeneric()
 local bot = GetBot()
@@ -9,6 +12,9 @@ function X.OnEnd() end
 local targetLane
 local tangoDesire, tangoTree, tangoSlot
 local nextMoveTime = 0
+-- Cores that right-click the enemy laner here as supports do (#406, maintainer, 2026-12-12, live game: "she's also not
+-- harassing enemy hero"): a mid Bex on this override only had the offside poke. [SHy-HARASS] why=override-core.
+local coreHarassHeroes = { npc_dota_hero_bex = true }
 function X.GetDesire()
 	local isBear = bot.isBear or string.find(bot:GetUnitName(), "lone_druid_bear")
 	if isBear then
@@ -227,12 +233,15 @@ function X.Think()
 							local now = DotaTime()
 							if bot.sOffsideHarassChatTime == nil or now - bot.sOffsideHarassChatTime >= 10 then
 								bot.sOffsideHarassChatTime = now
-								local name = string.gsub(enemy:GetUnitName(), "npc_dota_hero_", "")
-								name = string.gsub(name, "_(%l)", function(letter)
-									return " " .. string.upper(letter)
-								end)
-								name = string.upper(string.sub(name, 1, 1)) .. string.sub(name, 2)
-								bot:ActionImmediate_Chat("Harassing " .. name, false)
+								local names = HeroDisplayNames[Localization.GetLocale()] or HeroDisplayNames.en
+								local name = names[enemy:GetUnitName()]
+									or HeroDisplayNames.en[enemy:GetUnitName()]
+									or string.gsub(enemy:GetUnitName(), "npc_dota_hero_", "")
+								local line = Localization.Get("say_harass")
+								if type(line) ~= "string" or line == "" then
+									line = "Harassing {target}"
+								end
+								ChatRules.SayDecision(bot, (string.gsub(line, "{target}", name)), "harass")
 							end
 							bot:Action_AttackUnit(enemy, true)
 							return
@@ -243,9 +252,22 @@ function X.Think()
 		end
 	end
 	local isBear = bot.isBear or string.find(bot:GetUnitName(), "lone_druid_bear")
-	if not Fu.IsCore(bot) and not isBear and Fu.GetHP(bot) > 0.5 and not CreepAggroUnsafe(bot) then
+	local coreHarass = coreHarassHeroes[bot:GetUnitName()] == true
+	if (not Fu.IsCore(bot) or coreHarass) and not isBear and Fu.GetHP(bot) > 0.5 and not CreepAggroUnsafe(bot) then
 		local harassTarget = GetHarassTarget(nearbyEnemies)
 		if Fu.IsValidHero(harassTarget) then
+			if coreHarass and DotaTime() >= (bot._overrideHarassLogAt or -999) then
+				bot._overrideHarassLogAt = DotaTime() + 5
+				print(
+					string.format(
+						"[SHy-HARASS] t=%.0f %s hit target=%s why=override-core hp=%.2f",
+						DotaTime(),
+						string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""),
+						string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", ""),
+						Fu.GetHP(bot)
+					)
+				)
+			end
 			bot:Action_AttackUnit(harassTarget, true)
 			return
 		end
@@ -264,9 +286,55 @@ function X.Think()
 	if enemyFrontAmount < allyFrontAmount then
 		moveLocation = GetLaneFrontLocation(GetOpposingTeam(), lane, -standOffDistance)
 	end
+	-- Game 133 (#386): these heroes (Utils.BuggyHeroesDueToValveTooLazy) jittered here (a move to a random point within
+	-- 300 every 0.05-0.2 s) and never stepped up to a dying creep, while the other laners stand still and step up.
+	-- Step up first (lane_lh_prep.lua, same input as bots/mode_laning_generic.lua), then stand still at the stand-off spot
+	-- (lane_wait_still.lua: a new move only when the spot moves 150 or the bot is pushed 150 off; no random offset).
+	do
+		local onBot = 0
+		for _, creep in pairs(enemyCreeps) do
+			if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+				onBot = onBot + 1
+			end
+		end
+		local okPrep, prepped = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep").Think, bot, {
+			attackRange = attackRange,
+			damage = bot:GetAttackDamage(),
+			enemyCreeps = enemyCreeps,
+			allyCreeps = allyCreeps,
+			enemyTower = enemyTowers[1],
+			enemies = nearbyEnemies,
+			onBot = onBot,
+		})
+		if not okPrep and not bot._lhPrepErr then
+			bot._lhPrepErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-LANE] t=%.0f %s lh-prep-error error=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(prepped)
+				)
+			)
+		elseif okPrep and prepped then
+			return
+		end
+	end
 	if DotaTime() >= nextMoveTime then
-		bot:Action_MoveToLocation(moveLocation + RandomVector(300))
-		nextMoveTime = DotaTime() + RandomFloat(0.05, 0.2)
+		local waitOk = pcall(
+			require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait,
+			bot,
+			moveLocation,
+			"wait",
+			nil,
+			false,
+			nil
+		)
+		if not waitOk then
+			bot:Action_MoveToLocation(moveLocation)
+		end
+		nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
 	end
 end
 function GetBestLastHitCreep(creeps)

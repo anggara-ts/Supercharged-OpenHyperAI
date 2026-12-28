@@ -1,5 +1,7 @@
 -- Shared helper: unit check.
 local function installUnitCheck(Fu)
+	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
+	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 	function Fu.IsNoItemIllution(unit)
 		if
 			(unit:IsIllusion() or Fu.IsMeepoClone(unit))
@@ -115,7 +117,7 @@ local function installUnitCheck(Fu)
 			and not unit:HasModifier("modifier_dark_willow_shadow_realm_buff")
 			and not unit:HasModifier("modifier_ringmaster_the_box_buff")
 			and not unit:HasModifier("modifier_dazzle_nothl_projection_soul_debuff")
-			and (unit:GetTeam() == GetTeam() or not unit:HasModifier("modifier_crystal_maiden_frostbite"))
+			and not FrostbiteRules.UnitBlocksAttack(unit, GetTeam())
 			and (
 				unit:GetTeam() ~= GetTeam()
 				or unit:GetUnitName() ~= "npc_dota_wraith_king_skeleton_warrior"

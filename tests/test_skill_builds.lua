@@ -317,9 +317,10 @@ end)
 -- per hero level except 17, 19, 21-24 and 26, ranks at their hero levels, a tier's first talent at
 -- 10 / 15 / 20 / 25 and the second from 27. `api` is what the two ability calls the old code trusted answer
 -- for a talent; `refuseBefore` makes the game itself refuse a tier's first talent before that hero level;
--- `dropFirstOrderAt` loses the first talent order sent at that hero level. A hero level lasts 24s here.
+-- `dropFirstOrderAt` loses the first talent order sent at that hero level; `freeTalents` lets the game take a
+-- talent order without an ability point (7.40's own talent points, #488). A hero level lasts 24s here.
 local NO_POINT = { [17] = true, [19] = true, [21] = true, [22] = true, [23] = true, [24] = true, [26] = true }
-local function levelLich(api, refuseBefore, dropFirstOrderAt, noPoint)
+local function levelLich(api, refuseBefore, dropFirstOrderAt, noPoint, freeTalents)
 	noPoint = noPoint or NO_POINT
 	local unit = Stub.reset({ hero = "npc_dota_hero_lich", slot = 5 })
 	local abilityList, byName = heroAbilities("lich")
@@ -382,6 +383,9 @@ local function levelLich(api, refuseBefore, dropFirstOrderAt, noPoint)
 		if points > 0 and allowed(ability, byName[name]) then
 			ability._learned = (ability._learned or 0) + 1
 			points = points - 1
+			learnedAt[#learnedAt + 1] = name .. "@" .. heroLevel
+		elseif freeTalents and byName[name].talent and allowed(ability, byName[name]) then
+			ability._learned = (ability._learned or 0) + 1
 			learnedAt[#learnedAt + 1] = name .. "@" .. heroLevel
 		end
 	end
@@ -504,8 +508,61 @@ T.test(
 		T.ok(string.find(printed, "promote entry=lich_chain_frost why=ultimate from=3 level=18", 1, true), printed)
 		T.ok(string.find(printed, "why=talent from=2 level=24", 1, true), printed)
 		T.ok(string.find(printed, "level-up level=15 points=0 attr=", 1, true), "the level-up line: " .. printed)
+		-- #488: the level 15 talent is ordered once without a point; the game refuses it, and no talent is
+		-- ordered without a point again (not at 16, 17 or 19-22).
+		local _, refused =
+			string.gsub(printed, "%[SHy%-TALENT%] t=%d+ lich rejected talent=[%w_]+ level=%d+ [^\n]*points=0", "")
+		T.eq(refused, 1, "one refused order without a point:\n" .. printed)
+		T.ok(
+			string.find(
+				printed,
+				"rejected talent=special_bonus_unique_lich_%w+ level=15 required=%d+ canUpgrade=%a+ points=0"
+			),
+			"the refused order is the level 15 talent at 15:\n" .. printed
+		)
 	end
 )
+
+T.test("level-up: with a bot's real points and talents that need no point, talents at 15 / 20 / 25 (#488)", function()
+	-- Games 202 and 204: every hero learned its level 15 talent at 23 (late=8) and its level 20 talent at 24
+	-- (late=4): the level-up code only ran with an ability point, and a bot gets none at 15-17 and 19-22. Since
+	-- 7.40 talents use their own talent points (patch notes, General Changes).
+	local botNoPoint = { [15] = true, [16] = true, [17] = true, [19] = true, [20] = true, [21] = true, [22] = true }
+	local learnedAt, printed = levelLich({}, nil, nil, botNoPoint, true)
+	local order = shortened(learnedAt)
+	T.ok(
+		string.find(order, "lich_sinister_gaze@14,T@15,lich_chain_frost@18,T@20,lich_sinister_gaze@23,T@25,", 1, true),
+		"the level 15 / 20 talents at 15 / 20, Chain Frost rank 3 still at 18: " .. order
+	)
+	for _, level in ipairs({ 10, 15, 20, 25 }) do
+		T.ok(string.find(printed, "level=" .. level .. " late=0", 1, true), "late=0 at " .. level .. ":\n" .. printed)
+	end
+	T.ok(string.find(printed, "level=15 late=0 required=%d+ canUpgrade=%a+ points=0"), "points=0 on it:\n" .. printed)
+	T.ok(string.find(printed, "level-up level=18 points=1", 1, true), "the level 18 point is still there:\n" .. printed)
+	T.ok(not string.find(printed, " rejected ", 1, true), "no refused order:\n" .. printed)
+	T.ok(not string.find(printed, "late=[1-9]"), "no late talent:\n" .. printed)
+end)
+
+T.test("Skill.GetDueTalentIndex: the first tier talent whose level is reached, never a second pick", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	local Skill = require(GetScriptDirectory() .. "/lib/systems/skill")
+	local talentLevels = { t15 = 15, t20 = 20, t25 = 25, second = 27 }
+	local function due(list, heroLevel)
+		return Skill.GetDueTalentIndex(list, heroLevel, function(name)
+			return talentLevels[name]
+		end)
+	end
+	local list = { "e", "r", "t15", "t20", "t25" }
+	T.eq(due(list, 14), nil, "level 14: nothing due")
+	local index, level = due(list, 15)
+	T.eq(index, 3, "level 15: the level 15 talent, behind two abilities")
+	T.eq(level, 15, "its tier level")
+	T.eq(due({ "e", "r", "t20", "t25" }, 19), nil, "level 19: the level 20 talent is not due yet")
+	T.eq(due({ "e", "r", "t20", "t25" }, 22), 3, "level 22: the level 20 talent")
+	T.eq(due({ "e", "second", "t25" }, 25), 3, "a tier's second talent (27) is skipped")
+	T.eq(due({ "second" }, 30), nil, "a second talent is never due here")
+	T.eq(due({}, 20), nil, "an empty list")
+end)
 
 T.test("Skill.GetLatePriorityIndex: ultimate from 15, an open talent before a basic rank from 23", function()
 	Stub.reset({ hero = "npc_dota_hero_lich" })

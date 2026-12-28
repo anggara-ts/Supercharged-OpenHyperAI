@@ -1,0 +1,65 @@
+---
+description: OpenHyperAI game review and prepare-game workflow (repo-local triggers)
+alwaysApply: true
+---
+
+# OpenHyperAI workflow (Cursor / Grok)
+
+This file travels with the git repo. Do not depend on machine-local AI memory for this pipeline.
+
+`AGENTS.md` is the rulebook. **Skills are the executable checklist** — read the matching skill and finish every step before treating the request as done.
+
+## Trigger phrases
+
+| User says | Do this (read skill first, run to completion) |
+|-----------|-----------------------------------------------|
+| **game ended**, **review game**, **close the loop** | `.claude/skills/review-game/SKILL.md` — after-game, tracker `set`, findings, issues, re-triage, merge READY PRs (`.claude/skills/merge-pr/SKILL.md`), report. Start fixes for P1/P2 without a second go-ahead unless the user said **review-only**. |
+| **prepare next game**, **prepare-game** | `.claude/skills/prepare-game/SKILL.md` — verify status, `test-build.js`, lineup, `export-bots --test-game`, lineup table, **ready sentence** (build + seat). |
+| **continue workflow** | Resume the open skill from the **first incomplete step**; do not answer a tangential question and stop. |
+| **prepare-game** after review | Normal path: review skill step 6–7, then prepare-game skill. |
+
+Synonyms: “finish the review”, “run after-game”, “what’s next game” → map to the same skill.
+
+## Completion criteria (do not stop early)
+
+- **Review:** `local/match-logs/game-NNN_review.md` Findings filled; tracker updated for that game; READY PRs merged or explained; new/updated GitHub issues for real bugs; user gets PR pass/fail summary + next fixes; then **prepare-game** unless the user said **review-only**.
+- **Prepare:** `[SHy-BUILD]` commit named; Dota `vscripts/bots` exported via `node tools/export-bots.js --test-game`.
+
+Forbidden stop points: only running `after-game.js`, only listing findings in chat, only answering a hero question without closing the review tail.
+
+## Mandatory last block (every reply that touches game/review/prepare)
+
+`AGENTS.md` → **Reporting** (maintainer reads the end first). **Never omit this.** Do not make the user ask for seat or readiness.
+
+End the message with **exactly one** of:
+
+**Ready** (build exported and lineup final):
+
+```text
+Ready for a test game: vscripts/bots = export of test/next <sha> ([SHy-BUILD] version=…).
+
+Seat: <Spectate | Radiant/Dire lobby slot N, position 1–5, hero …>.
+Reason: <one line: human-only verify item, or “all sticky items are bot-testable”>.
+Leaves out: <lineup hero not forced this game, or “none (spectate)”>.
+```
+
+**Not ready**:
+
+```text
+Not ready yet: <what is missing — e.g. test-build, export, PR conflict, lineup slot wait>.
+Next: <one action the agent or user does>.
+```
+
+Pick the seat that drops the lineup hero whose **pending tracker items matter least** (`node tools/verify.js lineup`). Spectate when no item needs a human (chat command, human on a team, etc.).
+
+## Paths (any clone)
+
+- Skills: `.claude/skills/<name>/SKILL.md`
+- Maintainer rules: `AGENTS.md` (workflow steps 7–9, “Reviewing a game”)
+- This rule is **Cursor-only** — do not duplicate into `AGENTS.md`.
+
+## Machine notes
+
+- GitHub: `gh` or `gh_personal` per clone setup (`tools/github_cli.js`).
+- Issue code: `.worktree/oha-issue-<N>` or `.worktree/oha-pr-<N>`; not the main clone during a live game (`AGENTS.md`).
+- Do not commit `bots/customize/general.lua` lineups.

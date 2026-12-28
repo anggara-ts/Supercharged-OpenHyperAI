@@ -13,58 +13,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-
-function parseKeyValues(text) {
-	let i = 0;
-	const n = text.length;
-	function skip() {
-		for (;;) {
-			while (i < n && /\s/.test(text[i])) i++;
-			if (text[i] === "/" && text[i + 1] === "/") {
-				while (i < n && text[i] !== "\n") i++;
-			} else if (text[i] === "#") {
-				while (i < n && text[i] !== "\n") i++; // "#base" lines and the "#####" file headers
-			} else {
-				return;
-			}
-		}
-	}
-	function token() {
-		skip();
-		if (i >= n) return null;
-		const c = text[i];
-		if (c === "{" || c === "}") {
-			i++;
-			return c;
-		}
-		if (c === '"') {
-			const end = text.indexOf('"', i + 1);
-			const s = text.slice(i + 1, end);
-			i = end + 1;
-			return { s };
-		}
-		let j = i;
-		while (j < n && !/[\s{}"]/.test(text[j])) j++;
-		const s = text.slice(i, j);
-		i = j;
-		return { s };
-	}
-	function object() {
-		const o = {};
-		for (;;) {
-			const key = token();
-			if (key === null || key === "}") return o;
-			const value = token();
-			if (value === "{") {
-				const child = object();
-				o[key.s] = typeof o[key.s] === "object" ? Object.assign(o[key.s], child) : child;
-			} else {
-				o[key.s] = value.s;
-			}
-		}
-	}
-	return object();
-}
+const { parseKeyValues } = require("../shared");
 
 function readGameFiles(source) {
 	if (fs.statSync(source).isDirectory()) {

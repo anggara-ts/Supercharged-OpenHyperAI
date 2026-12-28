@@ -2,8 +2,12 @@
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 -- Kiting lives there now, shared with the per-think hook for heroes on Valve's attack mode.
 local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
+local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 local AttackHelpers = {}
 local bot = GetBot()
+-- #227: the team danger map (isolated-target bonus).
+local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+local isolatedLoggedId, isolatedLogAt = nil, -999
 local attackTarget = { unit = nil, id = -1, location = nil, locationFuture = nil, hidden1 = false, hidden2 = false }
 local attackRange, hpRatio, botHealth, attackDamage, unused, botLocation, botName
 local skipNextDesire = false
@@ -84,14 +88,13 @@ function AttackMode.GetDesire()
 	botName = bot:GetUnitName()
 	botLocation = bot:GetLocation()
 	local isCore = Fu.IsCore(bot)
-	local nearbyAllyHeroes = bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
 	local alliesNearby = Fu.GetAlliesNearLoc(botLocation, 1600)
 	local nearbyEnemyHeroes = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
 	local enemiesNearby = Fu.GetEnemiesNearLoc(botLocation, 1600)
-	local enemyLaneCreeps = bot:GetNearbyLaneCreeps(1600, true)
 	local enemyTowers = bot:GetNearbyTowers(1600, true)
 	local bestTarget = nil
 	local bestScore = 0
+	local bestIsolated = false
 	for _, enemyHero in pairs(nearbyEnemyHeroes) do
 		if
 			Fu.IsValidHero(enemyHero)
@@ -166,6 +169,12 @@ function AttackMode.GetDesire()
 					weight = weight * 0.05
 				end
 			end
+			-- #227: an enemy with no other enemy hero able to be within 1500 of it (team danger map) is the safer
+			-- kill: a small bonus, so a much better kill elsewhere still wins.
+			local isolated = DangerMap.Isolated(enemyHero)
+			if isolated then
+				weight = weight * DangerMap.Rules.ISOLATED_BONUS
+			end
 			local alliesNearEnemy = Fu.GetAlliesNearLoc(enemyHero:GetLocation(), 1200)
 			local alliesDamage = Fu.GetTotalEstimatedDamageToTarget(alliesNearEnemy, enemyHero)
 			local damageRatio = Max(alliesDamage / Max(enemyHero:GetHealth(), 1), 1)
@@ -176,13 +185,44 @@ function AttackMode.GetDesire()
 			if not Fu.CanBeAttacked(enemyHero) then
 				score = score * 0.2
 			end
+			-- #482: an enemy Wraith King in his Wraith form dies when it ends; no attack target (disables still go out).
+			if Fu.IsDamageWasted(enemyHero) then
+				score = 0
+				require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+					bot:GetUnitName(),
+					"attack",
+					"src=attack-mode"
+				)
+			end
 			if score > bestScore then
 				bestTarget = enemyHero
 				bestScore = score
+				bestIsolated = isolated
 			end
 		end
 	end
+	-- [SHy-DANGER] isolated-pick: the chosen target got the isolated bonus (on a new target, 5s throttle).
+	if bestIsolated and Fu.IsValidHero(bestTarget) then
+		local targetId = bestTarget:GetPlayerID()
+		if targetId ~= isolatedLoggedId and DotaTime() >= isolatedLogAt then
+			isolatedLoggedId, isolatedLogAt = targetId, DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DANGER] t=%.0f %s isolated-pick target=%s score=%.2f enemies=%d allies=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					(string.gsub(bestTarget:GetUnitName(), "npc_dota_hero_", "")),
+					bestScore,
+					#nearbyEnemyHeroes,
+					#alliesNearby
+				)
+			)
+		end
+	end
 	attackTarget.unit = bestTarget or AttackHelpers.GetWeakestNearbyHero(true, attackRange + 700)
+	-- The human's focus / gank target (#222, bots/lib/systems/human_orders.lua), when it is reachable within ~2s.
+	attackTarget.unit = HumanOrders.FocusTarget(bot, attackRange) or attackTarget.unit
 	if Fu.IsValidHero(attackTarget.unit) then
 		attackTarget.id = attackTarget.unit:GetPlayerID()
 		attackTarget.location = attackTarget.unit:GetLocation()
@@ -481,9 +521,16 @@ function AttackMode.GetDesire()
 				end
 				for i = 1, 5 do
 					local teammate = GetTeamMember(i)
-					if teammate and teammate == allyHero then
+					-- Only a human's ping (#222): a bot's own pings were followed too.
+					if teammate and teammate == allyHero and not teammate:IsBot() then
 						local ping = teammate:GetMostRecentPing()
-						if ping ~= nil and ping.normal_ping and GameTime() < ping.time + 5.5 then
+						-- A ward spot ping (#523 `!wardrec`) is no attack call.
+						if
+							ping ~= nil
+							and ping.normal_ping
+							and GameTime() < ping.time + 5.5
+							and Fu.Utils.GameStates.wardRecord ~= true
+						then
 							local enemiesNearPing = Fu.GetEnemiesNearLoc(ping.location, 300)
 							local skipWhy = FollowSkipWhy(ping.location)
 							if Fu.IsValidHero(enemiesNearPing[1]) and skipWhy ~= nil then
@@ -493,6 +540,22 @@ function AttackMode.GetDesire()
 								-- Think only walks to attackTarget.location with hidden1 set; without it this
 								-- desire did nothing and dropped to 0 next think.
 								attackTarget.hidden1 = true
+								-- #222: shows the follow is a human's ping (bots' pings no longer count).
+								if DotaTime() >= (bot._followPingLogAt or -999) then
+									bot._followPingLogAt = DotaTime() + 5
+									pcall(
+										print,
+										string.format(
+											"[SHy-ATTACK] t=%.0f %s follow-ping from=%s human=%s target=%s dist=%d",
+											DotaTime(),
+											(string.gsub(botName, "npc_dota_hero_", "")),
+											(string.gsub(teammate:GetUnitName(), "npc_dota_hero_", "")),
+											tostring(not teammate:IsBot()),
+											(string.gsub(enemiesNearPing[1]:GetUnitName(), "npc_dota_hero_", "")),
+											GetUnitToLocationDistance(bot, ping.location)
+										)
+									)
+								end
 								return BOT_MODE_DESIRE_VERYHIGH + 0.05
 							end
 						end
@@ -539,7 +602,6 @@ function AttackMode.Think()
 		end
 	end
 	local nearbyEnemyHeroes = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
-	local enemyTowers = bot:GetNearbyTowers(1600, true)
 	if bot:HasModifier("modifier_pugna_life_drain") then
 		for _, enemyHero in ipairs(nearbyEnemyHeroes) do
 			if
@@ -649,10 +711,37 @@ function AttackHelpers.IsRecklesslyDivingTower()
 					end
 				end
 			end
+			local actualDamage = attackTarget.unit:GetActualIncomingDamage(incomingDamage, DAMAGE_TYPE_PHYSICAL)
+			local targetHealth = attackTarget.unit:GetHealth() + attackTarget.unit:GetHealthRegen() * 3
+			-- A healthy bot finishes a nearly dead lone hero under a T1 / T2 (#12, tower_dive.lua).
 			if
-				attackTarget.unit:GetActualIncomingDamage(incomingDamage, DAMAGE_TYPE_PHYSICAL)
-				< attackTarget.unit:GetHealth() + attackTarget.unit:GetHealthRegen() * 3
+				actualDamage < targetHealth
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					attackTarget.unit,
+					enemyTowers[1],
+					"attack"
+				)
 			then
+				return 0
+			end
+			-- #12 (game 050): which dives this check skipped, at any game time, so a game shows them.
+			if actualDamage < targetHealth and DotaTime() >= (bot._diveSkipLogAt or -999) then
+				bot._diveSkipLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-ATTACK] t=%.0f %s dive-skip why=reckless target=%s dmg3s=%d targetHp=%d tower=%s",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						(string.gsub(attackTarget.unit:GetUnitName(), "npc_dota_hero_", "")),
+						math.floor(actualDamage),
+						math.floor(targetHealth),
+						enemyTowers[1]:GetUnitName()
+					)
+				)
+			end
+			if actualDamage < targetHealth then
 				return 2.5
 			end
 		end

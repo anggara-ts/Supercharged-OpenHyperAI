@@ -12,7 +12,7 @@ local tAllAbilityBuildList = { { 3, 1, 3, 2, 3, 6, 3, 2, 2, 2, 6, 1, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 120,202 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 69,612 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -25,15 +25,14 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_basher",
 	"item_black_king_bar",
 	"item_aghanims_shard",
-	"item_monkey_king_bar",
+	"item_ultimate_scepter",
 	"item_abyssal_blade",
 	"item_swift_blink",
-	"item_travel_boots",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
+	"item_diffusal_blade",
+	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 6,535 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 4,621 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -41,54 +40,60 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_magic_stick",
 	"item_magic_wand",
 	"item_phase_boots",
+	"item_pers",
 	"item_blink",
+	"item_bfury",
 	"item_basher",
 	"item_black_king_bar",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_monkey_king_bar",
 	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
+	"item_swift_blink",
 	"item_nullifier",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4 has 892 matches, built from pos 5 (1,058) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4 has 709 matches, built from pos 5 (1,314) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
+	"item_branches",
 	"item_quelling_blade",
-	"item_double_branches",
-	"item_magic_stick",
+	"item_circlet",
+	"item_slippers",
+	"item_wraith_band",
 	"item_magic_wand",
+	"item_aghanims_shard",
 	"item_phase_boots",
-	"item_bfury",
 	"item_blink",
 	"item_basher",
 	"item_black_king_bar",
-	"item_aghanims_shard",
 	"item_abyssal_blade",
-	"item_diffusal_blade",
+	"item_satanic",
+	"item_octarine_core",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 1,058 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,314 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
+	"item_branches",
 	"item_quelling_blade",
-	"item_double_branches",
-	"item_magic_stick",
+	"item_circlet",
+	"item_slippers",
+	"item_wraith_band",
 	"item_magic_wand",
+	"item_aghanims_shard",
 	"item_phase_boots",
-	"item_bfury",
 	"item_blink",
 	"item_basher",
 	"item_black_king_bar",
-	"item_aghanims_shard",
 	"item_abyssal_blade",
-	"item_diffusal_blade",
+	"item_satanic",
+	"item_octarine_core",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 10,586 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 7,703 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -105,6 +110,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
 	"item_diffusal_blade",
+	"item_swift_blink",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -115,8 +121,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	if Minion.IsValidUnit(minionUnit) then
 		if Fu.IsValidHero(minionUnit) and minionUnit:IsIllusion() then

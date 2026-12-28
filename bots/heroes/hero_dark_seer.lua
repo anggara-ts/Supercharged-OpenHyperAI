@@ -17,51 +17,70 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
 local sUtilityList = { "item_crimson_guard", "item_lotus_orb", "item_heavens_halberd" }
 local sUtility = sUtilityList[RandomInt(1, #sUtilityList)]
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 58,524 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 24,882 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_mantle",
+	"item_circlet",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_soul_ring",
-	"item_helm_of_the_dominator",
 	"item_arcane_boots",
 	"item_blink",
 	"item_shivas_guard",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_sheepstick",
-	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_crellas_crozier",
+	"item_overwhelming_blink",
+	"item_pipe",
+	"item_lotus_orb",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 514 matches, built from pos 3 (58,524) (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,584 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 363 matches, built from pos 3 (24,882) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_mantle",
+	"item_circlet",
+	"item_null_talisman",
+	"item_magic_wand",
+	"item_soul_ring",
+	"item_arcane_boots",
+	"item_blink",
+	"item_shivas_guard",
+	"item_ultimate_scepter",
+	"item_aghanims_shard",
+	"item_sheepstick",
+	"item_ultimate_scepter_2",
+	"item_overwhelming_blink",
+	"item_lotus_orb",
+	"item_vanguard",
+	"item_moon_shard",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,344 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_mantle",
+	"item_circlet",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
 	"item_ultimate_scepter",
-	"item_shivas_guard",
 	"item_aghanims_shard",
+	"item_shivas_guard",
 	"item_black_king_bar",
 	"item_overwhelming_blink",
 	"item_ultimate_scepter_2",
-	"item_helm_of_the_dominator",
-	"item_vanguard",
-	"item_crimson_guard",
 	"item_moon_shard",
+	"item_helm_of_the_dominator",
+	"item_veil_of_discord",
+	"item_bloodstone",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 5,490 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 3,244 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -69,21 +88,19 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_stick",
 	"item_clarity",
 	"item_magic_wand",
-	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_mekansm",
 	"item_blink",
-	"item_guardian_greaves",
 	"item_ultimate_scepter",
-	"item_aghanims_shard",
 	sUtility,
+	"item_aghanims_shard",
+	"item_black_king_bar",
 	"item_ultimate_scepter_2",
 	"item_helm_of_the_dominator",
-	"item_black_king_bar",
 	"item_vanguard",
+	"item_crimson_guard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 2,418 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,612 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -93,16 +110,17 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_mekansm",
+	"item_headdress",
 	"item_blink",
-	"item_guardian_greaves",
 	"item_ultimate_scepter",
+	"item_guardian_greaves",
 	"item_aghanims_shard",
 	sUtility,
 	"item_ultimate_scepter_2",
+	"item_pipe",
 	"item_black_king_bar",
-	"item_helm_of_the_dominator",
 	"item_vanguard",
+	"item_crimson_guard",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -113,10 +131,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "dark_seer_wall_of_replica", kind = "point" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end

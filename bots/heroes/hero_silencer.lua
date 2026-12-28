@@ -35,13 +35,33 @@ if sRole == "pos_5" then
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 30,187 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 24,064 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_mantle",
 	"item_circlet",
 	"item_double_branches",
+	"item_mantle",
 	"item_faerie_fire",
+	"item_null_talisman",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_witch_blade",
+	"item_force_staff",
+	"item_aghanims_shard",
+	"item_hurricane_pike",
+	"item_black_king_bar",
+	"item_devastator",
+	"item_ultimate_scepter_2",
+	"item_moon_shard",
+	"item_silver_edge",
+	"item_blink",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 3,212 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_circlet",
+	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
@@ -50,100 +70,73 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_dragon_lance",
 	"item_aghanims_shard",
 	"item_hurricane_pike",
+	"item_black_king_bar",
+	"item_devastator",
+	"item_travel_boots",
+	"item_silver_edge",
+	"item_moon_shard",
+	"item_orchid",
+	"item_ultimate_scepter_2",
+	"item_travel_boots_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 2,859 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = {
+	"item_tango",
+	"item_circlet",
+	"item_double_branches",
+	"item_mantle",
+	"item_null_talisman",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_witch_blade",
+	"item_aghanims_shard",
+	"item_hurricane_pike",
 	"item_invis_sword",
-	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_devastator",
 	"item_ultimate_scepter_2",
-	"item_silver_edge",
 	"item_sphere",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 3,096 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 57,033 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_circlet",
-	"item_double_branches",
+	"item_blood_grenade",
+	"item_branches",
 	"item_mantle",
+	"item_magic_stick",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_witch_blade",
-	"item_hurricane_pike",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_devastator",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_silver_edge",
-	"item_refresher",
-	"item_moon_shard",
-	"item_travel_boots_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 3,155 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_mantle",
-	"item_faerie_fire",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_witch_blade",
 	"item_force_staff",
 	"item_dragon_lance",
 	"item_aghanims_shard",
 	"item_hurricane_pike",
-	"item_invis_sword",
-	"item_black_king_bar",
-	"item_devastator",
-	"item_silver_edge",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_monkey_king_bar",
-	"item_moon_shard",
-	"item_travel_boots_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 83,656 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_4"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_double_branches",
-	"item_magic_stick",
-	"item_mantle",
-	"item_magic_wand",
-	"item_null_talisman",
-	"item_arcane_boots",
-	"item_force_staff",
-	"item_ultimate_scepter",
-	"item_aghanims_shard",
 	"item_refresher",
-	"item_ultimate_scepter_2",
-	"item_sheepstick",
 	"item_devastator",
-	"item_hand_of_midas",
+	"item_sheepstick",
+	"item_invis_sword",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 86,636 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 58,403 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_magic_stick",
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_force_staff",
-	"item_ultimate_scepter",
 	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_devastator",
+	"item_sheepstick",
 	"item_ultimate_scepter_2",
 	"item_hand_of_midas",
-	"item_sheepstick",
 	"item_cyclone",
-	"item_devastator",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -154,8 +147,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -170,6 +162,7 @@ local curseDesire, curseLocation = 0
 local glaivesDesire, glaivesTarget = 0
 local lastWordDesire, lastWordTarget = 0
 local globalSilenceDesire = 0
+local globalSilenceWhy
 local manaReserve, mpRatio, hpRatio, botLevel, nearbyEnemies
 local aetherRange = 0
 local botTarget
@@ -185,8 +178,18 @@ function X.SkillsComplement()
 	hpRatio = context.hp
 	botLevel = context.level
 	nearbyEnemies = context.enemies
-	globalSilenceDesire = X.ConsiderR()
+	globalSilenceDesire, globalSilenceWhy = X.ConsiderR()
 	if globalSilenceDesire > 0 then
+		if DotaTime() >= (bot._globalSilenceLogAt or -999) then
+			bot._globalSilenceLogAt = DotaTime() + 2
+			print(
+				string.format(
+					"[SHy-SILENCER] t=%.0f silencer global-silence %s",
+					DotaTime(),
+					tostring(globalSilenceWhy)
+				)
+			)
+		end
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbility(globalSilenceAbility)
 		return
@@ -224,13 +227,12 @@ function X.ConsiderQ()
 	local enemiesInRange = bot:GetNearbyHeroes(castRange + radius, true, BOT_MODE_NONE)
 	local enemiesInRangeWide = bot:GetNearbyHeroes(castRange + radius + 80, true, BOT_MODE_NONE)
 	local widerEnemies = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
-	local weakestEnemy, weakestEnemyHealth = X.sil_GetWeakestUnit(enemiesInRange)
-	local weakestEnemyWide, weakestEnemyWideHealth = X.sil_GetWeakestUnit(enemiesInRangeWide)
+	local weakestEnemy = X.sil_GetWeakestUnit(enemiesInRange)
+	local weakestEnemyWide = X.sil_GetWeakestUnit(enemiesInRangeWide)
 	local creepsInRange = bot:GetNearbyLaneCreeps(castRange + radius, true)
 	local creepsInRangeWide = bot:GetNearbyLaneCreeps(castRange + radius + 80, true)
-	local weakestCreep, weakestCreepHealth = X.sil_GetWeakestUnit(creepsInRange)
+	local weakestCreep = X.sil_GetWeakestUnit(creepsInRange)
 	local weakestCreepWide, _ = X.sil_GetWeakestUnit(creepsInRangeWide)
-	local nearbyEnemyTowers = bot:GetNearbyTowers(1000, true)
 	local heroKillAoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0.7 * totalDamage)
 	local heroAoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
 	local creepKillAoe = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius, 0, totalDamage)
@@ -402,9 +404,7 @@ function X.ConsiderW()
 		/ 100
 		* bot:GetAttributeValue(ATTRIBUTE_INTELLECT)
 		* (1 + bot:GetSpellAmp())
-	local castRange = attackRange
 	local nearbyEnemyTowers = bot:GetNearbyTowers(900, true)
-	local creepsInRange = bot:GetNearbyLaneCreeps(attackRange + 100, true)
 	local closeEnemyCreeps = bot:GetNearbyLaneCreeps(400, true)
 	local weakestCreep = Fu.GetVulnerableWeakestUnit(bot, false, true, attackRange + 100)
 	local enemiesInRange = bot:GetNearbyHeroes(attackRange, true, BOT_MODE_NONE)
@@ -647,6 +647,24 @@ function X.ConsiderE()
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
 end
+-- The area search of the team-fight rule below: a circle of 600 whose centre is within 1400 of the ally.
+local FIGHT_REACH, FIGHT_RADIUS = 1400, 600
+-- Two real enemy heroes such a circle can cover, and how many real ones are near. Whether the engine's search counts
+-- illusions as heroes is not known (the skip line below shows it); if it does, an enemy's images alone could draw the
+-- 120 s ultimate (#48). Fu.GetEnemiesNearLoc leaves illusions and clones out.
+local function realPairNear(location)
+	local enemies = Fu.GetEnemiesNearLoc(location, FIGHT_REACH + FIGHT_RADIUS)
+	for i = 1, #enemies do
+		for j = i + 1, #enemies do
+			if GetUnitToUnitDistance(enemies[i], enemies[j]) <= 2 * FIGHT_RADIUS then
+				return true, #enemies
+			end
+		end
+	end
+	return false, #enemies
+end
+-- Returns the desire and, with it, the reason for the log ("why=... real=... seen=...": real heroes, and the heroes the
+-- old count saw, illusions included).
 function X.ConsiderR()
 	if not Fu.CanCastAbility(globalSilenceAbility) then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -662,12 +680,13 @@ function X.ConsiderR()
 			and enemyHero:GetHealth() > 500
 			and X.IsChannelingUltimate(enemyHero)
 		then
-			return BOT_ACTION_DESIRE_HIGH
+			return BOT_ACTION_DESIRE_HIGH, "why=channel"
 		end
 	end
 	if Fu.IsRetreating(bot) then
-		if #nearbyEnemies >= 2 and #closeAllies > 2 then
-			return BOT_ACTION_DESIRE_MODERATE
+		local realEnemies = #Fu.GetEnemiesNearLoc(bot:GetLocation(), 1400)
+		if realEnemies >= 2 and #closeAllies > 2 then
+			return BOT_ACTION_DESIRE_MODERATE, string.format("why=retreat real=%d seen=%d", realEnemies, #nearbyEnemies)
 		end
 	end
 	local teamPlayers = GetTeamPlayers(GetTeam())
@@ -675,9 +694,26 @@ function X.ConsiderR()
 		local member = GetTeamMember(i)
 		if member ~= nil and member:IsAlive() then
 			if Fu.IsInTeamFight(member, 1200) then
-				local aoe = member:FindAoELocation(true, true, member:GetLocation(), 1400, 600, 0, 0)
+				local aoe = member:FindAoELocation(true, true, member:GetLocation(), FIGHT_REACH, FIGHT_RADIUS, 0, 0)
 				if aoe.count >= 2 then
-					return BOT_ACTION_DESIRE_HIGH
+					local isRealFight, realEnemies = realPairNear(member:GetLocation())
+					local allyName = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
+					if isRealFight then
+						return BOT_ACTION_DESIRE_HIGH,
+							string.format("why=teamfight ally=%s real=%d seen=%d", allyName, realEnemies, aoe.count)
+					end
+					if DotaTime() >= (bot._globalSilenceSkipLogAt or -999) then
+						bot._globalSilenceSkipLogAt = DotaTime() + 10
+						print(
+							string.format(
+								"[SHy-SILENCER] t=%.0f silencer global-silence-skip why=illusions ally=%s real=%d seen=%d",
+								DotaTime(),
+								allyName,
+								realEnemies,
+								aoe.count
+							)
+						)
+					end
 				end
 			end
 		end
@@ -686,13 +722,19 @@ function X.ConsiderR()
 		local target = bot:GetTarget()
 		if
 			Fu.IsValidHero(target)
+			and not Fu.IsSuspiciousIllusion(target)
 			and Fu.CanCastOnNonMagicImmune(target)
 			and Fu.IsInRange(target, bot, 1200)
 			and not Fu.IsDisabled(target)
 		then
 			local widerAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
 			if #widerAllies >= 2 then
-				return BOT_ACTION_DESIRE_HIGH
+				return BOT_ACTION_DESIRE_HIGH,
+					string.format(
+						"why=target target=%s real=%d",
+						(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+						#Fu.GetEnemiesNearLoc(target:GetLocation(), 1200)
+					)
 			end
 		end
 	end

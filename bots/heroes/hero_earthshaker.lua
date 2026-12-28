@@ -12,51 +12,54 @@ local tAllAbilityBuildList = { { 1, 2, 3, 1, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 2,481 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 1,929 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_gauntlets",
-	"item_circlet",
+	"item_faerie_fire",
 	"item_bracer",
 	"item_magic_wand",
+	"item_soul_ring",
 	"item_power_treads",
 	"item_blink",
-	"item_kaya",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
-	"item_yasha_and_kaya",
 	"item_black_king_bar",
 	"item_refresher",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
 	"item_cyclone",
+	"item_invis_sword",
 	"item_wind_waker",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
 -- Mid: Dotabuff has Blink, Shard, Yasha and Kaya, Arcane Boots, Scepter, BKB, Octarine and
 -- Refresher on top; the carry list (Midas, Satanic, Daedalus, Abyssal) is outside its top 25.
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 94,498 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 90,724 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_quelling_blade",
 	"item_magic_wand",
+	"item_soul_ring",
 	"item_power_treads",
 	"item_blink",
-	"item_kaya",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_black_king_bar",
+	"item_octarine_core",
 	"item_refresher",
 	"item_ultimate_scepter_2",
 	"item_overwhelming_blink",
-	"item_greater_crit",
+	"item_cyclone",
+	"item_wind_waker",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 106,196 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 69,145 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -68,9 +71,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_soul_ring",
 	"item_power_treads",
 	"item_blink",
-	"item_kaya",
 	"item_aghanims_shard",
-	"item_yasha_and_kaya",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_octarine_core",
@@ -80,7 +81,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_wind_waker",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 90,171 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 46,846 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -95,19 +96,17 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_cyclone",
 	"item_yasha_and_kaya",
 	"item_refresher",
-	"item_travel_boots",
+	"item_force_staff",
 	"item_wind_waker",
-	"item_ultimate_scepter_2",
-	"item_overwhelming_blink",
-	"item_mekansm",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 36,942 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 20,305 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_magic_stick",
 	"item_branches",
+	"item_magic_stick",
 	"item_clarity",
 	"item_magic_wand",
 	"item_arcane_boots",
@@ -117,11 +116,10 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_cyclone",
 	"item_yasha_and_kaya",
 	"item_refresher",
-	"item_travel_boots",
+	"item_octarine_core",
 	"item_wind_waker",
-	"item_ultimate_scepter_2",
-	"item_glimmer_cape",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_travel_boots", "item_quelling_blade", "item_abyssal_blade", "item_magic_wand" }
@@ -131,10 +129,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "earthshaker_echo_slam", kind = "none" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end

@@ -33,107 +33,103 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 47,868 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 156,390 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_quelling_blade",
 	"item_double_branches",
+	"item_quelling_blade",
+	"item_slippers",
 	"item_circlet",
-	"item_faerie_fire",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_echo_sabre",
-	"item_desolator",
+	"item_radiance",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_aghanims_shard",
+	"item_witch_blade",
 	"item_skadi",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_diffusal_blade",
-	"item_disperser",
+	"item_echo_sabre",
+	"item_harpoon",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 28,030 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 37,738 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
+	"item_slippers",
 	"item_circlet",
-	"item_faerie_fire",
 	"item_wraith_band",
 	"item_magic_wand",
+	"item_orb_of_corrosion",
 	"item_power_treads",
-	"item_diffusal_blade",
 	"item_echo_sabre",
-	"item_black_king_bar",
-	"item_harpoon",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_black_king_bar",
+	"item_aghanims_shard",
 	"item_skadi",
 	"item_ultimate_scepter_2",
-	"item_greater_crit",
+	"item_monkey_king_bar",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 8,819 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 14,036 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
-	"item_quelling_blade",
 	"item_double_branches",
-	"item_circlet",
+	"item_quelling_blade",
 	"item_slippers",
+	"item_circlet",
 	"item_wraith_band",
 	"item_magic_wand",
+	"item_orb_of_corrosion",
 	"item_power_treads",
-	"item_diffusal_blade",
-	"item_echo_sabre",
-	"item_harpoon",
-	"item_black_king_bar",
 	"item_ultimate_scepter",
+	"item_black_king_bar",
 	"item_aghanims_shard",
 	"item_skadi",
 	"item_ultimate_scepter_2",
+	"item_diffusal_blade",
+	"item_desolator",
 	"item_disperser",
-	"item_maelstrom",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 5,380 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 6,318 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_diffusal_blade",
-	"item_echo_sabre",
+	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_skadi",
 	"item_meteor_hammer",
-	"item_harpoon",
+	"item_devastator",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 2,372 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 3,045 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_magic_stick",
-	"item_faerie_fire",
+	"item_quelling_blade",
+	"item_slippers",
 	"item_magic_wand",
 	"item_power_treads",
-	"item_diffusal_blade",
-	"item_echo_sabre",
+	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_black_king_bar",
 	"item_skadi",
-	"item_ultimate_scepter",
-	"item_harpoon",
-	"item_aghanims_shard",
-	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_desolator",
+	"item_harpoon",
+	"item_meteor_hammer",
+	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade", "item_satanic", "item_desolator" }
@@ -143,8 +139,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end

@@ -13,29 +13,46 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 93,524 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 36,978 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
 	"item_branches",
-	"item_ring_of_protection",
+	"item_quelling_blade",
 	"item_bracer",
 	"item_magic_wand",
-	"item_vanguard",
+	"item_phase_boots",
+	"item_blink",
+	"item_heart",
+	"item_buckler",
+	sUtility,
+	"item_aghanims_shard",
+	"item_overwhelming_blink",
+	"item_heavens_halberd",
+	"item_ultimate_scepter_2",
+	"item_helm_of_the_dominator",
+	"item_moon_shard",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 242 matches, built from pos 3 (36,978) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_1"] = {
+	"item_tango",
+	"item_double_gauntlets",
+	"item_branches",
+	"item_quelling_blade",
+	"item_bracer",
+	"item_magic_wand",
 	"item_phase_boots",
 	"item_blink",
 	"item_heart",
 	sUtility,
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_overwhelming_blink",
+	"item_heavens_halberd",
 	"item_ultimate_scepter_2",
 	"item_helm_of_the_dominator",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 942 matches, built from pos 3 (93,524) (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 1,869 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2 has 682 matches, built from pos 3 (36,978) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_gauntlets",
@@ -48,50 +65,34 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_heart",
 	sUtility,
 	"item_aghanims_shard",
-	"item_shivas_guard",
 	"item_overwhelming_blink",
+	"item_heavens_halberd",
 	"item_ultimate_scepter_2",
-	"item_consecrated_wraps",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 2,460 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,697 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
-	"item_double_gauntlets",
 	"item_branches",
+	"item_gauntlets",
 	"item_ring_of_protection",
+	"item_quelling_blade",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blink",
+	"item_buckler",
 	sUtility,
 	"item_heart",
-	"item_aghanims_shard",
-	"item_black_king_bar",
-	"item_ultimate_scepter",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 1,268 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_gauntlets",
-	"item_branches",
-	"item_magic_stick",
-	"item_bracer",
-	"item_magic_wand",
-	"item_tranquil_boots",
-	"item_blink",
-	sUtility,
-	"item_heart",
-	"item_shivas_guard",
 	"item_overwhelming_blink",
-	"item_ultimate_scepter",
+	"item_shivas_guard",
+	"item_black_king_bar",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 673 matches, built from pos 4 (1,697) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_power_treads", "item_quelling_blade" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
@@ -100,10 +101,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "centaur_stampede", kind = "none" }, { name = "centaur_hoof_stomp", kind = "none" } }
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end

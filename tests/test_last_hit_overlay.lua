@@ -243,6 +243,47 @@ T.test("last-hit overlay: a snipe an allied core reaches first is left to it (ga
 	T.eq(printed("overlay-skip why=far rule=hunt-carry/lane"), 1, "far line")
 end)
 
+T.test("last-hit overlay: creep aggro ends the hold and starts no new one (game 078, Winter Wyvern)", function()
+	local bot, O, creep = setup()
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local attacker1 = T.stub.newUnit({ name = "npc_dota_creep_goodguys_melee", hp = 500, loc = bot:GetLocation() })
+	local attacker2 = T.stub.newUnit({ name = "npc_dota_creep_goodguys_melee", hp = 500, loc = bot:GetLocation() })
+	local onBot = {}
+	function attacker1:GetAttackTarget()
+		return onBot[1]
+	end
+	function attacker2:GetAttackTarget()
+		return onBot[2]
+	end
+	function bot:GetNearbyLaneCreeps()
+		return { attacker1, attacker2 }
+	end
+	function bot:WasRecentlyDamagedByCreep()
+		return onBot[1] ~= nil
+	end
+	O.Offer(bot, creep, 1.5, "snipe")
+	T.eq(O.Think(bot), true, "no creep on the bot: hold")
+	T.ok(OhaCastGuard(bot), "mode Think held")
+	-- Two creeps turn on the bot: the hold lets go before the mode Think, so the kite step and the mode act.
+	onBot = { bot, bot }
+	T.stub.time = T.stub.time + 0.1
+	T.ok(not OhaCastGuard(bot), "released: the mode Think runs")
+	T.eq(bot._lhOwn, nil, "no hold left for the kite step to wait on")
+	T.eq(printed("snipe-skip why=creep-aggro attackers=2"), 1, "skip line")
+	T.eq(printed("at=hold"), 1, "the hold ended")
+	-- No new hold while they hit, nor within 2s after.
+	local creep2 = T.stub.newUnit({ name = "npc_dota_creep_goodguys_ranged", hp = 20, loc = bot:GetLocation() })
+	O.Offer(bot, creep2, 1.5, "snipe")
+	T.eq(O.Think(bot), false, "no new hold")
+	onBot = {}
+	T.stub.time = T.stub.time + 1
+	O.Offer(bot, creep2, 1.5, "snipe")
+	T.eq(O.Think(bot), false, "latched 1s after")
+	T.stub.time = T.stub.time + 1.5
+	O.Offer(bot, creep2, 1.5, "snipe")
+	T.eq(O.Think(bot), true, "free again 2.5s after")
+end)
+
 T.test("team roam and retreat load and think; retreat publishes its desire", function()
 	local bot = T.stub.reset({ hero = "npc_dota_hero_zuus", time = 600 })
 	local ok, err = T.stub.load("mode_team_roam_generic")
@@ -261,4 +302,39 @@ T.test("team roam and retreat load and think; retreat publishes its desire", fun
 		T.ok(bot._retreatFinalDesire ~= nil and bot._retreatFinalDesire.d == desire, "published")
 		T.eq(bot._retreatFinalDesire and bot._retreatFinalDesire.t, 600, "with the time")
 	end
+end)
+
+T.test("last-hit overlay: no hit under a tier-2+ enemy tower in the early game (#12, game 087)", function()
+	local bot, O, creep, orders = setup()
+	local enemyTeam = GetOpposingTeam()
+	-- An invulnerable T2 (its T1 stands) next to the creep. Stub towers have range 150: the reach is 350.
+	local t2 = T.stub.newUnit({
+		name = "npc_dota_badguys_tower2_mid",
+		team = enemyTeam,
+		loc = creep:GetLocation() + Vector(200, 0, 0),
+		hero = false,
+	})
+	function t2:IsInvulnerable()
+		return true
+	end
+	T.stub.towers[enemyTeam][TOWER_MID_2] = t2
+	O.Offer(bot, creep, 1.5, "snipe")
+	T.eq(O.Think(bot), false, "10:00, creep under the T2: no hit")
+	T.eq(#orders, 0, "no attack order")
+	T.eq(printed("skip why=deep-tower tower=badguys_tower2_mid"), 1, "the skip line")
+	-- A T1 there instead: a last hit under their T1 is fine.
+	T.stub.towers[enemyTeam][TOWER_MID_2] = nil
+	T.stub.towers[enemyTeam][TOWER_MID_1] = T.stub.newUnit({
+		name = "npc_dota_badguys_tower1_mid",
+		team = enemyTeam,
+		loc = creep:GetLocation() + Vector(200, 0, 0),
+		hero = false,
+	})
+	T.eq(O.Think(bot), true, "under the T1: the snipe goes")
+	-- The T2 back, after 12:00: the early-game rule is over.
+	T.stub.towers[enemyTeam][TOWER_MID_2] = t2
+	bot._lhOwn = nil
+	T.stub.time = 12 * 60
+	O.Offer(bot, creep, 1.5, "snipe")
+	T.eq(O.Think(bot), true, "12:00: the snipe goes")
 end)

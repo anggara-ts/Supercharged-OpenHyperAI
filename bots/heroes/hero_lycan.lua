@@ -33,64 +33,80 @@ if sRole == "pos_3" then
 end
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 744 matches, built from pos 3 (17,734) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 4,064 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_magic_stick",
+	"item_circlet",
+	"item_wraith_band",
 	"item_magic_wand",
-	"item_helm_of_the_dominator",
 	"item_power_treads",
-	"item_assault",
+	"item_armlet",
+	"item_harpoon",
 	"item_black_king_bar",
+	"item_assault",
 	"item_nullifier",
-	"item_basher",
-	"item_abyssal_blade",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_travel_boots_2",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,750 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 5,755 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
-	"item_quelling_blade",
 	"item_double_branches",
-	"item_magic_stick",
-	"item_helm_of_the_dominator",
+	"item_quelling_blade",
+	"item_magic_wand",
 	"item_power_treads",
-	"item_assault",
-	"item_orchid",
+	"item_helm_of_the_dominator",
+	"item_harpoon",
+	"item_buckler",
 	"item_black_king_bar",
-	"item_nullifier",
-	"item_bloodthorn",
-	"item_ultimate_scepter_2",
+	"item_assault",
+	"item_armlet",
+	"item_berserkers_sabatons",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 17,734 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 34,929 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_magic_stick",
+	"item_wraith_band",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_harpoon",
+	"item_black_king_bar",
+	sUtility,
+	"item_basher",
+	"item_armlet",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 1,536 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_4"] = {
+	"item_tango",
+	"item_blood_grenade",
+	"item_double_branches",
+	"item_magic_stick",
+	"item_quelling_blade",
 	"item_magic_wand",
 	"item_helm_of_the_dominator",
 	"item_power_treads",
-	"item_assault",
-	"item_black_king_bar",
+	"item_vladmir",
 	sUtility,
-	"item_nullifier",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
+	"item_black_king_bar",
+	"item_ancient_janggo",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_travel_boots_2",
+	"item_ultimate_scepter_2",
 }
-sRoleItemsBuyList["pos_4"] = sRoleItemsBuyList["pos_3"]
-sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_3"]
+-- Stratz 7.42, week of 19 Nov 2026: pos 5 has 699 matches, built from pos 4 (1,536) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
@@ -99,8 +115,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end

@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local Familiars = require(GetScriptDirectory() .. "/lib/hero/minion_lib/familiars")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -14,28 +15,28 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
 local sUtilityList = { "item_pipe", "item_crimson_guard" }
 local sUtility = sUtilityList[RandomInt(1, #sUtilityList)]
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 10,858 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 7,284 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_double_circlet",
 	"item_magic_wand",
 	"item_null_talisman",
+	"item_ring_of_basilius",
+	"item_buckler",
 	"item_headdress",
-	"item_vladmir",
 	"item_tranquil_boots",
-	"item_ancient_janggo",
-	"item_orchid",
-	"item_ultimate_scepter",
-	"item_aghanims_shard",
+	"item_vladmir",
 	"item_boots_of_bearing",
+	"item_aghanims_shard",
+	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_ultimate_scepter_2",
-	"item_phylactery",
 	"item_desolator",
+	"item_phylactery",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 12,533 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 7,949 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -44,31 +45,31 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_ring_of_basilius",
-	"item_buckler",
 	"item_headdress",
+	"item_buckler",
 	"item_tranquil_boots",
+	"item_ancient_janggo",
 	"item_vladmir",
 	"item_boots_of_bearing",
-	"item_aghanims_shard",
 	sUtility,
-	"item_ultimate_scepter",
+	"item_assault",
 	"item_sheepstick",
-	"item_ultimate_scepter_2",
-	"item_phylactery",
 	"item_black_king_bar",
+	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 228 matches, built from pos 3 (12,533) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 147 matches, built from pos 3 (7,949) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 3,608 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 2,211 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_circlet",
 	"item_enchanted_mango",
-	"item_null_talisman",
+	"item_circlet",
 	"item_magic_wand",
+	"item_null_talisman",
 	"item_tranquil_boots",
 	"item_ring_of_basilius",
 	"item_ancient_janggo",
@@ -76,31 +77,29 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_boots_of_bearing",
 	"item_ultimate_scepter",
-	"item_phylactery",
 	"item_sheepstick",
+	"item_bloodthorn",
 	"item_pipe",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 2,023 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 1,296 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_enchanted_mango",
-	"item_circlet",
-	"item_null_talisman",
 	"item_magic_wand",
-	"item_ring_of_basilius",
 	"item_tranquil_boots",
+	"item_ring_of_basilius",
 	"item_ancient_janggo",
 	"item_vladmir",
-	"item_boots_of_bearing",
 	"item_aghanims_shard",
+	"item_boots_of_bearing",
 	"item_assault",
-	"item_phylactery",
 	"item_bloodthorn",
 	"item_pipe",
+	"item_phylactery",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
@@ -112,8 +111,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -126,6 +124,10 @@ local silentAsTheGraveAbility =
 	SafeAbility(bot:GetAbilityByName("visage_silent_as_the_grave"), "visage_silent_as_the_grave", "visage")
 local summonFamiliarsAbility =
 	SafeAbility(bot:GetAbilityByName("visage_summon_familiars"), "visage_summon_familiars", "visage")
+-- Stone Form for the familiar closest to Visage (no target, no cooldown; game data 2026-12-11). #118: games 130-132
+-- learned it to level 3 and never cast it, and the familiars never turned to stone by themselves either.
+local stoneFormSelfCastAbility =
+	SafeAbility(bot:GetAbilityByName("visage_stone_form_self_cast"), "visage_stone_form_self_cast", "visage")
 local graveChillDesire, graveChillTarget
 local soulAssumptionDesire, soulAssumptionTarget
 local gravekeepersCloakDesire
@@ -142,6 +144,13 @@ function X.SkillsComplement()
 	isEngaging = context.isEngaging
 	isAttacking = Fu.IsAttacking(bot)
 	botTarget = context.target
+	Familiars.ProbeIfDue(bot)
+	local stoneFormDesire, stoneFormFamiliar, stoneFormWhy = Familiars.ConsiderSelfCast(bot, stoneFormSelfCastAbility)
+	if stoneFormDesire > 0 then
+		bot:Action_UseAbility(stoneFormSelfCastAbility)
+		Familiars.NoteStoneOrder(stoneFormFamiliar, stoneFormWhy, "hero", bot)
+		return
+	end
 	graveChillDesire, graveChillTarget = X.ConsiderGraveChill()
 	if graveChillDesire > 0 then
 		bot:Action_UseAbilityOnEntity(graveChillAbility, graveChillTarget)
@@ -164,7 +173,25 @@ function X.SkillsComplement()
 	end
 	summonFamiliarsDesire = X.ConsiderSummonFamiliars()
 	if summonFamiliarsDesire > 0 then
+		local familiarNeed = summonFamiliarsAbility:GetSpecialValueInt("familiar_count")
+		local _, familiarsAlive = Familiars.ClosestFamiliar(bot)
+		pcall(
+			print,
+			string.format(
+				"[SHy-VISAGE] t=%.0f visage summon-order trained=%s lvl=%d castable=%s cd=%.1f mana=%d channel=%s need=%d alive=%d",
+				DotaTime(),
+				tostring(summonFamiliarsAbility:IsTrained()),
+				summonFamiliarsAbility:GetLevel(),
+				tostring(summonFamiliarsAbility:IsFullyCastable()),
+				summonFamiliarsAbility:GetCooldownTimeRemaining(),
+				bot:GetMana(),
+				tostring(bot:IsChanneling()),
+				familiarNeed,
+				familiarsAlive
+			)
+		)
 		bot:Action_UseAbility(summonFamiliarsAbility)
+		Familiars.NoteSummon(bot)
 		return
 	end
 end
@@ -353,12 +380,7 @@ function X.ConsiderSummonFamiliars()
 	end
 	lastSummonCheckTime = DotaTime()
 	local familiarCount = summonFamiliarsAbility:GetSpecialValueInt("familiar_count")
-	local familiarsAlive = 0
-	for _, allyUnit in pairs(GetUnitList(UNIT_LIST_ALLIES)) do
-		if string.find(allyUnit:GetUnitName(), "npc_dota_visage_familiar") then
-			familiarsAlive = familiarsAlive + 1
-		end
-	end
+	local _, familiarsAlive = Familiars.ClosestFamiliar(bot)
 	if familiarCount > familiarsAlive then
 		return BOT_ACTION_DESIRE_HIGH
 	end

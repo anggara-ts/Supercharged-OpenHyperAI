@@ -10,8 +10,8 @@ open, unresolved issue that can be fixed from code, logs and game data has a **r
 "How to verify in game" list, and `test/next` is built with a lineup that tests them.
 
 ## 0. Before starting
-- No game is running: the newest `console*.log` in `dota 2 beta/game/dota/` hasn't been written in the last few
-  minutes. If one is running, stop and say so (changing branches changes the running game's scripts).
+- Is a game running? (the newest `console*.log` in `dota 2 beta/game/dota/` was written in the last few
+  minutes). A running game keeps the scripts it loaded (AGENTS.md step 7), so work may go on; say when a new copy is exported.
 - `git status`: only `bots/customize/general.lua` may be modified. `git fetch --prune origin`.
 - Note the start time; keep a running log of what you did per issue for the morning report.
 
@@ -27,9 +27,10 @@ Open cards and PRs drift: a merged PR fixes items nobody ticked, and finished PR
 - Put what you ticked, closed and merged at the top of the morning report.
 
 ## 2. Queue
-- `gh issue list --state open --json number,title,labels,body`. Skip `icebox` issues. Keep issues with at least one unticked
+- `gh_personal issue list --state open --json number,title,labels,body`. Skip `icebox` issues. Keep issues with at least one unticked
   task item (`- [ ]`). Skip `no-pr`, and skip items that need the maintainer: label `design`, or an item that
-  asks for a decision. Put a question for each skipped item in the morning report.
+  asks for a decision. Put a question for each skipped item in the morning report,
+  with your default answer and the reason (AGENTS.md, Reporting); the maintainer decides.
 - Order: `P1 critical`, `P2 high`, `P3 medium`, `P4 low`, then oldest first. Untriaged issues: triage them
   first (AGENTS.md step 1) and say so in the report.
 
@@ -48,19 +49,20 @@ file) and rebuild after each wave, so a usage limit mid-night still leaves a pla
    - **skip**: needs a decision or a game first. Say why in the report.
 2. **Branch**: reuse the issue's PR branch (merge `origin/main` into it first; a branch from before #221:
    `node tools/restructure.js --migrate-branch`, AGENTS.md), or start it with
-   `node tools/issue-prs.js <N>` and check out its branch. One issue per PR. Several small issues in one area
+   `node tools/issue-prs.js <N>`. Edit in that issue's worktree (`git worktree add .worktree/oha-issue-<N> <branch>`,
+   AGENTS.md step 3), not in the main clone and not on another issue's checkout. One issue per PR. Several small issues in one area
    may share a PR only if they share the cause.
 3. **Code** by the AGENTS.md rules: readable names, no globals, slots not player IDs, nil guards, facts from
    game data with a source comment. Pure logic gets a test in `tests/`. Every new behaviour gets a throttled
    log with its own keyword, not one that `OHA_MUTED` mutes.
-4. **Check**: parse every changed Lua file, StyLua (`--check` again after formatting), `luajit tests/run.lua`
-   (or the local runner), then keep luacheck rules by hand (CI runs it).
+4. **Do not run CI locally** (AGENTS.md, Checks). No `luajit`, no test run, no `luacheck`, no syntax compile.
+   The commit hook formats the staged Lua. GitHub Actions is the check.
 5. **Commit** (signed, conventional message with `Refs #N`), push, then fill the PR description in the
    change-log format, with "How to verify in game" checkboxes that a game can fail: `<!-- expect: seen>=1 -->`.
    Use `heroes:` when an item needs a hero, and pair an `absent` rule with a `seen>=1` line. Then
-   `node tools/verify.js add <pr>` and `gh pr ready <pr>`.
-6. **CI** in the background. If it goes red, fix it before the next issue. After two failed attempts, convert the
-   PR back to draft with a comment and move on.
+   `node tools/verify.js add <pr>` and `gh_personal pr ready <pr>`.
+6. **CI**: wait for the GitHub Actions run and read the result. If it goes red, fix it before the next issue.
+   After two failed attempts, convert the PR back to draft with a comment and move on.
 7. **Issue comment**: which items this PR addresses, which got a diagnostic, which were skipped and why.
 8. **Merge** only PRs with no game-visible change (tooling, docs, tests), after green CI (skill `merge-pr`).
    Never merge a game-visible PR overnight: it waits for a game.
@@ -71,6 +73,17 @@ file) and rebuild after each wave, so a usage limit mid-night still leaves a pla
 - Don't force-push, don't commit `bots/customize/general.lua` or logs, don't print `.env`.
 - Don't sink the night into one item: after ~2 approaches that don't work, make it a diagnostic and move on.
 - Stop early if the same tool or CI failure repeats across issues. Explain it in the report.
+
+## 4b. Headless games while the maintainer is away
+Between fix rounds, test the build with headless all-bot games (AGENTS.md, Testing in a game, item 4;
+`docs/HEADLESS_GAME.md`):
+- Rebuild and export first (`test-build.js`, `build-info.js`, `export-bots.js --test-game`), then
+  `node tools/headless-game.js --instance 2` (two games side by side, about 12 min each), then
+  `node tools/after-game.js` for each game (`--game NNN`) and the tracker verdicts.
+- A script error or a dead lineup hero is a fix for this night. A tracker item the logs settle gets its verdict like
+  after a lobby game; items that need a human, the lobby difficulty or the client FPS stay pending.
+- A strategy decision or an open question is never settled from a headless game: write it into the morning report's
+  questions with the default answer and the evidence (log lines, numbers), and leave the code as it is.
 
 ## 5. Before finishing: build the morning game
 - `node tools/test-build.js --dry-run`, fix any conflicts in the PRs, then `node tools/test-build.js` and

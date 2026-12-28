@@ -15,110 +15,107 @@ local tAllAbilityBuildList = { { 2, 3, 2, 1, 2, 6, 2, 3, 3, 3, 6, 1, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 49,559 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 66,349 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_quelling_blade",
-	"item_double_branches",
-	"item_circlet",
-	"item_slippers",
-	"item_wraith_band",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_diffusal_blade",
-	"item_manta",
-	"item_basher",
-	"item_disperser",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_abyssal_blade",
-	"item_travel_boots",
-	"item_ultimate_scepter_2",
-	"item_phylactery",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 44,403 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_2"] = {
-	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_slippers",
+	"item_circlet",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_orb_of_corrosion",
 	"item_power_treads",
 	"item_diffusal_blade",
 	"item_manta",
-	"item_disperser",
+	"item_basher",
 	"item_aghanims_shard",
+	"item_disperser",
+	"item_black_king_bar",
 	"item_abyssal_blade",
+	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_skadi",
 	"item_moon_shard",
+	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 11,602 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 42,768 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_2"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_double_slippers",
+	"item_quelling_blade",
+	"item_wraith_band",
+	"item_orb_of_corrosion",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_diffusal_blade",
+	"item_manta",
+	"item_aghanims_shard",
+	"item_basher",
+	"item_disperser",
+	"item_abyssal_blade",
+	"item_nullifier",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 8,121 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_slippers",
+	"item_magic_stick",
 	"item_magic_wand",
+	"item_orb_of_corrosion",
 	"item_power_treads",
 	"item_diffusal_blade",
 	"item_basher",
-	"item_manta",
 	"item_disperser",
 	"item_abyssal_blade",
-	"item_greater_crit",
+	"item_black_king_bar",
 	"item_ultimate_scepter",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 4,831 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 3,899 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_branches",
-	"item_circlet",
-	"item_magic_stick",
-	"item_wraith_band",
+	"item_double_branches",
+	"item_slippers",
+	"item_quelling_blade",
 	"item_magic_wand",
+	"item_orb_of_corrosion",
 	"item_power_treads",
 	"item_diffusal_blade",
+	"item_manta",
 	"item_basher",
 	"item_aghanims_shard",
-	"item_disperser",
 	"item_abyssal_blade",
-	"item_phylactery",
-	"item_ultimate_scepter",
-	"item_butterfly",
+	"item_black_king_bar",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 9,130 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 8,189 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
-	"item_circlet",
 	"item_slippers",
+	"item_circlet",
 	"item_wraith_band",
 	"item_magic_wand",
+	"item_orb_of_corrosion",
 	"item_power_treads",
 	"item_diffusal_blade",
 	"item_manta",
 	"item_basher",
-	"item_disperser",
-	"item_abyssal_blade",
-	"item_ultimate_scepter_2",
-	"item_nullifier",
-	"item_phylactery",
 	"item_aghanims_shard",
+	"item_black_king_bar",
+	"item_abyssal_blade",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = {
@@ -150,8 +147,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -486,7 +482,6 @@ function X.ConsiderE()
 	local manaCost = tricksOfTheTradeAbility:GetManaCost()
 	local damage = tricksOfTheTradeAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
 	local radius = tricksOfTheTradeAbility:GetSpecialValueInt("radius") -- datafeed: Tricks of the Trade has "radius" (425), no "range" (read 0)
 	local retreatLocation = Fu.GetLocationTowardDistanceLocation(bot, Fu.GetTeamFountain(), castRange)
 	local castLocation = nil
@@ -597,7 +592,7 @@ function X.ConsiderAS()
 			then
 				return BOT_ACTION_DESIRE_HIGH, botTarget, "AS-追击"
 			end
-			local enemyHeroesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_ACTION_DESIRE_NONE)
+			local enemyHeroesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 			if #enemyHeroesInRange >= 2 then
 				for _, enemyHero in pairs(enemyHeroesInRange) do
 					if

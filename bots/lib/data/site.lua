@@ -641,6 +641,10 @@ Site.HasArmorReduction = function(unit)
 		or unit:HasModifier("modifier_slardar_amplify_damage")
 end
 Site.GetClosestNeutralSpwan = function(bot, camps)
+	-- The farm mode's camp pick (#140): the best camp by gold per second (Site.PickValueCamp).
+	if bot._farmValuePick ~= nil then
+		return Site.PickValueCamp(bot, camps, bot._farmValuePick)
+	end
 	local closestDistance = 15000
 	local closestCamp = nil
 	for _, camp in ipairs(camps) do
@@ -658,6 +662,105 @@ Site.GetClosestNeutralSpwan = function(bot, camps)
 		end
 	end
 	return closestCamp
+end
+-- The camp gate (FarmRules.CampAllowed, #140): the camp type's level, ancient armor, HP to start, and in the laning
+-- phase small / medium camps near the bot between waves only. laneCreeps: lane creeps of either team near the bot
+-- (nil: counted here). gateDist: the distance the laning-phase limit reads (nil: the bot's own); laneDist: that limit
+-- (nil: FarmRules.LANE_CAMP_DIST). Returns ok and why.
+Site.CampAllowed = function(bot, camp, laneCreeps, gateDist, laneDist)
+	if laneCreeps == nil then
+		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
+			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
+	end
+	return FarmRules.CampAllowed({
+		type = CampData(camp).type,
+		level = bot:GetLevel(),
+		armor = bot:GetArmor(),
+		hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+		now = DotaTime(),
+		turbo = IsModeTurbo(),
+		dist = gateDist or GetUnitToLocationDistance(bot, camp.cattr.location),
+		laneDist = laneDist,
+		laneCreeps = laneCreeps,
+	})
+end
+-- The camp worth the most gold per second (FarmRules.CampScore / PickBest, #140; maintainer, live game 180: "can we
+-- also make bot choose which camp to farm?"), among the allowed camps no farming ally is nearer to. An enemy camp's
+-- walk counts 1.5 times, as in GetClosestNeutralSpwan. keyOf(camp) gives a camp's key; keepKey: the camp held a
+-- moment ago, kept unless another scores 30% more. Returns the camp and { score, gold, walk, kill, type,
+-- secondKey, secondScore } (nil, nil: no camp). laneCreeps: the lane creeps the laning-phase limit counts (nil: the
+-- ones near the bot; lane_pushed.lua passes 0: its own pushed wave is why the core leaves). gateDistOf(camp) / laneDist:
+-- the laning-phase distance and limit for Site.CampAllowed (nil: the bot's own distance and LANE_CAMP_DIST).
+Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateDistOf, laneDist)
+	if laneCreeps == nil then
+		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
+			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
+	end
+	local speed = bot:GetCurrentMovementSpeed()
+	local dps = bot:GetAttackDamage() / math.max(0.3, bot:GetSecondsPerAttack() or 1.7)
+	local cands, campOf = {}, {}
+	for _, camp in ipairs(camps or {}) do
+		local loc = camp.cattr ~= nil and camp.cattr.location or nil
+		if
+			loc ~= nil
+			and Site.IsTheClosestOne(bot, loc)
+			and Site.CampAllowed(bot, camp, laneCreeps, gateDistOf ~= nil and gateDistOf(camp) or nil, laneDist)
+		then
+			local dist = GetUnitToLocationDistance(bot, loc)
+			if Site.IsEnemyCamp(camp) then
+				dist = dist * 1.5
+			end
+			local score, gold, walk, kill =
+				FarmRules.CampScore({ type = CampData(camp).type, dist = dist, speed = speed, dps = dps })
+			cands[#cands + 1] = {
+				key = keyOf(camp),
+				score = score,
+				gold = gold,
+				walk = walk,
+				kill = kill,
+				type = FarmRules.CampType(CampData(camp).type),
+			}
+			campOf[#cands] = camp
+		end
+	end
+	local best, second = FarmRules.PickBest(cands, keepKey)
+	if best == nil then
+		return nil, nil
+	end
+	local info = cands[best]
+	info.secondKey = second ~= nil and cands[second].key or nil
+	info.secondScore = second ~= nil and cands[second].score or nil
+	return campOf[best], info
+end
+-- The farm mode's pick (#140): GetBestNeutralCamp plus its [SHy-FARM] camp-pick line, once per new pick (the same
+-- camp at most every 10 s). pick: { keyOf, keepKey } from mode_farm_generic.lua's PickCamp wrapper.
+Site.PickValueCamp = function(bot, camps, pick)
+	local camp, info = Site.GetBestNeutralCamp(bot, camps, pick.keyOf, pick.keepKey)
+	if camp == nil or info == nil then
+		return camp
+	end
+	local now = DotaTime()
+	if info.key ~= bot._campPickLogKey or now >= (bot._campPickLogAt or -999) then
+		bot._campPickLogKey = info.key
+		bot._campPickLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(info.key),
+				info.type,
+				info.score,
+				info.gold,
+				info.walk,
+				info.kill,
+				bot:GetLevel(),
+				info.secondKey ~= nil and string.format("%s:%.2f", tostring(info.secondKey), info.secondScore) or "-"
+			)
+		)
+	end
+	return camp
 end
 Site.IsTheClosestOne = function(bot, location)
 	local closestDistance = GetUnitToLocationDistance(bot, location)
@@ -830,7 +933,6 @@ Site.IsModeSuitableToFarm = function(bot)
 	end
 	if
 		Site.IsSpecialFarmer(bot)
-		and botLevel >= 8
 		and botLevel <= 24
 		and Site.IsSuitableFarmMode(mode)
 		and mode ~= BotMode.Roshan
@@ -850,7 +952,6 @@ Site.IsModeSuitableToFarm = function(bot)
 		and mode ~= BotMode.Assemble
 		and mode ~= BotMode.TeamRoam
 		and mode ~= BotMode.Roshan
-		and botLevel >= 8
 	then
 		return true
 	end
@@ -973,8 +1074,13 @@ end
 -- item waits picked by hand per hero, which named items many lists never buy (Medusa waited for a Black King Bar
 -- her list has none of, so she farmed alone to 16000 net worth every game).
 local MustHaveItems = require(GetScriptDirectory() .. "/lib/data/must_have_items")
+local TeamItems = require(GetScriptDirectory() .. "/lib/systems/item_strategy")
 local function OwnsMustHave(bot, row)
 	if HasItem(bot, row[1]) then
+		return true
+	end
+	-- A team item the plan took out of this bot's list (#15): another bot buys it, so it does not hold the farm.
+	if TeamItems.WasStripped(bot:GetUnitName(), row[1]) then
 		return true
 	end
 	for _, other in ipairs(row.done or {}) do

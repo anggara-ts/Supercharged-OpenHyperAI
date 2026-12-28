@@ -27,90 +27,91 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[3])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 3,081 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 11,634 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_circlet",
 	"item_null_talisman",
+	"item_wraith_band",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_radiance",
-	"item_manta",
+	"item_ultimate_scepter",
 	"item_blink",
-	"item_orchid",
+	"item_skadi",
 	"item_basher",
-	"item_bloodthorn",
 	"item_abyssal_blade",
-	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
+	"item_bloodthorn",
+	"item_swift_blink",
+	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2 has 703 matches, built from pos 3 (15,674) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 3,326 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_circlet",
 	"item_null_talisman",
-	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
-	"item_echo_sabre",
-	"item_radiance",
-	"item_harpoon",
 	"item_ultimate_scepter",
-	"item_basher",
+	"item_echo_sabre",
+	"item_blink",
+	"item_harpoon",
+	"item_skadi",
 	"item_ultimate_scepter_2",
-	"item_bloodthorn",
 	"item_black_king_bar",
+	"item_mage_slayer",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 15,674 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 96,889 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_quelling_blade",
 	"item_circlet",
 	"item_null_talisman",
-	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
-	"item_echo_sabre",
-	"item_radiance",
-	"item_harpoon",
 	"item_ultimate_scepter",
-	"item_basher",
+	"item_vladmir",
+	"item_blink",
+	"item_caduceus",
 	"item_ultimate_scepter_2",
-	"item_bloodthorn",
-	"item_black_king_bar",
+	"item_basher",
+	"item_heavens_halberd",
+	"item_abyssal_blade",
+	"item_overwhelming_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 12,597 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 15,634 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_magic_stick",
 	"item_double_branches",
+	"item_magic_stick",
 	"item_enchanted_mango",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_holy_locket",
-	"item_guardian_greaves",
+	"item_buckler",
 	"item_ultimate_scepter",
 	"item_vladmir",
+	"item_caduceus",
+	"item_blink",
+	"item_ultimate_scepter_2",
 	"item_blade_mail",
 	"item_lotus_orb",
-	"item_ultimate_scepter_2",
-	"item_aether_lens",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 20,619 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 19,299 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -118,16 +119,14 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_double_branches",
 	"item_enchanted_mango",
 	"item_magic_wand",
-	"item_ring_of_basilius",
 	"item_arcane_boots",
-	"item_holy_locket",
-	"item_guardian_greaves",
 	"item_ultimate_scepter",
-	"item_glimmer_cape",
-	"item_vladmir",
-	"item_aether_lens",
-	"item_ultimate_scepter_2",
+	"item_caduceus",
 	"item_blink",
+	"item_solar_crest",
+	"item_lotus_orb",
+	"item_ultimate_scepter_2",
+	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
@@ -146,8 +145,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
