@@ -307,3 +307,24 @@ T.test("watcher rules: rescue goal skips a tower with enemies near it, then the 
 	opts.base = nil
 	T.eq(R.RescueGoal(opts), nil, "no goal at all")
 end)
+
+T.test("watcher rules: the lamp check logs the first read and every change", function()
+	local R = load()
+	local track = {}
+	T.eq(R.LampDue(track, -5), false, "not before the horn")
+	T.eq(R.LampDue(track, 0.1), true, "the first read after the horn")
+	local changed, was = R.LampChanged(track, 0.1, "nil")
+	T.eq(changed, true, "the first read is logged (the patch check)")
+	T.eq(was, "-", "nothing before it")
+	T.eq(R.LampDue(track, 0.1 + R.LAMP_EVERY / 2), false, "not again within LAMP_EVERY")
+	T.eq(R.LampDue(track, 0.1 + R.LAMP_EVERY), true, "due after LAMP_EVERY")
+	T.eq((R.LampChanged(track, 10.1, "nil")), false, "the same value: no line")
+	-- Games 306-314: the lamp shows up at the bot's first watcher visit.
+	changed, was = R.LampChanged(track, 20.1, "ok")
+	T.eq(changed, true, "nil to a handle is logged")
+	T.eq(was, "nil", "was=nil")
+	T.eq((R.LampChanged(track, 30.1, "ok")), false, "kept: no line")
+	changed, was = R.LampChanged(track, 40.1, "nil")
+	T.eq(changed, true, "a lost lamp (e.g. after a death) is logged")
+	T.eq(was, "ok", "was=ok")
+end)

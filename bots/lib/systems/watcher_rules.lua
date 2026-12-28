@@ -1,10 +1,10 @@
 -- Pure rules for Valve's own watcher mode, on trial (#111): plain values in, so tests/test_watcher_rules.lua can check
 -- them without the bot API. bots/lib/systems/watcher_native.lua reads the game and calls these.
 --
--- Since 7.42 no bot hero has ability_lamp_use (docs/BOT_API_RUNTIME.md, "No map abilities on heroes"), so our own
--- watcher mode could never light a watcher. The mode is Valve's again for one experiment: does the engine channel
--- its hidden lamp ability by itself? The rescue below keeps the game 049 river freeze from coming back (Valve's mode
--- held Lich still at the watcher at 1091,-4300 for ~35s at desire 0.48).
+-- Since 7.42 no bot hero starts the game with ability_lamp_use (docs/BOT_API_RUNTIME.md, "No map abilities on
+-- heroes"), so our own watcher mode could never light a watcher. The mode is Valve's again (#370): the engine
+-- channels the lamp by itself on its visits. The rescue below keeps the game 049 river freeze from coming back
+-- (Valve's mode held Lich still at the watcher at 1091,-4300 for ~35s at desire 0.48).
 --
 -- Game files (7.42, scripts/npc): a watcher is the neutral unit npc_dota_lantern; ability_lamp_use is a unit-target
 -- ability with AbilityCastRange 200 and AbilityChannelTime 1.0.
@@ -33,6 +33,27 @@ R.TORMENTOR_RADIUS = 3000 -- after it, mode 28 this close to a Tormentor pit cou
 R.DESIRE_MIN = 0.55
 R.DESIRE_MAX = 0.85
 R.DESIRE_OVER = 0.1
+
+-- The lamp check ([SHy-WATCHER] state lamp=, watcher_native.lua): each bot reads its ability_lamp_use every
+-- LAMP_EVERY seconds after the horn and logs the first read and every change between nil and a handle. Games
+-- 306-314: every bot read lamp=nil on its first native-enter and ok on every later one; a human hero read nil until
+-- its first lamp cast and hidden after it (game 215: nil to t=4013, cast at t=4154, hidden from t=4179). So the engine
+-- seems to give the ability at the first use and keep it; these reads show whether a bot keeps it everywhere and
+-- after a death. Judgement value: one GetAbilityByName per bot per 10s.
+R.LAMP_EVERY = 10
+
+-- track: a bot's { at, value }. True when the lamp is due to be read.
+function R.LampDue(track, now)
+	return now > 0 and now - (track.at or -math.huge) >= R.LAMP_EVERY
+end
+
+-- Records a read (value: "nil" or "ok"). True when it is to be logged (the first read, or a change); second value:
+-- the value before ("-" for the first read).
+function R.LampChanged(track, now, value)
+	local was = track.value
+	track.at, track.value = now, value
+	return was ~= value, was or "-"
+end
 
 -- The same visit rules for Valve's own outpost mode, on trial behind Customize.Outpost_Native_Trial (#111,
 -- bots/lib/systems/outpost_native.lua; pass as Step's o.limits). Game files (7.42, scripts/npc/npc_abilities.txt):
