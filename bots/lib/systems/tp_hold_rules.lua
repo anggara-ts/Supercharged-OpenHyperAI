@@ -398,6 +398,26 @@ TpHoldRules.DIES_MARGIN = 0.5
 -- 撤退:1 was not checked until games 114-115 (#317): game 115 t=2301 Pudge's `撤退:1 hp=0.13 foes=0` went out with
 -- Roshan on him and he died in the channel at t=2302.
 TpHoldRules.RETREAT_REASONS = { ["撤退:1"] = true, ["撤退:2"] = true, ["撤退:3"] = true }
+-- English names of those reasons for log lines (#317: tp-after-skip prints why= next to reason=), from the TP rule's
+-- conditions: 撤退:1 no enemy hero near (HP under 19%, or a full inventory with a stash to fetch), 撤退:2 hit by an
+-- enemy hero in the last 6s with few enemies near (the juke TP), 撤退:3 level 9+ low on HP or HP + mana with at most
+-- one enemy near.
+TpHoldRules.RETREAT_REASON_WHY = { ["撤退:1"] = "no-enemy", ["撤退:2"] = "juke", ["撤退:3"] = "low" }
+function TpHoldRules.ReasonWhy(reason)
+	return TpHoldRules.RETREAT_REASON_WHY[tostring(reason)] or "-"
+end
+-- The name a chaser seen only in the fog gets on the log lines (#317, games 319-320: `near=pid0` when the bot had not
+-- seen him in sight this game): the cached name, else the player's picked hero (GetSelectedHeroName, prefix cut),
+-- else pid<N>.
+function TpHoldRules.ChaserName(cached, selected, pid)
+	if cached ~= nil and cached ~= "" then
+		return cached
+	end
+	if type(selected) == "string" and selected ~= "" then
+		return (string.gsub(selected, "npc_dota_hero_", ""))
+	end
+	return "pid" .. tostring(pid)
+end
 
 -- The fountain TP with no enemy hero near (撤退:1) is not channelled under a non-hero attacker (#317, games 114-115):
 -- Roshan within ROSHAN_NEAR of the bot while he attacks the bot or the bot is losing HP, or an enemy tower that hit the

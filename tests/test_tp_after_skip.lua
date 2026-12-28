@@ -6,7 +6,7 @@ T.test("retreat TP: a TP let through after a skip is logged, and every skip is s
 	local src = T.read("bots/ability_item_usage_generic.lua")
 	local logAt = string.find(
 		src,
-		"tp-after-skip last=%s ago=%.1f reason=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
+		"tp-after-skip last=%s ago=%.1f reason=%s why=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
 		1,
 		true
 	)
@@ -50,4 +50,29 @@ T.test("retreat TP: ReachSummary names the first chaser and the rule that let hi
 	local src = T.read("bots/ability_item_usage_generic.lua")
 	T.ok(string.find(src, "TpHoldRules.ReachSummary(reachInput)", 1, true) ~= nil, "printed on tp-after-skip")
 	T.ok(string.find(src, "reachInput = input", 1, true) ~= nil, "the reach check's input is kept")
+end)
+
+T.test("retreat TP: tp-after-skip names a fogged chaser and the reason in English (games 319-320)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/tp_hold_rules"] = nil
+	local R = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	-- Games 319-320: `near=pid0` / `near=pid5` for an enemy the bot had only seen in the fog.
+	T.eq(R.ChaserName("puck", "npc_dota_hero_techies", 5), "puck", "the cached name wins")
+	T.eq(R.ChaserName(nil, "npc_dota_hero_techies", 5), "techies", "the picked hero, prefix cut")
+	T.eq(R.ChaserName(nil, nil, 0), "pid0", "no pick read")
+	T.eq(R.ChaserName(nil, "", 5), "pid5", "an empty pick")
+	T.eq(R.ChaserName("", "npc_dota_hero_puck", 5), "puck", "an empty cached name")
+	-- Every retreat reason has an English name.
+	for reason in pairs(R.RETREAT_REASONS) do
+		T.ok(R.ReasonWhy(reason) ~= "-", "named: " .. reason)
+	end
+	T.eq(R.ReasonWhy("撤退:2"), "juke")
+	T.eq(R.ReasonWhy("other"), "-")
+	T.eq(R.ReasonWhy(nil), "-")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(
+		string.find(src, "TpHoldRules.ChaserName(known.name, okName and selected or nil, pid)", 1, true) ~= nil,
+		"a fogged chaser is named"
+	)
+	T.ok(string.find(src, "TpHoldRules.ReasonWhy(castReason)", 1, true) ~= nil, "printed on tp-after-skip")
 end)

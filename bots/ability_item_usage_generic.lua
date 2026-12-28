@@ -9795,9 +9795,16 @@ function Usage.TpReachInput(TpHoldRules, chan)
 			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 999) <= TpHoldRules.REACH_UNSEEN then
 				local dist = GetUnitToLocationDistance(bot, seen.location)
 				if dist <= scan then
-					local known = seenCache[pid] or {}
+					local known = seenCache[pid]
+					if known == nil or known.name == nil then
+						-- #317: a chaser never seen in sight gets his picked hero's name, read once per player.
+						local okName, selected = pcall(GetSelectedHeroName, pid)
+						known = known or {}
+						known.name = TpHoldRules.ChaserName(known.name, okName and selected or nil, pid)
+						seenCache[pid] = known
+					end
 					chasers[#chasers + 1] = {
-						name = known.name or ("pid" .. tostring(pid)),
+						name = known.name,
 						dist = dist,
 						speed = known.speed,
 						range = known.range,
@@ -10072,12 +10079,13 @@ do
 				pcall(
 					print,
 					string.format(
-						"[SHy-TP] t=%.0f %s tp-after-skip last=%s ago=%.1f reason=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
+						"[SHy-TP] t=%.0f %s tp-after-skip last=%s ago=%.1f reason=%s why=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
 						now,
 						(string.gsub(botName, "npc_dota_hero_", "")),
 						tostring(bot._tpLastSkipWhy),
 						skipAgo,
 						tostring(castReason),
+						TpHoldRules.ReasonWhy(castReason),
 						Fu.GetHP(bot),
 						rate or 0,
 						ttd or -1,
