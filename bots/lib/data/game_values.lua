@@ -3106,6 +3106,32 @@ function GameValues.ItemCastRange(itemName, level)
 	return atLevel(GameValues.ItemRange[itemName], level)
 end
 
+-- ItemStack[name]: scripts/npc/items.txt ItemInitialCharges of every item with ItemStackable 1, the charges one
+-- buy adds to a stack the bot holds (#15). Stackable items with no initial charges are left out.
+GameValues.ItemStack = {
+	item_blood_grenade = 1,
+	item_cheese = 1,
+	item_clarity = 1,
+	item_dust = 1,
+	item_enchanted_mango = 1,
+	item_famango = 1,
+	item_flask = 1,
+	item_foragers_health = 1,
+	item_foragers_mana = 1,
+	item_foragers_stats = 1,
+	item_great_famango = 1,
+	item_greater_famango = 1,
+	item_madstone_bundle = 1,
+	item_mutation_tombstone = 1,
+	item_royale_with_cheese = 1,
+	item_smoke_of_deceit = 1,
+	item_stone_of_recall = 2,
+	item_tango = 3,
+	item_tpscroll = 1,
+	item_ward_observer = 1,
+	item_ward_sentry = 1,
+}
+
 -- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's
 -- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).
 GameValues.AbilityValue = {

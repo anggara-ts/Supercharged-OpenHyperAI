@@ -99,3 +99,89 @@ T.test("pause diff: a recipe upgrade made in the pause is priced at its recipe, 
 	T.eq(bought[1].cost, 140)
 	T.eq(bought[1].upgrade, nil)
 end)
+
+T.test("pause diff: a buy into a stack already held counts by its charges (StackBuys)", function()
+	local R = load()
+	-- items.txt (2026-12-11): item_tango ItemInitialCharges 3, item_clarity 1; Magic Stick does not stack.
+	local perBuy = { tango = 3, clarity = 1 }
+	local of = function(name)
+		return perBuy[name]
+	end
+	-- Game 314, t=-73: Earthshaker 95 -> 5 gold and no new item; his Tango 3 -> 6 charges is one Tango bought.
+	local buys = R.StackBuys({ tango = 3, clarity = 1 }, { tango = 6, clarity = 1 }, of)
+	T.eq(buys.tango, 1)
+	T.eq(buys.clarity, nil, "no clarity charge gained")
+	-- Two Tangoes into one stack; a charge eaten (3 -> 2) is no buy; a stick's charges are never counted.
+	T.eq(R.StackBuys({ tango = 3 }, { tango = 9 }, of).tango, 2)
+	T.eq(R.StackBuys({ tango = 3 }, { tango = 2 }, of).tango, nil)
+	T.eq(R.StackBuys({ magic_stick = 2 }, { magic_stick = 10 }, of).magic_stick, nil)
+	-- A Tango with no stack before (a new copy) counts too; Merge keeps the larger of names and charges.
+	T.eq(R.StackBuys({}, { tango = 3 }, of).tango, 1)
+end)
+
+T.test("pause diff: the resume and the settled reads are merged, stacks included (Merge)", function()
+	local R = load()
+	local perBuy = { tango = 3 }
+	local of = function(name)
+		return perBuy[name]
+	end
+	local costs = { boots = 500, blades_of_attack = 450, tango = 90 }
+	local costOf = function(name)
+		return costs[name] or 0
+	end
+	-- Game 314, t=2214: Bloodseeker 1891 -> 942; the resume read had Blades and Boots new, the settled one only the
+	-- Blades (#613 sold the Boots from the stash at t=2215). Both are buys and nothing is unseen.
+	local before = { items = { "phase_boots", "maelstrom" }, charges = {} }
+	local added, gone, seen = R.Merge(before, {
+		{ tag = "resume", items = { "phase_boots", "maelstrom", "blades_of_attack", "boots" }, charges = {} },
+		{ tag = "settled", items = { "phase_boots", "maelstrom", "blades_of_attack" }, charges = {} },
+	}, of)
+	T.eq(table.concat(added, ","), "blades_of_attack,boots")
+	T.eq(#gone, 0)
+	T.eq(seen.boots, "resume")
+	T.eq(seen.blades_of_attack, "resume+settled")
+	local bought = R.Bought(added, 1891, 942, costOf, gone)
+	T.eq(#bought, 2)
+	T.eq(R.Unseen(1891, 942, bought), 0, "the Boots no longer read as unseen spend")
+	-- Two copies in one read and one in the other: two, not three.
+	added = R.Merge({ items = {} }, {
+		{ tag = "resume", items = { "boots", "boots" } },
+		{ tag = "settled", items = { "boots" } },
+	}, of)
+	T.eq(#added, 2)
+	-- Game 314, t=-73: Earthshaker's Tango 3 -> 6 charges, no new name: one Tango, seen by its charges.
+	before = { items = { "tango", "magic_stick" }, charges = { tango = 3 } }
+	added, gone, seen = R.Merge(before, {
+		{ tag = "resume", items = { "tango", "magic_stick" }, charges = { tango = 6 } },
+		{ tag = "settled", items = { "tango", "magic_stick" }, charges = { tango = 6 } },
+	}, of)
+	T.eq(table.concat(added, ","), "tango")
+	T.eq(seen.tango, "resume+settled+stack")
+	bought = R.Bought(added, 95, 5, costOf, gone)
+	T.eq(#bought, 1)
+	T.eq(R.Unseen(95, 5, bought), 0)
+	-- A new Tango copy (3 charges) next to the held one: one buy, not two (names and charges agree).
+	local copyAdded, _, copySeen = R.Merge(before, {
+		{ tag = "settled", items = { "tango", "tango", "magic_stick" }, charges = { tango = 6 } },
+	}, of)
+	T.eq(#copyAdded, 1)
+	T.eq(copySeen.tango, "settled")
+	-- A snapshot without charges (no stack read): names only.
+	added = R.Merge({ items = { "tango" } }, { { tag = "settled", items = { "tango" }, charges = { tango = 6 } } }, of)
+	T.eq(#added, 0)
+	-- Gone items merge as the most copies one read missed (a recipe upgrade's parts).
+	local _, upgradeGone = R.Merge({ items = { "maelstrom", "hyperstone" } }, {
+		{ tag = "resume", items = { "mjollnir" } },
+		{ tag = "settled", items = { "mjollnir" } },
+	}, of)
+	T.eq(table.concat(upgradeGone, ","), "hyperstone,maelstrom")
+end)
+
+T.test("pause diff: the stackable table comes from the game files", function()
+	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+	-- items.txt (2026-12-11): ItemStackable 1 with ItemInitialCharges; Bottle and Magic Stick do not stack.
+	T.eq(GameValues.ItemStack.item_tango, 3)
+	T.eq(GameValues.ItemStack.item_clarity, 1)
+	T.eq(GameValues.ItemStack.item_bottle, nil)
+	T.eq(GameValues.ItemStack.item_magic_stick, nil)
+end)

@@ -12,7 +12,16 @@
 -- gold drop pays for, so "every buy is logged" holds for these too. A bought item the courier already took by then
 -- (Sniper's Tango: `stash=tango` on the courier at the resume, never in his slots) is not seen: the gold the pause
 -- spent beyond the items seen prints as `pause-spend ... unseen=`.
+-- Game 314 (live): the settled report prices what the resume read and the settled read found new (Merge), and a buy
+-- that only added charges to a stack already held (StackBuys); the bought line names the reads (seen=).
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local PauseDiff = {}
+
+-- items.txt (2026-12-11) via game_values.lua: the charges one buy of a stackable item gives (item_tango 3), by full name.
+local STACK = GameValues.ItemStack or {}
+local function PerBuy(short)
+	return STACK["item_" .. short]
+end
 
 -- A think gap with this much more real time than game time is a pause (game time stops while paused).
 PauseDiff.PAUSE_GAP = 2
@@ -127,22 +136,109 @@ function PauseDiff.Changes(before, after)
 	return added, gone
 end
 
+-- Buys that only added charges to a stack the bot already held. Game 314 (t=-73, a pause before the horn): Earthshaker
+-- 95 -> 5 gold with no new item; a Tango (90 gold) bought into the Tango he held shows only as 3 more charges
+-- (items.txt: item_tango ItemStackable 1, ItemInitialCharges 3; unverified that it was a Tango, the log had no charges).
+-- beforeCharges / afterCharges: short name -> charges of all copies held; perBuy(name): the charges one buy gives, nil
+-- for an item that does not stack. Returns name -> whole buys the gained charges make.
+function PauseDiff.StackBuys(beforeCharges, afterCharges, perBuy)
+	local out = {}
+	for name, after in pairs(afterCharges or {}) do
+		local per = perBuy(name)
+		local gained = (after or 0) - ((beforeCharges or {})[name] or 0)
+		if per ~= nil and per > 0 and gained >= per then
+			out[name] = math.floor(gained / per)
+		end
+	end
+	return out
+end
+
+local function Expand(count)
+	local out = {}
+	for name, n in pairs(count) do
+		for _ = 1, n do
+			out[#out + 1] = name
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- The new and gone items over the reads after a pause (the resume read and the settled one), as multisets: per name
+-- the most copies one read found new (or gone); a read's stack buys (StackBuys) count as new copies when they are more
+-- than its new names. Game 314 (t=2214): Bloodseeker's pause Boots were new at the resume and sold from the stash a
+-- second later (#613's pause-refund, gold 942 -> 1444), so the settled diff alone priced only his Blades of Attack and
+-- printed the Boots' 500 gold as pause-spend unseen=499. before: { items =, charges = }; reads: a list of { tag =,
+-- items =, charges = } (charges may be nil); perBuy: as StackBuys. Returns added and gone (sorted names) and seen:
+-- name -> the tags of the reads that found it new ("resume+settled"), with "+stack" when charges counted it.
+function PauseDiff.Merge(before, reads, perBuy)
+	local addMax, goneMax, seen, stacked = {}, {}, {}, {}
+	for _, read in ipairs(reads or {}) do
+		local added, gone = PauseDiff.Changes(before.items, read.items)
+		local count = {}
+		for _, name in ipairs(added) do
+			count[name] = (count[name] or 0) + 1
+		end
+		if before.charges ~= nil and read.charges ~= nil then
+			for name, buys in pairs(PauseDiff.StackBuys(before.charges, read.charges, perBuy)) do
+				if buys > (count[name] or 0) then
+					count[name] = buys
+					stacked[name] = true
+				end
+			end
+		end
+		for name, n in pairs(count) do
+			addMax[name] = math.max(addMax[name] or 0, n)
+			seen[name] = seen[name] ~= nil and (seen[name] .. "+" .. read.tag) or read.tag
+		end
+		local goneCount = {}
+		for _, name in ipairs(gone) do
+			goneCount[name] = (goneCount[name] or 0) + 1
+		end
+		for name, n in pairs(goneCount) do
+			goneMax[name] = math.max(goneMax[name] or 0, n)
+		end
+	end
+	for name in pairs(stacked) do
+		seen[name] = seen[name] .. "+stack"
+	end
+	return Expand(addMax), Expand(goneMax), seen
+end
+
+-- items: short names (a plain list: #613's pause_rebuy.lua reads it); charges: short name -> charges of the stackable
+-- items held (one GetCurrentCharges per stackable item).
 local function Snapshot(bot)
-	local items = {}
+	local items, charges = {}, {}
 	for slot = 0, PauseDiff.LAST_SLOT do
 		local item = bot:GetItemInSlot(slot)
 		if item ~= nil and not item:IsNull() then
-			items[#items + 1] = (string.gsub(item:GetName(), "^item_", ""))
+			local fullName = item:GetName()
+			local short = (string.gsub(fullName, "^item_", ""))
+			items[#items + 1] = short
+			if STACK[fullName] ~= nil then
+				charges[short] = (charges[short] or 0) + (item:GetCurrentCharges() or 0)
+			end
 		end
 	end
-	return { t = DotaTime(), real = RealTime(), gold = bot:GetGold(), items = items }
+	return { t = DotaTime(), real = RealTime(), gold = bot:GetGold(), items = items, charges = charges }
+end
+
+-- The pause-diff line's stack= field: each stack whose charges grew by a buy or more, as name:before->after charges.
+local function StackText(before, now)
+	local parts = {}
+	for name in pairs(PauseDiff.StackBuys(before.charges, now.charges, PerBuy)) do
+		parts[#parts + 1] =
+			string.format("%s:%d->%d", name, (before.charges or {})[name] or 0, (now.charges or {})[name] or 0)
+	end
+	table.sort(parts)
+	return #parts > 0 and table.concat(parts, ",") or "-"
 end
 
 local function Report(bot, when, before, now, paused)
 	local added, gone = PauseDiff.Changes(before.items, now.items)
 	print(
 		string.format(
-			"[SHy-BUY] t=%.0f %s pause-diff when=%s paused=%.0f gold=%d->%d new=%s gone=%s",
+			"[SHy-BUY] t=%.0f %s pause-diff when=%s paused=%.0f gold=%d->%d new=%s gone=%s stack=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			when,
@@ -150,7 +246,8 @@ local function Report(bot, when, before, now, paused)
 			before.gold,
 			now.gold,
 			#added > 0 and table.concat(added, ",") or "-",
-			#gone > 0 and table.concat(gone, ",") or "-"
+			#gone > 0 and table.concat(gone, ",") or "-",
+			StackText(before, now)
 		)
 	)
 	if when ~= "settled" then
@@ -175,11 +272,20 @@ local function Report(bot, when, before, now, paused)
 		end
 		return parts
 	end
+	-- What the resume read found new counts too: an item sold or moved off the bot before this read (#613's stash sale,
+	-- the courier) was still bought with the gold the resume read already missed.
+	local reads = {}
+	if before.resumeItems ~= nil then
+		reads[#reads + 1] = { tag = "resume", items = before.resumeItems, charges = before.resumeCharges }
+	end
+	reads[#reads + 1] = { tag = "settled", items = now.items, charges = now.charges }
+	local seen
+	added, gone, seen = PauseDiff.Merge(before, reads, PerBuy)
 	local bought = PauseDiff.Bought(added, before.gold, goldAfter, costOf, gone, partsOf)
 	for _, buy in ipairs(bought) do
 		print(
 			string.format(
-				"[SHy-BUY] t=%.0f %s bought %s via=pause for=%s gold=%d cost=%d paused=%.0f upgrade=%s",
+				"[SHy-BUY] t=%.0f %s bought %s via=pause for=%s gold=%d cost=%d paused=%.0f upgrade=%s seen=%s",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				buy.name,
@@ -187,7 +293,8 @@ local function Report(bot, when, before, now, paused)
 				now.gold,
 				buy.cost,
 				paused,
-				buy.upgrade or "-"
+				buy.upgrade or "-",
+				seen[buy.name] or "-"
 			)
 		)
 	end
@@ -225,6 +332,8 @@ function PauseDiff.Watch(bot)
 		local paused = (now.real - last.real) - (now.t - last.t)
 		pcall(Report, bot, "resume", last, now, paused)
 		last.goldResume = now.gold
+		last.resumeItems = now.items
+		last.resumeCharges = now.charges
 		bot._pauseDiffPending = { before = last, at = now.t + PauseDiff.PAUSE_SETTLE, paused = paused }
 	end
 end

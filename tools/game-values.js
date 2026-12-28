@@ -273,6 +273,26 @@ function itemCastRanges(folder) {
 	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
 }
 
+// items.txt: every item with ItemStackable 1 and the charges one buy of it gives (ItemInitialCharges), written as
+// ItemStack[name] (#15: a pause buy that stacks into a held Tango shows only as more charges on it). A stackable item
+// with no ItemInitialCharges (the River Vials) is left out. Set here, next to its reader, so other branches' MANIFEST
+// entries merge cleanly.
+MANIFEST.itemStack = { stackKey: "ItemStackable", chargesKey: "ItemInitialCharges" };
+
+// ItemStack: name -> ItemInitialCharges of each stackable item in items.txt.
+function itemStackTable(folder) {
+	const file = path.join(npcDir(folder), "items.txt");
+	const items = fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {};
+	const out = {};
+	for (const name of Object.keys(items).sort()) {
+		const item = items[name];
+		if (!item || typeof item !== "object" || numbers(item[MANIFEST.itemStack.stackKey]) !== 1) continue;
+		const charges = numbers(item[MANIFEST.itemStack.chargesKey]);
+		if (typeof charges === "number" && charges > 0) out[name] = charges;
+	}
+	return out;
+}
+
 // npc_abilities.txt: AbilityValues keys of non-hero abilities that the code reads, written as AbilityValue[name][key]
 // (#388: the Tormentor's shield, for the defend objective hold). Set here, next to its reader, so other branches'
 // MANIFEST entries merge cleanly.
@@ -445,6 +465,10 @@ function render(folder, data, stats) {
 		"function GameValues.ItemCastRange(itemName, level)",
 		"\treturn atLevel(GameValues.ItemRange[itemName], level)",
 		"end",
+		"",
+		"-- ItemStack[name]: scripts/npc/items.txt ItemInitialCharges of every item with ItemStackable 1, the charges one",
+		"-- buy adds to a stack the bot holds (#15). Stackable items with no initial charges are left out.",
+		...luaAssign("ItemStack", itemStackTable(folder)),
 		"",
 		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
 		"-- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).",
