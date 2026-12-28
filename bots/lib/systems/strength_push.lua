@@ -450,29 +450,6 @@ local function LogCompare(state, team, now, why, i)
 		)
 	end
 end
--- A committed Tormentor call holds the strength push (#495, game 306; TormentorTp.CommitBy / TormentorRules.CommitHolds):
--- no window starts (why=start) and a window that is on takes no bot on the call (why=join). Log, every 10s per team:
--- [SHy-PUSH] strength-hold why=tormentor-call at=start|join by=<the committed bot> secs=<since the commit>
-function StrengthPush.TormentorHold(state, team, now, at)
-	local by, secs = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").CommitBy(now)
-	if by == nil then
-		return false
-	end
-	if now >= (state.tormentorHoldLogAt or -999) then
-		state.tormentorHoldLogAt = now + 10
-		print(
-			string.format(
-				"[SHy-PUSH] t=%.0f %s strength-hold why=tormentor-call at=%s by=%s secs=%.0f",
-				now,
-				TeamName(team),
-				at,
-				ShortName(by),
-				secs
-			)
-		)
-	end
-	return true
-end
 local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
@@ -539,12 +516,12 @@ local function TickTeam(bot)
 			ok, why = false, "roshan-first"
 		end
 	end
+	-- A committed Tormentor call first (#495 game 306, TormentorTp.StrengthHold).
+	if ok and require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").StrengthHold(team, now, "start") then
+		ok, why = false, "tormentor-call"
+	end
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
-	end
-	-- A committed Tormentor call first (#495 game 306, TormentorTp.CommitBy).
-	if ok and StrengthPush.TormentorHold(state, team, now, "start") then
-		ok, why = false, "tormentor-call"
 	end
 	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
 	if ok and pick == nil then
@@ -600,6 +577,13 @@ local function Joins(bot, lane, everyone)
 	-- Push.GetPushDesire returns none for these; the floor must not override them: a bot at Roshan, or one that
 	-- defends a lane (its defend mode active). A lane that needs defending ends the window (StrengthRules.EndWhy).
 	if Fu.IsDoingRoshan(bot) then
+		return false
+	end
+	-- Nor a bot on a committed Tormentor call (#495 game 306, TormentorTp.StrengthHold).
+	if
+		bot.tormentor_state == true
+		and require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").StrengthHold(GetTeam(), DotaTime(), "join")
+	then
 		return false
 	end
 	local mode = bot:GetActiveMode()
@@ -662,10 +646,6 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		return baseDesire
 	end
 	local now = DotaTime()
-	-- A bot on a committed Tormentor call is not taken by a window that is on already (#495 game 306).
-	if bot.tormentor_state == true and StrengthPush.TormentorHold(state, GetTeam(), now, "join") then
-		return baseDesire
-	end
 	local floor = StrengthPush.FLOOR
 	local retreat = bot._retreatFinalDesire
 	if retreat ~= nil and now - (retreat.t or -999) <= 1 and (retreat.d or 0) >= 0.2 then

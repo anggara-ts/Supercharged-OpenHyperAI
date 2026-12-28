@@ -1630,7 +1630,8 @@ T.test("strength push: a TP for a committed call holds the push and its joins (g
 	T.eq(secs, 4)
 	local state = StrengthPush.State(GetTeam())
 	Stub.printed = {}
-	T.ok(StrengthPush.TormentorHold(state, GetTeam(), 2668, "start"), "no window starts")
+	TormentorTp.holdLogAt = {}
+	T.ok(TormentorTp.StrengthHold(GetTeam(), 2668, "start"), "no window starts")
 	local mateName = (string.gsub(mate:GetUnitName(), "npc_dota_hero_", ""))
 	local logged = false
 	for _, line in ipairs(Stub.printed) do
@@ -1643,7 +1644,7 @@ T.test("strength push: a TP for a committed call holds the push and its joins (g
 	end
 	T.ok(logged, "[SHy-PUSH] strength-hold line naming " .. mateName)
 	mate.tormentor_state = false
-	T.ok(not StrengthPush.TormentorHold(state, GetTeam(), 2670, "start"), "the call ended at t=2670: free")
+	T.ok(not TormentorTp.StrengthHold(GetTeam(), 2670, "start"), "the call ended at t=2670: free")
 	-- A window that is on already takes no bot on the call.
 	state.active, state.lane, state.kind, state.lastTick, state.startedAt = true, 2, "late-even", 2668, 2600
 	bot._level = 20 -- a joiner is level 6+ (Joins)

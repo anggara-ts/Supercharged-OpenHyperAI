@@ -108,6 +108,31 @@ function M.CommitBy(now)
 	return nil
 end
 
+-- The strength push's hold (bots/lib/systems/strength_push.lua: no window starts, at=start, and a window that is on
+-- takes no bot on the call, at=join): true while a commit holds (M.CommitBy). Log, every 10s per team:
+-- [SHy-PUSH] strength-hold why=tormentor-call at=start|join by=<the committed bot> secs=<since the commit>
+M.holdLogAt = {}
+function M.StrengthHold(team, now, at)
+	local by, secs = M.CommitBy(now)
+	if by == nil then
+		return false
+	end
+	if now >= (M.holdLogAt[team] or -999) then
+		M.holdLogAt[team] = now + 10
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s strength-hold why=tormentor-call at=%s by=%s secs=%.0f",
+				now,
+				team == TEAM_RADIANT and "radiant" or "dire",
+				at,
+				HeroName(by),
+				secs
+			)
+		)
+	end
+	return true
+end
+
 -- Every think: while the stamped TP channels, read every CHECK_EVERY seconds whether the call still needs it
 -- (Rules.TpCancelWhy, held Rules.TpCancelHeld). A cancel clears the bot's actions, then moves it 300 toward our
 -- fountain: a move order alone did not end a bot's TP (#328's team-fight cancel, 6 of 6 `tp-cancel-result
