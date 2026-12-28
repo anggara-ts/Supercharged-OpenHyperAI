@@ -12466,10 +12466,12 @@ end
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|finish|stalled|out|timeout phase=start|walk: the walk-out is not
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|finish|switch|stalled|out|timeout phase=start|walk:
+-- the walk-out is not
 -- started (start) or ends (walk), so the items, Last Stand and the hero's spells run on this think
 -- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); finish: its
--- finish hold on a low tower keeps it hitting (Usage.DeflectFinishYield); stalled: three
+-- finish hold on a low tower keeps it hitting (Usage.DeflectFinishYield); switch: the team's fresh lane switch at this
+-- T3 keeps it hitting (Usage.DeflectSwitchYield); stalled: three
 -- stalled seconds; out / timeout: it got past the exit distance, or its time ran out. Once per walk-out: the hold is
 -- gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
@@ -12525,6 +12527,11 @@ function Usage.WalkAfterDeflect(force)
 	-- (Usage.DeflectFinishYield, #87 game 244 fix), and its mode hold with it.
 	if walk.from ~= nil and not walk.waiting and Usage.DeflectFinishYield(tower, walk.from, "walk") then
 		Usage.EndDeflectWalk("finish", "walk", dist)
+		return false
+	end
+	-- ... and for the team's fresh lane switch at this T3 (Usage.DeflectSwitchYield, headless game 291).
+	if walk.from ~= nil and not walk.waiting and Usage.DeflectSwitchYield(tower) then
+		Usage.EndDeflectWalk("switch", "walk", dist)
 		return false
 	end
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
@@ -13203,6 +13210,18 @@ end
 -- A back-off walk-out (no creep to click) yields to this bot's finish hold on the tower: under 25% HP, two or more of
 -- our other heroes at it, and the bot outlives its shots until it falls (push.lua Push.FinishDeflectYieldNow, which
 -- prints [SHy-PUSH] deflect-yield; #87 game 244 fix, the maintainer's default of 2026-12-24). True: no walk-out.
+-- A back-off walk-out (no creep to click) yields to the team's fresh lane switch at this T3 (push.lua
+-- Push.LaneSwitchDeflectYield, which prints [SHy-PUSH] lane-switch-yield why=deflect): in a push mode on the switch's
+-- lane, while this bot's tower damage check on it passes (the maintainer's "keep the tower damage check for the decision
+-- whether to switch lane or back off", #614). Headless game 291 t=2547-2555: with no creep of ours the T3 shot each hero
+-- in turn and each walked out (`tower-deflect-walk from=no-creep`, Bloodseeker at HP 0.86-0.95, Necrophos at 1.00), so
+-- the T3 at 1822 HP took no damage in the switch's 30 s. True: no walk-out.
+function Usage.DeflectSwitchYield(tower)
+	if not tower:IsTower() then
+		return false
+	end
+	return require(GetScriptDirectory() .. "/lib/systems/push").LaneSwitchDeflectYield(bot, tower)
+end
 function Usage.DeflectFinishYield(tower, from, phase)
 	local hold = bot._finishHold
 	if hold == nil or hold.tower ~= tower then
@@ -13638,6 +13657,11 @@ function Usage.BackOffTower(tower, why)
 	-- skip line; Usage.DeflectFinishYield, #87 game 244 fix).
 	if Usage.DeflectFinishYield(tower, why, "start") then
 		return "finish"
+	end
+	-- The team's fresh lane switch at this T3 whose tower damage check this bot passes: no walk-out, the push hits it
+	-- (walk=switch on the skip line; Usage.DeflectSwitchYield).
+	if Usage.DeflectSwitchYield(tower) then
+		return "switch"
 	end
 	local now = DotaTime()
 	-- A walk-out on this tower just ended stalled (LaneTowerRules.DeflectWalkGiveUp): the mode acts for

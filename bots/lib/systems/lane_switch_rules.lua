@@ -139,6 +139,43 @@ function LaneSwitchRules.Go(s)
 	return true, "ok"
 end
 
+-- Headless game 291 (build f8ada09) t=2546-2567: Bloodseeker's switch 3->2 sent four of ours (5 enemies dead but one,
+-- Aegis) at the Radiant mid T3 with no creeps, `lane-switch-go towerHp=1822` on all 16 go lines: the T3 took no damage.
+-- Three things kept them off it while the switch was fresh, and the T3 fell only at t=2759:
+--   1. the tower-deflect walk-out (ability_item_usage_generic.lua Usage.BackOffTower, `tower-deflect-walk
+--      from=no-creep`): with no creep of ours the T3 shoots a hero, and each hero it shot walked out (Bloodseeker at HP
+--      0.86-0.95 t=2547, 2551, 2555; Necrophos at 1.00 t=2550, right after his one `step=hit-target`);
+--   2. the team's step-out note (`front-hold` / `hit-unit-skip why=group-step-out`): Puck (0.57) and Earthshaker (0.33)
+--      stepped out on their own HP, and that held the healthy two out of reach too;
+--   3. the team's push lane: the window that restarted at t=2553 kept lane 1 (`window-lane why=restart-kept`), and at
+--      t=2566 the lane pick by the lane fronts (Push.WhichLaneToPush: our mid wave had died) took another lane, so
+--      `push-gate lane=2 why=not-team-lane / lock-other-lane` sent them to-front elsewhere at age 20 of KEEP_SECONDS.
+-- GoHolds answers 1 and 2, TeamLane answers 3.
+
+-- The team's push lane while a switch is fresh and its T3 stands, or nil (the window's lane or the lane pick then).
+function LaneSwitchRules.TeamLane(record, now, standing)
+	if not LaneSwitchRules.Fresh(record, now) or not standing or record.lane == nil then
+		return nil
+	end
+	return record.lane
+end
+
+-- Does the fresh switch's go keep this bot at its T3, over the team's step-out note and the tower-deflect walk-out?
+-- s: Go's fields, plus damageOk: this bot's own tower damage check read now (TowerDamageOk on the heroes at the T3,
+-- maintainer 2026-12-28: "keep the tower damage check for the decision whether to switch lane or back off"; nil: not
+-- read, the T3 unseen, the switch's answer is kept). A bot that fails it backs off as before; so does one that stepped
+-- out on its own HP (the push's own step-out is not asked). Returns ok, why ("ok", Go's refusals, "tower-damage").
+function LaneSwitchRules.GoHolds(s)
+	local ok, why = LaneSwitchRules.Go(s)
+	if not ok then
+		return false, why
+	end
+	if s.damageOk == false then
+		return false, "tower-damage"
+	end
+	return true, "ok"
+end
+
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
 -- t3Standing, seen, protected, dist (from the held tower) } (LaneSwitchRules.Candidate); avoid: a lane not to go back to
 -- (the fresh team record's from, while the team is on the record's lane: without the old own-creeps gate a bot at the

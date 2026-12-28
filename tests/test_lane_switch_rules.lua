@@ -308,3 +308,70 @@ T.test("lane switch: the tower damage check decides between switching and backin
 	T.ok(not none)
 	T.eq(noFall, nil)
 end)
+
+-- Headless game 291 (build f8ada09) t=2546-2567: Bloodseeker's switch 3->2 at the Radiant mid T3 (towerHp=1822), four
+-- of ours, one enemy alive. The record is { lane = 2, from = 3, at = 2546 }.
+T.test("lane switch: the fresh switch is the team's push lane for 30 s (headless game 291 t=2553, t=2566)", function()
+	local R = rules()
+	local record = { lane = 2, from = 3, at = 2546 }
+	T.eq(R.TeamLane(record, 2553, true), 2, "age 7: the window restart does not keep lane 1")
+	T.eq(R.TeamLane(record, 2566, true), 2, "age 20: the lane-front pick does not move the team off lane 2")
+	T.eq(R.TeamLane(record, 2546 + R.KEEP_SECONDS + 1, true), nil, "after 30 s the lane pick decides again")
+	T.eq(R.TeamLane(record, 2566, false), nil, "the T3 fell")
+	T.eq(R.TeamLane(nil, 2566, true), nil, "no switch")
+end)
+
+T.test("lane switch: the go keeps a bot that passes its own tower damage check (headless game 291)", function()
+	local R = rules()
+	local record = { lane = 2, from = 3, at = 2546 }
+	-- The T3 (npc_units.txt tier 3: 170-174 damage every 0.9 s, about 191 per second before armor), 1822 HP, the
+	-- group's 428 per second (`tower-no-creep-hold groupDps=428`): 4.3 s, 191 x 4.3 / 4 = 203 taken by each of four.
+	-- Bloodseeker's HP is not in the log; 1500 (unverified) leaves 900 at the 60% share.
+	local ok, fallSecs, taken = R.TowerDamageOk({
+		towerHp = 1822,
+		groupDps = 428,
+		heroes = 4,
+		towerDps = 191,
+		health = 1500,
+		hpShare = 0.6,
+	})
+	T.ok(ok)
+	T.near(fallSecs, 4.26, 0.01)
+	T.near(taken, 203, 1)
+	local function holds(over)
+		local s = { record = record, now = 2550, lane = 2, isTarget = true, seen = true, protected = false }
+		s.damageOk = ok
+		for key, value in pairs(over or {}) do
+			s[key] = value
+		end
+		return select(2, R.GoHolds(s))
+	end
+	T.eq(holds(), "ok", "t=2550: Necrophos at 1.00 HP stays on the T3, no deflect walk-out or group step-out")
+	T.eq(holds({ now = 2566 }), "ok", "age 20: still")
+	T.eq(holds({ damageOk = false }), "tower-damage", "a bot that fails its own damage check backs off as before")
+	T.eq(holds({ damageOk = nil, seen = false }), "ok", "an unseen T3: the switch's answer stands")
+	T.eq(holds({ protected = true }), "protected", "a seen read with the protection back on")
+	T.eq(holds({ lane = 1 }), "other", "a push on another lane")
+	T.eq(holds({ now = 2546 + R.KEEP_SECONDS + 1 }), "none", "the switch ran out")
+end)
+
+T.test("front walk hold: the switch's T3 keeps the push, an own step-out holds (headless game 291)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	-- t=2546: Earthshaker and Necrophos `step=to-front dist=3013/3194` from the T3 they had just been sent to; t=2566 Puck
+	-- and Necrophos `to-front dist=6161/5741`. Four of ours there.
+	local s = { window = false, alliesNear = 4, othersNear = 3, switchGo = true, switchTargetDist = 1103 }
+	T.eq(P.FrontWalkHold(s), "switch", "no walk to our lane front")
+	s.groupSince, s.groupTowerDist = 2, 1109
+	T.eq(P.FrontWalkHold(s), "switch", "a teammate's step-out at that T3 does not hold this bot")
+	s.ownSince = 1
+	T.eq(P.FrontWalkHold(s), "step-out", "its own step-out (Puck 0.57, Earthshaker 0.33) still holds it")
+	s.ownSince = nil
+	s.othersNear = 1
+	T.eq(P.FrontWalkHold(s), "group-back", "the others left: it walks back with them")
+	s.othersNear, s.switchTargetDist, s.groupSince, s.groupTowerDist = 3, 2500, nil, nil
+	T.eq(P.FrontWalkHold(s), nil, "far from the T3: the walk runs")
+	s.switchGo, s.switchTargetDist = false, nil
+	s.groupSince, s.groupTowerDist = 2, 1109
+	T.eq(P.FrontWalkHold(s), "group-step-out", "no switch: the team's step-out holds as before")
+end)

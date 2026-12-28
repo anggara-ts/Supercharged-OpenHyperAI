@@ -1480,7 +1480,8 @@ end
 -- window (a window runs on this lane), windowTargetDist (bot to the
 -- window's target building, nil: none), alliesNear (ours within 1600, the bot counted), ownSince (seconds since this
 -- bot's step-out on this lane, nil: none), groupSince / groupTowerDist (the team's last step-out on this lane and the bot's
--- distance to its tower). Returns "finish" or "window" (no walk: the push goes on at the target), "step-out" or
+-- distance to its tower), switchGo / switchTargetDist (the team's fresh lane switch keeps this bot at its T3, and the
+-- bot's distance to it). Returns "finish", "window" or "switch" (no walk: the push goes on at the target), "step-out" or
 -- "group-step-out" (hold out of the tower's reach), or nil (walk). Choices, not game data.
 PushRules.FRONT_HOLD_SECONDS = 8
 PushRules.FRONT_HOLD_RANGE = 2000
@@ -1522,6 +1523,16 @@ function PushRules.FrontWalkHold(s)
 			return "group-back"
 		end
 		return "step-out"
+	end
+	-- The team's fresh lane switch keeps this bot at its T3 (switchGo: LaneSwitchRules.GoHolds, switchTargetDist: to
+	-- that T3; headless game 291 t=2546 and t=2566, Earthshaker, Necrophos and Puck walked 3000-6000 to our lane front
+	-- from the switch's T3): "switch", no walk, the push goes on there as in a window. The team's step-out note does not
+	-- hold it (the caller drops the note at that T3); this bot's own step-out above still does.
+	if s.switchGo and s.switchTargetDist ~= nil and s.switchTargetDist <= PushRules.FRONT_HOLD_RANGE then
+		if tooFewToPush then
+			return "group-back"
+		end
+		return "switch"
 	end
 	if
 		s.groupSince ~= nil
