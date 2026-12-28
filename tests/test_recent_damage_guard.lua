@@ -70,7 +70,7 @@ T.test("recent hero damage: our heroes ask the engine, an enemy hero gets false,
 	T.eq(value, false)
 	T.eq(#lines("refused-read"), 2, "a new call site prints once")
 	T.eq(calls.n, 3, "the probe budget (PROBE_SITES = 1) is spent: engine=-")
-	T.ok(string.find(lines("refused-read")[2], "engine=-$") ~= nil, lines("refused-read")[2])
+	T.ok(string.find(lines("refused-read")[2], "engine=%-$") ~= nil, lines("refused-read")[2])
 	T.eq(Guard.count, 5)
 	T.eq(#lines("WasRecentlyDamagedByAnyHero summary refused=1 sites=1 probes=1 probeTrue=1"), 1, "first summary")
 
