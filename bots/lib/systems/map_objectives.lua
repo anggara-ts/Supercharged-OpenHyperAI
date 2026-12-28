@@ -1593,11 +1593,21 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 	if not wisdomClaimed then
 		local locs = MapObjectives.GetWisdomShrineLocations()
 		local loc, dist = MapObjectives.PickWisdomForBot(bot, locs)
+		-- On the shrine during a trip but unable to act (queued orders, a cast): the mode's Think doesn't run, so the
+		-- stand is stepped here (MapObjectives.WisdomStandStep; game 284 t=1687-1691, Invoker).
+		if
+			bot._wisdomTrip ~= nil
+			and loc ~= nil
+			and dist <= RuneRules.WISDOM_STAND
+			and ok
+			and Utils.CanNotUseAction
+			and Utils.CanNotUseAction(bot)
+		then
+			pcall(MapObjectives.WisdomStandStep, bot)
+		end
 		local maxWalk = MapObjectives.MaxWalk(bot, true)
 		local arrive = MapObjectives.ArriveEarlyForDistance(dist, bot)
-		-- A stand already running on the shrine (ThinkObjective's clock) finishes its countdown (RuneRules.WisdomTrip).
-		local stood = bot._wisdomStandSince ~= nil and DotaTime() - bot._wisdomStandSince or nil
-		local inWisdom, etaW = MapObjectives.InMarkWindow(wInterval, arrive, RuneRules.WisdomStayAfter(dist, stood))
+		local inWisdom, etaW = MapObjectives.InMarkWindow(wInterval, arrive, RuneRules.WisdomStayAfter(dist))
 		local cantArrive = false
 		local windowEnd = false
 		-- Only go when the walk fits the window (it closes 8s after the mark). Game 039, 21:00: Tusk said
@@ -1605,7 +1615,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 		if inWisdom and loc ~= nil and type(etaW) == "number" then
 			local travel = dist / math.max(250, bot:GetCurrentMovementSpeed())
 			local markKey = math.floor(DotaTime() / wInterval + (etaW > 0 and 1 or 0))
-			local trip = RuneRules.WisdomTrip(dist, travel, etaW, stood)
+			local trip = RuneRules.WisdomTrip(dist, travel, etaW)
 			if trip == "window" then
 				-- The window closes now (game 068 t=428: a bot on the shrine read cant-arrive travel=0 eta=-8).
 				inWisdom = false
@@ -2251,6 +2261,73 @@ function MapObjectives.LotusMainRoom(bot, freeSlots, dist)
 	return type(dist) == "number" and dist <= RuneRules.LOTUS_AREA and MapObjectives.HasLotusStackInMain(bot)
 end
 
+-- One step of the stand on the shrine (within RuneRules.WISDOM_STAND): the stand clock, its XP baseline, and the
+-- taken / covered line once it is done. ThinkObjective runs it, and the trip's desire too while the bot can't act
+-- (MapObjectives.ConsiderObjectiveDesireRaw): game 284 t=1687-1691, Invoker stood on the shrine with three queued
+-- orders that held every mode's Think (`[SHy-STUCK] queue-cleared` at t=1691); the engine paid him (`XP Fountain: Unit
+-- npc_dota_hero_invoker gains 800 XP`) before his stand clock started, and the trip ended `give-up why=window dist=139
+-- late=13` with no taken line.
+function MapObjectives.WisdomStandStep(bot)
+	local now = DotaTime()
+	-- The bot handle has no GetCurrentXP (game 069: 3 stands printed covered xp=+0; the [SHy-API] dump lists only
+	-- GetXPNeededToLevel), so the gain is read from the XP still needed to level and the level (RuneRules.XpGain).
+	local xp = { needed = bot:GetXPNeededToLevel(), level = bot:GetLevel() }
+	local interval = MapObjectives.WisdomInterval()
+	local mark = RuneRules.WisdomStandMark(now, interval)
+	local standFrom = RuneRules.WisdomStandFrom(bot._wisdomStandSince, mark, now)
+	if bot._wisdomStandSince == nil or standFrom ~= bot._wisdomStandSince then
+		-- First think on the shrine, or the mark passed while standing: the clock and the XP baseline start
+		-- now, so creep XP from before the mark doesn't read as the shrine's.
+		-- [SHy-WISDOM] early xp=+N: what a stand gained before the mark (games 083-085 printed 203-679 there as
+		-- `taken ... late=419`: the previous mark's XP left at the shrine, or creep XP; creeps= tells them apart).
+		local before = bot._wisdomXpAtStand
+		if bot._wisdomStandSince ~= nil and before ~= nil then
+			local earlyGain, earlyLevel = RuneRules.XpGain(before.needed, before.level, xp.needed, xp.level)
+			pcall(
+				print,
+				string.format(
+					"[SHy-WISDOM] t=%.0f %s early xp=+%d lvlup=%s stood=%.1f creeps=%d",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					earlyGain,
+					earlyLevel and "yes" or "no",
+					now - bot._wisdomStandSince,
+					#(bot:GetNearbyLaneCreeps(1200, true) or {}) + #(bot:GetNearbyNeutralCreeps(1200) or {})
+				)
+			)
+		end
+		bot._wisdomStandSince = standFrom
+		bot._wisdomXpAtStand = xp
+	else
+		local start = bot._wisdomXpAtStand
+		local gain, leveled = 0, false
+		if start ~= nil then
+			gain, leveled = RuneRules.XpGain(start.needed, start.level, xp.needed, xp.level)
+		end
+		-- The stand runs the countdown out; a small gain doesn't end it (RuneRules.WisdomStandDone).
+		local done, label = RuneRules.WisdomStandDone(now - bot._wisdomStandSince, gain, leveled)
+		if mark >= interval and now >= mark and done then
+			bot._wisdomClaimedMark = mark
+			pcall(
+				print,
+				string.format(
+					"[SHy-WISDOM] t=%.0f %s %s xp=+%d min=%d lvlup=%s stood=%.1f late=%.0f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					-- covered: stood the countdown out with a gain under min (the shrine's payout can't be read)
+					label,
+					gain,
+					RuneRules.WISDOM_BIG_XP,
+					leveled and "yes" or "no",
+					now - bot._wisdomStandSince,
+					now - mark
+				)
+			)
+			bot._wisdomStandSince = nil
+			bot._wisdomXpAtStand = nil
+		end
+	end
+end
 function MapObjectives.ThinkObjective(bot, loc, kind)
 	if bot == nil or loc == nil then
 		return false
@@ -2311,65 +2388,7 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 			end
 			return true
 		end
-		local now = DotaTime()
-		-- The bot handle has no GetCurrentXP (game 069: 3 stands printed covered xp=+0; the [SHy-API] dump lists only
-		-- GetXPNeededToLevel), so the gain is read from the XP still needed to level and the level (RuneRules.XpGain).
-		local xp = { needed = bot:GetXPNeededToLevel(), level = bot:GetLevel() }
-		local interval = MapObjectives.WisdomInterval()
-		local mark = RuneRules.WisdomStandMark(now, interval)
-		local standFrom = RuneRules.WisdomStandFrom(bot._wisdomStandSince, mark, now)
-		if bot._wisdomStandSince == nil or standFrom ~= bot._wisdomStandSince then
-			-- First think on the shrine, or the mark passed while standing: the clock and the XP baseline start
-			-- now, so creep XP from before the mark doesn't read as the shrine's.
-			-- [SHy-WISDOM] early xp=+N: what a stand gained before the mark (games 083-085 printed 203-679 there as
-			-- `taken ... late=419`: the previous mark's XP left at the shrine, or creep XP; creeps= tells them apart).
-			local before = bot._wisdomXpAtStand
-			if bot._wisdomStandSince ~= nil and before ~= nil then
-				local earlyGain, earlyLevel = RuneRules.XpGain(before.needed, before.level, xp.needed, xp.level)
-				pcall(
-					print,
-					string.format(
-						"[SHy-WISDOM] t=%.0f %s early xp=+%d lvlup=%s stood=%.1f creeps=%d",
-						now,
-						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-						earlyGain,
-						earlyLevel and "yes" or "no",
-						now - bot._wisdomStandSince,
-						#(bot:GetNearbyLaneCreeps(1200, true) or {}) + #(bot:GetNearbyNeutralCreeps(1200) or {})
-					)
-				)
-			end
-			bot._wisdomStandSince = standFrom
-			bot._wisdomXpAtStand = xp
-		else
-			local start = bot._wisdomXpAtStand
-			local gain, leveled = 0, false
-			if start ~= nil then
-				gain, leveled = RuneRules.XpGain(start.needed, start.level, xp.needed, xp.level)
-			end
-			-- The stand runs the countdown out; a small gain doesn't end it (RuneRules.WisdomStandDone).
-			local done, label = RuneRules.WisdomStandDone(now - bot._wisdomStandSince, gain, leveled)
-			if mark >= interval and now >= mark and done then
-				bot._wisdomClaimedMark = mark
-				pcall(
-					print,
-					string.format(
-						"[SHy-WISDOM] t=%.0f %s %s xp=+%d min=%d lvlup=%s stood=%.1f late=%.0f",
-						now,
-						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-						-- covered: stood the countdown out with a gain under min (the shrine's payout can't be read)
-						label,
-						gain,
-						RuneRules.WISDOM_BIG_XP,
-						leveled and "yes" or "no",
-						now - bot._wisdomStandSince,
-						now - mark
-					)
-				)
-				bot._wisdomStandSince = nil
-				bot._wisdomXpAtStand = nil
-			end
-		end
+		MapObjectives.WisdomStandStep(bot)
 		-- Covering the shrine is enough. An attack or a spell does not cancel it: fight from the spot.
 		MapObjectives.StandFight(bot, loc, RuneRules.WISDOM_STAND, "wisdom")
 		return true

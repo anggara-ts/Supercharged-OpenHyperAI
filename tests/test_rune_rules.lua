@@ -160,21 +160,6 @@ T.test("rune rules: wisdom shrine trip and stand", function()
 	T.eq(R.WisdomStayAfter(140), R.WISDOM_STAY + R.WISDOM_LATE_STAND, "on the shrine: the longer window")
 	T.eq(R.WisdomStayAfter(2000), R.WISDOM_STAY, "elsewhere: the 8s window")
 	T.ok(R.WISDOM_LATE_STAND > R.WISDOM_COVER, "the late stand fits a whole stand")
-	-- Game 284 t=1693: Invoker's stand began at late 11 (queued orders kept him off it until t=1691) and the late stand
-	-- cut it at 12.5 (`give-up why=window dist=139 late=13`). A running stand finishes its countdown, no longer.
-	T.eq(R.WisdomTrip(139, 0.4, -12.6, 1.6), "go", "stand running 1.6s past the late stand: finish it")
-	T.eq(R.WisdomTrip(139, 0.4, -15.9, 3.4), "go", "3.4s into the stand: still finishing")
-	T.eq(R.WisdomTrip(139, 0.4, -16, R.WISDOM_COVER), "window", "the stand ran out: window")
-	T.eq(R.WisdomTrip(139, 0.4, -12.6, nil), "window", "on the shrine with no stand: window")
-	T.eq(R.WisdomTrip(139, 0.4, -40, 300), "window", "an old stand clock does not hold the trip")
-	T.eq(R.WisdomTrip(300, 1, -12.6, 1.6), "window", "off the shrine a stand clock does not count")
-	T.eq(
-		R.WisdomStayAfter(139, 1.6),
-		R.WISDOM_STAY + R.WISDOM_LATE_STAND + R.WISDOM_COVER,
-		"running stand: room to end"
-	)
-	T.eq(R.WisdomStayAfter(139, 300), R.WISDOM_STAY + R.WISDOM_LATE_STAND, "an old stand clock: the late stand only")
-	T.eq(R.WisdomStayAfter(2000, 1.6), R.WISDOM_STAY, "elsewhere a stand clock does not count")
 	-- The mark a stand is for: the next one from 40s before it (games 083-085: `taken ... late=419` before the mark).
 	T.eq(R.WisdomStandMark(836, 420), 840, "4s before the 14:00 mark: that mark")
 	T.eq(R.WisdomStandMark(844, 420), 840, "after the mark: that mark")
