@@ -960,7 +960,12 @@ function X.ReadAcks()
 		if member ~= nil and member:IsAlive() then
 			local isHere = GetUnitToLocationDistance(member, tormentorWaitingLocation) <= 1600
 				or GetUnitToLocationDistance(member, tormentorLocation) <= 900
-			local coming = member:IsBot() and member:GetActiveMode() == BOT_MODE_ASSEMBLE_WITH_HUMANS
+			-- Or finishing its camp under farm's hold for the call (TakeRules.FinishComing).
+			local coming = member:IsBot()
+				and (
+					member:GetActiveMode() == BOT_MODE_ASSEMBLE_WITH_HUMANS
+					or X.TakeRules.FinishComing(member._tormentorFinishAt, now)
+				)
 			if isHere then
 				here = here + 1
 			end

@@ -1653,3 +1653,56 @@ T.test("strength push: a TP for a committed call holds the push and its joins (g
 	bot.tormentor_state = true
 	T.eq(StrengthPush.LaneDesire(bot, 2, 0.3), 0.3, "on the committed call it keeps its own push desire")
 end)
+
+T.test("tormentor rules: farm holds once the call is made for the bot, and a finishing bot is coming", function()
+	local _, R = load()
+	-- Headless 306 t=2653-2670: Bloodseeker and Puck picked camps on a running call.
+	T.ok(R.FarmHoldOn(true, 2653), "the call is on and its acks run")
+	T.ok(not R.FarmHoldOn(true, nil), "a call that waits for busy or dead allies holds no farm")
+	T.ok(not R.FarmHoldOn(false, 2653), "no call")
+	T.ok(R.FinishComing(2667, 2667.5), "finishing its camp now")
+	T.ok(not R.FinishComing(2667, 2667 + R.FINISH_COMING + 0.5), "a stale stamp")
+	T.ok(not R.FinishComing(nil, 2667), "never finished one")
+end)
+
+T.test("farm: the Tormentor hold goes through the camp finish, not the hard exits (game 306)", function()
+	local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
+	T.ok(not FarmRules.FINISH_HARD_EXIT.tormentor_call, "its own exit reason, not early_exit")
+	local quick = { n = 1, hp = 300, maxHp = 1000, dps = 150, botHp = 0.9, dist = 200, laning = false }
+	quick.desire = BOT_MODE_DESIRE_VERYLOW
+	T.eq(FarmRules.FinishFloor(quick), FarmRules.FINISH_FLOOR, "the hold's low desire: a 2 s camp is finished")
+	quick.desire = 0
+	T.eq(FarmRules.FinishFloor(quick), nil, "desire 0 would be a hard stop (the trap)")
+	local src = T.read("bots/mode_farm_generic.lua")
+	local dead = string.find(src, 'bot._farmExitReason = "dead"', 1, true)
+	local hold = string.find(src, 'bot._farmExitReason = "tormentor_call"', 1, true)
+	T.ok(dead ~= nil and hold ~= nil and hold > dead, "after the hard exits")
+	local lock = string.find(src, "bot._farmCommitFloor = desire * 0.7", 1, true)
+	T.ok(lock ~= nil and hold < lock, "before the 3 s farm lock, which it clears")
+	T.ok(
+		string.find(
+			src,
+			"#alliesAtTormentor >= 2 and bot.tormentor_state == true and bot._tormentorCallAt == nil",
+			1,
+			true
+		) ~= nil,
+		"the early exit no longer cuts a finish on a running call"
+	)
+	T.ok(string.find(src, "farm-hold act=%s why=%s left=%.1f", 1, true) ~= nil, "the log line")
+end)
+
+T.test("tormentor mode: an ally finishing its camp for the call counts as coming (game 306)", function()
+	local human, reason, _, _, spot = atTormentor(1300, true)
+	local mate = GetTeamMember(2)
+	human.ping = { time = GameTime(), location = spot, normal_ping = true }
+	T.eq(reason(), "do_tormentor", "the call goes")
+	local bot = GetTeamMember(1)
+	local before = bot._tormentorAnswered
+	Stub.time = 1301
+	mate._tormentorFinishAt = 1301
+	reason()
+	T.eq(bot._tormentorAnswered, before + 1, "the finishing ally answers")
+	Stub.time = 1303
+	reason()
+	T.eq(bot._tormentorAnswered, before, "not with an old stamp")
+end)
