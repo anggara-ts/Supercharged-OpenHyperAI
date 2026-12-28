@@ -24,6 +24,8 @@ local OPTIONAL = {
 	-- Remove these two once PR #518 (which adds the modules) is on main.
 	["bots/lib/systems/spread"] = "comes with PR #518; RoshanRules.WithoutHeld loads it inside a pcall (#12)",
 	["bots/lib/systems/spread_rules"] = "comes with PR #518; RoshanRules.WithoutHeld loads it inside a pcall (#12)",
+	-- Remove this entry once PR #615 (which adds the module) is on main.
+	["bots/lib/systems/open_lane"] = "comes with PR #615; push.lua's no-creep hold loads it with pcall (#324)",
 }
 
 -- Known bugs: "<file> -> <module>" = reason. Reported as expected failures until fixed (then XPASS).

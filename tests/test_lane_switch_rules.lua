@@ -496,6 +496,34 @@ T.test("lane switch: the stay ends with no real damage after 3 s in reach (headl
 	T.eq(R.StayReal({ glyph = true, inReachSecs = 5, real5s = 0 }), "glyph-wait", "the Glyph: wait it out")
 end)
 
+-- Headless game 301 t=3184-3200 (#615's agent): the open-lane lock chose goodguys_tower3_top and the no-creep hold's
+-- act=leave-hg walked the bot off it. The hold leaves #615's live target to the push, and push.lua loads open_lane once.
+T.test("no-creep hold: leaves #615's open-lane target to the push (headless game 301 t=3200)", function()
+	local src = T.read("bots/lib/systems/push.lua")
+	local think = src:match("function Push%.TowerNoCreepHoldThink%(.-\nend\n")
+	T.ok(
+		think ~= nil and think:find("if Push.OpenLaneTargetIs(bot, lane, tower) then\n\t\treturn false", 1, true) ~= nil
+	)
+	local _, loads = src:gsub('pcall%(require, GetScriptDirectory%(%) %.%. "/lib/systems/open_lane"%)', "")
+	T.eq(loads, 1, "one guarded load")
+	local helper = src:match("function Push%.OpenLaneTargetIs%(.-\nend\n")
+	T.ok(helper ~= nil and helper:find("require", 1, true) == nil, "no require per think")
+	-- Without #615 the hold runs as before (no module: nil, not an error).
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	local saved = P.OpenLane
+	P.OpenLane = nil
+	T.ok(not P.OpenLaneTargetIs(nil, 1, {}))
+	P.OpenLane = {
+		Target = function(lane)
+			return lane == 1 and "t3top" or nil
+		end,
+	}
+	T.ok(P.OpenLaneTargetIs(nil, 1, "t3top"))
+	T.ok(not P.OpenLaneTargetIs(nil, 2, "t3top"))
+	P.OpenLane = saved
+end)
+
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()
 	T.stub.reset({ hero = "npc_dota_hero_sniper" })
 	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")

@@ -9818,6 +9818,10 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 	if Push.LaneSwitchGo(bot, lane, tower) then
 		return false
 	end
+	-- #615's live open-lane switch names this tower: the push walks in and hits it (Push.OpenLaneTargetIs).
+	if Push.OpenLaneTargetIs(bot, lane, tower) then
+		return false
+	end
 	local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 	local frontToTower = laneFront ~= nil and GetUnitToLocationDistance(tower, laneFront) or math.huge
 	local groupDps = (Push.TowerLastHitDamage(tower, 0, PushRules.TOWER_NO_CREEP_FALL_SECONDS) or 0)
@@ -10781,6 +10785,19 @@ end
 -- (StrengthPush.FollowLaneSwitch) both take, so they agree. Game 216 t=2039-2045: the window on lane 1, the strength
 -- push on lane 2, the hold's switch to lane 3; the window ended with neither of them on lane 3.
 Push.LaneSwitchRules = require(GetScriptDirectory() .. "/lib/systems/lane_switch_rules")
+-- #615's open-lane switch (bots/lib/systems/open_lane.lua, a creepless switch only with our creeps in their base and a
+-- passed take check). Not on main until #615 merges: a guarded load, once at module load (not per think).
+do
+	local ok, openLane = pcall(require, GetScriptDirectory() .. "/lib/systems/open_lane")
+	Push.OpenLane = ok and type(openLane) == "table" and openLane or nil
+end
+-- The tower is the live target of #615's open-lane switch on this lane (OpenLane.Target), so the no-creep hold leaves
+-- it to the push (headless game 301 t=3184-3200: the lock chose goodguys_tower3_top, and the hold's act=leave-hg walked
+-- the bot off it, its act=base-hit why=t4-near pulled the group to the T4 before).
+function Push.OpenLaneTargetIs(bot, lane, tower)
+	local openLane = Push.OpenLane
+	return openLane ~= nil and openLane.Target ~= nil and openLane.Target(lane, bot) == tower
+end
 function Push.LaneSwitchRecord()
 	local states = Fu.Utils.GameStates
 	local records = states ~= nil and states.pushLaneSwitch or nil
