@@ -36,10 +36,10 @@ R.DESIRE_OVER = 0.1
 
 -- The lamp check ([SHy-WATCHER] state lamp=, watcher_native.lua): each bot reads its ability_lamp_use every
 -- LAMP_EVERY seconds after the horn and logs the first read and every change between nil and a handle. Games
--- 306-314: every bot read lamp=nil on its first native-enter and ok on every later one; a human hero read nil until
--- its first lamp cast and hidden after it (game 215: nil to t=4013, cast at t=4154, hidden from t=4179). So the engine
--- seems to give the ability at the first use and keep it; these reads show whether a bot keeps it everywhere and
--- after a death. Judgement value: one GetAbilityByName per bot per 10s.
+-- 306-314: all 68 bots read lamp=nil on their first native-enter and ok on every later one (after deaths too); a
+-- human hero read nil until its first lamp cast and hidden after it (game 215: nil to t=4013, cast at t=4154, hidden
+-- from t=4179). So the engine seems to give the ability at the first use and keep it; these reads would show a lost
+-- one. Judgement value: one GetAbilityByName per bot per 10s.
 R.LAMP_EVERY = 10
 
 -- track: a bot's { at, value }. True when the lamp is due to be read.

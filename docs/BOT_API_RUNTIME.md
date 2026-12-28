@@ -127,15 +127,15 @@ since #110. Issue #109.
   watcher's vision. **The lamp comes with the first use and stays (#111).** `GetAbilityByName("ability_lamp_use")`
   reads nil on every bot at the horn (`[SHy-WATCHER] state lamp=nil`) and at a bot's first visit (game 118: nil on
   `native-enter` 600-900 away, a castable handle during the channel ~200 away). After that the bot keeps it: in
-  games 306-314 every bot read `lamp=nil` on its first `native-enter` and `lamp=ok/castable=true` on every later
-  one, also 11000+ away (game 314: all nine bots), and 34 of 37 `native-cast` / `native-channel` lines near a
-  watcher outside mode 28 read ok. A human hero is the same: `[SHy-HUMAN] objective ... lamp=nil` until the first
+  games 306-314 all 68 bots read `lamp=nil` on their first `native-enter` and `lamp=ok/castable=true` on every
+  later one, including 99 visits after a death of that bot and 4 that started in the fountain, 11000+ away. 34 of 37
+  `native-cast` / `native-channel` lines near a watcher outside mode 28 read ok. The exceptions are Meepo's
+  clones: each clone is its own unit and reads nil until it has lit a watcher itself. A human hero is the same: `[SHy-HUMAN] objective ... lamp=nil` until the first
   lamp cast and `lamp=hidden` after it (game 215: nil up to t=4013, cast at t=4154, hidden from t=4179; game 314:
   first cast at t=305, hidden on every later read, at outposts too), and its `ability_capture` reads nil before its
   first capture and hidden after it (games 215 and 314). So the engine adds the ability at the first use (an
   interaction order, which only Valve's mode gives for a bot) and keeps it; a replacement mode never sees it before
-  that. Whether a bot keeps it everywhere and after a death: `[SHy-WATCHER] state lamp= was=` logs every change
-  (read every 10s per bot). **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
+  that. `[SHy-WATCHER] state lamp= was=` logs every change (read every 10s per bot), so a lost lamp would show. **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
   `Customize.Outpost_Native_Trial = true`).** It walked bots to the outposts (game 130: 163 visits, closest ~120),
   but `GetAbilityByName("ability_capture")` was nil on every visit (`[SHy-OUTPOST] native-exit ... capture=nil
   captureMax=nil`), the only `native-channel` lines were TP scrolls, and the end-of-match count was 0 outposts. So,
