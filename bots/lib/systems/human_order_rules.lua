@@ -1124,14 +1124,35 @@ end
 -- one bot says one short reason, if Rules.RefusalAllowed: the check's reason, or with nobody free the nearest bot's own
 -- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"; key nil: no line, Rules.RefuserKey). The reason
 -- waits INSIST_SECONDS (`delay`) so a repeated ping that forces the order drops it. An order everyone joins later
--- (verdict queue): no reply. A danger ping: nothing planned here; its one reply comes from Rules.DangerReply.
--- `opts`: { now =, lastRefusalAt = (per reply key, Rules.RefusalAllowed) }. Returns a list of { id =, key =,
--- seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
+-- (verdict queue): the first bot that waits because it is fighting says "Wait a sec, after this fight" at once
+-- (Rules.QUEUED_FIGHT_KEY, within the same per-reason limit); a queue with no bot in a fight (dead or channelling
+-- bots of a forced order) says nothing. A danger ping: nothing planned here; its one reply comes from
+-- Rules.DangerReply. `opts`: { now =, lastRefusalAt = (per reply key, Rules.RefusalAllowed), queued = { { id =,
+-- why = } } (the queued bots in pick order, why: in-fight / dead / channel / low-hp) }. Returns a list of { id =,
+-- key =, seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
 Rules.REPLY_GAP_SECONDS = 0.5
+-- Live game 6ef1f7d, 47:15: the human pinged during a fight, Bloodseeker queued (in-fight), the order line said
+-- verdict=queue reply=none and the ping looked ignored. Maintainer, 2026-12-28: "yea that will make user ensure their
+-- ping is heard. "Wait a sec, after this fight"".
+Rules.QUEUED_FIGHT_KEY = "queued-fight"
 function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	opts = opts or {}
 	local plan = {}
-	if kind == "danger" or verdict ~= "refuse" then
+	if kind == "danger" then
+		return plan
+	end
+	if verdict == "queue" then
+		for _, queued in ipairs(opts.queued or {}) do
+			if queued.why == "in-fight" then
+				if Rules.RefusalAllowed(opts.now, opts.lastRefusalAt, Rules.QUEUED_FIGHT_KEY) then
+					plan[1] = { id = queued.id, key = Rules.QUEUED_FIGHT_KEY, delay = 0 }
+				end
+				break
+			end
+		end
+		return plan
+	end
+	if verdict ~= "refuse" then
 		return plan
 	end
 	local line

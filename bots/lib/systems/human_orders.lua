@@ -1721,8 +1721,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			dist = distById[id],
 		}
 	end
-	-- Replies (Rules.ReplyPlan): one reason only when nobody goes. A bot that goes says what it does ("Pushing bot",
-	-- Rules.AckKey) at its first obey (NoteObey), not here.
+	-- Replies (Rules.ReplyPlan): one reason only when nobody goes, "Wait a sec, after this fight" when the bots that
+	-- would go are fighting first. A bot that goes says what it does ("Pushing bot", Rules.AckKey) at its first obey
+	-- (NoteObey), not here.
 	local refuser = nil
 	if verdict == "refuse" and why == "nobody-free" and kind ~= "danger" then
 		refuser = NearestRefuser(decisions, unitById)
@@ -1733,9 +1734,14 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	end
 	local tickId = tickBot ~= nil and tickBot:GetPlayerID() or nil
 	local _, ackFill = AckLine(order)
+	local queued = {}
+	for _, id in ipairs(queue) do
+		queued[#queued + 1] = { id = id, why = queueWhy[id] }
+	end
 	local plan = Rules.ReplyPlan(kind, verdict, why, refuser, {
 		now = DotaTime(),
 		lastRefusalAt = state.refusalAt,
+		queued = queued,
 	})
 	for _, line in ipairs(plan) do
 		local speakerId = line.id or tickId

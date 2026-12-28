@@ -5,7 +5,8 @@
 -- fog), 'attacking medusa'"): the key comes from human_order_rules.lua Rules.AckKey. Only when nobody goes does one
 -- bot say one short reason from this file (at most once per 30s per team); a bot busy with a team call gives that
 -- call's words (busy-roshan / busy-push / busy-defend, game 078), any other busy bot what it is doing (busy-farm
--- "Farming", busy-fight "Fighting", ...: Rules.BusyKey, maintainer 2026-12-27). {name} is the human's hero (the
+-- "Farming", busy-fight "Fighting", ...: Rules.BusyKey, maintainer 2026-12-27; queued-fight "Wait a sec, after this
+-- fight" when the bots that would go fight first, maintainer 2026-12-28). {name} is the human's hero (the
 -- replies to a command), {s} the seconds until a dead bot respawns, {lane} the lane (lane_top / lane_mid / lane_bot of
 -- the same language), {target} the enemy hero's display name, {cmd} the command word the human typed (which_lane:
 -- `!def` for a defend, `!push` when none is given).
@@ -44,6 +45,7 @@ local Lines = {
 		["busy-push"] = "Pushing {lane}",
 		["busy-defend"] = "Defending {lane}",
 		["busy-fight"] = "Fighting",
+		["queued-fight"] = "Wait a sec, after this fight",
 		["busy-farm"] = "Farming",
 		["busy-laning"] = "Laning",
 		["busy-rune"] = "Getting the rune",
@@ -91,6 +93,7 @@ local Lines = {
 		["busy-push"] = "去推{lane}",
 		["busy-defend"] = "去守{lane}",
 		["busy-fight"] = "正在打架",
+		["queued-fight"] = "等一下，打完这波",
 		["busy-farm"] = "在刷钱",
 		["busy-laning"] = "在对线",
 		["busy-rune"] = "去拿神符",
@@ -138,6 +141,7 @@ local Lines = {
 		["busy-push"] = "Пушу {lane}",
 		["busy-defend"] = "Защищаю {lane}",
 		["busy-fight"] = "Я в бою",
+		["queued-fight"] = "Секунду, после этой драки",
 		["busy-farm"] = "Фармлю",
 		["busy-laning"] = "Стою на линии",
 		["busy-rune"] = "Иду за руной",
@@ -185,6 +189,7 @@ local Lines = {
 		["busy-push"] = "{lane}をプッシュ",
 		["busy-defend"] = "{lane}を防衛",
 		["busy-fight"] = "戦闘中",
+		["queued-fight"] = "ちょっと待って、この戦闘の後で",
 		["busy-farm"] = "ファーム中",
 		["busy-laning"] = "レーン中",
 		["busy-rune"] = "ルーンを取りに行く",
@@ -232,6 +237,7 @@ local Lines = {
 		["busy-push"] = "Push {lane}",
 		["busy-defend"] = "Def {lane}",
 		["busy-fight"] = "Lagi war",
+		["queued-fight"] = "Bentar, habis war ini",
 		["busy-farm"] = "Lagi farming",
 		["busy-laning"] = "Lagi di lane",
 		["busy-rune"] = "Ambil rune",

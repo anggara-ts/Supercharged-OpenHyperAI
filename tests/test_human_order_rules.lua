@@ -626,6 +626,40 @@ T.test("human orders: another reason is said at once, the same reason once per 3
 	T.eq(why, "busy")
 end)
 
+-- Live game 6ef1f7d, 47:15 (t=2835): the human pinged during a fight; Bloodseeker queued
+-- (cands=bloodseeker:queue/in-fight), the order line said verdict=queue reply=none and the ping looked ignored.
+-- Maintainer, 2026-12-28: "yea that will make user ensure their ping is heard. "Wait a sec, after this fight"".
+T.test("human orders: a ping the bots take after their fight is answered (live game 6ef1f7d, 47:15)", function()
+	local R = rules()
+	local said = {}
+	local fighting = { { id = 7, why = "in-fight" } }
+	local plan = R.ReplyPlan("fog", "queue", "agree", nil, { now = 2835, lastRefusalAt = said, queued = fighting })
+	T.eq(#plan, 1, "one line")
+	T.eq(plan[1].key, "queued-fight", "after this fight")
+	T.eq(plan[1].id, 7, "the bot that queued says it")
+	T.eq(plan[1].delay, 0, "at once: the human sees the ping is heard")
+	said[plan[1].key] = 2835
+	-- The first bot that waits for a fight speaks, after a dead one queued ahead of it.
+	local mixed = { { id = 3, why = "dead" }, { id = 8, why = "in-fight" }, { id = 9, why = "in-fight" } }
+	plan = R.ReplyPlan("gank", "queue", "agree", nil, { now = 2840, lastRefusalAt = {}, queued = mixed })
+	T.eq(plan[1] ~= nil and plan[1].id, 8, "the first fighter")
+	-- The same line within 30 s: quiet; after 30 s: said again; another reason is not held by it.
+	T.eq(#R.ReplyPlan("fog", "queue", "agree", nil, { now = 2845, lastRefusalAt = said, queued = fighting }), 0, "10 s")
+	T.eq(#R.ReplyPlan("fog", "queue", "agree", nil, { now = 2865, lastRefusalAt = said, queued = fighting }), 1, "30 s")
+	T.eq(R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 2840, lastRefusalAt = said })[1].key, "outnumbered")
+	-- A queue with nobody in a fight (dead or channelling bots of a forced order): no line, as before.
+	local dead = { { id = 3, why = "dead" }, { id = 4, why = "channel" } }
+	T.eq(#R.ReplyPlan("push", "queue", "forced", nil, { now = 2840, queued = dead }), 0, "no fight: no line")
+	T.eq(#R.ReplyPlan("push", "queue", "forced", nil, { now = 2840 }), 0, "no queued list: no line")
+	-- A reason with a per-reason limit (Rules.IsRefusalKey), and a line in every language.
+	T.ok(R.IsRefusalKey("queued-fight"), "counted in the per-reason record, dropped by a forced ping")
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(Lines.Get("en", "queued-fight", "Enigma"), "Wait a sec, after this fight", "what the player reads")
+	for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
+		T.ok(Lines[locale]["queued-fight"] ~= nil, locale .. " has the line")
+	end
+end)
+
 -- Maintainer, game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my way' (when checking fog),
 -- 'attacking medusa'".
 T.test("human orders: each order kind has its own reply line", function()
