@@ -26,6 +26,10 @@ StrengthRules.DEFAULTS = {
 	gatherSeconds = 45, -- no 2+ allies at the lane front this long after the start: end
 	extendSeconds = 20, -- extra hold while the target is still losing HP
 	hgGoSeconds = 45, -- a target inside their base: no high-ground go this long after the arrival ends it (a choice)
+	-- An arrival at a lane front far from a high-ground target (no state.hgNearAt, #558 game 256): this much more to push
+	-- the wave up to it before "no-hg-go" (a choice: game 256's front was about 10000 from the barracks, ~5000 of walk to
+	-- the near distance, ~15 s at the lane creeps' 325 speed in npc_units.txt, plus the wave fights on the way).
+	hgWalkSeconds = 45,
 	cooldown = 20, -- seconds after an end before a new window
 	cooldownAfterFall = 5, -- after the target fell (chain to the next building)
 	maxNwAge = 120, -- an enemy net worth read older than this is stale
@@ -404,7 +408,8 @@ function StrengthRules.PickLane(lanes, kind)
 end
 
 -- Whether a running window ends. state = { startedAt, aliveAtStart, arrivedAt (nil until 2+ allies reached the lane
--- front), kind ("late-even" or nil) }, i = the Decide inputs at the end threshold (factor = endFactor) plus targetAlive (bool), targetDropping
+-- front), hgNearAt (the first such arrival at a front near the target), keepFirstAt (the base close-out first held),
+-- kind ("late-even" or nil) }, i = the Decide inputs at the end threshold (factor = endFactor) plus targetAlive (bool), targetDropping
 -- (the target lost HP since the last tick), enemiesAtFront, alliesAtFront (visible heroes near the lane front).
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
@@ -421,16 +426,27 @@ function StrengthRules.EndWhy(state, now, i)
 		return "building-down"
 	end
 	if state.arrivedAt == nil then
-		if now - (state.startedAt or now) >= D.gatherSeconds then
+		-- The base close-out that first holds in a running window (state.keepFirstAt, #558) gives the walk a new
+		-- gatherSeconds: game 262 t=2466 `strength-keep at=running` (alive=5/1 after a fight at Roshan) came 31 s into a
+		-- window of t=2435, and `strength-end why=no-gather` followed at t=2481 with four of theirs dead.
+		local walkFrom = math.max(state.startedAt or now, state.keepFirstAt or -math.huge)
+		if now - walkFrom >= D.gatherSeconds then
 			return "no-gather"
 		end
 	else
 		-- A target inside their base (state.highGround): the hold clock starts at the high-ground go (state.hgGoAt, game
-		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go".
+		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go". The arrival
+		-- counts from the first one at a lane front near the target (state.hgNearAt, strength_push.lua HG_FRONT_DISTANCE;
+		-- one older than the arrival is from before a lane switch); an arrival at a front far out on the lane gets
+		-- hgWalkSeconds more (#558, game 256: the five reached the bot lane front 12000-13000 from Radiant's Ancient at
+		-- t=4817, cleared Radiant's wave there, and `strength-end why=no-hg-go ... front=5/0` came at t=4863 with the
+		-- barracks untouched).
 		local clockAt = state.arrivedAt
 		if state.highGround then
 			if state.hgGoAt == nil then
-				if now - state.arrivedAt >= D.hgGoSeconds then
+				local near = state.hgNearAt ~= nil and state.hgNearAt >= state.arrivedAt
+				local goWait = near and now - state.hgNearAt or now - state.arrivedAt - D.hgWalkSeconds
+				if goWait >= D.hgGoSeconds then
 					return "no-hg-go"
 				end
 				clockAt = nil

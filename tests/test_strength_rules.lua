@@ -582,7 +582,9 @@ end)
 T.test("strength push: a target inside their base starts its hold clock at the high-ground go", function()
 	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 	local i = { targetAlive = true, aliveUs = 5, aliveThem = 5 }
-	local state = { kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, highGround = true }
+	-- The front they reached was below the high ground (hgNearAt = the arrival).
+	local state =
+		{ kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, hgNearAt = 1790, highGround = true }
 	T.eq(R.EndWhy(state, 1831, i), nil, "41s at the front, no go yet: waits")
 	T.eq(R.EndWhy(state, 1835, i), "no-hg-go", "no go 45s after the arrival")
 	state.hgGoAt = 1823
@@ -601,4 +603,35 @@ T.test("strength push: a target inside their base starts its hold clock at the h
 	t3.hgGoAt = 1637
 	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
 	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
+end)
+
+-- #558, game 256: Dire's late-even window on goodguys_range_rax_bot (strength-keep at=start t=4807) reached the bot lane
+-- front at t=4817, 12000-13000 from Radiant's Ancient (the farm lines' waveToAncient), and ended at t=4863
+-- `strength-end why=no-hg-go ... front=5/0` while the five cleared Radiant's wave there.
+T.test("strength push: an arrival far out on the lane gets time to push the wave up to their base", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = { targetAlive = true, aliveUs = 5, aliveThem = 4 }
+	local state = { kind = "late-even", startedAt = 4807, aliveAtStart = 5, arrivedAt = 4817, highGround = true }
+	T.eq(R.EndWhy(state, 4863, i), nil, "t=4863: 46 s at a far front, no go: keeps pushing the wave")
+	T.eq(R.EndWhy(state, 4907, i), "no-hg-go", "90 s after the far arrival and never below their base: ends")
+	state.hgNearAt = 4810
+	T.eq(R.EndWhy(state, 4863, i), nil, "a near front before this arrival (another lane) does not count")
+	state.hgNearAt = 4880
+	T.eq(R.EndWhy(state, 4907, i), nil, "below their base from t=4880: 27 s without a go, waits")
+	T.eq(R.EndWhy(state, 4925, i), "no-hg-go", "45 s below their base without a go: ends, as before")
+	state.hgGoAt = 4900
+	T.eq(R.EndWhy(state, 4925, i), nil, "the go at t=4900: the hold clock runs from it")
+end)
+
+-- #558, game 262: Radiant's window on badguys_melee_rax_mid started at t=2435 with five of theirs alive; after the fight
+-- at Roshan the close-out held from t=2466 (alive=5/1), and `strength-end why=no-gather` came at t=2481.
+T.test("strength push: the close-out that first holds in a running window restarts the walk's gather clock", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = { targetAlive = true, aliveUs = 5, aliveThem = 1 }
+	-- kind=lead in the game (nwLead 0.44); late-even here keeps the lead check out of the clock test.
+	local state = { kind = "late-even", startedAt = 2435, aliveAtStart = 5, highGround = true }
+	T.eq(R.EndWhy(state, 2481, i), "no-gather", "no close-out: 46 s without a gather ends it, as before")
+	state.keepFirstAt = 2466
+	T.eq(R.EndWhy(state, 2481, i), nil, "the close-out from t=2466: 15 s into its walk")
+	T.eq(R.EndWhy(state, 2511, i), "no-gather", "45 s after the close-out first held, still nobody at the front")
 end)

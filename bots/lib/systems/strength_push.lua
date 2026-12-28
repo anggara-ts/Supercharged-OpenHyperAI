@@ -42,6 +42,11 @@ local SKIP_LOG_SECONDS = 30
 local MIN_HP = 0.45
 local SUPPORT_RANGE = 4500
 local FRONT_RADIUS = 1800
+-- A lane front this close to a high-ground target is near it: the target's go clock starts at the first arrival at such
+-- a front (state.hgNearAt, StrengthRules.EndWhy; #558, game 256: the arrival at t=4817 was at a bot lane front
+-- 12000-13000 from Radiant's Ancient, about 10000 from the barracks). A choice: a front at the tier 3 tower or the
+-- barracks stays inside it for every base target, so a team waiting there ends after hgGoSeconds as before.
+local HG_FRONT_DISTANCE = 5000
 local BASE_HERO_RADIUS = 2200
 local ROSH_PIT_RADIUS = 1600
 -- Roshan desire of a bot during a Roshan first, when the Roshan mode passed its safety checks but would not call the
@@ -387,7 +392,7 @@ local function EndWindow(state, team, now, why, i)
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s",
+			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s hgNear=%s frontToTarget=%s",
 			now,
 			TeamName(team),
 			why,
@@ -401,7 +406,9 @@ local function EndWindow(state, team, now, why, i)
 			i.enemiesAtFront or 0,
 			i.aliveUs or 0,
 			i.aliveThem or 0,
-			state.hgGoAt ~= nil and string.format("%.0f", now - state.hgGoAt) or "-"
+			state.hgGoAt ~= nil and string.format("%.0f", now - state.hgGoAt) or "-",
+			state.hgNearAt ~= nil and string.format("%.0f", now - state.hgNearAt) or "-",
+			i.frontToTarget ~= nil and string.format("%.0f", i.frontToTarget) or "-"
 		)
 	)
 end
@@ -645,6 +652,25 @@ local function TickTeam(bot)
 		if state.arrivedAt == nil and i.alliesAtFront >= 2 then
 			state.arrivedAt = now
 		end
+		-- A high-ground target: the first arrival at a front near it starts the go clock (state.hgNearAt, HG_FRONT_DISTANCE;
+		-- StrengthRules.EndWhy; one older than the arrival is from before a lane switch). frontToTarget: for the
+		-- strength-end line. The target is read each tick (a lane switch may change it).
+		local okLoc, targetLoc = false, nil
+		if state.target ~= nil then
+			okLoc, targetLoc = pcall(state.target.GetLocation, state.target)
+		end
+		if okLoc and targetLoc ~= nil then
+			i.frontToTarget = Fu.GetLocationToLocationDistance(front, targetLoc)
+			if
+				state.highGround
+				and state.arrivedAt ~= nil
+				and (state.hgNearAt == nil or state.hgNearAt < state.arrivedAt)
+				and i.alliesAtFront >= 2
+				and i.frontToTarget < HG_FRONT_DISTANCE
+			then
+				state.hgNearAt = now
+			end
+		end
 		if i.targetAlive then
 			-- Unseen: not dropping, and the last seen HP stays.
 			local hp = SeenHpRatio(state.target)
@@ -661,6 +687,10 @@ local function TickTeam(bot)
 			NoteKeep(state, team, now, keep, keepRead, keepWhy, i)
 		end
 		state.closeOutKeepAt = keep and now or nil
+		-- The first tick the close-out holds: a walk that has not gathered gets a new gather clock (StrengthRules.EndWhy).
+		if keep and state.keepFirstAt == nil then
+			state.keepFirstAt = now
+		end
 		-- Roshan up and takeable: the Aegis first, unless the building is nearly down.
 		if i.targetAlive and (state.lastTargetHp or 1) >= Rules.DEFAULTS.roshKeepTargetHp then
 			local roshOn = ReadRoshan(state, team, now, i.aegis)
@@ -734,6 +764,8 @@ local function TickTeam(bot)
 	-- high-ground go (StrengthRules.EndWhy, StrengthPush.NoteHgGo; StrengthRules.HighGroundTier, game 105 fix A.3).
 	state.highGround = Rules.HighGroundTier(pick.tier)
 	state.hgGoAt = nil
+	state.hgNearAt = nil
+	state.keepFirstAt = startKeep ~= nil and now or nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil
 	state.keepSince = startKeep ~= nil and now or nil
