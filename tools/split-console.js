@@ -202,8 +202,14 @@ function summarize(g) {
 	const pushes = fights.filter((f) => f.kind === "push");
 	const roshes = fights.filter((f) => f.kind === "rosh");
 	const clocks = bodies.map(clockOf).filter((t) => t != null);
-	const t0 = clocks.length ? Math.min(...clocks) : null;
-	let t1 = clocks.length ? Math.max(...clocks) : null;
+	// A loop, not Math.min(...clocks): a traced game has millions of lines and the spread overflows the stack
+	// (headless game with Customize.Debug_Meepo_Trace, 2026-12-28: RangeError: Maximum call stack size exceeded).
+	let t0 = null;
+	let t1 = null;
+	for (const t of clocks) {
+		if (t0 === null || t < t0) t0 = t;
+		if (t1 === null || t > t1) t1 = t;
+	}
 	if (g.endClock != null && (t1 == null || g.endClock > t1)) {
 		t1 = g.endClock;
 	}

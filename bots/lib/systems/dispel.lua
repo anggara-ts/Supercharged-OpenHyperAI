@@ -531,14 +531,27 @@ end
 -- Was bot.IsBot() / bot.GetHealth() (dot calls): "IsBot called with 0 arguments" aborted
 -- ItemUsageThink every time this ran (game 014).
 local func_utils = nil
-local function isWorthSelfDispel(bot)
-	if not bot:IsBot() then
-		return true
-	end
+local function loadFuncUtils()
 	if func_utils == nil then
 		local ok, loadedModule = pcall(require, GetScriptDirectory() .. "/lib/func_utils")
 		func_utils = ok and loadedModule or false
 	end
+	return func_utils
+end
+-- (#621) A passive proc's projectile (Rattlecage, ...: Fu.IsPassiveProcProjectile) is no reason for a Manta dodge.
+local function isPassiveProcProjectile(bot, projectile)
+	local fu = loadFuncUtils()
+	if not fu or fu.IsPassiveProcProjectile == nil then
+		return false
+	end
+	local ok, proc = pcall(fu.IsPassiveProcProjectile, bot, projectile)
+	return ok and proc == true
+end
+local function isWorthSelfDispel(bot)
+	if not bot:IsBot() then
+		return true
+	end
+	loadFuncUtils()
 	local okPos, pos = pcall(function()
 		return func_utils and func_utils.GetPosition(bot) or nil
 	end)
@@ -592,14 +605,42 @@ end
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
+-- (#621) Where `unit`'s hero hit of the last DispelRules.HERO_HIT_WITHIN seconds came from (DispelRules.HitSource):
+-- "enemy" | "self" | "ally" | "unknown" | "n". The player reads (up to 10) run only after the any-hero read is true.
+local function hitSource(unit)
+	local within = DispelRules.HERO_HIT_WITHIN
+	local read = { anyHero = unit:WasRecentlyDamagedByAnyHero(within) == true }
+	if read.anyHero then
+		for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+			if unit:WasRecentlyDamagedByPlayer(playerId, within) == true then
+				read.enemy = true
+				break
+			end
+		end
+		if not read.enemy then
+			local ownId = unit:GetPlayerID()
+			for _, playerId in ipairs(GetTeamPlayers(GetTeam())) do
+				if unit:WasRecentlyDamagedByPlayer(playerId, within) == true then
+					if playerId == ownId then
+						read.self = true
+					else
+						read.ally = true
+					end
+				end
+			end
+		end
+	end
+	return DispelRules.HitSource(read)
+end
 -- (#562) The hero evidence for a dispel item on `unit` (DispelRules.HeroCause). Returns the cause ("near" | "hit" |
--- "debuff", or nil: no hero), the visible enemy heroes in DispelRules.HERO_RADIUS and the hero-hit read. Asked only
--- when an item would be used, so it costs two engine reads in a rare think.
+-- "debuff", or nil: no hero), the visible enemy heroes in DispelRules.HERO_RADIUS and the hero-hit source (#621: only
+-- "enemy" counts). Asked only when an item would be used, so its engine reads come in a rare think.
 local function heroCause(unit, analysis)
 	local nearbyEnemies = unit:GetNearbyHeroes(DispelRules.HERO_RADIUS, true, BotMode.None)
 	local enemies = nearbyEnemies and #nearbyEnemies or 0
-	local heroHit = unit:WasRecentlyDamagedByAnyHero(DispelRules.HERO_HIT_WITHIN) == true
-	local cause = DispelRules.HeroCause({ enemies = enemies, heroHit = heroHit, heroDebuff = analysis.heroDebuff })
+	local heroHit = hitSource(unit)
+	local cause =
+		DispelRules.HeroCause({ enemies = enemies, heroHit = heroHit == "enemy", heroDebuff = analysis.heroDebuff })
 	return cause, enemies, heroHit
 end
 function Dispel.ShouldUseSelfDispelItem(bot)
@@ -663,12 +704,13 @@ function Dispel.ShouldUseSelfDispelItem(bot)
 							if logDue(bot, "self-skip", 5) then
 								print(
 									string.format(
-										"[SHy-DISPEL] t=%.0f %s self-skip why=no-hero item=%s worst=%s enemies=%d heroHit=n score=%d",
+										"[SHy-DISPEL] t=%.0f %s self-skip why=no-hero item=%s worst=%s enemies=%d heroHit=%s score=%d",
 										DotaTime(),
 										shortName(bot),
 										itemName,
 										tostring(analysis.worstName),
 										enemies,
+										heroHit,
 										analysis.score
 									)
 								)
@@ -684,7 +726,7 @@ function Dispel.ShouldUseSelfDispelItem(bot)
 									itemName,
 									tostring(analysis.worstName),
 									enemies,
-									heroHit and "y" or "n",
+									heroHit,
 									cause,
 									analysis.score
 								)
@@ -808,7 +850,12 @@ function Dispel.ShouldMantaDodge(bot)
 	local projectiles = bot:GetIncomingTrackingProjectiles()
 	if projectiles then
 		for _, projectile in iterate(projectiles) do
-			if projectile and projectile.is_attack == false and projectile.is_dodgeable then
+			if
+				projectile
+				and projectile.is_attack == false
+				and projectile.is_dodgeable
+				and not isPassiveProcProjectile(bot, projectile)
+			then
 				local distance = GetUnitToLocationDistance(bot, projectile.location)
 				local speed = projectile.speed or 1000
 				local timeToHit = distance / speed
