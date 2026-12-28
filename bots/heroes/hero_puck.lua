@@ -440,6 +440,30 @@ function X.StartOrbPath(point, why)
 	orbPath.jauntCd = etherealJauntAbility:GetCooldownTimeRemaining()
 	orbPath.sampledAt = -999
 end
+-- [SHy-PUCK] orb-cast why=kill|chase|escape|push-creeps|push-hero|farm-neutrals|farm-creeps|lasthit|harass|roshan|
+-- tormentor|other to= dist= mode= enemies= allies= hp=: the Orb of X.ConsiderIllusoryOrb (headless 291 t=2316: the
+-- push Orb at the heroes under a Glyphed tower printed only orb-path why=other). At most once per 2s (the order is
+-- given again on each think of its cast point).
+function X.LogOrbCast(point, why)
+	if DotaTime() < (bot._orbCastLogAt or -999) then
+		return
+	end
+	bot._orbCastLogAt = DotaTime() + 2
+	print(
+		string.format(
+			"[SHy-PUCK] t=%.0f orb-cast why=%s to=%.0f,%.0f dist=%.0f mode=%d enemies=%d allies=%d hp=%.2f",
+			DotaTime(),
+			tostring(why),
+			point.x,
+			point.y,
+			GetUnitToLocationDistance(bot, point),
+			bot:GetActiveMode(),
+			#Fu.GetEnemiesNearLoc(point, 700),
+			#Fu.GetAlliesNearLoc(point, 700),
+			Fu.GetHP(bot)
+		)
+	)
+end
 -- Every Orb order goes through here: the time feeds the escape rules, the point the path probe.
 function X.NoteOrbCast(point, why)
 	bot._orbCastAt = DotaTime()
@@ -2845,6 +2869,12 @@ function X.SkillsComplement()
 		-- The last-hit Orb aims far along its line (OrbLastHit.AIM_DIST): the probe's lines since then say the Orb
 		-- strays less the farther it is aimed.
 		X.NoteOrbCast(illusoryOrbLocation, X.orbWhy)
+		-- The retreat Jaunt (isRetreating and isOrbEscaping) is for the retreat escape Orb only: the flag was kept from
+		-- the last retreat Orb through any later Orb.
+		if X.orbWhy ~= "escape" then
+			isOrbEscaping = false
+		end
+		pcall(X.LogOrbCast, illusoryOrbLocation, X.orbWhy)
 		if (X.orbWhy == "kill" or X.orbWhy == "chase") and X.orbChaseStage ~= nil then
 			pcall(X.StartOrbChase, X.orbChaseStage)
 		end
@@ -3359,10 +3389,12 @@ function X.ConsiderIllusoryOrbRaw()
 		local aoeLocation = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius, castPoint, 0)
 		local laneCreeps = bot:GetNearbyLaneCreeps(castRange, true)
 		if laneCreeps ~= nil and #laneCreeps >= 4 and aoeLocation.count >= 4 then
+			X.orbWhy = "push-creeps"
 			return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 		end
 		aoeLocation = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, castPoint, 0)
 		if aoeLocation.count >= 1 then
+			X.orbWhy = "push-hero"
 			return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 		end
 	end
@@ -3377,10 +3409,12 @@ function X.ConsiderIllusoryOrbRaw()
 					or #neutralCreeps >= 2 and neutralCreeps[1]:IsAncientCreep() and aoeLocation.count >= 2
 				)
 			then
+				X.orbWhy = "farm-neutrals"
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 			end
 			local laneCreeps = bot:GetNearbyLaneCreeps(castRange, true)
 			if laneCreeps ~= nil and #laneCreeps >= 3 and aoeLocation.count >= 3 then
+				X.orbWhy = "farm-creeps"
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 			end
 		end
@@ -3471,6 +3505,7 @@ function X.ConsiderIllusoryOrbRaw()
 						through
 					)
 				)
+				X.orbWhy = "harass"
 				return BOT_ACTION_DESIRE_HIGH, aim
 			end
 		end
@@ -3482,11 +3517,13 @@ function X.ConsiderIllusoryOrbRaw()
 			and Fu.IsInRange(bot, botTarget, 500)
 			and isAttacking
 		then
+			X.orbWhy = "roshan"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
 		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 400) and isAttacking then
+			X.orbWhy = "tormentor"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -4037,7 +4074,25 @@ function X.ConsiderEtherealJaunt()
 										return BOT_ACTION_DESIRE_HIGH
 									end
 									if #alliesNearOrb >= 2 then
-										return BOT_ACTION_DESIRE_HIGH
+										-- Not into a Glyphed or untanked enemy tower (EscapeRules.TeamJauntTowerBlock,
+										-- headless 291 t=2317).
+										local okTower, towerBlock, towerInfo =
+											pcall(X.TeamJauntTower, projectile.location)
+										if not okTower then
+											X.LogStepError("TeamJauntTower", towerBlock)
+											towerBlock, towerInfo = nil, nil
+										end
+										X.LogTeamJaunt(
+											towerBlock,
+											botTarget,
+											projectile.location,
+											#alliesNearOrb,
+											#enemiesNearOrb,
+											towerInfo
+										)
+										if towerBlock == nil then
+											return BOT_ACTION_DESIRE_HIGH
+										end
 									end
 								end
 							end
@@ -4239,6 +4294,84 @@ function X.FogChaseJaunt(castable)
 	return BOT_ACTION_DESIRE_HIGH
 end
 -- [SHy-PUCK] Jaunt to the orb onto a lone target with no tower near it, at most once per 10s.
+-- The enemy tower whose reach (push.lua's TowerReach: attack range + both hulls) covers the point, nearest first, and
+-- EscapeRules.TeamJauntTowerBlock for it. Returns why (nil: no block), info { name, dist, reach, glyph, creeps, tank }
+-- (nil: no enemy tower covers the point).
+function X.TeamJauntTower(point)
+	local best, bestDist, bestReach = nil, nil, nil
+	for _, tower in pairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if Fu.IsValidBuilding(tower) then
+			local okRange, range = pcall(function()
+				return tower:GetAttackRange()
+			end)
+			range = (okRange and type(range) == "number" and range > 0) and range or 700
+			local reach = range + tower:GetBoundingRadius() + bot:GetBoundingRadius()
+			local dist = GetUnitToLocationDistance(tower, point)
+			if dist <= reach and (bestDist == nil or dist < bestDist) then
+				best, bestDist, bestReach = tower, dist, reach
+			end
+		end
+	end
+	if best == nil then
+		return nil, nil
+	end
+	local creeps = 0
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, best) <= bestReach then
+			creeps = creeps + 1
+		end
+	end
+	local attackTarget = best:GetAttackTarget()
+	local tank = "-"
+	if
+		attackTarget ~= nil
+		and not attackTarget:IsNull()
+		and attackTarget ~= bot
+		and attackTarget:GetTeam() == bot:GetTeam()
+	then
+		tank = (string.gsub(attackTarget:GetUnitName(), "npc_dota_hero_", ""))
+	end
+	local glyph = best:HasModifier("modifier_fountain_glyph")
+	local info = {
+		name = (string.gsub(best:GetUnitName(), "npc_dota_", "")),
+		dist = bestDist,
+		reach = bestReach,
+		glyph = glyph,
+		creeps = creeps,
+		tank = tank,
+	}
+	return EscapeRules.TeamJauntTowerBlock(bestDist, bestReach, glyph, creeps, tank ~= "-"), info
+end
+-- [SHy-PUCK] jaunt why=team target= allies= enemies= orbFromHer= tower= towerDist= reach= glyph= creeps= tank=: the
+-- team Jaunt (at most once per 2s); jaunt-team-skip why=glyph|untanked with the same fields when an enemy tower held
+-- it (at most once per 3s). tower=- when no enemy tower covers the Orb.
+function X.LogTeamJaunt(block, target, orbAt, allies, enemies, info)
+	local key = block == nil and "_teamJauntLogAt" or "_teamJauntSkipLogAt"
+	if DotaTime() < (bot[key] or -999) then
+		return
+	end
+	bot[key] = DotaTime() + (block == nil and 2 or 3)
+	info = info or {}
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f %s target=%s allies=%d enemies=%d orbFromHer=%.0f tower=%s towerDist=%.0f reach=%.0f glyph=%s creeps=%d tank=%s hp=%.2f",
+			DotaTime(),
+			block == nil and "jaunt why=team" or "jaunt-team-skip why=" .. block,
+			Fu.IsValidHero(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			allies,
+			enemies,
+			GetUnitToLocationDistance(bot, orbAt),
+			tostring(info.name or "-"),
+			info.dist or -1,
+			info.reach or -1,
+			tostring(info.glyph == true),
+			info.creeps or 0,
+			tostring(info.tank or "-"),
+			Fu.GetHP(bot)
+		)
+	)
+end
 function X.LogJaunt(reason, target)
 	if DotaTime() < (bot._jauntLogAt or -999) then
 		return

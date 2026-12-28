@@ -765,3 +765,59 @@ T.test("puck: a low-HP decision with no shift prints why (headless 288 t=1588)",
 	T.ok(string.find(line, "first=orb-first last=orb-leaving", 1, true), line)
 	T.ok(string.find(line, "roll=-", 1, true), line)
 end)
+
+T.test("escape rules: no team Jaunt into a Glyphed or untanked enemy tower (headless 291, t=2317)", function()
+	local R = load()
+	-- Game 291: the Orb ended at -3445,-2964 next to Radiant's mid T2 (reach 868, glyph-wait left=6.9, 8 creeps by the
+	-- tower); she Jaunted to 175 from it and died at t=2318.
+	T.eq(R.TeamJauntTowerBlock(175, 868, true, 8, false), "glyph", "game 291: Glyphed, creeps or not")
+	T.eq(R.TeamJauntTowerBlock(300, 868, false, 0, false), "untanked", "nothing of ours under it")
+	T.eq(R.TeamJauntTowerBlock(300, 868, false, 3, false), nil, "our creeps tank it")
+	T.eq(R.TeamJauntTowerBlock(300, 868, false, 0, true), nil, "an ally tanks it")
+	T.eq(R.TeamJauntTowerBlock(900, 868, true, 0, false), nil, "outside its reach")
+	T.eq(R.TeamJauntTowerBlock(nil, nil, false, 0, false), nil, "no enemy tower near the Orb")
+end)
+
+T.test("puck: the team Jaunt reads the tower under the Orb on the stub", function()
+	T.stub.reset({ hero = "npc_dota_hero_puck", slot = 2 })
+	local ok, X = T.stub.load("bots/heroes/hero_puck")
+	T.ok(ok, "hero_puck loads: " .. tostring(X))
+	local bot = T.stub.bot
+	local here = bot:GetLocation()
+	local glyphed = true
+	local tower = T.stub.newUnit({
+		name = "npc_dota_badguys_tower2_mid",
+		team = TEAM_DIRE,
+		loc = Vector(here.x + 1000, here.y, 0),
+		hero = false,
+	})
+	tower.IsBuilding = function()
+		return true
+	end
+	tower.GetAttackRange = function()
+		return 700
+	end
+	tower.GetAttackTarget = function()
+		return nil
+	end
+	tower.HasModifier = function(_, name)
+		return glyphed and name == "modifier_fountain_glyph"
+	end
+	bot.GetNearbyTowers = function(_, _, enemy)
+		return enemy and { tower } or {}
+	end
+	bot.GetNearbyLaneCreeps = function()
+		return {}
+	end
+	local orbAt = Vector(here.x + 825, here.y, 0)
+	local block, info = X.TeamJauntTower(orbAt)
+	T.eq(block, "glyph", "Glyphed tower 175 from the Orb")
+	T.ok(info ~= nil and info.glyph == true and math.abs(info.dist - 175) < 1, "info: " .. tostring(info and info.dist))
+	glyphed = false
+	T.eq((X.TeamJauntTower(orbAt)), "untanked", "no Glyph, nothing of ours under it")
+	T.eq((X.TeamJauntTower(Vector(here.x - 500, here.y, 0))), nil, "an Orb away from the tower")
+	local okLog, errLog = pcall(X.LogTeamJaunt, "glyph", nil, orbAt, 3, 2, info)
+	T.ok(okLog, "LogTeamJaunt: " .. tostring(errLog))
+	local okCast, errCast = pcall(X.LogOrbCast, orbAt, "push-hero")
+	T.ok(okCast, "LogOrbCast: " .. tostring(errCast))
+end)

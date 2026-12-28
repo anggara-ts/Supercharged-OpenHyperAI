@@ -557,11 +557,31 @@ function EscapeRules.PhaseOrbFirst(escapeShift, orbReady, jauntReady, rooted, or
 	return EscapeRules.PhaseOrbFirstWhy(escapeShift, orbReady, jauntReady, rooted, orbOut, ttd) == "thrown"
 end
 
+-- The team Jaunt (she goes on someone, her target is out of her range next to her Orb, 2+ allies near the Orb) is
+-- not taken to an Orb inside an enemy tower's reach (its attack range plus both hulls, as in push.lua's TowerReach)
+-- while the tower is Glyphed ("glyph": her allies wait the Glyph out, so she lands alone under it) or nothing of
+-- ours is under it for the tower to hit ("untanked": no allied lane creep within its reach, and its attack target is
+-- not one of our units). Headless game 291, t=2316-2318: a push Orb from -2474,-2267 to -3445,-2964 into Radiant's mid
+-- T2 (reach 868) while it was Glyphed (glyph-wait left=6.9, her allies waiting at its edge); she Jaunted 826 -> 175
+-- from the tower and died to Sniper, Magnus and Io. orbToTower nil: no enemy tower near the Orb.
+function EscapeRules.TeamJauntTowerBlock(orbToTower, reach, glyphed, alliedCreeps, tankingAlly)
+	if orbToTower == nil or reach == nil or orbToTower > reach then
+		return nil
+	end
+	if glyphed == true then
+		return "glyph"
+	end
+	if (alliedCreeps or 0) <= 0 and tankingAlly ~= true then
+		return "untanked"
+	end
+	return nil
+end
+
 -- What came of a low-HP Phase Shift decision (EscapeRules.IsLowHpWhy), for the [SHy-PUCK] phase low-hp-outcome line:
 -- "shift" once the shift started (EscapeRules.PhaseOrderStarted), "dead" when she died first, "no-shift" when
 -- LOW_HP_OUTCOME_AFTER passed with neither (the line's last= names what held the shift on her last think), nil while
 -- still open. Headless 288/289 (#36): 5 of 14 cornered decisions had no cast line after them, and the log did not say
--- why. LOW_HP_OUTCOME_AFTER covers the Orb-first wait (0.4s), the hold wait (0.4s) and the order check (0.15s).
+-- why. LOW_HP_OUTCOME_AFTER covers the Orb-first and hold waits (0.4s, from one start) and the order check (0.15s).
 EscapeRules.LOW_HP_OUTCOME_AFTER = 1.5
 EscapeRules.LOW_HP_OUTCOME_LOG_EVERY = 3
 function EscapeRules.LowHpPhaseOutcome(age, started, died)
