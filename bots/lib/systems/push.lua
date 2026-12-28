@@ -9776,7 +9776,7 @@ end
 -- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
 -- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
 -- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower= pick=own/team|wait-creeps dist= reach=
--- past=<dist - reach>
+-- |base-hit|base-hold why=t4-finish|t4-near|base-window|fort-open target= (Push.NoCreepBaseBlock) past=<dist - reach>
 -- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
 -- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
@@ -10221,6 +10221,11 @@ end
 --                so the walk does not cross a standing T3's reach) to PushRules.LeaveHighGroundPoint; a bot already
 --                that far down holds there (act=hold).
 function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
+	-- No switch, no wait and no walk off while the base is the push's (Push.NoCreepBaseBlock, headless game 296).
+	local baseAct, baseExtra = Push.NoCreepBaseBlock(bot, lane, tower)
+	if baseAct ~= nil then
+		return baseAct, baseExtra
+	end
 	if creepsComing then
 		local towerLoc = tower:GetLocation()
 		bot:Action_MoveToLocation(
@@ -10331,6 +10336,69 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
+end
+-- The high-ground no-creep hold at a T3 while the base is the push's (LaneSwitchRules.BaseBlock; headless game 296
+-- t=3739-3743): no lane switch, no creep wait and no walk off the high ground. The bot hits the base target (its
+-- finish's T4, the nearest T4 within BASE_T4_NEAR, else the window's target or the open Ancient) when it can be
+-- attacked and no backdoor protection is on, else it stands. Returns act, extra ("base-hit" / "base-hold", " why=
+-- target=") or nil (no block). Line: the hold's own tower-no-creep-hold act=base-hit|base-hold why= target=, and
+-- [SHy-PUSH] lane-switch-refused why=base-<why> (Push.LogLaneSwitchRefused, once per 5 s per bot).
+function Push.NoCreepBaseBlock(bot, lane, tower)
+	local towerName = tower:GetUnitName()
+	local enemy = GetOpposingTeam()
+	local nearT4, nearT4Dist = nil, nil
+	for _, id in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+		local t4 = GetTower(enemy, id)
+		if Push.IsBuildingStanding(t4) then
+			local dist = GetUnitToUnitDistance(bot, t4)
+			if nearT4Dist == nil or dist < nearT4Dist then
+				nearT4, nearT4Dist = t4, dist
+			end
+		end
+	end
+	local hold = bot._finishHold
+	local finishT4 = hold ~= nil
+		and Push.IsBuildingStanding(hold.tower)
+		and PushRules.IsT4Name(hold.tower:GetUnitName())
+		and hold.tower
+	local adv = advantageByTeam[GetTeam()]
+	local windowTarget = Push.AdvantageActive(GetTeam())
+			and adv ~= nil
+			and Push.IsBuildingStanding(adv.laneTarget)
+			and adv.laneTarget
+		or nil
+	local windowBase = windowTarget ~= nil
+		and (PushRules.IsT4Name(windowTarget:GetUnitName()) or PushRules.IsFortName(windowTarget:GetUnitName()))
+	local ancient = GetAncient(enemy)
+	local fortOpen = nearT4 == nil and Push.FortOpen(ancient)
+	local why = Push.LaneSwitchRules.BaseBlock({
+		heldT4 = PushRules.IsT4Name(towerName),
+		finishT4 = finishT4 ~= false and finishT4 ~= nil,
+		t4Dist = nearT4Dist,
+		windowBase = windowBase,
+		fortOpen = fortOpen,
+	})
+	if why == nil then
+		return nil
+	end
+	local target = nil
+	if why == "t4-finish" then
+		target = finishT4
+	elseif why == "t4-near" then
+		target = nearT4
+	elseif why == "base-window" then
+		target = windowTarget
+	else
+		target = ancient
+	end
+	Push.LogLaneSwitchRefused(bot, lane, nil, "base-" .. why)
+	local name = target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-"
+	if target ~= nil and Fu.CanBeAttacked(target) and not Push.HasBackdoorProtect(target) then
+		bot:Action_AttackUnit(target, true)
+		return "base-hit", string.format(" why=%s target=%s", why, name)
+	end
+	bot:Action_MoveToLocation(bot:GetLocation())
+	return "base-hold", string.format(" why=%s target=%s", why, name)
 end
 -- The tower values from bots/lib/data/game_values.lua, read once (false: the file is missing in this build; the
 -- window walk's gate then says no-data and the hold read keeps the hold).
@@ -10787,6 +10855,7 @@ function Push.LaneSwitchGoHolds(bot, lane, tower, why)
 		or record.target ~= tower
 		or not Push.LaneSwitchRules.Fresh(record, now)
 		or not Push.IsBuildingStanding(tower)
+		or not Push.LaneSwitchRules.GoNear(GetUnitToUnitDistance(bot, tower))
 	then
 		return false
 	end

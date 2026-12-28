@@ -176,6 +176,45 @@ function LaneSwitchRules.GoHolds(s)
 	return true, "ok"
 end
 
+-- No lane switch while the base is the push's (headless game 296, build d0675bf, t=3739-3743: four Dire bots printed
+-- `tower-no-creep-hold tower=goodguys_tower3_bot act=switch-lane lane=3 pick=own` 1700-2300 from the bottom T3 while
+-- they finished the last T4 at 1202-1298 HP, `finish-tower-check dmg5s=4949`; the switch's move walks them out of the
+-- T3's reach, off the T4; and `team-lane-switch lane=3 from=2` fired the second the T4 fell, with the Ancient open).
+-- s: heldT4 (the held tower is itself a T4: the hold's old answers stay), finishT4 (this bot's finish hold is on a
+-- standing T4), t4Dist (the nearest standing enemy T4 to the bot, nil: none), windowBase (the window's target is a T4
+-- or the Ancient), fortOpen (no T4 stands and the Ancient can be hit). Returns the block's why or nil:
+-- "t4-finish", "t4-near" (a T4 within BASE_T4_NEAR: the group is at the T4s, not at the T3), "base-window", "fort-open".
+-- BASE_T4_NEAR is a choice, not game data: the Radiant mid T3 (-4640,-4144) stands about 1290 from the T4 at
+-- (-5712,-4864), positions from the game 291 and 296 lines, and the bots that hit the T4 in game 296 stood 290-850 from it.
+LaneSwitchRules.BASE_T4_NEAR = 1200
+function LaneSwitchRules.BaseBlock(s)
+	if s.heldT4 then
+		return nil
+	end
+	if s.finishT4 then
+		return "t4-finish"
+	end
+	if s.t4Dist ~= nil and s.t4Dist <= LaneSwitchRules.BASE_T4_NEAR then
+		return "t4-near"
+	end
+	if s.windowBase then
+		return "base-window"
+	end
+	if s.fortOpen then
+		return "fort-open"
+	end
+	return nil
+end
+
+-- The switch's go is read only near its T3 (headless game 296 t=3743-3769: Earthshaker printed `lane-switch-yield
+-- ok=0 reason=tower-damage heroes=1` seven times at dist=11215-16306). Every reader is nearer: the front-walk hold and
+-- the team's step-out note within FRONT_HOLD_RANGE (2000), the creep-wave wait the same, the deflect walk-out at the
+-- tower's reach. A choice, not game data.
+LaneSwitchRules.GO_NEAR = 3000
+function LaneSwitchRules.GoNear(dist)
+	return dist ~= nil and dist <= LaneSwitchRules.GO_NEAR
+end
+
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
 -- t3Standing, seen, protected, dist (from the held tower) } (LaneSwitchRules.Candidate); avoid: a lane not to go back to
 -- (the fresh team record's from, while the team is on the record's lane: without the old own-creeps gate a bot at the

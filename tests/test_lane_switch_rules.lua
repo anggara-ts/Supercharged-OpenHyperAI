@@ -396,3 +396,26 @@ T.test("gather act: no creep-wave wait at the switch's T3 for a healthy bot (hea
 	s.hp, s.toDie = 0.9, 4
 	T.eq(select(2, P.GatherAct(s)), "tower", "4 s to live: the wait under the tower")
 end)
+
+-- Headless game 296 (build d0675bf) t=3739-3743: held 1772-2308 from the Radiant bottom T3 while finishing the last T4
+-- (`finish-tower-check hp=1202 dmg5s=4949`), the bots picked `act=switch-lane lane=3`; `team-lane-switch` fired the
+-- second the T4 fell, with the Ancient open.
+T.test("lane switch: no switch while the base is the push's (headless game 296 t=3739-3743)", function()
+	local R = rules()
+	T.eq(R.BaseBlock({ finishT4 = true, t4Dist = 289 }), "t4-finish", "finishing the T4")
+	T.eq(R.BaseBlock({ t4Dist = 599 }), "t4-near", "at the T4s")
+	T.eq(R.BaseBlock({ t4Dist = R.BASE_T4_NEAR + 1 }), nil, "held at a T3 away from the T4s: the switch as before")
+	T.eq(R.BaseBlock({ windowBase = true }), "base-window", "the window's target is the Ancient (t=3743)")
+	T.eq(R.BaseBlock({ fortOpen = true }), "fort-open", "the last T4 fell (t=3742.97)")
+	T.eq(R.BaseBlock({ heldT4 = true, t4Dist = 0 }), nil, "held at a T4 itself: the hold's old answers")
+	T.eq(R.BaseBlock({}), nil)
+	-- Game 291's switch: the bots at the mid T3, about 2500 from the T4s, no window, the T4s up.
+	T.eq(R.BaseBlock({ t4Dist = 2500 }), nil, "game 291 t=2546")
+end)
+
+T.test("lane switch: the go is read only near the switch's T3 (headless game 296 t=3743-3769)", function()
+	local R = rules()
+	T.ok(R.GoNear(1692), "Necrophos at the T3")
+	T.ok(not R.GoNear(11215), "Earthshaker 11215 away")
+	T.ok(not R.GoNear(nil))
+end)
