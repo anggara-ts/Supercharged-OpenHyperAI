@@ -99,7 +99,8 @@ end
 -- ORDER_SECONDS..FORCE_MAX_SECONDS.
 Rules.FORCE_SLACK_SECONDS = 15
 Rules.FORCE_MAX_SECONDS = 60
--- When nobody goes, one bot says why, at most this often per team (maintainer: "no reply for 'cant do'").
+-- When nobody goes, one bot says why; the same reason at most this often per team (maintainer: "no reply for 'cant
+-- do'"; Rules.RefusalAllowed).
 Rules.REFUSAL_CHAT_SECONDS = 30
 -- How long an order lasts when nothing ends it earlier (design: "~20-30s or until done").
 Rules.ORDER_SECONDS = 25
@@ -1106,10 +1107,14 @@ function Rules.OrderSeconds(kind, tier, maxEta)
 	return math.max(Rules.ORDER_SECONDS, math.min(Rules.FORCE_MAX_SECONDS, seconds))
 end
 
--- May a bot say why nobody goes? At most once per REFUSAL_CHAT_SECONDS per team (`lastAt`: the last such line, nil:
--- none yet).
-function Rules.RefusalAllowed(now, lastAt)
-	return lastAt == nil or (now or 0) - lastAt >= Rules.REFUSAL_CHAT_SECONDS
+-- May a bot say this reason why nobody goes? Each reason at most once per REFUSAL_CHAT_SECONDS per team; another reason
+-- is said at once (live game 6ef1f7d, 26:26: "they didn't respond to my roshan ping"; a "Too weak for the Tormentor"
+-- line at t=1569 kept the three "too weak for Roshan" refusals at t=1576-1586 silent, reply=none). `lastAt`: the
+-- team's last line per reply key ({ [key] = DotaTime() }, human_orders.lua state.refusalAt; nil, or no entry for
+-- `key`: not said yet).
+function Rules.RefusalAllowed(now, lastAt, key)
+	local at = lastAt ~= nil and key ~= nil and lastAt[key] or nil
+	return at == nil or (now or 0) - at >= Rules.REFUSAL_CHAT_SECONDS
 end
 
 -- Who says what in team chat when an order is made (maintainer, 2026-11-23: "response 'on my way' only when
@@ -1120,8 +1125,8 @@ end
 -- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"; key nil: no line, Rules.RefuserKey). The reason
 -- waits INSIST_SECONDS (`delay`) so a repeated ping that forces the order drops it. An order everyone joins later
 -- (verdict queue): no reply. A danger ping: nothing planned here; its one reply comes from Rules.DangerReply.
--- `opts`: { now =, lastRefusalAt = }. Returns a list of { id =, key =, seconds =, lane =, delay = } (said
--- REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
+-- `opts`: { now =, lastRefusalAt = (per reply key, Rules.RefusalAllowed) }. Returns a list of { id =, key =,
+-- seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
 Rules.REPLY_GAP_SECONDS = 0.5
 function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	opts = opts or {}
@@ -1129,16 +1134,14 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	if kind == "danger" or verdict ~= "refuse" then
 		return plan
 	end
-	if not Rules.RefusalAllowed(opts.now, opts.lastRefusalAt) then
-		return plan
-	end
+	local line
 	if why ~= "nobody-free" then
-		plan[1] = { key = why, delay = Rules.INSIST_SECONDS }
+		line = { key = why, delay = Rules.INSIST_SECONDS }
 	elseif refuser ~= nil and refuser.key == nil then
 		-- The nearest bot is only too far and busy with nothing it can name (Rules.RefuserKey): no line.
 		return plan
 	elseif refuser ~= nil then
-		plan[1] = {
+		line = {
 			id = refuser.id,
 			key = refuser.key,
 			seconds = refuser.seconds,
@@ -1146,7 +1149,10 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 			delay = Rules.INSIST_SECONDS,
 		}
 	else
-		plan[1] = { key = "busy", delay = Rules.INSIST_SECONDS }
+		line = { key = "busy", delay = Rules.INSIST_SECONDS }
+	end
+	if Rules.RefusalAllowed(opts.now, opts.lastRefusalAt, line.key) then
+		plan[1] = line
 	end
 	return plan
 end
@@ -1186,11 +1192,12 @@ end
 --   * the bot nearest the spot among those the ping moved (they back off): Rules.AckKey("danger"), "Backing off";
 --   * none moved: the nearest bot it did not move because it defends a tower (Rules.IsDefendState: not asked, or it
 --     left the back-off for a defence before it moved) says its busy line (Rules.BusyKey, "Defending <lane>"), within
---     the team's refusal limit (Rules.RefusalAllowed);
+--     the team's refusal limit for that line (Rules.RefusalAllowed);
 --   * nobody moved and nobody defends near the spot: no reply.
 -- `c`: { moved = { { id =, dist = } } (the bots that backed off; dist: from the spot when pinged), pending = (asked
 -- bots that neither moved nor left yet), defenders = { { id =, dist =, state = "busy:defend-<lane>" } }, firstMoveAt =,
--- now =, ended = (the back-off is over), chainReplied = (a bot already answered this ping chain), lastRefusalAt = }.
+-- now =, ended = (the back-off is over), chainReplied = (a bot already answered this ping chain), lastRefusalAt = (per
+-- reply key, Rules.RefusalAllowed) }.
 -- While asked bots are still pending it waits: a mover answers DANGER_REPLY_SETTLE seconds after the first one moved
 -- (so the nearest of the bots that move at once speaks), a busy line only when nobody can move any more.
 -- Returns "wait"; or { id =, key =, lane = } and why (moved / busy); or nil and why (chain / nobody / limit).
@@ -1223,11 +1230,12 @@ function Rules.DangerReply(c)
 	if defender == nil then
 		return nil, "nobody"
 	end
-	if not Rules.RefusalAllowed(c.now, c.lastRefusalAt) then
+	local key = Rules.BusyKey(defender.state)
+	if not Rules.RefusalAllowed(c.now, c.lastRefusalAt, key) then
 		return nil, "limit"
 	end
 	local lane = type(defender.state) == "string" and defender.state:match("^busy:%a+%-(%a+)$") or nil
-	return { id = defender.id, key = Rules.BusyKey(defender.state), lane = lane }, "busy"
+	return { id = defender.id, key = key, lane = lane }, "busy"
 end
 
 -- What the nearest bot says when nobody goes (human_orders.lua NearestRefuser): dead / low-hp / retreat / base say
@@ -1337,7 +1345,8 @@ function Rules.AckKey(kind, lane, hasTarget, lanePush)
 	return "on-my-way"
 end
 
--- Reply keys that say why nobody goes (the team's REFUSAL_CHAT_SECONDS limit and the insist drop apply to them).
+-- Reply keys that say why nobody goes (the team's REFUSAL_CHAT_SECONDS limit per key and the insist drop apply to
+-- them).
 -- "wardrec" is the `!wardrec` answers (#523, human_orders.lua QueueText).
 function Rules.IsRefusalKey(key)
 	return not Rules.ACK_KEYS[key] and key ~= "which_lane" and key ~= "cancelled" and key ~= "wardrec"

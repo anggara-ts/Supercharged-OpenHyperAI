@@ -109,8 +109,9 @@ local state = {
 	replies = {},
 	replyNextAt = -999,
 	replySaidAt = -999,
-	-- DotaTime() of the team's last "why nobody goes" line (Rules.RefusalAllowed), nil: none yet.
-	refusalAt = nil,
+	-- DotaTime() of the team's last "why nobody goes" line per reply key (Rules.RefusalAllowed: the same reason once
+	-- per 30 s, another one at once), no entry: not said yet.
+	refusalAt = {},
 	-- A danger ping's back-off runs beside the order (it does not replace it).
 	danger = nil,
 	-- The last danger ping's spot, still watched for enemy heroes for DANGER_WATCH_AFTER seconds after its back-off
@@ -784,10 +785,10 @@ local function QueueReply(orderId, kind, speakerId, key, human, seconds, delay, 
 		text = ReplyText(key, human, seconds, extra),
 		at = at,
 	}
-	if Rules.IsRefusalKey(key) then
-		-- Counts for the team's limit now; restored if the line is dropped unsaid (DropRefusals).
-		reply.prevRefusalAt = state.refusalAt
-		state.refusalAt = DotaTime()
+	if key ~= nil and Rules.IsRefusalKey(key) then
+		-- Counts for the team's limit of this reason now; restored if the line is dropped unsaid (DropRefusals).
+		reply.prevRefusalAt = state.refusalAt[key]
+		state.refusalAt[key] = DotaTime()
 	end
 	state.replies[#state.replies + 1] = reply
 end
@@ -807,7 +808,9 @@ local function DropRefusals()
 	local kept, nextAt = {}, -999
 	for _, reply in ipairs(state.replies) do
 		if Rules.IsRefusalKey(reply.key) then
-			state.refusalAt = reply.prevRefusalAt
+			if reply.key ~= nil then
+				state.refusalAt[reply.key] = reply.prevRefusalAt
+			end
 			Log("- drop id=%d kind=%s reply=%s why=forced", reply.orderId, reply.kind, reply.key)
 		else
 			kept[#kept + 1] = reply
@@ -1304,7 +1307,7 @@ local function SayLost(order)
 		names[#names + 1] = Short(MemberById(bot.id)) .. ":" .. tostring(bot.why)
 	end
 	local reply = Rules.LostReply(left)
-	if reply ~= nil and not Rules.RefusalAllowed(DotaTime(), state.refusalAt) then
+	if reply ~= nil and not Rules.RefusalAllowed(DotaTime(), state.refusalAt, reply.key) then
 		reply = nil
 	end
 	local after = DotaTime() - order.startedAt
@@ -1448,7 +1451,7 @@ local function KeepTormentor(order, tickBot)
 			why = "outnumbered"
 		end
 		if why ~= nil then
-			if Rules.RefusalAllowed(now, state.refusalAt) then
+			if Rules.RefusalAllowed(now, state.refusalAt, why) then
 				QueueReply(order.id, order.kind, tickBot:GetPlayerID(), why, order.from)
 			end
 			return EndOrder(why)

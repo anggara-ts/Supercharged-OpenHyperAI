@@ -574,13 +574,17 @@ T.test(
 		T.eq(R.BusyKey("busy:push-left"), "busy", "not a lane")
 		T.eq(R.BusyKey("busy:something-new"), "busy", "a mode with no line: can't now")
 		T.ok(R.IsRefusalKey("busy-roshan") and R.IsRefusalKey("busy-push"), "busy lines are reasons")
-		-- At most one reason per 30s per team.
+		-- The same reason at most once per 30s per team.
 		T.eq(
-			#R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 920, lastRefusalAt = 900 }),
+			#R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 920, lastRefusalAt = { outnumbered = 900 } }),
 			0,
 			"20s later: quiet"
 		)
-		T.eq(#R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 930, lastRefusalAt = 900 }), 1, "30s later")
+		T.eq(
+			#R.ReplyPlan("push", "refuse", "outnumbered", nil, { now = 930, lastRefusalAt = { outnumbered = 900 } }),
+			1,
+			"30s later"
+		)
 		T.ok(R.RefusalAllowed(0, nil), "the first one")
 		T.ok(R.IsRefusalKey("too-early") and R.IsRefusalKey("busy"), "reasons")
 		T.ok(not R.IsRefusalKey("on-my-way") and not R.IsRefusalKey("which_lane"), "not reasons")
@@ -590,6 +594,37 @@ T.test(
 		T.eq(R.REPLY_GAP_SECONDS, 0.5, "replies ~0.5s apart")
 	end
 )
+
+-- Live game 6ef1f7d, 26:26 (maintainer, 2026-12-28: "they didn't respond to my roshan ping"): Undying said "Too weak for
+-- the Tormentor" for a ping at t=1569, and the three Roshan pings at t=1576, 1581 and 1586 were refused too-weak-roshan
+-- with reply=none: the team's one 30 s limit covered every reason. Now each reason has its own limit.
+T.test("human orders: another reason is said at once, the same reason once per 30 s (live game 6ef1f7d)", function()
+	local R = rules()
+	local said = {}
+	local function Ping(kind, why, now, refuser)
+		local plan = R.ReplyPlan(kind, "refuse", why, refuser, { now = now, lastRefusalAt = said })
+		for _, line in ipairs(plan) do
+			said[line.key] = now
+		end
+		return plan[1] ~= nil and plan[1].key or "none"
+	end
+	T.eq(Ping("tormentor", "too-weak-tormentor", 1569), "too-weak-tormentor", "the Tormentor refusal")
+	T.eq(Ping("rosh", "too-weak-roshan", 1576), "too-weak-roshan", "the Roshan refusal 7 s later: said")
+	T.eq(Ping("rosh", "too-weak-roshan", 1581), "none", "the same Roshan refusal 5 s later: silent")
+	T.eq(Ping("rosh", "too-weak-roshan", 1586), "none", "and 10 s later: silent")
+	T.eq(Ping("tormentor", "too-weak-tormentor", 1590), "none", "the Tormentor one again within 30 s: silent")
+	T.eq(Ping("push", "nobody-free", 1590, nil), "busy", "a third reason: said")
+	T.eq(Ping("rosh", "too-weak-roshan", 1606), "too-weak-roshan", "30 s after the first Roshan line: said again")
+	T.ok(R.RefusalAllowed(1590, said, "outnumbered"), "a reason never said")
+	T.ok(not R.RefusalAllowed(1590, said, "busy"), "the one just said")
+	T.ok(R.RefusalAllowed(1590, nil, "busy"), "no record yet")
+	-- A danger ping's busy line has its own limit too.
+	local defenders = { { id = 14, dist = 800, state = "busy:defend-mid" } }
+	local reply, why =
+		R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 1590, lastRefusalAt = said })
+	T.eq(reply ~= nil and reply.key, "busy-defend", "a Tormentor and a Roshan line before it: still said")
+	T.eq(why, "busy")
+end)
 
 -- Maintainer, game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my way' (when checking fog),
 -- 'attacking medusa'".
@@ -1141,7 +1176,13 @@ T.test("human orders: an X-ping gets one reply, from the nearest bot it moved", 
 	reply = R.DangerReply({ moved = {}, pending = 1, defenders = defenders, now = 906, ended = true })
 	T.eq(reply.id, 14, "the back-off ended without a move: the defender")
 	-- The busy line is a reason: the team's 30 s limit applies.
-	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = defenders, now = 900, lastRefusalAt = 890 })
+	reply, why = R.DangerReply({
+		moved = {},
+		pending = 0,
+		defenders = defenders,
+		now = 900,
+		lastRefusalAt = { ["busy-defend"] = 890 },
+	})
 	T.eq(reply, nil, "a reason 10 s ago: quiet")
 	T.eq(why, "limit", "why: limit")
 	-- Nobody moved and nobody defends near the spot: no reply.
@@ -1373,6 +1414,9 @@ end)
 local function LostOrder(options)
 	T.stub.reset({ hero = "npc_dota_hero_life_stealer", time = 796 })
 	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	if options.refusalAt ~= nil then
+		Orders.state.refusalAt = options.refusalAt
+	end
 	local human = GetTeamMember(5)
 	human.IsBot = function()
 		return false
@@ -1437,6 +1481,19 @@ T.test("human orders: a request that every bot leaves at once is answered (game 
 	end
 	T.eq(Printed("order-lost id=" .. second.id .. " kind=gank tier=ask reply=none"), 1, "the refusal limit")
 	T.eq(#Orders.state.replies, 0)
+end)
+
+-- Live game 6ef1f7d, 26:26: another reason said 7 s before does not keep a lost order's reply quiet, and the team's
+-- record (QueueReply) keeps both times.
+T.test("human orders: the refusal limit is per reason in the live module (live game 6ef1f7d)", function()
+	local Orders, order = LostOrder({ enemies = 3, refusalAt = { ["too-weak-tormentor"] = 789 } })
+	for slot = 1, 3 do
+		Orders.AssembleDesire(GetTeamMember(slot))
+	end
+	T.eq(Printed("order-lost id=" .. order.id .. " kind=gank tier=ask reply=outnumbered"), 1, "answered")
+	T.eq(#Orders.state.replies, 1, "one line queued")
+	T.eq(Orders.state.refusalAt["too-weak-tormentor"], 789, "the other reason's time kept")
+	T.eq(Orders.state.refusalAt.outnumbered, 796, "this reason's time")
 end)
 
 T.test("human orders: a request that a bot started on is not answered as lost", function()
