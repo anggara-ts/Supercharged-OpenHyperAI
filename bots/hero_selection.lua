@@ -794,12 +794,18 @@ local function pickNextBotHero()
 	local teamPlayers = GetTeamPlayers(GetTeam(), true)
 	-- Keep debug force-pick order stable (pos 1..N as listed); also a fully forced lineup or custom bot names, so the
 	-- name of each slot matches the position it plays (HeroSelection.KeepPickOrder).
+	-- DEV BUILDS ONLY (maintainer, 2026-12-19: "that's for debugging purpose only"): KeepPickOrder runs only in a git
+	-- build (bots/customize/build_info.lua present, Version.commit set). A Workshop copy has no build_info.lua, so
+	-- published releases shuffle as before #442 without a manual revert at publishing. Do not remove this gate.
 	if not pickOrderShuffled[ownTeamKey] then
-		local keepOrder, keepWhy = HeroSelection.KeepPickOrder(
-			forcedPickList,
-			CustomLoader and (GetTeam() == TEAM_RADIANT and CustomLoader.Radiant_Names or CustomLoader.Dire_Names)
-				or nil
-		)
+		local keepOrder, keepWhy = false, "release"
+		if require(GetScriptDirectory() .. "/customize/version").commit ~= nil then
+			keepOrder, keepWhy = HeroSelection.KeepPickOrder(
+				forcedPickList,
+				CustomLoader and (GetTeam() == TEAM_RADIANT and CustomLoader.Radiant_Names or CustomLoader.Dire_Names)
+					or nil
+			)
+		end
 		keepOrder = keepOrder or hasDebugForcedPicks
 		if not keepOrder and not Utils.IsHumanPlayerInTeam(GetTeam()) and not IsLanMode() then
 			HeroSelection.ShufflePickOrder(teamPlayers)
