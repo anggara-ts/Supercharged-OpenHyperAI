@@ -573,8 +573,7 @@ function GetDesireHelper()
 			local giveUp
 			giveUp, bot._tormentorShortSince = X.Rules.DeclinedGiveUp(short, bot._tormentorShortSince, DotaTime())
 			if giveUp then
-				X.GiveUpDeclined(acks)
-				return BOT_MODE_DESIRE_NONE, "tormentor_declined"
+				return BOT_MODE_DESIRE_NONE, X.GiveUpDeclined(acks)
 			end
 		end
 		canDoTormentor = true
@@ -859,24 +858,31 @@ function X.IsEnoughAllies(location, radius)
 	local acks = X.ReadAcks()
 	local avail, availCores, declined = acks.avail, acks.availCores, acks.declined
 	local needCores = math.min(2, math.max(1, availCores))
+	local list = X.AckList
 	local allComing = alliesInRange >= math.max(3, avail) and coresInRange >= needCores
 	-- The gather count of the waiting spot, for the order line (X.LogOrder).
 	if radius >= 1600 then
 		X.gatherHere, X.gatherAvail, X.gatherCores, X.gatherSupps = alliesInRange, avail, coresInRange, supportsInRange
 	end
-	if radius >= 1600 and #declined > 0 and DotaTime() >= (bot._tormentorAckLogAt or -999) then
+	if
+		radius >= 1600
+		and (#declined > 0 or #acks.away > 0 or #acks.pulled > 0)
+		and DotaTime() >= (bot._tormentorAckLogAt or -999)
+	then
 		bot._tormentorAckLogAt = DotaTime() + 10
 		pcall(
 			print,
 			string.format(
-				"[SHy-TORMENTOR] t=%.0f %s gather here=%d/%d cores=%d/%d declined=%s",
+				"[SHy-TORMENTOR] t=%.0f %s gather here=%d/%d cores=%d/%d declined=%s away=%s pulled=%s",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				alliesInRange,
 				avail,
 				coresInRange,
 				needCores,
-				table.concat(declined, ",")
+				list(declined),
+				list(acks.away),
+				list(acks.pulled)
 			)
 		)
 	end
@@ -958,12 +964,23 @@ function X.ReadAcks()
 	end
 	local callAge = now - (bot._tormentorCallAt or now)
 	local avail, availCores, here, answered, committed = 0, 0, 0, 0, 0
-	local declined = {}
+	local declined, away, pulled, pulledModes = {}, {}, {}, {}
 	local since, seen = bot._tormentorAnswerSince or {}, bot._tormentorAnswerSeen or {}
 	bot._tormentorAnswerSince, bot._tormentorAnswerSeen = since, seen
+	-- Who went for this call, per team slot (TakeRules.WentAck, headless 314/315): kept for the call's go mark, so a stay
+	-- (X.RestartAcks) keeps it; awayAt: when a slot that went was first read out of our mode since its last answer.
+	local wentRead = bot._tormentorWent
+	if wentRead == nil or wentRead.call ~= bot._tormentorCallOn then
+		wentRead = { call = bot._tormentorCallOn, went = {}, awayAt = {} }
+		bot._tormentorWent = wentRead
+	end
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		local isAnswer = false
+		-- A TP for this call (its own go mark, TormentorTp.Stamp).
+		if member ~= nil and member._tormentorTpCall ~= nil and member._tormentorTpCall == member._tormentorCallOn then
+			wentRead.went[i] = true
+		end
 		if member ~= nil and member:IsAlive() then
 			local isHere = GetUnitToLocationDistance(member, tormentorWaitingLocation) <= 1600
 				or GetUnitToLocationDistance(member, tormentorLocation) <= 900
@@ -981,18 +998,37 @@ function X.ReadAcks()
 			if isAnswer then
 				answered = answered + 1
 			end
-			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS then
+			-- An ally that went for the call and left our mode: away (counts) or pulled (TakeRules.WentAck).
+			local wentAck, wentLabel = nil, nil
+			if not isAnswer and callAge >= X.Rules.ACK_SECONDS and wentRead.went[i] and member:IsBot() then
+				wentRead.awayAt[i] = wentRead.awayAt[i] or now
+				local mode = member:GetActiveMode()
+				wentLabel = X.TakeRules.BusyNow(true, mode, member:GetActiveModeDesire())
+				wentAck = X.TakeRules.WentAck(true, wentLabel, wentRead.awayAt[i], now)
+				wentLabel = wentLabel or X.TakeRules.MODE_LABEL[mode] or ("mode" .. tostring(mode))
+			end
+			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS or wentAck == "away" then
 				avail = avail + 1
 				if Fu.IsCore(member) then
 					availCores = availCores + 1
 				end
+				if wentAck == "away" then
+					away[#away + 1] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "") .. ":" .. wentLabel
+				end
+			elseif wentAck == "pulled" then
+				pulled[#pulled + 1] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "") .. ":" .. wentLabel
+				pulledModes[#pulledModes + 1] = wentLabel
 			else
 				declined[#declined + 1] = (string.gsub(member:GetUnitName(), "npc_dota_hero_", ""))
 			end
 		end
+		if isAnswer then
+			wentRead.awayAt[i] = nil
+		end
 		since[i], seen[i] = X.TakeRules.AnswerStreak(since[i], seen[i], isAnswer, now)
 		if isAnswer and X.TakeRules.IsCommitted(since[i], seen[i], bot._tormentorCallAt, now) then
 			committed = committed + 1
+			wentRead.went[i] = true
 		end
 	end
 	bot._tormentorAckAt, bot._tormentorAnswered, bot._tormentorCommitted = now, answered, committed
@@ -1002,6 +1038,9 @@ function X.ReadAcks()
 		availCores = availCores,
 		here = here,
 		declined = declined,
+		away = away,
+		pulled = pulled,
+		pulledModes = pulledModes,
 		answered = answered,
 		committed = committed,
 	}
@@ -1124,10 +1163,16 @@ function X.EndTeamCall(retryAt, retryLen)
 	end
 	X.TakeRules.EndTeamCall(members, retryAt, retryLen)
 end
+-- A list of names for a log line ("-" when empty).
+function X.AckList(names)
+	return #names > 0 and table.concat(names, ",") or "-"
+end
 -- The gather is short of allies (TormentorRules.GatherShort): give up for the whole team and retry after
 -- TormentorRules.RetrySeconds (90s, doubled when the last declined gather was just before). Unlike the timeout, the
--- kill time is left alone: the Tormentor was not killed, so the next call keeps the first-kill bar.
--- Log: [SHy-TORMENTOR] give-up why=declined.
+-- kill time is left alone: the Tormentor was not killed, so the next call keeps the first-kill bar. The reason is
+-- why=pulled when an ally that went for the call was pulled away (TakeRules.WentAck / GiveUpWhy, headless 314: a base
+-- defence after the TPs), why=declined otherwise. Returns the desire reason (tormentor_pulled / tormentor_declined).
+-- Log: [SHy-TORMENTOR] give-up why=declined|pulled by= pulled= away= declined= (once: the call ends for the team).
 function X.GiveUpDeclined(acks)
 	local now = DotaTime()
 	local lastLen = bot.tormentor_retry_len
@@ -1140,20 +1185,26 @@ function X.GiveUpDeclined(acks)
 	tormentorStartTime = 0
 	canDoTormentor = false
 	X.RestartAcks()
+	local why, by = X.TakeRules.GiveUpWhy(acks.pulledModes)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s give-up why=declined here=%d avail=%d cores=%d age=%.0f declined=%s retry-after=%ds",
+			"[SHy-TORMENTOR] t=%.0f %s give-up why=%s by=%s here=%d avail=%d cores=%d age=%.0f declined=%s pulled=%s away=%s retry-after=%ds",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			by or "-",
 			acks.here,
 			acks.avail,
 			acks.availCores,
 			acks.callAge,
-			#acks.declined > 0 and table.concat(acks.declined, ",") or "-",
+			X.AckList(acks.declined),
+			X.AckList(acks.pulled),
+			X.AckList(acks.away),
 			retry
 		)
 	)
+	return why == "pulled" and "tormentor_pulled" or "tormentor_declined"
 end
 function X.GetClosestBot()
 	local alliesNearWaitingSpot = Fu.GetAlliesNearLoc(tormentorWaitingLocation, 2800)

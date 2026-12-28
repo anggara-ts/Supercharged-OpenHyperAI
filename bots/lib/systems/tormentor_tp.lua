@@ -79,9 +79,12 @@ local function Clear(bot)
 	bot._tormentorTpCheckAt, bot._tormentorTpCancelAt = nil, nil
 end
 
--- A TP to the Tormentor was cast (only while the bot's call is on).
+-- A TP to the Tormentor was cast (only while the bot's call is on). _tormentorTpCall: the call it was cast for (the
+-- call's go mark, bot._tormentorCallOn); the channel watch's Clear keeps it, so the allies' ack read (X.ReadAcks,
+-- TakeRules.WentAck) counts the bot as gone for that call until the call ends (headless 314: Techies' TP at t=3452).
 function M.Stamp(bot)
 	Clear(bot)
+	bot._tormentorTpCall = bot._tormentorCallOn
 	bot._tormentorTpAt = DotaTime()
 	M.Commit(bot, DotaTime())
 end

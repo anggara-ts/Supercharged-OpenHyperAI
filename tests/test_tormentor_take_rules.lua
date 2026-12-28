@@ -1749,3 +1749,105 @@ T.test("farm: a held farm without a finish returns no desire and logs each act o
 	)
 	T.ok(string.find(src, "return FarmMode.TormentorHoldNote(desire, floored)", 1, true) ~= nil, "GetDesire returns it")
 end)
+
+-- Headless 314 t=3451-3466: Sniper and Techies TP'd for the call, the base defence took Techies at t=3463 and the call
+-- ended `give-up why=declined` with Techies in declined=. Headless 315: four bots travelled at t=2209, a Roshan call
+-- took them at t=2223, and all four were in declined= at t=2241.
+T.test(
+	"tormentor rules: an ally that went for the call is away or pulled, never declined (headless 314, 315)",
+	function()
+		local _, R = load()
+		T.eq(R.WentAck(false, nil, 3463, 3466), nil, "never went: the old read")
+		T.eq(R.WentAck(false, "defend_mid", 3463, 3466), nil, "never went, in a defence: the old read")
+		T.eq(R.WentAck(true, nil, 3463, 3466), "away", "a mode flip on the way: it still counts")
+		T.eq(R.WentAck(true, nil, nil, 3466), "away", "just left")
+		T.eq(R.WentAck(true, nil, 3466 - R.AWAY_GRACE, 3466), "away", "out for AWAY_GRACE")
+		T.eq(R.WentAck(true, nil, 3466 - R.AWAY_GRACE - 1, 3466), "pulled", "out longer")
+		T.eq(R.WentAck(true, "defend_mid", 3463, 3466), "pulled", "game 314: Techies in the base defence")
+		T.eq(R.WentAck(true, "roshan", 2223, 2241), "pulled", "game 315: the Roshan call above the call's desire")
+		T.eq(R.GiveUpWhy({}), "declined", "nobody who went was pulled")
+		T.eq(R.GiveUpWhy(nil), "declined")
+		local why, by = R.GiveUpWhy({ "defend_mid" })
+		T.eq(why, "pulled", "game 314")
+		T.eq(by, "defend_mid")
+		why, by = R.GiveUpWhy({ "roshan", "roshan", "roshan", "roshan" })
+		T.eq(why, "pulled", "game 315")
+		T.eq(by, "roshan")
+		why, by = R.GiveUpWhy({ "farm", "defend_bot" })
+		T.eq(by, "defend_bot", "a defence names the pull first")
+	end
+)
+
+T.test(
+	"tormentor mode: a bot that TP'd for the call shows as away or pulled in the gather line (headless 314)",
+	function()
+		atTormentor(1300, true)
+		local bot = GetTeamMember(1)
+		for slot = 3, 5 do
+			GetTeamMember(slot)._loc = Vector(0, 0, 0)
+		end
+		GetTeamMember(2)._loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+		bot._loc = Vector(BOTTOM_WAIT.x, BOTTOM_WAIT.y, 0)
+		bot.Action_MoveToLocation = function() end
+		GetDesire()
+		bot.tormentor_state = true
+		bot._tormentorCallAt = 1300
+		local function name(slot)
+			return (string.gsub(GetTeamMember(slot):GetUnitName(), "npc_dota_hero_", ""))
+		end
+		-- Slot 3 TP'd for the call and went to a base defence; slot 4 TP'd and is in farm at a low desire.
+		local defender, farmer = GetTeamMember(3), GetTeamMember(4)
+		for _, member in ipairs({ defender, farmer }) do
+			member._tormentorCallOn, member._tormentorTpCall = 1290, 1290
+		end
+		setMode(defender, BOT_MODE_DEFEND_TOWER_MID or 12)
+		setMode(farmer, BOT_MODE_FARM or 17)
+		farmer.GetActiveModeDesire = function()
+			return 0.2
+		end
+		local function gatherLine()
+			bot._tormentorAckLogAt = nil
+			Stub.printed = {}
+			Think()
+			for _, line in ipairs(Stub.printed) do
+				if string.find(line, "juggernaut gather ", 1, true) then
+					return line
+				end
+			end
+			return ""
+		end
+		Stub.time = 1307
+		local line = gatherLine()
+		T.ok(
+			string.find(line, "pulled=" .. name(3) .. ":defend_mid", 1, true) ~= nil,
+			"the defender is pulled: " .. line
+		)
+		T.ok(string.find(line, "away=" .. name(4) .. ":farm", 1, true) ~= nil, "the farmer still counts: " .. line)
+		local declined = string.match(line, "declined=(%S+)") or ""
+		T.ok(string.find(declined, name(3), 1, true) == nil, "the defender is not declined")
+		T.ok(string.find(declined, name(4), 1, true) == nil, "nor the farmer")
+		-- Out of our mode longer than AWAY_GRACE: the farmer is pulled too.
+		local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+		Stub.time = 1307 + R.AWAY_GRACE + 1
+		line = gatherLine()
+		T.ok(string.find(line, name(4) .. ":farm", 1, true) ~= nil, "still named with its mode: " .. line)
+		T.ok(string.find(line, "away=-", 1, true) ~= nil, "no longer counted: " .. line)
+		-- A TP for an older call does not count.
+		farmer._tormentorTpCall = 1100
+		bot._tormentorWent = nil
+		line = gatherLine()
+		T.ok(string.find(string.match(line, "declined=(%S+)") or "", name(4), 1, true) ~= nil, "old TP: declined")
+	end
+)
+
+T.test("tormentor mode: the give-up names the pull, and the TP stamp keeps its call (headless 314)", function()
+	local src = T.read("bots/mode_assemble_with_humans_generic.lua")
+	T.ok(string.find(src, "give-up why=%s by=%s", 1, true) ~= nil, "the give-up line")
+	T.ok(string.find(src, "return BOT_MODE_DESIRE_NONE, X.GiveUpDeclined(acks)", 1, true) ~= nil, "its own reason")
+	T.ok(string.find(src, '"tormentor_pulled"', 1, true) ~= nil, "tormentor_pulled")
+	local tp = T.read("bots/lib/systems/tormentor_tp.lua")
+	T.ok(string.find(tp, "bot._tormentorTpCall = bot._tormentorCallOn", 1, true) ~= nil, "the stamp names the call")
+	local clearAt = string.find(tp, "local function Clear(bot)", 1, true)
+	local clear = string.sub(tp, clearAt or 1, (clearAt or 1) + 200)
+	T.ok(string.find(clear, "_tormentorTpCall", 1, true) == nil, "the channel watch keeps it")
+end)

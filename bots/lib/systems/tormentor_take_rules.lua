@@ -686,6 +686,44 @@ function TormentorRules.FinishComing(finishAt, now)
 	return finishAt ~= nil and now >= finishAt and now - finishAt <= TormentorRules.FINISH_COMING
 end
 
+-- An ally that went for the call is never read as declining it (#495, headless games 314 and 315). It went when it TP'd
+-- for this call (bots/lib/systems/tormentor_tp.lua M.Stamp) or stayed on it until committed (TormentorRules.IsCommitted),
+-- and the ack read (X.ReadAcks) used to count it only while it stood at the spot or ran our mode. Game 314 t=3451-3466:
+-- Sniper and Techies TP'd (`tpscroll why=tormentor`), enemy heroes came to our base at t=3463 and the base defence took
+-- Techies (`base-desire 0.00->0.70 why=lone-hold`); the call ended `give-up why=declined` at t=3466 with Techies in
+-- declined=. Game 315: four bots travelled to it at t=2209, a Roshan call (`call desire=0.96 why=team-call`) took all
+-- of them at t=2223, and all four were in declined= of the give-up at t=2241. Now such an ally, once out of our mode, is:
+--   "away"    not busy (TormentorRules.BusyNow: no defend, no mode above the call's desire) and out for AWAY_GRACE
+--             seconds or less: it still counts for the gather (a mode flip, a short detour on the way);
+--   "pulled"  busy (a defend, a Roshan call, a push above the call), or out longer: it does not count, and a give-up it
+--             causes says why=pulled by=<its mode> (TormentorRules.GiveUpWhy), not declined.
+-- went: the ally went for this call; busyLabel: BusyNow's answer now; awaySince: when the ally was first read out of
+-- our mode since its last answer (nil: now). Returns "away", "pulled" or nil (it never went: the old read).
+-- AWAY_GRACE is a choice (the commit's COMMIT_SECONDS plus the TP channel and the walk of a short detour).
+TormentorRules.AWAY_GRACE = 15
+function TormentorRules.WentAck(went, busyLabel, awaySince, now)
+	if not went then
+		return nil
+	end
+	if busyLabel == nil and (awaySince == nil or now - awaySince <= TormentorRules.AWAY_GRACE) then
+		return "away"
+	end
+	return "pulled"
+end
+-- The give-up's reason (X.GiveUpDeclined): "pulled" when an ally that went for the call was pulled away, by= a defend
+-- among their modes first, else the first one; "declined" otherwise. pulledModes: the pulled allies' mode labels.
+function TormentorRules.GiveUpWhy(pulledModes)
+	if pulledModes == nil or #pulledModes == 0 then
+		return "declined", nil
+	end
+	for _, label in ipairs(pulledModes) do
+		if string.find(label, "defend", 1, true) == 1 then
+			return "pulled", label
+		end
+	end
+	return "pulled", pulledModes[1]
+end
+
 -- A committed call holds the team's strength push (#495, game 306): once the call is committed (TpHoldWhy says go,
 -- or a bot TP'd for it: commitAt, the latest of the two, bots/lib/systems/tormentor_tp.lua M.Commit), no strength
 -- push starts and none takes a bot on the call for COMMIT_HOLD seconds, or until the call ends (callOn). Game 306
