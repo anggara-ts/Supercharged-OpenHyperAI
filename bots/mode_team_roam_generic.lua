@@ -108,11 +108,12 @@ local function adjustDesire(desire)
 end
 -- #185: the Tombstone priority (close, nearly dead, or allies in its radius) stays above attack mode (0.95); the
 -- laning cap (0.72) and the push cap (0.5) would put it under again (game 065: `special-unit,raw=0.95,cap=lane`).
--- A wrapper, so the caps above stay as they are (#165 rewrites them).
+-- A wrapper, so the caps above stay as they are (#165 rewrites them). #602: a Swarm beetle too (the laning cut and the
+-- push cut would put it under the laning and push modes, the creeps it must come before).
 do
 	local cappedDesire = adjustDesire
 	adjustDesire = function(desire)
-		if hasSpecialUnitTarget and bot._tombstonePriority then
+		if hasSpecialUnitTarget and (bot._tombstonePriority or bot._swarmBeetle ~= nil) then
 			return desire
 		end
 		return cappedDesire(desire)
@@ -188,6 +189,9 @@ local function RoamDone(raw, final)
 	return final
 end
 function GetDesire()
+	-- Weaver's Swarm (#602): every think, before the early returns below: the beetles' end (act=gone), the 2 s unsafe
+	-- memory, the HP samples and the outbid line (swarm_beetle.lua).
+	require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").Tick(bot)
 	roamWhy = "none"
 	roamNoHold = false
 	offerUnit, offerDesire, offerWhy = nil, 0, nil
@@ -292,6 +296,7 @@ function GetDesireHelper()
 	local hpRatio = Fu.GetHP(bot)
 	isAvoidingTower = false
 	hasSpecialUnitTarget = false
+	bot._swarmBeetle = nil
 	local runningHunt = huntTarget
 	huntTarget = nil
 	if
@@ -430,13 +435,24 @@ function GetDesireHelper()
 			local towerTarget = enemyTowers[1]:GetAttackTarget()
 			local allyCreeps = bot:GetNearbyLaneCreeps(900, false)
 			local properTarget = Fu.GetProperTarget(bot)
+			-- #12 (tower_dive.lua): the tower's shots do not end the chase of a nearly dead lone hero.
+			local diving = Fu.IsValidHero(properTarget)
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					properTarget,
+					enemyTowers[1],
+					"tower-escape"
+				)
 			if
-				towerTarget == bot
-				or #allyCreeps == 0
-					and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
-						bot,
-						properTarget
-					))
+				not diving
+				and (
+					towerTarget == bot
+					or #allyCreeps == 0
+						and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
+							bot,
+							properTarget
+						))
+				)
 			then
 				isEscapingTower = true
 				towerEscapeLocation = Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), 1200)
@@ -444,6 +460,24 @@ function GetDesireHelper()
 				roamWhy = "tower-escape"
 				return 0.7
 			end
+		end
+	end
+	-- Weaver's Swarm (#602, maintainer 2026-12-27: "kill the swarm when safe, prioritize below heroes but on top of
+	-- creeps"): a beetle on this bot or an ally in reach, when no enemy hero engages. After the hero rules above, before
+	-- the last-hit snipe and the other special units; not scaled by HP, only under the outnumbered cap
+	-- (swarm_beetle.lua; [SHy-ROAM] swarm act=hit|skip by=roam).
+	do
+		local swarmDesire, beetle = require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamDesire(
+			bot,
+			#alliesNear,
+			#enemiesNear,
+			RetreatDesireNow()
+		)
+		if swarmDesire > 0 and Fu.IsValid(beetle) then
+			hasSpecialUnitTarget = true
+			bot.special_unit_target = beetle
+			roamWhy = "swarm"
+			return swarmDesire
 		end
 	end
 	-- The snipe no longer wins team roam as a mode (#165): it is offered to the last-hit overlay at its old desire
@@ -456,6 +490,12 @@ function GetDesireHelper()
 		local lastHitCreep = TeamRoam.GetLastHitCreep()
 		if Fu.IsValid(lastHitCreep) and Fu.CanBeAttacked(lastHitCreep) then
 			local why = TeamRoam.LastHitWithdrawWhy(lastHitCreep)
+			-- No snipe while a tower hold is on and not paused (mode_retreat_generic.lua TowerHoldCheck): game 069,
+			-- t=748-751, Alchemist's snipe (1.50) beat the hold's retreat (1.10) twice at Dire's mid T1.
+			local towerHold = bot._towerChaseHold
+			if why == nil and towerHold ~= nil and not towerHold.paused then
+				why = "tower-hold"
+			end
 			local path = nil
 			-- Enemy lane creeps hitting the bot (RoamRules.CreepAggroWhy, #165 game 078: Winter Wyvern held on snipes
 			-- with 2 creeps on her): no snipe, neither through the overlay nor as a mode; the active mode and the kite
@@ -1099,6 +1139,12 @@ function Think()
 	end
 	if hasSpecialUnitTarget then
 		if Fu.IsValid(bot.special_unit_target) then
+			-- A Swarm beetle (#602): the attack order again only after a second while the bot already hits it, and
+			-- the act=hit by=roam line when it is given.
+			if bot._swarmBeetle == bot.special_unit_target then
+				require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamThink(bot, bot._swarmBeetle)
+				return
+			end
 			bot:Action_AttackUnit(bot.special_unit_target, false)
 			return
 		end
@@ -2138,12 +2184,89 @@ function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 					or Fu.IsChasingTarget(enemyHero, core)
 					or core:WasRecentlyDamagedByHero(enemyHero, 2.5)
 				then
+					-- #228: not into a fight the whole enemy group wins (RoamRules.HelpCoreFogSkipWhy).
+					if TeamRoam.HelpCoreFogSkip(core, enemyHero) then
+						return nil, false
+					end
 					return enemyHero, true
 				end
 			end
 		end
 	end
 	return nil, false
+end
+-- #228 (game 237 t=2742-2748): the enemy heroes known near the help's target (in sight, or last seen in the last
+-- RoamRules.HELP_CORE_FOG_SECONDS) against our heroes there. Returns the skip's why, or nil to help. Logs
+-- [SHy-ROAM] help-core-skip why=fog-outnumbered|fog-loses (at most every 3 s per bot).
+function TeamRoam.HelpCoreFogSkip(core, target)
+	local targetLoc = target:GetLocation()
+	local radius = RoamRules.HELP_CORE_FOG_RADIUS
+	local near = #Fu.GetEnemiesNearLoc(targetLoc, radius)
+	local missing = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			local since = seen ~= nil and seen.time_since_seen or nil
+			if
+				since ~= nil
+				and seen.location ~= nil
+				and since > RoamRules.HELP_CORE_VISIBLE_SECONDS
+				and since <= RoamRules.HELP_CORE_FOG_SECONDS
+				and Fu.GetLocationToLocationDistance(seen.location, targetLoc) <= radius
+			then
+				missing = missing + 1
+			end
+		end
+	end
+	if near + missing <= 1 then
+		return nil
+	end
+	local ours, botCounted = 0, false
+	for _, ally in pairs(Fu.GetAlliesNearLoc(targetLoc, RoamRules.HELP_CORE_ALLY_RADIUS)) do
+		if ally == bot then
+			botCounted = true
+			ours = ours + 1
+		elseif ally:GetActiveMode() ~= BOT_MODE_RETREAT then
+			ours = ours + 1
+		end
+	end
+	if not botCounted then
+		ours = ours + 1
+	end
+	-- The fight read (it scans every unit) only where the verdict needs it: one fewer or as many.
+	local foes = near + missing
+	local stronger = nil
+	if ours == foes or ours == foes - 1 then
+		stronger = Fu.WeAreStronger(core, 1600)
+	end
+	local why = RoamRules.HelpCoreFogSkipWhy({ ours = ours, near = near, missing = missing, stronger = stronger })
+	if why ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
+		-- A running help that stops here is not bridged by mode_hold: the bot leaves the fight on this think.
+		roamNoHold = true
+	end
+	if why ~= nil and DotaTime() >= (bot._helpCoreFogLogAt or -99) then
+		bot._helpCoreFogLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROAM] t=%.0f %s help-core-skip why=%s target=%s core=%s ours=%d near=%d missing=%d stronger=%s dist=%.0f inRoam=%s hp=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				(string.gsub(core:GetUnitName(), "npc_dota_hero_", "")),
+				ours,
+				near,
+				missing,
+				tostring(stronger),
+				GetUnitToUnitDistance(bot, target),
+				tostring(bot:GetActiveMode() == BOT_MODE_TEAM_ROAM),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return why
 end
 function TeamRoam.IsModeSuitToHitCreep(unit)
 	local botMode = unit:GetActiveMode()

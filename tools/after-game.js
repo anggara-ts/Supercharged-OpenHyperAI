@@ -88,7 +88,7 @@ function fence(text) {
 function splitAndPick(o) {
 	let splitOut = "(skipped: --no-split)";
 	if (o.split) {
-		const r = run(process.execPath, [path.join(__dirname, "split-console.js"), o.dota]);
+		const r = run(process.execPath, ["--max-old-space-size=8192", path.join(__dirname, "split-console.js"), o.dota]);
 		splitOut = r.out.trim();
 		if (!r.ok) console.warn(`split-console.js failed, using the existing local/match-logs:\n${splitOut}`);
 		else console.log(splitOut.split(/\r?\n/)[0]);
@@ -437,6 +437,14 @@ function main() {
 		"",
 		`Log: \`${rel(logFile)}\` (${game.lines || "?"} lines), summary: \`${rel(summaryFile)}\`, match ${game.match || "?"}`,
 		"",
+		// A headless game (tools/headless-game.js names its console console.1<epoch ms><instance>.log, 15 digits) has no
+		// human, no lobby difficulty and no client frame rate: those items stay pending (docs/HEADLESS_GAME.md).
+		...(/^1\d{14}$/.test(String(game.match || ""))
+			? [
+					"**Headless game** (tools/headless-game.js): all bots, no lobby, no client. Items that need a human, the lobby bot difficulty or the client FPS stay pending; strategy questions go to the maintainer.",
+					"",
+				]
+			: []),
 		fence(head),
 		"",
 		"## Build",
