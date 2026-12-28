@@ -665,6 +665,17 @@ function TormentorRules.TakeFailed(outcome, hitters, hurt, dead)
 	return nil
 end
 
+-- A committed call holds the team's strength push (#495, game 306): once the call is committed (TpHoldWhy says go,
+-- or a bot TP'd for it: commitAt, the latest of the two, bots/lib/systems/tormentor_tp.lua M.Commit), no strength
+-- push starts and none takes a bot on the call for COMMIT_HOLD seconds, or until the call ends (callOn). Game 306
+-- t=2655-2670: Dire's call was committed by t=2664 (Earthshaker and Necrophos TP'd), and at t=2668 a strength push
+-- (why=lead, target the T4) took Necrophos, Bloodseeker and Puck (push_mid/0.86); at t=2670 the call was given up as
+-- declined, naming Necrophos: two TPs spent. A defend is no strength push and is not held. COMMIT_HOLD is a choice.
+TormentorRules.COMMIT_HOLD = 20
+function TormentorRules.CommitHolds(callOn, commitAt, now)
+	return callOn == true and commitAt ~= nil and now >= commitAt and now - commitAt <= TormentorRules.COMMIT_HOLD
+end
+
 -- No TP for the Tormentor to a corner the call leaves before the bot is there (#495, game 303). The call aims at the
 -- next corner once it moves within GatherRules.NEXT_CORNER seconds (GatherRules.Aim), so a TP to the corner it is in
 -- has to land with that much time left. Game 303 t=1790-1797: Invoker, Wisp and Sniper used TP scrolls to the top

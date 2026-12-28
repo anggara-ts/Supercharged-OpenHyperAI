@@ -1605,3 +1605,50 @@ T.test("tormentor mode: the seen-alive line names the bot that saw it (game 307)
 	T.ok(string.find(line or "", "dist=9", 1, true) ~= nil, "dist= is the printer's own: " .. tostring(line))
 	T.eq(bot.tormentor_state, true, "the look started the call")
 end)
+
+T.test("tormentor rules: a committed call holds the strength push for 20 s or until it ends (game 306)", function()
+	local _, R = load()
+	-- Game 306: committed by t=2664 (two TPs), the strength push came at t=2668, the give-up at t=2670.
+	T.ok(R.CommitHolds(true, 2664, 2668), "4 s after the TPs: held")
+	T.ok(not R.CommitHolds(false, 2664, 2670), "the call ended: free")
+	T.ok(R.CommitHolds(true, 2664, 2664 + R.COMMIT_HOLD), "the last second")
+	T.ok(not R.CommitHolds(true, 2664, 2664 + R.COMMIT_HOLD + 1), "20 s on")
+	T.ok(not R.CommitHolds(true, nil, 2668), "never committed")
+end)
+
+T.test("strength push: a TP for a committed call holds the push and its joins (game 306)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 2664 })
+	local TormentorTp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local mate = GetTeamMember(2)
+	T.ok(mate ~= bot, "another hero")
+	mate.tormentor_state = true
+	TormentorTp.Stamp(mate)
+	Stub.time = 2668
+	local by, secs = TormentorTp.CommitBy(2668)
+	T.eq(by, mate, "the bot that TP'd")
+	T.eq(secs, 4)
+	local state = StrengthPush.State(GetTeam())
+	Stub.printed = {}
+	T.ok(StrengthPush.TormentorHold(state, GetTeam(), 2668, "start"), "no window starts")
+	local mateName = (string.gsub(mate:GetUnitName(), "npc_dota_hero_", ""))
+	local logged = false
+	for _, line in ipairs(Stub.printed) do
+		if
+			string.find(line, "strength-hold why=tormentor-call at=start", 1, true)
+			and string.find(line, "secs=4", 1, true)
+		then
+			logged = true
+		end
+	end
+	T.ok(logged, "[SHy-PUSH] strength-hold line naming " .. mateName)
+	mate.tormentor_state = false
+	T.ok(not StrengthPush.TormentorHold(state, GetTeam(), 2670, "start"), "the call ended at t=2670: free")
+	-- A window that is on already takes no bot on the call.
+	state.active, state.lane, state.kind, state.lastTick, state.startedAt = true, 2, "late-even", 2668, 2600
+	bot.tormentor_state = true
+	TormentorTp.Commit(bot, 2666)
+	T.eq(StrengthPush.LaneDesire(bot, 2, 0.3), 0.3, "a bot on the call keeps its own push desire")
+	bot.tormentor_state = false
+	T.eq(StrengthPush.LaneDesire(bot, 2, 0.3), StrengthPush.FLOOR, "off the call it joins")
+end)

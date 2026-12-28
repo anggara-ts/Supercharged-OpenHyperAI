@@ -83,6 +83,29 @@ end
 function M.Stamp(bot)
 	Clear(bot)
 	bot._tormentorTpAt = DotaTime()
+	M.Commit(bot, DotaTime())
+end
+
+-- The call is committed (#495, game 306): a TP for it, or the mode's commit read (TpHoldWhy says go). The strength push
+-- reads it (M.CommitBy, Rules.CommitHolds) and holds while it lasts.
+function M.Commit(bot, now)
+	bot._tormentorCommitAt = now
+end
+
+-- The bot of our team whose call commit holds the strength push now (Rules.CommitHolds), with the seconds since the
+-- commit; nil when none.
+function M.CommitBy(now)
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and Rules.CommitHolds(member.tormentor_state == true, member._tormentorCommitAt, now)
+		then
+			return member, now - member._tormentorCommitAt
+		end
+	end
+	return nil
 end
 
 -- Every think: while the stamped TP channels, read every CHECK_EVERY seconds whether the call still needs it

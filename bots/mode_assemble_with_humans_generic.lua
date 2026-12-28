@@ -557,6 +557,14 @@ function GetDesireHelper()
 				end
 			end
 			local acks = X.ReadAcks()
+			-- The first frame the call is committed (TpHoldWhy says go): the strength push holds (TormentorTp.CommitBy).
+			if
+				bot._tormentorCommitCall ~= tormentorStartTime
+				and X.TakeRules.TpHoldWhy(acks.callAge, acks.answered, acks.committed) == nil
+			then
+				bot._tormentorCommitCall = tormentorStartTime
+				X.TormentorTp.Commit(bot, DotaTime())
+			end
 			local short = X.Rules.GatherShort(acks.callAge, acks.avail, acks.availCores, humanCalled)
 			local giveUp
 			giveUp, bot._tormentorShortSince = X.Rules.DeclinedGiveUp(short, bot._tormentorShortSince, DotaTime())
