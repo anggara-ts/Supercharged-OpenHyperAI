@@ -219,4 +219,47 @@ function RetreatRules.MeepoSafeBody(candidates)
 	return best
 end
 
+-- A weak body's Poof, one order per decision (#8, game 195: rooted, the order was refused and decided again on every
+-- think, ten times in one second). hero_meepo.lua asks for the outpost mode's hold first, because the retreat a weak
+-- body is in is Valve's and its move order ends the 1.5s cast point; the order goes out once that mode is active or
+-- MEEPO_WEAK_POOF_WAIT has passed (mode desires are read about 3 times a second).
+--   s.age        seconds since the decision          s.sinceSend  seconds since the last order (nil: none yet)
+--   s.sends      orders sent so far                  s.maxAge     how long the decision may stay open
+--   s.ourMode    the outpost hold is the active mode s.casting    Poof is in its cast point now
+--   s.cooldown   Poof is on cooldown                 s.castable   Poof is castable (mana, cooldown)
+--   s.blocked    why it can't be cast now (rooted, disabled, target gone or unsafe), or nil
+-- Returns "wait", "cast" (send the order now), "done" (Poof went out) or "drop" plus why.
+RetreatRules.MEEPO_WEAK_POOF_WAIT = 0.4
+function RetreatRules.MeepoWeakPoofStep(s)
+	if s.sends > 0 and s.cooldown and not s.casting then
+		return "done"
+	end
+	if s.casting then
+		return "wait"
+	end
+	if s.blocked ~= nil then
+		return "drop", s.blocked
+	end
+	if not s.castable then
+		return "drop", "uncastable"
+	end
+	if s.age > s.maxAge then
+		return "drop", "old"
+	end
+	if s.sends == 0 then
+		if s.ourMode or s.age >= RetreatRules.MEEPO_WEAK_POOF_WAIT then
+			return "cast"
+		end
+		return "wait"
+	end
+	-- Sent and not in the cast point: give the order a moment to start, then once more, then give up.
+	if (s.sinceSend or 0) < 0.3 then
+		return "wait"
+	end
+	if s.sends < 2 then
+		return "cast"
+	end
+	return "drop", "cut"
+end
+
 return RetreatRules

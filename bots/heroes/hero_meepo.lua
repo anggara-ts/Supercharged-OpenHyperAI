@@ -144,7 +144,12 @@ function X.SkillsComplement()
 	botTarget = context.target
 	hpRatio = context.hp
 	isAttacking = Fu.IsAttacking(bot)
-	poofDesire, poofTarget = X.ConsiderPoof()
+	local poofHeld
+	poofDesire, poofTarget, poofHeld = X.ConsiderPoof()
+	if poofHeld then
+		-- A weak-body Poof is waiting for the outpost hold or was just sent (X.WeakPoofTick): no other order.
+		return
+	end
 	if poofDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbilityOnEntity(poofAbility, poofTarget)
@@ -319,10 +324,19 @@ end
 function X.ConsiderPoof()
 	X.HoldFountainTp()
 	X.LogWeakPoofResult()
+	if X.WeakPoofTick() then
+		return BOT_ACTION_DESIRE_NONE, nil, true
+	end
 	local weakTarget = X.ConsiderWeakPoof()
 	if weakTarget ~= nil then
-		bot._weakPoofCheckAt = DotaTime() + 4
-		return BOT_ACTION_DESIRE_ABSOLUTE, weakTarget
+		X.StartWeakPoof(weakTarget)
+		return BOT_ACTION_DESIRE_NONE, nil, X.WeakPoofTick()
+	end
+	-- Poof can't be cast while rooted (game data: meepo_poof AbilityBehavior has DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES),
+	-- and IsFullyCastable still says yes then. Game 195, t=1799-1800: twelve "[Server] ... invalid order (73). Ability
+	-- can't be used while rooted." lines while Underlord's Pit of Malice held the weak clone.
+	if bot:IsRooted() then
+		return BOT_ACTION_DESIRE_NONE, nil
 	end
 	local desire, target = X.ConsiderPoofRaw()
 	if desire <= 0 then
@@ -372,6 +386,10 @@ function X.ConsiderWeakPoof()
 	local target, why = nil, nil
 	if not poofAbility:IsFullyCastable() then
 		why = poofAbility:GetCooldownTimeRemaining() > 0 and "cooldown" or "mana"
+	elseif bot:IsRooted() then
+		why = "rooted"
+	elseif DotaTime() < (bot._weakPoofRetryAt or -999) then
+		why = "retry-wait"
 	elseif Fu.IsStunProjectileIncoming(bot, 400) then
 		why = "stun-incoming"
 	else
@@ -394,6 +412,8 @@ function X.ConsiderWeakPoof()
 			why = "no-safe-body"
 		end
 	end
+	-- Once per decision (X.StartWeakPoof holds it), else every 5s. Game 195 printed "to=main" ten times in one second:
+	-- the line was not throttled when a target was found, and the order failed (rooted) on every think.
 	local now = DotaTime()
 	if target ~= nil or now >= (bot._weakPoofLogAt or -999) then
 		bot._weakPoofLogAt = now + 5
@@ -414,6 +434,118 @@ function X.ConsiderWeakPoof()
 		)
 	end
 	return target
+end
+-- One weak-body Poof per decision, held until it is out (#8, game 195). Each think used to decide again and queue a
+-- new order: rooted, the order was refused at once (ten "to=main" lines in one second, the body dead 6s later). And
+-- the retreat that a weak body is in is Valve's (mode_retreat_generic.lua has no Think), so its move order would end
+-- the 1.5s cast point anyway: the hold-first pattern of hero_ringmaster.lua. The decision asks the outpost mode's
+-- hold (bot._weakPoofHoldUntil, mode_outpost_generic.lua: desire 1.5, its Think gives no order), the order goes out
+-- once that mode is active or 0.4s passed, and bot._castHoldUntil holds the item think (and so this file) until the
+-- cast point is over; X.CastHoldTick checks it meanwhile. RetreatRules.MeepoWeakPoofStep has the steps.
+local WEAK_POOF_RETRY = 2
+function X.StartWeakPoof(target)
+	local now = DotaTime()
+	local castPoint = math.max(0.5, poofAbility:GetCastPoint() or 1.5)
+	local maxAge = RetreatRules.MEEPO_WEAK_POOF_WAIT + castPoint + 0.6
+	bot._weakPoof = {
+		target = target,
+		at = now,
+		sends = 0,
+		castPoint = castPoint,
+		maxAge = maxAge,
+		mode = bot:GetActiveMode(),
+	}
+	bot._weakPoofHoldUntil = now + maxAge
+end
+function X.EndWeakPoof(step, why)
+	local hold = bot._weakPoof
+	bot._weakPoof = nil
+	bot._weakPoofHoldUntil = nil
+	bot._castHoldUntil = nil
+	bot._outpostHoldUntil = nil
+	local now = DotaTime()
+	-- An old hold seen after a death (the body does not think while dead) ends without a line.
+	if hold == nil or now - hold.at > 10 then
+		return
+	end
+	if step == "done" then
+		bot._weakPoofCheckAt = now + 4
+	else
+		bot._weakPoofRetryAt = now + WEAK_POOF_RETRY
+	end
+	if step ~= "done" and now < (bot._weakPoofEndLogAt or -999) then
+		return
+	end
+	bot._weakPoofEndLogAt = now + 2
+	pcall(
+		print,
+		string.format(
+			"[SHy-MEEPO] t=%.0f %s weak-poof-%s why=%s age=%.2f sends=%d waited=%.2f mode=%d startMode=%d",
+			now,
+			MeepoTag(),
+			step == "done" and "cast" or "drop",
+			why or "-",
+			now - hold.at,
+			hold.sends,
+			hold.sentAt ~= nil and hold.sentAt - hold.at or -1,
+			bot:GetActiveMode(),
+			hold.mode or -1
+		)
+	)
+end
+function X.SendWeakPoof(hold)
+	local now = DotaTime()
+	hold.sends = hold.sends + 1
+	hold.sentAt = hold.sentAt or now
+	hold.lastSentAt = now
+	bot._castHoldUntil = now + hold.castPoint + 0.3
+	Fu.SetQueuePtToINT(bot, false)
+	bot:ActionQueue_UseAbilityOnEntity(poofAbility, hold.target)
+end
+-- true = a weak-body Poof is held or was just sent: no other Poof or order this think.
+function X.WeakPoofTick()
+	local hold = bot._weakPoof
+	if hold == nil then
+		return false
+	end
+	local now = DotaTime()
+	local target = hold.target
+	local blocked = nil
+	if not bot:IsAlive() then
+		blocked = "dead"
+	elseif bot:IsRooted() then
+		blocked = "rooted"
+	elseif bot:IsStunned() or bot:IsSilenced() or bot:IsHexed() then
+		blocked = "disabled"
+	elseif target == nil or not Fu.IsValidHero(target) then
+		blocked = "target-gone"
+	elseif Fu.GetHP(target) < 0.5 or #Fu.GetEnemiesNearLoc(target:GetLocation(), WEAK_RADIUS) > 0 then
+		blocked = "target-unsafe"
+	end
+	local step, why = RetreatRules.MeepoWeakPoofStep({
+		age = now - hold.at,
+		sinceSend = hold.lastSentAt ~= nil and now - hold.lastSentAt or nil,
+		sends = hold.sends,
+		maxAge = hold.maxAge,
+		ourMode = bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26),
+		casting = poofAbility:IsInAbilityPhase(),
+		cooldown = poofAbility:GetCooldownTimeRemaining() > 0,
+		castable = poofAbility:IsFullyCastable(),
+		blocked = blocked,
+	})
+	if step == "wait" then
+		return true
+	end
+	if step == "cast" then
+		X.SendWeakPoof(hold)
+		return true
+	end
+	X.EndWeakPoof(step, why)
+	return false
+end
+-- The item think calls this instead of the hero think while bot._castHoldUntil is on (ability_item_usage_generic.lua).
+function X.CastHoldTick()
+	X.WeakPoofTick()
 end
 -- 4s after a weak-body Poof: did the body get out (HP, enemy heroes near it, its mode)? A dead body does not think,
 -- so a missing line plus an [SHy-DEATH] line means it died during the 1.5s cast.

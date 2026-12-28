@@ -233,3 +233,64 @@ T.test("meepo weak body: Poofs to the safe body nearest our fountain", function(
 	T.eq(R.MeepoSafeBody({ { hp = 0.9, enemies = 0, dist = 800, fountain = 2000 } }), nil, "in the same fight")
 	T.eq(R.MeepoSafeBody({}), nil, "no other body")
 end)
+
+-- RetreatRules.MeepoWeakPoofStep: one weak-body Poof order per decision (#8, game 195).
+local function poofStep(fields)
+	local s = {
+		age = 0,
+		sinceSend = nil,
+		sends = 0,
+		maxAge = 2.5,
+		ourMode = false,
+		casting = false,
+		cooldown = false,
+		castable = true,
+		blocked = nil,
+	}
+	for key, value in pairs(fields) do
+		s[key] = value
+	end
+	return rules().MeepoWeakPoofStep(s)
+end
+
+T.test("meepo weak poof: game 195, rooted, no order and no new decision every think", function()
+	-- t=1799-1800: Pit of Malice rooted the weak clone; Poof has ROOT_DISABLES and the order was refused twelve times.
+	local step, why = poofStep({ blocked = "rooted" })
+	T.eq(step, "drop", "rooted: dropped, not sent")
+	T.eq(why, "rooted", "why=rooted")
+	-- A root that lands after the order, before the cast point starts: dropped, not sent again.
+	step, why = poofStep({ age = 0.5, sends = 1, sinceSend = 0.1, blocked = "rooted" })
+	T.eq(step, "drop", "rooted after the order")
+	T.eq(why, "rooted", "why=rooted after the order")
+end)
+
+T.test("meepo weak poof: waits for the outpost hold, then casts once", function()
+	-- Valve's retreat is the active mode: wait for the hold, at most 0.4s.
+	T.eq(poofStep({ age = 0.1 }), "wait", "retreat mode, 0.1s: wait for the hold")
+	T.eq(poofStep({ age = 0.1, ourMode = true }), "cast", "the hold is on: cast")
+	T.eq(poofStep({ age = 0.4 }), "cast", "0.4s and no hold: cast anyway")
+	-- Sent: the cast point runs; no second order meanwhile.
+	T.eq(poofStep({ age = 0.3, sends = 1, sinceSend = 0.05 }), "wait", "just sent")
+	T.eq(poofStep({ age = 1.2, sends = 1, sinceSend = 0.9, casting = true }), "wait", "in the cast point")
+	-- Poof went out: on cooldown, not casting.
+	T.eq(poofStep({ age = 2.0, sends = 1, sinceSend = 1.7, cooldown = true, castable = false }), "done", "out")
+end)
+
+T.test("meepo weak poof: a cut cast is sent once more, then dropped", function()
+	T.eq(poofStep({ age = 0.8, sends = 1, sinceSend = 0.4 }), "cast", "cut before the cast point: once more")
+	local step, why = poofStep({ age = 1.2, sends = 2, sinceSend = 0.4 })
+	T.eq(step, "drop", "cut twice")
+	T.eq(why, "cut", "why=cut")
+	step, why = poofStep({ age = 2.6, sends = 1, sinceSend = 0.2 })
+	T.eq(step, "drop", "past maxAge and not casting: dropped")
+	T.eq(why, "old", "why=old after an order")
+	step, why = poofStep({ age = 2.6, sends = 0 })
+	T.eq(step, "drop", "never sent and too old")
+	T.eq(why, "old", "why=old")
+	step, why = poofStep({ age = 0.2, castable = false })
+	T.eq(step, "drop", "no mana or cooldown before the order")
+	T.eq(why, "uncastable", "why=uncastable")
+	step, why = poofStep({ age = 0.2, blocked = "target-unsafe" })
+	T.eq(step, "drop", "the safe body is not safe any more")
+	T.eq(why, "target-unsafe", "why=target-unsafe")
+end)
