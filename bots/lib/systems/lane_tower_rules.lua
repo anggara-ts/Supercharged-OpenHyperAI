@@ -1665,9 +1665,10 @@ LaneTowerRules.GLYPH_ALLY_LIVE = 1
 -- Does an allied bot walk out of this tower's Glyph, so its damage on our target there does not count toward a kill
 -- (the chase rules' teamDamage, mode_retreat_generic.lua; maintainer, 2026-12-28)? holdTower: the ally's walk-out tower
 -- (short name, nil: none), tower: the tower of the chase, liveAt / yieldAt: the hold's last think and last yield, now:
--- DotaTime(). An ally that yields to a dive or a Tether stays in the fight, so it counts.
-function LaneTowerRules.GlyphAllyLeaves(holdTower, tower, liveAt, yieldAt, now)
-	if holdTower == nil or holdTower ~= tower then
+-- DotaTime(), lastAct: the hold's last act. An ally that yields to a dive or a Tether stays in the fight, so it counts,
+-- and so does one standing past the reach with its mode acting (lastAct "out": it may hit from there).
+function LaneTowerRules.GlyphAllyLeaves(holdTower, tower, liveAt, yieldAt, now, lastAct)
+	if holdTower == nil or holdTower ~= tower or lastAct == "out" then
 		return false
 	end
 	if type(liveAt) ~= "number" or now - liveAt > LaneTowerRules.GLYPH_ALLY_LIVE then

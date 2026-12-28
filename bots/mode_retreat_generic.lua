@@ -1687,7 +1687,8 @@ function Retreat.LeavesGlyph(ally, tower)
 		(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
 		hold.liveAt,
 		hold.yieldAt,
-		DotaTime()
+		DotaTime(),
+		hold.lastAct
 	)
 end
 local function TowerHoldCheck()

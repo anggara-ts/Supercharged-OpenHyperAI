@@ -1125,4 +1125,9 @@ T.test("glyph walk-out: an ally walking out of the same Glyph is no damage for t
 		R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, now - 2, now),
 		"a yield 2 s ago: walking out again"
 	)
+	T.ok(
+		not R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, nil, now, "out"),
+		"past the reach with its mode acting: it may hit"
+	)
+	T.ok(R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, nil, now, "walk"), "still walking")
 end)

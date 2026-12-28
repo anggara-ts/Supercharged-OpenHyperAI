@@ -14925,7 +14925,15 @@ function Usage.LeaveGlyphedTower()
 			if yieldTower ~= nil and not yieldTower:IsNull() then
 				yieldDist = GetUnitToUnitDistance(bot, yieldTower)
 			end
-			GlyphLeave.Yield(yieldWhy, yieldHold.towerName, yieldDist, yieldHold.reach)
+			-- A Tether has no duration: the hold still ends with its Glyph (or its tower), not when the yield ends, so
+			-- held= stays the Glyph's time.
+			if yieldTower == nil or yieldTower:IsNull() or not yieldTower:IsAlive() then
+				GlyphLeave.EndHold("fell", yieldDist)
+			elseif DotaTime() > (yieldHold.untilAt or 0) then
+				GlyphLeave.EndHold("glyph-ended", yieldDist)
+			else
+				GlyphLeave.Yield(yieldWhy, yieldHold.towerName, yieldDist, yieldHold.reach)
+			end
 			return false
 		end
 	end
