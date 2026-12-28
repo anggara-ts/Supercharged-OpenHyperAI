@@ -1780,6 +1780,41 @@ function Push.LogOpenLaneTarget(bot, lane, target, was)
 	)
 end
 -- For WindowLane (an advantage window whose target stands): a running switch that left the window's lane
+-- The read for OpenLaneRules.FinishT4 (#614): the enemy T4 our group hits that would fall first, from the finish rule's
+-- own reads (Push.TowerHitters: our heroes within 1200 and their estimated damage over 5 s, how many attack it now;
+-- Push.TowerRealDamage5s: the HP it really lost; PushRules.FinishArmHgBlocked: every enemy alive and about as many
+-- coming). Only a seen, standing T4 with one of ours hitting it; nil when none. Asked only when a switch is about to
+-- be made (open_lane.lua OpenLane.Pick, at most once a second per team).
+function Push.OpenLaneFinishT4Read()
+	local enemyTeam = GetOpposingTeam()
+	local best = nil
+	for _, towerId in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, towerId)
+		if Push.IsBuildingStanding(t4) and t4:CanBeSeen() then
+			local allies, estimate5s, hitting = Push.TowerHitters(t4)
+			if hitting >= 1 then
+				local read = {
+					tower = (string.gsub(t4:GetUnitName(), "npc_dota_", "")),
+					hp = t4:GetHealth(),
+					allies = allies,
+					hitting = hitting,
+					estimate5s = estimate5s,
+					real5s = Push.TowerRealDamage5s(t4),
+				}
+				read.enemiesComing = PushRules.FinishArmHgBlocked({
+					tier = 4,
+					allEnemiesAlive = Push.AllEnemiesAlive(),
+					coming = #(Fu.GetEnemiesNearLoc(t4:GetLocation(), PushRules.FINISH_COMING_RANGE) or {}),
+					allies = allies,
+				})
+				if best == nil or read.hp < best.hp then
+					best = read
+				end
+			end
+		end
+	end
+	return best
+end
 -- (OpenLaneRules.WindowFollow; the strength window's or a held go's, game 290 t=3106) as lane, target, else nil. A
 -- refusal prints once per switch: [SHy-PUSH] window-open-lane-stay why=finishing|base-first lane= to= target= hp=
 -- switch=.

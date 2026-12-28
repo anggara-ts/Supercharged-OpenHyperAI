@@ -244,6 +244,32 @@ function OpenLaneRules.T3TakeOk(s)
 	return taken <= OpenLaneRules.T3_HP_SHARE * (s.health or 0), fallSecs, taken
 end
 
+-- Is our group finishing an enemy T4 it can take safely? Then no switch of any source (the maintainer, 2026-12-28,
+-- asked whether a group hitting a T4 below about 30% should finish it first: "if the group can bring t4 down safely,
+-- then continue before switching"; no fixed HP line). Headless game 305 t=3110: four of ours at the lane-2 T4 at 883
+-- of 2600 HP (finish-tower-check dmg5s=4275 allies=4, two on step=hit-target) when a held go (hg-ready-hold far=1, a
+-- fifth 3214 away) switched them to the bottom ranged barracks; that T4 stood until t=3717. s: hp, allies (ours at it),
+-- hitting (ours attacking it now), estimate5s (their estimated damage over 5 s), real5s (the HP it really lost over 5 s;
+-- nil or 0: not measured yet, the estimate is used), enemiesComing (the finish rule's own refusal: every enemy alive
+-- and about as many coming, PushRules.FinishArmHgBlocked). It falls in hp / (damage / 5) seconds, the smaller of the
+-- two reads once both are in; "safely": at most FINISH_T4_SECS and no enemies coming, with 2+ of ours at it and one
+-- hitting. Returns finishing, fallSecs (nil: no damage read).
+OpenLaneRules.FINISH_T4_SECS = 10 -- a choice: a few volleys, well inside a switch's 30 s hold
+function OpenLaneRules.FinishT4(s)
+	if s == nil or (s.hp or 0) <= 0 or (s.allies or 0) < 2 or (s.hitting or 0) < 1 then
+		return false, nil
+	end
+	local damage5s = s.estimate5s or 0
+	if s.real5s ~= nil and s.real5s > 0 then
+		damage5s = math.min(damage5s, s.real5s)
+	end
+	if damage5s <= 0 then
+		return false, nil
+	end
+	local fallSecs = s.hp / (damage5s / 5)
+	return fallSecs <= OpenLaneRules.FINISH_T4_SECS and s.enemiesComing ~= true, fallSecs
+end
+
 -- A done lane (its barracks both down: the T4s are open) goes on to the T4s instead of switching to the next lane's T3 or
 -- barracks only in a dead window that covers them. The maintainer, 2026-12-28 (answer to the t3-no-creeps question):
 -- "bringing down t4s is harder than t3+barracks. we can go t4 if 4 enemies down and death timer is enough to bring

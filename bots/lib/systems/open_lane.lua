@@ -22,7 +22,7 @@
 --     t4Win= take= from=   (t4Win: the T4 dead-window read of a lane-done switch, OpenLaneRules.T4DeadWindow; take:
 --     fallSecs/taken of a T3 with no creep of ours at it, OpenLaneRules.T3TakeOk; "-" otherwise)
 --   [SHy-PUSH] open-lane-skip why= trigger= lane= src= from=   (on a change of why, else every SKIP_LOG_SECONDS; why
---     t4-dead-window adds dead= respawnMin= t4Secs=, why no-creeps-in-base adds creepsHg=, why t3-no-creeps-damage adds
+--     t4-dead-window adds dead= respawnMin= t4Secs=, why finishing-t4 adds fall= hp= tower= allies= hitting=, why no-creeps-in-base adds creepsHg=, why t3-no-creeps-damage adds
 --     to= tower= towerHp= groupDps= heroes= towerDps= health= fallSecs= taken=: OpenLaneRules.T3TakeOk)
 --   [SHy-PUSH] open-lane-end why=down|protected|timeout|window-end lane= target= held= from=   (once per record)
 --   [SHy-PUSH] open-lane-walk lane= target= dist=   (per bot, every 5s while it walks to the record's building)
@@ -367,6 +367,23 @@ local function LogSkip(state, team, why, trigger, current, src, now, bot, extra)
 	)
 end
 
+-- The finishing-T4 read (push.lua Push.OpenLaneFinishT4Read, OpenLaneRules.FinishT4), kept READ_SECONDS per team.
+-- Returns the read (nil: none), finishing, fallSecs.
+function OpenLane.FinishT4Read(state, now)
+	if state.finishAt == nil or now - state.finishAt >= READ_SECONDS or now < state.finishAt then
+		local read = nil
+		local ok, Push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+		if ok and type(Push) == "table" and Push.OpenLaneFinishT4Read ~= nil then
+			local okRead, value = pcall(Push.OpenLaneFinishT4Read)
+			read = okRead and value or nil
+		end
+		local finishing, fallSecs = Rules.FinishT4(read)
+		state.finish = { read = read, finishing = finishing, fallSecs = fallSecs }
+		state.finishAt = now
+	end
+	return state.finish.read, state.finish.finishing, state.finish.fallSecs
+end
+
 -- The T4 dead-window read of a lane-done switch (OpenLaneRules.T4DeadWindow). Respawn: kill_window.lua, which learns
 -- the respawn time per level from our own deaths and applies it to an enemy of that level (GetRespawnTime never
 -- answers for an enemy hero: docs/BOT_API_RUNTIME.md); the advantage window reads the same (advantage-push dead=
@@ -513,6 +530,30 @@ function OpenLane.Pick(bot, current, targetHp, src)
 			LogSkip(state, team, why, trigger, current, src, now, bot, extra)
 		end
 		return nil, nil, nil, trigger, why
+	end
+	-- The group is finishing an enemy T4 it can take safely: no switch (OpenLaneRules.FinishT4). Read only now, when a
+	-- switch would be made, at most once a second per team.
+	local finishRead, finishing, fallSecs = OpenLane.FinishT4Read(state, now)
+	if finishing then
+		LogSkip(
+			state,
+			team,
+			"finishing-t4",
+			trigger,
+			current,
+			src,
+			now,
+			bot,
+			string.format(
+				" fall=%.1f hp=%d tower=%s allies=%d hitting=%d",
+				fallSecs or -1,
+				finishRead.hp or 0,
+				tostring(finishRead.tower),
+				finishRead.allies or 0,
+				finishRead.hitting or 0
+			)
+		)
+		return nil, nil, nil, trigger, "finishing-t4"
 	end
 	local info = read.lanes[lane]
 	state.record = {

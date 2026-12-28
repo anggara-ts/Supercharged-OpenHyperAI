@@ -502,6 +502,36 @@ T.test("open lane: a Glyph does not count as protection (game 305 t=3113)", func
 	T.eq(OpenLane.ProtectionRead(rax).on, true, "a backdoor read still is")
 end)
 
+-- Headless game 305 (build 46143ff) t=3110: four of ours at the lane-2 T4 at 883 of 2600 HP (finish-tower-check
+-- dmg5s=4275 allies=4, real=0 at 3109 as they had just started, two on step=hit-target at 3110; alive=5/2) when the held
+-- go switched them to the bottom ranged barracks. The maintainer (2026-12-28): "if the group can bring t4 down safely,
+-- then continue before switching". 883 / (4275 / 5) = 1.0 s: finishing, no switch.
+T.test("open lane: a group finishing a T4 it can take safely does not switch (game 305 t=3110)", function()
+	local R = rules()
+	local read = { hp = 883, allies = 4, hitting = 2, estimate5s = 4275, real5s = 0, enemiesComing = false }
+	local finishing, fallSecs = R.FinishT4(read)
+	T.eq(finishing, true)
+	T.near(fallSecs, 1.03, 0.01)
+	-- Once measured, the smaller read counts: 883 HP losing 300 per 5 s is 14.7 s, over FINISH_T4_SECS (10).
+	read.real5s = 300
+	finishing, fallSecs = R.FinishT4(read)
+	T.eq(finishing, false)
+	T.near(fallSecs, 14.7, 0.1)
+	read.real5s = 2000
+	T.eq(R.FinishT4(read), true, "2000 per 5 s: 2.2 s")
+	-- Not safe with every enemy alive and about as many coming (the finish rule's own refusal).
+	read.enemiesComing = true
+	T.eq(R.FinishT4(read), false)
+	read.enemiesComing = false
+	-- No fixed HP line: a full T4 with a strong group falls in 2600 / (7000 / 5) = 1.9 s.
+	T.eq(R.FinishT4({ hp = 2600, allies = 5, hitting = 3, estimate5s = 7000 }), true)
+	-- Nobody hitting it yet, one hero alone, or no damage read: not finishing.
+	T.eq(R.FinishT4({ hp = 883, allies = 4, hitting = 0, estimate5s = 4275 }), false)
+	T.eq(R.FinishT4({ hp = 883, allies = 1, hitting = 1, estimate5s = 4275 }), false)
+	T.eq(R.FinishT4({ hp = 883, allies = 3, hitting = 1, estimate5s = 0 }), false)
+	T.eq(R.FinishT4(nil), false)
+end)
+
 -- Game 302 (build f78b641): t=4217 the window switched 2 -> 3 to the bot T3 (dist 1906, atHg 5, creeps900 0); the last
 -- T4 fell at 4218.8 and the window read the fort (window-target why=no-t4), but the switch stood until the strength
 -- window timed out at 4257 (bots between open-lane-walk 1612-2357 and fort-window-skip, the Ancient 1.00 -> 0.36).
