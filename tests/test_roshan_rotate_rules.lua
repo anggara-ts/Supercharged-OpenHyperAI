@@ -506,3 +506,41 @@ T.test("TakeTurns: a coming tank, but an enemy hero near the pit: the team leave
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves")
 	T.ok(printedWith("rosh-wait-tank start") == nil, "no wait")
 end)
+
+-- Game 265 t=1815: Techies at 0.32 HP left a 76% Roshan as `rosh-leave why=slow ttk=inf` (nobody hitting while the
+-- hitters stood out). During a coming-tank wait the slow / no-ttk leave is a step-out instead.
+local function slowTakeGame(comingDist)
+	local g = takeTurnsGame({ techiesHp = 580, tbHp = 800, magnusHp = 700, comingDist = comingDist })
+	g.roshan._hp = 15200
+	return g
+end
+
+T.test("ShouldLeaveRoshanFight: Techies at 0.32 HP stays out while a tank comes (no slow / no-ttk leave)", function()
+	local g = slowTakeGame(2900)
+	for _, at in ipairs({ 2251, 2252, 2253, 2254 }) do
+		T.stub.time = at
+		T.eq(g.Fu.ShouldLeaveRoshanFight(g.techies), false, "stays in the take at " .. at)
+	end
+	T.ok(printedWith("rosh-leave why=") == nil, "no rosh-leave line")
+	T.ok(printedWith("rosh-team-leave") == nil, "no team leave")
+	T.ok((g.techies._roshRotateUntil or 0) > 2254, "stands out of Roshan's reach")
+end)
+
+T.test("ShouldLeaveRoshanFight: the same take with nobody coming: Techies leaves (as before)", function()
+	local g = slowTakeGame(nil)
+	T.eq(g.Fu.ShouldLeaveRoshanFight(g.techies), true, "leaves")
+	T.ok(printedWith("rosh-leave why=no-ttk") ~= nil, "the old no-ttk leave")
+end)
+
+T.test("TakeTurns: a wait with Roshan out of sight for 2s ends (why=no-reading)", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 2900 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "the wait starts")
+	T.eq(g.RoshanRotate.WaitingForTank(T.stub.CONSTANTS.TEAM_RADIANT, 2251), true, "waiting")
+	g.roshan.CanBeSeen = function()
+		return false
+	end
+	T.stub.time = 2253.5
+	g.RoshanRotate.TakeTurns(g.Fu, g.techies)
+	T.ok(printedWith("rosh-wait-tank end why=no-reading") ~= nil, "end line")
+	T.eq(g.RoshanRotate.WaitingForTank(T.stub.CONSTANTS.TEAM_RADIANT, 2253.5), false, "no longer waiting")
+end)

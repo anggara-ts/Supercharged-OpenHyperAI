@@ -19,7 +19,7 @@
 --   [SHy-ROSH] t= <team> <hero> rosh-leave-walk step=start|walk|out|cap secs= moved= dist= mode= desire= action=
 --              queued= speed= stun= root= using= casting= channel= roshOn= hp= last=   (each second until out of reach)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank start|hold tank= dist= tankHp=hp/need secs= hitters= roshHp= list=
---   [SHy-ROSH] t= <team> <hero> rosh-wait-tank end why=healthy|finishing|decoy|no-tank|foes|cap secs=
+--   [SHy-ROSH] t= <team> <hero> rosh-wait-tank end why=healthy|finishing|decoy|no-tank|foes|cap|no-reading secs=
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank out hp= need= dist= (a hurt hitter stands out, once per hero per wait)
 local RoshanRotate = {}
 local Rules = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate_rules")
@@ -394,6 +394,13 @@ function RoshanRotate.TakeTurns(Fu, unit)
 	local seen = Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen()
 	local out = OutNow(unit, now)
 	local inTake = out or unit:GetActiveMode() == BOT_MODE_ROSHAN
+	-- A coming-tank wait with no team reading for 2s (Roshan out of sight: every hitter stood out, game 135 t=1990) is
+	-- over (WaitingForTank reads it stale); say so once. Its start time is kept, so the 15s cap still counts.
+	local waitState = teamWait[team]
+	if waitState ~= nil and waitState.active and not RoshanRotate.WaitingForTank(team, now) then
+		waitState.active = false
+		Log(unit, "rosh-wait-tank end why=no-reading secs=%.0f", now - (waitState.since or now))
+	end
 	-- The team reading, at most every TEAM_READ_EVERY seconds per team, only while this hero is in a take.
 	if seen and inTake and now >= (teamReadAt[team] or -999) then
 		teamReadAt[team] = now + TEAM_READ_EVERY
