@@ -737,7 +737,9 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	-- A back-off (#614, OpenLane.StartBackOff; no window runs: it ended with the 20 s cooldown): a bot on their high
 	-- ground has at least OpenLane.BACK_OFF_DESIRE on the back-off lane, under a fresh retreat desire as the strength
 	-- floor below, so PushThink walks it off (OpenLane.BackOffThink).
-	local backOff = not TeamState(GetTeam()).active and OpenLane.BackingOff(bot, StrengthPush.AdvantageOn(GetTeam()))
+	local backOff = not TeamState(GetTeam()).active
+		and OpenLane.BackOffRunning(GetTeam())
+		and OpenLane.BackingOff(bot, StrengthPush.AdvantageOn(GetTeam()))
 	if backOff and backOff.lane == lane then
 		local backFloor = OpenLane.BACK_OFF_DESIRE
 		local retreatNow = bot._retreatFinalDesire

@@ -242,6 +242,7 @@ T.test("open lane: a back-off walks our bots off their high ground, and ends on 
 	OpenLane.StartBackOff(TEAM_RADIANT, 2, "t2-up", 5, bot)
 	T.eq(OpenLane.BackOffThink(bot, false), true, "on their high ground: walks off")
 	T.ok(OpenLane.BackingOff(bot, false) ~= nil, "the desire floor reads it")
+	T.eq(OpenLane.BackOffRunning(TEAM_RADIANT), true)
 	-- Our advantage window opens: the back-off ends, the push may go on.
 	T.eq(OpenLane.BackOffThink(bot, true), false)
 	T.eq(OpenLane.BackingOff(bot, false), nil, "ended once")

@@ -613,6 +613,12 @@ function OpenLane.BackOff(windowOn)
 	return nil
 end
 
+-- A back-off record is open (not yet ended) for the team: the cheap check before OpenLane.BackingOff's reads.
+function OpenLane.BackOffRunning(team)
+	local record = TeamState(team).backOff
+	return record ~= nil and not record.ended
+end
+
 -- A bot on their high ground during a back-off (OpenLane.BackOff): the back-off record, else nil.
 function OpenLane.BackingOff(bot, windowOn)
 	local record = TeamState(GetTeam()).backOff
