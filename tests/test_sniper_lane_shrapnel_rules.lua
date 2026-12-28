@@ -161,3 +161,12 @@ T.test("shrapnel aim: the centre stays within cast range, never past him", funct
 	local outOfRange = { R.AimCentre("escape", HERE, ahead, FOUNTAIN, 400, { x = -1900, y = 0 }, 1800) }
 	T.eq(outOfRange[4], 0, "he is out of range: his own spot")
 end)
+
+T.test("shrapnel reserve: creep and neutral casts keep one charge (#629)", function()
+	local R = rules()
+	T.eq(R.ReserveBlocked(3), false, "all three up")
+	T.eq(R.ReserveBlocked(2), false, "two up: the cast leaves one")
+	T.eq(R.ReserveBlocked(1), true, "the last charge stays for an escape")
+	T.eq(R.ReserveBlocked(0), true, "none up")
+	T.eq(R.ReserveBlocked(nil), true, "count unknown: as Block does")
+end)

@@ -69,6 +69,16 @@ function Rules.Block(s)
 	return nil
 end
 
+-- The reserve for an escape (#629, live game 314): a Shrapnel on creeps or neutrals (wave clear in push, defend or
+-- farm) is cast only while at least MIN_CHARGES charges are up, so one stays for the run home. Fight, chase and escape
+-- casts may spend the last one. Before, two creep casts at t=1369 / 1379 used charges 2 and 1, the escape at t=1388
+-- used the one that came back, and he ran from Life Stealer with none until his death at t=1405.
+-- Game file npc_dota_hero_sniper.txt (client of 2026-12-11): AbilityCharges 3, AbilityChargeRestoreTime 35.
+-- charges: ChargeTracker.Count (nil when unknown: blocked, as in Block). True: do not cast.
+function Rules.ReserveBlocked(charges)
+	return (charges or 0) < Rules.MIN_CHARGES
+end
+
 -- How far ahead of him to aim (radius: the spell's AOE radius).
 function Rules.MaxLead(radius)
 	return (radius or 400) * Rules.LEAD_SHARE

@@ -323,6 +323,7 @@ function X.ConsiderQ()
 		and (botLevel < 25 or creepAoeCount >= 7)
 		and (botLevel < 20 or GetUnitToLocationDistance(bot, creepAoe.targetloc) >= 1100)
 		and not X.IsAbiltyQCastedHere(creepAoe.targetloc, radius)
+		and not X.CreepShrapnelReserved("wave")
 	then
 		X.LogFightShrapnel(nil, "creeps", creepAoe.targetloc)
 		return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
@@ -335,7 +336,7 @@ function X.ConsiderQ()
 			and not Fu.CanKillTarget(botTarget, bot:GetAttackDamage() * 3.88, DAMAGE_TYPE_PHYSICAL)
 		then
 			local neutralAoe = bot:FindAoELocation(true, false, botLocation, castRange, radius, 0.8, 0)
-			if neutralAoe.count >= 5 then
+			if neutralAoe.count >= 5 and not X.CreepShrapnelReserved("neutrals") then
 				X.LogFightShrapnel(nil, "creeps", neutralAoe.targetloc)
 				return BOT_ACTION_DESIRE_HIGH, neutralAoe.targetloc
 			end
@@ -351,6 +352,8 @@ function X.ConsiderQ()
 			and not attackTarget:HasModifier("modifier_sniper_shrapnel_slow")
 			and not X.IsAbiltyQCastedHere(attackTarget:GetLocation(), radius)
 		then
+			-- No charge reserve here (#629: an open question); the line shows how many charges Roshan takes.
+			X.LogFightShrapnel(nil, "roshan", attackTarget:GetLocation())
 			return BOT_ACTION_DESIRE_HIGH, attackTarget:GetLocation()
 		end
 	end
@@ -361,6 +364,7 @@ function X.ConsiderQ()
 			and Fu.IsAttacking(bot)
 			and not botTarget:HasModifier("modifier_sniper_shrapnel_slow")
 		then
+			X.LogFightShrapnel(nil, "tormentor", botTarget:GetLocation())
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -368,7 +372,7 @@ function X.ConsiderQ()
 		Fu.IsFarming(bot)
 		and #nearbyEnemies == 0
 		and Fu.GetManaAfter(shrapnelAbility:GetManaCost()) > 0.4
-		and (ChargeTracker.Count(bot, shrapnelAbility) or 0) >= 2
+		and not LaneShrapnelRules.ReserveBlocked(ChargeTracker.Count(bot, shrapnelAbility))
 	then
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(castRange)
 		if #neutralCreeps >= 3 then
@@ -850,6 +854,29 @@ function X.LogFightShrapnel(target, aim, spot)
 			bot:GetActiveMode()
 		)
 	)
+end
+-- A creep or neutral Shrapnel keeps one charge for an escape (#629, LaneShrapnelRules.ReserveBlocked). Asked last in
+-- those branches, only when the cast would fire otherwise; true: skip it (ConsiderQ goes on to the branches below).
+-- [SHy-SNIPER] t= sniper creep-shrapnel-skip why=reserve kind=wave|neutrals charges=    at most every 10 s
+function X.CreepShrapnelReserved(kind)
+	local charges = ChargeTracker.Count(bot, shrapnelAbility)
+	if not LaneShrapnelRules.ReserveBlocked(charges) then
+		return false
+	end
+	if DotaTime() >= (bot._creepShrapnelSkipAt or -999) then
+		bot._creepShrapnelSkipAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper creep-shrapnel-skip why=reserve kind=%s charges=%s mode=%d",
+				DotaTime(),
+				kind,
+				tostring(charges),
+				bot:GetActiveMode()
+			)
+		)
+	end
+	return true
 end
 -- One fight Shrapnel per target per LaneShrapnelRules.FIGHT_GAP s, unless he left the earlier circle toward his
 -- fountain (live game 184, 10:25: three casts in 3.2 s on one walking hero). Prints fight-shrapnel-skip why=recent.
