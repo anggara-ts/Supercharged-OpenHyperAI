@@ -387,6 +387,12 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     (game 067). `bots/lib/systems/ability_guard.lua` (#545) answers both cooldown reads with 0 for a handle whose caster
     is not on our team, without asking the engine, and prints `[SHy-APIGUARD] ... refused-read at=<file:line>` once
     per calling line. Read an enemy's cooldowns from `EnemySpells.State` (the casts the team saw) instead.
+  - Any order to Beastmaster's Summon Raptor hawks (`npc_dota_beastmaster_hawk`, headless games of 2026-12-29, #348):
+    "'CDOTA_Bot_Script::Action_MoveToLocation' called on an entity (npc_dota_beastmaster_hawk ...) that isn't the
+    currently running bot, its minions, or the courier!", 4 to 195 a game, from Beastmaster's own `MinionThink`. So
+    the engine hands the hawk to its owner's minion think but refuses orders to it: the hawks circle him by themselves
+    (game data 2026-12-11: `roaming_radius` 280, `roaming_seconds_per_rotation` 4, a WARD-class unit).
+    `bots/lib/hero/minion.lua` gives a hawk no order (`[SHy-BEASTMASTER] hawk-free`).
   - Any order (move, attack, cast) on a unit whose commands are restricted (game 138, #348): the **server** console,
     which the `-condebug` log does hold, prints "tried to execute invalid order (74). Unit can't perform command, unit
     has commands restricted." for each one, without the unit or the order. Game 138 had 342: 210 from 1 s before to
