@@ -7056,12 +7056,20 @@ function Reveal.FightSpot(skip, dustReady)
 			local info = capable and GetHeroLastSeenInfo(playerId) or nil
 			local lastSeen = info ~= nil and info[1] or nil
 			if lastSeen ~= nil then
+				-- His spot and 300 beyond it (seen from the bot) in our vision: one who just walked out of our vision
+				-- is in the fog, and a sentry gives no vision of its own (datafeed item 43: "Does not grant ground
+				-- vision"). As the Dust's fog-vanish rule checks a spot behind him.
+				local spot = lastSeen.location
+				local myLocation = bot:GetLocation()
+				local dx, dy = spot.x - myLocation.x, spot.y - myLocation.y
+				local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+				local beyond = Vector(spot.x + dx / len * 300, spot.y + dy / len * 300, spot.z)
 				local why = Reveal.Rules.UnseenSentryReason({
 					alive = IsHeroAlive(playerId),
 					capable = true,
 					sinceSeen = lastSeen.time_since_seen,
 					dist = GetUnitToLocationDistance(bot, lastSeen.location),
-					spotVisible = IsLocationVisible(lastSeen.location),
+					spotVisible = IsLocationVisible(spot) and IsLocationVisible(beyond),
 					goingOn = goingOn,
 					hit = bot:WasRecentlyDamagedByPlayer(playerId, Reveal.Rules.HIT_SECONDS),
 				})
