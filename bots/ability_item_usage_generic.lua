@@ -14881,8 +14881,21 @@ function GlyphLeave.OverrideWhy(towerName, tower, reach)
 end
 -- [SHy-GLYPH] walkout-yield-stop why=tether stop=ally-leaves|ally-out tower= dist= reach= allyDist= hp= mode= with=
 -- held=yes|no: Io's Tether no longer holds the walk-out at this Glyph (GlyphLeave.OverrideWhy). Once per Glyph and ally
--- (the latch), so at most one line per Glyph.
+-- (the latch), so at most one line per Glyph. It starts the same 10 s watch as a yield (GlyphLeave.YieldResult), named
+-- why=tether-stop: walkout-yield-result says whether Io (died=) and the ally (withDied=) lived after walking out.
 function GlyphLeave.TetherStopLog(stop, towerName, dist, reach, allyDist, ally)
+	if bot._glyphYieldWatch == nil then
+		local allyId = Fu.IsValidHero(ally) and ally:GetPlayerID() or nil
+		bot._glyphYieldWatch = {
+			why = "tether-stop",
+			at = DotaTime(),
+			tower = towerName,
+			with = Fu.IsValidHero(ally) and (string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			withId = allyId,
+			deaths = GlyphLeave.DeathsOf(bot:GetPlayerID()),
+			withDeaths = GlyphLeave.DeathsOf(allyId),
+		}
+	end
 	pcall(
 		print,
 		string.format(
