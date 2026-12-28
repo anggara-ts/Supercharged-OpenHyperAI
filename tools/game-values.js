@@ -232,11 +232,13 @@ MANIFEST.abilityValue = {
 	],
 };
 
-// AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability.
-function abilityValueTable(game) {
+// AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
+// npc_abilities.txt here (as itemCastRanges reads items.txt), so generate() is not changed by this table.
+function abilityValueTables(folder) {
+	const abilities = readKv(path.join(npcDir(folder), "npc_abilities.txt")).DOTAAbilities || {};
 	const out = {};
 	for (const [name, keys] of Object.entries(MANIFEST.abilityValue)) {
-		const ability = game.abilities[name];
+		const ability = abilities[name];
 		if (!ability) throw new Error("npc_abilities.txt has no " + name);
 		const values = abilityValues(ability, new RegExp("^(?:" + keys.join("|") + ")$"));
 		for (const key of keys) {
@@ -384,7 +386,7 @@ function render(folder, data, stats) {
 		"",
 		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
 		"-- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).",
-		...luaAssign("AbilityValue", data.abilityValue),
+		...luaAssign("AbilityValue", abilityValueTables(folder)),
 		"",
 		"-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.",
 		"function GameValues.Value(abilityName, key, level)",
@@ -422,12 +424,7 @@ function render(folder, data, stats) {
 function generate(folder) {
 	const game = loadGame(folder);
 	const stats = { unresolved: [], empty: 0, count: 0 };
-	const data = {
-		tower: towerTable(game.units),
-		ability: abilityTable(game, stats),
-		item: itemTable(game),
-		abilityValue: abilityValueTable(game),
-	};
+	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
 	stats.count = Object.keys(data.ability).length;
 	return { text: render(folder, data, stats), data, stats };
 }
