@@ -100,5 +100,7 @@ T.test("sentry on a hero who vanished in a chase or after hitting the bot", func
 	T.eq(R.UnseenSentryReason(unseen({ spotVisible = false })), nil, "walked into the fog (game 049)")
 	T.eq(R.UnseenSentryReason(unseen({ capable = false })), nil, "can't go invisible")
 	T.eq(R.UnseenSentryReason(unseen({ alive = false })), nil, "dead")
-	T.eq(R.UnseenSentryReason(unseen({ sinceSeen = nil })), nil, "never seen")
+	local neverSeen = unseen()
+	neverSeen.sinceSeen = nil
+	T.eq(R.UnseenSentryReason(neverSeen), nil, "never seen")
 end)
