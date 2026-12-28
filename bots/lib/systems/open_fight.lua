@@ -6,8 +6,6 @@
 --   [SHy-OPENFIGHT] t= <hero> join|skip why= caught= free= all= ours= dist= hp= mode=   (skip: near, but not in it)
 -- and once per fight with two of ours there:
 --   [SHy-OPENFIGHT] t= <hero> result side= at= caught= ours= all= in= kills= deaths=
--- and once per team and game while the A/B is on (open_fight_rules.lua Arm, Customize.OpenFight_AB):
---   [SHy-OPENFIGHT] t= ab arm=new|old team=radiant|dire
 -- caught: disabled at once; free / all: theirs who can fight now / with the disabled ones; in: bots that went in;
 -- kills, deaths: our team's, 10 s on. Whether a bot hurt an enemy hero cannot be read (docs/BOT_API_RUNTIME.md:
 -- WasRecentlyDamagedByHero on an enemy never reads true; a hit= key here was 0 in all 25 fights of game 254).
@@ -16,17 +14,6 @@ local Rules = require(GetScriptDirectory() .. "/lib/systems/open_fight_rules")
 
 local OpenFight = {}
 OpenFight.Rules = Rules
--- The A/B switch (temporary, see Rules.Arm): read once, and only in a dev build.
-local function AbSetting()
-	local okSettings, settings = pcall(require, GetScriptDirectory() .. "/lib/systems/custom_loader")
-	local okVersion, version = pcall(require, GetScriptDirectory() .. "/customize/version")
-	local devBuild = okVersion and type(version) == "table" and version.commit ~= nil
-	if not okSettings or type(settings) ~= "table" or settings.Enable == false then
-		return nil, devBuild
-	end
-	return settings.OpenFight_AB, devBuild
-end
-local abSetting, abDevBuild = AbSetting()
 -- The enemy heroes are read this often per team.
 OpenFight.READ_EVERY = 0.1
 
@@ -119,12 +106,8 @@ local function Read(bot, now)
 	local side = GetTeam()
 	local team = teams[side]
 	if team == nil then
-		local sideName = side == TEAM_RADIANT and "radiant" or "dire"
-		team = { readAt = -math.huge, due = {}, arm = Rules.Arm(abSetting, abDevBuild, sideName) }
+		team = { readAt = -math.huge, due = {} }
 		teams[side] = team
-		if team.arm ~= nil then
-			print(string.format("[SHy-OPENFIGHT] t=%.0f ab arm=%s team=%s", now, team.arm, sideName))
-		end
 	end
 	if now - team.readAt < OpenFight.READ_EVERY then
 		return team.fight
@@ -179,7 +162,6 @@ function OpenFight.Joins(bot)
 		ours = fight.ours,
 		free = fight.free,
 		all = fight.all,
-		arm = teams[GetTeam()].arm,
 	})
 	bot._openFightUntil = go and fight.untilAt or nil
 	if go and not joined or not go and why ~= "far" and not joined and bot._openFightSkipAt ~= fight.at then

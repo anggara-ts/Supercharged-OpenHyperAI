@@ -113,30 +113,6 @@ T.test("open fight rules: who goes in, who stays, who does not", function()
 	T.eq((decide({ caught = 2, ours = 2, free = 0, all = 2 })), true)
 end)
 
-T.test("open fight rules: the A/B arms differ only with two caught and one more of theirs", function()
-	local R = rules()
-	T.eq(R.Arm("radiant", true, "radiant"), "new")
-	T.eq(R.Arm("radiant", true, "dire"), "old")
-	T.eq(R.Arm("dire", true, "dire"), "new")
-	T.eq(R.Arm("dire", false, "dire"), nil, "a Workshop copy: off")
-	T.eq(R.Arm(nil, true, "radiant"), nil, "unset: off")
-	T.eq(R.Arm(true, true, "radiant"), nil, "not a side: off")
-	T.eq(R.More(2), 0)
-	T.eq(R.More(2, "new"), 0)
-	T.eq(R.More(2, "old"), 1, "the margin of games 254-255")
-	T.eq(R.More(3, "old"), 2)
-	T.eq(R.More(3, "new"), 2, "three caught: the same in both arms")
-	-- Game 255 t=2236: four of ours in on five, two caught, three free (0 kills, 5 deaths).
-	local s = { caught = 2, dist = 500, hp = 1, ours = 4, free = 3, all = 5 }
-	T.eq(select(2, R.Decide(s)), "outnumbered")
-	s.arm = "old"
-	T.eq((R.Decide(s)), true, "the old arm goes in")
-	s.all = 6
-	T.eq(select(2, R.Decide(s)), "outnumbered", "two more: neither arm")
-	s.all, s.free = 5, 5
-	T.eq(select(2, R.Decide(s)), "outnumbered", "more of theirs free now: neither arm")
-end)
-
 T.test("open fight rules: the weakest in reach, else the nearest", function()
 	local R = rules()
 	local foes = { { dist = 500, health = 900 }, { dist = 400, health = 1200 }, { dist = 900, health = 100 } }
@@ -223,29 +199,6 @@ T.test("open fight: the opener does not leave his own slam (game 253 t=2353)", f
 	GetDesire()
 	T.ok(bot._retreatLineNow ~= 201 and bot._retreatLineNow ~= 202, "he stays, line " .. tostring(bot._retreatLineNow))
 	T.eq(lines("earthshaker join why=in caught=3 free=1 all=4 ours=2"), 1)
-end)
-
-T.test("open fight: the A/B arm is said once per team, and only in a dev build with the switch set", function()
-	local bot = scene()
-	local versionName = GetScriptDirectory() .. "/customize/version"
-	local settingsName = GetScriptDirectory() .. "/lib/systems/custom_loader"
-	local ofName = GetScriptDirectory() .. "/lib/systems/open_fight"
-	package.loaded[versionName] = { commit = "abc1234" }
-	package.loaded[settingsName] = { Enable = true, OpenFight_AB = "dire" }
-	package.loaded[ofName] = nil
-	local OpenFight = require(ofName)
-	T.eq(OpenFight.Joins(bot), true, "three caught: in, whatever the arm")
-	Stub.time = 2353.2
-	OpenFight.Joins(bot)
-	T.eq(lines("%[SHy%-OPENFIGHT%] t=2353 ab arm=old team=radiant"), 1)
-	T.eq(lines(" ab arm="), 1, "once")
-	bot = scene()
-	package.loaded[versionName] = { number = "2026.12.22-412" }
-	package.loaded[settingsName] = { Enable = true, OpenFight_AB = "dire" }
-	package.loaded[ofName] = nil
-	OpenFight = require(ofName)
-	OpenFight.Joins(bot)
-	T.eq(lines(" ab arm="), 0, "a Workshop copy (no commit): off")
 end)
 
 T.test("open fight: the result line counts who followed and what it brought", function()
