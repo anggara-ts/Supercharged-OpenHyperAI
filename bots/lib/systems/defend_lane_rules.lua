@@ -927,13 +927,14 @@ DefendLaneRules.RIM_CLEAR_HEROES_RADIUS = DefendLaneRules.HIGH_GROUND_RADIUS + D
 --   seen   list of { x, y, age } (the alive enemy heroes' last sightings; nil age: unknown, counts as near)
 --   rim    the rim spot ({ x, y })
 --   alive  the alive enemy heroes (nil: #seen)
+--   ahead  seconds more of walk to count (nil: 0); RimClearRead turns the clear on with CLEAR_ON_AHEAD
 -- Returns the count (0: the rim's wave reaches RIM_CLEAR_RADIUS).
-function DefendLaneRules.RimClearHeroes(seen, rim, alive)
+function DefendLaneRules.RimClearHeroes(seen, rim, alive, ahead)
 	local near, count = 0, 0
 	for _, s in ipairs(seen or {}) do
 		count = count + 1
 		local dx, dy = s.x - rim.x, s.y - rim.y
-		local age = s.age ~= nil and math.max(0, s.age) or math.huge
+		local age = s.age ~= nil and math.max(0, s.age) + (ahead or 0) or math.huge
 		if
 			math.sqrt(dx * dx + dy * dy) - DefendLaneRules.HERO_SPEED * age <= DefendLaneRules.RIM_CLEAR_HEROES_RADIUS
 		then
@@ -941,6 +942,22 @@ function DefendLaneRules.RimClearHeroes(seen, rim, alive)
 		end
 	end
 	return near + math.max(0, (alive or count) - count)
+end
+-- The clear read with a margin to turn on (#294 item 50, games 276-283). The clear went off, on and off again within
+-- 10s: game 278 t=3138-3147, four Dire bots `hg-spot clear=off clearHeroes=2`, `hg-wave why=wave-out` at 3142,
+-- `hg-spot clear=off clearHeroes=2` at 3147 (a walk of ~1700 out and back); game 282 t=3072-3082 and game 283
+-- t=2673-2678, Techies the same. The likely cause (the log has no sightings): a hero seen just past
+-- RIM_CLEAR_HEROES_RADIUS counts as far, and a few seconds in the fog he may be near again. Off, the
+-- clear turns on only when no hero could be near within CLEAR_ON_AHEAD more seconds; on, it stays on while no hero
+-- can be near now (as before). CLEAR_ON_AHEAD is a choice: the walk to a wave at RIM_CLEAR_RADIUS is ~9s (2600 at
+-- HERO_SPEED), but more than ~4.5s would keep game 231's clear off (the five on the top lane 6500-7400 from the mid rim,
+-- seen 0-3s before), the case the clear was made for. So only the shortest clears are not started; `[SHy-DEFEND]
+-- rim-clear act=on|held|off lastFor=` measures the rest.
+DefendLaneRules.CLEAR_ON_AHEAD = 4
+--   wasOn  the clear was on at this rim on the last read
+-- Returns RimClearHeroes' count (0: clear on).
+function DefendLaneRules.RimClearRead(seen, rim, alive, wasOn)
+	return DefendLaneRules.RimClearHeroes(seen, rim, alive, (not wasOn) and DefendLaneRules.CLEAR_ON_AHEAD or 0)
 end
 -- The rim's wave radius: radius (RimWaveRadius's answer), or RIM_CLEAR_RADIUS while clearHeroes (RimClearHeroes) is 0.
 -- nil (no rim read: the base rim, the zone, a lane not on our high ground) keeps radius. Every high-ground lane has a
@@ -1909,7 +1926,7 @@ end
 -- A move is a bot that had another rim this second or up to STICKY_MIN seconds ago. why: heroes-pull, heroes-gone (the
 -- pull ended), heroes (StickyRims), heroes-free (FreeIdleRims for a hero rim), split, heroes-pool, need.
 -- Returns a list of { id, from, to, why, held = seconds it had the old rim, unheld = why MoveHold let it through
--- ("pull" in a hero pull, nil: MoveHold did not see it) }, sorted by id.
+-- ("pull" in a hero pull, "back" after a gap out of the defence, nil: MoveHold did not see it) }, sorted by id.
 function DefendLaneRules.RimMoves(since, assign, now, s)
 	s = s or {}
 	local loneHold, before, moved = s.loneHold or {}, s.before or {}, s.moved or {}
@@ -1961,7 +1978,10 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 					to = lane,
 					why = why,
 					held = now - (entry.at or now),
-					unheld = pull and "pull" or unheld[id],
+					-- back: the bot was out of the defence (an idle rim's release, base-assign-skip) and came back
+					-- within STICKY_MIN; MoveHold sees only bots that were on a rim (#294 item 18, games 276-282:
+					-- all four unheld=- moves under 10s came this way).
+					unheld = pull and "pull" or unheld[id] or (not entry.on and "back" or nil),
 				}
 			end
 			since[id] = {

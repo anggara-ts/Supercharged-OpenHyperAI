@@ -352,6 +352,24 @@ T.test("move hold: game 242, the move that ends a hero pull holds the next one (
 	T.eq(why(moved, bot, mid, 2297), nil, "held")
 end)
 
+T.test("move hold: item 18, a move after a gap out of the defence reads unheld=back (games 276-282)", function()
+	local R = rules()
+	-- Game 281 t=3754-3763: Magnus on the top rim, the rim idle at 3759 (`base-desire ... why=base-idle`), so he left the
+	-- defence; at 3763 the mid rim took him (`base-assign-move from=top to=mid why=need held=8 unheld=-`).
+	local since = { magnataur = { lane = "top", at = 3755, on = true, movedAt = 3754, start = "pull" } }
+	T.eq(#R.RimMoves(since, {}, 3759, {}), 0, "out of the defence: no move")
+	T.eq(since.magnataur.on, false)
+	T.eq(since.magnataur.off, 3759)
+	local moves = R.RimMoves(since, { magnataur = "mid" }, 3763, { before = { magnataur = "mid" } })
+	T.eq(#moves, 1, "back within STICKY_MIN: still a move")
+	T.eq(moves[1].unheld, "back", "unheld=back, not -")
+	T.eq(moves[1].why, "need")
+	-- A bot that stayed on its rim and moved with no MoveHold answer still reads nil (-).
+	local stay = { sniper = { lane = "bot", at = 3220, on = true } }
+	moves = R.RimMoves(stay, { sniper = "mid" }, 3236, { before = { sniper = "mid" } })
+	T.eq(moves[1].unheld, nil)
+end)
+
 -- #294, game 136 (build 38657b6), Radiant rims: top -6510,-3644, mid -4822,-4316, bot -4185,-6022, base -6093,-5595.
 -- Distances are approximate (the lines give the rims and a few hg-step distances, not every bot's position).
 T.test("far group rim (game 136 t=4319, t=4749): not the gather's rim, its bots are released, not held", function()

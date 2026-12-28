@@ -369,6 +369,29 @@ T.test("rim wave: game 231, which enemy heroes keep the step-down limit", functi
 	T.eq(R.RimClearHeroes({}, rim, 0), 0, "all dead")
 end)
 
+-- #294 item 50 (games 276-283): the clear went off, on and off again within 10s (game 278 t=3138-3147). Off, it turns
+-- on only when no hero could be near within CLEAR_ON_AHEAD more seconds; on, it stays on as before.
+T.test("rim wave: item 50, the clear turns on with a margin and stays on as before", function()
+	local R = rules()
+	local rim = { x = -4822, y = -4316 }
+	local top = {
+		{ x = -6500, y = 2500, age = 0 },
+		{ x = -6300, y = 2200, age = 1 },
+		{ x = -6700, y = 2800, age = 2 },
+		{ x = -6000, y = 3000, age = 0 },
+		{ x = -6400, y = 2000, age = 3 },
+	}
+	T.eq(R.RimClearRead(top, rim, 5, false), 0, "game 231 still turns the clear on")
+	local edge = { { x = rim.x + 5000, y = rim.y, age = 0 } }
+	T.eq(R.RimClearHeroes(edge, rim, 1), 0, "seen 5000 out: far now")
+	T.eq(R.RimClearRead(edge, rim, 1, false), 1, "off: 5000 out may be near within the margin, the clear stays off")
+	T.eq(R.RimClearRead(edge, rim, 1, true), 0, "on: it stays on while he can't be near now")
+	local far = { { x = rim.x + 6000, y = rim.y, age = 0 } }
+	T.eq(R.RimClearRead(far, rim, 1, false), 0, "6000 out: past the margin, on")
+	T.eq(R.RimClearRead({ { x = rim.x + 5000, y = rim.y, age = 4 } }, rim, 1, true), 1, "on: off once he may be near")
+	T.eq(R.RimClearRead({}, rim, 0, false), 0, "all dead")
+end)
+
 T.test("rim wave: game 231, the clear radius and the walk's reason", function()
 	local R = rules()
 	local radius, on = R.RimClearRadius(1600, 0)

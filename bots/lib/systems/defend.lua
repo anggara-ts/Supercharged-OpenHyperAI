@@ -1240,6 +1240,8 @@ local function BaseAssignment()
 	local idleSince = baseAssign.idleSince or {}
 	-- The high-ground zone's last state and since when (DefendLaneRules.HgZoneMode, #294 maintainer 2026-12-19).
 	local hgMemo = baseAssign.hgMemo or {}
+	-- Each rim's last clear read (DefendLaneRules.RimClearRead, #294 item 50): { [lane] = { on, held, at } }.
+	local clearMemo = baseAssign.clearMemo or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -1256,6 +1258,7 @@ local function BaseAssignment()
 		capLog = capLog,
 		idleSince = idleSince,
 		hgMemo = hgMemo,
+		clearMemo = clearMemo,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -1456,8 +1459,31 @@ local function BaseAssignment()
 			rim.heroesOnWay, rim.heroEta = DefendLaneRules.RimHeroesOnWay(enemySeen, rim.front, rim.loc)
 			-- The enemy heroes that may be near the rim; none: its bots clear the wave out to RIM_CLEAR_RADIUS (the
 			-- high-ground step, DefendLaneRules.RimClearHeroes / RimClearRadius, #294 game 231 32:52).
-			rim.clearHeroes =
-				DefendLaneRules.RimClearHeroes(enemySeen, rim.loc, #GetTeamPlayers(GetOpposingTeam()) - enemyDead)
+			-- Off, it turns on only with a margin (RimClearRead, #294 item 50: off / on / off within 10s).
+			local alive = #GetTeamPlayers(GetOpposingTeam()) - enemyDead
+			local lastClear = clearMemo[rim.lane] or {}
+			rim.clearHeroes = DefendLaneRules.RimClearRead(enemySeen, rim.loc, alive, lastClear.on == true)
+			local clearOn = rim.clearHeroes == 0
+			-- held: the read without the margin would have turned it on.
+			local clearHeld = not clearOn
+				and not lastClear.on
+				and DefendLaneRules.RimClearHeroes(enemySeen, rim.loc, alive) == 0
+			-- [SHy-DEFEND] rim-clear act=on|held|off: on a change only, per rim (lastFor= seconds of the last state).
+			if clearOn ~= (lastClear.on == true) or clearHeld ~= (lastClear.held == true) then
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s rim-clear lane=%s act=%s heroes=%d lastFor=%.0f",
+						now,
+						ourTeam == TEAM_DIRE and "dire" or "radiant",
+						tostring(laneNames[rim.lane] or rim.lane),
+						clearOn and "on" or clearHeld and "held" or "off",
+						rim.clearHeroes,
+						now - (lastClear.at or now)
+					)
+				)
+				clearMemo[rim.lane] = { on = clearOn, held = clearHeld, at = now }
+			end
 		end
 		rim.why = DefendLaneRules.RimThreat({
 			heroes = rim.heroes,
@@ -1607,19 +1633,36 @@ local function BaseAssignment()
 		)
 	end
 	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only). unheld= why MoveHold let it
-	-- through (DefendLaneRules.MoveUnheldWhy; pull: in a hero pull; -: MoveHold did not see the move).
+	-- through (DefendLaneRules.MoveUnheldWhy; pull: in a hero pull; back: after a gap out of the defence; -: MoveHold did
+	-- not see the move). fromHeroes= / toHeroes= (#294 item 75): each rim's enemy heroes this second, at/onWay@eta
+	-- (atRim heroes, heroes on the way and the nearest one's seconds; - for no rim), so a pull away from a lane a bigger
+	-- group reaches can be read off the line.
+	local function rimHeroes(lane)
+		local rim = lane ~= nil and byLane[lane] or nil
+		if rim == nil then
+			return "-"
+		end
+		return string.format(
+			"%d/%d@%s",
+			rim.heroes or 0,
+			rim.heroesOnWay or 0,
+			rim.heroEta ~= nil and string.format("%.0f", rim.heroEta) or "-"
+		)
+	end
 	for _, move in ipairs(plan.moves) do
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s base-assign-move from=%s to=%s why=%s held=%.0f unheld=%s",
+				"[SHy-DEFEND] t=%.0f %s base-assign-move from=%s to=%s why=%s held=%.0f unheld=%s fromHeroes=%s toHeroes=%s",
 				now,
 				names[move.id] or tostring(move.id),
 				tostring(laneNames[move.from] or move.from),
 				tostring(laneNames[move.to] or move.to),
 				move.why,
 				move.held,
-				move.unheld or "-"
+				move.unheld or "-",
+				rimHeroes(move.from),
+				rimHeroes(move.to)
 			)
 		)
 	end
@@ -2369,10 +2412,15 @@ function Defend.GetDefendDesireHelper(bot, lane)
 				bot._defendGroupUpSpot = group.spot
 				if DotaTime() >= (bot._groupUpLogAt or -999) then
 					bot._groupUpLogAt = DotaTime() + 5
+					-- minHero= / reach= (#294 item 46, diagnose): the closest enemy hero to the bot while it stood
+					-- within 1200 of the point since the last group-up line (the Think's group-up step reads it), and the
+					-- reach it hits a hero in. Games 276-283: one enemy-in-reach hit at a T3 spot in 172 lines.
+					local minHero = bot._groupUpMinHero
+					bot._groupUpMinHero = nil
 					pcall(
 						print,
 						string.format(
-							"[SHy-DEFEND] t=%.0f %s group-up lane=%s siege=%d at=%.0f,%.0f grouped=%d engaged=%d dist=%d fountainDist=%d spot=%s",
+							"[SHy-DEFEND] t=%.0f %s group-up lane=%s siege=%d at=%.0f,%.0f grouped=%d engaged=%d dist=%d fountainDist=%d spot=%s minHero=%s reach=%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							tostring(laneNames[siegeLane]),
@@ -2383,7 +2431,9 @@ function Defend.GetDefendDesireHelper(bot, lane)
 							group.engaged,
 							math.floor(GetUnitToLocationDistance(bot, group.point)),
 							math.floor(bot:DistanceFromFountain()),
-							tostring(group.spot)
+							tostring(group.spot),
+							minHero ~= nil and string.format("%.0f", minHero) or "-",
+							tostring(bot._groupUpReach or "-")
 						)
 					)
 				end
@@ -5815,6 +5865,17 @@ function Defend.DefendThink(bot, lane)
 		end
 		local reach = math.max(700, bot:GetAttackRange() + 150)
 		local closeEnemies = bot:GetNearbyHeroes(reach, true, BotMode.None) or {}
+		-- The group-up line's minHero= / reach= (#294 item 46, diagnose): the closest enemy hero while at the point.
+		bot._groupUpReach = reach
+		if GetUnitToLocationDistance(bot, point) <= 1200 then
+			local nearEnemies = bot:GetNearbyHeroes(1600, true, BotMode.None) or {}
+			if Fu.IsValidHero(nearEnemies[1]) then
+				local d = GetUnitToUnitDistance(bot, nearEnemies[1])
+				if bot._groupUpMinHero == nil or d < bot._groupUpMinHero then
+					bot._groupUpMinHero = d
+				end
+			end
+		end
 		if
 			Fu.IsValidHero(closeEnemies[1])
 			and Fu.CanBeAttacked(closeEnemies[1])
