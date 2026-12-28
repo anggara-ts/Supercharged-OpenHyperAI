@@ -830,7 +830,9 @@ local function pickNextBotHero()
 			local roleIdx = TeamOrder.RoleIndex(rolePlayers, playerId, slot)
 			local heroName = chooseHeroForSlot(roleIdx, playerId)
 			SelectHero(playerId, heroName)
-			pickState.NextPickAt[slot] = math.huge
+			-- #619: picks now come a fraction of a second apart; when the engine did not take this one (the slot still
+			-- has no hero), it is tried again after a second instead of never.
+			pickState.NextPickAt[slot] = GameTime() + 1.0
 			print(
 				string.format(
 					"[SHy-PICK] t=%.0f %s pick team=%s id=%s slot=%d role-idx=%d pos=%s forced=%s",
@@ -1000,15 +1002,26 @@ local function initPickTimes()
 	then
 		return
 	end
-	local startTime = GameTime() + 3
-	local slotDelay = GetTeam() * 3
-	local minJitter, maxJitter = 1, 3
+	-- #619: no human is still picking, so the bots pick at once (bots/lib/systems/pick_timing.lua).
+	local PickTiming = require(GetScriptDirectory() .. "/lib/systems/pick_timing")
 	local teamPlayers = GetTeamPlayers(GetTeam(), true)
+	local times = PickTiming.Times(GameTime(), GetTeam() == TEAM_DIRE, #teamPlayers)
 	for slot = 1, #teamPlayers do
-		local jitter = RandomFloat(minJitter, maxJitter)
-		pickState.NextPickAt[slot] = startTime + (slot - 1) * slotDelay + jitter
+		pickState.NextPickAt[slot] = times[slot]
 	end
 	pickState.initialized = true
+	print(
+		string.format(
+			"[SHy-PICK] t=%.0f %s schedule players=%d first=%.1f last=%.1f gap=%.1f humans=%s",
+			DotaTime(),
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			#teamPlayers,
+			(times[1] or GameTime()) - GameTime(),
+			(times[#teamPlayers] or GameTime()) - GameTime(),
+			PickTiming.GAP,
+			Utils.IsHumanPlayerInAnyTeam() and "yes" or "no"
+		)
+	)
 end
 function Think()
 	MatchTrace.MatchMarker("start", "mode=" .. tostring(GetGameMode()))
