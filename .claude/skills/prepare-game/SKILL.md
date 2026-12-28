@@ -35,6 +35,10 @@ Rules: `AGENTS.md` (workflow steps 4-6). Checklist:
      (e.g. to `bots-dev`); renaming changes what the game loads.
    - `has files this tool did not write`: list them to the maintainer. Use `--force` only after they agree.
    Any later change to the lineup or the build needs this step again before the game.
+4b. **Smoke test** (when the maintainer is not about to play): `node tools/headless-game.js --minutes 5` plays the
+   exported build in an all-bot game for 5 minutes (about 17 game minutes). Read its lines: 10 bots, the
+   `[SHy-BUILD]` of this export, `errors 0`. Errors: fix the PR, rebuild, export again. The tool refuses while a
+   `dota2.exe` runs, so skip this step when the client is open (AGENTS.md, Testing in a game, item 4).
 5. **Tell the user:** branch and build that will run (the `[SHy-BUILD]` version the export printed), the lineup
    table (pos / hero / what it tests), and the log lines to expect. Remind them to launch with `-condebug` in a
    Local Host lobby with Local Dev Script. End with the **Mandatory last block** in

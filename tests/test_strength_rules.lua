@@ -82,6 +82,27 @@ T.test("strength: game 074 Dire (2.6 levels and 11% net worth ahead) pushes, by 
 	T.eq(why, "ults", "skip reason")
 end)
 
+T.test("strength: an enemy's item read is his latest, not his highest (#533, game 243)", function()
+	local R = rules()
+	-- Game 243, t=5102-5138: each team read the other 5-7% richer than it read itself, from the kept highest read.
+	local value, peak = R.EnemyItemsRead(21000, { value = 23500, peak = 23500 })
+	T.eq(value, 21000, "sold or used items: the latest read counts")
+	T.eq(peak, 23500, "the highest read stays for the log")
+	value, peak = R.EnemyItemsRead(0, { value = 21000, peak = 23500 })
+	T.eq(value, 21000, "a read with no items keeps the earlier value")
+	T.eq(peak, 23500, "peak kept")
+	value, peak = R.EnemyItemsRead(5000, nil)
+	T.eq(value, 5000, "first read")
+	T.eq(peak, 5000, "first peak")
+	value, peak = R.EnemyItemsRead(6000, { value = 5000 })
+	T.eq(value, 6000, "an old entry without a peak")
+	T.eq(peak, 6000, "peak from the old value")
+	T.ok(
+		string.find(T.read("bots/lib/systems/strength_push.lua"), "math.max(items, prev", 1, true) == nil,
+		"no highest read left"
+	)
+end)
+
 T.test("strength: net worth route needs 20% and a level", function()
 	local R = rules()
 	local ok, lead = R.Decide(inputs({ ourNw = 80000, theirNw = 65000, ourLvl = 19, theirLvl = 18 }))
@@ -397,6 +418,82 @@ T.test("strength: late-even push in an even late game (games 083 and 084), both 
 	T.eq(lead[2], "nw", "a real lead stays a lead push")
 end)
 
+-- #533 (a trial; maintainer 2026-12-24: "#533 let's try to not counting level"). Game 243 t=5085: Radiant 102.1k vs
+-- 110.5k (-8%), levels 26.4 vs 29.0 (-2.6), all five alive, 5/5 ultimates: `strength-skip why=behind-lvl
+-- late=late-behind-lvl`. From 60:00 the late-even push does not count the level gap; the net worth band still blocks.
+T.test("strength: from 60:00 the late-even push does not count the level gap (#533, game 243)", function()
+	local R = rules()
+	local function late(over)
+		local i = inputs({
+			now = 60 * 60,
+			teamSize = 5,
+			ultsReadyAll = 5,
+			ourNw = 102125,
+			theirNw = 110515,
+			ourLvl = 26.4,
+			theirLvl = 29.0,
+		})
+		for k, v in pairs(over or {}) do
+			if v == NONE then
+				i[k] = nil
+			else
+				i[k] = v
+			end
+		end
+		return { R.Decide(i) }
+	end
+	local d = late({ now = 60 * 60 - 1 })
+	T.eq(d[1], false, "59:59, 2.6 levels behind: no push")
+	T.eq(d[2], "behind-lvl", "the lead reason stays the skip reason")
+	T.eq(d[5], "late-behind-lvl", "59:59: the level gap still counts")
+	d = late()
+	T.eq(d[1], true, "60:00, 2.6 levels behind: pushes")
+	T.eq(d[2], "late-even", "as a late-even window")
+	T.eq(d[5], "late-even-nolvl", "the level gap was not counted")
+	d = late({ now = 85 * 60 })
+	T.eq(d[5], "late-even-nolvl", "85:00 (game 243 t=5085)")
+	d = late({ ourLvl = 27.8 })
+	T.eq(d[1], true, "1.2 levels behind: pushes")
+	T.eq(d[5], "late-even", "inside the level band: the old verdict")
+	d = late({ ourNw = 96000 })
+	T.eq(d[1], false, "13% behind in net worth: no push")
+	T.eq(d[5], "late-behind-nw", "the net worth band still blocks")
+	d = late({ theirNw = NONE })
+	T.eq(d[1], false, "net worth unknown: no band, so the level gap still counts")
+	T.eq(d[5], "late-behind-lvl", "net worth unknown: late verdict")
+	d = late({ aliveUs = 4, aliveThem = 4 })
+	T.eq(d[5], "late-alive", "4 of 5 alive: no push")
+	d = late({ ultsReadyAll = 2 })
+	T.eq(d[5], "late-ults", "2 ultimates ready: no push")
+	T.eq(R.DEFAULTS.lateEvenNoLvlTime, 60 * 60, "from 60:00")
+end)
+
+-- Game 251 t=2716: `strength-push why=late-even nw=52280/59145 nwsrc=items-stale1 nwLead=-0.12`, one Dire hero not seen
+-- for over 2 minutes. Dire's own total made it -19%; the push ended after 35 s (why=deaths).
+T.test("strength: a late-even push keeps 5% more room for each enemy not seen for 2 minutes (game 251)", function()
+	local R = rules()
+	local function late(ourNw, theirNw, nwStale)
+		local i = inputs({ now = 2716, teamSize = 5, ultsReadyAll = 5, ourLvl = 18.6, theirLvl = 20.0 })
+		i.ourNw, i.theirNw, i.nwStale = ourNw, theirNw, nwStale
+		local ok, _, _, _, verdict = R.Decide(i)
+		return ok, verdict
+	end
+	local ok, verdict = late(52280, 59145, 1)
+	T.eq(ok, false, "12% behind on an old read: no push")
+	T.eq(verdict, "late-nw-stale")
+	ok, verdict = late(52280, 59145, 0)
+	T.eq(ok, true, "12% behind on fresh reads: pushes as before")
+	T.eq(verdict, "late-even")
+	ok = late(95000, 100000, 1)
+	T.eq(ok, true, "5% behind on an old read: pushes (game 243 t=4794)")
+	ok, verdict = late(95000, 100000, 2)
+	T.eq(ok, false, "5% behind with two of them unseen: no push")
+	T.eq(verdict, "late-nw-stale")
+	ok, verdict = late(80000, 100000, 1)
+	T.eq(verdict, "late-behind-nw", "20% behind: the plain band")
+	T.eq(ok, false)
+end)
+
 T.test("strength: a late-even window ends on a lost fight, not on the missing lead, and re-arms after 90s", function()
 	local R = rules()
 	local state = { startedAt = 100, aliveAtStart = 5, arrivedAt = 100, kind = "late-even" }
@@ -452,4 +549,56 @@ T.test("strength: Roshan reasons with a suffix (#87 timer+pressure) count as the
 	})
 	T.eq(on, true, "Roshan first with #87's timer+pressure reasons")
 	T.eq(why, "rosh-ok", "reason")
+end)
+
+T.test("strength push: lane hint for an advantage window and the Aegis window (game 101)", function()
+	T.stub.reset({ hero = "npc_dota_hero_alchemist" })
+	T.stub.time = 1633
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	local t4 = T.stub.newUnit({ name = "npc_dota_badguys_tower4", maxHp = 2600 })
+	state.active, state.lane, state.target = false, nil, nil
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
+	T.eq(S.LaneHint(nil, true), nil, "nothing to hint")
+	state.active, state.lane, state.target = true, 2, t4
+	local lane, target, why = S.LaneHint(nil, false)
+	T.eq(lane, 2, "a running window: its lane")
+	T.ok(target == t4, "and its target")
+	T.eq(why, "strength", "why")
+	state.active = false
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = 2, t4, 1633
+	T.stub.time = 1680
+	T.eq(S.LaneHint(nil, false), nil, "not an Aegis window: no hint from the ended window")
+	lane, target, why = S.LaneHint(nil, true)
+	T.eq(lane, 2, "the Aegis window: the lane of the window that ended for the Aegis")
+	T.eq(why, "aegis-strength", "why")
+	T.stub.time = 1633 + S.ROSH_HINT_SECONDS + 1
+	T.eq(S.LaneHint(nil, true), nil, "too long after")
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
+end)
+
+-- #12, game 104 fix 6: 29:45-30:31 the five waited at the lane front for the high ground, hgMode=go came at 30:29 and
+-- the window ended why=timeout at 30:31, 46s after the arrival.
+T.test("strength push: a target inside their base starts its hold clock at the high-ground go", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = { targetAlive = true, aliveUs = 5, aliveThem = 5 }
+	local state = { kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, highGround = true }
+	T.eq(R.EndWhy(state, 1831, i), nil, "41s at the front, no go yet: waits")
+	T.eq(R.EndWhy(state, 1835, i), "no-hg-go", "no go 45s after the arrival")
+	state.hgGoAt = 1823
+	T.eq(R.EndWhy(state, 1835, i), nil, "the go at 1823: 12s held")
+	T.eq(R.EndWhy(state, 1863, i), "timeout", "40s after the go")
+	state.highGround = nil
+	T.eq(R.EndWhy(state, 1831, i), "timeout", "an outer target: the clock runs from the arrival, as before")
+	-- Game 105 fix A.3: a tier 3 tower counts too (t=1613 strength push on badguys_tower3_mid, go at 1637, timeout at
+	-- 1658 with hgGo=21).
+	T.ok(R.HighGroundTier(3), "tier 3: from the go")
+	T.ok(R.HighGroundTier(4), "barracks, T4, Ancient: from the go")
+	T.ok(not R.HighGroundTier(2), "tier 2: from the arrival")
+	T.ok(not R.HighGroundTier(nil), "no tier: from the arrival")
+	local t3 =
+		{ kind = "late-even", startedAt = 1613, aliveAtStart = 5, arrivedAt = 1612, highGround = R.HighGroundTier(3) }
+	t3.hgGoAt = 1637
+	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
+	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
 end)

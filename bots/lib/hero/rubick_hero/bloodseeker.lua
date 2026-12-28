@@ -4,6 +4,7 @@ local RuptureDesire, RuptureTarget, BloodrageDesire, BloodrageTarget, BloodRiteD
 local bot = GetBot()
 local X = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local BloodRite = require(GetScriptDirectory() .. "/lib/systems/blood_rite")
 local bloodrageAbility
 local bloodRiteAbility
 local ruptureAbility
@@ -107,7 +108,6 @@ function X.ConsiderBloodRite()
 	local radius = 600
 	local castRange = Fu.GetProperCastRange(false, bot, bloodRiteAbility:GetCastRange())
 	local castPoint = bloodRiteAbility:GetCastPoint()
-	local delay = bloodRiteAbility:GetSpecialValueFloat("delay")
 	local manaCost = bloodRiteAbility:GetManaCost()
 	local damage = bloodRiteAbility:GetSpecialValueInt("damage")
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
@@ -118,10 +118,9 @@ function X.ConsiderBloodRite()
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanKillTarget(enemyHero, damage, DAMAGE_TYPE_PURE)
 		then
-			if enemyHero:GetMovementDirectionStability() >= 0.75 then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetExtrapolatedLocation(delay)
-			else
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+			local castLocation = BloodRite.Aim(bot, enemyHero, bloodRiteAbility, "kill")
+			if castLocation ~= nil then
+				return BOT_ACTION_DESIRE_HIGH, castLocation
 			end
 		end
 	end
@@ -131,9 +130,13 @@ function X.ConsiderBloodRite()
 			return BOT_ACTION_DESIRE_MODERATE, aoeLocation.targetloc
 		end
 	end
+	-- Parenthesised as in hero_bloodseeker.lua: without them "or" let this fire with no push or defend at all whenever
+	-- no enemy hero was near.
 	if
-		(Fu.IsPushing(bot) or Fu.IsDefending(bot)) and Fu.IsAllowedToSpam(bot, manaCost) and nearbyEnemies == nil
-		or #nearbyEnemies == 0 and #nearbyAllies <= 2
+		(Fu.IsPushing(bot) or Fu.IsDefending(bot))
+		and Fu.IsAllowedToSpam(bot, manaCost)
+		and (nearbyEnemies == nil or #nearbyEnemies == 0)
+		and #nearbyAllies <= 2
 	then
 		local nearbyLaneCreeps = bot:GetNearbyLaneCreeps(1000, true)
 		local aoeLocation = bot:FindAoELocation(true, false, bot:GetLocation(), 1000, radius / 2, castPoint, damage)
@@ -168,7 +171,7 @@ function X.ConsiderBloodRite()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange + radius)
 		then
-			local castLocation = Fu.GetDelayCastLocation(bot, botTarget, castRange, radius, 2.0)
+			local castLocation = BloodRite.Aim(bot, botTarget, bloodRiteAbility, "chase")
 			if castLocation ~= nil then
 				return BOT_ACTION_DESIRE_HIGH, castLocation
 			end

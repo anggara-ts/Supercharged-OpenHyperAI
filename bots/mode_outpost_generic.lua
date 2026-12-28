@@ -50,6 +50,9 @@ local bearLeashRange = 1100
 local tetherRange = 1000
 local heroSpecificDesire = {}
 local gankLane = nil
+-- #12: the walk home from behind an enemy tower (bots/lib/systems/home_detour.lua); homeDetourOn: GetDesire chose it.
+local HomeDetour = require(GetScriptDirectory() .. "/lib/systems/home_detour")
+local homeDetourOn = false
 local gankLaneStartTime = 0
 local gankLaneCommitTime = 30
 local twinGates = Fu.Utils.GameStates.twinGates
@@ -268,6 +271,15 @@ function GetDesire()
 			return 1.06
 		end
 	end
+	-- The walk home from behind an enemy tower, round its range (#12, bots/lib/systems/home_detour.lua).
+	homeDetourOn = false
+	if bot:IsHero() and not bot:IsIllusion() then
+		local detourDesire = HomeDetour.SafeDesire(bot)
+		if detourDesire ~= nil then
+			homeDetourOn = true
+			return detourDesire
+		end
+	end
 	wardReturnTo = nil
 	if bot:IsHero() and not bot:IsIllusion() then
 		local okW, to = pcall(WardReturnTarget)
@@ -390,6 +402,9 @@ function Think()
 	end
 	if leaveFountain ~= nil then
 		bot:Action_MoveToLocation(leaveFountain)
+		return
+	end
+	if homeDetourOn and HomeDetour.Think(bot) then
 		return
 	end
 	if wardReturnTo ~= nil then
@@ -1103,7 +1118,8 @@ function TrampleToBase()
 	tramplePoints = {}
 	bot:Action_MoveToLocation(Fu.GetTeamFountain())
 end
--- [SHy-ROAM] t= <hero> tombstone-slow hit where=think|no-run dist= hits-left= (once per 3s per bot).
+-- [SHy-ROAM] t= <hero> tombstone-slow hit where=think|no-run|run dist= hits-left= (once per 3s per bot; where=run: the
+-- slowed bot walks home from a Tombstone it can't kill, hits-left=-1).
 local function LogTombstoneSlowHit(where, dist, hitsLeft)
 	if DotaTime() < (bot._tombstoneSlowLogAt or -999) then
 		return
@@ -1330,7 +1346,10 @@ function ThinkGeneralRoaming()
 		bot:Action_MoveToLocation(Fu.GetTeamFountain())
 		return true
 	end
-	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+	-- The zombies' Deathlust slow is modifier_undying_tombstone_zombie_deathstrike_slow_counter (abilities_english.txt
+	-- DOTA_Tooltip_modifier_undying_tombstone_zombie_deathstrike_slow_counter "Deathlust Slow"; the modifier lists of
+	-- game logs show only that name). The old name without _counter never matched, so these rules never ran (#546).
+	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow_counter") then
 		-- #185: a Tombstone within 400 that dies in 3 hits or fewer: kill it (it stops the zombies) instead of
 		-- running to the fountain slowed.
 		local tombstone, dist, hitsLeft = SpecialUnits.TombstoneToHitWhenSlowed(bot)
@@ -1998,7 +2017,8 @@ function ConsiderGeneralRoamingInConditions()
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
-		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+		-- Deathlust slow: the _counter name (see ThinkGeneralRoaming).
+		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow_counter") then
 			lastTombstoneSlowTime = DotaTime()
 			-- #185: no run while a nearly dead Tombstone is within 400 (team roam's Tombstone rule hits it).
 			local slowTombstone, slowDist, slowHits = SpecialUnits.TombstoneToHitWhenSlowed(bot)
@@ -2013,8 +2033,11 @@ function ConsiderGeneralRoamingInConditions()
 					hpRatio < 0.8
 					and (Fu.IsValid(tombstone) and GetUnitToUnitDistance(tombstone, bot) < 1200 or DotaTime() - lastTombstoneSlowTime < 3)
 					and Fu.IsValidHero(nearbyEnemies[1])
-					and Fu.GetHP(nearbyEnemies) > 0.35
+					and Fu.GetHP(nearbyEnemies[1]) > 0.35
 				then
+					-- #385: live since IsUnitWithName is a real name test (it was true for every target, so this never
+					-- ran; and GetHP read the list, not the hero, so it was 0).
+					LogTombstoneSlowHit("run", tombstone ~= nil and GetUnitToUnitDistance(bot, tombstone) or -1, -1)
 					bot._outpostWhy = "tombstone"
 					return BOT_ACTION_DESIRE_HIGH * 1.2
 				end
@@ -2224,15 +2247,43 @@ end
 heroSpecificDesire["npc_dota_hero_elder_titan"] = function()
 	return CheckHighPriorityChannelAbility("elder_titan_echo_stomp")
 end
+-- Which Primal Beast hold returned 1.50 (#12, game 067 50:24-50:44: attack and outpost/1.50 swapped 4 times in 15s
+-- while Death Prophet chased him, and only one stint printed why=trample; the others were Onslaught or Pulverize,
+-- which logged nothing). Printed when the hold changes, else every 10s. Trample lasts 5.5s (datafeed).
+local function LogPrimalBeastHold(why)
+	local now = DotaTime()
+	if why == bot._pbHoldWhy and now < (bot._pbOverrideLogAt or -999) then
+		return
+	end
+	bot._pbHoldWhy = why
+	bot._pbOverrideLogAt = now + 10
+	local defend = 0
+	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		defend = math.max(defend, GetDefendLaneDesire(lane) or 0)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-FLIPSRC] t=%.0f primal_beast override=1.50 why=%s enemies=%d maxDefend=%.2f hp=%.2f heroHit=%s",
+			now,
+			why,
+			#Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200),
+			defend,
+			hpRatio or -1,
+			tostring(bot:WasRecentlyDamagedByAnyHero(2.0))
+		)
+	)
+end
 heroSpecificDesire["npc_dota_hero_primal_beast"] = function()
 	highPriorityAbility = bot:GetAbilityByName("primal_beast_onslaught")
 	if highPriorityAbility:IsTrained() then
-		if
-			highPriorityAbility:IsInAbilityPhase()
-			or bot:HasModifier("modifier_primal_beast_onslaught_windup")
-			or bot:HasModifier("modifier_prevent_taunts")
-			or bot:HasModifier("modifier_primal_beast_onslaught_movement_adjustable")
-		then
+		local onslaughtWhy = highPriorityAbility:IsInAbilityPhase() and "onslaught-phase"
+			or bot:HasModifier("modifier_primal_beast_onslaught_windup") and "onslaught-windup"
+			or bot:HasModifier("modifier_prevent_taunts") and "onslaught-taunt"
+			or bot:HasModifier("modifier_primal_beast_onslaught_movement_adjustable") and "onslaught-charge"
+			or nil
+		if onslaughtWhy ~= nil then
+			LogPrimalBeastHold(onslaughtWhy)
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 	end
@@ -2242,33 +2293,19 @@ heroSpecificDesire["npc_dota_hero_primal_beast"] = function()
 			highPriorityAbility:IsInAbilityPhase()
 			or bot:HasModifier("modifier_primal_beast_trample") and hpRatio > 0.3
 		then
-			-- Game 036: outpost/1.50 in 32 of Primal Beast's base-defence samples. Name the source
-			-- (Trample lasts 5.5s, game data) and whether a fight or a lane defence was on.
-			if DotaTime() >= (bot._pbOverrideLogAt or -999) then
-				bot._pbOverrideLogAt = DotaTime() + 10
-				local defend = 0
-				for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
-					defend = math.max(defend, GetDefendLaneDesire(lane) or 0)
-				end
-				pcall(
-					print,
-					string.format(
-						"[SHy-FLIPSRC] t=%.0f primal_beast override=1.50 why=trample enemies=%d maxDefend=%.2f",
-						DotaTime(),
-						#Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200),
-						defend
-					)
-				)
-			end
+			-- Game 036: outpost/1.50 in 32 of Primal Beast's base-defence samples.
+			LogPrimalBeastHold("trample")
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 	end
 	highPriorityAbility = bot:GetAbilityByName("primal_beast_pulverize")
 	if highPriorityAbility:IsTrained() then
 		if highPriorityAbility:IsInAbilityPhase() or bot:HasModifier("modifier_primal_beast_pulverize_self") then
+			LogPrimalBeastHold("pulverize")
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
 	end
+	bot._pbHoldWhy = nil
 	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_batrider"] = function()

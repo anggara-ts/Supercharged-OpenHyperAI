@@ -233,6 +233,29 @@ function Rules.SpecialUnitCap(desire, allies, enemies, retreatDesire, exempt)
 	return desire, false
 end
 
+-- An enemy ward (bot._specialUnitWhy == "ward": the deward pick or its fallback) in team roam (#165, game 276
+-- 29:21-29:25): the ward's 0.95-1.25 used to skip the HP remap that every special unit under 0.95 gets, and the
+-- outnumbered cap above let it through at 4 v 4, so Techies (hp 0.13-0.30, retreat 0.70) went retreat -> team roam
+-- 1.15 on a Dire sentry and died; Io the same second. Now a ward is 0 while retreat wants WARD_RETREAT_OFF or more,
+-- and otherwise always takes the HP remap (hp 0.1 -> 0, hp 0.8 and up -> the full desire). Returns the desire and
+-- why it is 0 ("retreat" | "low-hp") or nil. retreatDesire: retreat's last desire (nil when unknown).
+-- WARD_RETREAT_OFF is a choice (BOT_MODE_DESIRE_MODERATE), under the 0.70 Techies' retreat read at t=1761.
+Rules.WARD_RETREAT_OFF = 0.5
+Rules.WARD_HP_ZERO = 0.1
+Rules.WARD_HP_FULL = 0.8
+function Rules.WardDesire(desire, hp, retreatDesire)
+	if retreatDesire ~= nil and retreatDesire >= Rules.WARD_RETREAT_OFF then
+		return 0, "retreat"
+	end
+	local scale = ((hp or 0) - Rules.WARD_HP_ZERO) / (Rules.WARD_HP_FULL - Rules.WARD_HP_ZERO)
+	scale = math.max(0, math.min(1, scale))
+	local scaled = (desire or 0) * scale
+	if scaled <= 0 then
+		return 0, "low-hp"
+	end
+	return scaled, nil
+end
+
 -- Which special units the outnumbered cap above leaves alone, or nil to cap. specialWhy: bot._specialUnitWhy;
 -- tombstonePriority: bot._tombstonePriority (#185 / PR #188); hp: the bot's HP ratio; hitsLeft: the Tombstone's hits
 -- left (bot._tombstoneHitsLeft, nil when unknown).
