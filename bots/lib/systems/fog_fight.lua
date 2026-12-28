@@ -273,8 +273,10 @@ FogFight.TRACK_PICK_LOG_EVERY = 10
 -- unverified). The reveal code's list also holds the bare item names (modifier_item_glimmer_cape, _shadow_amulet,
 -- _invisibility_edge, _silver_edge), and only the _fade / _windwalk names have a tooltip
 -- (resource/localization/abilities_english.txt of the 2026-12-11 game files): whether a bare name is the held item's
--- own modifier (a false read on a hero in sight) or the invisibility itself is unverified. invisBy= tells which one
--- read true; the active buffs come first in INVIS_BY.
+-- own modifier (a false read on a hero in sight) or the invisibility itself is unverified. The same games argue
+-- against a carried item: Io and Sniper still read invis=0 after the item reached them (game 283: Io at t=1548 and
+-- t=3109, Sniper at t=3109), so those lines are likely casts. invisBy= tells which one read true; the active buffs come
+-- first in INVIS_BY.
 FogFight.INVIS_BY = {
 	"modifier_invoker_ghost_walk_self",
 	"modifier_smoke_of_deceit",
