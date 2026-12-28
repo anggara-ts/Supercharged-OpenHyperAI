@@ -409,9 +409,12 @@ TechiesMineRules.AIR_REST_RADIUS = 230
 -- Whether he is really flying (game 284 fix). Blast Off's flight has no modifier the bot API shows: the guessed
 -- modifier_techies_suicide_leap read no on all 23 mid-air orders of game 284 (22 of them placed and landed), and the
 -- 75 `mine-air-mods` dumps of games 201-285, printed on a flight's first think, hold no Blast Off modifier at all. The
--- cooldown alone is not enough either: game 240 t=3430 ordered the air mine 527 from the landing on the flight's first
--- think and was 524 from it at the landing time (no flight, `cd=no`). So the flight is read from how far he came:
--- he flies the whole distance in the flight time, far faster than he walks.
+-- cooldown alone does not show it either: game 240 t=3430 ordered the air mine 527 from the landing on the flight's
+-- first think and was 524 from it at the landing time (`cd=no`): no flight, or one that stopped at once (that build
+-- printed no landDist=, so which is not known). So the flight is read from how far he came: he flies the whole
+-- distance in the flight time, far faster than he walks. Back-test on the mid-air order lines up to game 287 that
+-- follow a blast line with landDist= (startDist from it): of the 412 flights that landed, none reads no at its order
+-- think (248 yes, 1 unknown, and 163 ordered under 0.1 s in, which now wait).
 -- From AIR_FLIGHT_CHECK after the flight's first think, he must have closed at least AIR_FLIGHT_SHARE of the distance
 -- a flight at that pace covers (the first think lags the real start, so a real flight is ahead of it). A short Blast
 -- Off whose expected distance is under AIR_FLIGHT_MIN_MOVE cannot be told from standing: it counts as unknown and the

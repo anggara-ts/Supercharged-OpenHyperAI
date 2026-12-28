@@ -568,8 +568,8 @@ T.test("techies mines: the flight is read from how far he came", function()
 	end
 	-- Game 284 t=1895: 986 from the landing at the Blast Off order, 629 at the mid-air order 0.2 s into the flight.
 	T.eq(fly({ startDist = 900, dist = 629, elapsed = 0.2 }), "yes", "game 284 t=1895: flying at the order")
-	-- Game 240 t=3430: 527 from the landing at the order on the flight's first think, 524 at the landing time.
-	T.eq(fly({ startDist = 527, dist = 527, elapsed = R.AIR_FLIGHT_CHECK }), "no", "game 240 t=3430: no flight")
+	-- Game 240 t=3430 shape: 527 from the landing on the flight's first think, and not closer 0.1 s later.
+	T.eq(fly({ startDist = 527, dist = 527, elapsed = R.AIR_FLIGHT_CHECK }), "no", "not moving: no flight")
 	T.eq(fly({ startDist = 527, dist = 527, elapsed = 0 }), "wait", "the flight's first think: too early to tell")
 	T.eq(fly({ startDist = 1000, dist = 910, elapsed = 0.3 }), "no", "a walk's pace is no flight")
 	T.eq(fly({ startDist = 629, dist = 700, elapsed = 0.3 }), "no", "walking away from the landing")
