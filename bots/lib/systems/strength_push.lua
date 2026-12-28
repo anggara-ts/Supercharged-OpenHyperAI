@@ -212,10 +212,11 @@ local function LaneTarget(lane)
 			return barracks, 4
 		end
 	end
+	-- An enemy T4: the third value (StrengthRules.PickLane t4Ok, #614).
 	for _, towerId in ipairs({ Tower.Base1, Tower.Base2 }) do
 		local tower = GetTower(enemyTeam, towerId)
 		if Alive(tower) then
-			return tower, 4
+			return tower, 4, true
 		end
 	end
 	local ancient = GetAncient(enemyTeam)
@@ -244,12 +245,13 @@ end
 local function LaneEntries(team)
 	local entries = {}
 	for _, lane in ipairs(LANES) do
-		local target, tier = LaneTarget(lane)
+		local target, tier, t4 = LaneTarget(lane)
 		if target ~= nil then
 			local hp = SeenHpRatio(target)
 			entries[#entries + 1] = {
 				lane = lane,
 				tier = tier,
+				t4 = t4 == true,
 				-- Unseen: counted as full (StrengthRules.LaneCost's default). Game 105 picked badguys_tower3_mid twice
 				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often.
 				hp = hp or 1,
@@ -420,7 +422,8 @@ local function OpenLaneStep(state, team, bot, now)
 	if raxFell then
 		-- Not while the push has a reason to stay (OpenLaneRules.BackOffStay): 2 or fewer of them alive, or our advantage
 		-- window (dead2 / dead3 / wipe / Aegis) runs. The window then ends as a fallen building (StrengthRules.EndWhy)
-		-- and the next one chains on. A real back-off walks our bots off their high ground (OpenLane.StartBackOff).
+		-- and the next one chains on (a T4 only by OpenLaneRules.T4Target, TickTeam). A real back-off walks our bots off
+		-- their high ground (OpenLane.StartBackOff).
 		local aliveThem = OpenLane.EnemiesAlive()
 		local windowOn = StrengthPush.AdvantageOn(team)
 		local backOff, backWhy = OpenLane.Rules.BackOff(trigger, why, { aliveThem = aliveThem, windowOn = windowOn })
@@ -648,9 +651,38 @@ local function TickTeam(bot)
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
 	end
-	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
-	if ok and pick == nil then
-		ok, why = false, "no-target"
+	local pick = nil
+	if ok then
+		local entries = LaneEntries(team)
+		-- An enemy T4 only in a dead window that covers the T4s or for a group finishing one (#614, OpenLaneRules.T4Target:
+		-- the maintainer's "we can go t4 if 4 enemies down and death timer is enough to bring towers down"); otherwise a T3
+		-- with its T2 down or another lane's T2 / T3 wins, and with none no window opens (why=t4-dead-window). Read only
+		-- when a lane's target is a T4. Line: [SHy-PUSH] t4-skip / t4-take src=strength (OpenLane.LogT4).
+		local t4Entry = nil
+		for _, entry in ipairs(entries) do
+			if entry.t4 and (t4Entry == nil or entry.allyDist < t4Entry.allyDist) then
+				t4Entry = entry
+			end
+		end
+		local t4Ok, t4Why, t4Read = nil, nil, nil
+		if t4Entry ~= nil then
+			t4Ok, t4Why, t4Read = OpenLane.T4Allowed(bot)
+		end
+		pick = Rules.PickLane(entries, why, t4Ok)
+		if t4Entry ~= nil and (not t4Ok or pick.t4) then
+			OpenLane.LogT4(
+				"strength",
+				t4Ok,
+				t4Why,
+				t4Read,
+				t4Ok and pick.target or t4Entry.target,
+				not t4Ok and pick ~= nil and pick.target or nil,
+				bot
+			)
+		end
+		if pick == nil then
+			ok, why = false, t4Ok == false and "t4-dead-window" or "no-target"
+		end
 	end
 	if not ok then
 		LogCompare(state, team, now, why, i)
@@ -941,6 +973,9 @@ function StrengthPush.LaneHint(team, aegisWindow)
 		and state.roshanLane ~= nil
 		and DotaTime() - (state.roshanEndAt or -999) <= StrengthPush.ROSH_HINT_SECONDS
 		and Alive(state.roshanTarget)
+		-- A T4 kept from before Roshan only while it may still be taken (#614, OpenLaneRules.T4Target; game 307 t=4293:
+		-- the Aegis window took badguys_tower4 from the window that ended for Roshan at 4212, 4 of them alive).
+		and not (PushRules.IsT4Name(state.roshanTarget:GetUnitName()) and not OpenLane.T4Allowed(GetBot()))
 	then
 		return state.roshanLane, state.roshanTarget, "aegis-strength"
 	end

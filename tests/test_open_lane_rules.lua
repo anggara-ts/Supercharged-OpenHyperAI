@@ -580,3 +580,56 @@ T.test("open lane: the switch ends when both T4s fall, and the strength window c
 	local Strength = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 	T.eq(Strength.Cooldown("open-lane-fort"), Strength.Cooldown("building-down"), "5 s, as after a fallen building")
 end)
+
+-- The T4 pick of a strength push and a dead window (#614, OpenLaneRules.T4Target; the maintainer, 2026-12-28: "we can go
+-- t4 if 4 enemies down and death timer is enough to bring towers down", "if the group can bring t4 down safely, then
+-- continue before switching"). Headless games 306 / 307 (build 2a21de7), the strength-push lines' alive= and allyDist=.
+T.test("open lane: a strength push takes a T4 only in a dead window or to finish it (games 306, 307)", function()
+	local R = rules()
+	local Strength = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local function pickT4(dead, nthLeft, finishing)
+		local window = R.T4DeadWindow({ dead = dead, nthLeft = nthLeft, t4Hp = 5200, dps = 1321 / 5 })
+		return R.T4Target(window, finishing)
+	end
+	-- 306 t=2635 (alive 5/5): mid done (both barracks down at 2607), its T4 at allyDist 7168; the top and bottom T2 stand.
+	local ok, why = pickT4(0, nil, false)
+	T.eq(ok, false)
+	T.eq(why, "few-dead", "nobody dead")
+	local lanes = {
+		{ lane = 1, tier = 2, hp = 1.0, allyDist = 5048 },
+		{ lane = 2, tier = 4, hp = 1.0, allyDist = 7168, t4 = true },
+		{ lane = 3, tier = 2, hp = 1.0, allyDist = 4053 },
+	}
+	T.eq(Strength.PickLane(lanes, "lead").lane, 2, "before: the T4 (-6000 for the open high ground)")
+	T.eq(Strength.PickLane(lanes, "lead", ok).lane, 3, "now: the nearer T2")
+	-- 306 t=3160 (5/5) and t=3335 (5/2, three dead): the bottom T2 fell at 3028, its T3 is the target.
+	lanes[3] = { lane = 3, tier = 3, hp = 1.0, allyDist = 3000 }
+	lanes[2].allyDist = 3084
+	T.eq(Strength.PickLane(lanes, "lead", (pickT4(0, nil, false))).lane, 3, "t=3160: the bottom T3")
+	ok, why = pickT4(3, nil, false)
+	T.eq(ok, false, "t=3335: three dead is not four")
+	T.eq(why, "few-dead")
+	T.eq(Strength.PickLane(lanes, "lead", ok).lane, 3, "t=3335: the bottom T3")
+	-- 307 t=2863 (late-even, 5/5): the bottom T4 at allyDist 3792, the mid T3 open beside it (its T2 down at 1878).
+	local lateLanes = {
+		{ lane = 2, tier = 3, hp = 1.0, allyDist = 6385 },
+		{ lane = 3, tier = 4, hp = 1.0, allyDist = 3792, t4 = true },
+	}
+	T.eq(Strength.PickLane(lateLanes, "late-even").lane, 3, "before: the T4")
+	T.eq(Strength.PickLane(lateLanes, "late-even", (pickT4(0, nil, false))).lane, 2, "now: the mid T3")
+	-- Four dead with 40 s left: 5200 / 264 + 6 = 26 s <= 0.75 * 40 = 30 s: the T4 goes.
+	ok, why = pickT4(4, 40, false)
+	T.eq(ok, true)
+	T.eq(why, "dead-window")
+	T.eq(Strength.PickLane(lanes, "lead", ok).lane, 2, "the T4 with four of them dead")
+	T.eq(select(2, pickT4(4, 20, false)), "short", "20 s left is too short")
+	-- A group finishing a T4 it can take safely keeps it.
+	ok, why = pickT4(1, nil, true)
+	T.eq(ok, true)
+	T.eq(why, "finishing")
+	-- Only T4s left and the pick refused: no window (the caller's why=t4-dead-window).
+	T.eq(Strength.PickLane({ lanes[2] }, "lead", false), nil, "no other target: no push")
+	T.eq(Strength.PickLane({ lanes[2] }, "lead", nil).lane, 2, "no T4 read (none was a candidate): as before")
+	local barracks = { { lane = 2, tier = 4, hp = 1.0, allyDist = 300 } }
+	T.eq(Strength.PickLane(barracks, "lead", false).lane, 2, "a barracks or the Ancient is not a T4")
+end)

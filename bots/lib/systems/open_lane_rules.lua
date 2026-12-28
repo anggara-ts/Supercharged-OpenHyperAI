@@ -317,6 +317,27 @@ function OpenLaneRules.T4DeadWindow(s)
 	return out
 end
 
+-- May a push take an enemy T4 as its target? The same rule as the lane-done switch above, for the pushes that pick a
+-- T4 themselves: a strength push's lane pick (strength_push.lua TickTeam) and a dead2 / dead3 window's target
+-- (push.lua Push.DeadHgTarget). The maintainer, 2026-12-28 (#615): "bringing down t4s is harder than t3+barracks. we
+-- can go t4 if 4 enemies down and death timer is enough to bring towers down", and "if the group can bring t4 down
+-- safely, then continue before switching". Headless game 306 (build 2a21de7): Dire opened 9 strength pushes on
+-- goodguys_tower4 (t=2635 alive 5/5, 2668 5/5, 3160 5/5, 3303 5/5, ...); the first 8 ended outnumbered or on deaths
+-- with the T4 at 1.00 / 0.88, while the bottom T3 (its T2 down at 3028) was never the target. Game 307: Radiant 5
+-- strength pushes and 4 window picks on badguys_tower4, none hit it, the mid T3 beside it open.
+-- deadWindow: OpenLaneRules.T4DeadWindow's read (covered nil: our creeps are not read for a pick away from their
+-- base); finishing: OpenLaneRules.FinishT4. Returns ok, why ("dead-window", "finishing", or the dead-window read's
+-- why: "few-dead", "short", "no-damage", "backdoor").
+function OpenLaneRules.T4Target(deadWindow, finishing)
+	if deadWindow ~= nil and deadWindow.stay then
+		return true, "dead-window"
+	end
+	if finishing then
+		return true, "finishing"
+	end
+	return false, deadWindow ~= nil and deadWindow.why or "few-dead"
+end
+
 -- A switch is held: written at most KEEP_SECONDS ago.
 function OpenLaneRules.Held(record, now)
 	if record == nil or record.at == nil or now == nil then
@@ -361,6 +382,8 @@ end
 -- push has a reason to stay (OpenLaneRules.BackOffStay): no back-off, the window ends as a fallen building and the next
 -- one chains on (game 284, build be2e58c: both back-offs came with the enemy mostly or all dead, t=2969 alive=5/2 in a
 -- dead3 window and t=3703 alive=5/0 in a dead2 window, and the push rightly went on to the T4s; Dire won at t=3727).
+-- The next window takes a T4 only by OpenLaneRules.T4Target (4 dead covering the T4s, or a group finishing one); else
+-- another lane's building, or no window.
 -- Returns true when it should end, and why ("back-off", or the stay reason).
 -- The reasons that leave a done lane nothing it can take in their base: it backs off at once instead of waiting on
 -- their high ground (the maintainer, 2026-12-28: "'otherwise back off' is when the team has noting to do in enemy base.

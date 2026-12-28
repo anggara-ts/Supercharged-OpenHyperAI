@@ -407,6 +407,79 @@ function OpenLane.T4WindowRead(bot, creepsHg)
 	return Rules.T4DeadWindow(s)
 end
 
+-- May a push pick an enemy T4 as its target (OpenLaneRules.T4Target)? The dead-window read above (no creep read:
+-- covered nil, a pick is made away from their base), then the finishing-T4 read only when that fails. Once per
+-- READ_SECONDS per team; asked only when a T4 is a candidate (strength_push.lua TickTeam, push.lua Push.DeadHgTarget).
+-- Returns ok, why, read ({ win = the dead-window read, finish, fallSecs }).
+function OpenLane.T4Allowed(bot)
+	local team = GetTeam()
+	local state = TeamState(team)
+	local now = DotaTime()
+	local cached = state.t4Allow
+	if cached ~= nil and now - cached.at < READ_SECONDS and now >= cached.at then
+		return cached.ok, cached.why, cached
+	end
+	local win = OpenLane.T4WindowRead(bot, nil)
+	local finishRead, finishing, fallSecs = nil, false, nil
+	if not win.stay then
+		finishRead, finishing, fallSecs = OpenLane.FinishT4Read(state, now)
+	end
+	local ok, why = Rules.T4Target(win, finishing)
+	cached = { at = now, ok = ok, why = why, win = win, finish = finishRead, fallSecs = fallSecs }
+	state.t4Allow = cached
+	return ok, why, cached
+end
+
+-- The line of a T4 pick (OpenLane.T4Allowed's answer), per team and src, on a change of the answer or the target, else
+-- every SKIP_LOG_SECONDS: [SHy-PUSH] t4-skip why=dead-window read=few-dead|short|no-damage src=strength|window dead=
+-- alive= respawnMin= t4Secs= target= to= from=, or t4-take why=dead-window (dead= respawnMin= t4Secs=) | why=finishing
+-- (fall= hp= allies=) src= target= from=. to=: the target picked instead (- none: no push).
+function OpenLane.LogT4(src, ok, why, read, target, to, bot)
+	local team = GetTeam()
+	local state = TeamState(team)
+	local now = DotaTime()
+	state.t4Log = state.t4Log or {}
+	local key = tostring(ok) .. why .. BuildingName(target) .. BuildingName(to)
+	local last = state.t4Log[src]
+	if last ~= nil and last.key == key and now - last.at < SKIP_LOG_SECONDS and now >= last.at then
+		return
+	end
+	state.t4Log[src] = { key = key, at = now }
+	local win = read ~= nil and read.win or {}
+	local fields
+	if ok and why == "finishing" then
+		local finish = read ~= nil and read.finish or {}
+		fields = string.format(
+			"fall=%.1f hp=%d allies=%d",
+			read ~= nil and read.fallSecs or -1,
+			finish.hp or 0,
+			finish.allies or 0
+		)
+	else
+		fields = string.format(
+			"dead=%d alive=%d respawnMin=%.0f t4Secs=%.0f",
+			win.dead or 0,
+			OpenLane.EnemiesAlive(),
+			win.nthLeft or -1,
+			win.t4Secs or -1
+		)
+	end
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s %s why=%s src=%s %s target=%s to=%s from=%s",
+			now,
+			TeamName(team),
+			ok and "t4-take" or "t4-skip",
+			ok and why or "dead-window read=" .. why,
+			src,
+			fields,
+			BuildingName(target),
+			BuildingName(to),
+			ShortName(bot)
+		)
+	)
+end
+
 -- The team's record: { lane, from, target, targetName, kind, at, src, ended, endWhy } or nil.
 function OpenLane.Record(team)
 	return TeamState(team).record

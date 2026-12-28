@@ -290,6 +290,19 @@ function Push.DeadHgTarget(group, target, why, respawnLeft)
 		eta = eta,
 		respawnLeft = respawnLeft,
 	})
+	-- An enemy T4 only in a dead window that covers the T4s or for a group finishing one (#614, OpenLaneRules.T4Target):
+	-- otherwise the window takes another lane's building that goes (Push.DeadHgWindowCheck) or ends / does not open
+	-- (why=t4-dead-window). Game 307 t=3370 and 4808: dead2 windows picked badguys_tower4 (alive 4/3, 5/3), never hit it.
+	-- Line: [SHy-PUSH] t4-skip / t4-take src=window (OpenLane.LogT4).
+	if go and PushRules.IsT4Name(target:GetUnitName()) then
+		local OpenLane = Push.OpenLaneModule()
+		local bot = GetBot()
+		local ok, t4Why, t4Read = OpenLane.T4Allowed(bot)
+		OpenLane.LogT4("window", ok, t4Why, t4Read, target, nil, bot)
+		if not ok then
+			go, gateWhy = false, "t4-dead-window"
+		end
+	end
 	return go, gateWhy, eta
 end
 -- Every lane's next building through the gate: { [lane] = { go =, why =, target =, eta =, dist = } } (dist: from the
@@ -392,7 +405,7 @@ function Push.DeadHgRead(advantage, desire, why, respawnLeft)
 	return nil, skipWhy
 end
 function Push.IsDeadHgSkip(why)
-	return why == "hg-not-ready" or why == "short-window"
+	return why == "hg-not-ready" or why == "short-window" or why == "t4-dead-window"
 end
 -- A running dead2 / dead3 window's target (WindowLane, after every pick and target change): a tier 3+ target the gate
 -- does not pass is swapped for the nearest lane building that goes (an outer tower), or the window ends at the next read
