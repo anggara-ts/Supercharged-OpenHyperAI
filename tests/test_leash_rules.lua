@@ -17,12 +17,18 @@ local NO_LEASHER = {
 	"npc_dota_hero_sniper",
 	"npc_dota_hero_lich",
 	"npc_dota_hero_pudge",
-	"npc_dota_hero_lina",
+	"npc_dota_hero_zuus",
 }
 
 -- The bot's modifiers and root, read through the class methods (as the engine's), so every wrapper sees them.
-local function setState(enemies, hero)
-	local bot = Stub.reset({ hero = hero or "npc_dota_hero_techies", time = 600, enemies = enemies or WITH_PUCK })
+-- allies: the stub's default team has a Tidehunter, so a game without a leasher sets both teams.
+local function setState(enemies, hero, allies)
+	local bot = Stub.reset({
+		hero = hero or "npc_dota_hero_techies",
+		time = 600,
+		enemies = enemies or WITH_PUCK,
+		allies = allies,
+	})
 	local reads = { modifier = 0 }
 	CDOTA_Bot_Script.HasModifier = function(unit, name)
 		reads.modifier = reads.modifier + 1
@@ -31,8 +37,6 @@ local function setState(enemies, hero)
 	CDOTA_Bot_Script.IsRooted = function(unit)
 		return unit._rooted == true
 	end
-	-- The module may stay loaded from an earlier test: forget that game's leasher check.
-	require(GetScriptDirectory() .. "/lib/systems/leash_rules").Reset()
 	return bot, reads
 end
 
@@ -112,7 +116,13 @@ T.test("leash rules: Fu.RootedOrLeashedWhy reads a root and the coil, once per f
 end)
 
 T.test("leash rules: no modifier read in a game without Puck, Slark or Tidehunter", function()
-	local bot, reads = setState(NO_LEASHER)
+	local bot, reads = setState(NO_LEASHER, nil, {
+		"npc_dota_hero_juggernaut",
+		"npc_dota_hero_lina",
+		"npc_dota_hero_lion",
+		"npc_dota_hero_rubick",
+		"npc_dota_hero_crystal_maiden",
+	})
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	local before = reads.modifier
 	bot._mods = { modifier_puck_coiled = true }

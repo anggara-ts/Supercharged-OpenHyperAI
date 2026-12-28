@@ -182,6 +182,10 @@ function LeashRules.Reset()
 	present, absent, presentCheckedAt = false, false, nil
 end
 
+local function OwnHasModifier(unit, name)
+	return unit:HasModifier(name)
+end
+
 -- The unit's leash this frame (kept on the handle until GameTime() changes, never longer), or nil. No modifier read
 -- in a game without a leashing hero. hasModifier: optional HasModifier(unit, name); the unit's own method by default.
 function LeashRules.Why(unit, hasModifier)
@@ -191,9 +195,7 @@ function LeashRules.Why(unit, hasModifier)
 	local frame = GameTime()
 	if unit._leashFrame ~= frame then
 		unit._leashFrame = frame
-		unit._leashWhy = LeashRules.WhyFrom(hasModifier or function(u, name)
-			return u:HasModifier(name)
-		end, unit) or false
+		unit._leashWhy = LeashRules.WhyFrom(hasModifier or OwnHasModifier, unit) or false
 	end
 	return unit._leashWhy or nil
 end
