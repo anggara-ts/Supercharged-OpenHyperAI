@@ -533,26 +533,36 @@ T.test("human away: the ordering human not closer for 10 s outside the ring is a
 	local ring = 2100
 	local track = R.HumanAwayTrack(nil, 4524, 2728)
 	T.eq(R.HumanAway(track, 4524, 2728, ring), false, "a new track is not away")
-	track = R.HumanAwayTrack(track, 4150, 2740)
-	T.eq(track.best, 4150, "came closer: best moves")
-	T.eq(track.at, 2740, "and the clock starts again")
+	-- Every think updates the one team track (here once a second; a gap over HUMAN_AWAY_STALE starts a new one). He
+	-- comes in from 4524 (t=2728) to 4150 (t=2740), 34 a second.
+	for t = 2729, 2740 do
+		track = R.HumanAwayTrack(track, 4524 - (t - 2728) * 34, t)
+	end
+	T.ok(track.best < 4524 - R.HUMAN_AWAY_STEP, "came closer: best moves")
+	T.ok(track.at > 2728, "and the clock starts again")
+	local closest = track.at
+	T.eq(R.HumanAway(track, 4150, 2740, ring), false, "still coming: not away")
+	-- Then he walks off: 4088 at t=2741 (62 closer, not a step), 4565 at t=2745, 5399 at t=2750, 7401 at t=2762.
 	track = R.HumanAwayTrack(track, 4088, 2741)
-	T.eq(track.at, 2740, "62 closer is not a step (HUMAN_AWAY_STEP)")
-	track = R.HumanAwayTrack(track, 4565, 2745)
-	track = R.HumanAwayTrack(track, 5399, 2750)
-	T.eq(R.HumanAway(track, 5399, 2749, ring), false, "9 s: not yet")
-	T.eq(R.HumanAway(track, 5399, 2750, ring), true, "10 s walking away: away")
-	T.eq(R.HumanAway(track, 2000, 2750, ring), false, "inside the ring he is there")
+	T.eq(track.at, closest, "62 closer is not a step (HUMAN_AWAY_STEP)")
+	for t = 2742, 2762 do
+		track = R.HumanAwayTrack(track, 4088 + (t - 2741) * 146, t)
+	end
+	T.eq(track.at, closest, "walking away: the clock runs from his last step in")
+	T.eq(R.HumanAway(track, 7401, closest + R.HUMAN_AWAY_SECONDS - 1, ring), false, "9 s: not yet")
+	T.eq(R.HumanAway(track, 7401, closest + R.HUMAN_AWAY_SECONDS, ring), true, "10 s not closer: away")
+	T.eq(R.HumanAway(track, 2000, 2762, ring), false, "inside the ring he is there")
 	-- He turns round and comes: the wait starts again.
-	track = R.HumanAwayTrack(track, 3800, 2751)
-	T.eq(R.HumanAway(track, 3800, 2751, ring), false, "coming closer again: not away")
-	-- Every bot of the gather updates the one team track: the same second twice changes nothing.
-	track = R.HumanAwayTrack(track, 3800, 2751)
-	T.eq(track.at, 2751, "same update again")
-	-- No gather counted him for HUMAN_AWAY_STALE seconds: a new track.
-	local fresh = R.HumanAwayTrack(track, 9000, 2751 + R.HUMAN_AWAY_STALE + 1)
+	track = R.HumanAwayTrack(track, 3800, 2763)
+	T.eq(R.HumanAway(track, 3800, 2763, ring), false, "coming closer again: not away")
+	-- Every bot of the gather updates the same track: the same second twice changes nothing.
+	track = R.HumanAwayTrack(track, 3800, 2763)
+	T.eq(track.at, 2763, "same update again")
+	-- No gather counted him for more than HUMAN_AWAY_STALE seconds: a new track.
+	local later = 2763 + R.HUMAN_AWAY_STALE + 1
+	local fresh = R.HumanAwayTrack(track, 9000, later)
 	T.eq(fresh.best, 9000, "a stale track starts again")
-	T.eq(R.HumanAway(fresh, 9000, 2751 + R.HUMAN_AWAY_STALE + 1, ring), false, "and is not away at once")
+	T.eq(R.HumanAway(fresh, 9000, later, ring), false, "and is not away at once")
 end)
 
 T.test("human away: the bots go without him only when they fit and nothing is urgent", function()
