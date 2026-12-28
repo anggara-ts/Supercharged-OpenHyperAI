@@ -47,17 +47,20 @@ end
 
 -- A tower's HP ratio we know (#285, game 245: Radiant's mid T3 was at 0.57 from 27:55, and three strength pushes later
 -- read it as targetHp=1.00 in the fog): seen now, else the last ratio a bot saw, else nil (never seen: the caller's
--- default). A tower has StatusHealthRegen 0 (scripts/npc/npc_units.txt, every tower), so the last seen ratio is its HP
--- at most. Barracks (5) and the Ancient (12) regenerate: callers ask this for towers only. Returns ratio, src:
--- "seen", "last@<age in s>" or "none". Pure: no bot API.
+-- default). An estimate: a tower has StatusHealthRegen 0 (scripts/npc/npc_units.txt, every tower), but a T2-T4 has
+-- backdoor protection (npc_abilities.txt backdoor_protection / _in_base: regen_rate 90, activation_time 15, radius
+-- 900), so it may have healed since; which damage that heals is unverified (game 245: the T3 stayed at 1424 HP).
+-- Barracks (StatusHealthRegen 5) and the Ancient (12) regenerate as well: callers ask this for towers only.
+-- Returns ratio, src ("seen", "last" or "none"), age (seconds since the last sight, 0 when seen, nil when none).
+-- Pure: no bot API.
 function TowerThreat.KnownHp(seenRatio, lastRatio, lastAge)
 	if seenRatio ~= nil then
-		return seenRatio, "seen"
+		return seenRatio, "seen", 0
 	end
 	if lastRatio ~= nil then
-		return lastRatio, string.format("last@%.0f", math.max(0, lastAge or 0))
+		return lastRatio, "last", math.max(0, lastAge or 0)
 	end
-	return nil, "none"
+	return nil, "none", nil
 end
 
 -- The standing towers of a team this frame: { { tower =, id =, loc = }, ... } (the table is reused: read it in this

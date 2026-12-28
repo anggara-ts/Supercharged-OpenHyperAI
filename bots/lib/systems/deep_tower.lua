@@ -43,7 +43,8 @@ function DeepTower.InReach(...)
 			local tier = TempoRules.TowerTier(tower:GetUnitName()) or 2
 			-- A seen tower: the engine's range, as before. A tower in the fog: the tier's range from the game files
 			-- (TowerThreat.RangeRule), not the 200 the GetAttackRange wrapper answers for an unseen unit (#285).
-			local range = TowerThreat.Range(tower)
+			local seen = tower:CanBeSeen()
+			local range = TowerThreat.RangeRule(seen, seen and tower:GetAttackRange() or nil, tier)
 			for i = 1, count do
 				local location = select(i, ...)
 				if location ~= nil then

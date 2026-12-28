@@ -225,7 +225,7 @@ local function TowerSeenKey(unit)
 end
 -- A target's HP ratio we know (#285, game 245: a mid T3 at 0.57 in the fog read targetHp=1.00 in three pushes): seen
 -- now, else for a tower the last ratio a bot saw (Push.WipeRoshSeenTick keeps it, every 2 s, for every enemy building),
--- else nil. Returns ratio, src ("seen", "last@<age in s>", "none"). The store is only read: no new scan.
+-- else nil. Returns ratio, src ("seen", "last", "none"), age (s). The store is only read: no new scan.
 local function KnownHpRatio(unit)
 	local seenHp = SeenHpRatio(unit)
 	local lastHp, lastAge = nil, nil
@@ -314,16 +314,17 @@ local function LaneEntries(team)
 	for _, lane in ipairs(LANES) do
 		local target, tier = LaneTarget(lane)
 		if target ~= nil then
-			local hp, hpSrc = KnownHpRatio(target)
+			local hp, hpSrc, hpAge = KnownHpRatio(target)
 			entries[#entries + 1] = {
 				lane = lane,
 				tier = tier,
 				-- Unseen: counted as full (StrengthRules.LaneCost's default). Game 105 picked badguys_tower3_mid twice
 				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often. A tower seen
-				-- before counts at its last seen HP (#285; strength-push hpSrc=last@<age>).
+				-- before counts at its last seen HP (#285; strength-push hpSrc=last hpAge=<s>).
 				hp = hp or 1,
 				seen = hpSrc == "seen",
 				hpSrc = hpSrc,
+				hpAge = hpAge,
 				allyDist = CoresAverageDistance(team, GetLaneFrontLocation(team, lane, 0)),
 				target = target,
 			}
@@ -931,7 +932,12 @@ local function TickTeam(bot)
 			afterAegis and "aegis" or "-",
 			tostring(state.lastRoshWhy or "-"),
 			tostring(pick.seen),
-			Rules.UltsWaiveField(i, nwPct, lvlLead, state.kind) .. " hpSrc=" .. tostring(pick.hpSrc or "-")
+			Rules.UltsWaiveField(i, nwPct, lvlLead, state.kind)
+				.. string.format(
+					" hpSrc=%s hpAge=%s",
+					tostring(pick.hpSrc or "-"),
+					pick.hpAge ~= nil and string.format("%.0f", pick.hpAge) or "-"
+				)
 		)
 	)
 	if startKeep ~= nil then
