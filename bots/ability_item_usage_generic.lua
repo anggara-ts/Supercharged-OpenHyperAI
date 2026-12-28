@@ -7094,6 +7094,30 @@ local function DistillerGroundSpot()
 	end
 	return nil
 end
+-- #15: one throttled line per Urn family cast decision (attack or heal), with the distance to the target and the
+-- range used (base from game values plus Aether Lens); over = dist - range (> 0: the bot walks in first).
+-- [SHy-ITEM] t= <hero> urn-cast item= kind= target= dist= range= over= (at most every 2s per bot).
+function Usage.LogUrnCast(itemName, kind, target, range)
+	if DotaTime() < (bot._urnCastLogAt or -999) or target == nil then
+		return
+	end
+	bot._urnCastLogAt = DotaTime() + 2
+	local dist = GetUnitToUnitDistance(bot, target) or 0
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s urn-cast item=%s kind=%s target=%s dist=%d range=%d over=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(tostring(itemName), "^item_", "")),
+			kind,
+			(string.gsub(tostring(target:GetUnitName()), "npc_dota_hero_", "")),
+			math.floor(dist),
+			math.floor(range),
+			math.floor(dist - range)
+		)
+	)
+end
 Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 	if item:GetCurrentCharges() == 0 then
 		return BOT_ACTION_DESIRE_NONE
@@ -7114,7 +7138,9 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, spot, "ground", "distiller-reveal"
 		end
 	end
-	local castRange = 950 + castRangeBonus
+	-- #15: items.txt AbilityCastRange 850 (was 950). [SHy-ITEM] urn-cast item= dist= range= over=.
+	local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
+	local castRange = UrnRules.CastRange("item_essence_distiller") + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -7134,6 +7160,7 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 		then
 			hEffectTarget = botTarget
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
+			Usage.LogUrnCast("item_essence_distiller", "attack", hEffectTarget, castRange)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -7165,6 +7192,7 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 		if healTarget ~= nil then
 			hEffectTarget = healTarget
 			castReason = "治疗:" .. Fu.Chat.GetNormName(hEffectTarget)
+			Usage.LogUrnCast("item_essence_distiller", "heal", hEffectTarget, castRange)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -8852,7 +8880,10 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 	if item:GetCurrentCharges() == 0 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 950 + castRangeBonus
+	-- #15: items.txt AbilityCastRange 750 for both (was 950). [SHy-ITEM] urn-cast item= dist= range= over=.
+	local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
+	local itemName = item:GetName()
+	local castRange = UrnRules.CastRange(itemName) + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -8869,15 +8900,16 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 				or botTarget:HasModifier("modifier_invoker_cold_snap_freeze")
 			)
 		then
+			Usage.LogUrnCast(itemName, "attack", botTarget, castRange)
 			hEffectTarget = botTarget
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
 	-- #323: the heal goes to the lowest HP fraction, and waits for an ally under 50% who was just hit
-	-- (bots/lib/systems/urn_rules.lua). [SHy-ITEM] urn-heal / urn-hold.
+	-- (bots/lib/systems/urn_rules.lua). [SHy-ITEM] urn-heal / urn-hold; #15: dist= and range= at the end of the line
+	-- (the ally list reaches range + 80, so a heal may start up to 80 out).
 	if bot:GetActiveMode() ~= BOT_MODE_ROSHAN then
-		local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
 		local allyHeroes = Fu.GetNearbyHeroes(bot, castRange + 80, false, BOT_MODE_NONE)
 		local candidates = {}
 		for _, ally in pairs(allyHeroes) do
@@ -8914,14 +8946,16 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 				pcall(
 					print,
 					string.format(
-						"[SHy-ITEM] t=%.0f %s %s why=%s target=%s hp=%.2f skipped=%s",
+						"[SHy-ITEM] t=%.0f %s %s why=%s target=%s hp=%.2f skipped=%s dist=%d range=%d",
 						DotaTime(),
 						(string.gsub(botName, "npc_dota_hero_", "")),
 						pick ~= nil and "urn-heal" or "urn-hold",
 						pickWhy,
 						pick ~= nil and pick.name or "-",
 						pick ~= nil and pick.hp or -1,
-						skipped
+						skipped,
+						pick ~= nil and math.floor(GetUnitToUnitDistance(bot, pick.unit) or 0) or -1,
+						math.floor(castRange)
 					)
 				)
 			end
