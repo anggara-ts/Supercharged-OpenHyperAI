@@ -1801,6 +1801,14 @@ do
 		end
 	end
 end
+-- #348 (live game 3f2b3ab): log a leap, blink or TP ordered while the caster is rooted or leashed, which the engine
+-- refuses ("(73) Ability can't be used while rooted"): [SHy-LEASH] order names the sender (bots/lib/systems/
+-- leash_rules.lua). Log only, and only while the [SHy-*] lines print. Inside order_restrict.lua's wrapper.
+if DebugLogOn() then
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/leash_rules").InstallOrderWatch(originalHasModifier)
+	end)
+end
 -- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
