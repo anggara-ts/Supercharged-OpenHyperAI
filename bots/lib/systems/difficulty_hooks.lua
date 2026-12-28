@@ -319,7 +319,16 @@ function H.IsReactive(bot, kind, target, now)
 	return ok and near == true
 end
 
--- kind: "none" | "location" | "entity" | "tree". False: drop this order (the unit keeps its current action).
+-- A refused order, for the hero's own order checks (D.OrderRefused has the record's fields): a hero that reads "the
+-- cast never started" can tell a refusal from a silence or a stun, and does not order it again while it stays refused.
+local function noteRefused(unit, name, why, episodeId, untilAt)
+	pcall(function()
+		unit._ohaDiffRefused = { at = DotaTime(), name = name, why = why, episode = episodeId, untilAt = untilAt }
+	end)
+end
+
+-- kind: "none" | "location" | "entity" | "tree". False: drop this order (the unit keeps its current action), and
+-- unit._ohaDiffRefused names it.
 function H.CastAllowed(unit, kind, ability, target)
 	local bot = runningBot()
 	if bot == nil then
@@ -337,6 +346,7 @@ function H.CastAllowed(unit, kind, ability, target)
 	end
 	if not profile.fightHeroes and bot:GetActiveMode() ~= BOT_MODE_RETREAT and aimsAtEnemyHero(bot, kind, target) then
 		H.Held(bot, "gate", "what=hero-cast ability=%s", name)
+		noteRefused(unit, name, "gate", nil, nil)
 		return false
 	end
 	if profile.reactiveChance >= 1 and profile.castChance >= 1 then
@@ -351,7 +361,12 @@ function H.CastAllowed(unit, kind, ability, target)
 	end
 	local now = DotaTime()
 	if H.IsReactive(bot, kind, target, now) then
-		return H.ReactiveAllowed(bot, profile, name)
+		local allowedNow = H.ReactiveAllowed(bot, profile, name)
+		if not allowedNow then
+			local episode = bot._ohaDiffReact ~= nil and bot._ohaDiffReact.episode or nil
+			noteRefused(unit, name, "reactive", episode ~= nil and episode.id or nil, nil)
+		end
+		return allowedNow
 	end
 	local states = unit._ohaDiffCast
 	if states == nil then
@@ -369,6 +384,7 @@ function H.CastAllowed(unit, kind, ability, target)
 	end
 	if not allowed then
 		H.Held(bot, "skip", "ability=%s unit=%s since=%.2f", name, shortName(unit), now - state.startAt)
+		noteRefused(unit, name, "cast", nil, state.startAt + D.SKIP_HOLD)
 	end
 	return allowed
 end

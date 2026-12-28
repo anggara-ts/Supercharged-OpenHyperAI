@@ -207,6 +207,26 @@ function D.EpisodeTick(rs, now, facts)
 	return why, episode
 end
 
+-- A refused order, for the hero's own order checks (headless games 302 / 303: Puck read the refused Phase Shift as a
+-- failed order, `order-failed why=other`, and ordered it again three times in a second). difficulty_hooks.lua writes
+-- unit._ohaDiffRefused = { at, name, why, episode, untilAt } on every order it refuses (never on Unfair):
+--   why      "reactive" (the danger episode's roll failed; `episode` is its id, and every reactive order of that
+--            episode is refused until it ends) | "cast" (a failed cast decision; refused until `untilAt`, then rolled
+--            again) | "gate" (Passive: no spell on an enemy hero).
+-- rec: that record (nil when nothing was refused); name / at: the order the hero checks (its ability name and the
+-- game time it ordered it at). Returns the why when that order was refused, else nil. One order and its refusal share
+-- a frame, so `at` matches to within REFUSED_SAME_ORDER.
+D.REFUSED_SAME_ORDER = 0.01
+function D.OrderRefused(rec, name, at)
+	if type(rec) ~= "table" or rec.name ~= name or type(at) ~= "number" or type(rec.at) ~= "number" then
+		return nil
+	end
+	if math.abs(rec.at - at) > D.REFUSED_SAME_ORDER then
+		return nil
+	end
+	return rec.why
+end
+
 -- A last-hit attack on `creep` waits a random 0..lastHitError s after its first order. Returns allowed.
 function D.LastHitStep(state, now, profile, roll, creep)
 	if profile.lastHitError <= 0 then

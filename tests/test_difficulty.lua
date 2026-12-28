@@ -546,6 +546,74 @@ T.test("difficulty hooks: Hard retreat - Orb, Rift and Phase Shift share one rea
 	T.eq(printed("roll kind=reactive result=ok p=0.85 ability=puck_phase_shift episode=2"), 1, "second roll line")
 end)
 
+-- Headless games 302 / 303: Puck read a refused Phase Shift as a failed order (`order-failed why=other`) and ordered it
+-- again three times in a second. The refusal is recorded so her order check can tell it apart.
+T.test("difficulty hooks: a refused order is recorded (reactive, cast, gate), Unfair records nothing", function()
+	local bot = load(3)
+	local noTarget = recorder(CDOTA_Bot_Script, "Action_UseAbility")
+	local onEntity = recorder(CDOTA_Bot_Script, "Action_UseAbilityOnEntity")
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local H = require(GetScriptDirectory() .. "/lib/systems/difficulty_hooks")
+	local D = H.D
+	local mode = BOT_MODE_RETREAT
+	function bot:GetActiveMode()
+		return mode
+	end
+	scriptedRandom({ 0.9, 0.99, 0.1 })
+	local phase = Stub.newAbility("puck_phase_shift", bot, false)
+	-- Reactive: the episode's roll fails (0.9 >= 0.85); the order is refused and named.
+	H.Tick(bot)
+	T.eq(bot:Action_UseAbility(phase), nil, "refused order returns nil")
+	T.eq(#noTarget, 0, "not sent")
+	local rec = bot._ohaDiffRefused
+	T.ok(
+		rec ~= nil and rec.name == "puck_phase_shift" and rec.why == "reactive" and rec.episode == 1,
+		"reactive record"
+	)
+	T.eq(D.OrderRefused(rec, "puck_phase_shift", 600), "reactive", "the order at 600 was refused")
+	T.eq(D.OrderRefused(rec, "puck_phase_shift", 600.5), nil, "another order of it: not this record")
+	T.eq(D.OrderRefused(rec, "puck_illusory_orb", 600), nil, "another spell: nil")
+	T.eq(D.OrderRefused(nil, "puck_phase_shift", 600), nil, "no record: nil")
+	T.eq(D.OrderRefused(rec, "puck_phase_shift", nil), nil, "no order time: nil")
+	-- A re-order in the same episode is refused again (the record moves to it), with no new roll.
+	Stub.time = 600.5
+	bot:Action_UseAbility(phase)
+	T.eq(D.OrderRefused(bot._ohaDiffRefused, "puck_phase_shift", 600.5), "reactive", "re-order refused too")
+	T.eq(printed("roll kind=reactive"), 1, "one roll line for the episode")
+	-- Cast: out of danger, a nuke on an enemy hero fails its cast roll (0.99 >= 0.95); refused until the skip hold ends.
+	mode = BOT_MODE_NONE
+	Stub.time = 620
+	H.Tick(bot)
+	local nuke = bot:GetAbilityInSlot(0)
+	local enemy = Stub.teams[TEAM_DIRE][1]
+	bot:Action_UseAbilityOnEntity(nuke, enemy)
+	T.eq(#onEntity, 0, "nuke not sent")
+	rec = bot._ohaDiffRefused
+	T.ok(rec.why == "cast" and rec.name == "lion_ability_1" and rec.episode == nil, "cast record")
+	T.near(rec.untilAt, 620 + D.SKIP_HOLD, 1e-6, "refused until the skip hold ends")
+	T.eq(D.OrderRefused(rec, "lion_ability_1", 620), "cast", "matched")
+	-- An order that goes out leaves the old record alone: it names another order (time), so it does not match.
+	Stub.time = 620 + D.SKIP_HOLD
+	bot:Action_UseAbilityOnEntity(nuke, enemy)
+	T.eq(#onEntity, 1, "rolled again (0.1) and sent")
+	T.eq(D.OrderRefused(bot._ohaDiffRefused, "lion_ability_1", Stub.time), nil, "the sent order is not refused")
+	-- Passive: a spell on an enemy hero is a gate refusal.
+	local passive = load(0)
+	recorder(CDOTA_Bot_Script, "Action_UseAbilityOnEntity")
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	passive:Action_UseAbilityOnEntity(passive:GetAbilityInSlot(0), Stub.teams[TEAM_DIRE][1])
+	T.eq(D.OrderRefused(passive._ohaDiffRefused, "lion_ability_1", 600), "gate", "gate record")
+	-- Unfair: nothing refused, nothing recorded.
+	local unfair = load(4)
+	recorder(CDOTA_Bot_Script, "Action_UseAbility")
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	function unfair:GetActiveMode()
+		return BOT_MODE_RETREAT
+	end
+	unfair:Action_UseAbility(Stub.newAbility("puck_phase_shift", unfair, false))
+	T.eq(unfair._ohaDiffRefused, nil, "Unfair: no record")
+end)
+
 -- Puck orders her escape shift from the outpost mode's cast hold, up to 0.4s after retreat mode (game 087
 -- [SHy-PUCK] phase cast ... from-mode=4 mode=26).
 T.test(
