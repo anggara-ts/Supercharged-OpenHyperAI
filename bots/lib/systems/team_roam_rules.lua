@@ -233,22 +233,30 @@ function Rules.SpecialUnitCap(desire, allies, enemies, retreatDesire, exempt)
 	return desire, false
 end
 
--- Diagnostic (#410, game 126 t=2015): a special unit's desire that the cap above left above a retreat that wants out.
--- Huskar (hp 0.03) died in team_roam/1.00 on a Techies land mine (a mine in attack range is 1, at any HP) one frame
--- after `special-unit-capped ... allies=2 enemies=3 retreat=0.98`; the same in games 265, 283, 296 and 307 (team_roam/1.00
--- at death, a capped mine line 0-3 s before). The cap holds only while outnumbered, so a frame that counts as many of
--- ours (allies within 2200, enemies within 2000) returns the 1. Returns why it was not cut ("even" | "exempt") when
--- desire stays above a retreat desire of SPECIAL_OVER_RETREAT_MIN or more, else nil. desire: after the cap and team
--- roam's own cut (adjustDesire); allies / enemies / exempt: as for SpecialUnitCap. Log only: no desire changes here.
-Rules.SPECIAL_OVER_RETREAT_MIN = 0.5
-function Rules.SpecialUnitOverRetreat(desire, allies, enemies, retreatDesire, exempt)
-	if retreatDesire == nil or retreatDesire < Rules.SPECIAL_OVER_RETREAT_MIN or (desire or 0) <= retreatDesire then
+-- Diagnostic (#410, game 126 t=2015): why the cap above did not cut a special unit that wins at SPECIAL_UNCUT_LOG_MIN or
+-- more with an enemy hero near. Huskar (hp 0.03) died in team_roam/1.00 on a Techies land mine (a mine in attack range
+-- is 1, at any HP) one frame after `special-unit-capped ... allies=2 enemies=3 retreat=0.98`; the same in games 265,
+-- 283, 296 and 307 (team_roam/1.00 at death, a capped mine line 0-3 s before). The cap stays off in four cases, and the
+-- logs do not tell which one won: "exempt" (serpent ward escape, nearly dead Tombstone), "retreat-unknown" (retreat's
+-- desire older than 1 s), "retreat-zero" (retreat published 0, e.g. while hold_still.lua stands the bot still: game 265
+-- Naga Siren, `[SHy-HOLDSTILL] why=rupture act=stand` at t=3650, died t=3651) and "even" (team roam counts as many of
+-- ours: allies within 2200, enemies within 2000, and the desire beats retreat). nil: none of these (cut, or under
+-- retreat). final: after the cap and team roam's own cut (adjustDesire); the rest as for SpecialUnitCap. Log only.
+Rules.SPECIAL_UNCUT_LOG_MIN = 0.9
+function Rules.SpecialUnitUncutWhy(final, allies, enemies, retreatDesire, exempt)
+	if (final or 0) < Rules.SPECIAL_UNCUT_LOG_MIN or (enemies or 0) < 1 then
 		return nil
 	end
 	if exempt then
 		return "exempt"
 	end
-	if allies >= enemies then
+	if retreatDesire == nil then
+		return "retreat-unknown"
+	end
+	if retreatDesire <= 0 then
+		return "retreat-zero"
+	end
+	if allies >= enemies and final > retreatDesire then
 		return "even"
 	end
 	return nil
