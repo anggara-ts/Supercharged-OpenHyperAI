@@ -4,7 +4,12 @@ local T = ...
 
 T.test("retreat TP: a TP let through after a skip is logged, and every skip is stamped", function()
 	local src = T.read("bots/ability_item_usage_generic.lua")
-	local logAt = string.find(src, "tp-after-skip last=%s ago=%.1f reason=%s hp=%.2f rate=%.0f ttd=%.1f", 1, true)
+	local logAt = string.find(
+		src,
+		"tp-after-skip last=%s ago=%.1f reason=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
+		1,
+		true
+	)
 	T.ok(logAt ~= nil, "the diagnostic line")
 	T.ok(
 		string.find(src, "skipAgo <= TpHoldRules.DIES_HOLD and now >= (bot._tpAfterSkipLogAt", 1, true) ~= nil,
@@ -16,4 +21,33 @@ T.test("retreat TP: a TP let through after a skip is logged, and every skip is s
 	-- The stamp sits after the skip's own log, right before the skip returns: not on the TP's way out.
 	local returnAt = string.find(src, "return BOT_ACTION_DESIRE_NONE", stampAt, true)
 	T.ok(returnAt ~= nil and returnAt - stampAt < 80, "stamped on the skip path")
+end)
+
+T.test("retreat TP: ReachSummary names the first chaser and the rule that let him out (game 300)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/tp_hold_rules"] = nil
+	local R = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	-- Game 300 t=1496: Sniper at 0.20 HP, Bloodseeker 1326 away at 601 speed, seen 2.1s ago: he reaches her in the
+	-- channel (the reach skip). A second later he is 3.1s out of sight: past REACH_UNSEEN, so he no longer counts.
+	local function bloodseeker(unseen)
+		return { name = "bloodseeker", dist = 1326, speed = 601, range = 150, hit = 60, held = 0, unseen = unseen }
+	end
+	local s = { chan = 3, hpShare = 0.2, hp = 120, chasers = { bloodseeker(2.1) } }
+	T.ok(R.ReachPlan(s) ~= nil, "the skip")
+	T.eq(R.ReachSummary(s), "n=1 near=bloodseeker:1326:2.1:1.8:reach")
+	s.chasers = { bloodseeker(3.1) }
+	T.eq(R.ReachPlan(s), nil, "a second later the TP goes")
+	T.eq(R.ReachSummary(s), "n=1 near=bloodseeker:1326:3.1:1.8:fog", "the fog window let him out")
+	-- The other rules.
+	s.chasers = { { name = "lion", dist = 2000, speed = 300, unseen = 2.5 } }
+	T.eq(select(2, string.match(R.ReachSummary(s), "^(.*):(%a[%a-]*)$")), "lost", "out of sight and far")
+	s = { chan = 3, hpShare = 0.5, hp = 500, chasers = { { name = "lion", dist = 400, speed = 300, hit = 60 } } }
+	T.eq(select(2, string.match(R.ReachSummary(s), "^(.*):(%a[%a-]*)$")), "not-lethal", "his hit does not kill her")
+	s = { chan = 3, hpShare = 0.1, hp = 50, chasers = { { name = "lion", dist = 3000, speed = 300, hit = 60 } } }
+	T.eq(select(2, string.match(R.ReachSummary(s), "^(.*):(%a[%a-]*)$")), "slow", "he does not reach her in time")
+	T.eq(R.ReachSummary({ chan = 3, chasers = {} }), "n=0")
+	T.eq(R.ReachSummary(nil), "n=-")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "TpHoldRules.ReachSummary(reachInput)", 1, true) ~= nil, "printed on tp-after-skip")
+	T.ok(string.find(src, "reachInput = input", 1, true) ~= nil, "the reach check's input is kept")
 end)

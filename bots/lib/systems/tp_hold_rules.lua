@@ -636,4 +636,47 @@ TpHoldRules.REACH_DISABLES = {
 	crystal_maiden_frostbite = { key = "duration", modifier = "modifier_crystal_maiden_frostbite" },
 }
 
+-- #317 diagnostic: why ReachPlan let a retreat TP go a think after a reach skip (game 300 t=1496-1500: Sniper's skip
+-- read Bloodseeker at dist=1326 unseen=2.1, the TP went out a second later and Bloodseeker killed him in the channel).
+-- s: ReachPlan's input. Names the chaser that reaches the bot first (counted or not) and the rule that let him out:
+-- "fog" (unseen past REACH_UNSEEN), "lost" (REACH_LOST out of sight and far), "not-lethal" (the bot's HP outlives his
+-- hit), "slow" (he does not reach within the channel), "reach" (he would hold the TP). Returns
+-- "n=<chasers> near=<name>:<dist>:<unseen>:<reach>:<why>", or "n=0" with no chaser.
+function TpHoldRules.ReachSummary(s)
+	if s == nil then
+		return "n=-"
+	end
+	local chasers = s.chasers or {}
+	local near, nearReach = nil, nil
+	for _, c in ipairs(chasers) do
+		local reach = TpHoldRules.ReachTime(c)
+		if nearReach == nil or reach < nearReach then
+			near, nearReach = c, reach
+		end
+	end
+	if near == nil then
+		return "n=0"
+	end
+	local why = "reach"
+	local unseen = near.unseen or 0
+	if unseen > TpHoldRules.REACH_UNSEEN then
+		why = "fog"
+	elseif not TpHoldRules.ReachCounts(near) then
+		why = "lost"
+	elseif not ((s.hpShare or 1) < TpHoldRules.REACH_LOW_HP or (s.hp ~= nil and s.hp <= (near.hit or 0))) then
+		why = "not-lethal"
+	elseif nearReach >= (s.chan or TpHoldRules.TP_CHANNEL) + TpHoldRules.REACH_MARGIN then
+		why = "slow"
+	end
+	return string.format(
+		"n=%d near=%s:%.0f:%.1f:%.1f:%s",
+		#chasers,
+		tostring(near.name),
+		near.dist or -1,
+		unseen,
+		nearReach,
+		why
+	)
+end
+
 return TpHoldRules
