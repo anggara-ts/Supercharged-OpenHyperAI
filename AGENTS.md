@@ -252,8 +252,9 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
      `/goodnight` morning report, the issue card or PR) with the default answer and the evidence.
    - A headless pass counts like any game pass for an item's verdict. A behaviour change the maintainer decided on
      still waits for one game the maintainer watched before its PR merges.
-   - Never while the maintainer plays or is about to (the tool refuses while a `dota2.exe` runs): a server takes a CPU
-     core from the game. Export first: the servers play Dota's `vscripts/bots`, like a lobby game.
+   - Never while the maintainer plays: a server takes a CPU core from the game. With the client idle in the menu it may
+     run (maintainer, 2026-12-27: "allow running dedicated cli when i'm idle"): the tool reads the client's console,
+     refuses while it is in a match and stops every server as soon as it starts one (`docs/HEADLESS_GAME.md`). Export first: the servers play Dota's `vscripts/bots`, like a lobby game.
 
 ## Issue -> PR -> game test -> merge (the regular workflow)
 
