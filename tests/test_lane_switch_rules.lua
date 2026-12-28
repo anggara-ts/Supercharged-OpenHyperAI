@@ -598,6 +598,59 @@ T.test("lane switch: a lane the hg-many hold caps does not gate an allowed lane 
 	T.ok(src:find('Push.HgManyFreesLane(team, lockedPushLane, lane, "lock")', 1, true) ~= nil, "the lock")
 end)
 
+-- Headless game 307 t=3370 and t=4808: `window-lane lane=3 why=pick window=dead2 target=badguys_tower4` with most of
+-- theirs alive. The dead window's gate follows #615's T4 rule (OpenLane.T4Allowed) when it is in the build.
+T.test("dead window: a T4 the #615 rule refuses does not pass the gate (headless game 307 t=3370)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper", time = 3370 })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	local function building(name)
+		return {
+			GetUnitName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local t4, t3 = building("npc_dota_badguys_tower4"), building("npc_dota_badguys_tower3_bot")
+	local saved = P.OpenLane
+	P.OpenLane = nil
+	T.ok(not P.WindowT4Refused(t4), "without #615: as before")
+	local logged = {}
+	local allowed, why = false, "few-dead"
+	P.OpenLane = {
+		T4Allowed = function()
+			return allowed, why, { win = { dead = 2 } }
+		end,
+		LogT4 = function(src, ok, logWhy, _, target)
+			logged[#logged + 1] = { src = src, ok = ok, why = logWhy, target = target }
+		end,
+	}
+	T.ok(P.WindowT4Refused(t4), "2 of theirs dead: refused")
+	T.eq(logged[1].src, "window")
+	T.eq(logged[1].ok, false)
+	T.eq(logged[1].why, "few-dead")
+	T.ok(not P.WindowT4Refused(t3), "a T3 is not asked")
+	T.eq(#logged, 1)
+	allowed, why = true, "dead-window"
+	T.ok(not P.WindowT4Refused(t4), "4 dead with the time: taken")
+	P.OpenLane.T4Allowed = function()
+		error("read failed")
+	end
+	T.ok(not P.WindowT4Refused(t4), "a failed read: as before")
+	P.OpenLane = saved
+	-- The refusal is a dead-window skip (the window ends, no keep), and the gate is wrapped after its definition.
+	T.ok(P.IsDeadHgSkip("t4-rule"))
+	T.ok(P.IsDeadHgSkip("hg-not-ready"))
+	T.ok(not P.IsDeadHgSkip("ready"))
+	local src = T.read("bots/lib/systems/push.lua")
+	local wrapAt = src:find("local deadHgTarget = Push.DeadHgTarget", 1, true)
+	local defAt = src:find("function Push.DeadHgTarget(group, target, why, respawnLeft, adv)", 1, true)
+	T.ok(wrapAt ~= nil and defAt ~= nil and defAt < wrapAt, "wrapped after the gate's definition")
+	T.ok(src:find('return false, "t4-rule", eta, here', 1, true) ~= nil)
+end)
+
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()
 	T.stub.reset({ hero = "npc_dota_hero_sniper" })
 	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")

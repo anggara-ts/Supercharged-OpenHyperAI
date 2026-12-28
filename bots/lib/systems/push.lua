@@ -10479,6 +10479,48 @@ function Push.StayT4Safe(tower)
 	local okRule, finishing = pcall(rules.FinishT4, read)
 	return okRule and finishing == true
 end
+-- The dead window's T4 follows #615's T4 rule (OpenLane.T4Allowed: "t4 only if 4 enemies down and death timer is
+-- enough", or the group finishes a T4 it can take safely; maintainer 2026-12-28). Headless game 307 t=3370 and t=4808:
+-- `window-lane lane=3 why=pick window=dead2 target=badguys_tower4` with most of theirs alive. True: the rule refuses
+-- this T4 (a target that is not a T4, or a build without #615's rule: false). Line: #615's [SHy-PUSH] t4-skip / t4-take
+-- src=window (OpenLane.LogT4; to=- here: the gate's own line names the lane taken instead).
+function Push.WindowT4Refused(target, bot)
+	if target == nil or target:IsNull() or not PushRules.IsT4Name(target:GetUnitName()) then
+		return false
+	end
+	local openLane = Push.OpenLane
+	if openLane == nil or openLane.T4Allowed == nil then
+		return false
+	end
+	local who = bot or GetBot()
+	local ok, allowed, why, read = pcall(openLane.T4Allowed, who)
+	if not ok then
+		return false
+	end
+	if openLane.LogT4 ~= nil then
+		pcall(openLane.LogT4, "window", allowed == true, tostring(why or "-"), read, target, nil, who)
+	end
+	return allowed ~= true
+end
+-- The dead2 / dead3 window's gate (Push.DeadHgTarget, defined above) refuses such a T4 too: the window takes another
+-- lane's building that goes (Push.DeadHgWindowCheck's swap, window-lane why=hg-gate), or it ends (advantage.deadHgEnd,
+-- the back-off), or does not start (Push.DeadHgRead). The gate's lines say why=t4-rule (advantage-skip), a skip like
+-- hg-not-ready for the window's end (Push.IsDeadHgSkip: no keep, PushRules.WindowEndReason hgSkip). Wrapped here,
+-- after their definitions, so the gate itself stays as it is; every caller goes through the Push table.
+do
+	local isDeadHgSkip = Push.IsDeadHgSkip
+	function Push.IsDeadHgSkip(why)
+		return why == "t4-rule" or isDeadHgSkip(why)
+	end
+	local deadHgTarget = Push.DeadHgTarget
+	function Push.DeadHgTarget(group, target, why, respawnLeft, adv)
+		local go, gateWhy, eta, here = deadHgTarget(group, target, why, respawnLeft, adv)
+		if go and Push.WindowT4Refused(target) then
+			return false, "t4-rule", eta, here
+		end
+		return go, gateWhy, eta, here
+	end
+end
 -- The high-ground no-creep hold at a T3 while the base is the push's (LaneSwitchRules.BaseBlock; headless game 296
 -- t=3739-3743): no lane switch, no creep wait and no walk off the high ground. The bot hits the base target (its
 -- finish's T4, the nearest T4 within BASE_T4_NEAR, else the window's target or the open Ancient) when it can be
