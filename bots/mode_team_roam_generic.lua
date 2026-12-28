@@ -744,6 +744,34 @@ function GetDesireHelper()
 					)
 				)
 			end
+		elseif retreatDesire ~= nil and retreatDesire >= RoamRules.SPECIAL_OVER_RETREAT_MIN then
+			-- #410 diagnostic (game 126 t=2015): the cap left the special unit above a retreat that wants out (as many
+			-- of ours, or exempt). Log only, 5 s per bot.
+			local final = adjustDesire(capped)
+			local overWhy =
+				RoamRules.SpecialUnitOverRetreat(final, #alliesNear, #enemiesNear, retreatDesire, exemptWhy ~= nil)
+			if overWhy ~= nil and DotaTime() >= (bot._specialOverLogAt or -99) then
+				bot._specialOverLogAt = DotaTime() + 5
+				local unit = bot.special_unit_target
+				pcall(
+					print,
+					string.format(
+						"[SHy-ROAM] t=%.0f %s special-unit-over-retreat why=%s special=%s desire=%.2f final=%.2f retreat=%.2f allies=%d enemies=%d unit=%s dist=%.0f hp=%.2f",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						overWhy,
+						tostring(bot._specialUnitWhy or "-"),
+						capped,
+						final,
+						retreatDesire,
+						#alliesNear,
+						#enemiesNear,
+						Fu.IsValid(unit) and unit:GetUnitName() or "?",
+						Fu.IsValid(unit) and GetUnitToUnitDistance(bot, unit) or -1,
+						hpRatio
+					)
+				)
+			end
 		end
 		return capped
 	end

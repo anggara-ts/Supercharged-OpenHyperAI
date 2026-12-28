@@ -127,6 +127,22 @@ T.test("team roam rules: special units never above retreat when outnumbered", fu
 	T.eq(d, 0, "never negative")
 end)
 
+T.test("team roam rules: a special unit left above a retreat that wants out is named (#410 game 126)", function()
+	local R = rules()
+	-- Game 126 t=2015: Huskar, a land mine in reach (1), retreat 0.98. Outnumbered (2 v 3) the cap cuts it, so nothing.
+	local d, cut = R.SpecialUnitCap(1, 2, 3, 0.98, false)
+	T.ok(cut, "outnumbered: cut")
+	T.eq(R.SpecialUnitOverRetreat(d, 2, 3, 0.98, false), nil, "cut under retreat: nothing to name")
+	-- A frame that counts as many of ours: no cut, the 1 beats 0.98.
+	d, cut = R.SpecialUnitCap(1, 3, 3, 0.98, false)
+	T.ok(not cut, "even: not cut")
+	T.eq(R.SpecialUnitOverRetreat(d, 3, 3, 0.98, false), "even", "even counts")
+	T.eq(R.SpecialUnitOverRetreat(1.2, 1, 3, 0.9, true), "exempt", "exempt (serpent ward escape)")
+	T.eq(R.SpecialUnitOverRetreat(0.72, 3, 3, 0.98, false), nil, "team roam's laning cut put it under retreat")
+	T.eq(R.SpecialUnitOverRetreat(1, 3, 3, 0.4, false), nil, "retreat under SPECIAL_OVER_RETREAT_MIN")
+	T.eq(R.SpecialUnitOverRetreat(1, 3, 3, nil, false), nil, "retreat unknown")
+end)
+
 T.test("team roam rules: only a nearly dead priority Tombstone escapes the outnumbered cap", function()
 	local R = rules()
 	local function capFor(why, tomb, hp, hits, retreat, allies, enemies)

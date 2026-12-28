@@ -233,6 +233,27 @@ function Rules.SpecialUnitCap(desire, allies, enemies, retreatDesire, exempt)
 	return desire, false
 end
 
+-- Diagnostic (#410, game 126 t=2015): a special unit's desire that the cap above left above a retreat that wants out.
+-- Huskar (hp 0.03) died in team_roam/1.00 on a Techies land mine (a mine in attack range is 1, at any HP) one frame
+-- after `special-unit-capped ... allies=2 enemies=3 retreat=0.98`; the same in games 265, 283, 296 and 307 (team_roam/1.00
+-- at death, a capped mine line 0-3 s before). The cap holds only while outnumbered, so a frame that counts as many of
+-- ours (allies within 2200, enemies within 2000) returns the 1. Returns why it was not cut ("even" | "exempt") when
+-- desire stays above a retreat desire of SPECIAL_OVER_RETREAT_MIN or more, else nil. desire: after the cap and team
+-- roam's own cut (adjustDesire); allies / enemies / exempt: as for SpecialUnitCap. Log only: no desire changes here.
+Rules.SPECIAL_OVER_RETREAT_MIN = 0.5
+function Rules.SpecialUnitOverRetreat(desire, allies, enemies, retreatDesire, exempt)
+	if retreatDesire == nil or retreatDesire < Rules.SPECIAL_OVER_RETREAT_MIN or (desire or 0) <= retreatDesire then
+		return nil
+	end
+	if exempt then
+		return "exempt"
+	end
+	if allies >= enemies then
+		return "even"
+	end
+	return nil
+end
+
 -- An enemy ward (bot._specialUnitWhy == "ward": the deward pick or its fallback) in team roam (#165, game 276
 -- 29:21-29:25): the ward's 0.95-1.25 used to skip the HP remap that every special unit under 0.95 gets, and the
 -- outnumbered cap above let it through at 4 v 4, so Techies (hp 0.13-0.30, retreat 0.70) went retreat -> team roam
