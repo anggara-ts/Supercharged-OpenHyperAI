@@ -49,6 +49,10 @@ T.test("pause diff: the new items the gold drop pays for are buys", function()
 	T.eq(#R.Bought({ "tpscroll" }, 259, 160, costOf), 1)
 	-- No gold spent: a courier delivery or a pickup, not a buy.
 	T.eq(#R.Bought({ "mantle" }, 800, 810, costOf), 0)
+	-- Headless game 305, t=-87: gold 600 -> 600 at the resume; the starting buys came after it, by the scripts. A
+	-- 50-gold item fits the slack but no gold dropped, so it is not a pause buy.
+	costs.blood_grenade = 50
+	T.eq(#R.Bought({ "blood_grenade", "branches", "tango" }, 600, 600, costOf), 0)
 	-- Only the part the drop pays for.
 	T.eq(#R.Bought({ "boots", "mantle" }, 800, 650, costOf), 1)
 	-- The seen buys explain Necrophos' spend; Sniper's Tango went on the courier unseen (553 -> 465).

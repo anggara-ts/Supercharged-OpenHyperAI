@@ -54,7 +54,14 @@ end
 -- cost minus theirs (the recipe and parts bought in the pause), and its entry names them in `upgrade`.
 -- Greedy in list order; a death in the pause also drops gold, so this may call an unpaid item bought (rare).
 function PauseDiff.Bought(added, goldBefore, goldAfter, costOf, gone, partsOf)
-	local budget = (goldBefore or 0) - (goldAfter or 0) + PauseDiff.GOLD_SLACK
+	-- No gold dropped: nothing was bought in the pause, and the slack must not price a cheap item in. Headless games
+	-- 286-305 (t=-90, the 90 s start-up gap reads as a pause): gold 600 -> 600 at the resume, then the starting buys
+	-- printed `bought ... via=plan`, and the settled report also called each 50-gold Blood Grenade `via=pause`.
+	local drop = (goldBefore or 0) - (goldAfter or 0)
+	if drop <= 0 then
+		return {}
+	end
+	local budget = drop + PauseDiff.GOLD_SLACK
 	local left = {}
 	for _, name in ipairs(gone or {}) do
 		left[name] = (left[name] or 0) + 1

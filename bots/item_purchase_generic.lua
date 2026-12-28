@@ -3245,6 +3245,9 @@ function SellMarkedItems()
 	-- logged once with the shop distances and where it is (sell-failed), then left alone for 30s.
 	-- Game 276 (t=1204): Necrophos sold one of two plain Boots and still printed sell-failed, because the slot check
 	-- found the other pair. The order failed only when the bot holds as many copies as when it was given.
+	-- Headless game 305 (t=2860): Invoker's Power Treads sale failed at fountain=82 while he was alive (he died at
+	-- t=2888) and went through at his next visit (t=2955). The line now also names the fountain distance and the alive
+	-- state when the order was given (orderFountain= alive=), so the next one tells a walk-in order from another cause.
 	bot._sellBlock = bot._sellBlock or {}
 	local last = bot._sellTry
 	if last ~= nil and now - last.at >= 1 then
@@ -3263,7 +3266,7 @@ function SellMarkedItems()
 			pcall(
 				print,
 				string.format(
-					"[SHy-ITEM] t=%.0f %s sell-failed %s slot=%d at=%.0f,%.0f fountain=%d secret=%d side=%d shops secret=%s secret2=%s side=%s side2=%s",
+					"[SHy-ITEM] t=%.0f %s sell-failed %s slot=%d at=%.0f,%.0f fountain=%d orderFountain=%d alive=%s secret=%d side=%d shops secret=%s secret2=%s side=%s side2=%s",
 					now,
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					(string.gsub(last.name, "^item_", "")),
@@ -3271,6 +3274,8 @@ function SellMarkedItems()
 					myLocation.x,
 					myLocation.y,
 					math.floor(fountainDist),
+					math.floor(last.fountain or -1),
+					tostring(last.alive),
 					math.floor(secretShopDist),
 					math.floor(sideShopDist),
 					shopAt(SHOP_SECRET),
@@ -3294,7 +3299,14 @@ function SellMarkedItems()
 		then
 			local it = bot:GetItemInSlot(slot)
 			if it ~= nil then
-				bot._sellTry = { name = name, at = now, held = CountItem(bot, name), why = why }
+				bot._sellTry = {
+					name = name,
+					at = now,
+					held = CountItem(bot, name),
+					why = why,
+					fountain = fountainDist,
+					alive = bot:IsAlive(),
+				}
 				bot:ActionImmediate_SellItem(it)
 				return
 			end
