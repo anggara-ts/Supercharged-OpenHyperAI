@@ -67,7 +67,7 @@ local function Count(fight)
 			member ~= nil
 			and Fu.IsValidHero(member)
 			and GetUnitToLocationDistance(member, spot) <= Rules.REACH
-			and Fu.GetHP(member) >= Rules.FIGHT_HP
+			and Fu.GetHP(member) >= Rules.OursHp(fight.joined[member:GetPlayerID()] ~= nil)
 			and not Fu.IsDisabled(member)
 		then
 			fight.ours = fight.ours + 1

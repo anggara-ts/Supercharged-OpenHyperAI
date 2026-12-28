@@ -111,6 +111,9 @@ T.test("open fight rules: who goes in, who stays, who does not", function()
 	T.eq((decide({ caught = 2, ours = 4, free = 2, all = 4 })), true, "two caught of four, four of ours")
 	T.eq((decide({ caught = 4, ours = 3, free = 1, all = 5 })), true, "four caught: two more is fine")
 	T.eq((decide({ caught = 2, ours = 2, free = 0, all = 2 })), true)
+	-- One of ours counts from the HP he would go in at, or stay in at once he is in.
+	T.eq(R.OursHp(false), 0.5)
+	T.eq(R.OursHp(true), 0.35)
 end)
 
 T.test("open fight rules: the weakest in reach, else the nearest", function()
@@ -199,6 +202,23 @@ T.test("open fight: the opener does not leave his own slam (game 253 t=2353)", f
 	GetDesire()
 	T.ok(bot._retreatLineNow ~= 201 and bot._retreatLineNow ~= 202, "he stays, line " .. tostring(bot._retreatLineNow))
 	T.eq(lines("earthshaker join why=in caught=3 free=1 all=4 ours=2"), 1)
+end)
+
+T.test("open fight: an ally too hurt to go in is not one of ours; one in it is, down to 35%", function()
+	local bot, ours = scene()
+	local OpenFight = require(GetScriptDirectory() .. "/lib/systems/open_fight")
+	-- Life Stealer beside Lion at 40%: he would not go in, so Lion and Earthshaker are the two of ours.
+	ours[3]._hp = 0.4 * ours[3]._maxHp
+	T.eq(OpenFight.Joins(bot), true)
+	T.eq(lines("lion join why=in caught=3 free=1 all=4 ours=2 "), 1)
+	-- Lion in it, now at 40%: still one of ours, so he is not left alone with Earthshaker.
+	bot._hp = 0.4 * bot._maxHp
+	Stub.time = 2353.2
+	T.eq(OpenFight.Joins(bot), true, "two in it at 40%: not alone")
+	-- Earthshaker (not in it) at 40% too: Lion is alone now.
+	ours[2]._hp = 0.4 * ours[2]._maxHp
+	Stub.time = 2353.4
+	T.eq(OpenFight.Joins(bot), false, "alone")
 end)
 
 T.test("open fight: the result line counts who followed and what it brought", function()

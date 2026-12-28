@@ -32,8 +32,15 @@ function OpenFightRules.More(caught)
 	end
 	return math.min(2, caught - 1)
 end
--- A hero under FIGHT_HP counts on neither side.
+-- An enemy hero under FIGHT_HP is not counted.
 OpenFightRules.FIGHT_HP = 0.25
+-- One of ours counts from the HP at which he would go in (HP), or stay in once he is in it (STAY_HP). Games 256-307: of
+-- 334 fights where only some of ours went in, those left out stayed out for HP 322 times, so a bot at 25-50% counted as
+-- one of ours there and did not come (maintainer, 2026-12-28: "agree for all fable decisions"). A plain HP for both
+-- would read two bots in it at 35-50% as alone.
+function OpenFightRules.OursHp(joined)
+	return joined and OpenFightRules.STAY_HP or OpenFightRules.HP
+end
 -- The hero a bot goes for stands within LEASH of the pack's middle.
 OpenFightRules.LEASH = 1000
 -- Kills and deaths are counted this long after the fight opened.
@@ -78,7 +85,7 @@ end
 --   joined  it is in this fight already
 --   dist    its distance to the pack; hp: its HP ratio
 --   caught  the most of theirs disabled at once
---   ours    our heroes there who can fight, the bot included
+--   ours    our heroes there who can fight (OursHp), the bot included
 --   free    theirs there who can fight now; all: the disabled ones too
 -- }. Returns go and why: "in", or "far", "hp", "alone", "outnumbered".
 function OpenFightRules.Decide(s)
