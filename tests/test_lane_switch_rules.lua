@@ -436,10 +436,29 @@ T.test("lane switch: no switch away from a tower the group is finishing (headles
 	})
 	T.ok(ok)
 	T.ok(R.StayHere({ holdFallSecs = 2413 / 367, damageOk = ok, checkFallSecs = checkFall }), "6.6 s: stay and hit it")
-	T.ok(R.StayHere({ holdFallSecs = nil, damageOk = ok, checkFallSecs = checkFall }), "no hits yet: the check's 4.6 s")
+	T.ok(not R.StayHere({ holdFallSecs = nil, damageOk = ok }), "no hits yet: not on the check's 4.6 s (game 303)")
 	T.ok(not R.StayHere({ holdFallSecs = 12, damageOk = ok, checkFallSecs = checkFall }), "12 s: the switch as before")
 	T.ok(not R.StayHere({ holdFallSecs = 6.6, damageOk = false }), "too much tower damage: as before")
-	T.ok(not R.StayHere({ damageOk = true }), "no damage read")
+	T.ok(not R.StayHere({ damageOk = true }), "no hits read")
+end)
+
+-- Headless game 303 (build f78b641): `act=finish-here` on the check's estimate with nobody hitting. t=2955 four bots
+-- 1889-2011 from the Radiant mid T3 (`towerHp=2500 groupDps=0 holdFall=- checkFall=4.3`), t=2965 Earthshaker at
+-- dist=5488 (`checkFall=8.0`, the window withdrawing), t=3675 Puck 2244 from the bottom T3 (`checkFall=3.5`); nobody
+-- hit the tower and Puck's own read 3 s later was `groupDps=29 fallSecs=84.5`.
+T.test("lane switch: finish-here only on the group's real hits (headless game 303 t=2955-3675)", function()
+	local R = rules()
+	for _, checkFall in ipairs({ 4.3, 8.0, 3.5 }) do
+		T.ok(
+			not R.StayHere({ holdFallSecs = nil, damageOk = true, checkFallSecs = checkFall }),
+			"no hits: " .. checkFall
+		)
+	end
+	T.ok(not R.StayHere({ holdFallSecs = 2500 / 29.6, damageOk = true }), "Puck's later 84.5 s: the switch as before")
+	-- A bot that gets there before the tower falls stays; reach 868, a 300 move speed.
+	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = 0 }), "in reach")
+	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (2011 - 868) / 300 }), "3.8 s walk")
+	T.ok(not R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (5488 - 868) / 300 }), "15.4 s walk")
 end)
 
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()

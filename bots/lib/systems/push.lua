@@ -9777,7 +9777,7 @@ end
 -- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
 -- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower= pick=own/team|wait-creeps dist= reach=
 -- |base-hit|base-hold why=t4-finish|t4-near|base-window|fort-open target= (Push.NoCreepBaseBlock)
--- |finish-here holdFall= checkFall= taken= share= (Push.NoCreepStayHere) past=<dist - reach>
+-- |finish-here holdFall= arrive= checkFall= taken= share= (Push.NoCreepStayHere) past=<dist - reach>
 -- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
 -- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
@@ -10344,19 +10344,23 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing, holdFallSec
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
 end
 -- The tower damage check reads the held tower first (LaneSwitchRules.StayHere; headless game 299 t=2522, fallSecs=6.6 at
--- the mid T3, switch to the bottom T3 3093 away): when the group takes it within STAY_FALL_SECONDS and this bot passes the
+-- the mid T3, switch to the bottom T3 3093 away): when the group's real hits take it within STAY_FALL_SECONDS (the
+-- hold's own read; never the check's estimate, headless game 303), this bot gets there before it falls and passes the
 -- check on it, the bot hits it (act=finish-here) and no switch is picked or followed. Returns act, extra or nil. The
--- hold's line: tower-no-creep-hold act=finish-here holdFall= checkFall= taken= share=.
+-- hold's line: tower-no-creep-hold act=finish-here holdFall= arrive= checkFall= taken= share=.
 function Push.NoCreepStayHere(bot, tower, holdFallSecs)
-	if not tower:CanBeSeen() then
+	if holdFallSecs == nil or holdFallSecs > Push.LaneSwitchRules.STAY_FALL_SECONDS or not tower:CanBeSeen() then
 		return nil
 	end
+	local speed = bot:GetCurrentMovementSpeed()
+	local arriveSecs = math.max(0, GetUnitToUnitDistance(bot, tower) - TowerReach(bot, tower))
+		/ ((speed ~= nil and speed > 0) and speed or 300)
 	local damageOk, damage = Push.LaneSwitchTowerDamage(bot, tower)
 	if
 		not Push.LaneSwitchRules.StayHere({
 			holdFallSecs = holdFallSecs,
 			damageOk = damageOk,
-			checkFallSecs = damage ~= nil and damage.fallSecs or nil,
+			arriveSecs = arriveSecs,
 		})
 	then
 		return nil
@@ -10364,8 +10368,9 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 	bot:Action_AttackUnit(tower, true)
 	return "finish-here",
 		string.format(
-			" holdFall=%s checkFall=%s taken=%s share=%d",
-			holdFallSecs ~= nil and string.format("%.1f", holdFallSecs) or "-",
+			" holdFall=%.1f arrive=%.1f checkFall=%s taken=%s share=%d",
+			holdFallSecs,
+			arriveSecs,
 			damage.fallSecs ~= nil and string.format("%.1f", damage.fallSecs) or "-",
 			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
 			math.floor((damage.hpShare or 0) * (damage.health or 0))

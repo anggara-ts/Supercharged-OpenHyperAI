@@ -221,16 +221,20 @@ end
 -- 3093 away; Necrophos followed at fallSecs=6.3; the mid T3 fell at 49:46, the bottom T3 at 60:06). The tower damage
 -- check (maintainer 2026-12-28: "keep the tower damage check for the decision whether to switch lane or back off") reads
 -- the held tower first. s: holdFallSecs (the hold's own kill read: towerHp / the group's real hits per second, nil: no
--- hits), damageOk / checkFallSecs (TowerDamageOk on the held tower). True: the group stays and hits the held tower when
--- it passes the check and falls within STAY_FALL_SECONDS (the hold's read first; the check's own when the group has
--- not hit it yet). STAY_FALL_SECONDS is a choice (about the walk to a neighbouring T3), not game data.
+-- hits), damageOk (TowerDamageOk on the held tower), arriveSecs (this bot's walk to the tower's reach: (dist - reach) /
+-- move speed, 0 in reach). True: the bot stays and hits the held tower when it passes the check, the group's real hits
+-- take it within STAY_FALL_SECONDS and the bot gets there before it falls. Only the hold's own read counts: the check's
+-- estimate (checkFallSecs) assumes the group hits, and with nobody hitting it was 20x off (headless game 303, build
+-- f78b641: t=2955 four bots 1889-2011 from the Radiant mid T3 and t=3675 Puck 2244 from the bottom T3 printed
+-- `towerHp=2500 groupDps=0 holdFall=- checkFall=3.5-4.3 act=finish-here`, nobody hit it, Puck's own read 3 s later was
+-- `groupDps=29 fallSecs=84.5`; t=2965 Earthshaker at dist=5488, `checkFall=8.0`, while the window withdrew).
+-- STAY_FALL_SECONDS is a choice (about the walk to a neighbouring T3), not game data.
 LaneSwitchRules.STAY_FALL_SECONDS = 10
 function LaneSwitchRules.StayHere(s)
-	if not s.damageOk then
+	if not s.damageOk or s.holdFallSecs == nil or s.holdFallSecs > LaneSwitchRules.STAY_FALL_SECONDS then
 		return false
 	end
-	local fallSecs = s.holdFallSecs or s.checkFallSecs
-	return fallSecs ~= nil and fallSecs <= LaneSwitchRules.STAY_FALL_SECONDS
+	return s.arriveSecs == nil or s.arriveSecs <= s.holdFallSecs
 end
 
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
