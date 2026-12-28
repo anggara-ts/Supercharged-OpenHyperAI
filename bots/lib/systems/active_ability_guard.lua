@@ -74,7 +74,8 @@ end
 function ActiveAbilityGuard.CallSite()
 	for level = 2, 10 do
 		local _, where = pcall(error, "", level)
-		if type(where) == "string" and where ~= "" and string.find(where, "active_ability_guard", 1, true) == nil then
+		-- The file name with its separator, so a caller named test_active_ability_guard.lua is not skipped.
+		if type(where) == "string" and where ~= "" and string.find(where, "[/\\]active_ability_guard%.lua:") == nil then
 			where = string.gsub(where, ":%s*$", "")
 			where = string.gsub(where, "^.*[/\\]bots[/\\]", "")
 			where = string.gsub(where, "^bots[/\\]", "")
