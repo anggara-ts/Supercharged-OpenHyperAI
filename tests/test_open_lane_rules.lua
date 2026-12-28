@@ -256,11 +256,20 @@ T.test("open lane: a back-off walks our bots off their high ground, and ends on 
 	for i = 1, 3 do
 		T.stub.teams[TEAM_DIRE][i]._alive = true
 	end
-	-- A bot already off their high ground is not moved; the back-off times out after 15 s.
+	-- A bot that was never on their high ground in this back-off is not moved; one that was keeps walking to the
+	-- back-off spot (past their high ground) once off it, so it does not stop on the line; it times out after 15 s.
+	T.stub.time = T.stub.time + 1
 	OpenLane.StartBackOff(TEAM_RADIANT, 2, "protected", 5, bot)
 	local onHg = bot._loc
 	bot._loc = Vector(-2000, -2000, 0)
-	T.eq(OpenLane.BackOffThink(bot, false), false, "off their high ground")
+	T.eq(OpenLane.BackOffThink(bot, false), false, "never on their high ground: left alone")
+	bot._loc = onHg
+	T.eq(OpenLane.BackOffThink(bot, false), true, "on it: walks off")
+	bot._loc = Vector(-2000, -2000, 0)
+	T.eq(OpenLane.BackOffThink(bot, false), true, "off it: keeps walking to the spot")
+	local spot = OpenLane.BackOffSpot(TEAM_RADIANT, 2)
+	local fountain = Vector(6982, 6422, 0) -- Utils.DireFountainTpPoint
+	T.ok(math.sqrt((spot.x - fountain.x) ^ 2 + (spot.y - fountain.y) ^ 2) >= 5000, "the spot is off their high ground")
 	bot._loc = onHg
 	T.stub.time = T.stub.time + 16
 	T.eq(OpenLane.BackOffThink(bot, false), false, "timed out")

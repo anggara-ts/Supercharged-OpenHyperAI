@@ -740,7 +740,21 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	local backOff = not TeamState(GetTeam()).active
 		and OpenLane.BackOffRunning(GetTeam())
 		and OpenLane.BackingOff(bot, StrengthPush.AdvantageOn(GetTeam()))
-	if backOff and backOff.lane == lane then
+	-- Not over what the floor below never overrides either (Joins): an illusion, a bot at Roshan or defending a lane.
+	local backMode = bot:GetActiveMode()
+	if
+		backOff
+		and backOff.lane == lane
+		and not bot:IsIllusion()
+		and not Fu.IsDoingRoshan(bot)
+		and not (
+			(
+				backMode == BOT_MODE_DEFEND_TOWER_TOP
+				or backMode == BOT_MODE_DEFEND_TOWER_MID
+				or backMode == BOT_MODE_DEFEND_TOWER_BOT
+			) and bot:GetActiveModeDesire() >= 0.2
+		)
+	then
 		local backFloor = OpenLane.BACK_OFF_DESIRE
 		local retreatNow = bot._retreatFinalDesire
 		if retreatNow ~= nil and DotaTime() - (retreatNow.t or -999) <= 1 and (retreatNow.d or 0) >= 0.2 then

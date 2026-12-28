@@ -557,9 +557,9 @@ function OpenLane.EnemiesAlive()
 end
 
 -- The back-off (OpenLaneRules.BackOff, from the strength window in strength_push.lua): for BACK_OFF_SECONDS our bots on
--- their high ground walk off it, to the lane's wait spot (OpenLane.WaitSpot), and the lane's push desire is at least
--- BACK_OFF_DESIRE for them (strength_push.lua StrengthPush.LaneDesire), so the walk runs in the push mode. It ends early when
--- the push has a reason to stay again (OpenLaneRules.BackOffLive: 2 or fewer of them alive, our advantage window).
+-- their high ground walk off it, to the back-off spot (OpenLane.BackOffSpot) and hold there, and the lane's push desire
+-- is at least BACK_OFF_DESIRE for them (strength_push.lua StrengthPush.LaneDesire), so the walk runs in the push mode.
+-- It ends early when the push has a reason to stay again (OpenLaneRules.BackOffLive: 2 or fewer of them alive, our advantage window).
 -- Lines: [SHy-PUSH] open-lane-back-off lane= pick= alive= onHg= from= (team, at the start);
 -- open-lane-back-walk lane= dist= hgDist= to= (per bot, every 5s while it walks); open-lane-back-off-end why= lane=
 -- held= alive= onHg= (team, once: onHg= is how many of ours are still on their high ground).
@@ -619,7 +619,56 @@ function OpenLane.BackOffRunning(team)
 	return record ~= nil and not record.ended
 end
 
--- A bot on their high ground during a back-off (OpenLane.BackOff): the back-off record, else nil.
+-- Where a back-off on `lane` walks to (per team and lane, every 3s): the lane's wait spot (OpenLane.WaitSpot), moved
+-- further back along the lane's path until it is BACK_OFF_MARGIN past their high ground (HG_RADIUS from their
+-- fountain): a wait spot is 1600 back from the rim, and on a lane whose rim is deep in their base that is still on it
+-- (game 284's mid wait spot read about 5200 from their fountain). Returns spot, why ("spot", "lane": moved back, "home":
+-- the lane path gave no point, our fountain).
+local BACK_OFF_MARGIN = 400 -- a choice: a few steps past the line, so a bot at the spot does not stand on it
+function OpenLane.BackOffSpot(team, lane)
+	local state = TeamState(team)
+	local now = DotaTime()
+	state.backOffSpots = state.backOffSpots or {}
+	local cached = state.backOffSpots[lane]
+	if cached ~= nil and now - cached.at < 3 and now >= cached.at then
+		return cached.spot, cached.why
+	end
+	local fountain = EnemyFountain()
+	local need = Rules.HG_RADIUS + BACK_OFF_MARGIN
+	local spot, why = OpenLane.WaitSpot(team, lane), "spot"
+	if spot ~= nil and Dist2(spot, fountain) < need then
+		local along = GetAmountAlongLane(lane, spot)
+		local found = nil
+		if along ~= nil and along.amount ~= nil then
+			-- Back is the direction along the lane away from their fountain.
+			local ahead = GetLocationAlongLane(lane, math.min(1, along.amount + 0.05))
+			local behind = GetLocationAlongLane(lane, math.max(0, along.amount - 0.05))
+			local step = Dist2(ahead, fountain) > Dist2(behind, fountain) and 0.005 or -0.005
+			for k = 1, 200 do
+				local amount = along.amount + step * k
+				if amount < 0 or amount > 1 then
+					break
+				end
+				local location = GetLocationAlongLane(lane, amount)
+				if Dist2(location, fountain) >= need then
+					found = location
+					break
+				end
+			end
+		end
+		spot, why = found, "lane"
+	end
+	if spot == nil then
+		spot, why = team == TEAM_RADIANT and Utils.RadiantFountainTpPoint or Utils.DireFountainTpPoint, "home"
+	end
+	state.backOffSpots[lane] = { at = now, spot = spot, why = why }
+	return spot, why
+end
+
+-- A bot that walks off during a back-off (OpenLane.BackOff): the back-off record, else nil. A bot on their high ground
+-- (HG_RADIUS from their fountain) starts the walk; once started (bot._openLaneBackAt = the record's start) it keeps
+-- walking until it is within WAIT_NEAR of the back-off spot (OpenLane.BackOffSpot), then holds there while the
+-- back-off runs, so it neither stops on the line nor walks back up. A bot that was never on it is left alone.
 function OpenLane.BackingOff(bot, windowOn)
 	local record = TeamState(GetTeam()).backOff
 	if record == nil or record.ended then
@@ -627,28 +676,27 @@ function OpenLane.BackingOff(bot, windowOn)
 	end
 	-- The end is checked first, so it prints (with onHg=) once the bots are off as well.
 	record = OpenLane.BackOff(windowOn)
-	if record == nil or not bot:IsAlive() or GetUnitToLocationDistance(bot, EnemyFountain()) > Rules.HG_RADIUS then
+	if record == nil or not bot:IsAlive() then
 		return nil
+	end
+	if bot._openLaneBackAt ~= record.at then
+		if GetUnitToLocationDistance(bot, EnemyFountain()) > Rules.HG_RADIUS then
+			return nil
+		end
+		bot._openLaneBackAt = record.at
 	end
 	return record
 end
 
--- PushThink (any lane) during a back-off: a bot on their high ground walks off it, to the back-off lane's wait spot
--- when that spot is off their high ground, else toward our fountain (it stops once it is off). Returns true when it gave
--- the move.
+-- PushThink (any lane) during a back-off: a bot that walks off (OpenLane.BackingOff) moves to the back-off spot, and
+-- holds there once within WAIT_NEAR. Returns true when it gave the order.
 function OpenLane.BackOffThink(bot, windowOn)
 	local record = OpenLane.BackingOff(bot, windowOn)
 	if record == nil then
 		return false
 	end
-	local team = GetTeam()
-	local fountain = EnemyFountain()
-	local spot = OpenLane.WaitSpot(team, record.lane)
-	local to = "spot"
-	if spot == nil or Dist2(spot, fountain) <= Rules.HG_RADIUS then
-		spot = team == TEAM_RADIANT and Utils.RadiantFountainTpPoint or Utils.DireFountainTpPoint
-		to = "home"
-	end
+	local spot, to = OpenLane.BackOffSpot(GetTeam(), record.lane)
+	local dist = GetUnitToLocationDistance(bot, spot)
 	local now = DotaTime()
 	if now >= (bot._openLaneBackLogAt or -999) then
 		bot._openLaneBackLogAt = now + BOT_LOG_SECONDS
@@ -658,13 +706,15 @@ function OpenLane.BackOffThink(bot, windowOn)
 				now,
 				ShortName(bot),
 				record.lane,
-				GetUnitToLocationDistance(bot, spot),
-				GetUnitToLocationDistance(bot, fountain),
+				dist,
+				GetUnitToLocationDistance(bot, EnemyFountain()),
 				to
 			)
 		)
 	end
-	bot:Action_MoveToLocation(spot)
+	if dist > Rules.WAIT_NEAR then
+		bot:Action_MoveToLocation(spot)
+	end
 	return true
 end
 
