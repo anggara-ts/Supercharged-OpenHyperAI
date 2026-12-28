@@ -419,15 +419,21 @@ function GetDesireHelper()
 			end
 		else
 			-- A sighting turned the call on (X.IsTormentorAlive: a bot within 350 sees it), not a guess or an ally's
-			-- state: [SHy-TORMENTOR] seen-alive (game 301 t=2329: Primal Beast's look started Dire's call with no line).
+			-- state: [SHy-TORMENTOR] seen-alive dist= by= byDist= (game 301 t=2329: Primal Beast's look started Dire's
+			-- call with no line). The first bot to think after the look prints it: dist= is its own distance, by= and
+			-- byDist= the looker's (game 307 t=1921: Sniper printed it from 13764 for Wisp's look at 261).
 			if bot.tormentor_state ~= true then
+				local seenBy = X.seenBy
+				local seenByOk = seenBy ~= nil and not seenBy:IsNull()
 				pcall(
 					print,
 					string.format(
-						"[SHy-TORMENTOR] t=%.0f %s seen-alive dist=%.0f",
+						"[SHy-TORMENTOR] t=%.0f %s seen-alive dist=%.0f by=%s byDist=%.0f",
 						DotaTime(),
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-						GetUnitToLocationDistance(bot, tormentorLocation)
+						GetUnitToLocationDistance(bot, tormentorLocation),
+						seenByOk and (string.gsub(seenBy:GetUnitName(), "npc_dota_hero_", "")) or "-",
+						seenByOk and GetUnitToLocationDistance(seenBy, tormentorLocation) or -1
 					)
 				)
 			end
@@ -783,6 +789,9 @@ function X.IsTormentorAlive()
 					local neutralCreeps = member:GetNearbyNeutralCreeps(900)
 					for j = #neutralCreeps, 1, -1 do
 						if Fu.IsValid(neutralCreeps[j]) and string.find(neutralCreeps[j]:GetUnitName(), "miniboss") then
+							-- Who saw it, for the seen-alive line (game 307: Sniper's think, 13764 away, started the call
+							-- that Wisp's look at 261 had seen).
+							X.seenBy = member
 							return true
 						end
 					end

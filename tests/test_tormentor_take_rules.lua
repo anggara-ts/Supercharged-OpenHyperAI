@@ -1575,3 +1575,33 @@ T.test("tormentor mode: a stop with everybody healthy, or a death and then the t
 	T.eq(#killLines, 0, "no failed take")
 	T.eq(killer.tormentor_kill_time, 1306, "taken")
 end)
+
+T.test("tormentor mode: the seen-alive line names the bot that saw it (game 307)", function()
+	atTormentor(1300, false)
+	local bot, mate = GetTeamMember(1), GetTeamMember(2)
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	-- Game 307 t=1921: Sniper 13764 away printed it; Wisp's look at 261 had seen it.
+	bot._loc = Vector(0, 0, 0)
+	mate._loc = Vector(BOTTOM.x + 261, BOTTOM.y, 0)
+	mate.tormentor_assume_blank_end = 1290 -- no guess (TakeRules.ASSUME_RETRY): only the look starts it
+	bot.GetNearbyNeutralCreeps = function()
+		return {}
+	end
+	mate.GetNearbyNeutralCreeps = function()
+		return { tormentor }
+	end
+	Stub.printed = {}
+	GetDesire()
+	local line = nil
+	for _, printed in ipairs(Stub.printed) do
+		if string.find(printed, "seen-alive", 1, true) then
+			line = printed
+		end
+	end
+	local mateName = (string.gsub(mate:GetUnitName(), "npc_dota_hero_", ""))
+	T.ok(line ~= nil, "[SHy-TORMENTOR] seen-alive")
+	T.ok(string.find(line or "", "by=" .. mateName .. " byDist=261", 1, true) ~= nil, line)
+	T.ok(string.find(line or "", "dist=9", 1, true) ~= nil, "dist= is the printer's own: " .. tostring(line))
+	T.eq(bot.tormentor_state, true, "the look started the call")
+end)
