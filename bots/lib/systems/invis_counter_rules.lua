@@ -116,4 +116,19 @@ function InvisCounterRules.UnseenSentryReason(o)
 	return nil
 end
 
+-- Where a fading enemy hero is, and whether he is out of sight. seenNow: his handle was read this frame (he is in
+-- sight), handleLoc that read; lastSeenLoc and sinceSeen come from GetHeroLastSeenInfo, which lags behind a teleport
+-- for at least a frame. Game 286, t=1975: Io's Relocate return landed him next to Earthshaker, the last-seen spot was
+-- still the Radiant fountain, and the Dust lines said dist=11029 while the Dust went off within 1050 of him (game 305
+-- t=2420: Sniper after a TP, 3394). Returns the location and gone (true: out of sight).
+function InvisCounterRules.FaderPlace(seenNow, handleLoc, lastSeenLoc, sinceSeen)
+	if seenNow then
+		return handleLoc, false
+	end
+	if lastSeenLoc == nil then
+		return handleLoc, true
+	end
+	return lastSeenLoc, (sinceSeen or 0) > InvisCounterRules.SEEN_MIN
+end
+
 return InvisCounterRules

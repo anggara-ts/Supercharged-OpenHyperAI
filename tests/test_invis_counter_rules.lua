@@ -104,3 +104,21 @@ T.test("sentry on a hero who vanished in a chase or after hitting the bot", func
 	neverSeen.sinceSeen = nil
 	T.eq(R.UnseenSentryReason(neverSeen), nil, "never seen")
 end)
+
+T.test("fader place: a hero in sight this frame is at his handle's spot, whatever the last-seen info says", function()
+	local R = rules()
+	local here, fountain = { x = 3800, y = -6500 }, { x = -7172, y = -6652 }
+	-- Game 286 t=1975: Io back from Relocate next to the bot, last-seen still the fountain (11029 away).
+	local loc, gone = R.FaderPlace(true, here, fountain, 10)
+	T.eq(loc, here, "handle spot")
+	T.eq(gone, false, "in sight")
+	loc, gone = R.FaderPlace(false, here, fountain, 0.5)
+	T.eq(loc, fountain, "out of sight: last-seen spot")
+	T.eq(gone, true, "gone after 0.1 s")
+	loc, gone = R.FaderPlace(false, here, fountain, 0.05)
+	T.eq(loc, fountain)
+	T.eq(gone, false, "seen 0.05 s ago is not gone yet")
+	loc, gone = R.FaderPlace(false, here, nil, nil)
+	T.eq(loc, here, "no last-seen info: the handle spot kept")
+	T.eq(gone, true)
+end)

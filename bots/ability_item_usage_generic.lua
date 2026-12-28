@@ -6975,12 +6975,18 @@ end
 -- (playerId -> DotaTime until which he is passed over) are passed over.
 function Reveal.FaderSpot(maxDist, skip)
 	Reveal.TrackFaders()
+	Reveal.Rules = Reveal.Rules or require(GetScriptDirectory() .. "/lib/systems/invis_counter_rules")
 	local now = DotaTime()
 	for playerId, fader in pairs(bot._faders) do
 		local info = GetHeroLastSeenInfo(playerId)
 		local lastSeen = info ~= nil and info[1] or nil
-		local loc = lastSeen ~= nil and lastSeen.location or fader.loc
-		local gone = lastSeen == nil or lastSeen.time_since_seen > 0.1
+		-- In sight this frame: his handle's spot, not a last-seen spot from before a teleport (FaderPlace).
+		local loc, gone = Reveal.Rules.FaderPlace(
+			fader.t == now,
+			fader.loc,
+			lastSeen ~= nil and lastSeen.location or nil,
+			lastSeen ~= nil and lastSeen.time_since_seen or nil
+		)
 		local skipped = skip ~= nil and (skip[playerId] or -1) > now
 		if gone and not skipped and GetUnitToLocationDistance(bot, loc) <= maxDist and IsLocationVisible(loc) then
 			return playerId, loc, fader.name
@@ -11100,17 +11106,19 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
-local function DustUse(why, name)
+-- dist: from the bot to the hero (or his last spot) the Dust is for, nil when it is for no one hero.
+local function DustUse(why, name, dist)
 	if DotaTime() >= (bot._dustUseLogAt or -999) then
 		bot._dustUseLogAt = DotaTime() + 2
 		pcall(
 			print,
 			string.format(
-				"[SHy-DUST] t=%.0f %s use why=%s on=%s",
+				"[SHy-DUST] t=%.0f %s use why=%s on=%s dist=%s",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				why,
-				name ~= nil and (string.gsub(name, "npc_dota_hero_", "")) or "-"
+				name ~= nil and (string.gsub(name, "npc_dota_hero_", "")) or "-",
+				dist ~= nil and string.format("%.0f", dist) or "-"
 			)
 		)
 	end
@@ -11168,6 +11176,7 @@ DustDesire = function(item)
 				else
 					bot._invisSeen[playerId].loc = enemy:GetLocation()
 				end
+				bot._invisSeen[playerId].seenAt = now
 			end
 		end
 		for playerId, fader in pairs(bot._invisSeen) do
@@ -11190,8 +11199,15 @@ DustDesire = function(item)
 			else
 				local info = GetHeroLastSeenInfo(playerId)
 				local lastSeen = info ~= nil and info[1] or nil
-				local loc = lastSeen ~= nil and lastSeen.location or fader.loc
-				local gone = lastSeen == nil or lastSeen.time_since_seen > 0.1
+				-- In sight this frame: his handle's spot. Game 286 t=1975: the last-seen spot lagged Io's Relocate
+				-- return and this line said dist=11029 for a hero next to the bot (Reveal.Rules.FaderPlace).
+				Reveal.Rules = Reveal.Rules or require(GetScriptDirectory() .. "/lib/systems/invis_counter_rules")
+				local loc, gone = Reveal.Rules.FaderPlace(
+					fader.seenAt == now,
+					fader.loc,
+					lastSeen ~= nil and lastSeen.location or nil,
+					lastSeen ~= nil and lastSeen.time_since_seen or nil
+				)
 				local dist = GetUnitToLocationDistance(bot, loc)
 				local closest = Fu.IsClosestToDustLocation(bot, loc)
 				if closest then
@@ -11244,7 +11260,7 @@ DustDesire = function(item)
 							)
 						)
 					end
-					return DustUse("faded", fader.name)
+					return DustUse("faded", fader.name, dist)
 				end
 			end
 		end
@@ -11270,7 +11286,11 @@ DustDesire = function(item)
 						behindLoc = Fu.GetXUnitsTowardsLocation2(lastSeen.location, radiantFountain, 200)
 					end
 					if IsLocationVisible(behindLoc) and IsLocationPassable(behindLoc) then
-						return DustUse("fog-vanish", GetSelectedHeroName(playerId))
+						return DustUse(
+							"fog-vanish",
+							GetSelectedHeroName(playerId),
+							GetUnitToLocationDistance(bot, lastSeen.location)
+						)
 					end
 				end
 			end
@@ -11295,7 +11315,11 @@ DustDesire = function(item)
 				if lastSeenInfo ~= nil then
 					local lastSeen = lastSeenInfo[1]
 					if lastSeen ~= nil and GetUnitToLocationDistance(bot, lastSeen.location) < radius then
-						return DustUse("unseen-damage", GetSelectedHeroName(playerId))
+						return DustUse(
+							"unseen-damage",
+							GetSelectedHeroName(playerId),
+							GetUnitToLocationDistance(bot, lastSeen.location)
+						)
 					end
 				end
 			end
@@ -11311,7 +11335,7 @@ DustDesire = function(item)
 			then
 				local towersNearEnemy = enemy:GetNearbyTowers(700, true)
 				if towersNearEnemy == nil or #towersNearEnemy == 0 then
-					return DustUse("about-to-fade", enemy:GetUnitName())
+					return DustUse("about-to-fade", enemy:GetUnitName(), GetUnitToUnitDistance(bot, enemy))
 				end
 			end
 		end
