@@ -370,8 +370,9 @@ T.test("front walk hold: the switch's T3 keeps the push, an own step-out holds (
 	s.othersNear = 1
 	T.eq(P.FrontWalkHold(s), "group-back", "the others left: it walks back with them")
 	s.othersNear, s.switchTargetDist, s.groupSince, s.groupTowerDist = 3, 2500, nil, nil
-	T.eq(P.FrontWalkHold(s), nil, "far from the T3: the walk runs")
+	T.eq(P.FrontWalkHold(s), "switch-walk", "farther from the T3: the walk goes to it (game 299 fix)")
 	s.switchGo, s.switchTargetDist = false, nil
+	T.eq(P.FrontWalkHold(s), nil, "no switch, no step-out: the walk runs")
 	s.groupSince, s.groupTowerDist = 2, 1109
 	T.eq(P.FrontWalkHold(s), "group-step-out", "no switch: the team's step-out holds as before")
 end)
