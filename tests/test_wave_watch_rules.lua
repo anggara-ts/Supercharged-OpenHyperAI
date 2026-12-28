@@ -1329,3 +1329,275 @@ T.test("WaveWatch: no claim on a lane the split defence sent a bot to (stub, gam
 		error(err, 0)
 	end
 end)
+
+-- Live game c8b4b8f, t=1054 (maintainer: "min 18 dire won't defend bottom lane"): Chaos Knight came back to life and
+-- teleported to a camp at the top while three creeps were hitting Dire's bottom T1.
+T.test("FountainTower: a TP out of the fountain lands at the tower that creeps alone are hitting (#333)", function()
+	local R = rules()
+	local function why(changes)
+		local t = { hitAgo = 1, creeps = 3, own = 0, taken = false, allies = 0, seen = 0, tpOk = true, towerHp = 0.81 }
+		for key, value in pairs(changes) do
+			t[key] = value
+		end
+		return R.FountainTowerWhy(t)
+	end
+	T.eq(why({}), nil, "t=1054, the bottom T1")
+	T.eq(why({ hitAgo = 6 }), "no-hit", "not hit any more")
+	T.eq(why({ creeps = 1 }), "no-hit", "one creep")
+	T.eq(why({ own = 3 }), "held", "our wave is there")
+	T.eq(why({ own = 2 }), nil, "our wave loses")
+	T.eq(why({ taken = true }), "taken", "another bot goes there")
+	T.eq(why({ allies = 1 }), "ally")
+	T.eq(why({ seen = 1 }), "enemy", "an enemy hero near it: not alone")
+	T.eq(why({ tpOk = false }), "danger")
+	local function tower(towerHp, seen)
+		return { hitAgo = 1, creeps = 3, allies = 0, seen = seen or 0, tpOk = true, towerHp = towerHp }
+	end
+	T.eq(R.FountainTower({ tower(0.6), tower(0.3), tower(0.5) }), 2, "the lowest one")
+	T.eq(R.FountainTower({ tower(0.6), tower(0.3, 2) }), 1, "not the one with enemy heroes")
+	T.eq(R.FountainTower({ tower(0.3, 2) }), nil)
+	T.eq(R.FountainTower({}), nil)
+end)
+
+T.test("WaveWatch.FountainTower: the tower that lost health to creeps, for a bot without a team job (stub)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_chaos_knight", time = 1052 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+	local where = Vector(6000, -6000, 0)
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = TEAM_RADIANT,
+		loc = where,
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = tower
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6500 - 50 * i, -6000, 0)
+	end
+	local creeps = {}
+	for i = 1, 3 do
+		creeps[i] = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee",
+			team = TEAM_DIRE,
+			loc = where + Vector(100 * i, 0, 0),
+		})
+	end
+	local stubList = GetUnitList
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return stubList(listType)
+	end
+	local seen, tpDanger = {}, 0
+	DangerMap.Danger = function()
+		return tpDanger
+	end
+	DangerMap.Enemies = function()
+		return {}
+	end
+	require(GetScriptDirectory() .. "/lib/func_utils").GetLastSeenEnemiesNearLoc = function()
+		return seen
+	end
+	WaveWatch.byTeam = {}
+	WaveWatch.Update()
+	T.eq(WaveWatch.FountainTower(bot, LANE_TOP), nil, "not hit yet")
+	tower._hp = 1500
+	T.stub.time = 1054
+	local loc = WaveWatch.FountainTower(bot, LANE_TOP)
+	T.ok(loc ~= nil and loc.x == where.x and loc.y == where.y, "the bottom T1")
+	T.ok(
+		string.find(
+			table.concat(T.stub.printed, " | "),
+			"chaos_knight fountain-tower lane=bot own=top tier=1 towerHp=0.83 creeps=3 hitAgo=0",
+			1,
+			true
+		),
+		"the line"
+	)
+	-- Somebody else goes there, or he has the claim himself.
+	local state = WaveWatch.byTeam[GetTeam()]
+	state.claims[LANE_BOT] = { lane = LANE_BOT, unitName = "npc_dota_hero_lich" }
+	T.eq(WaveWatch.FountainTower(bot, LANE_TOP), nil, "Lich has the claim")
+	state.claims[LANE_BOT] = { lane = LANE_BOT, unitName = bot:GetUnitName() }
+	T.ok(WaveWatch.FountainTower(bot, LANE_TOP) ~= nil, "his own claim")
+	state.claims[LANE_BOT] = nil
+	seen = { T.stub.teams[TEAM_DIRE][1] }
+	T.eq(WaveWatch.FountainTower(bot, LANE_TOP), nil, "an enemy hero near the tower")
+	seen, tpDanger = {}, 5
+	T.eq(WaveWatch.FountainTower(bot, LANE_TOP), nil, "the TP check refuses")
+	tpDanger = 0
+	bot.GetActiveMode = function()
+		return BOT_MODE_DEFEND_TOWER_MID
+	end
+	T.eq(WaveWatch.FountainTower(bot, LANE_MID), nil, "he defends mid")
+	bot.GetActiveMode = function()
+		return BOT_MODE_PUSH_TOWER_TOP
+	end
+	T.eq(WaveWatch.FountainTower(bot, LANE_TOP), nil, "he pushes top")
+end)
+
+-- #333, game 257 t=1967-1979: Techies teleported out of the fountain to our top T2 (fountain-tower creeps=7), then a
+-- camp pick and the defend forecast took him away while three creeps went on hitting it. The fountain TP's claim ends
+-- when an enemy group comes to the wave, and after FOUNTAIN_MAX seconds there.
+T.test("ClaimEnd: a fountain claim ends on an enemy group or FOUNTAIN_MAX (#333, game 257)", function()
+	local R = rules()
+	local function why(over)
+		local s = {
+			age = 5,
+			acked = true,
+			alive = true,
+			onJob = true,
+			busyFor = 0,
+			atWave = 400,
+			arrivedFor = 3,
+			creepsLeft = 3,
+			towerAlive = true,
+			visible = true,
+			seen = 0,
+			fountainSeen = 0,
+			fountain = true,
+		}
+		for k, v in pairs(over or {}) do
+			s[k] = v
+		end
+		return R.ClaimEnd(s)
+	end
+	T.eq(why(), nil, "at the wave: he holds it")
+	T.eq(why({ onJob = false, busyFor = 30 }), nil, "another mode at the wave: still there")
+	T.eq(why({ seen = 1, fountainSeen = 1 }), nil, "one enemy hero: the retreat mode decides")
+	T.eq(why({ seen = 2, fountainSeen = 1 }), nil, "one hero, counted twice by the danger read: still one")
+	T.eq(why({ seen = 2, fountainSeen = R.FOUNTAIN_GROUP }), "heroes", "an enemy group at the wave")
+	T.eq(
+		why({ seen = 2, fountainSeen = R.FOUNTAIN_GROUP, fountain = false }),
+		nil,
+		"an ordinary claim at the wave: unchanged"
+	)
+	T.eq(why({ arrivedFor = R.FOUNTAIN_MAX }), "timeout", "the hold's limit")
+	T.eq(why({ arrivedFor = R.FOUNTAIN_MAX, fountain = false }), nil, "an ordinary claim: CLAIM_MAX")
+	T.eq(why({ creepsLeft = 0 }), "cleared")
+	T.eq(why({ onJob = false, busyFor = 10, atWave = 5000 }), "busy", "walked away")
+end)
+
+T.test("WaveWatch.FountainTower: the TP's wave claim holds the bot at the wave (stub, game 257)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_chaos_knight", time = 1052 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+	local where = Vector(6000, -6000, 0)
+	local fountain = Vector(-6600, -6000, 0)
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = TEAM_RADIANT,
+		loc = where,
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = tower
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6500 - 50 * i, -6000, 0)
+	end
+	bot._loc = fountain
+	local creeps = {}
+	local function wave()
+		creeps = {}
+		for i = 1, 3 do
+			creeps[i] = T.stub.newUnit({
+				name = "npc_dota_creep_badguys_melee",
+				team = TEAM_DIRE,
+				loc = where + Vector(100 * i, 0, 0),
+			})
+		end
+	end
+	wave()
+	local stubList = GetUnitList
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return stubList(listType)
+	end
+	local seen = {}
+	DangerMap.Danger = function()
+		return 0
+	end
+	DangerMap.Enemies = function()
+		return {}
+	end
+	require(GetScriptDirectory() .. "/lib/func_utils").GetLastSeenEnemiesNearLoc = function()
+		return seen
+	end
+	local function printedWith(text)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, text, 1, true) then
+				return line
+			end
+		end
+		return nil
+	end
+	local ok, err = pcall(function()
+		WaveWatch.byTeam = {}
+		WaveWatch.Update()
+		tower._hp = 1500
+		T.stub.time = 1054
+		T.ok(WaveWatch.FountainTower(bot, LANE_TOP) ~= nil, "the bottom T1")
+		T.ok(printedWith("chaos_knight fountain-tower lane=bot own=top") ~= nil, "the line")
+		T.ok(string.find(printedWith("fountain-tower lane=bot"), "hold=new", 1, true), "the hold starts")
+		local state = WaveWatch.byTeam[GetTeam()]
+		local claim = state.claims[LANE_BOT]
+		T.ok(claim ~= nil and claim.unitName == bot:GetUnitName(), "his claim on the lane")
+		T.eq(claim.kind, "fountain")
+		T.eq(claim.how, "tp")
+		T.ok(claim.tpTo ~= nil and claim.tpTo.x == where.x, "the TP goes to the tower")
+		T.eq(claim.creeps, 3)
+		T.eq(WaveWatch.FountainTower(bot, LANE_TOP) ~= nil, true, "asked again: the same tower")
+		T.eq(state.claims[LANE_BOT], claim, "not made again")
+		-- The farm desire takes it (FarmMode.WaveClaimDesire).
+		T.eq(WaveWatch.ClaimFor(bot), claim)
+		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
+		T.ok(printedWith("wave-claim lane=bot tier=1 eta=0 by=chaos_knight how=tp creeps=3") ~= nil, "wave-claim")
+		T.ok(string.find(printedWith("wave-claim lane=bot"), "kind=fountain", 1, true), "kind=fountain")
+		-- He lands; one enemy hero near does not end the hold.
+		bot._loc = where
+		seen = { T.stub.teams[TEAM_DIRE][1] }
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
+		T.eq(state.claims[LANE_BOT], claim, "held at the wave")
+		T.ok(claim.arrivedAt ~= nil, "arrived")
+		-- The wave is gone.
+		seen = {}
+		creeps = {}
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.eq(state.claims[LANE_BOT], nil, "the hold ended")
+		local result = printedWith("chaos_knight wave-result lane=bot tier=1")
+		T.ok(result ~= nil and string.find(result, "why=cleared", 1, true), "cleared: " .. tostring(result))
+		T.ok(string.find(result, "kind=fountain", 1, true), "kind=fountain")
+		-- Again, and an enemy group comes to the wave.
+		bot._loc = fountain
+		wave()
+		tower._hp = 1300
+		T.stub.time = T.stub.time + 1.1
+		T.ok(WaveWatch.FountainTower(bot, LANE_TOP) ~= nil, "hit again")
+		claim = state.claims[LANE_BOT]
+		T.ok(claim ~= nil and claim.kind == "fountain", "a new hold")
+		WaveWatch.ClaimFor(bot)
+		bot._loc = where
+		seen = { T.stub.teams[TEAM_DIRE][1], T.stub.teams[TEAM_DIRE][2] }
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.ok(state.claims[LANE_BOT] ~= claim, "the hold ended")
+		local heroes = nil
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, "wave-result lane=bot", 1, true) and string.find(line, "why=heroes", 1, true) then
+				heroes = line
+			end
+		end
+		T.ok(heroes ~= nil and string.find(heroes, "kind=fountain", 1, true), "why=heroes: " .. tostring(heroes))
+	end)
+	GetUnitList = stubList
+	if not ok then
+		error(err, 0)
+	end
+end)
