@@ -163,6 +163,13 @@ local botTarget
 -- For 4 s after a real cast (the cooldown starting: a refused order repeats every think) collect every modifier name
 -- on Necrophos and on his target, then print one line, with the think count, so "not on him" and "not sampled" read
 -- apart. One line per cast (20 s cooldown).
+-- Headless games 296 and 297: 41 windows, seekerAt=- on all, no out_of_world name, and only the 15 windows that had
+-- necrolyte_ghost_shroud_active read attack-immune (2 to 94 samples); the other 26 read attackImmune=0 for 4 s. Whether
+-- that Ghost Shroud came from Death Seeker or from his own Ghost Shroud cast, and whether each window was a Death Seeker
+-- cast at all, the line could not tell. So it also names: seekerCd (Death Seeker's cooldown when the window opened: 20
+-- is its own cast, a Death Pulse-sized value would be a shared cooldown), shroudCd (Ghost Shroud's at the start) and
+-- shroudCastAt (when its cooldown started inside the window: a plain Ghost Shroud cast), ghostAt (first read of
+-- ghost_shroud_active), maxStep (the longest move between two thinks: the flight) and minDist (closest to the target).
 local seekerWatchSecs = 4
 local function AddModifierNames(unit, names)
 	if not Fu.IsUnitValid(unit) then
@@ -190,8 +197,13 @@ function X.WatchDeathSeeker()
 	end
 	local now = DotaTime()
 	if watch.castAt == nil then
-		if deathSeekerAbility:GetCooldownTimeRemaining() > 0 then
+		local seekerCd = deathSeekerAbility:GetCooldownTimeRemaining()
+		if seekerCd > 0 then
 			watch.castAt = now
+			watch.seekerCd = seekerCd
+			watch.shroudCd = ghostShroudAbility:GetCooldownTimeRemaining()
+			watch.lastShroudCd = watch.shroudCd
+			watch.lastLoc = bot:GetLocation()
 		elseif now > watch.orderAt + 2 then
 			bot._seekerWatch = nil
 			return
@@ -209,18 +221,39 @@ function X.WatchDeathSeeker()
 		if bot:IsAttackImmune() then
 			watch.attackImmune = watch.attackImmune + 1
 		end
+		if watch.ghostAt == nil and bot:HasModifier("modifier_necrolyte_ghost_shroud_active") then
+			watch.ghostAt = now - watch.castAt
+		end
+		local shroudCd = ghostShroudAbility:GetCooldownTimeRemaining()
+		if watch.shroudCastAt == nil and shroudCd > watch.lastShroudCd + 0.5 then
+			watch.shroudCastAt = now - watch.castAt
+		end
+		watch.lastShroudCd = shroudCd
+		local loc = bot:GetLocation()
+		watch.maxStep = math.max(watch.maxStep, Fu.GetDistance(loc, watch.lastLoc))
+		watch.lastLoc = loc
+		if Fu.IsUnitValid(watch.target) then
+			watch.minDist = math.min(watch.minDist, GetUnitToUnitDistance(bot, watch.target))
+		end
 		return
 	end
 	bot._seekerWatch = nil
 	pcall(
 		print,
 		string.format(
-			"[SHy-ETHEREAL] seeker-mods t=%.0f necrolyte target=%s samples=%d seekerAt=%s attackImmune=%d mods=%s targetMods=%s",
+			"[SHy-ETHEREAL] seeker-mods t=%.0f necrolyte target=%s samples=%d seekerAt=%s attackImmune=%d"
+				.. " seekerCd=%.1f shroudCd=%.1f shroudCastAt=%s ghostAt=%s maxStep=%d minDist=%d mods=%s targetMods=%s",
 			watch.castAt,
 			watch.targetName,
 			watch.samples,
 			watch.seekerAt and string.format("%.1f", watch.seekerAt) or "-",
 			watch.attackImmune,
+			watch.seekerCd,
+			watch.shroudCd,
+			watch.shroudCastAt and string.format("%.1f", watch.shroudCastAt) or "-",
+			watch.ghostAt and string.format("%.1f", watch.ghostAt) or "-",
+			math.floor(watch.maxStep),
+			watch.minDist < 99999 and math.floor(watch.minDist) or -1,
 			ModifierNameList(watch.selfMods),
 			ModifierNameList(watch.targetMods)
 		)
@@ -272,6 +305,8 @@ function X.SkillsComplement()
 				targetName = (string.gsub(deathSeekerTarget:GetUnitName(), "npc_dota_hero_", "")),
 				samples = 0,
 				attackImmune = 0,
+				maxStep = 0,
+				minDist = 99999,
 				selfMods = {},
 				targetMods = {},
 			}
