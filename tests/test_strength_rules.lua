@@ -577,34 +577,6 @@ T.test("strength push: lane hint for an advantage window and the Aegis window (g
 	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
 end)
 
--- #12, game 104 fix 6: 29:45-30:31 the five waited at the lane front for the high ground, hgMode=go came at 30:29 and
--- the window ended why=timeout at 30:31, 46s after the arrival.
-T.test("strength push: a target inside their base starts its hold clock at the high-ground go", function()
-	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
-	local i = { targetAlive = true, aliveUs = 5, aliveThem = 5 }
-	-- The front they reached was below the high ground (hgNearAt = the arrival).
-	local state =
-		{ kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, hgNearAt = 1790, highGround = true }
-	T.eq(R.EndWhy(state, 1831, i), nil, "41s at the front, no go yet: waits")
-	T.eq(R.EndWhy(state, 1835, i), "no-hg-go", "no go 45s after the arrival")
-	state.hgGoAt = 1823
-	T.eq(R.EndWhy(state, 1835, i), nil, "the go at 1823: 12s held")
-	T.eq(R.EndWhy(state, 1863, i), "timeout", "40s after the go")
-	state.highGround = nil
-	T.eq(R.EndWhy(state, 1831, i), "timeout", "an outer target: the clock runs from the arrival, as before")
-	-- Game 105 fix A.3: a tier 3 tower counts too (t=1613 strength push on badguys_tower3_mid, go at 1637, timeout at
-	-- 1658 with hgGo=21).
-	T.ok(R.HighGroundTier(3), "tier 3: from the go")
-	T.ok(R.HighGroundTier(4), "barracks, T4, Ancient: from the go")
-	T.ok(not R.HighGroundTier(2), "tier 2: from the arrival")
-	T.ok(not R.HighGroundTier(nil), "no tier: from the arrival")
-	local t3 =
-		{ kind = "late-even", startedAt = 1613, aliveAtStart = 5, arrivedAt = 1612, highGround = R.HighGroundTier(3) }
-	t3.hgGoAt = 1637
-	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
-	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
-end)
-
 -- #558, game 256: Dire's late-even window on goodguys_range_rax_bot (strength-keep at=start t=4807) reached the bot lane
 -- front at t=4817, 12000-13000 from Radiant's Ancient (the farm lines' waveToAncient), and ended at t=4863
 -- `strength-end why=no-hg-go ... front=5/0` while the five cleared Radiant's wave there.
@@ -634,4 +606,32 @@ T.test("strength push: the close-out that first holds in a running window restar
 	state.keepFirstAt = 2466
 	T.eq(R.EndWhy(state, 2481, i), nil, "the close-out from t=2466: 15 s into its walk")
 	T.eq(R.EndWhy(state, 2511, i), "no-gather", "45 s after the close-out first held, still nobody at the front")
+end)
+
+-- #12, game 104 fix 6: 29:45-30:31 the five waited at the lane front for the high ground, hgMode=go came at 30:29 and
+-- the window ended why=timeout at 30:31, 46s after the arrival.
+T.test("strength push: a target inside their base starts its hold clock at the high-ground go", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = { targetAlive = true, aliveUs = 5, aliveThem = 5 }
+	-- The front they reached was below the high ground (hgNearAt = the arrival).
+	local state =
+		{ kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, hgNearAt = 1790, highGround = true }
+	T.eq(R.EndWhy(state, 1831, i), nil, "41s at the front, no go yet: waits")
+	T.eq(R.EndWhy(state, 1835, i), "no-hg-go", "no go 45s after the arrival")
+	state.hgGoAt = 1823
+	T.eq(R.EndWhy(state, 1835, i), nil, "the go at 1823: 12s held")
+	T.eq(R.EndWhy(state, 1863, i), "timeout", "40s after the go")
+	state.highGround = nil
+	T.eq(R.EndWhy(state, 1831, i), "timeout", "an outer target: the clock runs from the arrival, as before")
+	-- Game 105 fix A.3: a tier 3 tower counts too (t=1613 strength push on badguys_tower3_mid, go at 1637, timeout at
+	-- 1658 with hgGo=21).
+	T.ok(R.HighGroundTier(3), "tier 3: from the go")
+	T.ok(R.HighGroundTier(4), "barracks, T4, Ancient: from the go")
+	T.ok(not R.HighGroundTier(2), "tier 2: from the arrival")
+	T.ok(not R.HighGroundTier(nil), "no tier: from the arrival")
+	local t3 =
+		{ kind = "late-even", startedAt = 1613, aliveAtStart = 5, arrivedAt = 1612, highGround = R.HighGroundTier(3) }
+	t3.hgGoAt = 1637
+	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
+	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
 end)
