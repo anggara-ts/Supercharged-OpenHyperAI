@@ -7801,6 +7801,15 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
 			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600, seenAge)
 			local alliesAtFront = Fu.GetAlliesNearLoc(fountainTpLocation, 1600)
+			-- One of our outer towers that creeps alone are hitting comes before the own lane, when nobody else goes
+			-- there (WaveWatch.FountainTower, #333). Not in the laning stage.
+			if not Fu.IsInLaningPhase() and DotaTime() > 10 * 60 then
+				local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+				local towerLocation = WaveWatch.FountainTower(bot, lane)
+				if towerLocation ~= nil then
+					return BOT_ACTION_DESIRE_HIGH, towerLocation, castType, "fountain TP tower"
+				end
+			end
 			if #enemiesAtFront <= 1 or #alliesAtFront >= #enemiesAtFront then
 				return BOT_ACTION_DESIRE_HIGH, fountainTpLocation, castType, "fountain TP out"
 			end
