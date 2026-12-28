@@ -14668,7 +14668,10 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 		return
 	end
 	local fall = hold.latchPeak - dist
-	local nowWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, hold.lastAct, fall)
+	-- A release that starts on this think counts at once (game 258 t=1076: the refall line said released=yes why=turn,
+	-- the last act still being the hold's walk).
+	local lastAct = hold.retreatReleased == true and "released" or hold.lastAct
+	local nowWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, lastAct, fall)
 	if fall > 0 and hold.fallFrom ~= hold.latchPeak then
 		hold.fallFrom = hold.latchPeak
 		hold.fallWhy = nowWhy
