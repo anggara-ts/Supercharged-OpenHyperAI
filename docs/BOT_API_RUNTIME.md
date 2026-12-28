@@ -393,6 +393,15 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     ally) showed no such burst: 3 refusals in all in the three windows where Bex saw a hero Mad with no Engorge near,
     so its orders go through and are only counted (`[SHy-THINK] watch why=mad`, `watch-end ... sent=`). The other 129
     have no Engorge or Madness line near them; their cause is not known.
+  - `GetCurrentActiveAbility()` on a unit that is not a hero and not on our team: "'CDOTA_Bot_Script::GetCurrentActiveAbility'
+    called on an entity (npc_dota_roshan ...) that isn't a bot!". Headless server consoles of 2026-12-28/29 (30 games):
+    708 warnings, 4 to 65 a game, all on neutral-team units that cast spells (Roshan 541, mud golem 89, ogre seal 19,
+    ogre mauler 18, black dragon 18, ancient frog mage 16, radigull 4, ice shaman 3). Heroes read fine on either team,
+    a human's hero too (`[SHy-HUMAN] objective ... active=sniper_shrapnel`). What the refused read returns is unverified
+    (no caller errored, so most likely nil). `bots/lib/systems/active_ability_guard.lua` answers nil without asking
+    the engine, asks it once at each of the first 10 call sites to print its answer, and names the line:
+    `[SHy-APIGUARD] t= <hero> GetCurrentActiveAbility refused-read unit= at=<file:line> engine=`. Our own non-heroes
+    (summons, dominated creeps) still ask the engine; whether it refuses them is unverified (no warning seen).
 
 The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`.
 
