@@ -583,6 +583,12 @@ T.test("spread pass: only Echo Slam ends the hold-back, and no new hold while it
 		1,
 		"area-cast line: the follower out"
 	)
+	-- The stub bots stand still in the group: the follower never reached its spot 900 back (settled=no), the hold 2s old.
+	T.eq(
+		g.printed("[SHy-SPREAD]", "area-cast", "hold=on", "settled=no", "holdAge=2 ", "fromCast="),
+		1,
+		"area-cast line: not settled yet, the hold's age"
+	)
 	g.hold()
 	g.Spread.Tick(g.bots[1])
 	T.eq(
@@ -590,6 +596,7 @@ T.test("spread pass: only Echo Slam ends the hold-back, and no new hold while it
 		1,
 		"ended by Echo Slam"
 	)
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "why=cast", "short="), 1, "end line with short=")
 	-- Past the re-arm time but Echo Slam is down (105 * 0.75 = 78.75s, level not seen: the shortest cooldown).
 	T.stub.time = T.stub.time + 20
 	g.hold()

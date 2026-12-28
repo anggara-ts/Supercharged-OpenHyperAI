@@ -57,7 +57,8 @@
 --     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured) group= (the size of the
 --     follower's wait group at the end; 0: it has no wait. why=left with group=0: it left its wait; 1-2: the others left)
 --     joinStep= (why=joined: the defend step that took it in, SpreadRules.IsDefendFight, or attack-mode; else -)
---     kind= (the hold's kind: defend, glyph, roshan or push)
+--     kind= (the hold's kind: defend, glyph, roshan or push) short= (dist= - maxBack=: how far short of its distance the
+--     follower stood at its farthest back; 9999: never measured)
 --   [SHy-SPREAD] t= holdback-skip hero= why= (io | tether | core | melee | far: SpreadRules.FollowerSkip) next= (the
 --     follower picked instead, -: nobody) vs= kind= dist= (the hero's distance to the group's centre) : the hero the pick
 --     passed over, when a hold starts, or every SKIP_LOG_EVERY while it left nobody (why=core: no support in the group).
@@ -66,7 +67,10 @@
 --     follower= out= (the follower stood outside the radius: yes | no | -) endWhy= endAgo= : a listed enemy area
 --     spell, with our heroes within its radius; cd= the cooldown it was recorded with (-1: not recorded);
 --     caughtSpread= (the mean distance between the caught heroes, 0 with fewer than two), near= (our heroes within the
---     radius + NEAR_MARGIN of the cast point), kind= (the running or just-ended hold's kind: defend, glyph, roshan, push; -).
+--     radius + NEAR_MARGIN of the cast point), kind= (the running or just-ended hold's kind: defend, glyph, roshan, push; -),
+--     settled= (yes: the hold's follower had come within SETTLED of its hold-back spot before the cast; no: not yet, e.g.
+--     a hold that started a second before the cast; -: no hold) holdAge= (seconds since the running hold started; -1:
+--     none) fromCast= (the follower's distance to the cast point; -1: no follower).
 --   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
 local Spread = {}
 
@@ -94,6 +98,10 @@ Spread.END_RECENT = 10
 Spread.REFRESH = { item_refresher = true, item_refresher_shard = true }
 -- The area-cast line: near= counts our heroes within the spell's radius + NEAR_MARGIN.
 Spread.NEAR_MARGIN = 300
+-- The area-cast line's settled=yes: the follower came this close to its hold-back spot (the bound of the holdback-end
+-- minToSpot= check). Games 261-305: 9 of the 10 push casts with out=no came 0-2 s after the hold started, the follower
+-- still in the group.
+Spread.SETTLED = 300
 
 local states = {}
 
@@ -494,7 +502,7 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d joinStep=%s kind=%s",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d spell=%s ult=%s dist=%d minToSpot=%d group=%d joinStep=%s kind=%s short=%d",
 				now,
 				name,
 				hold.vs,
@@ -508,7 +516,8 @@ local function LogHold(now, hold, event, why, byId, extra)
 				math.floor(hold.minToSpot or -1),
 				extra.groupN or 0,
 				why == "joined" and tostring(hold.joinStep) or "-",
-				tostring(hold.kind)
+				tostring(hold.kind),
+				hold.maxBack ~= nil and math.floor((hold.dist or 0) - hold.maxBack) or 9999
 			)
 		)
 	end
@@ -749,7 +758,8 @@ TickTeam = function(state, now)
 				groupN = followerGroupN,
 			})
 			state.rearmAt = now + SpreadRules.REARM
-			state.lastEnd = { why = why, at = now, follower = held.follower, kind = held.kind }
+			state.lastEnd =
+				{ why = why, at = now, follower = held.follower, kind = held.kind, minToSpot = held.minToSpot }
 			-- The Roshan hold-back's marker ends with the hold (Spread.RoshanHold).
 			local endedFollower = byId[held.follower]
 			if endedFollower ~= nil then
@@ -906,13 +916,18 @@ function Spread.OnCast(cast)
 	-- follower stood outside the radius.
 	local hold, lastEnd = state.hold, state.lastEnd
 	local holdText, followerId, endWhy, endAgo, holdKind = "off", nil, "-", -1, "-"
+	-- settled= / holdAge=: whether the follower had reached its spot before the cast, and the running hold's age.
+	local toSpot, holdAge = nil, -1
 	if hold ~= nil then
 		holdText, followerId, holdKind = "on", hold.follower, tostring(hold.kind)
+		toSpot, holdAge = hold.minToSpot, now - hold.since
 	elseif lastEnd ~= nil and now - lastEnd.at <= Spread.END_RECENT then
 		holdText, followerId, endWhy, endAgo = "ended", lastEnd.follower, lastEnd.why, now - lastEnd.at
 		holdKind = tostring(lastEnd.kind)
+		toSpot = lastEnd.minToSpot
 	end
-	local followerName, out = "-", "-"
+	local settled = followerId == nil and "-" or (toSpot ~= nil and toSpot <= Spread.SETTLED and "yes" or "no")
+	local followerName, out, fromCast = "-", "-", -1
 	local caught, near = 0, 0
 	local caughtAt = {}
 	local nearRadius = area.radius + Spread.NEAR_MARGIN
@@ -931,6 +946,7 @@ function Spread.OnCast(cast)
 			end
 			if followerId ~= nil and unit:GetPlayerID() == followerId then
 				followerName, out = ShortName(unit), inside and "no" or "yes"
+				fromCast = math.sqrt(distSq)
 			end
 		end
 	end
@@ -955,7 +971,7 @@ function Spread.OnCast(cast)
 	pcall(
 		print,
 		string.format(
-			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s",
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s settled=%s holdAge=%.0f fromCast=%.0f",
 			now,
 			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
 			cast.spell,
@@ -969,7 +985,10 @@ function Spread.OnCast(cast)
 			endAgo,
 			SpreadRules.MeanSpread(caughtAt),
 			near,
-			holdKind
+			holdKind,
+			settled,
+			holdAge,
+			fromCast
 		)
 	)
 end
