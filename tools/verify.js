@@ -14,6 +14,10 @@
 //   node tools/verify.js expect <pr> <item> "<rules>"   set an item's rules ("none" clears), see below
 //   node tools/verify.js heroes <pr> <item> lion,mirana   heroes the item needs on the field ("none" clears)
 //   node tools/verify.js show [pr]             status table; a PR is ready when every item is pass/skip
+//   node tools/verify.js unread [--logs 230]   open items whose lines a game has shown and nobody judged (the note
+//                                              names none of those games). Run it before asking the maintainer for a
+//                                              check. --logs N: also search the logs from game N on for items that
+//                                              `check` never saw (it counts only games after the item was written)
 //   node tools/verify.js mute-suggest <pr>     OHA_MUTED entries (bots/lib/systems/global_overrides.lua) for the
 //                                              log lines of the PR's passed items
 //   node tools/verify.js done <pr>             drop a merged PR from the tracker
@@ -280,6 +284,9 @@ function cmdSelftest() {
 		["a bare `!sp` still matches the help line", hits("[SHy-CHAT] !sp", help)],
 		["a key=value after the command stays its own word", words("!rosh step=go").length === 2],
 		["plain words unchanged", words("[SHy-LD] roar why=fear").join("|") === "[SHy-LD]|roar|why=fear"],
+		["unread: a game number is read", fixedAfter("(#517, game 236 fix) By hand") === 236],
+		["unread: a date is no game number", fixedAfter("(live game 2026-12-13 fix) A mushroom") === 0],
+		["unread: a game before the fix does not count", seenAfterFix({ text: "(game 236 fix) x" }, { 236: { a: 1 }, 240: { a: 2 }, 241: { a: 0 } }).join() === "240"],
 	];
 	let bad = 0;
 	for (const [name, ok] of checks) {
@@ -561,6 +568,76 @@ function cmdShow(only) {
 			}
 		}
 	}
+}
+
+// ---------- unread ----------
+
+// "(game 253 fix) ...": only games after 253 can answer it. A date (2026-12-13) is no game number.
+function fixedAfter(text) {
+	const m = /^\([^)]*?\bgames? (\d{3})\b(?!-)/.exec(text);
+	return m ? Number(m[1]) : 0;
+}
+// The games after the item's fix with at least one of its lines. seen: { game: { pattern: count } }.
+function seenAfterFix(it, seen) {
+	const after = fixedAfter(it.text);
+	return Object.keys(seen || {})
+		.filter((g) => Number(g) > after && Object.values(seen[g]).some((n) => n > 0))
+		.sort();
+}
+// { "<pr>.<item>": { game: { pattern: count } } } for these items, from the match logs of game `from` on.
+function searchLogs(rows, from) {
+	const dir = path.join(LOCAL_DIR, "match-logs");
+	const found = {};
+	const pats = [];
+	for (const r of rows)
+		for (const p of r.it.patterns) {
+			const ws = words(normTags(p));
+			const tag = ws.find((w) => /^\[SHy-\w+\]$/.test(w));
+			if (tag && ws.length > 1) pats.push({ id: r.id, p, tag, ws });
+		}
+	for (const f of fs.readdirSync(dir).sort()) {
+		const m = /^game-(\d+)_.*\.log$/.exec(f);
+		if (!m || Number(m[1]) < from) continue;
+		for (const raw of fs.readFileSync(path.join(dir, f), "utf8").split("\n")) {
+			if (!raw.includes("[SHy-") && !raw.includes("[OHA-")) continue; // restructure:keep
+			const l = normTags(raw);
+			for (const q of pats) {
+				if (!l.includes(q.tag) || !q.ws.every((w) => l.includes(w))) continue;
+				const games = (found[q.id] = found[q.id] || {});
+				const c = (games[m[1]] = games[m[1]] || {});
+				c[q.p] = (c[q.p] || 0) + 1;
+			}
+		}
+	}
+	return found;
+}
+// 2026-12-26: the maintainer was asked for checks he had already done, and 28 old checks turned out to be answered by
+// games long played. Lines are evidence, not proof: read them, then `set` the item (a note that names the game
+// takes it off this list).
+function cmdUnread(from) {
+	const rows = [];
+	for (const [num, pr] of Object.entries(load().prs))
+		pr.items.forEach((it, i) => {
+			if (it.status !== "pass" && it.status !== "skip") rows.push({ id: `${num}.${i + 1}`, it, seen: it.seen || {} });
+		});
+	const never = rows.filter((r) => !seenAfterFix(r.it, r.seen).length);
+	if (from) {
+		const found = searchLogs(never, from);
+		for (const r of never) r.seen = found[r.id] || {};
+	}
+	let n = 0;
+	for (const r of rows) {
+		const games = seenAfterFix(r.it, r.seen);
+		if (!games.length || games.some((g) => String(r.it.note || "").includes(g))) continue;
+		n++;
+		console.log(`#${r.id} ${r.it.text}${never.includes(r) ? "  (only in the logs)" : ""}`);
+		for (const p of r.it.patterns) {
+			const hits = games.filter((g) => r.seen[g][p] > 0);
+			if (hits.length) console.log(`      ${p}: ${hits.slice(-6).map((g) => `${g} x${r.seen[g][p]}`).join(", ")}${hits.length > 6 ? ` (${hits.length} games)` : ""}`);
+		}
+	}
+	const quiet = rows.filter((r) => !seenAfterFix(r.it, r.seen).length).length;
+	console.log(`${rows.length} open items: ${n} with lines nobody judged, ${quiet} with no line since their fix`);
 }
 
 function cmdDone(pr) {
@@ -876,6 +953,7 @@ function main(argv) {
 	else if (cmd === "selftest") cmdSelftest();
 	else if (cmd === "sync") for (const n of a.length ? a : Object.keys(load().prs)) syncPrBody(n);
 	else if (cmd === "mute-suggest") cmdMuteSuggest(a[0]);
+	else if (cmd === "unread") cmdUnread(a[0] === "--logs" ? Number(a[1]) || 1 : 0);
 	else if (cmd === "done") cmdDone(a[0]);
 	else if (cmd === "lineup") {
 		const fi = a.indexOf("--file");

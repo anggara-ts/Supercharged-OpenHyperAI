@@ -117,3 +117,23 @@ T.test("lane pushed (game 185): a creep is outside their tower on our side of it
 	T.ok(not R.CreepOutside({ toEnemyT1 = 900, toOurBase = 10300, t1ToOurBase = 9500 }), "behind their tower")
 	T.ok(not R.CreepOutside({ toEnemyT1 = nil, toOurBase = 9000, t1ToOurBase = 9500 }), "unread")
 end)
+
+T.test("lane pushed (game 252): a side-lane core does not flip while their wave is near our front", function()
+	local R = rules()
+	-- t=422-428 Life Stealer: 37 lines, `pushed-out front-to-T1=743` and `pushed-in why=wave-near creeps=0 out=1` in turn.
+	local flips, out = 0, false
+	for _ = 1, 10 do
+		local act = R.Decide(state({ out = out, frontToT1 = 743, creepsOut = 1 }))
+		local now = act == "out"
+		if now ~= out then
+			flips = flips + 1
+		end
+		out = now
+	end
+	T.eq(flips, 0, "the core stays in lane for the wave")
+	local act, why = R.Decide(state({ frontToT1 = 743, creepsOut = 1 }))
+	T.eq(act, nil)
+	T.eq(why, "creeps-out")
+	T.eq(R.Decide(state({ frontToT1 = 743, creepsOut = 0 })), "out", "no wave of theirs near: out as before")
+	T.eq(R.Decide(state({ out = true, frontToT1 = 743, creepsOut = 0 })), "out", "and it stays out")
+end)
