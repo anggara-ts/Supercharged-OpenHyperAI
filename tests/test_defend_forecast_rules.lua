@@ -1273,3 +1273,80 @@ T.test("lone pick (2026-12-27 decision): a pick whose read stands at 0 ends (hea
 	-- A read above 0 (zeroFor nil) is the old rule.
 	T.eq(select(2, hold({})), "creeps")
 end)
+
+T.test(
+	"objective hold (2026-12-28, Q18 / Q25): creep kinds, the wave's time to a building, the take's kill time",
+	function()
+		local R = rules()
+		T.eq(R.CreepKind("npc_dota_creep_badguys_melee"), "melee")
+		T.eq(R.CreepKind("npc_dota_creep_goodguys_ranged"), "ranged")
+		T.eq(R.CreepKind("npc_dota_badguys_siege"), "siege")
+		T.eq(R.CreepKind("npc_dota_creep_badguys_melee_upgraded"), "super")
+		T.eq(R.CreepKind("npc_dota_creep_badguys_melee_upgraded_mega"), "mega")
+		-- No tower: the walk, then the building's HP at the wave's damage.
+		T.near(
+			R.WaveCostTime({ walk = 2, creepHp = 3000, buildingDps = 100, rawDps = 200, buildingHp = 1000 }),
+			12,
+			0.01
+		)
+		-- A tower that clears the wave before it does the building's HP (100 * 15 s / 2 = 750 < 1000): never.
+		T.eq(R.WaveCostTime({ creepHp = 3000, buildingDps = 100, buildingHp = 1000, towerDps = 200 }), math.huge)
+		-- A slower tower: the damage falls as the creeps die; 30 s to clear, 1000 HP gone after 30 * (1 - sqrt(1/3)) s.
+		T.near(
+			R.WaveCostTime({ creepHp = 3000, buildingDps = 100, buildingHp = 1000, towerDps = 100 }),
+			30 * (1 - math.sqrt(1 / 3)),
+			0.01
+		)
+		-- Our creeps take the first hits: 4 s of 800 HP at 200 per second, the wave loses 600 HP to the tower and half of
+		-- our creeps' damage; the rest (2400 HP, 80 per second on the building) does 960 at most.
+		local ours = { creepHp = 3000, buildingDps = 100, rawDps = 200, towerDps = 100, oursHp = 800, oursDps = 100 }
+		ours.buildingHp = 1000
+		T.eq(R.WaveCostTime(ours), math.huge, "our creeps make the difference")
+		ours.buildingHp = 900
+		T.near(R.WaveCostTime(ours), 4 + 18, 0.01)
+		T.eq(R.WaveCostTime({ creepHp = 0, buildingDps = 100, buildingHp = 100 }), math.huge, "no wave")
+		-- The kill time: the Tormentor's 4000 shield, 20 per second back (npc_abilities.txt miniboss_unyielding_shield).
+		T.near(R.ObjectiveKillTime(4000, 20, { { eta = 0, dps = 220 } }), 20, 0.01)
+		T.near(R.ObjectiveKillTime(4000, 20, { { eta = 0, dps = 120 }, { eta = 10, dps = 300 } }), 17.5, 0.01)
+		T.eq(R.ObjectiveKillTime(4000, 20, { { eta = 0, dps = 10 } }), math.huge, "under the shield's regeneration")
+		-- The shield grows back while the first hitter alone is too weak, never above its full value.
+		T.near(R.ObjectiveKillTime(1000, 20, { { eta = 0, dps = 10 }, { eta = 5, dps = 110 } }), 15, 0.01)
+		T.eq(R.ObjectiveKillTime(0, 20, {}), 0)
+		T.eq(R.ObjectiveKillTime(4000, 20, {}), math.huge, "nobody hits")
+	end
+)
+
+T.test("objective hold (game 279 t=2224): stay on the take when it ends before the wave takes a building", function()
+	local R = rules()
+	local hold, why = R.ObjectiveHold({ heroes = 0, kill = 15, cost = 30 })
+	T.eq(hold, true)
+	T.eq(why, "hold")
+	T.eq(select(2, R.ObjectiveHold({ heroes = 1, kill = 15, cost = 30 })), "heroes", "an enemy hero with the wave")
+	T.eq(select(2, R.ObjectiveHold({ heroes = 0, kill = nil, cost = 30 })), "unknown")
+	T.eq(select(2, R.ObjectiveHold({ heroes = 0, kill = R.OBJECTIVE_HOLD_MAX + 1, cost = math.huge })), "slow-take")
+	T.eq((R.ObjectiveHold({ heroes = 0, kill = 20, cost = math.huge })), true, "a wave that never takes it")
+	-- Inside the margin a fresh read pulls, a held one keeps holding until the kill time passes the cost.
+	local close = { heroes = 0, kill = 27, cost = 30 }
+	T.eq(select(2, R.ObjectiveHold(close)), "wave-first")
+	close.held = true
+	T.eq((R.ObjectiveHold(close)), true)
+	close.kill = 31
+	T.eq(select(2, R.ObjectiveHold(close)), "wave-first")
+	-- The lone pick: a held objective's bot is left out even when nobody else can come within 20 s.
+	local function ids(pool)
+		local list = {}
+		for _, entry in ipairs(pool) do
+			list[#list + 1] = entry.id
+		end
+		return table.concat(list, ",")
+	end
+	local entries = {
+		{ id = "magnataur", objective = true, objectiveKind = "tormentor", eta = 3 },
+		{ id = "lina", eta = R.LONE_OBJECTIVE_ETA + 10 },
+	}
+	T.eq(ids((R.LoneObjectivePool(entries))), "magnataur,lina", "not held: as before")
+	T.eq(ids((R.LoneObjectivePool(entries, { roshan = true }))), "magnataur,lina", "another objective held")
+	local pool, skipped = R.LoneObjectivePool(entries, { tormentor = true })
+	T.eq(ids(pool), "lina")
+	T.eq(skipped, 1)
+end)

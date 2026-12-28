@@ -220,6 +220,34 @@ function itemCastRanges(folder) {
 	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
 }
 
+// npc_abilities.txt: AbilityValues keys of non-hero abilities that the code reads, written as AbilityValue[name][key]
+// (#388: the Tormentor's shield, for the defend objective hold). Set here, next to its reader, so other branches'
+// MANIFEST entries merge cleanly.
+MANIFEST.abilityValue = {
+	miniboss_unyielding_shield: [
+		"damage_absorb",
+		"absorb_bonus_per_interval",
+		"regen_per_second",
+		"regen_bonus_per_interval",
+	],
+};
+
+// AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability.
+function abilityValueTable(game) {
+	const out = {};
+	for (const [name, keys] of Object.entries(MANIFEST.abilityValue)) {
+		const ability = game.abilities[name];
+		if (!ability) throw new Error("npc_abilities.txt has no " + name);
+		const values = abilityValues(ability, new RegExp("^(?:" + keys.join("|") + ")$"));
+		for (const key of keys) {
+			if (values[key] === undefined) throw new Error(name + " has no number for " + key);
+		}
+		delete values[MANIFEST.ability.castRangeKey];
+		out[name] = values;
+	}
+	return out;
+}
+
 function abilityNames(game) {
 	const names = new Set(MANIFEST.ability.extra);
 	for (const hero of Object.values(game.heroes)) {
@@ -354,6 +382,19 @@ function render(folder, data, stats) {
 		"\treturn atLevel(GameValues.ItemRange[itemName], level)",
 		"end",
 		"",
+		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
+		"-- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).",
+		...luaAssign("AbilityValue", data.abilityValue),
+		"",
+		"-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.",
+		"function GameValues.Value(abilityName, key, level)",
+		"\tlocal ability = GameValues.AbilityValue[abilityName]",
+		"\tif ability == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\treturn atLevel(ability[key], level)",
+		"end",
+		"",
 		"-- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose",
 		'-- reach is an AbilityValues key such as "range"); 0 for a no-target or self skill that lists 0.',
 		"function GameValues.CastRange(abilityName, level)",
@@ -381,7 +422,12 @@ function render(folder, data, stats) {
 function generate(folder) {
 	const game = loadGame(folder);
 	const stats = { unresolved: [], empty: 0, count: 0 };
-	const data = { tower: towerTable(game.units), ability: abilityTable(game, stats), item: itemTable(game) };
+	const data = {
+		tower: towerTable(game.units),
+		ability: abilityTable(game, stats),
+		item: itemTable(game),
+		abilityValue: abilityValueTable(game),
+	};
 	stats.count = Object.keys(data.ability).length;
 	return { text: render(folder, data, stats), data, stats };
 }

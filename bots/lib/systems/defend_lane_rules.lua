@@ -420,6 +420,9 @@ end
 --   speed       its move speed
 --   tpReady     its TP is ready. In a kill window a pusher's TP does not count: the window holds it (`wipe-tp-hold`)
 --   roshan      the bot is in the Roshan mode or committed to the take
+--   objectiveHold  the objective hold keeps the bot on Roshan / the Tormentor (2026-12-28, Q18 / Q25: no visible enemy
+--               hero with a threatened rim's wave, and the objective dies before that wave takes a building;
+--               bots/lib/systems/objective_hold.lua)
 --   retreating  the bot is in the retreat mode
 --   enemyHalf   the bot is nearer the enemy Ancient than ours
 --   heroesNear  enemy heroes seen within BASE_SKIP_FIGHT_RADIUS of the bot
@@ -428,6 +431,8 @@ end
 --   latch       the bot's last skip { lane, why, at } (nil: none), now the game time
 -- Enemy heroes at a rim or the Ancient losing HP pull everyone: no skip. Else, with a threatened rim:
 --   roshan      never take a bot off Roshan
+--   objective   a bot the objective hold keeps (game 279 t=2224: a Tormentor take broken by a 10-creep wave). Not
+--               latched: the hold's own read keeps it from flipping, and the bot is free for the rim once it ends
 --   fight       a bot fighting enemy heroes in the enemy half (any mode but retreat) stays in the fight. The radius is
 --               the push's enemy count (push.lua, 1600): game 132 read huskar 1185 and bex 1159 from muerta
 --   far         no threatened rim reachable within its threat time (WaveEta for an "early" or "pushed" rim, 0 for a
@@ -466,6 +471,8 @@ function DefendLaneRules.BaseAssignSkip(s)
 	local why = nil
 	if s.roshan then
 		why = "roshan"
+	elseif s.objectiveHold then
+		return true, "objective", bestRim.lane, bestEta, bestThreat, nil
 	elseif s.enemyHalf and not s.retreating and (s.heroesNear or 0) > 0 then
 		why = "fight"
 	elseif not inTime then

@@ -530,9 +530,12 @@ end
 -- left: pick=none); an objective bot is left out while another bot that is neither and not retreating arrives within
 -- LONE_OBJECTIVE_ETA seconds (20 s, a choice: the creeps hit a T3 / T4 for about that long before a second wave).
 -- Returns the entries the pick may choose from and how many were left out.
+-- 2026-12-28 (Q18): held = { [objectiveKind] = true } for an objective the hold read keeps its bots on
+-- (DefendForecastRules.ObjectiveHold: the objective dies before the wave takes a building); an objective bot
+-- (entry.objectiveKind "roshan" | "tormentor") of a held objective is left out even when nobody else can come.
 DefendForecastRules.LONE_COMMIT_DESIRE = 0.9
 DefendForecastRules.LONE_OBJECTIVE_ETA = 20
-function DefendForecastRules.LoneObjectivePool(entries)
+function DefendForecastRules.LoneObjectivePool(entries, held)
 	local reach = false
 	for _, entry in ipairs(entries) do
 		if
@@ -546,7 +549,8 @@ function DefendForecastRules.LoneObjectivePool(entries)
 	end
 	local pool, skipped = {}, 0
 	for _, entry in ipairs(entries) do
-		if entry.committed or (reach and entry.objective) then
+		local kept = entry.objective and held ~= nil and held[entry.objectiveKind] == true
+		if entry.committed or (reach and entry.objective) or kept then
 			skipped = skipped + 1
 		else
 			pool[#pool + 1] = entry
@@ -1184,6 +1188,156 @@ function DefendForecastRules.Farm(s)
 		return false, "camp"
 	end
 	return true, "farm"
+end
+
+-- The objective hold (maintainer 2026-12-28, Q18: "we should measure the creep wave power (how many creeps/siege, do
+-- the wave has visible enemy hero) and decide whether to send a defender or let our creep wave handle it based on the
+-- roshan remaining kill time"; Q25: "same as point [18], check for creep wave power"). Game 279 at 37:04 (t=2224): all
+-- five Radiant bots were on the Tormentor call (`order=go here=4/5`) when 10 creeps with no hero pushed our mid T3
+-- (`base-assign lane=mid wave=10 ours=6 heroes=0 why=pushed`). The base assignment gave the rim to Magnus, then Sniper,
+-- then Invoker (`base-desire ... 0.00->0.85 why=base-assign was=roshan-tormentor`); they TP'd home and the take fell
+-- apart (`give-up why=declined`). The read (bots/lib/systems/objective_hold.lua) compares two times:
+--   WaveCostTime       how long the wave needs to take the building it walks at, against what defends it
+--   ObjectiveKillTime  how long the hitters need to kill Roshan / the Tormentor
+-- and ObjectiveHold keeps the objective's bots on it when the wave has no visible hero and the objective dies first.
+
+-- A lane creep's kind from its unit name (npc_units.txt: npc_dota_creep_<team>_melee / _ranged, npc_dota_<team>_siege,
+-- the _upgraded (super) and _upgraded_mega (mega) creeps after barracks fall). "melee" | "ranged" | "siege" | "super" |
+-- "mega".
+function DefendForecastRules.CreepKind(name)
+	name = name or ""
+	if string.find(name, "siege", 1, true) ~= nil then
+		return "siege"
+	end
+	if string.find(name, "upgraded_mega", 1, true) ~= nil then
+		return "mega"
+	end
+	if string.find(name, "upgraded", 1, true) ~= nil then
+		return "super"
+	end
+	if string.find(name, "ranged", 1, true) ~= nil then
+		return "ranged"
+	end
+	return "melee"
+end
+
+-- Seconds until a creep wave takes the building it walks at, or math.huge when the read says it never does. s:
+--   walk        seconds until the wave is in attack range of the building
+--   creepHp     the wave's HP, all creeps
+--   buildingDps the wave's damage per second on the building (after the building's armor)
+--   rawDps      the wave's damage per second before armor (what it does to our creeps)
+--   buildingHp  the building's HP now
+--   towerDps    the damage per second of our towers in reach of the building, on the creeps (0 for a barracks alone)
+--   oursHp      our lane creeps' HP at the building; oursDps their damage per second
+-- The model (choices, logged on every objective-hold line so a game can judge it):
+--   1. Our creeps take the wave's hits first: for oursHp / rawDps seconds (at most until the wave is dead) the building
+--      takes nothing, while the tower and our creeps (half their damage on average: they die during it) hit the wave.
+--   2. Then the wave's damage falls as the tower kills its creeps one by one (straight down from its full value to 0
+--      over the time the tower needs for the wave's HP), so the building takes buildingDps * clear / 2 in all. A wave
+--      that does not reach buildingHp that way never takes it.
+function DefendForecastRules.WaveCostTime(s)
+	local walk = math.max(0, s.walk or 0)
+	local creepHp = math.max(0, s.creepHp or 0)
+	local hit = math.max(0, s.buildingDps or 0)
+	local buildingHp = math.max(1, s.buildingHp or 1)
+	if creepHp <= 0 or hit <= 0 then
+		return math.huge
+	end
+	local tower = math.max(0, s.towerDps or 0)
+	local absorb = 0
+	local left = creepHp
+	local oursHp = math.max(0, s.oursHp or 0)
+	local rawDps = math.max(0, s.rawDps or 0)
+	if oursHp > 0 and rawDps > 0 then
+		local defence = tower + math.max(0, s.oursDps or 0) / 2
+		absorb = oursHp / rawDps
+		if defence > 0 then
+			absorb = math.min(absorb, creepHp / defence)
+		end
+		left = creepHp - defence * absorb
+		if left <= 0 then
+			return math.huge
+		end
+	end
+	local waveHit = hit * left / creepHp
+	if tower <= 0 then
+		return walk + absorb + buildingHp / waveHit
+	end
+	local clear = left / tower
+	local total = waveHit * clear / 2
+	if total < buildingHp then
+		return math.huge
+	end
+	local fall = clear * (1 - math.sqrt(math.max(0, 1 - 2 * buildingHp / (waveHit * clear))))
+	return walk + absorb + fall
+end
+
+-- Seconds until the hitters take pool (Roshan's HP, the Tormentor's shield) down to 0, or math.huge when they never do.
+-- hitters: { { eta = seconds until it hits, dps = its damage per second on the objective }, ... }; regen: the
+-- objective's HP (shield) regained per second. Each hitter starts on its eta.
+function DefendForecastRules.ObjectiveKillTime(pool, regen, hitters)
+	local left = math.max(0, pool or 0)
+	if left <= 0 then
+		return 0
+	end
+	regen = math.max(0, regen or 0)
+	local list = {}
+	for _, hitter in ipairs(hitters or {}) do
+		if (hitter.dps or 0) > 0 then
+			list[#list + 1] = { eta = math.max(0, hitter.eta or 0), dps = hitter.dps }
+		end
+	end
+	table.sort(list, function(a, b)
+		return a.eta < b.eta
+	end)
+	local now, rate = 0, 0
+	for _, hitter in ipairs(list) do
+		local span = hitter.eta - now
+		local net = rate - regen
+		if span > 0 then
+			if net > 0 and net * span >= left then
+				return now + left / net
+			end
+			left = math.min(math.max(0, pool), left - net * span)
+		end
+		now = math.max(now, hitter.eta)
+		rate = rate + hitter.dps
+	end
+	local net = rate - regen
+	if net <= 0 then
+		return math.huge
+	end
+	return now + left / net
+end
+
+-- Keep the objective's bots on it? s: { heroes = visible enemy heroes with the wave, kill = ObjectiveKillTime (nil:
+-- unknown), cost = WaveCostTime, held = this objective held for this wave on the last read }. Returns hold, why:
+--   false "heroes"    an enemy hero is with the wave (the defence as today)
+--   false "unknown"   the kill time could not be read (the objective unseen, no hitter): as today
+--   false "slow-take" the take needs more than OBJECTIVE_HOLD_MAX seconds: too far ahead to trust
+--   false "wave-first" the wave takes the building first (kill + OBJECTIVE_HOLD_MARGIN over the cost; a held objective
+--                     keeps holding until kill passes the cost itself, so the verdict does not flip every second)
+--   true  "hold"      the objective dies before the wave takes a building
+-- OBJECTIVE_HOLD_MARGIN (5 s) and OBJECTIVE_HOLD_MAX (60 s, the Roshan mode's own longest kill time) are choices.
+DefendForecastRules.OBJECTIVE_HOLD_MARGIN = 5
+DefendForecastRules.OBJECTIVE_HOLD_MAX = 60
+function DefendForecastRules.ObjectiveHold(s)
+	if (s.heroes or 0) > 0 then
+		return false, "heroes"
+	end
+	local kill = s.kill
+	if kill == nil then
+		return false, "unknown"
+	end
+	if kill > DefendForecastRules.OBJECTIVE_HOLD_MAX then
+		return false, "slow-take"
+	end
+	local cost = s.cost or math.huge
+	local margin = s.held and 0 or DefendForecastRules.OBJECTIVE_HOLD_MARGIN
+	if kill + margin > cost then
+		return false, "wave-first"
+	end
+	return true, "hold"
 end
 
 return DefendForecastRules

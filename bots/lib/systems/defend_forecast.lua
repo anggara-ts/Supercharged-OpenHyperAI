@@ -66,6 +66,9 @@ local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rule
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
 local ValueSpells = require(GetScriptDirectory() .. "/lib/data/defend_value_spells")
 local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
+-- 2026-12-28 (Q18 / Q25): the objective hold (a creep wave does not pull bots off Roshan / the Tormentor when the
+-- objective dies before the wave takes a building).
+local ObjectiveHold = require(GetScriptDirectory() .. "/lib/systems/objective_hold")
 local BotMode, Lane, Tower, Barracks = Dota.BotMode, Dota.Lane, Dota.Tower, Dota.Barracks
 
 local LANES = { Lane.Top, Lane.Mid, Lane.Bot }
@@ -355,6 +358,11 @@ local function ReadPush(team, enemyTeam, members, sentIds)
 	return push
 end
 
+-- defend.lua's base assignment (basePushWindow.Skip): the objective hold keeps this Tormentor bot off every threatened
+-- rim (ObjectiveHold.ForRims; base-assign-skip why=objective).
+function DefendForecast.ObjectiveHoldRims(member, rims)
+	return ObjectiveHold.ForRims(member, rims)
+end
 -- The defender value of a hero now: a wave-clear / area-disable spell it has learned, off cooldown, with the mana.
 -- Cached a second per hero. Returns { clear, disable, clearSpell, disableSpell }.
 function DefendForecast.BotValue(unit)
@@ -1820,6 +1828,8 @@ end
 -- Game 276: a bot in a live Roshan call is never named, one at Roshan / the Tormentor only when nobody else arrives
 -- within 20 s (Rules.LoneObjectivePool, objective=), and a pick whose TP went unused is read again at once
 -- (Rules.LoneRepick, repick=tp-unused); the lanes that share a spot print its line once (LoneLine).
+-- 2026-12-28 (Q18): one at Roshan / the Tormentor is never named while the objective hold keeps it there (the objective
+-- dies before the spot's wave takes a building: bots/lib/systems/objective_hold.lua, held=<objective> on the line).
 -- Returns true when that is this bot, and the pool kind ("rim" | "free" | "all"). Log: [SHy-DEFEND] lone-pick on change
 -- (pick=none when nobody may be named), with pool= assigned= sent= hurt= there= (the bots left out).
 local LonePickRead
@@ -2174,6 +2184,7 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				committed = now - (member._roshDesireAt or -999) <= 1
 					and (member._roshDesireNow or 0) >= Rules.LONE_COMMIT_DESIRE,
 				objective = OBJECTIVE_MODES[mode] == true,
+				objectiveKind = mode == BotMode.Roshan and "roshan" or (OBJECTIVE_MODES[mode] and "tormentor" or nil),
 			}
 		end
 		-- Game 242: the spot rim's own bots, else only the bots the base assignment and the forecast leave free
@@ -2183,18 +2194,39 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 		-- Game 276: a bot in a live Roshan call is not named, one at Roshan / the Tormentor only when no other bot
 		-- arrives within Rules.LONE_OBJECTIVE_ETA (objective= the bots left out). The rim's own bots are the
 		-- assignment's (it keeps and TPs them), so a rim pick is not filtered.
+		-- 2026-12-28 (Q18): the objective hold keeps the bots of an objective that dies before this spot's wave takes a
+		-- building out of the pick, even when nobody else can come (ObjectiveHold.ForSpot; held= on the line).
 		skipped.objective = 0
+		local heldText = ""
 		if poolKind ~= "rim" then
-			list, skipped.objective = Rules.LoneObjectivePool(list)
+			local kinds, anyKind = {}, false
+			for _, entry in ipairs(list) do
+				if entry.objective and entry.objectiveKind ~= nil then
+					kinds[entry.objectiveKind], anyKind = true, true
+				end
+			end
+			local held = anyKind and ObjectiveHold.ForSpot(loc, tag, kinds) or nil
+			if held ~= nil then
+				local names = {}
+				for kind in pairs(held) do
+					names[#names + 1] = kind
+				end
+				table.sort(names)
+				if #names > 0 then
+					heldText = " held=" .. table.concat(names, ",")
+				end
+			end
+			list, skipped.objective = Rules.LoneObjectivePool(list, held)
 		end
 		local poolText = string.format(
-			" pool=%s assigned=%d sent=%d hurt=%d there=%d objective=%d",
+			" pool=%s assigned=%d sent=%d hurt=%d there=%d objective=%d%s",
 			poolKind,
 			skipped.assigned,
 			skipped.sent,
 			skipped.hurt,
 			skipped.there,
-			skipped.objective
+			skipped.objective,
+			heldText
 		)
 		-- The spot rim's bots (pick=rim): the assignment keeps and TPs them; the pick only names the nearest, with no
 		-- hold, value pick or TP of its own, and a rim pick is no previous pick for the hold.
