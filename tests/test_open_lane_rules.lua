@@ -420,6 +420,88 @@ T.test("open lane: with 4 dead long enough to take the T4s a done lane stays on 
 	T.eq(R.Pick(s), 1)
 end)
 
+-- A creepless T3 (creeps900 0) needs the group able to take it (the maintainer, 2026-12-28: "agree to your idea for
+-- creepless t3"): OpenLaneRules.T3TakeOk, #327's tower damage check, no backdoor regen (our creeps in their base keep it
+-- off). Fails: a back-off, unless the T4 dead window holds first. With creeps near the T3 it is not read.
+T.test("open lane: a creepless T3 switch needs the group to take it, else T4 window or back-off", function()
+	local R = rules()
+	-- Five heroes at 550/s after its armour: 2500 / 550 = 4.5 s, 85/s of its hits over 5 = 77 each, under 0.6 x 2000.
+	local strong = { towerHp = 2500, groupDps = 550, heroes = 5, towerDps = 85, health = 2000 }
+	local ok, fallSecs, taken = R.T3TakeOk(strong)
+	T.eq(ok, true)
+	T.near(fallSecs, 4.55, 0.01)
+	T.near(taken, 77.3, 0.1)
+	-- Two heroes at 75/s (the group damage #327's hold read in game 301): 33 s, 1417 each, over 0.6 x 1000.
+	local weak = { towerHp = 2500, groupDps = 75, heroes = 2, towerDps = 85, health = 1000 }
+	T.eq(R.T3TakeOk(weak), false)
+	T.eq(R.T3TakeOk({ towerHp = 2500, groupDps = 0, heroes = 3, towerDps = 85, health = 2000 }), false, "no damage")
+	T.eq(R.T3TakeOk(nil), false)
+	local top = lane("t3", { dist = 1888 })
+	top.creeps900, top.take = 0, strong
+	local s = { current = 2, trigger = "lane-done", atHg = 5, lanes = { top, lane(nil), lane(nil) }, enemyT4 = true }
+	s.creepsHg = 1
+	T.eq(R.Pick(s), 1, "the group takes it: the switch goes")
+	top.take = weak
+	local pick, why = R.Pick(s)
+	T.eq(pick, nil)
+	T.eq(why, "t3-no-creeps-damage")
+	T.eq(select(2, R.BackOff("lane-done", why, { aliveThem = 3, windowOn = false })), "back-off")
+	T.eq(select(2, R.BackOff("lane-done", why, { aliveThem = 2, windowOn = false })), "enemy-few", "the usual stay")
+	-- 4+ dead long enough for the T4s: the T4 first (before any candidate).
+	s.t4Window = R.T4DeadWindow({ dead = 4, nthLeft = 40, t4Hp = 4304, dps = 2367 / 5, covered = 2 })
+	T.eq(select(2, R.Pick(s)), "t4-dead-window")
+	s.t4Window = nil
+	-- No creeps in their base answers first; creeps near the T3: the take is not read.
+	s.creepsHg = 0
+	T.eq(select(2, R.Pick(s)), "no-creeps-in-base")
+	s.creepsHg = 3
+	top.creeps900 = 1
+	T.eq(R.Pick(s), 1, "creeps at the T3: as before")
+end)
+
+-- Headless game 305 (build 46143ff) t=2897: in a wipe window (advantage-push dead=5 at 2895, respawnLeft=7, dead3 by
+-- 2903) the window switched 2 -> 3 to the bot T3 (creeps900 1, creepsHg 9). The T4s: hpLeft 5866 with the Ancient's 666,
+-- dmg5s 1678 (base-first-check t=2900, need=23 window=16). The 4th respawn about 6 s away: 5200 / 335.6 + 6 = 21.5 s >
+-- 0.75 x 6, so the T4 window does not hold and the switch goes.
+T.test("open lane: a wipe whose 4th respawn is near does not keep a done lane on its T4s (game 305 t=2897)", function()
+	local R = rules()
+	local window = R.T4DeadWindow({ dead = 4, nthLeft = 6, t4Hp = 5866 - 666, dps = 1678 / 5, covered = 2 })
+	T.eq(window.stay, false)
+	T.eq(window.why, "short")
+	T.near(window.t4Secs, 21.5, 0.1)
+	local bot3 = lane("t3", { dist = 2134 })
+	bot3.creeps900 = 1
+	local s = { current = 2, trigger = "lane-done", atHg = 4, lanes = { lane(nil), lane(nil), bot3 }, enemyT4 = true }
+	s.creepsHg, s.t4Window = 9, window
+	T.eq(R.Pick(s), 3)
+	-- The same wipe 5 s earlier with long timers (wisp 50 s, invoker 65 s): 4 left for 40 s holds the T4s.
+	s.t4Window = R.T4DeadWindow({ dead = 5, nthLeft = 40, t4Hp = 5200, dps = 1678 / 5, covered = 2 })
+	T.eq(select(2, R.Pick(s)), "t4-dead-window")
+end)
+
+-- Headless game 305 (build 46143ff) t=3113: Sniper's Glyph ended the switch to goodguys_range_rax_bot 3 s after it was
+-- made (open-lane-end why=protected). A Glyph is logged, not protection: the push waits it out.
+T.test("open lane: a Glyph does not count as protection (game 305 t=3113)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	local rax = T.stub.newUnit({
+		name = "npc_dota_goodguys_range_rax_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(0, 0, 0),
+		hero = false,
+	})
+	local mods = { modifier_fountain_glyph = true }
+	rax.HasModifier = function(_, name)
+		return mods[name] == true
+	end
+	local read = OpenLane.ProtectionRead(rax)
+	T.eq(read.seen, true)
+	T.eq(read.glyph, true)
+	T.eq(read.on, false, "the Glyph alone")
+	mods.modifier_backdoor_protection_active = true
+	T.eq(OpenLane.ProtectionRead(rax).on, true, "a backdoor read still is")
+end)
+
 -- Game 302 (build f78b641): t=4217 the window switched 2 -> 3 to the bot T3 (dist 1906, atHg 5, creeps900 0); the last
 -- T4 fell at 4218.8 and the window read the fort (window-target why=no-t4), but the switch stood until the strength
 -- window timed out at 4257 (bots between open-lane-walk 1612-2357 and fort-window-skip, the Ancient 1.00 -> 0.36).

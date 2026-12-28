@@ -19,9 +19,9 @@
 -- Reverse Polarity caught it.
 --
 -- Game files (npc_abilities.txt 2026-12-11): tier 3 towers, tier 4 towers and barracks carry
--- `backdoor_protection_in_base` (radius 900, activation_time 15, regen_rate 90). Whether one creep of ours anywhere on
--- their high ground turns it off for every base building is not in the files (unverified): the switch reads the
--- engine's own modifiers on the target building (open_lane.lua) and logs every read, so a game settles it.
+-- `backdoor_protection_in_base` (radius 900, activation_time 15, regen_rate 90). How the base area works is the
+-- maintainer's (CREEP_BASE_RADIUS below). The switch also reads the engine's own modifiers on the target building
+-- (open_lane.lua OpenLane.ProtectionRead) and logs every read.
 local OpenLaneRules = {}
 
 -- At least this many of our living heroes within HG_RADIUS of the enemy fountain: the team "pushed into their high
@@ -29,9 +29,16 @@ local OpenLaneRules = {}
 -- fountain); the T3 rims are inside it.
 OpenLaneRules.MIN_AT_HG = 2
 OpenLaneRules.HG_RADIUS = 5000
--- Our lane creeps, of any lane, within the same radius count as "creeps in their base" (creepsHg=; a lane-done T3
--- switch needs one: OpenLaneRules.Candidate "no-creeps-in-base"). It is the high-ground radius above, so the T3 rims are
--- inside it; how far past a T3 down its lane it reaches is not checked (a wave at the foot of a ramp may count).
+-- Backdoor protection (maintainer, 2026-12-28): "each team has 4 backdoor protection areas: 1 for each t2 tower with
+-- radius of 900, and 1 for the ancient with radius of 4000. lane creep presence in that area disables respective
+-- backdoor protection in that area". So one lane creep of ours within 4000 of their Ancient, from any lane, turns the
+-- base area's protection (and its regen) off for every base building. npc_abilities.txt (2026-12-11)
+-- backdoor_protection_in_base gives radius 900 (activation_time 15, regen_rate 90), which does not match the shared base
+-- area; the maintainer's description is used. Our lane creeps, of any lane, within CREEP_BASE_RADIUS of their Ancient
+-- count as "creeps in their base" (creepsHg=; a lane-done switch to a T3 with no creep of ours at it needs one:
+-- OpenLaneRules.Candidate "no-creeps-in-base"); with no Ancient read, within CREEP_HG_RADIUS of their fountain. The
+-- count comes from the reader's one creep pass per second (open_lane.lua OpenLane.Read), no new scan.
+OpenLaneRules.CREEP_BASE_RADIUS = 4000
 OpenLaneRules.CREEP_HG_RADIUS = 5000
 -- A current target seen at or under this HP ratio is being finished: no switch away from it (a choice).
 OpenLaneRules.FINISH_HP = 0.5
@@ -90,11 +97,12 @@ function OpenLaneRules.Trigger(s)
 end
 
 -- Can a lane take the push from `current`? info: t2Down, kind ("t3": its T3 stands; "rax": T3 down, a barracks
--- stands; nil: none), seen (the target building is in sight now), protected (its backdoor protection or the Glyph read
--- on; only a seen read counts: HasModifier on an unseen unit reads false, global_overrides.lua). trigger:
--- OpenLaneRules.Trigger. creepsHg: our lane creeps in their base, any lane (OpenLaneRules.CREEP_HG_RADIUS; nil: not
--- read). Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open", "unseen", "protected",
--- "no-creeps-in-base").
+-- stands; nil: none), seen (the target building is in sight now), protected (its backdoor protection read on,
+-- not the Glyph; only a seen read counts: HasModifier on an unseen unit reads false, global_overrides.lua). trigger:
+-- OpenLaneRules.Trigger. creepsHg: our lane creeps in their base, any lane (OpenLaneRules.CREEP_BASE_RADIUS; nil: not
+-- read). info.creeps900: our lane creeps within 900 of the target (nil: not read); info.take: the T3 take read
+-- (OpenLaneRules.T3TakeOk; nil: not read). Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open",
+-- "unseen", "protected", "no-creeps-in-base", "t3-no-creeps-damage").
 function OpenLaneRules.Candidate(current, lane, info, trigger, creepsHg)
 	if not OpenLaneRules.IsNeighbour(current, lane) then
 		return false, "not-neighbour"
@@ -115,13 +123,20 @@ function OpenLaneRules.Candidate(current, lane, info, trigger, creepsHg)
 	if info.protected then
 		return false, "protected"
 	end
-	-- A lane-done switch to a T3 needs a creep of ours in their base, from any lane (the maintainer, 2026-12-28: "as long
-	-- as our creeps in enemy base, even if the creeps is from different lane"). None near that T3 is fine (game 301
-	-- t=3181: creeps900=0, creepsHg=1: the switch goes); none in their base at all is not (no switch, the push stays). It
-	-- comes after unseen and protected, which still answer first (both back off: OpenLaneRules.BackOff). A barracks lane
-	-- is not affected (a barracks does not shoot).
-	if info.kind == "t3" and trigger == "lane-done" and creepsHg ~= nil and creepsHg < 1 then
-		return false, "no-creeps-in-base"
+	-- A lane-done switch to a T3 with no creep of ours near it (creeps900 = 0) needs two things (the maintainer,
+	-- 2026-12-28): a creep of ours in their base, from any lane ("as long as our creeps in enemy base, even if the creeps
+	-- is from different lane"; none: no switch, the push stays), and the group able to take it with no creep to deflect
+	-- its hits ("agree to your idea for creepless t3": OpenLaneRules.T3TakeOk; fails: "t3-no-creeps-damage", a back-off
+	-- reason, unless the T4 dead window holds first, OpenLaneRules.Pick). Game 301 t=3181: creeps900=0, creepsHg=1. With
+	-- our creeps near the T3 it goes as before. These come after unseen and protected, which still answer first (both
+	-- back off). A barracks lane is not affected (a barracks does not shoot).
+	if info.kind == "t3" and trigger == "lane-done" and info.creeps900 == 0 then
+		if creepsHg ~= nil and creepsHg < 1 then
+			return false, "no-creeps-in-base"
+		end
+		if info.take ~= nil and not OpenLaneRules.T3TakeOk(info.take) then
+			return false, "t3-no-creeps-damage"
+		end
 	end
 	return true, "ok"
 end
@@ -131,10 +146,17 @@ end
 -- (from the group to the target) }. A barracks lane comes before a T3 lane (one step closer to the Ancient), then the
 -- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", "fort",
 -- "t4-dead-window", or the most telling blocked reason of the neighbours: "protected", then "unseen",
--- "no-creeps-in-base", "t3-not-open", "t2-up", "no-target"). enemyT4: an enemy T4 stands (false: both down; nil: not
+-- "no-creeps-in-base", "t3-no-creeps-damage", "t3-not-open", "t2-up", "no-target"). enemyT4: an enemy T4 stands (false: both down; nil: not
 -- read). creepsHg: OpenLaneRules.Candidate. t4Window: the T4 dead-window read (OpenLaneRules.T4DeadWindow; nil: not read).
-local BLOCK_ORDER =
-	{ protected = 1, unseen = 2, ["no-creeps-in-base"] = 3, ["t3-not-open"] = 4, ["t2-up"] = 5, ["no-target"] = 6 }
+local BLOCK_ORDER = {
+	protected = 1,
+	unseen = 2,
+	["no-creeps-in-base"] = 3,
+	["t3-no-creeps-damage"] = 4,
+	["t3-not-open"] = 5,
+	["t2-up"] = 6,
+	["no-target"] = 7,
+}
 function OpenLaneRules.Pick(s)
 	if s == nil or s.trigger == nil then
 		return nil, "no-trigger"
@@ -201,6 +223,25 @@ function OpenLaneRules.WindowFollow(s)
 		return false, "base-first"
 	end
 	return true, "ok"
+end
+
+-- Can the group take a T3 with no creep of ours near it (no creep to deflect its hits)? The tower damage check the
+-- maintainer kept for switch or back off (#327's LaneSwitchRules.TowerDamageOk, the no-creep window's HP rule): the
+-- heroes that would go bring it down in fallSecs; the tower's hits over that time, shared over them, stay under
+-- T3_HP_SHARE of their mean HP: fallSecs = towerHp / groupDps. No backdoor regen is counted: the check runs only with a
+-- creep of ours in their base, which keeps the base area's protection off (CREEP_BASE_RADIUS above). The walk over is
+-- not counted (the T3 does not hit them on the way). Game data for scale (npc_units.txt 2026-12-11): a T3 has 2500 HP, armour 16, 170-174 damage every
+-- 0.9 s. s: towerHp, groupDps (the group's hits after its armour, per second), heroes, towerDps (its damage per second
+-- on our heroes after their armour, their mean), health (their mean HP). Returns ok, fallSecs (nil: it does not fall),
+-- taken (per hero).
+OpenLaneRules.T3_HP_SHARE = 0.6 -- #327's PushRules.TOWER_NO_CREEP_HP_SHARE
+function OpenLaneRules.T3TakeOk(s)
+	if s == nil or (s.heroes or 0) <= 0 or (s.groupDps or 0) <= 0 then
+		return false, nil, nil
+	end
+	local fallSecs = (s.towerHp or 0) / s.groupDps
+	local taken = (s.towerDps or 0) * fallSecs / s.heroes
+	return taken <= OpenLaneRules.T3_HP_SHARE * (s.health or 0), fallSecs, taken
 end
 
 -- A done lane (its barracks both down: the T4s are open) goes on to the T4s instead of switching to the next lane's T3 or
@@ -290,7 +331,8 @@ end
 -- one chains on (game 284, build be2e58c: both back-offs came with the enemy mostly or all dead, t=2969 alive=5/2 in a
 -- dead3 window and t=3703 alive=5/0 in a dead2 window, and the push rightly went on to the T4s; Dire won at t=3727).
 -- Returns true when it should end, and why ("back-off", or the stay reason).
-local BACK_OFF_WHY = { protected = true, unseen = true, ["t2-up"] = true, ["t3-not-open"] = true }
+local BACK_OFF_WHY =
+	{ protected = true, unseen = true, ["t2-up"] = true, ["t3-not-open"] = true, ["t3-no-creeps-damage"] = true }
 function OpenLaneRules.BackOff(trigger, pickWhy, s)
 	if trigger ~= "lane-done" or BACK_OFF_WHY[pickWhy] ~= true then
 		return false, nil

@@ -10,8 +10,8 @@
 --   ally and no lane can be taken, it waits back from the rim (OpenLane.WaitBackThink).
 --
 -- The backdoor protection is read from the engine on the building (`modifier_backdoor_protection`,
--- `modifier_backdoor_protection_in_base`, `modifier_backdoor_protection_active` and the Glyph, as
--- Push.HasBackdoorProtect), only while we see it: HasModifier on an unseen unit reads false (global_overrides.lua), so
+-- `modifier_backdoor_protection_in_base`, `modifier_backdoor_protection_active`; the Glyph is logged, not counted:
+-- OpenLane.ProtectionRead), only while we see it: HasModifier on an unseen unit reads false (global_overrides.lua), so
 -- an unseen building is "unknown" and never a switch target. Lines (per team unless said):
 --   [SHy-PUSH] open-lane-read lane= building= seen= on= bp= inBase= active= glyph= creeps900= nearCreep= creepsHg= dist=
 --     per base building of a lane whose T2 is down, when a switch is asked with 2+ of ours on their high ground: on a
@@ -19,9 +19,11 @@
 --     on their high ground turn the protection off (the maintainer's "as long as we have creeps in high ground",
 --     unverified).
 --   [SHy-PUSH] open-lane-switch lane= was= src= trigger= target= kind= dist= atHg= creepsHg= creeps900= enemyT4= dead=
---     t4Win= from=   (t4Win: the T4 dead-window read of a lane-done switch, OpenLaneRules.T4DeadWindow; "-" otherwise)
+--     t4Win= take= from=   (t4Win: the T4 dead-window read of a lane-done switch, OpenLaneRules.T4DeadWindow; take:
+--     fallSecs/taken of a T3 with no creep of ours at it, OpenLaneRules.T3TakeOk; "-" otherwise)
 --   [SHy-PUSH] open-lane-skip why= trigger= lane= src= from=   (on a change of why, else every SKIP_LOG_SECONDS; why
---     t4-dead-window adds dead= respawnMin= t4Secs=, why no-creeps-in-base adds creepsHg=)
+--     t4-dead-window adds dead= respawnMin= t4Secs=, why no-creeps-in-base adds creepsHg=, why t3-no-creeps-damage adds
+--     to= tower= towerHp= groupDps= heroes= towerDps= health= fallSecs= taken=: OpenLaneRules.T3TakeOk)
 --   [SHy-PUSH] open-lane-end why=down|protected|timeout|window-end lane= target= held= from=   (once per record)
 --   [SHy-PUSH] open-lane-walk lane= target= dist=   (per bot, every 5s while it walks to the record's building)
 --   [SHy-PUSH] hg-wait-back lane= far= n= dist= rimDist= spot=   (per bot, every 5s while it waits back)
@@ -117,7 +119,12 @@ function OpenLane.LaneTarget(lane)
 	return nil, nil
 end
 
--- The engine's protection read on a building: seen, on (any of the three modifiers or the Glyph), and each one.
+-- The engine's protection read on a building: seen, on (any of the three backdoor modifiers), and each one, with the
+-- Glyph (glyph). A Glyph is not "on": it lasts seconds and the push waits it out (push.lua glyph-wait), so it neither
+-- ends a switch nor refuses one (headless game 305 t=3113: Sniper's Glyph ended the switch to goodguys_range_rax_bot
+-- 3 s after it was made, open-lane-end why=protected, and the strength window with it). The backdoor reads seldom fire:
+-- of 451 seen reads in headless games 280-305, active=yes once (game 290, top T3, creepsHg=0), bp= and inBase= never
+-- (no extra read is added for it; the path stays as it is).
 function OpenLane.ProtectionRead(building)
 	local read = { seen = false, on = false, bp = false, inBase = false, active = false, glyph = false }
 	if not Alive(building) or not building:CanBeSeen() then
@@ -128,7 +135,7 @@ function OpenLane.ProtectionRead(building)
 	read.inBase = building:HasModifier("modifier_backdoor_protection_in_base")
 	read.active = building:HasModifier("modifier_backdoor_protection_active")
 	read.glyph = building:HasModifier("modifier_fountain_glyph")
-	read.on = read.bp or read.inBase or read.active or read.glyph
+	read.on = read.bp or read.inBase or read.active
 	return read
 end
 
@@ -179,13 +186,21 @@ function OpenLane.Read(team, now)
 				end
 				info.dist = total / #group
 			end
+			-- The take read of a seen T3 (OpenLaneRules.T3TakeOk), for a lane-done switch with no creep of ours at it.
+			if kind == "t3" and info.seen and #group >= Rules.MIN_AT_HG then
+				info.take = OpenLane.TakeRead(group, target)
+			end
 		end
 		read.lanes[lane] = info
 	end
 	if fountain ~= nil and read.atHg >= Rules.MIN_AT_HG then
+		-- creepsHg: around their Ancient (OpenLaneRules.CREEP_BASE_RADIUS), else the fountain's high-ground radius.
+		local ancient = GetAncient(enemyTeam)
+		local baseLoc = Alive(ancient) and ancient:GetLocation() or fountain
+		local baseRadius = Alive(ancient) and Rules.CREEP_BASE_RADIUS or Rules.CREEP_HG_RADIUS
 		for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
 			if creep ~= nil and not creep:IsNull() and creep:IsAlive() and IsLaneCreep(creep:GetUnitName() or "") then
-				if GetUnitToLocationDistance(creep, fountain) <= Rules.CREEP_HG_RADIUS then
+				if GetUnitToLocationDistance(creep, baseLoc) <= baseRadius then
 					read.creepsHg = read.creepsHg + 1
 				end
 				for lane = 1, 3 do
@@ -203,6 +218,87 @@ function OpenLane.Read(team, now)
 	end
 	state.read, state.readAt = read, now
 	return read
+end
+
+-- The T3 take read for OpenLaneRules.T3TakeOk: the high-ground group's hits on `target` after its armour (the
+-- engine's GetActualIncomingDamage, else the armour formula, as #327's Push.NoCreepWindowDps) per second, and the
+-- tower's hits on each of them after their armour per second, their mean, with their mean HP.
+function OpenLane.TakeRead(group, target)
+	local take = { towerHp = target:GetHealth(), groupDps = 0, heroes = 0, towerDps = 0, health = 0 }
+	-- Without a read: npc_units.txt (2026-12-11) tier 3: AttackDamageMin/Max 170/174, AttackRate 0.9.
+	local okRaw, towerRaw = pcall(function()
+		return target:GetAttackDamage()
+	end)
+	if not okRaw or type(towerRaw) ~= "number" or towerRaw <= 0 then
+		towerRaw = 172
+	end
+	local okRate, towerRate = pcall(function()
+		return target:GetSecondsPerAttack()
+	end)
+	if not okRate or type(towerRate) ~= "number" or towerRate <= 0 then
+		towerRate = 0.9
+	end
+	for _, member in ipairs(group) do
+		local ok, perSecond = pcall(function()
+			local raw = member:GetAttackDamage() or 0
+			local reduced = target:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+			if type(reduced) ~= "number" or reduced <= 0 then
+				local armor = target:GetArmor() or 0
+				reduced = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+			end
+			return reduced / math.max(0.1, member:GetSecondsPerAttack() or 1)
+		end)
+		if ok and type(perSecond) == "number" and perSecond > 0 then
+			take.groupDps = take.groupDps + perSecond
+			take.heroes = take.heroes + 1
+			take.health = take.health + member:GetHealth()
+			local okIn, incoming = pcall(function()
+				return member:GetActualIncomingDamage(towerRaw, DAMAGE_TYPE_PHYSICAL) / towerRate
+			end)
+			take.towerDps = take.towerDps + ((okIn and type(incoming) == "number") and incoming or 0)
+		end
+	end
+	if take.heroes > 0 then
+		take.health = take.health / take.heroes
+		take.towerDps = take.towerDps / take.heroes
+	end
+	return take
+end
+
+-- The switch line's take=: fallSecs/taken of a T3 with no creep of ours at it (OpenLaneRules.T3TakeOk), else "-".
+function OpenLane.TakeText(info)
+	if info.kind ~= "t3" or info.creeps900 ~= 0 or info.take == nil then
+		return "-"
+	end
+	local _, fallSecs, taken = Rules.T3TakeOk(info.take)
+	local fallText = fallSecs ~= nil and string.format("%.1f", fallSecs) or "-"
+	return fallText .. "/" .. (taken ~= nil and string.format("%.0f", taken) or "-")
+end
+
+-- The numbers of the first T3 that failed its take read (open-lane-skip why=t3-no-creeps-damage).
+function OpenLane.TakeSkipText(read)
+	for lane = 1, 3 do
+		local info = read.lanes[lane]
+		if info.kind == "t3" and info.creeps900 == 0 and info.take ~= nil then
+			local take = info.take
+			local ok, fallSecs, taken = Rules.T3TakeOk(take)
+			if not ok then
+				return string.format(
+					" to=%d tower=%s towerHp=%d groupDps=%.0f heroes=%d towerDps=%.0f health=%.0f fallSecs=%s taken=%s",
+					lane,
+					BuildingName(info.target),
+					take.towerHp or 0,
+					take.groupDps or 0,
+					take.heroes or 0,
+					take.towerDps or 0,
+					take.health or 0,
+					fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+					taken ~= nil and string.format("%.0f", taken) or "-"
+				)
+			end
+		end
+	end
+	return nil
 end
 
 -- [SHy-PUSH] open-lane-read, per base building of a lane whose T2 is down (see the top of the file).
@@ -411,6 +507,8 @@ function OpenLane.Pick(bot, current, targetHp, src)
 				)
 			elseif why == "no-creeps-in-base" then
 				extra = string.format(" creepsHg=%d", read.creepsHg)
+			elseif why == "t3-no-creeps-damage" then
+				extra = OpenLane.TakeSkipText(read)
 			end
 			LogSkip(state, team, why, trigger, current, src, now, bot, extra)
 		end
@@ -429,7 +527,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 	state.skipWhy = nil
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s open-lane-switch lane=%d was=%d src=%s trigger=%s target=%s kind=%s dist=%.0f atHg=%d creepsHg=%d creeps900=%d enemyT4=%s dead=%s t4Win=%s from=%s",
+			"[SHy-PUSH] t=%.0f %s open-lane-switch lane=%d was=%d src=%s trigger=%s target=%s kind=%s dist=%.0f atHg=%d creepsHg=%d creeps900=%d enemyT4=%s dead=%s t4Win=%s take=%s from=%s",
 			now,
 			TeamName(team),
 			lane,
@@ -445,6 +543,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 			YesNo(enemyT4),
 			t4Window ~= nil and tostring(t4Window.dead) or "-",
 			t4Window ~= nil and t4Window.why or "-",
+			OpenLane.TakeText(info),
 			ShortName(bot)
 		)
 	)
