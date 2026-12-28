@@ -525,9 +525,11 @@ end
 -- Not when she is dying faster than the Orb can leave (ttd: her HP over the fastest loss of the last second, the
 -- CORNERED read; nil: not losing HP): under PHASE_FIRST_TTD the shift goes first ("urgent") and the Orb is thrown
 -- from the shift's end (ORB_EXIT_BEFORE_END). Game files 2026-12-11 (npc_dota_hero_puck.txt): Illusory Orb's
--- AbilityCastPoint is 0.1 and Phase Shift's 0.01, but the shift waits for the Orb to leave (cast point + 0.3 for the
--- turn) and then for the hold (PhaseMaxWait, 0.2 or 0.4s): up to 0.8s before the shift order. Headless games 288 and
--- 289 (#36): ttd=0.40 (t=1588), 0.34 (t=2835) and 0.64 (t=2858), the Orb thrown first, dead within 1s with no shift.
+-- AbilityCastPoint is 0.1 and Phase Shift's 0.01, but the shift order waits until the Orb has left (up to its cast
+-- point + 0.3 for the turn), counted from the same start as the hold wait (PhaseMaxWait, 0.2 or 0.4s): the Orb adds
+-- up to 0.3s when the hold comes early, and an Orb that never leaves holds the shift for the whole 0.4s. Headless
+-- games 288 and 289 (#36): ttd=0.40 (t=1588), 0.34 (t=2835) and 0.64 (t=2858), the Orb thrown first, dead within 1s
+-- with no shift.
 -- Returns "thrown" or why not: urgent | rooted | orb-out | orb-down | jaunt-down | - (not an escape shift).
 EscapeRules.PHASE_FIRST_TTD = 1.0
 function EscapeRules.PhaseOrbFirstWhy(escapeShift, orbReady, jauntReady, rooted, orbOut, ttd)

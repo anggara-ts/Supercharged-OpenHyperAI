@@ -723,7 +723,7 @@ T.test("escape rules: what came of a low-HP Phase Shift decision (headless 288/2
 	T.eq(R.LowHpPhaseOutcome(0.13, true, false), "shift", "288 t=2140: the shift went out 0.13s later")
 	T.eq(R.LowHpPhaseOutcome(0.4, false, true), "dead", "288 t=1588: dead at 1589 with no shift")
 	T.eq(R.LowHpPhaseOutcome(0.5, false, false), nil, "still open inside the waits")
-	T.eq(R.LowHpPhaseOutcome(R.LOW_HP_OUTCOME_AFTER, false, false), "no-shift", "289 t=4583: lapsed, Rift first")
+	T.eq(R.LowHpPhaseOutcome(R.LOW_HP_OUTCOME_AFTER, false, false), "no-shift", "1.5s with neither: no-shift")
 	T.eq(R.LowHpPhaseOutcome(3, true, true), "shift", "a shift counts even with a death after it")
 end)
 
