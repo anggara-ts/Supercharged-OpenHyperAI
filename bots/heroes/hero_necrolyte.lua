@@ -156,112 +156,7 @@ local reapersScytheDesire, reapersScytheTarget
 local deathSeekerDesire, deathSeekerTarget
 local hpRatio
 local botTarget
--- [SHy-ETHEREAL] seeker-mods (#13, PR #547): games 276, 289 and 293 had 7 Death Seeker orders and no reader ever saw
--- modifier_necrophos_death_seeker_ethereal. The 7.42 server.dll (2026-12-24 build) names it, next to
--- modifier_death_seeker_out_of_world; the ability's KV block (npc_dota_hero_necrolyte.txt) names no modifier and the
--- datafeed (hero_id=36) has none either. When it applies (flight or landing, 2.5 s ethereal_duration) is not known.
--- For 4 s after a real cast (the cooldown starting: a refused order repeats every think) collect every modifier name
--- on Necrophos and on his target, then print one line, with the think count, so "not on him" and "not sampled" read
--- apart. One line per cast (20 s cooldown).
--- Headless games 296 and 297: 41 windows, seekerAt=- on all, no out_of_world name, and only the 15 windows that had
--- necrolyte_ghost_shroud_active read attack-immune (2 to 94 samples); the other 26 read attackImmune=0 for 4 s. Whether
--- that Ghost Shroud came from Death Seeker or from his own Ghost Shroud cast, and whether each window was a Death Seeker
--- cast at all, the line could not tell. So it also names: seekerCd (Death Seeker's cooldown when the window opened: 20
--- is its own cast, a Death Pulse-sized value would be a shared cooldown), shroudCd (Ghost Shroud's at the start) and
--- shroudCastAt (when its cooldown started inside the window: a plain Ghost Shroud cast), ghostAt (first read of
--- ghost_shroud_active), maxStep (the longest move between two thinks: the flight) and minDist (closest to the target).
-local seekerWatchSecs = 4
-local function AddModifierNames(unit, names)
-	if not Fu.IsUnitValid(unit) then
-		return
-	end
-	for i = 0, unit:NumModifiers() - 1 do
-		local name = unit:GetModifierName(i)
-		if name ~= nil then
-			names[(string.gsub(tostring(name), "^modifier_", ""))] = true
-		end
-	end
-end
-local function ModifierNameList(names)
-	local list = {}
-	for name in pairs(names) do
-		list[#list + 1] = name
-	end
-	table.sort(list)
-	return #list > 0 and table.concat(list, ",") or "-"
-end
-function X.WatchDeathSeeker()
-	local watch = bot._seekerWatch
-	if watch == nil then
-		return
-	end
-	local now = DotaTime()
-	if watch.castAt == nil then
-		local seekerCd = deathSeekerAbility:GetCooldownTimeRemaining()
-		if seekerCd > 0 then
-			watch.castAt = now
-			watch.seekerCd = seekerCd
-			watch.shroudCd = ghostShroudAbility:GetCooldownTimeRemaining()
-			watch.lastShroudCd = watch.shroudCd
-			watch.lastLoc = bot:GetLocation()
-		elseif now > watch.orderAt + 2 then
-			bot._seekerWatch = nil
-			return
-		else
-			return
-		end
-	end
-	if now <= watch.castAt + seekerWatchSecs then
-		watch.samples = watch.samples + 1
-		AddModifierNames(bot, watch.selfMods)
-		AddModifierNames(watch.target, watch.targetMods)
-		if watch.seekerAt == nil and bot:HasModifier("modifier_necrophos_death_seeker_ethereal") then
-			watch.seekerAt = now - watch.castAt
-		end
-		if bot:IsAttackImmune() then
-			watch.attackImmune = watch.attackImmune + 1
-		end
-		if watch.ghostAt == nil and bot:HasModifier("modifier_necrolyte_ghost_shroud_active") then
-			watch.ghostAt = now - watch.castAt
-		end
-		local shroudCd = ghostShroudAbility:GetCooldownTimeRemaining()
-		if watch.shroudCastAt == nil and shroudCd > watch.lastShroudCd + 0.5 then
-			watch.shroudCastAt = now - watch.castAt
-		end
-		watch.lastShroudCd = shroudCd
-		local loc = bot:GetLocation()
-		watch.maxStep = math.max(watch.maxStep, Fu.GetDistance(loc, watch.lastLoc))
-		watch.lastLoc = loc
-		if Fu.IsUnitValid(watch.target) then
-			watch.minDist = math.min(watch.minDist, GetUnitToUnitDistance(bot, watch.target))
-		end
-		return
-	end
-	bot._seekerWatch = nil
-	pcall(
-		print,
-		string.format(
-			"[SHy-ETHEREAL] seeker-mods t=%.0f necrolyte target=%s samples=%d seekerAt=%s attackImmune=%d"
-				.. " seekerCd=%.1f shroudCd=%.1f shroudCastAt=%s ghostAt=%s maxStep=%d minDist=%d mods=%s targetMods=%s",
-			watch.castAt,
-			watch.targetName,
-			watch.samples,
-			watch.seekerAt and string.format("%.1f", watch.seekerAt) or "-",
-			watch.attackImmune,
-			watch.seekerCd,
-			watch.shroudCd,
-			watch.shroudCastAt and string.format("%.1f", watch.shroudCastAt) or "-",
-			watch.ghostAt and string.format("%.1f", watch.ghostAt) or "-",
-			math.floor(watch.maxStep),
-			watch.minDist < 99999 and math.floor(watch.minDist) or -1,
-			ModifierNameList(watch.selfMods),
-			ModifierNameList(watch.targetMods)
-		)
-	)
-end
 function X.SkillsComplement()
-	-- Before the can-not-cast return: the flight may count as one.
-	pcall(X.WatchDeathSeeker)
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -297,19 +192,6 @@ function X.SkillsComplement()
 					hpRatio or 0
 				)
 			)
-		end
-		if bot._seekerWatch == nil then
-			bot._seekerWatch = {
-				orderAt = DotaTime(),
-				target = deathSeekerTarget,
-				targetName = (string.gsub(deathSeekerTarget:GetUnitName(), "npc_dota_hero_", "")),
-				samples = 0,
-				attackImmune = 0,
-				maxStep = 0,
-				minDist = 99999,
-				selfMods = {},
-				targetMods = {},
-			}
 		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(deathSeekerAbility, deathSeekerTarget)
