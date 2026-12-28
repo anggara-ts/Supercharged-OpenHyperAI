@@ -261,7 +261,22 @@ local function LaneEntries(team)
 			}
 		end
 	end
-	return entries
+	-- An enemy T4 only in a dead window that covers the T4s or for a group finishing one (#614, OpenLaneRules.T4Target:
+	-- the maintainer's "we can go t4 if 4 enemies down and death timer is enough to bring towers down"); otherwise it is
+	-- left out, so a T3 with its T2 down or another lane's T2 / T3 wins, and with none no window opens (TickTeam:
+	-- why=t4-dead-window). Read only when a lane's target is a T4; the answer is kept for TickTeam's line (state.t4Pick).
+	local nearestT4 = nil
+	for _, entry in ipairs(entries) do
+		if entry.t4 and (nearestT4 == nil or entry.allyDist < nearestT4.allyDist) then
+			nearestT4 = entry
+		end
+	end
+	if nearestT4 == nil then
+		return entries
+	end
+	local ok, why, read = OpenLane.T4Allowed(GetBot())
+	TeamState(team).t4Pick = { at = DotaTime(), ok = ok, why = why, read = read, target = nearestT4.target }
+	return Rules.DropT4(entries, ok)
 end
 local function DefendPinged()
 	local gameStates = Fu.Utils.GameStates
@@ -651,37 +666,19 @@ local function TickTeam(bot)
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
 	end
-	local pick = nil
-	if ok then
-		local entries = LaneEntries(team)
-		-- An enemy T4 only in a dead window that covers the T4s or for a group finishing one (#614, OpenLaneRules.T4Target:
-		-- the maintainer's "we can go t4 if 4 enemies down and death timer is enough to bring towers down"); otherwise a T3
-		-- with its T2 down or another lane's T2 / T3 wins, and with none no window opens (why=t4-dead-window). Read only
-		-- when a lane's target is a T4. Line: [SHy-PUSH] t4-skip / t4-take src=strength (OpenLane.LogT4).
-		local t4Entry = nil
-		for _, entry in ipairs(entries) do
-			if entry.t4 and (t4Entry == nil or entry.allyDist < t4Entry.allyDist) then
-				t4Entry = entry
-			end
-		end
-		local t4Ok, t4Why, t4Read = nil, nil, nil
-		if t4Entry ~= nil then
-			t4Ok, t4Why, t4Read = OpenLane.T4Allowed(bot)
-		end
-		pick = Rules.PickLane(entries, why, t4Ok)
-		if t4Entry ~= nil and (not t4Ok or pick.t4) then
-			OpenLane.LogT4(
-				"strength",
-				t4Ok,
-				t4Why,
-				t4Read,
-				t4Ok and pick.target or t4Entry.target,
-				not t4Ok and pick ~= nil and pick.target or nil,
-				bot
-			)
-		end
-		if pick == nil then
-			ok, why = false, t4Ok == false and "t4-dead-window" or "no-target"
+	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
+	if ok and pick == nil then
+		ok, why = false, "no-target"
+	end
+	-- The T4 read of this pick (LaneEntries, #614): its line, and why=t4-dead-window when the refused T4 was the only
+	-- target. Line: [SHy-PUSH] t4-skip / t4-take src=strength (OpenLane.LogT4).
+	local t4Pick = state.t4Pick
+	if t4Pick ~= nil and t4Pick.at == now and (not t4Pick.ok or (pick ~= nil and pick.t4)) then
+		local taken = pick ~= nil and pick.t4 and pick.target or nil
+		local to = not t4Pick.ok and pick ~= nil and pick.target or nil
+		OpenLane.LogT4("strength", t4Pick.ok, t4Pick.why, t4Pick.read, taken or t4Pick.target, to, bot)
+		if not t4Pick.ok and pick == nil then
+			why = "t4-dead-window"
 		end
 	end
 	if not ok then
