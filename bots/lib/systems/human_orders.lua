@@ -1505,8 +1505,8 @@ local function KeepTormentor(order, tickBot)
 	end
 end
 
--- Nobody can go: which bot says why (Rules.PickRefuser), from Rules.PickResponders' decisions: the nearest bot's reason
--- (dead bots: the first one back), else the nearest bot that has one it can name, else "Too far". A bot busy with
+-- Nobody can go: which bot says why (Rules.PickRefuser), from Rules.PickResponders' decisions: the nearest bot with a
+-- reason it can name (dead bots: the first one back first), its active mode included, else "Too far". A bot busy with
 -- something says what (game 078: "Going Roshan" for a Roshan gather; 2026-12-27: "Farming", "Fighting", ...), with its
 -- lane for a push or defend (Rules.BusyKey).
 local function NearestRefuser(decisions, unitById)
@@ -1530,9 +1530,13 @@ local function NearestRefuser(decisions, unitById)
 	for _, item in ipairs(list) do
 		local d = item.d
 		local lane = type(d.state) == "string" and d.state:match("^busy:%a+%-(%a+)$") or nil
+		if lane == nil and d.mode ~= nil and Rules.BusyKey(d.state) == "busy" then
+			-- Its line names its active mode (Rules.RefuserKey): "Pushing mid" takes the mode's lane.
+			lane = tostring(d.mode):match("^%a+%-(%a+)$")
+		end
 		refusers[#refusers + 1] = {
 			id = d.id,
-			key = Rules.RefuserKey(d.state, d.answer),
+			key = Rules.RefuserKey(d.state, d.answer, d.mode),
 			seconds = d.state == "dead" and item.unit:GetRespawnTime() or nil,
 			lane = LANE_OF[lane or ""] ~= nil and lane or nil,
 		}

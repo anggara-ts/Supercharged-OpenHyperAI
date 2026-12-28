@@ -1150,21 +1150,22 @@ end
 -- whether it is rejected, queued, or followed up"; live game 6ef1f7d, 49:02: a push ping on their bottom barracks,
 -- the nearest bot farmed 11927 away with nothing it could name, nobody spoke while Undying defended top). `refusers`:
 -- the bots nearest first, { id =, key = (Rules.RefuserKey; nil: only far, nothing it can name), seconds =, lane = }.
--- The nearest one says its reason when it has one; else the nearest bot with a reason it can name (not a plain "Can't
--- now"), "Defending top"; else the nearest one says "Too far" (TOO_FAR_KEY). nil: no bot.
+-- The nearest bot with a reason it can name says it (its busy state, a fight, a retreat, low HP, dead, or its active
+-- mode: "Farming", "Defending top"); else the nearest one says "Can't now" when it is near, "Too far" (TOO_FAR_KEY)
+-- when it is far. nil: no bot.
 Rules.TOO_FAR_KEY = "too-far"
 function Rules.PickRefuser(refusers)
 	local nearest = (refusers or {})[1]
 	if nearest == nil then
 		return nil
 	end
-	if nearest.key ~= nil then
-		return nearest
-	end
 	for _, refuser in ipairs(refusers) do
 		if refuser.key ~= nil and refuser.key ~= "busy" then
 			return refuser
 		end
+	end
+	if nearest.key ~= nil then
+		return nearest
 	end
 	return { id = nearest.id, key = Rules.TOO_FAR_KEY }
 end
@@ -1347,12 +1348,22 @@ end
 -- mode it can name says nothing: nil (game 276, t=2802: Earthshaker said "Can't now" to a push ping from 6000 away
 -- while the team pushed that lane, which reads as "no" to a push they were doing; since 2026-12-28 Rules.PickRefuser
 -- then lets another bot name its reason, or says "Too far"). `answer`: its answer from Rules.PickResponders.
+-- `mode`: its active mode's name (human_orders.lua BUSY_MODE_NAMES: farm, team-roam, push-mid, ...) or nil. Only for
+-- the words: a bot whose state names nothing says what its mode does, even when Rules.IsBusy says it is free to go
+-- (live game 6ef1f7d, 56:33: Necrophos farmed 7007 away below the order's desire, `far:7007:farm`, and the ping got
+-- reply=quiet-far; now "Farming"). Who goes is still decided by the state.
 Rules.REFUSER_STATE_KEYS = { dead = true, ["low-hp"] = true, retreat = true, base = true }
-function Rules.RefuserKey(state, answer)
+function Rules.RefuserKey(state, answer, mode)
 	if Rules.REFUSER_STATE_KEYS[state] then
 		return state
 	end
 	local key = Rules.BusyKey(state)
+	if key == "busy" and mode ~= nil then
+		local named = Rules.BusyKey("busy:" .. tostring(mode))
+		if named ~= "busy" then
+			return named
+		end
+	end
 	if key == "busy" and answer == "far" then
 		return nil
 	end

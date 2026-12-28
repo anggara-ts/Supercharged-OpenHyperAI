@@ -731,7 +731,8 @@ T.test("human orders: a refused ping always gets one line (live game 6ef1f7d, 49
 	T.eq(R.PickRefuser({ necro, puck, undying }).id, 2, "the nearest bot with a reason it can name: Undying")
 	T.eq(R.PickRefuser({ necro, puck, undying }).key, "busy-defend", "Defending top")
 	T.eq(R.PickRefuser({ undying, necro }).id, 2, "the nearest says its own")
-	T.eq(R.PickRefuser({ puck, undying }).key, "busy", "the nearest's own line first, as before")
+	T.eq(R.PickRefuser({ puck, undying }).key, "busy-defend", "a named reason before a near bot's Can't now")
+	T.eq(R.PickRefuser({ puck, necro }).key, "busy", "nobody names one: the near bot's Can't now")
 	local far = R.PickRefuser({ necro, puck })
 	T.eq(far.id, 1, "nobody names a reason: the nearest")
 	T.eq(far.key, "too-far", "Too far")
@@ -750,6 +751,34 @@ T.test("human orders: a refused ping always gets one line (live game 6ef1f7d, 49
 	reply, why = R.DangerReply({ moved = {}, pending = 0, defenders = {}, nearest = { id = 4 }, burstReplied = true })
 	T.eq(reply, nil, "its burst spoke already")
 	T.eq(why, "burst")
+end)
+
+-- Live game 6ef1f7d, 56:33-56:36 (t=3393-3396): four pings near their bottom T2 / T3 and the outpost were refused with
+-- reply=quiet-far. The nearest bot, Necrophos (`far:7007:farm`), farmed below the order's desire, so Rules.IsBusy did
+-- not count it as busy; Puck (far, losing a fight) and Bloodseeker (far, retreating) were farther. Now the words name
+-- the active mode: Necrophos says "Farming". Who goes is still decided by the state.
+T.test("human orders: a far bot names its active mode when nobody goes (live game 6ef1f7d, 56:33)", function()
+	local R = rules()
+	T.eq(R.RefuserKey("ok", "far", "farm"), "busy-farm", "far, farming below the order: Farming")
+	T.eq(R.RefuserKey("ok", "far", "team-roam"), "busy-gank", "team roam: Ganking")
+	T.eq(R.RefuserKey("ok", "far", "push-mid"), "busy-push", "a push: Pushing <lane>")
+	T.eq(R.RefuserKey("ok", "far", "something-new"), nil, "a mode with no line: nothing, as before")
+	T.eq(R.RefuserKey("ok", "far", nil), nil, "no mode: nothing, as before")
+	T.eq(R.RefuserKey("retreat", "far", "farm"), "retreat", "its state comes first")
+	T.eq(R.RefuserKey("losing", "far", "farm"), "busy-fight", "a fight comes first")
+	T.eq(R.RefuserKey("busy:defend-top", "far", "farm"), "busy-defend", "its busy state comes first")
+	local refusers = {
+		{ id = 1, key = R.RefuserKey("ok", "far", "farm") },
+		{ id = 2, key = R.RefuserKey("losing", "far", nil) },
+		{ id = 3, key = R.RefuserKey("retreat", "far", nil) },
+	}
+	local refuser = R.PickRefuser(refusers)
+	T.eq(refuser.id, 1, "the nearest, Necrophos")
+	T.eq(refuser.key, "busy-farm", "Farming")
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(Lines.Get("en", refuser.key, "Enigma"), "Farming", "what the player reads")
+	local plan = R.ReplyPlan("push", "refuse", "nobody-free", refuser, { now = 3393 })
+	T.eq(plan[1] ~= nil and plan[1].key, "busy-farm", "said")
 end)
 
 -- Live game 6ef1f7d, 51:43-51:56 (t=3103-3116): ten pings in 13 s near the bottom barracks during a fight at mid (ids
