@@ -209,13 +209,33 @@ local function installHeroState(Fu)
 			or unit:HasModifier("modifier_tidehunter_ravage")
 			or unit:HasModifier("modifier_winter_wyvern_winters_curse_aura")
 	end
+	-- Modifier names (#13): the 7.42 game files (resource/localization/abilities_english.txt, 2026-12-11 extract) have
+	-- a DOTA_Tooltip_ key for each: modifier_ghost_state ("Ghost Form"), modifier_item_ethereal_blade_ethereal
+	-- ("Ether Blast"), modifier_necrolyte_ghost_shroud_active, modifier_pugna_decrepify, and Death Seeker's
+	-- modifier_necrophos_death_seeker_ethereal (the old modifier_necrolyte_death_seeker has no key: a Necrophos in
+	-- Death Seeker's ethereal form read as not ethereal).
+	local deathSeekerLogAt = {}
 	function Fu.IsInEtherealForm(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
+		if unit:HasModifier("modifier_necrophos_death_seeker_ethereal") then
+			local name = unit:GetUnitName()
+			if DotaTime() >= (deathSeekerLogAt[name] or -999) then
+				deathSeekerLogAt[name] = DotaTime() + 5
+				print(
+					string.format(
+						"[SHy-ETHEREAL] t=%.0f %s sees %s ethereal=death_seeker",
+						DotaTime(),
+						GetBot():GetUnitName(),
+						name
+					)
+				)
+			end
+			return true
+		end
 		return unit:HasModifier("modifier_ghost_state")
 			or unit:HasModifier("modifier_item_ethereal_blade_ethereal")
-			or unit:HasModifier("modifier_necrolyte_death_seeker")
 			or unit:HasModifier("modifier_necrolyte_ghost_shroud_active")
 			or unit:HasModifier("modifier_pugna_decrepify")
 	end
