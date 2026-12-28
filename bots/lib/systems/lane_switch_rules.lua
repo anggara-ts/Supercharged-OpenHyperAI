@@ -220,11 +220,14 @@ end
 -- Radiant mid T3 read `towerHp=2413 groupDps=367 fallSecs=6.6` and picked `act=switch-lane lane=3` to the bottom T3
 -- 3093 away; Necrophos followed at fallSecs=6.3; the mid T3 fell at 49:46, the bottom T3 at 60:06). The tower damage
 -- check (maintainer 2026-12-28: "keep the tower damage check for the decision whether to switch lane or back off") reads
--- the held tower first. s: holdFallSecs (the hold's own kill read: towerHp / the group's real hits per second, nil: no
--- hits), damageOk (TowerDamageOk on the held tower), arriveSecs (this bot's walk to the tower's reach: (dist - reach) /
--- move speed, 0 in reach). True: the bot stays and hits the held tower when it passes the check, the group's real hits
--- take it within STAY_FALL_SECONDS and the bot gets there before it falls. Only the hold's own read counts: the check's
--- estimate (checkFallSecs) assumes the group hits, and with nobody hitting it was 20x off (headless game 303, build
+-- the held tower first. s: holdFallSecs (the hold's own kill read: towerHp over the hits the bots at the tower land in
+-- 5 s, nil: none there), damageOk (TowerDamageOk on the held tower), arriveSecs (this bot's walk to the tower's reach:
+-- (dist - reach) / move speed, 0 in reach). True: the bot stays and hits the held tower when it passes the check, the
+-- hold's read takes it within STAY_FALL_SECONDS and the bot gets there before it falls. The stay comes before the out /
+-- hold band (headless game 304, build 46143ff, t=2338-2345: `act=finish-here holdFall=3.7-6.7` walked bots into reach
+-- and the band walked them out, `act=out turn=in-reach`; the mid T3 stayed at 1896 HP and fell at t=2571). Only the
+-- hold's own read counts: the check's estimate (checkFallSecs) assumes the group hits, and with nobody at the tower it
+-- was 20x off (headless game 303, build
 -- f78b641: t=2955 four bots 1889-2011 from the Radiant mid T3 and t=3675 Puck 2244 from the bottom T3 printed
 -- `towerHp=2500 groupDps=0 holdFall=- checkFall=3.5-4.3 act=finish-here`, nobody hit it, Puck's own read 3 s later was
 -- `groupDps=29 fallSecs=84.5`; t=2965 Earthshaker at dist=5488, `checkFall=8.0`, while the window withdrew).

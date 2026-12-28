@@ -446,7 +446,7 @@ end)
 -- 1889-2011 from the Radiant mid T3 (`towerHp=2500 groupDps=0 holdFall=- checkFall=4.3`), t=2965 Earthshaker at
 -- dist=5488 (`checkFall=8.0`, the window withdrawing), t=3675 Puck 2244 from the bottom T3 (`checkFall=3.5`); nobody
 -- hit the tower and Puck's own read 3 s later was `groupDps=29 fallSecs=84.5`.
-T.test("lane switch: finish-here only on the group's real hits (headless game 303 t=2955-3675)", function()
+T.test("lane switch: finish-here only on the hold's own hit read (headless game 303 t=2955-3675)", function()
 	local R = rules()
 	for _, checkFall in ipairs({ 4.3, 8.0, 3.5 }) do
 		T.ok(
@@ -459,6 +459,29 @@ T.test("lane switch: finish-here only on the group's real hits (headless game 30
 	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = 0 }), "in reach")
 	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (2011 - 868) / 300 }), "3.8 s walk")
 	T.ok(not R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (5488 - 868) / 300 }), "15.4 s walk")
+end)
+
+-- Headless game 304 (build 46143ff) t=2338-2345: `act=finish-here holdFall=3.7-6.7` at the Radiant mid T3 (towerHp
+-- 1996-1896) walked the bots into reach, and the out / hold band walked them out again (Bloodseeker `act=out dist=791
+-- reach=868 turn=in-reach`); the T3 stayed at 1896 HP and fell at t=2571. Same at t=2584 (the T4, holdFall=10.0,
+-- Bloodseeker act=out at dist=906) and game 305 t=2913 (the T4 at 1132 HP, Necrophos act=out at dist=854).
+T.test("lane switch: the stay comes before the out / hold band (headless game 304 t=2338-2345)", function()
+	local R = rules()
+	-- The bots in reach (arrive 0) on the hold's reads: they stay and hit the tower.
+	for _, holdFall in ipairs({ 3.7, 4.2, 6.2, 6.7, 10.0, 7.0 }) do
+		T.ok(R.StayHere({ holdFallSecs = holdFall, damageOk = true, arriveSecs = 0 }), "in reach: " .. holdFall)
+	end
+	-- Push.TowerNoCreepHoldThink asks Push.NoCreepStayHere before Push.TowerHoldBand, and the band only without a stay.
+	local src = T.read("bots/lib/systems/push.lua")
+	local think = src:match("function Push%.TowerNoCreepHoldThink%(.-\nend\n")
+	T.ok(think ~= nil, "the hold's think")
+	local stayAt = think:find("Push.NoCreepStayHere(bot, tower, fallSecs)", 1, true)
+	local bandAt = think:find("Push.TowerHoldBand(bot, tower, reach, towerDist)", 1, true)
+	T.ok(stayAt ~= nil and bandAt ~= nil and stayAt < bandAt, "stay before band")
+	T.ok(think:find("if stayAct == nil then\n\t\tbandAct, turn, changedAge = Push.TowerHoldBand(", 1, true) ~= nil)
+	-- The high-ground leave no longer asks it (it ran after the band).
+	local leave = src:match("function Push%.NoCreepLeaveHighGround%(.-\nend\n")
+	T.ok(leave ~= nil and leave:find("NoCreepStayHere", 1, true) == nil, "not in the leave")
 end)
 
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()

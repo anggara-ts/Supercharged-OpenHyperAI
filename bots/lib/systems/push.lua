@@ -9950,8 +9950,20 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 			return false
 		end
 	end
-	local bandAct, turn, changedAge = Push.TowerHoldBand(bot, tower, reach, towerDist)
-	if bandAct == "out" then
+	-- The stay at a tower the group is finishing comes before the out / hold band (headless game 304 t=2338-2345: a
+	-- finish-here bot walked into reach and the band walked it out again, `act=out turn=in-reach`; the mid T3 stayed at
+	-- 1896 HP and fell 225 s later). Push.NoCreepStayHere ran only inside the high-ground leave, after the band.
+	local stayAct, stayExtra = nil, nil
+	if leaveHighGround then
+		stayAct, stayExtra = Push.NoCreepStayHere(bot, tower, fallSecs)
+	end
+	local bandAct, turn, changedAge = nil, nil, nil
+	if stayAct == nil then
+		bandAct, turn, changedAge = Push.TowerHoldBand(bot, tower, reach, towerDist)
+	end
+	if stayAct ~= nil then
+		act, extra = stayAct, stayExtra
+	elseif bandAct == "out" then
 		act = "out"
 		local outTo = reach + Push.TowerHoldRules.BAND_TO
 		local x, y = Push.StepOutPick(bot, tower, outTo, lane)
@@ -9964,7 +9976,7 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). A
 		-- neighbouring lane's open T3 (its T2 down, #614), else down the nearest ramp (Push.NoCreepLeaveHighGround).
 		-- Not after a step-out the window would take the tower for: that bot stands out of reach as before.
-		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing, fallSecs)
+		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	else
 		bot:Action_MoveToLocation(bot:GetLocation())
 		extra = string.format(" farBy=%d", math.floor(farBy or 0))
@@ -10221,16 +10233,11 @@ end
 --   leave-hg     down the ramp nearest the bot (the lane's T3 spot, Push.EnemyT3Info; a lane whose T3 is down first,
 --                so the walk does not cross a standing T3's reach) to PushRules.LeaveHighGroundPoint; a bot already
 --                that far down holds there (act=hold).
-function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing, holdFallSecs)
+function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	-- No switch, no wait and no walk off while the base is the push's (Push.NoCreepBaseBlock, headless game 296).
 	local baseAct, baseExtra = Push.NoCreepBaseBlock(bot, lane, tower)
 	if baseAct ~= nil then
 		return baseAct, baseExtra
-	end
-	-- No switch away from a tower the group is finishing (LaneSwitchRules.StayHere, headless game 299 t=2522).
-	local stayAct, stayExtra = Push.NoCreepStayHere(bot, tower, holdFallSecs)
-	if stayAct ~= nil then
-		return stayAct, stayExtra
 	end
 	if creepsComing then
 		local towerLoc = tower:GetLocation()
@@ -10344,10 +10351,12 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing, holdFallSec
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
 end
 -- The tower damage check reads the held tower first (LaneSwitchRules.StayHere; headless game 299 t=2522, fallSecs=6.6 at
--- the mid T3, switch to the bottom T3 3093 away): when the group's real hits take it within STAY_FALL_SECONDS (the
--- hold's own read; never the check's estimate, headless game 303), this bot gets there before it falls and passes the
--- check on it, the bot hits it (act=finish-here) and no switch is picked or followed. Returns act, extra or nil. The
--- hold's line: tower-no-creep-hold act=finish-here holdFall= arrive= checkFall= taken= share=.
+-- the mid T3, switch to the bottom T3 3093 away): when the hold's own read (Push.TowerLastHitDamage: the hits the bots
+-- at the tower land in TOWER_NO_CREEP_FALL_SECONDS; never the check's estimate, headless game 303) takes it within
+-- STAY_FALL_SECONDS, this bot gets there before it falls and passes the check on it, the bot hits it (act=finish-here)
+-- and no switch is picked or followed. Called by Push.TowerNoCreepHoldThink before the out / hold band (headless game
+-- 304). Returns act, extra or nil. The hold's line: tower-no-creep-hold act=finish-here holdFall= arrive= checkFall=
+-- taken= share=.
 function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 	if holdFallSecs == nil or holdFallSecs > Push.LaneSwitchRules.STAY_FALL_SECONDS or not tower:CanBeSeen() then
 		return nil
