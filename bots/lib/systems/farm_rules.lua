@@ -208,6 +208,20 @@ function FarmRules.IdleHoldEnds(now, startedAt, distance, otherModeDesire, idleD
 	return nil
 end
 
+-- A hurt idle bot goes home (#140, game 092, 37:45-37:58: Puck stood 10 s at 23% HP where she killed Nature's Prophet with
+-- every mode at 0, then the idle fallback walked her to a wave, 4300 from the fountain). Under IDLE_LOW_HP, with no heal
+-- running (healing: a salve, tango, bottle, urn or vessel heal), the idle check fires after IDLE_AFTER_LOW_HP instead of
+-- IDLE_AFTER and the walk goes to our fountain. The 35% is the card's guess, to tune in games.
+FarmRules.IDLE_LOW_HP = 0.35
+FarmRules.IDLE_AFTER_LOW_HP = 3
+function FarmRules.IdleLowHp(hp, healing)
+	return hp ~= nil and hp < FarmRules.IDLE_LOW_HP and not healing
+end
+-- The seconds of idling before the fallback fires.
+function FarmRules.IdleAfter(lowHp)
+	return lowHp and FarmRules.IDLE_AFTER_LOW_HP or FarmRules.IDLE_AFTER
+end
+
 -- Camp keep window: a camp picked less than CAMP_KEEP seconds ago is not swapped for a closer one. A hard
 -- reason (cleared, unsafe, no longer allowed, taken by an ally) switches at once.
 FarmRules.CAMP_KEEP = 5

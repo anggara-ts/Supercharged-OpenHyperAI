@@ -10,6 +10,11 @@
 --   [SHy-LANE] t= <hero> pushed-rune rune= kind=up|spawn eta= dist=   (lane_pushed_rune.lua) once per rune
 --   pushed-out why=under-tower|under-tower-mid (game 185: only with our front in their tower's range and nothing to hit
 --   outside it; mid only while their tower hits our creeps)
+--   #140 (no flip at an edge, lane_pushed_rules.lua): pushed-in carries outFor= (seconds out);
+--   [SHy-LANE] t= <hero> pushed-skip why=enemy-wave|re-out-wait front-to-T1= enemyWave= inAgo=   an outing the old rule
+--   would have started, at most every 5 s per bot;
+--   [SHy-LANE] t= <hero> pushed-hold act=camp|back camp= why=<the held camp's reason> age=   the held act kept over this
+--   think's pick, once per hold
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_pushed_rules")
 local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
@@ -76,14 +81,16 @@ end
 
 -- Enemy lane creeps on our side of their T1 and outside its range (Rules.CreepOutside): inReach within the bot's attack
 -- range + Rules.REACH_PAD, near within Rules.WAVE_NEAR of our lane front.
-local function CreepsOutside(bot, enemyT1, front)
+-- out (#140): already out, so a creep must be clearly outside (Rules.CreepOutside / ReachPad / WaveNear).
+local function CreepsOutside(bot, enemyT1, front, out)
 	local base = Fu.GetTeamFountain()
 	if enemyT1 == nil or base == nil then
 		return 0, 0
 	end
 	local t1Loc = enemyT1:GetLocation()
 	local t1ToBase = Fu.GetLocationToLocationDistance(t1Loc, base)
-	local reach = bot:GetAttackRange() + Rules.REACH_PAD
+	local reach = bot:GetAttackRange() + Rules.ReachPad(out)
+	local nearRadius = Rules.WaveNear(out)
 	local inReach, near = 0, 0
 	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
 		if
@@ -97,12 +104,12 @@ local function CreepsOutside(bot, enemyT1, front)
 					toEnemyT1 = Fu.GetLocationToLocationDistance(loc, t1Loc),
 					toOurBase = Fu.GetLocationToLocationDistance(loc, base),
 					t1ToOurBase = t1ToBase,
-				})
+				}, out)
 			then
 				if GetUnitToLocationDistance(bot, loc) <= reach then
 					inReach = inReach + 1
 				end
-				if front ~= nil and Fu.GetLocationToLocationDistance(loc, front) <= Rules.WAVE_NEAR then
+				if front ~= nil and Fu.GetLocationToLocationDistance(loc, front) <= nearRadius then
 					near = near + 1
 				end
 			end
@@ -186,12 +193,14 @@ end
 -- The camp for the outing: the best by FarmRules.CampScore among the camps that pass here (not reached empty a moment
 -- ago, not pulled or stacked by an ally, near the bot or our T1's rim, not an enemy camp with an enemy hero by it, no
 -- farming ally nearer) and FarmRules.CampAllowed's laning-phase limits read at that distance. Returns camp, info and,
--- when none passes, why for the nearest camp ("<why>:<x,y>:<dist>"; "none": no camp known).
+-- when none passes, why for the nearest camp ("<why>:<x,y>:<dist>"; "none": no camp known), and why the camp held last
+-- think (state.campKey) did not pass (nil: it passed, or none was held).
 local function PickCamp(bot, state, backSpot)
 	local now = DotaTime()
 	local Pull = require(GetScriptDirectory() .. "/lib/systems/lane_pull")
 	local camps, gateDist = {}, {}
 	local nearestWhy, nearestDist = nil, math.huge
+	local heldWhy = nil
 	for _, camp in ipairs(AllCamps()) do
 		local loc = camp.cattr.location
 		local dist = Rules.CampDist(
@@ -221,6 +230,9 @@ local function PickCamp(bot, state, backSpot)
 				end
 			end
 		end
+		if why ~= nil and state.campKey ~= nil and CampKey(camp) == state.campKey then
+			heldWhy = why
+		end
 		if why == nil then
 			camps[#camps + 1] = camp
 			gateDist[camp] = dist
@@ -229,13 +241,13 @@ local function PickCamp(bot, state, backSpot)
 		end
 	end
 	if #camps == 0 then
-		return nil, nil, nearestWhy or "none"
+		return nil, nil, nearestWhy or "none", heldWhy
 	end
 	-- laneCreeps 0: our own pushed wave next to the bot is why it leaves, not a reason to stay.
 	local camp, info = Fu.Site.GetBestNeutralCamp(bot, camps, CampKey, state.campKey, 0, function(c)
 		return gateDist[c]
 	end, Rules.CAMP_DIST)
-	return camp, info, camp == nil and "score" or nil
+	return camp, info, camp == nil and "score" or nil, heldWhy
 end
 
 local function LogOut(bot, state, frontToT1, info, campWhy)
@@ -288,32 +300,48 @@ function X.Think(bot, lane)
 	local mid = lane == LANE_MID
 	local creepsInReach, creepsOut = 0, 0
 	if frontToT1 ~= nil and frontToT1 <= Rules.RETURN_DIST then
-		creepsInReach, creepsOut = CreepsOutside(bot, enemyT1, front)
+		creepsInReach, creepsOut = CreepsOutside(bot, enemyT1, front, state ~= nil)
 	end
+	local inAgo = bot._lanePushedInAt ~= nil and now - bot._lanePushedInAt or nil
+	local enemyWaveToOurT1 = ourT1 ~= nil and NearestEnemyCreepTo(ourT1:GetLocation()) or nil
 	local act, why = Rules.Decide({
 		core = Fu.GetPosition(bot) <= 3,
 		lanePhase = LanePhase(),
 		frontToT1 = frontToT1,
 		out = state ~= nil,
-		enemyWaveToOurT1 = ourT1 ~= nil and NearestEnemyCreepTo(ourT1:GetLocation()) or nil,
+		enemyWaveToOurT1 = enemyWaveToOurT1,
 		lastHit = state == nil and LastHitReady(bot, enemyT1),
 		creepsInReach = creepsInReach,
 		creepsOut = creepsOut,
 		mid = mid,
 		towerHitting = mid and TowerHittingOurCreep(enemyT1),
+		inAgo = inAgo,
 	})
 	if act ~= "out" then
 		if act == "in" then
 			Log(
-				"[SHy-LANE] t=%.0f %s pushed-in why=%s front-to-T1=%s creeps=%d out=%d",
+				"[SHy-LANE] t=%.0f %s pushed-in why=%s front-to-T1=%s creeps=%d out=%d outFor=%.1f",
 				now,
 				HeroName(bot),
 				why,
 				frontToT1 ~= nil and tostring(math.floor(frontToT1)) or "-",
 				creepsInReach,
-				creepsOut
+				creepsOut,
+				state ~= nil and now - (state.since or now) or 0
 			)
 			bot._lanePushed = nil
+			bot._lanePushedInAt = now
+		elseif (why == "enemy-wave" or why == "re-out-wait") and now >= (bot._lanePushedSkipLogAt or -999) then
+			bot._lanePushedSkipLogAt = now + 5
+			Log(
+				"[SHy-LANE] t=%.0f %s pushed-skip why=%s front-to-T1=%s enemyWave=%s inAgo=%s",
+				now,
+				HeroName(bot),
+				why,
+				frontToT1 ~= nil and tostring(math.floor(frontToT1)) or "-",
+				tostring(enemyWaveToOurT1 ~= nil and math.floor(enemyWaveToOurT1) or "-"),
+				inAgo ~= nil and string.format("%.1f", inAgo) or "-"
+			)
 		end
 		return false
 	end
@@ -344,9 +372,35 @@ function X.Think(bot, lane)
 		state.act, state.campKey = "rune", nil
 		return true
 	end
-	local camp, info, campWhy = PickCamp(bot, state, backSpot)
+	local camp, info, campWhy, heldWhy = PickCamp(bot, state, backSpot)
+	-- #140 (game 253 Life Stealer): the camp or the wait held last think stays ACT_HOLD seconds (Rules.KeepAct).
+	local newAct = camp ~= nil and "camp" or "back"
+	if Rules.KeepAct(now, state.act, state.actAt, newAct, heldWhy) then
+		local holdKey = state.act .. ":" .. tostring(state.campKey) .. ":" .. tostring(heldWhy)
+		if holdKey ~= state.holdLogKey then
+			state.holdLogKey = holdKey
+			Log(
+				"[SHy-LANE] t=%.0f %s pushed-hold act=%s camp=%s why=%s age=%.1f",
+				now,
+				HeroName(bot),
+				state.act,
+				tostring(state.campKey or "-"),
+				state.act == "camp" and tostring(heldWhy) or ("camp:" .. CampKey(camp)),
+				now - state.actAt
+			)
+		end
+		if state.act == "camp" then
+			camp, info = state.camp, nil
+		else
+			camp = nil
+		end
+	end
 	if camp ~= nil then
-		state.act, state.campKey, state.why = "camp", CampKey(camp), why
+		if state.act ~= "camp" then
+			state.actAt = now
+			state.holdLogKey = nil
+		end
+		state.act, state.campKey, state.why, state.camp = "camp", CampKey(camp), why, camp
 		LogOut(bot, state, frontToT1, info)
 		local loc = camp.cattr.location
 		if GetUnitToLocationDistance(bot, loc) <= ARRIVE then
@@ -371,7 +425,11 @@ function X.Think(bot, lane)
 		return true
 	end
 	-- No camp passes: wait at our T1's rim on the lane until the wave comes back.
-	state.act, state.campKey, state.why = "back", nil, why
+	if state.act ~= "back" then
+		state.actAt = now
+		state.holdLogKey = nil
+	end
+	state.act, state.campKey, state.why, state.camp = "back", nil, why, nil
 	LogOut(bot, state, frontToT1, nil, campWhy)
 	if backSpot == nil then
 		return false

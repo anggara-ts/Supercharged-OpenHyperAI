@@ -137,3 +137,60 @@ T.test("lane pushed (game 252): a side-lane core does not flip while their wave 
 	T.eq(R.Decide(state({ frontToT1 = 743, creepsOut = 0 })), "out", "no wave of theirs near: out as before")
 	T.eq(R.Decide(state({ out = true, frontToT1 = 743, creepsOut = 0 })), "out", "and it stays out")
 end)
+
+T.test("lane pushed (#140, game 310): no outing starts while their wave is at our T1", function()
+	local R = rules()
+	-- t=574-580 Sniper: `pushed-out` and `pushed-in why=enemy-wave` in turn, 20 pairs in 6 s.
+	local flips, out = 0, false
+	for _ = 1, 10 do
+		local act = R.Decide(state({ out = out, frontToT1 = 500, enemyWaveToOurT1 = 1000 }))
+		local now = act == "out" or (out and act == nil)
+		if now ~= out then
+			flips = flips + 1
+		end
+		out = now
+	end
+	T.eq(flips, 0, "the core stays in lane")
+	local act, why = R.Decide(state({ frontToT1 = 500, enemyWaveToOurT1 = 1400 }))
+	T.eq(act, nil, "inside the start pad (1200 + 300)")
+	T.eq(why, "enemy-wave")
+	T.eq(R.Decide(state({ frontToT1 = 500, enemyWaveToOurT1 = 1600 })), "out", "their wave farther: out")
+	T.eq(R.Decide(state({ out = true, frontToT1 = 500, enemyWaveToOurT1 = 1400 })), "out", "out: the end is still 1200")
+end)
+
+T.test("lane pushed (#140): no new outing for 3 s after one ended", function()
+	local R = rules()
+	local act, why = R.Decide(state({ frontToT1 = 500, inAgo = 1 }))
+	T.eq(act, nil)
+	T.eq(why, "re-out-wait")
+	T.eq(R.Decide(state({ frontToT1 = 500, inAgo = 3 })), "out", "3 s later")
+	T.eq(R.Decide(state({ frontToT1 = 500, inAgo = nil })), "out", "no outing yet")
+end)
+
+T.test("lane pushed (#140, game 253 Earthshaker): a creep at the tower edge cannot start and end an outing", function()
+	local R = rules()
+	local d = { toEnemyT1 = 760, toOurBase = 9000, t1ToOurBase = 9500 }
+	T.ok(R.CreepOutside(d, false), "before an outing: outside at 760, so none starts")
+	T.ok(not R.CreepOutside(d, true), "while out: 760 is not clearly outside, so it does not end it")
+	T.ok(R.CreepOutside({ toEnemyT1 = 900, toOurBase = 9000, t1ToOurBase = 9500 }, true), "900: clearly outside")
+	T.eq(R.ReachPad(false), R.REACH_PAD)
+	T.eq(R.ReachPad(true), R.REACH_PAD - R.EDGE_PAD)
+	T.eq(R.WaveNear(false), R.WAVE_NEAR)
+	T.eq(R.WaveNear(true), R.WAVE_NEAR - R.EDGE_PAD)
+end)
+
+T.test("lane pushed (#140, game 253 Life Stealer): camp and back are kept 3 s", function()
+	local R = rules()
+	T.eq(R.KeepAct(101, "camp", 100, "back", "ally"), true, "an ally read as nearer for a moment: the camp stays")
+	T.eq(R.KeepAct(101, "camp", 100, "back", "hp"), true, "a soft reason")
+	T.eq(R.KeepAct(103, "camp", 100, "back", "ally"), false, "3 s passed")
+	T.eq(R.KeepAct(101, "camp", 100, "back", "empty"), false, "nothing to hit there")
+	T.eq(R.KeepAct(101, "camp", 100, "back", "claimed"), false, "an ally pulls or stacks it")
+	T.eq(R.KeepAct(101, "camp", 100, "back", "enemy"), false, "an enemy hero by it")
+	T.eq(R.KeepAct(101, "camp", 100, "back", nil), false, "the held camp passed (no camp scored) or none was held")
+	T.eq(R.KeepAct(101, "back", 100, "camp", nil), true, "the wait stays 3 s too")
+	T.eq(R.KeepAct(104, "back", 100, "camp", nil), false, "then the camp")
+	T.eq(R.KeepAct(101, "camp", 100, "camp", nil), false, "same act: nothing to keep")
+	T.eq(R.KeepAct(101, nil, nil, "camp", nil), false, "first think of an outing")
+	T.eq(R.KeepAct(101, "rune", 100, "back", nil), false, "after a rune walk")
+end)

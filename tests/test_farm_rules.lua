@@ -403,3 +403,17 @@ T.test("farm camp gate: a caller's laning-phase distance limit (pushed-lane outi
 	camp.laneDist = 2000
 	T.eq((R.CampAllowed(camp)), true, "the outing's own 2000 limit")
 end)
+
+T.test("idle (#140, game 092 Puck at 23% HP): a hurt bot with no heal fires after 3 s", function()
+	local R = rules()
+	T.eq(R.IdleLowHp(0.23, false), true, "23%, no heal")
+	T.eq(R.IdleLowHp(0.23, true), false, "a salve running")
+	T.eq(R.IdleLowHp(0.40, false), false, "40%")
+	T.eq(R.IdleLowHp(nil, false), false, "unread")
+	T.eq(R.IdleAfter(true), R.IDLE_AFTER_LOW_HP)
+	T.eq(R.IdleAfter(false), R.IDLE_AFTER)
+	local state = {}
+	T.eq(R.IdleStep(state, 2266, 0.0, false, nil, R.IdleAfter(true)), false, "start")
+	T.eq(R.IdleStep(state, 2268, 0.0, false, nil, R.IdleAfter(true)), false, "2 s")
+	T.eq(R.IdleStep(state, 2269, 0.0, false, nil, R.IdleAfter(true)), true, "3 s, not 10")
+end)
