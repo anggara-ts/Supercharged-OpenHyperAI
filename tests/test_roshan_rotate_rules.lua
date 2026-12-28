@@ -402,6 +402,31 @@ T.test("TakeTurns: nobody healthy in the take for 1.5s sends the team out (rosh-
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), false, "the leave ends after 20s")
 end)
 
+-- Headless game 309 t=1447-1449: Sniper 611/645, Techies 667/750 (stepped out), Invoker 486/855 and Roshan's target
+-- (855 = 1.75 * 489, his 3s damage to Invoker). The leave waited 1.5s; Invoker died at t=1449.
+T.test("Urgent / TeamLeaveStep: Roshan's dying target starts the leave on the first reading", function()
+	local R = rules()
+	T.eq(R.Urgent(486, 855 / 1.75), true, "Invoker 486 against 489 in 3s: urgent")
+	T.eq(R.Urgent(611, 645 / 1.75), false, "Sniper 611 against 369: under need, not dying")
+	T.eq(R.Urgent(800, 540), false, "800 against 540 (x1.25 = 675): not urgent")
+	T.eq(R.Urgent(486, nil), false, "unknown damage: not urgent")
+	local state, leaving, started = R.TeamLeaveStep(nil, 1447.5, true, true)
+	T.eq(leaving, true, "leaves on the first nobody-healthy reading")
+	T.eq(started, true, "started now")
+	T.ok(state.untilAt ~= nil and state.untilAt > 1447.5, "for LEAVE_SECONDS")
+	local _, notYet = R.TeamLeaveStep(nil, 1447.5, true, false)
+	T.eq(notYet, false, "not urgent: the 1.5s confirm still runs")
+	local _, noLeave = R.TeamLeaveStep(nil, 1447.5, false, true)
+	T.eq(noLeave, false, "someone healthy: urgent alone starts nothing")
+end)
+
+T.test("TakeTurns: game 309, Roshan's dying target sends the team out at the first reading", function()
+	local g = takeTurnsGame({ tbHp = 600, magnusHp = 700 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "Terrorblade 600 against 540 in 3s: the team leaves at once")
+	local line = printedWith("rosh-team-leave why=nobody-healthy")
+	T.ok(line ~= nil and string.find(line, "urgent=yes", 1, true) ~= nil, "the line says urgent=yes")
+end)
+
 T.test("TakeTurns: Roshan at 5% keeps the take even with nobody healthy", function()
 	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700 })
 	g.roshan._hp = 1000

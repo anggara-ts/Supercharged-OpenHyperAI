@@ -9804,7 +9804,7 @@ do
 			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
-		if skipWhy == "dies" or skipWhy == "burst" then
+		if TpHoldRules.SkipHolds(skipWhy) then
 			bot._tpDiesHoldUntil = now + TpHoldRules.DIES_HOLD
 		end
 		if now >= (bot._tpDiesLogAt or -999) then

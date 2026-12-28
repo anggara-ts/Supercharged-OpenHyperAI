@@ -14,7 +14,8 @@
 --   [SHy-ROSH] t= <team> <hero> rosh-leave why= hp= roshHp= ttk= foes=                 (the take is left, and why)
 --   [SHy-ROSH] t= <team> <hero> rosh-turn back hp= out= tank= tankHp=                  (a stepped-out hitter goes back)
 --   [SHy-ROSH] t= <team> <hero> rosh-turn wait why= hp= out= tank=                     (it stays out, and why)
---   [SHy-ROSH] t= <team> <hero> rosh-team-leave why=nobody-healthy hitters= roshHp= ttk= list=hero:hp/need,...
+--   [SHy-ROSH] t= <team> <hero> rosh-team-leave why=nobody-healthy hitters= roshHp= ttk= list=hero:hp/need,... urgent=
+--              (yes: Roshan's target was dying, the leave started on the first such reading)
 --   [SHy-ROSH] t= <team> <hero> rosh-leave why=nobody-healthy hp= until=               (once per hero per team leave)
 --   [SHy-ROSH] t= <team> <hero> rosh-leave-walk step=start|walk|out|cap secs= moved= dist= mode= desire= action=
 --              queued= speed= stun= root= using= casting= channel= roshOn= hp= last=   (each second until out of reach)
@@ -293,7 +294,10 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 	local hitters = {}
 	local names = {}
 	local roshLoc = roshanHandle:GetLocation()
-	local decoy = IsDecoy(Fu, roshanHandle:GetAttackTarget(), team)
+	local roshTarget = roshanHandle:GetAttackTarget()
+	local decoy = IsDecoy(Fu, roshTarget, team)
+	-- Roshan's target is a hitter about to die (RoshanRotateRules.Urgent): a nobody-healthy leave starts at once.
+	local urgent = false
 	-- Coming tanks (RoshanRotateRules.IsComingTank); the nearest one is named in the wait line.
 	local coming = { n = 0 }
 	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
@@ -326,6 +330,9 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 			then
 				local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
 				hitters[#hitters + 1] = { hp = ally:GetHealth(), dmg3s = dmg }
+				if ally == roshTarget and Rules.Urgent(ally:GetHealth(), dmg) then
+					urgent = true
+				end
 				names[#names + 1] = string.format(
 					"%s:%d/%d",
 					ShortName(ally),
@@ -365,7 +372,7 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 	tracks[team] = Rules.NoteHp(tracks[team], now, roshHp)
 	local ttk = Rules.TimeToKill(roshHp, Rules.DropRate(tracks[team], now))
 	local leave, why = Rules.NobodyHealthy(hitters, roshHp, ttk, decoy)
-	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk, coming
+	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk, coming, urgent
 end
 
 -- The walk out of Roshan's reach after a team leave (RoshanRotateRules.LeaveWalkStep; game 261 t=1459: Io stood ~100
@@ -483,7 +490,7 @@ function RoshanRotate.TakeTurns(Fu, unit)
 	-- The team reading, at most every TEAM_READ_EVERY seconds per team, only while this hero is in a take.
 	if seen and inTake and now >= (teamReadAt[team] or -999) then
 		teamReadAt[team] = now + TEAM_READ_EVERY
-		local leave, why, n, list, roshHp, ttk, coming = ReadTeam(Fu, team, roshanHandle, now)
+		local leave, why, n, list, roshHp, ttk, coming, urgent = ReadTeam(Fu, team, roshanHandle, now)
 		-- A healthy ally in Roshan mode on his way (#591, goodnight question 11): the hurt hitters wait for him instead
 		-- of leaving, unless an enemy hero is near the pit.
 		local wait = teamWait[team] or {}
@@ -540,17 +547,18 @@ function RoshanRotate.TakeTurns(Fu, unit)
 			)
 		end
 		wait.active, wait.since, wait.at = waiting, since, now
-		local state, _, started = Rules.TeamLeaveStep(teamLeave[team], now, leave and not waiting)
+		local state, _, started = Rules.TeamLeaveStep(teamLeave[team], now, leave and not waiting, urgent)
 		teamLeave[team] = state
 		if started then
 			Log(
 				unit,
-				"rosh-team-leave why=%s hitters=%d roshHp=%.2f ttk=%s list=%s",
+				"rosh-team-leave why=%s hitters=%d roshHp=%.2f ttk=%s list=%s urgent=%s",
 				why,
 				n,
 				roshHp,
 				TtkText(ttk),
-				list
+				list,
+				urgent and "yes" or "no"
 			)
 		end
 	end

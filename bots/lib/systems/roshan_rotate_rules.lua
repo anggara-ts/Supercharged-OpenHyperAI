@@ -160,6 +160,19 @@ RoshanRotateRules.TURN_MIN_OUT = 1
 RoshanRotateRules.BACK_FACTOR = 1
 -- The team leaves when nobody is healthy for this many seconds (one reading can catch a heal or a lifesteal late) ...
 RoshanRotateRules.LEAVE_CONFIRM = 1.5
+-- ... or at once when Roshan's target is dying (Urgent): its HP is at or under URGENT_FACTOR times his 3s damage to it,
+-- dead in about 3.75s. Headless game 309 t=1447-1449: every hitter was under its need from t=1447, Invoker (Roshan's
+-- target, 486 HP against 489 in 3s) waited out the 1.5s and died in the pit at t=1449 (stun=true). The walk out of his
+-- 150 reach and 350 slam takes 1.2-1.8s at 325 move speed, and one bash stuns 1.65s (npc_abilities.txt roshan_bash,
+-- roshan_slam): 1.25 leaves that time.
+RoshanRotateRules.URGENT_FACTOR = 1.25
+-- Is Roshan's target (hp HP, roshDmg3s his 3s damage to it) about to die? nil damage: unknown, not urgent.
+function RoshanRotateRules.Urgent(hp, roshDmg3s)
+	if hp == nil or roshDmg3s == nil or roshDmg3s <= 0 then
+		return false
+	end
+	return hp <= roshDmg3s * RoshanRotateRules.URGENT_FACTOR
+end
 -- ... and stays off Roshan this long once it leaves: longer than the 15s Roshan-HP memories that keep a take going
 -- (KeepTake's LAST_LOW_AGE, the step-out's roshSeenHp), so a hurt group does not walk straight back in.
 RoshanRotateRules.LEAVE_SECONDS = 20
@@ -306,9 +319,10 @@ function RoshanRotateRules.WaitForTank(leave, coming, foes, since, now)
 end
 
 -- One team's leave state across readings: state = { since =, untilAt = } (nil: none); leave: this reading's
--- NobodyHealthy verdict. A verdict held LEAVE_CONFIRM seconds starts a leave of LEAVE_SECONDS; a running leave is kept
--- to its end whatever the readings. Returns the new state, leaving (bool), started (bool: this reading started it).
-function RoshanRotateRules.TeamLeaveStep(state, now, leave)
+-- NobodyHealthy verdict; urgent: Roshan's target is dying (Urgent). A verdict held LEAVE_CONFIRM seconds, or an urgent
+-- one at once, starts a leave of LEAVE_SECONDS; a running leave is kept to its end whatever the readings. Returns the
+-- new state, leaving (bool), started (bool: this reading started it).
+function RoshanRotateRules.TeamLeaveStep(state, now, leave, urgent)
 	state = state or {}
 	if state.untilAt ~= nil and now < state.untilAt then
 		return state, true, false
@@ -319,7 +333,7 @@ function RoshanRotateRules.TeamLeaveStep(state, now, leave)
 		return state, false, false
 	end
 	state.since = state.since or now
-	if now - state.since >= RoshanRotateRules.LEAVE_CONFIRM then
+	if urgent or now - state.since >= RoshanRotateRules.LEAVE_CONFIRM then
 		state.untilAt = now + RoshanRotateRules.LEAVE_SECONDS
 		state.since = nil
 		return state, true, true
