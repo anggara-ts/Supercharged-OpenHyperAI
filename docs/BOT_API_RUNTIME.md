@@ -93,13 +93,15 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
     - An invisible enemy is listed with `CanBeSeen()` true and its HP read while its age keeps growing: game 276, Invoker at 38 s inside his Ghost Walk (his own log shows the walk), and 22 of 49 lines on a human Weaver within 2 s of a bot's sentry or dust line on him (Shukuchi). Whether a reveal was on him at those moments is not known.
     - So `fog_fight.lua` samples a lone unit up to 0.5 s of age only when its invisible read is false and it stands near the last-seen spot. Whether `IsInvisible()` answers on an enemy handle is not confirmed yet (`invis=` on the track-pick lines).
   - **An enemy Bramble Maze is visible to the bot API** (#310, `[SHy-BRAMBLE] probe` lines, two games with an enemy Dark Willow): about a second after the cast, `GetUnitList(UNIT_LIST_THINKERS)` holds 6-9 units named `thinker` within 700 of the cast spot (the datafeed says 8 brambles, `placement_count`), and `GetAvoidanceZones()` lists 5-7 zones near it. The enemy lists (`UNIT_LIST_ENEMIES`, `UNIT_LIST_ENEMY_OTHER`) show no bramble unit, and no listed unit near the spot carries `modifier_dark_willow_bramble_maze`. Not checked: that each zone or thinker is one bramble, and whether a zone goes away when its bramble roots someone. Bots still walked onto grown brambles 3-10s after the cast, so whatever moved them did not keep out of these zones (which mode it was is not logged yet; unverified for Valve's retreat). The bots use the cast spot from the cast callback instead (`bots/lib/systems/maze_avoid.lua`).
-- **`GetAssignedLane()` can name a lane the bot does not lane in** (#448). Io as Radiant position 5 lanes bottom (our
-  laning mode sends positions 1 and 5 there), but her engine lane reads mid: in games 306-318 every `[SHy-LANE] burst-back`
-  of hers aimed `line` with `laneDist=5800-7150` (the distance from the mid lane path), and her `lh-prep ... front=` (our
-  lane front of `GetAssignedLane()`) read 7600 at the median against 400-700 for every other laner. Sniper on the same
-  lane read `laneDist=0 aim=lane`. Why the engine gives her mid is unverified (the global override passes the engine's
-  answer through). Lane code reads the laning mode's own lane (`botLane`, `bot._coverLane`) and falls back to
-  `GetAssignedLane()` only without one.
+- **`GetAssignedLane()` can name a lane the bot does not lane in** (#448). Io as position 5 lanes in the safelane (our
+  laning mode sends positions 1 and 5 there), but `[SHy-TP] ... posLane=bot engineLane=mid` (`GetAssignedLane()` read at a
+  TP) shows mid in most games from 195 to 318. It read bot in some games (255, 256, 260, 262-265 and others), and as Dire
+  she read mid in games 266, 268 and 269. Elder Titan showed the same in games 191, 192 and 199; every other hero's
+  engine lane matched its position lane. In games 306-318 every `[SHy-LANE] burst-back` of hers aimed `line` with
+  `laneDist=5800-7150`, and her `lh-prep ... front=` read 7600 at the median against 400-700 for every other laner.
+  Whether our `UpdateLaneAssignments()` table or the engine gives her mid is unverified: `[SHy-ROLE] lanes` (hero_selection.lua)
+  prints the table handed to the engine so the next game can tell. Lane code reads the laning mode's own lane (`botLane`,
+  `bot._coverLane`) and falls back to `GetAssignedLane()` only without one.
 - **No respawn time for a dead enemy hero.** `GetRespawnTime()` is a unit method, and asking it on the enemy handle found in `GetUnitList(UNIT_LIST_ENEMY_HEROES)` (or finding no handle) never gave a value: in games 066 and 067 every enemy death (77 of 77) logged `[SHy-FIGHT] ... death <hero> respawn=30s known=false` (the 30s fallback). `IsHeroAlive(pid)` does flip back at the respawn. Own heroes' respawns ran 12-30s early and 70-125s late (`[SHy-DEATH] ... respawned=`). `bots/lib/systems/kill_window.lua` (#12) now learns the respawn time per level from our own deaths (`GetRespawnTime()` on our dead hero, else the observed time) and uses it for an enemy of that level (`GetHeroLevel(pid)`, which does answer for an enemy player ID: in a sparring game every `[SHy-CS] enemy-levels` value matched the level read on the visible hero, 14 lines, no miss). A game shows it: `[SHy-FIGHT] ... own-respawn <hero> lvl= api= observed=` (is the API value the full timer?) and `death ... src=learned(...)`.
 
 ## 7.42 check (2026-11-19)
