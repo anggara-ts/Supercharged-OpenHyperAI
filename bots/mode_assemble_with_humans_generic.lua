@@ -1714,6 +1714,15 @@ function X.TrackTake()
 		IsLocationVisible(tormentorLocation),
 		X.Rules.HALF_SECONDS - X.Rules.CornerLeft(now)
 	)
+	-- Only a bot that saw it in this take, near the spot, reads it as gone (TakeRules.TakeJudge, game 289 t=2799: Wisp
+	-- 10556 away, with no handle and no search, printed taken the second Sniper's first hit landed; Radiant left a live
+	-- Tormentor). The others keep the hit until a judge's kill time reaches them or it drops.
+	if
+		outcome == "taken"
+		and not X.TakeRules.TakeJudge(X.takeUnit ~= nil, GetUnitToLocationDistance(bot, tormentorLocation))
+	then
+		outcome = "wait"
+	end
 	if outcome == "taken" then
 		local logged = false
 		for i = 1, 5 do

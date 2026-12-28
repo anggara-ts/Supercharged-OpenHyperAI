@@ -1032,6 +1032,51 @@ T.test("tormentor mode: hits on it and then an empty spot are a take", function(
 	T.eq(taken, 1, "[SHy-TORMENTOR] taken")
 end)
 
+T.test("tormentor rules: only a bot that saw it near the spot reads a take (game 289)", function()
+	local _, R = load()
+	T.ok(R.TakeJudge(true, 291), "Sniper hitting it")
+	T.ok(not R.TakeJudge(false, 10556), "Wisp far away, never saw it")
+	T.ok(not R.TakeJudge(true, 10556), "saw it, but walked off")
+	T.ok(not R.TakeJudge(false, 200), "at the spot, but never saw it")
+	T.ok(R.TakeJudge(true, R.TAKE_JUDGE_RADIUS), "the radius itself")
+end)
+
+T.test("tormentor mode: a far bot does not read an ally's first hit as a take (game 289)", function()
+	atTormentor(1300, true)
+	local bot, mate = GetTeamMember(1), GetTeamMember(2)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	bot._loc = Vector(0, 0, 0)
+	mate._loc = Vector(BOTTOM.x + 100, BOTTOM.y, 0)
+	bot.GetNearbyNeutralCreeps = function()
+		return {}
+	end
+	mate.GetNearbyNeutralCreeps = function()
+		return { tormentor }
+	end
+	mate.GetAttackTarget = function()
+		return tormentor
+	end
+	Fu.IsAttacking = function(unit)
+		return unit == mate
+	end
+	Stub.printed = {}
+	GetDesire()
+	Stub.time = 1301
+	GetDesire()
+	Stub.time = 1302
+	GetDesire()
+	T.eq(bot.tormentor_kill_time, 100, "no kill time from the far bot")
+	local taken = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "taken secs=", 1, true) then
+			taken = taken + 1
+		end
+	end
+	T.eq(taken, 0, "no [SHy-TORMENTOR] taken line")
+end)
+
 T.test("tormentor mode: a take goes on while two of ours are left there", function()
 	atTormentor(1300, true)
 	local bot, mate = GetTeamMember(1), GetTeamMember(2)

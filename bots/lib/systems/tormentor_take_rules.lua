@@ -618,6 +618,16 @@ function TormentorRules.TakeOutcome(hitAt, now, alive, alliesNearSpot, spotVisib
 	return "wait"
 end
 
+-- Who may read the take (#495, game 289): the team's hit time is shared (any ally attacking it sets it in every bot's
+-- script), but "gone" is each bot's own read: a bot farther than the 1600 search has no handle and finds nothing, so it
+-- read "taken" the moment the first hit landed (t=2799: Wisp 10556 from the spot, `taken secs=0 hitters=4`; Dire saw
+-- it alive at the spot 16 s later). Now only a bot that saw it during this take (sawIt: it held its handle) and is
+-- within TAKE_JUDGE_RADIUS of the spot may say taken; the others wait for its kill time. 1600: the mode's search.
+TormentorRules.TAKE_JUDGE_RADIUS = 1600
+function TormentorRules.TakeJudge(sawIt, dist)
+	return sawIt == true and (dist or math.huge) <= TormentorRules.TAKE_JUDGE_RADIUS
+end
+
 -- Is a take under way? Ours hit it within TAKEN_WINDOW, and for at most TAKE_SECONDS: its shield grows back all the
 -- time, so a team that is too weak would hit it forever (a choice). Then no timeout ends the call, nobody leaves for
 -- the next corner, and the others hit on when somebody leaves the group.
