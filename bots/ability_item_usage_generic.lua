@@ -7792,8 +7792,9 @@ Usage.HealTripRules = require(GetScriptDirectory() .. "/lib/systems/heal_trip_ru
 -- Read in the TP rule before its retreat block, so it also sees a bot that is not retreating. The HP is read only
 -- under half HP, at most every CHECK_EVERY s; the line comes after WAIT_SECONDS of due HP, every LOG_EVERY s per bot:
 -- [SHy-TP] t= <hero> heal-trip-wait why=not-retreat|retreat-low|level|enemies|hero-hit|fountain-near|invisible|
--- creep-or-tower (all that hold, joined by ",") hp= (ratio) bag= floor= mode= desire= enemies= fountain= due= (s)
--- Read only: it changes no decision.
+-- creep-or-tower (all that hold, joined by ",") or why=open (none of them) hp= (ratio) bag= floor= mode= desire=
+-- enemies= fountain= due= (s). Read only: it changes no decision. Not read when the TP rule returns before it (no
+-- castable scroll, rune mode, rooted, an enemy tower within 888, another TP taken).
 function Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
 	local rules = Usage.HealTripRules
 	if hpRatio >= rules.HP_RATIO then
@@ -7831,9 +7832,9 @@ function Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount
 		invisible = bot:IsInvisible(),
 		creepOrTower = bot:WasRecentlyDamagedByCreep(3.0) or bot:WasRecentlyDamagedByTower(3.0),
 	})
-	if why == nil then
-		return
-	end
+	-- None of them holds it: the trip's own last checks do (its 1.5 s low wait, HP still falling or neutrals on him,
+	-- an ally doing Roshan, or the wipe-window hold, which logs heal-trip-hold).
+	why = why or "open"
 	bot._healTripWaitLogAt = now + rules.LOG_EVERY
 	pcall(
 		print,

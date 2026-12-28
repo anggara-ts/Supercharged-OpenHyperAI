@@ -37,8 +37,9 @@ function HealTripRules.HpDue(hpRatio, health, maxHealth, bagHeal, level)
 		and health < HealTripRules.Floor(level)
 end
 
--- The gates that hold a due trip, in the trip block's order, joined by "," (nil: none holds it; the trip itself, its
--- 1.5 s low wait, an ally doing Roshan, HP still falling or the wipe-window hold, which logs its own line, decide).
+-- The gates that hold a due trip, in the trip block's order, joined by "," (nil: none holds it, the line says
+-- why=open; the trip itself, its 1.5 s low wait, an ally doing Roshan, HP still falling or the wipe-window hold, which
+-- logs its own line, decide).
 -- s: { retreat (the active mode is retreat), desireLow (its desire is under BOT_MODE_DESIRE_LOW), level, enemies (enemy
 -- heroes within 1600), heroHit (hit by a hero in the last 3 s), fountainDistance, invisible, creepOrTower (hit by a
 -- creep or a tower in the last 3 s) }.
