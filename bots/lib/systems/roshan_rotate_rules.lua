@@ -247,6 +247,14 @@ function RoshanRotateRules.LiveAnswer(roshanMode, desire)
 	return roshanMode == true and (desire or 0) > 0
 end
 
+-- Has an ally dropped Roshan? Its Roshan mode answers 0 (the drop). A stepped-out stamp or a last swing at Roshan
+-- does not keep it in the take then (headless game 306 t=2923-2925: Radiant dropped Roshan for base-threat; Magnus,
+-- stepped out at 0.42 HP, still read the take and started a team leave over himself alone,
+-- list=magnataur:1082/1086). A hero in another mode (retreat while stepped out) has not dropped.
+function RoshanRotateRules.Dropped(roshanMode, desire)
+	return roshanMode == true and (desire or 0) <= 0
+end
+
 -- Is an ally a coming tank? dist: its distance to Roshan; roshanMode: it is in Roshan mode; hp, dmg3s: its HP and
 -- Roshan's 3s damage to it (Healthy); desire: its Roshan mode's desire (LiveAnswer); lastDist, lastAge: its distance at
 -- the previous team reading and that reading's age in seconds (nil: none). Only an ally beyond the take (TAKE_RANGE)

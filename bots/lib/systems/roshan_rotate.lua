@@ -24,8 +24,8 @@
 --              desire= last=   (the tank's Roshan desire and its distance at the reading before, -1: none)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank skip tank= why=desire0|leaving dist= last= desire= hitters=
 --              (the take would leave; the nearest ally in Roshan mode in the band is not a coming tank, and why)
---   [SHy-ROSH] t= <team> <hero> rosh-take-off why=desire0 last= dist=   (in Roshan mode at desire 0 near him: out
---              of the take's readings, once per 10s per hero; game 294 t=4994-5000)
+--   [SHy-ROSH] t= <team> <hero> rosh-take-off why=desire0 last= dist= out=yes|no   (in Roshan mode at desire 0 near
+--              him: out of the take's readings even when stepped out, once per 10s per hero; games 294, 306)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank end why=healthy|finishing|decoy|no-tank|foes|cap|no-reading secs=
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank out hp= need= dist= (a hurt hitter stands out, once per hero per wait)
 local RoshanRotate = {}
@@ -320,8 +320,8 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 				dist <= Rules.TAKE_RANGE
 				and (
 					Rules.LiveAnswer(roshanMode, desire)
-					or ally:GetAttackTarget() == roshanHandle
-					or RoshanRotate.RecentlyOut(ally, now)
+					or not Rules.Dropped(roshanMode, desire)
+						and (ally:GetAttackTarget() == roshanHandle or RoshanRotate.RecentlyOut(ally, now))
 				)
 			then
 				local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
@@ -452,21 +452,25 @@ function RoshanRotate.TakeTurns(Fu, unit)
 	local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
 	local seen = Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen()
 	local out = OutNow(unit, now)
-	-- A Roshan mode at desire 0 (a drop: its Think walks the hero out) is not in the take (game 294 t=4994-5000).
-	local inTake = out or Rules.LiveAnswer(unit:GetActiveMode() == BOT_MODE_ROSHAN, unit:GetActiveModeDesire())
+	-- A Roshan mode at desire 0 (a drop: its Think walks the hero out) is not in the take (game 294 t=4994-5000), not
+	-- even while stepped out (RoshanRotateRules.Dropped; headless game 306 t=2925).
+	local roshanMode = unit:GetActiveMode() == BOT_MODE_ROSHAN
+	local modeDesire = unit:GetActiveModeDesire()
+	local inTake = out and not Rules.Dropped(roshanMode, modeDesire) or Rules.LiveAnswer(roshanMode, modeDesire)
 	if
 		not inTake
 		and seen
-		and unit:GetActiveMode() == BOT_MODE_ROSHAN
+		and roshanMode
 		and now >= (unit._roshTakeOffLogAt or -999)
 		and GetUnitToUnitDistance(unit, roshanHandle) <= Rules.TAKE_RANGE
 	then
 		unit._roshTakeOffLogAt = now + LOG_EVERY * 2
 		Log(
 			unit,
-			"rosh-take-off why=desire0 last=%s dist=%d",
+			"rosh-take-off why=desire0 last=%s dist=%d out=%s",
 			tostring(unit._roshWhy),
-			math.floor(GetUnitToUnitDistance(unit, roshanHandle))
+			math.floor(GetUnitToUnitDistance(unit, roshanHandle)),
+			out and "yes" or "no"
 		)
 	end
 	-- A coming-tank wait with no team reading for 2s (Roshan out of sight: every hitter stood out, game 135 t=1990) is

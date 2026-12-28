@@ -638,6 +638,69 @@ T.test("TakeTurns: a coming Bloodseeker walking away from Roshan is no tank", fu
 	T.ok(printedWith("rosh-wait-tank skip tank=bloodseeker why=leaving dist=1920 last=1800") ~= nil, "skip line")
 end)
 
+-- Headless game 306 t=2923-2926 with its numbers: Radiant dropped Roshan (0.80) for base-threat, every hero in Roshan
+-- mode at desire 0. Magnus (1082 HP, need 1086) had stepped out 560 from him; Io, Sniper and Techies (full HP) were
+-- 200-290 from him. The stepped-out Magnus read the take alone and started a team leave (list=magnataur:1082/1086).
+T.test("Dropped: a Roshan mode at desire 0 has dropped; another mode has not", function()
+	local R = rules()
+	T.eq(R.Dropped(true, 0), true, "Roshan mode at 0: dropped")
+	T.eq(R.Dropped(true, 0.95), false, "a live answer")
+	T.eq(R.Dropped(false, 0), false, "retreat while stepped out: not a drop")
+end)
+
+T.test("TakeTurns: game 306, a stepped-out hero of a team that dropped Roshan starts no team leave", function()
+	local Stub = T.stub
+	local C = Stub.CONSTANTS
+	Stub.reset({
+		hero = "npc_dota_hero_magnataur",
+		time = 2924.5,
+		allies = {
+			"npc_dota_hero_magnataur",
+			"npc_dota_hero_wisp",
+			"npc_dota_hero_sniper",
+			"npc_dota_hero_techies",
+			"npc_dota_hero_invoker",
+		},
+	})
+	local team = Stub.teams[C.TEAM_RADIANT]
+	local magnus = team[1]
+	local pit = Stub.Vector(2700, -2700, 0)
+	local roshan = Stub.newUnit({ name = "npc_dota_roshan", team = C.TEAM_NEUTRAL, loc = pit, maxHp = 20000 })
+	roshan._hp = 16000
+	roshan._attackTarget = team[2]
+	roshan.GetEstimatedDamageToTarget = function()
+		return 1086 / 1.75
+	end
+	magnus._loc, magnus._maxHp, magnus._hp = Stub.Vector(2700 - 560, -2700, 0), 2516, 1082
+	magnus._roshRotateUntil = 2928
+	for i, dist in ipairs({ 0, 286, 275, 246 }) do
+		local unit = team[i]
+		if i > 1 then
+			unit._loc, unit._maxHp, unit._hp = Stub.Vector(2700 - dist, -2700, 0), 2000, 2000
+		end
+		unit.GetActiveMode = function()
+			return C.BOT_MODE_ROSHAN
+		end
+		unit.GetActiveModeDesire = function()
+			return 0
+		end
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.GetLastSeenEnemiesNearLoc = function()
+		return {}
+	end
+	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
+	Fu.Utils.GameStates.roshHandle = roshan
+	local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+	for _, at in ipairs({ 2924.5, 2925.1, 2925.7, 2926.3 }) do
+		Stub.time = at
+		T.eq(RoshanRotate.TakeTurns(Fu, magnus), false, "Magnus at " .. at)
+	end
+	T.ok(printedWith("rosh-team-leave") == nil, "no team leave (was: list=magnataur:1082/1086)")
+	local line = printedWith("rosh-take-off why=desire0")
+	T.ok(line ~= nil and string.find(line, "out=yes", 1, true) ~= nil, "Magnus: out of the readings while out")
+end)
+
 -- Game 294 t=4994-5001 with its numbers: Puck (1256 HP, need 1386) 1572 from Roshan and Necrophos (3255 HP, need 1207)
 -- walking out from 1580 to 1695, both in Roshan mode at desire 0 after the base-threat drop. (Radiant in the stub; the
 -- game was Dire.)
