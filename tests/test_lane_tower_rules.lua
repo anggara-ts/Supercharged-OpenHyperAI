@@ -1066,3 +1066,29 @@ T.test("onslaught: no charge into a Glyphed tower's reach (games 240 and 215, #2
 	T.ok(lineDist > 968, "the closest point stays outside the zone")
 	T.eq((R.GlyphChargeBlock(1513, 0, 0, 0, nil)), nil, "no reach: no block")
 end)
+
+T.test("glyph leave: past the reach, no walk by the engine's path (#297 items 28 and 30, games 273-301)", function()
+	local R = rules()
+	-- Game 301 t=1657: Invoker at 918 from the Dire top T2 (reach 868); the lane point 1853 out lay on a higher level, so
+	-- its straight walk was not clear and he took it by the engine's path (pick=lane-path): 918 -> 807, 61 inside.
+	local pick, why = R.GlyphLaneFallback(-918, 0, { { x = -400, y = -1810, kind = "lane", clear = false } }, 868)
+	T.eq(pick, nil, "Invoker: no pathed walk from past the reach")
+	T.eq(why, "stay", "he holds his spot")
+	pick = R.GlyphLaneFallback(-918, 0, { { x = -1853, y = 0, kind = "lane", clear = true } }, 868)
+	T.ok(pick ~= nil and pick.clear, "a clear walk that stays past the reach still goes")
+	-- Inside the reach a pathed walk is still the way out (the test game on 63eb5ea, Wyvern at 384).
+	pick = R.GlyphLaneFallback(-381, 47, { { x = -200, y = -1100, kind = "lane", clear = false } }, 868)
+	T.ok(pick ~= nil and pick.clear == false, "inside: the pathed lane walk")
+	T.ok(R.GlyphPathedOk(807, 868), "inside the reach: a path is allowed")
+	T.ok(not R.GlyphPathedOk(918, 868), "past the reach: hold the spot")
+	T.ok(R.GlyphPathedOk(918, nil), "no reach known: allowed")
+end)
+
+T.test("glyph leave: a released retreat names its fall (#297 item 28, game 258 t=1076)", function()
+	local R = rules()
+	-- Primal Beast: released=yes, still finishing the latching dip (rose=false), fall 36 then 97.
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "released", 36), "released", "not a turn: the retreat had him")
+	T.eq(R.GlyphRefallUpdate("turn", "released", false), "released", "a turn that became the retreat's walk")
+	T.eq(R.GlyphRefallWhy("disabled", 0.03, false, "released", 36), "disabled", "a stun return still comes first")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 36), "turn", "the hold's own walk: still a turn")
+end)

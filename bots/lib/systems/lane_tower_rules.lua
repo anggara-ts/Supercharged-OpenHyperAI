@@ -799,7 +799,9 @@ end
 -- A walk counts when its goal is past the reach and it never comes nearer the tower than GLYPH_FALLBACK_NEAR (or the
 -- bot's own distance, when the bot is nearer already). Inside the reach the tower hits as hard at 300 as at 800, so a
 -- chord along the lane may dip (that game: Wyvern 384 -> 348, Death Prophet 519 -> 309); a walk through the tower or
--- round its body may not. A bot already past the reach takes only a walk that stays past it. Clear walks first, then
+-- round its body may not. A bot already past the reach takes only a clear walk that stays past it: a walk that needs a
+-- path goes the engine's way, not along the checked chord (games 273, 283 and 301: Magnus at 891 and 1038, Invoker at
+-- 918 and Io at 999 took the pathed lane walk at a Dire T2 and came back 100 to 200 inside the reach). Clear walks first, then
 -- the one that leaves the reach soonest (exitLen, GlyphWalkExit), then the larger fountain gain.
 -- Returns the chosen candidate as a new table with exitLen, minDist and gain added, or nil and why: "stay" (past the reach
 -- and no walk stays past it: hold the spot) or "none" (nothing usable: the caller keeps its old goal).
@@ -820,7 +822,7 @@ function LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach, ex, ey, cle
 			local clear = candidate.clear == true
 			local usable = exitLen ~= nil
 				and minDist >= math.min(dist, LaneTowerRules.GLYPH_FALLBACK_NEAR)
-				and (not outside or minDist > reach)
+				and (not outside or (clear and minDist > reach))
 				and fountainOk
 				and (clearOnly ~= true or (clear and minDist >= dist - LaneTowerRules.GLYPH_FIRST_DIP))
 			if usable then
@@ -969,6 +971,11 @@ function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct, fall)
 	if type(gap) == "number" and gap > LaneTowerRules.GLYPH_REFALL_GAP then
 		return "skipped"
 	end
+	-- A released retreat had the bot, short fall or not (game 258 t=1076: Primal Beast's retreat walked him 97 back
+	-- toward the Radiant mid T1, released=yes, and the end line called it a turn).
+	if lastAct == "released" then
+		return "released"
+	end
 	if rose ~= true and (type(fall) ~= "number" or fall < LaneTowerRules.GLYPH_REFALL_TURN) then
 		return "turn"
 	end
@@ -1053,6 +1060,12 @@ function LaneTowerRules.GlyphLatchGap(latchMin, reach)
 		return nil
 	end
 	return latchMin - reach
+end
+-- A walk-out may move by the engine's path (lane-path) only from inside the reach: there any way out is better than
+-- staying, while a bot already past the reach would follow a route nobody checked (games 273, 283, 301: 100-200 back
+-- inside). False: the bot holds its spot instead (pick=stay). reach nil: no reach known, the path is allowed.
+function LaneTowerRules.GlyphPathedOk(dist, reach)
+	return type(reach) ~= "number" or type(dist) ~= "number" or dist <= reach
 end
 -- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
 -- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
