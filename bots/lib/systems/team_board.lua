@@ -1393,15 +1393,18 @@ end
 -- creeps, so a ready follower commits on time and does not lose the go to the lane rules (game 314 t=2994-2997, item 3:
 -- Io wave-hold, go-miss why=stale committed=false, committed 3 s late at release=cast waited=2.8). A committed bot is
 -- left to the lane rules as before (no hero within 1600 of the tower: the creeps there, not a walk to it). A read only:
--- the call is not refreshed (no hero in sight to read). Returns true when it made the step. Per think: one table lookup;
--- one distance only while the spot has a go the bot has not committed to.
+-- the call is not refreshed (no hero in sight to read). Returns true when it made the step. Per think: a string concat
+-- and one table lookup; the building check and one distance only while the spot has a go the bot has not committed to.
 function TeamBoard.GoStep(bot, lane, laneName, building, info, stepFn)
-	if bot._defendWhy == "order" or not Fu.IsValidBuilding(building) or (info.tier or 0) > 2 then
+	if bot._defendWhy == "order" or (info.tier or 0) > 2 then
 		return false
 	end
 	local spot = tostring(laneName) .. tostring(info.tier or 0)
 	local rec = Board(bot:GetTeam()).calls[spot]
 	if rec == nil or rec.call == nil or rec.call.state ~= "go" or bot._boardGoAt == rec.call.goAt then
+		return false
+	end
+	if not Fu.IsValidBuilding(building) then
 		return false
 	end
 	local now = DotaTime()
