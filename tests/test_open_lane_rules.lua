@@ -305,3 +305,16 @@ T.test("open lane: an advantage window follows a switch that left its lane (game
 	T.eq(select(2, R.WindowFollow({ current = 3, recordFrom = 1, recordLane = 2, live = true })), "other-lane")
 	T.eq(select(2, R.WindowFollow(nil)), "none")
 end)
+
+-- Game 294 (build 84615b8): t=4650 the wipe window switched 2 -> 3 to the bot T3; within 1600 of it (Puck about 1570 at
+-- t=4670) the push's own pick took the nearer T4 (t4-direct-hit 4672) and the T3 took no hit before the window ended
+-- at 4685. Near the switch's building it is the target; farther the bot still walks (open-lane-walk 1604 / 1605).
+T.test("open lane: near the switch's building it is the push target (game 294 t=4670)", function()
+	local R = rules()
+	T.eq(R.WALK_NEAR, 1600)
+	T.eq(R.NearTarget({ live = true, attackable = true, dist = 1570 }), true, "Puck at about 1570: the bot T3")
+	T.eq(R.NearTarget({ live = true, attackable = true, dist = 1604 }), false, "Primal Beast at 1604: still walks")
+	T.eq(R.NearTarget({ live = true, attackable = false, dist = 900 }), false, "the building can't be hit now")
+	T.eq(R.NearTarget({ live = false, attackable = true, dist = 900 }), false, "the switch ended")
+	T.eq(R.NearTarget(nil), false)
+end)

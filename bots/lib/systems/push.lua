@@ -1759,6 +1759,26 @@ function Push.OpenLaneHint(bot, was)
 	end
 	return lane, target, "open-lane"
 end
+-- [SHy-PUSH] open-lane-target lane= target= dist= was=: pickPushTarget took the open-lane switch's building near it
+-- (OpenLaneRules.NearTarget) in place of another lock (was=). On a change of the lock, at most every 5s per bot.
+function Push.LogOpenLaneTarget(bot, lane, target, was)
+	if was == target or DotaTime() < (bot._openLaneTargetLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._openLaneTargetLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-target lane=%s target=%s dist=%d was=%s",
+			DotaTime(),
+			ShortHeroName(bot),
+			tostring(lane),
+			(string.gsub(target:GetUnitName(), "npc_dota_", "")),
+			math.floor(GetUnitToUnitDistance(bot, target)),
+			was ~= nil and not was:IsNull() and (string.gsub(was:GetUnitName() or "-", "npc_dota_", "")) or "-"
+		)
+	)
+end
 -- For WindowLane (an advantage window whose target stands): a running switch that left the window's lane
 -- (OpenLaneRules.WindowFollow; the strength window's or a held go's, game 290 t=3106) as lane, target, else nil. A
 -- refusal prints once per switch: [SHy-PUSH] window-open-lane-stay why=finishing|base-first lane= to= target= hp=
@@ -5864,6 +5884,24 @@ local function pickPushTarget(bot, lane, targetLocation)
 	targetLocks[playerId][lane] = targetLocks[playerId][lane] or {}
 	local lock = targetLocks[playerId][lane]
 	local now = GameTime()
+	-- Near the open-lane switch's building on this lane (#614, OpenLaneRules.NearTarget): that building, not a nearer T4
+	-- (game 294 t=4650-4685: the walk brought Puck and Primal Beast within 1600 of the bot T3 and this pick took the T4).
+	local openTarget = Push.OpenLaneModule().Target(lane, bot)
+	if
+		openTarget ~= nil
+		and Push.OpenLaneModule().Rules.NearTarget({
+			live = true,
+			attackable = isAttackableBuilding(openTarget),
+			dist = GetUnitToUnitDistance(bot, openTarget),
+		})
+		-- Not against a T4 or fort window on this lane: base-first's T4 (it fits the window) or the open Ancient stays.
+		and Push.WindowT4(lane) == nil
+		and Push.WindowFort() == nil
+	then
+		Push.LogOpenLaneTarget(bot, lane, openTarget, lock.target)
+		lock.target, lock.lockUntil = openTarget, now + targetLockSeconds
+		return openTarget
+	end
 	local lockedTarget = lock.target or nil
 	-- In a T4 window on this lane (Push.WindowT4) only a T4, the Ancient or a barracks that has taken hits is a target
 	-- (PushRules.T4WindowAllows); a lock on anything else is dropped. A T4 the window took from base-first

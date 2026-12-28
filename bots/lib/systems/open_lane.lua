@@ -38,7 +38,7 @@ local READ_SECONDS = 1
 local READ_LOG_SECONDS = 15
 local SKIP_LOG_SECONDS = 15
 local BOT_LOG_SECONDS = 5
-local WALK_NEAR = 1600
+local WALK_NEAR = Rules.WALK_NEAR
 local BACKDOOR_RADIUS = 900 -- npc_abilities.txt backdoor_protection_in_base radius (2026-12-11)
 
 local LANE_T2 = { Tower.Top2, Tower.Mid2, Tower.Bot2 }
@@ -397,7 +397,8 @@ end
 
 -- PushThink on the record's lane: walk to the record's building while farther than WALK_NEAR from it (the lane's own
 -- front has no wave of ours: the walk there would leave their high ground), for a bot on their high ground. Within
--- WALK_NEAR the push's own target pick takes over (OpenLane.NearTarget). Returns true when it gave the move.
+-- WALK_NEAR the push's own steps take over (OpenLane.NearTarget), with the record's building as the target (push.lua
+-- pickPushTarget, OpenLaneRules.NearTarget; `[SHy-PUSH] open-lane-target`). Returns true when it gave the move.
 function OpenLane.WalkThink(bot, lane)
 	local target = OpenLane.Target(lane, bot)
 	if target == nil then

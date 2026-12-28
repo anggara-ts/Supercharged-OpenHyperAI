@@ -46,6 +46,21 @@ OpenLaneRules.MAX_PER_WINDOW = 2
 OpenLaneRules.WAIT_BACK = 1600
 -- A bot this close to the wait spot holds there (a choice).
 OpenLaneRules.WAIT_NEAR = 250
+-- A bot on their high ground farther than this from the switch's building walks straight to it (open_lane.lua
+-- OpenLane.WalkThink); within it the push's own steps take over, with the switch's building as the target
+-- (OpenLaneRules.NearTarget). A choice.
+OpenLaneRules.WALK_NEAR = 1600
+
+-- Is the switch's building the push target of a bot on its lane? Within WALK_NEAR of it, while the switch is live
+-- (OpenLaneRules.Live) and the building can be hit: the push's own target pick (push.lua pickPushTarget, the cheapest
+-- building in reach) took the nearer T4 there instead. Game 294 (build 84615b8): t=4650 the wipe window switched 2 -> 3
+-- to the bot T3 (dist 1607 from the group; Primal Beast at t=4660 stood about 1100 from a T4); Puck and Primal Beast walked to it
+-- (open-lane-walk dist 1931 / 1846), and once within 1600 (Puck about 1570 at t=4670) their pick took goodguys_tower4
+-- (base-target-pick why=t4-only, t4-direct-hit 4672), walked back out past 1600 (open-lane-walk 1604 / 1605 / 1854) and
+-- in again; the T3 took no hit until the window ended at 4685. s: live, attackable, dist (bot to the building).
+function OpenLaneRules.NearTarget(s)
+	return s ~= nil and s.live == true and s.attackable == true and s.dist ~= nil and s.dist <= OpenLaneRules.WALK_NEAR
+end
 
 -- The neighbouring lanes (lanes 1 top, 2 mid, 3 bot): mid is next to both, top and bot only to mid.
 function OpenLaneRules.IsNeighbour(from, to)
