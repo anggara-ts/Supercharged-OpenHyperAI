@@ -201,8 +201,8 @@ T.test("tower threat: a laning brewling steps away from a protected enemy tower 
 	PrimalSplit.MinionThink(owner, minion)
 	T.eq(#minion.orders, 1, "one order")
 	T.eq(minion.orders[1][1], "move", "it walks away")
-	T.ok(printed("tower why=lane-hold tower=badguys_tower2_mid dist=400 seen=true invuln=true"), "the hold line")
-	T.ok(printed("tower why=lane-flee tower=badguys_tower2_mid dist=400"), "the flee line")
+	T.ok(printed("tower-rule why=lane-hold tower=badguys_tower2_mid dist=400 seen=true invuln=true"), "the hold line")
+	T.ok(printed("tower-rule why=lane-flee tower=badguys_tower2_mid dist=400"), "the flee line")
 end)
 
 T.test("tower threat: a pushing brewling hits the nearest tower it can attack", function()
@@ -222,7 +222,7 @@ T.test("tower threat: a pushing brewling hits the nearest tower it can attack", 
 	T.eq(#minion.orders, 1, "one order")
 	T.eq(minion.orders[1][1], "attack", "an attack")
 	T.ok(minion.orders[1][2] == t1, "on the T1: the protected T2 is not a target")
-	T.ok(printed("tower why=push-target tower=badguys_tower1_mid dist=900"), "the push-target line")
+	T.ok(printed("tower-rule why=push-target tower=badguys_tower1_mid dist=900"), "the push-target line")
 end)
 
 T.test("tower threat: a strength push target in the fog counts at its last seen HP (game 245)", function()

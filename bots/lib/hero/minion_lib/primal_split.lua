@@ -45,8 +45,8 @@ local function NearTowers(minion, enemy, radius)
 	end
 	return TowerThreat.Near(team, minion:GetLocation(), radius)
 end
--- [SHy-BREWLING] t= <owner> <brewling> tower why=lane-hold|lane-flee|push-target|attack-tower tower= dist= seen=
--- invuln= (at most once per 5s per brewling and why; #285): a tower rule the nil GetNearbyTowers kept from running.
+-- [SHy-BREWLING] t= <owner> <brewling> tower-rule why=lane-hold|lane-flee|push-target|attack-tower tower= dist=
+-- seen= invuln= (at most once per 5s per brewling and why; #285): a tower rule the nil GetNearbyTowers kept off.
 local function LogBrewlingTower(minion, why, tower, dist)
 	local key = "_brewlingTowerLogAt_" .. why
 	if DotaTime() < (minion[key] or -999) then
@@ -56,7 +56,7 @@ local function LogBrewlingTower(minion, why, tower, dist)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BREWLING] t=%.0f %s %s tower why=%s tower=%s dist=%d seen=%s invuln=%s",
+			"[SHy-BREWLING] t=%.0f %s %s tower-rule why=%s tower=%s dist=%d seen=%s invuln=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			(string.gsub(minion:GetUnitName(), "npc_dota_brewmaster_", "")),
