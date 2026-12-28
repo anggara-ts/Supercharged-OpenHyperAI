@@ -347,12 +347,15 @@ function OpenLane.Pick(bot, current, targetHp, src)
 	if trigger == nil then
 		return nil, nil, nil, nil, "no-trigger"
 	end
+	local enemyTeam = GetOpposingTeam()
+	local enemyT4 = Alive(GetTower(enemyTeam, Tower.Base1)) or Alive(GetTower(enemyTeam, Tower.Base2))
 	local lane, why = Rules.Pick({
 		current = current,
 		trigger = trigger,
 		atHg = read.atHg,
 		targetHp = targetHp,
 		lanes = read.lanes,
+		enemyT4 = enemyT4,
 	})
 	if lane == nil then
 		-- Not on their high ground is the usual answer outside a base push: not logged.
@@ -372,7 +375,6 @@ function OpenLane.Pick(bot, current, targetHp, src)
 		src = src,
 	}
 	state.skipWhy = nil
-	local enemyTeam = GetOpposingTeam()
 	print(
 		string.format(
 			"[SHy-PUSH] t=%.0f %s open-lane-switch lane=%d was=%d src=%s trigger=%s target=%s kind=%s dist=%.0f atHg=%d creepsHg=%d creeps900=%d enemyT4=%s from=%s",
@@ -388,7 +390,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 			read.atHg,
 			read.creepsHg,
 			info.creeps900,
-			YesNo(Alive(GetTower(enemyTeam, Tower.Base1)) or Alive(GetTower(enemyTeam, Tower.Base2))),
+			YesNo(enemyT4),
 			ShortName(bot)
 		)
 	)

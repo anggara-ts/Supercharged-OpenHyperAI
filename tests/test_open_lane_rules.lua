@@ -318,3 +318,34 @@ T.test("open lane: near the switch's building it is the push target (game 294 t=
 	T.eq(R.NearTarget({ live = false, attackable = true, dist = 900 }), false, "the switch ended")
 	T.eq(R.NearTarget(nil), false)
 end)
+
+-- Game 301 (build f61a093): t=3181 Dire's window on mid (both mid barracks down, the T4 at 2031 of 2600 HP and being
+-- hit) switched 2 -> 1 to the top T3 (seen, unprotected, dist 1888, atHg 5, creeps900 0, creepsHg 1, enemyT4 yes); the
+-- T3 took no hit (1774 HP until the window ended 41 s later). Game 290 t=3043 (creeps900 8) fell 14 s after its switch.
+T.test("open lane: a lane-done switch skips a T3 with no creeps of ours while a T4 stands (game 301 t=3181)", function()
+	local R = rules()
+	local top = lane("t3", { dist = 1888 })
+	top.creeps900 = 0
+	local lanes = { top, lane(nil), lane("t3", { t2Down = false }) }
+	local s = { current = 2, trigger = "lane-done", atHg = 5, lanes = lanes, enemyT4 = true }
+	local pick, why = R.Pick(s)
+	T.eq(pick, nil, "no switch: the T4 stays the next building")
+	T.eq(why, "t3-no-creeps")
+	T.eq(R.BackOff("lane-done", why, { aliveThem = 3 }), false, "not a back-off: the window chains on to the T4")
+	-- With our creeps at it (game 290 t=3043, creeps900 8) it still switches.
+	top.creeps900 = 8
+	T.eq(R.Pick(s), 1)
+	-- No T4 standing: the rule is off.
+	top.creeps900 = 0
+	s.enemyT4 = false
+	T.eq(R.Pick(s), 1)
+	-- A barracks lane with no creeps of ours is not affected (a barracks does not shoot).
+	s.enemyT4 = true
+	local rax = lane("rax", { dist = 1888 })
+	rax.creeps900 = 0
+	s.lanes = { rax, lane(nil), lane(nil) }
+	T.eq(R.Pick(s), 1)
+	-- The T3-stands trigger never takes a T3 (t3-not-open, as before).
+	s.trigger, s.lanes = "t3-stands", lanes
+	T.eq(select(2, R.Pick(s)), "t3-not-open")
+end)

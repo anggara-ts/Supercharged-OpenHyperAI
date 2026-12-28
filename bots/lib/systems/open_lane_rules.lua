@@ -90,9 +90,9 @@ end
 -- Can a lane take the push from `current`? info: t2Down, kind ("t3": its T3 stands; "rax": T3 down, a barracks
 -- stands; nil: none), seen (the target building is in sight now), protected (its backdoor protection or the Glyph read
 -- on; only a seen read counts: HasModifier on an unseen unit reads false, global_overrides.lua). trigger:
--- OpenLaneRules.Trigger. Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open", "unseen",
--- "protected").
-function OpenLaneRules.Candidate(current, lane, info, trigger)
+-- OpenLaneRules.Trigger. enemyT4: an enemy T4 stands (the Ancient is not open yet). Returns ok, why ("ok",
+-- "not-neighbour", "no-target", "t2-up", "t3-not-open", "t3-no-creeps", "unseen", "protected").
+function OpenLaneRules.Candidate(current, lane, info, trigger, enemyT4)
 	if not OpenLaneRules.IsNeighbour(current, lane) then
 		return false, "not-neighbour"
 	end
@@ -105,6 +105,18 @@ function OpenLaneRules.Candidate(current, lane, info, trigger)
 	-- With the current T3 standing only an open lane (its T3 down) is worth the walk: another T3 is the same step.
 	if info.kind == "t3" and trigger ~= "lane-done" then
 		return false, "t3-not-open"
+	end
+	-- A lane-done switch to a T3 with no lane creep of ours within 900 of it (creeps900 = 0) while an enemy T4 stands:
+	-- not taken. Once a lane is done the T4s are open, so a T4 is the next step to their Ancient and the T3 is not
+	-- needed for it, while a T3 without our creeps is the tower the bots hold off (#327's no-creep hold) or turn away
+	-- from to the nearer T4 (the push's own target pick). Every lane-done T3 switch of headless games 285-301:
+	--   creeps900=0: game 290 t=3106 first hit 39 s later; game 294 t=4650 and game 301 t=3181 no hit at all (301: the
+	--   lane-2 T4 at 2031 of 2600 HP and being hit, the T3 at 1774 HP until the window ended 41 s later); game 285
+	--   t=3080 the window ended the same second (deaths); game 292 t=2649 the exception, the T3 fell 25 s later;
+	--   creeps900>=1: game 290 t=3043 (creeps900=8) fell 14 s later; game 294 t=3851 (14) fine; game 296 t=2848 (2) not checked.
+	-- A barracks lane is not affected (a barracks does not shoot). creeps900 nil (not read): allowed.
+	if info.kind == "t3" and trigger == "lane-done" and enemyT4 and info.creeps900 == 0 then
+		return false, "t3-no-creeps"
 	end
 	if not info.seen then
 		return false, "unseen"
@@ -119,8 +131,10 @@ end
 -- current target's seen HP ratio, nil: unseen or none), lanes = { [lane] = info (OpenLaneRules.Candidate) plus dist
 -- (from the group to the target) }. A barracks lane comes before a T3 lane (one step closer to the Ancient), then the
 -- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", or the most
--- telling blocked reason of the neighbours: "protected", then "unseen", "t3-not-open", "t2-up", "no-target").
-local BLOCK_ORDER = { protected = 1, unseen = 2, ["t3-not-open"] = 3, ["t2-up"] = 4, ["no-target"] = 5 }
+-- telling blocked reason of the neighbours: "protected", then "unseen", "t3-no-creeps", "t3-not-open", "t2-up",
+-- "no-target"). enemyT4: OpenLaneRules.Candidate.
+local BLOCK_ORDER =
+	{ protected = 1, unseen = 2, ["t3-no-creeps"] = 3, ["t3-not-open"] = 4, ["t2-up"] = 5, ["no-target"] = 6 }
 function OpenLaneRules.Pick(s)
 	if s == nil or s.trigger == nil then
 		return nil, "no-trigger"
@@ -135,7 +149,7 @@ function OpenLaneRules.Pick(s)
 	local blocked, blockedRank = "no-target", math.huge
 	for lane = 1, 3 do
 		local info = s.lanes ~= nil and s.lanes[lane] or nil
-		local ok, why = OpenLaneRules.Candidate(s.current, lane, info, s.trigger)
+		local ok, why = OpenLaneRules.Candidate(s.current, lane, info, s.trigger, s.enemyT4)
 		if ok then
 			local rax = info.kind == "rax"
 			local dist = info.dist or math.huge
