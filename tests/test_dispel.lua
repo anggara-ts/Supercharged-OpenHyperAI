@@ -371,3 +371,25 @@ T.test("Manta dodge (#562): not a neutral creep's or our own projectile", functi
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(brewling) } })), 0, "enemy summon")
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(nil) } })), 0, "caster in fog")
 end)
+
+-- #621 (headless game 294): a passive proc's projectile (Rattlecage) is no reason for Manta; a real spell still is.
+T.test("Manta dodge (#621): not on a passive proc's projectile (Rattlecage)", function()
+	local Dispel = dispel()
+	local manta = { [0] = { name = "item_manta", ready = true } }
+	local enemy = caster("npc_dota_hero_invoker", true, TEAM_DIRE)
+	local cage = projectile(enemy)
+	cage.ability = {
+		GetName = function()
+			return "item_rattlecage"
+		end,
+	}
+	T.stub.printed = {}
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { cage } })), -1, "Rattlecage: Manta kept")
+	T.ok(printed("dodge-skip why=passive-proc spell=item_rattlecage") ~= nil, "skip line")
+	T.ok(printed("manta-dodge") == nil, "no manta-dodge line")
+	T.eq(
+		Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { cage, projectile(enemy) } })),
+		0,
+		"spell behind it"
+	)
+end)
