@@ -471,4 +471,48 @@ function Rules.VesselTarget(s)
 	return "target", "target"
 end
 
+-- Idle orbs ---------------------------------------------------------------------------------------------------------
+
+-- The three orbs he holds between casts, checked once a second (X.ConsiderPreInvoke). An orb press has no target, no
+-- cast point and no cooldown (invoker_quas / _wex / _exort: AbilityCooldown 0, DOTA_ABILITY_BEHAVIOR_NO_TARGET |
+-- IMMEDIATE, npc_dota_hero_invoker.txt 2026-12-11). Under 60% HP: Wex while retreating, else Quas (regen); otherwise
+-- Wex while Wex is the higher orb (or Exort unlearned), else Exort.
+-- s = { hp (share), retreating, q, w, e (orb levels, 0 = unlearned), quas, wex, exort (he holds at least one of that
+-- orb), pending (an order is still waiting: an Invoke pushed this think must get its own orbs) }.
+-- Returns "quas" / "wex" / "exort" (press it three times) or nil, and why.
+-- The old chain (initial commit) flipped every second between three Wex and three Exort when Wex was the higher orb
+-- (three Wex fell through to the Exort branch) and between Wex and Quas when retreating under 60%.
+function Rules.IdleOrb(s)
+	if s.pending then
+		return nil, "pending"
+	end
+	local q, w, e = s.q or 0, s.w or 0, s.e or 0
+	local want
+	if (s.hp or 1) < 0.6 then
+		if w > 0 and s.retreating then
+			want = "wex"
+		elseif q > 0 then
+			want = "quas"
+		end
+	elseif w > 0 and (e == 0 or w >= e) then
+		want = "wex"
+	elseif e > 0 then
+		want = "exort"
+	end
+	if want == nil then
+		return nil, "none"
+	end
+	-- Already three of it: nothing to press.
+	local other = false
+	for _, orb in ipairs({ "quas", "wex", "exort" }) do
+		if orb ~= want and s[orb] then
+			other = true
+		end
+	end
+	if not other then
+		return nil, "held"
+	end
+	return want, (s.hp or 1) < 0.6 and "low-hp" or "level"
+end
+
 return Rules

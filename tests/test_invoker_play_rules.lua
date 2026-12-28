@@ -442,3 +442,32 @@ T.test("invoker snap: a freeze is a stun while the Cold Snap is on, counted once
 		"no read of the missing freeze modifier"
 	)
 end)
+
+T.test("invoker idle orbs: Wex while it is the higher orb, else Exort; Quas or Wex under 60% HP", function()
+	local R = rules()
+	-- Holding three Wex with Wex the higher orb: nothing to press (the old chain pressed Exort, then Wex, every second).
+	T.eq(R.IdleOrb({ hp = 1, q = 1, w = 3, e = 2, wex = true }), nil)
+	T.eq(R.IdleOrb({ hp = 1, q = 1, w = 3, e = 2, exort = true }), "wex")
+	T.eq(R.IdleOrb({ hp = 1, q = 1, w = 1, e = 3, quas = true, wex = true }), "exort")
+	T.eq(R.IdleOrb({ hp = 1, q = 1, w = 1, e = 3, exort = true }), nil, "three Exort already")
+	T.eq(R.IdleOrb({ hp = 1, q = 2, w = 1, e = 0, quas = true }), "wex", "Exort unlearned")
+	T.eq(R.IdleOrb({ hp = 1, q = 2, w = 0, e = 0, quas = true }), nil, "only Quas learned")
+	-- Under 60%: Wex while retreating, else Quas; three Wex while retreating stays (the old chain pressed Quas next).
+	T.eq(R.IdleOrb({ hp = 0.5, retreating = true, q = 2, w = 2, e = 2, wex = true }), nil)
+	T.eq(R.IdleOrb({ hp = 0.5, retreating = true, q = 2, w = 2, e = 2, quas = true }), "wex")
+	T.eq(R.IdleOrb({ hp = 0.5, q = 2, w = 2, e = 2, exort = true }), "quas")
+	T.eq(R.IdleOrb({ hp = 0.5, retreating = true, q = 2, w = 0, e = 2, exort = true }), "quas", "Wex unlearned")
+	-- An order still waiting (an Invoke pushed this think): no press in front of it.
+	T.eq(select(2, R.IdleOrb({ hp = 1, q = 1, w = 1, e = 3, quas = true, pending = true })), "pending")
+end)
+
+T.test(
+	"invoker idle orbs are pushed, never queued behind a move or an attack (#592: queue-cleared queued=3)",
+	function()
+		local source = T.read("bots/heroes/hero_invoker.lua")
+		T.ok(not source:find("QueueElements", 1, true), "no queued orb helper")
+		for _, orb in ipairs({ "quasAbility", "wexAbility", "exortAbility" }) do
+			T.ok(not source:find("ActionQueue_UseAbility(" .. orb, 1, true), "no queued " .. orb .. " press")
+		end
+	end
+)

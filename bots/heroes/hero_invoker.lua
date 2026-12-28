@@ -564,6 +564,8 @@ local isRunning
 local isRetreatOrLeave
 local lastEscapeOrbTime = -100
 local escapeOrbPending = false
+-- The last idle-orb press (X.ConsiderPreInvoke): { orb, why, at, action }, until X.LogIdleOrbEffect sees it land or not.
+local idleOrbPending = nil
 local lastEscapeLogTime = {}
 -- Ghost Walk casts as the game shows them (X.GhostWalkEffect): the cooldown's rising edge is the cast, whoever ordered
 -- it. orderSrc / orderAt: the last Ghost Walk order (escape, lane, legacy, hunt); over: the last lane rule's gap.
@@ -839,51 +841,30 @@ function X.ConsiderPreInvoke()
 		end
 		-- Running from an enemy hero: three Wex first (X.ConsiderEscapeOrbs, pushed so the retreat's move orders do
 		-- not wipe them); the Quas / Exort choice below waits until the run ends.
-		if escapeOwnsOrbs then
-			-- the escape holds the orbs
-		elseif hpRatio < 0.6 then
-			if
-				wexAbility:IsTrained()
-				and isRetreating
-				and (
-					bot:HasModifier("modifier_invoker_quas_instance")
-					or bot:HasModifier("modifier_invoker_exort_instance")
-				)
-			then
-				X.QueueElements(wexAbility, wexAbility, wexAbility)
-			elseif
-				quasAbility:IsTrained()
-				and (
-					bot:HasModifier("modifier_invoker_wex_instance")
-					or bot:HasModifier("modifier_invoker_exort_instance")
-				)
-			then
-				X.QueueElements(quasAbility, quasAbility, quasAbility)
-			end
-		else
-			if wexAbility:IsTrained() then
-				if
-					(not exortAbility:IsTrained() or wexAbility:GetLevel() >= exortAbility:GetLevel())
-					and (
-						bot:HasModifier("modifier_invoker_quas_instance")
-						or bot:HasModifier("modifier_invoker_exort_instance")
-					)
-				then
-					X.QueueElements(wexAbility, wexAbility, wexAbility)
-				elseif
-					bot:HasModifier("modifier_invoker_quas_instance")
-					or bot:HasModifier("modifier_invoker_wex_instance")
-				then
-					X.QueueElements(exortAbility, exortAbility, exortAbility)
-				end
-			elseif
-				exortAbility:IsTrained()
-				and (
-					bot:HasModifier("modifier_invoker_quas_instance")
-					or bot:HasModifier("modifier_invoker_wex_instance")
-				)
-			then
-				X.QueueElements(exortAbility, exortAbility, exortAbility)
+		-- Idle orbs (PlayRules.IdleOrb), pressed with ActionPush: an orb press has no target, no cast point and no
+		-- cooldown, so it never waits for a move or an attack to finish. ActionQueue put the three presses behind the
+		-- current order: a move or attack that did not end (blocked at a shrine, an attack held on a creep) kept them
+		-- queued, every mode and item think stood still behind the queue, and only the 4 s stuck-queue watch freed him
+		-- ([SHy-STUCK] queue-cleared queued=3: 625 lines in games 250-305, #592). Nothing is pressed while an order still
+		-- waits (an Invoke pushed this think needs its own orbs).
+		if not escapeOwnsOrbs then
+			local orb, why = PlayRules.IdleOrb({
+				hp = hpRatio,
+				retreating = isRetreating,
+				q = quasAbility:IsTrained() and quasAbility:GetLevel() or 0,
+				w = wexAbility:IsTrained() and wexAbility:GetLevel() or 0,
+				e = exortAbility:IsTrained() and exortAbility:GetLevel() or 0,
+				quas = bot:HasModifier("modifier_invoker_quas_instance"),
+				wex = bot:HasModifier("modifier_invoker_wex_instance"),
+				exort = bot:HasModifier("modifier_invoker_exort_instance"),
+				pending = bot:NumQueuedActions() > 0,
+			})
+			local orbAbility = orb == "wex" and wexAbility
+				or orb == "quas" and quasAbility
+				or orb == "exort" and exortAbility
+			if orbAbility then
+				X.PressElements(orbAbility, orbAbility, orbAbility)
+				idleOrbPending = { orb = orb, why = why, at = DotaTime(), action = bot:GetCurrentActionType() }
 			end
 		end
 		lastPreInvokeTime = DotaTime()
@@ -1075,15 +1056,11 @@ function X.StandbySwapTick()
 		)
 	end
 end
-function X.InvokeElements(element1, element2, element3)
+-- Three orb presses in front of the current order (it resumes after them; see X.ConsiderPreInvoke).
+function X.PressElements(element1, element2, element3)
 	bot:ActionPush_UseAbility(element1)
 	bot:ActionPush_UseAbility(element2)
 	bot:ActionPush_UseAbility(element3)
-end
-function X.QueueElements(element1, element2, element3)
-	bot:ActionQueue_UseAbility(element1)
-	bot:ActionQueue_UseAbility(element2)
-	bot:ActionQueue_UseAbility(element3)
 end
 function X.CanUseRefresherShard()
 	local chaosMeteorManaCost = chaosMeteorAbility:GetManaCost()
@@ -1637,6 +1614,7 @@ function X.TickEffects()
 	X.GhostWalkEffect()
 	X.SnapTick()
 	X.LogEscapeEffect()
+	X.LogIdleOrbEffect()
 end
 -- Invoker's orb-keyed values (#592 round 3): the generated table at the orb's level (tools/game-values.js
 -- MANIFEST.ability.keys, from npc_dota_hero_invoker.txt). The bot API reads them at level 1 (live game on test/next
@@ -1806,6 +1784,36 @@ function X.LogEscapeEffect()
 			escapeOrbPending = false
 			X.LogEscape("wex-lost", "not-all-wex", X.GetEscapeChaser(false))
 		end
+	end
+end
+-- The idle orbs' effect, one line per press (presses come only when the wanted orb changes):
+-- [SHy-INVOKER] t= invoker idle-orbs orb= why= landed=yes|no dt= action= (action: the order the presses went in
+-- front of, BOT_ACTION_TYPE_*). landed=yes when all three orbs are the pressed one within 2 s.
+function X.LogIdleOrbEffect()
+	if idleOrbPending == nil then
+		return
+	end
+	local now = DotaTime()
+	local dt = now - idleOrbPending.at
+	local landed = bot:HasModifier("modifier_invoker_" .. idleOrbPending.orb .. "_instance")
+	for _, orb in ipairs({ "quas", "wex", "exort" }) do
+		if orb ~= idleOrbPending.orb and bot:HasModifier("modifier_invoker_" .. orb .. "_instance") then
+			landed = false
+		end
+	end
+	if landed or dt > 2 then
+		print(
+			string.format(
+				"[SHy-INVOKER] t=%.0f invoker idle-orbs orb=%s why=%s landed=%s dt=%.1f action=%s",
+				now,
+				idleOrbPending.orb,
+				idleOrbPending.why,
+				landed and "yes" or "no",
+				dt,
+				tostring(idleOrbPending.action)
+			)
+		)
+		idleOrbPending = nil
 	end
 end
 -- The nearest enemy hero within EscapeRules.HIT_RADIUS; with hitOnly, only one that hit Invoker in the last
