@@ -207,12 +207,30 @@ function LaneSwitchRules.BaseBlock(s)
 end
 
 -- The switch's go is read only near its T3 (headless game 296 t=3743-3769: Earthshaker printed `lane-switch-yield
--- ok=0 reason=tower-damage heroes=1` seven times at dist=11215-16306). Every reader is nearer: the front-walk hold and
--- the team's step-out note within FRONT_HOLD_RANGE (2000), the creep-wave wait the same, the deflect walk-out at the
--- tower's reach. A choice, not game data.
-LaneSwitchRules.GO_NEAR = 3000
+-- ok=0 reason=tower-damage heroes=1` seven times at dist=11215-16306). The farthest reader is the walk to it from the
+-- tower the team left (PushRules.FrontWalkHold "switch-walk"; headless game 299 t=2522-2528: 2181-4285 from the new T3,
+-- the neighbouring T3s stand about 3000-4200 apart); the others are within FRONT_HOLD_RANGE (2000) or the tower's reach.
+-- A choice, not game data.
+LaneSwitchRules.GO_NEAR = 6000
 function LaneSwitchRules.GoNear(dist)
 	return dist ~= nil and dist <= LaneSwitchRules.GO_NEAR
+end
+
+-- No switch away from a tower the group is finishing (headless game 299, build b65fefa, t=2522: Earthshaker's hold at the
+-- Radiant mid T3 read `towerHp=2413 groupDps=367 fallSecs=6.6` and picked `act=switch-lane lane=3` to the bottom T3
+-- 3093 away; Necrophos followed at fallSecs=6.3; the mid T3 fell at 49:46, the bottom T3 at 60:06). The tower damage
+-- check (maintainer 2026-12-28: "keep the tower damage check for the decision whether to switch lane or back off") reads
+-- the held tower first. s: holdFallSecs (the hold's own kill read: towerHp / the group's real hits per second, nil: no
+-- hits), damageOk / checkFallSecs (TowerDamageOk on the held tower). True: the group stays and hits the held tower when
+-- it passes the check and falls within STAY_FALL_SECONDS (the hold's read first; the check's own when the group has
+-- not hit it yet). STAY_FALL_SECONDS is a choice (about the walk to a neighbouring T3), not game data.
+LaneSwitchRules.STAY_FALL_SECONDS = 10
+function LaneSwitchRules.StayHere(s)
+	if not s.damageOk then
+		return false
+	end
+	local fallSecs = s.holdFallSecs or s.checkFallSecs
+	return fallSecs ~= nil and fallSecs <= LaneSwitchRules.STAY_FALL_SECONDS
 end
 
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,

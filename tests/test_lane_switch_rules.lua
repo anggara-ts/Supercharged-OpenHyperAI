@@ -419,3 +419,42 @@ T.test("lane switch: the go is read only near the switch's T3 (headless game 296
 	T.ok(not R.GoNear(11215), "Earthshaker 11215 away")
 	T.ok(not R.GoNear(nil))
 end)
+
+-- Headless game 299 (build b65fefa) t=2522: Earthshaker's hold at the Radiant mid T3 (`towerHp=2413 groupDps=367
+-- fallSecs=6.6`) switched to the bottom T3 3093 away; Necrophos followed at fallSecs=6.3.
+T.test("lane switch: no switch away from a tower the group is finishing (headless game 299 t=2522)", function()
+	local R = rules()
+	-- The check on the held tower: five heroes (`heroes=5 groupDps=528` on the yield lines), the T3's 191 per second.
+	local ok, checkFall = R.TowerDamageOk({
+		towerHp = 2413,
+		groupDps = 528,
+		heroes = 5,
+		towerDps = 191,
+		health = 1200,
+		hpShare = 0.6,
+	})
+	T.ok(ok)
+	T.ok(R.StayHere({ holdFallSecs = 2413 / 367, damageOk = ok, checkFallSecs = checkFall }), "6.6 s: stay and hit it")
+	T.ok(R.StayHere({ holdFallSecs = nil, damageOk = ok, checkFallSecs = checkFall }), "no hits yet: the check's 4.6 s")
+	T.ok(not R.StayHere({ holdFallSecs = 12, damageOk = ok, checkFallSecs = checkFall }), "12 s: the switch as before")
+	T.ok(not R.StayHere({ holdFallSecs = 6.6, damageOk = false }), "too much tower damage: as before")
+	T.ok(not R.StayHere({ damageOk = true }), "no damage read")
+end)
+
+T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local R = rules()
+	-- Bloodseeker 2981 from the bottom T3 (`step=to-front dist=10284` to our creep front), Earthshaker 4285.
+	local s = { window = false, alliesNear = 4, othersNear = 3, switchGo = true, switchTargetDist = 2981 }
+	T.eq(P.FrontWalkHold(s), "switch-walk", "to the T3, not to our lane front")
+	s.switchTargetDist = 4285
+	T.eq(P.FrontWalkHold(s), "switch-walk")
+	T.ok(R.GoNear(4285), "read that far")
+	s.switchTargetDist = 1500
+	T.eq(P.FrontWalkHold(s), "switch", "near it: the push takes it")
+	s.ownSince = 1
+	s.switchTargetDist = 2981
+	T.eq(P.FrontWalkHold(s), "step-out", "its own step-out first")
+	T.ok(not R.GoNear(11215), "game 296: Earthshaker 11215 away is not asked")
+end)

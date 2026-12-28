@@ -1481,8 +1481,9 @@ end
 -- window's target building, nil: none), alliesNear (ours within 1600, the bot counted), ownSince (seconds since this
 -- bot's step-out on this lane, nil: none), groupSince / groupTowerDist (the team's last step-out on this lane and the bot's
 -- distance to its tower), switchGo / switchTargetDist (the team's fresh lane switch keeps this bot at its T3, and the
--- bot's distance to it). Returns "finish", "window" or "switch" (no walk: the push goes on at the target), "step-out" or
--- "group-step-out" (hold out of the tower's reach), or nil (walk). Choices, not game data.
+-- bot's distance to it). Returns "finish", "window" or "switch" (no walk: the push goes on at the target), "switch-walk"
+-- (the walk goes to the switch's T3), "step-out" or "group-step-out" (hold out of the tower's reach), or nil (walk).
+-- Choices, not game data.
 PushRules.FRONT_HOLD_SECONDS = 8
 PushRules.FRONT_HOLD_RANGE = 2000
 PushRules.FRONT_HOLD_WINDOW_ALLIES = 3
@@ -1533,6 +1534,12 @@ function PushRules.FrontWalkHold(s)
 			return "group-back"
 		end
 		return "switch"
+	end
+	-- Farther from it (headless game 299 t=2522-2528: 2181-4285 from the new T3, `lane-switch-yield why=front-walk ok=1`
+	-- 14 times and no effect; Bloodseeker `step=to-front dist=10284` to our bottom creep front): "switch-walk", the
+	-- walk goes to the switch's T3, not to our lane front. The caller asks only within LaneSwitchRules.GO_NEAR.
+	if s.switchGo and s.switchTargetDist ~= nil then
+		return "switch-walk"
 	end
 	if
 		s.groupSince ~= nil

@@ -9776,7 +9776,8 @@ end
 -- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
 -- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
 -- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower= pick=own/team|wait-creeps dist= reach=
--- |base-hit|base-hold why=t4-finish|t4-near|base-window|fort-open target= (Push.NoCreepBaseBlock) past=<dist - reach>
+-- |base-hit|base-hold why=t4-finish|t4-near|base-window|fort-open target= (Push.NoCreepBaseBlock)
+-- |finish-here holdFall= checkFall= taken= share= (Push.NoCreepStayHere) past=<dist - reach>
 -- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
 -- change>; act=go why=window window= windowDps=
 -- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
@@ -9963,7 +9964,7 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). A
 		-- neighbouring lane's open T3 (its T2 down, #614), else down the nearest ramp (Push.NoCreepLeaveHighGround).
 		-- Not after a step-out the window would take the tower for: that bot stands out of reach as before.
-		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
+		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing, fallSecs)
 	else
 		bot:Action_MoveToLocation(bot:GetLocation())
 		extra = string.format(" farBy=%d", math.floor(farBy or 0))
@@ -10220,11 +10221,16 @@ end
 --   leave-hg     down the ramp nearest the bot (the lane's T3 spot, Push.EnemyT3Info; a lane whose T3 is down first,
 --                so the walk does not cross a standing T3's reach) to PushRules.LeaveHighGroundPoint; a bot already
 --                that far down holds there (act=hold).
-function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
+function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing, holdFallSecs)
 	-- No switch, no wait and no walk off while the base is the push's (Push.NoCreepBaseBlock, headless game 296).
 	local baseAct, baseExtra = Push.NoCreepBaseBlock(bot, lane, tower)
 	if baseAct ~= nil then
 		return baseAct, baseExtra
+	end
+	-- No switch away from a tower the group is finishing (LaneSwitchRules.StayHere, headless game 299 t=2522).
+	local stayAct, stayExtra = Push.NoCreepStayHere(bot, tower, holdFallSecs)
+	if stayAct ~= nil then
+		return stayAct, stayExtra
 	end
 	if creepsComing then
 		local towerLoc = tower:GetLocation()
@@ -10336,6 +10342,34 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
 	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
+end
+-- The tower damage check reads the held tower first (LaneSwitchRules.StayHere; headless game 299 t=2522, fallSecs=6.6 at
+-- the mid T3, switch to the bottom T3 3093 away): when the group takes it within STAY_FALL_SECONDS and this bot passes the
+-- check on it, the bot hits it (act=finish-here) and no switch is picked or followed. Returns act, extra or nil. The
+-- hold's line: tower-no-creep-hold act=finish-here holdFall= checkFall= taken= share=.
+function Push.NoCreepStayHere(bot, tower, holdFallSecs)
+	if not tower:CanBeSeen() then
+		return nil
+	end
+	local damageOk, damage = Push.LaneSwitchTowerDamage(bot, tower)
+	if
+		not Push.LaneSwitchRules.StayHere({
+			holdFallSecs = holdFallSecs,
+			damageOk = damageOk,
+			checkFallSecs = damage ~= nil and damage.fallSecs or nil,
+		})
+	then
+		return nil
+	end
+	bot:Action_AttackUnit(tower, true)
+	return "finish-here",
+		string.format(
+			" holdFall=%s checkFall=%s taken=%s share=%d",
+			holdFallSecs ~= nil and string.format("%.1f", holdFallSecs) or "-",
+			damage.fallSecs ~= nil and string.format("%.1f", damage.fallSecs) or "-",
+			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
+			math.floor((damage.hpShare or 0) * (damage.health or 0))
+		)
 end
 -- The high-ground no-creep hold at a T3 while the base is the push's (LaneSwitchRules.BaseBlock; headless game 296
 -- t=3739-3743): no lane switch, no creep wait and no walk off the high ground. The bot hits the base target (its
@@ -10762,11 +10796,11 @@ function Push.LaneSwitchGo(bot, lane, tower)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s lane-switch-go tower=%s towerHp=%d lane=%d from=%s by=%s age=%.0f seen=%d dist=%d",
+				"[SHy-PUSH] t=%.0f %s lane-switch-go tower=%s towerHp=%s lane=%d from=%s by=%s age=%.0f seen=%d dist=%d",
 				now,
 				ShortHeroName(bot),
 				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
-				tower:GetHealth(),
+				seen and tostring(tower:GetHealth()) or "-",
 				lane,
 				tostring(record.from or "-"),
 				tostring(record.by or "-"),
@@ -10886,14 +10920,15 @@ function Push.LaneSwitchGoHolds(bot, lane, tower, why)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s lane-switch-yield why=%s ok=%d reason=%s tower=%s towerHp=%d lane=%s age=%.0f taken=%s share=%s heroes=%s groupDps=%s hp=%.2f dist=%d",
+				"[SHy-PUSH] t=%.0f %s lane-switch-yield why=%s ok=%d reason=%s tower=%s towerHp=%s lane=%s age=%.0f taken=%s share=%s heroes=%s groupDps=%s hp=%.2f dist=%d",
 				now,
 				ShortHeroName(bot),
 				tostring(why),
 				read.ok and 1 or 0,
 				tostring(read.reason),
 				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
-				tower:GetHealth(),
+				-- An unseen tower's GetHealth is a placeholder (headless game 299: towerHp=666).
+				tower:CanBeSeen() and tostring(tower:GetHealth()) or "-",
 				tostring(lane),
 				now - record.at,
 				damage ~= nil and damage.taken ~= nil and tostring(math.floor(damage.taken)) or "-",
@@ -11164,13 +11199,16 @@ end
 --           in a window does not walk away from the tower it is finishing), or a window runs on this lane with 3+ of
 --           ours near and its target within 2000, or the team's fresh lane switch keeps this bot at its T3
 --           (Push.LaneSwitchGoHolds why=front-walk, headless game 291): no walk, the push goes on there;
+--   "held"  why=switch-walk act=walk: farther than 2000 from the fresh switch's T3, the bot walks to it, not to our
+--           lane front (headless game 299);
 --   "held"  within FRONT_HOLD_SECONDS of this bot's step-out (or the team's, at a tower within 2000): it walks to its own
 --           step-out point, steps out of the tower's reach (Push.StepOutPick; out or hold by the band it shares with the
 --           no-creep hold, Push.TowerHoldBand), hits a lane creep outside the reach + HELD_TOWER_MARGIN, or stands; the
 --           tower falling, the wave coming back (front under 2000) or the seconds running out end it;
 --   nil     the walk runs.
 -- Line (on a change of why or act, else once per 3s per bot): [SHy-PUSH] front-hold
--- why=finish|window|switch|step-out|group-step-out act=push|to-point|out|creep|hold lane= front= since= tower= towerDist=
+-- why=finish|window|switch|switch-walk|step-out|group-step-out act=push|walk|to-point|out|creep|hold lane= front= since=
+-- tower= towerDist=
 -- allies= hp= reach=;
 -- why=group-back act=walk lane= front= tower= towerDist= allies=<others still at the push> hp= (live game 188:
 -- the group fell back, this bot walks with it instead of back to the tower alone).
@@ -11269,6 +11307,16 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		tower = finishHold.tower
 	elseif why == "switch" then
 		tower = switchTower
+	elseif why == "switch-walk" then
+		-- The walk to the switch's T3 (headless game 299): the spot the switch itself walks to, out of its reach + 200
+		-- toward our fountain; within FRONT_HOLD_RANGE the push takes it ("switch").
+		result, act, tower = "held", "walk", switchTower
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(
+				switchTower:GetLocation(),
+				TowerReach(bot, switchTower) + PushRules.STEP_OUT_PAST_REACH
+			)
+		)
 	elseif why ~= "window" then
 		result = "held"
 		local note = why == "step-out" and own or group
