@@ -2188,6 +2188,8 @@ GameValues.Ability = {
 		leap_distance = 400,
 	},
 	roshan_slam = {
+		damage = 70,
+		damage_growth = 10,
 		radius = 350,
 	},
 	rubick_arcane_supremacy = {

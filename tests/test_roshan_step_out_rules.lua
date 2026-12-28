@@ -144,3 +144,38 @@ T.test("roshan rules: a commit spot that is no lair follows the clock pit (#404,
 	loc, src = R.TakeLocation(nil, nil, hover, dire, nil)
 	T.eq(src, "commit", "no lairs given: the old answer")
 end)
+
+-- #87, headless 309 t=1447: Invoker, Roshan's target (via=target) at 486 of 855 HP, read `step-out-wait why=one-out
+-- out=techies ttd=3.0 hp=486` (Roshan's 3 s estimate about 486) and died at t=1449. Headless 308 t=2161-2162: Techies,
+-- Roshan's target with no enemy hero hitting him, 501 -> 128 HP in a second while the step-out line read roshDmg3s=222:
+-- the estimate leaves Roshan's Slam out (7.42 roshan_slam: damage 70, damage_growth 10 per minute, magical).
+T.test("Roshan's target steps out at 3 s even with another out; the Slam counts (headless 308, 309)", function()
+	local R = rules()
+	-- Game 309 t=1447 (24:07), Invoker 25% magic resistance, in melee reach.
+	local slam = R.SlamDamage(1447 / 60, 0.25, 150)
+	T.near(slam, (70 + 10 * 1447 / 60) * 0.75, 0.01, "Slam at 24:07 after 25% resistance")
+	local hurt, need, ttd = R.StepOutRead(486, 486, slam)
+	T.ok(hurt, "486 HP is under the margin")
+	T.near(ttd, (486 - slam) / 162, 0.01, "ttd after one Slam")
+	T.ok(ttd > R.STEP_OUT_TTD_FREE, "over 1.5 s: the old gate made him wait")
+	local out = { hero = "npc_dota_hero_techies", untilAt = 1449 }
+	local ok, why = R.StepOutGate(out, "npc_dota_hero_invoker", 1447, 0.33, ttd, true)
+	T.eq(tostring(ok) .. "/" .. why, "true/target-ttd", "Roshan's target goes out while Techies is out")
+	ok, why = R.StepOutGate(out, "npc_dota_hero_invoker", 1447, 0.33, 3.0, true)
+	T.eq(tostring(ok) .. "/" .. why, "true/target-ttd", "the old read (ttd=3.0) goes out too")
+	ok, why = R.StepOutGate(out, "npc_dota_hero_invoker", 1447, 0.33, 3.0, false)
+	T.eq(tostring(ok) .. "/" .. why, "false/one-out", "not his target: waits as before")
+	ok = R.StepOutGate(out, "npc_dota_hero_invoker", 1447, 0.33, 3.5, true)
+	T.ok(not ok, "his target with 3.5 s left waits")
+	-- Game 309 t=1440: Magnus ttd=1.6 and Wisp 2.4 waited while Sniper was out; not Roshan's target, they still wait.
+	T.ok(not R.StepOutGate({ hero = "npc_dota_hero_sniper", untilAt = 1442 }, "npc_dota_hero_wisp", 1440, 0.43, 2.4))
+	-- Game 308 t=2161 (36:01), Techies 501 HP, roshDmg3s=222, 25% magic resistance.
+	slam = R.SlamDamage(2161 / 60, 0.25, 141)
+	T.ok(slam > 320 and slam < 325, "Slam at 36:01: about 322 of the 373 lost")
+	hurt, need = R.StepOutRead(501, 222, slam)
+	T.ok(hurt, "501 HP: steps out a second before the 128 HP line")
+	T.ok(need > 700 and need < 715, "margin 222 x 1.75 + Slam")
+	T.ok(not R.StepOutRead(501, 222, 0), "without the Slam he stayed (the old read)")
+	T.eq(R.SlamDamage(36, 0.25, 600), 0, "out of his reach: no Slam")
+	T.near(R.SlamDamage(0, nil, nil), 70, 0.01, "at 0:00 the base 70, resistance not read")
+end)

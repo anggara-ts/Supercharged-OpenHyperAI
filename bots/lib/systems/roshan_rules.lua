@@ -1,6 +1,7 @@
 -- Shared bot system: pure Roshan-take rules (no bot API calls), so they can be tested with real numbers.
 -- Used by mode_roshan_generic.lua (#12).
 local RoshanRules = {}
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 -- Roshan's Slam: 70 magical damage every 10s to heroes within 350 (7.42 npc_abilities "roshan_slam": damage 70,
 -- damage_growth 10, AbilityCooldown 10.0, radius 350; read from pak01_dir.vpk). Counted for every member (ranged
@@ -229,10 +230,16 @@ RoshanRules.HP_SEEN_WINDOW = 15
 -- Visage, Muerta, Shadow Demon and then all four again stepped out in turn; with nobody hitting, Roshan regenerated
 -- out of sight and the take was dropped at 11%). `out` is the team's stamp {hero =, untilAt =} or nil. A second hurt
 -- hitter waits at the pit, unless his time to die at Roshan's current damage (ttd, seconds) is under STEP_OUT_TTD_FREE:
--- he would die before the first one is back. Returns allow, why (roshan-high / free / mine / ttd / one-out).
+-- he would die before the first one is back. Roshan's own attack target (isTarget) goes out at STEP_OUT_TTD_TARGET or
+-- less (#87, headless 309 t=1447: Invoker, Roshan's target at 486 of 855 HP, read `step-out-wait why=one-out
+-- out=techies ttd=3.0` and died at t=1449; the ttd leaves out roshan_bash's 1.65 s stun, npc_abilities.txt, and before
+-- the Slam was counted it left that out too). Another hurt hitter keeps 1.5 s: Roshan is not hitting it, and at 3 s
+-- three would have been out at once in game 309 t=1440 (Magnus ttd=1.6, Wisp 2.4, with Sniper out), the turn-taking
+-- of game 135. Returns allow, why (roshan-high / free / mine / ttd / target-ttd / one-out). The seconds are choices.
 RoshanRules.STEP_OUT_ONE_BELOW = 0.5
 RoshanRules.STEP_OUT_TTD_FREE = 1.5
-function RoshanRules.StepOutGate(out, me, now, roshRatio, ttd)
+RoshanRules.STEP_OUT_TTD_TARGET = 3
+function RoshanRules.StepOutGate(out, me, now, roshRatio, ttd, isTarget)
 	if type(roshRatio) ~= "number" or roshRatio >= RoshanRules.STEP_OUT_ONE_BELOW then
 		return true, "roshan-high"
 	end
@@ -245,7 +252,44 @@ function RoshanRules.StepOutGate(out, me, now, roshRatio, ttd)
 	if type(ttd) == "number" and ttd < RoshanRules.STEP_OUT_TTD_FREE then
 		return true, "ttd"
 	end
+	if isTarget == true and type(ttd) == "number" and ttd <= RoshanRules.STEP_OUT_TTD_TARGET then
+		return true, "target-ttd"
+	end
 	return false, "one-out"
+end
+
+-- Roshan's Slam in the step-out read (#87, headless 308 t=2161-2162): Techies, Roshan's target with no enemy hero
+-- hitting him (`rosh-hit-trace hp=501 ... target=techies heroHit=false`), was at 128 HP a second later, while the
+-- step-out line read `roshDmg3s=222`: Roshan's GetEstimatedDamageToTarget leaves the Slam out (and its 3 s read was
+-- not even what one second took). 7.42 npc_abilities "roshan_slam": damage 70, damage_growth 10, magical, radius 350,
+-- AbilityCooldown 10.0; the tooltip (abilities_english.txt) says the damage "will increase every minute": 70 + 10 per
+-- minute, at 36:00 430 before Techies' 25% magic resistance, about 322 of the 373 lost. Whether the minutes count from
+-- the game clock or from Roshan's spawn is unverified; the game clock is the larger, safer read. His cooldown can't be
+-- read (the engine refuses ability reads on a non-teammate, live game 236), so one Slam is counted in every 3 s within
+-- his reach (radius plus SLAM_REACH_MARGIN for the hull and his steps). roshan_bash (15% for 50 magical) is left out:
+-- about 10 in 3 s. Returns the damage after magic resistance (0 out of reach).
+RoshanRules.SLAM_DAMAGE = GameValues.Get("roshan_slam", "damage") or 70
+RoshanRules.SLAM_DAMAGE_GROWTH = GameValues.Get("roshan_slam", "damage_growth") or 10
+RoshanRules.SLAM_RADIUS = GameValues.Get("roshan_slam", "radius") or 350
+RoshanRules.SLAM_REACH_MARGIN = 100
+function RoshanRules.SlamDamage(minutes, magicResist, dist)
+	if type(dist) == "number" and dist > RoshanRules.SLAM_RADIUS + RoshanRules.SLAM_REACH_MARGIN then
+		return 0
+	end
+	local raw = RoshanRules.SLAM_DAMAGE + RoshanRules.SLAM_DAMAGE_GROWTH * math.max(0, minutes or 0)
+	local resist = type(magicResist) == "number" and math.min(1, math.max(0, magicResist)) or 0
+	return raw * (1 - resist)
+end
+-- The step-out read (mode_roshan_generic.lua): a hitter steps out at or under need = Roshan's 3 s damage x
+-- STEP_OUT_FACTOR (the walk-away margin, games 114-115) plus one Slam; ttd: seconds to die after a Slam at Roshan's
+-- right-click rate. Returns hurt, need, ttd.
+RoshanRules.STEP_OUT_FACTOR = 1.75
+function RoshanRules.StepOutRead(hp, roshDmg3s, slam)
+	slam = slam or 0
+	roshDmg3s = roshDmg3s or 0
+	local need = roshDmg3s * RoshanRules.STEP_OUT_FACTOR + slam
+	local ttd = math.max(0, (hp or 0) - slam) / math.max(1, roshDmg3s / 3)
+	return (hp or 0) <= need, need, ttd
 end
 -- The step-out's hold (game 135 t=1987: Shadow Demon stepped out at 401 HP, Roshan was unseen so no new step-out came,
 -- the 3s ended and he walked back in at 17% HP; roshDmg3s=519). After the 3s the bot stays out while its HP is still

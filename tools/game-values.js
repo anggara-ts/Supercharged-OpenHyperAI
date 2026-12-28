@@ -273,8 +273,15 @@ function itemCastRanges(folder) {
 	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
 }
 
+// Ability values the code reads besides the cast ranges and radii (valueKey), per ability: name -> AbilityValues keys.
+// The ability is read even when no hero has it (#87: Roshan's Slam damage for the step-out). Set here, next to its
+// reader, so other branches' MANIFEST entries merge cleanly.
+MANIFEST.abilityExtraKeys = {
+	roshan_slam: ["damage", "damage_growth"],
+};
+
 function abilityNames(game) {
-	const names = new Set(MANIFEST.ability.extra);
+	const names = new Set(MANIFEST.ability.extra.concat(Object.keys(MANIFEST.abilityExtraKeys)));
 	for (const hero of Object.values(game.heroes)) {
 		for (const [key, value] of Object.entries(hero)) {
 			if (/^Ability\d+$/.test(key) && typeof value === "string" && value !== "") names.add(value);
@@ -295,6 +302,8 @@ function abilityTable(game, stats) {
 			continue;
 		}
 		const values = abilityValues(ability, MANIFEST.ability.valueKey);
+		const extraKeys = MANIFEST.abilityExtraKeys[name];
+		if (extraKeys) Object.assign(values, abilityValues(ability, new RegExp("^(?:" + extraKeys.join("|") + ")$")));
 		if (Object.keys(values).length > 0) out[name] = values;
 		else stats.empty++;
 	}
