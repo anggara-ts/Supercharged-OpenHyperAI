@@ -1328,3 +1328,18 @@ T.test("duel: the fog count by HP (maintainer, 2026-12-27; live game bebd18b t=1
 	T.ok(string.find(src, "dropped=%s leaving=%d fogw=%.2f hps=%s", 1, true) ~= nil, "fogw= hps= on the duel lines")
 	T.ok(string.find(src, "duel-fog-weight clear=%s", 1, true) ~= nil, "duel-fog-weight")
 end)
+
+T.test("duel: the why=loses leave logs whether the measured HP loss backs the estimate (#325, Naga 30:00)", function()
+	local R = rules()
+	-- Live game 089efa0 t=1803: `duel-leave why=loses ... toDie=3.3 ... toDieMeas=88.8`.
+	T.eq(R.LosesRead(3.3, 88.8), "est-off", "27x the estimate")
+	T.eq(R.LosesRead(3.3, 9.9), "est-off", "3x: off")
+	T.eq(R.LosesRead(3.3, 6), "meas-agrees", "under 3x")
+	T.eq(R.LosesRead(3.3, nil), "est", "nothing measured")
+	T.eq(R.LosesRead(3.3, -1), "est", "the -1 of the log")
+	-- The verdict itself is unchanged: the estimate still decides the leave.
+	local s = { enemiesNear = 1, myHealth = 1700, enemyHealth = 1000, myDps = 150, enemyDps = 515, toDieMeas = 88.8 }
+	T.eq((R.Verdict(s)), "leave", "the leave stays (a decision for the maintainer)")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(src:find("duel-loses-read read=%s", 1, true) ~= nil, "the read line")
+end)

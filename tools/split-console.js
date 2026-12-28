@@ -2,6 +2,7 @@
 //
 // Usage:
 //   node split-console.js [path\to\dota\game\dota] [--out <dir>]
+//   node split-console.js --self-test   (checks the match order on fake consoles in a temp folder)
 //
 // Once a match gets an ID, Dota stops writing console.log and continues in
 // console.<matchid>.log ("Tearing off console log, will continue using suffix").
@@ -21,6 +22,8 @@
 // ended, or that team goes back a phase (start < game < end). Lines before the first
 // marker are dropped; lines after "end" stay with that game until the next game opens.
 //
+// The per-match logs are read in the order their matches started (the first line's "MM/DD hh:mm:ss"
+// stamp), so game numbers stay put when an old console is written to again.
 // Every run re-reads all the per-match logs and rewrites the game-*.log files.
 // Each game also gets a game-NNN_*.summary.txt: buildings lost, deaths, buybacks,
 // low-health pushes, kill pushes held for a base threat, base-defense desires
@@ -68,14 +71,116 @@ function parseArgs(argv) {
 	return { dir: dir || DEFAULT_DIR, out };
 }
 
-// console.<matchid>.log, oldest first, so game numbers follow match order.
+// The first "MM/DD hh:mm:ss " line prefix of a console (the client's console starts with a BOM).
+const STAMP = /^\uFEFF?(\d\d)\/(\d\d) (\d\d):(\d\d):(\d\d) /m;
+const HEAD_BYTES = 4096;
+const DAY_MS = 24 * 3600 * 1000;
+
+// A "MM/DD hh:mm:ss" stamp (local time, no year) as epoch ms. The year is the one of referenceMs (the file's
+// mtime: a match starts before its console's last write); a stamp more than a day after it is from the year
+// before (a game that started on 12/31 and was still written on 01/01).
+function stampTime(parts, referenceMs) {
+	const [month, day, hour, minute, second] = parts.map(Number);
+	const year = new Date(referenceMs).getFullYear();
+	const t = new Date(year, month - 1, day, hour, minute, second).getTime();
+	return t > referenceMs + DAY_MS ? new Date(year - 1, month - 1, day, hour, minute, second).getTime() : t;
+}
+
+// When the match started: the stamp of the console's first dated line. Reads only the first 4 KB (a traced
+// game's console can be 500+ MB). No dated line: the file's birth time, then its mtime.
+function startTime(file) {
+	const stat = fs.statSync(file);
+	const buffer = Buffer.alloc(HEAD_BYTES);
+	const fd = fs.openSync(file, "r");
+	let bytes = 0;
+	try {
+		bytes = fs.readSync(fd, buffer, 0, HEAD_BYTES, 0);
+	} finally {
+		fs.closeSync(fd);
+	}
+	const m = buffer.toString("utf8", 0, bytes).match(STAMP);
+	if (m) {
+		return stampTime(m.slice(1), stat.mtimeMs);
+	}
+	return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
+}
+
+// console.<matchid>.log, oldest match first, so game numbers follow match order. Sorted by when the match
+// started, not by mtime: the client stays in the menu after a lobby game and keeps writing that match's
+// console, so its mtime moved past headless consoles written later and a re-split renumbered the games
+// (2026-12-28). Matches that started in the same second (headless servers side by side) keep the order they
+// had before, by mtime, then by name.
 function matchLogs(dir) {
 	return fs
 		.readdirSync(dir)
 		.filter((name) => /^console\.\d+\.log$/.test(name))
-		.map((name) => ({ name, time: fs.statSync(path.join(dir, name)).mtimeMs }))
-		.sort((a, b) => a.time - b.time)
+		.map((name) => {
+			const file = path.join(dir, name);
+			return { name, time: startTime(file), mtime: fs.statSync(file).mtimeMs };
+		})
+		.sort((a, b) => a.time - b.time || a.mtime - b.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 		.map((entry) => path.join(dir, entry.name));
+}
+
+// node split-console.js --self-test: the match order, on fake consoles in a temp folder.
+function selfTest() {
+	const os = require("os");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "split-console-"));
+	const failed = [];
+	const check = (ok, what) => {
+		if (!ok) failed.push(what);
+	};
+	const write = (name, text, mtime) => {
+		const file = path.join(dir, name);
+		fs.writeFileSync(file, text, "utf8");
+		fs.utimesSync(file, mtime, mtime);
+		return file;
+	};
+	try {
+		// The bug: the lobby game started first but its console was written last (client in the menu).
+		write("console.9175764855.log", "\uFEFF12/28 22:57:22 [Server] PR:\n", new Date(2026, 11, 29, 1, 0, 0));
+		write("console.117984704359912.log", "12/28 23:07:16 Steam AppId(570)\n", new Date(2026, 11, 28, 23, 40));
+		// Headless servers started in the same second: the one written last goes last, then name order.
+		write("console.117984778301302.log", "12/29 00:10:30 Steam AppId(570)\n", new Date(2026, 11, 29, 0, 50));
+		write("console.117984778301301.log", "12/29 00:10:30 Steam AppId(570)\n", new Date(2026, 11, 29, 0, 55));
+		write("console.117984778301304.log", "12/29 00:10:30 Steam AppId(570)\n", new Date(2026, 11, 29, 0, 58));
+		write("console.117984778301303.log", "12/29 00:10:30 Steam AppId(570)\n", new Date(2026, 11, 29, 0, 58));
+		// Not a match console: skipped.
+		write("console.log", "12/28 20:00:00 menu\n", new Date(2026, 11, 28, 20, 0));
+		const order = matchLogs(dir).map((file) => path.basename(file));
+		check(
+			order.join(",") ===
+				"console.9175764855.log,console.117984704359912.log,console.117984778301302.log,console.117984778301301.log," +
+					"console.117984778301303.log,console.117984778301304.log",
+			`order by start (got ${order.join(",")})`
+		);
+		// The BOM before the first stamp.
+		const bom = write("console.1.log", "\uFEFF12/28 22:57:22 x\n", new Date(2026, 11, 29, 3, 0));
+		check(startTime(bom) === new Date(2026, 11, 28, 22, 57, 22).getTime(), "stamp after a BOM");
+		// New Year: a 12/31 start written until January is from the year before, and sorts before a 01/01 start.
+		check(
+			stampTime(["12", "31", "23", "50", "00"], new Date(2027, 0, 1, 0, 40).getTime()) ===
+				new Date(2026, 11, 31, 23, 50).getTime(),
+			"12/31 start with a January mtime"
+		);
+		check(
+			stampTime(["01", "01", "00", "05", "00"], new Date(2027, 0, 1, 0, 30).getTime()) ===
+				new Date(2027, 0, 1, 0, 5).getTime(),
+			"01/01 start with a January mtime"
+		);
+		// No dated line in the first 4 KB: birth time or mtime, never NaN.
+		const plain = write("console.2.log", "no stamp here\n" + "x".repeat(HEAD_BYTES) + "\n12/28 10:00:00 late\n", 0);
+		const stat = fs.statSync(plain);
+		const fallback = startTime(plain);
+		check(
+			Number.isFinite(fallback) && fallback === (stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs),
+			"fallback without a stamp"
+		);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+	console.log(failed.length ? `self-test FAILED: ${failed.join(", ")}` : "self-test ok");
+	process.exit(failed.length ? 1 : 0);
 }
 
 function field(text, name) {
@@ -520,6 +625,10 @@ function summarize(g) {
 }
 
 async function main() {
+	if (process.argv.includes("--self-test")) {
+		selfTest();
+		return;
+	}
 	const { dir, out } = parseArgs(process.argv.slice(2));
 	const logs = fs.existsSync(dir) ? matchLogs(dir) : [];
 	if (logs.length === 0) {
@@ -600,7 +709,11 @@ async function main() {
 	}
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+if (require.main === module) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}
+
+module.exports = { matchLogs, startTime, stampTime };
