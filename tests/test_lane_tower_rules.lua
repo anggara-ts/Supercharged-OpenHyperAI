@@ -1110,6 +1110,29 @@ T.test("glyph walk-out: a tower dive at its tower and Io's Tether have the bot (
 	T.eq(R.GlyphRefallWhy("tether", 0.03, true, "walk", 763), "tether", "game 298: Io 929 -> 166 under the pull")
 end)
 
+T.test("glyph walk-out: the Tether holds Io only while the ally stays in the reach (game 314 t=2253, #297)", function()
+	local R = rules()
+	local function yield(...)
+		local why, stop = R.GlyphWalkoutYield(...)
+		return tostring(why) .. "/" .. tostring(stop)
+	end
+	-- Game 298 t=823: Invoker at 185 from the Dire mid T1 (reach 868), no walk-out of his own: Io keeps the Tether.
+	T.eq(yield(nil, "badguys_tower1_mid", true, false, 185, 868), "tether/nil", "the ally stays: the yield holds")
+	-- Game 314 t=2253: Invoker `glyph-leave why=zone dist=876 reach=868` at the Dire top T2 while Io yielded at 716.
+	T.eq(yield(nil, "badguys_tower2_top", true, true, 700, 868), "nil/ally-leaves", "the ally walks out of the Glyph")
+	T.eq(yield(nil, "badguys_tower2_top", true, false, 876, 868), "nil/ally-out", "the ally is past the reach")
+	-- The end is latched for that Glyph: Invoker's hold ended why=push at 2256 and he dipped back in (backIn=1).
+	T.eq(yield(nil, "badguys_tower2_top", true, false, 850, 868, "ally-out"), "nil/ally-out", "latched: no flip back")
+	-- Game 314 t=763: Sniper `glyph-wait dist=988 reach=868` at the Dire bot T1, outside the reach: Io walks out too.
+	T.eq(yield(nil, "badguys_tower1_bot", true, false, 988, 868), "nil/ally-out", "game 314 t=763")
+	-- An ally that cannot be read (an escape Tether on a creep): the yield holds, as before.
+	T.eq(yield(nil, "badguys_tower2_top", true, false, nil, 868), "tether/nil", "no ally distance")
+	T.eq(yield(nil, "badguys_tower2_top", true), "tether/nil", "the old three inputs")
+	-- A dive at the tower still comes first, and no Tether means no end reason.
+	T.eq(yield("badguys_tower2_top", "badguys_tower2_top", true, true, 900, 868), "dive/nil", "the dive first")
+	T.eq(yield(nil, "badguys_tower2_top", false, true, 900, 868), "nil/nil", "no Tether")
+end)
+
 T.test("glyph walk-out: an ally walking out of the same Glyph is no damage for the kill (#297)", function()
 	local R = rules()
 	local now = 1595

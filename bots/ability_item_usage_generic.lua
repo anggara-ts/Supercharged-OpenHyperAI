@@ -14822,11 +14822,84 @@ function GlyphLeave.MarkSkip(why)
 end
 -- The reason the walk-out at this tower (short name, "badguys_tower2_mid") lets another decision have the bot, or nil
 -- (LaneTowerRules.GlyphWalkoutYield): a tower dive there (bot._towerDive, tower_dive.lua; its Settle in the retreat
--- mode's think ends a stale one), or Io's Tether. Asked only with a walk-out held or about to start.
-function GlyphLeave.OverrideWhy(towerName)
+-- mode's think ends a stale one), or Io's Tether. Asked only with a walk-out held or about to start. tower / reach: the
+-- walk-out's tower handle and reach. The Tether holds Io only while the tethered ally (bot.stateTetheredHero) is in the
+-- reach and not walking out of this Glyph itself (its bot._glyphLeaveHold, LaneTowerRules.GlyphAllyLeaves); the end is
+-- latched for the Glyph (bot._glyphTetherStop) and printed once (GlyphLeave.TetherStopLog).
+function GlyphLeave.OverrideWhy(towerName, tower, reach)
 	local dive = bot._towerDive
+	local diveTower = dive ~= nil and dive.tower or nil
 	local tethered = botName == "npc_dota_hero_wisp" and bot:HasModifier("modifier_wisp_tether")
-	return LaneTowerRules.GlyphWalkoutYield(dive ~= nil and dive.tower or nil, towerName, tethered)
+	if not tethered then
+		return LaneTowerRules.GlyphWalkoutYield(diveTower, towerName, false)
+	end
+	local now = DotaTime()
+	local ally = bot.stateTetheredHero
+	local allyOk = Fu.IsValidHero(ally)
+	local allyId = allyOk and ally:GetPlayerID() or nil
+	local latch = bot._glyphTetherStop
+	if latch ~= nil and (latch.tower ~= towerName or latch.allyId ~= allyId or now > latch.untilAt) then
+		bot._glyphTetherStop = nil
+		latch = nil
+	end
+	local allyLeaves, allyDist = false, nil
+	local towerOk = tower ~= nil and not tower:IsNull()
+	if allyOk and towerOk then
+		allyDist = GetUnitToUnitDistance(ally, tower)
+		local hold = ally._glyphLeaveHold
+		if hold ~= nil then
+			allyLeaves =
+				LaneTowerRules.GlyphAllyLeaves(hold.towerName, towerName, hold.liveAt, hold.yieldAt, now, hold.lastAct)
+		end
+	end
+	local why, stop = LaneTowerRules.GlyphWalkoutYield(
+		diveTower,
+		towerName,
+		true,
+		allyLeaves,
+		allyDist,
+		reach,
+		latch ~= nil and latch.stop or nil
+	)
+	if stop ~= nil and latch == nil then
+		bot._glyphTetherStop = {
+			tower = towerName,
+			allyId = allyId,
+			stop = stop,
+			untilAt = now + (towerOk and GlyphLeave.Remaining(tower) or 0),
+		}
+		GlyphLeave.TetherStopLog(
+			stop,
+			towerName,
+			towerOk and GetUnitToUnitDistance(bot, tower) or 0,
+			reach,
+			allyDist,
+			ally
+		)
+	end
+	return why, stop
+end
+-- [SHy-GLYPH] walkout-yield-stop why=tether stop=ally-leaves|ally-out tower= dist= reach= allyDist= hp= mode= with=
+-- held=yes|no: Io's Tether no longer holds the walk-out at this Glyph (GlyphLeave.OverrideWhy). Once per Glyph and ally
+-- (the latch), so at most one line per Glyph.
+function GlyphLeave.TetherStopLog(stop, towerName, dist, reach, allyDist, ally)
+	pcall(
+		print,
+		string.format(
+			"[SHy-GLYPH] t=%.0f %s walkout-yield-stop why=tether stop=%s tower=%s dist=%d reach=%d allyDist=%d hp=%.2f mode=%s with=%s held=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			stop,
+			tostring(towerName),
+			math.floor(dist or 0),
+			math.floor(reach or 0),
+			math.floor(allyDist or -1),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode()),
+			Fu.IsValidHero(ally) and (string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			bot._glyphLeaveHold ~= nil and "yes" or "no"
+		)
+	)
 end
 -- A player's death count (GetHeroDeaths), or nil when it cannot be read.
 function GlyphLeave.DeathsOf(playerId)
@@ -14840,7 +14913,9 @@ end
 -- Tether holds; - when unknown) held=yes|no (a walk-out was running, or one was about to start): once per episode (a new
 -- why, or 3 s after the last yield think). The first one starts a watch that GlyphLeave.YieldResult closes 10 s later.
 -- No move is given: the mode's (or the Tether's) order stands. A running walk-out names the skip (refallWhy=dive|tether).
-function GlyphLeave.Yield(why, towerName, dist, reach)
+-- allyDist= the tethered ally's distance to the tower (why=tether; -1 for a dive or an ally that cannot be read): a
+-- Tether yield needs it inside reach= (GlyphLeave.OverrideWhy).
+function GlyphLeave.Yield(why, towerName, dist, reach, tower)
 	local now = DotaTime()
 	if bot._glyphLeaveHold ~= nil then
 		bot._glyphLeaveHold.yieldAt = now
@@ -14853,11 +14928,15 @@ function GlyphLeave.Yield(why, towerName, dist, reach)
 	end
 	bot._glyphYieldLast = { why = why, at = now }
 	local withId, withName = nil, "-"
+	local allyDist = -1
 	if why == "dive" and bot._towerDive ~= nil then
 		withId, withName = bot._towerDive.pid, bot._towerDive.name
 	elseif why == "tether" and Fu.IsValidHero(bot.stateTetheredHero) then
 		withId = bot.stateTetheredHero:GetPlayerID()
 		withName = (string.gsub(bot.stateTetheredHero:GetUnitName(), "npc_dota_hero_", ""))
+		if tower ~= nil and not tower:IsNull() then
+			allyDist = GetUnitToUnitDistance(bot.stateTetheredHero, tower)
+		end
 	end
 	if bot._glyphYieldWatch == nil then
 		bot._glyphYieldWatch = {
@@ -14873,7 +14952,7 @@ function GlyphLeave.Yield(why, towerName, dist, reach)
 	pcall(
 		print,
 		string.format(
-			"[SHy-GLYPH] t=%.0f %s walkout-yield why=%s tower=%s dist=%d reach=%d hp=%.2f mode=%s with=%s held=%s",
+			"[SHy-GLYPH] t=%.0f %s walkout-yield why=%s tower=%s dist=%d reach=%d hp=%.2f mode=%s with=%s held=%s allyDist=%d",
 			now,
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why,
@@ -14883,7 +14962,8 @@ function GlyphLeave.Yield(why, towerName, dist, reach)
 			Fu.GetHP(bot),
 			StuckModeName(bot:GetActiveMode()),
 			withName,
-			bot._glyphLeaveHold ~= nil and "yes" or "no"
+			bot._glyphLeaveHold ~= nil and "yes" or "no",
+			math.floor(allyDist)
 		)
 	)
 end
@@ -15104,7 +15184,7 @@ function Usage.LeaveGlyphedTower()
 	-- push_tower_mid right after the kill), and a push think may end the hold (why=push).
 	local yieldHold = bot._glyphLeaveHold
 	if yieldHold ~= nil and bot:IsAlive() then
-		local yieldWhy = GlyphLeave.OverrideWhy(yieldHold.towerName)
+		local yieldWhy = GlyphLeave.OverrideWhy(yieldHold.towerName, yieldHold.tower, yieldHold.reach)
 		if yieldWhy ~= nil then
 			local yieldTower = yieldHold.tower
 			local yieldDist = yieldHold.lastDist
@@ -15118,7 +15198,7 @@ function Usage.LeaveGlyphedTower()
 			elseif DotaTime() > (yieldHold.untilAt or 0) then
 				GlyphLeave.EndHold("glyph-ended", yieldDist)
 			else
-				GlyphLeave.Yield(yieldWhy, yieldHold.towerName, yieldDist, yieldHold.reach)
+				GlyphLeave.Yield(yieldWhy, yieldHold.towerName, yieldDist, yieldHold.reach, yieldTower)
 			end
 			return false
 		end
@@ -15437,9 +15517,9 @@ function Usage.LeaveGlyphedTower()
 	end
 	-- A tower dive at this tower or Io's Tether: no walk-out starts (GlyphLeave.OverrideWhy), and no glyph-leave line.
 	local focusName = (string.gsub(focus.tower:GetUnitName(), "npc_dota_", ""))
-	local startYield = GlyphLeave.OverrideWhy(focusName)
+	local startYield = GlyphLeave.OverrideWhy(focusName, focus.tower, focus.reach)
 	if startYield ~= nil then
-		GlyphLeave.Yield(startYield, focusName, focus.dist, focus.reach)
+		GlyphLeave.Yield(startYield, focusName, focus.dist, focus.reach, focus.tower)
 		return false
 	end
 	if why ~= nil then

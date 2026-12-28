@@ -1647,16 +1647,34 @@ end
 -- - "tether": Io holds a Tether (modifier_wisp_tether). Game 298 t=823: `tether-up why=save ally=invoker dist=1313`
 --   (a cast from 700 or more pulls Io to 300 from the ally, wisp_tether latch_distance) took Io 929 -> 166 from the
 --   Dire mid T1 while the walk-out ordered him out.
+-- The Tether yield holds only while the tethered ally stays in the tower's reach and does not walk out of the Glyph
+-- itself (game 314 t=2253: Io `walkout-yield why=tether dist=716 with=invoker` while Invoker walked out, glyph-leave
+-- 876 -> 994; Io stayed at 716-850 under the tower's hits, hp 0.89 -> 0.68, and died at t=2262). Then the walk-out goes
+-- on, and the second return names why the yield ended: "ally-leaves" (the ally's own walk-out at this Glyph,
+-- LaneTowerRules.GlyphAllyLeaves) or "ally-out" (the ally past the reach). Once ended it stays ended for that Glyph
+-- (stopped: the reason latched for it), so an ally at the reach's edge (876 against 868) does not flip Io think by think.
+-- An ally that cannot be read (allyDist nil: an escape Tether on a creep, hero_wisp.lua) keeps the yield.
 -- diveTower: the short name ("badguys_tower2_mid") of the tower the running dive is at, or nil. holdTower: the walk-out's
--- tower, by the same name. tethered: Io's Tether is up. Returns "dive", "tether" or nil (the walk-out goes on).
-function LaneTowerRules.GlyphWalkoutYield(diveTower, holdTower, tethered)
+-- tower, by the same name. tethered: Io's Tether is up. allyLeaves: the tethered ally walks out of this Glyph. allyDist:
+-- the ally's distance to the tower, reach: the tower's reach. Returns "dive", "tether" or nil (the walk-out goes on),
+-- then the end reason when a Tether is up but does not hold the bot.
+function LaneTowerRules.GlyphWalkoutYield(diveTower, holdTower, tethered, allyLeaves, allyDist, reach, stopped)
 	if diveTower ~= nil and diveTower == holdTower then
 		return "dive"
 	end
-	if tethered == true then
-		return "tether"
+	if tethered ~= true then
+		return nil
 	end
-	return nil
+	if stopped ~= nil then
+		return nil, stopped
+	end
+	if allyLeaves == true then
+		return nil, "ally-leaves"
+	end
+	if type(allyDist) == "number" and type(reach) == "number" and allyDist > reach then
+		return nil, "ally-out"
+	end
+	return "tether"
 end
 
 -- An ally's walk-out is live this long after its last think (hold.liveAt), and its yield to a dive or a Tether counts
