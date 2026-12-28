@@ -29,11 +29,15 @@
 --   (RoshanHold, kind "roshan"); the hold-back follower gets a spot ROSHAN_BACK from the pit toward our fountain
 --   (the gather's rally point). While it holds, the follower carries `_roshHoldbackUntil` (DotaTime() + 1, refreshed
 --   every think; read on other branches by #594's Fu.IsSteppedOutOfRoshan and #396's Techies Sticky Bomb rule).
---   push.lua PushThink (#518, maintainer 2026-12-27: "#518 also cover push"): a bot in push mode near the lane's target
---   tower or barracks reports a push wait at it (PushHold, kind "push"); a group of SpreadRules.PUSH_MIN_GROUP (its
---   pushers plus our heroes of any mode beside them, PushSize) against a listed hero alive with his spell not known on
---   cooldown, unseen or seen within SEEN_NEAR, holds one pusher back behind the others, no farther than its longest
---   spell reaches (CastReach). Called after TryDenyAllyHero, before the rest of PushThink (also #87's version).
+--   push.lua PushThink (#518, maintainer 2026-12-27: "#518 also cover push"): a bot in push mode within
+--   SpreadRules.PUSH_START of the lane's target tower or barracks reports a push wait at it (PushHold, kind "push"); a
+--   group of SpreadRules.PUSH_MIN_GROUP (its pushers within PUSH_NEAR of the leading one, PushSpan, plus our heroes of
+--   any mode beside them, PushSize) against a listed hero alive with his spell not known on cooldown, unseen or seen
+--   within SEEN_NEAR, holds one pusher back behind the last other pusher (PushRear), no farther than its longest spell
+--   reaches (CastReach). Called after TryDenyAllyHero, before the rest of PushThink (also #87's version).
+--   After a listed area spell lands with a hold-back follower (the hold on, or ended within END_RECENT; maintainer
+--   2026-12-28): AFTER_DECIDE later the follower leaves at once (bot._spreadLeaveUntil, read by mode_retreat_generic.lua)
+--   when most of the caught allies are dead or the enemy has more heroes alive, else it rejoins (SpreadRules.AfterCast).
 --   mode_roshan_generic.lua's group fit (#87's branch): Spread.RoshanHeld names the member the Roshan hold-back would
 --   keep out, and SpreadRules.SplitHeld counts it with its spell damage only.
 -- Nothing else changes while a bot walks into a fight, hits something, or is in another mode.
@@ -52,7 +56,8 @@
 --     / holdback-end hero=
 --     vs= why= (dead | cast | fight | joined: the follower walked into a fight, joinStep= | left: the follower had no
 --     hold-back spot for LEFT_AFTER | quiet) held= back= maxBack=
---     (the follower's distance behind the group's centre along the lane, at the end and the most seen) spell= (the held
+--     (the follower's distance behind the group's centre along the lane, a push's behind its last other pusher, at the
+--     end and the most seen) spell= (the held
 --     hero's last reported cast during the hold, -: none) ult= (its listed spell's state now) dist= (the distance it was
 --     sent back) minToSpot= (the closest it came to its hold-back spot, -1: never measured) group= (the size of the
 --     follower's wait group at the end; 0: it has no wait. why=left with group=0: it left its wait; 1-2: the others left)
@@ -70,7 +75,13 @@
 --     radius + NEAR_MARGIN of the cast point), kind= (the running or just-ended hold's kind: defend, glyph, roshan, push; -),
 --     settled= (yes: the hold's follower had come within SETTLED of its hold-back spot before the cast; no: not yet, e.g.
 --     a hold that started a second before the cast; -: no hold) holdAge= (seconds since the running hold started; -1:
---     none) fromCast= (the follower's distance to the cast point; -1: no follower).
+--     none) fromCast= (the follower's distance to the cast point; -1: no follower) short= (the hold's dist= minus how far
+--     the follower stood behind its group at the cast; 9999: no running hold measured).
+--   [SHy-SPREAD] t= <follower> after-cast act= (leave | join | none: the follower is dead) why= (caught-dead |
+--     outnumbered | even | dead) caught= (our heroes the spell caught, the follower left out) caughtDead= ours= theirs=
+--     (heroes alive on each side) spell= kind= hold= : the one decision, AFTER_DECIDE after the area-cast line.
+--   [SHy-SPREAD] t= <follower> after-cast-result act= follower= (alive | dead) caster= (alive | dead) ours= theirs=
+--     spell= kind= : AFTER_RESULT after the cast.
 --   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
 local Spread = {}
 
@@ -102,6 +113,12 @@ Spread.NEAR_MARGIN = 300
 -- minToSpot= check). Games 261-305: 9 of the 10 push casts with out=no came 0-2 s after the hold started, the follower
 -- still in the group.
 Spread.SETTLED = 300
+-- After a listed area spell with a hold-back follower: its decision this long after the cast (seconds; "about 2 s
+-- later", maintainer 2026-12-28), the result line this long after it, and a leave keeps the retreat mode this long
+-- (then the retreat mode's own rules decide).
+Spread.AFTER_DECIDE = 2
+Spread.AFTER_RESULT = 12
+Spread.LEAVE_FOR = 5
 
 local states = {}
 
@@ -523,6 +540,96 @@ local function LogHold(now, hold, event, why, byId, extra)
 	end
 end
 
+-- The enemy heroes alive (IsHeroAlive per enemy player), or -1 when the read fails. Read once per after-cast decision.
+local function EnemiesAlive()
+	local alive = 0
+	local ok = pcall(function()
+		for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+			if IsHeroAlive(pid) then
+				alive = alive + 1
+			end
+		end
+	end)
+	return ok and alive or -1
+end
+
+-- The after-cast decision and its result (Spread.OnCast keeps state.afterCast), once a second from the team pass.
+-- byId: our living heroes; ours: their count.
+local function AfterCastStep(state, now, byId, ours)
+	local after = state.afterCast
+	if after == nil then
+		return
+	end
+	if byId[after.follower] == nil then
+		after.followerDied = true
+	end
+	if after.casterPid ~= nil then
+		local okAlive, alive = pcall(IsHeroAlive, after.casterPid)
+		if okAlive and alive == false then
+			after.casterDied = true
+		end
+	end
+	if after.act == nil then
+		if now < after.at + Spread.AFTER_DECIDE then
+			return
+		end
+		local theirs = EnemiesAlive()
+		local dead = 0
+		for _, id in ipairs(after.caught) do
+			if byId[id] == nil then
+				dead = dead + 1
+			end
+		end
+		if after.followerDied then
+			after.act, after.why = "none", "dead"
+		else
+			after.act, after.why = SpreadRules.AfterCast(#after.caught, dead, ours, theirs)
+			if after.act == "leave" then
+				byId[after.follower].unit._spreadLeaveUntil = now + Spread.LEAVE_FOR
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-SPREAD] t=%.0f %s after-cast act=%s why=%s caught=%d caughtDead=%d ours=%d theirs=%d spell=%s kind=%s hold=%s",
+				now,
+				after.name,
+				after.act,
+				after.why,
+				#after.caught,
+				dead,
+				ours,
+				theirs,
+				after.spell,
+				after.kind,
+				after.hold
+			)
+		)
+		if after.act == "none" then
+			state.afterCast = nil
+		end
+		return
+	end
+	if now >= after.at + Spread.AFTER_RESULT then
+		pcall(
+			print,
+			string.format(
+				"[SHy-SPREAD] t=%.0f %s after-cast-result act=%s follower=%s caster=%s ours=%d theirs=%d spell=%s kind=%s",
+				now,
+				after.name,
+				after.act,
+				after.followerDied and "dead" or "alive",
+				after.casterPid == nil and "-" or (after.casterDied and "dead" or "alive"),
+				ours,
+				EnemiesAlive(),
+				after.spell,
+				after.kind
+			)
+		)
+		state.afterCast = nil
+	end
+end
+
 -- The team pass: groups the waits, steps the hold-back, gives the follower its spot, prints the pack lines. Every
 -- bot's think calls it (MatchTrace.Tick); it runs once a second per team.
 local InstallListener
@@ -556,6 +663,7 @@ TickTeam = function(state, now)
 			byId[member.id] = member
 		end
 	end
+	AfterCastStep(state, now, byId, #members)
 	local waits = {}
 	for id, wait in pairs(state.waits) do
 		if now - wait.at > SpreadRules.WAIT_TTL or byId[id] == nil then
@@ -572,7 +680,26 @@ TickTeam = function(state, now)
 	-- themselves, the running hold's follower left out (SpreadRules.PushCentre), and its size also counts our living
 	-- heroes of any mode standing within PUSH_BODIES of that centre (SpreadRules.PushSize; game 257 t=1835: three Dire
 	-- bots in push mode, two farming the camp beside them, all five within 430 of Earthshaker).
+	-- From PUSH_START the pushers walk up in a line: only those within PUSH_NEAR of the leading one are the group
+	-- (SpreadRules.PushSpan; the running hold's follower always).
+	local holdFollower = state.hold ~= nil and state.hold.follower or nil
 	for _, group in ipairs(groups) do
+		if group.kind == "push" then
+			local points = {}
+			for _, wait in ipairs(group.members) do
+				local member = byId[wait.id]
+				points[#points + 1] = {
+					id = wait.id,
+					wait = wait,
+					d = math.sqrt((member.x - wait.sx) ^ 2 + (member.y - wait.sy) ^ 2),
+				}
+			end
+			local kept = SpreadRules.PushSpan(points, holdFollower)
+			group.members = {}
+			for _, point in ipairs(kept) do
+				group.members[#group.members + 1] = point.wait
+			end
+		end
 		group.size = #group.members
 		if group.kind == "push" then
 			local points, reporting = {}, {}
@@ -581,7 +708,8 @@ TickTeam = function(state, now)
 				points[#points + 1] = { id = wait.id, x = member.x, y = member.y }
 				reporting[wait.id] = true
 			end
-			local cx, cy = SpreadRules.PushCentre(points, state.hold ~= nil and state.hold.follower or nil)
+			group.points = points
+			local cx, cy = SpreadRules.PushCentre(points, holdFollower)
 			if cx ~= nil then
 				group.cx, group.cy = cx, cy
 				local others = {}
@@ -780,13 +908,22 @@ TickTeam = function(state, now)
 				local ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
 				local base = group.kind == "roshan" and Spread.ROSHAN_BACK or SpreadRules.HoldDistance(hold.radius)
 				local back = hold.dist or base
-				local gx, gy = group.cx - ax * back, group.cy - ay * back
+				-- A push: measured from the last other pusher along the lane (SpreadRules.PushRear), so on a walk-up in a
+				-- line the follower stands behind all of them; the other kinds from the group's centre.
+				local rx, ry = group.cx, group.cy
+				if group.kind == "push" then
+					local rear = SpreadRules.PushRear(group.points, hold.follower, group.cx, group.cy, ax, ay)
+					rx, ry = group.cx + ax * rear, group.cy + ay * rear
+				end
+				local gx, gy = rx - ax * back, ry - ay * back
 				if not Passable(gx, gy, cz) then
 					back = math.min(SpreadRules.HOLD_MIN, back)
-					gx, gy = group.cx - ax * back, group.cy - ay * back
+					gx, gy = rx - ax * back, ry - ay * back
 				end
+				-- For the area-cast line's short=: the point and axis the follower's distance back is measured from.
+				hold.rx, hold.ry, hold.ax, hold.ay = rx, ry, ax, ay
 				local member = byId[wait.id]
-				local behindNow = (group.cx - member.x) * ax + (group.cy - member.y) * ay
+				local behindNow = (rx - member.x) * ax + (ry - member.y) * ay
 				hold.back = behindNow
 				hold.maxBack = math.max(hold.maxBack or behindNow, behindNow)
 				-- The closest the follower came to its hold-back spot (holdback-end minToSpot=): a follower that walked
@@ -927,9 +1064,9 @@ function Spread.OnCast(cast)
 		toSpot = lastEnd.minToSpot
 	end
 	local settled = followerId == nil and "-" or (toSpot ~= nil and toSpot <= Spread.SETTLED and "yes" or "no")
-	local followerName, out, fromCast = "-", "-", -1
+	local followerName, out, fromCast, short = "-", "-", -1, 9999
 	local caught, near = 0, 0
-	local caughtAt = {}
+	local caughtAt, caughtIds = {}, {}
 	local nearRadius = area.radius + Spread.NEAR_MARGIN
 	for i = 1, 5 do
 		local unit = GetTeamMember(i)
@@ -943,10 +1080,17 @@ function Spread.OnCast(cast)
 			if inside then
 				caught = caught + 1
 				caughtAt[#caughtAt + 1] = { x = loc.x, y = loc.y }
+				if unit:GetPlayerID() ~= followerId then
+					caughtIds[#caughtIds + 1] = unit:GetPlayerID()
+				end
 			end
 			if followerId ~= nil and unit:GetPlayerID() == followerId then
 				followerName, out = ShortName(unit), inside and "no" or "yes"
 				fromCast = math.sqrt(distSq)
+				-- short=: how far short of its distance the follower stands behind its group now (a running hold).
+				if hold ~= nil and hold.rx ~= nil and hold.dist ~= nil then
+					short = hold.dist - ((hold.rx - loc.x) * hold.ax + (hold.ry - loc.y) * hold.ay)
+				end
 			end
 		end
 	end
@@ -968,10 +1112,29 @@ function Spread.OnCast(cast)
 		caught = caught,
 	}
 	state.casts = kept
+	-- The after-cast decision (AfterCastStep), one at a time: for a living follower, AFTER_DECIDE from now.
+	if followerName ~= "-" and state.afterCast == nil then
+		local casterPid = nil
+		for _, entry in ipairs(state.draft or {}) do
+			if entry.hero == cast.heroName then
+				casterPid = entry.pid
+			end
+		end
+		state.afterCast = {
+			at = now,
+			follower = followerId,
+			name = followerName,
+			caught = caughtIds,
+			casterPid = casterPid,
+			spell = cast.spell,
+			kind = holdKind,
+			hold = holdText,
+		}
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s settled=%s holdAge=%.0f fromCast=%.0f",
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s settled=%s holdAge=%.0f fromCast=%.0f short=%.0f",
 			now,
 			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
 			cast.spell,
@@ -988,7 +1151,8 @@ function Spread.OnCast(cast)
 			holdKind,
 			settled,
 			holdAge,
-			fromCast
+			fromCast,
+			short
 		)
 	)
 end

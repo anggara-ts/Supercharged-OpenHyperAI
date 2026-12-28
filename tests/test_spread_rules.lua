@@ -913,10 +913,35 @@ T.test("push hold-back rules: group size, centre, wait range, cast reach (#518)"
 	T.eq(R.MinGroup("push"), 4, "a push needs 4")
 	T.eq(R.MinGroup("defend"), 3, "a defend wait needs 3")
 	T.eq(R.MinGroup(nil), 3, "no kind: 3")
+	-- Maintainer 2026-12-28: from 2800 (Blink 1200 + Echo Slam 700 + 900). Game 271: the pushers 3010 from the T2 five
+	-- seconds before the slam.
+	T.eq(R.PUSH_START, 1200 + 700 + 900, "blink_range + echo_slam_damage_range + HOLD_MAX")
 	T.ok(R.PushWait(1500, false), "a pusher 1500 from the building reports")
-	T.ok(not R.PushWait(1700, false), "1700 away: no wait")
-	T.ok(R.PushWait(2400, true), "the follower behind the pushers still reports")
+	T.ok(R.PushWait(2700, false), "2700 away: a pusher walking up reports")
+	T.ok(not R.PushWait(3010, false), "game 271's 3010: not yet")
+	T.ok(R.PushWait(3900, true), "the follower behind the last pusher still reports")
+	T.ok(not R.PushWait(4100, true), "past 2800 + 900 + 300: not even the follower")
 	T.ok(not R.PushWait(nil, true), "no distance: no wait")
+	-- The group: pushers within 1600 of the leading one (the follower always).
+	local span = R.PushSpan(
+		{ { id = 1, d = 600 }, { id = 2, d = 2100 }, { id = 3, d = 2300 }, { id = 4, d = 700 }, { id = 5, d = 3600 } },
+		5
+	)
+	local keptIds = {}
+	for _, point in ipairs(span) do
+		keptIds[#keptIds + 1] = point.id
+	end
+	T.eq(table.concat(keptIds, ","), "1,2,4,5", "2300 is 1700 behind the lead: not with the group; the follower kept")
+	T.eq(select(2, R.PushSpan({ { id = 5, d = 900 } }, 5)), nil, "only the follower: no lead")
+	-- The last pusher along the lane (+x toward the enemy), as an offset from the centre; the follower left out.
+	local line = {
+		{ id = 1, x = 1100, y = 0 },
+		{ id = 2, x = 900, y = 0 },
+		{ id = 3, x = 600, y = 0 },
+		{ id = 5, x = 0, y = 0 },
+	}
+	T.near(R.PushRear(line, 5, 866, 0, 1, 0), -266, 1e-6, "the last pusher 266 behind the centre")
+	T.eq(R.PushRear({ { id = 1, x = 1000, y = 0 } }, 5, 1000, 0, 1, 0), 0, "packed: the centre")
 	local points = { { id = 1, x = 0, y = 0 }, { id = 2, x = 100, y = 0 }, { id = 3, x = -900, y = 0 } }
 	local cx, cy = R.PushCentre(points, 3)
 	T.near(cx, 50, 1e-6, "the follower is left out of the centre")
@@ -952,6 +977,20 @@ T.test("push hold-back rules: group size, centre, wait range, cast reach (#518)"
 	T.eq(hold.kind, "push", "the hold keeps its kind")
 	s.groupN, s.kind = 3, "defend"
 	T.eq(select(3, R.HoldStep(nil, s)), "unseen", "a defend wait of 3 starts why=unseen")
+end)
+
+-- The after-cast decision (maintainer 2026-12-28), with the counts of headless games 270-284 (hb/after.js).
+T.test("after-cast: leave when most caught allies are dead or the enemy has more alive, else join", function()
+	local R = rules()
+	-- Game 280 t=3383 (Roshan): Echo Slam caught 5 with Techies; the 4 others died.
+	T.eq(table.concat({ R.AfterCast(4, 4, 1, 5) }, " "), "leave caught-dead", "all 4 caught dead")
+	-- Game 284 t=2282: caught 2, Techies out; both died (Techies too, 3 s later).
+	T.eq(table.concat({ R.AfterCast(2, 2, 3, 5) }, " "), "leave caught-dead", "both caught dead")
+	-- Game 270 t=1143: caught 2, no ally died.
+	T.eq(table.concat({ R.AfterCast(2, 0, 5, 5) }, " "), "join even", "nobody dead, five a side")
+	T.eq(table.concat({ R.AfterCast(2, 1, 5, 5) }, " "), "join even", "half dead is not most")
+	T.eq(table.concat({ R.AfterCast(2, 1, 4, 5) }, " "), "leave outnumbered", "one down, they have more")
+	T.eq(table.concat({ R.AfterCast(0, 0, 5, -1) }, " "), "join even", "no enemy count read: join")
 end)
 
 -- The team pass with five pushers at a building on the mid lane, the stub's Lion (bot 5) the pos 5.
@@ -1106,6 +1145,134 @@ T.test("spread pass: Reverse Polarity on a push hold: the follower is out, the h
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "why=cast", "kind=push"), 1, "ended by the cast")
 	g.restore()
 end)
+
+T.test("spread pass: a push walking up from 2800 holds the pos 5 behind the last pusher (#518, 2026-12-28)", function()
+	local g = pushGame({ unseen = true })
+	-- Strung out along the lane, 2200-2700 from the building (1600 started no hold here).
+	g.building = Vector(3300, 0, 0)
+	for i, x in ipairs({ 1100, 900, 700, 600, 800 }) do
+		g.bots[i]._loc = Vector(x, 0, 0)
+	end
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback hero=lion", "why=push", "group=5", "dist=900"), 1, "held on the walk-up")
+	local spots = g.push()
+	-- The other four's centre is x = 825, the last of them at 600: 900 behind it, not behind the centre (-75).
+	T.near(spots[5].x, -300, 1e-6, "900 behind the last pusher")
+	-- At its spot (3600 from the building) it keeps its wait: no why=left.
+	g.bots[5]._loc = Vector(spots[5].x, 0, 0)
+	for _ = 1, 4 do
+		T.stub.time = T.stub.time + 1
+		g.push()
+		g.Spread.Tick(g.bots[1])
+	end
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "no end at 3600 (no why=left)")
+	-- A slam on the line: the follower is out, and short= reads it at its distance.
+	g.Spread.OnCast({
+		spell = "earthshaker_echo_slam",
+		team = TEAM_DIRE,
+		heroName = "npc_dota_hero_earthshaker",
+		caster = {
+			CanBeSeen = function()
+				return false
+			end,
+			GetLocation = function()
+				return Vector(850, 0, 0)
+			end,
+		},
+	})
+	T.eq(
+		g.printed("[SHy-SPREAD]", "area-cast", "caught=4", "hold=on", "out=yes", "settled=yes", "short=0"),
+		1,
+		"settled at the cast"
+	)
+	g.restore()
+end)
+
+T.test(
+	"spread pass: after a slam the held support joins, or leaves when most caught died (#518, 2026-12-28)",
+	function()
+		local function slam(g)
+			g.Spread.OnCast({
+				spell = "earthshaker_echo_slam",
+				team = TEAM_DIRE,
+				heroName = "npc_dota_hero_earthshaker",
+				caster = {
+					CanBeSeen = function()
+						return false
+					end,
+					GetLocation = function()
+						return Vector(1000, 0, 0)
+					end,
+				},
+			})
+		end
+		local function held()
+			local g = pushGame({ unseen = true })
+			g.push()
+			g.Spread.Tick(g.bots[1])
+			local spot = g.push()[5]
+			g.bots[5]._loc = Vector(spot.x, spot.y, 0)
+			T.stub.time = T.stub.time + 1
+			slam(g)
+			return g
+		end
+		-- Nobody dead 2 s later, five a side: it rejoins.
+		local join = held()
+		T.stub.time = T.stub.time + 1
+		join.push()
+		join.Spread.Tick(join.bots[1])
+		T.eq(join.printed("[SHy-SPREAD]", "after-cast"), 0, "no decision 1 s after")
+		T.stub.time = T.stub.time + 1
+		join.Spread.Tick(join.bots[1])
+		T.eq(
+			join.printed(
+				"[SHy-SPREAD]",
+				"lion after-cast act=join",
+				"why=even",
+				"caught=4",
+				"caughtDead=0",
+				"ours=5",
+				"theirs=5"
+			),
+			1,
+			"join"
+		)
+		T.eq(join.bots[5]._spreadLeaveUntil, nil, "no leave")
+		T.stub.time = T.stub.time + 10
+		join.Spread.Tick(join.bots[1])
+		T.eq(
+			join.printed("[SHy-SPREAD]", "lion after-cast-result act=join", "follower=alive", "caster=alive"),
+			1,
+			"result"
+		)
+		join.restore()
+		-- Three of the four caught pushers dead 2 s later: it leaves at once.
+		local leave = held()
+		for i = 1, 3 do
+			leave.bots[i]._alive = false
+		end
+		T.stub.time = T.stub.time + 2
+		leave.Spread.Tick(leave.bots[1])
+		T.eq(
+			leave.printed("[SHy-SPREAD]", "lion after-cast act=leave", "why=caught-dead", "caughtDead=3", "ours=2"),
+			1,
+			"leave"
+		)
+		T.ok((leave.bots[5]._spreadLeaveUntil or 0) > T.stub.time, "the retreat mode's leave window is on")
+		_G.IsHeroAlive = function(pid)
+			return pid ~= T.stub.PLAYER_IDS[TEAM_DIRE][4]
+				and pid ~= T.stub.PLAYER_IDS[TEAM_RADIANT][1]
+				and pid ~= T.stub.PLAYER_IDS[TEAM_RADIANT][2]
+				and pid ~= T.stub.PLAYER_IDS[TEAM_RADIANT][3]
+		end
+		T.stub.time = T.stub.time + 10
+		leave.Spread.Tick(leave.bots[1])
+		T.eq(leave.printed("[SHy-SPREAD]", "after-cast-result act=leave", "follower=alive", "caster=dead"), 1, "result")
+		leave.restore()
+	end
+)
 
 T.test("Roshan hold-back marker: set while the follower holds at the pit (#518, 2026-12-27)", function()
 	local g = spreadGame({ unseen = true })

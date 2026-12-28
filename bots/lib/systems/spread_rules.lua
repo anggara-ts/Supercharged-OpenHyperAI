@@ -21,8 +21,8 @@
 --     Bonds ended the hold and Rain of Chaos came 2s later, caught=5). The Roshan pit is a wait too (kind "roshan":
 --     only the follower gets a spot, outside the pit; the hitters keep hitting).
 --   * Push (maintainer 2026-12-27 on #518: "#518 also cover push"): a push of PUSH_MIN_GROUP+ of ours at the lane's
---     target tower or barracks is a wait too (kind "push", every pusher's wait at the building): one support of it is
---     held back the same way, behind the other pushers (PushCentre), no farther than its longest spell reaches
+--     target tower or barracks is a wait too (kind "push", every pusher's wait at the building, from PUSH_START): one
+--     support of it is held back the same way, behind the last other pusher (PushRear), no farther than its longest spell reaches
 --     (CastReach: it stays in cast range of the fight). The threat there is a listed hero alive with his spell not known
 --     on cooldown, unseen or seen within SEEN_NEAR of the pushers (game 257 t=1835-1846: Reverse Polarity caught 4 of
 --     Dire's 5 pushers at the Radiant bottom T2, hold=off, and all five died).
@@ -41,10 +41,19 @@ SpreadRules.HOLD_MIN_GROUP = 3
 -- A push group needs at least this many pushers (maintainer plan 2026-12-27 for #518: "a group of 4 or more of ours
 -- pushes a building"); a push of 3 is unchanged.
 SpreadRules.PUSH_MIN_GROUP = 4
--- A bot in push mode reports a push wait at the lane's target building while it stands within this of it (the hitters
--- at attack range and the ones walking up); the push hold-back's follower also within PUSH_NEAR + HOLD_MAX, so its spot
--- behind the pushers does not take it out of the group (why=left).
+-- A bot in push mode reports a push wait at the lane's target building from this far (maintainer 2026-12-28 on #518:
+-- "i accept the defaults with fable addition"): Blink's blink_range 1200 (items.txt item_blink) + Echo Slam's
+-- echo_slam_damage_range 700 (npc_dota_hero_earthshaker.txt) + the 900 of HOLD_MAX, so the follower is back before the
+-- pushers are in a Blink and a Slam of the building. Games 261-305: 9 of the 10 push casts with out=no came 0-2 s after
+-- the hold started (then from 1600), and in game 271 the pushers were 3010 from the T2 five seconds before. Move it to
+-- about 3200 if fewer than 80% of the push area-cast lines read settled=yes.
+SpreadRules.PUSH_START = 2800
+-- The push group: a pusher further than PUSH_NEAR behind the leading pusher (by distance to the building) is not with
+-- the group (PushSpan): from PUSH_START the pushers walk up strung out along the lane.
 SpreadRules.PUSH_NEAR = 1600
+-- The push hold-back's follower keeps its wait up to PUSH_START + HOLD_MAX + PUSH_SLACK, so its spot behind the last
+-- pusher (PushRear) does not take it out of the group (why=left); the lane bends, so the spot can sit a bit farther.
+SpreadRules.PUSH_SLACK = 300
 SpreadRules.HOLD_QUIET = 10
 SpreadRules.REARM = 10
 -- A hold ends (why=left) when its follower has had no hold-back spot (no wait in a group of HOLD_MIN_GROUP+) for this
@@ -117,7 +126,43 @@ function SpreadRules.PushWait(dist, follower)
 	if dist == nil then
 		return false
 	end
-	return dist <= SpreadRules.PUSH_NEAR + (follower and SpreadRules.HOLD_MAX or 0)
+	return dist <= SpreadRules.PUSH_START + (follower and SpreadRules.HOLD_MAX + SpreadRules.PUSH_SLACK or 0)
+end
+
+-- The pushers that are with the push group: points { id =, d = (distance to the building) }; the follower (followerId)
+-- always, the others within PUSH_NEAR of the leading one (the smallest d without the follower). Returns the kept points
+-- and the leading d (nil: only the follower).
+function SpreadRules.PushSpan(points, followerId)
+	local lead = nil
+	for _, point in ipairs(points or {}) do
+		if point.id ~= followerId and (lead == nil or point.d < lead) then
+			lead = point.d
+		end
+	end
+	local kept = {}
+	for _, point in ipairs(points or {}) do
+		if point.id == followerId or lead == nil or point.d - lead <= SpreadRules.PUSH_NEAR then
+			kept[#kept + 1] = point
+		end
+	end
+	return kept, lead
+end
+
+-- How far the last pusher stands behind the push group's centre (cx, cy) along the lane axis toward the enemy (ax, ay),
+-- as a value of 0 or less: the follower's spot is measured from there, so on a walk-up in a line it stands behind
+-- every pusher, not behind the line's middle (packed at the building it is about the centre). points { id =, x =, y = },
+-- the follower (excludeId) left out.
+function SpreadRules.PushRear(points, excludeId, cx, cy, ax, ay)
+	local rear = 0
+	for _, point in ipairs(points or {}) do
+		if point.id ~= excludeId then
+			local along = (point.x - cx) * ax + (point.y - cy) * ay
+			if along < rear then
+				rear = along
+			end
+		end
+	end
+	return rear
 end
 
 -- The centre of a push group: the mean of the pushers' own positions (points: { id =, x =, y = }) with the follower
@@ -509,6 +554,22 @@ function SpreadRules.HoldStep(hold, s)
 			s.kind == "push" and "push" or "unseen"
 	end
 	return nil, nil, nil
+end
+
+-- After a listed area spell landed with a hold-back follower (maintainer 2026-12-28 on #518): one decision, about
+-- AFTER_DECIDE later (spread.lua). caught: our heroes the spell caught, the follower left out; caughtDead: how many of
+-- them are dead now; ours / theirs: the heroes alive on each side (theirs < 0: not read). Returns "leave" (retreat at
+-- once) with why "caught-dead" when most of the caught are dead, or "outnumbered" when the enemy has more alive;
+-- else "join" (it casts from where it stands and rejoins) with why "even". Headless games 250-307: of 44 push casts
+-- with the follower held out of the slam, it died 16 times within 12 s, mostly in the retreat mode, with no team gain.
+function SpreadRules.AfterCast(caught, caughtDead, ours, theirs)
+	if (caught or 0) > 0 and (caughtDead or 0) * 2 > caught then
+		return "leave", "caught-dead"
+	end
+	if (theirs or -1) > (ours or 0) then
+		return "leave", "outnumbered"
+	end
+	return "join", "even"
 end
 
 -- The pack read for member i of members ({ x =, y = } each): allies within PACK_NEAR and PACK_FAR, and the closest
