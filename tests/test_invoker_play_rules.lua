@@ -68,6 +68,54 @@ T.test("invoker standby: invokes the missing spell, keeps a held pair and a fres
 	T.eq(why, "keep-recent")
 end)
 
+T.test("invoker standby: a held pair spell on slot 4 is invoked again first (swap), then the missing one", function()
+	local R = rules()
+	local pair = { "Tornado", "ChaosMeteor" }
+	-- Game 276, 42:52: Forge Spirit on slot 3, Chaos Meteor on slot 4; invoking Tornado would drop the Meteor.
+	local key, why = R.StandbyNext({
+		pair = pair,
+		slot3 = "ForgeSpirit",
+		slot4 = "ChaosMeteor",
+		slot4Key = "ChaosMeteor",
+	})
+	T.eq(key, "ChaosMeteor")
+	T.eq(why, "swap")
+	-- A recent Meteor on slot 4 does not stop the swap: the swap drops nothing.
+	key, why = R.StandbyNext({
+		pair = pair,
+		slot3 = "ForgeSpirit",
+		slot4 = "ChaosMeteor",
+		slot4Key = "ChaosMeteor",
+		slot4Recent = true,
+	})
+	T.eq(key, "ChaosMeteor")
+	T.eq(why, "swap")
+	-- After the swap: Meteor on slot 3, Forge Spirit on slot 4 -> the missing Tornado.
+	key, why = R.StandbyNext({
+		pair = pair,
+		slot3 = "ChaosMeteor",
+		slot4 = "ForgeSpirit",
+		slot4Key = "ForgeSpirit",
+		slot3Recent = true,
+	})
+	T.eq(key, "Tornado")
+	T.eq(why, "missing")
+	-- A recent spell on slot 3 would be dropped by the follow-up Invoke: wait.
+	key, why = R.StandbyNext({
+		pair = pair,
+		slot3 = "Sunstrike",
+		slot4 = "ChaosMeteor",
+		slot4Key = "ChaosMeteor",
+		slot3Recent = true,
+	})
+	T.eq(key, nil)
+	T.eq(why, "keep-recent")
+	-- Both held, either order: nothing to do.
+	key, why = R.StandbyNext({ pair = pair, slot3 = "ChaosMeteor", slot4 = "Tornado", slot4Key = "Tornado" })
+	T.eq(key, nil)
+	T.eq(why, "held")
+end)
+
 local function huntFacts(extra)
 	local s = {
 		now = 1800,

@@ -576,6 +576,7 @@ function X.SkillsComplement()
 	-- Effects first: an order in flight makes CanNotUseAbility true, and the Ghost Walk and Cold Snap lines must still
 	-- see the cast land (live game on test/next 089efa0: no ghost-walk-on after the t=371 cast).
 	X.TickEffects()
+	X.StandbySwapTick()
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -795,12 +796,15 @@ function X.ConsiderPreInvoke()
 	if quasAbility:IsTrained() and wexAbility:IsTrained() and exortAbility:IsTrained() then
 		local firstSpellSlot = bot:GetAbilityInSlot(3)
 		local secondSpellSlot = bot:GetAbilityInSlot(4)
+		-- Slot 4's castable spell re-invoked to slot 3 (a re-invoke of a held spell swaps the two). Not while a standby
+		-- swap waits for its missing spell (X.StandbySwapPending): the two swaps would undo each other.
 		if
 			firstSpellSlot ~= nil
 			and secondSpellSlot ~= nil
 			and not firstSpellSlot:IsFullyCastable()
 			and secondSpellSlot:IsFullyCastable()
 			and invokeAbility:IsFullyCastable()
+			and not X.StandbySwapPending()
 		then
 			swapped = true
 			if secondSpellSlot == coldSnapAbility then
@@ -888,7 +892,9 @@ end
 -- the 2 skill slots to standby for combo (eg: forge spirit and cold snap)"). Invoke: cd 7 minus 0.3 per orb level
 -- (npc_dota_hero_invoker.txt, 2026-12-11). With no enemy hero within PlayRules.STANDBY_CLEAR_RADIUS, not hit by a hero
 -- (an escape Ghost Walk may need the Invoke), not casting and Invoke ready, he invokes the one missing spell of
--- PlayRules.StandbyPair. A spell cast or invoked in the last PlayRules.STANDBY_KEEP_SECS is not pushed off.
+-- PlayRules.StandbyPair. A spell cast or invoked in the last PlayRules.STANDBY_KEEP_SECS is not pushed off. When the
+-- pair's held spell sits on slot 4 (the one the next Invoke drops), it is invoked again first (why=swap: it moves to
+-- slot 3) and the missing one follows on a later think (PlayRules.StandbyNext; X.StandbySwapTick logs the swap).
 local standbyAbility = {
 	ColdSnap = coldSnapAbility,
 	ForgeSpirit = forgeSpiritAbility,
@@ -930,16 +936,28 @@ function X.ConsiderStandby()
 			now - (lastCastTime[slot4] or -100) <= PlayRules.STANDBY_KEEP_SECS
 			or now - (lastInvokeTime[slot4] or -100) <= PlayRules.STANDBY_KEEP_SECS
 		)
+	local slot3Recent = slot3 ~= nil
+		and (
+			now - (lastCastTime[slot3] or -100) <= PlayRules.STANDBY_KEEP_SECS
+			or now - (lastInvokeTime[slot3] or -100) <= PlayRules.STANDBY_KEEP_SECS
+		)
 	local nextKey, why = PlayRules.StandbyNext({
 		pair = pair,
 		slot3 = slot3,
 		slot4 = slot4,
 		slot4Key = slot4,
 		slot4Recent = slot4Recent,
+		slot3Recent = slot3Recent,
 	})
 	local ability = nextKey ~= nil and standbyAbility[nextKey] or nil
 	if ability ~= nil and X.HaveElementsTrainedToInvokeAbility(ability) then
 		X.InvokeActualSpell(ability)
+		if why == "swap" then
+			-- The held spell moves to slot 3; X.StandbySwapTick prints Invoke's cooldown once the move shows.
+			standbyLog.swapKey, standbyLog.swapAt, standbyLog.swapSeen = nextKey, now, false
+		else
+			standbyLog.swapKey = nil
+		end
 	else
 		nextKey = nil
 	end
@@ -961,6 +979,43 @@ function X.ConsiderStandby()
 				invokeAbility:GetCooldown() or -1
 			)
 		)
+	end
+end
+-- A standby swap is waiting for its missing spell (X.ConsiderPreInvoke's own slot swap holds meanwhile).
+function X.StandbySwapPending()
+	return standbyLog.swapKey ~= nil and DotaTime() - (standbyLog.swapAt or -100) <= PlayRules.STANDBY_SWAP_HOLD
+end
+-- The swap's proof (maintainer, 2026-12-28: "... Invoke will not go cooldown"; from memory, unverified in the game
+-- files): once the re-invoked spell shows on slot 3, one line with Invoke's remaining cooldown. moved=yes with
+-- invokeCdLeft=0.0 means the swap was free; then the standby line's invoked=<missing> follows at once.
+-- [SHy-INVOKER] t= invoker standby swap spell= moved=yes|no slot3= slot4= invokeCdLeft= invokeCd= ready= dt=
+function X.StandbySwapTick()
+	local key = standbyLog.swapKey
+	if key == nil then
+		return
+	end
+	local now = DotaTime()
+	local dt = now - (standbyLog.swapAt or now)
+	if not standbyLog.swapSeen and ((dt >= 0.2 and not X.IsBusyWithAbility()) or dt >= 2) then
+		standbyLog.swapSeen = true
+		local slot3, slot4 = X.SlotKey(3), X.SlotKey(4)
+		print(
+			string.format(
+				"[SHy-INVOKER] t=%.0f invoker standby swap spell=%s moved=%s slot3=%s slot4=%s invokeCdLeft=%.1f invokeCd=%.1f ready=%s dt=%.1f",
+				now,
+				key,
+				slot3 == key and "yes" or "no",
+				tostring(slot3),
+				tostring(slot4),
+				invokeAbility:GetCooldownTimeRemaining() or -1,
+				invokeAbility:GetCooldown() or -1,
+				tostring(invokeAbility:IsFullyCastable()),
+				dt
+			)
+		)
+	end
+	if dt > PlayRules.STANDBY_SWAP_HOLD or (standbyLog.swapSeen and X.SlotKey(3) ~= key) then
+		standbyLog.swapKey = nil
 	end
 end
 function X.InvokeElements(element1, element2, element3)

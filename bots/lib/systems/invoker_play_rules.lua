@@ -64,6 +64,9 @@ Rules.WEX_SPELLS_LEVEL = 4
 Rules.EXORT_SPELLS_LEVEL = 4
 -- A spell on a slot that was cast or invoked this recently is not pushed off by the standby.
 Rules.STANDBY_KEEP_SECS = 8
+-- After a standby swap (StandbyNext why=swap) the hero file's older slot swap (X.ConsiderPreInvoke: slot 3 on
+-- cooldown, slot 4 castable) waits this long or until the missing spell is invoked, so the two do not undo each other.
+Rules.STANDBY_SWAP_HOLD = 10
 -- No standby Invoke with an enemy hero this close.
 Rules.STANDBY_CLEAR_RADIUS = 1600
 -- ... except in the laning stage at this HP share or more (#592 round 3: a 1v1 lane always has a hero near).
@@ -105,20 +108,35 @@ function Rules.StandbyPair(q, w, e)
 end
 
 -- s = { pair (StandbyPair), slot3, slot4 (the keys on the slots, nil: empty or another spell), slot4Key (the key on
--- slot 4 whatever it is), slot4Recent (slot 4's spell was cast or invoked within STANDBY_KEEP_SECS) }
+-- slot 4 whatever it is), slot4Recent (slot 4's spell was cast or invoked within STANDBY_KEEP_SECS), slot3Recent (the
+-- same for slot 3's) }
 -- An Invoke puts the new spell on slot 3 and pushes slot 3's to slot 4; slot 4's is dropped.
--- Returns the key to invoke now (nil: none) and why: held | keep-recent | missing.
+-- The swap (PR #593, game 276 fix; maintainer, 2026-12-28: "Invoker can reorder or swap the skill slot 1/2 by invoking
+-- the last skill, then they will be swapped and Invoke will not go cooldown"): when the pair's held spell sits on slot
+-- 4, the next Invoke would drop it (game 276: 19 of 115 standby invokes did, 42:52 Tornado pushed Chaos Meteor off).
+-- So that spell is invoked again first: it moves to slot 3, slot 3's to slot 4, and the missing one follows on a later
+-- think. Not while slot 3's spell is recent (the follow-up Invoke would drop it then).
+-- Returns the key to invoke now (nil: none) and why: held | keep-recent | swap | missing.
 function Rules.StandbyNext(s)
 	local pair = s.pair or {}
 	local missing = nil
+	local slot4InPair = false
 	for _, key in ipairs(pair) do
 		if key ~= s.slot3 and key ~= s.slot4 then
-			missing = key
-			break
+			missing = missing or key
+		end
+		if s.slot4 ~= nil and key == s.slot4 then
+			slot4InPair = true
 		end
 	end
 	if missing == nil then
 		return nil, "held"
+	end
+	if slot4InPair then
+		if s.slot3Recent and s.slot3 ~= nil then
+			return nil, "keep-recent"
+		end
+		return s.slot4, "swap"
 	end
 	if s.slot4Recent and s.slot4Key ~= nil then
 		return nil, "keep-recent"
