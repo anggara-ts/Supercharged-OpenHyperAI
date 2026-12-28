@@ -1317,3 +1317,31 @@ T.test("rune mode: the far power-rune spot is wired (game 213)", function()
 	T.ok(src:find("RuneRules.PowerFarDecision(", 1, true) ~= nil, "uses the rule")
 	T.ok(src:find('"far-wave"', 1, true) ~= nil and src:find('"far-route"', 1, true) ~= nil, "drop reasons")
 end)
+
+T.test("wisdom stand: the stand step claims a shrine the engine paid while the bot could not act (game 284)", function()
+	-- Game 284: Invoker stood on the shrine from about t=1687 with three queued orders (no mode Think ran until
+	-- `[SHy-STUCK] queue-cleared` at t=1691); the engine paid him 800 XP at about t=1690 and he reached level 14. The
+	-- trip's desire now runs the stand step while he can't act, so the clock and the baseline start before the payout.
+	T.stub.reset({ hero = "npc_dota_hero_invoker", time = 1687 })
+	local MapObjectives = require(GetScriptDirectory() .. "/lib/systems/map_objectives")
+	local bot = GetBot()
+	local needed, level = 600, 13
+	bot.GetXPNeededToLevel = function()
+		return needed
+	end
+	bot.GetLevel = function()
+		return level
+	end
+	T.stub.printed = {}
+	MapObjectives.WisdomStandStep(bot)
+	T.eq(bot._wisdomStandSince, 1687, "t=1687: the stand clock starts")
+	T.stub.time = 1690
+	needed, level = 1000, 14
+	MapObjectives.WisdomStandStep(bot)
+	T.eq(countPrinted(" taken xp="), 0, "t=1690: paid, but the 3.5s stand is not out yet")
+	T.stub.time = 1690.6
+	MapObjectives.WisdomStandStep(bot)
+	T.eq(countPrinted(" taken xp=+600"), 1, "t=1690.6: taken, the level-up counts")
+	T.eq(bot._wisdomClaimedMark, 1680, "the 28:00 mark is claimed: no give-up line for it")
+	T.eq(bot._wisdomStandSince, nil, "the stand is over")
+end)
