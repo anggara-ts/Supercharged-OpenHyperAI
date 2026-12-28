@@ -1221,8 +1221,8 @@ end
 -- A go step with no enemy hero in sight at the spot (GoStep, game 314 t=2994: Io's think between the go's read and its
 -- release saw no hero there and took the lane rules' wave-hold; the go went stale before its release, `go-miss
 -- why=stale committed=false`, and it committed 3 s late): `[SHy-BOARD] t= <hero> go-no-hero spot= state=commit|wait
--- release= dist= go_age= read_age=`, once per go and state per bot.
-local function LogNoHero(bot, rec, laneName, info, state, release, spotLoc, now)
+-- role=opener|follower|joiner release= dist= go_age= read_age=`, once per go and state per bot.
+local function LogNoHero(bot, rec, laneName, info, state, role, release, spotLoc, now)
 	local call = rec.call
 	local key = tostring(call.goAt) .. ":" .. state
 	if bot._boardNoHeroKey == key then
@@ -1232,12 +1232,13 @@ local function LogNoHero(bot, rec, laneName, info, state, release, spotLoc, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s go-no-hero spot=%s%d state=%s release=%s dist=%d go_age=%.1f read_age=%.1f",
+			"[SHy-BOARD] t=%.0f %s go-no-hero spot=%s%d state=%s role=%s release=%s dist=%d go_age=%.1f read_age=%.1f",
 			now,
 			ShortName(bot),
 			tostring(laneName),
 			info.tier or 0,
 			state,
+			role,
 			tostring(release),
 			math.floor(GetUnitToLocationDistance(bot, spotLoc)),
 			now - (call.goAt or now),
@@ -1295,19 +1296,19 @@ local function GoBranch(bot, lane, laneName, spotLoc, rec, enemies, info, stepFn
 	end
 	local ok, release =
 		Rules.Release(call, now, { isOpener = isOpener, openerCast = openerCast, openerAlive = openerAlive })
+	local role = "joiner"
+	if isOpener then
+		role = "opener"
+	elseif call.goPids ~= nil and call.goPids[bot:GetPlayerID()] then
+		role = "follower"
+	end
 	if ok then
 		if bot._boardGoAt ~= call.goAt then
 			bot._boardGoAt = call.goAt
-			local role = "joiner"
-			if isOpener then
-				role = "opener"
-			elseif call.goPids ~= nil and call.goPids[bot:GetPlayerID()] then
-				role = "follower"
-			end
 			LogInitiate(bot, laneName, info, call, s, role, release, now)
 		end
 		if noHero then
-			LogNoHero(bot, rec, laneName, info, "commit", release, spotLoc, now)
+			LogNoHero(bot, rec, laneName, info, "commit", role, release, spotLoc, now)
 		end
 		local target = NearestHero(bot, spotLoc, enemies)
 		if target ~= nil then
@@ -1323,7 +1324,7 @@ local function GoBranch(bot, lane, laneName, spotLoc, rec, enemies, info, stepFn
 		waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(opener:GetLocation(), 300)
 	end
 	if noHero then
-		LogNoHero(bot, rec, laneName, info, "wait", release, spotLoc, now)
+		LogNoHero(bot, rec, laneName, info, "wait", role, release, spotLoc, now)
 	end
 	stepFn(bot, lane, "lane-hold", waitWhy, "move", waitAt, info)
 	return true

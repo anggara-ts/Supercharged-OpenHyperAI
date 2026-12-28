@@ -2129,7 +2129,7 @@ T.test("team board: a follower with no enemy hero in sight waits for the go and 
 	T.ok(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn), "the go's step")
 	T.eq(steps[n + 1].step, "lane-hold")
 	T.eq(steps[n + 1].why, "board-no-hero-wait")
-	T.ok(printedMatch("go%-no%-hero spot=top2 state=wait release=wait") ~= nil, "the wait line")
+	T.ok(printedMatch("go%-no%-hero spot=top2 state=wait role=follower release=wait") ~= nil, "the wait line")
 	-- 1.1 s after the go, still no hero in sight: he commits on the timer, a follower within about a second.
 	Stub.time = 956.1
 	T.ok(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn))
@@ -2139,7 +2139,7 @@ T.test("team board: a follower with no enemy hero in sight waits for the go and 
 		printedMatch("lane%-initiate.-why=board role=follower release=timer after=1%.1 waited=0%.8") ~= nil,
 		"the follower's line"
 	)
-	T.ok(printedMatch("go%-no%-hero spot=top2 state=commit release=timer") ~= nil, "the commit line")
+	T.ok(printedMatch("go%-no%-hero spot=top2 state=commit role=follower release=timer") ~= nil, "the commit line")
 	-- Committed: the next think with no hero is the lane rules' again (the creeps there, as before).
 	T.eq(B.GoStep(ours[2], LANE_TOP, "top", tower, info, stepFn), false, "committed: the lane rules")
 	-- Bloodseeker, not committed, 2.5 s after the go's last read: the go is stale, the lane rules decide.
