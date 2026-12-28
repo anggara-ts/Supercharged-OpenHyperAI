@@ -380,7 +380,12 @@ function GetTeamPlayers(team, useOriginal)
 	if useOriginal then
 		return originalGetTeamPlayers(team)
 	end
+	-- In the lobby no player is on a team yet and the engine returns nil (game 256: pairs(nil) here). An empty answer
+	-- is not cached, so the Dire order is built once the players are there.
 	local players = originalGetTeamPlayers(team)
+	if players == nil or #players == 0 then
+		return {}
+	end
 	if team == TEAM_DIRE then
 		if cachedDirePlayers ~= nil then
 			return cachedDirePlayers
