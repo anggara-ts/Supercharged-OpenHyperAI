@@ -130,7 +130,7 @@ end
 -- The lane to switch to, or nil. s: current (lane), trigger, atHg (our heroes on their high ground), targetHp (the
 -- current target's seen HP ratio, nil: unseen or none), lanes = { [lane] = info (OpenLaneRules.Candidate) plus dist
 -- (from the group to the target) }. A barracks lane comes before a T3 lane (one step closer to the Ancient), then the
--- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", or the most
+-- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", "fort", or the most
 -- telling blocked reason of the neighbours: "protected", then "unseen", "t3-no-creeps", "t3-not-open", "t2-up",
 -- "no-target"). enemyT4: OpenLaneRules.Candidate.
 local BLOCK_ORDER =
@@ -144,6 +144,10 @@ function OpenLaneRules.Pick(s)
 	end
 	if s.targetHp ~= nil and s.targetHp <= OpenLaneRules.FINISH_HP then
 		return nil, "finishing"
+	end
+	-- Both their T4s down: the Ancient is open and is the push's target (OpenLaneRules.Live "fort").
+	if s.enemyT4 == false then
+		return nil, "fort"
 	end
 	local best, bestRax, bestDist = nil, false, math.huge
 	local blocked, blockedRank = "no-target", math.huge
@@ -204,10 +208,15 @@ function OpenLaneRules.Held(record, now)
 	return age >= 0 and age <= OpenLaneRules.KEEP_SECONDS
 end
 
--- Does a switch still send bots to its target? It does for MAX_SECONDS while the target stands and no seen read shows
--- its protection back on (an unseen target keeps the last answer: the walk to it is in fog until the group sees it).
--- Returns ok, why ("ok", "none", "timeout", "down", "protected").
-function OpenLaneRules.Live(record, alive, seen, protected, now)
+-- Does a switch still send bots to its target? It does for MAX_SECONDS while the target stands, an enemy T4 stands and
+-- no seen read shows its protection back on (an unseen target keeps the last answer: the walk to it is in fog until the
+-- group sees it). enemyT4 false: both their T4s are down, the Ancient is open and is every window's target (push.lua
+-- window-target why=no-t4); the switch ends ("fort"). Game 302 (build f78b641): the switch to the bot T3 at t=4217, the
+-- last T4 fell at 4218.8 and the window read the fort, but the switch stood: 3-5 bots alternated open-lane-walk
+-- (1612-2357 from the T3) and fort-window-skip for 40 s, the Ancient only went 1.00 -> 0.36 with 2-3 of them alive, and
+-- the strength window on lane 3 timed out at 4257. enemyT4 nil: not read. Returns ok, why ("ok", "none", "timeout",
+-- "down", "fort", "protected").
+function OpenLaneRules.Live(record, alive, seen, protected, now, enemyT4)
 	if record == nil then
 		return false, "none"
 	end
@@ -216,6 +225,9 @@ function OpenLaneRules.Live(record, alive, seen, protected, now)
 	end
 	if not alive then
 		return false, "down"
+	end
+	if enemyT4 == false then
+		return false, "fort"
 	end
 	if seen and protected then
 		return false, "protected"

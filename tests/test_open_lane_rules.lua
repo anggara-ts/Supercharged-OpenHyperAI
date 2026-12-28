@@ -181,6 +181,13 @@ local function baseScene(withTopBarracks)
 		loc = Vector(4000, 3500, 0),
 		hero = false,
 	})
+	-- A T4 stands (with both down the switch is off: OpenLaneRules.Live / Pick "fort").
+	Stub.towers[TEAM_DIRE][TOWER_BASE_1] = Stub.newUnit({
+		name = "npc_dota_badguys_tower4",
+		team = TEAM_DIRE,
+		loc = Vector(5300, 4700, 0),
+		hero = false,
+	})
 	local barracks = Stub.newUnit({
 		name = "npc_dota_badguys_range_rax_top",
 		team = TEAM_DIRE,
@@ -335,10 +342,10 @@ T.test("open lane: a lane-done switch skips a T3 with no creeps of ours while a 
 	-- With our creeps at it (game 290 t=3043, creeps900 8) it still switches.
 	top.creeps900 = 8
 	T.eq(R.Pick(s), 1)
-	-- No T4 standing: the rule is off.
+	-- No T4 standing: the Ancient is open, no switch at all (game 302).
 	top.creeps900 = 0
 	s.enemyT4 = false
-	T.eq(R.Pick(s), 1)
+	T.eq(select(2, R.Pick(s)), "fort")
 	-- A barracks lane with no creeps of ours is not affected (a barracks does not shoot).
 	s.enemyT4 = true
 	local rax = lane("rax", { dist = 1888 })
@@ -348,4 +355,22 @@ T.test("open lane: a lane-done switch skips a T3 with no creeps of ours while a 
 	-- The T3-stands trigger never takes a T3 (t3-not-open, as before).
 	s.trigger, s.lanes = "t3-stands", lanes
 	T.eq(select(2, R.Pick(s)), "t3-not-open")
+end)
+
+-- Game 302 (build f78b641): t=4217 the window switched 2 -> 3 to the bot T3 (dist 1906, atHg 5, creeps900 0); the last
+-- T4 fell at 4218.8 and the window read the fort (window-target why=no-t4), but the switch stood until the strength
+-- window timed out at 4257 (bots between open-lane-walk 1612-2357 and fort-window-skip, the Ancient 1.00 -> 0.36).
+T.test("open lane: the switch ends when both T4s fall, and the strength window chains on (game 302 t=4219)", function()
+	local R = rules()
+	local record = { lane = 3, from = 2, at = 4217 }
+	T.eq(R.Live(record, true, true, false, 4218, true), true, "t=4218: a T4 stands")
+	local live, why = R.Live(record, true, true, false, 4219, false)
+	T.eq(live, false)
+	T.eq(why, "fort", "t=4219: both T4s down")
+	T.eq(R.Live(record, true, true, false, 4219, nil), true, "not read: as before")
+	T.eq(select(2, R.Live(record, false, false, false, 4219, false)), "down", "the building itself fell first")
+	local lanes = { lane(nil), lane(nil), lane("t3", { dist = 1906 }) }
+	T.eq(select(2, R.Pick({ current = 2, trigger = "lane-done", atHg = 5, lanes = lanes, enemyT4 = false })), "fort")
+	local Strength = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	T.eq(Strength.Cooldown("open-lane-fort"), Strength.Cooldown("building-down"), "5 s, as after a fallen building")
 end)

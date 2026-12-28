@@ -375,9 +375,19 @@ local function OpenLaneStep(state, team, bot, now)
 		)
 	end
 	local record = OpenLane.Record(team)
+	-- The window's own switch is read again here (OpenLane.Target ends it: down, protected, fort, timeout), so its end
+	-- does not wait for a bot's walk to read it.
+	if state.openLaneAt ~= nil and record ~= nil and not record.ended and record.lane == state.lane then
+		OpenLane.Target(state.lane, bot)
+	end
 	if state.openLaneAt ~= nil and record ~= nil and record.ended and record.lane == state.lane then
 		if record.endWhy == "protected" then
 			return "open-lane-protected"
+		end
+		-- Both their T4s fell (game 302 t=4218.8): the window ends as after a fallen building (5 s, StrengthRules.Cooldown)
+		-- and the next one takes the Ancient, instead of holding the switched lane until its timeout.
+		if record.endWhy == "fort" then
+			return "open-lane-fort"
 		end
 	end
 	if (state.openLaneSwitches or 0) >= OpenLane.Rules.MAX_PER_WINDOW then

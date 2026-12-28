@@ -272,6 +272,12 @@ function OpenLane.Record(team)
 	return TeamState(team).record
 end
 
+-- An enemy T4 stands (both down: their Ancient is open).
+function OpenLane.EnemyT4()
+	local enemyTeam = GetOpposingTeam()
+	return Alive(GetTower(enemyTeam, Tower.Base1)) or Alive(GetTower(enemyTeam, Tower.Base2))
+end
+
 -- The record's building for this team and lane while it still takes the push (OpenLaneRules.Live), else nil. A record
 -- that ends (its building down, or seen protected again) prints open-lane-end once.
 function OpenLane.Target(lane, bot)
@@ -284,7 +290,8 @@ function OpenLane.Target(lane, bot)
 	local alive = Alive(target)
 	local read = alive and OpenLane.ProtectionRead(target) or nil
 	local now = DotaTime()
-	local live, why = Rules.Live(record, alive, read ~= nil and read.seen, read ~= nil and read.on, now)
+	local live, why =
+		Rules.Live(record, alive, read ~= nil and read.seen, read ~= nil and read.on, now, OpenLane.EnemyT4())
 	if live then
 		return target
 	end
@@ -293,7 +300,7 @@ function OpenLane.Target(lane, bot)
 end
 
 -- Ends the team's record on `lane` (a running one only) and prints open-lane-end once. why: "down", "protected",
--- "timeout" (OpenLaneRules.Live), "window-end" (the strength window that took it ended).
+-- "timeout", "fort" (OpenLaneRules.Live), "window-end" (the strength window that took it ended).
 function OpenLane.EndRecord(team, lane, why, bot)
 	local record = TeamState(team).record
 	if record == nil or record.ended or record.lane ~= lane then
@@ -347,8 +354,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 	if trigger == nil then
 		return nil, nil, nil, nil, "no-trigger"
 	end
-	local enemyTeam = GetOpposingTeam()
-	local enemyT4 = Alive(GetTower(enemyTeam, Tower.Base1)) or Alive(GetTower(enemyTeam, Tower.Base2))
+	local enemyT4 = OpenLane.EnemyT4()
 	local lane, why = Rules.Pick({
 		current = current,
 		trigger = trigger,

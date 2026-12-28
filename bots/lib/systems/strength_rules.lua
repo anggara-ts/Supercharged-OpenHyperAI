@@ -312,7 +312,8 @@ function StrengthRules.Cooldown(endWhy, kind)
 	if endWhy == "roshan-first" then
 		return 0
 	end
-	if endWhy == "building-down" then
+	-- #614: the window's open-lane switch ended because both their T4s fell (strength_push.lua OpenLaneStep).
+	if endWhy == "building-down" or endWhy == "open-lane-fort" then
 		return D.cooldownAfterFall
 	end
 	if kind == "late-even" then
