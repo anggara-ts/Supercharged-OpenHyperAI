@@ -593,6 +593,15 @@ T.test("TakeTurns: a coming Bloodseeker at desire 0 (he dropped Roshan) is no ta
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves as before")
 end)
 
+T.test("TakeTurns: a reading of the coming tank from an earlier take is stale: last=-1, he counts", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 2800 })
+	g.bloodseeker._roshReadDist, g.bloodseeker._roshReadAt = 1200, 2240
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	local start = printedWith("rosh-wait-tank start tank=bloodseeker dist=2800")
+	T.ok(start ~= nil, "the wait starts")
+	T.ok(start ~= nil and string.find(start, "last=-1", 1, true) ~= nil, "the 11 s old reading is not shown")
+end)
+
 T.test("TakeTurns: a coming Bloodseeker walking away from Roshan is no tank", function()
 	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 1800 })
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading: he counts, the wait starts")

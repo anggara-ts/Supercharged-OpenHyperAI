@@ -304,9 +304,13 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 			local dist = GetUnitToLocationDistance(ally, roshLoc)
 			-- A Roshan mode that dropped still runs at desire 0 (game 294 t=4994-5000): only a live answer counts.
 			local roshanMode = ally:GetActiveMode() == BOT_MODE_ROSHAN
-			local desire = ally:GetActiveModeDesire() or 0
-			-- This ally's distance at the previous reading (RoshanRotateRules.IsComingTank's trend), then this one.
+			local desire = roshanMode and (ally:GetActiveModeDesire() or 0) or 0
+			-- This ally's distance at the previous reading (RoshanRotateRules.IsComingTank's trend; one older than
+			-- COMING_TREND_AGE, e.g. from an earlier take, is none), then this one.
 			local lastDist, lastAt = ally._roshReadDist, ally._roshReadAt
+			if lastAt == nil or now - lastAt > Rules.COMING_TREND_AGE then
+				lastDist, lastAt = nil, nil
+			end
 			if dist <= Rules.COMING_RANGE then
 				ally._roshReadDist, ally._roshReadAt = dist, now
 			end
