@@ -5,7 +5,9 @@
 -- counts the ordering human: once he is away (RoshanRules.HumanAway: outside the grouped ring, not closer for 10 s), the
 -- gather stops waiting for him when the bots fit Roshan without him (the commit fit, GroupFitAt, with him left out)
 -- and no other mode is urgent (a base defence the Roshan window would yield to, a defend ping, an enemy hero at our
--- Ancient). A failed fit or an urgent defence keeps the old wait (the 40 s cap, then the commit fit). The X-ping near
+-- Ancient). The go gate is the commit fit plus the damage check the gather's weak-group drop reads, both without him,
+-- read again every second until a bot commits on a go; that go then holds for the take, until he comes closer or no
+-- gather counts him. A failed fit or an urgent defence keeps the old wait (the 40 s cap, then the commit fit). The X-ping near
 -- Roshan is not handled here (#576).
 -- Log, on each change of the decision per human: [SHy-ROSH] t= <team> <hero> human-away go|wait|end why=fit|no-fit|
 --   urgent|closer hero=<human> dist= best=<closest so far> still=<seconds not closer> urgent=<why|-> fit=<the fit's why>
@@ -63,8 +65,8 @@ end
 
 -- The ordering humans the gather goes without now: { [pid] = true }, or nil. humanSet: the gather's humans whose
 -- Roshan order ran (RoshanGather). fitFn(skip): the commit fit with `skip` left out, returns ok, why. log: the mode's
--- RoshLog.
-function HumanAway.Skip(pit, humanSet, fitFn, log)
+-- RoshLog. committed: the calling bot's commit runs (a go then holds until he comes closer or the track goes stale).
+function HumanAway.Skip(pit, humanSet, fitFn, log, committed)
 	if pit == nil or humanSet == nil or next(humanSet) == nil then
 		return nil
 	end
@@ -81,7 +83,13 @@ function HumanAway.Skip(pit, humanSet, fitFn, log)
 			s.tracks[pid] = track
 			local d = s.decisions[pid]
 			if RoshanRules.HumanAway(track, dist, now, ring) then
-				if d == nil or d.track ~= track or now < d.at or now - d.at >= HumanAway.RECHECK then
+				-- A go a bot committed on stays for the take: the fit is a commit-time read, and Roshan's hits on the
+				-- group would fail it mid-fight and put the human back into the gather's wait.
+				if d ~= nil and d.go and d.track == track and committed then
+					d.latched = true
+				end
+				local latched = d ~= nil and d.latched == true and d.track == track
+				if not latched and (d == nil or d.track ~= track or now < d.at or now - d.at >= HumanAway.RECHECK) then
 					local urgent = Urgent(team)
 					local fitOk, fitWhy = false, "-"
 					if urgent == nil then

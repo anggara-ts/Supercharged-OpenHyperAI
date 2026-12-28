@@ -626,9 +626,10 @@ end
 -- countArrivals, the ones farther out whose walk (distance / 320) + kill + 3 fits the kill window (the gather's own
 -- straggler budget). A windowTight or capped commit goes without the stragglers, so they do not count in its tank fit
 -- (cursor review fix A.2; game 069). skip: player IDs left out (the ordering human who stayed away, #306 round 9).
--- Returns ok, why, count.
+-- Returns ok, why, count and the heroes counted.
 local function GroupFitAt(roshanLocation, countArrivals, skip)
 	local members, groupDps, names = {}, 0, {}
+	local units = {}
 	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
 	local asked = HumanOrders.TeamRoshCall() ~= false
@@ -658,6 +659,7 @@ local function GroupFitAt(roshanLocation, countArrivals, skip)
 			groupDps = groupDps + hit
 			spellDps = spellDps + require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally)
 			members[#members + 1] = { hp = ally:GetHealth(), maxHp = ally:GetMaxHealth(), roshDps = RoshanDpsOn(ally) }
+			units[#units + 1] = ally
 			names[#names + 1] = string.format(
 				"%s:%.2f",
 				(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
@@ -686,7 +688,10 @@ local function GroupFitAt(roshanLocation, countArrivals, skip)
 		roshHp = roshHp,
 		roshMax = roshMax,
 	})
-	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
+	return ok,
+		why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"),
+		#members,
+		units
 end
 -- Roshan's HP ratio: seen now (remembered per team), or last seen within 10s while he is alive (#12, game 069 24:18:
 -- every Dire bot stepped out at 28-36%, Roshan dropped out of sight, and the finishing check fell back to the
@@ -1542,9 +1547,15 @@ function Think()
 			roshanLocation,
 			bot._roshHumanSet,
 			function(skip)
-				return GroupFitAt(roshanLocation, true, skip)
+				-- The commit fit and the damage the weak-group drop below reads, both without him.
+				local fitOk, fitWhy, _, units = GroupFitAt(roshanLocation, true, skip)
+				if fitOk and not Fu.HasEnoughDPSForRoshan(units) then
+					return false, "dps " .. tostring(fitWhy)
+				end
+				return fitOk, fitWhy
 			end,
-			RoshLog
+			RoshLog,
+			bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
 		)
 	end
 	local grouped, pending, required, declined, coming =
