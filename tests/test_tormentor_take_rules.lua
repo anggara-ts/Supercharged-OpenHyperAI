@@ -1726,6 +1726,7 @@ T.test("tormentor mode: farm's hold follows the call through its stays, not the 
 	-- The call ends: the mark goes with it.
 	for slot = 1, 5 do
 		GetTeamMember(slot).tormentor_state = false
+		GetTeamMember(slot).tormentor_retry_at = 1400 -- given up: no new call in this frame
 	end
 	Stub.time = 1302
 	reason()
