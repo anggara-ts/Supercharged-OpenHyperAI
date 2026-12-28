@@ -7786,6 +7786,75 @@ function Usage.LaneTpBlocked(src)
 	end
 	return true
 end
+-- The heal trip's HP rule and its wait reasons (#325, game 251; bots/lib/systems/heal_trip_rules.lua).
+Usage.HealTripRules = require(GetScriptDirectory() .. "/lib/systems/heal_trip_rules")
+-- Why a due heal trip waits (#325, game 251: Bloodseeker at 31-45% HP in lane for half a minute before the trip).
+-- Read in the TP rule before its retreat block, so it also sees a bot that is not retreating. The HP is read only
+-- under half HP, at most every CHECK_EVERY s; the line comes after WAIT_SECONDS of due HP, every LOG_EVERY s per bot:
+-- [SHy-TP] t= <hero> heal-trip-wait why=not-retreat|retreat-low|level|enemies|hero-hit|fountain-near|invisible|
+-- creep-or-tower (all that hold, joined by ",") or why=open (none of them) hp= (ratio) bag= floor= mode= desire=
+-- enemies= fountain= due= (s). Read only: it changes no decision. Not read when the TP rule returns before it (no
+-- castable scroll, rune mode, rooted, an enemy tower within 888, another TP taken).
+function Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
+	local rules = Usage.HealTripRules
+	if hpRatio >= rules.HP_RATIO then
+		bot._healTripDueSince = nil
+		return
+	end
+	local now = DotaTime()
+	if now < (bot._healTripWaitCheckAt or -999) then
+		return
+	end
+	-- Not read for a while (no castable scroll, another TP rule returned first): the due time starts again.
+	if now > (bot._healTripWaitCheckAt or -999) + rules.CHECK_EVERY then
+		bot._healTripDueSince = nil
+	end
+	bot._healTripWaitCheckAt = now + rules.CHECK_EVERY
+	local hp = bot:GetHealth()
+	local level = bot:GetLevel()
+	local bagHeal = BagHeal(bot)
+	if not rules.HpDue(hpRatio, hp, bot:GetMaxHealth(), bagHeal, level) then
+		bot._healTripDueSince = nil
+		return
+	end
+	bot._healTripDueSince = bot._healTripDueSince or now
+	if now - bot._healTripDueSince < rules.WAIT_SECONDS or now < (bot._healTripWaitLogAt or -999) then
+		return
+	end
+	local fountainDistance = bot:DistanceFromFountain()
+	local why = rules.WaitWhy({
+		retreat = activeMode == BOT_MODE_RETREAT,
+		desireLow = (modeDesire or 0) < BOT_MODE_DESIRE_LOW,
+		level = level,
+		enemies = nearbyEnemyCount,
+		heroHit = bot:WasRecentlyDamagedByAnyHero(3.0),
+		fountainDistance = fountainDistance,
+		invisible = bot:IsInvisible(),
+		creepOrTower = bot:WasRecentlyDamagedByCreep(3.0) or bot:WasRecentlyDamagedByTower(3.0),
+	})
+	-- None of them holds it: the trip's own last checks do (its 1.5 s low wait, HP still falling or neutrals on him,
+	-- an ally doing Roshan, or the wipe-window hold, which logs heal-trip-hold).
+	why = why or "open"
+	bot._healTripWaitLogAt = now + rules.LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s heal-trip-wait why=%s hp=%d (%.2f) bag=%d floor=%d mode=%s desire=%.2f enemies=%d fountain=%.0f due=%.0f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			hp,
+			hpRatio,
+			bagHeal,
+			rules.Floor(level),
+			tostring(activeMode),
+			modeDesire or 0,
+			nearbyEnemyCount or 0,
+			fountainDistance,
+			now - bot._healTripDueSince
+		)
+	)
+end
 Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	if Usage.TpTimed("tp:gates", Usage.TpGatesClosed) then
 		return BOT_ACTION_DESIRE_NONE
@@ -8344,6 +8413,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
+	-- #325: why a due heal trip (the block below) waits; read only, throttled.
+	Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
 	if
 		activeMode == BOT_MODE_RETREAT
 		and modeDesire >= BOT_MODE_DESIRE_LOW
@@ -8414,8 +8485,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		then
 			local hp = bot:GetHealth()
 			local bagHeal = BagHeal(bot)
-			local hpFloor = 250 + 60 * bot:GetLevel()
-			local lowHp = hpRatio < 0.5 and hp + bagHeal < 0.6 * bot:GetMaxHealth() and hp < hpFloor
+			-- The HP rule (HealTripRules.HpDue: under half HP, the bag's heal counted, and under a level-based floor).
+			local hpFloor = Usage.HealTripRules.Floor(bot:GetLevel())
+			local lowHp = Usage.HealTripRules.HpDue(hpRatio, hp, bot:GetMaxHealth(), bagHeal, bot:GetLevel())
 			-- Low for 1.5s first (game 057, 4:22: Kez's emergency Salve and his heal trip came in the same second; the
 			-- trip was decided before the purchase in that frame). The purchase gets its turn, BagHeal then counts it.
 			if lowHp then
