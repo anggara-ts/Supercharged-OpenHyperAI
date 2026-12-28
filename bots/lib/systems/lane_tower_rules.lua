@@ -1639,4 +1639,41 @@ function LaneTowerRules.AggroLoss(samples, now, maxHp)
 	return math.max(0, top - last.hp) / math.max(1, maxHp or 1)
 end
 
+-- Two decisions that a Glyph walk-out lets have the bot (#297; maintainer, 2026-12-28: "i accept the defaults with
+-- fable addition"). The default was "Let the dive and the Tether go. Each is its own decision with its own checks: the
+-- dive is a kill on a 19 HP hero, and the Tether is a save."
+-- - "dive": a tower dive runs at the walk-out's tower (tower_dive.lua act=go, bot._towerDive). Game 278 t=1595: Sniper
+--   `tower-dive act=go why=tank` on a Puck with 19 HP under the Dire mid T2 while his walk-out held (934 -> 420); Puck died.
+-- - "tether": Io holds a Tether (modifier_wisp_tether). Game 298 t=823: `tether-up why=save ally=invoker dist=1313`
+--   (a cast from 700 or more pulls Io to 300 from the ally, wisp_tether latch_distance) took Io 929 -> 166 from the
+--   Dire mid T1 while the walk-out ordered him out.
+-- diveTower: the short name ("badguys_tower2_mid") of the tower the running dive is at, or nil. holdTower: the walk-out's
+-- tower, by the same name. tethered: Io's Tether is up. Returns "dive", "tether" or nil (the walk-out goes on).
+function LaneTowerRules.GlyphWalkoutYield(diveTower, holdTower, tethered)
+	if diveTower ~= nil and diveTower == holdTower then
+		return "dive"
+	end
+	if tethered == true then
+		return "tether"
+	end
+	return nil
+end
+
+-- An ally's walk-out is live this long after its last think (hold.liveAt), and its yield to a dive or a Tether counts
+-- this long after the last one (hold.yieldAt).
+LaneTowerRules.GLYPH_ALLY_LIVE = 1
+-- Does an allied bot walk out of this tower's Glyph, so its damage on our target there does not count toward a kill
+-- (the chase rules' teamDamage, mode_retreat_generic.lua; maintainer, 2026-12-28)? holdTower: the ally's walk-out tower
+-- (short name, nil: none), tower: the tower of the chase, liveAt / yieldAt: the hold's last think and last yield, now:
+-- DotaTime(). An ally that yields to a dive or a Tether stays in the fight, so it counts.
+function LaneTowerRules.GlyphAllyLeaves(holdTower, tower, liveAt, yieldAt, now)
+	if holdTower == nil or holdTower ~= tower then
+		return false
+	end
+	if type(liveAt) ~= "number" or now - liveAt > LaneTowerRules.GLYPH_ALLY_LIVE then
+		return false
+	end
+	return not (type(yieldAt) == "number" and now - yieldAt <= LaneTowerRules.GLYPH_ALLY_LIVE)
+end
+
 return LaneTowerRules

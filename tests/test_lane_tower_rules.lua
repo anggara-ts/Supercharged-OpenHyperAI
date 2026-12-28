@@ -1092,3 +1092,37 @@ T.test("glyph leave: a released retreat names its fall (#297 item 28, game 258 t
 	T.eq(R.GlyphRefallWhy("disabled", 0.03, false, "released", 36), "disabled", "a stun return still comes first")
 	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 36), "turn", "the hold's own walk: still a turn")
 end)
+
+T.test("glyph walk-out: a tower dive at its tower and Io's Tether have the bot (games 278 and 298, #297)", function()
+	local R = rules()
+	-- Game 278 t=1595: Sniper `tower-dive act=go why=tank target=puck tower=badguys_tower2_mid` (19 HP) while his
+	-- walk-out held at that tower (934, reach 868). Puck died at t=1597.
+	T.eq(R.GlyphWalkoutYield("badguys_tower2_mid", "badguys_tower2_mid", false), "dive", "the dive at the same tower")
+	T.eq(R.GlyphWalkoutYield("badguys_tower1_mid", "badguys_tower2_mid", false), nil, "a dive at another tower")
+	T.eq(R.GlyphWalkoutYield(nil, "badguys_tower2_mid", false), nil, "no dive: the walk-out goes on")
+	T.eq(R.GlyphWalkoutYield("badguys_tower2_mid", nil, false), nil, "a hold with no tower name")
+	-- Game 298 t=823: Io `tether-up why=save ally=invoker dist=1313` (past latch_distance 700: the pull) while his
+	-- walk-out held at the Dire mid T1 (929, reach 868); the pull took him to 166.
+	T.eq(R.GlyphWalkoutYield(nil, "badguys_tower1_mid", true), "tether", "Io's Tether is up")
+	T.eq(R.GlyphWalkoutYield("badguys_tower1_mid", "badguys_tower1_mid", true), "dive", "a dive is named first")
+	-- The refall a yield leaves behind is named by it (GlyphLeave.MarkSkip), not by the walk.
+	T.eq(R.GlyphRefallWhy("dive", 0.03, true, "walk", 514), "dive", "game 278: Sniper 934 -> 420 under the dive")
+	T.eq(R.GlyphRefallWhy("tether", 0.03, true, "walk", 763), "tether", "game 298: Io 929 -> 166 under the pull")
+end)
+
+T.test("glyph walk-out: an ally walking out of the same Glyph is no damage for the kill (#297)", function()
+	local R = rules()
+	local now = 1595
+	T.ok(R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, nil, now), "walking out there")
+	T.ok(not R.GlyphAllyLeaves("badguys_tower1_mid", "badguys_tower2_mid", now - 0.03, nil, now), "another tower")
+	T.ok(not R.GlyphAllyLeaves(nil, "badguys_tower2_mid", now - 0.03, nil, now), "no walk-out")
+	T.ok(not R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 1.5, nil, now), "a stale hold")
+	T.ok(
+		not R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, now - 0.03, now),
+		"it yields to a dive: it hits"
+	)
+	T.ok(
+		R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, now - 2, now),
+		"a yield 2 s ago: walking out again"
+	)
+end)
