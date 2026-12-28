@@ -5,6 +5,7 @@
 --   laning keeps its desire; at most every LOG_GAP s per bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_going_on_rules")
+local TowerDive = require(GetScriptDirectory() .. "/lib/systems/tower_dive")
 
 local X = {}
 
@@ -60,7 +61,8 @@ local function decide(bot, target)
 		theirDamage = Fu.GetTotalEstimatedDamageToTarget(theirs, bot),
 		targetHealth = target:GetHealth(),
 		health = bot:GetHealth(),
-		targetNearTower = nearEnemyTower(bot, target),
+		-- A tower is no stop for a healthy bot on a nearly dead lone hero (#12, tower_dive.lua).
+		targetNearTower = nearEnemyTower(bot, target) and not TowerDive.Allows(bot, target, nil, "going-on"),
 	}
 	local allow, why, toKill, toDie = Rules.Decide(s)
 	return allow, why, s, toKill, toDie
