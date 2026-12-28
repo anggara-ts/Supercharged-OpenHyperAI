@@ -1363,6 +1363,11 @@ local function BaseAssignment()
 	-- (IsHeroAlive) and how long WINDOW_CAP_DEAD of them stay dead (KillWindow.NthLongestLeft: its respawn estimate,
 	-- learned from our own deaths, comes with #87; without it the time is unknown and the cap stays off).
 	local enemyDead = 0
+	-- A hero who respawned since his last sighting stands at his fountain, not where he died (RimSighting, #294 item
+	-- 81, game 287: his death spot, ~respawn-time old, counted near every rim and turned the clears off).
+	local respawnOf = require(GetScriptDirectory() .. "/lib/systems/kill_window").Respawn
+	local enemyFountain = Fu.GetEnemyFountain()
+	local respawnedSeen = 0
 	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
 		if not IsHeroAlive(playerId) then
 			enemyDead = enemyDead + 1
@@ -1371,7 +1376,20 @@ local function BaseAssignment()
 			local info = GetHeroLastSeenInfo(playerId)
 			local last = info ~= nil and info[1] or nil
 			if last ~= nil and last.location ~= nil then
-				enemySeen[#enemySeen + 1] = { x = last.location.x, y = last.location.y, age = last.time_since_seen }
+				local respawnedAgo, deadFor = nil, nil
+				if respawnOf ~= nil then
+					respawnedAgo, deadFor = respawnOf(playerId)
+				end
+				enemySeen[#enemySeen + 1] = DefendLaneRules.RimSighting(
+					last.location,
+					last.time_since_seen,
+					respawnedAgo,
+					deadFor,
+					enemyFountain
+				)
+				if enemySeen[#enemySeen].respawn then
+					respawnedSeen = respawnedSeen + 1
+				end
 			end
 		end
 	end
@@ -1469,21 +1487,24 @@ local function BaseAssignment()
 				and not lastClear.on
 				and DefendLaneRules.RimClearHeroes(enemySeen, rim.loc, alive) == 0
 			-- [SHy-DEFEND] rim-clear act=on|held|off was= lastFor= why=: on a change only, per rim (was= and lastFor= the
-			-- last state and its seconds; why= fresh|aged|unseen what keeps it off, DefendLaneRules.RimClearWhy).
+			-- last state and its seconds; why= fresh|recent|aged|unseen what keeps it off, DefendLaneRules.RimClearWhy).
 			if clearOn ~= (lastClear.on == true) or clearHeld ~= (lastClear.held == true) then
 				local act = clearOn and "on" or clearHeld and "held" or "off"
-				local offWhy = not clearOn
-						and DefendLaneRules.RimClearWhy(
-							enemySeen,
-							rim.loc,
-							alive,
-							(not lastClear.on) and DefendLaneRules.CLEAR_ON_AHEAD or 0
-						)
-					or nil
+				-- age= / dist= the youngest sighting that keeps it off; respawned= the sightings moved to the fountain
+				-- (RimSighting, #294 item 81).
+				local offWhy, offAge, offDist = nil, nil, nil
+				if not clearOn then
+					offWhy, offAge, offDist = DefendLaneRules.RimClearWhy(
+						enemySeen,
+						rim.loc,
+						alive,
+						(not lastClear.on) and DefendLaneRules.CLEAR_ON_AHEAD or 0
+					)
+				end
 				pcall(
 					print,
 					string.format(
-						"[SHy-DEFEND] t=%.0f %s rim-clear lane=%s act=%s was=%s heroes=%d lastFor=%.0f why=%s",
+						"[SHy-DEFEND] t=%.0f %s rim-clear lane=%s act=%s was=%s heroes=%d lastFor=%.0f why=%s age=%s dist=%s respawned=%d",
 						now,
 						ourTeam == TEAM_DIRE and "dire" or "radiant",
 						tostring(laneNames[rim.lane] or rim.lane),
@@ -1491,7 +1512,10 @@ local function BaseAssignment()
 						lastClear.act or "-",
 						rim.clearHeroes,
 						now - (lastClear.at or now),
-						offWhy or "-"
+						offWhy or "-",
+						offAge ~= nil and offAge < math.huge and string.format("%.0f", offAge) or "-",
+						offDist ~= nil and string.format("%.0f", offDist) or "-",
+						respawnedSeen
 					)
 				)
 				clearMemo[rim.lane] = { on = clearOn, held = clearHeld, at = now, act = act }

@@ -491,6 +491,17 @@ function KillWindow.NthLongestLeft(n)
 	return rests[n]
 end
 
+-- An enemy's last respawn as TickRaw saw it (#294 item 81: the rim reads move his pre-death sighting to his fountain,
+-- DefendLaneRules.RimSighting): seconds since he came back and how long that death lasted. nil, nil while he is dead,
+-- never died, or no tick has seen him yet.
+function KillWindow.Respawn(pid)
+	local slot = enemies[pid]
+	if slot == nil or not slot.alive or slot.backAt == nil then
+		return nil, nil
+	end
+	return Now() - slot.backAt, slot.deathAt ~= nil and slot.backAt - slot.deathAt or nil
+end
+
 -- Seconds until the first dead enemy respawns, or nil when none is dead.
 -- Dead enemies that will be back within `seconds` (respawn timer only).
 function KillWindow.RespawningWithin(seconds)

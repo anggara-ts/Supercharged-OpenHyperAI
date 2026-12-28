@@ -392,10 +392,60 @@ T.test("rim wave: item 50, the clear turns on with a margin and stays on as befo
 	T.eq(R.RimClearRead({}, rim, 0, false), 0, "all dead")
 	-- The rim-clear line's why=: what keeps the clear off.
 	T.eq(R.RimClearWhy({ { x = rim.x + 3000, y = rim.y, age = 0 } }, rim, 1, 0), "fresh", "seen near now")
-	T.eq(R.RimClearWhy({ { x = rim.x + 5000, y = rim.y, age = 4 } }, rim, 1, 0), "aged", "a fog sighting grown near")
+	-- Item 81: a sighting 2-4s old is a new one that reached the read late ("recent"), apart from a long fog one.
+	T.eq(R.RimClearWhy({ { x = rim.x + 5000, y = rim.y, age = 4 } }, rim, 1, 0), "recent", "seen 4s ago, grown near")
+	T.eq(R.RimClearWhy({ { x = rim.x + 6000, y = rim.y, age = 8 } }, rim, 1, 0), "aged", "a fog sighting grown near")
 	T.eq(R.RimClearWhy(edge, rim, 1, R.CLEAR_ON_AHEAD), "fresh", "near only with the margin, seen now")
 	T.eq(R.RimClearWhy(far, rim, 2, 0), "unseen", "an alive hero with no sighting")
 	T.eq(R.RimClearWhy(far, rim, 1, 0), nil, "on")
+	-- The youngest sighting that keeps it off: its age and distance.
+	local why, age, dist =
+		R.RimClearWhy({ { x = rim.x + 6000, y = rim.y, age = 8 }, { x = rim.x + 3000, y = rim.y, age = 2 } }, rim, 2, 0)
+	T.eq(why, "recent", "the youngest names it")
+	T.eq(age, 2, "its age")
+	T.near(dist, 3000, 1, "its distance")
+end)
+
+-- #294 item 81, headless game 287 (build e902e4e): `rim-clear act=off was=on lastFor=2..3 why=aged` at t=3235 (mid),
+-- 3946 and 4141 (all three Dire rims), each 0-2s after a Radiant respawn (`[SHy-FIGHT] t=3234 radiant own-respawn
+-- techies lvl=19 api=70`, Wisp 3946, Techies 4140). The engine keeps a dead hero's last sighting (where he died) and
+-- its age grows while he is dead, so after the respawn it counted near every rim. The log has no sighting coordinates:
+-- the death spot here is made up (the Radiant jungle), the ages are the game's.
+T.test("rim wave: item 81, a respawned hero stands at his fountain", function()
+	local R = rules()
+	-- Dire rims (any three spots on the Dire high ground) and the Radiant fountain (map_info.lua).
+	local rims = { { x = 3500, y = 5800 }, { x = 4300, y = 3800 }, { x = 6200, y = 3000 } }
+	local fountain = { x = -6619, y = -6336 }
+	local deathSpot = { x = -2000, y = -1500 }
+	-- Techies died 72s ago (70s respawn), back 2s ago: the engine's sighting is the death spot, 72s old.
+	local stale = { x = deathSpot.x, y = deathSpot.y, age = 72 }
+	for i, rim in ipairs(rims) do
+		T.eq(R.RimClearHeroes({ stale }, rim, 1), 1, "game 287: the stale death sighting is near rim " .. i)
+	end
+	local moved = R.RimSighting(deathSpot, 72, 2, 70, fountain)
+	T.eq(moved.respawn, true, "moved to the fountain")
+	T.eq(moved.x, fountain.x)
+	T.eq(moved.age, 2, "aged from the respawn")
+	for i, rim in ipairs(rims) do
+		T.eq(R.RimClearHeroes({ moved }, rim, 1), 0, "at his fountain 2s after the respawn: far from rim " .. i)
+		T.eq(R.RimClearRead({ moved }, rim, 1, true), 0, "the clear stays on at rim " .. i)
+	end
+	T.eq(R.RimClearHeroes({ R.RimSighting(deathSpot, 72, 0, 70, fountain) }, rims[2], 1), 0, "just back")
+	-- Seen since the respawn: the real sighting wins.
+	local seenAfter = R.RimSighting({ x = 3000, y = 3000 }, 1, 20, 70, fountain)
+	T.eq(seenAfter.respawn, nil, "seen after the respawn")
+	T.eq(seenAfter.x, 3000)
+	T.eq(seenAfter.age, 1)
+	-- A short death (an Aegis, 5s) keeps the sighting: he came back where he fell.
+	local aegis = R.RimSighting(deathSpot, 9, 3, 5, fountain)
+	T.eq(aegis.respawn, nil, "an Aegis death keeps the sighting")
+	T.eq(aegis.age, 9)
+	-- No respawn known: as before.
+	local none = R.RimSighting(deathSpot, 72, nil, nil, fountain)
+	T.eq(none.respawn, nil, "no respawn known")
+	T.eq(none.age, 72)
+	-- An unknown death length counts as a respawn.
+	T.eq(R.RimSighting(deathSpot, 72, 2, nil, fountain).respawn, true, "death length unknown")
 end)
 
 T.test("rim wave: game 231, the clear radius and the walk's reason", function()

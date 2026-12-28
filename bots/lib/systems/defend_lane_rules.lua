@@ -959,32 +959,70 @@ DefendLaneRules.CLEAR_ON_AHEAD = 4
 function DefendLaneRules.RimClearRead(seen, rim, alive, wasOn)
 	return DefendLaneRules.RimClearHeroes(seen, rim, alive, (not wasOn) and DefendLaneRules.CLEAR_ON_AHEAD or 0)
 end
--- Why the clear read is off (the rim-clear line's why=, #294 item 50): "fresh" a hero seen within CLEAR_FRESH seconds
--- may be near, "aged" only fog sightings that have grown near (seen longer ago), "unseen" only an alive hero with no
--- sighting, nil when it is on. ahead as RimClearHeroes. CLEAR_FRESH is a choice (about a think's sighting lag).
+-- Why the clear read is off (the rim-clear line's why=, #294 items 50 / 81): "fresh" a hero seen within CLEAR_FRESH
+-- seconds may be near, "recent" one seen within CLEAR_ON_AHEAD seconds (a new sighting that reached the read a think or
+-- two late: aging alone can't turn a clear off this soon, it turned on with CLEAR_ON_AHEAD seconds of walk to spare),
+-- "aged" only fog sightings that have grown near (seen longer ago), "unseen" only an alive hero with no sighting, nil
+-- when it is on. ahead as RimClearHeroes. CLEAR_FRESH is a choice (about a think's sighting lag).
+-- Also returns the youngest sighting that keeps it off: its age and its distance to the rim (nil: none).
 DefendLaneRules.CLEAR_FRESH = 1
 function DefendLaneRules.RimClearWhy(seen, rim, alive, ahead)
-	local fresh, aged, count = false, false, 0
+	local best, count = nil, 0
 	for _, s in ipairs(seen or {}) do
 		count = count + 1
 		if DefendLaneRules.RimClearHeroes({ s }, rim, 1, ahead) > 0 then
-			if s.age ~= nil and s.age <= DefendLaneRules.CLEAR_FRESH then
-				fresh = true
-			else
-				aged = true
+			local age = s.age or math.huge
+			if best == nil or age < (best.age or math.huge) then
+				best = s
 			end
 		end
 	end
-	if fresh then
-		return "fresh"
-	end
-	if aged then
-		return "aged"
+	if best ~= nil then
+		local dx, dy = best.x - rim.x, best.y - rim.y
+		local dist = math.sqrt(dx * dx + dy * dy)
+		local age = best.age
+		if age ~= nil and age <= DefendLaneRules.CLEAR_FRESH then
+			return "fresh", age, dist
+		end
+		if age ~= nil and age <= DefendLaneRules.CLEAR_ON_AHEAD then
+			return "recent", age, dist
+		end
+		return "aged", age, dist
 	end
 	if (alive or count) > count then
-		return "unseen"
+		return "unseen", nil, nil
 	end
-	return nil
+	return nil, nil, nil
+end
+-- A hero's sighting for the rim reads (#294 item 81, headless game 287). The engine keeps a dead hero's last sighting:
+-- where he died, and its age grows while he is dead. After his respawn that sighting is ~respawn-time old, so
+-- RimClearHeroes (distance less HERO_SPEED x age) counted him near every rim: t=3235, 3946 (x3, all Dire rims) and
+-- 4141 (x3) `rim-clear act=off was=on lastFor=2..3 why=aged`, each 0-2s after a Radiant respawn (`[SHy-FIGHT] t=3234
+-- radiant own-respawn techies ... api=70`, Wisp 3946, Techies 4140). A sighting older than the respawn is his fountain
+-- instead, aged from the respawn (as DangerMap's Rules.EnemyPosition), until he is seen again. A death of at most
+-- RESPAWN_MIN_DEAD seconds keeps the sighting: an Aegis (5s, scripts/npc/items.txt item_aegis reincarnate_time 5.0) or
+-- Wraith King's Reincarnation (3s, npc_dota_hero_skeleton_king.txt reincarnate_time 3) brings him back where he fell
+-- (KillWindow already holds those as alive when it knows of them; this covers an unseen Aegis). The 6 is that 5s plus
+-- a think's lag, a choice.
+--   seen          { x, y } the engine's last sighting
+--   sinceSeen     its age in seconds (nil: unknown)
+--   respawnedAgo  seconds since his last respawn (nil: none known)
+--   deadFor       how long that death lasted (nil: unknown, taken as a respawn)
+--   fountain      his team's fountain ({ x, y })
+-- Returns { x, y, age, respawn = true when moved to the fountain }.
+DefendLaneRules.RESPAWN_MIN_DEAD = 6
+function DefendLaneRules.RimSighting(seen, sinceSeen, respawnedAgo, deadFor, fountain)
+	if
+		respawnedAgo ~= nil
+		and respawnedAgo >= 0
+		and sinceSeen ~= nil
+		and sinceSeen > respawnedAgo
+		and (deadFor == nil or deadFor > DefendLaneRules.RESPAWN_MIN_DEAD)
+		and fountain ~= nil
+	then
+		return { x = fountain.x, y = fountain.y, age = respawnedAgo, respawn = true }
+	end
+	return { x = seen.x, y = seen.y, age = sinceSeen }
 end
 -- The rim's wave radius: radius (RimWaveRadius's answer), or RIM_CLEAR_RADIUS while clearHeroes (RimClearHeroes) is 0.
 -- nil (no rim read: the base rim, the zone, a lane not on our high ground) keeps radius. Every high-ground lane has a
