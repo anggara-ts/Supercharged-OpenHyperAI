@@ -519,6 +519,18 @@ TpHoldRules.DIES_HOLD = 3
 function TpHoldRules.DiesHeld(now, untilAt)
 	return untilAt ~= nil and now ~= nil and now < untilAt
 end
+-- Which skips start that hold (#317, game 308 fix). The Roshan skip (FountainTpHit "roshan") holds too: at 36:04
+-- (t=2164) Techies at 0.09 HP next to Roshan logged `tp-skip why=roshan reason=撤退:1 rate=85 roshanOnBot=false`, the
+-- TP went out in the same second and he died in the channel at t=2166 (Roshan's attack target the whole time,
+-- [SHy-ROSH] rosh-hit-trace target=techies). The skip needs the 0.5-1.5s loss rate above 0 when roshanOnBot reads
+-- false, and Roshan hits once every 2.0s (npc_units.txt npc_dota_roshan AttackRate 2.0), so the rate reads 0 between
+-- two hits, as it did for the hero hits of game 184. The tower skip needs no hold: WasRecentlyDamagedByTower(1.5)
+-- already looks back over more than one tower attack. The reach skip neither: it reads the chaser's distance again,
+-- and of the reach skips followed by a TP within 3s in games 296-316 most ended alive.
+TpHoldRules.HOLD_SKIPS = { dies = true, burst = true, roshan = true }
+function TpHoldRules.SkipHolds(why)
+	return TpHoldRules.HOLD_SKIPS[why] == true
+end
 
 -- A laning-stage retreat TP from a single enemy hero walks to our tower instead (game 184 fix): before 10:00 six
 -- retreat TPs to the fountain (game 183: three), each 60-90s out of the lane; Sniper's at 3:07 (`tpscroll why=撤退:2

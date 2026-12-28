@@ -9879,8 +9879,11 @@ do
 		local burstLine = ""
 		-- Game 184 fix: a dies / burst skip holds TpHoldRules.DIES_HOLD seconds (why=dies-hold), and a laning-stage TP
 		-- from one enemy hero walks to our tower (why=walk-tower, TpHoldRules.WalkTower).
+		-- #317 (game 308 fix): a Roshan skip holds too (TpHoldRules.SkipHolds); the hold's line names the skip that
+		-- started it (from=dies|burst|roshan).
 		if TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil) then
 			dies, skipWhy, ttd = true, "dies-hold", ttd
+			burstLine = " from=" .. tostring(bot._tpDiesHoldWhy or "dies")
 		elseif not dies then
 			local foes = 0
 			for _, enemy in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
@@ -9985,11 +9988,34 @@ do
 			end
 		end
 		if not dies then
+			-- #317 diagnostic (games 300 and 308): a retreat TP let through within DIES_HOLD seconds of a skip (a reach
+			-- skip read again, or a dies hold that ran out) prints what the gate read now, so a death in the channel
+			-- after it names the input. Only after a skip, at most every 2s.
+			local skipAgo = now - (bot._tpLastSkipAt or -999)
+			if skipAgo <= TpHoldRules.DIES_HOLD and now >= (bot._tpAfterSkipLogAt or -999) then
+				bot._tpAfterSkipLogAt = now + 2
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-after-skip last=%s ago=%.1f reason=%s hp=%.2f rate=%.0f ttd=%.1f",
+						now,
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						tostring(bot._tpLastSkipWhy),
+						skipAgo,
+						tostring(castReason),
+						Fu.GetHP(bot),
+						rate or 0,
+						ttd or -1
+					)
+				)
+			end
 			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
-		if skipWhy == "dies" or skipWhy == "burst" then
+		bot._tpLastSkipAt, bot._tpLastSkipWhy = now, skipWhy
+		if TpHoldRules.SkipHolds(skipWhy) then
 			bot._tpDiesHoldUntil = now + TpHoldRules.DIES_HOLD
+			bot._tpDiesHoldWhy = skipWhy
 		end
 		if now >= (bot._tpDiesLogAt or -999) then
 			bot._tpDiesLogAt = now + 2
