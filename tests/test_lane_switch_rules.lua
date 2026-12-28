@@ -633,8 +633,14 @@ T.test("dead window: a T4 the #615 rule refuses does not pass the gate (headless
 	T.eq(logged[1].why, "few-dead")
 	T.ok(not P.WindowT4Refused(t3), "a T3 is not asked")
 	T.eq(#logged, 1)
+	-- Kept for the frame (one DotaTime() value): asked again in the same frame, no new read and no new line.
 	allowed, why = true, "dead-window"
+	T.ok(P.WindowT4Refused(t4), "same frame: the kept answer")
+	T.eq(#logged, 1)
+	T.stub.time = 3370 + 1 / 30
 	T.ok(not P.WindowT4Refused(t4), "4 dead with the time: taken")
+	T.eq(logged[2].ok, true)
+	T.stub.time = 3370 + 2 / 30
 	P.OpenLane.T4Allowed = function()
 		error("read failed")
 	end
@@ -649,6 +655,62 @@ T.test("dead window: a T4 the #615 rule refuses does not pass the gate (headless
 	local defAt = src:find("function Push.DeadHgTarget(group, target, why, respawnLeft, adv)", 1, true)
 	T.ok(wrapAt ~= nil and defAt ~= nil and defAt < wrapAt, "wrapped after the gate's definition")
 	T.ok(src:find('return false, "t4-rule", eta, here', 1, true) ~= nil)
+end)
+
+-- Game 314 t=2983: the wipe window (advantage-push why=wipe alive=5/0) took goodguys_tower4 through window-target
+-- why=base-first and the bots' own base-target-pick why=base-first, with no t4-take line: the T4 rule was asked only by
+-- the dead2 / dead3 gate. Both base-first paths now ask it (src=window / src=base-first).
+T.test("base-first: the window's T4 and a bot's own T4 pick follow the #615 T4 rule (game 314 t=2983)", function()
+	T.stub.reset({ hero = "npc_dota_hero_primal_beast", time = 2983 })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	local function building(name)
+		return {
+			GetUnitName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local t4, fort = building("npc_dota_goodguys_tower4"), building("npc_dota_goodguys_fort")
+	local saved = P.OpenLane
+	P.OpenLane = nil
+	T.ok(not P.BaseFirstT4Refused(t4), "without #615: as before")
+	local logged = {}
+	local allowed, why = true, "dead-window"
+	P.OpenLane = {
+		T4Allowed = function()
+			return allowed, why, { win = { dead = 5 } }
+		end,
+		LogT4 = function(src, ok, logWhy, _, target)
+			logged[#logged + 1] = { src = src, ok = ok, why = logWhy, target = target }
+		end,
+	}
+	-- All five of theirs dead with the time: taken, and the take is logged for each path.
+	T.ok(not P.WindowT4Refused(t4), "the window's T4: taken")
+	T.ok(not P.BaseFirstT4Refused(t4), "a bot's own pick: taken")
+	T.eq(#logged, 2)
+	T.eq(logged[1].src, "window")
+	T.eq(logged[2].src, "base-first")
+	T.eq(logged[2].ok, true)
+	-- Three of theirs dead (base-first's own limit, TempoRules.BASE_FIRST_ALIVE) but not four: refused.
+	T.stub.time = 2983 + 1 / 30
+	allowed, why = false, "few-dead"
+	T.ok(P.BaseFirstT4Refused(t4), "few dead: refused")
+	T.eq(logged[3].ok, false)
+	T.ok(not P.BaseFirstT4Refused(fort), "the Ancient is not asked")
+	T.eq(#logged, 3)
+	P.OpenLane = saved
+	local src = T.read("bots/lib/systems/push.lua")
+	T.ok(
+		src:find("if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.WindowT4Refused(t4, bot) then", 1, true) ~= nil,
+		"the window's base-first target asks the rule in any window"
+	)
+	T.ok(
+		src:find("if fits == true and Push.BaseFirstT4Refused(building, bot) then", 1, true) ~= nil,
+		"the pick's base-first cost asks it"
+	)
 end)
 
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()

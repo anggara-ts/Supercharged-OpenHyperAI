@@ -1738,8 +1738,11 @@ function Push.WindowBaseFirstT4(bot, adv)
 		return
 	end
 	local t4 = Push.BaseFirstT4(bot)
-	-- Not a T4 the dead window's high-ground gate refuses (game 122 fix; Push.DeadHgWindowCheck would swap it back).
-	if t4 == nil or Push.DeadHgRefuses(adv, t4) then
+	-- Not a T4 the dead window's high-ground gate refuses (game 122 fix; Push.DeadHgWindowCheck would swap it back), nor
+	-- one #615's T4 rule refuses in any window (game 314 t=2983: the wipe window took goodguys_tower4 here with no t4-take
+	-- line; the dead-window gate asks the rule only in a dead2 / dead3 window). Push.WindowT4Refused logs t4-skip /
+	-- t4-take src=window.
+	if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.WindowT4Refused(t4, bot) then
 		return
 	end
 	adv.laneTarget, adv.baseFirstTarget = t4, t4
@@ -2767,7 +2770,10 @@ end
 -- window's readiness). The group: our heroes alive within GATHER_FRONT_RADIUS of this lane's front (those going up).
 -- A refusal holds for PushRules.HG_READY_HOLD seconds. Read once per frame per team and lane. Returns { ok =, why =,
 -- n =, avgHp =, minHp =, far = }. Line (per team and lane, when a hold starts):
--- [SHy-PUSH] hg-ready-hold why=hg-not-ready lane= n= avgHp= minHp= far= from=.
+-- [SHy-PUSH] hg-ready-hold why=hg-not-ready lane= n= avgHp= minHp= far= from= farWho=.
+-- farWho= (game 314 t=2914-2954, #327 item 62): each far member as hero:human|bot:distance from the group's centre, "-"
+-- for none. There three bots waited at the mid rim for 39 s with far=1 while a human split-pushed the top T3; the field
+-- names who the hold waits for. Built only when the line prints.
 Push.hgReadyByTeam = {}
 function Push.HgReadyRead(bot, lane, front)
 	local team = GetTeam()
@@ -2777,7 +2783,7 @@ function Push.HgReadyRead(bot, lane, front)
 	if state ~= nil and state.at == now then
 		return state
 	end
-	local hps, xs, ys = {}, {}, {}
+	local hps, xs, ys, units = {}, {}, {}, {}
 	for slot = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(slot)
 		if
@@ -2788,7 +2794,7 @@ function Push.HgReadyRead(bot, lane, front)
 			and GetUnitToLocationDistance(member, front) <= GATHER_FRONT_RADIUS
 		then
 			local loc = member:GetLocation()
-			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1] = Fu.GetHP(member), loc.x, loc.y
+			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1], units[#units + 1] = Fu.GetHP(member), loc.x, loc.y, member
 		end
 	end
 	local n, hpSum, minHp, cx, cy, far = #hps, 0, 1, 0, 0, 0
@@ -2812,10 +2818,23 @@ function Push.HgReadyRead(bot, lane, front)
 	local holdUntil = state ~= nil and state.holdUntil or nil
 	if not ok then
 		if holdUntil == nil or now >= holdUntil then
+			local farWho = {}
+			for i = 1, n do
+				local apart = math.sqrt((xs[i] - cx) ^ 2 + (ys[i] - cy) ^ 2)
+				if apart > PushRules.AEGIS_HG_GROUP then
+					local okBot, isBot = pcall(IsPlayerBot, units[i]:GetPlayerID())
+					farWho[#farWho + 1] = string.format(
+						"%s:%s:%.0f",
+						ShortHeroName(units[i]),
+						okBot and (isBot and "bot" or "human") or "-",
+						apart
+					)
+				end
+			end
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s hg-ready-hold why=%s lane=%s n=%d avgHp=%.2f minHp=%.2f far=%d from=%s",
+					"[SHy-PUSH] t=%.0f %s hg-ready-hold why=%s lane=%s n=%d avgHp=%.2f minHp=%.2f far=%d from=%s farWho=%s",
 					now,
 					team == TEAM_DIRE and "dire" or "radiant",
 					why,
@@ -2824,7 +2843,8 @@ function Push.HgReadyRead(bot, lane, front)
 					read.avgHp,
 					read.minHp,
 					far,
-					ShortHeroName(bot)
+					ShortHeroName(bot),
+					#farWho > 0 and table.concat(farWho, ",") or "-"
 				)
 			)
 		end
@@ -8128,6 +8148,10 @@ local function getBuildingCost(bot, building, targetLocation)
 		local fits = nil
 		if enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
 			fits = Push.BaseFirstFit(bot)
+			-- A T4 #615's T4 rule refuses is not a base-first pick (game 314 t=2983, Push.BaseFirstT4Refused).
+			if fits == true and Push.BaseFirstT4Refused(building, bot) then
+				fits = false
+			end
 		end
 		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive, fits)
 	end
@@ -10484,7 +10508,11 @@ end
 -- `window-lane lane=3 why=pick window=dead2 target=badguys_tower4` with most of theirs alive. True: the rule refuses
 -- this T4 (a target that is not a T4, or a build without #615's rule: false). Line: #615's [SHy-PUSH] t4-skip / t4-take
 -- src=window (OpenLane.LogT4; to=- here: the gate's own line names the lane taken instead).
-function Push.WindowT4Refused(target, bot)
+-- src: the line's src= (default "window"; "base-first": a bot's own base-first pick, Push.BaseFirstT4Refused). The
+-- answer is kept for the frame per team, src and T4 (one DotaTime() value): the target pick asks it for each T4 on
+-- every pick, and #615's T4Allowed / LogT4 run once per frame at most (T4Allowed's own read is per READ_SECONDS).
+Push.t4RuleFrame = {}
+function Push.WindowT4Refused(target, bot, src)
 	if target == nil or target:IsNull() or not PushRules.IsT4Name(target:GetUnitName()) then
 		return false
 	end
@@ -10492,15 +10520,41 @@ function Push.WindowT4Refused(target, bot)
 	if openLane == nil or openLane.T4Allowed == nil then
 		return false
 	end
+	src = src or "window"
+	local team, now = GetTeam(), DotaTime()
+	local frame = Push.t4RuleFrame[team]
+	if frame == nil or frame.at ~= now then
+		frame = { at = now }
+		Push.t4RuleFrame[team] = frame
+	end
+	local bySrc = frame[src]
+	if bySrc == nil then
+		bySrc = {}
+		frame[src] = bySrc
+	end
+	local known = bySrc[target]
+	if known ~= nil then
+		return known
+	end
 	local who = bot or GetBot()
 	local ok, allowed, why, read = pcall(openLane.T4Allowed, who)
 	if not ok then
+		bySrc[target] = false
 		return false
 	end
 	if openLane.LogT4 ~= nil then
-		pcall(openLane.LogT4, "window", allowed == true, tostring(why or "-"), read, target, nil, who)
+		pcall(openLane.LogT4, src, allowed == true, tostring(why or "-"), read, target, nil, who)
 	end
+	bySrc[target] = allowed ~= true
 	return allowed ~= true
+end
+-- A bot's own base-first pick of a T4 (getBuildingCost: TempoRules.BaseTowerCost with Push.BaseFirstFit's fits) follows
+-- the same rule (game 314 t=2983-2985: `base-target-pick target=goodguys_tower4 why=base-first` from primal_beast, puck
+-- and bloodseeker with no t4-take line; the window's own target came from the same check, Push.WindowBaseFirstT4).
+-- True: the rule refuses this T4, so the pick costs it as a plain base tower (fits = false). Not the Ancient (no T4
+-- name). Without #615's rule: false, as before. Line: [SHy-PUSH] t4-skip / t4-take src=base-first.
+function Push.BaseFirstT4Refused(building, bot)
+	return Push.WindowT4Refused(building, bot, "base-first")
 end
 -- The dead2 / dead3 window's gate (Push.DeadHgTarget, defined above) refuses such a T4 too: the window takes another
 -- lane's building that goes (Push.DeadHgWindowCheck's swap, window-lane why=hg-gate), or it ends (advantage.deadHgEnd,
