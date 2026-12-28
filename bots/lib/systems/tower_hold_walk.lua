@@ -152,16 +152,19 @@ function TowerHoldWalk.End(bot, why, dist)
 end
 
 -- The diagnostic of #419 item 4 (DiveRules.HoldWalkCloser): what moved the bot nearer the tower since the walk-out's
--- previous think. Counts the distance per kind on walk.closerBy, the thinks with no order out (refusedThinks), and the
--- fastest approach in units per second with the move speed at that think (maxApproach / maxApproachSpeed on the end
--- line). Arithmetic on values Step reads anyway, plus the move speed, and only while a walk-out runs.
+-- previous think. The kind comes from this think's approach (walk.lastDist - dist over the seconds between); the
+-- distance counted on walk.closerBy is only the part that sets a new closest distance (walk.minDist - dist, read before
+-- Step lowers walk.minDist), so the four counts add up to the end line's closer=. Also the fastest approach in units per
+-- second with the move speed at that think (maxApproach / moveSpeed on the end line). Arithmetic on values Step reads
+-- anyway, plus the move speed, and only while a walk-out runs.
 function TowerHoldWalk.NoteCloser(bot, walk, dist, now)
-	if walk.lastAt == nil or walk.lastDist == nil then
+	if walk.lastAt == nil or walk.lastDist == nil or walk.minDist == nil then
 		return nil
 	end
 	local secs = now - walk.lastAt
 	local gain = walk.lastDist - dist
-	if secs <= 0 or gain <= 0 then
+	local newMin = walk.minDist - dist
+	if secs <= 0 or gain <= 0 or newMin <= 0 then
 		return nil
 	end
 	local speed = bot:GetCurrentMovementSpeed() or 0
@@ -176,7 +179,7 @@ function TowerHoldWalk.NoteCloser(bot, walk, dist, now)
 		return nil
 	end
 	walk.closerBy = walk.closerBy or {}
-	walk.closerBy[kind] = (walk.closerBy[kind] or 0) + gain
+	walk.closerBy[kind] = (walk.closerBy[kind] or 0) + math.min(gain, newMin)
 	local approach = gain / math.max(secs, 1 / 30)
 	if approach > (walk.maxApproach or 0) then
 		walk.maxApproach, walk.maxApproachSpeed = approach, speed

@@ -699,7 +699,9 @@ T.test("tower hold walk: what moved the bot nearer the tower (#419 item 4)", fun
 	T.eq(R.HoldWalkCloser({ gain = 100, secs = 0.5, speed = 300, ordered = false }), "refused", "no order out")
 	T.eq(R.HoldWalkCloser({ gain = 20, secs = 0.5, speed = 300, ordered = true, glyph = true }), "glyph")
 	T.eq(R.HoldWalkCloser({ gain = 20, secs = 0.5, speed = 300, ordered = true }), "walk")
-	T.eq(R.HoldWalkCloser({ gain = 4, secs = 0.5, speed = 300, ordered = false }), nil, "under 5: noise")
+	-- The item think runs about 30 times a second: a slow walk gains a few units per think and still counts.
+	T.eq(R.HoldWalkCloser({ gain = 4, secs = 1 / 30, speed = 300, ordered = true }), "walk", "120/s at 300 speed")
+	T.eq(R.HoldWalkCloser({ gain = 25, secs = 1 / 30, speed = 300, ordered = true }), "shove", "750/s at 300 speed")
 	T.eq(R.HoldWalkCloser({ gain = -50, secs = 0.5, speed = 300, ordered = true }), nil, "farther: nothing")
 	-- Two thinks in one frame: no division by zero, the gain counts at 1/30 s.
 	T.eq(R.HoldWalkCloser({ gain = 10, secs = 0, speed = 300, ordered = true }), "walk", "10 in 1/30 s is 300/s")
@@ -757,8 +759,9 @@ T.test("tower hold walk: the end line counts each mover's distance (#419 item 4)
 	T.eq(step(1483, -470), true, "30 more: the last think gave no order")
 	T.eq(step(1484, -450), true, "20 walked with our order out")
 	bot._glyphLeaveOn = tower
-	T.eq(step(1485, -450), true, "the Glyph walk-out comes on")
-	T.eq(step(1486, -440), true, "10 nearer with the Glyph walk-out on")
+	T.eq(step(1485, -480), true, "the Glyph walk-out comes on; 30 farther")
+	T.eq(step(1485.5, -450), true, "30 nearer again, but no nearer than before: not counted")
+	T.eq(step(1486, -440), true, "10 nearer than ever with the Glyph walk-out on")
 	bot._glyphLeaveOn = nil
 	T.eq(step(1487, -1060), false, "past the exit")
 	local endLine = nil
@@ -772,9 +775,10 @@ T.test("tower hold walk: the end line counts each mover's distance (#419 item 4)
 		T.ok(endLine ~= nil and string.find(endLine, text, 1, true) ~= nil, text)
 	end
 	has("closer=372")
+	-- 212 + 130 + 10 + 20 = 372: the counts add up to closer=.
 	has("byShove=212 byRefused=130 byGlyph=10 byWalk=20 refusedThinks=2")
 	has("maxApproach=848 moveSpeed=300 behind=0 lastAgo=1.0")
-	T.ok(moves >= 6, "the move orders went out on the thinks that could move")
+	T.ok(moves >= 7, "the move orders went out on the thinks that could move")
 end)
 
 T.test("tower hold walk: a jump only farther from the tower and nearer home (game 242, Puck)", function()

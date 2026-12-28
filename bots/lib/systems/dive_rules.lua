@@ -375,25 +375,26 @@ end
 -- 255 `tower-hold-walk-end` lines had closer= over 100, and the lines beside them point to different movers (not
 -- proven): an Onslaught on Invoker and the Glyph walk-out's order (game 316 t=2722), a Blast Off already in flight
 -- (Techies, game 309 t=1083), a disable (Necrophos, game 307 t=2500: `last-will-none why=disabled`). The end line adds
--- the distance of each kind, so the next games say which one to fix.
---   s.gain      the previous think's distance to the tower minus this think's (over 0: nearer)
---   s.secs      seconds between the two thinks
+-- the distance of each kind, so the next games say which one to fix. The caller counts only the part of a gain that
+-- sets a new closest distance, so the four counts add up to closer= (startDist - minDist).
+--   s.gain      the previous think's distance to the tower minus this think's (over 0: nearer); with s.secs it gives
+--               the approach speed
+--   s.secs      seconds between the two thinks (the item think runs about 30 times a second: 10 per think at 300)
 --   s.speed     the bot's move speed (GetCurrentMovementSpeed)
 --   s.ordered   the walk-out's move went out on the previous think (TowerHoldWalk CanMove passed)
 --   s.glyph     the Glyphed-tower walk-out was on during the previous think (its order comes after ours in the item think)
--- Returns nil (no gain worth counting) or the kind, in order:
+-- Returns nil (not nearer) or the kind, in order:
 --   "shove"    nearer faster than the bot walks: a knock-back, a pull, a jump or a flight
 --   "refused"  no move order went out (stunned, rooted, a cast point or a channel)
 --   "glyph"    the Glyph walk-out's order replaced ours
 --   "walk"     it walked nearer with our order out: the path to the goal, or another order after ours
--- The limits are choices, not game data: a think 1/30 s apart at 300 speed walks 10, so a gain under
--- HOLD_WALK_CLOSER_MIN is noise; HOLD_WALK_SHOVE_FACTOR times the move speed plus HOLD_WALK_SHOVE_SLACK is no walk.
-DiveRules.HOLD_WALK_CLOSER_MIN = 5
+-- The limits are choices, not game data: HOLD_WALK_SHOVE_FACTOR times the move speed plus HOLD_WALK_SHOVE_SLACK is no
+-- walk.
 DiveRules.HOLD_WALK_SHOVE_FACTOR = 1.5
 DiveRules.HOLD_WALK_SHOVE_SLACK = 50
 function DiveRules.HoldWalkCloser(s)
 	local gain = s.gain or 0
-	if gain < DiveRules.HOLD_WALK_CLOSER_MIN then
+	if gain <= 0 then
 		return nil
 	end
 	local secs = math.max(s.secs or 0, 1 / 30)
