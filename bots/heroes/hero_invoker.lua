@@ -864,7 +864,14 @@ function X.ConsiderPreInvoke()
 				or orb == "exort" and exortAbility
 			if orbAbility then
 				X.PressElements(orbAbility, orbAbility, orbAbility)
-				idleOrbPending = { orb = orb, why = why, at = DotaTime(), action = bot:GetCurrentActionType() }
+				-- A press of the same orb that has not landed yet keeps its first time (tries counts the presses), so a press
+				-- wiped every second still ends in a landed=no line.
+				if idleOrbPending ~= nil and idleOrbPending.orb == orb then
+					idleOrbPending.tries = idleOrbPending.tries + 1
+				else
+					idleOrbPending =
+						{ orb = orb, why = why, at = DotaTime(), action = bot:GetCurrentActionType(), tries = 1 }
+				end
 			end
 		end
 		lastPreInvokeTime = DotaTime()
@@ -1787,8 +1794,9 @@ function X.LogEscapeEffect()
 	end
 end
 -- The idle orbs' effect, one line per press (presses come only when the wanted orb changes):
--- [SHy-INVOKER] t= invoker idle-orbs orb= why= landed=yes|no dt= action= (action: the order the presses went in
--- front of, BOT_ACTION_TYPE_*). landed=yes when all three orbs are the pressed one within 2 s.
+-- [SHy-INVOKER] t= invoker idle-orbs orb= why= landed=yes|no dt= tries= action= (action: the order the first presses
+-- went in front of, BOT_ACTION_TYPE_*; tries: presses of that orb). landed=yes when all three orbs are the pressed one
+-- within 2 s of the first press.
 function X.LogIdleOrbEffect()
 	if idleOrbPending == nil then
 		return
@@ -1804,12 +1812,13 @@ function X.LogIdleOrbEffect()
 	if landed or dt > 2 then
 		print(
 			string.format(
-				"[SHy-INVOKER] t=%.0f invoker idle-orbs orb=%s why=%s landed=%s dt=%.1f action=%s",
+				"[SHy-INVOKER] t=%.0f invoker idle-orbs orb=%s why=%s landed=%s dt=%.1f tries=%d action=%s",
 				now,
 				idleOrbPending.orb,
 				idleOrbPending.why,
 				landed and "yes" or "no",
 				dt,
+				idleOrbPending.tries,
 				tostring(idleOrbPending.action)
 			)
 		)
