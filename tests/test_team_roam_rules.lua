@@ -67,6 +67,42 @@ T.test("team roam rules: the last-hit overlay holds back", function()
 	T.eq(R.OverlaySkipWhy({ modeDesire = 0.6 }), "mode", "no desire")
 end)
 
+T.test("team roam rules: an enemy ward never pulls a bot out of retreat (#165, game 276)", function()
+	local R = rules()
+	-- Game 276 t=1761: Techies hp 0.30, retreat 0.70, the ward fallback's 1.15 on a Dire sentry.
+	local d, why = R.WardDesire(1.15, 0.30, 0.70)
+	T.eq(d, 0, "retreat 0.70: no ward")
+	T.eq(why, "retreat", "why retreat")
+	d, why = R.WardDesire(1.15, 0.9, R.WARD_RETREAT_OFF)
+	T.eq(d, 0, "retreat at the threshold: no ward, even at full HP")
+	T.eq(why, "retreat", "why retreat at the threshold")
+	-- Game 276 t=1765: Io hp 0.11-0.13; retreat unknown here, the HP remap alone.
+	d = R.WardDesire(1.15, 0.13, nil)
+	T.ok(d < 0.1, "hp 0.13: almost nothing left: " .. tostring(d))
+	d, why = R.WardDesire(1.15, 0.1, 0.2)
+	T.eq(d, 0, "hp 0.1: 0")
+	T.eq(why, "low-hp", "why low-hp")
+	d, why = R.WardDesire(1.25, 1.0, 0.2)
+	T.eq(d, 1.25, "full HP, low retreat: the deward desire kept")
+	T.eq(why, nil, "taken")
+	T.near((R.WardDesire(1.25, 0.45, nil)), 0.625, 0.001, "half way: half the desire")
+	T.eq((R.WardDesire(0.95, 0.8, 0.49)), 0.95, "hp 0.8 and retreat under the threshold: full")
+end)
+
+T.test("special units: the ward fallback asks the deward rules (#165, game 276)", function()
+	local special = T.read("bots/lib/hero/special_units.lua")
+	local s = string.find(special, 'string.find(unitName, "sentry_wards") then', 1, true)
+	T.ok(s ~= nil, "ward fallback found")
+	local e = string.find(special, 'string.find(unitName, "phoenix_sun")', s, true)
+	local fallback = string.sub(special, s, e)
+	T.ok(string.find(fallback, "X.DewardJudge(", 1, true) ~= nil, "fallback uses DewardJudge")
+	T.eq(string.find(fallback, "return 1.15", 1, true), nil, "no fixed 1.15")
+	T.eq(string.find(fallback, "return 0.95", 1, true), nil, "no fixed 0.95")
+	T.ok(string.find(special, '_specialUnitWhy = "ward"', 1, true) ~= nil, "a ward is tagged for team roam")
+	local roam = T.read("bots/mode_team_roam_generic.lua")
+	T.ok(string.find(roam, "RoamRules.WardDesire(", 1, true) ~= nil, "team roam scales a ward")
+end)
+
 T.test("team roam rules: special units never above retreat when outnumbered", function()
 	local R = rules()
 	-- Game 063, 15:38: Zeus, full HP, hard retreat 0.70 (2 allies, 4 enemies); a special unit at 0.96.
@@ -200,6 +236,11 @@ T.test("team roam rules: a new overlay hit skips long hunt walks and snipes an a
 	T.eq(R.NewHitSkipWhy("hunt-support/lane", 72, {}), nil, "a short hunt-* walk")
 	T.eq(R.NewHitSkipWhy("snipe", 453, {}), nil, "the walk cap is for hunt-* only")
 	T.eq(R.NewHitSkipWhy("snipe", 200, { 50 }), "ally-first", "an allied core closer to its swing")
+	-- Game 182: a snipe walk while the laning mode runs its own last-hit order.
+	T.eq(R.NewHitSkipWhy("snipe", 294, {}, true), "laning-owns", "laning owns the last hit: no snipe walk")
+	T.eq(R.NewHitSkipWhy("snipe", 0, {}, true), nil, "in range the snipe still swings")
+	T.eq(R.NewHitSkipWhy("snipe", 294, {}, false), nil, "laning has no order: the snipe walks")
+	T.eq(R.NewHitSkipWhy("hunt-carry/lane", 72, {}, true), nil, "hunt-* hits are not laning's")
 	T.eq(R.NewHitSkipWhy("snipe", 200, { 250, 300 }), nil, "allied cores farther from their swing")
 	T.eq(R.NewHitSkipWhy("snipe", 0, { -100 }), nil, "already in range: still swings")
 	T.eq(R.NewHitSkipWhy("hunt-carry/lane", 100, { -100 }), nil, "ally-first is for the snipe only")
@@ -236,4 +277,41 @@ T.test("team roam rules: HP lost in the last second", function()
 	local samples = { { t = 8.5, hp = 1000 }, { t = 9.2, hp = 900 }, { t = 9.6, hp = 860 }, { t = 10, hp = 820 } }
 	T.eq(R.RecentLoss(samples, 10), 80, "900 at 9.2 to 820 now; 1000 at 8.5 is older than 1s")
 	T.eq(R.RecentLoss({ { t = 9.5, hp = 800 }, { t = 10, hp = 850 } }, 10), 0, "healed")
+end)
+
+T.test("team roam rules: the laner skips count in other modes near the lane front (#71, live game 187)", function()
+	local R = rules()
+	T.eq(R.LanerActive(true, false, nil), true, "the laning mode")
+	T.eq(R.LanerActive(false, true, 600), true, "live game 187 1:20: the rune mode in his lane")
+	T.eq(R.LanerActive(false, true, 1700), false, "far from the lane front")
+	T.eq(R.LanerActive(false, false, 300), false, "after the laning phase")
+	T.eq(R.LanerActive(false, true, nil), false, "no lane front")
+	T.eq(
+		R.NewHitSkipWhy("snipe", -419, {}, false, { laning = R.LanerActive(false, true, 600), ranged = true }),
+		"ranged-laner",
+		"the t=80 snipe in the rune mode"
+	)
+end)
+
+T.test("team roam rules: no snipe for a ranged laner, none during the no-wave back-off (#71, game 186)", function()
+	local R = rules()
+	-- Game 186: Sniper's snipes in range (gap -181..-418) started 6 deep orders; 8:19 a snipe right after no-wave-back.
+	T.eq(
+		R.NewHitSkipWhy("snipe", -382, {}, false, { laning = true, ranged = true }),
+		"ranged-laner",
+		"ranged, in range"
+	)
+	T.eq(R.NewHitSkipWhy("snipe", 120, {}, true, { laning = true, ranged = true }), "ranged-laner", "ranged, walk")
+	T.eq(
+		R.NewHitSkipWhy("snipe", -181, {}, false, { laning = true, ranged = false, backingOff = true }),
+		"no-wave-back",
+		"a melee laner backing off"
+	)
+	T.eq(R.NewHitSkipWhy("snipe", -181, {}, false, { laning = false, ranged = true }), nil, "ranged, not laning")
+	T.eq(R.NewHitSkipWhy("snipe", 0, {}, false, { laning = true, ranged = false }), nil, "melee laner in range")
+	T.eq(
+		R.NewHitSkipWhy("hunt-carry/lane", 72, {}, false, { laning = true, ranged = true }),
+		nil,
+		"hunts are not snipes"
+	)
 end)

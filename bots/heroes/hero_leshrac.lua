@@ -610,7 +610,7 @@ function X.ConsiderLightningStorm()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and not Fu.IsDisabled(botTarget)
-			and not botTarget:HasModifier("modifier_roshan_spell_block")
+			and not Fu.IsSpellBlockUp(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end

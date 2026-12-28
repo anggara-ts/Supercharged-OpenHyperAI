@@ -74,6 +74,22 @@ function Rules.SpiritIlluminateHealWorth(allyHp, allyHit, inSpiritForm)
 	return inSpiritForm == true and allyHit == true and allyHp < Rules.SPIRIT_HEAL_ALLY_HP
 end
 
+-- Keeper of the Light, no farm Illuminate on the walk home (#519, game 242 t=2790-2801: `enemy-half-withdraw
+-- why=window-end` in the enemy base, then `illuminate why=farm` at 2791 and 2795; three heroes caught him at 2798, 0.97
+-- to 0.56). The farm mode is the walk home there, so Fu.IsFarming still says yes, and the walk yields to a channel
+-- (mode_farm_generic.lua withdraw-skip why=channel): each farm wave held him 3s where he stood. Same guard as Bex's farm
+-- Cosmic Horrors (bex_rules.lua FarmHorrorsBlock). o: withdraw (the farm walk home is on: bot._farmWithdrawUntil),
+-- retreat (the retreat mode is active). Returns nil (cast) or why it waits: "withdraw" / "retreat".
+function Rules.IlluminateFarmBlock(o)
+	if o.withdraw then
+		return "withdraw"
+	end
+	if o.retreat then
+		return "retreat"
+	end
+	return nil
+end
+
 -- Phoenix, Icarus Dive Stop. Game data (Valve datafeed hero 110, 7.42): dash_length 1100/1200/1300/1400,
 -- dash_width 500, hit_radius 200, dive_duration 2, AbilityCastPoint 0.2; "dives forward in an arc with a fixed
 -- distance in the targeted direction ... and then orbiting back to its original position". A dive left alone ends

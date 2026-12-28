@@ -368,6 +368,10 @@ end
 local ERROR_MAX = 3
 local errors = 0
 function X.Tick(bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	local ok, result = pcall(tick, bot)
 	if ok then
 		return result == true
