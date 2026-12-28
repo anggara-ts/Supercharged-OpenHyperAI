@@ -1365,7 +1365,13 @@ local function BaseAssignment()
 	local enemyDead = 0
 	-- A hero who respawned since his last sighting stands at his fountain, not where he died (RimSighting, #294 item
 	-- 81, game 287: his death spot, ~respawn-time old, counted near every rim and turned the clears off).
-	local respawnOf = require(GetScriptDirectory() .. "/lib/systems/kill_window").Respawn
+	-- Ticked here too (the push desire ticks it every think, but this read may come first in the frame of a respawn,
+	-- when IsHeroAlive is already true and the kill window's slot is still dead). Once a second, pcall-wrapped.
+	local killWindowMod = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	if killWindowMod.Tick ~= nil then
+		killWindowMod.Tick()
+	end
+	local respawnOf = killWindowMod.Respawn
 	local enemyFountain = Fu.GetEnemyFountain()
 	local respawnedSeen = 0
 	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
