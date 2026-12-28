@@ -933,12 +933,14 @@ T.test(
 		untilOrder(Timing, bot, creep, state, 45)
 		T.eq(state.orders[1], "clear", "first early swing cancelled")
 		T.eq(bot._lhTiming.cancels, 1)
-		-- The creeps start hitting the bot. One cancel: the stop result, then an early restart (RestartDecision).
+		-- The creeps start hitting the bot. One cancel: the stop result, then a hold (game 188, #71: one early restart
+		-- per creep at most, RestartDecision with MAX_EARLY_RESTARTS = 1).
 		aggro = true
 		state.activity = 0
 		frames(Timing, bot, creep, 8, 45)
 		T.ok(bot._lhTiming ~= nil, "one cancel: still timed")
-		T.eq(state.orders[#state.orders], "attack", "early restart")
+		T.eq(bot._lhTiming.phase, "hold", "no second early swing after one cancel")
+		T.ok(Timing.EarlySpent(bot, creep), "the pick takes it only as a sure hit now")
 		T.eq(printedCount("cancel-drop"), 0)
 		-- The timing is dropped and re-armed (the laning Think picked nothing for one think): the creep keeps its count.
 		Timing.Clear(bot)

@@ -50,6 +50,53 @@ T.test("team order: the GetTeamPlayers wrapper reorders a Dire team with a human
 	T.eq(TeamOrder.RoleIndex(ours, engine[1], 1), 2, "the human, engine index 1: role index 2")
 end)
 
+-- In the lobby no player is on a team yet, and the engine's GetTeamPlayers returns nil (game 256: the wrapper erred
+-- on pairs(nil) for Dire). The wrapper gives an empty list there and does not cache it for Dire.
+T.test("team order: the GetTeamPlayers wrapper survives the lobby's nil (game 256)", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	local engineLists = {}
+	GetTeamPlayers = function(team)
+		local ids = engineLists[team]
+		return ids and { ids[1], ids[2], ids[3], ids[4], ids[5] } or nil
+	end
+	IsPlayerBot = function(playerId)
+		return playerId ~= 1
+	end
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local ok, dire = pcall(GetTeamPlayers, TEAM_DIRE)
+	T.ok(ok, "Dire in the lobby: no error (" .. tostring(dire) .. ")")
+	T.eq(type(dire), "table", "Dire in the lobby: a table")
+	T.eq(#dire, 0, "Dire in the lobby: empty")
+	T.eq(#GetTeamPlayers(TEAM_RADIANT), 0, "Radiant in the lobby: empty")
+	-- The players are on their teams: the Dire order is built now, not the cached empty list.
+	engineLists = { [TEAM_RADIANT] = { 0, 2, 3, 4, 5 }, [TEAM_DIRE] = { 1, 6, 7, 8, 9 } }
+	T.eq(table.concat(GetTeamPlayers(TEAM_DIRE), ","), "6,1,7,8,9", "Dire later: our order")
+	T.eq(table.concat(GetTeamPlayers(TEAM_RADIANT), ","), "0,2,3,4,5", "Radiant later: the engine's")
+end)
+
+-- GetBotNames hands out the names in list order and reads no players (maintainer, 2026-12-26: "find the lightest way
+-- to generate name when lobby is full bots. mismatch name when a human join is acceptable"). The engine names the k-th
+-- bot with the k-th name, and an all-bot team with custom names keeps its slot order (KeepPickOrder), so slot k = pos k.
+T.test("team order: bot names come in list order, pos 1..5 for slots 1..5 (#585, game 256)", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	local TeamNames = require(GetScriptDirectory() .. "/lib/data/team_names")
+	local teams = TeamNames.generateTeams({
+		Radiant = { "pos1", "pos2", "pos3", "pos4", "pos5" },
+		Dire = { "pos1", "Random", "pos3" },
+	})
+	for slot = 1, 5 do
+		T.eq(teams.Radiant[slot], "pos" .. slot, "Radiant slot " .. slot)
+	end
+	T.eq(#teams.Radiant, TeamNames.maxTeamSize, "Radiant: a full list")
+	T.eq(teams.Dire[1], "pos1", "Dire slot 1")
+	T.eq(teams.Dire[3], "pos3", "Dire slot 3")
+	T.ok(teams.Dire[2] ~= "Random" and teams.Dire[2] ~= nil, "Dire slot 2: a random name")
+	local body = string.match(T.read("bots/hero_selection.lua"), "\nfunction GetBotNames%(%)(.-)\nend\n")
+	T.ok(body ~= nil, "GetBotNames found")
+	T.ok(not string.find(body or "", "GetTeamPlayers", 1, true), "GetBotNames reads no team players")
+	T.ok(not string.find(body or "", "IsPlayerBot", 1, true), "GetBotNames reads no bot flags")
+end)
+
 T.test("team order: Describe shows both orders and flags the mix", function()
 	Stub.reset({ hero = "npc_dota_hero_lich" })
 	local TeamOrder = Load()

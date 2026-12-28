@@ -30,10 +30,12 @@ Skill["sProjectileAbilityIndex"] = {
 	["viper_viper_strike"] = true,
 	["witch_doctor_paralyzing_cask"] = true,
 }
+-- Tinker's Heat-Seeking Missile left this list (#13): 7.42 Tinker has no tinker_heat_seeking_missile on a slot
+-- (heroes/npc_dota_hero_tinker.txt, 2026-12-11 extract: laser, march, deploy turrets, warp grenade, keen teleport,
+-- rearm, eureka), and nothing grants it.
 Skill["sOnlyProjectileAbilityIndex"] = {
 	["necrolyte_death_pulse"] = true,
 	["arc_warden_spark_wraith"] = true,
-	["tinker_heat_seeking_missile"] = true,
 	["skywrath_mage_concussive_shot"] = true,
 	["rattletrap_battery_assault"] = true,
 	["queenofpain_scream_of_pain"] = true,

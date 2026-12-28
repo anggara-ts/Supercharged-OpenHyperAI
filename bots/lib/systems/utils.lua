@@ -520,8 +520,8 @@ local HeroName = Heroes.HeroName
 local CacheKeys = require(GetScriptDirectory() .. "/lib/systems/cache_keys")
 function Utils.IsValidUnit(unit)
 	-- A number reached here from the defend desire in every game ("attempt to index local
-	-- E (a number value)", pos 4 heroes, all three lanes); the caller could not be traced (no
-	-- debug.traceback in the game sandbox). Not a unit, so not valid.
+	-- E (a number value)", pos 4 heroes, all three lanes). One caller was its skirmish cut, which walked the player
+	-- ids of Fu.GetLastSeenEnemiesNearLoc as heroes (found and removed 2026-12-25, #13). Not a unit, so not valid.
 	if unit == nil or type(unit) == "number" or type(unit) == "string" or type(unit) == "boolean" then
 		return false
 	end
@@ -1081,33 +1081,74 @@ end
 Utils.HG_WAVE_RADIUS = 2600
 -- Enemy creeps within `radius` of loc, counting only those closer to loc than to another of
 -- our T3 towers (mid and top T3 are close enough that one wave would count for both).
+-- Where each lane's T3 stands, remembered after it falls (#12, game 048 52:40: with the bottom T3 down, a
+-- 16-creep bottom wave counted for mid too, and the team called "defend mid").
+local highGroundTowerLocations = {}
+local function Dist2(a, b)
+	return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2
+end
+-- Does a creep at creepLoc count for the high-ground building at `location`? spots: one entry per lane,
+-- { loc = its T3 location (alive or remembered), open = T3 and both barracks gone }. The building's lane is the
+-- T3 spot within 1200 of it (the T3 or a barracks behind it); the creep belongs to the lane whose T3 spot is
+-- nearest. A building with no T3 spot that close (a T4, the Ancient) takes only creeps of an open lane: the
+-- others are that lane's T3 or barracks' to call.
+function Utils.HighGroundCreepOwned(creepLoc, location, spots)
+	local own, ownDist = nil, 1200 * 1200
+	for _, spot in pairs(spots) do
+		local d = Dist2(spot.loc, location)
+		if d <= ownDist then
+			own, ownDist = spot, d
+		end
+	end
+	local nearest, best = nil, math.huge
+	for _, spot in pairs(spots) do
+		local d = Dist2(spot.loc, creepLoc)
+		if d < best then
+			nearest, best = spot, d
+		end
+	end
+	if nearest == nil then
+		return true
+	end
+	if own == nil then
+		return nearest.open == true
+	end
+	return nearest == own
+end
+-- Lane of each high-ground tower, and its barracks.
+local laneBarracks = {
+	{ Barracks.TopMelee, Barracks.TopRanged },
+	{ Barracks.MidMelee, Barracks.MidRanged },
+	{ Barracks.BotMelee, Barracks.BotRanged },
+}
 function Utils.CountHighGroundWave(team, location, radius)
-	local others = {}
-	for _, id in ipairs(highGroundTowers) do
+	highGroundTowerLocations[team] = highGroundTowerLocations[team] or {}
+	local spots = {}
+	for i, id in ipairs(highGroundTowers) do
 		local tower = GetTower(team, id)
-		if Utils.IsValidBuilding(tower) then
-			local towerLocation = tower:GetLocation()
-			if (towerLocation.x - location.x) ^ 2 + (towerLocation.y - location.y) ^ 2 > 300 * 300 then
-				others[#others + 1] = towerLocation
+		local towerUp = Utils.IsValidBuilding(tower)
+		if towerUp then
+			highGroundTowerLocations[team][id] = tower:GetLocation()
+		end
+		if highGroundTowerLocations[team][id] ~= nil then
+			local raxUp = false
+			for _, raxId in ipairs(laneBarracks[i]) do
+				if Utils.IsValidBuilding(GetBarracks(team, raxId)) then
+					raxUp = true
+				end
 			end
+			spots[#spots + 1] = { loc = highGroundTowerLocations[team][id], open = not towerUp and not raxUp }
 		end
 	end
 	local count = 0
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
-		if unit ~= nil and unit:IsAlive() then
-			local distance = GetUnitToLocationDistance(unit, location)
-			if distance <= radius then
-				local mine = true
-				for _, towerLocation in ipairs(others) do
-					if GetUnitToLocationDistance(unit, towerLocation) < distance then
-						mine = false
-						break
-					end
-				end
-				if mine then
-					count = count + 1
-				end
-			end
+		if
+			unit ~= nil
+			and unit:IsAlive()
+			and GetUnitToLocationDistance(unit, location) <= radius
+			and Utils.HighGroundCreepOwned(unit:GetLocation(), location, spots)
+		then
+			count = count + 1
 		end
 	end
 	return count
@@ -1372,12 +1413,17 @@ function Utils.RecentlyTookDamage(bot, duration)
 		or bot:WasRecentlyDamagedByTower(duration)
 		or bot:WasRecentlyDamagedByCreep(duration)
 end
+-- Is name part of the unit's name (a plain find, no patterns)? It used to wrap the find in a table, which is never nil,
+-- so it was true for every unit (#385): Invoker's minion code ran its Forged Spirit branch for every minion, his
+-- Chaos Meteor helper took any unit as Roshan / a boss, and the outpost mode's Tombstone run never started.
 function Utils.IsUnitWithName(unit, name)
-	local matches = { string.find(unit:GetUnitName(), name) }
-	return matches ~= nil
+	if unit == nil or name == nil then
+		return false
+	end
+	local okName, unitName = pcall(unit.GetUnitName, unit)
+	return okName and type(unitName) == "string" and string.find(unitName, name, 1, true) ~= nil
 end
--- Not through IsUnitWithName: its { string.find(...) } table is never nil, so it said true for every unit, and the
--- bear's hand-off pickup in item_purchase_generic.lua ran for Lone Druid too and took his drop back (#341, game 121).
+-- The bear's own test (#341, game 121: the pickup took Lone Druid's drop back while IsUnitWithName was true for all).
 function Utils.IsBear(unit)
 	return string.find(unit:GetUnitName(), "lone_druid_bear", 1, true) ~= nil
 end

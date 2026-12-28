@@ -920,4 +920,25 @@ end
 function Ward.GetAvailabeObserverWardSpots(bot)
 	return LaneWardRules.DropPushedLaneSpots(bot, AddRecordedSpots(bot, AvailableObserverSpots(bot)))
 end
+-- Every fixed spot of the tables above with a label (table name and index: uber2, radiantEarly4), for the
+-- `near=` field of a recorded ward spot (#523, bots/lib/systems/ward_record.lua): { label =, x =, y = } each.
+function Ward.KnownSpots()
+	local list = {}
+	local tables = {
+		{ "uber", UberWardSpots },
+		{ "rosh", RoshSpots },
+		{ "hunt", HuntSpots },
+		{ "gate", GateSpots },
+		{ "radiantEarly", radiantEarlyWardSpots },
+		{ "direEarly", direEarlyWardSpots },
+	}
+	for _, named in ipairs(tables) do
+		for i, spot in ipairs(named[2]) do
+			if spot.location ~= nil then
+				list[#list + 1] = { label = named[1] .. i, x = spot.location.x, y = spot.location.y }
+			end
+		end
+	end
+	return list
+end
 return Ward

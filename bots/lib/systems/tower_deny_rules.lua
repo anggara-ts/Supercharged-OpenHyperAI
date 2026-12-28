@@ -3,7 +3,13 @@
 --
 -- Maintainer (live game 213): "all towers can be denied when low HP, and t1 can be denied if <5% even no enemy nearby
 -- to focus defending other tower. and bot should not intentionally TP just to deny, only when they are nearby".
--- Read as: any tier is denied below the deny threshold while the enemy is at it (an enemy hero near it, or it was hit
+-- Narrowed (maintainer, 2026-12-27, live game 1207f6c: "bots should not deny t2/t3/t4, or other buildings"; #600): only a
+-- tier 1 is denied. Maintainer's reason: "tower deny does not give enemy gold. but you would lose lane control since
+-- the enemy will focus to other lane when it's down. moreover, there is no tower defending barracks if t3 is down". A
+-- deny only ends our tower sooner: the tower kept shooting would hold the lane and the barracks longer. It also took a
+-- bot out of the fight around its tower (Io held a tier 3 deny 9.6 s with no hit before the enemy took it). Barracks
+-- and other buildings were never denied here (towers only).
+-- Read as (game 213, before #600): any tier is denied below the deny threshold while the enemy is at it (an enemy hero near it, or it was hit
 -- in the last seconds); a tier 1 below 5% is denied even when nobody is at it (it is lost anyway). Never a TP or a long
 -- walk: only a bot already within its attack range plus a short walk.
 local Rules = {}
@@ -33,16 +39,14 @@ Rules.REFUSE_AFTER = 1.5
 Rules.COOLDOWN = 8
 Rules.REFUSED_COOLDOWN = 20
 
--- Tower id (TOWER_TOP_1 = 0 .. TOWER_BASE_2 = 10, bots/lib/dota/enums.lua) to tier 1..4.
+-- Tower id to tier 1..4. The ids go by lane (bots/lib/dota/enums.lua: TOWER_TOP_1..3 = 0..2, TOWER_MID_1..3 = 3..5,
+-- TOWER_BOT_1..3 = 6..8, TOWER_BASE_1..2 = 9..10), so the tier is the place in the lane. Game 272: grouping the ids by
+-- thirds refused badguys_tower1_bot as a tier 3 and let goodguys_tower2_top through as a tier 1.
 function Rules.Tier(towerId)
-	if towerId <= 2 then
-		return 1
-	elseif towerId <= 5 then
-		return 2
-	elseif towerId <= 8 then
-		return 3
+	if towerId >= 9 then
+		return 4
 	end
-	return 4
+	return towerId % 3 + 1
 end
 
 function Rules.Reach(attackRange)
@@ -88,8 +92,12 @@ end
 --   creepHit (enemy creeps hit it in the last seconds), threatened (an enemy hero within ENEMY_NEAR_TOWER, or it was hit
 --   in the last seconds), botHp, enemiesNearBot (enemy heroes near the bot), busy (casting or channelling),
 --   holdable (Rules.ModeHoldable for the active mode)
--- Returns why ("low" | "t1-free") to deny, or nil and the skip reason.
+-- Returns why ("low" | "t1-free") to deny, or nil and the skip reason ("tier": a tier 2-4 tower, never denied, #600).
 function Rules.Decide(s)
+	-- Tier 1 only (#600).
+	if s.tier ~= 1 then
+		return nil, "tier"
+	end
 	if not Rules.IsLow(s.hp) then
 		return nil, "hp"
 	end

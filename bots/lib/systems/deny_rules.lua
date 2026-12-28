@@ -21,6 +21,21 @@ function DenyRules.Classify(predictedHp, ourHit, incomingKills, allowEarly, dps)
 	return LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly and (dps or 0) > 0)
 end
 
+-- An early deny start against a ranged enemy hero who can take the creep (#71, game 186: of Sniper's deny attempts
+-- before 10:00, 8 of 11 missed and all 5 cancelled read killer=hero; most were early starts on a creep at 100-140 HP,
+-- cancelled because it survived, and MudBot's Sniper last-hit it during our re-swing). With a visible enemy ranged
+-- hero within its attack range of the creep and the creep above CONTEST_HITS of our hit, no early swing: the deny
+-- waits for a sure read. A hero our swing beats (DenyRules.InRangeHero "beat") is not a contest.
+-- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
+-- Game 187: the same rule now covers last hits (LastHitRules.EarlyContested, shared values). Game 188: the deny pick
+-- no longer applies it (deny_timing.lua): a contested deny may swing early again, to beat the enemy's last hit.
+DenyRules.CONTEST_HITS = LastHitRules.CONTEST_HITS
+DenyRules.CONTEST_GAP = LastHitRules.CONTEST_GAP
+DenyRules.CONTEST_MIN_RANGE = LastHitRules.CONTEST_MIN_RANGE
+function DenyRules.EarlyContested(creepHp, ourHit, heroGaps)
+	return LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)
+end
+
 -- Walk-in denies under hero harass (#71, game 103: 125 `deny missed launch=-1` against 120 `deny got`, 103 of the
 -- misses walk-ins; Huskar walked in 4 times at 8:01-8:05 while Sniper and Dark Willow hit him and died at 8:10). The
 -- creep's death is predicted from the enemy creeps and towers only, so an enemy hero's hit makes it die before our
@@ -80,8 +95,8 @@ function DenyRules.CancelCapped(cancels)
 end
 
 -- The walk-in's landing (#71 game 105): our walk to attack range, wind-up and flight, at least the delay the last-hit
--- code reads (Fu.GetAttackProDelayTime). That delay leaves out Sniper's walk (his walk-in misses read expect=0.33-0.56)
--- and a melee hero's first 50 units. walk: distance - attack range (0 in range); speed: move speed; windup: attack
+-- code reads (Fu.GetAttackProDelayTime). That delay left out Sniper's walk until live game 170 (his walk-in misses read
+-- expect=0.33-0.56) and leaves out a melee hero's first 50 units. walk: distance - attack range (0 in range); speed: move speed; windup: attack
 -- point / attack speed; flight: the projectile's time over the attack range (0 for melee).
 function DenyRules.WalkExpect(delay, walk, speed, windup, flight)
 	local own = math.max(0, walk or 0) / math.max(100, speed or 0) + math.max(0, windup or 0) + math.max(0, flight or 0)
@@ -246,6 +261,109 @@ function DenyRules.Result(got, cancels, dropped)
 		return "cancelled"
 	end
 	return "missed"
+end
+
+-- The walk-in bias (#71, maintainer live game 181: "WK looks bad when last hitting ... too late when last hitting").
+-- The walk term of Fu.GetAttackProDelayTime is a straight line at move speed; a real walk-in also turns, accelerates
+-- and paths around creep bodies (a melee hero pushes through its own wave). Game 181, Wraith King by 8:20: 14 of 15
+-- missed last hits were walk-ins that never launched (`missed ... walk=1 launch=-1.00`), took - expect averaging
+-- +0.45 s (t=399 expect=1.15 took=1.83, t=500 expect=0.62 took=2.17). The bot keeps (took - expect) of its last
+-- WALK_BIAS_SAMPLES walk-in outcomes (a miss whose attack never launched is a lower bound: the creep died first) and adds
+-- the mean, clamped to 0..WALK_BIAS_MAX, to every walk term: the order goes out earlier and a hopeless walk-in is
+-- skipped.
+DenyRules.WALK_BIAS_SAMPLES = 8
+DenyRules.WALK_BIAS_MAX = 0.6
+
+-- Adds one walk-in outcome (took - expect, seconds) to samples (a list, oldest first); keeps the last
+-- WALK_BIAS_SAMPLES.
+function DenyRules.WalkBiasAdd(samples, sample)
+	samples = samples or {}
+	if type(sample) ~= "number" or sample ~= sample then
+		return samples
+	end
+	samples[#samples + 1] = sample
+	while #samples > DenyRules.WALK_BIAS_SAMPLES do
+		table.remove(samples, 1)
+	end
+	return samples
+end
+
+-- The mean of samples, clamped to 0..WALK_BIAS_MAX (0 with none).
+function DenyRules.WalkBias(samples)
+	if samples == nil or #samples == 0 then
+		return 0
+	end
+	local sum = 0
+	for _, sample in ipairs(samples) do
+		sum = sum + sample
+	end
+	return math.max(0, math.min(DenyRules.WALK_BIAS_MAX, sum / #samples))
+end
+
+-- Game 183 (#71): the bias above was fed took - expect of every walk-in outcome, where took is the creep's death. An
+-- early start that held for the creep's HP to drop, a cancel and a re-swing, or a creep another unit killed all read as
+-- a slow walk: Wraith King's bias sat at the 0.60 cap in 36 of 46 eta-check reads and Mars's in 18 of 53, while his clean
+-- walk-ins (no hold, no cancel) were late by only +0.1 to +0.4 s. The bias inflated every walk-in's timing by about
+-- 0.35 s: the swing reached the creep early, the wind-up check read "survives" and cancelled (cancel then re-swing too
+-- late in 4 of the 17 melee walk-ins that never swung before 10:00). Now a sample is the walk itself: from the walk order
+-- to the first frame the bot stands within reach of the creep (WalkReach), less the turn and the straight walk at move
+-- speed. A walk shorter than WALK_SAMPLE_MIN_WALK seconds gives none, and one outside WALK_SAMPLE_LOW..WALK_SAMPLE_HIGH
+-- is left out (the bot stopped on the way or was moved by another order).
+DenyRules.WALK_SAMPLE_MIN_WALK = 0.2
+DenyRules.WALK_SAMPLE_LOW = -0.3
+DenyRules.WALK_SAMPLE_HIGH = 1.2
+function DenyRules.WalkSample(elapsed, expect)
+	if type(elapsed) ~= "number" or type(expect) ~= "number" or expect < DenyRules.WALK_SAMPLE_MIN_WALK then
+		return nil
+	end
+	local sample = elapsed - expect
+	if sample ~= sample or sample < DenyRules.WALK_SAMPLE_LOW or sample > DenyRules.WALK_SAMPLE_HIGH then
+		return nil
+	end
+	return sample
+end
+
+-- The centre distance at which a walk-in has arrived: the attack range plus both bodies (the engine measures the range
+-- between hulls) and a small slack.
+DenyRules.WALK_REACH_SLACK = 10
+function DenyRules.WalkReach(attackRange, botRadius, creepRadius)
+	return (attackRange or 0) + (botRadius or 0) + (creepRadius or 0) + DenyRules.WALK_REACH_SLACK
+end
+
+-- A walk-in already under way is lost when the rest of the walk (walk units at speed, plus the bias) and the wind-up
+-- land after the creep's estimated death (death, seconds; math.huge: nothing hits it) plus WALK_LOST_SLACK.
+DenyRules.WALK_LOST_SLACK = 0.1
+function DenyRules.WalkLost(walk, speed, bias, windup, death)
+	if (walk or 0) <= 0 or type(death) ~= "number" or death == math.huge then
+		return false
+	end
+	local arrive = walk / math.max(100, speed or 0) + math.max(0, bias or 0) + math.max(0, windup or 0)
+	return arrive > death + DenyRules.WALK_LOST_SLACK
+end
+
+-- A melee core's walk-in deny while an ally laner trades (#71, game 189 0:40). Crystal Maiden opened with Frostbite
+-- (MudBot enemy_cast t=39.9) while Wraith King walked to a deny (keep-sure-held kind=deny t=41, deny missed walk=1
+-- launch=2.70 killer=hero t=45); MudBot's Mars and Lion then traded him from 0.84 to 0.38 HP. A melee core (attack
+-- range below MELEE_RANGE, position 1-3) does not open or keep a deny that needs a walk while an ally within
+-- ALLY_TRADE_RADIUS trades with ALLY_TRADE_HEROES or more enemy heroes within ALLY_TRADE_ENEMY_RADIUS of that ally:
+-- it stays at its spot, and joining the trade is left to the duel and engage rules. "Trades": the ally attacks an enemy
+-- hero, an enemy hero hit it in the last ALLY_TRADE_SECONDS, or an enemy hero's attack target is the ally (a spell
+-- cast on a hero is not readable from the API, the hits that follow it are).
+DenyRules.MELEE_RANGE = 300
+DenyRules.ALLY_TRADE_RADIUS = 900
+DenyRules.ALLY_TRADE_ENEMY_RADIUS = 700
+DenyRules.ALLY_TRADE_SECONDS = 2
+DenyRules.ALLY_TRADE_HEROES = 2
+function DenyRules.AllyTrading(attackingHero, hitByHero, targeted)
+	return attackingHero == true or hitByHero == true or targeted == true
+end
+-- attackRange: the bot's; position: 1-5; walk: the deny needs a walk into range; tradeHeroes: enemy heroes near the
+-- trading ally (0: no ally trades).
+function DenyRules.AllyTradeSkip(attackRange, position, walk, tradeHeroes)
+	return walk == true
+		and (attackRange or 0) < DenyRules.MELEE_RANGE
+		and (position or 5) <= 3
+		and (tradeHeroes or 0) >= DenyRules.ALLY_TRADE_HEROES
 end
 
 return DenyRules

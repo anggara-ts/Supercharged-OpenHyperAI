@@ -8,8 +8,8 @@
 -- is FORCE NEAR (every bot within FORCE_NEAR_RADIUS or at that lane goes, whatever the checks say); a third is FORCE
 -- ALL (every bot on the team goes, by TP when the walk is long). A chat command (`!push top`) is FORCE NEAR,
 -- `!push top all` FORCE ALL. A ping is read by what is under it, whatever its type (game 075: a ping clicked on a
--- tower or a hero arrives as a non-normal ping); only a non-normal ping on empty ground or fog is the X-ping
--- "danger, back off" (never forced).
+-- tower or a hero arrives as a non-normal ping); only a non-normal ping on empty ground, fog or next to an enemy wave
+-- is the X-ping "danger, back off" (never forced).
 local Rules = {}
 
 -- The same spot (or the same target) pinged again within this many seconds, this close, is an insist: the next tier.
@@ -107,6 +107,52 @@ Rules.DANGER_SECONDS = 6
 -- "bots within ~1200 back off"); it needs no responders.
 Rules.DANGER_RADIUS = 1200
 Rules.DANGER_SAFE = 1500
+-- The back-off's mode desire (#222). It was a request's desire + 0.05 (at most 0.85), so the bots the X-ping is about
+-- never moved: since game 080 none of 19 danger pings affected a bot, and every bot within DANGER_RADIUS was
+-- `ignore/busy:push-mid` (game 080 t=2094-2101: Largo 793-1404 from the spot, pushing mid). A bot held by a team
+-- call (push, farm, laning, Roshan) now backs off at a forced order's level, above those calls (see the list at
+-- FORCED_DESIRE), for the few seconds until it is DANGER_SAFE away; it stays under the bot's own strong retreat.
+Rules.DANGER_DESIRE = Rules.FORCED_DESIRE
+
+-- A danger ping beats a chase, farming and a Roshan take, even one already hitting Roshan (maintainer decision,
+-- 2026-12-23: "X ping interrupt chase, farming, and roshan even already fight. human may see danger that may compromise
+-- the whole team"). 0.97 is not enough for some of them: game 236 showed Roshan at up to 1.00 (finishing), team roam at
+-- 1.02 and Valve's own attack mode at up to 1.22 (Bloodseeker, `[SHy-DEATH] ... mode=attack/1.22`), and no script can
+-- cap Valve's attack mode. So while one of these modes holds a bot under a back-off, the back-off outbids it by
+-- DANGER_OUTBID (desires above 1 are accepted: docs/BOT_API_RUNTIME.md, retreat's 1.10). Tower defence is not in the
+-- list: a defending bot is not asked and leaves the back-off when a defence takes it (maintainer decision, 2026-12-23:
+-- "X-ping do not take off defend"; Rules.IsDefendState).
+Rules.DANGER_OUTBID = 0.02
+-- The chase modes are the ones Fu.IsGoingOnSomeone counts (attack, team roam, Valve's roam, ally-defend).
+Rules.DANGER_OUTBID_MODES = {
+	attack = true,
+	["team-roam"] = true,
+	roam = true,
+	["ally-defend"] = true,
+	farm = true,
+	roshan = true,
+}
+
+-- The back-off's outbid after the bot was seen in `modeName` at `modeDesire` (one of Rules.DANGER_OUTBID_MODES),
+-- from the outbid so far (`latch`, nil at first). Any other mode leaves it as it is. It only goes up during one
+-- back-off (a Roshan take's desire rises as Roshan's HP falls).
+function Rules.DangerLatch(latch, modeName, modeDesire)
+	if not Rules.DANGER_OUTBID_MODES[modeName or ""] or modeDesire == nil then
+		return latch
+	end
+	return math.max(latch or 0, modeDesire + Rules.DANGER_OUTBID)
+end
+
+-- The back-off's desire; `retreatDesire`: the bot's own retreat desire from its last think, or nil; `latch`: the
+-- outbid of the mode it beats (Rules.DangerLatch), or nil. A strong retreat (RETREAT_YIELD or more) keeps its mode:
+-- it moves the bot away anyway.
+function Rules.DangerDesire(retreatDesire, latch)
+	local desire = math.max(Rules.DANGER_DESIRE, latch or 0)
+	if retreatDesire ~= nil and retreatDesire >= Rules.RETREAT_YIELD then
+		desire = math.min(desire, retreatDesire - 0.02)
+	end
+	return desire
+end
 -- Lane orders (push / defend) during the laning stage (maintainer, game 075: "before ~10:00 don't pull a support
 -- across the map for a lane push"): the ordered lane's own bots and bots within LANE_NEAR of the target come first;
 -- a support off that lane farther than FAR_SUPPORT is not asked for a push. Estimates from the map, not game data
@@ -282,7 +328,8 @@ function Rules.NearestCamp(camps, x, y)
 	return bestIndex, bestDist
 end
 
--- What a ping means: what is under it first, whatever the ping type. `f` (facts about the ping spot):
+-- What a ping means: what is under it first (a hero, Roshan, a camp, a building), whatever the ping type; then a
+-- non-normal ping is danger, even next to an enemy wave; then a wave, fog or open ground. `f` (facts about the spot):
 --   normal          a normal ping (false: a ping on a unit, or the X / danger ping on empty ground)
 --   enemyHero       a visible enemy hero within HERO_RADIUS; enemyHeroInFight: an ally hero is fighting near it
 --   roshan          the spot is at the Roshan pit
@@ -309,13 +356,15 @@ function Rules.Classify(f)
 	if f.ourBuildingDist ~= nil then
 		return "defend"
 	end
+	-- An X-ping by an enemy wave is a danger ping, not the wave's push / defend (maintainer decision, 2026-12-23: "yes
+	-- X-ping should win over creep fight"). A ping clicked on a creep arrives non-normal too, so it reads as danger now.
+	if not f.normal then
+		return "danger"
+	end
 	if f.waveSide == "theirs" then
 		return "push"
 	elseif f.waveSide == "ours" then
 		return "defend"
-	end
-	if not f.normal then
-		return "danger"
 	end
 	if not f.visible then
 		return f.recentEnemySeen and "chase" or "fog"
@@ -432,14 +481,32 @@ function Rules.BotState(b)
 	return "ok"
 end
 
+-- A bot in a tower defence mode (busy:defend-<lane>) is not taken off it by a danger ping (maintainer decision,
+-- 2026-12-23: "X-ping do not take off defend"); the ally-defend mode (busy:ally-defend, going on the hero that hits an
+-- ally) is a chase and backs off.
+function Rules.IsDefendState(state)
+	return type(state) == "string" and state:sub(1, 12) == "busy:defend-"
+end
+
 -- What a bot in `state` does with an order of `kind`: "obey", "queue" (after its fight) or "ignore".
 -- A fighting bot finishes its fight first (a focus or chase call is about that fight, so it obeys); a bot losing
--- its fight may leave it for an order. A bot already at the ordered lane (`atLane`: its own lane in the laning
--- stage, or within LANE_NEAR of the target) obeys a push or defend there even while it trades: it is already
--- there (game 075: Alchemist, harassed by Undying in the bottom lane, was left out of `!push bot`). Retreating,
--- low, dead and base-holding bots don't go.
-function Rules.Answer(kind, state, atLane)
+-- its fight may leave it for an order. A danger ping (the X-ping) is about the bots that are not fighting: one busy
+-- with a team call (push, farm, laning, Roshan) backs off too (#222: busy bots ignored it, so nobody ever moved), and
+-- so does a chasing one (`chasing`: going on a hero, and no hero has hit it for a moment; maintainer decision,
+-- 2026-12-23: "X ping interrupt chase"); a bot trading in a fight, retreating, low, dead, holding the base or in a
+-- tower defence (Rules.IsDefendState) does not. Every other kind treats a chase as the fight it is. A bot already at
+-- the ordered lane (`atLane`: its own lane in the laning stage, or within LANE_NEAR of the target) obeys a push or
+-- defend there even while it trades: it is already there (game 075: Alchemist, harassed by Undying in the bottom
+-- lane, was left out of `!push bot`). Retreating, low, dead and base-holding bots don't go.
+function Rules.Answer(kind, state, atLane, chasing)
 	if state == "ok" then
+		return "obey"
+	end
+	if kind == "danger" and type(state) == "string" and state:sub(1, 5) == "busy:" then
+		-- A tower defence keeps defending (maintainer decision, 2026-12-23: "X-ping do not take off defend").
+		return Rules.IsDefendState(state) and "ignore" or "obey"
+	end
+	if kind == "danger" and chasing and (state == "fight" or state == "losing") then
 		return "obey"
 	end
 	if state == "fight" or state == "losing" then
@@ -479,8 +546,10 @@ function Rules.ForceRejoin(why, c)
 	return why ~= "low-hp" or (c.hp or 1) >= Rules.FORCE_REJOIN_HP
 end
 
--- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane = }
--- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane). `ctx` (optional):
+-- Picks the responders. `cands`: list of { id =, dist =, state =, core =, lane =, hp =, channeling =, onLane =,
+-- chasing = }
+-- (lane: the bot's own lane, "top" / "mid" / "bot"; onLane: the bot stands on the ordered lane; chasing: see
+-- Rules.Answer). `ctx` (optional):
 -- { lane = the ordered lane, now = DotaTime(), tier = "ask" (default) / "force-near" / "force-all" }.
 -- Ask: for a lane order (push / defend with a lane), bots at that lane first (its own laners in the laning stage, or
 -- within LANE_NEAR of the target); then nearest first (a core first for a camp: a core within CORE_FIRST_SLACK
@@ -550,7 +619,7 @@ function Rules.PickResponders(kind, cands, need, ctx)
 				answer = "far"
 			end
 		else
-			answer = Rules.Answer(kind, c.state, here)
+			answer = Rules.Answer(kind, c.state, here, c.chasing)
 			if c.dist > maxDist or (kind ~= "rosh" and kind ~= "danger" and not nearRange(c)) then
 				answer = "far"
 			elseif
@@ -665,9 +734,10 @@ end
 -- took him and he never went), so an order that goes plans no line here. Only when nobody goes at all (verdict refuse)
 -- one bot says one short reason, if Rules.RefusalAllowed: the check's reason, or with nobody free the nearest bot's own
 -- (`refuser`: { id =, key =, seconds =, lane = } or nil: "busy"). The reason waits INSIST_SECONDS (`delay`) so a
--- repeated ping that forces the order drops it. A danger ping, or an order everyone joins later (verdict queue): no
--- reply. `opts`: { now =, lastRefusalAt = }. Returns a list of { id =, key =, seconds =, lane =, delay = } (said
--- REPLY_GAP_SECONDS apart); id nil: the bot that read the order says it.
+-- repeated ping that forces the order drops it. An order everyone joins later (verdict queue): no reply. A danger
+-- ping: nothing planned here; its one reply comes from Rules.DangerReply. `opts`: { now =, lastRefusalAt = }. Returns
+-- a list of { id =, key =, seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart); id nil: the bot that read the
+-- order says it.
 Rules.REPLY_GAP_SECONDS = 0.5
 function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	opts = opts or {}
@@ -695,9 +765,60 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 end
 
 -- Does a bot say its "what I do" line (Rules.AckKey) at its first obey of an order of `kind`? Once per ping chain:
--- `acked[id]` is set when it said it for this order or an earlier ping of the same chain. A danger ping: never.
+-- `acked[id]` is set when it said it for this order or an earlier ping of the same chain. A danger ping: not per bot;
+-- one bot answers for the whole ping (Rules.DangerReply).
 function Rules.ShouldAck(kind, acked, id)
 	return kind ~= "danger" and not (acked or {})[id]
+end
+
+-- Who answers a danger ping (the X-ping), and with which line (maintainer, 2026-12-24: "make bot reply when
+-- X-pinged"; before, the human could not tell whether a bot took it). One reply per ping chain, never one per bot
+-- (bot chat stays short, AGENTS.md):
+--   * the bot nearest the spot among those the ping moved (they back off): Rules.AckKey("danger"), "Backing off";
+--   * none moved: the nearest bot it did not move because it defends a tower (Rules.IsDefendState: not asked, or it
+--     left the back-off for a defence before it moved) says its busy line (Rules.BusyKey, "Defending <lane>"), within
+--     the team's refusal limit (Rules.RefusalAllowed);
+--   * nobody moved and nobody defends near the spot: no reply.
+-- `c`: { moved = { { id =, dist = } } (the bots that backed off; dist: from the spot when pinged), pending = (asked
+-- bots that neither moved nor left yet), defenders = { { id =, dist =, state = "busy:defend-<lane>" } }, firstMoveAt =,
+-- now =, ended = (the back-off is over), chainReplied = (a bot already answered this ping chain), lastRefusalAt = }.
+-- While asked bots are still pending it waits: a mover answers DANGER_REPLY_SETTLE seconds after the first one moved
+-- (so the nearest of the bots that move at once speaks), a busy line only when nobody can move any more.
+-- Returns "wait"; or { id =, key =, lane = } and why (moved / busy); or nil and why (chain / nobody / limit).
+Rules.DANGER_REPLY_SETTLE = 0.5
+function Rules.DangerReply(c)
+	if c.chainReplied then
+		return nil, "chain"
+	end
+	local function nearest(list)
+		local best = nil
+		for _, item in ipairs(list or {}) do
+			if best == nil or (item.dist or math.huge) < (best.dist or math.huge) then
+				best = item
+			end
+		end
+		return best
+	end
+	local pending = (c.pending or 0) > 0 and not c.ended
+	local mover = nearest(c.moved)
+	if mover ~= nil then
+		if pending and (c.now or 0) - (c.firstMoveAt or c.now or 0) < Rules.DANGER_REPLY_SETTLE then
+			return "wait"
+		end
+		return { id = mover.id, key = Rules.AckKey("danger") }, "moved"
+	end
+	if pending then
+		return "wait"
+	end
+	local defender = nearest(c.defenders)
+	if defender == nil then
+		return nil, "nobody"
+	end
+	if not Rules.RefusalAllowed(c.now, c.lastRefusalAt) then
+		return nil, "limit"
+	end
+	local lane = type(defender.state) == "string" and defender.state:match("^busy:%a+%-(%a+)$") or nil
+	return { id = defender.id, key = Rules.BusyKey(defender.state), lane = lane }, "busy"
 end
 
 -- The reason a busy bot gives when nobody goes (a refusal key, not the ack line of the same words, so the team's
@@ -719,6 +840,9 @@ Rules.ACK_KEYS = {
 	["clearing-camp"] = true,
 	["going-roshan"] = true,
 	grouping = true,
+	-- A danger ping's one reply (Rules.DangerReply): an ack, not a reason, so the refusal limit and the insist drop
+	-- leave it alone.
+	["backing-off"] = true,
 }
 function Rules.AckKey(kind, lane, hasTarget)
 	if kind == "push" and lane ~= nil then
@@ -733,13 +857,16 @@ function Rules.AckKey(kind, lane, hasTarget)
 		return "going-roshan"
 	elseif kind == "group" then
 		return "grouping"
+	elseif kind == "danger" then
+		return "backing-off"
 	end
 	return "on-my-way"
 end
 
 -- Reply keys that say why nobody goes (the team's REFUSAL_CHAT_SECONDS limit and the insist drop apply to them).
+-- "wardrec" is the `!wardrec` answers (#523, human_orders.lua QueueText).
 function Rules.IsRefusalKey(key)
-	return not Rules.ACK_KEYS[key] and key ~= "which_lane" and key ~= "cancelled"
+	return not Rules.ACK_KEYS[key] and key ~= "which_lane" and key ~= "cancelled" and key ~= "wardrec"
 end
 
 -- Our own fountain area: pings there are not orders (they feed the fountain-ping credit line, #217). `fountain` is
@@ -763,6 +890,38 @@ function Rules.InOwnFountainArea(loc, fountain, building)
 		end
 	end
 	return false
+end
+
+-- A ping on the spot where the hero of the running hero order has just died is dropped (#222, live game 36f2112,
+-- 48:36): the human kept clicking "Attack <hero>" on Shadow Demon, the click right after his death landed on empty
+-- ground where he had stood, read as an X-ping (order kind=danger) and pulled all four bots off the kill spot. Any
+-- ping type is dropped there: the click was on the hero. RADIUS: HERO_RADIUS (what "on a hero" means) plus a margin
+-- for his last steps; both are map estimates, not game data.
+Rules.TARGET_DEAD_SPOT_RADIUS = Rules.HERO_RADIUS + 300
+Rules.TARGET_DEAD_SPOT_SECONDS = 3
+-- death: { x =, y =, at = } (the target's last spot, and the GameTime() the order saw him dead); ping: { x =, y =,
+-- time = } (time: the ping's GameTime()); enemyHeroThere: a living enemy hero is on the ping spot (the ping is an
+-- order on him, read as usual). Returns true when the ping is dropped, then the ping's distance from the spot and
+-- its age after the death. The age may be below 0: a click made a moment before the order saw the death, and read
+-- after it, is the same click (a ping is read only while it is under 2 s old).
+function Rules.OnTargetDeathSpot(death, ping, enemyHeroThere)
+	if
+		death == nil
+		or ping == nil
+		or enemyHeroThere
+		or death.at == nil
+		or death.x == nil
+		or death.y == nil
+		or ping.time == nil
+		or ping.x == nil
+		or ping.y == nil
+	then
+		return false
+	end
+	local dx, dy = ping.x - death.x, ping.y - death.y
+	local dist = math.sqrt(dx * dx + dy * dy)
+	local age = ping.time - death.at
+	return age <= Rules.TARGET_DEAD_SPOT_SECONDS and dist <= Rules.TARGET_DEAD_SPOT_RADIUS, dist, age
 end
 
 -- A forced order's walk stops while enemy heroes wait on its way (#307, game 095 t=3641: Dawnbreaker walked a

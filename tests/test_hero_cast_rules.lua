@@ -58,6 +58,16 @@ T.test("keeper spirit-form heal: only in Spirit Form, for a hurt ally under atta
 	T.eq(R.SpiritIlluminateHealWorth(0.4, false, true), false, "ally not under attack")
 end)
 
+-- #519, game 242 t=2791: two farm Illuminates while the farm mode walked Keeper home from the enemy base.
+T.test("keeper farm illuminate: not on the walk home or in a retreat", function()
+	local R = rules()
+	T.eq(R.IlluminateFarmBlock({ withdraw = false, retreat = false }), nil, "farming: cast")
+	T.eq(R.IlluminateFarmBlock({}), nil, "no inputs: cast")
+	T.eq(R.IlluminateFarmBlock({ withdraw = true, retreat = false }), "withdraw", "the farm walk home is on")
+	T.eq(R.IlluminateFarmBlock({ withdraw = false, retreat = true }), "retreat", "retreating")
+	T.eq(R.IlluminateFarmBlock({ withdraw = true, retreat = true }), "withdraw", "both: the walk home names it")
+end)
+
 local function dive(over)
 	local d = {
 		kind = "engage",
