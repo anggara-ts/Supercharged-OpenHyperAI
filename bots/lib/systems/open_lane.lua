@@ -372,10 +372,11 @@ end
 -- answers for an enemy hero: docs/BOT_API_RUNTIME.md); the advantage window reads the same (advantage-push dead=
 -- respawnLeft=). The T4s' HP and the team's building damage: push.lua's base-first read (Push.BaseFirstFit, once per
 -- frame per team; its dmg5s is measured on a hit T4, else the heroes' estimate; a raw read is unknown), asked only
--- with STAY_DEAD or more dead.
-function OpenLane.T4WindowRead(bot)
+-- with STAY_DEAD or more dead. creepsHg: our lane creeps in their base (OpenLane.Read), which keep the T4s' backdoor
+-- protection off (OpenLaneRules.CREEP_BASE_RADIUS).
+function OpenLane.T4WindowRead(bot, creepsHg)
 	local dead = KillWindow.DeadCounts()
-	local s = { dead = dead, nthLeft = KillWindow.NthLongestLeft(Rules.STAY_DEAD) }
+	local s = { dead = dead, nthLeft = KillWindow.NthLongestLeft(Rules.STAY_DEAD), covered = creepsHg }
 	if dead >= Rules.STAY_DEAD and s.nthLeft ~= nil then
 		local ok, Push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
 		if ok and type(Push) == "table" and Push.BaseFirstFit ~= nil then
@@ -383,7 +384,6 @@ function OpenLane.T4WindowRead(bot)
 			if cache ~= nil then
 				s.t4Hp = (cache.hpLeft or 0) - (cache.ancientHp or 0)
 				s.dps = cache.src ~= "estimate-raw" and cache.dmg5s ~= nil and cache.dmg5s / 5 or nil
-				s.covered = cache.covered
 			end
 		end
 	end
@@ -482,7 +482,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 	-- ground, with a T4 standing.
 	local t4Window = nil
 	if trigger == "lane-done" and enemyT4 and read.atHg >= Rules.MIN_AT_HG then
-		t4Window = OpenLane.T4WindowRead(bot)
+		t4Window = OpenLane.T4WindowRead(bot, read.creepsHg)
 	end
 	local lane, why = Rules.Pick({
 		current = current,

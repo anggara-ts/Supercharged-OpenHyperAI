@@ -254,10 +254,10 @@ end
 -- more stay dead: KillWindow.NthLongestLeft(STAY_DEAD), nil when fewer are dead; an enemy's respawn time is learned
 -- from our own deaths per level, the API gives none for an enemy: docs/BOT_API_RUNTIME.md), t4Hp (the standing T4s'
 -- HP together), dps (the team's building damage per second, push.lua Push.BaseFirstFit's dmg5s / 5: measured on a T4
--- while hit, else the heroes' estimate), covered (standing T4s whose backdoor protection our creeps keep off,
--- Push.CreepsAtT4; nil: not read). t4Secs = t4Hp / dps + TempoRules.BASE_FIRST_WALK (6 s); it fits when
+-- while hit, else the heroes' estimate), covered (our lane creeps in their base, creepsHg: they keep the T4s'
+-- backdoor protection off, CREEP_BASE_RADIUS; nil: not read). t4Secs = t4Hp / dps + TempoRules.BASE_FIRST_WALK (6 s); it fits when
 -- t4Secs <= TempoRules.BASE_FIRST_MARGIN (0.75) * nthLeft, the margin base-first uses for the same kind of read. With
--- no T4 covered (covered 0) it never fits, as base-first's "backdoor": a protected T4 regenerates 90 HP/s
+-- no creep of ours in their base (covered 0) it never fits, as base-first's "backdoor": the T4s regenerate 90 HP/s
 -- (npc_abilities.txt backdoor_protection_in_base regen_rate, 2026-12-11) and the estimate does not count it.
 -- Returns { stay, why ("ok", "few-dead", "no-damage", "backdoor", "short"), dead, nthLeft, t4Secs }.
 OpenLaneRules.STAY_DEAD = 4
