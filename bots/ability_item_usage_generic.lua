@@ -2000,6 +2000,290 @@ function Usage.IsEnemyHeroAroundSecretShop()
 	end
 	return false
 end
+-- HP each charge of a healing item restores (game files: tango 7/s x 16s, shared tango 3.5/s x 16s, salve 30/s x 13s, faerie fire 85,
+-- stick/wand 15 per charge, healing lotus 125 / great 400 / greater 900). Used by the heal-trip TP (#12).
+local bagHealPerCharge = {
+	item_tango = 112,
+	item_tango_single = 56,
+	item_flask = 390,
+	item_faerie_fire = 85,
+	item_magic_stick = 15,
+	item_magic_wand = 15,
+	item_famango = 125,
+	item_great_famango = 400,
+	item_greater_famango = 900,
+}
+-- Is something that is not a hero still hurting this bot? Roshan, a tower, creeps, or any HP lost over the last
+-- ~2s (damage over time). Used to hold a TP channel that would be cut or end in a death.
+function Usage.StillTakingDamage()
+	local now = DotaTime()
+	local hp = bot:GetHealth()
+	local sample = bot._tpHpSample
+	if sample == nil or now - sample.at > 2 then
+		bot._tpHpSample = { hp = hp, at = now, prev = sample ~= nil and sample.hp or hp }
+		sample = bot._tpHpSample
+	end
+	if bot:WasRecentlyDamagedByCreep(3.0) or bot:WasRecentlyDamagedByTower(3.0) then
+		return true
+	end
+	for _, creep in pairs(bot:GetNearbyNeutralCreeps(900) or {}) do
+		if creep ~= nil and not creep:IsNull() and creep:GetAttackTarget() == bot then
+			return true
+		end
+	end
+	-- Lower than either of the last two samples (2-4s back): still falling.
+	return hp < math.max(sample.hp, sample.prev) - 25
+end
+-- No heal-trip TP while a wipe or dead3 window runs with an ally near and no enemy hero near (#12, game 102 t=1805:
+-- `heal-trip hp=0.29 foes=0` took Death Prophet from their T4s to our fountain in a wipe window, PushRules.HealTripHold).
+-- In a wipe window the bot's push floor drops to PushRules.HEAL_TRIP_HELD_HP for 15s (Push.HealTripHeldFloor), so it
+-- stays at the push out of the T4's reach instead of the retreat walking it home. Returns true when the trip is held.
+-- Game 104 fix 3: in a wipe, dead3 or base window the allies counted are also those within 3000 of the bot or 2500 of
+-- the window's target / lane front (group=), a held bot's push floor is PushRules.HealTripHeldHp in any window, and a
+-- trip for mana only (lowHp false) is held while hp is 0.5 or more (why=mana).
+-- Line (once per 10s per bot): [SHy-TP] heal-trip-hold why= left= allies= group= dead= hp= floor=.
+function Usage.HealTripHeld(unit, enemiesNear, hpRatio, lowHp)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local why, left, dead, baseTarget, groupLoc = Push.AdvantageWindow(GetTeam())
+	local allies = 0
+	for _, ally in pairs(Fu.GetNearbyHeroes(unit, 1600, false, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= unit and not ally:IsIllusion() then
+			allies = allies + 1
+		end
+	end
+	local group = nil
+	if why ~= nil then
+		group = 0
+		for slot = 1, 5 do
+			local member = GetTeamMember(slot)
+			if
+				member ~= nil
+				and member ~= unit
+				and not member:IsNull()
+				and member:IsAlive()
+				and not member:IsIllusion()
+				and (
+					GetUnitToUnitDistance(member, unit) <= 3000
+					or groupLoc ~= nil and GetUnitToLocationDistance(member, groupLoc) <= 2500
+				)
+			then
+				group = group + 1
+			end
+		end
+	end
+	local hold, holdWhy = PushRules.HealTripHold({
+		why = why,
+		left = left,
+		enemiesNear = enemiesNear,
+		alliesNear = allies,
+		groupNear = group,
+		dead = dead,
+		baseTarget = baseTarget,
+		aegisHolder = why ~= nil and Fu.IsHaveAegis(unit),
+		lowHp = lowHp,
+		hp = hpRatio,
+		-- Game 107 fix A.3: an Aegis window ends on the Aegis, not on one respawn; a held retreat TP holds the trip.
+		aegisLeft = why ~= nil and string.find(why, "aegis", 1, true) ~= nil and Push.AegisLeft() or nil,
+		retreatTpHeld = DotaTime() < (unit._retreatTpHeldUntil or -999),
+	})
+	local now = DotaTime()
+	-- A held trip that goes now says why (game 103 t=1927: the hold ended on the window's why, not its dead count).
+	-- Game 104 30:43: Earth Spirit's trip went in a T4 window with no line; a trip in a window now says why too
+	-- (was=go: it was not held before; once per 10s per bot).
+	-- Line (on the change): [SHy-TP] heal-trip-release why= window= dead= left= hp= group= was=held|go.
+	-- A window-short release prints too (game 107 fix A.3: Death Prophet's 25:45 trip went with no line).
+	if not hold then
+		local inWindow = why ~= nil
+			and (holdWhy == "window-short" or string.find(tostring(holdWhy), "window-", 1, true) ~= 1)
+		if unit._healTripHolding or inWindow and now >= (unit._healTripGoLogAt or -999) then
+			unit._healTripGoLogAt = now + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s heal-trip-release why=%s window=%s dead=%s left=%s hp=%.2f group=%s was=%s",
+					now,
+					(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(holdWhy),
+					tostring(why),
+					tostring(dead or "-"),
+					left ~= nil and string.format("%.0f", left) or "-",
+					hpRatio,
+					tostring(group or "-"),
+					unit._healTripHolding and "held" or "go"
+				)
+			)
+			unit._healTripHolding = nil
+		end
+		return false
+	end
+	unit._healTripHolding = true
+	local wipe = holdWhy == "wipe"
+	if wipe or holdWhy == "dead3" or holdWhy == "base" then
+		unit._healTripHeldUntil = now + 15
+	end
+	if now >= (unit._healTripHoldLogAt or -999) then
+		unit._healTripHoldLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s heal-trip-hold why=%s left=%s allies=%d group=%s dead=%s hp=%.2f floor=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				holdWhy,
+				left ~= nil and string.format("%.0f", left) or "-",
+				allies,
+				tostring(group or "-"),
+				tostring(dead or "-"),
+				hpRatio,
+				(wipe or holdWhy == "dead3" or holdWhy == "base")
+						and string.format("%.2f", PushRules.HealTripHeldHp(wipe))
+					or "-"
+			)
+		)
+	end
+	return true
+end
+-- The Aegis holder stays in the advantage window (#12, game 103 35:19: Death Prophet took `tpscroll why=撤退:3` home
+-- at 0.16 HP with the Aegis in a dead3+aegis window; the Aegis expired unused at about 39:09, 3s before the second T4
+-- fell). A death with the Aegis respawns the bot where it fell, so its retreat TPs home are skipped while the window
+-- runs. Called last in the retreat TP's condition, so it logs only a TP it stops.
+-- Line (once per 10s per bot): [SHy-PUSH] aegis-stay why=retreat-tp (Push.LogAegisStay).
+function Usage.AegisStay(unit)
+	if not Fu.IsHaveAegis(unit) then
+		return false
+	end
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	if not Push.AdvantageActive(GetTeam()) then
+		return false
+	end
+	Push.LogAegisStay(unit, "retreat-tp")
+	return true
+end
+-- The low-HP retreat TP (`撤退:3`) waits in a wipe, dead3, T4 or Ancient window while no enemy hero is within 1600
+-- (#12, game 105 fix A.4, t=1933: Death Prophet `tpscroll why=撤退:3 hp=0.20 foes=0 allies=0` out of the dead3 window
+-- on their last T4; PushRules.RetreatTpHold). Under PushRules.RETREAT_TP_HOLD_HP, or with an enemy hero within 1600,
+-- the TP goes. A held bot gets bot._retreatTpHeldUntil (3s, renewed while held): its push floor is that HP
+-- (Push.HealTripHeldFloor) and the push holds it out of the towers' reach without hitting (Push.RetreatTpHeldThink).
+-- Called last in the TP's condition, so it logs only a TP it stops.
+-- Line (once per 10s per bot): [SHy-TP] retreat-tp-hold why=window kind= dead= hp= foes=.
+function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local why, _, dead, baseTarget = Push.AdvantageWindow(GetTeam())
+	local hold, kind = PushRules.RetreatTpHold({
+		why = why,
+		dead = dead,
+		baseTarget = baseTarget,
+		enemiesNear = enemiesNear,
+		hp = hpRatio,
+	})
+	if not hold then
+		return false
+	end
+	local now = DotaTime()
+	unit._retreatTpHeldUntil = now + 3
+	if now >= (unit._retreatTpHoldLogAt or -999) then
+		unit._retreatTpHoldLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s retreat-tp-hold why=window kind=%s window=%s dead=%s hp=%.2f foes=%d",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(kind),
+				tostring(why),
+				tostring(dead or "-"),
+				hpRatio,
+				enemiesNear or 0
+			)
+		)
+	end
+	return true
+end
+-- No lane-farm TP while the team's advantage window runs (#12, game 106 fix A.4: 22:13 Sniper `tpscroll why=线上打钱`
+-- and 29:29 Viper `tpscroll why=飞鞋带线 hp=0.53` out of running windows). Called last in the farm TP's condition, so
+-- it logs only a TP it stops. Line (once per 10s per bot): [SHy-TP] tp-skip why=window reason= window= hp=.
+function Usage.FarmTpWindowSkip(unit, reason)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local windowWhy = Push.AdvantageWindow(GetTeam())
+	if windowWhy == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._farmTpWindowLogAt or -999) then
+		unit._farmTpWindowLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=window reason=%s window=%s hp=%.2f",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(reason),
+				tostring(windowWhy),
+				Fu.GetHP(unit)
+			)
+		)
+	end
+	return true
+end
+-- The hp<0.2 heal-state TP home (`回复状态`) waits like the retreat TPs (#12, game 121 t=1755: Viper, the Aegis holder,
+-- at 0.14 HP in a dead3+aegis window, `tp-skip why=window reason=boots-lane` then `tpscroll why=回复状态` to the top
+-- lane in the same second and out of the push for ~45s). why=aegis: the bot holds the Aegis while a window runs
+-- (Usage.AegisStay's rule); why=window: the retreat TP hold (Usage.RetreatTpHeld, under 0.15 HP it lets the TP go).
+-- Called last in the TP's condition, so it logs only a TP it stops. The window hold also sets _retreatTpHeldUntil (the
+-- push keeps the bot out of the towers' reach) and prints its own retreat-tp-hold line, as for `撤退:3`.
+-- Line (once per 10s per bot): [SHy-TP] tp-skip why=aegis|window reason=heal-state window= hp= foes=.
+-- The stale lane target it used to take: [SHy-TP] tp-skip why=stale-target reason=heal-state (at the TP block).
+function Usage.HealStateTpSkip(unit, enemiesNear, hpRatio)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local why = nil
+	if Fu.IsHaveAegis(unit) and Push.AdvantageActive(GetTeam()) then
+		why = "aegis"
+	elseif Usage.RetreatTpHeld(unit, enemiesNear, hpRatio) then
+		why = "window"
+	end
+	if why == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._healStateTpSkipLogAt or -999) then
+		unit._healStateTpSkipLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=%s reason=heal-state window=%s hp=%.2f foes=%d",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				tostring((Push.AdvantageWindow(GetTeam()))),
+				hpRatio,
+				enemiesNear or 0
+			)
+		)
+	end
+	return true
+end
+-- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
+-- emergency buy just ordered (item_purchase_generic.lua, bot._emergencyHealAt / _emergencyHealName) that is not in
+-- any slot yet. Game 053, 7:05: Alchemist TP'd home on a heal trip (bag=15, his Magic Wand) with a Salve he had
+-- just bought in his third slot.
+local function BagHeal(unit)
+	local total = 0
+	local pending = unit._emergencyHealName
+	-- Until it shows up in a slot, or 60s (a Salve bought in lane waits in the stash, then rides the courier).
+	if pending ~= nil and DotaTime() - (unit._emergencyHealAt or -99) < 60 and unit:FindItemSlot(pending) < 0 then
+		total = total + (bagHealPerCharge[pending] or 0)
+	end
+	for slot = 0, 14 do
+		local item = unit:GetItemInSlot(slot)
+		local perCharge = item ~= nil and bagHealPerCharge[item:GetName()] or nil
+		if perCharge ~= nil then
+			total = total + perCharge * math.max(1, item:GetCurrentCharges() or 1)
+		end
+	end
+	return total
+end
 local stashItemSeenTime = {}
 local castRangeBonus = 0
 local enemyHasMonkeyKing = false
@@ -6810,6 +7094,30 @@ local function DistillerGroundSpot()
 	end
 	return nil
 end
+-- #15: one throttled line per Urn family cast decision (attack or heal), with the distance to the target and the
+-- range used (base from game values plus Aether Lens); over = dist - range (> 0: the bot walks in first).
+-- [SHy-ITEM] t= <hero> urn-cast item= kind= target= dist= range= over= (at most every 2s per bot).
+function Usage.LogUrnCast(itemName, kind, target, range)
+	if DotaTime() < (bot._urnCastLogAt or -999) or target == nil then
+		return
+	end
+	bot._urnCastLogAt = DotaTime() + 2
+	local dist = GetUnitToUnitDistance(bot, target) or 0
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s urn-cast item=%s kind=%s target=%s dist=%d range=%d over=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(tostring(itemName), "^item_", "")),
+			kind,
+			(string.gsub(tostring(target:GetUnitName()), "npc_dota_hero_", "")),
+			math.floor(dist),
+			math.floor(range),
+			math.floor(dist - range)
+		)
+	)
+end
 Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 	if item:GetCurrentCharges() == 0 then
 		return BOT_ACTION_DESIRE_NONE
@@ -6830,7 +7138,9 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, spot, "ground", "distiller-reveal"
 		end
 	end
-	local castRange = 950 + castRangeBonus
+	-- #15: items.txt AbilityCastRange 850 (was 950). [SHy-ITEM] urn-cast item= dist= range= over=.
+	local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
+	local castRange = UrnRules.CastRange("item_essence_distiller") + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -6850,6 +7160,7 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 		then
 			hEffectTarget = botTarget
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
+			Usage.LogUrnCast("item_essence_distiller", "attack", hEffectTarget, castRange)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -6881,6 +7192,7 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 		if healTarget ~= nil then
 			hEffectTarget = healTarget
 			castReason = "治疗:" .. Fu.Chat.GetNormName(hEffectTarget)
+			Usage.LogUrnCast("item_essence_distiller", "heal", hEffectTarget, castRange)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -7142,8 +7454,11 @@ function Usage.GetLaningTPLocation(hero, tpDistance, botLocation)
 	end
 	return GetLaneFrontLocation(team, lane, 100), farFromLane
 end
+-- Game 045, 43:55: this was our own creeps' front (GetLaneFrontLocation(team, lane, -950)), pushed deep to the
+-- enemy side, so a defend TP landed at the far end of the lane while the enemy sieged our base. TP toward the
+-- enemy wave instead: the TP lands at our building nearest it.
 function Usage.GetDefendTPLocation(lane)
-	return GetLaneFrontLocation(team, lane, -950)
+	return GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
 end
 function Usage.GetPushTPLocation(lane)
 	local laneFront = GetLaneFrontLocation(team, lane, 0)
@@ -7836,6 +8151,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_item_urn_heal")
 			and not bot:HasModifier("modifier_item_spirit_vessel_heal")
 			and bot:DistanceFromFountain() > tpDistance
+			and not Usage.AegisStay(bot)
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:1"
@@ -7848,6 +8164,66 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				end
 			end
 			return BOT_ACTION_DESIRE_HIGH, tpLocation, castType, castReason
+		end
+		-- Heal trip (#12, game 045 36:06: Meepo walked ~9500 home at 36% HP with TPs in the bag). Retreating with no
+		-- enemy hero within 1600, far from the fountain, and low on HP (or mana for a caster): TP home.
+		-- Game 048: Puck went home at ~50% HP with 2 tangos, and heroes TP'd out of a Roshan fight. HP counts the
+		-- heal in the bag, and has to be low in value too (a level-based floor), not only in percent. No trip
+		-- while invisible (the walk is safe) or while an ally near is doing Roshan.
+		if
+			activeMode == BOT_MODE_RETREAT
+			and nearbyEnemyCount == 0
+			and not bot:WasRecentlyDamagedByAnyHero(3.0)
+			and bot:DistanceFromFountain() > 6000
+			and not bot:IsInvisible()
+			-- Not while anything still hits him (game 050, 29:51: Puck channelled this TP with Roshan on her
+			-- and died mid-channel; only hero damage was checked).
+			and not Usage.StillTakingDamage()
+		then
+			local hp = bot:GetHealth()
+			local bagHeal = BagHeal(bot)
+			local hpFloor = 250 + 60 * bot:GetLevel()
+			local lowHp = hpRatio < 0.5 and hp + bagHeal < 0.6 * bot:GetMaxHealth() and hp < hpFloor
+			-- Low for 1.5s first (game 057, 4:22: Kez's emergency Salve and his heal trip came in the same second; the
+			-- trip was decided before the purchase in that frame). The purchase gets its turn, BagHeal then counts it.
+			if lowHp then
+				bot._healTripLowSince = bot._healTripLowSince or DotaTime()
+				lowHp = DotaTime() - bot._healTripLowSince >= 1.5
+			else
+				bot._healTripLowSince = nil
+			end
+			local lowMana = bot:GetMaxMana() > 600 and mpRatio < 0.25
+			local roshanNear = false
+			for _, ally in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_ROSHAN) or {}) do
+				if Fu.IsValidHero(ally) and ally ~= bot then
+					roshanNear = true
+				end
+			end
+			if (lowHp or lowMana) and not roshanNear and Usage.HealTripHeld(bot, nearbyEnemyCount, hpRatio, lowHp) then
+				return BOT_ACTION_DESIRE_NONE
+			end
+			if (lowHp or lowMana) and not roshanNear then
+				if DotaTime() >= (bot._healTripLogAt or -999) then
+					bot._healTripLogAt = DotaTime() + 10
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s heal-trip hp=%d (%.2f) bag=%d floor=%d mana=%.2f lvl=%d",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							hp,
+							hpRatio,
+							bagHeal,
+							hpFloor,
+							mpRatio,
+							bot:GetLevel()
+						)
+					)
+				end
+				tpLocation = Fu.GetTeamFountain()
+				castReason = "heal-trip"
+				return BOT_ACTION_DESIRE_HIGH, tpLocation, castType, castReason
+			end
 		end
 		local attackingAllies = Fu.GetNearbyHeroes(bot, 1500, false, BOT_MODE_ATTACK)
 		-- Retreat TP home: HP under 15% + 24% per enemy hero within 1600 (two enemies: 63%). In
@@ -7908,6 +8284,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_item_spirit_vessel_heal")
 			and not bot:HasModifier("modifier_juggernaut_healing_ward_heal")
 			and bot:DistanceFromFountain() > tpDistance - 600
+			and not Usage.AegisStay(bot)
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:2"
@@ -7942,6 +8319,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_tango_heal")
 			and not tangoInstead
 			and bot:DistanceFromFountain() > tpDistance - 600
+			and not Usage.AegisStay(bot)
+			and not (hpRatio < 0.34 and Usage.RetreatTpHeld(bot, nearbyEnemyCount, hpRatio))
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:3"
@@ -8025,7 +8404,11 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			if hasTravelBoots then
 				tpLocation = GetLaneFrontLocation(team, farmLane, -600)
 				local alliesNearLane = Fu.GetAlliesNearLoc(tpLocation, 1600)
-				if GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500 and #alliesNearLane == 0 then
+				if
+					GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500
+					and #alliesNearLane == 0
+					and not Usage.FarmTpWindowSkip(bot, "boots-lane")
+				then
 					Fu.Role["lastFarmTpTime"] = DotaTime()
 					castReason = "飞鞋带线"
 					if botName == "npc_dota_hero_furion" then
@@ -8047,6 +8430,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				and Fu.IsLocHaveTower(1850, false, tpLocation)
 				and GetUnitToLocationDistance(bot, nearestTpSpot) > tpDistance - 800
 				and #alliesNearLane == 0
+				and not Usage.FarmTpWindowSkip(bot, "lane-farm")
 			then
 				Fu.Role["lastFarmTpTime"] = DotaTime()
 				castReason = "线上打钱"
@@ -8191,11 +8575,12 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_juggernaut_healing_ward_heal")
 			and not bot:HasModifier("modifier_bottle_regeneration")
 			and not bot:HasModifier("modifier_tango_heal")
+			and not Usage.HealStateTpSkip(bot, nearbyEnemyCount, hpRatio)
 		then
-			tpLocation = Fu.GetTeamFountain()
-		end
-		if tpLocation ~= nil then
-			hEffectTarget = tpLocation
+			-- Only to the fountain (#12, game 121 t=1755): `tpLocation` could still hold a lane point from a farm, push
+			-- or defend TP above that was not taken (here `tp-skip why=window reason=boots-lane`), and this TP went
+			-- there instead of home.
+			hEffectTarget = Fu.GetTeamFountain()
 			castReason = "回复状态"
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")
@@ -8207,6 +8592,22 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
+		-- The TP this used to take (game 121 t=1755): a lane point left by a TP above that was not taken.
+		if tpLocation ~= nil and DotaTime() >= (bot._healStateStaleLogAt or -999) then
+			bot._healStateStaleLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=stale-target reason=heal-state to=%.0f,%.0f hp=%.2f foes=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					tpLocation.x,
+					tpLocation.y,
+					hpRatio,
+					nearbyEnemyCount
+				)
+			)
+		end
 	end
 	if
 		bot:HasModifier("modifier_bloodseeker_rupture")
@@ -8214,11 +8615,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and Fu.GetModifierTime(bot, "modifier_bloodseeker_rupture") >= 3.1
 	then
 		local nearbyAllyHeroes = Fu.GetNearbyHeroes(bot, 1000, false, BOT_MODE_NONE)
+		-- Only to the fountain, like the heal-state TP above (a stale lane point in `tpLocation`, #12 game 121).
 		if #nearbyAllyHeroes <= 1 and Usage.CanJuke() then
-			tpLocation = Fu.GetTeamFountain()
-		end
-		if tpLocation ~= nil then
-			hEffectTarget = tpLocation
+			hEffectTarget = Fu.GetTeamFountain()
 			castReason = "躲血魔大"
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")
@@ -8310,7 +8709,7 @@ local function TpHoldReason(target)
 	local siege = states ~= nil and states.baseSiege or nil
 	if
 		siege ~= nil
-		and now - siege.at <= 10
+		and now - siege.at <= 25
 		and ancient ~= nil
 		and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) > 5000
 	then
@@ -8344,6 +8743,25 @@ local function TpHoldReason(target)
 	end
 	return nil
 end
+-- Live game 122: a group defend TP (defend.lua DefendTpHold, `defend-tp group`) goes in together, so it gets no
+-- lone-into hold; only its own spot (the tower; this target is the enemy lane front at it), and only while defend.lua
+-- keeps it fresh. A filter on TpHoldReason's answer, so the count above stays as it is.
+do
+	local countHold = TpHoldReason
+	TpHoldReason = function(target, ...)
+		local why, enemies, allies = countHold(target, ...)
+		if
+			why ~= nil
+			and string.find(why, "lone-into-", 1, true) ~= nil
+			and (bot._defendTpGroupUntil or -999) >= DotaTime()
+			and bot._defendTpGroupSpot ~= nil
+			and Fu.GetLocationToLocationDistance(target, bot._defendTpGroupSpot) <= 3000
+		then
+			return nil
+		end
+		return why, enemies, allies
+	end
+end
 do
 	local tpRule = Usage.ConsiderItemDesire["item_tpscroll"]
 	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
@@ -8353,6 +8771,33 @@ do
 		end
 		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target)
 		if why == nil then
+			-- Only when it saves time (#12, maintainer): a TP lands at our building nearest the target. Escapes and
+			-- heal trips keep their own rules.
+			local reason = tostring(castReason)
+			local escape = string.find(reason, "撤退", 1, true) ~= nil or reason == "heal-trip"
+			local okL, landing = pcall(Fu.GetNearbyLocationToTp, target)
+			if not escape and okL and landing ~= nil then
+				local speed = math.max(250, bot:GetCurrentMovementSpeed())
+				local walk = GetUnitToLocationDistance(bot, target) / speed
+				local tp = 3.0 + Fu.GetLocationToLocationDistance(landing, target) / speed
+				if tp + 8 > walk then
+					if DotaTime() >= (bot._tpWorthLogAt or -999) then
+						bot._tpWorthLogAt = DotaTime() + 10
+						pcall(
+							print,
+							string.format(
+								"[SHy-TP] t=%.0f %s tp-skip why=not-worth walk=%.0fs tp=%.0fs reason=%s",
+								DotaTime(),
+								(string.gsub(botName, "npc_dota_hero_", "")),
+								walk,
+								tp,
+								reason
+							)
+						)
+					end
+					return BOT_ACTION_DESIRE_NONE
+				end
+			end
 			return desire, target, castType, castReason
 		end
 		if DotaTime() >= (bot._tpHoldLogAt or -999) then
@@ -8440,7 +8885,10 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 	if item:GetCurrentCharges() == 0 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 950 + castRangeBonus
+	-- #15: items.txt AbilityCastRange 750 for both (was 950). [SHy-ITEM] urn-cast item= dist= range= over=.
+	local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
+	local itemName = item:GetName()
+	local castRange = UrnRules.CastRange(itemName) + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -8457,15 +8905,16 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 				or botTarget:HasModifier("modifier_invoker_cold_snap_freeze")
 			)
 		then
+			Usage.LogUrnCast(itemName, "attack", botTarget, castRange)
 			hEffectTarget = botTarget
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
 	-- #323: the heal goes to the lowest HP fraction, and waits for an ally under 50% who was just hit
-	-- (bots/lib/systems/urn_rules.lua). [SHy-ITEM] urn-heal / urn-hold.
+	-- (bots/lib/systems/urn_rules.lua). [SHy-ITEM] urn-heal / urn-hold; #15: dist= and range= at the end of the line
+	-- (the ally list reaches range + 80, so a heal may start up to 80 out).
 	if bot:GetActiveMode() ~= BOT_MODE_ROSHAN then
-		local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
 		local allyHeroes = Fu.GetNearbyHeroes(bot, castRange + 80, false, BOT_MODE_NONE)
 		local candidates = {}
 		for _, ally in pairs(allyHeroes) do
@@ -8502,14 +8951,16 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 				pcall(
 					print,
 					string.format(
-						"[SHy-ITEM] t=%.0f %s %s why=%s target=%s hp=%.2f skipped=%s",
+						"[SHy-ITEM] t=%.0f %s %s why=%s target=%s hp=%.2f skipped=%s dist=%d range=%d",
 						DotaTime(),
 						(string.gsub(botName, "npc_dota_hero_", "")),
 						pick ~= nil and "urn-heal" or "urn-hold",
 						pickWhy,
 						pick ~= nil and pick.name or "-",
 						pick ~= nil and pick.hp or -1,
-						skipped
+						skipped,
+						pick ~= nil and math.floor(GetUnitToUnitDistance(bot, pick.unit) or 0) or -1,
+						math.floor(castRange)
 					)
 				)
 			end
@@ -8607,17 +9058,22 @@ Usage.ConsiderItemDesire["item_essence_ring"] = function(item)
 	end
 	return Usage.ConsiderItemDesire["item_faerie_fire"](item)
 end
+-- Ash Legion Shield: a damage block for our units within block_radius (800, 6 s; items.txt 2026-12-11). Cast in a fight
+-- we are in, hit by a hero in the last 2 s, with 2+ summons or illusions near (a Warlock golem counts as enough).
+-- The cheap fight gate comes first (game 239: the old order walked every allied unit, creeps, wards and buildings,
+-- on every item think, and Keeper's consider cost up to 587 ms per 10 s window, [SHy-PERF] detail=item_ash_legion_shield;
+-- the golem return also cast it outside fights). Only units within the radius are read (GetNearbyCreeps covers
+-- summons; GetNearbyHeroes the illusions and Lone Druid's bear).
 Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
-	local blockRadius = item:GetSpecialValueInt("block_radius")
-	local allyUnits = GetUnitList(UNIT_LIST_ALLIES)
+	if not Fu.IsGoingOnSomeone(bot) or not bot:WasRecentlyDamagedByAnyHero(2.0) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local blockRadius = math.min(item:GetSpecialValueInt("block_radius"), 1600)
 	local summonCount = 0
 	local illusionCount = 0
-	for _, allyUnit in pairs(allyUnits) do
-		if Fu.IsValid(allyUnit) and Fu.IsInRange(bot, allyUnit, blockRadius) then
+	for _, allyUnit in ipairs(bot:GetNearbyCreeps(blockRadius, false) or {}) do
+		if Fu.IsValid(allyUnit) then
 			local unitName = allyUnit:GetUnitName()
-			if allyUnit:IsHero() and (allyUnit:IsIllusion() or string.find(unitName, "bear")) then
-				illusionCount = illusionCount + 1
-			end
 			if string.find(unitName, "golem") then
 				return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
 			end
@@ -8626,7 +9082,6 @@ Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
 				-- npc_dota_visage_familiar. The plural / "forge_spirit" spellings never matched.
 				string.find(unitName, "broodmother_spider")
 				or string.find(unitName, "forged_spirit")
-				or string.find(unitName, "golem")
 				or string.find(unitName, "boar")
 				or string.find(unitName, "furion_treant")
 				or string.find(unitName, "familiar")
@@ -8637,10 +9092,13 @@ Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
 			end
 		end
 	end
-	if Fu.IsGoingOnSomeone(bot) then
-		if bot:WasRecentlyDamagedByAnyHero(2.0) and (summonCount >= 2 or illusionCount >= 2) then
-			return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
+	for _, allyHero in ipairs(bot:GetNearbyHeroes(blockRadius, false, BOT_MODE_NONE) or {}) do
+		if Fu.IsValid(allyHero) and (allyHero:IsIllusion() or string.find(allyHero:GetUnitName(), "bear")) then
+			illusionCount = illusionCount + 1
 		end
+	end
+	if summonCount >= 2 or illusionCount >= 2 then
+		return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
@@ -10307,14 +10765,8 @@ Usage.ConsiderItemDesire["item_ninja_gear"] = function(item)
 		end
 	end
 	if Fu.IsDefending(bot) then
-		local activeMode = bot:GetActiveMode()
-		local lane = LANE_MID
-		if activeMode == BOT_MODE_PUSH_TOWER_TOP then
-			lane = LANE_TOP
-		end
-		if activeMode == BOT_MODE_PUSH_TOWER_BOT then
-			lane = LANE_BOT
-		end
+		-- Was a check of the PUSH modes inside this defend branch, so the lane was always mid.
+		local lane = Fu.GetModeLane(bot:GetActiveMode()) or LANE_MID
 		local laneFront = GetLaneFrontLocation(team, lane, 0)
 		if GetUnitToLocationDistance(bot, laneFront) > 3200 then
 			return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
@@ -14157,6 +14609,11 @@ function ItemUsageThink()
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
 	pcall(Usage.LogHomeWalk)
+	-- Hold-and-poke (#380): the [SHy-POKE] result 2s after a poke (at once when the bot died) and the release of a
+	-- channelled poke when an enemy hero closes in (bots/lib/systems/hold_poke.lua). Every frame, dead or alive.
+	pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/hold_poke").Watch(bot)
+	end)
 	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
 	-- channels in a watcher visit, no item order this frame (it would end the channel).
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
@@ -14258,6 +14715,24 @@ function ItemUsageThink()
 		if okS and walking then
 			_perfDone()
 			return
+		end
+		-- Retreat's tower hold (#12, game 120): Valve's retreat path must not lead through the hold tower's reach; the
+		-- bot walks out first (bots/lib/systems/tower_hold_walk.lua). Items and spells still run after it.
+		local okH, holdErr = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk").Step(bot)
+		end)
+		if not okH and not bot._towerHoldWalkErr then
+			-- Once per bot: a broken step would silently leave Valve's retreat path through the tower.
+			bot._towerHoldWalkErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s tower-hold-walk-error err=%s",
+					DotaTime(),
+					botName,
+					tostring(holdErr)
+				)
+			)
 		end
 		-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
 		local okM, mazeStep = pcall(function()
@@ -14377,10 +14852,38 @@ function ItemUsageThink()
 		bot._lhOverlayErr = true
 		pcall(print, string.format("[SHy-ROAM] t=%.0f %s overlay error=%s", DotaTime(), botName, tostring(errLH)))
 	end
+	-- A passing hit while a walk mode moves the bot (#392): attack, walk on from the attack point, attack again. No
+	-- return, as the overlay above.
+	do
+		local okWH, errWH = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/walk_hit").Think(bot, okLH and errLH == true)
+		end)
+		if not okWH and not bot._walkHitErr then
+			-- Once per bot: a broken hook would silently drop every passing hit.
+			bot._walkHitErr = true
+			pcall(print, string.format("[SHy-ROAM] t=%.0f %s walk-hit error=%s", DotaTime(), botName, tostring(errWH)))
+		end
+	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
 	if ShouldThrottleHeavyThink() then
 		_perfDone()
 		return
+	end
+	-- Hold-and-poke (#380): holding behind our tower against a bigger pushing group, a long-range area spell at the
+	-- group from where the bot stands (bots/lib/systems/hold_poke.lua). A poke is this frame's one order: no item or
+	-- hero spell after it.
+	do
+		local okPoke, poked = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/hold_poke").Think(bot)
+		end)
+		if not okPoke and not bot._holdPokeErr then
+			-- Once per bot: a broken hook would silently drop every poke.
+			bot._holdPokeErr = true
+			pcall(print, string.format("[SHy-POKE] t=%.0f %s hook-error err=%s", DotaTime(), botName, tostring(poked)))
+		elseif okPoke and poked then
+			_perfDone()
+			return
+		end
 	end
 	if not Fu.IsNoItemIllution(bot) then
 		local tItem = _perfT0 and RealTime() or nil
