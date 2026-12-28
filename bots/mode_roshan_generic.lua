@@ -1075,7 +1075,11 @@ function GetDesireHelper()
 	-- past the numbers rule (#306 live game 314, roshan_order_rules.lua): "commit", else false.
 	local orderCommit = committedNow and bot._roshOrderCommit == true and "commit" or false
 	if not safeTake and orderCommit then
-		safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3, orderCommit, "take")
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		if OrderRules.OrderSkips(orderCommit, takeWhy) then
+			OrderRules.Log(bot, takeWhy, "take", orderCommit)
+			safeTake, takeWhy = true, "order>" .. tostring(takeWhy)
+		end
 	end
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
