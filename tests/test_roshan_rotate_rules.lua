@@ -501,6 +501,29 @@ T.test("TakeTurns: the team leave prints rosh-leave-walk for a hitter in Roshan'
 	T.ok(line ~= nil and string.find(line, "moved=300", 1, true) ~= nil, "moved since the last line")
 end)
 
+-- Headless game 304 t=2693-2703: Puck reached step=out at 617 from Roshan, started a TP, Roshan turned on her and she
+-- died with no enemy near. 960 = Roshan's 270 speed * the TP's 3.0s channel + his 150 attack range.
+T.test("LeaveHoldsTp: no TP within 960 of Roshan during a team leave", function()
+	local R = rules()
+	T.eq(R.LEAVE_NO_TP_RANGE, 960, "270 * 3.0 + 150")
+	T.eq(R.LeaveHoldsTp(617), true, "Puck at step=out (617): held")
+	T.eq(R.LeaveHoldsTp(960), true, "at the edge: held")
+	T.eq(R.LeaveHoldsTp(961), false, "past his reach: the TP rule decides")
+	T.eq(R.LeaveHoldsTp(nil), false, "no reading: not held")
+end)
+
+T.test("TakeTurns: the team leave holds the TP of a hitter near Roshan, not of one further away", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	T.stub.time = 2252.6
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves")
+	T.ok(g.magnus._noTpUntil ~= nil and g.magnus._noTpUntil > 2252.6, "Magnus in the pit: no TP")
+	local line = printedWith("rosh-leave-no-tp")
+	T.ok(line ~= nil and string.find(line, "magnataur", 1, true) ~= nil, "logs the hold for Magnus")
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), true, "Techies leaves too")
+	T.eq(g.techies._noTpUntil, nil, "Techies ~1000 from Roshan: his TP is not held")
+end)
+
 T.test(
 	"TakeTurns: a healthy Bloodseeker coming in Roshan mode 2900 away: the hurt hitters wait out, no leave",
 	function()

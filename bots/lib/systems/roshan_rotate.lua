@@ -18,6 +18,8 @@
 --   [SHy-ROSH] t= <team> <hero> rosh-leave why=nobody-healthy hp= until=               (once per hero per team leave)
 --   [SHy-ROSH] t= <team> <hero> rosh-leave-walk step=start|walk|out|cap secs= moved= dist= mode= desire= action=
 --              queued= speed= stun= root= using= casting= channel= roshOn= hp= last=   (each second until out of reach)
+--   [SHy-ROSH] t= <team> <hero> rosh-leave-no-tp dist= hp= roshOn= channel=   (its TP is held within 960 of Roshan
+--              during the leave; once per hero per team leave)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank start|hold tank= dist= tankHp=hp/need secs= hitters= roshHp= list=
 --              desire= last=   (the tank's Roshan desire and its distance at the reading before, -1: none)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank skip tank= why=desire0|leaving dist= last= desire= hitters=
@@ -374,6 +376,22 @@ end
 -- mode, tag 185).
 local function LeaveWalk(Fu, unit, roshanHandle, leaveId, now)
 	local dist = GetUnitToUnitDistance(unit, roshanHandle)
+	-- No TP within Roshan's reach of a 3s channel (RoshanRotateRules.LeaveHoldsTp; headless game 304 t=2697): the TP
+	-- wrapper in ability_item_usage_generic.lua reads bot._noTpUntil. Renewed each think, so it lapses 0.5s after.
+	if Rules.LeaveHoldsTp(dist) then
+		unit._noTpUntil = math.max(unit._noTpUntil or -999, now + 0.5)
+		if unit._roshNoTpLogged ~= leaveId then
+			unit._roshNoTpLogged = leaveId
+			Log(
+				unit,
+				"rosh-leave-no-tp dist=%d hp=%.2f roshOn=%s channel=%s",
+				math.floor(dist),
+				Fu.GetHP(unit),
+				tostring(roshanHandle:GetAttackTarget() == unit),
+				tostring(unit:IsChanneling())
+			)
+		end
+	end
 	local walk, step = Rules.LeaveWalkStep(unit._roshLeaveWalk, leaveId, now, dist)
 	unit._roshLeaveWalk = walk
 	if step == nil then
