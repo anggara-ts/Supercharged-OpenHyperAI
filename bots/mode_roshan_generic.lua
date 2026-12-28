@@ -262,7 +262,7 @@ local function LogDesireChange(final)
 		end
 	end
 	RoshLog(
-		"%s desire=%.2f why=%s mode=%s dist=%d src=%s allies=%d enemies=%d held=%d fit=%s roshHp=%.2f hitting=%d",
+		"%s desire=%.2f why=%s mode=%s dist=%d src=%s allies=%d enemies=%d held=%d fit=%s roshHp=%.2f hitting=%d low=%s",
 		on and "call" or "drop",
 		final,
 		tostring(bot._roshWhy) .. (bot._roshCutWhy ~= nil and (">" .. bot._roshCutWhy) or ""),
@@ -274,7 +274,8 @@ local function LogDesireChange(final)
 		bot._roshHeld or 0,
 		tostring(bot._roshFitWhy),
 		roshHp,
-		hitting
+		hitting,
+		tostring(bot._roshLow or "-")
 	)
 end
 function GetDesire()
@@ -546,7 +547,9 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 	local missing = Fu.Utils.CountMissingEnemyHeroes and Fu.Utils.CountMissingEnemyHeroes() or 0
 	local alliesNear = Fu.GetAlliesNearLoc(roshanLocation, 1600) or {}
 	local enemiesNear = Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 1600) or {}
-	local alliesInPit = #alliesNear
+	-- Heroes too hurt for Roshan do not count (RoshanWindow.TakeStrengthCount, #87 maintainer 2026-12-28).
+	local alliesInPit =
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeStrengthCount(alliesNear, roshan)
 	local enemiesInPit = #enemiesNear
 	-- Contested pit: enemies already there in force.
 	if enemiesInPit >= 2 and enemiesInPit >= math.max(1, alliesInPit) then
@@ -1010,7 +1013,15 @@ function GetDesireHelper()
 	if require(GetScriptDirectory() .. "/lib/systems/wave_watch").HeldBy(bot) ~= nil then
 		return Ret(BOT_MODE_DESIRE_NONE, "wave-claim")
 	end
-	local alliesInPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
+	-- Heroes under 1.75 x Roshan's 3 s damage (the Slam counted) are not the take's strength (#87, the maintainer's
+	-- decision of 2026-12-28: "yes exclude bots with HP under 1.75x roshan 3s damage from power calculation"; headless 308
+	-- t=2158: a finishing call at Roshan 60% with heroes at 24-40% HP, Wisp and Techies died). bot._roshLow: their names,
+	-- for the call / drop line's low=.
+	local alliesInPit, lowNames = require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeStrengthCount(
+		Fu.GetAlliesNearLoc(roshanLocation, 1600),
+		roshan
+	)
+	bot._roshLow = lowNames
 	roshRatioNow = RoshanHpSeen()
 	local roshLow = roshRatioNow ~= nil and roshRatioNow < 0.8
 	-- Early game: no fresh pit. Only stay if Roshan is already low and allies are in it.
@@ -1040,7 +1051,11 @@ function GetDesireHelper()
 		local soloFinish = Fu.Utils.IsValidUnit(roshan) and roshan:GetHealth() <= myDps * 5
 		-- Two hitters at least (#12, game 048 29:10: two allies TP'd out and Sniper and Ringmaster were left to
 		-- finish it): allies next to Roshan, not only somewhere in the pit.
-		local alliesAtRoshan = Fu.Utils.IsValidUnit(roshan) and #(Fu.GetAlliesNearLoc(roshan:GetLocation(), 900) or {})
+		local alliesAtRoshan = Fu.Utils.IsValidUnit(roshan)
+				and require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeStrengthCount(
+					Fu.GetAlliesNearLoc(roshan:GetLocation(), 900),
+					roshan
+				)
 			or alliesInPit
 		-- Allies stepped out of his hits (their step-out, or a rotation) within FINISH_HITTER_RANGE still hit him (game
 		-- 132 t=3965: Visage dropped few-hitters at 58% while Techies and Shadow Demon had stepped out).
@@ -1063,7 +1078,10 @@ function GetDesireHelper()
 			local foesNear = #(Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 1600) or {})
 			if RoshanRules.FinishClear(roshRatioNow, foesNear) then
 				local center = Fu.Utils.IsValidUnit(roshan) and roshan:GetLocation() or roshanLocation
-				local wide = #(Fu.GetAlliesNearLoc(center, RoshanRules.FINISH_HITTER_RANGE) or {})
+				local wide = require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeStrengthCount(
+					Fu.GetAlliesNearLoc(center, RoshanRules.FINISH_HITTER_RANGE),
+					roshan
+				)
 				if wide >= 2 then
 					clearSrc = pitGroup < 2 and "safe" or "hitters"
 					clearAllies, clearFoes = wide, foesNear

@@ -293,6 +293,16 @@ function RoshanRules.StepOutRead(hp, roshDmg3s, slam)
 	local ttd = math.max(0, (hp or 0) - slam) / math.max(1, roshDmg3s / 3)
 	return (hp or 0) <= need, need, ttd
 end
+-- A hero too hurt to count in the take's strength (#87, the maintainer's decision of 2026-12-28: "yes exclude bots with
+-- HP under 1.75x roshan 3s damage from power calculation"): HP under the step-out margin (StepOutRead, the Slam
+-- counted). Headless 308 t=2155-2166: Radiant dropped Roshan (`finish-unsafe`, three enemy heroes), 3 s later called
+-- `why=finishing` at Roshan 60% with heroes at 24-40% HP (Techies 479, Wisp about 200, Magnus 0.24, Sniper 781), and
+-- Wisp and Techies died to Roshan. At 36:00 with Roshan's 3 s estimate 222 the margin is about 711: three of the four
+-- do not count, so the finish has one hitter and drops. Returns low, need.
+function RoshanRules.TooHurtForTake(hp, roshDmg3s, slam)
+	local low, need = RoshanRules.StepOutRead(hp, roshDmg3s, slam)
+	return low, need
+end
 -- The step-out's hold (game 135 t=1987: Shadow Demon stepped out at 401 HP, Roshan was unseen so no new step-out came,
 -- the 3s ended and he walked back in at 17% HP; roshDmg3s=519). After the 3s the bot stays out while its HP is still
 -- at or under the margin the step-out was made at (need), Roshan is seen or last seen under STEP_OUT_ONE_BELOW, and the

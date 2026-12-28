@@ -645,4 +645,53 @@ function RoshanWindow.TakeLocation(bot)
 end
 RoshanWindow._Tick = Tick
 
+-- The take's strength leaves out heroes too hurt for Roshan (RoshanRules.TooHurtForTake, #87, maintainer 2026-12-28).
+-- Roshan's 3 s damage on each ally (his GetEstimatedDamageToTarget while seen, else the team's last learned rate, else
+-- RoshanRules.FALLBACK_DPS), the Slam on it (its magic resistance, in his reach or not) are read at most once a second
+-- per ally and shared by the team (LOW_READ_SECONDS); each count then costs one GetHealth per hero in a list the caller
+-- already has. Returns the number of allies in list that count and the short names of the others ("-": none).
+local LOW_READ_SECONDS = 1
+local lowReads = {}
+local function RoshanReadOn(ally, roshan, now)
+	local id = ally:GetPlayerID()
+	local read = lowReads[id]
+	if read ~= nil and now >= read.at and now - read.at < LOW_READ_SECONDS then
+		return read.dmg, read.slam
+	end
+	local dmg = nil
+	local seen = roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen()
+	if seen then
+		local ok, estimate = pcall(function()
+			return roshan:GetEstimatedDamageToTarget(true, ally, 3.0, DAMAGE_TYPE_PHYSICAL)
+		end)
+		if ok and type(estimate) == "number" and estimate > 0 then
+			dmg = estimate
+		end
+	end
+	if dmg == nil then
+		dmg = 3 * (Fu.Utils.GameStates.roshDpsSeen or RoshanRules.FALLBACK_DPS)
+	end
+	local dist = seen and GetUnitToUnitDistance(ally, roshan) or nil
+	local slam = RoshanRules.SlamDamage(now / 60, ally:GetMagicResist(), dist)
+	read = read or {}
+	read.at, read.dmg, read.slam = now, dmg, slam
+	lowReads[id] = read
+	return dmg, slam
+end
+function RoshanWindow.TakeStrengthCount(list, roshan)
+	local now = DotaTime()
+	local n, low = 0, nil
+	for _, ally in ipairs(list or {}) do
+		if Fu.Utils.IsValidUnit(ally) and ally:IsAlive() then
+			local dmg, slam = RoshanReadOn(ally, roshan, now)
+			if RoshanRules.TooHurtForTake(ally:GetHealth(), dmg, slam) then
+				low = (low ~= nil and (low .. ",") or "") .. ShortName(ally)
+			else
+				n = n + 1
+			end
+		end
+	end
+	return n, low or "-"
+end
+
 return RoshanWindow

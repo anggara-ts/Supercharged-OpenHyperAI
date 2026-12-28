@@ -179,3 +179,19 @@ T.test("Roshan's target steps out at 3 s even with another out; the Slam counts 
 	T.eq(R.SlamDamage(36, 0.25, 600), 0, "out of his reach: no Slam")
 	T.near(R.SlamDamage(0, nil, nil), 70, 0.01, "at 0:00 the base 70, resistance not read")
 end)
+
+-- #87, the maintainer's decision of 2026-12-28 ("yes exclude bots with HP under 1.75x roshan 3s damage from power
+-- calculation"). Headless 308 t=2158-2159: `call desire=0.92 why=finishing ... allies=4 enemies=2 roshHp=0.60` with
+-- Techies at 479 HP, Wisp at 0.10-0.25, Magnus at 0.24 and Sniper at 781; Roshan's 3 s estimate on Techies read 222,
+-- and Wisp and Techies died to him.
+T.test("heroes under 1.75 x Roshan's 3 s damage are not the take's strength (headless 308 t=2158)", function()
+	local R = rules()
+	local slam = R.SlamDamage(2158 / 60, 0.25, 150)
+	local low, need = R.TooHurtForTake(479, 222, slam)
+	T.ok(low, "Techies 479 HP does not count")
+	T.ok(need > 700 and need < 715, "margin 222 x 1.75 + one Slam, about 711")
+	T.ok(R.TooHurtForTake(200, 222, slam), "Wisp does not count")
+	T.ok(not R.TooHurtForTake(781, 222, slam), "Sniper 781 HP counts")
+	T.ok(not R.TooHurtForTake(479, 222, 0), "out of the Slam's reach: 222 x 1.75 = 389, Techies counts")
+	T.ok(R.TooHurtForTake(388, 222, 0), "under 389 he does not")
+end)
