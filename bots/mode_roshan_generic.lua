@@ -440,7 +440,9 @@ local function LogFinishClear(src, allies, foes)
 	RoshLog("finish-clear src=%s allies=%d foes=%d roshHp=%.2f", src, allies or 0, foes or 0, roshRatioNow or -1)
 end
 -- Safe to start/continue Roshan: numbers + pit not contested. Returns ok, why.
-local function IsRoshanEngageSafe(roshanLocation, finishing)
+-- orderTake: a human's Roshan order runs for this bot, or its take was committed under one (RoshanOrderRules.OrderTake,
+-- #306 live game 314): the bots' own numbers rule does not drop it (why=order>even(4v5), logged order-numbers src=).
+local function IsRoshanEngageSafe(roshanLocation, finishing, orderTake, src)
 	if roshanLocation == nil then
 		return false, "no-pit"
 	end
@@ -497,7 +499,15 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 		return false, string.format("pit-held(%d)", remembered)
 	end
 	-- Fresh take: need a real numbers edge or missing enemies — never full 5v5.
-	return FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
+	local numbersOk, numbersWhy = FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
+	if not numbersOk and orderTake then
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		if OrderRules.OrderSkips(orderTake, numbersWhy) then
+			OrderRules.Log(bot, numbersWhy, src, orderTake)
+			return true, "order>" .. tostring(numbersWhy)
+		end
+	end
+	return numbersOk, numbersWhy
 end
 -- Roshan's damage per second on `ally`: his own estimate when he can be seen (learned for later), else the last
 -- learned value, else RoshanRules.FALLBACK_DPS (measured from the step-out lines).
@@ -875,7 +885,8 @@ function GetDesireHelper()
 		return Ret(BOT_MODE_DESIRE_NONE, "base-threat")
 	end
 	-- The human's Roshan call (#222, bots/lib/systems/human_orders.lua). A Roshan ping the team agreed with (the request
-	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit, as
+	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit (no
+	-- enemies there now or lately; the bots' own numbers rule is not asked again, roshan_order_rules.lua), as
 	-- before; an insisted ping, `!rosh` or his yes to the bots' question is a forced order: it goes when the living
 	-- team's power passed when it started (human_orders.lua RoshanPower, refused `too-weak-roshan` at once otherwise),
 	-- and the commit fit at the pit still decides the take (#306). Before the early-game and window checks below.
@@ -888,7 +899,12 @@ function GetDesireHelper()
 	if isRoshanAlive or HumanOrders.RoshanMaybeUp() then
 		roshCall, roshOrderDesire = HumanOrders.RoshCalled(bot)
 	end
-	if roshCall == "order" or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false) then
+	-- An agreed ping is held to its own checks and the power read, not to the bots' numbers rule (#306 live game 314
+	-- t=2495: committed 4/4, dropped even(4v5) in the same second; roshan_order_rules.lua).
+	if
+		roshCall == "order"
+		or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false, "ping", "desire")
+	then
 		-- A ping that joins the bots' own running gather (#306) does not lower it from the team call's 0.96 to the
 		-- request's 0.75, under a 0.80 push.
 		if roshCall == "ping" and type(roshOrderDesire) == "number" and bot:GetActiveMode() == BOT_MODE_ROSHAN then
@@ -1054,12 +1070,19 @@ function GetDesireHelper()
 			return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
 		end
 	end
-	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
+	-- A take committed under a human's Roshan order whose order has since ended (an ask order lasts 25 s) keeps going
+	-- past the numbers rule (#306 live game 314, roshan_order_rules.lua): "commit", else false.
+	local orderCommit = committedNow and bot._roshOrderCommit == true and "commit" or false
+	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3, orderCommit, "take")
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
 	end
 	if alliesAlive < contestingEnemies then
-		return Ret(BOT_ACTION_DESIRE_NONE, "outnumbered")
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		if not OrderRules.OrderSkips(orderCommit, "outnumbered") then
+			return Ret(BOT_ACTION_DESIRE_NONE, "outnumbered")
+		end
+		OrderRules.Log(bot, string.format("outnumbered(%dv%d)", alliesAlive, contestingEnemies), "take", orderCommit)
 	end
 	-- A take that only works because of a kill has to fit in that kill's window. Once the
 	-- group has committed at the rally, finish the walk in.
@@ -1323,7 +1346,14 @@ function Think()
 	-- Roshan unseen after a low reading (all hitters stepped out, game 135 t=1990): still finishing, not a new take.
 	local keepTake = RoshanRotate.KeepTake(Fu, bot, roshan, roshanLocation)
 	finishing = finishing or keepTake
-	local safe = IsRoshanEngageSafe(roshanLocation, finishing)
+	-- A human's Roshan order for this bot, or the take it committed under one (#306 live game 314,
+	-- roshan_order_rules.lua): the numbers rule does not stop the gather or the commit. The commit's flag ends with it.
+	local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+	if bot._roshCommitUntil == nil or DotaTime() >= bot._roshCommitUntil then
+		bot._roshOrderCommit = nil
+	end
+	local thinkOrder = OrderRules.OrderTake(bot._roshWhy, bot._roshOrderCommit, bot._roshCommitUntil, DotaTime())
+	local safe = IsRoshanEngageSafe(roshanLocation, finishing, thinkOrder, "think")
 	local function MoveToPit()
 		bot:Action_MoveToLocation(roshanLocation)
 	end
@@ -1659,6 +1689,11 @@ function Think()
 		RoshLog
 	)
 	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
+	-- A commit (its own or the team's) while a human's Roshan order runs for this bot: the take keeps the order's
+	-- numbers after the order times out (roshan_order_rules.lua; cleared above when the commit ends).
+	if committed and (thinkOrder == "ping" or thinkOrder == "order") then
+		bot._roshOrderCommit = true
+	end
 	-- A short wait lets allies switch into the call. After that, the minimum group goes
 	-- in as soon as nobody else is still walking. The old flat 22s wait was where kill
 	-- windows ran out and the whole group walked away again.
@@ -1728,6 +1763,9 @@ function Think()
 		local fresh = not committed
 		bot._roshCommitUntil = now + 25
 		committed = true
+		if thinkOrder == "ping" or thinkOrder == "order" then
+			bot._roshOrderCommit = true
+		end
 		if fresh then
 			-- The pit this commit was made at (RoshanWindow.TakeLocation, #12 game 105 fix A.1): the take keeps it while
 			-- Roshan is not seen, until the commit ends.
@@ -1759,7 +1797,7 @@ function Think()
 	local ready = safe and (committed or full or arrived or windowTight or capped)
 	if not ready and now >= (bot._roshGatherLogAt or -999) then
 		bot._roshGatherLogAt = now + 5
-		local _, safeWhy = IsRoshanEngageSafe(roshanLocation, finishing)
+		local _, safeWhy = IsRoshanEngageSafe(roshanLocation, finishing, thinkOrder, "think")
 		RoshLog(
 			"gather grouped=%d/%d min=%d pending=%d elapsed=%.0f safe=%s window=%s declined=%s",
 			grouped,
