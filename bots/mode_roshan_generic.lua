@@ -1070,10 +1070,13 @@ function GetDesireHelper()
 			return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
 		end
 	end
+	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
 	-- A take committed under a human's Roshan order whose order has since ended (an ask order lasts 25 s) keeps going
 	-- past the numbers rule (#306 live game 314, roshan_order_rules.lua): "commit", else false.
 	local orderCommit = committedNow and bot._roshOrderCommit == true and "commit" or false
-	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3, orderCommit, "take")
+	if not safeTake and orderCommit then
+		safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3, orderCommit, "take")
+	end
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
 	end
