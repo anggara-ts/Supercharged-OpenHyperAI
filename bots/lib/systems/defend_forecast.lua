@@ -127,9 +127,9 @@ local SKIP_HOLD = 10
 local RELEASE_MODES = { [BotMode.Retreat] = true, [BotMode.Roshan] = true }
 local FIGHT_MODES = { [BotMode.Attack] = true, [BotMode.DefendAlly] = true }
 local RELEASE_NEAR = 1600
--- A released bot is not picked again for this long (its mode often flickers: game 130, Visage's FLIP line
--- defend_tower_mid > attack > defend_tower_mid within 4s).
-local RELEASE_HOLD = 6
+-- A released bot is not picked again for Rules.RELEASE_HOLD seconds (its mode often flickers: game 130, Visage's FLIP
+-- line defend_tower_mid > attack > defend_tower_mid within 4s).
+local RELEASE_HOLD = Rules.RELEASE_HOLD
 -- A lone pick's team-objective modes (Rules.LoneObjectivePool): Roshan, and the Tormentor (mode_assemble_with_humans,
 -- BOT_MODE_ASSEMBLE_WITH_HUMANS 15; game 276 t=1712 doing-tormentor in mode=assemble_with_humans).
 local OBJECTIVE_MODES = { [BotMode.Roshan] = true, [BOT_MODE_ASSEMBLE_WITH_HUMANS or 15] = true }
@@ -2179,6 +2179,9 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				sentLane = (act ~= nil and Rules.IsSent(act.act)) and act.lane or nil,
 				hp = active and Fu.GetHP(member) or nil,
 				there = active and (tpIn + atSpotCount - (atSpot[member:GetPlayerID()] and 1 or 0)) or nil,
+				-- Game 283: a bot in its retreat yield (an outnumbered end) gets no keep (LoneKeep): not named
+				-- (Rules.LonePool, yield= on the line).
+				yielding = member._loneYield ~= nil and now < member._loneYield.untilAt,
 				-- Game 276: a live Roshan call (mode_roshan_generic.lua publishes the bot's desire each think, as
 				-- push.lua reads it) or the Roshan / Tormentor mode (Rules.LoneObjectivePool).
 				committed = now - (member._roshDesireAt or -999) <= 1
@@ -2219,13 +2222,14 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 			list, skipped.objective = Rules.LoneObjectivePool(list, held)
 		end
 		local poolText = string.format(
-			" pool=%s assigned=%d sent=%d hurt=%d there=%d objective=%d%s",
+			" pool=%s assigned=%d sent=%d hurt=%d there=%d objective=%d yield=%d%s",
 			poolKind,
 			skipped.assigned,
 			skipped.sent,
 			skipped.hurt,
 			skipped.there,
 			skipped.objective,
+			skipped.yield or 0,
 			heldText
 		)
 		-- The spot rim's bots (pick=rim): the assignment keeps and TPs them; the pick only names the nearest, with no
@@ -2426,6 +2430,8 @@ function LonePickRead(bot, loc, positions, tag, assignment, rimKey)
 				.. skipped.there
 				.. "|"
 				.. skipped.objective
+				.. "|"
+				.. (skipped.yield or 0)
 			if cached == nil or cached.logKey ~= logKey then
 				LoneLine(
 					st,

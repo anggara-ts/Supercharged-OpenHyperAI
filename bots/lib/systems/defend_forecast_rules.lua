@@ -403,6 +403,16 @@ function DefendForecastRules.Churn(times, window)
 	return most
 end
 
+-- A bot released from its send (forecast-act drop=release:<why>: retreat, Roshan, a fight far from the tower, a
+-- refused lift) is not sent again for RELEASE_HOLD seconds. It was 6 s (game 130: Visage's mode flickered for 4 s),
+-- and that let a send / release pair repeat inside one CHURN_WINDOW: all four churn=4 forecast-ends of games 256-283
+-- were one bot sent, released, sent again 6 s later in the same state, and released again (game 260 dire bot T1,
+-- Primal Beast t=641 / 642 Retreat / 648 / 650 refused; game 266 dire mid T1, Bloodseeker t=1129 / 1130 fight-far /
+-- 1136 / 1138 fight-far; game 272 top T1, Techies t=912 / 913 fight-far / 919 / 922 refused, and bot T2, Terrorblade
+-- t=3543 / 3545 fight-far / 3551 / 3553 refused). Held for the whole window, the next send is the window's third
+-- change at most.
+DefendForecastRules.RELEASE_HOLD = DefendForecastRules.CHURN_WINDOW
+
 -- Lone pick stickiness (game 130, radiant t=2377-2404: the pick changed eight times, earth_spirit, visage,
 -- earth_spirit, visage, lina, ...). The bot picked last stays picked while it can still come and arrives within
 -- LONE_KEEP seconds of the new best.
@@ -478,8 +488,9 @@ end
 -- base-assigned-other) and he never came.
 -- entries: { rim = the bot's base rim (a lane, "base", or nil: none), sentLane = the lane of its live forecast send
 -- (pre-defend / split; nil: not sent), hp = HP ratio, there = other allies within 2500 of the spot or teleporting to
--- it }. rimKey: the spot's rim (its lane, or "base" at the Ancient); active: the base assignment is on. Returns the
--- entries the pick may choose from, their kind and the counts left out { assigned, sent, hurt, there }:
+-- it, yielding = it yields to its retreat after a lone pick ended outnumbered: bot._loneYield }. rimKey: the spot's
+-- rim (its lane, or "base" at the Ancient); active: the base assignment is on. Returns the entries the pick may choose
+-- from, their kind and the counts left out { assigned, sent, hurt, there, yield }:
 --   "rim"   (active) the spot's own rim has bots: those. The assignment answers these creeps; the pick names the
 --           nearest.
 --   "free"  (active) bots with no rim, not sent to another lane by the forecast, at LONE_FREE_HP or more (the base
@@ -487,10 +498,14 @@ end
 --           pick only for a bot with no other ally there (others == 0), so a far bot named while one ally stands at
 --           the spot could never come. A free pick keeps its desire through the assignment's cut (why=hg-lone).
 --   "all"   (no base assignment) every bot not sent to another lane.
+-- In "free" and "all" a yielding bot is left out too (game 283, radiant spot -5712,-4864 t=3487-3497: Techies ended
+-- outnumbered at t=3492 and Magnus at t=3493, each then=retreat, and the pick went magnataur > techies > magnataur >
+-- techies in 7 s; DefendForecast.LoneKeep gives a yielding bot no keep, so the named bot could not come). The rim's own
+-- bots stay: the assignment holds them, and the yield does not cut an assigned read.
 -- Unlike the busy filter there is no fallback: a bot the assignment or the forecast holds elsewhere is never named.
 DefendForecastRules.LONE_FREE_HP = 0.3
 function DefendForecastRules.LonePool(entries, rimKey, active)
-	local skipped = { assigned = 0, sent = 0, hurt = 0, there = 0 }
+	local skipped = { assigned = 0, sent = 0, hurt = 0, there = 0, yield = 0 }
 	if active then
 		local own = {}
 		for _, entry in ipairs(entries) do
@@ -508,6 +523,8 @@ function DefendForecastRules.LonePool(entries, rimKey, active)
 			skipped.assigned = skipped.assigned + 1
 		elseif entry.sentLane ~= nil and entry.sentLane ~= rimKey then
 			skipped.sent = skipped.sent + 1
+		elseif entry.yielding then
+			skipped.yield = skipped.yield + 1
 		elseif active and (entry.hp or 1) < DefendForecastRules.LONE_FREE_HP then
 			skipped.hurt = skipped.hurt + 1
 		elseif active and (entry.there or 0) > 0 then

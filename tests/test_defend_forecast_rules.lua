@@ -311,6 +311,12 @@ T.test("churn and lone pick: game 130's changes counted per 10s; the lone pick s
 	-- Trade switches over 20s: four 6s apart (the minimum time) count 4; the fifth second's window drops the first.
 	T.eq(R.Churn({ 100, 106, 112, 118 }, R.TRADE_CHURN_WINDOW), 4)
 	T.eq(R.Churn({ 100, 106, 121 }, R.TRADE_CHURN_WINDOW), 2)
+	-- Games 260, 266, 272: send, release, send again after the old 6 s hold, release: churn=4 (over the bound of 3).
+	T.eq(R.Churn({ 1129, 1130, 1136, 1138 }), 4, "game 266 Bloodseeker under the old hold")
+	-- The hold now covers the window: the earliest re-send after a release one second after the send, and its own
+	-- release, count 2 in any 10 s.
+	T.ok(R.RELEASE_HOLD >= R.CHURN_WINDOW, "the release hold covers the churn window")
+	T.eq(R.Churn({ 1129, 1130, 1130 + R.RELEASE_HOLD, 1131 + R.RELEASE_HOLD }), 2)
 	-- Radiant t=2377-2384: earth_spirit (27) then visage (20) then earth_spirit again: visage stays within 5s.
 	T.eq(R.KeepLone(20, 17), true)
 	T.eq(R.KeepLone(27, 20), false, "7s behind: the new best goes")
@@ -1101,6 +1107,26 @@ T.test("lone pick (night 12-23 fix): only bots the base assignment and the forec
 	-- No base assignment: there= is not read (the old pool).
 	pool = R.LonePool({ { id = "lion", there = 2 } }, 3, false)
 	T.eq(ids(pool), "lion")
+	-- Game 283 t=3492-3494: Techies ended outnumbered and yields to his retreat; Magnus is free. Only Magnus.
+	pool, kind, skipped = R.LonePool({
+		{ id = "techies", hp = 1, there = 0, yielding = true },
+		{ id = "magnataur", hp = 1, there = 0 },
+	}, 3, true)
+	T.eq(kind, "free")
+	T.eq(ids(pool), "magnataur")
+	T.eq(skipped.yield, 1)
+	-- Both yield: nobody (pick=none), not the old swap between the two.
+	pool, kind, skipped = R.LonePool({
+		{ id = "techies", hp = 1, yielding = true },
+		{ id = "magnataur", hp = 1, yielding = true },
+	}, 3, false)
+	T.eq(kind, "all")
+	T.eq(#pool, 0)
+	T.eq(skipped.yield, 2)
+	-- A rim's own bot stays named while it yields: the assignment holds it.
+	pool, kind = R.LonePool({ { id = "techies", rim = 3, hp = 1, yielding = true } }, 3, true)
+	T.eq(kind, "rim")
+	T.eq(ids(pool), "techies")
 end)
 
 T.test("hold-only spot (game 212 fix): out of the group's reach from the send on", function()

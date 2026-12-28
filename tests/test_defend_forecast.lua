@@ -726,6 +726,37 @@ T.test("lone pick (game 276 fix): a bot at the Tormentor is named only when nobo
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
 
+T.test("lone pick (game 283 fix): a bot that yields to its retreat is not named", function()
+	-- Radiant t=3492-3497: Techies and Magnus each ended outnumbered (then=retreat) and the spot's pick swapped between
+	-- them; LoneKeep gives a yielding bot no keep, so neither could come.
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	for i, unit in ipairs(units) do
+		unit._items[15] = nil
+		unit._loc = Vector(at.x - 9000 - 100 * i, at.y, 0)
+	end
+	units[1]._loc = Vector(at.x - 1000, at.y, 0)
+	units[2]._loc = Vector(at.x - 3000, at.y, 0)
+	units[1]._loneYield = { lane = LANE_MID, untilAt = Stub.time + 5, logAt = -999 }
+	local function picked()
+		local who = nil
+		for _, unit in ipairs(units) do
+			if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps") then
+				who = unit
+			end
+		end
+		return who
+	end
+	T.eq(picked(), units[2], "the nearest bot yields: the next one is named")
+	T.ok(string.find(lines("lone-pick")[1], "yield=1", 1, true), lines("lone-pick")[1])
+	-- The yield over and the last pick stale (over LONE_STALE): the nearest is named again.
+	local R = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
+	Stub.time = Stub.time + R.LONE_STALE + 1
+	T.eq(picked(), units[1], "after the yield")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
 T.test("lone pick (game 276 fix): a pick whose TP went unused is read again at once, once per 20 s", function()
 	local g = setup()
 	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
