@@ -687,7 +687,22 @@ TormentorRules.CLOCK_HOLDS = {
 	busy_allies = true,
 	-- Defend first (TormentorRules.DefendFirstWhy, maintainer 2026-12-24).
 	defend_first = true,
+	-- The not-ready wait of a call that is on (levels, damage, allies alive, the human's word: TormentorRules.NotReadyWhy;
+	-- it restarts the acks like the others). Game 301: Invoker's call waited at not-ready why=allies with allies dead.
+	state_false_or_conditions_unmet = true,
 }
+
+-- Where a call's clock counts from (#495, game 301): the call's first "go" (wentAt: the first frame the mode returned
+-- do_tormentor, past every start wait), or the call start (callAt) while it has not gone. A call that waited for busy
+-- and dead allies from t=2212 set off at t=2347 and timed out at t=2351 on the old clock (clock=ally callSecs=139
+-- atSpotSecs=-1 held=36). A call that never goes still ends at CLOCK_CAP from its start; one that went gets the walk and
+-- the 60 s, and CLOCK_CAP from the go.
+function TormentorRules.ClockFrom(callAt, wentAt)
+	if wentAt ~= nil and wentAt > (callAt or 0) then
+		return wentAt
+	end
+	return callAt
+end
 
 -- When the timeout's seconds start, and which clock that is ("arrived", "walk", "ally" or "cap"). callAt: the bot's call
 -- start (> 0); walkEta: its walk time read at the call (nil: 0); arrivedAt: its first arrival (nil: not yet); held:

@@ -407,6 +407,19 @@ function GetDesireHelper()
 				bot._tormentorScoutBy = nil
 			end
 		else
+			-- A sighting turned the call on (X.IsTormentorAlive: a bot within 350 sees it), not a guess or an ally's
+			-- state: [SHy-TORMENTOR] seen-alive (game 301 t=2329: Primal Beast's look started Dire's call with no line).
+			if bot.tormentor_state ~= true then
+				pcall(
+					print,
+					string.format(
+						"[SHy-TORMENTOR] t=%.0f %s seen-alive dist=%.0f",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						GetUnitToLocationDistance(bot, tormentorLocation)
+					)
+				)
+			end
 			bot.tormentor_state = true
 		end
 	else
@@ -463,7 +476,7 @@ function GetDesireHelper()
 			pcall(
 				print,
 				string.format(
-					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout team=%s tormentorHp=%.2f retry-after=90s killTime=%s clock=%s callSecs=%.0f atSpotSecs=%.0f held=%.0f eta=%.0f dist=%.0f",
+					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout team=%s tormentorHp=%.2f retry-after=90s killTime=%s clock=%s callSecs=%.0f atSpotSecs=%.0f held=%.0f eta=%.0f dist=%.0f wentSecs=%.0f",
 					DotaTime(),
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 					forTeam and "yes" or "no",
@@ -474,7 +487,8 @@ function GetDesireHelper()
 					clock.arrivedAt ~= nil and DotaTime() - clock.arrivedAt or -1,
 					clock.held or 0,
 					clock.eta or -1,
-					GetUnitToLocationDistance(bot, tormentorLocation)
+					GetUnitToLocationDistance(bot, tormentorLocation),
+					clock.wentAt ~= nil and DotaTime() - clock.wentAt or -1
 				)
 			)
 			return BOT_MODE_DESIRE_NONE, "tormentor_timeout"
@@ -1826,7 +1840,17 @@ function X.TrackClock(reason)
 		clock.key = tormentorStartTime
 		clock.eta = ObjectiveTravel.Eta(bot, tormentorWaitingLocation)
 		clock.arrivedAt, clock.held, clock.tickAt, clock.saw, clock.emptySince = nil, 0, now, false, nil
+		clock.wentAt = nil
 	end
+	-- The call goes (the first do_tormentor of this call: the start waits are over): its clock starts here, with the
+	-- walk read again (TakeRules.ClockFrom, game 301: a call that waited 135 s for busy and dead allies timed out 4 s
+	-- after the bots set off, `give-up why=timeout clock=ally callSecs=139 atSpotSecs=-1`). Seconds held before it do
+	-- not count either.
+	if reason == "do_tormentor" and clock.wentAt == nil then
+		clock.wentAt, clock.held = now, 0
+		clock.eta = ObjectiveTravel.Eta(bot, tormentorWaitingLocation)
+	end
+	local clockFrom = X.TakeRules.ClockFrom(clock.key, clock.wentAt)
 	-- One frame's step, at most 1s (a dead bot runs no GetDesire, so its dead time is not counted as held).
 	local step = math.min(math.max(now - clock.tickAt, 0), 1)
 	clock.tickAt = now
@@ -1850,7 +1874,7 @@ function X.TrackClock(reason)
 		clock.held = clock.held + step
 	end
 	local timeout = X.Rules.TIMEOUT_SECONDS
-	bot.tormentor_due_at = X.TakeRules.TimeoutStart(clock.key, clock.eta, clock.arrivedAt, clock.held, timeout)
+	bot.tormentor_due_at = X.TakeRules.TimeoutStart(clockFrom, clock.eta, clock.arrivedAt, clock.held, timeout)
 	local allyDue = nil
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
@@ -1859,7 +1883,7 @@ function X.TrackClock(reason)
 		end
 	end
 	clock.start, clock.why =
-		X.TakeRules.TimeoutStart(clock.key, clock.eta, clock.arrivedAt, clock.held, timeout, allyDue)
+		X.TakeRules.TimeoutStart(clockFrom, clock.eta, clock.arrivedAt, clock.held, timeout, allyDue)
 	X.CheckEmpty(clock, now)
 end
 -- The timeout's start for this bot's call (X.TrackClock); the call start itself before the first read.
