@@ -5,7 +5,24 @@
 -- hero damage). Earth Spirit, at 34% and falling, had just been hit, so the charge went to the healthier Disruptor.
 -- Now: compare HP as a fraction, and keep the charge while the neediest ally waits out his 3.1s, unless the other
 -- ally is nearly as low.
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+
 local UrnRules = {}
+
+-- #15: the cast range of the Urn family, from the generated game values (scripts/npc/items.txt:
+-- item_urn_of_shadows AbilityCastRange 750, item_spirit_vessel AbilityCastRange 750,
+-- item_essence_distiller AbilityCastRange 850). The rule used 950 for all three, so a bot started a cast from up to
+-- 200 too far and walked in. Fallback when the table has no entry: these values.
+UrnRules.CAST_RANGE_FALLBACK = {
+	item_urn_of_shadows = 750,
+	item_spirit_vessel = 750,
+	item_essence_distiller = 850,
+}
+
+-- The base cast range of an Urn family item (Aether Lens not included; the caller adds its bonus).
+function UrnRules.CastRange(itemName)
+	return GameValues.ItemCastRange(itemName) or UrnRules.CAST_RANGE_FALLBACK[itemName] or 750
+end
 
 -- Hold the charge for a waiting ally under this HP fraction...
 UrnRules.HOLD_UNDER = 0.5
