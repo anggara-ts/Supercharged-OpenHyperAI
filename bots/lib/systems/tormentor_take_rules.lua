@@ -641,6 +641,44 @@ function TormentorRules.TakeJudge(sawIt, dist)
 	return sawIt == true and (dist or math.huge) <= TormentorRules.TAKE_JUDGE_RADIUS
 end
 
+-- A failed take (#495, game 303): ours stopped hitting it (TakeOutcome "drop": no hit for TAKEN_WINDOW, and it was
+-- not taken) after one of the heroes who hit it died, or with most of them under FAILED_HP. Game 303 t=1735: four
+-- Radiant heroes at level 13 hit it, Techies died to it at t=1743 with no enemy near, three were at 0.24-0.49
+-- (`[SHy-RETREAT] tormentor-exempt-off` 1740-1741), and the call went on: at t=1755 it aimed at the next corner and
+-- three TP'd for it. Its health says nothing (the 1 HP behind the shield, above), and a death or a hurt team alone is
+-- no failure: game 280 t=2161, Wisp died at the spot and the take ended 3 s later (`taken secs=13`); games 265, 280
+-- and 294 had most attackers under 0.5 in the seconds before `taken`. Only the stop tells them apart. hitters: our
+-- heroes who hit it in this take; hurt: those alive under FAILED_HP; dead: those dead now. FAILED_HP: the retreat's
+-- line for a bot out of the Tormentor fight (mode_retreat_generic.lua, `tormentor-exempt-off` at hp < 0.5). Returns
+-- "death", "hurt" or nil.
+TormentorRules.FAILED_HP = 0.5
+function TormentorRules.TakeFailed(outcome, hitters, hurt, dead)
+	if outcome ~= "drop" or (hitters or 0) < 1 then
+		return nil
+	end
+	if (dead or 0) >= 1 then
+		return "death"
+	end
+	if 2 * (hurt or 0) > hitters then
+		return "hurt"
+	end
+	return nil
+end
+
+-- No TP for the Tormentor to a corner the call leaves before the bot is there (#495, game 303). The call aims at the
+-- next corner once it moves within GatherRules.NEXT_CORNER seconds (GatherRules.Aim), so a TP to the corner it is in
+-- has to land with that much time left. Game 303 t=1790-1797: Invoker, Wisp and Sniper used TP scrolls to the top
+-- corner 10 s before it moved to the bottom (the TP-scroll rule read the time of day, not the call's corner; the call
+-- had aimed at the bottom since t=1755), and Invoker TP'd again to the bottom at t=1806. aimHalf: the call's corner
+-- ("day" / "night"; nil: no call read, allowed); arriveSecs: the bot's travel time (ObjectiveTravel.Best); stays: the
+-- Tormentor stays where they hit it (X.AimCorner).
+function TormentorRules.TpCornerOk(aimHalf, now, arriveSecs, stays)
+	if stays or aimHalf == nil or aimHalf ~= GatherRules.Half(now) then
+		return true
+	end
+	return (arriveSecs or 0) <= GatherRules.CornerLeft(now) - GatherRules.NEXT_CORNER
+end
+
 -- Is a take under way? Ours hit it within TAKEN_WINDOW, and for at most TAKE_SECONDS: its shield grows back all the
 -- time, so a team that is too weak would hit it forever (a choice). Then no timeout ends the call, nobody leaves for
 -- the next corner, and the others hit on when somebody leaves the group.

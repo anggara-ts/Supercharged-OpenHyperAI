@@ -16,6 +16,7 @@
 --   [SHy-TORMENTOR] t= <hero> tp-cancel-result stopped=yes|no after=   0.5 s after the cancel
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+local GatherRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
 
 local M = {}
 
@@ -54,6 +55,23 @@ function M.HoldLogDue(bot, why, now)
 	end
 	stamps[why] = now + 10
 	return true
+end
+
+-- The call's corner (#495, game 303): X.AimCorner in the mode publishes it on the bot every GetDesire
+-- (bot._tormentorHalf "day" / "night", bot._tormentorStays: they hit it there). The TP-scroll rule reads the spot from
+-- it, not from the time of day, so both TP paths go to the corner the call aims at.
+function M.Spot(bot)
+	return Fu.GetTormentorLocation(GetTeam(), bot._tormentorHalf)
+end
+
+-- The TP waits when the call leaves that corner before the bot can be there (Rules.TpCornerOk): returns the seconds
+-- until it moves, or nil to TP. eta: the bot's travel time (ObjectiveTravel.Best). Both paths log the wait as
+-- `[SHy-TORMENTOR] tp-hold why=corner left= eta= via=item|travel` (HoldLogDue).
+function M.CornerHold(bot, now, eta)
+	if Rules.TpCornerOk(bot._tormentorHalf, now, eta, bot._tormentorStays == true) then
+		return nil
+	end
+	return GatherRules.CornerLeft(now)
 end
 
 local function Clear(bot)

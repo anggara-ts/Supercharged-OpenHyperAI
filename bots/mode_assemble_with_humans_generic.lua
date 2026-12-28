@@ -165,6 +165,9 @@ function GetDesireHelper()
 				end
 				if Fu.IsTormentor(member:GetAttackTarget()) and Fu.IsAttacking(member) then
 					alliesAttackingTormentor = alliesAttackingTormentor + 1
+					-- Who hit it in this take, for a failed one (X.FailedTake): on the hero, so a teammate sees it
+					-- once this one is dead.
+					member._tormentorHitAt = DotaTime()
 				end
 				if member.tormentor_team_healthy == nil then
 					member.tormentor_team_healthy = false
@@ -1023,6 +1026,26 @@ function X.TravelGo(loc)
 	if not X.TpOk() then
 		return false
 	end
+	-- Not to a corner the call leaves before the bot is there (TormentorTp.CornerHold, game 303); a walk goes on.
+	local okBest, eta, travelHow = pcall(ObjectiveTravel.Best, bot, loc)
+	if okBest and travelHow ~= "walk" and type(eta) == "number" then
+		local left = X.TormentorTp.CornerHold(bot, DotaTime(), eta)
+		if left ~= nil then
+			if X.TormentorTp.HoldLogDue(bot, "corner", DotaTime()) then
+				pcall(
+					print,
+					string.format(
+						"[SHy-TORMENTOR] t=%.0f %s tp-hold why=corner left=%.0f eta=%.0f via=travel",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						left,
+						eta
+					)
+				)
+			end
+			return false
+		end
+	end
 	local went, how = ObjectiveTravel.Go(bot, loc, "tormentor")
 	if went and how == "tp" and bot.tormentor_state == true then
 		X.TormentorTp.Stamp(bot)
@@ -1381,6 +1404,8 @@ function X.AimCorner()
 		end
 	end
 	X.half, X.early = half, early
+	-- For the TP-scroll rule (TormentorTp.Spot / CornerHold, game 303): the call's corner, not the time of day's.
+	bot._tormentorHalf, bot._tormentorStays = half, stays
 	X.settled = not early and X.Rules.HALF_SECONDS - left >= X.TakeRules.SETTLE
 	tormentorLocation = Fu.GetTormentorLocation(team, half)
 	tormentorWaitingLocation = Fu.GetTormentorWaitingLocation(team, half)
@@ -1814,9 +1839,66 @@ function X.TrackTake()
 		bot.tormentor_taken_at, bot.tormentor_kill_time = now, now
 		bot.tormentor_state, bot.tormentor_team_healthy = false, false
 	end
+	if outcome == "drop" then
+		X.FailedTake(now)
+	end
 	if outcome == "taken" or outcome == "drop" then
 		X.takeUnit, X.hitAt, X.hitSince = nil, nil, nil
 	end
+end
+-- The take stopped after a death or with most of ours hurt (TakeRules.TakeFailed, #495 game 303): the team gives up
+-- the call and retries after TormentorRules.RetrySeconds, like a declined gather (the kill time stays). Not when a
+-- human is at the spot (they decide), and not when somebody logged it taken. The hitters are the heroes stamped in
+-- GetDesireHelper since this take's first hit; a dead one counts through a teammate's read. Log (once per team: the
+-- call is off for the others after it):
+-- [SHy-TORMENTOR] give-up why=failed-take by=death|hurt hitters= hurt= dead= secs= retry-after=
+function X.FailedTake(now)
+	if bot.tormentor_state ~= true or X.hitSince == nil or (X.humansNear or 0) >= 1 then
+		return
+	end
+	local hitters, hurt, dead = 0, 0, 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil then
+			if (member.tormentor_taken_at or -999) > now - 60 then
+				return
+			end
+			if (member._tormentorHitAt or -math.huge) >= X.hitSince then
+				hitters = hitters + 1
+				if not member:IsAlive() then
+					dead = dead + 1
+				elseif Fu.GetHP(member) < X.TakeRules.FAILED_HP then
+					hurt = hurt + 1
+				end
+			end
+		end
+	end
+	local why = X.TakeRules.TakeFailed("drop", hitters, hurt, dead)
+	if why == nil then
+		return
+	end
+	local lastLen = bot.tormentor_retry_len
+	local lastAt = bot.tormentor_retry_at ~= nil and lastLen ~= nil and bot.tormentor_retry_at - lastLen or nil
+	local retry = X.Rules.RetrySeconds(lastAt, lastLen, now)
+	X.EndTeamCall(now + retry, retry)
+	tormentorCooldownUntil = now + retry
+	tormentorStartTime = 0
+	canDoTormentor = false
+	X.RestartAcks()
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s give-up why=failed-take by=%s hitters=%d hurt=%d dead=%d secs=%.0f retry-after=%ds",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			hitters,
+			hurt,
+			dead,
+			now - X.hitSince,
+			retry
+		)
+	)
 end
 -- The call's timeout clock (#495, game 242; TakeRules.TimeoutStart). This bot's due time: its first arrival at the
 -- gather, or before it the time it should have arrived (its call start plus its walk time read once at the call), plus

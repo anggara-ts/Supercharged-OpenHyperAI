@@ -1436,3 +1436,124 @@ T.test("tormentor rules: a call's clock counts from its first go, not from its s
 		"the not-ready wait stays unheld: before the go it no longer counts anyway"
 	)
 end)
+
+T.test("tormentor rules: a take that stops after a death or with most of ours hurt failed (game 303)", function()
+	local _, R = load()
+	-- Game 303 t=1743: four hit it, Techies died, three were under 0.5; then nobody hit it.
+	T.eq(R.TakeFailed("drop", 4, 3, 1), "death", "the stop after Techies' death")
+	T.eq(R.TakeFailed("wait", 4, 3, 1), nil, "not while they still hit it")
+	-- Game 280 t=2161: Wisp died at the spot, the take ended 3 s later.
+	T.eq(R.TakeFailed("taken", 3, 2, 1), nil, "a death and then the take")
+	T.eq(R.TakeFailed("drop", 4, 3, 0), "hurt", "three of four hurt")
+	T.eq(R.TakeFailed("drop", 4, 2, 0), nil, "half is not most")
+	T.eq(R.TakeFailed("drop", 2, 0, 0), nil, "a stop with everybody healthy")
+	T.eq(R.TakeFailed("drop", 0, 0, 0), nil, "nobody hit it")
+	T.eq(R.FAILED_HP, 0.5, "the retreat's exempt-off line (hp < 0.5)")
+end)
+
+T.test("tormentor rules: no TP to a corner the call leaves before the bot is there (game 303)", function()
+	local _, R = load()
+	local Rules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+	-- Game 303 t=1790: the night half (top), 10 s before it moves to the bottom; the call aims at the bottom.
+	T.eq(Rules.Half(1790), "night")
+	T.eq(Rules.CornerLeft(1790), 10)
+	T.ok(not R.TpCornerOk("night", 1790, 25, false), "the TP scrolls to the top corner")
+	T.ok(R.TpCornerOk("day", 1790, 25, false), "to the call's corner, the next one")
+	T.ok(R.TpCornerOk("night", 1700, 25, false), "100 s left: lands with 75 s to spare")
+	T.ok(not R.TpCornerOk("night", 1740, 25, false), "60 s left: the call aims elsewhere before it lands")
+	T.ok(R.TpCornerOk("night", 1790, 25, true), "they hit it there: it stays")
+	T.ok(R.TpCornerOk(nil, 1790, 25, false), "no call read")
+end)
+
+T.test("tormentor tp: the TP-scroll rule reads the call's corner (game 303)", function()
+	local bot = load()
+	local TormentorTp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	bot._tormentorHalf = "day"
+	local spot = TormentorTp.Spot(bot)
+	T.eq(spot.x, Fu.GetTormentorLocation(GetTeam(), "day").x, "the call's corner")
+	T.eq(TormentorTp.CornerHold(bot, 1790, 25), nil, "a TP to the next corner goes")
+	bot._tormentorHalf = "night"
+	T.eq(TormentorTp.CornerHold(bot, 1790, 25), 10, "one to the corner it leaves in 10 s waits")
+	bot._tormentorStays = true
+	T.eq(TormentorTp.CornerHold(bot, 1790, 25), nil, "unless they hit it there")
+end)
+
+T.test("tormentor mode: the call's corner is on the bot for the TP-scroll rule (game 303)", function()
+	atTormentor(1760, true)
+	local bot = GetTeamMember(1)
+	GetDesire()
+	T.eq(bot._tormentorHalf, "day", "40 s before the change it aims at the next corner")
+	T.eq(bot._tormentorStays, false)
+end)
+
+-- Game 303 t=1735-1743 in the stub: two of ours hit it at the bottom, then they stop.
+local function failedTake(dies, hurtHp, hitOnUntil, killAt)
+	atTormentor(1300, true)
+	local bot, mate, human = GetTeamMember(1), GetTeamMember(2), GetTeamMember(5)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	local tormentor = Stub.newUnit({ name = "npc_dota_miniboss", team = TEAM_NEUTRAL, loc = loc, hero = false })
+	human._loc = Vector(0, 0, 0)
+	bot._loc, mate._loc = Vector(BOTTOM.x - 200, BOTTOM.y, 0), Vector(BOTTOM.x + 200, BOTTOM.y, 0)
+	for _, member in ipairs({ bot, mate }) do
+		member.GetNearbyNeutralCreeps = function()
+			return tormentor._alive and { tormentor } or {}
+		end
+		member.GetAttackTarget = function()
+			return tormentor
+		end
+	end
+	Fu.IsAttacking = function(unit)
+		return (unit == bot or unit == mate and mate._alive) and Stub.time <= hitOnUntil
+	end
+	Stub.printed = {}
+	for time = 1300, 1310 do
+		Stub.time = time
+		if time == 1303 then
+			if dies then
+				mate._alive = false
+			end
+			if hurtHp ~= nil then
+				bot._hp, mate._hp = bot._maxHp * hurtHp, mate._maxHp * hurtHp
+			end
+		end
+		if killAt ~= nil and time == killAt then
+			tormentor._alive = false
+		end
+		GetDesire()
+	end
+	local lines = {}
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "give-up why=failed-take", 1, true) then
+			lines[#lines + 1] = line
+		end
+	end
+	return bot, mate, lines
+end
+
+T.test("tormentor mode: the call ends when the take stops after a death at the spot (game 303)", function()
+	local bot, mate, lines = failedTake(true, nil, 1302, nil)
+	T.eq(#lines, 1, "one give-up line")
+	T.ok(string.find(lines[1] or "", "by=death hitters=2 hurt=0 dead=1", 1, true) ~= nil, lines[1])
+	T.eq(bot.tormentor_state, false, "the call is over")
+	T.ok((mate.tormentor_retry_at or 0) > 1308, "for the team, with a retry time")
+	T.eq(bot.tormentor_kill_time, 100, "the kill time stays")
+end)
+
+T.test("tormentor mode: most of ours hurt when the take stops ends the call too (game 303)", function()
+	local bot, _, lines = failedTake(false, 0.3, 1302, nil)
+	T.eq(#lines, 1, "one give-up line")
+	T.ok(string.find(lines[1] or "", "by=hurt hitters=2 hurt=2 dead=0", 1, true) ~= nil, lines[1])
+	T.eq(bot.tormentor_state, false)
+end)
+
+T.test("tormentor mode: a stop with everybody healthy, or a death and then the take, is no failed take", function()
+	local bot, _, lines = failedTake(false, nil, 1302, nil)
+	T.eq(#lines, 0, "healthy: no give-up")
+	T.eq(bot.tormentor_state, true, "the call goes on")
+	-- Game 280 t=2161: Wisp died at the spot and the take ended 3 s later.
+	local killer, _, killLines = failedTake(true, nil, 1310, 1306)
+	T.eq(#killLines, 0, "no failed take")
+	T.eq(killer.tormentor_kill_time, 1306, "taken")
+end)

@@ -7927,8 +7927,10 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and not Fu.IsGoingOnSomeone(bot)
 		and not Fu.IsDefending(bot)
 	then
-		local tormentorLocation = Fu.GetTormentorLocation(team)
 		local TormentorTp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+		-- The call's corner (TormentorTp.Spot, #495 game 303: the time of day sent three TP scrolls to the top corner
+		-- 10 s before it moved; the call had aimed at the bottom for 35 s).
+		local tormentorLocation = TormentorTp.Spot(bot)
 		-- Only TP when our lanes are not under attack and the call's allies answered and committed, by the Tormentor
 		-- mode's ack read (X.ReadAcks via TormentorTp.AckRead: the one count of both TP paths). Game 036 (every gather
 		-- here=0/1 with the rest declined): 2+ other allies coming. #495 game 243 (4 TP scrolls at call age 1-5s on
@@ -7973,6 +7975,26 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			end
 			tormentorLocation = bot:GetLocation()
+		end
+		-- Not to a corner the call leaves before the bot is there (TormentorTp.CornerHold).
+		if GetUnitToLocationDistance(bot, tormentorLocation) > 8000 then
+			local eta = require(GetScriptDirectory() .. "/lib/systems/objective_travel").Eta(bot, tormentorLocation)
+			local left = TormentorTp.CornerHold(bot, DotaTime(), eta)
+			if left ~= nil then
+				if TormentorTp.HoldLogDue(bot, "corner", DotaTime()) then
+					pcall(
+						print,
+						string.format(
+							"[SHy-TORMENTOR] t=%.0f %s tp-hold why=corner left=%.0f eta=%.0f via=item",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							left,
+							eta
+						)
+					)
+				end
+				tormentorLocation = bot:GetLocation()
+			end
 		end
 		if GetUnitToLocationDistance(bot, tormentorLocation) > 8000 then
 			hEffectTarget = Fu.GetNearbyLocationToTp(tormentorLocation)
