@@ -1513,6 +1513,7 @@ function X.SnapCastOut(target)
 		-- last frozen read (a span longer than one freeze: long=), and the first think the Urn or Vessel damage read on
 		-- the target (urnAt=, afterUrn=: the freezes that came with it on).
 		lastTick = now,
+		seenAt = nil,
 		lastHasAt = nil,
 		maxGap = 0,
 		freezeAt = {},
@@ -1546,7 +1547,7 @@ end
 -- duration), ownHits his attacks released at the target. [SHy-INVOKER] snap act=end src= target= dur= freezes= ownHits=
 -- hpLost= why= gap= long= freezeAt= urnAt= afterUrn= when the debuff ends (or never came: why=no-debuff; or his think
 -- came back after the snap was over: why=think-gap). Per think while a snap is tracked (at most its duration + 0.3 s):
--- three modifier reads, IsStunned, the health and the last attack; two more for the Urn until it reads on.
+-- dur= runs from the debuff's first read. Per think while a snap is tracked: three modifier reads, IsStunned, the health and the last attack; two more for the Urn until it reads on.
 function X.SnapTick()
 	local track = snap.track
 	if track == nil then
@@ -1558,7 +1559,7 @@ function X.SnapTick()
 	if gap > track.maxGap then
 		track.maxGap = gap
 	end
-	local inWindow = PlayRules.SnapInWindow(now, track.at, track.duration)
+	local inWindow = PlayRules.SnapInWindow(now, track.seenAt or track.at, track.duration)
 	local alive = Fu.IsValid(target) and target:IsAlive()
 	local has = false
 	-- After a gap past the snap's end (he was dead) the target read now is not this snap's: no reads.
@@ -1567,6 +1568,11 @@ function X.SnapTick()
 		has = target:HasModifier(modifierColdSnap)
 		if has then
 			track.lastHasAt = now
+			if track.seenAt == nil then
+				-- The snap's time runs from here: the debuff lands after the cast order (PlayRules.SnapInWindow).
+				track.seenAt = now
+				inWindow = true
+			end
 		end
 		-- The freeze reads as modifier_stunned while the Cold Snap is on (PlayRules.SNAP_FREEZE_MODIFIER, game 276 fix);
 		-- IsStunned() as well, in case the enemy-side modifier read differs. Only inside the snap's duration.
@@ -1624,6 +1630,7 @@ function X.SnapTick()
 	local why = PlayRules.SnapEnd({
 		now = now,
 		at = track.at,
+		seenAt = track.seenAt,
 		lastTick = track.lastTick,
 		duration = track.duration,
 		alive = alive,
@@ -1650,7 +1657,7 @@ function X.SnapTick()
 			now,
 			track.src,
 			track.name,
-			PlayRules.SnapDuration(track.at, track.lastHasAt, track.duration),
+			PlayRules.SnapDuration(track.seenAt or track.at, track.lastHasAt, track.duration),
 			track.freezes,
 			track.ownHits,
 			track.hp0 - track.hpLast,

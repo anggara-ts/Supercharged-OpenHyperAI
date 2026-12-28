@@ -461,6 +461,10 @@ T.test("invoker snap: the tracker ends at the debuff's end, and dur= never runs 
 	T.eq(endAt({ now = 1002, lastTick = 1001.97 }), nil, "on, inside its duration")
 	T.eq(endAt({ now = 1002, lastTick = 1001.97, has = false }), "ended")
 	T.eq(endAt({ now = 1004.6, lastTick = 1004.57 }), "timeout", "past duration + slack: the read is not this snap")
+	-- The debuff landed 1 s after the order (a walk into range and the cast point): its time runs from there.
+	T.eq(endAt({ now = 1004.6, lastTick = 1004.57, seenAt = 1001 }), nil, "still on, 3.6 s after it landed")
+	T.eq(endAt({ now = 1005.6, lastTick = 1005.57, seenAt = 1001 }), "timeout")
+	T.eq(endAt({ now = 1035, lastTick = 1004.9, seenAt = 1001, alive = false }), "think-gap")
 	T.eq(endAt({ now = 1035, lastTick = 1004.9, alive = false }), "think-gap", "his respawn, the target in the fog")
 	T.eq(endAt({ now = 1035, lastTick = 1004.9, has = false }), "think-gap")
 	T.eq(endAt({ now = 1002.5, lastTick = 1001.2 }), nil, "a gap inside the duration keeps the tracker")
@@ -472,11 +476,13 @@ T.test("invoker snap: the tracker ends at the debuff's end, and dur= never runs 
 	T.eq(R.SnapDuration(1000, nil, 4.2), 0, "never read on")
 	T.ok(R.SnapInWindow(1004.4, 1000, 4.2))
 	T.ok(not R.SnapInWindow(1004.6, 1000, 4.2))
+	T.near(R.SnapDuration(1001, 1005.1, 4.2), 4.1, 1e-6, "from the debuff's first read")
 	-- A 0.4 s freeze is one freeze; a 1.5 s stun inside the snap is another hero's.
 	T.ok(not R.SnapLongStun(1001, 1001.4, 0.4))
 	T.ok(R.SnapLongStun(1001, 1002.5, 0.4))
 	T.ok(
-		T.read("bots/heroes/hero_invoker.lua"):find("PlayRules.SnapDuration(track.at, track.lastHasAt", 1, true) ~= nil,
+		T.read("bots/heroes/hero_invoker.lua")
+			:find("PlayRules.SnapDuration(track.seenAt or track.at, track.lastHasAt", 1, true) ~= nil,
 		"the end line's dur= comes from the rule, not from the end think's time"
 	)
 end)

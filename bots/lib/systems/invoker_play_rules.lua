@@ -234,8 +234,8 @@ end
 
 -- The snap tracker's end (live game 314 fix). His think does not run while he is dead, so a snap cast just before his
 -- death was read again only at his respawn: `snap act=end ... dur=34.6 ... why=gone` at t=1035 for a t=1000 cast (he
--- died at t=1005), while Cold Snap lasts at most 6.2 s (the duration row above). Games 300-310 had seven such lines
--- (dur 49-121, each on an Invoker respawn).
+-- died at t=1005), while Cold Snap lasts at most 6.2 s (the duration row above). Games 300-310 had seven lines of
+-- 49 s or more (the two checked, games 300 and 301, end on an Invoker respawn).
 -- Seconds past the Cold Snap's duration (the generated table, his Quas level) the tracker still reads the target: one
 -- think's lag for the debuff to read gone.
 Rules.SNAP_END_SLACK = 0.3
@@ -245,17 +245,20 @@ Rules.SNAP_THINK_GAP = 1.0
 -- the snap; two freezes merged by a missed think can read up to about 1 s too).
 Rules.SNAP_FREEZE_SLACK = 0.25
 
--- True while the Cold Snap can still be on the target: within its duration (plus the slack) from the cast. Freezes and
+-- True while the Cold Snap can still be on the target: within its duration (plus the slack) from startAt, the think
+-- the debuff first read on (the cast order before that: the debuff lands after the walk, the turn and the cast point,
+-- up to about 1 s later; games 306-314: 10 of 100 why=ended lines ran past duration + 0.3 from the order). Freezes and
 -- the Urn read count only inside it.
-function Rules.SnapInWindow(now, castAt, duration)
-	return now - castAt <= (duration or 0) + Rules.SNAP_END_SLACK
+function Rules.SnapInWindow(now, startAt, duration)
+	return now - startAt <= (duration or 0) + Rules.SNAP_END_SLACK
 end
 
--- Why the snap tracker ends this think, or nil to keep it. s = { now, at (the cast), lastTick (the last think it read),
--- duration, alive (the target is seen and alive), seen (the debuff read on once), has (the debuff reads on now) }.
+-- Why the snap tracker ends this think, or nil to keep it. s = { now, at (the cast order), seenAt (the debuff's first
+-- read, nil before), lastTick (the last think it read), duration, alive (the target is seen and alive), seen (the
+-- debuff read on once), has (the debuff reads on now) }.
 -- think-gap: his think came back after a gap past the snap's end, so the target read now says nothing about this snap.
 function Rules.SnapEnd(s)
-	local inWindow = Rules.SnapInWindow(s.now, s.at, s.duration)
+	local inWindow = Rules.SnapInWindow(s.now, s.seenAt or s.at, s.duration)
 	if s.lastTick ~= nil and s.now - s.lastTick > Rules.SNAP_THINK_GAP and not inWindow then
 		return "think-gap"
 	end
@@ -274,10 +277,10 @@ function Rules.SnapEnd(s)
 	return nil
 end
 
--- The snap's length for the end line: from the cast to the last think the debuff read on (the cast itself when it never
--- did), never past its duration. Not the end think's time: after a gap that is his respawn.
-function Rules.SnapDuration(castAt, lastHasAt, duration)
-	local dur = (lastHasAt or castAt) - castAt
+-- The snap's length for the end line: from the debuff's first read (startAt) to the last think it read on (0 when it
+-- never did), never past its duration. Not the end think's time: after a gap that is his respawn.
+function Rules.SnapDuration(startAt, lastHasAt, duration)
+	local dur = (lastHasAt or startAt) - startAt
 	if duration ~= nil and duration > 0 and dur > duration then
 		return duration
 	end
