@@ -576,10 +576,11 @@ function Think()
 	-- A take that has begun goes on while two of ours are left there (its HP never reads low, TakeRules).
 	local taking = X.TakeRules.TakeRuns(X.hitSince, X.hitAt, DotaTime())
 		and #Fu.GetAlliesNearLoc(tormentorLocation, 900) >= 2
-	-- X.early: it is not in this corner yet, so everybody waits.
-	local waiting = bot.tormentor_state == true
-		and not taking
-		and (X.early or not X.IsEnoughAllies(tormentorWaitingLocation, 1600))
+	-- X.early: it is not in this corner yet, so everybody waits, the scout too (no call on yet): game 286 t=2062-2083,
+	-- Wisp scouted the next corner 38 s before the Tormentor moved there and went back and forth between approach and
+	-- hold-unseen at its empty spot. It walks up to look once the corner has changed.
+	local waiting = not taking
+		and (X.early or bot.tormentor_state == true and not X.IsEnoughAllies(tormentorWaitingLocation, 1600))
 	local distance = GetUnitToLocationDistance(bot, tormentorLocation)
 	-- Lane creeps only while waiting, and only inside the gather ring (TakeRules.WaitCreepOk, #495 game 276: Sniper
 	-- likely hit the top wave from the ring's edge, and the start rule flipped with him).
@@ -671,20 +672,29 @@ function Think()
 				return
 			end
 			X.LogOrder(seen and "hold" or "hold-unseen", distance)
+			-- A hold gave no order, and the item think walks a bot idle for 5 s to its lane front (HandleIdleBotState in
+			-- global_overrides.lua): game 286, Wisp was walked ~350 out every 9 s and came back (order=approach /
+			-- hold-unseen, t=2062-2083). A short step inside the spot keeps it there (TakeRules.HOLD_STEP).
+			if DotaTime() >= nextWaitMoveTime then
+				bot:Action_MoveToLocation(tormentorLocation + RandomVector(X.TakeRules.HOLD_STEP))
+				nextWaitMoveTime = DotaTime() + RandomFloat(X.TakeRules.HOLD_MOVE_GAP, 2 * X.TakeRules.HOLD_MOVE_GAP)
+			end
 		end
 	end
 end
 -- [SHy-TORMENTOR] order=<branch> flips= dist= waitDist= here=<n>/<avail> cores= supps= seen= visible= early= target=
 -- (#495, game 276): which branch of Think gave the order, on a change or a flap, at most every
--- TakeRules.ORDER_LOG_GAP seconds per bot (TakeRules.OrderLogDue). here/avail/cores/supps: the gather count of the
+-- TakeRules.ORDER_LOG_GAP seconds per bot (TakeRules.OrderLogDue), also across a change of call (TakeRules.OrderCallKey:
+-- the call's start, not the ack clock, which a stay gate restarts: game 287 t=3039-3042, Sniper printed order=wait 14
+-- times in 4 s). here/avail/cores/supps: the gather count of the
 -- waiting spot (X.IsEnoughAllies); seen: a Tormentor handle in sight; visible: its spot in our vision; target: the
 -- bot's attack target (another system's attack order shows here). The first approach of a call also prints
 -- `[SHy-TORMENTOR] approach why=unseen dist=` once.
 function X.LogOrder(order, distance)
 	local now = DotaTime()
-	local call = bot._tormentorCallAt or tormentorStartTime
+	local call = X.TakeRules.OrderCallKey(tormentorStartTime, bot.tormentor_kill_time)
 	if X.orderCall ~= call then
-		X.orderCall, X.orderLogged, X.orderLogAt, X.orderLast, X.orderFlips = call, nil, nil, nil, 0
+		X.orderCall, X.orderLogged, X.orderLast, X.orderFlips = call, nil, nil, 0
 		X.approachLogged = false
 	end
 	if order ~= X.orderLast then
@@ -746,8 +756,24 @@ function X.IsTormentorAlive()
 							return true
 						end
 					end
-					-- Not while it is on its way here (X.AimCorner).
+					-- Not while it is on its way here (X.AimCorner). Log (a new read only: the kill time then holds the
+					-- respawn wait, so this read does not run again): [SHy-TORMENTOR] seen-empty ... via=near, the scout's
+					-- (or any bot's within 350) empty read; via=call is X.CheckEmpty's.
 					if X.settled then
+						if (member.tormentor_kill_time or 0) < DotaTime() - 1 then
+							pcall(
+								print,
+								string.format(
+									"[SHy-TORMENTOR] t=%.0f %s seen-empty dist=%.0f callSecs=%.0f atSpot=%d assumed=%s via=near",
+									DotaTime(),
+									(string.gsub(member:GetUnitName(), "npc_dota_hero_", "")),
+									GetUnitToLocationDistance(member, tormentorLocation),
+									tormentorStartTime > 0 and DotaTime() - tormentorStartTime or -1,
+									#Fu.GetAlliesNearLoc(tormentorLocation, X.TakeRules.EMPTY_RADIUS),
+									X.assumedAt ~= nil and "yes" or "no"
+								)
+							)
+						end
 						member.tormentor_kill_time = DotaTime()
 					end
 				end
@@ -1822,7 +1848,7 @@ function X.CheckEmpty(clock, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TORMENTOR] t=%.0f %s seen-empty dist=%.0f callSecs=%.0f atSpot=%d assumed=%s",
+			"[SHy-TORMENTOR] t=%.0f %s seen-empty dist=%.0f callSecs=%.0f atSpot=%d assumed=%s via=call",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			distance,

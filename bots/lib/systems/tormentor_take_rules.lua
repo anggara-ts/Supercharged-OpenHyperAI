@@ -765,6 +765,28 @@ function TormentorRules.OrderLogDue(logged, order, flips, loggedAt, now)
 	return order ~= logged or (flips or 0) >= 2
 end
 
+-- The order line's call (#495, game 287): the throttle above belongs to one call, keyed by the call's start
+-- (tormentorStartTime in the mode). It was keyed by the ack clock, which a stay gate restarts (X.RestartAcks) and the
+-- next frame stamps again, so each restart began a new "call" and cleared the gap: game 287 t=3039-3042, Sniper
+-- printed order=wait 14 times in 4 s while Fu.OurLaneThreatened held the call (stay why=defend-lane2). A scout's walk
+-- (no call on, start 0) is keyed by the team's kill time, so each new look gets its own line. The key changes only
+-- with a new call or a new kill time; the gap itself is kept across a change.
+--   callStart  the call's start (0: no call);  killTime  the team's last kill time
+function TormentorRules.OrderCallKey(callStart, killTime)
+	if (callStart or 0) > 0 then
+		return callStart
+	end
+	return -1 - (killTime or 0)
+end
+
+-- A hold at the spot (#495, game 286): the hold and hold-unseen branches gave no order, and the item think walks a bot
+-- that stood idle for 5 s to its lane front (HandleIdleBotState, global_overrides.lua). Wisp at the empty spot was
+-- walked ~350 out every 9 s and came back (t=2062-2083: approach / hold-unseen). Now a holding bot steps to a point
+-- HOLD_STEP from the spot every HOLD_MOVE_GAP to 2 x HOLD_MOVE_GAP seconds: inside APPROACH_RADIUS, so it does not
+-- start an approach again, and inside the 350 of the mode's near empty read. Choices.
+TormentorRules.HOLD_STEP = 150
+TormentorRules.HOLD_MOVE_GAP = 1
+
 -- The cores' best right-click damage readings, shared by the team's five bots (#495, game 242): each bot used to keep
 -- its own best readings, so the five views differed and one bot's view could stop the call another started (t=1945
 -- Earthshaker `assumed-up damage=542`, t=1981 Windrunner `not-ready why=damage`, her damage-parts total=465). One

@@ -1177,12 +1177,107 @@ T.test("tormentor mode: a bot at attack range of a spot it cannot see walks on t
 	end
 	T.eq(approach, 1, "[SHy-TORMENTOR] approach once per call")
 	T.eq(order, 1, "[SHy-TORMENTOR] order=approach once")
-	-- Within 300 it holds: the spot is in sight there.
+	-- Within 300 it holds: the spot is in sight there. The hold steps inside the spot now and then (TakeRules.HOLD_STEP),
+	-- so the item think's idle nudge does not walk it out (game 286, Wisp t=2062-2083).
+	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
 	bot._loc = Vector(BOTTOM.x - 200, BOTTOM.y, 0)
 	Stub.time = 1300.2
 	Think()
-	T.eq(#moves, 2, "no more walking")
+	T.eq(#moves, 3, "one hold step")
+	T.ok(dist2(moves[3], BOTTOM) <= R.HOLD_STEP + 1, "inside the spot")
+	T.ok(R.HOLD_STEP < R.APPROACH_RADIUS, "so the next think holds again, no approach")
+	Stub.time = 1300.6
+	Think()
+	T.eq(#moves, 3, "no step before HOLD_MOVE_GAP")
+	Stub.time = 1300.2 + 2 * R.HOLD_MOVE_GAP + 0.1
+	Think()
+	T.eq(#moves, 4, "and the next one after it")
 	T.eq(attacks, 0, "and nothing to hit")
+	local approaches = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "juggernaut order=approach", 1, true) then
+			approaches = approaches + 1
+		end
+	end
+	T.eq(approaches, 1, "no approach again after the hold")
+end)
+
+T.test("tormentor rules: the order line's call is the call's start, not the ack clock (game 287)", function()
+	local _, R = load()
+	T.eq(R.OrderCallKey(3023, 0), 3023, "a call: its start")
+	T.eq(R.OrderCallKey(3023, 1500), 3023, "whatever the kill time")
+	T.ok(R.OrderCallKey(0, 0) ~= R.OrderCallKey(0, 1500), "a scout's look: one per kill time")
+	T.ok(R.OrderCallKey(0, 0) < 0 and R.OrderCallKey(nil, nil) < 0, "never a call's start")
+end)
+
+T.test("tormentor mode: a stay gate restarting the acks does not reset the order line's gap (game 287)", function()
+	atTormentor(1300, true)
+	local bot = GetTeamMember(1)
+	-- Two at the spot: the gather is short, so the bot waits at the waiting spot; the mate there is the scout.
+	for slot = 3, 5 do
+		GetTeamMember(slot)._loc = Vector(0, 0, 0)
+	end
+	GetTeamMember(2)._loc = Vector(BOTTOM.x, BOTTOM.y, 0)
+	bot._loc = Vector(BOTTOM_WAIT.x, BOTTOM_WAIT.y, 0)
+	bot.Action_MoveToLocation = function() end
+	GetDesire()
+	bot.tormentor_state = true
+	Stub.printed = {}
+	-- Game 287 t=3039-3042: 14 thinks in 4 s, each with a new ack clock (X.RestartAcks, then X.ReadAcks).
+	for i = 1, 14 do
+		Stub.time = 1300 + i * 0.28
+		bot._tormentorCallAt = (i % 2 == 0) and Stub.time or nil
+		Think()
+	end
+	local waits = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "juggernaut order=wait", 1, true) then
+			waits = waits + 1
+		end
+	end
+	T.eq(waits, 1, "one order=wait line, not one per think")
+end)
+
+T.test("tormentor mode: a scout waits for a corner the Tormentor has not reached yet (game 286)", function()
+	-- 25 s before day turns to night (1475 % 600 = 275): the call aims the night corner (top), where the Tormentor
+	-- is not yet.
+	atTormentor(1475, false)
+	local bot = GetTeamMember(1)
+	for slot = 2, 5 do
+		GetTeamMember(slot)._loc = Vector(0, 0, 0)
+	end
+	-- At the empty spot, where it used to approach and hold by turns.
+	bot._loc = Vector(TOP.x - 200, TOP.y, 0)
+	bot.GetNearbyNeutralCreeps = function()
+		return {}
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	Stub.printed = {}
+	GetDesire()
+	for slot = 1, 5 do
+		GetTeamMember(slot).tormentor_state = false
+	end
+	Think()
+	T.eq(#moves, 1, "it walks")
+	T.ok(dist2(moves[1], TOP_WAIT) <= 300 + 1, "to the waiting spot")
+	local waits, holds, empty = 0, 0, 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "juggernaut order=wait", 1, true) then
+			waits = waits + 1
+		end
+		if string.find(line, "order=hold", 1, true) or string.find(line, "order=approach", 1, true) then
+			holds = holds + 1
+		end
+		if string.find(line, "seen-empty", 1, true) then
+			empty = empty + 1
+		end
+	end
+	T.eq(waits, 1, "[SHy-TORMENTOR] order=wait")
+	T.eq(holds, 0, "no hold or approach at the empty spot")
+	T.eq(empty, 0, "and no empty read: it is not there yet")
 end)
 
 T.test(
