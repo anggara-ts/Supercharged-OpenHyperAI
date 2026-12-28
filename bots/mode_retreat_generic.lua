@@ -1599,7 +1599,8 @@ end
 -- fights on under it (RetreatRules.SaveBuffRetreatOff). One that leaves under it (cast it on itself, or was
 -- retreating when it landed: the TP home's rule, Usage.GraveLeaving) keeps retreat, so Valve's evasive mode no longer
 -- holds it in place until the buff ends. Two modifier reads per think, as before; the rest only under the buff.
--- [SHy-RETREAT] t= <hero> grave-retreat keep=on|off why=leave|fight|tp left= self= leaving= hp= (when why changes).
+-- [SHy-RETREAT] t= <hero> grave-retreat keep=on|off why=leave|fight|tp was= left= self= leaving= hp=
+-- (when why changes).
 function Retreat.SaveBuffOff()
 	local left = math.max(
 		Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave"),
@@ -1612,18 +1613,23 @@ function Retreat.SaveBuffOff()
 	local now = DotaTime()
 	local tping = bot:HasModifier("modifier_teleporting") or now < (bot._graveTpUntil or -999)
 	local selfCast = (bot._graveUntil or -999) > now
-	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	-- Notes the landing on the landing think itself (the note at the end of this desire comes too late for it).
+	local leaving = Fu.SaveLandingLeaving(bot)
 	local off, why = RetreatRules.SaveBuffRetreatOff(left, tping, selfCast, leaving)
 	if why ~= bot._saveBuffRetreatWhy then
+		-- was= the previous why under this buff (nil: its first line). `leaving=true was=fight` is the landing-think
+		-- gap of games 319/320 (#375): the landing read as fight, then as leave.
+		local was = bot._saveBuffRetreatWhy
 		bot._saveBuffRetreatWhy = why
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s grave-retreat keep=%s why=%s left=%.1f self=%s leaving=%s hp=%.2f",
+				"[SHy-RETREAT] t=%.0f %s grave-retreat keep=%s why=%s was=%s left=%.1f self=%s leaving=%s hp=%.2f",
 				now,
 				HeroName(),
 				off and "off" or "on",
 				tostring(why),
+				tostring(was),
 				left,
 				tostring(selfCast),
 				tostring(leaving),

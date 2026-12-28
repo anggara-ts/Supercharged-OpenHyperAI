@@ -490,6 +490,71 @@ T.test("grave retreat: a hero leaving under its grave keeps retreat, a fighter l
 	T.ok(string.find(src, "RetreatRules.SaveBuffRetreatOff(", 1, true) ~= nil, "SaveBuffOff uses the rule")
 end)
 
+-- #375, games 319/320 (build ad5ef20): on the think a grave landed, SaveBuffOff read bot._saveLanding before the note
+-- at the end of retreat's desire took it, so a retreating hero got `keep=off why=fight leaving=false` (retreat 0) and
+-- only 0.2-0.4 s later `keep=on why=leave leaving=true`. Game 320 t=1805: beastmaster `[SHy-AOE] ...
+-- mode=evasive_maneuvers` in that gap; t=2241: `defend_tower_bot:0.06@2241(retreat-left:d=0.00)`.
+T.test("grave retreat: the landing think already reads the landing (#375, games 319/320)", function()
+	T.stub.reset({ hero = "npc_dota_hero_beastmaster", time = 1805 })
+	local bot = GetBot()
+	local ok, err = T.stub.load("mode_retreat_generic")
+	T.ok(ok, tostring(err))
+	if not ok then
+		return
+	end
+	-- Retreating (the active mode) when an ally's grave lands: 4.5 s left, not self-cast, no TP.
+	local graveLeft = 4.5
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	bot.HasModifier = function(_, name)
+		return name == "modifier_dazzle_shallow_grave"
+	end
+	bot.NumModifiers = function()
+		return 1
+	end
+	bot.GetModifierName = function(_, i)
+		return i == 0 and "modifier_dazzle_shallow_grave" or ""
+	end
+	bot.GetModifierRemainingDuration = function(_, i)
+		return i == 0 and graveLeft or 0
+	end
+	T.eq(bot._saveLanding, nil, "no note before the landing think")
+	GetDesire()
+	local lines = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "grave-retreat keep=", 1, true) ~= nil then
+			lines[#lines + 1] = line
+		end
+	end
+	T.eq(#lines, 1, "one grave-retreat line on the landing think")
+	T.ok(
+		lines[1] ~= nil and string.find(lines[1], "keep=on why=leave", 1, true) ~= nil,
+		"the landing think keeps retreat: " .. tostring(lines[1])
+	)
+	T.ok(lines[1] ~= nil and string.find(lines[1], "leaving=true", 1, true) ~= nil, "leaving on the landing think")
+	T.ok(lines[1] ~= nil and string.find(lines[1], "was=nil", 1, true) ~= nil, "the grave's first line")
+	T.ok(bot._saveLanding ~= nil and bot._saveLanding.at == 1805, "the note is taken on the landing think")
+	T.eq(bot._saveLanding and bot._saveLanding.leaving, true, "noted as leaving")
+	-- The next think keeps the same note (no second line: why did not change).
+	T.stub.time, graveLeft = 1805.3, 4.2
+	GetDesire()
+	local count = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "grave-retreat keep=", 1, true) ~= nil then
+			count = count + 1
+		end
+	end
+	T.eq(count, 1, "no flip on the next think")
+	T.eq(bot._saveLanding.at, 1805, "the landing note is kept")
+	-- Both readers ask Fu.SaveLandingLeaving; nobody reads the note's field before it exists.
+	for _, file in ipairs({ "bots/mode_retreat_generic.lua", "bots/ability_item_usage_generic.lua" }) do
+		local src = T.read(file)
+		T.ok(string.find(src, "Fu.SaveLandingLeaving(bot)", 1, true) ~= nil, file .. " asks SaveLandingLeaving")
+		T.ok(string.find(src, "_saveLanding.leaving", 1, true) == nil, file .. " reads no raw note")
+	end
+end)
+
 T.test(
 	"hard retreat: a clear take stays against light others (maintainer, 2026-12-27; live game bebd18b t=1768)",
 	function()
