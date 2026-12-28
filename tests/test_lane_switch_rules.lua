@@ -375,3 +375,24 @@ T.test("front walk hold: the switch's T3 keeps the push, an own step-out holds (
 	s.groupSince, s.groupTowerDist = 2, 1109
 	T.eq(P.FrontWalkHold(s), "group-step-out", "no switch: the team's step-out holds as before")
 end)
+
+T.test("gather act: no creep-wave wait at the switch's T3 for a healthy bot (headless game 291 t=2551-2566)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	-- t=2551: Bloodseeker `gather-act act=wait why=tower attackers=1 toDie=99.0 hp=0.92` under the mid T3.
+	local s = { creepsOnMe = 1, underTower = true, hp = 0.92, toDie = 99, switchGo = true }
+	T.eq(select(2, P.GatherAct(s)), "switch", "the push's step hits the T3")
+	T.eq(P.GatherAct(s), nil)
+	s.switchGo = false
+	T.eq(select(2, P.GatherAct(s)), "tower", "no switch: the wait under the tower as before")
+	-- t=2557-2558: why=hold and why=spot after the wait began.
+	local held = { creepsOnMe = 0, hp = 0.8, toDie = 99, waitAge = 1, spotHolding = true, switchGo = true }
+	T.eq(select(2, P.GatherAct(held)), "switch", "no hold out of the wave")
+	held.switchGo = false
+	T.eq(select(2, P.GatherAct(held)), "hold", "no switch: the hold as before")
+	-- A bot the creeps on it would kill still steps out.
+	s.switchGo, s.hp = true, 0.3
+	T.eq(select(2, P.GatherAct(s)), "tower", "hurt: the wait under the tower")
+	s.hp, s.toDie = 0.9, 4
+	T.eq(select(2, P.GatherAct(s)), "tower", "4 s to live: the wait under the tower")
+end)

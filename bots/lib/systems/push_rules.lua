@@ -3008,6 +3008,18 @@ function PushRules.GatherAct(s)
 	local ownBaseStep = s.atOwnBase and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS
 	local waiting = s.waitAge ~= nil
 	local holding = waiting and s.waitAge < PushRules.GATHER_WAIT_HOLD
+	-- s.switchGo (headless game 291 t=2551-2566: Bloodseeker at 0.78-0.92 HP printed `gather-act act=wait why=tower`,
+	-- then why=hold, spot and block-hold, at the Radiant mid T3 the team's switch had sent him to): the bot is within
+	-- FRONT_HOLD_RANGE of the team's fresh switch T3 and passes its own tower damage check there (LaneSwitchRules.GoHolds).
+	-- No wait under it, no hold or spot for the wave: the push's own step hits the T3 (nil, "switch"). A bot the creeps
+	-- on it would kill (under GATHER_CREEP_MIN_HP or GATHER_CREEP_MIN_SECONDS to live) still steps out.
+	if s.switchGo then
+		local hurtNow = (s.hp or 1) < PushRules.GATHER_CREEP_MIN_HP
+			or (s.toDie or math.huge) < PushRules.GATHER_CREEP_MIN_SECONDS
+		if not hurtNow then
+			return nil, "switch"
+		end
+	end
 	if (s.creepsOnMe or 0) > 0 then
 		-- A wait that runs keeps its 2 s hold (it began when the bot was hurt or had more creeps on it).
 		if s.shrug and not holding and (s.underTower or s.noTarget) then

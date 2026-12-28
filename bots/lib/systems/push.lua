@@ -2015,14 +2015,17 @@ local function WindowLane(bot, lane, adv)
 			adv.lastLane = nil
 		end
 	end
+	-- A fresh team switch to another (neighbouring) lane wins over the kept lane: the pick below takes it
+	-- (Push.StrengthLaneHint, why=switch; headless game 291 t=2553: `window-lane lane=1 why=restart-kept` 7 s after the
+	-- switch to lane 2). No restart target then (adv.restartTarget).
+	if restart == "restart-kept" and Push.LaneSwitchFollow(lastLane, "window") ~= nil then
+		restart = nil
+	end
 	if orderLane ~= nil and orderLane ~= was then
 		adv.lane, why = orderLane, "ping"
 		-- A human's push order is not gated (Push.DeadHgWindowCheck).
 		adv.deadHgPass = true
-	elseif restart == "restart-kept" and Push.LaneSwitchFollow(lastLane, "window") == nil then
-		-- A fresh team switch to another (neighbouring) lane wins over the kept lane: the pick below takes it
-		-- (Push.StrengthLaneHint, why=switch; headless game 291 t=2553: `window-lane lane=1 why=restart-kept` 7 s after the
-		-- switch to lane 2).
+	elseif restart == "restart-kept" then
 		adv.lane, why = lastLane, restart
 	elseif was == nil or adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
 		-- The strength push's lane and target first (Push.StrengthLaneHint: a running strength window, or for an Aegis
@@ -10771,8 +10774,10 @@ end
 -- the walk to our lane front (why=front-walk) and the tower-deflect walk-out (why=deflect)? LaneSwitchRules.GoHolds,
 -- with this bot's tower damage check read now on a seen T3 (Push.LaneSwitchTowerDamage: the heroes at it bring it down
 -- before its hits, shared over them, take TOWER_NO_CREEP_HP_SHARE of this bot's HP). Read once per frame per bot.
--- Line (once per 3s per bot and why, and on a change of the answer): [SHy-PUSH] lane-switch-yield why= ok=0|1
--- reason= tower= towerHp= lane= age= taken= share= hp= dist=
+-- Line (once per 3s per bot and why, and on a change of the answer at most once a second): [SHy-PUSH]
+-- lane-switch-yield why=deflect|group-step-out|front-walk|gather ok=0|1 reason= tower= towerHp= lane= age= taken=
+-- share= heroes= groupDps= hp= dist= (heroes= / groupDps=: the heroes the damage check counted near this bot, -: the
+-- T3 unseen, the switch's answer kept)
 function Push.LaneSwitchGoHolds(bot, lane, tower, why)
 	local record = Push.LaneSwitchRecord()
 	local now = DotaTime()
@@ -10806,13 +10811,13 @@ function Push.LaneSwitchGoHolds(bot, lane, tower, why)
 	end
 	bot._laneSwitchYieldLog = bot._laneSwitchYieldLog or {}
 	local log = bot._laneSwitchYieldLog[why]
-	if (log == nil or log.ok ~= read.ok or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
+	if (log == nil or (log.ok ~= read.ok and now >= log.at + 1) or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
 		bot._laneSwitchYieldLog[why] = { at = now, ok = read.ok }
 		local damage = read.damage
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s lane-switch-yield why=%s ok=%d reason=%s tower=%s towerHp=%d lane=%s age=%.0f taken=%s share=%s hp=%.2f dist=%d",
+				"[SHy-PUSH] t=%.0f %s lane-switch-yield why=%s ok=%d reason=%s tower=%s towerHp=%d lane=%s age=%.0f taken=%s share=%s heroes=%s groupDps=%s hp=%.2f dist=%d",
 				now,
 				ShortHeroName(bot),
 				tostring(why),
@@ -10824,12 +10829,31 @@ function Push.LaneSwitchGoHolds(bot, lane, tower, why)
 				now - record.at,
 				damage ~= nil and damage.taken ~= nil and tostring(math.floor(damage.taken)) or "-",
 				damage ~= nil and tostring(math.floor((damage.hpShare or 0) * (damage.health or 0))) or "-",
+				damage ~= nil and tostring(damage.heroes or 0) or "-",
+				damage ~= nil and tostring(math.floor(damage.groupDps or 0)) or "-",
 				Fu.GetHP(bot),
 				math.floor(GetUnitToUnitDistance(bot, tower))
 			)
 		)
 	end
 	return read.ok
+end
+-- The push's creep-wave wait asks (Push.GatherAct "front", PushRules.GatherAct switchGo): is this bot in a push on the
+-- team's fresh switch lane, within FRONT_HOLD_RANGE of its T3, and does the switch's go keep it there
+-- (Push.LaneSwitchGoHolds why=gather)?
+function Push.GatherSwitchGo(bot)
+	local record = Push.LaneSwitchRecord()
+	if record == nil or record.target == nil or not Fu.IsPushing(bot) then
+		return false
+	end
+	local lane = Fu.GetModeLane(bot:GetActiveMode())
+	if lane == nil or lane ~= record.lane or not Push.IsBuildingStanding(record.target) then
+		return false
+	end
+	if GetUnitToUnitDistance(bot, record.target) > PushRules.FRONT_HOLD_RANGE then
+		return false
+	end
+	return Push.LaneSwitchGoHolds(bot, lane, record.target, "gather")
 end
 -- The item think asks (ability_item_usage_generic.lua Usage.DeflectSwitchYield): does this bot's no-creep
 -- tower-deflect walk-out yield to the team's fresh switch at `tower` (Push.LaneSwitchGoHolds why=deflect)? Only in a
@@ -12422,6 +12446,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		summonKill = summonKill,
 		summonOnMe = summonOnMe,
 		summonLatched = summon ~= nil and latchUnit == summon,
+		switchGo = where == "front" and Push.GatherSwitchGo(bot),
 	})
 	-- A summon hit or step away (PushRules.GatherAct summon): the summon is the target, and the line names it.
 	if why == "summon" then
@@ -12442,8 +12467,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	end
 	-- At our own base with no creep to hit (PushRules.GatherAct atOwnBase, #87 item 222): no wait, its spot, its block
 	-- or its block-hold; the push's own step runs. Line (5s per bot): [SHy-PUSH] gather-act-skip why=own-base.
-	-- The same for one or two creeps on a healthy pusher (PushRules.GatherShrugs, #87 item 95): why=shrug.
-	if why == "own-base-step" or why == "shrug" then
+	-- The same for one or two creeps on a healthy pusher (PushRules.GatherShrugs, #87 item 95): why=shrug; and at the
+	-- team's fresh switch T3 (Push.GatherSwitchGo, headless game 291): why=switch.
+	if why == "own-base-step" or why == "shrug" or why == "switch" then
 		bot._gatherSpotHold = nil
 		bot._gatherSpotBlockUntil = nil
 		bot._gatherWaitState = nil
@@ -12455,7 +12481,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 					"[SHy-PUSH] t=%.0f %s gather-act-skip why=%s where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
 					now,
 					ShortHeroName(bot),
-					why == "shrug" and why or "own-base",
+					(why == "shrug" or why == "switch") and why or "own-base",
 					where,
 					attackers,
 					math.min(toDie, 99),
