@@ -15,9 +15,11 @@
 --   eHeroes  enemy heroes alive in the team's unit list: those it sees, though an invisible one can stay listed
 --            (docs/BOT_API_RUNTIME.md)
 --   eUnits   every enemy unit in the team's unit list (heroes, creeps, summons, wards, buildings), not walked
+--   probeMs  what reading that state cost. It runs after the timed call has ended, so it is in wallMs and not in
+--            ms, [SHy-PERF] or [SHy-PERFSUM]: this field is the only place the probe's own cost shows.
 -- Line, every WINDOW game seconds, one comma list per field with one value per second:
 -- [SHy-PERFSEC] t=<end> <hero> team= from=<first game second> n=<seconds> span=<game s> wall=<RealTime at the start>
--- wallMs= ms= calls= peakMs= gc= alive= atk= ret= hit= near= eHeroes= eUnits=
+-- wallMs= ms= calls= peakMs= gc= probeMs= alive= atk= ret= hit= near= eHeroes= eUnits=
 -- A value of -1 means the state could not be read in that second. `node tools/perf-seconds.js <log>` reads the lines.
 -- Installed only while the [SHy-*] console lines are on (global_overrides.lua DebugLogOn), so a Workshop copy pays one
 -- test per timed call and nothing else.
@@ -98,7 +100,7 @@ end
 function PerfSecond.Format(now, heroName, team)
 	return string.format(
 		"[SHy-PERFSEC] t=%.0f %s team=%d from=%d n=%d span=%.1f wall=%.3f wallMs=%s ms=%s calls=%s peakMs=%s gc=%s"
-			.. " alive=%s atk=%s ret=%s hit=%s near=%s eHeroes=%s eUnits=%s",
+			.. " probeMs=%s alive=%s atk=%s ret=%s hit=%s near=%s eHeroes=%s eUnits=%s",
 		now,
 		heroName,
 		team,
@@ -111,6 +113,7 @@ function PerfSecond.Format(now, heroName, team)
 		Join("calls", "%d"),
 		Join("peakMs", "%.1f"),
 		Join("gc", "%d"),
+		Join("probeMs", "%.2f"),
 		Join("alive", "%d"),
 		Join("atk", "%d"),
 		Join("ret", "%d"),
@@ -134,6 +137,7 @@ local function Close(now, bot)
 			gc = sweeps,
 		}
 		local ok, state = pcall(Sample)
+		row.probeMs = (RealTime() - wall) * 1000
 		for i = 1, #STATE_KEYS do
 			local key = STATE_KEYS[i]
 			row[key] = ok and type(state) == "table" and state[key] or -1

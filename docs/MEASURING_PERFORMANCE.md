@@ -128,6 +128,7 @@ each team prints one line with one value per game second, in every build whose `
 |---|---|
 | `wallMs` | Wall time (`RealTime`) per game second. In a headless game `wallMs / 30` is the cost of one server tick: engine and both teams' scripts. In a lobby it is about 1000 and says nothing. |
 | `ms`, `calls`, `peakMs`, `gc` | The team's timed script time (every `Perf.Wrap` call, none left out), the number of calls, the longest call, and how many calls ended in a collection. |
+| `probeMs` | What reading the state below cost. It runs after the timed call has ended, so it is in `wallMs` and not in `ms`, `[SHy-PERF]` or `[SHy-PERFSUM]`. |
 | `alive` | Own heroes alive. |
 | `atk`, `ret` | Own bots in attack or defend-ally mode, and in retreat mode. |
 | `hit` | Own heroes an enemy hero damaged within the last second. |

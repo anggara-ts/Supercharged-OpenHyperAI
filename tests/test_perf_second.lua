@@ -86,6 +86,7 @@ T.test("perf second: one line per ten game seconds, one value per second", funct
 	T.eq(field(text, "calls"), repeated("30", 10))
 	T.eq(field(text, "peakMs"), repeated("1.0", 10))
 	T.eq(field(text, "gc"), repeated("1", 10))
+	T.eq(field(text, "probeMs"), repeated("0.00", 10), "the stub's clock stands still inside a call")
 	T.eq(field(text, "alive"), repeated("4", 10), "one of five is dead")
 	T.eq(field(text, "atk"), repeated("1", 10))
 	T.eq(field(text, "ret"), repeated("1", 10))

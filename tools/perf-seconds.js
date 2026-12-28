@@ -3,20 +3,26 @@
 // the second, both teams' timed script time and what was on the map. It answers "is a second with a fight, or with
 // more enemies in sight, dearer than its neighbours, and is the extra time ours?".
 //
-//   node tools/perf-seconds.js <log> [--game N] [--block 300] [--json <file>]
+//   node tools/perf-seconds.js <log> [--game N] [--block 300] [--timescale 4] [--json <file>]
 //
 // <log>     A console log or a split match log (local/match-logs/game-NNN_*.log).
 // --game N  A console log can hold several games; the last one is read, --game 1 is the first.
 // --block   Game seconds per row of the first table and per baseline of the others (300 by default).
+// --timescale  The server's host_timescale (4 by default, as tools/headless-game.js sets it). A game second cannot take
+//           less wall time than 1000 / timescale ms: seconds at that floor are capped by the clock, not by the CPU, so
+//           their tick ms is too high. The share of such seconds is printed; it must be near zero.
 // --json    Also write one row per game second, e.g. to join a frame capture.
 //
 // What the columns mean:
 //   tick ms    wall time of the second / 30 ticks. Only a headless game (docs/HEADLESS_GAME.md) runs as fast as the CPU
 //              allows, so only there is it the cost of a server tick. A lobby game plays in real time: it reads 33.3.
 //   script ms  both teams' timed script time per tick (every Perf.Wrap call).
-//   rest ms    tick ms less script ms: the engine's own share (headless only).
+//   rest ms    tick ms less script ms: the engine's own share (headless only). The probe's own read is in it.
+//   probe ms   what reading the state cost per tick (probeMs=): the probe's own cost, in rest ms and in no other line.
 //   near       heroes with an enemy hero within 1600, both teams added up (0 to 10): the fight marker.
-//   seen       enemy heroes in the two teams' unit lists, added up (0 to 10).
+//   seen       enemy heroes in the two teams' unit lists, added up (illusions and clones are in the list, so it can
+//              pass 10).
+// A line whose seconds are not one game second each (span differs from n: a stall or a skipped second) is left out.
 // The class tables compare each second with the median of its own block, so a game's slow growth does not count as
 // a fight effect. "+-" is the standard error of the mean over the seconds of the class.
 "use strict";
@@ -32,14 +38,15 @@ function option(name, fallback) {
 }
 const gameIndex = option("--game", null);
 const BLOCK = Number(option("--block", 300));
+const TIMESCALE = Number(option("--timescale", 4));
 const jsonOut = option("--json", null);
 const file = args[0];
 if (!file) {
-	console.error("usage: node tools/perf-seconds.js <log> [--game N] [--block 300] [--json <file>]");
+	console.error("usage: node tools/perf-seconds.js <log> [--game N] [--block 300] [--timescale 4] [--json <file>]");
 	process.exit(2);
 }
 
-const LISTS = ["wallMs", "ms", "calls", "peakMs", "gc", "alive", "atk", "ret", "hit", "near", "eHeroes", "eUnits"];
+const LISTS = ["wallMs", "ms", "calls", "peakMs", "gc", "probeMs", "alive", "atk", "ret", "hit", "near", "eHeroes", "eUnits"];
 
 // One game = the lines up to the point where a team's game time goes backwards.
 function readGames(text) {
@@ -72,12 +79,15 @@ function seconds(lines) {
 	let gapped = 0;
 	for (const line of lines) {
 		teams.add(line.team);
-		if (Math.abs(line.span - line.n) > 0.5) gapped++;
+		if (Math.abs(line.span - line.n) > 0.5) {
+			gapped++;
+			continue;
+		}
 		for (let i = 0; i < line.n; i++) {
 			const sec = line.from + i;
 			let row = bySecond.get(sec);
 			if (!row) {
-				row = { sec, teams: 0, wallMs: 0, ms: 0, calls: 0, peakMs: 0, gc: 0, alive: 0, atk: 0, ret: 0, hit: 0, near: 0, seen: 0, eUnits: 0, unread: false };
+				row = { sec, teams: 0, wallMs: 0, ms: 0, calls: 0, peakMs: 0, gc: 0, probe: 0, alive: 0, atk: 0, ret: 0, hit: 0, near: 0, seen: 0, eUnits: 0, unread: false };
 				bySecond.set(sec, row);
 			}
 			row.teams++;
@@ -86,6 +96,7 @@ function seconds(lines) {
 			row.calls += line.calls[i];
 			row.peakMs = Math.max(row.peakMs, line.peakMs[i]);
 			row.gc += line.gc[i];
+			row.probe += line.probeMs[i] || 0;
 			if (line.alive[i] < 0) row.unread = true;
 			for (const [to, key] of [["alive", "alive"], ["atk", "atk"], ["ret", "ret"], ["hit", "hit"], ["near", "near"], ["seen", "eHeroes"], ["eUnits", "eUnits"]]) {
 				row[to] += Math.max(0, line[key][i]);
@@ -97,6 +108,7 @@ function seconds(lines) {
 		row.wallMs /= row.teams;
 		row.tick = row.wallMs / 30;
 		row.script = row.ms / 30;
+		row.probe /= 30;
 		row.rest = row.tick - row.script;
 	}
 	return { rows, teams: teams.size, gapped };
@@ -148,12 +160,20 @@ const typical = median(allRows.map((r) => r.wallMs));
 const rows = allRows.filter((r) => r.teams === teams && r.sec >= 0 && r.wallMs < typical * 3);
 const headless = typical < 900;
 console.log(`game ${picked} of ${games.length}: ${allRows.length} game seconds from ${clock(allRows[0].sec)} to ${clock(allRows[allRows.length - 1].sec)}, ${teams} team(s) reporting`);
-console.log(`kept ${rows.length} (from 0:00 on, every team reporting, wall time under 3x the median); lines with a gap: ${gapped}`);
+console.log(`kept ${rows.length} (from 0:00 on, every team reporting, wall time under 3x the median); lines left out for a gap: ${gapped}`);
 console.log(
 	headless
 		? `median wall time per game second ${fmt(typical, 0)} ms: a sped-up game (${fmt(1000 / typical, 1)}x), tick ms is the cost of a server tick`
 		: `median wall time per game second ${fmt(typical, 0)} ms: a real-time game, tick ms says nothing here; read script ms and join a frame capture (--json)`
 );
+if (headless) {
+	const floor = 1000 / TIMESCALE;
+	const capped = rows.filter((r) => r.wallMs < floor * 1.03).length;
+	console.log(
+		`seconds at the clock's floor (${fmt(floor, 0)} ms at host_timescale ${TIMESCALE}): ${capped} of ${rows.length} (${fmt((100 * capped) / Math.max(1, rows.length), 1)}%)` +
+			(capped > rows.length * 0.02 ? " - TOO MANY: the server waited for the clock in those, their tick ms is too high and the quiet baseline is cut off" : "")
+	);
+}
 
 for (const row of rows) row.block = Math.floor(row.sec / BLOCK);
 const blocks = new Map();
@@ -163,13 +183,14 @@ for (const row of rows) {
 }
 console.log(`\nPer ${BLOCK} game seconds (medians of the seconds; near, seen, alive and units are means)`);
 table(
-	["from", "seconds", "tick ms", "script ms", "rest ms", "peak call ms", "alive", "near", "seen", "enemy units"],
+	["from", "seconds", "tick ms", "script ms", "rest ms", "probe ms", "peak call ms", "alive", "near", "seen", "enemy units"],
 	[...blocks.entries()].map(([block, list]) => [
 		clock(block * BLOCK),
 		list.length,
 		fmt(median(list.map((r) => r.tick))),
 		fmt(median(list.map((r) => r.script))),
 		fmt(median(list.map((r) => r.rest))),
+		fmt(mean(list.map((r) => r.probe)), 3),
 		fmt(median(list.map((r) => r.peakMs)), 1),
 		fmt(mean(list.map((r) => r.alive)), 1),
 		fmt(mean(list.map((r) => r.near)), 1),
@@ -198,10 +219,10 @@ function classTable(title, key, classes) {
 		})
 	);
 }
-const THIRDS = [["0-2", 0, 2], ["3-6", 3, 6], ["7-10", 7, 10]];
+const THIRDS = [["0-2", 0, 2], ["3-6", 3, 6], ["7+", 7, Infinity]];
 classTable("By heroes with an enemy hero within 1600 (near)", "near", THIRDS);
 classTable("By enemy heroes the two teams see (seen)", "seen", THIRDS);
-classTable("By heroes an enemy hero damaged in the last second (hit)", "hit", [["0", 0, 0], ["1-2", 1, 2], ["3-10", 3, 10]]);
+classTable("By heroes an enemy hero damaged in the last second (hit)", "hit", [["0", 0, 0], ["1-2", 1, 2], ["3+", 3, Infinity]]);
 classTable("By heroes alive", "alive", [["0-6", 0, 6], ["7-9", 7, 9], ["10", 10, 10]]);
 
 console.log("\nCorrelation over the kept seconds (difference from the block median)");
