@@ -1468,21 +1468,33 @@ local function BaseAssignment()
 			local clearHeld = not clearOn
 				and not lastClear.on
 				and DefendLaneRules.RimClearHeroes(enemySeen, rim.loc, alive) == 0
-			-- [SHy-DEFEND] rim-clear act=on|held|off: on a change only, per rim (lastFor= seconds of the last state).
+			-- [SHy-DEFEND] rim-clear act=on|held|off was= lastFor= why=: on a change only, per rim (was= and lastFor= the
+			-- last state and its seconds; why= fresh|aged|unseen what keeps it off, DefendLaneRules.RimClearWhy).
 			if clearOn ~= (lastClear.on == true) or clearHeld ~= (lastClear.held == true) then
+				local act = clearOn and "on" or clearHeld and "held" or "off"
+				local offWhy = not clearOn
+						and DefendLaneRules.RimClearWhy(
+							enemySeen,
+							rim.loc,
+							alive,
+							(not lastClear.on) and DefendLaneRules.CLEAR_ON_AHEAD or 0
+						)
+					or nil
 				pcall(
 					print,
 					string.format(
-						"[SHy-DEFEND] t=%.0f %s rim-clear lane=%s act=%s heroes=%d lastFor=%.0f",
+						"[SHy-DEFEND] t=%.0f %s rim-clear lane=%s act=%s was=%s heroes=%d lastFor=%.0f why=%s",
 						now,
 						ourTeam == TEAM_DIRE and "dire" or "radiant",
 						tostring(laneNames[rim.lane] or rim.lane),
-						clearOn and "on" or clearHeld and "held" or "off",
+						act,
+						lastClear.act or "-",
 						rim.clearHeroes,
-						now - (lastClear.at or now)
+						now - (lastClear.at or now),
+						offWhy or "-"
 					)
 				)
-				clearMemo[rim.lane] = { on = clearOn, held = clearHeld, at = now }
+				clearMemo[rim.lane] = { on = clearOn, held = clearHeld, at = now, act = act }
 			end
 		end
 		rim.why = DefendLaneRules.RimThreat({

@@ -390,6 +390,12 @@ T.test("rim wave: item 50, the clear turns on with a margin and stays on as befo
 	T.eq(R.RimClearRead(far, rim, 1, false), 0, "6000 out: past the margin, on")
 	T.eq(R.RimClearRead({ { x = rim.x + 5000, y = rim.y, age = 4 } }, rim, 1, true), 1, "on: off once he may be near")
 	T.eq(R.RimClearRead({}, rim, 0, false), 0, "all dead")
+	-- The rim-clear line's why=: what keeps the clear off.
+	T.eq(R.RimClearWhy({ { x = rim.x + 3000, y = rim.y, age = 0 } }, rim, 1, 0), "fresh", "seen near now")
+	T.eq(R.RimClearWhy({ { x = rim.x + 5000, y = rim.y, age = 4 } }, rim, 1, 0), "aged", "a fog sighting grown near")
+	T.eq(R.RimClearWhy(edge, rim, 1, R.CLEAR_ON_AHEAD), "fresh", "near only with the margin, seen now")
+	T.eq(R.RimClearWhy(far, rim, 2, 0), "unseen", "an alive hero with no sighting")
+	T.eq(R.RimClearWhy(far, rim, 1, 0), nil, "on")
 end)
 
 T.test("rim wave: game 231, the clear radius and the walk's reason", function()

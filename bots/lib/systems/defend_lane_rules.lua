@@ -959,6 +959,33 @@ DefendLaneRules.CLEAR_ON_AHEAD = 4
 function DefendLaneRules.RimClearRead(seen, rim, alive, wasOn)
 	return DefendLaneRules.RimClearHeroes(seen, rim, alive, (not wasOn) and DefendLaneRules.CLEAR_ON_AHEAD or 0)
 end
+-- Why the clear read is off (the rim-clear line's why=, #294 item 50): "fresh" a hero seen within CLEAR_FRESH seconds
+-- may be near, "aged" only fog sightings that have grown near (seen longer ago), "unseen" only an alive hero with no
+-- sighting, nil when it is on. ahead as RimClearHeroes. CLEAR_FRESH is a choice (about a think's sighting lag).
+DefendLaneRules.CLEAR_FRESH = 1
+function DefendLaneRules.RimClearWhy(seen, rim, alive, ahead)
+	local fresh, aged, count = false, false, 0
+	for _, s in ipairs(seen or {}) do
+		count = count + 1
+		if DefendLaneRules.RimClearHeroes({ s }, rim, 1, ahead) > 0 then
+			if s.age ~= nil and s.age <= DefendLaneRules.CLEAR_FRESH then
+				fresh = true
+			else
+				aged = true
+			end
+		end
+	end
+	if fresh then
+		return "fresh"
+	end
+	if aged then
+		return "aged"
+	end
+	if (alive or count) > count then
+		return "unseen"
+	end
+	return nil
+end
 -- The rim's wave radius: radius (RimWaveRadius's answer), or RIM_CLEAR_RADIUS while clearHeroes (RimClearHeroes) is 0.
 -- nil (no rim read: the base rim, the zone, a lane not on our high ground) keeps radius. Every high-ground lane has a
 -- rim read, assigned bot or not. Returns the radius and true when the clear radius is on.
