@@ -1595,6 +1595,44 @@ function GetDesire()
 	end
 	return desire
 end
+-- #375 (game 120 review; games 256 and 257): retreat lets go under Shallow Grave / False Promise only for a hero that
+-- fights on under it (RetreatRules.SaveBuffRetreatOff). One that leaves under it (cast it on itself, or was
+-- retreating when it landed: the TP home's rule, Usage.GraveLeaving) keeps retreat, so Valve's evasive mode no longer
+-- holds it in place until the buff ends. Two modifier reads per think, as before; the rest only under the buff.
+-- [SHy-RETREAT] t= <hero> grave-retreat keep=on|off why=leave|fight|tp left= self= leaving= hp= (when why changes).
+function Retreat.SaveBuffOff()
+	local left = math.max(
+		Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave"),
+		Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer")
+	)
+	if left <= RetreatRules.SAVE_BUFF_OFF then
+		bot._saveBuffRetreatWhy = nil
+		return false
+	end
+	local now = DotaTime()
+	local tping = bot:HasModifier("modifier_teleporting") or now < (bot._graveTpUntil or -999)
+	local selfCast = (bot._graveUntil or -999) > now
+	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	local off, why = RetreatRules.SaveBuffRetreatOff(left, tping, selfCast, leaving)
+	if why ~= bot._saveBuffRetreatWhy then
+		bot._saveBuffRetreatWhy = why
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s grave-retreat keep=%s why=%s left=%.1f self=%s leaving=%s hp=%.2f",
+				now,
+				HeroName(),
+				off and "off" or "on",
+				tostring(why),
+				left,
+				tostring(selfCast),
+				tostring(leaving),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return off
+end
 function GetDesireHelper()
 	activeMode = bot:GetActiveMode()
 	-- The last time the bot was in a defend-tower mode, for the high-ground bonus skip (RetreatRules.SkipHighGroundBonus).
@@ -1618,11 +1656,9 @@ function GetDesireHelper()
 		or Fu.GetModifierTime(bot, "modifier_abaddon_borrowed_time") > 2
 		or Fu.GetModifierTime(bot, "modifier_muerta_pierce_the_veil_buff") > 2
 		-- #375: not while the bot TPs home under the buff (ability_item_usage_generic.lua Usage.GraveTp): retreat stays
-		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP.
-		or (Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3 or Fu.GetModifierTime(
-			bot,
-			"modifier_oracle_false_promise_timer"
-		) > 3) and not bot:HasModifier("modifier_teleporting") and DotaTime() >= (bot._graveTpUntil or -999)
+		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP. Nor for a hero that
+		-- leaves under it (Retreat.SaveBuffOff, above).
+		or Retreat.SaveBuffOff()
 		or JinguFightOn()
 	then
 		bot._towerEscapeUntil = nil

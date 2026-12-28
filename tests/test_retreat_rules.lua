@@ -462,6 +462,34 @@ T.test("grave tp: an ally's grave keeps a fighting hero in, a retreating one goe
 	T.ok(string.find(src, "Fu.NoteSaveLanding, bot, desire", 1, true) ~= nil, "retreat notes the landing")
 end)
 
+-- #375 (game 120 review): retreat let go under every grave with more than 3s left. Game 256 t=3230-3235: Dazzle graved
+-- himself at 26% HP and stood in Valve's evasive mode at -2797,-3548 until the 5s grave ended and he died.
+T.test("grave retreat: a hero leaving under its grave keeps retreat, a fighter loses it (#375)", function()
+	local R = rules()
+	-- Dazzle's own grave (5s, self-cast note running), no TP: retreat stays on and walks him home.
+	local off, why = R.SaveBuffRetreatOff(4.6, false, true, false)
+	T.eq(off, false, "self-graved Dazzle keeps retreat")
+	T.eq(why, "leave", "why for the self-cast")
+	-- An ally graved while retreating: the same.
+	off, why = R.SaveBuffRetreatOff(4.0, false, false, true)
+	T.eq(off, false, "retreating ally keeps retreat")
+	T.eq(why, "leave", "why for the retreating ally")
+	-- Huskar committing under an ally's grave (maintainer, 2026-12-13): retreat lets go, he fights on.
+	off, why = R.SaveBuffRetreatOff(4.0, false, false, false)
+	T.eq(off, true, "committed Huskar fights")
+	T.eq(why, "fight", "why for Huskar")
+	-- The grave TP's channel keeps retreat up whoever cast it.
+	T.eq(select(2, R.SaveBuffRetreatOff(4.0, true, false, false)), "tp", "TP channel")
+	-- 3s or less left, or no buff: the usual retreat decides.
+	T.eq(select(2, R.SaveBuffRetreatOff(3.0, false, false, false)), nil, "3s left")
+	T.eq(select(2, R.SaveBuffRetreatOff(0, false, false, false)), nil, "no buff")
+	T.eq(R.SaveBuffRetreatOff(0, false, false, false), false, "no buff: not off")
+	-- The retreat gate asks the rule.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "or Retreat.SaveBuffOff()", 1, true) ~= nil, "retreat's early NONE asks SaveBuffOff")
+	T.ok(string.find(src, "RetreatRules.SaveBuffRetreatOff(", 1, true) ~= nil, "SaveBuffOff uses the rule")
+end)
+
 T.test(
 	"hard retreat: a clear take stays against light others (maintainer, 2026-12-27; live game bebd18b t=1768)",
 	function()
