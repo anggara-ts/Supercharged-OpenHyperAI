@@ -433,6 +433,11 @@ function GetDesireHelper()
 			end
 		end
 		local tormentorHp = tormentor ~= nil and Fu.GetHP(tormentor) or nil
+		-- A sighting for the team's assumed-end line (X.TrackAssumed): game 295 t=3135, Techies' timeout read found it
+		-- alive (tormentorHp=1.00) and the assumer's line still said why=empty.
+		if tormentor ~= nil then
+			bot.tormentor_seen_at = DotaTime()
+		end
 		local giveUp, writeKillTime =
 			X.Rules.TimeoutGiveUp(bot.tormentor_state == true, X.ClockStart(), DotaTime(), tormentorHp)
 		if giveUp then
@@ -760,7 +765,11 @@ function X.IsTormentorAlive()
 					-- respawn wait, so this read does not run again): [SHy-TORMENTOR] seen-empty ... via=near, the scout's
 					-- (or any bot's within 350) empty read; via=call is X.CheckEmpty's.
 					if X.settled then
-						if (member.tormentor_kill_time or 0) < DotaTime() - 1 then
+						-- Not right after our hits: that is a kill, and the taken line says so (game 294 t=2322).
+						if
+							(member.tormentor_kill_time or 0) < DotaTime() - 1
+							and (X.hitAt == nil or DotaTime() - X.hitAt > X.TakeRules.TAKEN_WINDOW)
+						then
 							pcall(
 								print,
 								string.format(
@@ -836,13 +845,48 @@ function X.IsEnoughAllies(location, radius)
 	end
 	local since = bot._tormentorGatherSince
 	local waitedLong = since ~= nil and DotaTime() - since >= 20 and alliesInRange >= 4 and coresInRange >= 2
-	return (
+	local enough = (
 		bot.tormentor_kill_time == 0 and alliesInRange >= 5
 		or bot.tormentor_kill_time == 0 and alliesInRange >= 4 and coresInRange >= 3 and supportsInRange >= 1
 		or bot.tormentor_kill_time == 0 and waitedLong
 		or bot.tormentor_kill_time > 0 and alliesInRange >= 3
 		or allComing
 	) and coresInRange >= needCores
+	-- A group that met the start rule goes on while it is all still there (TakeRules.GoHolds, game 295 t=3123-3131):
+	-- an ally who comes back to the call raised the "everyone coming" bar (here=4/4 to 4/5), and the four at the spot
+	-- went back to waiting for him (Magnus flips=9) until the timeout. Log: [SHy-TORMENTOR] go-held here= avail=
+	-- latched= (once per call per bot).
+	local latch = bot._tormentorGo
+	if enough then
+		if radius >= 1600 and tormentorStartTime > 0 and (latch == nil or latch.call ~= tormentorStartTime) then
+			bot._tormentorGo = { call = tormentorStartTime, here = alliesInRange, cores = coresInRange }
+		end
+		return true
+	end
+	if
+		latch ~= nil
+		and X.TakeRules.GoHolds(latch.call, tormentorStartTime, latch.here, latch.cores, alliesInRange, coresInRange)
+	then
+		if latch.logged ~= true then
+			latch.logged = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s go-held here=%d avail=%d cores=%d latched=%d/%d radius=%d",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					alliesInRange,
+					avail,
+					coresInRange,
+					latch.here,
+					latch.cores,
+					radius
+				)
+			)
+		end
+		return true
+	end
+	return false
 end
 -- Acks: who the gather waits for. An ally counts when at the spot, in this mode (bots), or in the first
 -- TormentorRules.ACK_SECONDS of the call; one that stayed in another mode after that declined. The mode is
@@ -1626,6 +1670,7 @@ function X.TrackAssumed()
 	if bot.tormentor_state == true then
 		if X.hitAt ~= nil or Fu.IsTormentor(tormentorUnit) then
 			X.assumedSeen = true
+			bot.tormentor_seen_at = DotaTime()
 		end
 		return
 	end
@@ -1636,7 +1681,15 @@ function X.TrackAssumed()
 			takenAt = member.tormentor_taken_at
 		end
 	end
-	local why = X.TakeRules.AssumedEndWhy(X.assumedAt, takenAt, X.assumedSeen, bot.tormentor_kill_time)
+	-- Seen by this bot, or by an ally since the guess (bot.tormentor_seen_at: the timeout's read, an ally's sighting).
+	local seen = X.assumedSeen
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and (member.tormentor_seen_at or -math.huge) >= X.assumedAt then
+			seen = true
+		end
+	end
+	local why = X.TakeRules.AssumedEndWhy(X.assumedAt, takenAt, seen, bot.tormentor_kill_time)
 	if why == "empty" or why == "ended" then
 		-- Nothing seen: the team makes no new guess for TakeRules.ASSUME_RETRY seconds (X.AssumeUp).
 		bot.tormentor_assume_blank_end = DotaTime()

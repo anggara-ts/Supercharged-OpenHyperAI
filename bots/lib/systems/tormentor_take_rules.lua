@@ -618,6 +618,19 @@ function TormentorRules.TakeOutcome(hitAt, now, alive, alliesNearSpot, spotVisib
 	return "wait"
 end
 
+-- A started group goes on (#495, game 295 t=3123-3131): the start rule's "everyone coming" bar counts the allies on
+-- the call, so an ally who came back to it (Sniper, 27 s away, back in the mode at t=3124) turned a met start
+-- (here=4/4 cores=2) into a wait (4/5), and the four at the spot went between go and wait until the timeout. Once the
+-- rule was met in this call (latchCall: the call's start then; latchHere / latchCores: the group then), it holds while
+-- at least as many allies and cores are there; one who leaves ends it, one who comes does not.
+function TormentorRules.GoHolds(latchCall, call, latchHere, latchCores, here, cores)
+	return latchCall ~= nil
+		and (call or 0) > 0
+		and latchCall == call
+		and (here or 0) >= (latchHere or math.huge)
+		and (cores or 0) >= (latchCores or math.huge)
+end
+
 -- Who may read the take (#495, game 289): the team's hit time is shared (any ally attacking it sets it in every bot's
 -- script), but "gone" is each bot's own read: a bot farther than the 1600 search has no handle and finds nothing, so it
 -- read "taken" the moment the first hit landed (t=2799: Wisp 10556 from the spot, `taken secs=0 hitters=4`; Dire saw
