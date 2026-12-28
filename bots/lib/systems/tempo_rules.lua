@@ -90,6 +90,17 @@ function TempoRules.LaneTpBlocked(enemies, towerHit)
 	return (enemies or 0) >= 1 or towerHit == true
 end
 
+-- The push TP's desire floor (#388, live game 131, second-opinion review): Huskar spent his TP on the top T2 at t=2251
+-- in a push mode at 0.21 (`push-gate lane=1 why=alone-join desire=0.21`), the plain push left over because his mid
+-- defence was refused (0.00), while the mid T2 fell. The push TP needed only BOT_MODE_DESIRE_LOW (0.175 at runtime,
+-- docs/BOT_API_RUNTIME.md). In game 130 the alone-join push desires were 0.40-0.86 for most bots (175 of 196 lines at
+-- 0.3 or more; avg 0.55), and Visage's 0.16 at t=776 was followed by a push TP at t=777. A push under PUSH_TP_MIN_DESIRE
+-- is a mode that won by default, not a push worth a TP: the bot walks. A choice from those numbers, not game data.
+TempoRules.PUSH_TP_MIN_DESIRE = 0.3
+function TempoRules.PushTpLow(desire)
+	return (desire or 0) < TempoRules.PUSH_TP_MIN_DESIRE
+end
+
 -- Roshan respawn window. Roshan respawns 8-11 minutes after his death (turbo: half; the commonly cited respawn time,
 -- as in human_order_rules.lua ROSHAN_MIN_RESPAWN, not read from game data). Fu.IsRoshanAlive answers "alive" only
 -- after 11 minutes or once one of our units sees him; nobody looked (game 084: killed 35:04, the first Dire call at
