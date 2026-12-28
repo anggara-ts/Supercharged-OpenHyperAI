@@ -9936,15 +9936,16 @@ end
 -- GetActualIncomingDamage, else the Dota armor formula as Push.TowerLastHitDamage) over its seconds per attack
 -- (TempoRules.HeroBuildingDmg5s). Once per NO_CREEP_WINDOW_GAP seconds per team and tower. Returns dps, heroes and
 -- walk (their mean seconds to walk into attack range, nil: none). The radius reaches a T4 from a high-ground leave
--- point (1300 below a T3 spot, the T4 about 2000 further in).
+-- point (1300 below a T3 spot, the T4 about 2000 further in). near (a unit, nil: the tower): count the members within the
+-- radius of it instead, not cached (the lane switch's tower damage check: the group at the held tower, #614).
 Push.NO_CREEP_WINDOW_RADIUS = 4500
 Push.NO_CREEP_WINDOW_GAP = 0.5
 Push.noCreepWindowDpsCache = {}
-function Push.NoCreepWindowDps(tower)
+function Push.NoCreepWindowDps(tower, near)
 	local team = GetTeam()
 	local now = DotaTime()
 	local cache = Push.noCreepWindowDpsCache[team]
-	if cache ~= nil and cache.tower == tower and now - cache.at < Push.NO_CREEP_WINDOW_GAP then
+	if near == nil and cache ~= nil and cache.tower == tower and now - cache.at < Push.NO_CREEP_WINDOW_GAP then
 		return cache.dps, cache.heroes, cache.walk
 	end
 	local hits = {}
@@ -9955,7 +9956,7 @@ function Push.NoCreepWindowDps(tower)
 			member ~= nil
 			and member:IsAlive()
 			and not member:IsIllusion()
-			and GetUnitToUnitDistance(member, tower) <= Push.NO_CREEP_WINDOW_RADIUS
+			and GetUnitToUnitDistance(member, near or tower) <= Push.NO_CREEP_WINDOW_RADIUS
 		then
 			local ok, perHit = pcall(function()
 				local raw = member:GetAttackDamage() or 0
@@ -9979,7 +9980,9 @@ function Push.NoCreepWindowDps(tower)
 	end
 	local dps = TempoRules.HeroBuildingDmg5s(hits) / 5
 	local walk = #hits > 0 and walkSum / #hits or nil
-	Push.noCreepWindowDpsCache[team] = { at = now, tower = tower, dps = dps, heroes = #hits, walk = walk }
+	if near == nil then
+		Push.noCreepWindowDpsCache[team] = { at = now, tower = tower, dps = dps, heroes = #hits, walk = walk }
+	end
 	return dps, #hits, walk
 end
 -- The other lanes for a high-ground no-creep hold (LaneSwitchRules.Pick): per lane 1..3 { t2Down, t3Standing, seen,
@@ -10115,11 +10118,11 @@ function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid, damage)
 	)
 end
 -- The tower damage check of a switch to `t3` for this bot (LaneSwitchRules.TowerDamageOk; maintainer 2026-12-28, #614):
--- the heroes that would go are ours within NO_CREEP_WINDOW_RADIUS of that T3 (Push.NoCreepWindowDps, as the no-creep
--- window reads them), the T3's damage per second on this bot as the no-creep hold reads it. Returns ok and the numbers
+-- the heroes that would go are ours within NO_CREEP_WINDOW_RADIUS of this bot (the group at the held tower; their hits
+-- after the T3's armor, Push.NoCreepWindowDps), the T3's damage per second on this bot as the no-creep hold reads it. Returns ok and the numbers
 -- (a table for the refused line).
 function Push.LaneSwitchTowerDamage(bot, t3)
-	local groupDps, heroes = Push.NoCreepWindowDps(t3)
+	local groupDps, heroes = Push.NoCreepWindowDps(t3, bot)
 	local okDps, towerDps = pcall(function()
 		return bot:GetActualIncomingDamage(t3:GetAttackDamage(), DamageType.Physical)
 			/ math.max(0.5, t3:GetSecondsPerAttack() or 1)
@@ -10177,10 +10180,12 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	end
 	-- The tower damage check (maintainer 2026-12-28, #614: "keep the tower damage check for the decision whether to switch
 	-- lane or back off"): a switch whose T3 would hit this bot too hard is refused, and the bot backs off.
+	-- Only on this bot's own pick, which writes the team's record: a bot that follows the team's switch was sent by a
+	-- pick that passed it, and its T3 may be in fog by then (no damage read).
 	local damage = nil
-	if switchLane ~= nil then
+	if switchLane ~= nil and pick == "own" then
 		local damageOk
-		damageOk, damage = Push.LaneSwitchTowerDamage(bot, teamT3 or lanes[switchLane].t3)
+		damageOk, damage = Push.LaneSwitchTowerDamage(bot, lanes[switchLane].t3)
 		if not damageOk then
 			damage.to, refuseWhy, switchLane = switchLane, "tower-damage", nil
 		end
