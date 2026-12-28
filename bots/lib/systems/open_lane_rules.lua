@@ -193,6 +193,11 @@ function OpenLaneRules.Pick(s)
 	if best ~= nil then
 		return best, "ok"
 	end
+	-- A done lane with no building next to it and no creep of ours in their base has nothing it can take there (the
+	-- T4s keep their backdoor protection): the same back-off as no-creeps-in-base (OpenLaneRules.BackOff).
+	if blocked == "no-target" and s.trigger == "lane-done" and s.creepsHg ~= nil and s.creepsHg < 1 then
+		return nil, "no-creeps-in-base"
+	end
 	return nil, blocked
 end
 
@@ -357,8 +362,23 @@ end
 -- one chains on (game 284, build be2e58c: both back-offs came with the enemy mostly or all dead, t=2969 alive=5/2 in a
 -- dead3 window and t=3703 alive=5/0 in a dead2 window, and the push rightly went on to the T4s; Dire won at t=3727).
 -- Returns true when it should end, and why ("back-off", or the stay reason).
-local BACK_OFF_WHY =
-	{ protected = true, unseen = true, ["t2-up"] = true, ["t3-not-open"] = true, ["t3-no-creeps-damage"] = true }
+-- The reasons that leave a done lane nothing it can take in their base: it backs off at once instead of waiting on
+-- their high ground (the maintainer, 2026-12-28: "'otherwise back off' is when the team has noting to do in enemy base.
+-- do not wait, back off. the wait made them caught by magnus or group damager"). Not a back-off, as the group keeps a
+-- live target: "no-target" with our creeps in their base (the T4s), "fort", "finishing", "t4-dead-window",
+-- "finishing-t4" (open_lane.lua OpenLane.Pick reads it before a back-off reason too), and the stays below.
+local BACK_OFF_WHY = {
+	protected = true,
+	unseen = true,
+	["t2-up"] = true,
+	["t3-not-open"] = true,
+	["t3-no-creeps-damage"] = true,
+	["no-creeps-in-base"] = true,
+}
+-- Would OpenLaneRules.BackOff back off on this answer (before its stays)?
+function OpenLaneRules.BackOffWhy(trigger, pickWhy)
+	return trigger == "lane-done" and BACK_OFF_WHY[pickWhy] == true
+end
 function OpenLaneRules.BackOff(trigger, pickWhy, s)
 	if trigger ~= "lane-done" or BACK_OFF_WHY[pickWhy] ~= true then
 		return false, nil

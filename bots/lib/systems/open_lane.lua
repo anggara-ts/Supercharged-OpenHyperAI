@@ -511,6 +511,32 @@ function OpenLane.Pick(bot, current, targetHp, src)
 		creepsHg = read.creepsHg,
 		t4Window = t4Window,
 	})
+	-- The group is finishing an enemy T4 it can take safely: no switch and no back-off, it keeps that target
+	-- (OpenLaneRules.FinishT4). Read only when a switch or a back-off would be made, at most once a second per team.
+	if lane ~= nil or Rules.BackOffWhy(trigger, why) then
+		local finishRead, finishing, fallSecs = OpenLane.FinishT4Read(state, now)
+		if finishing then
+			LogSkip(
+				state,
+				team,
+				"finishing-t4",
+				trigger,
+				current,
+				src,
+				now,
+				bot,
+				string.format(
+					" fall=%.1f hp=%d tower=%s allies=%d hitting=%d",
+					fallSecs or -1,
+					finishRead.hp or 0,
+					tostring(finishRead.tower),
+					finishRead.allies or 0,
+					finishRead.hitting or 0
+				)
+			)
+			return nil, nil, nil, trigger, "finishing-t4"
+		end
+	end
 	if lane == nil then
 		-- Not on their high ground is the usual answer outside a base push: not logged.
 		if why ~= "not-at-hg" then
@@ -530,30 +556,6 @@ function OpenLane.Pick(bot, current, targetHp, src)
 			LogSkip(state, team, why, trigger, current, src, now, bot, extra)
 		end
 		return nil, nil, nil, trigger, why
-	end
-	-- The group is finishing an enemy T4 it can take safely: no switch (OpenLaneRules.FinishT4). Read only now, when a
-	-- switch would be made, at most once a second per team.
-	local finishRead, finishing, fallSecs = OpenLane.FinishT4Read(state, now)
-	if finishing then
-		LogSkip(
-			state,
-			team,
-			"finishing-t4",
-			trigger,
-			current,
-			src,
-			now,
-			bot,
-			string.format(
-				" fall=%.1f hp=%d tower=%s allies=%d hitting=%d",
-				fallSecs or -1,
-				finishRead.hp or 0,
-				tostring(finishRead.tower),
-				finishRead.allies or 0,
-				finishRead.hitting or 0
-			)
-		)
-		return nil, nil, nil, trigger, "finishing-t4"
 	end
 	local info = read.lanes[lane]
 	state.record = {

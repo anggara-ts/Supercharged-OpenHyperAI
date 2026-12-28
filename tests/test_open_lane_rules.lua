@@ -354,12 +354,19 @@ T.test(
 		local pick, why = R.Pick(s)
 		T.eq(pick, 1, "the switch to the top T3 goes")
 		T.eq(why, "ok")
-		-- No creep of ours anywhere in their base (game 301 t=3016 read creepsHg=0): no switch, not a back-off.
+		-- No creep of ours anywhere in their base (game 301 t=3016 read creepsHg=0): no switch, and nothing to take in
+		-- their base: a back-off (the maintainer, 2026-12-28: "do not wait, back off"), with the usual stays.
 		s.creepsHg = 0
 		pick, why = R.Pick(s)
 		T.eq(pick, nil)
 		T.eq(why, "no-creeps-in-base")
-		T.eq(R.BackOff("lane-done", why, { aliveThem = 3 }), false, "not a back-off: the push stays on its lane")
+		T.eq(select(2, R.BackOff("lane-done", why, { aliveThem = 3, windowOn = false })), "back-off")
+		T.eq(
+			select(2, R.BackOff("lane-done", why, { aliveThem = 3, windowOn = true })),
+			"window",
+			"our window on: stays"
+		)
+		T.eq(select(2, R.BackOff("lane-done", why, { aliveThem = 2, windowOn = false })), "enemy-few")
 		-- A protected (or unseen) T3 still answers first, and backs off as before.
 		top.protected = true
 		T.eq(select(2, R.Pick(s)), "protected")
@@ -530,6 +537,30 @@ T.test("open lane: a group finishing a T4 it can take safely does not switch (ga
 	T.eq(R.FinishT4({ hp = 883, allies = 1, hitting = 1, estimate5s = 4275 }), false)
 	T.eq(R.FinishT4({ hp = 883, allies = 3, hitting = 1, estimate5s = 0 }), false)
 	T.eq(R.FinishT4(nil), false)
+end)
+
+-- Which skips back off (the maintainer, 2026-12-28: "'otherwise back off' is when the team has noting to do in enemy
+-- base. do not wait, back off. the wait made them caught by magnus or group damager"): a done lane with nothing it can
+-- take in their base backs off; a skip that leaves the group a live target keeps it.
+T.test("open lane: a done lane with nothing to take in their base backs off, a live target keeps it", function()
+	local R = rules()
+	for _, why in ipairs({ "protected", "unseen", "t2-up", "t3-no-creeps-damage", "no-creeps-in-base" }) do
+		T.eq(R.BackOffWhy("lane-done", why), true, why)
+	end
+	for _, why in ipairs({ "no-target", "fort", "finishing", "t4-dead-window", "finishing-t4", "not-at-hg", "held" }) do
+		T.eq(R.BackOffWhy("lane-done", why), false, why)
+	end
+	T.eq(R.BackOffWhy("t3-stands", "protected"), false, "the current T3 stands: still a target")
+	-- No building next to the done lane: the T4s are the target while a creep of ours is in their base; with none
+	-- there they keep their protection, nothing to take: no-creeps-in-base, a back-off.
+	local s =
+		{ current = 2, trigger = "lane-done", atHg = 5, lanes = { lane(nil), lane(nil), lane(nil) }, enemyT4 = true }
+	s.creepsHg = 2
+	T.eq(select(2, R.Pick(s)), "no-target")
+	s.creepsHg = 0
+	T.eq(select(2, R.Pick(s)), "no-creeps-in-base")
+	s.creepsHg = nil
+	T.eq(select(2, R.Pick(s)), "no-target", "not read: as before")
 end)
 
 -- Game 302 (build f78b641): t=4217 the window switched 2 -> 3 to the bot T3 (dist 1906, atHg 5, creeps900 0); the last
