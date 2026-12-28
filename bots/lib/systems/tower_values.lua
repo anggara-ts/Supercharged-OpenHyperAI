@@ -8,9 +8,10 @@
 -- One probe per tower name, the first time the tower is seen, prints the engine's own reads next to the table's:
 -- `[SHy-API] t= <hero> tower-damage tower= tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed=` (dDmg, dRate:
 -- |engine - table|), so a patch or an aura bonus (unverified that the engine's read holds one) shows up in a game log.
--- It runs only while tower:CanBeSeen(). Three other engine reads of a nearby tower's attack are left until the open PRs
--- that rewrite those lines merge (docs/BOT_API_RUNTIME.md, "Calls the engine refuses"). The probed names live in this
--- module, so each script VM that reads towers prints its own line per tower (likely once per team).
+-- It runs only while tower:CanBeSeen(). The probed names live in this module, so each script VM that reads towers prints
+-- its own line per tower (likely once per team). A hit on a tower (TowerValues.HitOn) asks the engine only while the
+-- tower is seen; in fog it uses the game-file armor (headless games 284-285: GetArmor / GetActualIncomingDamage on an
+-- enemy tower in fog were refused 37 and 100 times each).
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local TowerValues = {}
@@ -71,6 +72,48 @@ function TowerValues.TableSecondsPerAttack(tier)
 		return nil
 	end
 	return tower.AttackRate / (tower.BaseAttackSpeed / 100)
+end
+
+-- A tower's armor from the game files: ArmorPhysical (scripts/npc/npc_units.txt 2026-12-11: T1 12, T2-T3 16, T4 21).
+-- Bonus armor (Glyph, auras, the backdoor protection) is not in it.
+function TowerValues.TableArmor(tier)
+	local tower = GameValues.Tower[tier]
+	if tower == nil then
+		return nil
+	end
+	return tower.ArmorPhysical
+end
+
+-- Physical damage left after armor, Dota's formula 1 - 0.06a / (1 + 0.06|a|) (the one push.lua and
+-- tower_hold_walk.lua used for a Glyphed tower).
+function TowerValues.ArmorReduced(raw, armor)
+	armor = armor or 0
+	return raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+end
+
+local function canBeSeen(unit)
+	local ok, seen = pcall(function()
+		return unit:CanBeSeen()
+	end)
+	return ok and seen == true
+end
+
+-- What one physical hit of raw damage takes from a tower (#348). A seen tower: the engine's GetActualIncomingDamage,
+-- or, when that reads 0 (a Glyphed, invulnerable tower; unverified), the armor formula on its GetArmor. A tower in fog:
+-- no engine read at all (the engine refuses both: "'CDOTA_Bot_Script::GetArmor' called on an entity
+-- (npc_dota_badguys_tower1_mid ...) that cannot be seen!", headless game 284 t=779), the formula on the game-file armor
+-- of its tier (a unit with no listed tier: armor 0).
+function TowerValues.HitOn(tower, raw)
+	raw = raw or 0
+	if canBeSeen(tower) then
+		local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+		if type(perHit) == "number" and perHit > 0 then
+			return perHit
+		end
+		return TowerValues.ArmorReduced(raw, tower:GetArmor() or 0)
+	end
+	local tier = TowerValues.TierFromName(unitName(tower))
+	return TowerValues.ArmorReduced(raw, tier and TowerValues.TableArmor(tier) or 0)
 end
 
 -- The engine's own read for the probe: the number, or nil when it fails.

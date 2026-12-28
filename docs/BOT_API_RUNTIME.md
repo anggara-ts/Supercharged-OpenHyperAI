@@ -364,14 +364,19 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     called on an entity (npc_dota_goodguys_tower1_top ...) that cannot be seen!", from the Glyph leave check. A tower's
     attack is constant by tier (`scripts/npc/npc_units.txt`), so the scripts read a tower's `GetAttackDamage` /
     `GetSecondsPerAttack` / `GetAttackSpeed` from `bots/lib/systems/tower_values.lua` (`Fu.TowerValues`, which reads
-    `bots/lib/data/game_values.lua`) instead, seen or not. Three reads of a tower near the bot still ask the engine
-    until the open PRs that rewrite those lines merge (#537 yielded them to avoid merge conflicts): our own towers in
-    `Fu.WeAreStronger` (#87), the enemy tower hitting the bot in the push step-out (#87), and a tower hitting a creep
-    in `last_hit_timing.lua` `TowerShotBefore` (#446). No refusal has been seen from them. Its one probe per tower,
+    `bots/lib/data/game_values.lua`) instead, seen or not. Headless games (2026-12-28) still printed it 20-75 times a
+    game from the reads left on the engine then (the enemy tower's shot on a creep a bot denies, `last_hit_timing.lua`
+    `TowerShotBefore`; the laning tower checks): all go through `Fu.TowerValues` now. Its one probe per tower,
     while the tower is seen, prints
     the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed=`.
     Unverified until that line is read: whether the engine's `GetAttackSpeed` on a tower is `BaseAttackSpeed / 100`
     (1.1) and its `GetSecondsPerAttack` is `AttackRate / 1.1` (0.818 s), and whether its damage holds aura bonuses.
+  - `GetArmor()` and `GetActualIncomingDamage()` on an enemy tower in fog (headless games, 2026-12-28: 37 and 100 of
+    each a game, "'CDOTA_Bot_Script::GetArmor' called on an entity (npc_dota_badguys_tower1_mid ...) that cannot be
+    seen!", in pairs, on a tower the team had just left; the scripts that ask both are the finish-damage reads of a
+    hit on a tower, in the push and the tower hold). A hit on a
+    tower goes through `Fu.TowerValues.HitOn`: the engine's read while the tower is seen, else the armor formula on
+    the tier's `ArmorPhysical` (T1 12, T2-T3 16, T4 21; bonus armor not counted).
   - `GetCooldown()` on an enemy hero's ability or item handle (game 107): "'CDOTABaseAbility_BotScript::GetCooldown'
     called on an ability that is not a teammate!". It never gave a value there anyway (game 068: 0 `cdSrc=api` in 235
     `[SHy-ENEMYCD] seen` lines). `bots/lib/systems/enemy_spell_tracker.lua` no longer asks it and takes the cooldown

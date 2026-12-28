@@ -314,7 +314,8 @@ local function TowerExit()
 						holders = holders + 1
 					end
 				end
-				local switching = towerOnCreep and target:GetHealth() <= (tower:GetAttackDamage() or 0)
+				-- The tower's damage from the game files (#348).
+				local switching = towerOnCreep and target:GetHealth() <= (Fu.TowerValues.Damage(tower) or 0)
 				-- Live game 188 (t=459 `in-enemy-tower holders=4 act=2`, no tower-idle line, 213 from the Dire mid T1 at
 				-- t=462): the log does not say which path walked him in. Two could: the pushed-lane outing handing
 				-- the think back for a last hit (lane_pushed.lua LastHitReady, now only a hit with no walk outside the

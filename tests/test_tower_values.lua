@@ -126,3 +126,60 @@ T.test("tower values: other attackers still read the engine", function()
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	T.eq(Fu.TowerValues, TowerValues, "Fu.TowerValues is the module")
 end)
+
+-- The armor formula (pure): Dota's 1 - 0.06a / (1 + 0.06|a|).
+T.test("tower values: armor reduction formula and game-file armor", function()
+	local TowerValues = load()
+	T.near(TowerValues.ArmorReduced(100, 0), 100, 1e-9, "no armor")
+	T.near(TowerValues.ArmorReduced(100, 12), 100 * (1 - 0.72 / 1.72), 1e-9, "T1 armor 12")
+	T.near(TowerValues.ArmorReduced(100, -5), 100 * (1 + 0.3 / 1.3), 1e-9, "negative armor adds damage")
+	T.near(TowerValues.ArmorReduced(100, nil), 100, 1e-9, "nil armor counts as 0")
+	-- 7.42 npc_units.txt (2026-12-11): T1 12, T2-T3 16, T4 21.
+	T.eq(TowerValues.TableArmor(1), 12)
+	T.eq(TowerValues.TableArmor(2), 16)
+	T.eq(TowerValues.TableArmor(3), 16)
+	T.eq(TowerValues.TableArmor(4), 21)
+	T.eq(TowerValues.TableArmor(9), nil)
+end)
+
+-- A hit on a tower in fog never asks the engine (headless game 284: GetArmor / GetActualIncomingDamage refused on an
+-- enemy tower that cannot be seen); a seen one does, with the GetArmor fallback when the read is 0 (Glyph).
+T.test("tower values: a hit on a tower in fog uses the game-file armor", function()
+	local TowerValues = load()
+	local function hitTower(name, seen, incoming, armor)
+		local tower = newTower(name, seen)
+		tower._reads = {}
+		tower.GetActualIncomingDamage = function(_, raw)
+			if not tower._seen then
+				error("GetActualIncomingDamage on an unseen tower")
+			end
+			tower._reads[#tower._reads + 1] = "incoming"
+			return incoming(raw)
+		end
+		tower.GetArmor = function()
+			if not tower._seen then
+				error("GetArmor on an unseen tower")
+			end
+			tower._reads[#tower._reads + 1] = "armor"
+			return armor
+		end
+		return tower
+	end
+	local fogT1 = hitTower("npc_dota_badguys_tower1_mid", false)
+	T.near(TowerValues.HitOn(fogT1, 100), TowerValues.ArmorReduced(100, 12), 1e-9, "T1 in fog: armor 12")
+	local fogT2 = hitTower("npc_dota_goodguys_tower2_top", false)
+	T.near(TowerValues.HitOn(fogT2, 100), TowerValues.ArmorReduced(100, 16), 1e-9, "T2 in fog: armor 16")
+	T.eq(fogT1._calls + fogT2._calls, 0, "in fog: no engine attack read")
+	local seen = hitTower("npc_dota_badguys_tower1_mid", true, function(raw)
+		return raw * 0.5
+	end, 99)
+	T.eq(TowerValues.HitOn(seen, 100), 50, "seen: the engine's read")
+	T.eq(table.concat(seen._reads, ","), "incoming")
+	local glyphed = hitTower("npc_dota_badguys_tower1_mid", true, function()
+		return 0
+	end, 12)
+	T.near(TowerValues.HitOn(glyphed, 100), TowerValues.ArmorReduced(100, 12), 1e-9, "seen, reads 0: its GetArmor")
+	T.eq(table.concat(glyphed._reads, ","), "incoming,armor")
+	local noTier = hitTower("npc_dota_watch_tower", false)
+	T.eq(TowerValues.HitOn(noTier, 100), 100, "no listed tier in fog: armor 0")
+end)

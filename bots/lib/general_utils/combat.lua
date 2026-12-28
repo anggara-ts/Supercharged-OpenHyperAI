@@ -740,8 +740,8 @@ local function installCombat(Fu)
 				* math.sqrt(
 					Max(
 						0,
-						allyTowers[1]:GetAttackDamage()
-							* allyTowers[1]:GetAttackSpeed()
+						(TowerValues.Damage(allyTowers[1]) or 0)
+							* (TowerValues.AttackSpeed(allyTowers[1]) or 0)
 							* 5.0
 							* glyphFactor(allyTowers[1], enemyHeroes)
 					)
