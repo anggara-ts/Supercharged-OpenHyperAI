@@ -417,7 +417,8 @@ end)
 T.test("largo: the rune-lick probe has a cap and stays out of danger", function()
 	local R = load()
 	local function ok(o)
-		local base = { tries = 0, failures = 0, dist = 500, castRange = 700, enemiesNear = 0, mpRatio = 0.8 }
+		local base =
+			{ tries = 0, failures = 0, runeType = 0, dist = 500, castRange = 700, enemiesNear = 0, mpRatio = 0.8 }
 		for k, v in pairs(o) do
 			base[k] = v
 		end
@@ -427,6 +428,8 @@ T.test("largo: the rune-lick probe has a cap and stays out of danger", function(
 	T.eq(ok({}), "ok", "a rune 500 away, in the 700 cast range (game files), safe, mana")
 	T.eq(ok({ tries = 3 }), "tries", "three orders a game")
 	T.eq(ok({ tries = 1, failures = 2 }), "failed", "two orders that did not go out: the API can't, stop")
+	T.eq(ok({ runeType = -1 }), "no-rune", "status up but nothing there: not a test of the API")
+	T.eq(ok({ runeType = 5 }), "ok", "a bounty rune")
 	T.eq(ok({ dist = 200 }), "close", "he walks onto it anyway")
 	T.eq(ok({ dist = 750 }), "range", "outside the cast range")
 	T.eq(ok({ dist = 750, castRange = 800 }), "ok", "the +100 range talent")

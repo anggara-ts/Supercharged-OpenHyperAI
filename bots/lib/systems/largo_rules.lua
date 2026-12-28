@@ -489,7 +489,9 @@ end
 -- rune's spot. Whether it works is unknown, so it is a probe with a cap: RUNE_LICK_TRIES orders a game, none after
 -- RUNE_LICK_FAILS orders that did not go out, only on a rune at least RUNE_LICK_MIN_DIST away (closer he walks onto it
 -- anyway) and inside the Lick's cast range, with no enemy hero near, and with half his mana or more (Lick costs
--- 80/85/90/95, game files). o: tries, failures, dist, castRange, enemiesNear, mpRatio. Returns ok, why.
+-- 80/85/90/95, game files). Never at a rune the game types -1 ("available" can stick on an empty spot, the rune
+-- mode's stale check): two tries there would read as the API failing. o: tries, failures, runeType, dist, castRange,
+-- enemiesNear, mpRatio. Returns ok, why.
 LargoRules.RUNE_LICK_TRIES = 3
 LargoRules.RUNE_LICK_FAILS = 2
 LargoRules.RUNE_LICK_MIN_DIST = 300
@@ -500,6 +502,9 @@ function LargoRules.RuneLickOk(o)
 	end
 	if (o.failures or 0) >= LargoRules.RUNE_LICK_FAILS then
 		return false, "failed"
+	end
+	if o.runeType == nil or o.runeType < 0 then
+		return false, "no-rune"
 	end
 	if o.dist < LargoRules.RUNE_LICK_MIN_DIST then
 		return false, "close"

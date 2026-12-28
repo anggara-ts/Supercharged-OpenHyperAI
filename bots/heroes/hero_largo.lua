@@ -190,22 +190,28 @@ local function Bool(value)
 	return value and "yes" or "no"
 end
 
--- Catchy Lick on a rune (#198): the game files give largo_catchy_lick DOTA_ABILITY_BEHAVIOR_RUNE_TARGET, but the bot
--- API has no rune handle and no cast-on-rune order (docs/BOT_API_RUNTIME.md: Action_PickUpRune takes a rune id, the
--- ability orders take a unit, a spot or a tree). The one order left is the ability on the rune's spot. A probe with
--- a cap (LargoRules.RuneLickOk): only while the rune mode walks him to an available rune, checked every 0.5s.
--- `rune-lick try` / `rune-lick result` say whether the cast went out (cooldown or mana) and whether the rune went.
+-- Catchy Lick on a rune (#198): the game files give largo_catchy_lick DOTA_ABILITY_BEHAVIOR_RUNE_TARGET, and the
+-- datafeed's ability note (hero_id=155) says "Can lick runes to pull them". The bot API has no rune handle and no
+-- cast-on-rune order (docs/BOT_API_RUNTIME.md: Action_PickUpRune takes a rune id, the ability orders take a unit, a
+-- spot or a tree), so the one order left is the ability on the rune's spot. A probe with a cap (LargoRules.RuneLickOk),
+-- only while the rune mode walks him to a rune the game says is there (type not -1). Lines: `rune-lick try`, then
+-- `rune-lick result` 0.8s later (did the cast go out: cooldown or mana), then `rune-lick taken` / `rune-lick still-up`
+-- (how soon the rune was gone after a cast that went out: a pulled rune is reached sooner).
 local RUNE_LICK_IDS = { RUNE_POWERUP_1, RUNE_POWERUP_2, RUNE_BOUNTY_1, RUNE_BOUNTY_2 }
-local runeLick = { tries = 0, failures = 0, checkAt = -99, pending = nil }
+local RUNE_LICK_WATCH = 8
+local runeLick = { tries = 0, failures = 0, checkAt = -99, pending = nil, watch = nil }
 function X.RuneLickProbe(now)
-	if runeLick.pending ~= nil or now - runeLick.checkAt < 0.5 or bot:GetActiveMode() ~= BOT_MODE_RUNE then
+	-- Cheapest checks first: once the caps are spent this is two table reads a think.
+	if
+		runeLick.pending ~= nil
+		or runeLick.tries >= LargoRules.RUNE_LICK_TRIES
+		or runeLick.failures >= LargoRules.RUNE_LICK_FAILS
+		or now - runeLick.checkAt < 0.5
+	then
 		return false
 	end
 	runeLick.checkAt = now
-	if runeLick.tries >= LargoRules.RUNE_LICK_TRIES or runeLick.failures >= LargoRules.RUNE_LICK_FAILS then
-		return false
-	end
-	if not Fu.CanCastAbility(catchyLickAbility) then
+	if bot:GetActiveMode() ~= BOT_MODE_RUNE or not Fu.CanCastAbility(catchyLickAbility) then
 		return false
 	end
 	local castRange = catchyLickAbility:GetCastRange()
@@ -214,6 +220,7 @@ function X.RuneLickProbe(now)
 			local spot = GetRuneSpawnLocation(runeId)
 			local dist = GetUnitToLocationDistance(bot, spot)
 			if dist <= castRange + 400 then
+				local runeType = GetRuneType(runeId)
 				local enemiesNear = 0
 				for _, enemyHero in pairs(nearbyEnemies or {}) do
 					if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= 1200 then
@@ -223,6 +230,7 @@ function X.RuneLickProbe(now)
 				local ok, why = LargoRules.RuneLickOk({
 					tries = runeLick.tries,
 					failures = runeLick.failures,
+					runeType = runeType,
 					dist = dist,
 					castRange = castRange,
 					enemiesNear = enemiesNear,
@@ -235,7 +243,7 @@ function X.RuneLickProbe(now)
 						"rune-lick skip why=%s rune=%d type=%d dist=%d range=%d enemies=%d mp=%.2f",
 						why,
 						runeId,
-						GetRuneType(runeId),
+						runeType,
 						dist,
 						castRange,
 						enemiesNear,
@@ -249,7 +257,7 @@ function X.RuneLickProbe(now)
 					at = now,
 					spot = spot,
 					dist = dist,
-					type = GetRuneType(runeId),
+					type = runeType,
 					mana = bot:GetMana(),
 					cost = catchyLickAbility:GetManaCost(),
 				}
@@ -258,7 +266,7 @@ function X.RuneLickProbe(now)
 					1,
 					"rune-lick try rune=%d type=%d dist=%d range=%d n=%d",
 					runeId,
-					runeLick.pending.type,
+					runeType,
 					dist,
 					castRange,
 					runeLick.tries
@@ -272,17 +280,49 @@ function X.RuneLickProbe(now)
 	end
 	return false
 end
--- One result line per try, 0.8s after the order (cast point 0.2 + pull_duration 0.3, game files).
+-- The result 0.8s after the order (cast point 0.2 + pull_duration 0.3, game files); SkillsComplement casts nothing
+-- else meanwhile, so the cooldown and mana read are the rune lick's own. Returns true while a try is pending.
 function X.CheckRuneLick(now)
+	local watch = runeLick.watch
+	if watch ~= nil then
+		if GetRuneStatus(watch.id) ~= RUNE_STATUS_AVAILABLE then
+			runeLick.watch = nil
+			LogLargo(
+				"rune-lick-watch",
+				0,
+				"rune-lick taken rune=%d after=%.1f distToSpot=%d status=%d",
+				watch.id,
+				now - watch.at,
+				GetUnitToLocationDistance(bot, watch.spot),
+				GetRuneStatus(watch.id)
+			)
+		elseif now - watch.at >= RUNE_LICK_WATCH then
+			runeLick.watch = nil
+			LogLargo(
+				"rune-lick-watch",
+				0,
+				"rune-lick still-up rune=%d after=%.1f distToSpot=%d mode=%d",
+				watch.id,
+				now - watch.at,
+				GetUnitToLocationDistance(bot, watch.spot),
+				bot:GetActiveMode()
+			)
+		end
+	end
 	local pending = runeLick.pending
-	if pending == nil or now - pending.at < 0.8 then
-		return
+	if pending == nil then
+		return false
+	end
+	if now - pending.at < 0.8 then
+		return true
 	end
 	runeLick.pending = nil
 	local cooldown = catchyLickAbility:GetCooldownTimeRemaining()
 	local manaSpent = pending.mana - bot:GetMana()
 	local wentOut = cooldown > 0 or manaSpent >= pending.cost * 0.6
-	if not wentOut then
+	if wentOut then
+		runeLick.watch = { id = pending.id, at = pending.at, spot = pending.spot }
+	else
 		runeLick.failures = runeLick.failures + 1
 	end
 	LogLargo(
@@ -301,13 +341,17 @@ function X.CheckRuneLick(now)
 		bot:GetActiveMode(),
 		runeLick.failures
 	)
+	return false
 end
 
 function X.SkillsComplement()
 	local now = DotaTime()
 	X.ReadShard(now)
-	X.CheckRuneLick(now)
+	local runeLickPending = X.CheckRuneLick(now)
 	local isSinging = X.TrackRhapsody(now)
+	if runeLickPending then
+		return
+	end
 	local canUseAbility = not Fu.CanNotUseAbility(bot)
 	local canStrum = isSinging and X.CanStrum()
 	if isSinging and not canStrum then
