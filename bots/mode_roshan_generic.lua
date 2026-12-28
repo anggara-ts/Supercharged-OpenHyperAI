@@ -1453,6 +1453,7 @@ function Think()
 		local act, restart = require(GetScriptDirectory() .. "/lib/systems/roshan_rally_rules").Act({
 			enemyNear = enemy ~= nil,
 			seenNear = seenLoc ~= nil,
+			seenDist = seenDist,
 			hit = hit,
 			run = run,
 		})

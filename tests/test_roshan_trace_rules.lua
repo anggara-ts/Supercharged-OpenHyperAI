@@ -47,7 +47,9 @@ T.test("SeenLogDue: a new sighting, a place change, the walk trace, and quiet ot
 	local state = { seenAt = 1828, logAt = 1828, place = "walking" }
 	local due, why = R.SeenLogDue(state, 1829, "walking", 29)
 	T.eq(due, false, "a second later, same place")
-	due, why = R.SeenLogDue(state, 1829, "radiant", 29)
+	due = R.SeenLogDue(state, 1829, "radiant", 29)
+	T.eq(due, false, "a place change 1 s after the last line waits (Roshan on the 400 line)")
+	due, why = R.SeenLogDue(state, 1830, "radiant", 30)
 	T.eq(why, "place", "walked into the lair")
 	due, why = R.SeenLogDue(state, 1833, "walking", 33)
 	T.eq(why, "walk", "every 5 s after a lair change")
@@ -101,14 +103,26 @@ end)
 
 T.test("RallyAct: a hero only seen 1200-1400 away who is no threat lets the walk go on", function()
 	local R = rally()
-	local act, restart = R.Act({ enemyNear = false, seenNear = true, hit = false, run = false })
-	T.eq(act, "walk-on", "act")
-	T.eq(restart, false, "the gather's clock keeps running")
+	for _, seenDist in ipairs({ 1200, 1310, 1399 }) do
+		local act, restart =
+			R.Act({ enemyNear = false, seenNear = true, seenDist = seenDist, hit = false, run = false })
+		T.eq(act, "walk-on", "act at " .. seenDist)
+		T.eq(restart, false, "the gather's clock keeps running at " .. seenDist)
+	end
+end)
+
+T.test("RallyAct: a hero last seen within 1200 and out of sight now still steps the walker back", function()
+	local R = rally()
+	local act, restart = R.Act({ enemyNear = false, seenNear = true, seenDist = 400, hit = false, run = false })
+	T.eq(act, "back", "fog or invisibility 400 away")
+	T.eq(restart, true, "restart")
+	act = R.Act({ enemyNear = false, seenNear = true, seenDist = 1199, hit = false, run = false })
+	T.eq(act, "back", "just inside 1200")
 end)
 
 T.test("RallyAct: real threats keep the old answers and restart the clock", function()
 	local R = rally()
-	local act, restart = R.Act({ enemyNear = false, seenNear = true, hit = false, run = true })
+	local act, restart = R.Act({ enemyNear = false, seenNear = true, seenDist = 1300, hit = false, run = true })
 	T.eq(act, "run", "outnumbered by a seen hero")
 	T.eq(restart, true, "restart")
 	act = R.Act({ enemyNear = true, seenNear = true, hit = false, run = false })
@@ -121,4 +135,75 @@ T.test("RallyAct: real threats keep the old answers and restart the clock", func
 	act, restart = R.Act({ enemyNear = false, seenNear = false, hit = false, run = false })
 	T.eq(act, "none", "nothing near")
 	T.eq(restart, false, "no restart")
+end)
+
+-- The runtime trace (bots/lib/systems/roshan_trace.lua) against the stub: the lines print and nothing errors.
+local function trace(time)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_lion", time = time })
+	local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+	Utils.GameStates.roshHandle = nil
+	Utils.GameStates.roshSeenLoc = nil
+	return bot, Utils, require(GetScriptDirectory() .. "/lib/systems/roshan_trace")
+end
+local function printedWith(word)
+	local found = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, word, 1, true) then
+			found[#found + 1] = line
+		end
+	end
+	return found
+end
+
+T.test("RoshanTrace.Think: a sighting 695 from the radiant lair prints one seen line, place walking", function()
+	local bot, Utils, RoshanTrace = trace(1828)
+	Utils.GameStates.roshHandle = T.stub.newUnit({
+		name = "npc_dota_roshan",
+		team = TEAM_NEUTRAL,
+		loc = Vector(-2500, 1850, 384),
+		maxHp = 10000,
+		hero = false,
+	})
+	RoshanTrace.Think(bot, 0.96)
+	local lines = printedWith("seen at=")
+	T.eq(#lines, 1, "one line")
+	T.ok(string.find(lines[1] or "", "place=walking", 1, true) ~= nil, "place: " .. tostring(lines[1]))
+	T.ok(string.find(lines[1] or "", "sinceSwitch=28", 1, true) ~= nil, "since the 30:00 change")
+	T.ok(string.find(lines[1] or "", "clockPit=radiant", 1, true) ~= nil, "30:00-35:00 is day: the radiant lair")
+	RoshanTrace.Think(bot, 0.96)
+	T.eq(#printedWith("seen at="), 1, "no second line in the same second")
+	T.eq(#printedWith("SHy-ERROR"), 0, "no error line")
+	Utils.GameStates.roshHandle = nil
+end)
+
+T.test("RoshanTrace.Think: a bot in Roshan mode at the clock lair with Roshan unseen prints empty-pit", function()
+	local bot, Utils, RoshanTrace = trace(1850)
+	bot._loc = Vector(-2700, 2100, 384)
+	bot.GetActiveMode = function()
+		return BOT_MODE_ROSHAN
+	end
+	RoshanTrace.Think(bot, 0.96)
+	local lines = printedWith("empty-pit")
+	T.eq(#lines, 1, "one line")
+	T.ok(string.find(lines[1] or "", "unseen=never", 1, true) ~= nil, "never seen: " .. tostring(lines[1]))
+	T.stub.time = 1855
+	RoshanTrace.Think(bot, 0.96)
+	T.eq(#printedWith("empty-pit"), 1, "every 10 s, not every second")
+	T.stub.time = 1860
+	RoshanTrace.Think(bot, 0.96)
+	T.eq(#printedWith("empty-pit"), 2, "again after 10 s")
+end)
+
+T.test("RoshanTrace.Think: a called bot held by another mode prints called-elsewhere once", function()
+	local bot, _, RoshanTrace = trace(2418)
+	RoshanTrace.Think(bot, 0.96)
+	T.stub.time = 2419
+	RoshanTrace.Think(bot, 0.96)
+	T.eq(#printedWith("called-elsewhere"), 0, "inside the grace")
+	T.stub.time = 2420
+	RoshanTrace.Think(bot, 0.96)
+	T.eq(#printedWith("called-elsewhere"), 1, "after 2 s")
+	T.stub.time = 2425
+	RoshanTrace.Think(bot, 0.96)
+	T.eq(#printedWith("called-elsewhere"), 1, "once per call")
 end)

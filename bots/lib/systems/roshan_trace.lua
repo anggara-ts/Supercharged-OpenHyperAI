@@ -147,14 +147,18 @@ end
 
 -- bot: the thinking bot; final: its Roshan desire this think (GetDesire's answer).
 function RoshanTrace.Think(bot, final)
-	if bot == nil or not bot:IsAlive() or bot:IsIllusion() or Fu.IsMeepoClone(bot) then
+	if bot == nil then
 		return
 	end
+	-- The time gate first: the rest runs at most once a second per bot.
 	local now = DotaTime()
 	if now < (bot._roshTraceAt or -math.huge) + TRACE_EVERY and now >= (bot._roshTraceAt or -math.huge) then
 		return
 	end
 	bot._roshTraceAt = now
+	if not bot:IsAlive() or bot:IsIllusion() or Fu.IsMeepoClone(bot) then
+		return
+	end
 	local inRoshan = bot:GetActiveMode() == BOT_MODE_ROSHAN
 	NoteSeen(bot, now)
 	NoteEmptyPit(bot, now, final, inRoshan)

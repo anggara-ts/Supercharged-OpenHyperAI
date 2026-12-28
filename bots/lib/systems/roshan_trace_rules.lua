@@ -15,6 +15,7 @@ RoshanTraceRules.NEW_SIGHT_GAP = 10
 -- After a lair change, the walk is traced: a line every WATCH_EVERY seconds while he is seen, for WATCH_WINDOW seconds.
 RoshanTraceRules.WATCH_WINDOW = 150
 RoshanTraceRules.WATCH_EVERY = 5
+RoshanTraceRules.PLACE_EVERY = 2
 -- The empty-pit line: a bot within EMPTY_PIT_RANGE of the take spot, Roshan not seen for EMPTY_PIT_SECONDS (the #404
 -- card's numbers: dist < 700, about 8 s), one line per bot every EMPTY_PIT_EVERY seconds while it lasts.
 RoshanTraceRules.EMPTY_PIT_RANGE = 700
@@ -64,7 +65,8 @@ function RoshanTraceRules.SeenLogDue(state, now, place, sinceSwitch)
 	if state == nil or state.seenAt == nil or now - state.seenAt >= RoshanTraceRules.NEW_SIGHT_GAP then
 		return true, "new"
 	end
-	if place ~= state.place then
+	-- A place change prints at most every PLACE_EVERY seconds: Roshan fighting on the 400 line would flip it each think.
+	if place ~= state.place and now - (state.logAt or -math.huge) >= RoshanTraceRules.PLACE_EVERY then
 		return true, "place"
 	end
 	if
