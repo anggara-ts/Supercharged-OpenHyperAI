@@ -1,0 +1,181 @@
+-- Pure rules for the open-lane switch and the high-ground wait (#614). No bot API calls: tests/test_open_lane_rules.lua
+-- feeds them plain values; bots/lib/systems/open_lane.lua reads the game.
+--
+-- Maintainer decisions (2026-12-28, goodnight report):
+-- - Question 16: "please also check the case where a team pushed into enemy high ground and destroy a lane barracks.
+--   they can switch to destroy other lane t3/barracks if the t2 on that lane is already down, even if on that lane our
+--   creep wave is not there yet. as long as we have creeps in high ground then the towers backdoor protection will be
+--   inactive."
+-- - Narrowed the same day: "only to the lane near to it. if the case is bottom lane barracks down and mid lane t2 is not
+--   down yet, do not cross to top lane t3. back off instead and do other things". A switch goes only to the
+--   neighbouring lane (top or bot to mid, mid to top or bot), never top to bot or bot to top.
+-- - Question 8 ("others lgtm" to the default): while the high-ground go waits for a far ally (hg-not-ready), first
+--   switch to an open lane if there is one (the neighbour rule above), else wait about 1600 back from the rim, off the
+--   high ground, on the lane's own path below the ramp, until the group is together, then go.
+--
+-- Game 276 (build 6a2016c): Radiant's bot tier 3 and barracks fell at 41:12 and 43:07-43:12, the top tier 3 at 42:23,
+-- and the top barracks stood open, yet at 43:27 the strength push took the mid tier 3 and at 41:03 / 43:58 the group
+-- waited packed at the mid rim for a far ally (`hg-ready-hold why=hg-not-ready ... far=1`) until Magnus's Blink +
+-- Reverse Polarity caught it.
+--
+-- Game files (npc_abilities.txt 2026-12-11): tier 3 towers, tier 4 towers and barracks carry
+-- `backdoor_protection_in_base` (radius 900, activation_time 15, regen_rate 90). Whether one creep of ours anywhere on
+-- their high ground turns it off for every base building is not in the files (unverified): the switch reads the
+-- engine's own modifiers on the target building (open_lane.lua) and logs every read, so a game settles it.
+local OpenLaneRules = {}
+
+-- At least this many of our living heroes within HG_RADIUS of the enemy Ancient: the team "pushed into their high
+-- ground". A choice, not game data: the T3 rims are about 2500-3500 from an Ancient.
+OpenLaneRules.MIN_AT_HG = 2
+OpenLaneRules.HG_RADIUS = 4500
+-- Our lane creeps within CREEP_HG_RADIUS of the enemy Ancient count as "creeps on their high ground" (log only).
+OpenLaneRules.CREEP_HG_RADIUS = 4000
+-- A current target seen at or under this HP ratio is being finished: no switch away from it (a choice).
+OpenLaneRules.FINISH_HP = 0.5
+-- After a switch no other switch for KEEP_SECONDS (about the walk from one lane's base buildings to the next; a
+-- choice), so bots that read the answer in different seconds do not send the team two ways.
+OpenLaneRules.KEEP_SECONDS = 30
+-- At most this many switches in one strength window (a choice): each switch restarts the window's hold clock.
+OpenLaneRules.MAX_PER_WINDOW = 2
+-- The high-ground wait spot: this far back from the rim along the lane (question 8's default: an enemy Blink, 1200,
+-- plus a Reverse Polarity, 410, from the rim). The rim is read as the lane's T3 spot (a choice: the ramps end there).
+OpenLaneRules.WAIT_BACK = 1600
+-- A bot this close to the wait spot holds there (a choice).
+OpenLaneRules.WAIT_NEAR = 250
+
+-- The neighbouring lanes (lanes 1 top, 2 mid, 3 bot): mid is next to both, top and bot only to mid.
+function OpenLaneRules.IsNeighbour(from, to)
+	if from == nil or to == nil or from == to then
+		return false
+	end
+	return from == 2 or to == 2
+end
+
+-- Why the current lane may hand the push to another lane, or nil.
+--   "lane-done"  the current lane's barracks are both down (its next target is a T4 or the Ancient);
+--   "t3-stands"  the current lane's T3 stands while a neighbouring lane is open (its T3 down, a barracks standing).
+-- s: currentDone, currentT3 (the current lane's T3 stands), neighbourOpen.
+function OpenLaneRules.Trigger(s)
+	if s == nil then
+		return nil
+	end
+	if s.currentDone then
+		return "lane-done"
+	end
+	if s.currentT3 and s.neighbourOpen then
+		return "t3-stands"
+	end
+	return nil
+end
+
+-- Can a lane take the push from `current`? info: t2Down, kind ("t3": its T3 stands; "rax": T3 down, a barracks
+-- stands; nil: none), seen (the target building is in sight now), protected (its backdoor protection or the Glyph read
+-- on; only a seen read counts: HasModifier on an unseen unit reads false, global_overrides.lua). trigger:
+-- OpenLaneRules.Trigger. Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open", "unseen",
+-- "protected").
+function OpenLaneRules.Candidate(current, lane, info, trigger)
+	if not OpenLaneRules.IsNeighbour(current, lane) then
+		return false, "not-neighbour"
+	end
+	if info == nil or info.kind == nil then
+		return false, "no-target"
+	end
+	if not info.t2Down then
+		return false, "t2-up"
+	end
+	-- With the current T3 standing only an open lane (its T3 down) is worth the walk: another T3 is the same step.
+	if info.kind == "t3" and trigger ~= "lane-done" then
+		return false, "t3-not-open"
+	end
+	if not info.seen then
+		return false, "unseen"
+	end
+	if info.protected then
+		return false, "protected"
+	end
+	return true, "ok"
+end
+
+-- The lane to switch to, or nil. s: current (lane), trigger, atHg (our heroes on their high ground), targetHp (the
+-- current target's seen HP ratio, nil: unseen or none), lanes = { [lane] = info (OpenLaneRules.Candidate) plus dist
+-- (from the group to the target) }. A barracks lane comes before a T3 lane (one step closer to the Ancient), then the
+-- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", or the most
+-- telling blocked reason of the neighbours: "protected", then "unseen", "t3-not-open", "t2-up", "no-target").
+local BLOCK_ORDER = { protected = 1, unseen = 2, ["t3-not-open"] = 3, ["t2-up"] = 4, ["no-target"] = 5 }
+function OpenLaneRules.Pick(s)
+	if s == nil or s.trigger == nil then
+		return nil, "no-trigger"
+	end
+	if (s.atHg or 0) < OpenLaneRules.MIN_AT_HG then
+		return nil, "not-at-hg"
+	end
+	if s.targetHp ~= nil and s.targetHp <= OpenLaneRules.FINISH_HP then
+		return nil, "finishing"
+	end
+	local best, bestRax, bestDist = nil, false, math.huge
+	local blocked, blockedRank = "no-target", math.huge
+	for lane = 1, 3 do
+		local info = s.lanes ~= nil and s.lanes[lane] or nil
+		local ok, why = OpenLaneRules.Candidate(s.current, lane, info, s.trigger)
+		if ok then
+			local rax = info.kind == "rax"
+			local dist = info.dist or math.huge
+			if best == nil or (rax and not bestRax) or (rax == bestRax and dist < bestDist) then
+				best, bestRax, bestDist = lane, rax, dist
+			end
+		elseif BLOCK_ORDER[why] ~= nil and BLOCK_ORDER[why] < blockedRank then
+			blocked, blockedRank = why, BLOCK_ORDER[why]
+		end
+	end
+	if best ~= nil then
+		return best, "ok"
+	end
+	return nil, blocked
+end
+
+-- A switch is held: written at most KEEP_SECONDS ago.
+function OpenLaneRules.Held(record, now)
+	if record == nil or record.at == nil or now == nil then
+		return false
+	end
+	local age = now - record.at
+	return age >= 0 and age <= OpenLaneRules.KEEP_SECONDS
+end
+
+-- Does a switch still send bots to its target? It does while the target stands and no seen read shows its protection
+-- back on (an unseen target keeps the last answer: the walk to it is in fog until the group sees it). Returns ok, why
+-- ("ok", "none", "down", "protected").
+function OpenLaneRules.Live(record, alive, seen, protected)
+	if record == nil then
+		return false, "none"
+	end
+	if not alive then
+		return false, "down"
+	end
+	if seen and protected then
+		return false, "protected"
+	end
+	return true, "ok"
+end
+
+-- A running strength window on a lane whose barracks just fell (trigger "lane-done") and no neighbouring lane to take:
+-- it ends ("back off instead and do other things"). Returns true when it should end. pickWhy: OpenLaneRules.Pick's why.
+function OpenLaneRules.BackOff(trigger, pickWhy)
+	return trigger == "lane-done" and pickWhy ~= "ok" and pickWhy ~= "not-at-hg" and pickWhy ~= "finishing"
+end
+
+-- What a bot on a lane whose high-ground go is held does (question 8). s: holding (the team's hg-ready read on this lane
+-- is not ok), far (allies away from the group, the read's far=), switched (OpenLane.Pick gave a lane). Returns
+-- "switch" (take the open lane), "back" (walk to / hold at the wait spot), or nil (nothing here: a hold for HP, or
+-- no hold). Once the group is together (far 0) the go is the push's own again.
+function OpenLaneRules.HgWait(s)
+	if s == nil or not s.holding or (s.far or 0) <= 0 then
+		return nil
+	end
+	if s.switched then
+		return "switch"
+	end
+	return "back"
+end
+
+return OpenLaneRules

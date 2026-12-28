@@ -1,0 +1,136 @@
+-- bots/lib/systems/open_lane_rules.lua (#614, maintainer 2026-12-28, goodnight questions 16 and 8): the open-lane switch
+-- on the enemy high ground (neighbouring lanes only) and the wait back from the rim while the go waits for a far ally.
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	return require(GetScriptDirectory() .. "/lib/systems/open_lane_rules")
+end
+
+-- A lane read: kind "t3" / "rax" / nil, T2 down, seen and not protected unless said.
+local function lane(kind, opts)
+	opts = opts or {}
+	local info = { kind = kind, t2Down = opts.t2Down ~= false, seen = opts.seen ~= false, dist = opts.dist or 3000 }
+	info.protected = opts.protected == true
+	return info
+end
+
+T.test("open lane: mid is next to top and bot, top and bot only to mid", function()
+	local R = rules()
+	T.eq(R.IsNeighbour(1, 2), true)
+	T.eq(R.IsNeighbour(3, 2), true)
+	T.eq(R.IsNeighbour(2, 1), true)
+	T.eq(R.IsNeighbour(2, 3), true)
+	T.eq(R.IsNeighbour(1, 3), false, "top to bot crosses the base")
+	T.eq(R.IsNeighbour(3, 1), false, "bot to top crosses the base")
+	T.eq(R.IsNeighbour(2, 2), false)
+end)
+
+T.test("open lane: the triggers", function()
+	local R = rules()
+	T.eq(R.Trigger({ currentDone = true }), "lane-done")
+	T.eq(R.Trigger({ currentT3 = true, neighbourOpen = true }), "t3-stands")
+	T.eq(R.Trigger({ currentT3 = true, neighbourOpen = false }), nil, "nothing open next to it")
+	T.eq(R.Trigger({ currentT3 = false, neighbourOpen = true }), nil, "the current lane is open itself")
+end)
+
+-- Game 276 43:50: the push on the mid T3 (standing), the top T3 down and its barracks standing.
+T.test("open lane: the mid T3 stands and the top barracks is open: switch to top (game 276 43:50)", function()
+	local R = rules()
+	local lanes = { lane("rax"), lane("t3"), lane(nil) }
+	local pick, why = R.Pick({ current = 2, trigger = "t3-stands", atHg = 4, targetHp = 1, lanes = lanes })
+	T.eq(pick, 1)
+	T.eq(why, "ok")
+end)
+
+T.test("open lane: no switch while the target is being finished or the group is not on their high ground", function()
+	local R = rules()
+	local lanes = { lane("rax"), lane("t3"), lane(nil) }
+	T.eq(
+		select(2, R.Pick({ current = 2, trigger = "t3-stands", atHg = 4, targetHp = 0.4, lanes = lanes })),
+		"finishing"
+	)
+	T.eq(select(2, R.Pick({ current = 2, trigger = "t3-stands", atHg = 1, targetHp = 1, lanes = lanes })), "not-at-hg")
+	T.eq(select(2, R.Pick({ current = 2, atHg = 4, lanes = lanes })), "no-trigger")
+end)
+
+-- Maintainer 2026-12-28: "if the case is bottom lane barracks down and mid lane t2 is not down yet, do not cross to top
+-- lane t3. back off instead and do other things".
+T.test("open lane: bot barracks down, mid T2 up: no cross to the top T3, back off", function()
+	local R = rules()
+	local lanes = { lane("t3"), lane("t3", { t2Down = false }), lane(nil) }
+	local pick, why = R.Pick({ current = 3, trigger = "lane-done", atHg = 4, lanes = lanes })
+	T.eq(pick, nil)
+	T.eq(why, "t2-up")
+	T.eq(R.BackOff("lane-done", why), true)
+	-- Mid's T2 down: mid's T3 is the next step.
+	lanes[2] = lane("t3")
+	T.eq(R.Pick({ current = 3, trigger = "lane-done", atHg = 4, lanes = lanes }), 2)
+end)
+
+T.test("open lane: a barracks lane before a T3 lane, then the nearest", function()
+	local R = rules()
+	local lanes = { lane("t3", { dist = 1000 }), lane(nil), lane("rax", { dist = 4000 }) }
+	T.eq(R.Pick({ current = 2, trigger = "lane-done", atHg = 3, lanes = lanes }), 3, "the barracks first")
+	lanes[3] = lane("t3", { dist = 4000 })
+	T.eq(R.Pick({ current = 2, trigger = "lane-done", atHg = 3, lanes = lanes }), 1, "two T3s: the nearer")
+end)
+
+T.test("open lane: only a seen, unprotected building is taken", function()
+	local R = rules()
+	local lanes = { lane("rax", { protected = true }), lane("t3"), lane(nil) }
+	local pick, why = R.Pick({ current = 2, trigger = "t3-stands", atHg = 4, lanes = lanes })
+	T.eq(pick, nil)
+	T.eq(why, "protected")
+	lanes[1] = lane("rax", { seen = false })
+	T.eq(select(2, R.Pick({ current = 2, trigger = "t3-stands", atHg = 4, lanes = lanes })), "unseen")
+	-- With the current T3 standing another lane's T3 is not worth the walk.
+	lanes[1] = lane("t3")
+	lanes[3] = lane("t3")
+	T.eq(select(2, R.Pick({ current = 2, trigger = "t3-stands", atHg = 4, lanes = lanes })), "t3-not-open")
+end)
+
+T.test("open lane: the back-off is for a fallen lane only, not for a group away from their high ground", function()
+	local R = rules()
+	T.eq(R.BackOff("lane-done", "protected"), true)
+	T.eq(R.BackOff("lane-done", "not-at-hg"), false)
+	T.eq(R.BackOff("lane-done", "ok"), false)
+	T.eq(R.BackOff("t3-stands", "t2-up"), false)
+end)
+
+T.test("open lane: a switch is held 30s and lives while its building stands unprotected", function()
+	local R = rules()
+	local record = { lane = 1, at = 100 }
+	T.eq(R.Held(record, 100), true)
+	T.eq(R.Held(record, 130), true)
+	T.eq(R.Held(record, 131), false)
+	T.eq(R.Held(nil, 100), false)
+	T.eq(R.Live(record, true, true, false), true)
+	T.eq(select(2, R.Live(record, false, false, false)), "down")
+	T.eq(select(2, R.Live(record, true, true, true)), "protected")
+	T.eq(R.Live(record, true, false, true), true, "unseen keeps the last answer")
+	T.eq(select(2, R.Live(nil, true, true, false)), "none")
+end)
+
+-- Game 276 41:03: `hg-ready-hold why=hg-not-ready lane=2 n=5 far=1`.
+T.test("open lane: a go held for a far ally switches when it can, else waits back (game 276 41:03)", function()
+	local R = rules()
+	T.eq(R.HgWait({ holding = true, far = 1, switched = true }), "switch")
+	T.eq(R.HgWait({ holding = true, far = 1, switched = false }), "back")
+	T.eq(R.HgWait({ holding = true, far = 0 }), nil, "together (a hold for HP is not this rule)")
+	T.eq(R.HgWait({ holding = false, far = 1 }), nil)
+	T.eq(R.WAIT_BACK, 1600)
+end)
+
+T.test("open lane: the reader runs on the stub (no base buildings, nobody on their high ground)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	local bot = GetBot()
+	local pick, _, _, trigger, why = OpenLane.Pick(bot, 2, nil, "strength")
+	T.eq(pick, nil)
+	T.eq(trigger, "lane-done")
+	T.eq(why, "not-at-hg")
+	T.eq(OpenLane.Target(2, bot), nil)
+	T.eq(OpenLane.WalkThink(bot, 2), false)
+	T.eq(OpenLane.HgWaitThink(bot, 2, { ok = true, far = 0 }), false)
+end)

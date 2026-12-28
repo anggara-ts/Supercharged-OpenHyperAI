@@ -1,0 +1,515 @@
+-- The open-lane switch and the high-ground wait on the enemy high ground (#614; the maintainer's decisions and game 276
+-- are quoted in bots/lib/systems/open_lane_rules.lua). Reads the game for those rules and keeps one record per team:
+-- the lane and the building the push switched to.
+-- - bots/lib/systems/strength_push.lua (a running strength push) and bots/lib/systems/push.lua (an advantage window
+--   whose target fell, and a held high-ground go) ask OpenLane.Pick.
+-- - push.lua's PushThink walks a bot on the record's lane straight to the record's building (OpenLane.WalkThink), not to
+--   that lane's front: there is no creep wave of ours on that lane to walk to. While the go on its lane waits for a far
+--   ally and no lane can be taken, it waits back from the rim (OpenLane.WaitBackThink).
+--
+-- The backdoor protection is read from the engine on the building (`modifier_backdoor_protection`,
+-- `modifier_backdoor_protection_in_base`, `modifier_backdoor_protection_active` and the Glyph, as
+-- Push.HasBackdoorProtect), only while we see it: HasModifier on an unseen unit reads false (global_overrides.lua), so
+-- an unseen building is "unknown" and never a switch target. Lines (per team unless said):
+--   [SHy-PUSH] open-lane-read lane= building= seen= on= bp= inBase= active= glyph= creeps900= creepsHg= dist= from=
+--     per base building of a lane whose T2 is down, when a switch is asked with 2+ of ours on their high ground: on a
+--     change of the read, else every READ_LOG_SECONDS. It settles which modifier flips and whether our creeps anywhere
+--     on their high ground turn the protection off (the maintainer's "as long as we have creeps in high ground",
+--     unverified).
+--   [SHy-PUSH] open-lane-switch lane= was= src= trigger= target= kind= dist= atHg= creepsHg= creeps900= enemyT4= from=
+--   [SHy-PUSH] open-lane-skip why= trigger= lane= src= from=   (on a change of why, else every SKIP_LOG_SECONDS)
+--   [SHy-PUSH] open-lane-end why=down|protected lane= target= held= from=   (once per record)
+--   [SHy-PUSH] open-lane-walk lane= target= dist=   (per bot, every 5s while it walks to the record's building)
+--   [SHy-PUSH] hg-wait-back lane= far= n= dist= rimDist= spot=   (per bot, every 5s while it waits back)
+--   [SHy-PUSH] hg-wait-switch lane= to= far= n= target=   (per bot, every 5s while a held go sends it to the new lane)
+local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/open_lane_rules")
+local Tower = Dota.Tower
+local Barracks = Dota.Barracks
+
+local OpenLane = {}
+OpenLane.Rules = Rules
+
+local READ_SECONDS = 1
+local READ_LOG_SECONDS = 15
+local SKIP_LOG_SECONDS = 15
+local BOT_LOG_SECONDS = 5
+local WALK_NEAR = 1600
+local BACKDOOR_RADIUS = 900 -- npc_abilities.txt backdoor_protection_in_base radius (2026-12-11)
+
+local LANE_T2 = { Tower.Top2, Tower.Mid2, Tower.Bot2 }
+local LANE_T3 = { Tower.Top3, Tower.Mid3, Tower.Bot3 }
+local LANE_BARRACKS = {
+	{ Barracks.TopRanged, Barracks.TopMelee },
+	{ Barracks.MidRanged, Barracks.MidMelee },
+	{ Barracks.BotRanged, Barracks.BotMelee },
+}
+
+local teams = {}
+local function TeamState(team)
+	local state = teams[team]
+	if state == nil then
+		state =
+			{ readAt = -999, read = nil, record = nil, skipWhy = nil, skipLogAt = -999, readLog = {}, waitSpots = {} }
+		teams[team] = state
+	end
+	return state
+end
+-- The enemy T3 spots per enemy team and lane, kept from the reads while they stand (the wait spot's rim).
+local t3Spots = {}
+local function TeamName(team)
+	return team == TEAM_DIRE and "dire" or "radiant"
+end
+local function ShortName(unit)
+	if unit == nil or unit:IsNull() then
+		return "-"
+	end
+	return (string.gsub(unit:GetUnitName() or "-", "^npc_dota_hero_", ""))
+end
+local function BuildingName(unit)
+	if unit == nil or unit:IsNull() then
+		return "-"
+	end
+	return (string.gsub(unit:GetUnitName() or "-", "^npc_dota_", ""))
+end
+local function Alive(unit)
+	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
+end
+local function YesNo(value)
+	return value and "yes" or "no"
+end
+local function Dist2(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+local function IsLaneCreep(name)
+	return string.find(name, "creep_goodguys", 1, true) ~= nil
+		or string.find(name, "creep_badguys", 1, true) ~= nil
+		or string.find(name, "goodguys_siege", 1, true) ~= nil
+		or string.find(name, "badguys_siege", 1, true) ~= nil
+end
+
+-- The lane's base target: its T3, else its first standing barracks (ranged first); kind "t3" / "rax" / nil.
+function OpenLane.LaneTarget(lane)
+	local enemyTeam = GetOpposingTeam()
+	local t3 = GetTower(enemyTeam, LANE_T3[lane])
+	if Alive(t3) then
+		t3Spots[enemyTeam] = t3Spots[enemyTeam] or {}
+		t3Spots[enemyTeam][lane] = t3:GetLocation()
+		return t3, "t3"
+	end
+	for _, id in ipairs(LANE_BARRACKS[lane] or {}) do
+		local barracks = GetBarracks(enemyTeam, id)
+		if Alive(barracks) then
+			return barracks, "rax"
+		end
+	end
+	return nil, nil
+end
+
+-- The engine's protection read on a building: seen, on (any of the three modifiers or the Glyph), and each one.
+function OpenLane.ProtectionRead(building)
+	local read = { seen = false, on = false, bp = false, inBase = false, active = false, glyph = false }
+	if not Alive(building) or not building:CanBeSeen() then
+		return read
+	end
+	read.seen = true
+	read.bp = building:HasModifier("modifier_backdoor_protection")
+	read.inBase = building:HasModifier("modifier_backdoor_protection_in_base")
+	read.active = building:HasModifier("modifier_backdoor_protection_active")
+	read.glyph = building:HasModifier("modifier_fountain_glyph")
+	read.on = read.bp or read.inBase or read.active or read.glyph
+	return read
+end
+
+-- One read per team per READ_SECONDS: our heroes on their high ground (atHg), our lane creeps there (creepsHg), and per
+-- lane { t2Down, kind, target, seen, protected, read, creeps900, dist (the high-ground group's average to the target) }.
+function OpenLane.Read(team, now)
+	local state = TeamState(team)
+	if state.read ~= nil and now - state.readAt < READ_SECONDS and now >= state.readAt then
+		return state.read
+	end
+	local enemyTeam = GetOpposingTeam()
+	local ancient = GetAncient(enemyTeam)
+	local read = { atHg = 0, creepsHg = 0, lanes = {} }
+	local ancientLoc = (ancient ~= nil and not ancient:IsNull()) and ancient:GetLocation() or nil
+	local group = {}
+	if ancientLoc ~= nil then
+		for slot = 1, #(GetTeamPlayers(team) or {}) do
+			local member = GetTeamMember(slot)
+			if
+				member ~= nil
+				and not member:IsNull()
+				and member:IsAlive()
+				and not member:IsIllusion()
+				and GetUnitToLocationDistance(member, ancientLoc) <= Rules.HG_RADIUS
+			then
+				group[#group + 1] = member
+			end
+		end
+	end
+	read.atHg = #group
+	for lane = 1, 3 do
+		local t2 = GetTower(enemyTeam, LANE_T2[lane])
+		local target, kind = OpenLane.LaneTarget(lane)
+		local info = { t2Down = not Alive(t2), kind = kind, target = target, creeps900 = 0, dist = math.huge }
+		if target ~= nil then
+			info.read = OpenLane.ProtectionRead(target)
+			info.seen, info.protected = info.read.seen, info.read.on
+			if #group > 0 then
+				local total = 0
+				for _, member in ipairs(group) do
+					total = total + GetUnitToUnitDistance(member, target)
+				end
+				info.dist = total / #group
+			end
+		end
+		read.lanes[lane] = info
+	end
+	if ancientLoc ~= nil and read.atHg >= Rules.MIN_AT_HG then
+		for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+			if creep ~= nil and not creep:IsNull() and creep:IsAlive() and IsLaneCreep(creep:GetUnitName() or "") then
+				if GetUnitToLocationDistance(creep, ancientLoc) <= Rules.CREEP_HG_RADIUS then
+					read.creepsHg = read.creepsHg + 1
+				end
+				for lane = 1, 3 do
+					local info = read.lanes[lane]
+					if info.target ~= nil and GetUnitToUnitDistance(creep, info.target) <= BACKDOOR_RADIUS then
+						info.creeps900 = info.creeps900 + 1
+					end
+				end
+			end
+		end
+	end
+	state.read, state.readAt = read, now
+	return read
+end
+
+-- [SHy-PUSH] open-lane-read, per base building of a lane whose T2 is down (see the top of the file).
+local function LogReads(state, team, read, now, bot)
+	if read.atHg < Rules.MIN_AT_HG then
+		return
+	end
+	for lane = 1, 3 do
+		local info = read.lanes[lane]
+		if info.t2Down and info.target ~= nil and info.read ~= nil then
+			local r = info.read
+			local name = BuildingName(info.target)
+			local key = YesNo(r.seen)
+				.. YesNo(r.on)
+				.. YesNo(r.bp)
+				.. YesNo(r.inBase)
+				.. YesNo(r.active)
+				.. YesNo(r.glyph)
+				.. YesNo(info.creeps900 > 0)
+				.. YesNo(read.creepsHg > 0)
+			local last = state.readLog[name]
+			if last == nil or last.key ~= key or now - last.at >= READ_LOG_SECONDS or now < last.at then
+				state.readLog[name] = { key = key, at = now }
+				print(
+					string.format(
+						"[SHy-PUSH] t=%.0f %s open-lane-read lane=%d building=%s seen=%s on=%s bp=%s inBase=%s active=%s glyph=%s creeps900=%d creepsHg=%d dist=%.0f from=%s",
+						now,
+						TeamName(team),
+						lane,
+						name,
+						YesNo(r.seen),
+						r.seen and YesNo(r.on) or "-",
+						YesNo(r.bp),
+						YesNo(r.inBase),
+						YesNo(r.active),
+						YesNo(r.glyph),
+						info.creeps900,
+						read.creepsHg,
+						info.dist < math.huge and info.dist or -1,
+						ShortName(bot)
+					)
+				)
+			end
+		end
+	end
+end
+
+local function LogSkip(state, team, why, trigger, current, src, now, bot)
+	if why == state.skipWhy and now - state.skipLogAt < SKIP_LOG_SECONDS and now >= state.skipLogAt then
+		return
+	end
+	state.skipWhy, state.skipLogAt = why, now
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-skip why=%s trigger=%s lane=%s src=%s from=%s",
+			now,
+			TeamName(team),
+			tostring(why),
+			tostring(trigger or "-"),
+			tostring(current),
+			tostring(src),
+			ShortName(bot)
+		)
+	)
+end
+
+-- The team's record: { lane, from, target, targetName, kind, at, src, ended, endWhy } or nil.
+function OpenLane.Record(team)
+	return TeamState(team).record
+end
+
+-- The record's building for this team and lane while it still takes the push (OpenLaneRules.Live), else nil. A record
+-- that ends (its building down, or seen protected again) prints open-lane-end once.
+function OpenLane.Target(lane, bot)
+	local team = GetTeam()
+	local record = TeamState(team).record
+	if record == nil or record.ended or record.lane ~= lane then
+		return nil
+	end
+	local target = record.target
+	local alive = Alive(target)
+	local read = alive and OpenLane.ProtectionRead(target) or nil
+	local live, why = Rules.Live(record, alive, read ~= nil and read.seen, read ~= nil and read.on)
+	if live then
+		return target
+	end
+	record.ended, record.endWhy = true, why
+	local now = DotaTime()
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-end why=%s lane=%d target=%s held=%.0f from=%s",
+			now,
+			TeamName(team),
+			why,
+			lane,
+			record.targetName or "-",
+			now - (record.at or now),
+			ShortName(bot)
+		)
+	)
+	return nil
+end
+
+-- Should the push on `current` switch lanes? targetHp: the current target's seen HP ratio (nil: unseen or none); src:
+-- who asks ("strength", "window", "hg-wait"). Returns lane, target, kind, trigger, why: lane, target and kind of a new
+-- switch (then also the team's record), else nil with the trigger and why (OpenLaneRules.Trigger / Pick). A switch held
+-- (OpenLaneRules.Held) answers nil, why "held", to everyone else: one switch per team at a time.
+function OpenLane.Pick(bot, current, targetHp, src)
+	local team = GetTeam()
+	local now = DotaTime()
+	local state = TeamState(team)
+	if current == nil or current < 1 or current > 3 then
+		return nil, nil, nil, nil, "no-lane"
+	end
+	if state.record ~= nil and not state.record.ended and Rules.Held(state.record, now) then
+		return nil, nil, nil, nil, "held"
+	end
+	local read = OpenLane.Read(team, now)
+	local neighbourOpen = false
+	for lane = 1, 3 do
+		if Rules.IsNeighbour(current, lane) and read.lanes[lane].kind == "rax" then
+			neighbourOpen = true
+		end
+	end
+	local currentInfo = read.lanes[current]
+	local trigger = Rules.Trigger({
+		currentDone = currentInfo.kind == nil,
+		currentT3 = currentInfo.kind == "t3",
+		neighbourOpen = neighbourOpen,
+	})
+	if trigger == nil then
+		return nil, nil, nil, nil, "no-trigger"
+	end
+	LogReads(state, team, read, now, bot)
+	local lane, why = Rules.Pick({
+		current = current,
+		trigger = trigger,
+		atHg = read.atHg,
+		targetHp = targetHp,
+		lanes = read.lanes,
+	})
+	if lane == nil then
+		-- Not on their high ground is the usual answer outside a base push: not logged.
+		if why ~= "not-at-hg" then
+			LogSkip(state, team, why, trigger, current, src, now, bot)
+		end
+		return nil, nil, nil, trigger, why
+	end
+	local info = read.lanes[lane]
+	state.record = {
+		lane = lane,
+		from = current,
+		target = info.target,
+		targetName = BuildingName(info.target),
+		kind = info.kind,
+		at = now,
+		src = src,
+	}
+	state.skipWhy = nil
+	local enemyTeam = GetOpposingTeam()
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-switch lane=%d was=%d src=%s trigger=%s target=%s kind=%s dist=%.0f atHg=%d creepsHg=%d creeps900=%d enemyT4=%s from=%s",
+			now,
+			TeamName(team),
+			lane,
+			current,
+			tostring(src),
+			trigger,
+			state.record.targetName,
+			tostring(info.kind),
+			info.dist < math.huge and info.dist or -1,
+			read.atHg,
+			read.creepsHg,
+			info.creeps900,
+			YesNo(Alive(GetTower(enemyTeam, Tower.Base1)) or Alive(GetTower(enemyTeam, Tower.Base2))),
+			ShortName(bot)
+		)
+	)
+	return lane, info.target, info.kind, trigger, "ok"
+end
+
+-- PushThink on the record's lane: walk to the record's building while farther than WALK_NEAR from it (the lane's own
+-- front has no wave of ours: the walk there would leave their high ground). Within WALK_NEAR the push's own target
+-- pick takes over (OpenLane.NearTarget). Returns true when it gave the move.
+function OpenLane.WalkThink(bot, lane)
+	local target = OpenLane.Target(lane, bot)
+	if target == nil then
+		return false
+	end
+	local dist = GetUnitToUnitDistance(bot, target)
+	if dist <= WALK_NEAR then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (bot._openLaneWalkLogAt or -999) then
+		bot._openLaneWalkLogAt = now + BOT_LOG_SECONDS
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s open-lane-walk lane=%d target=%s dist=%.0f",
+				now,
+				ShortName(bot),
+				lane,
+				BuildingName(target),
+				dist
+			)
+		)
+	end
+	bot:Action_MoveToLocation(target:GetLocation())
+	return true
+end
+
+-- True while this lane is the record's and its building is within WALK_NEAR: PushThink then skips the walk back to the
+-- lane's own front.
+function OpenLane.NearTarget(bot, lane)
+	local target = OpenLane.Target(lane, bot)
+	return target ~= nil and GetUnitToUnitDistance(bot, target) <= WALK_NEAR
+end
+
+-- The wait spot on `lane` (question 8): WAIT_BACK from the rim (the lane's enemy T3 spot, kept while it stood; the
+-- lane front when it was never read) along the lane's own path toward our side. Per team and lane, every 3s. Returns
+-- spot, anchor (nil, nil when the lane path gives no point).
+function OpenLane.WaitSpot(team, lane)
+	local state = TeamState(team)
+	local now = DotaTime()
+	local cached = state.waitSpots[lane]
+	if cached ~= nil and now - cached.at < 3 and now >= cached.at then
+		return cached.spot, cached.anchor
+	end
+	OpenLane.LaneTarget(lane)
+	local enemyTeam = GetOpposingTeam()
+	local anchor = t3Spots[enemyTeam] ~= nil and t3Spots[enemyTeam][lane] or GetLaneFrontLocation(team, lane, 0)
+	local ancient = GetAncient(enemyTeam)
+	local spot = nil
+	local along = anchor ~= nil and GetAmountAlongLane(lane, anchor) or nil
+	if along ~= nil and along.amount ~= nil and ancient ~= nil and not ancient:IsNull() then
+		local ancientLoc = ancient:GetLocation()
+		-- Back is the direction along the lane away from their Ancient.
+		local ahead = GetLocationAlongLane(lane, math.min(1, along.amount + 0.05))
+		local behind = GetLocationAlongLane(lane, math.max(0, along.amount - 0.05))
+		local step = Dist2(ahead, ancientLoc) > Dist2(behind, ancientLoc) and 0.005 or -0.005
+		for k = 1, 120 do
+			local amount = along.amount + step * k
+			if amount < 0 or amount > 1 then
+				break
+			end
+			local location = GetLocationAlongLane(lane, amount)
+			if Dist2(location, anchor) >= Rules.WAIT_BACK then
+				spot = location
+				break
+			end
+		end
+	end
+	state.waitSpots[lane] = { at = now, spot = spot, anchor = anchor }
+	return spot, anchor
+end
+
+-- A bot whose high-ground go on `lane` is held for a far ally (OpenLaneRules.HgWait). read: the team's hg-ready read
+-- on this lane (push.lua Push.hgReadyByTeam). First the open-lane switch (OpenLane.Pick, src "hg-wait"; a switch the
+-- team already made from this lane counts too): the bot walks to its building. Else it walks to the wait spot and holds
+-- there. Returns true when it gave the order.
+function OpenLane.HgWaitThink(bot, lane, read)
+	local team = GetTeam()
+	local now = DotaTime()
+	local switchLane = OpenLane.Pick(bot, lane, nil, "hg-wait")
+	local record = TeamState(team).record
+	if switchLane == nil and record ~= nil and not record.ended and record.from == lane and record.lane ~= lane then
+		switchLane = record.lane
+	end
+	local switchTarget = switchLane ~= nil and OpenLane.Target(switchLane, bot) or nil
+	local act =
+		Rules.HgWait({ holding = read ~= nil and not read.ok, far = read and read.far, switched = switchTarget ~= nil })
+	if act == nil then
+		return false
+	end
+	local logDue = now >= (bot._hgWaitLogAt or -999)
+	if act == "switch" then
+		if logDue then
+			bot._hgWaitLogAt = now + BOT_LOG_SECONDS
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hg-wait-switch lane=%d to=%d far=%d n=%d target=%s dist=%.0f",
+					now,
+					ShortName(bot),
+					lane,
+					switchLane,
+					read.far or 0,
+					read.n or 0,
+					BuildingName(switchTarget),
+					GetUnitToUnitDistance(bot, switchTarget)
+				)
+			)
+		end
+		-- Until the push takes the new lane (the strength window follows the record within its 2.5s tick): hit the
+		-- building when in reach, else walk to it.
+		if GetUnitToUnitDistance(bot, switchTarget) <= bot:GetAttackRange() + 150 then
+			bot:Action_AttackUnit(switchTarget, true)
+		else
+			bot:Action_MoveToLocation(switchTarget:GetLocation())
+		end
+		return true
+	end
+	local spot, anchor = OpenLane.WaitSpot(team, lane)
+	if spot == nil then
+		return false
+	end
+	local dist = GetUnitToLocationDistance(bot, spot)
+	if logDue then
+		bot._hgWaitLogAt = now + BOT_LOG_SECONDS
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s hg-wait-back lane=%d far=%d n=%d dist=%.0f rimDist=%.0f spot=%.0f,%.0f",
+				now,
+				ShortName(bot),
+				lane,
+				read.far or 0,
+				read.n or 0,
+				dist,
+				anchor ~= nil and GetUnitToLocationDistance(bot, anchor) or -1,
+				spot.x,
+				spot.y
+			)
+		)
+	end
+	if dist > Rules.WAIT_NEAR then
+		bot:Action_MoveToLocation(spot)
+	end
+	return true
+end
+
+return OpenLane

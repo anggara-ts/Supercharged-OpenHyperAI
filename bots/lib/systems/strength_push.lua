@@ -27,6 +27,7 @@ local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -450,6 +451,74 @@ local function LogCompare(state, team, now, why, i)
 		)
 	end
 end
+-- The open-lane switch in a running window (#614, bots/lib/systems/open_lane.lua; the maintainer's decisions are quoted
+-- in open_lane_rules.lua). Asked when the window's T3 stands (a neighbouring lane may be open) or its barracks just fell
+-- with the lane's last one; a switch the team made from this lane elsewhere (the held high-ground go) is followed. The
+-- window then takes the new lane and building, and its hold clock restarts (the group is on their high ground
+-- already). A lane whose last barracks fell with no neighbour to take ends the window ("back off instead and do other
+-- things"), and so does a switched building seen protected again. Returns the end reason or nil. Line (per switch):
+-- [SHy-PUSH] strength-open-lane why=switch|follow lane= was= target= switches=.
+local function OpenLaneStep(state, team, bot, now)
+	local function take(lane, target, why)
+		local was = state.lane
+		state.lane, state.target, state.targetName = lane, target, TargetName(target)
+		state.highGround = true
+		state.arrivedAt, state.hgGoAt = now, now
+		state.lastTargetHp = SeenHpRatio(target) or 1
+		state.openLaneAt = now
+		state.openLaneSwitches = (state.openLaneSwitches or 0) + 1
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s strength-open-lane why=%s lane=%d was=%s target=%s switches=%d from=%s",
+				now,
+				TeamName(team),
+				why,
+				lane,
+				tostring(was),
+				state.targetName,
+				state.openLaneSwitches,
+				ShortName(bot)
+			)
+		)
+	end
+	local record = OpenLane.Record(team)
+	if state.openLaneAt ~= nil and record ~= nil and record.ended and record.lane == state.lane then
+		if record.endWhy == "protected" then
+			return "open-lane-protected"
+		end
+	end
+	if (state.openLaneSwitches or 0) >= OpenLane.Rules.MAX_PER_WINDOW then
+		return nil
+	end
+	if
+		record ~= nil
+		and not record.ended
+		and record.from == state.lane
+		and record.lane ~= state.lane
+		and record.at >= (state.startedAt or now)
+		and Alive(record.target)
+	then
+		take(record.lane, record.target, "follow")
+		return nil
+	end
+	local name = state.targetName or ""
+	local targetAlive = Alive(state.target)
+	local t3Up = targetAlive and string.find(name, "tower3", 1, true) ~= nil
+	local raxFell = not targetAlive and string.find(name, "rax", 1, true) ~= nil
+	if not t3Up and not raxFell then
+		return nil
+	end
+	local lane, target, _, trigger, why =
+		OpenLane.Pick(bot, state.lane, t3Up and SeenHpRatio(state.target) or nil, "strength")
+	if lane ~= nil then
+		take(lane, target, "switch")
+		return nil
+	end
+	if raxFell and OpenLane.Rules.BackOff(trigger, why) then
+		return "open-lane-back-off"
+	end
+	return nil
+end
 local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
@@ -469,8 +538,15 @@ local function TickTeam(bot)
 	state.lead.nwPct, state.lead.lvlLead, state.lead.at = leadNwPct, leadLvl, now
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
+		local openLaneEnd = OpenLaneStep(state, team, bot, now)
+		if openLaneEnd ~= nil then
+			EndWindow(state, team, now, openLaneEnd, i)
+			return state
+		end
 		i.targetAlive = Alive(state.target)
-		local front = GetLaneFrontLocation(team, state.lane, 0)
+		-- A window that switched lanes (OpenLaneStep) counts its group at the building: that lane has no wave of ours.
+		local front = (state.openLaneAt ~= nil and i.targetAlive) and state.target:GetLocation()
+			or GetLaneFrontLocation(team, state.lane, 0)
 		i.enemiesAtFront = #Fu.GetEnemiesNearLoc(front, FRONT_RADIUS)
 		i.alliesAtFront = #Fu.GetAlliesNearLoc(front, FRONT_RADIUS)
 		-- The hold clock starts when 2+ of ours reach the lane front (StrengthRules.EndWhy).
@@ -536,6 +612,7 @@ local function TickTeam(bot)
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
+	state.openLaneAt, state.openLaneSwitches = nil, 0
 	-- A target at or inside their base (tier 3, or tier 4: barracks, T4, Ancient): the hold clock waits for the
 	-- high-ground go (StrengthRules.EndWhy, StrengthPush.NoteHgGo; StrengthRules.HighGroundTier, game 105 fix A.3).
 	state.highGround = Rules.HighGroundTier(pick.tier)
@@ -566,7 +643,7 @@ end
 -- Whether this bot joins the window: a core, or a support within SUPPORT_RANGE of the lane front (everyone in a
 -- late-even window: the whole team groups); alive, level 6+, HP 45%+, not at Roshan or defending, not outnumbered where
 -- it stands.
-local function Joins(bot, lane, everyone)
+local function Joins(bot, lane, everyone, anchor)
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
 		return false
 	end
@@ -589,7 +666,7 @@ local function Joins(bot, lane, everyone)
 	end
 	return everyone
 		or Fu.IsCore(bot)
-		or GetUnitToLocationDistance(bot, GetLaneFrontLocation(GetTeam(), lane, 0)) <= SUPPORT_RANGE
+		or GetUnitToLocationDistance(bot, anchor or GetLaneFrontLocation(GetTeam(), lane, 0)) <= SUPPORT_RANGE
 end
 
 -- The lane push desire with the strength push: baseDesire (Push.GetPushDesire) raised to FLOOR on the window's lane
@@ -631,7 +708,10 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		end
 		return baseDesire
 	end
-	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even") then
+	-- A window that switched lanes (#614, OpenLaneStep): supports are counted from its building, not the lane front.
+	local anchor = (state.active and state.openLaneAt ~= nil and Alive(state.target)) and state.target:GetLocation()
+		or nil
+	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even", anchor) then
 		return baseDesire
 	end
 	local now = DotaTime()

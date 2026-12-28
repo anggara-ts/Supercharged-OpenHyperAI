@@ -1364,8 +1364,16 @@ local function WindowLane(bot, lane, adv)
 		-- window the one that ended for the Aegis), else from where the bots stand.
 		local hintLane, hintWhy
 		hintLane, hintTarget, hintWhy = Push.StrengthLaneHint(adv)
+		-- A fallen target on their high ground: the neighbouring open lane (OpenLane.Pick, #614) before a pick from
+		-- where the bots stand.
+		local openLane, openTarget = nil, nil
+		if hintLane == nil and was ~= nil then
+			openLane, openTarget = Push.OpenLaneModule().Pick(bot, was, nil, "window")
+		end
 		if hintLane ~= nil then
 			adv.lane, why = hintLane, hintWhy
+		elseif openLane ~= nil then
+			adv.lane, why, hintTarget = openLane, "open-lane", openTarget
 		else
 			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
 		end
@@ -1706,6 +1714,27 @@ function Push.HgReadyRead(bot, lane, front)
 	read.ok, read.why, read.holdUntil = ok, why, holdUntil
 	Push.hgReadyByTeam[team][lane] = read
 	return read
+end
+-- The open-lane switch and the high-ground wait (#614, bots/lib/systems/open_lane.lua), required on first use.
+function Push.OpenLaneModule()
+	if Push._openLane == nil then
+		Push._openLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	end
+	return Push._openLane
+end
+-- PushThink before its steps (#614): while this lane's high-ground go is held for a far ally (the team's hg-ready read
+-- of this second: not ok, far 1+), the open-lane switch or the wait back from the rim (OpenLane.HgWaitThink); else the
+-- walk to the open-lane switch's building on this lane (OpenLane.WalkThink). Returns true when it gave the order.
+function Push.OpenLaneThink(bot, lane)
+	local OpenLane = Push.OpenLaneModule()
+	local reads = Push.hgReadyByTeam[GetTeam()]
+	local read = reads ~= nil and reads[lane] or nil
+	if read ~= nil and DotaTime() - (read.at or -999) <= 1 and not read.ok and (read.far or 0) > 0 then
+		if OpenLane.HgWaitThink(bot, lane, read) then
+			return true
+		end
+	end
+	return OpenLane.WalkThink(bot, lane)
 end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
@@ -6518,6 +6547,11 @@ function Push.PushThink(bot, lane)
 	if Push.HealTripHeldThink(bot, lane) then
 		return
 	end
+	-- A held high-ground go waits back from the rim or takes an open lane, and a bot on the open-lane switch's lane walks
+	-- to its building (Push.OpenLaneThink, #614).
+	if Push.OpenLaneThink(bot, lane) then
+		return
+	end
 	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
 	-- alternated every few seconds at the enemy T4 with no enemy near (game 101 t=1109-1120, 1503-1514).
 	if Push.StepHoldThink(bot, lane) then
@@ -6529,8 +6563,10 @@ function Push.PushThink(bot, lane)
 	end
 	do
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
-		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run.
-		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
+		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run; also
+		-- 0 near the open-lane switch's building (#614: that lane has no wave of ours to walk back to).
+		local distanceToFront = Push.OpenLaneModule().NearTarget(bot, lane) and 0
+			or LaneDoneFrontDistance(bot, lane, laneFront)
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
 			return
