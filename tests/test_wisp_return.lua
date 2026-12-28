@@ -270,3 +270,58 @@ T.test("io: the glimmer hold's fade time counts from the cast, not from the firs
 	s.run(s.returnAt + 2)
 	T.ok(printedLine("glimmer%-hold end why=landed"), "held until the line after the return")
 end)
+
+-- Games 258-305: 9 of 102 holds ended invisible=false while the Cape's modifier was still on her (why=landed, never
+-- why=gone). The glimmer-lost line names what was on her when the invisibility went, once per Relocate.
+T.test("io: one glimmer-lost line when the Cape's invisibility goes during the hold, none while it lasts", function()
+	local function lostLines()
+		local n = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "glimmer%-lost") then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	-- Hidden at the return, then seen half a second later with the Cape's modifier still on.
+	local s = scene()
+	s.run(s.returnAt - 1.5)
+	T.eq(s.sent[1], CAPE)
+	s.capeCd, s.capeOn = 15, true
+	s.run(s.returnAt - 1)
+	s.invisible = true
+	s.run(s.returnAt + 0.5)
+	T.eq(lostLines(), 0, "not while she is hidden")
+	s.invisible = false
+	s.run(s.returnAt + 0.75)
+	T.ok(
+		printedLine(
+			"glimmer%-lost after=hidden sinceReturn=0%.%d cape=true truesight=false dust=false action=0 ability=%- "
+		),
+		"the line"
+	)
+	s.run(s.returnAt + 2)
+	T.eq(lostLines(), 1, "once per Relocate")
+	T.ok(printedLine("glimmer%-hold end why=landed .* invisible=false$"), "the end line as before")
+
+	-- Never hidden: the line comes at the return.
+	s = scene()
+	s.run(s.returnAt - 1.5)
+	s.capeCd, s.capeOn = 15, true
+	s.run(s.returnAt - 0.125)
+	T.eq(lostLines(), 0, "not before the return")
+	s.run(s.returnAt + 0.25)
+	T.ok(printedLine("glimmer%-lost after=never sinceReturn=0%.%d cape=true"), "the line at the return")
+	s.run(s.returnAt + 2)
+	T.eq(lostLines(), 1, "once")
+
+	-- Hidden through the hold: no line.
+	s = scene()
+	s.run(s.returnAt - 1.5)
+	s.capeCd, s.capeOn = 15, true
+	s.run(s.returnAt - 1)
+	s.invisible = true
+	s.run(s.returnAt + 2)
+	T.ok(printedLine("glimmer%-hold end why=landed .* invisible=true$"), "held to the end")
+	T.eq(lostLines(), 0, "no line")
+end)

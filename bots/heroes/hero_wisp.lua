@@ -1199,6 +1199,48 @@ local function attackOrderNow()
 	return (BOT_ACTION_TYPE_ATTACK ~= nil and action == BOT_ACTION_TYPE_ATTACK)
 		or (BOT_ACTION_TYPE_ATTACKMOVE ~= nil and action == BOT_ACTION_TYPE_ATTACKMOVE)
 end
+-- Why the Cape's invisibility is gone (diagnosis, #47). Games 258-305: 9 of 102 glimmer holds ended with
+-- invisible=false, all why=landed, so the Cape's modifier was still on her while IsInvisible() read false; two had an
+-- enemy Dust on her (game 261 t=2034, 286 t=1975), the rest no cause in the log. Checked on the hold's thinks only,
+-- printed once per Relocate: when the invisibility goes from on to off, or at the return if it never came.
+-- Line: [SHy-WISP] glimmer-lost after=hidden|never sinceReturn= cape= truesight= dust= action= ability= hitAgo= mods=.
+local function glimmerLost(state, h, now)
+	if h.lostLogged then
+		return
+	end
+	if bot:IsInvisible() then
+		h.seen = true
+		return
+	end
+	if not h.seen and now < state.returnAt then
+		return
+	end
+	h.lostLogged = true
+	local active = bot:GetCurrentActiveAbility()
+	local mods = {}
+	for i = 0, math.min(bot:NumModifiers(), 16) - 1 do
+		local name = bot:GetModifierName(i)
+		if name ~= nil and name ~= "" then
+			mods[#mods + 1] = (string.gsub(name, "^modifier_", ""))
+		end
+	end
+	print(
+		string.format(
+			"[SHy-WISP] t=%.0f wisp glimmer-lost after=%s sinceReturn=%.1f cape=%s truesight=%s dust=%s action=%s"
+				.. " ability=%s hitAgo=%.1f mods=%s",
+			now,
+			h.seen and "hidden" or "never",
+			now - state.returnAt,
+			tostring(bot:HasModifier("modifier_item_glimmer_cape_fade")),
+			tostring(bot:HasModifier("modifier_truesight")),
+			tostring(bot:HasModifier("modifier_item_dustofappearance")),
+			tostring(bot:GetCurrentActionType()),
+			(active ~= nil and active.GetName ~= nil) and active:GetName() or "-",
+			math.min(bot:TimeSinceDamagedByAnyHero(), 99),
+			#mods > 0 and table.concat(mods, ",") or "-"
+		)
+	)
+end
 -- The glimmer hold (RelocateRules.GlimmerHold): while Io's own Cape fades or hides her around the return, move orders
 -- only. The cast hold (bot._castHoldUntil, renewed every think) skips our Lua mode Thinks (OhaCastGuard) and the item
 -- think, which calls X.CastHoldTick and so this; Io's own casts wait as this returns true. The move goes out after the
@@ -1219,6 +1261,9 @@ local function glimmerHold(state, now)
 		returnAt = state.returnAt,
 	})
 	local h = state.glimmerHoldLog
+	if h ~= nil and not h.ended then
+		glimmerLost(state, h, now)
+	end
 	-- Once ended it stays ended (one start and one end line per Relocate).
 	if not hold or (h ~= nil and h.ended) then
 		releaseOrderHold(state)
