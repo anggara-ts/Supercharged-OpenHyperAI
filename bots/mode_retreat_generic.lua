@@ -2304,7 +2304,8 @@ local function TowerChaseRun()
 	local shotEvery = (okRate and type(rawRate) == "number" and rawRate > 0) and rawRate or 1.0
 	local window = Clamp(shotEvery * 2, 1.5, 3.0)
 	local shotDamage = bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL) or 0
-	local teamDamage, targetHealth, backup, glyphOut = 0, 0, 0, 0
+	local teamDamage, targetHealth, backup = 0, 0, 0
+	local glyphOut = 0
 	if hasTarget and not approaching then
 		targetHealth = botTarget:GetHealth()
 		-- The tower-dive gate's backup count (TowerDive.Backup): a kill with enemy backup near is no stay.
