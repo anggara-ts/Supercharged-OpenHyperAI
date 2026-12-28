@@ -327,34 +327,90 @@ T.test("open lane: near the switch's building it is the push target (game 294 t=
 end)
 
 -- Game 301 (build f61a093): t=3181 Dire's window on mid (both mid barracks down, the T4 at 2031 of 2600 HP and being
--- hit) switched 2 -> 1 to the top T3 (seen, unprotected, dist 1888, atHg 5, creeps900 0, creepsHg 1, enemyT4 yes); the
--- T3 took no hit (1774 HP until the window ended 41 s later). Game 290 t=3043 (creeps900 8) fell 14 s after its switch.
-T.test("open lane: a lane-done switch skips a T3 with no creeps of ours while a T4 stands (game 301 t=3181)", function()
+-- hit) switched 2 -> 1 to the top T3 (seen, unprotected, dist 1888, atHg 5, creeps900 0, creepsHg 1, enemyT4 yes; 2 of
+-- them dead, window=dead2+aegis; base-first-check t=3169: hpLeft 8804 with the Ancient's 4500, dmg5s 2367). The
+-- maintainer (2026-12-28): the switch goes ("bringing down t4s is harder than t3+barracks"), with a creep of ours in their
+-- base from any lane ("as long as our creeps in enemy base, even if the creeps is from different lane"); the T4s only
+-- with 4 or more dead whose respawn covers taking them ("we can go t4 if 4 enemies down and death timer is enough").
+T.test(
+	"open lane: a lane-done switch to a creepless T3 goes with our creeps in their base (game 301 t=3181)",
+	function()
+		local R = rules()
+		local top = lane("t3", { dist = 1888 })
+		top.creeps900 = 0
+		local lanes = { top, lane(nil), lane("t3", { t2Down = false }) }
+		local window = R.T4DeadWindow({ dead = 2, nthLeft = nil, t4Hp = 8804 - 4500, dps = 2367 / 5, covered = 2 })
+		T.eq(window.stay, false, "2 dead: not the T4 window")
+		T.eq(window.why, "few-dead")
+		local s = {
+			current = 2,
+			trigger = "lane-done",
+			atHg = 5,
+			lanes = lanes,
+			enemyT4 = true,
+			creepsHg = 1,
+			t4Window = window,
+		}
+		local pick, why = R.Pick(s)
+		T.eq(pick, 1, "the switch to the top T3 goes")
+		T.eq(why, "ok")
+		-- No creep of ours anywhere in their base (game 301 t=3016 read creepsHg=0): no switch, not a back-off.
+		s.creepsHg = 0
+		pick, why = R.Pick(s)
+		T.eq(pick, nil)
+		T.eq(why, "no-creeps-in-base")
+		T.eq(R.BackOff("lane-done", why, { aliveThem = 3 }), false, "not a back-off: the window chains on to the T4")
+		-- creepsHg not read: allowed. A barracks lane is not affected (a barracks does not shoot).
+		s.creepsHg = nil
+		T.eq(R.Pick(s), 1)
+		s.creepsHg = 0
+		local rax = lane("rax", { dist = 1888 })
+		s.lanes = { rax, lane(nil), lane(nil) }
+		T.eq(R.Pick(s), 1)
+		-- The T3-stands trigger never takes a T3 (t3-not-open, as before).
+		s.creepsHg, s.trigger, s.lanes = 1, "t3-stands", lanes
+		T.eq(select(2, R.Pick(s)), "t3-not-open")
+		-- No T4 standing: the Ancient is open, no switch at all (game 302).
+		s.trigger, s.enemyT4 = "lane-done", false
+		T.eq(select(2, R.Pick(s)), "fort")
+	end
+)
+
+-- The T4 exception: 4 of them dead, the 4th longest respawn 40 s; game 301's T4 HP (4304) and damage (2367 per 5 s):
+-- 4304 / 473.4 + 6 = 15.1 s <= 0.75 * 40. The done lane stays on its T4.
+T.test("open lane: with 4 dead long enough to take the T4s a done lane stays on them", function()
 	local R = rules()
+	T.eq(R.STAY_DEAD, 4)
+	local read = { dead = 4, nthLeft = 40, t4Hp = 4304, dps = 2367 / 5, covered = 2 }
+	local window = R.T4DeadWindow(read)
+	T.eq(window.stay, true)
+	T.eq(window.why, "ok")
+	T.near(window.t4Secs, 15.1, 0.1)
 	local top = lane("t3", { dist = 1888 })
-	top.creeps900 = 0
-	local lanes = { top, lane(nil), lane("t3", { t2Down = false }) }
-	local s = { current = 2, trigger = "lane-done", atHg = 5, lanes = lanes, enemyT4 = true }
+	local s = { current = 2, trigger = "lane-done", atHg = 5, lanes = { top, lane(nil), lane(nil) }, enemyT4 = true }
+	s.creepsHg, s.t4Window = 1, window
 	local pick, why = R.Pick(s)
-	T.eq(pick, nil, "no switch: the T4 stays the next building")
-	T.eq(why, "t3-no-creeps")
-	T.eq(R.BackOff("lane-done", why, { aliveThem = 3 }), false, "not a back-off: the window chains on to the T4")
-	-- With our creeps at it (game 290 t=3043, creeps900 8) it still switches.
-	top.creeps900 = 8
+	T.eq(pick, nil)
+	T.eq(why, "t4-dead-window")
+	-- A barracks next door waits too: the T4s are the step to their Ancient.
+	s.lanes = { lane("rax", { dist = 1500 }), lane(nil), lane(nil) }
+	T.eq(select(2, R.Pick(s)), "t4-dead-window")
+	-- Too short: the 4th respawn in 18 s (15.1 > 13.5), or 3 dead, or no damage read, or no T4 covered: the switch goes.
+	read.nthLeft = 18
+	T.eq(R.T4DeadWindow(read).why, "short")
+	s.t4Window = R.T4DeadWindow(read)
 	T.eq(R.Pick(s), 1)
-	-- No T4 standing: the Ancient is open, no switch at all (game 302).
-	top.creeps900 = 0
-	s.enemyT4 = false
-	T.eq(select(2, R.Pick(s)), "fort")
-	-- A barracks lane with no creeps of ours is not affected (a barracks does not shoot).
-	s.enemyT4 = true
-	local rax = lane("rax", { dist = 1888 })
-	rax.creeps900 = 0
-	s.lanes = { rax, lane(nil), lane(nil) }
+	read.nthLeft = 40
+	read.dead = 3
+	T.eq(R.T4DeadWindow(read).why, "few-dead")
+	read.dead, read.dps = 4, nil
+	T.eq(R.T4DeadWindow(read).why, "no-damage")
+	read.dps, read.covered = 2367 / 5, 0
+	T.eq(R.T4DeadWindow(read).why, "backdoor")
+	-- Only a done lane: the T3-stands trigger does not read the window.
+	s.t4Window = R.T4DeadWindow({ dead = 5, nthLeft = 60, t4Hp = 2600, dps = 500, covered = 1 })
+	s.trigger = "t3-stands"
 	T.eq(R.Pick(s), 1)
-	-- The T3-stands trigger never takes a T3 (t3-not-open, as before).
-	s.trigger, s.lanes = "t3-stands", lanes
-	T.eq(select(2, R.Pick(s)), "t3-not-open")
 end)
 
 -- Game 302 (build f78b641): t=4217 the window switched 2 -> 3 to the bot T3 (dist 1906, atHg 5, creeps900 0); the last

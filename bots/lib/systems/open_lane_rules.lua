@@ -29,7 +29,8 @@ local OpenLaneRules = {}
 -- fountain); the T3 rims are inside it.
 OpenLaneRules.MIN_AT_HG = 2
 OpenLaneRules.HG_RADIUS = 5000
--- Our lane creeps within the same radius count as "creeps on their high ground" (log only: creepsHg=).
+-- Our lane creeps, of any lane, within the same radius count as "creeps in their base" (creepsHg=; a lane-done T3
+-- switch needs one: OpenLaneRules.Candidate "no-creeps-in-base"). Their T3s and barracks are inside it.
 OpenLaneRules.CREEP_HG_RADIUS = 5000
 -- A current target seen at or under this HP ratio is being finished: no switch away from it (a choice).
 OpenLaneRules.FINISH_HP = 0.5
@@ -90,9 +91,10 @@ end
 -- Can a lane take the push from `current`? info: t2Down, kind ("t3": its T3 stands; "rax": T3 down, a barracks
 -- stands; nil: none), seen (the target building is in sight now), protected (its backdoor protection or the Glyph read
 -- on; only a seen read counts: HasModifier on an unseen unit reads false, global_overrides.lua). trigger:
--- OpenLaneRules.Trigger. enemyT4: an enemy T4 stands (the Ancient is not open yet). Returns ok, why ("ok",
--- "not-neighbour", "no-target", "t2-up", "t3-not-open", "t3-no-creeps", "unseen", "protected").
-function OpenLaneRules.Candidate(current, lane, info, trigger, enemyT4)
+-- OpenLaneRules.Trigger. creepsHg: our lane creeps in their base, any lane (OpenLaneRules.CREEP_HG_RADIUS; nil: not
+-- read). Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open", "no-creeps-in-base", "unseen",
+-- "protected").
+function OpenLaneRules.Candidate(current, lane, info, trigger, creepsHg)
 	if not OpenLaneRules.IsNeighbour(current, lane) then
 		return false, "not-neighbour"
 	end
@@ -106,17 +108,12 @@ function OpenLaneRules.Candidate(current, lane, info, trigger, enemyT4)
 	if info.kind == "t3" and trigger ~= "lane-done" then
 		return false, "t3-not-open"
 	end
-	-- A lane-done switch to a T3 with no lane creep of ours within 900 of it (creeps900 = 0) while an enemy T4 stands:
-	-- not taken. Once a lane is done the T4s are open, so a T4 is the next step to their Ancient and the T3 is not
-	-- needed for it, while a T3 without our creeps is the tower the bots hold off (#327's no-creep hold) or turn away
-	-- from to the nearer T4 (the push's own target pick). Every lane-done T3 switch of headless games 285-301:
-	--   creeps900=0: game 290 t=3106 first hit 39 s later; game 294 t=4650 and game 301 t=3181 no hit at all (301: the
-	--   lane-2 T4 at 2031 of 2600 HP and being hit, the T3 at 1774 HP until the window ended 41 s later); game 285
-	--   t=3080 the window ended the same second (deaths); game 292 t=2649 the exception, the T3 fell 25 s later;
-	--   creeps900>=1: game 290 t=3043 (creeps900=8) fell 14 s later; game 294 t=3851 (14) fine; game 296 t=2848 (2) not checked.
-	-- A barracks lane is not affected (a barracks does not shoot). creeps900 nil (not read): allowed.
-	if info.kind == "t3" and trigger == "lane-done" and enemyT4 and info.creeps900 == 0 then
-		return false, "t3-no-creeps"
+	-- A lane-done switch to a T3 needs a creep of ours in their base, from any lane (the maintainer, 2026-12-28: "as long
+	-- as our creeps in enemy base, even if the creeps is from different lane"). None near that T3 is fine (game 301
+	-- t=3181: creeps900=0, creepsHg=1: the switch goes); none in their base at all is not (no switch, the push stays). A
+	-- barracks lane is not affected (a barracks does not shoot).
+	if info.kind == "t3" and trigger == "lane-done" and creepsHg ~= nil and creepsHg < 1 then
+		return false, "no-creeps-in-base"
 	end
 	if not info.seen then
 		return false, "unseen"
@@ -130,11 +127,12 @@ end
 -- The lane to switch to, or nil. s: current (lane), trigger, atHg (our heroes on their high ground), targetHp (the
 -- current target's seen HP ratio, nil: unseen or none), lanes = { [lane] = info (OpenLaneRules.Candidate) plus dist
 -- (from the group to the target) }. A barracks lane comes before a T3 lane (one step closer to the Ancient), then the
--- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", "fort", or the most
--- telling blocked reason of the neighbours: "protected", then "unseen", "t3-no-creeps", "t3-not-open", "t2-up",
--- "no-target"). enemyT4: OpenLaneRules.Candidate.
+-- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", "fort",
+-- "t4-dead-window", or the most telling blocked reason of the neighbours: "protected", then "unseen",
+-- "no-creeps-in-base", "t3-not-open", "t2-up", "no-target"). enemyT4: an enemy T4 stands (false: both down; nil: not
+-- read). creepsHg: OpenLaneRules.Candidate. t4Window: the T4 dead-window read (OpenLaneRules.T4DeadWindow; nil: not read).
 local BLOCK_ORDER =
-	{ protected = 1, unseen = 2, ["t3-no-creeps"] = 3, ["t3-not-open"] = 4, ["t2-up"] = 5, ["no-target"] = 6 }
+	{ protected = 1, unseen = 2, ["no-creeps-in-base"] = 3, ["t3-not-open"] = 4, ["t2-up"] = 5, ["no-target"] = 6 }
 function OpenLaneRules.Pick(s)
 	if s == nil or s.trigger == nil then
 		return nil, "no-trigger"
@@ -149,11 +147,15 @@ function OpenLaneRules.Pick(s)
 	if s.enemyT4 == false then
 		return nil, "fort"
 	end
+	-- A done lane goes on to the T4s instead only while enough of them are dead long enough (OpenLaneRules.T4DeadWindow).
+	if s.trigger == "lane-done" and s.t4Window ~= nil and s.t4Window.stay then
+		return nil, "t4-dead-window"
+	end
 	local best, bestRax, bestDist = nil, false, math.huge
 	local blocked, blockedRank = "no-target", math.huge
 	for lane = 1, 3 do
 		local info = s.lanes ~= nil and s.lanes[lane] or nil
-		local ok, why = OpenLaneRules.Candidate(s.current, lane, info, s.trigger, s.enemyT4)
+		local ok, why = OpenLaneRules.Candidate(s.current, lane, info, s.trigger, s.creepsHg)
 		if ok then
 			local rax = info.kind == "rax"
 			local dist = info.dist or math.huge
@@ -197,6 +199,48 @@ function OpenLaneRules.WindowFollow(s)
 		return false, "base-first"
 	end
 	return true, "ok"
+end
+
+-- A done lane (its barracks both down: the T4s are open) goes on to the T4s instead of switching to the next lane's T3 or
+-- barracks only in a dead window that covers them. The maintainer, 2026-12-28 (answer to the t3-no-creeps question):
+-- "bringing down t4s is harder than t3+barracks. we can go t4 if 4 enemies down and death timer is enough to bring
+-- towers down". So the switch goes (with a creep of ours in their base: OpenLaneRules.Candidate), unless at least
+-- STAY_DEAD of them are dead and the STAY_DEAD-th longest respawn left covers the time to take the standing T4s. Game 301
+-- t=3181: 2 dead (window=dead2+aegis): the switch goes.
+-- s: dead (enemies dead with more than 5 s left, kill_window.lua DeadCounts), nthLeft (seconds while STAY_DEAD or
+-- more stay dead: KillWindow.NthLongestLeft(STAY_DEAD), nil when fewer are dead; an enemy's respawn time is learned
+-- from our own deaths per level, the API gives none for an enemy: docs/BOT_API_RUNTIME.md), t4Hp (the standing T4s'
+-- HP together), dps (the team's building damage per second, push.lua Push.BaseFirstFit's dmg5s / 5: measured on a T4
+-- while hit, else the heroes' estimate), covered (standing T4s whose backdoor protection our creeps keep off,
+-- Push.CreepsAtT4; nil: not read). t4Secs = t4Hp / dps + TempoRules.BASE_FIRST_WALK (6 s); it fits when
+-- t4Secs <= TempoRules.BASE_FIRST_MARGIN (0.75) * nthLeft, the margin base-first uses for the same kind of read. With
+-- no T4 covered (covered 0) it never fits, as base-first's "backdoor": a protected T4 regenerates 90 HP/s
+-- (npc_abilities.txt backdoor_protection_in_base regen_rate, 2026-12-11) and the estimate does not count it.
+-- Returns { stay, why ("ok", "few-dead", "no-damage", "backdoor", "short"), dead, nthLeft, t4Secs }.
+OpenLaneRules.STAY_DEAD = 4
+OpenLaneRules.T4_WALK = 6 -- TempoRules.BASE_FIRST_WALK
+OpenLaneRules.T4_MARGIN = 0.75 -- TempoRules.BASE_FIRST_MARGIN
+function OpenLaneRules.T4DeadWindow(s)
+	local out =
+		{ stay = false, why = "few-dead", dead = s ~= nil and s.dead or 0, nthLeft = s ~= nil and s.nthLeft or nil }
+	if s == nil or (s.dead or 0) < OpenLaneRules.STAY_DEAD or s.nthLeft == nil then
+		return out
+	end
+	if s.dps == nil or s.dps <= 0 or s.t4Hp == nil then
+		out.why = "no-damage"
+		return out
+	end
+	out.t4Secs = s.t4Hp / s.dps + OpenLaneRules.T4_WALK
+	if s.covered ~= nil and s.covered < 1 then
+		out.why = "backdoor"
+		return out
+	end
+	if out.t4Secs <= OpenLaneRules.T4_MARGIN * s.nthLeft then
+		out.stay, out.why = true, "ok"
+	else
+		out.why = "short"
+	end
+	return out
 end
 
 -- A switch is held: written at most KEEP_SECONDS ago.

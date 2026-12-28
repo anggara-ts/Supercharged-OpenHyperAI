@@ -18,8 +18,10 @@
 --     change of the read, else every READ_LOG_SECONDS. It settles which modifier flips and whether our creeps anywhere
 --     on their high ground turn the protection off (the maintainer's "as long as we have creeps in high ground",
 --     unverified).
---   [SHy-PUSH] open-lane-switch lane= was= src= trigger= target= kind= dist= atHg= creepsHg= creeps900= enemyT4= from=
---   [SHy-PUSH] open-lane-skip why= trigger= lane= src= from=   (on a change of why, else every SKIP_LOG_SECONDS)
+--   [SHy-PUSH] open-lane-switch lane= was= src= trigger= target= kind= dist= atHg= creepsHg= creeps900= enemyT4= dead=
+--     t4Win= from=   (t4Win: the T4 dead-window read of a lane-done switch, OpenLaneRules.T4DeadWindow; "-" otherwise)
+--   [SHy-PUSH] open-lane-skip why= trigger= lane= src= from=   (on a change of why, else every SKIP_LOG_SECONDS; why
+--     t4-dead-window adds dead= respawnMin= t4Secs=, why no-creeps-in-base adds creepsHg=)
 --   [SHy-PUSH] open-lane-end why=down|protected|timeout|window-end lane= target= held= from=   (once per record)
 --   [SHy-PUSH] open-lane-walk lane= target= dist=   (per bot, every 5s while it walks to the record's building)
 --   [SHy-PUSH] hg-wait-back lane= far= n= dist= rimDist= spot=   (per bot, every 5s while it waits back)
@@ -27,6 +29,7 @@
 --   [SHy-PUSH] open-lane-back-off / open-lane-back-walk / open-lane-back-off-end   (the back-off: OpenLane.StartBackOff)
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/open_lane_rules")
+local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local Tower = Dota.Tower
 local Barracks = Dota.Barracks
@@ -248,23 +251,47 @@ local function LogReads(state, team, read, now, bot)
 	end
 end
 
-local function LogSkip(state, team, why, trigger, current, src, now, bot)
+local function LogSkip(state, team, why, trigger, current, src, now, bot, extra)
 	if why == state.skipWhy and now - state.skipLogAt < SKIP_LOG_SECONDS and now >= state.skipLogAt then
 		return
 	end
 	state.skipWhy, state.skipLogAt = why, now
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s open-lane-skip why=%s trigger=%s lane=%s src=%s from=%s",
+			"[SHy-PUSH] t=%.0f %s open-lane-skip why=%s trigger=%s lane=%s src=%s%s from=%s",
 			now,
 			TeamName(team),
 			tostring(why),
 			tostring(trigger or "-"),
 			tostring(current),
 			tostring(src),
+			extra or "",
 			ShortName(bot)
 		)
 	)
+end
+
+-- The T4 dead-window read of a lane-done switch (OpenLaneRules.T4DeadWindow). Respawn: kill_window.lua, which learns
+-- the respawn time per level from our own deaths and applies it to an enemy of that level (GetRespawnTime never
+-- answers for an enemy hero: docs/BOT_API_RUNTIME.md); the advantage window reads the same (advantage-push dead=
+-- respawnLeft=). The T4s' HP and the team's building damage: push.lua's base-first read (Push.BaseFirstFit, once per
+-- frame per team; its dmg5s is measured on a hit T4, else the heroes' estimate; a raw read is unknown), asked only
+-- with STAY_DEAD or more dead.
+function OpenLane.T4WindowRead(bot)
+	local dead = KillWindow.DeadCounts()
+	local s = { dead = dead, nthLeft = KillWindow.NthLongestLeft(Rules.STAY_DEAD) }
+	if dead >= Rules.STAY_DEAD and s.nthLeft ~= nil then
+		local ok, Push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+		if ok and type(Push) == "table" and Push.BaseFirstFit ~= nil then
+			local _, cache = Push.BaseFirstFit(bot)
+			if cache ~= nil then
+				s.t4Hp = (cache.hpLeft or 0) - (cache.ancientHp or 0)
+				s.dps = cache.src ~= "estimate-raw" and cache.dmg5s ~= nil and cache.dmg5s / 5 or nil
+				s.covered = cache.covered
+			end
+		end
+	end
+	return Rules.T4DeadWindow(s)
 end
 
 -- The team's record: { lane, from, target, targetName, kind, at, src, ended, endWhy } or nil.
@@ -355,6 +382,12 @@ function OpenLane.Pick(bot, current, targetHp, src)
 		return nil, nil, nil, nil, "no-trigger"
 	end
 	local enemyT4 = OpenLane.EnemyT4()
+	-- A done lane may go on to the T4s instead (OpenLaneRules.T4DeadWindow); read only for that trigger, on their high
+	-- ground, with a T4 standing.
+	local t4Window = nil
+	if trigger == "lane-done" and enemyT4 and read.atHg >= Rules.MIN_AT_HG then
+		t4Window = OpenLane.T4WindowRead(bot)
+	end
 	local lane, why = Rules.Pick({
 		current = current,
 		trigger = trigger,
@@ -362,11 +395,24 @@ function OpenLane.Pick(bot, current, targetHp, src)
 		targetHp = targetHp,
 		lanes = read.lanes,
 		enemyT4 = enemyT4,
+		creepsHg = read.creepsHg,
+		t4Window = t4Window,
 	})
 	if lane == nil then
 		-- Not on their high ground is the usual answer outside a base push: not logged.
 		if why ~= "not-at-hg" then
-			LogSkip(state, team, why, trigger, current, src, now, bot)
+			local extra = nil
+			if why == "t4-dead-window" and t4Window ~= nil then
+				extra = string.format(
+					" dead=%d respawnMin=%.0f t4Secs=%.0f",
+					t4Window.dead or 0,
+					t4Window.nthLeft or -1,
+					t4Window.t4Secs or -1
+				)
+			elseif why == "no-creeps-in-base" then
+				extra = string.format(" creepsHg=%d", read.creepsHg)
+			end
+			LogSkip(state, team, why, trigger, current, src, now, bot, extra)
 		end
 		return nil, nil, nil, trigger, why
 	end
@@ -383,7 +429,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 	state.skipWhy = nil
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s open-lane-switch lane=%d was=%d src=%s trigger=%s target=%s kind=%s dist=%.0f atHg=%d creepsHg=%d creeps900=%d enemyT4=%s from=%s",
+			"[SHy-PUSH] t=%.0f %s open-lane-switch lane=%d was=%d src=%s trigger=%s target=%s kind=%s dist=%.0f atHg=%d creepsHg=%d creeps900=%d enemyT4=%s dead=%s t4Win=%s from=%s",
 			now,
 			TeamName(team),
 			lane,
@@ -397,6 +443,8 @@ function OpenLane.Pick(bot, current, targetHp, src)
 			read.creepsHg,
 			info.creeps900,
 			YesNo(enemyT4),
+			t4Window ~= nil and tostring(t4Window.dead) or "-",
+			t4Window ~= nil and t4Window.why or "-",
 			ShortName(bot)
 		)
 	)
