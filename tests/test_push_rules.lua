@@ -2594,3 +2594,50 @@ T.test("window end: a won fight does not end a young walk home (games 292 and 28
 		"g289 t=3864: the walk at once"
 	)
 end)
+
+-- #87 item 312, the maintainer's rules "4/5 enemy alive then we should get back" (2026-12-24) and "do not wait, back off"
+-- when the team has nothing to do in enemy base (2026-12-28). Game 283 t=2002: the Aegis window ended
+-- (`advantage-end why=aegis-hg alive=5/4`), four Dire bots about 1250 from Radiant's Ancient at the top tier 3 (2343 of 2500
+-- HP) stayed on `window-end-stay why=allies allies=3 ... respawnSoon=1 theirs=5 rax=1`; at t=2010 the window ended as a
+-- lost fight and three of them died at t=2012-2017.
+T.test("window end: no allies or join stay in their base after any window end (game 283 t=2002)", function()
+	local R = rules()
+	local s = {
+		windowOn = false,
+		sinceEnd = 0,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = false,
+		alliesNear = 4,
+		hp = 0.98,
+		alliesAlive = 5,
+		enemiesAlive = 4,
+		respawnSoon = 1,
+		respawnEnd = false,
+		deepBase = false,
+		fightAllies = 4,
+		enemyBase = true,
+		raxDown = 1,
+		towersUp = 6,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "inBase not read: the allies stay as before")
+	s.inBase = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "t=2002 in their base: the walk home")
+	s.joiners = 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "no join stay in their base either")
+	s.joiners = nil
+	s.inBase = false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "out of their base: the allies stay holds")
+	-- What still holds in their base: a finish, a won fight with 2 allies within 1200, the close-outs.
+	s.inBase, s.finishing = true, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/finishing", "a finish hold")
+	s.finishing, s.inFight, s.stronger = false, true, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a won fight with 3 within 1200")
+	s.inFight, s.stronger, s.enemiesAlive, s.respawnSoon = false, false, 3, 0
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/outnumber", "the base close-out: 5 against 3, a barracks down")
+	s.closeOut = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/strength-go", "the strength close-out")
+	-- A lost fight still takes everyone home.
+	s.closeOut, s.losing = nil, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "t=2010 losing-fight: home")
+end)

@@ -2952,6 +2952,16 @@ end
 --              WINDOW_END_DEEP_RADIUS of their Ancient at some point after the end (push.lua keeps it for that end,
 --              so a bot walking out does not stay again at the edge): no allies or join stay (why=deep-base; game 215
 --              t=4424: four Radiant bots under Dire's mid high ground, `alive=5/4 end=respawn`, died at t=4435-4446)
+--   inBase     the bot was within WINDOW_END_DEEP_RADIUS of their Ancient at some point after this window end, on any
+--              end (optional; push.lua keeps it for that end like deepBase): no allies or join stay either, the walk
+--              keeps its enemy-half / tower why (#87 item 312, the maintainer's rules "4/5 enemy alive then we should get
+--              back", 2026-12-24, and "'otherwise back off' is when the team has noting to do in enemy base. do not
+--              wait, back off. the wait made them caught by magnus or group damager", 2026-12-28). Game 283 t=2002-2017:
+--              after `advantage-end why=aegis-hg` four Dire bots stayed 8 s on `window-end-stay why=allies allies=3
+--              alive=5/4 respawnSoon=1 theirs=5` at Radiant's top tier 3 (2343 of 2500 HP, `finish-tower-check
+--              why=real-slow`), about 1250 from Radiant's Ancient; the window then ended as a lost fight and Undying,
+--              Bloodseeker and Puck died at t=2012-2017 within 1400 of it. A finish hold, a won fight with 2 allies within
+--              1200 and both close-outs still hold.
 --   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
 --   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
 --              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
@@ -3037,9 +3047,11 @@ function PushRules.WindowEndWithdraw(s)
 	local enemies = PushRules.WindowEndEnemies(s)
 	-- Deep in their base after their respawn ended the window: no allies or join stay (game 215 fix).
 	local deep = s.respawnEnd and s.deepBase
+	-- In their base after any window end: nothing to wait for there (#87 item 312).
+	local inBase = deep or s.inBase
 	if
 		not s.losing
-		and not deep
+		and not inBase
 		and (s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
 		and (s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies)
 	then
@@ -3049,7 +3061,7 @@ function PushRules.WindowEndWithdraw(s)
 	-- WINDOW_END_WITHDRAW_ALLIES or more joiners, so the others are on their way.
 	if
 		not s.losing
-		and not deep
+		and not inBase
 		and (s.joiners or 0) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
 		and (s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies)
 	then

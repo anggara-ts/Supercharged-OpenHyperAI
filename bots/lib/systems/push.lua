@@ -9892,6 +9892,14 @@ function Push.WindowEndWithdrawTick(bot)
 		end
 	end
 	local deepBase = state.deepEnd == adv.windowEndAt
+	-- In their base after any window end (#87 item 312): no allies or join stay there. Kept for this window end like
+	-- deepEnd, so a bot walking out does not stay again at the radius' edge. ancientDist: the stay / withdraw line's anc=.
+	local theirAncient = GetAncient(GetOpposingTeam())
+	local ancientDist = theirAncient ~= nil and GetUnitToUnitDistance(bot, theirAncient) or -1
+	if ancientDist >= 0 and ancientDist <= PushRules.WINDOW_END_DEEP_RADIUS then
+		state.inBaseEnd = adv.windowEndAt
+	end
+	local inBase = state.inBaseEnd == adv.windowEndAt
 	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): their barracks down, and the bot in their
 	-- base (within WINDOW_END_DEEP_RADIUS of their Ancient, or deep after this end=respawn) when one is.
 	local raxDown = Push.EnemyBarracksDown()
@@ -9932,6 +9940,8 @@ function Push.WindowEndWithdrawTick(bot)
 		respawnSoon = respawnSoon,
 		respawnEnd = respawnEnd,
 		deepBase = deepBase,
+		-- In their base after any window end: no allies or join stay (#87 item 312).
+		inBase = inBase,
 		-- The losing-fight exit takes the whole group home (the allies / fight-wins stays are off).
 		losing = losing,
 		-- The base close-out (why=outnumber).
@@ -9998,7 +10008,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d theirs=%d rax=%d near=%d",
+				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d theirs=%d rax=%d near=%d anc=%d base=%d",
 				now,
 				ShortHeroName(bot),
 				withdraw and "window-end-withdraw" or "window-end-stay",
@@ -10015,7 +10025,9 @@ function Push.WindowEndWithdrawTick(bot)
 				deepBase and 1 or 0,
 				theirs,
 				raxDown,
-				fightAllies - 1
+				fightAllies - 1,
+				math.floor(ancientDist),
+				inBase and 1 or 0
 			)
 		)
 	end
