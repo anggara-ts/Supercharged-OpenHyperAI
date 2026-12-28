@@ -25,9 +25,12 @@
 -- creeps' upgrades over the game count. GetActualIncomingDamage is given no attacker, so a siege creep's bonus against
 -- buildings, if the engine has one, is not in it (unverified).
 --
--- Log: [SHy-DEFEND] t= <team> objective-hold obj=roshan|tormentor at=<rim lane | lone spot> verdict=hold|pull why=
--- kill= pool= src= regen= dps= hitters= arrive= cost= walk= melee= ranged= siege= super= mega= heroes= creepHp=
--- waveDps= building= bHp= towerDps= ours= oursHp= who=, on a verdict change and every 5 s while it holds.
+-- Log: [SHy-DEFEND] t= <team> objective-hold obj=roshan|tormentor at=<rim-lane | lone spot> verdict=hold|pull
+-- why=hold|no-wave|heroes|unknown|slow-take|wave-first kill= pool= src=seen|last-seen|shield|unseen regen= dps= hitters=
+-- arrive= cost= walk= melee= ranged= siege= super= mega= heroes= creepHp= waveDps= building= bHp= towerDps= ours=
+-- oursHp= who=, on a verdict change and every 5 s while it holds. kill= is the time compared: for the Tormentor, while
+-- held, the time left to the finish stamped when the hold started (DefendForecastRules.HoldKill). A Tormentor dps=0
+-- (kill=inf why=slow-take on every read) would mean GetActualIncomingDamage reads nothing on the shielded 1-HP unit.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
@@ -50,6 +53,8 @@ local OURS_RADIUS = 1200
 local TOWER_REACH = 1000
 local SPOT_RADIUS = 2600
 local HERO_RADIUS = 1600
+-- An "early" rim's next wave: the enemy creeps this close to its enemy lane front (defend.lua WAVE_FRONT_RADIUS).
+local FRONT_RADIUS = 1200
 -- A hold is "held" on the next read while it is this fresh (ObjectiveHold's latch); its line repeats this often.
 local HELD_FRESH = 2.5
 local LOG_EVERY = 5
@@ -359,8 +364,19 @@ local function Decide(kind, key, label, units)
 	local objective = ObjectiveRead(kind)
 	local wave = WaveRead(key, units)
 	local held = last ~= nil and last.hold and now - last.at <= HELD_FRESH
-	local hold, why =
-		Rules.ObjectiveHold({ heroes = wave.heroes, kill = objective.kill, cost = wave.cost, held = held })
+	-- The Tormentor's pool is its full shield on every read: a held take keeps the finish time it was held with
+	-- (DefendForecastRules.HoldKill). Roshan's HP read counts down by itself.
+	local kill, finishAt = objective.kill, nil
+	if objective.src == "shield" then
+		kill, finishAt = Rules.HoldKill(objective.kill, objective.hitters, now, held and last or nil)
+	end
+	local hold, why = Rules.ObjectiveHold({
+		heroes = wave.heroes,
+		creeps = #wave.creeps,
+		kill = kill,
+		cost = wave.cost,
+		held = held,
+	})
 	local logAt = last ~= nil and last.logAt or -999
 	local changed = last == nil or last.why ~= why or last.hold ~= hold
 	if changed or hold and now - logAt >= LOG_EVERY then
@@ -375,7 +391,7 @@ local function Decide(kind, key, label, units)
 				label,
 				hold and "hold" or "pull",
 				why,
-				Num(objective.kill),
+				Num(kill),
 				Num(objective.pool),
 				objective.src,
 				Num(objective.regen),
@@ -401,7 +417,14 @@ local function Decide(kind, key, label, units)
 			)
 		)
 	end
-	st.holds[holdKey] = { at = now, hold = hold, why = why, logAt = logAt }
+	st.holds[holdKey] = {
+		at = now,
+		hold = hold,
+		why = why,
+		logAt = logAt,
+		finishAt = hold and finishAt or nil,
+		hitters = objective.hitters,
+	}
 	return hold
 end
 
@@ -417,21 +440,46 @@ local function Guard(fn, ...)
 	return nil
 end
 
+-- The enemy lane creeps within radius of loc.
+local function CreepsNear(loc, radius)
+	local units = {}
+	if loc == nil then
+		return units
+	end
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if
+			Fu.IsValid(unit)
+			and unit:IsAlive()
+			and IsLaneCreep(unit)
+			and GetUnitToLocationDistance(unit, loc) <= radius
+		then
+			units[#units + 1] = unit
+		end
+	end
+	return units
+end
+
 -- The base assignment (defend.lua BaseAssignment, before AssignRims): does the hold keep member off every threatened
--- rim? rims: the assignment's rims, each with why (DefendLaneRules.RimThreat), lane, units (its enemy creeps within
--- the rim's wave radius) and frontUnits (those at its enemy lane front: the next wave, for an "early" rim). A rim with
--- enemy heroes or the Ancient losing HP pulls everyone before this is read (BaseAssignSkip).
+-- rim? rims: the assignment's rims, each with why (DefendLaneRules.RimThreat), lane, loc (the rim spot) and front
+-- (its enemy lane front: the next wave, for an "early" rim). The wave is read here from those spots (the creeps within
+-- the rim's wave radius, else those at its front), so the assignment itself is not changed. A rim with enemy heroes or
+-- the Ancient losing HP pulls everyone (BaseAssignSkip): no hold, and no objective-hold line for it.
 local function RimsRead(member, rims)
 	local kind = ObjectiveHold.Kind(member)
 	if kind ~= "tormentor" then
 		return false
 	end
+	for _, rim in ipairs(rims or {}) do
+		if rim.why == "heroes" or rim.why == "ancient-hit" then
+			return false
+		end
+	end
 	local any = false
 	for _, rim in ipairs(rims or {}) do
 		if rim.why ~= nil then
-			local units = rim.units
-			if units == nil or #units == 0 then
-				units = rim.frontUnits
+			local units = CreepsNear(rim.loc, DefendLaneRules.HIGH_GROUND_RADIUS)
+			if #units == 0 then
+				units = CreepsNear(rim.front, FRONT_RADIUS)
 			end
 			if
 				not Decide(
@@ -456,17 +504,7 @@ end
 -- objectives the pick's bots are on ({ [kind] = true }). Returns { [kind] = true } for each one the hold keeps.
 local function SpotRead(loc, tag, kinds)
 	local held = {}
-	local units = {}
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
-		if
-			Fu.IsValid(unit)
-			and unit:IsAlive()
-			and IsLaneCreep(unit)
-			and GetUnitToLocationDistance(unit, loc) <= SPOT_RADIUS
-		then
-			units[#units + 1] = unit
-		end
-	end
+	local units = CreepsNear(loc, SPOT_RADIUS)
 	local key = "spot:" .. tostring(tag) .. ":" .. math.floor(loc.x / 400) .. ":" .. math.floor(loc.y / 400)
 	for kind in pairs(kinds or {}) do
 		if Decide(kind, key, tostring(tag), units) then

@@ -1318,20 +1318,52 @@ T.test(
 
 T.test("objective hold (game 279 t=2224): stay on the take when it ends before the wave takes a building", function()
 	local R = rules()
-	local hold, why = R.ObjectiveHold({ heroes = 0, kill = 15, cost = 30 })
+	local hold, why = R.ObjectiveHold({ creeps = 10, heroes = 0, kill = 15, cost = 30 })
 	T.eq(hold, true)
 	T.eq(why, "hold")
-	T.eq(select(2, R.ObjectiveHold({ heroes = 1, kill = 15, cost = 30 })), "heroes", "an enemy hero with the wave")
-	T.eq(select(2, R.ObjectiveHold({ heroes = 0, kill = nil, cost = 30 })), "unknown")
-	T.eq(select(2, R.ObjectiveHold({ heroes = 0, kill = R.OBJECTIVE_HOLD_MAX + 1, cost = math.huge })), "slow-take")
-	T.eq((R.ObjectiveHold({ heroes = 0, kill = 20, cost = math.huge })), true, "a wave that never takes it")
+	T.eq(
+		select(2, R.ObjectiveHold({ creeps = 10, heroes = 1, kill = 15, cost = 30 })),
+		"heroes",
+		"an enemy hero with the wave"
+	)
+	T.eq(select(2, R.ObjectiveHold({ creeps = 10, heroes = 0, kill = nil, cost = 30 })), "unknown")
+	T.eq(
+		select(2, R.ObjectiveHold({ creeps = 10, heroes = 0, kill = R.OBJECTIVE_HOLD_MAX + 1, cost = math.huge })),
+		"slow-take"
+	)
+	T.eq(
+		(R.ObjectiveHold({ creeps = 10, heroes = 0, kill = 20, cost = math.huge })),
+		true,
+		"a wave that never takes it"
+	)
 	-- Inside the margin a fresh read pulls, a held one keeps holding until the kill time passes the cost.
-	local close = { heroes = 0, kill = 27, cost = 30 }
+	T.eq(select(2, R.ObjectiveHold({ creeps = 0, heroes = 0, kill = 5, cost = math.huge })), "no-wave", "no creep read")
+	local close = { creeps = 10, heroes = 0, kill = 27, cost = 30 }
 	T.eq(select(2, R.ObjectiveHold(close)), "wave-first")
 	close.held = true
 	T.eq((R.ObjectiveHold(close)), true)
 	close.kill = 31
 	T.eq(select(2, R.ObjectiveHold(close)), "wave-first")
+	-- The Tormentor's pool reads full every second (its shield left is not readable): a held take keeps the finish time
+	-- it was held with, so it is not dropped halfway while the wave's cost counts down.
+	local function step(now, cost, last, hitters)
+		local kill, finishAt = R.HoldKill(15, hitters or 4, now, last)
+		local hold = R.ObjectiveHold({ creeps = 10, heroes = 0, kill = kill, cost = cost, held = last ~= nil })
+		return hold, hold and { finishAt = finishAt, hitters = hitters or 4 } or nil, kill
+	end
+	local hold0, last0 = step(100, 30, nil)
+	T.eq(hold0, true, "15 + 5 <= 30")
+	T.eq(last0.finishAt, 115)
+	local hold1, last1, kill1 = step(110, 20, last0)
+	T.eq(hold1, true)
+	T.eq(kill1, 5, "counts down from the stamp, not the fresh 15")
+	local hold2, _, kill2 = step(116, 14, last1)
+	T.eq(hold2, true, "a fresh 15 > 14 would have dropped it at 16 s")
+	T.eq(kill2, 0)
+	-- A hitter less, or long overdue: the fresh read again.
+	T.eq(select(3, step(110, 20, last0, 3)), 15)
+	T.eq(select(3, step(115 + R.OBJECTIVE_OVERDUE + 1, 20, last0)), 15)
+	T.eq((R.HoldKill(nil, 4, 100, last0)), nil, "unknown stays unknown")
 	-- The lone pick: a held objective's bot is left out even when nobody else can come within 20 s.
 	local function ids(pool)
 		local list = {}

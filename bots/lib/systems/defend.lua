@@ -1175,9 +1175,6 @@ local function BaseAssignment()
 				front = front,
 				waveCreeps = 0,
 				waveAllied = 0,
-				-- 2026-12-28 (Q18 / Q25): the creeps themselves, for the objective hold's wave read (ObjectiveHoldRims).
-				units = {},
-				frontUnits = {},
 				waveEta = front ~= nil and DefendLaneRules.WaveEta(Fu.GetLocationToLocationDistance(front, rimLoc))
 					or nil,
 				tpWalk = tpLoc ~= nil and Fu.GetLocationToLocationDistance(tpLoc, rimLoc) or nil,
@@ -1194,8 +1191,6 @@ local function BaseAssignment()
 		enemyAtRim = 0,
 		enemyNear = 0,
 		alliedNear = 0,
-		units = {},
-		frontUnits = {},
 	}
 	rimList[#rimList + 1] = baseRim
 	local byLane = {}
@@ -1208,7 +1203,6 @@ local function BaseAssignment()
 			local d = rim == baseRim and 0 or GetUnitToLocationDistance(entry.unit, rim.loc)
 			if d <= DefendLaneRules.HIGH_GROUND_RADIUS then
 				rim.enemyNear = rim.enemyNear + 1
-				rim.units[#rim.units + 1] = entry.unit
 				if d <= DefendLaneRules.AT_RIM then
 					rim.enemyAtRim = rim.enemyAtRim + 1
 				end
@@ -1219,7 +1213,6 @@ local function BaseAssignment()
 			-- The next wave: this lane's enemy creeps at its enemy lane front (game 069 early start).
 			if rim.front ~= nil and GetUnitToLocationDistance(entry.unit, rim.front) <= WAVE_FRONT_RADIUS then
 				rim.waveCreeps = rim.waveCreeps + 1
-				rim.frontUnits[#rim.frontUnits + 1] = entry.unit
 			end
 		end
 	end

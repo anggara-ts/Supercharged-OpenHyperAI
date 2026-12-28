@@ -1310,8 +1310,30 @@ function DefendForecastRules.ObjectiveKillTime(pool, regen, hitters)
 	return now + left / net
 end
 
--- Keep the objective's bots on it? s: { heroes = visible enemy heroes with the wave, kill = ObjectiveKillTime (nil:
--- unknown), cost = WaveCostTime, held = this objective held for this wave on the last read }. Returns hold, why:
+-- The kill time a hold compares (fresh: ObjectiveKillTime now; hitters: how many hit; now: game time; last: the
+-- previous read of a held hold { finishAt, hitters }, nil when it was not held). The Tormentor's pool is its full
+-- shield on every read (its shield left cannot be read), so its fresh kill time never counts down while the wave's
+-- cost does: a held take would be dropped halfway. While held, the finish time stamped when the hold started is kept
+-- (fewer hitters than then, or more than OBJECTIVE_OVERDUE seconds past it, start from the fresh read again).
+-- Returns the kill time to use and the finish time to keep (nil, nil when fresh is nil).
+DefendForecastRules.OBJECTIVE_OVERDUE = 10
+function DefendForecastRules.HoldKill(fresh, hitters, now, last)
+	if fresh == nil then
+		return nil, nil
+	end
+	if last ~= nil and last.finishAt ~= nil and (hitters or 0) >= (last.hitters or 0) then
+		local left = last.finishAt - now
+		if left >= -DefendForecastRules.OBJECTIVE_OVERDUE then
+			return math.max(0, left), last.finishAt
+		end
+	end
+	return fresh, now + fresh
+end
+
+-- Keep the objective's bots on it? s: { heroes = visible enemy heroes with the wave, creeps = the wave's creeps,
+-- kill = the kill time (HoldKill; nil: unknown), cost = WaveCostTime, held = this objective held for this wave on the
+-- last read }. Returns hold, why:
+--   false "no-wave"   no creep read at the spot (a radius that misses the wave must not read as a harmless one)
 --   false "heroes"    an enemy hero is with the wave (the defence as today)
 --   false "unknown"   the kill time could not be read (the objective unseen, no hitter): as today
 --   false "slow-take" the take needs more than OBJECTIVE_HOLD_MAX seconds: too far ahead to trust
@@ -1322,6 +1344,9 @@ end
 DefendForecastRules.OBJECTIVE_HOLD_MARGIN = 5
 DefendForecastRules.OBJECTIVE_HOLD_MAX = 60
 function DefendForecastRules.ObjectiveHold(s)
+	if (s.creeps or 0) <= 0 then
+		return false, "no-wave"
+	end
 	if (s.heroes or 0) > 0 then
 		return false, "heroes"
 	end
