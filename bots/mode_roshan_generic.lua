@@ -249,7 +249,7 @@ local function RoshanGather(pit, callAge, ackSet, humanSet, skip)
 	local declined = {}
 	local coming = {}
 	local players = GetTeamPlayers(GetTeam())
-	local _, orderHuman = HumanOrders.TeamRoshCall()
+	local orderHuman = HumanOrders.TeamRoshHuman()
 	for wasRoshanAlive = 1, #players do
 		local ally = GetTeamMember(wasRoshanAlive)
 		if AllyShouldJoin(ally) then
@@ -626,10 +626,9 @@ end
 -- countArrivals, the ones farther out whose walk (distance / 320) + kill + 3 fits the kill window (the gather's own
 -- straggler budget). A windowTight or capped commit goes without the stragglers, so they do not count in its tank fit
 -- (cursor review fix A.2; game 069). skip: player IDs left out (the ordering human who stayed away, #306 round 9).
--- Returns ok, why, count and the heroes counted.
-local function GroupFitAt(roshanLocation, countArrivals, skip)
+-- unitsOut: a table the heroes counted are added to (or nil). Returns ok, why, count.
+local function GroupFitAt(roshanLocation, countArrivals, skip, unitsOut)
 	local members, groupDps, names = {}, 0, {}
-	local units = {}
 	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
 	local asked = HumanOrders.TeamRoshCall() ~= false
@@ -653,13 +652,15 @@ local function GroupFitAt(roshanLocation, countArrivals, skip)
 		local arrives = window ~= nil and RoshanRules.WalkFitsWindow(dist / 320, killTime, window)
 		local skipped = skip ~= nil and ally ~= nil and skip[ally:GetPlayerID()] == true
 		if not skipped and AllyShouldJoin(ally) and joined and (dist <= RoshanRules.COMMIT_RANGE or arrives) then
+			if unitsOut ~= nil then
+				unitsOut[#unitsOut + 1] = ally
+			end
 			local secondsPerAttack = ally:GetSecondsPerAttack()
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
 			groupDps = groupDps + hit
 			spellDps = spellDps + require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally)
 			members[#members + 1] = { hp = ally:GetHealth(), maxHp = ally:GetMaxHealth(), roshDps = RoshanDpsOn(ally) }
-			units[#units + 1] = ally
 			names[#names + 1] = string.format(
 				"%s:%.2f",
 				(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
@@ -688,10 +689,7 @@ local function GroupFitAt(roshanLocation, countArrivals, skip)
 		roshHp = roshHp,
 		roshMax = roshMax,
 	})
-	return ok,
-		why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"),
-		#members,
-		units
+	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
 end
 -- Roshan's HP ratio: seen now (remembered per team), or last seen within 10s while he is alive (#12, game 069 24:18:
 -- every Dire bot stepped out at 28-36%, Roshan dropped out of sight, and the finishing check fell back to the
@@ -1548,7 +1546,8 @@ function Think()
 			bot._roshHumanSet,
 			function(skip)
 				-- The commit fit and the damage the weak-group drop below reads, both without him.
-				local fitOk, fitWhy, _, units = GroupFitAt(roshanLocation, true, skip)
+				local units = {}
+				local fitOk, fitWhy = GroupFitAt(roshanLocation, true, skip, units)
 				if fitOk and not Fu.HasEnoughDPSForRoshan(units) then
 					return false, "dps " .. tostring(fitWhy)
 				end

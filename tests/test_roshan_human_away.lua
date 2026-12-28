@@ -112,3 +112,63 @@ T.test("human away: no humans in the gather, no work", function()
 	T.eq(Away.Skip(pit, nil, s.fitFn, s.log), nil, "no set")
 	T.eq(s.fits, 0, "no fit read")
 end)
+
+-- The pure rules (bots/lib/systems/roshan_rules.lua HumanAwayTrack, HumanAway, GoWithoutHuman).
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	return require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
+end
+
+-- #306 round 9 (maintainer, 2026-12-28: "bots can go without human confirmation if they can fit 4 and no urgency for
+-- other mode"). Game 276: the human pinged Roshan at t=2721, the gather read his distance as pending= 4150 (t=2740),
+-- 4088 (t=2741), 4565 (t=2745), 5399 (t=2750), 7401 (t=2762) while four bots waited at the rally.
+T.test("human away: the ordering human not closer for 10 s outside the ring is away", function()
+	local R = rules()
+	local ring = 2100
+	local track = R.HumanAwayTrack(nil, 4524, 2728)
+	T.eq(R.HumanAway(track, 4524, 2728, ring), false, "a new track is not away")
+	-- Every think updates the one team track (here once a second; a gap over HUMAN_AWAY_STALE starts a new one). He
+	-- comes in from 4524 (t=2728) to 4150 (t=2740), 34 a second.
+	for t = 2729, 2740 do
+		track = R.HumanAwayTrack(track, 4524 - (t - 2728) * 34, t)
+	end
+	T.ok(track.best < 4524 - R.HUMAN_AWAY_STEP, "came closer: best moves")
+	T.ok(track.at > 2728, "and the clock starts again")
+	local closest = track.at
+	T.eq(R.HumanAway(track, 4150, 2740, ring), false, "still coming: not away")
+	-- Then he walks off: 4088 at t=2741 (62 closer, not a step), 4565 at t=2745, 5399 at t=2750, 7401 at t=2762.
+	track = R.HumanAwayTrack(track, 4088, 2741)
+	T.eq(track.at, closest, "62 closer is not a step (HUMAN_AWAY_STEP)")
+	for t = 2742, 2762 do
+		track = R.HumanAwayTrack(track, 4088 + (t - 2741) * 146, t)
+	end
+	T.eq(track.at, closest, "walking away: the clock runs from his last step in")
+	T.eq(R.HumanAway(track, 7401, closest + R.HUMAN_AWAY_SECONDS - 1, ring), false, "9 s: not yet")
+	T.eq(R.HumanAway(track, 7401, closest + R.HUMAN_AWAY_SECONDS, ring), true, "10 s not closer: away")
+	T.eq(R.HumanAway(track, 2000, 2762, ring), false, "inside the ring he is there")
+	-- He turns round and comes: the wait starts again.
+	track = R.HumanAwayTrack(track, 3800, 2763)
+	T.eq(R.HumanAway(track, 3800, 2763, ring), false, "coming closer again: not away")
+	-- Every bot of the gather updates the same track: the same second twice changes nothing.
+	track = R.HumanAwayTrack(track, 3800, 2763)
+	T.eq(track.at, 2763, "same update again")
+	-- No gather counted him for more than HUMAN_AWAY_STALE seconds: a new track.
+	local later = 2763 + R.HUMAN_AWAY_STALE + 1
+	local fresh = R.HumanAwayTrack(track, 9000, later)
+	T.eq(fresh.best, 9000, "a stale track starts again")
+	T.eq(R.HumanAway(fresh, 9000, later, ring), false, "and is not away at once")
+end)
+
+T.test("human away: the bots go without him only when they fit and nothing is urgent", function()
+	local R = rules()
+	T.eq(R.GoWithoutHuman(true, nil), true, "fit, nothing urgent: go")
+	T.eq(select(2, R.GoWithoutHuman(true, nil)), "fit", "why=fit")
+	T.eq(R.GoWithoutHuman(false, nil), false, "the four do not fit: keep the old wait")
+	T.eq(select(2, R.GoWithoutHuman(false, nil)), "no-fit", "why=no-fit")
+	T.eq(R.GoWithoutHuman(true, "defend"), false, "a base defence is urgent: no")
+	T.eq(select(2, R.GoWithoutHuman(true, "base")), "urgent", "why=urgent")
+	-- Game 276 t=2725: the four bots read fit=tank-short(tank=16,half=35,n=4) without him; only the n=5 read with him
+	-- passed (tank=22, half=19). The rule would not have taken Roshan without him there.
+	T.eq(R.TankCovers(16, 35), false, "game 276: tank 16 against a half of 35 does not cover")
+	T.eq(R.TankCovers(22, 19), true, "with him (n=5): covers")
+end)

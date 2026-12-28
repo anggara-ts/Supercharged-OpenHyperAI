@@ -987,6 +987,15 @@ function Orders.RoshanPower(human, tickBot)
 	return RoshanPower(human, tickBot, "invite", "ask", true)
 end
 
+-- The human who made the team's Roshan order (Orders.TeamRoshCall), or nil: RoshanGather counts him as coming (#306
+-- game 273).
+function Orders.TeamRoshHuman()
+	if Orders.TeamRoshCall() == false then
+		return nil
+	end
+	return state.order.from
+end
+
 -- Is the living team strong enough for a Tormentor order at `loc` (Rules.TormentorPower, #306; maintainer, 2026-12-27:
 -- "they may reject if too weak (excluding the dead ones)")? The Tormentor mode's two gates on the allies that would
 -- come: living heroes, not illusions, not held at our Ancient by an enemy hero there; bots over
@@ -2196,8 +2205,7 @@ function Orders.TeamRoshCall()
 	if ok and team ~= nil and team ~= GetTeam() then
 		return false
 	end
-	-- Second value: the human who made the order (RoshanGather counts him as coming, #306 game 273).
-	return order.tier == "ask" and "ping" or "order", order.from
+	return order.tier == "ask" and "ping" or "order"
 end
 
 -- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.
