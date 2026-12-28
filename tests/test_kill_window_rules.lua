@@ -213,3 +213,34 @@ T.test("kill window: a held death that runs out counts from the time he fell", f
 	-- Respawn 30 s (the stub's GetRespawnTime reads 0, so the default) from 4439, not from 4445.
 	T.near(g.KillWindow.WindowLeft(), 4439 + 30 - 4445, 0.01)
 end)
+
+-- #87 game 316 t=2214: Magnus was 2 s from his respawn and Techies 26 s; KillWindow.DeadCounts (over 5 s left only)
+-- read dead=1 respawnLeft=26, and the Roshan wait held the push for a 13 s take. The wait's clock is FirstBack.
+T.test("kill window: FirstBack counts a dead enemy within 5 s of his respawn (game 316 t=2214)", function()
+	local g = game(false)
+	g.radiant[2]._alive = false
+	at(g, 4436)
+	g.radiant[3]._alive = false
+	at(g, 4460)
+	-- t=4462: Techies 4436 + 30 - 4462 = 4 s left, Shadow Demon 28 s (the stub's respawn is the 30 s default).
+	at(g, 4462)
+	local dead, deadLong, minLeft = g.KillWindow.DeadCounts()
+	T.eq(dead, 1, "DeadCounts leaves Techies out")
+	T.eq(deadLong, 1)
+	T.near(minLeft, 28, 0.01)
+	local all, first, text = g.KillWindow.FirstBack()
+	T.eq(all, 2, "both dead")
+	T.near(first, 4, 0.01, "Techies' 4 s is the clock")
+	T.eq(text, "techies:4,shadow_demon:28")
+	-- t=4470: Techies still dead past his estimate reads 0 (back any moment), not left out.
+	at(g, 4470)
+	all, first = g.KillWindow.FirstBack()
+	T.eq(all, 2)
+	T.eq(first, 0)
+	local R = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	-- The t=2214 read: dist=1082 take=13; with Magnus' 2 s the wait ends, with Techies' 26 s it held.
+	local wait, why = R.RoshanWaitsForTarget({ dist = 1082, respawnLeft = 2, take = 13 })
+	T.eq(tostring(wait) .. "/" .. why, "false/short", "Magnus back before the barracks falls")
+	wait, why = R.RoshanWaitsForTarget({ dist = 1082, respawnLeft = 26, take = 13 })
+	T.eq(tostring(wait) .. "/" .. why, "true/target-in-reach", "the old read")
+end)

@@ -1079,11 +1079,13 @@ end
 -- Roshan waits for the next enemy base building in reach (PushRules.RoshanWaitsForTarget, #405 game 256 t=5457-5467).
 -- Read from mode_roshan_generic.lua before a new call; once a second per team. The building: a standing barracks, T4
 -- or Ancient that can be hit now, the one nearest to our second-nearest living hero (ROSHAN_WAIT_HEROES). The clock:
--- the shortest respawn of their dead (the window's read when fresh, else KillWindow.DeadCounts). The take: that
--- hero's walk and the building's fall at the team's damage (the base-first estimate, as Push.DeadHgTarget reads it).
--- Line (per team, on a change of the answer or the building, else every 5s while it waits): [SHy-PUSH] <hero>
--- wipe-vs-roshan team= winner=push why=target-in-reach target= dist= take= respawnLeft= dead= window=; when the wait
--- ends: winner=roshan why=far|short|no-window|no-target.
+-- the shortest respawn of all their dead (KillWindow.FirstBack; #87 game 316 t=2214: the window's read and
+-- KillWindow.DeadCounts leave out a hero within 5s of his respawn, so Magnus 2s from his read as Techies' 26s). The
+-- take: that hero's walk and the building's fall at the team's damage (the base-first estimate, as Push.DeadHgTarget
+-- reads it). Line (per team, on a change of the answer or the building, else every 5s while it waits): [SHy-PUSH]
+-- <hero> wipe-vs-roshan team= winner=push why=target-in-reach target= dist= take= respawnLeft= dead= window= left=;
+-- when the wait ends: winner=roshan why=far|short|no-window|no-target. left=: each dead enemy's respawn left
+-- (name:seconds, shortest first), dead=: all of them.
 Push.roshanWait = {}
 function Push.RoshanWaitsForBaseTarget(bot)
 	local ok, wait = pcall(Push.RoshanWaitsForBaseTargetRaw, bot)
@@ -1109,13 +1111,7 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 	end
 	state.at = now
 	local adv = advantageByTeam[team]
-	local dead, minLeft
-	if adv ~= nil and now - (adv.at or -999) <= 2 then
-		dead, minLeft = adv.dead, adv.minLeft
-	else
-		local deadNow, _, left = KillWindow.DeadCounts()
-		dead, minLeft = deadNow, left
-	end
+	local dead, minLeft, leftText = KillWindow.FirstBack()
 	local group = Push.DeadHgGroup()
 	local enemyTeam = GetOpposingTeam()
 	local buildings = {}
@@ -1170,7 +1166,7 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s winner=%s why=%s target=%s dist=%s take=%s respawnLeft=%s dead=%d window=%s",
+				"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s winner=%s why=%s target=%s dist=%s take=%s respawnLeft=%s dead=%d window=%s left=%s",
 				now,
 				ShortHeroName(bot),
 				team == TEAM_DIRE and "dire" or "radiant",
@@ -1181,7 +1177,8 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 				Push.WipeRoshText(take, "%.0f"),
 				Push.WipeRoshText(minLeft, "%.0f"),
 				dead or 0,
-				adv ~= nil and adv.desire ~= nil and tostring(adv.why) or "-"
+				adv ~= nil and adv.desire ~= nil and tostring(adv.why) or "-",
+				tostring(leftText or "-")
 			)
 		)
 	end

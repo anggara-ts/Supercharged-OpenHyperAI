@@ -467,6 +467,29 @@ function KillWindow.DeadCounts()
 	end
 	return dead, deadLong, minLeft, table.concat(names, ",")
 end
+-- Every dead enemy of this team, also one within 5s of his respawn (DeadCounts leaves those out): the count, the
+-- shortest respawn left (0 for one past his estimate; nil when none is dead) and `name:left` per hero, shortest first.
+-- The Roshan wait's clock (push.lua Push.RoshanWaitsForBaseTargetRaw, #87 game 316 t=2214): with Magnus 2s from his
+-- respawn and Techies 26s, DeadCounts read dead=1 respawnLeft=26, and the wait held the push for a 13s take.
+function KillWindow.FirstBack()
+	local now = Now()
+	local enemyTeam = GetOpposingTeam()
+	local rests = {}
+	for _, slot in pairs(enemies) do
+		if slot.team == enemyTeam and not slot.alive and slot.deathAt ~= nil then
+			local rest = math.max(0, slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now)
+			rests[#rests + 1] = { name = slot.name or "?", rest = rest }
+		end
+	end
+	table.sort(rests, function(a, b)
+		return a.rest < b.rest
+	end)
+	local parts = {}
+	for i, entry in ipairs(rests) do
+		parts[i] = string.format("%s:%.0f", entry.name, entry.rest)
+	end
+	return #rests, rests[1] ~= nil and rests[1].rest or nil, #parts > 0 and table.concat(parts, ",") or "-"
+end
 -- Seconds until fewer than `n` enemies are dead (the n-th longest respawn left, counting those with more than 5s left
 -- as DeadCounts does), or nil when fewer than `n` are dead. A dead window's time (push.lua Push.DeadHgRead, game 122
 -- fix): with 7 / 40 / 40s left the team is still two up for 40s, not 7.
