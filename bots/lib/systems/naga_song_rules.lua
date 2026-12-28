@@ -122,11 +122,35 @@ end
 NagaSongRules.SAVE_MIN_SECONDS = 2 -- a save Song runs at least this long before it can end for the save
 NagaSongRules.SAVE_HEALED_HP = 0.6 -- the saved ally is healed
 NagaSongRules.SAVE_AWAY_DIST = 1200 -- the saved ally is this far from the nearest sleeping enemy
+-- The enemy heroes the Song holds carry this modifier ("Sleeping, invulnerable.",
+-- DOTA_Tooltip_modifier_naga_siren_song_of_the_siren in resource/localization/abilities_english.txt; Note0 of the
+-- ability: "Units affected by Song of the Siren are invulnerable"). Fu.IsValidHero leaves out invulnerable units
+-- (Utils.IsValidUnit), so a list built with it never holds a sleeper (#589, game 272).
+NagaSongRules.SLEEP_MODIFIER = "modifier_naga_siren_song_of_the_siren"
+
+-- The saved ally's distance to the nearest enemy of the Song (foes = { { x, y }, ... }; ax, ay: the ally's spot), or
+-- nil when no enemy is seen: an empty list is no distance, so it can not end the Song as save-away.
+function NagaSongRules.NearestFoeDist(ax, ay, foes)
+	if type(ax) ~= "number" or type(ay) ~= "number" then
+		return nil
+	end
+	local best = nil
+	for _, foe in ipairs(foes or {}) do
+		local dx, dy = foe.x - ax, foe.y - ay
+		local dist = math.sqrt(dx * dx + dy * dy)
+		if best == nil or dist < best then
+			best = dist
+		end
+	end
+	return best
+end
+
 -- song = { at, reason }: when and why she sang ("save", "ambush", "escape").
 -- facts = { now, allyHp, allyFoeDist, allyCast } where allyHp / allyFoeDist describe the saved ally (nil: unknown or
 -- dead) and allyCast is an allied ultimate or blink seen after the Song began, within the Song radius of a sleeping
 -- enemy (from SkipFor on the casts after song.at). Returns the reason to end now, or nil.
 function NagaSongRules.EndWhy(song, facts)
+	-- (allyFoeDist nil: no enemy of the Song seen, see NagaSongRules.NearestFoeDist.)
 	if type(song) ~= "table" or type(facts) ~= "table" or type(facts.now) ~= "number" then
 		return nil
 	end

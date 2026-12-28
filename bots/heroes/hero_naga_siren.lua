@@ -556,11 +556,28 @@ function X.ConsiderSR()
 	if song ~= nil and DotaTime() - song.at <= 8 then
 		local now = DotaTime()
 		local radius = songOfTheSirenAbility:GetSpecialValueInt("radius")
-		local sleepers = {}
-		for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE) or {}) do
-			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
-				local at = enemyHero:GetLocation()
-				sleepers[#sleepers + 1] = { x = at.x, y = at.y, unit = enemyHero }
+		-- The enemy heroes in the Song. The sleeping ones are invulnerable, so Fu.GetNearbyHeroes / Fu.IsValidHero drop
+		-- them (game 272 and seven other save Songs: sleepers=0 two seconds in, then save-away on no distance). The
+		-- engine list is read here instead: a hero counts when it sleeps (NagaSongRules.SLEEP_MODIFIER) or is a valid
+		-- hero (awake inside the radius). asleep= in the song-end line counts the sleeping ones.
+		local sleepers, asleep = {}, 0
+		for _, enemyHero in pairs(bot:GetNearbyHeroes(radius, true, BOT_MODE_NONE) or {}) do
+			if
+				enemyHero ~= nil
+				and not enemyHero:IsNull()
+				and enemyHero:IsAlive()
+				and enemyHero:CanBeSeen()
+				and enemyHero:IsHero()
+				and not Fu.IsSuspiciousIllusion(enemyHero)
+			then
+				local sleeping = enemyHero:HasModifier(NagaSongRules.SLEEP_MODIFIER)
+				if sleeping or Fu.IsValidHero(enemyHero) then
+					if sleeping then
+						asleep = asleep + 1
+					end
+					local at = enemyHero:GetLocation()
+					sleepers[#sleepers + 1] = { x = at.x, y = at.y, unit = enemyHero }
+				end
 			end
 		end
 		-- Allied ultimates and blinks seen after the Song began (the same casts as the skip rule).
@@ -578,10 +595,9 @@ function X.ConsiderSR()
 		local allyHp, allyFoeDist = nil, nil
 		if ally ~= nil and Fu.IsValidHero(ally) then
 			allyHp = Fu.GetHP(ally)
-			allyFoeDist = 99999
-			for _, foe in ipairs(sleepers) do
-				allyFoeDist = math.min(allyFoeDist, GetUnitToUnitDistance(ally, foe.unit))
-			end
+			-- nil when no enemy is seen (it was 99999, which ended every such save Song as save-away).
+			local allyAt = ally:GetLocation()
+			allyFoeDist = NagaSongRules.NearestFoeDist(allyAt.x, allyAt.y, sleepers)
 		end
 		local why =
 			NagaSongRules.EndWhy(song, { now = now, allyHp = allyHp, allyFoeDist = allyFoeDist, allyCast = allyCast })
@@ -590,7 +606,7 @@ function X.ConsiderSR()
 			pcall(
 				print,
 				string.format(
-					"[SHy-NAGA] t=%.0f naga_siren song-end why=%s song=%s secs=%.1f by=%s ally=%s hp=%s foeDist=%s sleepers=%d",
+					"[SHy-NAGA] t=%.0f naga_siren song-end why=%s song=%s secs=%.1f by=%s ally=%s hp=%s foeDist=%s sleepers=%d asleep=%d",
 					now,
 					why,
 					song.reason,
@@ -599,7 +615,8 @@ function X.ConsiderSR()
 					allyName or "-",
 					allyHp ~= nil and string.format("%.2f", allyHp) or "-",
 					allyFoeDist ~= nil and string.format("%.0f", allyFoeDist) or "-",
-					#sleepers
+					#sleepers,
+					asleep
 				)
 			)
 			return BOT_ACTION_DESIRE_HIGH, nil, "SR-" .. why

@@ -113,3 +113,24 @@ T.test("naga song rules: when the Song ends early", function()
 	)
 	T.eq(R.EndWhy(nil, { now = 104 }), nil, "no Song")
 end)
+
+T.test("naga song rules: no enemy seen is no distance (game 272)", function()
+	local R = rules()
+	-- Game 272 t=5352: the save Song for Naga herself (hp 0.18 at t=5350, foes=2) ended 2.0 s in as save-away with
+	-- foeDist=99999 sleepers=0: the sleeping enemies are invulnerable and the old list dropped them.
+	T.eq(R.NearestFoeDist(100, 100, {}), nil, "empty list: no distance")
+	T.eq(R.NearestFoeDist(nil, 100, { { x = 0, y = 0 } }), nil, "no ally spot")
+	T.near(R.NearestFoeDist(0, 0, { { x = 300, y = 400 }, { x = 1200, y = 0 } }), 500, 0.01, "nearest of two")
+	local save = { at = 5350, reason = "save" }
+	T.eq(
+		R.EndWhy(save, { now = 5352, allyHp = 0.24, allyFoeDist = R.NearestFoeDist(0, 0, {}) }),
+		nil,
+		"no enemy seen: the save Song keeps running"
+	)
+	T.eq(
+		R.EndWhy(save, { now = 5352, allyHp = 0.24, allyFoeDist = R.NearestFoeDist(0, 0, { { x = 1300, y = 0 } }) }),
+		"save-away",
+		"a sleeper 1300 away: she got away"
+	)
+	T.eq(R.SLEEP_MODIFIER, "modifier_naga_siren_song_of_the_siren", "the sleep modifier")
+end)
