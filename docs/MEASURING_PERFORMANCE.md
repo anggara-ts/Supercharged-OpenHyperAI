@@ -117,3 +117,35 @@ share of `off`, and `faster=` / `slower=` / `sign=` the same comparison by count
 - **What switching costs.** A variant runs one frame at a time. A change that only pays off after several frames in a
   row (a cache that lives longer than a frame) is not measured fairly this way.
 - **A frame nobody timed.** Only the entry points wrapped by `Perf.Wrap` count.
+
+## Where the time goes inside a game: the per-second line
+
+The A/B harness compares two versions of our code. It does not say which seconds of a game are dear, or whether the
+extra time of a fight is ours. `[SHy-PERFSEC]` (#543, `bots/lib/systems/perf_second.lua`) does: every 10 game seconds
+each team prints one line with one value per game second, in every build whose `[SHy-*]` console lines are on.
+
+| Field | Per game second |
+|---|---|
+| `wallMs` | Wall time (`RealTime`) per game second. In a headless game `wallMs / 30` is the cost of one server tick: engine and both teams' scripts. In a lobby it is about 1000 and says nothing. |
+| `ms`, `calls`, `peakMs`, `gc` | The team's timed script time (every `Perf.Wrap` call, none left out), the number of calls, the longest call, and how many calls ended in a collection. |
+| `alive` | Own heroes alive. |
+| `atk`, `ret` | Own bots in attack or defend-ally mode, and in retreat mode. |
+| `hit` | Own heroes an enemy hero damaged within the last second. |
+| `near` | Own heroes with an enemy hero within 1600: the fight marker. |
+| `eHeroes`, `eUnits` | Enemy heroes alive in the team's unit list, and all enemy units in it (buildings included). |
+
+`from=` is the first game second of the line, `wall=` the clock at its start, and `-1` means the state could not be
+read in that second.
+
+`node tools/perf-seconds.js <log>` adds the two teams up per game second and prints the tick, script and remaining
+time per 5 game minutes, and how seconds with many heroes near each other, many enemies in sight or many heroes hit
+differ from the median of their own 5 minutes. `--json <file>` writes the seconds, to join a frame capture.
+
+What it can and cannot say:
+
+- **Headless game**: the server's tick cost per second, split into our scripts and the rest (the engine), against
+  what was on the map. No client runs, so nothing here is about drawing.
+- **Lobby game**: only the script time and the state. The frame time comes from a frame capture (CapFrameX); what a
+  lobby frame costs beyond the headless tick is the client's share, known by subtraction only.
+- **It names no engine or client work.** It gives markers (fight, enemies in sight, heroes alive) to hold against a
+  time. Which engine system spends the time needs the engine's own profiler or an operating-system trace.
