@@ -56,3 +56,42 @@ T.test("pause diff: the new items the gold drop pays for are buys", function()
 	T.eq(R.Unseen(553, 465, {}), 88)
 	T.eq(R.Unseen(800, 810, {}), 0, "income, no spend")
 end)
+
+T.test("pause diff: a recipe upgrade made in the pause is priced at its recipe, not the full item", function()
+	local R = load()
+	-- items.txt (2026-12-11): item_travel_boots 2500 = item_boots + item_recipe_travel_boots (2000);
+	-- item_travel_boots_2 4500 = item_travel_boots + item_recipe_travel_boots.
+	local costs = { boots = 500, travel_boots = 2500, travel_boots_2 = 4500, recipe_travel_boots = 2000, mantle = 140 }
+	local recipes = {
+		travel_boots = { "boots", "recipe_travel_boots" },
+		travel_boots_2 = { "travel_boots", "recipe_travel_boots" },
+	}
+	local costOf = function(name)
+		return costs[name] or 0
+	end
+	local partsOf = function(name)
+		return recipes[name]
+	end
+	-- Game 283, t=2211: Necrophos 2551 -> 553 at the resume, new Boots of Travel 2, his Boots of Travel gone.
+	local bought = R.Bought({ "travel_boots_2" }, 2551, 553, costOf, { "travel_boots" }, partsOf)
+	T.eq(#bought, 1)
+	T.eq(bought[1].name, "travel_boots_2")
+	T.eq(bought[1].cost, 2000)
+	T.eq(bought[1].upgrade, "travel_boots")
+	T.eq(R.Unseen(2551, 553, bought), 0, "the upgrade explains the drop")
+	-- Without the gone items (the old call) the full 4500 is over the drop: not a buy.
+	T.eq(#R.Bought({ "travel_boots_2" }, 2551, 553, costOf), 0)
+	-- Both levels in one pause: the plain Boots, two recipes (4000).
+	bought = R.Bought({ "travel_boots_2" }, 4100, 100, costOf, { "boots" }, partsOf)
+	T.eq(#bought, 1)
+	T.eq(bought[1].cost, 4000)
+	T.eq(bought[1].upgrade, "boots")
+	-- An upgrade with no gold spent (the recipe was already in the stash) is not a buy, and the gone part stays for
+	-- the next new item.
+	T.eq(#R.Bought({ "travel_boots_2" }, 900, 910, costOf, { "travel_boots" }, partsOf), 0)
+	-- A gone item that is not a part changes nothing: Mantle bought, Clarity drunk.
+	bought = R.Bought({ "mantle" }, 800, 660, costOf, { "clarity" }, partsOf)
+	T.eq(#bought, 1)
+	T.eq(bought[1].cost, 140)
+	T.eq(bought[1].upgrade, nil)
+end)

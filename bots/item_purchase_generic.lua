@@ -3214,6 +3214,28 @@ function SellMarkedItems()
 			end
 		end
 	end
+	-- A sell that went through: the bot holds fewer copies than when the order was given. Read before the shop check, so
+	-- it prints even when the bot walked off within the second. Game 283 (t=723-753): Necrophos' second Boots
+	-- (`sell-extra boots held=2` every 30 s) vanished with no line; a sale printed nothing. One line per sale.
+	local tried = bot._sellTry
+	if tried ~= nil and now - tried.at >= 1 and CountItem(bot, tried.name) < (tried.held or 1) then
+		bot._sellTry = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s sold %s why=%s held=%d->%d fountain=%d secret=%d gold=%d",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				(string.gsub(tried.name, "^item_", "")),
+				tostring(tried.why),
+				tried.held or 1,
+				CountItem(bot, tried.name),
+				math.floor(fountainDist),
+				math.floor(secretShopDist),
+				bot:GetGold()
+			)
+		)
+	end
 	if not atShop then
 		return
 	end
@@ -3272,7 +3294,7 @@ function SellMarkedItems()
 		then
 			local it = bot:GetItemInSlot(slot)
 			if it ~= nil then
-				bot._sellTry = { name = name, at = now, held = CountItem(bot, name) }
+				bot._sellTry = { name = name, at = now, held = CountItem(bot, name), why = why }
 				bot:ActionImmediate_SellItem(it)
 				return
 			end

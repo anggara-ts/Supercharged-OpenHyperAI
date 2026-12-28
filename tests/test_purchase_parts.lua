@@ -267,10 +267,16 @@ local function sellSecondBoots(sellWorks, locked)
 		Stub.time = Stub.time + 1.1
 		pcall(_G.SellMarkedItems)
 	end
-	local failed = 0
+	local failed, soldLines = 0, 0
 	for _, line in ipairs(Stub.printed) do
 		if string.find(line, "sell-failed boots", 1, true) then
 			failed = failed + 1
+		end
+		-- Game 283: a sale printed nothing, so a Boots that went missing could not be traced.
+		if
+			string.find(line, "[SHy-ITEM]", 1, true) and string.find(line, "sold boots why=extra held=2->1", 1, true)
+		then
+			soldLines = soldLines + 1
 		end
 	end
 	local held = 0
@@ -279,21 +285,23 @@ local function sellSecondBoots(sellWorks, locked)
 			held = held + 1
 		end
 	end
-	return sold, failed, held
+	return sold, failed, held, soldLines
 end
 
 T.test("purchase: selling one of two plain Boots is not logged as sell-failed", function()
-	local sold, failed, held = sellSecondBoots(true)
+	local sold, failed, held, soldLines = sellSecondBoots(true)
 	T.eq(sold, 1, "one sell order")
 	T.eq(held, 1, "one pair is kept")
 	T.eq(failed, 0, "no sell-failed line after the sale went through")
+	T.eq(soldLines, 1, "one sold line for the sale")
 end)
 
 T.test("purchase: a sale that does not go through still prints sell-failed", function()
-	local sold, failed, held = sellSecondBoots(false)
+	local sold, failed, held, soldLines = sellSecondBoots(false)
 	T.eq(sold, 1, "one sell order, then the 30 s block")
 	T.eq(held, 2, "both pairs still held")
 	T.eq(failed, 1, "one sell-failed line")
+	T.eq(soldLines, 0, "no sold line for a sale that failed")
 end)
 
 -- Games 279 and 280: an item locked for the Aegis (bot._roshKeep) was ordered sold, the sell wrapper refused it, and a
