@@ -26,10 +26,14 @@ T.test("lane burst: start below burst * LEAVE_FACTOR with two heroes near", func
 	T.eq(R.Decide({ active = false, hp = 100, burst = 0, heroes = 1 }), nil, "one hero: the other rules decide")
 end)
 
-T.test("lane burst: hysteresis - stay out until HP is above burst * BACK_FACTOR, at least HOLD_MIN", function()
+T.test("lane burst: stay out until HP is over the start line (safe) or BACK_FACTOR (hp), at least HOLD_MIN", function()
 	local R = rules()
 	T.eq(R.Decide({ active = true, hp = 900, burst = 500, heroes = 2, since = 1 }), "keep", "inside HOLD_MIN")
-	T.eq(R.Decide({ active = true, hp = 1250, burst = 500, heroes = 2, since = 5 }), "keep", "1250 < 2.6 x 500")
+	T.eq(R.Decide({ active = true, hp = 900, burst = 500, heroes = 2, since = 5 }), "keep", "900 < 2.0 x 500")
+	-- Game 189: the burst read fell under the start line; the end comes then, not at 2.6x (#387).
+	local endAct, endWhy = R.Decide({ active = true, hp = 1250, burst = 500, heroes = 2, since = 5 })
+	T.eq(endAct, "end", "1250 >= 2.0 x 500")
+	T.eq(endWhy, "safe")
 	local act, why = R.Decide({ active = true, hp = 1310, burst = 500, heroes = 2, since = 5 })
 	T.eq(act, "end")
 	T.eq(why, "hp")
@@ -183,4 +187,179 @@ T.test("lane burst: stepping past our tower hands over to the tower spot", funct
 	local spot, why = R.LaneSpot(cornerLane, amount, -1, threat, R.STANDOFF_DIST, towerAmount)
 	T.eq(spot, nil)
 	T.eq(why, "tower")
+end)
+
+T.test("lane burst: no step out at 60%+ HP unless 2+ heroes attack or a disable (live game 180)", function()
+	local R = rules()
+	-- Game 180 t=91: Lion hp=545 share=0.83 burst=296 stepped out to 1200 (545 < 2.0 x 296).
+	local s = { active = false, hp = 545, burst = 296, heroes = 2, share = 0.83, attackers = 0 }
+	local act, why = R.Decide(s)
+	T.eq(act, nil)
+	T.eq(why, "share")
+	s.attackers = 2
+	T.eq(R.Decide(s), "start", "two heroes attacking him")
+	s.attackers, s.disabled = 1, true
+	T.eq(R.Decide(s), "start", "stunned")
+	s.disabled, s.share = false, 0.55
+	T.eq(R.Decide(s), "start", "under SAFE_SHARE")
+	s.share = nil
+	T.eq(R.Decide(s), "start", "no share given: the old rule")
+end)
+
+T.test("lane burst: a lethal burst steps out even at 60%+ HP (live game 188 decision)", function()
+	local R = rules()
+	-- Game 187 t=552: Crystal Maiden hp=584 share=0.77, Mars + Lion burst=800, nobody hitting her yet: skip=share, dead 3 s later.
+	local act, why = R.Decide({ active = false, hp = 584, burst = 800, heroes = 2, share = 0.77, attackers = 0 })
+	T.eq(act, "start")
+	T.eq(why, "lethal")
+	-- Game 187, her 6:00 death: burst 328 against 720 HP (share above SAFE_SHARE) is not lethal, so the harass skip stays.
+	act, why = R.Decide({ active = false, hp = 720, burst = 328, heroes = 2, share = 0.95, attackers = 0 })
+	T.eq(act, nil)
+	T.eq(why, "share")
+	-- Exactly lethal counts.
+	T.eq(select(2, R.Decide({ active = false, hp = 500, burst = 500, heroes = 2, share = 0.7 })), "lethal")
+	-- Below SAFE_SHARE the old reason stays.
+	T.eq(select(2, R.Decide({ active = false, hp = 400, burst = 800, heroes = 2, share = 0.5 })), "burst")
+	-- One hero near: other rules decide, as before.
+	T.eq(R.Decide({ active = false, hp = 300, burst = 800, heroes = 1, share = 0.7 }), nil)
+end)
+
+T.test("lane burst: a stun chain needs two heroes with a ready disable (game 189 5:00)", function()
+	local R = rules()
+	-- Impale 1.6 (rank 2) on Lion, Spear of Mars 1.6 on Mars: 3.2 s more of their damage.
+	T.near(R.ChainSecs({ { hero = 1, secs = 1.6 }, { hero = 2, secs = 1.6 } }), 3.2, 1e-9)
+	T.eq(R.ChainSecs({ { hero = 1, secs = 1.6 } }), 0, "one hero: no chain")
+	T.eq(R.ChainSecs({ { hero = 1, secs = 1.6 }, { hero = 1, secs = 2.0 } }), 0, "two disables of one hero")
+	T.near(
+		R.ChainSecs({ { hero = 1, secs = 1.3 }, { hero = 1, secs = 2.2 }, { hero = 2, secs = 1.6 } }),
+		3.8,
+		1e-9,
+		"the longest disable per hero"
+	)
+	T.eq(R.ChainSecs({ { hero = 1, secs = 2.2 }, { hero = 2, secs = 2.2 } }), R.CHAIN_CAP, "capped")
+	T.eq(R.ChainSecs({}), 0)
+	T.near(R.Window(3.2), R.DURATION + 3.2, 1e-9)
+	T.eq(R.Window(0), R.DURATION)
+	T.eq(R.CHAIN_EXTRA.mars_spear[1], "stun_duration", "Spear of Mars' own value name")
+end)
+
+T.test("lane burst: a stun chain steps out at 60%+ HP below CHAIN_LETHAL x its burst (game 189 5:00)", function()
+	local R = rules()
+	-- Game 189 t=306: Wraith King hp=789 share=0.80, Mars + Lion burst=392 over 3 s: skip=share, then 0.80 -> 0.27 in 5 s
+	-- (about 530 HP). Read over the chain (3 s + 3.2 s), their burst is about 650.
+	local s = { active = false, hp = 789, share = 0.80, attackers = 0, heroes = 2, burst = 392 }
+	T.eq(select(2, R.Decide(s)), "share", "the 3 s read: the harass skip, as in the game")
+	s.burst, s.chain = 650, 3.2
+	local act, why = R.Decide(s)
+	T.eq(act, "start", "789 < 1.25 x 650")
+	T.eq(why, "chain")
+	s.chain = 0
+	T.eq(select(2, R.Decide(s)), "share", "the same 650 without a chain: not lethal (789 > 650)")
+	-- A big HP pool still stays under a chain.
+	s.hp, s.chain = 900, 3.2
+	T.eq(select(2, R.Decide(s)), "share", "900 > 1.25 x 650")
+	-- Below SAFE_SHARE the old reason stays.
+	s.hp, s.share = 500, 0.5
+	T.eq(select(2, R.Decide(s)), "burst")
+end)
+
+T.test("lane burst: the step out ends at 60%+ HP with no lethal burst, or over the start line (game 189)", function()
+	local R = rules()
+	-- Game 189 t=61-76: Wraith King out from hp=337 against burst=183; it ended only by the cap at 15 s (hp=387).
+	local act, why = R.Decide({ active = true, hp = 387, burst = 183, heroes = 2, since = 6, share = 0.52 })
+	T.eq(act, "end", "387 >= 2.0 x 183")
+	T.eq(why, "safe")
+	T.eq(R.Decide({ active = true, hp = 350, burst = 183, heroes = 2, since = 6, share = 0.47 }), "keep")
+	-- At 60%+ HP with no lethal burst: back to the wave.
+	act, why = R.Decide({ active = true, hp = 600, burst = 400, heroes = 2, since = 4, share = 0.62, attackers = 0 })
+	T.eq(act, "end")
+	T.eq(why, "hp")
+	-- Under a chain the lethal line is 1.25 x the burst: 600 < 500 x 1.25 stays out.
+	T.eq(
+		R.Decide({ active = true, hp = 600, burst = 500, heroes = 2, since = 4, share = 0.62, attackers = 0, chain = 3 }),
+		"keep"
+	)
+	-- Two heroes hitting him: no high-HP end.
+	T.eq(R.Decide({ active = true, hp = 600, burst = 400, heroes = 2, since = 4, share = 0.62, attackers = 2 }), "keep")
+end)
+
+T.test("lane burst: by our wave at our tower, out of the enemy heroes' reach (game 189 1:01-2:44)", function()
+	local R = rules()
+	local tower = { x = 0, y = 0 }
+	local creeps = { { x = 300, y = 0 }, { x = 2000, y = 0 } }
+	-- Melee Wraith King, reach 130; MudBot's Mars (melee, 150 + 100) at 700 along the lane.
+	local spot = R.TowerWaveSpot(creeps, tower, { { x = 700, y = 0, r = 250 } }, 130)
+	T.ok(spot ~= nil, "a spot by the creep at the tower")
+	local function d(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	T.ok(d(spot, creeps[1]) <= 131, "in reach of the creep")
+	T.ok(d(spot, tower) <= R.TOWER_COVER, "inside the tower's cover")
+	T.ok(d(spot, { x = 700, y = 0 }) >= 250, "outside Mars' reach")
+	T.ok(d(spot, tower) < 300, "the side toward the tower")
+	-- Lion (ranged 550 + 100) standing on the creep: no safe point, the caller keeps the spot behind the tower.
+	T.eq(R.TowerWaveSpot(creeps, tower, { { x = 300, y = 0, r = 650 } }, 130), nil)
+	-- The wave is not at our tower.
+	T.eq(R.TowerWaveSpot({ { x = 2000, y = 0 } }, tower, {}, 130), nil)
+	T.eq(R.TowerWaveSpot({}, tower, {}, 130), nil)
+end)
+
+T.test("lane burst: the API reads a ready chain and the longer window (game 189)", function()
+	local bot, Burst = setup(789, { 0, 0 })
+	bot._maxHp = 986
+	local enemies = T.stub.teams[TEAM_DIRE]
+	local function ability(name, value)
+		return {
+			GetName = function()
+				return name
+			end,
+			GetLevel = function()
+				return 2
+			end,
+			GetCooldownTimeRemaining = function()
+				return 0
+			end,
+			GetManaCost = function()
+				return 100
+			end,
+			GetCastRange = function()
+				return 650
+			end,
+			GetSpecialValueFloat = function()
+				return value
+			end,
+		}
+	end
+	local windows = {}
+	for index, name in ipairs({ "lion_impale", "mars_spear" }) do
+		local enemy = enemies[index]
+		enemy._mana = 300
+		enemy._slots = { [0] = ability(name, 1.6) }
+		enemy.GetEstimatedDamageToTarget = function(_, _, _, window)
+			windows[#windows + 1] = window
+			-- 196 per 3 s each, more over a longer window.
+			return 196 * window / 3
+		end
+	end
+	T.stub.time = 306
+	local backed = Burst.Think(bot, nil)
+	T.eq(backed, true, "the chain burst (about 2 x 196 x 6.2 / 3 = 810) beats 789 / 1.25")
+	local line = printed("burst-back hp=789")
+	T.ok(line ~= nil, "the start line")
+	T.ok(string.find(line, "chain=3.2", 1, true) ~= nil, "chain= on the line")
+	T.ok(string.find(line, "why=chain", 1, true) ~= nil, "why=chain")
+	local longest = 0
+	for _, window in ipairs(windows) do
+		longest = math.max(longest, window)
+	end
+	T.near(longest, 6.2, 1e-6, "read over 3 s + 3.2 s")
+end)
+
+T.test("lane burst: the stun-chain read asks no enemy cooldown (the engine refuses it, #348, live game 236)", function()
+	local src = T.read("bots/lib/systems/lane_burst.lua")
+	T.ok(src:find("ability:GetCooldownTimeRemaining()", 1, true) == nil, "no cooldown read on an enemy's ability")
+	T.ok(src:find('EnemySpells.State(enemy:GetUnitName(), name, DotaTime()) == "cooldown"', 1, true) ~= nil)
+	local EnemySpells = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	EnemySpells.Reset()
+	T.eq((EnemySpells.State("npc_dota_hero_lion", "lion_impale", 100)), "unknown", "never seen used: counts as ready")
 end)
