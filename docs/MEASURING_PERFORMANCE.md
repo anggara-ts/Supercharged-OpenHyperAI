@@ -131,6 +131,7 @@ each team prints one line with one value per game second, in every build whose `
 | `probeMs` | What reading the state below cost. It runs after the timed call has ended, so it is in `wallMs` and not in `ms`, `[SHy-PERF]` or `[SHy-PERFSUM]`. |
 | `alive` | Own heroes alive. |
 | `atk`, `ret` | Own bots in attack or defend-ally mode, and in retreat mode. |
+| `push`, `def`, `lane`, `farm` | Own bots in a push-tower mode, a defend-tower mode, laning mode and farm mode. |
 | `hit` | Own heroes an enemy hero damaged within the last second. |
 | `near` | Own heroes with an enemy hero within 1600: the fight marker. |
 | `eHeroes`, `eUnits` | Enemy heroes alive in the team's unit list, and all enemy units in it (buildings included). |

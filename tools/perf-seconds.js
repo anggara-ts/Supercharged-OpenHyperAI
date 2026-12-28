@@ -20,6 +20,7 @@
 //   rest ms    tick ms less script ms: the engine's own share (headless only). The probe's own read is in it.
 //   probe ms   what reading the state cost per tick (probeMs=): the probe's own cost, in rest ms and in no other line.
 //   near       heroes with an enemy hero within 1600, both teams added up (0 to 10): the fight marker.
+//   push, def, lane, farm  bots in a push-tower, defend-tower, laning or farm mode, both teams added up.
 //   seen       enemy heroes in the two teams' unit lists, added up (illusions and clones are in the list, so it can
 //              pass 10).
 // A line whose seconds are not one game second each (span differs from n: a stall or a skipped second) is left out.
@@ -46,7 +47,7 @@ if (!file) {
 	process.exit(2);
 }
 
-const LISTS = ["wallMs", "ms", "calls", "peakMs", "gc", "probeMs", "alive", "atk", "ret", "hit", "near", "eHeroes", "eUnits"];
+const LISTS = ["wallMs", "ms", "calls", "peakMs", "gc", "probeMs", "alive", "atk", "ret", "push", "def", "lane", "farm", "hit", "near", "eHeroes", "eUnits"];
 
 // One game = the lines up to the point where a team's game time goes backwards.
 function readGames(text) {
@@ -87,7 +88,7 @@ function seconds(lines) {
 			const sec = line.from + i;
 			let row = bySecond.get(sec);
 			if (!row) {
-				row = { sec, teams: 0, wallMs: 0, ms: 0, calls: 0, peakMs: 0, gc: 0, probe: 0, alive: 0, atk: 0, ret: 0, hit: 0, near: 0, seen: 0, eUnits: 0, unread: false };
+				row = { sec, teams: 0, wallMs: 0, ms: 0, calls: 0, peakMs: 0, gc: 0, probe: 0, alive: 0, atk: 0, ret: 0, push: 0, def: 0, lane: 0, farm: 0, hit: 0, near: 0, seen: 0, eUnits: 0, unread: false };
 				bySecond.set(sec, row);
 			}
 			row.teams++;
@@ -98,8 +99,8 @@ function seconds(lines) {
 			row.gc += line.gc[i];
 			row.probe += line.probeMs[i] || 0;
 			if (line.alive[i] < 0) row.unread = true;
-			for (const [to, key] of [["alive", "alive"], ["atk", "atk"], ["ret", "ret"], ["hit", "hit"], ["near", "near"], ["seen", "eHeroes"], ["eUnits", "eUnits"]]) {
-				row[to] += Math.max(0, line[key][i]);
+			for (const [to, key] of [["alive", "alive"], ["atk", "atk"], ["ret", "ret"], ["push", "push"], ["def", "def"], ["lane", "lane"], ["farm", "farm"], ["hit", "hit"], ["near", "near"], ["seen", "eHeroes"], ["eUnits", "eUnits"]]) {
+				row[to] += Math.max(0, line[key][i] || 0);
 			}
 		}
 	}
@@ -223,13 +224,17 @@ const THIRDS = [["0-2", 0, 2], ["3-6", 3, 6], ["7+", 7, Infinity]];
 classTable("By heroes with an enemy hero within 1600 (near)", "near", THIRDS);
 classTable("By enemy heroes the two teams see (seen)", "seen", THIRDS);
 classTable("By heroes an enemy hero damaged in the last second (hit)", "hit", [["0", 0, 0], ["1-2", 1, 2], ["3+", 3, Infinity]]);
+classTable("By bots in a push-tower mode (push)", "push", THIRDS);
+classTable("By bots in a defend-tower mode (def)", "def", THIRDS);
+classTable("By bots in laning mode (lane)", "lane", THIRDS);
+classTable("By bots in farm mode (farm)", "farm", THIRDS);
 classTable("By heroes alive", "alive", [["0-6", 0, 6], ["7-9", 7, 9], ["10", 10, 10]]);
 
 console.log("\nCorrelation over the kept seconds (difference from the block median)");
 const dev = (part) => rows.map((r) => r.dev[part]);
 table(
 	["", "tick", "script", "rest"],
-	[["near", "near"], ["seen", "seen"], ["hit", "hit"], ["enemy units", "eUnits"], ["script ms", "script"]].map(([label, key]) => [
+	[["near", "near"], ["seen", "seen"], ["hit", "hit"], ["push", "push"], ["def", "def"], ["lane", "lane"], ["farm", "farm"], ["enemy units", "eUnits"], ["script ms", "script"]].map(([label, key]) => [
 		label,
 		fmt(correlation(rows.map((r) => r[key]), dev("tick"))),
 		key === "script" ? "-" : fmt(correlation(rows.map((r) => r[key]), dev("script"))),

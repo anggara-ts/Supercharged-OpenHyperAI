@@ -62,6 +62,9 @@ T.test("perf second: one line per ten game seconds, one value per second", funct
 	GetTeamMember(4).GetActiveMode = function()
 		return BOT_MODE_RETREAT
 	end
+	GetTeamMember(5).GetActiveMode = function()
+		return BOT_MODE_PUSH_TOWER_MID
+	end
 	GetTeamMember(5).WasRecentlyDamagedByAnyHero = function()
 		return true
 	end
@@ -90,6 +93,10 @@ T.test("perf second: one line per ten game seconds, one value per second", funct
 	T.eq(field(text, "alive"), repeated("4", 10), "one of five is dead")
 	T.eq(field(text, "atk"), repeated("1", 10))
 	T.eq(field(text, "ret"), repeated("1", 10))
+	T.eq(field(text, "push"), repeated("1", 10), "one bot in a push-tower mode")
+	T.eq(field(text, "def"), repeated("0", 10))
+	T.eq(field(text, "lane"), repeated("0", 10))
+	T.eq(field(text, "farm"), repeated("0", 10))
 	T.eq(field(text, "hit"), repeated("1", 10))
 	T.eq(field(text, "near"), repeated("4", 10), "the four living heroes have an enemy hero near")
 	T.eq(field(text, "eHeroes"), repeated("4", 10), "a dead enemy hero is not counted")

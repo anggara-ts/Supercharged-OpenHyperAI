@@ -10,6 +10,7 @@
 --            peakMs= the longest one, gc= how many ended with less Lua memory than they started with
 --   alive    own heroes alive at the end of the second
 --   atk ret  own bots in attack or defend-ally mode / in retreat mode
+--   push def lane farm  own bots in a push-tower mode / a defend-tower mode / laning mode / farm mode
 --   hit      own heroes an enemy hero damaged within the last second
 --   near     own heroes with an enemy hero within NEAR of them (what the bot API lets the team see)
 --   eHeroes  enemy heroes alive in the team's unit list: those it sees, though an invisible one can stay listed
@@ -19,7 +20,7 @@
 --            ms, [SHy-PERF] or [SHy-PERFSUM]: this field is the only place the probe's own cost shows.
 -- Line, every WINDOW game seconds, one comma list per field with one value per second:
 -- [SHy-PERFSEC] t=<end> <hero> team= from=<first game second> n=<seconds> span=<game s> wall=<RealTime at the start>
--- wallMs= ms= calls= peakMs= gc= probeMs= alive= atk= ret= hit= near= eHeroes= eUnits=
+-- wallMs= ms= calls= peakMs= gc= probeMs= alive= atk= ret= push= def= lane= farm= hit= near= eHeroes= eUnits=
 -- A value of -1 means the state could not be read in that second. `node tools/perf-seconds.js <log>` reads the lines.
 -- Installed only while the [SHy-*] console lines are on (global_overrides.lua DebugLogOn), so a Workshop copy pays one
 -- test per timed call and nothing else.
@@ -29,7 +30,31 @@ PerfSecond.WINDOW = 10 -- game seconds per line
 PerfSecond.NEAR = 1600 -- the farthest GetNearbyHeroes looks
 PerfSecond.HIT_WINDOW = 1.0 -- seconds back for hit=
 
-local STATE_KEYS = { "alive", "atk", "ret", "hit", "near", "eHeroes", "eUnits" }
+local STATE_KEYS = { "alive", "atk", "ret", "push", "def", "lane", "farm", "hit", "near", "eHeroes", "eUnits" }
+
+-- Active mode -> the field it is counted in. The mode names are engine globals; one the engine does not have is
+-- left out.
+local MODE_FIELD = {}
+for name, field in pairs({
+	BOT_MODE_ATTACK = "atk",
+	BOT_MODE_DEFEND_ALLY = "atk",
+	BOT_MODE_RETREAT = "ret",
+	BOT_MODE_PUSH_TOWER_TOP = "push",
+	BOT_MODE_PUSH_TOWER_MID = "push",
+	BOT_MODE_PUSH_TOWER_BOT = "push",
+	BOT_MODE_DEFEND_TOWER_TOP = "def",
+	BOT_MODE_DEFEND_TOWER_MID = "def",
+	BOT_MODE_DEFEND_TOWER_BOT = "def",
+	BOT_MODE_LANING = "lane",
+	BOT_MODE_FARM = "farm",
+}) do
+	local ok, mode = pcall(function()
+		return _G[name]
+	end)
+	if ok and mode ~= nil then
+		MODE_FIELD[mode] = field
+	end
+end
 
 local rows = {}
 local second = nil -- the game second being summed (math.floor(DotaTime()))
@@ -51,17 +76,16 @@ end
 
 -- The team's state right now. Raises when the engine refuses a call: the caller keeps -1 for that second.
 local function Sample()
-	local state = { alive = 0, atk = 0, ret = 0, hit = 0, near = 0, eHeroes = 0, eUnits = 0 }
+	local state = { alive = 0, atk = 0, ret = 0, push = 0, def = 0, lane = 0, farm = 0, hit = 0, near = 0, eHeroes = 0 }
+	state.eUnits = 0
 	for slot = 1, 5 do
 		local member = GetTeamMember(slot)
 		if member ~= nil and not member:IsNull() and member:IsAlive() then
 			state.alive = state.alive + 1
 			if member:IsBot() then
-				local mode = member:GetActiveMode()
-				if mode == BOT_MODE_ATTACK or mode == BOT_MODE_DEFEND_ALLY then
-					state.atk = state.atk + 1
-				elseif mode == BOT_MODE_RETREAT then
-					state.ret = state.ret + 1
+				local field = MODE_FIELD[member:GetActiveMode()]
+				if field ~= nil then
+					state[field] = state[field] + 1
 				end
 			end
 			if member:WasRecentlyDamagedByAnyHero(PerfSecond.HIT_WINDOW) then
@@ -100,7 +124,7 @@ end
 function PerfSecond.Format(now, heroName, team)
 	return string.format(
 		"[SHy-PERFSEC] t=%.0f %s team=%d from=%d n=%d span=%.1f wall=%.3f wallMs=%s ms=%s calls=%s peakMs=%s gc=%s"
-			.. " probeMs=%s alive=%s atk=%s ret=%s hit=%s near=%s eHeroes=%s eUnits=%s",
+			.. " probeMs=%s alive=%s atk=%s ret=%s push=%s def=%s lane=%s farm=%s hit=%s near=%s eHeroes=%s eUnits=%s",
 		now,
 		heroName,
 		team,
@@ -117,6 +141,10 @@ function PerfSecond.Format(now, heroName, team)
 		Join("alive", "%d"),
 		Join("atk", "%d"),
 		Join("ret", "%d"),
+		Join("push", "%d"),
+		Join("def", "%d"),
+		Join("lane", "%d"),
+		Join("farm", "%d"),
 		Join("hit", "%d"),
 		Join("near", "%d"),
 		Join("eHeroes", "%d"),
