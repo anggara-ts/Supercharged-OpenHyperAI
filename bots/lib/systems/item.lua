@@ -3365,10 +3365,11 @@ end
 -- (once team roam is active, GetActiveModeDesire is its own desire, so top is kept, not read again).
 -- [SHy-ROSH] room hold <item> desire= over=<mode>:<desire> normal= since= dist= hp= enemies= : when the hold outbids
 -- the bot's own desire, again when another mode is outbid, and on a resume at most every 2 s. room hold-end <item> why=
--- took= after= : when a hold that printed ends, at most every 2 s. The state lasts while the put-aside entry does.
+-- took= after= dist= mode= : when a hold that printed ends, at most every 2 s (dist: to the nearest item to pick up, -:
+-- none on the ground; mode: the active mode then). The state lasts while the put-aside entry does.
 local HOLD_LOG_GAP = 2
 local holdOverModes = nil
-local function RoshanHoldEnd(bot, why)
+local function RoshanHoldEnd(bot, why, dist)
 	local hold = bot._roshHold
 	if hold == nil or not hold.active then
 		return
@@ -3382,10 +3383,12 @@ local function RoshanHoldEnd(bot, why)
 			"hold-end",
 			hold.item,
 			string.format(
-				" why=%s took=%s after=%.1f",
+				" why=%s took=%s after=%.1f dist=%s mode=%s",
 				why,
 				Item.HasItem(bot, hold.item) and "yes" or "no",
-				DotaTime() - hold.since
+				DotaTime() - hold.since,
+				dist ~= nil and dist < math.huge and string.format("%.0f", dist) or "-",
+				holdOverModes ~= nil and holdOverModes[bot:GetActiveMode()] or tostring(bot:GetActiveMode())
 			)
 		)
 	end
@@ -3410,9 +3413,12 @@ local function RoshanPickupHold(bot, normal)
 	local now = DotaTime()
 	local hold = bot._roshHold
 	if hold == nil or hold.item ~= entry.forItem or hold.entryAt ~= entry.at then
-		RoshanHoldEnd(bot, "done")
-		-- A drop-again or refill drop for the same item keeps the desire seen so far (same fight).
+		-- A drop-again or refill drop for the same item keeps the desire seen so far (same fight) and the hold goes on:
+		-- no hold-end for it (game 271, t=3458: Invoker's drop-again printed hold-end why=done took=no, then took=yes).
 		local same = hold ~= nil and hold.item == entry.forItem
+		if not same then
+			RoshanHoldEnd(bot, "done")
+		end
 		hold = {
 			item = entry.forItem,
 			entryAt = entry.at,
@@ -3422,6 +3428,8 @@ local function RoshanPickupHold(bot, normal)
 			logged = same and hold.logged or false,
 			loggedOver = same and hold.loggedOver or nil,
 			logAt = same and hold.logAt or nil,
+			active = same and hold.active or nil,
+			endLogAt = same and hold.endLogAt or nil,
 		}
 		bot._roshHold = hold
 	end
@@ -3448,6 +3456,8 @@ local function RoshanPickupHold(bot, normal)
 			nearDist = math.min(nearDist, GetUnitToLocationDistance(bot, drop.location))
 		end
 	end
+	-- The Roshan item still lies somewhere: a hold that ends with nothing near is why=far, not done.
+	local forItemDown = nearDist < math.huge
 	for _, own in ipairs(bot._roshReturn) do
 		if not own.restore then
 			local found = Item.FindOwnGroundDrop(bot, own, onGround)
@@ -3469,9 +3479,10 @@ local function RoshanPickupHold(bot, normal)
 		top = hold.top,
 		normal = normal,
 		base = ROSH_OVER_ITEM_MODE,
+		onGround = forItemDown,
 	})
 	if desire == nil then
-		RoshanHoldEnd(bot, why)
+		RoshanHoldEnd(bot, why, nearDist)
 		return nil
 	end
 	local resumed = not hold.active
@@ -3566,7 +3577,7 @@ local function RoshanNoteLeftBag(bot)
 		end
 	end
 end
--- Has the newest room drop been seen out of the bag (RoshanNoteLeftBag)?
+-- Has the newest room drop been seen out of the bag (RoshanNoteLeftBag)? Also returns that entry.
 local function RoshanLastDropLanded(bot)
 	local last = nil
 	for _, entry in ipairs(bot._roshReturn or {}) do
@@ -3574,7 +3585,7 @@ local function RoshanLastDropLanded(bot)
 			last = entry
 		end
 	end
-	return last ~= nil and last.leftBag == true
+	return last ~= nil and last.leftBag == true, last
 end
 -- The bot's work on a Cheese, Shard or Banner it claims: bot._roshTries[name] = { drops, first, at }. drops counts the
 -- tries (RoshanDropRules.LoopGiveUp). The effect line, once one more copy is in the bag than at the claim:
@@ -3814,11 +3825,31 @@ function Item.TryPickupRoshanDrop(bot)
 			bot:Action_MoveToLocation(best.location)
 			return true
 		end
-		if DotaTime() < (bot._roshDropAt or -99) + ROSHAN_DROP_WAIT and not RoshanLastDropLanded(bot) then
+		local landed, lastDrop = RoshanLastDropLanded(bot)
+		bot._roshDropCut = nil
+		if DotaTime() < (bot._roshDropAt or -99) + ROSHAN_DROP_WAIT and not landed then
 			-- The drop order is on its way: wait for the slot instead of dropping a second item. A drop already seen out
 			-- of the bag with the main row full again (the engine moved a backpack item into the freed slot) goes on to
 			-- the refill drop at once, not 3 s later (game 244, Techies t=3268-3275: one 3 s wait per step).
-			return true
+			-- Unless another mode's order replaced it (RoshanDropRules.DropOrderReplaced, headless game 305 t=3369): the
+			-- wait issues no order, so the bot walked on; the same item goes down again now (drop-again why=still-held
+			-- ... cut=moved:<distance>). Only while that item is still in a main slot, so the drop-again takes it, and only
+			-- from a mode whose Think runs this (team roam, Roshan): from the purchase Think under attack mode the next
+			-- attack order would replace it again and spend the tries (RoshanDropRules.DROP_TRIES).
+			local active = bot:GetActiveMode()
+			local lastSlot = (active == BOT_MODE_TEAM_ROAM or active == BOT_MODE_ROSHAN)
+					and lastDrop ~= nil
+					and bot:FindItemSlot(lastDrop.name)
+				or -1
+			local moved = lastSlot >= 0
+					and lastSlot <= 5
+					and lastDrop.location ~= nil
+					and GetUnitToLocationDistance(bot, lastDrop.location)
+				or nil
+			if not RoshanDropRules.DropOrderReplaced(moved) then
+				return true
+			end
+			bot._roshDropCut = moved
 		end
 		-- Not while retreating: it would leave with its item on the ground (game 084, Lina). The Aegis claim passes
 		-- on to an ally who can stay (RoshanDropRules.AegisClaimer, why=handover).
@@ -3856,7 +3887,12 @@ function Item.TryPickupRoshanDrop(bot)
 					bot,
 					"drop-again",
 					entry.name,
-					string.format(" slot=%d why=still-held item=%s", slot, ItemShort(entry.forItem or bestName))
+					string.format(
+						" slot=%d why=still-held item=%s%s",
+						slot,
+						ItemShort(entry.forItem or bestName),
+						bot._roshDropCut ~= nil and string.format(" cut=moved:%.0f", bot._roshDropCut) or ""
+					)
 				)
 				entry.at, entry.location = DotaTime(), bot:GetLocation()
 				bot._roshDropAt = DotaTime()

@@ -682,8 +682,11 @@ RoshanDropRules.WALK_RANGE = 4500
 -- live Roshan at it. HOLD_SECONDS and HOLD_ABOVE are judgement values, not game data.
 -- o: { since (s since the last room drop), near (an item to pick up within DROP_RANGE), roshan (RoshanDanger why or
 -- nil), hp (0-1), retreating (the active mode is retreat), retreatDesire (retreat's last desire, nil: not read),
--- top (highest attack / push desire seen this hold, 0: none), normal (the desire without the hold), base }.
--- Returns desire, nil or nil, why ("timeout" | "done" | "roshan" | "hp" | "retreat").
+-- top (highest attack / push desire seen this hold, 0: none), normal (the desire without the hold), base,
+-- onGround (the Roshan item is still on the ground, anywhere) }.
+-- Returns desire, nil or nil, why ("timeout" | "done" | "far" | "roshan" | "hp" | "retreat"). "far": nothing to pick
+-- up within DROP_RANGE while the Roshan item still lies on the ground, i.e. the bot walked off it (headless game 305,
+-- t=3369-3370: Bloodseeker's hold ended as "done", took=no, with the Cheese still in the pit).
 RoshanDropRules.HOLD_SECONDS = 3
 RoshanDropRules.HOLD_ABOVE = 0.05
 function RoshanDropRules.PickupHold(o)
@@ -692,7 +695,7 @@ function RoshanDropRules.PickupHold(o)
 		return nil, "timeout"
 	end
 	if not o.near then
-		return nil, "done"
+		return nil, o.onGround and "far" or "done"
 	end
 	if o.roshan ~= nil then
 		return nil, "roshan"
@@ -707,6 +710,19 @@ function RoshanDropRules.PickupHold(o)
 		return nil, "retreat"
 	end
 	return math.max(base, top + RoshanDropRules.HOLD_ABOVE), nil
+end
+
+-- The room drop's order was replaced before it landed: the bot walked DROP_REPLACED_MOVE or more from where it put the
+-- item down (a drop at its own feet does not move it). Headless game 305, t=3369: Bloodseeker put his Blade Mail down
+-- for the Cheese in team roam (1.02); Valve's attack mode (1.14) won the next think, before the hold had seen its
+-- desire, and its chase order replaced the drop. Back in team roam at 1.19, the 3 s wait for the drop issued no order,
+-- so he went on walking after Techies, was more than DROP_RANGE from the Cheese 0.9 s later (hold-end), and the
+-- Blade Mail never left his bag (`room picked-up blade_mail why=still-held`). Then the wait ends at once and the same
+-- item goes down again (drop-again why=still-held), which also stops the walk. 100 is a judgement value: above a
+-- standing hero's own jitter, well inside DROP_RANGE. moved: distance from the drop spot, nil: unknown.
+RoshanDropRules.DROP_REPLACED_MOVE = 100
+function RoshanDropRules.DropOrderReplaced(moved)
+	return moved ~= nil and moved >= RoshanDropRules.DROP_REPLACED_MOVE
 end
 
 -- A bot with all nine slots full near a Cheese or Shard passes it on (`room pass`). Game 244, t=3200: Techies passed

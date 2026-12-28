@@ -702,6 +702,10 @@ T.test("pit items: the pick-up after a room drop holds above attack and push, ne
 	T.eq(why, "timeout", "timeout")
 	desire, why = hold({ near = false })
 	T.eq(why, "done", "nothing left to pick up near")
+	T.near(hold({ since = 0.4, top = 1.14 }), 1.19, 1e-9, "game 305 t=3369: Bloodseeker's hold over attack 1.14")
+	desire, why = hold({ since = 1.3, near = false, onGround = true, top = 1.14 })
+	T.eq(desire, nil, "game 305 t=3370: walked off the Cheese, the hold ends")
+	T.eq(why, "far", "but it says the bot walked off with the Cheese still down, not done")
 	desire, why = hold({ roshan = "near" })
 	T.eq(why, "roshan", "never next to a live Roshan")
 	desire, why = hold({ hp = 0.2 })
@@ -714,6 +718,20 @@ T.test("pit items: the pick-up after a room drop holds above attack and push, ne
 	T.eq(why, "retreat", "a hard retreat that beats the bot's own 0.97 and no attack: retreat wins as before")
 	T.near(hold({ retreatDesire = 0.98, top = 1.35 }), 1.40, 1e-9, "attack beat that retreat anyway: the hold")
 	T.near(hold({ retreatDesire = 0.5 }), 1.02, 1e-9, "a weak retreat")
+end)
+
+T.test("pit items: a room drop another mode's order replaced goes down again at once", function()
+	-- Headless game 305, t=3369: Bloodseeker put his Blade Mail down for the Cheese; attack mode (1.14) won one think and
+	-- its chase replaced the drop, the 3 s wait issued no order, and he walked on (`room picked-up blade_mail
+	-- why=still-held` at t=3371, the Cheese taken only at t=3909).
+	local R = rules()
+	T.eq(R.DropOrderReplaced(nil), false, "unknown: wait")
+	T.eq(R.DropOrderReplaced(0), false, "standing on the drop spot: the order is on its way")
+	T.eq(R.DropOrderReplaced(40), false, "a standing hero's jitter")
+	T.eq(R.DropOrderReplaced(R.DROP_REPLACED_MOVE), true, "walked off: the order was replaced")
+	T.eq(R.DropOrderReplaced(300), true, "game 305: beyond DROP_RANGE 0.9 s later")
+	T.ok(R.DROP_REPLACED_MOVE < R.DROP_RANGE, "caught before the hold's own range ends it")
+	T.eq(R.LoopGiveUp(1), false, "the re-drop after the first drop is still within the tries")
 end)
 
 T.test("pit items: a full bag with no ally to take a Cheese or Shard makes room itself", function()

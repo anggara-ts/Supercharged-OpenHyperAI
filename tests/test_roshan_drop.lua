@@ -1637,6 +1637,50 @@ T.test("roshan drop: the pick-up hold gives way to a strong retreat and ends aft
 	T.near(Item.RoshanDropDesire(unit), 0.97, 1e-9, "3 s after the drop: no hold")
 end)
 
+T.test("roshan drop: a replaced room drop goes down again; walking off ends the hold as far", function()
+	-- Headless game 305, t=3369-3371: Bloodseeker put his Blade Mail down for the Cheese (dist=74) in team roam; attack
+	-- mode (1.14) won one think and its chase replaced the drop. The hold then bid 1.19, but the 3 s wait issued no
+	-- order, so he walked on: `room hold-end cheese why=done took=no after=1.3`, `room picked-up blade_mail
+	-- why=still-held`, and the Cheese lay in the pit until t=3909.
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_cheese")
+	local at = unit:GetLocation()
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(at.x + 800, at.y, at.z)
+	local mode, modeDesire = BOT_MODE_TEAM_ROAM, 1.02
+	unit.GetActiveMode = function()
+		return mode
+	end
+	unit.GetActiveModeDesire = function()
+		return modeDesire
+	end
+	Stub.time = 3369
+	T.ok(Item.TryPickupRoshanDrop(unit), "makes room")
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the cheapest main item")
+	-- attack mode wins one think; its order replaces the drop (no world.land)
+	mode, modeDesire = BOT_MODE_ATTACK, 1.14
+	Stub.time = 3369.1
+	T.near(Item.RoshanDropDesire(unit), 1.19, 1e-9, "the hold bids above attack's 1.14")
+	mode, modeDesire = BOT_MODE_TEAM_ROAM, 1.19
+	unit._loc = Vector(at.x + 40, at.y, at.z)
+	Stub.time = 3369.2
+	local orders = #world.orders
+	T.ok(Item.TryPickupRoshanDrop(unit), "still on it")
+	T.eq(#world.orders, orders, "40 from the drop spot: the drop order may still be on its way, no new order")
+	unit._loc = Vector(at.x + 150, at.y, at.z)
+	Stub.time = 3369.4
+	T.ok(Item.TryPickupRoshanDrop(unit), "still on it")
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "walked off the drop spot: the same item goes down again")
+	T.eq(world.printed("room drop%-again magic_wand slot=1 why=still%-held item=cheese cut=moved:150"), 1, "logged")
+	Stub.time = 3369.5
+	T.near(Item.RoshanDropDesire(unit), 1.19, 1e-9, "the hold keeps the attack desire it saw")
+	T.eq(world.printed("room hold%-end"), 0, "and goes on through the drop-again")
+	-- this one is replaced too and he walks off the Cheese: the hold ends, and says why
+	unit._loc = Vector(at.x + 400, at.y, at.z)
+	Stub.time = 3370.4
+	T.near(Item.RoshanDropDesire(unit), 0.97, 1e-9, "nothing within 300: the claim's own desire")
+	T.eq(world.printed("room hold%-end cheese why=far took=no after=1%.3 dist=400 mode=16"), 1, "why=far, not done")
+end)
+
 T.test("roshan drop: a backpack item the engine moves into the freed slot goes down at once for a Cheese", function()
 	-- Game 244, Techies t=3268-3275: dropped, drop-again why=refilled, dropped, taken: a 3 s wait before each step.
 	local unit, Item, world = scene(FULL_MAIN, { "item_clarity" })
