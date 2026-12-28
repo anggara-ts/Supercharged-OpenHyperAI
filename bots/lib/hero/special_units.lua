@@ -172,6 +172,8 @@ function X.GetDesire(thinkingBot)
 		local wardDesire, wardTarget = X.GetDewardDesire(bot, attackRange, enemiesNearLoc)
 		if wardDesire > 0 and Fu.IsValid(wardTarget) then
 			bot.special_unit_target = wardTarget
+			-- Team roam scales a ward by HP and drops it under retreat (#165, RoamRules.WardDesire).
+			bot._specialUnitWhy = "ward"
 			return wardDesire
 		end
 	end
@@ -467,14 +469,25 @@ function X.GetDesire(thinkingBot)
 					end
 				end
 				if string.find(unitName, "observer_wards") or string.find(unitName, "sentry_wards") then
-					-- Handled earlier via GetDewardDesire; keep a fallback.
+					-- A ward GetDewardDesire did not take (#165, game 276 29:21): this fallback returned 1.15 in attack
+					-- range (0.95 outside) with no HP check, right after the deward rules said skip (skip why=hero,
+					-- skip-low-hp, skip-outnumbered), and pulled Techies and Io out of retreat at 13% HP. It now asks the
+					-- same deward rules (X.DewardJudge; the ward they just judged keeps that verdict) and falls through
+					-- to the next unit when they say no.
 					if X.HasTrueSightNear(unit:GetLocation()) then
-						if not X.IsBeingAttackedByHero(bot) or #enemiesNearLoc <= 1 then
-							if Fu.IsInRange(bot, unit, attackRange + 200) then
-								return 1.15
-							end
-							return 0.95
+						local judged = bot._dewardJudged
+						local wardDesire, wardWhy
+						if judged ~= nil and judged.unit == unit then
+							wardDesire, wardWhy = judged.desire, judged.why
+						else
+							wardDesire, wardWhy =
+								X.DewardJudge(bot, unit, GetUnitToUnitDistance(bot, unit), attackRange, enemiesNearLoc)
 						end
+						if wardDesire > 0 then
+							bot._specialUnitWhy = "ward"
+							return wardDesire
+						end
+						X.LogWardSkip(bot, unit, "deward-skip", wardWhy, botHpRatio)
 					end
 				end
 				if string.find(unitName, "phoenix_sun") then
@@ -956,7 +969,11 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 end
 
 function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
-	if bot == nil or Fu.CanNotUseAction(bot) or bot:IsDisarmed() then
+	if bot == nil then
+		return 0, nil
+	end
+	bot._dewardJudged = nil
+	if Fu.CanNotUseAction(bot) or bot:IsDisarmed() then
 		return 0, nil
 	end
 	local best = nil
@@ -1000,16 +1017,26 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	if best == nil then
 		return 0, nil
 	end
-
+	local desire, why = X.DewardJudge(bot, best, bestDist, attackRange, nearbyEnemies)
+	-- The special-unit loop's ward fallback reads this verdict for the same ward (#165).
+	bot._dewardJudged = { unit = best, desire = desire, why = why }
+	if desire > 0 then
+		return desire, best
+	end
+	return 0, nil
+end
+-- The deward rules for one enemy ward: its desire, or 0 and why not (under-fire, the DewardSkip why, low-hp,
+-- outnumbered). GetDewardDesire asks it for the nearest ward, the special-unit loop's fallback for any other (#165).
+function X.DewardJudge(bot, ward, bestDist, attackRange, nearbyEnemies)
 	local underFire = X.IsBeingAttackedByHero(bot) and #(nearbyEnemies or {}) > 1
 	if underFire and bestDist > attackRange + 150 then
-		return 0, nil
+		return 0, "under-fire"
 	end
 	-- The way to the ward and what stands at it (#15, live game 183 9:30; deward_rules.lua): not past an enemy hero or
 	-- across their side of our lane fight, not into their wave, not to a ward their heroes guard and outnumber us at.
-	local okSkip, skipWhy = pcall(X.DewardSkip, bot, best, bestDist, attackRange)
+	local okSkip, skipWhy = pcall(X.DewardSkip, bot, ward, bestDist, attackRange)
 	if okSkip and skipWhy ~= nil then
-		return 0, nil
+		return 0, skipWhy
 	end
 
 	-- Game 036, 35:11-35:22: three of four Radiant deaths were hitting a ward at 1.10 with 5-33% HP
@@ -1038,7 +1065,7 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	end
 	if hp < 0.5 and (#foes >= 2 or bot:WasRecentlyDamagedByAnyHero(2.0)) then
 		DewardLog("skip-low-hp", 0)
-		return 0, nil
+		return 0, "low-hp"
 	end
 	-- Game 037, t=1834: Lion hit a ward at the 0.90 cap with 92% HP and 4 enemy heroes near and
 	-- died; 0.90 beat retreat (0.70 at that HP). 3+ enemy heroes within 1200, or more of them
@@ -1048,7 +1075,7 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 		local alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), 1200) or {})
 		if #foes >= 3 or #foes > alliesNear then
 			DewardLog("skip-outnumbered allies=" .. alliesNear, 0)
-			return 0, nil
+			return 0, "outnumbered"
 		end
 	end
 	local desire = 0.95
@@ -1063,7 +1090,36 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 		desire = 0.6
 		DewardLog("capped-enemies-near", desire)
 	end
-	return desire, best
+	return desire, nil
+end
+-- [SHy-ROAM] t= <hero> special-unit-skip why=deward-skip|low-hp|retreat rule= unit= hp= dist=: a ward was not taken
+-- (#165, game 276). why=deward-skip: the deward rules said no (rule= their why) to a ward the fallback had found;
+-- why=low-hp / retreat: team roam's RoamRules.WardDesire (rule= retreat's desire). Once per ward and reason, else
+-- every 5 s.
+function X.LogWardSkip(thinkingBot, unit, why, rule, hp)
+	local now = DotaTime()
+	local valid = Fu.IsValid(unit)
+	-- Keyed by the ward's handle, so two wards in reach do not print in turn every think.
+	thinkingBot._wardSkipLog = thinkingBot._wardSkipLog or {}
+	local key = valid and unit or "?"
+	local last = thinkingBot._wardSkipLog[key]
+	if last ~= nil and last.why == why and now < last.at + 5 then
+		return
+	end
+	thinkingBot._wardSkipLog[key] = { why = why, at = now }
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-skip why=%s rule=%s unit=%s hp=%.2f dist=%d",
+			now,
+			(string.gsub(thinkingBot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			tostring(rule or "-"),
+			valid and unit:GetUnitName() or "?",
+			hp or Fu.GetHP(thinkingBot),
+			valid and math.floor(GetUnitToUnitDistance(thinkingBot, unit)) or -1
+		)
+	)
 end
 -- Why the bot should not walk to this enemy ward, or nil (deward_rules.lua Skip, #15 live game 183). Logs
 -- [SHy-DEWARD] t= <hero> skip why=path-hero|path-front|creeps|hero dist= creeps=<theirs>/<ours> guards= allies=
