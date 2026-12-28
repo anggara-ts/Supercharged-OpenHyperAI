@@ -1118,7 +1118,8 @@ function TrampleToBase()
 	tramplePoints = {}
 	bot:Action_MoveToLocation(Fu.GetTeamFountain())
 end
--- [SHy-ROAM] t= <hero> tombstone-slow hit where=think|no-run dist= hits-left= (once per 3s per bot).
+-- [SHy-ROAM] t= <hero> tombstone-slow hit where=think|no-run|run dist= hits-left= (once per 3s per bot; where=run: the
+-- slowed bot walks home from a Tombstone it can't kill, hits-left=-1).
 local function LogTombstoneSlowHit(where, dist, hitsLeft)
 	if DotaTime() < (bot._tombstoneSlowLogAt or -999) then
 		return
@@ -1345,7 +1346,10 @@ function ThinkGeneralRoaming()
 		bot:Action_MoveToLocation(Fu.GetTeamFountain())
 		return true
 	end
-	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+	-- The zombies' Deathlust slow is modifier_undying_tombstone_zombie_deathstrike_slow_counter (abilities_english.txt
+	-- DOTA_Tooltip_modifier_undying_tombstone_zombie_deathstrike_slow_counter "Deathlust Slow"; the modifier lists of
+	-- game logs show only that name). The old name without _counter never matched, so these rules never ran (#546).
+	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow_counter") then
 		-- #185: a Tombstone within 400 that dies in 3 hits or fewer: kill it (it stops the zombies) instead of
 		-- running to the fountain slowed.
 		local tombstone, dist, hitsLeft = SpecialUnits.TombstoneToHitWhenSlowed(bot)
@@ -2007,7 +2011,8 @@ function ConsiderGeneralRoamingInConditions()
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
-		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+		-- Deathlust slow: the _counter name (see ThinkGeneralRoaming).
+		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow_counter") then
 			lastTombstoneSlowTime = DotaTime()
 			-- #185: no run while a nearly dead Tombstone is within 400 (team roam's Tombstone rule hits it).
 			local slowTombstone, slowDist, slowHits = SpecialUnits.TombstoneToHitWhenSlowed(bot)
@@ -2022,8 +2027,11 @@ function ConsiderGeneralRoamingInConditions()
 					hpRatio < 0.8
 					and (Fu.IsValid(tombstone) and GetUnitToUnitDistance(tombstone, bot) < 1200 or DotaTime() - lastTombstoneSlowTime < 3)
 					and Fu.IsValidHero(nearbyEnemies[1])
-					and Fu.GetHP(nearbyEnemies) > 0.35
+					and Fu.GetHP(nearbyEnemies[1]) > 0.35
 				then
+					-- #385: live since IsUnitWithName is a real name test (it was true for every target, so this never
+					-- ran; and GetHP read the list, not the hero, so it was 0).
+					LogTombstoneSlowHit("run", tombstone ~= nil and GetUnitToUnitDistance(bot, tombstone) or -1, -1)
 					bot._outpostWhy = "tombstone"
 					return BOT_ACTION_DESIRE_HIGH * 1.2
 				end
