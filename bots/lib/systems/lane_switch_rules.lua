@@ -232,9 +232,18 @@ end
 -- `towerHp=2500 groupDps=0 holdFall=- checkFall=3.5-4.3 act=finish-here`, nobody hit it, Puck's own read 3 s later was
 -- `groupDps=29 fallSecs=84.5`; t=2965 Earthshaker at dist=5488, `checkFall=8.0`, while the window withdrew).
 -- STAY_FALL_SECONDS is a choice (about the walk to a neighbouring T3), not game data.
+-- The hold's read counts every bot near the tower at its full hit rate, so a tower nobody hit read 8.7-9.3 s (headless
+-- game 307, build 2a21de7: t=1884 Sniper, Techies and Invoker at badguys_tower3_mid `towerHp=2500 holdFall=8.7-9.3
+-- real5s=-`, all out of reach, 6 s into a window-end walk; t=3063 at badguys_tower4 `towerHp=2600 holdFall=8.7`). So
+-- the tower must be hit already: hpRatio (its HP share) under STAY_DAMAGED_HP or real5s (its measured loss over 5 s)
+-- above 0. STAY_DAMAGED_HP is a choice.
 LaneSwitchRules.STAY_FALL_SECONDS = 10
+LaneSwitchRules.STAY_DAMAGED_HP = 0.9
 function LaneSwitchRules.StayHere(s)
 	if not s.damageOk or s.holdFallSecs == nil or s.holdFallSecs > LaneSwitchRules.STAY_FALL_SECONDS then
+		return false
+	end
+	if (s.hpRatio or 1) >= LaneSwitchRules.STAY_DAMAGED_HP and (s.real5s or 0) <= 0 then
 		return false
 	end
 	return s.arriveSecs == nil or s.arriveSecs <= s.holdFallSecs
@@ -247,6 +256,20 @@ end
 -- the tower has the Glyph the stay waits it out out of reach and the count starts again after it. s: glyph,
 -- inReachSecs (nil: not in reach), real5s (nil: under 2 s of samples). Returns "glyph-wait", "no-real-damage" (the
 -- stay ends; no stay at that tower for STAY_END_SECONDS) or "stay". Choices, not game data.
+-- A lane the hg-many hold caps (hg_many.lua: up their high ground against four or five living only when far ahead)
+-- does not gate the other lanes as the team's lane or the lock (headless game 307, build 2a21de7, t=3060-3086: the lock
+-- on lane 2 capped at 0.15, `lock-capped lane=2 why=cap src=hg-many hgMode=hold`, `hg-many ok=false lane=2 t3=up` and
+-- `ok=true lane=3 t3=down`; three bots on lane 3 got `push-gate lane=3 why=not-team-lane` / `lock-other-lane
+-- was=0.58` and nobody pushed for about 20 s). s: heldAt (the last time the cap held that lane, nil: never), now,
+-- otherAllowed (hg-many lets this lane go). True: that lane does not gate this one.
+LaneSwitchRules.HG_MANY_HELD_FRESH = 2
+function LaneSwitchRules.HgManyFrees(s)
+	if s.heldAt == nil or s.now == nil or s.now < s.heldAt then
+		return false
+	end
+	return s.now - s.heldAt <= LaneSwitchRules.HG_MANY_HELD_FRESH and s.otherAllowed == true
+end
+
 LaneSwitchRules.STAY_REAL_AFTER = 3
 LaneSwitchRules.STAY_END_SECONDS = 10
 function LaneSwitchRules.StayReal(s)

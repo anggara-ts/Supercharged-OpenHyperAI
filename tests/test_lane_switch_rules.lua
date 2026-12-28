@@ -435,7 +435,7 @@ T.test("lane switch: no switch away from a tower the group is finishing (headles
 		hpShare = 0.6,
 	})
 	T.ok(ok)
-	T.ok(R.StayHere({ holdFallSecs = 2413 / 367, damageOk = ok, checkFallSecs = checkFall }), "6.6 s: stay and hit it")
+	T.ok(R.StayHere({ holdFallSecs = 2413 / 367, damageOk = ok, real5s = 87 }), "6.6 s: stay and hit it")
 	T.ok(not R.StayHere({ holdFallSecs = nil, damageOk = ok }), "no hits yet: not on the check's 4.6 s (game 303)")
 	T.ok(not R.StayHere({ holdFallSecs = 12, damageOk = ok, checkFallSecs = checkFall }), "12 s: the switch as before")
 	T.ok(not R.StayHere({ holdFallSecs = 6.6, damageOk = false }), "too much tower damage: as before")
@@ -456,9 +456,15 @@ T.test("lane switch: finish-here only on the hold's own hit read (headless game 
 	end
 	T.ok(not R.StayHere({ holdFallSecs = 2500 / 29.6, damageOk = true }), "Puck's later 84.5 s: the switch as before")
 	-- A bot that gets there before the tower falls stays; reach 868, a 300 move speed.
-	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = 0 }), "in reach")
-	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (2011 - 868) / 300 }), "3.8 s walk")
-	T.ok(not R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (5488 - 868) / 300 }), "15.4 s walk")
+	T.ok(R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = 0, hpRatio = 0.76 }), "in reach")
+	T.ok(
+		R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (2011 - 868) / 300, hpRatio = 0.76 }),
+		"3.8 s walk"
+	)
+	T.ok(
+		not R.StayHere({ holdFallSecs = 6.6, damageOk = true, arriveSecs = (5488 - 868) / 300, hpRatio = 0.76 }),
+		"15.4 s walk"
+	)
 end)
 
 -- Headless game 304 (build 46143ff) t=2338-2345: `act=finish-here holdFall=3.7-6.7` at the Radiant mid T3 (towerHp
@@ -469,7 +475,10 @@ T.test("lane switch: the stay comes before the out / hold band (headless game 30
 	local R = rules()
 	-- The bots in reach (arrive 0) on the hold's reads: they stay and hit the tower.
 	for _, holdFall in ipairs({ 3.7, 4.2, 6.2, 6.7, 10.0, 7.0 }) do
-		T.ok(R.StayHere({ holdFallSecs = holdFall, damageOk = true, arriveSecs = 0 }), "in reach: " .. holdFall)
+		T.ok(
+			R.StayHere({ holdFallSecs = holdFall, damageOk = true, arriveSecs = 0, hpRatio = 1896 / 2500 }),
+			"in reach: " .. holdFall
+		)
 	end
 	-- Push.TowerNoCreepHoldThink asks Push.NoCreepStayHere before Push.TowerHoldBand, and the band only without a stay.
 	local src = T.read("bots/lib/systems/push.lua")
@@ -522,6 +531,71 @@ T.test("no-creep hold: leaves #615's open-lane target to the push (headless game
 	T.ok(P.OpenLaneTargetIs(nil, 1, "t3top"))
 	T.ok(not P.OpenLaneTargetIs(nil, 2, "t3top"))
 	P.OpenLane = saved
+end)
+
+-- Headless game 307 (build 2a21de7): finish-here on towers nobody hit. t=1884 Sniper, Techies and Invoker at
+-- badguys_tower3_mid (`towerHp=2500 holdFall=8.7-9.3 real5s=-`, arrive 0.7-2.1, 6 s into a window-end walk); t=3063
+-- Techies, Wisp and Sniper at badguys_tower4 (`towerHp=2600 holdFall=8.7`, nobody hitting).
+T.test("lane switch: no stay at a tower nobody hit, in a walk home or at an unsafe T4 (headless game 307)", function()
+	local R = rules()
+	for _, holdFall in ipairs({ 9.3, 8.7 }) do
+		T.ok(not R.StayHere({ holdFallSecs = holdFall, damageOk = true, arriveSecs = 0.7, hpRatio = 1 }), "full HP")
+	end
+	T.ok(not R.StayHere({ holdFallSecs = 8.7, damageOk = true, arriveSecs = 0.6, hpRatio = 1, real5s = 0 }), "no loss")
+	T.ok(
+		R.StayHere({ holdFallSecs = 8.7, damageOk = true, arriveSecs = 0.6, hpRatio = 1, real5s = 87 }),
+		"hits landing"
+	)
+	T.ok(R.StayHere({ holdFallSecs = 8.7, damageOk = true, arriveSecs = 0.6, hpRatio = 0.89 }), "already hit")
+	T.stub.reset({ hero = "npc_dota_hero_sniper", time = 1884 })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	T.ok(P.WindowEndWalkOn({ _windowEndWithdraw = { active = true, at = 1883.5 } }, 1884), "window-end walk")
+	T.ok(P.WindowEndWalkOn({ _farmWithdrawUntil = 1885 }, 1884), "the farm withdraw walk")
+	T.ok(not P.WindowEndWalkOn({ _windowEndWithdraw = { active = true, at = 1880 } }, 1884), "an old stamp")
+	-- The T4: #615's FinishT4 decides when its read and rule are there.
+	local t4 = {
+		GetUnitName = function()
+			return "npc_dota_badguys_tower4"
+		end,
+	}
+	local savedLane, savedRead = P.OpenLane, P.OpenLaneFinishT4Read
+	P.OpenLane, P.OpenLaneFinishT4Read = nil, nil
+	T.ok(P.StayT4Safe(t4), "without #615: StayHere alone")
+	P.OpenLane = {
+		Rules = {
+			FinishT4 = function(read)
+				return (read.hitting or 0) >= 1 and (read.allies or 0) >= 2
+			end,
+		},
+	}
+	P.OpenLaneFinishT4Read = function()
+		return { tower = "badguys_tower4", hp = 2600, allies = 3, hitting = 0 }
+	end
+	T.ok(not P.StayT4Safe(t4), "nobody hitting the T4 (t=3063)")
+	P.OpenLaneFinishT4Read = function()
+		return { tower = "badguys_tower4", hp = 900, allies = 3, hitting = 2 }
+	end
+	T.ok(P.StayT4Safe(t4), "the group finishes it")
+	P.OpenLaneFinishT4Read = function()
+		return nil
+	end
+	T.ok(not P.StayT4Safe(t4), "no T4 being hit")
+	P.OpenLane, P.OpenLaneFinishT4Read = savedLane, savedRead
+end)
+
+-- Headless game 307 t=3060-3086: the lock on lane 2 capped by hg-many (`lock-capped lane=2 why=cap src=hg-many
+-- hgMode=hold` at t=3066, `hg-many ok=false lane=2 t3=up`, `ok=true lane=3 t3=down` at t=3065) gated lane 3 (`push-gate
+-- lane=3 why=not-team-lane` / `lock-other-lane was=0.58`); nobody pushed for about 20 s.
+T.test("lane switch: a lane the hg-many hold caps does not gate an allowed lane (headless game 307 t=3066)", function()
+	local R = rules()
+	T.ok(R.HgManyFrees({ heldAt = 3066, now = 3066.5, otherAllowed = true }), "lane 3 goes")
+	T.ok(not R.HgManyFrees({ heldAt = 3066, now = 3066.5, otherAllowed = false }), "lane 3 held too: as before")
+	T.ok(not R.HgManyFrees({ heldAt = 3060, now = 3066, otherAllowed = true }), "an old hold")
+	T.ok(not R.HgManyFrees({ heldAt = nil, now = 3066, otherAllowed = true }), "no hold")
+	local src = T.read("bots/lib/systems/push.lua")
+	T.ok(src:find('CapPush(0.15, "hg-many")\n\t\tPush.NoteHgManyHold(team, lane)', 1, true) ~= nil, "the cap stamps")
+	T.ok(src:find('Push.HgManyFreesLane(team, teamPushLane, lane, "team")', 1, true) ~= nil, "the team lane")
+	T.ok(src:find('Push.HgManyFreesLane(team, lockedPushLane, lane, "lock")', 1, true) ~= nil, "the lock")
 end)
 
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()

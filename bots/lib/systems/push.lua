@@ -3543,6 +3543,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	if manyHold then
 		hgMode = "hold"
 		CapPush(0.15, "hg-many")
+		Push.NoteHgManyHold(team, lane)
 	elseif isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
 			team = team,
@@ -3714,7 +3715,9 @@ function Push.GetPushDesireHelper(bot, lane)
 			teamPushLane = advDesire ~= nil and WindowLane(bot, lane, adv) or Push.WhichLaneToPush(bot, lane)
 		end
 	end
+	-- A team lane the hg-many hold caps does not gate this lane (Push.HgManyFreesLane, headless game 307 t=3066).
 	local isTeamPushLane = teamPushLane == lane
+		or advDesire == nil and teamPushLane ~= nil and Push.HgManyFreesLane(team, teamPushLane, lane, "team")
 	local hasHumanEnemy = Fu.Utils.IsHumanPlayerInTeam(GetOpposingTeam())
 	if hasHumanEnemy then
 		-- The lane's building has to exist, not be seen or attackable (#12, game 087: Fu.IsValidBuilding rejects a
@@ -4024,6 +4027,15 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 		-- A lock on another lane does not gate the fresh switch's lane while it is the team's (Push.LockFollowSwitch).
 		if lockedPushLane ~= nil and Push.LockFollowSwitch(bot, lockedPushLane, teamPushLane) then
+			lockedPushLane = nil
+		end
+		-- Nor a lock on a lane the hg-many hold caps (Push.HgManyFreesLane, headless game 307 t=3066).
+		if
+			lockedPushLane ~= nil
+			and lockedPushLane ~= lane
+			and advDesire == nil
+			and Push.HgManyFreesLane(team, lockedPushLane, lane, "lock")
+		then
 			lockedPushLane = nil
 		end
 		if lockedPushLane ~= nil and DotaTime() < lockedPushLaneUntil then
@@ -10373,6 +10385,11 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 	if ended ~= nil and ended.tower == tower and now < ended.untilAt then
 		return nil
 	end
+	-- Not while this bot's window-end walk home runs (headless game 307 t=1884).
+	if Push.WindowEndWalkOn(bot, now) then
+		return nil
+	end
+	local real5s = Push.TowerRealDamage5s(tower)
 	local speed = bot:GetCurrentMovementSpeed()
 	local arriveSecs = math.max(0, GetUnitToUnitDistance(bot, tower) - TowerReach(bot, tower))
 		/ ((speed ~= nil and speed > 0) and speed or 300)
@@ -10382,7 +10399,9 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 			holdFallSecs = holdFallSecs,
 			damageOk = damageOk,
 			arriveSecs = arriveSecs,
-		})
+			hpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
+			real5s = real5s,
+		}) or not Push.StayT4Safe(tower)
 	then
 		bot._stayReach = nil
 		return nil
@@ -10395,7 +10414,6 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 		inReach = { tower = tower, since = now }
 	end
 	bot._stayReach = inReach
-	local real5s = Push.TowerRealDamage5s(tower)
 	local realAct = Push.LaneSwitchRules.StayReal({
 		glyph = tower:HasModifier("modifier_fountain_glyph"),
 		inReachSecs = inReach ~= nil and now - inReach.since or nil,
@@ -10431,6 +10449,35 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
 			math.floor((damage.hpShare or 0) * (damage.health or 0))
 		)
+end
+-- This bot's window-end walk home runs: push.lua's window-end withdraw (bot._windowEndWithdraw, active within the last
+-- second, as FarmMode.WindowEndWalkStarting) or the farm mode's withdraw walk (bot._farmWithdrawUntil).
+function Push.WindowEndWalkOn(bot, now)
+	local windowEnd = bot._windowEndWithdraw
+	if windowEnd ~= nil and windowEnd.active == true and now - (windowEnd.at or -999) <= 1 then
+		return true
+	end
+	return (bot._farmWithdrawUntil or -1) > now
+end
+-- A stay at an enemy T4 only where #615's finishing-T4 rule (OpenLaneRules.FinishT4: "if the group can bring t4 down
+-- safely, then continue before switching", maintainer 2026-12-28) says the group finishes it: headless game 307 t=3063
+-- stayed at badguys_tower4 `towerHp=2600` with nobody hitting. Its read (Push.OpenLaneFinishT4Read) and rule come
+-- with #615; without them a T4 is decided by LaneSwitchRules.StayHere alone. Not a T4: true.
+function Push.StayT4Safe(tower)
+	if not PushRules.IsT4Name(tower:GetUnitName()) then
+		return true
+	end
+	local openLane = Push.OpenLane
+	local rules = openLane ~= nil and openLane.Rules or nil
+	if Push.OpenLaneFinishT4Read == nil or rules == nil or rules.FinishT4 == nil then
+		return true
+	end
+	local ok, read = pcall(Push.OpenLaneFinishT4Read)
+	if not ok or read == nil or read.tower ~= (string.gsub(tower:GetUnitName(), "npc_dota_", "")) then
+		return false
+	end
+	local okRule, finishing = pcall(rules.FinishT4, read)
+	return okRule and finishing == true
 end
 -- The high-ground no-creep hold at a T3 while the base is the push's (LaneSwitchRules.BaseBlock; headless game 296
 -- t=3739-3743): no lane switch, no creep wait and no walk off the high ground. The bot hits the base target (its
@@ -10922,6 +10969,51 @@ end
 -- Does a push lock on lane `locked` give way to the team's fresh switch (headless game 291 t=2566: `push-gate lane=2
 -- why=lock-other-lane` at age 20)? Yes while the switch's lane is the team's push lane (teamLane) and the lock is on
 -- another one. Line (once per record per team): [SHy-PUSH] lock-follow lane= was= by=
+-- The hg-many hold (hg_many.lua) capped this team's push on a lane: stamped by the gate's cap, read by
+-- Push.HgManyFreesLane. [team][lane] = DotaTime().
+Push.hgManyHeldAt = {}
+function Push.NoteHgManyHold(team, lane)
+	Push.hgManyHeldAt[team] = Push.hgManyHeldAt[team] or {}
+	Push.hgManyHeldAt[team][lane] = DotaTime()
+end
+-- heldLane (the team's lane or the lock) is capped by the hg-many hold and hg-many lets `lane` go, so heldLane does not
+-- gate it (LaneSwitchRules.HgManyFrees). HgMany.Allows is asked only with a fresh hold. gate: "team" | "lock", for the
+-- line [SHy-PUSH] hg-many-free gate= held= lane= (once per 5 s per team and gate).
+function Push.HgManyFreesLane(team, heldLane, lane, gate)
+	if heldLane == lane then
+		return false
+	end
+	local held = Push.hgManyHeldAt[team]
+	local heldAt = held ~= nil and held[heldLane] or nil
+	local now = DotaTime()
+	if heldAt == nil or now - heldAt > Push.LaneSwitchRules.HG_MANY_HELD_FRESH then
+		return false
+	end
+	local frees = Push.LaneSwitchRules.HgManyFrees({
+		heldAt = heldAt,
+		now = now,
+		otherAllowed = HgMany.Allows(team, lane, "gate"),
+	})
+	if frees then
+		Push.hgManyFreeLogAt = Push.hgManyFreeLogAt or {}
+		local key = team .. gate
+		if now - (Push.hgManyFreeLogAt[key] or -999) >= 5 then
+			Push.hgManyFreeLogAt[key] = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hg-many-free gate=%s held=%d lane=%d",
+					now,
+					team == TEAM_RADIANT and "radiant" or "dire",
+					gate,
+					heldLane,
+					lane
+				)
+			)
+		end
+	end
+	return frees
+end
 function Push.LockFollowSwitch(bot, locked, teamLane)
 	local switchLane = Push.LaneSwitchTeamLane()
 	if switchLane == nil or teamLane ~= switchLane or locked == switchLane then
