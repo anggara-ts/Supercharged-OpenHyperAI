@@ -45,6 +45,9 @@ end
 local ItemPurchase = {}
 -- How often the think's logic runs (#52): a field, so this chunk gets no new local.
 ItemPurchase.Rules = require(GetScriptDirectory() .. "/lib/systems/purchase_rules")
+-- #116: the Madstone estimate the bundle watcher (LogMadstone) feeds; fields, no new chunk locals.
+ItemPurchase.Madstone = require(GetScriptDirectory() .. "/lib/systems/madstone")
+ItemPurchase.MadstoneRules = require(GetScriptDirectory() .. "/lib/systems/madstone_rules")
 
 -- Seconds until this bot's buyback is ready (PurchaseRules.BuybackCooldownLeft: the engine value is a ready-at game
 -- time). [SHy-BUY] buyback-cd prints once per new engine value so a game shows the reading.
@@ -686,8 +689,15 @@ end
 -- the game files). The reward drops as item_madstone_bundle (scripts/npc/items.txt: AutoPickup 1, ItemCastOnPickup
 -- 1, die_time 20). Whether bots collect it is not known, so every bundle that comes within 1200 of the bot is
 -- logged when seen and when gone (fate=expired when it lay the full 20 s, else taken; minDist = how close the bot
--- came), and a bot without a neutral item says so every 2 min. No bundle line at all means the bundles are not in
--- GetDroppedItemList. Until 30:00 only (tier 3).
+-- came), and a bot without a neutral item says so every 2 min (until 30:00). No bundle line at all means the bundles
+-- are not in GetDroppedItemList.
+-- Game 242 (#116): the watcher feeds the bot's Madstone estimate (bots/lib/systems/madstone.lua), so it runs all game
+-- (tier 3 opens at 30:00, tier 4 at 50:00). A bundle this bot took (MadstoneRules.TakenBySelf: nearest, and close
+-- enough) counts for the camp nearest it (madstone-est why=bundle), and own= counts the same bundles. A bundle can
+-- leave the list for a scan and come back (one at -3842,4767 left it three times in 20 s and was counted own=3): a
+-- bundle at a spot already seen keeps its first sighting until its die_time is over, and coming back prints
+-- madstone-bundle back and takes its count back (taken / own and the estimate). After the scan the estimate reads the
+-- neutral slot (Madstone.OnScan), so a craft is settled after the bundle that paid for it.
 -- Games 063-067: no bundle came near any bot before 10:56 (one at 3:41 in game 064, a camp killed from the lane),
 -- because farm mode stays off while the laning phase lasts (mode_laning_generic.lua, up to 10:00). Who took each
 -- bundle was still unknown (every bot near it printed fate=taken), so the gone line names the hero nearest the
@@ -718,10 +728,12 @@ local function NearestHeroTo(location)
 end
 local function LogMadstone(neutralName)
 	local now = DotaTime()
-	if now < 0 or now > MADSTONE_LOG_UNTIL or now < madstoneNextScan then
+	if now < 0 or now < madstoneNextScan then
 		return
 	end
 	madstoneNextScan = now + 1
+	local Madstone, MadstoneRules = ItemPurchase.Madstone, ItemPurchase.MadstoneRules
+	local dieTime = Madstone.BUNDLE_DIE_TIME
 	local heroName = (string.gsub(botName, "npc_dota_hero_", ""))
 	local bundles = bot._madstoneBundles or {}
 	bot._madstoneBundles = bundles
@@ -741,8 +753,33 @@ local function LogMadstone(neutralName)
 			local dist = GetUnitToLocationDistance(bot, drop.location)
 			local entry = bundles[key]
 			if entry == nil then
-				entry = { firstAt = now, minDist = dist, logged = false }
+				entry = { firstAt = now, minDist = dist, logged = false, x = drop.location.x, y = drop.location.y }
 				bundles[key] = entry
+			elseif entry.goneAt ~= nil then
+				-- Back after a scan without it: the same bundle (first sighting kept), so it was not taken.
+				entry.goneAt = nil
+				if entry.fate ~= nil then
+					stats[entry.fate] = stats[entry.fate] - 1
+					if entry.own then
+						stats.own = stats.own - 1
+					end
+					print(
+						string.format(
+							"[SHy-NEUTRAL] t=%.0f %s madstone-bundle back at=%s age=%.0f was=%s own=%d counted=%d",
+							now,
+							heroName,
+							key,
+							now - entry.firstAt,
+							entry.fate,
+							stats.own,
+							entry.credit or 0
+						)
+					)
+				end
+				if entry.credit ~= nil then
+					Madstone.OnBundleBack(bot, entry.credit, entry.creditAt)
+				end
+				entry.fate, entry.own, entry.credit, entry.creditAt = nil, nil, nil, nil
 			end
 			present[key] = true
 			entry.minDist = math.min(entry.minDist, dist)
@@ -767,15 +804,19 @@ local function LogMadstone(neutralName)
 		end
 	end
 	for key, entry in pairs(bundles) do
-		if not present[key] then
-			bundles[key] = nil
+		if not present[key] and entry.goneAt == nil then
+			entry.goneAt = now
 			if entry.logged then
 				local age = now - entry.firstAt
-				local fate = age >= 19 and "expired" or "taken"
+				local fate = MadstoneRules.BundleFate(age, dieTime)
+				entry.fate = fate
 				stats[fate] = stats[fate] + 1
-				if fate == "taken" and entry.bySelf then
+				-- own= counts what the estimate counts: this bot nearest, close enough to have taken it.
+				local mine = MadstoneRules.TakenBySelf(fate, entry.bySelf, entry.byDist)
+				if mine then
 					stats.own = stats.own + 1
 					stats.lastOwnAt = now
+					entry.own = true
 				end
 				print(
 					string.format(
@@ -791,10 +832,18 @@ local function LogMadstone(neutralName)
 						stats.own
 					)
 				)
+				if mine then
+					entry.credit = Madstone.OnBundle(bot, entry.x, entry.y)
+					entry.creditAt = now
+				end
 			end
+		elseif not present[key] and now - entry.firstAt > dieTime + 5 then
+			-- Gone and past its die_time: it cannot come back.
+			bundles[key] = nil
 		end
 	end
-	if neutralName == "none" and now >= stats.nextSummary then
+	Madstone.OnScan(bot)
+	if neutralName == "none" and now <= MADSTONE_LOG_UNTIL and now >= stats.nextSummary then
 		stats.nextSummary = now + 120
 		print(
 			string.format(
