@@ -9,16 +9,19 @@
 -- The buyer is most likely Valve's own bot buying (unverified). A script cannot refuse a buy it never sees, so the
 -- limit is applied after the resume:
 --   1. PauseDiff (pause_diff.lua) keeps the items and gold from before the pause (bot._pauseDiffPending.before).
---   2. For WINDOW seconds after the resume, each new item that the pause's gold drop pays for is judged once by
---      PauseRebuyRules.Verdict (no second Boots, no starting item after the laning stage, no second TP).
+--   2. While some of the pause's spend is not matched by an item (at most WINDOW_MAX s after the resume: the courier
+--      may carry the items a while), each new item that the spend pays for is judged once by PauseRebuyRules.Verdict
+--      (no second Boots, no starting item after the laning stage, no second TP). Items that come with a fresh gold drop
+--      between two thinks are the script's own buys and are left alone.
 --   3. A refused item is sold: from the stash at once (whether a stash sale works away from a shop is unverified; the
---      result line says), from the bag or backpack at the next shop visit.
+--      result line says), from the backpack or bag at the next shop visit. A copy on the courier is waited for.
 -- Logs ([SHy-BUY]):
 --   pause-state   the first purchase think after a pause: the buy list before -> now (list length, the item and the
 --                 part being bought, parts left), gold before -> now and the gold the pause spent.
---   pause-rebuy   each new item the pause paid for: verdict=keep|sell why= cost=.
---   pause-refund  each refused item: sold (gold before -> after) | failed (where, fountain distance) | gone (used or
---                 sold by another rule) | gave-up.
+--   pause-rebuy   each new item the pause paid for: verdict=keep|sell why= cost=; own-buy (a script buy, left alone).
+--                 The pause's gold that no item is found for is #154's line (pause-spend unseen=), not printed here.
+--   pause-refund  each refused item: sold (gold before -> after) | failed (where, moved=yes when the courier took it,
+--                 fountain distance) | gave-up.
 local PauseDiff = require(GetScriptDirectory() .. "/lib/systems/pause_diff")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy_rules")
 local PauseRebuy = {}
@@ -120,6 +123,7 @@ local function Start(bot, pending)
 		budget = (before.gold or 0) - gold + Rules.GOLD_SLACK,
 		judged = {},
 		queue = old ~= nil and old.queue or {},
+		lastGold = gold,
 	}
 	local p = bot._pauseRebuyPlan or {}
 	Log(
@@ -140,8 +144,8 @@ local function Start(bot, pending)
 	)
 end
 
--- New items the pause paid for, each copy judged once.
-local function Judge(bot, state, now)
+-- New items the pause paid for, each copy judged once. gold: the bot's gold now (before this think's buys).
+local function Judge(bot, state, now, gold)
 	local added = PauseDiff.Changes(state.before.items, ItemNames(bot))
 	local fresh = {}
 	local seen = {}
@@ -154,6 +158,14 @@ local function Judge(bot, state, now)
 	if #fresh == 0 then
 		return
 	end
+	-- The script bought something in the last think (the gold dropped): what is new now is its buy.
+	if state.lastGold - gold >= Rules.FRESH_DROP then
+		for _, short in ipairs(fresh) do
+			state.judged[short] = (state.judged[short] or 0) + 1
+			Log(bot, "pause-rebuy %s verdict=keep why=own-buy gold=%d->%d", short, state.lastGold, gold)
+		end
+		return
+	end
 	local paid, left = Rules.Paid(fresh, state.budget, function(short)
 		return GetItemCost("item_" .. short)
 	end)
@@ -163,8 +175,12 @@ local function Judge(bot, state, now)
 		state.judged[buy.name] = (state.judged[buy.name] or 0) + 1
 		local name = "item_" .. buy.name
 		needs = needs or PlanNeeds(bot)
-		local verdict, why =
-			Rules.Verdict(name, { held = state.held, laning = bot.isInLanePhase == true, planNeeds = needs })
+		local verdict, why = Rules.Verdict(name, {
+			held = state.held,
+			laning = bot.isInLanePhase == true,
+			planNeeds = needs,
+			level = bot:GetLevel(),
+		})
 		Log(
 			bot,
 			"pause-rebuy %s verdict=%s why=%s cost=%d held=%d laning=%s",
@@ -176,7 +192,8 @@ local function Judge(bot, state, now)
 			tostring(bot.isInLanePhase == true)
 		)
 		if verdict == "sell" then
-			state.queue[#state.queue + 1] = { name = name, why = why, at = now, count = CountItem(bot, name) }
+			state.queue[#state.queue + 1] =
+				{ name = name, why = why, at = now, count = CountItem(bot, name), cost = buy.cost }
 		end
 	end
 end
@@ -187,8 +204,9 @@ local function AtShop(bot)
 	return (fountain >= 0 and fountain <= 500) or (secret >= 0 and secret <= 200) or (side >= 0 and side <= 200)
 end
 
--- The slot to sell from: the stash (9-14) first, anywhere unless a stash sale failed before; the bag and backpack
--- (0-8) only at a shop. The TP slot (15) is the TP that is kept.
+-- The slot to sell from: the stash (9-14) first, anywhere unless a stash sale failed before; then, only at a shop, the
+-- backpack before the main slots (8 down to 0), so the pair in use stays and the copy goes. The TP slot (15) is the TP
+-- that is kept.
 local function SellSlot(bot, entry, atShop)
 	if atShop or not entry.stashFailed then
 		for slot = 9, 14 do
@@ -199,7 +217,7 @@ local function SellSlot(bot, entry, atShop)
 		end
 	end
 	if atShop then
-		for slot = 0, 8 do
+		for slot = 8, 0, -1 do
 			local item = bot:GetItemInSlot(slot)
 			if item ~= nil and not item:IsNull() and item:GetName() == entry.name then
 				return slot, item
@@ -218,16 +236,18 @@ local function Sell(bot, state, now)
 		if try ~= nil then
 			if now - try.at >= 1 then
 				entry.try = nil
-				if count < try.count then
+				local where = try.slot >= 9 and "stash" or "bag"
+				if Rules.Sold(try.count, count, try.gold, bot:GetGold(), entry.cost) then
 					Log(
 						bot,
-						"pause-refund sold %s why=%s slot=%d where=%s gold=%d->%d",
+						"pause-refund sold %s why=%s slot=%d where=%s gold=%d->%d cost=%d",
 						Short(entry.name),
 						entry.why,
 						try.slot,
-						try.slot >= 9 and "stash" or "bag",
+						where,
 						try.gold,
-						bot:GetGold()
+						bot:GetGold(),
+						entry.cost
 					)
 					table.remove(state.queue, i)
 				else
@@ -237,32 +257,30 @@ local function Sell(bot, state, now)
 					end
 					Log(
 						bot,
-						"pause-refund failed %s why=%s slot=%d where=%s fountain=%d",
+						"pause-refund failed %s why=%s slot=%d where=%s moved=%s fountain=%d",
 						Short(entry.name),
 						entry.why,
 						try.slot,
-						try.slot >= 9 and "stash" or "bag",
+						where,
+						count < try.count and "yes" or "no",
 						math.floor(bot:DistanceFromFountain())
 					)
 				end
 			end
-		elseif count < entry.count then
-			Log(bot, "pause-refund gone %s why=%s held=%d->%d", Short(entry.name), entry.why, entry.count, count)
-			table.remove(state.queue, i)
 		elseif now - entry.at > Rules.GIVE_UP then
-			Log(bot, "pause-refund gave-up %s why=%s held=%d", Short(entry.name), entry.why, count)
+			Log(bot, "pause-refund gave-up %s why=%s held=%d of=%d", Short(entry.name), entry.why, count, entry.count)
 			table.remove(state.queue, i)
-		elseif now >= (entry.retryAt or -999) then
+		elseif count >= entry.count and now >= (entry.retryAt or -999) then
+			-- Fewer copies than when it was judged: the copy is on the courier (or was used); wait for it.
 			if atShop == nil then
 				atShop = AtShop(bot)
 			end
 			local slot, item = SellSlot(bot, entry, atShop)
 			if slot ~= nil then
-				entry.count = count
 				entry.try = { at = now, count = count, gold = bot:GetGold(), slot = slot }
 				bot:ActionImmediate_SellItem(item)
 				-- SellMarkedItems waits a second (its own 1 s timer), so it does not sell a second copy of the same
-				-- item in this think (a spare pair of Boots is also on its list in #154).
+				-- item in this think (#154 also sells a spare pair of Boots).
 				bot._sellMarkAt = now
 				return
 			end
@@ -270,11 +288,7 @@ local function Sell(bot, state, now)
 	end
 end
 
--- Call once per purchase think, right after PauseDiff.Watch (it sets bot._pauseDiffPending on the resume).
-function PauseRebuy.Tick(bot)
-	if bot == nil or not bot:IsHero() or bot:IsIllusion() then
-		return
-	end
+local function Run(bot)
 	local pending = bot._pauseDiffPending
 	if pending ~= nil and pending ~= bot._pauseRebuySeen and pending.before ~= nil then
 		bot._pauseRebuySeen = pending
@@ -285,13 +299,29 @@ function PauseRebuy.Tick(bot)
 		return
 	end
 	local now = DotaTime()
-	local judging = now <= state.resumeAt + Rules.WINDOW
+	local gold = bot:GetGold()
+	local judging = Rules.Judging(now, state.resumeAt, state.budget)
 	if judging then
-		Judge(bot, state, now)
+		Judge(bot, state, now, gold)
+		judging = Rules.Judging(now, state.resumeAt, state.budget)
 	end
+	state.lastGold = gold
 	Sell(bot, state, now)
 	if not judging and #state.queue == 0 then
 		bot._pauseRebuy = nil
+	end
+end
+
+-- Call once per purchase think, right after PauseDiff.Watch (it sets bot._pauseDiffPending on the resume). An error
+-- prints once per bot as [SHy-ERROR] (the caller's pcall would hide it).
+function PauseRebuy.Tick(bot)
+	if bot == nil or not bot:IsHero() or bot:IsIllusion() then
+		return
+	end
+	local ok, err = pcall(Run, bot)
+	if not ok and not bot._pauseRebuyErr then
+		bot._pauseRebuyErr = true
+		pcall(print, string.format("[SHy-ERROR] t=%.1f %s pause-rebuy: %s", DotaTime(), HeroName(bot), tostring(err)))
 	end
 end
 

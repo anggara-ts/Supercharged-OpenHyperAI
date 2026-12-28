@@ -38,16 +38,25 @@ Rules.STARTING = {
 -- A pause buy's gold drop may fall a little short of its cost (passive income between the last think before the pause
 -- and the first one after it). Small, so a courier delivery (no gold spent) is not read as a buy.
 Rules.GOLD_SLACK = 30
--- Seconds of game time after the resume in which new items count as the pause's buys (the courier may hold them a
--- moment: game 276, Necrophos' Boots and Tango showed up 3 s after the resume).
-Rules.WINDOW = 15
+-- New items count as the pause's buys for up to WINDOW_MAX seconds of game time after the resume, while at least
+-- MIN_UNMATCHED of the gold the pause spent is not matched by an item yet. The courier may carry them a while: game 276,
+-- Necrophos' Boots and Tango came 3 s after the resume, Sniper's Tango 12 s; games 088-089, 9 to 33 s from take to
+-- arrived.
+Rules.WINDOW_MAX = 60
+Rules.MIN_UNMATCHED = 20
+-- A gold drop of this much between two purchase thinks is a script buy: the new items of that think are the script's.
+Rules.FRESH_DROP = 20
+-- A sale counts as done when the item left and the gold rose by this share of its cost (a sale gives back at least
+-- half; an item the courier took gives nothing).
+Rules.SOLD_SHARE = 0.4
 -- A refused item in the bag waits this long for a shop visit, then it is left alone.
 Rules.GIVE_UP = 180
 -- A sale that did not go through is tried again after this many seconds.
 Rules.RETRY = 30
 
 -- name: the new item ("item_boots"). c.held: item name -> count before the pause. c.laning: the bot is in its laning
--- stage. c.planNeeds: basic item name -> how many the rest of the build is made from. Returns "sell" | "keep", why.
+-- stage. c.planNeeds: basic item name -> how many the rest of the build is made from. c.level: hero level. Returns
+-- "sell" | "keep", why.
 function Rules.Verdict(name, c)
 	c = c or {}
 	local held = c.held or {}
@@ -69,10 +78,12 @@ function Rules.Verdict(name, c)
 		return "sell", "boots-owned"
 	end
 	if name == "item_tpscroll" then
-		if (held.item_tpscroll or 0) > 0 then
+		-- From level 18 the TP restock keeps two (item_purchase_generic.lua: buys while charges <= 1 at level 18+).
+		local keep = (c.level or 0) >= 18 and 2 or 1
+		if (held.item_tpscroll or 0) >= keep then
 			return "sell", "tp-held"
 		end
-		return "keep", "no-tp"
+		return "keep", keep == 2 and "tp-late" or "no-tp"
 	end
 	if Rules.STARTING[name] then
 		if c.laning then
@@ -100,6 +111,18 @@ function Rules.Paid(added, budget, costOf)
 		end
 	end
 	return paid, budget
+end
+
+-- True while new items may still be the pause's buys: within WINDOW_MAX of the resume and some of the pause's spend not
+-- matched yet. budget: what Paid left (unmatched spend + GOLD_SLACK).
+function Rules.Judging(now, resumeAt, budget)
+	return now <= resumeAt + Rules.WINDOW_MAX and (budget or 0) - Rules.GOLD_SLACK >= Rules.MIN_UNMATCHED
+end
+
+-- A sell order went through: one copy fewer and the gold up by SOLD_SHARE of the cost. A copy that left without the
+-- gold (the courier took it) is not sold.
+function Rules.Sold(countBefore, countNow, goldBefore, goldNow, cost)
+	return countNow < countBefore and goldNow - goldBefore >= Rules.SOLD_SHARE * (cost or 0)
 end
 
 return Rules
