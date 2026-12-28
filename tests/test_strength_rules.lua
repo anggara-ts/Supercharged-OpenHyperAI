@@ -569,7 +569,15 @@ T.test("strength push: lane hint for an advantage window and the Aegis window (g
 	state.roshanLane, state.roshanTarget, state.roshanEndAt = 2, t4, 1633
 	T.stub.time = 1680
 	T.eq(S.LaneHint(nil, false), nil, "not an Aegis window: no hint from the ended window")
+	-- #614: a T4 from before Roshan only while the T4 read allows it (OpenLaneRules.T4Target: nobody dead here).
+	T.eq(S.LaneHint(nil, true), nil, "the Aegis window: a refused T4 is no hint")
+	local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	local allowed = OpenLane.T4Allowed
+	OpenLane.T4Allowed = function()
+		return true, "dead-window", { win = { dead = 4, nthLeft = 40, t4Secs = 20 } }
+	end
 	lane, target, why = S.LaneHint(nil, true)
+	OpenLane.T4Allowed = allowed
 	T.eq(lane, 2, "the Aegis window: the lane of the window that ended for the Aegis")
 	T.eq(why, "aegis-strength", "why")
 	T.stub.time = 1633 + S.ROSH_HINT_SECONDS + 1
