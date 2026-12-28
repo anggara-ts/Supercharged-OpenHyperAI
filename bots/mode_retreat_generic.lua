@@ -1049,7 +1049,7 @@ function GetDesireHelper()
 	-- once when most of the caught allies died or the enemy has more heroes alive (spread.lua AfterCastStep,
 	-- [SHy-SPREAD] after-cast act=leave), above the attack mode's 0.95. Headless games 250-307: held out of 44 push
 	-- Echo Slams, Techies died 16 times within 12 s, mostly already in the retreat mode, with no team gain.
-	if DotaTime() < (bot._spreadLeaveUntil or -1) then
+	if bot._spreadLeaveUntil ~= nil and DotaTime() < bot._spreadLeaveUntil then
 		return RetreatTag(147, 0.98)
 	end
 	-- Disarmed in a fight: game 029, 29:25, Mirana, disarmed by Techies' Reactive Tazer, 46% HP,

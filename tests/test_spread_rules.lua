@@ -1380,3 +1380,14 @@ T.test("Roshan take: the held member counts its spell damage only (game 257 t=14
 		T.ok(four.half > five.half, "a longer time to half HP")
 	end
 end)
+
+-- Live game 2026-12-28 (build 3f2b3ab): `DotaTime() < (bot._spreadLeaveUntil or -1)` was true before the horn
+-- (DotaTime() is negative), so every bot sat in the fountain at retreat 0.98 (`[SHy-RETREAT] ... line=147`) until 0:00.
+T.test("after-cast leave: no leave without a set leave time (pre-horn DotaTime is negative)", function()
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(
+		string.find(src, "bot._spreadLeaveUntil ~= nil and DotaTime() < bot._spreadLeaveUntil", 1, true) ~= nil,
+		"nil-guarded"
+	)
+	T.ok(string.find(src, "_spreadLeaveUntil or -1", 1, true) == nil, "no -1 default")
+end)
