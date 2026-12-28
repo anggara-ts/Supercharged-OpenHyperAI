@@ -1200,9 +1200,11 @@ local function attackOrderNow()
 		or (BOT_ACTION_TYPE_ATTACKMOVE ~= nil and action == BOT_ACTION_TYPE_ATTACKMOVE)
 end
 -- Why the Cape's invisibility is gone (diagnosis, #47). Games 258-305: 9 of 102 glimmer holds ended with
--- invisible=false, all why=landed, so the Cape's modifier was still on her while IsInvisible() read false; two had an
--- enemy Dust on her (game 261 t=2034, 286 t=1975), the rest no cause in the log. Checked on the hold's thinks only,
--- printed once per Relocate: when the invisibility goes from on to off, or at the return if it never came.
+-- invisible=false, all why=landed, so the Cape's modifier was still on her while IsInvisible() read false. Leads, none
+-- proven: an enemy Dust within its 1050 radius (game 261 t=2034, 955 away), an enemy line that saw True Sight on her
+-- (305 t=4748 sentry-skip why=true-sight), an enemy Dust in the same second (288 t=2432). Checked on the hold's thinks
+-- only, printed once per Relocate: when the invisibility goes from on to off, or at the return if it never came. The
+-- reveal modifier names are the ones hero_templar_assassin.lua reads (X.MeldRevealed), unverified there too.
 -- Line: [SHy-WISP] glimmer-lost after=hidden|never sinceReturn= cape= truesight= dust= action= ability= hitAgo= mods=.
 local function glimmerLost(state, h, now)
 	if h.lostLogged then
@@ -1218,7 +1220,8 @@ local function glimmerLost(state, h, now)
 	h.lostLogged = true
 	local active = bot:GetCurrentActiveAbility()
 	local mods = {}
-	for i = 0, math.min(bot:NumModifiers(), 16) - 1 do
+	-- The whole list (a late-game Io carries about 14), so a reveal applied last is not cut off.
+	for i = 0, math.min(bot:NumModifiers(), 40) - 1 do
 		local name = bot:GetModifierName(i)
 		if name ~= nil and name ~= "" then
 			mods[#mods + 1] = (string.gsub(name, "^modifier_", ""))
