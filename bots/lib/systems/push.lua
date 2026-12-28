@@ -9801,6 +9801,9 @@ function Push.WindowEndWithdrawTick(bot)
 	for _, sample in ipairs(samples) do
 		alliesNear = math.max(alliesNear, sample.n)
 	end
+	-- The fight-wins stay's count (#87, 2026-12-28 decision): our heroes within WINDOW_END_FIGHT_RADIUS now, the bot
+	-- counted.
+	local fightAllies = #(Fu.GetAlliesNearLoc(bot:GetLocation(), PushRules.WINDOW_END_FIGHT_RADIUS) or {})
 	local enemyHalf = Fu.IsInEnemyArea(bot)
 	-- Enemies back within WINDOW_END_RESPAWN_SOON count as alive for the allies / join stays (game 215 fix, t=4950).
 	-- Both counts come from one read now (KillWindow.EnemiesAliveAndBack, #87 game 257 fix): the alive count kept a
@@ -9860,7 +9863,7 @@ function Push.WindowEndWithdrawTick(bot)
 	local losing = adv.windowEndWhy == "losing-fight"
 	-- A won game whose strength push runs now (Push.StrengthCloseOut, #405 / #87): no walk home (why=strength-go).
 	local closeOut, closeWhy = Push.StrengthCloseOut()
-	local withdraw, why = PushRules.WindowEndWithdraw({
+	local withdraw, why, fightRefused = PushRules.WindowEndWithdraw({
 		closeOut = closeOut,
 		joiners = joinFresh and join.joiners or nil,
 		windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2,
@@ -9874,6 +9877,8 @@ function Push.WindowEndWithdrawTick(bot)
 		stronger = inFight and Fu.WeAreStronger(bot, radius) or false,
 		-- A hurt bot alone gets no fight-wins stay (game 213 fix, why=low-alone).
 		hp = Fu.GetHP(bot),
+		-- The fight-wins stay holds only with 2 allies within 1200 (#87, 2026-12-28 decision).
+		fightAllies = fightAllies,
 		-- The allies stay only while we are not fewer (game 132 fix, t=1755-1769: alive=4/5 under Dire's mid T2).
 		alliesAlive = alliesAlive,
 		enemiesAlive = enemiesAlive,
@@ -9944,7 +9949,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d theirs=%d rax=%d",
+				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d respawnSoon=%d deep=%d theirs=%d rax=%d near=%d",
 				now,
 				ShortHeroName(bot),
 				withdraw and "window-end-withdraw" or "window-end-stay",
@@ -9960,7 +9965,34 @@ function Push.WindowEndWithdrawTick(bot)
 				respawnSoon,
 				deepBase and 1 or 0,
 				theirs,
-				raxDown
+				raxDown,
+				fightAllies - 1
+			)
+		)
+	end
+	-- A won fight refused its stay for too few allies near (#87, 2026-12-28 decision: "the stay holds only with 2 allies
+	-- within 1200, else the walk home goes on"). Line (once per window end per bot): [SHy-PUSH] window-end-fight-refused
+	-- near= need= walking= why= hp= alive= since= end=. near: our other heroes within 1200 now; need: the others it
+	-- takes; walking: 1 when the walk home was already on (the stay used to end it, game 276 t=2827); why: the answer
+	-- that took over (deep-base / enemy-half / tower walk on, or a strength-go / outnumber stay). A stay that holds
+	-- prints window-end-stay why=fight-wins with near= at the end.
+	if fightRefused and state.loggedFightRefused ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
+		state.loggedFightRefused = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-fight-refused near=%d need=%d walking=%d why=%s hp=%.2f alive=%d/%d since=%.0f end=%s",
+				now,
+				ShortHeroName(bot),
+				fightAllies - 1,
+				PushRules.WINDOW_END_FIGHT_ALLIES - 1,
+				(prev ~= nil and prev.active) and 1 or 0,
+				tostring(why),
+				Fu.GetHP(bot),
+				alliesAlive,
+				enemiesAlive,
+				now - adv.windowEndAt,
+				tostring(adv.windowEndWhy or "-")
 			)
 		)
 	end

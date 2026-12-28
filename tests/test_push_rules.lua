@@ -2500,3 +2500,44 @@ T.test("window end: a hurt bot alone gets no fight-wins stay (game 213 t=2488, P
 		R.WindowEndLatch({ active = false, why = "fight-wins", changedAt = 2488 }, 2489, true, "low-alone", false)
 	T.eq(pair(w, why), "true/low-alone", "applies at once")
 end)
+
+-- #87, the maintainer's decision of 2026-12-28 (goodnight question 19): the fight-wins stay holds only with 2 allies
+-- within 1200. Game 276 t=2827: Undying's deep-base walk out of Radiant's base (alive=5/4, end=respawn) stopped on a
+-- fight-wins stay with 4 allies in the 3 s read within 1600 but 1 within 1200; he died at t=2832.
+T.test("window end: a won fight stays only with 2 allies within 1200 (game 276 t=2827, Undying)", function()
+	local R = rules()
+	local s = {
+		windowOn = false,
+		sinceEnd = 7,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 5,
+		inFight = true,
+		stronger = true,
+		hp = 0.94,
+		alliesAlive = 5,
+		enemiesAlive = 4,
+		respawnSoon = 0,
+		respawnEnd = true,
+		deepBase = true,
+		fightAllies = 2,
+	}
+	local withdraw, why, refused = R.WindowEndWithdraw(s)
+	T.eq(pair(withdraw, why), "true/deep-base", "1 ally within 1200: the walk home goes on")
+	T.eq(refused, true, "the refusal is reported")
+	s.fightAllies = 3
+	withdraw, why, refused = R.WindowEndWithdraw(s)
+	T.eq(pair(withdraw, why), "false/fight-wins", "2 allies within 1200: the stay holds")
+	T.ok(not refused, "no refusal")
+	s.fightAllies = nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "count not read: as before")
+	-- Outside the deep base, refused, the plain walk.
+	s.respawnEnd, s.deepBase, s.alliesNear, s.fightAllies = false, false, 1, 1
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "alone in their half: walks home")
+	-- A refused stay still lets the strength push's close-out hold the bot (why=strength-go).
+	s.closeOut = true
+	withdraw, why, refused = R.WindowEndWithdraw(s)
+	T.eq(pair(withdraw, why), "false/strength-go", "the close-out still holds")
+	T.eq(refused, true, "after a refused fight stay")
+end)

@@ -2937,6 +2937,9 @@ end
 --   finishing  a finish hold runs; inFight: hit by a hero lately or attacking one; stronger: the fight read wins
 --   hp         the bot's HP ratio (optional): a fight-wins stay under WINDOW_END_FIGHT_MIN_HP with no ally near
 --              (alliesNear 1: itself) walks home instead (why=low-alone, game 213 fix)
+--   fightAllies our heroes within WINDOW_END_FIGHT_RADIUS now, the bot counted (optional, nil: not read, the stay holds
+--              as before): the fight-wins stay holds only with WINDOW_END_FIGHT_ALLIES or more; with fewer it is
+--              refused and the rules below decide (the walk home goes on unless a strength-go / outnumber stay holds)
 --   alliesAlive, enemiesAlive  heroes alive on each team (optional): the allies stay holds only while we are not
 --              fewer (game 132 fix, t=1755-1769: Shadow Demon, Lina, Muerta and Visage stood 3-4 together under
 --              Dire's mid T2 with alive=4/5, all on the allies stay; Shadow Demon tanked the tower 0.99 -> 0.47 and
@@ -2952,9 +2955,10 @@ end
 --   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
 --   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
 --              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
--- Returns withdraw, why: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in / our-half / allies /
--- finishing / fight-wins / strength-go / outnumber. Numbers are choices (the maintainer's "about 3 allies within 1200"), not
--- game data.
+-- Returns withdraw, why, fightRefused: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in /
+-- our-half / allies / finishing / fight-wins / strength-go / outnumber; fightRefused: a won fight was refused its stay
+-- for too few allies near (fightAllies), true only on the answers after that check. Numbers are choices (the
+-- maintainer's "about 3 allies within 1200"), not game data.
 PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
 PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
 PushRules.WINDOW_END_WITHDRAW_RADIUS = 1200
@@ -2963,6 +2967,14 @@ PushRules.WINDOW_END_WITHDRAW_DESIRE = 0.7
 PushRules.WINDOW_END_PUSH_CAP = 0.25
 -- A choice (the strength push's own join HP, strength_push.lua MIN_HP), not game data.
 PushRules.WINDOW_END_FIGHT_MIN_HP = 0.45
+-- The fight-wins stay needs the bot and 2 allies within 1200 (#87, the maintainer's decision of 2026-12-28 on the
+-- goodnight question 19: "the stay holds only with 2 allies within 1200, else the walk home goes on"). Game 276
+-- t=2827-2832: Undying's deep-base walk out of Radiant's base stopped on a fight-wins stay while the 3 s read within
+-- 1600 saw 4 allies, and he died at t=2832 with `[SHy-DEATH] ... allies=1` (within 1200). Headless games 279-282 show
+-- more: `[SHy-FARM] window-end-walk-stop why=fight-wins ... near=0` or `near=1`. The count is read now, not the most
+-- over WINDOW_END_ALLIES_SECONDS. Choices, not game data.
+PushRules.WINDOW_END_FIGHT_ALLIES = 3
+PushRules.WINDOW_END_FIGHT_RADIUS = 1200
 -- Choices, not game data: an enemy back within 10 s reaches a bot in his base before the walk home is done; 3500 from
 -- their Ancient covers their T3 ring and its ramps (game 215: the staying bots stood 3190-3300 from it; the mid T3 is
 -- about 2000 from it) and stays short of their T2 towers (the mid T2 about 4200, the others 4700 and more; read from
@@ -3046,13 +3058,18 @@ function PushRules.WindowEndWithdraw(s)
 	if s.finishing then
 		return false, "finishing"
 	end
+	local fightRefused = false
 	if s.inFight and s.stronger and not s.losing then
 		-- Not for a hurt bot alone (game 213 t=2488: Pudge, `window-end-stay why=fight-wins allies=0 hp=0.30`, died at
 		-- t=2496): it walks home (why=low-alone). hp nil (not read): the stay holds as before.
 		if s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1 then
 			return true, "low-alone"
 		end
-		return false, "fight-wins"
+		-- Only with 2 allies within 1200 (#87, 2026-12-28 decision): with fewer, the answers below decide.
+		if s.fightAllies == nil or s.fightAllies >= PushRules.WINDOW_END_FIGHT_ALLIES then
+			return false, "fight-wins"
+		end
+		fightRefused = true
 	end
 	-- s.closeOut: the game is won and the strength push runs now (StrengthRules.CloseOut, PR #558; read by push.lua
 	-- Push.StrengthCloseOut while a strength window is on): no walk home deep in their base, in their half or at their
@@ -3064,7 +3081,7 @@ function PushRules.WindowEndWithdraw(s)
 		and not s.losing
 		and not (s.hp ~= nil and s.hp < PushRules.WINDOW_END_FIGHT_MIN_HP and (s.alliesNear or 1) <= 1)
 	then
-		return false, "strength-go"
+		return false, "strength-go", fightRefused
 	end
 	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): in their base with a barracks of theirs down,
 	-- 3 or fewer of theirs alive (back soon counted) and more of ours, the window end does not walk the bot out, deep
@@ -3080,12 +3097,12 @@ function PushRules.WindowEndWithdraw(s)
 			towersUp = s.towersUp,
 		})
 	then
-		return false, "outnumber"
+		return false, "outnumber", fightRefused
 	end
 	if deep then
-		return true, "deep-base"
+		return true, "deep-base", fightRefused
 	end
-	return true, s.enemyHalf and "enemy-half" or "tower"
+	return true, s.enemyHalf and "enemy-half" or "tower", fightRefused
 end
 
 -- The window-end walk's latch (#12, game 186 t=1629-1652 fix): Bex and Crystal Maiden switched between farm's walk
