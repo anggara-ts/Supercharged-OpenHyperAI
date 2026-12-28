@@ -189,3 +189,109 @@ T.test("hard retreat: still breaks off when it should", function()
 	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
 end)
+
+-- RetreatRules.MeepoWeakBody(hp, hit by a hero, enemy heroes within 1200, Meepo bodies alive, rule already on).
+T.test("meepo weak body: the cases from games 044-047 leave the fight", function()
+	local R = rules()
+	-- Game 046, 9:14: 14% HP in attack mode beside a full-HP body, Undying and Clinkz on him.
+	T.eq(R.MeepoWeakBody(0.14, true, 2, 2, false), true, "game 046 t=554")
+	-- Game 047, 31:28: 8% HP in attack mode, only Puck near, three bodies.
+	T.eq(R.MeepoWeakBody(0.08, true, 1, 3, false), true, "game 047 t=1888")
+	-- Game 047, 37:37: 34% HP in attack mode against five.
+	T.eq(R.MeepoWeakBody(0.34, true, 5, 3, false), true, "game 047 t=2257")
+	-- Under 25% with an enemy hero near, not hit in the last 2s: still leaves.
+	T.eq(R.MeepoWeakBody(0.20, false, 1, 2, false), true, "20%, enemy near, not hit")
+end)
+
+T.test("meepo weak body: healthy, alone or safe bodies keep their mode", function()
+	local R = rules()
+	T.eq(R.MeepoWeakBody(0.55, true, 3, 3, false), false, "55% and hit: fight on")
+	T.eq(R.MeepoWeakBody(0.35, false, 2, 3, false), false, "35%, nobody hitting it: not yet")
+	T.eq(R.MeepoWeakBody(0.10, true, 0, 3, false), false, "no enemy hero within 1200")
+	-- One body (before Divided We Stand): a normal hero, the usual retreat rules decide.
+	T.eq(R.MeepoWeakBody(0.14, true, 2, 1, false), false, "lone body")
+end)
+
+T.test("meepo weak body: once on, it holds until 45% or no enemy near", function()
+	local R = rules()
+	-- Stepped out of range (no hit), 38%: without the hold it would go back to attack.
+	T.eq(R.MeepoWeakBody(0.38, false, 1, 2, false), false, "38% not hit, rule off: does not start")
+	T.eq(R.MeepoWeakBody(0.38, false, 1, 2, true), true, "38% not hit, rule on: holds")
+	T.eq(R.MeepoWeakBody(0.44, false, 2, 3, true), true, "44%: holds")
+	T.eq(R.MeepoWeakBody(0.46, true, 2, 3, true), false, "46%: released")
+	T.eq(R.MeepoWeakBody(0.30, false, 0, 3, true), false, "enemies gone: released")
+end)
+
+T.test("meepo weak body: Poofs to the safe body nearest our fountain", function()
+	local R = rules()
+	local safeFar = { hp = 0.9, enemies = 0, dist = 3000, fountain = 6000 }
+	local safeHome = { hp = 0.7, enemies = 0, dist = 5000, fountain = 2000 }
+	T.eq(R.MeepoSafeBody({ safeFar, safeHome }), 2, "two safe bodies: the one nearer home")
+	T.eq(R.MeepoSafeBody({ safeFar }), 1, "one safe body")
+	T.eq(R.MeepoSafeBody({ { hp = 0.9, enemies = 1, dist = 3000, fountain = 2000 } }), nil, "enemy hero near it")
+	T.eq(R.MeepoSafeBody({ { hp = 0.4, enemies = 0, dist = 3000, fountain = 2000 } }), nil, "under half HP")
+	T.eq(R.MeepoSafeBody({ { hp = 0.9, enemies = 0, dist = 800, fountain = 2000 } }), nil, "in the same fight")
+	T.eq(R.MeepoSafeBody({}), nil, "no other body")
+end)
+
+-- RetreatRules.MeepoWeakPoofStep: one weak-body Poof order per decision (#8, game 195).
+local function poofStep(fields)
+	local s = {
+		age = 0,
+		sinceSend = nil,
+		sends = 0,
+		maxAge = 2.5,
+		ourMode = false,
+		casting = false,
+		cooldown = false,
+		castable = true,
+		blocked = nil,
+	}
+	for key, value in pairs(fields) do
+		s[key] = value
+	end
+	return rules().MeepoWeakPoofStep(s)
+end
+
+T.test("meepo weak poof: game 195, rooted, no order and no new decision every think", function()
+	-- t=1799-1800: the weak clone was rooted (source not logged; it fought back at Underlord). Poof has ROOT_DISABLES
+	-- and the server refused the order twelve times.
+	local step, why = poofStep({ blocked = "rooted" })
+	T.eq(step, "drop", "rooted: dropped, not sent")
+	T.eq(why, "rooted", "why=rooted")
+	-- A root that lands after the order, before the cast point starts: dropped, not sent again.
+	step, why = poofStep({ age = 0.5, sends = 1, sinceSend = 0.1, blocked = "rooted" })
+	T.eq(step, "drop", "rooted after the order")
+	T.eq(why, "rooted", "why=rooted after the order")
+end)
+
+T.test("meepo weak poof: waits for the outpost hold, then casts once", function()
+	-- Valve's retreat is the active mode: wait for the hold, at most 0.4s.
+	T.eq(poofStep({ age = 0.1 }), "wait", "retreat mode, 0.1s: wait for the hold")
+	T.eq(poofStep({ age = 0.1, ourMode = true }), "cast", "the hold is on: cast")
+	T.eq(poofStep({ age = 0.4 }), "cast", "0.4s and no hold: cast anyway")
+	-- Sent: the cast point runs; no second order meanwhile.
+	T.eq(poofStep({ age = 0.3, sends = 1, sinceSend = 0.05 }), "wait", "just sent")
+	T.eq(poofStep({ age = 1.2, sends = 1, sinceSend = 0.9, casting = true }), "wait", "in the cast point")
+	-- Poof went out: on cooldown, not casting.
+	T.eq(poofStep({ age = 2.0, sends = 1, sinceSend = 1.7, cooldown = true, castable = false }), "done", "out")
+end)
+
+T.test("meepo weak poof: a cut cast is sent once more, then dropped", function()
+	T.eq(poofStep({ age = 0.8, sends = 1, sinceSend = 0.4 }), "cast", "cut before the cast point: once more")
+	local step, why = poofStep({ age = 1.2, sends = 2, sinceSend = 0.4 })
+	T.eq(step, "drop", "cut twice")
+	T.eq(why, "cut", "why=cut")
+	step, why = poofStep({ age = 2.6, sends = 1, sinceSend = 0.2 })
+	T.eq(step, "drop", "past maxAge and not casting: dropped")
+	T.eq(why, "old", "why=old after an order")
+	step, why = poofStep({ age = 2.6, sends = 0 })
+	T.eq(step, "drop", "never sent and too old")
+	T.eq(why, "old", "why=old")
+	step, why = poofStep({ age = 0.2, castable = false })
+	T.eq(step, "drop", "no mana or cooldown before the order")
+	T.eq(why, "uncastable", "why=uncastable")
+	step, why = poofStep({ age = 0.2, blocked = "target-unsafe" })
+	T.eq(step, "drop", "the safe body is not safe any more")
+	T.eq(why, "target-unsafe", "why=target-unsafe")
+end)

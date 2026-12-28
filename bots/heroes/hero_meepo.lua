@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -143,7 +144,12 @@ function X.SkillsComplement()
 	botTarget = context.target
 	hpRatio = context.hp
 	isAttacking = Fu.IsAttacking(bot)
-	poofDesire, poofTarget = X.ConsiderPoof()
+	local poofHeld
+	poofDesire, poofTarget, poofHeld = X.ConsiderPoof()
+	if poofHeld then
+		-- A weak-body Poof is waiting for the outpost hold or was just sent (X.WeakPoofTick): no other order.
+		return
+	end
 	if poofDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbilityOnEntity(poofAbility, poofTarget)
@@ -316,7 +322,27 @@ end
 -- A Poof onto another body, unless it is an escape (that body near the fountain), only into a fight
 -- that is not clearly lost.
 function X.ConsiderPoof()
+	X.HoldFountainTp()
+	X.LogWeakPoofResult()
+	if X.WeakPoofTick() then
+		return BOT_ACTION_DESIRE_NONE, nil, true
+	end
+	local weakTarget = X.ConsiderWeakPoof()
+	if weakTarget ~= nil then
+		X.StartWeakPoof(weakTarget)
+		return BOT_ACTION_DESIRE_NONE, nil, X.WeakPoofTick()
+	end
+	-- Poof can't be cast while rooted (game data: meepo_poof AbilityBehavior has DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES),
+	-- and IsFullyCastable still says yes then. Game 195, t=1799-1800: twelve "[Server] ... invalid order (73). Ability
+	-- can't be used while rooted." lines while the weak clone was rooted (the root's source is not logged; the clone
+	-- fought back at Underlord).
+	if bot:IsRooted() then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
 	local desire, target = X.ConsiderPoofRaw()
+	if desire <= 0 then
+		X.LogPoofIdle()
+	end
 	if desire > 0 and target ~= nil and target ~= bot and target:DistanceFromFountain() >= 800 then
 		local allies, enemies = FightCountAt(target:GetLocation())
 		if IsFightLost(allies, enemies) then
@@ -339,6 +365,211 @@ function X.ConsiderPoof()
 		end
 	end
 	return desire, target
+end
+-- Weak body out by Poof (#8). A body that dies takes every body with it: before 6 of 51 deaths in games 043-047 one
+-- body stayed in attack or defend mode at 8-34% HP beside a healthy body. The first fix gave that body a retreat
+-- desire of 0.98 in mode_retreat_generic.lua; every game with that rule loaded froze (Windows "Application Hang",
+-- no script error; games 052-056 and 060, even when the rule never fired; the cause is not proven), so it was
+-- removed. Here the body leaves by Poof instead, onto another body that is healthy and away from enemy heroes
+-- (RetreatRules.MeepoWeakBody / MeepoSafeBody). Poof has a 1.5s cast point (7.42 npc_abilities, meepo_poof
+-- AbilityCastPoint "1.5"), so not with a stun projectile on the way. No safe body or no Poof: the body stays with
+-- the normal retreat.
+local WEAK_RADIUS = 1200
+function X.ConsiderWeakPoof()
+	if #meepos < 2 then
+		return nil
+	end
+	local enemiesNear = #Fu.GetEnemiesNearLoc(bot:GetLocation(), WEAK_RADIUS)
+	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
+	if not RetreatRules.MeepoWeakBody(hpRatio, hit, enemiesNear, #meepos, false) then
+		return nil
+	end
+	local target, why = nil, nil
+	if not poofAbility:IsFullyCastable() then
+		why = poofAbility:GetCooldownTimeRemaining() > 0 and "cooldown" or "mana"
+	elseif bot:IsRooted() then
+		why = "rooted"
+	elseif DotaTime() < (bot._weakPoofRetryAt or -999) then
+		why = "retry-wait"
+	elseif Fu.IsStunProjectileIncoming(bot, 400) then
+		why = "stun-incoming"
+	else
+		local bodies, candidates = {}, {}
+		for _, meepo in pairs(meepos) do
+			if meepo ~= bot and Fu.IsValidHero(meepo) then
+				table.insert(bodies, meepo)
+				table.insert(candidates, {
+					hp = Fu.GetHP(meepo),
+					enemies = #Fu.GetEnemiesNearLoc(meepo:GetLocation(), WEAK_RADIUS),
+					dist = GetUnitToUnitDistance(bot, meepo),
+					fountain = meepo:DistanceFromFountain(),
+				})
+			end
+		end
+		local index = RetreatRules.MeepoSafeBody(candidates)
+		if index ~= nil then
+			target = bodies[index]
+		else
+			why = "no-safe-body"
+		end
+	end
+	-- Once per decision (X.StartWeakPoof holds it), else every 5s. Game 195 printed "to=main" ten times in one second:
+	-- the line was not throttled when a target was found, and the order failed (rooted) on every think.
+	local now = DotaTime()
+	if target ~= nil or now >= (bot._weakPoofLogAt or -999) then
+		bot._weakPoofLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-MEEPO] t=%.0f %s weak-poof %s hp=%.2f hit=%s enemies=%d bodies=%d dist=%d mode=%d",
+				now,
+				MeepoTag(),
+				target ~= nil and "to=" .. (Fu.IsMeepoClone(target) and "clone" or "main") or "none why=" .. why,
+				hpRatio,
+				tostring(hit),
+				enemiesNear,
+				#meepos,
+				target ~= nil and GetUnitToUnitDistance(bot, target) or -1,
+				bot:GetActiveMode()
+			)
+		)
+	end
+	return target
+end
+-- One weak-body Poof per decision, held until it is out (#8, game 195). Each think used to decide again and queue a
+-- new order: rooted, the order was refused at once (ten "to=main" lines in one second, the body dead 6s later). And
+-- the retreat that a weak body is in is Valve's (mode_retreat_generic.lua has no Think), so its move order would end
+-- the 1.5s cast point anyway: the hold-first pattern of hero_ringmaster.lua. The decision asks the outpost mode's
+-- hold (bot._weakPoofHoldUntil, mode_outpost_generic.lua: desire 1.5, its Think gives no order), the order goes out
+-- once that mode is active or 0.4s passed, and bot._castHoldUntil holds the item think (and so this file) until the
+-- cast point is over; X.CastHoldTick checks it meanwhile. RetreatRules.MeepoWeakPoofStep has the steps.
+local WEAK_POOF_RETRY = 2
+function X.StartWeakPoof(target)
+	local now = DotaTime()
+	local castPoint = math.max(0.5, poofAbility:GetCastPoint() or 1.5)
+	local maxAge = RetreatRules.MEEPO_WEAK_POOF_WAIT + castPoint + 0.6
+	bot._weakPoof = {
+		target = target,
+		at = now,
+		sends = 0,
+		castPoint = castPoint,
+		maxAge = maxAge,
+		mode = bot:GetActiveMode(),
+	}
+	bot._weakPoofHoldUntil = now + maxAge
+end
+function X.EndWeakPoof(step, why)
+	local hold = bot._weakPoof
+	bot._weakPoof = nil
+	bot._weakPoofHoldUntil = nil
+	bot._castHoldUntil = nil
+	bot._outpostHoldUntil = nil
+	local now = DotaTime()
+	-- An old hold seen after a death (the body does not think while dead) ends without a line.
+	if hold == nil or now - hold.at > 10 then
+		return
+	end
+	if step == "done" then
+		bot._weakPoofCheckAt = now + 4
+	else
+		bot._weakPoofRetryAt = now + WEAK_POOF_RETRY
+	end
+	if step ~= "done" and now < (bot._weakPoofEndLogAt or -999) then
+		return
+	end
+	bot._weakPoofEndLogAt = now + 2
+	pcall(
+		print,
+		string.format(
+			"[SHy-MEEPO] t=%.0f %s weak-poof-%s why=%s age=%.2f sends=%d waited=%.2f mode=%d startMode=%d",
+			now,
+			MeepoTag(),
+			step == "done" and "cast" or "drop",
+			why or "-",
+			now - hold.at,
+			hold.sends,
+			hold.sentAt ~= nil and hold.sentAt - hold.at or -1,
+			bot:GetActiveMode(),
+			hold.mode or -1
+		)
+	)
+end
+function X.SendWeakPoof(hold)
+	local now = DotaTime()
+	hold.sends = hold.sends + 1
+	hold.sentAt = hold.sentAt or now
+	hold.lastSentAt = now
+	bot._castHoldUntil = now + hold.castPoint + 0.3
+	Fu.SetQueuePtToINT(bot, false)
+	bot:ActionQueue_UseAbilityOnEntity(poofAbility, hold.target)
+end
+-- true = a weak-body Poof is held or was just sent: no other Poof or order this think.
+function X.WeakPoofTick()
+	local hold = bot._weakPoof
+	if hold == nil then
+		return false
+	end
+	local now = DotaTime()
+	local target = hold.target
+	local blocked = nil
+	if not bot:IsAlive() then
+		blocked = "dead"
+	elseif bot:IsRooted() then
+		blocked = "rooted"
+	elseif bot:IsStunned() or bot:IsSilenced() or bot:IsHexed() then
+		blocked = "disabled"
+	elseif target == nil or not Fu.IsValidHero(target) then
+		blocked = "target-gone"
+	elseif Fu.GetHP(target) < 0.5 or #Fu.GetEnemiesNearLoc(target:GetLocation(), WEAK_RADIUS) > 0 then
+		blocked = "target-unsafe"
+	end
+	local step, why = RetreatRules.MeepoWeakPoofStep({
+		age = now - hold.at,
+		sinceSend = hold.lastSentAt ~= nil and now - hold.lastSentAt or nil,
+		sends = hold.sends,
+		maxAge = hold.maxAge,
+		ourMode = bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26),
+		casting = poofAbility:IsInAbilityPhase(),
+		cooldown = poofAbility:GetCooldownTimeRemaining() > 0,
+		castable = poofAbility:IsFullyCastable(),
+		blocked = blocked,
+	})
+	if step == "wait" then
+		return true
+	end
+	if step == "cast" then
+		X.SendWeakPoof(hold)
+		return true
+	end
+	X.EndWeakPoof(step, why)
+	return false
+end
+-- The item think calls this instead of the hero think while bot._castHoldUntil is on (ability_item_usage_generic.lua).
+function X.CastHoldTick()
+	X.WeakPoofTick()
+end
+-- 4s after a weak-body Poof: did the body get out (HP, enemy heroes near it, its mode)? A dead body does not think,
+-- so a missing line plus an [SHy-DEATH] line means it died during the 1.5s cast.
+function X.LogWeakPoofResult()
+	local checkAt = bot._weakPoofCheckAt
+	if checkAt == nil or DotaTime() < checkAt then
+		return
+	end
+	bot._weakPoofCheckAt = nil
+	if DotaTime() > checkAt + 10 then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-MEEPO] t=%.0f %s weak-poof-result hp=%.2f enemies=%d mode=%d",
+			DotaTime(),
+			MeepoTag(),
+			hpRatio,
+			#Fu.GetEnemiesNearLoc(bot:GetLocation(), WEAK_RADIUS),
+			bot:GetActiveMode()
+		)
+	)
 end
 -- Pull a body toward another body that is fighting (enemy hero within 1200, hero damage in the last 2s)
 -- when the fight is not clearly lost, this body is 1600-3000 away, out of a fight, not retreating and not
@@ -379,6 +610,95 @@ function X.ConsiderRegroup()
 	end
 	return nil
 end
+-- Back to the others by Poof (#8). A body that went home to heal (TP, walk or an escape Poof) only had a Poof
+-- back in laning, push / defend, Roshan and Tormentor mode or onto a body chasing a hero; otherwise it spent the
+-- TP scroll ("fountain TP out", from 75% HP) or walked. Game 045, 16:38: the main body, healed to 85%, used the
+-- scroll to reach the bottom lane where another body was farming. Poof reaches a body anywhere (game data:
+-- meepo_poof has no AbilityCastRange; the branches below already cross the map with it), costs 80 mana and
+-- keeps the scroll for the next escape.
+-- The body to go to: 3500+ from our fountain, above half HP, not retreating, not in a fight that is clearly lost.
+-- Not while the base needs this body: it is in a defend mode, an enemy hero is within 1600, or enemy heroes were
+-- seen within 3500 of our Ancient (the same check that keeps the fountain TP at home).
+function X.PoofOutBody(fountainRange)
+	if bot:DistanceFromFountain() > fountainRange or not poofAbility:IsTrained() or Fu.IsDefending(bot) then
+		return nil
+	end
+	if #(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) > 0 then
+		return nil
+	end
+	local ancient = GetAncient(GetTeam())
+	if ancient ~= nil and #(Fu.GetLastSeenEnemiesNearLoc(ancient:GetLocation(), 3500) or {}) > 0 then
+		return nil
+	end
+	local bestBody, bestHp = nil, 0.5
+	for _, meepo in pairs(meepos) do
+		if
+			meepo ~= bot
+			and Fu.IsValidHero(meepo)
+			and meepo:DistanceFromFountain() > 3500
+			and Fu.GetHP(meepo) > bestHp
+			and not Fu.IsRetreating(meepo)
+		then
+			local allies, enemies = FightCountAt(meepo:GetLocation())
+			if not IsFightLost(allies, enemies) then
+				bestBody, bestHp = meepo, Fu.GetHP(meepo)
+			end
+		end
+	end
+	return bestBody
+end
+-- Items think before spells, so the scroll would go first. While this body is at the fountain and such a body
+-- exists, hold its TP: the tpscroll rule in ability_item_usage_generic.lua reads bot._meepoPoofOutHold. The hold
+-- lapses 2s after the last think that set it, and after 30s in a row it pauses for 20s, so a Poof that never
+-- comes (silenced, mana burned) cannot keep him in the base. It is set from 2500 out, because that rule fires
+-- within 1500 on the same think: a body walking in above 75% HP would teleport before this ran once.
+function X.HoldFountainTp()
+	local now = DotaTime()
+	if now < (bot._meepoPoofOutPause or -999) or X.PoofOutBody(2500) == nil then
+		return
+	end
+	if bot._meepoPoofOutSince == nil or now > (bot._meepoPoofOutHold or -999) then
+		bot._meepoPoofOutSince = now
+	end
+	if now - bot._meepoPoofOutSince > 30 then
+		bot._meepoPoofOutPause = now + 20
+		return
+	end
+	bot._meepoPoofOutHold = now + 2
+end
+-- Poof into a trade (#8, game 038, 4:00), log only. The card asks for a Poof while an enemy hero is "in reach",
+-- but Poof only hits within its radius (400) of a body after a 1.5s cast, and at that moment Alchemist stood
+-- 755-802 away. This says how often an enemy hero really is inside the radius with Poof ready and no rule casting it
+-- (the fight rules need a kill or a disabled enemy), and whether he stands still: the facts a trade rule needs.
+function X.LogPoofIdle()
+	if DotaTime() < (bot._poofIdleLogAt or -999) or not poofAbility:IsFullyCastable() then
+		return
+	end
+	local radius = poofAbility:GetSpecialValueInt("radius")
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			bot._poofIdleLogAt = DotaTime() + 8
+			pcall(
+				print,
+				string.format(
+					"[SHy-MEEPO] t=%.0f %s poof-idle enemy=%s dist=%d enemyHp=%.2f running=%s onMe=%s hp=%.2f mp=%.2f mode=%d bodies=%d",
+					DotaTime(),
+					MeepoTag(),
+					(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
+					GetUnitToUnitDistance(bot, enemyHero),
+					Fu.GetHP(enemyHero),
+					tostring(Fu.IsRunning(enemyHero)),
+					tostring(enemyHero:GetAttackTarget() == bot),
+					hpRatio,
+					mpRatio,
+					bot:GetActiveMode(),
+					#meepos
+				)
+			)
+			return
+		end
+	end
+end
 function X.ConsiderPoofRaw()
 	if not poofAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, nil
@@ -392,6 +712,30 @@ function X.ConsiderPoofRaw()
 			if meepo ~= bot and meepo:DistanceFromFountain() < 800 and not Fu.IsStunProjectileIncoming(bot, 400) then
 				return BOT_ACTION_DESIRE_ABSOLUTE, meepo
 			end
+		end
+	end
+	-- Healed at the fountain (the HP and mana at which retreat lets go of it: mode_retreat_generic.lua, tag 360)
+	-- with another body out on the map: Poof to it (X.PoofOutBody above).
+	if hpRatio > 0.9 and mpRatio > 0.8 and not bot._sellPending then
+		local outBody = X.PoofOutBody(1500)
+		if outBody ~= nil then
+			if DotaTime() >= (bot._poofOutLogAt or -999) then
+				bot._poofOutLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-MEEPO] t=%.0f %s poof-out dist=%d targetHp=%.2f hp=%.2f mp=%.2f held=%.0f",
+						DotaTime(),
+						MeepoTag(),
+						GetUnitToUnitDistance(bot, outBody),
+						Fu.GetHP(outBody),
+						hpRatio,
+						mpRatio,
+						DotaTime() - (bot._meepoPoofOutSince or DotaTime())
+					)
+				)
+			end
+			return BOT_ACTION_DESIRE_HIGH, outBody
 		end
 	end
 	-- Fight Poofs (#8). Poof damages at the departure AND the arrival spot (datafeed: "damaging the enemy in

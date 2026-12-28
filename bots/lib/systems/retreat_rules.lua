@@ -183,4 +183,83 @@ function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, s
 	return hit and visible >= allies + 2 and not stronger
 end
 
+-- Meepo's weakest body (#8, hero_meepo.lua X.ConsiderWeakPoof): a body that dies takes every body with it, so a
+-- weak body leaves the fight by Poof while the others keep fighting.
+--   hp       this body's HP ratio; hit: damaged by a hero in the last ~2s
+--   enemies  enemy heroes near it (the caller counts within 1200, and within 1600 while the rule is on)
+--   bodies   Meepo bodies alive, this one included (a lone body is a normal hero: no rule)
+--   holding  the rule is already on for this body
+-- Starts under 40% while a hero is hitting it, or under 25% with an enemy hero near. Once on, it stays until the
+-- body is back at 45% or no enemy hero is near: "being hit" stops the moment it steps out of range, and the rule
+-- would hand the body back to attack mode (0.95) on the next think.
+function RetreatRules.MeepoWeakBody(hp, hit, enemies, bodies, holding)
+	if bodies < 2 or enemies < 1 then
+		return false
+	end
+	if holding then
+		return hp < 0.45
+	end
+	return hp < 0.25 or hp < 0.4 and hit
+end
+
+-- The body a weak Meepo body Poofs to (#8). candidates: one table per other body with
+--   hp        its HP ratio
+--   enemies   enemy heroes within 1200 of it
+--   dist      its distance from the weak body
+--   fountain  its distance from our fountain
+-- Safe: at 50% HP or more, no enemy hero near it, and 1200 or more away (a closer body stands in the same fight).
+-- Of the safe bodies, the one nearest our fountain. Returns its index in candidates, or nil.
+function RetreatRules.MeepoSafeBody(candidates)
+	local best, bestFountain = nil, math.huge
+	for i, body in ipairs(candidates) do
+		if body.hp >= 0.5 and body.enemies == 0 and body.dist >= 1200 and body.fountain < bestFountain then
+			best, bestFountain = i, body.fountain
+		end
+	end
+	return best
+end
+
+-- A weak body's Poof, one order per decision (#8, game 195: rooted, the order was refused and decided again on every
+-- think, ten times in one second). hero_meepo.lua asks for the outpost mode's hold first, because the retreat a weak
+-- body is in is Valve's and its move order ends the 1.5s cast point; the order goes out once that mode is active or
+-- MEEPO_WEAK_POOF_WAIT has passed (mode desires are read about 3 times a second).
+--   s.age        seconds since the decision          s.sinceSend  seconds since the last order (nil: none yet)
+--   s.sends      orders sent so far                  s.maxAge     how long the decision may stay open
+--   s.ourMode    the outpost hold is the active mode s.casting    Poof is in its cast point now
+--   s.cooldown   Poof is on cooldown                 s.castable   Poof is castable (mana, cooldown)
+--   s.blocked    why it can't be cast now (rooted, disabled, target gone or unsafe), or nil
+-- Returns "wait", "cast" (send the order now), "done" (Poof went out) or "drop" plus why.
+RetreatRules.MEEPO_WEAK_POOF_WAIT = 0.4
+function RetreatRules.MeepoWeakPoofStep(s)
+	if s.sends > 0 and s.cooldown and not s.casting then
+		return "done"
+	end
+	if s.casting then
+		return "wait"
+	end
+	if s.blocked ~= nil then
+		return "drop", s.blocked
+	end
+	if not s.castable then
+		return "drop", "uncastable"
+	end
+	if s.age > s.maxAge then
+		return "drop", "old"
+	end
+	if s.sends == 0 then
+		if s.ourMode or s.age >= RetreatRules.MEEPO_WEAK_POOF_WAIT then
+			return "cast"
+		end
+		return "wait"
+	end
+	-- Sent and not in the cast point: give the order a moment to start, then once more, then give up.
+	if (s.sinceSend or 0) < 0.3 then
+		return "wait"
+	end
+	if s.sends < 2 then
+		return "cast"
+	end
+	return "drop", "cut"
+end
+
 return RetreatRules

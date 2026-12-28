@@ -2322,6 +2322,14 @@ heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
 	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_meepo"] = function()
+	-- A weak body's Poof (#8, game 195): hero_meepo.lua asks for this hold before the order (bot._weakPoofHoldUntil) and
+	-- clears it once Poof is out. The body is in Valve's retreat then, whose move order would end the 1.5s cast point
+	-- before the check below could take over (desires are read about 3 times a second). The Ringmaster pattern.
+	local holdUntil = bot._weakPoofHoldUntil
+	if holdUntil ~= nil and DotaTime() < holdUntil then
+		bot._outpostHoldUntil = math.min(holdUntil, DotaTime() + 0.5)
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
 	return CheckHighPriorityChannelAbility("meepo_poof")
 end
 heroSpecificDesire["npc_dota_hero_monkey_king"] = function()
