@@ -412,6 +412,15 @@ local function OpenLaneStep(state, team, bot, now)
 	end
 	return nil
 end
+-- Where a support's distance to the window is measured (Joins): the lane front, or for a window that switched lanes
+-- (#614, OpenLaneStep) its building, since that lane has no wave of ours.
+function StrengthPush.JoinAnchor(lane)
+	local state = TeamState(GetTeam())
+	if state.active and state.lane == lane and state.openLaneAt ~= nil and Alive(state.target) then
+		return state.target:GetLocation()
+	end
+	return GetLaneFrontLocation(GetTeam(), lane, 0)
+end
 local function EndWindow(state, team, now, why, i)
 	state.active = false
 	-- A window ended for the Aegis keeps its lane and target for the Aegis window after it (StrengthPush.LaneHint).
@@ -646,7 +655,7 @@ end
 -- Whether this bot joins the window: a core, or a support within SUPPORT_RANGE of the lane front (everyone in a
 -- late-even window: the whole team groups); alive, level 6+, HP 45%+, not at Roshan or defending, not outnumbered where
 -- it stands.
-local function Joins(bot, lane, everyone, anchor)
+local function Joins(bot, lane, everyone)
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
 		return false
 	end
@@ -667,9 +676,7 @@ local function Joins(bot, lane, everyone, anchor)
 	if enemiesNear >= 2 and enemiesNear > #Fu.GetAlliesNearLoc(location, 1600) then
 		return false
 	end
-	return everyone
-		or Fu.IsCore(bot)
-		or GetUnitToLocationDistance(bot, anchor or GetLaneFrontLocation(GetTeam(), lane, 0)) <= SUPPORT_RANGE
+	return everyone or Fu.IsCore(bot) or GetUnitToLocationDistance(bot, StrengthPush.JoinAnchor(lane)) <= SUPPORT_RANGE
 end
 
 -- The lane push desire with the strength push: baseDesire (Push.GetPushDesire) raised to FLOOR on the window's lane
@@ -711,10 +718,7 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		end
 		return baseDesire
 	end
-	-- A window that switched lanes (#614, OpenLaneStep): supports are counted from its building, not the lane front.
-	local anchor = (state.active and state.openLaneAt ~= nil and Alive(state.target)) and state.target:GetLocation()
-		or nil
-	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even", anchor) then
+	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even") then
 		return baseDesire
 	end
 	local now = DotaTime()
