@@ -10,13 +10,12 @@ local DispelRules = {}
 -- Visible enemy heroes this close to the unit mean a fight (the issue's ~1200; the same radius as the self-dispel's
 -- "worth it" check in dispel.lua).
 DispelRules.HERO_RADIUS = 1200
--- A hero damaged the unit this recently (seconds). This reads the unit's own damage record, so a hero in fog should
--- count too: unverified, the self-item line's enemies=0 heroHit=y will show it.
+-- A hero damaged the unit this recently (seconds), read from the unit's own damage record.
 DispelRules.HERO_HIT_WITHIN = 2
 
 -- e: {
 --   enemies     visible enemy heroes within HERO_RADIUS of the unit
---   heroHit     a hero damaged the unit within HERO_HIT_WITHIN seconds
+--   heroHit     an enemy hero damaged the unit within HERO_HIT_WITHIN seconds (HitSource(...) == "enemy")
 --   heroDebuff  one of the unit's listed debuffs is one only a hero (a hero spell or item) applies
 -- }
 -- Returns the hero cause that allows a dispel item ("near" | "hit" | "debuff"), or nil and "no-hero".
@@ -31,6 +30,35 @@ function DispelRules.HeroCause(e)
 		return "debuff"
 	end
 	return nil, "no-hero"
+end
+
+-- (#621) Where the unit's hero hit came from. Live game of 2026-12-28 (build 6ef1f7d, t=2646): Bloodseeker used Black
+-- King Bar on Roshan's bash with no enemy hero near, `enemies=0 heroHit=y cause=hit`, one second after his own Bloodrage
+-- (it drains its target, himself included: npc_dota_hero_bloodseeker.txt damage_pct 1.2, duration 8). The "any hero"
+-- record counts a unit's own damage (and an ally's), so only an enemy player's damage is a hero hit.
+-- r: {
+--   anyHero  WasRecentlyDamagedByAnyHero read true
+--   enemy    WasRecentlyDamagedByPlayer read true for an enemy player ID. A player ID needs no handle, so this reads
+--            a hero in fog too (the Dust's unseen-damage check: game 049, Puck and Tinker hit from fog)
+--   self     ... for the unit's own player ID
+--   ally     ... for another player ID of our team
+-- }
+-- Returns "enemy" (the only one that counts), "self", "ally", "unknown" (any-hero read true, no player matched:
+-- unverified what that is) or "n" (no hero hit).
+function DispelRules.HitSource(r)
+	if not r.anyHero then
+		return "n"
+	end
+	if r.enemy then
+		return "enemy"
+	end
+	if r.self then
+		return "self"
+	end
+	if r.ally then
+		return "ally"
+	end
+	return "unknown"
 end
 
 -- Manta's dodge of a tracking spell projectile (#562): not one from a neutral creep (the Mud Golem shards' unit-target

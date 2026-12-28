@@ -592,14 +592,42 @@ end
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
+-- (#621) Where `unit`'s hero hit of the last DispelRules.HERO_HIT_WITHIN seconds came from (DispelRules.HitSource):
+-- "enemy" | "self" | "ally" | "unknown" | "n". The player reads (up to 10) run only after the any-hero read is true.
+local function hitSource(unit)
+	local within = DispelRules.HERO_HIT_WITHIN
+	local read = { anyHero = unit:WasRecentlyDamagedByAnyHero(within) == true }
+	if read.anyHero then
+		for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+			if unit:WasRecentlyDamagedByPlayer(playerId, within) == true then
+				read.enemy = true
+				break
+			end
+		end
+		if not read.enemy then
+			local ownId = unit:GetPlayerID()
+			for _, playerId in ipairs(GetTeamPlayers(GetTeam())) do
+				if unit:WasRecentlyDamagedByPlayer(playerId, within) == true then
+					if playerId == ownId then
+						read.self = true
+					else
+						read.ally = true
+					end
+				end
+			end
+		end
+	end
+	return DispelRules.HitSource(read)
+end
 -- (#562) The hero evidence for a dispel item on `unit` (DispelRules.HeroCause). Returns the cause ("near" | "hit" |
--- "debuff", or nil: no hero), the visible enemy heroes in DispelRules.HERO_RADIUS and the hero-hit read. Asked only
--- when an item would be used, so it costs two engine reads in a rare think.
+-- "debuff", or nil: no hero), the visible enemy heroes in DispelRules.HERO_RADIUS and the hero-hit source (#621: only
+-- "enemy" counts). Asked only when an item would be used, so its engine reads come in a rare think.
 local function heroCause(unit, analysis)
 	local nearbyEnemies = unit:GetNearbyHeroes(DispelRules.HERO_RADIUS, true, BotMode.None)
 	local enemies = nearbyEnemies and #nearbyEnemies or 0
-	local heroHit = unit:WasRecentlyDamagedByAnyHero(DispelRules.HERO_HIT_WITHIN) == true
-	local cause = DispelRules.HeroCause({ enemies = enemies, heroHit = heroHit, heroDebuff = analysis.heroDebuff })
+	local heroHit = hitSource(unit)
+	local cause =
+		DispelRules.HeroCause({ enemies = enemies, heroHit = heroHit == "enemy", heroDebuff = analysis.heroDebuff })
 	return cause, enemies, heroHit
 end
 function Dispel.ShouldUseSelfDispelItem(bot)
@@ -663,12 +691,13 @@ function Dispel.ShouldUseSelfDispelItem(bot)
 							if logDue(bot, "self-skip", 5) then
 								print(
 									string.format(
-										"[SHy-DISPEL] t=%.0f %s self-skip why=no-hero item=%s worst=%s enemies=%d heroHit=n score=%d",
+										"[SHy-DISPEL] t=%.0f %s self-skip why=no-hero item=%s worst=%s enemies=%d heroHit=%s score=%d",
 										DotaTime(),
 										shortName(bot),
 										itemName,
 										tostring(analysis.worstName),
 										enemies,
+										heroHit,
 										analysis.score
 									)
 								)
@@ -684,7 +713,7 @@ function Dispel.ShouldUseSelfDispelItem(bot)
 									itemName,
 									tostring(analysis.worstName),
 									enemies,
-									heroHit and "y" or "n",
+									heroHit,
 									cause,
 									analysis.score
 								)
