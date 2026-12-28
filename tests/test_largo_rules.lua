@@ -413,3 +413,23 @@ T.test("every Fu.Name a hero file uses exists in func_utils", function()
 	end
 	T.eq(table.concat(missing, ", "), "", "undefined Fu helpers")
 end)
+
+T.test("largo: the rune-lick probe has a cap and stays out of danger", function()
+	local R = load()
+	local function ok(o)
+		local base = { tries = 0, failures = 0, dist = 500, castRange = 700, enemiesNear = 0, mpRatio = 0.8 }
+		for k, v in pairs(o) do
+			base[k] = v
+		end
+		local allowed, why = R.RuneLickOk(base)
+		return allowed and "ok" or why
+	end
+	T.eq(ok({}), "ok", "a rune 500 away, in the 700 cast range (game files), safe, mana")
+	T.eq(ok({ tries = 3 }), "tries", "three orders a game")
+	T.eq(ok({ tries = 1, failures = 2 }), "failed", "two orders that did not go out: the API can't, stop")
+	T.eq(ok({ dist = 200 }), "close", "he walks onto it anyway")
+	T.eq(ok({ dist = 750 }), "range", "outside the cast range")
+	T.eq(ok({ dist = 750, castRange = 800 }), "ok", "the +100 range talent")
+	T.eq(ok({ enemiesNear = 1 }), "enemy", "an enemy hero near: keep the Lick")
+	T.eq(ok({ mpRatio = 0.4 }), "mana", "keep the mana for the fight spells")
+end)

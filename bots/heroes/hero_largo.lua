@@ -190,9 +190,123 @@ local function Bool(value)
 	return value and "yes" or "no"
 end
 
+-- Catchy Lick on a rune (#198): the game files give largo_catchy_lick DOTA_ABILITY_BEHAVIOR_RUNE_TARGET, but the bot
+-- API has no rune handle and no cast-on-rune order (docs/BOT_API_RUNTIME.md: Action_PickUpRune takes a rune id, the
+-- ability orders take a unit, a spot or a tree). The one order left is the ability on the rune's spot. A probe with
+-- a cap (LargoRules.RuneLickOk): only while the rune mode walks him to an available rune, checked every 0.5s.
+-- `rune-lick try` / `rune-lick result` say whether the cast went out (cooldown or mana) and whether the rune went.
+local RUNE_LICK_IDS = { RUNE_POWERUP_1, RUNE_POWERUP_2, RUNE_BOUNTY_1, RUNE_BOUNTY_2 }
+local runeLick = { tries = 0, failures = 0, checkAt = -99, pending = nil }
+function X.RuneLickProbe(now)
+	if runeLick.pending ~= nil or now - runeLick.checkAt < 0.5 or bot:GetActiveMode() ~= BOT_MODE_RUNE then
+		return false
+	end
+	runeLick.checkAt = now
+	if runeLick.tries >= LargoRules.RUNE_LICK_TRIES or runeLick.failures >= LargoRules.RUNE_LICK_FAILS then
+		return false
+	end
+	if not Fu.CanCastAbility(catchyLickAbility) then
+		return false
+	end
+	local castRange = catchyLickAbility:GetCastRange()
+	for _, runeId in ipairs(RUNE_LICK_IDS) do
+		if GetRuneStatus(runeId) == RUNE_STATUS_AVAILABLE then
+			local spot = GetRuneSpawnLocation(runeId)
+			local dist = GetUnitToLocationDistance(bot, spot)
+			if dist <= castRange + 400 then
+				local enemiesNear = 0
+				for _, enemyHero in pairs(nearbyEnemies or {}) do
+					if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= 1200 then
+						enemiesNear = enemiesNear + 1
+					end
+				end
+				local ok, why = LargoRules.RuneLickOk({
+					tries = runeLick.tries,
+					failures = runeLick.failures,
+					dist = dist,
+					castRange = castRange,
+					enemiesNear = enemiesNear,
+					mpRatio = Fu.GetMP(bot),
+				})
+				if not ok then
+					LogLargo(
+						"rune-lick-skip",
+						10,
+						"rune-lick skip why=%s rune=%d type=%d dist=%d range=%d enemies=%d mp=%.2f",
+						why,
+						runeId,
+						GetRuneType(runeId),
+						dist,
+						castRange,
+						enemiesNear,
+						Fu.GetMP(bot)
+					)
+					return false
+				end
+				runeLick.tries = runeLick.tries + 1
+				runeLick.pending = {
+					id = runeId,
+					at = now,
+					spot = spot,
+					dist = dist,
+					type = GetRuneType(runeId),
+					mana = bot:GetMana(),
+					cost = catchyLickAbility:GetManaCost(),
+				}
+				LogLargo(
+					"rune-lick-try",
+					1,
+					"rune-lick try rune=%d type=%d dist=%d range=%d n=%d",
+					runeId,
+					runeLick.pending.type,
+					dist,
+					castRange,
+					runeLick.tries
+				)
+				bot:Action_UseAbilityOnLocation(catchyLickAbility, spot)
+				-- Our rune-mode Think would replace the order with its walk before the 0.2s cast point (game files).
+				bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + catchyLickAbility:GetCastPoint() + 0.15)
+				return true
+			end
+		end
+	end
+	return false
+end
+-- One result line per try, 0.8s after the order (cast point 0.2 + pull_duration 0.3, game files).
+function X.CheckRuneLick(now)
+	local pending = runeLick.pending
+	if pending == nil or now - pending.at < 0.8 then
+		return
+	end
+	runeLick.pending = nil
+	local cooldown = catchyLickAbility:GetCooldownTimeRemaining()
+	local manaSpent = pending.mana - bot:GetMana()
+	local wentOut = cooldown > 0 or manaSpent >= pending.cost * 0.6
+	if not wentOut then
+		runeLick.failures = runeLick.failures + 1
+	end
+	LogLargo(
+		"rune-lick-result",
+		0,
+		"rune-lick result rune=%d type=%d cast=%s cd=%.1f manaSpent=%d status=%d typeAfter=%d dist=%d distNow=%d mode=%d fails=%d",
+		pending.id,
+		pending.type,
+		Bool(wentOut),
+		cooldown,
+		manaSpent,
+		GetRuneStatus(pending.id),
+		GetRuneType(pending.id),
+		pending.dist,
+		GetUnitToLocationDistance(bot, pending.spot),
+		bot:GetActiveMode(),
+		runeLick.failures
+	)
+end
+
 function X.SkillsComplement()
 	local now = DotaTime()
 	X.ReadShard(now)
+	X.CheckRuneLick(now)
 	local isSinging = X.TrackRhapsody(now)
 	local canUseAbility = not Fu.CanNotUseAbility(bot)
 	local canStrum = isSinging and X.CanStrum()
@@ -266,6 +380,9 @@ function X.SkillsComplement()
 		)
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbilityOnLocation(frogstompAbility, frogstompLocation)
+		return
+	end
+	if not isSinging and X.RuneLickProbe(now) then
 		return
 	end
 	if not isSinging then

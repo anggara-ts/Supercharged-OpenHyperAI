@@ -484,4 +484,36 @@ function LargoRules.SaveLickOk(isHuman, enemiesNearMe, allyEnemyGap, pulledEnemy
 	return true, nil
 end
 
+-- The rune-lick probe (#198). Catchy Lick has DOTA_ABILITY_BEHAVIOR_RUNE_TARGET (npc_dota_hero_largo.txt, game files
+-- 2026-12-11), but the bot API has no rune handle and no cast-on-rune order: the one order to try is the ability on the
+-- rune's spot. Whether it works is unknown, so it is a probe with a cap: RUNE_LICK_TRIES orders a game, none after
+-- RUNE_LICK_FAILS orders that did not go out, only on a rune at least RUNE_LICK_MIN_DIST away (closer he walks onto it
+-- anyway) and inside the Lick's cast range, with no enemy hero near, and with half his mana or more (Lick costs
+-- 80/85/90/95, game files). o: tries, failures, dist, castRange, enemiesNear, mpRatio. Returns ok, why.
+LargoRules.RUNE_LICK_TRIES = 3
+LargoRules.RUNE_LICK_FAILS = 2
+LargoRules.RUNE_LICK_MIN_DIST = 300
+LargoRules.RUNE_LICK_MP = 0.5
+function LargoRules.RuneLickOk(o)
+	if (o.tries or 0) >= LargoRules.RUNE_LICK_TRIES then
+		return false, "tries"
+	end
+	if (o.failures or 0) >= LargoRules.RUNE_LICK_FAILS then
+		return false, "failed"
+	end
+	if o.dist < LargoRules.RUNE_LICK_MIN_DIST then
+		return false, "close"
+	end
+	if o.dist > o.castRange then
+		return false, "range"
+	end
+	if (o.enemiesNear or 0) > 0 then
+		return false, "enemy"
+	end
+	if (o.mpRatio or 0) < LargoRules.RUNE_LICK_MP then
+		return false, "mana"
+	end
+	return true, nil
+end
+
 return LargoRules
