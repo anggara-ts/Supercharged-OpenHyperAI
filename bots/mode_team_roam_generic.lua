@@ -670,12 +670,28 @@ function GetDesireHelper()
 		end
 	end
 	local specialUnitDesire = SpecialUnits.GetDesire(bot)
+	-- An enemy ward: 0 while retreat wants it, else always scaled by HP (#165, game 276: 1.15 on a sentry pulled
+	-- Techies and Io out of retreat at 13% HP). A refused ward falls through to the rest of team roam.
+	local isWard = specialUnitDesire > 0 and bot._specialUnitWhy == "ward"
+	if isWard then
+		local wardDesire, wardWhy = RoamRules.WardDesire(specialUnitDesire, hpRatio, RetreatDesireNow())
+		if wardWhy ~= nil then
+			SpecialUnits.LogWardSkip(
+				bot,
+				bot.special_unit_target,
+				wardWhy,
+				string.format("%.2f", RetreatDesireNow() or -1),
+				hpRatio
+			)
+		end
+		specialUnitDesire = wardDesire
+	end
 	if specialUnitDesire > 0 then
 		hasSpecialUnitTarget = true
 		roamWhy = "special-unit"
-		-- Deward / serpent-escape / high-priority specials: keep desire even if HP isn't full.
+		-- Serpent-escape / high-priority specials: keep desire even if HP isn't full (a ward was scaled above).
 		local desire = specialUnitDesire
-		if specialUnitDesire < 0.95 then
+		if specialUnitDesire < 0.95 and not isWard then
 			desire = RemapValClamped(hpRatio, 0.1, 0.8, BOT_MODE_DESIRE_NONE, specialUnitDesire)
 		end
 		-- Outnumbered: never above retreat (game 063, 15:38: Zeus left a hard retreat for a special unit at 0.96).
