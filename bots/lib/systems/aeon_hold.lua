@@ -36,7 +36,6 @@ AeonHold.SPELLS = {
 	queenofpain_scream_of_pain = { land = 0.4, radius = 600 }, -- area_of_effect 600, projectile_speed 900
 	pugna_nether_blast = { land = 0.8, radius = 400 }, -- delay 0.8, radius 400
 	invoker_sun_strike = { land = 1.7, radius = 175 }, -- delay 1.7, area_of_effect 175
-	tinker_heat_seeking_missile = { land = 1.0, radius = 1500 }, -- speed 700, radius 1500
 	sniper_assassinate = { land = 1.0 }, -- projectile_speed 2500
 	centaur_double_edge = { land = 0, radius = 220 }, -- radius 220
 	visage_soul_assumption = { land = 0.6 }, -- bolt_speed 1000
