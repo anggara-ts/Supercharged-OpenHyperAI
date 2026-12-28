@@ -14,6 +14,45 @@ local LaneSwitchRules = {}
 -- switch holds this long, so bots held at different towers in the same second do not send the team two ways.
 LaneSwitchRules.KEEP_SECONDS = 30
 
+-- Maintainer (2026-12-28, #614): "only to the lane near to it. if the case is bottom lane barracks down and mid lane t2
+-- is not down yet, do not cross to top lane t3. back off instead and do other things", and earlier the same day "they can
+-- switch to destroy other lane t3/barracks if the t2 on that lane is already down, even if on that lane our creep wave
+-- is not there yet". A switch goes only to a neighbouring lane (lanes 1 top, 2 mid, 3 bot: top or bot to mid, mid to top
+-- or bot, never top to bot), only when that lane's T2 is down, and only to a T3 whose backdoor protection the engine
+-- reads off (push.lua Push.NoCreepSwitchLanes: Push.HasBackdoorProtect on a seen T3; an unseen one counts as not open).
+-- PR #615 (open_lane_rules.lua) has the same neighbour rule for its own switch; this copy keeps the branches apart.
+function LaneSwitchRules.IsNeighbour(from, to)
+	if from == nil or to == nil or from == to then
+		return false
+	end
+	return from == 2 or to == 2
+end
+
+-- Can the switch from lane `current` go to `lane`? info: t2Down, t3Standing, seen (its T3 is in sight now), protected
+-- (a seen read of its backdoor protection or Glyph). Returns ok, why: "ok", or the refusal "same", "not-neighbour",
+-- "no-t3" (no T3 standing there), "t2-up", "unseen", "protected".
+function LaneSwitchRules.Candidate(current, lane, info)
+	if lane == current then
+		return false, "same"
+	end
+	if not LaneSwitchRules.IsNeighbour(current, lane) then
+		return false, "not-neighbour"
+	end
+	if info == nil or not info.t3Standing then
+		return false, "no-t3"
+	end
+	if not info.t2Down then
+		return false, "t2-up"
+	end
+	if not info.seen then
+		return false, "unseen"
+	end
+	if info.protected then
+		return false, "protected"
+	end
+	return true, "ok"
+end
+
 -- The record is fresh: written at most KEEP_SECONDS ago.
 function LaneSwitchRules.Fresh(record, now)
 	if record == nil or record.at == nil or now == nil then
@@ -30,10 +69,14 @@ end
 --   "held"       a fresh record whose T3 stands is kept, whichever lane this bot picked (the first switch holds);
 --   "not-team"   the held tower is on neither the window's nor the strength push's lane: a bot alone on another lane
 --                does not move the team's push;
+--   "not-neighbour" the switch crosses from top to bot or back (#614 decision): never a record;
 --   "none"       no switch to note (no lane, or the same lane).
 function LaneSwitchRules.Note(record, s)
 	if s.to == nil or s.to == s.from then
 		return record, "none"
+	end
+	if s.from ~= nil and not LaneSwitchRules.IsNeighbour(s.from, s.to) then
+		return record, "not-neighbour"
 	end
 	if LaneSwitchRules.Fresh(record, s.now) and s.standing then
 		return record, "held"
@@ -47,7 +90,8 @@ end
 -- The lane a reader takes from the record, or nil. s: record, now, lane (the reader's lane now, nil: none yet), seen
 -- (the record's at that this reader already took, nil: none), standing (the record's T3 stands). A fresh record whose
 -- T3 stands moves a reader on another lane, once per record (seen): a later re-pick of that reader by its own rules is
--- not undone.
+-- not undone. A reader on a lane that is not next to the record's (top and bot, #614 decision) stays: nil,
+-- "not-neighbour" (a reader with no lane yet may take it). The second value is the why of a nil: "not-neighbour" only.
 function LaneSwitchRules.Follow(s)
 	local record = s.record
 	if not LaneSwitchRules.Fresh(record, s.now) or not s.standing then
@@ -56,7 +100,41 @@ function LaneSwitchRules.Follow(s)
 	if record.lane == nil or record.lane == s.lane or (s.seen ~= nil and s.seen == record.at) then
 		return nil
 	end
+	if s.lane ~= nil and not LaneSwitchRules.IsNeighbour(s.lane, record.lane) then
+		return nil, "not-neighbour"
+	end
 	return record.lane
+end
+
+-- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
+-- t3Standing, seen, protected, dist (from the held tower) } (LaneSwitchRules.Candidate); avoid: a lane not to go back to
+-- (the fresh team record's from, while the team is on the record's lane: without the old own-creeps gate a bot at the
+-- new T3 with no creeps would pick the lane it just left). The nearest open lane wins. A nil carries the most telling
+-- refusal of the other lanes: "protected", "unseen", "t2-up", "just-left", "not-neighbour", "no-t3".
+local REFUSE_ORDER =
+	{ protected = 1, unseen = 2, ["t2-up"] = 3, ["just-left"] = 4, ["not-neighbour"] = 5, ["no-t3"] = 6 }
+function LaneSwitchRules.Pick(current, lanes, avoid)
+	local best, bestDist = nil, math.huge
+	local refused, refusedRank = "no-t3", math.huge
+	for lane = 1, 3 do
+		local info = lanes ~= nil and lanes[lane] or nil
+		local ok, why = LaneSwitchRules.Candidate(current, lane, info)
+		if ok and lane == avoid then
+			ok, why = false, "just-left"
+		end
+		if ok then
+			local dist = info.dist or math.huge
+			if best == nil or dist < bestDist then
+				best, bestDist = lane, dist
+			end
+		elseif REFUSE_ORDER[why] ~= nil and REFUSE_ORDER[why] < refusedRank then
+			refused, refusedRank = why, REFUSE_ORDER[why]
+		end
+	end
+	if best ~= nil then
+		return best, "ok"
+	end
+	return nil, refused
 end
 
 return LaneSwitchRules

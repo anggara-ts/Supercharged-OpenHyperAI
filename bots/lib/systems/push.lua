@@ -1611,7 +1611,7 @@ end
 function Push.StrengthLaneHint(adv)
 	-- The team's fresh lane switch first (Push.LaneSwitchFollow, PR #327 item 23): window-lane why=switch. Its target is
 	-- a T3, so Push.WindowT4's read finds no T4 meanwhile, as from the strength push that follows the same switch.
-	local switchLane, switchT3 = Push.LaneSwitchFollow(adv.lane)
+	local switchLane, switchT3 = Push.LaneSwitchFollow(adv.lane, "window")
 	if switchLane ~= nil then
 		return switchLane, switchT3, "switch"
 	end
@@ -9978,8 +9978,10 @@ function Push.NoCreepWindowDps(tower)
 	Push.noCreepWindowDpsCache[team] = { at = now, tower = tower, dps = dps, heroes = #hits, walk = walk }
 	return dps, #hits, walk
 end
--- The other lanes for a high-ground no-creep hold (PushRules.NoCreepSwitchLane): per lane 1..3 { t2Down, t3Standing,
--- creeps (ours within NO_CREEP_SWITCH_CREEP_RANGE of its T3), dist (from `from`, straight line), t3 }. Once per
+-- The other lanes for a high-ground no-creep hold (LaneSwitchRules.Pick): per lane 1..3 { t2Down, t3Standing, seen,
+-- protected, creeps (ours within NO_CREEP_SWITCH_CREEP_RANGE of its T3; log only since #614), dist (from `from`,
+-- straight line), t3 }. protected: Push.HasBackdoorProtect (the three backdoor modifiers or the Glyph) read only on a
+-- seen T3 (HasModifier on an unseen unit reads false, global_overrides.lua, so an unseen T3 counts as not open). Once per
 -- NO_CREEP_SWITCH_GAP seconds per team (the distances from the first caller's held tower).
 Push.NO_CREEP_SWITCH_GAP = 1
 Push.noCreepSwitchCache = {}
@@ -10003,6 +10005,8 @@ function Push.NoCreepSwitchLanes(from)
 		local info = { t2Down = not Push.IsBuildingStanding(GetTower(enemy, ids[1])), t3Standing = false, creeps = 0 }
 		if Push.IsBuildingStanding(t3) then
 			info.t3Standing, info.t3 = true, t3
+			info.seen = t3:CanBeSeen() == true
+			info.protected = info.seen and Push.HasBackdoorProtect(t3) or false
 			local t3Loc = t3:GetLocation()
 			info.dist = from ~= nil and getLocationToLocationDistance(from, t3Loc) or 0
 			do
@@ -10025,9 +10029,54 @@ function Push.NoCreepSwitchLanes(from)
 	Push.noCreepSwitchCache[team] = { at = now, lanes = lanes }
 	return lanes
 end
+-- No lane to switch to from the high-ground no-creep hold (#614 decision: back off instead). Once per 5s per bot, or
+-- when why changes. Line: [SHy-PUSH] lane-switch-refused from= why=protected|unseen|t2-up|just-left|not-neighbour|no-t3
+-- lanes=<lane>:<why>:seen<0|1>:on<0|1|->:creeps<n>,... (the other two lanes; on= the backdoor read of a seen T3).
+function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid)
+	local now = DotaTime()
+	if Fu.IsMeepoClone(bot) then
+		return
+	end
+	if now < (bot._laneSwitchRefusedLogAt or -999) and bot._laneSwitchRefusedWhy == why then
+		return
+	end
+	bot._laneSwitchRefusedLogAt, bot._laneSwitchRefusedWhy = now + 5, why
+	local parts = {}
+	for other = 1, 3 do
+		if other ~= lane then
+			local info = lanes ~= nil and lanes[other] or nil
+			local otherOk, otherWhy = Push.LaneSwitchRules.Candidate(lane, other, info)
+			if otherOk and other == avoid then
+				otherWhy = "just-left"
+			end
+			parts[#parts + 1] = string.format(
+				"%d:%s:seen%d:on%s:creeps%d",
+				other,
+				otherWhy,
+				(info ~= nil and info.seen) and 1 or 0,
+				(info ~= nil and info.seen) and (info.protected and "1" or "0") or "-",
+				info ~= nil and info.creeps or 0
+			)
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s lane-switch-refused from=%d why=%s lanes=%s",
+			now,
+			ShortHeroName(bot),
+			lane or 0,
+			tostring(why or "-"),
+			table.concat(parts, ",")
+		)
+	)
+end
 -- High-ground no-creep hold (maintainer, live game 5037a70 63:19: "leave high ground, or move to nearby lane t3 if t2
 -- already down and ally creep is there"). Gives this bot its order and returns act, extra for the hold's line:
---   switch-lane  another lane's T3 with our creeps at it (PushRules.NoCreepSwitchLane), or the team's fresh switch
+--   switch-lane  a neighbouring lane's T3 whose T2 is down and whose backdoor protection a seen read shows off, our creeps
+--                there or not (LaneSwitchRules.Pick, #614 decision 2026-12-28: "only to the lane near to it ... do not
+--                cross to top lane t3. back off instead and do other things"; never back to the lane the team's fresh
+--                switch came from), or the team's fresh switch
 --                (Push.LaneSwitchFollow, pick=team): the team's switch record (Push.NoteLaneSwitch) moves the window and
 --                the strength push to that lane and T3 (every pusher follows); this bot walks out of the T3's
 --                reach + 200, or attacks it once our creeps are at it (TOWER_NO_CREEP_CREEP_RANGE) and it is in range;
@@ -10045,12 +10094,21 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 		return "wait-creeps", ""
 	end
 	local lanes = Push.NoCreepSwitchLanes(tower:GetLocation())
-	local switchLane = PushRules.NoCreepSwitchLane(lane, lanes)
+	-- The lane a fresh team switch came from, while this bot is on the switch's lane: no own pick back to it.
+	local record = Push.LaneSwitchRecord()
+	local avoid = nil
+	if record ~= nil and record.lane == lane and Push.LaneSwitchRules.Fresh(record, DotaTime()) then
+		avoid = record.from
+	end
+	local switchLane, refuseWhy = Push.LaneSwitchRules.Pick(lane, lanes, avoid)
 	-- The team's fresh switch wins over this bot's own pick (PR #327 item 23: one lane for the whole team).
-	local teamLane, teamT3 = Push.LaneSwitchFollow(lane)
+	local teamLane, teamT3 = Push.LaneSwitchFollow(lane, "hold")
 	local pick = "own"
 	if teamLane ~= nil then
 		switchLane, pick = teamLane, "team"
+	end
+	if switchLane == nil then
+		Push.LogLaneSwitchRefused(bot, lane, lanes, refuseWhy, avoid)
 	end
 	if switchLane ~= nil then
 		local t3 = teamT3 or lanes[switchLane].t3
@@ -10423,19 +10481,41 @@ function Push.LaneSwitchRecord()
 	return records ~= nil and records[GetTeam()] or nil
 end
 -- The fresh switch's lane and T3 for a reader on `lane` (nil: no lane yet), or nil: none fresh, its T3 down, or the
--- reader is already on that lane.
-function Push.LaneSwitchFollow(lane)
+-- reader is already on that lane, or the reader's lane is not next to the switch's (#614 decision: top and bot never
+-- follow each other). reader: "window" or "hold", for the line. Line (once per record and reader):
+-- [SHy-PUSH] lane-switch-follow-skip why=not-neighbour reader= lane= (the reader's) to= (the record's) by=
+Push.laneSwitchFollowSkipLogged = {}
+function Push.LaneSwitchFollow(lane, reader)
 	local record = Push.LaneSwitchRecord()
 	if not Push.LaneSwitchRules.Fresh(record, DotaTime()) then
 		return nil
 	end
-	local to = Push.LaneSwitchRules.Follow({
+	local to, why = Push.LaneSwitchRules.Follow({
 		record = record,
 		now = DotaTime(),
 		lane = lane,
 		standing = Push.IsBuildingStanding(record.target),
 	})
 	if to == nil then
+		if why ~= nil then
+			local key = GetTeam() .. ":" .. tostring(reader or "-") .. ":" .. tostring(lane)
+			if Push.laneSwitchFollowSkipLogged[key] ~= record.at then
+				Push.laneSwitchFollowSkipLogged[key] = record.at
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s lane-switch-follow-skip why=%s reader=%s lane=%s to=%s by=%s",
+						DotaTime(),
+						GetTeam() == TEAM_DIRE and "dire" or "radiant",
+						why,
+						tostring(reader or "-"),
+						tostring(lane or "-"),
+						tostring(record.lane or "-"),
+						tostring(record.by or "-")
+					)
+				)
+			end
+		end
 		return nil
 	end
 	return to, record.target
@@ -10444,7 +10524,8 @@ end
 -- is written when the held tower is on the window's or the strength push's lane and no fresh switch holds
 -- (LaneSwitchRules.Note). A new record moves a running window to it at once, and the strength push with it. Lines:
 -- [SHy-PUSH] team-lane-switch lane= from= window= strength= tower= by= (per new record), window-lane why=switch (the window
--- moved; the fields of WindowLane's line), lane-switch-skip why=not-team (once per 5s per bot).
+-- moved; the fields of WindowLane's line), lane-switch-skip why=not-team|not-neighbour (once per 5s per bot),
+-- window-lane-skip why=not-neighbour (a window on top or bot does not move to the other one, #614 decision).
 function Push.NoteLaneSwitch(bot, from, to, t3)
 	local team = GetTeam()
 	local now = DotaTime()
@@ -10465,15 +10546,16 @@ function Push.NoteLaneSwitch(bot, from, to, t3)
 		strengthLane = strengthLane,
 		standing = current ~= nil and Push.IsBuildingStanding(current.target),
 	})
-	if why == "not-team" then
+	if why == "not-team" or why == "not-neighbour" then
 		if now >= (bot._laneSwitchSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
 			bot._laneSwitchSkipLogAt = now + 5
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s lane-switch-skip why=not-team lane=%d from=%d window=%s strength=%s",
+					"[SHy-PUSH] t=%.0f %s lane-switch-skip why=%s lane=%d from=%d window=%s strength=%s",
 					now,
 					ShortHeroName(bot),
+					why,
 					to,
 					from,
 					tostring(windowLane or "-"),
@@ -10506,7 +10588,22 @@ function Push.NoteLaneSwitch(bot, from, to, t3)
 			record.by
 		)
 	)
-	if windowLane ~= nil and windowLane ~= to then
+	-- A window on a lane not next to the switch's (top and bot, #614 decision) stays where it is.
+	if windowLane ~= nil and windowLane ~= to and not Push.LaneSwitchRules.IsNeighbour(windowLane, to) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-lane-skip why=not-neighbour lane=%s was=%s window=%s target=%s from=%s",
+				now,
+				teamName,
+				tostring(to),
+				tostring(windowLane),
+				tostring(adv.why),
+				towerName,
+				record.by
+			)
+		)
+	elseif windowLane ~= nil and windowLane ~= to then
 		adv.lane, adv.laneTarget, adv.baseFirstTarget = to, t3, nil
 		pcall(
 			print,

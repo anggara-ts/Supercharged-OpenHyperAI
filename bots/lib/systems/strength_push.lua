@@ -923,7 +923,7 @@ function StrengthPush.FollowLaneSwitch(state, team, now)
 		return
 	end
 	local taken = state.laneSwitchTaken
-	local lane = LaneSwitchRules.Follow({
+	local lane, why = LaneSwitchRules.Follow({
 		record = record,
 		now = now,
 		lane = state.lane,
@@ -931,6 +931,23 @@ function StrengthPush.FollowLaneSwitch(state, team, now)
 		standing = Alive(record.target),
 	})
 	if lane == nil then
+		-- A strength push on top or bot does not cross to the other one (#614 decision 2026-12-28: "only to the lane
+		-- near to it"). Line (once per record): strength-lane-skip why=not-neighbour lane= (the record's) was= by=.
+		if why ~= nil and state.laneSwitchRefusedAt ~= record.at then
+			state.laneSwitchRefusedAt = record.at
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-lane-skip why=%s lane=%s was=%s target=%s by=%s",
+					now,
+					TeamName(team),
+					why,
+					tostring(record.lane),
+					tostring(state.lane),
+					state.targetName or "-",
+					tostring(record.by or "-")
+				)
+			)
+		end
 		return
 	end
 	local was, wasTarget = state.lane, state.targetName

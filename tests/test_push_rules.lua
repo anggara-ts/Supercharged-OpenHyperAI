@@ -2441,25 +2441,13 @@ T.test("tower with no creeps: a big window takes a backdoored tower (live game 5
 	T.ok(go, "a T1 (no backdoor): the full 200 dps, 5.8 + 6 s: go")
 end)
 
-T.test("high ground with no creeps: switch to another lane's T3 with our creeps, else leave", function()
+-- The lane pick itself is LaneSwitchRules.Pick since #614 (tests/test_lane_switch_rules.lua).
+T.test("high ground with no creeps: a held tower on the high ground is a T3 or T4", function()
 	local R = rules()
 	T.ok(R.IsHighGroundTowerName("npc_dota_badguys_tower3_mid"), "T3")
 	T.ok(R.IsHighGroundTowerName("npc_dota_badguys_tower4"), "T4")
 	T.ok(not R.IsHighGroundTowerName("npc_dota_badguys_tower2_mid"), "T2 is not")
-	local lanes = {
-		{ t2Down = true, t3Standing = true, creeps = 1, dist = 4200 },
-		{ t2Down = true, t3Standing = true, creeps = 0, dist = 0 },
-		{ t2Down = true, t3Standing = true, creeps = 1, dist = 3100 },
-	}
-	T.eq(R.NoCreepSwitchLane(2, lanes), 3, "the nearest T3 with our creeps")
-	lanes[3].t2Down = false
-	T.eq(R.NoCreepSwitchLane(2, lanes), 1, "a lane with its T2 standing does not count")
-	lanes[1].creeps = 0
-	T.eq(R.NoCreepSwitchLane(2, lanes), nil, "no creeps at another T3: leave")
-	lanes[1].creeps, lanes[1].t3Standing = 1, false
-	T.eq(R.NoCreepSwitchLane(2, lanes), nil, "a fallen T3 is no target")
-	lanes[2].creeps = 1
-	T.eq(R.NoCreepSwitchLane(2, lanes), nil, "never the held lane itself")
+	T.eq(R.NoCreepSwitchLane, nil, "the old pick with the own-creeps gate is gone")
 end)
 
 T.test("high ground with no creeps: the leave point is down the lane past the T3's reach", function()

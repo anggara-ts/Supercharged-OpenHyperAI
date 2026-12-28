@@ -1685,27 +1685,11 @@ function PushRules.IsHighGroundTowerName(name)
 	return type(name) == "string"
 		and (string.find(name, "tower3", 1, true) ~= nil or string.find(name, "tower4", 1, true) ~= nil)
 end
--- Which lane's T3 the group moves to instead: another lane whose enemy T2 is down, whose T3 stands, and with our
--- creeps within NO_CREEP_SWITCH_CREEP_RANGE of that T3; the nearest one (dist: from the held tower, straight line).
--- lanes: [lane] = { t2Down =, t3Standing =, creeps = (ours near its T3), dist = }. Returns the lane or nil (leave).
+-- Which lane's T3 the group moves to instead: LaneSwitchRules.Pick (bots/lib/systems/lane_switch_rules.lua; #614
+-- decision: a neighbouring lane only, its T2 down, its T3 seen with the backdoor protection off; our creeps there are no
+-- longer needed). Our creeps within NO_CREEP_SWITCH_CREEP_RANGE of the held tower still make the hold wait for them
+-- (creepsComing, act=wait-creeps), and of another lane's T3 are logged (creeps=).
 PushRules.NO_CREEP_SWITCH_CREEP_RANGE = 1500
-function PushRules.NoCreepSwitchLane(current, lanes)
-	local best, bestDist = nil, math.huge
-	for lane = 1, 3 do
-		local info = lanes ~= nil and lanes[lane] or nil
-		if
-			lane ~= current
-			and info ~= nil
-			and info.t2Down
-			and info.t3Standing
-			and (info.creeps or 0) > 0
-			and (info.dist or math.huge) < bestDist
-		then
-			best, bestDist = lane, info.dist or math.huge
-		end
-	end
-	return best
-end
 -- Where the group leaves the high ground to: down the lane it came from, LEAVE_HG_PAST past the T3's reach from the
 -- lane's T3 spot, toward our side of the lane. anchor: the T3 spot { x, y }; toward: a point of the lane on our side of
 -- it (GetLocationAlongLane); bot: { x, y }; reach: the T3's attack range. Returns x, y, done (the bot is already that

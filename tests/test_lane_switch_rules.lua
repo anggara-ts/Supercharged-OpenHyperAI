@@ -16,8 +16,11 @@ T.test("lane switch: the held lane is the strength push's, so the team record is
 	T.eq(record.lane, 3)
 	T.eq(record.from, 2)
 	T.eq(record.at, 2040)
-	-- The window on lane 1 follows it once, and so does the strength push on lane 2.
-	T.eq(R.Follow({ record = record, now = 2040, lane = 1, standing = true }), 3, "the window moves to lane 3")
+	-- The strength push on lane 2 follows it once. The window on lane 1 does not since #614 (maintainer 2026-12-28: "only
+	-- to the lane near to it"): top and bot are not neighbours.
+	local to, why1 = R.Follow({ record = record, now = 2040, lane = 1, standing = true })
+	T.eq(to, nil, "the window on lane 1 stays: lane 3 is not next to it")
+	T.eq(why1, "not-neighbour")
 	T.eq(R.Follow({ record = record, now = 2041, lane = 2, standing = true }), 3, "the strength push moves to lane 3")
 	T.eq(R.Follow({ record = record, now = 2041, lane = 3, standing = true }), nil, "already there: nothing")
 	T.eq(R.Follow({ record = record, now = 2042, lane = 1, seen = 2040, standing = true }), nil, "taken once only")
@@ -70,7 +73,7 @@ T.test("lane switch: the record lasts about 30 s, and not past its T3", function
 	T.eq(R.Follow({ record = record, now = 1031, lane = 1, standing = true }), nil, "expired: no follow")
 	T.eq(R.Follow({ record = record, now = 1010, lane = 1, standing = false }), nil, "its T3 is down: no follow")
 	-- An expired record is replaced by the next switch.
-	local nextRecord, why = R.Note(record, { now = 1040, from = 3, to = 1, windowLane = 3, standing = true })
+	local nextRecord, why = R.Note(record, { now = 1040, from = 3, to = 2, windowLane = 3, standing = true })
 	T.eq(why, "new")
 	T.eq(nextRecord.at, 1040)
 end)
@@ -142,4 +145,127 @@ T.test("strength push: a running window takes the team's lane switch once (game 
 	S.FollowLaneSwitch(state, team, 2242)
 	T.eq(state.lane, 2, "no window running")
 	Utils.GameStates.pushLaneSwitch = nil
+end)
+
+-- #614 (maintainer 2026-12-28): "only to the lane near to it. if the case is bottom lane barracks down and mid lane t2
+-- is not down yet, do not cross to top lane t3. back off instead and do other things"; earlier: "they can switch to
+-- destroy other lane t3/barracks if the t2 on that lane is already down, even if on that lane our creep wave is not there
+-- yet".
+T.test("lane switch: only to a neighbouring lane (top or bot <-> mid, never top <-> bot)", function()
+	local R = rules()
+	T.ok(R.IsNeighbour(1, 2) and R.IsNeighbour(2, 1), "top and mid")
+	T.ok(R.IsNeighbour(3, 2) and R.IsNeighbour(2, 3), "bot and mid")
+	T.ok(not R.IsNeighbour(1, 3) and not R.IsNeighbour(3, 1), "top and bot are not")
+	T.ok(not R.IsNeighbour(2, 2), "the same lane is not")
+	T.ok(not R.IsNeighbour(nil, 2) and not R.IsNeighbour(2, nil), "no lane")
+	-- A record from top to bot is never written, whatever the window and the strength push hold.
+	local record, why = R.Note(nil, { now = 900, from = 1, to = 3, windowLane = 1, strengthLane = 1 })
+	T.eq(why, "not-neighbour")
+	T.eq(record, nil)
+	-- A reader with no lane yet may take any record.
+	T.eq(R.Follow({ record = { lane = 3, from = 2, at = 900 }, now = 901, standing = true }), 3)
+	-- A reader on bot does not follow a record to top.
+	local to, why2 = R.Follow({ record = { lane = 1, from = 2, at = 900 }, now = 901, lane = 3, standing = true })
+	T.eq(to, nil)
+	T.eq(why2, "not-neighbour")
+end)
+
+T.test("lane switch: the maintainer's case, bot barracks down and mid T2 up: no cross to top, back off", function()
+	local R = rules()
+	-- Held at the bot high ground (lane 3). Mid: T2 standing. Top: T2 down, T3 seen, protection off.
+	local lanes = {
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, dist = 7000 },
+		{ t2Down = false, t3Standing = true, seen = true, protected = false, dist = 3500 },
+		{ t2Down = true, t3Standing = false, seen = false, protected = false, dist = 0 },
+	}
+	local lane, why = R.Pick(3, lanes)
+	T.eq(lane, nil, "no switch: the existing hold / leave takes over")
+	T.eq(why, "t2-up", "mid's T2 stands")
+	T.eq(select(2, R.Candidate(3, 1, lanes[1])), "not-neighbour", "top is not next to bot")
+	-- Once mid's T2 is down (its T3 seen, protection off) the switch goes to mid.
+	lanes[2].t2Down = true
+	T.eq((R.Pick(3, lanes)), 2)
+end)
+
+T.test("lane switch: no own creeps needed; an unseen or protected T3 is not open", function()
+	local R = rules()
+	-- Held at mid: top and bot T3 seen with the protection off, no creeps of ours at either (creeps= is log only).
+	local lanes = {
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, creeps = 0, dist = 4200 },
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, creeps = 0, dist = 0 },
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, creeps = 0, dist = 3100 },
+	}
+	local lane, why = R.Pick(2, lanes)
+	T.eq(lane, 3, "the nearest open neighbour, no creeps there")
+	T.eq(why, "ok")
+	lanes[3].protected = true
+	T.eq((R.Pick(2, lanes)), 1, "bot's T3 protected: top")
+	lanes[1].seen = false
+	lane, why = R.Pick(2, lanes)
+	T.eq(lane, nil, "top's T3 unseen: counts as not open")
+	T.eq(why, "protected", "the most telling refusal: bot's seen protection")
+	lanes[3].protected = false
+	lanes[3].t3Standing = false
+	lane, why = R.Pick(2, lanes)
+	T.eq(lane, nil)
+	T.eq(why, "unseen")
+	T.eq(select(2, R.Candidate(2, 2, lanes[2])), "same", "never the held lane itself")
+	T.eq(select(2, R.Candidate(2, 3, lanes[3])), "no-t3", "a fallen T3 is no target")
+	T.eq(select(2, R.Candidate(2, 1, nil)), "no-t3")
+end)
+
+T.test("lane switch: no own pick back to the lane a fresh team switch came from", function()
+	local R = rules()
+	-- The team switched mid -> bot; a bot now held at the bot T3 with no creeps must not pick mid again.
+	local lanes = {
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, dist = 7000 },
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, dist = 3100 },
+		{ t2Down = true, t3Standing = true, seen = true, protected = false, dist = 0 },
+	}
+	local lane, why = R.Pick(3, lanes, 2)
+	T.eq(lane, nil)
+	T.eq(why, "just-left")
+	T.eq((R.Pick(3, lanes)), 2, "with no fresh switch, mid is open")
+end)
+
+T.test("strength push: a running window on top does not take a switch to bot (#614)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	T.stub.time = 2300
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+	local botT3 = {
+		IsNull = function()
+			return false
+		end,
+		IsAlive = function()
+			return true
+		end,
+		CanBeSeen = function()
+			return true
+		end,
+		GetHealth = function()
+			return 1600
+		end,
+		GetMaxHealth = function()
+			return 2000
+		end,
+		GetUnitName = function()
+			return "npc_dota_goodguys_tower3_bot"
+		end,
+	}
+	local team = GetTeam()
+	local state = S.State(team)
+	state.active, state.lane, state.startedAt, state.arrivedAt = true, 1, 2290, 2295
+	state.targetName, state.target, state.hgGoAt = "goodguys_tower3_top", nil, nil
+	Utils.GameStates.pushLaneSwitch = { [team] = { lane = 3, from = 2, at = 2299, target = botT3, by = "lion" } }
+	S.FollowLaneSwitch(state, team, 2300)
+	T.eq(state.lane, 1, "stays on top")
+	T.eq(state.targetName, "goodguys_tower3_top")
+	T.eq(state.laneSwitchRefusedAt, 2299, "the refusal is logged once for this record")
+	-- The same window on mid takes it.
+	state.lane, state.startedAt = 2, 2301
+	S.FollowLaneSwitch(state, team, 2301)
+	T.eq(state.lane, 3, "mid is next to bot")
+	Utils.GameStates.pushLaneSwitch = nil
+	state.active = false
 end)
