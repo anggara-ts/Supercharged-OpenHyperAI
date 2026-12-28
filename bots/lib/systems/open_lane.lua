@@ -2,7 +2,9 @@
 -- are quoted in bots/lib/systems/open_lane_rules.lua). Reads the game for those rules and keeps one record per team:
 -- the lane and the building the push switched to.
 -- - bots/lib/systems/strength_push.lua (a running strength push) and bots/lib/systems/push.lua (an advantage window
---   whose target fell, and a held high-ground go) ask OpenLane.Pick.
+--   whose target fell, and a held high-ground go) ask OpenLane.Pick. A running advantage window whose lane a switch
+--   left follows it (push.lua Push.OpenLaneFollow, OpenLaneRules.WindowFollow: `window-lane why=open-lane-follow`, or
+--   `window-open-lane-stay why=finishing|base-first` once per switch).
 -- - push.lua's PushThink walks a bot on the record's lane straight to the record's building (OpenLane.WalkThink), not to
 --   that lane's front: there is no creep wave of ours on that lane to walk to. While the go on its lane waits for a far
 --   ally and no lane can be taken, it waits back from the rim (OpenLane.WaitBackThink).

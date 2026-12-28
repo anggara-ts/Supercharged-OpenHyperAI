@@ -280,3 +280,28 @@ T.test("open lane: a back-off walks our bots off their high ground, and ends on 
 	T.ok(string.find(printed, "open-lane-back-off-end why=enemy-few lane=2", 1, true) ~= nil, "enemy-few end line")
 	T.ok(string.find(printed, "open-lane-back-off-end why=timeout lane=2", 1, true) ~= nil, "timeout end line")
 end)
+
+-- Game 290 (build f8ada09): t=3104 the dead3 window's target fell, the bot T3 was unseen and the window took the mid T4;
+-- t=3106 the strength window switched 2 -> 3 to the bot T3 while the window held the group on the T4 (2275 of 2600
+-- HP, 0.87; npc_units.txt 2026-12-11 StatusHealth 2600) until 3134, and the first hit on the T3 came at 3145.
+T.test("open lane: an advantage window follows a switch that left its lane (game 290 t=3106)", function()
+	local R = rules()
+	local s = { current = 2, recordFrom = 2, recordLane = 3, live = true, targetHp = 2275 / 2600, baseFirst = false }
+	T.eq(R.WindowFollow(s), true, "the T4 at 0.87: follow to the bot T3")
+	s.targetHp = nil
+	T.eq(R.WindowFollow(s), true, "an unseen target: follow")
+	s.targetHp = 0.35
+	T.eq(select(2, R.WindowFollow(s)), "finishing", "the T4 at 0.35 (its HP at 3144): finish it first")
+	s.targetHp = 0.87
+	s.baseFirst = true
+	T.eq(select(2, R.WindowFollow(s)), "base-first", "a T4 base-first picked because it fits: keep it")
+	s.baseFirst = false
+	s.live = false
+	T.eq(select(2, R.WindowFollow(s)), "none", "the switch's building is down or protected again")
+	s.live = true
+	-- t=3043: the window made the switch itself (lane 1 -> 2) and is on lane 2 already; a switch from lane 1 does not
+	-- move a window on lane 3.
+	T.eq(select(2, R.WindowFollow({ current = 2, recordFrom = 1, recordLane = 2, live = true })), "other-lane")
+	T.eq(select(2, R.WindowFollow({ current = 3, recordFrom = 1, recordLane = 2, live = true })), "other-lane")
+	T.eq(select(2, R.WindowFollow(nil)), "none")
+end)

@@ -137,6 +137,35 @@ function OpenLaneRules.Pick(s)
 	return nil, blocked
 end
 
+-- Does a running advantage window follow a switch that left its lane? An advantage window picks its lane only when
+-- its target falls (push.lua WindowLane: the strength window's lane first, then this file's switch, then where the
+-- bots stand), so a switch the strength window (or a held go) makes from the window's lane while the window's target
+-- stands would otherwise split the two: game 290 (build f8ada09) t=3104 the dead3 window's melee barracks fell, the
+-- bot T3 was unseen (open-lane-skip why=unseen) and the window took the mid T4; t=3106 the strength window switched
+-- 2 -> 3 to the bot T3 (seen, dist 1933, atHg 4, 2 of them alive), the window held the group on the T4 (t4-window-skip
+-- 3106-3134, T4 HP 2275 -> 0.35, never fell), the first hit on the T3 came at 3145 and the strength window timed out
+-- at 3155 with the T3 at 0.37. The window follows, as the strength window follows the window's switch (strength_push.lua
+-- OpenLaneStep "follow"), except while its own target is being finished (FINISH_HP, as Pick) or is base-first's T4
+-- (push.lua WindowBaseFirstT4: picked because it fits the window).
+-- s: current (the window's lane), recordFrom / recordLane (the switch), live (its building still takes the push,
+-- OpenLaneRules.Live), targetHp (the window's target, seen HP ratio; nil unseen), baseFirst. Returns ok, why ("ok",
+-- "none", "other-lane", "finishing", "base-first").
+function OpenLaneRules.WindowFollow(s)
+	if s == nil or not s.live or s.recordLane == nil then
+		return false, "none"
+	end
+	if s.recordFrom ~= s.current or s.recordLane == s.current then
+		return false, "other-lane"
+	end
+	if s.targetHp ~= nil and s.targetHp <= OpenLaneRules.FINISH_HP then
+		return false, "finishing"
+	end
+	if s.baseFirst then
+		return false, "base-first"
+	end
+	return true, "ok"
+end
+
 -- A switch is held: written at most KEEP_SECONDS ago.
 function OpenLaneRules.Held(record, now)
 	if record == nil or record.at == nil or now == nil then

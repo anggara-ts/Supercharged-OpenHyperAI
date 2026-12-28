@@ -1374,6 +1374,12 @@ local function WindowLane(bot, lane, adv)
 		else
 			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
 		end
+	elseif was ~= nil and Push.IsBuildingStanding(adv.laneTarget) then
+		-- A switch that left this lane while the target stands (#614, game 290 t=3106): the window follows it.
+		local followLane, followTarget = Push.OpenLaneFollow(bot, adv)
+		if followLane ~= nil then
+			adv.lane, why, hintTarget = followLane, "open-lane-follow", followTarget
+		end
 	end
 	if why ~= nil then
 		local prevTarget = adv.laneTarget
@@ -1752,6 +1758,53 @@ function Push.OpenLaneHint(bot, was)
 		return nil
 	end
 	return lane, target, "open-lane"
+end
+-- For WindowLane (an advantage window whose target stands): a running switch that left the window's lane
+-- (OpenLaneRules.WindowFollow; the strength window's or a held go's, game 290 t=3106) as lane, target, else nil. A
+-- refusal prints once per switch: [SHy-PUSH] window-open-lane-stay why=finishing|base-first lane= to= target= hp=
+-- switch=.
+function Push.OpenLaneFollow(bot, adv)
+	local OpenLane = Push.OpenLaneModule()
+	local record = OpenLane.Record(GetTeam())
+	if record == nil or record.ended or record.from ~= adv.lane or record.lane == adv.lane then
+		return nil
+	end
+	local target = OpenLane.Target(record.lane, bot)
+	local current = adv.laneTarget
+	local hp = nil
+	if Push.IsBuildingStanding(current) and current:CanBeSeen() then
+		hp = current:GetHealth() / math.max(1, current:GetMaxHealth())
+	end
+	local ok, why = OpenLane.Rules.WindowFollow({
+		current = adv.lane,
+		recordFrom = record.from,
+		recordLane = record.lane,
+		live = target ~= nil,
+		targetHp = hp,
+		baseFirst = current ~= nil and adv.baseFirstTarget == current,
+	})
+	if ok then
+		return record.lane, target
+	end
+	if why ~= "none" and adv.openLaneStayAt ~= record.at and not Fu.IsMeepoClone(bot) then
+		adv.openLaneStayAt = record.at
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-open-lane-stay why=%s lane=%s to=%d target=%s hp=%s switch=%s from=%s",
+				DotaTime(),
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				why,
+				tostring(adv.lane),
+				record.lane,
+				current ~= nil and not current:IsNull() and (string.gsub(current:GetUnitName(), "npc_dota_", "")) or "-",
+				hp ~= nil and string.format("%.2f", hp) or "-",
+				record.targetName or "-",
+				ShortHeroName(bot)
+			)
+		)
+	end
+	return nil
 end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
