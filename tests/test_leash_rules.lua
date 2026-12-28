@@ -31,6 +31,8 @@ local function setState(enemies, hero)
 	CDOTA_Bot_Script.IsRooted = function(unit)
 		return unit._rooted == true
 	end
+	-- The module may stay loaded from an earlier test: forget that game's leasher check.
+	require(GetScriptDirectory() .. "/lib/systems/leash_rules").Reset()
 	return bot, reads
 end
 
