@@ -605,3 +605,60 @@ T.test("fog fight: a lone unit in sight counts through the last sighting's lag (
 	local src = T.read("bots/lib/systems/fog_fight.lua")
 	T.ok(string.find(src, "ago=%s reason=%s invis=%s", 1, true) ~= nil, "the reason and the invisible read are logged")
 end)
+
+T.test("fog fight: the invisible read names what read it (#330 item 113, games 279-283)", function()
+	rules()
+	package.loaded[GetScriptDirectory() .. "/lib/systems/fog_fight"] = nil
+	local F = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
+	local function unit(invisible, modifiers)
+		return {
+			IsInvisible = function()
+				if invisible == "error" then
+					error("not a teammate")
+				end
+				return invisible
+			end,
+			HasModifier = function(_, name)
+				return modifiers[name] == true
+			end,
+		}
+	end
+	local Fu = {
+		IsUnitWillGoInvisible = function(u)
+			return u:HasModifier("modifier_item_glimmer_cape") or u:HasModifier("modifier_item_glimmer_cape_fade")
+		end,
+	}
+	local function check(what, u, wantInvisible, wantBy)
+		local invisible, by = F.InvisibleRead(u, Fu)
+		T.eq(invisible, wantInvisible, what .. " (invisible)")
+		T.eq(by, wantBy, what .. " (by)")
+	end
+	check("no unit", nil, nil, "-")
+	check("the API says so", unit(true, {}), true, "api")
+	check("nothing reads", unit(false, {}), false, "-")
+	check("no API read, no modifier", unit("error", {}), nil, "-")
+	check("Ghost Walk", unit(false, { modifier_invoker_ghost_walk_self = true }), true, "invoker_ghost_walk_self")
+	-- The active buff is named before the held item's bare name.
+	check(
+		"Glimmer Cape cast",
+		unit(false, { modifier_item_glimmer_cape_fade = true, modifier_item_glimmer_cape = true }),
+		true,
+		"item_glimmer_cape_fade"
+	)
+	check("the bare item name alone", unit("error", { modifier_item_glimmer_cape = true }), true, "item_glimmer_cape")
+	-- Every name of the reveal code's list is one INVIS_BY can name.
+	local named = {}
+	for _, name in ipairs(F.INVIS_BY) do
+		named[name] = true
+	end
+	local src = T.read("bots/lib/general_utils/hero_state.lua")
+	local body = string.match(src, "function Fu%.IsUnitWillGoInvisible%(unit%)(.-)\n\tend\n")
+	T.ok(body ~= nil, "the reveal code's list is found")
+	for name in string.gmatch(body or "", '"(modifier_[%w_]+)"') do
+		T.ok(named[name] == true, name .. " is in FogFight.INVIS_BY")
+	end
+	T.ok(
+		string.find(T.read("bots/lib/systems/fog_fight.lua"), "invis=%s invisBy=%s", 1, true) ~= nil,
+		"invisBy= is logged"
+	)
+end)

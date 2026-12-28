@@ -257,16 +257,49 @@ end
 -- last-seen spot older than VISIBLE_SECONDS) the units in sight with its name are images, or the hero invisible: no
 -- sample (an image left at the fight would keep a fled hero's sample fresh and its HP the image's; whether that is what
 -- kept Naga counted at t=1768 is unverified). [SHy-FOGCAST] t= <our team> track-pick hero= why=pick|lag|unseen
--- units= hp= dist= other= ago= reason= invis=: on several units, an unseen hero or a sample through the lag rule
--- (why=lag), at most every 10 s per hero. dist= is from the nearest unit to the last-seen spot; invis= 1|0|- (no read).
+-- units= hp= dist= other= ago= reason= invis= invisBy=: on several units, an unseen hero or a sample through the lag
+-- rule (why=lag), at most every 10 s per hero. dist= is from the nearest unit to the last-seen spot; invis= 1|0|- (no
+-- read), invisBy= what read it (FogFight.InvisibleRead).
 FogFight.TRACK_PICK_LOG_EVERY = 10
 -- An enemy unit's invisible read (FogFightRules.SampleSeen): IsInvisible(), or a modifier that makes the hero invisible
 -- (the reveal code's list, Fu.IsUnitWillGoInvisible, plus Ghost Walk and Smoke). true / false; nil when IsInvisible
 -- errors and no modifier reads. Whether IsInvisible() answers on an enemy handle is unverified (invis= on the
--- track-pick lines).
+-- track-pick lines). The second value names what read it (`invisBy=` on the track-pick lines, #330 item 113): "api"
+-- (IsInvisible), else the first modifier of INVIS_BY the unit has (the "modifier_" prefix cut), "list" (the reveal
+-- code's list said so and none of INVIS_BY matched), "-" (not invisible or no read).
+-- Games 279-283: 112 track-pick why=unseen reason=invisible lines, 62 of them at ago under 0.5, all on Wisp, Sniper,
+-- Techies, Magnus and Invoker; each hero's first one came after a Shadow Amulet bought by himself (Wisp: Glimmer Cape,
+-- Sniper: Shadow Blade) or by the Wisp (Shadow Amulet and Glimmer Cape can be cast on an ally; that the Wisp did is
+-- unverified). The reveal code's list also holds the bare item names (modifier_item_glimmer_cape, _shadow_amulet,
+-- _invisibility_edge, _silver_edge), and only the _fade / _windwalk names have a tooltip
+-- (resource/localization/abilities_english.txt of the 2026-12-11 game files): whether a bare name is the held item's
+-- own modifier (a false read on a hero in sight) or the invisibility itself is unverified. invisBy= tells which one
+-- read true; the active buffs come first in INVIS_BY.
+FogFight.INVIS_BY = {
+	"modifier_invoker_ghost_walk_self",
+	"modifier_smoke_of_deceit",
+	"modifier_item_glimmer_cape_fade",
+	"modifier_item_shadow_amulet_fade",
+	"modifier_item_invisibility_edge_windwalk",
+	"modifier_item_silver_edge_windwalk",
+	"modifier_item_trickster_cloak_invis",
+	"modifier_item_glimmer_cape",
+	"modifier_item_shadow_amulet",
+	"modifier_item_invisibility_edge",
+	"modifier_item_silver_edge",
+	"modifier_weaver_shukuchi",
+	"modifier_bounty_hunter_wind_walk",
+	"modifier_clinkz_wind_walk",
+	"modifier_windrunner_windrun_invis",
+	"modifier_oracle_false_promise_invis",
+	"modifier_mirana_moonlight_shadow",
+	"modifier_sandking_sand_storm",
+	"modifier_windrunner_windrun",
+	"modifier_oracle_false_promise",
+}
 function FogFight.InvisibleRead(unit, Fu)
 	if unit == nil then
-		return nil
+		return nil, "-"
 	end
 	local invisible = nil
 	local okInvis, invis = pcall(function()
@@ -275,17 +308,26 @@ function FogFight.InvisibleRead(unit, Fu)
 	if okInvis then
 		invisible = invis == true
 	end
-	if invisible ~= true then
-		local okMod, mod = pcall(function()
-			return unit:HasModifier("modifier_invoker_ghost_walk_self")
-				or unit:HasModifier("modifier_smoke_of_deceit")
-				or (Fu ~= nil and Fu.IsUnitWillGoInvisible ~= nil and Fu.IsUnitWillGoInvisible(unit))
+	if invisible == true then
+		return true, "api"
+	end
+	local okMod, mod = pcall(function()
+		return unit:HasModifier("modifier_invoker_ghost_walk_self")
+			or unit:HasModifier("modifier_smoke_of_deceit")
+			or (Fu ~= nil and Fu.IsUnitWillGoInvisible ~= nil and Fu.IsUnitWillGoInvisible(unit))
+	end)
+	if not (okMod and mod) then
+		return invisible, "-"
+	end
+	for _, name in ipairs(FogFight.INVIS_BY) do
+		local okHas, has = pcall(function()
+			return unit:HasModifier(name)
 		end)
-		if okMod and mod then
-			invisible = true
+		if okHas and has then
+			return true, (string.gsub(name, "^modifier_", ""))
 		end
 	end
-	return invisible
+	return true, "list"
 end
 local trackPickLogAt = {}
 function FogFight.Sample(now)
@@ -343,9 +385,9 @@ function FogFight.Sample(now)
 			nearDist = math.sqrt(dx * dx + dy * dy)
 		end
 		-- The invisible read only where SampleSeen asks it: a lone unit past the fresh bound.
-		local invisRead = nil
+		local invisRead, invisBy = nil, "-"
 		if #cands == 1 and info.ago ~= nil and info.ago > FogFightRules.SAMPLE_SEEN_SECONDS then
-			invisRead = FogFight.InvisibleRead(cands[1].unit, okFu and Fu or nil)
+			invisRead, invisBy = FogFight.InvisibleRead(cands[1].unit, okFu and Fu or nil)
 		end
 		local seen, reason = FogFightRules.SampleSeen(info.ago, #cands, invisRead, nearDist)
 		local unseen = not seen
@@ -362,7 +404,7 @@ function FogFight.Sample(now)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FOGCAST] t=%.0f %s track-pick hero=%s why=%s units=%d hp=%s dist=%s other=%s ago=%s reason=%s invis=%s",
+					"[SHy-FOGCAST] t=%.0f %s track-pick hero=%s why=%s units=%d hp=%s dist=%s other=%s ago=%s reason=%s invis=%s invisBy=%s",
 					now,
 					GetTeam() == TEAM_RADIANT and "radiant" or "dire",
 					(string.gsub(name, "npc_dota_hero_", "")),
@@ -373,7 +415,8 @@ function FogFight.Sample(now)
 					#others > 0 and table.concat(others, ",") or "-",
 					info.ago ~= nil and string.format("%.1f", info.ago) or "-",
 					reason,
-					invisRead == nil and "-" or invisRead and "1" or "0"
+					invisRead == nil and "-" or invisRead and "1" or "0",
+					invisBy or "-"
 				)
 			)
 		end
