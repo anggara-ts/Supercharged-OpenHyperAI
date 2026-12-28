@@ -168,10 +168,61 @@ end
 -- A running strength window on a lane whose last barracks just fell (trigger "lane-done") while a neighbouring lane
 -- still has a base building it cannot take (its T2 up, or the building protected or unseen): it ends ("back off
 -- instead and do other things"). With no base building left next to it ("no-target") the window ends as any fallen
--- building and the next one may take the T4s. Returns true when it should end. pickWhy: OpenLaneRules.Pick's why.
+-- building and the next one may take the T4s. pickWhy: OpenLaneRules.Pick's why.
+-- s (optional): aliveThem (enemy heroes alive), windowOn (our advantage window runs: dead2, dead3, wipe, aegis). The
+-- push has a reason to stay (OpenLaneRules.BackOffStay): no back-off, the window ends as a fallen building and the next
+-- one chains on (game 284, build be2e58c: both back-offs came with the enemy mostly or all dead, t=2969 alive=5/2 in a
+-- dead3 window and t=3703 alive=5/0 in a dead2 window, and the push rightly went on to the T4s; Dire won at t=3727).
+-- Returns true when it should end, and why ("back-off", or the stay reason).
 local BACK_OFF_WHY = { protected = true, unseen = true, ["t2-up"] = true, ["t3-not-open"] = true }
-function OpenLaneRules.BackOff(trigger, pickWhy)
-	return trigger == "lane-done" and BACK_OFF_WHY[pickWhy] == true
+function OpenLaneRules.BackOff(trigger, pickWhy, s)
+	if trigger ~= "lane-done" or BACK_OFF_WHY[pickWhy] ~= true then
+		return false, nil
+	end
+	local stay = OpenLaneRules.BackOffStay(s)
+	if stay ~= nil then
+		return false, stay
+	end
+	return true, "back-off"
+end
+
+-- At or under this many enemy heroes alive the push stays on their high ground (a choice from game 284: 2 alive cannot
+-- hold a base against our 5; the strength push's own "deaths" end compares the alive counts).
+OpenLaneRules.STAY_ALIVE = 2
+-- A back-off walks the bots on their high ground to the lane's wait spot for this long (the item's 15 s; under the
+-- strength window's 20 s cooldown, strength_rules.lua D.cooldown, so no new window opens during it).
+OpenLaneRules.BACK_OFF_SECONDS = 15
+
+-- Why the push stays on their high ground, or nil. s: aliveThem, windowOn (see OpenLaneRules.BackOff).
+--   "enemy-few"  STAY_ALIVE or fewer enemy heroes alive;
+--   "window"     our advantage window runs (it has its own gate and end: push.lua ReadAdvantage).
+function OpenLaneRules.BackOffStay(s)
+	if s == nil then
+		return nil
+	end
+	if s.aliveThem ~= nil and s.aliveThem <= OpenLaneRules.STAY_ALIVE then
+		return "enemy-few"
+	end
+	if s.windowOn then
+		return "window"
+	end
+	return nil
+end
+
+-- Does a running back-off still walk our bots off their high ground? s: age (seconds since it started), aliveThem,
+-- windowOn. Returns ok, why ("ok", "timeout", or a stay reason: the push may go on again).
+function OpenLaneRules.BackOffLive(s)
+	if s == nil or s.age == nil then
+		return false, "none"
+	end
+	if s.age > OpenLaneRules.BACK_OFF_SECONDS then
+		return false, "timeout"
+	end
+	local stay = OpenLaneRules.BackOffStay(s)
+	if stay ~= nil then
+		return false, stay
+	end
+	return true, "ok"
 end
 
 -- What a bot on a lane whose high-ground go is held does (question 8). s: holding (the team's hg-ready read on this lane

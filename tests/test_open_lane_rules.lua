@@ -98,6 +98,38 @@ T.test("open lane: the back-off is for a fallen lane only, not for a group away 
 	T.eq(R.BackOff("t3-stands", "t2-up"), false)
 end)
 
+-- Game 284 (build be2e58c): t=2969 `strength-end why=open-lane-back-off ... alive=5/2` in a dead3 window, t=3703
+-- `... alive=5/0` in a dead2 window; the push went on and Dire won at t=3727. Those are reasons to stay.
+T.test("open lane: no back-off with 2 or fewer of them alive or our advantage window on (game 284)", function()
+	local R = rules()
+	local backOff, why = R.BackOff("lane-done", "unseen", { aliveThem = 2, windowOn = true })
+	T.eq(backOff, false)
+	T.eq(why, "enemy-few", "t=2969: 2 alive")
+	backOff, why = R.BackOff("lane-done", "unseen", { aliveThem = 0, windowOn = true })
+	T.eq(backOff, false)
+	T.eq(why, "enemy-few", "t=3703: a wipe")
+	backOff, why = R.BackOff("lane-done", "t2-up", { aliveThem = 4, windowOn = true })
+	T.eq(backOff, false)
+	T.eq(why, "window", "an advantage window runs")
+	backOff, why = R.BackOff("lane-done", "t2-up", { aliveThem = 3, windowOn = false })
+	T.eq(backOff, true, "3 alive, no window: back off")
+	T.eq(why, "back-off")
+	-- Not a back-off case at all: no stay reason either.
+	T.eq(select(2, R.BackOff("lane-done", "ok", { aliveThem = 1 })), nil)
+	T.eq(R.STAY_ALIVE, 2)
+end)
+
+T.test("open lane: a back-off lasts 15 s and ends when the push may stay again", function()
+	local R = rules()
+	T.eq(R.BackOffLive({ age = 0, aliveThem = 5, windowOn = false }), true)
+	T.eq(R.BackOffLive({ age = 15, aliveThem = 3, windowOn = false }), true)
+	T.eq(select(2, R.BackOffLive({ age = 16, aliveThem = 5, windowOn = false })), "timeout")
+	T.eq(select(2, R.BackOffLive({ age = 5, aliveThem = 2, windowOn = false })), "enemy-few")
+	T.eq(select(2, R.BackOffLive({ age = 5, aliveThem = 4, windowOn = true })), "window")
+	T.eq(select(2, R.BackOffLive(nil)), "none")
+	T.ok(R.BACK_OFF_SECONDS <= 20, "under the strength window's 20 s cooldown")
+end)
+
 T.test("open lane: a switch is held 30s and lives while its building stands unprotected", function()
 	local R = rules()
 	local record = { lane = 1, at = 100 }
@@ -200,4 +232,41 @@ T.test("open lane: a held go with no open lane next to it waits back from the ri
 	T.ok(string.find(table.concat(T.stub.printed, "\n"), "hg-wait-back lane=2 far=1", 1, true) ~= nil, "wait line")
 	-- Together: nothing here.
 	T.eq(OpenLane.HgWaitThink(bot, 2, { ok = false, far = 0, n = 5 }), false)
+end)
+
+T.test("open lane: a back-off walks our bots off their high ground, and ends on a stay reason or after 15 s", function()
+	local bot = baseScene(false)
+	local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	T.eq(OpenLane.BackOffThink(bot, false), false, "no back-off running")
+	T.eq(OpenLane.EnemiesAlive(), 5)
+	OpenLane.StartBackOff(TEAM_RADIANT, 2, "t2-up", 5, bot)
+	T.eq(OpenLane.BackOffThink(bot, false), true, "on their high ground: walks off")
+	T.ok(OpenLane.BackingOff(bot, false) ~= nil, "the desire floor reads it")
+	-- Our advantage window opens: the back-off ends, the push may go on.
+	T.eq(OpenLane.BackOffThink(bot, true), false)
+	T.eq(OpenLane.BackingOff(bot, false), nil, "ended once")
+	-- Two of them die: ends too.
+	OpenLane.StartBackOff(TEAM_RADIANT, 2, "unseen", 5, bot)
+	for i = 1, 3 do
+		T.stub.teams[TEAM_DIRE][i]._alive = false
+	end
+	T.eq(OpenLane.EnemiesAlive(), 2)
+	T.eq(OpenLane.BackOffThink(bot, false), false)
+	for i = 1, 3 do
+		T.stub.teams[TEAM_DIRE][i]._alive = true
+	end
+	-- A bot already off their high ground is not moved; the back-off times out after 15 s.
+	OpenLane.StartBackOff(TEAM_RADIANT, 2, "protected", 5, bot)
+	local onHg = bot._loc
+	bot._loc = Vector(-2000, -2000, 0)
+	T.eq(OpenLane.BackOffThink(bot, false), false, "off their high ground")
+	bot._loc = onHg
+	T.stub.time = T.stub.time + 16
+	T.eq(OpenLane.BackOffThink(bot, false), false, "timed out")
+	local printed = table.concat(T.stub.printed, "\n")
+	T.ok(string.find(printed, "open-lane-back-off lane=2 pick=t2-up alive=5", 1, true) ~= nil, "start line")
+	T.ok(string.find(printed, "open-lane-back-walk lane=2", 1, true) ~= nil, "walk line")
+	T.ok(string.find(printed, "open-lane-back-off-end why=window lane=2", 1, true) ~= nil, "window end line")
+	T.ok(string.find(printed, "open-lane-back-off-end why=enemy-few lane=2", 1, true) ~= nil, "enemy-few end line")
+	T.ok(string.find(printed, "open-lane-back-off-end why=timeout lane=2", 1, true) ~= nil, "timeout end line")
 end)

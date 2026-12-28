@@ -407,10 +407,41 @@ local function OpenLaneStep(state, team, bot, now)
 		take(lane, target, "switch")
 		return nil
 	end
-	if raxFell and OpenLane.Rules.BackOff(trigger, why) then
-		return "open-lane-back-off"
+	if raxFell then
+		-- Not while the push has a reason to stay (OpenLaneRules.BackOffStay): 2 or fewer of them alive, or our advantage
+		-- window (dead2 / dead3 / wipe / Aegis) runs. The window then ends as a fallen building (StrengthRules.EndWhy)
+		-- and the next one chains on. A real back-off walks our bots off their high ground (OpenLane.StartBackOff).
+		local aliveThem = OpenLane.EnemiesAlive()
+		local windowOn = StrengthPush.AdvantageOn(team)
+		local backOff, backWhy = OpenLane.Rules.BackOff(trigger, why, { aliveThem = aliveThem, windowOn = windowOn })
+		if backOff then
+			OpenLane.StartBackOff(team, state.lane, why, aliveThem, bot)
+			return "open-lane-back-off"
+		end
+		if backWhy ~= nil then
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-open-lane-stay why=%s lane=%d target=%s pick=%s alive=%d window=%s from=%s",
+					now,
+					TeamName(team),
+					backWhy,
+					state.lane,
+					state.targetName or "-",
+					tostring(why),
+					aliveThem,
+					windowOn and "yes" or "no",
+					ShortName(bot)
+				)
+			)
+		end
 	end
 	return nil
+end
+-- Our advantage window runs (push.lua Push.AdvantageActive: read within the last 2s). push.lua is required here, not at
+-- the top: it requires this file on first use (Push.StrengthLaneHint).
+function StrengthPush.AdvantageOn(team)
+	local ok, Push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+	return ok and type(Push) == "table" and Push.AdvantageActive ~= nil and Push.AdvantageActive(team) == true
 end
 -- Where a support's distance to the window is measured (Joins): the lane front, or for a window that switched lanes
 -- (#614, OpenLaneStep) its building, since that lane has no wave of ours.

@@ -22,6 +22,7 @@
 --   [SHy-PUSH] open-lane-walk lane= target= dist=   (per bot, every 5s while it walks to the record's building)
 --   [SHy-PUSH] hg-wait-back lane= far= n= dist= rimDist= spot=   (per bot, every 5s while it waits back)
 --   [SHy-PUSH] hg-wait-switch lane= to= far= n= target=   (per bot, every 5s while a held go sends it to the new lane)
+--   [SHy-PUSH] open-lane-back-off / open-lane-back-walk / open-lane-back-off-end   (the back-off: OpenLane.StartBackOff)
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/open_lane_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
@@ -541,6 +542,123 @@ function OpenLane.HgWaitThink(bot, lane, read)
 	if dist > Rules.WAIT_NEAR then
 		bot:Action_MoveToLocation(spot)
 	end
+	return true
+end
+
+-- Enemy heroes alive now (dead ones included in the players list; an alive count is not a visible count).
+function OpenLane.EnemiesAlive()
+	local alive = 0
+	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			alive = alive + 1
+		end
+	end
+	return alive
+end
+
+-- The back-off (OpenLaneRules.BackOff, from the strength window in strength_push.lua): for BACK_OFF_SECONDS our bots on
+-- their high ground walk off it, to the lane's wait spot (OpenLane.WaitSpot), and the lane's push desire is at least
+-- BACK_OFF_DESIRE for them (push.lua Push.OpenLaneBackOffDesire), so the walk runs in the push mode. It ends early when
+-- the push has a reason to stay again (OpenLaneRules.BackOffLive: 2 or fewer of them alive, our advantage window).
+-- Lines: [SHy-PUSH] open-lane-back-off lane= pick= alive= onHg= from= (team, at the start);
+-- open-lane-back-walk lane= dist= hgDist= to= (per bot, every 5s while it walks); open-lane-back-off-end why= lane=
+-- held= alive= onHg= (team, once: onHg= is how many of ours are still on their high ground).
+OpenLane.BACK_OFF_DESIRE = 0.8 -- as push_rules.lua HG_PULL_OUT_DESIRE (a lone bot's pull-out from a gather)
+function OpenLane.StartBackOff(team, lane, pickWhy, aliveThem, bot)
+	local state = TeamState(team)
+	local now = DotaTime()
+	state.backOff = { lane = lane, at = now, ended = false }
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-back-off lane=%d pick=%s alive=%d onHg=%d from=%s",
+			now,
+			TeamName(team),
+			lane,
+			tostring(pickWhy),
+			aliveThem or -1,
+			OpenLane.Read(team, now).atHg,
+			ShortName(bot)
+		)
+	)
+end
+
+-- The team's running back-off record { lane, at }, or nil; ends it (one open-lane-back-off-end line) once
+-- OpenLaneRules.BackOffLive says so. windowOn: our advantage window runs (push.lua Push.AdvantageActive).
+function OpenLane.BackOff(windowOn)
+	local team = GetTeam()
+	local state = TeamState(team)
+	local record = state.backOff
+	if record == nil or record.ended then
+		return nil
+	end
+	local now = DotaTime()
+	local aliveThem = OpenLane.EnemiesAlive()
+	local live, why = Rules.BackOffLive({ age = now - record.at, aliveThem = aliveThem, windowOn = windowOn })
+	if live then
+		return record
+	end
+	record.ended = true
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-back-off-end why=%s lane=%d held=%.0f alive=%d onHg=%d",
+			now,
+			TeamName(team),
+			why,
+			record.lane,
+			now - record.at,
+			aliveThem,
+			OpenLane.Read(team, now).atHg
+		)
+	)
+	return nil
+end
+
+-- A bot on their high ground during a back-off (OpenLane.BackOff): the back-off record, else nil.
+function OpenLane.BackingOff(bot, windowOn)
+	local record = TeamState(GetTeam()).backOff
+	if record == nil or record.ended then
+		return nil
+	end
+	-- The end is checked first, so it prints (with onHg=) once the bots are off as well.
+	record = OpenLane.BackOff(windowOn)
+	if record == nil or not bot:IsAlive() or GetUnitToLocationDistance(bot, EnemyFountain()) > Rules.HG_RADIUS then
+		return nil
+	end
+	return record
+end
+
+-- PushThink (any lane) during a back-off: a bot on their high ground walks off it, to the back-off lane's wait spot
+-- when that spot is off their high ground, else toward our fountain (it stops once it is off). Returns true when it gave
+-- the move.
+function OpenLane.BackOffThink(bot, windowOn)
+	local record = OpenLane.BackingOff(bot, windowOn)
+	if record == nil then
+		return false
+	end
+	local team = GetTeam()
+	local fountain = EnemyFountain()
+	local spot = OpenLane.WaitSpot(team, record.lane)
+	local to = "spot"
+	if spot == nil or Dist2(spot, fountain) <= Rules.HG_RADIUS then
+		spot = team == TEAM_RADIANT and Utils.RadiantFountainTpPoint or Utils.DireFountainTpPoint
+		to = "home"
+	end
+	local now = DotaTime()
+	if now >= (bot._openLaneBackLogAt or -999) then
+		bot._openLaneBackLogAt = now + BOT_LOG_SECONDS
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s open-lane-back-walk lane=%d dist=%.0f hgDist=%.0f to=%s",
+				now,
+				ShortName(bot),
+				record.lane,
+				GetUnitToLocationDistance(bot, spot),
+				GetUnitToLocationDistance(bot, fountain),
+				to
+			)
+		)
+	end
+	bot:Action_MoveToLocation(spot)
 	return true
 end
 

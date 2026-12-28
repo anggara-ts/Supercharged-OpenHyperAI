@@ -1725,6 +1725,10 @@ end
 -- Not on the switch's own lane: its group is still walking in, so its own read can show a far ally.
 function Push.OpenLaneThink(bot, lane)
 	local OpenLane = Push.OpenLaneModule()
+	-- A back-off (OpenLane.StartBackOff): a bot on their high ground walks off it, on any lane's push.
+	if OpenLane.BackOffThink(bot, Push.AdvantageActive(GetTeam())) then
+		return true
+	end
 	local reads = Push.hgReadyByTeam[GetTeam()]
 	local read = reads ~= nil and reads[lane] or nil
 	if
@@ -1748,6 +1752,15 @@ function Push.OpenLaneHint(bot, was)
 		return nil
 	end
 	return lane, target, "open-lane"
+end
+-- From Push.GetPushDesire: during a back-off (OpenLane.StartBackOff, #614) a bot on their high ground has at least
+-- OpenLane.BACK_OFF_DESIRE on the back-off lane, so PushThink runs and walks it off (OpenLane.BackOffThink).
+function Push.OpenLaneBackOffDesire(bot, lane, desire)
+	local record = Push.OpenLaneModule().BackingOff(bot, Push.AdvantageActive(GetTeam()))
+	if record == nil or record.lane ~= lane then
+		return desire
+	end
+	return math.max(desire, Push.OpenLaneModule().BACK_OFF_DESIRE)
 end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
@@ -5212,6 +5225,7 @@ function Push.GetPushDesire(bot, lane)
 	desire = FinishHoldDesire(bot, lane, desire)
 	desire = FinishDropOutDesire(bot, lane, desire)
 	desire = Push.HgPullOutDesire(bot, lane, desire)
+	desire = Push.OpenLaneBackOffDesire(bot, lane, desire)
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
 	-- A Roshan call the team answers outranks a push (#12, game 067 32:11: four bots called a kill-window Roshan and
