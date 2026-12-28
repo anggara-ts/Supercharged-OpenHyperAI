@@ -199,6 +199,12 @@ function GetDesire()
 	-- Read by Push.GetPushDesire (bots/lib/systems/push.lua): a push stays under a live Roshan call (#12).
 	bot._roshDesireNow = final
 	bot._roshDesireAt = DotaTime()
+	-- Diagnostics only (#404, bots/lib/systems/roshan_trace.lua, once a second per bot): seen, empty-pit, called-elsewhere.
+	local traceOk, traceErr = pcall(require(GetScriptDirectory() .. "/lib/systems/roshan_trace").Think, bot, final)
+	if not traceOk and not bot._roshTraceErrorShown then
+		bot._roshTraceErrorShown = true
+		print(string.format("[SHy-ERROR] t=%.0f %s roshan-trace %s", DotaTime(), botName, tostring(traceErr)))
+	end
 	-- Do not shout here — desire alone is not a commit (caused "Let's Rosh" then nothing).
 	return final
 end
@@ -1442,6 +1448,32 @@ function Think()
 			threats = math.max(threats, 1)
 		end
 		local run = threats > allies or not Fu.WeAreStronger(bot, 1200)
+		-- A hero only seen 1200-1400 away who is no threat does not stop the walk or restart the gather (#404 game 253,
+		-- RoshanRallyRules.Act). Line: [SHy-ROSH] rally-threat act= (per bot when the act changes, else every 5 s).
+		local act, restart = require(GetScriptDirectory() .. "/lib/systems/roshan_rally_rules").Act({
+			enemyNear = enemy ~= nil,
+			seenNear = seenLoc ~= nil,
+			hit = hit,
+			run = run,
+		})
+		local sinceRallyLog = DotaTime() - (bot._roshRallyLogAt or -999)
+		if sinceRallyLog >= 5 or (act ~= bot._roshRallyAct and sinceRallyLog >= 1) then
+			bot._roshRallyAct = act
+			bot._roshRallyLogAt = DotaTime()
+			RoshLog(
+				"rally-threat act=%s enemyDist=%d seenDist=%d hit=%s threats=%d allies=%d run=%s",
+				act,
+				enemy ~= nil and math.floor(enemyDist) or -1,
+				seenLoc ~= nil and math.floor(seenDist) or -1,
+				tostring(hit),
+				threats,
+				allies,
+				tostring(run)
+			)
+		end
+		if not restart then
+			return false
+		end
 		bot._roshThinkAt = DotaTime() - 4
 		if run then
 			local away = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
