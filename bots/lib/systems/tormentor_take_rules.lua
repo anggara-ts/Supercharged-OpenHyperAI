@@ -666,14 +666,17 @@ function TormentorRules.TakeFailed(outcome, hitters, hurt, dead)
 end
 
 -- Farm holds for a call (#495; maintainer, 2026-12-28, the adviser's version): once the call is made for the bot (its
--- Tormentor state on and its acks running, so the call has passed its start wait: X.ReadAcks), farm starts no new camp
+-- Tormentor state on and the call's go mark set, callOn: bot._tormentorCallOn, set by X.ReadAcks the first time the
+-- call passes its start wait and cleared only when the call ends), farm starts no new camp
 -- and drops a lane wave at once; a camp it is finishing ends through farm's camp finish (#333, FarmRules.FinishFloor:
 -- it starts with 4 s or less left, 6 s for the last two low creeps, holds at most 5 s at 0.64). Not the state alone:
--- a call that waits for busy or dead allies holds no farm (game 301 waited 2.5 minutes). Headless 306 t=2653-2670:
+-- a call that waits for busy or dead allies before it first goes holds no farm (game 301 waited 2.5 minutes); after
+-- that the hold stays through the call's stays (game 314 t=1662-1711: the acks' start, which every stay clears, was the
+-- old mark, so after `stay why=enemy-at-goodguys_tower1_bot` four camp picks came on a running call). Headless 306 t=2653-2670:
 -- Bloodseeker picked camps at t=2653 and 2667 and Puck an ancient camp at 2658 during the call, which was given up as
 -- declined at 2670; games 297 (t=2658) and 299 (t=3052, call age 7) gave up with only farming allies declined.
-function TormentorRules.FarmHoldOn(state, callAt)
-	return state == true and callAt ~= nil
+function TormentorRules.FarmHoldOn(state, callOn)
+	return state == true and callOn ~= nil
 end
 -- A bot finishing its camp under the hold (farm stamps bot._tormentorFinishAt every desire of it) is coming to the
 -- call (X.ReadAcks), so the answers, the commit streak and the TP cancel's count see it. FINISH_COMING: how fresh the

@@ -118,6 +118,10 @@ end
 function GetDesireHelper()
 	-- The scout's why for the not-ready line is this frame's (set in the scout block below; "-" when it was not reached).
 	bot._tormentorScout, bot._tormentorScoutBy = nil, nil
+	-- The call's go mark (X.ReadAcks) ends with the call: farm's hold follows it (TakeRules.FarmHoldOn).
+	if bot.tormentor_state ~= true then
+		bot._tormentorCallOn = nil
+	end
 	X.AimCorner()
 	local alliesNearTormentor = Fu.GetAlliesNearLoc(tormentorLocation, 900)
 	local alliesNearWaitingSpot = Fu.GetAlliesNearLoc(tormentorWaitingLocation, 900)
@@ -944,6 +948,9 @@ function X.ReadAcks()
 	if bot.tormentor_state then
 		if bot._tormentorCallAt == nil then
 			bot._tormentorCallAt = now
+			-- The call went (past its start wait). Not cleared by a stay (X.RestartAcks), only when the call ends
+			-- (GetDesireHelper): farm's hold reads it (TakeRules.FarmHoldOn, game 314).
+			bot._tormentorCallOn = bot._tormentorCallOn or now
 			bot._tormentorAnswerSince, bot._tormentorAnswerSeen = {}, {}
 		end
 	else

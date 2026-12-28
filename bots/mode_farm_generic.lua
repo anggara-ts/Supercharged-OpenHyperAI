@@ -1403,8 +1403,7 @@ function GetDesire()
 	local desire = FarmMode.RawGetDesire()
 	local ok, floored = pcall(FarmMode.FinishStep, desire)
 	if ok and type(floored) == "number" then
-		FarmMode.TormentorHoldNote(desire, floored)
-		return floored
+		return FarmMode.TormentorHoldNote(desire, floored)
 	end
 	if not ok and not FarmMode.finishErrorPrinted then
 		FarmMode.finishErrorPrinted = true
@@ -1573,7 +1572,7 @@ function GetDesireHelper()
 		or Fu.IsDoingTormentor(bot) and isMainHero
 		or DotaTime() < 50
 		or (botMode == BOT_MODE_SECRET_SHOP or botMode == BOT_MODE_RUNE or botMode == BOT_MODE_WARD or botMode == BOT_MODE_RETREAT or botMode == BOT_MODE_OUTPOST) and botModeDesire > 0
-		or #alliesAtTormentor >= 2 and bot.tormentor_state == true and bot._tormentorCallAt == nil
+		or #alliesAtTormentor >= 2 and bot.tormentor_state == true and bot._tormentorCallOn == nil
 		or #alliesAtRoshan >= 2 and isRoshanAlive and isMainHero
 		or Fu.DoesTeamHaveAegis() and not Fu.IsEarlyGame() and aliveAllies >= 4
 		or FarmMode.IsUnitAroundLocation(GetAncient(GetTeam()):GetLocation(), 3200)
@@ -1610,7 +1609,7 @@ function GetDesireHelper()
 	-- The Tormentor call is made for this bot (#495, TormentorRules.FarmHoldOn): no new camp, no lane wave. A low desire,
 	-- not 0, with its own exit reason, so a camp it is finishing ends through the camp finish (FinishStep). Logged in
 	-- FarmMode.TormentorHoldNote.
-	if FarmMode.TormentorRules.FarmHoldOn(bot.tormentor_state, bot._tormentorCallAt) then
+	if FarmMode.TormentorRules.FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn) then
 		bot._farmExitReason = "tormentor_call"
 		-- The 3 s farm lock below would lift it back (0.7 of the last farm desire).
 		bot._farmCommitUntil = nil
@@ -3303,12 +3302,13 @@ end
 -- Farm's hold for a Tormentor call (#495, GetDesireHelper's "tormentor_call" exit): act=finish while the camp finish
 -- floors the desire (the bot counts as coming: bot._tormentorFinishAt, TormentorRules.FinishComing), act=drop when
 -- farm was the active mode without a finish (a lane wave, or a camp too slow to finish), act=block otherwise (no new
--- camp). Flag reads only. Log, once per change of act:
+-- camp). Flag reads only. Returns farm's final desire: the finish's floor, or none, so a held farm is never the active
+-- mode and its Think picks no camp (game 314: after act=drop/block, camp picks while nothing else beat farm's low
+-- desire). Log, once per change of act in a call (the call's go mark, bot._tormentorCallOn):
 -- [SHy-TORMENTOR] farm-hold act=block|finish|drop why=call|camp|wave|slow-camp left=<seconds the finish may hold, -1>
 function FarmMode.TormentorHoldNote(desire, floored)
 	if bot._farmExitReason ~= "tormentor_call" then
-		bot._farmHoldAct = nil
-		return
+		return floored
 	end
 	local now = DotaTime()
 	local act, why, left = "block", "call", -1
@@ -3320,10 +3320,11 @@ function FarmMode.TormentorHoldNote(desire, floored)
 	elseif bot:GetActiveMode() == BOT_MODE_FARM then
 		act, why = "drop", FarmMode.AtCampWithNeutrals() and "slow-camp" or "wave"
 	end
-	if act == bot._farmHoldAct then
-		return
+	local final = act == "finish" and floored or BOT_MODE_DESIRE_NONE
+	if act == bot._farmHoldAct and bot._tormentorCallOn == bot._farmHoldCall then
+		return final
 	end
-	bot._farmHoldAct = act
+	bot._farmHoldAct, bot._farmHoldCall = act, bot._tormentorCallOn
 	pcall(
 		print,
 		string.format(
@@ -3335,6 +3336,7 @@ function FarmMode.TormentorHoldNote(desire, floored)
 			left
 		)
 	)
+	return final
 end
 function FarmMode.IsNearLaneFront(bot)
 	local maxDistance = 1600

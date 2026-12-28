@@ -1683,7 +1683,7 @@ T.test("farm: the Tormentor hold goes through the camp finish, not the hard exit
 	T.ok(
 		string.find(
 			src,
-			"#alliesAtTormentor >= 2 and bot.tormentor_state == true and bot._tormentorCallAt == nil",
+			"#alliesAtTormentor >= 2 and bot.tormentor_state == true and bot._tormentorCallOn == nil",
 			1,
 			true
 		) ~= nil,
@@ -1706,4 +1706,45 @@ T.test("tormentor mode: an ally finishing its camp for the call counts as coming
 	Stub.time = 1303
 	reason()
 	T.eq(bot._tormentorAnswered, before, "not with an old stamp")
+end)
+
+T.test("tormentor mode: farm's hold follows the call through its stays, not the acks (game 314)", function()
+	local human, reason, _, _, spot = atTormentor(1300, true)
+	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+	local bot = GetTeamMember(1)
+	T.eq(bot._tormentorCallOn, nil, "no go mark before the call goes")
+	human.ping = { time = GameTime(), location = spot, normal_ping = true }
+	T.eq(reason(), "do_tormentor", "the call goes")
+	T.eq(bot._tormentorCallOn, 1300, "the go mark")
+	-- Game 314 t=1699: a stay (X.RestartAcks) clears the acks' start; the call is still on.
+	bot._tormentorCallAt = nil
+	T.ok(R.FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn), "farm still holds")
+	local src = T.read("bots/mode_assemble_with_humans_generic.lua")
+	local restartAt = string.find(src, "function X.RestartAcks()", 1, true)
+	local restart = string.sub(src, restartAt or 1, (restartAt or 1) + 200)
+	T.ok(string.find(restart, "_tormentorCallOn", 1, true) == nil, "a stay does not clear the go mark")
+	-- The call ends: the mark goes with it.
+	for slot = 1, 5 do
+		GetTeamMember(slot).tormentor_state = false
+	end
+	Stub.time = 1302
+	reason()
+	T.eq(bot._tormentorCallOn, nil, "cleared with the call")
+	T.ok(not R.FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn))
+end)
+
+T.test("farm: a held farm without a finish returns no desire and logs each act once per call (game 314)", function()
+	local src = T.read("bots/mode_farm_generic.lua")
+	local noteAt = string.find(src, "function FarmMode.TormentorHoldNote(desire, floored)", 1, true)
+	T.ok(noteAt ~= nil, "the note")
+	local note = string.sub(src, noteAt or 1, (noteAt or 1) + 1800)
+	T.ok(
+		string.find(note, 'local final = act == "finish" and floored or BOT_MODE_DESIRE_NONE', 1, true) ~= nil,
+		"no desire unless the camp finish floors it: farm's Think picks no camp"
+	)
+	T.ok(
+		string.find(note, "act == bot._farmHoldAct and bot._tormentorCallOn == bot._farmHoldCall", 1, true) ~= nil,
+		"the line once per act and call"
+	)
+	T.ok(string.find(src, "return FarmMode.TormentorHoldNote(desire, floored)", 1, true) ~= nil, "GetDesire returns it")
 end)
