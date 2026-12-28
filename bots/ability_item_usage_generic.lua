@@ -13241,6 +13241,26 @@ function Usage.LogModeFlip()
 					RoamStats.FlipNote(bot._roamWhy, bot._roamRaw, bot._roamDes, bot._roamCap, hist[#hist].des)
 			end
 		end
+		-- What retreat still asked for when another mode took over (#165, games 306-318: attack 0.95 <> retreat
+		-- 0.96 / 0.98 was the top flip pair, and 441 of the retreat-hold lines held at 0.91 / 0.93, under Valve's
+		-- attack 0.95). "(retreat-left:d=0.93,hold=0.4)": retreat's final desire this think (mode_retreat_generic.lua
+		-- bot._retreatFinalDesire) and how long its hold (duel_rules.lua RetreatHold) had run; hold=- with none.
+		if last ~= nil and last.mode == BOT_MODE_RETREAT then
+			local retreatFinal = bot._retreatFinalDesire
+			local retreatHeld = bot._retreatHeldDesire
+			hist[#hist].retreatNote = string.format(
+				"(retreat-left:d=%s,hold=%s)",
+				retreatFinal ~= nil
+						and retreatFinal.d ~= nil
+						and now - (retreatFinal.t or -999) <= 1
+						and string.format("%.2f", retreatFinal.d)
+					or "-",
+				retreatHeld ~= nil
+						and retreatHeld.startedAt ~= nil
+						and string.format("%.1f", now - retreatHeld.startedAt)
+					or "-"
+			)
+		end
 	end
 	while #hist > 0 and hist[1].t < now - 20 do
 		table.remove(hist, 1)
@@ -13258,6 +13278,7 @@ function Usage.LogModeFlip()
 		parts[#parts + 1] = string.format("%s:%.2f@%.0f", StuckModeName(entry.mode), entry.des or 0, entry.t)
 			.. (entry.farmWhy and ("(farm-left:" .. tostring(entry.farmWhy) .. ")") or "")
 			.. (entry.roamNote or "")
+			.. (entry.retreatNote or "")
 	end
 	local loc = bot:GetLocation()
 	pcall(
