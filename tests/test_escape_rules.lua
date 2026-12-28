@@ -698,3 +698,70 @@ T.test("escape rules: the chase Jaunt into the fog (game 236, 14:00, Keeper of t
 	-- Nothing read: no Jaunt.
 	T.eq(R.FogChaseJaunt({}), false, "empty")
 end)
+
+T.test("escape rules: dying fast, Phase Shift before the Orb (headless 288 t=1588, 289 t=2858)", function()
+	local R = load()
+	-- Game files 2026-12-11: Illusory Orb cast point 0.1, Phase Shift 0.01; the shift waits for the Orb to leave
+	-- (cast point + 0.3) and then for the hold, so under PHASE_FIRST_TTD the Orb is not thrown first.
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, false, 0.40), "urgent", "288 t=1588: ttd=0.40, dead at 1589")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, false, 0.34), "urgent", "288 t=2835: ttd=0.34 (low-hp-units)")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, false, 0.64), "urgent", "289 t=2858: ttd=0.64, dead that second")
+	T.eq(R.PhaseOrbFirst(true, true, true, false, false, 0.64), false, "no Orb throw at ttd=0.64")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, false, 1.31), "thrown", "289 t=401: ttd=1.31, time for the Orb")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, false, R.PHASE_FIRST_TTD), "thrown", "at the bound")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, false, nil), "thrown", "not losing HP: the Orb first")
+	T.eq(R.PhaseOrbFirst(true, true, true, false, false), true, "the old five arguments still throw it")
+	T.eq(R.PhaseOrbFirstWhy(false, true, true, false, false, 0.3), "-", "not an escape shift")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, true, false, 2), "rooted", "rooted")
+	T.eq(R.PhaseOrbFirstWhy(true, true, true, false, true, 2), "orb-out", "an Orb is out")
+	T.eq(R.PhaseOrbFirstWhy(true, false, true, false, false, 2), "orb-down", "Orb on cooldown")
+	T.eq(R.PhaseOrbFirstWhy(true, true, false, false, false, 2), "jaunt-down", "Jaunt down")
+end)
+
+T.test("escape rules: what came of a low-HP Phase Shift decision (headless 288/289)", function()
+	local R = load()
+	T.eq(R.LowHpPhaseOutcome(0.13, true, false), "shift", "288 t=2140: the shift went out 0.13s later")
+	T.eq(R.LowHpPhaseOutcome(0.4, false, true), "dead", "288 t=1588: dead at 1589 with no shift")
+	T.eq(R.LowHpPhaseOutcome(0.5, false, false), nil, "still open inside the waits")
+	T.eq(R.LowHpPhaseOutcome(R.LOW_HP_OUTCOME_AFTER, false, false), "no-shift", "289 t=4583: lapsed, Rift first")
+	T.eq(R.LowHpPhaseOutcome(3, true, true), "shift", "a shift counts even with a death after it")
+end)
+
+T.test("puck: a low-HP decision with no shift prints why (headless 288 t=1588)", function()
+	T.stub.reset({ hero = "npc_dota_hero_puck", slot = 2 })
+	local ok, X = T.stub.load("bots/heroes/hero_puck")
+	T.ok(ok, "hero_puck loads: " .. tostring(X))
+	local bot = GetBot()
+	local lines = {}
+	local rawPrint = print
+	_G.print = function(line)
+		lines[#lines + 1] = line
+	end
+	local okRun, err = pcall(function()
+		T.stub.time = 1588
+		X.StartLowHpPending("low-hp-cornered")
+		X.NoteLowHpGate("orb-first")
+		T.stub.time = 1588.2
+		X.TrackLowHpPhase() -- still open
+		X.NoteLowHpGate("orb-leaving")
+		T.stub.time = 1589.6
+		X.TrackLowHpPhase()
+		X.StartLowHpPending("low-hp-hit") -- inside the 3s after a no-shift line: not tracked
+		T.stub.time = 1591
+		X.TrackLowHpPhase()
+	end)
+	_G.print = rawPrint
+	T.ok(okRun, tostring(err))
+	T.eq(bot._lowHpPending, nil, "no decision open")
+	local outcome = {}
+	for _, line in ipairs(lines) do
+		if string.find(tostring(line), "low-hp-outcome", 1, true) then
+			outcome[#outcome + 1] = line
+		end
+	end
+	T.eq(#outcome, 1, "one outcome line")
+	local line = outcome[1] or ""
+	T.ok(string.find(line, "result=no-shift why=low-hp-cornered decided=1588", 1, true), line)
+	T.ok(string.find(line, "first=orb-first last=orb-leaving", 1, true), line)
+	T.ok(string.find(line, "roll=-", 1, true), line)
+end)

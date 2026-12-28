@@ -164,6 +164,106 @@ function X.ConfirmPhaseOrder()
 		X.ReleasePhaseHold()
 	end
 end
+-- What came of a low-HP Phase Shift decision (EscapeRules.IsLowHpWhy; headless 288/289, #36: 5 of 14 cornered
+-- decisions had no cast after them and the log did not say why). One line per decision:
+-- [SHy-PUCK] phase low-hp-outcome result=shift|dead|no-shift (EscapeRules.LowHpPhaseOutcome) why= (the decision's)
+-- decided= (its game time: a dead line prints after the respawn) after= ttd= hp= (at the decision) first= last= (what
+-- her think did on the decision's think and on the last one: orb-first | orb-leaving | hold-wait | cast | rift-low |
+-- shift-exit | ordered | cant-cast:<gate> | tower-escape | tower-orb-jaunt | tower-hop | exit-jaunt | danger-jaunt |
+-- siphon-escape | lapsed | phase-down) gateAge= (seconds since that last think; large: no hero think ran, e.g.
+-- dead or stunned) casts= (Phase orders sent) cast= (the last order's why) orb-first= roll= (the difficulty
+-- episode's reactive roll when that system is in the build: ok | fail | -). After a no-shift line no new decision is
+-- tracked for EscapeRules.LOW_HP_OUTCOME_LOG_EVERY seconds.
+function X.NoteLowHpGate(gate)
+	local pending = bot._lowHpPending
+	if pending == nil then
+		return
+	end
+	pending.last = gate
+	pending.lastAt = DotaTime()
+	if pending.first == nil then
+		pending.first = gate
+	end
+end
+-- The difficulty system's reactive roll for her current danger episode (bots/lib/systems/difficulty_hooks.lua, #232,
+-- not in every build): "fail" drops her reactive orders on purpose. "-" when there is none.
+function X.DifficultyRoll()
+	local rs = bot._ohaDiffReact
+	local episode = rs ~= nil and rs.episode or nil
+	if type(episode) ~= "table" or episode.allowed == nil then
+		return "-"
+	end
+	return episode.allowed and "ok" or "fail"
+end
+function X.HeroDeaths()
+	local ok, deaths = pcall(function()
+		return GetHeroDeaths(bot:GetPlayerID())
+	end)
+	return ok and deaths or nil
+end
+function X.StartLowHpPending(why)
+	local now = DotaTime()
+	if bot._lowHpPending ~= nil or now < (bot._lowHpOutcomeLogAt or -99) then
+		return
+	end
+	bot._lowHpPending = {
+		at = now,
+		why = why,
+		ttd = X.CorneredTtd(),
+		hp = Fu.GetHP(bot),
+		deaths = X.HeroDeaths(),
+		casts = 0,
+		roll = X.DifficultyRoll(),
+	}
+end
+function X.TrackLowHpPhase()
+	local pending = bot._lowHpPending
+	if pending == nil then
+		return
+	end
+	local now = DotaTime()
+	local active = bot:IsChanneling() and bot:GetCurrentActiveAbility() or nil
+	local shifted = bot:HasModifier("modifier_puck_phase_shift")
+		or active ~= nil and not active:IsNull() and active:GetName() == "puck_phase_shift"
+	local started = bot:IsAlive()
+		and EscapeRules.PhaseOrderStarted(phaseShiftAbility:GetCooldownTimeRemaining(), bot:IsInvulnerable(), shifted)
+	local deaths = X.HeroDeaths()
+	local died = not bot:IsAlive() or (deaths ~= nil and pending.deaths ~= nil and deaths > pending.deaths)
+	local result = EscapeRules.LowHpPhaseOutcome(now - pending.at, started, died)
+	if result == nil then
+		return
+	end
+	bot._lowHpPending = nil
+	if result == "no-shift" then
+		bot._lowHpOutcomeLogAt = now + EscapeRules.LOW_HP_OUTCOME_LOG_EVERY
+	end
+	local roll = X.DifficultyRoll()
+	if pending.roll == "fail" then
+		roll = "fail"
+	elseif roll == "-" then
+		roll = pending.roll
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f phase low-hp-outcome result=%s why=%s decided=%.0f after=%.2f ttd=%.2f hp=%.2f first=%s last=%s gateAge=%.2f casts=%d cast=%s orb-first=%s roll=%s",
+			now,
+			result,
+			tostring(pending.why),
+			pending.at,
+			now - pending.at,
+			pending.ttd or -1,
+			pending.hp or -1,
+			tostring(pending.first or "-"),
+			tostring(pending.last or "-"),
+			pending.lastAt ~= nil and now - pending.lastAt or -1,
+			pending.casts or 0,
+			tostring(pending.cast or "-"),
+			tostring(pending.orbFirst or "-"),
+			roll
+		)
+	)
+end
 -- Diagnostic (#15): Phase Shift is channelled (game files: DOTA_ABILITY_BEHAVIOR_CHANNELLED), so any new order ends
 -- it. Does Puck stay shifted for the full duration, or does the next mode order cut it short? One line per shift.
 function X.TrackPhaseShift()
@@ -1783,8 +1883,8 @@ end
 -- The start of a Phase Shift's wait for the outpost hold. Fixes the why, the mode and whether it is an escape shift
 -- (EscapeRules.IsEscapeShift); for an escape shift it throws the Orb toward the escape point now, inside the wait
 -- (EscapeRules.PhaseOrbFirst), so X.ShiftExit can Jaunt to it as the shift ends (game 068, t=2326-2330: shift in
--- place, Orb after it, dead). bot._phaseOrbFirstWhy: thrown | rooted | orb-out | orb-down | jaunt-down | - (not an
--- escape shift), printed on the phase cast line (thrown as left or cancelled). True: wait this think.
+-- place, Orb after it, dead). bot._phaseOrbFirstWhy: thrown | urgent | rooted | orb-out | orb-down | jaunt-down | -
+-- (not an escape shift), printed on the phase cast line (thrown as left or cancelled). True: wait this think.
 function X.StartPhaseWant(outpostMode)
 	local now = DotaTime()
 	local mode = bot:GetActiveMode()
@@ -1799,22 +1899,22 @@ function X.StartPhaseWant(outpostMode)
 	local jauntReady = etherealJauntAbility:IsFullyCastable()
 	local rooted = bot:IsRooted()
 	local orbOut = X.OrbInFlight() ~= nil
-	if EscapeRules.PhaseOrbFirst(escapeShift, orbReady, jauntReady, rooted, orbOut) then
+	-- Dying within EscapeRules.PHASE_FIRST_TTD: the shift first, no Orb throw before it (orb-first=urgent on the cast
+	-- line; headless 288 t=1588 / 2835, 289 t=2858).
+	local ttd = escapeShift and X.CorneredTtd() or nil
+	local orbFirstWhy = EscapeRules.PhaseOrbFirstWhy(escapeShift, orbReady, jauntReady, rooted, orbOut, ttd)
+	if orbFirstWhy == "thrown" then
 		local castRange = Fu.GetProperCastRange(false, bot, illusoryOrbAbility:GetCastRange())
 		local point = X.EscapePoint(castRange)
 		bot._phaseOrbFirstAt = now
 		bot._phaseOrbFirstWhy = "thrown"
 		X.NoteOrbCast(point, "phase-first")
 		X.LogEscapeAction("orb", "phase-first", point)
+		X.NoteLowHpGate("orb-first")
 		bot:Action_UseAbilityOnLocation(illusoryOrbAbility, point)
 		return true
 	end
-	bot._phaseOrbFirstWhy = not escapeShift and "-"
-		or rooted and "rooted"
-		or orbOut and "orb-out"
-		or not orbReady and "orb-down"
-		or not jauntReady and "jaunt-down"
-		or "-"
+	bot._phaseOrbFirstWhy = orbFirstWhy
 	return mode ~= outpostMode
 end
 -- No offensive Rift (why=group / target) under 50% HP with an enemy hero near, when outnumbered, or for 2s after an
@@ -2418,6 +2518,7 @@ function X.AskDodgeHold()
 end
 function X.SkillsComplement()
 	pcall(X.SampleHp)
+	pcall(X.TrackLowHpPhase)
 	pcall(X.TrackAssassinateMark)
 	pcall(X.TrackOrbPath)
 	pcall(X.CheckOrbLastHitResult)
@@ -2425,6 +2526,7 @@ function X.SkillsComplement()
 	-- (game 092: rift-low why=lapsed orders=0).
 	local okRift, riftOrdered = pcall(X.LowRiftTick)
 	if okRift and riftOrdered == true then
+		X.NoteLowHpGate("rift-low")
 		return
 	end
 	local okHold, errHold = pcall(X.HoldTpInDanger)
@@ -2434,6 +2536,7 @@ function X.SkillsComplement()
 	pcall(X.TrackPhaseShift)
 	local okExit, exited = pcall(X.ShiftExit)
 	if okExit and exited then
+		X.NoteLowHpGate("shift-exit")
 		return
 	end
 	-- Hit after the order: the shift is not on, so nothing is held any more (an escape-low Rift's hold stays).
@@ -2443,6 +2546,7 @@ function X.SkillsComplement()
 	-- Hold every other cast while Phase Shift starts and lasts (#15, game 046: 15 orders, never channelling 0.3s later;
 	-- 5 of 8 probes found Puck already casting Waning Rift or the orb: our own next think broke the channel).
 	if bot._phaseOrderAt ~= nil and DotaTime() - bot._phaseOrderAt < 0.4 then
+		X.NoteLowHpGate("ordered")
 		return
 	end
 	if
@@ -2451,6 +2555,7 @@ function X.SkillsComplement()
 		and phaseShiftAbility:GetCooldownTimeRemaining() > 0
 		and not X.HurtSincePhaseOrder()
 	then
+		X.NoteLowHpGate("ordered")
 		return
 	end
 	local activeNow = bot:IsChanneling() and bot:GetCurrentActiveAbility() or nil
@@ -2487,10 +2592,15 @@ function X.SkillsComplement()
 		if not okT then
 			X.LogStepError("TowerEscape", towerActed)
 		elseif towerActed then
+			X.NoteLowHpGate("tower-escape")
 			return
 		end
 	end
 	if not canCast then
+		if bot._lowHpPending ~= nil then
+			local okGate, gate = pcall(X.CantCastGate)
+			X.NoteLowHpGate("cant-cast:" .. (okGate and tostring(gate) or "?"))
+		end
 		return
 	end
 	pcall(X.AskDodgeHold)
@@ -2499,24 +2609,29 @@ function X.SkillsComplement()
 		if not okTj then
 			X.LogStepError("TowerOrbJaunt", towerJaunted)
 		elseif towerJaunted then
+			X.NoteLowHpGate("tower-orb-jaunt")
 			return
 		end
 		local okHop, hopped = pcall(X.TowerHop, canCast)
 		if not okHop then
 			X.LogStepError("TowerHop", hopped)
 		elseif hopped then
+			X.NoteLowHpGate("tower-hop")
 			return
 		end
 		local okE, exitJaunted = pcall(X.ExitOrbJaunt)
 		if okE and exitJaunted then
+			X.NoteLowHpGate("exit-jaunt")
 			return
 		end
 		local okJ, jaunted = pcall(X.DangerJaunt)
 		if okJ and jaunted then
+			X.NoteLowHpGate("danger-jaunt")
 			return
 		end
 		local okS, siphonOrder = pcall(X.ConsiderSiphonEscape)
 		if okS and siphonOrder then
+			X.NoteLowHpGate("siphon-escape")
 			return
 		end
 	end
@@ -2528,6 +2643,13 @@ function X.SkillsComplement()
 	-- No shift wanted: no hold asked for either (it would hold her still with no order).
 	if phaseShiftDesire <= 0 then
 		bot._phaseWantHoldUntil = nil
+		-- An open low-HP decision that no longer holds (X.TrackLowHpPhase): Phase Shift down, or the decision's
+		-- reason went (its HP or loss read changed; a skip line of ConsiderPhaseShift says which).
+		if bot._lowHpPending ~= nil then
+			X.NoteLowHpGate(phaseShiftAbility:IsFullyCastable() and "lapsed" or "phase-down")
+		end
+	elseif EscapeRules.IsLowHpWhy(X.phaseWhy) then
+		pcall(X.StartLowHpPending, X.phaseWhy)
 	end
 	-- Hold first, cast one frame later (game 055: 12 of 33 shifts held the full duration; 20 ended after
 	-- 0.03-0.17s, in retreat or attack mode). For Puck both modes are Valve's own: our retreat file has no Think
@@ -2574,6 +2696,9 @@ function X.SkillsComplement()
 			)
 		then
 			if X.StartPhaseWant(outpostMode) then
+				if bot._phaseOrbFirstAt == nil then
+					X.NoteLowHpGate("hold-wait")
+				end
 				return
 			end
 		end
@@ -2590,9 +2715,11 @@ function X.SkillsComplement()
 			and illusoryOrbAbility:GetCooldownTimeRemaining() <= 0
 			and now - bot._phaseOrbFirstAt < illusoryOrbAbility:GetCastPoint() + 0.3
 		then
+			X.NoteLowHpGate("orb-leaving")
 			return
 		end
 		if activeMode ~= outpostMode and now - bot._phaseWantAt < bot._phaseWantMaxWait then
+			X.NoteLowHpGate("hold-wait")
 			return
 		end
 	end
@@ -2655,6 +2782,13 @@ function X.SkillsComplement()
 				tostring(X.phaseKept == true)
 			)
 		)
+		local lowHpPending = bot._lowHpPending
+		if lowHpPending ~= nil then
+			X.NoteLowHpGate("cast")
+			lowHpPending.casts = (lowHpPending.casts or 0) + 1
+			lowHpPending.cast = X.phaseWhy
+			lowHpPending.orbFirst = orbFirst
+		end
 		-- The dodge's result= is printed once the order is seen to start or fail (X.ConfirmPhaseOrder).
 		local castDodge = bot._phaseDodgeWant
 		bot._phaseDodgeWant = nil

@@ -522,8 +522,57 @@ end
 -- Throw the Orb toward the escape point first, during the wait for the hold (dead time), so she can Jaunt to it as
 -- the shift ends: an escape shift, the Orb ready, Jaunt usable (not rooted: Jaunt is ROOT_DISABLES, game files) and
 -- no Orb already out. Game 068, t=2326-2330: a shift in place, the Orb only after it ended, dead at 2330.
-function EscapeRules.PhaseOrbFirst(escapeShift, orbReady, jauntReady, rooted, orbOut)
-	return escapeShift == true and orbReady == true and jauntReady == true and rooted ~= true and orbOut ~= true
+-- Not when she is dying faster than the Orb can leave (ttd: her HP over the fastest loss of the last second, the
+-- CORNERED read; nil: not losing HP): under PHASE_FIRST_TTD the shift goes first ("urgent") and the Orb is thrown
+-- from the shift's end (ORB_EXIT_BEFORE_END). Game files 2026-12-11 (npc_dota_hero_puck.txt): Illusory Orb's
+-- AbilityCastPoint is 0.1 and Phase Shift's 0.01, but the shift waits for the Orb to leave (cast point + 0.3 for the
+-- turn) and then for the hold (PhaseMaxWait, 0.2 or 0.4s): up to 0.8s before the shift order. Headless games 288 and
+-- 289 (#36): ttd=0.40 (t=1588), 0.34 (t=2835) and 0.64 (t=2858), the Orb thrown first, dead within 1s with no shift.
+-- Returns "thrown" or why not: urgent | rooted | orb-out | orb-down | jaunt-down | - (not an escape shift).
+EscapeRules.PHASE_FIRST_TTD = 1.0
+function EscapeRules.PhaseOrbFirstWhy(escapeShift, orbReady, jauntReady, rooted, orbOut, ttd)
+	if escapeShift ~= true then
+		return "-"
+	end
+	if ttd ~= nil and ttd < EscapeRules.PHASE_FIRST_TTD then
+		return "urgent"
+	end
+	if rooted == true then
+		return "rooted"
+	end
+	if orbOut == true then
+		return "orb-out"
+	end
+	if orbReady ~= true then
+		return "orb-down"
+	end
+	if jauntReady ~= true then
+		return "jaunt-down"
+	end
+	return "thrown"
+end
+function EscapeRules.PhaseOrbFirst(escapeShift, orbReady, jauntReady, rooted, orbOut, ttd)
+	return EscapeRules.PhaseOrbFirstWhy(escapeShift, orbReady, jauntReady, rooted, orbOut, ttd) == "thrown"
+end
+
+-- What came of a low-HP Phase Shift decision (EscapeRules.IsLowHpWhy), for the [SHy-PUCK] phase low-hp-outcome line:
+-- "shift" once the shift started (EscapeRules.PhaseOrderStarted), "dead" when she died first, "no-shift" when
+-- LOW_HP_OUTCOME_AFTER passed with neither (the line's last= names what held the shift on her last think), nil while
+-- still open. Headless 288/289 (#36): 5 of 14 cornered decisions had no cast line after them, and the log did not say
+-- why. LOW_HP_OUTCOME_AFTER covers the Orb-first wait (0.4s), the hold wait (0.4s) and the order check (0.15s).
+EscapeRules.LOW_HP_OUTCOME_AFTER = 1.5
+EscapeRules.LOW_HP_OUTCOME_LOG_EVERY = 3
+function EscapeRules.LowHpPhaseOutcome(age, started, died)
+	if started == true then
+		return "shift"
+	end
+	if died == true then
+		return "dead"
+	end
+	if (age or 0) >= EscapeRules.LOW_HP_OUTCOME_AFTER then
+		return "no-shift"
+	end
+	return nil
 end
 
 -- When to Jaunt to the Orb out of an escape shift. "early": once the shift has covered the damage on the way, after
