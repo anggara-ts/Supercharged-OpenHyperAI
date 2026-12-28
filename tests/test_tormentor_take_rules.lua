@@ -1077,59 +1077,6 @@ T.test("tormentor mode: a far bot does not read an ally's first hit as a take (g
 	T.eq(taken, 0, "no [SHy-TORMENTOR] taken line")
 end)
 
-T.test("tormentor rules: a started group goes on when an ally comes back to the call (game 295)", function()
-	local _, R = load()
-	T.ok(R.GoHolds(2955, 2955, 4, 2, 4, 2), "the four at the spot, Sniper on his way again: go on")
-	T.ok(R.GoHolds(2955, 2955, 4, 2, 5, 3), "more there: go on")
-	T.ok(not R.GoHolds(2955, 2955, 4, 2, 3, 2), "one left: the start rule again")
-	T.ok(not R.GoHolds(2955, 2955, 4, 2, 4, 1), "a core left")
-	T.ok(not R.GoHolds(2843, 2955, 4, 2, 4, 2), "an earlier call's start")
-	T.ok(not R.GoHolds(nil, 2955, nil, nil, 4, 2), "never met")
-	T.ok(not R.GoHolds(0, 0, 4, 2, 4, 2), "no call")
-end)
-
-T.test("tormentor mode: four gathered do not wait again for an ally who comes back (game 295)", function()
-	atTormentor(1300, true)
-	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
-	local bot, mate, far, human = GetTeamMember(1), GetTeamMember(2), GetTeamMember(4), GetTeamMember(5)
-	for slot = 1, 5 do
-		GetTeamMember(slot).tormentor_kill_time = 0
-	end
-	-- Two cores and two supports at the waiting spot (the human too); the mate nearest the Tormentor is the scout.
-	Fu.IsCore = function(unit)
-		return unit == bot or unit == mate
-	end
-	bot._loc = Vector(BOTTOM_WAIT.x, BOTTOM_WAIT.y, 0)
-	GetTeamMember(3)._loc = Vector(BOTTOM_WAIT.x + 50, BOTTOM_WAIT.y, 0)
-	human._loc = Vector(BOTTOM_WAIT.x - 50, BOTTOM_WAIT.y, 0)
-	mate._loc = Vector(BOTTOM.x - 500, BOTTOM.y, 0)
-	far._loc = Vector(0, 0, 0)
-	bot.Action_MoveToLocation = function() end
-	GetDesire()
-	Think()
-	-- After the acks' first seconds the far bot has not answered: four are everyone coming, so they go.
-	Stub.time = 1306
-	Think()
-	-- He comes back to the call: five are coming now, four are there.
-	far.GetActiveMode = function()
-		return BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
-	end
-	Stub.time = 1310
-	Think()
-	local orders, held = {}, 0
-	for _, line in ipairs(Stub.printed) do
-		local order = string.match(line, "juggernaut order=([%w-]+)")
-		if order ~= nil then
-			orders[#orders + 1] = order
-		end
-		if string.find(line, "juggernaut go-held", 1, true) then
-			held = held + 1
-		end
-	end
-	T.eq(orders[#orders], "go", "they go: " .. table.concat(orders, ","))
-	T.eq(held, 1, "[SHy-TORMENTOR] go-held once")
-end)
-
 T.test("tormentor mode: a take goes on while two of ours are left there", function()
 	atTormentor(1300, true)
 	local bot, mate = GetTeamMember(1), GetTeamMember(2)
@@ -1416,3 +1363,56 @@ T.test(
 		T.eq(attacks, 1, "a creep in reach from inside the ring")
 	end
 )
+
+T.test("tormentor rules: a started group goes on when an ally comes back to the call (game 295)", function()
+	local _, R = load()
+	T.ok(R.GoHolds(2955, 2955, 4, 2, 4, 2), "the four at the spot, Sniper on his way again: go on")
+	T.ok(R.GoHolds(2955, 2955, 4, 2, 5, 3), "more there: go on")
+	T.ok(not R.GoHolds(2955, 2955, 4, 2, 3, 2), "one left: the start rule again")
+	T.ok(not R.GoHolds(2955, 2955, 4, 2, 4, 1), "a core left")
+	T.ok(not R.GoHolds(2843, 2955, 4, 2, 4, 2), "an earlier call's start")
+	T.ok(not R.GoHolds(nil, 2955, nil, nil, 4, 2), "never met")
+	T.ok(not R.GoHolds(0, 0, 4, 2, 4, 2), "no call")
+end)
+
+T.test("tormentor mode: four gathered do not wait again for an ally who comes back (game 295)", function()
+	atTormentor(1300, true)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local bot, mate, far, human = GetTeamMember(1), GetTeamMember(2), GetTeamMember(4), GetTeamMember(5)
+	for slot = 1, 5 do
+		GetTeamMember(slot).tormentor_kill_time = 0
+	end
+	-- Two cores and two supports at the waiting spot (the human too); the mate nearest the Tormentor is the scout.
+	Fu.IsCore = function(unit)
+		return unit == bot or unit == mate
+	end
+	bot._loc = Vector(BOTTOM_WAIT.x, BOTTOM_WAIT.y, 0)
+	GetTeamMember(3)._loc = Vector(BOTTOM_WAIT.x + 50, BOTTOM_WAIT.y, 0)
+	human._loc = Vector(BOTTOM_WAIT.x - 50, BOTTOM_WAIT.y, 0)
+	mate._loc = Vector(BOTTOM.x - 500, BOTTOM.y, 0)
+	far._loc = Vector(0, 0, 0)
+	bot.Action_MoveToLocation = function() end
+	GetDesire()
+	Think()
+	-- After the acks' first seconds the far bot has not answered: four are everyone coming, so they go.
+	Stub.time = 1306
+	Think()
+	-- He comes back to the call: five are coming now, four are there.
+	far.GetActiveMode = function()
+		return BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
+	end
+	Stub.time = 1310
+	Think()
+	local orders, held = {}, 0
+	for _, line in ipairs(Stub.printed) do
+		local order = string.match(line, "juggernaut order=([%w-]+)")
+		if order ~= nil then
+			orders[#orders + 1] = order
+		end
+		if string.find(line, "juggernaut go-held", 1, true) then
+			held = held + 1
+		end
+	end
+	T.eq(orders[#orders], "go", "they go: " .. table.concat(orders, ","))
+	T.eq(held, 1, "[SHy-TORMENTOR] go-held once")
+end)
