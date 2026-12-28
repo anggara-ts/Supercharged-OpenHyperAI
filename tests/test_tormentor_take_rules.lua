@@ -1677,8 +1677,9 @@ T.test("farm: the Tormentor hold goes through the camp finish, not the hard exit
 	local dead = string.find(src, 'bot._farmExitReason = "dead"', 1, true)
 	local hold = string.find(src, 'bot._farmExitReason = "tormentor_call"', 1, true)
 	T.ok(dead ~= nil and hold ~= nil and hold > dead, "after the hard exits")
-	local lock = string.find(src, "bot._farmCommitFloor = desire * 0.7", 1, true)
-	T.ok(lock ~= nil and hold < lock, "before the 3 s farm lock, which it clears")
+	-- The 3 s farm lock (0.7 of the last farm desire, in GetDesire after this helper) would lift the low desire back.
+	local block = string.sub(src, hold or 1, (hold or 1) + 300)
+	T.ok(string.find(block, "bot._farmCommitFloor = nil", 1, true) ~= nil, "the hold clears the 3 s farm lock")
 	T.ok(
 		string.find(
 			src,
