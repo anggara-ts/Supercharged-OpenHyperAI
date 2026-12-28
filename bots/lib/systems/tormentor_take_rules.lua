@@ -687,9 +687,6 @@ TormentorRules.CLOCK_HOLDS = {
 	busy_allies = true,
 	-- Defend first (TormentorRules.DefendFirstWhy, maintainer 2026-12-24).
 	defend_first = true,
-	-- The not-ready wait of a call that is on (levels, damage, allies alive, the human's word: TormentorRules.NotReadyWhy;
-	-- it restarts the acks like the others). Game 301: Invoker's call waited at not-ready why=allies with allies dead.
-	state_false_or_conditions_unmet = true,
 }
 
 -- Where a call's clock counts from (#495, game 301): the call's first "go" (wentAt: the first frame the mode returned

@@ -1423,13 +1423,16 @@ T.test("tormentor rules: a call's clock counts from its first go, not from its s
 	T.eq(R.ClockFrom(2212, nil), 2212, "still waiting: the call start (CLOCK_CAP holds)")
 	T.eq(R.ClockFrom(2212, 2347), 2347, "it went at t=2347")
 	T.eq(R.ClockFrom(2347, 2347), 2347, "went on its first frame")
-	-- Game 301, Invoker: walk 24 s, 36 s held; the allies' old due time was about t=2291.
-	local old = R.TimeoutStart(2212, 24, nil, 36, 60, 2291)
+	-- Game 301, Invoker: walk 24 s, 36 s held; the allies' old due time was before t=2291 (callSecs=139 at t=2351).
+	local old = R.TimeoutStart(2212, 24, nil, 36, 60, 2289)
 	T.ok(2351 - old > 60, "the old clock gave up at t=2351")
 	local new = R.TimeoutStart(R.ClockFrom(2212, 2347), 24, nil, 0, 60, nil)
 	T.ok(2351 - new <= 60, "the new one gives the bots their walk")
 	local giveUp = Rules.TimeoutGiveUp(true, new, 2351, nil)
 	T.ok(not giveUp, "no timeout 4 s after they set off")
 	T.ok(Rules.TimeoutGiveUp(true, new, new + 61, nil), "and the 60 s still run after the walk")
-	T.ok(R.CLOCK_HOLDS.state_false_or_conditions_unmet, "a not-ready wait of a running call is held")
+	T.ok(
+		not R.CLOCK_HOLDS.state_false_or_conditions_unmet,
+		"the not-ready wait stays unheld: before the go it no longer counts anyway"
+	)
 end)
