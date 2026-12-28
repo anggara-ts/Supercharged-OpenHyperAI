@@ -198,6 +198,28 @@ function abilityValues(ability, valueKey) {
 	return values;
 }
 
+// items.txt: AbilityCastRange of these items, written as ItemRange[name] after GameValues.Get (#15: the Urn family;
+// the Urn rule used 950). Set here, next to its reader, so other branches' MANIFEST entries merge cleanly.
+MANIFEST.itemCastRange = ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"];
+
+// ItemRange: name -> AbilityCastRange (one number, or a list per level) of each MANIFEST.itemCastRange item.
+function itemCastRangeTable(items) {
+	const out = {};
+	for (const name of MANIFEST.itemCastRange) {
+		const item = items[name];
+		if (!item) throw new Error("items.txt has no " + name);
+		const range = abilityValues(item, /^$/)[MANIFEST.ability.castRangeKey];
+		if (range === undefined) throw new Error("items.txt: " + name + " has no AbilityCastRange");
+		out[name] = range;
+	}
+	return out;
+}
+
+function itemCastRanges(folder) {
+	const file = path.join(npcDir(folder), "items.txt");
+	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
+}
+
 function abilityNames(game) {
 	const names = new Set(MANIFEST.ability.extra);
 	for (const hero of Object.values(game.heroes)) {
@@ -323,6 +345,15 @@ function render(folder, data, stats) {
 		"\treturn atLevel(ability[key], level)",
 		"end",
 		"",
+		"-- ItemRange[name]: scripts/npc/items.txt AbilityCastRange of the items in the tool's MANIFEST.itemCastRange (#15).",
+		...luaAssign("ItemRange", itemCastRanges(folder)),
+		"",
+		"-- An item's base AbilityCastRange at a level (nil: the highest), or nil when the manifest does not list it.",
+		"-- Aether Lens and other cast range bonuses are not in it.",
+		"function GameValues.ItemCastRange(itemName, level)",
+		"\treturn atLevel(GameValues.ItemRange[itemName], level)",
+		"end",
+		"",
 		"-- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose",
 		'-- reach is an AbilityValues key such as "range"); 0 for a no-target or self skill that lists 0.',
 		"function GameValues.CastRange(abilityName, level)",
@@ -424,7 +455,8 @@ function alternation(words) {
 	return [...words].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).join("|");
 }
 
-function checkComments(data) {
+function checkComments(data, folder) {
+	const itemCastRange = folder ? itemCastRanges(folder) : {};
 	const mismatches = [];
 	let checked = 0;
 	const allKeys = new Set();
@@ -447,9 +479,12 @@ function checkComments(data) {
 			while ((m = keyRe.exec(block.text))) {
 				const at = m.index;
 				const owner = owners.filter((o) => o.at < at).pop();
-				if (!owner || at - owner.at > OWNER_REACH || !data.ability[owner.name]) continue;
+				const itemRange = owner && itemCastRange[owner.name];
+				const values =
+					owner && (data.ability[owner.name] || (itemRange !== undefined ? { AbilityCastRange: itemRange } : null));
+				if (!owner || at - owner.at > OWNER_REACH || !values) continue;
 				const key = m[1] === "cast range" ? MANIFEST.ability.castRangeKey : m[1];
-				const actual = data.ability[owner.name][key];
+				const actual = values[key];
 				if (actual === undefined) continue;
 				checked++;
 				if (!agrees(citedValues(m[2]), actual)) {
@@ -518,7 +553,7 @@ function main() {
 		failed = true;
 		console.log(`stale: a newer game-data folder exists: ${newest}`);
 	}
-	const { checked, mismatches } = checkComments(data);
+	const { checked, mismatches } = checkComments(data, folder);
 	console.log(`comments: ${checked} cited values checked, ${mismatches.length} differ from the game files`);
 	for (const line of mismatches) console.log("  mismatch: " + line);
 	if (mismatches.length) failed = true;

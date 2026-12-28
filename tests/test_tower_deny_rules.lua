@@ -8,10 +8,10 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/tower_deny_rules")
 end
 
--- A tier 2 at 4% with the enemy at it, a healthy bot in range, in a mode we can hold.
+-- A tier 1 at 4% with the enemy at it, a healthy bot in range, in a mode we can hold.
 local function facts(extra)
 	local s = {
-		tier = 2,
+		tier = 1,
 		hp = 0.04,
 		dist = 400,
 		reach = 1000,
@@ -31,16 +31,21 @@ local function facts(extra)
 	return s
 end
 
-T.test("tower deny: tiers from the tower ids (TOWER_TOP_1 = 0 .. TOWER_BASE_2 = 10)", function()
+-- The ids go by lane (bots/lib/dota/enums.lua: TOP_1..3 = 0..2, MID_1..3 = 3..5, BOT_1..3 = 6..8, BASE_1..2 = 9..10).
+-- Game 272: the old grouping by thirds refused badguys_tower1_bot (id 6) as a tier 3 and let a top tier 2 through.
+T.test("tower deny: tiers from the tower ids, which go by lane (TOP_1 = 0, TOP_2 = 1 .. BASE_2 = 10)", function()
 	local R = rules()
-	T.eq(R.Tier(0), 1)
-	T.eq(R.Tier(2), 1)
-	T.eq(R.Tier(3), 2)
-	T.eq(R.Tier(5), 2)
-	T.eq(R.Tier(6), 3)
-	T.eq(R.Tier(8), 3)
-	T.eq(R.Tier(9), 4)
-	T.eq(R.Tier(10), 4)
+	T.eq(R.Tier(0), 1) -- top 1
+	T.eq(R.Tier(1), 2) -- top 2
+	T.eq(R.Tier(2), 3) -- top 3
+	T.eq(R.Tier(3), 1) -- mid 1
+	T.eq(R.Tier(4), 2) -- mid 2
+	T.eq(R.Tier(5), 3) -- mid 3
+	T.eq(R.Tier(6), 1) -- bot 1
+	T.eq(R.Tier(7), 2) -- bot 2
+	T.eq(R.Tier(8), 3) -- bot 3
+	T.eq(R.Tier(9), 4) -- base 1
+	T.eq(R.Tier(10), 4) -- base 2
 end)
 
 T.test("tower deny: reach is the attack range plus a short walk, 700 to 1100 (no long walk, no TP)", function()
@@ -51,10 +56,13 @@ T.test("tower deny: reach is the attack range plus a short walk, 700 to 1100 (no
 	T.eq(R.Reach(nil), 700)
 end)
 
-T.test("tower deny: any tier below the threshold while the enemy is at it", function()
+T.test("tower deny: a tier 1 below the threshold while the enemy is at it; tier 2-4 never (#600)", function()
 	local R = rules()
-	for tier = 1, 4 do
-		T.eq(R.Decide(facts({ tier = tier })), "low", "tier " .. tier)
+	T.eq(R.Decide(facts({ tier = 1 })), "low", "tier 1")
+	for tier = 2, 4 do
+		local why, skip = R.Decide(facts({ tier = tier }))
+		T.eq(why, nil, "tier " .. tier .. " is not denied")
+		T.eq(skip, "tier", "tier " .. tier)
 	end
 	T.eq(R.Decide(facts({ creepHit = false, threatened = true })), "low", "enemy heroes at it, no creeps")
 end)
@@ -70,7 +78,7 @@ T.test("tower deny: a tier 1 below 5% is denied with nobody at it; higher tiers 
 	alone.hp = 0.02
 	why, skip = R.Decide(facts(alone))
 	T.eq(why, nil, "a tier 2 nobody hits keeps shooting")
-	T.eq(skip, "safe")
+	T.eq(skip, "tier")
 end)
 
 T.test("tower deny: no deny above the threshold, out of reach, or on an untargetable tower", function()
@@ -147,7 +155,8 @@ T.test("tower deny tick: a bot next to our tier 1 at 2% attacks it and logs why=
 		hp = 40,
 		hero = false,
 	})
-	Stub.towers[bot:GetTeam()][1] = tower
+	-- The engine's tower ids go by lane: TOWER_MID_1 is 3 (id 1 is TOWER_TOP_2, a tier 2 the rule never denies).
+	Stub.towers[bot:GetTeam()][3] = tower
 	local attacked = nil
 	bot.Action_AttackUnit = function(_, target)
 		attacked = target
@@ -188,7 +197,7 @@ T.test("tower deny tick: no low tower costs nothing and orders nothing", functio
 	T.eq(attacked, nil)
 end)
 
-T.test("tower deny tick: our tier 2 at 4% is denied only once its HP falls (the enemy is at it)", function()
+T.test("tower deny tick: our tier 2 at 4% is never denied, even while the enemy hits it (#600)", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich" })
 	local tower = Stub.newUnit({
 		name = "npc_dota_goodguys_tower2_mid",
@@ -205,16 +214,11 @@ T.test("tower deny tick: our tier 2 at 4% is denied only once its HP falls (the 
 	end
 	local TowerDeny = require(GetScriptDirectory() .. "/lib/systems/tower_deny")
 	T.eq(TowerDeny.Tick(bot), false, "nobody hits it: a tier 2 keeps shooting")
-	T.eq(attacked, nil)
 	tower._hp = 80
 	Stub.time = Stub.time + 0.6
-	T.eq(TowerDeny.Tick(bot), true, "its HP fell: denied")
-	T.eq(attacked, tower)
-	local why = nil
+	T.eq(TowerDeny.Tick(bot), false, "its HP fell: still not denied (tier 2)")
+	T.eq(attacked, nil)
 	for _, line in ipairs(Stub.printed) do
-		if string.find(line, "tower-deny tower=", 1, true) then
-			why = string.match(line, "why=(%S+)")
-		end
+		T.ok(not string.find(line, "tower-deny tower=", 1, true), "no tower-deny line: " .. line)
 	end
-	T.eq(why, "low")
 end)

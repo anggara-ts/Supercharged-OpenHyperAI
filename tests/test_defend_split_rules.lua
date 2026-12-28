@@ -137,7 +137,7 @@ T.test("defend_split: the sent bot stays until the wave is gone, a hero comes or
 	T.eq(R.TeamBusy(2, 1), false)
 	-- Its defend floor beats the strength floor (0.78) once its push desire is capped under it.
 	local d, did = R.DefenderCap(0.78, R.SEND_DESIRE)
-	T.near(d, R.SEND_DESIRE - R.DEFENDER_MARGIN, 1e-9)
+	T.ok(d * 1.1 < R.SEND_DESIRE, "also as the running mode, read at 1.1 times: " .. d)
 	T.eq(did, true)
 	T.ok(R.SEND_DESIRE >= R.DEFENDER_MIN, "the send floor must reach the push cap's minimum")
 end)
@@ -164,13 +164,15 @@ end)
 
 T.test("defend_split: a rim defender's push / Roshan desire stays under its defend desire", function()
 	local R = rules()
-	-- The strength floor 0.78 against the 0.70 rim floor: capped to 0.65.
+	-- The strength floor 0.78 against the 0.70 rim floor. The running mode is read at 1.1 times its desire: 0.65 read 0.71
+	-- and kept the bot in the push (game 254 t=1014).
 	local d, did = R.DefenderCap(0.78, 0.7)
-	T.near(d, 0.65, 1e-9)
+	T.near(d, 0.6164, 1e-4)
+	T.ok(d * 1.1 < 0.7, "the running push loses")
 	T.eq(did, true)
 	-- A Roshan take at 0.95 against the 0.85 floor of a big wave.
 	d, did = R.DefenderCap(0.95, 0.85)
-	T.near(d, 0.8, 1e-9)
+	T.near(d, 0.7527, 1e-4)
 	T.eq(did, true)
 	-- Already under it, or the floor does not apply yet (an early rim the bot need not walk to now).
 	d, did = R.DefenderCap(0.5, 0.7)

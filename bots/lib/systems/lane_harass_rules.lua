@@ -77,6 +77,32 @@ LaneHarassRules.ENGAGE_FOG_WALK = 1.0
 -- During a fog walk (hits>=1), end why=retreat when HP has fallen by this much from the engage start (game 111: Zeus
 -- 1.00→0.40 in 1.4 s while chasing into fog). Under ENGAGE_END_HP still ends at once.
 LaneHarassRules.ENGAGE_FOG_HP_DROP = 0.15
+-- Game 186 fix (CM 2:10): a 2v2 engage on Lion held 19.7 s while the trade went against her (traded=-0.33 at the end,
+-- HP 0.83 -> 0.40), and the 0.45 end came one second before Mars and Lion killed her. Two more ends, while the target is
+-- in sight (EngageStop):
+--   trade-lost  the bot has lost ENGAGE_TRADE_LOST more of its HP ratio than the target since the start
+--   hp          HP under ENGAGE_TWO_HP with ENGAGE_TWO_HEROES or more enemy heroes within 1600 of the bot
+-- Neither is a game-data value: 0.15 is the fog walk's drop, 0.5 the burst-back's two-hero read in that game.
+LaneHarassRules.ENGAGE_TRADE_LOST = 0.15
+LaneHarassRules.ENGAGE_TWO_HP = 0.5
+LaneHarassRules.ENGAGE_TWO_HEROES = 2
+-- Live game 187 (maintainer, 2:15: "he is moving towards front creep meeting point, when the meeting point is behind t1";
+-- then: "the issue is not the engage stickiness, but he's standing under tower attack range. lucky there are still
+-- creeps around them. attacking hero would aggro tower to him. it's better to attack the tower, or walk back outside
+-- tower range for safety, not standing still inside"). Mid Sniper's engage on the enemy Sniper started at t=125
+-- (dist=803) with the target by the Dire mid T1 and the bot stood idle in the T1's range (t=132 in-enemy-tower
+-- towerOnMe=false target=- hp=0.83 holders=1). An attack on a hero inside a tower's range draws the tower's aggro. The
+-- pushed-out rule had already said act=back at t=126, and lane_pushed's Think runs before the laning Think, so the
+-- engage's own stops never ran. Two ends, checked every frame by X.Watch (EngageWatchStop), and a start gate
+-- (EngageBlock why=tower):
+--   pushed-out  the pushed-lane outing (lane_pushed.lua) took the core out: it wins over the engage
+--   tower       the target, or the spot we would attack him from (our attack range from him, on our side), is in an
+--               enemy tower's zone (LaneTowerRules.Reach + EXIT_MARGIN, the zone TowerExit steps out of), unless he dies
+--               to our next 2 hits and we survive (lane_tower_reach.lua, LaneTowerRules.TowerKillOk)
+-- engage-idle (a log, no end): the target in reach (our attack range + ENGAGE_REACH_PAD) and no attack order from the
+-- engage for ENGAGE_IDLE_FOR seconds. Not game-data values: 150 is the start gate's walk-in margin.
+LaneHarassRules.ENGAGE_REACH_PAD = 150
+LaneHarassRules.ENGAGE_IDLE_FOR = 1.5
 -- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
 -- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
 -- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
@@ -179,7 +205,7 @@ function LaneHarassRules.EngageBlock(s)
 	if (s.targetWave or 0) > LaneHarassRules.ENGAGE_TARGET_WAVE_CREEPS then
 		return "target-wave"
 	end
-	if not s.safeTarget then
+	if not s.safeTarget or s.towerNear then
 		return "tower"
 	end
 	if s.underOurTower then
@@ -227,12 +253,16 @@ end
 --   hits          our attacks released on the target since the start (GetLastAttackTime while GetAttackTarget was him)
 --   lostFor       seconds since the target was last seen and attackable (0 or nil while he is)
 --   hp0           the bot's HP ratio at the engage start (fog walk HP-drop end; game 111)
+--   targetHp0     the target's HP ratio at the start; targetHp: now (in sight). Both or neither (game 186 trade-lost)
 -- Ends, in this order:
 --   kill     the target died
 --   target   he is alive but out of sight or not attackable (fog, invulnerable): at once when hits=0 (game 111: no
 --            blind fog walk), else after ENGAGE_FOG_WALK seconds; until then retreat / HP-drop / time end it (the bot
 --            walks to where he was last seen when hits>=1: game 110 fix)
 --   retreat  HP under ENGAGE_END_HP, or (in fog after a hit) HP fell by ENGAGE_FOG_HP_DROP from hp0 (game 111)
+--   trade-lost  (in sight) the bot lost ENGAGE_TRADE_LOST more HP ratio than the target since the start (hp0 - hp minus
+--            targetHp0 - targetHp; game 186)
+--   hp       (in sight) HP under ENGAGE_TWO_HP with ENGAGE_TWO_HEROES+ enemy heroes by the bot (enemiesByBot; game 186)
 --   tower    the chase reached the enemy tower (after a hit on him, or ENGAGE_HIT_GRACE: game 108 fix)
 --   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours (same grace)
 --   time     the ENGAGE_MAX_TIME guard
@@ -263,6 +293,19 @@ function LaneHarassRules.EngageStop(s)
 	if s.hp < LaneHarassRules.ENGAGE_END_HP then
 		return "retreat"
 	end
+	-- Game 186: the trade turned against us, or low HP against two heroes. Both end at once (no walk-in grace: a bot
+	-- that loses the trade before its first hit is losing it anyway).
+	if
+		s.hp0 ~= nil
+		and s.targetHp0 ~= nil
+		and s.targetHp ~= nil
+		and (s.hp0 - s.hp) - (s.targetHp0 - s.targetHp) > LaneHarassRules.ENGAGE_TRADE_LOST
+	then
+		return "trade-lost"
+	end
+	if s.hp < LaneHarassRules.ENGAGE_TWO_HP and (s.enemiesByBot or 0) >= LaneHarassRules.ENGAGE_TWO_HEROES then
+		return "hp"
+	end
 	-- Walk-in grace: tower and backup wait for a released attack on him or ENGAGE_HIT_GRACE (game 108: ends in
 	-- 0.8-2.5 s with hit=no while the bot was still walking from 760-1000).
 	local hitReady = (s.hits or 0) >= 1 or (s.elapsed or 0) >= LaneHarassRules.ENGAGE_HIT_GRACE
@@ -276,6 +319,25 @@ function LaneHarassRules.EngageStop(s)
 		return "time"
 	end
 	return nil
+end
+
+-- Live game 187: the frame stops of a running engage while its target is in sight (X.Watch). Returns nil to go on, else
+-- why= for engage-end. s fields: pushedOut (the pushed-lane outing holds the bot), towerNear (see above). No walk-in grace:
+-- a hit on a hero from there draws the tower.
+function LaneHarassRules.EngageWatchStop(s)
+	if s.pushedOut then
+		return "pushed-out"
+	end
+	if s.towerNear then
+		return "tower"
+	end
+	return nil
+end
+
+-- Live game 187: the target in reach (dist within our attack range + ENGAGE_REACH_PAD) and no attack order from the
+-- engage for ENGAGE_IDLE_FOR seconds (something else owns the Think).
+function LaneHarassRules.EngageIdle(dist, attackRange, sinceOrder)
+	return dist <= attackRange + LaneHarassRules.ENGAGE_REACH_PAD and sinceOrder >= LaneHarassRules.ENGAGE_IDLE_FOR
 end
 
 -- The stops from before the maintainer's 2026-12-03 decision, now only read: would= on engage-end names which of them

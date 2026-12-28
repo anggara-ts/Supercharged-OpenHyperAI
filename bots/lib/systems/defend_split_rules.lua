@@ -250,18 +250,23 @@ function Rules.BaseCovered(rims)
 	return true, "covered"
 end
 
--- A bot assigned to a creep-only base rim leaves the push or Roshan for it: its push / Roshan desire stays this far
--- under its defend desire (the rim floor is 0.7 / 0.85, defend.lua BaseAssignDesire; the strength push floor 0.78 and a
--- Roshan take 0.9-1.0 used to keep it). Only while its defend desire is at least DEFENDER_MIN (the floor applies: an
--- "early" rim raises it only once the bot would reach the wave in time).
-Rules.DEFENDER_MARGIN = 0.05
+-- A bot assigned to a creep-only base rim, or sent to an open lane, leaves the push or Roshan for it: its push / Roshan
+-- desire stays under its defend desire (the rim floor is 0.7 / 0.85, defend.lua BaseAssignDesire; the strength push floor
+-- 0.78 and a Roshan take 0.9-1.0 used to keep it). Only while its defend desire is at least DEFENDER_MIN (the floor
+-- applies: an "early" rim raises it only once the bot would reach the wave in time).
+-- The game reads the running mode at 1.1 times the desire it returned (docs/BOT_API_RUNTIME.md), so the cap is worked out
+-- for that reading. At 0.05 under a 0.70 defence the push read 0.71 and kept the bot: game 254 t=1014, Life Stealer, sent
+-- to the top tower, stood on in the mid push and died in it. Games 244-254: 7 of 22 bots capped like that came, of 21
+-- sent without a push to leave 16.
+Rules.RUNNING_MODE_FACTOR = 1.1
+Rules.DEFENDER_MARGIN = 0.02
 Rules.DEFENDER_MIN = 0.5
 -- Returns the capped desire and whether it was capped.
 function Rules.DefenderCap(desire, defendDesire)
 	if type(desire) ~= "number" or defendDesire == nil or defendDesire < Rules.DEFENDER_MIN then
 		return desire, false
 	end
-	local cap = defendDesire - Rules.DEFENDER_MARGIN
+	local cap = defendDesire / Rules.RUNNING_MODE_FACTOR - Rules.DEFENDER_MARGIN
 	if desire <= cap then
 		return desire, false
 	end

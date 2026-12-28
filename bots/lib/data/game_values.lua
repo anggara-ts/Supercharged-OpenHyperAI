@@ -3012,6 +3012,19 @@ function GameValues.Get(abilityName, key, level)
 	return atLevel(ability[key], level)
 end
 
+-- ItemRange[name]: scripts/npc/items.txt AbilityCastRange of the items in the tool's MANIFEST.itemCastRange (#15).
+GameValues.ItemRange = {
+	item_essence_distiller = 850,
+	item_spirit_vessel = 750,
+	item_urn_of_shadows = 750,
+}
+
+-- An item's base AbilityCastRange at a level (nil: the highest), or nil when the manifest does not list it.
+-- Aether Lens and other cast range bonuses are not in it.
+function GameValues.ItemCastRange(itemName, level)
+	return atLevel(GameValues.ItemRange[itemName], level)
+end
+
 -- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose
 -- reach is an AbilityValues key such as "range"); 0 for a no-target or self skill that lists 0.
 function GameValues.CastRange(abilityName, level)

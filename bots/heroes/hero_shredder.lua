@@ -485,7 +485,7 @@ function X.ConsiderChakramReturn()
 	then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	if DotaTime() < chakramCastTime + chakramFlightTime or X.StillTraveling(1) then
+	if DotaTime() < chakramCastTime + chakramFlightTime or X.StillTraveling() then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local castRange = Fu.GetProperCastRange(false, bot, chakramAbility:GetCastRange())
@@ -583,17 +583,17 @@ function X.LogRetreatHp(spell, enemies, allies)
 		)
 	)
 end
-function X.StillTraveling(chakramIndex)
+-- Is Chakram still flying out? 7.42 has one Chakram: the slots hold shredder_chakram and shredder_return_chakram
+-- (heroes/npc_dota_hero_shredder.txt); shredder_chakram_2 is defined there but on no slot and granted by nothing
+-- (the Scepter upgrades Reactive Armor), so the old second-Chakram branch never matched (#13).
+function X.StillTraveling()
 	local linearProjectiles = GetLinearProjectiles()
 	for _, projectile in pairs(linearProjectiles) do
 		if
 			projectile ~= nil
 			-- ability can be nil on a linear projectile (hero_ancient_apparition guards it too)
 			and projectile.ability ~= nil
-			and (
-				chakramIndex == 1 and projectile.ability:GetName() == "shredder_chakram"
-				or chakramIndex == 2 and projectile.ability:GetName() == "shredder_chakram_2"
-			)
+			and projectile.ability:GetName() == "shredder_chakram"
 		then
 			return true
 		end
