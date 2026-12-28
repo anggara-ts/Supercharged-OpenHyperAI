@@ -74,6 +74,17 @@ file) and rebuild after each wave, so a usage limit mid-night still leaves a pla
 - Don't sink the night into one item: after ~2 approaches that don't work, make it a diagnostic and move on.
 - Stop early if the same tool or CI failure repeats across issues. Explain it in the report.
 
+## 4b. Headless games while the maintainer is away
+Between fix rounds, test the build with headless all-bot games (AGENTS.md, Testing in a game, item 4;
+`docs/HEADLESS_GAME.md`):
+- Rebuild and export first (`test-build.js`, `build-info.js`, `export-bots.js --test-game`), then
+  `node tools/headless-game.js --instance 2` (two games side by side, about 12 min each), then
+  `node tools/after-game.js` for each game (`--game NNN`) and the tracker verdicts.
+- A script error or a dead lineup hero is a fix for this night. A tracker item the logs settle gets its verdict like
+  after a lobby game; items that need a human, the lobby difficulty or the client FPS stay pending.
+- A strategy decision or an open question is never settled from a headless game: write it into the morning report's
+  questions with the default answer and the evidence (log lines, numbers), and leave the code as it is.
+
 ## 5. Before finishing: build the morning game
 - `node tools/test-build.js --dry-run`, fix any conflicts in the PRs, then `node tools/test-build.js` and
   `node tools/build-info.js`.

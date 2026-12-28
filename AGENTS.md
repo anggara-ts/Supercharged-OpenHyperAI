@@ -240,6 +240,27 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
    the console (`tools/split-console.js`) and writes the review skeleton (see Reviewing a game).
    `local/match-logs/` is git-ignored: the logs contain the host's Steam account ID and server IPs, never commit
    or publish them.
+4. **Headless all-bot games** (maintainer, 2026-12-27: "this may help you to validate rare cases by running full bot
+   headless game. but for any strategy decision and open question you must get back to me"). `node tools/headless-game.js
+   [--instance N]` runs all-bot games on Dota dedicated servers with no client, about 3.4x as fast (one CPU core per
+   server, every tick still played), and writes each console as `console.<15-digit id>.log`, which `after-game.js`
+   reviews like a lobby game and marks **Headless game** (steps, flags, speed and limits: `docs/HEADLESS_GAME.md`).
+   - What it is for: a smoke test of a fresh `test/next` before the maintainer plays (script errors, a lineup hero that
+     does nothing), more samples of a rare case for a pending tracker item, and the `/goodnight` loop.
+   - What it cannot decide: items that need a human, the lobby bot difficulty or the client FPS stay pending, and no
+     strategy decision or open question is settled from a headless game. Write it down for the maintainer (the
+     `/goodnight` morning report, the issue card or PR) with the default answer and the evidence.
+   - A headless pass counts like any game pass for an item's verdict. A behaviour change the maintainer decided on
+     still waits for one game the maintainer watched before its PR merges.
+   - Never while the maintainer plays: a server takes a CPU core from the game. With the client idle in the menu it may
+     run (maintainer, 2026-12-27: "allow running dedicated cli when i'm idle"): the tool reads the client's console,
+     refuses while it is in a match and stops every server as soon as it starts one (`docs/HEADLESS_GAME.md`). Export first: the servers play Dota's `vscripts/bots`, like a lobby game.
+   - **Test-only builds for a rare case** (maintainer, 2026-12-28: "you may modify the item/skill build for the sake of
+     testing so it would be easier to happen. just don't forget to revert before commit"). To make a pending item's
+     situation come up (a Shard ability, a rare item, a skill order), change the hero's item or skill build in the
+     exported copy in `vscripts/bots` after `export-bots.js --test-game`, never in the clone or a branch, so nothing
+     reaches a commit and the next export removes it. Mark each changed line `-- TEST-ONLY #<pr>` and name the change in
+     the round's notes; an item passed in such a game says so in its verdict note.
 
 ## Issue -> PR -> game test -> merge (the regular workflow)
 
