@@ -326,19 +326,26 @@ end
 -- 2 s later to four heroes; Techies lived (the toKill read on him was wrong). deep: { enemyHalf (nearer their Ancient
 -- than ours), inBase (within DEEP_BASE_RADIUS of their Ancient), visible, allies } (nil: the old rule). With visible
 -- at allies + DEEP_MORE or more:
---   deep-base  inside their base: no stay at all (the plan's half-of-toDie bar alone would still stay at 0.9 / 2.4)
+--   deep-base  inside their base: no stay (the plan's half-of-toDie bar alone would still stay at 0.9 / 2.4), unless the
+--              kill is sure (why=sure-kill): toKill at most DEEP_SURE_KILL_SECONDS and under DEEP_SURE_KILL_SHARE of toDie.
+--              Headless game 286 (2026-12-28 decision, #330 item 93: "yes we can try bots to finish the kill if it is
+--              guaranteed"): Bloodseeker left `why=deep-base toKill=0.7 toDie=6.3` (t=4060, Magnus) and `toKill=0.7
+--              toDie=6.2` (t=4362, Io), visible=3 allies=1, and both targets died 0-1 s later anyway. The target's HP
+--              plays no part here; TA's 0.9 / 2.4 (over a quarter) still leaves.
 --   deep-slow  in their half: the stay needs toKill under DEEP_KILL_SHARE of toDie, unless the target is under
 --              DEEP_FINISH_HP (a finish: live game 236, 11:20, Bloodseeker left a ruptured Windranger at 13% HP with
 --              toKill=1.5 toDie=1.9, visible=3 allies=1, and died 5 s later on the way out with no kill)
 -- 3000 from the Ancient holds the T3s, T4s and barracks (TA died about 1980 from Site.radiant_ancient); the radius
 -- and the share are choices, not game data.
--- Returns: leave, why ("kill-in-reach", "no-target", "dies-first", "slow-kill", "deep-base", "deep-slow").
+-- Returns: leave, why ("kill-in-reach", "sure-kill", "no-target", "dies-first", "slow-kill", "deep-base", "deep-slow").
 RetreatRules.OUTNUMBERED_KILL_SECONDS = 2.5
 RetreatRules.OUTNUMBERED_LEAVE_DESIRE = 0.98
 RetreatRules.DEEP_MORE = 2
 RetreatRules.DEEP_KILL_SHARE = 0.5
 RetreatRules.DEEP_FINISH_HP = 0.2
 RetreatRules.DEEP_BASE_RADIUS = 3000
+RetreatRules.DEEP_SURE_KILL_SECONDS = 1.0
+RetreatRules.DEEP_SURE_KILL_SHARE = 0.25
 -- deep.targetHp: the target's HP ratio (nil: unknown, no finish exception).
 function RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 	if toKill == nil then
@@ -352,6 +359,13 @@ function RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 	end
 	if deep ~= nil and (deep.visible or 0) >= (deep.allies or 1) + RetreatRules.DEEP_MORE then
 		if deep.inBase then
+			if
+				toDie ~= nil
+				and toKill <= RetreatRules.DEEP_SURE_KILL_SECONDS
+				and toKill < toDie * RetreatRules.DEEP_SURE_KILL_SHARE
+			then
+				return false, "sure-kill"
+			end
 			return true, "deep-base"
 		end
 		local finish = deep.targetHp ~= nil and deep.targetHp < RetreatRules.DEEP_FINISH_HP
@@ -360,6 +374,27 @@ function RetreatRules.OutnumberedLeave(toKill, toDie, deep)
 		end
 	end
 	return false, "kill-in-reach"
+end
+
+-- The deep-base sure-kill stay (OutnumberedLeave why=sure-kill) and what came of it within DEEP_STAY_RESULT_SECONDS
+-- (logged by Retreat.DeepStayOpen / DeepStaySettle in mode_retreat_generic.lua). The kill counts whoever lands it and
+-- wins over the bot's own death (a trade is result=kill with diedIn set).
+RetreatRules.DEEP_STAY_RESULT_SECONDS = 6
+-- stay: { at, killAt, diedAt }; botAlive / targetAlive: read this think. Returns the result once the window is over.
+function RetreatRules.DeepStayResult(stay, now, botAlive, targetAlive)
+	if stay.killAt == nil and targetAlive == false then
+		stay.killAt = now
+	end
+	if stay.diedAt == nil and botAlive == false then
+		stay.diedAt = now
+	end
+	if now - stay.at < RetreatRules.DEEP_STAY_RESULT_SECONDS then
+		return nil
+	end
+	if stay.killAt ~= nil then
+		return "kill"
+	end
+	return stay.diedAt ~= nil and "died" or "neither"
 end
 
 -- Leave before the first hit (game 103 fix, PR #330 item 5): of game 103's 15 healthy-outnumbered leave=true lines, 5

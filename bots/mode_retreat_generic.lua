@@ -645,6 +645,78 @@ local function TimeToDieShadow(attacking, outnumbered, alliesNearby, enemiesNear
 		)
 	end
 end
+-- #330 item 93 (2026-12-28 decision): the deep-base sure-kill stay (RetreatRules.OutnumberedLeave why=sure-kill) and
+-- its result. [SHy-RETREAT] deep-base-stay why=sure-kill, once per stay (a new one opens only after the last one's
+-- result); then, DEEP_STAY_RESULT_SECONDS later, deep-base-stay-result result=kill|died|neither kill=1|0 killIn= diedIn=
+-- (seconds after the stay, -1: did not happen; RetreatRules.DeepStayResult). The target's death is read by player ID,
+-- so a target out of sight still counts.
+function Retreat.DeepStayOpen(now, target, toKill, toDie, allies, visible, hp)
+	if bot._deepBaseStay ~= nil then
+		return false
+	end
+	local okId, targetId = pcall(function()
+		return target:GetPlayerID()
+	end)
+	local targetName = (string.gsub(target:GetUnitName() or "?", "npc_dota_hero_", ""))
+	bot._deepBaseStay = {
+		at = now,
+		targetId = okId and targetId or nil,
+		targetName = targetName,
+		toKill = toKill,
+		toDie = toDie,
+	}
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s deep-base-stay why=sure-kill toKill=%.1f toDie=%.1f target=%s targetHp=%.2f allies=%d visible=%d hp=%.2f",
+			now,
+			HeroName(),
+			toKill or -1,
+			toDie or -1,
+			targetName,
+			target:GetHealth() / math.max(1, target:GetMaxHealth()),
+			allies or -1,
+			visible or -1,
+			hp or -1
+		)
+	)
+	return true
+end
+
+-- Every think (mode_retreat_generic.lua GetDesire, ahead of its early returns and while dead) when a stay is open.
+function Retreat.DeepStaySettle(now)
+	local stay = bot._deepBaseStay
+	local targetAlive = nil
+	if stay.targetId ~= nil then
+		local okAlive, alive = pcall(IsHeroAlive, stay.targetId)
+		if okAlive then
+			targetAlive = alive and true or false
+		end
+	end
+	local result = RetreatRules.DeepStayResult(stay, now, bot:IsAlive(), targetAlive)
+	if result == nil then
+		return nil
+	end
+	bot._deepBaseStay = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s deep-base-stay-result result=%s kill=%d killIn=%.1f diedIn=%.1f target=%s toKill=%.1f toDie=%.1f hp=%.2f",
+			now,
+			HeroName(),
+			result,
+			stay.killAt ~= nil and 1 or 0,
+			stay.killAt ~= nil and stay.killAt - stay.at or -1,
+			stay.diedAt ~= nil and stay.diedAt - stay.at or -1,
+			stay.targetName or "?",
+			stay.toKill or -1,
+			stay.toDie or -1,
+			bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+		)
+	)
+	return result
+end
+
 local function HardRetreatDesire(lastStand)
 	if lastStand then
 		bot._hardRetreatUntil = nil
@@ -993,6 +1065,11 @@ local function HardRetreatDesire(lastStand)
 		}
 	end
 	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie, deep)
+	-- #330 item 93 (2026-12-28 decision): a sure kill inside their base stays; logged here, ahead of the pre-hit /
+	-- fast-death return, and settled 6 s later in GetDesire (Retreat.DeepStayOpen / DeepStaySettle).
+	if leaveWhy == "sure-kill" then
+		Retreat.DeepStayOpen(now, target, toKill, toDie, alliesNearby, deep.visible, hpRatio)
+	end
 	-- The leave rule's own reason, kept when fast-death / pre-hit names the line (live game 236: why=fast-death hid
 	-- which rule sent Bloodseeker away from a 1.5 s kill).
 	local leaveRule = leaveWhy
@@ -1344,6 +1421,10 @@ function GetDesire()
 		bot._creepLowUntil = nil
 		bot._outnumberedLeaveUntil = nil
 		bot._creepLowTpDropped = nil
+	end
+	-- #330 item 93: the deep-base sure-kill stay's result (kill / died / neither), 6 s after the stay.
+	if bot._deepBaseStay ~= nil then
+		Retreat.DeepStaySettle(now)
 	end
 	-- Game 105 fix (#330): the last time a retreat or a leave was live, for Huskar's full-HP read
 	-- (RetreatRules.HuskarHpRewrite). The hold fields are cleared when their hold ends, so the time is kept here, on

@@ -317,6 +317,56 @@ T.test("outnumbered: a low target in their half is finished, not left (live game
 	T.ok(string.find(src, "why=%s rule=%s", 1, true) ~= nil, "the line names the leave rule")
 end)
 
+T.test("outnumbered: a sure kill inside their base stays (headless game 286, #330 item 93)", function()
+	local R = rules()
+	-- Bloodseeker by the Radiant T4, allies=1 visible=3: Magnus t=4060 (0.7 / 6.3) and Io t=4362 (0.7 / 6.2) died 0-1 s
+	-- after he left.
+	local deep = { enemyHalf = true, inBase = true, visible = 3, allies = 1 }
+	local leave, why = R.OutnumberedLeave(0.7, 6.3, deep)
+	T.eq(leave, false, "Magnus t=4060 stays")
+	T.eq(why, "sure-kill")
+	leave, why = R.OutnumberedLeave(0.7, 6.2, deep)
+	T.eq(leave, false, "Io t=4362 stays")
+	T.eq(why, "sure-kill")
+	-- Templar Assassin's 0.9 / 2.4 (game 216): 0.9 is over a quarter of 2.4, still leaves.
+	T.eq(select(2, R.OutnumberedLeave(0.9, 2.4, deep)), "deep-base", "TA t=2751 leaves")
+	-- Over 1 s to kill: leaves however long the bot lives.
+	T.eq(select(2, R.OutnumberedLeave(1.2, 10, deep)), "deep-base", "1.2 s is not sure")
+	-- Exactly a quarter is not under it.
+	T.eq(select(2, R.OutnumberedLeave(1.0, 4.0, deep)), "deep-base", "1.0 / 4.0 leaves")
+	T.eq(select(2, R.OutnumberedLeave(1.0, 4.1, deep)), "sure-kill", "1.0 / 4.1 stays")
+	-- HP plays no part: a 5% target at 1.5 s still leaves.
+	deep.targetHp = 0.05
+	T.eq(select(2, R.OutnumberedLeave(1.5, 10, deep)), "deep-base", "low HP alone is no stay")
+	-- No toDie read: no sure kill.
+	T.eq(select(2, R.OutnumberedLeave(0.5, nil, deep)), "deep-base", "no toDie")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, 'if leaveWhy == "sure-kill" then', 1, true) ~= nil, "the retreat opens the stay")
+	T.ok(string.find(src, "Retreat.DeepStaySettle(now)", 1, true) ~= nil, "GetDesire settles it")
+end)
+
+T.test("deep-base stay result: kill / died / neither after 6 s (#330 item 93)", function()
+	local R = rules()
+	-- The target dies 0.8 s in and the bot lives: kill, reported only at 6 s.
+	local stay = { at = 4060 }
+	T.eq(R.DeepStayResult(stay, 4060.8, true, false), nil, "not before 6 s")
+	T.near(stay.killAt - stay.at, 0.8, 1e-6, "killIn")
+	T.eq(R.DeepStayResult(stay, 4066, true, false), "kill")
+	-- A trade: the kill wins, the death is kept.
+	stay = { at = 100 }
+	R.DeepStayResult(stay, 100.5, true, false)
+	R.DeepStayResult(stay, 102, false, false)
+	T.eq(R.DeepStayResult(stay, 106, false, false), "kill")
+	T.near(stay.diedAt - stay.at, 2, 1e-6, "diedIn kept")
+	-- The bot dies with no kill.
+	stay = { at = 100 }
+	R.DeepStayResult(stay, 103, false, true)
+	T.eq(R.DeepStayResult(stay, 106, false, true), "died")
+	-- Neither; an unknown target (nil) is no kill.
+	stay = { at = 100 }
+	T.eq(R.DeepStayResult(stay, 106, true, nil), "neither")
+end)
+
 T.test("bloodseeker: a solo Rupture on a target running from him", function()
 	local src = T.read("bots/heroes/hero_bloodseeker.lua")
 	T.ok(string.find(src, "local fleeing = Fu.IsChasingTarget(bot, botTarget)", 1, true) ~= nil)
