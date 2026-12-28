@@ -902,6 +902,22 @@ function TeamBoardRules.OverForecast(prevStep, prevStepAt, defendWhy, now)
 		and now - (prevStepAt or -math.huge) <= TeamBoardRules.OVER_FORECAST_SECONDS
 end
 
+-- Does a call keep a bot this far from its spot (dist) off a creep snipe (team roam's last-hit snipe, through the
+-- overlay or as a mode)? A ready-check or a go, refreshed by a defender in the last fresh seconds, with the bot within
+-- PRESENT_RADIUS. A hold or chip call does not (a far hold may farm). The snipe won team roam as a mode in defend mode
+-- and took the think from the defend step: game 244 t=1650-1651 Windrunner, the named opener, `walk-hit
+-- mode=defend_tower_mid` and `snipe-path path=mode` as the mid T2 call went go at t=1651; she committed at t=1653
+-- (`role=opener release=opener after=2.5 waited=0.0`). Game 286 t=1918 Necrophos the same at the bot T2 (after=1.1).
+function TeamBoardRules.SnipeHeld(state, readAt, now, dist, fresh)
+	if state ~= "go" and state ~= "ready-check" then
+		return false
+	end
+	if now - (readAt or -math.huge) > (fresh or 2) then
+		return false
+	end
+	return (dist or math.huge) <= TeamBoardRules.PRESENT_RADIUS
+end
+
 -- May a follower commit on a go call? The opener itself always may. s = { isOpener, openerCast (its opener spell left
 -- ready or is being cast), openerAlive }. Returns ok and why: "opener", "no-opener", "cast", "opener-dead", "timer", or
 -- "wait".

@@ -878,6 +878,32 @@ function TeamBoard.CallNear(unit, radius, now)
 	return best
 end
 
+-- The state of a fresh ready-check or go call within PRESENT_RADIUS of the unit (TeamBoardRules.SnipeHeld), or nil:
+-- team roam asks it before a creep snipe. The state and the refresh time are read first, so the distance is asked only
+-- while such a call is live (a few spots per team, no unit scan).
+function TeamBoard.SnipeHeld(unit, now)
+	now = now or DotaTime()
+	for _, rec in pairs(Board(unit:GetTeam()).calls) do
+		local call = rec.call
+		if
+			call ~= nil
+			and rec.loc ~= nil
+			and (call.state == "go" or call.state == "ready-check")
+			and now - (rec.readAt or -999) <= TeamBoard.FRESH_SECONDS
+			and Rules.SnipeHeld(
+				call.state,
+				rec.readAt,
+				now,
+				GetUnitToLocationDistance(unit, rec.loc),
+				TeamBoard.FRESH_SECONDS
+			)
+		then
+			return call.state
+		end
+	end
+	return nil
+end
+
 -- Does the team's go at a spot key ("top1", ...) hold for the bot (TeamBoardRules.GoHolds; for a bot that committed to
 -- it, without a refresh, night 12-23 fix)? defend.lua asks it before the defend forecast's pre-defend hold (#388), so a
 -- go's step wins. A read only (no refresh: the defend Think it leads to refreshes the call). Returns true or false.

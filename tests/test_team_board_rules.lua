@@ -2065,3 +2065,32 @@ T.test("team board: the caster and a bot fighting at the spot commit on the go's
 	T.eq(countMatch(shortName(puck) .. " lane%-initiate"), 1, "one line for the caster")
 	T.ok(B.GoHere(puck, "mid2", 1031.6), "committed")
 end)
+
+T.test("team board rules: a ready-check or go next to the bot holds a creep snipe (games 244, 286)", function()
+	local R = rules()
+	-- Game 244 t=1651: Windrunner, the named opener, 151 from the mid T2 spot as the call went go.
+	T.ok(R.SnipeHeld("go", 1651, 1651.2, 151, 2), "the go")
+	T.ok(R.SnipeHeld("ready-check", 1650, 1650.5, 862, 2), "the ready-check before it")
+	T.ok(not R.SnipeHeld("hold", 1650, 1650.5, 151, 2), "a hold may farm")
+	T.ok(not R.SnipeHeld("chip", 1650, 1650.5, 151, 2), "a chip may farm")
+	T.ok(not R.SnipeHeld("go", 1648, 1651, 151, 2), "a go nobody refreshed for 3 s")
+	T.ok(not R.SnipeHeld("go", 1651, 1651, R.PRESENT_RADIUS + 1, 2), "a bot past the spot's radius")
+end)
+
+T.test("team board: SnipeHeld reads the live go near the bot (game 286 t=1918)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_necrolyte", team = TEAM_RADIANT, time = 1918 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	at(bot, TOP_T2.x + 100, TOP_T2.y)
+	local calls = B.Board(TEAM_RADIANT).calls
+	calls.top2 =
+		{ spot = "top2", loc = Vector(TOP_T2.x, TOP_T2.y, 0), readAt = 1918, call = { state = "go", goAt = 1918 } }
+	T.eq(B.SnipeHeld(bot, 1918.5), "go")
+	calls.top2.call.state = "hold"
+	T.eq(B.SnipeHeld(bot, 1918.5), nil, "a hold")
+	calls.top2.call.state = "ready-check"
+	T.eq(B.SnipeHeld(bot, 1921), nil, "stale")
+	at(bot, TOP_T2.x + 2000, TOP_T2.y)
+	T.eq(B.SnipeHeld(bot, 1918.5), nil, "too far")
+end)
