@@ -16,6 +16,7 @@ local ALLOWED = {
 	lone_druid_savage_roar_bear = "Spirit Bear Ability3 (npc_units.txt)",
 	templar_assassin_self_trap = "Psionic Trap unit Ability1 (npc_units.txt)",
 	courier_burst = "courier Ability4 (npc_units.txt)",
+	roshan_spell_block = "npc_dota_roshan Ability6 (npc_units.txt); roshan_spells.lua reads its cooldown",
 	-- Gone in 7.42, looked up on purpose: the code checks for nil and logs it.
 	brewmaster_void_astral_pull = "the Void brewling's Ability1 is generic_hidden (npc_units.txt has the name only in a"
 		.. " comment); primal_split.lua guards the nil handle (#120)",
@@ -23,6 +24,8 @@ local ALLOWED = {
 		.. " code and objective_travel.lua probe for it (#53)",
 	twin_gate_portal_warp = "npc_abilities.txt; objective_travel.lua and the outpost mode probe for it (#53, #111)",
 	ability_capture = "npc_abilities.txt; the outpost mode probes for it, missing since 7.42 (#111)",
+	life_stealer_control = "defined in npc_dota_hero_life_stealer.txt but on no slot (an Infest sub-spell);"
+		.. " hero_life_stealer.lua looks for it on the host creep, then on himself, and checks for nil",
 }
 
 local function knownAbilities()
