@@ -19,6 +19,11 @@
 --   [SHy-ROSH] t= <team> <hero> rosh-leave-walk step=start|walk|out|cap secs= moved= dist= mode= desire= action=
 --              queued= speed= stun= root= using= casting= channel= roshOn= hp= last=   (each second until out of reach)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank start|hold tank= dist= tankHp=hp/need secs= hitters= roshHp= list=
+--              desire= last=   (the tank's Roshan desire and its distance at the reading before, -1: none)
+--   [SHy-ROSH] t= <team> <hero> rosh-wait-tank skip tank= why=desire0|leaving dist= last= desire= hitters=
+--              (the take would leave; the nearest ally in Roshan mode in the band is not a coming tank, and why)
+--   [SHy-ROSH] t= <team> <hero> rosh-take-off why=desire0 last= dist=   (in Roshan mode at desire 0 near him: out
+--              of the take's readings, once per 10s per hero; game 294 t=4994-5000)
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank end why=healthy|finishing|decoy|no-tank|foes|cap|no-reading secs=
 --   [SHy-ROSH] t= <team> <hero> rosh-wait-tank out hp= need= dist= (a hurt hitter stands out, once per hero per wait)
 local RoshanRotate = {}
@@ -297,10 +302,18 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 			and ally:GetUnitName() ~= "npc_dota_hero_huskar"
 		then
 			local dist = GetUnitToLocationDistance(ally, roshLoc)
+			-- A Roshan mode that dropped still runs at desire 0 (game 294 t=4994-5000): only a live answer counts.
+			local roshanMode = ally:GetActiveMode() == BOT_MODE_ROSHAN
+			local desire = ally:GetActiveModeDesire() or 0
+			-- This ally's distance at the previous reading (RoshanRotateRules.IsComingTank's trend), then this one.
+			local lastDist, lastAt = ally._roshReadDist, ally._roshReadAt
+			if dist <= Rules.COMING_RANGE then
+				ally._roshReadDist, ally._roshReadAt = dist, now
+			end
 			if
 				dist <= Rules.TAKE_RANGE
 				and (
-					ally:GetActiveMode() == BOT_MODE_ROSHAN
+					Rules.LiveAnswer(roshanMode, desire)
 					or ally:GetAttackTarget() == roshanHandle
 					or RoshanRotate.RecentlyOut(ally, now)
 				)
@@ -313,14 +326,30 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 					ally:GetHealth(),
 					math.floor((dmg or 0) * Rules.HEALTHY_FACTOR)
 				)
-			elseif dist <= Rules.COMING_RANGE and ally:GetActiveMode() == BOT_MODE_ROSHAN then
+			elseif dist <= Rules.COMING_RANGE and roshanMode then
 				local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
-				if Rules.IsComingTank(dist, true, ally:GetHealth(), dmg) then
+				local isComing, comingWhy = Rules.IsComingTank(
+					dist,
+					true,
+					ally:GetHealth(),
+					dmg,
+					desire,
+					lastDist,
+					lastAt ~= nil and now - lastAt or nil
+				)
+				if isComing then
 					coming.n = coming.n + 1
 					if coming.dist == nil or dist < coming.dist then
 						coming.name, coming.dist = ShortName(ally), dist
 						coming.hp, coming.need = ally:GetHealth(), math.floor(dmg * Rules.HEALTHY_FACTOR)
+						coming.desire, coming.last = desire, lastDist
 					end
+				elseif
+					(comingWhy == "desire0" or comingWhy == "leaving")
+					and (coming.skip == nil or dist < coming.skip.dist)
+				then
+					coming.skip =
+						{ name = ShortName(ally), why = comingWhy, dist = dist, last = lastDist, desire = desire }
 				end
 			end
 		end
@@ -393,7 +422,23 @@ function RoshanRotate.TakeTurns(Fu, unit)
 	local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
 	local seen = Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen()
 	local out = OutNow(unit, now)
-	local inTake = out or unit:GetActiveMode() == BOT_MODE_ROSHAN
+	-- A Roshan mode at desire 0 (a drop: its Think walks the hero out) is not in the take (game 294 t=4994-5000).
+	local inTake = out or Rules.LiveAnswer(unit:GetActiveMode() == BOT_MODE_ROSHAN, unit:GetActiveModeDesire())
+	if
+		not inTake
+		and seen
+		and unit:GetActiveMode() == BOT_MODE_ROSHAN
+		and now >= (unit._roshTakeOffLogAt or -999)
+		and GetUnitToUnitDistance(unit, roshanHandle) <= Rules.TAKE_RANGE
+	then
+		unit._roshTakeOffLogAt = now + LOG_EVERY * 2
+		Log(
+			unit,
+			"rosh-take-off why=desire0 last=%s dist=%d",
+			tostring(unit._roshWhy),
+			math.floor(GetUnitToUnitDistance(unit, roshanHandle))
+		)
+	end
 	-- A coming-tank wait with no team reading for 2s (Roshan out of sight: every hitter stood out, game 135 t=1990) is
 	-- over (WaitingForTank reads it stale); say so once. Its start time is kept, so the 15s cap still counts.
 	local waitState = teamWait[team]
@@ -416,7 +461,8 @@ function RoshanRotate.TakeTurns(Fu, unit)
 			wait.logAt = now + LOG_EVERY
 			Log(
 				unit,
-				"rosh-wait-tank %s tank=%s dist=%d tankHp=%d/%d secs=%.0f hitters=%d roshHp=%.2f list=%s",
+				"rosh-wait-tank %s tank=%s dist=%d tankHp=%d/%d secs=%.0f hitters=%d roshHp=%.2f list=%s"
+					.. " desire=%.2f last=%d",
 				wasWaiting and "hold" or "start",
 				coming.name or "-",
 				math.floor(coming.dist or -1),
@@ -425,7 +471,9 @@ function RoshanRotate.TakeTurns(Fu, unit)
 				now - since,
 				n,
 				roshHp,
-				list
+				list,
+				coming.desire or -1,
+				math.floor(coming.last or -1)
 			)
 		elseif wasWaiting and not waiting then
 			Log(
@@ -433,6 +481,28 @@ function RoshanRotate.TakeTurns(Fu, unit)
 				"rosh-wait-tank end why=%s secs=%.0f",
 				waitWhy == "take-ok" and why or waitWhy,
 				now - (wait.since or now)
+			)
+		end
+		-- The take would leave and an ally in Roshan mode in the band is not a coming tank: say why, on a change or
+		-- every LOG_EVERY seconds per team.
+		local skip = coming.skip
+		if
+			leave
+			and not waiting
+			and skip ~= nil
+			and coming.n == 0
+			and (skip.why ~= wait.skipWhy or now >= (wait.skipLogAt or -999))
+		then
+			wait.skipWhy, wait.skipLogAt = skip.why, now + LOG_EVERY
+			Log(
+				unit,
+				"rosh-wait-tank skip tank=%s why=%s dist=%d last=%d desire=%.2f hitters=%d",
+				skip.name,
+				skip.why,
+				math.floor(skip.dist),
+				math.floor(skip.last or -1),
+				skip.desire or 0,
+				n
 			)
 		end
 		wait.active, wait.since, wait.at = waiting, since, now

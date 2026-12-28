@@ -237,12 +237,39 @@ end)
 -- A coming tank (goodnight question 11; game 265 t=1818: Magnus at 95% HP, 4364 from Roshan, in Roshan mode).
 T.test("IsComingTank: a healthy ally in Roshan mode within 3000, beyond the take", function()
 	local R = rules()
-	T.eq(R.IsComingTank(2900, true, 2850, 540), true, "Magnus at 2900")
-	T.eq(R.IsComingTank(4364, true, 2850, 540), false, "Magnus at 4364 (game 265): too far")
-	T.eq(R.IsComingTank(1200, true, 2850, 540), false, "in the take already (a hitter, not coming)")
-	T.eq(R.IsComingTank(2900, false, 2850, 540), false, "not in Roshan mode")
-	T.eq(R.IsComingTank(2900, true, 900, 540), false, "hurt: not a tank")
-	T.eq(R.IsComingTank(2900, true, 2850, nil), false, "no damage reading")
+	T.eq(R.IsComingTank(2900, true, 2850, 540, 0.96), true, "Magnus at 2900")
+	T.eq(R.IsComingTank(4364, true, 2850, 540, 0.96), false, "Magnus at 4364 (game 265): too far")
+	T.eq(R.IsComingTank(1200, true, 2850, 540, 0.96), false, "in the take already (a hitter, not coming)")
+	T.eq(R.IsComingTank(2900, false, 2850, 540, 0.96), false, "not in Roshan mode")
+	T.eq(R.IsComingTank(2900, true, 900, 540, 0.96), false, "hurt: not a tank")
+	T.eq(R.IsComingTank(2900, true, 2850, nil, 0.96), false, "no damage reading")
+end)
+
+-- Game 294 t=4994-5000: every Dire hero dropped Roshan (`drop desire=0.00 why=base-threat`, Necrophos 295 from him)
+-- and stayed in Roshan mode at desire 0 (`think-hold why=desire0`). At t=5000 Necrophos, walking out at 1695 with
+-- 3255 HP against a need of 1207, was named the coming tank (`rosh-wait-tank start tank=necrolyte dist=1695
+-- tankHp=3255/1207`). 295 to 1695 in 6 s is about 115 a 0.5 s reading, so the reading before read about 1580.
+T.test("LiveAnswer: Roshan mode at desire 0 (a drop) is not a take", function()
+	local R = rules()
+	T.eq(R.LiveAnswer(true, 0.96), true, "a call")
+	T.eq(R.LiveAnswer(true, 0), false, "a drop: the mode still runs at 0")
+	T.eq(R.LiveAnswer(true, nil), false, "no reading")
+	T.eq(R.LiveAnswer(false, 0.9), false, "another mode")
+end)
+
+T.test("IsComingTank: game 294 Necrophos, dropped and walking out, is not a coming tank", function()
+	local R = rules()
+	local dmg = 1207 / R.HEALTHY_FACTOR
+	local coming, why = R.IsComingTank(1695, true, 3255, dmg, 0, 1580, 0.5)
+	T.eq(coming, false, "desire 0 (the drop)")
+	T.eq(why, "desire0", "why")
+	coming, why = R.IsComingTank(1695, true, 3255, dmg, 0.96, 1580, 0.5)
+	T.eq(coming, false, "a live answer, but the distance grew by 115 in a reading")
+	T.eq(why, "leaving", "why")
+	T.eq(R.IsComingTank(1695, true, 3255, dmg, 0.96, 1850, 0.5), true, "the same hero walking in: coming")
+	T.eq(R.IsComingTank(1695, true, 3255, dmg, 0.96, 1660, 0.5), true, "a step of 35 out (pathing): still coming")
+	T.eq(R.IsComingTank(1695, true, 3255, dmg, 0.96, nil, nil), true, "no earlier reading: counts")
+	T.eq(R.IsComingTank(1695, true, 3255, dmg, 0.96, 1400, 3), true, "an earlier reading 3 s old: stale, counts")
 end)
 
 T.test("WaitForTank: hurt take with a coming tank waits, at most 15s, never with foes", function()
@@ -295,6 +322,10 @@ local function takeTurnsGame(opts)
 		unit.GetActiveMode = function()
 			return C.BOT_MODE_ROSHAN
 		end
+		-- A live Roshan answer (the team call): a Roshan mode at desire 0 is a drop, not a take (game 294).
+		unit.GetActiveModeDesire = function()
+			return 0.96
+		end
 	end
 	-- The hold that kept Techies out (another branch's step-out stamp, margin and cap).
 	techies._roshStepOutUntil = 2252
@@ -314,6 +345,9 @@ local function takeTurnsGame(opts)
 		bloodseeker._maxHp, bloodseeker._hp = 2500, 2400
 		bloodseeker.GetActiveMode = function()
 			return C.BOT_MODE_ROSHAN
+		end
+		bloodseeker.GetActiveModeDesire = function()
+			return opts.comingDesire or 0.96
 		end
 	end
 	return {
@@ -472,7 +506,12 @@ T.test(
 	function()
 		local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 2900 })
 		T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
-		T.ok(printedWith("rosh-wait-tank start tank=bloodseeker dist=2900") ~= nil, "wait line names the coming tank")
+		local start = printedWith("rosh-wait-tank start tank=bloodseeker dist=2900")
+		T.ok(start ~= nil, "wait line names the coming tank")
+		T.ok(
+			start ~= nil and string.find(start, "desire=0.96 last=-1", 1, true) ~= nil,
+			"his desire, no reading before"
+		)
 		T.ok(printedWith("rosh-wait-tank out") ~= nil, "Techies stands out")
 		T.ok(g.techies._roshRotateUntil ~= nil, "Techies has a rotate stamp (walks to the rotate spot)")
 		T.stub.time = 2252.6
@@ -543,4 +582,82 @@ T.test("TakeTurns: a wait with Roshan out of sight for 2s ends (why=no-reading)"
 	g.RoshanRotate.TakeTurns(g.Fu, g.techies)
 	T.ok(printedWith("rosh-wait-tank end why=no-reading") ~= nil, "end line")
 	T.eq(g.RoshanRotate.WaitingForTank(T.stub.CONSTANTS.TEAM_RADIANT, 2253.5), false, "no longer waiting")
+end)
+
+T.test("TakeTurns: a coming Bloodseeker at desire 0 (he dropped Roshan) is no tank: the team leaves", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 2900, comingDesire = 0 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	T.ok(printedWith("rosh-wait-tank start") == nil, "no wait")
+	T.ok(printedWith("rosh-wait-tank skip tank=bloodseeker why=desire0 dist=2900") ~= nil, "skip line says why")
+	T.stub.time = 2252.6
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves as before")
+end)
+
+T.test("TakeTurns: a coming Bloodseeker walking away from Roshan is no tank", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 1800 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading: he counts, the wait starts")
+	T.ok(printedWith("rosh-wait-tank start tank=bloodseeker dist=1800") ~= nil, "wait start")
+	g.bloodseeker._loc = T.stub.Vector(2700 - 1920, -2700, 0)
+	T.stub.time = 2251.6
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), false, "second reading")
+	T.ok(printedWith("rosh-wait-tank end why=no-tank") ~= nil, "the wait ends: he walks away")
+	T.ok(printedWith("rosh-wait-tank skip tank=bloodseeker why=leaving dist=1920 last=1800") ~= nil, "skip line")
+end)
+
+-- Game 294 t=4994-5001 with its numbers: Puck (1256 HP, need 1386) 1572 from Roshan and Necrophos (3255 HP, need 1207)
+-- walking out from 1580 to 1695, both in Roshan mode at desire 0 after the base-threat drop. (Radiant in the stub; the
+-- game was Dire.)
+T.test("TakeTurns: game 294, the team dropped Roshan: no coming-tank wait and no team leave", function()
+	local Stub = T.stub
+	local C = Stub.CONSTANTS
+	Stub.reset({
+		hero = "npc_dota_hero_puck",
+		time = 4999.5,
+		allies = {
+			"npc_dota_hero_puck",
+			"npc_dota_hero_necrolyte",
+			"npc_dota_hero_bloodseeker",
+			"npc_dota_hero_earthshaker",
+			"npc_dota_hero_primal_beast",
+		},
+	})
+	local team = Stub.teams[C.TEAM_RADIANT]
+	local puck, necro = team[1], team[2]
+	local pit = Stub.Vector(-2700, 2300, 0)
+	local roshan = Stub.newUnit({ name = "npc_dota_roshan", team = C.TEAM_NEUTRAL, loc = pit, maxHp = 20000 })
+	roshan._hp = 16600
+	roshan._attackTarget = puck
+	roshan.GetEstimatedDamageToTarget = function(_, _, target)
+		return target == puck and 1386 / 1.75 or 1207 / 1.75
+	end
+	puck._loc, puck._maxHp, puck._hp = Stub.Vector(-2700 + 1572, 2300, 0), 1900, 1256
+	necro._loc, necro._maxHp, necro._hp = Stub.Vector(-2700 + 1580, 2300, 0), 3600, 3255
+	for _, unit in ipairs({ puck, necro }) do
+		unit.GetActiveMode = function()
+			return C.BOT_MODE_ROSHAN
+		end
+		unit.GetActiveModeDesire = function()
+			return 0
+		end
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.GetLastSeenEnemiesNearLoc = function()
+		return {}
+	end
+	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
+	Fu.Utils.GameStates.roshHandle = roshan
+	local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+	T.eq(RoshanRotate.TakeTurns(Fu, puck), false, "Puck: no leave")
+	T.eq(RoshanRotate.TakeTurns(Fu, necro), false, "Necrophos: no leave")
+	necro._loc = Stub.Vector(-2700 + 1695, 2300, 0)
+	for _, at in ipairs({ 5000, 5000.6, 5001.2, 5001.8 }) do
+		Stub.time = at
+		T.eq(RoshanRotate.TakeTurns(Fu, puck), false, "Puck at " .. at)
+		T.eq(RoshanRotate.TakeTurns(Fu, necro), false, "Necrophos at " .. at)
+	end
+	T.ok(printedWith("rosh-wait-tank") == nil, "no coming-tank wait (was: start tank=necrolyte dist=1695)")
+	T.ok(printedWith("rosh-team-leave") == nil, "no team leave of a take nobody is in")
+	T.eq(RoshanRotate.WaitingForTank(C.TEAM_RADIANT, 5001.8), false, "the team does not wait")
+	T.eq(puck._roshRotateUntil, nil, "Puck gets no wait step-out stamp")
+	T.ok(printedWith("rosh-take-off why=desire0") ~= nil, "Puck: out of the readings, once")
 end)

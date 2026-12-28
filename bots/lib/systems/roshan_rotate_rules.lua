@@ -175,6 +175,15 @@ RoshanRotateRules.FINISH_TTK = 10
 -- design line: 3000 at ~300 move speed is 10 s). No wait with an enemy hero near the pit.
 RoshanRotateRules.COMING_RANGE = 3000
 RoshanRotateRules.COMING_WAIT_MAX = 15
+-- A coming tank walks in: his distance to Roshan may grow by at most COMING_GROW_MAX between two team readings at most
+-- COMING_TREND_AGE seconds apart. An ally with no such earlier reading counts (every reading notes every ally within
+-- COMING_RANGE, so that is one who came from further out); waiting a reading for him would let a hurt hitter's own
+-- slow / no-ttk leave (RoshanRotate.Stay) fire first. Game 294 t=4994-5000: every Dire hero dropped Roshan
+-- (`why=base-threat`, Roshan mode at desire 0), and Necrophos, 295 from him, walked out to 1695 in 6 s (about 115 a
+-- reading) and was named the coming tank; a hero walking in at ~300 move speed shrinks it by ~150 a reading (design
+-- lines).
+RoshanRotateRules.COMING_GROW_MAX = 50
+RoshanRotateRules.COMING_TREND_AGE = 2
 
 -- Is a unit with hp HP healthy against roshDmg3s (Roshan's damage to it over 3s)? nil when the damage is unknown.
 function RoshanRotateRules.Healthy(hp, roshDmg3s)
@@ -231,16 +240,40 @@ function RoshanRotateRules.NobodyHealthy(hitters, roshHp, ttk, decoy)
 	return true, "nobody-healthy"
 end
 
+-- Does an ally still want Roshan? roshanMode: its active mode is Roshan; desire: that mode's desire
+-- (GetActiveModeDesire). A Roshan mode that dropped answers 0 and still runs (its Think walks the hero out of the pit:
+-- `think-hold why=desire0`), so the mode alone is not a take (game 294 t=4994-5000).
+function RoshanRotateRules.LiveAnswer(roshanMode, desire)
+	return roshanMode == true and (desire or 0) > 0
+end
+
 -- Is an ally a coming tank? dist: its distance to Roshan; roshanMode: it is in Roshan mode; hp, dmg3s: its HP and
--- Roshan's 3s damage to it (Healthy). Only an ally beyond the take (TAKE_RANGE) and within COMING_RANGE.
-function RoshanRotateRules.IsComingTank(dist, roshanMode, hp, dmg3s)
+-- Roshan's 3s damage to it (Healthy); desire: its Roshan mode's desire (LiveAnswer); lastDist, lastAge: its distance at
+-- the previous team reading and that reading's age in seconds (nil: none). Only an ally beyond the take (TAKE_RANGE)
+-- and within COMING_RANGE, still wanting Roshan, and walking in (COMING_GROW_MAX).
+-- Returns coming (bool), why: "coming", "band", "not-roshan", "hurt", "desire0", "leaving" (the distance grew).
+function RoshanRotateRules.IsComingTank(dist, roshanMode, hp, dmg3s, desire, lastDist, lastAge)
 	if not roshanMode or dist == nil then
-		return false
+		return false, "not-roshan"
 	end
 	if dist <= RoshanRotateRules.TAKE_RANGE or dist > RoshanRotateRules.COMING_RANGE then
-		return false
+		return false, "band"
 	end
-	return RoshanRotateRules.Healthy(hp, dmg3s) == true
+	if RoshanRotateRules.Healthy(hp, dmg3s) ~= true then
+		return false, "hurt"
+	end
+	if not RoshanRotateRules.LiveAnswer(roshanMode, desire) then
+		return false, "desire0"
+	end
+	if
+		lastDist ~= nil
+		and lastAge ~= nil
+		and lastAge <= RoshanRotateRules.COMING_TREND_AGE
+		and dist > lastDist + RoshanRotateRules.COMING_GROW_MAX
+	then
+		return false, "leaving"
+	end
+	return true, "coming"
 end
 
 -- Does the team wait for a coming tank instead of leaving? leave: this reading's NobodyHealthy verdict; coming: the
