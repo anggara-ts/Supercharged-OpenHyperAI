@@ -869,6 +869,39 @@ T.test("human orders: Orders.Start refuses a forced Roshan order the living team
 	T.eq(skipped, 1, "[SHy-ROSH] human-order-power ok=skip why=take-running")
 end)
 
+-- #306 round 9 (maintainer, 2026-12-28: count a bot on a short errand as coming in the Roshan power read). Game 276
+-- t=1707: the read said n=4 without Puck, who took a rune 2 s later; he was out by the 45% HP rule (0.28 at t=1691, 0.48
+-- at t=1719), not by the rune. The read counts a bot on an errand, and its line names it.
+T.test("human orders: the Roshan power read counts a bot on a short errand and names it", function()
+	local R = rules()
+	T.ok(R.IsErrand("rune") and R.IsErrand("ward") and R.IsErrand("item") and R.IsErrand("shop"), "the four errands")
+	T.ok(not R.IsErrand("farm") and not R.IsErrand("push-mid") and not R.IsErrand(nil), "a farm or push is not one")
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 1500 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	for slot = 1, 5 do
+		GetTeamMember(slot).GetAttackDamage = function()
+			return 1
+		end
+	end
+	GetTeamMember(2).GetActiveMode = function()
+		return BOT_MODE_RUNE
+	end
+	Orders.Start("rosh", "chat", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "force-near", 1)
+	local line = nil
+	for _, printed in ipairs(T.stub.printed) do
+		if string.find(printed, "human-order-power", 1, true) then
+			line = printed
+		end
+	end
+	T.ok(line ~= nil, "[SHy-ROSH] human-order-power printed")
+	T.ok(string.find(line or "", " n=5 ", 1, true) ~= nil, "every living hero counted, the rune bot too")
+	T.ok(string.find(line or "", "errand=lina:rune", 1, true) ~= nil, "errand= names the rune bot")
+end)
+
 -- Maintainer, 2026-12-27: "is there any power calculation for tormentor like roshan? they may reject if too weak
 -- (excluding the dead ones)". Game 272, 42:09: a Tormentor ping went with two cores dead and timed out after 95 s.
 T.test("human orders: a Tormentor order never waits for a dead bot, in any tier", function()

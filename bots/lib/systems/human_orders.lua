@@ -870,7 +870,8 @@ end
 -- GroupFitAt gives it (Roshan's last seen damage on a hero, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS; his
 -- HP 6000 + 130 per minute, times his ratio seen now or within 10 s). Not checked while a Roshan order runs or Roshan
 -- is being hit. Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per Roshan order (not when `quiet`: the bots' own
--- Roshan question reads it before asking, Orders.RoshanPower). Returns true / false / nil (Rules.RoshanPower), its why
+-- Roshan question reads it before asking, Orders.RoshanPower); its errand= names the bots counted while on a short
+-- errand (Rules.IsErrand, #306 round 9). Returns true / false / nil (Rules.RoshanPower), its why
 -- and the numbers { dps =, need =, tank =, half =, n = }.
 local function RoshanPower(human, tickBot, via, tier, quiet)
 	local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
@@ -880,6 +881,8 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 	local ancient = GetAncient(GetTeam())
 	local ancientHeld = ancient ~= nil and Fu.Utils.CountEnemyHeroesNear(ancient:GetLocation(), 2500) >= 1
 	local heroes, members, names = {}, {}, {}
+	-- errand: the bots counted while on a short errand (Rules.IsErrand: rune, ward, item, shop), "<hero>:<mode>".
+	local errands = {}
 	local groupDps, spellDps = 0, 0
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
 		local ally = GetTeamMember(slot)
@@ -909,6 +912,10 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 				roshDps = states.roshDpsSeen or RoshanRules.FALLBACK_DPS,
 			}
 			names[#names + 1] = string.format("%s:%.2f", Short(ally), Fu.GetHP(ally))
+			local modeName = not Orders.IsHumanUnit(ally) and BUSY_MODE_NAMES[ally:GetActiveMode()] or nil
+			if Rules.IsErrand(modeName) then
+				errands[#errands + 1] = Short(ally) .. ":" .. modeName
+			end
 		end
 	end
 	local dpsOk, dps, needDps = Fu.HasEnoughDPSForRoshan(heroes)
@@ -951,7 +958,7 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f tank=%.0f half=%.0f avg=%.2f n=%d order=%s fit=%s roshHp=%s members=%s",
+			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f tank=%.0f half=%.0f avg=%.2f n=%d order=%s fit=%s roshHp=%s members=%s errand=%s",
 			DotaTime(),
 			Short(tickBot),
 			ok == nil and "skip" or (ok and "yes" or "no"),
@@ -967,7 +974,8 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 			orderRuns and "rosh" or "-",
 			tostring(fitWhy),
 			ratio ~= nil and string.format("%.2f", ratio) or "-",
-			#names > 0 and table.concat(names, ",") or "-"
+			#names > 0 and table.concat(names, ",") or "-",
+			#errands > 0 and table.concat(errands, ",") or "-"
 		)
 	)
 	return ok, why, info

@@ -309,6 +309,47 @@ function RoshanRules.GatherAcked(s)
 	return s.roshMode == true
 end
 
+-- The human who ordered Roshan and then stays away from the pit (#306 round 9, game 276 t=2721-2764: his Roshan ping
+-- went with n=5, four bots gathered ~1000 from the pit and waited for him while he fought Sniper 4000-7400 away).
+-- Maintainer, 2026-12-28: "bots can go without human confirmation if they can fit 4 and no urgency for other mode".
+-- He is away once he is outside the gather's grouped ring and has not come HUMAN_AWAY_STEP closer to the pit for
+-- HUMAN_AWAY_SECONDS (walking away, or standing in a fight far off). The gather then stops waiting for him when the
+-- bots there fit Roshan without him and nothing else is urgent (mode_roshan_generic.lua, roshan_human_away.lua).
+RoshanRules.HUMAN_AWAY_SECONDS = 10
+RoshanRules.HUMAN_AWAY_STEP = 150
+-- A track not updated for this long (no gather counts him) starts again.
+RoshanRules.HUMAN_AWAY_STALE = 3
+
+-- The track of his distance to the pit: { best = closest so far, at = when he last came HUMAN_AWAY_STEP closer,
+-- seen = last update }. nil or a stale track starts a new one. Returns the track.
+function RoshanRules.HumanAwayTrack(track, dist, now)
+	if track == nil or track.seen == nil or now < track.seen or now - track.seen > RoshanRules.HUMAN_AWAY_STALE then
+		return { best = dist, at = now, seen = now }
+	end
+	track.seen = now
+	if dist < track.best - RoshanRules.HUMAN_AWAY_STEP then
+		track.best, track.at = dist, now
+	end
+	return track
+end
+
+-- Is he away (see HUMAN_AWAY_SECONDS)? ring: the grouped ring; inside it he is there.
+function RoshanRules.HumanAway(track, dist, now, ring)
+	return track ~= nil and dist > ring and now - track.at >= RoshanRules.HUMAN_AWAY_SECONDS
+end
+
+-- Do the bots go without the away human? Only when the group there fits Roshan without him (fitOk) and no other mode
+-- is urgent (urgent: nil, or why it is: "defend", "defend-ping", "base"). Returns go, why ("fit", "no-fit", "urgent").
+function RoshanRules.GoWithoutHuman(fitOk, urgent)
+	if urgent ~= nil then
+		return false, "urgent"
+	end
+	if fitOk ~= true then
+		return false, "no-fit"
+	end
+	return true, "fit"
+end
+
 -- A walk plus the kill plus WALK_MARGIN seconds has to fit in the window the call already uses (kill time left plus
 -- the transit grace; nil: there is no kill window). The gather's own wait for a straggler (windowTight in
 -- mode_roshan_generic.lua) uses this same budget, distance / 320 + kill + 3, so a call, a gather and a commit fit agree

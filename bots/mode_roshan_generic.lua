@@ -238,7 +238,9 @@ local ACK_GRACE = 4
 -- counted by the order's power read, went to `declined` after the grace and the take dropped `weak-group coming=4
 -- declined=weaver` three times). He stays acked for the gather when his order times out before the commit (an ask
 -- order lasts 25s). RoshanRules.GatherAcked, the same human rule as the power read (RoshanRules.HumanCounts).
-local function RoshanGather(pit, callAge, ackSet, humanSet)
+-- skip: ordered humans the gather goes without (roshan_human_away.lua Skip, #306 round 9): outside the ring they are
+-- neither waited for nor counted as coming.
+local function RoshanGather(pit, callAge, ackSet, humanSet, skip)
 	-- #404 (game 131 28:35): the grouped ring, shared with the team commit and the wait-camp limit.
 	local ring = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules").GROUP_RING
 	ackSet = ackSet or {}
@@ -279,6 +281,8 @@ local function RoshanGather(pit, callAge, ackSet, humanSet)
 				grouped = grouped + 1
 				required = required + 1
 				coming[#coming + 1] = ally
+			elseif skip ~= nil and skip[pid] then
+				-- The ordering human stayed away and the bots go without him.
 			elseif acked and (inGrace or ackSet[pid]) then
 				required = required + 1
 				coming[#coming + 1] = ally
@@ -621,8 +625,9 @@ end
 -- 092: within 1800 left out a fifth hero 2150-2240 away, so the tank read 15-16 against a half of 25-29), plus, when
 -- countArrivals, the ones farther out whose walk (distance / 320) + kill + 3 fits the kill window (the gather's own
 -- straggler budget). A windowTight or capped commit goes without the stragglers, so they do not count in its tank fit
--- (cursor review fix A.2; game 069). Returns ok, why, count.
-local function GroupFitAt(roshanLocation, countArrivals)
+-- (cursor review fix A.2; game 069). skip: player IDs left out (the ordering human who stayed away, #306 round 9).
+-- Returns ok, why, count.
+local function GroupFitAt(roshanLocation, countArrivals, skip)
 	local members, groupDps, names = {}, 0, {}
 	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
@@ -645,7 +650,8 @@ local function GroupFitAt(roshanLocation, countArrivals)
 		-- Already at the pit, or their walk (distance / 320, the gather's own speed) plus the kill fits the window.
 		-- A commit then tanks with the heroes who will arrive, not only the two already standing there.
 		local arrives = window ~= nil and RoshanRules.WalkFitsWindow(dist / 320, killTime, window)
-		if AllyShouldJoin(ally) and joined and (dist <= RoshanRules.COMMIT_RANGE or arrives) then
+		local skipped = skip ~= nil and ally ~= nil and skip[ally:GetPlayerID()] == true
+		if not skipped and AllyShouldJoin(ally) and joined and (dist <= RoshanRules.COMMIT_RANGE or arrives) then
 			local secondsPerAttack = ally:GetSecondsPerAttack()
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
@@ -1528,8 +1534,21 @@ function Think()
 	bot._roshAckSet = bot._roshAckSet or {}
 	bot._roshHumanSet = bot._roshHumanSet or {}
 	-- (A drop of this bot holds Think above: the think-hold guard.)
+	-- The ordering human who stayed away: the bots go without him when they fit Roshan and nothing else is urgent
+	-- (#306 round 9, roshan_human_away.lua; [SHy-ROSH] human-away go|wait|end).
+	local awaySkip = nil
+	if next(bot._roshHumanSet) ~= nil then
+		awaySkip = require(GetScriptDirectory() .. "/lib/systems/roshan_human_away").Skip(
+			roshanLocation,
+			bot._roshHumanSet,
+			function(skip)
+				return GroupFitAt(roshanLocation, true, skip)
+			end,
+			RoshLog
+		)
+	end
 	local grouped, pending, required, declined, coming =
-		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet, bot._roshHumanSet)
+		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet, bot._roshHumanSet, awaySkip)
 	-- A gather that counts the ordering human: no Roshan question to him while it runs (#306 round 8, game 276 t=2764;
 	-- roshan_invite_rules.lua GatherRunning).
 	if next(bot._roshHumanSet) ~= nil then
@@ -1649,7 +1668,7 @@ function Think()
 	local commitFit = finishing and "finishing" or "-"
 	if safe and not committed and not finishing and (full or arrived or windowTight or capped) then
 		-- Stragglers count only when the gather waits for them (not windowTight, not capped: cursor review fix A.2).
-		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped)
+		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped, awaySkip)
 		commitFit = fitWhy
 		local dropWhy, dropKind = "commit-fit " .. tostring(fitWhy), "commit-fit"
 		-- No commit whose kill would still run at the pit change (RoshanRules.PitSwitchBlocks, #12 game 105 fix A.1: the

@@ -761,6 +761,14 @@ function Rules.MaxDistance(kind)
 	return MAX_DISTANCE[kind] or math.huge
 end
 
+-- A short errand (#306 round 9, maintainer 2026-12-28: count a bot on a short errand, rune, ward, item, shop, as coming
+-- in the Roshan power read): the short mode names (human_orders.lua BUSY_MODE_NAMES) of one. The power read counts
+-- every living bot wherever it is, so a bot on one is counted already; the read's line names them (errand=).
+Rules.ERRAND_MODES = { rune = true, ward = true, item = true, shop = true }
+function Rules.IsErrand(modeName)
+	return modeName ~= nil and Rules.ERRAND_MODES[modeName] == true
+end
+
 -- A bot's state for an order. `b`: alive, hp (0-1), retreating, inFight, losing, holdingBase, busy (the short name
 -- of an active mode above a request's desire, Rules.IsBusy, else nil).
 -- Returns ok, fight, losing, retreat, low-hp, dead, base or busy:<mode> (a request skips it; a forced order takes it).
