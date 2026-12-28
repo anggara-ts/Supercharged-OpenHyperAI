@@ -66,6 +66,10 @@ end
 
 -- True when it ordered a step this frame and the rest of the item think should wait (laning only).
 function MazeAvoid.Step(bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return false
+	end
 	BrambleProbe.Install()
 	local now = DotaTime()
 	local mazes = BrambleProbe.EnemyMazes(bot:GetTeam(), now)
