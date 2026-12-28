@@ -29,6 +29,8 @@ local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+-- A fogged tower's last seen HP (TowerThreat.KnownHp, #285).
+local TowerThreat = require(GetScriptDirectory() .. "/lib/systems/tower_threat")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -210,6 +212,36 @@ local function SeenHpRatio(unit)
 	end
 	return unit:GetHealth() / math.max(1, unit:GetMaxHealth())
 end
+-- The key Push.wipeRoshSeen keeps an enemy tower's last seen HP under (Push.WipeRoshBuildings: the Tower enum name),
+-- or nil for a building that is not a tower (barracks and the Ancient regenerate: TowerThreat.KnownHp).
+local function TowerSeenKey(unit)
+	local enemyTeam = GetOpposingTeam()
+	for id = Tower.Top1, Tower.Base2 do
+		if GetTower(enemyTeam, id) == unit then
+			return tostring(Tower[id] or id)
+		end
+	end
+	return nil
+end
+-- A target's HP ratio we know (#285, game 245: a mid T3 at 0.57 in the fog read targetHp=1.00 in three pushes): seen
+-- now, else for a tower the last ratio a bot saw (Push.WipeRoshSeenTick keeps it, every 2 s, for every enemy building),
+-- else nil. Returns ratio, src ("seen", "last@<age in s>", "none"). The store is only read: no new scan.
+local function KnownHpRatio(unit)
+	local seenHp = SeenHpRatio(unit)
+	local lastHp, lastAge = nil, nil
+	if seenHp == nil then
+		local key = TowerSeenKey(unit)
+		if key ~= nil then
+			-- Required here: push.lua requires this file (StrengthPush) the same way.
+			local ok, Push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+			if ok and type(Push) == "table" and Push.WipeRoshHp ~= nil then
+				lastHp, lastAge = Push.WipeRoshHp(key, unit, DotaTime())
+			end
+		end
+	end
+	return TowerThreat.KnownHp(seenHp, lastHp, lastAge)
+end
+StrengthPush.KnownHpRatio = KnownHpRatio
 local function LaneTarget(lane)
 	local enemyTeam = GetOpposingTeam()
 	for tier, towerId in ipairs(LANE_TOWERS[lane] or {}) do
@@ -282,14 +314,16 @@ local function LaneEntries(team)
 	for _, lane in ipairs(LANES) do
 		local target, tier = LaneTarget(lane)
 		if target ~= nil then
-			local hp = SeenHpRatio(target)
+			local hp, hpSrc = KnownHpRatio(target)
 			entries[#entries + 1] = {
 				lane = lane,
 				tier = tier,
 				-- Unseen: counted as full (StrengthRules.LaneCost's default). Game 105 picked badguys_tower3_mid twice
-				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often.
+				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often. A tower seen
+				-- before counts at its last seen HP (#285; strength-push hpSrc=last@<age>).
 				hp = hp or 1,
-				seen = hp ~= nil,
+				seen = hpSrc == "seen",
+				hpSrc = hpSrc,
 				allyDist = CoresAverageDistance(team, GetLaneFrontLocation(team, lane, 0)),
 				target = target,
 			}
@@ -897,7 +931,7 @@ local function TickTeam(bot)
 			afterAegis and "aegis" or "-",
 			tostring(state.lastRoshWhy or "-"),
 			tostring(pick.seen),
-			Rules.UltsWaiveField(i, nwPct, lvlLead, state.kind)
+			Rules.UltsWaiveField(i, nwPct, lvlLead, state.kind) .. " hpSrc=" .. tostring(pick.hpSrc or "-")
 		)
 	)
 	if startKeep ~= nil then
