@@ -1945,6 +1945,11 @@ function ItemPurchaseThink()
 			end
 		end
 	end
+	-- #612: cores carry a Dust against an invisible enemy hero; when a new item needs its slot it is sold at a shop the
+	-- bot is already at, else used (bots/lib/systems/core_dust.lua, [SHy-DUST] core-buy / core-sell / core-use).
+	if Fu.IsCore(bot) then
+		pcall(require(GetScriptDirectory() .. "/lib/systems/core_dust").Think, bot)
+	end
 	-- Supports buy wards. Old gates were too strict: stock > 1, 2 empty slots,
 	-- pos4 sentry only after 5m, and obs/sentry split by exact role — so bags full
 	-- of starting consumables meant nobody bought.
@@ -2137,11 +2142,6 @@ function ItemPurchaseThink()
 			bot.switchTime = now
 			bot:ActionImmediate_SwapItems(raindropSlot, 6)
 		end
-	end
-	-- #612: cores carry a Dust against an invisible enemy hero; when a new item needs its slot it is sold at a shop the
-	-- bot is already at, else used (bots/lib/systems/core_dust.lua, [SHy-DUST] core-buy / core-sell / core-use).
-	if Fu.IsCore(bot) then
-		pcall(require(GetScriptDirectory() .. "/lib/systems/core_dust").Think, bot)
 	end
 	if Fu.GetPosition(bot) >= 4 and now > (bot._lastWardSwapTime or 0) + 3 then
 		local isWarding = activeMode == BOT_MODE_WARD
