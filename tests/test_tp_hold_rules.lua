@@ -633,26 +633,6 @@ T.test("tp hold: a dies skip holds 3s; a laning TP from one hero walks to the to
 	T.ok(string.find(src, 'skipWhy = true, "walk-tower"', 1, true) ~= nil, "the wrapper walks")
 end)
 
-T.test("tp hold: a Roshan skip holds like a dies skip; tower, reach and walk-tower do not (game 308 fix)", function()
-	local R = rules()
-	-- Game 308 t=2164 Techies: tp-skip why=roshan, the TP went out in the same second, dead in the channel at t=2166.
-	T.eq(R.SkipHolds("roshan"), true, "Roshan hits every 2.0s: the loss rate reads 0 between hits")
-	T.eq(R.SkipHolds("dies"), true, "game 184")
-	T.eq(R.SkipHolds("burst"), true, "game 184")
-	T.eq(R.SkipHolds("tower"), false, "WasRecentlyDamagedByTower(1.5) already spans a tower attack")
-	T.eq(R.SkipHolds("reach"), false, "the chaser's distance is read again")
-	T.eq(R.SkipHolds("walk-tower"), false, "walks to the tower, not held")
-	T.eq(R.SkipHolds("dies-hold"), false, "the hold itself does not renew")
-	T.eq(R.SkipHolds(nil), false)
-	-- Held 3s after the Roshan skip: the same-second TP of t=2164 waits until t=2167.
-	T.eq(R.DiesHeld(2164.5, 2164 + R.DIES_HOLD), true, "the next think is held")
-	T.eq(R.DiesHeld(2167.1, 2164 + R.DIES_HOLD), false, "3s later it goes")
-	local src = T.read("bots/ability_item_usage_generic.lua")
-	T.ok(string.find(src, "if TpHoldRules.SkipHolds(skipWhy) then", 1, true) ~= nil, "the wrapper holds by the rule")
-	T.ok(string.find(src, 'burstLine = " from=" .. tostring(bot._tpDiesHoldWhy', 1, true) ~= nil, "from= logged")
-	T.ok(string.find(src, "tp-after-skip last=%s ago=%.1f", 1, true) ~= nil, "the let-through diagnostic")
-end)
-
 T.test(
 	"retreat TP: a chaser who reaches her in the channel means walk, root then TP, or keep walking (game 185)",
 	function()

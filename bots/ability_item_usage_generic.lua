@@ -9879,11 +9879,8 @@ do
 		local burstLine = ""
 		-- Game 184 fix: a dies / burst skip holds TpHoldRules.DIES_HOLD seconds (why=dies-hold), and a laning-stage TP
 		-- from one enemy hero walks to our tower (why=walk-tower, TpHoldRules.WalkTower).
-		-- #317 (game 308 fix): a Roshan skip holds too (TpHoldRules.SkipHolds); the hold's line names the skip that
-		-- started it (from=dies|burst|roshan).
 		if TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil) then
 			dies, skipWhy, ttd = true, "dies-hold", ttd
-			burstLine = " from=" .. tostring(bot._tpDiesHoldWhy or "dies")
 		elseif not dies then
 			local foes = 0
 			for _, enemy in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
@@ -10012,10 +10009,8 @@ do
 			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
-		bot._tpLastSkipAt, bot._tpLastSkipWhy = now, skipWhy
-		if TpHoldRules.SkipHolds(skipWhy) then
+		if skipWhy == "dies" or skipWhy == "burst" then
 			bot._tpDiesHoldUntil = now + TpHoldRules.DIES_HOLD
-			bot._tpDiesHoldWhy = skipWhy
 		end
 		if now >= (bot._tpDiesLogAt or -999) then
 			bot._tpDiesLogAt = now + 2
@@ -10035,6 +10030,8 @@ do
 				)
 			)
 		end
+		-- For the tp-after-skip diagnostic above (every skip, logged or not).
+		bot._tpLastSkipAt, bot._tpLastSkipWhy = now, skipWhy
 		return BOT_ACTION_DESIRE_NONE
 	end
 end
