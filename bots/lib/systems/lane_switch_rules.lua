@@ -106,6 +106,21 @@ function LaneSwitchRules.Follow(s)
 	return record.lane
 end
 
+-- The tower damage check of a switch (maintainer 2026-12-28, #614: "keep the tower damage check for the decision whether
+-- to switch lane or back off"): the no-creep window's HP rule (PushRules.TowerNoCreepWindowGo) for the switch's T3. The
+-- heroes that would go bring it down in towerHp / groupDps seconds; the tower's hits over that time, shared over them,
+-- must stay under hpShare of this bot's HP. The T3 is open (its protection read off), so the damage is not cut for the
+-- backdoor, and the walk over is not counted (the tower does not hit them on the way). s: towerHp, groupDps, heroes,
+-- towerDps (the T3's damage per second on this bot), health, hpShare. Returns ok, fallSecs (nil: no damage read), taken.
+function LaneSwitchRules.TowerDamageOk(s)
+	if (s.groupDps or 0) <= 0 or (s.heroes or 0) <= 0 then
+		return false, nil, nil
+	end
+	local fallSecs = (s.towerHp or 0) / s.groupDps
+	local taken = (s.towerDps or 0) * fallSecs / s.heroes
+	return taken <= (s.hpShare or 0) * (s.health or 0), fallSecs, taken
+end
+
 -- Does the no-creep hold let a bot go at the team's switch target (#614 decision: "switch to destroy other lane t3 ...
 -- even if on that lane our creep wave is not there yet")? Without this the hold at the new T3, with no creeps and no
 -- way back (just-left), walked the group off the high ground. s: record, now, lane (the bot's push lane), isTarget (the

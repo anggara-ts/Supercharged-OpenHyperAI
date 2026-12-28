@@ -10051,10 +10051,12 @@ function Push.NoCreepSwitchLanes(from)
 end
 -- No lane to switch to from the high-ground no-creep hold (#614 decision: back off instead). Once per 5s per bot, or
 -- when why changes. Line: [SHy-PUSH] lane-switch-refused from= why=protected|unseen|t2-up|just-left|not-neighbour|no-t3
+-- why=tower-damage (the picked lane's T3 fails the tower damage check: to= tower= towerHp= groupDps= heroes= fallSecs=
+-- towerDps= taken= hp= share= come after lanes=)
 -- lanes=<lane>:<why>:seen<0|1>:on<0|1|->:mods=<bp+inBase+active+glyph|-|?>:creeps<n>,... (the other two lanes; on= the
 -- backdoor read of a seen T3, mods= its modifiers, ? unseen). No line for why=no-t3 (no other T3 stands: nothing to
 -- refuse, e.g. at a T4).
-function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid)
+function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid, damage)
 	local now = DotaTime()
 	if Fu.IsMeepoClone(bot) or why == "no-t3" then
 		return
@@ -10082,17 +10084,58 @@ function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid)
 			)
 		end
 	end
+	-- why=tower-damage: the numbers of the check (Push.LaneSwitchTowerDamage).
+	local numbers = ""
+	if why == "tower-damage" and damage ~= nil then
+		numbers = string.format(
+			" to=%s tower=%s towerHp=%d groupDps=%d heroes=%d fallSecs=%s towerDps=%d taken=%s hp=%d share=%.1f",
+			tostring(damage.to or "-"),
+			damage.tower or "-",
+			math.floor(damage.towerHp or 0),
+			math.floor(damage.groupDps or 0),
+			damage.heroes or 0,
+			damage.fallSecs ~= nil and string.format("%.1f", damage.fallSecs) or "-",
+			math.floor(damage.towerDps or 0),
+			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
+			math.floor(damage.health or 0),
+			damage.hpShare or 0
+		)
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s lane-switch-refused from=%d why=%s lanes=%s",
+			"[SHy-PUSH] t=%.0f %s lane-switch-refused from=%d why=%s lanes=%s%s",
 			now,
 			ShortHeroName(bot),
 			lane or 0,
 			tostring(why or "-"),
-			table.concat(parts, ",")
+			table.concat(parts, ","),
+			numbers
 		)
 	)
+end
+-- The tower damage check of a switch to `t3` for this bot (LaneSwitchRules.TowerDamageOk; maintainer 2026-12-28, #614):
+-- the heroes that would go are ours within NO_CREEP_WINDOW_RADIUS of that T3 (Push.NoCreepWindowDps, as the no-creep
+-- window reads them), the T3's damage per second on this bot as the no-creep hold reads it. Returns ok and the numbers
+-- (a table for the refused line).
+function Push.LaneSwitchTowerDamage(bot, t3)
+	local groupDps, heroes = Push.NoCreepWindowDps(t3)
+	local okDps, towerDps = pcall(function()
+		return bot:GetActualIncomingDamage(t3:GetAttackDamage(), DamageType.Physical)
+			/ math.max(0.5, t3:GetSecondsPerAttack() or 1)
+	end)
+	local numbers = {
+		tower = (string.gsub(t3:GetUnitName(), "npc_dota_", "")),
+		towerHp = t3:GetHealth(),
+		groupDps = groupDps or 0,
+		heroes = heroes or 0,
+		towerDps = okDps and type(towerDps) == "number" and towerDps or 0,
+		health = bot:GetHealth(),
+		hpShare = PushRules.TOWER_NO_CREEP_HP_SHARE,
+	}
+	local ok, fallSecs, taken = Push.LaneSwitchRules.TowerDamageOk(numbers)
+	numbers.fallSecs, numbers.taken = fallSecs, taken
+	return ok, numbers
 end
 -- High-ground no-creep hold (maintainer, live game 5037a70 63:19: "leave high ground, or move to nearby lane t3 if t2
 -- already down and ally creep is there"). Gives this bot its order and returns act, extra for the hold's line:
@@ -10132,8 +10175,18 @@ function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	if teamLane ~= nil then
 		switchLane, pick = teamLane, "team"
 	end
+	-- The tower damage check (maintainer 2026-12-28, #614: "keep the tower damage check for the decision whether to switch
+	-- lane or back off"): a switch whose T3 would hit this bot too hard is refused, and the bot backs off.
+	local damage = nil
+	if switchLane ~= nil then
+		local damageOk
+		damageOk, damage = Push.LaneSwitchTowerDamage(bot, teamT3 or lanes[switchLane].t3)
+		if not damageOk then
+			damage.to, refuseWhy, switchLane = switchLane, "tower-damage", nil
+		end
+	end
 	if switchLane == nil then
-		Push.LogLaneSwitchRefused(bot, lane, lanes, refuseWhy, avoid)
+		Push.LogLaneSwitchRefused(bot, lane, lanes, refuseWhy, avoid, damage)
 	end
 	if switchLane ~= nil then
 		local t3 = teamT3 or lanes[switchLane].t3

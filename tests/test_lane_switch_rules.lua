@@ -288,3 +288,23 @@ T.test("strength push: a running window on top does not take a switch to bot (#6
 	Utils.GameStates.pushLaneSwitch = nil
 	state.active = false
 end)
+
+-- Maintainer (2026-12-28, #614): "keep the tower damage check for the decision whether to switch lane or back off".
+T.test("lane switch: the tower damage check decides between switching and backing off", function()
+	local R = rules()
+	-- Four heroes at 400 damage per second on a 1600 HP T3: 4 s; the T3 hits this bot for 150 per second, shared over
+	-- four: 150 taken, under 60% of 800 HP.
+	local s = { towerHp = 1600, groupDps = 400, heroes = 4, towerDps = 150, health = 800, hpShare = 0.6 }
+	local ok, fallSecs, taken = R.TowerDamageOk(s)
+	T.ok(ok, "switch")
+	T.near(fallSecs, 4, 0.001)
+	T.near(taken, 150, 0.001)
+	-- One hero alone: 1600 / 100 = 16 s, 150 x 16 = 2400 taken, over 480: back off.
+	s.groupDps, s.heroes = 100, 1
+	T.ok(not R.TowerDamageOk(s), "too much tower damage: no switch")
+	-- No damage read (nobody near enough): no switch.
+	s.groupDps, s.heroes = 0, 0
+	local none, noFall = R.TowerDamageOk(s)
+	T.ok(not none)
+	T.eq(noFall, nil)
+end)
