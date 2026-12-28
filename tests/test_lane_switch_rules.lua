@@ -228,6 +228,25 @@ T.test("lane switch: no own pick back to the lane a fresh team switch came from"
 	T.eq((R.Pick(3, lanes)), 2, "with no fresh switch, mid is open")
 end)
 
+T.test("lane switch: the hold lets the push go in at the switch's T3 with no creeps", function()
+	local R = rules()
+	local record = { lane = 3, from = 2, at = 700 }
+	local function go(over)
+		local s = { record = record, now = 705, lane = 3, isTarget = true, seen = true, protected = false }
+		for key, value in pairs(over or {}) do
+			s[key] = value
+		end
+		return R.Go(s)
+	end
+	T.eq(select(2, go()), "ok", "the switch's T3, seen open: go")
+	T.eq(select(2, go({ seen = false, protected = true })), "ok", "unseen: the switch's answer is kept")
+	T.eq(select(2, go({ protected = true })), "protected", "a seen read with the protection back on: hold")
+	T.eq(select(2, go({ isTarget = false })), "other", "another tower: the hold as before")
+	T.eq(select(2, go({ lane = 2 })), "other", "a push on another lane")
+	T.eq(select(2, go({ now = 700 + R.KEEP_SECONDS + 1 })), "none", "an expired switch")
+	T.eq(select(2, R.Go({ now = 705, lane = 3, isTarget = true })), "none", "no record")
+end)
+
 T.test("strength push: a running window on top does not take a switch to bot (#614)", function()
 	T.stub.reset({ hero = "npc_dota_hero_sniper" })
 	T.stub.time = 2300

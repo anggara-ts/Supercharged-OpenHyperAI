@@ -9748,6 +9748,10 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 			return false
 		end
 	end
+	-- The team's fresh lane switch target: no hold for creeps there, the push walks in and hits it (#614 decision).
+	if Push.LaneSwitchGo(bot, lane, tower) then
+		return false
+	end
 	local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 	local frontToTower = laneFront ~= nil and GetUnitToLocationDistance(tower, laneFront) or math.huge
 	local groupDps = (Push.TowerLastHitDamage(tower, 0, PushRules.TOWER_NO_CREEP_FALL_SECONDS) or 0)
@@ -9892,8 +9896,8 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, outTo))
 		end
 	elseif leaveHighGround then
-		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). Another
-		-- lane's T3 with our creeps at it (its T2 down), else down the nearest ramp (Push.NoCreepLeaveHighGround).
+		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). A
+		-- neighbouring lane's open T3 (its T2 down, #614), else down the nearest ramp (Push.NoCreepLeaveHighGround).
 		-- Not after a step-out the window would take the tower for: that bot stands out of reach as before.
 		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
 	else
@@ -10007,6 +10011,22 @@ function Push.NoCreepSwitchLanes(from)
 			info.t3Standing, info.t3 = true, t3
 			info.seen = t3:CanBeSeen() == true
 			info.protected = info.seen and Push.HasBackdoorProtect(t3) or false
+			-- Each modifier of the read, for the line (bp, inBase, active, glyph): whether the two that are not "_active"
+			-- stay on a base building all the time is unverified, and this shows it.
+			if info.seen then
+				local mods = {}
+				for _, pair in ipairs({
+					{ "modifier_backdoor_protection", "bp" },
+					{ "modifier_backdoor_protection_in_base", "inBase" },
+					{ "modifier_backdoor_protection_active", "active" },
+					{ "modifier_fountain_glyph", "glyph" },
+				}) do
+					if t3:HasModifier(pair[1]) then
+						mods[#mods + 1] = pair[2]
+					end
+				end
+				info.mods = #mods > 0 and table.concat(mods, "+") or "-"
+			end
 			local t3Loc = t3:GetLocation()
 			info.dist = from ~= nil and getLocationToLocationDistance(from, t3Loc) or 0
 			do
@@ -10031,10 +10051,12 @@ function Push.NoCreepSwitchLanes(from)
 end
 -- No lane to switch to from the high-ground no-creep hold (#614 decision: back off instead). Once per 5s per bot, or
 -- when why changes. Line: [SHy-PUSH] lane-switch-refused from= why=protected|unseen|t2-up|just-left|not-neighbour|no-t3
--- lanes=<lane>:<why>:seen<0|1>:on<0|1|->:creeps<n>,... (the other two lanes; on= the backdoor read of a seen T3).
+-- lanes=<lane>:<why>:seen<0|1>:on<0|1|->:mods=<bp+inBase+active+glyph|-|?>:creeps<n>,... (the other two lanes; on= the
+-- backdoor read of a seen T3, mods= its modifiers, ? unseen). No line for why=no-t3 (no other T3 stands: nothing to
+-- refuse, e.g. at a T4).
 function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid)
 	local now = DotaTime()
-	if Fu.IsMeepoClone(bot) then
+	if Fu.IsMeepoClone(bot) or why == "no-t3" then
 		return
 	end
 	if now < (bot._laneSwitchRefusedLogAt or -999) and bot._laneSwitchRefusedWhy == why then
@@ -10050,11 +10072,12 @@ function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid)
 				otherWhy = "just-left"
 			end
 			parts[#parts + 1] = string.format(
-				"%d:%s:seen%d:on%s:creeps%d",
+				"%d:%s:seen%d:on%s:mods=%s:creeps%d",
 				other,
 				otherWhy,
 				(info ~= nil and info.seen) and 1 or 0,
 				(info ~= nil and info.seen) and (info.protected and "1" or "0") or "-",
+				(info ~= nil and info.mods) or "?",
 				info ~= nil and info.creeps or 0
 			)
 		end
@@ -10080,6 +10103,8 @@ end
 --                (Push.LaneSwitchFollow, pick=team): the team's switch record (Push.NoteLaneSwitch) moves the window and
 --                the strength push to that lane and T3 (every pusher follows); this bot walks out of the T3's
 --                reach + 200, or attacks it once our creeps are at it (TOWER_NO_CREEP_CREEP_RANGE) and it is in range;
+--                once its push is on that lane, the hold lets it walk in and hit that T3 with no creeps
+--                (Push.LaneSwitchGo, lane-switch-go) while the switch is fresh and no seen read shows it protected;
 --   wait-creeps  creepsComing (ours within NO_CREEP_SWITCH_CREEP_RANGE of the held tower, on their way): it waits
 --                just out of the tower's reach + 200 instead of leaving (they get there before a walk down and back);
 --   leave-hg     down the ramp nearest the bot (the lane's T3 spot, Push.EnemyT3Info; a lane whose T3 is down first,
@@ -10519,6 +10544,49 @@ function Push.LaneSwitchFollow(lane, reader)
 		return nil
 	end
 	return to, record.target
+end
+-- The no-creep hold at the team's fresh switch target lets the push go in (LaneSwitchRules.Go, #614 decision: "switch to
+-- destroy other lane t3 ... even if on that lane our creep wave is not there yet"): true means no hold, the push walks
+-- to the T3 and hits it. A seen read with the backdoor protection or Glyph back on holds again. Line (once per 3s per
+-- bot): [SHy-PUSH] lane-switch-go tower= towerHp= lane= from= by= age= seen= dist=
+function Push.LaneSwitchGo(bot, lane, tower)
+	local record = Push.LaneSwitchRecord()
+	local now = DotaTime()
+	if record == nil or record.target ~= tower then
+		return false
+	end
+	local seen = tower:CanBeSeen() == true
+	local ok = Push.LaneSwitchRules.Go({
+		record = record,
+		now = now,
+		lane = lane,
+		isTarget = true,
+		seen = seen,
+		protected = seen and Push.HasBackdoorProtect(tower),
+	})
+	if not ok then
+		return false
+	end
+	if now >= (bot._laneSwitchGoLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._laneSwitchGoLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s lane-switch-go tower=%s towerHp=%d lane=%d from=%s by=%s age=%.0f seen=%d dist=%d",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				tower:GetHealth(),
+				lane,
+				tostring(record.from or "-"),
+				tostring(record.by or "-"),
+				now - record.at,
+				seen and 1 or 0,
+				math.floor(GetUnitToUnitDistance(bot, tower))
+			)
+		)
+	end
+	return true
 end
 -- A bot held at a tower on lane `from` picked the switch to lane `to`'s T3 (Push.NoCreepLeaveHighGround). The record
 -- is written when the held tower is on the window's or the strength push's lane and no fresh switch holds

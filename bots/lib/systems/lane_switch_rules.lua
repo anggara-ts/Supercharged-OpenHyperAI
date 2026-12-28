@@ -106,6 +106,24 @@ function LaneSwitchRules.Follow(s)
 	return record.lane
 end
 
+-- Does the no-creep hold let a bot go at the team's switch target (#614 decision: "switch to destroy other lane t3 ...
+-- even if on that lane our creep wave is not there yet")? Without this the hold at the new T3, with no creeps and no
+-- way back (just-left), walked the group off the high ground. s: record, now, lane (the bot's push lane), isTarget (the
+-- held tower is the record's target), seen, protected (a seen read). An unseen target keeps the switch's answer (it was
+-- seen open when it was picked). Returns ok, why ("ok", "none", "other", "protected").
+function LaneSwitchRules.Go(s)
+	if not LaneSwitchRules.Fresh(s.record, s.now) then
+		return false, "none"
+	end
+	if not s.isTarget or s.record.lane ~= s.lane then
+		return false, "other"
+	end
+	if s.seen and s.protected then
+		return false, "protected"
+	end
+	return true, "ok"
+end
+
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
 -- t3Standing, seen, protected, dist (from the held tower) } (LaneSwitchRules.Candidate); avoid: a lane not to go back to
 -- (the fresh team record's from, while the team is on the record's lane: without the old own-creeps gate a bot at the
