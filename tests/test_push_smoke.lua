@@ -369,20 +369,9 @@ T.test("push: a dead2 window stays off their high ground with a hurt team (#12, 
 	T.eq(desire, nil, "no window")
 	T.eq(why, "hg-not-ready", "why")
 	T.ok(printed("advantage-skip why=hg-not-ready target=badguys_tower4 to=-"), "advantage-skip line")
-	-- Healed, but nobody of theirs is dead in the kill window: the T4 is refused (#614, OpenLaneRules.T4Target: 4 dead).
+	-- Healed: the window opens, and its T4 passes the check once (latched).
 	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.8
 	T.stub.time = 1510
-	desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
-	T.eq(desire, nil, "no window on the T4")
-	T.eq(why, "t4-dead-window", "why")
-	T.ok(printed("t4-skip why=dead-window read=few-dead src=window"), "t4-skip line")
-	-- With the T4 read allowing it (4 dead covering the T4s): the window opens, and its T4 passes the check once (latched).
-	local OpenLane = Push.OpenLaneModule()
-	local allowed = OpenLane.T4Allowed
-	OpenLane.T4Allowed = function()
-		return true, "dead-window", { win = { dead = 4, nthLeft = 40, t4Secs = 20 } }
-	end
-	advantage.deadHgHeld = nil
 	desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
 	T.eq(desire, 0.8, "ready: the window opens")
 	advantage.desire, advantage.why, advantage.deadHgLeft, advantage.lane, advantage.laneTarget =
@@ -392,7 +381,6 @@ T.test("push: a dead2 window stays off their high ground with a hurt team (#12, 
 	end)
 	T.ok(ok, tostring(err))
 	T.ok(advantage.deadHgPass, "the pass is kept for the window")
-	OpenLane.T4Allowed = allowed
 	T.ok(printed("advantage-hg-go target=badguys_tower4 window=dead2 left=21"), "advantage-hg-go line")
 end)
 

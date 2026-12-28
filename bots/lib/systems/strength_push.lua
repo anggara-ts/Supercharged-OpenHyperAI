@@ -970,10 +970,18 @@ function StrengthPush.LaneHint(team, aegisWindow)
 		and state.roshanLane ~= nil
 		and DotaTime() - (state.roshanEndAt or -999) <= StrengthPush.ROSH_HINT_SECONDS
 		and Alive(state.roshanTarget)
-		-- A T4 kept from before Roshan only while it may still be taken (#614, OpenLaneRules.T4Target; game 307 t=4293:
-		-- the Aegis window took badguys_tower4 from the window that ended for Roshan at 4212, 4 of them alive).
-		and not (PushRules.IsT4Name(state.roshanTarget:GetUnitName()) and not OpenLane.T4Allowed(GetBot()))
 	then
+		-- A T4 kept from before Roshan only while it may still be taken (#614, OpenLaneRules.T4Target; game 307 t=4293:
+		-- the Aegis window took badguys_tower4 from the window that ended for Roshan at 4212, 4 of them alive). Line:
+		-- [SHy-PUSH] t4-skip / t4-take src=aegis (OpenLane.LogT4).
+		if PushRules.IsT4Name(state.roshanTarget:GetUnitName()) then
+			local bot = GetBot()
+			local ok, why, read = OpenLane.T4Allowed(bot)
+			OpenLane.LogT4("aegis", ok, why, read, state.roshanTarget, nil, bot)
+			if not ok then
+				return nil
+			end
+		end
 		return state.roshanLane, state.roshanTarget, "aegis-strength"
 	end
 	return nil

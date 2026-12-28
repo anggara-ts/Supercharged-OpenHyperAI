@@ -146,7 +146,7 @@ end
 -- (from the group to the target) }. A barracks lane comes before a T3 lane (one step closer to the Ancient), then the
 -- nearest. Returns lane, why: why "ok", or the reason for nil ("no-trigger", "not-at-hg", "finishing", "fort",
 -- "t4-dead-window", or the most telling blocked reason of the neighbours: "protected", then "unseen",
--- "no-creeps-in-base", "t3-no-creeps-damage", "t3-not-open", "t2-up", "no-target"). enemyT4: an enemy T4 stands (false: both down; nil: not
+-- "no-creeps-in-base", "t3-no-creeps-damage", "t3-not-open", "t2-up", "no-target", "t4-refused"). enemyT4: an enemy T4 stands (false: both down; nil: not
 -- read). creepsHg: OpenLaneRules.Candidate. t4Window: the T4 dead-window read (OpenLaneRules.T4DeadWindow; nil: not read).
 local BLOCK_ORDER = {
 	protected = 1,
@@ -197,6 +197,12 @@ function OpenLaneRules.Pick(s)
 	-- T4s keep their backdoor protection): the same back-off as no-creeps-in-base (OpenLaneRules.BackOff).
 	if blocked == "no-target" and s.trigger == "lane-done" and s.creepsHg ~= nil and s.creepsHg < 1 then
 		return nil, "no-creeps-in-base"
+	end
+	-- Only the T4s are left and the dead window does not cover them (the stay above): nothing it may take there, a
+	-- back-off too ("we can go t4 if 4 enemies down and death timer is enough to bring towers down"; OpenLaneRules.T4Target).
+	-- A group finishing a T4 keeps it (open_lane.lua OpenLane.Pick reads finishing-t4 before any back-off).
+	if blocked == "no-target" and s.trigger == "lane-done" and s.t4Window ~= nil and not s.t4Window.stay then
+		return nil, "t4-refused"
 	end
 	return nil, blocked
 end
@@ -318,8 +324,9 @@ function OpenLaneRules.T4DeadWindow(s)
 end
 
 -- May a push take an enemy T4 as its target? The same rule as the lane-done switch above, for the pushes that pick a
--- T4 themselves: a strength push's lane pick (strength_push.lua TickTeam) and a dead2 / dead3 window's target
--- (push.lua Push.DeadHgTarget). The maintainer, 2026-12-28 (#615): "bringing down t4s is harder than t3+barracks. we
+-- T4 themselves: a strength push's lane pick (strength_push.lua LaneEntries) and the Aegis window's hint from it
+-- (StrengthPush.LaneHint). A dead2 / dead3 window's own pick is push.lua's dead-window gate, which PRs #87 / #327
+-- rewrite; they can ask OpenLane.T4Allowed. The maintainer, 2026-12-28 (#615): "bringing down t4s is harder than t3+barracks. we
 -- can go t4 if 4 enemies down and death timer is enough to bring towers down", and "if the group can bring t4 down
 -- safely, then continue before switching". Headless game 306 (build 2a21de7): Dire opened 9 strength pushes on
 -- goodguys_tower4 (t=2635 alive 5/5, 2668 5/5, 3160 5/5, 3303 5/5, ...); the first 8 ended outnumbered or on deaths
@@ -388,7 +395,8 @@ end
 -- The reasons that leave a done lane nothing it can take in their base: it backs off at once instead of waiting on
 -- their high ground (the maintainer, 2026-12-28: "'otherwise back off' is when the team has noting to do in enemy base.
 -- do not wait, back off. the wait made them caught by magnus or group damager"). Not a back-off, as the group keeps a
--- live target: "no-target" with our creeps in their base (the T4s), "fort", "finishing", "t4-dead-window",
+-- live target: "no-target" with our creeps in their base (the T4s, only when no T4 read refused them: "t4-refused" is a
+-- back-off), "fort", "finishing", "t4-dead-window",
 -- "finishing-t4" (open_lane.lua OpenLane.Pick reads it before a back-off reason too), and the stays below.
 local BACK_OFF_WHY = {
 	protected = true,
@@ -397,6 +405,7 @@ local BACK_OFF_WHY = {
 	["t3-not-open"] = true,
 	["t3-no-creeps-damage"] = true,
 	["no-creeps-in-base"] = true,
+	["t4-refused"] = true,
 }
 -- Would OpenLaneRules.BackOff back off on this answer (before its stays)?
 function OpenLaneRules.BackOffWhy(trigger, pickWhy)

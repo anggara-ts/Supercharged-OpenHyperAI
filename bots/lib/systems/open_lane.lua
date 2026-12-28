@@ -32,6 +32,7 @@
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/open_lane_rules")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local Tower = Dota.Tower
 local Barracks = Dota.Barracks
@@ -403,13 +404,35 @@ function OpenLane.T4WindowRead(bot, creepsHg)
 				s.dps = cache.src ~= "estimate-raw" and cache.dmg5s ~= nil and cache.dmg5s / 5 or nil
 			end
 		end
+		-- No damage read: base-first counts only our heroes within 4000 of their Ancient (Push.EstimateBaseDamage), so a
+		-- push picked from mid-map read dmg5s=0 (headless game 306 t=2989: heroesNear=0). Then our alive heroes' attacks
+		-- on a T4's armour (OpenLane.TeamT4Dps), once a second at most and only with STAY_DEAD or more dead.
+		if s.t4Hp ~= nil and (s.dps == nil or s.dps <= 0) then
+			s.dps = OpenLane.TeamT4Dps()
+		end
 	end
 	return Rules.T4DeadWindow(s)
 end
 
+-- Our alive heroes' attack damage per second on an enemy T4 after its armour (game_values.lua Tower[4].ArmorPhysical,
+-- npc_units.txt 2026-12-11: 21), for the T4 read away from their base (OpenLane.T4WindowRead).
+function OpenLane.TeamT4Dps()
+	local armor = GameValues.Tower[4] ~= nil and GameValues.Tower[4].ArmorPhysical or 0
+	local multiplier = 1 - 0.06 * armor / (1 + 0.06 * math.abs(armor))
+	local perSecond = 0
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and member:IsAlive() and not member:IsIllusion() then
+			perSecond = perSecond
+				+ (member:GetAttackDamage() or 0) * multiplier / math.max(0.1, member:GetSecondsPerAttack() or 1)
+		end
+	end
+	return perSecond
+end
+
 -- May a push pick an enemy T4 as its target (OpenLaneRules.T4Target)? The dead-window read above (no creep read:
 -- covered nil, a pick is made away from their base), then the finishing-T4 read only when that fails. Once per
--- READ_SECONDS per team; asked only when a T4 is a candidate (strength_push.lua TickTeam, push.lua Push.DeadHgTarget).
+-- READ_SECONDS per team; asked only when a T4 is a candidate (strength_push.lua LaneEntries and LaneHint).
 -- Returns ok, why, read ({ win = the dead-window read, finish, fallSecs }).
 function OpenLane.T4Allowed(bot)
 	local team = GetTeam()
@@ -431,7 +454,7 @@ function OpenLane.T4Allowed(bot)
 end
 
 -- The line of a T4 pick (OpenLane.T4Allowed's answer), per team and src, on a change of the answer or the target, else
--- every SKIP_LOG_SECONDS: [SHy-PUSH] t4-skip why=dead-window read=few-dead|short|no-damage src=strength|window dead=
+-- every SKIP_LOG_SECONDS: [SHy-PUSH] t4-skip why=dead-window read=few-dead|short|no-damage src=strength|aegis dead=
 -- alive= respawnMin= t4Secs= target= to= from=, or t4-take why=dead-window (dead= respawnMin= t4Secs=) | why=finishing
 -- (fall= hp= allies=) src= target= from=. to=: the target picked instead (- none: no push).
 function OpenLane.LogT4(src, ok, why, read, target, to, bot)
@@ -614,7 +637,7 @@ function OpenLane.Pick(bot, current, targetHp, src)
 		-- Not on their high ground is the usual answer outside a base push: not logged.
 		if why ~= "not-at-hg" then
 			local extra = nil
-			if why == "t4-dead-window" and t4Window ~= nil then
+			if (why == "t4-dead-window" or why == "t4-refused") and t4Window ~= nil then
 				extra = string.format(
 					" dead=%d respawnMin=%.0f t4Secs=%.0f",
 					t4Window.dead or 0,

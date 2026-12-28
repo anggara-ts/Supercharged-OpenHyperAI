@@ -637,3 +637,25 @@ T.test("open lane: a strength push takes a T4 only in a dead window or to finish
 	local barracks = { { lane = 2, tier = 4, hp = 1.0, allyDist = 300 } }
 	T.eq(Strength.PickLane(Strength.DropT4(barracks, false), "lead").lane, 2, "a barracks or the Ancient is not a T4")
 end)
+
+-- A done lane with only the T4s left (#614): with our creeps in their base the T4s were the target whatever the enemy's
+-- state; now only when the T4 read covers them, else a back-off ("do not wait, back off"), with the usual stays.
+T.test("open lane: a done lane with only the T4s left backs off when the T4 read refuses them", function()
+	local R = rules()
+	local s = {
+		current = 2,
+		trigger = "lane-done",
+		atHg = 5,
+		lanes = { lane(nil), lane(nil), lane(nil) },
+		enemyT4 = true,
+		creepsHg = 2,
+	}
+	s.t4Window = R.T4DeadWindow({ dead = 0, nthLeft = nil, t4Hp = 5200, dps = 264, covered = 2 })
+	T.eq(select(2, R.Pick(s)), "t4-refused", "game 306 t=2635: nobody dead")
+	T.eq(R.BackOffWhy("lane-done", "t4-refused"), true, "a back-off")
+	T.eq(R.BackOff("lane-done", "t4-refused", { aliveThem = 2 }), false, "2 of them alive: the push stays")
+	s.t4Window = R.T4DeadWindow({ dead = 4, nthLeft = 40, t4Hp = 5200, dps = 264, covered = 2 })
+	T.eq(select(2, R.Pick(s)), "t4-dead-window", "4 dead covering the T4s: they stay on the T4s")
+	s.t4Window = nil
+	T.eq(select(2, R.Pick(s)), "no-target", "not read: as before")
+end)
