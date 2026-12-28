@@ -188,7 +188,7 @@ The dump reads the live tables, so it also lists what OpenHyperAI defines or rep
 
 - Global functions defined by our scripts: `AttackUnits`, `ConsiderMove`, `GetAdjustedDesireValue`, `HandleIdleBotState`, `_HandleIdleBotStateInner`, `IsLanMode`, `LoadCustomize`, `OhaCastGuard`, `SafeAbility`, `SafeCall`, `ShouldSkipBotThink`, `UseAstralPull`, `UseCyclone`, `UseDispelMagic`, `UseHurlBoulder`, `UseWindWalk`, `VerifyLastSwap`.
 - Engine globals that our scripts wrap (the engine has them; ours adds checks or logging): `GetScriptDirectory`, `GetTeamPlayers`, `GetUnitToLocationDistance`, `GetUnitToUnitDistance`, `RandomFloat`, `next`, `print`.
-- Methods added to `CDOTA_Bot_Script` by `bots/lib/systems/global_overrides.lua`: `OriginalGetHealth`, `OriginalGetMaxHealth`, and `GetUnitToLocationDistance` as a method (the engine only has the global). It also wraps these engine methods: `ActionImmediate_SwapItems`, `ActionPush_UseAbility`, `Action_AttackUnit`, `Action_UseAbility`, `GetAbilityByName`, `GetAssignedLane`, `GetAttackRange`, `GetAttackTarget`, `GetCastRange`, `GetHealth`, `GetLocation`, `GetMagicResist`, `GetMana`, `GetMaxHealth`, `GetMaxMana`, `GetNearbyCreeps`, `GetNearbyHeroes`, `GetNearbyLaneCreeps`, `GetNearbyNeutralCreeps`, `GetNearbyTowers`, `GetTarget`, `GetUnitName`, `HasModifier`, `IsAttackImmune`, `IsChanneling`, `IsIllusion`, `IsInvulnerable`, `IsMagicImmune`, `IsUsingAbility`, `NumModifiers`, `WasRecentlyDamagedByAnyHero`. `bots/lib/systems/order_restrict.lua` (installed last by
+- Methods added to `CDOTA_Bot_Script` by `bots/lib/systems/global_overrides.lua`: `OriginalGetHealth`, `OriginalGetMaxHealth`, and `GetUnitToLocationDistance` as a method (the engine only has the global). It also wraps these engine methods: `ActionImmediate_SwapItems`, `ActionPush_UseAbility`, `Action_AttackUnit`, `Action_UseAbility`, `GetAbilityByName`, `GetAssignedLane`, `GetAttackRange`, `GetAttackTarget`, `GetCastRange`, `GetHealth`, `GetLocation`, `GetMagicResist`, `GetMana`, `GetMaxHealth`, `GetMaxMana`, `GetNearbyCreeps`, `GetNearbyHeroes`, `GetNearbyLaneCreeps`, `GetNearbyNeutralCreeps`, `GetNearbyTowers`, `GetTarget`, `GetUnitName`, `HasModifier`, `IsAttackImmune`, `IsChanneling`, `IsIllusion`, `IsInvulnerable`, `IsMagicImmune`, `IsUsingAbility`, `NumModifiers`, and `WasRecentlyDamagedByAnyHero` (through `bots/lib/systems/unit_read_guard.lua`, #627). `bots/lib/systems/order_restrict.lua` (installed last by
   `global_overrides.lua`) wraps every unit order, `Action_*`, `ActionPush_*` and `ActionQueue_*` except `*_Delay` and
   `Action_ClearActions`, to drop the orders of a unit Bex has swallowed (see "Calls the engine refuses").
 - Three of those wrappers answer `nil` for any unit that is not a hero: `GetNearbyTowers`, `IsIllusion` and `WasRecentlyDamagedByAnyHero`. A summon, brewling or ward gets `nil`, not an empty table, so `pairs(unit:GetNearbyTowers(...))` stops the think with "bad argument #1 to 'pairs' (table expected, got nil)" (game 085: `primal_split.lua:357`, #13). Minion code guards the result (`or {}`) or scans `GetUnitList(UNIT_LIST_*_BUILDINGS)` by distance, as `minion_lib/utils.lua` `GetWeakestTower` does.
@@ -359,10 +359,26 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
 
 - **Calls the engine refuses** (game 106, #348). Each refused call prints a `[Developer]` warning in the in-game
   console (developer output on) and returns a placeholder instead of the value. These warnings are **not** written to
-  the `-condebug` log file, so a log never shows them: watch the console in game.
+  the `-condebug` log file of a lobby game, so its log never shows them: watch the console in game. A dedicated server
+  (`tools/headless-game.js`) does write them to its console log, without the `[VScript]` prefix.
+  - `WasRecentlyDamagedByAnyHero(t)` on a hero that is not our teammate (#627): "'CDOTA_Bot_Script::WasRecentlyDamagedByAnyHero'
+    called on an entity (npc_dota_hero_sniper ...) that is not a teammate!". Headless game 313 printed it 139 times (Sniper
+    69, Magnus 51, Invoker 11, Io 8) in bursts of about 50 a minute, and 19 headless consoles since game 258 had it, up
+    to 259 a game, on heroes of either team (Io, Magnus, Techies, Bloodseeker, Undying, Primal Beast, ...). What the engine
+    answers then is unverified: `bots/lib/systems/unit_read_guard.lua` answers `false` without asking it (callers read it
+    as a boolean) and asks it once at each of the first 10 call sites to print the answer:
+    `[SHy-APIGUARD] t= <hero> WasRecentlyDamagedByAnyHero refused-read unit= at=<file:line> engine=`. A unit that is not
+    a hero still gets `nil`. In the same consoles `WasRecentlyDamagedByHero`, `ByCreep`, `ByTower` and `ByPlayer` printed
+    no warning, but none of their enemy-handle callers (Zeus, Clinkz and Spirit Breaker's hunt trace) played in those
+    games, so whether they are refused on an enemy hero is unverified.
+  - A call site from the bot VM: it has no `debug` library, so `debug.getinfo` gives nothing (every `unseen-read ...
+    from=?` line). `pcall(error, "", level)` should give the `file:line: ` of that stack level instead: the VM keeps line
+    positions (`[SHy-ERROR]` lines carry them, e.g. `...a\scripts\vscripts\bots\lib\systems\global_overrides.lua:790:`,
+    the path cut to about 60 characters). `unit_read_guard.lua` reads its call sites that way (#627); its first
+    `refused-read ... at=` line in a game shows whether it works there (`at=?` if not).
   - `WasRecentlyDamagedByCreep(t)` on a unit that is not a bot: "called on an entity (npc_dota_badguys_tower1_top ...)
     that isn't a bot!" for all six tier-1 towers. Read a building's hits from its HP drop instead. The
-    `WasRecentlyDamagedByAnyHero` wrapper in `bots/lib/systems/global_overrides.lua` already returns nil for a non-hero;
+    `WasRecentlyDamagedByAnyHero` wrapper (`bots/lib/systems/unit_read_guard.lua`) returns nil for a non-hero;
     whether `WasRecentlyDamagedByTower` / `ByCreep` work on our own summons (Visage's familiars) is unverified.
   - `GetNetWorth()` on an enemy hero: "called on an entity (npc_dota_hero_earth_spirit ...) that is not a teammate!";
     it returns -1 (game 105 `[SHy-PUSH] strength-nw-probe ... nw=-1` for all ten heroes). Only our own heroes' net worth
