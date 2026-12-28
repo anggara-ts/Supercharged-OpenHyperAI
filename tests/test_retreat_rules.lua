@@ -254,7 +254,8 @@ local function poofStep(fields)
 end
 
 T.test("meepo weak poof: game 195, rooted, no order and no new decision every think", function()
-	-- t=1799-1800: Pit of Malice rooted the weak clone; Poof has ROOT_DISABLES and the order was refused twelve times.
+	-- t=1799-1800: the weak clone was rooted (source not logged; it fought back at Underlord). Poof has ROOT_DISABLES
+	-- and the server refused the order twelve times.
 	local step, why = poofStep({ blocked = "rooted" })
 	T.eq(step, "drop", "rooted: dropped, not sent")
 	T.eq(why, "rooted", "why=rooted")

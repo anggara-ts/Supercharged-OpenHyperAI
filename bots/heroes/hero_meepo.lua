@@ -334,7 +334,8 @@ function X.ConsiderPoof()
 	end
 	-- Poof can't be cast while rooted (game data: meepo_poof AbilityBehavior has DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES),
 	-- and IsFullyCastable still says yes then. Game 195, t=1799-1800: twelve "[Server] ... invalid order (73). Ability
-	-- can't be used while rooted." lines while Underlord's Pit of Malice held the weak clone.
+	-- can't be used while rooted." lines while the weak clone was rooted (the root's source is not logged; the clone
+	-- fought back at Underlord).
 	if bot:IsRooted() then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
