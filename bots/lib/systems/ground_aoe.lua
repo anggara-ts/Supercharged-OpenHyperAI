@@ -35,7 +35,8 @@
 --
 -- Log (once per step, so once per area): [SHy-AOE] t= <hero> step-out why=<modifier> mode= from=x,y to=x,y
 --   src=zone|last|caster-centre|caster|back radius= dist= centre=x,y|- body= again=<s since the last step-out of this
---   area>|-1 edge=<dist to the centre - radius - body>|- target=<the mode's enemy hero>|- (src=zone: GetAvoidanceZones
+--   area>|-1 edge=<dist to the centre - radius - body>|- target=<the mode's enemy hero>|- goal=withdraw|retreat|- (the
+--   walk home the step goes out toward, Rules.StepOutPoint goal) (src=zone: GetAvoidanceZones
 --   listed the area; src=last: this read missed it and the bot stands in the area it last stepped out of; centre=-:
 --   again= and edge= are the last area's with a known centre, while its duration runs);
 --   [SHy-AOE] t= <hero> skip why=<modifier> reason= mode= at=step|keep-out (once per 5s per bot; reason=edge has its
@@ -363,6 +364,19 @@ local function mayStep(bot, now, mode)
 	})
 end
 
+-- The goal of a walk home (Rules.StepOutPoint goal, #87 triage: headless games 285 and 294): the farm mode's withdraw
+-- walk (mode_farm_generic.lua: bot._farmWithdrawTo while bot._farmWithdrawUntil runs, the window-end walk home) or a
+-- retreat (Fu.IsRetreating: our fountain). Returns loc, kind ("withdraw" | "retreat") or nil.
+local function walkGoal(bot, now, mode)
+	if mode == BOT_MODE_FARM and (bot._farmWithdrawUntil or -1) > now and bot._farmWithdrawTo ~= nil then
+		return bot._farmWithdrawTo, "withdraw"
+	end
+	if Fu.IsRetreating(bot) then
+		return Fu.GetTeamFountain(), "retreat"
+	end
+	return nil, nil
+end
+
 local function startStep(bot, now, modifier, area)
 	local mode = bot:GetActiveMode()
 	local ok, why = mayStep(bot, now, mode)
@@ -429,6 +443,7 @@ local function startStep(bot, now, modifier, area)
 	end
 	local others = otherAreas(bot, zones, centre)
 	local fountain = Fu.GetTeamFountain()
+	local goal, goalKind = walkGoal(bot, now, mode)
 	local x, y, src, whyNot = Rules.StepOutPoint({
 		bot = { x = botLoc.x, y = botLoc.y },
 		radius = radius,
@@ -437,6 +452,7 @@ local function startStep(bot, now, modifier, area)
 		centreFrom = centreFrom,
 		caster = casterPoint,
 		back = fountain ~= nil and { x = fountain.x, y = fountain.y } or nil,
+		goal = goal ~= nil and { x = goal.x, y = goal.y } or nil,
 		towers = enemyTowers(bot),
 		passable = function(px, py)
 			return IsLocationPassable(Vector(px, py, botLoc.z))
@@ -516,7 +532,7 @@ local function startStep(bot, now, modifier, area)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AOE] t=%.0f %s step-out why=%s mode=%s from=%d,%d to=%d,%d src=%s radius=%d dist=%d centre=%s body=%d again=%s edge=%s target=%s",
+			"[SHy-AOE] t=%.0f %s step-out why=%s mode=%s from=%d,%d to=%d,%d src=%s radius=%d dist=%d centre=%s body=%d again=%s edge=%s target=%s goal=%s",
 			now,
 			heroName(bot),
 			modifier,
@@ -532,7 +548,8 @@ local function startStep(bot, now, modifier, area)
 			math.floor(body),
 			again ~= nil and string.format("%.1f", again) or "-1",
 			edge ~= nil and string.format("%d", math.floor(edge)) or "-",
-			target ~= nil and heroName(target) or "-"
+			target ~= nil and heroName(target) or "-",
+			goalKind or "-"
 		)
 	)
 end

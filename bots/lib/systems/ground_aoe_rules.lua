@@ -186,14 +186,28 @@ end
 -- passable, another area, toward an enemy hero) turns 45, 90 and 135 degrees either way, then tries the fountain
 -- direction. Returns x, y, from (zone|centreFrom|caster|back); or nil, nil, nil, why: "cornered" when another area or
 -- an enemy hero blocked a direction (the bot walks on through the area it is in), else "no-point".
+-- goal { x, y } (nil: none): a walk home or a retreat (#87 triage, headless game 285 t=2911: Earthshaker's window-end
+-- walk home stepped out of a Shrapnel at -4090,-4655 to -4473,-5115, deeper into their base, and died at t=2919; game
+-- 294 t=4174: Primal Beast the same, -4776,-4116 to -5038,-4397, his walk going to 5528,5000). The step goes out on the
+-- goal's side: with a centre, the edge on the line from the centre to the goal; the fallback walks toward the goal, not
+-- our fountain; and no point lies behind the bot as seen from the goal (its walk would come back through the area).
+-- None left: no step, the walk goes on through the area.
 local TURNS = { 0, 45, -45, 90, -90, 135, -135 }
 function Rules.StepOutPoint(s)
 	local margin = s.margin or Rules.MARGIN
 	local distance = (s.radius or 0) + (s.body or 0) + margin
 	local originX, originY, dirX, dirY, from
+	local goalX, goalY = nil, nil
+	if s.goal ~= nil then
+		goalX, goalY = unit(s.goal.x - s.bot.x, s.goal.y - s.bot.y)
+	end
 	if s.centre ~= nil then
 		originX, originY = s.centre.x, s.centre.y
-		dirX, dirY = unit(s.bot.x - s.centre.x, s.bot.y - s.centre.y)
+		if goalX ~= nil then
+			dirX, dirY = unit(s.goal.x - s.centre.x, s.goal.y - s.centre.y)
+		else
+			dirX, dirY = unit(s.bot.x - s.centre.x, s.bot.y - s.centre.y)
+		end
 		from = s.centreFrom or "zone"
 	elseif s.caster ~= nil then
 		originX, originY = s.bot.x, s.bot.y
@@ -201,7 +215,9 @@ function Rules.StepOutPoint(s)
 		from = "caster"
 	end
 	local backX, backY = nil, nil
-	if s.back ~= nil then
+	if goalX ~= nil then
+		backX, backY = goalX, goalY
+	elseif s.back ~= nil then
 		backX, backY = unit(s.back.x - s.bot.x, s.back.y - s.bot.y)
 	end
 	if dirX == nil then
@@ -211,6 +227,9 @@ function Rules.StepOutPoint(s)
 	local cornered = false
 	local function ok(x, y)
 		if inReach(x, y, s.towers) or (s.passable ~= nil and not s.passable(x, y)) then
+			return false
+		end
+		if goalX ~= nil and (x - s.bot.x) * goalX + (y - s.bot.y) * goalY < 0 then
 			return false
 		end
 		if inArea(x, y, s.areas, pad) or towardEnemy(x, y, s.bot, s.enemies) then

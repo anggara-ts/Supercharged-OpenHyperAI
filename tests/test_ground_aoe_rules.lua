@@ -91,3 +91,36 @@ T.test("ground aoe: the step takes the walk plus a second, at most 3 s", functio
 	T.near(R.StepSeconds(575, 300), 575 / 300 + 1, 0.001)
 	T.eq(R.StepSeconds(5000, 300), 3)
 end)
+
+-- #87 triage: a Shrapnel step-out during a walk home went deeper into their base. Headless game 294 t=4174: Primal
+-- Beast (Dire, window-end walk to 5528,5000) at -4776,-4116 stepped out of the Shrapnel at -4630,-3958 to -5038,-4397;
+-- game 285 t=2911: Earthshaker (walk to 2991,2550) from -4102,-4524 out of -4090,-4655 to -4473,-5115, dead at t=2919.
+T.test("ground aoe: a walk home steps out on the goal's side (headless games 285 and 294)", function()
+	local R = rules()
+	local bot, centre, goal = { x = -4776, y = -4116 }, { x = -4630, y = -3958 }, { x = 5528, y = 5000 }
+	local x, y = R.StepOutPoint({ bot = bot, radius = 475, body = 24, centre = centre })
+	T.near(x, -5038, 2, "no goal: the nearest edge, as in the game")
+	T.near(y, -4397, 2)
+	x, y = R.StepOutPoint({ bot = bot, radius = 475, body = 24, centre = centre, goal = goal })
+	T.ok(x ~= nil, "a point on the goal's side")
+	T.ok(dist(x, y, goal.x, goal.y) < dist(bot.x, bot.y, goal.x, goal.y), "nearer home than the bot")
+	T.ok(dist(x, y, centre.x, centre.y) >= 475 + 24, "out of the area")
+	-- Earthshaker's step lay behind him as seen from his goal: never with a goal.
+	local esBot, esGoal = { x = -4102, y = -4524 }, { x = 2991, y = 2550 }
+	local gx, gy = esGoal.x - esBot.x, esGoal.y - esBot.y
+	T.ok((-4473 - esBot.x) * gx + (-5115 - esBot.y) * gy < 0, "the game's point was away from home")
+	-- Every goal-side point toward an enemy hero: no step, the walk goes on through the area.
+	local _, _, _, why = R.StepOutPoint({
+		bot = esBot,
+		radius = 475,
+		body = 24,
+		centre = { x = -4090, y = -4655 },
+		goal = esGoal,
+		-- An enemy hero 3000 ahead on his way home: every goal-side point is nearer to it.
+		enemies = { { x = -1978, y = -2406 } },
+	})
+	T.eq(why, "cornered", "no point behind him")
+	-- No centre: the fallback walks toward the goal, not the fountain.
+	x, y = R.StepOutPoint({ bot = bot, radius = 475, body = 24, back = { x = -7000, y = -6500 }, goal = goal })
+	T.ok(x ~= nil and dist(x, y, goal.x, goal.y) < dist(bot.x, bot.y, goal.x, goal.y), "toward the goal")
+end)
