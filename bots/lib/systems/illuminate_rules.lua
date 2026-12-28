@@ -370,12 +370,21 @@ end
 -- (LastWillRules.SecondsToDie) before the TP lands, the test of LastWillRules.TpBreak. No DANGER_MARGIN: a landed TP
 -- takes him out of the fight. The hp and low-near branches would cut a TP home at low HP that lands in time.
 -- s: heroHit, ttd (nil: not losing HP; the caller raises it to a Shallow Grave's time left), drops, tpLeft (seconds of
--- the TP left, the modifier_teleporting read; 0 or less: unknown). Returns "ttd" or nil.
+-- the TP left, the modifier_teleporting read; 0 or less: unknown), moveCosts (true: moving costs him HP, hold_still.lua
+-- bot._holdStill: Rupture or a Minefield Sign). Returns "ttd" (cut it) or nil; nil, "move-costs" when it would cut but
+-- moving costs him HP.
+-- Game 243 (t=2410, t=3817): both cuts were his TP out of Bloodseeker's Rupture. The ttd came from the HP he lost
+-- walking (t=3817: no enemy hero within 1200, hp 0.84), a TP is a stand (maintainer, #510: stand still under Rupture),
+-- and a walk home would have cost him more: at t=2410 the TP landed with him at 0.06 HP. So no cut while moving costs
+-- HP ("move-costs").
 function IlluminateRules.TpAbortWhy(s)
 	if not s.heroHit or s.ttd == nil or s.tpLeft == nil or s.tpLeft <= 0 then
 		return nil
 	end
 	if (s.drops or 0) >= IlluminateRules.DANGER_DROPS and s.ttd < s.tpLeft then
+		if s.moveCosts then
+			return nil, "move-costs"
+		end
 		return "ttd"
 	end
 	return nil

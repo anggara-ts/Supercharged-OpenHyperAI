@@ -1023,8 +1023,8 @@ function X.EnemyHeroNear()
 end
 -- #378 game 240 (t=2775-2783): he TP'd for Roshan from the Radiant base, the outpost hold kept him in the TP while
 -- three heroes took him from 0.95 to 0.56, and he died at t=2783. A TP he dies in before it lands
--- (IlluminateRules.TpAbortWhy) is cut here by one move home. Dropping the hold alone would leave him in the TP: none
--- of our mode Thinks runs while he channels (OhaCastGuard), and Valve's retreat Think leaves a TP alone
+-- (IlluminateRules.TpAbortWhy) is cut here by a stop and a move home. Dropping the hold alone would leave him in the
+-- TP: none of our mode Thinks runs while he channels (OhaCastGuard), and Valve's retreat Think leaves a TP alone
 -- (retreat_rules.lua, game 064). 1.5s later a tp-abort-after line shows whether the TP ended and he moved. Returns
 -- true when it gave the move. last_will.lua breaks a TP on the same test (LastWillRules.TpBreak), but only for a save
 -- cast when he dies within 1.5s under half HP; it runs earlier in the item think and keeps the frame for its cast.
@@ -1070,16 +1070,38 @@ function X.ConsiderTpAbort()
 		ttd = math.max(ttd, Fu.SaveBuffLeft(bot))
 	end
 	local drops = LastWillRules.Drops(bot._lastWillHp, now, health)
-	local why = IlluminateRules.TpAbortWhy({
+	local why, skipWhy = IlluminateRules.TpAbortWhy({
 		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
 		ttd = ttd,
 		drops = drops,
 		tpLeft = tpLeft,
+		-- Rupture or a Minefield Sign on him (hold_still.lua keeps bot._holdStill while one is): a walk costs HP.
+		moveCosts = bot._holdStill ~= nil,
 	})
 	if why == nil then
+		if skipWhy ~= nil then
+			X.LogKotl(
+				string.format(
+					"tp-abort-skip why=%s hold=%s ttd=%.1f tpLeft=%.1f hp=%.2f drops=%d",
+					skipWhy,
+					tostring(bot._holdStill.why),
+					ttd,
+					tpLeft,
+					health / math.max(1, bot:GetMaxHealth()),
+					drops
+				),
+				"tp-abort-skip",
+				3
+			)
+		end
 		return false
 	end
 	bot._kotlTpAbort = { at = now, from = bot:GetLocation() }
+	-- Game 243: a move order alone did not end the TP (t=2410 and t=3817: tp-abort-after channel=yes, or the TP
+	-- landed). main's retreat-TP cancel (Usage.WatchRetreatTp) clears the actions first: 84 of its tp-cancel why=reach
+	-- lines with over 0.7s of the TP left read tp-cancel-result stopped=yes 0.5s later (kept match logs, 2026-12-28),
+	-- where a bare move (the fight-TP cancel) ended it in 8 of 16.
+	bot:Action_ClearActions(true)
 	bot:Action_MoveToLocation(Fu.GetTeamFountain())
 	-- The outpost mode is still the active one until its desire is read again (without the channel its hold ends):
 	-- its Think gives no order meanwhile, so the move stands (the Alchemist pattern).

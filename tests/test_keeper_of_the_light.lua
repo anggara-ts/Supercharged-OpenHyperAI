@@ -340,6 +340,10 @@ local function keeperInTp(mods)
 	bot.Action_MoveToLocation = function(_, location)
 		moves[#moves + 1] = location
 	end
+	-- Game 243: a move alone did not end the TP; the stop before it is counted in moves as "clear".
+	bot.Action_ClearActions = function(_, stop)
+		moves[#moves + 1] = stop and "clear" or "clear-queue"
+	end
 	bot.IsChanneling = function()
 		return true
 	end
@@ -380,12 +384,13 @@ end
 T.test("keeper: a TP he would die in is cut by a move home (game 240)", function()
 	local X, bot, moves = keeperInTp({ modifier_teleporting = 2.5 })
 	T.eq(X.ConsiderTpAbort(), true, "dies in about 1.4s, the TP needs 2.5s more: cut")
-	T.eq(#moves, 1, "one move")
+	T.eq(#moves, 2, "a stop and one move")
+	T.eq(moves[1], "clear", "the stop comes first (game 243: a bare move left the TP on)")
 	T.near(bot._outpostHoldUntil, 10.5, 1e-6, "the outpost Think gives no order over the move")
 	T.ok(printedWith("tp-abort why=ttd ttd=1.4 tpLeft=2.5 diesEarly=1.1"), "the abort line")
 	Stub.time = 10.5
 	T.eq(X.ConsiderTpAbort(), false, "no second move while the first is fresh")
-	T.eq(#moves, 1, "still one move")
+	T.eq(#moves, 2, "still one move")
 	bot.IsChanneling = function()
 		return false
 	end
@@ -409,4 +414,12 @@ T.test("keeper: a TP that lands before he would die is kept (game 240)", functio
 	X, _, moves = keeperInTp({ modifier_teleporting = 2.5, modifier_dazzle_shallow_grave = 3.0 })
 	T.eq(X.ConsiderTpAbort(), false, "under Shallow Grave he outlives the TP: keep")
 	T.eq(#moves, 0, "no move under the grave")
+	-- Game 243 t=3817: his TP out of Rupture (hold_still.lua's bot._holdStill is on): a walk costs HP, keep it.
+	local bot
+	X, bot, moves = keeperInTp({ modifier_teleporting = 2.5 })
+	bot._holdStill = { why = "rupture" }
+	T.eq(X.ConsiderTpAbort(), false, "under Rupture the TP is the stand: keep")
+	T.eq(#moves, 0, "no order under Rupture")
+	T.ok(printedWith("tp-abort-skip why=move-costs hold=rupture"), "the skip line")
+	bot._holdStill = nil
 end)

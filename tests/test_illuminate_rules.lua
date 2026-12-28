@@ -235,6 +235,25 @@ T.test("illuminate: a TP he would die in is cut, one that lands first is kept (g
 	T.eq(R.TpAbortWhy(s), nil, "no margin: he would die 0.1s after it lands, keep")
 end)
 
+T.test("illuminate: no TP cut while moving costs HP (game 243, Rupture)", function()
+	local R = rules()
+	-- Game 243 t=2410: Bloodseeker on him under Rupture, ttd 0.8, TP left 1.1, 3 drops; the TP landed at 0.06 HP.
+	local s = { heroHit = true, ttd = 0.8, drops = 3, tpLeft = 1.1, moveCosts = true }
+	local why, skipWhy = R.TpAbortWhy(s)
+	T.eq(why, nil, "t=2410: Rupture on him, keep the TP")
+	T.eq(skipWhy, "move-costs", "t=2410: the skip says why")
+	-- t=3817: the ttd came from the HP he lost walking under Rupture (no enemy hero within 1200, hp 0.84).
+	s = { heroHit = true, ttd = 2.4, drops = 2, tpLeft = 2.8, moveCosts = true }
+	why, skipWhy = R.TpAbortWhy(s)
+	T.eq(why, nil, "t=3817: Rupture on him, keep the TP")
+	T.eq(skipWhy, "move-costs", "t=3817: the skip says why")
+	s.moveCosts = false
+	T.eq(R.TpAbortWhy(s), "ttd", "the same numbers without Rupture: cut")
+	s.tpLeft, s.moveCosts = 2.0, true
+	why, skipWhy = R.TpAbortWhy(s)
+	T.eq(skipWhy, nil, "the TP lands first: no skip line either")
+end)
+
 T.test("illuminate: low HP with an enemy near, and spirit heals (game 133)", function()
 	local R = rules()
 	-- t=2467: 0.14 HP, retreat, visage and shadow_demon near, no hit in the last second.
