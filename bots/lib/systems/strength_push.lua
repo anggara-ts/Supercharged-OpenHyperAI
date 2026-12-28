@@ -29,8 +29,6 @@ local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
--- A fogged tower's last seen HP (TowerThreat.KnownHp, #285).
-local TowerThreat = require(GetScriptDirectory() .. "/lib/systems/tower_threat")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -212,6 +210,8 @@ local function SeenHpRatio(unit)
 	end
 	return unit:GetHealth() / math.max(1, unit:GetMaxHealth())
 end
+-- A fogged tower's last seen HP (TowerThreat.KnownHp, #285).
+local TowerThreat = require(GetScriptDirectory() .. "/lib/systems/tower_threat")
 -- The key Push.wipeRoshSeen keeps an enemy tower's last seen HP under (Push.WipeRoshBuildings: the Tower enum name),
 -- or nil for a building that is not a tower (barracks and the Ancient regenerate: TowerThreat.KnownHp).
 local function TowerSeenKey(unit)
