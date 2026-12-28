@@ -109,11 +109,12 @@ local function adjustDesire(desire)
 end
 -- #185: the Tombstone priority (close, nearly dead, or allies in its radius) stays above attack mode (0.95); the
 -- laning cap (0.72) and the push cap (0.5) would put it under again (game 065: `special-unit,raw=0.95,cap=lane`).
--- A wrapper, so the caps above stay as they are (#165 rewrites them).
+-- A wrapper, so the caps above stay as they are (#165 rewrites them). #602: a Swarm beetle too (the laning cut and the
+-- push cut would put it under the laning and push modes, the creeps it must come before).
 do
 	local cappedDesire = adjustDesire
 	adjustDesire = function(desire)
-		if hasSpecialUnitTarget and bot._tombstonePriority then
+		if hasSpecialUnitTarget and (bot._tombstonePriority or bot._swarmBeetle ~= nil) then
 			return desire
 		end
 		return cappedDesire(desire)
@@ -189,6 +190,9 @@ local function RoamDone(raw, final)
 	return final
 end
 function GetDesire()
+	-- Weaver's Swarm (#602): every think, before the early returns below: the beetles' end (act=gone), the 2 s unsafe
+	-- memory, the HP samples and the outbid line (swarm_beetle.lua).
+	require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").Tick(bot)
 	roamWhy = "none"
 	roamNoHold = false
 	offerUnit, offerDesire, offerWhy = nil, 0, nil
@@ -224,6 +228,17 @@ function GetDesire()
 	else
 		bot._stuckModeTime = nil
 		bot._stuckUnsticking = false
+	end
+	-- A stalled visit of Valve's watcher mode (#111, bots/lib/systems/watcher_native.lua): above the watcher mode for a
+	-- bounded walk back to the lane front, like the item / shrine unstick above (it ends itself on death or danger).
+	do
+		local rescueDesire, rescueEnded =
+			require(GetScriptDirectory() .. "/lib/systems/watcher_native").RescueDesire(bot)
+		if rescueDesire > 0 then
+			roamWhy = "watcher-rescue"
+			return RoamDone(rescueDesire, rescueDesire)
+		end
+		roamNoHold = rescueEnded
 	end
 	if ShouldSkipBotThink(GetBot()) then
 		roamWhy = "skip"
@@ -291,6 +306,7 @@ function GetDesireHelper()
 	local hpRatio = Fu.GetHP(bot)
 	isAvoidingTower = false
 	hasSpecialUnitTarget = false
+	bot._swarmBeetle = nil
 	local runningHunt = huntTarget
 	huntTarget = nil
 	if
@@ -344,6 +360,36 @@ function GetDesireHelper()
 		isSupport = not isCore
 	end
 	ItemOpsDesire()
+	-- Laning phase: cover a nearby ally an enemy hero engages (#228, bots/lib/systems/lane_cover.lua; it returns 0 after
+	-- the laning phase and ends a running cover there). help-core and help-ally below run only after it.
+	do
+		local LaneCover = require(GetScriptDirectory() .. "/lib/systems/lane_cover")
+		local okCover, coverDesire, coverTarget = pcall(LaneCover.Desire, bot)
+		if okCover and type(coverDesire) == "number" and coverDesire > 0 and Fu.IsValidHero(coverTarget) then
+			if ShouldAbortStickyEngage(bot, coverTarget) then
+				-- Think would drop the target and stand still at this desire.
+				LaneCover.End(bot, "outnumbered")
+			else
+				isEscapingTower, isAttackingTowerCreep, towerCreepStartTime = false, false, 0
+				setEngageTarget(coverTarget)
+				engageTarget = coverTarget
+				roamWhy = "lane-cover"
+				return coverDesire
+			end
+		end
+		if not okCover and not bot._laneCoverErr then
+			bot._laneCoverErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROAM] t=%.0f %s lane-cover-error err=%s",
+					DotaTime(),
+					botName,
+					tostring(coverDesire)
+				)
+			)
+		end
+	end
 	local helpTarget
 	if not Fu.IsInLaningPhase() then
 		helpTarget, isHelpingCore = TeamRoam.ConsiderHelpWhenCoreIsTargeted()
@@ -354,7 +400,25 @@ function GetDesireHelper()
 				engageTarget = helpTarget
 				local maxDesire = RemapValClamped(distance, 1000, 4000, 0.85, 0.4)
 				roamWhy = "help-core"
-				return RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
+				local helpDesire = RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
+				-- #165 (game 188): a help that team roam already runs is kept (it used to switch itself off here).
+				if bot:GetActiveMode() == BOT_MODE_TEAM_ROAM and DotaTime() >= (bot._helpCoreKeepLogAt or -99) then
+					bot._helpCoreKeepLogAt = DotaTime() + 5
+					local targetName = string.gsub(helpTarget:GetUnitName(), "npc_dota_hero_", "")
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROAM] t=%.0f %s help-core-keep target=%s dist=%.0f desire=%.2f hp=%.2f",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							targetName,
+							distance,
+							helpDesire,
+							hpRatio
+						)
+					)
+				end
+				return helpDesire
 			end
 		end
 	end
@@ -381,13 +445,24 @@ function GetDesireHelper()
 			local towerTarget = enemyTowers[1]:GetAttackTarget()
 			local allyCreeps = bot:GetNearbyLaneCreeps(900, false)
 			local properTarget = Fu.GetProperTarget(bot)
+			-- #12 (tower_dive.lua): the tower's shots do not end the chase of a nearly dead lone hero.
+			local diving = Fu.IsValidHero(properTarget)
+				and require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(
+					bot,
+					properTarget,
+					enemyTowers[1],
+					"tower-escape"
+				)
 			if
-				towerTarget == bot
-				or #allyCreeps == 0
-					and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
-						bot,
-						properTarget
-					))
+				not diving
+				and (
+					towerTarget == bot
+					or #allyCreeps == 0
+						and (bot:WasRecentlyDamagedByTower(2.0) or Fu.IsValidHero(properTarget) and Fu.IsRecklesslyDivingTower(
+							bot,
+							properTarget
+						))
+				)
 			then
 				isEscapingTower = true
 				towerEscapeLocation = Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), 1200)
@@ -395,6 +470,24 @@ function GetDesireHelper()
 				roamWhy = "tower-escape"
 				return 0.7
 			end
+		end
+	end
+	-- Weaver's Swarm (#602, maintainer 2026-12-27: "kill the swarm when safe, prioritize below heroes but on top of
+	-- creeps"): a beetle on this bot or an ally in reach, when no enemy hero engages. After the hero rules above, before
+	-- the last-hit snipe and the other special units; not scaled by HP, only under the outnumbered cap
+	-- (swarm_beetle.lua; [SHy-ROAM] swarm act=hit|skip by=roam).
+	do
+		local swarmDesire, beetle = require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamDesire(
+			bot,
+			#alliesNear,
+			#enemiesNear,
+			RetreatDesireNow()
+		)
+		if swarmDesire > 0 and Fu.IsValid(beetle) then
+			hasSpecialUnitTarget = true
+			bot.special_unit_target = beetle
+			roamWhy = "swarm"
+			return swarmDesire
 		end
 	end
 	-- The snipe no longer wins team roam as a mode (#165): it is offered to the last-hit overlay at its old desire
@@ -407,8 +500,21 @@ function GetDesireHelper()
 		local lastHitCreep = TeamRoam.GetLastHitCreep()
 		if Fu.IsValid(lastHitCreep) and Fu.CanBeAttacked(lastHitCreep) then
 			local why = TeamRoam.LastHitWithdrawWhy(lastHitCreep)
+			-- No snipe while a tower hold is on and not paused (mode_retreat_generic.lua TowerHoldCheck): game 069,
+			-- t=748-751, Alchemist's snipe (1.50) beat the hold's retreat (1.10) twice at Dire's mid T1.
+			local towerHold = bot._towerChaseHold
+			if why == nil and towerHold ~= nil and not towerHold.paused then
+				why = "tower-hold"
+			end
 			local path = nil
-			if why == nil then
+			-- Enemy lane creeps hitting the bot (RoamRules.CreepAggroWhy, #165 game 078: Winter Wyvern held on snipes
+			-- with 2 creeps on her): no snipe, neither through the overlay nor as a mode; the active mode and the kite
+			-- step act. [SHy-ROAM] snipe-skip why=creep-aggro at=offer.
+			local aggro = LastHitOverlay.CreepAggro(bot)
+			if why == nil and aggro.on then
+				LastHitOverlay.LogAggroSkip(bot, "offer", "snipe", aggro)
+				why = "creep-aggro"
+			elseif why == nil then
 				local activeMode = bot:GetActiveMode()
 				local modeName = activeMode == BOT_MODE_TEAM_ROAM and "team_roam" or RoamStats.ModeName(activeMode)
 				path = RoamRules.SnipePath(
@@ -442,6 +548,8 @@ function GetDesireHelper()
 				return BOT_DESIRE_OVERRIDE * 1.5
 			elseif path == "none" then
 				roamWhy = "snipe-none"
+			elseif why == "creep-aggro" then
+				roamWhy = "snipe-aggro"
 			elseif DotaTime() >= (bot._roamLastHitSkipLogAt or -999) then
 				bot._roamLastHitSkipLogAt = DotaTime() + 5
 				pcall(
@@ -463,6 +571,8 @@ function GetDesireHelper()
 		return BOT_MODE_DESIRE_NONE
 	end
 	if botName == "npc_dota_hero_lone_druid" or bot.isBear and botName == "npc_dota_hero_lone_druid_bear" then
+		-- [SHy-LD] handoff step=pickup|repick|gone: what became of each item Lone Druid dropped for the bear (#341).
+		Item.LdHandoff().Watch(bot)
 		local loneDruid = Utils.GetLoneDruid(bot)
 		local bearItemsMap = loneDruid and loneDruid.bearItemsMap
 		if
@@ -490,12 +600,14 @@ function GetDesireHelper()
 					end
 				end
 				if not hasItemToTransfer then
+					-- Only a bear item waits for the bear (#341: any other drop of Lone Druid's held both here).
 					for _, droppedItem in pairs(GetDroppedItemList()) do
 						if
 							droppedItem
 							and droppedItem.item
 							and droppedItem.owner == loneDruid.hero
-							and not string.find(droppedItem.item:GetName(), "token")
+							and bearItemsMap[droppedItem.item:GetName()]
+							and loneDruid.bear:FindItemSlot(droppedItem.item:GetName()) < 0
 						then
 							hasItemToTransfer = true
 							break
@@ -649,6 +761,15 @@ function GetDesireHelper()
 	end
 	if runningHunt ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
 		local valid = Fu.IsValid(runningHunt) and TeamRoam.CanBeAttacked(runningHunt)
+		-- #482: a hunt on Wraith King ends when he turns into his Wraith (he dies when it ends; damage is wasted).
+		if valid and Fu.IsDamageWasted(runningHunt) then
+			require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+				bot:GetUnitName(),
+				"hunt",
+				"running=yes"
+			)
+			valid = false
+		end
 		local exitWhy = RoamRules.HuntExitWhy(
 			valid,
 			valid and GetUnitToUnitDistance(bot, runningHunt) or 0,
@@ -691,6 +812,15 @@ function GetDesireHelper()
 		if attackTarget == nil and isSupport then
 			attackTarget, targetDesire = TeamRoam.SupportFindTarget()
 			prefix = "hunt-support"
+		end
+		-- #482: no hunt on an enemy Wraith King in his Wraith form (disables still go out from the hero's own rules).
+		if attackTarget ~= nil and Fu.IsDamageWasted(attackTarget) then
+			require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+				bot:GetUnitName(),
+				"hunt",
+				"rule=" .. tostring(prefix)
+			)
+			attackTarget = nil
 		end
 		if attackTarget ~= nil then
 			local clampedDesire =
@@ -857,7 +987,8 @@ function ConsiderHelpAlly()
 		ally ~= nil
 		and Fu.GetHP(bot) >= Fu.GetHP(ally)
 		and (not Fu.IsCore(bot) or Fu.IsCore(bot) and (not Fu.IsInLaningPhase() or Fu.IsInRange(bot, ally, 1600)))
-		and not Fu.IsGoingOnSomeone(bot)
+		-- #165 (game 188): stays on in team roam, its own mode (RoamRules.HelpCoreAllowed).
+		and RoamRules.HelpCoreAllowed(Fu.IsGoingOnSomeone(bot), bot:GetActiveMode() == BOT_MODE_TEAM_ROAM)
 		and not (Fu.IsRetreating(bot) and modeDesire > 0.8)
 	then
 		local alliesNearAlly = Fu.GetAlliesNearLoc(ally:GetLocation(), 1200)
@@ -890,6 +1021,10 @@ function OnEnd()
 	itemToPickUp = nil
 end
 function Think()
+	-- The watcher rescue (#111) set this think's desire: walk to the lane front.
+	if require(GetScriptDirectory() .. "/lib/systems/watcher_native").RescueThink(bot) then
+		return
+	end
 	if bot._stuckUnsticking then
 		local enemyHeroes = bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}
 		if #enemyHeroes > 0 and Fu.IsValidHero(enemyHeroes[1]) and Fu.CanBeAttacked(enemyHeroes[1]) then
@@ -971,22 +1106,10 @@ function Think()
 			and Fu.IsValidHero(loneDruid.bear)
 		then
 			if bot.isBear then
-				for _, droppedItem in pairs(GetDroppedItemList()) do
-					if
-						droppedItem
-						and droppedItem.item
-						and droppedItem.owner == loneDruid.hero
-						and not string.find(droppedItem.item:GetName(), "token")
-					then
-						local distance = GetUnitToLocationDistance(bot, droppedItem.location)
-						if distance <= 100 then
-							bot:Action_PickUpItem(droppedItem.item)
-							return
-						elseif distance < 800 then
-							bot:Action_MoveToLocation(droppedItem.location)
-							return
-						end
-					end
+				local handoffDrop, handoffDist = Item.LdHandoff().BearTarget(bot, Fu.GetHP(bot))
+				if handoffDrop ~= nil then
+					Item.LdHandoff().BearFetch(bot, handoffDrop, handoffDist, "team_roam")
+					return
 				end
 				local heroDistance = GetUnitToUnitDistance(bot, loneDruid.hero)
 				if heroDistance > 250 then
@@ -994,11 +1117,7 @@ function Think()
 					return
 				end
 			else
-				local bearDistance = GetUnitToUnitDistance(bot, loneDruid.bear)
-				if bearDistance > 400 then
-					bot:Action_MoveToLocation(loneDruid.bear:GetLocation())
-					return
-				end
+				local itemToDrop = nil
 				for slot = 0, 8 do
 					local item = bot:GetItemInSlot(slot)
 					if
@@ -1006,15 +1125,36 @@ function Think()
 						and bearItemsMap[item:GetName()]
 						and loneDruid.bear:FindItemSlot(item:GetName()) < 0
 					then
-						bot:Action_DropItem(item, loneDruid.bear:GetLocation())
+						itemToDrop = item
+						break
+					end
+				end
+				if itemToDrop ~= nil then
+					if GetUnitToUnitDistance(bot, loneDruid.bear) > 400 then
+						bot:Action_MoveToLocation(loneDruid.bear:GetLocation())
 						return
 					end
+					Item.LdHandoff().NoteDrop(bot, itemToDrop:GetName())
+					bot:Action_DropItem(itemToDrop, loneDruid.bear:GetLocation())
+					return
+				end
+				-- Dropped: step off the item so no pickup of his own takes it back (#341, game 121).
+				local stepOff = Item.LdHandoff().StepOffPoint(bot)
+				if stepOff ~= nil then
+					bot:Action_MoveToLocation(stepOff)
+					return
 				end
 			end
 		end
 	end
 	if hasSpecialUnitTarget then
 		if Fu.IsValid(bot.special_unit_target) then
+			-- A Swarm beetle (#602): the attack order again only after a second while the bot already hits it, and
+			-- the act=hit by=roam line when it is given.
+			if bot._swarmBeetle == bot.special_unit_target then
+				require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").RoamThink(bot, bot._swarmBeetle)
+				return
+			end
 			bot:Action_AttackUnit(bot.special_unit_target, false)
 			return
 		end
@@ -1656,6 +1796,8 @@ function TeamRoam.WillBreakInvisible(unit)
 	end
 	return false
 end
+-- #404: Frostbite blocks our attack only on a non-ancient creep, not on a hero, Roshan or the Tormentor.
+TeamRoam.FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 function TeamRoam.CanBeAttacked(unit)
 	return unit ~= nil
 		and unit:IsAlive()
@@ -1664,7 +1806,7 @@ function TeamRoam.CanBeAttacked(unit)
 		and not unit:IsAttackImmune()
 		and not unit:IsInvulnerable()
 		and not unit:HasModifier("modifier_fountain_glyph")
-		and (unit:GetTeam() == team or not unit:HasModifier("modifier_crystal_maiden_frostbite"))
+		and not TeamRoam.FrostbiteRules.UnitBlocksAttack(unit, team)
 		and (
 			unit:GetTeam() ~= team
 			or unit:GetUnitName() ~= "npc_dota_wraith_king_skeleton_warrior"
@@ -2032,7 +2174,8 @@ function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 			core,
 			1600
 		)))
-		and not Fu.IsGoingOnSomeone(bot)
+		-- #165 (game 188): stays on in team roam, its own mode (RoamRules.HelpCoreAllowed).
+		and RoamRules.HelpCoreAllowed(Fu.IsGoingOnSomeone(bot), bot:GetActiveMode() == BOT_MODE_TEAM_ROAM)
 		and not (Fu.IsRetreating(bot) and modeDesire > 0.8)
 	then
 		local alliesNearCore = Fu.GetAlliesNearLoc(core:GetLocation(), 1200)
@@ -2051,12 +2194,89 @@ function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 					or Fu.IsChasingTarget(enemyHero, core)
 					or core:WasRecentlyDamagedByHero(enemyHero, 2.5)
 				then
+					-- #228: not into a fight the whole enemy group wins (RoamRules.HelpCoreFogSkipWhy).
+					if TeamRoam.HelpCoreFogSkip(core, enemyHero) then
+						return nil, false
+					end
 					return enemyHero, true
 				end
 			end
 		end
 	end
 	return nil, false
+end
+-- #228 (game 237 t=2742-2748): the enemy heroes known near the help's target (in sight, or last seen in the last
+-- RoamRules.HELP_CORE_FOG_SECONDS) against our heroes there. Returns the skip's why, or nil to help. Logs
+-- [SHy-ROAM] help-core-skip why=fog-outnumbered|fog-loses (at most every 3 s per bot).
+function TeamRoam.HelpCoreFogSkip(core, target)
+	local targetLoc = target:GetLocation()
+	local radius = RoamRules.HELP_CORE_FOG_RADIUS
+	local near = #Fu.GetEnemiesNearLoc(targetLoc, radius)
+	local missing = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			local since = seen ~= nil and seen.time_since_seen or nil
+			if
+				since ~= nil
+				and seen.location ~= nil
+				and since > RoamRules.HELP_CORE_VISIBLE_SECONDS
+				and since <= RoamRules.HELP_CORE_FOG_SECONDS
+				and Fu.GetLocationToLocationDistance(seen.location, targetLoc) <= radius
+			then
+				missing = missing + 1
+			end
+		end
+	end
+	if near + missing <= 1 then
+		return nil
+	end
+	local ours, botCounted = 0, false
+	for _, ally in pairs(Fu.GetAlliesNearLoc(targetLoc, RoamRules.HELP_CORE_ALLY_RADIUS)) do
+		if ally == bot then
+			botCounted = true
+			ours = ours + 1
+		elseif ally:GetActiveMode() ~= BOT_MODE_RETREAT then
+			ours = ours + 1
+		end
+	end
+	if not botCounted then
+		ours = ours + 1
+	end
+	-- The fight read (it scans every unit) only where the verdict needs it: one fewer or as many.
+	local foes = near + missing
+	local stronger = nil
+	if ours == foes or ours == foes - 1 then
+		stronger = Fu.WeAreStronger(core, 1600)
+	end
+	local why = RoamRules.HelpCoreFogSkipWhy({ ours = ours, near = near, missing = missing, stronger = stronger })
+	if why ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
+		-- A running help that stops here is not bridged by mode_hold: the bot leaves the fight on this think.
+		roamNoHold = true
+	end
+	if why ~= nil and DotaTime() >= (bot._helpCoreFogLogAt or -99) then
+		bot._helpCoreFogLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROAM] t=%.0f %s help-core-skip why=%s target=%s core=%s ours=%d near=%d missing=%d stronger=%s dist=%.0f inRoam=%s hp=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				(string.gsub(core:GetUnitName(), "npc_dota_hero_", "")),
+				ours,
+				near,
+				missing,
+				tostring(stronger),
+				GetUnitToUnitDistance(bot, target),
+				tostring(bot:GetActiveMode() == BOT_MODE_TEAM_ROAM),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return why
 end
 function TeamRoam.IsModeSuitToHitCreep(unit)
 	local botMode = unit:GetActiveMode()
@@ -2279,6 +2499,8 @@ function ItemOpsDesire()
 						and itemName ~= "item_ward_sentry"
 						and itemName ~= "item_ward_dispenser"
 						and Item.RoshanClaimKind(itemName) == nil
+						-- Lone Druid's hand-off to the bear (#341).
+						and not Item.LdHandoff().LeaveForBear(bot, droppedItem, "item-ops")
 					then
 						itemToPickUp = droppedItem
 					end
@@ -2304,6 +2526,14 @@ function ItemOpsDesire()
 	TrySwapInvItemForMoonshard()
 end
 function ItemOpsThink()
+	-- Picked before the hand-off began (#341): Lone Druid leaves it for the bear.
+	if
+		itemToPickUp ~= nil
+		and not itemToPickUp.item:IsNull()
+		and Item.LdHandoff().LeaveForBear(bot, itemToPickUp, "item-ops")
+	then
+		itemToPickUp = nil
+	end
 	if itemToPickUp ~= nil then
 		if Fu.Item.GetEmptyInventoryAmount(bot) > 0 and not itemToPickUp.item:IsNull() then
 			local itemName = itemToPickUp.item:GetName()

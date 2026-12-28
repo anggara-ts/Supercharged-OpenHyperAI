@@ -1,5 +1,6 @@
 -- Shared bot system (#34, games 067-068): when our team last saw an enemy hero use a spell or item, and whether it
--- can be ready again. Used by bots/heroes/hero_alchemist.lua (escape-ready and disable-risk rules).
+-- can be ready again. Used by bots/heroes/hero_alchemist.lua (escape-ready and disable-risk rules) and
+-- bots/heroes/hero_rubick.lua (#290: each enemy hero's last spell, what Spell Steal would take).
 --
 -- Bot API facts (docs/BOT_API_RUNTIME.md): GetCooldownTimeRemaining() on an enemy hero's ability reads 0 (game 067:
 -- Nyx Assassin's Vendetta read ready 4s and 6s after it was cast), GetCooldown() on an enemy handle gives no value
@@ -248,8 +249,9 @@ function EnemySpells.BuffDuration(name, level)
 	return values[math.min(#values, level)]
 end
 
--- The cooldown to assume: the API's own GetCooldown() when it reads above 0 (it counts cooldown reduction), else
--- the game data. Returns the seconds (or nil) and the source: "api", "data" or "none".
+-- The cooldown to assume: apiCooldown when a caller has one above 0 (it would count cooldown reduction), else the
+-- game data. No caller passes one any more: GetCooldown() on an enemy handle is refused by the engine (#348).
+-- Returns the seconds (or nil) and the source: "api", "data" or "none".
 function EnemySpells.CooldownFor(name, level, apiCooldown)
 	if apiCooldown ~= nil and apiCooldown > 0 then
 		return apiCooldown, "api"
@@ -303,6 +305,24 @@ end
 
 local casts = {} -- casts[heroName][spellName] = { at=, lastObs=, cooldown=, source=, via=, level= }
 local levels = {} -- levels[heroName][spellName] = the level read at the last sighting
+local lastCasts = {} -- lastCasts[heroName] = { spell=, at= }: the last spell (not item) the callback reported
+
+-- #290: the last spell an enemy hero was reported casting (Rubick's Spell Steal takes "the last spell the hero cast"
+-- and "cannot steal item abilities", datafeed hero 86). Every spell, not only the listed ones; items are skipped.
+-- LastCast returns the spell name and when it was cast, or nil when no cast of that hero was reported.
+function EnemySpells.NoteLastCast(heroName, spell, now)
+	if heroName == nil or spell == nil or string.find(spell, "^item_") ~= nil then
+		return
+	end
+	lastCasts[heroName] = { spell = spell, at = now }
+end
+function EnemySpells.LastCast(heroName)
+	local entry = lastCasts[heroName]
+	if entry == nil then
+		return nil
+	end
+	return entry.spell, entry.at
+end
 
 -- The level of `spell` of `heroName` read at the last sighting of that hero (nil: never read).
 function EnemySpells.KnownLevel(heroName, spell)
@@ -449,22 +469,16 @@ local function LogError(observer, where, err)
 	errorLogAt[where] = DotaTime() + 30
 	pcall(print, string.format("[SHy-ENEMYCD] t=%.0f %s error=%s:%s", DotaTime(), observer, where, tostring(err)))
 end
--- GetCooldown() of an enemy's ability or item: no value on an enemy handle in game 068, so nil when it errors.
-local function SafeCooldown(handle)
-	local ok, cooldown = pcall(function()
-		return handle:GetCooldown()
-	end)
-	return ok and cooldown or nil
-end
-
--- The level and GetCooldown() of a listed ability or item of the hero (items count as level 1), or nil when the hero
--- does not have it (not learned: level 0).
+-- The level of a listed ability or item of the hero (items count as level 1), or nil when the hero does not have it
+-- (not learned: level 0). GetCooldown() is not asked: on an enemy handle it never gave a value (game 068) and the
+-- engine refuses it with "'CDOTABaseAbility_BotScript::GetCooldown' called on an ability that is not a teammate!"
+-- (game 107, #348), so the cooldown comes from the game data (EnemySpells.CooldownFor).
 local function SpellOf(hero, spell)
 	if string.sub(spell, 1, 5) == "item_" then
 		for slot = 0, 5 do
 			local item = hero:GetItemInSlot(slot)
 			if item ~= nil and not item:IsNull() and item:GetName() == spell then
-				return 1, SafeCooldown(item)
+				return 1
 			end
 		end
 		return nil
@@ -473,7 +487,7 @@ local function SpellOf(hero, spell)
 	if ability == nil or ability:IsNull() then
 		return nil
 	end
-	return ability:GetLevel(), SafeCooldown(ability)
+	return ability:GetLevel()
 end
 
 -- The modifier's time left on the hero, or nil when it does not read (GetModifierByName gives the index).
@@ -493,11 +507,20 @@ end
 
 -- level / apiCooldown: read by the caller, else read from the hero now. castAt / remaining: from the modifier's time
 -- left (via=modifier).
+-- True when the unit is in our vision. #348: GetLevel() on the ability of an enemy we can't see is refused
+-- ("'CDOTABaseAbility_BotScript::GetLevel' called on an ability that cannot be seen!", in-game console only) and
+-- reads -1, so the level then comes from the last sighting (EnemySpells.KnownLevel).
+local function CanSee(unit)
+	local ok, seen = pcall(function()
+		return unit:CanBeSeen()
+	end)
+	return ok and seen == true
+end
 local function RecordAndLog(observer, hero, heroName, spell, via, now, level, apiCooldown, castAt, remaining)
-	if level == nil and hero ~= nil then
-		local okSpell, readLevel, readCooldown = pcall(SpellOf, hero, spell)
+	if level == nil and hero ~= nil and CanSee(hero) then
+		local okSpell, readLevel = pcall(SpellOf, hero, spell)
 		if okSpell then
-			level, apiCooldown = readLevel, readCooldown
+			level = readLevel
 		end
 	end
 	if EnemySpells.Record(heroName, spell, now, level, apiCooldown, via, castAt) then
@@ -524,7 +547,7 @@ local observeAt = -999
 
 -- For the tests: forget every cast, level and sample.
 function EnemySpells.Reset()
-	casts, levels, levelReadAt, hpSamples, observeAt = {}, {}, {}, {}, -999
+	casts, levels, levelReadAt, hpSamples, observeAt, lastCasts = {}, {}, {}, {}, -999, {}
 end
 
 -- #34, game 068 t=2899: an engage brew started on Clinkz at 9% while Ember Spirit and Vengeful Spirit were killing
@@ -595,23 +618,12 @@ function EnemySpells.Observe(observer, enemies)
 				if hero:HasModifier(modifier) then
 					-- Only the hero's own spell or item: Moonlight Shadow covers all of Mirana's allies, a Glimmer Cape
 					-- may come from a teammate.
-					local level, apiCooldown = SpellOf(hero, spell)
+					local level = SpellOf(hero, spell)
 					if level ~= nil and level > 0 then
 						local remaining = ModifierRemaining(hero, modifier)
 						local castAt =
 							EnemySpells.CastTimeFromRemaining(now, EnemySpells.BuffDuration(spell, level), remaining)
-						RecordAndLog(
-							observer,
-							hero,
-							heroName,
-							spell,
-							"modifier",
-							now,
-							level,
-							apiCooldown,
-							castAt,
-							remaining
-						)
+						RecordAndLog(observer, hero, heroName, spell, "modifier", now, level, nil, castAt, remaining)
 					end
 				end
 			end
@@ -632,11 +644,14 @@ end
 -- vision) with the keys ability, channel_start, location, player_id, unit; the ability handle's GetLevel() often
 -- reads -1 (the level read at the hero's last sighting is used then, EnemySpells.Record). Lines:
 --   [SHy-ENEMYCD] t= cast-probe installed=yes|no error=
---   [SHy-ENEMYCD] t= cast-callback n= enemyN= arg=<type> keys=<fields> caster= spell= team=ally|enemy|unknown
+--   [SHy-ENEMYCD] t= cast-callback n= enemyN= arg=<type> keys=<fields> caster= spell= team=ally|enemy|unknown|team<N>
 --                                    the first 5 calls, and the first 5 calls for an enemy caster (team=unknown: the
---                                    caster's team could not be read)
+--                                    caster's team could not be read; team<N>: only a listener installed the callback,
+--                                    so no side is "ours" and nothing is recorded)
 -- An enemy hero's cast of a spell in COOLDOWNS or in the caller's `interest` name set is recorded with via=callback.
+-- Listeners (EnemySpells.AddCastListener) get every cast of either team, before that filter.
 local probeInstalled = false
+local castListeners = {}
 local callbackCount = 0
 local enemyCallbackCount = 0
 local probeInterest = {}
@@ -676,7 +691,24 @@ local function OnCast(info)
 		local okName, name = pcall(GetSelectedHeroName, playerId)
 		heroName = okName and name or heroName
 	end
-	local enemy = casterTeam ~= nil and casterTeam ~= probeTeam
+	-- No probeTeam: only listeners installed the callback (no Alchemist), so nothing is recorded as an enemy cast.
+	local enemy = casterTeam ~= nil and probeTeam ~= nil and casterTeam ~= probeTeam
+	if #castListeners > 0 and spell ~= nil then
+		local cast = {
+			spell = spell,
+			caster = caster,
+			heroName = heroName,
+			team = casterTeam,
+			ability = ability,
+			location = type(info) == "table" and info.location or nil,
+		}
+		for _, listener in ipairs(castListeners) do
+			local okListener, errListener = pcall(listener, cast)
+			if not okListener then
+				LogError("callback", "cast-listener", errListener)
+			end
+		end
+	end
 	if enemy then
 		enemyCallbackCount = enemyCallbackCount + 1
 	end
@@ -699,36 +731,38 @@ local function OnCast(info)
 				table.concat(keys, ","),
 				tostring(heroName),
 				tostring(spell),
-				casterTeam == nil and "unknown" or enemy and "enemy" or "ally"
+				casterTeam == nil and "unknown"
+					or probeTeam == nil and ("team" .. tostring(casterTeam))
+					or enemy and "enemy"
+					or "ally"
 			)
 		)
+	end
+	if enemy and spell ~= nil and heroName ~= nil and string.find(heroName, "^npc_dota_hero_") ~= nil then
+		EnemySpells.NoteLastCast(heroName, spell, DotaTime())
 	end
 	if enemy and spell ~= nil and heroName ~= nil and (EnemySpells.COOLDOWNS[spell] ~= nil or probeInterest[spell]) then
 		local isHero = string.find(heroName, "^npc_dota_hero_") ~= nil
 		if isHero then
-			local level, apiCooldown = nil, nil
-			if ability ~= nil and type(ability) ~= "string" then
+			local level = nil
+			-- A cast from the fog: no level read (CanSee), the last sighting's level is used.
+			if ability ~= nil and type(ability) ~= "string" and caster ~= nil and CanSee(caster) then
 				local okLevel, readLevel = pcall(function()
 					return ability:GetLevel()
 				end)
 				level = okLevel and readLevel or nil
-				apiCooldown = SafeCooldown(ability)
 			end
-			RecordAndLog("callback", caster, heroName, spell, "callback", DotaTime(), level, apiCooldown)
+			RecordAndLog("callback", caster, heroName, spell, "callback", DotaTime(), level, nil)
 		end
 	end
 end
-function EnemySpells.InstallCastProbe(interest)
-	for name in pairs(interest or {}) do
-		probeInterest[name] = true
-	end
+local function InstallCallback()
 	if probeInstalled then
 		return
 	end
 	probeInstalled = true
 	local ok, err = false, "no-function"
 	if type(InstallCastCallback) == "function" then
-		probeTeam = GetTeam()
 		ok, err = pcall(InstallCastCallback, -1, function(info)
 			local okCast, errCast = pcall(OnCast, info)
 			if not okCast then
@@ -745,6 +779,24 @@ function EnemySpells.InstallCastProbe(interest)
 			ok and "-" or tostring(err)
 		)
 	)
+end
+function EnemySpells.InstallCastProbe(interest)
+	for name in pairs(interest or {}) do
+		probeInterest[name] = true
+	end
+	-- Our team is the first recorder's (Alchemist's), never a listener's: the callback may already be in.
+	if probeTeam == nil then
+		probeTeam = GetTeam()
+	end
+	InstallCallback()
+end
+
+-- Another system that wants every cast (both teams) adds a listener: fn({ spell, caster, heroName, team, ability,
+-- location }), `team` the caster's team or nil. It shares the one cast callback (installed here if not yet), so
+-- callers never install a second one (planted_trees.lua, #7).
+function EnemySpells.AddCastListener(fn)
+	castListeners[#castListeners + 1] = fn
+	InstallCallback()
 end
 
 return EnemySpells

@@ -1,13 +1,21 @@
 -- Team-wide kill advantage for push and Roshan.
 -- A dead enemy raises both. An early return to the fountain (buyback) drops push.
 local KillWindow = {}
+local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 
 local enemies = {}
+-- Our own heroes' deaths teach the respawn time per level (PushRules.RespawnEstimate): learned[level] = seconds.
+local own = {}
+local learned = {}
+local DEFAULT_RESPAWN = 30
 local pushLockUntil = -999
 local pushLogged = {}
 local roshLogged = {}
 local heldLogged = {}
 local LOCK_SECONDS = 20
+local KillWindowRules = require(GetScriptDirectory() .. "/lib/systems/kill_window_rules")
+-- Reincarnation reads per enemy player ID (KillWindow.CountedAlive, #405).
+local reincarnation = {}
 
 local function Now()
 	return DotaTime()
@@ -101,48 +109,248 @@ local function FindEnemy(pid)
 	return nil
 end
 
-local function RespawnOf(pid)
+local function OwnAverageLevel()
+	local sum, count = 0, 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member.GetLevel ~= nil then
+			sum = sum + member:GetLevel()
+			count = count + 1
+		end
+	end
+	return count > 0 and sum / count or nil
+end
+
+-- Enemy level: GetHeroLevel(pid) (a global; unverified for enemy player IDs), else the level last seen on its
+-- handle, else our average level.
+local function EnemyLevel(pid, slot)
+	local ok, level = pcall(GetHeroLevel, pid)
+	if ok and type(level) == "number" and level >= 1 then
+		return math.floor(level), "api"
+	end
+	if slot ~= nil and slot.level ~= nil then
+		return slot.level, "seen"
+	end
+	local average = OwnAverageLevel()
+	if average ~= nil then
+		return math.floor(average + 0.5), "ours"
+	end
+	return nil, "none"
+end
+
+-- Returns seconds, known (the API answered), source text for the log.
+local function RespawnOf(pid, slot)
 	local hero = FindEnemy(pid)
 	if hero ~= nil and hero.GetRespawnTime ~= nil then
 		local ok, respawnTime = pcall(function()
 			return hero:GetRespawnTime()
 		end)
-		if ok and type(respawnTime) == "number" and respawnTime > 5 and respawnTime < 140 then
-			return respawnTime, true
+		if ok and type(respawnTime) == "number" and respawnTime > 5 and respawnTime < 200 then
+			return respawnTime, true, "api"
 		end
 	end
-	return 30, false
+	local level, levelFrom = EnemyLevel(pid, slot)
+	local seconds, source, usedLevel = PushRules.RespawnEstimate(learned, level, DEFAULT_RESPAWN)
+	if source == "learned" then
+		return seconds,
+			false,
+			string.format("learned(lvl=%s/%s from=%s)", tostring(level), levelFrom, tostring(usedLevel))
+	end
+	return seconds, false, string.format("default(lvl=%s/%s)", tostring(level), levelFrom)
+end
+
+local function OwnHero(pid)
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member.GetPlayerID ~= nil and member:GetPlayerID() == pid then
+			return member
+		end
+	end
+	return nil
 end
 
 local function Print(line)
 	pcall(print, line)
 end
 
+-- Does a visible enemy hold the Aegis? Unverified for enemy heroes: the modifier name is not in the game files we
+-- have (a hidden modifier has no tooltip), and an enemy's items may not read (docs/BOT_API_RUNTIME.md). Both are
+-- tried; the aegis-seen line names the read that answered (src=modifier|item), so a game settles it.
+local function AegisRead(hero)
+	local okModifier, hasModifier = pcall(function()
+		return hero:HasModifier("modifier_item_aegis")
+	end)
+	if okModifier and hasModifier == true then
+		return true, "modifier"
+	end
+	local okItem, slot = pcall(function()
+		return hero:FindItemSlot("item_aegis")
+	end)
+	if okItem and type(slot) == "number" and slot >= 0 then
+		return true, "item"
+	end
+	return false, nil
+end
+
+-- IsHeroAlive through the reincarnation hold (KillWindowRules.Step, #405 game 138 74:00): an enemy last seen with the
+-- Aegis, or a Wraith King whose Reincarnation is not known to be on cooldown, still counts alive for the delay after
+-- he falls. Returns the alive value TickRaw counts, and the time he fell when a held death has just run out (the death
+-- then counts from that time). Lines are queued and printed by the logging bot, so none is lost to another bot's tick.
+function KillWindow.CountedAlive(pid, apiAlive, now)
+	local state = reincarnation[pid]
+	if state == nil then
+		local name = HeroName(pid)
+		state = { name = name, wraithKing = name == "skeleton_king", lines = {} }
+		reincarnation[pid] = state
+	end
+	if apiAlive and now >= (state.scanAt or -999) then
+		state.scanAt = now + KillWindowRules.SCAN_EVERY
+		local hero = FindEnemy(pid)
+		-- Only a hero we see: an unseen handle answers placeholders (docs/BOT_API_RUNTIME.md, "Calls the engine refuses").
+		local okSeen, seen = pcall(function()
+			return hero ~= nil and hero:IsAlive() and hero:CanBeSeen()
+		end)
+		if okSeen and seen == true then
+			local hasAegis, source = AegisRead(hero)
+			local okLevel, level = pcall(function()
+				return hero:GetLevel()
+			end)
+			if KillWindowRules.NoteSighting(state, now, hasAegis, okLevel and level or nil) and hasAegis then
+				state.lines[#state.lines + 1] =
+					string.format("[SHy-FIGHT] t=%.0f %s aegis-seen %s src=%s", now, TeamLabel(), state.name, source)
+			end
+		end
+	end
+	local alive, event, downFor = KillWindowRules.Step(state, now, apiAlive, state.wraithKing)
+	local heldDownAt = nil
+	if event == "hold" then
+		state.lines[#state.lines + 1] = string.format(
+			"[SHy-FIGHT] t=%.0f %s death %s aegis-pending=yes via=%s hold=%.1fs counted=no",
+			now,
+			TeamLabel(),
+			state.name,
+			state.holdVia,
+			state.holdUntil - now
+		)
+	elseif event == "back" then
+		-- The line the alive-again check prints for an Aegis it did not foresee, plus held=yes.
+		state.lines[#state.lines + 1] = string.format(
+			"[SHy-FIGHT] t=%.0f %s %s %s deadFor=%.0fs push stays held=yes",
+			now,
+			TeamLabel(),
+			state.holdVia == "wk" and "reincarnation" or "aegis",
+			state.name,
+			downFor or 0
+		)
+	elseif event == "expired" then
+		heldDownAt = state.downAt
+		state.lines[#state.lines + 1] = string.format(
+			"[SHy-FIGHT] t=%.0f %s death-held %s via=%s heldFor=%.1fs counted=yes",
+			now,
+			TeamLabel(),
+			state.name,
+			state.holdVia or "?",
+			downFor or 0
+		)
+	end
+	if #state.lines > 0 and ShouldLog() then
+		for _, line in ipairs(state.lines) do
+			Print(line)
+		end
+		state.lines = {}
+	end
+	return alive, heldDownAt
+end
+
 local function Empty()
 	return { fresh = 0, buyback = false, lockLeft = 0, names = "" }
 end
 
+-- Own deaths: the respawn time GetRespawnTime() gives at the death, and the time it really took (logged at the
+-- respawn, so a game shows whether the API value is the full timer).
+local function TickOwn(now)
+	for _, pid in pairs(GetTeamPlayers(GetTeam())) do
+		local alive = IsHeroAlive(pid)
+		local slot = own[pid]
+		if slot == nil then
+			own[pid] = { alive = alive }
+		elseif slot.alive and not alive then
+			local hero = OwnHero(pid)
+			slot.alive = false
+			slot.deathAt = now
+			slot.level = hero ~= nil and hero:GetLevel() or nil
+			slot.api = nil
+			if hero ~= nil and hero.GetRespawnTime ~= nil then
+				local ok, value = pcall(function()
+					return hero:GetRespawnTime()
+				end)
+				if ok and type(value) == "number" and value > 3 and value < 200 then
+					slot.api = value
+					if slot.level ~= nil then
+						learned[slot.level] = value
+					end
+				end
+			end
+		elseif not slot.alive and alive then
+			slot.alive = true
+			local observed = slot.deathAt ~= nil and now - slot.deathAt or nil
+			-- No API value: the observed time teaches, unless it was a buyback or Aegis (well under the timer).
+			if slot.api == nil and slot.level ~= nil and observed ~= nil and observed >= 8 then
+				local before = learned[slot.level]
+				if before == nil or observed >= before * 0.8 then
+					learned[slot.level] = observed
+				end
+			end
+			if ShouldLog() and observed ~= nil then
+				Print(
+					string.format(
+						"[SHy-FIGHT] t=%.0f %s own-respawn %s lvl=%s api=%s observed=%.0f",
+						now,
+						TeamLabel(),
+						HeroName(pid),
+						tostring(slot.level),
+						slot.api ~= nil and string.format("%.0f", slot.api) or "-",
+						observed
+					)
+				)
+			end
+		end
+	end
+end
+
 local function TickRaw()
 	local now = Now()
+	pcall(TickOwn, now)
 	local enemyTeam = GetOpposingTeam()
 	local fountain = Fountain(enemyTeam)
 	local fresh = 0
 	local names = {}
 	for _, pid in pairs(GetTeamPlayers(enemyTeam)) do
 		local alive = IsHeroAlive(pid)
+		local heldDownAt
+		alive, heldDownAt = KillWindow.CountedAlive(pid, alive, now)
 		local slot = enemies[pid]
 		if slot == nil then
-			enemies[pid] = { alive = alive, name = HeroName(pid) }
+			enemies[pid] = { alive = alive, name = HeroName(pid), team = enemyTeam }
 		else
 			if slot.name == nil then
 				slot.name = HeroName(pid)
 			end
+			if slot.alive and alive and now >= (slot.levelAt or -999) then
+				-- Level last seen on its handle (EnemyLevel fallback), every 5s.
+				slot.levelAt = now + 5
+				local hero = FindEnemy(pid)
+				if hero ~= nil and hero.GetLevel ~= nil then
+					slot.level = hero:GetLevel()
+				end
+			end
 			if slot.alive and not alive then
 				local seen = LastSeen(pid)
-				local respawnFor, known = RespawnOf(pid)
+				local respawnFor, known, source = RespawnOf(pid, slot)
 				slot.alive = false
 				slot.deathAt = now
 				slot.respawnFor = respawnFor
+				-- API value only: an estimate that runs long would read the real respawn as a buyback (push down 20s).
 				slot.respawnKnown = known
 				slot.deathLoc = seen and seen.location or nil
 				slot.pending = false
@@ -150,12 +358,13 @@ local function TickRaw()
 				if ShouldLog() then
 					Print(
 						string.format(
-							"[SHy-FIGHT] t=%.0f %s death %s respawn=%.0fs known=%s push+rosh up",
+							"[SHy-FIGHT] t=%.0f %s death %s respawn=%.0fs known=%s src=%s push+rosh up",
 							now,
 							TeamLabel(),
 							slot.name,
 							respawnFor,
-							tostring(known)
+							tostring(known),
+							source
 						)
 					)
 				end
@@ -214,6 +423,10 @@ local function TickRaw()
 			elseif slot.pending and slot.backAt ~= nil and now > slot.backAt + 8 then
 				slot.pending = false
 			end
+			-- A held death that ran out counts from when he fell, not from the end of the hold.
+			if heldDownAt ~= nil and not slot.alive and slot.deathAt == now then
+				slot.deathAt = heldDownAt
+			end
 			if not slot.alive and slot.deathAt ~= nil and now < slot.deathAt + (slot.respawnFor or 30) then
 				fresh = fresh + 1
 				names[#names + 1] = slot.name
@@ -227,6 +440,55 @@ local function TickRaw()
 		lockLeft = buyback and (pushLockUntil - now) or 0,
 		names = table.concat(names, ","),
 	}
+end
+
+-- Dead enemies for the advantage window (PushRules.Advantage): dead with more than 5s of respawn left, dead with
+-- 20s+ left, the shortest respawn left (nil when none is dead) and their names.
+function KillWindow.DeadCounts()
+	local now = Now()
+	local enemyTeam = GetOpposingTeam()
+	local dead, deadLong, minLeft = 0, 0, nil
+	local names = {}
+	-- Only this team's enemies (both teams' bots may share this module).
+	for _, slot in pairs(enemies) do
+		if slot.team == enemyTeam and not slot.alive and slot.deathAt ~= nil then
+			local rest = slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now
+			if rest > 5 then
+				dead = dead + 1
+				names[#names + 1] = slot.name or "?"
+				if rest >= 20 then
+					deadLong = deadLong + 1
+				end
+				if minLeft == nil or rest < minLeft then
+					minLeft = rest
+				end
+			end
+		end
+	end
+	return dead, deadLong, minLeft, table.concat(names, ",")
+end
+-- Seconds until fewer than `n` enemies are dead (the n-th longest respawn left, counting those with more than 5s left
+-- as DeadCounts does), or nil when fewer than `n` are dead. A dead window's time (push.lua Push.DeadHgRead, game 122
+-- fix): with 7 / 40 / 40s left the team is still two up for 40s, not 7.
+function KillWindow.NthLongestLeft(n)
+	local now = Now()
+	local enemyTeam = GetOpposingTeam()
+	local rests = {}
+	for _, slot in pairs(enemies) do
+		if slot.team == enemyTeam and not slot.alive and slot.deathAt ~= nil then
+			local rest = slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now
+			if rest > 5 then
+				rests[#rests + 1] = rest
+			end
+		end
+	end
+	if #rests < n then
+		return nil
+	end
+	table.sort(rests, function(a, b)
+		return a > b
+	end)
+	return rests[n]
 end
 
 -- Seconds until the first dead enemy respawns, or nil when none is dead.

@@ -170,9 +170,14 @@ local function installTargeting(Fu)
 			attackRange = 350
 		end
 		local weakestHero = Fu.GetAttackableWeakestUnit(bot, attackRange, true, true)
+		-- #482: off an enemy Wraith (damage wasted); the weakest pick skips him (Fu.CannotBeKilled).
 		if
 			Fu.IsValidHero(weakestHero)
-			and (GetUnitToUnitDistance(target, bot) > attackRange or Fu.HasForbiddenModifier(target))
+			and (
+				GetUnitToUnitDistance(target, bot) > attackRange
+				or Fu.HasForbiddenModifier(target)
+				or Fu.IsDamageWasted(target)
+			)
 		then
 			bot:SetTarget(weakestHero)
 			return

@@ -48,7 +48,7 @@ end
 local sUtilityList = { "item_heavens_halberd", "item_nullifier" }
 local sUtility = sUtilityList[RandomInt(1, #sUtilityList)]
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 49,031 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 27,062 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -56,20 +56,18 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_faerie_fire",
 	"item_magic_wand",
 	"item_null_talisman",
-	"item_bracer",
 	"item_power_treads",
+	"item_maelstrom",
 	"item_mjollnir",
-	"item_dragon_lance",
 	"item_black_king_bar",
-	"item_hydras_breath",
 	"item_greater_crit",
+	"item_satanic",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_diffusal_blade",
 	"item_moon_shard",
-	"item_swift_blink",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 88,453 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 54,186 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -84,12 +82,12 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_lesser_crit",
 	"item_mjollnir",
 	"item_greater_crit",
-	"item_aghanims_shard",
 	"item_diffusal_blade",
+	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 33,229 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 21,778 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -101,18 +99,15 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_power_treads",
 	"item_maelstrom",
 	"item_blink",
-	"item_mjollnir",
 	"item_black_king_bar",
 	"item_greater_crit",
 	sUtility,
-	"item_travel_boots",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots_2",
 }
 -- Support builds: Dotabuff 7-day meta has Windranger most often at support-off (pos 4).
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 107,212 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 78,375 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -120,19 +115,20 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_circlet",
 	"item_faerie_fire",
 	"item_magic_wand",
-	"item_arcane_boots",
+	"item_power_treads",
 	"item_maelstrom",
 	"item_blink",
-	"item_aghanims_shard",
+	"item_lesser_crit",
 	"item_black_king_bar",
-	"item_diffusal_blade",
+	"item_greater_crit",
 	"item_essence_distiller",
 	"item_mjollnir",
+	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
 -- One pair of boots in this build (user rule; tools/boots-check.js).
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 44,089 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 33,408 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -146,7 +142,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_aghanims_shard",
 	"item_black_king_bar",
 	"item_diffusal_blade",
-	"item_greater_crit",
+	"item_essence_distiller",
 	"item_mjollnir",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
@@ -661,7 +657,7 @@ function X.ConsiderFocusFire()
 			and Fu.IsInRange(bot, botTarget, 500)
 			and Fu.GetHP(botTarget) > 0.25
 			and isAttacking
-			and not botTarget:HasModifier("modifier_roshan_spell_block")
+			and not Fu.IsSpellBlockUp(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end

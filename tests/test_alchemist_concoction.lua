@@ -685,19 +685,17 @@ T.test("alchemist: Skeleton Walk blocks a brew only once it was seen used and it
 	X.SkillsComplement()
 	T.eq(state.brewing, true, "seen 10s ago: on cooldown, the brew starts")
 	T.ok(printedLine("concoction start why=kill .* escape=clinkz_wind_walk:cooldown"), "start line")
-	-- A cooldown the API does read (above 0) is on cooldown whatever was seen.
+	T.ok((state.bot._noTpUntil or -1) > Stub.time, "no Town Portal while brewing")
+	-- #348: the enemy handle's cooldown is not asked (the engine refuses it and it reads 0): a stub cooldown of 12 does not
+	-- count, the record does (seen 100s ago, cooldown 24: ready, no kill brew).
 	X = load()
 	state = startBrew(X, 1400, true)
 	local walk = giveSpell(state.enemy, 5, "clinkz_wind_walk")
 	walk.cooldown = 12
 	enemySpells().Record(state.enemy:GetUnitName(), "clinkz_wind_walk", 1300, 1, nil, "modifier")
 	X.SkillsComplement()
-	T.eq(state.brewing, true, "read on cooldown: the brew starts")
-	T.ok(
-		printedLine("enemy%-spell%-cd hero=npc_dota_hero_%S+ spell=clinkz_wind_walk cd=12.0 level=1 item=false"),
-		"cooldown read logged"
-	)
-	T.ok((state.bot._noTpUntil or -1) > Stub.time, "no Town Portal while brewing")
+	T.eq(state.brewing, false, "the API cooldown is not read: the record says ready")
+	T.ok(not printedLine("enemy%-spell%-cd hero=npc_dota_hero_%S+ spell=clinkz_wind_walk cd=12.0"), "no cooldown read")
 end)
 
 T.test("enemy spells: state from a seen use and the game-data cooldown", function()
@@ -1382,4 +1380,17 @@ T.test("alchemist: a real hero in range takes the brew before a nearer illusion"
 	T.ok(#state.orders >= 1, "thrown")
 	T.eq(state.orders[1].target, realHero, "at the real hero, not the illusion at 300")
 	T.eq(printedLine("illusion=true"), nil, "no throw at an illusion")
+end)
+
+T.test("enemy spells: never asks GetCooldown() of an enemy's ability or item (#348)", function()
+	-- Game 107: the engine refuses it ("called on an ability that is not a teammate!"); the cooldown comes from the
+	-- game data.
+	local src = T.read("bots/lib/systems/enemy_spell_tracker.lua")
+	T.eq(string.find(src, ":GetCooldown%("), nil, "no :GetCooldown( call")
+	T.eq(string.find(src, "%.GetCooldown[,%)]"), nil, "nor a pcall(x.GetCooldown, x)")
+	Stub.reset({ hero = "npc_dota_hero_alchemist" })
+	local E = enemySpells()
+	local cooldown, source = E.CooldownFor("clinkz_wind_walk", 2, nil)
+	T.eq(cooldown, 21, "the data")
+	T.eq(source, "data", "source data")
 end)

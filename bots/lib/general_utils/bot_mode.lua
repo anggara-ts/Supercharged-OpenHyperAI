@@ -32,10 +32,13 @@ local function installBotMode(Fu)
 			return false
 		end
 		local mode = unit:GetActiveMode()
+		-- A defender that covers an ally from its waiting spot (hold_cover.lua, #294) goes on that enemy hero too.
+		local cover = unit._holdCover
 		return mode == BOT_MODE_ROAM
 			or mode == BOT_MODE_TEAM_ROAM
 			or mode == BOT_MODE_ATTACK
 			or mode == BOT_MODE_DEFEND_ALLY
+			or cover ~= nil and DotaTime() < cover.untilAt and Fu.IsDefending(unit)
 	end
 	function Fu.IsDefending(unit)
 		if not Fu.IsUnitValid(unit) then
@@ -52,6 +55,21 @@ local function installBotMode(Fu)
 		end
 		local mode = unit:GetActiveMode()
 		return mode == BOT_MODE_PUSH_TOWER_TOP or mode == BOT_MODE_PUSH_TOWER_MID or mode == BOT_MODE_PUSH_TOWER_BOT
+	end
+	-- The lane of a push or defend mode (LANE_TOP / LANE_MID / LANE_BOT), nil for any other mode. Global
+	-- movement while pushing or defending goes to this lane, not to GetAssignedLane() (game 062, 41:09:
+	-- Nature's Prophet in push mid teleported to his assigned top lane).
+	function Fu.GetModeLane(mode)
+		if mode == BOT_MODE_PUSH_TOWER_TOP or mode == BOT_MODE_DEFEND_TOWER_TOP then
+			return LANE_TOP
+		end
+		if mode == BOT_MODE_PUSH_TOWER_MID or mode == BOT_MODE_DEFEND_TOWER_MID then
+			return LANE_MID
+		end
+		if mode == BOT_MODE_PUSH_TOWER_BOT or mode == BOT_MODE_DEFEND_TOWER_BOT then
+			return LANE_BOT
+		end
+		return nil
 	end
 	function Fu.IsLaning(unit)
 		if not Fu.IsUnitValid(unit) then
@@ -80,8 +98,26 @@ local function installBotMode(Fu)
 		local roshanHpRatio = 1
 		if Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen() then
 			roshanHpRatio = Fu.GetHP(roshanHandle)
+		else
+			-- Out of sight (the hero stepped out of the pit): his HP as the team last saw it within 10s (the Roshan
+			-- mode's RoshanHpSeen keeps it). It read 1 here, so a hero who stepped out at 19-34% Roshan HP was sent out
+			-- of the fight as if Roshan were full (#12, game 088: t=1348 Lion, t=1725 Winter Wyvern `rosh-leave why=fight`).
+			local seenHp = Fu.Utils.GameStates and Fu.Utils.GameStates.roshSeenHp
+			local seen = seenHp and seenHp[unit:GetTeam()]
+			if seen ~= nil and DotaTime() - (seen.at or -999) <= 10 and Fu.IsRoshanAlive() then
+				roshanHpRatio = seen.ratio or 1
+			end
 		end
+		unit._roshLeaveRoshHp = roshanHpRatio
 		if roshanHpRatio <= 0.5 then
+			unit._roshHoldOut = false
+			return false
+		end
+		-- A hurt hitter rotates out of Roshan's hits and stays in a short take with no enemy hero near, instead of
+		-- leaving it (#404, game 132: Muerta, Techies and Lina left at ~40% HP with Roshan at 82-57%, and Dire took
+		-- the Aegis). Logs [SHy-ROSH] rosh-rotate / rosh-leave ttk= foes=.
+		local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+		if RoshanRotate.Stay(Fu, unit, hpRatio, roshanHpRatio, roshanHandle) then
 			unit._roshHoldOut = false
 			return false
 		end

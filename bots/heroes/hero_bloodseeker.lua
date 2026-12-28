@@ -4,6 +4,8 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastRules = require(GetScriptDirectory() .. "/lib/systems/hero_cast_rules")
+local BloodRite = require(GetScriptDirectory() .. "/lib/systems/blood_rite")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -35,13 +37,13 @@ if sRole == "pos_3" then
 end
 local sUtility = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 41,346 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 32,601 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
-	"item_branches",
+	"item_double_branches",
 	"item_circlet",
-	"item_magic_stick",
+	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_phase_boots",
@@ -50,12 +52,13 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_black_king_bar",
 	"item_basher",
 	"item_aghanims_shard",
-	"item_butterfly",
+	"item_ultimate_scepter",
 	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
+	"item_blade_mail",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 11,964 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 9,329 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -69,73 +72,54 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_mjollnir",
 	"item_black_king_bar",
 	"item_basher",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
+	"item_aghanims_shard",
 	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
+	"item_butterfly",
 	"item_moon_shard",
-	"item_skadi",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 9,596 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 8,023 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_double_branches",
 	"item_circlet",
+	"item_slippers",
 	"item_wraith_band",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blade_mail",
 	"item_black_king_bar",
+	sUtility,
 	"item_basher",
 	"item_ultimate_scepter",
-	sUtility,
 	"item_aghanims_shard",
 	"item_abyssal_blade",
-	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_monkey_king_bar",
+	"item_butterfly",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 1,748 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,451 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_branches",
-	"item_magic_stick",
 	"item_quelling_blade",
-	"item_circlet",
+	"item_magic_stick",
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_blade_mail",
 	"item_ultimate_scepter",
-	"item_basher",
-	"item_black_king_bar",
 	sUtility,
 	"item_ultimate_scepter_2",
-	"item_rod_of_atos",
-	"item_aghanims_shard",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 1,114 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_branches",
-	"item_quelling_blade",
-	"item_circlet",
-	"item_magic_stick",
-	"item_magic_wand",
-	"item_phase_boots",
-	"item_maelstrom",
-	"item_basher",
-	"item_black_king_bar",
-	sUtility,
-	"item_aghanims_shard",
 	"item_abyssal_blade",
+	"item_rod_of_atos",
 	"item_butterfly",
+	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_ultimate_scepter_2",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 914 matches, built from pos 4 (1,451) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_power_treads", "item_quelling_blade", "item_abyssal_blade", "item_magic_wand" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
@@ -151,26 +135,19 @@ end
 local bloodrageAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "sAbilityList[1]", "bloodseeker")
 local bloodRiteAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "bloodseeker")
 local ruptureAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "bloodseeker")
-local thirstAbility = SafeAbility(bot:GetAbilityByName("bloodseeker_thirst"), "bloodseeker_thirst", "bloodseeker")
 local bloodrageDesire = 0
-local bloodRiteDesire, bloodRiteLocation = 0
+local bloodRiteDesire, bloodRiteLocation, bloodRiteFacts = 0
 local ruptureDesire, ruptureTarget = 0
-local thirstDesire
 local botTarget
 local isAttacking
 function X.SkillsComplement()
+	BloodRite.Watch(bot, bloodRiteAbility)
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end
 	isAttacking = Fu.IsAttacking(bot)
 	local context = AbilityContext.Build(bot)
 	botTarget = context.target
-	thirstDesire = X.ConsiderThirst()
-	if thirstDesire > 0 then
-		Fu.SetQueuePtToINT(bot, false)
-		bot:ActionQueue_UseAbility(thirstAbility)
-		return
-	end
 	ruptureDesire, ruptureTarget = X.ConsiderR()
 	if ruptureDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
@@ -183,25 +160,15 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbility(bloodrageAbility)
 		return
 	end
-	bloodRiteDesire, bloodRiteLocation = X.ConsiderW()
+	bloodRiteDesire, bloodRiteLocation, bloodRiteFacts = X.ConsiderW()
 	if bloodRiteDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbilityOnLocation(bloodRiteAbility, bloodRiteLocation)
+		if bloodRiteFacts ~= nil then
+			BloodRite.Ordered(bot, bloodRiteLocation, bloodRiteFacts)
+		end
 		return
 	end
-end
-function X.ConsiderThirst()
-	if not Fu.CanCastAbility(thirstAbility) then
-		return BOT_MODE_NONE
-	end
-	if Fu.IsGoingOnSomeone(bot) then
-		if Fu.IsValidHero(botTarget) and Fu.CanCastOnMagicImmune(botTarget) and Fu.IsInRange(botTarget, bot, 600) then
-			if not bot:HasModifier("modifier_bloodseeker_thirst") then
-				return BOT_ACTION_DESIRE_HIGH, bot
-			end
-		end
-	end
-	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.ConsiderQ()
 	if not bloodrageAbility:IsFullyCastable() then
@@ -240,8 +207,62 @@ function X.ConsiderQ()
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
+	if X.ConsiderBloodrageClear(attackDamage) then
+		return BOT_ACTION_DESIRE_HIGH
+	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Bloodrage on a wave or a camp at level 3+ (#47, maintainer 2026-12-23; values: CastRules.BloodrageClear, datafeed
+-- hero_id=4). Only while attacking, so the 8 s of attack speed go into the creeps.
+local bloodrageClearLogAt = -math.huge
+function X.ConsiderBloodrageClear(attackDamage)
+	local level = bloodrageAbility:GetLevel()
+	if level < CastRules.BLOODRAGE_CLEAR_LEVEL or not isAttacking then
+		return false
+	end
+	local farming, pushing, defending = Fu.IsFarming(bot), Fu.IsPushing(bot), Fu.IsDefending(bot)
+	if not (farming or pushing or defending) then
+		return false
+	end
+	local creeps, creepHp = 0, 0
+	for _, creep in ipairs(bot:GetNearbyCreeps(bot:GetAttackRange() + 300, true) or {}) do
+		if Fu.IsValid(creep) and creep:CanBeSeen() then
+			creeps = creeps + 1
+			creepHp = creepHp + creep:GetHealth()
+		end
+	end
+	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}
+	local hp = Fu.GetHP(bot)
+	local cast = CastRules.BloodrageClear({
+		level = level,
+		laning = Fu.IsInLaningPhase(),
+		farming = farming,
+		pushing = pushing,
+		defending = defending,
+		enemyHeroes = #enemyHeroes,
+		creeps = creeps,
+		creepHp = creepHp,
+		attackDamage = attackDamage,
+		hp = hp,
+	})
+	if cast and DotaTime() - bloodrageClearLogAt >= 10 then
+		bloodrageClearLogAt = DotaTime()
+		print(string.format(
+			"[SHy-BLOODSEEKER] t=%.0f bloodseeker bloodrage-clear creeps=%d creepHp=%d hp=%.2f mode=%s level=%d cost=%.1f",
+			DotaTime(),
+			creeps,
+			creepHp,
+			hp,
+			farming and "farm" or pushing and "push" or "defend",
+			level,
+			-- damage_pct: % of max HP lost per second (datafeed hero_id=4: 1.2).
+			bloodrageAbility:GetSpecialValueFloat("damage_pct")
+		))
+	end
+	return cast
+end
+-- Desire, location and, for a ring on enemy heroes, the facts for its log lines (bots/lib/systems/blood_rite.lua, which
+-- also aims it).
 function X.ConsiderW()
 	if not bloodRiteAbility:IsFullyCastable() then
 		return 0
@@ -249,7 +270,6 @@ function X.ConsiderW()
 	local radius = 600
 	local castRange = bloodRiteAbility:GetCastRange()
 	local castPoint = bloodRiteAbility:GetCastPoint()
-	local delay = bloodRiteAbility:GetSpecialValueFloat("delay")
 	local manaCost = bloodRiteAbility:GetManaCost()
 	local damage = bloodRiteAbility:GetSpecialValueInt("damage")
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
@@ -260,10 +280,9 @@ function X.ConsiderW()
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanKillTarget(enemyHero, damage, DAMAGE_TYPE_PURE)
 		then
-			if enemyHero:GetMovementDirectionStability() >= 0.75 then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetExtrapolatedLocation(delay)
-			else
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+			local castLocation, facts = BloodRite.Aim(bot, enemyHero, bloodRiteAbility, "kill")
+			if castLocation ~= nil then
+				return BOT_ACTION_DESIRE_HIGH, castLocation, facts
 			end
 		end
 	end
@@ -293,7 +312,7 @@ function X.ConsiderW()
 				and bot:WasRecentlyDamagedByHero(enemyHero, 1.0)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 			then
-				return BOT_ACTION_DESIRE_HIGH, bot:GetLocation()
+				return BOT_ACTION_DESIRE_HIGH, bot:GetLocation(), { why = "retreat" }
 			end
 		end
 	end
@@ -303,7 +322,7 @@ function X.ConsiderW()
 		if aoeLocation.count >= 2 then
 			local castableEnemyCount = Fu.GetInvUnitInLocCount(bot, castRange, radius / 2, aoeLocation.targetloc, false)
 			if castableEnemyCount >= aoeLocation.count then
-				return BOT_ACTION_DESIRE_MODERATE, aoeLocation.targetloc
+				return BOT_ACTION_DESIRE_MODERATE, aoeLocation.targetloc, { why = "fight" }
 			end
 		end
 	end
@@ -313,9 +332,9 @@ function X.ConsiderW()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange + radius)
 		then
-			local castLocation = Fu.GetDelayCastLocation(bot, botTarget, castRange, radius, 2.0)
+			local castLocation, facts = BloodRite.Aim(bot, botTarget, bloodRiteAbility, "chase")
 			if castLocation ~= nil then
-				return BOT_ACTION_DESIRE_HIGH, castLocation
+				return BOT_ACTION_DESIRE_HIGH, castLocation, facts
 			end
 		end
 	end

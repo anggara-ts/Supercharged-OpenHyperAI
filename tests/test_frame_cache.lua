@@ -252,26 +252,22 @@ local function countUnitLists(allies)
 	return calls
 end
 
-T.test("IsModeTurbo (Fu and Utils): the allied units are read once per frame", function()
+T.test("IsModeTurbo (Fu and Utils): game mode stands for the match, no allied scan", function()
 	local _, Fu = setup()
 	local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
-	local courier = Stub.newUnit({ name = "npc_dota_courier", team = TEAM_RADIANT, hero = false })
-	local speed = 380
-	courier.GetCurrentMovementSpeed = function()
-		return speed
+	local calls = countUnitLists({ GetTeamMember(1) })
+	local realGetGameMode = GetGameMode
+	GetGameMode = function()
+		return 23
 	end
-	local calls = countUnitLists({ GetTeamMember(1), courier })
-	for _ = 1, 3 do
-		T.eq(Fu.IsModeTurbo(), false, "Fu: a courier at 380 is not Turbo")
-		T.eq(Utils.IsModeTurbo(), false, "Utils: the same")
-	end
-	T.eq(calls[UNIT_LIST_ALLIES], 2, "one read each for the frame")
-	speed = 1100
-	T.eq(Fu.IsModeTurbo(), false, "Fu: the frame's answer stands")
-	T.eq(Utils.IsModeTurbo(), false, "Utils: the frame's answer stands")
-	Stub.time = Stub.time + FRAME
-	T.eq(Fu.IsModeTurbo(), true, "Fu: next frame, a courier at 1100 is Turbo")
+	T.eq(Fu.IsModeTurbo(), true, "Fu: Turbo mode")
 	T.eq(Utils.IsModeTurbo(), true, "Utils: the same")
-	T.eq(Fu.IsModeTurbo(), true, "Fu: kept")
-	T.eq(calls[UNIT_LIST_ALLIES], 4, "one more read each in the new frame")
+	T.eq(Fu.IsModeTurbo(), true, "Fu: kept on the next call")
+	T.ok(calls[UNIT_LIST_ALLIES] == nil, "no allied-unit scan")
+	GetGameMode = function()
+		return 1
+	end
+	T.eq(Fu.IsModeTurbo(), false, "Fu: All Pick is not Turbo")
+	T.eq(Utils.IsModeTurbo(), false, "Utils: the same")
+	GetGameMode = realGetGameMode
 end)

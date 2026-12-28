@@ -90,12 +90,25 @@ local function installProjectile(Fu)
 				and GetUnitToLocationDistance(unit, projectile.location) < range
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= GetTeam())
 				and (projectile.ability ~= nil and not Fu.IsOnlyProjectileSpell(projectile.ability:GetName()) and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
+				and not Fu.IsEndedChargeProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
 			end
 		end
 		return nil
+	end
+	-- #344 game 107: tracking projectiles that carry an ability but are attacks in the game (an attack modifier). Lotus
+	-- Orb and Linken's Sphere answer targeted spells only, so a unit-target dodge item is not spent on them. t=1507
+	-- `viper item=lotus_orb target=death_prophet spell=templar_assassin_meld why=projectile`, and Death Prophet's
+	-- Eul's at 18:16, 20:14 and 22:30 on the same Meld hit: the caster-name filter below did not catch her (the projectile's
+	-- caster is likely nil while she is invisible; unverified). Valve datafeed (hero_id=46, 2026-12-03): "If Meld's
+	-- invisibility is broken by attacking an enemy, Lanaya's attack will deal bonus damage", target_type 0 (no unit
+	-- target), so the projectile is her attack. Only the names seen in game logs (games
+	-- 106 and 107: meld is the only one); other attack modifiers that fly as an ability projectile are unverified.
+	Fu.AttackModifierProjectiles = { templar_assassin_meld = true }
+	function Fu.IsAttackModifierProjectile(abilityName)
+		return Fu.AttackModifierProjectiles[abilityName] == true
 	end
 	function Fu.IsUnitTargetProjectileIncoming(unit, range)
 		return Fu.FindUnitTargetProjectileIncoming(unit, range) ~= nil
@@ -108,9 +121,11 @@ local function installProjectile(Fu)
 				and GetUnitToLocationDistance(unit, projectile.location) < range
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= unit:GetTeam() and projectile.caster:IsHero() and projectile.caster:GetUnitName() ~= "npc_dota_hero_antimage" and projectile.caster:GetUnitName() ~= "npc_dota_hero_templar_assassin")
 				and (projectile.ability ~= nil and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
+				and not Fu.IsAttackModifierProjectile(projectile.ability:GetName())
 				and (projectile.ability:GetBehavior() == ABILITY_BEHAVIOR_UNIT_TARGET or not Fu.IsOnlyProjectileSpell(
 					projectile.ability:GetName()
 				))
+				and not Fu.IsEndedChargeProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
@@ -131,6 +146,163 @@ local function installProjectile(Fu)
 			end
 		end
 		return false
+	end
+	-- #343: an enemy Spirit Breaker charging `unit` (bots/lib/systems/incoming_charge_rules.lua: his own charge
+	-- modifier, heading at the unit or the distance closing at about his speed, within 2500). Returns him, the seconds
+	-- until he lands (nil: no speed known) and the verdict ("heading" | "closing"), or nil. The distance is sampled at
+	-- most every SAMPLE_GAP seconds per unit; in between the last answer is kept (with the ETA moved on by the time
+	-- passed). The state lives on the reading bot (bot._incomingCharge, keyed by the unit's player ID or name).
+	local IncomingChargeRules = require(GetScriptDirectory() .. "/lib/systems/incoming_charge_rules")
+	Fu.IncomingChargeRules = IncomingChargeRules
+	local function chargingBreaker(unit)
+		local best, bestDist = nil, nil
+		for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+			if
+				enemy ~= nil
+				and not enemy:IsNull()
+				and enemy:IsAlive()
+				and enemy:CanBeSeen()
+				and enemy:GetTeam() ~= unit:GetTeam()
+				and enemy:HasModifier("modifier_spirit_breaker_charge_of_darkness")
+			then
+				local dist = GetUnitToUnitDistance(unit, enemy)
+				if dist <= IncomingChargeRules.MAX_DIST and (bestDist == nil or dist < bestDist) then
+					best, bestDist = enemy, dist
+				end
+			end
+		end
+		return best, bestDist
+	end
+	function Fu.IncomingCharge(unit)
+		if unit == nil or unit:IsNull() or not unit:IsAlive() then
+			return nil
+		end
+		local reader = GetBot()
+		reader._incomingCharge = reader._incomingCharge or {}
+		local okId, playerId = pcall(unit.GetPlayerID, unit)
+		local key = okId and playerId ~= nil and playerId >= 0 and playerId or unit:GetUnitName()
+		local state = reader._incomingCharge[key]
+		local now = DotaTime()
+		if state ~= nil and state.lastAt ~= nil and now - state.lastAt < IncomingChargeRules.SAMPLE_GAP then
+			if state.verdict == nil then
+				return nil
+			end
+			local eta = state.eta ~= nil and math.max(0, state.eta - (now - state.lastAt)) or nil
+			return state.breaker, eta, state.verdict
+		end
+		local breaker, dist = chargingBreaker(unit)
+		if breaker == nil then
+			reader._incomingCharge[key] = nil
+			return nil
+		end
+		if state == nil or state.breaker ~= breaker then
+			state = { breaker = breaker, samples = {} }
+			reader._incomingCharge[key] = state
+		end
+		state.lastAt = now
+		IncomingChargeRules.Sample(state.samples, now, dist)
+		local velocity = breaker:GetVelocity()
+		local from, to = breaker:GetLocation(), unit:GetLocation()
+		local speed = breaker:GetCurrentMovementSpeed()
+		state.verdict, state.angle, state.rate = IncomingChargeRules.HeadedAt({
+			vx = velocity ~= nil and velocity.x or 0,
+			vy = velocity ~= nil and velocity.y or 0,
+			dx = to.x - from.x,
+			dy = to.y - from.y,
+			speed = speed,
+			samples = state.samples,
+		})
+		state.dist = dist
+		state.eta = IncomingChargeRules.Eta(dist, state.rate, speed)
+		if state.verdict == nil then
+			return nil
+		end
+		return breaker, state.eta, state.verdict
+	end
+	-- #343: a disable on its way to `unit`: a stun projectile within range (Fu.IsStunProjectileIncoming), or an enemy
+	-- Spirit Breaker's charge at it (Fu.IncomingCharge) within range.
+	-- (game 104 fix) Is Spirit Breaker's charge in the unit's incoming tracking projectiles? It is listed there (one
+	-- sample, docs/BOT_API_RUNTIME.md), so a dodge item's projectile read may answer it as well as the charge read.
+	function Fu.IsChargeTrackingProjectile(projectile)
+		if projectile == nil or projectile.ability == nil then
+			return false
+		end
+		local ok, name = pcall(projectile.ability.GetName, projectile.ability)
+		return ok and name == "spirit_breaker_charge_of_darkness"
+	end
+	-- (game 106 fix) A charge projectile whose Spirit Breaker no longer charges: the listed projectile outlives a
+	-- cancelled charge (game 106 t=1612 and t=1741: Viper's Lotus Orb on Death Prophet and her own Eul's answered
+	-- spirit_breaker_charge_of_darkness why=projectile kind=tracking after he had cancelled, 475 and 990-1230 from
+	-- her). Ended only when he is seen and his own modifier_spirit_breaker_charge_of_darkness is gone (the modifier
+	-- Fu.IncomingCharge reads); an unseen caster keeps the projectile (a charge from the fog is still dodged). Whether
+	-- the listed charge carries its caster is unverified (docs/BOT_API_RUNTIME.md names only its ability handle): with
+	-- no caster, ended when an enemy Spirit Breaker is in sight, every enemy Spirit Breaker is, and no enemy hero in
+	-- sight has the charge buff (src=lookup; src=caster when the projectile names him).
+	-- [SHy-DODGE] t= <hero> dodge-skip why=charge-ended target= dist= src= (the reading bot, at most every 3s).
+	function Fu.IsEndedChargeProjectile(unit, projectile)
+		if not Fu.IsChargeTrackingProjectile(projectile) then
+			return false
+		end
+		local caster, src = projectile.caster, "caster"
+		if caster == nil or caster:IsNull() then
+			caster, src = nil, "lookup"
+			for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+				if enemy ~= nil and not enemy:IsNull() then
+					local seen = enemy:CanBeSeen()
+					if seen and enemy:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
+						return false
+					end
+					if enemy:GetUnitName() == "npc_dota_hero_spirit_breaker" then
+						if not seen then
+							return false
+						end
+						caster = enemy
+					end
+				end
+			end
+			if caster == nil then
+				return false
+			end
+		elseif not caster:CanBeSeen() then
+			return false
+		elseif caster:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
+			return false
+		end
+		local reader = GetBot()
+		local now = DotaTime()
+		if reader ~= nil and now >= (reader._chargeEndedSkipLogAt or -99) then
+			reader._chargeEndedSkipLogAt = now + 3
+			print(
+				string.format(
+					"[SHy-DODGE] t=%.0f %s dodge-skip why=charge-ended target=%s dist=%.0f src=%s",
+					now,
+					(string.gsub(reader:GetUnitName(), "npc_dota_hero_", "")),
+					unit == reader and "self" or (string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+					GetUnitToUnitDistance(unit, caster),
+					src
+				)
+			)
+		end
+		return true
+	end
+	function Fu.IsChargeInTrackingProjectiles(unit)
+		local okList, projectiles = pcall(unit.GetIncomingTrackingProjectiles, unit)
+		if not okList or projectiles == nil then
+			return false
+		end
+		for _, projectile in pairs(projectiles) do
+			if Fu.IsChargeTrackingProjectile(projectile) then
+				return true
+			end
+		end
+		return false
+	end
+	function Fu.IsDisableIncoming(unit, range)
+		if Fu.IsStunProjectileIncoming(unit, range) then
+			return true
+		end
+		local breaker = Fu.IncomingCharge(unit)
+		return breaker ~= nil and GetUnitToUnitDistance(unit, breaker) <= range
 	end
 	function Fu.IsAttackProjectileIncoming(unit, range)
 		local projectiles = unit:GetIncomingTrackingProjectiles()

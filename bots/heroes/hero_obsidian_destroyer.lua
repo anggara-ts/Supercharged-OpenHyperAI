@@ -17,7 +17,7 @@ else
 	nAbilityBuildList = tAllAbilityBuildList[2]
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 18,664 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 2,453 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -36,11 +36,9 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_sheepstick",
 	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
-	"item_travel_boots",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 229,094 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 58,499 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -62,7 +60,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 5,010 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,278 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -76,54 +74,36 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_blink",
 	"item_hurricane_pike",
 	"item_black_king_bar",
-	"item_aghanims_shard",
-	"item_sheepstick",
+	"item_ultimate_scepter",
+	"item_devastator",
 	"item_ultimate_scepter_2",
-	"item_swift_blink",
+	"item_meteor_hammer",
+	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 3,218 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 1,087 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
-	"item_circlet",
 	"item_mantle",
+	"item_circlet",
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_witch_blade",
 	-- Blink Dagger: #2 by matches played (Dotabuff, last patch). Force Staff still comes as part of Pike.
 	"item_blink",
-	"item_force_staff",
 	"item_hurricane_pike",
-	"item_sheepstick",
-	"item_moon_shard",
-	"item_aether_lens",
-	"item_aghanims_shard",
-	"item_ultimate_scepter_2",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 2,217 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_double_branches",
-	"item_circlet",
-	"item_mantle",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_witch_blade",
-	-- Blink Dagger: #2 by matches played (Dotabuff, last patch). Force Staff still comes as part of Pike.
-	"item_blink",
-	"item_force_staff",
-	"item_aghanims_shard",
-	"item_sheepstick",
 	"item_devastator",
-	"item_moon_shard",
 	"item_aether_lens",
+	"item_moon_shard",
+	"item_hand_of_midas",
+	"item_aghanims_shard",
 	"item_ultimate_scepter_2",
 }
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5 has 737 matches, built from pos 4 (1,087) (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 -- fix: pairs are { owned, sold }; they were reversed (owning a Magic Wand sold the Black King Bar,
 -- owning a Null Talisman sold Scythe of Vyse / Shiva's Guard)
@@ -552,7 +532,12 @@ function X.ConsiderAstralImprisonment()
 					or allyHero:HasModifier("modifier_legion_commander_duel") and Fu.GetHP(allyHero) < 0.1
 					or Fu.GetHP(allyHero) < 0.33 and Fu.IsRetreating(allyHero)
 				then
-					return BOT_ACTION_DESIRE_HIGH, allyHero
+					-- The prison hides the ally ("invulnerable and disabled", datafeed hero 76), which ends a channel
+					-- such as a Town Portal (#47, Cold Embrace in game 077): on a channelling ally only when the enemies
+					-- attacking it are expected to kill it first. [SHy-OD] prison-save / prison-skip why=channel.
+					if Fu.ChannelSaveGate(allyHero, astralImprisonmentAbility:GetCastPoint(), "OD", "prison") then
+						return BOT_ACTION_DESIRE_HIGH, allyHero
+					end
 				end
 			end
 		end

@@ -1,5 +1,6 @@
 -- Shared helper: team info.
 local FrameCache = require(GetScriptDirectory() .. "/lib/systems/frame_cache")
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 local function installTeamInfo(Fu)
 	local unitListCache = {}
 	local unitListCacheTime = -1
@@ -582,13 +583,15 @@ local function installTeamInfo(Fu)
 		end
 		return humanCount, botCount
 	end
-	function Fu.GetEnemiesAroundAncient(bot, radius)
+	-- detail: optional table; each unit or last-seen hero that adds to the score is appended as "name@distance"
+	-- (for a log line; leave it nil on the hot path).
+	function Fu.GetEnemiesAroundAncient(bot, radius, detail)
 		if bot == nil then
 			bot = GetBot()
 		end
-		return Fu.GetEnemiesAroundLoc(GetAncient(bot:GetTeam()):GetLocation(), radius)
+		return Fu.GetEnemiesAroundLoc(GetAncient(bot:GetTeam()):GetLocation(), radius, detail)
 	end
-	function Fu.GetEnemiesAroundLoc(location, radius)
+	function Fu.GetEnemiesAroundLoc(location, radius, detail)
 		if not radius then
 			radius = 2000
 		end
@@ -608,13 +611,33 @@ local function installTeamInfo(Fu)
 						if Fu.GetLocationToLocationDistance(ancientLocation, location) < 1600 then
 							threat = threat + 2
 						end
+						if detail ~= nil then
+							detail[#detail + 1] = string.format(
+								"seen:%s@%d/%.1fs",
+								string.gsub(GetSelectedHeroName(playerId) or tostring(playerId), "npc_dota_hero_", ""),
+								math.floor(Fu.GetLocationToLocationDistance(location, lastSeen.location)),
+								lastSeen.time_since_seen
+							)
+						end
 					end
 				end
 			end
 		end
 		for _, unit in pairs(GetCachedUnitList(UNIT_LIST_ENEMIES)) do
-			if Fu.IsValid(unit) and GetUnitToLocationDistance(unit, location) <= radius then
+			if
+				Fu.IsValid(unit)
+				and GetUnitToLocationDistance(unit, location) <= radius
+				-- Earth Spirit's stones (#352, game 107) and other units that cannot hurt the Ancient.
+				and not LanePhaseRules.IsHarmlessNearAncient(unit:GetUnitName())
+			then
 				local unitName = unit:GetUnitName()
+				if detail ~= nil then
+					detail[#detail + 1] = string.format(
+						"%s@%d",
+						string.gsub(unitName, "npc_dota_", ""),
+						math.floor(GetUnitToLocationDistance(unit, location))
+					)
+				end
 				if unit:IsCreep() then
 					threat = threat + 1
 					if

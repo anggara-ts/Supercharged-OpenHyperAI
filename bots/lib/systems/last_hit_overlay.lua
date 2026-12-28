@@ -15,6 +15,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/team_roam_rules")
 local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
 local HuntTrace = require(GetScriptDirectory() .. "/lib/systems/hunt_trace")
+local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 
 local X = {}
 
@@ -132,6 +133,81 @@ local function busyWhy(bot)
 	return nil
 end
 
+-- Creep aggro (RoamRules.CreepAggroWhy, #165 game 078): enemy lane creeps hitting the bot end the overlay's hold and
+-- start no new one, and team roam offers no snipe. Worked out once per frame (GameTime): HoldModeThink (before the
+-- mode Think), team roam's GetDesire and Think all read it. Returns { attackers, loss, why, on }:
+--   attackers  enemy lane creeps within AGGRO_RADIUS whose attack target is the bot (scanned only while creeps hit it)
+--   loss       HP lost in the last second while only creeps damaged the bot (a hero or tower hit clears the samples)
+--   why        CreepAggroWhy this frame, else the last one while latched ("attackers" / "damage"), or nil
+--   on         latched for RoamRules.AGGRO_LATCH seconds after the rule last fired
+local AGGRO_RADIUS = 900
+local function creepLoss(bot, now, otherHit)
+	local samples = bot._lhHpSamples
+	if samples == nil or otherHit then
+		samples = {}
+		bot._lhHpSamples = samples
+	end
+	samples[#samples + 1] = { t = now, hp = bot:GetHealth() }
+	while #samples > 1 and now - samples[1].t > Rules.LOSS_WINDOW + 0.2 do
+		table.remove(samples, 1)
+	end
+	if otherHit or not bot:WasRecentlyDamagedByCreep(Rules.LOSS_WINDOW) then
+		return 0
+	end
+	return Rules.RecentLoss(samples, now)
+end
+function X.CreepAggro(bot)
+	local now = GameTime()
+	local aggro = bot._lhAggro
+	if aggro ~= nil and aggro.t == now then
+		return aggro
+	end
+	local attackers = 0
+	if bot:WasRecentlyDamagedByCreep(1.5) then
+		for _, creep in ipairs(bot:GetNearbyLaneCreeps(AGGRO_RADIUS, true) or {}) do
+			if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+				attackers = attackers + 1
+			end
+		end
+	end
+	local otherHit = bot:WasRecentlyDamagedByAnyHero(1.0) or bot:WasRecentlyDamagedByTower(1.0)
+	local loss = creepLoss(bot, now, otherHit)
+	local why = Rules.CreepAggroWhy(attackers, loss, bot:GetHealth())
+	if why ~= nil then
+		bot._lhAggroAt, bot._lhAggroWhy = now, why
+	end
+	local on = Rules.CreepAggroOn(now, bot._lhAggroAt)
+	aggro = { t = now, attackers = attackers, loss = loss, why = on and bot._lhAggroWhy or nil, on = on }
+	bot._lhAggro = aggro
+	return aggro
+end
+
+-- [SHy-ROAM] snipe-skip why=creep-aggro: a snipe / creep hit not taken, or a hold ended, because creeps hit the bot.
+-- at=offer (team roam), new (a new overlay hit), hold (a running hold let go). src= attackers|damage. Every 5s per bot
+-- and at= (a frequent offer skip must not hide the rarer hold line).
+function X.LogAggroSkip(bot, at, rule, aggro)
+	bot._lhAggroLogAt = bot._lhAggroLogAt or {}
+	if DotaTime() < (bot._lhAggroLogAt[at] or -99) then
+		return
+	end
+	bot._lhAggroLogAt[at] = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROAM] t=%.0f %s snipe-skip why=creep-aggro attackers=%d hp=%.2f loss=%d src=%s rule=%s at=%s mode=%s",
+			DotaTime(),
+			shortName(bot),
+			aggro.attackers,
+			Fu.GetHP(bot),
+			math.floor(aggro.loss),
+			aggro.why or "latch",
+			rule or "?",
+			at,
+			RoamStats.ModeName(bot:GetActiveMode())
+		)
+	)
+end
+
 -- The state OverlaySkipWhy reads.
 function X.State(bot, desire)
 	local mode = bot:GetActiveMode()
@@ -146,6 +222,7 @@ function X.State(bot, desire)
 		-- open: up to HuntTrace.KILL_WINDOW (3s) after the reveal, when the hit belongs to the hero (game 064, 36:30:
 		-- the old 1s block let a snipe through 1.5s after Clinkz's reveal).
 		charging = bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") or bot._huntTrace ~= nil,
+		creepAggro = X.CreepAggro(bot).on,
 		heroFight = X.FightingHero(bot),
 		channeling = bot:IsChanneling(),
 		busy = busy ~= nil,
@@ -187,6 +264,10 @@ local function release(bot, why)
 			-- A hit that did not come in HOLD_CAP: no second hold on this unit (the mode gets the bot back).
 			own.try.capped = true
 		end
+		if why == "creep-aggro" or why == "skip-creep-aggro" then
+			-- overlay-try aggro=: the creeps on the bot when creep aggro ended the hold.
+			own.try.aggro = X.CreepAggro(bot).attackers
+		end
 	end
 end
 
@@ -201,6 +282,7 @@ local function holdWhy(bot, own)
 		ownAttack = own.attackT,
 		windup = own.windup,
 		free = mode == BOT_MODE_RETREAT or mode == BOT_MODE_EVASIVE_MANEUVERS,
+		creepAggro = X.CreepAggro(bot).on,
 	})
 end
 
@@ -215,6 +297,9 @@ function X.Owns(bot)
 	local why = holdWhy(bot, own)
 	if why ~= nil then
 		release(bot, why)
+		if why == "creep-aggro" then
+			X.LogAggroSkip(bot, "hold", own.why, X.CreepAggro(bot))
+		end
 		return false
 	end
 	return true
@@ -276,7 +361,7 @@ local function resolveTries(bot, now)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROAM] t=%.0f %s overlay-try result=%s rule=%s mode=%s lasted=%.1f held=%d release=%s gap=%d allies=%d replaced=%d cast=%d",
+					"[SHy-ROAM] t=%.0f %s overlay-try result=%s rule=%s mode=%s lasted=%.1f held=%d release=%s gap=%d allies=%d replaced=%d cast=%d aggro=%d",
 					now,
 					shortName(bot),
 					try.result,
@@ -288,7 +373,8 @@ local function resolveTries(bot, now)
 					try.gap or -1,
 					try.allies or -1,
 					try.replaced or 0,
-					try.cast or 0
+					try.cast or 0,
+					try.aggro or 0
 				)
 			)
 		end
@@ -338,10 +424,22 @@ local function noteReplaced(bot)
 	end
 end
 
+-- Our next hit on the unit kills it when it lands (the snipe's own test, TeamRoam.GetLastHitCreep: the hero's attack
+-- damage less 1, no Quelling Blade bonus), for RoamRules.PushHitSkipWhy (#400).
+local function killsNow(bot, unit)
+	return Fu.WillKillTarget(unit, bot:GetAttackDamage() - 1, DAMAGE_TYPE_PHYSICAL, Fu.GetAttackProDelayTime(bot, unit))
+end
+
 function X.Think(bot)
 	local now = DotaTime()
+	-- Every frame, so the HP samples behind the creep-damage rule have no gaps.
+	X.CreepAggro(bot)
 	resolveTries(bot, now)
 	noteReplaced(bot)
+	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return
+	end
 	local own = bot._lhOwn
 	if own ~= nil and not X.Owns(bot) then
 		own = nil
@@ -372,6 +470,10 @@ function X.Think(bot)
 	end
 	local state = X.State(bot, desire)
 	local skip = Rules.OverlaySkipWhy(state)
+	-- A snipe already held ends when the no-wave back-off starts (#71, game 186 8:19; lane_no_wave.lua, #387).
+	if skip == nil and why == "snipe" and bot._noWave ~= nil then
+		skip = "no-wave-back"
+	end
 	local s = stats(bot)
 	if skip == nil and (own == nil or own.unit ~= unit) then
 		-- A unit whose hold ran out (cap) gets no second one: the mode keeps the bot.
@@ -383,9 +485,46 @@ function X.Think(bot)
 		-- A long walk for a hunt-* hit, or a snipe an allied core reaches first (RoamRules.NewHitSkipWhy).
 		if skip == nil then
 			local gap = GetUnitToUnitDistance(bot, unit) - bot:GetAttackRange()
-			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit))
+			-- The laning mode runs its own last-hit order (last_hit_timing.lua bot._lhTiming on a live creep).
+			local lhState = bot._lhTiming
+			local laning = bot:GetActiveMode() == BOT_MODE_LANING
+			local laningOwns = laning
+				and lhState ~= nil
+				and lhState.creep ~= nil
+				and not lhState.creep:IsNull()
+				and lhState.creep:IsAlive()
+			-- A ranged laner, and the no-wave back-off (bot._noWave, lane_no_wave.lua #387; nil without it): #71 game 186.
+			-- In the laning phase other modes near the lane front count too (rune, team roam; live game 187).
+			local frontDist = nil
+			if not laning and bot.isInLanePhase == true and type(GetLaneFrontLocation) == "function" then
+				local front = GetLaneFrontLocation(GetTeam(), bot:GetAssignedLane(), 0)
+				if front ~= nil then
+					frontDist = GetUnitToLocationDistance(bot, front)
+				end
+			end
+			local laner = {
+				laning = Rules.LanerActive(laning, bot.isInLanePhase == true, frontDist),
+				ranged = bot:GetAttackRange() > Rules.RANGED_LANER,
+				backingOff = bot._noWave ~= nil,
+			}
+			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit), laningOwns, laner)
 			if skip ~= nil then
 				logSkip(bot, skip, why, unit, string.format("gap=%d", math.floor(gap)))
+				return false
+			end
+			-- In a push mode only a hit that lands now: no deny, no walk, no wait for the creep's HP (#400,
+			-- RoamRules.PushHitSkipWhy). [SHy-ROAM] overlay-skip why=push detail=deny|walk|wait gap=.
+			local detail
+			skip, detail = Rules.PushHitSkipWhy(
+				holdModeName(bot:GetActiveMode()) or "?",
+				unit:GetTeam() == bot:GetTeam(),
+				gap,
+				function()
+					return killsNow(bot, unit)
+				end
+			)
+			if skip ~= nil then
+				logSkip(bot, skip, why, unit, string.format("%s gap=%d", detail, math.floor(gap)))
 				return false
 			end
 		end
@@ -394,8 +533,24 @@ function X.Think(bot)
 		if bot._lhOwn ~= nil then
 			release(bot, "skip-" .. skip)
 		end
-		logSkip(bot, skip, why, unit, skip == "busy" and state.busyWhy or nil)
+		if skip == "creep-aggro" then
+			X.LogAggroSkip(bot, "new", why, X.CreepAggro(bot))
+		else
+			logSkip(bot, skip, why, unit, skip == "busy" and state.busyWhy or nil)
+		end
 		return false
+	end
+	-- Early game: no hit from or on a spot inside a tier-2+ enemy tower's range (#12, game 087: Puck died to Dire's
+	-- mid T2 at 0:31). A creep under their T1 is fine. A hold on such a unit is released.
+	do
+		local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), unit:GetLocation())
+		if deepTower ~= nil then
+			if bot._lhOwn ~= nil then
+				release(bot, "skip-deep-tower")
+			end
+			DeepTower.LogSkip(bot, "overlay", deepTower, deepDist, unit)
+			return false
+		end
 	end
 	local mode = bot:GetActiveMode()
 	local modeName = mode == BOT_MODE_TEAM_ROAM and "team_roam" or RoamStats.ModeName(mode)
@@ -411,7 +566,7 @@ function X.Think(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROAM] t=%.0f %s overlay-hit rule=%s unit=%s mode=%s des=%.2f modeDes=%.2f dist=%.0f",
+					"[SHy-ROAM] t=%.0f %s overlay-hit rule=%s unit=%s mode=%s des=%.2f modeDes=%.2f dist=%.0f push=%s deny=%s gap=%d",
 					now,
 					shortName(bot),
 					why,
@@ -419,7 +574,10 @@ function X.Think(bot)
 					modeName,
 					desire,
 					bot:GetActiveModeDesire(),
-					GetUnitToUnitDistance(bot, unit)
+					GetUnitToUnitDistance(bot, unit),
+					Rules.PUSH_MODES[modeName] and "yes" or "no",
+					unit:GetTeam() == bot:GetTeam() and "yes" or "no",
+					try.gap
 				)
 			)
 		end

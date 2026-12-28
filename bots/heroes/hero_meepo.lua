@@ -17,7 +17,7 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 -- and before the Shard: by minute 24, 61% of pos 2 Meepos have Blink and 16% the Shard (Shard 38% in all).
 -- Pos 3 gets Sange and Yasha too (94% of its matches; it was missing from that list).
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 5,550 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1, 3,318 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_circlet",
@@ -29,52 +29,50 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_sange_and_yasha",
 	"item_blink",
 	"item_skadi",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_butterfly",
-	"item_swift_blink",
-	"item_ultimate_scepter_2",
-	"item_sheepstick",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 28,121 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_2"] = {
-	"item_tango",
-	"item_circlet",
-	"item_double_branches",
-	"item_quelling_blade",
-	"item_slippers",
-	"item_wraith_band",
-	"item_power_treads",
-	"item_sange_and_yasha",
-	"item_blink",
 	"item_aghanims_shard",
-	"item_skadi",
-	"item_ultimate_scepter",
-	"item_swift_blink",
-	"item_ultimate_scepter_2",
-	"item_sheepstick",
-	"item_moon_shard",
-	"item_heart",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 1,566 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
-	"item_tango",
-	"item_circlet",
-	"item_double_branches",
-	"item_quelling_blade",
-	"item_slippers",
-	"item_wraith_band",
-	"item_power_treads",
-	"item_sange_and_yasha",
-	"item_blink",
-	"item_aghanims_shard",
-	"item_skadi",
-	"item_ultimate_scepter",
-	"item_butterfly",
 	"item_ultimate_scepter_2",
 	"item_diffusal_blade",
-	"item_disperser",
+	"item_heart",
 	"item_swift_blink",
+	"item_disperser",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 17,742 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_2"] = {
+	"item_double_circlet",
+	"item_double_branches",
+	"item_quelling_blade",
+	"item_wraith_band",
+	"item_power_treads",
+	"item_sange_and_yasha",
+	"item_blink",
+	"item_skadi",
+	"item_ultimate_scepter",
+	"item_aghanims_shard",
+	"item_ultimate_scepter_2",
+	"item_diffusal_blade",
+	"item_sheepstick",
+	"item_swift_blink",
+	"item_disperser",
+	"item_moon_shard",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 1,256 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = {
+	"item_tango",
+	"item_double_circlet",
+	"item_branches",
+	"item_quelling_blade",
+	"item_wraith_band",
+	"item_power_treads",
+	"item_sange_and_yasha",
+	"item_blink",
+	"item_skadi",
+	"item_ultimate_scepter",
+	"item_aghanims_shard",
+	"item_ultimate_scepter_2",
+	"item_diffusal_blade",
+	"item_heart",
+	"item_disperser",
 }
 sRoleItemsBuyList["pos_4"] = sRoleItemsBuyList["pos_3"]
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_3"]
@@ -447,8 +445,11 @@ function X.ConsiderPoofRaw()
 			return BOT_ACTION_DESIRE_HIGH, bestMeepo
 		end
 	end
-	if (Fu.IsPushing(bot) or Fu.IsDefending(bot)) and not isRetreating then
-		local laneFront = GetLaneFrontLocation(GetTeam(), bot:GetAssignedLane(), 0)
+	-- The lane of the active push / defend mode, not the assigned lane (game 062: Nature's Prophet in push mid
+	-- teleported to his assigned top lane; this Poof had the same mix-up).
+	local modeLane = Fu.GetModeLane(bot:GetActiveMode())
+	if (Fu.IsPushing(bot) or Fu.IsDefending(bot)) and not isRetreating and modeLane ~= nil then
+		local laneFront = GetLaneFrontLocation(GetTeam(), modeLane, 0)
 		for _, meepo in pairs(meepos) do
 			if
 				meepo ~= bot
@@ -456,6 +457,19 @@ function X.ConsiderPoofRaw()
 				and GetUnitToLocationDistance(bot, laneFront) > 3200
 				and hpRatio > 0.6
 			then
+				if DotaTime() >= (bot._poofLaneLogAt or -999) then
+					bot._poofLaneLogAt = DotaTime() + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-MEEPO] t=%.0f poof-lane lane=%d mode=%d dist=%.0f",
+							DotaTime(),
+							modeLane,
+							bot:GetActiveMode(),
+							GetUnitToLocationDistance(bot, laneFront)
+						)
+					)
+				end
 				return BOT_ACTION_DESIRE_HIGH, meepo
 			end
 		end

@@ -36,14 +36,15 @@ if sRole == "pos_5" then
 end
 local sTeamAuraItem = "item_team_aura"
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 38,831 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 10,831 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_magic_stick",
 	"item_ring_of_regen",
-	"item_ancient_janggo",
+	"item_headdress",
 	"item_magic_wand",
+	"item_ancient_janggo",
 	"item_tranquil_boots",
 	"item_blink",
 	"item_black_king_bar",
@@ -55,11 +56,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 23,977 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 12,392 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
+	"item_branches",
 	"item_magic_stick",
 	"item_clarity",
 	"item_magic_wand",
@@ -69,12 +70,11 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_ultimate_scepter",
 	"item_refresher",
 	"item_octarine_core",
-	"item_ultimate_scepter_2",
-	"item_hand_of_midas",
 	"item_aghanims_shard",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 12,489 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 6,914 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -82,26 +82,25 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_stick",
 	"item_clarity",
 	"item_magic_wand",
-	-- Tranquil Boots before Vladmir (Buckler is its first part).
-	"item_tranquil_boots",
+	"item_arcane_boots",
 	"item_blink",
 	"item_black_king_bar",
 	"item_ultimate_scepter",
-	"item_refresher",
 	"item_ultimate_scepter_2",
+	"item_ancient_janggo",
 	"item_octarine_core",
 	"item_hand_of_midas",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 506 matches, built from pos 3 (38,831) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 278 matches, built from pos 3 (10,831) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 2,980 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,208 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_faerie_fire",
+	"item_magic_stick",
 	"item_magic_wand",
 	"item_tranquil_boots",
 	"item_blink",
@@ -350,7 +349,7 @@ function X.ConsiderMalefice()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and isAttacking
-			and not botTarget:HasModifier("modifier_roshan_spell_block")
+			and not Fu.IsSpellBlockUp(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
