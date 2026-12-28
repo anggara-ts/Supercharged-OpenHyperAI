@@ -734,13 +734,6 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		end
 		return yield
 	end
-	-- #294 split defence: a bot the base assignment gave a creep-only rim leaves the push for it (its push desire stays
-	-- under its rim's defend desire, no strength floor); the rest of the window goes on. [SHy-PUSH] push-yield
-	-- why=split-defend.
-	local okSplit, splitDesire, _, splitDefender = pcall(DefendSplit.PushDesire, bot, base, lane)
-	if okSplit and splitDefender then
-		return splitDesire
-	end
 	-- A back-off (#614, OpenLane.StartBackOff; no window runs: it ended with the 20 s cooldown): a bot on their high
 	-- ground has at least OpenLane.BACK_OFF_DESIRE on the back-off lane, under a fresh retreat desire as the strength
 	-- floor below, so PushThink walks it off (OpenLane.BackOffThink).
@@ -752,6 +745,13 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 			backFloor = math.min(backFloor, retreatNow.d - 0.02)
 		end
 		return math.max(base, backFloor)
+	end
+	-- #294 split defence: a bot the base assignment gave a creep-only rim leaves the push for it (its push desire stays
+	-- under its rim's defend desire, no strength floor); the rest of the window goes on. [SHy-PUSH] push-yield
+	-- why=split-defend.
+	local okSplit, splitDesire, _, splitDefender = pcall(DefendSplit.PushDesire, bot, base, lane)
+	if okSplit and splitDefender then
+		return splitDesire
 	end
 	local okTick, state = pcall(TickTeam, bot)
 	if not okTick then
