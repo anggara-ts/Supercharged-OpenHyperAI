@@ -369,37 +369,43 @@ function X.Think(bot, lane)
 	-- spot that spawns soon, goes before a camp or the back spot. lane_pushed_rune.lua; [SHy-LANE] pushed-rune.
 	local okRune, runeSpot = pcall(PushedRune.Think, bot, EnemyHeroSeenNear)
 	if okRune and runeSpot then
-		state.act, state.campKey = "rune", nil
+		state.act, state.campKey, state.hold = "rune", nil, nil
 		return true
 	end
 	local camp, info, campWhy, heldWhy = PickCamp(bot, state, backSpot)
-	-- #140 (game 253 Life Stealer): the camp or the wait held last think stays ACT_HOLD seconds (Rules.KeepAct).
-	local newAct = camp ~= nil and "camp" or "back"
-	if Rules.KeepAct(now, state.act, state.actAt, newAct, heldWhy) then
-		local holdKey = state.act .. ":" .. tostring(state.campKey) .. ":" .. tostring(heldWhy)
+	-- #140 (game 253 Life Stealer): the camp or the wait of the last think stays until this think's pick has disagreed for
+	-- Rules.ACT_HOLD seconds in a row (Rules.ActStep).
+	local pick = camp ~= nil and "camp" or "back"
+	state.hold = state.hold or {}
+	if state.hold.act == "camp" and state.camp == nil then
+		state.hold.act = nil
+	end
+	local prevAct = state.hold.act
+	local useAct, held = Rules.ActStep(state.hold, now, pick, heldWhy)
+	if held then
+		local holdKey = useAct .. ":" .. tostring(state.campKey) .. ":" .. tostring(heldWhy)
 		if holdKey ~= state.holdLogKey then
 			state.holdLogKey = holdKey
 			Log(
 				"[SHy-LANE] t=%.0f %s pushed-hold act=%s camp=%s why=%s age=%.1f",
 				now,
 				HeroName(bot),
-				state.act,
+				useAct,
 				tostring(state.campKey or "-"),
-				state.act == "camp" and tostring(heldWhy) or ("camp:" .. CampKey(camp)),
-				now - state.actAt
+				useAct == "camp" and tostring(heldWhy) or ("camp:" .. CampKey(camp)),
+				now - (state.hold.disagreeAt or now)
 			)
 		end
-		if state.act == "camp" then
+		if useAct == "camp" then
 			camp, info = state.camp, nil
 		else
 			camp = nil
 		end
+	elseif useAct ~= prevAct then
+		-- The act changed: the next hold logs again (a flicker of the same hold logs once).
+		state.holdLogKey = nil
 	end
 	if camp ~= nil then
-		if state.act ~= "camp" then
-			state.actAt = now
-			state.holdLogKey = nil
-		end
 		state.act, state.campKey, state.why, state.camp = "camp", CampKey(camp), why, camp
 		LogOut(bot, state, frontToT1, info)
 		local loc = camp.cattr.location
@@ -413,7 +419,7 @@ function X.Think(bot, lane)
 			if target == nil then
 				-- Cleared or not spawned: skip it a while and pick again next think.
 				state.empty[state.campKey] = now
-				state.campKey = nil
+				state.campKey, state.camp = nil, nil
 				return true
 			end
 			if bot:GetAttackTarget() ~= target then
@@ -425,10 +431,6 @@ function X.Think(bot, lane)
 		return true
 	end
 	-- No camp passes: wait at our T1's rim on the lane until the wave comes back.
-	if state.act ~= "back" then
-		state.actAt = now
-		state.holdLogKey = nil
-	end
 	state.act, state.campKey, state.why, state.camp = "back", nil, why, nil
 	LogOut(bot, state, frontToT1, nil, campWhy)
 	if backSpot == nil then

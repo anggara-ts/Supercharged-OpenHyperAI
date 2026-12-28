@@ -49,9 +49,9 @@ PushedRules.FLOOR_FROM = 0.2
 --     two outings): while out, a creep counts as outside only EDGE_PAD past the tower range and EDGE_PAD inside WAVE_NEAR
 --     and the reach (CreepOutside / WaveNear / ReachPad with out = true), so the reading that starts an outing cannot
 --     end it.
---   - no new outing for REOUT_WAIT seconds after one ended, and camp / back are kept ACT_HOLD seconds (KeepAct; game 253
---     t=498-508 Life Stealer, nine turns in 10 s between a camp and the lane while a human beside him read as the closer
---     farmer now and then).
+--   - no new outing for REOUT_WAIT seconds after one ended, and camp / back stay until this think's pick has disagreed
+--     for ACT_HOLD seconds in a row (ActStep; game 253 t=498-508 Life Stealer, nine turns in 10 s between a camp and the
+--     lane while a human beside him read as the closer farmer now and then).
 PushedRules.ENEMY_WAVE_START_PAD = 300
 PushedRules.EDGE_PAD = 150
 PushedRules.REOUT_WAIT = 3
@@ -135,17 +135,23 @@ function PushedRules.WaveNear(out)
 	return out and PushedRules.WAVE_NEAR - PushedRules.EDGE_PAD or PushedRules.WAVE_NEAR
 end
 
--- Out: whether the act (camp / back) of the last think stays this think. prevAct, prevAt: the act held and since when;
--- newAct: this think's pick; heldWhy: why the held camp did not pass this think (nil: it passed or no camp was held).
--- Returns true when the held act stays.
-function PushedRules.KeepAct(now, prevAct, prevAt, newAct, heldWhy)
-	if prevAct == nil or prevAt == nil or prevAct == newAct or now - prevAt >= PushedRules.ACT_HOLD then
-		return false
+-- Out: the act (camp / back) to follow this think. h: { act, disagreeAt } kept per outing, changed in place; newAct: this
+-- think's pick ("camp" | "back"); heldWhy: why the held camp did not pass this think (nil: it passed, or no camp was held,
+-- e.g. it was reached empty). The held act stays while the pick has disagreed for less than ACT_HOLD seconds in a row; one
+-- think that agrees starts the count over. A held camp that fails for a HOLD_BREAK reason (or for none) goes at once.
+-- Returns the act and true when it is the held one against this think's pick.
+function PushedRules.ActStep(h, now, newAct, heldWhy)
+	if h.act == newAct or (h.act ~= "camp" and h.act ~= "back") then
+		h.act, h.disagreeAt = newAct, nil
+		return newAct, false
 	end
-	if prevAct == "camp" then
-		return heldWhy ~= nil and not PushedRules.HOLD_BREAK[heldWhy]
+	h.disagreeAt = h.disagreeAt or now
+	local soft = h.act == "back" or (heldWhy ~= nil and not PushedRules.HOLD_BREAK[heldWhy])
+	if soft and now - h.disagreeAt < PushedRules.ACT_HOLD then
+		return h.act, true
 	end
-	return prevAct == "back" and newAct == "camp"
+	h.act, h.disagreeAt = newAct, nil
+	return newAct, false
 end
 
 -- An enemy lane creep counts as farmable outside their tower: on our side of their T1 (nearer our base than the tower

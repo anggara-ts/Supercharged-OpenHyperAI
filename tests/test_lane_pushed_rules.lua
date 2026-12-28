@@ -179,18 +179,59 @@ T.test("lane pushed (#140, game 253 Earthshaker): a creep at the tower edge cann
 	T.eq(R.WaveNear(true), R.WAVE_NEAR - R.EDGE_PAD)
 end)
 
-T.test("lane pushed (#140, game 253 Life Stealer): camp and back are kept 3 s", function()
+T.test("lane pushed (#140, game 253 Life Stealer): a camp that fails now and then is not left", function()
 	local R = rules()
-	T.eq(R.KeepAct(101, "camp", 100, "back", "ally"), true, "an ally read as nearer for a moment: the camp stays")
-	T.eq(R.KeepAct(101, "camp", 100, "back", "hp"), true, "a soft reason")
-	T.eq(R.KeepAct(103, "camp", 100, "back", "ally"), false, "3 s passed")
-	T.eq(R.KeepAct(101, "camp", 100, "back", "empty"), false, "nothing to hit there")
-	T.eq(R.KeepAct(101, "camp", 100, "back", "claimed"), false, "an ally pulls or stacks it")
-	T.eq(R.KeepAct(101, "camp", 100, "back", "enemy"), false, "an enemy hero by it")
-	T.eq(R.KeepAct(101, "camp", 100, "back", nil), false, "the held camp passed (no camp scored) or none was held")
-	T.eq(R.KeepAct(101, "back", 100, "camp", nil), true, "the wait stays 3 s too")
-	T.eq(R.KeepAct(104, "back", 100, "camp", nil), false, "then the camp")
-	T.eq(R.KeepAct(101, "camp", 100, "camp", nil), false, "same act: nothing to keep")
-	T.eq(R.KeepAct(101, nil, nil, "camp", nil), false, "first think of an outing")
-	T.eq(R.KeepAct(101, "rune", 100, "back", nil), false, "after a rune walk")
+	-- t=498-508: the small camp passed and failed in turn (an ally, the human beside him, read as nearer now and then):
+	-- nine turns between the camp and the lane. The pick of each think, and why the held camp failed.
+	local picks = {
+		{ 498, "camp" },
+		{ 499, "camp" },
+		{ 500, "back", "ally" },
+		{ 500.5, "back", "ally" },
+		{ 501, "camp" },
+		{ 502, "back", "ally" },
+		{ 502.3, "camp" },
+		{ 503, "back", "ally" },
+		{ 503.3, "camp" },
+		{ 504, "back", "ally" },
+		{ 504.5, "back", "ally" },
+		{ 507, "camp" },
+		{ 508, "back", "ally" },
+	}
+	local h, turns, last = {}, 0, nil
+	for _, p in ipairs(picks) do
+		local act = R.ActStep(h, p[1], p[2], p[3])
+		if last ~= nil and act ~= last then
+			turns = turns + 1
+		end
+		last = act
+	end
+	T.eq(turns, 0, "the camp stays")
+	-- The same camp failing 3 s in a row goes.
+	T.eq(R.ActStep(h, 509, "back", "ally"), "camp", "1 s of failing (since 508)")
+	T.eq(R.ActStep(h, 510.9, "back", "ally"), "camp", "2.9 s")
+	T.eq(R.ActStep(h, 511, "back", "ally"), "back", "3 s: back to the lane")
+end)
+
+T.test("lane pushed (#140): a held camp goes at once for a hard reason, the wait is kept too", function()
+	local R = rules()
+	for _, why in ipairs({ "empty", "claimed", "enemy" }) do
+		local h = {}
+		R.ActStep(h, 100, "camp")
+		T.eq(R.ActStep(h, 101, "back", why), "back", why)
+	end
+	local h = {}
+	R.ActStep(h, 100, "camp")
+	T.eq(R.ActStep(h, 101, "back", nil), "back", "the camp was reached empty (no held camp)")
+	h = {}
+	R.ActStep(h, 100, "camp")
+	local act, held = R.ActStep(h, 101, "back", "hp")
+	T.eq(act, "camp", "a soft reason waits")
+	T.eq(held, true)
+	h = {}
+	R.ActStep(h, 100, "back")
+	T.eq(R.ActStep(h, 101, "camp"), "back", "a camp turning up: the wait stays")
+	T.eq(R.ActStep(h, 104, "camp"), "camp", "3 s later the camp")
+	h = { act = "rune" }
+	T.eq(R.ActStep(h, 101, "back"), "back", "after a rune walk: no hold")
 end)
