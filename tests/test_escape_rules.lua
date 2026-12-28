@@ -668,8 +668,21 @@ T.test(
 		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3384.40, "hero-hurt"), nil, "the hold is over: decided again")
 		-- 302 t=3384: low-hp-cornered went reactive, rolled ok and shifted her at hp 0.35: never held by a cast record.
 		T.eq(R.PhaseRefusedSkip(cast, "ok", 31, 3383.90, "low-hp-cornered"), nil, "game 302: the cornered shift goes")
-		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3383.90, "dodge-stun"), nil, "a dodge goes")
+		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3383.90, "dodge-stun"), nil, "a dodge (another why) goes")
 		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3383.90, "outnumbered"), nil, "another why goes")
+		-- A changed decision refused as kind=cast too waits like any other: no re-order every think (the hold is
+		-- released at the refusal, so nothing else paces it).
+		local cornered = { why = "cast", untilAt = 3384.90, castWhy = "low-hp-cornered" }
+		T.eq(
+			R.PhaseRefusedSkip(cornered, "-", nil, 3384.00, "low-hp-cornered"),
+			"cast",
+			"the same low-HP decision waits"
+		)
+		T.eq(
+			R.PhaseRefusedSkip({ why = "cast", untilAt = 3384.9, castWhy = "dodge-stun" }, "-", nil, 3384, "dodge-stun"),
+			"cast",
+			"a dodge too"
+		)
 		T.eq(R.PhaseRefusedSkip({ why = "gate", castWhy = "hero-hurt" }, "-", nil, 3383.9, "hero-hurt"), nil, "gate")
 	end
 )

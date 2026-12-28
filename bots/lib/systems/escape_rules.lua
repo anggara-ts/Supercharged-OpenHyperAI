@@ -894,7 +894,7 @@ end
 --   refused: no new order while the roll is still fail and the episode is the refused one.
 -- cast: a failed cast roll is held until untilAt (D.SKIP_HOLD), but only on the wrapper's non-reactive path. Game 302,
 --   t=3383: `hero-hurt` was refused as kind=cast; under a second later `low-hp-cornered` was reactive, rolled ok and
---   shifted her at hp 0.35. So only the same why waits, and never a dodge or a low-HP shift.
+--   shifted her at hp 0.35. So only the same why waits: a changed decision gets its own try (and waits if refused too).
 function EscapeRules.PhaseRefusedSkip(refused, roll, episodeId, now, why)
 	if type(refused) ~= "table" then
 		return nil
@@ -906,13 +906,10 @@ function EscapeRules.PhaseRefusedSkip(refused, roll, episodeId, now, why)
 		return nil
 	end
 	if refused.why == "cast" then
-		local whyText = tostring(why)
 		if
 			type(refused.untilAt) == "number"
 			and (now or 0) < refused.untilAt
-			and whyText == tostring(refused.castWhy)
-			and string.sub(whyText, 1, 5) ~= "dodge"
-			and not EscapeRules.IsLowHpWhy(why)
+			and tostring(why) == tostring(refused.castWhy)
 		then
 			return "cast"
 		end
