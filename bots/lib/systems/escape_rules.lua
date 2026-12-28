@@ -870,6 +870,55 @@ EscapeRules.PHASE_CONFIRM_STALE = 1.0
 function EscapeRules.PhaseConfirmStale(age, alive)
 	return alive == false or (age or 0) > EscapeRules.PHASE_CONFIRM_AFTER + EscapeRules.PHASE_CONFIRM_STALE
 end
+-- A Phase Shift order the difficulty wrapper refused (bots/lib/systems/difficulty_hooks.lua, #232/#234, not in every
+-- build). Headless games 302 / 303 (t=3473-3474): the refused order read as `order-failed why=other`, the hold was
+-- released and the next think ordered it again, three times in a second. The wrapper writes unit._ohaDiffRefused =
+-- { at, name, why, episode, untilAt } inside the order call (why = reactive | cast | gate); the order and its refusal
+-- share a frame. rec: that record (nil without #234); at: the order's game time. Returns the record's why, else nil.
+-- The same test as the difficulty module's D.OrderRefused, inlined so it works without that module.
+EscapeRules.PHASE_REFUSED_SAME_ORDER = 0.01
+function EscapeRules.PhaseOrderRefused(rec, at)
+	if type(rec) ~= "table" or rec.name ~= "puck_phase_shift" or type(rec.at) ~= "number" or type(at) ~= "number" then
+		return nil
+	end
+	if math.abs(rec.at - at) > EscapeRules.PHASE_REFUSED_SAME_ORDER then
+		return nil
+	end
+	return type(rec.why) == "string" and rec.why or "refused"
+end
+-- Whether a new Phase Shift decision is not ordered because the wrapper would refuse it again. refused: Puck's copy
+-- of the last refusal { why, episode, untilAt, castWhy } (castWhy: the refused order's own why); roll: the danger
+-- episode's reactive roll (hero_puck.lua X.DifficultyRoll: ok | fail | -); episodeId: the current episode's id; now;
+-- why: the new decision's why. Returns "reactive" | "cast" | nil (order it).
+-- reactive: the failed roll holds for the whole episode (D.ReactiveStep), so every reactive order of that episode is
+--   refused: no new order while the roll is still fail and the episode is the refused one.
+-- cast: a failed cast roll is held until untilAt (D.SKIP_HOLD), but only on the wrapper's non-reactive path. Game 302,
+--   t=3383: `hero-hurt` was refused as kind=cast; under a second later `low-hp-cornered` was reactive, rolled ok and
+--   shifted her at hp 0.35. So only the same why waits, and never a dodge or a low-HP shift.
+function EscapeRules.PhaseRefusedSkip(refused, roll, episodeId, now, why)
+	if type(refused) ~= "table" then
+		return nil
+	end
+	if refused.why == "reactive" then
+		if roll == "fail" and refused.episode ~= nil and refused.episode == episodeId then
+			return "reactive"
+		end
+		return nil
+	end
+	if refused.why == "cast" then
+		local whyText = tostring(why)
+		if
+			type(refused.untilAt) == "number"
+			and (now or 0) < refused.untilAt
+			and whyText == tostring(refused.castWhy)
+			and string.sub(whyText, 1, 5) ~= "dodge"
+			and not EscapeRules.IsLowHpWhy(why)
+		then
+			return "cast"
+		end
+	end
+	return nil
+end
 
 -- The chase Jaunt into the fog (#36; maintainer, 2026-12-23: "jaunt if the chased enemy visible in the last few
 -- seconds, same rule with chasing hero into the fog. with risk of team kiting luring puck"). Live game 236, 14:00:

@@ -129,6 +129,29 @@ function X.ConfirmPhaseOrder()
 		)
 		return
 	end
+	-- An order the difficulty wrapper refused (X.NotePhaseRefused, read at the order) never went out: [SHy-PUCK] phase
+	-- order-failed why=difficulty-reactive|cast|gate, no dodge result= line (the dodge was dropped on purpose), and the
+	-- hold is already released. Headless 302 / 303: these read as why=other with result=failed.
+	local refusedWhy = pending.refused or EscapeRules.PhaseOrderRefused(bot._ohaDiffRefused, pending.at)
+	if refusedWhy ~= nil then
+		bot._phaseConfirm = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUCK] t=%.0f phase order-failed why=difficulty-%s after=%.2f cast-why=%s mode=%d hp=%.2f",
+				now,
+				tostring(refusedWhy),
+				now - pending.at,
+				tostring(pending.why),
+				bot:GetActiveMode(),
+				Fu.GetHP(bot)
+			)
+		)
+		if bot._phaseOrderAt == pending.at then
+			X.ReleasePhaseHold()
+		end
+		return
+	end
 	local active = bot:IsChanneling() and bot:GetCurrentActiveAbility() or nil
 	local shifted = bot:HasModifier("modifier_puck_phase_shift")
 		or active ~= nil and not active:IsNull() and active:GetName() == "puck_phase_shift"
@@ -170,8 +193,8 @@ end
 -- decided= (its game time: a dead line prints after the respawn) after= ttd= hp= (at the decision) first= last= (what
 -- her think did on the decision's think and on the last one: orb-first | orb-leaving | hold-wait | cast | rift-low |
 -- shift-exit | ordered | cant-cast:<gate> | tower-escape | tower-orb-jaunt | tower-hop | exit-jaunt | danger-jaunt |
--- siphon-escape | lapsed | phase-down) gateAge= (seconds since that last think; large: no hero think ran, e.g.
--- dead or stunned) casts= (Phase orders sent) cast= (the last order's why) orb-first= roll= (the difficulty
+-- siphon-escape | lapsed | phase-down | difficulty) gateAge= (seconds since that last think; large: no hero think
+-- ran, e.g. dead or stunned) casts= (Phase orders sent) cast= (the last order's why) orb-first= roll= (the difficulty
 -- episode's reactive roll when that system is in the build: ok | fail | -). After a no-shift line no new decision is
 -- tracked for EscapeRules.LOW_HP_OUTCOME_LOG_EVERY seconds.
 function X.NoteLowHpGate(gate)
@@ -194,6 +217,58 @@ function X.DifficultyRoll()
 		return "-"
 	end
 	return episode.allowed and "ok" or "fail"
+end
+-- Read right after the Phase Shift order (the wrapper writes bot._ohaDiffRefused inside that call, and an Orb, Rift or
+-- item refusal later in the confirm window would overwrite its one slot). A refused order: the confirm is marked
+-- (X.ConfirmPhaseOrder prints why=difficulty-<why>), the hold is released at once (no mode held still for a shift
+-- that is not on), and Puck keeps her copy, bot._phaseRefused, for X.PhaseRefusedSkip.
+function X.NotePhaseRefused(confirm)
+	if confirm == nil then
+		return
+	end
+	local rec = bot._ohaDiffRefused
+	local why = EscapeRules.PhaseOrderRefused(rec, confirm.at)
+	if why == nil then
+		return
+	end
+	confirm.refused = why
+	bot._phaseRefused = { why = why, episode = rec.episode, untilAt = rec.untilAt, castWhy = confirm.why }
+	X.ReleasePhaseHold()
+end
+-- True: this Phase Shift decision is not ordered, the wrapper would refuse it again (EscapeRules.PhaseRefusedSkip).
+-- [SHy-PUCK] phase skip why=difficulty-reactive|difficulty-cast episode= until= cast-why= (the refused order's) now-why=
+-- hp=, once per refused episode (reactive) or per held cast decision (cast).
+function X.PhaseRefusedSkip()
+	local refused = bot._phaseRefused
+	if refused == nil then
+		return false
+	end
+	local rs = bot._ohaDiffReact
+	local episode = rs ~= nil and rs.episode or nil
+	local episodeId = type(episode) == "table" and episode.id or nil
+	local now = DotaTime()
+	local skip = EscapeRules.PhaseRefusedSkip(refused, X.DifficultyRoll(), episodeId, now, X.phaseWhy)
+	if skip == nil then
+		return false
+	end
+	local key = skip .. ":" .. tostring(skip == "reactive" and refused.episode or refused.untilAt)
+	if bot._phaseRefusedLogKey ~= key then
+		bot._phaseRefusedLogKey = key
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUCK] t=%.0f phase skip why=difficulty-%s episode=%s until=%.2f cast-why=%s now-why=%s hp=%.2f",
+				now,
+				skip,
+				tostring(refused.episode or "-"),
+				type(refused.untilAt) == "number" and refused.untilAt - now or -1,
+				tostring(refused.castWhy),
+				tostring(X.phaseWhy),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
 end
 function X.HeroDeaths()
 	local ok, deaths = pcall(function()
@@ -2664,8 +2739,18 @@ function X.SkillsComplement()
 	isAttacking = Fu.IsAttacking(bot)
 	mpRatio = Fu.GetMP(bot)
 	phaseShiftDesire = X.ConsiderPhaseShift()
-	-- No shift wanted: no hold asked for either (it would hold her still with no order).
-	if phaseShiftDesire <= 0 then
+	-- The difficulty wrapper refused the last order and would refuse this one again (X.PhaseRefusedSkip): no order
+	-- and no hold ask. A low-HP decision is still tracked (its outcome line says roll=fail), its gate is "difficulty".
+	if phaseShiftDesire > 0 and X.PhaseRefusedSkip() then
+		if EscapeRules.IsLowHpWhy(X.phaseWhy) then
+			pcall(X.StartLowHpPending, X.phaseWhy)
+		end
+		X.NoteLowHpGate("difficulty")
+		phaseShiftDesire = 0
+		bot._phaseWantHoldUntil = nil
+		bot._phaseDodgeWant = nil
+	elseif phaseShiftDesire <= 0 then
+		-- No shift wanted: no hold asked for either (it would hold her still with no order).
 		bot._phaseWantHoldUntil = nil
 		-- An open low-HP decision that no longer holds (X.TrackLowHpPhase): Phase Shift down, or the decision's
 		-- reason went (its HP or loss read changed; a skip line of ConsiderPhaseShift says which).
@@ -2839,6 +2924,7 @@ function X.SkillsComplement()
 		-- Item orders and every wrapped mode Think wait too (OhaCastGuard, ItemUsageThink).
 		bot._castHoldUntil = DotaTime() + phaseShiftAbility:GetSpecialValueFloat("duration") + 0.05
 		bot:Action_UseAbility(phaseShiftAbility)
+		X.NotePhaseRefused(bot._phaseConfirm)
 		return
 	end
 	local phaseDuration

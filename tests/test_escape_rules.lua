@@ -636,6 +636,44 @@ T.test("escape rules: a Phase Shift confirm from before her death is dropped (ga
 	T.eq(R.PhaseConfirmStale(nil, nil), false, "nothing read")
 end)
 
+T.test(
+	"escape rules: a Phase Shift the difficulty wrapper refused is not ordered again (headless 302 / 303)",
+	function()
+		local R = load()
+		-- Game 303, t=3473: the order at 3473.40 was refused by episode 29's failed reactive roll in the same frame.
+		local rec = { at = 3473.40, name = "puck_phase_shift", why = "reactive", episode = 29 }
+		T.eq(R.PhaseOrderRefused(rec, 3473.40), "reactive", "game 303: the refused order")
+		T.eq(R.PhaseOrderRefused(rec, 3473.405), "reactive", "the same frame")
+		T.eq(R.PhaseOrderRefused(rec, 3473.57), nil, "an order 0.17s later is another order")
+		T.eq(R.PhaseOrderRefused({ at = 3473.40, name = "puck_illusory_orb", why = "reactive" }, 3473.40), nil, "Orb")
+		T.eq(R.PhaseOrderRefused(nil, 3473.40), nil, "no record: a build without #234")
+		T.eq(R.PhaseOrderRefused(rec, nil), nil, "no order time")
+		T.eq(R.PhaseOrderRefused({ at = 3473.40, name = "puck_phase_shift" }, 3473.40), "refused", "no why")
+		-- Reactive: no new order while episode 29's roll stays failed (303 ordered three more in that second).
+		local refused = { why = "reactive", episode = 29, castWhy = "dodge-assassinate" }
+		T.eq(
+			R.PhaseRefusedSkip(refused, "fail", 29, 3473.57, "dodge-assassinate"),
+			"reactive",
+			"game 303: same episode"
+		)
+		T.eq(R.PhaseRefusedSkip(refused, "fail", 29, 3474.20, "low-hp-cornered"), "reactive", "any why in that episode")
+		T.eq(R.PhaseRefusedSkip(refused, "fail", 30, 3480, "dodge-assassinate"), nil, "a new episode rolls again")
+		T.eq(R.PhaseRefusedSkip(refused, "ok", 29, 3474, "dodge-assassinate"), nil, "roll ok")
+		T.eq(R.PhaseRefusedSkip(refused, "-", nil, 3474, "dodge-assassinate"), nil, "the episode ended")
+		T.eq(R.PhaseRefusedSkip({ why = "reactive" }, "fail", nil, 3474, "dodge-assassinate"), nil, "no episode id")
+		T.eq(R.PhaseRefusedSkip(nil, "fail", 29, 3474, "dodge-assassinate"), nil, "nothing refused (no #234)")
+		-- Cast: game 302, t=3383: hero-hurt refused as kind=cast, held until 3384.38 (SKIP_HOLD 1.0).
+		local cast = { why = "cast", untilAt = 3384.38, castWhy = "hero-hurt" }
+		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3383.60, "hero-hurt"), "cast", "the same decision waits")
+		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3384.40, "hero-hurt"), nil, "the hold is over: decided again")
+		-- 302 t=3384: low-hp-cornered went reactive, rolled ok and shifted her at hp 0.35: never held by a cast record.
+		T.eq(R.PhaseRefusedSkip(cast, "ok", 31, 3383.90, "low-hp-cornered"), nil, "game 302: the cornered shift goes")
+		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3383.90, "dodge-stun"), nil, "a dodge goes")
+		T.eq(R.PhaseRefusedSkip(cast, "-", nil, 3383.90, "outnumbered"), nil, "another why goes")
+		T.eq(R.PhaseRefusedSkip({ why = "gate", castWhy = "hero-hurt" }, "-", nil, 3383.9, "hero-hurt"), nil, "gate")
+	end
+)
+
 T.test("escape rules: the chase Jaunt into the fog (game 236, 14:00, Keeper of the Light)", function()
 	local R = load()
 	-- His spot: the last-seen spot moved on along his velocity, for at most FOG_CHASE_LEAD seconds.
