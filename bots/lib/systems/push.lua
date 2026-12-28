@@ -9941,6 +9941,8 @@ function Push.WindowEndWithdrawTick(bot)
 	})
 	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
 	local changedAt, held
+	-- A won fight held off while the walk home is young (#87 item 315): logged below.
+	local answerWhy = why
 	withdraw, why, changedAt, held = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	state.latch = { active = withdraw, why = why, changedAt = changedAt }
 	state.active, state.why = withdraw, why
@@ -10039,6 +10041,27 @@ function Push.WindowEndWithdrawTick(bot)
 				alliesAlive,
 				enemiesAlive,
 				now - adv.windowEndAt,
+				tostring(adv.windowEndWhy or "-")
+			)
+		)
+	end
+	-- A won fight did not end a young walk home (#87 item 315, PushRules.WindowEndLatch). Line (once per window end per
+	-- bot): [SHy-PUSH] window-end-fight-held walk= since= near= hp= alive= end=. walk: the walk's why; since: seconds the
+	-- walk has run; near: our other heroes within 1200 now.
+	if held and answerWhy == "fight-wins" and state.loggedFightHeld ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
+		state.loggedFightHeld = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-fight-held walk=%s since=%.1f near=%d hp=%.2f alive=%d/%d end=%s",
+				now,
+				ShortHeroName(bot),
+				tostring(why),
+				now - (changedAt or now),
+				fightAllies - 1,
+				Fu.GetHP(bot),
+				alliesAlive,
+				enemiesAlive,
 				tostring(adv.windowEndWhy or "-")
 			)
 		)

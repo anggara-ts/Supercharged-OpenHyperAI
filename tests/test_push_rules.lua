@@ -1811,7 +1811,8 @@ T.test("window end: a group-join wins over the walk home, which holds 6s (game 1
 	T.eq(latch(walking, 106, false, "allies"), "false/allies/106/false", "6s later the allies stay")
 	T.eq(latch(walking, 102, false, "join"), "false/join/102/false", "a group-join wins at once")
 	T.eq(latch(walking, 102, false, "window"), "false/window/102/false", "a new window wins at once")
-	T.eq(latch(walking, 102, false, "fight-wins"), "false/fight-wins/102/false", "a won fight at once")
+	T.eq(latch(walking, 102, false, "fight-wins"), "true/enemy-half/100/true", "a won fight waits too (#87 item 315)")
+	T.eq(latch(walking, 106, false, "fight-wins"), "false/fight-wins/106/false", "6s into the walk: the won fight")
 	local joined = { active = false, why = "join", changedAt = 100 }
 	T.eq(latch(joined, 102, true, "enemy-half"), "false/join/100/true", "the join gone for a moment: held")
 	T.eq(latch(joined, 102, true, "enemy-half", true), "true/enemy-half/102/false", "a losing fight: home at once")
@@ -2540,4 +2541,56 @@ T.test("window end: a won fight stays only with 2 allies within 1200 (game 276 t
 	withdraw, why, refused = R.WindowEndWithdraw(s)
 	T.eq(pair(withdraw, why), "false/strength-go", "the close-out still holds")
 	T.eq(refused, true, "after a refused fight stay")
+end)
+
+-- #87 item 315 (headless games 284-294): a walk refused its fight-wins stay came back to it 0.3-3 s later, when the
+-- count within 1200 or the fight read changed for one 0.25 s tick. Game 292 t=3038: Earthshaker deep in Radiant's base
+-- after end=respawn, `window-end-withdraw why=deep-base ... alive=5/2 respawnSoon=3 near=1`, then at t=3039
+-- `window-end-stay why=fight-wins ... near=2` and `window-end-walk-stop why=fight-wins walk=deep-base since=0.6`; he
+-- died at t=3044. Game 289 t=3864-3865: Primal Beast, the same with near=2 on both lines (the fight read flipped).
+T.test("window end: a won fight does not end a young walk home (games 292 and 289, #87 item 315)", function()
+	local R = rules()
+	local s = {
+		windowOn = false,
+		sinceEnd = 2,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 4,
+		inFight = true,
+		stronger = true,
+		hp = 0.88,
+		alliesAlive = 5,
+		enemiesAlive = 2,
+		respawnSoon = 3,
+		respawnEnd = true,
+		deepBase = true,
+		fightAllies = 2,
+	}
+	local function step(prev, now)
+		local withdraw, why = R.WindowEndWithdraw(s)
+		local active, latchWhy, changedAt, held = R.WindowEndLatch(prev, now, withdraw, why, false)
+		return { active = active, why = latchWhy, changedAt = changedAt }, held
+	end
+	local walk, held = step(nil, 3038)
+	T.eq(pair(walk.active, walk.why), "true/deep-base", "t=3038: 1 ally within 1200, the walk starts")
+	T.ok(not held, "a first answer is never held")
+	s.fightAllies, s.hp = 3, 0.77
+	local after, held2 = step(walk, 3039)
+	T.eq(pair(after.active, after.why), "true/deep-base", "t=3039: 2 allies within 1200 for a tick, the walk goes on")
+	T.eq(held2, true, "held")
+	T.eq(after.changedAt, 3038, "the walk keeps its start")
+	local later = step(after, 3044.5)
+	T.eq(pair(later.active, later.why), "false/fight-wins", "6 s into the walk, a won fight with 2 allies stays")
+	-- What still ends the walk at once: a group-join, a new window, a finish hold.
+	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "join", false)), "false/join", "a group-join at once")
+	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "window", false)), "false/window", "a new window at once")
+	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "finishing", false)), "false/finishing", "a finish hold at once")
+	-- A stay that holds is not latched by this rule: stay -> walk is at once.
+	local stay = { active = false, why = "fight-wins", changedAt = 3862 }
+	T.eq(
+		pair(R.WindowEndLatch(stay, 3864, true, "deep-base", false)),
+		"true/deep-base",
+		"g289 t=3864: the walk at once"
+	)
 end)

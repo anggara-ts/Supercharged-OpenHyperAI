@@ -3109,10 +3109,16 @@ end
 -- home and the top T2 group push every 1-3s with no enemy near (`[SHy-FLIP] bex changes=6`, `crystal_maiden
 -- changes=14`): the allies count went 2 -> 1 -> 2 as the group walked, and the group-join came and went. A switch
 -- between the soft answers (allies / join -> enemy-half / tower, or back to allies) waits WINDOW_END_HOLD_SECONDS
--- after the last switch; the others (a window, late, our half, not in, finishing, fight-wins, and the join taking
--- over) apply at once, and so does a walk home from a losing fight. The allies near are the most seen within
--- WINDOW_END_ALLIES_RADIUS over the last WINDOW_END_ALLIES_SECONDS (Push.WindowEndWithdrawTick). Numbers are
--- choices, not game data.
+-- after the last switch; the others (a window, late, our half, not in, finishing, and the join taking over) apply at
+-- once, and so does a walk home from a losing fight. A won fight (fight-wins) does not end a walk home that started
+-- less than WINDOW_END_HOLD_SECONDS ago (#87 item 315, after the 2026-12-28 decision "the stay holds only with 2 allies
+-- within 1200, else the walk home goes on"): the fight read and the count within 1200 change from one 0.25 s tick to the
+-- next, so a walk refused its stay came back to it 0.3-3 s later. Headless games 284-294: Bloodseeker 284 t=3025
+-- (`window-end-fight-refused near=1`, then `window-end-walk-stop why=fight-wins ... since=0.3 near=2`), Earthshaker
+-- 292 t=3038-3039 (walk stopped after 0.6 s, died at t=3044 in Radiant's base), Primal Beast 289 t=3864-3865 (stopped
+-- after 0.3 s, died at t=3870). The attack and retreat modes still act on a fight while the walk runs. The allies near
+-- are the most seen within WINDOW_END_ALLIES_RADIUS over the last WINDOW_END_ALLIES_SECONDS
+-- (Push.WindowEndWithdrawTick). Numbers are choices, not game data.
 -- prev: { active =, why =, changedAt = } (nil: first answer). Returns withdraw, why, changedAt, held.
 PushRules.WINDOW_END_HOLD_SECONDS = 6
 PushRules.WINDOW_END_ALLIES_RADIUS = 1600
@@ -3122,6 +3128,15 @@ function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	if prev == nil or prev.active == nil or prev.active == withdraw then
 		local changedAt = (prev ~= nil and prev.active == withdraw) and prev.changedAt or now
 		return withdraw, why, changedAt, false
+	end
+	-- A won fight waits like a soft answer while the walk is young (#87 item 315).
+	if
+		prev.active
+		and not withdraw
+		and why == "fight-wins"
+		and now - (prev.changedAt or -999) < PushRules.WINDOW_END_HOLD_SECONDS
+	then
+		return prev.active, prev.why, prev.changedAt, true
 	end
 	local fromSoft = WINDOW_END_SOFT[prev.why] or prev.why == "join"
 	if
