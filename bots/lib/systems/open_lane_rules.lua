@@ -24,17 +24,21 @@
 -- engine's own modifiers on the target building (open_lane.lua) and logs every read, so a game settles it.
 local OpenLaneRules = {}
 
--- At least this many of our living heroes within HG_RADIUS of the enemy Ancient: the team "pushed into their high
--- ground". A choice, not game data: the T3 rims are about 2500-3500 from an Ancient.
+-- At least this many of our living heroes within HG_RADIUS of the enemy fountain: the team "pushed into their high
+-- ground". The radius is push.lua's own for their high ground (isNearEnemyFountain, HgGatherSpot: 5000 from the
+-- fountain); the T3 rims are inside it.
 OpenLaneRules.MIN_AT_HG = 2
-OpenLaneRules.HG_RADIUS = 4500
--- Our lane creeps within CREEP_HG_RADIUS of the enemy Ancient count as "creeps on their high ground" (log only).
-OpenLaneRules.CREEP_HG_RADIUS = 4000
+OpenLaneRules.HG_RADIUS = 5000
+-- Our lane creeps within the same radius count as "creeps on their high ground" (log only: creepsHg=).
+OpenLaneRules.CREEP_HG_RADIUS = 5000
 -- A current target seen at or under this HP ratio is being finished: no switch away from it (a choice).
 OpenLaneRules.FINISH_HP = 0.5
 -- After a switch no other switch for KEEP_SECONDS (about the walk from one lane's base buildings to the next; a
 -- choice), so bots that read the answer in different seconds do not send the team two ways.
 OpenLaneRules.KEEP_SECONDS = 30
+-- A switch sends bots to its building for at most this long (a choice): an advantage window's switch has no end of its
+-- own, and a strength window ends its switch when it ends (strength_push.lua EndWindow).
+OpenLaneRules.MAX_SECONDS = 60
 -- At most this many switches in one strength window (a choice): each switch restarts the window's hold clock.
 OpenLaneRules.MAX_PER_WINDOW = 2
 -- The high-ground wait spot: this far back from the rim along the lane (question 8's default: an enemy Blink, 1200,
@@ -142,12 +146,15 @@ function OpenLaneRules.Held(record, now)
 	return age >= 0 and age <= OpenLaneRules.KEEP_SECONDS
 end
 
--- Does a switch still send bots to its target? It does while the target stands and no seen read shows its protection
--- back on (an unseen target keeps the last answer: the walk to it is in fog until the group sees it). Returns ok, why
--- ("ok", "none", "down", "protected").
-function OpenLaneRules.Live(record, alive, seen, protected)
+-- Does a switch still send bots to its target? It does for MAX_SECONDS while the target stands and no seen read shows
+-- its protection back on (an unseen target keeps the last answer: the walk to it is in fog until the group sees it).
+-- Returns ok, why ("ok", "none", "timeout", "down", "protected").
+function OpenLaneRules.Live(record, alive, seen, protected, now)
 	if record == nil then
 		return false, "none"
+	end
+	if now ~= nil and record.at ~= nil and now - record.at > OpenLaneRules.MAX_SECONDS then
+		return false, "timeout"
 	end
 	if not alive then
 		return false, "down"
@@ -158,10 +165,13 @@ function OpenLaneRules.Live(record, alive, seen, protected)
 	return true, "ok"
 end
 
--- A running strength window on a lane whose barracks just fell (trigger "lane-done") and no neighbouring lane to take:
--- it ends ("back off instead and do other things"). Returns true when it should end. pickWhy: OpenLaneRules.Pick's why.
+-- A running strength window on a lane whose last barracks just fell (trigger "lane-done") while a neighbouring lane
+-- still has a base building it cannot take (its T2 up, or the building protected or unseen): it ends ("back off
+-- instead and do other things"). With no base building left next to it ("no-target") the window ends as any fallen
+-- building and the next one may take the T4s. Returns true when it should end. pickWhy: OpenLaneRules.Pick's why.
+local BACK_OFF_WHY = { protected = true, unseen = true, ["t2-up"] = true, ["t3-not-open"] = true }
 function OpenLaneRules.BackOff(trigger, pickWhy)
-	return trigger == "lane-done" and pickWhy ~= "ok" and pickWhy ~= "not-at-hg" and pickWhy ~= "finishing"
+	return trigger == "lane-done" and BACK_OFF_WHY[pickWhy] == true
 end
 
 -- What a bot on a lane whose high-ground go is held does (question 8). s: holding (the team's hg-ready read on this lane

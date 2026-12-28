@@ -134,3 +134,70 @@ T.test("open lane: the reader runs on the stub (no base buildings, nobody on the
 	T.eq(OpenLane.WalkThink(bot, 2), false)
 	T.eq(OpenLane.HgWaitThink(bot, 2, { ok = true, far = 0 }), false)
 end)
+
+-- Radiant bots, three of them on Dire's high ground (within 5000 of Dire's fountain), Dire's mid T3 standing, the top
+-- T2 and T3 down and the top ranged barracks standing (game 276 43:50, mirrored).
+local function baseScene(withTopBarracks)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper", time = 2630 })
+	local Stub = T.stub
+	for i = 1, 3 do
+		Stub.teams[TEAM_RADIANT][i]._loc = Vector(4500 + i * 50, 4000, 0)
+	end
+	Stub.towers[TEAM_DIRE][TOWER_MID_3] = Stub.newUnit({
+		name = "npc_dota_badguys_tower3_mid",
+		team = TEAM_DIRE,
+		loc = Vector(4000, 3500, 0),
+		hero = false,
+	})
+	local barracks = Stub.newUnit({
+		name = "npc_dota_badguys_range_rax_top",
+		team = TEAM_DIRE,
+		loc = Vector(6000, 1500, 0),
+		hero = false,
+	})
+	GetBarracks = function(team, id)
+		if withTopBarracks and team == TEAM_DIRE and id == BARRACKS_TOP_RANGED then
+			return barracks
+		end
+		return nil
+	end
+	return bot, barracks
+end
+
+T.test("open lane: the reader switches to the open top barracks and walks there (game 276 43:50)", function()
+	local bot, barracks = baseScene(true)
+	local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	local pick, target, kind, trigger, why = OpenLane.Pick(bot, 2, 1, "strength")
+	T.eq(trigger, "t3-stands")
+	T.eq(why, "ok")
+	T.eq(pick, 1)
+	T.eq(target, barracks)
+	T.eq(kind, "rax")
+	T.eq(OpenLane.Target(1, bot), barracks)
+	T.eq(OpenLane.Record(TEAM_RADIANT).from, 2)
+	-- A second ask within the hold gives nothing.
+	T.eq(select(5, OpenLane.Pick(bot, 2, 1, "strength")), "held")
+	-- The bot on their high ground walks to it (2700 away).
+	T.eq(OpenLane.WalkThink(bot, 1), true)
+	-- The held go on mid: the switch the team made from mid sends the bot to the barracks.
+	T.eq(OpenLane.HgWaitThink(bot, 2, { ok = false, far = 1, n = 3 }), true)
+	-- The window that took it ends: so does the switch.
+	OpenLane.EndRecord(TEAM_RADIANT, 1, "window-end")
+	T.eq(OpenLane.Target(1, bot), nil)
+	local printed = table.concat(T.stub.printed, "\n")
+	T.ok(string.find(printed, "open-lane-switch lane=1 was=2", 1, true) ~= nil, "switch line")
+	T.ok(string.find(printed, "open-lane-read lane=1 building=badguys_range_rax_top", 1, true) ~= nil, "read line")
+	T.ok(string.find(printed, "open-lane-end why=window-end", 1, true) ~= nil, "end line")
+end)
+
+T.test("open lane: a held go with no open lane next to it waits back from the rim (game 276 41:03)", function()
+	local bot = baseScene(false)
+	local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	T.eq(OpenLane.HgWaitThink(bot, 2, { ok = false, far = 1, n = 5 }), true)
+	local spot, anchor = OpenLane.WaitSpot(TEAM_RADIANT, 2)
+	T.ok(spot ~= nil, "a wait spot")
+	T.ok(math.sqrt((spot.x - anchor.x) ^ 2 + (spot.y - anchor.y) ^ 2) >= 1600, "1600+ back from the rim")
+	T.ok(string.find(table.concat(T.stub.printed, "\n"), "hg-wait-back lane=2 far=1", 1, true) ~= nil, "wait line")
+	-- Together: nothing here.
+	T.eq(OpenLane.HgWaitThink(bot, 2, { ok = false, far = 0, n = 5 }), false)
+end)

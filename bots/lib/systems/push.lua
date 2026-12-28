@@ -1364,16 +1364,13 @@ local function WindowLane(bot, lane, adv)
 		-- window the one that ended for the Aegis), else from where the bots stand.
 		local hintLane, hintWhy
 		hintLane, hintTarget, hintWhy = Push.StrengthLaneHint(adv)
-		-- A fallen target on their high ground: the neighbouring open lane (OpenLane.Pick, #614) before a pick from
-		-- where the bots stand.
-		local openLane, openTarget = nil, nil
+		-- A fallen target on their high ground: the neighbouring open lane (Push.OpenLaneHint, #614) before a pick
+		-- from where the bots stand.
 		if hintLane == nil and was ~= nil then
-			openLane, openTarget = Push.OpenLaneModule().Pick(bot, was, nil, "window")
+			hintLane, hintTarget, hintWhy = Push.OpenLaneHint(bot, was)
 		end
 		if hintLane ~= nil then
 			adv.lane, why = hintLane, hintWhy
-		elseif openLane ~= nil then
-			adv.lane, why, hintTarget = openLane, "open-lane", openTarget
 		else
 			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
 		end
@@ -1725,16 +1722,32 @@ end
 -- PushThink before its steps (#614): while this lane's high-ground go is held for a far ally (the team's hg-ready read
 -- of this second: not ok, far 1+), the open-lane switch or the wait back from the rim (OpenLane.HgWaitThink); else the
 -- walk to the open-lane switch's building on this lane (OpenLane.WalkThink). Returns true when it gave the order.
+-- Not on the switch's own lane: its group is still walking in, so its own read can show a far ally.
 function Push.OpenLaneThink(bot, lane)
 	local OpenLane = Push.OpenLaneModule()
 	local reads = Push.hgReadyByTeam[GetTeam()]
 	local read = reads ~= nil and reads[lane] or nil
-	if read ~= nil and DotaTime() - (read.at or -999) <= 1 and not read.ok and (read.far or 0) > 0 then
+	if
+		read ~= nil
+		and DotaTime() - (read.at or -999) <= 1
+		and not read.ok
+		and (read.far or 0) > 0
+		and OpenLane.Target(lane, bot) == nil
+	then
 		if OpenLane.HgWaitThink(bot, lane, read) then
 			return true
 		end
 	end
 	return OpenLane.WalkThink(bot, lane)
+end
+-- For WindowLane (an advantage window whose target fell on `was`): the neighbouring open lane (OpenLane.Pick, src
+-- "window") as lane, target, why "open-lane", or nil.
+function Push.OpenLaneHint(bot, was)
+	local lane, target = Push.OpenLaneModule().Pick(bot, was, nil, "window")
+	if lane == nil then
+		return nil
+	end
+	return lane, target, "open-lane"
 end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
@@ -6149,6 +6162,10 @@ end
 -- top lane front, and nobody hit it). With PushRules.FrontWalk "lane-done" it returns 0 (no walk) and logs
 -- [SHy-PUSH] lane-done; else the real distance.
 local function LaneDoneFrontDistance(bot, lane, laneFront)
+	-- Near the open-lane switch's building (#614): 0, that lane has no wave of ours to walk back to.
+	if Push.OpenLaneModule().NearTarget(bot, lane) then
+		return 0
+	end
 	local distanceToFront = GetUnitToLocationDistance(bot, laneFront)
 	local tier = distanceToFront > 2000 and Push.GetLaneBuildingTier(lane) or 0
 	-- A T4 window on this lane counts as a done lane (#335, game 102 t=1736-1737: with the window on the Dire T4 and
@@ -6543,13 +6560,13 @@ function Push.PushThink(bot, lane)
 	if Push.RetreatTpHeldThink(bot, lane) then
 		return
 	end
-	-- A bot whose heal trip was held stays out of the towers' reach (Push.HealTripHeldThink), before any held step.
-	if Push.HealTripHeldThink(bot, lane) then
-		return
-	end
 	-- A held high-ground go waits back from the rim or takes an open lane, and a bot on the open-lane switch's lane walks
 	-- to its building (Push.OpenLaneThink, #614).
 	if Push.OpenLaneThink(bot, lane) then
+		return
+	end
+	-- A bot whose heal trip was held stays out of the towers' reach (Push.HealTripHeldThink), before any held step.
+	if Push.HealTripHeldThink(bot, lane) then
 		return
 	end
 	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
@@ -6563,10 +6580,8 @@ function Push.PushThink(bot, lane)
 	end
 	do
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
-		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run; also
-		-- 0 near the open-lane switch's building (#614: that lane has no wave of ours to walk back to).
-		local distanceToFront = Push.OpenLaneModule().NearTarget(bot, lane) and 0
-			or LaneDoneFrontDistance(bot, lane, laneFront)
+		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run.
+		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
 			return

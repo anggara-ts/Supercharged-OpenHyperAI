@@ -21,13 +21,14 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+-- The open-lane switch on their high ground (#614).
+local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
 local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
-local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
@@ -350,6 +351,8 @@ local function EndWindow(state, team, now, why, i)
 		state.roshanLane, state.roshanTarget, state.roshanEndAt = state.lane, state.target, now
 	end
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
+	-- A switch this window took ends with it (#614): no bot walks to that building after the window.
+	OpenLane.EndRecord(team, state.lane, "window-end")
 	print(
 		string.format(
 			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s",

@@ -11,19 +11,20 @@
 -- `modifier_backdoor_protection_in_base`, `modifier_backdoor_protection_active` and the Glyph, as
 -- Push.HasBackdoorProtect), only while we see it: HasModifier on an unseen unit reads false (global_overrides.lua), so
 -- an unseen building is "unknown" and never a switch target. Lines (per team unless said):
---   [SHy-PUSH] open-lane-read lane= building= seen= on= bp= inBase= active= glyph= creeps900= creepsHg= dist= from=
+--   [SHy-PUSH] open-lane-read lane= building= seen= on= bp= inBase= active= glyph= creeps900= nearCreep= creepsHg= dist=
 --     per base building of a lane whose T2 is down, when a switch is asked with 2+ of ours on their high ground: on a
 --     change of the read, else every READ_LOG_SECONDS. It settles which modifier flips and whether our creeps anywhere
 --     on their high ground turn the protection off (the maintainer's "as long as we have creeps in high ground",
 --     unverified).
 --   [SHy-PUSH] open-lane-switch lane= was= src= trigger= target= kind= dist= atHg= creepsHg= creeps900= enemyT4= from=
 --   [SHy-PUSH] open-lane-skip why= trigger= lane= src= from=   (on a change of why, else every SKIP_LOG_SECONDS)
---   [SHy-PUSH] open-lane-end why=down|protected lane= target= held= from=   (once per record)
+--   [SHy-PUSH] open-lane-end why=down|protected|timeout|window-end lane= target= held= from=   (once per record)
 --   [SHy-PUSH] open-lane-walk lane= target= dist=   (per bot, every 5s while it walks to the record's building)
 --   [SHy-PUSH] hg-wait-back lane= far= n= dist= rimDist= spot=   (per bot, every 5s while it waits back)
 --   [SHy-PUSH] hg-wait-switch lane= to= far= n= target=   (per bot, every 5s while a held go sends it to the new lane)
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/open_lane_rules")
+local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local Tower = Dota.Tower
 local Barracks = Dota.Barracks
 
@@ -81,6 +82,10 @@ end
 local function Dist2(a, b)
 	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
 end
+-- Their fountain (push.lua's high-ground reads measure from it).
+local function EnemyFountain()
+	return GetTeam() == TEAM_RADIANT and Utils.DireFountainTpPoint or Utils.RadiantFountainTpPoint
+end
 local function IsLaneCreep(name)
 	return string.find(name, "creep_goodguys", 1, true) ~= nil
 		or string.find(name, "creep_badguys", 1, true) ~= nil
@@ -129,11 +134,10 @@ function OpenLane.Read(team, now)
 		return state.read
 	end
 	local enemyTeam = GetOpposingTeam()
-	local ancient = GetAncient(enemyTeam)
 	local read = { atHg = 0, creepsHg = 0, lanes = {} }
-	local ancientLoc = (ancient ~= nil and not ancient:IsNull()) and ancient:GetLocation() or nil
+	local fountain = EnemyFountain()
 	local group = {}
-	if ancientLoc ~= nil then
+	if fountain ~= nil then
 		for slot = 1, #(GetTeamPlayers(team) or {}) do
 			local member = GetTeamMember(slot)
 			if
@@ -141,7 +145,7 @@ function OpenLane.Read(team, now)
 				and not member:IsNull()
 				and member:IsAlive()
 				and not member:IsIllusion()
-				and GetUnitToLocationDistance(member, ancientLoc) <= Rules.HG_RADIUS
+				and GetUnitToLocationDistance(member, fountain) <= Rules.HG_RADIUS
 			then
 				group[#group + 1] = member
 			end
@@ -151,7 +155,14 @@ function OpenLane.Read(team, now)
 	for lane = 1, 3 do
 		local t2 = GetTower(enemyTeam, LANE_T2[lane])
 		local target, kind = OpenLane.LaneTarget(lane)
-		local info = { t2Down = not Alive(t2), kind = kind, target = target, creeps900 = 0, dist = math.huge }
+		local info = {
+			t2Down = not Alive(t2),
+			kind = kind,
+			target = target,
+			creeps900 = 0,
+			nearCreep = math.huge,
+			dist = math.huge,
+		}
 		if target ~= nil then
 			info.read = OpenLane.ProtectionRead(target)
 			info.seen, info.protected = info.read.seen, info.read.on
@@ -165,16 +176,20 @@ function OpenLane.Read(team, now)
 		end
 		read.lanes[lane] = info
 	end
-	if ancientLoc ~= nil and read.atHg >= Rules.MIN_AT_HG then
+	if fountain ~= nil and read.atHg >= Rules.MIN_AT_HG then
 		for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
 			if creep ~= nil and not creep:IsNull() and creep:IsAlive() and IsLaneCreep(creep:GetUnitName() or "") then
-				if GetUnitToLocationDistance(creep, ancientLoc) <= Rules.CREEP_HG_RADIUS then
+				if GetUnitToLocationDistance(creep, fountain) <= Rules.CREEP_HG_RADIUS then
 					read.creepsHg = read.creepsHg + 1
 				end
 				for lane = 1, 3 do
 					local info = read.lanes[lane]
-					if info.target ~= nil and GetUnitToUnitDistance(creep, info.target) <= BACKDOOR_RADIUS then
-						info.creeps900 = info.creeps900 + 1
+					if info.target ~= nil then
+						local dist = GetUnitToUnitDistance(creep, info.target)
+						info.nearCreep = math.min(info.nearCreep, dist)
+						if dist <= BACKDOOR_RADIUS then
+							info.creeps900 = info.creeps900 + 1
+						end
 					end
 				end
 			end
@@ -207,7 +222,7 @@ local function LogReads(state, team, read, now, bot)
 				state.readLog[name] = { key = key, at = now }
 				print(
 					string.format(
-						"[SHy-PUSH] t=%.0f %s open-lane-read lane=%d building=%s seen=%s on=%s bp=%s inBase=%s active=%s glyph=%s creeps900=%d creepsHg=%d dist=%.0f from=%s",
+						"[SHy-PUSH] t=%.0f %s open-lane-read lane=%d building=%s seen=%s on=%s bp=%s inBase=%s active=%s glyph=%s creeps900=%d nearCreep=%.0f creepsHg=%d dist=%.0f from=%s",
 						now,
 						TeamName(team),
 						lane,
@@ -219,6 +234,7 @@ local function LogReads(state, team, read, now, bot)
 						YesNo(r.active),
 						YesNo(r.glyph),
 						info.creeps900,
+						info.nearCreep < math.huge and info.nearCreep or -1,
 						read.creepsHg,
 						info.dist < math.huge and info.dist or -1,
 						ShortName(bot)
@@ -264,9 +280,21 @@ function OpenLane.Target(lane, bot)
 	local target = record.target
 	local alive = Alive(target)
 	local read = alive and OpenLane.ProtectionRead(target) or nil
-	local live, why = Rules.Live(record, alive, read ~= nil and read.seen, read ~= nil and read.on)
+	local now = DotaTime()
+	local live, why = Rules.Live(record, alive, read ~= nil and read.seen, read ~= nil and read.on, now)
 	if live then
 		return target
+	end
+	OpenLane.EndRecord(team, lane, why, bot)
+	return nil
+end
+
+-- Ends the team's record on `lane` (a running one only) and prints open-lane-end once. why: "down", "protected",
+-- "timeout" (OpenLaneRules.Live), "window-end" (the strength window that took it ended).
+function OpenLane.EndRecord(team, lane, why, bot)
+	local record = TeamState(team).record
+	if record == nil or record.ended or record.lane ~= lane then
+		return
 	end
 	record.ended, record.endWhy = true, why
 	local now = DotaTime()
@@ -282,7 +310,6 @@ function OpenLane.Target(lane, bot)
 			ShortName(bot)
 		)
 	)
-	return nil
 end
 
 -- Should the push on `current` switch lanes? targetHp: the current target's seen HP ratio (nil: unseen or none); src:
@@ -312,10 +339,11 @@ function OpenLane.Pick(bot, current, targetHp, src)
 		currentT3 = currentInfo.kind == "t3",
 		neighbourOpen = neighbourOpen,
 	})
+	-- Every read with 2+ of ours on their high ground is logged, a switch asked or not: the evidence for the backdoor.
+	LogReads(state, team, read, now, bot)
 	if trigger == nil then
 		return nil, nil, nil, nil, "no-trigger"
 	end
-	LogReads(state, team, read, now, bot)
 	local lane, why = Rules.Pick({
 		current = current,
 		trigger = trigger,
@@ -365,11 +393,15 @@ function OpenLane.Pick(bot, current, targetHp, src)
 end
 
 -- PushThink on the record's lane: walk to the record's building while farther than WALK_NEAR from it (the lane's own
--- front has no wave of ours: the walk there would leave their high ground). Within WALK_NEAR the push's own target
--- pick takes over (OpenLane.NearTarget). Returns true when it gave the move.
+-- front has no wave of ours: the walk there would leave their high ground), for a bot on their high ground. Within
+-- WALK_NEAR the push's own target pick takes over (OpenLane.NearTarget). Returns true when it gave the move.
 function OpenLane.WalkThink(bot, lane)
 	local target = OpenLane.Target(lane, bot)
 	if target == nil then
+		return false
+	end
+	-- Only a bot already on their high ground: a joiner from across the map walks the usual way (the lane front).
+	if GetUnitToLocationDistance(bot, EnemyFountain()) > Rules.HG_RADIUS then
 		return false
 	end
 	local dist = GetUnitToUnitDistance(bot, target)
