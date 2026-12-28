@@ -164,9 +164,17 @@ RoshanRotateRules.LEAVE_CONFIRM = 1.5
 -- (KeepTake's LAST_LOW_AGE, the step-out's roshSeenHp), so a hurt group does not walk straight back in.
 RoshanRotateRules.LEAVE_SECONDS = 20
 -- No team leave while Roshan is about to die: at or under FINISH_HP, or a time to kill of FINISH_TTK seconds or less
--- (the step-out's own exemption is Roshan above 8%).
+-- (the step-out's own exemption is Roshan above 8%). FINISH_TTK was 6 s; the maintainer chose 10 s (2026-12-28,
+-- goodnight question 17) so a near-dead Roshan is not left at a few percent.
 RoshanRotateRules.FINISH_HP = 0.1
-RoshanRotateRules.FINISH_TTK = 6
+RoshanRotateRules.FINISH_TTK = 10
+-- A coming tank (#591, maintainer 2026-12-28, goodnight question 11; game 265 t=1818: the team leave with Techies and
+-- Io hurt at Roshan 76% also sent back Magnus at 95% HP, 4364 away, and a respawned Bloodseeker). An ally in Roshan
+-- mode beyond TAKE_RANGE and within COMING_RANGE, healthy against Roshan's hits, is on his way to tank: the hurt
+-- hitters stand out of Roshan's reach and wait for him instead of leaving, for at most COMING_WAIT_MAX seconds (a
+-- design line: 3000 at ~300 move speed is 10 s). No wait with an enemy hero near the pit.
+RoshanRotateRules.COMING_RANGE = 3000
+RoshanRotateRules.COMING_WAIT_MAX = 15
 
 -- Is a unit with hp HP healthy against roshDmg3s (Roshan's damage to it over 3s)? nil when the damage is unknown.
 function RoshanRotateRules.Healthy(hp, roshDmg3s)
@@ -221,6 +229,39 @@ function RoshanRotateRules.NobodyHealthy(hitters, roshHp, ttk, decoy)
 		end
 	end
 	return true, "nobody-healthy"
+end
+
+-- Is an ally a coming tank? dist: its distance to Roshan; roshanMode: it is in Roshan mode; hp, dmg3s: its HP and
+-- Roshan's 3s damage to it (Healthy). Only an ally beyond the take (TAKE_RANGE) and within COMING_RANGE.
+function RoshanRotateRules.IsComingTank(dist, roshanMode, hp, dmg3s)
+	if not roshanMode or dist == nil then
+		return false
+	end
+	if dist <= RoshanRotateRules.TAKE_RANGE or dist > RoshanRotateRules.COMING_RANGE then
+		return false
+	end
+	return RoshanRotateRules.Healthy(hp, dmg3s) == true
+end
+
+-- Does the team wait for a coming tank instead of leaving? leave: this reading's NobodyHealthy verdict; coming: the
+-- number of coming tanks (IsComingTank); foes: enemy heroes near the pit; since: when this wait started (nil: none).
+-- Returns wait (bool), why ("wait", "take-ok", "no-tank", "foes", "cap") and the new since. since is kept until the
+-- take is healthy again (leave false), so a wait that ran out is not started again in the same take.
+function RoshanRotateRules.WaitForTank(leave, coming, foes, since, now)
+	if not leave then
+		return false, "take-ok", nil
+	end
+	if (foes or 0) > 0 then
+		return false, "foes", since
+	end
+	if (coming or 0) == 0 then
+		return false, "no-tank", since
+	end
+	since = since or now
+	if now - since > RoshanRotateRules.COMING_WAIT_MAX then
+		return false, "cap", since
+	end
+	return true, "wait", since
 end
 
 -- One team's leave state across readings: state = { since =, untilAt = } (nil: none); leave: this reading's

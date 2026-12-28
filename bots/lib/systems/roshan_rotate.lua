@@ -18,6 +18,9 @@
 --   [SHy-ROSH] t= <team> <hero> rosh-leave why=nobody-healthy hp= until=               (once per hero per team leave)
 --   [SHy-ROSH] t= <team> <hero> rosh-leave-walk step=start|walk|out|cap secs= moved= dist= mode= desire= action=
 --              queued= speed= stun= root= using= casting= channel= roshOn= hp= last=   (each second until out of reach)
+--   [SHy-ROSH] t= <team> <hero> rosh-wait-tank start|hold tank= dist= tankHp=hp/need secs= hitters= roshHp= list=
+--   [SHy-ROSH] t= <team> <hero> rosh-wait-tank end why=healthy|finishing|decoy|no-tank|foes|cap secs=
+--   [SHy-ROSH] t= <team> <hero> rosh-wait-tank out hp= need= dist= (a hurt hitter stands out, once per hero per wait)
 local RoshanRotate = {}
 local Rules = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate_rules")
 
@@ -27,6 +30,14 @@ local tracks = {}
 local lastSeen = {}
 -- The same hero logs the same verdict at most this often (seconds).
 local LOG_EVERY = 5
+-- A coming tank wait per team (RoshanRotateRules.WaitForTank): { active =, since =, at = (the reading time), logAt = }.
+local teamWait = {}
+
+-- The team waits for a coming tank (#591, goodnight question 11): the last team reading, at most 2s old, said so.
+function RoshanRotate.WaitingForTank(team, now)
+	local wait = teamWait[team]
+	return wait ~= nil and wait.active == true and (now or DotaTime()) - (wait.at or -999) <= 2
+end
 
 local function TtkText(ttk)
 	if ttk == nil then
@@ -103,6 +114,12 @@ function RoshanRotate.Stay(Fu, unit, hpRatio, roshanHpRatio, roshanHandle)
 	local ttk = Rules.TimeToKill(roshHp, Rules.DropRate(track, now))
 	local foes = FoesNear(Fu, unit, pit)
 	local verdict, why = Rules.Verdict(hpRatio, roshHp, ttk, foes)
+	-- While the team waits for a coming tank nobody hits Roshan, so the time to kill reads slow or unknown: the hitter
+	-- stays out of his reach instead of leaving (game 265 t=1815-1817: Techies and Io left as `why=slow ttk=inf`).
+	-- Danger (low HP) and foes still leave.
+	if verdict == "leave" and (why == "slow" or why == "no-ttk") and RoshanRotate.WaitingForTank(team, now) then
+		verdict = "rotate"
+	end
 	if verdict == "rotate" then
 		local tanked = seen and roshanHandle:GetAttackTarget() == unit
 		local wasOut = RoshanRotate.IsOut(unit, now)
@@ -270,27 +287,42 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 	local names = {}
 	local roshLoc = roshanHandle:GetLocation()
 	local decoy = IsDecoy(Fu, roshanHandle:GetAttackTarget(), team)
+	-- Coming tanks (RoshanRotateRules.IsComingTank); the nearest one is named in the wait line.
+	local coming = { n = 0 }
 	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
 		if
 			Fu.IsValidHero(ally)
 			and ally:IsAlive()
 			and not ally:IsIllusion()
 			and ally:GetUnitName() ~= "npc_dota_hero_huskar"
-			and GetUnitToLocationDistance(ally, roshLoc) <= Rules.TAKE_RANGE
-			and (
-				ally:GetActiveMode() == BOT_MODE_ROSHAN
-				or ally:GetAttackTarget() == roshanHandle
-				or RoshanRotate.RecentlyOut(ally, now)
-			)
 		then
-			local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
-			hitters[#hitters + 1] = { hp = ally:GetHealth(), dmg3s = dmg }
-			names[#names + 1] = string.format(
-				"%s:%d/%d",
-				ShortName(ally),
-				ally:GetHealth(),
-				math.floor((dmg or 0) * Rules.HEALTHY_FACTOR)
-			)
+			local dist = GetUnitToLocationDistance(ally, roshLoc)
+			if
+				dist <= Rules.TAKE_RANGE
+				and (
+					ally:GetActiveMode() == BOT_MODE_ROSHAN
+					or ally:GetAttackTarget() == roshanHandle
+					or RoshanRotate.RecentlyOut(ally, now)
+				)
+			then
+				local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
+				hitters[#hitters + 1] = { hp = ally:GetHealth(), dmg3s = dmg }
+				names[#names + 1] = string.format(
+					"%s:%d/%d",
+					ShortName(ally),
+					ally:GetHealth(),
+					math.floor((dmg or 0) * Rules.HEALTHY_FACTOR)
+				)
+			elseif dist <= Rules.COMING_RANGE and ally:GetActiveMode() == BOT_MODE_ROSHAN then
+				local dmg = RoshanRotate.RoshDamage3s(roshanHandle, ally)
+				if Rules.IsComingTank(dist, true, ally:GetHealth(), dmg) then
+					coming.n = coming.n + 1
+					if coming.dist == nil or dist < coming.dist then
+						coming.name, coming.dist = ShortName(ally), dist
+						coming.hp, coming.need = ally:GetHealth(), math.floor(dmg * Rules.HEALTHY_FACTOR)
+					end
+				end
+			end
 		end
 	end
 	local roshHp = roshanHandle:GetHealth() / math.max(1, roshanHandle:GetMaxHealth())
@@ -298,7 +330,7 @@ local function ReadTeam(Fu, team, roshanHandle, now)
 	tracks[team] = Rules.NoteHp(tracks[team], now, roshHp)
 	local ttk = Rules.TimeToKill(roshHp, Rules.DropRate(tracks[team], now))
 	local leave, why = Rules.NobodyHealthy(hitters, roshHp, ttk, decoy)
-	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk
+	return leave, why, #hitters, table.concat(names, ","), roshHp, ttk, coming
 end
 
 -- The walk out of Roshan's reach after a team leave (RoshanRotateRules.LeaveWalkStep; game 261 t=1459: Io stood ~100
@@ -365,8 +397,39 @@ function RoshanRotate.TakeTurns(Fu, unit)
 	-- The team reading, at most every TEAM_READ_EVERY seconds per team, only while this hero is in a take.
 	if seen and inTake and now >= (teamReadAt[team] or -999) then
 		teamReadAt[team] = now + TEAM_READ_EVERY
-		local leave, why, n, list, roshHp, ttk = ReadTeam(Fu, team, roshanHandle, now)
-		local state, _, started = Rules.TeamLeaveStep(teamLeave[team], now, leave)
+		local leave, why, n, list, roshHp, ttk, coming = ReadTeam(Fu, team, roshanHandle, now)
+		-- A healthy ally in Roshan mode on his way (#591, goodnight question 11): the hurt hitters wait for him instead
+		-- of leaving, unless an enemy hero is near the pit.
+		local wait = teamWait[team] or {}
+		teamWait[team] = wait
+		local foes = #(Fu.GetLastSeenEnemiesNearLoc(roshanHandle:GetLocation(), Rules.FOE_RADIUS) or {})
+		local waiting, waitWhy, since = Rules.WaitForTank(leave, coming.n, foes, wait.since, now)
+		local wasWaiting = RoshanRotate.WaitingForTank(team, now)
+		if waiting and (not wasWaiting or now >= (wait.logAt or -999)) then
+			wait.logAt = now + LOG_EVERY
+			Log(
+				unit,
+				"rosh-wait-tank %s tank=%s dist=%d tankHp=%d/%d secs=%.0f hitters=%d roshHp=%.2f list=%s",
+				wasWaiting and "hold" or "start",
+				coming.name or "-",
+				math.floor(coming.dist or -1),
+				coming.hp or -1,
+				coming.need or -1,
+				now - since,
+				n,
+				roshHp,
+				list
+			)
+		elseif wasWaiting and not waiting then
+			Log(
+				unit,
+				"rosh-wait-tank end why=%s secs=%.0f",
+				waitWhy == "take-ok" and why or waitWhy,
+				now - (wait.since or now)
+			)
+		end
+		wait.active, wait.since, wait.at = waiting, since, now
+		local state, _, started = Rules.TeamLeaveStep(teamLeave[team], now, leave and not waiting)
 		teamLeave[team] = state
 		if started then
 			Log(
@@ -393,6 +456,32 @@ function RoshanRotate.TakeTurns(Fu, unit)
 			LeaveWalk(Fu, unit, roshanHandle, state.untilAt, now)
 		end
 		return true
+	end
+	-- Waiting for a coming tank: a hurt hitter in the take stands out of Roshan's reach (the rotate stamp: the Roshan
+	-- mode's Think walks it to RoshanRotate.Spot), renewed until the wait ends.
+	if
+		seen
+		and (inTake or RoshanRotate.RecentlyOut(unit, now) or unit._roshHoldOut)
+		and RoshanRotate.WaitingForTank(team, now)
+		and now >= (unit._roshRotateUntil or -999) - 1
+		and GetUnitToUnitDistance(unit, roshanHandle) <= Rules.TAKE_RANGE
+	then
+		local dmg = RoshanRotate.RoshDamage3s(roshanHandle, unit)
+		if Rules.Healthy(unit:GetHealth(), dmg) == false then
+			unit._roshRotateUntil = now + Rules.ROTATE_SECONDS
+			out = true
+			local since = teamWait[team].since
+			if unit._roshWaitLogged ~= since then
+				unit._roshWaitLogged = since
+				Log(
+					unit,
+					"rosh-wait-tank out hp=%d need=%d dist=%d",
+					unit:GetHealth(),
+					math.floor(dmg * Rules.HEALTHY_FACTOR),
+					math.floor(GetUnitToUnitDistance(unit, roshanHandle))
+				)
+			end
+		end
 	end
 	if not out then
 		unit._roshTurnOutAt = nil

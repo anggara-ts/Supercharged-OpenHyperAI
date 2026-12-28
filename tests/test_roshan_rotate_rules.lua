@@ -204,6 +204,9 @@ T.test("NobodyHealthy: everyone under the margin leaves, unless Roshan is about 
 	T.eq(R.NobodyHealthy(hurt, 0.41, nil), true, "all hurt, no time to kill")
 	T.eq(select(2, R.NobodyHealthy(hurt, 0.1, 20)), "finishing", "Roshan at 10%")
 	T.eq(select(2, R.NobodyHealthy(hurt, 0.3, 6)), "finishing", "6s to kill")
+	T.eq(R.FINISH_TTK, 10, "the finish window is 10s (goodnight question 17)")
+	T.eq(select(2, R.NobodyHealthy(hurt, 0.3, 10)), "finishing", "10s to kill")
+	T.eq(R.NobodyHealthy(hurt, 0.3, 11), true, "11s to kill: the team leaves")
 	T.eq(select(2, R.NobodyHealthy({}, 0.41, 20)), "no-hitters", "nobody in the take")
 	T.eq(select(2, R.NobodyHealthy(hurt, 0.41, 20, true)), "decoy", "Roshan hits an illusion or a summon")
 	hurt[#hurt + 1] = { hp = 900, dmg3s = nil }
@@ -229,6 +232,35 @@ T.test("TeamLeaveStep: 1.5s of nobody healthy starts a 20s leave, kept to its en
 	state, leaving = R.TeamLeaveStep(state, 122.5, false)
 	state, leaving = R.TeamLeaveStep(state, 123.5, true)
 	T.eq(leaving, false, "a healthy reading resets the count")
+end)
+
+-- A coming tank (goodnight question 11; game 265 t=1818: Magnus at 95% HP, 4364 from Roshan, in Roshan mode).
+T.test("IsComingTank: a healthy ally in Roshan mode within 3000, beyond the take", function()
+	local R = rules()
+	T.eq(R.IsComingTank(2900, true, 2850, 540), true, "Magnus at 2900")
+	T.eq(R.IsComingTank(4364, true, 2850, 540), false, "Magnus at 4364 (game 265): too far")
+	T.eq(R.IsComingTank(1200, true, 2850, 540), false, "in the take already (a hitter, not coming)")
+	T.eq(R.IsComingTank(2900, false, 2850, 540), false, "not in Roshan mode")
+	T.eq(R.IsComingTank(2900, true, 900, 540), false, "hurt: not a tank")
+	T.eq(R.IsComingTank(2900, true, 2850, nil), false, "no damage reading")
+end)
+
+T.test("WaitForTank: hurt take with a coming tank waits, at most 15s, never with foes", function()
+	local R = rules()
+	local wait, why, since = R.WaitForTank(true, 1, 0, nil, 100)
+	T.eq(wait, true, "starts")
+	T.eq(since, 100, "since")
+	wait, why, since = R.WaitForTank(true, 1, 0, since, 115)
+	T.eq(wait, true, "15s: still waiting")
+	wait, why, since = R.WaitForTank(true, 1, 0, since, 115.5)
+	T.eq(why, "cap", "past 15s: the leave goes on")
+	wait, why = R.WaitForTank(true, 1, 0, since, 120)
+	T.eq(wait, false, "not started again in the same take")
+	wait, why, since = R.WaitForTank(false, 1, 0, since, 121)
+	T.eq(why, "take-ok", "the take is healthy again")
+	T.eq(since, nil, "the wait is cleared")
+	T.eq(select(2, R.WaitForTank(true, 1, 1, nil, 130)), "foes", "an enemy near: the leave as before")
+	T.eq(select(2, R.WaitForTank(true, 0, 0, nil, 130)), "no-tank", "nobody coming")
 end)
 
 -- The glue: RoshanRotate.TakeTurns with the live game's numbers.
@@ -275,7 +307,24 @@ local function takeTurnsGame(opts)
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
 	Fu.Utils.GameStates.roshHandle = roshan
 	local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
-	return { Fu = Fu, RoshanRotate = RoshanRotate, techies = techies, tb = tb, magnus = magnus, roshan = roshan }
+	-- A coming tank: Bloodseeker healthy, in Roshan mode, comingDist from the pit.
+	local bloodseeker = team[4]
+	if opts.comingDist ~= nil then
+		bloodseeker._loc = Stub.Vector(2700 - opts.comingDist, -2700, 0)
+		bloodseeker._maxHp, bloodseeker._hp = 2500, 2400
+		bloodseeker.GetActiveMode = function()
+			return C.BOT_MODE_ROSHAN
+		end
+	end
+	return {
+		Fu = Fu,
+		RoshanRotate = RoshanRotate,
+		techies = techies,
+		tb = tb,
+		magnus = magnus,
+		bloodseeker = bloodseeker,
+		roshan = roshan,
+	}
 end
 
 local function printedWith(text)
@@ -416,4 +465,44 @@ T.test("TakeTurns: the team leave prints rosh-leave-walk for a hitter in Roshan'
 	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "still leaving")
 	line = printedWith("rosh-leave-walk step=walk")
 	T.ok(line ~= nil and string.find(line, "moved=300", 1, true) ~= nil, "moved since the last line")
+end)
+
+T.test(
+	"TakeTurns: a healthy Bloodseeker coming in Roshan mode 2900 away: the hurt hitters wait out, no leave",
+	function()
+		local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 2900 })
+		T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+		T.ok(printedWith("rosh-wait-tank start tank=bloodseeker dist=2900") ~= nil, "wait line names the coming tank")
+		T.ok(printedWith("rosh-wait-tank out") ~= nil, "Techies stands out")
+		T.ok(g.techies._roshRotateUntil ~= nil, "Techies has a rotate stamp (walks to the rotate spot)")
+		T.stub.time = 2252.6
+		T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), false, "1.6s: no team leave while he comes")
+		T.ok((g.magnus._roshRotateUntil or 0) > 2252.6, "Magnus (hurt) stands out too")
+		T.ok(printedWith("rosh-team-leave") == nil, "no rosh-team-leave line")
+		T.eq(g.RoshanRotate.WaitingForTank(T.stub.CONSTANTS.TEAM_RADIANT, 2252.6), true, "the team waits")
+		-- He arrives in the take: the reading counts him as a healthy hitter and the wait ends.
+		g.bloodseeker._loc = g.roshan._loc
+		T.stub.time = 2253.2
+		T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.tb), false, "no leave")
+		T.ok(printedWith("rosh-wait-tank end why=healthy") ~= nil, "wait end line: he arrived")
+	end
+)
+
+T.test("TakeTurns: the coming tank 4364 away (game 265) is too far: the team leaves as before", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 4364 })
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	T.stub.time = 2252.6
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves")
+	T.ok(printedWith("rosh-wait-tank") == nil, "no wait line")
+end)
+
+T.test("TakeTurns: a coming tank, but an enemy hero near the pit: the team leaves as before", function()
+	local g = takeTurnsGame({ tbHp = 800, magnusHp = 700, comingDist = 2900 })
+	g.Fu.GetLastSeenEnemiesNearLoc = function()
+		return { {} }
+	end
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.techies), false, "first reading")
+	T.stub.time = 2252.6
+	T.eq(g.RoshanRotate.TakeTurns(g.Fu, g.magnus), true, "the team leaves")
+	T.ok(printedWith("rosh-wait-tank start") == nil, "no wait")
 end)
