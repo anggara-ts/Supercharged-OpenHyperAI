@@ -1595,7 +1595,9 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 		local loc, dist = MapObjectives.PickWisdomForBot(bot, locs)
 		local maxWalk = MapObjectives.MaxWalk(bot, true)
 		local arrive = MapObjectives.ArriveEarlyForDistance(dist, bot)
-		local inWisdom, etaW = MapObjectives.InMarkWindow(wInterval, arrive, RuneRules.WisdomStayAfter(dist))
+		-- A stand already running on the shrine (ThinkObjective's clock) finishes its countdown (RuneRules.WisdomTrip).
+		local stood = bot._wisdomStandSince ~= nil and DotaTime() - bot._wisdomStandSince or nil
+		local inWisdom, etaW = MapObjectives.InMarkWindow(wInterval, arrive, RuneRules.WisdomStayAfter(dist, stood))
 		local cantArrive = false
 		local windowEnd = false
 		-- Only go when the walk fits the window (it closes 8s after the mark). Game 039, 21:00: Tusk said
@@ -1603,7 +1605,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 		if inWisdom and loc ~= nil and type(etaW) == "number" then
 			local travel = dist / math.max(250, bot:GetCurrentMovementSpeed())
 			local markKey = math.floor(DotaTime() / wInterval + (etaW > 0 and 1 or 0))
-			local trip = RuneRules.WisdomTrip(dist, travel, etaW)
+			local trip = RuneRules.WisdomTrip(dist, travel, etaW, stood)
 			if trip == "window" then
 				-- The window closes now (game 068 t=428: a bot on the shrine read cant-arrive travel=0 eta=-8).
 				inWisdom = false
@@ -2552,6 +2554,8 @@ end
 -- Shrine trip lines (#32, game 039: Tusk announced the shrine after respawning and was farming 14s later; no line said
 -- why). One go line per mark is printed above; this adds the end of a trip:
 --   [SHy-WISDOM] t= <hero> give-up why=<cant-arrive|window|far|hp|danger|not-best|dead|crisis|defending> dist= late=
+--   trip= stood=   (stood: seconds on this trip's stand clock, -1 when it ran none; game 284: Invoker gave up at
+--   dist=139 with his stand cut short, held off the shrine by stuck queued orders until 2s before the window closed)
 --   [SHy-WISDOM] t= <hero> taken|covered xp=+N stood= late= charges= cd=   (from ThinkObjective; covered: 3.5s on
 --   the shrine and no XP seen)
 -- late: seconds since the 7:00 mark (negative before it).
@@ -2583,16 +2587,18 @@ function MapObjectives.NoteWisdomTrip(bot, kind, loc)
 	end
 	bot._wisdomGiveUpMark = mark
 	local why = bot._wisdomNoWhy or bot._lotusWhy or "?"
+	local standSince = bot._wisdomStandSince
 	pcall(
 		print,
 		string.format(
-			"[SHy-WISDOM] t=%.0f %s give-up why=%s dist=%d late=%.0f trip=%.0fs",
+			"[SHy-WISDOM] t=%.0f %s give-up why=%s dist=%d late=%.0f trip=%.0fs stood=%.1f",
 			now,
 			HeroName(bot),
 			tostring(why),
 			bot:IsAlive() and GetUnitToLocationDistance(bot, trip.loc) or -1,
 			now - mark,
-			now - trip.at
+			now - trip.at,
+			standSince ~= nil and standSince >= trip.at and now - standSince or -1
 		)
 	)
 end

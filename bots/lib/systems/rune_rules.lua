@@ -367,13 +367,18 @@ RuneRules.WISDOM_STAY = 8
 -- A bot already on the shrine (within WISDOM_STAND) when the window closes stays this much longer, to run its stand
 -- (WISDOM_COVER) out. Games 082-085: Winter Wyvern (082 t=428), Puck (083 t=2108), Tusk (084 t=428) and Wraith King
 -- (085 t=1268) reached the shrine at 139-140 as the window closed (`give-up why=window dist=139 late=8`) and walked off.
--- Whether the XP is still there after the window is not in the game data; the stand's `taken|covered ... late=` (11-12)
--- answers it. Some stands before a mark gained 203-679 XP (`taken ... late=417-419`, games 083-085), one +3 (082 t=839):
--- creep XP can't be told apart, so this is unverified.
+-- Whether the XP is still there after the window is not in the game data. The engine's console line answers it: `XP
+-- Fountain: Unit npc_dota_hero_<name> gains N XP` comes up to minutes after the mark (games 251-285, see WisdomTrip),
+-- so the XP waits at the shrine until a hero takes it. N grew by 200 a mark in those games (+800 at 28:00).
 RuneRules.WISDOM_LATE_STAND = RuneRules.WISDOM_COVER + 1
--- The InMarkWindow stayAfter of a shrine trip for a bot this far from the shrine.
-function RuneRules.WisdomStayAfter(dist)
+-- The InMarkWindow stayAfter of a shrine trip for a bot this far from the shrine. A stand running on the shrine (stood,
+-- as in WisdomTrip) may run its countdown past the late stand: the window is open for it up to WISDOM_COVER longer,
+-- and WisdomTrip ends it once the stand is done.
+function RuneRules.WisdomStayAfter(dist, stood)
 	if (dist or math.huge) <= RuneRules.WISDOM_STAND then
+		if type(stood) == "number" and stood >= 0 and stood < RuneRules.WISDOM_COVER then
+			return RuneRules.WISDOM_STAY + RuneRules.WISDOM_LATE_STAND + RuneRules.WISDOM_COVER
+		end
 		return RuneRules.WISDOM_STAY + RuneRules.WISDOM_LATE_STAND
 	end
 	return RuneRules.WISDOM_STAY
@@ -390,11 +395,21 @@ end
 -- Can this shrine trip still make it? Returns "go" | "cant-arrive" | "window". etaW: seconds to the mark (negative
 -- after it). A bot already on the shrine never reads cant-arrive, and a window with under 1s left reads "window":
 -- game 068 t=428, Vengeful Spirit at dist=140 printed `cant-arrive travel=0 eta=-8` (travel 0.4s > 0s left).
--- On the shrine the window runs WISDOM_LATE_STAND longer.
-function RuneRules.WisdomTrip(dist, travel, etaW)
+-- On the shrine the window runs WISDOM_LATE_STAND longer, and a stand that is running (stood: seconds on the stand
+-- clock, nil when none) runs to WISDOM_COVER even past that. Game 284 t=1693: Invoker reached the shrine late (three
+-- queued orders held every mode until `[SHy-STUCK] queue-cleared` at t=1691), his stand began at late 11 and the
+-- late stand cut it at 12.5 (`give-up why=window dist=139 late=13`). He was paid anyway (the engine's `XP Fountain:
+-- Unit npc_dota_hero_invoker gains 800 XP` at late ~10: he stood inside the 300 radius while blocked), but a bot that
+-- reaches the shrine after late ~9.5 is cut before the 3s countdown, and the XP does wait there after the window: the
+-- engine's lines come up to minutes after a mark (games 251-276: Sniper, Weaver, Lich paid 50-390s after one). The
+-- extension is bounded: at most WISDOM_COVER (3.5s) after the stand began.
+function RuneRules.WisdomTrip(dist, travel, etaW, stood)
 	local left = etaW + RuneRules.WISDOM_STAY
 	if dist <= RuneRules.WISDOM_STAND then
 		if left + RuneRules.WISDOM_LATE_STAND <= 0 then
+			if type(stood) == "number" and stood >= 0 and stood < RuneRules.WISDOM_COVER then
+				return "go"
+			end
 			return "window"
 		end
 		return "go"
