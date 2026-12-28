@@ -155,7 +155,7 @@ end
 T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)", function()
 	local R = rules()
 	T.eq(R.EngageStop(stopState()), nil, "2v2, 70% HP, 4 s: goes on")
-	T.eq(R.EngageStop(stopState({ hp = 0.45, elapsed = 20 })), nil, "the limits themselves still go")
+	T.eq(R.EngageStop(stopState({ hp = 0.45, elapsed = 20, enemiesByBot = 1 })), nil, "the limits themselves still go")
 	T.eq(R.EngageStop(stopState({ targetDead = true, targetOk = false })), "kill", "he died")
 	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "alive but out of sight")
 	T.eq(R.EngageStop(stopState({ hp = 0.44 })), "retreat", "under 45% HP")
@@ -167,6 +167,30 @@ T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)
 	-- The enemy support who was already there at the start is not backup.
 	T.eq(R.EngageStop(stopState({ enemies = 2, enemiesStart = 2 })), nil, "same heroes as at the start")
 	T.eq(R.EngageStop(stopState({ enemies = 1, enemiesStart = 2 })), nil, "one left")
+end)
+
+-- Game 186 (CM 2:10): a 2v2 engage on Lion held 19.7 s, HP 0.83 -> 0.40 with traded=-0.33, and she died a second after
+-- the 0.45 end. trade-lost and hp end it earlier.
+T.test("wave-won engage: ends on a lost trade or low HP against two heroes (game 186)", function()
+	local R = rules()
+	T.eq(R.ENGAGE_TRADE_LOST, 0.15, "trade margin")
+	T.eq(R.ENGAGE_TWO_HP, 0.5, "two-hero HP")
+	-- CM at t=114: 0.83 -> 0.68 while Lion 0.78 -> 0.76.
+	T.eq(
+		R.EngageStop(stopState({ hp0 = 0.83, hp = 0.66, targetHp0 = 0.78, targetHp = 0.77, enemiesByBot = 1 })),
+		"trade-lost",
+		"she lost 0.17, he lost 0.01"
+	)
+	T.eq(
+		R.EngageStop(stopState({ hp0 = 0.83, hp = 0.70, targetHp0 = 0.78, targetHp = 0.70, enemiesByBot = 1 })),
+		nil,
+		"an even trade goes on"
+	)
+	T.eq(R.EngageStop(stopState({ hp0 = 0.9, hp = 0.6, targetHp0 = 0.9, targetHp = 0.5 })), nil, "a won trade goes on")
+	T.eq(R.EngageStop(stopState({ hp0 = 0.83, hp = 0.6 })), nil, "no target HP read (out of sight): no trade end")
+	T.eq(R.EngageStop(stopState({ hp = 0.48, enemiesByBot = 2 })), "hp", "under 50% against two heroes")
+	T.eq(R.EngageStop(stopState({ hp = 0.48, enemiesByBot = 1 })), nil, "under 50% against one hero goes on")
+	T.eq(R.EngageStop(stopState({ hp = 0.44, enemiesByBot = 2 })), "retreat", "under 45% is still why=retreat")
 end)
 
 -- Game 108: 3 why=tower ends in 0.8-1.0 s and 1 why=backup at 2.5 s, all hit=no while the bot walked from 760-1000.
@@ -320,4 +344,21 @@ T.test("wave-won engage: the laning desire is held while it runs", function()
 		R.ENGAGE_HOLD_DESIRE > 0.61 and R.ENGAGE_HOLD_DESIRE < 0.63,
 		"over outpost 0.60 and roam 0.61, under Valve's attack 0.63+"
 	)
+end)
+
+-- Live game 187 (2:05-2:17, mid Sniper vs MudBot's Sniper): the engage started at t=125 with the target by the Dire mid
+-- T1, and while the pushed-lane outing said act=back (t=126) the bot stood idle in the T1's range (t=132). The tower
+-- read starts no engage and ends a running one at once; the outing wins over it.
+T.test("wave-won engage: no start by an enemy tower, the outing and the tower end it (live game 187)", function()
+	local R = rules()
+	T.eq(R.EngageBlock(engageState({ towerNear = true })), "tower", "t=125: the target by the Dire mid T1")
+	T.eq(R.EngageBlock(engageState({ towerNear = false })), nil, "away from the tower: starts as before")
+	T.eq(R.EngageWatchStop({ pushedOut = true, towerNear = false }), "pushed-out", "t=126: pushed-out act=back")
+	T.eq(R.EngageWatchStop({ pushedOut = false, towerNear = true }), "tower", "t=132: in the T1's zone, no grace")
+	T.eq(R.EngageWatchStop({ pushedOut = true, towerNear = true }), "pushed-out", "the outing is named first")
+	T.eq(R.EngageWatchStop({ pushedOut = false, towerNear = false }), nil, "neither: the engage goes on")
+	-- engage-idle: the target in reach (Sniper range 550 + 150) and no attack order for 1.5 s.
+	T.eq(R.EngageIdle(600, 550, 2.0), true, "in reach, 2 s without an order")
+	T.eq(R.EngageIdle(600, 550, 1.0), false, "an order 1 s ago")
+	T.eq(R.EngageIdle(803, 550, 5.0), false, "t=125 dist=803: out of reach, walking in")
 end)

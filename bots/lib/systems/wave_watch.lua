@@ -10,6 +10,8 @@
 --   WaveWatch.BaseDepth(loc, lane)           a lane wave's distance to our Ancient, and whether it is deep (2026-12-24)
 --   WaveWatch.NoteLaneFarm / PickLaneFarm / LaneFarmBy   which bot has a lane's wave (2026-12-24, game 245)
 --   WaveWatch.WalkClaim(bot)                 the claim that keeps the bot walking: no creeps, camp or rune on the way
+--   WaveWatch.FountainTower(bot, own)        the tower a bot leaving the fountain should land at (2026-12-26); it
+--                                            makes his wave claim there (kind=fountain, game 257)
 -- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes),
 -- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit),
 -- wave-claim-skip why=fog|danger (a TP claim refused by the danger read at its target; at=recheck: asked again on the
@@ -448,6 +450,9 @@ local function TickClaims(state, waves, enemyCreeps, now)
 			towerAlive = towerAlive,
 			visible = IsLocationVisible(claim.loc),
 			seen = SeenNear(claim.loc),
+			fountain = claim.kind == "fountain",
+			-- The heroes themselves, once each (SeenNear adds DangerMap.SeenDanger, which counts them again).
+			fountainSeen = claim.kind == "fountain" and #Fu.GetLastSeenEnemiesNearLoc(claim.loc, 1600) or 0,
 		})
 		if why ~= nil then
 			EndClaim(state, lane, claim, why, now)
@@ -796,7 +801,8 @@ end
 local function Rebuild(state, team, now)
 	local enemyCreeps = LaneCreeps(UNIT_LIST_ENEMY_CREEPS)
 	local ownCreeps = LaneCreeps(UNIT_LIST_ALLIED_CREEPS)
-	state.enemyCreeps = enemyCreeps
+	state.enemyCreeps, state.ownCreeps = enemyCreeps, ownCreeps
+	state.hitAt = state.hitAt or {}
 	local allies = {}
 	for _, hero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
 		if hero ~= nil and hero:IsAlive() and not hero:IsIllusion() then
@@ -842,6 +848,10 @@ local function Rebuild(state, team, now)
 		local towerHit, towerHitHow, towerRate = false, nil, nil
 		if tower ~= nil then
 			towerHit, towerHitHow, towerRate = TowerHitNow(state, lane, tower, now)
+			-- For WaveWatch.FountainTower: when this tower last lost health.
+			if towerHit then
+				state.hitAt[lane] = { name = tower:GetUnitName(), at = now }
+			end
 		end
 		if wave ~= nil and tower ~= nil and state.claims[lane] == nil then
 			local loc = Vector(wave.x, wave.y, 0)
@@ -1016,6 +1026,136 @@ function WaveWatch.Update()
 		pcall(print, string.format("[SHy-FARM] t=%.0f team=%d wave-watch-error %s", now, team, tostring(err)))
 	end
 	return state
+end
+
+-- Defends, pushes or goes for Roshan: the team counts on it there.
+local TEAM_JOBS = nil
+local function OnTeamJob(mode)
+	TEAM_JOBS = TEAM_JOBS
+		or {
+			[BOT_MODE_DEFEND_TOWER_TOP] = true,
+			[BOT_MODE_DEFEND_TOWER_MID] = true,
+			[BOT_MODE_DEFEND_TOWER_BOT] = true,
+			[BOT_MODE_ROSHAN] = true,
+		}
+	return TEAM_JOBS[mode] == true or PushModeLane(mode) ~= nil
+end
+-- The hold after a fountain TP to a tower (#333, game 257): Techies logged fountain-tower lane=top creeps=7 at t=1967
+-- and landed at our top T2, then a camp pick (t=1968) and the defend forecast (pre-defend lane=bot, t=1974) took him
+-- away while three creeps went on hitting the tower (tower-undefended lane=top creeps=3 heroes=0 at t=1977). The TP now
+-- makes him the lane's wave claim (kind=fountain): the farm mode keeps him on the wave (FarmMode.WaveClaimDesire,
+-- 0.9, over the forecast's 0.75 lift), the split defence counts the lane as held, and the claim ends as any claim does
+-- (Rules.ClaimEnd: cleared, tower-lost, dead, busy) or when an enemy group comes to the wave (heroes) or after
+-- Rules.FOUNTAIN_MAX seconds there (timeout). Lines: [SHy-FARM] wave-claim kind=fountain (the hold starts, on the
+-- farm desire's first ask) and wave-result kind=fountain why= (it ends).
+local function FountainClaim(state, bot, pick, now)
+	local n, sx, sy, siege = 0, 0, 0, false
+	for _, c in ipairs(state.enemyCreeps or {}) do
+		if Dist(c.x, c.y, pick.loc.x, pick.loc.y) <= OWN_RADIUS then
+			n = n + 1
+			sx, sy = sx + c.x, sy + c.y
+			siege = siege or c.siege
+		end
+	end
+	local tower = pick.tower
+	return {
+		lane = pick.lane,
+		tier = pick.tier,
+		tower = tower,
+		towerHp = tower:GetHealth(),
+		loc = n > 0 and Vector(sx / n, sy / n, 0) or pick.loc,
+		eta = 0,
+		creeps = n,
+		siege = siege,
+		unit = bot,
+		unitName = bot:GetUnitName(),
+		byName = ShortName(bot),
+		kind = "fountain",
+		pushSize = 0,
+		how = "tp",
+		secs = Rules.TP_SECONDS,
+		tpTo = tower:GetLocation(),
+		towerHitHow = "creep",
+		tpRead = pick.info,
+		inTime = "fountain",
+		inTimeLimit = Rules.TP_SECONDS + Rules.ARRIVE_SLACK,
+		towerText = string.format(" towerHp=%.2f", pick.towerHp or 0),
+		at = now,
+		acked = false,
+	}
+end
+-- Our outer tower that creeps alone are hitting, for a bot about to leave the fountain by TP (Rules.FountainTowerWhy,
+-- #333; ability_item_usage_generic.lua). own: the lane it would take. Returns the tower's location, or nil. Line, at
+-- most every 5 s per bot: [SHy-TP] fountain-tower lane= own= tier= towerHp= creeps= hitAgo= danger= missing=
+-- hold=new|own (new: the TP made the lane's wave claim, FountainClaim; own: he already holds it).
+function WaveWatch.FountainTower(bot, own)
+	if Fu.IsMeepoClone(bot) or OnTeamJob(bot:GetActiveMode()) then
+		return nil
+	end
+	local state = WaveWatch.Update()
+	local team, now = GetTeam(), DotaTime()
+	local towers = {}
+	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local tower, tier = OuterTower(team, lane)
+		local hit = state.hitAt ~= nil and state.hitAt[lane] or nil
+		if tower ~= nil and hit ~= nil and hit.name == tower:GetUnitName() and now - hit.at <= Rules.FOUNTAIN_HIT then
+			local loc, claim = tower:GetLocation(), state.claims[lane]
+			local tpOk, _, info = TpCheck(tier, tower, loc, bot)
+			towers[#towers + 1] = {
+				lane = lane,
+				tier = tier,
+				loc = loc,
+				towerHp = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
+				hitAgo = now - hit.at,
+				creeps = CountNear(state.enemyCreeps, loc.x, loc.y, OWN_RADIUS),
+				own = CountNear(state.ownCreeps or {}, loc.x, loc.y, OWN_RADIUS),
+				taken = claim ~= nil and claim.unitName ~= bot:GetUnitName() or SplitSent(team, lane) ~= nil,
+				allies = DangerMap.AlliesNear(loc, Rules.ALLY_RADIUS, bot),
+				seen = SeenNear(loc),
+				tpOk = tpOk,
+				danger = info.danger,
+				missing = info.missing,
+				tower = tower,
+				info = info,
+			}
+		end
+	end
+	local index = Rules.FountainTower(towers)
+	if index == nil then
+		return nil
+	end
+	local pick = towers[index]
+	-- A claim on another lane is the bot's job: no second one.
+	local held = WaveWatch.Holds(state, bot:GetUnitName())
+	if held ~= nil and held.lane ~= pick.lane then
+		return nil
+	end
+	local hold = "own"
+	if held == nil then
+		hold = "new"
+		state.claims[pick.lane] = FountainClaim(state, bot, pick, now)
+	end
+	if now >= (bot._fountainTowerLogAt or -math.huge) then
+		bot._fountainTowerLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s fountain-tower lane=%s own=%s tier=%d towerHp=%.2f creeps=%d hitAgo=%.0f danger=%d missing=%d hold=%s",
+				now,
+				ShortName(bot),
+				LaneName(pick.lane),
+				LaneName(own),
+				pick.tier,
+				pick.towerHp,
+				pick.creeps,
+				pick.hitAgo,
+				pick.danger or 0,
+				pick.missing or 0,
+				hold
+			)
+		)
+	end
+	return pick.loc
 end
 
 -- The claim bot holds (nil: none). Asking takes it: the first time prints [SHy-FARM] wave-claim.

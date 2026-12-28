@@ -8,7 +8,7 @@
 -- player of both teams, humans included. Net worth has no per-player-ID call, and unit:GetNetWorth() on an enemy hero is
 -- refused by the engine (it returns -1 and prints a "not a teammate" warning: game 105 `strength-nw-probe ... nw=-1`
 -- for all ten heroes, #348). So the compare uses the item cost of the six slots + backpack (unit:GetItemInSlot,
--- GetItemCost) for both teams, the highest seen per enemy, and levels only when an enemy has not been seen for 2
+-- GetItemCost) for both teams, the latest read per enemy (#533: not the highest), and levels only when an enemy has not been seen for 2
 -- minutes. Enemy ultimates are not readable (no enemy cooldowns).
 --
 -- Late-even (#12, StrengthRules.LateEven): after 35:00 an even game with all five alive and 3+ ultimates ready also opens a
@@ -21,6 +21,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 -- Pure rules only (no bot API), for the wave watch's push yield (#333).
@@ -86,7 +87,8 @@ local function RealHero(unit)
 end
 
 -- Reads every player's item cost into the team state, returns ourNw, theirNw, source ("items", "items-staleN" or
--- "unknown"). Item cost on both sides, like with like: an enemy's real net worth can't be read (header).
+-- "unknown"), theirPeak, how many enemies in it were last seen over maxNwAge ago. Item cost on both sides, like with
+-- like: an enemy's real net worth can't be read (header).
 local function ReadNetWorth(state, team, now)
 	local allyIds = GetTeamPlayers(team) or {}
 	local enemyIds = GetTeamPlayers(GetOpposingTeam()) or {}
@@ -101,8 +103,8 @@ local function ReadNetWorth(state, team, now)
 		if RealHero(enemy) then
 			local pid = enemy:GetPlayerID()
 			local items = ItemCost(enemy)
-			local prev = state.enemyItems[pid]
-			state.enemyItems[pid] = { value = math.max(items, prev and prev.value or 0), at = now }
+			local value, peak = Rules.EnemyItemsRead(items, state.enemyItems[pid])
+			state.enemyItems[pid] = { value = value, peak = peak, at = now }
 		end
 	end
 	local maxAge = Rules.DEFAULTS.maxNwAge
@@ -111,7 +113,13 @@ local function ReadNetWorth(state, team, now)
 	local ourItems = Rules.TeamTotal(allyIds, state.allyItems, now, nil)
 	local theirItems, itemsStale = Rules.TeamTotal(enemyIds, state.enemyItems, now, maxAge, maxStale)
 	if ourItems ~= nil and theirItems ~= nil then
-		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items"
+		-- The old rule's total (the highest read of each enemy), for the log only (theirPeak=, #533).
+		local theirPeak = 0
+		for i = 1, #enemyIds do
+			local read = state.enemyItems[enemyIds[i]]
+			theirPeak = theirPeak + (read ~= nil and (read.peak or read.value) or 0)
+		end
+		return ourItems, theirItems, itemsStale > 0 and ("items-stale" .. itemsStale) or "items", theirPeak, itemsStale
 	end
 	return ourItems, nil, "unknown"
 end
@@ -258,7 +266,7 @@ local function DefendPinged()
 		and GameTime() - (gameStates.defendPings.pingedTime or -999) <= 5
 end
 local function ReadInputs(state, team, bot, now)
-	local ourNw, theirNw, nwSrc = ReadNetWorth(state, team, now)
+	local ourNw, theirNw, nwSrc, theirPeak, nwStale = ReadNetWorth(state, team, now)
 	-- #294 split defence (maintainer 2026-12-23: "creep only can be defended with 1 hero, the others keep pushing"): a
 	-- lane threatened by creeps alone with a defender on it, and base creeps whose rims all have their bot, do not end
 	-- or block the window (bots/lib/systems/defend_split.lua; [SHy-DEFEND] split-read). A hero push still does.
@@ -274,7 +282,12 @@ local function ReadInputs(state, team, bot, now)
 		ultsReadyAll = ultsReadyAll,
 		ultsTotalAll = ultsTotalAll,
 		laning = Fu.IsInLaningPhase(),
-		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot),
+		-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5: `strength-end why=base`
+		-- at 37:34 with our Ancient at 1.00; PushRules.BaseCreepsEnd).
+		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot) and PushRules.BaseCreepsEnd({
+			running = state.active == true,
+			ancientHp = ourAncient ~= nil and ourAncient:GetHealth() / math.max(1, ourAncient:GetMaxHealth()) or 0,
+		}),
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
 		rawDefend = rawDefend,
@@ -284,7 +297,9 @@ local function ReadInputs(state, team, bot, now)
 		aliveThem = AliveCount(GetOpposingTeam()),
 		ourNw = ourNw,
 		theirNw = theirNw,
+		theirPeak = theirPeak,
 		nwSrc = nwSrc,
+		nwStale = nwStale,
 		ourLvl = AverageLevel(team),
 		theirLvl = AverageLevel(GetOpposingTeam()),
 		aegis = Fu.DoesTeamHaveAegis() == true,
@@ -296,7 +311,7 @@ local function ReadInputs(state, team, bot, now)
 end
 local function Fields(i, nwPct, lvlLead)
 	return string.format(
-		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s defendRaw=%.2f baseCreeps=%s",
+		"nw=%s/%s nwsrc=%s nwLead=%s lvl=%.1f/%.1f lvlLead=%.1f ults=%d/%d ultsAll=%d/%d alive=%d/%d humans=%d/%d aegis=%s defend=%.2f scale=%.2f late=%s defendRaw=%.2f baseCreeps=%s theirPeak=%s",
 		i.ourNw ~= nil and string.format("%.0f", i.ourNw) or "-",
 		i.theirNw ~= nil and string.format("%.0f", i.theirNw) or "-",
 		tostring(i.nwSrc),
@@ -317,7 +332,8 @@ local function Fields(i, nwPct, lvlLead)
 		Rules.GetScale(),
 		tostring(i.lateWhy or "-"),
 		i.rawDefend or i.defendDesire or 0,
-		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-"
+		(i.baseThreat and i.baseCreepsCovered) and "covered" or "-",
+		i.theirPeak ~= nil and string.format("%.0f", i.theirPeak) or "-"
 	)
 end
 local function TargetName(target)
@@ -328,10 +344,14 @@ local function TargetName(target)
 end
 local function EndWindow(state, team, now, why, i)
 	state.active = false
+	-- A window ended for the Aegis keeps its lane and target for the Aegis window after it (StrengthPush.LaneHint).
+	if why == "roshan-first" then
+		state.roshanLane, state.roshanTarget, state.roshanEndAt = state.lane, state.target, now
+	end
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d",
+			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s",
 			now,
 			TeamName(team),
 			why,
@@ -344,7 +364,8 @@ local function EndWindow(state, team, now, why, i)
 			i.alliesAtFront or 0,
 			i.enemiesAtFront or 0,
 			i.aliveUs or 0,
-			i.aliveThem or 0
+			i.aliveThem or 0,
+			state.hgGoAt ~= nil and string.format("%.0f", now - state.hgGoAt) or "-"
 		)
 	)
 end
@@ -441,6 +462,11 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	-- The team's lead for other systems' logs (state.lead = { nwPct, lvlLead, at }; #303, game 120: the defend
+	-- lane-initiate line prints it as nwLead= / lvlLead=). Read only, no decision uses it yet.
+	local _, _, _, leadNwPct, leadLvl = Rules.Lead(i)
+	state.lead = state.lead or {}
+	state.lead.nwPct, state.lead.lvlLead, state.lead.at = leadNwPct, leadLvl, now
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
@@ -510,6 +536,10 @@ local function TickTeam(bot)
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
+	-- A target at or inside their base (tier 3, or tier 4: barracks, T4, Ancient): the hold clock waits for the
+	-- high-ground go (StrengthRules.EndWhy, StrengthPush.NoteHgGo; StrengthRules.HighGroundTier, game 105 fix A.3).
+	state.highGround = Rules.HighGroundTier(pick.tier)
+	state.hgGoAt = nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil
 	print(
@@ -704,11 +734,61 @@ function StrengthPush.RoshanDesire(bot, desire)
 	return boost
 end
 
+-- The high-ground go on the window's lane (game 104 fix 6: from 29:45 to 30:31 the five waited at the lane front,
+-- `lock-capped ... five=ahead`, hgMode=go came at 30:29 and `strength-end why=timeout` at 30:31, 46s after the
+-- arrival). Called by bots/lib/systems/push.lua when a bot's push on a lane near their fountain may go up (hgMode go,
+-- or no enemy alive). The first one after the start starts a high-ground target's hold clock (StrengthRules.EndWhy).
+-- Line (once per window): [SHy-PUSH] strength-hg-go lane= target= after= arrivedAgo=.
+function StrengthPush.NoteHgGo(team, lane, now)
+	local state = states[team]
+	if state == nil or not state.active or state.lane ~= lane or state.hgGoAt ~= nil then
+		return
+	end
+	state.hgGoAt = now
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-hg-go lane=%s target=%s after=%.0f arrivedAgo=%s",
+			now,
+			TeamName(team),
+			tostring(lane),
+			state.targetName or "-",
+			now - (state.startedAt or now),
+			state.arrivedAt ~= nil and string.format("%.0f", now - state.arrivedAt) or "-"
+		)
+	)
+end
+
 -- For tests: the team tick.
 StrengthPush._Tick = TickTeam
 -- For tests and other systems: the team's window (active, lane, targetName, startedAt).
 function StrengthPush.State(team)
 	return TeamState(team or GetTeam())
+end
+
+-- The lane and target an advantage window should take from the strength push (#12, game 101 t=1633-1680: the strength
+-- push on lane 2 / badguys_tower4 ended `why=roshan-first`; after the Aegis the strength push went back to lane 2, but
+-- the Aegis window picked lane 1 / badguys_tower2_top from where the bots stood, and the team split). A running window:
+-- its lane and target ("strength"). For an Aegis window (aegisWindow): the lane and target of a window that ended for
+-- the Aegis less than ROSH_HINT_SECONDS ago, while that target stands ("aegis-strength"). Returns lane, target, why, or
+-- nil.
+StrengthPush.ROSH_HINT_SECONDS = 180
+function StrengthPush.LaneHint(team, aegisWindow)
+	local state = states[team or GetTeam()]
+	if state == nil then
+		return nil
+	end
+	if state.active and state.lane ~= nil and Alive(state.target) then
+		return state.lane, state.target, "strength"
+	end
+	if
+		aegisWindow
+		and state.roshanLane ~= nil
+		and DotaTime() - (state.roshanEndAt or -999) <= StrengthPush.ROSH_HINT_SECONDS
+		and Alive(state.roshanTarget)
+	then
+		return state.roshanLane, state.roshanTarget, "aegis-strength"
+	end
+	return nil
 end
 
 return StrengthPush

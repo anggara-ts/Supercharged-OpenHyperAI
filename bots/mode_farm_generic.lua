@@ -23,6 +23,9 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 -- #333: the team's wave watch (one bot goes to an enemy wave walking to our T1/T2), on FarmMode: no new chunk local.
 FarmMode.WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+-- #116: the bot's Madstone estimate (camp clears) and the lane slack while it still needs Madstone; on FarmMode too.
+FarmMode.Madstone = require(GetScriptDirectory() .. "/lib/systems/madstone")
+FarmMode.MadstoneRules = require(GetScriptDirectory() .. "/lib/systems/madstone_rules")
 local radiantBaseLocation = Vector(-7174.000000, -6671.00000, 0.000000)
 local direBaseLocation = Vector(7023.000000, 6450.000000, 0.000000)
 local botName = bot:GetUnitName()
@@ -801,6 +804,28 @@ local function EnemyHalfWithdrawWhy()
 	local enemiesNear = #Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2500)
 	local alliesNear = #Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)
 	if enemiesNear > alliesNear then
+		-- Not for a bot pushing within 3000 of their Ancient (#12, game 068 50:33-51:01: four Dire at Radiant's open
+		-- Ancient were walked home at 0.5 because the five Radiant last seen at their fountain counted as near).
+		-- Push and retreat keep their own enemy checks there.
+		local enemyAncient = GetAncient(GetOpposingTeam())
+		if
+			DotaTime() - (bot._pushActiveAt or -999) <= 2
+			and enemyAncient ~= nil
+			and GetUnitToUnitDistance(bot, enemyAncient) <= 3000
+		then
+			FarmLog(
+				"[SHy-FARM] t=%.0f %s withdraw-skip why=outnumbered-at-ancient push=%.2f enemies=%d allies=%d dist=%d",
+				DotaTime(),
+				ShortName(bot),
+				bot.pushDesire or 0,
+				enemiesNear,
+				alliesNear,
+				math.floor(GetUnitToUnitDistance(bot, enemyAncient))
+			)
+			-- A walk home already started would go on as why=finish.
+			bot._farmWithdrawTo = nil
+			return nil
+		end
 		return "outnumbered"
 	end
 	return nil
@@ -1526,7 +1551,8 @@ function GetDesireHelper()
 			end
 		end
 	end
-	local loneDruid = Fu.CheckLoneDruid()
+	-- Only the bear reads the answer (canFarm below), so only the bear walks every unit for it (#486).
+	local loneDruid = bot:GetUnitName() == "npc_dota_hero_lone_druid_bear" and Fu.CheckLoneDruid() or {}
 	local botMode = bot:GetActiveMode()
 	local botModeDesire = bot:GetActiveModeDesire()
 	local isAlive = bot:IsAlive()
@@ -2214,6 +2240,12 @@ function Think()
 		)
 		return
 	end
+	-- Weaver's Swarm (#602): a beetle on this bot or an ally in reach is hit before camps and lane creeps when no enemy
+	-- hero engages and we are not outnumbered (swarm_beetle.lua; [SHy-ROAM] swarm by=farm). Before the low-HP walk
+	-- home: the beetle rides along and bites on the way.
+	if require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").ModeThink(bot, "farm") then
+		return
+	end
 	if Fu.GetHP(bot) < 0.35 and bot:WasRecentlyDamagedByAnyHero(3.0) then
 		local fountain = Fu.GetTeamFountain()
 		bot:Action_MoveToLocation(fountain)
@@ -2475,6 +2507,7 @@ function Think()
 				if now - bot._campEmptySince > 1.2 then
 					bot._campEmptySince = 0
 					bot._farmCommitKind = nil
+					FarmMode.MadstoneClear(preferredCamp)
 					Fu.Role["availableCampTable"] =
 						Fu.Site.UpdateAvailableCamp(bot, preferredCamp, Fu.Role["availableCampTable"])
 					availableCamps = FilterCamps(Fu.Role["availableCampTable"])
@@ -2769,15 +2802,36 @@ function FarmMode.LaneOverCamp(lane, loc)
 	end
 	local waveDist = GetUnitToLocationDistance(bot, loc)
 	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
-	if
-		not Rules.PreferLaneOverCamp({
-			creeps = creeps,
-			allyOn = FarmMode.AllyOnSpot(loc, 1200),
-			waveDist = waveDist,
-			campDist = campDist,
-			finishing = finishing,
-		})
-	then
+	-- #116: while the bot still needs Madstone for the open neutral tier, a wave past LANE_NEAR has less slack over
+	-- the camp (MadstoneRules.LaneSlack); a wave within LANE_NEAR still wins.
+	local need, cost = FarmMode.Madstone.Need(bot)
+	local laneRead = {
+		creeps = creeps,
+		allyOn = FarmMode.AllyOnSpot(loc, 1200),
+		waveDist = waveDist,
+		campDist = campDist,
+		finishing = finishing,
+		slack = FarmMode.MadstoneRules.LaneSlack(Rules.LANE_SLACK, need, cost),
+	}
+	if not Rules.PreferLaneOverCamp(laneRead) then
+		laneRead.slack = nil
+		if Rules.PreferLaneOverCamp(laneRead) and now >= (bot._madstonePickLogAt or -999) then
+			-- The plain rule would have taken the wave: the Madstone need kept the camp.
+			bot._madstonePickLogAt = now + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s madstone-pick kind=camp-over-lane need=%d cost=%d wave=%d camp=%s creeps=%d",
+					now,
+					ShortName(bot),
+					need,
+					cost or 0,
+					math.floor(waveDist),
+					campDist ~= nil and tostring(math.floor(campDist)) or "none",
+					creeps
+				)
+			)
+		end
 		return false
 	end
 	read.waveDist, read.campDist = waveDist, campDist
@@ -3020,6 +3074,16 @@ function FarmMode.NoteCamp(campLoc, creeps)
 	end
 	v.n, v.hp, v.maxHp, v.at = n, hp, maxHp, DotaTime()
 	v.why, v.modeEndAt, v.nextMode, v.exit = nil, nil, nil, nil
+end
+-- #116: farm's Think found its camp empty (the cleared path). Counted as this bot's clear only when the bot's camp
+-- visit for that camp saw neutrals there (FarmMode.NoteCamp opens a visit only within 600 with neutrals left), once.
+function FarmMode.MadstoneClear(camp)
+	local v = FarmMode.visit
+	if camp == nil or v == nil or v.key ~= CampKey(camp) or v.madstone then
+		return
+	end
+	v.madstone = true
+	FarmMode.Madstone.OnClear(bot, camp.cattr ~= nil and camp.cattr.type or nil)
 end
 function FarmMode.NoteCampChange(fromKey, toKey, why)
 	local v = FarmMode.visit
@@ -3340,6 +3404,38 @@ function FarmMode.IsLocCanBeSeen(location)
 end
 -- Hold the desire through short dips while this mode is active (bots/lib/systems/mode_hold.lua).
 GetDesire = require(GetScriptDirectory() .. "/lib/systems/mode_hold").Wrap(GetDesire, "farm", BOT_MODE_FARM)
+-- Group push (#12): push.lua marks a bot it wants in a group push (advantage window, or a joiner of a push with all
+-- enemies alive) with bot._groupPushJoin = { at, desire, why }. Farm (0.6-0.77 in games 066/067) stays under that
+-- push for the second the mark is fresh, so the bot walks to the lane instead of the next camp.
+do
+	local farmGetDesire = GetDesire
+	GetDesire = function(...)
+		local desire = farmGetDesire(...)
+		local join = bot._groupPushJoin
+		if type(desire) ~= "number" or join == nil or DotaTime() - (join.at or -999) > 1.0 then
+			return desire
+		end
+		local under = math.max(0, (join.desire or 0) - 0.1)
+		if desire <= under then
+			return desire
+		end
+		if DotaTime() >= (bot._farmYieldPushLogAt or -999) then
+			bot._farmYieldPushLogAt = DotaTime() + 8
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s yield-group-push farm=%.2f push=%.2f why=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					desire,
+					join.desire or 0,
+					tostring(join.why)
+				)
+			)
+		end
+		return under
+	end
+end
 
 -- [SHy-ERROR] trap (farm). From ~11:20 every game an unwrapped entry point fails and the engine only
 -- prints "Script Runtime Error: error in error handling" (its handler cannot run, typically a stack

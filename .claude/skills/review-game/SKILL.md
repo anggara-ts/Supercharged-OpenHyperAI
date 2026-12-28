@@ -20,6 +20,10 @@ after-game at once, analyse, file or update the issues, and start the fixes with
    `node tools/verify.js set <pr> <item> pass|fail|skip [note]`. Items whose situation didn't happen stay pending.
    `set` and `check` also update the PR: its "How to verify in game" checkboxes and, once every item is done,
    "Tested in a local game", the **Ready to merge** label and a "Ready to merge (blocked by #N)" line.
+   Then run `node tools/verify.js unread --logs 230` (a game about 20 back): it lists open items a past game already
+   showed. Before you ask the maintainer to try something, look in the logs whether he did, also for items without
+   a log tag, and say so when a check is needed once more because the code changed after his try (2026-12-26:
+   "you missed 2 items. are you sure you don't miss other items too?").
 4. **Maintainer comments:** each observation becomes either a fix in the PR it is about, or part of a grouped
    issue card (skill `start-issue`).
 5. **Findings:** write them as time + log line / why it matters / code location / suggested fix / confidence.

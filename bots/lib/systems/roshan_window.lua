@@ -20,6 +20,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local StrengthRules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 
 local RoshanWindow = {}
 RoshanWindow.Rules = Rules
@@ -142,8 +143,60 @@ local function EndTrip(state, team, now, why, seen)
 	state.visibleSince = nil
 end
 
+-- Why the team is busy at the enemy base, else nil (#12, game 087 35:27: the peek picked Ringmaster, pos 1, during
+-- the strength push on the Radiant base): a strength push runs (bots/lib/systems/strength_push.lua), an advantage
+-- window runs (bots/lib/systems/push.lua), or 2+ of ours are within 1600 of one of their T3s, T4s or their Ancient.
+local THEIR_HG_RADIUS = 1600
+local THEIR_HG_TOWERS = { TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3, TOWER_BASE_1, TOWER_BASE_2 }
+local function SiegeWhy(team)
+	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	if StrengthPush.State(team).active == true then
+		return "strength"
+	end
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	if Push.AdvantageActive(team) then
+		return "advantage"
+	end
+	local enemyTeam = GetOpposingTeam()
+	local buildings = { GetAncient(enemyTeam) }
+	for _, towerId in ipairs(THEIR_HG_TOWERS) do
+		buildings[#buildings + 1] = GetTower(enemyTeam, towerId)
+	end
+	for _, building in pairs(buildings) do
+		if
+			building ~= nil
+			and not building:IsNull()
+			and building:IsAlive()
+			and #(Fu.GetAlliesNearLoc(building:GetLocation(), THEIR_HG_RADIUS) or {}) >= 2
+		then
+			return "their-hg"
+		end
+	end
+	return nil
+end
+-- Living enemy heroes not seen for RoshanRules.PEEK_UNSEEN_SECONDS or more (never seen counts too), for the peek's
+-- unseen rule (RoshanRules.PeekUnseenBlocks, game 106 fix A.6).
+function RoshanWindow.UnseenEnemies()
+	local count = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			if seen == nil or (seen.time_since_seen or math.huge) >= RoshanRules.PEEK_UNSEEN_SECONDS then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
+-- Another of our heroes within RoshanRules.PEEK_ESCORT_RANGE of the peeker (the list holds the peeker too).
+function RoshanWindow.PeekEscorted(member)
+	return #(Fu.GetAlliesNearLoc(member:GetLocation(), RoshanRules.PEEK_ESCORT_RANGE) or {}) >= 2
+end
 local function UpdatePeek(state, team, now, seen, pit)
 	local pitVisible = pit ~= nil and IsLocationVisible(pit) == true
+	-- Only read in the respawn window (a peek can start or run only then).
+	local siege = state.phase == "window" and SiegeWhy(team) or nil
 	if state.peekerId ~= nil then
 		local peeker = MemberById(team, state.peekerId)
 		local why = nil
@@ -151,12 +204,17 @@ local function UpdatePeek(state, team, now, seen, pit)
 			why = "seen"
 		elseif state.phase ~= "window" then
 			why = "phase-" .. tostring(state.phase)
+		elseif siege ~= nil then
+			why = "siege-" .. siege
 		elseif peeker == nil or not peeker:IsAlive() then
 			why = "dead"
 		elseif now > (state.tripDeadline or now) then
 			why = "timeout"
 		elseif Danger(peeker) then
 			why = "danger"
+		elseif RoshanRules.PeekUnseenBlocks(RoshanWindow.UnseenEnemies(), RoshanWindow.PeekEscorted(peeker)) then
+			-- Its escort left while the enemies are still unseen (game 106 fix A.6).
+			why = "unseen"
 		elseif pitVisible then
 			state.visibleSince = state.visibleSince or now
 			if now - state.visibleSince >= PEEK_SEE_HOLD then
@@ -178,11 +236,27 @@ local function UpdatePeek(state, team, now, seen, pit)
 		tripActive = false,
 		lastTripEnd = state.lastTripEnd,
 		now = now,
+		siege = siege,
 	})
+	-- One line per team when a due peek is held for a siege (on a change of reason, else every 30s).
+	local dueWithoutSiege = siege ~= nil
+		and Rules.PeekDue({
+			phase = state.phase,
+			seen = seen,
+			pitVisible = pitVisible,
+			tripActive = false,
+			lastTripEnd = state.lastTripEnd,
+			now = now,
+		})
+	if dueWithoutSiege and (siege ~= state.siegeLogWhy or now >= (state.siegeLogAt or -999)) then
+		state.siegeLogWhy, state.siegeLogAt = siege, now + 30
+		RoshLog("%s rosh-peek-skip why=siege-%s since-kill=%s", TeamName(team), siege, SinceKillText(state))
+	end
 	if not due or pit == nil then
 		return
 	end
 	local candidates = {}
+	local unseenEnemies, unseenBlocked = nil, 0
 	for slot = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(slot)
 		if member ~= nil and not member:IsNull() and member:IsAlive() and not member:IsIllusion() then
@@ -191,6 +265,15 @@ local function UpdatePeek(state, team, now, seen, pit)
 				and Fu.GetHP(member) >= PEEK_MIN_HP
 				and not member:WasRecentlyDamagedByAnyHero(3.0)
 				and not Busy(member)
+			-- Not alone into enemies unseen for a while (RoshanRules.PeekUnseenBlocks, game 106 fix A.6, 30:10: Dark
+			-- Willow peeked alone 6228 away with 4 Dire alive and unseen and died at 30:26).
+			if free then
+				unseenEnemies = unseenEnemies or RoshanWindow.UnseenEnemies()
+				if RoshanRules.PeekUnseenBlocks(unseenEnemies, RoshanWindow.PeekEscorted(member)) then
+					free = false
+					unseenBlocked = unseenBlocked + 1
+				end
+			end
 			candidates[#candidates + 1] = {
 				id = pid,
 				support = not Fu.IsCore(member),
@@ -205,6 +288,17 @@ local function UpdatePeek(state, team, now, seen, pit)
 	if pick == nil then
 		-- Nobody free now: look again in 10s, not a full interval.
 		state.lastTripEnd = now - Rules.PEEK_INTERVAL + 10
+		-- Line (per team, at most every 30s): rosh-peek-skip why=unseen unseen= blocked=.
+		if unseenBlocked > 0 and now >= (state.unseenLogAt or -999) then
+			state.unseenLogAt = now + 30
+			RoshLog(
+				"%s rosh-peek-skip why=unseen unseen=%d blocked=%d since-kill=%s",
+				TeamName(team),
+				unseenEnemies or 0,
+				unseenBlocked,
+				SinceKillText(state)
+			)
+		end
 		return
 	end
 	state.peekerId = pick.id
@@ -341,6 +435,7 @@ function RoshanWindow.Desire(bot, desire)
 	end
 	if
 		state.armed
+		and now >= (state.dropHoldUntil or -math.huge)
 		and desire < RoshanWindow.CALL_DESIRE
 		and RAISABLE[StrengthRules.RoshBase(bot._roshWhy)]
 		and Fu.GetHP(bot) >= CALL_MIN_HP
@@ -428,6 +523,80 @@ end
 -- For tests and other systems: the team's state (armed, phase, peekerId, ...).
 function RoshanWindow.State(team)
 	return TeamState(team or GetTeam())
+end
+
+-- A bot of `team` dropped the Roshan call (nobody-acked, weak-group, commit-fit): no new call for the team until
+-- holdSeconds have passed (RoshanRules.TeamDropUntil). Logs [SHy-ROSH] team-drop-hold once per new hold end.
+function RoshanWindow.NoteTeamDrop(team, why, who, holdSeconds)
+	local state = TeamState(team)
+	local now = DotaTime()
+	local untilAt = RoshanRules.TeamDropUntil(state.dropHoldUntil, now, holdSeconds)
+	if untilAt > (state.dropHoldUntil or -math.huge) + 1 then
+		RoshLog(
+			"%s team-drop-hold why=%s by=%s until=%.0f left=%.0f",
+			TeamName(team),
+			tostring(why),
+			tostring(who),
+			untilAt,
+			untilAt - now
+		)
+	end
+	state.dropHoldUntil = untilAt
+	state.dropHoldWhy = why
+end
+-- Seconds left on the team's drop hold (0 when none) and the drop that set it.
+function RoshanWindow.TeamDropLeft(team)
+	local state = TeamState(team or GetTeam())
+	return math.max(0, (state.dropHoldUntil or -math.huge) - DotaTime()), state.dropHoldWhy
+end
+-- Enemy heroes alive whose last sighting (within maxAge seconds) was within radius of location (Fu's version keeps
+-- 5s only).
+function RoshanWindow.EnemiesRememberedNear(location, radius, maxAge)
+	local count = 0
+	if location == nil then
+		return count
+	end
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local last = info ~= nil and info[1] or nil
+			if
+				last ~= nil
+				and last.location ~= nil
+				and (last.time_since_seen or math.huge) <= maxAge
+				and Utils.GetLocationToLocationDistance(last.location, location) <= radius
+			then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
+-- Where this bot's Roshan take goes, and why (RoshanRules.TakeLocation, #12 game 105 fix A.1): Roshan while the team
+-- sees him or saw him within RoshanRules.SEEN_MEMORY seconds, else the pit this bot's live commit was made at
+-- (bot._roshCommitPit, set by mode_roshan_generic.lua's commit, read only while bot._roshCommitUntil runs), else the
+-- clock pit (Fu.GetCurrentRoshanLocation, unchanged for its other callers). Returns location, src (seen|commit|pit).
+-- The last sighting is kept per team in Fu.Utils.GameStates.roshSeenLoc (the Roshan handle is shared there too).
+function RoshanWindow.TakeLocation(bot)
+	local now = DotaTime()
+	local team = GetTeam()
+	local states = Fu.Utils.GameStates or {}
+	states.roshSeenLoc = states.roshSeenLoc or {}
+	local handle = states.roshHandle
+	if Utils.IsValidUnit(handle) then
+		states.roshSeenLoc[team] = { at = now, loc = handle:GetLocation() }
+	end
+	local seen = states.roshSeenLoc[team]
+	local commitPit = nil
+	if bot ~= nil and bot._roshCommitPit ~= nil and now < (bot._roshCommitUntil or -999) then
+		commitPit = bot._roshCommitPit
+	end
+	return RoshanRules.TakeLocation(
+		seen ~= nil and seen.loc or nil,
+		seen ~= nil and now - seen.at or nil,
+		commitPit,
+		Fu.GetCurrentRoshanLocation()
+	)
 end
 RoshanWindow._Tick = Tick
 
