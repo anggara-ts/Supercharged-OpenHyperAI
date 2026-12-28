@@ -1753,15 +1753,6 @@ function Push.OpenLaneHint(bot, was)
 	end
 	return lane, target, "open-lane"
 end
--- From Push.GetPushDesire: during a back-off (OpenLane.StartBackOff, #614) a bot on their high ground has at least
--- OpenLane.BACK_OFF_DESIRE on the back-off lane, so PushThink runs and walks it off (OpenLane.BackOffThink).
-function Push.OpenLaneBackOffDesire(bot, lane, desire)
-	local record = Push.OpenLaneModule().BackingOff(bot, Push.AdvantageActive(GetTeam()))
-	if record == nil or record.lane ~= lane then
-		return desire
-	end
-	return math.max(desire, Push.OpenLaneModule().BACK_OFF_DESIRE)
-end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
 	local active = bot._hgGatherActive
@@ -5225,7 +5216,6 @@ function Push.GetPushDesire(bot, lane)
 	desire = FinishHoldDesire(bot, lane, desire)
 	desire = FinishDropOutDesire(bot, lane, desire)
 	desire = Push.HgPullOutDesire(bot, lane, desire)
-	desire = Push.OpenLaneBackOffDesire(bot, lane, desire)
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
 	-- A Roshan call the team answers outranks a push (#12, game 067 32:11: four bots called a kill-window Roshan and

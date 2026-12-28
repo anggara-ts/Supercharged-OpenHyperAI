@@ -749,6 +749,19 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		end
 		return baseDesire
 	end
+	-- A back-off (#614, OpenLane.StartBackOff): a bot on their high ground has at least OpenLane.BACK_OFF_DESIRE on the
+	-- back-off lane (under a fresh retreat desire, as the floor below), so PushThink walks it off (OpenLane.BackOffThink).
+	if not state.active then
+		local backOff = OpenLane.BackingOff(bot, StrengthPush.AdvantageOn(GetTeam()))
+		if backOff ~= nil and backOff.lane == lane then
+			local backFloor = OpenLane.BACK_OFF_DESIRE
+			local retreatNow = bot._retreatFinalDesire
+			if retreatNow ~= nil and DotaTime() - (retreatNow.t or -999) <= 1 and (retreatNow.d or 0) >= 0.2 then
+				backFloor = math.min(backFloor, retreatNow.d - 0.02)
+			end
+			return math.max(base, backFloor)
+		end
+	end
 	if not state.active or state.lane ~= lane or not Joins(bot, lane, state.kind == "late-even") then
 		return baseDesire
 	end

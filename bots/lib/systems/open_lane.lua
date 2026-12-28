@@ -558,7 +558,7 @@ end
 
 -- The back-off (OpenLaneRules.BackOff, from the strength window in strength_push.lua): for BACK_OFF_SECONDS our bots on
 -- their high ground walk off it, to the lane's wait spot (OpenLane.WaitSpot), and the lane's push desire is at least
--- BACK_OFF_DESIRE for them (push.lua Push.OpenLaneBackOffDesire), so the walk runs in the push mode. It ends early when
+-- BACK_OFF_DESIRE for them (strength_push.lua StrengthPush.LaneDesire), so the walk runs in the push mode. It ends early when
 -- the push has a reason to stay again (OpenLaneRules.BackOffLive: 2 or fewer of them alive, our advantage window).
 -- Lines: [SHy-PUSH] open-lane-back-off lane= pick= alive= onHg= from= (team, at the start);
 -- open-lane-back-walk lane= dist= hgDist= to= (per bot, every 5s while it walks); open-lane-back-off-end why= lane=
