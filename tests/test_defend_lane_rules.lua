@@ -406,6 +406,19 @@ T.test("kill window (#400, 7132d75 t=2788): Dazzle defends the top rim, far push
 	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
 	heroRims[3].why = "ancient-hit"
 	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
+	-- 2026-12-28 (Q25, game 279 t=2224): a Tormentor bot the objective hold keeps is left out, with no latch; enemy
+	-- heroes at a rim still pull it.
+	local objSkip, objWhy, objRim, _, _, objLatch =
+		R.BaseAssignSkip({ speed = 330, objectiveHold = true, rims = rimsAt(9000, 8000) })
+	T.eq(objSkip, true)
+	T.eq(objWhy, "objective")
+	T.eq(objRim, "mid")
+	T.eq(objLatch, nil, "no latch: free for the rim once the hold ends")
+	T.eq((R.BaseAssignSkip({ speed = 330, objectiveHold = true, rims = heroRims })), false)
+	T.eq(
+		select(2, R.BaseAssignSkip({ speed = 330, roshan = true, objectiveHold = true, rims = rimsAt(900, 800) })),
+		"roshan"
+	)
 	-- An early rim: its wave's ETA counts (25s away + 10s grace covers a 30s walk).
 	local early = { { lane = "top", why = "early", waveEta = 25, dist = 9300 } }
 	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 310, rims = early })), false)

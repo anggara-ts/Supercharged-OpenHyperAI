@@ -28,6 +28,16 @@ const OUT = path.join(ROOT, "bots", "lib", "data", "game_values.lua");
 
 // What goes into game_values.lua. Keys are written as the game files name them.
 const MANIFEST = {
+	// neutral_items.txt (#116): per tier its start time (seconds), craft_cost and recraft_cost, the tier of every
+	// trinket in its item pools (enhancements left out: one name sits in several tiers), and the time the Madstone
+	// limit ends. Optional: a game-data folder without the file writes empty tables.
+	// items: items.txt values of the neutral items, written into Item[] with MANIFEST.item's (same key rule):
+	// item_madstone_bundle die_time, how long a camp's Madstone bundle lies on the ground (the bundle watcher).
+	neutral: {
+		file: "neutral_items.txt",
+		tierKeys: ["craft_cost", "recraft_cost"],
+		items: { item_madstone_bundle: ["die_time"] },
+	},
 	// npc_units.txt: npc_dota_goodguys_tower1_top .. npc_dota_badguys_tower4. Every lane and both teams must agree
 	// within a tier (the tool stops when they do not); missing keys come from npc_dota_units_base.
 	tower: {
@@ -53,7 +63,8 @@ const MANIFEST = {
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
 	},
-	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). None yet.
+	// items.txt: item values only where the code needs them (name -> keys, same key rule as abilities). The neutral
+	// items' values are listed in neutral.items.
 	item: {},
 };
 
@@ -158,6 +169,48 @@ function resolveUnit(units, name, seen = new Set()) {
 	return Object.assign(base || {}, entry);
 }
 
+// "65:00" -> 3900 (game seconds), a plain number as it is, anything else -> undefined.
+function clockSeconds(raw) {
+	if (typeof raw !== "string") return undefined;
+	const m = raw.trim().match(/^(\d+):(\d{2})$/);
+	if (m) return Number(m[1]) * 60 + Number(m[2]);
+	return numbers(raw);
+}
+
+function neutralTables(neutral) {
+	const tiers = {};
+	const itemTier = {};
+	for (const [tierKey, tier] of Object.entries(neutral.neutral_tiers || {})) {
+		const index = Number(tierKey);
+		if (!Number.isInteger(index) || typeof tier !== "object") continue;
+		const entry = { start_time: clockSeconds(tier.start_time) };
+		for (const key of MANIFEST.neutral.tierKeys) {
+			const value = numbers(tier[key]);
+			if (value !== undefined) entry[key] = value;
+		}
+		if (entry.start_time === undefined || entry.craft_cost === undefined) {
+			throw new Error(MANIFEST.neutral.file + ": tier " + tierKey + " has no start_time or craft_cost");
+		}
+		tiers[index] = entry;
+		for (const pool of Object.values(tier.item_pools || {})) {
+			for (const name of Object.keys((pool && pool.items) || {})) itemTier[name] = index;
+		}
+	}
+	const limits = neutral.madstone_limits || {};
+	return { tiers, itemTier, noLimitTime: clockSeconds(limits.madstone_no_limit_time) };
+}
+
+// The neutral tables of a game-data folder (read from render(), so generate() needs no change for them).
+const neutralCache = new Map();
+function neutralValues(folder) {
+	if (!neutralCache.has(folder)) {
+		const file = path.join(npcDir(folder), MANIFEST.neutral.file);
+		const kv = fs.existsSync(file) ? readKv(file).neutral_items || {} : {};
+		neutralCache.set(folder, neutralTables(kv));
+	}
+	return neutralCache.get(folder);
+}
+
 function towerTable(units) {
 	const out = {};
 	for (const tier of MANIFEST.tower.tiers) {
@@ -220,6 +273,36 @@ function itemCastRanges(folder) {
 	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
 }
 
+// npc_abilities.txt: AbilityValues keys of non-hero abilities that the code reads, written as AbilityValue[name][key]
+// (#388: the Tormentor's shield, for the defend objective hold). Set here, next to its reader, so other branches'
+// MANIFEST entries merge cleanly.
+MANIFEST.abilityValue = {
+	miniboss_unyielding_shield: [
+		"damage_absorb",
+		"absorb_bonus_per_interval",
+		"regen_per_second",
+		"regen_bonus_per_interval",
+	],
+};
+
+// AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
+// npc_abilities.txt here (as itemCastRanges reads items.txt), so generate() is not changed by this table.
+function abilityValueTables(folder) {
+	const abilities = readKv(path.join(npcDir(folder), "npc_abilities.txt")).DOTAAbilities || {};
+	const out = {};
+	for (const [name, keys] of Object.entries(MANIFEST.abilityValue)) {
+		const ability = abilities[name];
+		if (!ability) throw new Error("npc_abilities.txt has no " + name);
+		const values = abilityValues(ability, new RegExp("^(?:" + keys.join("|") + ")$"));
+		for (const key of keys) {
+			if (values[key] === undefined) throw new Error(name + " has no number for " + key);
+		}
+		delete values[MANIFEST.ability.castRangeKey];
+		out[name] = values;
+	}
+	return out;
+}
+
 function abilityNames(game) {
 	const names = new Set(MANIFEST.ability.extra);
 	for (const hero of Object.values(game.heroes)) {
@@ -250,7 +333,7 @@ function abilityTable(game, stats) {
 
 function itemTable(game) {
 	const out = {};
-	for (const [name, keys] of Object.entries(MANIFEST.item)) {
+	for (const [name, keys] of Object.entries({ ...MANIFEST.item, ...MANIFEST.neutral.items })) {
 		const item = game.items[name];
 		if (!item) throw new Error("items.txt has no " + name);
 		const values = abilityValues(item, new RegExp("^(?:" + keys.join("|") + ")$"));
@@ -321,6 +404,15 @@ function render(folder, data, stats) {
 		"",
 		...luaAssign("Tower", towers, MANIFEST.tower.tiers),
 		"",
+		"-- NeutralTier[tier]: scripts/npc/neutral_items.txt neutral_tiers (start_time in game seconds, craft_cost and",
+		"-- recraft_cost in Madstone). NeutralItemTier[item]: the tier of each trinket in the tiers' item pools.",
+		"-- MadstoneNoLimitTime: madstone_limits madstone_no_limit_time in game seconds (nil: not in the file).",
+		...luaAssign("NeutralTier", neutralValues(folder).tiers, Object.keys(neutralValues(folder).tiers).map(Number).sort((a, b) => a - b)),
+		"",
+		...luaAssign("NeutralItemTier", neutralValues(folder).itemTier),
+		"",
+		`GameValues.MadstoneNoLimitTime = ${neutralValues(folder).noLimitTime === undefined ? "nil" : neutralValues(folder).noLimitTime}`,
+		"",
 		...luaAssign("Ability", data.ability),
 		"",
 		...luaAssign("Item", data.item),
@@ -352,6 +444,19 @@ function render(folder, data, stats) {
 		"-- Aether Lens and other cast range bonuses are not in it.",
 		"function GameValues.ItemCastRange(itemName, level)",
 		"\treturn atLevel(GameValues.ItemRange[itemName], level)",
+		"end",
+		"",
+		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
+		"-- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).",
+		...luaAssign("AbilityValue", abilityValueTables(folder)),
+		"",
+		"-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.",
+		"function GameValues.Value(abilityName, key, level)",
+		"\tlocal ability = GameValues.AbilityValue[abilityName]",
+		"\tif ability == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\treturn atLevel(ability[key], level)",
 		"end",
 		"",
 		"-- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose",

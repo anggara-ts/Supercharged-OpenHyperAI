@@ -32,6 +32,33 @@ T.test("dodge rules: react window (cast point + latency, plus slack)", function(
 	T.eq(R.Window(R.TimeToImpact(800, 500), 0), "wait", "500 speed from 800")
 end)
 
+T.test("dodge rules: a passive proc's projectile is not dodged (#621, headless game 294 Rattlecage)", function()
+	local R = rules()
+	-- game 294: item_rattlecage (items.txt: DOTA_ABILITY_BEHAVIOR_PASSIVE) drew BKB, Eul's, Linken's, Phase Shift
+	local proc, by = R.PassiveProc("item_rattlecage", nil, nil)
+	T.ok(proc, "Rattlecage by name, no handle answer")
+	T.eq(by, "list", "by list")
+	T.ok(R.PassiveProc("luna_moon_glaive", false, 0), "Moon Glaive by name")
+	T.ok(R.PassiveProc("troll_warlord_berserkers_rage", false, 0), "Berserker's Rage by name")
+	-- The handle is read first (by= shows which read works in game).
+	proc, by = R.PassiveProc("item_rattlecage", nil, 2)
+	T.eq(by, "behavior", "Rattlecage with a PASSIVE behaviour: by behavior")
+	-- Not on the list: the handle decides.
+	proc, by = R.PassiveProc("item_witch_blade", true, nil)
+	T.ok(proc, "IsPassive true")
+	T.eq(by, "passive", "by passive")
+	proc, by = R.PassiveProc("some_passive", nil, R.PASSIVE_BIT)
+	T.ok(proc, "PASSIVE bit")
+	T.eq(by, "behavior", "by behavior")
+	-- PASSIVE among other flags (2 | 64 NOT_LEARNABLE | 2^40 above 32 bits)
+	T.ok(R.PassiveProc("x", false, 2 + 64 + 2 ^ 40), "PASSIVE bit among other flags")
+	-- Real casts are still dodged.
+	T.eq(R.PassiveProc("sven_storm_bolt", false, 8), false, "Storm Bolt (UNIT_TARGET 8)")
+	T.eq(R.PassiveProc("lion_finger_of_death", nil, 8 + 2048), false, "unit target | immediate")
+	T.eq(R.PassiveProc("item_rod_of_atos", nil, nil), false, "no answers, not on the list")
+	T.eq(R.PassiveProc(nil, nil, nil), false, "nothing known")
+end)
+
 T.test("dodge rules: linear projectile will hit", function()
 	local R = rules()
 	-- Arrow at the origin flying +x at 900, bot 900 ahead on the line: hits, edge arrives (900 - 145) / 900.

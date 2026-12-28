@@ -21,11 +21,19 @@ StrengthRules.DEFAULTS = {
 	aegisFactor = 0.6, -- with the Aegis the lead thresholds are this much of normal
 	endFactor = 0.5, -- during a window the lead may drop to this much of the start threshold
 	minAlive = 4, -- our alive heroes at least
+	-- #405 (maintainer, 2026-12-25): how many of ours must take part in a running window while the team pre-defends, the
+	-- bots the defend forecast sent home left out (StrengthRules.EndWhy "few-pushers"). Three is a choice: with one or two of
+	-- five sent the others go on; minAlive (4) would end it on the second send.
+	minPushers = 3,
 	defendDesire = 0.4, -- any GetDefendLaneDesire at or above this: defend first
 	holdSeconds = 40, -- window length from the arrival at the lane front (the card asks ~30-45s)
 	gatherSeconds = 45, -- no 2+ allies at the lane front this long after the start: end
 	extendSeconds = 20, -- extra hold while the target is still losing HP
 	hgGoSeconds = 45, -- a target inside their base: no high-ground go this long after the arrival ends it (a choice)
+	-- An arrival at a lane front far from a high-ground target (no state.hgNearAt, #558 game 256): this much more to push
+	-- the wave up to it before "no-hg-go" (a choice: game 256's front was about 10000 from the barracks, ~5000 of walk to
+	-- the near distance, ~15 s at the lane creeps' 325 speed in npc_units.txt, plus the wave fights on the way).
+	hgWalkSeconds = 45,
 	cooldown = 20, -- seconds after an end before a new window
 	cooldownAfterFall = 5, -- after the target fell (chain to the next building)
 	maxNwAge = 120, -- an enemy net worth read older than this is stale
@@ -112,7 +120,8 @@ end
 
 -- Whether the team may start (or keep) a strength push. i = the Lead inputs plus
 --   laning (bool), baseThreat (bool: enemy heroes or creeps at our base), defendDesire (max over lanes),
---   defendPing (bool), aliveUs, aliveThem, ultsReady, ultsTotal (our cores with a learned ultimate), and for the
+--   defendPing (bool), preDefend (bool: the defend forecast holds the team, DefendForecast.TeamPreDefend), aliveUs,
+--   aliveThem, ultsReady, ultsTotal (our cores with a learned ultimate), and for the
 --   late-even push now, teamSize, ultsReadyAll (StrengthRules.LateEven).
 -- Returns ok, why (the skip reason, or the kind when ok: "nw", "lvl" or "late-even"), nwPct, lvlLead, lateWhy (the
 -- LateEven verdict when there was no lead).
@@ -129,6 +138,10 @@ function StrengthRules.Decide(i)
 	if (i.defendDesire or 0) >= D.defendDesire then
 		return false, "defend"
 	end
+	-- #388 (live game 131): the defend forecast's sent bots hold their defend lift (DefendForecast.TeamPreDefend).
+	if i.preDefend then
+		return false, "pre-defend"
+	end
 	local aliveUs, aliveThem = i.aliveUs or 0, i.aliveThem or 0
 	if aliveUs < D.minAlive or aliveUs < aliveThem then
 		return false, "alive"
@@ -143,8 +156,8 @@ function StrengthRules.Decide(i)
 		return false, why, nwPct, lvlLead, lateWhy
 	end
 	-- Our core ultimates: at least half of the learned ones ready (passives count as ready). The enemy's are unknown.
-	local total = i.ultsTotal or 0
-	if total > 0 and (i.ultsReady or 0) * 2 < total then
+	-- Waived with 3+ of them dead for a while or an overwhelming lead (StrengthRules.UltsGate, #405 game 242).
+	if not StrengthRules.UltsGate(i, nwPct, lvlLead) then
 		return false, "ults", nwPct, lvlLead
 	end
 	return true, lead, nwPct, lvlLead
@@ -201,6 +214,180 @@ function StrengthRules.LateEven(i, nwPct, lvlLead)
 	return true, "late-even"
 end
 
+-- The ults gate's waiver (#405, game 242: Dire won 70-7 at 48:22). From 20:00 Dire skipped the push 43 times on
+-- `strength-skip why=ults` (about 458 s), with nwLead 0.46-0.92 and lvlLead 3.2-7.2, once at `alive=5/0` (t=1739,
+-- ults=0/3). A team that far ahead, or with most of the enemy dead, does not wait for its ultimates. Waived on
+--   lead: nwPct >= ultsWaiveNwPct and lvlLead >= ultsWaiveLvlLead (both times the scale, StrengthRules.SetScale), or
+--   dead: ultsWaiveDead or more of them dead and not back within ultsWaiveRespawnSoon s (StrengthRules.DeadLong).
+-- The dead count leaves out the ones about to respawn (game 215 t=4950: `alive=5/1`, three of the four dead back
+-- within 2-5 s). Defaults picked from game 242, not game data; the maintainer may change them. i = the Decide inputs
+-- plus theirSize (their team's players) and respawnSoon (their dead back within ultsWaiveRespawnSoon s,
+-- strength_push.lua RespawnSoon, from kill_window).
+D.ultsWaiveNwPct = 0.4
+D.ultsWaiveLvlLead = 3
+D.ultsWaiveDead = 3
+D.ultsWaiveRespawnSoon = 10
+-- Their heroes that stay dead for a while: their team size minus the alive and those back soon (never under 0).
+function StrengthRules.DeadLong(i)
+	local size = i.theirSize or 5
+	return math.max(0, size - (i.aliveThem or size) - (i.respawnSoon or 0))
+end
+-- Returns waive, why ("lead" or "dead"; nil when not waived).
+function StrengthRules.UltsWaive(i, nwPct, lvlLead)
+	if nwPct ~= nil and nwPct >= D.ultsWaiveNwPct * scale and (lvlLead or 0) >= D.ultsWaiveLvlLead * scale then
+		return true, "lead"
+	end
+	if StrengthRules.DeadLong(i) >= D.ultsWaiveDead then
+		return true, "dead"
+	end
+	return false, nil
+end
+-- The ults gate of StrengthRules.Decide. Returns pass, why ("no-ults": no core has a learned ultimate, "ready",
+-- "waived" or "short"), and the UltsWaive why when waived.
+function StrengthRules.UltsGate(i, nwPct, lvlLead)
+	local total = i.ultsTotal or 0
+	if total <= 0 then
+		return true, "no-ults"
+	end
+	if (i.ultsReady or 0) * 2 >= total then
+		return true, "ready"
+	end
+	local waive, waiveWhy = StrengthRules.UltsWaive(i, nwPct, lvlLead)
+	if waive then
+		return true, "waived", waiveWhy
+	end
+	return false, "short"
+end
+-- The end of the strength-push start line: ultsWaived=yes|no waive=lead|dead|- deadLong=N. kind: the window's kind (a
+-- late-even window never reaches the gate: no).
+function StrengthRules.UltsWaiveField(i, nwPct, lvlLead, kind)
+	local _, gate, waiveWhy = StrengthRules.UltsGate(i, nwPct, lvlLead)
+	local waived = kind ~= "late-even" and gate == "waived"
+	return string.format(
+		"ultsWaived=%s waive=%s deadLong=%d",
+		waived and "yes" or "no",
+		waived and tostring(waiveWhy) or "-",
+		StrengthRules.DeadLong(i)
+	)
+end
+
+-- The close-out (#405, game 242 t=1796): the strength push would go now because the game is won (StrengthRules.Decide
+-- passes and the UltsWaive arms hold, whether or not our ultimates are ready). For the walk home after a push window
+-- (#87, PushRules.WindowEndWithdraw why=deep-base, and StrengthRules.WindowEndHold there): at t=1796 `advantage-end
+-- why=respawn` walked four Dire bots out of Radiant's base at `alive=4/2` with nwLead 0.78 and lvlLead 4.4. The game 213
+-- case that walk was made for (t=1723: a lead window at nwLead 0.33, lvlLead 1.4, alive=5/4, four died) is no close-out,
+-- and neither are game 215 t=4424 / t=4950 (no lead; three of the four dead back within 5 s). i = the UltsWaive inputs.
+-- Returns go, why ("lead" or "dead" when go; else the Decide skip reason, "late-even" or "no-waive").
+function StrengthRules.CloseOut(i)
+	local ok, why, nwPct, lvlLead = StrengthRules.Decide(i)
+	if not ok then
+		return false, why
+	end
+	if why == "late-even" then
+		return false, "late-even"
+	end
+	local waive, waiveWhy = StrengthRules.UltsWaive(i, nwPct, lvlLead)
+	if not waive then
+		return false, "no-waive"
+	end
+	return true, waiveWhy
+end
+
+-- The base close-out after a buyback (#405 / #558, the maintainer's decision of 2026-12-24 after game 244: "if only 1
+-- buyback and still outnumbering then continue. 4/5 enemy alive then we should get back"). With one of their barracks
+-- down, the push stays on while closeOutMaxAlive or fewer of theirs are alive and more of ours are; with 4 or 5 of
+-- theirs, or not more of ours, the old rule runs. The same question, inputs and answers as #87's PushRules.CloseOutHolds
+-- (the window-end walk home), so one rule serves both once both are on main. With every tier 3 and tier 4 tower of
+-- theirs down, four of theirs are no reason to stop while five of ours live (maintainer, 2026-12-26: "when all tower
+-- down, 5v4 is okay"). s = { raxDown (their barracks down), ours (our heroes alive), theirs (theirs alive, plus their
+-- dead back within ultsWaiveRespawnSoon s), towersUp (their tier 3 and tier 4 towers standing, nil: not read) }. Returns
+-- holds, why: "outnumber" / "towers-down", or "no-rax" / "no-read" / "their-alive" / "not-more". closeOutMaxAlive is
+-- the maintainer's number, not game data.
+D.closeOutMaxAlive = 3
+function StrengthRules.CloseOutHolds(s)
+	if s == nil or (s.raxDown or 0) < 1 then
+		return false, "no-rax"
+	end
+	if s.ours == nil or s.theirs == nil then
+		return false, "no-read"
+	end
+	local many = s.theirs > D.closeOutMaxAlive
+	if many and s.towersUp ~= 0 then
+		return false, "their-alive"
+	end
+	if s.ours <= s.theirs then
+		return false, "not-more"
+	end
+	return true, many and "towers-down" or "outnumber"
+end
+-- The strength push's Roshan first in the base close-out (#405 / #558): a Roshan call neither ends nor blocks a window
+-- on a base building (tier 4: barracks, T4, Ancient) while StrengthRules.CloseOutHolds holds. Game 244: Dire's mid
+-- barracks fell at t=2864-2868, and at t=2881 `strength-end why=roshan-first kind=late-even target=badguys_tower4
+-- front=5/0 alive=5/4` sent the team to a Roshan 6050 away (`rosh-window call` at t=2880). That read itself stays a
+-- Roshan first under this rule: Earthshaker's buyback at t=2876 made it 4 of theirs alive.
+-- A human's Roshan call (s.humanRosh) goes before the close-out, and the whole team follows it (maintainer, 2026-12-25;
+-- game 246 t=1561: the ping took two bots and the other two were held on the building).
+-- s = the CloseOutHolds inputs plus tier (the window's target) and humanRosh. Returns keep, why ("not-base",
+-- "human-rosh", or the CloseOutHolds why).
+function StrengthRules.RoshanKeep(s)
+	if s == nil or (s.tier or 0) < 4 then
+		return false, "not-base"
+	end
+	if s.humanRosh then
+		return false, "human-rosh"
+	end
+	return StrengthRules.CloseOutHolds(s)
+end
+-- How long a human's Roshan call goes before the close-out (#405 / #558). The order ends after 25 s
+-- (human_order_rules.lua ORDER_SECONDS), the walk, the gather and the kill take longer (game 246: the ping at t=1561,
+-- Roshan dead at t=1590), and the close-out must not pull the team off him halfway. So the call goes on as "take" while
+-- one of our bots is in Roshan mode (roshCallGap s without one ends it) and he may be up, at most roshCallTake s after
+-- the order has ended, so about 85 s after a plain ping (both choices, not game data). m = { orderAt (the last read with
+-- the order running), botAt (the last one with a bot in Roshan mode) } from the last read, or nil; call = the running order
+-- ("ping", "order" or false); atRoshan = our bots in Roshan mode; maybeUp = he is not surely dead. Returns "ping",
+-- "order", "take" or false, and m for the next read.
+D.roshCallGap = 4
+D.roshCallTake = 60
+function StrengthRules.HumanRosh(m, now, call, atRoshan, maybeUp)
+	if call then
+		return call, { orderAt = now, botAt = now }
+	end
+	if m == nil or not maybeUp or now - m.orderAt > D.roshCallTake then
+		return false, nil
+	end
+	if (atRoshan or 0) > 0 then
+		m.botAt = now
+	end
+	if now - m.botAt > D.roshCallGap then
+		return false, nil
+	end
+	return "take", m
+end
+-- The Roshan desire of a bot of a window the close-out keeps (#405 / #558): kept under the bot's push floor, so one
+-- bot's walk to Roshan does not take the rest. Game 244 t=2880-2881: Io and Bloodseeker took the team's Roshan window
+-- call (`rosh-window call desire=0.90`), and one second later Techies and Puck took the Roshan mode's
+-- `call desire=0.96 why=team-call` (one ally in Roshan mode is enough for it). A bot finishing Roshan (`finishing`) and
+-- a human's Roshan order or ping (`order`, `ping`) are left alone. desire: the Roshan desire; floor: the bot's push
+-- floor in the window (StrengthPush.FLOOR, under its retreat desire); why: the Roshan mode's reason (bot._roshWhy).
+-- Returns the desire (capped or not), capped (bool), why ("capped", "under", "exempt" or "no-read").
+-- The margin under the floor: at 0.02 (game 246 t=1562, 0.76 against 0.78) two bots already in Roshan mode stayed in it.
+-- Whether the engine keeps a mode that is only a little lower is not known; 0.15 leaves no doubt (a choice).
+StrengthRules.CLOSE_OUT_ROSH_MARGIN = 0.15
+StrengthRules.CLOSE_OUT_ROSH_EXEMPT = { ["finishing"] = true, ["order"] = true, ["ping"] = true }
+function StrengthRules.CloseOutRoshanCap(desire, floor, why)
+	if type(desire) ~= "number" or type(floor) ~= "number" then
+		return desire, false, "no-read"
+	end
+	if StrengthRules.CLOSE_OUT_ROSH_EXEMPT[StrengthRules.RoshBase(why)] then
+		return desire, false, "exempt"
+	end
+	local cap = math.max(0, floor - StrengthRules.CLOSE_OUT_ROSH_MARGIN)
+	if desire <= cap then
+		return desire, false, "under"
+	end
+	return cap, true, "capped"
+end
+
 -- The lane to push. lanes = list of { lane=, tier= (1-3 tower, 4 barracks / T4 / Ancient), hp= (target HP ratio),
 -- allyDist= (average distance of our alive cores to the lane front) }; entries without a target are left out by the
 -- caller. An open enemy high ground (T3 down) comes first, then the weakest outer building (lowest tier, then lowest
@@ -230,8 +417,13 @@ function StrengthRules.PickLane(lanes, kind)
 end
 
 -- Whether a running window ends. state = { startedAt, aliveAtStart, arrivedAt (nil until 2+ allies reached the lane
--- front), kind ("late-even" or nil) }, i = the Decide inputs at the end threshold (factor = endFactor) plus targetAlive (bool), targetDropping
+-- front), hgNearAt (the first such arrival at a front near the target), keepFirstAt (the base close-out first held),
+-- kind ("late-even" or nil) }, i = the Decide inputs at the end threshold (factor = endFactor) plus targetAlive (bool), targetDropping
 -- (the target lost HP since the last tick), enemiesAtFront, alliesAtFront (visible heroes near the lane front).
+-- sentOff (#405): our alive bots the defend forecast sent home (DefendForecast.SentOff). They are alive but not
+-- pushers: alliesAtFront comes without them, and while the team pre-defends (preDefend) fewer than minPushers taking
+-- part in the push ends the window ("few-pushers"). pushing: how many of ours take part (strength_push.lua PushingNow);
+-- nil: not read, every alive hero that is not sent counts.
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
@@ -247,16 +439,27 @@ function StrengthRules.EndWhy(state, now, i)
 		return "building-down"
 	end
 	if state.arrivedAt == nil then
-		if now - (state.startedAt or now) >= D.gatherSeconds then
+		-- The base close-out that first holds in a running window (state.keepFirstAt, #558) gives the walk a new
+		-- gatherSeconds: game 262 t=2466 `strength-keep at=running` (alive=5/1 after a fight at Roshan) came 31 s into a
+		-- window of t=2435, and `strength-end why=no-gather` followed at t=2481 with four of theirs dead.
+		local walkFrom = math.max(state.startedAt or now, state.keepFirstAt or -math.huge)
+		if now - walkFrom >= D.gatherSeconds then
 			return "no-gather"
 		end
 	else
 		-- A target inside their base (state.highGround): the hold clock starts at the high-ground go (state.hgGoAt, game
-		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go".
+		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go". The arrival
+		-- counts from the first one at a lane front near the target (state.hgNearAt, strength_push.lua HG_FRONT_DISTANCE;
+		-- one older than the arrival is from before a lane switch); an arrival at a front far out on the lane gets
+		-- hgWalkSeconds more (#558, game 256: the five reached the bot lane front 12000-13000 from Radiant's Ancient at
+		-- t=4817, cleared Radiant's wave there, and `strength-end why=no-hg-go ... front=5/0` came at t=4863 with the
+		-- barracks untouched).
 		local clockAt = state.arrivedAt
 		if state.highGround then
 			if state.hgGoAt == nil then
-				if now - state.arrivedAt >= D.hgGoSeconds then
+				local near = state.hgNearAt ~= nil and state.hgNearAt >= state.arrivedAt
+				local goWait = near and now - state.hgNearAt or now - state.arrivedAt - D.hgWalkSeconds
+				if goWait >= D.hgGoSeconds then
 					return "no-hg-go"
 				end
 				clockAt = nil
@@ -277,12 +480,15 @@ function StrengthRules.EndWhy(state, now, i)
 	if aliveUs < (state.aliveAtStart or 0) - 1 or aliveUs < aliveThem or aliveUs < D.minAlive then
 		return "deaths"
 	end
+	-- #405: the bots the defend forecast sent home are alive (the deaths rule above counts them: 5 against 5 with one
+	-- sent is no lost fight) but they do not push.
+	local pushers = aliveUs - (i.sentOff or 0)
 	-- 2+ more of us alive keeps the window (game 098 t=3179: `strength-end why=outnumbered ... target=badguys_fort
 	-- front=0/3 alive=5/3`, both T4s down; TempoRules.LaneFrontBlocks "alive-lead").
 	if
 		(i.enemiesAtFront or 0) >= 2
 		and (i.enemiesAtFront or 0) > (i.alliesAtFront or 0)
-		and aliveUs < aliveThem + 2
+		and pushers < aliveThem + 2
 	then
 		return "outnumbered"
 	end
@@ -294,6 +500,19 @@ function StrengthRules.EndWhy(state, now, i)
 	end
 	if (i.defendDesire or 0) >= D.defendDesire then
 		return "defend"
+	end
+	-- #405 (the decision the maintainer applied on 2026-12-25: "when the defend forecast sends one bot home, the strength
+	-- push goes on for the bots it keeps ... Only the sent bot leaves, and the push ends by its own rules when too few
+	-- are left"): a team pre-defend (i.preDefend) alone no longer ends the window. Games 245 and 246: `strength-end
+	-- why=pre-defend ... held=3 ... alive=5/5` at t=1922 and t=1518, one bot sent (`forecast-lane ... sent=earthshaker`,
+	-- `sent=puck`) and the others on act=keep-push. Too few: fewer than minPushers take part. Until game 249 every alive
+	-- hero that was not sent counted, so two windows went on with one bot pushing (t=985 and t=2376, `pushers=3` with a
+	-- farming bot and an absent human in it).
+	-- Only while the team pre-defends, where the old rule ended the window and Decide starts no new one. Without a team
+	-- pre-defend (a keep-push trade's split bots) nothing ended a window before, and Decide would start the next one
+	-- after the cooldown only to end it at its first tick.
+	if i.preDefend and (i.pushing or pushers) < D.minPushers then
+		return "few-pushers"
 	end
 	-- A late-even window (StrengthRules.LateEven) started without a lead: no lead check.
 	if state.kind == "late-even" then

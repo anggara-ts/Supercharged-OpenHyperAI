@@ -156,6 +156,30 @@ T.test("glyph rules: a T1 save never spends the last charge", function()
 	T.eq(R.TierOneBlock(1, 1, nil), "t1-last-charge", "T1 at one charge")
 end)
 
+-- #388 (game 131 fix): no save Glyph on a T1 / T2 the defend forecast gave up and does not contest. Game 131's two
+-- casts (Dire mid T2, t=2232 at 0.20 and t=2252 at 0.18) fell inside a contest by the new rule (four, then five of ours
+-- against 3-5), so they stay allowed; the case here is a given-up T2 nobody contests.
+T.test("glyph rules (game 131 fix): a given-up T1 / T2 gets no save", function()
+	local R = load()
+	local ok, why, rule = R.ShouldSpendSave(save({ tier = 2, givenUp = true }))
+	T.eq(ok, false, "given-up T2, both charges")
+	T.eq(why, "given-up", "why=given-up")
+	T.eq(rule, nil)
+	T.eq(select(2, R.ShouldSpendSave(save({ tier = 1, givenUp = true }))), "given-up", "a given-up T1")
+	T.eq(
+		select(2, R.ShouldSpendSave(save({ tier = 2, givenUp = true, coming = 3 }))),
+		"given-up",
+		"help does not lift it"
+	)
+	-- Not given up (contested, or the flag not passed): as before.
+	T.eq(R.ShouldSpendSave(save({ tier = 2, givenUp = false })), true, "contested T2: the save goes")
+	T.eq(R.ShouldSpendSave(save({ tier = 2 })), true, "no flag: as before")
+	-- T3 and deeper, the barracks and the Ancient never read it.
+	T.eq(R.ShouldSpendSave(save({ tier = 3, givenUp = true })), true, "T3")
+	T.eq(R.ShouldSpendSave(save({ kind = "barracks", givenUp = true })), true, "barracks: no tier")
+	T.eq(select(2, R.ShouldSpendSave(save({ tier = 2, charges = 0, givenUp = true }))), "no-charge", "no charge first")
+end)
+
 T.test("glyph rules: charge count follows GetGlyphCooldown", function()
 	local R = load()
 	-- Game 085 (Dire): our count gave a charge back at t=1884, the API's cooldown said t=1980.
