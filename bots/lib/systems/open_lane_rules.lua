@@ -30,7 +30,8 @@ local OpenLaneRules = {}
 OpenLaneRules.MIN_AT_HG = 2
 OpenLaneRules.HG_RADIUS = 5000
 -- Our lane creeps, of any lane, within the same radius count as "creeps in their base" (creepsHg=; a lane-done T3
--- switch needs one: OpenLaneRules.Candidate "no-creeps-in-base"). Their T3s and barracks are inside it.
+-- switch needs one: OpenLaneRules.Candidate "no-creeps-in-base"). It is the high-ground radius above, so the T3 rims are
+-- inside it; how far past a T3 down its lane it reaches is not checked (a wave at the foot of a ramp may count).
 OpenLaneRules.CREEP_HG_RADIUS = 5000
 -- A current target seen at or under this HP ratio is being finished: no switch away from it (a choice).
 OpenLaneRules.FINISH_HP = 0.5
@@ -92,8 +93,8 @@ end
 -- stands; nil: none), seen (the target building is in sight now), protected (its backdoor protection or the Glyph read
 -- on; only a seen read counts: HasModifier on an unseen unit reads false, global_overrides.lua). trigger:
 -- OpenLaneRules.Trigger. creepsHg: our lane creeps in their base, any lane (OpenLaneRules.CREEP_HG_RADIUS; nil: not
--- read). Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open", "no-creeps-in-base", "unseen",
--- "protected").
+-- read). Returns ok, why ("ok", "not-neighbour", "no-target", "t2-up", "t3-not-open", "unseen", "protected",
+-- "no-creeps-in-base").
 function OpenLaneRules.Candidate(current, lane, info, trigger, creepsHg)
 	if not OpenLaneRules.IsNeighbour(current, lane) then
 		return false, "not-neighbour"
@@ -108,18 +109,19 @@ function OpenLaneRules.Candidate(current, lane, info, trigger, creepsHg)
 	if info.kind == "t3" and trigger ~= "lane-done" then
 		return false, "t3-not-open"
 	end
-	-- A lane-done switch to a T3 needs a creep of ours in their base, from any lane (the maintainer, 2026-12-28: "as long
-	-- as our creeps in enemy base, even if the creeps is from different lane"). None near that T3 is fine (game 301
-	-- t=3181: creeps900=0, creepsHg=1: the switch goes); none in their base at all is not (no switch, the push stays). A
-	-- barracks lane is not affected (a barracks does not shoot).
-	if info.kind == "t3" and trigger == "lane-done" and creepsHg ~= nil and creepsHg < 1 then
-		return false, "no-creeps-in-base"
-	end
 	if not info.seen then
 		return false, "unseen"
 	end
 	if info.protected then
 		return false, "protected"
+	end
+	-- A lane-done switch to a T3 needs a creep of ours in their base, from any lane (the maintainer, 2026-12-28: "as long
+	-- as our creeps in enemy base, even if the creeps is from different lane"). None near that T3 is fine (game 301
+	-- t=3181: creeps900=0, creepsHg=1: the switch goes); none in their base at all is not (no switch, the push stays). It
+	-- comes after unseen and protected, which still answer first (both back off: OpenLaneRules.BackOff). A barracks lane
+	-- is not affected (a barracks does not shoot).
+	if info.kind == "t3" and trigger == "lane-done" and creepsHg ~= nil and creepsHg < 1 then
+		return false, "no-creeps-in-base"
 	end
 	return true, "ok"
 end

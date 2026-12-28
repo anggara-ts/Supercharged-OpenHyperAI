@@ -359,7 +359,14 @@ T.test(
 		pick, why = R.Pick(s)
 		T.eq(pick, nil)
 		T.eq(why, "no-creeps-in-base")
-		T.eq(R.BackOff("lane-done", why, { aliveThem = 3 }), false, "not a back-off: the window chains on to the T4")
+		T.eq(R.BackOff("lane-done", why, { aliveThem = 3 }), false, "not a back-off: the push stays on its lane")
+		-- A protected (or unseen) T3 still answers first, and backs off as before.
+		top.protected = true
+		T.eq(select(2, R.Pick(s)), "protected")
+		top.protected = false
+		top.seen = false
+		T.eq(select(2, R.Pick(s)), "unseen")
+		top.seen = true
 		-- creepsHg not read: allowed. A barracks lane is not affected (a barracks does not shoot).
 		s.creepsHg = nil
 		T.eq(R.Pick(s), 1)
