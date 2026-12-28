@@ -659,7 +659,7 @@ end)
 
 -- Game 314 t=2983: the wipe window (advantage-push why=wipe alive=5/0) took goodguys_tower4 through window-target
 -- why=base-first and the bots' own base-target-pick why=base-first, with no t4-take line: the T4 rule was asked only by
--- the dead2 / dead3 gate. Both base-first paths now ask it (src=window / src=base-first).
+-- the dead2 / dead3 gate. Both base-first paths now ask it (src=base-first).
 T.test("base-first: the window's T4 and a bot's own T4 pick follow the #615 T4 rule (game 314 t=2983)", function()
 	T.stub.reset({ hero = "npc_dota_hero_primal_beast", time = 2983 })
 	local P = require(GetScriptDirectory() .. "/lib/systems/push")
@@ -687,24 +687,24 @@ T.test("base-first: the window's T4 and a bot's own T4 pick follow the #615 T4 r
 			logged[#logged + 1] = { src = src, ok = ok, why = logWhy, target = target }
 		end,
 	}
-	-- All five of theirs dead with the time: taken, and the take is logged for each path.
-	T.ok(not P.WindowT4Refused(t4), "the window's T4: taken")
-	T.ok(not P.BaseFirstT4Refused(t4), "a bot's own pick: taken")
-	T.eq(#logged, 2)
-	T.eq(logged[1].src, "window")
-	T.eq(logged[2].src, "base-first")
-	T.eq(logged[2].ok, true)
-	-- Three of theirs dead (base-first's own limit, TempoRules.BASE_FIRST_ALIVE) but not four: refused.
+	-- The rule allows: taken, logged src=base-first once a frame (the window's target and the bots' picks ask alike).
+	T.ok(not P.BaseFirstT4Refused(t4), "the rule allows: taken")
+	T.ok(not P.BaseFirstT4Refused(t4), "asked again in the frame")
+	T.eq(#logged, 1)
+	T.eq(logged[1].src, "base-first")
+	T.eq(logged[1].ok, true)
+	-- Game 314 t=2983 itself: all five dead by the engine, but kill_window counts 2 with more than 5 s left
+	-- (advantage-push dead=2 alive=5/0): few-dead, refused.
 	T.stub.time = 2983 + 1 / 30
 	allowed, why = false, "few-dead"
 	T.ok(P.BaseFirstT4Refused(t4), "few dead: refused")
-	T.eq(logged[3].ok, false)
+	T.eq(logged[2].ok, false)
 	T.ok(not P.BaseFirstT4Refused(fort), "the Ancient is not asked")
-	T.eq(#logged, 3)
+	T.eq(#logged, 2)
 	P.OpenLane = saved
 	local src = T.read("bots/lib/systems/push.lua")
 	T.ok(
-		src:find("if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.WindowT4Refused(t4, bot) then", 1, true) ~= nil,
+		src:find("if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.BaseFirstT4Refused(t4, bot) then", 1, true) ~= nil,
 		"the window's base-first target asks the rule in any window"
 	)
 	T.ok(

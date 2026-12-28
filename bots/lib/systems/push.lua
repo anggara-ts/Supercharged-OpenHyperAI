@@ -1740,9 +1740,9 @@ function Push.WindowBaseFirstT4(bot, adv)
 	local t4 = Push.BaseFirstT4(bot)
 	-- Not a T4 the dead window's high-ground gate refuses (game 122 fix; Push.DeadHgWindowCheck would swap it back), nor
 	-- one #615's T4 rule refuses in any window (game 314 t=2983: the wipe window took goodguys_tower4 here with no t4-take
-	-- line; the dead-window gate asks the rule only in a dead2 / dead3 window). Push.WindowT4Refused logs t4-skip /
-	-- t4-take src=window.
-	if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.WindowT4Refused(t4, bot) then
+	-- line; the dead-window gate asks the rule only in a dead2 / dead3 window). Push.BaseFirstT4Refused logs t4-skip /
+	-- t4-take src=base-first (a skip here sends no window-lane why=hg-gate: the window keeps its own target).
+	if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.BaseFirstT4Refused(t4, bot) then
 		return
 	end
 	adv.laneTarget, adv.baseFirstTarget = t4, t4
@@ -10508,7 +10508,7 @@ end
 -- `window-lane lane=3 why=pick window=dead2 target=badguys_tower4` with most of theirs alive. True: the rule refuses
 -- this T4 (a target that is not a T4, or a build without #615's rule: false). Line: #615's [SHy-PUSH] t4-skip / t4-take
 -- src=window (OpenLane.LogT4; to=- here: the gate's own line names the lane taken instead).
--- src: the line's src= (default "window"; "base-first": a bot's own base-first pick, Push.BaseFirstT4Refused). The
+-- src: the line's src= (default "window"; "base-first": the base-first T4, Push.BaseFirstT4Refused). The
 -- answer is kept for the frame per team, src and T4 (one DotaTime() value): the target pick asks it for each T4 on
 -- every pick, and #615's T4Allowed / LogT4 run once per frame at most (T4Allowed's own read is per READ_SECONDS).
 Push.t4RuleFrame = {}
@@ -10548,9 +10548,10 @@ function Push.WindowT4Refused(target, bot, src)
 	bySrc[target] = allowed ~= true
 	return allowed ~= true
 end
--- A bot's own base-first pick of a T4 (getBuildingCost: TempoRules.BaseTowerCost with Push.BaseFirstFit's fits) follows
--- the same rule (game 314 t=2983-2985: `base-target-pick target=goodguys_tower4 why=base-first` from primal_beast, puck
--- and bloodseeker with no t4-take line; the window's own target came from the same check, Push.WindowBaseFirstT4).
+-- The base-first T4 follows the same rule in any window: the window's target (Push.WindowBaseFirstT4) and a bot's own
+-- pick (getBuildingCost: TempoRules.BaseTowerCost with Push.BaseFirstFit's fits). Game 314 t=2983-2985: the wipe window's
+-- `window-target why=base-first target=goodguys_tower4` and `base-target-pick ... why=base-first` from primal_beast, puck
+-- and bloodseeker, with no t4-take line.
 -- True: the rule refuses this T4, so the pick costs it as a plain base tower (fits = false). Not the Ancient (no T4
 -- name). Without #615's rule: false, as before. Line: [SHy-PUSH] t4-skip / t4-take src=base-first.
 function Push.BaseFirstT4Refused(building, bot)
