@@ -1646,9 +1646,9 @@ T.test("strength push: a TP for a committed call holds the push and its joins (g
 	T.ok(not StrengthPush.TormentorHold(state, GetTeam(), 2670, "start"), "the call ended at t=2670: free")
 	-- A window that is on already takes no bot on the call.
 	state.active, state.lane, state.kind, state.lastTick, state.startedAt = true, 2, "late-even", 2668, 2600
-	bot.tormentor_state = true
+	bot._level = 20 -- a joiner is level 6+ (Joins)
 	TormentorTp.Commit(bot, 2666)
-	T.eq(StrengthPush.LaneDesire(bot, 2, 0.3), 0.3, "a bot on the call keeps its own push desire")
-	bot.tormentor_state = false
 	T.eq(StrengthPush.LaneDesire(bot, 2, 0.3), StrengthPush.FLOOR, "off the call it joins")
+	bot.tormentor_state = true
+	T.eq(StrengthPush.LaneDesire(bot, 2, 0.3), 0.3, "on the committed call it keeps its own push desire")
 end)
