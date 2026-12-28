@@ -358,11 +358,12 @@ end
 
 -- No TP channel near Roshan during a team leave (#591, headless game 304 t=2693-2703): Puck walked out to 617
 -- (rosh-leave-walk step=out), started a TP there, Roshan turned on her (roshan-aggro, tp-hold why=roshan) and she died
--- with no enemy near. A TP channels 3.0s (items.txt item_tpscroll AbilityChannelTime) and Roshan moves 270 with a 150
--- attack range (npc_units.txt npc_dota_roshan), so he reaches a channel started within 270 * 3.0 + 150 = 960 of him
--- before it ends. Within that the hero walks on; past it the TP rule decides as before.
-RoshanRotateRules.LEAVE_NO_TP_RANGE = 960
--- dist: the unit's distance to a seen Roshan during a live team leave. True: hold its TP.
+-- with no enemy near. Roshan moves 270 with a 150 attack range (npc_units.txt npc_dota_roshan). A TP channels 3.0s
+-- (items.txt item_tpscroll AbilityChannelTime), but this one read 4.8s left on modifier_teleporting (creep-low tp-keep
+-- tpLeft=4.8 at t=2697), so the range covers that channel: 270 * 4.8 + 150 = 1446. Within it the hero walks on; past
+-- it the TP rule decides as before (TpHoldRules.ROSHAN_NEAR, 600, holds only a fountain TP with Roshan on the bot).
+RoshanRotateRules.LEAVE_NO_TP_RANGE = 1450
+-- dist: the unit's distance to Roshan (to the pit while he is out of sight) during a live team leave. True: hold its TP.
 function RoshanRotateRules.LeaveHoldsTp(dist)
 	return dist ~= nil and dist <= RoshanRotateRules.LEAVE_NO_TP_RANGE
 end
