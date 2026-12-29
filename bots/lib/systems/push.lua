@@ -11580,10 +11580,20 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		if GetUnitToUnitDistance(bot, switchTower) <= PushRules.FRONT_HOLD_RANGE then
 			act = "gather"
 		end
+		-- The spot is now stood on, so its reach is floored at the tier's attack range from game_values.lua (Tower[3]
+		-- AttackRange 700): an unseen T3 read reach=368 in headless game 318, which would put the spot inside its range.
+		local spotReach = TowerReach(bot, switchTower)
+		local values = Push.WindowGameValues()
+		local tier = tonumber(string.match(switchTower:GetUnitName(), "_tower(%d)"))
+		local towerValues = values and values.Tower ~= nil and tier ~= nil and values.Tower[tier] or nil
+		if towerValues ~= nil and towerValues.AttackRange ~= nil then
+			spotReach =
+				math.max(spotReach, towerValues.AttackRange + switchTower:GetBoundingRadius() + bot:GetBoundingRadius())
+		end
 		bot:Action_MoveToLocation(
 			Fu.AdjustLocationWithOffsetTowardsFountain(
 				switchTower:GetLocation(),
-				TowerReach(bot, switchTower) + PushRules.STEP_OUT_PAST_REACH
+				spotReach + PushRules.STEP_OUT_PAST_REACH
 			)
 		)
 	elseif why ~= "window" then

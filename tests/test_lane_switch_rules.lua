@@ -764,6 +764,13 @@ T.test(
 		-- Its own step-out with nobody left during the switch: it waits at the switch's spot too.
 		io.othersNear, io.ownSince = 0, 2
 		T.eq(P.FrontWalkHold(io), "switch-walk", "own step-out alone: wait at the switch's spot")
+		-- The spot is stood on now: its reach is floored at the tier's game-data range (an unseen T3 read reach=368).
+		local src = T.read("bots/lib/systems/push.lua")
+		T.ok(
+			src:find("towerValues.AttackRange + switchTower:GetBoundingRadius() + bot:GetBoundingRadius()", 1, true)
+				~= nil,
+			"the gather spot's reach floor"
+		)
 		-- No switch (live game 188): the walk back with the group stays.
 		sniper.switchGo, sniper.switchTargetDist = false, nil
 		T.eq(P.FrontWalkHold(sniper), "group-back", "no switch: it walks back with the group")
