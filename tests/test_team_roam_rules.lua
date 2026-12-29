@@ -154,7 +154,11 @@ T.test("team roam rules: which modes the overlay can hold, and the snipe's path"
 	for _, mode in ipairs({ "laning", "farm", "push_tower_mid", "assemble", "rune", "ward", "roshan", "team_roam" }) do
 		T.ok(R.ModeHoldable(mode, false), mode .. ": Lua Think")
 	end
-	for _, mode in ipairs({ "defend_tower_top", "item", "side_shop", "roam", "defend_ally", "evasive_maneuvers" }) do
+	-- #165 (games 306-318): defend has our Think since #196, so a snipe there goes through the overlay.
+	for _, mode in ipairs({ "defend_tower_top", "defend_tower_mid", "defend_tower_bot" }) do
+		T.ok(R.ModeHoldable(mode, false), mode .. ": our defend Think")
+	end
+	for _, mode in ipairs({ "item", "side_shop", "roam", "defend_ally", "evasive_maneuvers", "retreat" }) do
 		T.ok(not R.ModeHoldable(mode, false), mode .. ": Valve's Think")
 	end
 	T.ok(not R.ModeHoldable("attack", false), "Valve's attack mode")
@@ -162,10 +166,35 @@ T.test("team roam rules: which modes the overlay can hold, and the snipe's path"
 	T.ok(R.ModeHoldable("attack", true), "our attack override")
 	-- SnipePath(holdable, heroFight, hunting, modeWinRunning)
 	T.eq(R.SnipePath(true, false, false, false), "overlay", "farm: the overlay")
-	T.eq(R.SnipePath(false, false, false, false), "mode", "Valve's defend: win the mode as before")
+	T.eq(R.SnipePath(true, false, false, false), "overlay", "defend: the overlay (#165)")
+	T.eq(R.SnipePath(false, false, false, false), "mode", "Valve's attack mode: win the mode as before")
 	T.eq(R.SnipePath(true, false, false, true), "mode", "team roam won it with the snipe: keep the mode")
 	T.eq(R.SnipePath(false, true, false, false), "none", "attack on an enemy hero in range: no snipe")
 	T.eq(R.SnipePath(true, false, true, true), "none", "hunting spell trace open: no snipe")
+end)
+
+-- #165: a mode with our Think wrapped as *_Think (OhaCastGuard skips it) is one the overlay can hold. The defend modes
+-- got their Think in #196 and stayed off both lists, so a snipe in defend still flipped the mode for one hit.
+T.test("team roam rules: the defend modes' own Think is held by the guard and named by the overlay", function()
+	local R = rules()
+	local overlay = T.read("bots/lib/systems/last_hit_overlay.lua")
+	for _, lane in ipairs({ "top", "mid", "bot" }) do
+		local src = T.read("bots/mode_defend_tower_" .. lane .. "_generic.lua")
+		T.ok(src:find("function Think()", 1, true), lane .. ": defend mode has its own Think")
+		T.ok(
+			src:find('"DEFEND_TOWER_' .. string.upper(lane) .. '_Think"', 1, true),
+			lane .. ": Think wrapped as *_Think"
+		)
+		T.ok(R.ModeHoldable("defend_tower_" .. lane, false), lane .. ": holdable")
+		T.ok(
+			overlay:find(
+				"{ BOT_MODE_DEFEND_TOWER_" .. string.upper(lane) .. ', "defend_tower_' .. lane .. '" }',
+				1,
+				true
+			),
+			lane .. ": the overlay names the mode"
+		)
+	end
 end)
 
 T.test("team roam rules: the overlay's hold on a hit", function()
