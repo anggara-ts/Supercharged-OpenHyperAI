@@ -484,4 +484,88 @@ function LargoRules.SaveLickOk(isHuman, enemiesNearMe, allyEnemyGap, pulledEnemy
 	return true, nil
 end
 
+-- Catchy Lick as a last hit on a lane or neutral creep (#198, maintainer 2026-12-29: "the lick can be used to last hit
+-- a creep and heal him for a small amount"). Game files (npc_dota_hero_largo.txt, 2026-12-11): largo_catchy_lick
+-- deals 85/170/255/340 magical damage to an enemy unit, costs 80/85/90/95 mana, cooldown 15/12/9/6; a kill gives Largo
+-- dispel_hp_regen 2.5/5/7.5/10 HP/s for buff_duration 8s (20/40/60/80 HP; x2.5 with the level-10 talent largo_2 he
+-- takes). Lick is his save, so the last hit only goes out when:
+--   killDamage >= creepHp     the damage after the creep's magic resistance (GetActualIncomingDamage) kills it;
+--   not attackCanKill         his own attack can't take it now (the last-hit mode gets that one for free);
+--   no fight                  no team fight, no hero target, not retreating, no hero hit on him or an ally near in 3s;
+--   mana - cost >= reserve    reserve = one more Lick (the save) + the ultimate's start (songCost x TOGGLE_ON_BEATS,
+--                             0 before he learns it);
+--   sinceLast >= cooldown     at most one last-hit Lick per cooldown, also with the two charges of the level-20 talent.
+-- o: creepHp, killDamage, attackCanKill, fight, retreating, mana, cost, songReserve, sinceLast, cooldown.
+-- Returns ok, why.
+function LargoRules.LickReserve(cost, songReserve)
+	return (cost or 0) + (songReserve or 0)
+end
+function LargoRules.LickLastHitOk(o)
+	if (o.killDamage or 0) < (o.creepHp or math.huge) then
+		return false, "no-kill"
+	end
+	if o.attackCanKill then
+		return false, "attack"
+	end
+	if o.retreating then
+		return false, "retreating"
+	end
+	if o.fight then
+		return false, "fight"
+	end
+	if (o.sinceLast or math.huge) < (o.cooldown or 0) then
+		return false, "cooldown"
+	end
+	if (o.mana or 0) - (o.cost or 0) < LargoRules.LickReserve(o.cost, o.songReserve) then
+		return false, "reserve"
+	end
+	return true, nil
+end
+
+-- Catchy Lick steals a power rune (#198, maintainer 2026-12-29: "largo can lick runes so yes he can steal rune from
+-- enemy when needed"). Game files: largo_catchy_lick has DOTA_ABILITY_BEHAVIOR_RUNE_TARGET, tooltip note "Can lick runes
+-- to pull them", cast range 700 (+100 talent). The bot API has no cast-on-rune order, so the order is the ability on
+-- the rune's spot (GetRuneSpawnLocation). Only when an enemy hero heading for the rune would reach it first (its
+-- distance / its move speed below Largo's), the rune is a power rune in cast range, he is not retreating, no hero hit
+-- him or an ally near in 3s (he may need the Lick as a save), and the save's mana (LickReserve) stays after the cast.
+-- A try waits RUNE_STEAL_HOLD after the last one, and after RUNE_STEAL_FAILS orders that never went out (no cooldown,
+-- no mana spent) he stops for the game: the order does not work then.
+-- o: runeType, myDist, castRange, myEta, enemyEta (nil: no enemy heading there), retreating, heroHit, mana, cost,
+-- songReserve, sinceTry, failures. Returns ok, why.
+LargoRules.RUNE_STEAL_HOLD = 3
+LargoRules.RUNE_STEAL_FAILS = 3
+-- Power rune types (RUNE_DOUBLEDAMAGE 0, HASTE 1, ILLUSION 2, INVISIBILITY 3, REGENERATION 4, ARCANE 6, SHIELD 9;
+-- docs/BOT_API_RUNTIME.md): not bounty 5, water 7, wisdom 8.
+LargoRules.POWER_RUNE_TYPES = { [0] = true, [1] = true, [2] = true, [3] = true, [4] = true, [6] = true, [9] = true }
+function LargoRules.RuneStealOk(o)
+	if (o.failures or 0) >= LargoRules.RUNE_STEAL_FAILS then
+		return false, "failed"
+	end
+	if (o.sinceTry or math.huge) < LargoRules.RUNE_STEAL_HOLD then
+		return false, "hold"
+	end
+	if o.runeType == nil or not LargoRules.POWER_RUNE_TYPES[o.runeType] then
+		return false, "not-power"
+	end
+	if (o.myDist or math.huge) > (o.castRange or 0) then
+		return false, "range"
+	end
+	if o.enemyEta == nil then
+		return false, "no-enemy"
+	end
+	if (o.myEta or math.huge) <= o.enemyEta then
+		return false, "mine-first"
+	end
+	if o.retreating then
+		return false, "retreating"
+	end
+	if o.heroHit then
+		return false, "save"
+	end
+	if (o.mana or 0) - (o.cost or 0) < LargoRules.LickReserve(o.cost, o.songReserve) then
+		return false, "reserve"
+	end
+	return true, nil
+end
+
 return LargoRules
