@@ -116,7 +116,7 @@ local FINISH_DIST = 1200
 local ENEMY_REACH = 700
 local OUR_REACH = 600
 -- No bot is pulled out of its lane before 10:00. Not the bots' own laning flag (bot.isInLanePhase, the laning mode): it
--- stays on until 15:00 for a bot under level 16 with low net worth, and game 122's forecast case was at 14:15.
+-- stays on until a T1 of the bot's lane falls, up to 15:00 (#352), and game 122's forecast case was at 14:15.
 local LANING_END = 600
 -- A sent bot whose defend reason the forecast may not lift (forecast-skip) is not free for this long, so its slot
 -- goes to another bot and its push is not capped.

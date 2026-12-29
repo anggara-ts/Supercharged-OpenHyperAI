@@ -13,7 +13,7 @@ T.test("outpost laning-take: only in the laning phase, only a desire that can be
 	T.eq(R.ShouldLog({}, 51, "tower-retreat", 0.6, true), true)
 	T.eq(R.ShouldLog({}, 51, "tower-retreat", 0.4, true), false, "below MIN_DESIRE")
 	T.eq(R.ShouldLog({}, 51, "tower-retreat", 0.6, false), false, "not laning")
-	T.eq(R.ShouldLog({}, R.LANE_END, "tower-retreat", 0.6, true), false, "after the laning phase")
+	T.eq(R.ShouldLog({}, 700, "tower-retreat", 0.6, false), false, "after the laning phase (the bot's flag, #352)")
 end)
 
 T.test("outpost laning-take: once per GAP while the branch stays, at once on a new branch", function()

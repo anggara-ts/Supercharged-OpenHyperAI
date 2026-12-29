@@ -54,10 +54,18 @@ local function CampKey(camp)
 	return loc ~= nil and XY(loc) or "none"
 end
 
-local function LanePhase()
-	local laneEnd = Fu.IsModeTurbo() and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
+-- The bot's own laning phase (#352: until a T1 of its lane falls, at most 15:00); the clock (to 10:00, 8:00 in turbo)
+-- only when the bot has no flag yet, as before #352.
+local function LanePhase(bot)
 	local now = DotaTime()
-	return now > 0 and now < laneEnd
+	if now <= 0 then
+		return false
+	end
+	if bot.isInLanePhase ~= nil then
+		return bot.isInLanePhase == true
+	end
+	local laneEnd = Fu.IsModeTurbo() and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
+	return now < laneEnd
 end
 
 -- The nearest enemy lane creep to a location (nil: none).
@@ -292,7 +300,7 @@ function X.Think(bot, lane)
 	end
 	local act, why = Rules.Decide({
 		core = Fu.GetPosition(bot) <= 3,
-		lanePhase = LanePhase(),
+		lanePhase = LanePhase(bot),
 		frontToT1 = frontToT1,
 		out = state ~= nil,
 		enemyWaveToOurT1 = ourT1 ~= nil and NearestEnemyCreepTo(ourT1:GetLocation()) or nil,

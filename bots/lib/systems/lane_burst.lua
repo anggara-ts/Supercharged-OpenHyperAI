@@ -27,8 +27,13 @@ local SPOT_SHIFT = 100
 local ORDER_GAP = 0.5
 -- At the spot: no order within this of it.
 local ARRIVE = 80
--- The laning phase this rule is for (the laning mode can run past it).
+-- The laning phase this rule is for (the laning mode can run past it): the bot's own (#352: until a T1 of its lane
+-- falls, at most 15:00); LANE_END only when the bot has no flag yet (as before #352).
 local LANE_END = 10 * 60
+local function PhaseOver(bot, now)
+	local lanePhase = bot.isInLanePhase
+	return lanePhase == false or lanePhase == nil and now > LANE_END
+end
 -- Behind our tower by this much (toward our fountain).
 local TOWER_BACK = 300
 
@@ -266,7 +271,7 @@ end
 function X.Think(bot, ourT1)
 	local now = DotaTime()
 	local state = bot._burstBack
-	if now > LANE_END and state == nil then
+	if state == nil and PhaseOver(bot, now) then
 		return false
 	end
 	-- While out, count heroes as far as KEEP_RADIUS: the stand-off spot lies past RADIUS (game 173 flip-flop).
@@ -318,7 +323,7 @@ function X.Think(bot, ourT1)
 		fewFor = state ~= nil and state.fewSince ~= nil and now - state.fewSince or 0,
 		sinceEnd = bot._burstBackEndAt ~= nil and now - bot._burstBackEndAt or nil,
 	})
-	if now > LANE_END and act ~= "end" then
+	if act ~= "end" and PhaseOver(bot, now) then
 		act, why = "end", "cap"
 	end
 	if act == "end" then

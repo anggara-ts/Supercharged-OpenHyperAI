@@ -11,11 +11,12 @@
 -- AbilityCastRange 1800, AbilityCastPoint 0.3, AbilityManaCost 75, AbilityCharges 3 (restore 35 s), damage_delay 1.2
 -- (0.8 with the Scattershot facet), radius 400 / 425 / 450 / 475, duration 10, slow 10-25%.
 local Rules = {}
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 Rules.CAST_RANGE = 1800
 Rules.CAST_POINT = 0.3
 Rules.DAMAGE_DELAY = 1.2
-Rules.LANE_END = 600 -- s: the lane branch stops here
+Rules.LANE_END = 600 -- s: the lane branch stops here when the caller has no laning phase (s.lanePhase, #352)
 Rules.WAVE_LEAD = 2
 Rules.NEAR = 700 -- lane creeps this close to the enemy laner are "near him"
 Rules.MIN_CHARGES = 2
@@ -45,7 +46,7 @@ function Rules.Block(s)
 	if not s.laning then
 		return "mode"
 	end
-	if (s.time or 0) >= Rules.LANE_END then
+	if not LanePhaseRules.Or(s.lanePhase, (s.time or 0) < Rules.LANE_END) then
 		return "time"
 	end
 	if not Rules.Winning(s.ours, s.theirs) then

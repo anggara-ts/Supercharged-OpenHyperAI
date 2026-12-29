@@ -744,7 +744,8 @@ local function laneCreepsNear(list, target, radius)
 	return count
 end
 function X.ConsiderLaneQ(radius)
-	if bot:GetActiveMode() ~= BOT_MODE_LANING or DotaTime() >= LaneShrapnelRules.LANE_END then
+	-- His laning phase (#352: until a T1 of his lane falls, at most 15:00; was LANE_END, 10:00).
+	if bot:GetActiveMode() ~= BOT_MODE_LANING or not Fu.IsInLaningPhase() then
 		return 0
 	end
 	local target, targetDist = nil, nil
@@ -774,6 +775,7 @@ function X.ConsiderLaneQ(radius)
 	local manaAfter = Fu.GetManaAfter(shrapnelAbility:GetManaCost())
 	local why = LaneShrapnelRules.Block({
 		time = DotaTime(),
+		lanePhase = bot.isInLanePhase,
 		laning = true,
 		ours = ours,
 		theirs = theirs,
