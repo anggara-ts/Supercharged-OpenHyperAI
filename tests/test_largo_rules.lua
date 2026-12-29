@@ -480,11 +480,14 @@ T.test("largo: a rune-steal Lick only when an enemy gets there first, in range, 
 		for k, v in pairs(o) do
 			base[k] = v
 		end
+		if base.noEnemy then
+			base.enemyEta = nil -- a nil in the override table would not replace the default
+		end
 		local allowed, why = R.RuneStealOk(base)
 		return allowed and "ok" or why
 	end
 	T.eq(ok({}), "ok", "the enemy is a second ahead, the rune is in range")
-	T.eq(ok({ enemyEta = nil }), "no-enemy", "no enemy hero heading there: he walks to it")
+	T.eq(ok({ noEnemy = true }), "no-enemy", "no enemy hero heading there: he walks to it")
 	T.eq(ok({ enemyEta = 2.5 }), "mine-first", "he gets there first anyway")
 	T.eq(ok({ myDist = 750 }), "range", "outside the 700 cast range")
 	T.eq(ok({ myDist = 750, castRange = 800 }), "ok", "the +100 range talent")
