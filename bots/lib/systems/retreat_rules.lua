@@ -553,9 +553,10 @@ end
 -- (246: 1), so the bot is left to the base defence, unless they have 2+ more heroes alive than we do. It ran down to
 -- 15% / 25% HP. Game 092, 37:45-37:58 (#140): Puck stood 10 s at 23% HP with every mode at 0, ~3500 from our Ancient
 -- with Dire creeps on our high ground, while defend had just said base-not-needed. Maintainer (2026-12-29): "why would
--- they keep near ancient when low HP instead of healing in the fountain that is close?"; default accepted: the stay
--- holds only for a bot that is not hurt. hurt: the last stand's hurt line (LastStandRules.Hurt: under 35%, held to
--- 45%), so retreat and the last stand call the same bots hurt, and a healing bot does not turn back at the line.
+-- they keep near ancient when low HP instead of healing in the fountain that is close?"; our default (not yet
+-- confirmed by the maintainer): the stay holds only for a bot that is not hurt. hurt: the last stand's hurt line
+-- (LastStandRules.Hurt: under 35%, held to 45%), so retreat and the last stand call the same bots hurt, and a healing
+-- bot does not turn back at the line.
 -- A hurt bot falls through to the other retreat rules (under 60% within 4000 of the fountain: 0.6, tag 350; the HP
 -- formula otherwise); the last stand's own hurt hold (0.9) still keeps it in a defence that needs it.
 -- Returns the tag that applies now (nil: none) and the tag the rule gave before #140 (for the log).

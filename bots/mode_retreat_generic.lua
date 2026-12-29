@@ -1413,8 +1413,8 @@ end
 -- The Ancient stay's hurt latch (#140, RetreatRules.AncientStay): bot._ancientStayHurt is set in GetDesireHelper when a
 -- hurt bot is let out of the stay, and ends here when it is healed (LastStandRules.Hurt says fit again) or dead.
 -- Per think while it is set: one HP read and one fountain-buff read; nothing while it is not.
--- Lines (once per latch, a new start at most every 5 s):
---   [SHy-RETREAT] ancient-stay-hurt was=<243|246|0: the tag it gave before #140> hp= desire= line= (retreat's answer
+-- Lines (once per latch that the old rule would have held, a new start at most every 5 s):
+--   [SHy-RETREAT] ancient-stay-hurt was=<243|246: the tag it gave before #140> hp= desire= line= (retreat's answer
 --     on that think) allies= enemies= (alive) ancDist= fountainDist= units= (the enemy score near the Ancient) mode=
 --   [SHy-RETREAT] ancient-stay-healed / ancient-stay-died hp= secs= fountain=<1: it stood in the fountain on the way>
 --     maxDesire= (retreat's highest answer meanwhile)
@@ -2020,7 +2020,8 @@ function GetDesireHelper()
 					ancientDist = ancientDistance,
 					units = enemiesAroundAncient,
 					deaths = Retreat.HeroDeaths(),
-					pending = DotaTime() >= (bot._ancientStayLogAt or -999),
+					-- Logged only when the old rule would have held it (was=243 / 246).
+					pending = stayBefore ~= nil and DotaTime() >= (bot._ancientStayLogAt or -999),
 				}
 			end
 		end

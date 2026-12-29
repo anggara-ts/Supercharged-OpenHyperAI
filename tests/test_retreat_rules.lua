@@ -748,6 +748,42 @@ T.test("creep aggro: tag 369 is held 2s (game 103, Dark Willow 8:39-8:57)", func
 	T.ok(floorAt ~= nil and runAt ~= nil and floorAt > runAt, "floor after the run rule")
 end)
 
+-- #140: the Ancient stay (tags 243 / 246) holds only for a bot that is not hurt (LastStandRules.Hurt: under 35%, held
+-- to 45%). Arguments: hp, hurt, our heroes alive, theirs alive. Returns the tag now and the tag before #140.
+T.test("ancient stay: a hurt bot heals in the fountain (game 092, Puck 23% near our Ancient)", function()
+	local R = rules()
+	local Stand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+	-- Game 092 t=2266-2276: Puck at 23%, five of us alive, four of them, Dire creeps on our high ground. Before: 243.
+	local hurt = Stand.Hurt(false, 0.23)
+	T.eq(hurt, true, "23% is hurt")
+	local now, before = R.AncientStay(0.23, hurt, 5, 4)
+	T.eq(now, nil, "no stay at 23%")
+	T.eq(before, 243, "the old rule held her at retreat 0")
+	-- 25-35% with only the bot alive: tag 246 (the low desire) held before, not now.
+	now, before = R.AncientStay(0.30, Stand.Hurt(false, 0.30), 1, 1)
+	T.eq(now, nil, "alone at 30%")
+	T.eq(before, 246, "246 before")
+	-- Under 15% the old rule let go too.
+	now, before = R.AncientStay(0.10, true, 5, 5)
+	T.eq(now, nil, "10%")
+	T.eq(before, nil, "10%: nothing before either")
+end)
+
+T.test("ancient stay: a fit bot is still left to the base defence", function()
+	local R = rules()
+	local Stand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+	T.eq((R.AncientStay(0.80, Stand.Hurt(false, 0.80), 5, 5)), 243, "80%, 5 v 5")
+	T.eq((R.AncientStay(0.35, Stand.Hurt(false, 0.35), 3, 2)), 243, "at the 35% line")
+	T.eq((R.AncientStay(0.60, Stand.Hurt(false, 0.60), 1, 2)), 246, "alone at 60%, 1 v 2")
+	-- Two more of them alive: no stay, as before.
+	T.eq((R.AncientStay(0.90, false, 2, 4)), nil, "2 v 4")
+	-- Healing: still out of the stay below 45%, back in from 45% (no turn at the 35% line).
+	T.eq((R.AncientStay(0.40, Stand.Hurt(true, 0.40), 5, 5)), nil, "healing at 40%")
+	T.eq((R.AncientStay(0.45, Stand.Hurt(true, 0.45), 5, 5)), 243, "healed at 45%")
+	-- Never hurt: 40% stays as before.
+	T.eq((R.AncientStay(0.40, Stand.Hurt(false, 0.40), 5, 5)), 243, "40%, not hurt before")
+end)
+
 -- Game 102: Keeper of the Light and Huskar swapped defend / retreat at our high ground at 69-94% HP with allies near.
 T.test("hg bonus: skipped for a healthy defender with an ally beside it (game 102)", function()
 	local R = rules()
@@ -786,40 +822,4 @@ T.test("hard retreat: still breaks off when it should", function()
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, false), true, "2 vs 3 at 50%")
 	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
-end)
-
--- #140: the Ancient stay (tags 243 / 246) holds only for a bot that is not hurt (LastStandRules.Hurt: under 35%, held
--- to 45%). Arguments: hp, hurt, our heroes alive, theirs alive. Returns the tag now and the tag before #140.
-T.test("ancient stay: a hurt bot heals in the fountain (game 092, Puck 23% near our Ancient)", function()
-	local R = rules()
-	local Stand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
-	-- Game 092 t=2266-2276: Puck at 23%, five of us alive, four of them, Dire creeps on our high ground. Before: 243.
-	local hurt = Stand.Hurt(false, 0.23)
-	T.eq(hurt, true, "23% is hurt")
-	local now, before = R.AncientStay(0.23, hurt, 5, 4)
-	T.eq(now, nil, "no stay at 23%")
-	T.eq(before, 243, "the old rule held her at retreat 0")
-	-- 25-35% with only the bot alive: tag 246 (the low desire) held before, not now.
-	now, before = R.AncientStay(0.30, Stand.Hurt(false, 0.30), 1, 1)
-	T.eq(now, nil, "alone at 30%")
-	T.eq(before, 246, "246 before")
-	-- Under 15% the old rule let go too.
-	now, before = R.AncientStay(0.10, true, 5, 5)
-	T.eq(now, nil, "10%")
-	T.eq(before, nil, "10%: nothing before either")
-end)
-
-T.test("ancient stay: a fit bot is still left to the base defence", function()
-	local R = rules()
-	local Stand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
-	T.eq((R.AncientStay(0.80, Stand.Hurt(false, 0.80), 5, 5)), 243, "80%, 5 v 5")
-	T.eq((R.AncientStay(0.35, Stand.Hurt(false, 0.35), 3, 2)), 243, "at the 35% line")
-	T.eq((R.AncientStay(0.60, Stand.Hurt(false, 0.60), 1, 2)), 246, "alone at 60%, 1 v 2")
-	-- Two more of them alive: no stay, as before.
-	T.eq((R.AncientStay(0.90, false, 2, 4)), nil, "2 v 4")
-	-- Healing: still out of the stay below 45%, back in from 45% (no turn at the 35% line).
-	T.eq((R.AncientStay(0.40, Stand.Hurt(true, 0.40), 5, 5)), nil, "healing at 40%")
-	T.eq((R.AncientStay(0.45, Stand.Hurt(true, 0.45), 5, 5)), 243, "healed at 45%")
-	-- Never hurt: 40% stays as before.
-	T.eq((R.AncientStay(0.40, Stand.Hurt(false, 0.40), 5, 5)), 243, "40%, not hurt before")
 end)
