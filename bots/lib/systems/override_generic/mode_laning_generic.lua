@@ -282,8 +282,11 @@ function X.Think()
 	end
 	local allyFrontAmount = GetLaneFrontAmount(GetTeam(), lane, false)
 	local enemyFrontAmount = GetLaneFrontAmount(GetOpposingTeam(), lane, false)
-	local moveLocation = GetLaneFrontLocation(GetTeam(), lane, -standOffDistance)
-	if enemyFrontAmount < allyFrontAmount then
+	-- Our front: the engine's, or our front-most creep near the bot when the engine's is pinned more than 3000 from all
+	-- of them (#448 Q48, game 321: Io's wait spot read a point past the Dire T1 for minutes). lane_front.lua.
+	local LaneFront = require(GetScriptDirectory() .. "/lib/systems/lane_front")
+	local moveLocation = LaneFront.WaitSpot(bot, lane, standOffDistance, allyCreeps, enemyCreeps)
+	if LaneFront.EnemyFirst(bot, lane, enemyFrontAmount < allyFrontAmount) then
 		moveLocation = GetLaneFrontLocation(GetOpposingTeam(), lane, -standOffDistance)
 	end
 	-- Game 133 (#386): these heroes (Utils.BuggyHeroesDueToValveTooLazy) jittered here (a move to a random point within

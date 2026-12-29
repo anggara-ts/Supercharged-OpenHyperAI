@@ -146,12 +146,19 @@ end)
 
 T.test("lane front: lh-prep, the wait spot and wait-still read it", function()
 	local prep = T.read("bots/lib/systems/lane_lh_prep.lua")
-	T.ok(prep:find("X.Front(bot, ctx.lane, ctx.allyCreeps)", 1, true) ~= nil, "lh-prep passes our creeps")
+	T.ok(
+		prep:find("X.Front(bot, ctx.lane, ctx.allyCreeps, ctx.enemyCreeps)", 1, true) ~= nil,
+		"lh-prep passes our creeps"
+	)
 	T.ok(prep:find("LaneFront.Get(bot", 1, true) ~= nil)
 	local still = T.read("bots/lib/systems/lane_wait_still.lua")
 	local _, reads = still:gsub("LaneFront%.Get%(bot, bot%._lhPrepLane", "")
 	T.eq(reads, 2, "front= and front0=")
 	local laning = T.read("bots/mode_laning_generic.lua")
-	T.ok(laning:find('lane_front").WaitSpot(bot, botLane, standOff, allyLaneCreeps)', 1, true) ~= nil, "wait spot")
+	T.ok(laning:find('lane_front").WaitSpot(', 1, true) ~= nil, "wait spot")
 	T.ok(laning:find('lane_front").EnemyFirst(', 1, true) ~= nil, "enemy-front test")
+	-- The override laning (Io, Primal Beast, Bex, ...): Io was one of the two game 321 laners.
+	local override = T.read("bots/lib/systems/override_generic/mode_laning_generic.lua")
+	T.ok(override:find("LaneFront.WaitSpot(bot, lane, standOffDistance, allyCreeps, enemyCreeps)", 1, true) ~= nil)
+	T.ok(override:find("LaneFront.EnemyFirst(bot, lane, enemyFrontAmount < allyFrontAmount)", 1, true) ~= nil)
 end)

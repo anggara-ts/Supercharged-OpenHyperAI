@@ -2367,7 +2367,13 @@ do
 		-- lane_front.lua; [SHy-LANE] front-pinned.
 		local waitLocation = TowerClamp.Clamp(
 			bot,
-			require(GetScriptDirectory() .. "/lib/systems/lane_front").WaitSpot(bot, botLane, standOff, allyLaneCreeps)
+			require(GetScriptDirectory() .. "/lib/systems/lane_front").WaitSpot(
+				bot,
+				botLane,
+				standOff,
+				allyLaneCreeps,
+				enemyLaneCreeps
+			)
 		)
 		if
 			require(GetScriptDirectory() .. "/lib/systems/lane_front").EnemyFirst(

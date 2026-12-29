@@ -68,8 +68,9 @@ end
 
 -- The pinned-state log: "start" on a new pin, "hold" every HOLD_LOG s while it holds, "end" once when it ends.
 Rules.HOLD_LOG = 15
--- A pin not seen for this long is over (the bot left laning, or the front came back while no front rule ran).
-Rules.STALE = 2
+-- A pin not seen for this long is over (the bot left laning, or the front came back while no front rule ran). The front
+-- is read only on thinks with no last-hit or deny order, so a run of last hits must not restart it.
+Rules.STALE = 6
 
 -- state: { since, seenAt, logAt } or nil; pinned: this think's answer; now: game seconds. Returns the log act or nil,
 -- and the new state.

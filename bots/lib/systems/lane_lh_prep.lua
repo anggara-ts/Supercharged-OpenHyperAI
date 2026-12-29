@@ -64,9 +64,10 @@ end
 
 -- Our lane front (GetLaneFrontLocation of our team, or our front-most creep near the bot when that is pinned far from
 -- them: lane_front.lua, #448 Q48), its distance to our fountain and whether it is the pinned fallback. lane: the laning
--- mode's lane, nil: the assigned one; creeps: our lane creeps near the bot (nil: no pinned check).
-function X.Front(bot, lane, creeps)
-	local front, pinned = LaneFront.Get(bot, lane or bot:GetAssignedLane(), creeps)
+-- mode's lane, nil: the assigned one; creeps: our lane creeps near the bot (nil: no pinned check); enemyCreeps: theirs
+-- (counted on the front-pinned line).
+function X.Front(bot, lane, creeps, enemyCreeps)
+	local front, pinned = LaneFront.Get(bot, lane or bot:GetAssignedLane(), creeps, enemyCreeps)
 	return front, (front - Fu.GetTeamFountain()):Length2D(), pinned
 end
 
@@ -256,7 +257,7 @@ function X.Think(bot, ctx)
 		local gap = now - hold.seenAt
 		if not alive(hold.creep) then
 			if gap <= HOLD_GAP then
-				local deadFront, _, deadPinned = X.Front(bot, ctx.lane, ctx.allyCreeps)
+				local deadFront, _, deadPinned = X.Front(bot, ctx.lane, ctx.allyCreeps, ctx.enemyCreeps)
 				logDrop(bot, now, "dead", hold.name, now - hold.since, deadFront, nil, deadPinned)
 			end
 			release(bot, "prep-dead")
@@ -291,7 +292,7 @@ function X.Think(bot, ctx)
 		end
 	end
 	local fountain = Fu.GetTeamFountain()
-	local front, frontToFountain, pinned = X.Front(bot, ctx.lane, ctx.allyCreeps)
+	local front, frontToFountain, pinned = X.Front(bot, ctx.lane, ctx.allyCreeps, ctx.enemyCreeps)
 	local heroes = {}
 	local nearest = nil
 	for _, enemyHero in pairs(ctx.enemies or {}) do
