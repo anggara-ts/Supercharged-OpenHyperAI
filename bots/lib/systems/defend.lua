@@ -334,6 +334,10 @@ local function ReadBaseThreat(gameState)
 	threat.exposed = threat.heroes >= 1 or threat.hg >= 1 or threat.hit or threat.creeps >= 2
 	return threat
 end
+-- #609: the same read for other modes (the secret shop trip waits while threat.exposed). Read only.
+function Defend.BaseThreat()
+	return ReadBaseThreat(getGameState())
+end
 function getMostThreatenedLane()
 	local lanes = { Lane.Top, Lane.Mid, Lane.Bot }
 	local bestLane = lanes[1]
@@ -830,6 +834,37 @@ function getHighGroundWaitPoint(team, lane)
 	return Fu.AdjustLocationWithOffsetTowardsFountain(GetLaneFrontLocation(team, lane, 0), 600)
 end
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+-- #388: the defend forecast (pre-defend the next pushed tower, the base-race trade, the defender value).
+local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+-- #388: the print for a base-assign line; it adds pick= value= eta=, how this second's new bots for that rim were
+-- picked: "clear" when a wave clearer went instead of the nearest bot (value= its spell, eta= its arrival), "nearest"
+-- otherwise, "kept" when nobody new was picked. AssignRims sets .pick on each bot entry it picks.
+local function BasePickPrint(assign, bots, names, lane)
+	return function(line)
+		local pick, values, etas = "kept", {}, {}
+		for _, b in ipairs(bots) do
+			local entry = b.pick
+			if entry ~= nil and assign[b.id] == lane then
+				if pick ~= "clear" then
+					pick = entry.pick
+				end
+				if entry.pick ~= "nearest" then
+					values[#values + 1] = (names[b.id] or tostring(b.id)) .. ":" .. tostring(entry.spell)
+				end
+				etas[#etas + 1] = string.format("%.0f", entry.eta or -1)
+			end
+		end
+		print(
+			string.format(
+				"%s pick=%s value=%s eta=%s",
+				line,
+				pick,
+				#values > 0 and table.concat(values, ",") or "-",
+				#etas > 0 and table.concat(etas, ",") or "-"
+			)
+		)
+	end
+end
 -- #53: every enemy creep with its lane (DefendLaneRules.CreepLane: "base" by our Ancient, else the lane whose path is
 -- nearest), read once a second for the team. Game 068, 41:40: with mid and bottom both down to the T4s, the old count
 -- (creeps within 1600 of each enemy lane front) counted the same creeps for both lanes.
@@ -991,6 +1026,9 @@ function basePushWindow.Skip(member, rimList)
 			or (member._roshCommitUntil ~= nil and now < member._roshCommitUntil)
 			or (member._roshRotateUntil or -1) + 5 > now
 			or (member._roshStepOutUntil or -1) + 5 > now,
+		-- 2026-12-28 (Q18 / Q25, game 279 t=2224): a Tormentor bot whose take ends before the rims' waves take a building
+		-- stays on it (why=objective; [SHy-DEFEND] objective-hold).
+		objectiveHold = DefendForecast.ObjectiveHoldRims(member, rimList),
 		retreating = mode == BotMode.Retreat,
 		enemyHalf = ourAncient ~= nil
 			and theirAncient ~= nil
@@ -1234,11 +1272,16 @@ local function BaseAssignment()
 			and Fu.GetHP(member) >= 0.3
 			and not basePushWindow.Skip(member, rimList)
 		then
-			local dist = {}
+			local dist, eta = {}, {}
+			local tpReady = Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(member, "item_tpscroll"))
 			for _, rim in ipairs(rimList) do
 				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
+				-- #388: arrival time for the defender value tie-break (DefendForecastRules.ValuePick in AssignRims).
+				eta[rim.lane] =
+					DefendLaneRules.DefenderEta(dist[rim.lane], member:GetCurrentMovementSpeed(), tpReady, rim.tpWalk)
 			end
-			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
+			bots[#bots + 1] =
+				{ id = member:GetPlayerID(), dist = dist, eta = eta, value = DefendForecast.BotValue(member) }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 		end
 	end
@@ -1271,7 +1314,7 @@ local function BaseAssignment()
 		if key ~= logKey[rim.lane] then
 			logKey[rim.lane] = key
 			pcall(
-				print,
+				BasePickPrint(assign, bots, names, rim.lane),
 				string.format(
 					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s",
 					now,
@@ -1630,7 +1673,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		if DotaTime() >= commitUntil then
 			bot._defendCommitLane = 0
 		end
-	elseif reason ~= nil then
+	-- #388 (game 212): Valve's lane pick does not refuse a bot the defend forecast sent to this lane (SentGatePass).
+	elseif reason ~= nil and not DefendForecast.SentGatePass(bot, lane, reason, gateAssigned) then
 		if nextCommit ~= nil then
 			bot._defendCommitLane = nextCommit
 			bot._defendCommitUntil = DotaTime() + 5
@@ -1913,7 +1957,16 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			local secondB = getClosestPosition(rest, ourAncient:GetLocation())
 			if
 				selfAtBase
-				or others <= 0 and position == closestPosition
+				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it; game
+				-- 242: the base rim's own bots when it has any, else only bots with no rim and no forecast send.
+				or others <= 0 and DefendForecast.LonePick(
+					bot,
+					ourAncient:GetLocation(),
+					{ 4, 5, 3 },
+					"ancient-creeps",
+					BaseAssignment(),
+					"base"
+				)
 				or bigWave and others <= 1 and position == secondB
 			then
 				baseFloor = {
@@ -2082,7 +2135,13 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local canTp = Fu.CanCastAbility(tpScroll)
 	local canFurionTeleport = Fu.CanCastAbility(bot:GetAbilityByName("furion_teleportation"))
 	local canKeenTeleport = Fu.CanCastAbility(bot:GetAbilityByName("tinker_keen_teleport"))
-	local canReach = canTp or canFurionTeleport or canKeenTeleport or walkTime <= 11
+	-- #388 (live game 188): a bot the defend forecast sent walks in time when its walk is within the enemy's take time
+	-- (DefendForecast.SentWalkReach), not only within 11s; Lion (eta=16 against theirTake=18-26) was left farming.
+	local canReach = canTp
+		or canFurionTeleport
+		or canKeenTeleport
+		or walkTime <= 11
+		or DefendForecast.SentWalkReach(bot, lane, walkTime)
 	local shouldDefend = Defend.ShouldDefend(bot, building, 1600)
 	-- Creeps alone on our high ground (T3 or deeper, no enemy hero near). Any hero already
 	-- there clears it; if nobody is, the closest support or anyone within 4000 comes. The
@@ -2123,12 +2182,29 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			-- closest comes too.
 			local severe = hgCreeps >= 6 or tier >= 4
 			local desire = severe and 0.85 or 0.5
+			-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it (LonePick).
+			-- Game 242: only a bot the base assignment lets come (this rim's own, or one with no rim and no forecast
+			-- send elsewhere); read before the distance checks, so a free pick always keeps its desire through the
+			-- assignment's cut (why=hg-lone, BASE_ASSIGN_KEEP).
+			local lonePick, lonePool = false, nil
+			if others == 0 then
+				lonePick, lonePool =
+					DefendForecast.LonePick(bot, hgLoc, { 4, 5, 3 }, "hg-creeps", BaseAssignment(), lane)
+			end
+			-- Game 257: a bot no longer the free pick here (another was named, or an ally is at the spot) drops the
+			-- pick it held for the heroes-near read (DefendForecast.LoneHeroesKeep).
+			if not (lonePick and lonePool == "free") then
+				DefendForecast.LoneDrop(bot, lane)
+			end
 			if
 				myDist <= 2500
-				or others == 0 and (Fu.GetPosition(bot) == getClosestPosition({ 4, 5, 3 }, hgLoc) or myDist <= 4000 or rank == 1)
+				or others == 0 and (lonePick or myDist <= 4000 or rank == 1)
 				or hgCreeps >= 8 and others <= 1 and rank <= 2
 			then
 				bot._defendWhy = severe and "hg-creeps-big" or "hg-creeps"
+				if lonePick and lonePool == "free" then
+					bot._defendWhy = DefendForecast.LoneKeep(bot, lane, desire, myDist) or bot._defendWhy
+				end
 				return desire
 			end
 		end
@@ -2298,16 +2374,32 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		if defendingOtherLane then
 			return DefNone(bot, "defending-other")
 		end
-		local buildingHP = isAliveBuilding(building) and Fu.GetHP(building) or 1
-		if buildingHP < 0.25 and #enemiesNearDefendLoc > 0 or not canReach then
+		-- #388: given up (DefendForecast.TowerLow) only against a hero push: an enemy hero at the tower under 25% HP, under
+		-- 10% while our Glyph is ready; creeps alone never (maintainer, live game 137). A tower the forecast contests (we
+		-- are as many as they are, DefendForecast.Contested) is not given up for its HP; a bot that cannot reach it in
+		-- time still is (why=contest-no-reach).
+		local towerLow = isAliveBuilding(building) and DefendForecast.TowerLow(building)
+		if towerLow and DefendForecast.Contested(lane, tier) then
+			if not canReach then
+				return DefNone(bot, "contest-no-reach")
+			end
+		elseif towerLow or not canReach then
 			return DefNone(bot, "tower-low-or-no-tp")
 		end
 	elseif tier == 2 then
 		if defendingOtherLane then
 			return DefNone(bot, "defending-other")
 		end
-		local buildingHP = isAliveBuilding(building) and Fu.GetHP(building) or 1
-		if buildingHP < 0.25 and #enemiesNearDefendLoc > 0 or not canReach then
+		-- #388: given up (DefendForecast.TowerLow) only against a hero push: an enemy hero at the tower under 25% HP, under
+		-- 10% while our Glyph is ready; creeps alone never (maintainer, live game 137). A tower the forecast contests (we
+		-- are as many as they are, DefendForecast.Contested) is not given up for its HP; a bot that cannot reach it in
+		-- time still is (why=contest-no-reach).
+		local towerLow = isAliveBuilding(building) and DefendForecast.TowerLow(building)
+		if towerLow and DefendForecast.Contested(lane, tier) then
+			if not canReach then
+				return DefNone(bot, "contest-no-reach")
+			end
+		elseif towerLow or not canReach then
 			return DefNone(bot, "tower-low-or-no-tp")
 		end
 		defendDesire = defendDesire * 3
@@ -2681,12 +2773,15 @@ end
 -- rim pull every bot there, at the desire the defend rules gave (outnumbered rules as before).
 -- A human's defend order (`order`, #294, game 095 t=4038: Weaver's forced mid defence went 0.97->0.00 base-not-needed
 -- one second in) keeps its lane for the order's time.
+-- #388 (game 242): the lone pick of a bot the assignment left free (hg-lone, DefendForecast.LonePick pool=free) keeps
+-- its high-ground creep desire; base-not-needed zeroed it and the named bot never came.
 local BASE_ASSIGN_KEEP = {
 	["group-up"] = true,
 	["ancient-heroes"] = true,
 	["ancient-last-stand"] = true,
 	ping = true,
 	order = true,
+	["hg-lone"] = true,
 }
 -- Cuts the floor never lifts (they may still be zeroed for another lane): outnumbered by enemy heroes, and a siege
 -- group-up on another lane.
@@ -2941,8 +3036,32 @@ do
 		if bot == nil or not bot:IsAlive() then
 			return desire
 		end
+		-- #388 (game 257): a free lone pick whose read left the creep-only path because enemy heroes came near keeps its
+		-- desire through the assignment's cut while its wave stands and they do not outnumber ours (why=hg-lone). The
+		-- creep-only read itself (hg-lone) is checked too, so the bot's own fight read can end the pick there
+		-- (2026-12-27), and a read at 0 ends a pick whose wave is gone.
+		local loneRead = bot._defendWhy or ""
+		if
+			bot._loneFree ~= nil
+			and bot._loneFree.lane == lane
+			and (loneRead == "hg-lone" or not BASE_ASSIGN_KEEP[loneRead])
+		then
+			local loneWhy =
+				DefendForecast.LoneHeroesKeep(bot, lane, desire, bot._defendWhy, BaseAssignment(), LaneThreat(lane))
+			if loneWhy ~= nil then
+				bot._defendWhy = loneWhy
+			end
+		end
 		desire = BaseAssignDesire(bot, lane, desire, bot._defendWhy)
+		-- #388: a bot the forecast sends reads the pre-defend desire on the forecast lane (why=pre-defend).
+		desire = DefendForecast.DefendDesire(bot, lane, desire, bot._defendWhy)
 		desire = HoldDefendLane(bot, lane, desire, bot._defendWhy)
+		-- #394 (maintainer, 2026-12-27): a lone pick that ended outnumbered retreats; its lanes read 0 for a few
+		-- seconds (why=lone-yield, [SHy-DEFEND] retreat-yield). A reason the base assignment keeps (a human's order or
+		-- ping, a group-up, heroes at the Ancient) is not yielded: those are not a lone bot's job.
+		if bot._loneYield ~= nil and (bot._defendWhy == "hg-lone" or not BASE_ASSIGN_KEEP[bot._defendWhy or ""]) then
+			desire = DefendForecast.LoneYieldDesire(bot, lane, desire, bot._defendWhy)
+		end
 		NoteLaneRead(bot, lane, desire, bot._defendWhy)
 		CheckUndefended()
 		return desire
@@ -4681,6 +4800,40 @@ function Defend.DefendThink(bot, lane)
 	if HumanOrders.TravelThink(bot, "defend", lane) then
 		return
 	end
+	-- #325 (game 097, 27:00): one enemy hero on us that we beat (bots/lib/systems/duel_rules.lua): hit it.
+	do
+		local DuelRules = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+		local verdict, duelTarget = DuelRules.Read(bot)
+		if verdict == "take" and duelTarget ~= nil and Fu.CanBeAttacked(duelTarget) then
+			-- Game 101 (Huskar t=1001-1011): only while the target is in reach (DuelRules.TakeInReach), not a chase
+			-- of a hero walking off from the defend mode.
+			local distance = GetUnitToUnitDistance(bot, duelTarget)
+			if DuelRules.TakeInReach(distance, bot:GetAttackRange()) then
+				bot:Action_AttackUnit(duelTarget, true)
+				return
+			end
+			local now = DotaTime()
+			if now >= (bot._duelTakeSkipLogAt or -999) then
+				bot._duelTakeSkipLogAt = now + 3
+				local botTarget = bot:GetTarget()
+				pcall(
+					print,
+					string.format(
+						"[SHy-FIGHT] t=%.0f %s duel-take-skip why=range target=%s dist=%.0f reach=%.0f botTarget=%s",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						(string.gsub(duelTarget:GetUnitName(), "npc_dota_hero_", "")),
+						distance,
+						(bot:GetAttackRange() or 150) + DuelRules.TAKE_REACH_EXTRA,
+						botTarget ~= nil
+								and not botTarget:IsNull()
+								and (string.gsub(botTarget:GetUnitName() or "?", "npc_dota_", ""))
+							or "none"
+					)
+				)
+			end
+		end
+	end
 	local now = DotaTime()
 	local offset = StableOffset(bot)
 	local ancient = GetAncient(ourTeam)
@@ -4778,7 +4931,24 @@ function Defend.DefendThink(bot, lane)
 	end
 	local baseDefence = building == nil or tier >= 4
 	if not baseDefence and tier <= 2 then
-		DefendTpHold(bot, lane, building:GetLocation())
+		-- #388: a bot counted for the tower's contest TPs in with the others, without the lone-TP hold.
+		if not DefendForecast.ContestCounted(bot, lane) then
+			DefendTpHold(bot, lane, building:GetLocation())
+		end
+		-- #388: a forecast pre-defender waits behind the tower before the hits; a hold-only one (1-2 of ours against 3+
+		-- heroes) stays there while they are at it.
+		local holdSpot, holdWhy = DefendForecast.HoldSpot(bot, lane, building)
+		-- The wait before the hits: a sent bot may farm a camp near the hold spot instead (forecast-farm).
+		if DefendForecast.FarmThink(bot, lane, building, holdSpot, holdWhy) then
+			return
+		end
+		if holdSpot ~= nil then
+			info.spotLoc = holdSpot
+			if holdWhy == "hold-only" or GetUnitToLocationDistance(bot, holdSpot) > 300 then
+				return DefendStep(bot, lane, "forecast-hold", holdWhy, "move", holdSpot, info)
+			end
+			return DefendStep(bot, lane, "forecast-hold", holdWhy, "attack-move", vectorAdd(holdSpot, offset), info)
+		end
 		return LaneDefendThink(bot, lane, building, info)
 	end
 	-- High ground: the T3 is the furthest building, or it is down. Hold the rim and meet the wave there.
