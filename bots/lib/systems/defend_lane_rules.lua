@@ -1,6 +1,8 @@
 -- Shared bot system: pure rules for which lane a defender takes and when it teleports there (#53). No bot API calls,
 -- so they can be tested with game numbers.
 local DefendLaneRules = {}
+-- #388: the defender value tie-break in AssignRims.
+local DefendForecastRules = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
 
 -- How long a defender keeps the lane it picked after it left that lane's defend mode (s).
 DefendLaneRules.HOLD_SECONDS = 10
@@ -418,6 +420,9 @@ end
 --   speed       its move speed
 --   tpReady     its TP is ready. In a kill window a pusher's TP does not count: the window holds it (`wipe-tp-hold`)
 --   roshan      the bot is in the Roshan mode or committed to the take
+--   objectiveHold  the objective hold keeps the bot on Roshan / the Tormentor (2026-12-28, Q18 / Q25: no visible enemy
+--               hero with a threatened rim's wave, and the objective dies before that wave takes a building;
+--               bots/lib/systems/objective_hold.lua)
 --   retreating  the bot is in the retreat mode
 --   enemyHalf   the bot is nearer the enemy Ancient than ours
 --   heroesNear  enemy heroes seen within BASE_SKIP_FIGHT_RADIUS of the bot
@@ -426,6 +431,8 @@ end
 --   latch       the bot's last skip { lane, why, at } (nil: none), now the game time
 -- Enemy heroes at a rim or the Ancient losing HP pull everyone: no skip. Else, with a threatened rim:
 --   roshan      never take a bot off Roshan
+--   objective   a bot the objective hold keeps (game 279 t=2224: a Tormentor take broken by a 10-creep wave). Not
+--               latched: the hold's own read keeps it from flipping, and the bot is free for the rim once it ends
 --   fight       a bot fighting enemy heroes in the enemy half (any mode but retreat) stays in the fight. The radius is
 --               the push's enemy count (push.lua, 1600): game 132 read huskar 1185 and bex 1159 from muerta
 --   far         no threatened rim reachable within its threat time (WaveEta for an "early" or "pushed" rim, 0 for a
@@ -464,6 +471,8 @@ function DefendLaneRules.BaseAssignSkip(s)
 	local why = nil
 	if s.roshan then
 		why = "roshan"
+	elseif s.objectiveHold then
+		return true, "objective", bestRim.lane, bestEta, bestThreat, nil
 	elseif s.enemyHalf and not s.retreating and (s.heroesNear or 0) > 0 then
 		why = "fight"
 	elseif not inTime then
@@ -532,14 +541,19 @@ end
 -- Assign defenders to rims.
 --   rims     list of { lane = key, why = RimThreat reason or nil, need = RimNeed, alive = RimAlive,
 --            heroes = enemy heroes there }
---   bots     list of { id = key, dist = { [lane] = distance to that rim } } (the bots that can defend)
+--   bots     list of { id = key, dist = { [lane] = distance to that rim } } (the bots that can defend); optional
+--            (#388) eta = { [lane] = seconds to that rim } and value = { clear, disable, clearSpell, disableSpell }
 --   previous { [bot id] = lane } from the last assignment
 -- Rules: enemy heroes at a rim pull every bot there (the rim with the most heroes). Otherwise a bot keeps its rim while
 -- that rim's wave is alive (no walking rim to rim mid-wave), then the nearest free bots fill each rim up to its need,
 -- nearest pair first. A bot no rim needs gets nothing (it leaves the defence).
+-- #388 (defender value): a bot with wave clear (a creep-only rim) goes instead of the nearest bot when it arrives
+-- within DefendForecastRules.VALUE_ETA_WINDOW seconds of it (DefendForecastRules.ValuePick), and one clearer fills a
+-- creep-only rim that needs 1-2 bots (one clearer instead of two right-clickers). Without eta / value: unchanged.
 -- Returns { [bot id] = lane }, { [lane] = assigned count }, the map to pass as previous next time (empty after a
 -- hero pull: once the heroes leave, the bots are reassigned by need, not kept where the heroes were), the hero-rim
--- hold { lane, at, heroes } (nil when no hero rim) and why the hero rim was picked.
+-- hold { lane, at, heroes } (nil when no hero rim), why the hero rim was picked, and the new picks
+-- { [bot id] = { pick = "nearest" | "clear", eta, spell } } (#388; each picked bot entry also gets it as .pick).
 --   held   the previous hold (nil: none)
 --   now    game time, for the 5s hold (#295)
 -- How long a hero rim is kept, and how many more heroes another rim needs before it takes over now (#295). Choices,
@@ -564,13 +578,16 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 		return assign, count, {}, { lane = heroRim.lane, at = heldAt, heroes = heroRim.heroes or 0 }, why
 	end
 	previous = previous or {}
-	local free = {}
+	local free, picks, cleared = {}, {}, {}
 	for _, b in ipairs(bots) do
 		local lane = previous[b.id]
 		local rim = lane ~= nil and byLane[lane] or nil
 		if rim ~= nil and rim.alive then
 			assign[b.id] = lane
 			count[lane] = count[lane] + 1
+			if b.value ~= nil and b.value.clear and (rim.need or 0) <= 2 then
+				cleared[lane] = true
+			end
 		else
 			free[#free + 1] = b
 		end
@@ -578,7 +595,7 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 	while true do
 		local bestBot, bestRim, bestDist = nil, nil, math.huge
 		for _, rim in ipairs(rims) do
-			if (rim.need or 0) > count[rim.lane] then
+			if (rim.need or 0) > count[rim.lane] and not cleared[rim.lane] then
 				for i, b in ipairs(free) do
 					local d = b.dist[rim.lane] or math.huge
 					if d < bestDist then
@@ -590,11 +607,21 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 		if bestBot == nil then
 			break
 		end
-		local b = table.remove(free, bestBot)
+		local index, pick = DefendForecastRules.ValuePick(free, bestBot, "clear", bestRim.lane)
+		local b = table.remove(free, index)
 		assign[b.id] = bestRim.lane
 		count[bestRim.lane] = count[bestRim.lane] + 1
+		picks[b.id] = {
+			pick = pick,
+			eta = type(b.eta) == "table" and b.eta[bestRim.lane] or nil,
+			spell = b.value ~= nil and b.value.clearSpell or nil,
+		}
+		b.pick = picks[b.id]
+		if pick == "clear" and (bestRim.need or 0) <= 2 then
+			cleared[bestRim.lane] = true
+		end
 	end
-	return assign, count, assign, nil, nil
+	return assign, count, assign, nil, nil, picks
 end
 -- Does a rim keep its bots? While it is threatened, and while its wave lives up to RELEASE_SECONDS after the last
 -- threat (a wave that our creeps now hold frees its bots after that, instead of keeping them all game).

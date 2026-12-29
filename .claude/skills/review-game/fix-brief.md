@@ -24,12 +24,12 @@ branch(es) named in your prompt. Other agents edit other branches at the same ti
   - Signed, as anggara-ts. Check `git config user.name` / `user.email`
     (`10489830+anggara-ts@users.noreply.github.com`).
   - Conventional messages. The body says what was wrong, what changed, and which `[SHy-*]` line shows it.
-  - End with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+  - End with the `Co-Authored-By` line your session gives you, if any.
   - Run `git commit -F - <<'EOF'` as its own command. The commit hook runs StyLua: if it changes files, `git add`
     them and commit again.
 - **CI:**
   - No local CI: do not run luajit, `tests/run.lua`, luacheck or a syntax compile, and do not install them.
-  - Push, then `gh pr checks <pr> --watch`. If gh is not on PATH: `export PATH="$PATH:/c/Program Files/GitHub CLI"`.
+  - Push, then `gh_personal pr checks <pr> --watch`. If the GitHub CLI is not on PATH: `export PATH="$PATH:/c/Program Files/GitHub CLI"`.
   - Fix a red check with a new commit. Never force-push.
 - **Locals limit:** no new top-level `local` in the root scripts:
   - `ability_item_usage_generic.lua`
@@ -50,14 +50,14 @@ branch(es) named in your prompt. Other agents edit other branches at the same ti
   - Read logs with `node tools/log-slice.js --log <file> --around <m:ss> --heroes <a,b>` instead of grepping whole
     files.
 - **PR description:**
-  - Update the PR body (`gh pr view <pr> --json body`, edit, `gh pr edit <pr> --body-file`) in the change-log format:
+  - Update the PR body (`gh_personal pr view <pr> --json body`, edit, `gh_personal pr edit <pr> --body-file`) in the change-log format:
     one entry per change, with what / type (crash, mechanic, behaviour, cleanup) / Before / Now, in plain words.
   - Add one "How to verify in game" checkbox per change, marked `(game NNN fix)`. Make it machine-checkable where
     possible (`<!-- expect: seen>=1 -->`, `<!-- heroes: a,b -->`).
   - Keep the existing items. List what you skipped and why.
 - **A new PR:**
   1. Create the branch from `origin/main`: `git worktree add .worktree/<name> -b <branch> origin/main`.
-  2. Make a signed commit, push, and open a draft PR with `gh pr create --draft`, using
+  2. Make a signed commit, push, and open a draft PR with `gh_personal pr create --draft`, using
      `.github/pull_request_template.md`.
   3. The body says `Refs #N` (never `Closes`) and ends with
      `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
@@ -76,7 +76,7 @@ branch(es) named in your prompt. Other agents edit other branches at the same ti
 - The review `local/match-logs/game-NNN_review.md` and/or the live notes `local/verify/game-NNN-live-notes.md`.
 - **Your task list:** `local/verify/fix-plan-<round>.md`, the section for your PR.
 - The tracker notes: `node tools/verify.js show <pr>` (read-only).
-- The issue cards and PR comments named in your prompt (`gh issue view N`, `gh pr view N --comments`).
+- The issue cards and PR comments named in your prompt (`gh_personal issue view N`, `gh_personal pr view N --comments`).
 
 The maintainer's priority is team gameplay. Bots should play as a team that:
 - spreads over the map;
