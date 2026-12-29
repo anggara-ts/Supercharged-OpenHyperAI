@@ -305,6 +305,9 @@ function X.Think()
 			enemyTower = enemyTowers[1],
 			enemies = nearbyEnemies,
 			onBot = onBot,
+			-- The lane this mode lanes in: front= (and lane_wait_still.lua's) read the engine's lane without it, and Io's
+			-- is not hers (lane_burst.lua laneOf, games 306-318).
+			lane = lane,
 		})
 		if not okPrep and not bot._lhPrepErr then
 			bot._lhPrepErr = true

@@ -1151,7 +1151,35 @@ function UpdateLaneAssignments()
 		chatCallbackInstalled = true
 	end
 	assignLanes()
-	return laneAssignments[teamKey]
+	-- [SHy-ROLE] t= lanes team= slots=<slot>:<player id>:<hero>:<lane>/<role>,... (#448): the lanes handed to the engine,
+	-- when they change (checked at most every 5 s). Io's GetAssignedLane read mid in most games since 195
+	-- (`[SHy-TP] ... posLane=bot engineLane=mid`, bot in some) while her role lanes her bottom; this line tells whether this
+	-- table or the engine gives her mid (lane 1 top, 2 mid, 3 bot).
+	local lanes = laneAssignments[teamKey]
+	if lanes ~= nil and DotaTime() >= (pickState.laneLogAt or -math.huge) then
+		pickState.laneLogAt = DotaTime() + 5
+		local players = GetTeamPlayers(GetTeam()) or {}
+		local roles = Role.RoleAssignment[teamKey] or {}
+		local parts = {}
+		for slot = 1, 5 do
+			local playerId = players[slot]
+			local hero = playerId ~= nil and GetSelectedHeroName(playerId) or ""
+			parts[slot] = string.format(
+				"%d:%s:%s:%s/%s",
+				slot,
+				tostring(playerId),
+				hero ~= "" and (string.gsub(hero, "npc_dota_hero_", "")) or "-",
+				tostring(lanes[slot]),
+				tostring(roles[slot])
+			)
+		end
+		local text = table.concat(parts, ",")
+		if pickState.laneLog ~= text then
+			pickState.laneLog = text
+			print(string.format("[SHy-ROLE] t=%.0f lanes team=%s slots=%s", DotaTime(), teamKey, text))
+		end
+	end
+	return lanes
 end
 function AlignLanesBasedOnRoles(teamKey)
 	for index, role in pairs(Role.RoleAssignment[teamKey]) do
