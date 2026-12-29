@@ -7,11 +7,17 @@
 --    fog (`tp-land why=defend tower=t1` t=814-816; [SHy-STUCK] at=1743,1738 / 1885,1625 / 1780,1905 t=824-828). The
 --    finish hold dropped only once they were seen (`finish-drop why=outdamaged enemies=3` t=830), and Sniper (joined at
 --    hp=0.49), Magnus and Invoker died at t=834-837 for no kill. Decision: "a push gives up a dive into a team with all
---    five enemies alive and none in sight; a bot under about 60% HP skips such a dive".
---    - FogFive: every enemy hero alive (alive == total, total 5 or more), none of them seen within FOG_NEAR_RADIUS of the
---      tower in the last FOG_SEEN_SECONDS. FOG_MAX_SEEN_NEAR is the decided "none" (0). A hero seen farther than
---      FOG_AWAY_RADIUS in the last FOG_AWAY_SECONDS (the "far" read of push.lua's HeroCoveredByTower responders) is
---      counted for the log line only (away=): the decision has no such exception, and four unseen are still a trap.
+--    five enemies alive and none in sight; a bot under about 60% HP skips such a dive". Refined (maintainer, 2026-12-29,
+--    #665 issuecomment-8191885809): the give-up fires while 3 or more living enemies are unaccounted for; an enemy seen
+--    elsewhere on the map counts as accounted for (this replaced "none seen within 2000 of the tower").
+--    - FogFive: every enemy hero alive (alive == total, total 5 or more; kept from the first decision: 5/5-alive dives
+--      died about twice as often), and FOG_MIN_UNACCOUNTED or more of them not seen anywhere in the last
+--      FOG_ACCOUNTED_SECONDS (a hero never seen counts as unaccounted). FOG_ACCOUNTED_SECONDS (5) covers both log
+--      buckets below, so a hero counted in seenNear= or away= is always accounted. The last-seen table is refreshed
+--      once a second and a lane read is kept 0.5 s (push_dive.lua), so a sighting can be up to 1.5 s older than ago.
+--    - seenNear (seen within FOG_NEAR_RADIUS of the tower in the last FOG_SEEN_SECONDS) and away (seen farther than
+--      FOG_AWAY_RADIUS in the last FOG_AWAY_SECONDS, the "far" read of push.lua's HeroCoveredByTower responders) are
+--      for the log lines only; a hero seen 2000-3000 from the tower is in neither bucket but is accounted.
 --    - Dive: the bot within the tower's attack range + DIVE_MARGIN, with DIVE_MAX_CREEPS or fewer of our lane creeps
 --      in the tower's range (no wave to take its shots; a push behind a creep wave is not a dive), and not in a finish
 --      hold (push.lua FinishHoldDesire: a tower that falls in its window, with its own outdamaged exit).
@@ -43,7 +49,8 @@ PushDiveRules.FOG_SEEN_SECONDS = 3
 PushDiveRules.FOG_NEAR_RADIUS = 2000
 PushDiveRules.FOG_AWAY_SECONDS = 5
 PushDiveRules.FOG_AWAY_RADIUS = 3000
-PushDiveRules.FOG_MAX_SEEN_NEAR = 0
+PushDiveRules.FOG_ACCOUNTED_SECONDS = 5
+PushDiveRules.FOG_MIN_UNACCOUNTED = 3
 PushDiveRules.DIVE_MARGIN = 400
 PushDiveRules.DIVE_MAX_CREEPS = 2
 PushDiveRules.GIVE_UP_SECONDS = 15
@@ -65,10 +72,14 @@ PushDiveRules.CHASE_MAX_SECONDS = 10
 PushDiveRules.CHASE_COOLDOWN = 4
 
 -- seen: { { ago =, dist = }, ... } for the alive enemy heroes (ago: seconds since seen, nil: never; dist: from the
--- tower to where he was last seen). Returns seenNear, away.
+-- tower to where he was last seen, nil: unknown). Returns seenNear, away, unaccounted (not seen anywhere in the last
+-- FOG_ACCOUNTED_SECONDS, read on ago alone).
 function PushDiveRules.FogCounts(seen)
-	local near, away = 0, 0
+	local near, away, unaccounted = 0, 0, 0
 	for _, s in ipairs(seen or {}) do
+		if s.ago == nil or s.ago > PushDiveRules.FOG_ACCOUNTED_SECONDS then
+			unaccounted = unaccounted + 1
+		end
 		if s.ago ~= nil and s.dist ~= nil then
 			if s.ago <= PushDiveRules.FOG_SEEN_SECONDS and s.dist <= PushDiveRules.FOG_NEAR_RADIUS then
 				near = near + 1
@@ -77,16 +88,17 @@ function PushDiveRules.FogCounts(seen)
 			end
 		end
 	end
-	return near, away
+	return near, away, unaccounted
 end
 
--- r = { alive =, total =, seenNear = }. Returns fogFive, why ("fog-five" | "dead" | "seen").
+-- r = { alive =, total =, unaccounted = }. Returns fogFive, why ("fog-five" | "dead" | "seen": fewer than
+-- FOG_MIN_UNACCOUNTED unaccounted).
 function PushDiveRules.FogFive(r)
 	local total = r.total or 0
 	if total < 5 or (r.alive or 0) < total then
 		return false, "dead"
 	end
-	if (r.seenNear or 0) > PushDiveRules.FOG_MAX_SEEN_NEAR then
+	if (r.unaccounted or 0) < PushDiveRules.FOG_MIN_UNACCOUNTED then
 		return false, "seen"
 	end
 	return true, "fog-five"

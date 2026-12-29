@@ -926,7 +926,7 @@ local function Joins(bot, lane, everyone, roshanOk)
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
 		return false
 	end
-	-- Under 60% HP, no window whose lane tower has all five enemies alive and none in sight (#12, game 314 13:22: Sniper
+	-- Under 60% HP, no window whose lane tower has all five enemies alive and 3+ unaccounted (#12, game 314 13:22: Sniper
 	-- joined at hp=0.49 and died first; push_dive.lua PushDive.HurtSkip, its own dive-yield line).
 	if require(GetScriptDirectory() .. "/lib/systems/push_dive").HurtSkip(bot, lane, StrengthPush.FLOOR) then
 		return false

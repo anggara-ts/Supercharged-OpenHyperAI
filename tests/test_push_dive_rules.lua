@@ -7,12 +7,12 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/push_dive_rules")
 end
 
-T.test("push dive: five alive and none seen near the tower is a fog five", function()
+T.test("push dive: five alive and 3 or more of them unaccounted for is a fog five", function()
 	local R = rules()
 	-- Made-up rows shaped like game 314's approach to Dire's mid T1 (831,847): the defenders 1300-1400 behind it, two
 	-- unseen for about a minute (Bloodseeker and Puck: [SHy-FOGCAST] lastSeen=60-75), none in sight in the last 3 s.
-	-- (The real thinks of t=816-829 had Earthshaker or Life Stealer in sight at times: see the next test.)
-	local near, away = R.FogCounts({
+	-- The one seen 4 s ago is accounted (FOG_ACCOUNTED_SECONDS 5), the other four are not.
+	local near, away, unaccounted = R.FogCounts({
 		{ ago = 68, dist = 1300 },
 		{ ago = 62, dist = 1400 },
 		{ ago = 9, dist = 1300 },
@@ -21,26 +21,37 @@ T.test("push dive: five alive and none seen near the tower is a fog five", funct
 	})
 	T.eq(near, 0, "seen near")
 	T.eq(away, 0, "seen far")
-	local fog, why = R.FogFive({ alive = 5, total = 5, seenNear = near, away = away })
+	T.eq(unaccounted, 4, "unaccounted")
+	local fog, why = R.FogFive({ alive = 5, total = 5, unaccounted = unaccounted, seenNear = near, away = away })
 	T.eq(fog, true)
 	T.eq(why, "fog-five")
 end)
 
-T.test("push dive: one enemy seen at the tower, or one dead, is no fog five; one seen far away is", function()
+T.test("push dive: 2 seen near and 3 hidden gives up; 3 seen anywhere and 2 hidden does not", function()
 	local R = rules()
-	-- Game 314 t=820: `push-keep ... visible=2` (two in sight near the lane): the decided rule ("none in sight") does not
-	-- fire on that think.
-	local near = R.FogCounts({ { ago = 0, dist = 900 }, { ago = 0, dist = 1200 }, { ago = 60 }, {}, {} })
+	-- Game 314 t=820: `push-keep ... visible=2` (two in sight near the lane, three hidden): the refined rule
+	-- (maintainer, #665: 3 or more unaccounted) fires on that think; the first rule ("none in sight") did not.
+	local near, _, unaccounted =
+		R.FogCounts({ { ago = 0, dist = 900 }, { ago = 0, dist = 1200 }, { ago = 60 }, {}, {} })
 	T.eq(near, 2)
-	T.eq((R.FogFive({ alive = 5, total = 5, seenNear = near, away = 0 })), false)
-	T.eq(select(2, R.FogFive({ alive = 5, total = 5, seenNear = 1, away = 0 })), "seen")
-	-- One seen 6000 away 2 s ago: counted for the log (away=), no exception to the decided rule.
-	local _, away = R.FogCounts({ { ago = 2, dist = 6000 } })
-	T.eq(away, 1)
-	T.eq(select(2, R.FogFive({ alive = 5, total = 5, seenNear = 0, away = away })), "fog-five")
-	-- One dead (a kill window is another system's).
-	T.eq(select(2, R.FogFive({ alive = 4, total = 5, seenNear = 0, away = 0 })), "dead")
-	-- Seen far but long ago, or between the radii: neither count.
+	T.eq(unaccounted, 3, "never seen and long unseen count")
+	T.eq((R.FogFive({ alive = 5, total = 5, unaccounted = unaccounted, seenNear = near })), true)
+	-- Three seen (one near, one 2500 away between the log radii, one 6000 away), two hidden: no give-up.
+	local near3, away3, unaccounted3 =
+		R.FogCounts({ { ago = 1, dist = 900 }, { ago = 1, dist = 2500 }, { ago = 2, dist = 6000 }, { ago = 30 }, {} })
+	T.eq(near3, 1)
+	T.eq(away3, 1, "only the 6000 one is away=")
+	T.eq(unaccounted3, 2, "the 2000-3000 one is accounted too")
+	T.eq(select(2, R.FogFive({ alive = 5, total = 5, unaccounted = unaccounted3 })), "seen")
+	-- The boundary: exactly 3 fires, 2 does not; a sighting 5 s old is accounted, 5.5 s is not.
+	T.eq((R.FogFive({ alive = 5, total = 5, unaccounted = 3 })), true)
+	T.eq((R.FogFive({ alive = 5, total = 5, unaccounted = 2 })), false)
+	T.eq(select(3, R.FogCounts({ { ago = 5, dist = 6000 }, { ago = 5.5, dist = 6000 } })), 1)
+	-- Every bucket the log prints is accounted: seen within 5 s anywhere, dist unknown included.
+	T.eq(select(3, R.FogCounts({ { ago = 3 }, { ago = 0, dist = 100 }, { ago = 5, dist = 9000 } })), 0)
+	-- One dead (a kill window is another system's): no give-up even with 3 unaccounted.
+	T.eq(select(2, R.FogFive({ alive = 4, total = 5, unaccounted = 3 })), "dead")
+	-- Seen far but long ago, or between the radii: neither counts for the log.
 	T.eq(select(2, R.FogCounts({ { ago = 8, dist = 6000 }, { ago = 1, dist = 2500 } })), 0)
 end)
 

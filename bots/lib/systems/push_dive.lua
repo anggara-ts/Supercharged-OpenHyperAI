@@ -10,11 +10,13 @@
 --                                           the chase does (the push mode is not a "going on someone" mode).
 --
 -- Lines:
---   [SHy-PUSH] t= <team> dive-give-up lane= tower= tier= by= dist= reach= creeps= alive=/ seenNear= away= hp= hold=
+--   [SHy-PUSH] t= <team> dive-give-up lane= tower= tier= by= dist= reach= creeps= alive=/ unaccounted= seenNear= away=
+--     hp= hold=
 --     strength=ended|-        once per give-up (the team's push on that lane stays at PushDiveRules.PUSH_CAP for hold s)
 --   [SHy-PUSH] t= <hero> dive-yield why=give-up|hurt lane= tower= desire=<was>-><now> hp= left=
 --     once per give-up per bot (why=give-up), every 5 s per bot (why=hurt)
---   [SHy-PUSH] t= <hero> dive-fog-read lane= tower= dist= reach= creeps= alive=/ seenNear= away= fog=yes|no why=
+--   [SHy-PUSH] t= <hero> dive-fog-read lane= tower= dist= reach= creeps= alive=/ unaccounted= seenNear= away=
+--     fog=yes|no why=
 --     at most every 10 s per bot, only inside the dive distance while no give-up runs (how often the fog read said no)
 --   [SHy-PUSH] t= <hero> chase-start target= lane= dist= hp= targetHp= toKill= toDie= allies= est= atk=
 --   [SHy-PUSH] t= <hero> chase-end result=kill|leave|lost why= target= lasted= dist= hp= targetHp= toKill= toDie=
@@ -138,7 +140,7 @@ function PushDive.Fog(team, now)
 	return fog
 end
 
--- The fog read at a spot: fogFive, why, the read { alive =, total =, seenNear =, away = }.
+-- The fog read at a spot: fogFive, why, the read { alive =, total =, unaccounted =, seenNear =, away = }.
 function PushDive.FogAt(team, loc, now)
 	local fog = PushDive.Fog(team, now)
 	local seen = {}
@@ -147,8 +149,8 @@ function PushDive.FogAt(team, loc, now)
 			seen[#seen + 1] = { ago = entry.ago, dist = entry.loc ~= nil and Dist(entry.loc, loc) or nil }
 		end
 	end
-	local seenNear, away = Rules.FogCounts(seen)
-	local read = { alive = fog.alive, total = fog.total, seenNear = seenNear, away = away }
+	local seenNear, away, unaccounted = Rules.FogCounts(seen)
+	local read = { alive = fog.alive, total = fog.total, unaccounted = unaccounted, seenNear = seenNear, away = away }
 	local fogFive, why = Rules.FogFive(read)
 	return fogFive, why, read
 end
@@ -247,7 +249,7 @@ local function LogFogRead(bot, lane, read, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s dive-fog-read lane=%d tower=%s dist=%d reach=%d creeps=%d alive=%d/%d seenNear=%d away=%d fog=%s why=%s",
+			"[SHy-PUSH] t=%.0f %s dive-fog-read lane=%d tower=%s dist=%d reach=%d creeps=%d alive=%d/%d unaccounted=%d seenNear=%d away=%d fog=%s why=%s",
 			now,
 			Short(bot),
 			lane,
@@ -257,6 +259,7 @@ local function LogFogRead(bot, lane, read, now)
 			read.creeps or 0,
 			read.fog.alive,
 			read.fog.total,
+			read.fog.unaccounted or 0,
 			read.fog.seenNear,
 			read.fog.away,
 			read.fogFive and "yes" or "no",
@@ -316,7 +319,7 @@ local function GiveUp(bot, lane, read, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s dive-give-up lane=%d tower=%s tier=%d by=%s dist=%d reach=%d creeps=%d alive=%d/%d seenNear=%d away=%d hp=%.2f hold=%d strength=%s",
+			"[SHy-PUSH] t=%.0f %s dive-give-up lane=%d tower=%s tier=%d by=%s dist=%d reach=%d creeps=%d alive=%d/%d unaccounted=%d seenNear=%d away=%d hp=%.2f hold=%d strength=%s",
 			now,
 			TeamName(team),
 			lane,
@@ -328,6 +331,7 @@ local function GiveUp(bot, lane, read, now)
 			read.creeps or 0,
 			read.fog.alive,
 			read.fog.total,
+			read.fog.unaccounted or 0,
 			read.fog.seenNear,
 			read.fog.away,
 			Fu.GetHP(bot),
