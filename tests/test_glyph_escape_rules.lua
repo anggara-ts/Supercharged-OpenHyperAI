@@ -1,4 +1,4 @@
--- bots/lib/systems/lane_tower_rules.lua: the Glyph walk-out's escape pick inside the tower's reach (#297 item 31,
+-- bots/lib/systems/lane_tower_rules.lua: the Glyph walk-out's escape pick inside the tower's reach (#297 Q52,
 -- maintainer 2026-12-29: bots walking out of an enemy T2 "stuck to lane side or trees, and stuck while under tower
 -- attack range"). Its own file so it does not collide with other branches appending to test_lane_tower_rules.lua.
 local T = ...

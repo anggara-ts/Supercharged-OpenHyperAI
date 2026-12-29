@@ -1100,7 +1100,7 @@ function LaneTowerRules.GlyphPathFell(track, dist)
 	end
 	return why
 end
--- The way out of a Glyphed tower's reach that never holds the spot there (#297 item 31; maintainer 2026-12-29 on the
+-- The way out of a Glyphed tower's reach that never holds the spot there (#297 Q52; maintainer 2026-12-29 on the
 -- hold: "not necessarily, please check the case on enemy T2 where the bots move away from the tower towards their
 -- fountain make them stuck to lane side or trees, and stuck while under tower attack range"). Games 300-322 at an enemy
 -- T2: 104 walk-outs, 17 died (9 inside the reach) and 8 stalled inside the reach (under GLYPH_STALL_GAIN in a second),
@@ -1180,7 +1180,7 @@ function LaneTowerRules.GlyphEscapeCandidates(ax, ay, lanes, shorts, hx, hy, ex,
 	points(shorts, "lane-short")
 	return out
 end
--- A tree on the straight walk from (x1, y1) to (x2, y2) (#297 item 31: "stuck to lane side or trees"; the passable check
+-- A tree on the straight walk from (x1, y1) to (x2, y2) (#297 Q52: "stuck to lane side or trees"; the passable check
 -- samples every 50 and a comment on it says it can miss a tree line). A tree counts when it is ahead of the start and
 -- within GLYPH_TREE_CLEAR of the line, except in the first GLYPH_TREE_CLEAR of the walk, where only a tree within
 -- GLYPH_TREE_BODY of the line counts (a tree beside the bot's own spot does not block a walk past it). trees: a list of
@@ -1221,7 +1221,7 @@ function LaneTowerRules.GlyphEscapeHeading(ax, ay, gx, gy)
 	end
 	return dx / len, dy / len
 end
--- A walk that stalled is not taken again (#297 item 31: "switch to a different candidate, never the same one again").
+-- A walk that stalled is not taken again (#297 Q52: "switch to a different candidate, never the same one again").
 -- tried: a list of { x =, y =, dx =, dy = } (where the bot stood, as an offset from the tower, when that walk stalled,
 -- and the walk's unit heading). A candidate is that walk again when the bot is within GLYPH_ESCAPE_SAME_NEAR of the
 -- spot and the heading to the candidate is within GLYPH_ESCAPE_SAME_DEG of it.
@@ -1246,7 +1246,7 @@ function LaneTowerRules.GlyphEscapeTried(tried, ax, ay, gx, gy)
 	end
 	return false
 end
--- The escape pick (#297 item 31): walkOf(candidate) says how its straight walk looks, "clear" (passable and no tree on
+-- The escape pick (#297 Q52): walkOf(candidate) says how its straight walk looks, "clear" (passable and no tree on
 -- it), "trees" (passable, a tree near the line) or "blocked" (not passable). The first clear candidate not tried yet,
 -- in the list's order; else the first untried "trees" one; else the first untried blocked one (a direct move: inside
 -- the reach the bot never holds its spot). walkOf runs lazily, in order, and stops at the first clear one. Returns the
@@ -1273,7 +1273,7 @@ function LaneTowerRules.GlyphEscapePick(candidates, tried, ax, ay, walkOf)
 	end
 	return nil
 end
--- A walk-out holds its spot (pick=stay) only when the bot is already past the reach (#297 item 31). Inside it the
+-- A walk-out holds its spot (pick=stay) only when the bot is already past the reach (#297 Q52). Inside it the
 -- escape pick moves it instead.
 function LaneTowerRules.GlyphStayOk(dist, reach)
 	return type(dist) == "number" and type(reach) == "number" and dist > reach

@@ -385,11 +385,11 @@ T.test("glyph walk-out smoke: a pathed walk that leads back toward the tower is 
 	T.eq(countPrinted("pathFell=deep"), 1, "glyph-leave-end says pathFell=")
 end)
 
--- #297 item 31 (maintainer 2026-12-29: "stuck while under tower attack range"): the Dire bot stands 600 from the
+-- #297 Q52 (maintainer 2026-12-29: "stuck while under tower attack range"): the Dire bot stands 600 from the
 -- Glyphed Radiant tower on the line to the Radiant fountain, and no lane passes near. Every old goal ends nearer the
 -- enemy fountain, so the walk-out used to hold its spot inside the reach (pick=stay). Now it walks sideways (the only
 -- headings that keep the 2026-12-12 fountain rule), and each stall switches to a heading not tried from there.
-T.test("glyph walk-out smoke: inside the reach no hold, and a stall switches the heading (#297 item 31)", function()
+T.test("glyph walk-out smoke: inside the reach no hold, and a stall switches the heading (#297 Q52)", function()
 	local towerX, towerY = -2000, 3000
 	local fx, fy = -6619 - towerX, -6336 - towerY
 	local len = math.sqrt(fx * fx + fy * fy)
