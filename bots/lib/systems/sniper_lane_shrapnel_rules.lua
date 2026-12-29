@@ -10,11 +10,14 @@
 -- Values: installed game files, scripts/npc/heroes/npc_dota_hero_sniper.txt (client of 2026-12-11), sniper_shrapnel:
 -- AbilityCastRange 1800, AbilityCastPoint 0.3, AbilityManaCost 75, AbilityCharges 3 (restore 35 s), damage_delay 1.2
 -- (0.8 with the Scattershot facet), radius 400 / 425 / 450 / 475, duration 10, slow 10-25%.
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+
 local Rules = {}
 
 Rules.CAST_RANGE = 1800
 Rules.CAST_POINT = 0.3
-Rules.DAMAGE_DELAY = 1.2
+Rules.DAMAGE_DELAY = GameValues.Value("sniper_shrapnel", "damage_delay") or 1.2
+Rules.DURATION = GameValues.Value("sniper_shrapnel", "duration") or 10
 Rules.LANE_END = 600 -- s: the lane branch stops here
 Rules.WAVE_LEAD = 2
 Rules.NEAR = 700 -- lane creeps this close to the enemy laner are "near him"
@@ -77,6 +80,27 @@ end
 -- charges: ChargeTracker.Count (nil when unknown: blocked, as in Block). True: do not cast.
 function Rules.ReserveBlocked(charges)
 	return (charges or 0) < Rules.MIN_CHARGES
+end
+
+-- Roshan and the Tormentor (#629; maintainer, 2026-12-29: "yes to both. enemy can come into Tormentor too. Tormentor /
+-- Roshan pit also a narrow area and sharpnel damage does not stack, so Sharpnel should be used in serial to
+-- Roshan/Tormentor"). A Shrapnel there keeps one charge (ReserveBlocked), and no second one goes down while the last
+-- one's area still covers the target: OBJECTIVE_COVER seconds from the order (cast point, damage_delay, then duration;
+-- abilities_english.txt Note0: "Damage is dealt 11 times, immediately at spell effect then every second") and the
+-- target within the radius of that centre.
+-- Stacking is unverified: npc_dota_hero_sniper.txt (client of 2026-12-11) gives no modifier attributes for it, and the
+-- tooltip notes say nothing about two areas on one spot; the rule rests on the maintainer's statement.
+--   charges: ChargeTracker.Count (nil: unknown, blocked); since: seconds since the last Roshan / Tormentor Shrapnel order
+--   (nil: none); dist: target to that cast's centre; radius: the spell's AOE radius. Returns "reserve", "covered" or nil.
+Rules.OBJECTIVE_COVER = Rules.CAST_POINT + Rules.DAMAGE_DELAY + Rules.DURATION
+function Rules.ObjectiveBlock(charges, since, dist, radius)
+	if Rules.ReserveBlocked(charges) then
+		return "reserve"
+	end
+	if since ~= nil and since < Rules.OBJECTIVE_COVER and (dist or 0) <= (radius or 400) then
+		return "covered"
+	end
+	return nil
 end
 
 -- How far ahead of him to aim (radius: the spell's AOE radius).
