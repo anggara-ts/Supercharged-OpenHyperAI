@@ -2670,18 +2670,51 @@ T.test("window end: with both of their T4s down no deep-base walk home (game 322
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "a T4 stands: the walk home as before")
 	s.t4sDown = true
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "t=3679: both T4s down, 3 of ours there, 5 against 4: stays")
-	-- t=3695: 5 against 5 (one of theirs back), Beastmaster alone with three joiners.
-	s.enemiesAlive, s.alliesNear, s.joiners = 5, 1, 3
-	T.eq(pair(R.WindowEndWithdraw(s)), "false/join", "t=3696: the group push keeps him")
+	-- Beastmaster alone with three joiners, still 5 against 4.
+	s.alliesNear, s.joiners = 1, 3
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/join", "the group push keeps him")
 	s.joiners = nil
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "alone and not asked into a push: home")
-	s.alliesNear, s.alliesAlive = 3, 4
-	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "fewer of ours alive than theirs: home")
-	s.alliesAlive, s.losing = 5, true
+	s.alliesNear, s.alliesAlive, s.enemiesAlive, s.respawnSoon = 3, 3, 3, 1
+	T.eq(
+		pair(R.WindowEndWithdraw(s)),
+		"true/enemy-half",
+		"fewer of ours alive than theirs (3 against 3+1 back soon): home"
+	)
+	s.alliesAlive, s.enemiesAlive, s.respawnSoon, s.losing = 5, 4, 0, true
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a lost fight still takes everyone home")
+	-- t=3695: 5 against 5 (one of theirs back), three of ours there or three joiners: the deep-base walk as before
+	-- (2026-12-29 decision: the stay holds only while fewer than five of theirs live).
+	s.losing, s.enemiesAlive = nil, 5
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "5 against 5: home, as before")
+	s.enemiesAlive, s.respawnSoon = 4, 1
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "4 alive and 1 back soon count as five")
+	s.respawnSoon, s.enemiesAlive = 0, nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "their alive not read: as before")
+	s.enemiesAlive = 4
 	-- In their base after another end (our deaths, a buyback): the stay holds again too.
 	s.losing, s.respawnEnd, s.deepBase = nil, false, false
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "in their base, T4s down: the allies stay")
 	s.t4sDown = nil
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a T4 stands: no stay in their base (#87 item 312)")
+end)
+
+-- #87 / #327 item 62, the maintainer's decision of 2026-12-29 (Q7 / Q18: "high-ground wait: correct, don't count for
+-- human far away"). Game 314 t=2915-2954: three bots at Radiant's mid rim held on `hg-ready-hold ... far=1` for the
+-- human split-pushing another lane.
+T.test("high-ground ready read: a human far from the bots is left out, a far bot is not (game 314 t=2926)", function()
+	local R = rules()
+	-- Three bots together, the human 2500 to the side.
+	local xs, ys = { 0, 100, 200, 2600 }, { 0, 0, 0, 0 }
+	local keep, apart = R.HgReadyKeep(xs, ys, { false, false, false, true })
+	T.eq(keep[4], false, "the far human is left out")
+	T.ok(keep[1] and keep[2] and keep[3], "the bots count")
+	T.near(apart[4], 2500, 0.01, "his distance to the bots' centre")
+	keep = R.HgReadyKeep({ 0, 100, 200, 900 }, ys, { false, false, false, true })
+	T.eq(keep[4], true, "a human with the group counts")
+	keep = R.HgReadyKeep(xs, ys, { false, false, false, false })
+	T.eq(keep[4], true, "a far bot still counts (and holds the go)")
+	keep = R.HgReadyKeep({ 0, 2600 }, { 0, 0 }, { true, true })
+	T.ok(keep[1] and keep[2], "no bot in the read: everybody kept")
+	T.eq(#R.HgReadyKeep({}, {}, {}), 0, "nobody")
 end)

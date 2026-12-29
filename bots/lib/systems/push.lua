@@ -2734,6 +2734,8 @@ function Push.HgReadyRead(bot, lane, front)
 			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1] = Fu.GetHP(member), loc.x, loc.y
 		end
 	end
+	-- A human far from the bots at the front is not waited for (2026-12-29 decision, Push.HgReadyDropFarHumans).
+	Push.HgReadyDropFarHumans(bot, team, lane, front, hps, xs, ys)
 	local n, hpSum, minHp, cx, cy, far = #hps, 0, 1, 0, 0, 0
 	for i = 1, n do
 		hpSum, minHp, cx, cy = hpSum + hps[i], math.min(minHp, hps[i]), cx + xs[i], cy + ys[i]
@@ -2905,6 +2907,69 @@ end
 -- [SHy-PUSH] hg-ready-skip why=t4s-down lane= from=.
 Push.HG_READY_SKIP_LOG_SECONDS = 15
 Push.hgReadySkipLogAt = {}
+-- Push.HgReadyRead's members (alive, not an illusion, within GATHER_FRONT_RADIUS of the front, in team-slot order, as
+-- read there): a human more than PushRules.AEGIS_HG_GROUP from the bots' centre is taken out of hps, xs and ys
+-- (PushRules.HgReadyKeep; #87 / #327 item 62, the maintainer's decision of 2026-12-29: "high-ground wait: correct,
+-- don't count for human far away"). One more pass over the five slots, only on the once-per-frame read of a lane whose
+-- go is asked. Line, per team and lane once per HG_READY_SKIP_LOG_SECONDS: [SHy-PUSH] hg-ready-human-skip lane= who=
+-- n= from= (who: each human left out, hero:distance to the bots' centre; n: the members still counted).
+Push.hgReadyHumanLogAt = {}
+function Push.HgReadyDropFarHumans(bot, team, lane, front, hps, xs, ys)
+	local humans, names = {}, {}
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToLocationDistance(member, front) <= GATHER_FRONT_RADIUS
+		then
+			local okBot, isBot = pcall(IsPlayerBot, member:GetPlayerID())
+			humans[#humans + 1] = okBot and isBot == false
+			names[#names + 1] = member
+		end
+	end
+	if #humans ~= #xs then
+		return
+	end
+	local keep, apart = PushRules.HgReadyKeep(xs, ys, humans)
+	local kept, left = 0, nil
+	for i = 1, #humans do
+		if keep[i] then
+			kept = kept + 1
+			hps[kept], xs[kept], ys[kept] = hps[i], xs[i], ys[i]
+		else
+			left = left or {}
+			left[#left + 1] = string.format("%s:%.0f", ShortHeroName(names[i]), apart[i] or -1)
+		end
+	end
+	for i = #hps, kept + 1, -1 do
+		hps[i], xs[i], ys[i] = nil, nil, nil
+	end
+	if left == nil then
+		return
+	end
+	local now = DotaTime()
+	local key = team * 10 + (lane or 0)
+	local last = Push.hgReadyHumanLogAt[key]
+	if last ~= nil and now >= last and now - last < Push.HG_READY_SKIP_LOG_SECONDS then
+		return
+	end
+	Push.hgReadyHumanLogAt[key] = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s hg-ready-human-skip lane=%s who=%s n=%d from=%s",
+			now,
+			team == TEAM_DIRE and "dire" or "radiant",
+			tostring(lane),
+			table.concat(left, ","),
+			kept,
+			ShortHeroName(bot)
+		)
+	)
+end
 function Push.LogHgReadySkip(bot, lane)
 	local team = GetTeam()
 	local now = DotaTime()

@@ -851,3 +851,47 @@ T.test("push: the ordinary push's high-ground go holds while the group is hurt (
 	T.stub.time = 1514
 	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "nobody there yet")
 end)
+
+-- #87 / #327 item 62, the maintainer's decision of 2026-12-29: the ready read does not wait for a far human.
+T.test("push: the high-ground ready read leaves out a human far from the bots (game 314 t=2926)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 2926
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local front = Vector(4300, 3800, 0)
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300 + i * 100, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.8
+	end
+	-- Slot 5 is a human about 2600 to the side of the four bots, still within 3000 of the front.
+	local human = ourTeam[5] ~= bot and ourTeam[5] or ourTeam[4]
+	human._loc = Vector(7200, 3800, 0)
+	local isPlayerBot = IsPlayerBot
+	IsPlayerBot = function(pid)
+		return pid ~= human:GetPlayerID()
+	end
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local ok, err = pcall(function()
+		local read = Push.HgReadyRead(bot, 2, front)
+		T.eq(read.ok, true, "the four bots are ready: no hold for the human")
+		T.eq(read.n, 4, "the human is not counted")
+		T.eq(read.far, 0, "nobody far")
+		T.ok(printed("hg-ready-human-skip lane=2"), "the line")
+		-- The same spot as a bot: it is waited for, as before.
+		IsPlayerBot = isPlayerBot
+		T.stub.time = 2927
+		read = Push.HgReadyRead(bot, 2, front)
+		T.eq(read.ok, false, "a far bot holds the go")
+		T.eq(read.n, 5, "five counted")
+	end)
+	IsPlayerBot = isPlayerBot
+	T.ok(ok, tostring(err))
+end)

@@ -136,6 +136,34 @@ end
 -- After the ordinary push's go was refused, the hold lasts at least this many seconds (no go / hold flip as HP regens
 -- around a limit; push.lua Push.HgReadyRead).
 PushRules.HG_READY_HOLD = 5
+-- Who the ordinary push's ready read counts (push.lua Push.HgReadyRead): a human teammate more than AEGIS_HG_GROUP from
+-- the centre of the bots at the front is left out (#87 / #327 item 62, the maintainer's decision of 2026-12-29, Q7 /
+-- Q18: "high-ground wait: correct, don't count for human far away"). Game 314 t=2915-2954: three bots held at the mid
+-- rim on `hg-ready-hold ... far=1` for the human, split-pushing another lane. The bots then decide by their own numbers;
+-- a far bot still counts (and holds the go) as before. With no bot in the read everybody is kept. xs, ys: the members'
+-- coordinates, humans[i]: true for a human. Returns keep (keep[i] true: counted) and apart (each member's distance to the
+-- bots' centre, nil without bots).
+function PushRules.HgReadyKeep(xs, ys, humans)
+	local keep, apart = {}, {}
+	local bx, by, bots = 0, 0, 0
+	for i = 1, #xs do
+		keep[i] = true
+		if not humans[i] then
+			bx, by, bots = bx + xs[i], by + ys[i], bots + 1
+		end
+	end
+	if bots == 0 then
+		return keep, apart
+	end
+	bx, by = bx / bots, by / bots
+	for i = 1, #xs do
+		apart[i] = math.sqrt((xs[i] - bx) ^ 2 + (ys[i] - by) ^ 2)
+		if humans[i] and apart[i] > PushRules.AEGIS_HG_GROUP then
+			keep[i] = false
+		end
+	end
+	return keep, apart
+end
 function PushRules.IsDeadWindow(why)
 	local head = string.sub(tostring(why or ""), 1, 5)
 	return head == "dead2" or head == "dead3"
@@ -2968,7 +2996,10 @@ end
 --              few allies, or with fewer of ours alive than theirs (back soon counted), still walks home (enemy-half /
 --              tower). Game 322 t=3679-3696: Dire, 5 alive against 4 with Radiant's Ancient at 59% and both T4s down,
 --              walked out on `window-end-withdraw why=deep-base allies=3 ... alive=5/4 rax=2`, and two were pulled to farm
---              (`join-vs-home winner=home why=deep-base joiners=3`).
+--              (`join-vs-home winner=home why=deep-base joiners=3`). Only while fewer than T4S_DOWN_STAY_BELOW of theirs
+--              live, back soon counted (the maintainer, 2026-12-29: the default "the stay holds only while fewer than
+--              five of theirs live", as "when all tower down, 5v4 is okay"): against five, hg_many.lua's five-alive rule
+--              (Q24) caps the push below their high ground, so the group would stand idle in their base.
 --   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
 --   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
 --              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
@@ -2998,6 +3029,8 @@ PushRules.WINDOW_END_FIGHT_RADIUS = 1200
 -- the game 215 push approach points, not exact).
 PushRules.WINDOW_END_RESPAWN_SOON = 10
 PushRules.WINDOW_END_DEEP_RADIUS = 3500
+-- The open-Ancient stay (t4sDown above) holds only against fewer living than this: the maintainer's number (2026-12-29).
+PushRules.T4S_DOWN_STAY_BELOW = 5
 -- Enemies the allies / join stays count: alive now plus those back within WINDOW_END_RESPAWN_SOON (game 215 fix).
 function PushRules.WindowEndEnemies(s)
 	if s.enemiesAlive == nil then
@@ -3054,9 +3087,10 @@ function PushRules.WindowEndWithdraw(s)
 	local enemies = PushRules.WindowEndEnemies(s)
 	-- Deep in their base after their respawn ended the window: no allies or join stay (game 215 fix). Not with both of
 	-- their T4s down (Q49): their open Ancient is what there is to do there.
-	local deep = s.respawnEnd and s.deepBase and not s.t4sDown
+	local t4Open = s.t4sDown and enemies ~= nil and enemies < PushRules.T4S_DOWN_STAY_BELOW
+	local deep = s.respawnEnd and s.deepBase and not t4Open
 	-- In their base after any window end: nothing to wait for there (#87 item 312), unless their T4s are down (Q49).
-	local inBase = deep or (s.inBase and not s.t4sDown)
+	local inBase = deep or (s.inBase and not t4Open)
 	if
 		not s.losing
 		and not inBase
