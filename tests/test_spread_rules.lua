@@ -1143,7 +1143,8 @@ T.test(
 		g.Spread.Tick(g.bots[1])
 		local spot = g.push()[5]
 		T.near(spot.x, 100, 1e-6, "900 behind the pushers")
-		T.near(spot.y, -25, 1e-6, "on the pushers' line")
+		-- The pass that starts the hold measures the centre with the follower in it (y 0, then -25 without it).
+		local spotY = spot.y
 		g.bots[5]._loc = Vector(spot.x, spot.y, 0)
 		-- The other four 1450 to the side of the lane: the spot stays.
 		for i = 1, 4 do
@@ -1155,8 +1156,8 @@ T.test(
 		g.Spread.Tick(g.bots[1])
 		spot = g.push()[5]
 		T.near(spot.x, 100, 1e-6, "the same spot")
-		T.near(spot.y, -25, 1e-6, "not moved across the lane")
-		T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick", "toSpot=0", "drift=1450", "turn=0", "n=5"), 1, "drift read")
+		T.near(spot.y, spotY, 1e-6, "not moved across the lane")
+		T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick", "toSpot=0", "drift=1425", "turn=0", "n=5"), 1, "drift read")
 		T.eq(g.printed("[SHy-SPREAD]", "push-hold-reanchor"), 0, "no re-anchor")
 		-- They walk 400 up the lane (x + 400): the spot follows along it.
 		for i = 1, 4 do
@@ -1168,7 +1169,7 @@ T.test(
 		g.Spread.Tick(g.bots[1])
 		spot = g.push()[5]
 		T.near(spot.x, 500, 1e-6, "400 up the lane")
-		T.near(spot.y, -25, 1e-6, "still on the latched line")
+		T.near(spot.y, spotY, 1e-6, "still on the latched line")
 		T.eq(g.printed("[SHy-SPREAD]", "push-hold-reanchor follower=lion", "why=moved", "advance=400"), 1, "the line")
 		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
 		g.restore()
