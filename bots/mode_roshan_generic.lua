@@ -1089,7 +1089,10 @@ function GetDesireHelper()
 		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
 		local rec = require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules").humanOrders[GetTeam()]
 		local humanSkip = bot._roshHumanSet
-		local carry = OrderRules.Carry(rec, HumanOrders.state.danger ~= nil, function()
+		-- His X-ping, or another order of his (a Roshan one would run for this bot, so roshCall is not false), stops it.
+		local blocked = HumanOrders.state.danger ~= nil and "danger"
+			or (HumanOrders.state.order ~= nil and "other-order" or nil)
+		local carry = OrderRules.Carry(rec, blocked, function()
 			-- The commit fit and the damage the weak-group drop reads, both without him (as roshan_human_away.lua).
 			local units = {}
 			local fitOk, fitWhy, n = GroupFitAt(roshanLocation, true, humanSkip, units)

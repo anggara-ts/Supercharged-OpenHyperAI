@@ -16,12 +16,14 @@
 -- (order=carry) instead of falling back to the numbers rule, if the bots there can take Roshan by themselves: the
 -- gather's commit fit (mode_roshan_generic.lua GroupFitAt: the bots in Roshan mode within RoshanRules.COMMIT_RANGE,
 -- heroes under 45% HP left out) and the damage read (Fu.HasEnoughDPSForRoshan) on the same heroes, the ordering human
--- left out. Read by the team once a second until it says yes, then held for that order (Rules.Carry). Only a timeout
--- carries (roshan_invite_rules.lua NoteOrderGone), not an order that was cancelled, replaced or refused, and not while
--- an X-ping (danger) of the human runs.
+-- left out. Read by the team on the first think after his order ran out, then held for that order once it says yes
+-- (Rules.Carry). A no then ends the take when the numbers are against the bots (they leave the gather at once, and a
+-- later read finds them gone); the read is retried once a second only while the numbers still hold. Only a timeout
+-- carries (roshan_invite_rules.lua NoteOrderGone), not an order that was cancelled, replaced or refused; an X-ping
+-- (danger) of his or another order of his stops it, also after a yes.
 -- Log: [SHy-ROSH] t= <team> <hero> order-numbers why=<the numbers reason> src=desire|think|take
 -- order=ping|order|commit|carry (at most once per 10 s per bot); [SHy-ROSH] t= <team> <hero> order-timeout-carry go|no
--- why=fit|no-fit|dps|danger|stale power=yes|no n= tank= half= dps= need= id= ago= (on each change of the team's answer
+-- why=fit|no-fit|dps|danger|other-order|stale power=yes|no n= tank= half= dps= need= id= ago= (on each change of the team's answer
 -- for an order: at most two lines per order).
 -- Cost: one string compare when a numbers check has already failed; nothing otherwise. The carry: one table read per
 -- think while a gather that counted the ordering human runs; the fit (two loops over the five allies) at most once a
@@ -34,7 +36,8 @@ Rules.LOG_SECONDS = 10
 -- The carry lasts at most this long after his order ran out: the gather commits by its own 40 s cap (it started before
 -- the order ended), and the commit then holds the take (order=commit). A safety bound.
 Rules.CARRY_SECONDS = 45
--- A "no" is read again after this many seconds (the bots may still be walking in); a "yes" holds for the order.
+-- A "no" is read again after this many seconds (only matters while the numbers hold: otherwise the bots have left);
+-- a "yes" holds for the order unless he X-pings or gives another order.
 Rules.CARRY_RECHECK = 1
 -- team -> { id = the order id, go =, why =, at = DotaTime() of the read } (Rules.Carry).
 Rules.carries = {}
@@ -77,8 +80,9 @@ function Rules.CommitUnderOrder(thinkOrder)
 end
 
 -- Q19: does the take go on after the human's Roshan order ended? p: { timedOut = it ran out (not cancelled, replaced
--- or refused), ago = seconds since it ended, danger = an X-ping of his runs, powerOk = the bots there fit Roshan and
--- have the damage (nil: not read), powerWhy = "no-fit" | "dps" when not }. Returns go, why.
+-- or refused), ago = seconds since it ended, blocked = "danger" (an X-ping of his runs) | "other-order" (another order
+-- of his runs) | nil, powerOk = the bots there fit Roshan and have the damage (nil: not read), powerWhy = "no-fit" |
+-- "dps" when not }. Returns go, why.
 function Rules.TimeoutCarries(p)
 	if p == nil or p.timedOut ~= true then
 		return false, "not-timeout"
@@ -86,8 +90,8 @@ function Rules.TimeoutCarries(p)
 	if type(p.ago) ~= "number" or p.ago < 0 or p.ago > Rules.CARRY_SECONDS then
 		return false, "stale"
 	end
-	if p.danger then
-		return false, "danger"
+	if p.blocked then
+		return false, tostring(p.blocked)
 	end
 	if p.powerOk ~= true then
 		return false, p.powerWhy or "no-fit"
@@ -97,9 +101,9 @@ end
 
 -- The runtime read for GetDesire (Q19). Only called while this bot's gather counted the ordering human, his order no
 -- longer runs for it and it has not committed. rec: the team's last human Roshan order (roshan_invite_rules.lua
--- humanOrders[team]). danger: an X-ping of his runs. powerFn(): the bots' fit and damage without him, returns ok and
+-- humanOrders[team]). blocked: "danger" | "other-order" | nil (Rules.TimeoutCarries). powerFn(): the bots' fit and damage without him, returns ok and
 -- { why = "fit" | "no-fit" | "dps", n =, tank =, half =, dps =, need = }. log: the mode's RoshLog. Returns go.
-function Rules.Carry(rec, danger, powerFn, log)
+function Rules.Carry(rec, blocked, powerFn, log)
 	if rec == nil or rec.timedOut ~= true then
 		return false
 	end
@@ -107,18 +111,24 @@ function Rules.Carry(rec, danger, powerFn, log)
 	local ago = now - (rec.goneAt or now)
 	local d = Rules.carries[team]
 	local same = d ~= nil and d.id == rec.id
-	if same and now >= d.at and (d.go or now - d.at < Rules.CARRY_RECHECK) and ago <= Rules.CARRY_SECONDS then
+	if
+		same
+		and not blocked
+		and now >= d.at
+		and (d.go or now - d.at < Rules.CARRY_RECHECK)
+		and ago <= Rules.CARRY_SECONDS
+	then
 		return d.go
 	end
 	local powerOk, info = nil, nil
-	if not danger and ago <= Rules.CARRY_SECONDS then
+	if not blocked and ago <= Rules.CARRY_SECONDS then
 		powerOk, info = powerFn()
 	end
 	info = info or {}
 	local go, why = Rules.TimeoutCarries({
 		timedOut = true,
 		ago = ago,
-		danger = danger,
+		blocked = blocked,
 		powerOk = powerOk,
 		powerWhy = info.why,
 	})

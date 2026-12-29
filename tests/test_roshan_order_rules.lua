@@ -71,7 +71,8 @@ T.test("roshan order: a timed-out order carries the take only when the bots fit 
 	T.eq(tc(p({ powerOk = false, powerWhy = "no-fit" })), "false no-fit", "game 276's four")
 	T.eq(tc(p({ powerOk = false, powerWhy = "dps" })), "false dps", "too little damage")
 	T.eq(tc({ timedOut = true, ago = 3 }), "false no-fit", "nothing read")
-	T.eq(tc(p({ danger = true })), "false danger", "his X-ping runs")
+	T.eq(tc(p({ blocked = "danger" })), "false danger", "his X-ping runs")
+	T.eq(tc(p({ blocked = "other-order" })), "false other-order", "he gave another order (a push, a defend)")
 	T.eq(tc(p({ ago = R.CARRY_SECONDS })), "true fit", "the last second")
 	T.eq(tc(p({ ago = R.CARRY_SECONDS + 1 })), "false stale", "past the gather's cap")
 	T.eq(tc(p({ ago = -1 })), "false stale")
@@ -126,22 +127,33 @@ T.test("roshan order: the team reads the carry once a second until yes, then hol
 	T.ok(lines[2]:find("id=7 ago=1", 1, true) ~= nil, lines[2])
 	power.ok, power.why = false, "no-fit"
 	T.stub.time = 2520
-	T.eq(R.Carry(rec, false, powerFn, log), true, "a yes holds for the order (Roshan's hits would fail the fit)")
+	T.eq(R.Carry(rec, nil, powerFn, log), true, "a yes holds for the order (Roshan's hits would fail the fit)")
 	T.eq(reads, 2, "and is not read again")
+	T.eq(R.Carry(rec, "danger", powerFn, log), false, "his X-ping after the yes stops it")
+	T.ok(lines[3]:find("order-timeout-carry no why=danger", 1, true) ~= nil, lines[3])
+	T.eq(reads, 2, "no read under an X-ping")
+	T.stub.time = 2522
+	T.eq(R.Carry(rec, nil, powerFn, log), false, "read again: the bots do not fit any more")
+	T.eq(reads, 3)
+	T.eq(#lines, 3, "no change, no line")
+	power.ok, power.why = true, "fit"
+	T.stub.time = 2523.5
+	T.eq(R.Carry(rec, nil, powerFn, log), true, "they fit again (the numbers still held)")
+	T.eq(#lines, 4)
 	T.stub.time = 2501 + R.CARRY_SECONDS + 1
 	T.eq(R.Carry(rec, false, powerFn, log), false, "past the safety bound")
-	T.ok(lines[3]:find("order-timeout-carry no why=stale", 1, true) ~= nil, lines[3])
-	T.eq(reads, 2, "a stale carry reads nothing")
-	-- A new order that ran out starts its own read; his X-ping stops it without a read.
+	T.ok(lines[5]:find("order-timeout-carry no why=stale", 1, true) ~= nil, lines[5])
+	T.eq(reads, 4, "a stale carry reads nothing")
+	-- A new order that ran out starts its own read; another order of his stops it without a read.
 	T.stub.time = 2600
 	local rec2 = { id = 8, timedOut = true, goneAt = 2600 }
 	power.ok = true
-	T.eq(R.Carry(rec2, true, powerFn, log), false, "danger")
-	T.eq(reads, 2, "no read under an X-ping")
-	T.ok(lines[4]:find("order-timeout-carry no why=danger", 1, true) ~= nil, lines[4])
+	T.eq(R.Carry(rec2, "other-order", powerFn, log), false, "another order of his")
+	T.eq(reads, 4, "no read while another order runs")
+	T.ok(lines[6]:find("order-timeout-carry no why=other-order", 1, true) ~= nil, lines[6])
 	T.stub.time = 2601.5
-	T.eq(R.Carry(rec2, false, powerFn, log), true, "the X-ping ended")
-	T.eq(#lines, 5)
+	T.eq(R.Carry(rec2, nil, powerFn, log), true, "the order ended")
+	T.eq(#lines, 7)
 end)
 
 T.test("roshan order: the team notes whether its Roshan order ran out or ended early", function()
@@ -174,7 +186,7 @@ T.test("roshan order: the team notes whether its Roshan order ran out or ended e
 	local invite = T.read("bots/lib/systems/roshan_invite.lua")
 	T.ok(invite:find("Rules.NoteOrderGone(GetTeam(), DotaTime())", 1, true) ~= nil, "Watch notes the order gone")
 	local mode = T.read("bots/mode_roshan_generic.lua")
-	T.ok(mode:find("OrderRules.Carry(rec, HumanOrders.state.danger ~= nil, function()", 1, true) ~= nil, "GetDesire")
+	T.ok(mode:find("OrderRules.Carry(rec, blocked, function()", 1, true) ~= nil, "GetDesire")
 	T.ok(mode:find("DotaTime(), bot._roshCarryUntil)", 1, true) ~= nil, "Think reads the carry")
 	T.ok(mode:find('if not committed and orderCommit ~= "carry" then', 1, true) ~= nil, "no kill-window fit")
 end)
