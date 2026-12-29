@@ -1420,7 +1420,8 @@ do
 			local okBurst, backed = pcall(
 				require(GetScriptDirectory() .. "/lib/systems/lane_burst").Think,
 				bot,
-				GetLaneT1(GetTeam(), botLane)
+				GetLaneT1(GetTeam(), botLane),
+				botLane
 			)
 			if not okBurst and not bot._laneBurstErr then
 				bot._laneBurstErr = true
