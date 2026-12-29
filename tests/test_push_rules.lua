@@ -2791,8 +2791,9 @@ T.test(
 -- before the bot could walk back and finish (respawn left < walk back at its move speed + the 3 s finish bound; no
 -- flat 15 s). Game 314 t=2207: Bloodseeker walked home from Radiant's bottom barracks (-4032,-5816 at t=2200; at
 -- -4100,-4049 at t=2208, 1768 away), `advantage-start why=dead2 respawnLeft=6` turned him back
--- (`window-end-walk-stop why=window ... since=7.0`) and he died there at t=2220. Speed 335: base 290
--- (npc_dota_hero_bloodseeker.txt MovementSpeed, game data 2026-12-11) plus 45 for his boots.
+-- (`window-end-walk-stop why=window ... since=7.0`) and he died there at t=2220. Speed 335 is an assumption (the log
+-- prints none; base 290 in npc_dota_hero_bloodseeker.txt, game data 2026-12-11, and he owned boots): the case holds up
+-- to about 520 (1768 / 520 + 3 = 6.4 s, over the 6 s left).
 T.test("window end: a new window does not end a walk home when the enemy respawns first (game 314, O2)", function()
 	local R = rules()
 	local keep, back = R.RespawnBeforeBack(6, 1768, 335)
