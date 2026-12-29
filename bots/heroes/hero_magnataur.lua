@@ -473,6 +473,13 @@ function X.ConsiderSkewer()
 	if not skewerAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
+	-- #348: Skewer is ROOT_DISABLES (npc_dota_hero_magnataur.txt), and a leash blocks it too (Dream Coil: the engine
+	-- refused casts "while rooted" in the seconds after Magnus's Blink + RP + Skewer, live game 3f2b3ab, t=2154-2160).
+	local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+	if blockedWhy ~= nil then
+		Fu.LogLeashSkip(bot, "magnataur_skewer", blockedWhy)
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
 	local skewerRange = skewerAbility:GetSpecialValueInt("range")
 	local castPoint = skewerAbility:GetCastPoint()
 	local speed = skewerAbility:GetSpecialValueInt("skewer_speed")
@@ -824,6 +831,12 @@ function HasBlink()
 		end
 	end
 	if foundBlink ~= nil and foundBlink:IsFullyCastable() then
+		-- #348: no Blink combo while rooted or leashed (Blink is ROOT_DISABLES, items.txt).
+		local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+		if blockedWhy ~= nil then
+			Fu.LogLeashSkip(bot, foundBlink:GetName(), blockedWhy)
+			return false
+		end
 		blinkItem = foundBlink
 		return true
 	end
