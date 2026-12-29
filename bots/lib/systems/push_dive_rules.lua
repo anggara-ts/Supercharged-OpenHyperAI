@@ -1,0 +1,192 @@
+-- Pure rules (no bot API) for two push decisions of the maintainer (2026-12-29, game 314 live notes; #12, #333).
+-- The bot API side is bots/lib/systems/push_dive.lua; tests: tests/test_push_dive_rules.lua.
+--
+-- 1. No dive into five unseen enemies (game 314 13:22-13:57). Radiant's strength push (`strength-push why=lead
+--    alive=5/5 targetSeen=false`, t=802) and the group-join (`why=ahead+outer`, 0.75) took all five to Dire's mid T1
+--    with 0-1 of their creeps at it. The Dire defenders had teleported in and stood 1300-1400 behind the tower in the
+--    fog (`tp-land why=defend tower=t1` t=814-816; [SHy-STUCK] at=1743,1738 / 1885,1625 / 1780,1905 t=824-828). The
+--    finish hold dropped only once they were seen (`finish-drop why=outdamaged enemies=3` t=830), and Sniper (joined at
+--    hp=0.49), Magnus and Invoker died at t=834-837 for no kill. Decision: "a push gives up a dive into a team with all
+--    five enemies alive and none in sight; a bot under about 60% HP skips such a dive".
+--    - FogFive: every enemy hero alive (alive == total, total 5 or more), none of them seen within FOG_NEAR_RADIUS of the
+--      tower in the last FOG_SEEN_SECONDS, and none seen farther than FOG_AWAY_RADIUS from it in the last
+--      FOG_AWAY_SECONDS (a hero seen far away is not at the tower: then not all five can be there; the same "far"
+--      read as push.lua's HeroCoveredByTower responders). FOG_MAX_SEEN_NEAR is the decided "none" (0).
+--    - Dive: the bot within the tower's attack range + DIVE_MARGIN, with DIVE_MAX_CREEPS or fewer of our lane creeps
+--      in the tower's range (no wave to take its shots; a push behind a creep wave is not a dive), and not in a finish
+--      hold (push.lua FinishHoldDesire: a tower that falls in its window, with its own outdamaged exit).
+--    - The give-up holds GIVE_UP_SECONDS for the whole team on that lane (push desire at most PUSH_CAP), and ends a
+--      strength window on that lane (strength-end why=fog-dive).
+--    - HurtSkip: a bot under HURT_HP whose push desire is a real push (JOIN_DESIRE or more: a strength floor, a
+--      group-join) does not push a lane whose tower reads FogFive.
+-- 2. A pushing bot chases a lone hurt enemy it kills first (game 314 37:26-37:40). Radiant had five alive against
+--    three; Invoker's Cold Snap took 1516 HP off the maintainer's Life Stealer (`snap act=end ... hpLost=1516` t=2248)
+--    within 700-930 of Invoker and nobody went after him: all five stayed in push_tower_bot at 0.99 and hit creeps
+--    (push.lua's hero step comes after its creep steps). Decision: "a pushing bot breaks off to chase a lone hurt enemy
+--    it would kill faster than he can kill it (reuse the existing kill estimates)".
+--    - ChaseStart: the target visible within CHASE_RANGE, at CHASE_HURT_HP or less, no other enemy hero seen within
+--      CHASE_LONE_RADIUS of him, not covered by an enemy tower (PushRules.CoveringTower), our HP CHASE_MIN_HP or more,
+--      and toKill (our heroes within 1200: their 3 s estimates on him, spells counted once, then attacks,
+--      DuelRules.ToKill, plus the walk into attack range) at most CHASE_START_MARGIN x toDie (his 3 s estimate on this
+--      bot as a rate) and at most CHASE_MAX_KILL seconds.
+--    - ChaseKeep: a looser read while it runs (CHASE_KEEP_MARGIN, CHASE_KEEP_MAX_KILL, CHASE_KEEP_RANGE), so a small
+--      swing does not end it; it ends on the kill, our HP under CHASE_END_HP, backup, a tower, out of sight, or
+--      CHASE_MAX_SECONDS. CHASE_COOLDOWN seconds pass before the next start.
+-- Every number here is a choice, not game data, except the tower's attack range (GameValues.Tower[tier].AttackRange,
+-- scripts/npc/npc_units.txt: 700 for every tier), which push_dive.lua reads.
+local PushDiveRules = {}
+
+PushDiveRules.FOG_SEEN_SECONDS = 3
+PushDiveRules.FOG_NEAR_RADIUS = 2000
+PushDiveRules.FOG_AWAY_SECONDS = 5
+PushDiveRules.FOG_AWAY_RADIUS = 3000
+PushDiveRules.FOG_MAX_SEEN_NEAR = 0
+PushDiveRules.DIVE_MARGIN = 400
+PushDiveRules.DIVE_MAX_CREEPS = 2
+PushDiveRules.GIVE_UP_SECONDS = 15
+PushDiveRules.PUSH_CAP = 0.25
+PushDiveRules.HURT_HP = 0.6
+PushDiveRules.JOIN_DESIRE = 0.5
+
+PushDiveRules.CHASE_RANGE = 1400
+PushDiveRules.CHASE_LONE_RADIUS = 1200
+PushDiveRules.CHASE_HURT_HP = 0.6
+PushDiveRules.CHASE_MIN_HP = 0.4
+PushDiveRules.CHASE_START_MARGIN = 0.7
+PushDiveRules.CHASE_MAX_KILL = 6
+PushDiveRules.CHASE_KEEP_MARGIN = 1.0
+PushDiveRules.CHASE_KEEP_MAX_KILL = 8
+PushDiveRules.CHASE_KEEP_RANGE = 1800
+PushDiveRules.CHASE_END_HP = 0.3
+PushDiveRules.CHASE_MAX_SECONDS = 10
+PushDiveRules.CHASE_COOLDOWN = 4
+
+-- seen: { { ago =, dist = }, ... } for the alive enemy heroes (ago: seconds since seen, nil: never; dist: from the
+-- tower to where he was last seen). Returns seenNear, away.
+function PushDiveRules.FogCounts(seen)
+	local near, away = 0, 0
+	for _, s in ipairs(seen or {}) do
+		if s.ago ~= nil and s.dist ~= nil then
+			if s.ago <= PushDiveRules.FOG_SEEN_SECONDS and s.dist <= PushDiveRules.FOG_NEAR_RADIUS then
+				near = near + 1
+			elseif s.ago <= PushDiveRules.FOG_AWAY_SECONDS and s.dist > PushDiveRules.FOG_AWAY_RADIUS then
+				away = away + 1
+			end
+		end
+	end
+	return near, away
+end
+
+-- r = { alive =, total =, seenNear =, away = }. Returns fogFive, why ("fog-five" | "dead" | "seen" | "away").
+function PushDiveRules.FogFive(r)
+	local total = r.total or 0
+	if total < 5 or (r.alive or 0) < total then
+		return false, "dead"
+	end
+	if (r.seenNear or 0) > PushDiveRules.FOG_MAX_SEEN_NEAR then
+		return false, "seen"
+	end
+	if (r.away or 0) > 0 then
+		return false, "away"
+	end
+	return true, "fog-five"
+end
+
+-- d = { dist =, range =, creeps =, finishing = }: the bot's distance to the tower, the tower's attack range, our lane
+-- creeps in its range, the bot in a finish hold. Returns dive, why ("dive" | "far" | "creeps" | "finishing").
+function PushDiveRules.Dive(d)
+	if d.finishing then
+		return false, "finishing"
+	end
+	if (d.dist or math.huge) > (d.range or 700) + PushDiveRules.DIVE_MARGIN then
+		return false, "far"
+	end
+	if (d.creeps or 0) > PushDiveRules.DIVE_MAX_CREEPS then
+		return false, "creeps"
+	end
+	return true, "dive"
+end
+
+-- A bot skips a push of this lane: under HURT_HP, its desire a real push (JOIN_DESIRE or more), the lane's tower
+-- FogFive.
+function PushDiveRules.HurtSkip(hp, desire, fogFive)
+	return fogFive == true and (hp or 1) < PushDiveRules.HURT_HP and (desire or 0) >= PushDiveRules.JOIN_DESIRE
+end
+
+-- The push desire under a give-up: at most PUSH_CAP.
+function PushDiveRules.Cap(desire)
+	if type(desire) ~= "number" then
+		return desire
+	end
+	return math.min(desire, PushDiveRules.PUSH_CAP)
+end
+
+-- The walk into attack range, in seconds (speed at least 100).
+function PushDiveRules.Travel(dist, attackRange, speed)
+	return math.max(0, (dist or 0) - (attackRange or 0)) / math.max(100, speed or 0)
+end
+
+-- s = { hp =, targetHp =, others =, covered =, toKill =, toDie =, dist = }. Returns start, why ("go" | "low" | "healthy"
+-- | "others" | "tower" | "far" | "slow" | "loses").
+function PushDiveRules.ChaseStart(s)
+	if (s.hp or 0) < PushDiveRules.CHASE_MIN_HP then
+		return false, "low"
+	end
+	if (s.targetHp or 1) > PushDiveRules.CHASE_HURT_HP then
+		return false, "healthy"
+	end
+	if (s.dist or math.huge) > PushDiveRules.CHASE_RANGE then
+		return false, "far"
+	end
+	if (s.others or 0) > 0 then
+		return false, "others"
+	end
+	if s.covered then
+		return false, "tower"
+	end
+	local toKill, toDie = s.toKill or math.huge, s.toDie or math.huge
+	if toKill > PushDiveRules.CHASE_MAX_KILL then
+		return false, "slow"
+	end
+	if toKill > toDie * PushDiveRules.CHASE_START_MARGIN then
+		return false, "loses"
+	end
+	return true, "go"
+end
+
+-- s = { alive =, seen =, hp =, others =, covered =, toKill =, toDie =, dist =, lasted = }. Returns keep, why ("keep"
+-- | "kill" | "unseen" | "low" | "others" | "tower" | "far" | "time" | "slow" | "loses"). alive false: the target
+-- died (why=kill).
+function PushDiveRules.ChaseKeep(s)
+	if s.alive == false then
+		return false, "kill"
+	end
+	if s.seen == false then
+		return false, "unseen"
+	end
+	if (s.hp or 0) < PushDiveRules.CHASE_END_HP then
+		return false, "low"
+	end
+	if (s.others or 0) > 0 then
+		return false, "others"
+	end
+	if s.covered then
+		return false, "tower"
+	end
+	if (s.dist or math.huge) > PushDiveRules.CHASE_KEEP_RANGE then
+		return false, "far"
+	end
+	if (s.lasted or 0) > PushDiveRules.CHASE_MAX_SECONDS then
+		return false, "time"
+	end
+	local toKill, toDie = s.toKill or math.huge, s.toDie or math.huge
+	if toKill > PushDiveRules.CHASE_KEEP_MAX_KILL then
+		return false, "slow"
+	end
+	if toKill > toDie * PushDiveRules.CHASE_KEEP_MARGIN then
+		return false, "loses"
+	end
+	return true, "keep"
+end
+
+return PushDiveRules
