@@ -9975,13 +9975,12 @@ function Push.RespawnWalkRead(bot, state, adv, now)
 	local keep, back = PushRules.RespawnBeforeBack(left, dist, speed)
 	return { keep = keep, left = left, back = back, dist = dist, speed = speed }
 end
--- The lines of O2, each once per window end per bot: [SHy-PUSH] window-end-respawn-walk (the hold the read made) and
--- window-end-respawn-sticky (the first later hold the read alone would not make: an enemy back, the next one's timer
--- longer; PushRules.RespawnWalkKeep), both respawnLeft= back= finish= short= walk= dist= speed= goal=. back: seconds to
--- walk back to where the walk began (dist at speed); finish: PushRules.RAX_FINISH_SECONDS; short: back + finish -
--- respawnLeft (above 0: no time to come back; on the sticky line it may be below 0); walk: seconds the walk had run;
--- goal: the walk's own why; respawnLeft=-1: no enemy dead. The sticky line has its own name so the walk line's short>=0
--- check stays true.
+-- The line of O2: [SHy-PUSH] window-end-respawn-walk respawnLeft= back= finish= short= walk= dist= speed= goal= sticky=
+-- back: seconds to walk back to where the walk began (dist at speed); finish: PushRules.RAX_FINISH_SECONDS; short: back
+-- + finish - respawnLeft (above 0: no time to come back); walk: seconds the walk had run; goal: the walk's own why;
+-- sticky: no on the hold the read made, yes on the first later hold the read alone would not make (an enemy back, the
+-- next one's timer longer; PushRules.RespawnWalkKeep); respawnLeft=-1: no enemy dead. Each kind once per window end per
+-- bot.
 function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
 	if heldBy ~= "respawn-walk" or Fu.IsMeepoClone(bot) then
 		return
@@ -9994,13 +9993,10 @@ function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
 	state[key] = adv.windowEndAt
 	local left = read ~= nil and read.left or -1
 	local back = read ~= nil and read.back or 0
-	local line = sticky
-			and "[SHy-PUSH] t=%.0f %s window-end-respawn-sticky respawnLeft=%.1f back=%.1f finish=%d short=%.1f walk=%.1f dist=%d speed=%d goal=%s"
-		or "[SHy-PUSH] t=%.0f %s window-end-respawn-walk respawnLeft=%.1f back=%.1f finish=%d short=%.1f walk=%.1f dist=%d speed=%d goal=%s"
 	pcall(
 		print,
 		string.format(
-			line,
+			"[SHy-PUSH] t=%.0f %s window-end-respawn-walk respawnLeft=%.1f back=%.1f finish=%d short=%.1f walk=%.1f dist=%d speed=%d goal=%s sticky=%s",
 			now,
 			ShortHeroName(bot),
 			left,
@@ -10010,7 +10006,8 @@ function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
 			now - (changedAt or now),
 			math.floor(read ~= nil and read.dist or 0),
 			math.floor(read ~= nil and read.speed or 0),
-			tostring(why)
+			tostring(why),
+			sticky and "yes" or "no"
 		)
 	)
 end
