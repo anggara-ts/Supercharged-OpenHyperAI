@@ -280,13 +280,16 @@ local function RoshanGather(pit, callAge, ackSet)
 	end
 	return grouped, pending, required, declined, coming
 end
+-- 4 early, 3 mid, 2 late game; late with every enemy alive, their living number up to 4 (RoshanTakeRules.GatherMinimum,
+-- #404 Q42). One value only (callers pass it as a last argument). Fu.GetNumOfAliveHeroes is cached for the frame.
 local function GatherMinimum()
-	if Fu.IsLateGame() then
-		return 2
-	elseif Fu.IsMidGame() then
-		return 3
-	end
-	return 4
+	return (
+		require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules").GatherMinimum(
+			Fu.IsLateGame() and "late" or (Fu.IsMidGame() and "mid" or "early"),
+			Fu.GetNumOfAliveHeroes(true),
+			#(GetTeamPlayers(GetOpposingTeam()) or {})
+		)
+	)
 end
 -- A teammate is on the call. That is what pulls the rest of the team. Any distance: it used
 -- to count only allies within 2800 of the rally, so heroes further out never joined and the
@@ -432,6 +435,29 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 	-- Contested pit: enemies already there in force.
 	if enemiesInPit >= 2 and enemiesInPit >= math.max(1, alliesInPit) then
 		return false, string.format("contested(%d)", enemiesInPit)
+	end
+	-- A committed take goes on while 3+ of ours stand within the gather's 2100 ring and no enemy hero is seen at the pit
+	-- (RoshanTakeRules.CommitGroupHolds, #404 Q41; game 314 t=2495: Dire committed 4/4 at the rally, 1316-1687 from the
+	-- pit, and dropped `even(4v5)` the same second). The ring is counted only while this bot is committed.
+	if bot._roshCommitUntil ~= nil and DotaTime() < bot._roshCommitUntil and enemiesInPit == 0 then
+		local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+		local group = #(Fu.GetAlliesNearLoc(roshanLocation, TakeRules.COMMIT_HOLD_RING) or {})
+		if TakeRules.CommitGroupHolds(true, group, enemiesInPit) then
+			if DotaTime() >= (bot._roshCommitHoldLogAt or -999) then
+				bot._roshCommitHoldLogAt = DotaTime() + 5
+				RoshLog(
+					"commit-hold group=%d inPit=%d foes=%d alive=%dv%d finishing=%s roshHp=%.2f",
+					group,
+					alliesInPit,
+					enemiesInPit,
+					alliesAlive,
+					enemiesAlive,
+					tostring(finishing == true),
+					roshRatioNow or -1
+				)
+			end
+			return true, "ok-committed"
+		end
 	end
 	if finishing then
 		-- Finish only if we already own the pit / have numbers.
@@ -1026,6 +1052,11 @@ function GetDesireHelper()
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
 	end
+	-- A committed group holding a clear pit (ok-committed, #404 Q41) is not dropped as outnumbered either: game 314's take
+	-- was 4v5. contestingEnemies is read only by the check below.
+	if takeWhy == "ok-committed" then
+		contestingEnemies = math.min(contestingEnemies, alliesAlive)
+	end
 	if alliesAlive < contestingEnemies then
 		return Ret(BOT_ACTION_DESIRE_NONE, "outnumbered")
 	end
@@ -1570,6 +1601,27 @@ function Think()
 	if aegisFirstNow then
 		minimum = math.max(minimum, math.min(4, math.max(required, 1)))
 		minimumCap = minimum
+	end
+	-- Late game with every enemy alive (RoshanTakeRules.GatherMinimum, #404 Q42; game 131: every 2-man late take was
+	-- contested): their living number, up to 4, and the 40s cap waits for it too, as Aegis first does. One line a gather.
+	do
+		local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+		if Fu.IsLateGame() and minimum > TakeRules.LATE_MIN and GatherMinimum() > TakeRules.LATE_MIN then
+			minimumCap = math.max(minimumCap, minimum)
+			if bot._roshMinLogKey ~= bot._roshGatherAt then
+				bot._roshMinLogKey = bot._roshGatherAt
+				RoshLog(
+					"gather-min min=%d cap=%d why=all-alive enemies=%d/%d required=%d grouped=%d aegisFirst=%s",
+					minimum,
+					minimumCap,
+					Fu.GetNumOfAliveHeroes(true),
+					#(GetTeamPlayers(GetOpposingTeam()) or {}),
+					required,
+					grouped,
+					tostring(aegisFirstNow == true)
+				)
+			end
+		end
 	end
 	local full = required > 0 and grouped >= required
 	-- A team-mate's commit pulls this bot in too (#404, game 131 28:35): [SHy-ROSH] commit by=team.
