@@ -6225,6 +6225,9 @@ function Push.CoveringTower(bot, enemyHero)
 	end
 	return nil
 end
+-- How long a bot keeps its read of the ready enemy disables for the behind-tower survive estimate (#325; the lane burst
+-- check keeps its own for 0.5 s, lane_burst.lua CHAIN_GAP).
+Push.SURVIVE_DISABLE_GAP = 0.5
 local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 	-- Every enemy tower in reach of the target or the walk, not only the nearest one; an invulnerable T4 counts (game
 	-- 122 fix: Fu.IsValidBuilding refused it, so a chase under the T4s returned here with no line).
@@ -6243,7 +6246,8 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		return false
 	end
 	-- Enemies who can respond: alive and not seen (in the last 5s) more than 3000 from the target.
-	local responders = 0
+	-- The same read keeps those seen in the last SURVIVE_SEEN_SECS (#325: the survive estimate below counts them).
+	local responders, recent = 0, {}
 	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam())) do
 		if IsHeroAlive(pid) then
 			local info = GetHeroLastSeenInfo(pid)
@@ -6253,6 +6257,9 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 				and GetUnitToLocationDistance(enemyHero, seen.location) > 3000
 			if not far then
 				responders = responders + 1
+			end
+			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 99) <= PushRules.SURVIVE_SEEN_SECS then
+				recent[#recent + 1] = { pid = pid, location = seen.location }
 			end
 		end
 	end
@@ -6276,19 +6283,57 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 	end)
 	-- Plus the enemy heroes seen within 1200 of the target, the target included (game 099 16:20: survive 5.5-8.3
 	-- counted the tower only, against four defenders; three chasers died). Their own 3s estimate on this bot.
-	local heroDps = 0
-	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(targetLoc, 1200) or {}) do
+	local estimates, visible, inSight = {}, {}, {}
+	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(targetLoc, PushRules.SURVIVE_RADIUS) or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local okHero, estimate = pcall(function()
-				return enemy:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL)
+				return enemy:GetEstimatedDamageToTarget(true, bot, PushRules.SURVIVE_WINDOW, DAMAGE_TYPE_ALL)
 			end)
-			if okHero and type(estimate) == "number" and estimate > 0 then
-				heroDps = heroDps + estimate / 3
-			end
+			estimates[#estimates + 1] = okHero and type(estimate) == "number" and estimate or 0
+			visible[#visible + 1] = enemy
+			inSight[enemy:GetPlayerID()] = true
 		end
 	end
-	local towerPart = okTower and type(towerDps) == "number" and towerDps or 150
-	local surviveTime = bot:GetHealth() / math.max(1, towerPart + heroDps)
+	-- #325 (D4): the enemies seen in the last SURVIVE_SEEN_SECS within SURVIVE_RADIUS of the target or this bot that
+	-- the list above left out (in the fog now, or beside the bot but away from the target).
+	local seenNear = 0
+	for _, entry in ipairs(recent) do
+		if
+			not inSight[entry.pid]
+			and (
+				GetUnitToLocationDistance(enemyHero, entry.location) <= PushRules.SURVIVE_RADIUS
+				or GetUnitToLocationDistance(bot, entry.location) <= PushRules.SURVIVE_RADIUS
+			)
+		then
+			seenNear = seenNear + 1
+		end
+	end
+	-- Their ready disables that reach this bot (lane_burst.lua ReadyDisables: six ability slots per hero), kept per
+	-- bot for SURVIVE_DISABLE_GAP s: this check runs for each enemy hero of the push's hit-hero read.
+	local now = DotaTime()
+	local disableRead = bot._pushSurviveDisables
+	if disableRead == nil or now - disableRead.at >= Push.SURVIVE_DISABLE_GAP or now < disableRead.at then
+		local okRead, list = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/lane_burst").ReadyDisables(bot, visible)
+		end)
+		disableRead = { at = now, list = okRead and type(list) == "table" and list or {} }
+		bot._pushSurviveDisables = disableRead
+	end
+	local towerPart = okTower and type(towerDps) == "number" and towerDps or PushRules.SURVIVE_TOWER_DPS
+	local hp = bot:GetHealth()
+	local visibleSum = 0
+	for _, estimate in ipairs(estimates) do
+		visibleSum = visibleSum + math.max(0, estimate)
+	end
+	-- The old figure (the visible heroes only, no disables), printed beside the new one.
+	local surviveOld = hp / math.max(1, towerPart + visibleSum / PushRules.SURVIVE_WINDOW)
+	local surviveTime, heroDps, disableSecs, fill = PushRules.SurviveTime({
+		hp = hp,
+		towerDps = towerPart,
+		estimates = estimates,
+		seenNear = seenNear,
+		disables = disableRead.list,
+	})
 	local adv = advantageByTeam[GetTeam()]
 	local towerTarget = tower:GetAttackTarget()
 	local creepsTanking = false
@@ -6324,7 +6369,7 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s hit-hero-take why=%s target=%s responders=%d chasers=%d kill=%.1f survive=%.1f heroDps=%d towerDps=%d path=%d",
+				"[SHy-PUSH] t=%.0f %s hit-hero-take why=%s target=%s responders=%d chasers=%d kill=%.1f survive=%.1f heroDps=%d towerDps=%d path=%d surviveOld=%.1f vis=%d seenNear=%d fill=%d disable=%.1f hp=%d",
 				DotaTime(),
 				ShortHeroName(bot),
 				why,
@@ -6335,7 +6380,13 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 				surviveTime,
 				math.floor(heroDps),
 				math.floor(towerPart),
-				math.floor(pathToTower)
+				math.floor(pathToTower),
+				surviveOld,
+				#estimates,
+				seenNear,
+				math.floor(fill),
+				disableSecs,
+				math.floor(hp)
 			)
 		)
 	end
@@ -6344,7 +6395,7 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s hit-hero-skip why=%s target=%s tower=%s lane=%s targetToTower=%d botToTower=%d botToTarget=%d towerHp=%.2f path=%d responders=%d chasers=%d kill=%.1f survive=%.1f heroDps=%d towerDps=%d",
+				"[SHy-PUSH] t=%.0f %s hit-hero-skip why=%s target=%s tower=%s lane=%s targetToTower=%d botToTower=%d botToTarget=%d towerHp=%.2f path=%d responders=%d chasers=%d kill=%.1f survive=%.1f heroDps=%d towerDps=%d surviveOld=%.1f vis=%d seenNear=%d fill=%d disable=%.1f hp=%d",
 				DotaTime(),
 				ShortHeroName(bot),
 				why,
@@ -6361,7 +6412,13 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 				killTime,
 				surviveTime,
 				math.floor(heroDps),
-				math.floor(towerPart)
+				math.floor(towerPart),
+				surviveOld,
+				#estimates,
+				seenNear,
+				math.floor(fill),
+				disableSecs,
+				math.floor(hp)
 			)
 		)
 	end

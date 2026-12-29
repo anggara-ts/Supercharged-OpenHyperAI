@@ -91,15 +91,12 @@ local function readyDisableSecs(enemy, ability, dist)
 	return value
 end
 
--- The chain seconds for the heroes in list (Rules.ChainSecs), read at most every CHAIN_GAP.
-local function chainSecs(bot, list, now)
-	local cache = bot._burstChain
-	if cache ~= nil and now - cache.at < CHAIN_GAP then
-		return cache.secs
-	end
+-- The ready disables of the visible enemy heroes in units (handles) that reach the bot (readyDisableSecs):
+-- { { hero = <player ID>, secs = <duration> }, ... }. Six ability slots per hero; no cache here (the callers keep one).
+-- Also read by push.lua's behind-tower survive estimate (#325, PushRules.SurviveTime).
+function X.ReadyDisables(bot, units)
 	local ready = {}
-	for _, entry in ipairs(list) do
-		local enemy = entry.unit
+	for _, enemy in ipairs(units or {}) do
 		local dist = GetUnitToUnitDistance(bot, enemy)
 		for slot = 0, ABILITY_SLOTS - 1 do
 			local okAbility, ability = pcall(function()
@@ -113,6 +110,20 @@ local function chainSecs(bot, list, now)
 			end
 		end
 	end
+	return ready
+end
+
+-- The chain seconds for the heroes in list (Rules.ChainSecs), read at most every CHAIN_GAP.
+local function chainSecs(bot, list, now)
+	local cache = bot._burstChain
+	if cache ~= nil and now - cache.at < CHAIN_GAP then
+		return cache.secs
+	end
+	local units = {}
+	for _, entry in ipairs(list) do
+		units[#units + 1] = entry.unit
+	end
+	local ready = X.ReadyDisables(bot, units)
 	local secs = Rules.ChainSecs(ready)
 	bot._burstChain = { at = now, secs = secs }
 	return secs
