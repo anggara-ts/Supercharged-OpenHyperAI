@@ -2781,33 +2781,6 @@ function Push.HgReadyRead(bot, lane, front)
 	Push.hgReadyByTeam[team][lane] = read
 	return read
 end
--- Both of their T4s down (#87 / #327, the maintainer's decision of 2026-12-29, Q49): the ordinary push's high-ground
--- go does not wait for a ready group (Push.HgReadyRead is not read). Game 322 t=3690: Dire, 5 alive against 4 with
--- Radiant's Ancient open at 59%, read `hg-ready-hold why=hg-not-ready lane=2 n=4 far=1` and capped all five at 0.15;
--- the hold gathers for the fight at the T4s, which are gone. Line, per team and lane once per HG_READY_SKIP_LOG_SECONDS:
--- [SHy-PUSH] hg-ready-skip why=t4s-down lane= from=.
-Push.HG_READY_SKIP_LOG_SECONDS = 15
-Push.hgReadySkipLogAt = {}
-function Push.LogHgReadySkip(bot, lane)
-	local team = GetTeam()
-	local now = DotaTime()
-	local key = team * 10 + (lane or 0)
-	local last = Push.hgReadySkipLogAt[key]
-	if last ~= nil and now >= last and now - last < Push.HG_READY_SKIP_LOG_SECONDS then
-		return
-	end
-	Push.hgReadySkipLogAt[key] = now
-	pcall(
-		print,
-		string.format(
-			"[SHy-PUSH] t=%.0f %s hg-ready-skip why=t4s-down lane=%s from=%s",
-			now,
-			team == TEAM_DIRE and "dire" or "radiant",
-			tostring(lane),
-			ShortHeroName(bot)
-		)
-	)
-end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
 	local active = bot._hgGatherActive
@@ -2924,6 +2897,33 @@ local function ReadHgGather(bot, lane, s)
 		end
 	end
 	return mode
+end
+-- Both of their T4s down (#87 / #327, the maintainer's decision of 2026-12-29, Q49): the ordinary push's high-ground
+-- go does not wait for a ready group (Push.HgReadyRead is not read). Game 322 t=3690: Dire, 5 alive against 4 with
+-- Radiant's Ancient open at 59%, read `hg-ready-hold why=hg-not-ready lane=2 n=4 far=1` and capped all five at 0.15;
+-- the hold gathers for the fight at the T4s, which are gone. Line, per team and lane once per HG_READY_SKIP_LOG_SECONDS:
+-- [SHy-PUSH] hg-ready-skip why=t4s-down lane= from=.
+Push.HG_READY_SKIP_LOG_SECONDS = 15
+Push.hgReadySkipLogAt = {}
+function Push.LogHgReadySkip(bot, lane)
+	local team = GetTeam()
+	local now = DotaTime()
+	local key = team * 10 + (lane or 0)
+	local last = Push.hgReadySkipLogAt[key]
+	if last ~= nil and now >= last and now - last < Push.HG_READY_SKIP_LOG_SECONDS then
+		return
+	end
+	Push.hgReadySkipLogAt[key] = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s hg-ready-skip why=t4s-down lane=%s from=%s",
+			now,
+			team == TEAM_DIRE and "dire" or "radiant",
+			tostring(lane),
+			ShortHeroName(bot)
+		)
+	)
 end
 function refreshThreatState(team)
 	local gameTime = GameTime()
