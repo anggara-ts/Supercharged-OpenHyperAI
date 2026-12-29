@@ -10075,8 +10075,14 @@ function Push.WindowEndNoReturnTick(bot, state, adv, now, prev, withdraw, why, r
 	end
 	local armed = false
 	if guard == nil and PushRules.WindowEndNoReturnArms(prev ~= nil and prev.active, withdraw, why) then
-		local lane = state.walkLaneEnd == adv.windowEndAt and state.walkLane
-			or PushRules.WindowEndLane(bot._pushThinkLane, bot._pushThinkAt, adv.windowEndAt)
+		-- The lane stamped when the walk began (a walk can outlive its window end, held through a short new window);
+		-- with no walk running (safe at the end already), the push lane before this end.
+		local lane = nil
+		if prev ~= nil and prev.active then
+			lane = state.walkLane
+		else
+			lane = PushRules.WindowEndLane(bot._pushThinkLane, bot._pushThinkAt, adv.windowEndAt)
+		end
 		guard = { endAt = adv.windowEndAt, lane = lane, by = why, at = now }
 		state.noReturn = guard
 		armed = true
@@ -10350,7 +10356,6 @@ function Push.WindowEndWithdrawTick(bot)
 	if withdraw and (prev == nil or not prev.active) then
 		state.walkFrom = bot:GetLocation()
 		state.walkLane = PushRules.WindowEndLane(bot._pushThinkLane, bot._pushThinkAt, adv.windowEndAt)
-		state.walkLaneEnd = adv.windowEndAt
 	end
 	Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt, withdraw, why, raxRead)
 	Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, respawnRead)
@@ -10370,7 +10375,7 @@ function Push.WindowEndWithdrawTick(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-end-safe-wait why=unaccounted unaccounted=%d need=%d walk=%s dist=%d anc=%d since=%.0f end=%s",
+				"[SHy-PUSH] t=%.0f %s window-end-unseen-wait why=unaccounted unaccounted=%d need=%d walk=%s dist=%d anc=%d since=%.0f end=%s",
 				now,
 				ShortHeroName(bot),
 				state.unaccounted or -1,
