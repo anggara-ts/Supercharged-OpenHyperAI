@@ -1410,10 +1410,88 @@ local function CreepLowDesire(byRoshan)
 	end
 	return 0.98
 end
+-- The Ancient stay's hurt latch (#140, RetreatRules.AncientStay): bot._ancientStayHurt is set in GetDesireHelper when a
+-- hurt bot is let out of the stay, and ends here when it is healed (LastStandRules.Hurt says fit again) or dead.
+-- Per think while it is set: one HP read and one fountain-buff read; nothing while it is not.
+-- Lines (once per latch, a new start at most every 5 s):
+--   [SHy-RETREAT] ancient-stay-hurt was=<243|246|0: the tag it gave before #140> hp= desire= line= (retreat's answer
+--     on that think) allies= enemies= (alive) ancDist= fountainDist= units= (the enemy score near the Ancient) mode=
+--   [SHy-RETREAT] ancient-stay-healed / ancient-stay-died hp= secs= fountain=<1: it stood in the fountain on the way>
+--     maxDesire= (retreat's highest answer meanwhile)
+-- Deaths so far (GetHeroDeaths), or nil: a death the dead-think check missed still ends the latch as died.
+function Retreat.HeroDeaths()
+	local ok, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	return ok and deaths or nil
+end
+function Retreat.AncientStayEnd(now, died)
+	local stay = bot._ancientStayHurt
+	bot._ancientStayHurt = nil
+	if stay == nil or not stay.logged then
+		return
+	end
+	if not died and stay.deaths ~= nil then
+		local deathsNow = Retreat.HeroDeaths()
+		died = deathsNow ~= nil and deathsNow > stay.deaths
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s %s hp=%.2f secs=%.0f fountain=%d maxDesire=%.2f",
+			now,
+			HeroName(),
+			died and "ancient-stay-died" or "ancient-stay-healed",
+			died and 0 or Fu.GetHP(bot),
+			now - stay.at,
+			stay.fountain and 1 or 0,
+			stay.maxDesire or 0
+		)
+	)
+end
+function Retreat.AncientStayAfter(now, desire)
+	local stay = bot._ancientStayHurt
+	if stay == nil then
+		return
+	end
+	local hp = Fu.GetHP(bot)
+	if not Retreat.LastStandRules.Hurt(true, hp) then
+		Retreat.AncientStayEnd(now, false)
+		return
+	end
+	stay.maxDesire = math.max(stay.maxDesire or 0, desire)
+	if not stay.fountain and bot:HasModifier("modifier_fountain_aura_buff") then
+		stay.fountain = true
+	end
+	if stay.pending then
+		stay.pending = nil
+		stay.logged = true
+		bot._ancientStayLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s ancient-stay-hurt was=%d hp=%.2f desire=%.2f line=%d allies=%d enemies=%d ancDist=%d fountainDist=%d units=%.1f mode=%d",
+				now,
+				HeroName(),
+				stay.was or 0,
+				stay.hp or hp,
+				desire,
+				retreatLine,
+				stay.allies or 0,
+				stay.enemies or 0,
+				math.floor(stay.ancientDist or 0),
+				math.floor(bot:DistanceFromFountain()),
+				stay.units or 0,
+				activeMode or -1
+			)
+		)
+	end
+end
 function GetDesire()
 	-- Death and respawn times, for the evasive logger; the retreat holds end with the death.
 	local now = DotaTime()
 	if not bot:IsAlive() then
+		if bot._ancientStayHurt ~= nil then
+			Retreat.AncientStayEnd(now, true)
+		end
 		bot._retreatDeadAt = now
 		bot._towerEscapeUntil = nil
 		bot._hardRetreatUntil = nil
@@ -1508,6 +1586,10 @@ function GetDesire()
 	-- the active mode alone misses it, game 063 t=2060: retreat 1.10 line 383 while another mode was active).
 	-- bot._retreatDesireAt (set above) says how fresh they are.
 	bot._retreatDesireNow, bot._retreatLineNow = type(desire) == "number" and desire or 0, retreatLine
+	-- #140: the Ancient stay's hurt latch, with this think's retreat answer (nothing while no latch is set).
+	if bot._ancientStayHurt ~= nil then
+		Retreat.AncientStayAfter(now, bot._retreatDesireNow)
+	end
 	-- Rooted: retreat can only order a move, and a rooted hero can't move. Game 040, 5:40: Outworld Destroyer,
 	-- rooted by Earthbind at 26% HP, stood still in retreat mode while Meepo hit him. With an enemy hero in reach,
 	-- step aside (low desire) so attack mode fights back; spells and items run in their own think anyway. Retreat
@@ -1918,13 +2000,28 @@ function GetDesireHelper()
 		if ancientDistance < 4000 then
 			local aliveAllies = Fu.GetNumOfAliveHeroes(false)
 			local aliveEnemies = Fu.GetNumOfAliveHeroes(true)
-			if aliveEnemies <= aliveAllies + 1 then
-				if aliveAllies >= 2 and hpRatio > 0.15 then
-					return RetreatTag(243, BOT_MODE_DESIRE_NONE)
-				end
-				if aliveAllies >= 1 and hpRatio > 0.25 then
-					return RetreatTag(246, BOT_MODE_DESIRE_LOW)
-				end
+			-- #140: only a bot that is not hurt stays (RetreatRules.AncientStay); a hurt one heals in the fountain.
+			-- [SHy-RETREAT] ancient-stay-hurt / -healed / -died (Retreat.AncientStayAfter).
+			local hurt = Retreat.LastStandRules.Hurt(bot._ancientStayHurt ~= nil, hpRatio)
+			local stayTag, stayBefore = RetreatRules.AncientStay(hpRatio, hurt, aliveAllies, aliveEnemies)
+			if stayTag == 243 then
+				return RetreatTag(243, BOT_MODE_DESIRE_NONE)
+			end
+			if stayTag == 246 then
+				return RetreatTag(246, BOT_MODE_DESIRE_LOW)
+			end
+			if hurt and aliveEnemies <= aliveAllies + 1 and bot._ancientStayHurt == nil then
+				bot._ancientStayHurt = {
+					at = DotaTime(),
+					was = stayBefore or 0,
+					hp = hpRatio,
+					allies = aliveAllies,
+					enemies = aliveEnemies,
+					ancientDist = ancientDistance,
+					units = enemiesAroundAncient,
+					deaths = Retreat.HeroDeaths(),
+					pending = DotaTime() >= (bot._ancientStayLogAt or -999),
+				}
 			end
 		end
 	end
