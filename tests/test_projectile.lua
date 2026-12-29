@@ -100,6 +100,52 @@ T.test("projectile finders: no unit-target dodge item on Templar Assassin's Meld
 	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), bolt, "the storm bolt behind the meld hit")
 end)
 
+T.test("projectile finders: no dodge on a passive proc (#621, headless game 294 Rattlecage)", function()
+	local Fu, bot, enemy = load()
+	Stub.time = 600
+	-- game 294 t=4580: `bloodseeker item=black_king_bar target=self spell=item_rattlecage dist=398 why=projectile`;
+	-- Invoker's Rattlecage (DOTA_ABILITY_BEHAVIOR_PASSIVE) at the bot.
+	local cage = projectileAt(bot, 300, "item_rattlecage", enemy)
+	cage.ability._behavior = 2
+	incoming(bot, { cage })
+	Stub.printed = {}
+	T.eq(Fu.FindProjectileIncoming(bot, 1200), nil, "Eul's / Wind Waker read: skipped")
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "Linken's / Lotus / Phase Shift read: skipped")
+	T.eq(Fu.FindNotAttackProjectileIncoming(bot, 1200), nil, "BKB / Blade Mail read: skipped")
+	T.eq(Fu.IsUnitTargetProjectileIncoming(bot, 1200), false, "Is*: false")
+	T.eq(#Stub.printed, 1, "one skip line (throttled 3s per reader)")
+	local line = Stub.printed[1] or ""
+	T.ok(
+		string.find(
+			line,
+			"[SHy-DODGE] t=600 lich dodge-skip why=passive-proc spell=item_rattlecage target=self",
+			1,
+			true
+		),
+		line
+	)
+	T.ok(string.find(line, "by=behavior", 1, true), line)
+	-- The handle does not say passive (behaviour 0): the name list still skips it.
+	Stub.time = 610
+	cage.ability._behavior = 0
+	Stub.printed = {}
+	T.eq(Fu.FindNotAttackProjectileIncoming(bot, 1200), nil, "by name: skipped")
+	T.ok(string.find(Stub.printed[1] or "", "by=list", 1, true), Stub.printed[1])
+	cage.ability._behavior = 2
+	-- Not on the list, the handle says passive (behaviour bit 2): skipped too.
+	local other = projectileAt(bot, 300, "item_devastator", enemy)
+	other.ability._behavior = 2 + 64
+	incoming(bot, { other })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "passive by behaviour")
+	-- A real spell behind the proc is still answered.
+	local bolt = projectileAt(bot, 200, "sven_storm_bolt", enemy)
+	bolt.ability._behavior = 8
+	incoming(bot, { cage, bolt })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), bolt, "the storm bolt behind the Rattlecage")
+	T.eq(Fu.FindNotAttackProjectileIncoming(bot, 1200), bolt, "BKB read: the storm bolt")
+	T.eq(Fu.FindProjectileIncoming(bot, 1200), bolt, "Eul's read: the storm bolt")
+end)
+
 T.test("[SHy-DODGE]: the dodge line and its result 1.5s later", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 600 })
 	local ok, Usage = Stub.load("ability_item_usage_generic")
