@@ -742,7 +742,7 @@ end
 -- the call was given up `why=pulled by=roshan`. Returns "tormentor-call" when the Roshan desire is held to 0, nil when
 -- it goes on: desire, the Roshan mode's answer; holds, CommitHolds for a bot of the team (TormentorTp.CommitBy);
 -- humanOrder, a human's Roshan ping or `!rosh` for the team (it goes first, as for the push's Roshan-first); taking, this
--- bot's Roshan take is committed (bot._roshCommitUntil, as defend_forecast.lua's Roshan hold reads it). A defence is
+-- bot's Roshan take is under way (its commit, bot._roshCommitUntil, or it hits him in the Roshan mode). A defence is
 -- not the Roshan mode, so it is never held.
 function TormentorRules.RoshanHoldWhy(desire, holds, humanOrder, taking)
 	if type(desire) ~= "number" or desire <= 0 or not holds or humanOrder or taking then

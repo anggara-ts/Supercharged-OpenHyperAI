@@ -153,7 +153,10 @@ function M.RoshanHold(bot, now, desire)
 		return require(GetScriptDirectory() .. "/lib/systems/human_orders").TeamRoshCall()
 	end)
 	local humanOrder = okOrder and order ~= false and order ~= nil
+	-- A take under way: its commit runs (25 s, renewed while 2+ hit with no enemy near, mode_roshan_generic.lua), or the
+	-- bot is in the Roshan mode hitting him (a commit can run out mid-take with an enemy near or one hitter).
 	local taking = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
+		or bot:GetActiveMode() == BOT_MODE_ROSHAN and Fu.IsRoshan(bot:GetAttackTarget())
 	local why = Rules.RoshanHoldWhy(desire, true, humanOrder, taking)
 	if why == nil then
 		return desire

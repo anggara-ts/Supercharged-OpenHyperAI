@@ -1916,6 +1916,13 @@ T.test("tormentor tp: three bots at go renew the hold, and the Roshan call waits
 	bot._roshCommitUntil = 2075
 	T.eq(Tp.RoshanHold(bot, 2071, 0.96), 0.96, "a committed Roshan take goes on")
 	bot._roshCommitUntil = nil
+	-- Mid-take with the commit run out (an enemy near, one hitter): in the Roshan mode hitting him, it goes on.
+	bot._attackTarget = Stub.newUnit({ name = "npc_dota_roshan", team = TEAM_NEUTRAL, hero = false })
+	setMode(bot, BOT_MODE_ROSHAN)
+	T.eq(Tp.RoshanHold(bot, 2071, 0.96), 0.96, "a bot hitting Roshan in the Roshan mode goes on")
+	setMode(bot, BOT_MODE_FARM or 17)
+	T.eq(Tp.RoshanHold(bot, 2071, 0.96), 0, "Roshan as a target outside the Roshan mode does not count")
+	bot._attackTarget = nil
 	local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 	local teamRoshCall = HumanOrders.TeamRoshCall
 	HumanOrders.TeamRoshCall = function()
