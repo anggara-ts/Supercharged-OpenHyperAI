@@ -649,9 +649,11 @@ end
 --   s.seenNear: enemy heroes alive and not in that list who were seen in the last SURVIVE_SEEN_SECS within
 --     SURVIVE_RADIUS of the target or the bot (GetHeroLastSeenInfo: a place and an age, no handle, so no estimate of
 --     their own). Each adds the mean of the positive estimates in s.estimates;
---   s.disables: { { hero = <key>, secs = <duration> }, ... }, the ready disables of the heroes in sight that reach the
---     bot (lane_burst.lua ReadyDisables). One per hero counts (its longest), summed, at most SURVIVE_DISABLE_CAP. The
---     bot hits nothing while it is held, so the kill is that much later: those seconds come off the survive time.
+--   s.disableSecs: the stun chain of the heroes in sight that reach the bot with a ready disable, as the lane burst
+--     check reads it (lane_burst.lua ReadyDisables + lane_burst_rules.lua ChainSecs: two or more heroes, one disable
+--     each, at most 4 s; one stun alone is 0). The bot hits nothing while it is held, so the kill is that much later:
+--     those seconds come off the survive time. Games 100-322 back-test: taking a flat 4 s off every take kept 180 of
+--     663 even-number advantage takes (4% of them died); a single-hero stun would cut that often, so the chain gate.
 --   s.hp, s.towerDps (nil: SURVIVE_TOWER_DPS).
 -- With nobody unseen and no ready disable this is the old figure. Returns survive, heroDps, disableSecs, fill (the
 -- damage per second added for each of s.seenNear).
@@ -659,23 +661,8 @@ PushRules.SURVIVE_RADIUS = 1200
 PushRules.SURVIVE_SEEN_SECS = 3
 -- The seconds the engine's estimate is read over (push.lua passes estimates over this window).
 PushRules.SURVIVE_WINDOW = 3.0
--- lane_burst_rules.lua CHAIN_CAP: a stun chain counts at most this long.
-PushRules.SURVIVE_DISABLE_CAP = 4.0
 -- The tower's DPS when its read failed (the old literal).
 PushRules.SURVIVE_TOWER_DPS = 150
-function PushRules.DisableSecs(list)
-	local best, sum = {}, 0
-	for _, entry in ipairs(list or {}) do
-		local secs = entry.secs or 0
-		if secs > 0 and entry.hero ~= nil and secs > (best[entry.hero] or 0) then
-			best[entry.hero] = secs
-		end
-	end
-	for _, secs in pairs(best) do
-		sum = sum + secs
-	end
-	return math.min(sum, PushRules.SURVIVE_DISABLE_CAP)
-end
 function PushRules.SurviveTime(s)
 	s = s or {}
 	local sum, positive = 0, 0
@@ -687,7 +674,7 @@ function PushRules.SurviveTime(s)
 	local fill = positive > 0 and sum / positive / PushRules.SURVIVE_WINDOW or 0
 	local heroDps = sum / PushRules.SURVIVE_WINDOW + math.max(0, s.seenNear or 0) * fill
 	local towerDps = type(s.towerDps) == "number" and s.towerDps or PushRules.SURVIVE_TOWER_DPS
-	local disableSecs = PushRules.DisableSecs(s.disables)
+	local disableSecs = math.max(0, type(s.disableSecs) == "number" and s.disableSecs or 0)
 	local survive = math.max(0, (s.hp or 0) / math.max(1, towerDps + heroDps) - disableSecs)
 	return survive, heroDps, disableSecs, fill
 end

@@ -6308,15 +6308,22 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 			seenNear = seenNear + 1
 		end
 	end
-	-- Their ready disables that reach this bot (lane_burst.lua ReadyDisables: six ability slots per hero), kept per
-	-- bot for SURVIVE_DISABLE_GAP s: this check runs for each enemy hero of the push's hit-hero read.
+	-- Their stun chain on this bot (lane_burst.lua ReadyDisables: six ability slots per hero, read as the lane burst
+	-- check's ChainSecs), kept per bot and target for SURVIVE_DISABLE_GAP s: this check runs for each enemy hero of the
+	-- push's hit-hero read.
 	local now = DotaTime()
 	local disableRead = bot._pushSurviveDisables
-	if disableRead == nil or now - disableRead.at >= Push.SURVIVE_DISABLE_GAP or now < disableRead.at then
-		local okRead, list = pcall(function()
-			return require(GetScriptDirectory() .. "/lib/systems/lane_burst").ReadyDisables(bot, visible)
+	if
+		disableRead == nil
+		or disableRead.target ~= enemyHero
+		or now - disableRead.at >= Push.SURVIVE_DISABLE_GAP
+		or now < disableRead.at
+	then
+		local okRead, secs = pcall(function()
+			local ready = require(GetScriptDirectory() .. "/lib/systems/lane_burst").ReadyDisables(bot, visible)
+			return require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules").ChainSecs(ready)
 		end)
-		disableRead = { at = now, list = okRead and type(list) == "table" and list or {} }
+		disableRead = { at = now, target = enemyHero, secs = okRead and type(secs) == "number" and secs or 0 }
 		bot._pushSurviveDisables = disableRead
 	end
 	local towerPart = okTower and type(towerDps) == "number" and towerDps or PushRules.SURVIVE_TOWER_DPS
@@ -6332,7 +6339,7 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		towerDps = towerPart,
 		estimates = estimates,
 		seenNear = seenNear,
-		disables = disableRead.list,
+		disableSecs = disableRead.secs,
 	})
 	local adv = advantageByTeam[GetTeam()]
 	local towerTarget = tower:GetAttackTarget()

@@ -19,34 +19,29 @@ end)
 
 T.test("survive: enemies seen near in the last seconds add the mean visible estimate (game 272 t=1168)", function()
 	local R = rules()
-	-- Five could respond, two were in sight: three more seen near in the fog.
+	-- Five could respond. If two were in sight and three more were seen near in the fog (the old line did not print
+	-- those counts):
 	local survive, heroDps = R.SurviveTime({ hp = 1178, towerDps = 89, estimates = { 120, 84 }, seenNear = 3 })
 	T.near(heroDps, 68 + 3 * 34, 0.01, "three fogged heroes at the visible mean")
 	T.ok(survive < 4.9, "now under the logged kill=4.9: no kill-first take")
 	T.ok(not R.KillBeforeTower(4.9, survive), "KillBeforeTower refuses it")
 end)
 
-T.test("survive: ready disables come off the survive time, one per hero, capped", function()
+T.test("survive: a stun chain comes off the survive time", function()
 	local R = rules()
 	local base = R.SurviveTime({ hp = 1178, towerDps = 89, estimates = { 120, 84 } })
-	local survive, _, disable = R.SurviveTime({
-		hp = 1178,
-		towerDps = 89,
-		estimates = { 120, 84 },
-		disables = { { hero = 1, secs = 1.5 }, { hero = 1, secs = 2.0 }, { hero = 2, secs = 1.0 } },
-	})
-	T.near(disable, 3.0, 0.01, "hero 1's longest (2.0) plus hero 2's (1.0)")
+	local survive, _, disable = R.SurviveTime({ hp = 1178, towerDps = 89, estimates = { 120, 84 }, disableSecs = 3 })
+	T.near(disable, 3.0, 0.01, "the chain seconds")
 	T.near(survive, base - 3.0, 0.01, "held seconds come off")
-	T.near(
-		R.DisableSecs({ { hero = 1, secs = 3 }, { hero = 2, secs = 3 }, { hero = 3, secs = 3 } }),
-		R.SURVIVE_DISABLE_CAP,
-		0.01,
-		"capped"
-	)
-	T.eq(R.DisableSecs(nil), 0, "no list")
-	T.eq(R.DisableSecs({ { hero = nil, secs = 2 }, { hero = 4, secs = 0 } }), 0, "no hero key or no duration")
-	local floor = R.SurviveTime({ hp = 100, towerDps = 100, disables = { { hero = 1, secs = 4 } } })
-	T.eq(floor, 0, "never below 0")
+	T.eq(R.SurviveTime({ hp = 100, towerDps = 100, disableSecs = 4 }), 0, "never below 0")
+	T.eq(select(3, R.SurviveTime({ hp = 1000, disableSecs = -1 })), 0, "no negative chain")
+end)
+
+T.test("survive: the chain is the lane burst check's (two heroes with a ready disable)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	local Burst = require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules")
+	T.eq(Burst.ChainSecs({ { hero = 1, secs = 2 } }), 0, "one stun alone is no chain")
+	T.near(Burst.ChainSecs({ { hero = 1, secs = 2 }, { hero = 2, secs = 1.5 } }), 3.5, 0.01, "two heroes chain")
 end)
 
 T.test("survive: missing reads fall back without an error", function()
