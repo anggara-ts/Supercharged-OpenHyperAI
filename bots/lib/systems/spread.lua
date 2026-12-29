@@ -83,6 +83,10 @@
 --     none: no-building | far | no-slot; -: none) slot= (yes: this pass gave it a spot) toSpot= (its distance to that
 --     spot; -1: no spot) back= (how far it stands behind the last other pusher; -1: no spot) holdAge= : once a pass
 --     (Spread.TICK) while a push hold runs (#518 item 27, game 328 t=1861: Techies stood 932 from its spot for 3 s).
+--     drift= (this pass's own spot's distance from the latched one used, SpreadRules.PushAnchor; -1: none) turn= (the
+--     lane axis's turn since the latch, degrees) n= (pushers in the follower's group) spot= (x,y of the spot used; -).
+--   [SHy-SPREAD] t= push-hold-reanchor follower= why=moved advance= (the rear's move along the latched axis) holdAge= :
+--     the push hold's spot moved with the pushers (SpreadRules.PUSH_REANCHOR or more along the lane).
 --   [SHy-SPREAD] t= <follower> after-cast act= (leave | join | none: the follower is dead) why= (caught-dead |
 --     outnumbered | even | dead) caught= (our heroes the spell caught, the follower left out) caughtDead= ours= theirs=
 --     (heroes alive on each side) spell= kind= hold= : the one decision, AFTER_DECIDE after the area-cast line.
@@ -644,7 +648,7 @@ local TickTeam
 local errorLogAt = -999
 -- The push-hold-tick line (header): the running push hold's follower's mode, action and PushHold asks since the last
 -- line (its counters are cleared here), and its distance to the spot this pass gave it.
-local function LogPushHoldTick(state, now, hold, byId, slots)
+local function LogPushHoldTick(state, now, hold, byId, slots, groups)
 	local ask = state.pushAsks[hold.follower] or { asks = 0, spots = 0, why = "-" }
 	state.pushAsks = {}
 	local member = byId[hold.follower]
@@ -660,13 +664,24 @@ local function LogPushHoldTick(state, now, hold, byId, slots)
 	end)
 	local slot = slots[hold.follower]
 	local toSpot, back = -1, -1
+	-- drift= / turn= / n= / spot= (#518 item 27, game 330): this pass's own spot's distance from the latched one, the
+	-- lane axis's turn since the latch (degrees), the pushers in the group, the spot used.
+	local nPoints, spot = 0, "-"
+	for _, group in ipairs(groups or {}) do
+		for _, wait in ipairs(group.members) do
+			if wait.id == hold.follower and group.points ~= nil then
+				nPoints = #group.points
+			end
+		end
+	end
 	if slot ~= nil and slot.gx ~= nil then
+		spot = string.format("%d,%d", math.floor(slot.gx), math.floor(slot.gy))
 		toSpot = math.sqrt((member.x - slot.gx) ^ 2 + (member.y - slot.gy) ^ 2)
 		back = hold.back or -1
 	end
 	print(
 		string.format(
-			"[SHy-SPREAD] t=%.0f push-hold-tick follower=%s mode=%s desire=%.2f action=%s asks=%d spots=%d why=%s slot=%s toSpot=%d back=%d holdAge=%.1f",
+			"[SHy-SPREAD] t=%.0f push-hold-tick follower=%s mode=%s desire=%.2f action=%s asks=%d spots=%d why=%s slot=%s toSpot=%d back=%d holdAge=%.1f drift=%d turn=%d n=%d spot=%s",
 			now,
 			ShortName(unit),
 			okMode and (ModeName(mode) or tostring(mode)) or "?",
@@ -678,7 +693,11 @@ local function LogPushHoldTick(state, now, hold, byId, slots)
 			slot ~= nil and "yes" or "no",
 			math.floor(toSpot),
 			math.floor(back),
-			now - (hold.since or now)
+			now - (hold.since or now),
+			math.floor(hold.drift or -1),
+			math.floor(hold.turn or -1),
+			nPoints,
+			spot
 		)
 	)
 end
@@ -960,8 +979,31 @@ TickTeam = function(state, now)
 				-- line the follower stands behind all of them; the other kinds from the group's centre.
 				local rx, ry = group.cx, group.cy
 				if group.kind == "push" then
+					-- This pass's own spot (the drift= of the push-hold-tick line), then the latched anchor's
+					-- (SpreadRules.PushAnchor: the spot no longer jumps with the lane axis or the centre).
 					local rear = SpreadRules.PushRear(group.points, hold.follower, group.cx, group.cy, ax, ay)
-					rx, ry = group.cx + ax * rear, group.cy + ay * rear
+					local freshX, freshY = group.cx + ax * rear - ax * back, group.cy + ay * rear - ay * back
+					local anchor, anchorWhy, advance =
+						SpreadRules.PushAnchor(hold.anchor, group.points, hold.follower, group.cx, group.cy, ax, ay)
+					if anchorWhy == "moved" and Spread.LogsOn() then
+						local member = byId[wait.id]
+						pcall(
+							print,
+							string.format(
+								"[SHy-SPREAD] t=%.0f push-hold-reanchor follower=%s why=moved advance=%d holdAge=%.1f",
+								now,
+								ShortName(member.unit),
+								math.floor(advance),
+								now - (hold.since or now)
+							)
+						)
+					end
+					hold.anchor = anchor
+					-- The turn of the lane axis since the latch, and the fresh spot's distance from the one used.
+					local cosTurn = math.max(-1, math.min(1, ax * anchor.ax + ay * anchor.ay))
+					hold.turn = math.deg(math.acos(cosTurn))
+					rx, ry, ax, ay = anchor.rx, anchor.ry, anchor.ax, anchor.ay
+					hold.drift = math.sqrt((freshX - (rx - ax * back)) ^ 2 + (freshY - (ry - ay * back)) ^ 2)
 				end
 				local gx, gy = rx - ax * back, ry - ay * back
 				if not Passable(gx, gy, cz) then
@@ -992,7 +1034,7 @@ TickTeam = function(state, now)
 	state.slots = slots
 	-- The push hold's follower, once a pass (a diagnostic of #518 item 27: why a follower did not walk back).
 	if hold ~= nil and hold.kind == "push" and Spread.LogsOn() then
-		pcall(LogPushHoldTick, state, now, hold, byId, slots)
+		pcall(LogPushHoldTick, state, now, hold, byId, slots, groups)
 	end
 
 	-- The pack lines: spot= the kind of wait the bot reports (its wait group's), slot=back for the hold-back follower.

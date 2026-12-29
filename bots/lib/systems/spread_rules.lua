@@ -165,6 +165,33 @@ function SpreadRules.PushRear(points, excludeId, cx, cy, ax, ay)
 	return rear
 end
 
+-- A push hold's spot moves only when the pushers' rear point has moved this far along the hold's lane axis (units):
+-- the group walked up the lane (or back). PushAnchor.
+SpreadRules.PUSH_REANCHOR = 400
+
+-- The push hold's anchor (#518 item 27, game 330 t=1332-1337): the rear point { rx =, ry =, ax =, ay = } the follower's
+-- spot is measured back from, latched with its lane axis at the hold's first spot. The pass used to measure it afresh:
+-- at holdAge 4.0 the spot jumped about 1450 to the side of the lane (toSpot 319 -> 1765 with back 638 -> 569, so the
+-- move was across the axis: the cached lane axis at the top bend or the pushers' centre), and the follower, which had
+-- nearly reached it, was 1765 away when Echo Slam came (settled=no). Now: the axis stays the latched one, and the rear
+-- point moves only along it, only when the rear (PushRear along the latched axis) moved PUSH_REANCHOR or more.
+-- anchor: the latched one (nil: none yet); points, excludeId, cx, cy: as PushRear; ax, ay: this pass's lane axis (read
+-- for a new anchor only). Returns the anchor to use, why ("new" | "moved" | nil: kept) and the rear's move along the
+-- latched axis (0 for a new one).
+function SpreadRules.PushAnchor(anchor, points, excludeId, cx, cy, ax, ay)
+	if anchor == nil then
+		local rear = SpreadRules.PushRear(points, excludeId, cx, cy, ax, ay)
+		return { rx = cx + ax * rear, ry = cy + ay * rear, ax = ax, ay = ay }, "new", 0
+	end
+	local lax, lay = anchor.ax, anchor.ay
+	local rear = SpreadRules.PushRear(points, excludeId, cx, cy, lax, lay)
+	local advance = (cx + lax * rear - anchor.rx) * lax + (cy + lay * rear - anchor.ry) * lay
+	if math.abs(advance) >= SpreadRules.PUSH_REANCHOR then
+		return { rx = anchor.rx + lax * advance, ry = anchor.ry + lay * advance, ax = lax, ay = lay }, "moved", advance
+	end
+	return anchor, nil, advance
+end
+
 -- The centre of a push group: the mean of the pushers' own positions (points: { id =, x =, y = }) with the follower
 -- (excludeId) left out, so its spot does not drift back with it. nil, nil with no point left.
 function SpreadRules.PushCentre(points, excludeId)

@@ -1080,6 +1080,101 @@ T.test("spread pass: the push-hold-tick line counts the follower's PushHold asks
 	g.restore()
 end)
 
+-- #518 item 27 (game 330 t=1332-1337): Techies closed toSpot 1041 -> 1090 -> 623 -> 319, then at holdAge 4.0 the pass
+-- measured a spot about 1450 to the side (toSpot=1765 with back 638 -> 569) and Echo Slam caught it settled=no.
+T.test(
+	"push anchor: the hold's spot stays across the lane; it moves only with the rear along the lane (#518)",
+	function()
+		local R = rules()
+		-- The Radiant pushers below the Dire top T1 (game 330: Io -5968,4972, Sniper -5788,4918), Techies (5) follows.
+		local points = {
+			{ id = 1, x = -5968, y = 4972 },
+			{ id = 2, x = -5788, y = 4918 },
+			{ id = 3, x = -5737, y = 5244 },
+			{ id = 4, x = -5850, y = 5100 },
+			{ id = 5, x = -5800, y = 4300 },
+		}
+		local cx, cy = R.PushCentre(points, 5)
+		local anchor, why, advance = R.PushAnchor(nil, points, 5, cx, cy, 0, 1)
+		T.eq(why, "new", "latched at the first spot")
+		T.eq(advance, 0)
+		T.near(anchor.ry, 4918, 1e-6, "the last pusher along the lane")
+		local spotX, spotY = anchor.rx, anchor.ry - 900
+		-- Four passes later: the pass's own axis turned at the bend (now +x) and the centre moved 1450 across the lane.
+		local moved = {}
+		for i, p in ipairs(points) do
+			moved[i] = { id = p.id, x = p.id == 5 and p.x or p.x + 1450, y = p.y }
+		end
+		local mx, my = R.PushCentre(moved, 5)
+		local fresh = R.PushRear(moved, 5, mx, my, 1, 0)
+		local freshX, freshY = mx + fresh - 900, my
+		T.ok(math.sqrt((freshX - spotX) ^ 2 + (freshY - spotY) ^ 2) > 1000, "measured afresh: the spot jumps (the bug)")
+		local kept, keptWhy = R.PushAnchor(anchor, moved, 5, mx, my, 1, 0)
+		T.eq(keptWhy, nil, "kept")
+		T.eq(kept, anchor, "the same anchor")
+		T.near(kept.ax, 0, 1e-6, "the latched axis")
+		T.near(kept.ay, 1, 1e-6)
+		-- The pushers 300 farther up the lane: under PUSH_REANCHOR, kept.
+		local up = {}
+		for i, p in ipairs(points) do
+			up[i] = { id = p.id, x = p.x, y = p.id == 5 and p.y or p.y + 300 }
+		end
+		local ux, uy = R.PushCentre(up, 5)
+		T.eq(select(2, R.PushAnchor(anchor, up, 5, ux, uy, 0, 1)), nil, "300 up the lane: kept")
+		-- 1000 up the lane (the group walked on): the rear point moves 1000 along the latched axis, not across it.
+		for i, p in ipairs(points) do
+			up[i] = { id = p.id, x = p.x + 200, y = p.id == 5 and p.y or p.y + 1000 }
+		end
+		ux, uy = R.PushCentre(up, 5)
+		local walked, walkedWhy, walkedBy = R.PushAnchor(anchor, up, 5, ux, uy, 1, 0)
+		T.eq(walkedWhy, "moved", "re-anchored")
+		T.near(walkedBy, 1000, 1e-6, "by the rear's move along the lane")
+		T.near(walked.rx, anchor.rx, 1e-6, "not across the lane")
+		T.near(walked.ry, anchor.ry + 1000, 1e-6)
+		T.near(walked.ay, 1, 1e-6, "the latched axis kept")
+	end
+)
+
+T.test(
+	"spread pass: a push hold's spot does not jump when the pushers shift across the lane (#518, game 330)",
+	function()
+		local g = pushGame({ unseen = true })
+		g.push()
+		g.Spread.Tick(g.bots[1])
+		local spot = g.push()[5]
+		T.near(spot.x, 100, 1e-6, "900 behind the pushers")
+		T.near(spot.y, -25, 1e-6, "on the pushers' line")
+		g.bots[5]._loc = Vector(spot.x, spot.y, 0)
+		-- The other four 1450 to the side of the lane: the spot stays.
+		for i = 1, 4 do
+			local loc = g.bots[i]._loc
+			g.bots[i]._loc = Vector(loc.x, loc.y + 1450, 0)
+		end
+		T.stub.time = T.stub.time + 1
+		g.push()
+		g.Spread.Tick(g.bots[1])
+		spot = g.push()[5]
+		T.near(spot.x, 100, 1e-6, "the same spot")
+		T.near(spot.y, -25, 1e-6, "not moved across the lane")
+		T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick", "toSpot=0", "drift=1450", "turn=0", "n=5"), 1, "drift read")
+		T.eq(g.printed("[SHy-SPREAD]", "push-hold-reanchor"), 0, "no re-anchor")
+		-- They walk 400 up the lane (x + 400): the spot follows along it.
+		for i = 1, 4 do
+			local loc = g.bots[i]._loc
+			g.bots[i]._loc = Vector(loc.x + 400, loc.y, 0)
+		end
+		T.stub.time = T.stub.time + 1
+		g.push()
+		g.Spread.Tick(g.bots[1])
+		spot = g.push()[5]
+		T.near(spot.x, 500, 1e-6, "400 up the lane")
+		T.near(spot.y, -25, 1e-6, "still on the latched line")
+		T.eq(g.printed("[SHy-SPREAD]", "push-hold-reanchor follower=lion", "why=moved", "advance=400"), 1, "the line")
+		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+		g.restore()
+	end
+)
+
 T.test("spread pass: a push of 3 is unchanged; 3 pushers with 2 heroes beside them hold one back (#518)", function()
 	local alone = pushGame({ unseen = true, pushers = 3 })
 	for _, unit in ipairs({ alone.bots[4], alone.bots[5] }) do
