@@ -49,15 +49,21 @@ T.test("window-end latch: the close-out's stay applies at once, from a walk home
 		local active, latchWhy, _, held = R.WindowEndLatch(prev, now, withdraw, why, false)
 		return tostring(active) .. "/" .. tostring(latchWhy) .. "/" .. tostring(held)
 	end
-	-- The walk started on deep-base (t=1797), the strength window opened a tick later.
+	-- The walk started on deep-base (t=1797), the strength window opened a tick later: it waits for the walk's first
+	-- 3 s (2026-12-29 decision, Q3), then applies.
 	T.eq(
 		latch({ active = true, why = "deep-base", changedAt = 1797 }, 1799, false, "strength-go"),
-		"false/strength-go/false",
-		"deep-base"
+		"true/deep-base/true",
+		"deep-base, 2 s in"
 	)
-	-- From the soft enemy-half walk within the 6 s hold: not held, strength-go is not a soft answer.
 	T.eq(
-		latch({ active = true, why = "enemy-half", changedAt = 1797 }, 1799, false, "strength-go"),
+		latch({ active = true, why = "deep-base", changedAt = 1797 }, 1800, false, "strength-go"),
+		"false/strength-go/false",
+		"deep-base, 3 s in"
+	)
+	-- From the soft enemy-half walk within the 6 s hold: not held past 3 s, strength-go is not a soft answer.
+	T.eq(
+		latch({ active = true, why = "enemy-half", changedAt = 1797 }, 1800, false, "strength-go"),
 		"false/strength-go/false",
 		"enemy-half"
 	)

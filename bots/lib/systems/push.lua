@@ -9881,6 +9881,84 @@ function Push.EnemyBarracksDown()
 	end
 	return down
 end
+-- The barracks this bot hits in a window end (#87, the maintainer's decision of 2026-12-29, Q3: "a bot finishes a
+-- barracks only if it dies within about 3 s"; game 314 36:40, Bloodseeker at Radiant's bottom barracks): its HP over the
+-- attack damage per second (DuelRules.AttackDps, after its armour) of our heroes within RAX_HITTER_RADIUS whose attack
+-- target it is (PushRules.RaxFinishFits). Read only while the bot's attack target is a barracks, in the window-end tick
+-- (every 0.25 s per bot, within 25 s of a window end). Returns nil (no barracks target) or { fits =, fallIn =, name =,
+-- hp =, hitters = }.
+Push.RAX_HITTER_RADIUS = 1000
+function Push.WindowEndRaxRead(bot)
+	local target = bot:GetAttackTarget()
+	if target == nil or target:IsNull() or not target:IsAlive() or not isBarracks(target) then
+		return nil
+	end
+	local DuelRules = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+	local dps, hitters = 0, 0
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and member:GetAttackTarget() == target
+			and GetUnitToUnitDistance(member, target) <= Push.RAX_HITTER_RADIUS
+		then
+			local memberDps = DuelRules.AttackDps(member, target)
+			if memberDps ~= nil then
+				dps, hitters = dps + memberDps, hitters + 1
+			end
+		end
+	end
+	local hp = target:GetHealth()
+	local fits, fallIn = PushRules.RaxFinishFits(hp, dps)
+	return { fits = fits, fallIn = fallIn, name = target:GetUnitName(), hp = hp, hitters = hitters }
+end
+-- The lines of Q3 (2026-12-29), once per window end per bot and kind: [SHy-PUSH] window-end-min-walk held= since= walk=
+-- (a stay that waited for the walk's first 3 s, PushRules.WINDOW_END_MIN_WALK; held: the stay's why), window-end-stay
+-- why=finishing-rax fallIn= rax= hp= hitters= (a barracks finished), window-end-rax-slow fallIn= rax= hp= hitters= walk=
+-- (a barracks that takes longer: the walk home).
+function Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt, withdraw, why, raxRead)
+	if Fu.IsMeepoClone(bot) then
+		return
+	end
+	if heldBy == "min-walk" and state.loggedMinWalk ~= adv.windowEndAt then
+		state.loggedMinWalk = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-min-walk held=%s since=%.1f walk=%s",
+				now,
+				ShortHeroName(bot),
+				tostring(answerWhy),
+				now - (changedAt or now),
+				tostring(why)
+			)
+		)
+	end
+	if raxRead == nil or raxRead.fallIn == nil then
+		return
+	end
+	local kind = (not withdraw and why == "finishing-rax") and "stay" or (withdraw and not raxRead.fits) and "slow"
+	if not kind or state["loggedRax-" .. kind] == adv.windowEndAt then
+		return
+	end
+	state["loggedRax-" .. kind] = adv.windowEndAt
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s %s fallIn=%.1f rax=%s hp=%d hitters=%d walk=%s",
+			now,
+			ShortHeroName(bot),
+			kind == "stay" and "window-end-stay why=finishing-rax" or "window-end-rax-slow",
+			raxRead.fallIn,
+			tostring(raxRead.name),
+			math.floor(raxRead.hp or 0),
+			raxRead.hitters or 0,
+			tostring(why)
+		)
+	)
+end
 -- The walk home after a push window ends (PushRules.WindowEndWithdraw, #12 game 131 t=704-727: Lina stayed 23s at
 -- Dire's bottom T1 after `advantage-end why=respawn` and died 1v3). Read at most every 0.25s per bot from
 -- Push.GetPushDesire. Stamps bot._windowEndWithdraw = { at =, active =, why =, desire = }: farm's enemy-half withdraw
@@ -10014,6 +10092,7 @@ function Push.WindowEndWithdrawTick(bot)
 	local losing = adv.windowEndWhy == "losing-fight"
 	-- A won game whose strength push runs now (Push.StrengthCloseOut, #405 / #87): no walk home (why=strength-go).
 	local closeOut, closeWhy = Push.StrengthCloseOut()
+	local raxRead = Push.WindowEndRaxRead(bot)
 	local withdraw, why, fightRefused = PushRules.WindowEndWithdraw({
 		closeOut = closeOut,
 		joiners = joinFresh and join.joiners or nil,
@@ -10024,6 +10103,8 @@ function Push.WindowEndWithdrawTick(bot)
 		towerNear = towerDist >= 0,
 		alliesNear = alliesNear,
 		finishing = now - (bot._finishHoldActiveAt or -999) <= 1,
+		-- A barracks that falls within 3 s (Q3 of 2026-12-29, Push.WindowEndRaxRead): why=finishing-rax.
+		raxFinishing = raxRead ~= nil and raxRead.fits,
 		inFight = inFight,
 		stronger = inFight and Fu.WeAreStronger(bot, radius) or false,
 		-- A hurt bot alone gets no fight-wins stay (game 213 fix, why=low-alone).
@@ -10047,12 +10128,13 @@ function Push.WindowEndWithdrawTick(bot)
 		t4sDown = t4sDown,
 	})
 	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
-	local changedAt, held
+	local changedAt, held, heldBy
 	-- A won fight held off while the walk home is young (#87 item 315): logged below.
 	local answerWhy = why
-	withdraw, why, changedAt, held = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
+	withdraw, why, changedAt, held, heldBy = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	state.latch = { active = withdraw, why = why, changedAt = changedAt }
 	state.active, state.why = withdraw, why
+	Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt, withdraw, why, raxRead)
 	-- Which of the two won when a group-join and the walk home both wanted this bot (game 186 fix): winner=join
 	-- (the group push keeps it there), or winner=home why=losing|fewer-alive|few-joiners|held (the walk goes on).
 	if joinFresh and now >= (bot._joinVsHomeLogAt or -999) and not Fu.IsMeepoClone(bot) then

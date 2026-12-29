@@ -1809,8 +1809,11 @@ T.test("window end: a group-join wins over the walk home, which holds 6s (game 1
 	T.eq(latch(walking, 101, true, "enemy-half"), "true/enemy-half/100/false", "same answer keeps its time")
 	T.eq(latch(walking, 102, false, "allies"), "true/enemy-half/100/true", "t=1630: allies 1 -> 2 in 2s: held")
 	T.eq(latch(walking, 106, false, "allies"), "false/allies/106/false", "6s later the allies stay")
-	T.eq(latch(walking, 102, false, "join"), "false/join/102/false", "a group-join wins at once")
-	T.eq(latch(walking, 102, false, "window"), "false/window/102/false", "a new window wins at once")
+	-- A walk lasts at least 3 s (2026-12-29 decision, Q3): a group-join or a new window waits for it, then wins.
+	T.eq(latch(walking, 102, false, "join"), "true/enemy-half/100/true", "a group-join 2 s into the walk: held")
+	T.eq(latch(walking, 103, false, "join"), "false/join/103/false", "3 s into the walk: the group-join wins")
+	T.eq(latch(walking, 102, false, "window"), "true/enemy-half/100/true", "a new window 2 s in: held")
+	T.eq(latch(walking, 103, false, "window"), "false/window/103/false", "3 s in: the new window wins")
 	T.eq(latch(walking, 102, false, "fight-wins"), "true/enemy-half/100/true", "a won fight waits too (#87 item 315)")
 	T.eq(latch(walking, 106, false, "fight-wins"), "false/fight-wins/106/false", "6s into the walk: the won fight")
 	local joined = { active = false, why = "join", changedAt = 100 }
@@ -2582,9 +2585,10 @@ T.test("window end: a won fight does not end a young walk home (games 292 and 28
 	T.eq(after.changedAt, 3038, "the walk keeps its start")
 	local later = step(after, 3044.5)
 	T.eq(pair(later.active, later.why), "false/fight-wins", "6 s into the walk, a won fight with 2 allies stays")
-	-- What still ends the walk at once: a group-join, a new window, a finish hold.
-	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "join", false)), "false/join", "a group-join at once")
-	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "window", false)), "false/window", "a new window at once")
+	-- A group-join or a new window ends the walk once it is 3 s old (2026-12-29 decision, Q3); a finish hold at once.
+	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "join", false)), "true/deep-base", "a group-join 1 s in: held")
+	T.eq(pair(R.WindowEndLatch(walk, 3041, false, "join", false)), "false/join", "a group-join 3 s in")
+	T.eq(pair(R.WindowEndLatch(walk, 3041, false, "window", false)), "false/window", "a new window 3 s in")
 	T.eq(pair(R.WindowEndLatch(walk, 3039, false, "finishing", false)), "false/finishing", "a finish hold at once")
 	-- A stay that holds is not latched by this rule: stay -> walk is at once.
 	local stay = { active = false, why = "fight-wins", changedAt = 3862 }
@@ -2718,3 +2722,67 @@ T.test("high-ground ready read: a human far from the bots is left out, a far bot
 	T.ok(keep[1] and keep[2], "no bot in the read: everybody kept")
 	T.eq(#R.HgReadyKeep({}, {}, {}), 0, "nobody")
 end)
+
+-- #87, the maintainer's decision of 2026-12-29 (Q3: "a walk home lasts at least 3 s (stops back-and-forth), and a bot
+-- finishes a barracks only if it dies within about 3 s"). Game 314 t=2200-2220: Bloodseeker at Radiant's bottom ranged
+-- barracks walked home (`window-end-withdraw why=enemy-half ... since=7`), was turned back by a new window
+-- (`window-end-walk-stop why=window ... since=7.0`) and died there at t=2220.
+T.test(
+	"window end: a walk home lasts 3 s; a barracks is finished only when it falls within 3 s (game 314, Q3)",
+	function()
+		local R = rules()
+		local function latch(prev, now, withdraw, why)
+			local a, w, _, held, by = R.WindowEndLatch(prev, now, withdraw, why, false)
+			return string.format("%s/%s/%s/%s", tostring(a), tostring(w), tostring(held), tostring(by))
+		end
+		local walk = { active = true, why = "enemy-half", changedAt = 2200 }
+		T.eq(
+			latch(walk, 2201, false, "window"),
+			"true/enemy-half/true/min-walk",
+			"a new window 1 s in: the walk goes on"
+		)
+		T.eq(latch(walk, 2202, false, "strength-go"), "true/enemy-half/true/min-walk", "the close-out too")
+		T.eq(latch(walk, 2202, false, "outnumber"), "true/enemy-half/true/min-walk", "the base close-out too")
+		T.eq(latch(walk, 2203, false, "window"), "false/window/false/nil", "3 s in: the window wins")
+		T.eq(latch(walk, 2201, false, "allies"), "true/enemy-half/true/nil", "a soft stay: its own 6 s hold")
+		for _, why in ipairs({ "our-half", "not-in", "late", "no-end", "finishing", "finishing-rax" }) do
+			T.eq(latch(walk, 2200.5, false, why), "false/" .. why .. "/false/nil", why .. ": at once")
+		end
+		T.eq(latch(walk, 2201, true, "deep-base"), "true/deep-base/false/nil", "walk to walk: no hold")
+		T.eq(
+			latch({ active = false, why = "allies", changedAt = 2200 }, 2201, true, "tower"),
+			"false/allies/true/nil",
+			"stay to walk: only the soft 6 s hold, as before"
+		)
+		T.eq(latch({ active = false, why = "window", changedAt = 2200 }, 2201, true, "tower"), "true/tower/false/nil")
+
+		-- The barracks: 3 s at our hitters' attack damage per second.
+		local fits, fallIn = R.RaxFinishFits(300, 120)
+		T.ok(fits, "300 HP at 120 a second: 2.5 s")
+		T.near(fallIn, 2.5, 0.001)
+		T.eq(R.RaxFinishFits(361, 120), false, "3.0 s plus: the walk home")
+		T.ok(R.RaxFinishFits(360, 120), "exactly 3 s: finished")
+		T.eq(select(2, R.RaxFinishFits(300, 0)), nil, "nobody hits it")
+		T.eq(R.RaxFinishFits(nil, 100), false, "HP not read")
+
+		-- WindowEndWithdraw: t=2200, Bloodseeker at the barracks, one ally near, 3 of ours against 2.
+		local s = {
+			windowOn = false,
+			sinceEnd = 7,
+			pushedIn = true,
+			enemyHalf = true,
+			towerNear = false,
+			alliesNear = 2,
+			alliesAlive = 3,
+			enemiesAlive = 2,
+			hp = 0.87,
+		}
+		T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a barracks that takes longer: home")
+		s.raxFinishing = true
+		T.eq(pair(R.WindowEndWithdraw(s)), "false/finishing-rax", "one that falls within 3 s: finished")
+		s.finishing = true
+		T.eq(pair(R.WindowEndWithdraw(s)), "false/finishing", "a finish hold keeps its own name")
+		s.finishing, s.sinceEnd = nil, 30
+		T.eq(pair(R.WindowEndWithdraw(s)), "false/late", "the walk is over anyway")
+	end
+)

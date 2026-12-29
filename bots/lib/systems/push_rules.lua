@@ -3109,8 +3109,10 @@ function PushRules.WindowEndWithdraw(s)
 	then
 		return false, "join"
 	end
-	if s.finishing then
-		return false, "finishing"
+	-- A barracks the bot hits that falls within RAX_FINISH_SECONDS (s.raxFinishing, PushRules.RaxFinishFits) holds it
+	-- like a finish hold; a slower barracks gets the walk home (Q3 of 2026-12-29).
+	if s.finishing or s.raxFinishing then
+		return false, s.finishing and "finishing" or "finishing-rax"
 	end
 	local fightRefused = false
 	if s.inFight and s.stronger and not s.losing then
@@ -3178,6 +3180,20 @@ PushRules.WINDOW_END_HOLD_SECONDS = 6
 PushRules.WINDOW_END_ALLIES_RADIUS = 1600
 PushRules.WINDOW_END_ALLIES_SECONDS = 3
 local WINDOW_END_SOFT = { allies = true, ["enemy-half"] = true, tower = true }
+-- A walk home lasts at least WINDOW_END_MIN_WALK seconds (#87, the maintainer's decision of 2026-12-29, Q3: "a walk
+-- home lasts at least 3 s (stops back-and-forth)"; game 314 36:40, Bloodseeker at Radiant's bottom barracks): any stay
+-- that would end a walk younger than that waits, a new advantage window (why=window) too, except the answers that are
+-- no stay decision: our-half / not-in (home already or never in), late / no-end (the walk is over), and a finish
+-- (finishing, finishing-rax: the building falls now). The 5th return names the clause that held: "min-walk".
+PushRules.WINDOW_END_MIN_WALK = 3
+local WINDOW_END_MIN_WALK_EXEMPT = {
+	["our-half"] = true,
+	["not-in"] = true,
+	late = true,
+	["no-end"] = true,
+	finishing = true,
+	["finishing-rax"] = true,
+}
 function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	if prev == nil or prev.active == nil or prev.active == withdraw then
 		local changedAt = (prev ~= nil and prev.active == withdraw) and prev.changedAt or now
@@ -3201,7 +3217,27 @@ function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	then
 		return prev.active, prev.why, prev.changedAt, true
 	end
+	if
+		prev.active
+		and not withdraw
+		and not WINDOW_END_MIN_WALK_EXEMPT[why]
+		and now - (prev.changedAt or -999) < PushRules.WINDOW_END_MIN_WALK
+	then
+		return prev.active, prev.why, prev.changedAt, true, "min-walk"
+	end
 	return withdraw, why, now, false
+end
+-- A barracks finished in a window end only when it falls within RAX_FINISH_SECONDS (#87, the maintainer's decision of
+-- 2026-12-29, Q3: "a bot finishes a barracks only if it dies within about 3 s"). hp: the barracks' HP; dps: the attack
+-- damage per second of our heroes hitting it (push.lua Push.WindowEndRaxRead). Returns fits, fallIn (seconds, nil when
+-- nobody hits it). The 3 s is the maintainer's number, not game data.
+PushRules.RAX_FINISH_SECONDS = 3
+function PushRules.RaxFinishFits(hp, dps)
+	if type(hp) ~= "number" or type(dps) ~= "number" or dps <= 0 then
+		return false, nil
+	end
+	local fallIn = hp / dps
+	return fallIn <= PushRules.RAX_FINISH_SECONDS, fallIn
 end
 
 -- A walk home ends on the base close-out (why=outnumber) only once its count held WINDOW_END_CLOSE_OUT_HOLD seconds (#87
