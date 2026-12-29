@@ -98,6 +98,54 @@ T.test("lane phase: before the horn it is off but not latched", function()
 	T.eq(Phase.On(bot, LANE_MID), true, "the horn turns it on")
 end)
 
+-- Dazzle's Nothl Projection runs the bot scripts on a second Dazzle (games 326 t=989, 327 t=1312: a second laning-end).
+local function laningEndLines()
+	local n = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, " laning-end ", 1, true) ~= nil then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+T.test("lane phase: a second unit of the player (Nothl Projection) mirrors the team member, one laning-end", function()
+	Stub.reset({ team = TEAM_RADIANT, time = 880, hero = "npc_dota_hero_dazzle" })
+	local Phase = require(GetScriptDirectory() .. "/lib/systems/lane_phase")
+	local bot = GetBot()
+	t1(TEAM_RADIANT, TOWER_TOP_1, true)
+	t1(TEAM_DIRE, TOWER_TOP_1, true)
+	T.eq(Phase.On(bot, LANE_TOP), true, "14:40, the real Dazzle")
+	local spirit = Stub.newUnit({ name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = bot:GetPlayerID() })
+	spirit._coverLane = LANE_MID
+	Stub.time = 880.5
+	T.eq(Phase.On(spirit, LANE_MID), true, "the spirit gets the real Dazzle's answer")
+	T.eq(spirit._lanePhase.at, 880.5, "the spirit's own check waits a second")
+	T.eq(bot._lanePhase.at, 880, "the real Dazzle's state is not reset (its kept answer is used)")
+	Stub.time = 901
+	T.eq(Phase.On(spirit, LANE_MID), false, "15:01, asked by the spirit first: over")
+	T.eq(laningEndLines(), 1, "one line")
+	local line = Stub.printed[#Stub.printed]
+	T.ok(
+		string.find(line, " dazzle laning-end why=backstop lane=top ", 1, true) ~= nil,
+		"the real Dazzle's lane: " .. line
+	)
+	T.eq(bot._lanePhase.over, true, "the real Dazzle's phase latched")
+	T.ok(spirit._lanePhase.over == nil, "the spirit keeps no phase of its own")
+	T.eq(Phase.On(bot, LANE_TOP), false, "the real Dazzle: over")
+	Stub.time = 903
+	T.eq(Phase.On(spirit, LANE_MID), false, "the spirit again, later")
+	T.eq(laningEndLines(), 1, "still one line")
+end)
+
+T.test("lane phase: a unit with no team member of its player keeps its own phase", function()
+	Stub.reset({ team = TEAM_RADIANT, time = 901 })
+	local Phase = require(GetScriptDirectory() .. "/lib/systems/lane_phase")
+	local stray = Stub.newUnit({ name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = 99 })
+	T.eq(Phase.On(stray, 99), false, "backstop")
+	T.eq(laningEndLines(), 1, "its own line, as before")
+end)
+
 T.test("lane phase: the override laning file no longer sets the flag (one rule for every hero)", function()
 	local src = T.read("bots/lib/systems/override_generic/mode_laning_generic.lua")
 	T.ok(string.find(src, "isInLanePhase = ", 1, true) == nil, "no assignment left")
