@@ -1428,7 +1428,10 @@ function GetDesireHelper()
 	end
 	-- [SHy-CAMP] survey, once per team (site.lua keeps the flag).
 	Fu.Site.SurveyCamps(bot)
-	if preferredCamp == nil and noAltKeep == nil then
+	-- No pick while the Tormentor call holds farm (#495 item 58, game 322): this pick ran before the hold below and printed
+	-- `[SHy-FARM] camp-pick` for bots walking to the Tormentor (t=2346: four picks with walk=29-44 s, Invoker's at t=1786
+	-- in our mode). A camp it is finishing keeps its pick. Log once per call: [SHy-TORMENTOR] farm-hold act=no-pick.
+	if preferredCamp == nil and noAltKeep == nil and not FarmMode.TormentorPickHeld() then
 		PickCamp(availableCamps, "pick")
 	end
 	if DotaTime() - lastCacheCleanupTime > Utils.CachedVarsCleanTime then
@@ -3298,6 +3301,22 @@ function FarmMode.FinishStep(desire)
 		)
 	end
 	return math.max(desire, floor)
+end
+-- The camp pick at the top of GetDesireHelper sits out while the call holds farm (#495 item 58,
+-- TormentorRules.FarmHoldOn; flag reads only). True when it does; the first one of a call prints
+-- [SHy-TORMENTOR] farm-hold act=no-pick why=call (once per call per bot, keyed on the call's go mark).
+function FarmMode.TormentorPickHeld()
+	if not FarmMode.TormentorRules.FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn) then
+		return false
+	end
+	if bot._farmPickSkipCall ~= bot._tormentorCallOn then
+		bot._farmPickSkipCall = bot._tormentorCallOn
+		pcall(
+			print,
+			string.format("[SHy-TORMENTOR] t=%.0f %s farm-hold act=no-pick why=call", DotaTime(), ShortName(bot))
+		)
+	end
+	return true
 end
 -- Farm's hold for a Tormentor call (#495, GetDesireHelper's "tormentor_call" exit): act=finish while the camp finish
 -- floors the desire (the bot counts as coming: bot._tormentorFinishAt, TormentorRules.FinishComing), act=drop when
