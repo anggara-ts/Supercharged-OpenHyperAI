@@ -338,18 +338,27 @@ TechiesMineRules.AIR_OFF_SECONDS = 180
 
 -- The mid-air mine's result. o: placed (one of his mines stands at the vertex), cdSeen (the mines' cooldown ran after
 -- the order), chargeUsed (the charge count dropped), toLand (his distance from the landing spot at the landing time),
--- fails (failed mid-air mines so far). A mine that stands, a cooldown or a charge drop is a cast. A flight cut needs a
--- cast and toLand past AIR_FLIGHT_CUT_FAR; a mine never cast is a fail, and AIR_FAILS_OFF fails switch it off. A cast
+-- nearLand (the closest he came to the landing spot from the order to this read; nil: toLand), fails (failed mid-air
+-- mines so far). A mine that stands, a cooldown or a charge drop is a cast. A flight cut needs a cast, toLand past
+-- AIR_FLIGHT_CUT_FAR and nearLand past AIR_FLIGHT_CUT: a cut stops him where he cast it, so he never comes near the
+-- landing spot. Cast, far at the read but once within AIR_FLIGHT_CUT of the spot, he landed and something moved him
+-- after (game 321 t=1917: `toLand=352 orderDist=89 near=36 dis=no`, with Beastmaster casting Primal Roar on him the
+-- second before; what moved him is not proven. It read as a cut and switched the air mine off for 306 s with fails=0):
+-- verdict moved, no fail and no switch-off. A mine never cast is a fail, and AIR_FAILS_OFF fails switch it off. A cast
 -- whose mine was not found is no fail (19 of the 39 switch-offs in games 213 to 251 counted one, and Techies then
 -- planted nothing in the air for 180 s: game 251 t=1005 and t=1615).
 -- An ok verdict takes one fail off the count (game 284 fix): a fail used to stay for the whole game, so one fail at
 -- t=1895 and another 20 minutes and six good mid-air mines later would have switched it off.
--- Returns the verdict (ok | fail | flight-cut), the new fails count and offWhy (flight-cut | refused | nil).
+-- Returns the verdict (ok | moved | fail | flight-cut), the new fails count and offWhy (flight-cut | refused | nil).
 function TechiesMineRules.AirVerdict(o)
 	local fails = o.fails or 0
 	local cast = o.placed or o.cdSeen or o.chargeUsed
 	if cast and (o.toLand or 0) > TechiesMineRules.AIR_FLIGHT_CUT_FAR then
-		return "flight-cut", fails, "flight-cut"
+		local nearLand = o.nearLand or o.toLand
+		if nearLand > TechiesMineRules.AIR_FLIGHT_CUT then
+			return "flight-cut", fails, "flight-cut"
+		end
+		return "moved", fails, nil
 	end
 	if cast then
 		return "ok", math.max(0, fails - 1), nil

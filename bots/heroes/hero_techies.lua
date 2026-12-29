@@ -3613,8 +3613,10 @@ end
 -- The mid-air mine's result, once: on the first think at or after the landing and at least
 -- MineRules.AIR_RESULT_AFTER after the order (the landing plan waits for it; it cannot start before the Delay queued to
 -- landing + 0.1 anyway). placed=yes when one of his mines stands at the vertex. toLand= is his distance from the
--- landing spot then: past MineRules.AIR_FLIGHT_CUT_FAR with the mine cast, the order cut the flight short, which
--- switches the air mine off at once (mine-air-off why=flight-cut, MineRules.AirVerdict). cd= / charges= are printed
+-- landing spot then: past MineRules.AIR_FLIGHT_CUT_FAR with the mine cast, and never within MineRules.AIR_FLIGHT_CUT of
+-- it since the order (near=), the order cut the flight short, which switches the air mine off at once (mine-air-off
+-- why=flight-cut, MineRules.AirVerdict); once that near, he landed and was moved after (verdict=moved, game 321
+-- t=1917). cd= / charges= are printed
 -- apart (the charge count can also move on the Tazer's mana drop after landing).
 function X.AirMineResult(air, now)
 	local cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0
@@ -3624,8 +3626,9 @@ function X.AirMineResult(air, now)
 	local mineLocation, mineDist = X.AirMineLocation(air.spot)
 	local mineNear = mineLocation ~= nil
 	local age = now - air.orderedAt
-	-- Log only (game 284 fix): on every think from the order to the result, the closest he came to the landing and
-	-- whether a stun, hex or silence held him, so a flight cut after the order names where it stopped.
+	-- On every think from the order to the result (game 284 fix): the closest he came to the landing, which tells a
+	-- flight cut from a landing he was moved off after (MineRules.AirVerdict, game 321 fix), and, log only, whether a
+	-- stun, hex or silence held him.
 	local toLand = GetUnitToLocationDistance(bot, bot._blastLoc)
 	air.nearLand = math.min(air.nearLand or toLand, toLand)
 	if bot:IsStunned() or bot:IsHexed() or bot:IsSilenced() then
@@ -3671,13 +3674,15 @@ function X.AirMineResult(air, now)
 		return
 	end
 	-- MineRules.AirVerdict: a flight cut only with the mine really cast (standing, cooldown seen or a charge spent) and
-	-- toLand past AIR_FLIGHT_CUT_FAR; a mine never cast is a fail (game 212 t=2052: charges=4 chargesAt=4 cd=no
-	-- toLand=163 switched it off for the game as a flight cut).
+	-- toLand past AIR_FLIGHT_CUT_FAR with near= past AIR_FLIGHT_CUT (game 321 fix: near=36 then moved 352 off it read as
+	-- a cut); a mine never cast is a fail (game 212 t=2052: charges=4 chargesAt=4 cd=no toLand=163 switched it off for
+	-- the game as a flight cut).
 	local verdict, fails, offWhy = MineRules.AirVerdict({
 		placed = mineNear,
 		cdSeen = air.cdSeen == true,
 		chargeUsed = chargesNow < (air.chargesAt or 0),
 		toLand = toLand,
+		nearLand = air.nearLand,
 		fails = bot._airFails or 0,
 	})
 	bot._airFails = fails

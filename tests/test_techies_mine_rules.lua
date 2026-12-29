@@ -493,6 +493,33 @@ T.test("techies mines: a mid-air order that cuts the flight short switches it of
 	T.eq(bot._airOff, true, "switched off")
 end)
 
+-- Game 321 t=1917: `mine-air-result placed=no charges=3 chargesAt=4 cd=no landed=yes toLand=352 ... verdict=flight-cut
+-- fails=0 mineDist=-1 orderDist=89 near=36 dis=no`, then `mine-air-off why=flight-cut fails=0 ... for=180`: he came
+-- within 36 of the landing spot and was 352 off it at the read (Beastmaster was casting Primal Roar on him), and the
+-- mid-air mine stayed off until t=2224 with no fail counted.
+T.test("techies mines: moved off the landing spot after landing is no flight cut", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	T.eq(#runAirFlight(true, 600, X, bot, false, true), 1, "ordered in the air")
+	-- He lands on the spot, then is pushed 352 off it before the result is read.
+	bot._loc = Vector(-30, 0, 0)
+	T.stub.time = 601.5
+	X.ConsiderAirMine()
+	T.eq(#printedWith("mine-air-result"), 0, "no result before the landing")
+	bot._loc = Vector(352, 0, 0)
+	T.stub.time = 601.95
+	X.ConsiderAirMine()
+	local results = printedWith("mine-air-result")
+	T.eq(#results, 1, "one result line")
+	T.ok(string.find(results[1] or "", "toLand=352 ", 1, true) ~= nil, "far at the read: " .. tostring(results[1]))
+	T.ok(string.find(results[1] or "", "verdict=moved fails=0", 1, true) ~= nil, tostring(results[1]))
+	T.ok(string.find(results[1] or "", " near=30 ", 1, true) ~= nil, "came near: " .. tostring(results[1]))
+	T.eq(#printedWith("mine-air-off"), 0, "not switched off")
+	T.eq(bot._airOff, nil, "still on")
+end)
+
 -- Game 212 t=2052: `mine-air-result placed=no charges=4 chargesAt=4 cd=no toLand=163` -> `mine-air-off
 -- why=flight-cut`, and no mid-air mine for the last 40 minutes. A mine never cast cannot cut the flight.
 T.test("techies mines: the mid-air verdict needs a cast for a flight cut", function()
@@ -524,6 +551,35 @@ T.test("techies mines: the mid-air verdict needs a cast for a flight cut", funct
 		verdict({ placed = false, chargeUsed = true, toLand = 635 }),
 		"flight-cut 0 flight-cut",
 		"charge spent: a cast"
+	)
+	-- Game 321 t=1917: `charges=3 chargesAt=4 cd=no toLand=352 orderDist=89 near=36`: he reached the spot and was moved
+	-- off it after landing, read as a flight cut with fails=0 (off for 306 s).
+	T.eq(
+		verdict({ placed = false, chargeUsed = true, toLand = 352, nearLand = 36, fails = 0 }),
+		"moved 0 nil",
+		"game 321: came within 36, then 352 off: no cut, no fail"
+	)
+	T.eq(
+		verdict({ placed = true, toLand = 635, nearLand = 635, fails = 1 }),
+		"flight-cut 1 flight-cut",
+		"never came near: still a cut"
+	)
+	T.eq(
+		verdict({ placed = true, toLand = 635, nearLand = R.AIR_FLIGHT_CUT, fails = 1 }),
+		"moved 1 nil",
+		"at the normal landing distance: moved after"
+	)
+	T.eq(
+		verdict({ placed = true, toLand = 635, nearLand = R.AIR_FLIGHT_CUT + 1 }),
+		"flight-cut 0 flight-cut",
+		"just past it: a cut"
+	)
+	-- Games 215-269: the real cuts were ordered 402-631 from the landing and read 367-894 off it (no near= then).
+	T.eq(verdict({ placed = true, toLand = 367, nearLand = 367 }), "flight-cut 0 flight-cut", "game 240 t=2375")
+	T.eq(
+		verdict({ placed = false, chargeUsed = false, toLand = 352, nearLand = 36, fails = 1 }),
+		"fail 2 refused",
+		"never cast: a fail, near or not"
 	)
 	-- Game 251 t=1005 and t=3269: `placed=no charges=2 chargesAt=3 cd=seen`, a fail each until then.
 	T.eq(verdict({ placed = false, cdSeen = true, toLand = 20 }), "ok 0 nil", "cast, the mine not found: no fail")
