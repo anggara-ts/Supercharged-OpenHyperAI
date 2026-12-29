@@ -17,7 +17,13 @@
 --   tower-hold-walk-end why=out|hold-end|mode|fell|death|replaced|finish   closer= is how far the bot got closer to
 --                                     the tower after the start (startDist - minDist): near 0 when the walk-out works;
 --                                     finish: the bot hits the tower instead (TowerHoldWalk.TryFinish); jumpBlocks=:
---                                     thinks a jump toward the tower was refused (TowerHoldWalk.JumpBlocked)
+--                                     thinks a jump toward the tower was refused (TowerHoldWalk.JumpBlocked);
+--                                     byShove= byRefused= byGlyph= byWalk=: the distance nearer the tower per mover
+--                                     (DiveRules.HoldWalkCloser, #419 item 4), refusedThinks=: thinks with no move
+--                                     order out, maxApproach= / moveSpeed=: the fastest approach (units per second)
+--                                     and the move speed then, behind=: farther from our fountain than the tower at
+--                                     the start, lastAgo= / lastHp=: the walk-out's last think (a why=death end prints
+--                                     at the respawn)
 --   finish-over=tower-hold            the tower falls to this bot's own hit or two (TowerHoldWalk.TryFinish)
 --   tower-hold-jump-block             a jump (Puck's Jaunt) would not land farther from the tower and nearer home
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -113,11 +119,13 @@ function TowerHoldWalk.End(bot, why, dist)
 	if walk == nil then
 		return
 	end
+	local by = walk.closerBy or {}
+	local now = DotaTime()
 	pcall(
 		print,
 		string.format(
-			"[SHy-RETREAT] t=%.0f %s tower-hold-walk-end why=%s tower=%s dist=%d startDist=%d minDist=%d closer=%d held=%.1f stalls=%d hp=%.2f jumpBlocks=%d",
-			DotaTime(),
+			"[SHy-RETREAT] t=%.0f %s tower-hold-walk-end why=%s tower=%s dist=%d startDist=%d minDist=%d closer=%d held=%.1f stalls=%d hp=%.2f jumpBlocks=%d byShove=%d byRefused=%d byGlyph=%d byWalk=%d refusedThinks=%d maxApproach=%d moveSpeed=%d behind=%s lastAgo=%.1f lastHp=%.2f",
+			now,
 			HeroName(bot),
 			why,
 			tostring(walk.name),
@@ -125,12 +133,71 @@ function TowerHoldWalk.End(bot, why, dist)
 			math.floor(walk.startDist),
 			math.floor(walk.minDist),
 			math.floor(math.max(0, walk.startDist - walk.minDist)),
-			DotaTime() - walk.startAt,
+			now - walk.startAt,
 			walk.stalls or 0,
 			bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
-			walk.jumpBlocks or 0
+			walk.jumpBlocks or 0,
+			math.floor(by.shove or 0),
+			math.floor(by.refused or 0),
+			math.floor(by.glyph or 0),
+			math.floor(by.walk or 0),
+			walk.refusedThinks or 0,
+			math.floor(walk.maxApproach or 0),
+			math.floor(walk.maxApproachSpeed or 0),
+			walk.behind == nil and "-" or (walk.behind and "1" or "0"),
+			now - (walk.lastAt or now),
+			walk.lastHp or -1
 		)
 	)
+end
+
+-- The diagnostic of #419 item 4 (DiveRules.HoldWalkCloser): what moved the bot nearer the tower since the walk-out's
+-- previous think. The kind comes from this think's approach (walk.lastDist - dist over the seconds between); the
+-- distance counted on walk.closerBy is only the part that sets a new closest distance (walk.minDist - dist, read before
+-- Step lowers walk.minDist), so the four counts add up to the end line's closer=. Also the fastest approach in units per
+-- second with the move speed at that think (maxApproach / moveSpeed on the end line). Arithmetic on values Step reads
+-- anyway, plus the move speed, and only while a walk-out runs.
+function TowerHoldWalk.NoteCloser(bot, walk, dist, now)
+	if walk.lastAt == nil or walk.lastDist == nil or walk.minDist == nil then
+		return nil
+	end
+	local secs = now - walk.lastAt
+	local gain = walk.lastDist - dist
+	local newMin = walk.minDist - dist
+	if secs <= 0 or gain <= 0 or newMin <= 0 then
+		return nil
+	end
+	local speed = bot:GetCurrentMovementSpeed() or 0
+	local kind = DiveRules.HoldWalkCloser({
+		gain = gain,
+		secs = secs,
+		speed = speed,
+		ordered = walk.lastOrdered == true,
+		glyph = walk.lastGlyph == true,
+	})
+	if kind == nil then
+		return nil
+	end
+	walk.closerBy = walk.closerBy or {}
+	walk.closerBy[kind] = (walk.closerBy[kind] or 0) + math.min(gain, newMin)
+	local approach = gain / math.max(secs, 1 / 30)
+	if approach > (walk.maxApproach or 0) then
+		walk.maxApproach, walk.maxApproachSpeed = approach, speed
+	end
+	return kind
+end
+
+-- What the next think's NoteCloser reads about this one: the time, the HP (lastAgo / lastHp on the end line, so a
+-- why=death end that prints at the respawn shows when the walk-out last ran), whether our move went out, and whether
+-- the Glyph walk-out was on (Usage.LeaveGlyphedTower, which runs after this step in the item think).
+local function NoteThink(bot, walk, now, ordered)
+	walk.lastAt = now
+	walk.lastHp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	walk.lastOrdered = ordered
+	walk.lastGlyph = bot._glyphLeaveOn ~= nil and bot._glyphLeaveOn ~= false
+	if not ordered then
+		walk.refusedThinks = (walk.refusedThinks or 0) + 1
+	end
 end
 
 -- A jump to a point during the walk-out (#12, game 242 t=1456: Puck's Jaunt to her Orb put her 300 nearer the tower):
@@ -323,6 +390,10 @@ function TowerHoldWalk.Step(bot)
 		return true
 	end
 	local dist = GetUnitToLocationDistance(bot, hold.loc)
+	-- #419 item 4: what moved the bot nearer since the last think (byShove= / byRefused= / byGlyph= / byWalk=).
+	if walk ~= nil then
+		TowerHoldWalk.NoteCloser(bot, walk, dist, DotaTime())
+	end
 	local okRadius, towerRadius = pcall(function()
 		return tower:GetBoundingRadius()
 	end)
@@ -354,6 +425,14 @@ function TowerHoldWalk.Step(bot)
 		pcall(function()
 			deaths = GetHeroDeaths(bot:GetPlayerID())
 		end)
+		-- Behind the tower at the start (#419 item 4, behind= on the end line): farther from our fountain than the
+		-- tower, so every way home passes it (the three traced cases also printed `tower-detour ... skip=no-path`).
+		local fountain = Fu.GetTeamFountain()
+		local behind = nil
+		if fountain ~= nil then
+			local towerHome = math.sqrt((towerLoc.x - fountain.x) ^ 2 + (towerLoc.y - fountain.y) ^ 2)
+			behind = GetUnitToLocationDistance(bot, fountain) > towerHome
+		end
 		walk = {
 			name = hold.name,
 			startAt = now,
@@ -363,6 +442,7 @@ function TowerHoldWalk.Step(bot)
 			riseAt = now,
 			deaths = deaths,
 			stalls = 0,
+			behind = behind,
 		}
 		bot._towerHoldWalk = walk
 		started = true
@@ -415,7 +495,9 @@ function TowerHoldWalk.Step(bot)
 		)
 	end
 	walk.direct = stalled
-	if not CanMove(bot) then
+	local canMove = CanMove(bot)
+	NoteThink(bot, walk, now, canMove)
+	if not canMove then
 		return false
 	end
 	if stalled then

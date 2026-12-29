@@ -396,6 +396,29 @@ function DuelRules.AttackDps(from, to)
 	return nil
 end
 
+-- The solo why=loses leave against the HP the bot really lost (#325, live game 089efa0 = match 9172492127, 30:00). The
+-- maintainer's Weaver at 51% HP was rooted by Naga Siren, and Naga at 95% HP left:
+-- `duel-leave why=loses target=weaver hp=0.95 targetHp=0.51 toKill=6.8 toDie=3.3 allies=1 ... toDieMeas=88.8`. The
+-- leave reads the estimate (GetEstimatedDamageToTarget over 3 s, the enemy's ready spells in it, divided by 3 as a
+-- rate: toDie is not split the way toKill is, DuelRules.ToKill); the measured time only caps it when shorter. Not
+-- changed: whether the measured read should overrule the estimate is the maintainer's call (it lags a burst that has
+-- not landed yet: game 115 Riki, game 122 Templar Assassin). Logged once per new why=loses leave ([SHy-FIGHT]
+-- duel-loses-read): read= est (nothing measured) | meas-agrees | est-off (the measured time EST_OFF_RATIO times the
+-- estimate or more), and toDieSplit= (the enemy's burst counted once, then its attack rate after our armour, as for
+-- toKill) next to enemyEst= / enemyAtk=, so the next games show which part of the estimate made the short toDie.
+-- 3 is the ratio named on the issue card, a choice, not game data.
+DuelRules.EST_OFF_RATIO = 3
+-- toDie: the leave read's (already capped by toDieMeas when that is shorter); toDieMeas: nil or <= 0 when unknown.
+function DuelRules.LosesRead(toDie, toDieMeas)
+	if toDie == nil or toDieMeas == nil or toDieMeas <= 0 then
+		return "est"
+	end
+	if toDieMeas >= toDie * DuelRules.EST_OFF_RATIO then
+		return "est-off"
+	end
+	return "meas-agrees"
+end
+
 -- The leaves that end a held take at once (DuelRules.Keep) and are lifted over Valve's attack 0.95 at any HP for their
 -- whole LEAVE_KEEP (DuelRules.LeaveLift): the bot dies before the hold would run out.
 DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-loses"] = true }
@@ -1869,6 +1892,33 @@ function DuelRules.Read(bot)
 					fog ~= nil and fog.hps or "-"
 				)
 			)
+			-- #325 (DuelRules.LosesRead): what the solo why=loses leave read, once per new such leave.
+			-- [SHy-FIGHT] t= <hero> duel-loses-read read=est|meas-agrees|est-off target= hp= targetHp= toKill= toDie=
+			-- toDieSplit= toDieMeas= enemyEst= enemyAtk= allies=
+			if kept == "leave" and why == "loses" then
+				local enemyAtk = DuelRules.AttackDps(target, bot)
+				local enemyEst = enemyDps * DuelRules.ESTIMATE_SECONDS
+				local toDieSplit = DuelRules.ToKill(bot:GetHealth(), enemyEst, enemyAtk)
+				pcall(
+					print,
+					string.format(
+						"[SHy-FIGHT] t=%.0f %s duel-loses-read read=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f toDieSplit=%.1f toDieMeas=%.1f enemyEst=%.0f enemyAtk=%.0f allies=%d",
+						now,
+						Short(bot),
+						DuelRules.LosesRead(toDie, toDieMeas),
+						Short(target),
+						hp,
+						target:GetHealth() / math.max(1, target:GetMaxHealth()),
+						toKill or -1,
+						toDie or -1,
+						toDieSplit or -1,
+						toDieMeas or -1,
+						enemyEst,
+						enemyAtk or -1,
+						allies
+					)
+				)
+			end
 		end
 	end
 	cache.verdict, cache.target = kept, kept ~= nil and target or nil
