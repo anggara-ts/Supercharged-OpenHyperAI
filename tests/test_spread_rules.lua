@@ -585,7 +585,7 @@ T.test("spread pass: only Echo Slam ends the hold-back, and no new hold while it
 	)
 	-- The stub bots stand still in the group: the follower never reached its spot 900 back (settled=no), the hold 2s old.
 	T.eq(
-		g.printed("[SHy-SPREAD]", "area-cast", "hold=on", "settled=no", "holdAge=2 ", "fromCast="),
+		g.printed("[SHy-SPREAD]", "area-cast", "hold=on", "settled=no", "holdAge=2.0 ", "fromCast="),
 		1,
 		"area-cast line: not settled yet, the hold's age"
 	)
@@ -1051,6 +1051,32 @@ T.test("spread pass: five pushers against an unseen Earthshaker hold the pos 5 b
 	T.near(spots[5].x, 100, 1e-6, "the same spot with the follower standing on it")
 	T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "no end (no why=left)")
 	T.eq(g.printed("[SHy-SPREAD]", "pack", "spot=push", "slot=back"), 1, "the follower's pack line")
+	g.restore()
+end)
+
+-- #518 item 27 (game 328 t=1861): the push-hold-tick line says whether the follower's push think asked for its spot.
+T.test("spread pass: the push-hold-tick line counts the follower's PushHold asks (#518, game 328)", function()
+	local g = pushGame({ unseen = true })
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	-- The hold starts in this pass: no ask yet, but the pass gave it a spot.
+	T.eq(
+		g.printed("[SHy-SPREAD]", "push-hold-tick", "follower=lion", "mode=push_mid", "asks=0", "spots=0", "slot=yes"),
+		1,
+		"the first line"
+	)
+	T.stub.time = T.stub.time + 1
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick", "asks=1", "spots=1", "why=-", "slot=yes"), 1, "asked and got it")
+	-- Too far from the building to keep its wait: the ask returns none (why=far).
+	g.bots[5]._loc = Vector(-3000, 100, 0)
+	T.stub.time = T.stub.time + 1
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick", "asks=1", "spots=0", "why=far"), 1, "asked, got none")
+	T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick"), 3, "one line a pass")
 	g.restore()
 end)
 

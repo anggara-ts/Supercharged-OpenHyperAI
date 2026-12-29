@@ -77,6 +77,12 @@
 --     a hold that started a second before the cast; -: no hold) holdAge= (seconds since the running hold started; -1:
 --     none) fromCast= (the follower's distance to the cast point; -1: no follower) short= (the hold's dist= minus how far
 --     the follower stood behind its group at the cast; 9999: no running hold measured).
+--   [SHy-SPREAD] t= push-hold-tick follower= mode= (ModeName, else the mode number) desire= (its active mode's) action=
+--     (GetCurrentActionType, BOT_ACTION_TYPE_*) asks= (its PushHold calls since the last line; 0: its push think did not
+--     run or stopped before PushHold) spots= (how many of them returned its hold-back spot) why= (the last ask that got
+--     none: no-building | far | no-slot; -: none) slot= (yes: this pass gave it a spot) toSpot= (its distance to that
+--     spot; -1: no spot) back= (how far it stands behind the last other pusher; -1: no spot) holdAge= : once a pass
+--     (Spread.TICK) while a push hold runs (#518 item 27, game 328 t=1861: Techies stood 932 from its spot for 3 s).
 --   [SHy-SPREAD] t= <follower> after-cast act= (leave | join | none: the follower is dead) why= (caught-dead |
 --     outnumbered | even | dead) caught= (our heroes the spell caught, the follower left out) caughtDead= ours= theirs=
 --     (heroes alive on each side) spell= kind= hold= : the one decision, AFTER_DECIDE after the area-cast line.
@@ -140,6 +146,7 @@ local function State(team)
 			rearmAt = -1,
 			skipLogAt = -999,
 			reach = {},
+			pushAsks = {},
 			draft = nil,
 		}
 		states[team] = state
@@ -635,6 +642,47 @@ end
 local InstallListener
 local TickTeam
 local errorLogAt = -999
+-- The push-hold-tick line (header): the running push hold's follower's mode, action and PushHold asks since the last
+-- line (its counters are cleared here), and its distance to the spot this pass gave it.
+local function LogPushHoldTick(state, now, hold, byId, slots)
+	local ask = state.pushAsks[hold.follower] or { asks = 0, spots = 0, why = "-" }
+	state.pushAsks = {}
+	local member = byId[hold.follower]
+	if member == nil then
+		return
+	end
+	local unit = member.unit
+	local okMode, mode, desire = pcall(function()
+		return unit:GetActiveMode(), unit:GetActiveModeDesire()
+	end)
+	local okAction, action = pcall(function()
+		return unit:GetCurrentActionType()
+	end)
+	local slot = slots[hold.follower]
+	local toSpot, back = -1, -1
+	if slot ~= nil and slot.gx ~= nil then
+		toSpot = math.sqrt((member.x - slot.gx) ^ 2 + (member.y - slot.gy) ^ 2)
+		back = hold.back or -1
+	end
+	print(
+		string.format(
+			"[SHy-SPREAD] t=%.0f push-hold-tick follower=%s mode=%s desire=%.2f action=%s asks=%d spots=%d why=%s slot=%s toSpot=%d back=%d holdAge=%.1f",
+			now,
+			ShortName(unit),
+			okMode and (ModeName(mode) or tostring(mode)) or "?",
+			okMode and tonumber(desire) or -1,
+			okAction and tostring(action) or "?",
+			ask.asks,
+			ask.spots,
+			ask.why,
+			slot ~= nil and "yes" or "no",
+			math.floor(toSpot),
+			math.floor(back),
+			now - (hold.since or now)
+		)
+	)
+end
+
 function Spread.Tick(bot)
 	local now = DotaTime()
 	local state = State(GetTeam())
@@ -935,11 +983,17 @@ TickTeam = function(state, now)
 					follower = true,
 					dx = gx - wait.sx,
 					dy = gy - wait.sy,
+					gx = gx,
+					gy = gy,
 				}
 			end
 		end
 	end
 	state.slots = slots
+	-- The push hold's follower, once a pass (a diagnostic of #518 item 27: why a follower did not walk back).
+	if hold ~= nil and hold.kind == "push" and Spread.LogsOn() then
+		pcall(LogPushHoldTick, state, now, hold, byId, slots)
+	end
 
 	-- The pack lines: spot= the kind of wait the bot reports (its wait group's), slot=back for the hold-back follower.
 	-- They only measure (no formation since 2026-12-24), so with the console lines off (a Workshop copy, #538) none of
@@ -1134,7 +1188,7 @@ function Spread.OnCast(cast)
 	pcall(
 		print,
 		string.format(
-			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s settled=%s holdAge=%.0f fromCast=%.0f short=%.0f",
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d cd=%.0f hold=%s follower=%s out=%s endWhy=%s endAgo=%.0f caughtSpread=%.0f near=%d kind=%s settled=%s holdAge=%.1f fromCast=%.0f short=%.0f",
 			now,
 			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
 			cast.spell,
@@ -1250,25 +1304,53 @@ function Spread.RoshanHeldNow(state, now, units)
 	return nil, nil
 end
 
+-- The push-hold-tick line's counters for the running push hold's follower: one PushHold call, whether it returned
+-- the spot, and why not (no-building | far | no-slot). Two table writes per follower think, none for the other pushers.
+local function NoteAsk(state, id, gotSpot, why)
+	local ask = state.pushAsks[id]
+	if ask == nil then
+		ask = { asks = 0, spots = 0, why = "-" }
+		state.pushAsks[id] = ask
+	end
+	ask.asks = ask.asks + 1
+	if gotSpot then
+		ask.spots = ask.spots + 1
+	else
+		ask.why = why
+	end
+end
+
 -- push.lua PushThink (#518, maintainer 2026-12-27: "#518 also cover push"): a bot pushing the lane's target tower or
 -- barracks at buildingLoc reports a "push" wait there while it stands near it (SpreadRules.PushWait). Returns the spot
 -- to stand on when it is the push hold-back's follower (behind the other pushers, in cast range of the fight), else
 -- nil (push on as before).
 function Spread.PushHold(bot, lane, buildingLoc)
-	if buildingLoc == nil then
-		return nil
-	end
 	local id = bot:GetPlayerID()
 	local state = State(GetTeam())
 	local hold = state.hold
 	local follower = hold ~= nil and hold.follower == id and hold.kind == "push"
+	if buildingLoc == nil then
+		if follower then
+			NoteAsk(state, id, false, "no-building")
+		end
+		return nil
+	end
 	if not SpreadRules.PushWait(GetUnitToLocationDistance(bot, buildingLoc), follower) then
+		if follower then
+			NoteAsk(state, id, false, "far")
+		end
 		return nil
 	end
 	local goal = Spread.WaitGoal(bot, buildingLoc, lane, "push", 0)
 	local slot = state.slots[id]
 	if slot ~= nil and slot.follower and slot.kind == "push" then
+		if follower then
+			NoteAsk(state, id, true, nil)
+		end
 		return goal
+	end
+	if follower then
+		NoteAsk(state, id, false, "no-slot")
 	end
 	return nil
 end
