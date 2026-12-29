@@ -11,12 +11,11 @@
 -- AbilityCastRange 1800, AbilityCastPoint 0.3, AbilityManaCost 75, AbilityCharges 3 (restore 35 s), damage_delay 1.2
 -- (0.8 with the Scattershot facet), radius 400 / 425 / 450 / 475, duration 10, slow 10-25%.
 local Rules = {}
-local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 Rules.CAST_RANGE = 1800
 Rules.CAST_POINT = 0.3
 Rules.DAMAGE_DELAY = 1.2
-Rules.LANE_END = 600 -- s: the lane branch stops here when the caller has no laning phase (s.lanePhase, #352)
+Rules.LANE_END = 600 -- s: the lane branch stops here
 Rules.WAVE_LEAD = 2
 Rules.NEAR = 700 -- lane creeps this close to the enemy laner are "near him"
 Rules.MIN_CHARGES = 2
@@ -39,9 +38,10 @@ function Rules.Winning(ours, theirs)
 	return theirs <= 1 and ours >= 2
 end
 
--- Why not cast (nil: cast). s: { time (DotaTime), laning (laning mode), ours, theirs (lane creeps near him), dist (bot to
--- him), charges (ChargeTracker.Count, nil when unknown), manaAfter (mana ratio after the cast), targetHp (ratio),
--- castHere (a Shrapnel already there) }.
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
+-- Why not cast (nil: cast). s: { time (DotaTime), lanePhase (his laning phase, #352; nil: the clock, LANE_END),
+-- laning (laning mode), ours, theirs (lane creeps near him), dist (bot to him), charges (ChargeTracker.Count, nil when
+-- unknown), manaAfter (mana ratio after the cast), targetHp (ratio), castHere (a Shrapnel already there) }.
 function Rules.Block(s)
 	if not s.laning then
 		return "mode"

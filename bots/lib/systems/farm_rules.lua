@@ -2,7 +2,6 @@
 -- Used by bots/lib/data/site.lua (camp side) and mode_farm_generic.lua (enemy camps while behind, idle
 -- fallback, camp keep window).
 local FarmRules = {}
-local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- Which half a neutral camp is on, by position: the side of the lane tower (T1-T3, both teams) nearest to
 -- it. The river runs between the two teams' towers on every lane, so the tower map splits the jungles along
@@ -252,6 +251,7 @@ FarmRules.CAMP_LEVEL = { small = 3, medium = 5, large = 7, ancient = 10 }
 FarmRules.ANCIENT_ARMOR = 6
 -- A camp is started only at this share of max HP or more.
 FarmRules.CAMP_START_HP = 0.6
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 -- The laning phase: a camp is taken only between waves (no lane creep of either team within LANE_CREEP_RADIUS), only a
 -- small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority. The phase is the bot's own (c.lanePhase,
 -- #352: until a T1 of its lane falls, at most 15:00); without it, the clock as before #352: until 10:00 (8:00 in turbo).
