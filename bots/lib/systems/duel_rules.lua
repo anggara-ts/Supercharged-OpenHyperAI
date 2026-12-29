@@ -269,9 +269,37 @@ end
 --                         reads with a short estimate (games 200-251, burst-would) 18 died within 8 s
 --   above it              only the measured one (HP really lost), under LANE_DANGER_SECONDS (6 of 27 died): the estimate
 --                         counts every ready spell of two heroes, and lane trades stay (game 106 decision)
--- s: { hp, toKill, toDie (the estimate, nil: none of them reaches him), toDieMeas (nil: unknown) }. Returns "leave" or
--- nil, the why ("lane-gang", "kill": his kill comes first, "trade") and the time to die used (nil: none).
+-- s: { hp, toKill, toDie (the estimate, nil: none of them reaches him), toDieMeas (nil: unknown), support (pos 4 / 5,
+-- DuelRules.LaneGangSupport) }. Returns "leave" or nil, the why ("lane-gang", "kill": his kill comes first, "trade"),
+-- the time to die used (nil: none) and, for a support's leave on the estimate, "support" (the why stays "lane-gang":
+-- the lane leaves, the lift and the held record key on it).
 DuelRules.LANE_GANG_EVERY = 0.25
+-- A support's lost lane trade (#325, game 254; the maintainer accepted the default for pos 4 / 5 on 2026-12-29, Q35):
+-- above half HP a pos 4 or 5 leaves on the estimate too, when it gives him LANE_GANG_SUPPORT_SECONDS or less and his
+-- kill takes LANE_GANG_SUPPORT_RATIO times that or more. Game 254: Io stayed at 82% and 68% HP on estimates of 4.5 and
+-- 3.6 s against a 15 s kill (Chaos Knight and Earthshaker), and all four of Radiant's laning deaths were hers. In the
+-- 68 games from 250 on, the `lane-gang act=stay why=trade` stays this rule turns into leaves died within 12 s 10 of 60
+-- times for Io (17%) and 6 of 73 for Techies (8%), against 9 of 375 (2.4%) and 11 of 570 (1.9%) for their other
+-- stays. The numbers are the card's, not game data. The 1-v-1 lane read (why=lane-trade) is unchanged.
+DuelRules.LANE_GANG_SUPPORT_SECONDS = 4.5
+DuelRules.LANE_GANG_SUPPORT_RATIO = 2
+-- Pure: above half HP (hp), the estimate (toDie, nil: none of them reaches him) and the kill (toKill, nil: unknown).
+function DuelRules.LaneGangSupport(hp, toDie, toKill)
+	return (hp or 1) >= DuelRules.LANE_SECOND_HP
+		and toDie ~= nil
+		and toDie > 0
+		and toDie <= DuelRules.LANE_GANG_SUPPORT_SECONDS
+		and toKill ~= nil
+		and toKill >= DuelRules.LANE_GANG_SUPPORT_RATIO * toDie
+end
+-- The bot's position 1-5 (Role.GetPosition; role.lua is required on first use, so loading the duel rules does not
+-- load it and its own requires), nil when the read fails.
+function DuelRules.BotPosition(bot)
+	local ok, position = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/role").GetPosition(bot)
+	end)
+	return ok and type(position) == "number" and position or nil
+end
 function DuelRules.LaneGang(s)
 	local low = (s.hp or 1) < DuelRules.LANE_SECOND_HP
 	local toDie = low and s.toDie or nil
@@ -279,6 +307,9 @@ function DuelRules.LaneGang(s)
 		toDie = s.toDieMeas
 	end
 	if toDie == nil or not low and toDie >= DuelRules.LANE_DANGER_SECONDS then
+		if s.support and DuelRules.LaneGangSupport(s.hp, s.toDie, s.toKill) then
+			return "leave", "lane-gang", s.toDie, "support"
+		end
 		return nil, "trade", toDie
 	end
 	if s.toKill ~= nil and s.toKill <= toDie then
@@ -436,10 +467,66 @@ DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-
 --                    known near, so one fewer may be a real even fight)
 --   fog-loses        as many, and the read is lost: a leave (where it was a team stay)
 -- Not when the target dies within FOG_KILL_SECONDS (a kill that lands before the others can matter). Both leaves end a
--- held take at once (Keep) and are lifted to LOW_DESIRE for their LEAVE_KEEP (LeaveLift): the bots that died in
--- game 213 were in push_bot at 0.86, over the plain leave lift of 0.75. 2s is a choice, not game data.
+-- held take at once (Keep), except a clear take inside its CLEAR_HOLD_SECONDS (DuelRules.ClearHold), and are lifted to
+-- LOW_DESIRE for their LEAVE_KEEP (LeaveLift): the bots that died in game 213 were in push_bot at 0.86, over the plain
+-- leave lift of 0.75. 2s is a choice, not game data.
 DuelRules.FOG_LEAVES = { ["fog-outnumbered"] = true, ["fog-loses"] = true }
 DuelRules.FOG_KILL_SECONDS = 2
+
+-- A clear take holds against the fog count for a moment (#325, game 272; the maintainer accepted the default on
+-- 2026-12-29, Q36; it changes the game 213 rule above that a fog leave ends a take at once). Game 272 t=1107 Undying
+-- on Techies (0.80) and t=3397 Terrorblade on Io (0.99): `duel-fog-weight clear=true` and `duel-take`, then
+-- `duel-leave why=fog-outnumbered` 1-2 s later, no kill. From game 270 on, 74 of 377 clear takes flipped to a fog
+-- leave within 3 s; those got the kill within 10 s 23 times (31%), the 303 kept ones 191 times (63%), and the bot died
+-- within 10 s in 5 (7%) against 16 (5%). A take is marked clear (held.clearAt, held.fogNames: the fog count's heroes
+-- then) on the first take read that is RetreatRules.ClearTake. For CLEAR_HOLD_SECONDS from that mark (not renewed) a
+-- fog-outnumbered / fog-loses leave or a fog-even read on the same target keeps the take, unless the fog count has a
+-- hero that was not in it at the mark (new-fog) or our HP fell REVISIT_DROP since the take began (hp). fog-even is
+-- held too: it ends the take, and the fog leave a moment later would find nothing to hold. A take with no fog hero at
+-- the mark never holds: any fog leave brings a new one. The dying leaves (DYING_LEAVES) still end it at once.
+-- 2 s is the decision's number.
+DuelRules.CLEAR_HOLD_SECONDS = 2
+-- Pure: "hold" (keep the take), or why not: "new-fog" | "hp" | "expired" | "target"; nil when held is no marked take.
+-- newFog: the first fog hero not in held.fogNames (nil: none).
+function DuelRules.ClearHold(held, now, hp, target, newFog)
+	if held == nil or held.verdict ~= "take" or held.clearAt == nil then
+		return nil
+	end
+	if now - held.clearAt > DuelRules.CLEAR_HOLD_SECONDS then
+		return "expired"
+	end
+	if target ~= nil and not DuelRules.SameHero(held.target, target) then
+		return "target"
+	end
+	if newFog ~= nil then
+		return "new-fog"
+	end
+	if hp <= (held.hp or 1) - DuelRules.REVISIT_DROP then
+		return "hp"
+	end
+	return "hold"
+end
+-- Pure: the hero names of the fog count's "name:source,..." list (FogFightRules.Count heroes; "-" or nil: none) as a
+-- set.
+function DuelRules.FogNames(heroes)
+	local names = {}
+	for name in string.gmatch(heroes or "", "([^,:]+):[^,]*") do
+		names[name] = true
+	end
+	return names
+end
+-- Pure: the first hero of the list that is not in names (nil: none, or names nil: no mark).
+function DuelRules.FogNewHero(names, heroes)
+	if names == nil then
+		return nil
+	end
+	for name in string.gmatch(heroes or "", "([^,:]+):[^,]*") do
+		if not names[name] then
+			return name
+		end
+	end
+	return nil
+end
 
 -- The others by HP (DuelRules.FogClearTake; maintainer, 2026-12-27, PR #330: "1 vs 3 low HP enemies should be
 -- triple kill. should we not check by head count but also average/total health?"). s.fogWeight is the others' HP sum
@@ -697,17 +784,24 @@ DuelRules.READ_MOVE = 0.3
 -- held one was replaced (nil when kept or none was held): team-dying | meas-dying | meas-loses | expired | hp | target |
 -- danger | kill-near | fog-even. A new why=team-dying, meas-dying or meas-loses leave (DYING_LEAVES), or a
 -- fog-outnumbered or fog-loses leave (FOG_LEAVES), replaces a held take or nil at once: the hold would outlast the time
--- the bot has left. A fog-even read (no verdict) ends a held take.
-function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
+-- the bot has left. A fog-even read (no verdict) ends a held take. Both fog cases keep a clear take inside its
+-- CLEAR_HOLD_SECONDS (DuelRules.ClearHold; newFog: the first fog hero not known at its mark, nil: none). The 4th return
+-- value is ClearHold's answer when a fog read met a held take (nil otherwise).
+function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie, newFog)
 	if held == nil or held.verdict == nil then
 		return verdict, false, nil
 	end
-	if (DuelRules.DYING_LEAVES[why] or DuelRules.FOG_LEAVES[why]) and held.verdict ~= "leave" then
+	if DuelRules.DYING_LEAVES[why] and held.verdict ~= "leave" then
 		return verdict, false, why
 	end
-	-- A fog-even read (see FOG_LEAVES) ends a held take at once: the take was read before the others were known.
-	if why == "fog-even" and held.verdict == "take" then
-		return verdict, false, why
+	-- A fog leave, or a fog-even read (see FOG_LEAVES) on a held take, ends it at once: the take was read before the
+	-- others were known. A clear take holds CLEAR_HOLD_SECONDS first (DuelRules.ClearHold).
+	if DuelRules.FOG_LEAVES[why] and held.verdict ~= "leave" or why == "fog-even" and held.verdict == "take" then
+		local clearHold = DuelRules.ClearHold(held, now, hp, target, newFog)
+		if clearHold == "hold" then
+			return held.verdict, true, nil, clearHold
+		end
+		return verdict, false, why, clearHold
 	end
 	if now - held.at > DuelRules.VERDICT_HOLD_SECONDS then
 		return verdict, false, "expired"
@@ -1147,12 +1241,40 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		return nil
 	end
 	local estimate = reach > 0 and bot:GetHealth() / math.max(1, theirDps) or nil
-	local verdict, why, toDie = DuelRules.LaneGang({
+	-- The bot's position, read only when the support rule could change the answer (DuelRules.LaneGangSupport).
+	local position = DuelRules.LaneGangSupport(hp, estimate, toKill) and DuelRules.BotPosition(bot) or nil
+	local verdict, why, toDie, rule = DuelRules.LaneGang({
 		hp = hp,
 		toKill = toKill,
 		toDie = estimate,
 		toDieMeas = toDieMeas,
+		support = position ~= nil and position >= 4,
 	})
+	-- [SHy-FIGHT] t= <hero> lane-gang-support act=leave pos= target= hp= targetHp= toKill= toDieEst= toDieMeas=
+	-- enemies= reach= allies= lane=: a pos 4 / 5 leaving a lost lane trade on the estimate (Q35), on a new leave and
+	-- every 3 s while it lasts.
+	if rule == "support" and (bot._laneGangAct ~= "leave" or now >= (bot._laneGangSupportLogAt or -999)) then
+		bot._laneGangSupportLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s lane-gang-support act=leave pos=%d target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDieEst=%.1f toDieMeas=%.1f enemies=%d reach=%d allies=%d lane=%s",
+				now,
+				Short(bot),
+				position,
+				Short(target),
+				hp,
+				target:GetHealth() / math.max(1, target:GetMaxHealth()),
+				toKill or -1,
+				estimate or -1,
+				toDieMeas or -1,
+				#enemies,
+				reach,
+				allies,
+				laneBy
+			)
+		)
+	end
 	local act = verdict == "leave" and "leave" or "stay"
 	if act ~= bot._laneGangAct or now >= (bot._laneGangLogAt or -999) then
 		bot._laneGangAct, bot._laneGangLogAt = act, now + 3
@@ -1665,7 +1787,42 @@ function DuelRules.Read(bot)
 		end
 	end
 	local prevHeld = bot._duelHeld
-	local kept, wasHeld, revisit = DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)
+	-- A fog read against a marked clear take (DuelRules.ClearHold): the first fog hero it did not know.
+	local newFog = nil
+	if prevHeld ~= nil and prevHeld.clearAt ~= nil and (DuelRules.FOG_LEAVES[why] or why == "fog-even") then
+		newFog = DuelRules.FogNewHero(prevHeld.fogNames, fog ~= nil and fog.heroes or nil)
+	end
+	local kept, wasHeld, revisit, clearHold =
+		DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie, newFog)
+	-- [SHy-FIGHT] t= <hero> duel-clear-hold act=hold|end why=hold|new-fog|hp|expired|target target= read= readWhy= hp=
+	-- heldHp= age= toKill= toDie= heldToKill= heldToDie= allies= fog= new=: a fog read met a clear take (Q36), once
+	-- per take for the hold and once for its end (age= the seconds since the clear mark).
+	if clearHold ~= nil and prevHeld._clearLogged ~= clearHold then
+		prevHeld._clearLogged = clearHold
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s duel-clear-hold act=%s why=%s target=%s read=%s readWhy=%s hp=%.2f heldHp=%.2f age=%.1f toKill=%.1f toDie=%.1f heldToKill=%.1f heldToDie=%.1f allies=%d fog=%s new=%s",
+				now,
+				Short(bot),
+				clearHold == "hold" and "hold" or "end",
+				clearHold,
+				Short(target),
+				tostring(verdict or "-"),
+				tostring(why),
+				hp,
+				prevHeld.hp or -1,
+				now - prevHeld.clearAt,
+				toKill or -1,
+				toDie or -1,
+				prevHeld.toKill or -1,
+				prevHeld.toDie or -1,
+				allies,
+				fog ~= nil and fog.heroes or "-",
+				newFog or "-"
+			)
+		)
+	end
 	-- [SHy-RETREAT] aegis-fight why=duel-loses: only when the bot is not left walking out on a held leave or a lift.
 	if why == "aegis-fight" and kept ~= "leave" and (bot._duelLeaveUntil == nil or now >= bot._duelLeaveUntil) then
 		RetreatRules.LogAegisFight(bot, now, Short(bot), "duel-loses", toKill, toDie, aegisToDie, allies, #enemies, hp)
@@ -1920,6 +2077,20 @@ function DuelRules.Read(bot)
 				)
 			end
 		end
+	end
+	-- The clear mark (DuelRules.ClearHold): the first take read of this hold that is a clear take, with the fog count's
+	-- heroes then. Not renewed by later reads.
+	local clearHeld = bot._duelHeld
+	if
+		verdict == "take"
+		and kept == "take"
+		and clearHeld ~= nil
+		and clearHeld.verdict == "take"
+		and clearHeld.clearAt == nil
+		and RetreatRules.ClearTake(toKill, toDie)
+	then
+		clearHeld.clearAt = now
+		clearHeld.fogNames = DuelRules.FogNames(fog ~= nil and fog.heroes or nil)
 	end
 	cache.verdict, cache.target = kept, kept ~= nil and target or nil
 	cache.why = kept ~= nil and (wasHeld and bot._duelHeld ~= nil and bot._duelHeld.why or why) or nil

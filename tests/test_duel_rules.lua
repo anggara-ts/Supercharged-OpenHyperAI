@@ -1064,7 +1064,7 @@ T.test("duel: the Aegis carrier keeps a near-even lost duel (Bloodseeker 70:25)"
 	T.eq((R.AegisLeave("take", "wins", true, 2.0, 9.0, 1, 1)), "take", "take unchanged")
 	local src = T.read("bots/lib/systems/duel_rules.lua")
 	local aegisAt = string.find(src, 'DuelRules.AegisLeave(verdict, why, bot:FindItemSlot("item_aegis") >= 0', 1, true)
-	local keepAt = string.find(src, "DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)", 1, true)
+	local keepAt = string.find(src, "DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie", 1, true)
 	T.ok(aegisAt ~= nil and keepAt ~= nil and aegisAt < keepAt, "Read asks before the hold")
 end)
 
