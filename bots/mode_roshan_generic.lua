@@ -442,6 +442,8 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 	if bot._roshCommitUntil ~= nil and DotaTime() < bot._roshCommitUntil and enemiesInPit == 0 then
 		local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
 		local group = #(Fu.GetAlliesNearLoc(roshanLocation, TakeRules.COMMIT_HOLD_RING) or {})
+		-- Read by the committed finish (RoshanTakeRules.CommitFinishKeeps) right after this check.
+		bot._roshCommitGroup = group
 		if TakeRules.CommitGroupHolds(true, group, enemiesInPit) then
 			if DotaTime() >= (bot._roshCommitHoldLogAt or -999) then
 				bot._roshCommitHoldLogAt = DotaTime() + 5
@@ -919,6 +921,36 @@ function GetDesireHelper()
 	end
 	if roshLow then
 		local safeFinish, finishWhy = IsRoshanEngageSafe(roshanLocation, true)
+		-- A committed take holding a clear pit keeps its call and its hitters (RoshanTakeRules.CommitFinishKeeps, #658,
+		-- headless game 325 t=1920-1964: the 0.90 finish ramp lost three hitters to team roam's 0.95, then few-hitters
+		-- and finish-no-dps dropped the take at half HP with no enemy hero at the pit). Before the two-hitter counts.
+		-- Log (5 s per bot): [SHy-ROSH] commit-keep why=clear-pit pulled=<active mode, - when Roshan> unit=.
+		if safeFinish and finishWhy == "ok-committed" and roshanLocation ~= nil then
+			local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+			local finishDesire = RemapValClamped(roshRatioNow, 0.8, 0.0, 0.9, 1.0)
+			local botDist = GetUnitToLocationDistance(bot, roshanLocation)
+			local keeps, keepDesire = TakeRules.CommitFinishKeeps(true, bot._roshCommitGroup, 0, botDist, finishDesire)
+			if keeps then
+				if DotaTime() >= (bot._roshCommitKeepLogAt or -999) then
+					bot._roshCommitKeepLogAt = DotaTime() + 5
+					local activeMode = bot:GetActiveMode()
+					local pulled = activeMode ~= BOT_MODE_ROSHAN
+					local unit = pulled and bot.special_unit_target or nil
+					RoshLog(
+						"commit-keep why=clear-pit pulled=%s pulledDesire=%.2f unit=%s group=%d dist=%d desire=%.2f ramp=%.2f roshHp=%.2f",
+						pulled and tostring(activeMode) or "-",
+						pulled and (bot:GetActiveModeDesire() or 0) or 0,
+						Fu.Utils.IsValidUnit(unit) and string.gsub(unit:GetUnitName(), "npc_dota_", "") or "-",
+						bot._roshCommitGroup or 0,
+						math.floor(botDist),
+						keepDesire,
+						finishDesire,
+						roshRatioNow
+					)
+				end
+				return Ret(keepDesire, "finishing", keepDesire)
+			end
+		end
 		-- Finishing needs company in the pit, unless he can finish Roshan alone in about 5s.
 		local secondsPerAttack = bot:GetSecondsPerAttack()
 		local myDps = (secondsPerAttack ~= nil and secondsPerAttack > 0)

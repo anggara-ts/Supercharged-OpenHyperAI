@@ -82,3 +82,59 @@ T.test("Q41 / Q42 wiring: the Roshan mode and the wave watch use the rules", fun
 	local wave = T.read("bots/lib/systems/wave_watch.lua")
 	T.ok(string.find(wave, 'roshan_take_rules").GatherMinimum(', 1, true) ~= nil, "the wave watch's copy of it")
 end)
+
+-- #658 item 2, headless game 325 (Radiant: Sniper, Invoker, Magnus, Techies, Io; every Dire hero alive).
+-- The finish ramp of the Roshan mode: 0.9 at 80% Roshan HP up to 1.0 at 0 (RemapValClamped(hp, 0.8, 0.0, 0.9, 1.0)).
+local function ramp(roshHp)
+	return 0.9 + (0.8 - roshHp) / 0.8 * 0.1
+end
+
+T.test("committed finish: game 325 t=1920 keeps the call above team roam's 0.95", function()
+	local R = rules()
+	-- t=1920 `commit-hold group=5 inPit=4 foes=0`; Invoker `called-elsewhere mode=16 modeDesire=0.95 desire=0.90`.
+	T.near(ramp(0.79), 0.90, 0.005, "the ramp's 0.90 at 79%")
+	local keeps, desire = R.CommitFinishKeeps(true, 5, 0, 242, ramp(0.79))
+	T.eq(keeps, true)
+	T.eq(desire, R.COMMIT_CALL, "the committed take's own 0.96")
+	T.ok(desire > 0.95, "above team roam's special-unit 0.95")
+	T.eq(R.COMMIT_CALL, 0.96, "the gather call GetDesire answers")
+end)
+
+T.test("committed finish: game 325 t=1925 and t=2056 drops do not fire", function()
+	local R = rules()
+	-- t=1925: `commit-hold group=5 inPit=2 foes=0`, then every bot `drop why=few-hitters` at roshHp 0.74 (Magnus at
+	-- 1190, pulled into team roam).
+	T.eq((R.CommitFinishKeeps(true, 5, 0, 1190, ramp(0.74))), true, "few-hitters at 74%")
+	-- t=1951: `commit-hold group=3`, every bot `drop why=finish-no-dps` at 0.57 (Invoker at 291).
+	T.eq((R.CommitFinishKeeps(true, 3, 0, 291, ramp(0.57))), true, "finish-no-dps at 57%")
+	-- t=2056: `commit-hold group=3 inPit=1 foes=0` (5v2 alive), few-hitters at 0.67 with the group at 473-1503.
+	T.eq((R.CommitFinishKeeps(true, 3, 0, 1503, ramp(0.67))), true, "the group still walking in")
+end)
+
+T.test("committed finish: a low Roshan keeps the ramp's higher answer", function()
+	local R = rules()
+	local _, desire = R.CommitFinishKeeps(true, 3, 0, 300, ramp(0.1))
+	T.near(desire, ramp(0.1), 0.0001, "0.99 at 10%: the ramp, not the floor")
+end)
+
+T.test("committed finish: no keep with an enemy hero at the pit, two in the ring, no commit or far away", function()
+	local R = rules()
+	T.eq((R.CommitFinishKeeps(true, 5, 1, 300, 0.9)), false, "an enemy hero seen at the pit: the old rules decide")
+	T.eq((R.CommitFinishKeeps(true, 2, 0, 300, 0.9)), false, "two in the ring")
+	T.eq((R.CommitFinishKeeps(false, 5, 0, 300, 0.9)), false, "not committed")
+	-- t=1929 Io `drop why=finish-no-dps dist=9324` after a TP to the bottom lane.
+	T.eq((R.CommitFinishKeeps(true, 4, 0, 9324, 0.9)), false, "a bot that left the ring")
+	T.eq((R.CommitFinishKeeps(true, 4, 0, nil, 0.9)), false, "no distance read")
+	T.eq((R.CommitFinishKeeps(true, 4, 0, R.COMMIT_HOLD_RING, 0.9)), true, "the ring's edge counts")
+end)
+
+T.test("committed finish wiring: the Roshan mode asks the rule before the two-hitter counts", function()
+	local mode = T.read("bots/mode_roshan_generic.lua")
+	local ask = string.find(mode, 'roshan_take_rules").CommitFinishKeeps(', 1, true)
+		or string.find(mode, "TakeRules.CommitFinishKeeps(", 1, true)
+	T.ok(ask ~= nil, "the mode asks CommitFinishKeeps")
+	local fewHitters = string.find(mode, '"few-hitters"', 1, true)
+	T.ok(fewHitters ~= nil and ask < fewHitters, "before the few-hitters drop")
+	T.ok(string.find(mode, "commit-keep why=clear-pit pulled=", 1, true) ~= nil, "its log line")
+	T.ok(string.find(mode, "bot._roshCommitGroup = group", 1, true) ~= nil, "the hold's ring count is kept for it")
+end)
