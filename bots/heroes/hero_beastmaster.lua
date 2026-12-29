@@ -158,21 +158,24 @@ local summonThunderhideAbility =
 -- reach for an engaged or chasing hero is that attack radius (the old 450 was from the old hawk).
 local raptorReach = GameValues.Get("beastmaster_summon_raptor", "attack_radius") or 500
 -- [SHy-BEASTMASTER] t= beastmaster summon=boar|raptor mode= target= dist= enemies= : each Razorback / Raptor order, at
--- most once per 3 s (a refused order repeats every think).
-local function LogSummon(which)
+-- most once per 3 s per summon (a refused order repeats every think; boar and raptor have their own throttle, so a
+-- raptor cast right after a boar is not lost). The target is passed in: this helper is defined above the
+-- `local botTarget` of SkillsComplement, so the name here would be an unset global.
+local function LogSummon(which, target)
 	local now = DotaTime()
-	if now < (bot._shySummonLogAt or -999) then
+	bot._shySummonLogAt = bot._shySummonLogAt or {}
+	if now < (bot._shySummonLogAt[which] or -999) then
 		return
 	end
-	bot._shySummonLogAt = now + 3
+	bot._shySummonLogAt[which] = now + 3
 	print(
 		string.format(
 			"[SHy-BEASTMASTER] t=%.0f beastmaster summon=%s mode=%d target=%s dist=%.0f enemies=%d",
 			now,
 			which,
 			bot:GetActiveMode(),
-			Fu.IsValid(botTarget) and (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", "")) or "-",
-			Fu.IsValid(botTarget) and GetUnitToUnitDistance(bot, botTarget) or -1,
+			Fu.IsValid(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			Fu.IsValid(target) and GetUnitToUnitDistance(bot, target) or -1,
 			#Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
 		)
 	)
@@ -240,7 +243,7 @@ function X.SkillsComplement()
 	end
 	summonRazorbackDesire = X.ConsiderCallOfTheWildBoar()
 	if summonRazorbackDesire > 0 then
-		LogSummon("boar")
+		LogSummon("boar", botTarget)
 		bot:Action_UseAbility(summonRazorbackAbility)
 		return
 	end
@@ -265,7 +268,7 @@ function X.SkillsComplement()
 	end
 	summonRaptorDesire = X.ConsiderCallOfTheWildHawk()
 	if summonRaptorDesire > 0 then
-		LogSummon("raptor")
+		LogSummon("raptor", botTarget)
 		bot:Action_UseAbility(summonRaptorAbility)
 		return
 	end
