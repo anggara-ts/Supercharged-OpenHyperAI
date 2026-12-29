@@ -576,7 +576,7 @@ function PushDive.ChaseThink(bot, lane)
 		bot._pushChase = nil
 		if not bot._pushChaseErr then
 			bot._pushChaseErr = true
-			print(string.format("[SHy-ERROR] t=%.0f push-chase keep: %s", now, tostring(kept)))
+			print(string.format("[SHy-ERROR] t=%.0f %s push-dive chase-keep: %s", now, Short(bot), tostring(kept)))
 		end
 		return false
 	end
@@ -655,7 +655,7 @@ function PushDive.ChaseThink(bot, lane)
 	if not okStart then
 		if not bot._pushChaseErr then
 			bot._pushChaseErr = true
-			print(string.format("[SHy-ERROR] t=%.0f push-chase start: %s", now, tostring(started)))
+			print(string.format("[SHy-ERROR] t=%.0f %s push-dive chase-start: %s", now, Short(bot), tostring(started)))
 		end
 		return false
 	end
