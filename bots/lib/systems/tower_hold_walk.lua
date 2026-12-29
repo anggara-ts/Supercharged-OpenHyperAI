@@ -254,6 +254,10 @@ function TowerHoldWalk.InitiateBlocked(bot, landAt, spell)
 	if hold == nil or hold.loc == nil or hold.range == nil or landAt == nil then
 		return false
 	end
+	-- A team finish of that tower or a push that paused the hold lets the bot in (TowerHoldCheck): no block.
+	if hold.finish == true or hold.paused == true then
+		return false
+	end
 	local dist = GetUnitToLocationDistance(bot, hold.loc)
 	local land = math.sqrt((landAt.x - hold.loc.x) ^ 2 + (landAt.y - hold.loc.y) ^ 2)
 	local zone = hold.range + (hold.margin or DiveRules.HOLD_MARGIN)

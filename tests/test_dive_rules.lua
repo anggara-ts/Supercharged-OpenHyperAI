@@ -877,6 +877,11 @@ T.test("tower hold: no initiating Blink into the hold tower's zone (#305, game 3
 		end
 	end
 	T.eq(count, 1, "one line")
+	bot._towerChaseHold.finish = true
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), false, "a team finish: Blink")
+	bot._towerChaseHold.finish, bot._towerChaseHold.paused = nil, true
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), false, "a paused hold: Blink")
+	bot._towerChaseHold.paused = nil
 	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 1000, 0), "item_blink"), false, "outside the zone: Blink")
 	-- The item think's Blink onto a fight target asks first.
 	local src = T.read("bots/ability_item_usage_generic.lua")
