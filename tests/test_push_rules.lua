@@ -463,6 +463,32 @@ T.test("hit-hero: creeps tanking is no chase into more defenders or a slow kill 
 	)
 end)
 
+T.test("hit-hero: the numbers come before a quick kill (#305 / #325, game 272, Terrorblade)", function()
+	local R = rules()
+	-- Game 272 t=1168: Terrorblade 280 from Radiant's bottom T2 (full HP), Naga Siren behind it; 5 can respond to 4.
+	local s = {
+		targetToTower = 600,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 300,
+		towerHp = 1,
+		responders = 5,
+		chasers = 4,
+		killTime = 4.9,
+		surviveTime = 7.5,
+	}
+	local skip, why = R.HitHeroBehindTower(s)
+	T.ok(skip, "5 against 4: skipped")
+	T.eq(why, "outnumbered", "why")
+	s.chasers = 5
+	T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "5 against 5 and the target dies first: taken")
+	s.chasers, s.killTime = 4, 9
+	T.eq(select(2, R.HitHeroBehindTower(s)), "outnumbered", "a slow kill when outnumbered: skipped, as outnumbered")
+	-- The skip line prints the rule's why with the counts.
+	local src = T.read("bots/lib/systems/push.lua")
+	T.ok(string.find(src, "hit-hero-skip why=%s", 1, true) ~= nil, "skip line")
+end)
+
 T.test(
 	"hit-hero: the path past the tower counts; numbers, a window or a quick kill keep a good chase (game 069)",
 	function()
@@ -1937,30 +1963,4 @@ T.test("high ground: the ordinary push's go reads the same readiness (#12, game 
 	local s = read({ 0.98, 0.81, 0.72, 0.82, 0.23 })
 	s.why, s.targetHg = "dead2", true
 	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "same answer in a dead window")
-end)
-
-T.test("hit-hero: the numbers come before a quick kill (#305 / #325, game 272, Terrorblade)", function()
-	local R = rules()
-	-- Game 272 t=1168: Terrorblade 280 from Radiant's bottom T2 (full HP), Naga Siren behind it; 5 can respond to 4.
-	local s = {
-		targetToTower = 600,
-		towerRange = 700,
-		botToTarget = 900,
-		botToTower = 300,
-		towerHp = 1,
-		responders = 5,
-		chasers = 4,
-		killTime = 4.9,
-		surviveTime = 7.5,
-	}
-	local skip, why = R.HitHeroBehindTower(s)
-	T.ok(skip, "5 against 4: skipped")
-	T.eq(why, "outnumbered", "why")
-	s.chasers = 5
-	T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "5 against 5 and the target dies first: taken")
-	s.chasers, s.killTime = 4, 9
-	T.eq(select(2, R.HitHeroBehindTower(s)), "outnumbered", "a slow kill when outnumbered: skipped, as outnumbered")
-	-- The skip line prints the rule's why with the counts.
-	local src = T.read("bots/lib/systems/push.lua")
-	T.ok(string.find(src, "hit-hero-skip why=%s", 1, true) ~= nil, "skip line")
 end)
