@@ -484,39 +484,40 @@ function LargoRules.SaveLickOk(isHuman, enemiesNearMe, allyEnemyGap, pulledEnemy
 	return true, nil
 end
 
--- The rune-lick probe (#198). Catchy Lick has DOTA_ABILITY_BEHAVIOR_RUNE_TARGET (npc_dota_hero_largo.txt, game files
--- 2026-12-11), but the bot API has no rune handle and no cast-on-rune order: the one order to try is the ability on the
--- rune's spot. Whether it works is unknown, so it is a probe with a cap: RUNE_LICK_TRIES orders a game, none after
--- RUNE_LICK_FAILS orders that did not go out, only on a rune at least RUNE_LICK_MIN_DIST away (closer he walks onto it
--- anyway) and inside the Lick's cast range, with no enemy hero near, and with half his mana or more (Lick costs
--- 80/85/90/95, game files). Never at a rune the game types -1 ("available" can stick on an empty spot, the rune
--- mode's stale check): two tries there would read as the API failing. o: tries, failures, runeType, dist, castRange,
--- enemiesNear, mpRatio. Returns ok, why.
-LargoRules.RUNE_LICK_TRIES = 3
-LargoRules.RUNE_LICK_FAILS = 2
-LargoRules.RUNE_LICK_MIN_DIST = 300
-LargoRules.RUNE_LICK_MP = 0.5
-function LargoRules.RuneLickOk(o)
-	if (o.tries or 0) >= LargoRules.RUNE_LICK_TRIES then
-		return false, "tries"
+-- Catchy Lick as a last hit on a lane or neutral creep (#198, maintainer 2026-12-29: "the lick can be used to last hit
+-- a creep and heal him for a small amount"). Game files (npc_dota_hero_largo.txt, 2026-12-11): largo_catchy_lick
+-- deals 85/170/255/340 magical damage to an enemy unit, costs 80/85/90/95 mana, cooldown 15/12/9/6; a kill gives Largo
+-- dispel_hp_regen 2.5/5/7.5/10 HP/s for buff_duration 8s (20/40/60/80 HP; x2.5 with the level-10 talent largo_2 he
+-- takes). Lick is his save, so the last hit only goes out when:
+--   killDamage >= creepHp     the damage after the creep's magic resistance (GetActualIncomingDamage) kills it;
+--   not attackCanKill         his own attack can't take it now (the last-hit mode gets that one for free);
+--   no fight                  no team fight, no hero target, not retreating, no hero hit on him or an ally near in 3s;
+--   mana - cost >= reserve    reserve = one more Lick (the save) + the ultimate's start (songCost x TOGGLE_ON_BEATS,
+--                             0 before he learns it);
+--   sinceLast >= cooldown     at most one last-hit Lick per cooldown, also with the two charges of the level-20 talent.
+-- o: creepHp, killDamage, attackCanKill, fight, retreating, mana, cost, songReserve, sinceLast, cooldown.
+-- Returns ok, why.
+function LargoRules.LickReserve(cost, songReserve)
+	return (cost or 0) + (songReserve or 0)
+end
+function LargoRules.LickLastHitOk(o)
+	if (o.killDamage or 0) < (o.creepHp or math.huge) then
+		return false, "no-kill"
 	end
-	if (o.failures or 0) >= LargoRules.RUNE_LICK_FAILS then
-		return false, "failed"
+	if o.attackCanKill then
+		return false, "attack"
 	end
-	if o.runeType == nil or o.runeType < 0 then
-		return false, "no-rune"
+	if o.retreating then
+		return false, "retreating"
 	end
-	if o.dist < LargoRules.RUNE_LICK_MIN_DIST then
-		return false, "close"
+	if o.fight then
+		return false, "fight"
 	end
-	if o.dist > o.castRange then
-		return false, "range"
+	if (o.sinceLast or math.huge) < (o.cooldown or 0) then
+		return false, "cooldown"
 	end
-	if (o.enemiesNear or 0) > 0 then
-		return false, "enemy"
-	end
-	if (o.mpRatio or 0) < LargoRules.RUNE_LICK_MP then
-		return false, "mana"
+	if (o.mana or 0) - (o.cost or 0) < LargoRules.LickReserve(o.cost, o.songReserve) then
+		return false, "reserve"
 	end
 	return true, nil
 end

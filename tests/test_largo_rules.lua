@@ -414,25 +414,46 @@ T.test("every Fu.Name a hero file uses exists in func_utils", function()
 	T.eq(table.concat(missing, ", "), "", "undefined Fu helpers")
 end)
 
-T.test("largo: the rune-lick probe has a cap and stays out of danger", function()
+T.test("largo: a last-hit Lick only kills, outside a fight, with the save's mana kept", function()
 	local R = load()
+	-- Game files (npc_dota_hero_largo.txt 2026-12-11): Lick level 1 deals 85 magical, costs 80 mana, cooldown 15; the
+	-- songs cost 25 at Rhapsody level 1, and the song starts with TOGGLE_ON_BEATS of them.
+	local songReserve = 25 * R.TOGGLE_ON_BEATS
 	local function ok(o)
-		local base =
-			{ tries = 0, failures = 0, runeType = 0, dist = 500, castRange = 700, enemiesNear = 0, mpRatio = 0.8 }
+		local base = {
+			creepHp = 60,
+			killDamage = 85, -- lane creeps have MagicalResistance 0 (npc_units.txt)
+			attackCanKill = false,
+			retreating = false,
+			fight = false,
+			mana = 400,
+			cost = 80,
+			songReserve = songReserve,
+			sinceLast = 99,
+			cooldown = 15,
+		}
 		for k, v in pairs(o) do
 			base[k] = v
 		end
-		local allowed, why = R.RuneLickOk(base)
+		local allowed, why = R.LickLastHitOk(base)
 		return allowed and "ok" or why
 	end
-	T.eq(ok({}), "ok", "a rune 500 away, in the 700 cast range (game files), safe, mana")
-	T.eq(ok({ tries = 3 }), "tries", "three orders a game")
-	T.eq(ok({ tries = 1, failures = 2 }), "failed", "two orders that did not go out: the API can't, stop")
-	T.eq(ok({ runeType = -1 }), "no-rune", "status up but nothing there: not a test of the API")
-	T.eq(ok({ runeType = 5 }), "ok", "a bounty rune")
-	T.eq(ok({ dist = 200 }), "close", "he walks onto it anyway")
-	T.eq(ok({ dist = 750 }), "range", "outside the cast range")
-	T.eq(ok({ dist = 750, castRange = 800 }), "ok", "the +100 range talent")
-	T.eq(ok({ enemiesNear = 1 }), "enemy", "an enemy hero near: keep the Lick")
-	T.eq(ok({ mpRatio = 0.4 }), "mana", "keep the mana for the fight spells")
+	T.eq(R.LickReserve(80, songReserve), 80 + songReserve, "one more Lick plus the song's start")
+	T.eq(R.LickReserve(80, 0), 80, "before the ultimate: one more Lick")
+	T.eq(ok({}), "ok", "a 60 HP creep the Lick kills, 400 mana")
+	T.eq(ok({ creepHp = 90 }), "no-kill", "85 damage on a 90 HP creep")
+	T.eq(
+		ok({ creepHp = 70, killDamage = 64 }),
+		"no-kill",
+		"85 would kill 70 HP, but not after a neutral's magic resistance"
+	)
+	T.eq(ok({ creepHp = 85 }), "ok", "exactly lethal")
+	T.eq(ok({ attackCanKill = true }), "attack", "his attack takes it for free")
+	T.eq(ok({ fight = true }), "fight", "a fight: keep the Lick for a save")
+	T.eq(ok({ retreating = true }), "retreating", "running: keep the Lick")
+	T.eq(ok({ sinceLast = 10 }), "cooldown", "one last-hit Lick per cooldown, also with two charges")
+	T.eq(ok({ mana = 80 + 80 + songReserve }), "ok", "the cast plus the reserve")
+	T.eq(ok({ mana = 80 + 80 + songReserve - 1 }), "reserve", "one mana short of the reserve")
+	T.eq(ok({ mana = 160, songReserve = 0 }), "ok", "no ultimate yet: two Licks of mana")
+	T.eq(ok({ mana = 159, songReserve = 0 }), "reserve", "no ultimate yet: short of the second Lick")
 end)

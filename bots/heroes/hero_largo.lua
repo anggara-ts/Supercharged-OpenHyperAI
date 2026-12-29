@@ -190,168 +190,10 @@ local function Bool(value)
 	return value and "yes" or "no"
 end
 
--- Catchy Lick on a rune (#198): the game files give largo_catchy_lick DOTA_ABILITY_BEHAVIOR_RUNE_TARGET, and the
--- datafeed's ability note (hero_id=155) says "Can lick runes to pull them". The bot API has no rune handle and no
--- cast-on-rune order (docs/BOT_API_RUNTIME.md: Action_PickUpRune takes a rune id, the ability orders take a unit, a
--- spot or a tree), so the one order left is the ability on the rune's spot. A probe with a cap (LargoRules.RuneLickOk),
--- only while the rune mode walks him to a rune the game says is there (type not -1). Lines: `rune-lick try`, then
--- `rune-lick result` 0.8s later (did the cast go out: cooldown or mana), then `rune-lick taken` / `rune-lick still-up`
--- (how soon the rune was gone after a cast that went out: a pulled rune is reached sooner).
-local RUNE_LICK_IDS = { RUNE_POWERUP_1, RUNE_POWERUP_2, RUNE_BOUNTY_1, RUNE_BOUNTY_2 }
-local RUNE_LICK_WATCH = 8
-local runeLick = { tries = 0, failures = 0, checkAt = -99, pending = nil, watch = nil }
-function X.RuneLickProbe(now)
-	-- Cheapest checks first: once the caps are spent this is two table reads a think.
-	if
-		runeLick.pending ~= nil
-		or runeLick.tries >= LargoRules.RUNE_LICK_TRIES
-		or runeLick.failures >= LargoRules.RUNE_LICK_FAILS
-		or now - runeLick.checkAt < 0.5
-	then
-		return false
-	end
-	runeLick.checkAt = now
-	if bot:GetActiveMode() ~= BOT_MODE_RUNE or not Fu.CanCastAbility(catchyLickAbility) then
-		return false
-	end
-	local castRange = catchyLickAbility:GetCastRange()
-	for _, runeId in ipairs(RUNE_LICK_IDS) do
-		if GetRuneStatus(runeId) == RUNE_STATUS_AVAILABLE then
-			local spot = GetRuneSpawnLocation(runeId)
-			local dist = GetUnitToLocationDistance(bot, spot)
-			if dist <= castRange + 400 then
-				local runeType = GetRuneType(runeId)
-				local enemiesNear = 0
-				for _, enemyHero in pairs(nearbyEnemies or {}) do
-					if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= 1200 then
-						enemiesNear = enemiesNear + 1
-					end
-				end
-				local ok, why = LargoRules.RuneLickOk({
-					tries = runeLick.tries,
-					failures = runeLick.failures,
-					runeType = runeType,
-					dist = dist,
-					castRange = castRange,
-					enemiesNear = enemiesNear,
-					mpRatio = Fu.GetMP(bot),
-				})
-				if not ok then
-					LogLargo(
-						"rune-lick-skip",
-						10,
-						"rune-lick skip why=%s rune=%d type=%d dist=%d range=%d enemies=%d mp=%.2f",
-						why,
-						runeId,
-						runeType,
-						dist,
-						castRange,
-						enemiesNear,
-						Fu.GetMP(bot)
-					)
-					return false
-				end
-				runeLick.tries = runeLick.tries + 1
-				runeLick.pending = {
-					id = runeId,
-					at = now,
-					spot = spot,
-					dist = dist,
-					type = runeType,
-					mana = bot:GetMana(),
-					cost = catchyLickAbility:GetManaCost(),
-				}
-				LogLargo(
-					"rune-lick-try",
-					1,
-					"rune-lick try rune=%d type=%d dist=%d range=%d n=%d",
-					runeId,
-					runeType,
-					dist,
-					castRange,
-					runeLick.tries
-				)
-				bot:Action_UseAbilityOnLocation(catchyLickAbility, spot)
-				-- Our rune-mode Think would replace the order with its walk before the 0.2s cast point (game files).
-				bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + catchyLickAbility:GetCastPoint() + 0.15)
-				return true
-			end
-		end
-	end
-	return false
-end
--- The result 0.8s after the order (cast point 0.2 + pull_duration 0.3, game files); SkillsComplement casts nothing
--- else meanwhile, so the cooldown and mana read are the rune lick's own. Returns true while a try is pending.
-function X.CheckRuneLick(now)
-	local watch = runeLick.watch
-	if watch ~= nil then
-		if GetRuneStatus(watch.id) ~= RUNE_STATUS_AVAILABLE then
-			runeLick.watch = nil
-			LogLargo(
-				"rune-lick-watch",
-				0,
-				"rune-lick taken rune=%d after=%.1f distToSpot=%d status=%d",
-				watch.id,
-				now - watch.at,
-				GetUnitToLocationDistance(bot, watch.spot),
-				GetRuneStatus(watch.id)
-			)
-		elseif now - watch.at >= RUNE_LICK_WATCH then
-			runeLick.watch = nil
-			LogLargo(
-				"rune-lick-watch",
-				0,
-				"rune-lick still-up rune=%d after=%.1f distToSpot=%d mode=%d",
-				watch.id,
-				now - watch.at,
-				GetUnitToLocationDistance(bot, watch.spot),
-				bot:GetActiveMode()
-			)
-		end
-	end
-	local pending = runeLick.pending
-	if pending == nil then
-		return false
-	end
-	if now - pending.at < 0.8 then
-		return true
-	end
-	runeLick.pending = nil
-	local cooldown = catchyLickAbility:GetCooldownTimeRemaining()
-	local manaSpent = pending.mana - bot:GetMana()
-	local wentOut = cooldown > 0 or manaSpent >= pending.cost * 0.6
-	if wentOut then
-		runeLick.watch = { id = pending.id, at = pending.at, spot = pending.spot }
-	else
-		runeLick.failures = runeLick.failures + 1
-	end
-	LogLargo(
-		"rune-lick-result",
-		0,
-		"rune-lick result rune=%d type=%d cast=%s cd=%.1f manaSpent=%d status=%d typeAfter=%d dist=%d distNow=%d mode=%d fails=%d",
-		pending.id,
-		pending.type,
-		Bool(wentOut),
-		cooldown,
-		manaSpent,
-		GetRuneStatus(pending.id),
-		GetRuneType(pending.id),
-		pending.dist,
-		GetUnitToLocationDistance(bot, pending.spot),
-		bot:GetActiveMode(),
-		runeLick.failures
-	)
-	return false
-end
-
 function X.SkillsComplement()
 	local now = DotaTime()
 	X.ReadShard(now)
-	local runeLickPending = X.CheckRuneLick(now)
 	local isSinging = X.TrackRhapsody(now)
-	if runeLickPending then
-		return
-	end
 	local canUseAbility = not Fu.CanNotUseAbility(bot)
 	local canStrum = isSinging and X.CanStrum()
 	if isSinging and not canStrum then
@@ -406,6 +248,9 @@ function X.SkillsComplement()
 			catchyLickReason or "?",
 			GetUnitToUnitDistance(bot, catchyLickTarget)
 		)
+		if catchyLickReason == "lick-lasthit" then
+			X.LogLickLastHit(catchyLickTarget)
+		end
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbilityOnEntity(catchyLickAbility, catchyLickTarget)
 		return
@@ -424,9 +269,6 @@ function X.SkillsComplement()
 		)
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbilityOnLocation(frogstompAbility, frogstompLocation)
-		return
-	end
-	if not isSinging and X.RuneLickProbe(now) then
 		return
 	end
 	if not isSinging then
@@ -856,6 +698,10 @@ function X.ConsiderCatchLick(onceShown)
 		end
 	end
 	local nearbyCreeps = bot:GetNearbyCreeps(Min(castRange + 300, 1600), true)
+	local lastHitCreep = X.LickLastHitCreep(nearbyCreeps, castRange, damage, manaCost)
+	if lastHitCreep ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, lastHitCreep, "lick-lasthit"
+	end
 	if Fu.IsPushing(bot) or Fu.IsDefending(bot) or Fu.IsFarming(bot) then
 		if #nearbyAllies <= 2 and #nearbyEnemies == 0 and isAttacking and manaAfter > manaThreshold + 0.1 then
 			local bestCreep = nil
@@ -881,28 +727,122 @@ function X.ConsiderCatchLick(onceShown)
 			end
 		end
 	end
-	if Fu.IsLaning(bot) and Fu.IsInLaningPhase() and manaAfter > manaThreshold then
-		for _, creep in pairs(nearbyCreeps) do
+	return BOT_ACTION_DESIRE_NONE, nil, nil
+end
+
+-- Lick as a last hit (#198, maintainer 2026-12-29; the rule and the game values: LargoRules.LickLastHitOk). It replaced
+-- the laning-phase-only "lane-lasthit" Lick (ranged creeps near an enemy hero), which had no save reserve. The lane or
+-- neutral creep in cast range that the Lick's magical damage kills and his attack can't; a support leaves it to a core
+-- of ours near the creep (#198: this called IsThereCoreInLocation, which never existed in Fu, and stopped the whole
+-- think with a script error). Runs only while Lick is castable, on the creep list ConsiderCatchLick already has.
+-- lickLastHit.creep / hp / dmg are what the lick-lasthit line prints when the cast goes out.
+local lickLastHit = { at = -99, creep = nil, hp = 0, dmg = 0 }
+function X.LickFightNear()
+	if Fu.IsInTeamFight(bot, 1200) or isGoingOnSomeone and Fu.IsValidHero(botTarget) then
+		return true
+	end
+	if bot:WasRecentlyDamagedByAnyHero(3.0) then
+		return true
+	end
+	for _, allyHero in pairs(nearbyAllies) do
+		if
+			Fu.IsValidHero(allyHero)
+			and Fu.IsInRange(bot, allyHero, 1200)
+			and allyHero:WasRecentlyDamagedByAnyHero(3.0)
+		then
+			return true
+		end
+	end
+	return false
+end
+function X.LickLastHitCreep(nearbyCreeps, castRange, damage, manaCost)
+	local bestCreep, bestHp, bestDamage = nil, 0, 0
+	local attackDamage = bot:GetAttackDamage()
+	local attackRange = bot:GetAttackRange()
+	for _, creep in pairs(nearbyCreeps) do
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and Fu.IsInRange(bot, creep, castRange)
+			and not Fu.IsRoshan(creep)
+			and not Fu.IsTormentor(creep)
+			and not creep:IsMagicImmune()
+			and not Fu.IsOtherAllysTarget(creep)
+		then
+			local creepHp = creep:GetHealth()
+			local killDamage = creep:GetActualIncomingDamage(damage, DAMAGE_TYPE_MAGICAL)
 			if
-				Fu.IsValid(creep)
-				and Fu.CanBeAttacked(creep)
-				and Fu.CanKillTarget(creep, damage, DAMAGE_TYPE_MAGICAL)
-				-- A support leaves the last hit to a core of ours near the creep (#198: this called
-				-- IsThereCoreInLocation, which never existed in Fu, and stopped the whole think with a script error).
+				killDamage >= creepHp
+				and creepHp > bestHp
 				and (Fu.IsCore(bot) or not X.IsOtherCoreNear(creep:GetLocation(), 650))
-				and not Fu.IsOtherAllysTarget(creep)
 			then
-				local creepName = creep:GetUnitName()
-				if string.find(creepName, "ranged") then
-					local aoeLocation = bot:FindAoELocation(true, true, creep:GetLocation(), 0, 600, 0, 0)
-					if aoeLocation.count > 0 or Fu.IsUnitTargetedByTower(creep, false) then
-						return BOT_ACTION_DESIRE_HIGH, creep, "lane-lasthit"
-					end
+				local attackCanKill = Fu.IsInRange(bot, creep, attackRange + 100)
+					and creep:GetActualIncomingDamage(attackDamage, DAMAGE_TYPE_PHYSICAL) >= creepHp
+				if not attackCanKill then
+					bestCreep, bestHp, bestDamage = creep, creepHp, killDamage
 				end
 			end
 		end
 	end
-	return BOT_ACTION_DESIRE_NONE, nil, nil
+	if bestCreep == nil then
+		return nil
+	end
+	local now = DotaTime()
+	-- The ultimate's start: TOGGLE_ON_BEATS strums of a song (25/35/45 mana, game files), once he has learned it.
+	local songReserve = 0
+	if amphibianRhapsodyAbility:IsTrained() then
+		songReserve = math.max(fightSongAbility:GetManaCost(), 25) * LargoRules.TOGGLE_ON_BEATS
+	end
+	local ok, why = LargoRules.LickLastHitOk({
+		creepHp = bestHp,
+		killDamage = bestDamage,
+		attackCanKill = false,
+		retreating = Fu.IsRetreating(bot),
+		fight = X.LickFightNear(),
+		mana = bot:GetMana(),
+		cost = manaCost,
+		songReserve = songReserve,
+		sinceLast = now - lickLastHit.at,
+		cooldown = catchyLickAbility:GetCooldown(),
+	})
+	if not ok then
+		LogLargo(
+			"lick-lasthit-skip",
+			10,
+			"lick-lasthit-skip why=%s creep=%s hp=%d dmg=%d mana=%d reserve=%d",
+			why,
+			ShortName(bestCreep),
+			bestHp,
+			bestDamage,
+			bot:GetMana(),
+			LargoRules.LickReserve(manaCost, songReserve)
+		)
+		return nil
+	end
+	lickLastHit.creep, lickLastHit.hp, lickLastHit.dmg = bestCreep, bestHp, bestDamage
+	lickLastHit.reserve = LargoRules.LickReserve(manaCost, songReserve)
+	return bestCreep
+end
+-- The cast went out on the last-hit creep: start its cooldown clock and log it. heal= is the Full Belly regen a kill
+-- gives (dispel_hp_regen x buff_duration, game files).
+function X.LogLickLastHit(creep)
+	if creep ~= lickLastHit.creep then
+		return
+	end
+	lickLastHit.at = DotaTime()
+	LogLargo(
+		"lick-lasthit",
+		2,
+		"lick-lasthit creep=%s hp=%d dmg=%d mana=%d cost=%d reserve=%d heal=%d",
+		ShortName(creep),
+		lickLastHit.hp,
+		lickLastHit.dmg,
+		bot:GetMana(),
+		catchyLickAbility:GetManaCost(),
+		lickLastHit.reserve or 0,
+		catchyLickAbility:GetSpecialValueFloat("dispel_hp_regen")
+			* catchyLickAbility:GetSpecialValueFloat("buff_duration")
+	)
 end
 
 function X.ConsiderFrogstomp(onceShown)
