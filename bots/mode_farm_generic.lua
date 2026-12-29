@@ -3481,3 +3481,112 @@ do
 		return StrengthPush.FarmCap(bot, farmGetDesire(...))
 	end
 end
+-- Enemy jungle after a window-end walk (#12, maintainer decision 2026-12-30 D2; bots/lib/systems/farm_jungle_rules.lua):
+-- for FarmRules.WINDOW_END_OWN_HALF seconds after the walk, the camp pick (FarmMode.OwnHalfCamps, #87) takes our own
+-- camps in our half only (games 131 / 132: a lone bot on the enemy side was ganked). With 3 or more enemies seen at
+-- their base (FarmJungleRules.AtBase), it takes their camps too, those far from where the enemies were seen and on the
+-- bot's side of their jungle (FarmJungleRules.CampOpen); the camp still passes the farm's own enemy-camp rules
+-- (CampAllowed: our wave as deep as the camp, the danger map), which built the camp list. Unseen: our half only, as
+-- before. Installed only where FarmMode.OwnHalfCamps exists (#87). Cost: at most 5 GetHeroLastSeenInfo reads per
+-- second per bot, only during a camp pick in that window. Line (each decision change, and once per window end):
+-- [SHy-FARM] t= <hero> own-half-lift why=seen-base seen= camp= open= | own-half-keep why=unseen|fewer-alive|no-camp seen=
+do
+	local FarmJungleRules = require(GetScriptDirectory() .. "/lib/systems/farm_jungle_rules")
+	-- Their living heroes seen at their base (FarmJungleRules.AtBase), read at most once per second.
+	function FarmMode.EnemiesSeenAtBase()
+		local now = DotaTime()
+		local cache = bot._seenAtBase
+		if cache ~= nil and now - cache.at < 1 and now >= cache.at then
+			return cache.spots
+		end
+		local sightings = {}
+		local enemyAncient = GetAncient(GetOpposingTeam())
+		if enemyAncient ~= nil then
+			for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+				if IsHeroAlive(playerId) then
+					local info = GetHeroLastSeenInfo(playerId)
+					local seen = info ~= nil and info[1] or nil
+					if seen ~= nil and seen.location ~= nil then
+						sightings[#sightings + 1] = {
+							age = seen.time_since_seen,
+							baseDist = GetUnitToLocationDistance(enemyAncient, seen.location),
+							x = seen.location.x,
+							y = seen.location.y,
+						}
+					end
+				end
+			end
+		end
+		local spots = FarmJungleRules.AtBase(sightings)
+		bot._seenAtBase = { at = now, spots = spots }
+		return spots
+	end
+	local function LogLift(state, why, seen, campKey, open)
+		local window = bot._windowEndOwnHalfUntil
+		local last = bot._ownHalfLiftLog
+		local key = state .. ":" .. why
+		if last ~= nil and last.key == key and last.window == window then
+			return
+		end
+		bot._ownHalfLiftLog = { key = key, window = window }
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s own-half-%s why=%s seen=%d camp=%s open=%d",
+				DotaTime(),
+				ShortName(bot),
+				state,
+				why,
+				seen,
+				campKey,
+				open
+			)
+		)
+	end
+	-- Their camps from camps the pick may take after a window-end walk (nil: none, or not in that window).
+	function FarmMode.EnemyJungleLift(camps)
+		local now = DotaTime()
+		if (bot._windowEndOwnHalfUntil or -1) <= now or (bot._farmWithdrawUntil or -1) > now then
+			return nil
+		end
+		local spots = FarmMode.EnemiesSeenAtBase()
+		local lift, why = FarmJungleRules.Lift({
+			atBase = #spots,
+			fewerAlive = Fu.GetNumOfAliveHeroes(true) > Fu.GetNumOfAliveHeroes(false),
+		})
+		if not lift then
+			LogLift("keep", why, #spots, "none", 0)
+			return nil
+		end
+		local range = FarmRules.WINDOW_END_GOAL_RANGE or math.huge
+		local open, best, bestDist = {}, nil, math.huge
+		for _, camp in ipairs(camps or {}) do
+			local loc = CampLoc(camp)
+			if loc ~= nil and Fu.Site.IsEnemyCamp(camp) then
+				local dist = GetUnitToLocationDistance(bot, loc)
+				if dist <= range and FarmJungleRules.CampOpen(loc.x, loc.y, dist, spots) then
+					open[#open + 1] = camp
+					if dist < bestDist then
+						best, bestDist = camp, dist
+					end
+				end
+			end
+		end
+		if best == nil then
+			LogLift("keep", "no-camp", #spots, "none", 0)
+			return nil
+		end
+		LogLift("lift", why, #spots, CampKey(best), #open)
+		return open
+	end
+	local ownHalfCamps = FarmMode.OwnHalfCamps
+	if ownHalfCamps ~= nil then
+		FarmMode.OwnHalfCamps = function(camps)
+			local own = ownHalfCamps(camps)
+			for _, camp in ipairs(FarmMode.EnemyJungleLift(camps) or {}) do
+				own[#own + 1] = camp
+			end
+			return own
+		end
+	end
+end
