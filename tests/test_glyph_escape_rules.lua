@@ -1,6 +1,7 @@
 -- bots/lib/systems/lane_tower_rules.lua: the Glyph walk-out's escape pick inside the tower's reach (#297 Q52,
 -- maintainer 2026-12-29: bots walking out of an enemy T2 "stuck to lane side or trees, and stuck while under tower
--- attack range"). Its own file so it does not collide with other branches appending to test_lane_tower_rules.lua.
+-- attack range", then: "go forward or back, never aside of the lane"). Its own file so it does not collide with other
+-- branches appending to test_lane_tower_rules.lua.
 local T = ...
 
 local function rules()
@@ -16,118 +17,112 @@ local function kinds(list)
 	return table.concat(out, ",")
 end
 
-T.test("glyph escape: lane back first, then away and turns to 90 degrees, then short lane steps", function()
+T.test("glyph escape: the way along the lane is back on our side of the tower, forward past it", function()
 	local R = rules()
-	-- Tower at the origin, the bot 600 out on our side (+x), our fountain far down +x, the enemy fountain far down -x.
-	-- Lane point 1118 out along +x, a short step 250 ahead along +x.
-	local list = R.GlyphEscapeCandidates(
-		600,
-		0,
-		{ { x = 1118, y = 0 } },
-		{ { x = 850, y = 0 } },
-		9000,
-		0,
-		-9000,
-		0,
-		1118
-	)
+	-- Our base at the lane's amount-1 end (ourSign +1), the tower at 0.33.
+	local dir, way = R.GlyphLaneWay(0.38, 0.33, 1)
+	T.eq(dir, 1, "on our side: step toward our end")
+	T.eq(way, "back", "walk back")
+	dir, way = R.GlyphLaneWay(0.28, 0.33, 1)
+	T.eq(dir, -1, "past the tower: step toward the enemy end")
+	T.eq(way, "forward", "walk forward, toward their fountain")
+	dir, way = R.GlyphLaneWay(0.28, 0.33, -1)
+	T.eq(dir, -1, "our base at the amount-0 end: 0.28 is our side")
+	T.eq(way, "back", "walk back")
+	T.eq(select(2, R.GlyphLaneWay(0.33, 0.33, 1)), "back", "level with the tower: back")
+	T.eq(R.GlyphLaneWay(nil, 0.33, 1), nil, "no amount: no way")
+	T.eq(R.GlyphLaneWay(0.3, 0.33, 0), nil, "no side: no way")
+end)
+
+T.test("glyph escape: only lane points, in the given order; a walk through the tower is dropped", function()
+	local R = rules()
+	-- Tower at the origin, the lane along x, the bot 600 out on our side (+x), the enemy fountain far down -x.
+	local points = {
+		{ x = 960, y = 0, kind = "back-out" },
+		{ x = 1260, y = 0, kind = "back-far" },
+		{ x = 900, y = 0, kind = "back-step300" },
+		{ x = 800, y = 0, kind = "back-step200" },
+		{ x = -960, y = 0, kind = "forward-out" },
+		{ x = 300, y = 0, kind = "forward-step300" },
+	}
+	local list = R.GlyphEscapeCandidates(600, 0, points, -9000, 0, { x = 960, y = 0 })
 	T.eq(
 		kinds(list),
-		"lane,away,turn+25,turn-25,turn+50,turn-50,turn+70,turn-70,turn+90,turn-90,lane-short",
-		"lane, away, turns to 90 degrees both sides, short lane step"
+		"back-out,back-far,back-step300,back-step200",
+		"back along the lane; the other way runs through it"
 	)
-	for _, candidate in ipairs(list) do
-		T.ok(R.GlyphNeverCloser(600, 0, candidate.x, candidate.y), candidate.kind .. " never comes closer")
+	-- A bot off the lane: a lane chord that dips up to 100 nearer the tower is still a lane walk; a deeper one is not.
+	local backOut = { { x = 960, y = 0, kind = "back-out" } }
+	T.eq(kinds(R.GlyphEscapeCandidates(300, 600, backOut, -9000, 0)), "back-out", "from 671 out the chord dips to 646")
+	T.eq(#R.GlyphEscapeCandidates(-200, 600, backOut, -9000, 0), 0, "from 632 out the chord dips to 441: dropped")
+	T.eq(#R.GlyphEscapeCandidates(0, 0, points, nil, nil), 0, "no bearing on the tower's centre")
+end)
+
+T.test(
+	"glyph escape: past the tower the walk forward toward their fountain is allowed (maintainer 2026-12-29)",
+	function()
+		local R = rules()
+		-- The bot 600 past the tower (-x), the enemy fountain 10000 down -x: the forward lane point is nearer it.
+		local forwardOut = { x = -960, y = 0, kind = "forward-out", forward = true }
 		T.ok(
-			R.GlyphFountainOk(600, 0, candidate.x, candidate.y, -9000, 0),
-			candidate.kind .. " keeps the fountain rule"
+			not R.GlyphFountainOk(-600, 0, forwardOut.x, forwardOut.y, -10000, 0),
+			"the 2026-12-12 rule would refuse it"
+		)
+		local list = R.GlyphEscapeCandidates(-600, 0, { forwardOut }, -10000, 0)
+		T.eq(kinds(list), "forward-out", "kept: the maintainer's exception for a bot past the tower")
+		-- The same point without the forward flag (a bot on our side asked to walk forward) keeps the old rule.
+		local plain = R.GlyphEscapeCandidates(-600, 0, { { x = -960, y = 0, kind = "forward-out" } }, -10000, 0)
+		T.eq(#plain, 0, "not a forward walk from past the tower: refused")
+		-- A back point that ends nearer the enemy fountain is refused too.
+		local back = R.GlyphEscapeCandidates(600, 0, { { x = 960, y = 0, kind = "back-out" } }, 10000, 0)
+		T.eq(#back, 0, "a back walk toward their fountain: refused")
+		-- No lane point kept: straight away from the tower, under the fountain rule.
+		local away = R.GlyphEscapeCandidates(600, 0, nil, -10000, 0, { x = 950, y = 0 })
+		T.eq(kinds(away), "away", "no lane near: straight away")
+		T.eq(
+			#R.GlyphEscapeCandidates(600, 0, nil, 10000, 0, { x = 950, y = 0 }),
+			0,
+			"away toward their fountain: nothing"
 		)
 	end
-	-- A heading ends on the ring (radius 1118), the 90-degree one runs along the bot's tangent.
-	local away = list[2]
-	T.near(math.sqrt(away.x ^ 2 + away.y ^ 2), 1118, 1, "away ends on the ring")
-	local turn90 = list[9]
-	T.near(turn90.x, 600, 1, "the 90-degree heading keeps x: sideways")
-	T.near(math.abs(turn90.y), math.sqrt(1118 ^ 2 - 600 ^ 2), 1, "and ends on the ring")
-	-- The turn side: toward our fountain first. Our fountain off to +y: turn+ (counter-clockwise, toward +y) first.
-	local up = R.GlyphEscapeCandidates(600, 0, nil, nil, 600, 9000, nil, nil, 1118)
-	T.eq(up[2].kind, "turn+25", "toward our fountain's side first")
-	T.ok(up[2].y > 0, "turn+25 goes toward +y")
-	local down = R.GlyphEscapeCandidates(600, 0, nil, nil, 600, -9000, nil, nil, 1118)
-	T.eq(down[2].kind, "turn-25", "the other side first when our fountain is that way")
-	T.ok(down[2].y < 0, "turn-25 goes toward -y")
-end)
-
-T.test("glyph escape: a lane point that chords back in, or a lane step that loses distance, is dropped", function()
-	local R = rules()
-	-- Bot 600 out at +y (off to the side of a lane running along x): the lane point at +x 1118 chords toward the tower.
-	local list = R.GlyphEscapeCandidates(
-		0,
-		600,
-		{ { x = 1118, y = 0 } },
-		{ { x = 250, y = 400 } },
-		nil,
-		nil,
-		nil,
-		nil,
-		1118
-	)
-	T.eq(list[1].kind, "away", "no lane candidate: its walk comes closer to the tower")
-	T.ok(
-		not string.find(kinds(list), "lane", 1, true),
-		"the short step that loses distance (600 -> 472) is dropped too"
-	)
-	T.eq(#R.GlyphEscapeCandidates(0, 0, nil, nil, nil, nil, nil, nil, 1118), 0, "no bearing on the tower's centre")
-end)
-
-T.test("glyph escape: between the tower and the enemy fountain only the sideways headings keep both rules", function()
-	local R = rules()
-	-- The enemy T2 case: the bot 600 out, on the line from the tower to the enemy fountain (9800 farther along +x).
-	-- Away and every turn up to 70 degrees take it more than 100 nearer that fountain; 90 degrees does not.
-	local list = R.GlyphEscapeCandidates(600, 0, nil, nil, -9000, 0, 10400, 0, 950)
-	T.eq(kinds(list), "turn+90,turn-90", "only the two sideways headings")
-	for _, candidate in ipairs(list) do
-		local ok, gain = R.GlyphFountainOk(600, 0, candidate.x, candidate.y, 10400, 0)
-		T.ok(ok and gain >= 0, candidate.kind .. ": not nearer the enemy fountain (gain " .. tostring(gain) .. ")")
-	end
-end)
+)
 
 T.test(
 	"glyph escape: the pick takes the first clear untried walk, then a tree-lined one, then a blocked one",
 	function()
 		local R = rules()
 		local candidates = {
-			{ x = 1118, y = 0, kind = "lane" },
-			{ x = 1000, y = 500, kind = "turn+25" },
-			{ x = 1000, y = -500, kind = "turn-25" },
+			{ x = 960, y = 0, kind = "back-out" },
+			{ x = 1260, y = 0, kind = "back-far" },
+			{ x = 900, y = 0, kind = "back-step300" },
 		}
-		local walks = { lane = "blocked", ["turn+25"] = "trees", ["turn-25"] = "clear" }
+		local walks = { ["back-out"] = "blocked", ["back-far"] = "trees", ["back-step300"] = "clear" }
 		local asked = 0
 		local function walkOf(candidate)
 			asked = asked + 1
 			return walks[candidate.kind]
 		end
 		local pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
-		T.eq(pick.kind, "turn-25", "a clear walk wins over earlier ones with trees or blocked")
+		T.eq(pick.kind, "back-step300", "a clear walk wins over earlier ones with trees or blocked")
 		T.eq(walk, "clear", "its walk")
-		walks["turn-25"] = "blocked"
+		walks["back-step300"] = "blocked"
 		pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
-		T.eq(pick.kind, "turn+25", "no clear walk: the first with a tree near the line")
+		T.eq(pick.kind, "back-far", "no clear walk: the first with a tree near the line")
 		T.eq(walk, "trees", "its walk")
-		walks.lane = "level"
+		walks["back-out"] = "level"
 		pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
-		T.eq(pick.kind, "lane", "a walk to another height level ranks with a tree-lined one, in the list order")
+		T.eq(pick.kind, "back-out", "a walk to another height level ranks with a tree-lined one, in the list order")
 		T.eq(walk, "level", "its walk")
-		walks.lane = "blocked"
-		walks["turn+25"] = "blocked"
+		walks["back-out"] = "blocked"
+		walks["back-far"] = "blocked"
 		pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
-		T.eq(pick.kind, "lane", "all blocked: the first, moved directly (inside the reach the spot is never held)")
+		T.eq(pick.kind, "back-out", "all blocked: the first, moved directly (inside the reach the spot is never held)")
 		T.eq(walk, "blocked", "its walk")
 		-- Lazy: it stops at the first clear walk.
-		walks.lane = "clear"
+		walks["back-out"] = "clear"
 		asked = 0
 		pick = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
-		T.eq(pick.kind, "lane", "first clear")
+		T.eq(pick.kind, "back-out", "first clear")
 		T.eq(asked, 1, "one walk checked")
 	end
 )
@@ -135,22 +130,24 @@ T.test(
 T.test("glyph escape: a walk that stalled is never picked again from that spot", function()
 	local R = rules()
 	local candidates = {
-		{ x = 1118, y = 0, kind = "lane" },
-		{ x = 1000, y = 500, kind = "turn+25" },
+		{ x = 960, y = 0, kind = "back-out" },
+		{ x = 1260, y = 0, kind = "back-far" },
 	}
 	local function clear()
 		return "clear"
 	end
-	-- The lane walk stalled at (600, 0): heading +x.
-	local tried = { { x = 600, y = 0, dx = 1, dy = 0 } }
-	T.eq(R.GlyphEscapePick(candidates, tried, 600, 0, clear).kind, "turn+25", "the stalled heading is left out")
-	T.eq(R.GlyphEscapePick(candidates, tried, 640, 10, clear).kind, "turn+25", "also a few steps from the stall spot")
-	T.eq(R.GlyphEscapePick(candidates, tried, 600, 300, clear).kind, "lane", "300 from the stall spot: a new walk")
-	tried[2] = { x = 600, y = 0, dx = 400 / math.sqrt(400 ^ 2 + 500 ^ 2), dy = 500 / math.sqrt(400 ^ 2 + 500 ^ 2) }
+	-- The escape walk back-out stalled at (600, 0): a lane point a little farther is another walk.
+	local tried = { { x = 600, y = 0, kind = "back-out" } }
+	T.eq(R.GlyphEscapePick(candidates, tried, 600, 0, clear).kind, "back-far", "the stalled walk is left out")
+	T.eq(R.GlyphEscapePick(candidates, tried, 640, 10, clear).kind, "back-far", "also a few steps from the stall spot")
+	T.eq(R.GlyphEscapePick(candidates, tried, 600, 300, clear).kind, "back-out", "300 from the stall spot: a new walk")
+	tried[2] = { x = 600, y = 0, kind = "back-far" }
 	T.eq(R.GlyphEscapePick(candidates, tried, 600, 0, clear), nil, "both tried: nothing (the caller cycles)")
-	T.ok(R.GlyphEscapeTried(tried, 600, 0, 1118, 100), "11 degrees off a tried heading: the same walk")
-	T.ok(not R.GlyphEscapeTried(tried, 600, 0, 1118, -400), "38 degrees off: another walk")
-	T.ok(not R.GlyphEscapeTried(nil, 600, 0, 1118, 0), "nothing tried")
+	-- A walk of the older picks is remembered by its heading (within 10 degrees is the same walk).
+	local older = { { x = 600, y = 0, dx = 1, dy = 0 } }
+	T.ok(R.GlyphEscapeTried(older, 600, 0, 1118, 45, "back-out"), "5 degrees off an older walk's heading: the same")
+	T.ok(not R.GlyphEscapeTried(older, 600, 0, 1118, 400, "back-out"), "38 degrees off: another walk")
+	T.ok(not R.GlyphEscapeTried(nil, 600, 0, 1118, 0, "back-out"), "nothing tried")
 end)
 
 T.test("glyph escape: a tree on the walk, not one beside the bot's own spot", function()

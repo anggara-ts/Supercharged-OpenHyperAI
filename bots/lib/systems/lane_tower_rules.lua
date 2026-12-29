@@ -1104,80 +1104,67 @@ end
 -- hold: "not necessarily, please check the case on enemy T2 where the bots move away from the tower towards their
 -- fountain make them stuck to lane side or trees, and stuck while under tower attack range"). Games 300-322 at an enemy
 -- T2: 104 walk-outs, 17 died (9 inside the reach) and 8 stalled inside the reach (under GLYPH_STALL_GAIN in a second),
--- on engine paths and straight moves alike (game 301 t=1658: Io at the Dire top T2, moved=5; game 322 t=2156-2161:
--- Invoker's engine path led back in). Candidates, best first, as offsets from the tower. Each one ends farther out,
--- its straight walk never comes closer to the tower (GlyphNeverCloser) and it does not end nearer the enemy fountain
--- (GlyphFountainOk: the maintainer's 2026-12-12 rule, unchanged):
---   "lane"              the given lane points toward our side (`lanes`, the long ones)
---   "away", "turn+N"/"turn-N"  headings from the bot: straight away from the tower, then turned N degrees
---                       (GLYPH_ESCAPE_TURNS, up to 90: a heading at 90 degrees runs along the reach's edge and still
---                       never comes closer), toward our fountain's side first. Each ends where it crosses `radius`
---                       (at least EXIT_STEP from the bot). GlyphRingGoals cannot turn this far: its goals lie on the
---                       ring round the tower, and from 600 out a goal 1118 out turns at most about 57 degrees.
---   "lane-short"        the given short lane steps toward our side (`shorts`, 200-300 ahead)
--- At a T2 with the bot between the tower and the enemy fountain, a 90-degree heading is the only one that keeps both
--- rules, and it always does: sideways, both distances grow.
---   (ax, ay)   tower -> bot
---   (hx, hy)   tower -> our fountain (which way to turn first; nil: the positive side)
---   (ex, ey)   tower -> the enemy fountain (nil: no fountain rule)
--- Returns a list of { x =, y =, kind = }.
-LaneTowerRules.GLYPH_ESCAPE_TURNS = { 25, 50, 70, 90 }
-function LaneTowerRules.GlyphNeverCloser(ax, ay, gx, gy)
-	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
-	-- (g - a) . a >= 0: the distance from the tower along the walk never falls (1 of slack for the 90-degree heading).
-	return (gx - ax) * ax + (gy - ay) * ay >= -1
+-- on engine paths and straight moves alike (game 322 t=2156-2161: Invoker's engine path led back in).
+-- Only along the lane (maintainer 2026-12-29, the second answer: "bots should walk away facing outwards enemy
+-- fountain. that way they would walk in a straight line that align with lane path. dont walk aside. is that possible?
+-- if the bot position is closer toward enemy fountain, then they can walk out of range towards enemy fountain. so the
+-- point is go forward or back, never aside of the lane"). The way is read from the lane amounts (GlyphLaneWay): a bot
+-- on our side of the tower walks back along the lane toward our base; a bot past the tower walks forward toward the
+-- enemy fountain until out of the reach.
+LaneTowerRules.GLYPH_ESCAPE_DIP = 100
+-- The lane way out (#297 Q52). botAmount / towerAmount: GetAmountAlongLane's amount for the bot and the tower on one
+-- lane; ourSign: +1 when our base is at the lane's amount-1 end, -1 at its amount-0 end. Returns the direction to
+-- step the amount (+1 / -1) and "back" (the bot is on our side of the tower, or level with it) or "forward" (past
+-- the tower, nearer the enemy fountain). nil when an amount is missing.
+function LaneTowerRules.GlyphLaneWay(botAmount, towerAmount, ourSign)
+	if type(botAmount) ~= "number" or type(towerAmount) ~= "number" or (ourSign ~= 1 and ourSign ~= -1) then
+		return nil
+	end
+	if (botAmount - towerAmount) * ourSign >= 0 then
+		return ourSign, "back"
+	end
+	return -ourSign, "forward"
 end
-function LaneTowerRules.GlyphEscapeCandidates(ax, ay, lanes, shorts, hx, hy, ex, ey, radius)
+-- The escape candidates, best first (#297 Q52). points: lane points as offsets from the tower, in the caller's order
+-- ({ x =, y =, kind =, forward = true for a walk toward the enemy fountain from past the tower }): the way's point
+-- past the reach, one 300 farther, the short steps 300 and 200 along the lane; then the same on the other way. A
+-- point is kept when its straight walk never comes more than GLYPH_ESCAPE_DIP nearer the tower than the bot (a lane
+-- chord from a spot off the lane may dip a little; the other way, through the tower, never passes) and, unless it is
+-- `forward`, does not end nearer the enemy fountain (GlyphFountainOk, maintainer 2026-12-12). The forward walk is the
+-- exception the maintainer made on 2026-12-29: from past the tower, out of the reach toward their fountain.
+--   (ax, ay)   tower -> bot
+--   (ex, ey)   tower -> the enemy fountain (nil: no fountain rule)
+--   away       optional { x =, y = } offset straight away from the tower, the last candidate when no lane is near
+-- Returns a list of { x =, y =, kind = }.
+function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away)
 	local out = {}
 	ax, ay = ax or 0, ay or 0
 	local dist = math.sqrt(ax * ax + ay * ay)
-	if dist < 1e-6 or type(radius) ~= "number" then
+	if dist < 1e-6 then
 		return out
 	end
-	local function keep(gx, gy, kind)
-		if (gx - ax) ^ 2 + (gy - ay) ^ 2 < 1 then
+	local function keep(point, kind, forward)
+		if type(point) ~= "table" or type(point.x) ~= "number" or type(point.y) ~= "number" then
 			return
 		end
-		if
-			LaneTowerRules.GlyphNeverCloser(ax, ay, gx, gy)
-			and LaneTowerRules.GlyphFountainOk(ax, ay, gx, gy, ex, ey)
-		then
-			out[#out + 1] = { x = gx, y = gy, kind = kind }
+		if (point.x - ax) ^ 2 + (point.y - ay) ^ 2 < 1 then
+			return
 		end
-	end
-	local function points(list, kind)
-		for _, point in ipairs(list or {}) do
-			if type(point) == "table" and type(point.x) == "number" and type(point.y) == "number" then
-				keep(point.x, point.y, kind)
-			end
+		local _, minDist = LaneTowerRules.GlyphWalkExit(ax, ay, point.x, point.y, nil)
+		if minDist < dist - LaneTowerRules.GLYPH_ESCAPE_DIP then
+			return
 		end
-	end
-	points(lanes, "lane")
-	local ux, uy = ax / dist, ay / dist
-	local side = 1
-	if type(hx) == "number" and type(hy) == "number" and ux * hy - uy * hx < 0 then
-		side = -1
-	end
-	local function heading(degrees, kind)
-		local angle = math.rad(degrees)
-		local c, s = math.cos(angle), math.sin(angle)
-		local vx, vy = ux * c - uy * s, ux * s + uy * c
-		-- The far crossing of |a + len v| = radius.
-		local along = ax * vx + ay * vy
-		local disc = along * along - (dist * dist - radius * radius)
-		local len = LaneTowerRules.EXIT_STEP
-		if disc >= 0 then
-			len = math.max(len, -along + math.sqrt(disc))
+		if forward ~= true and not LaneTowerRules.GlyphFountainOk(ax, ay, point.x, point.y, ex, ey) then
+			return
 		end
-		keep(ax + vx * len, ay + vy * len, kind)
+		out[#out + 1] = { x = point.x, y = point.y, kind = kind }
 	end
-	heading(0, "away")
-	for _, degrees in ipairs(LaneTowerRules.GLYPH_ESCAPE_TURNS) do
-		for _, sign in ipairs({ side, -side }) do
-			heading(degrees * sign, string.format("turn%s%d", sign > 0 and "+" or "-", degrees))
-		end
+	for _, point in ipairs(points or {}) do
+		keep(point, point.kind or "lane", point.forward)
 	end
-	points(shorts, "lane-short")
+	if #out == 0 and away ~= nil then
+		keep(away, "away", false)
+	end
 	return out
 end
 -- A tree on the straight walk from (x1, y1) to (x2, y2) (#297 Q52: "stuck to lane side or trees"; the passable check
@@ -1222,26 +1209,30 @@ function LaneTowerRules.GlyphEscapeHeading(ax, ay, gx, gy)
 	return dx / len, dy / len
 end
 -- A walk that stalled is not taken again (#297 Q52: "switch to a different candidate, never the same one again").
--- tried: a list of { x =, y =, dx =, dy = } (where the bot stood, as an offset from the tower, when that walk stalled,
--- and the walk's unit heading). A candidate is that walk again when the bot is within GLYPH_ESCAPE_SAME_NEAR of the
--- spot and the heading to the candidate is within GLYPH_ESCAPE_SAME_DEG of it.
-LaneTowerRules.GLYPH_ESCAPE_SAME_DEG = 20
+-- tried: a list of { x =, y =, kind = } or { x =, y =, dx =, dy = }: where the bot stood (an offset from the tower)
+-- when that walk stalled, and either the escape candidate's kind ("back-out", "forward-step300", ...) or, for a walk
+-- of the older picks, its unit heading. A candidate is that walk again when the bot is within GLYPH_ESCAPE_SAME_NEAR
+-- of the spot and it has the same kind, or its heading is within GLYPH_ESCAPE_SAME_DEG of the older walk's (so a lane
+-- point a little farther along the same way is another walk: "try the other lane direction or a lane point a little
+-- further").
+LaneTowerRules.GLYPH_ESCAPE_SAME_DEG = 10
 LaneTowerRules.GLYPH_ESCAPE_SAME_NEAR = 200
-function LaneTowerRules.GlyphEscapeTried(tried, ax, ay, gx, gy)
-	local hx, hy = LaneTowerRules.GlyphEscapeHeading(ax, ay, gx, gy)
-	if hx == nil or type(tried) ~= "table" then
+function LaneTowerRules.GlyphEscapeTried(tried, ax, ay, gx, gy, kind)
+	if type(tried) ~= "table" then
 		return false
 	end
+	local hx, hy = LaneTowerRules.GlyphEscapeHeading(ax, ay, gx, gy)
 	local minCos = math.cos(math.rad(LaneTowerRules.GLYPH_ESCAPE_SAME_DEG))
 	local near = LaneTowerRules.GLYPH_ESCAPE_SAME_NEAR
 	for _, walk in ipairs(tried) do
-		if
-			type(walk) == "table"
-			and type(walk.dx) == "number"
-			and (walk.x - ax) ^ 2 + (walk.y - ay) ^ 2 <= near * near
-			and walk.dx * hx + walk.dy * hy >= minCos
-		then
-			return true
+		if type(walk) == "table" and (walk.x - ax) ^ 2 + (walk.y - ay) ^ 2 <= near * near then
+			if walk.kind ~= nil then
+				if walk.kind == kind then
+					return true
+				end
+			elseif type(walk.dx) == "number" and hx ~= nil and walk.dx * hx + walk.dy * hy >= minCos then
+				return true
+			end
 		end
 	end
 	return false
@@ -1255,7 +1246,7 @@ end
 function LaneTowerRules.GlyphEscapePick(candidates, tried, ax, ay, walkOf)
 	local firstTrees, treesWalk, firstBlocked = nil, nil, nil
 	for i, candidate in ipairs(candidates or {}) do
-		if not LaneTowerRules.GlyphEscapeTried(tried, ax, ay, candidate.x, candidate.y) then
+		if not LaneTowerRules.GlyphEscapeTried(tried, ax, ay, candidate.x, candidate.y, candidate.kind) then
 			local walk = type(walkOf) == "function" and walkOf(candidate) or "blocked"
 			local second = walk == "trees" or walk == "level"
 			if walk == "clear" then

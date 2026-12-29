@@ -14313,6 +14313,10 @@ GlyphLeave.goalKind = nil
 function GlyphLeave.StandOff(tower, reach, dist)
 	GlyphLeave.ResetPick()
 	GlyphLeave.startEsc = nil
+	local forward = GlyphLeave.ForwardFirst(tower, reach, dist)
+	if forward ~= nil then
+		return forward
+	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local radius = math.max(dist, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
@@ -14346,6 +14350,10 @@ end
 -- and at least past the reach: the lane point toward our base when the straight walk there never comes closer to the
 -- tower (game 106 t=993: straight away led into the enemy jungle), otherwise straight away from the tower (no bend).
 function GlyphLeave.AwayPoint(tower, reach, dist)
+	local forward = GlyphLeave.ForwardFirst(tower, reach, dist)
+	if forward ~= nil then
+		return forward
+	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local radius = math.max(dist + 300, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
@@ -14511,10 +14519,12 @@ function GlyphLeave.EscapeTrees(esc, radius)
 	esc.trees, esc.treesAt, esc.treesFrom, esc.treesRadius = list, now, here, radius
 	return list
 end
--- Short steps along the bot's own lane toward our base (#297 Q52, candidate "lane-short"): the lane points 200 and
--- 300 past the bot's spot on the lane (GetAmountAlongLane / GetLocationAlongLane), as world points. Empty when no lane
--- passes within 1200 of the bot.
-function GlyphLeave.LaneSteps(botLoc)
+-- The bot's lane way out of a tower's reach (#297 Q52, maintainer 2026-12-29: "go forward or back, never aside of the
+-- lane"; LaneTowerRules.GlyphLaneWay). The lane nearest the bot (within 1200), the bot's amount on it, the amount step
+-- that leads out (dir) and the way ("back": the bot is on our side of the tower; "forward": past it). nil when no lane
+-- passes near the bot.
+function GlyphLeave.LaneWay(tower)
+	local botLoc = bot:GetLocation()
 	local lane, laneDist = nil, 1200
 	for _, candidate in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 		local along = GetAmountAlongLane(candidate, botLoc)
@@ -14522,36 +14532,79 @@ function GlyphLeave.LaneSteps(botLoc)
 			lane, laneDist = candidate, along.distance
 		end
 	end
-	local steps = {}
 	if lane == nil then
-		return steps
+		return nil
 	end
 	local amount = GetAmountAlongLane(lane, botLoc).amount
+	local towerAlong = GetAmountAlongLane(lane, tower:GetLocation())
 	local fountain = Fu.GetTeamFountain()
 	local function Dist(a, b)
 		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
 	end
+	-- Our end of the lane: the side whose nearby point is nearer our fountain (as GlyphLeave.LanePoint).
 	local lower = GetLocationAlongLane(lane, math.max(0, amount - 0.05))
 	local upper = GetLocationAlongLane(lane, math.min(1, amount + 0.05))
-	local sign = Dist(lower, fountain) <= Dist(upper, fountain) and -1 or 1
+	local ourSign = Dist(lower, fountain) <= Dist(upper, fountain) and -1 or 1
+	local dir, way = LaneTowerRules.GlyphLaneWay(amount, towerAlong ~= nil and towerAlong.amount or nil, ourSign)
+	if dir == nil then
+		return nil
+	end
+	return lane, amount, dir, way
+end
+-- The lane points of the escape pick (#297 Q52), as offsets from the tower, best first: on the way out
+-- (GlyphLeave.LaneWay) the first point at least `radius` from the tower ("<way>-out"), one 300 farther ("<way>-far"),
+-- and the steps 300 and 200 along the lane from the bot's spot on it ("<way>-step300", "<way>-step200"); then the same on
+-- the other way. A forward walk from past the tower carries forward = true (allowed toward the enemy fountain). Steps
+-- of 0.005 along the lane (about 80 on the map), at most 0.2 each way: up to 80 GetLocationAlongLane calls per pick.
+-- nil when no lane passes near the bot. Also returns the way.
+function GlyphLeave.LaneWalk(tower, radius)
+	local lane, amount, dir, way = GlyphLeave.LaneWay(tower)
+	if lane == nil then
+		return nil
+	end
+	local towerLoc = tower:GetLocation()
 	local base = GetLocationAlongLane(lane, amount)
-	local wants = { 200, 300 }
-	local want = 1
-	for step = 0.005, 0.1, 0.005 do
-		local at = amount + sign * step
-		if at < 0 or at > 1 or wants[want] == nil then
-			break
-		end
-		local point = GetLocationAlongLane(lane, at)
-		if Dist(point, base) >= wants[want] then
-			steps[#steps + 1] = point
-			want = want + 1
+	local function Dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	local points = {}
+	local function Add(point, kind, forward)
+		if point ~= nil then
+			points[#points + 1] = { x = point.x - towerLoc.x, y = point.y - towerLoc.y, kind = kind, forward = forward }
 		end
 	end
-	return steps
+	local function Walk(stepDir, name, forward)
+		local out, far, step200, step300 = nil, nil, nil, nil
+		for step = 0.005, 0.2, 0.005 do
+			local at = amount + stepDir * step
+			if at < 0 or at > 1 then
+				break
+			end
+			local point = GetLocationAlongLane(lane, at)
+			local along, fromTower = Dist(point, base), Dist(point, towerLoc)
+			step200 = step200 or (along >= 200 and point or nil)
+			step300 = step300 or (along >= 300 and point or nil)
+			out = out or (fromTower >= radius and point or nil)
+			if out ~= nil and fromTower >= radius + 300 then
+				far = point
+			end
+			if far ~= nil and step300 ~= nil then
+				break
+			end
+		end
+		Add(out, name .. "-out", forward)
+		Add(far, name .. "-far", forward)
+		Add(step300, name .. "-step300", forward)
+		Add(step200, name .. "-step200", forward)
+	end
+	Walk(dir, way, way == "forward")
+	Walk(-dir, way == "back" and "forward" or "back", false)
+	return points, way
 end
--- Notes the walk that just stalled (or dipped) inside the reach as tried (#297 Q52): the bot's spot and the
--- heading to the goal it was last sent to (hold.sentGoal: a dip clears the hold's goals before its re-pick). False when the bot stands at that goal (an arrival, not a stall) or there is none.
+-- Notes the walk that just stalled (or dipped) inside the reach as tried (#297 Q52): the bot's spot and, for an
+-- escape walk, its kind (hold.pick "esc-<kind>"); for a walk of the older picks, the heading to the goal it was last
+-- sent to (hold.sentGoal: a dip clears the hold's goals before its re-pick). False when the bot stands at that goal
+-- (an arrival, not a stall) or there is none.
 function GlyphLeave.EscapeMarkTried(hold, tower)
 	local goal = hold.sentGoal or hold.fallbackGoal or hold.directGoal or hold.goal
 	if goal == nil or tower == nil or tower:IsNull() then
@@ -14568,7 +14621,12 @@ function GlyphLeave.EscapeMarkTried(hold, tower)
 		return false
 	end
 	local esc = GlyphLeave.EscapeState(hold)
-	esc.tried[#esc.tried + 1] = { x = ax, y = ay, dx = dx, dy = dy }
+	local pick = hold.pick
+	if type(pick) == "string" and string.sub(pick, 1, 4) == "esc-" then
+		esc.tried[#esc.tried + 1] = { x = ax, y = ay, kind = string.sub(pick, 5) }
+	else
+		esc.tried[#esc.tried + 1] = { x = ax, y = ay, dx = dx, dy = dy }
+	end
 	return true
 end
 -- The escape goal (#297 Q52): the first candidate of LaneTowerRules.GlyphEscapeCandidates that was not tried from
@@ -14576,7 +14634,8 @@ end
 -- without the last tried walk (cycle=yes). Sets goalPick "esc-<kind>" and goalKind "escape"; the walk is a direct move
 -- (no engine path). nil only when there is no candidate at all (the bot on the tower's centre). why: no-way (the old
 -- rules would hold the spot) | stalled | dip | path-fell | arrived | fell-in (a stay outside the reach and the bot is
--- back inside). Line: [SHy-AGGRO] glyph-leave-switch why= pick= walk=clear|trees|level|blocked from= n= tried= cands= same=0|1
+-- back inside) | forward (the bot is past the tower: the forward walk first). Line: [SHy-AGGRO] glyph-leave-switch why=
+-- pick= walk=clear|trees|level|blocked way=back|forward|none from= n= tried= cands= same=0|1
 -- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= (one per pick; picks run at the start, on a repath, at
 -- most once per second, and on an arrival).
 function GlyphLeave.Escape(hold, tower, reach, dist, why)
@@ -14586,30 +14645,12 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
 	local radius =
 		math.max(dist + LaneTowerRules.EXIT_STEP, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
-	local function Offset(list, point)
-		if point ~= nil then
-			list[#list + 1] = { x = point.x - towerLoc.x, y = point.y - towerLoc.y }
-		end
-	end
-	local lanes, shorts = {}, {}
-	Offset(lanes, GlyphLeave.LanePoint(tower, radius, botLoc))
-	Offset(lanes, GlyphLeave.LanePoint(tower, radius))
-	for _, step in ipairs(GlyphLeave.LaneSteps(botLoc)) do
-		Offset(shorts, step)
-	end
-	local fountain = Fu.GetTeamFountain()
+	local points, way = GlyphLeave.LaneWalk(tower, radius)
 	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
-	local candidates = LaneTowerRules.GlyphEscapeCandidates(
-		ax,
-		ay,
-		lanes,
-		shorts,
-		fountain.x - towerLoc.x,
-		fountain.y - towerLoc.y,
-		ex,
-		ey,
-		radius
-	)
+	-- No lane near: straight away from the tower, the last resort (it keeps the enemy-fountain rule).
+	local d = math.sqrt(ax * ax + ay * ay)
+	local away = d > 1e-6 and { x = ax * radius / d, y = ay * radius / d } or nil
+	local candidates = LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away)
 	if #candidates == 0 then
 		return nil
 	end
@@ -14649,7 +14690,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			pick, walk = candidates[1], WalkOf(candidates[1])
 		end
 	end
-	local same = LaneTowerRules.GlyphEscapeTried(esc.tried, ax, ay, pick.x, pick.y)
+	local same = LaneTowerRules.GlyphEscapeTried(esc.tried, ax, ay, pick.x, pick.y, pick.kind)
 	local from = hold ~= nil and hold.pick or GlyphLeave.goalPick
 	esc.n = esc.n + 1
 	esc.last = pick.kind
@@ -14663,12 +14704,13 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why or "-",
 			GlyphLeave.goalPick,
 			tostring(walk),
+			tostring(way or "none"),
 			tostring(from or "-"),
 			esc.n,
 			#esc.tried,
@@ -14688,6 +14730,21 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 		)
 	)
 	return goal
+end
+-- A bot past the tower and inside its reach walks forward along the lane first (#297 Q52, maintainer 2026-12-29: "if
+-- the bot position is closer toward enemy fountain, then they can walk out of range towards enemy fountain"): the
+-- older picks would walk it back across the tower (the lane point toward our base, by the engine's path). The escape
+-- pick's goal, or nil (the bot on our side of the tower, past the reach, no lane near, or no forward walk that keeps
+-- the rules). Asked by StandOff, AwayPoint and ExitDirect: at the start, on a repath and when a goal is cleared.
+function GlyphLeave.ForwardFirst(tower, reach, dist)
+	if type(reach) ~= "number" or type(dist) ~= "number" or dist > reach then
+		return nil
+	end
+	local lane, _, _, way = GlyphLeave.LaneWay(tower)
+	if lane == nil or way ~= "forward" then
+		return nil
+	end
+	return GlyphLeave.Escape(bot._glyphLeaveHold, tower, reach, dist, "forward")
 end
 -- The hold is in escape mode once an escape pick ran (#297 Q52): inside the reach every later re-pick is an escape
 -- pick too, so the old ladder (ExitDirect, the lane walk) cannot send the bot down a walk that already stalled.
@@ -14926,6 +14983,10 @@ end
 -- AwayPoint can chord back in (game 109 ~32:50 Sniper home=lane MoveDirectly ground dist 1142→1086). minRadius: the
 -- goal is at least that far from the tower (a dip passes the hold's peak, so the goal lies past it).
 function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
+	local forward = GlyphLeave.ForwardFirst(tower, reach, dist)
+	if forward ~= nil then
+		return forward
+	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local fountain = Fu.GetTeamFountain()

@@ -385,20 +385,14 @@ T.test("glyph walk-out smoke: a pathed walk that leads back toward the tower is 
 	T.eq(countPrinted("pathFell=deep"), 1, "glyph-leave-end says pathFell=")
 end)
 
--- #297 Q52 (maintainer 2026-12-29: "stuck while under tower attack range"): the Dire bot stands 600 from the
--- Glyphed Radiant tower on the line to the Radiant fountain, and no lane passes near. Every old goal ends nearer the
--- enemy fountain, so the walk-out used to hold its spot inside the reach (pick=stay). Now it walks sideways (the only
--- headings that keep the 2026-12-12 fountain rule), and each stall switches to a heading not tried from there.
-T.test("glyph walk-out smoke: inside the reach no hold, and a stall switches the heading (#297 Q52)", function()
-	local towerX, towerY = -2000, 3000
-	local fx, fy = -6619 - towerX, -6336 - towerY
-	local len = math.sqrt(fx * fx + fy * fy)
-	local ux, uy = fx / len, fy / len
-	local botX, botY = towerX + 600 * ux, towerY + 600 * uy
+-- #297 Q52 (maintainer 2026-12-29: "go forward or back, never aside of the lane"; "if the bot position is closer
+-- toward enemy fountain, then they can walk out of range towards enemy fountain"): the Dire bot stands 600 past the
+-- Glyphed Radiant tower on the stub's top lane (west of it, toward the Radiant fountain). The older picks walked him
+-- back across the tower by the engine's path; now he walks forward along the lane, straight, and each stall switches
+-- to another lane point, never sideways and never the walk that stalled.
+T.test("glyph walk-out smoke: past the tower the walk-out goes forward along the lane (#297 Q52)", function()
+	local botX, botY = -2600, 3000
 	local bot, Usage, tower, orders = walkSetup(botX, botY)
-	GetAmountAlongLane = function()
-		return { amount = 0.5, distance = 5000 }
-	end
 	local glyphOn = true
 	function tower:HasModifier(name)
 		return glyphOn and name == "modifier_fountain_glyph"
@@ -412,29 +406,30 @@ T.test("glyph walk-out smoke: inside the reach no hold, and a stall switches the
 	T.ok(hold ~= nil, "a walk-out holds")
 	T.eq(countPrinted("glyph-leave why=zone"), 1, "the zone leave line")
 	T.eq(countPrinted("tx=-2000 ty=3000"), 2, "the zone and switch lines name the tower's spot")
-	T.eq(countPrinted("glyph-leave-switch why=no-way pick=esc-turn+90 walk=clear"), 1, "sideways, our side first")
+	T.eq(countPrinted("glyph-leave-switch why=forward pick=esc-forward-out walk=clear way=forward"), 1, "forward first")
 	T.eq(hold.fallback, "escape", "kept as an escape walk")
-	T.eq(orders[#orders].kind, "direct", "a straight move, no engine path")
-	T.ok(orders[#orders].x > botX + 500, "sideways toward our side (east)")
+	local first = orders[#orders]
+	T.eq(first.kind, "direct", "a straight move, no engine path")
+	T.ok(first.x < botX - 300 and math.abs(first.y - botY) < 1, "west along the lane, past the reach")
 	-- Standing still: the first window starts, then a second with no gain is a stall.
 	T.stub.time = t0 + 0.5
 	Usage.LeaveGlyphedTower()
 	T.stub.time = t0 + 1.6
 	Usage.LeaveGlyphedTower()
-	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-turn-90"), 1, "the stall switches to the other side")
-	T.eq(countPrinted("same=1"), 0, "not the walk that stalled")
-	T.eq(orders[#orders].kind, "direct", "still straight")
-	T.ok(orders[#orders].x < botX - 500, "now west")
-	-- Both sideways walks stalled: the first again, but never the one that just stalled.
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-far"), 1, "a lane point a little farther")
+	T.ok(orders[#orders].x < first.x and math.abs(orders[#orders].y - botY) < 1, "farther west, still on the lane")
 	T.stub.time = t0 + 2.7
 	Usage.LeaveGlyphedTower()
 	T.stub.time = t0 + 3.8
 	Usage.LeaveGlyphedTower()
-	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-turn+90"), 1, "back to the east walk")
-	T.eq(countPrinted("cycle=yes"), 1, "after every candidate was tried")
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-step300"), 1, "then the short step")
+	T.eq(countPrinted("same=1"), 0, "never the walk that stalled")
+	T.eq(countPrinted("pick=esc-back"), 0, "never back across the tower")
 	T.eq(countPrinted("pick=stay"), 0, "never a hold inside the reach")
-	-- The Glyph ends: the end line has the counts and the spots.
-	-- (7 s after the last Glyphed think: GLYPH_STRUCTURE_SECONDS, the stub has no modifier time.)
+	for _, order in ipairs(orders) do
+		T.ok(math.abs(order.y - botY) < 1, "every order on the lane line (y=3000), none sideways")
+	end
+	-- The Glyph ends (7 s after the last Glyphed think: GLYPH_STRUCTURE_SECONDS, the stub has no modifier time).
 	glyphOn = false
 	T.stub.time = t0 + 12
 	Usage.LeaveGlyphedTower()
