@@ -368,7 +368,8 @@ T.test("front walk hold: the switch's T3 keeps the push, an own step-out holds (
 	T.eq(P.FrontWalkHold(s), "step-out", "its own step-out (Puck 0.57, Earthshaker 0.33) still holds it")
 	s.ownSince = nil
 	s.othersNear = 1
-	T.eq(P.FrontWalkHold(s), "group-back", "the others left: it walks back with them")
+	-- PR #327 item 61 (headless game 318): during the switch too few at its T3 means the others are still walking to it.
+	T.eq(P.FrontWalkHold(s), "switch-walk", "too few there yet: it waits at the switch's spot, no walk to our front")
 	s.othersNear, s.switchTargetDist, s.groupSince, s.groupTowerDist = 3, 2500, nil, nil
 	T.eq(P.FrontWalkHold(s), "switch-walk", "farther from the T3: the walk goes to it (game 299 fix)")
 	s.switchGo, s.switchTargetDist = false, nil
@@ -730,3 +731,46 @@ T.test("front walk hold: a bot far from the switch's T3 walks to it (headless ga
 	T.eq(P.FrontWalkHold(s), "step-out", "its own step-out first")
 	T.ok(not R.GoNear(11215), "game 296: Earthshaker 11215 away is not asked")
 end)
+
+-- PR #327 item 61, headless game 318 t=2412-2420: `team-lane-switch lane=3 window=2 tower=badguys_tower3_bot`. Sniper,
+-- 982 from that T3 with no other of ours there yet (`front-hold why=group-back allies=0`), took `step=to-front dist=3748`
+-- to our lane front; Io (2024 switch-walk, 1956 group-back), Techies and Magnus flipped at the 2000 line every think.
+T.test(
+	"front walk hold: during a lane switch too few at its T3 wait there, not at our front (headless game 318)",
+	function()
+		T.stub.reset({ hero = "npc_dota_hero_sniper" })
+		local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+		-- Sniper: the window runs on that lane too (window=2), alliesNear 3, nobody else at the T3.
+		local sniper = {
+			window = true,
+			windowTargetDist = 982,
+			alliesNear = 3,
+			othersNear = 0,
+			switchGo = true,
+			switchTargetDist = 982,
+		}
+		T.eq(P.FrontWalkHold(sniper), "switch-walk", "Sniper waits at the switch's spot")
+		-- Io on both sides of the 2000 line: the same answer.
+		local io = { window = true, windowTargetDist = 1956, alliesNear = 3, othersNear = 0, switchGo = true }
+		io.switchTargetDist = 1956
+		T.eq(P.FrontWalkHold(io), "switch-walk", "1956, nobody there yet")
+		io.windowTargetDist, io.switchTargetDist, io.othersNear = 2024, 2024, 3
+		T.eq(P.FrontWalkHold(io), "switch-walk", "2024: the walk to it")
+		-- Enough there: the push goes on, as before.
+		io.windowTargetDist, io.switchTargetDist, io.othersNear = 1956, 1956, 2
+		T.eq(P.FrontWalkHold(io), "window", "two others there: the window's push")
+		io.window = false
+		T.eq(P.FrontWalkHold(io), "switch", "no window: the switch's push")
+		-- Its own step-out with nobody left during the switch: it waits at the switch's spot too.
+		io.othersNear, io.ownSince = 0, 2
+		T.eq(P.FrontWalkHold(io), "switch-walk", "own step-out alone: wait at the switch's spot")
+		-- No switch (live game 188): the walk back with the group stays.
+		sniper.switchGo, sniper.switchTargetDist = false, nil
+		T.eq(P.FrontWalkHold(sniper), "group-back", "no switch: it walks back with the group")
+		T.eq(
+			P.FrontWalkHold({ window = true, windowTargetDist = 982, alliesNear = 3, othersNear = 0, switchGo = true }),
+			"group-back",
+			"switch's T3 not known: as before"
+		)
+	end
+)

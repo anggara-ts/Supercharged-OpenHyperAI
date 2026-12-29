@@ -11463,16 +11463,17 @@ end
 --           ours near and its target within 2000, or the team's fresh lane switch keeps this bot at its T3
 --           (Push.LaneSwitchGoHolds why=front-walk, headless game 291): no walk, the push goes on there;
 --   "held"  why=switch-walk act=walk: farther than 2000 from the fresh switch's T3, the bot walks to it, not to our
---           lane front (headless game 299);
+--           lane front (headless game 299); act=gather: within 2000 with too few of ours there yet, it waits at the
+--           same spot out of the T3's reach instead of walking back to our lane front (PR #327 item 61, game 318);
 --   "held"  within FRONT_HOLD_SECONDS of this bot's step-out (or the team's, at a tower within 2000): it walks to its own
 --           step-out point, steps out of the tower's reach (Push.StepOutPick; out or hold by the band it shares with the
 --           no-creep hold, Push.TowerHoldBand), hits a lane creep outside the reach + HELD_TOWER_MARGIN, or stands; the
 --           tower falling, the wave coming back (front under 2000) or the seconds running out end it;
 --   nil     the walk runs.
--- Line (on a change of why or act, else once per 3s per bot): [SHy-PUSH] front-hold
--- why=finish|window|switch|switch-walk|step-out|group-step-out act=push|walk|to-point|out|creep|hold lane= front= since=
--- tower= towerDist=
--- allies= hp= reach=;
+-- Line (on a change of why or act, at most once a second, else once per 3s per bot): [SHy-PUSH] front-hold
+-- why=finish|window|switch|switch-walk|step-out|group-step-out act=push|walk|gather|to-point|out|creep|hold lane= front=
+-- since= tower= towerDist=
+-- allies= hp= reach= others=<other heroes still at the hold's tower>|-;
 -- why=group-back act=walk lane= front= tower= towerDist= allies=<others still at the push> hp= (live game 188:
 -- the group fell back, this bot walks with it instead of back to the tower alone).
 function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
@@ -11572,8 +11573,13 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		tower = switchTower
 	elseif why == "switch-walk" then
 		-- The walk to the switch's T3 (headless game 299): the spot the switch itself walks to, out of its reach + 200
-		-- toward our fountain; within FRONT_HOLD_RANGE the push takes it ("switch").
+		-- toward our fountain; within FRONT_HOLD_RANGE the push takes it ("switch"). Within that range with too few of
+		-- ours there yet (PR #327 item 61, headless game 318: "group-back" there walked them to our lane front), the bot
+		-- waits at the same spot for the rest: act=gather.
 		result, act, tower = "held", "walk", switchTower
+		if GetUnitToUnitDistance(bot, switchTower) <= PushRules.FRONT_HOLD_RANGE then
+			act = "gather"
+		end
 		bot:Action_MoveToLocation(
 			Fu.AdjustLocationWithOffsetTowardsFountain(
 				switchTower:GetLocation(),
@@ -11624,15 +11630,16 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 	end
 	local log = bot._frontHoldLog
 	-- A change of act prints too, at most once a second (game 242 fix: the act after a step-out is read on the next line).
+	-- A change of why the same (PR #327 item 61: "window" and "switch-walk" may alternate as the others arrive).
 	if
-		(log == nil or log.why ~= why or (log.act ~= act and now >= log.at + 1) or now >= log.at + 3)
+		(log == nil or ((log.why ~= why or log.act ~= act) and now >= log.at + 1) or now >= log.at + 3)
 		and not Fu.IsMeepoClone(bot)
 	then
 		bot._frontHoldLog = { at = now, why = why, act = act }
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s front-hold why=%s act=%s lane=%s front=%d since=%s tower=%s towerDist=%d allies=%d hp=%.2f reach=%d",
+				"[SHy-PUSH] t=%.0f %s front-hold why=%s act=%s lane=%s front=%d since=%s tower=%s towerDist=%d allies=%d hp=%.2f reach=%d others=%s",
 				now,
 				ShortHeroName(bot),
 				why,
@@ -11644,7 +11651,8 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 				tower ~= nil and math.floor(GetUnitToUnitDistance(bot, tower)) or -1,
 				alliesNear,
 				Fu.GetHP(bot),
-				tower ~= nil and math.floor(TowerReach(bot, tower)) or -1
+				tower ~= nil and math.floor(TowerReach(bot, tower)) or -1,
+				othersNear ~= nil and tostring(othersNear) or "-"
 			)
 		)
 	end

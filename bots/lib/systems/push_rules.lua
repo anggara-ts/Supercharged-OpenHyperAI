@@ -1502,6 +1502,19 @@ PushRules.FRONT_HOLD_WINDOW_ALLIES = 3
 PushRules.FRONT_HOLD_GROUP_OTHERS = 2
 PushRules.FRONT_HOLD_STAY_OTHERS = 1
 PushRules.FRONT_HOLD_GROUP_RADIUS = 1200
+-- While the team's fresh lane switch keeps this bot (switchGo with its T3 known) the walk back to our lane front is not
+-- the group's walk: the group is walking to that T3 (PR #327 item 61, headless game 318 t=2412-2420: after
+-- `team-lane-switch tower=badguys_tower3_bot`, Sniper 982 from it with no other there yet printed `front-hold
+-- why=group-back allies=0` and `step=to-front dist=3748`; Io, Techies and Magnus flipped between `why=switch-walk` at
+-- 2001-2045 and `why=group-back` at 1951-1990 every think, walking out and in at the 2000 line). So "group-back"
+-- becomes "switch-walk": the bot waits at the switch's spot out of the T3's reach (the caller's act=gather within
+-- FRONT_HOLD_RANGE) until enough of ours are there for "window" or "switch". No lone push (live game 188).
+local function groupBack(s)
+	if s.switchGo and s.switchTargetDist ~= nil then
+		return "switch-walk"
+	end
+	return "group-back"
+end
 function PushRules.FrontWalkHold(s)
 	if s.finish then
 		return "finish"
@@ -1515,13 +1528,13 @@ function PushRules.FrontWalkHold(s)
 		and (s.alliesNear or 0) >= PushRules.FRONT_HOLD_WINDOW_ALLIES
 	then
 		if tooFewToPush then
-			return "group-back"
+			return groupBack(s)
 		end
 		return "window"
 	end
 	if s.ownSince ~= nil and s.ownSince <= PushRules.FRONT_HOLD_SECONDS then
 		if groupLeft then
-			return "group-back"
+			return groupBack(s)
 		end
 		return "step-out"
 	end
@@ -1531,7 +1544,7 @@ function PushRules.FrontWalkHold(s)
 	-- hold it (the caller drops the note at that T3); this bot's own step-out above still does.
 	if s.switchGo and s.switchTargetDist ~= nil and s.switchTargetDist <= PushRules.FRONT_HOLD_RANGE then
 		if tooFewToPush then
-			return "group-back"
+			return groupBack(s)
 		end
 		return "switch"
 	end
