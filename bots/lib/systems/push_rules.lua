@@ -3188,10 +3188,6 @@ local WINDOW_END_SOFT = { allies = true, ["enemy-half"] = true, tower = true }
 -- respawnWalk (optional, PushRules.RespawnBeforeBack): a new window (why=window) does not end a walk home, at any age,
 -- when the enemy respawns before the bot could walk back and finish (#87, the maintainer's decision of 2026-12-29, O2;
 -- game 314 t=2207 Bloodseeker: walk 7 s old, the new window's respawnLeft=6). The 5th return: "respawn-walk".
--- prev.respawnWalk (PushRules.RespawnWalkKeep): once held so, every later new window is held too, whatever the read
--- says, until the walk ends by its own rules (the maintainer, 2026-12-29 on #87: "the desire to send him away from
--- enemy base should keep high, not back to attacking"): when the first dead enemy is back, the next one's longer timer
--- does not turn the bot back.
 PushRules.WINDOW_END_MIN_WALK = 3
 local WINDOW_END_MIN_WALK_EXEMPT = {
 	["our-half"] = true,
@@ -3224,7 +3220,7 @@ function PushRules.WindowEndLatch(prev, now, withdraw, why, losing, respawnWalk)
 	then
 		return prev.active, prev.why, prev.changedAt, true
 	end
-	if prev.active and not withdraw and why == "window" and (respawnWalk or prev.respawnWalk) then
+	if prev.active and not withdraw and why == "window" and respawnWalk then
 		return prev.active, prev.why, prev.changedAt, true, "respawn-walk"
 	end
 	if
@@ -3260,20 +3256,6 @@ function PushRules.RespawnBeforeBack(respawnLeft, dist, speed)
 	end
 	local back = dist / math.max(100, speed or 300)
 	return respawnLeft < back + PushRules.RAX_FINISH_SECONDS, back
-end
--- The respawn-walk hold sticks to its walk (#87, the maintainer's decision of 2026-12-29: "the desire to send him away
--- from enemy base should keep high, not back to attacking"). prev: the latch record before this tick; active: the walk
--- home runs after this tick (WindowEndLatch's 1st return); heldBy: its 5th return; ourHalf: the bot is on our half (not
--- in their area, no enemy tower near: WindowEndWithdraw's our-half, which it never answers while a window is on).
--- Returns true for the next latch record (prev.respawnWalk) while the walk runs on their half, nil once it ends.
-function PushRules.RespawnWalkKeep(prev, active, heldBy, ourHalf)
-	if not active or ourHalf then
-		return nil
-	end
-	if heldBy == "respawn-walk" or (prev ~= nil and prev.active and prev.respawnWalk) then
-		return true
-	end
-	return nil
 end
 
 -- A walk home ends on the base close-out (why=outnumber) only once its count held WINDOW_END_CLOSE_OUT_HOLD seconds (#87

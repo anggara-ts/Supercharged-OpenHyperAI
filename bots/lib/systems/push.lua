@@ -9975,39 +9975,34 @@ function Push.RespawnWalkRead(bot, state, adv, now)
 	local keep, back = PushRules.RespawnBeforeBack(left, dist, speed)
 	return { keep = keep, left = left, back = back, dist = dist, speed = speed }
 end
--- The line of O2: [SHy-PUSH] window-end-respawn-walk respawnLeft= back= finish= short= walk= dist= speed= goal= sticky=
--- back: seconds to walk back to where the walk began (dist at speed); finish: PushRules.RAX_FINISH_SECONDS; short: back
--- + finish - respawnLeft (above 0: no time to come back); walk: seconds the walk had run; goal: the walk's own why;
--- sticky: no on the hold the read made, yes on the first later hold the read alone would not make (an enemy back, the
--- next one's timer longer; PushRules.RespawnWalkKeep); respawnLeft=-1: no enemy dead. Each kind once per window end per
--- bot.
+-- The line of O2 (once per window end per bot, when the walk goes on): [SHy-PUSH] window-end-respawn-walk respawnLeft=
+-- back= finish= short= walk= dist= speed= goal=. back: seconds to walk back to where the walk began (dist at speed);
+-- finish: PushRules.RAX_FINISH_SECONDS; short: back + finish - respawnLeft (above 0: no time to come back); walk: seconds
+-- the walk had run; goal: the walk's own why.
 function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
-	if heldBy ~= "respawn-walk" or Fu.IsMeepoClone(bot) then
+	if
+		heldBy ~= "respawn-walk"
+		or read == nil
+		or state.loggedRespawnWalk == adv.windowEndAt
+		or Fu.IsMeepoClone(bot)
+	then
 		return
 	end
-	local sticky = read == nil or not read.keep
-	local key = sticky and "loggedRespawnSticky" or "loggedRespawnWalk"
-	if state[key] == adv.windowEndAt then
-		return
-	end
-	state[key] = adv.windowEndAt
-	local left = read ~= nil and read.left or -1
-	local back = read ~= nil and read.back or 0
+	state.loggedRespawnWalk = adv.windowEndAt
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s window-end-respawn-walk respawnLeft=%.1f back=%.1f finish=%d short=%.1f walk=%.1f dist=%d speed=%d goal=%s sticky=%s",
+			"[SHy-PUSH] t=%.0f %s window-end-respawn-walk respawnLeft=%.1f back=%.1f finish=%d short=%.1f walk=%.1f dist=%d speed=%d goal=%s",
 			now,
 			ShortHeroName(bot),
-			left,
-			back,
+			read.left,
+			read.back or 0,
 			PushRules.RAX_FINISH_SECONDS,
-			back + PushRules.RAX_FINISH_SECONDS - left,
+			(read.back or 0) + PushRules.RAX_FINISH_SECONDS - read.left,
 			now - (changedAt or now),
-			math.floor(read ~= nil and read.dist or 0),
-			math.floor(read ~= nil and read.speed or 0),
-			tostring(why),
-			sticky and "yes" or "no"
+			math.floor(read.dist or 0),
+			math.floor(read.speed or 0),
+			tostring(why)
 		)
 	)
 end
@@ -10191,10 +10186,7 @@ function Push.WindowEndWithdrawTick(bot)
 	end
 	withdraw, why, changedAt, held, heldBy =
 		PushRules.WindowEndLatch(prev, now, withdraw, why, losing, respawnRead ~= nil and respawnRead.keep)
-	-- Once the respawn read held the walk, a later new window holds it too until the walk ends or the bot is home
-	-- (on our half; PushRules.RespawnWalkKeep, the maintainer's decision of 2026-12-29 on #87). No read of its own.
-	local respawnWalk = PushRules.RespawnWalkKeep(prev, withdraw, heldBy, not enemyHalf and towerDist < 0)
-	state.latch = { active = withdraw, why = why, changedAt = changedAt, respawnWalk = respawnWalk }
+	state.latch = { active = withdraw, why = why, changedAt = changedAt }
 	state.active, state.why = withdraw, why
 	-- Where a walk home began (its fight spot), for the respawn read above.
 	if withdraw and (prev == nil or not prev.active) then
