@@ -93,6 +93,90 @@ T.test("duel Q35: the two-hero lane read of a pos 5 Io above half HP leaves, a p
 	end
 end)
 
+T.test("duel Q35: a support's held leave, pure (DuelRules.LaneGangSupportHeld)", function()
+	local R = rules()
+	local held = { verdict = "leave", at = 262, support = true, target = "dazzle", why = "lane-gang" }
+	T.ok(R.LaneGangSupportHeld(held, 262.25, 2, true), "0.25 s after the leave read")
+	T.ok(R.LaneGangSupportHeld(held, 265, 2, true), "3 s: still held")
+	T.ok(not R.LaneGangSupportHeld(held, 265.1, 2, true), "past VERDICT_HOLD_SECONDS")
+	T.ok(not R.LaneGangSupportHeld(held, 262.25, 2, false), "the held hero is gone")
+	T.ok(not R.LaneGangSupportHeld(held, 262.25, 1, true), "one enemy: not the two-hero read")
+	T.ok(not R.LaneGangSupportHeld(nil, 262.25, 2, true), "nothing held")
+	held.support = nil
+	T.ok(not R.LaneGangSupportHeld(held, 262.25, 2, true), "a core's (or the old rule's) leave is not latched")
+	held.support, held.verdict = true, "take"
+	T.ok(not R.LaneGangSupportHeld(held, 262.25, 2, true), "a take")
+end)
+
+T.test("duel Q35: game 328 t=262 Techies, one leave and one line across the 2x edge", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_techies", team = TEAM_RADIANT, time = 262 })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/duel_rules"] = nil
+	local R = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+	R.BotPosition = function()
+		return 4
+	end
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	for i = 1, 5 do
+		ours[i]._loc = Vector(-6000 + 100 * i, -6000, 0)
+		theirs[i]._loc = Vector(6000, 6000 + 100 * i, 0)
+	end
+	bot._loc, bot._maxHp = Vector(0, 0, 0), 600
+	theirs[1]._loc, theirs[2]._loc = Vector(200, 0, 0), Vector(300, 100, 0)
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	-- Our 256 per 3 s on a 700 HP hero: toKill = 700 / (256 / 3) = 8.2 s, as in the game.
+	bot.GetEstimatedDamageToTarget = function()
+		return 256
+	end
+	-- The two heroes' damage set so the estimate (our HP over their summed rate) is toDieEst.
+	local function at(time, health, toDieEst)
+		Stub.time, bot._hp = time, health
+		for i = 1, 2 do
+			theirs[i]._hp, theirs[i]._maxHp = 700, 700
+			theirs[i].GetEstimatedDamageToTarget = function()
+				return health / toDieEst / 2 * 3
+			end
+		end
+		return R.Read(bot)
+	end
+	local function supportLines()
+		local n = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "lane-gang-support act=leave", 1, true) ~= nil then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	-- t=262.0: hp=0.66, toDieEst=4.1, toKill=8.2 (just over 2x): the leave starts.
+	T.eq((at(262, 396, 4.1)), "leave", "the support leave")
+	T.eq(supportLines(), 1, "its line")
+	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "the held leave is a support's")
+	-- t=262.3: the estimate 4.12 puts the kill just under 2x (a trade read): the leave stays, not renewed.
+	T.eq((at(262.3, 396, 4.12)), "leave", "the 2x edge no longer ends the leave")
+	T.near(bot._duelHeld.at, 262, 1e-6, "a latched read does not renew the hold")
+	-- t=262.6: hp=0.60, toDieEst=3.7: a real leave read again, still the same leave.
+	T.eq((at(262.6, 360, 3.7)), "leave")
+	T.eq(supportLines(), 1, "one line per leave (game 328 printed a second one here)")
+	T.near(bot._duelHeld.at, 262.6, 1e-6, "a real leave read renews the hold")
+	T.near(bot._duelHeld.since, 262, 1e-6, "and keeps when the leave began")
+	-- t=266: trade reads past VERDICT_HOLD_SECONDS from the last real leave read: the leave ends.
+	at(266, 360, 4.12)
+	T.ok(not R.LaneGangSupportHeld(bot._duelHeld, 266, 2, true), "the latch has run out")
+	-- t=266.3: a new leave prints a new line, sinceLast= since the first.
+	T.eq((at(266.3, 360, 3.7)), "leave", "a new leave")
+	T.eq(supportLines(), 2, "a new line for a new leave")
+	local last = nil
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "lane-gang-support act=leave", 1, true) ~= nil then
+			last = line
+		end
+	end
+	T.ok(last ~= nil and string.find(last, "sinceLast=4.3", 1, true) ~= nil, "sinceLast= " .. tostring(last))
+end)
+
 -- Q36 ---------------------------------------------------------------------------------------------------------------
 
 T.test("duel Q36: the fog count's hero names", function()

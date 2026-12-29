@@ -300,6 +300,24 @@ function DuelRules.BotPosition(bot)
 	end)
 	return ok and type(position) == "number" and position or nil
 end
+-- A support's leave lasts (#661 item 3, game 328 t=262): Techies left at hp=0.66 on toKill=8.2 against toDieEst=4.1,
+-- exactly the 2x edge; the next read 0.25 s later was just under it (why=trade, a stay), and the read after that a
+-- leave again, printed as a second lane-gang-support line in the same second. The held leave itself had stayed (the
+-- gap read kept it), only the read and its line had restarted. Now a "trade" stay read of the two-hero lane read does
+-- not end a support's held leave: it stays a leave while the held record (bot._duelHeld, support = true) is
+-- VERDICT_HOLD_SECONDS or less from its last leave read and the hero it names is still near (enemyCount 2+, as the
+-- two-hero read needs). A latched read does not renew held.at, so the leave ends VERDICT_HOLD_SECONDS after the last
+-- read that really said leave. The old rule's kill-first stay (why=kill) is not latched: it ends the leave as before.
+-- HP lost does not end it (that is a reason to keep leaving; under half HP the old rule reads the estimate anyway).
+-- Pure: true when the held record is such a leave.
+function DuelRules.LaneGangSupportHeld(held, now, enemyCount, heldNear)
+	return held ~= nil
+		and held.verdict == "leave"
+		and held.support == true
+		and heldNear == true
+		and (enemyCount or 0) >= 2
+		and now - (held.at or -999) <= DuelRules.VERDICT_HOLD_SECONDS
+end
 function DuelRules.LaneGang(s)
 	local low = (s.hp or 1) < DuelRules.LANE_SECOND_HP
 	local toDie = low and s.toDie or nil
@@ -1197,9 +1215,10 @@ end
 -- The read of a laner with two or more enemy heroes near (DuelRules.LaneGang), at most every LANE_GANG_EVERY s: his
 -- target is the one he (with the allies who fight it) kills first, of those in his reach, else of all. A leave is held
 -- in bot._duelHeld like a duel's. Returns the target of a leave, or nil.
--- [SHy-FIGHT] t= <hero> lane-gang act=leave|stay why=lane-gang|kill|trade target= hp= targetHp= toKill= toDie= toDieEst=
--- toDieMeas= enemies= reach= allies= lane= prev= (on a change of act, else every 3 s): enemies= near, reach= those that
--- reach him, toDie= the time used (-1: none).
+-- [SHy-FIGHT] t= <hero> lane-gang act=leave|stay why=lane-gang|kill|trade|held target= hp= targetHp= toKill= toDie=
+-- toDieEst= toDieMeas= enemies= reach= allies= lane= prev= (on a change of act, else every 3 s): enemies= near, reach=
+-- those that reach him, toDie= the time used (-1: none), why=held a trade read inside a support's held leave
+-- (DuelRules.LaneGangSupportHeld).
 local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 	local last = bot._laneGang
 	if last ~= nil and now - last.at < DuelRules.LANE_GANG_EVERY then
@@ -1241,6 +1260,15 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		return nil
 	end
 	local estimate = reach > 0 and bot:GetHealth() / math.max(1, theirDps) or nil
+	-- A support's held leave (DuelRules.LaneGangSupportHeld): the hero it names still near.
+	local prevHeld = bot._duelHeld
+	local heldNear = false
+	if prevHeld ~= nil and prevHeld.support == true then
+		for _, enemy in ipairs(enemies) do
+			heldNear = heldNear or SameHero(prevHeld.target, enemy)
+		end
+	end
+	local supportHeld = DuelRules.LaneGangSupportHeld(prevHeld, now, #enemies, heldNear)
 	-- The bot's position, read only when the support rule could change the answer (DuelRules.LaneGangSupport).
 	local position = DuelRules.LaneGangSupport(hp, estimate, toKill) and DuelRules.BotPosition(bot) or nil
 	local verdict, why, toDie, rule = DuelRules.LaneGang({
@@ -1250,15 +1278,22 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		toDieMeas = toDieMeas,
 		support = position ~= nil and position >= 4,
 	})
+	-- A trade stay inside a support's held leave keeps the leave (not renewed); the lane-gang line says why=held.
+	local latched = verdict ~= "leave" and why == "trade" and supportHeld
+	if latched then
+		verdict, why = "leave", "held"
+	end
 	-- [SHy-FIGHT] t= <hero> lane-gang-support act=leave pos= target= hp= targetHp= toKill= toDieEst= toDieMeas=
-	-- enemies= reach= allies= lane=: a pos 4 / 5 leaving a lost lane trade on the estimate (Q35), on a new leave and
-	-- every 3 s while it lasts.
-	if rule == "support" and (bot._laneGangAct ~= "leave" or now >= (bot._laneGangSupportLogAt or -999)) then
-		bot._laneGangSupportLogAt = now + 3
+	-- enemies= reach= allies= lane= sinceLast=: a pos 4 / 5 leaving a lost lane trade on the estimate (Q35), once per
+	-- leave (not while a held support leave lasts, DuelRules.LaneGangSupportHeld). sinceLast= the seconds since this
+	-- bot's previous lane-gang-support line (999: none).
+	if rule == "support" and not supportHeld then
+		local sinceLast = bot._laneGangSupportLineAt ~= nil and now - bot._laneGangSupportLineAt or 999
+		bot._laneGangSupportLineAt = now
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s lane-gang-support act=leave pos=%d target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDieEst=%.1f toDieMeas=%.1f enemies=%d reach=%d allies=%d lane=%s",
+				"[SHy-FIGHT] t=%.0f %s lane-gang-support act=leave pos=%d target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDieEst=%.1f toDieMeas=%.1f enemies=%d reach=%d allies=%d lane=%s sinceLast=%.1f",
 				now,
 				Short(bot),
 				position,
@@ -1271,7 +1306,8 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 				#enemies,
 				reach,
 				allies,
-				laneBy
+				laneBy,
+				sinceLast
 			)
 		)
 	end
@@ -1302,16 +1338,19 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		)
 	end
 	bot._laneGang = { at = now, target = verdict == "leave" and target or nil }
-	if verdict == "leave" then
+	-- A latched read leaves the held record as it is (its at is not renewed). A leave read that continues a support's
+	-- held leave keeps its since (an agreeing read renews held.at, not since; DuelRules.LeavingAlly) and its tag.
+	if verdict == "leave" and not latched then
 		bot._duelHeld = {
 			verdict = "leave",
 			at = now,
-			since = now,
+			since = supportHeld and prevHeld.since or now,
 			hp = hp,
 			target = target,
 			why = why,
 			toKill = toKill,
 			toDie = toDie,
+			support = rule == "support" or supportHeld,
 		}
 	end
 	return bot._laneGang.target
