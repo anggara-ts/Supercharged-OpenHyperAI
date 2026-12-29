@@ -193,7 +193,11 @@ end
 function X.SkillsComplement()
 	local now = DotaTime()
 	X.ReadShard(now)
+	local runeStealPending = X.CheckRuneSteal(now)
 	local isSinging = X.TrackRhapsody(now)
+	if runeStealPending then
+		return
+	end
 	local canUseAbility = not Fu.CanNotUseAbility(bot)
 	local canStrum = isSinging and X.CanStrum()
 	if isSinging and not canStrum then
@@ -239,6 +243,14 @@ function X.SkillsComplement()
 		return
 	end
 	catchyLickDesire, catchyLickTarget, catchyLickReason = X.ConsiderCatchLick()
+	-- A rune steal beats a Lick on a creep; a kill, save, dispel or chase Lick comes first.
+	if
+		(catchyLickDesire == 0 or catchyLickReason == "lick-lasthit" or catchyLickReason == "farm")
+		and not isSinging
+		and X.RuneStealThink(now)
+	then
+		return
+	end
 	if catchyLickDesire > 0 then
 		LogLargo(
 			"lick",
@@ -843,6 +855,237 @@ function X.LogLickLastHit(creep)
 		catchyLickAbility:GetSpecialValueFloat("dispel_hp_regen")
 			* catchyLickAbility:GetSpecialValueFloat("buff_duration")
 	)
+end
+
+-- Lick steals a power rune an enemy hero would reach first (#198, maintainer 2026-12-29; the rule and the game values:
+-- LargoRules.RuneStealOk). The order is the ability on the rune's spot (the API has no cast-on-rune order). Lines:
+-- `rune-steal try`, then 0.8s later `rune-steal missed why=no-cast` (the order never went out: no cooldown, no mana
+-- spent) or, after a cast that went out, `rune-steal taken` (the rune is gone and a rune buff is on Largo) or
+-- `rune-steal missed why=enemy|gone|still-up` (the enemy has a rune buff / the rune is gone with no buff on Largo,
+-- e.g. an illusion rune, which gives none / the rune is still there after RUNE_STEAL_WATCH seconds).
+local RUNE_STEAL_IDS = { RUNE_POWERUP_1, RUNE_POWERUP_2 }
+local RUNE_STEAL_WATCH = 3
+local RUNE_STEAL_CHECK = 0.25
+-- The buffs a power rune puts on the hero that takes it (names as used in bots/lib/data/buff.lua and
+-- ability_item_usage_generic.lua; modifier_rune_invis is not used elsewhere in the repo yet: unverified).
+local RUNE_BUFFS = {
+	"modifier_rune_doubledamage",
+	"modifier_rune_haste",
+	"modifier_rune_invis",
+	"modifier_rune_regen",
+	"modifier_rune_arcane",
+	"modifier_rune_shield",
+}
+local runeSteal = { tries = 0, failures = 0, triedAt = -99, checkAt = -99, pending = nil, watch = nil }
+local function HasRuneBuff(unit)
+	if not Fu.IsValidHero(unit) then
+		return false
+	end
+	for _, name in ipairs(RUNE_BUFFS) do
+		if unit:HasModifier(name) then
+			return true
+		end
+	end
+	return false
+end
+-- The enemy hero heading for the spot that gets there soonest: it, its distance, its time (nil: none).
+function X.RuneRacer(spot)
+	local bestEnemy, bestDist, bestEta = nil, 0, nil
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local dist = GetUnitToLocationDistance(enemyHero, spot)
+			if dist <= 300 or dist <= 1600 and enemyHero:IsFacingLocation(spot, 30) then
+				local eta = dist / math.max(enemyHero:GetCurrentMovementSpeed(), 100)
+				if bestEta == nil or eta < bestEta then
+					bestEnemy, bestDist, bestEta = enemyHero, dist, eta
+				end
+			end
+		end
+	end
+	return bestEnemy, bestDist, bestEta
+end
+function X.HeroHitNear()
+	if bot:WasRecentlyDamagedByAnyHero(3.0) then
+		return true
+	end
+	for _, allyHero in pairs(nearbyAllies or {}) do
+		if
+			Fu.IsValidHero(allyHero)
+			and Fu.IsInRange(bot, allyHero, 1200)
+			and allyHero:WasRecentlyDamagedByAnyHero(3.0)
+		then
+			return true
+		end
+	end
+	return false
+end
+-- Gives the order and returns true when a steal goes out. Cheapest checks first: with no enemy hero near, Lick on
+-- cooldown, or the game's tries spent, this is a few table reads a think; the rune scan runs every RUNE_STEAL_CHECK.
+function X.RuneStealThink(now)
+	if
+		runeSteal.pending ~= nil
+		or runeSteal.failures >= LargoRules.RUNE_STEAL_FAILS
+		or now - runeSteal.triedAt < LargoRules.RUNE_STEAL_HOLD
+		or now - runeSteal.checkAt < RUNE_STEAL_CHECK
+		or nearbyEnemies == nil
+		or #nearbyEnemies == 0
+	then
+		return false
+	end
+	runeSteal.checkAt = now
+	if not Fu.CanCastAbility(catchyLickAbility) then
+		return false
+	end
+	local castRange = catchyLickAbility:GetCastRange()
+	for _, runeId in ipairs(RUNE_STEAL_IDS) do
+		if GetRuneStatus(runeId) == RUNE_STATUS_AVAILABLE then
+			local spot = GetRuneSpawnLocation(runeId)
+			local myDist = GetUnitToLocationDistance(bot, spot)
+			if myDist <= castRange + 300 then
+				local enemyHero, enemyDist, enemyEta = X.RuneRacer(spot)
+				local runeType = GetRuneType(runeId)
+				local manaCost = catchyLickAbility:GetManaCost()
+				local songReserve = 0
+				if amphibianRhapsodyAbility:IsTrained() then
+					songReserve = math.max(fightSongAbility:GetManaCost(), 25) * LargoRules.TOGGLE_ON_BEATS
+				end
+				local ok, why = LargoRules.RuneStealOk({
+					runeType = runeType,
+					myDist = myDist,
+					castRange = castRange,
+					myEta = myDist / math.max(bot:GetCurrentMovementSpeed(), 100),
+					enemyEta = enemyEta,
+					retreating = Fu.IsRetreating(bot),
+					heroHit = X.HeroHitNear(),
+					mana = bot:GetMana(),
+					cost = manaCost,
+					songReserve = songReserve,
+					sinceTry = now - runeSteal.triedAt,
+					failures = runeSteal.failures,
+				})
+				if not ok then
+					if enemyHero ~= nil and why ~= "mine-first" then
+						LogLargo(
+							"rune-steal-skip",
+							10,
+							"rune-steal skip why=%s rune=%d type=%d enemy=%s enemyDist=%d myDist=%d range=%d mana=%d",
+							why,
+							runeId,
+							runeType,
+							ShortName(enemyHero),
+							enemyDist,
+							myDist,
+							castRange,
+							bot:GetMana()
+						)
+					end
+				else
+					runeSteal.tries = runeSteal.tries + 1
+					runeSteal.triedAt = now
+					runeSteal.pending = {
+						id = runeId,
+						at = now,
+						enemy = enemyHero,
+						mana = bot:GetMana(),
+						cost = manaCost,
+						hadMine = HasRuneBuff(bot),
+						hadTheirs = HasRuneBuff(enemyHero),
+					}
+					LogLargo(
+						"rune-steal-try",
+						0,
+						"rune-steal try rune=%d type=%d enemy=%s enemyDist=%d myDist=%d range=%d n=%d",
+						runeId,
+						runeType,
+						ShortName(enemyHero),
+						enemyDist,
+						myDist,
+						castRange,
+						runeSteal.tries
+					)
+					bot:Action_UseAbilityOnLocation(catchyLickAbility, spot)
+					-- A mode's Think would replace the order with its walk before the 0.2s cast point (game files).
+					bot._castHoldUntil =
+						math.max(bot._castHoldUntil or now, now + catchyLickAbility:GetCastPoint() + 0.15)
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+-- The result 0.8s after the order (cast point 0.2 + pull_duration 0.3, game files); SkillsComplement casts nothing
+-- else meanwhile, so the cooldown and mana read are the steal's own. Returns true while a try is pending.
+function X.CheckRuneSteal(now)
+	local watch = runeSteal.watch
+	if watch ~= nil then
+		local gone = GetRuneStatus(watch.id) ~= RUNE_STATUS_AVAILABLE
+		-- A rune buff counts only when it was not there at the try (a rune taken earlier).
+		local mine = HasRuneBuff(bot) and not watch.hadMine
+		local theirs = HasRuneBuff(watch.enemy) and not watch.hadTheirs
+		if gone or mine or theirs or now - watch.at >= RUNE_STEAL_WATCH then
+			runeSteal.watch = nil
+			local enemyDist = Fu.IsValidHero(watch.enemy) and GetUnitToLocationDistance(watch.enemy, watch.spot) or -1
+			if mine then
+				LogLargo(
+					"rune-steal-end",
+					0,
+					"rune-steal taken rune=%d after=%.1f enemy=%s enemyDist=%d myDist=%d",
+					watch.id,
+					now - watch.at,
+					ShortName(watch.enemy),
+					enemyDist,
+					GetUnitToLocationDistance(bot, watch.spot)
+				)
+			else
+				LogLargo(
+					"rune-steal-end",
+					0,
+					"rune-steal missed why=%s rune=%d after=%.1f enemy=%s enemyDist=%d myDist=%d",
+					theirs and "enemy" or gone and "gone" or "still-up",
+					watch.id,
+					now - watch.at,
+					ShortName(watch.enemy),
+					enemyDist,
+					GetUnitToLocationDistance(bot, watch.spot)
+				)
+			end
+		end
+	end
+	local pending = runeSteal.pending
+	if pending == nil then
+		return false
+	end
+	if now - pending.at < 0.8 then
+		return true
+	end
+	runeSteal.pending = nil
+	local cooldown = catchyLickAbility:GetCooldownTimeRemaining()
+	local manaSpent = pending.mana - bot:GetMana()
+	if cooldown > 0 or manaSpent >= pending.cost * 0.6 then
+		runeSteal.watch = {
+			id = pending.id,
+			at = pending.at,
+			spot = GetRuneSpawnLocation(pending.id),
+			enemy = pending.enemy,
+			hadMine = pending.hadMine,
+			hadTheirs = pending.hadTheirs,
+		}
+		return false
+	end
+	runeSteal.failures = runeSteal.failures + 1
+	LogLargo(
+		"rune-steal-end",
+		0,
+		"rune-steal missed why=no-cast rune=%d cd=%.1f manaSpent=%d status=%d enemy=%s fails=%d",
+		pending.id,
+		cooldown,
+		manaSpent,
+		GetRuneStatus(pending.id),
+		ShortName(pending.enemy),
+		runeSteal.failures
+	)
+	return false
 end
 
 function X.ConsiderFrogstomp(onceShown)

@@ -457,3 +457,44 @@ T.test("largo: a last-hit Lick only kills, outside a fight, with the save's mana
 	T.eq(ok({ mana = 160, songReserve = 0 }), "ok", "no ultimate yet: two Licks of mana")
 	T.eq(ok({ mana = 159, songReserve = 0 }), "reserve", "no ultimate yet: short of the second Lick")
 end)
+
+T.test("largo: a rune-steal Lick only when an enemy gets there first, in range, with the save kept", function()
+	local R = load()
+	-- Game files: Lick cast range 700, level 1 costs 80 mana; the songs cost 25 at Rhapsody level 1.
+	local songReserve = 25 * R.TOGGLE_ON_BEATS
+	local function ok(o)
+		local base = {
+			runeType = 0, -- double damage
+			myDist = 600,
+			castRange = 700,
+			myEta = 2.0, -- 600 at 300 move speed
+			enemyEta = 1.0, -- 300 at 300
+			retreating = false,
+			heroHit = false,
+			mana = 400,
+			cost = 80,
+			songReserve = songReserve,
+			sinceTry = 99,
+			failures = 0,
+		}
+		for k, v in pairs(o) do
+			base[k] = v
+		end
+		local allowed, why = R.RuneStealOk(base)
+		return allowed and "ok" or why
+	end
+	T.eq(ok({}), "ok", "the enemy is a second ahead, the rune is in range")
+	T.eq(ok({ enemyEta = nil }), "no-enemy", "no enemy hero heading there: he walks to it")
+	T.eq(ok({ enemyEta = 2.5 }), "mine-first", "he gets there first anyway")
+	T.eq(ok({ myDist = 750 }), "range", "outside the 700 cast range")
+	T.eq(ok({ myDist = 750, castRange = 800 }), "ok", "the +100 range talent")
+	T.eq(ok({ runeType = 5 }), "not-power", "a bounty rune")
+	T.eq(ok({ runeType = 7 }), "not-power", "a water rune")
+	T.eq(ok({ runeType = -1 }), "not-power", "status up but nothing there")
+	T.eq(ok({ runeType = 9 }), "ok", "a shield rune")
+	T.eq(ok({ retreating = true }), "retreating", "running: keep the Lick")
+	T.eq(ok({ heroHit = true }), "save", "a hero hit him or an ally: keep the Lick for a save")
+	T.eq(ok({ mana = 80 + 80 + songReserve - 1 }), "reserve", "one mana short of the save's reserve")
+	T.eq(ok({ sinceTry = 1 }), "hold", "a failed order is not repeated every think")
+	T.eq(ok({ failures = 3 }), "failed", "three orders that never went out: stop for the game")
+end)
