@@ -844,8 +844,8 @@ function GetDesireHelper()
 				return clampedDesire
 			end
 			-- A creep, a deny, a tower: one hit next to the bot, by the last-hit overlay, without a mode change. The
-			-- snipe (checked above) goes first. Not in a Valve-run mode (defend, Valve's attack mode): the overlay cannot
-			-- hold its Think, and winning team roam for it was the old one-think flip.
+			-- snipe (checked above) goes first. Not in a Valve-run mode (Valve's attack mode, evasive, roam): the overlay
+			-- cannot hold its Think, and winning team roam for it was the old one-think flip. Defend is ours (#165).
 			if not LastHitOverlay.ModeHoldable(bot) then
 				roamWhy = "valve-mode-" .. HuntWhy(prefix, attackTarget)
 			else

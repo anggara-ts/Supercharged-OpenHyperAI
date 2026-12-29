@@ -141,15 +141,23 @@ function Rules.OverlaySkipWhy(s)
 end
 
 -- Modes whose Think is ours (Lua) for every hero: the last-hit overlay can hold them while it owns a hit
--- (OhaCastGuard skips their Think). Defend, item, side shop, roam, defend ally and evasive maneuvers are Valve's
--- (no Think in our files), and so is attack for the heroes not on Utils.BuggyHeroesDueToValveTooLazy. Lotus and
--- wisdom shrine have a Lua Think that does not call the guard. Names as RoamStats.ModeName.
+-- (OhaCastGuard skips their Think). Item, side shop, roam, defend ally and evasive maneuvers are Valve's (no Think in
+-- our files), and so is attack for the heroes not on Utils.BuggyHeroesDueToValveTooLazy. Lotus and wisdom shrine have
+-- a Lua Think that does not call the guard. Names as RoamStats.ModeName.
+-- #165 (games 306-318): the three defend modes have had our Think since #196 (mode_defend_tower_*_generic.lua, wrapped
+-- as DEFEND_TOWER_*_Think, so OhaCastGuard skips it), one day after this list called defend Valve's. Left out here, a
+-- snipe in defend still won team roam as a mode for one hit: team_roam:1.50(snipe) <> defend_tower_* 0.75 made ~210
+-- [SHy-FLIP] steps in those games, with 460 `snipe-path path=mode mode=defend_tower_*` lines. tower_deny_rules.lua
+-- already holds the defend modes.
 local HOLDABLE_MODES = {
 	laning = true,
 	farm = true,
 	push_tower_top = true,
 	push_tower_mid = true,
 	push_tower_bot = true,
+	defend_tower_top = true,
+	defend_tower_mid = true,
+	defend_tower_bot = true,
 	assemble = true,
 	rune = true,
 	secret_shop = true,
