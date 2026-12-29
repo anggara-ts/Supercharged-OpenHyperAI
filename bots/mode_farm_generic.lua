@@ -3437,23 +3437,28 @@ do
 	end
 end
 
--- Enemy jungle after a window-end walk (#12, maintainer decision 2026-12-30 D2; bots/lib/systems/farm_jungle_rules.lua):
--- for FarmRules.WINDOW_END_OWN_HALF seconds after the walk, the camp pick (FarmMode.OwnHalfCamps, #87) takes our own
--- camps in our half only (games 131 / 132: a lone bot on the enemy side was ganked). With 3 or more enemies seen at
--- their base (FarmJungleRules.AtBase), it takes their camps too, those far from where the enemies were seen and on the
--- bot's side of their jungle (FarmJungleRules.CampOpen); the camp still passes the farm's own enemy-camp rules
--- (CampAllowed: our wave as deep as the camp, the danger map), which built the camp list. Unseen: our half only, as
--- before. Installed only where FarmMode.OwnHalfCamps exists (#87). Cost: at most 5 GetHeroLastSeenInfo reads per
--- second per bot, only during a camp pick in that window. Line (each decision change, and once per window end):
--- [SHy-FARM] t= <hero> own-half-lift why=seen-base seen= camp= open= | own-half-keep why=unseen|fewer-alive|no-camp seen=
+-- Enemy jungle after a window-end walk (#12, maintainer decision 2026-12-30 D2; farm_jungle_rules.lua): for
+-- FarmRules.WINDOW_END_OWN_HALF seconds after the walk, the camp pick (FarmMode.OwnHalfCamps, #87) takes our own camps
+-- in our half only (games 131 / 132: a lone bot on the enemy side was ganked). With 3 or more enemies seen at their
+-- base (FarmJungleRules.AtBase), it takes their camps too, those far from every enemy seen in the last 5 s and on the
+-- bot's side of their jungle (FarmJungleRules.CampOpen). The camp list was already filtered by FilterCamps
+-- (CampAllowedBySide: our wave as deep as the camp, and the danger map). Not while the window end can still start the
+-- walk again (PushRules.WINDOW_END_WITHDRAW_SECONDS after it: a step into their half would walk the bot home again).
+-- Unseen: our half only, as before. Installed only where FarmMode.OwnHalfCamps exists (#87). Cost: at most 5
+-- GetHeroLastSeenInfo reads per second per bot, only during a camp pick in that window. Lines (each decision change,
+-- at most one per 3 s per bot; the pick once per camp per window):
+-- [SHy-FARM] t= <hero> own-half-lift why=seen-base seen= camp= open= enemy= | own-half-keep why=unseen|fewer-alive|
+-- walk-window|no-camp seen= camp=none open=0 enemy=, and own-half-lift-pick camp= dist= seen=
 do
 	local FarmJungleRules = require(GetScriptDirectory() .. "/lib/systems/farm_jungle_rules")
-	-- Their living heroes seen at their base (FarmJungleRules.AtBase), read at most once per second.
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	-- Their living heroes seen at their base and all those seen in the last few seconds (FarmJungleRules.AtBase), read
+	-- at most once per second.
 	function FarmMode.EnemiesSeenAtBase()
 		local now = DotaTime()
 		local cache = bot._seenAtBase
 		if cache ~= nil and now - cache.at < 1 and now >= cache.at then
-			return cache.spots
+			return cache.spots, cache.fresh
 		end
 		local sightings = {}
 		local enemyAncient = GetAncient(GetOpposingTeam())
@@ -3473,29 +3478,31 @@ do
 				end
 			end
 		end
-		local spots = FarmJungleRules.AtBase(sightings)
-		bot._seenAtBase = { at = now, spots = spots }
-		return spots
+		local spots, fresh = FarmJungleRules.AtBase(sightings)
+		bot._seenAtBase = { at = now, spots = spots, fresh = fresh }
+		return spots, fresh
 	end
-	local function LogLift(state, why, seen, campKey, open)
+	local function LogLift(state, why, seen, campKey, open, enemyCamps)
+		local now = DotaTime()
 		local window = bot._windowEndOwnHalfUntil
 		local last = bot._ownHalfLiftLog
 		local key = state .. ":" .. why
-		if last ~= nil and last.key == key and last.window == window then
+		if last ~= nil and (last.key == key and last.window == window or now < last.at + 3) then
 			return
 		end
-		bot._ownHalfLiftLog = { key = key, window = window }
+		bot._ownHalfLiftLog = { key = key, window = window, at = now }
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s own-half-%s why=%s seen=%d camp=%s open=%d",
-				DotaTime(),
+				"[SHy-FARM] t=%.0f %s own-half-%s why=%s seen=%d camp=%s open=%d enemy=%d",
+				now,
 				ShortName(bot),
 				state,
 				why,
 				seen,
 				campKey,
-				open
+				open,
+				enemyCamps
 			)
 		)
 	end
@@ -3505,13 +3512,23 @@ do
 		if (bot._windowEndOwnHalfUntil or -1) <= now or (bot._farmWithdrawUntil or -1) > now then
 			return nil
 		end
-		local spots = FarmMode.EnemiesSeenAtBase()
+		local enemyCamps = 0
+		for _, camp in ipairs(camps or {}) do
+			if Fu.Site.IsEnemyCamp(camp) then
+				enemyCamps = enemyCamps + 1
+			end
+		end
+		local spots, fresh = FarmMode.EnemiesSeenAtBase()
+		local windowEnd = bot._windowEndWithdraw
 		local lift, why = FarmJungleRules.Lift({
 			atBase = #spots,
 			fewerAlive = Fu.GetNumOfAliveHeroes(true) > Fu.GetNumOfAliveHeroes(false),
+			walkCanReturn = windowEnd ~= nil
+				and windowEnd.endAt ~= nil
+				and now - windowEnd.endAt <= (PushRules.WINDOW_END_WITHDRAW_SECONDS or 0),
 		})
 		if not lift then
-			LogLift("keep", why, #spots, "none", 0)
+			LogLift("keep", why, #spots, "none", 0, enemyCamps)
 			return nil
 		end
 		local range = FarmRules.WINDOW_END_GOAL_RANGE or math.huge
@@ -3520,7 +3537,7 @@ do
 			local loc = CampLoc(camp)
 			if loc ~= nil and Fu.Site.IsEnemyCamp(camp) then
 				local dist = GetUnitToLocationDistance(bot, loc)
-				if dist <= range and FarmJungleRules.CampOpen(loc.x, loc.y, dist, spots) then
+				if dist <= range and FarmJungleRules.CampOpen(loc.x, loc.y, dist, fresh) then
 					open[#open + 1] = camp
 					if dist < bestDist then
 						best, bestDist = camp, dist
@@ -3529,10 +3546,10 @@ do
 			end
 		end
 		if best == nil then
-			LogLift("keep", "no-camp", #spots, "none", 0)
+			LogLift("keep", "no-camp", #spots, "none", 0, enemyCamps)
 			return nil
 		end
-		LogLift("lift", why, #spots, CampKey(best), #open)
+		LogLift("lift", why, #spots, CampKey(best), #open, enemyCamps)
 		return open
 	end
 	local ownHalfCamps = FarmMode.OwnHalfCamps
@@ -3543,6 +3560,35 @@ do
 				own[#own + 1] = camp
 			end
 			return own
+		end
+	end
+	-- The camp the own-half pick took (#87 FarmMode.NoteOwnHalfPick): an enemy camp there came from the lift above, the
+	-- line the in-game check reads (the lift line names the nearest open camp, the pick may still take one of ours).
+	local noteOwnHalfPick = FarmMode.NoteOwnHalfPick
+	if noteOwnHalfPick ~= nil then
+		FarmMode.NoteOwnHalfPick = function(camp)
+			local loc = CampLoc(camp)
+			if loc ~= nil and Fu.Site.IsEnemyCamp(camp) then
+				local key = CampKey(camp)
+				local last = bot._ownHalfLiftPick
+				local window = bot._windowEndOwnHalfUntil
+				if last == nil or last.key ~= key or last.window ~= window then
+					bot._ownHalfLiftPick = { key = key, window = window }
+					local spots = FarmMode.EnemiesSeenAtBase()
+					pcall(
+						print,
+						string.format(
+							"[SHy-FARM] t=%.0f %s own-half-lift-pick camp=%s dist=%.0f seen=%d",
+							DotaTime(),
+							ShortName(bot),
+							key,
+							GetUnitToLocationDistance(bot, loc),
+							#spots
+						)
+					)
+				end
+			end
+			return noteOwnHalfPick(camp)
 		end
 	end
 end

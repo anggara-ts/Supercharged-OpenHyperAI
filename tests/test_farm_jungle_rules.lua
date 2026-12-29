@@ -42,12 +42,20 @@ T.test("enemy jungle: stale or away-from-base sightings do not count", function(
 	sightings[#sightings + 1] = { age = 0, baseDist = R.BASE_RADIUS + 500, x = 1500, y = 3000 }
 	-- Never seen (no age).
 	sightings[#sightings + 1] = { baseDist = 1000, x = 5500, y = 5000 }
-	local spots = R.AtBase(sightings)
+	local spots, fresh = R.AtBase(sightings)
 	T.eq(#spots, 2, "only the two fresh ones at their base")
+	T.eq(#fresh, 3, "the fresh one in their jungle is still a fresh sighting")
 	T.eq((R.Lift({ atBase = #spots })), false)
 	-- The edges count: SEEN_SECONDS old, at BASE_RADIUS.
 	local edge = R.AtBase({ { age = R.SEEN_SECONDS, baseDist = R.BASE_RADIUS, x = 0, y = 0 } })
 	T.eq(#edge, 1, "edges inclusive")
+end)
+
+T.test("enemy jungle: not while the window end can start the walk home again", function()
+	local R = rules()
+	local lift, why = R.Lift({ atBase = 5, walkCanReturn = true })
+	T.eq(lift, false)
+	T.eq(why, "walk-window")
 end)
 
 T.test("enemy jungle: fewer heroes alive keeps our half (the withdraw would walk the bot home)", function()
@@ -68,6 +76,14 @@ T.test("enemy jungle: a camp opens far from the seen enemies and on the bot's si
 	T.eq((R.CampOpen(3500, 3000, 2000, spots)), false, "next to their base")
 	-- Far enough from the spots but the bot is farther from it than they are: their side of the jungle.
 	T.eq((R.CampOpen(1000, 3500, 6000, spots)), false, "their side")
+	-- An enemy seen just now in their jungle next to the camp closes it, though not counted at their base.
+	local _, fresh = R.AtBase({
+		{ age = 1, baseDist = 1500, x = 5300, y = 4700 },
+		{ age = 1, baseDist = 1500, x = 5400, y = 4700 },
+		{ age = 1, baseDist = 1500, x = 5500, y = 4700 },
+		{ age = 0, baseDist = 5000, x = 1500, y = 3800 },
+	})
+	T.eq((R.CampOpen(1000, 3500, 2500, fresh)), false, "fresh sighting by the camp")
 	-- At CAMP_CLEAR exactly, with the bot as close as the spot: open.
 	T.eq((R.CampOpen(0, 0, R.CAMP_CLEAR, { { x = R.CAMP_CLEAR, y = 0 } })), true, "edges inclusive")
 end)

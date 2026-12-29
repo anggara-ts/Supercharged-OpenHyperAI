@@ -13,32 +13,37 @@ FarmJungleRules.SEEN_SECONDS = 5
 FarmJungleRules.BASE_RADIUS = 4000
 -- Enemies seen at their base before their camps open (decision D2: 3 or more; 2 keep our half only).
 FarmJungleRules.MIN_AT_BASE = 3
--- A camp opens only this far from every enemy seen at their base. 4000 is about 11 s of walking at 350 move speed,
--- on top of the up-to-5 s old sighting: about the time a bot takes to walk into a camp and clear it. It also keeps out
--- their camps next to their high ground (inside BASE_RADIUS of their Ancient), the ones a defender reaches first.
+-- A camp opens only this far from every enemy seen in the last SEEN_SECONDS. 4000 is about 11 s of walking at 350
+-- move speed, on top of the up-to-5 s old sighting: about the time a bot takes to walk into a camp and clear it. It
+-- also keeps out their camps next to their high ground (inside BASE_RADIUS of their Ancient), the ones a defender
+-- reaches first.
 FarmJungleRules.CAMP_CLEAR = 4000
 
 -- sightings: list of { age = seconds since seen, baseDist = sighting to their Ancient, x =, y = } for the living
--- enemies. Returns the sightings that count as seen at their base (fresh and within BASE_RADIUS).
+-- enemies. Returns the sightings that count as seen at their base (fresh, within BASE_RADIUS) and all the fresh ones
+-- (seen within SEEN_SECONDS anywhere: a camp must be far from those too).
 function FarmJungleRules.AtBase(sightings)
-	local spots = {}
+	local spots, fresh = {}, {}
 	for _, seen in ipairs(sightings or {}) do
-		if
-			seen.age ~= nil
-			and seen.age <= FarmJungleRules.SEEN_SECONDS
-			and seen.baseDist ~= nil
-			and seen.baseDist <= FarmJungleRules.BASE_RADIUS
-		then
-			spots[#spots + 1] = seen
+		if seen.age ~= nil and seen.age <= FarmJungleRules.SEEN_SECONDS then
+			fresh[#fresh + 1] = seen
+			if seen.baseDist ~= nil and seen.baseDist <= FarmJungleRules.BASE_RADIUS then
+				spots[#spots + 1] = seen
+			end
 		end
 	end
-	return spots
+	return spots, fresh
 end
 
--- s.atBase: enemies seen at their base (#AtBase), s.fewerAlive: they have more heroes alive than we do (the farm's
--- enemy-half withdraw, why=fewer-alive, would walk the bot home from their camp at once: the game 132 withdraw>pick
--- loop). Returns lift (their camps may be picked) and why: seen-base | fewer-alive | unseen.
+-- s.atBase: enemies seen at their base (#AtBase). s.walkCanReturn: the window end can still start the walk home again
+-- (#87 Push.WindowEndWithdrawTick, PushRules.WINDOW_END_WITHDRAW_SECONDS after it), and s.fewerAlive: they have more
+-- heroes alive than we do (the farm's enemy-half withdraw, why=fewer-alive). Either would walk the bot home from their
+-- camp at once, the game 132 withdraw>pick loop. Returns lift (their camps may be picked) and why: seen-base |
+-- walk-window | fewer-alive | unseen.
 function FarmJungleRules.Lift(s)
+	if s.walkCanReturn then
+		return false, "walk-window"
+	end
 	if s.fewerAlive then
 		return false, "fewer-alive"
 	end
@@ -48,9 +53,9 @@ function FarmJungleRules.Lift(s)
 	return false, "unseen"
 end
 
--- An enemy camp at x, y, botDist from the bot, with spots (#AtBase): open when every spot is at least CAMP_CLEAR
--- from it and the bot is closer to it than the nearest spot is (the bot's side of their jungle). Returns open and
--- the nearest spot's distance to the camp (math.huge without spots).
+-- An enemy camp at x, y, botDist from the bot, with spots (#AtBase's fresh list): open when every spot is at least
+-- CAMP_CLEAR from it and the bot is closer to it than the nearest spot is (the bot's side of their jungle). Returns
+-- open and the nearest spot's distance to the camp (math.huge without spots).
 function FarmJungleRules.CampOpen(x, y, botDist, spots)
 	local nearest = math.huge
 	for _, spot in ipairs(spots or {}) do
