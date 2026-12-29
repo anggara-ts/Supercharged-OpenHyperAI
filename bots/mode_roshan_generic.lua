@@ -1074,6 +1074,43 @@ function GetDesireHelper()
 	-- A take committed under a human's Roshan order whose order has since ended (an ask order lasts 25 s) keeps going
 	-- past the numbers rule (#306 live game 314, roshan_order_rules.lua): "commit", else false.
 	local orderCommit = committedNow and bot._roshOrderCommit == true and "commit" or false
+	-- Q19 (maintainer, 2026-12-29: "the bots can still continue to roshan when the gather timed out and 4 of them can
+	-- finish roshan"): his order ran out (25 s for an asked one) before this bot's gather, which counted him, committed.
+	-- The take goes on past the numbers rule and the kill-window fit when the bots there fit Roshan and have the damage
+	-- without him (roshan_order_rules.lua Carry; [SHy-ROSH] order-timeout-carry). A contested or held pit still stops it.
+	if
+		not orderCommit
+		and not committedNow
+		and roshCall == false
+		and bot._roshHumanSet ~= nil
+		and next(bot._roshHumanSet) ~= nil
+		and DotaTime() - (bot._roshThinkAt or -999) <= 3
+	then
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		local rec = require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules").humanOrders[GetTeam()]
+		local humanSkip = bot._roshHumanSet
+		local carry = OrderRules.Carry(rec, HumanOrders.state.danger ~= nil, function()
+			-- The commit fit and the damage the weak-group drop reads, both without him (as roshan_human_away.lua).
+			local units = {}
+			local fitOk, fitWhy, n = GroupFitAt(roshanLocation, true, humanSkip, units)
+			local dpsOk, dps, need = Fu.HasEnoughDPSForRoshan(units)
+			local fitText = tostring(fitWhy)
+			return fitOk and dpsOk,
+				{
+					why = not fitOk and "no-fit" or (not dpsOk and "dps" or "fit"),
+					n = n,
+					tank = tonumber(string.match(fitText, "tank=(%d+)")),
+					half = tonumber(string.match(fitText, "half=(%d+)")),
+					dps = dps,
+					need = need,
+				}
+		end, RoshLog)
+		if carry then
+			orderCommit = "carry"
+			-- Think reads it (RoshanOrderRules.OrderTake): the gather and the commit skip the numbers too.
+			bot._roshCarryUntil = DotaTime() + 2
+		end
+	end
 	if not safeTake and orderCommit then
 		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
 		if OrderRules.OrderSkips(orderCommit, takeWhy) then
@@ -1092,10 +1129,11 @@ function GetDesireHelper()
 		OrderRules.Log(bot, string.format("outnumbered(%dv%d)", alliesAlive, contestingEnemies), "take", orderCommit)
 	end
 	-- A take that only works because of a kill has to fit in that kill's window. Once the
-	-- group has committed at the rally, finish the walk in.
+	-- group has committed at the rally, finish the walk in. A carried take (Q19) is not a kill-window take: its fit
+	-- was read above.
 	local committed = bot._roshCommitUntil ~= nil and DotaTime() < bot._roshCommitUntil
 	local teamCall = isRoshanAlive and hasEnoughDps and TeamRoshanCall(roshanLocation)
-	if not committed then
+	if not committed and orderCommit ~= "carry" then
 		local running = teamCall or (bot._roshFitOkAt ~= nil and DotaTime() - bot._roshFitOkAt < 20)
 		if running then
 			local fits, fitWhy = RunningCallFits(roshanLocation)
@@ -1359,7 +1397,8 @@ function Think()
 	if bot._roshCommitUntil == nil or DotaTime() >= bot._roshCommitUntil then
 		bot._roshOrderCommit = nil
 	end
-	local thinkOrder = OrderRules.OrderTake(bot._roshWhy, bot._roshOrderCommit, bot._roshCommitUntil, DotaTime())
+	local thinkOrder =
+		OrderRules.OrderTake(bot._roshWhy, bot._roshOrderCommit, bot._roshCommitUntil, DotaTime(), bot._roshCarryUntil)
 	local safe = IsRoshanEngageSafe(roshanLocation, finishing, thinkOrder, "think")
 	local function MoveToPit()
 		bot:Action_MoveToLocation(roshanLocation)
@@ -1696,9 +1735,10 @@ function Think()
 		RoshLog
 	)
 	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
-	-- A commit (its own or the team's) while a human's Roshan order runs for this bot: the take keeps the order's
-	-- numbers after the order times out (roshan_order_rules.lua; cleared above when the commit ends).
-	if committed and (thinkOrder == "ping" or thinkOrder == "order") then
+	-- A commit (its own or the team's) while a human's Roshan order runs for this bot, or carried after it ran out (Q19):
+	-- the take keeps the order's numbers after the order times out (roshan_order_rules.lua; cleared above when the
+	-- commit ends).
+	if committed and OrderRules.CommitUnderOrder(thinkOrder) then
 		bot._roshOrderCommit = true
 	end
 	-- A short wait lets allies switch into the call. After that, the minimum group goes
@@ -1770,7 +1810,7 @@ function Think()
 		local fresh = not committed
 		bot._roshCommitUntil = now + 25
 		committed = true
-		if thinkOrder == "ping" or thinkOrder == "order" then
+		if OrderRules.CommitUnderOrder(thinkOrder) then
 			bot._roshOrderCommit = true
 		end
 		if fresh then

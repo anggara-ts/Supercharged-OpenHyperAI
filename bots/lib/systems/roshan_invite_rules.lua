@@ -51,7 +51,9 @@ Rules.weakUntil = {}
 -- ask order, four bots gathered ~1000 from the pit waiting for him, the order timed out at t=2746 (an ask order lasts
 -- 25 s) while the gather went on, and at t=2764 Puck asked "Roshan? Ping it and we go." and all four dropped
 -- (human-invite-hold): the human had just said yes. The old check (InviteWhy s.order) held only while the order ran.
--- team -> { at = DotaTime() the order started, id = } of the team's last human Roshan order (NoteHumanOrder).
+-- team -> { at = DotaTime() the order started, id =, untilAt = its end time as last seen, goneAt = DotaTime() it was first
+-- seen gone, timedOut = it was gone at or after untilAt } of the team's last human Roshan order (NoteHumanOrder,
+-- NoteOrderGone).
 Rules.humanOrders = {}
 -- team -> DotaTime() of the last Roshan think of a gather that counts the ordering human (mode_roshan_generic.lua
 -- Think: its humanSet is not empty). Read as running for GATHER_STALE seconds: the gather restarts after a 3 s gap.
@@ -68,8 +70,24 @@ function Rules.NoteHumanOrder(team, order, now)
 	end
 	local rec = Rules.humanOrders[team]
 	if rec == nil or rec.id ~= order.id then
-		Rules.humanOrders[team] = { at = order.startedAt or now, id = order.id }
+		rec = { at = order.startedAt or now, id = order.id }
+		Rules.humanOrders[team] = rec
 	end
+	-- Its end time, read again while it runs (a regroup extends it).
+	rec.untilAt = order.untilAt
+end
+
+-- No human Roshan order of the team runs now: notes when the last one was first seen gone and whether it ran out
+-- (#306 Q19: after a timeout the bots carry on with the take, roshan_order_rules.lua Carry). The human orders end an
+-- order on time only once DotaTime() is past its untilAt (human_orders.lua KeepOrder); every other end (too weak,
+-- replaced, cancelled, Roshan dead, everyone left) comes before it. One table read once it is noted.
+function Rules.NoteOrderGone(team, now)
+	local rec = Rules.humanOrders[team]
+	if rec == nil or rec.goneAt ~= nil then
+		return
+	end
+	rec.goneAt = now
+	rec.timedOut = type(rec.untilAt) == "number" and now >= rec.untilAt
 end
 
 -- Seconds since the team's last human Roshan order started, or nil: none seen.

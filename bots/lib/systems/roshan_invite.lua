@@ -101,6 +101,9 @@ function Invite.Watch(bot)
 	local order = HumanOrders.state.order
 	if order ~= nil and order.kind == "rosh" and HumanOrders.TeamRoshCall() ~= false then
 		Rules.NoteHumanOrder(GetTeam(), order, DotaTime())
+	else
+		-- Gone: did it run out (#306 Q19, roshan_order_rules.lua Carry)?
+		Rules.NoteOrderGone(GetTeam(), DotaTime())
 	end
 	local invite = Rules.invites[GetTeam()]
 	if invite == nil or invite.endedAt ~= nil then
