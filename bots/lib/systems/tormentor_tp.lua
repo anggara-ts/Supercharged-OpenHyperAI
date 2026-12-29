@@ -136,6 +136,99 @@ function M.StrengthHold(team, now, at)
 	return true
 end
 
+-- The Roshan mode's hold (#495 Q31, Rules.RoshanHoldWhy; mode_roshan_generic.lua wraps its GetDesire with it): while a
+-- commit holds (M.CommitBy) no Roshan call starts and none takes a bot, unless a human ordered Roshan for the team or
+-- this bot's take is committed. Reads only when the desire is above 0. Returns the desire the engine gets. Log, every
+-- 10 s per team: [SHy-ROSH] t= <team> <hero> tormentor-hold why=tormentor-call by=<the committed bot> secs= was=
+M.roshLogAt = {}
+function M.RoshanHold(bot, now, desire)
+	if type(desire) ~= "number" or desire <= 0 then
+		return desire
+	end
+	local by, secs = M.CommitBy(now)
+	if by == nil then
+		return desire
+	end
+	local okOrder, order = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/human_orders").TeamRoshCall()
+	end)
+	local humanOrder = okOrder and order ~= false and order ~= nil
+	local taking = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
+	local why = Rules.RoshanHoldWhy(desire, true, humanOrder, taking)
+	if why == nil then
+		return desire
+	end
+	local team = GetTeam()
+	if now >= (M.roshLogAt[team] or -999) then
+		M.roshLogAt[team] = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s %s tormentor-hold why=%s by=%s secs=%.0f was=%.2f",
+				now,
+				team == TEAM_RADIANT and "radiant" or "dire",
+				HeroName(bot),
+				why,
+				HeroName(by),
+				secs,
+				desire
+			)
+		)
+	end
+	return 0
+end
+
+-- The renewal of a committed call's hold (#495 Q50, Rules.GoRenews): the mode's Think calls it on every frame of its go
+-- side while the bot stands in the gather's ring. It stamps the bot's go (this call's go mark) and, at most once a
+-- second per bot, counts the bots of the team at go: GO_RENEW_MIN of them on a call committed in this call renew the
+-- commit (M.Commit), so the strength push and the Roshan call stay held while they are there. One five-slot read a
+-- second. Log, every 10 s per team:
+-- [SHy-TORMENTOR] t= <hero> commit-renew go=<bots at go> since=<seconds since the team's last commit before this one>
+M.renewLogAt = {}
+function M.RenewGo(bot, now)
+	local callOn = bot._tormentorCallOn
+	if bot.tormentor_state ~= true or callOn == nil then
+		return false
+	end
+	bot._tormentorGoAt, bot._tormentorGoCall = now, callOn
+	if now < (bot._tormentorRenewCheckAt or -999) then
+		return false
+	end
+	bot._tormentorRenewCheckAt = now + 1
+	local go, committed, lastCommit = 0, false, nil
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if member ~= nil and member:IsAlive() and member.tormentor_state == true then
+			if Rules.GoFresh(member._tormentorGoAt, member._tormentorGoCall, member._tormentorCallOn, now) then
+				go = go + 1
+			end
+			if Rules.CommittedThisCall(member._tormentorCommitAt, member._tormentorCallOn) then
+				committed = true
+				lastCommit = math.max(lastCommit or -math.huge, member._tormentorCommitAt)
+			end
+		end
+	end
+	if not Rules.GoRenews(go, committed) then
+		return false
+	end
+	M.Commit(bot, now)
+	local team = GetTeam()
+	if now >= (M.renewLogAt[team] or -999) then
+		M.renewLogAt[team] = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s commit-renew go=%d since=%.0f",
+				now,
+				HeroName(bot),
+				go,
+				lastCommit ~= nil and now - lastCommit or -1
+			)
+		)
+	end
+	return true
+end
+
 -- Every think: while the stamped TP channels, read every CHECK_EVERY seconds whether the call still needs it
 -- (Rules.TpCancelWhy, held Rules.TpCancelHeld). A cancel clears the bot's actions, then moves it 300 toward our
 -- fountain: a move order alone did not end a bot's TP (#328's team-fight cancel, 6 of 6 `tp-cancel-result

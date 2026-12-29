@@ -301,6 +301,23 @@ function GetDesireHelper()
 			or Fu.IsDoingRoshan(bot) and bot:GetActiveModeDesire() >= BOT_MODE_DESIRE_HIGH
 		)
 	then
+		-- A stay like the others (#495 Q32, maintainer 2026-12-29): the short count and the away clock start again
+		-- (X.RestartAcks), so the allies get the usual seconds to come back once it lifts. Headless 315 t=2223-2241: this
+		-- wait held the call 18 s and the give-up fired the moment it lifted, on the short count from before it. Log, every
+		-- 10 s per bot while a call is on: [SHy-TORMENTOR] stay why=near-enemy-ancient|roshan restart=yes
+		if bot.tormentor_state == true and DotaTime() >= (bot._tormentorStayLogAt or -999) then
+			bot._tormentorStayLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s stay why=%s restart=yes",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					Fu.IsDoingRoshan(bot) and "roshan" or "near-enemy-ancient"
+				)
+			)
+		end
+		X.RestartAcks()
 		return BOT_MODE_DESIRE_NONE, "near_enemy_ancient_or_rosh"
 	end
 	if
@@ -677,6 +694,11 @@ function Think()
 			return
 		end
 	else
+		-- The go side, in the gather's ring: the bot counts toward renewing the committed call's hold (#495 Q50,
+		-- TormentorTp.RenewGo; the team count runs at most once a second per bot).
+		if distance <= 900 or GetUnitToLocationDistance(bot, tormentorWaitingLocation) <= 1600 then
+			X.TormentorTp.RenewGo(bot, DotaTime())
+		end
 		if distance > bot:GetAttackRange() + 50 then
 			if distance > 3000 and X.TravelGo(tormentorLocation) then
 				X.LogOrder("travel", distance)
@@ -1129,11 +1151,18 @@ function X.TravelGo(loc)
 	return went
 end
 -- A stay gate held the bot away: its ack clock starts again when the gate lifts, so the allies who were held too are
--- not read as declined. The ack read kept for the TP-scroll rule and the TP watch goes too.
+-- not read as declined. The ack read kept for the TP-scroll rule and the TP watch goes too, and so does the away clock
+-- of the allies that went (#495 Q32: their AWAY_GRACE counts again from the first read after the stay; who went is kept).
 function X.RestartAcks()
 	bot._tormentorCallAt = nil
 	bot._tormentorShortSince = nil
 	bot._tormentorAckAt = nil
+	local wentRead = bot._tormentorWent
+	if wentRead ~= nil and wentRead.awayAt ~= nil then
+		for i = 1, 5 do
+			wentRead.awayAt[i] = nil
+		end
+	end
 end
 -- Log: [SHy-TORMENTOR] stay why=smoke|push-window dead= (every 10s per bot while a call is on).
 function X.HoldCall(why, dead)

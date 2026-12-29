@@ -735,6 +735,44 @@ function TormentorRules.CommitHolds(callOn, commitAt, now)
 	return callOn == true and commitAt ~= nil and now >= commitAt and now - commitAt <= TormentorRules.COMMIT_HOLD
 end
 
+-- The same commit holds a Roshan call (#495 Q31, maintainer 2026-12-29: "a Roshan call is held for 20 s after a
+-- Tormentor call commits, as the strength push already is"; the TPs are spent). Headless 315 t=2209-2241: four bots
+-- travelled to the call, a Roshan call (`why=team-call` 0.96) took all four at t=2223 and Roshan died to the other team;
+-- game 322 t=1935-1955: three TPs for the call, a Roshan window call at t=1952 (`why=timer`, then team-call 0.96), and
+-- the call was given up `why=pulled by=roshan`. Returns "tormentor-call" when the Roshan desire is held to 0, nil when
+-- it goes on: desire, the Roshan mode's answer; holds, CommitHolds for a bot of the team (TormentorTp.CommitBy);
+-- humanOrder, a human's Roshan ping or `!rosh` for the team (it goes first, as for the push's Roshan-first); taking, this
+-- bot's Roshan take is committed (bot._roshCommitUntil, as defend_forecast.lua's Roshan hold reads it). A defence is
+-- not the Roshan mode, so it is never held.
+function TormentorRules.RoshanHoldWhy(desire, holds, humanOrder, taking)
+	if type(desire) ~= "number" or desire <= 0 or not holds or humanOrder or taking then
+		return nil
+	end
+	return "tormentor-call"
+end
+
+-- A committed call renews its hold while the group stands at the Tormentor and goes (#495 Q50, maintainer 2026-12-29:
+-- "a committed Tormentor call renews its 20 s hold while 3+ bots stand at the Tormentor with order=go"). Game 322
+-- t=2056-2102: three TPs for the call at t=2056 (hold to t=2076), the five gathered and set off at t=2100 (`order=go
+-- here=5/5`, 997-1263 from the Tormentor, 37-416 from the waiting spot), and a strength push took all five at t=2102;
+-- the call was given up `why=pulled by=push_top` at t=2110. "At the Tormentor" is the gather's ring (the waiting spot's
+-- 1600 or the Tormentor's 900, X.ReadAcks' here), since the group sets off from the waiting spot; "go" is the mode's
+-- whole go side (go, approach, close-in, attack, hold), so a take that has begun stays held too.
+-- GoFresh: an ally's go stamp (bot._tormentorGoAt / _tormentorGoCall, TormentorTp.RenewGo) is from this call and at
+-- most GO_FRESH old. CommittedThisCall: the ally's commit stamp is from this call (its go mark, bot._tormentorCallOn).
+-- GoRenews: GO_RENEW_MIN or more at go, and the call was committed. GO_FRESH is a choice (every Think stamps it).
+TormentorRules.GO_RENEW_MIN = 3
+TormentorRules.GO_FRESH = 1
+function TormentorRules.GoFresh(goAt, goCall, callOn, now)
+	return goAt ~= nil and callOn ~= nil and goCall == callOn and now >= goAt and now - goAt <= TormentorRules.GO_FRESH
+end
+function TormentorRules.CommittedThisCall(commitAt, callOn)
+	return commitAt ~= nil and callOn ~= nil and commitAt >= callOn
+end
+function TormentorRules.GoRenews(goCount, committed)
+	return committed == true and (goCount or 0) >= TormentorRules.GO_RENEW_MIN
+end
+
 -- No TP for the Tormentor to a corner the call leaves before the bot is there (#495, game 303). The call aims at the
 -- next corner once it moves within GatherRules.NEXT_CORNER seconds (GatherRules.Aim), so a TP to the corner it is in
 -- has to land with that much time left. Game 303 t=1790-1797: Invoker, Wisp and Sniper used TP scrolls to the top

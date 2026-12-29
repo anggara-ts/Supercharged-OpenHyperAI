@@ -1851,3 +1851,136 @@ T.test("tormentor mode: the give-up names the pull, and the TP stamp keeps its c
 	local clear = string.sub(tp, clearAt or 1, (clearAt or 1) + 200)
 	T.ok(string.find(clear, "_tormentorTpCall", 1, true) == nil, "the channel watch keeps it")
 end)
+
+-- #495 Q31 (maintainer 2026-12-29): a Roshan call waits 20 s after a Tormentor call commits. Game 322 t=1935-1955: three
+-- TPs for Radiant's call at t=1935-1936, a Roshan window call at t=1952 and team-call 0.96 at t=1953 took all four,
+-- `give-up why=pulled by=roshan` at t=1955.
+T.test("tormentor rules: a Roshan call waits for a committed Tormentor call (Q31, game 322)", function()
+	local _, R = load()
+	T.eq(R.RoshanHoldWhy(0.96, true, false, false), "tormentor-call", "t=1953: team-call 0.96, 17 s after the TPs")
+	T.eq(R.RoshanHoldWhy(0.96, false, false, false), nil, "no commit holds")
+	T.eq(R.RoshanHoldWhy(0, true, false, false), nil, "no Roshan desire")
+	T.eq(R.RoshanHoldWhy(nil, true, false, false), nil, "no answer")
+	T.eq(R.RoshanHoldWhy(0.96, true, "ping", false), nil, "a human's Roshan order goes first")
+	T.eq(R.RoshanHoldWhy(0.96, true, false, true), nil, "a committed Roshan take goes on")
+end)
+
+-- #495 Q50 (maintainer 2026-12-29): a committed call renews its 20 s hold while 3+ bots stand at the Tormentor with
+-- order=go. Game 322 t=2056-2110: three TPs at t=2056 (hold to t=2076), `order=go here=5/5` at t=2100 (997-1263 from the
+-- Tormentor, 37-416 from the waiting spot), strength push at t=2102, `give-up why=pulled by=push_top` at t=2110.
+T.test("tormentor rules: the group at go renews the commit (Q50, game 322 t=2100)", function()
+	local _, R = load()
+	T.ok(R.GoFresh(2100, 2045, 2045, 2100.5), "this call, fresh")
+	T.ok(not R.GoFresh(2100, 1925, 2045, 2100.5), "a go of the call before")
+	T.ok(not R.GoFresh(2100, 2045, 2045, 2100 + R.GO_FRESH + 0.1), "stale")
+	T.ok(not R.GoFresh(nil, 2045, 2045, 2100), "never at go")
+	T.ok(not R.GoFresh(2100, nil, nil, 2100), "no call")
+	T.ok(R.CommittedThisCall(2056, 2045), "t=2056: the TPs for this call")
+	T.ok(not R.CommittedThisCall(1935, 2045), "the TPs of the call before")
+	T.ok(not R.CommittedThisCall(nil, 2045), "never committed")
+	T.ok(R.GoRenews(5, true), "t=2100: five at go")
+	T.ok(R.GoRenews(3, true), "three")
+	T.ok(not R.GoRenews(2, true), "two")
+	T.ok(not R.GoRenews(5, false), "a call that never committed")
+	T.ok(not R.CommitHolds(true, 2056, 2102), "the TPs' commit alone ran out at t=2076")
+	T.ok(R.CommitHolds(true, 2100, 2102), "renewed at t=2100, it holds the t=2102 push")
+end)
+
+T.test("tormentor tp: three bots at go renew the hold, and the Roshan call waits (Q31 / Q50, game 322)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 2056 })
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		member.tormentor_state = true
+		member._tormentorCallOn = 2045
+	end
+	local mate = GetTeamMember(2)
+	Tp.Stamp(mate)
+	local function lines(pattern)
+		local found = {}
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern, 1, true) then
+				found[#found + 1] = line
+			end
+		end
+		return found
+	end
+	Stub.printed = {}
+	Stub.time = 2070
+	T.eq(Tp.RoshanHold(bot, 2070, 0.96), 0, "14 s after the TPs: the Roshan call is held")
+	T.eq(#lines("tormentor-hold why=tormentor-call"), 1, "[SHy-ROSH] tormentor-hold")
+	T.ok(string.find(lines("tormentor-hold")[1] or "", "secs=14", 1, true) ~= nil, "secs since the commit")
+	T.eq(Tp.RoshanHold(bot, 2071, 0.96), 0, "still held")
+	T.eq(#lines("tormentor-hold"), 1, "one line in 10 s per team")
+	T.eq(Tp.RoshanHold(bot, 2071, 0), 0, "no desire: nothing to hold")
+	bot._roshCommitUntil = 2075
+	T.eq(Tp.RoshanHold(bot, 2071, 0.96), 0.96, "a committed Roshan take goes on")
+	bot._roshCommitUntil = nil
+	local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local teamRoshCall = HumanOrders.TeamRoshCall
+	HumanOrders.TeamRoshCall = function()
+		return "ping"
+	end
+	local ok, held = pcall(Tp.RoshanHold, bot, 2071, 0.96)
+	HumanOrders.TeamRoshCall = teamRoshCall
+	T.ok(ok, tostring(held))
+	T.eq(held, 0.96, "a human's Roshan ping goes first")
+	Stub.time = 2080
+	T.eq(Tp.RoshanHold(bot, 2080, 0.96), 0.96, "24 s after the TPs the hold ran out")
+	-- t=2100: two at go renew nothing; the third does.
+	Stub.time = 2100
+	T.ok(not Tp.RenewGo(GetTeamMember(1), 2100), "one at go")
+	T.ok(not Tp.RenewGo(GetTeamMember(3), 2100), "two at go")
+	T.ok(Tp.RenewGo(GetTeamMember(4), 2100), "three at go: renewed")
+	local renew = lines("commit-renew")
+	T.eq(#renew, 1, "[SHy-TORMENTOR] commit-renew")
+	T.ok(string.find(renew[1] or "", "go=3 since=44", 1, true) ~= nil, "since the TPs at t=2056: " .. (renew[1] or ""))
+	T.eq(Tp.RoshanHold(bot, 2102, 0.96), 0, "t=2102: held again")
+	T.ok(Tp.CommitBy(2102) ~= nil, "the strength push reads the same commit")
+	-- A go of the call before, or the call's end, renews nothing.
+	local other = Stub.reset({ hero = "npc_dota_hero_lich", time = 2200 })
+	Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		member.tormentor_state = true
+		member._tormentorCallOn = 2190
+		member._tormentorGoAt, member._tormentorGoCall = 2200, 2190
+	end
+	T.ok(not Tp.RenewGo(other, 2200), "five at go, but the call never committed")
+	GetTeamMember(2)._tormentorCommitAt = 2100
+	other._tormentorRenewCheckAt = nil
+	T.ok(not Tp.RenewGo(other, 2200), "a commit of an older call")
+	other.tormentor_state = false
+	other._tormentorRenewCheckAt = nil
+	T.ok(not Tp.RenewGo(other, 2200), "no call")
+end)
+
+T.test("tormentor mode: the wait near their Ancient or at Roshan restarts the acks and the away clock (Q32)", function()
+	local src = T.read("bots/mode_assemble_with_humans_generic.lua")
+	local gate = string.find(src, 'return BOT_MODE_DESIRE_NONE, "near_enemy_ancient_or_rosh"', 1, true)
+	T.ok(gate ~= nil, "the wait")
+	local before = string.sub(src, (gate or 1) - 120, gate or 1)
+	T.ok(string.find(before, "X.RestartAcks()", 1, true) ~= nil, "restarts the acks like the other stays")
+	T.ok(string.find(src, "stay why=%s restart=yes", 1, true) ~= nil, "its stay line")
+	local restartAt = string.find(src, "function X.RestartAcks()", 1, true)
+	local restart = string.sub(src, restartAt or 1, (restartAt or 1) + 400)
+	T.ok(string.find(restart, "wentRead.awayAt[i] = nil", 1, true) ~= nil, "the away clock starts again")
+	T.ok(string.find(src, "X.TormentorTp.RenewGo(bot, DotaTime())", 1, true) ~= nil, "Think's go side renews (Q50)")
+	local rosh = T.read("bots/mode_roshan_generic.lua")
+	local holdAt = string.find(rosh, "TormentorTp.RoshanHold(bot, DotaTime(), desire)", 1, true)
+	local finalAt = string.find(rosh, "bot._roshFinal = type(desire)", 1, true)
+	T.ok(holdAt ~= nil and finalAt ~= nil and holdAt < finalAt, "the Roshan hold wraps inside the final answer (Q31)")
+end)
+
+T.test("farm: no camp pick while the Tormentor call holds farm (#497 item 58, game 322)", function()
+	local src = T.read("bots/mode_farm_generic.lua")
+	local guard = string.find(src, "and not FarmMode.TormentorPickHeld()", 1, true)
+	local firstPick = string.find(src, 'PickCamp(availableCamps, "pick")', 1, true)
+	local helper = string.find(src, "function GetDesireHelper()", 1, true)
+	T.ok(guard ~= nil and helper ~= nil and guard > helper, "the guard is in the desire")
+	T.ok(firstPick ~= nil and guard < firstPick, "before the first pick of the desire, ahead of the hold")
+	local fnAt = string.find(src, "function FarmMode.TormentorPickHeld()", 1, true)
+	local fn = string.sub(src, fnAt or 1, (fnAt or 1) + 500)
+	T.ok(string.find(fn, "FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn)", 1, true) ~= nil, "the hold's rule")
+	T.ok(string.find(fn, "farm-hold act=no-pick why=call", 1, true) ~= nil, "its line")
+end)
