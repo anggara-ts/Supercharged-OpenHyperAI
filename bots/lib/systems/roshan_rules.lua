@@ -266,7 +266,8 @@ end
 -- minute, at 36:00 430 before Techies' 25% magic resistance, about 322 of the 373 lost. Whether the minutes count from
 -- the game clock or from Roshan's spawn is unverified; the game clock is the larger, safer read. His cooldown can't be
 -- read (the engine refuses ability reads on a non-teammate, live game 236), so one Slam is counted in every 3 s within
--- his reach (radius plus SLAM_REACH_MARGIN for the hull and his steps). roshan_bash (15% for 50 magical) is left out:
+-- his reach (radius plus SLAM_REACH_MARGIN for the hull and his steps; dist nil: counted, the step-out margins'
+-- StepOutSlam below). roshan_bash (15% for 50 magical) is left out:
 -- about 10 in 3 s. Returns the damage after magic resistance (0 out of reach). The damage keys are not in the generated
 -- table yet (tools/game-values.js reads radius keys only; #559 adds per-ability extra keys): read through GameValues so
 -- they come from it once listed there, with the 7.42 values as the fallback.
@@ -281,6 +282,15 @@ function RoshanRules.SlamDamage(minutes, magicResist, dist)
 	local raw = RoshanRules.SLAM_DAMAGE + RoshanRules.SLAM_DAMAGE_GROWTH * math.max(0, minutes or 0)
 	local resist = type(magicResist) == "number" and math.min(1, math.max(0, magicResist)) or 0
 	return raw * (1 - resist)
+end
+-- The Slam the step-out margins count (the hero's own step-out read and the take's too-hurt count), wherever the hero
+-- stands (#87, the maintainer's decision of 2026-12-29, Q20: "count every hero's margin with the Slam in, wherever it
+-- stands"). Game 314 t=1939-1948: the Slam counted only within SLAM_RADIUS + SLAM_REACH_MARGIN of Roshan, so each
+-- step-out took a hero out of the `low=` list and walking back in put it there again; Radiant's take flipped between
+-- call and drop every second for 9 s (Wisp low at 347 and 349, not at 542-674). One margin per hero, the same at any
+-- distance, so the count changes only with HP and Roshan's damage. Returns the damage after magic resistance.
+function RoshanRules.StepOutSlam(minutes, magicResist)
+	return RoshanRules.SlamDamage(minutes, magicResist, nil)
 end
 -- The step-out read (mode_roshan_generic.lua): a hitter steps out at or under need = Roshan's 3 s damage x
 -- STEP_OUT_FACTOR (the walk-away margin, games 114-115) plus one Slam; ttd: seconds to die after a Slam at Roshan's

@@ -25,9 +25,9 @@ end
 
 T.test("high ground: the towers and the net worth decide against four or five living", function()
 	local R = load()
-	-- Five against five below a standing tier 3, every tower of their base up, 30% ahead.
+	-- Five against four below a standing tier 3, every tower of their base up, 30% ahead (five living: Q24, below).
 	local function ask(changes)
-		local s = { theirs = 5, ours = 5, t3Up = true, baseTowers = 5, nwPct = 0.3, killLead = 0 }
+		local s = { theirs = 4, ours = 5, t3Up = true, baseTowers = 5, nwPct = 0.3, killLead = 0 }
 		for key, value in pairs(changes) do
 			s[key] = value
 		end
@@ -36,7 +36,13 @@ T.test("high ground: the towers and the net worth decide against four or five li
 	end
 	T.eq(ask({}), "go nw")
 	T.eq(ask({ nwPct = 0.29 }), "wait nw", "29%: not enough behind a standing tier 3")
-	T.eq(ask({ nwPct = 0.29, theirs = 4 }), "wait nw", "four living: the same")
+	-- Five living (#87 / #598 item 300, the maintainer's decision of 2026-12-29, Q24): only with the Aegis.
+	T.eq(ask({ theirs = 5 }), "wait five-alive", "five living, 30% ahead, no Aegis: no high ground")
+	T.eq(ask({ theirs = 5, nwPct = 0.9, killLead = 30 }), "wait five-alive", "no lead is enough")
+	T.eq(ask({ theirs = 5, nwPct = 0.5, late = true }), "wait five-alive", "the late-even push neither")
+	T.eq(ask({ theirs = 5, running = true }), "wait five-alive", "on the way up neither")
+	T.eq(ask({ nwPct = 0.29, theirs = 5, aegis = true }), "go nw", "five living with the Aegis: the net worth decides")
+	T.eq(ask({ nwPct = 0.17, theirs = 5, aegis = true }), "wait nw")
 	T.eq(ask({ nwPct = -0.5, theirs = 3 }), "go few-alive", "three living: not this rule's question")
 	T.eq(ask({ nwPct = 0.26, running = true }), "go nw", "on the way up a little less is enough")
 	T.eq(ask({ nwPct = 0.24, running = true }), "wait nw")
@@ -55,15 +61,15 @@ T.test("high ground: every tower down, 5v4 goes; kills count when the net worth 
 		return (ok and "go " or "wait ") .. why
 	end
 	T.eq(ask({ theirs = 4, ours = 5, baseTowers = 0, nwPct = -0.2 }), "go towers-down", "5v4, though behind")
-	T.eq(ask({ theirs = 5, ours = 5, baseTowers = 0, nwPct = -0.2 }), "wait nw", "5v5")
+	T.eq(ask({ theirs = 5, ours = 5, baseTowers = 0, nwPct = -0.2 }), "wait five-alive", "5v5")
 	T.eq(ask({ theirs = 4, ours = 4, baseTowers = 0, nwPct = -0.2 }), "wait nw", "4v4")
 	T.eq(ask({ theirs = 4, ours = 5, baseTowers = 1, nwPct = -0.2 }), "wait nw", "one tower stands")
-	T.eq(ask({ theirs = 5, ours = 5, t3Up = true, baseTowers = 5, killLead = 15 }), "go kills")
-	T.eq(ask({ theirs = 5, ours = 5, t3Up = true, baseTowers = 5, killLead = 14 }), "wait kills")
-	T.eq(ask({ theirs = 5, ours = 5, t3Up = true, baseTowers = 5, killLead = 13, running = true }), "go kills")
-	T.eq(ask({ theirs = 5, ours = 5, t3Up = true, baseTowers = 5, killLead = 9, aegis = true }), "go kills")
-	T.eq(ask({ theirs = 5, ours = 5, t3Up = false, baseTowers = 4, killLead = 0 }), "go kills")
-	T.eq(ask({ theirs = 5, ours = 5, t3Up = false, baseTowers = 4, killLead = -1 }), "wait kills")
+	T.eq(ask({ theirs = 4, ours = 5, t3Up = true, baseTowers = 5, killLead = 15 }), "go kills")
+	T.eq(ask({ theirs = 4, ours = 5, t3Up = true, baseTowers = 5, killLead = 14 }), "wait kills")
+	T.eq(ask({ theirs = 4, ours = 5, t3Up = true, baseTowers = 5, killLead = 13, running = true }), "go kills")
+	T.eq(ask({ theirs = 4, ours = 5, t3Up = true, baseTowers = 5, killLead = 9, aegis = true }), "go kills")
+	T.eq(ask({ theirs = 4, ours = 5, t3Up = false, baseTowers = 4, killLead = 0 }), "go kills")
+	T.eq(ask({ theirs = 4, ours = 5, t3Up = false, baseTowers = 4, killLead = -1 }), "wait kills")
 end)
 
 T.test("high ground: their towers, the living, the kills and the last net worth are read", function()
@@ -71,11 +77,14 @@ T.test("high ground: their towers, the living, the kills and the last net worth 
 	local team = GetTeam()
 	local mid = tower(TOWER_MID_3)
 	tower(TOWER_BASE_1)
+	-- One of theirs dead (no respawn soon on the stub): four living.
+	Stub.teams[TEAM_DIRE][1]._alive = false
 	R.Note(team, 12000, 10000, false, 2000)
 	T.eq(R.BaseTowersUp(team), 2)
+	T.eq(R.T4sDown(team), false, "one T4 stands")
 	T.eq(R.Allows(team, LANE_MID, "start"), false, "20% ahead, the mid tier 3 stands")
 	T.ok(
-		printed("hg-many ok=false why=nw at=start lane=2 ours=5 theirs=5 t3=up towers=2 nw=0.20 kills=0 need=0.30"),
+		printed("hg-many ok=false why=nw at=start lane=2 ours=5 theirs=4 t3=up towers=2 nw=0.20 kills=0 need=0.30"),
 		"line"
 	)
 	T.eq(R.Allows(team, LANE_TOP, "start"), true, "the top tier 3 is down")
@@ -84,9 +93,9 @@ T.test("high ground: their towers, the living, the kills and the last net worth 
 	T.eq(R.Allows(team, LANE_MID, "start"), true, "the mid tier 3 fell")
 	R.Note(team, 9000, 10000, false, 2002)
 	T.eq(R.Allows(team, LANE_MID, "start"), false, "behind")
-	Stub.teams[TEAM_DIRE][1]._alive = false
 	Stub.towers[TEAM_DIRE][TOWER_BASE_1]._alive = false
 	Stub.time = 2004
+	T.eq(R.T4sDown(team), true, "both T4s down")
 	T.eq(R.Allows(team, LANE_MID, "start"), true, "no tower left, five against four")
 	T.ok(printed("why=towers-down at=start lane=2 ours=5 theirs=4 t3=down towers=0"), "line")
 	-- The net worth is not readable any more, or too old: the kills.
@@ -97,6 +106,13 @@ T.test("high ground: their towers, the living, the kills and the last net worth 
 	Stub.time = 2020
 	T.eq(R.Allows(team, LANE_MID, "gate"), true, "20 to 5 kills")
 	T.ok(printed("why=kills at=gate lane=2 ours=5 theirs=4 t3=up towers=1 nw=- kills=15 need=15.00"), "line")
+	-- All five living again (Q24): no high ground without the Aegis, whatever the lead.
+	Stub.teams[TEAM_DIRE][1]._alive = true
+	Stub.time = 2022
+	T.eq(R.Allows(team, LANE_MID, "gate"), false, "five living, no Aegis")
+	T.ok(printed("hg-many ok=false why=five-alive at=gate lane=2 ours=5 theirs=5"), "line")
+	R.Note(team, 12000, 10000, true, 2022)
+	T.eq(R.Allows(team, LANE_MID, "gate"), true, "with the Aegis 20% ahead is enough")
 end)
 
 -- Our team is ten levels ahead and has the Lua state of a started strength push at t=2400 (no items in the stub, so the

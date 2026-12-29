@@ -122,9 +122,10 @@ local function AdjustDesireForHealth(desire)
 		end
 		-- Step out with margin to walk away (games 114-115, #317): at exactly 1x the 3s damage Pudge had ~2.5s left
 		-- and died at the pit (game 115 t=2300-2302). Plus one Slam within his reach (RoshanRules.StepOutRead, #87
-		-- headless 308 t=2161: the estimate leaves the Slam out).
+		-- headless 308 t=2161: the estimate leaves the Slam out), counted wherever the bot stands (RoshanRules.StepOutSlam,
+		-- Q20 of 2026-12-29: the same margin as the take's too-hurt count, so a step-out does not flip that count).
 		local stepOutFactor = RoshanRules.STEP_OUT_FACTOR
-		local slam = RoshanRules.SlamDamage(DotaTime() / 60, bot:GetMagicResist(), GetUnitToUnitDistance(bot, roshan))
+		local slam = RoshanRules.StepOutSlam(DotaTime() / 60, bot:GetMagicResist())
 		local hurtRead, stepNeed, ttd = RoshanRules.StepOutRead(bot:GetHealth(), roshDmg, slam)
 		local hurt = hurtRead and Fu.GetHP(roshan) > 0.08
 		-- One step-out at a time per team while Roshan is under 50% (RoshanRules.StepOutGate, game 135 t=1956-1987: the
@@ -177,7 +178,7 @@ local function AdjustDesireForHealth(desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f via=%s slam=%d src=%s gate=%s",
+					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f via=%s slam=%d src=%s gate=%s dist=%d",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					bot:GetHealth(),
@@ -187,7 +188,8 @@ local function AdjustDesireForHealth(desire)
 					stepVia,
 					math.floor(slam),
 					dmgSrc,
-					gateUsed
+					gateUsed,
+					math.floor(GetUnitToUnitDistance(bot, roshan))
 				)
 			)
 			bot._roshCutWhy = "step-out"

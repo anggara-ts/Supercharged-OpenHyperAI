@@ -9,6 +9,13 @@
 -- with 15 to 30% 30%, with less 29%. Where that tier 3 was down: 73% when we were behind, 4 to 23% when ahead. This
 -- rule lets 208 of the 265 with a full read go (44% took a building, 16% lost) and stops 57 (19% took one, 42% lost).
 --
+-- Five of theirs living (#87 / #598 item 300, the maintainer's decision of 2026-12-29, Q24: "no high-ground push against
+-- five living enemies without an Aegis or an advantage window"): no go up their high ground while all five live (those
+-- back within BACK_SOON counted), unless we hold the Aegis (then the net worth / kills rule below decides). In the #598
+-- item 300 count 8 of the 21 pushes up against five living were lost (no building, more of ours dead), against a target
+-- under 20%.
+-- An advantage window (their dead, our Aegis) never asks this rule, nor does a human's order. why=five-alive.
+--
 -- Line, on a new answer or every 30 s per team, lane and question: [SHy-PUSH] hg-many ok= why= at=start|run|gate lane=
 -- ours= theirs= t3= towers= nw= kills= need= aegis= late=.
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -20,6 +27,7 @@ local HgMany = {}
 -- kills when their net worth can't be read; AEGIS: this much of it is enough with the Aegis (as in StrengthRules);
 -- RUN_NW, RUN_KILLS: asked again on the way up, this much less is enough, so a small change does not turn it around.
 HgMany.MANY = 4
+HgMany.ALL = 5
 HgMany.NW_LEAD = 0.3
 HgMany.KILL_LEAD = 15
 HgMany.AEGIS = 0.6
@@ -34,10 +42,14 @@ local LOG_SECONDS = 30
 -- s: theirs (their heroes living, BACK_SOON counted), ours, t3Up (this lane's tier 3 stands), baseTowers (their tier 3
 -- and tier 4 towers standing, 0 to 5), nwPct (our lead as a share of their net worth, nil: not readable), killLead (our
 -- kills minus theirs), aegis (we hold it), late (the late-even push: all five living, their ultimates ready), running
--- (on the way up). Returns ok, why ("few-alive", "towers-down", "nw", "kills"), need (the lead asked for).
+-- (on the way up). Returns ok, why ("few-alive", "five-alive", "towers-down", "nw", "kills"), need (the lead asked for).
 function HgMany.Rule(s)
 	if (s.theirs or 0) < HgMany.MANY then
 		return true, "few-alive", 0
+	end
+	-- Five of theirs living: only with the Aegis (Q24).
+	if s.theirs >= HgMany.ALL and not s.aegis then
+		return false, "five-alive", 0
 	end
 	if s.baseTowers == 0 and (s.ours or 0) > s.theirs then
 		return true, "towers-down", 0
@@ -86,14 +98,15 @@ local function read(team)
 		return f
 	end
 	local enemy = GetOpposingTeam()
-	f = { at = now, tier3 = {}, baseTowers = 0 }
+	f = { at = now, tier3 = {}, baseTowers = 0, t4Up = 0 }
 	for lane, id in pairs(TIER_3) do
 		f.tier3[lane] = towerStands(enemy, id)
 		f.baseTowers = f.baseTowers + (f.tier3[lane] and 1 or 0)
 	end
 	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
-		f.baseTowers = f.baseTowers + (towerStands(enemy, id) and 1 or 0)
+		f.t4Up = f.t4Up + (towerStands(enemy, id) and 1 or 0)
 	end
+	f.baseTowers = f.baseTowers + f.t4Up
 	local ours, ourDeaths = heroes(team)
 	local theirs, theirDeaths = heroes(enemy)
 	f.ours = ours
@@ -105,6 +118,10 @@ end
 -- Their tier 3 and tier 4 towers still standing, 0 to 5.
 function HgMany.BaseTowersUp(team)
 	return read(team).baseTowers
+end
+-- Both of their T4 towers down (their Ancient can be hit), from the same once-a-second read.
+function HgMany.T4sDown(team)
+	return read(team).t4Up == 0
 end
 
 local lastLog = {}

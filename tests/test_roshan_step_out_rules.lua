@@ -195,3 +195,73 @@ T.test("heroes under 1.75 x Roshan's 3 s damage are not the take's strength (hea
 	T.ok(not R.TooHurtForTake(479, 222, 0), "out of the Slam's reach: 222 x 1.75 = 389, Techies counts")
 	T.ok(R.TooHurtForTake(388, 222, 0), "under 389 he does not")
 end)
+
+-- #87, the maintainer's decision of 2026-12-29 (Q20: "count every hero's margin with the Slam in, wherever it stands").
+-- Game 314 t=1939-1948: Radiant's take flipped between call and drop every second while the `low=` list changed with
+-- each hero's distance to Roshan (Wisp low at 347-349, not at 542-674): the Slam counted only within 450 of him. Magnus
+-- at t=1940: `step-out hp=1025 roshDmg3s=537 ... slam=269` (about 32% magic resistance).
+T.test("the step-out margin counts the Slam wherever the hero stands (game 314 t=1940, Q20)", function()
+	local R = rules()
+	local minutes = 1940 / 60
+	local slam = R.StepOutSlam(minutes, 0.316)
+	T.near(slam, R.SlamDamage(minutes, 0.316, 150), 0.01, "the same Slam as in his reach")
+	T.ok(slam > 265 and slam < 273, "about the 269 of the step-out line")
+	local low, need = R.TooHurtForTake(1025, 537, slam)
+	T.ok(low, "Magnus at 1025 HP is too hurt for the take")
+	T.ok(need > 1200 and need < 1215, "537 x 1.75 + the Slam")
+	-- The old read at 674 from Roshan: no Slam, so the same Magnus counted again a second later.
+	T.ok(not R.TooHurtForTake(1025, 537, R.SlamDamage(minutes, 0.316, 674)), "the old read flipped at 674")
+	-- His own step-out reads the same margin, so stepping out does not change the count.
+	local hurt, stepNeed = R.StepOutRead(1025, 537, slam)
+	T.ok(hurt, "he steps out")
+	T.near(stepNeed, need, 0.01, "one margin for the step-out and the take's count")
+	T.near(R.StepOutSlam(0, nil), 70, 0.01, "at 0:00 the base 70, resistance not read")
+end)
+
+-- The take's count on the stub API (bots/lib/systems/roshan_window.lua TakeStrengthCount): Magnus 674 from Roshan, the
+-- game 314 t=1940 numbers. He is too hurt there too, and the low-slam-far line says the Slam out of his reach did it.
+T.test("the take's too-hurt count reads the Slam at any distance and says so (game 314 t=1940, Q20)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_magnataur" })
+	T.stub.time = 1940
+	local W = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	local roshan = T.stub.newUnit({
+		name = "npc_dota_roshan",
+		team = TEAM_NEUTRAL,
+		loc = Vector(0, 0, 0),
+		hero = false,
+		maxHp = 9000,
+	})
+	roshan.GetEstimatedDamageToTarget = function()
+		return 537
+	end
+	bot.GetMagicResist = function()
+		return 0.316
+	end
+	bot._loc = Vector(674, 0, 0)
+	bot._hp = 1025
+	local function printed(text)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), text, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local n, low = W.TakeStrengthCount({ bot }, roshan)
+	T.eq(n, 0, "674 from Roshan: too hurt, as at 347")
+	T.eq(low, "magnataur", "named in low=")
+	T.ok(printed("magnataur low-slam-far dist=674 hp=1025"), "the line")
+	-- Within his reach the old rule counted the Slam too: no line.
+	T.stub.printed = {}
+	T.stub.time = 1946
+	bot._loc = Vector(300, 0, 0)
+	n = W.TakeStrengthCount({ bot }, roshan)
+	T.eq(n, 0, "300 from Roshan: too hurt")
+	T.ok(not printed("low-slam-far"), "no line in his reach")
+	-- Healthy enough: counts at any distance.
+	T.stub.time = 1948
+	bot._hp = 1300
+	bot._loc = Vector(674, 0, 0)
+	n = W.TakeStrengthCount({ bot }, roshan)
+	T.eq(n, 1, "1300 HP counts")
+end)

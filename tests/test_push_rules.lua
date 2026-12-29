@@ -2641,3 +2641,47 @@ T.test("window end: no allies or join stay in their base after any window end (g
 	s.closeOut, s.losing = nil, true
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "t=2010 losing-fight: home")
 end)
+
+-- #87 / #327, the maintainer's decision of 2026-12-29 (Q49: "when the enemy T4s are dead, the high-ground ready hold
+-- and the deep-base pull home are skipped"). Game 322 t=3679: Dire, 5 alive against 4, both Radiant T4s down (the
+-- Ancient at 59%), mid T3 standing, two barracks down: `window-end-withdraw why=deep-base allies=3 enemyHalf=true
+-- alive=5/4 respawnSoon=0 deep=1 theirs=4 rax=2`; at t=3695-3696 `join-vs-home winner=home why=deep-base joiners=3
+-- allies=2|0 alive=5/5`.
+T.test("window end: with both of their T4s down no deep-base walk home (game 322 t=3679, Q49)", function()
+	local R = rules()
+	local s = {
+		windowOn = false,
+		sinceEnd = 1,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = false,
+		alliesNear = 3,
+		alliesAlive = 5,
+		enemiesAlive = 4,
+		respawnSoon = 0,
+		respawnEnd = true,
+		deepBase = true,
+		inBase = true,
+		enemyBase = true,
+		raxDown = 2,
+		towersUp = 1,
+		hp = 0.94,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/deep-base", "a T4 stands: the walk home as before")
+	s.t4sDown = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "t=3679: both T4s down, 3 of ours there, 5 against 4: stays")
+	-- t=3695: 5 against 5 (one of theirs back), Beastmaster alone with three joiners.
+	s.enemiesAlive, s.alliesNear, s.joiners = 5, 1, 3
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/join", "t=3696: the group push keeps him")
+	s.joiners = nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "alone and not asked into a push: home")
+	s.alliesNear, s.alliesAlive = 3, 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "fewer of ours alive than theirs: home")
+	s.alliesAlive, s.losing = 5, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a lost fight still takes everyone home")
+	-- In their base after another end (our deaths, a buyback): the stay holds again too.
+	s.losing, s.respawnEnd, s.deepBase = nil, false, false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "in their base, T4s down: the allies stay")
+	s.t4sDown = nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a T4 stands: no stay in their base (#87 item 312)")
+end)

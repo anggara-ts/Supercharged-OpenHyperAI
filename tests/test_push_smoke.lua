@@ -111,6 +111,9 @@ T.test("push: a strength push's bots gather below the high ground (game 251)", f
 		end
 		return found
 	end
+	-- We hold the Aegis (the strength push's note): against five living hg_many.lua holds the lane first without it
+	-- (why=five-alive, Q24 of 2026-12-29), before the gather this test is about.
+	require(GetScriptDirectory() .. "/lib/systems/hg_many").Note(GetTeam(), nil, nil, true, 1802)
 	local ok, err = pcall(function()
 		-- Not in the strength push: two together are capped, and the cap is stamped for the strength push's floor.
 		ally._loc = Vector(2900, 2400, 0)

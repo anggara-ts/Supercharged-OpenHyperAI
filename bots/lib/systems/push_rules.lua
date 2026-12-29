@@ -2962,6 +2962,13 @@ end
 --              why=real-slow`), about 1250 from Radiant's Ancient; the window then ended as a lost fight and Undying,
 --              Bloodseeker and Puck died at t=2012-2017 within 1400 of it. A finish hold, a won fight with 2 allies within
 --              1200 and both close-outs still hold.
+--   t4sDown    both of their T4 towers are down (optional; #87 / #327, the maintainer's decision of 2026-12-29, Q49):
+--              the deep-base and in-base rules above are skipped, so the allies and join stays hold again and no
+--              why=deep-base walk starts; their Ancient is open and the waits were for a fight at the T4s. A bot with too
+--              few allies, or with fewer of ours alive than theirs (back soon counted), still walks home (enemy-half /
+--              tower). Game 322 t=3679-3696: Dire, 5 alive against 4 with Radiant's Ancient at 59% and both T4s down,
+--              walked out on `window-end-withdraw why=deep-base allies=3 ... alive=5/4 rax=2`, and two were pulled to farm
+--              (`join-vs-home winner=home why=deep-base joiners=3`).
 --   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
 --   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
 --              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
@@ -3045,10 +3052,11 @@ function PushRules.WindowEndWithdraw(s)
 		return false, "our-half"
 	end
 	local enemies = PushRules.WindowEndEnemies(s)
-	-- Deep in their base after their respawn ended the window: no allies or join stay (game 215 fix).
-	local deep = s.respawnEnd and s.deepBase
-	-- In their base after any window end: nothing to wait for there (#87 item 312).
-	local inBase = deep or s.inBase
+	-- Deep in their base after their respawn ended the window: no allies or join stay (game 215 fix). Not with both of
+	-- their T4s down (Q49): their open Ancient is what there is to do there.
+	local deep = s.respawnEnd and s.deepBase and not s.t4sDown
+	-- In their base after any window end: nothing to wait for there (#87 item 312), unless their T4s are down (Q49).
+	local inBase = deep or (s.inBase and not s.t4sDown)
 	if
 		not s.losing
 		and not inBase

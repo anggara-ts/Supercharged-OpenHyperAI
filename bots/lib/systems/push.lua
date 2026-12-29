@@ -2781,6 +2781,33 @@ function Push.HgReadyRead(bot, lane, front)
 	Push.hgReadyByTeam[team][lane] = read
 	return read
 end
+-- Both of their T4s down (#87 / #327, the maintainer's decision of 2026-12-29, Q49): the ordinary push's high-ground
+-- go does not wait for a ready group (Push.HgReadyRead is not read). Game 322 t=3690: Dire, 5 alive against 4 with
+-- Radiant's Ancient open at 59%, read `hg-ready-hold why=hg-not-ready lane=2 n=4 far=1` and capped all five at 0.15;
+-- the hold gathers for the fight at the T4s, which are gone. Line, per team and lane once per HG_READY_SKIP_LOG_SECONDS:
+-- [SHy-PUSH] hg-ready-skip why=t4s-down lane= from=.
+Push.HG_READY_SKIP_LOG_SECONDS = 15
+Push.hgReadySkipLogAt = {}
+function Push.LogHgReadySkip(bot, lane)
+	local team = GetTeam()
+	local now = DotaTime()
+	local key = team * 10 + (lane or 0)
+	local last = Push.hgReadySkipLogAt[key]
+	if last ~= nil and now >= last and now - last < Push.HG_READY_SKIP_LOG_SECONDS then
+		return
+	end
+	Push.hgReadySkipLogAt[key] = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s hg-ready-skip why=t4s-down lane=%s from=%s",
+			now,
+			team == TEAM_DIRE and "dire" or "radiant",
+			tostring(lane),
+			ShortHeroName(bot)
+		)
+	)
+end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
 	local active = bot._hgGatherActive
@@ -3510,8 +3537,11 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 		-- The ordinary push (no advantage window) goes up only with a ready group at the front (Push.HgReadyRead, game
 		-- 122 second task: Dire went on at Radiant's mid T3 and chased into the base while Huskar fell under 0.3);
-		-- else the push is capped as for "cap" and the bots farm or back off below their high ground.
-		if hgMode == "go" and advDesire == nil then
+		-- else the push is capped as for "cap" and the bots farm or back off below their high ground. Not once both of
+		-- their T4s are down (Q49 of 2026-12-29, Push.LogHgReadySkip): their Ancient is open.
+		if hgMode == "go" and advDesire == nil and ancientOpen then
+			Push.LogHgReadySkip(bot, lane)
+		elseif hgMode == "go" and advDesire == nil then
 			hgReadyRead = Push.HgReadyRead(bot, lane, laneFrontLocation)
 			if not hgReadyRead.ok then
 				hgMode = "hold"
@@ -9911,6 +9941,8 @@ function Push.WindowEndWithdrawTick(bot)
 	local theirs = enemiesAlive + respawnSoon
 	-- Their tier 3 and tier 4 towers standing: with none left, more of ours stay against four too (#405).
 	local towersUp = HgMany.BaseTowersUp(GetTeam())
+	-- Both of their T4s down (Q49 of 2026-12-29): no deep-base or in-base walk home (PushRules.WindowEndWithdraw).
+	local t4sDown = HgMany.T4sDown(GetTeam())
 	-- A group push this bot was asked into lately (the group-join in Push.GetPushDesireHelper), game 186 fix.
 	local join = bot._groupJoinSeen
 	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
@@ -9947,6 +9979,7 @@ function Push.WindowEndWithdrawTick(bot)
 		enemyBase = enemyBase,
 		raxDown = raxDown,
 		towersUp = towersUp,
+		t4sDown = t4sDown,
 	})
 	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
 	local changedAt, held
@@ -10053,6 +10086,31 @@ function Push.WindowEndWithdrawTick(bot)
 				enemiesAlive,
 				now - adv.windowEndAt,
 				tostring(adv.windowEndWhy or "-")
+			)
+		)
+	end
+	-- The deep-base / in-base walk home skipped with both of their T4s down (Q49). Line (once per window end per bot):
+	-- [SHy-PUSH] window-end-t4s-down withdraw= why= deep= base= allies= joiners= alive= end= anc=. why: the answer
+	-- instead (allies / join stay, or the enemy-half / tower walk when too few of ours are there or alive).
+	if t4sDown and (deepBase or inBase) and state.loggedT4sDown ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
+		state.loggedT4sDown = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-t4s-down withdraw=%s why=%s deep=%d base=%d allies=%d joiners=%d alive=%d/%d theirs=%d end=%s anc=%d",
+				now,
+				ShortHeroName(bot),
+				tostring(withdraw),
+				tostring(why),
+				deepBase and 1 or 0,
+				inBase and 1 or 0,
+				alliesNear - 1,
+				joinFresh and (join.joiners or 0) or 0,
+				alliesAlive,
+				enemiesAlive,
+				theirs,
+				tostring(adv.windowEndWhy or "-"),
+				math.floor(ancientDist)
 			)
 		)
 	end

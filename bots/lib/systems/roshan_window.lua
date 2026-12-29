@@ -649,16 +649,21 @@ RoshanWindow._Tick = Tick
 
 -- The take's strength leaves out heroes too hurt for Roshan (RoshanRules.TooHurtForTake, #87, maintainer 2026-12-28).
 -- Roshan's 3 s damage on each ally (his GetEstimatedDamageToTarget while seen, else the team's last learned rate, else
--- RoshanRules.FALLBACK_DPS), the Slam on it (its magic resistance, in his reach or not) are read at most once a second
--- per ally and shared by the team (LOW_READ_SECONDS); each count then costs one GetHealth per hero in a list the caller
--- already has. Returns the number of allies in list that count and the short names of the others ("-": none).
+-- RoshanRules.FALLBACK_DPS), the Slam on it (its magic resistance, wherever it stands: RoshanRules.StepOutSlam, Q20 of
+-- 2026-12-29) are read at most once a second per ally and shared by the team (LOW_READ_SECONDS); each count then costs
+-- one GetHealth per hero in a list the caller already has. Returns the number of allies in list that count and the
+-- short names of the others ("-": none).
+-- A hero that is too hurt only because the Slam is counted out of his reach (the old rule counted him in the take's
+-- strength) prints once per LOW_SLAM_LOG_SECONDS per hero: [SHy-ROSH] low-slam-far dist= hp= need= slam= roshDmg3s=.
+-- dist: to Roshan from the once-a-second read; with Roshan unseen no line (the old rule counted the Slam then too).
 local LOW_READ_SECONDS = 1
+local LOW_SLAM_LOG_SECONDS = 5
 local lowReads = {}
 local function RoshanReadOn(ally, roshan, now)
 	local id = ally:GetPlayerID()
 	local read = lowReads[id]
 	if read ~= nil and now >= read.at and now - read.at < LOW_READ_SECONDS then
-		return read.dmg, read.slam
+		return read.dmg, read.slam, read
 	end
 	local dmg = nil
 	local seen = roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen()
@@ -673,20 +678,47 @@ local function RoshanReadOn(ally, roshan, now)
 	if dmg == nil then
 		dmg = 3 * (Fu.Utils.GameStates.roshDpsSeen or RoshanRules.FALLBACK_DPS)
 	end
+	-- The distance is only for the low-slam-far line below; the Slam is counted at any distance (Q20).
 	local dist = seen and GetUnitToUnitDistance(ally, roshan) or nil
-	local slam = RoshanRules.SlamDamage(now / 60, ally:GetMagicResist(), dist)
+	local slam = RoshanRules.StepOutSlam(now / 60, ally:GetMagicResist())
 	read = read or {}
-	read.at, read.dmg, read.slam = now, dmg, slam
+	read.at, read.dmg, read.slam, read.dist = now, dmg, slam, dist
 	lowReads[id] = read
-	return dmg, slam
+	return dmg, slam, read
+end
+local function LogLowSlamFar(ally, read, hp, need, now)
+	local reach = RoshanRules.SLAM_RADIUS + RoshanRules.SLAM_REACH_MARGIN
+	if read.dist == nil or read.dist <= reach or hp <= need - read.slam then
+		return
+	end
+	if now < (read.slamLogAt or -math.huge) + LOW_SLAM_LOG_SECONDS and now >= (read.slamLogAt or -math.huge) then
+		return
+	end
+	read.slamLogAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s low-slam-far dist=%d hp=%d need=%d slam=%d roshDmg3s=%d",
+			now,
+			ShortName(ally),
+			math.floor(read.dist),
+			math.floor(hp),
+			math.floor(need),
+			math.floor(read.slam),
+			math.floor(read.dmg)
+		)
+	)
 end
 function RoshanWindow.TakeStrengthCount(list, roshan)
 	local now = DotaTime()
 	local n, low = 0, nil
 	for _, ally in ipairs(list or {}) do
 		if Fu.Utils.IsValidUnit(ally) and ally:IsAlive() then
-			local dmg, slam = RoshanReadOn(ally, roshan, now)
-			if RoshanRules.TooHurtForTake(ally:GetHealth(), dmg, slam) then
+			local dmg, slam, read = RoshanReadOn(ally, roshan, now)
+			local hp = ally:GetHealth()
+			local tooHurt, need = RoshanRules.TooHurtForTake(hp, dmg, slam)
+			if tooHurt then
+				LogLowSlamFar(ally, read, hp, need, now)
 				low = (low ~= nil and (low .. ",") or "") .. ShortName(ally)
 			else
 				n = n + 1
