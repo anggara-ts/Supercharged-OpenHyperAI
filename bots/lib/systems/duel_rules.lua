@@ -786,9 +786,9 @@ end
 -- Valve's attack mode (0.95), and attack took the bot back into the fight it had just left (441 retreat-hold lines at
 -- 0.91 / 0.93 in games 306-318). A hold of a retreat of HARD_HOLD_FROM or more is now at least HARD_HOLD_DESIRE on
 -- every think of its 2 s on which a hero still hits the bot or the duel read says leave; on the other thinks it keeps
--- the 95%. A held desire whose 95% is already higher (1.04 / 1.10) keeps it. noFloor: the hard retreat chose to stay
--- this think (a kill in reach, a finish, a clear take, an Aegis fight, the ancient last stand; Retreat's
--- _hardRetreatStayAt), so the floor does not overrule it. Returns the desire, whether a hold runs, and whether the
+-- the 95%. A held desire whose 95% is already higher (1.04 / 1.10) keeps it. noFloor: the retreat mode chose to stay
+-- this think (bot._retreatStayAt, mode_retreat_generic.lua RetreatTag: a kill in reach, a finish, a clear take, an Aegis
+-- fight, the ancient last stand, Shallow Grave, ...), so the floor does not overrule it. Returns the desire, whether a hold runs, and whether the
 -- floor set the desire. The values are choices, not game data: 0.96 is over attack 0.95 and under the 0.98 retreats.
 DuelRules.HARD_HOLD_FROM = 0.95
 DuelRules.HARD_HOLD_DESIRE = 0.96
@@ -2059,31 +2059,37 @@ function DuelRules.WrapRetreat(getDesire)
 					out,
 					stillHit,
 					verdict == "leave" or lift ~= nil,
-					bot._hardRetreatStayAt == now
+					bot._retreatStayAt == now
 				)
 			end
-			-- #165 Q39: the hard hold's floor (DuelRules.HoldValue). [SHy-FLIP] t= <hero> retreat-hold-hard desire= (the
-			-- retreat's own) held= (the floor) from= (the held retreat) hp= hit= leave= age= mode=, once per hold; and
-			-- retreat-hold-hard-lost mode= held= from= age= hp= when, on a later think of that hold, the bot is in another
-			-- mode although the floor was given on the think before (a mode over 0.96 won, or the engine did not take it),
-			-- once per hold.
+			-- #165 Q39: the hard hold's floor (DuelRules.HoldValue), each line once per hold:
+			-- [SHy-FLIP] t= <hero> hard-hold-floor desire= (the retreat's own) held= (the floor) from= (the held retreat) hp=
+			-- hit= leave= age= mode=, when the floor first sets the hold; and, when on a later think of that hold the bot is
+			-- in another mode although retreat's final desire on the think before was the floor (bot._retreatFinalDesire,
+			-- after the Huskar and hold-still wrappers), hard-hold-attack held= from= age= hp= (Valve's attack mode won:
+			-- should not happen at 0.96 over its 0.95) or hard-hold-lost mode= held= from= age= hp= (another mode, over 0.96).
 			local hardHold = holding and bot._retreatHeldDesire or nil
 			if hardHold ~= nil then
+				local final = bot._retreatFinalDesire
 				if
 					hardHold.floorAt ~= nil
-					and not hardHold.lostLogged
+					and hardHold.lostLogged ~= hardHold.startedAt
 					and activeMode ~= BOT_MODE_RETREAT
 					and now - hardHold.floorAt <= 0.5
+					and final ~= nil
+					and final.t == hardHold.floorAt
+					and (final.d or 0) >= DuelRules.HARD_HOLD_DESIRE - 1e-6
 				then
-					hardHold.lostLogged = true
+					hardHold.lostLogged = hardHold.startedAt
+					local attack = activeMode == BOT_MODE_ATTACK
 					pcall(
 						print,
 						string.format(
-							"[SHy-FLIP] t=%.0f %s retreat-hold-hard-lost mode=%d held=%.2f from=%.2f age=%.1f hp=%.2f",
+							"[SHy-FLIP] t=%.0f %s %s held=%.2f from=%.2f age=%.1f hp=%.2f",
 							now,
 							Short(bot),
-							activeMode or -1,
-							DuelRules.HARD_HOLD_DESIRE,
+							attack and "hard-hold-attack" or string.format("hard-hold-lost mode=%d", activeMode or -1),
+							final.d,
 							hardHold.d,
 							now - (hardHold.startedAt or now),
 							bot:GetHealth() / math.max(1, bot:GetMaxHealth())
@@ -2091,12 +2097,12 @@ function DuelRules.WrapRetreat(getDesire)
 					)
 				end
 				hardHold.floorAt = floored and now or nil
-				if floored and not hardHold.floorLogged then
-					hardHold.floorLogged = true
+				if floored and hardHold.floorLogged ~= hardHold.startedAt then
+					hardHold.floorLogged = hardHold.startedAt
 					pcall(
 						print,
 						string.format(
-							"[SHy-FLIP] t=%.0f %s retreat-hold-hard desire=%.2f held=%.2f from=%.2f hp=%.2f hit=%s leave=%s age=%.1f mode=%d",
+							"[SHy-FLIP] t=%.0f %s hard-hold-floor desire=%.2f held=%.2f from=%.2f hp=%.2f hit=%s leave=%s age=%.1f mode=%d",
 							now,
 							Short(bot),
 							out,

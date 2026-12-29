@@ -154,14 +154,20 @@ T.test("duel: a held hard retreat stays over attack 0.95 while hit or leaving (#
 	T.ok(R.HARD_HOLD_DESIRE < 1, "under the engine's 1.0")
 end)
 
-T.test("duel: the hard retreat's stay exits mark the think for the hold (#165 Q39)", function()
+T.test("duel: the retreat mode's stay exits mark the think for the hold (#165 Q39)", function()
 	local src = T.read("bots/mode_retreat_generic.lua")
-	local _, marks = string.gsub(src, "bot%._hardRetreatStayAt = ", "")
-	T.eq(marks, 5, "last stand, finish, clear take, kill in reach (an Aegis fight too), the not-leave return")
+	for _, tag in ipairs({ 142, 232, 243, 246, 254, 261, 272, 277 }) do
+		T.ok(string.find(src, "[" .. tag .. "] = true", 1, true) ~= nil, "stay tag " .. tag)
+	end
+	local _, marks = string.gsub(src, "bot%._retreatStayAt = ", "")
+	-- RetreatTag (the stay tags), FinishKillExempt, the last stand, the duel-take leave end, the clear take, a kill in
+	-- reach (an Aegis fight too), the not-leave return.
+	T.eq(marks, 7, "every stay exit marks the think")
 	local duel = T.read("bots/lib/systems/duel_rules.lua")
-	T.ok(string.find(duel, "bot._hardRetreatStayAt == now", 1, true) ~= nil, "WrapRetreat reads the stay")
-	T.ok(string.find(duel, "retreat-hold-hard desire=", 1, true) ~= nil, "hard hold log")
-	T.ok(string.find(duel, "retreat-hold-hard-lost mode=", 1, true) ~= nil, "lost log")
+	T.ok(string.find(duel, "bot._retreatStayAt == now", 1, true) ~= nil, "WrapRetreat reads the stay")
+	T.ok(string.find(duel, "hard-hold-floor desire=", 1, true) ~= nil, "floor log")
+	T.ok(string.find(duel, '"hard-hold-attack"', 1, true) ~= nil, "attack takeover log")
+	T.ok(string.find(duel, "hard-hold-lost mode=", 1, true) ~= nil, "other mode log")
 end)
 
 T.test("duel: no lift and no hold while rooted (game 100, TA t=2683, KotL t=2117)", function()
