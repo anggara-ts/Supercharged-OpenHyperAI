@@ -19,6 +19,9 @@
 --   kb/s=                  Lua memory allocated by this bot's calls per game second (lower bound).
 -- and [SHy-PERFSUM] prints the same for every bot every 5 minutes, over budget or not: the sum of those lines is
 -- the whole game's script time, comparable between builds.
+-- [SHy-PERFALL] (#543) follows each [SHy-PERFSUM] line with the same 5 minutes in full: kind=fn lists every timed
+-- entry point and kind=detail every named helper. top=6 named 74 to 75% of a bot's script time (nine headless games
+-- of 2026-12-28, two games of 2026-12-29), so a quarter of it had no name.
 local Perf = {}
 -- #543: the once-a-minute count of engine work outside these timed calls (orders, callbacks, heap, units).
 local PerfEngine = require(GetScriptDirectory() .. "/lib/systems/perf_engine")
@@ -123,6 +126,52 @@ local function PartsMs(parts, limit)
 		text = text .. string.format(",unsplit=%.0fms", parts.unsplit * 1000)
 	end
 	return text
+end
+
+-- Characters of list per [SHy-PERFALL] line: the console cuts a line at about 1024 (see SUM_LIMITS).
+local ALL_LINE = 800
+
+-- One map in full, biggest first, as many lines as it needs:
+-- [SHy-PERFALL] t=<now> <hero> kind=<kind> window=<s>s line=<i>/<n> total=<ms>ms list=<name>=<ms>ms/<calls>,...
+-- (no "/<calls>" without counts). An entry under 0.05 ms is left out of the list; total= has it. No line for an
+-- empty map. Pure: tests read it.
+function Perf.FormatAll(now, heroName, kind, map, counts, span)
+	local names = Sorted(map)
+	local chunks, current, length, total = {}, {}, 0, 0
+	for i = 1, #names do
+		local name, seconds = names[i][1], names[i][2]
+		total = total + seconds
+		if seconds * 1000 >= 0.05 then
+			local entry = string.format("%s=%.1fms", name, seconds * 1000)
+			if counts ~= nil then
+				entry = entry .. string.format("/%d", counts[name] or 0)
+			end
+			if length > 0 and length + #entry + 1 > ALL_LINE then
+				chunks[#chunks + 1] = table.concat(current, ",")
+				current, length = {}, 0
+			end
+			current[#current + 1] = entry
+			length = length + #entry + 1
+		end
+	end
+	if #current > 0 then
+		chunks[#chunks + 1] = table.concat(current, ",")
+	end
+	local lines = {}
+	for i = 1, #chunks do
+		lines[i] = string.format(
+			"[SHy-PERFALL] t=%.0f %s kind=%s window=%.0fs line=%d/%d total=%.0fms list=%s",
+			now,
+			heroName,
+			kind,
+			span,
+			i,
+			#chunks,
+			total * 1000,
+			chunks[i]
+		)
+	end
+	return lines
 end
 
 -- One report line. Pure: tests read it.
@@ -308,7 +357,19 @@ local function Record(name, seconds, kbDelta)
 	end
 	Merge(long, perf)
 	if now - long.since >= SUM_WINDOW then
-		pcall(print, Perf.Format("SHy-PERFSUM", now, heroName, "total", long, now - long.since, SUM_LIMITS))
+		local sumSpan = now - long.since
+		pcall(print, Perf.Format("SHy-PERFSUM", now, heroName, "total", long, sumSpan, SUM_LIMITS))
+		for _, line in ipairs(Perf.FormatAll(now, heroName, "fn", long.sum, long.count, sumSpan)) do
+			pcall(print, line)
+		end
+		for _, line in ipairs(Perf.FormatAll(now, heroName, "detail", long.detail, nil, sumSpan)) do
+			pcall(print, line)
+		end
+		-- The lines above allocate after the timed call ended: read the memory again, as after the per-second
+		-- probe, so [SHy-PERFENG] allocOutKb stays what the engine allocated.
+		if memoryKb ~= nil then
+			lastEndKb = memoryKb()
+		end
 		bot._perfSum = NewWindow(now)
 	end
 	bot._perf = NewWindow(now)

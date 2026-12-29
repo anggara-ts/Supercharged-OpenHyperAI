@@ -118,6 +118,26 @@ share of `off`, and `faster=` / `slower=` / `sign=` the same comparison by count
   row (a cache that lives longer than a frame) is not measured fairly this way.
 - **A frame nobody timed.** Only the entry points wrapped by `Perf.Wrap` count.
 
+## Where the script time goes: the five-minute lines
+
+Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/perf.lua`), in every build whose
+`[SHy-*]` console lines are on:
+
+- `[SHy-PERFSUM]`: the total (`ms/s`), the six biggest entry points (`top=`), every part of `ItemUsageThink`
+  (`parts=`, they add up to it) and the ten biggest named helpers (`detail=`).
+- `[SHy-PERFALL]` (#543): the same 5 minutes in full. `kind=fn` lists every timed entry point as
+  `<name>=<ms>ms/<calls>`, `kind=detail` every named helper; a list is cut into lines (`line=1/2`) because the
+  console cuts a line at about 1024 characters. `top=6` named only 74 to 75% of a bot's script time.
+
+`node tools/perf-split.js <log> [<log> ...]` adds the bots up and prints each name in ms per server tick and as a
+share of the timed script, with calls per second and the time of one call for the entry points. With several logs
+it prints the mean and the lowest and highest game: one game's ranking moves with its heroes and its length.
+
+What the split looked like before any cut (eleven games of 2026-12-28 and 29, ten bots): `ItemUsageThink` is half
+of the timed script, because it runs on every frame (about 30 calls a second per bot, against about 3 for a mode's
+`GetDesire`); no named helper is above 2%; and the ten heroes of a game each take 9 to 13%. So the time is in the
+shared code that runs every frame, not in one hero or one item rule.
+
 ## Where the time goes inside a game: the per-second line
 
 The A/B harness compares two versions of our code. It does not say which seconds of a game are dear, or whether the
