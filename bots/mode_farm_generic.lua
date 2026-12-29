@@ -263,6 +263,13 @@ end
 do
 	local BasePickCamp = PickCamp
 	PickCamp = function(camps, why)
+		-- No pick while the Tormentor call holds farm (#495 item 58, game 322): the pick at the top of GetDesireHelper
+		-- ran before the hold and printed `[SHy-FARM] camp-pick` for bots walking to the Tormentor (t=2346: four picks
+		-- with walk=29-44 s; Invoker's at t=1786 in our mode). Every path: a camp being finished keeps its pick, and no
+		-- new one follows when it is cleared. Log once per call: [SHy-TORMENTOR] farm-hold act=no-pick.
+		if FarmMode.TormentorPickHeld() then
+			return preferredCamp
+		end
 		if
 			preferredCamp == nil
 			and keptCamp.key ~= nil
@@ -1428,10 +1435,7 @@ function GetDesireHelper()
 	end
 	-- [SHy-CAMP] survey, once per team (site.lua keeps the flag).
 	Fu.Site.SurveyCamps(bot)
-	-- No pick while the Tormentor call holds farm (#495 item 58, game 322): this pick ran before the hold below and printed
-	-- `[SHy-FARM] camp-pick` for bots walking to the Tormentor (t=2346: four picks with walk=29-44 s, Invoker's at t=1786
-	-- in our mode). A camp it is finishing keeps its pick. Log once per call: [SHy-TORMENTOR] farm-hold act=no-pick.
-	if preferredCamp == nil and noAltKeep == nil and not FarmMode.TormentorPickHeld() then
+	if preferredCamp == nil and noAltKeep == nil then
 		PickCamp(availableCamps, "pick")
 	end
 	if DotaTime() - lastCacheCleanupTime > Utils.CachedVarsCleanTime then
