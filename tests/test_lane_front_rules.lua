@@ -62,8 +62,11 @@ T.test("lane front: the front-pinned line starts once, holds every 15 s and ends
 	local R = rules()
 	local act, state = R.Track(nil, true, 100)
 	T.eq(act, "start")
-	act, state = R.Track(state, true, 101)
-	T.eq(act, nil)
+	-- Read every think (here every second): no line until HOLD_LOG s.
+	for now = 101, 100 + R.HOLD_LOG - 1 do
+		act, state = R.Track(state, true, now)
+		T.eq(act, nil, "t=" .. now)
+	end
 	act, state = R.Track(state, true, 100 + R.HOLD_LOG)
 	T.eq(act, "hold")
 	act, state = R.Track(state, false, 116)
