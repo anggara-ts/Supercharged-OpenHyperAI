@@ -3443,7 +3443,8 @@ end
 -- base (FarmJungleRules.AtBase), it takes their camps too, those far from every enemy seen in the last 5 s and on the
 -- bot's side of their jungle (FarmJungleRules.CampOpen). The camp list was already filtered by FilterCamps
 -- (CampAllowedBySide: our wave as deep as the camp, and the danger map). Not while the window end can still start the
--- walk again (PushRules.WINDOW_END_WITHDRAW_SECONDS after it: a step into their half would walk the bot home again).
+-- walk again (PushRules.WINDOW_END_WITHDRAW_SECONDS after it: a step into their half would walk the bot home again),
+-- unless that walk already ended out of danger (#87 D1: it does not start again for that end).
 -- Unseen: our half only, as before. Installed only where FarmMode.OwnHalfCamps exists (#87). Cost: at most 5
 -- GetHeroLastSeenInfo reads per second per bot, only during a camp pick in that window. Lines (each decision change,
 -- at most one per 3 s per bot; the pick once per camp per window):
@@ -3526,6 +3527,8 @@ do
 			walkCanReturn = windowEnd ~= nil
 				and windowEnd.endAt ~= nil
 				and now - windowEnd.endAt <= (PushRules.WINDOW_END_WITHDRAW_SECONDS or 0),
+			-- The walk ended out of danger for this window end (#87 D1; nil where #87 is not in: as before).
+			safeEnded = windowEnd ~= nil and windowEnd.endAt ~= nil and windowEnd.safeEnd == windowEnd.endAt,
 		})
 		if not lift then
 			LogLift("keep", why, #spots, "none", 0, enemyCamps)

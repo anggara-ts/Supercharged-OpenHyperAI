@@ -38,10 +38,12 @@ end
 -- s.atBase: enemies seen at their base (#AtBase). s.walkCanReturn: the window end can still start the walk home again
 -- (#87 Push.WindowEndWithdrawTick, PushRules.WINDOW_END_WITHDRAW_SECONDS after it), and s.fewerAlive: they have more
 -- heroes alive than we do (the farm's enemy-half withdraw, why=fewer-alive). Either would walk the bot home from their
--- camp at once, the game 132 withdraw>pick loop. Returns lift (their camps may be picked) and why: seen-base |
--- walk-window | fewer-alive | unseen.
+-- camp at once, the game 132 withdraw>pick loop. s.safeEnded: that walk already ended out of danger (#87 D1, push.lua's
+-- safeEnd for this window end): it does not start again for that end, so the walk window does not hold (headless games
+-- 326 / 327: `own-half-keep why=walk-window` after `window-end-walk-stop why=safe`). Returns lift (their camps may be
+-- picked) and why: seen-base | walk-window | fewer-alive | unseen.
 function FarmJungleRules.Lift(s)
-	if s.walkCanReturn then
+	if s.walkCanReturn and not s.safeEnded then
 		return false, "walk-window"
 	end
 	if s.fewerAlive then

@@ -56,6 +56,12 @@ T.test("enemy jungle: not while the window end can start the walk home again", f
 	local lift, why = R.Lift({ atBase = 5, walkCanReturn = true })
 	T.eq(lift, false)
 	T.eq(why, "walk-window")
+	-- #87 D1: a walk that ended out of danger does not start again for that window end (headless game 327 t=1755).
+	lift, why = R.Lift({ atBase = 5, walkCanReturn = true, safeEnded = true })
+	T.eq(lift, true, "the walk ended out of danger: no walk-window hold")
+	T.eq(why, "seen-base")
+	lift, why = R.Lift({ atBase = 2, walkCanReturn = true, safeEnded = true })
+	T.eq(why, "unseen", "still 3 seen at their base")
 end)
 
 T.test("enemy jungle: fewer heroes alive keeps our half (the withdraw would walk the bot home)", function()
