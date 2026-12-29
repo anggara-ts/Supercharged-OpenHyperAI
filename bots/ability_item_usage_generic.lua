@@ -3929,7 +3929,15 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 				local blinkDistance = Min(castRange, GetUnitToUnitDistance(bot, botTarget))
 				local blinkLocation = Fu.GetUnitTowardDistanceLocation(bot, botTarget, blinkDistance)
 					+ RandomVector(150)
-				if IsLocationPassable(blinkLocation) then
+				-- Not into the zone of a tower the retreat's tower hold keeps the bot out of (#305, game 330 t=1342).
+				if
+					IsLocationPassable(blinkLocation)
+					and not require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk").InitiateBlocked(
+						bot,
+						blinkLocation,
+						item:GetName()
+					)
+				then
 					Usage.LogBlinkInitiate("blink-initiate", 3, #alliesNearTarget, enemyCountNearTarget, weAreStronger)
 					return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 				end

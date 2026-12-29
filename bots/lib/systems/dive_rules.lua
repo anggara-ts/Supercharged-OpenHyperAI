@@ -396,6 +396,19 @@ function DiveRules.HoldWalkJumpOk(herToTower, landToTower, herToHome, landToHome
 	return true, nil
 end
 
+-- An initiating jump (the item think's Blink onto a fight target) while a tower hold runs (#305, game 330 t=1341-1342:
+-- Magnus's hold on the Dire top T1 had resumed with him at 1320, outside the zone; attack mode's Blink onto Naga put him
+-- at 474, inside the tower's 700, and he left at 0.33 HP). It goes only when it lands outside the hold's zone (the
+-- tower's range + the hold margin) or no nearer the tower than the bot stands.
+--   herToTower, landToTower   the bot's and the landing point's distance to the hold tower; zone: the hold's zone
+-- Returns ok, why: why = "zone" (the landing is inside the zone and nearer the tower).
+function DiveRules.HoldInitiateOk(herToTower, landToTower, zone)
+	if landToTower < zone and landToTower < herToTower then
+		return false, "zone"
+	end
+	return true, nil
+end
+
 -- How the bot got nearer the hold tower between two walk-out thinks (#419 item 4, a diagnostic). Games 306-318: 25 of
 -- 255 `tower-hold-walk-end` lines had closer= over 100, and the lines beside them point to different movers (not
 -- proven): an Onslaught on Invoker and the Glyph walk-out's order (game 316 t=2722), a Blast Off already in flight

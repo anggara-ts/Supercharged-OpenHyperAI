@@ -849,6 +849,42 @@ T.test("tower hold walk: the jump block reads the hold tower, logs once per 3s a
 	T.ok(guardAt ~= nil and goingAt ~= nil and guardAt < goingAt, "the Jaunt guard runs before the Jaunt rules")
 end)
 
+-- #305 item 2 (game 330 t=1341-1342): Magnus's hold on the Dire top T1 (range 700, zone 900) resumed with him at 1320;
+-- the item think's Blink onto Naga put him at 474 and he left at 0.33 HP.
+T.test("tower hold: no initiating Blink into the hold tower's zone (#305, game 330)", function()
+	local R = rules()
+	local ok, why = R.HoldInitiateOk(1320, 474, 900)
+	T.eq(ok, false, "1320 -> 474: no Blink")
+	T.eq(why, "zone")
+	T.eq((R.HoldInitiateOk(1320, 950, 900)), true, "lands outside the zone")
+	T.eq((R.HoldInitiateOk(600, 750, 900)), true, "inside, but lands farther from the tower")
+	local Stub = T.stub
+	Stub.reset({ hero = "npc_dota_hero_magnataur" })
+	local Walk = require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk")
+	local bot = GetBot()
+	local towerLoc = Vector(-5275, 6036, 0)
+	bot._loc = Vector(-5275, 6036 - 1320, 0)
+	Stub.time = 1342
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), false, "no hold: the caller decides")
+	bot._towerChaseHold =
+		{ loc = towerLoc, name = "npc_dota_badguys_tower1_top", range = 700, margin = 200, untilTime = 1346.2 }
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), true, "into the zone: blocked")
+	local count = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "blink-initiate-skip why=tower-hold spell=item_blink", 1, true) then
+			count = count + 1
+			T.ok(string.find(line, "dist=1320 land=474 zone=900 left=4.2", 1, true) ~= nil, "the skip line")
+		end
+	end
+	T.eq(count, 1, "one line")
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 1000, 0), "item_blink"), false, "outside the zone: Blink")
+	-- The item think's Blink onto a fight target asks first.
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	local at = string.find(src, 'Usage.LogBlinkInitiate("blink-initiate"', 1, true)
+	local guard = string.find(src, 'tower_hold_walk").InitiateBlocked(', 1, true)
+	T.ok(at ~= nil and guard ~= nil and guard < at and at - guard < 600, "the guard is on the blink-initiate")
+end)
+
 T.test("tower chase: enemy backup near vetoes a kill or a committed kill (live game e49033b, 15:22)", function()
 	local R = rules()
 	-- Techies on Undying under Dire's bottom T1, t=923: the tower-dive gate counted 2 other enemy heroes near.
