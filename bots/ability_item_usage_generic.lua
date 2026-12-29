@@ -3585,7 +3585,7 @@ function Usage.BlinkSkipCheck(item, rooted)
 	local cooldown = item ~= nil and not item:IsNull() and item:GetCooldownTimeRemaining() or 0
 	local skip, secs = Usage.BlinkRules.SkipWhy({
 		rooted = rooted,
-		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		leashed = Fu.LeashWhy(bot) ~= nil,
 		damagedSecs = Usage.BlinkDamagedSecs(),
 		cooldown = type(cooldown) == "number" and cooldown or 0,
 	})
@@ -3606,7 +3606,7 @@ function Usage.BlinkEscape(castRange)
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local skip, secs = Rules.SkipWhy({
-		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		leashed = Fu.LeashWhy(bot) ~= nil,
 		damagedSecs = Usage.BlinkDamagedSecs(),
 	})
 	if skip ~= nil then
@@ -3754,9 +3754,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 		end
 	end
 	local heroName = bot:GetUnitName()
-	if bot:IsRooted() or bot:HasModifier("modifier_nyx_assassin_vendetta") then
-		if bot:IsRooted() then
-			Usage.BlinkSkipCheck(item, true)
+	-- #348: a leash (Dream Coil, Pounce) blocks Blink like a root: the engine refuses it "while rooted" (live game
+	-- 3f2b3ab), though IsRooted() reads false (Fu.RootedOrLeashedWhy, bots/lib/systems/leash_rules.lua).
+	local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+	if blockedWhy ~= nil or bot:HasModifier("modifier_nyx_assassin_vendetta") then
+		if blockedWhy ~= nil then
+			Usage.BlinkSkipCheck(item, blockedWhy == "rooted")
 		end
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -7704,8 +7707,9 @@ end
 -- The TP rule's first gates (modifiers, rune mode, Roshan / Tormentor nearby), in one function so they are timed
 -- together as tp:gates.
 function Usage.TpGatesClosed()
+	-- #348: the TP Scroll is ROOT_DISABLES (items.txt), so a leash (Dream Coil, Pounce) blocks it too.
 	return botMode == BOT_MODE_RUNE
-		or bot:IsRooted()
+		or Fu.IsRootedOrLeashed(bot)
 		or bot:HasModifier("modifier_item_armlet_unholy_strength")
 		or bot:HasModifier("modifier_kunkka_x_marks_the_spot")
 		or bot:HasModifier("modifier_teleporting")
@@ -7794,6 +7798,75 @@ function Usage.LaneTpBlocked(src)
 		)
 	end
 	return true
+end
+-- The heal trip's HP rule and its wait reasons (#325, game 251; bots/lib/systems/heal_trip_rules.lua).
+Usage.HealTripRules = require(GetScriptDirectory() .. "/lib/systems/heal_trip_rules")
+-- Why a due heal trip waits (#325, game 251: Bloodseeker at 31-45% HP in lane for half a minute before the trip).
+-- Read in the TP rule before its retreat block, so it also sees a bot that is not retreating. The HP is read only
+-- under half HP, at most every CHECK_EVERY s; the line comes after WAIT_SECONDS of due HP, every LOG_EVERY s per bot:
+-- [SHy-TP] t= <hero> heal-trip-wait why=not-retreat|retreat-low|level|enemies|hero-hit|fountain-near|invisible|
+-- creep-or-tower (all that hold, joined by ",") or why=open (none of them) hp= (ratio) bag= floor= mode= desire=
+-- enemies= fountain= due= (s). Read only: it changes no decision. Not read when the TP rule returns before it (no
+-- castable scroll, rune mode, rooted, an enemy tower within 888, another TP taken).
+function Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
+	local rules = Usage.HealTripRules
+	if hpRatio >= rules.HP_RATIO then
+		bot._healTripDueSince = nil
+		return
+	end
+	local now = DotaTime()
+	if now < (bot._healTripWaitCheckAt or -999) then
+		return
+	end
+	-- Not read for a while (no castable scroll, another TP rule returned first): the due time starts again.
+	if now > (bot._healTripWaitCheckAt or -999) + rules.CHECK_EVERY then
+		bot._healTripDueSince = nil
+	end
+	bot._healTripWaitCheckAt = now + rules.CHECK_EVERY
+	local hp = bot:GetHealth()
+	local level = bot:GetLevel()
+	local bagHeal = BagHeal(bot)
+	if not rules.HpDue(hpRatio, hp, bot:GetMaxHealth(), bagHeal, level) then
+		bot._healTripDueSince = nil
+		return
+	end
+	bot._healTripDueSince = bot._healTripDueSince or now
+	if now - bot._healTripDueSince < rules.WAIT_SECONDS or now < (bot._healTripWaitLogAt or -999) then
+		return
+	end
+	local fountainDistance = bot:DistanceFromFountain()
+	local why = rules.WaitWhy({
+		retreat = activeMode == BOT_MODE_RETREAT,
+		desireLow = (modeDesire or 0) < BOT_MODE_DESIRE_LOW,
+		level = level,
+		enemies = nearbyEnemyCount,
+		heroHit = bot:WasRecentlyDamagedByAnyHero(3.0),
+		fountainDistance = fountainDistance,
+		invisible = bot:IsInvisible(),
+		creepOrTower = bot:WasRecentlyDamagedByCreep(3.0) or bot:WasRecentlyDamagedByTower(3.0),
+	})
+	-- None of them holds it: the trip's own last checks do (its 1.5 s low wait, HP still falling or neutrals on him,
+	-- an ally doing Roshan, or the wipe-window hold, which logs heal-trip-hold).
+	why = why or "open"
+	bot._healTripWaitLogAt = now + rules.LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s heal-trip-wait why=%s hp=%d (%.2f) bag=%d floor=%d mode=%s desire=%.2f enemies=%d fountain=%.0f due=%.0f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			hp,
+			hpRatio,
+			bagHeal,
+			rules.Floor(level),
+			tostring(activeMode),
+			modeDesire or 0,
+			nearbyEnemyCount or 0,
+			fountainDistance,
+			now - bot._healTripDueSince
+		)
+	)
 end
 Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	if Usage.TpTimed("tp:gates", Usage.TpGatesClosed) then
@@ -8359,6 +8432,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
+	-- #325: why a due heal trip (the block below) waits; read only, throttled.
+	Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
 	if
 		activeMode == BOT_MODE_RETREAT
 		and modeDesire >= BOT_MODE_DESIRE_LOW
@@ -8436,8 +8511,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		then
 			local hp = bot:GetHealth()
 			local bagHeal = BagHeal(bot)
-			local hpFloor = 250 + 60 * bot:GetLevel()
-			local lowHp = hpRatio < 0.5 and hp + bagHeal < 0.6 * bot:GetMaxHealth() and hp < hpFloor
+			-- The HP rule (HealTripRules.HpDue: under half HP, the bag's heal counted, and under a level-based floor).
+			local hpFloor = Usage.HealTripRules.Floor(bot:GetLevel())
+			local lowHp = Usage.HealTripRules.HpDue(hpRatio, hp, bot:GetMaxHealth(), bagHeal, bot:GetLevel())
 			-- Low for 1.5s first (game 057, 4:22: Kez's emergency Salve and his heal trip came in the same second; the
 			-- trip was decided before the purchase in that frame). The purchase gets its turn, BagHeal then counts it.
 			if lowHp then
@@ -13265,6 +13341,26 @@ function Usage.LogModeFlip()
 					RoamStats.FlipNote(bot._roamWhy, bot._roamRaw, bot._roamDes, bot._roamCap, hist[#hist].des)
 			end
 		end
+		-- What retreat still asked for when another mode took over (#165, games 306-318: attack 0.95 <> retreat
+		-- 0.96 / 0.98 was the top flip pair, and 441 of the retreat-hold lines held at 0.91 / 0.93, under Valve's
+		-- attack 0.95). "(retreat-left:d=0.93,hold=0.4)": retreat's final desire this think (mode_retreat_generic.lua
+		-- bot._retreatFinalDesire) and how long its hold (duel_rules.lua RetreatHold) had run; hold=- with none.
+		if last ~= nil and last.mode == BOT_MODE_RETREAT then
+			local retreatFinal = bot._retreatFinalDesire
+			local retreatHeld = bot._retreatHeldDesire
+			hist[#hist].retreatNote = string.format(
+				"(retreat-left:d=%s,hold=%s)",
+				retreatFinal ~= nil
+						and retreatFinal.d ~= nil
+						and now - (retreatFinal.t or -999) <= 1
+						and string.format("%.2f", retreatFinal.d)
+					or "-",
+				retreatHeld ~= nil
+						and retreatHeld.startedAt ~= nil
+						and string.format("%.1f", now - retreatHeld.startedAt)
+					or "-"
+			)
+		end
 	end
 	while #hist > 0 and hist[1].t < now - 20 do
 		table.remove(hist, 1)
@@ -13282,6 +13378,7 @@ function Usage.LogModeFlip()
 		parts[#parts + 1] = string.format("%s:%.2f@%.0f", StuckModeName(entry.mode), entry.des or 0, entry.t)
 			.. (entry.farmWhy and ("(farm-left:" .. tostring(entry.farmWhy) .. ")") or "")
 			.. (entry.roamNote or "")
+			.. (entry.retreatNote or "")
 	end
 	local loc = bot:GetLocation()
 	pcall(

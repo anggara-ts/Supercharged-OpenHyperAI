@@ -646,13 +646,9 @@ function GetUnitToLocationDistance(unit, location)
 	end
 	return originalGetUnitToLocationDistance(unit, location)
 end
-local originalWasRecentlyDamagedByAnyHero = CDOTA_Bot_Script.WasRecentlyDamagedByAnyHero
-function CDOTA_Bot_Script:WasRecentlyDamagedByAnyHero(interval)
-	if not self:IsHero() then
-		return nil
-	end
-	return originalWasRecentlyDamagedByAnyHero(self, interval)
-end
+-- WasRecentlyDamagedByAnyHero: nil for a unit that is not a hero; false, without the engine, for a hero not on our team
+-- (#627: the engine refuses it with a console warning per call). bots/lib/systems/unit_read_guard.lua.
+require(GetScriptDirectory() .. "/lib/systems/unit_read_guard").Install(CDOTA_Bot_Script, { log = DebugLogOn() })
 local originalGetNearbyTowers = CDOTA_Bot_Script.GetNearbyTowers
 function CDOTA_Bot_Script:GetNearbyTowers(radius, isEnemy)
 	if not self:IsHero() then
@@ -1805,6 +1801,14 @@ do
 			return not (hold ~= nil and hold.untilAt ~= nil and DotaTime() < hold.untilAt)
 		end
 	end
+end
+-- #348 (live game 3f2b3ab): log a leap, blink or TP ordered while the caster is rooted or leashed, which the engine
+-- refuses ("(73) Ability can't be used while rooted"): [SHy-LEASH] order names the sender (bots/lib/systems/
+-- leash_rules.lua). Log only, and only while the [SHy-*] lines print. Inside order_restrict.lua's wrapper.
+if DebugLogOn() then
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/leash_rules").InstallOrderWatch(originalHasModifier)
+	end)
 end
 -- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own

@@ -88,39 +88,37 @@ local function SimpleAttackThink(bot, minion)
 	end
 	minion:Action_MoveToLocation(bot:GetLocation())
 end
-local function HawkScoutPoint(owner)
-	local ancient = GetAncient(GetOpposingTeam())
-	local origin = owner:GetLocation()
-	if ancient == nil then
-		return origin
-	end
-	local aLoc = ancient:GetLocation()
-	local dx = aLoc.x - origin.x
-	local dy = aLoc.y - origin.y
-	local len = math.sqrt(dx * dx + dy * dy)
-	if len < 1 then
-		return origin
-	end
-	local dist = 1500
-	return Vector(origin.x + dx / len * dist, origin.y + dy / len * dist, 0)
-end
-local function HawkThink(owner, hawk)
-	if not owner:IsAlive() then
-		local home = GetAncient(GetTeam())
-		if home ~= nil then
-			hawk:Action_MoveToLocation(home:GetLocation())
-		end
+-- #348 (headless games 317-320): Summon Raptor's hawks take no orders. Every move order to one was refused
+-- ("'CDOTA_Bot_Script::Action_MoveToLocation' called on an entity (npc_dota_beastmaster_hawk ...) that isn't the
+-- currently running bot, its minions, or the courier!", 24 / 195 / 4 / 63 a game), although the hawk reaches
+-- Beastmaster's MinionThink (the only code that ordered one). Game data 2026-12-11 (npc_dota_hero_beastmaster.txt
+-- beastmaster_summon_raptor, npc_units.txt npc_dota_beastmaster_hawk): the hawks circle Beastmaster by themselves
+-- (roaming_radius 280, roaming_seconds_per_rotation 4) and attack on their own clock (hawk_base_attack_interval 4,
+-- attack_radius 500); the unit is a WARD-class summon. The old scouting think (walk 1500 toward the enemy Ancient)
+-- never moved a hawk, so it is gone. One line per summon shows the think saw it: `[SHy-BEASTMASTER] hawk-free unit=
+-- dist=` (dist: from Beastmaster, about the roaming radius while the hawk circles him).
+local hawkFreeLogAt = {}
+local function NoteHawkFree(owner, hawk)
+	local now = DotaTime()
+	if hawk._hawkFreeLogged then
 		return
 	end
-	local enemies = hawk:GetNearbyHeroes(1000, true, BOT_MODE_NONE)
-	if enemies ~= nil and #enemies > 0 or GetUnitToUnitDistance(hawk, owner) > 2200 then
-		hawk:Action_MoveToLocation(owner:GetLocation())
+	hawk._hawkFreeLogged = true
+	-- Also at most one line per owner per 2 s, in case the engine hands out a fresh handle table each think.
+	local key = owner:GetUnitName()
+	if now - (hawkFreeLogAt[key] or -999) < 2 then
 		return
 	end
-	local goal = HawkScoutPoint(owner)
-	if GetUnitToLocationDistance(hawk, goal) > 400 then
-		hawk:Action_MoveToLocation(goal)
-	end
+	hawkFreeLogAt[key] = now
+	print(
+		string.format(
+			"[SHy-BEASTMASTER] t=%.0f %s hawk-free unit=%s dist=%.0f",
+			now,
+			(string.gsub(owner:GetUnitName(), "npc_dota_hero_", "")),
+			hawk:GetUnitName(),
+			GetUnitToUnitDistance(owner, hawk)
+		)
+	)
 end
 function X.IllusionThink(minion)
 	return X.MinionThink(minion)
@@ -135,17 +133,12 @@ function X.MinionThink(minion)
 	if not minion or minion:IsNull() or not minion:IsAlive() then
 		return
 	end
+	-- A hawk roams by itself and refuses orders (#348, above): no order, and no fall-through to the attack think.
 	if MinionUtils.IsHawk(minion) then
 		local owner = GetBot()
-		if owner == nil or owner:GetUnitName() ~= "npc_dota_hero_beastmaster" then
-			return
+		if owner ~= nil then
+			NoteHawkFree(owner, minion)
 		end
-		local now = DotaTime()
-		if minion._hawkThink ~= nil and now - minion._hawkThink < 0.4 then
-			return
-		end
-		minion._hawkThink = now
-		HawkThink(owner, minion)
 		return
 	end
 	local thinkInterval = minion._minionTier
