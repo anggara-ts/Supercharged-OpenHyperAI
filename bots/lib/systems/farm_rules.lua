@@ -333,13 +333,25 @@ end
 -- moved=3 path=3316`). So the close-out clears what the walk left for the farm pick: the goal of that window end, the
 -- own-half-only pick (FarmMode.OwnHalfOnly) and the own-half camp picked since that window end. s: why (the
 -- window-end state's why, read within a second), endAt (its window end), goalEndAt (the walk goal's window end; nil:
--- none), ownHalfLeft (seconds left of the own-half-only pick), pickAt (when the own-half camp was picked; nil: none).
+-- none), ownHalfLeft (seconds left of the own-half-only pick), pickAt (when the own-half camp was picked; nil: none),
+-- unaccounted (their living heroes unaccounted for, why=safe only).
 -- Returns { goal =, ownHalf =, pick = } (what to clear), or nil when there is nothing. The base close-out's stay
 -- (why=outnumber, PushRules.CloseOutHolds; #87 game 244 decision) clears them the same way.
-FarmRules.WINDOW_END_CLEAR_WHY = { ["strength-go"] = true, outnumber = true }
+-- A walk that ended out of danger (why=safe, #87 D1 of 2026-12-30: "after the walk the bot is free for its normal
+-- modes") clears them too, while fewer than PushRules.WINDOW_END_UNACCOUNTED_MIN of theirs are unaccounted for
+-- (s.unaccounted, push.lua's read of that window end; nil: not read, nothing cleared). Headless games 326 / 327: after
+-- all 32 `window-end-walk-stop why=safe` lines the pick took the walk's goal camp or another own-half camp 5900-9800
+-- away (`camp-switch why=withdraw>window-end-goal`, `withdraw>own-half`), so the bot still crossed the map.
+FarmRules.WINDOW_END_CLEAR_WHY = { ["strength-go"] = true, outnumber = true, safe = true }
 function FarmRules.StrengthGoClear(s)
 	if s == nil or not FarmRules.WINDOW_END_CLEAR_WHY[s.why or ""] or s.endAt == nil then
 		return nil
+	end
+	if s.why == "safe" then
+		local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+		if type(s.unaccounted) ~= "number" or s.unaccounted >= PushRules.WINDOW_END_UNACCOUNTED_MIN then
+			return nil
+		end
 	end
 	local clear = {
 		goal = s.goalEndAt ~= nil and s.goalEndAt == s.endAt,

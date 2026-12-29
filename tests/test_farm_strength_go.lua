@@ -35,6 +35,27 @@ T.test("window end: a strength-go stop clears the walk-home goal (game 244 t=323
 	T.eq(R.StrengthGoClear(nil), nil, "no input")
 end)
 
+T.test("window end: a safe stop clears the walk-home goal (#87 D1, game 327 t=1755)", function()
+	local R = rules()
+	-- Game 327 t=1755: Earthshaker's walk (end at t=1748) stopped on `window-end-safe ... unaccounted=0`; at t=1756 the
+	-- pick still took the walk's goal camp 3392,-1408 5900 away (`camp-switch why=withdraw>window-end-goal`).
+	local clear = R.StrengthGoClear({ why = "safe", endAt = 1748, goalEndAt = 1748, ownHalfLeft = 19, unaccounted = 0 })
+	T.ok(clear ~= nil and clear.goal and clear.ownHalf, "the goal and the own-half-only pick")
+	clear = R.StrengthGoClear({ why = "safe", endAt = 1748, ownHalfLeft = 19, pickAt = 1750, unaccounted = 2 })
+	T.ok(clear ~= nil and clear.ownHalf and clear.pick, "2 unaccounted: an own-half camp picked since the end too")
+	T.eq(
+		R.StrengthGoClear({ why = "safe", endAt = 1748, goalEndAt = 1748, ownHalfLeft = 19, unaccounted = 3 }),
+		nil,
+		"3 of theirs unaccounted for: the walk's own-half rule stays"
+	)
+	T.eq(
+		R.StrengthGoClear({ why = "safe", endAt = 1748, goalEndAt = 1748, ownHalfLeft = 19 }),
+		nil,
+		"no unaccounted read: nothing cleared"
+	)
+	T.eq(R.StrengthGoClear({ why = "safe", endAt = 1748, ownHalfLeft = 0, unaccounted = 0 }), nil, "after the clear")
+end)
+
 T.test("window end: the farm mode clears before its camp pick and logs it", function()
 	local source = T.read("bots/mode_farm_generic.lua")
 	-- The call (tab-indented), not the definition.

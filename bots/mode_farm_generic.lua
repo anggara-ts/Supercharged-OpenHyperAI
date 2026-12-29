@@ -1444,8 +1444,10 @@ end
 -- The strength push's close-out stopped this bot's walk home (FarmRules.StrengthGoClear, #405 / #87 game 244 fix):
 -- the walk's goal of that window end, the own-half-only pick and the own-half camp picked since are cleared, and farm
 -- drops the camp it holds when it is one of them, so the farm pick does not walk the bot back to our half against the
--- push. The base close-out's stay (why=outnumber) clears them too. Called before the camp pick. Line (each clear):
--- [SHy-FARM] t= <hero> window-end-goal-clear why=strength-go|outnumber key= dropped=yes|no ownHalf=yes|no pick= end=
+-- push. The base close-out's stay (why=outnumber) clears them too, and so does a walk that ended out of danger (why=safe,
+-- #87 D1: the bot is free for its normal modes, no camp walk to our half). Called before the camp pick. Line (each
+-- clear): [SHy-FARM] t= <hero> window-end-goal-clear why=strength-go|outnumber|safe key= dropped=yes|no ownHalf=yes|no
+-- pick= end=
 function FarmMode.StrengthGoClear()
 	local state = bot._windowEndWithdraw
 	local now = DotaTime()
@@ -1459,6 +1461,7 @@ function FarmMode.StrengthGoClear()
 		goalEndAt = goal ~= nil and goal.endAt or nil,
 		ownHalfLeft = (bot._windowEndOwnHalfUntil or -1) - now,
 		pickAt = pick ~= nil and pick.at or nil,
+		unaccounted = state.unaccounted,
 	})
 	if clear == nil then
 		return
