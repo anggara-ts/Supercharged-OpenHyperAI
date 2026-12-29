@@ -6,10 +6,16 @@
 --   CalledElsewhereDue: a bot whose Roshan desire is a call while another mode runs (`[SHy-ROSH] called-elsewhere`).
 local RoshanTraceRules = {}
 
--- Farther than this from both lair centers, a sighting reads as Roshan walking between the lairs, not in a lair. The
--- number is the #404 card's (game 50:30 sparring log: the bots stood about 520 from the pit center); the lair size is
--- not in the game files (npc_units has no lair entity), so it is an estimate the `seen` lines check.
+-- In his walk time after a lair change, a sighting farther than LAIR_WALK_RANGE from both lair centers reads as Roshan
+-- walking between the lairs. Outside it he is in the nearer lair however far he is pulled: the lair geometry is not in
+-- local/game-data (npc_units has no lair entity or leash value; the map is not extracted), so the logs decide.
+-- Headless games 321 / 322 (`seen` lines): his rest spots (-3195,2394) and (2858,-2765) are about 7950 apart and his
+-- MovementSpeed is 270 (npc_units.txt npc_dota_roshan), a walk of about 30 s; every walking line had sinceSwitch 27 or
+-- less (322 t=1827: 635 from the radiant lair at 27). In-lair fights after it reached 834 (322 t=1874, sinceSwitch 74,
+-- roshHp 0.83), 600 (321 t=1858, 58) and 1253 (321 t=2797, 97, back on his rest spot 6 s later), while true walks
+-- read 463-845 from a lair, so no range alone splits them. WALK_WINDOW gives the 30 s walk 15 s of slack.
 RoshanTraceRules.LAIR_WALK_RANGE = 400
+RoshanTraceRules.WALK_WINDOW = 45
 -- A sighting this long after the last one is a new sighting (one line each).
 RoshanTraceRules.NEW_SIGHT_GAP = 10
 -- After a lair change, the walk is traced: a line every WATCH_EVERY seconds while he is seen, for WATCH_WINDOW seconds.
@@ -33,20 +39,23 @@ local function Dist2(a, b)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
--- loc, radiantLair, direLair: Vectors or { x =, y = } tables. Returns place ("radiant" | "dire" | "walking"), the
--- distance to the radiant lair and to the dire lair. A location inside LAIR_WALK_RANGE of a lair is that lair.
-function RoshanTraceRules.SeenPlace(loc, radiantLair, direLair)
+-- loc, radiantLair, direLair: Vectors or { x =, y = } tables; sinceSwitch: seconds since the last lair change (nil
+-- before the first one). Returns place ("radiant" | "dire" | "walking"), the distance to the radiant lair and to the
+-- dire lair. Walking: within WALK_WINDOW of a lair change and farther than LAIR_WALK_RANGE from both lairs; otherwise
+-- the nearer lair.
+function RoshanTraceRules.SeenPlace(loc, radiantLair, direLair, sinceSwitch)
 	if loc == nil or radiantLair == nil or direLair == nil then
 		return "unknown", -1, -1
 	end
 	local toRadiant, toDire = Dist2(loc, radiantLair), Dist2(loc, direLair)
-	if toRadiant <= RoshanTraceRules.LAIR_WALK_RANGE and toRadiant <= toDire then
-		return "radiant", toRadiant, toDire
+	local nearer = toRadiant <= toDire and "radiant" or "dire"
+	if math.min(toRadiant, toDire) <= RoshanTraceRules.LAIR_WALK_RANGE then
+		return nearer, toRadiant, toDire
 	end
-	if toDire <= RoshanTraceRules.LAIR_WALK_RANGE then
-		return "dire", toRadiant, toDire
+	if sinceSwitch ~= nil and sinceSwitch <= RoshanTraceRules.WALK_WINDOW then
+		return "walking", toRadiant, toDire
 	end
-	return "walking", toRadiant, toDire
+	return nearer, toRadiant, toDire
 end
 
 -- Seconds since the last lair change (Fu.GetCurrentRoshanLocation: the clock lair changes every `period` seconds from
@@ -65,7 +74,8 @@ function RoshanTraceRules.SeenLogDue(state, now, place, sinceSwitch)
 	if state == nil or state.seenAt == nil or now - state.seenAt >= RoshanTraceRules.NEW_SIGHT_GAP then
 		return true, "new"
 	end
-	-- A place change prints at most every PLACE_EVERY seconds: Roshan fighting on the 400 line would flip it each think.
+	-- A place change prints at most every PLACE_EVERY seconds: Roshan fighting on the 400 line in his walk time would
+	-- flip it each think.
 	if place ~= state.place and now - (state.logAt or -math.huge) >= RoshanTraceRules.PLACE_EVERY then
 		return true, "place"
 	end

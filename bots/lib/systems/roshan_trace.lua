@@ -2,13 +2,14 @@
 --   [SHy-ROSH] <team> seen at=x,y place=radiant|dire|walking why=new|place|walk toRadiant= toDire= clockPit=
 --     sinceSwitch= roshHp= by=<hero>: where Roshan is when the team sees him (a new sighting, a lair / walk change, and
 --     every 5 s for 150 s after a lair change). Settles the clock-lair mapping, his walk time and whether a sighting
---     next to a lair is him in it (RoshanTraceRules.SeenPlace).
+--     next to a lair is him in it (RoshanTraceRules.SeenPlace: walking only in his walk time after a lair change).
 --   [SHy-ROSH] <team> <hero> empty-pit dist= src= unseen= sinceSwitch= clockPit= committed=: a bot in Roshan mode at
 --     the take spot while Roshan is not seen (games 315 t=1840-1905, the #404 card's 50:30 game).
---   [SHy-ROSH] <team> <hero> called-elsewhere mode= modeDesire= desire= why= dist=: a bot called to Roshan that another
---     mode keeps (#404 game 188, Crystal Maiden at 40:18).
--- Called from mode_roshan_generic.lua GetDesire with the think's answer. Per bot at most once a second: one handle
--- check, a few distances and the mode read; the prints are throttled (RoshanTraceRules).
+--   [SHy-ROSH] <team> <hero> called-elsewhere mode= modeDesire= desire= call= held= why= dist=: a bot called to Roshan
+--     that another mode keeps (#404 game 188, Crystal Maiden at 40:18). desire= is the answer the engine got, call= the
+--     Roshan mode's own answer before the wrappers, held= the wrapper that cut it (forecast, strength-keep) or "-".
+-- Called from mode_roshan_generic.lua's last GetDesire wrapper. Per bot at most once a second: one handle check, a few
+-- distances and the mode read; the prints are throttled (RoshanTraceRules).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
@@ -44,8 +45,8 @@ local function NoteSeen(bot, now)
 	end
 	local team = GetTeam()
 	local loc = handle:GetLocation()
-	local place, toRadiant, toDire = RoshanTraceRules.SeenPlace(loc, Utils.RadiantRoshanLoc, Utils.DireRoshanLoc)
 	local since = SinceSwitch(now)
+	local place, toRadiant, toDire = RoshanTraceRules.SeenPlace(loc, Utils.RadiantRoshanLoc, Utils.DireRoshanLoc, since)
 	local state = seenByTeam[team]
 	local due, why = RoshanTraceRules.SeenLogDue(state, now, place, since)
 	state = state or {}
@@ -121,7 +122,7 @@ local function NoteEmptyPit(bot, now, final, inRoshan)
 	)
 end
 
-local function NoteCalledElsewhere(bot, now, final, inRoshan)
+local function NoteCalledElsewhere(bot, now, final, inRoshan, engineDesire, heldBy)
 	bot._roshCalledTrace = bot._roshCalledTrace or {}
 	if not RoshanTraceRules.CalledElsewhereDue(bot._roshCalledTrace, now, final, inRoshan) then
 		return
@@ -131,13 +132,15 @@ local function NoteCalledElsewhere(bot, now, final, inRoshan)
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s %s called-elsewhere mode=%s modeDesire=%.2f desire=%.2f why=%s dist=%d hp=%.2f",
+			"[SHy-ROSH] t=%.0f %s %s called-elsewhere mode=%s modeDesire=%.2f desire=%.2f call=%.2f held=%s why=%s dist=%d hp=%.2f",
 			now,
 			TeamName(),
 			ShortName(bot),
 			tostring(bot:GetActiveMode()),
 			bot:GetActiveModeDesire() or -1,
+			engineDesire or final or 0,
 			final or 0,
+			heldBy or "-",
 			tostring(bot._roshWhy),
 			takeLoc ~= nil and math.floor(GetUnitToLocationDistance(bot, takeLoc)) or -1,
 			bot:GetHealth() / math.max(bot:GetMaxHealth(), 1)
@@ -145,8 +148,9 @@ local function NoteCalledElsewhere(bot, now, final, inRoshan)
 	)
 end
 
--- bot: the thinking bot; final: its Roshan desire this think (GetDesire's answer).
-function RoshanTrace.Think(bot, final)
+-- bot: the thinking bot; final: the Roshan mode's own answer this think (the inner GetDesire, which the lines gate on);
+-- engineDesire: the answer the engine got after the wrappers (nil: the same); heldBy: the wrapper that cut it, or nil.
+function RoshanTrace.Think(bot, final, engineDesire, heldBy)
 	if bot == nil then
 		return
 	end
@@ -162,7 +166,7 @@ function RoshanTrace.Think(bot, final)
 	local inRoshan = bot:GetActiveMode() == BOT_MODE_ROSHAN
 	NoteSeen(bot, now)
 	NoteEmptyPit(bot, now, final, inRoshan)
-	NoteCalledElsewhere(bot, now, final, inRoshan)
+	NoteCalledElsewhere(bot, now, final, inRoshan, engineDesire, heldBy)
 end
 
 return RoshanTrace

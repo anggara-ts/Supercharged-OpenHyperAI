@@ -199,12 +199,7 @@ function GetDesire()
 	-- Read by Push.GetPushDesire (bots/lib/systems/push.lua): a push stays under a live Roshan call (#12).
 	bot._roshDesireNow = final
 	bot._roshDesireAt = DotaTime()
-	-- Diagnostics only (#404, bots/lib/systems/roshan_trace.lua, once a second per bot): seen, empty-pit, called-elsewhere.
-	local traceOk, traceErr = pcall(require(GetScriptDirectory() .. "/lib/systems/roshan_trace").Think, bot, final)
-	if not traceOk and not bot._roshTraceErrorShown then
-		bot._roshTraceErrorShown = true
-		print(string.format("[SHy-ERROR] t=%.0f %s roshan-trace %s", DotaTime(), botName, tostring(traceErr)))
-	end
+	-- The Roshan trace (#404) runs in the last GetDesire wrapper below, with this answer and the one the engine gets.
 	-- Do not shout here — desire alone is not a commit (caused "Let's Rosh" then nothing).
 	return final
 end
@@ -1960,7 +1955,13 @@ do
 	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
 	local roshanGetDesire = GetDesire
 	GetDesire = function(...)
-		return StrengthPush.RoshanDesire(bot, roshanGetDesire(...))
+		local desire = roshanGetDesire(...)
+		local result = StrengthPush.RoshanDesire(bot, desire)
+		-- For the Roshan trace (#404): which wrapper cut the call (the close-out cap, [SHy-ROSH] strength-keep-cap).
+		bot._roshHeldBy = (type(desire) == "number" and type(result) == "number" and result < desire)
+				and "strength-keep"
+			or nil
+		return result
 	end
 end
 -- Roshan window (#12, bots/lib/systems/roshan_window.lua): the pit peek in the respawn window (its own desire and
@@ -1973,10 +1974,12 @@ do
 		-- Defend forecast (#388, live game 188 t=2317, bots/lib/systems/defend_forecast.lua): a bot the forecast sent to a
 		-- tower keeps its Roshan desire (the peek included) under the defend lift unless it is committed to a take. Log
 		-- [SHy-DEFEND] forecast-rosh-hold.
-		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").RoshanDesire(
-			bot,
-			RoshanWindow.Desire(bot, roshanGetDesire(...))
-		)
+		local windowed = RoshanWindow.Desire(bot, roshanGetDesire(...))
+		local result = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").RoshanDesire(bot, windowed)
+		if type(windowed) == "number" and type(result) == "number" and result < windowed then
+			bot._roshHeldBy = "forecast"
+		end
+		return result
 	end
 	Think = function(...)
 		if RoshanWindow.Think(bot) then
@@ -1993,6 +1996,23 @@ do
 		local desire = roshanGetDesire(...)
 		bot._roshFinal = type(desire) == "number" and desire or 0
 		bot._roshFinalAt = DotaTime()
+		-- Diagnostics only (#404, bots/lib/systems/roshan_trace.lua, once a second per bot): seen, empty-pit,
+		-- called-elsewhere. It gets the Roshan mode's own answer (the call) and the one the engine gets after the
+		-- wrappers above (games 321 / 322: a 0.96 call the defend forecast cut to 0.70 printed desire=0.96). Only on a
+		-- think whose GetDesire answered this frame (not a skipped think).
+		if bot._roshDesireAt == DotaTime() then
+			local traceOk, traceErr = pcall(
+				require(GetScriptDirectory() .. "/lib/systems/roshan_trace").Think,
+				bot,
+				bot._roshDesireNow,
+				bot._roshFinal,
+				bot._roshHeldBy
+			)
+			if not traceOk and not bot._roshTraceErrorShown then
+				bot._roshTraceErrorShown = true
+				print(string.format("[SHy-ERROR] t=%.0f %s roshan-trace %s", DotaTime(), botName, tostring(traceErr)))
+			end
+		end
 		return desire
 	end
 end
