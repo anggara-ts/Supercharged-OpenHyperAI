@@ -141,15 +141,23 @@ function Rules.OverlaySkipWhy(s)
 end
 
 -- Modes whose Think is ours (Lua) for every hero: the last-hit overlay can hold them while it owns a hit
--- (OhaCastGuard skips their Think). Defend, item, side shop, roam, defend ally and evasive maneuvers are Valve's
--- (no Think in our files), and so is attack for the heroes not on Utils.BuggyHeroesDueToValveTooLazy. Lotus and
--- wisdom shrine have a Lua Think that does not call the guard. Names as RoamStats.ModeName.
+-- (OhaCastGuard skips their Think). Item, side shop, roam, defend ally and evasive maneuvers are Valve's (no Think in
+-- our files), and so is attack for the heroes not on Utils.BuggyHeroesDueToValveTooLazy. Lotus and wisdom shrine have
+-- a Lua Think that does not call the guard. Names as RoamStats.ModeName.
+-- #165 (games 306-318): the three defend modes have had our Think since #196 (mode_defend_tower_*_generic.lua, wrapped
+-- as DEFEND_TOWER_*_Think, so OhaCastGuard skips it), one day after this list called defend Valve's. Left out here, a
+-- snipe in defend still won team roam as a mode for one hit: team_roam:1.50(snipe) <> defend_tower_* 0.75 made ~210
+-- [SHy-FLIP] steps in those games, with 460 `snipe-path path=mode mode=defend_tower_*` lines. tower_deny_rules.lua
+-- already holds the defend modes.
 local HOLDABLE_MODES = {
 	laning = true,
 	farm = true,
 	push_tower_top = true,
 	push_tower_mid = true,
 	push_tower_bot = true,
+	defend_tower_top = true,
+	defend_tower_mid = true,
+	defend_tower_bot = true,
 	assemble = true,
 	rune = true,
 	secret_shop = true,
@@ -454,28 +462,6 @@ function Rules.RecentLoss(samples, now)
 		end
 	end
 	return top - last.hp
-end
-
--- A Techies land mine in a fight (#410; maintainer, 2026-12-29, Q33: "a Techies mine's team-roam desire stays below
--- attack while an enemy hero is within about 1200"). A mine in attack range is 1 at any HP (special_units.lua, the
--- land_mine branch), which beat attack mode's top (0.95) and pulled heroes off the fight onto the mine: in headless
--- games 319 / 320, 23 of the 30 `special-unit-uncut` lines were mines at 0.96-1.00 with 3-4 enemy heroes near, and 9 of
--- the 30 were followed by that hero's death within 5 s. Game data (npc_dota_hero_techies.txt, techies_land_mines):
--- radius 500, damage 400/550/700, activation delay 1 s, so a hero hitting a mine stands in its blast too.
--- While an enemy hero is within MINE_FIGHT_RANGE of the bot, a mine's desire is at most MINE_FIGHT_CAP (the deward rule's
--- 0.9 with an enemy hero within 1200, special_units.lua: under attack's 0.95). With no enemy hero that close the mine is
--- cleared as before. isMine: the special-unit target is a land mine; nearestEnemy: the distance to the closest enemy hero
--- team roam already counts (nil when none). Returns the desire and whether it was cut.
-Rules.MINE_FIGHT_RANGE = 1200
-Rules.MINE_FIGHT_CAP = 0.9
-function Rules.MineFightCap(desire, isMine, nearestEnemy)
-	if not isMine or nearestEnemy == nil or nearestEnemy > Rules.MINE_FIGHT_RANGE then
-		return desire, false
-	end
-	if desire > Rules.MINE_FIGHT_CAP then
-		return Rules.MINE_FIGHT_CAP, true
-	end
-	return desire, false
 end
 
 return Rules
