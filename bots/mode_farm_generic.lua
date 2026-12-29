@@ -3437,50 +3437,6 @@ do
 	end
 end
 
--- [SHy-ERROR] trap (farm). From ~11:20 every game an unwrapped entry point fails and the engine only
--- prints "Script Runtime Error: error in error handling" (its handler cannot run, typically a stack
--- overflow), then squelches it after 10 copies. Caught here and printed with its name, up to 3 times
--- per entry point per bot; the failing call still just stops, as before.
-local OHA_TRAP_COUNT = {}
-local function OHA_Trap(name, fn, fallback)
-	if type(fn) ~= "function" then
-		return fn
-	end
-	return function(...)
-		local res = { pcall(fn, ...) }
-		if res[1] then
-			return unpack(res, 2)
-		end
-		local errorCount = (OHA_TRAP_COUNT[name] or 0) + 1
-		OHA_TRAP_COUNT[name] = errorCount
-		if errorCount <= 3 then
-			local hero = "?"
-			pcall(function()
-				hero = GetBot():GetUnitName()
-			end)
-			pcall(print, string.format("[SHy-ERROR] t=%.1f %s %s: %s", DotaTime(), hero, name, tostring(res[2])))
-		end
-		return fallback
-	end
-end
-GetDesire = OHA_Trap("FARM_GetDesire", GetDesire, 0)
-Think = OHA_Trap("FARM_Run", Think, nil)
--- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
-do
-	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
-	GetDesire = Perf.Wrap("farm.GetDesire", GetDesire)
-	Think = Perf.Wrap("farm.Think", Think)
-end
--- Strength push (#12, bots/lib/systems/strength_push.lua): a bot raised by a strength push window keeps farm at or
--- under 0.70 for the second the mark is fresh, so it walks to the lane instead of the next camp (game 074 45:30-47:00:
--- four bots farmed camps with Dire's mid high ground open). Log [SHy-FARM] yield-strength-push.
-do
-	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
-	local farmGetDesire = GetDesire
-	GetDesire = function(...)
-		return StrengthPush.FarmCap(bot, farmGetDesire(...))
-	end
-end
 -- Enemy jungle after a window-end walk (#12, maintainer decision 2026-12-30 D2; bots/lib/systems/farm_jungle_rules.lua):
 -- for FarmRules.WINDOW_END_OWN_HALF seconds after the walk, the camp pick (FarmMode.OwnHalfCamps, #87) takes our own
 -- camps in our half only (games 131 / 132: a lone bot on the enemy side was ganked). With 3 or more enemies seen at
@@ -3588,5 +3544,49 @@ do
 			end
 			return own
 		end
+	end
+end
+-- [SHy-ERROR] trap (farm). From ~11:20 every game an unwrapped entry point fails and the engine only
+-- prints "Script Runtime Error: error in error handling" (its handler cannot run, typically a stack
+-- overflow), then squelches it after 10 copies. Caught here and printed with its name, up to 3 times
+-- per entry point per bot; the failing call still just stops, as before.
+local OHA_TRAP_COUNT = {}
+local function OHA_Trap(name, fn, fallback)
+	if type(fn) ~= "function" then
+		return fn
+	end
+	return function(...)
+		local res = { pcall(fn, ...) }
+		if res[1] then
+			return unpack(res, 2)
+		end
+		local errorCount = (OHA_TRAP_COUNT[name] or 0) + 1
+		OHA_TRAP_COUNT[name] = errorCount
+		if errorCount <= 3 then
+			local hero = "?"
+			pcall(function()
+				hero = GetBot():GetUnitName()
+			end)
+			pcall(print, string.format("[SHy-ERROR] t=%.1f %s %s: %s", DotaTime(), hero, name, tostring(res[2])))
+		end
+		return fallback
+	end
+end
+GetDesire = OHA_Trap("FARM_GetDesire", GetDesire, 0)
+Think = OHA_Trap("FARM_Run", Think, nil)
+-- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
+do
+	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
+	GetDesire = Perf.Wrap("farm.GetDesire", GetDesire)
+	Think = Perf.Wrap("farm.Think", Think)
+end
+-- Strength push (#12, bots/lib/systems/strength_push.lua): a bot raised by a strength push window keeps farm at or
+-- under 0.70 for the second the mark is fresh, so it walks to the lane instead of the next camp (game 074 45:30-47:00:
+-- four bots farmed camps with Dire's mid high ground open). Log [SHy-FARM] yield-strength-push.
+do
+	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local farmGetDesire = GetDesire
+	GetDesire = function(...)
+		return StrengthPush.FarmCap(bot, farmGetDesire(...))
 	end
 end
