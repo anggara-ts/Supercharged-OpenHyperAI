@@ -1878,6 +1878,31 @@ T.test("Aegis window: the losing-fight exit (maintainer decision 2026-12-13, gam
 	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a losing exit: the group walks home")
 end)
 
+T.test("window end: a same-dead window does not undo a losing-fight walk (#87 item 343, game 327 t=2842)", function()
+	local R = rules()
+	-- Game 327 t=2842: Dire's `advantage-end why=losing-fight dead=2`; t=2843 `advantage-start why=dead2 dead=2` with no
+	-- enemy death in between (Techies died at t=2844). Largo walked why=enemy-half at hp 0.61 with 2 allies within 1200.
+	local s = {
+		windowOn = true,
+		sinceEnd = 1,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 3,
+		alliesAlive = 4,
+		enemiesAlive = 3,
+		losing = true,
+		deathSinceEnd = false,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "no enemy died since the exit: the walk goes on")
+	s.deathSinceEnd = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/window", "an enemy died since (t=2844): the window ends the walk")
+	s.deathSinceEnd, s.losing = false, false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/window", "an ordinary end: a new window ends the walk as before")
+	s.losing, s.deathSinceEnd = true, nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/window", "no death read: as before")
+end)
+
 T.test("window end: the walk home outbids attack mode once attack held the bot (game 132 t=1754-1769)", function()
 	local R = rules()
 	local base = R.WINDOW_END_WITHDRAW_DESIRE

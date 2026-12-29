@@ -10302,10 +10302,16 @@ function Push.WindowEndWithdrawTick(bot)
 	-- A won game whose strength push runs now (Push.StrengthCloseOut, #405 / #87): no walk home (why=strength-go).
 	local closeOut, closeWhy = Push.StrengthCloseOut()
 	local raxRead = Push.WindowEndRaxRead(bot)
+	local windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2
+	-- An enemy hero died since this window end (ReadAdvantage's lastEnemyDeathAt; read at the window end itself, a death
+	-- keeps the window, so only a later one counts).
+	local deathSinceEnd = (adv.lastEnemyDeathAt or -999) > adv.windowEndAt
 	local withdraw, why, fightRefused = PushRules.WindowEndWithdraw({
 		closeOut = closeOut,
 		joiners = joinFresh and join.joiners or nil,
-		windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2,
+		windowOn = windowOn,
+		-- After a losing-fight end, only a window after a new enemy death ends the walk (#87 item 343).
+		deathSinceEnd = deathSinceEnd,
 		sinceEnd = now - adv.windowEndAt,
 		pushedIn = true,
 		enemyHalf = enemyHalf,
@@ -10359,6 +10365,32 @@ function Push.WindowEndWithdrawTick(bot)
 	end
 	Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt, withdraw, why, raxRead)
 	Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, respawnRead)
+	-- A new window kept off a losing-fight walk (#87 item 343). Line (once per window end per bot): [SHy-PUSH]
+	-- window-end-losing-walk window= dead= lastDeath= walk= hp=. lastDeath: seconds since an enemy died (-: none seen).
+	if
+		windowOn
+		and losing
+		and not deathSinceEnd
+		and withdraw
+		and state.loggedLosingWalk ~= adv.windowEndAt
+		and not Fu.IsMeepoClone(bot)
+	then
+		state.loggedLosingWalk = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-losing-walk window=%s dead=%s lastDeath=%s walk=%s hp=%.2f since=%.0f",
+				now,
+				ShortHeroName(bot),
+				tostring(adv.why),
+				tostring(adv.dead or "-"),
+				adv.lastEnemyDeathAt ~= nil and string.format("%.0f", now - adv.lastEnemyDeathAt) or "-",
+				tostring(why),
+				Fu.GetHP(bot),
+				now - adv.windowEndAt
+			)
+		)
+	end
 	-- The walk ended out of danger (#87 D1): kept for this window end, so the walk does not start again at the edge.
 	if not withdraw and why == "safe" and state.safeEnd ~= adv.windowEndAt then
 		state.safeEnd = adv.windowEndAt

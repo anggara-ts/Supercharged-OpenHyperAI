@@ -3008,6 +3008,14 @@ end
 --              half; the stays still answer first, and a hurt bot alone in a won fight still walks (low-alone)
 --   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
 --              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
+--   deathSinceEnd  an enemy hero died since this window end (optional; push.lua advantage.lastEnemyDeathAt; nil: not
+--              read, a window ends the walk as before). After a losing-fight end (s.losing) a new window ends the walk
+--              only when one did (#87 item 343; the losing-fight exit of 2026-12-13, "back off when no enemy team
+--              died"): the Aegis reason stays off after that exit, but a dead2 / dead3 window on the same dead started
+--              again within a second, the exit undone by the read that had just called the fight lost. Logs up to game
+--              327: 18 of the 107 losing-fight ends were followed within 10 s by a window on the same dead count (12 more
+--              on a higher one: the fight was being won). Game 327 t=2842-2843: Dire's `advantage-end why=losing-fight
+--              dead=2` (avgHp 0.50), `advantage-start why=dead2 dead=2` a second later.
 -- Returns withdraw, why, fightRefused: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in /
 -- our-half / allies / finishing / fight-wins / strength-go / outnumber / safe; fightRefused: a won fight was refused its stay
 -- for too few allies near (fightAllies), true only on the answers after that check. Numbers are choices (the
@@ -3083,7 +3091,7 @@ function PushRules.CloseOutHolds(s)
 	return true, many and "towers-down" or "outnumber"
 end
 function PushRules.WindowEndWithdraw(s)
-	if s.windowOn then
+	if s.windowOn and not (s.losing and s.deathSinceEnd == false) then
 		return false, "window"
 	end
 	if s.sinceEnd == nil then
