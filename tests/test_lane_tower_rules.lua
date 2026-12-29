@@ -1002,6 +1002,57 @@ T.test("glyph leave: a deeper fall is renamed, a long fall is not a turn (game 1
 	T.eq(R.GlyphRefallUpdate(nil, "turn", false), "turn", "a new fall")
 end)
 
+T.test("glyph leave: a fall the hold's own walk did not make is named by its mover (game 327, #297 item 28)", function()
+	local R = rules()
+	-- Sniper t=3455-3456 at the Dire bot T3 (6336,3031): the dip repath sent him due south (esc-back-far, goal
+	-- 6330,1493 from 6387,2105), and in the next thinks he moved north toward the tower at about walking pace.
+	local mover, cos, pace = R.GlyphRefallMover({
+		moveX = 0,
+		moveY = 10,
+		goalX = 6330 - 6387,
+		goalY = 1493 - 2105,
+		secs = 1 / 30,
+		speed = 320,
+	})
+	T.eq(mover, "override", "north while the straight move went south: another order stood")
+	T.ok(cos < -0.9, "the heading is almost opposite")
+	T.near(pace, 300, 0.5, "10 in a 30th of a second")
+	-- The hold's own walk toward its goal, a lane chord that runs a little across it, and too little to read.
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = -10, goalX = -57, goalY = -612, secs = 1 / 30, speed = 320 }), nil)
+	T.eq(R.GlyphRefallMover({ moveX = 10, moveY = -1, goalX = 0, goalY = -600, secs = 1 / 30, speed = 320 }), nil)
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = 5, goalX = 0, goalY = -600, secs = 1 / 30, speed = 320 }), nil)
+	-- No straight move went out (an engine path): no heading test, only the pace.
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = 10, secs = 1 / 30, speed = 320 }), nil, "a path may bend: no read")
+	-- 40 in a 30th of a second is 1200 a second: a knock-back, a pull or a jump, whatever the heading.
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = 40, secs = 1 / 30, speed = 320 }), "shove")
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = -40, goalX = 0, goalY = -600, secs = 1 / 30, speed = 320 }), "shove")
+	T.eq(R.GlyphRefallMover(nil), nil, "nothing to read")
+	-- The label: after a turn, "override" names a walk think; a shove counts even in a turn; another act keeps its
+	-- own name.
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "walk", 119, "override"), "override", "Sniper's fall of 119")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 39, "override"), "turn", "the first 39 still a turn")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 39, "shove"), "shove", "a shove is never a turn")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "released", 200, "override"), "released", "the retreat had the bot")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "escape", 200, "override"), "escape", "items and spells ran")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "walk", 200, nil), "walk", "the hold's own walk")
+	-- One fall: a turn that went on, or a walk, takes the mover once it is seen; an override stays.
+	T.eq(R.GlyphRefallUpdate("turn", "override", false), "override", "turn, then another order")
+	T.eq(R.GlyphRefallUpdate("walk", "override", false), "override", "the fall is not the walk's alone")
+	T.eq(R.GlyphRefallUpdate("walk", "shove", false), "shove", "a shove names it too")
+	T.eq(R.GlyphRefallUpdate("override", "walk", false), "override", "an override stays")
+end)
+
+T.test("glyph leave: an escape miss counts only inside the reach (game 327 Largo, #297 item 34)", function()
+	local R = rules()
+	-- Largo t=2144: the dip repath at 987, past the 868 reach, found no lane walk that stays past it and held his
+	-- spot. That is the 12-28 rule, not a miss.
+	T.eq(R.GlyphEscMissCounts(987, 868), false, "past the reach: no miss")
+	T.eq(R.GlyphEscMissCounts(868, 868), true, "at the reach")
+	T.eq(R.GlyphEscMissCounts(500, 868), true, "inside the reach: a miss")
+	T.eq(R.GlyphEscMissCounts(nil, 868), false, "no distance")
+	T.eq(R.GlyphEscMissCounts(10, nil), false, "no reach: 0")
+end)
+
 T.test("glyph leave: straight walk-out goals are farther out and never come closer (game 120 Dire mid T3)", function()
 	local R = rules()
 	-- Tower at 0,0, the bot 846 east of it, our fountain to the south-west; goal radius 1146, short ring 1118.

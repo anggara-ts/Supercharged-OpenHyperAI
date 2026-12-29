@@ -957,6 +957,9 @@ end
 --   fall     how far the bot has fallen from the latch's peak (nil: 0). A turn is a short overshoot: a fall of
 --            GLYPH_REFALL_TURN or more is not a turn any more but the hold's last act (game 120 t=2417-2418: Techies'
 --            "turn" of 36 went on to 311 while the hold's own move walked him down the ramp past the tower).
+--   mover    optional, GlyphRefallMover's answer for a "walk" think: "shove" (faster than the bot walks, even in a
+--            turn) or "override" (moved against the heading of the hold's straight move, after a turn) name what
+--            moved the bot instead of the hold's walk.
 -- Returns one of those words.
 LaneTowerRules.GLYPH_REFALL_LOG = 30
 LaneTowerRules.GLYPH_REFALL_GAP = 0.5
@@ -964,7 +967,7 @@ LaneTowerRules.GLYPH_REFALL_TURN = 100
 -- After the first glyph-leave-refall line of a fall, one more line each time the fall passes another this many units
 -- (game 120: the lines said 36 / 33, the end lines 311 / 178).
 LaneTowerRules.GLYPH_REFALL_STEP = 100
-function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct, fall)
+function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct, fall, mover)
 	if type(skipWhy) == "string" then
 		return skipWhy
 	end
@@ -976,15 +979,70 @@ function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct, fall)
 	if lastAct == "released" then
 		return "released"
 	end
+	local walked = lastAct == nil or lastAct == "walk"
+	if walked and mover == "shove" then
+		return "shove"
+	end
 	if rose ~= true and (type(fall) ~= "number" or fall < LaneTowerRules.GLYPH_REFALL_TURN) then
 		return "turn"
 	end
+	if walked and mover == "override" then
+		return "override"
+	end
 	return type(lastAct) == "string" and lastAct or "walk"
+end
+-- What moved a bot whose hold sent a straight move on its last think (#297 item 28, game 327 t=3455-3456: Sniper's
+-- hold sent him due south, esc-back-far, and he went about 520 north toward the Dire bot T3 in a second or two with
+-- refallWhy=walk; the hold's last act was all the label read). Read from the bot's move since that think:
+--   s.moveX, s.moveY   the bot's move since the hold's last think
+--   s.goalX, s.goalY   from the bot's spot on that think to the goal the hold sent (nil: no straight move went out,
+--                      e.g. a walk by the engine's path, which may bend away from the straight heading)
+--   s.secs             seconds since that think
+--   s.speed            the bot's move speed (GetCurrentMovementSpeed)
+-- Returns "shove" (faster than GLYPH_REFALL_SHOVE_FACTOR times the move speed plus GLYPH_REFALL_SHOVE_SLACK: a
+-- knock-back, a pull, a jump or a blink; the same limits as DiveRules.HoldWalkCloser), "override" (a move of
+-- GLYPH_REFALL_MOVE_MIN or more whose heading is more than 90 degrees off the straight move's: another order stood),
+-- or nil (the hold's walk, or too little to read); and the heading's cosine (nil when not read) and the pace in units
+-- per second for the log. The limits are choices, not game data.
+LaneTowerRules.GLYPH_REFALL_MOVE_MIN = 10
+LaneTowerRules.GLYPH_REFALL_OFF_COS = 0
+LaneTowerRules.GLYPH_REFALL_SHOVE_FACTOR = 1.5
+LaneTowerRules.GLYPH_REFALL_SHOVE_SLACK = 50
+function LaneTowerRules.GlyphRefallMover(s)
+	if type(s) ~= "table" or type(s.moveX) ~= "number" or type(s.moveY) ~= "number" then
+		return nil, nil, 0
+	end
+	local moved = math.sqrt(s.moveX * s.moveX + s.moveY * s.moveY)
+	local secs = math.max(type(s.secs) == "number" and s.secs or 0, 1 / 30)
+	local pace = moved / secs
+	if moved < LaneTowerRules.GLYPH_REFALL_MOVE_MIN then
+		return nil, nil, pace
+	end
+	local speed = type(s.speed) == "number" and s.speed or 0
+	if
+		speed > 0
+		and pace > speed * LaneTowerRules.GLYPH_REFALL_SHOVE_FACTOR + LaneTowerRules.GLYPH_REFALL_SHOVE_SLACK
+	then
+		return "shove", nil, pace
+	end
+	if type(s.goalX) ~= "number" or type(s.goalY) ~= "number" then
+		return nil, nil, pace
+	end
+	local goalLen = math.sqrt(s.goalX * s.goalX + s.goalY * s.goalY)
+	if goalLen < 1 then
+		return nil, nil, pace
+	end
+	local cos = (s.moveX * s.goalX + s.moveY * s.goalY) / (moved * goalLen)
+	if cos < LaneTowerRules.GLYPH_REFALL_OFF_COS then
+		return "override", cos, pace
+	end
+	return nil, cos, pace
 end
 -- The reason a fall keeps while it goes deeper (one fall, one reason, until it is named better). oldWhy: the reason
 -- so far, nowWhy: GlyphRefallWhy on this think, skipped: this think follows a return before the hold's think (a
--- skipWhy, or a gap over GLYPH_REFALL_GAP). A skip names the fall (that return had the bot), and a "turn" that went
--- past GLYPH_REFALL_TURN takes the new reason; otherwise the first reason stays.
+-- skipWhy, or a gap over GLYPH_REFALL_GAP). A skip names the fall (that return had the bot), a "turn" that went
+-- past GLYPH_REFALL_TURN takes the new reason, and a "walk" takes "override" or "shove" (another mover was seen: the
+-- fall is not the hold's own walk alone, which is what #297 item 28 checks); otherwise the first reason stays.
 function LaneTowerRules.GlyphRefallUpdate(oldWhy, nowWhy, skipped)
 	if oldWhy == nil or skipped == true then
 		return nowWhy
@@ -992,7 +1050,16 @@ function LaneTowerRules.GlyphRefallUpdate(oldWhy, nowWhy, skipped)
 	if oldWhy == "turn" and nowWhy ~= "turn" then
 		return nowWhy
 	end
+	if oldWhy == "walk" and (nowWhy == "override" or nowWhy == "shove") then
+		return nowWhy
+	end
 	return oldWhy
+end
+-- An escape re-pick that found nothing counts on escMissed= (glyph-leave-end, #297 Q52) only inside the reach (game
+-- 327 t=2144: Largo's dip repath at 987, past the 868 reach, held his spot and counted a miss; past the reach a
+-- hold is the 12-28 rule, not a miss).
+function LaneTowerRules.GlyphEscMissCounts(dist, reach)
+	return type(dist) == "number" and dist <= (type(reach) == "number" and reach or 0)
 end
 -- Goals for a walk-out that goes straight out from the tower (the ExitDirect move and the away goal), best first
 -- (#297 items 10 and 27, game 120 t=2416-2420 at the Dire mid T3: Techies fell 846 -> 538 and Viper 739 -> 535 while

@@ -15199,7 +15199,8 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 		end
 		GlyphLeave.ResetPick()
 		escGoal = GlyphLeave.Escape(hold, tower, hold.reach, dist, why)
-		if escGoal == nil then
+		-- A miss only inside the reach (game 327 t=2144: Largo's dip repath at 987 counted one past the 868 reach).
+		if escGoal == nil and LaneTowerRules.GlyphEscMissCounts(dist, hold.reach) then
 			hold.escMissed = (hold.escMissed or 0) + 1
 		end
 	end
@@ -15599,6 +15600,10 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 	hold.ranAt = now
 	local skipWhy = hold.skipWhy
 	hold.skipWhy = nil
+	-- The bot's move since the last hold think (#297 item 28, LaneTowerRules.GlyphRefallMover): from that think's
+	-- spot to this one's (hold.lastX / lastY, read on this think for the end line's bx= by=). No new API call.
+	local prevX, prevY = hold.refallX, hold.refallY
+	hold.refallX, hold.refallY = hold.lastX, hold.lastY
 	if hold.latchPeak == nil then
 		if latching then
 			hold.latchPeak = dist
@@ -15632,7 +15637,23 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 	-- A release that starts on this think counts at once (game 258 t=1076: the refall line said released=yes why=turn,
 	-- the last act still being the hold's walk).
 	local lastAct = hold.retreatReleased == true and "released" or hold.lastAct
-	local nowWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, lastAct, fall)
+	-- What moved the bot on a fall after the hold's own walk (game 327 t=3455-3456: Sniper's hold sent him due south
+	-- and he went about 520 north while the label said walk): against the straight move's heading is "override",
+	-- faster than he walks is "shove". The heading test only for a straight move (an engine path may bend away from
+	-- it). Read only while falling: one move-speed read per think.
+	local mover, moveCos, movePace = nil, nil, nil
+	if fall > 0 and lastAct == "walk" and prevX ~= nil and prevY ~= nil and hold.lastX ~= nil and hold.lastY ~= nil then
+		local sent = hold.sentDirect == true and hold.sentGoal or nil
+		mover, moveCos, movePace = LaneTowerRules.GlyphRefallMover({
+			moveX = hold.lastX - prevX,
+			moveY = hold.lastY - prevY,
+			goalX = sent ~= nil and sent.x - prevX or nil,
+			goalY = sent ~= nil and sent.y - prevY or nil,
+			secs = gap,
+			speed = bot:GetCurrentMovementSpeed(),
+		})
+	end
+	local nowWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, lastAct, fall, mover)
 	if fall > 0 and hold.fallFrom ~= hold.latchPeak then
 		hold.fallFrom = hold.latchPeak
 		hold.fallWhy = nowWhy
@@ -15673,7 +15694,7 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 		pcall(
 			print,
 			string.format(
-				"[SHy-AGGRO] t=%.0f %s glyph-leave-refall why=%s fall=%d dist=%d peak=%d reach=%d gap=%.2f hp=%.2f mode=%s released=%s act=%s pick=%s",
+				"[SHy-AGGRO] t=%.0f %s glyph-leave-refall why=%s fall=%d dist=%d peak=%d reach=%d gap=%.2f hp=%.2f mode=%s released=%s act=%s pick=%s mover=%s heading=%s pace=%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				tostring(hold.fallWhy),
@@ -15686,7 +15707,10 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 				StuckModeName(bot:GetActiveMode()),
 				hold.retreatReleased == true and "yes" or "no",
 				okAct and tostring(actionType) or "-",
-				tostring(hold.pick or "-")
+				tostring(hold.pick or "-"),
+				tostring(mover or "-"),
+				moveCos ~= nil and string.format("%.2f", moveCos) or "-",
+				movePace ~= nil and tostring(math.floor(movePace)) or "-"
 			)
 		)
 	end
@@ -16064,6 +16088,8 @@ function Usage.LeaveGlyphedTower()
 					-- there when that walk is passable, else by the engine's path.
 					hold.home = hold.fallback
 					hold.sentGoal = hold.fallbackGoal
+					-- sentDirect: a straight move went out (the refall's heading test, LaneTowerRules.GlyphRefallMover).
+					hold.sentDirect = not hold.fallbackPathed
 					if hold.fallbackPathed then
 						bot:Action_MoveToLocation(hold.fallbackGoal)
 					else
@@ -16072,9 +16098,11 @@ function Usage.LeaveGlyphedTower()
 				elseif direct then
 					hold.home = "away"
 					hold.sentGoal = hold.directGoal
+					hold.sentDirect = true
 					bot:Action_MoveDirectly(hold.directGoal)
 				else
 					hold.sentGoal = hold.goal
+					hold.sentDirect = false
 					bot:Action_MoveToLocation(hold.goal)
 				end
 				-- Standing at the goal, out of the reach: the items and the hero's spells get a look (as on an escape
