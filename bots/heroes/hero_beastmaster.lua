@@ -163,11 +163,11 @@ local raptorReach = GameValues.Get("beastmaster_summon_raptor", "attack_radius")
 -- `local botTarget` of SkillsComplement, so the name here would be an unset global.
 local function LogSummon(which, target)
 	local now = DotaTime()
-	bot._shySummonLogAt = bot._shySummonLogAt or {}
-	if now < (bot._shySummonLogAt[which] or -999) then
+	bot._shySummonLogAtBy = bot._shySummonLogAtBy or {}
+	if now < (bot._shySummonLogAtBy[which] or -999) then
 		return
 	end
-	bot._shySummonLogAt[which] = now + 3
+	bot._shySummonLogAtBy[which] = now + 3
 	print(
 		string.format(
 			"[SHy-BEASTMASTER] t=%.0f beastmaster summon=%s mode=%d target=%s dist=%.0f enemies=%d",
