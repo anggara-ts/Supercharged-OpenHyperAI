@@ -3585,7 +3585,7 @@ function Usage.BlinkSkipCheck(item, rooted)
 	local cooldown = item ~= nil and not item:IsNull() and item:GetCooldownTimeRemaining() or 0
 	local skip, secs = Usage.BlinkRules.SkipWhy({
 		rooted = rooted,
-		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		leashed = Fu.LeashWhy(bot) ~= nil,
 		damagedSecs = Usage.BlinkDamagedSecs(),
 		cooldown = type(cooldown) == "number" and cooldown or 0,
 	})
@@ -3606,7 +3606,7 @@ function Usage.BlinkEscape(castRange)
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local skip, secs = Rules.SkipWhy({
-		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		leashed = Fu.LeashWhy(bot) ~= nil,
 		damagedSecs = Usage.BlinkDamagedSecs(),
 	})
 	if skip ~= nil then
@@ -3754,9 +3754,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 		end
 	end
 	local heroName = bot:GetUnitName()
-	if bot:IsRooted() or bot:HasModifier("modifier_nyx_assassin_vendetta") then
-		if bot:IsRooted() then
-			Usage.BlinkSkipCheck(item, true)
+	-- #348: a leash (Dream Coil, Pounce) blocks Blink like a root: the engine refuses it "while rooted" (live game
+	-- 3f2b3ab), though IsRooted() reads false (Fu.RootedOrLeashedWhy, bots/lib/systems/leash_rules.lua).
+	local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+	if blockedWhy ~= nil or bot:HasModifier("modifier_nyx_assassin_vendetta") then
+		if blockedWhy ~= nil then
+			Usage.BlinkSkipCheck(item, blockedWhy == "rooted")
 		end
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -7703,8 +7706,9 @@ end
 -- The TP rule's first gates (modifiers, rune mode, Roshan / Tormentor nearby), in one function so they are timed
 -- together as tp:gates.
 function Usage.TpGatesClosed()
+	-- #348: the TP Scroll is ROOT_DISABLES (items.txt), so a leash (Dream Coil, Pounce) blocks it too.
 	return botMode == BOT_MODE_RUNE
-		or bot:IsRooted()
+		or Fu.IsRootedOrLeashed(bot)
 		or bot:HasModifier("modifier_item_armlet_unholy_strength")
 		or bot:HasModifier("modifier_kunkka_x_marks_the_spot")
 		or bot:HasModifier("modifier_teleporting")
@@ -13321,6 +13325,26 @@ function Usage.LogModeFlip()
 					RoamStats.FlipNote(bot._roamWhy, bot._roamRaw, bot._roamDes, bot._roamCap, hist[#hist].des)
 			end
 		end
+		-- What retreat still asked for when another mode took over (#165, games 306-318: attack 0.95 <> retreat
+		-- 0.96 / 0.98 was the top flip pair, and 441 of the retreat-hold lines held at 0.91 / 0.93, under Valve's
+		-- attack 0.95). "(retreat-left:d=0.93,hold=0.4)": retreat's final desire this think (mode_retreat_generic.lua
+		-- bot._retreatFinalDesire) and how long its hold (duel_rules.lua RetreatHold) had run; hold=- with none.
+		if last ~= nil and last.mode == BOT_MODE_RETREAT then
+			local retreatFinal = bot._retreatFinalDesire
+			local retreatHeld = bot._retreatHeldDesire
+			hist[#hist].retreatNote = string.format(
+				"(retreat-left:d=%s,hold=%s)",
+				retreatFinal ~= nil
+						and retreatFinal.d ~= nil
+						and now - (retreatFinal.t or -999) <= 1
+						and string.format("%.2f", retreatFinal.d)
+					or "-",
+				retreatHeld ~= nil
+						and retreatHeld.startedAt ~= nil
+						and string.format("%.1f", now - retreatHeld.startedAt)
+					or "-"
+			)
+		end
 	end
 	while #hist > 0 and hist[1].t < now - 20 do
 		table.remove(hist, 1)
@@ -13338,6 +13362,7 @@ function Usage.LogModeFlip()
 		parts[#parts + 1] = string.format("%s:%.2f@%.0f", StuckModeName(entry.mode), entry.des or 0, entry.t)
 			.. (entry.farmWhy and ("(farm-left:" .. tostring(entry.farmWhy) .. ")") or "")
 			.. (entry.roamNote or "")
+			.. (entry.retreatNote or "")
 	end
 	local loc = bot:GetLocation()
 	pcall(
