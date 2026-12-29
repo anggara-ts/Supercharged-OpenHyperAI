@@ -14,9 +14,11 @@
 -- back within BACK_SOON counted), unless we hold the Aegis (then the net worth / kills rule below decides). In the #598
 -- item 300 count 8 of the 21 pushes up against five living were lost (no building, more of ours dead), against a target
 -- under 20%.
--- An advantage window (their dead, our Aegis) never asks this rule, nor does a human's order. why=five-alive.
+-- An advantage window (their dead, our Aegis) never asks this rule, nor does a human's order. why=five-alive. A strength
+-- push past its high-ground go asks the five-alive answer alone (HgMany.FiveAliveRefuses, at=go; headless game 326
+-- t=2400-2423: the go came at alive=5/3, two respawned, and three bots walked up to their bottom T3 at alive=5/5).
 --
--- Line, on a new answer or every 30 s per team, lane and question: [SHy-PUSH] hg-many ok= why= at=start|run|gate lane=
+-- Line, on a new answer or every 30 s per team, lane and question: [SHy-PUSH] hg-many ok= why= at=start|run|go|gate lane=
 -- ours= theirs= t3= towers= nw= kills= need= aegis= late=.
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
@@ -157,12 +159,12 @@ local function log(team, lane, at, s, ok, why, need)
 end
 -- May our team go up their high ground on this lane now? at: "start" (a strength push picks its lane), "run" (one is on
 -- its way up) or "gate" (an ordinary push stands below); late: the late-even push. Returns ok, why.
-function HgMany.Allows(team, lane, at, late)
+local function inputs(team, lane, at, late)
 	local f, note = read(team), notes[team]
 	if note ~= nil and math.abs(DotaTime() - note.at) > NOTE_FRESH then
 		note = nil
 	end
-	local s = {
+	return {
 		theirs = f.theirs,
 		ours = f.ours,
 		t3Up = f.tier3[lane],
@@ -173,9 +175,24 @@ function HgMany.Allows(team, lane, at, late)
 		late = late,
 		running = at == "run",
 	}
+end
+function HgMany.Allows(team, lane, at, late)
+	local s = inputs(team, lane, at, late)
 	local ok, why, need = HgMany.Rule(s)
 	log(team, lane, at, s, ok, why, need)
 	return ok, why
+end
+-- Five of theirs living (BACK_SOON counted) and no Aegis: HgMany.Rule's five-alive answer alone (Q24 of 2026-12-29), for
+-- a strength push already past its high-ground go (strength_push.lua): the net worth / kills answers were settled at the
+-- go and are not asked again. Logged as at=go. Returns refused.
+function HgMany.FiveAliveRefuses(team, lane)
+	local s = inputs(team, lane, "go", false)
+	local ok, why, need = HgMany.Rule(s)
+	if ok or why ~= "five-alive" then
+		return false
+	end
+	log(team, lane, "go", s, ok, why, need)
+	return true
 end
 -- The lanes a strength push may pick: without those whose next building is up the high ground (tier 3 and more, see
 -- StrengthRules.HighGroundTier) while the answer is no. Returns them and how many were left out.

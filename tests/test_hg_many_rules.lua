@@ -141,7 +141,7 @@ T.test("strength push: no start up the high ground against five living, an outer
 	T.eq(S.State().lane, LANE_TOP)
 end)
 
-T.test("strength push: it ends below the high ground when they are back, not after its go", function()
+T.test("strength push: it ends below the high ground when they are back; after its go only on five living", function()
 	local S, bot = strength()
 	for i = 1, 2 do
 		Stub.teams[TEAM_DIRE][i]._alive = false
@@ -162,10 +162,31 @@ T.test("strength push: it ends below the high ground when they are back, not aft
 	end
 	S._Tick(bot)
 	S.NoteHgGo(GetTeam(), S.State().lane, Stub.time)
-	for i = 1, 2 do
-		Stub.teams[TEAM_DIRE][i]._alive = true
-	end
+	Stub.teams[TEAM_DIRE][1]._alive = true
 	Stub.time = 2403
 	S._Tick(bot)
-	T.ok(S.State().active, "already up there: the other end rules decide")
+	T.ok(S.State().active, "past the go, four living: the other end rules decide")
+	-- Q24 (headless game 326 t=2400-2423): the go came at alive=5/3, both dead were back by t=2410 and the strength group
+	-- walked up to their bottom T3 at alive=5/5. Five living past the go ends it too.
+	Stub.teams[TEAM_DIRE][2]._alive = true
+	Stub.time = 2406
+	S._Tick(bot)
+	T.ok(not S.State().active, "past the go, five living again")
+	T.ok(printed("hg-many ok=false why=five-alive at=go"), "the line")
+	T.ok(printed("strength-end why=hg-many"), "the reason")
+end)
+
+T.test("high ground: past the go only the five-alive answer is asked", function()
+	local R = load()
+	local team = GetTeam()
+	tower(TOWER_MID_3)
+	-- Four living, 20% ahead below a standing tier 3: the start would say no (nw), past the go it is not asked.
+	Stub.teams[TEAM_DIRE][1]._alive = false
+	R.Note(team, 12000, 10000, false, 2000)
+	T.eq(R.FiveAliveRefuses(team, LANE_MID), false, "four living: no refusal")
+	Stub.teams[TEAM_DIRE][1]._alive = true
+	Stub.time = 2002
+	T.eq(R.FiveAliveRefuses(team, LANE_MID), true, "five living, no Aegis")
+	R.Note(team, 12000, 10000, true, 2002)
+	T.eq(R.FiveAliveRefuses(team, LANE_MID), false, "five living with the Aegis")
 end)

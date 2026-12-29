@@ -831,6 +831,11 @@ local function TickTeam(bot)
 			if not HgMany.Allows(team, state.lane, "run", state.kind == "late-even") then
 				EndWindow(state, team, now, "hg-many", i)
 			end
+		elseif why == nil and state.highGround and HgMany.FiveAliveRefuses(team, state.lane) then
+			-- Past the go: five of theirs living again (their dead back, no Aegis) ends it too (Q24 of 2026-12-29;
+			-- headless game 326 t=2400-2423: `strength-hg-go` at alive=5/3, then `hg-many why=five-alive` at t=2410 while
+			-- the strength group walked up to their bottom T3). Its bots then meet push.lua's high-ground gate.
+			EndWindow(state, team, now, "hg-many", i)
 		end
 		-- The close-out (StrengthRules.CloseOutRead, #405 / #87) while the window runs, at its end factor (the window's
 		-- own keep-going read; the ults waiver's lead and dead counts are not scaled). StrengthPush.CloseOutGo gives it
