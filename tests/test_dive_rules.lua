@@ -874,3 +874,35 @@ T.test("tower chase: enemy backup near vetoes a kill or a committed kill (live g
 	act, why = R.TowerChaseDecision(situation({ teamDamage = 950, botHealth = 450, backup = 1 }))
 	T.eq(why, "low-hp", "low HP comes first")
 end)
+
+T.test("tower hold top: a latched hold inside the zone outbids attack (#305, game 314, Bloodseeker)", function()
+	local R = rules()
+	-- Radiant's top T1: range 700, zone 900, released at 1050.
+	local zone = 700 + R.HOLD_MARGIN
+	-- t=1255 the re-entry at 847 latched the hold: the top desire, above Valve's attack mode (1.13).
+	local hold = { inside = false, untilTime = 1252 + R.HOLD_SECONDS, why = "backup" }
+	local _, run = holdStep(R, hold, 1255, 847, false)
+	T.eq(run, true, "re-entry: run")
+	T.eq(hold.latched, true, "re-entry latches")
+	local top = R.TowerHoldTop(hold.latched, hold.finish, 847, zone, nil)
+	T.eq(top, true, "latched and inside the zone: top")
+	T.ok(R.HOLD_TOP_DESIRE > 1.13 * 1.1, "top above attack's 1.13, also at the running mode's 1.1x")
+	T.ok(R.HOLD_TOP_DESIRE >= 1.82, "top at or above the highest other mode read in the logs (Valve's roam 1.82)")
+	-- Walking out: kept to zone + release, then the 1.10 hold again (no top / 1.10 flip at the zone's edge).
+	top = R.TowerHoldTop(true, false, 960, zone, top)
+	T.eq(top, true, "between the zone and the release, raised before: kept")
+	top = R.TowerHoldTop(true, false, 1060, zone, top)
+	T.eq(top, false, "past the release: off")
+	T.eq(R.TowerHoldTop(true, false, 960, zone, top), false, "between the zone and the release from outside: off")
+	-- t=1258 attack walked him back to 610: inside the zone again, top again.
+	T.eq(R.TowerHoldTop(true, false, 610, zone, false), true, "back inside: top")
+	-- The team finish (decision D9) and an unlatched hold keep the old desire.
+	T.eq(R.TowerHoldTop(true, true, 610, zone, true), false, "team finish on: no top")
+	T.eq(R.TowerHoldTop(false, false, 610, zone, nil), false, "the stop's own run (not latched): no top")
+	T.eq(R.TowerHoldTop(nil, nil, 610, zone, nil), false, "no latch read: no top")
+	-- The retreat file returns it from tag 250 and prints the change lines.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "RetreatTag(250, DiveRules.HOLD_TOP_DESIRE)", 1, true) ~= nil, "tag 250 returns the top")
+	T.ok(string.find(src, "tower-hold-top on=1 desire=%.2f", 1, true) ~= nil, "raise line")
+	T.ok(string.find(src, "tower-hold-top on=0 why=%s", 1, true) ~= nil, "drop line")
+end)
