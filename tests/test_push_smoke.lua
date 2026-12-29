@@ -895,3 +895,28 @@ T.test("push: the high-ground ready read leaves out a human far from the bots (g
 	IsPlayerBot = isPlayerBot
 	T.ok(ok, tostring(err))
 end)
+
+-- #87 D1 fix after games 328 / 329: the unaccounted count and the enemy edge come from one loop over the last-seen reads.
+T.test("push: Push.WindowEndUnaccounted counts their heroes last seen near the bot (enemy edge)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemyTeam = T.stub.teams[GetOpposingTeam()]
+	local at = Vector(0, 0, 0)
+	for i = 1, 5 do
+		enemyTeam[i]._loc = Vector(6000, 6000, 0)
+		enemyTeam[i]._seenAge = 0
+	end
+	-- Two seen 2 s ago within 2500, one now at 2400, one at 2600 (out), one in the fog for 30 s at the bot.
+	enemyTeam[1]._seenLoc, enemyTeam[1]._seenAge = Vector(1000, 0, 0), 2
+	enemyTeam[2]._seenLoc, enemyTeam[2]._seenAge = Vector(0, 1500, 0), 2
+	enemyTeam[3]._loc = Vector(2400, 0, 0)
+	enemyTeam[4]._loc = Vector(2600, 0, 0)
+	enemyTeam[5]._seenLoc, enemyTeam[5]._seenAge = Vector(100, 0, 0), 30
+	local unaccounted, near = Push.WindowEndUnaccounted(at)
+	T.eq(unaccounted, 1, "the one 30 s in the fog")
+	T.eq(near, 3, "seen within 5 s and within 2500")
+	local count, none = Push.WindowEndUnaccounted()
+	T.eq(count, 1, "no spot: the count alone")
+	T.eq(none, 0, "no spot: no edge read")
+end)

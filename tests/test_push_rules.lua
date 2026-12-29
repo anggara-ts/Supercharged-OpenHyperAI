@@ -2934,9 +2934,17 @@ T.test("window end: a lone bot leaves a T2 and does not push the same tower agai
 	end
 	-- Pushing the same lane is capped, the others are free.
 	local LANE_BOT, LANE_MID = 3, 2
-	T.eq(pair(R.WindowEndPushCap(0.8, false, LANE_BOT, LANE_BOT, false)), "0.25/true", "the same lane: capped")
+	T.eq(
+		pair(R.WindowEndPushCap(0.8, false, LANE_BOT, LANE_BOT, false)),
+		"0/true",
+		"the same lane: no push (games 328 / 329)"
+	)
 	T.eq(pair(R.WindowEndPushCap(0.8, false, LANE_BOT, LANE_MID, false)), "0.8/false", "another lane: free")
-	T.eq(pair(R.WindowEndPushCap(0.2, false, LANE_BOT, LANE_BOT, false)), "0.2/false", "under the cap already")
+	T.eq(
+		pair(R.WindowEndPushCap(0.2, false, LANE_BOT, LANE_BOT, false)),
+		"0/true",
+		"under the walk cap: no push either"
+	)
 	T.eq(pair(R.WindowEndPushCap(0.8, true, nil, LANE_MID, false)), "0.25/true", "walking: every lane, as before")
 	T.eq(pair(R.WindowEndPushCap(0.8, true, nil, LANE_MID, true)), "0.8/false", "a high-ground pull-out")
 	T.eq(pair(R.WindowEndPushCap(0.8, false, nil, LANE_BOT, false)), "0.8/false", "no guard")
@@ -2978,7 +2986,7 @@ T.test("window end: a new window after the respawn flip ends the walk, the guard
 	a, w = R.WindowEndLatch(walk, 2209, false, "window", false, keep)
 	T.eq(tostring(a) .. "/" .. w, "false/window", "the next timer is 20 s: the window ends the walk")
 	T.ok(R.WindowEndNoReturnArms(true, a, w), "the guard arms")
-	T.eq(pair(R.WindowEndPushCap(0.9, a, 3, 3, false)), "0.25/true", "a lone push back onto bot: capped")
+	T.eq(pair(R.WindowEndPushCap(0.9, a, 3, 3, false)), "0/true", "a lone push back onto bot: no push")
 	T.eq(pair(R.WindowEndPushCap(0.9, a, 3, 1, false)), "0.9/false", "top is free")
 	T.eq(
 		pair(R.WindowEndNoReturnLifts({ near = 1, alliesAlive = 4, enemiesAlive = 2, respawnSoon = 1 })),
@@ -2998,4 +3006,51 @@ T.test("window end: the strength floor skips the guarded lane (D1)", function()
 	T.ok(string.find(source, "walk.noReturnLane == lane", 1, true) ~= nil, "the floor reads the guard's lane")
 	local push = T.read("bots/lib/systems/push.lua")
 	T.ok(string.find(push, "PushRules.WindowEndPushCap(", 1, true) ~= nil, "push caps through the rule")
+end)
+
+-- Games 328 / 329 (build a780b37), #87 D1 "out of danger": a safe stop needs no enemy-hero edge at the bot, and the
+-- guarded lane gets no push at all after the walk.
+T.test("window end: safe needs no enemy edge; the guarded lane gets no push (games 328 / 329)", function()
+	local R = rules()
+	T.eq(R.WINDOW_END_EDGE_RADIUS, 2500, "farm's outnumbered read: last seen within 2500")
+	T.eq(R.WINDOW_END_EDGE_ALLIES_RADIUS, 1600, "against ours within 1600")
+	-- Game 328 t=1952-1954, Magnus at the end of a lost fight, off their high ground (anc=6897), no tower near:
+	-- `blink-hold ... allies=2 enemies=4` two seconds later (the line closest to the safe answer).
+	local magnus = { ancientDist = 6897, towerDist = -1, unaccounted = 0, enemiesNear = 4, alliesNear = 2 }
+	T.eq(pair(R.WindowEndSafe(magnus)), "false/enemies", "game 328 t=1952: 4 of theirs on 2 of ours, not safe")
+	magnus.enemiesNear = 2
+	T.eq(pair(R.WindowEndSafe(magnus)), "true/safe", "as many of theirs as ours: safe")
+	-- A lone bot: one of theirs is not an edge (farm's rule, enemies > allies with the bot counted); two are.
+	T.ok(not R.WindowEndEdge(1, 1), "alone against one")
+	T.ok(R.WindowEndEdge(2, 1), "alone against two")
+	T.ok(not R.WindowEndEdge(0, 1), "nobody near")
+	T.ok(not R.WindowEndEdge(nil, 1), "not read: no edge")
+	T.ok(not R.WindowEndEdge(3, nil), "allies not read: no edge")
+	-- The order: the spot and the unaccounted count answer first.
+	T.eq(
+		pair(R.WindowEndSafe({ ancientDist = 3000, towerDist = -1, unaccounted = 0, enemiesNear = 4, alliesNear = 1 })),
+		"false/hg",
+		"on their high ground"
+	)
+	T.eq(
+		pair(R.WindowEndSafe({ ancientDist = 5000, towerDist = -1, unaccounted = 3, enemiesNear = 4, alliesNear = 1 })),
+		"false/unaccounted",
+		"3 unaccounted"
+	)
+	-- Game 328 t=2888-2902, Techies: `window-end-no-return state=capped lane=3 desire=0.55 cap=0.25`, then the
+	-- high-ground cap's `lock-capped lane=3 desire=0.15`, and PushThink still stepped on lane 3 alone (dead at t=2902).
+	local LANE_BOT, LANE_MID = 3, 2
+	T.eq(R.WINDOW_END_NO_RETURN_DESIRE, 0, "no desire on the guarded lane")
+	T.eq(pair(R.WindowEndPushCap(0.55, false, LANE_BOT, LANE_BOT, false)), "0/true", "t=2888: 0.55 on bot")
+	T.eq(pair(R.WindowEndPushCap(0.15, false, LANE_BOT, LANE_BOT, false)), "0/true", "t=2895: 0.15 on bot")
+	T.eq(pair(R.WindowEndPushCap(0.7, true, LANE_BOT, LANE_BOT, false)), "0/true", "a walk running again: still none")
+	T.eq(pair(R.WindowEndPushCap(0.78, false, LANE_BOT, LANE_MID, false)), "0.78/false", "mid stays free")
+	T.eq(pair(R.WindowEndPushCap(0, false, LANE_BOT, LANE_BOT, false)), "0/false", "nothing to cap")
+	-- Push reads the edge with the unaccounted count and drops a kept safe answer on it.
+	local push = T.read("bots/lib/systems/push.lua")
+	T.ok(string.find(push, "Push.WindowEndUnaccounted(loc)", 1, true) ~= nil, "one last-seen loop for both reads")
+	T.ok(string.find(push, "window-end-edge-wait why=enemies", 1, true) ~= nil, "the refusal has a line")
+	-- Farm names the general withdraw that walks a bot home after a safe stop.
+	local farm = T.read("bots/mode_farm_generic.lua")
+	T.ok(string.find(farm, "after-safe-withdraw why=", 1, true) ~= nil, "farm's after-safe line")
 end)

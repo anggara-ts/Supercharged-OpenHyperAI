@@ -7556,14 +7556,15 @@ function Push.GetPushDesire(bot, lane)
 	if desire >= 0.5 and Push.AdvantageActive() then
 		bot._windowPushAt = DotaTime()
 	end
-	-- After the walk, the no-return guard keeps a push back onto the same lane under the cap too (#87 D1,
-	-- PushRules.WindowEndPushCap); the other lanes are free.
+	-- After the walk, the no-return guard gives a push back onto the same lane no desire (#87 D1,
+	-- PushRules.WindowEndPushCap, WINDOW_END_NO_RETURN_DESIRE: a capped 0.25 push was still the bot's mode after the
+	-- walk ended, games 328 / 329); the other lanes are free.
 	local walkTick = Push.WindowEndWithdrawTick(bot)
 	local uncapped, capped = desire, false
 	desire, capped =
 		PushRules.WindowEndPushCap(desire, walkTick.active, walkTick.noReturnLane, lane, bot._hgPullOut ~= nil)
 	if capped and not walkTick.active then
-		Push.LogNoReturnCapped(bot, walkTick, lane, uncapped)
+		Push.LogNoReturnCapped(bot, walkTick, lane, uncapped, desire)
 	end
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
@@ -10014,21 +10015,36 @@ function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
 end
 -- Their living heroes not seen anywhere in the last PushRules.WINDOW_END_UNACCOUNTED_SECONDS (#87 D1,
 -- PushRules.WindowEndUnaccounted): five last-seen reads, at most once a second per bot (Push.WindowEndWithdrawTick).
-function Push.WindowEndUnaccounted()
+-- loc (optional): the bot's spot; the second answer then counts those of them seen within
+-- PushRules.WINDOW_END_UNACCOUNTED_SECONDS and last seen within PushRules.WINDOW_END_EDGE_RADIUS of it (the enemy edge,
+-- PushRules.WindowEndEdge; the same reads, Fu.GetLastSeenEnemiesNearLoc's rule).
+function Push.WindowEndUnaccounted(loc)
 	local sinceSeen = {}
+	local near = 0
 	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
 		if IsHeroAlive(pid) then
 			local info = GetHeroLastSeenInfo(pid)
 			local seen = info ~= nil and info[1] or nil
 			sinceSeen[#sinceSeen + 1] = seen ~= nil and seen.time_since_seen or false
+			if
+				loc ~= nil
+				and seen ~= nil
+				and seen.location ~= nil
+				and type(seen.time_since_seen) == "number"
+				and seen.time_since_seen < PushRules.WINDOW_END_UNACCOUNTED_SECONDS
+				and Fu.GetLocationToLocationDistance(loc, seen.location) <= PushRules.WINDOW_END_EDGE_RADIUS
+			then
+				near = near + 1
+			end
 		end
 	end
-	return PushRules.WindowEndUnaccounted(sinceSeen)
+	return PushRules.WindowEndUnaccounted(sinceSeen), near
 end
--- The walk ended out of danger (#87 D1 of 2026-12-30). Line (once per window end per bot): [SHy-PUSH] window-end-safe
--- dist= reach= margin= hg= anc= unaccounted= walk= walked= since= end= alive=. dist: to the nearest enemy tower within
--- 1600 (-1: none; one tower read, on this line only); hg: 1 on their high ground (never, on this line); walk: the
--- walk's why (- when no walk ran: out of danger at the end already); walked: seconds it ran.
+-- The walk ended out of danger (#87 D1 of 2026-12-30). Line (once per window end per bot, again after an enemy-edge
+-- drop): [SHy-PUSH] window-end-safe dist= reach= margin= hg= anc= unaccounted= walk= walked= since= end= alive= enemies=
+-- allies=. dist: to the nearest enemy tower within 1600 (-1: none; one tower read, on this line only); hg: 1 on their
+-- high ground (never, on this line); walk: the walk's why (- when no walk ran: out of danger at the end already);
+-- walked: seconds it ran; enemies / allies: the enemy-edge read (PushRules.WindowEndEdge; -1: not read).
 function Push.LogWindowEndSafe(bot, state, adv, now, prev, changedAt, towerDist, ancientDist)
 	if Fu.IsMeepoClone(bot) then
 		return
@@ -10042,7 +10058,7 @@ function Push.LogWindowEndSafe(bot, state, adv, now, prev, changedAt, towerDist,
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s window-end-safe dist=%d reach=%d margin=%d hg=%d anc=%d unaccounted=%d walk=%s walked=%.1f since=%.0f end=%s alive=%d/%d",
+			"[SHy-PUSH] t=%.0f %s window-end-safe dist=%d reach=%d margin=%d hg=%d anc=%d unaccounted=%d walk=%s walked=%.1f since=%.0f end=%s alive=%d/%d enemies=%d allies=%d",
 			now,
 			ShortHeroName(bot),
 			math.floor(dist or -1),
@@ -10056,7 +10072,9 @@ function Push.LogWindowEndSafe(bot, state, adv, now, prev, changedAt, towerDist,
 			now - adv.windowEndAt,
 			tostring(adv.windowEndWhy or "-"),
 			Utils.GetNumOfAliveHeroes(false),
-			Utils.GetNumOfAliveHeroes(true)
+			Utils.GetNumOfAliveHeroes(true),
+			state.edgeEnemies or -1,
+			state.edgeAllies or -1
 		)
 	)
 end
@@ -10121,11 +10139,13 @@ function Push.WindowEndNoReturnTick(bot, state, adv, now, prev, withdraw, why, r
 	end
 end
 -- The guard capped a push back onto its lane (Push.GetPushDesire). Line (once per window end per bot): [SHy-PUSH]
--- window-end-no-return state=capped by= lane= desire= cap= held= since=. desire: the push before the cap; held: seconds
--- since the guard armed.
-function Push.LogNoReturnCapped(bot, state, lane, desire)
+-- window-end-no-return state=capped by= lane= desire= cap= held= since= set=. desire: the push before the cap; cap: the
+-- walk's cap (the line's first form); held: seconds since the guard armed; set: the desire the guard gives that lane
+-- (PushRules.WINDOW_END_NO_RETURN_DESIRE, games 328 / 329 fix). Printed for a push above the walk's cap, as before; a
+-- lower one (a high-ground cap of 0.15, say) is set to it too, without a line.
+function Push.LogNoReturnCapped(bot, state, lane, desire, set)
 	local guard = state.noReturn
-	if guard == nil or guard.loggedCap or Fu.IsMeepoClone(bot) then
+	if guard == nil or guard.loggedCap or Fu.IsMeepoClone(bot) or desire <= PushRules.WINDOW_END_PUSH_CAP then
 		return
 	end
 	guard.loggedCap = true
@@ -10133,7 +10153,7 @@ function Push.LogNoReturnCapped(bot, state, lane, desire)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s window-end-no-return state=capped by=%s lane=%s desire=%.2f cap=%.2f held=%.1f since=%.0f",
+			"[SHy-PUSH] t=%.0f %s window-end-no-return state=capped by=%s lane=%s desire=%.2f cap=%.2f held=%.1f since=%.0f set=%.2f",
 			now,
 			ShortHeroName(bot),
 			tostring(guard.by),
@@ -10141,7 +10161,8 @@ function Push.LogNoReturnCapped(bot, state, lane, desire)
 			desire,
 			PushRules.WINDOW_END_PUSH_CAP,
 			now - (guard.at or now),
-			now - (guard.endAt or now)
+			now - (guard.endAt or now),
+			set or 0
 		)
 	)
 end
@@ -10264,21 +10285,39 @@ function Push.WindowEndWithdrawTick(bot)
 	-- WINDOW_END_TOWER_RANGE (the towers read above), with fewer than 3 of theirs unaccounted for. Kept for this window
 	-- end once the walk ended on it. The unaccounted count (five last-seen reads) only on a tick whose spot is safe in
 	-- their half, at most once a second per bot.
+	-- The enemy edge (PushRules.WindowEndEdge, #87 D1 fix after games 328 / 329): their heroes last seen near the bot
+	-- against ours, read with the unaccounted count (the same five last-seen reads, plus our five heroes' distances),
+	-- also while a safe answer is kept: it is dropped when the edge turns (enemies came to the bot) and the walk goes on
+	-- (window-end-edge-wait latched=1). The kept spot (tower, high ground) is not read again, as before.
 	local safe = state.safeEnd == adv.windowEndAt
 	local safeWhy = safe and "safe" or nil
-	if not safe and enemyHalf then
-		local spot, spotWhy = PushRules.WindowEndSafeSpot(ancientDist, towerDist)
-		safeWhy = spotWhy
+	local edgeDropped = false
+	if enemyHalf then
+		local spot = safe
+		if not safe then
+			spot, safeWhy = PushRules.WindowEndSafeSpot(ancientDist, towerDist)
+		end
 		if spot then
 			if state.unaccountedEnd ~= adv.windowEndAt or now - (state.unaccountedAt or -999) >= 1 then
-				state.unaccounted = Push.WindowEndUnaccounted()
+				local loc = bot:GetLocation()
+				state.unaccounted, state.edgeEnemies = Push.WindowEndUnaccounted(loc)
+				state.edgeAllies = #(Fu.GetAlliesNearLoc(loc, PushRules.WINDOW_END_EDGE_ALLIES_RADIUS) or {})
 				state.unaccountedAt, state.unaccountedEnd = now, adv.windowEndAt
 			end
-			safe, safeWhy = PushRules.WindowEndSafe({
-				ancientDist = ancientDist,
-				towerDist = towerDist,
-				unaccounted = state.unaccounted,
-			})
+			if safe then
+				if PushRules.WindowEndEdge(state.edgeEnemies, state.edgeAllies) then
+					safe, safeWhy, edgeDropped = false, "enemies", true
+					state.safeEnd, state.edgeDropEnd = nil, adv.windowEndAt
+				end
+			else
+				safe, safeWhy = PushRules.WindowEndSafe({
+					ancientDist = ancientDist,
+					towerDist = towerDist,
+					unaccounted = state.unaccounted,
+					enemiesNear = state.edgeEnemies,
+					alliesNear = state.edgeAllies,
+				})
+			end
 		end
 	end
 	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): their barracks down, and the bot in their
@@ -10419,6 +10458,43 @@ function Push.WindowEndWithdrawTick(bot)
 				tostring(adv.windowEndWhy or "-")
 			)
 		)
+	end
+	-- Not safe for the enemy edge (PushRules.WindowEndEdge): a safe spot refused (latched=0), or a kept safe answer
+	-- dropped as enemies came to the bot (latched=1). Line (once per window end per bot and kind): [SHy-PUSH]
+	-- window-end-edge-wait why=enemies latched= enemies= allies= radius= alliesRadius= walk= dist= anc= hp= since= end=
+	-- alive=. enemies: theirs last seen within radius in the last 5 s; allies: ours within alliesRadius, the bot counted.
+	-- After a drop the refusals that follow are not printed again (latched=0 only for a first answer refused).
+	if
+		withdraw
+		and safeWhy == "enemies"
+		and (edgeDropped or state.edgeDropEnd ~= adv.windowEndAt)
+		and not Fu.IsMeepoClone(bot)
+	then
+		local key = tostring(adv.windowEndAt) .. (edgeDropped and ":1" or ":0")
+		if state.loggedEdgeWait ~= key then
+			state.loggedEdgeWait = key
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s window-end-edge-wait why=enemies latched=%d enemies=%d allies=%d radius=%d alliesRadius=%d walk=%s dist=%d anc=%d hp=%.2f since=%.0f end=%s alive=%d/%d",
+					now,
+					ShortHeroName(bot),
+					edgeDropped and 1 or 0,
+					state.edgeEnemies or -1,
+					state.edgeAllies or -1,
+					PushRules.WINDOW_END_EDGE_RADIUS,
+					PushRules.WINDOW_END_EDGE_ALLIES_RADIUS,
+					tostring(why),
+					math.floor(towerDist),
+					math.floor(ancientDist),
+					Fu.GetHP(bot),
+					now - adv.windowEndAt,
+					tostring(adv.windowEndWhy or "-"),
+					alliesAlive,
+					enemiesAlive
+				)
+			)
+		end
 	end
 	-- The no-return guard (#87 D1, PushRules.WindowEndNoReturnArms / WindowEndNoReturnLifts): after the walk ends on
 	-- safe, our half or a new window, a push back onto the same lane stays under the cap until a group read allows it.

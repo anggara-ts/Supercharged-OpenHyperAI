@@ -839,6 +839,49 @@ function FarmMode.LogWindowEndWalkStop(windowEnd)
 		)
 	)
 end
+-- #87 item 342 diagnostic (headless games 328 / 329, build a780b37): after `window-end-walk-stop why=safe` bots still
+-- walked to our half (329 t=3558-3574: Dazzle, Earthshaker, Beastmaster `[SHy-HOMEWALK] mode=farm/0.55` at about
+-- 810,800; Techies `camp-kept drop=withdraw` at t=3469, 6 s after his safe stop at t=3463). The safe stop clears the
+-- window-end walk; what walks them on is the older general own-half withdraw below (game 131 / 132: behind on a lane
+-- within 2500, fewer of ours alive, or last-seen enemies within 2500 outnumbering ours within 1600), whose
+-- enemy-half-withdraw line is muted. This line names which reason took the bot, once per safe stop per bot, when that
+-- withdraw starts a walk within WINDOW_END_WITHDRAW_SECONDS of the stop: [SHy-FARM] after-safe-withdraw why= since=
+-- lane= enemies= allies= alive= at= to= (lane: the behind lane, - for the others; enemies / allies: the outnumbered
+-- read, -1 for the others).
+function FarmMode.LogAfterSafeWithdraw(why, to)
+	local stop = bot._farmSafeStop
+	if stop == nil or stop.logged or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local since = DotaTime() - stop.at
+	if since > PushRules.WINDOW_END_WITHDRAW_SECONDS then
+		bot._farmSafeStop = nil
+		return
+	end
+	stop.logged = true
+	local read = bot._farmWithdrawRead or {}
+	local loc = bot:GetLocation()
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s after-safe-withdraw why=%s since=%.1f lane=%s enemies=%d allies=%d alive=%d/%d at=%.0f,%.0f to=%.0f,%.0f",
+			DotaTime(),
+			ShortName(bot),
+			tostring(why),
+			since,
+			tostring(read.lane or "-"),
+			read.enemies or -1,
+			read.allies or -1,
+			Fu.GetNumOfAliveHeroes(false),
+			Fu.GetNumOfAliveHeroes(true),
+			loc.x,
+			loc.y,
+			to ~= nil and to.x or 0,
+			to ~= nil and to.y or 0
+		)
+	)
+end
 local function EnemyHalfWithdrawWhy()
 	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
 	-- (push.lua Push.WindowEndWithdrawTick, #12 game 131 fix): before the laning / 10-minute gates and the camp skip.
@@ -855,8 +898,14 @@ local function EnemyHalfWithdrawWhy()
 		if bot._farmWithdrawWhy == "window-end" and FarmRules.WindowEndWalkStops(windowEnd.why) then
 			FarmMode.LogWindowEndWalkStop(windowEnd)
 			bot._farmWithdrawTo, bot._farmWithdrawWhy = nil, nil
+			-- For FarmMode.LogAfterSafeWithdraw (#87 item 342 diagnostic).
+			if windowEnd.why == "safe" then
+				bot._farmSafeStop = { at = DotaTime(), endAt = windowEnd.endAt }
+			end
 		end
 	end
+	-- The general withdraw's reads, for FarmMode.LogAfterSafeWithdraw (set below on the branch that answers).
+	bot._farmWithdrawRead = nil
 	if Fu.IsInLaningPhase() or DotaTime() < 10 * 60 or not Fu.IsInEnemyArea(bot) then
 		return nil
 	end
@@ -866,10 +915,14 @@ local function EnemyHalfWithdrawWhy()
 		return nil
 	end
 	local why = nil
-	if BehindLaneNear(2500) ~= nil then
+	local behindLane = BehindLaneNear(2500)
+	if behindLane ~= nil then
 		why = "behind"
 	elseif aliveEnemies > aliveAllies then
 		why = "fewer-alive"
+	end
+	if why ~= nil then
+		bot._farmWithdrawRead = { lane = behindLane }
 	end
 	if why ~= nil then
 		-- Not while farming toward (within 3000) a camp the farm rules allow in this state: one of ours, or an
@@ -900,6 +953,7 @@ local function EnemyHalfWithdrawWhy()
 	local enemiesNear = #Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2500)
 	local alliesNear = #Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)
 	if enemiesNear > alliesNear then
+		bot._farmWithdrawRead = { enemies = enemiesNear, allies = alliesNear }
 		-- Not for a bot pushing within 3000 of their Ancient (#12, game 068 50:33-51:01: four Dire at Radiant's open
 		-- Ancient were walked home at 0.5 because the five Radiant last seen at their fountain counted as near).
 		-- Push and retreat keep their own enemy checks there.
@@ -2083,6 +2137,10 @@ function GetDesireHelper()
 			bot._farmWithdrawTo = goal ~= nil and goal.loc
 				or (withdrawWhy == "window-end" and FarmMode.WindowEndHome() or NearestOwnTower())
 			bot._farmWithdrawStart = DotaTime()
+			-- A general withdraw that walks the bot home after a safe stop (#87 item 342 diagnostic).
+			if withdrawWhy ~= "window-end" and withdrawWhy ~= "finish" then
+				FarmMode.LogAfterSafeWithdraw(withdrawWhy, bot._farmWithdrawTo)
+			end
 		elseif withdrawWhy == "window-end" and GetUnitToLocationDistance(bot, bot._farmWithdrawTo) <= 600 then
 			-- At the goal while push still calls for the walk (an enemy tower near): on to our home tower (the push
 			-- lane's, FarmMode.WindowEndHome), so the walk never holds the bot at their tower.

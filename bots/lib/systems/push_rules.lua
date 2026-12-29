@@ -3312,6 +3312,25 @@ end
 -- no-read.
 PushRules.WINDOW_END_UNACCOUNTED_MIN = 3
 PushRules.WINDOW_END_UNACCOUNTED_SECONDS = 5
+-- Out of danger also needs no enemy-hero edge at the bot (#87 D1 of 2026-12-30, "out of danger"; headless games 328 /
+-- 329, build a780b37: `window-end-safe walk=- walked=0.0` with the fight on the bot, 328 t=1952 Magnus at the end of a
+-- lost fight, `enemies1200=9` 3 s later, dead at t=1961; 329 t=3405 Largo alone at alive=3/5, dead at t=3413). The read
+-- is farm's own one for its enemy-half withdraw (mode_farm_generic.lua EnemyHalfWithdrawWhy, why=outnumbered): their
+-- heroes last seen within WINDOW_END_EDGE_RADIUS of the bot in the last WINDOW_END_UNACCOUNTED_SECONDS (Fu.
+-- GetLastSeenEnemiesNearLoc's 5 s) against our heroes within WINDOW_END_EDGE_ALLIES_RADIUS, the bot counted. More of
+-- theirs than ours there: not safe (why=enemies). The same read, so a safe stop is never one farm walks home at once as
+-- outnumbered. Choices of that code, not game data.
+PushRules.WINDOW_END_EDGE_RADIUS = 2500
+PushRules.WINDOW_END_EDGE_ALLIES_RADIUS = 1600
+-- enemiesNear, alliesNear (the bot counted; nil: not read). Returns edge (true: more of theirs, not safe).
+function PushRules.WindowEndEdge(enemiesNear, alliesNear)
+	if type(enemiesNear) ~= "number" or type(alliesNear) ~= "number" then
+		return false
+	end
+	return enemiesNear > math.max(1, alliesNear)
+end
+-- s: ancientDist, towerDist, unaccounted, enemiesNear, alliesNear (PushRules.WindowEndEdge; nil: not read, no edge).
+-- Returns safe, why: safe / hg / tower / unaccounted / enemies / no-read.
 function PushRules.WindowEndSafe(s)
 	local spot, why = PushRules.WindowEndSafeSpot(s.ancientDist, s.towerDist)
 	if not spot then
@@ -3322,6 +3341,9 @@ function PushRules.WindowEndSafe(s)
 	end
 	if s.unaccounted >= PushRules.WINDOW_END_UNACCOUNTED_MIN then
 		return false, "unaccounted"
+	end
+	if PushRules.WindowEndEdge(s.enemiesNear, s.alliesNear) then
+		return false, "enemies"
 	end
 	return true, "safe"
 end
@@ -3380,13 +3402,27 @@ function PushRules.WindowEndNoReturnLifts(s)
 	return false, nil
 end
 -- The push desire under the walk home and the guard (push.lua Push.GetPushDesire): at most WINDOW_END_PUSH_CAP while
--- the walk runs (every lane, as before) or on the guarded lane (noReturnLane); the other lanes are free. Not during a
--- high-ground pull-out (it walks home on its own). Returns desire, capped.
+-- the walk runs (every lane, as before; farm's walk at 0.7 outranks it), and WINDOW_END_NO_RETURN_DESIRE on the guarded
+-- lane (noReturnLane), walk or not; the other lanes are free. Not during a high-ground pull-out (it walks home on its
+-- own). Returns desire, capped.
+-- WINDOW_END_NO_RETURN_DESIRE (#87 D1 of 2026-12-30, "a lone bot leaves at once"): after the walk ends nothing else
+-- outranks a push of 0.25, so the capped push stayed the bot's mode and walked it back onto the same lane. Headless game
+-- 328 t=2888-2902 (build a780b37): Techies' `window-end-no-return state=capped lane=3 desire=0.55 cap=0.25`, then
+-- `lock-capped lane=3 desire=0.15` and `step=fallback-attack-move lane=3` (PushThink on lane 3 with allies=0); dead at
+-- t=2902 alone against 4. Wisp and Magnus: `[SHy-STUCK] mode=push_tower_bot/0.28` and `/0.17` in that time. So the
+-- guarded lane gets no push desire at all until the guard lifts.
+PushRules.WINDOW_END_NO_RETURN_DESIRE = 0
 function PushRules.WindowEndPushCap(desire, walking, noReturnLane, lane, pullOut)
-	if pullOut or desire <= PushRules.WINDOW_END_PUSH_CAP then
+	if pullOut then
 		return desire, false
 	end
-	if walking or (noReturnLane ~= nil and noReturnLane == lane) then
+	if noReturnLane ~= nil and noReturnLane == lane then
+		if desire > PushRules.WINDOW_END_NO_RETURN_DESIRE then
+			return PushRules.WINDOW_END_NO_RETURN_DESIRE, true
+		end
+		return desire, false
+	end
+	if walking and desire > PushRules.WINDOW_END_PUSH_CAP then
 		return PushRules.WINDOW_END_PUSH_CAP, true
 	end
 	return desire, false
