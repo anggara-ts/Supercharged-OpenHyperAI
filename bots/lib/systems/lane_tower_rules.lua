@@ -1100,6 +1100,184 @@ function LaneTowerRules.GlyphPathFell(track, dist)
 	end
 	return why
 end
+-- The way out of a Glyphed tower's reach that never holds the spot there (#297 item 31; maintainer 2026-12-29 on the
+-- hold: "not necessarily, please check the case on enemy T2 where the bots move away from the tower towards their
+-- fountain make them stuck to lane side or trees, and stuck while under tower attack range"). Games 300-322 at an enemy
+-- T2: 104 walk-outs, 17 died (9 inside the reach) and 8 stalled inside the reach (under GLYPH_STALL_GAIN in a second),
+-- on engine paths and straight moves alike (game 301 t=1658: Io at the Dire top T2, moved=5; game 322 t=2156-2161:
+-- Invoker's engine path led back in). Candidates, best first, as offsets from the tower. Each one ends farther out,
+-- its straight walk never comes closer to the tower (GlyphNeverCloser) and it does not end nearer the enemy fountain
+-- (GlyphFountainOk: the maintainer's 2026-12-12 rule, unchanged):
+--   "lane"              the given lane points toward our side (`lanes`, the long ones)
+--   "away", "turn+N"/"turn-N"  headings from the bot: straight away from the tower, then turned N degrees
+--                       (GLYPH_ESCAPE_TURNS, up to 90: a heading at 90 degrees runs along the reach's edge and still
+--                       never comes closer), toward our fountain's side first. Each ends where it crosses `radius`
+--                       (at least EXIT_STEP from the bot). GlyphRingGoals cannot turn this far: its goals lie on the
+--                       ring round the tower, and from 600 out a goal 1118 out turns at most about 57 degrees.
+--   "lane-short"        the given short lane steps toward our side (`shorts`, 200-300 ahead)
+-- At a T2 with the bot between the tower and the enemy fountain, a 90-degree heading is the only one that keeps both
+-- rules, and it always does: sideways, both distances grow.
+--   (ax, ay)   tower -> bot
+--   (hx, hy)   tower -> our fountain (which way to turn first; nil: the positive side)
+--   (ex, ey)   tower -> the enemy fountain (nil: no fountain rule)
+-- Returns a list of { x =, y =, kind = }.
+LaneTowerRules.GLYPH_ESCAPE_TURNS = { 25, 50, 70, 90 }
+function LaneTowerRules.GlyphNeverCloser(ax, ay, gx, gy)
+	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
+	-- (g - a) . a >= 0: the distance from the tower along the walk never falls (1 of slack for the 90-degree heading).
+	return (gx - ax) * ax + (gy - ay) * ay >= -1
+end
+function LaneTowerRules.GlyphEscapeCandidates(ax, ay, lanes, shorts, hx, hy, ex, ey, radius)
+	local out = {}
+	ax, ay = ax or 0, ay or 0
+	local dist = math.sqrt(ax * ax + ay * ay)
+	if dist < 1e-6 or type(radius) ~= "number" then
+		return out
+	end
+	local function keep(gx, gy, kind)
+		if (gx - ax) ^ 2 + (gy - ay) ^ 2 < 1 then
+			return
+		end
+		if
+			LaneTowerRules.GlyphNeverCloser(ax, ay, gx, gy)
+			and LaneTowerRules.GlyphFountainOk(ax, ay, gx, gy, ex, ey)
+		then
+			out[#out + 1] = { x = gx, y = gy, kind = kind }
+		end
+	end
+	local function points(list, kind)
+		for _, point in ipairs(list or {}) do
+			if type(point) == "table" and type(point.x) == "number" and type(point.y) == "number" then
+				keep(point.x, point.y, kind)
+			end
+		end
+	end
+	points(lanes, "lane")
+	local ux, uy = ax / dist, ay / dist
+	local side = 1
+	if type(hx) == "number" and type(hy) == "number" and ux * hy - uy * hx < 0 then
+		side = -1
+	end
+	local function heading(degrees, kind)
+		local angle = math.rad(degrees)
+		local c, s = math.cos(angle), math.sin(angle)
+		local vx, vy = ux * c - uy * s, ux * s + uy * c
+		-- The far crossing of |a + len v| = radius.
+		local along = ax * vx + ay * vy
+		local disc = along * along - (dist * dist - radius * radius)
+		local len = LaneTowerRules.EXIT_STEP
+		if disc >= 0 then
+			len = math.max(len, -along + math.sqrt(disc))
+		end
+		keep(ax + vx * len, ay + vy * len, kind)
+	end
+	heading(0, "away")
+	for _, degrees in ipairs(LaneTowerRules.GLYPH_ESCAPE_TURNS) do
+		for _, sign in ipairs({ side, -side }) do
+			heading(degrees * sign, string.format("turn%s%d", sign > 0 and "+" or "-", degrees))
+		end
+	end
+	points(shorts, "lane-short")
+	return out
+end
+-- A tree on the straight walk from (x1, y1) to (x2, y2) (#297 item 31: "stuck to lane side or trees"; the passable check
+-- samples every 50 and a comment on it says it can miss a tree line). A tree counts when it is ahead of the start and
+-- within GLYPH_TREE_CLEAR of the line, except in the first GLYPH_TREE_CLEAR of the walk, where only a tree within
+-- GLYPH_TREE_BODY of the line counts (a tree beside the bot's own spot does not block a walk past it). trees: a list of
+-- { x =, y = } world points. Returns true and the tree's distance from the line, or false. Tuning values (unverified
+-- in game).
+LaneTowerRules.GLYPH_TREE_CLEAR = 100
+LaneTowerRules.GLYPH_TREE_BODY = 50
+function LaneTowerRules.GlyphTreeOnWalk(x1, y1, x2, y2, trees)
+	local dx, dy = x2 - x1, y2 - y1
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1e-6 or type(trees) ~= "table" then
+		return false
+	end
+	local ux, uy = dx / len, dy / len
+	for _, tree in ipairs(trees) do
+		if type(tree) == "table" and type(tree.x) == "number" and type(tree.y) == "number" then
+			local tx, ty = tree.x - x1, tree.y - y1
+			local along = tx * ux + ty * uy
+			if along > 0 and along <= len then
+				local off = math.abs(tx * uy - ty * ux)
+				if
+					off < LaneTowerRules.GLYPH_TREE_BODY
+					or (off < LaneTowerRules.GLYPH_TREE_CLEAR and along >= LaneTowerRules.GLYPH_TREE_CLEAR)
+				then
+					return true, off
+				end
+			end
+		end
+	end
+	return false
+end
+-- The unit heading of the straight walk from (ax, ay) to (gx, gy), or nil when they are (almost) the same point.
+function LaneTowerRules.GlyphEscapeHeading(ax, ay, gx, gy)
+	local dx, dy = (gx or 0) - (ax or 0), (gy or 0) - (ay or 0)
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1 then
+		return nil
+	end
+	return dx / len, dy / len
+end
+-- A walk that stalled is not taken again (#297 item 31: "switch to a different candidate, never the same one again").
+-- tried: a list of { x =, y =, dx =, dy = } (where the bot stood, as an offset from the tower, when that walk stalled,
+-- and the walk's unit heading). A candidate is that walk again when the bot is within GLYPH_ESCAPE_SAME_NEAR of the
+-- spot and the heading to the candidate is within GLYPH_ESCAPE_SAME_DEG of it.
+LaneTowerRules.GLYPH_ESCAPE_SAME_DEG = 20
+LaneTowerRules.GLYPH_ESCAPE_SAME_NEAR = 200
+function LaneTowerRules.GlyphEscapeTried(tried, ax, ay, gx, gy)
+	local hx, hy = LaneTowerRules.GlyphEscapeHeading(ax, ay, gx, gy)
+	if hx == nil or type(tried) ~= "table" then
+		return false
+	end
+	local minCos = math.cos(math.rad(LaneTowerRules.GLYPH_ESCAPE_SAME_DEG))
+	local near = LaneTowerRules.GLYPH_ESCAPE_SAME_NEAR
+	for _, walk in ipairs(tried) do
+		if
+			type(walk) == "table"
+			and type(walk.dx) == "number"
+			and (walk.x - ax) ^ 2 + (walk.y - ay) ^ 2 <= near * near
+			and walk.dx * hx + walk.dy * hy >= minCos
+		then
+			return true
+		end
+	end
+	return false
+end
+-- The escape pick (#297 item 31): walkOf(candidate) says how its straight walk looks, "clear" (passable and no tree on
+-- it), "trees" (passable, a tree near the line) or "blocked" (not passable). The first clear candidate not tried yet,
+-- in the list's order; else the first untried "trees" one; else the first untried blocked one (a direct move: inside
+-- the reach the bot never holds its spot). walkOf runs lazily, in order, and stops at the first clear one. Returns the
+-- candidate, its walk and its index, or nil when every candidate was tried.
+function LaneTowerRules.GlyphEscapePick(candidates, tried, ax, ay, walkOf)
+	local firstTrees, firstBlocked = nil, nil
+	for i, candidate in ipairs(candidates or {}) do
+		if not LaneTowerRules.GlyphEscapeTried(tried, ax, ay, candidate.x, candidate.y) then
+			local walk = type(walkOf) == "function" and walkOf(candidate) or "blocked"
+			if walk == "clear" then
+				return candidate, walk, i
+			elseif walk == "trees" and firstTrees == nil then
+				firstTrees = i
+			elseif walk ~= "trees" and firstBlocked == nil then
+				firstBlocked = i
+			end
+		end
+	end
+	if firstTrees ~= nil then
+		return candidates[firstTrees], "trees", firstTrees
+	end
+	if firstBlocked ~= nil then
+		return candidates[firstBlocked], "blocked", firstBlocked
+	end
+	return nil
+end
+-- A walk-out holds its spot (pick=stay) only when the bot is already past the reach (#297 item 31). Inside it the
+-- escape pick moves it instead.
+function LaneTowerRules.GlyphStayOk(dist, reach)
+	return type(dist) == "number" and type(reach) == "number" and dist > reach
+end
 -- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
 -- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
 LaneTowerRules.GLYPH_REPATH_SECS = 1.0

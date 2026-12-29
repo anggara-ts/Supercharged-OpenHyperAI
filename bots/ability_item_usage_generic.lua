@@ -14287,6 +14287,7 @@ GlyphLeave.goalKind = nil
 -- (GlyphLeave.FountainGuard; maintainer 2026-12-12).
 function GlyphLeave.StandOff(tower, reach, dist)
 	GlyphLeave.ResetPick()
+	GlyphLeave.startEsc = nil
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local radius = math.max(dist, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
@@ -14439,6 +14440,233 @@ function GlyphLeave.UnpathedGoal(tower, radius)
 	GlyphLeave.goalExit = nil
 	return fallback
 end
+-- The escape pick of a walk-out inside the reach (#297 item 31, LaneTowerRules.GlyphEscapeCandidates): never a hold
+-- there, and a walk that stalled is not taken again from the same spot. Its state lives on the hold (hold.esc); the
+-- start pick, before the hold exists, keeps it in GlyphLeave.startEsc until the hold takes it over.
+--   tried  { x =, y =, dx =, dy = }: where the bot stood (offset from the tower) when a walk stalled, and its heading
+--   n      escape picks so far; last: the last pick's kind; trees: the trees read at the last pick (GlyphLeave.EscapeTrees)
+GlyphLeave.startEsc = nil
+function GlyphLeave.EscapeState(hold)
+	if hold ~= nil then
+		hold.esc = hold.esc or { tried = {}, n = 0 }
+		return hold.esc
+	end
+	GlyphLeave.startEsc = GlyphLeave.startEsc or { tried = {}, n = 0 }
+	return GlyphLeave.startEsc
+end
+-- The trees within `radius` of the bot as world points, for LaneTowerRules.GlyphTreeOnWalk: one bot:GetNearbyTrees and
+-- a GetTreeLocation per tree, only on an escape pick (start, stall, dip, path-fell, arrival: at most about once per
+-- second per walk-out, under a Glyph of 5-7 s), and reused for a second while the bot stays within 150 of where they
+-- were read. nil when the API gives nothing.
+function GlyphLeave.EscapeTrees(esc, radius)
+	local now = DotaTime()
+	local here = bot:GetLocation()
+	local from = esc.treesFrom
+	if
+		esc.trees ~= nil
+		and now - (esc.treesAt or -99) < 1
+		and from ~= nil
+		and (here.x - from.x) ^ 2 + (here.y - from.y) ^ 2 < 150 * 150
+		and radius <= (esc.treesRadius or 0)
+	then
+		return esc.trees
+	end
+	local list = {}
+	local okTrees, ids = pcall(function()
+		return bot:GetNearbyTrees(math.min(1600, radius))
+	end)
+	if okTrees and type(ids) == "table" then
+		for _, id in ipairs(ids) do
+			local okLoc, loc = pcall(GetTreeLocation, id)
+			if okLoc and loc ~= nil then
+				list[#list + 1] = { x = loc.x, y = loc.y }
+			end
+		end
+	end
+	esc.trees, esc.treesAt, esc.treesFrom, esc.treesRadius = list, now, here, radius
+	return list
+end
+-- Short steps along the bot's own lane toward our base (#297 item 31, candidate "lane-short"): the lane points 200 and
+-- 300 past the bot's spot on the lane (GetAmountAlongLane / GetLocationAlongLane), as world points. Empty when no lane
+-- passes within 1200 of the bot.
+function GlyphLeave.LaneSteps(botLoc)
+	local lane, laneDist = nil, 1200
+	for _, candidate in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local along = GetAmountAlongLane(candidate, botLoc)
+		if along ~= nil and along.distance < laneDist then
+			lane, laneDist = candidate, along.distance
+		end
+	end
+	local steps = {}
+	if lane == nil then
+		return steps
+	end
+	local amount = GetAmountAlongLane(lane, botLoc).amount
+	local fountain = Fu.GetTeamFountain()
+	local function Dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	local lower = GetLocationAlongLane(lane, math.max(0, amount - 0.05))
+	local upper = GetLocationAlongLane(lane, math.min(1, amount + 0.05))
+	local sign = Dist(lower, fountain) <= Dist(upper, fountain) and -1 or 1
+	local base = GetLocationAlongLane(lane, amount)
+	local wants = { 200, 300 }
+	local want = 1
+	for step = 0.005, 0.1, 0.005 do
+		local at = amount + sign * step
+		if at < 0 or at > 1 or wants[want] == nil then
+			break
+		end
+		local point = GetLocationAlongLane(lane, at)
+		if Dist(point, base) >= wants[want] then
+			steps[#steps + 1] = point
+			want = want + 1
+		end
+	end
+	return steps
+end
+-- Notes the walk that just stalled (or dipped) inside the reach as tried (#297 item 31): the bot's spot and the
+-- heading to the goal it was last sent to (hold.sentGoal: a dip clears the hold's goals before its re-pick). False when the bot stands at that goal (an arrival, not a stall) or there is none.
+function GlyphLeave.EscapeMarkTried(hold, tower)
+	local goal = hold.sentGoal or hold.fallbackGoal or hold.directGoal or hold.goal
+	if goal == nil or tower == nil or tower:IsNull() then
+		return false
+	end
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	if GetUnitToLocationDistance(bot, goal) <= LaneTowerRules.GLYPH_GOAL_NEAR then
+		return false
+	end
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local dx, dy = LaneTowerRules.GlyphEscapeHeading(ax, ay, goal.x - towerLoc.x, goal.y - towerLoc.y)
+	if dx == nil then
+		return false
+	end
+	local esc = GlyphLeave.EscapeState(hold)
+	esc.tried[#esc.tried + 1] = { x = ax, y = ay, dx = dx, dy = dy }
+	return true
+end
+-- The escape goal (#297 item 31): the first candidate of LaneTowerRules.GlyphEscapeCandidates that was not tried from
+-- here, by LaneTowerRules.GlyphEscapePick (clear, then a tree near the line, then blocked). All tried: the list again
+-- without the last tried walk (cycle=yes). Sets goalPick "esc-<kind>" and goalKind "escape"; the walk is a direct move
+-- (no engine path). nil only when there is no candidate at all (the bot on the tower's centre). why: no-way (the old
+-- rules would hold the spot) | stalled | dip | path-fell | arrived | fell-in (a stay outside the reach and the bot is
+-- back inside). Line: [SHy-AGGRO] glyph-leave-switch why= pick= walk=clear|trees|blocked from= n= tried= cands= same=0|1
+-- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= (one per pick; picks run at the start, on a repath, at
+-- most once per second, and on an arrival).
+function GlyphLeave.Escape(hold, tower, reach, dist, why)
+	local esc = GlyphLeave.EscapeState(hold)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local radius =
+		math.max(dist + LaneTowerRules.EXIT_STEP, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local function Offset(list, point)
+		if point ~= nil then
+			list[#list + 1] = { x = point.x - towerLoc.x, y = point.y - towerLoc.y }
+		end
+	end
+	local lanes, shorts = {}, {}
+	Offset(lanes, GlyphLeave.LanePoint(tower, radius, botLoc))
+	Offset(lanes, GlyphLeave.LanePoint(tower, radius))
+	for _, step in ipairs(GlyphLeave.LaneSteps(botLoc)) do
+		Offset(shorts, step)
+	end
+	local fountain = Fu.GetTeamFountain()
+	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+	local candidates = LaneTowerRules.GlyphEscapeCandidates(
+		ax,
+		ay,
+		lanes,
+		shorts,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y,
+		ex,
+		ey,
+		radius
+	)
+	if #candidates == 0 then
+		return nil
+	end
+	-- One tree read covers every candidate's walk (the longest one, plus the clearance).
+	local treeRadius = 0
+	for _, candidate in ipairs(candidates) do
+		treeRadius = math.max(treeRadius, math.sqrt((candidate.x - ax) ^ 2 + (candidate.y - ay) ^ 2))
+	end
+	treeRadius = treeRadius + LaneTowerRules.GLYPH_TREE_CLEAR
+	local treeCount = -1
+	local function WalkOf(candidate)
+		local goal = Vector(towerLoc.x + candidate.x, towerLoc.y + candidate.y, botLoc.z)
+		if not GlyphLeave.ClearWalk(botLoc, goal, nil, GlyphLeave.LANE_SAMPLE) then
+			return "blocked"
+		end
+		local trees = GlyphLeave.EscapeTrees(esc, treeRadius)
+		treeCount = #trees
+		if LaneTowerRules.GlyphTreeOnWalk(botLoc.x, botLoc.y, goal.x, goal.y, trees) then
+			return "trees"
+		end
+		return "clear"
+	end
+	local pick, walk = LaneTowerRules.GlyphEscapePick(candidates, esc.tried, ax, ay, WalkOf)
+	local cycle = false
+	if pick == nil then
+		-- Every candidate was tried from here: start over, leaving out only the walk that stalled last.
+		cycle = true
+		esc.tried = { esc.tried[#esc.tried] }
+		pick, walk = LaneTowerRules.GlyphEscapePick(candidates, esc.tried, ax, ay, WalkOf)
+		if pick == nil then
+			pick, walk = candidates[1], WalkOf(candidates[1])
+		end
+	end
+	local same = LaneTowerRules.GlyphEscapeTried(esc.tried, ax, ay, pick.x, pick.y)
+	local from = hold ~= nil and hold.pick or GlyphLeave.goalPick
+	esc.n = esc.n + 1
+	esc.last = pick.kind
+	local goal = Vector(towerLoc.x + pick.x, towerLoc.y + pick.y, botLoc.z)
+	local exitLen = LaneTowerRules.GlyphWalkExit(ax, ay, pick.x, pick.y, reach)
+	GlyphLeave.goalPick = "esc-" .. pick.kind
+	GlyphLeave.goalKind = "escape"
+	GlyphLeave.goalPathed = false
+	GlyphLeave.goalMinDist = math.sqrt(ax * ax + ay * ay)
+	GlyphLeave.goalExit = exitLen or 0
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why or "-",
+			GlyphLeave.goalPick,
+			tostring(walk),
+			tostring(from or "-"),
+			esc.n,
+			#esc.tried,
+			#candidates,
+			same and 1 or 0,
+			cycle and "yes" or "no",
+			math.floor(dist),
+			math.floor(reach),
+			Fu.GetHP(bot),
+			math.floor(botLoc.x),
+			math.floor(botLoc.y),
+			math.floor(towerLoc.x),
+			math.floor(towerLoc.y),
+			math.floor(goal.x),
+			math.floor(goal.y),
+			treeCount
+		)
+	)
+	return goal
+end
+-- The hold is in escape mode once an escape pick ran (#297 item 31): inside the reach every later re-pick is an escape
+-- pick too, so the old ladder (ExitDirect, the lane walk) cannot send the bot down a walk that already stalled.
+function GlyphLeave.Escaping(hold, dist)
+	return hold ~= nil
+		and hold.esc ~= nil
+		and (hold.esc.n or 0) > 0
+		and type(dist) == "number"
+		and dist <= (hold.reach or 0)
+end
 -- A goal kept from the old rules (the first stand-off spot, the lane goal of a stalled walk, the straight-away goal when
 -- nothing was clear) never ends nearer the enemy fountain than the bot (LaneTowerRules.GlyphFountainOk, maintainer
 -- 2026-12-12; game 106 t=993: Earth Spirit's away goal from the Dire top T2 took him nearer their fountain, dead at
@@ -14480,6 +14708,13 @@ function GlyphLeave.FountainGuard(tower, goal, radius, reach)
 		GlyphLeave.goalMinDist = minDist
 		GlyphLeave.goalExit = exitLen
 		return lanePoint
+	end
+	-- Inside the reach the spot is never held (#297 item 31, LaneTowerRules.GlyphStayOk): the escape pick moves the bot.
+	if type(reach) == "number" and not LaneTowerRules.GlyphStayOk(math.sqrt(ax * ax + ay * ay), reach) then
+		local escape = GlyphLeave.Escape(bot._glyphLeaveHold, tower, reach, math.sqrt(ax * ax + ay * ay), "no-way")
+		if escape ~= nil then
+			return escape
+		end
 	end
 	GlyphLeave.goalPick = "stay"
 	GlyphLeave.goalKind = "stay"
@@ -14597,8 +14832,17 @@ end
 function GlyphLeave.NoteGoal(hold, goal)
 	local pick = GlyphLeave.goalPick
 	hold.pick = pick
-	if pick == "lane-fallback" or pick == "lane-path" or pick == "stay" or pick == "fountain-away" then
-		hold.fallback = pick
+	-- An escape pick (GlyphLeave.Escape, "esc-<kind>") is kept like a lane walk: hold.fallback "escape", moved directly.
+	local escape = type(pick) == "string" and string.sub(pick, 1, 4) == "esc-"
+	if escape then
+		-- The stall window starts over (its metric is the distance to the new goal), the hold walks directly from here
+		-- on (stalls 2), and glyph-leave-end counts the switch (switches=).
+		hold.progress = nil
+		hold.stalls = math.max(hold.stalls or 0, 2)
+		hold.escSwitches = (hold.escSwitches or 0) + 1
+	end
+	if escape or pick == "lane-fallback" or pick == "lane-path" or pick == "stay" or pick == "fountain-away" then
+		hold.fallback = escape and "escape" or pick
 		hold.fallbackGoal = goal
 		hold.fallbackMin = GlyphLeave.goalMinDist
 		hold.fallbackPathed = GlyphLeave.goalPathed == true
@@ -14836,9 +15080,35 @@ end
 function GlyphLeave.Repath(hold, tower, dist, why)
 	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
 	local stalledKind = why == "stalled" and not hold.fallbackPathed and hold.fallback or nil
-	GlyphLeave.ResetPick()
+	-- Inside the reach a walk that stalled is not tried again (#297 item 31): an escape pick that leaves that heading
+	-- out (GlyphLeave.Escape), and from then on every re-pick of the hold inside the reach is one (GlyphLeave.Escaping).
+	-- A dip or a dropped path in escape mode also counts its walk as tried. Not on the push's stalled seed (its walk's
+	-- heading is not known).
+	local escGoal = nil
+	local inside = dist <= (hold.reach or 0)
+	if inside and why ~= "push-stalled" and (why == "stalled" or GlyphLeave.Escaping(hold, dist)) then
+		local marked = GlyphLeave.EscapeMarkTried(hold, tower)
+		if why == "stalled" and not marked and hold.fallback == "escape" then
+			why = "arrived"
+		end
+		GlyphLeave.ResetPick()
+		escGoal = GlyphLeave.Escape(hold, tower, hold.reach, dist, why)
+		if escGoal == nil then
+			hold.escMissed = (hold.escMissed or 0) + 1
+		end
+	end
+	if escGoal == nil then
+		GlyphLeave.ResetPick()
+	end
 	local goal = nil
-	if move == "away" then
+	if escGoal ~= nil then
+		-- GlyphLeave.Escape set the pick (goalPick esc-<kind>, goalExit); NoteGoal below keeps it on the hold.
+		hold.directGoal = nil
+		hold.home = "escape"
+		goal = escGoal
+		stalledKind = nil
+		move = "direct"
+	elseif move == "away" then
 		hold.goal = GlyphLeave.AwayPoint(tower, hold.reach, dist)
 		hold.home = GlyphLeave.goalKind
 		goal = hold.goal
@@ -14934,7 +15204,9 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			math.floor(goalDist),
 			tostring(GlyphLeave.goalPick or "-"),
 			heights
-		) .. laneTail
+		)
+			.. laneTail
+			.. GlyphLeave.PosTail(tower)
 	)
 end
 -- A pathed lane walk of the hold fell back toward the tower (LaneTowerRules.GlyphPathFell, #297 item 30, game 322
@@ -14963,9 +15235,29 @@ function GlyphLeave.PathFell(hold, tower, dist, fell, now)
 	hold.repathAt = now
 	GlyphLeave.Repath(hold, tower, dist, "path-fell")
 end
+-- The spots of the bot and the tower as " bx= by= tx= ty=" (#297 item 31: which way the walk-outs at an enemy T2 go).
+-- x, y (optional): the bot's spot instead of its location now; tx, ty: the tower's when the handle is gone.
+function GlyphLeave.PosTail(tower, x, y, tx, ty)
+	if x == nil then
+		local here = bot:GetLocation()
+		x, y = here.x, here.y
+	end
+	if tower ~= nil and not tower:IsNull() then
+		local towerLoc = tower:GetLocation()
+		tx, ty = towerLoc.x, towerLoc.y
+	end
+	return string.format(
+		" bx=%d by=%d tx=%d ty=%d",
+		math.floor(x),
+		math.floor(y),
+		math.floor(tx or 0),
+		math.floor(ty or 0)
+	)
+end
 -- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it. target= is
--- what the bot attacks (GlyphLeave.TargetKind: hero | creep | none; "-" on a hold line).
-function GlyphLeave.Log(why, dist, reach, targetKind)
+-- what the bot attacks (GlyphLeave.TargetKind: hero | creep | none; "-" on a hold line). tower (optional): adds the
+-- spots (GlyphLeave.PosTail).
+function GlyphLeave.Log(why, dist, reach, targetKind, tower)
 	local now = DotaTime()
 	if why == bot._glyphLeaveWhy and now - (bot._glyphLeaveLogAt or -99) < 3 then
 		return
@@ -14983,7 +15275,7 @@ function GlyphLeave.Log(why, dist, reach, targetKind)
 			math.floor(dist),
 			math.floor(reach),
 			targetKind or "-"
-		)
+		) .. (tower ~= nil and GlyphLeave.PosTail(tower) or "")
 	)
 end
 -- A return of Usage.LeaveGlyphedTower before the hold's think (invulnerable, glyph-fight, disabled): the next hold
@@ -15323,6 +15615,25 @@ function GlyphLeave.EndHold(why, dist)
 	if hold.pathFell ~= nil then
 		latchTail = latchTail .. " pathFell=" .. tostring(hold.pathFell)
 	end
+	-- #297 item 31: stayIn= (thinks a stay held the bot inside the reach: 0 when the rule works), switches= (escape
+	-- picks), escMissed= (re-picks inside the reach with no escape candidate), escOut=yes|no (after the first escape
+	-- pick the bot got past the reach) and the spots (bx= by=: the last live spot; tx= ty=).
+	latchTail = latchTail
+		.. string.format(
+			" stayIn=%d switches=%d escMissed=%d",
+			hold.stayIn or 0,
+			hold.escSwitches or 0,
+			hold.escMissed or 0
+		)
+	if (hold.escSwitches or 0) > 0 then
+		latchTail = latchTail .. " escOut=" .. ((hold.escMax or 0) > (hold.reach or 0) and "yes" or "no")
+	end
+	local endX, endY = hold.lastX, hold.lastY
+	if why ~= "death" or endX == nil then
+		local here = bot:GetLocation()
+		endX, endY = here.x, here.y
+	end
+	latchTail = latchTail .. GlyphLeave.PosTail(hold.tower, endX, endY, hold.tx, hold.ty)
 	pcall(
 		print,
 		string.format(
@@ -15368,6 +15679,9 @@ function Usage.LeaveGlyphedTower()
 	end
 	if bot._glyphLeaveHold ~= nil and bot:IsAlive() then
 		bot._glyphLeaveHold.liveAt = DotaTime()
+		-- The last live spot, for glyph-leave-end bx= by= (a death line prints after the respawn).
+		local liveLoc = bot:GetLocation()
+		bot._glyphLeaveHold.lastX, bot._glyphLeaveHold.lastY = liveLoc.x, liveLoc.y
 	end
 	-- A running walk-out lets a tower dive at its tower or Io's Tether have the bot (LaneTowerRules.GlyphWalkoutYield):
 	-- no move on this think. Before the push check: a diver can be in a push mode (game 278 t=1597, Sniper in
@@ -15478,6 +15792,42 @@ function Usage.LeaveGlyphedTower()
 				newDip = false
 			end
 			hold.underPeak = underPeak
+			-- Inside the reach the spot is never held (#297 item 31). A stay picked past the reach with the bot back
+			-- inside (fell-in), or an escape step reached while still inside (arrived: the short lane steps end inside
+			-- it, and a dipped bot at its goal gets no stall check): the next escape pick, at once.
+			-- stayIn= on glyph-leave-end counts the thinks a stay still held inside the reach (no escape pick; a retreat
+			-- drops the stay below, as before).
+			if dist <= (hold.reach or 0) and not newDip then
+				local escWhy = nil
+				if hold.fallback == "stay" then
+					if not (Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT) then
+						escWhy = "fell-in"
+					end
+				elseif
+					hold.fallback == "escape"
+					and hold.fallbackGoal ~= nil
+					and GetUnitToLocationDistance(bot, hold.fallbackGoal) <= LaneTowerRules.GLYPH_GOAL_NEAR
+				then
+					escWhy = "arrived"
+				end
+				if escWhy ~= nil then
+					local escGoal = GlyphLeave.Escape(hold, tower, hold.reach, dist, escWhy)
+					if escGoal ~= nil then
+						hold.directGoal = nil
+						GlyphLeave.NoteGoal(hold, escGoal)
+						hold.home = "escape"
+					else
+						hold.escMissed = (hold.escMissed or 0) + 1
+						if hold.fallback == "stay" then
+							hold.stayIn = (hold.stayIn or 0) + 1
+						end
+					end
+				end
+			end
+			-- After the first escape pick: the farthest the bot got (escOut= on glyph-leave-end).
+			if (hold.escSwitches or 0) > 0 then
+				hold.escMax = math.max(hold.escMax or 0, dist)
+			end
 			-- Standing at a dipped walk-out's goal (no stall check there), and the retreat let go there.
 			local goalNow = hold.fallbackGoal or hold.directGoal
 			local atGoal = LaneTowerRules.GlyphHoldAtGoal(
@@ -15526,7 +15876,7 @@ function Usage.LeaveGlyphedTower()
 					GlyphLeave.LogYield("cast", dist, hold.reach)
 					return "yield"
 				end
-				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
+				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach, nil, tower)
 				-- A retreating bot told to stay (past the reach, no lane walk that stays past it) is let go to its
 				-- retreat: standing still with enemies near is worse than Valve's retreat walk. When the retreat takes
 				-- it back in (past the stay's own GLYPH_DIP, or inside the reach), the stay goal is dropped and the hold
@@ -15585,13 +15935,26 @@ function Usage.LeaveGlyphedTower()
 				-- that cleared it above).
 				if direct and hold.fallbackGoal == nil and hold.directGoal == nil then
 					GlyphLeave.ResetPick()
-					hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
-					GlyphLeave.NoteGoal(hold, hold.directGoal)
+					-- In escape mode inside the reach (a dip whose repath waits): the next escape pick, not the old
+					-- ladder, which may send the bot down a walk that already stalled (#297 item 31).
+					local escGoal = nil
+					if GlyphLeave.Escaping(hold, dist) then
+						GlyphLeave.EscapeMarkTried(hold, tower)
+						escGoal = GlyphLeave.Escape(hold, tower, hold.reach, dist, "dip")
+					end
+					if escGoal ~= nil then
+						GlyphLeave.NoteGoal(hold, escGoal)
+						hold.home = "escape"
+					else
+						hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
+						GlyphLeave.NoteGoal(hold, hold.directGoal)
+					end
 				end
 				if hold.fallbackGoal ~= nil then
 					-- A lane walk (lane-fallback | lane-path | stay) keeps its goal until the next repath: straight
 					-- there when that walk is passable, else by the engine's path.
 					hold.home = hold.fallback
+					hold.sentGoal = hold.fallbackGoal
 					if hold.fallbackPathed then
 						bot:Action_MoveToLocation(hold.fallbackGoal)
 					else
@@ -15599,8 +15962,10 @@ function Usage.LeaveGlyphedTower()
 					end
 				elseif direct then
 					hold.home = "away"
+					hold.sentGoal = hold.directGoal
 					bot:Action_MoveDirectly(hold.directGoal)
 				else
+					hold.sentGoal = hold.goal
 					bot:Action_MoveToLocation(hold.goal)
 				end
 				-- Standing at the goal, out of the reach: the items and the hero's spells get a look (as on an escape
@@ -15711,7 +16076,7 @@ function Usage.LeaveGlyphedTower()
 	end
 	if decision ~= "leave" or focus == nil then
 		if why ~= nil and focus ~= nil then
-			GlyphLeave.Log(why, focus.dist, focus.reach, GlyphLeave.TargetKind(target))
+			GlyphLeave.Log(why, focus.dist, focus.reach, GlyphLeave.TargetKind(target), focus.tower)
 		end
 		return false
 	end
@@ -15723,7 +16088,7 @@ function Usage.LeaveGlyphedTower()
 		return false
 	end
 	if why ~= nil then
-		GlyphLeave.Log(why, focus.dist, focus.reach, GlyphLeave.TargetKind(target))
+		GlyphLeave.Log(why, focus.dist, focus.reach, GlyphLeave.TargetKind(target), focus.tower)
 	end
 	-- A cast point that is running gets to finish: the walk-out starts on the next think after it.
 	if GlyphLeave.Casting() then
@@ -15757,7 +16122,13 @@ function Usage.LeaveGlyphedTower()
 	}
 	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
 	newHold.deaths = okDeaths and type(deaths) == "number" and deaths or nil
-	-- A first goal that is a lane walk (fountain-away, lane-path, stay) is kept like one (GlyphLeave.NoteGoal).
+	-- Where the tower stands, for the lines after it falls (bx= by= tx= ty=, #297 item 31).
+	local focusLoc = focus.tower:GetLocation()
+	newHold.tx, newHold.ty = focusLoc.x, focusLoc.y
+	-- The start pick's escape state (GlyphLeave.Escape from StandOff's FountainGuard) moves onto the hold.
+	newHold.esc = GlyphLeave.startEsc
+	GlyphLeave.startEsc = nil
+	-- A first goal that is a lane walk (fountain-away, lane-path, stay, escape) is kept like one (GlyphLeave.NoteGoal).
 	GlyphLeave.NoteGoal(newHold, goal)
 	bot._glyphLeaveHold = newHold
 	if seed > 0 then
@@ -15774,7 +16145,12 @@ function Usage.LeaveGlyphedTower()
 		end
 		goal = newHold.goal
 	end
-	bot:Action_MoveToLocation(goal)
+	-- An escape goal is a straight walk (#297 item 31): no engine path.
+	if newHold.fallback == "escape" then
+		bot:Action_MoveDirectly(goal)
+	else
+		bot:Action_MoveToLocation(goal)
+	end
 	return GlyphLeave.Moved(focus.dist, focus.reach)
 end
 -- Last stand: a cornered hero casts the big spells its script lists in LastStandSpells
