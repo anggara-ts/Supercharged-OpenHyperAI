@@ -191,6 +191,8 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   a Workshop player's console shows only `[SHy-BUILD]`, `[SHy-MATCH]` and `[SHy-ERROR]`
   (`DEBUG_LOG_KEEP` in `bots/lib/systems/global_overrides.lua`). The local test lineup sets it to `true`; unset
   (the line removed) means on in a build with `bots/customize/build_info.lua` (a git clone or a test-game export).
+  The same applies when the settings fail to load (the bundled `bots/customize/general.lua` errors, say on a syntax
+  error): such a build prints the debug lines, and a Workshop copy stays quiet.
   A line a player's bug report needs goes into `DEBUG_LOG_KEEP`; the tests force the switch on (`OHA_DEBUG_LOG`).
 - Throttle: at most once per few seconds per bot, or only when the decision changes. A line printed every think
   is a bug (it floods the console and costs FPS).
