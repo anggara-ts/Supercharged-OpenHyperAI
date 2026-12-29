@@ -121,6 +121,31 @@ T.test("lane burst: healthy against two heroes - a burst-check line, no order", 
 	T.ok(printed("burst-check hp=1500") ~= nil, "the diagnostic line")
 end)
 
+T.test("lane burst: the stand-off spot uses the laning mode's lane, not the engine's (Io, games 306-318)", function()
+	-- Io laned bottom (Radiant pos 5) while her engine lane read mid: every burst-back of hers aimed line, laneDist=5800-7150.
+	local function run(lane)
+		local bot, Burst = setup(500, { 250, 300 })
+		bot._lane = LANE_MID
+		local asked = {}
+		_G.GetAmountAlongLane = function(askedLane)
+			asked[#asked + 1] = askedLane
+			return { amount = 0.5, distance = askedLane == LANE_BOT and 0 or 6500 }
+		end
+		T.eq(Burst.Think(bot, nil, lane), true, "a step out")
+		return printed("burst-back hp=500"), asked
+	end
+	local line, asked = run(LANE_BOT)
+	T.ok(line ~= nil and string.find(line, "aim=lane", 1, true) ~= nil, "on the lane path: " .. tostring(line))
+	T.ok(string.find(line, "laneDist=0", 1, true) ~= nil, "laneDist read on that lane")
+	T.ok(#asked > 0, "the lane path was read")
+	for _, askedLane in ipairs(asked) do
+		T.eq(askedLane, LANE_BOT, "only the laning lane")
+	end
+	-- No lane given: the engine's lane, as before (here off the path, so the straight line).
+	line = run(nil)
+	T.ok(line ~= nil and string.find(line, "aim=line", 1, true) ~= nil, "the old fallback: " .. tostring(line))
+end)
+
 T.test("lane burst: game 173 numbers start now; the keep radius covers the stand-off spot", function()
 	local R = rules()
 	-- Crystal Maiden t=574: hp=820 burst=800 (started at 1.2 too, too late); Wraith King t=129: hp=568 burst=220 (2.6x, not yet).

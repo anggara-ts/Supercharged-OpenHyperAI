@@ -76,7 +76,8 @@ end
 
 -- Why the spot was in a zone: our lane front is in it, an enemy hero is in it, or only the spot.
 local function Why(bot, zone)
-	local okFront, front = pcall(GetLaneFrontLocation, GetTeam(), bot:GetAssignedLane(), 0)
+	-- The laning mode's lane (lane_cover_count.lua SetLane): the engine's is not Io's (lane_burst.lua laneOf).
+	local okFront, front = pcall(GetLaneFrontLocation, GetTeam(), bot._coverLane or bot:GetAssignedLane(), 0)
 	if okFront and front ~= nil and Rules.InDanger(front.x, front.y, { zone }) ~= nil then
 		return "front-under-tower"
 	end

@@ -75,7 +75,7 @@ For quick edits you can instead make that folder a link to your clone's `bots/` 
   ln -s ~/path/to/Supercharged-OpenHyperAI/bots "$HOME/.local/share/Steam/steamapps/common/dota 2 beta/game/dota/scripts/vscripts/bots"
   ```
 
-Settings come from `vscripts/game/customize/general.lua` when that file exists (the Workshop installer creates it), otherwise from the repo's `bots/customize/general.lua`. While developing, rename `vscripts/game/customize`, so your edits to the repo copy take effect.
+Settings come from `vscripts/game/customize/general.lua` when that file exists (the Workshop installer creates it), otherwise from the repo's `bots/customize/general.lua`. While developing, rename `vscripts/game/customize`, so your edits to the repo copy take effect. If the repo copy fails to load, the `[SHy-*]` debug lines still print in a git clone or test-game copy and stay off in a Workshop copy ("The console switch" in `AGENTS.md`).
 
 ### 5. Log the console
 

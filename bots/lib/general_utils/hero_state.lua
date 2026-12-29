@@ -2,6 +2,37 @@
 local function installHeroState(Fu)
 	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
 	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
+	-- #348: a leash (Dream Coil, Pounce, Dead in the Water) blocks the same casts as a root
+	-- (bots/lib/systems/leash_rules.lua).
+	local LeashRules = require(GetScriptDirectory() .. "/lib/systems/leash_rules")
+	-- The leash the unit is under ("coil", "pounce", "anchor"), or nil. Modifier reads once per frame per unit, and
+	-- none in a game without Puck, Slark or Tidehunter.
+	function Fu.LeashWhy(unit)
+		if unit == nil or unit:IsNull() then
+			return nil
+		end
+		return LeashRules.Why(unit)
+	end
+	-- Why a leap, blink or TP (a DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES spell or item) can't be cast now: "rooted", a
+	-- leash (Fu.LeashWhy), or nil. IsRooted() misses a leash (live game 3f2b3ab: Techies under Dream Coil read root=no
+	-- while the engine refused his Blast Off "while rooted").
+	function Fu.RootedOrLeashedWhy(unit)
+		if unit == nil or unit:IsNull() then
+			return nil
+		end
+		return LeashRules.BlockedWhy(unit:IsRooted(), LeashRules.Why(unit))
+	end
+	function Fu.IsRootedOrLeashed(unit)
+		return Fu.RootedOrLeashedWhy(unit) ~= nil
+	end
+	-- [SHy-LEASH] skip spell= why=: a hero file did not order spell (its name) because of why. At most once per 3 s per
+	-- bot and spell.
+	function Fu.LogLeashSkip(unit, spell, why)
+		if unit == nil or why == nil then
+			return
+		end
+		pcall(LeashRules.Log, unit, "skip", spell, why)
+	end
 	function Fu.HasQueuedAction(bot)
 		if bot ~= GetBot() then
 			return false
