@@ -694,6 +694,51 @@ function GetDesireHelper()
 		if specialUnitDesire < 0.95 and not isWard then
 			desire = RemapValClamped(hpRatio, 0.1, 0.8, BOT_MODE_DESIRE_NONE, specialUnitDesire)
 		end
+		-- A Techies mine with an enemy hero within 1200: under attack mode (#410, RoamRules.MineFightCap). Only for a mine
+		-- that would win (desire over the cap); reads the enemy list team roam already has (enemy heroes within 2000).
+		local mineUnit = bot.special_unit_target
+		if
+			desire > RoamRules.MINE_FIGHT_CAP
+			and Fu.IsValid(mineUnit)
+			and string.find(mineUnit:GetUnitName(), "land_mine", 1, true) ~= nil
+		then
+			local nearestEnemy, closeEnemies = nil, 0
+			for _, enemyHero in pairs(enemiesNear) do
+				if Fu.IsValidHero(enemyHero) then
+					local enemyDist = GetUnitToUnitDistance(bot, enemyHero)
+					if nearestEnemy == nil or enemyDist < nearestEnemy then
+						nearestEnemy = enemyDist
+					end
+					if enemyDist <= RoamRules.MINE_FIGHT_RANGE then
+						closeEnemies = closeEnemies + 1
+					end
+				end
+			end
+			local mineDesire, mineCut = RoamRules.MineFightCap(desire, true, nearestEnemy)
+			if mineCut then
+				roamNoHold = true
+				if DotaTime() >= (bot._mineCapLogAt or -99) then
+					bot._mineCapLogAt = DotaTime() + 5
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROAM] t=%.0f %s special-unit-capped why=mine-fight near=%.0f close=%d desire=%.2f cap=%.2f allies=%d enemies=%d dist=%.0f hp=%.2f",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							nearestEnemy,
+							closeEnemies,
+							desire,
+							mineDesire,
+							#alliesNear,
+							#enemiesNear,
+							GetUnitToUnitDistance(bot, mineUnit),
+							hpRatio
+						)
+					)
+				end
+				desire = mineDesire
+			end
+		end
 		-- Outnumbered: never above retreat (game 063, 15:38: Zeus left a hard retreat for a special unit at 0.96).
 		local retreatDesire = RetreatDesireNow()
 		-- Exempt: the serpent ward escape, and a priority Tombstone a few hits from dying while the bot is healthy

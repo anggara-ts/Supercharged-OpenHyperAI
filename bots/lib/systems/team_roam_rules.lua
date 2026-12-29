@@ -282,6 +282,28 @@ function Rules.SpecialUnitCapExempt(specialWhy, tombstonePriority, hp, hitsLeft)
 	return nil
 end
 
+-- A Techies land mine in a fight (#410; maintainer, 2026-12-29, Q33: "a Techies mine's team-roam desire stays below
+-- attack while an enemy hero is within about 1200"). A mine in attack range is 1 at any HP (special_units.lua, the
+-- land_mine branch), which beat attack mode's top (0.95) and pulled heroes off the fight onto the mine: in headless
+-- games 319 / 320, 23 of the 30 `special-unit-uncut` lines were mines at 0.96-1.00 with 3-4 enemy heroes near, and 9 of
+-- the 30 were followed by that hero's death within 5 s. Game data (npc_dota_hero_techies.txt, techies_land_mines):
+-- radius 500, damage 400/550/700, activation delay 1 s, so a hero hitting a mine stands in its blast too.
+-- While an enemy hero is within MINE_FIGHT_RANGE of the bot, a mine's desire is at most MINE_FIGHT_CAP (the deward rule's
+-- 0.9 with an enemy hero within 1200, special_units.lua: under attack's 0.95). With no enemy hero that close the mine is
+-- cleared as before. isMine: the special-unit target is a land mine; nearestEnemy: the distance to the closest enemy hero
+-- team roam already counts (nil when none). Returns the desire and whether it was cut.
+Rules.MINE_FIGHT_RANGE = 1200
+Rules.MINE_FIGHT_CAP = 0.9
+function Rules.MineFightCap(desire, isMine, nearestEnemy)
+	if not isMine or nearestEnemy == nil or nearestEnemy > Rules.MINE_FIGHT_RANGE then
+		return desire, false
+	end
+	if desire > Rules.MINE_FIGHT_CAP then
+		return Rules.MINE_FIGHT_CAP, true
+	end
+	return desire, false
+end
+
 -- Courier hunt (#165, game 067: Vengeful Spirit walked to the top power-rune spot past a visible enemy courier). Before,
 -- the hunt was off in the laning phase and only looked within attack range + 2x level + 20 (680 for an attack range of
 -- 650 at level 5). In the laning phase it now looks within attack range + COURIER_LANE_EXTRA when no enemy hero is within
