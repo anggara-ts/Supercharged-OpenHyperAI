@@ -2886,16 +2886,16 @@ T.test("window end: a lone bot leaves a T2 and does not push the same tower agai
 		local a, w = R.WindowEndLatch(prev, now, withdraw, why, false)
 		return tostring(a) .. "/" .. tostring(w)
 	end
-	-- At their bottom T2, alone: the walk runs (why=tower).
+	-- At their bottom T2 in their half, alone: the walk runs (why=enemy-half; why=tower only out of their half).
 	local s = { sinceEnd = 2, pushedIn = true, enemyHalf = true, towerNear = true, alliesNear = 1 }
-	T.eq(pair(R.WindowEndWithdraw(s)), "true/tower", "in reach of their T2: walk")
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "in reach of their T2: walk")
 	-- 6 s later, 1500 from the T2 and off their high ground, 1 of theirs unaccounted: safe.
 	T.eq(pair(R.WindowEndSafe({ ancientDist = 6200, towerDist = -1, unaccounted = 1 })), "true/safe", "out of danger")
 	s.towerNear, s.safe = false, true
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/safe", "the walk ends")
-	local walk = { active = true, why = "tower", changedAt = 2 }
+	local walk = { active = true, why = "enemy-half", changedAt = 2 }
 	T.eq(latch(walk, 8, false, "safe"), "false/safe", "6 s into the walk: it ends")
-	T.eq(latch(walk, 3.5, false, "safe"), "true/tower", "a walk under 3 s goes on (min-walk)")
+	T.eq(latch(walk, 3.5, false, "safe"), "true/enemy-half", "a walk under 3 s goes on (min-walk)")
 	-- The guard arms on safe, our half and a new window; not on a stay or while walking.
 	T.ok(R.WindowEndNoReturnArms(true, false, "safe"), "walk ended on safe")
 	T.ok(R.WindowEndNoReturnArms(false, false, "safe"), "safe at the end, no walk")
