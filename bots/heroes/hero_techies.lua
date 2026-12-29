@@ -1375,6 +1375,14 @@ function X.ConsiderBlastOff(ignoreMana)
 	if not ready or blastOffAbility:IsHidden() then
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
+	-- #348: Blast Off is ROOT_DISABLES (npc_dota_hero_techies.txt), and a leash blocks it too: under Dream Coil the
+	-- engine refused it "while rooted" every think though IsRooted() read false (live game 3f2b3ab, t=2157-2159).
+	-- Before the Soul Ring caller (ignoreMana) spends HP on it.
+	local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+	if blockedWhy ~= nil then
+		Fu.LogLeashSkip(bot, "techies_suicide", blockedWhy)
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
 	local castRange = Fu.GetProperCastRange(false, bot, blastOffAbility:GetCastRange())
 	local castPoint = blastOffAbility:GetCastPoint()
 	local radius = blastOffAbility:GetSpecialValueInt("radius")
