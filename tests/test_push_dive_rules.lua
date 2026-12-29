@@ -117,3 +117,47 @@ T.test("push chase: a lone hurt enemy we kill first is chased, the read holds lo
 	T.near(R.Travel(930, 600, 330), 1.0, 1e-6, "330 to walk at 330")
 	T.eq(R.Travel(400, 600, 330), 0)
 end)
+
+T.test("push chase: the bait case, no chase while 3 or more enemies are unaccounted for or a give-up runs", function()
+	local R = rules()
+	-- Maintainer, #665 issuecomment-8193583012. One hurt enemy seen in front of the tower (in sight now), the other
+	-- four alive: three hidden (two long unseen, one never seen) and one seen 2 s ago across the map.
+	local _, _, unaccounted = R.FogCounts({ { ago = 0, dist = 600 }, { ago = 40 }, { ago = 75 }, {}, { ago = 2 } })
+	T.eq(unaccounted, 3)
+	-- "others" counts only heroes seen near him in the last 3 s, so he reads as lone: only the gate refuses.
+	local start = { hp = 1.0, targetHp = 0.4, others = 0, covered = false, toKill = 2.5, toDie = 9.0, dist = 800 }
+	local function merge(base, over)
+		local s = {}
+		for k, v in pairs(base) do
+			s[k] = v
+		end
+		for k, v in pairs(over) do
+			s[k] = v
+		end
+		return s
+	end
+	local function with(over)
+		return merge(start, over)
+	end
+	T.eq((R.ChaseStart(with({ unaccounted = unaccounted }))), false)
+	T.eq(select(2, R.ChaseStart(with({ unaccounted = unaccounted }))), "unaccounted")
+	-- One hidden (the others seen within 5 s anywhere): the chase is allowed.
+	local _, _, oneHidden =
+		R.FogCounts({ { ago = 0, dist = 600 }, { ago = 1 }, { ago = 4 }, { ago = 2 }, { ago = 30 } })
+	T.eq(oneHidden, 1)
+	T.eq((R.ChaseStart(with({ unaccounted = oneHidden }))), true)
+	T.eq((R.ChaseStart(with({ unaccounted = 2 }))), true, "2 unaccounted is below the give-up's 3")
+	-- The count needs no all-five-alive: 4 alive with 3 hidden still refuses (FogFive would say "dead").
+	local _, _, fourAlive = R.FogCounts({ { ago = 0, dist = 600 }, { ago = 20 }, {}, { ago = 9 } })
+	T.eq(select(2, R.ChaseStart(with({ unaccounted = fourAlive }))), "unaccounted")
+	-- The team's give-up on the lane blocks the start; unaccounted reads first, so give-up lines have fewer than 3.
+	T.eq(select(2, R.ChaseStart(with({ unaccounted = 1, giveUp = true }))), "give-up")
+	T.eq(select(2, R.ChaseStart(with({ unaccounted = 3, giveUp = true }))), "unaccounted")
+	T.eq(select(2, R.ChaseGate({})), "open", "no read: open")
+	-- A running chase ends on either, and a kill still reads as a kill.
+	local keep = { alive = true, seen = true, hp = 0.8, others = 0, toKill = 2, toDie = 9, dist = 800, lasted = 2 }
+	T.eq((R.ChaseKeep(merge(keep, { unaccounted = 1 }))), true)
+	T.eq(select(2, R.ChaseKeep(merge(keep, { unaccounted = 1, giveUp = true }))), "give-up")
+	T.eq(select(2, R.ChaseKeep(merge(keep, { unaccounted = 3 }))), "unaccounted")
+	T.eq(select(2, R.ChaseKeep({ alive = false, unaccounted = 4, giveUp = true })), "kill")
+end)

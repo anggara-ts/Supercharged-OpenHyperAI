@@ -18,17 +18,22 @@
 --   [SHy-PUSH] t= <hero> dive-fog-read lane= tower= dist= reach= creeps= alive=/ unaccounted= seenNear= away=
 --     fog=yes|no why=
 --     at most every 10 s per bot, only inside the dive distance while no give-up runs (how often the fog read said no)
---   [SHy-PUSH] t= <hero> chase-start target= lane= dist= hp= targetHp= toKill= toDie= allies= est= atk=
+--   [SHy-PUSH] t= <hero> chase-start target= lane= dist= hp= targetHp= toKill= toDie= allies= est= atk= unaccounted=
 --   [SHy-PUSH] t= <hero> chase-end result=kill|leave|lost why= target= lasted= dist= hp= targetHp= toKill= toDie=
+--     (why=unaccounted|give-up: the chase gate closed while it ran)
 --   [SHy-PUSH] t= <hero> chase-skip why=slow|loses|others|tower target= dist= hp= targetHp= toKill= toDie=
 --     at most every 10 s per bot, for a hurt hero in range the chase did not take
+--   [SHy-PUSH] t= <hero> chase-skip why=unaccounted|give-up unaccounted= giveUp= target= lane= dist= hp= targetHp=
+--     the chase gate (3+ enemies unaccounted for, or the team's give-up on the lane): when its answer changes per bot,
+--     else every 10 s at most, for a hurt hero in range
 --
 -- Cost (no new per-frame scan):
 --   DiveDesire: a table read per push desire call; a bot whose desire is above the cap reads its lane's tower and the
 --     fog at most every 0.5 s per lane (the enemy last-seen table once a second per team: 5 GetHeroLastSeenInfo; the
 --     lane's tower once a second per team and lane; our lane creeps only inside the dive distance).
 --   ChaseThink: a start scan at most every 0.5 s per bot in a push mode (one GetNearbyHeroes); the damage estimates
---     only for a hurt lone hero in range; a running chase re-reads every 0.25 s.
+--     only for a hurt lone hero in range; a running chase re-reads every 0.25 s. The chase gate reads the team's fog
+--     table (no new engine call) once per scan with a hurt hero in range, and at each 0.25 s re-read of a chase.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
@@ -171,6 +176,22 @@ local function OthersNear(team, loc, radius, exceptName, now)
 		end
 	end
 	return count
+end
+
+-- The chase gate's read (Rules.ChaseGate): living enemies not seen anywhere in the last FOG_ACCOUNTED_SECONDS (the
+-- dive give-up's count, from the same fog table) and the team's give-up on the lane. No engine call past the fog read.
+local function GateRead(team, lane, now)
+	local seen = {}
+	for _, entry in ipairs(PushDive.Fog(team, now).list) do
+		if entry.alive then
+			seen[#seen + 1] = { ago = entry.ago }
+		end
+	end
+	local _, _, unaccounted = Rules.FogCounts(seen)
+	local giveUp = TeamState(team).giveUp[lane]
+	local gate = { unaccounted = unaccounted, giveUp = giveUp ~= nil and now < giveUp.untilAt }
+	gate.open, gate.why = Rules.ChaseGate(gate)
+	return gate
 end
 
 local function Finishing(bot, now)
@@ -558,6 +579,8 @@ local function KeepChase(bot, run, lane, now)
 	-- Out of sight, or he can no longer be hit (invulnerable, attack immune): why=unseen.
 	local seen = (alive and target:CanBeSeen() and Fu.CanBeAttacked(target)) == true
 	local s = { alive = alive, seen = seen, hp = Fu.GetHP(bot), lasted = now - run.startedAt }
+	local gate = GateRead(GetTeam(), lane, now)
+	s.unaccounted, s.giveUp = gate.unaccounted, gate.giveUp
 	local r = nil
 	if alive and seen then
 		r = ChaseRead(bot, target, now)
@@ -595,6 +618,34 @@ local function LogSkip(bot, target, why, r, now)
 	)
 end
 
+-- The chase gate's skip (why=unaccounted|give-up): when the gate's answer changes for this bot, else every 10 s at most.
+local function LogGate(bot, target, gate, lane, now)
+	if Fu.IsMeepoClone(bot) then
+		return
+	end
+	if gate.why == bot._pushChaseGateWhy and now < (bot._pushChaseGateLogAt or -999) then
+		return
+	end
+	bot._pushChaseGateWhy = gate.why
+	bot._pushChaseGateLogAt = now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s chase-skip why=%s unaccounted=%d giveUp=%s target=%s lane=%d dist=%d hp=%.2f targetHp=%.2f",
+			now,
+			Short(bot),
+			gate.why,
+			gate.unaccounted or -1,
+			gate.giveUp and "yes" or "no",
+			Short(target),
+			lane,
+			math.floor(GetUnitToUnitDistance(bot, target)),
+			Fu.GetHP(bot),
+			Fu.GetHP(target)
+		)
+	)
+end
+
 -- Push mode Think, before Push.PushThink: a running chase acts (attack its target), else a start scan at most every
 -- CHASE_SCAN_EVERY. Returns true when it acted (PushThink is skipped this think).
 function PushDive.ChaseThink(bot, lane)
@@ -626,7 +677,7 @@ function PushDive.ChaseThink(bot, lane)
 		return false
 	end
 	local okStart, started = pcall(function()
-		local best, bestRead = nil, nil
+		local best, bestRead, gate = nil, nil, nil
 		for _, enemy in ipairs(bot:GetNearbyHeroes(Rules.CHASE_RANGE, true, BOT_MODE_NONE) or {}) do
 			if
 				Fu.IsValidHero(enemy)
@@ -635,23 +686,35 @@ function PushDive.ChaseThink(bot, lane)
 				and not Fu.IsSuspiciousIllusion(enemy)
 				and Fu.GetHP(enemy) <= Rules.CHASE_HURT_HP
 			then
-				local r = ChaseRead(bot, enemy, now)
-				local go, why = Rules.ChaseStart({
-					towerHit = r.towerHit,
-					hp = Fu.GetHP(bot),
-					targetHp = Fu.GetHP(enemy),
-					others = r.others,
-					covered = r.covered,
-					toKill = r.toKill,
-					toDie = r.toDie,
-					dist = r.dist,
-				})
-				if go and (bestRead == nil or r.toKill < bestRead.toKill) then
-					best, bestRead = enemy, r
-				elseif not go then
-					LogSkip(bot, enemy, why, r, now)
+				-- The gate first (once per scan, only with a hurt hero in range): a closed gate skips the estimates.
+				gate = gate or GateRead(GetTeam(), lane, now)
+				if not gate.open then
+					LogGate(bot, enemy, gate, lane, now)
+				else
+					local r = ChaseRead(bot, enemy, now)
+					local go, why = Rules.ChaseStart({
+						towerHit = r.towerHit,
+						hp = Fu.GetHP(bot),
+						targetHp = Fu.GetHP(enemy),
+						others = r.others,
+						covered = r.covered,
+						toKill = r.toKill,
+						toDie = r.toDie,
+						dist = r.dist,
+						unaccounted = gate.unaccounted,
+						giveUp = gate.giveUp,
+					})
+					if go and (bestRead == nil or r.toKill < bestRead.toKill) then
+						best, bestRead = enemy, r
+					elseif not go then
+						LogSkip(bot, enemy, why, r, now)
+					end
 				end
 			end
+		end
+		if gate ~= nil and gate.open then
+			-- The next closed gate logs at once (the skip line prints once per change of the gate's answer).
+			bot._pushChaseGateWhy = nil
 		end
 		if best == nil or Ordered(bot, lane) then
 			return false
@@ -668,7 +731,7 @@ function PushDive.ChaseThink(bot, lane)
 		if not Fu.IsMeepoClone(bot) then
 			print(
 				string.format(
-					"[SHy-PUSH] t=%.0f %s chase-start target=%s lane=%d dist=%d hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d est=%d atk=%d",
+					"[SHy-PUSH] t=%.0f %s chase-start target=%s lane=%d dist=%d hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d est=%d atk=%d unaccounted=%d",
 					now,
 					Short(bot),
 					newRun.name,
@@ -680,7 +743,8 @@ function PushDive.ChaseThink(bot, lane)
 					bestRead.toDie,
 					bestRead.allies,
 					math.floor(bestRead.est),
-					math.floor(bestRead.atk)
+					math.floor(bestRead.atk),
+					gate ~= nil and gate.unaccounted or -1
 				)
 			)
 		end

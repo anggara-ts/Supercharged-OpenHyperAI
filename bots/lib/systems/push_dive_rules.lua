@@ -41,6 +41,11 @@
 --    - towerHit (an enemy tower hit this bot in the last second): no start, and a running chase ends (why=tower-hit).
 --      The chase runs before PushThink's tower steps (aggro drop, step-out), so it must not hold a bot under a tower
 --      that CoveringTower missed (it reads only the target's side of the tower).
+--    - ChaseGate, the bait case (maintainer, 2026-12-29, #665 issuecomment-8193583012): no start, and a running chase
+--      ends, while FOG_MIN_UNACCOUNTED or more living enemies are unaccounted for (the dive give-up's count: not seen
+--      anywhere in the last FOG_ACCOUNTED_SECONDS; no all-five-alive gate here), or while the team's dive give-up runs
+--      on the lane. "others" counts only heroes seen near the target in the last 3 s, so a hurt hero in front of a
+--      tower with three hidden behind it read as lone before this gate.
 -- Every number here is a choice, not game data, except the tower's attack range (GameValues.Tower[tier].AttackRange,
 -- scripts/npc/npc_units.txt: 700 for every tier), which push_dive.lua reads.
 local PushDiveRules = {}
@@ -138,8 +143,21 @@ function PushDiveRules.Travel(dist, attackRange, speed)
 	return math.max(0, (dist or 0) - (attackRange or 0)) / math.max(100, speed or 0)
 end
 
--- s = { hp =, targetHp =, others =, covered =, toKill =, toDie =, dist = }. Returns start, why ("go" | "low" | "healthy"
--- | "others" | "tower" | "far" | "slow" | "loses").
+-- g = { unaccounted =, giveUp = }: living enemies not seen anywhere in the last FOG_ACCOUNTED_SECONDS (FogCounts), and
+-- the team's dive give-up running on the lane. Returns open, why ("open" | "unaccounted" | "give-up"). unaccounted is
+-- checked first, so a why=give-up answer always has fewer than FOG_MIN_UNACCOUNTED. Nil fields pass.
+function PushDiveRules.ChaseGate(g)
+	if (g.unaccounted or 0) >= PushDiveRules.FOG_MIN_UNACCOUNTED then
+		return false, "unaccounted"
+	end
+	if g.giveUp then
+		return false, "give-up"
+	end
+	return true, "open"
+end
+
+-- s = { hp =, targetHp =, others =, covered =, toKill =, toDie =, dist =, unaccounted =, giveUp = }. Returns start, why
+-- ("go" | "low" | "tower-hit" | "healthy" | "far" | "unaccounted" | "give-up" | "others" | "tower" | "slow" | "loses").
 function PushDiveRules.ChaseStart(s)
 	if (s.hp or 0) < PushDiveRules.CHASE_MIN_HP then
 		return false, "low"
@@ -152,6 +170,10 @@ function PushDiveRules.ChaseStart(s)
 	end
 	if (s.dist or math.huge) > PushDiveRules.CHASE_RANGE then
 		return false, "far"
+	end
+	local open, gateWhy = PushDiveRules.ChaseGate(s)
+	if not open then
+		return false, gateWhy
 	end
 	if (s.others or 0) > 0 then
 		return false, "others"
@@ -169,12 +191,16 @@ function PushDiveRules.ChaseStart(s)
 	return true, "go"
 end
 
--- s = { alive =, seen =, hp =, others =, covered =, toKill =, toDie =, dist =, lasted = }. Returns keep, why ("keep"
--- | "kill" | "unseen" | "low" | "others" | "tower" | "far" | "time" | "slow" | "loses"). alive false: the target
--- died (why=kill).
+-- s = { alive =, seen =, hp =, others =, covered =, toKill =, toDie =, dist =, lasted =, unaccounted =, giveUp = }.
+-- Returns keep, why ("keep" | "kill" | "unaccounted" | "give-up" | "unseen" | "low" | "tower-hit" | "others" | "tower"
+-- | "far" | "time" | "slow" | "loses"). alive false: the target died (why=kill).
 function PushDiveRules.ChaseKeep(s)
 	if s.alive == false then
 		return false, "kill"
+	end
+	local open, gateWhy = PushDiveRules.ChaseGate(s)
+	if not open then
+		return false, gateWhy
 	end
 	if s.seen == false then
 		return false, "unseen"
