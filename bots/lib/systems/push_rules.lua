@@ -3185,6 +3185,9 @@ local WINDOW_END_SOFT = { allies = true, ["enemy-half"] = true, tower = true }
 -- that would end a walk younger than that waits, a new advantage window (why=window) too, except the answers that are
 -- no stay decision: our-half / not-in (home already or never in), late / no-end (the walk is over), and a finish
 -- (finishing, finishing-rax: the building falls now). The 5th return names the clause that held: "min-walk".
+-- respawnWalk (optional, PushRules.RespawnBeforeBack): a new window (why=window) does not end a walk home, at any age,
+-- when the enemy respawns before the bot could walk back and finish (#87, the maintainer's decision of 2026-12-29, O2;
+-- game 314 t=2207 Bloodseeker: walk 7 s old, the new window's respawnLeft=6). The 5th return: "respawn-walk".
 PushRules.WINDOW_END_MIN_WALK = 3
 local WINDOW_END_MIN_WALK_EXEMPT = {
 	["our-half"] = true,
@@ -3194,7 +3197,7 @@ local WINDOW_END_MIN_WALK_EXEMPT = {
 	finishing = true,
 	["finishing-rax"] = true,
 }
-function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
+function PushRules.WindowEndLatch(prev, now, withdraw, why, losing, respawnWalk)
 	if prev == nil or prev.active == nil or prev.active == withdraw then
 		local changedAt = (prev ~= nil and prev.active == withdraw) and prev.changedAt or now
 		return withdraw, why, changedAt, false
@@ -3217,6 +3220,9 @@ function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
 	then
 		return prev.active, prev.why, prev.changedAt, true
 	end
+	if prev.active and not withdraw and why == "window" and respawnWalk then
+		return prev.active, prev.why, prev.changedAt, true, "respawn-walk"
+	end
 	if
 		prev.active
 		and not withdraw
@@ -3238,6 +3244,18 @@ function PushRules.RaxFinishFits(hp, dps)
 	end
 	local fallIn = hp / dps
 	return fallIn <= PushRules.RAX_FINISH_SECONDS, fallIn
+end
+-- A new window does not turn a walk home back when the enemy respawns before the bot could walk back and finish (#87,
+-- the maintainer's decision of 2026-12-29, O2: "respawn time left < time to walk back + the 3 s finish bound; no flat
+-- 15 s"). respawnLeft: seconds to their first respawn (push.lua advantage.minLeft, the advantage-start respawnLeft=);
+-- dist: from the bot to where its walk home began (its fight spot); speed: its move speed (floor 100, nil: 300, as in
+-- Push.DeadHgTarget's eta). Returns keepWalking, back (seconds to walk back; nil when respawnLeft or dist is unknown).
+function PushRules.RespawnBeforeBack(respawnLeft, dist, speed)
+	if type(respawnLeft) ~= "number" or type(dist) ~= "number" then
+		return false, nil
+	end
+	local back = dist / math.max(100, speed or 300)
+	return respawnLeft < back + PushRules.RAX_FINISH_SECONDS, back
 end
 
 -- A walk home ends on the base close-out (why=outnumber) only once its count held WINDOW_END_CLOSE_OUT_HOLD seconds (#87

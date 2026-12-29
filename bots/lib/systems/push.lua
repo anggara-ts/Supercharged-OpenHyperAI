@@ -9959,6 +9959,53 @@ function Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt,
 		)
 	)
 end
+-- A new window while a walk home runs (#87, the maintainer's decision of 2026-12-29, O2; game 314 t=2207: Bloodseeker's
+-- walk from Radiant's bottom barracks was 7 s old when `advantage-start why=dead2 respawnLeft=6` turned him back, and he
+-- died there at t=2220): the walk goes on when their first respawn comes before the bot could walk back to where the walk
+-- began and finish (PushRules.RespawnBeforeBack). Read only on a window-end tick (0.25 s per bot) whose walk a new window
+-- would end: one distance and one move-speed read. respawnLeft: advantage.minLeft, aged by the time since its read (at
+-- most 0.5 s old). Returns nil (no walk start or no enemy dead) or { keep =, left =, back =, dist =, speed = }.
+function Push.RespawnWalkRead(bot, state, adv, now)
+	if state.walkFrom == nil or adv.minLeft == nil then
+		return nil
+	end
+	local left = math.max(0, adv.minLeft - (now - (adv.at or now)))
+	local dist = GetUnitToLocationDistance(bot, state.walkFrom)
+	local speed = bot:GetCurrentMovementSpeed()
+	local keep, back = PushRules.RespawnBeforeBack(left, dist, speed)
+	return { keep = keep, left = left, back = back, dist = dist, speed = speed }
+end
+-- The line of O2 (once per window end per bot, when the walk goes on): [SHy-PUSH] window-end-respawn-walk respawnLeft=
+-- back= finish= short= walk= dist= speed= goal=. back: seconds to walk back to where the walk began (dist at speed);
+-- finish: PushRules.RAX_FINISH_SECONDS; short: back + finish - respawnLeft (above 0: no time to come back); walk: seconds
+-- the walk had run; goal: the walk's own why.
+function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
+	if
+		heldBy ~= "respawn-walk"
+		or read == nil
+		or state.loggedRespawnWalk == adv.windowEndAt
+		or Fu.IsMeepoClone(bot)
+	then
+		return
+	end
+	state.loggedRespawnWalk = adv.windowEndAt
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s window-end-respawn-walk respawnLeft=%.1f back=%.1f finish=%d short=%.1f walk=%.1f dist=%d speed=%d goal=%s",
+			now,
+			ShortHeroName(bot),
+			read.left,
+			read.back or 0,
+			PushRules.RAX_FINISH_SECONDS,
+			(read.back or 0) + PushRules.RAX_FINISH_SECONDS - read.left,
+			now - (changedAt or now),
+			math.floor(read.dist or 0),
+			math.floor(read.speed or 0),
+			tostring(why)
+		)
+	)
+end
 -- The walk home after a push window ends (PushRules.WindowEndWithdraw, #12 game 131 t=704-727: Lina stayed 23s at
 -- Dire's bottom T1 after `advantage-end why=respawn` and died 1v3). Read at most every 0.25s per bot from
 -- Push.GetPushDesire. Stamps bot._windowEndWithdraw = { at =, active =, why =, desire = }: farm's enemy-half withdraw
@@ -10131,10 +10178,22 @@ function Push.WindowEndWithdrawTick(bot)
 	local changedAt, held, heldBy
 	-- A won fight held off while the walk home is young (#87 item 315): logged below.
 	local answerWhy = why
-	withdraw, why, changedAt, held, heldBy = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
+	-- A new window while the walk runs: does the enemy respawn before the bot could walk back and finish (O2 of
+	-- 2026-12-29, Push.RespawnWalkRead)? Read only on such a tick.
+	local respawnRead = nil
+	if prev ~= nil and prev.active and not withdraw and why == "window" then
+		respawnRead = Push.RespawnWalkRead(bot, state, adv, now)
+	end
+	withdraw, why, changedAt, held, heldBy =
+		PushRules.WindowEndLatch(prev, now, withdraw, why, losing, respawnRead ~= nil and respawnRead.keep)
 	state.latch = { active = withdraw, why = why, changedAt = changedAt }
 	state.active, state.why = withdraw, why
+	-- Where a walk home began (its fight spot), for the respawn read above.
+	if withdraw and (prev == nil or not prev.active) then
+		state.walkFrom = bot:GetLocation()
+	end
 	Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt, withdraw, why, raxRead)
+	Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, respawnRead)
 	-- Which of the two won when a group-join and the walk home both wanted this bot (game 186 fix): winner=join
 	-- (the group push keeps it there), or winner=home why=losing|fewer-alive|few-joiners|held (the walk goes on).
 	if joinFresh and now >= (bot._joinVsHomeLogAt or -999) and not Fu.IsMeepoClone(bot) then

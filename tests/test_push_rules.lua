@@ -2786,3 +2786,43 @@ T.test(
 		T.eq(pair(R.WindowEndWithdraw(s)), "false/late", "the walk is over anyway")
 	end
 )
+
+-- #87, the maintainer's decision of 2026-12-29 (O2): a new window does not turn a walk home back when the enemy respawns
+-- before the bot could walk back and finish (respawn left < walk back at its move speed + the 3 s finish bound; no
+-- flat 15 s). Game 314 t=2207: Bloodseeker walked home from Radiant's bottom barracks (-4032,-5816 at t=2200; at
+-- -4100,-4049 at t=2208, 1768 away), `advantage-start why=dead2 respawnLeft=6` turned him back
+-- (`window-end-walk-stop why=window ... since=7.0`) and he died there at t=2220. Speed 335: base 290
+-- (npc_dota_hero_bloodseeker.txt MovementSpeed, game data 2026-12-11) plus 45 for his boots.
+T.test("window end: a new window does not end a walk home when the enemy respawns first (game 314, O2)", function()
+	local R = rules()
+	local keep, back = R.RespawnBeforeBack(6, 1768, 335)
+	T.ok(keep, "6 s left, 5.3 s back + 3 s finish: the walk goes on")
+	T.near(back, 1768 / 335, 0.001)
+	T.eq(R.RespawnBeforeBack(20, 1768, 335), false, "20 s left: time to walk back and finish")
+	T.eq(R.RespawnBeforeBack(8.2, 1768, 335), true, "just short of 8.3 s: the walk goes on")
+	T.eq(R.RespawnBeforeBack(8.3, 1768, 335), false, "8.3 s: enough")
+	T.eq(R.RespawnBeforeBack(nil, 1768, 335), false, "nobody dead (an Aegis window): the window wins")
+	T.eq(R.RespawnBeforeBack(6, nil, 335), false, "no walk start: the window wins")
+	T.eq(select(2, R.RespawnBeforeBack(6, 1000, nil)), 1000 / 300, "speed not read: 300")
+	T.eq(select(2, R.RespawnBeforeBack(6, 1000, 0)), 1000 / 100, "speed floor 100")
+
+	local function latch(prev, now, withdraw, why, respawnWalk)
+		local a, w, _, held, by = R.WindowEndLatch(prev, now, withdraw, why, false, respawnWalk)
+		return string.format("%s/%s/%s/%s", tostring(a), tostring(w), tostring(held), tostring(by))
+	end
+	local walk = { active = true, why = "enemy-half", changedAt = 2200.5 }
+	T.eq(
+		latch(walk, 2207.5, false, "window", true),
+		"true/enemy-half/true/respawn-walk",
+		"t=2207: 7 s into the walk, respawnLeft=6: the walk goes on"
+	)
+	T.eq(latch(walk, 2207.5, false, "window", false), "false/window/false/nil", "respawn long enough: the window wins")
+	T.eq(latch(walk, 2207.5, false, "window", nil), "false/window/false/nil", "no read: as before")
+	T.eq(latch(walk, 2201, false, "window", true), "true/enemy-half/true/respawn-walk", "a young walk too")
+	T.eq(latch(walk, 2207.5, false, "finishing", true), "false/finishing/false/nil", "only a new window is held")
+	T.eq(
+		latch({ active = false, why = "fight-wins", changedAt = 2199 }, 2207.5, false, "window", true),
+		"false/window/false/nil",
+		"no walk running: nothing to keep"
+	)
+end)
