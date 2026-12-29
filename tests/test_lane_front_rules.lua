@@ -1,0 +1,154 @@
+-- bots/lib/systems/lane_front_rules.lua and lane_front.lua: a pinned lane front (#448, Q48; game 321: our bottom
+-- front stayed near 6330,2370 past the Dire T1 for about 3 minutes, and both bottom laners dropped their last-hit prep).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	return require(GetScriptDirectory() .. "/lib/systems/lane_front_rules")
+end
+
+local function dist(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+T.test("lane front: pinned only when the engine's front is more than 3000 from every creep near the bot", function()
+	local R = rules()
+	T.eq(R.PIN_DIST, 3000)
+	local fountain = { x = -7000, y = -6500 }
+	-- Game 321 t=446: Sniper at 2651,-6183 with our bottom wave; the engine's front at about 6330,2370.
+	local front = { x = 6330, y = 2370 }
+	local creeps = { { x = 2400, y = -6250 }, { x = 3100, y = -6100 }, { x = 2900, y = -6300 } }
+	local index, gap = R.Pinned(front, creeps, fountain)
+	T.eq(index, 2, "the creep farthest from our fountain")
+	T.ok(gap > R.PIN_DIST, "gap " .. tostring(gap))
+	-- One creep within 3000 of the engine's front: a real front.
+	creeps[#creeps + 1] = { x = 6000, y = -200 }
+	T.eq((R.Pinned(front, creeps, fountain)), nil)
+	-- Exactly 3000 is not pinned.
+	T.eq((R.Pinned({ x = 0, y = 0 }, { { x = 3000, y = 0 } }, fountain)), nil)
+	T.eq((R.Pinned({ x = 0, y = 0 }, { { x = 3001, y = 0 } }, fountain)), 1)
+	-- No creep near: nothing to tell it by, not pinned.
+	local none, noGap = R.Pinned(front, {}, fountain)
+	T.eq(none, nil)
+	T.eq(noGap, nil)
+	T.eq((R.Pinned(front, nil, fountain)), nil)
+end)
+
+T.test(
+	"lane front: no creep look while the bot is near the engine's front; the front creep must be on the lane",
+	function()
+		local R = rules()
+		T.eq(R.Near(1800), true, "1800 + the 1200 creep list stays within 3000")
+		T.eq(R.Near(1801), false)
+		T.eq(R.Near(nil), true)
+		T.eq(R.OnLane(0), true)
+		T.eq(R.OnLane(R.ON_LANE), true)
+		T.eq(R.OnLane(R.ON_LANE + 1), false, "another lane's creeps (a TP away)")
+		T.eq(R.OnLane(nil), false, "no lane answer")
+	end
+)
+
+T.test(
+	"lane front: the wait spot takes the enemy front only when it is nearer our fountain than our creep front",
+	function()
+		local R = rules()
+		T.eq(R.UseEnemyFront(5000, 4000), true)
+		T.eq(R.UseEnemyFront(5000, 6000), false)
+		T.eq(R.UseEnemyFront(5000, nil), false)
+	end
+)
+
+T.test("lane front: the front-pinned line starts once, holds every 15 s and ends once", function()
+	local R = rules()
+	local act, state = R.Track(nil, true, 100)
+	T.eq(act, "start")
+	act, state = R.Track(state, true, 101)
+	T.eq(act, nil)
+	act, state = R.Track(state, true, 100 + R.HOLD_LOG)
+	T.eq(act, "hold")
+	act, state = R.Track(state, false, 116)
+	T.eq(act, "end")
+	T.eq(state, nil)
+	T.eq((R.Track(nil, false, 117)), nil)
+	-- A pin not seen for STALE s (the bot left laning) starts again rather than holding on.
+	_, state = R.Track(nil, true, 200)
+	T.eq((R.Track(state, true, 200 + R.STALE + 1)), "start")
+end)
+
+-- API side against the stub: the bottom lane runs along y = -3000 from x = -6000 (amount 0) to 6000 (amount 1), and the
+-- stub's engine front is its middle, 0,-3000.
+local function setup(creepAt)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper", time = 400 })
+	local Front = require(GetScriptDirectory() .. "/lib/systems/lane_front")
+	bot._loc = T.stub.Vector(creepAt.x - 200, creepAt.y, 0)
+	_G.GetAmountAlongLane = function(_, loc)
+		return { amount = (loc.x + 6000) / 12000, distance = math.abs(loc.y + 3000) }
+	end
+	local creep = T.stub.newUnit({
+		name = "npc_dota_creep_goodguys_melee",
+		team = TEAM_RADIANT,
+		loc = T.stub.Vector(creepAt.x, creepAt.y, 0),
+	})
+	return bot, Front, { creep }
+end
+
+local function printed(word)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, word, 1, true) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test(
+	"lane front: a pinned engine front gives way to our front creep, once per frame, with a front-pinned line",
+	function()
+		local bot, Front, creeps = setup({ x = 5000, y = -3000 })
+		local loc, pinned = Front.Get(bot, LANE_BOT, creeps)
+		T.eq(pinned, true)
+		T.near(loc.x, 5000, 0.01)
+		T.ok(printed("front-pinned act=start") ~= nil, "the start line")
+		-- The same frame: the cached answer, also for a caller without the creep list (the wait-still line).
+		local again, pinnedAgain = Front.Get(bot, LANE_BOT)
+		T.eq(pinnedAgain, true)
+		T.near(again.x, 5000, 0.01)
+		-- The wait spot: standOff back along the lane from our creep front, toward our fountain (-x here).
+		local spot = Front.WaitSpot(bot, LANE_BOT, 500, creeps)
+		T.ok(dist(spot, loc) >= 500, "at least the stand-off from the creep")
+		T.ok(dist(spot, loc) < 500 + 121, "within one lane step of it")
+		T.ok(spot.x < loc.x, "on our side")
+		T.near(spot.y, -3000, 0.01, "on the lane path")
+		-- The enemy front (the stub's 0,-3000) is nearer our fountain than the creep front: the wait spot reads it.
+		T.eq(Front.EnemyFirst(bot, LANE_BOT, false), true)
+	end
+)
+
+T.test("lane front: near the engine's front, or with another lane's creeps, the engine's front stays", function()
+	local bot, Front, creeps = setup({ x = 1000, y = -3000 })
+	local loc, pinned = Front.Get(bot, LANE_BOT, creeps)
+	T.eq(pinned, false)
+	T.near(loc.x, 0, 0.01)
+	T.near(Front.WaitSpot(bot, LANE_BOT, 500, creeps).x, 0, 0.01, "GetLaneFrontLocation(team, lane, -standOff)")
+	T.eq(Front.EnemyFirst(bot, LANE_BOT, true), true, "the laning mode's own answer")
+	T.eq(Front.EnemyFirst(bot, LANE_BOT, false), false)
+	-- Off the lane path (2000 from it): not a pinned front of this lane.
+	bot, Front, creeps = setup({ x = 5000, y = -1000 })
+	T.eq(select(2, Front.Get(bot, LANE_BOT, creeps)), false)
+	T.eq(printed("front-pinned"), nil)
+	-- No creep list: the engine's front, no look.
+	bot, Front = setup({ x = 5000, y = -3000 })
+	T.eq(select(2, Front.Get(bot, LANE_BOT, nil)), false)
+end)
+
+T.test("lane front: lh-prep, the wait spot and wait-still read it", function()
+	local prep = T.read("bots/lib/systems/lane_lh_prep.lua")
+	T.ok(prep:find("X.Front(bot, ctx.lane, ctx.allyCreeps)", 1, true) ~= nil, "lh-prep passes our creeps")
+	T.ok(prep:find("LaneFront.Get(bot", 1, true) ~= nil)
+	local still = T.read("bots/lib/systems/lane_wait_still.lua")
+	local _, reads = still:gsub("LaneFront%.Get%(bot, bot%._lhPrepLane", "")
+	T.eq(reads, 2, "front= and front0=")
+	local laning = T.read("bots/mode_laning_generic.lua")
+	T.ok(laning:find('lane_front").WaitSpot(bot, botLane, standOff, allyLaneCreeps)', 1, true) ~= nil, "wait spot")
+	T.ok(laning:find('lane_front").EnemyFirst(', 1, true) ~= nil, "enemy-front test")
+end)

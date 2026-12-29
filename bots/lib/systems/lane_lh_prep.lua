@@ -17,6 +17,7 @@
 -- PickSoonest: a deny needs to die DENY_MARGIN s sooner than the best last hit; a creep nobody hits is left while another
 -- one takes damage), and a second candidate within COVER_DIST of it pulls the spot toward it (CoverSpot).
 -- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|arc|part nearest= creeps= pad= pick= death= cover=
+--   front= pinned=0|1
 --   on a change of creep (or safe=), at most every 3 s per bot; hp: the creep's HP share, dist: bot to creep,
 --   nearest: the nearest visible enemy hero's distance to the spot (-1: none); creeps: enemy lane creeps that would
 --   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero); pad: the margin kept
@@ -25,11 +26,13 @@
 -- Live game 206 (maintainer, 6:26): Sniper held our untouched siege creep's spot by our tower for 37 s. The held creep is
 -- now dropped when it is dead, its spot is far behind our lane front, or it was held 4 s with no hit
 -- (lane_lh_prep_rules.lua Drop):
--- [SHy-LANE] t= <hero> prep-drop why=dead|behind|stale creep= secs= front= behind=
+-- [SHy-LANE] t= <hero> prep-drop why=dead|behind|stale creep= secs= front= behind= pinned=0|1
 --   once per drop (behind: on a new creep, at most every 3 s per bot); secs: how long the creep was held, front: the bot to our lane front,
---   behind: how far the creep's spot is behind that front
+--   behind: how far the creep's spot is behind that front, pinned=1: that front is our front-most creep, the engine's
+--   being pinned far from our creeps (lane_front.lua, #448 Q48); the lh-prep line's pinned= the same
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
+local LaneFront = require(GetScriptDirectory() .. "/lib/systems/lane_front")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep_rules")
@@ -59,25 +62,27 @@ local function alive(unit)
 	return Fu.IsValid(unit) and unit:IsAlive()
 end
 
--- Our lane front (GetLaneFrontLocation of our team) and its distance to our fountain. lane: the laning mode's lane, nil:
--- the assigned one.
-function X.Front(bot, lane)
-	local front = GetLaneFrontLocation(GetTeam(), lane or bot:GetAssignedLane(), 0)
-	return front, (front - Fu.GetTeamFountain()):Length2D()
+-- Our lane front (GetLaneFrontLocation of our team, or our front-most creep near the bot when that is pinned far from
+-- them: lane_front.lua, #448 Q48), its distance to our fountain and whether it is the pinned fallback. lane: the laning
+-- mode's lane, nil: the assigned one; creeps: our lane creeps near the bot (nil: no pinned check).
+function X.Front(bot, lane, creeps)
+	local front, pinned = LaneFront.Get(bot, lane or bot:GetAssignedLane(), creeps)
+	return front, (front - Fu.GetTeamFountain()):Length2D(), pinned
 end
 
-local function logDrop(bot, now, why, creepName, secs, front, behind)
+local function logDrop(bot, now, why, creepName, secs, front, behind, pinned)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s prep-drop why=%s creep=%s secs=%.1f front=%d behind=%d",
+			"[SHy-LANE] t=%.0f %s prep-drop why=%s creep=%s secs=%.1f front=%d behind=%d pinned=%d",
 			now,
 			shortName(bot:GetUnitName()),
 			why,
 			creepName or "-",
 			secs or 0,
 			front ~= nil and math.floor(GetUnitToLocationDistance(bot, front)) or -1,
-			behind ~= nil and math.floor(behind) or 0
+			behind ~= nil and math.floor(behind) or 0,
+			pinned and 1 or 0
 		)
 	)
 end
@@ -251,7 +256,8 @@ function X.Think(bot, ctx)
 		local gap = now - hold.seenAt
 		if not alive(hold.creep) then
 			if gap <= HOLD_GAP then
-				logDrop(bot, now, "dead", hold.name, now - hold.since, X.Front(bot, ctx.lane), nil)
+				local deadFront, _, deadPinned = X.Front(bot, ctx.lane, ctx.allyCreeps)
+				logDrop(bot, now, "dead", hold.name, now - hold.since, deadFront, nil, deadPinned)
 			end
 			release(bot, "prep-dead")
 			hold = nil
@@ -285,7 +291,7 @@ function X.Think(bot, ctx)
 		end
 	end
 	local fountain = Fu.GetTeamFountain()
-	local front, frontToFountain = X.Front(bot, ctx.lane)
+	local front, frontToFountain, pinned = X.Front(bot, ctx.lane, ctx.allyCreeps)
 	local heroes = {}
 	local nearest = nil
 	for _, enemyHero in pairs(ctx.enemies or {}) do
@@ -322,7 +328,7 @@ function X.Think(bot, ctx)
 			bot._lhPrepBehindLogged, bot._lhPrepBehindLogAt = candidate, now + BEHIND_LOG_GAP
 			local held = bot._lhPrepHold
 			local secs = (held ~= nil and held.creep == candidate) and (now - held.since) or 0
-			logDrop(bot, now, "behind", shortName(candidate:GetUnitName()), secs, front, behind)
+			logDrop(bot, now, "behind", shortName(candidate:GetUnitName()), secs, front, behind, pinned)
 		end
 		if dropWhy ~= "behind" and not list[index].spotFn() then
 			target = units[index]
@@ -382,7 +388,7 @@ function X.Think(bot, ctx)
 	local heldFor = now - hold.since
 	if Rules.Drop({ held = heldFor, death = Rules.Death(list[index]) }) == "stale" then
 		local behind = Rules.BehindFront((spot - fountain):Length2D(), frontToFountain)
-		logDrop(bot, now, "stale", hold.name, heldFor, front, behind)
+		logDrop(bot, now, "stale", hold.name, heldFor, front, behind, pinned)
 		setStale(bot, target.creep, true)
 		release(bot, "prep-stale")
 		return false
@@ -397,7 +403,7 @@ function X.Think(bot, ctx)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d pick=%s death=%.1f cover=%s front=%d",
+				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d pick=%s death=%.1f cover=%s front=%d pinned=%d",
 				now,
 				shortName(bot:GetUnitName()),
 				shortName(target.creep:GetUnitName()),
@@ -411,7 +417,8 @@ function X.Think(bot, ctx)
 				pickWhy or "-",
 				pickDeath or -1,
 				cover,
-				math.floor(GetUnitToLocationDistance(bot, front))
+				math.floor(GetUnitToLocationDistance(bot, front)),
+				pinned and 1 or 0
 			)
 		)
 	end

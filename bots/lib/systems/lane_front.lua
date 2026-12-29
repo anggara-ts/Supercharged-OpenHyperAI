@@ -1,0 +1,136 @@
+-- Laning: our lane front for the front rules (#448, Q48): the engine's GetLaneFrontLocation(our team, lane, 0), or the
+-- front-most of our lane creeps near the bot when the engine's front is pinned far from all of them (game 321; the rules
+-- and the evidence are in lane_front_rules.lua, tests/test_lane_front_rules.lua). Read by lh-prep (its `behind` drop
+-- and front=, lane_lh_prep.lua), the laning wait spot (mode_laning_generic.lua) and the wait-still front= / front0=
+-- (lane_wait_still.lua). The other readers of our lane front (lane_danger, lane_cover_count, lane_harass_reset,
+-- lane_pull, lane_pushed) still read the engine's.
+-- Cost: one answer per bot and frame (GameTime()), from the creep list the laning mode already holds
+-- (GetNearbyLaneCreeps(1200, false)); no unit scan of its own. With the bot within 1800 of the engine's front (the
+-- normal case) it is one distance; else one GetLocation per creep of that list, and while pinned one GetAmountAlongLane
+-- (and for the wait spot a few GetLocationAlongLane steps).
+-- [SHy-LANE] t= <hero> front-pinned act=start|hold|end lane= engine=x,y creep=x,y gap= botDist= creeps= laneDist= secs=
+--   start once per pin, hold every 15 s while it holds, end once; gap: the engine's front to the nearest of our creeps,
+--   botDist: the bot to the creep front, creeps: our lane creeps near the bot, laneDist: the creep front's distance from
+--   the lane path, secs: since the pin started
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_front_rules")
+local BurstRules = require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules")
+
+local X = {}
+
+local function shortName(bot)
+	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, laneDist, now)
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s front-pinned act=%s lane=%d engine=%d,%d creep=%d,%d gap=%d botDist=%d creeps=%d laneDist=%d secs=%.1f",
+			DotaTime(),
+			shortName(bot),
+			act,
+			lane or -1,
+			math.floor(engine.x),
+			math.floor(engine.y),
+			creepLoc ~= nil and math.floor(creepLoc.x) or 0,
+			creepLoc ~= nil and math.floor(creepLoc.y) or 0,
+			gap ~= nil and math.floor(gap) or -1,
+			creepLoc ~= nil and math.floor(GetUnitToLocationDistance(bot, creepLoc)) or -1,
+			creeps or 0,
+			laneDist ~= nil and math.floor(laneDist) or -1,
+			state ~= nil and now - state.since or 0
+		)
+	)
+end
+
+-- The answer for this frame: { at, lane, loc, pinned, amount (the creep front's amount along the lane, when pinned) }.
+local function compute(bot, lane, creeps, now)
+	local engine = GetLaneFrontLocation(GetTeam(), lane, 0)
+	local pinnedAt, gap, laneDist, amount, count = nil, nil, nil, nil, 0
+	if not Rules.Near(GetUnitToLocationDistance(bot, engine)) then
+		local units, points = {}, {}
+		for _, creep in pairs(creeps) do
+			if Fu.IsValid(creep) and creep:IsAlive() then
+				local loc = creep:GetLocation()
+				units[#units + 1] = loc
+				points[#points + 1] = { x = loc.x, y = loc.y }
+			end
+		end
+		count = #points
+		local fountain = Fu.GetTeamFountain()
+		local index
+		index, gap = Rules.Pinned({ x = engine.x, y = engine.y }, points, { x = fountain.x, y = fountain.y })
+		if index ~= nil then
+			local ok, along = pcall(GetAmountAlongLane, lane, units[index])
+			laneDist = ok and along ~= nil and along.distance or nil
+			if Rules.OnLane(laneDist) then
+				pinnedAt, amount = units[index], along.amount
+			end
+		end
+	end
+	local old = bot._laneFrontPin
+	local act, state = Rules.Track(old, pinnedAt ~= nil, now)
+	bot._laneFrontPin = state
+	if act == "end" then
+		logPin(bot, act, old, lane, engine, nil, gap, count, nil, now)
+	elseif act ~= nil then
+		logPin(bot, act, state, lane, engine, pinnedAt, gap, count, laneDist, now)
+	end
+	return { at = now, lane = lane, loc = pinnedAt or engine, pinned = pinnedAt ~= nil, amount = amount }
+end
+
+-- Our lane front and whether it is the pinned fallback. creeps: our lane creeps near the bot (the laning mode's
+-- allyLaneCreeps); nil: this frame's answer if there is one, else the engine's front as it is (no scan).
+function X.Get(bot, lane, creeps)
+	local now = GameTime()
+	local cached = bot._laneFront
+	if cached ~= nil and cached.at == now and cached.lane == lane then
+		return cached.loc, cached.pinned
+	end
+	if creeps == nil then
+		return GetLaneFrontLocation(GetTeam(), lane, 0), false
+	end
+	local answer = compute(bot, lane, creeps, now)
+	bot._laneFront = answer
+	return answer.loc, answer.pinned
+end
+
+-- The laning wait spot of our front: GetLaneFrontLocation(our team, lane, -standOff), or with a pinned front standOff
+-- back along the lane from the creep front (the lane-path steps of the burst step-out, lane_burst_rules.lua LaneSpot;
+-- the straight line toward our fountain when the lane gives no point).
+function X.WaitSpot(bot, lane, standOff, creeps)
+	local front, pinned = X.Get(bot, lane, creeps)
+	if not pinned then
+		return GetLaneFrontLocation(GetTeam(), lane, -standOff)
+	end
+	local amount = bot._laneFront.amount
+	local fountain = Fu.GetTeamFountain()
+	if amount ~= nil then
+		local function locAt(at)
+			return GetLocationAlongLane(lane, at)
+		end
+		local okSign, sign = pcall(BurstRules.LaneSign, locAt, amount, fountain)
+		if okSign then
+			local okSpot, spot = pcall(BurstRules.LaneSpot, locAt, amount, sign, front, standOff, nil)
+			if okSpot and spot ~= nil then
+				return spot
+			end
+		end
+	end
+	return Fu.AdjustLocationWithOffsetTowardsFountain(front, standOff)
+end
+
+-- Whether the wait spot reads the enemy front. engineAnswer: the laning mode's own test on the engine's amounts; with a
+-- pinned front of ours (this frame's answer), the enemy front when it is nearer our fountain than our creep front.
+function X.EnemyFirst(bot, lane, engineAnswer)
+	local cached = bot._laneFront
+	if cached == nil or cached.at ~= GameTime() or cached.lane ~= lane or not cached.pinned then
+		return engineAnswer
+	end
+	local fountain = Fu.GetTeamFountain()
+	local enemyFront = GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
+	return Rules.UseEnemyFront((cached.loc - fountain):Length2D(), (enemyFront - fountain):Length2D())
+end
+
+return X
