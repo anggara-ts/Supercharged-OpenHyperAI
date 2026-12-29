@@ -191,6 +191,26 @@ function PushDiveRules.ChaseStart(s)
 	return true, "go"
 end
 
+-- The push mode of a lane (BOT_MODE_PUSH_TOWER_TOP / _MID / _BOT; nil for another lane value).
+function PushDiveRules.PushModeOfLane(lane)
+	if lane == (LANE_TOP or 1) then
+		return BOT_MODE_PUSH_TOWER_TOP or 8
+	elseif lane == (LANE_MID or 2) then
+		return BOT_MODE_PUSH_TOWER_MID or 9
+	elseif lane == (LANE_BOT or 3) then
+		return BOT_MODE_PUSH_TOWER_BOT or 10
+	end
+	return nil
+end
+
+-- A running chase stays only while the push mode of its lane is the bot's active mode (#665 item 7, game 326 t=1045:
+-- Dazzle's chase-start on Sniper, defend_tower_mid took him the same second, no cast for 7.7 s, then chase-end
+-- result=kill by the others). Another mode, or the push of another lane: the chase ends why=mode.
+function PushDiveRules.ChaseModeKept(activeMode, lane)
+	local pushMode = PushDiveRules.PushModeOfLane(lane)
+	return pushMode ~= nil and activeMode == pushMode
+end
+
 -- s = { alive =, seen =, hp =, others =, covered =, toKill =, toDie =, dist =, lasted =, unaccounted =, giveUp = }.
 -- Returns keep, why ("keep" | "kill" | "unaccounted" | "give-up" | "unseen" | "low" | "tower-hit" | "others" | "tower"
 -- | "far" | "time" | "slow" | "loses"). alive false: the target died (why=kill).

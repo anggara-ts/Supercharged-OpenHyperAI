@@ -161,3 +161,17 @@ T.test("push chase: the bait case, no chase while 3 or more enemies are unaccoun
 	T.eq(select(2, R.ChaseKeep(merge(keep, { unaccounted = 3 }))), "unaccounted")
 	T.eq(select(2, R.ChaseKeep({ alive = false, unaccounted = 4, giveUp = true })), "kill")
 end)
+
+T.test("push dive: a chase ends why=mode once another mode has the bot (game 326 t=1045)", function()
+	local R = rules()
+	-- Game 326: Dazzle's chase-start on Sniper (lane=2), and defend_tower_mid took him the same second; the chase stayed
+	-- "running" 7.7 s with no cast, then read result=kill when the others had killed Sniper.
+	T.eq(R.ChaseModeKept(BOT_MODE_PUSH_TOWER_MID, LANE_MID), true, "the push of its own lane keeps it")
+	T.eq(R.ChaseModeKept(BOT_MODE_DEFEND_TOWER_MID, LANE_MID), false, "defend_tower_mid ends it")
+	T.eq(R.ChaseModeKept(BOT_MODE_RETREAT, LANE_MID), false, "retreat ends it")
+	T.eq(R.ChaseModeKept(BOT_MODE_PUSH_TOWER_TOP, LANE_MID), false, "the push of another lane ends it")
+	T.eq(R.ChaseModeKept(BOT_MODE_PUSH_TOWER_TOP, LANE_TOP), true)
+	T.eq(R.ChaseModeKept(BOT_MODE_PUSH_TOWER_BOT, LANE_BOT), true)
+	T.eq(R.ChaseModeKept(nil, LANE_MID), false, "no mode read: ends")
+	T.eq(R.ChaseModeKept(BOT_MODE_PUSH_TOWER_MID, 99), false, "no such lane")
+end)

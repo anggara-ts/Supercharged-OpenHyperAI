@@ -20,7 +20,8 @@
 --     at most every 10 s per bot, only inside the dive distance while no give-up runs (how often the fog read said no)
 --   [SHy-PUSH] t= <hero> chase-start target= lane= dist= hp= targetHp= toKill= toDie= allies= est= atk= unaccounted=
 --   [SHy-PUSH] t= <hero> chase-end result=kill|leave|lost why= target= lasted= dist= hp= targetHp= toKill= toDie=
---     (why=unaccounted|give-up: the chase gate closed while it ran)
+--     (why=unaccounted|give-up: the chase gate closed while it ran; why=mode: another mode took the bot, read in the
+--     push GetDesire every 0.25 s, so the chase does not stay "running" while the bot defends or retreats)
 --   [SHy-PUSH] t= <hero> chase-skip why=slow|loses|others|tower target= dist= hp= targetHp= toKill= toDie=
 --     at most every 10 s per bot, for a hurt hero in range the chase did not take
 --   [SHy-PUSH] t= <hero> chase-skip why=unaccounted|give-up unaccounted= giveUp= target= lane= dist= hp= targetHp=
@@ -34,6 +35,8 @@
 --   ChaseThink: a start scan at most every 0.5 s per bot in a push mode (one GetNearbyHeroes); the damage estimates
 --     only for a hurt lone hero in range; a running chase re-reads every 0.25 s. The chase gate reads the team's fog
 --     table (no new engine call) once per scan with a hurt hero in range, and at each 0.25 s re-read of a chase.
+--   The mode watch (DiveDesire, every push GetDesire): a table read; while a chase runs, GetActiveMode and
+--     GetHeroDeaths once per 0.25 s per bot.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
@@ -424,6 +427,43 @@ local function HurtSkipRaw(bot, lane, desire)
 	return true
 end
 
+-- The bot's death count (a chase it died in ends result=lost); nil when the read fails.
+local function Deaths(bot)
+	local ok, n = pcall(GetHeroDeaths, bot:GetPlayerID())
+	return ok and type(n) == "number" and n or nil
+end
+
+local function EndChase(bot, run, result, why, now, r)
+	bot._pushChase = nil
+	bot._pushChaseCooldownUntil = now + Rules.CHASE_COOLDOWN
+	if Fu.IsMeepoClone(bot) then
+		return
+	end
+	local target = run.target
+	local targetHp = -1
+	if target ~= nil and not target:IsNull() and target:IsAlive() then
+		targetHp = Fu.GetHP(target)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s chase-end result=%s why=%s target=%s lane=%d lasted=%.1f dist=%d hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f",
+			now,
+			Short(bot),
+			result,
+			why,
+			run.name,
+			run.lane,
+			now - run.startedAt,
+			r ~= nil and math.floor(r.dist or -1) or -1,
+			Fu.GetHP(bot),
+			targetHp,
+			r ~= nil and r.toKill or -1,
+			r ~= nil and r.toDie or -1
+		)
+	)
+end
+
 -- An error in the two desire hooks leaves the desire as it was (one [SHy-ERROR] line per bot).
 local function LogError(bot, what, err)
 	if not bot._pushDiveErr then
@@ -432,7 +472,31 @@ local function LogError(bot, what, err)
 	end
 end
 
+-- The mode watch: push GetDesire runs every frame whatever mode won, so a chase whose bot another mode took ends
+-- here, within CHASE_READ_EVERY (result=leave why=mode), not when the push mode comes back. A chaser that died ends lost
+-- (GetDesire is skipped while dead; seen at the first read after the respawn).
+local function WatchChase(bot, run, lane, now)
+	if run.lane ~= lane or now < (run.modeReadAt or -999) then
+		return
+	end
+	run.modeReadAt = now + CHASE_READ_EVERY
+	local deaths = Deaths(bot)
+	if deaths ~= nil and run.deaths ~= nil and deaths > run.deaths then
+		EndChase(bot, run, "lost", "died", now, nil)
+	elseif not Rules.ChaseModeKept(bot:GetActiveMode(), lane) then
+		EndChase(bot, run, "leave", "mode", now, nil)
+	end
+end
+
 function PushDive.DiveDesire(bot, lane, desire)
+	local run = bot._pushChase
+	if run ~= nil then
+		local okWatch, err = pcall(WatchChase, bot, run, lane, DotaTime())
+		if not okWatch then
+			bot._pushChase = nil
+			LogError(bot, "chase-watch", err)
+		end
+	end
 	if type(desire) ~= "number" or desire <= Rules.PUSH_CAP then
 		return desire
 	end
@@ -502,43 +566,6 @@ local function ChaseRead(bot, target, now)
 	r.toDie = bot:GetHealth() / math.max(1, hisDps)
 	r.est, r.atk, r.allies = estimate, attackKnown and attackDps or -1, allies
 	return r
-end
-
--- The bot's death count (a chase it died in ends result=lost); nil when the read fails.
-local function Deaths(bot)
-	local ok, n = pcall(GetHeroDeaths, bot:GetPlayerID())
-	return ok and type(n) == "number" and n or nil
-end
-
-local function EndChase(bot, run, result, why, now, r)
-	bot._pushChase = nil
-	bot._pushChaseCooldownUntil = now + Rules.CHASE_COOLDOWN
-	if Fu.IsMeepoClone(bot) then
-		return
-	end
-	local target = run.target
-	local targetHp = -1
-	if target ~= nil and not target:IsNull() and target:IsAlive() then
-		targetHp = Fu.GetHP(target)
-	end
-	pcall(
-		print,
-		string.format(
-			"[SHy-PUSH] t=%.0f %s chase-end result=%s why=%s target=%s lane=%d lasted=%.1f dist=%d hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f",
-			now,
-			Short(bot),
-			result,
-			why,
-			run.name,
-			run.lane,
-			now - run.startedAt,
-			r ~= nil and math.floor(r.dist or -1) or -1,
-			Fu.GetHP(bot),
-			targetHp,
-			r ~= nil and r.toKill or -1,
-			r ~= nil and r.toDie or -1
-		)
-	)
 end
 
 local function Act(bot, run, now)
