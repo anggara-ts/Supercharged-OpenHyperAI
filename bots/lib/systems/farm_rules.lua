@@ -496,6 +496,9 @@ FarmRules.WINDOW_END_WALK_STOPS = {
 	window = true,
 	["strength-go"] = true,
 	outnumber = true,
+	-- Out of danger (#87 D1 of 2026-12-30, PushRules.WindowEndSafe): the walk ends there, with no why=finish walk on to
+	-- our half.
+	safe = true,
 }
 function FarmRules.WindowEndWalkStops(why)
 	return why ~= nil and FarmRules.WINDOW_END_WALK_STOPS[why] == true

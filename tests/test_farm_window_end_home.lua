@@ -42,7 +42,7 @@ end)
 
 T.test("window-end walk: the stay answers that stop it", function()
 	local R = rules()
-	for _, why in ipairs({ "fight-wins", "finishing", "allies", "join", "window", "strength-go", "outnumber" }) do
+	for _, why in ipairs({ "fight-wins", "finishing", "allies", "join", "window", "strength-go", "outnumber", "safe" }) do
 		T.ok(R.WindowEndWalkStops(why), why .. " stops the walk")
 	end
 	-- The walk's own answers and the inactive ones do not.

@@ -2827,3 +2827,150 @@ T.test("window end: a new window does not end a walk home when the enemy respawn
 		"no walk running: nothing to keep"
 	)
 end)
+
+-- #87, the maintainer's decision of 2026-12-30 (D1): the walk home ends out of danger (off their high ground, outside
+-- every enemy tower's reach plus a margin), not at the river line; with 3 or more of theirs unaccounted for it keeps the
+-- old end. Tower reach from the game data (GameValues.Tower[1..4].AttackRange 700, scripts/npc/npc_units.txt).
+T.test("window end: the walk ends out of danger, not at the river line (D1)", function()
+	local R = rules()
+	T.eq(R.WINDOW_END_TOWER_REACH, 700, "tower reach from game_values.lua")
+	T.eq(R.WINDOW_END_SAFE_MARGIN, 600, "margin")
+	T.eq(R.WINDOW_END_TOWER_RANGE, 1300, "the walk's tower read is reach + margin, as before")
+	-- Game 314 t=2200-2208: Bloodseeker's walk out of Radiant's base (`window-end-withdraw ... anc=1944 base=1`, then
+	-- `window-end-walk-stop ... deep=1`): still on their high ground, not safe.
+	T.eq(pair(R.WindowEndSafeSpot(1944, -1)), "false/hg", "game 314 t=2200, anc=1944")
+	T.eq(pair(R.WindowEndSafeSpot(3500, -1)), "false/hg", "the edge of their base")
+	T.eq(pair(R.WindowEndSafeSpot(5200, 900)), "false/tower", "off the high ground, 900 from a tower")
+	T.eq(pair(R.WindowEndSafeSpot(5200, 1300)), "false/tower", "1300: still within reach + margin")
+	T.eq(pair(R.WindowEndSafeSpot(5200, -1)), "true/safe", "no tower within 1300")
+	T.eq(pair(R.WindowEndSafeSpot(nil, -1)), "false/no-read", "no Ancient read")
+	T.eq(pair(R.WindowEndSafeSpot(-1, -1)), "false/no-read", "Ancient not found")
+	T.eq(pair(R.WindowEndSafe({ ancientDist = 5200, towerDist = -1, unaccounted = 2 })), "true/safe", "2 unaccounted")
+	T.eq(
+		pair(R.WindowEndSafe({ ancientDist = 5200, towerDist = -1, unaccounted = 3 })),
+		"false/unaccounted",
+		"3 unaccounted: the old end"
+	)
+	T.eq(pair(R.WindowEndSafe({ ancientDist = 5200, towerDist = -1 })), "false/no-read", "count not read")
+	T.eq(pair(R.WindowEndSafe({ ancientDist = 1944, towerDist = -1, unaccounted = 0 })), "false/hg", "spot first")
+	-- The count: alive enemies not seen in the last 5 s; never seen counts.
+	T.eq(R.WindowEndUnaccounted({ 0, 1, 4.9, 5 }), 0, "all seen within 5 s")
+	T.eq(R.WindowEndUnaccounted({ 0, 7, false, 30, 2 }), 3, "7 s, never, 30 s")
+	T.eq(R.WindowEndUnaccounted({}), 0, "all dead")
+
+	-- The walk rule: safe ends the walk after the stays, and a nil read keeps the old answers.
+	local s = { sinceEnd = 8, pushedIn = true, enemyHalf = true, towerNear = false, alliesNear = 1 }
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "no safe read: the walk goes on as before")
+	s.safe = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/safe", "out of danger in their half: the walk ends")
+	s.respawnEnd, s.deepBase = true, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/safe", "a deep-base walk that is off their high ground now")
+	s.respawnEnd, s.deepBase = nil, nil
+	s.inFight, s.stronger, s.hp = true, true, 0.3
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/low-alone", "a hurt bot alone in a fight still walks")
+	s.inFight, s.stronger, s.hp = nil, nil, nil
+	s.alliesNear, s.alliesAlive, s.enemiesAlive = 3, 5, 3
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "a group stay answers first")
+	s.alliesNear, s.enemyHalf = 1, false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/our-half", "home")
+	-- Farm stops its walk on safe (no why=finish walk on to our half).
+	local F = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
+	T.ok(F.WindowEndWalkStops("safe"), "farm's walk stops on safe")
+	T.ok(not F.WindowEndWalkStops("our-half"), "our half: the old finish walk to the goal")
+end)
+
+-- D1: a lone bot at their T2 leaves and does not push the same tower again until a group read allows it.
+T.test("window end: a lone bot leaves a T2 and does not push the same tower again (D1 no-return)", function()
+	local R = rules()
+	local function latch(prev, now, withdraw, why)
+		local a, w = R.WindowEndLatch(prev, now, withdraw, why, false)
+		return tostring(a) .. "/" .. tostring(w)
+	end
+	-- At their bottom T2, alone: the walk runs (why=tower).
+	local s = { sinceEnd = 2, pushedIn = true, enemyHalf = true, towerNear = true, alliesNear = 1 }
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/tower", "in reach of their T2: walk")
+	-- 6 s later, 1500 from the T2 and off their high ground, 1 of theirs unaccounted: safe.
+	T.eq(pair(R.WindowEndSafe({ ancientDist = 6200, towerDist = -1, unaccounted = 1 })), "true/safe", "out of danger")
+	s.towerNear, s.safe = false, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/safe", "the walk ends")
+	local walk = { active = true, why = "tower", changedAt = 2 }
+	T.eq(latch(walk, 8, false, "safe"), "false/safe", "6 s into the walk: it ends")
+	T.eq(latch(walk, 3.5, false, "safe"), "true/tower", "a walk under 3 s goes on (min-walk)")
+	-- The guard arms on safe, our half and a new window; not on a stay or while walking.
+	T.ok(R.WindowEndNoReturnArms(true, false, "safe"), "walk ended on safe")
+	T.ok(R.WindowEndNoReturnArms(false, false, "safe"), "safe at the end, no walk")
+	T.ok(R.WindowEndNoReturnArms(true, false, "our-half"), "the old end (3+ unaccounted)")
+	T.ok(R.WindowEndNoReturnArms(true, false, "window"), "a new window ended the walk")
+	T.ok(not R.WindowEndNoReturnArms(false, false, "window"), "a window with no walk running")
+	T.ok(not R.WindowEndNoReturnArms(false, false, "our-half"), "home at the end, no walk")
+	T.ok(not R.WindowEndNoReturnArms(true, true, "tower"), "still walking")
+	for _, stay in ipairs({ "allies", "join", "fight-wins", "finishing", "strength-go", "outnumber" }) do
+		T.ok(not R.WindowEndNoReturnArms(true, false, stay), stay .. ": a group stay, no guard")
+	end
+	-- Pushing the same lane is capped, the others are free.
+	local LANE_BOT, LANE_MID = 3, 2
+	T.eq(pair(R.WindowEndPushCap(0.8, false, LANE_BOT, LANE_BOT, false)), "0.25/true", "the same lane: capped")
+	T.eq(pair(R.WindowEndPushCap(0.8, false, LANE_BOT, LANE_MID, false)), "0.8/false", "another lane: free")
+	T.eq(pair(R.WindowEndPushCap(0.2, false, LANE_BOT, LANE_BOT, false)), "0.2/false", "under the cap already")
+	T.eq(pair(R.WindowEndPushCap(0.8, true, nil, LANE_MID, false)), "0.25/true", "walking: every lane, as before")
+	T.eq(pair(R.WindowEndPushCap(0.8, true, nil, LANE_MID, true)), "0.8/false", "a high-ground pull-out")
+	T.eq(pair(R.WindowEndPushCap(0.8, false, nil, LANE_BOT, false)), "0.8/false", "no guard")
+	-- The guard holds alone, and lifts on a group read.
+	local reads = { near = 1, alliesAlive = 5, enemiesAlive = 3, respawnSoon = 0 }
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "false/nil", "alone: capped")
+	reads.near = 2
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "false/nil", "one ally within 1200: capped")
+	reads.near = 3
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "true/allies", "2 allies within 1200 and not fewer alive")
+	reads.enemiesAlive, reads.respawnSoon = 4, 2
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "false/nil", "fewer of ours alive (back soon counted)")
+	reads.near, reads.joiners, reads.enemiesAlive, reads.respawnSoon = 1, 3, 3, 0
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "true/join", "a group push it joins")
+	reads.joiners, reads.closeOut = nil, true
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "true/strength-go", "the strength close-out")
+	reads.closeOut, reads.raxDown, reads.enemiesAlive = nil, 1, 3
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "true/outnumber", "a barracks down, 5 against 3")
+	reads.raxDown = 0
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "false/nil", "no barracks down: capped")
+	reads.near, reads.losing = 3, true
+	T.eq(pair(R.WindowEndNoReturnLifts(reads)), "false/nil", "out of a losing fight: capped")
+	-- The lane: pushed within 15 s before the end.
+	T.eq(R.WindowEndLane(LANE_BOT, 2195, 2200), LANE_BOT, "pushed bot 5 s before the end")
+	T.eq(R.WindowEndLane(LANE_BOT, 2180, 2200), nil, "20 s before: no lane")
+	T.eq(R.WindowEndLane(nil, 2195, 2200), nil, "never pushed")
+end)
+
+-- D1 and the respawn flip (3fcfb60f0 kept, 398871f07 reverted): game 314 t=2207 the walk held on respawnLeft=6; once the
+-- first dead enemy is back, the read moves to the next one's longer timer and the new window ends the walk. The guard
+-- then keeps the bot off that lane alone; the walk's desire is not held up after it.
+T.test("window end: a new window after the respawn flip ends the walk, the guard keeps the lane (D1)", function()
+	local R = rules()
+	local walk = { active = true, why = "enemy-half", changedAt = 2200.5 }
+	local keep = R.RespawnBeforeBack(6, 1768, 335)
+	local a, w = R.WindowEndLatch(walk, 2207.5, false, "window", false, keep)
+	T.eq(tostring(a) .. "/" .. w, "true/enemy-half", "respawnLeft=6: the walk goes on")
+	keep = R.RespawnBeforeBack(20, 1768, 335)
+	a, w = R.WindowEndLatch(walk, 2209, false, "window", false, keep)
+	T.eq(tostring(a) .. "/" .. w, "false/window", "the next timer is 20 s: the window ends the walk")
+	T.ok(R.WindowEndNoReturnArms(true, a, w), "the guard arms")
+	T.eq(pair(R.WindowEndPushCap(0.9, a, 3, 3, false)), "0.25/true", "a lone push back onto bot: capped")
+	T.eq(pair(R.WindowEndPushCap(0.9, a, 3, 1, false)), "0.9/false", "top is free")
+	T.eq(
+		pair(R.WindowEndNoReturnLifts({ near = 1, alliesAlive = 4, enemiesAlive = 2, respawnSoon = 1 })),
+		"false/nil",
+		"alone: the guard holds"
+	)
+	T.eq(
+		pair(R.WindowEndNoReturnLifts({ near = 3, alliesAlive = 4, enemiesAlive = 2, respawnSoon = 1 })),
+		"true/allies",
+		"the group arrives: the push may go back"
+	)
+end)
+
+-- The guard and the strength push's floor: the guarded lane gets no floor (strength_push.lua reads noReturnLane).
+T.test("window end: the strength floor skips the guarded lane (D1)", function()
+	local source = T.read("bots/lib/systems/strength_push.lua")
+	T.ok(string.find(source, "walk.noReturnLane == lane", 1, true) ~= nil, "the floor reads the guard's lane")
+	local push = T.read("bots/lib/systems/push.lua")
+	T.ok(string.find(push, "PushRules.WindowEndPushCap(", 1, true) ~= nil, "push caps through the rule")
+end)

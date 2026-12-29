@@ -1,6 +1,7 @@
 -- Shared bot system: pure push / Roshan team rules (no bot API calls), so they can be tested with real numbers.
 -- Used by bots/lib/systems/push.lua, bots/lib/systems/kill_window.lua and mode_roshan_generic.lua (#12).
 local PushRules = {}
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 -- Respawn seconds of a dead enemy at `level`, from what our own heroes' deaths showed (learned[level] = seconds,
 -- the same rules hold for both teams). Enemy heroes can't be asked: GetRespawnTime() on an enemy handle never
@@ -3001,16 +3002,29 @@ end
 --              five of theirs live", as "when all tower down, 5v4 is okay"): against five, hg_many.lua's five-alive rule
 --              (Q24) caps the push below their high ground, so the group would stand idle in their base.
 --   closeOut   the strength push's close-out says go (optional, see below): why=strength-go
+--   safe       the bot is out of danger (optional, PushRules.WindowEndSafe; nil: not read, the walk goes on as before):
+--              off their high ground and outside every enemy tower's reach plus the margin, with fewer than
+--              WINDOW_END_UNACCOUNTED_MIN of theirs unaccounted for. The walk ends there (why=safe) instead of at our
+--              half; the stays still answer first, and a hurt bot alone in a won fight still walks (low-alone)
 --   enemyBase, raxDown  the bot is in their base (within WINDOW_END_DEEP_RADIUS of their Ancient) and how many of their
 --              barracks are down (optional): the base close-out (PushRules.CloseOutHolds), why=outnumber
 -- Returns withdraw, why, fightRefused: enemy-half / tower / low-alone / deep-base, or window / no-end / late / not-in /
--- our-half / allies / finishing / fight-wins / strength-go / outnumber; fightRefused: a won fight was refused its stay
+-- our-half / allies / finishing / fight-wins / strength-go / outnumber / safe; fightRefused: a won fight was refused its stay
 -- for too few allies near (fightAllies), true only on the answers after that check. Numbers are choices (the
 -- maintainer's "about 3 allies within 1200"), not game data.
 PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
 PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
 PushRules.WINDOW_END_WITHDRAW_RADIUS = 1200
-PushRules.WINDOW_END_TOWER_RANGE = 1300
+-- WINDOW_END_TOWER_RANGE: an enemy tower's reach (GameValues.Tower[1..4].AttackRange 700, scripts/npc/npc_units.txt, every
+-- tier alike) plus WINDOW_END_SAFE_MARGIN, 1300 as before. The walk home ends outside it (why=safe, #87 D1 of 2026-12-30,
+-- PushRules.WindowEndSafe). The margin is a choice: 600 is 2 s of walking at 300 move speed, so a step or a creep pull
+-- back toward the tower does not put the bot in reach again.
+PushRules.WINDOW_END_TOWER_REACH = GameValues.Tower ~= nil
+		and GameValues.Tower[1] ~= nil
+		and GameValues.Tower[1].AttackRange
+	or 700
+PushRules.WINDOW_END_SAFE_MARGIN = 600
+PushRules.WINDOW_END_TOWER_RANGE = PushRules.WINDOW_END_TOWER_REACH + PushRules.WINDOW_END_SAFE_MARGIN
 PushRules.WINDOW_END_WITHDRAW_DESIRE = 0.7
 PushRules.WINDOW_END_PUSH_CAP = 0.25
 -- A choice (the strength push's own join HP, strength_push.lua MIN_HP), not game data.
@@ -3155,6 +3169,11 @@ function PushRules.WindowEndWithdraw(s)
 	then
 		return false, "outnumber", fightRefused
 	end
+	-- Out of danger (#87 D1 of 2026-12-30): the walk ends here, not at the river line. A deep-base walk too: safe reads
+	-- where the bot is now (off their high ground), deepBase where it was after the end.
+	if s.safe then
+		return false, "safe", fightRefused
+	end
 	if deep then
 		return true, "deep-base", fightRefused
 	end
@@ -3256,6 +3275,126 @@ function PushRules.RespawnBeforeBack(respawnLeft, dist, speed)
 	end
 	local back = dist / math.max(100, speed or 300)
 	return respawnLeft < back + PushRules.RAX_FINISH_SECONDS, back
+end
+
+-- The walk home ends out of danger (#87, the maintainer's decision of 2026-12-30, D1: "holding the desire to walk back
+-- past half of the map seems not right"; leaving means off their high ground and outside enemy tower reach plus a
+-- margin, not the river line; the 25 s cap stays). Off their high ground: farther than WINDOW_END_DEEP_RADIUS from their
+-- Ancient (their T3 ring and its ramps, the in-base read of PushRules.WindowEndWithdraw), read where the bot is now.
+-- Outside tower reach: no enemy tower within WINDOW_END_TOWER_RANGE (reach 700 + margin 600, the walk's own towerNear
+-- read, so tower and safe never disagree). ancientDist: to their Ancient (nil or below 0: not read); towerDist: to the
+-- nearest enemy tower within WINDOW_END_TOWER_RANGE (-1: none). Returns safe, why: safe / hg / tower / no-read.
+function PushRules.WindowEndSafeSpot(ancientDist, towerDist)
+	if type(ancientDist) ~= "number" or ancientDist < 0 then
+		return false, "no-read"
+	end
+	if ancientDist <= PushRules.WINDOW_END_DEEP_RADIUS then
+		return false, "hg"
+	end
+	if type(towerDist) == "number" and towerDist >= 0 and towerDist <= PushRules.WINDOW_END_TOWER_RANGE then
+		return false, "tower"
+	end
+	return true, "safe"
+end
+-- A safe spot ends the walk only while fewer than WINDOW_END_UNACCOUNTED_MIN of their living heroes are unaccounted for:
+-- not seen anywhere in the last WINDOW_END_UNACCOUNTED_SECONDS, a hero never seen counted (the maintainer's "where are
+-- the live enemies at?"; #665's dive give-up counts them the same way, 3 and 5 s: one rule once both are on main). With
+-- 3 or more of them in the fog the walk keeps the old end, our half (why=unaccounted). s: ancientDist, towerDist
+-- (PushRules.WindowEndSafeSpot), unaccounted (nil: not read). Returns safe, why: safe / hg / tower / unaccounted /
+-- no-read.
+PushRules.WINDOW_END_UNACCOUNTED_MIN = 3
+PushRules.WINDOW_END_UNACCOUNTED_SECONDS = 5
+function PushRules.WindowEndSafe(s)
+	local spot, why = PushRules.WindowEndSafeSpot(s.ancientDist, s.towerDist)
+	if not spot then
+		return false, why
+	end
+	if type(s.unaccounted) ~= "number" then
+		return false, "no-read"
+	end
+	if s.unaccounted >= PushRules.WINDOW_END_UNACCOUNTED_MIN then
+		return false, "unaccounted"
+	end
+	return true, "safe"
+end
+-- Their living heroes unaccounted for (PushRules.WindowEndSafe). sinceSeen: one entry per living enemy, the seconds since
+-- it was last seen anywhere (false: never seen; push.lua reads GetHeroLastSeenInfo). Returns the count.
+function PushRules.WindowEndUnaccounted(sinceSeen)
+	local count = 0
+	for _, since in ipairs(sinceSeen or {}) do
+		if type(since) ~= "number" or since > PushRules.WINDOW_END_UNACCOUNTED_SECONDS then
+			count = count + 1
+		end
+	end
+	return count
+end
+-- The no-return guard (#87 D1 of 2026-12-30: "after leaving, only a push back onto the same target stays capped until
+-- the existing group reads allow it"). It arms for the rest of that window end (the 25 s the walk had; it lapses with
+-- them) when a running walk ends on safe, on our half (the old end, kept with 3+ unaccounted) or on a new window (their
+-- respawn comes late enough to walk back and finish, PushRules.RespawnBeforeBack; when their first dead hero is back
+-- that read moves to the next one's longer timer, so the window can win a tick later), and when the first answer after
+-- the end is safe (out of danger already, no walk). A stay (allies, join, fight-wins, finishing, strength-go,
+-- outnumber) does not arm it. Returns arm.
+local WINDOW_END_NO_RETURN_BY = { safe = true, ["our-half"] = true, window = true }
+function PushRules.WindowEndNoReturnArms(prevActive, withdraw, why)
+	if withdraw or not WINDOW_END_NO_RETURN_BY[why] then
+		return false
+	end
+	return prevActive == true or why == "safe"
+end
+-- The guard lifts on the group reads the walk's stays use: WINDOW_END_WITHDRAW_ALLIES of our heroes within
+-- WINDOW_END_FIGHT_RADIUS (1200) now, the bot counted, and not fewer of ours alive (allies); a group push asked with that
+-- many joiners (join); the strength push's close-out (strength-go); or the base close-out's count
+-- (PushRules.CloseOutHolds: a barracks of theirs down, 3 or fewer of theirs alive and more of ours; outnumber). Their
+-- heroes back within WINDOW_END_RESPAWN_SOON count as alive (PushRules.WindowEndEnemies). Not out of a losing fight.
+-- s: near (our heroes within 1200, the bot counted), joiners, alliesAlive, enemiesAlive, respawnSoon, closeOut, raxDown,
+-- towersUp, losing. Returns lifts, why (allies / join / strength-go / outnumber; nil while it holds).
+function PushRules.WindowEndNoReturnLifts(s)
+	if s.losing then
+		return false, nil
+	end
+	local enemies = PushRules.WindowEndEnemies(s)
+	local notFewer = s.alliesAlive == nil or enemies == nil or s.alliesAlive >= enemies
+	if (s.near or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES and notFewer then
+		return true, "allies"
+	end
+	if (s.joiners or 0) >= PushRules.WINDOW_END_WITHDRAW_ALLIES and notFewer then
+		return true, "join"
+	end
+	if s.closeOut then
+		return true, "strength-go"
+	end
+	if
+		PushRules.CloseOutHolds({ raxDown = s.raxDown, ours = s.alliesAlive, theirs = enemies, towersUp = s.towersUp })
+	then
+		return true, "outnumber"
+	end
+	return false, nil
+end
+-- The push desire under the walk home and the guard (push.lua Push.GetPushDesire): at most WINDOW_END_PUSH_CAP while
+-- the walk runs (every lane, as before) or on the guarded lane (noReturnLane); the other lanes are free. Not during a
+-- high-ground pull-out (it walks home on its own). Returns desire, capped.
+function PushRules.WindowEndPushCap(desire, walking, noReturnLane, lane, pullOut)
+	if pullOut or desire <= PushRules.WINDOW_END_PUSH_CAP then
+		return desire, false
+	end
+	if walking or (noReturnLane ~= nil and noReturnLane == lane) then
+		return PushRules.WINDOW_END_PUSH_CAP, true
+	end
+	return desire, false
+end
+-- The guard's lane: the lane the bot pushed (push.lua bot._pushThinkLane), when it thought on it within
+-- WINDOW_END_LANE_SECONDS before the window end (farm reads it the same way, FarmRules.HOME_TOWER_LANE_SECONDS).
+-- Returns the lane or nil.
+PushRules.WINDOW_END_LANE_SECONDS = 15
+function PushRules.WindowEndLane(lane, thinkAt, endAt)
+	if lane == nil or type(thinkAt) ~= "number" or type(endAt) ~= "number" then
+		return nil
+	end
+	if thinkAt < endAt - PushRules.WINDOW_END_LANE_SECONDS then
+		return nil
+	end
+	return lane
 end
 
 -- A walk home ends on the base close-out (why=outnumber) only once its count held WINDOW_END_CLOSE_OUT_HOLD seconds (#87

@@ -1050,8 +1050,11 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	-- t=1713-1730: Huskar and Pudge got `window-end-withdraw` and `yield-group-push farm=0.70 push=0.78 why=strength` in
 	-- the same second, the floor lifting push's 0.25 cap). No group-join mark either, so farm's walk is not yielded.
 	-- Line (once per window end per bot): [SHy-PUSH] strength-floor-skip why=window-end.
+	-- The no-return guard's lane after the walk (#87 D1 of 2026-12-30, walk.noReturnLane) gets no floor either: the
+	-- floor would lift push's cap there.
 	local walk = bot._windowEndWithdraw
-	if Rules.FloorSkip(walk ~= nil and walk.active == true, walk ~= nil and now - (walk.at or -999) or nil) then
+	local walking = walk ~= nil and (walk.active == true or (walk.noReturnLane ~= nil and walk.noReturnLane == lane))
+	if Rules.FloorSkip(walking, walk ~= nil and now - (walk.at or -999) or nil) then
 		if bot._strengthFloorSkipEnd ~= walk.endAt and not Fu.IsMeepoClone(bot) then
 			bot._strengthFloorSkipEnd = walk.endAt
 			print(

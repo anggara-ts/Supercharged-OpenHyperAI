@@ -7556,8 +7556,14 @@ function Push.GetPushDesire(bot, lane)
 	if desire >= 0.5 and Push.AdvantageActive() then
 		bot._windowPushAt = DotaTime()
 	end
-	if Push.WindowEndWithdrawTick(bot).active and bot._hgPullOut == nil and desire > PushRules.WINDOW_END_PUSH_CAP then
-		desire = PushRules.WINDOW_END_PUSH_CAP
+	-- After the walk, the no-return guard keeps a push back onto the same lane under the cap too (#87 D1,
+	-- PushRules.WindowEndPushCap); the other lanes are free.
+	local walkTick = Push.WindowEndWithdrawTick(bot)
+	local uncapped, capped = desire, false
+	desire, capped =
+		PushRules.WindowEndPushCap(desire, walkTick.active, walkTick.noReturnLane, lane, bot._hgPullOut ~= nil)
+	if capped and not walkTick.active then
+		Push.LogNoReturnCapped(bot, walkTick, lane, uncapped)
 	end
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
@@ -10006,6 +10012,133 @@ function Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, read)
 		)
 	)
 end
+-- Their living heroes not seen anywhere in the last PushRules.WINDOW_END_UNACCOUNTED_SECONDS (#87 D1,
+-- PushRules.WindowEndUnaccounted): five last-seen reads, at most once a second per bot (Push.WindowEndWithdrawTick).
+function Push.WindowEndUnaccounted()
+	local sinceSeen = {}
+	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			local info = GetHeroLastSeenInfo(pid)
+			local seen = info ~= nil and info[1] or nil
+			sinceSeen[#sinceSeen + 1] = seen ~= nil and seen.time_since_seen or false
+		end
+	end
+	return PushRules.WindowEndUnaccounted(sinceSeen)
+end
+-- The walk ended out of danger (#87 D1 of 2026-12-30). Line (once per window end per bot): [SHy-PUSH] window-end-safe
+-- dist= reach= margin= hg= anc= unaccounted= walk= walked= since= end= alive=. dist: to the nearest enemy tower within
+-- 1600 (-1: none; one tower read, on this line only); hg: 1 on their high ground (never, on this line); walk: the
+-- walk's why (- when no walk ran: out of danger at the end already); walked: seconds it ran.
+function Push.LogWindowEndSafe(bot, state, adv, now, prev, changedAt, towerDist, ancientDist)
+	if Fu.IsMeepoClone(bot) then
+		return
+	end
+	local walked = prev ~= nil and prev.active
+	local dist = towerDist
+	local towers = bot:GetNearbyTowers(1600, true) or {}
+	if Fu.IsValidBuilding(towers[1]) then
+		dist = GetUnitToUnitDistance(bot, towers[1])
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s window-end-safe dist=%d reach=%d margin=%d hg=%d anc=%d unaccounted=%d walk=%s walked=%.1f since=%.0f end=%s alive=%d/%d",
+			now,
+			ShortHeroName(bot),
+			math.floor(dist or -1),
+			PushRules.WINDOW_END_TOWER_REACH,
+			PushRules.WINDOW_END_SAFE_MARGIN,
+			(ancientDist >= 0 and ancientDist <= PushRules.WINDOW_END_DEEP_RADIUS) and 1 or 0,
+			math.floor(ancientDist),
+			state.unaccounted or -1,
+			walked and tostring(prev.why) or "-",
+			walked and (now - (prev.changedAt or now)) or 0,
+			now - adv.windowEndAt,
+			tostring(adv.windowEndWhy or "-"),
+			Utils.GetNumOfAliveHeroes(false),
+			Utils.GetNumOfAliveHeroes(true)
+		)
+	)
+end
+-- The no-return guard (#87 D1 of 2026-12-30): armed when the walk ends on safe, our half or a new window
+-- (PushRules.WindowEndNoReturnArms), on the lane the bot pushed (PushRules.WindowEndLane, read when the walk began);
+-- lifted by a group read (PushRules.WindowEndNoReturnLifts: allies within 1200, a group push it joins, the strength
+-- close-out, the base close-out count); it lapses with the window end (25 s). While it holds, state.noReturnLane caps
+-- that lane's push (PushRules.WindowEndPushCap). reads: the tick's counts, no new engine read. Lines (each once per
+-- window end per bot): [SHy-PUSH] window-end-no-return state=armed|released by= lane= why= near= joiners= alive= theirs=
+-- since=; state=capped from Push.LogNoReturnCapped.
+function Push.WindowEndNoReturnTick(bot, state, adv, now, prev, withdraw, why, reads)
+	local guard = state.noReturn
+	if guard ~= nil and guard.endAt ~= adv.windowEndAt then
+		guard = nil
+		state.noReturn = nil
+	end
+	local armed = false
+	if guard == nil and PushRules.WindowEndNoReturnArms(prev ~= nil and prev.active, withdraw, why) then
+		local lane = state.walkLaneEnd == adv.windowEndAt and state.walkLane
+			or PushRules.WindowEndLane(bot._pushThinkLane, bot._pushThinkAt, adv.windowEndAt)
+		guard = { endAt = adv.windowEndAt, lane = lane, by = why, at = now }
+		state.noReturn = guard
+		armed = true
+	end
+	if guard == nil or guard.released ~= nil then
+		return
+	end
+	local lifts, liftWhy = false, nil
+	if guard.lane ~= nil then
+		lifts, liftWhy = PushRules.WindowEndNoReturnLifts(reads)
+	end
+	if lifts then
+		guard.released = liftWhy
+	else
+		state.noReturnLane = guard.lane
+	end
+	if (armed or lifts) and not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-no-return state=%s by=%s lane=%s why=%s near=%d joiners=%d alive=%d/%d theirs=%d since=%.0f",
+				now,
+				ShortHeroName(bot),
+				lifts and "released" or "armed",
+				tostring(guard.by),
+				tostring(guard.lane or "-"),
+				tostring(liftWhy or "-"),
+				(reads.near or 1) - 1,
+				reads.joiners or 0,
+				reads.alliesAlive or -1,
+				reads.enemiesAlive or -1,
+				(reads.enemiesAlive or 0) + (reads.respawnSoon or 0),
+				now - adv.windowEndAt
+			)
+		)
+	end
+end
+-- The guard capped a push back onto its lane (Push.GetPushDesire). Line (once per window end per bot): [SHy-PUSH]
+-- window-end-no-return state=capped by= lane= desire= cap= held= since=. desire: the push before the cap; held: seconds
+-- since the guard armed.
+function Push.LogNoReturnCapped(bot, state, lane, desire)
+	local guard = state.noReturn
+	if guard == nil or guard.loggedCap or Fu.IsMeepoClone(bot) then
+		return
+	end
+	guard.loggedCap = true
+	local now = DotaTime()
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s window-end-no-return state=capped by=%s lane=%s desire=%.2f cap=%.2f held=%.1f since=%.0f",
+			now,
+			ShortHeroName(bot),
+			tostring(guard.by),
+			tostring(lane),
+			desire,
+			PushRules.WINDOW_END_PUSH_CAP,
+			now - (guard.at or now),
+			now - (guard.endAt or now)
+		)
+	)
+end
 -- The walk home after a push window ends (PushRules.WindowEndWithdraw, #12 game 131 t=704-727: Lina stayed 23s at
 -- Dire's bottom T1 after `advantage-end why=respawn` and died 1v3). Read at most every 0.25s per bot from
 -- Push.GetPushDesire. Stamps bot._windowEndWithdraw = { at =, active =, why =, desire = }: farm's enemy-half withdraw
@@ -10032,6 +10165,8 @@ function Push.WindowEndWithdrawTick(bot)
 	local prev = state.latch
 	state.latch = nil
 	state.at, state.active, state.why = now, false, nil
+	-- The no-return guard's lane (#87 D1, PushRules.WindowEndPushCap): set again below on every tick it holds.
+	state.noReturnLane = nil
 	state.desire = PushRules.WINDOW_END_WITHDRAW_DESIRE
 	local adv = advantageByTeam[GetTeam()]
 	if adv == nil or adv.windowEndAt == nil or now - adv.windowEndAt > PushRules.WINDOW_END_WITHDRAW_SECONDS then
@@ -10119,6 +10254,27 @@ function Push.WindowEndWithdrawTick(bot)
 		state.inBaseEnd = adv.windowEndAt
 	end
 	local inBase = state.inBaseEnd == adv.windowEndAt
+	-- Out of danger (#87 D1 of 2026-12-30, PushRules.WindowEndSafe): off their high ground and no enemy tower within
+	-- WINDOW_END_TOWER_RANGE (the towers read above), with fewer than 3 of theirs unaccounted for. Kept for this window
+	-- end once the walk ended on it. The unaccounted count (five last-seen reads) only on a tick whose spot is safe in
+	-- their half, at most once a second per bot.
+	local safe = state.safeEnd == adv.windowEndAt
+	local safeWhy = safe and "safe" or nil
+	if not safe and enemyHalf then
+		local spot, spotWhy = PushRules.WindowEndSafeSpot(ancientDist, towerDist)
+		safeWhy = spotWhy
+		if spot then
+			if state.unaccountedEnd ~= adv.windowEndAt or now - (state.unaccountedAt or -999) >= 1 then
+				state.unaccounted = Push.WindowEndUnaccounted()
+				state.unaccountedAt, state.unaccountedEnd = now, adv.windowEndAt
+			end
+			safe, safeWhy = PushRules.WindowEndSafe({
+				ancientDist = ancientDist,
+				towerDist = towerDist,
+				unaccounted = state.unaccounted,
+			})
+		end
+	end
 	-- The base close-out (PushRules.CloseOutHolds, #87 game 244 decision): their barracks down, and the bot in their
 	-- base (within WINDOW_END_DEEP_RADIUS of their Ancient, or deep after this end=respawn) when one is.
 	local raxDown = Push.EnemyBarracksDown()
@@ -10173,6 +10329,8 @@ function Push.WindowEndWithdrawTick(bot)
 		raxDown = raxDown,
 		towersUp = towersUp,
 		t4sDown = t4sDown,
+		-- Out of danger: the walk ends here (why=safe, #87 D1).
+		safe = safe,
 	})
 	withdraw, why, state.outnumberSince = PushRules.CloseOutSettled(prev, now, withdraw, why, state.outnumberSince)
 	local changedAt, held, heldBy
@@ -10188,12 +10346,56 @@ function Push.WindowEndWithdrawTick(bot)
 		PushRules.WindowEndLatch(prev, now, withdraw, why, losing, respawnRead ~= nil and respawnRead.keep)
 	state.latch = { active = withdraw, why = why, changedAt = changedAt }
 	state.active, state.why = withdraw, why
-	-- Where a walk home began (its fight spot), for the respawn read above.
+	-- Where a walk home began (its fight spot), for the respawn read above, and the lane it pushed (the no-return guard).
 	if withdraw and (prev == nil or not prev.active) then
 		state.walkFrom = bot:GetLocation()
+		state.walkLane = PushRules.WindowEndLane(bot._pushThinkLane, bot._pushThinkAt, adv.windowEndAt)
+		state.walkLaneEnd = adv.windowEndAt
 	end
 	Push.LogWindowEndQ3(bot, state, adv, now, answerWhy, heldBy, changedAt, withdraw, why, raxRead)
 	Push.LogRespawnWalk(bot, state, adv, now, heldBy, changedAt, why, respawnRead)
+	-- The walk ended out of danger (#87 D1): kept for this window end, so the walk does not start again at the edge.
+	if not withdraw and why == "safe" and state.safeEnd ~= adv.windowEndAt then
+		state.safeEnd = adv.windowEndAt
+		Push.LogWindowEndSafe(bot, state, adv, now, prev, changedAt, towerDist, ancientDist)
+	end
+	-- A safe spot refused for 3+ unaccounted enemies: the walk keeps the old end (line once per window end per bot).
+	if
+		withdraw
+		and safeWhy == "unaccounted"
+		and state.loggedSafeWait ~= adv.windowEndAt
+		and not Fu.IsMeepoClone(bot)
+	then
+		state.loggedSafeWait = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-safe-wait why=unaccounted unaccounted=%d need=%d walk=%s dist=%d anc=%d since=%.0f end=%s",
+				now,
+				ShortHeroName(bot),
+				state.unaccounted or -1,
+				PushRules.WINDOW_END_UNACCOUNTED_MIN,
+				tostring(why),
+				math.floor(towerDist),
+				math.floor(ancientDist),
+				now - adv.windowEndAt,
+				tostring(adv.windowEndWhy or "-")
+			)
+		)
+	end
+	-- The no-return guard (#87 D1, PushRules.WindowEndNoReturnArms / WindowEndNoReturnLifts): after the walk ends on
+	-- safe, our half or a new window, a push back onto the same lane stays under the cap until a group read allows it.
+	Push.WindowEndNoReturnTick(bot, state, adv, now, prev, withdraw, why, {
+		near = fightAllies,
+		joiners = joinFresh and join.joiners or nil,
+		alliesAlive = alliesAlive,
+		enemiesAlive = enemiesAlive,
+		respawnSoon = respawnSoon,
+		closeOut = closeOut,
+		raxDown = raxDown,
+		towersUp = towersUp,
+		losing = losing,
+	})
 	-- Which of the two won when a group-join and the walk home both wanted this bot (game 186 fix): winner=join
 	-- (the group push keeps it there), or winner=home why=losing|fewer-alive|few-joiners|held (the walk goes on).
 	if joinFresh and now >= (bot._joinVsHomeLogAt or -999) and not Fu.IsMeepoClone(bot) then
