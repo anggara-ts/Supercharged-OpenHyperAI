@@ -14394,6 +14394,49 @@ function GlyphLeave.EnemyFountainOffset(towerLoc)
 	local enemy = Fu.GetEnemyFountain()
 	return enemy.x - towerLoc.x, enemy.y - towerLoc.y
 end
+-- The running walk-out's pathed walk led back toward the tower (LaneTowerRules.GlyphPathFell, #297 item 30): for the
+-- rest of that hold no goal is walked by the engine's path (GlyphLeave.LaneFallback, FountainGuard and the stalled
+-- lane walk's switch in GlyphLeave.Repath leave it out).
+function GlyphLeave.PathBanned()
+	local hold = bot._glyphLeaveHold
+	return hold ~= nil and hold.noPath == true
+end
+-- The goal of a hold whose pathed walk fell back (GlyphLeave.PathBanned): the first ring goal straight away from the
+-- tower (LaneTowerRules.GlyphRingGoals: farther out than the bot, a straight walk that never comes closer to the tower)
+-- that is not nearer the enemy fountain (GlyphFountainOk) and whose straight walk is passable (no height level: the
+-- level check already failed in GlyphLeave.ClearGoal); else the first such goal at all, moved directly anyway (a
+-- blocked straight walk stands still, it does not walk back in). Sets goalPick "unpathed-<kind>". nil: every ring goal
+-- ends nearer the enemy fountain (the caller holds the spot, as before). Asked at most once per repath (1 s).
+function GlyphLeave.UnpathedGoal(tower, radius)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+	local goals = LaneTowerRules.GlyphRingGoals(ax, ay, ax, ay, radius, nil)
+	local fallback, fallbackKind = nil, nil
+	for i = 1, #goals do
+		local offset = goals[i]
+		if LaneTowerRules.GlyphFountainOk(ax, ay, offset.x, offset.y, ex, ey) then
+			local goal = Vector(towerLoc.x + offset.x, towerLoc.y + offset.y, botLoc.z)
+			if GlyphLeave.ClearWalk(botLoc, goal, nil, GlyphLeave.LANE_SAMPLE) then
+				fallback, fallbackKind = goal, offset.kind
+				break
+			end
+			if fallback == nil then
+				fallback, fallbackKind = goal, offset.kind .. "-blocked"
+			end
+		end
+	end
+	if fallback == nil then
+		return nil
+	end
+	GlyphLeave.goalPick = "unpathed-" .. fallbackKind
+	GlyphLeave.goalKind = "away"
+	GlyphLeave.goalPathed = false
+	GlyphLeave.goalMinDist = nil
+	GlyphLeave.goalExit = nil
+	return fallback
+end
 -- A goal kept from the old rules (the first stand-off spot, the lane goal of a stalled walk, the straight-away goal when
 -- nothing was clear) never ends nearer the enemy fountain than the bot (LaneTowerRules.GlyphFountainOk, maintainer
 -- 2026-12-12; game 106 t=993: Earth Spirit's away goal from the Dire top T2 took him nearer their fountain, dead at
@@ -14405,10 +14448,23 @@ function GlyphLeave.FountainGuard(tower, goal, radius, reach)
 	local botLoc = bot:GetLocation()
 	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
 	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+	-- A hold whose pathed walk led back toward the tower (GlyphLeave.PathBanned, #297 item 30) only gets here as the
+	-- last resort of ExitDirect / AwayPoint, whose goal has no clear walk: first a ring goal that never comes closer to
+	-- the tower (GlyphLeave.UnpathedGoal), then that goal, and never the path (none: the spot is held, stay).
+	local banned = GlyphLeave.PathBanned()
+	if banned then
+		local straight = GlyphLeave.UnpathedGoal(tower, radius)
+		if straight ~= nil then
+			return straight
+		end
+	end
 	if LaneTowerRules.GlyphFountainOk(ax, ay, goal.x - towerLoc.x, goal.y - towerLoc.y, ex, ey) then
 		return goal
 	end
-	local lanePoint = GlyphLeave.LanePoint(tower, radius)
+	local lanePoint = nil
+	if not banned then
+		lanePoint = GlyphLeave.LanePoint(tower, radius)
+	end
 	if
 		lanePoint ~= nil
 		and LaneTowerRules.GlyphPathedOk(math.sqrt(ax * ax + ay * ay), reach)
@@ -14503,6 +14559,11 @@ function GlyphLeave.LaneFallback(tower, reach, radius, clearOnly)
 	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
 	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
 	local pick, why = LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach, ex, ey, clearOnly)
+	-- Clear walks win, so a pick that is not clear means none was: a hold whose pathed walk fell back takes nothing
+	-- here (GlyphLeave.PathBanned), and the caller goes on to its straight goals.
+	if pick ~= nil and not pick.clear and GlyphLeave.PathBanned() then
+		return nil
+	end
 	if pick == nil then
 		if clearOnly == true then
 			return nil
@@ -14545,6 +14606,12 @@ function GlyphLeave.NoteGoal(hold, goal)
 		hold.fallbackGoal = nil
 		hold.fallbackMin = nil
 		hold.fallbackPathed = false
+	end
+	-- A run of pathed picks keeps its first track (LaneTowerRules.GlyphPathFell): a re-pick from lower down after a
+	-- dip must not lower the line it is judged by (game 322 Invoker: the same lane-path again at 784). Any other pick
+	-- ends the run.
+	if not hold.fallbackPathed then
+		hold.pathTrack = nil
 	end
 end
 -- The first goal of LaneTowerRules.GlyphRingGoals (farther out than the bot, a straight walk that never comes closer
@@ -14797,13 +14864,14 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 		hold.home = "stay"
 		GlyphLeave.goalPick = "stay"
 		GlyphLeave.goalExit = 0
-	elseif stalledKind == "lane-fallback" and hold.fallback == "lane-fallback" then
+	elseif stalledKind == "lane-fallback" and hold.fallback == "lane-fallback" and hold.noPath ~= true then
+		-- Not after a pathed walk of this hold fell back toward the tower (GlyphLeave.PathBanned, #297 item 30).
 		hold.fallback = "lane-path"
 		hold.fallbackPathed = true
 		hold.pick = "lane-path"
 		hold.home = "lane-path"
 		GlyphLeave.goalPick = "lane-path"
-	elseif stalledKind == "fountain-away" and hold.fallback == "fountain-away" then
+	elseif stalledKind == "fountain-away" and hold.fallback == "fountain-away" and hold.noPath ~= true then
 		hold.fallbackPathed = true
 	end
 	local laneTail = ""
@@ -14831,6 +14899,11 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			ey
 		)
 		laneTail = laneTail .. string.format(" fountainGain=%d", math.floor(gain or 0))
+	end
+	-- why=path-fell: how the pathed walk fell (GlyphLeave.PathFell).
+	if hold.pathFellTail ~= nil then
+		laneTail = laneTail .. hold.pathFellTail
+		hold.pathFellTail = nil
 	end
 	local goalDist, heights = 0, "-"
 	if goal ~= nil then
@@ -14861,6 +14934,32 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			heights
 		) .. laneTail
 	)
+end
+-- A pathed lane walk of the hold fell back toward the tower (LaneTowerRules.GlyphPathFell, #297 item 30, game 322
+-- t=2157-2161: Invoker's and Magnus's lane-path from the Dire top T2 ran 815 -> 658 and 754 -> 658, and ExitDirect
+-- re-picked the same path after the latching dip). The rest of the hold walks no path (hold.noPath,
+-- GlyphLeave.PathBanned) and re-picks at once, not after the 1 s repath throttle, by the direct move (stalls 2):
+-- glyph-leave-repath why=path-fell ... fell=deep|turn chordMin= low= peak= (once per hold). glyph-leave-end adds
+-- pathFell=.
+function GlyphLeave.PathFell(hold, tower, dist, fell, now)
+	local track = hold.pathTrack or {}
+	hold.noPath = true
+	hold.pathFell = fell
+	hold.pathFellTail = string.format(
+		" fell=%s chordMin=%d low=%d peak=%d",
+		fell,
+		math.floor(track.chordMin or -1),
+		math.floor(track.low or dist),
+		math.floor(track.peak or dist)
+	)
+	hold.pathTrack = nil
+	hold.fallback, hold.fallbackGoal, hold.fallbackMin = nil, nil, nil
+	hold.fallbackPathed = false
+	hold.directGoal = nil
+	hold.progress = nil
+	hold.stalls = math.max(hold.stalls or 0, 2)
+	hold.repathAt = now
+	GlyphLeave.Repath(hold, tower, dist, "path-fell")
 end
 -- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it. target= is
 -- what the bot attacks (GlyphLeave.TargetKind: hero | creep | none; "-" on a hold line).
@@ -15218,6 +15317,10 @@ function GlyphLeave.EndHold(why, dist)
 			latchTail = latchTail .. string.format(" relGap=%d", math.floor(relGap))
 		end
 	end
+	-- pathFell=: a pathed walk of this hold led back toward the tower and was dropped (GlyphLeave.PathFell).
+	if hold.pathFell ~= nil then
+		latchTail = latchTail .. " pathFell=" .. tostring(hold.pathFell)
+	end
 	pcall(
 		print,
 		string.format(
@@ -15463,6 +15566,16 @@ function Usage.LeaveGlyphedTower()
 						hold.stalls = 2
 					end
 					GlyphLeave.Repath(hold, tower, dist, newDip and "dip" or "stalled")
+				end
+				-- A lane walk by the engine's path is judged by the distance it makes (the path cannot be read): one
+				-- that leads back toward the tower is dropped for the rest of the hold (GlyphLeave.PathFell, #297
+				-- item 30).
+				if hold.fallbackPathed and hold.fallbackGoal ~= nil and hold.noPath ~= true then
+					hold.pathTrack = hold.pathTrack or { chordMin = hold.fallbackMin }
+					local fell = LaneTowerRules.GlyphPathFell(hold.pathTrack, dist)
+					if fell ~= nil then
+						GlyphLeave.PathFell(hold, tower, dist, fell, now)
+					end
 				end
 				local direct = hold.dipped or underPeak or LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct"
 				-- One goal per repath (hold.directGoal), sent again every think so the mode's order does not stand; a

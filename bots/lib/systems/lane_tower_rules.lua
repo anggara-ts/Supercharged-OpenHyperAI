@@ -1067,6 +1067,39 @@ end
 function LaneTowerRules.GlyphPathedOk(dist, reach)
 	return type(reach) ~= "number" or type(dist) ~= "number" or dist <= reach
 end
+-- A walk-out by the engine's path (lane-path) that leads back toward the tower (#297 item 30, game 322 t=2157-2161 at
+-- the Dire top T2, reach 868: Invoker's lane point 1853 out lay a height level up, and the path there ran 815 -> 658
+-- toward the tower; ExitDirect re-picked the same pathed walk after the latching dip; dead at t=2161. Magnus on the
+-- same walk: 754 -> 658). The path itself cannot be read (GeneratePath answers later, by callback), so the walk is
+-- judged by the distance it makes. track: one table per run of pathed picks, { chordMin = } (the straight line's
+-- closest point to the tower, from the first pick of the run: a re-pick from lower down does not lower it); low and
+-- peak are kept here. Returns why the walk fell, or nil:
+--   "deep"  more than GLYPH_PATH_BACK under the straight line's closest point: deeper than the line ever goes
+--   "turn"  the walk rose at least GLYPH_DIP from its lowest point, then fell more than GLYPH_PATH_BACK from the
+--           peak since: a straight walk's distance falls to its closest point, then only rises
+-- A tuning value (unverified beyond the two game-322 walks).
+LaneTowerRules.GLYPH_PATH_BACK = 50
+function LaneTowerRules.GlyphPathFell(track, dist)
+	if type(track) ~= "table" or type(dist) ~= "number" then
+		return nil
+	end
+	local why = nil
+	if type(track.chordMin) == "number" and dist < track.chordMin - LaneTowerRules.GLYPH_PATH_BACK then
+		why = "deep"
+	elseif
+		track.low ~= nil
+		and track.peak - track.low >= LaneTowerRules.GLYPH_DIP
+		and track.peak - dist > LaneTowerRules.GLYPH_PATH_BACK
+	then
+		why = "turn"
+	end
+	if track.low == nil or dist < track.low then
+		track.low, track.peak = dist, dist
+	elseif dist > track.peak then
+		track.peak = dist
+	end
+	return why
+end
 -- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
 -- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
 LaneTowerRules.GLYPH_REPATH_SECS = 1.0

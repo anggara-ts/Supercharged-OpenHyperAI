@@ -1084,6 +1084,42 @@ T.test("glyph leave: past the reach, no walk by the engine's path (#297 items 28
 	T.ok(R.GlyphPathedOk(918, nil), "no reach known: allowed")
 end)
 
+-- A run of pathed picks as Usage.LeaveGlyphedTower keeps it (GlyphLeave.NoteGoal keeps the first track while the picks
+-- stay pathed): the dists of consecutive hold thinks; returns the think index of the first fall and its why.
+local function replayPath(R, chordMin, dists)
+	local track = { chordMin = chordMin }
+	for i, dist in ipairs(dists) do
+		local why = R.GlyphPathFell(track, dist)
+		if why ~= nil then
+			return i, why
+		end
+	end
+	return nil, nil
+end
+
+T.test("glyph leave: a pathed walk that leads back toward the tower is dropped (#297 item 30, game 322)", function()
+	local R = rules()
+	-- Invoker at the Dire top T2 (reach 868): lane-path picked at 815, its straight line never nearer than about 809
+	-- (the dip to 784 was not excused as the line's own); the latching dip re-picked the same path (the track stays),
+	-- then 748, 700, 682, dead at 658.
+	local at, why = replayPath(R, 809, { 815, 800, 784, 770, 748, 700, 682, 658 })
+	T.eq(at, 5, "Invoker: dropped at 748, not at 658")
+	T.eq(why, "deep", "deeper than the straight line goes")
+	-- Had the re-pick at 784 started a new track (its line's closest point 784), 748 would still pass.
+	T.eq(R.GlyphPathFell({ chordMin = 784 }, 748), nil, "why the run keeps its first track")
+	-- Magnus on the same walk: up from 562 to 754, then back to 658 (the line's closest point is not logged: 552 here).
+	at, why = replayPath(R, 552, { 562, 600, 700, 754, 730, 700, 658 })
+	T.eq(at, 6, "Magnus: dropped at 700, 54 under the peak")
+	T.eq(why, "turn", "rose, then fell back")
+	-- A lane line that dips on purpose (the closest point 500 of 815) and then rises is a good walk.
+	T.eq(replayPath(R, 500, { 815, 760, 650, 520, 505, 560, 700, 900 }), nil, "the chord's own dip: kept")
+	-- A step back of 5 is no rise: the descent that follows is still the line's.
+	T.eq(replayPath(R, 500, { 815, 820, 760, 700 }), nil, "jitter on the way down: kept")
+	T.eq(replayPath(R, nil, { 815, 900, 870, 849 }), 4, "no line known: a fall of 51 from the peak")
+	T.eq(R.GlyphPathFell(nil, 700), nil, "no track")
+	T.eq(R.GlyphPathFell({ chordMin = 809 }, nil), nil, "no dist")
+end)
+
 T.test("glyph leave: a released retreat names its fall (#297 item 28, game 258 t=1076)", function()
 	local R = rules()
 	-- Primal Beast: released=yes, still finishing the latching dip (rose=false), fall 36 then 97.
