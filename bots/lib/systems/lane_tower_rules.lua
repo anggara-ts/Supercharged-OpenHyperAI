@@ -1247,26 +1247,28 @@ function LaneTowerRules.GlyphEscapeTried(tried, ax, ay, gx, gy)
 	return false
 end
 -- The escape pick (#297 Q52): walkOf(candidate) says how its straight walk looks, "clear" (passable and no tree on
--- it), "trees" (passable, a tree near the line) or "blocked" (not passable). The first clear candidate not tried yet,
--- in the list's order; else the first untried "trees" one; else the first untried blocked one (a direct move: inside
--- the reach the bot never holds its spot). walkOf runs lazily, in order, and stops at the first clear one. Returns the
+-- it), "trees" (passable, a tree near the line), "level" (passable, but the goal is on another height level: the way
+-- there may run round a cliff edge, game 120 at the Dire mid T3) or "blocked" (not passable). The first clear
+-- candidate not tried yet, in the list's order; else the first untried "trees" or "level" one; else the first untried
+-- blocked one (a direct move: inside the reach the bot never holds its spot). walkOf runs lazily, in order, and stops at the first clear one. Returns the
 -- candidate, its walk and its index, or nil when every candidate was tried.
 function LaneTowerRules.GlyphEscapePick(candidates, tried, ax, ay, walkOf)
-	local firstTrees, firstBlocked = nil, nil
+	local firstTrees, treesWalk, firstBlocked = nil, nil, nil
 	for i, candidate in ipairs(candidates or {}) do
 		if not LaneTowerRules.GlyphEscapeTried(tried, ax, ay, candidate.x, candidate.y) then
 			local walk = type(walkOf) == "function" and walkOf(candidate) or "blocked"
+			local second = walk == "trees" or walk == "level"
 			if walk == "clear" then
 				return candidate, walk, i
-			elseif walk == "trees" and firstTrees == nil then
-				firstTrees = i
-			elseif walk ~= "trees" and firstBlocked == nil then
+			elseif second and firstTrees == nil then
+				firstTrees, treesWalk = i, walk
+			elseif not second and firstBlocked == nil then
 				firstBlocked = i
 			end
 		end
 	end
 	if firstTrees ~= nil then
-		return candidates[firstTrees], "trees", firstTrees
+		return candidates[firstTrees], treesWalk, firstTrees
 	end
 	if firstBlocked ~= nil then
 		return candidates[firstBlocked], "blocked", firstBlocked

@@ -14551,7 +14551,7 @@ end
 -- without the last tried walk (cycle=yes). Sets goalPick "esc-<kind>" and goalKind "escape"; the walk is a direct move
 -- (no engine path). nil only when there is no candidate at all (the bot on the tower's centre). why: no-way (the old
 -- rules would hold the spot) | stalled | dip | path-fell | arrived | fell-in (a stay outside the reach and the bot is
--- back inside). Line: [SHy-AGGRO] glyph-leave-switch why= pick= walk=clear|trees|blocked from= n= tried= cands= same=0|1
+-- back inside). Line: [SHy-AGGRO] glyph-leave-switch why= pick= walk=clear|trees|level|blocked from= n= tried= cands= same=0|1
 -- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= (one per pick; picks run at the start, on a repath, at
 -- most once per second, and on an arrival).
 function GlyphLeave.Escape(hold, tower, reach, dist, why)
@@ -14595,10 +14595,16 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	end
 	treeRadius = treeRadius + LaneTowerRules.GLYPH_TREE_CLEAR
 	local treeCount = -1
+	local okLevel, botLevel = pcall(GetHeightLevel, botLoc)
 	local function WalkOf(candidate)
 		local goal = Vector(towerLoc.x + candidate.x, towerLoc.y + candidate.y, botLoc.z)
 		if not GlyphLeave.ClearWalk(botLoc, goal, nil, GlyphLeave.LANE_SAMPLE) then
 			return "blocked"
+		end
+		-- A goal on another height level ranks with a tree-lined walk (the way there may run round a cliff edge).
+		local okGoal, goalLevel = pcall(GetHeightLevel, goal)
+		if okLevel and okGoal and goalLevel ~= botLevel then
+			return "level"
 		end
 		local trees = GlyphLeave.EscapeTrees(esc, treeRadius)
 		treeCount = #trees

@@ -114,6 +114,11 @@ T.test(
 		pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
 		T.eq(pick.kind, "turn+25", "no clear walk: the first with a tree near the line")
 		T.eq(walk, "trees", "its walk")
+		walks.lane = "level"
+		pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
+		T.eq(pick.kind, "lane", "a walk to another height level ranks with a tree-lined one, in the list order")
+		T.eq(walk, "level", "its walk")
+		walks.lane = "blocked"
 		walks["turn+25"] = "blocked"
 		pick, walk = R.GlyphEscapePick(candidates, {}, 600, 0, walkOf)
 		T.eq(pick.kind, "lane", "all blocked: the first, moved directly (inside the reach the spot is never held)")
