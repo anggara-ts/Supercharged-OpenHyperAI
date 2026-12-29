@@ -192,6 +192,12 @@ end
 -- goal's side: with a centre, the edge on the line from the centre to the goal; the fallback walks toward the goal, not
 -- our fountain; and no point lies behind the bot as seen from the goal (its walk would come back through the area).
 -- None left: no step, the walk goes on through the area.
+-- With a goal the point must also bring the bot nearer to it by GOAL_PROGRESS of the step's length (PR #327 item 65,
+-- headless game 321 t=901: Beastmaster's retreat from 826,503 out of a Shrapnel at 700,649 took the 90-degree turn to
+-- 295,1090, a 792 step that ended 15 farther from our fountain; the old check refused only a point behind the bot).
+-- Calibrated on the other 16 withdraw / retreat step-outs of headless games 315-322: measured against the team
+-- fountain their steps gain 0.29-1.00 of their length, the game 321 one -0.02. A choice, not game data.
+Rules.GOAL_PROGRESS = 0.2
 local TURNS = { 0, 45, -45, 90, -90, 135, -135 }
 function Rules.StepOutPoint(s)
 	local margin = s.margin or Rules.MARGIN
@@ -229,8 +235,13 @@ function Rules.StepOutPoint(s)
 		if inReach(x, y, s.towers) or (s.passable ~= nil and not s.passable(x, y)) then
 			return false
 		end
-		if goalX ~= nil and (x - s.bot.x) * goalX + (y - s.bot.y) * goalY < 0 then
-			return false
+		if goalX ~= nil then
+			local stepLength = math.sqrt((x - s.bot.x) ^ 2 + (y - s.bot.y) ^ 2)
+			local fromGoal = math.sqrt((s.goal.x - s.bot.x) ^ 2 + (s.goal.y - s.bot.y) ^ 2)
+			local toGoal = math.sqrt((s.goal.x - x) ^ 2 + (s.goal.y - y) ^ 2)
+			if fromGoal - toGoal < Rules.GOAL_PROGRESS * stepLength then
+				return false
+			end
 		end
 		if inArea(x, y, s.areas, pad) or towardEnemy(x, y, s.bot, s.enemies) then
 			cornered = true

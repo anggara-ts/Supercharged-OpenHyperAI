@@ -461,8 +461,9 @@ local function startStep(bot, now, modifier, area)
 		enemies = enemyHeroes(bot),
 	})
 	if x == nil then
-		-- cornered: another area or an enemy hero on every side, so the bot walks on through this one.
-		if whyNot == "cornered" then
+		-- cornered: another area or an enemy hero on every side, so the bot walks on through this one. A walk home with
+		-- no point that brings it nearer home (Rules.GOAL_PROGRESS) is not read again every think either.
+		if whyNot == "cornered" or goal ~= nil then
 			recheckLater(bot, now, modifier)
 		end
 		logSkip(bot, now, modifier, whyNot or "no-point", "step")

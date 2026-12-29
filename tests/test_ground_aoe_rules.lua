@@ -124,3 +124,39 @@ T.test("ground aoe: a walk home steps out on the goal's side (headless games 285
 	x, y = R.StepOutPoint({ bot = bot, radius = 475, body = 24, back = { x = -7000, y = -6500 }, goal = goal })
 	T.ok(x ~= nil and dist(x, y, goal.x, goal.y) < dist(bot.x, bot.y, goal.x, goal.y), "toward the goal")
 end)
+
+-- PR #327 item 65, headless game 321 t=901: Beastmaster (Dire, goal=retreat to our fountain) at 826,503 in a Shrapnel
+-- at 700,649 stepped to 295,1090, the 90-degree turn from the centre-to-goal line (0 and +-45 blocked in the game), a
+-- 792 step that ended farther from the fountain. The old check (not behind the bot) let it through.
+T.test("ground aoe: a walk home never takes a sideways step that gains nothing (headless game 321)", function()
+	local R = rules()
+	local bot, centre, goal = { x = 826, y = 503 }, { x = 700, y = 649 }, { x = 6928, y = 6372 }
+	local gx, gy = goal.x - bot.x, goal.y - bot.y
+	T.ok((295 - bot.x) * gx + (1090 - bot.y) * gy > 0, "the game's point was not behind him (the old check)")
+	T.ok(dist(295, 1090, goal.x, goal.y) > dist(bot.x, bot.y, goal.x, goal.y), "the game's point was farther home")
+	-- Blocked within 50 degrees of the centre-to-goal line, as the game's 0 and +-45 turns were.
+	local goalAngle = math.atan2(goal.y - centre.y, goal.x - centre.x)
+	local function passable(px, py)
+		local turn = math.abs(math.atan2(py - centre.y, px - centre.x) - goalAngle)
+		turn = math.min(turn, 2 * math.pi - turn)
+		return turn > math.rad(50)
+	end
+	local s = { bot = bot, radius = 475, body = 24, centre = centre, goal = goal, passable = passable }
+	local x, y, _, why = R.StepOutPoint(s)
+	T.ok(x == nil or (math.abs(x - 295) > 5 or math.abs(y - 1090) > 5), "not the game's sideways point")
+	if x ~= nil then
+		local gain = dist(bot.x, bot.y, goal.x, goal.y) - dist(x, y, goal.x, goal.y)
+		T.ok(gain >= R.GOAL_PROGRESS * dist(x, y, bot.x, bot.y), "nearer home by the share of the step")
+		T.ok(dist(x, y, centre.x, centre.y) >= 475 + 24, "out of the area")
+	else
+		T.eq(why, "no-point", "no way home out of it: the walk goes on through the area")
+	end
+	-- Nothing blocked: the step goes out on the goal's side as before.
+	s.passable = nil
+	x, y = R.StepOutPoint(s)
+	T.ok(x ~= nil, "a point")
+	T.ok(
+		dist(bot.x, bot.y, goal.x, goal.y) - dist(x, y, goal.x, goal.y) >= R.GOAL_PROGRESS * dist(x, y, bot.x, bot.y),
+		"nearer home"
+	)
+end)
