@@ -636,6 +636,49 @@ function PushRules.KillBeforeTower(killTime, surviveTime)
 	return type(killTime) == "number" and type(surviveTime) == "number" and killTime < surviveTime
 end
 
+-- How long the bot lives behind the enemy tower (#325, maintainer decision 2026-12-30 D4: "counts enemies seen near in
+-- the last few seconds, adds their burst and disables"). The old figure was HP / (tower DPS + the 3 s estimate of the
+-- enemy heroes in sight within 1200 of the target): it counted only heroes in sight, and a stun not at all. Games
+-- 100-322: 40 of 92 deaths within 10 s of an outnumbered `why=kill-first` take came sooner than survive=, and in 63 of
+-- the 90 deaths the enemy count at death was higher than 3.5 s before (heroes walked in from the fog). Game 272
+-- t=1168, Terrorblade at Radiant's bottom T2 at full HP: survive=7.5 (heroDps=68, five could respond), Reverse
+-- Polarity caught him and he died at t=1173.
+-- Now:
+--   s.estimates: the engine's 3 s estimate (GetEstimatedDamageToTarget, ready spells and attacks: the burst the lane
+--     burst check reads, lane_burst.lua) of each enemy hero in sight within SURVIVE_RADIUS of the target;
+--   s.seenNear: enemy heroes alive and not in that list who were seen in the last SURVIVE_SEEN_SECS within
+--     SURVIVE_RADIUS of the target or the bot (GetHeroLastSeenInfo: a place and an age, no handle, so no estimate of
+--     their own). Each adds the mean of the positive estimates in s.estimates;
+--   s.disableSecs: the stun chain of the heroes in sight that reach the bot with a ready disable, as the lane burst
+--     check reads it (lane_burst.lua ReadyDisables + lane_burst_rules.lua ChainSecs: two or more heroes, one disable
+--     each, at most 4 s; one stun alone is 0). The bot hits nothing while it is held, so the kill is that much later:
+--     those seconds come off the survive time. Games 100-322 back-test: taking a flat 4 s off every take kept 180 of
+--     663 even-number advantage takes (4% of them died); a single-hero stun would cut that often, so the chain gate.
+--   s.hp, s.towerDps (nil: SURVIVE_TOWER_DPS).
+-- With nobody unseen and no ready disable this is the old figure. Returns survive, heroDps, disableSecs, fill (the
+-- damage per second added for each of s.seenNear).
+PushRules.SURVIVE_RADIUS = 1200
+PushRules.SURVIVE_SEEN_SECS = 3
+-- The seconds the engine's estimate is read over (push.lua passes estimates over this window).
+PushRules.SURVIVE_WINDOW = 3.0
+-- The tower's DPS when its read failed (the old literal).
+PushRules.SURVIVE_TOWER_DPS = 150
+function PushRules.SurviveTime(s)
+	s = s or {}
+	local sum, positive = 0, 0
+	for _, estimate in ipairs(s.estimates or {}) do
+		if type(estimate) == "number" and estimate > 0 then
+			sum, positive = sum + estimate, positive + 1
+		end
+	end
+	local fill = positive > 0 and sum / positive / PushRules.SURVIVE_WINDOW or 0
+	local heroDps = sum / PushRules.SURVIVE_WINDOW + math.max(0, s.seenNear or 0) * fill
+	local towerDps = type(s.towerDps) == "number" and s.towerDps or PushRules.SURVIVE_TOWER_DPS
+	local disableSecs = math.max(0, type(s.disableSecs) == "number" and s.disableSecs or 0)
+	local survive = math.max(0, (s.hp or 0) / math.max(1, towerDps + heroDps) - disableSecs)
+	return survive, heroDps, disableSecs, fill
+end
+
 -- Which enemy tower covers a chase (#12, game 122 fix, 25:02-25:09: TA, Keeper and Lone Druid chased Viper and Sniper
 -- from the mid T3 toward the Radiant Ancient with no hit-hero-take / hit-hero-skip line). push.lua's HeroCoveredByTower
 -- read only the nearest tower of bot:GetNearbyTowers(1600) and returned silently when it was not a valid building;
