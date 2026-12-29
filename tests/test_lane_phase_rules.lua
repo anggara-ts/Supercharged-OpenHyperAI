@@ -113,6 +113,7 @@ T.test("lane phase: a second unit of the player (Nothl Projection) mirrors the t
 	Stub.reset({ team = TEAM_RADIANT, time = 880, hero = "npc_dota_hero_dazzle" })
 	local Phase = require(GetScriptDirectory() .. "/lib/systems/lane_phase")
 	local bot = GetBot()
+	bot._coverLane = LANE_TOP -- the laning mode's SetLane on the real Dazzle
 	t1(TEAM_RADIANT, TOWER_TOP_1, true)
 	t1(TEAM_DIRE, TOWER_TOP_1, true)
 	T.eq(Phase.On(bot, LANE_TOP), true, "14:40, the real Dazzle")
