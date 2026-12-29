@@ -42,6 +42,27 @@ function RoshanTakeRules.CommitFinishKeeps(committed, group, enemiesInPit, botDi
 	return true, math.max(finishDesire or 0, RoshanTakeRules.COMMIT_CALL)
 end
 
+-- Team roam's special-unit rule yields to that take (game 325: Invoker's `pack mode=team_roam spot=roshan` at t=1919
+-- came in the same second Roshan read 0.85-0.79, so the pull may have started above 80% too, where the floor above
+-- does not reach once team roam holds the active mode). While the Roshan mode stamped this bot in the ring of a
+-- committed take on a clear pit within the last CLEAR_PIT_FRESH seconds (bot._roshClearPitAt, set by the commit hold),
+-- a special unit answered under 1.0 is left: that is every ward out of hitting range (the deward rule: 0.95 beyond
+-- attack range + 350, special_units.lua DewardJudge) and the other units' even-fight answers. A ward in hitting range
+-- (1.1 / 1.25) and the Shadow Shaman ward escape stay.
+RoshanTakeRules.CLEAR_PIT_FRESH = 1
+RoshanTakeRules.SPECIAL_UNIT_KEEP = 1.0
+
+-- clearPitAt: bot._roshClearPitAt. now: DotaTime(). desire / why: the special-unit answer and its bot._specialUnitWhy.
+function RoshanTakeRules.SpecialUnitYields(clearPitAt, now, desire, why)
+	if type(clearPitAt) ~= "number" or type(now) ~= "number" or now - clearPitAt > RoshanTakeRules.CLEAR_PIT_FRESH then
+		return false
+	end
+	if type(desire) ~= "number" or desire <= 0 or desire >= RoshanTakeRules.SPECIAL_UNIT_KEEP then
+		return false
+	end
+	return why ~= "serpent-escape"
+end
+
 -- Q42: the gather's minimum group. 4 in the early game, 3 in the mid game, 2 in the late game; in the late game with
 -- every enemy alive, as many as they have alive, at most 4 (game 131: every 2-man late take with all five enemies
 -- alive was contested). phase: "early" | "mid" | "late". enemiesAlive / enemyCount: their living heroes / their team

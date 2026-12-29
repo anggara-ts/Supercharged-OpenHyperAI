@@ -2121,4 +2121,47 @@ function X.TryKiteInAttack(unit)
 	end
 	return false
 end
+-- A committed Roshan take on a clear pit keeps its hitters (#658, headless game 325 t=1919-1922: team roam's
+-- special-unit rule at 0.95 took Invoker, Magnus and Io out of the pit and the take was dropped at half HP). While the
+-- Roshan mode stamps this bot in the take's ring (bot._roshClearPitAt), an answer under 1.0 is left
+-- (RoshanTakeRules.SpecialUnitYields): a ward out of hitting range, the other units' even-fight answers. A ward in hitting
+-- range and the serpent ward escape stay. Log (5 s per bot): [SHy-ROSH] t= <team> <hero> commit-keep-unit
+-- why=clear-pit unit= unitDesire= rule=.
+do
+	local RoshanTakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+	local specialUnitDesire = X.GetDesire
+	X.GetDesire = function(thinkingBot)
+		local desire = specialUnitDesire(thinkingBot)
+		if
+			thinkingBot == nil
+			or not RoshanTakeRules.SpecialUnitYields(
+				thinkingBot._roshClearPitAt,
+				DotaTime(),
+				desire,
+				thinkingBot._specialUnitWhy
+			)
+		then
+			return desire
+		end
+		if DotaTime() >= (thinkingBot._roshKeepUnitLogAt or -999) then
+			thinkingBot._roshKeepUnitLogAt = DotaTime() + 5
+			local unit = thinkingBot.special_unit_target
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROSH] t=%.0f %s %s commit-keep-unit why=clear-pit unit=%s unitDesire=%.2f rule=%s",
+					DotaTime(),
+					thinkingBot:GetTeam() == TEAM_DIRE and "dire" or "radiant",
+					(string.gsub(thinkingBot:GetUnitName(), "npc_dota_hero_", "")),
+					Fu.IsValid(unit) and (string.gsub(unit:GetUnitName(), "npc_dota_", "")) or "-",
+					desire,
+					tostring(thinkingBot._specialUnitWhy or "unit")
+				)
+			)
+		end
+		thinkingBot.special_unit_target = nil
+		thinkingBot._specialUnitWhy = nil
+		return 0
+	end
+end
 return X

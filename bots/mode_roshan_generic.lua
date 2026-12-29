@@ -445,6 +445,11 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 		-- Read by the committed finish (RoshanTakeRules.CommitFinishKeeps) right after this check.
 		bot._roshCommitGroup = group
 		if TakeRules.CommitGroupHolds(true, group, enemiesInPit) then
+			-- Read by the special-unit yield (RoshanTakeRules.SpecialUnitYields, lib/hero/special_units.lua): this bot
+			-- stands in a committed take's ring on a clear pit.
+			if GetUnitToLocationDistance(bot, roshanLocation) <= TakeRules.COMMIT_HOLD_RING then
+				bot._roshClearPitAt = DotaTime()
+			end
 			if DotaTime() >= (bot._roshCommitHoldLogAt or -999) then
 				bot._roshCommitHoldLogAt = DotaTime() + 5
 				RoshLog(
