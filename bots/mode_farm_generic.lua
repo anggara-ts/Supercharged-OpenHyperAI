@@ -2678,6 +2678,25 @@ function FarmMode.WaveClaimDesire()
 	bot._waveClaimDesireAt = DotaTime()
 	bot._waveClaimKind = waveClaim.kind
 	bot._waveClaimLane = waveClaim.lane
+	-- On a running Tormentor call the claim goes on and the call counts the bot as away (PR #497 question B,
+	-- TormentorRules.WaveClaimAway reads _waveClaimDesireAt). Log once per call per bot:
+	-- [SHy-TORMENTOR] farm-hold act=wave-claim why=tower kind= lane=
+	if
+		FarmMode.TormentorRules.FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn)
+		and bot._farmClaimNoteCall ~= bot._tormentorCallOn
+	then
+		bot._farmClaimNoteCall = bot._tormentorCallOn
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s farm-hold act=wave-claim why=tower kind=%s lane=%s",
+				DotaTime(),
+				ShortName(bot),
+				tostring(waveClaim.kind),
+				tostring(waveClaim.lane)
+			)
+		)
+	end
 	-- A support out of the team's push group (kind=push, #333 game 101 t=773 / t=1755: creep-only waves took our
 	-- bottom T1 while 4-5 bots pushed elsewhere). Its desire beats the push floors, GetDesire skips the push scaling
 	-- for it, and StrengthPush.LaneDesire keeps its push desire under it while bot._pushSpareClaimAt is fresh.

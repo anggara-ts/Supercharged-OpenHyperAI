@@ -1029,13 +1029,20 @@ function X.ReadAcks()
 				wentAck = X.TakeRules.WentAck(true, wentLabel, wentRead.awayAt[i], now)
 				wentLabel = wentLabel or X.TakeRules.MODE_LABEL[mode] or ("mode" .. tostring(mode))
 			end
-			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS or wentAck == "away" then
+			-- Clearing a wave at our tower (farm's wave claim): away, not declined (TakeRules.WaveClaimAway, PR #497
+			-- question B).
+			local claiming = not isAnswer
+				and member:IsBot()
+				and X.TakeRules.WaveClaimAway(member._waveClaimDesireAt, now)
+			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS or wentAck == "away" or claiming then
 				avail = avail + 1
 				if Fu.IsCore(member) then
 					availCores = availCores + 1
 				end
 				if wentAck == "away" then
 					away[#away + 1] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "") .. ":" .. wentLabel
+				elseif claiming and callAge >= X.Rules.ACK_SECONDS then
+					away[#away + 1] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "") .. ":wave-claim"
 				end
 			elseif wentAck == "pulled" then
 				pulled[#pulled + 1] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "") .. ":" .. wentLabel

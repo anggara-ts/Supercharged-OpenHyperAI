@@ -95,17 +95,36 @@ function M.Commit(bot, now)
 	bot._tormentorCommitAt = now
 end
 
--- The bot of our team whose call commit holds the strength push now (Rules.CommitHolds), with the seconds since the
--- commit; nil when none.
-function M.CommitBy(now)
+-- The latest due time of the living bots on the call (bot.tormentor_due_at, X.TrackClock), nil when none: the hold
+-- lasts until it (Rules.CommitHoldUntil, question A on PR #497).
+function M.LatestDue()
+	local due = nil
 	for slot = 1, 5 do
 		local member = GetTeamMember(slot)
 		if
 			member ~= nil
 			and member:IsAlive()
-			and Rules.CommitHolds(member.tormentor_state == true, member._tormentorCommitAt, now)
+			and member.tormentor_state == true
+			and type(member.tormentor_due_at) == "number"
 		then
-			return member, now - member._tormentorCommitAt
+			due = math.max(due or -math.huge, member.tormentor_due_at)
+		end
+	end
+	return due
+end
+
+-- The bot of our team whose call commit holds the strength push now (Rules.CommitHolds), with the seconds since the
+-- commit and the second the hold ends; nil when none. Two five-slot reads, only when a caller asks.
+function M.CommitBy(now)
+	local due = M.LatestDue()
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and Rules.CommitHolds(member.tormentor_state == true, member._tormentorCommitAt, now, due)
+		then
+			return member, now - member._tormentorCommitAt, Rules.CommitHoldUntil(member._tormentorCommitAt, due)
 		end
 	end
 	return nil
@@ -113,10 +132,10 @@ end
 
 -- The strength push's hold (bots/lib/systems/strength_push.lua: no window starts, at=start, and a window that is on
 -- takes no bot on the call, at=join): true while a commit holds (M.CommitBy). Log, every 10s per team:
--- [SHy-PUSH] strength-hold why=tormentor-call at=start|join by=<the committed bot> secs=<since the commit>
+-- [SHy-PUSH] strength-hold why=tormentor-call at=start|join by=<the committed bot> secs=<since the commit> hold=<its length>
 M.holdLogAt = {}
 function M.StrengthHold(team, now, at)
-	local by, secs = M.CommitBy(now)
+	local by, secs, untilAt = M.CommitBy(now)
 	if by == nil then
 		return false
 	end
@@ -124,12 +143,13 @@ function M.StrengthHold(team, now, at)
 		M.holdLogAt[team] = now + 10
 		print(
 			string.format(
-				"[SHy-PUSH] t=%.0f %s strength-hold why=tormentor-call at=%s by=%s secs=%.0f",
+				"[SHy-PUSH] t=%.0f %s strength-hold why=tormentor-call at=%s by=%s secs=%.0f hold=%.0f",
 				now,
 				team == TEAM_RADIANT and "radiant" or "dire",
 				at,
 				HeroName(by),
-				secs
+				secs,
+				untilAt - by._tormentorCommitAt
 			)
 		)
 	end
@@ -139,13 +159,13 @@ end
 -- The Roshan mode's hold (#495 Q31, Rules.RoshanHoldWhy; mode_roshan_generic.lua wraps its GetDesire with it): while a
 -- commit holds (M.CommitBy) no Roshan call starts and none takes a bot, unless a human ordered Roshan for the team or
 -- this bot's take is committed. Reads only when the desire is above 0. Returns the desire the engine gets. Log, every
--- 10 s per team: [SHy-ROSH] t= <team> <hero> tormentor-hold why=tormentor-call by=<the committed bot> secs= was=
+-- 10 s per team: [SHy-ROSH] t= <team> <hero> tormentor-hold why=tormentor-call by=<the committed bot> secs= hold= was=
 M.roshLogAt = {}
 function M.RoshanHold(bot, now, desire)
 	if type(desire) ~= "number" or desire <= 0 then
 		return desire
 	end
-	local by, secs = M.CommitBy(now)
+	local by, secs, untilAt = M.CommitBy(now)
 	if by == nil then
 		return desire
 	end
@@ -167,13 +187,14 @@ function M.RoshanHold(bot, now, desire)
 		pcall(
 			print,
 			string.format(
-				"[SHy-ROSH] t=%.0f %s %s tormentor-hold why=%s by=%s secs=%.0f was=%.2f",
+				"[SHy-ROSH] t=%.0f %s %s tormentor-hold why=%s by=%s secs=%.0f hold=%.0f was=%.2f",
 				now,
 				team == TEAM_RADIANT and "radiant" or "dire",
 				HeroName(bot),
 				why,
 				HeroName(by),
 				secs,
+				untilAt - by._tormentorCommitAt,
 				desire
 			)
 		)

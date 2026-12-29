@@ -1994,3 +1994,56 @@ T.test("farm: no camp pick while the Tormentor call holds farm (#497 item 58, ga
 	T.ok(string.find(fn, "FarmHoldOn(bot.tormentor_state, bot._tormentorCallOn)", 1, true) ~= nil, "the hold's rule")
 	T.ok(string.find(fn, "farm-hold act=no-pick why=call", 1, true) ~= nil, "its line")
 end)
+
+-- PR #497 question A (maintainer 2026-12-29, "the others lgtm with default answers"): the hold lasts until the latest
+-- due time of the bots on the call, at most 60 s. Game 322's 32:15 call: TPs at t=1935-1936 (Techies `tp for=tormentor
+-- eta=30`, Magnus eta=25), a Roshan window call at t=1952, team-call at t=1953, `give-up why=pulled by=roshan` at t=1955.
+T.test("tormentor rules: the hold lasts until the bots on the call are due, at most 60 s (game 322 32:15)", function()
+	local _, R = load()
+	local due = 1935 + 30
+	T.eq(R.CommitHoldUntil(1935, due), 1965, "until Techies is due")
+	T.ok(R.CommitHolds(true, 1935, 1956, due), "t=1956: the 20 s alone ran out, the due time holds")
+	T.ok(R.CommitHolds(true, 1935, 1965, due), "the due second")
+	T.ok(not R.CommitHolds(true, 1935, 1966, due), "after it")
+	T.eq(R.CommitHoldUntil(1935, 1935 + 200), 1935 + R.COMMIT_HOLD_MAX, "at most 60 s")
+	T.eq(R.CommitHoldUntil(1935, 1930), 1935 + R.COMMIT_HOLD, "all there already: the 20 s floor")
+	T.eq(R.CommitHoldUntil(1935, nil), 1935 + R.COMMIT_HOLD, "no due time read: 20 s")
+	T.ok(not R.CommitHolds(false, 1935, 1950, due), "the call ended")
+end)
+
+T.test("tormentor tp: the commit's hold reads the latest due time of the living bots on the call", function()
+	Stub.reset({ hero = "npc_dota_hero_lich", time = 1935 })
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	for slot = 1, 5 do
+		GetTeamMember(slot).tormentor_state = true
+		GetTeamMember(slot)._tormentorCallOn = 1925
+	end
+	local techies, magnus = GetTeamMember(3), GetTeamMember(4)
+	techies.tormentor_due_at, magnus.tormentor_due_at = 1965, 1961
+	Tp.Commit(GetTeamMember(2), 1935)
+	T.eq(Tp.LatestDue(), 1965, "the latest one")
+	local by, secs, untilAt = Tp.CommitBy(1956)
+	T.eq(by, GetTeamMember(2), "held at t=1956")
+	T.eq(secs, 21)
+	T.eq(untilAt, 1965)
+	T.ok(Tp.RoshanHold(Stub.bot, 1956, 0.96) == 0, "the t=1953 Roshan call is still held at t=1956")
+	techies.tormentor_state = false
+	T.eq(Tp.LatestDue(), 1961, "a bot off the call does not count")
+	T.eq(Tp.CommitBy(1963), nil, "after Magnus's due time")
+end)
+
+-- PR #497 question B: a bot clearing a wave at our tower keeps the claim and counts as away. Game 322 t=1784-1799:
+-- Sniper's claim at our bottom T2 (`wave-claim-keep kind=core`) and `declined=sniper` at t=1799.
+T.test("tormentor rules: a wave claim at our tower is away, not declined (game 322 t=1790)", function()
+	local _, R = load()
+	T.ok(R.WaveClaimAway(1790, 1790), "the claim's frame")
+	T.ok(R.WaveClaimAway(1790, 1790 + R.CLAIM_FRESH), "within the stamp's second")
+	T.ok(not R.WaveClaimAway(1790, 1790 + R.CLAIM_FRESH + 0.1), "the claim ended")
+	T.ok(not R.WaveClaimAway(nil, 1790), "no claim")
+	T.ok(not R.WaveClaimAway(1791, 1790), "a stamp from the future")
+	local src = T.read("bots/mode_assemble_with_humans_generic.lua")
+	T.ok(string.find(src, "X.TakeRules.WaveClaimAway(member._waveClaimDesireAt, now)", 1, true) ~= nil, "the ack read")
+	T.ok(string.find(src, '.. ":wave-claim"', 1, true) ~= nil, "named in away=")
+	local farm = T.read("bots/mode_farm_generic.lua")
+	T.ok(string.find(farm, "farm-hold act=wave-claim why=tower kind=%s lane=%s", 1, true) ~= nil, "the claim's line")
+end)

@@ -730,9 +730,37 @@ end
 -- t=2655-2670: Dire's call was committed by t=2664 (Earthshaker and Necrophos TP'd), and at t=2668 a strength push
 -- (why=lead, target the T4) took Necrophos, Bloodseeker and Puck (push_mid/0.86); at t=2670 the call was given up as
 -- declined, naming Necrophos: two TPs spent. A defend is no strength push and is not held. COMMIT_HOLD is a choice.
+-- The hold lasts until the latest due time of the bots on the call, COMMIT_HOLD_MAX at most (#495, maintainer
+-- 2026-12-29, question A on PR #497: "the others lgtm with default answers"): game 322 t=1935-1955, three TPs at
+-- t=1935-1936 (Techies `tp for=tormentor eta=30`, Magnus eta=25), the 20 s ran out at t=1955 with nobody at the spot,
+-- and a Roshan call (t=1952) took them; their due times (t=1961-1965) cover it. dueAt: the latest
+-- bot.tormentor_due_at of the team's bots on the call (X.TrackClock: its arrival, or the go plus its walk, plus the
+-- held seconds; nil: none read). COMMIT_HOLD stays the floor, so a group already there still gets its 20 s.
 TormentorRules.COMMIT_HOLD = 20
-function TormentorRules.CommitHolds(callOn, commitAt, now)
-	return callOn == true and commitAt ~= nil and now >= commitAt and now - commitAt <= TormentorRules.COMMIT_HOLD
+TormentorRules.COMMIT_HOLD_MAX = 60
+function TormentorRules.CommitHoldUntil(commitAt, dueAt)
+	local secs = TormentorRules.COMMIT_HOLD
+	if dueAt ~= nil and dueAt - commitAt > secs then
+		secs = math.min(dueAt - commitAt, TormentorRules.COMMIT_HOLD_MAX)
+	end
+	return commitAt + secs
+end
+function TormentorRules.CommitHolds(callOn, commitAt, now, dueAt)
+	return callOn == true
+		and commitAt ~= nil
+		and now >= commitAt
+		and now <= TormentorRules.CommitHoldUntil(commitAt, dueAt)
+end
+
+-- A bot clearing a wave at our tower (farm's wave watch claim, mode_farm_generic.lua FarmMode.WaveClaimDesire, which
+-- comes before farm's Tormentor hold) keeps the claim during a call and counts as away, not declined (#495, maintainer
+-- 2026-12-29, question B on PR #497). Game 322 t=1784-1799: Sniper cleared a creep wave at our bottom T2 on Radiant's
+-- call (`wave-claim-keep kind=core`, `wave-result cleared=yes lasted=16`) and was in declined= of the t=1799 give-up.
+-- claimAt: the claim's stamp (bot._waveClaimDesireAt, every farm desire while it holds). CLAIM_FRESH: a choice, like
+-- FINISH_COMING.
+TormentorRules.CLAIM_FRESH = 1
+function TormentorRules.WaveClaimAway(claimAt, now)
+	return claimAt ~= nil and now >= claimAt and now - claimAt <= TormentorRules.CLAIM_FRESH
 end
 
 -- The same commit holds a Roshan call (#495 Q31, maintainer 2026-12-29: "a Roshan call is held for 20 s after a
