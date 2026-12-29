@@ -14313,9 +14313,9 @@ GlyphLeave.goalKind = nil
 function GlyphLeave.StandOff(tower, reach, dist)
 	GlyphLeave.ResetPick()
 	GlyphLeave.startEsc = nil
-	local forward = GlyphLeave.ForwardFirst(tower, reach, dist)
-	if forward ~= nil then
-		return forward
+	local laneGoal = GlyphLeave.LaneFirst(tower, reach, dist)
+	if laneGoal ~= nil then
+		return laneGoal
 	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
@@ -14350,9 +14350,9 @@ end
 -- and at least past the reach: the lane point toward our base when the straight walk there never comes closer to the
 -- tower (game 106 t=993: straight away led into the enemy jungle), otherwise straight away from the tower (no bend).
 function GlyphLeave.AwayPoint(tower, reach, dist)
-	local forward = GlyphLeave.ForwardFirst(tower, reach, dist)
-	if forward ~= nil then
-		return forward
+	local laneGoal = GlyphLeave.LaneFirst(tower, reach, dist)
+	if laneGoal ~= nil then
+		return laneGoal
 	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
@@ -14418,6 +14418,7 @@ GlyphLeave.goalPathed = false
 GlyphLeave.goalMinDist = nil
 GlyphLeave.goalExit = nil
 function GlyphLeave.ResetPick()
+	GlyphLeave.goalForward = false
 	GlyphLeave.goalPick = nil
 	GlyphLeave.goalPathed = false
 	GlyphLeave.goalMinDist = nil
@@ -14554,10 +14555,11 @@ end
 -- The lane points of the escape pick (#297 Q52), as offsets from the tower, best first: on the way out
 -- (GlyphLeave.LaneWay) the first point at least `radius` from the tower ("<way>-out"), one 300 farther ("<way>-far"),
 -- and the steps 300 and 200 along the lane from the bot's spot on it ("<way>-step300", "<way>-step200"); then the same on
--- the other way. A forward walk from past the tower carries forward = true (allowed toward the enemy fountain). Steps
+-- the other way. A forward walk from past the tower inside the reach carries forward = true (allowed toward the enemy
+-- fountain). Steps
 -- of 0.005 along the lane (about 80 on the map), at most 0.2 each way: up to 80 GetLocationAlongLane calls per pick.
 -- nil when no lane passes near the bot. Also returns the way.
-function GlyphLeave.LaneWalk(tower, radius)
+function GlyphLeave.LaneWalk(tower, radius, inside)
 	local lane, amount, dir, way = GlyphLeave.LaneWay(tower)
 	if lane == nil then
 		return nil
@@ -14597,7 +14599,7 @@ function GlyphLeave.LaneWalk(tower, radius)
 		Add(step300, name .. "-step300", forward)
 		Add(step200, name .. "-step200", forward)
 	end
-	Walk(dir, way, way == "forward")
+	Walk(dir, way, way == "forward" and inside == true)
 	Walk(-dir, way == "back" and "forward" or "back", false)
 	return points, way
 end
@@ -14645,12 +14647,15 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
 	local radius =
 		math.max(dist + LaneTowerRules.EXIT_STEP, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
-	local points, way = GlyphLeave.LaneWalk(tower, radius)
+	local inside = dist <= reach
+	local points, way = GlyphLeave.LaneWalk(tower, radius, inside)
 	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
 	-- No lane near: straight away from the tower, the last resort (it keeps the enemy-fountain rule).
 	local d = math.sqrt(ax * ax + ay * ay)
-	local away = d > 1e-6 and { x = ax * radius / d, y = ay * radius / d } or nil
-	local candidates = LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away)
+	local away = (points == nil and d > 1e-6) and { x = ax * radius / d, y = ay * radius / d } or nil
+	-- Past the reach a walk must stay past it (the 12-28 rule).
+	local floor = not inside and reach or nil
+	local candidates = LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away, floor)
 	if #candidates == 0 then
 		return nil
 	end
@@ -14697,6 +14702,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	local goal = Vector(towerLoc.x + pick.x, towerLoc.y + pick.y, botLoc.z)
 	local exitLen = LaneTowerRules.GlyphWalkExit(ax, ay, pick.x, pick.y, reach)
 	GlyphLeave.goalPick = "esc-" .. pick.kind
+	GlyphLeave.goalForward = pick.forward == true
 	GlyphLeave.goalKind = "escape"
 	GlyphLeave.goalPathed = false
 	GlyphLeave.goalMinDist = math.sqrt(ax * ax + ay * ay)
@@ -14731,29 +14737,37 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	)
 	return goal
 end
--- A bot past the tower and inside its reach walks forward along the lane first (#297 Q52, maintainer 2026-12-29: "if
--- the bot position is closer toward enemy fountain, then they can walk out of range towards enemy fountain"): the
--- older picks would walk it back across the tower (the lane point toward our base, by the engine's path). The escape
--- pick's goal, or nil (the bot on our side of the tower, past the reach, no lane near, or no forward walk that keeps
--- the rules). Asked by StandOff, AwayPoint and ExitDirect: at the start, on a repath and when a goal is cleared.
-function GlyphLeave.ForwardFirst(tower, reach, dist)
-	if type(reach) ~= "number" or type(dist) ~= "number" or dist > reach then
+-- Every walk-out goes along the lane when a lane is near (#297 Q52, maintainer 2026-12-29: "go forward or back, never
+-- aside of the lane"): the escape pick first, before the older picks (the bent stand-off spot, the straight-away ring
+-- goals turned up to 50 degrees, the lane walk by the engine's path), which stay only for a tower with no lane within
+-- 1200 of the bot. A bot past the tower inside the reach walks forward, toward the enemy fountain; on our side, back.
+-- Past the reach only a lane walk that stays past it is taken (the 12-28 rule), else the bot holds its spot
+-- (pick=stay). The goal, or nil (no lane near; inside the reach also when no lane point keeps the rules). Asked by
+-- StandOff, AwayPoint and ExitDirect: at the start, on a repath and when a goal is cleared.
+function GlyphLeave.LaneFirst(tower, reach, dist)
+	if type(reach) ~= "number" or type(dist) ~= "number" then
 		return nil
 	end
-	local lane, _, _, way = GlyphLeave.LaneWay(tower)
-	if lane == nil or way ~= "forward" then
+	if GlyphLeave.LaneWay(tower) == nil then
 		return nil
 	end
-	return GlyphLeave.Escape(bot._glyphLeaveHold, tower, reach, dist, "forward")
+	local goal = GlyphLeave.Escape(bot._glyphLeaveHold, tower, reach, dist, "lane")
+	if goal ~= nil or dist <= reach then
+		return goal
+	end
+	local botLoc = bot:GetLocation()
+	GlyphLeave.goalPick = "stay"
+	GlyphLeave.goalKind = "stay"
+	GlyphLeave.goalPathed = false
+	GlyphLeave.goalMinDist = dist
+	GlyphLeave.goalExit = 0
+	return Vector(botLoc.x, botLoc.y, botLoc.z)
 end
--- The hold is in escape mode once an escape pick ran (#297 Q52): inside the reach every later re-pick is an escape
--- pick too, so the old ladder (ExitDirect, the lane walk) cannot send the bot down a walk that already stalled.
+-- The hold is in escape mode once an escape pick ran (#297 Q52): every later re-pick is an escape pick too (past the
+-- reach with the 12-28 rule: only a walk that stays past it), so the old ladder cannot send the bot down a walk that
+-- already stalled.
 function GlyphLeave.Escaping(hold, dist)
-	return hold ~= nil
-		and hold.esc ~= nil
-		and (hold.esc.n or 0) > 0
-		and type(dist) == "number"
-		and dist <= (hold.reach or 0)
+	return hold ~= nil and hold.esc ~= nil and (hold.esc.n or 0) > 0 and type(dist) == "number"
 end
 -- A goal kept from the old rules (the first stand-off spot, the lane goal of a stalled walk, the straight-away goal when
 -- nothing was clear) never ends nearer the enemy fountain than the bot (LaneTowerRules.GlyphFountainOk, maintainer
@@ -14983,9 +14997,9 @@ end
 -- AwayPoint can chord back in (game 109 ~32:50 Sniper home=lane MoveDirectly ground dist 1142→1086). minRadius: the
 -- goal is at least that far from the tower (a dip passes the hold's peak, so the goal lies past it).
 function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
-	local forward = GlyphLeave.ForwardFirst(tower, reach, dist)
-	if forward ~= nil then
-		return forward
+	local laneGoal = GlyphLeave.LaneFirst(tower, reach, dist)
+	if laneGoal ~= nil then
+		return laneGoal
 	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
@@ -15178,7 +15192,7 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 	-- heading is not known).
 	local escGoal = nil
 	local inside = dist <= (hold.reach or 0)
-	if inside and why ~= "push-stalled" and (why == "stalled" or GlyphLeave.Escaping(hold, dist)) then
+	if why ~= "push-stalled" and ((inside and why == "stalled") or GlyphLeave.Escaping(hold, dist)) then
 		local marked = GlyphLeave.EscapeMarkTried(hold, tower)
 		if why == "stalled" and not marked and hold.fallback == "escape" then
 			why = "arrived"
@@ -15262,7 +15276,10 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			ex,
 			ey
 		)
-		laneTail = laneTail .. string.format(" fountainGain=%d", math.floor(gain or 0))
+		-- A forward walk from past the tower is the maintainer's exception to the fountain rule (2026-12-29): its gain
+		-- prints as forwardGain=, so the fountainGain>=-100 check reads the walks the rule still covers.
+		local gainKey = GlyphLeave.goalForward == true and "forwardGain" or "fountainGain"
+		laneTail = laneTail .. string.format(" %s=%d", gainKey, math.floor(gain or 0))
 	end
 	-- why=path-fell: how the pathed walk fell (GlyphLeave.PathFell).
 	if hold.pathFellTail ~= nil then

@@ -1135,8 +1135,10 @@ end
 --   (ax, ay)   tower -> bot
 --   (ex, ey)   tower -> the enemy fountain (nil: no fountain rule)
 --   away       optional { x =, y = } offset straight away from the tower, the last candidate when no lane is near
--- Returns a list of { x =, y =, kind = }.
-function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away)
+--   floor      optional: every walk's closest point must stay farther than this from the tower (a bot past the
+--              reach: the reach, the 12-28 rule)
+-- Returns a list of { x =, y =, kind =, forward = }.
+function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away, floor)
 	local out = {}
 	ax, ay = ax or 0, ay or 0
 	local dist = math.sqrt(ax * ax + ay * ay)
@@ -1151,13 +1153,13 @@ function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away)
 			return
 		end
 		local _, minDist = LaneTowerRules.GlyphWalkExit(ax, ay, point.x, point.y, nil)
-		if minDist < dist - LaneTowerRules.GLYPH_ESCAPE_DIP then
+		if minDist < dist - LaneTowerRules.GLYPH_ESCAPE_DIP or (type(floor) == "number" and minDist <= floor) then
 			return
 		end
 		if forward ~= true and not LaneTowerRules.GlyphFountainOk(ax, ay, point.x, point.y, ex, ey) then
 			return
 		end
-		out[#out + 1] = { x = point.x, y = point.y, kind = kind }
+		out[#out + 1] = { x = point.x, y = point.y, kind = kind, forward = forward == true }
 	end
 	for _, point in ipairs(points or {}) do
 		keep(point, point.kind or "lane", point.forward)

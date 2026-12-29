@@ -170,3 +170,16 @@ T.test("glyph escape: a walk-out holds its spot only past the reach", function()
 	T.eq(R.GlyphStayOk(600, 868), false, "inside: no hold")
 	T.eq(R.GlyphStayOk(nil, 868), false, "no distance: no hold")
 end)
+
+T.test("glyph escape: past the reach a lane walk must stay past it (the 12-28 rule)", function()
+	local R = rules()
+	-- The bot 900 out (reach 868); the lane point's chord dips to 840, inside the reach.
+	local point = { { x = 1300, y = 400, kind = "back-out" } }
+	T.eq(kinds(R.GlyphEscapeCandidates(0, 900, point, nil, nil)), "back-out", "no floor: a dip of 60 is a lane walk")
+	T.eq(#R.GlyphEscapeCandidates(0, 900, point, nil, nil, nil, 868), 0, "past the reach: it would go back inside")
+	local straight = { { x = 0, y = 1200, kind = "back-out" } }
+	T.eq(kinds(R.GlyphEscapeCandidates(0, 900, straight, nil, nil, nil, 868)), "back-out", "a walk that stays out")
+	-- The forward flag goes with the candidate (the repath line prints its gain as forwardGain=).
+	local list = R.GlyphEscapeCandidates(-600, 0, { { x = -960, y = 0, kind = "forward-out", forward = true } })
+	T.eq(list[1].forward, true, "a forward walk stays marked")
+end)
