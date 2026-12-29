@@ -357,10 +357,13 @@ function X.ConsiderQ()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
+		-- Reach and mana as at Roshan (#629, maintainer 2026-12-29). Before, Sniper had to stand within the Shrapnel
+		-- radius (400-475) of the Tormentor, and no match log had an aim=tormentor cast.
 		if
 			Fu.IsTormentor(botTarget)
-			and Fu.IsInRange(botTarget, bot, radius)
+			and Fu.IsInRange(botTarget, bot, castRange)
 			and Fu.IsAttacking(bot)
+			and Fu.GetManaAfter(shrapnelAbility:GetManaCost()) > 0.4
 			and not botTarget:HasModifier("modifier_sniper_shrapnel_slow")
 			and X.ObjectiveShrapnelAllowed("tormentor", botTarget, radius)
 		then
