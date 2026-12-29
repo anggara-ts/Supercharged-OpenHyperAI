@@ -51,10 +51,12 @@ function countMap(text) {
 function parseEntry(text) {
 	const m = text.match(ENTRY);
 	if (!m) return null;
-	const e = { mode: m[1], des: Number(m[2]), t: Number(m[3]), farmLeft: null, rule: null, raw: null, cap: null };
+	const e = { mode: m[1], des: Number(m[2]), t: Number(m[3]), farmLeft: null, rule: null, raw: null, cap: null, retreatLeft: null };
 	for (const note of m[4].match(/\([^)]*\)/g) || []) {
 		const inner = note.slice(1, -1);
 		if (inner.startsWith("farm-left:")) e.farmLeft = inner.slice(10);
+		// "(retreat-left:d=0.93,hold=0.4)" (#165): retreat's desire when this mode took over, and its hold's age ("-": none).
+		else if (inner.startsWith("retreat-left:")) e.retreatLeft = fields(inner.slice(13).replace(/,/g, " "));
 		else {
 			const [rule, ...rest] = inner.split(",");
 			e.rule = rule;
@@ -150,6 +152,7 @@ function aggregate(p) {
 		roamSteps: {},
 		roamRule: {},
 		annotated: 0,
+		retreatLeft: { n: 0, held: 0, to: {}, heldTo: {}, heldDes: {} },
 		roam: null,
 		hunts: null,
 	};
@@ -160,6 +163,17 @@ function aggregate(p) {
 			if (i > 0) {
 				add(a.pairs, [s[i - 1].mode, s[i].mode].sort().join(" <> "));
 				add(a.dwell, dwellKey(s[i].t - s[i - 1].t));
+			}
+			const rl = s[i].retreatLeft;
+			if (rl) {
+				a.retreatLeft.n++;
+				add(a.retreatLeft.to, s[i].mode);
+				// The hold had run (age given) and retreat still asked for something: the mode beat a held retreat.
+				if (rl.hold && rl.hold !== "-" && rl.d && rl.d !== "-") {
+					a.retreatLeft.held++;
+					add(a.retreatLeft.heldTo, `${s[i].mode}:${s[i].des.toFixed(2)}`);
+					add(a.retreatLeft.heldDes, rl.d);
+				}
 			}
 			if (s[i].mode !== "team_roam") continue;
 			if (s[i].rule) a.annotated++;
@@ -267,6 +281,14 @@ function render(a) {
 		out.push("", `Top mode pairs: ${top(a.pairs, 10)}`);
 		out.push("", `How long a mode lasted before the next change: ${top(a.dwell, 4)}`);
 		out.push("", `Top steps (mode:desire): ${top(a.steps, 12)}`);
+		const rl = a.retreatLeft;
+		if (rl.n) {
+			out.push(
+				"",
+				`Left retreat (#165 retreat-left notes): ${rl.n}, to ${top(rl.to, 5)}; with retreat's hold running: ${rl.held}` +
+					(rl.held ? `, to ${top(rl.heldTo, 5)}, retreat desire then ${top(rl.heldDes, 5)}` : "")
+			);
+		}
 		const roamTotal = Object.values(a.roamSteps).reduce((x, y) => x + y, 0);
 		out.push("", `team_roam steps by rule (${a.annotated} of ${roamTotal} annotated):`, "");
 		out.push(
@@ -357,6 +379,9 @@ function selfTest() {
 		["snipe step capped", a.roamSteps["0.50 snipe cap=push raw=1.50"], 1],
 		["old-format team_roam step", a.roamSteps["0.64 ?"], 1],
 		["pair farm <> team_roam", a.pairs["farm <> team_roam"], 4],
+		["retreat left", a.retreatLeft.n, 2],
+		["retreat left while held", a.retreatLeft.held, 1],
+		["held retreat lost to laning 0.30", a.retreatLeft.heldTo["laning:0.30"], 1],
 		["ROAMSTAT lines", a.roam && a.roam.lines, 2],
 		["activations", a.roam && a.roam.acts, 7],
 		["snipe acts", a.roam && a.roam.byRule.snipe, 4],
