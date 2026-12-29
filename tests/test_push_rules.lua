@@ -2827,3 +2827,49 @@ T.test("window end: a new window does not end a walk home when the enemy respawn
 		"no walk running: nothing to keep"
 	)
 end)
+
+-- #87, the maintainer's decision of 2026-12-29 (comment on #87): "the desire to send him away from enemy base should
+-- keep high, not back to attacking". Once the respawn read held a walk home (respawnLeft=6), the first dead enemy back
+-- makes advantage.minLeft the next one's longer timer (40 s); that read alone would end the walk, the sticky flag keeps
+-- it until the walk ends by its own rules or the bot is on our half. Each tick's record is chained into the next prev,
+-- as push.lua does.
+T.test("window end: a respawn-walk hold stays until the walk ends (#87 sticky)", function()
+	local R = rules()
+	local function tick(prev, now, withdraw, why, respawnWalk, ourHalf)
+		local a, w, at, held, by = R.WindowEndLatch(prev, now, withdraw, why, false, respawnWalk)
+		local rec = { active = a, why = w, changedAt = at, respawnWalk = R.RespawnWalkKeep(prev, a, by, ourHalf) }
+		return rec, string.format("%s/%s/%s/%s", tostring(a), tostring(w), tostring(held), tostring(by))
+	end
+	local walk = { active = true, why = "enemy-half", changedAt = 2200.5 }
+	local rec, got = tick(walk, 2207.5, false, "window", (R.RespawnBeforeBack(6, 1768, 335)))
+	T.eq(got, "true/enemy-half/true/respawn-walk", "respawnLeft=6: held")
+	T.eq(rec.respawnWalk, true, "the hold sticks to the walk")
+	T.eq(R.RespawnBeforeBack(40, 1500, 335), false, "minLeft=40 alone would end the walk")
+	rec, got = tick(rec, 2207.75, false, "window", (R.RespawnBeforeBack(40, 1500, 335)))
+	T.eq(got, "true/enemy-half/true/respawn-walk", "next tick minLeft=40: still held")
+	T.eq(rec.respawnWalk, true)
+	rec, got = tick(rec, 2208, false, "window", nil)
+	T.eq(got, "true/enemy-half/true/respawn-walk", "no enemy dead (no read): still held")
+	rec, got = tick(rec, 2208.25, true, "enemy-half", nil)
+	T.eq(got, "true/enemy-half/false/nil", "a tick whose own answer is the walk")
+	T.eq(rec.respawnWalk, true, "the flag survives a tick the hold did not make")
+	rec, got = tick(rec, 2208.5, false, "window", false)
+	T.eq(got, "true/enemy-half/true/respawn-walk", "then a new window again: still held")
+	local _, finish = tick(rec, 2208.75, false, "finishing", false)
+	T.eq(finish, "false/finishing/false/nil", "a finish hold is not a new window: not held")
+
+	-- The walk ends by its own rules (our-half): the flag goes, a fresh walk reads the respawn again.
+	local ended
+	ended, got = tick(rec, 2215, false, "our-half", false)
+	T.eq(got, "false/our-half/false/nil", "the walk ends on our half")
+	T.eq(ended.respawnWalk, nil, "cleared after the walk ends")
+	local fresh = { active = true, why = "enemy-half", changedAt = 2230, respawnWalk = ended.respawnWalk }
+	_, got = tick(fresh, 2240, false, "window", false)
+	T.eq(got, "false/window/false/nil", "a new walk: the window wins on a long respawn")
+
+	-- On our half while held: the flag goes, so the next window is the read's alone.
+	local home = tick(rec, 2216, false, "window", false, true)
+	T.eq(home.respawnWalk, nil, "on our half: the flag goes")
+	_, got = tick(home, 2216.25, false, "window", false)
+	T.eq(got, "false/window/false/nil", "back home, a long respawn: the window wins")
+end)
