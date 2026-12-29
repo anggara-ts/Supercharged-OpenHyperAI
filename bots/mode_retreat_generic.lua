@@ -717,9 +717,13 @@ function Retreat.DeepStaySettle(now)
 	return result
 end
 
+-- bot._hardRetreatStayAt (#165 Q39): the think on which this rule chose to stay in the fight (the ancient last stand, a
+-- finish kill, a clear take, a kill in reach, an Aegis fight, a healthy leave the kill check turned down). The duel
+-- hold (DuelRules.RetreatHold) then keeps no 0.96 floor on that think, so its 95% stays under attack as before.
 local function HardRetreatDesire(lastStand)
 	if lastStand then
 		bot._hardRetreatUntil = nil
+		bot._hardRetreatStayAt = DotaTime()
 		return 0, 201
 	end
 	local now = DotaTime()
@@ -919,6 +923,9 @@ local function HardRetreatDesire(lastStand)
 			)
 		end
 		bot._hardRetreatUntil = nil
+		if freeKill then
+			bot._hardRetreatStayAt = now
+		end
 		return 0, 201
 	end
 	if hpRatio < 0.6 or holding and hpRatio < 0.7 then
@@ -990,6 +997,7 @@ local function HardRetreatDesire(lastStand)
 		end
 		if clearStay then
 			bot._hardRetreatUntil = nil
+			bot._hardRetreatStayAt = now
 			return 0, 201
 		end
 		bot._hardRetreatUntil = now + 3
@@ -1101,6 +1109,7 @@ local function HardRetreatDesire(lastStand)
 		if not leave then
 			-- A kill in reach: the pre-hit and fast-death rules do not take the fight away (and set no hold).
 			bot._hardRetreatUntil = nil
+			bot._hardRetreatStayAt = now
 			return 0, 201
 		end
 		leaveWhy = fastDeath and "fast-death" or "pre-hit"
@@ -1139,6 +1148,7 @@ local function HardRetreatDesire(lastStand)
 		bot._outnumberedLeaveAt = now
 		return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201
 	end
+	bot._hardRetreatStayAt = now
 	return BOT_MODE_DESIRE_ABSOLUTE, 201
 end
 -- Low HP in a creep wave or under a tower, at any game time (RetreatRules.CreepLowRetreat). Game 062, 17:34: Weaver
