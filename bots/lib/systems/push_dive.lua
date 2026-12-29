@@ -311,7 +311,7 @@ local function LogYield(bot, lane, why, towerName, was, now, left)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s dive-yield why=%s lane=%d tower=%s desire=%.2f->%.2f hp=%.2f left=%.0f",
+			"[SHy-PUSH] t=%.0f %s dive-yield why=%s lane=%d tower=%s desire=%.2f->%.2f hp=%.3f left=%.0f",
 			now,
 			Short(bot),
 			why,
