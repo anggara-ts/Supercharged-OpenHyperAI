@@ -9,9 +9,9 @@
 --    hp=0.49), Magnus and Invoker died at t=834-837 for no kill. Decision: "a push gives up a dive into a team with all
 --    five enemies alive and none in sight; a bot under about 60% HP skips such a dive".
 --    - FogFive: every enemy hero alive (alive == total, total 5 or more), none of them seen within FOG_NEAR_RADIUS of the
---      tower in the last FOG_SEEN_SECONDS, and none seen farther than FOG_AWAY_RADIUS from it in the last
---      FOG_AWAY_SECONDS (a hero seen far away is not at the tower: then not all five can be there; the same "far"
---      read as push.lua's HeroCoveredByTower responders). FOG_MAX_SEEN_NEAR is the decided "none" (0).
+--      tower in the last FOG_SEEN_SECONDS. FOG_MAX_SEEN_NEAR is the decided "none" (0). A hero seen farther than
+--      FOG_AWAY_RADIUS in the last FOG_AWAY_SECONDS (the "far" read of push.lua's HeroCoveredByTower responders) is
+--      counted for the log line only (away=): the decision has no such exception, and four unseen are still a trap.
 --    - Dive: the bot within the tower's attack range + DIVE_MARGIN, with DIVE_MAX_CREEPS or fewer of our lane creeps
 --      in the tower's range (no wave to take its shots; a push behind a creep wave is not a dive), and not in a finish
 --      hold (push.lua FinishHoldDesire: a tower that falls in its window, with its own outdamaged exit).
@@ -32,6 +32,9 @@
 --    - ChaseKeep: a looser read while it runs (CHASE_KEEP_MARGIN, CHASE_KEEP_MAX_KILL, CHASE_KEEP_RANGE), so a small
 --      swing does not end it; it ends on the kill, our HP under CHASE_END_HP, backup, a tower, out of sight, or
 --      CHASE_MAX_SECONDS. CHASE_COOLDOWN seconds pass before the next start.
+--    - towerHit (an enemy tower hit this bot in the last second): no start, and a running chase ends (why=tower-hit).
+--      The chase runs before PushThink's tower steps (aggro drop, step-out), so it must not hold a bot under a tower
+--      that CoveringTower missed (it reads only the target's side of the tower).
 -- Every number here is a choice, not game data, except the tower's attack range (GameValues.Tower[tier].AttackRange,
 -- scripts/npc/npc_units.txt: 700 for every tier), which push_dive.lua reads.
 local PushDiveRules = {}
@@ -77,7 +80,7 @@ function PushDiveRules.FogCounts(seen)
 	return near, away
 end
 
--- r = { alive =, total =, seenNear =, away = }. Returns fogFive, why ("fog-five" | "dead" | "seen" | "away").
+-- r = { alive =, total =, seenNear = }. Returns fogFive, why ("fog-five" | "dead" | "seen").
 function PushDiveRules.FogFive(r)
 	local total = r.total or 0
 	if total < 5 or (r.alive or 0) < total then
@@ -85,9 +88,6 @@ function PushDiveRules.FogFive(r)
 	end
 	if (r.seenNear or 0) > PushDiveRules.FOG_MAX_SEEN_NEAR then
 		return false, "seen"
-	end
-	if (r.away or 0) > 0 then
-		return false, "away"
 	end
 	return true, "fog-five"
 end
@@ -132,6 +132,9 @@ function PushDiveRules.ChaseStart(s)
 	if (s.hp or 0) < PushDiveRules.CHASE_MIN_HP then
 		return false, "low"
 	end
+	if s.towerHit then
+		return false, "tower-hit"
+	end
 	if (s.targetHp or 1) > PushDiveRules.CHASE_HURT_HP then
 		return false, "healthy"
 	end
@@ -166,6 +169,9 @@ function PushDiveRules.ChaseKeep(s)
 	end
 	if (s.hp or 0) < PushDiveRules.CHASE_END_HP then
 		return false, "low"
+	end
+	if s.towerHit then
+		return false, "tower-hit"
 	end
 	if (s.others or 0) > 0 then
 		return false, "others"

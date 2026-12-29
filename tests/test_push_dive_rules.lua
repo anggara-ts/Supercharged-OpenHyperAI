@@ -9,8 +9,9 @@ end
 
 T.test("push dive: five alive and none seen near the tower is a fog five", function()
 	local R = rules()
-	-- Game 314 t=819: the five Dire heroes behind their mid T1 (831,847), last seen long ago (Bloodseeker 68 s, Puck
-	-- 62 s on the [SHy-FOGCAST] lastSeen= fields), Primal Beast and Earthshaker not in the last 3 s.
+	-- Made-up rows shaped like game 314's approach to Dire's mid T1 (831,847): the defenders 1300-1400 behind it, two
+	-- unseen for about a minute (Bloodseeker and Puck: [SHy-FOGCAST] lastSeen=60-75), none in sight in the last 3 s.
+	-- (The real thinks of t=816-829 had Earthshaker or Life Stealer in sight at times: see the next test.)
 	local near, away = R.FogCounts({
 		{ ago = 68, dist = 1300 },
 		{ ago = 62, dist = 1400 },
@@ -25,7 +26,7 @@ T.test("push dive: five alive and none seen near the tower is a fog five", funct
 	T.eq(why, "fog-five")
 end)
 
-T.test("push dive: one enemy seen at the tower, or one seen far away, or one dead, is no fog five", function()
+T.test("push dive: one enemy seen at the tower, or one dead, is no fog five; one seen far away is", function()
 	local R = rules()
 	-- Game 314 t=820: `push-keep ... visible=2` (two in sight near the lane): the decided rule ("none in sight") does not
 	-- fire on that think.
@@ -33,10 +34,10 @@ T.test("push dive: one enemy seen at the tower, or one seen far away, or one dea
 	T.eq(near, 2)
 	T.eq((R.FogFive({ alive = 5, total = 5, seenNear = near, away = 0 })), false)
 	T.eq(select(2, R.FogFive({ alive = 5, total = 5, seenNear = 1, away = 0 })), "seen")
-	-- One seen 6000 away 2 s ago: not all five can be at the tower.
+	-- One seen 6000 away 2 s ago: counted for the log (away=), no exception to the decided rule.
 	local _, away = R.FogCounts({ { ago = 2, dist = 6000 } })
 	T.eq(away, 1)
-	T.eq(select(2, R.FogFive({ alive = 5, total = 5, seenNear = 0, away = away })), "away")
+	T.eq(select(2, R.FogFive({ alive = 5, total = 5, seenNear = 0, away = away })), "fog-five")
 	-- One dead (a kill window is another system's).
 	T.eq(select(2, R.FogFive({ alive = 4, total = 5, seenNear = 0, away = 0 })), "dead")
 	-- Seen far but long ago, or between the radii: neither count.
@@ -84,6 +85,8 @@ T.test("push chase: a lone hurt enemy we kill first is chased, the read holds lo
 	T.eq(select(2, R.ChaseStart(with({ hp = 0.35 }))), "low")
 	T.eq(select(2, R.ChaseStart(with({ others = 1 }))), "others")
 	T.eq(select(2, R.ChaseStart(with({ covered = true }))), "tower")
+	T.eq(select(2, R.ChaseStart(with({ towerHit = true }))), "tower-hit")
+	T.eq(select(2, R.ChaseKeep({ alive = true, seen = true, hp = 0.9, towerHit = true })), "tower-hit")
 	T.eq(select(2, R.ChaseStart(with({ dist = 1500 }))), "far")
 	T.eq(select(2, R.ChaseStart(with({ toKill = 6.5, toDie = 20 }))), "slow")
 	T.eq(select(2, R.ChaseStart(with({ toKill = 4, toDie = 5 }))), "loses", "4 > 0.7 x 5")

@@ -391,7 +391,12 @@ local function HurtSkipRaw(bot, lane, desire)
 		return false
 	end
 	local read = LaneRead(bot, lane, now)
-	return read.tower ~= nil and Rules.HurtSkip(Fu.GetHP(bot), desire, read.fogFive)
+	if read.tower == nil or not Rules.HurtSkip(Fu.GetHP(bot), desire, read.fogFive) or Ordered(bot, lane) then
+		return false
+	end
+	-- The strength join's skip prints the same line as the desire cap (dive-yield why=hurt, every 5 s per bot).
+	LogYield(bot, lane, "hurt", read.tower.name, desire, now, { untilAt = now })
+	return true
 end
 
 -- An error in the two desire hooks leaves the desire as it was (one [SHy-ERROR] line per bot).
@@ -439,6 +444,11 @@ local function ChaseRead(bot, target, now)
 		return require(GetScriptDirectory() .. "/lib/systems/push").EnemyTowersSeen()
 	end)
 	r.covered = okTowers and PushRules.CoveringTower(towers, botLoc.x, botLoc.y, targetLoc.x, targetLoc.y) ~= nil
+	r.towerHit = bot:WasRecentlyDamagedByTower(1.0) == true
+	-- The rules refuse these before they read the kill times: no estimates for them.
+	if r.others > 0 or r.covered or r.towerHit then
+		return r
+	end
 	-- Our heroes within ALLY_RADIUS of this bot (it counted): their 3 s estimates on him and their attack damage per
 	-- second (DuelRules.ToKill counts the spells once, then the attacks), the same read as push.lua's HeroCoveredByTower
 	-- and the duel read.
@@ -467,6 +477,12 @@ local function ChaseRead(bot, target, now)
 	r.toDie = bot:GetHealth() / math.max(1, hisDps)
 	r.est, r.atk, r.allies = estimate, attackKnown and attackDps or -1, allies
 	return r
+end
+
+-- The bot's death count (a chase it died in ends result=lost); nil when the read fails.
+local function Deaths(bot)
+	local ok, n = pcall(GetHeroDeaths, bot:GetPlayerID())
+	return ok and type(n) == "number" and n or nil
 end
 
 local function EndChase(bot, run, result, why, now, r)
@@ -510,6 +526,17 @@ end
 
 local function KeepChase(bot, run, lane, now)
 	local target = run.target
+	-- Checked before the stale read: a chaser that died ends lost (seen at its next push think), a target that died
+	-- while another mode had the bot ends kill.
+	local deaths = Deaths(bot)
+	if deaths ~= nil and run.deaths ~= nil and deaths > run.deaths then
+		EndChase(bot, run, "lost", "died", now, nil)
+		return false
+	end
+	if target == nil or target:IsNull() or not target:IsAlive() then
+		EndChase(bot, run, "kill", "kill", now, nil)
+		return false
+	end
 	if now - (run.thinkAt or now) > 1 or run.lane ~= lane then
 		EndChase(bot, run, "leave", "mode", now, nil)
 		return false
@@ -531,6 +558,7 @@ local function KeepChase(bot, run, lane, now)
 	if alive and seen then
 		r = ChaseRead(bot, target, now)
 		s.others, s.covered, s.toKill, s.toDie, s.dist = r.others, r.covered, r.toKill, r.toDie, r.dist
+		s.towerHit = r.towerHit
 	end
 	local keep, why = Rules.ChaseKeep(s)
 	if not keep then
@@ -605,6 +633,7 @@ function PushDive.ChaseThink(bot, lane)
 			then
 				local r = ChaseRead(bot, enemy, now)
 				local go, why = Rules.ChaseStart({
+					towerHit = r.towerHit,
 					hp = Fu.GetHP(bot),
 					targetHp = Fu.GetHP(enemy),
 					others = r.others,
@@ -629,6 +658,7 @@ function PushDive.ChaseThink(bot, lane)
 			lane = lane,
 			startedAt = now,
 			readAt = now + CHASE_READ_EVERY,
+			deaths = Deaths(bot),
 		}
 		bot._pushChase = newRun
 		if not Fu.IsMeepoClone(bot) then
