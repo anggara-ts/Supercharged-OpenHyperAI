@@ -1107,9 +1107,9 @@ T.test("glyph leave: a pathed walk that leads back toward the tower is dropped (
 	T.eq(why, "deep", "deeper than the straight line goes")
 	-- Had the re-pick at 784 started a new track (its line's closest point 784), 748 would still pass.
 	T.eq(R.GlyphPathFell({ chordMin = 784 }, 748), nil, "why the run keeps its first track")
-	-- Magnus on the same walk: up from 562 to 754, then back to 658 (the line's closest point is not logged: 552 here).
+	-- Made-up numbers: a path that took the bot out from 562 to 754, then back toward the tower.
 	at, why = replayPath(R, 552, { 562, 600, 700, 754, 730, 700, 658 })
-	T.eq(at, 6, "Magnus: dropped at 700, 54 under the peak")
+	T.eq(at, 6, "dropped at 700, 54 under the peak")
 	T.eq(why, "turn", "rose, then fell back")
 	-- A lane line that dips on purpose (the closest point 500 of 815) and then rises is a good walk.
 	T.eq(replayPath(R, 500, { 815, 760, 650, 520, 505, 560, 700, 900 }), nil, "the chord's own dip: kept")

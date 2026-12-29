@@ -331,3 +331,56 @@ T.test("deflect walk smoke: a walk that stands still ends on its third stalled s
 	Usage.WalkAfterDeflect()
 	T.eq(countPrinted("tower-deflect-walk-end why=stalled"), 2, "the re-armed walk ends on its first stall")
 end)
+
+-- The Glyph walk-out (Usage.LeaveGlyphedTower) on the same stub lane: the Radiant tower at -2000,3000 is Glyphed, the
+-- Dire bot stands inside its reach 700 on the Dire side, and no straight walk is passable, so the walk-out can only go
+-- to the lane point by the engine's path (pick=lane-path). #297 item 30, game 322: that path led Invoker back toward
+-- the tower (815 -> 658) and the walk-out kept it.
+T.test("glyph walk-out smoke: a pathed walk that leads back toward the tower is dropped (#297 item 30)", function()
+	local bot, Usage, tower, orders = walkSetup(-1400, 3000)
+	local glyphOn = true
+	function tower:HasModifier(name)
+		return glyphOn and name == "modifier_fountain_glyph"
+	end
+	function bot:GetNearbyTowers(_, enemy)
+		return enemy and { tower } or {}
+	end
+	IsLocationPassable = function()
+		return false
+	end
+	local t0 = T.stub.time
+	-- 600 from the tower: the walk-out starts.
+	Usage.LeaveGlyphedTower()
+	T.ok(bot._glyphLeaveHold ~= nil, "a walk-out holds")
+	T.eq(countPrinted("glyph-leave why=zone"), 1, "the zone leave line")
+	-- 570: a dip of 30. The re-pick has no clear walk: the lane point by the engine's path.
+	T.stub.time = t0 + 0.1
+	bot._loc = Vector(-1430, 3000, 0)
+	Usage.LeaveGlyphedTower()
+	T.eq(countPrinted("glyph-leave-repath why=dip"), 1, "the dip's re-pick")
+	T.eq(countPrinted("pick=lane-path"), 1, "it takes the pathed lane walk")
+	T.eq(orders[#orders].kind, "path", "moved by the engine's path")
+	-- 500: the path brought the bot 70 closer, deeper than its straight line goes (570). Dropped at once (no 1 s wait).
+	T.stub.time = t0 + 0.2
+	bot._loc = Vector(-1500, 3000, 0)
+	Usage.LeaveGlyphedTower()
+	T.eq(countPrinted("glyph-leave-repath why=path-fell"), 1, "one path-fell line")
+	T.eq(countPrinted("fell=deep"), 1, "it fell deeper than the line")
+	T.eq(countPrinted("pick=unpathed-away"), 1, "a straight goal away from the tower")
+	local last = orders[#orders]
+	T.eq(last.kind, "direct", "moved straight, no path")
+	T.ok(math.abs(last.y - 3000) < 1 and last.x > -1100, "straight away from the tower, to the east")
+	T.ok(bot._glyphLeaveHold.noPath == true, "no path for the rest of the hold")
+	-- 480: still falling. A new goal, still straight, and no second line.
+	T.stub.time = t0 + 0.3
+	bot._loc = Vector(-1520, 3000, 0)
+	Usage.LeaveGlyphedTower()
+	T.eq(orders[#orders].kind, "direct", "still no path")
+	T.eq(countPrinted("why=path-fell"), 1, "still one path-fell line")
+	-- The Glyph ends: the end line names the dropped path.
+	glyphOn = false
+	T.stub.time = t0 + 8
+	bot._loc = Vector(-900, 3000, 0)
+	Usage.LeaveGlyphedTower()
+	T.eq(countPrinted("pathFell=deep"), 1, "glyph-leave-end says pathFell=")
+end)

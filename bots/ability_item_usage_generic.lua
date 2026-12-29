@@ -14406,7 +14406,9 @@ end
 -- that is not nearer the enemy fountain (GlyphFountainOk) and whose straight walk is passable (no height level: the
 -- level check already failed in GlyphLeave.ClearGoal); else the first such goal at all, moved directly anyway (a
 -- blocked straight walk stands still, it does not walk back in). Sets goalPick "unpathed-<kind>". nil: every ring goal
--- ends nearer the enemy fountain (the caller holds the spot, as before). Asked at most once per repath (1 s).
+-- ends nearer the enemy fountain (the caller holds the spot, as before). Asked only in such a hold, from ExitDirect:
+-- at the drop, at a repath (at most once per second) and on each think a latched hold falls again
+-- (GlyphHoldRefreshDirect re-aims it): up to 5 goals with a passable check every 50 along the walk.
 function GlyphLeave.UnpathedGoal(tower, radius)
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
