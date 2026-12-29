@@ -171,11 +171,22 @@ local function behindTower(ourT1, fountain)
 	return Fu.GetXUnitsTowardsLocation2(ourT1:GetLocation(), fountain, TOWER_BACK)
 end
 
--- The spot back along the bot's lane, or nil and why ("tower": past our T1, "line": no lane answer / off the lane).
-local function laneSpot(bot, threat, ourT1, fountain)
-	local ok, lane = pcall(function()
+-- The bot's lane: the laning mode's own (X.Think's lane), else the engine's assigned lane. Io's engine lane is not the
+-- one she lanes in (games 306-318, Radiant pos 5 in the bottom lane: every `burst-back` of hers aimed `line` with
+-- laneDist=5800-7150, the distance from the mid lane path, and her `lh-prep ... front=` read 7600 at the median against
+-- 400-700 for every other laner), so her stand-off spot fell back to the straight line into our jungle (live game 177).
+local function laneOf(bot)
+	if bot._burstLane ~= nil then
+		return true, bot._burstLane
+	end
+	return pcall(function()
 		return bot:GetAssignedLane()
 	end)
+end
+
+-- The spot back along the bot's lane, or nil and why ("tower": past our T1, "line": no lane answer / off the lane).
+local function laneSpot(bot, threat, ourT1, fountain)
+	local ok, lane = laneOf(bot)
 	if not ok or (lane ~= LANE_TOP and lane ~= LANE_MID and lane ~= LANE_BOT) then
 		return nil, "line"
 	end
@@ -252,19 +263,22 @@ local function laneDistOf(bot, spot)
 	if spot == nil then
 		return -1
 	end
-	local ok, along = pcall(function()
-		return GetAmountAlongLane(bot:GetAssignedLane(), spot)
-	end)
+	local okLane, lane = laneOf(bot)
+	if not okLane or lane == nil then
+		return -1
+	end
+	local ok, along = pcall(GetAmountAlongLane, lane, spot)
 	if ok and along ~= nil and along.distance ~= nil then
 		return math.floor(along.distance)
 	end
 	return -1
 end
 
--- ourT1: our tower of the bot's lane (may be nil or dead). Returns true when a step out runs (the laning Think gives no
--- other order this think).
-function X.Think(bot, ourT1)
+-- ourT1: our tower of the bot's lane (may be nil or dead); lane: the laning mode's lane (nil: the engine's assigned one).
+-- Returns true when a step out runs (the laning Think gives no other order this think).
+function X.Think(bot, ourT1, lane)
 	local now = DotaTime()
+	bot._burstLane = lane
 	local state = bot._burstBack
 	if now > LANE_END and state == nil then
 		return false
