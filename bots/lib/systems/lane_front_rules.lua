@@ -54,6 +54,17 @@ function Rules.Pinned(front, creeps, fountain)
 	return best, gap
 end
 
+-- The waves met by the bot (maintainer, 2026-12-29, on #448): a pin also needs at least this many enemy lane creeps
+-- near the bot. A laner walking out from base with a fresh wave, while the real front fights more than PIN_DIST up the
+-- lane, has our creeps near it, all far from the engine's front and on the lane path, but no enemy creep: that is a
+-- real front, not a pin. In game 321 the waves met on our side, so the pin there had enemy creeps near the bot.
+Rules.MIN_ENEMY = 1
+
+-- enemyCount: their live lane creeps near the bot.
+function Rules.WavesMet(enemyCount)
+	return (enemyCount or 0) >= Rules.MIN_ENEMY
+end
+
 -- laneDist: the front-most creep's distance from the lane path (GetAmountAlongLane(...).distance; nil: no answer).
 function Rules.OnLane(laneDist)
 	return laneDist ~= nil and laneDist <= Rules.ON_LANE

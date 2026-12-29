@@ -1,5 +1,6 @@
 -- Laning: our lane front for the front rules (#448, Q48): the engine's GetLaneFrontLocation(our team, lane, 0), or the
--- front-most of our lane creeps near the bot when the engine's front is pinned far from all of them (game 321; the rules
+-- front-most of our lane creeps near the bot when the engine's front is pinned far from all of them and the waves met by
+-- the bot (an enemy lane creep near it; game 321; the rules
 -- and the evidence are in lane_front_rules.lua, tests/test_lane_front_rules.lua). Read by lh-prep (its `behind` drop
 -- and front=, lane_lh_prep.lua), the laning wait spot (mode_laning_generic.lua and the override laning's, Io and the
 -- other override heroes) and the wait-still front= / front0=
@@ -13,8 +14,8 @@
 -- [SHy-LANE] t= <hero> front-pinned act=start|hold|end lane= engine=x,y creep=x,y gap= botDist= creeps= enemy= laneDist=
 --   secs=   start once per pin (a gap of 6 s with no front read starts a new one), hold every 15 s while it holds, end
 --   once; gap: the engine's front to the nearest of our creeps, botDist: the bot to the creep front, creeps: our lane
---   creeps near the bot, enemy: their lane creeps near the bot (0: our creeps near the bot met no wave, e.g. a fresh wave
---   walking out behind a real front far up the lane, an open question on #448), laneDist: the creep front's distance
+--   creeps near the bot, enemy: their live lane creeps near the bot (a pin needs 1 or more: maintainer, 2026-12-29; -1
+--   on an end line where they were not counted), laneDist: the creep front's distance
 --   from the lane path, secs: since the pin started
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_front_rules")
@@ -26,7 +27,7 @@ local function shortName(bot)
 	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
 end
 
-local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enemyCreeps, laneDist, now)
+local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enemyCount, laneDist, now)
 	pcall(
 		print,
 		string.format(
@@ -42,7 +43,7 @@ local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enem
 			gap ~= nil and math.floor(gap) or -1,
 			creepLoc ~= nil and math.floor(GetUnitToLocationDistance(bot, creepLoc)) or -1,
 			creeps or 0,
-			enemyCreeps ~= nil and #enemyCreeps or -1,
+			enemyCount or -1,
 			laneDist ~= nil and math.floor(laneDist) or -1,
 			state ~= nil and now - state.since or 0
 		)
@@ -50,9 +51,20 @@ local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enem
 end
 
 -- The answer for this frame: { at, lane, loc, pinned, amount (the creep front's amount along the lane, when pinned) }.
+-- Their live lane creeps in the list (read only for a pin candidate).
+local function countAlive(list)
+	local n = 0
+	for _, creep in pairs(list or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() then
+			n = n + 1
+		end
+	end
+	return n
+end
+
 local function compute(bot, lane, creeps, enemyCreeps, now)
 	local engine = GetLaneFrontLocation(GetTeam(), lane, 0)
-	local pinnedAt, gap, laneDist, amount, count = nil, nil, nil, nil, 0
+	local pinnedAt, gap, laneDist, amount, count, enemyCount = nil, nil, nil, nil, 0, nil
 	if not Rules.Near(GetUnitToLocationDistance(bot, engine)) then
 		local units, points = {}, {}
 		for _, creep in pairs(creeps) do
@@ -70,7 +82,11 @@ local function compute(bot, lane, creeps, enemyCreeps, now)
 			local ok, along = pcall(GetAmountAlongLane, lane, units[index])
 			laneDist = ok and along ~= nil and along.distance or nil
 			if Rules.OnLane(laneDist) then
-				pinnedAt, amount = units[index], along.amount
+				-- And the waves met here (maintainer, 2026-12-29): no enemy creep near is a fresh wave walking out.
+				enemyCount = countAlive(enemyCreeps)
+				if Rules.WavesMet(enemyCount) then
+					pinnedAt, amount = units[index], along.amount
+				end
 			end
 		end
 	end
@@ -78,16 +94,16 @@ local function compute(bot, lane, creeps, enemyCreeps, now)
 	local act, state = Rules.Track(old, pinnedAt ~= nil, now)
 	bot._laneFrontPin = state
 	if act == "end" then
-		logPin(bot, act, old, lane, engine, nil, gap, count, enemyCreeps, nil, now)
+		logPin(bot, act, old, lane, engine, nil, gap, count, enemyCount, nil, now)
 	elseif act ~= nil then
-		logPin(bot, act, state, lane, engine, pinnedAt, gap, count, enemyCreeps, laneDist, now)
+		logPin(bot, act, state, lane, engine, pinnedAt, gap, count, enemyCount, laneDist, now)
 	end
 	return { at = now, lane = lane, loc = pinnedAt or engine, pinned = pinnedAt ~= nil, amount = amount }
 end
 
 -- Our lane front and whether it is the pinned fallback. creeps: our lane creeps near the bot (the laning mode's
 -- allyLaneCreeps); nil: this frame's answer if there is one, else the engine's front as it is (no scan). enemyCreeps:
--- theirs near the bot, counted on the front-pinned line only.
+-- theirs near the bot (a pin needs one of them alive; nil: none).
 function X.Get(bot, lane, creeps, enemyCreeps)
 	local now = GameTime()
 	local cached = bot._laneFront

@@ -49,6 +49,17 @@ T.test(
 )
 
 T.test(
+	"lane front: a pin needs the waves met by the bot, an enemy lane creep near it (maintainer, 2026-12-29)",
+	function()
+		local R = rules()
+		T.eq(R.MIN_ENEMY, 1)
+		T.eq(R.WavesMet(1), true, "game 321: the waves met on our side")
+		T.eq(R.WavesMet(0), false, "a fresh wave walking out behind a real front far up the lane")
+		T.eq(R.WavesMet(nil), false)
+	end
+)
+
+T.test(
 	"lane front: the wait spot takes the enemy front only when it is nearer our fountain than our creep front",
 	function()
 		local R = rules()
@@ -80,7 +91,8 @@ end)
 
 -- API side against the stub: the bottom lane runs along y = -3000 from x = -6000 (amount 0) to 6000 (amount 1), and the
 -- stub's engine front is its middle, 0,-3000.
-local function setup(creepAt)
+-- noEnemy: no enemy lane creep by ours (a fresh wave walking out).
+local function setup(creepAt, noEnemy)
 	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper", time = 400 })
 	local Front = require(GetScriptDirectory() .. "/lib/systems/lane_front")
 	bot._loc = T.stub.Vector(creepAt.x - 200, creepAt.y, 0)
@@ -92,7 +104,15 @@ local function setup(creepAt)
 		team = TEAM_RADIANT,
 		loc = T.stub.Vector(creepAt.x, creepAt.y, 0),
 	})
-	return bot, Front, { creep }
+	local enemies = {}
+	if not noEnemy then
+		enemies[1] = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee",
+			team = TEAM_DIRE,
+			loc = T.stub.Vector(creepAt.x + 100, creepAt.y, 0),
+		})
+	end
+	return bot, Front, { creep }, enemies
 end
 
 local function printed(word)
@@ -107,11 +127,12 @@ end
 T.test(
 	"lane front: a pinned engine front gives way to our front creep, once per frame, with a front-pinned line",
 	function()
-		local bot, Front, creeps = setup({ x = 5000, y = -3000 })
-		local loc, pinned = Front.Get(bot, LANE_BOT, creeps)
+		local bot, Front, creeps, enemies = setup({ x = 5000, y = -3000 })
+		local loc, pinned = Front.Get(bot, LANE_BOT, creeps, enemies)
 		T.eq(pinned, true)
 		T.near(loc.x, 5000, 0.01)
 		T.ok(printed("front-pinned act=start") ~= nil, "the start line")
+		T.ok(string.find(printed("front-pinned act=start"), "enemy=1", 1, true) ~= nil, "enemy=1")
 		-- The same frame: the cached answer, also for a caller without the creep list (the wait-still line).
 		local again, pinnedAgain = Front.Get(bot, LANE_BOT)
 		T.eq(pinnedAgain, true)
@@ -139,6 +160,13 @@ T.test("lane front: near the engine's front, or with another lane's creeps, the 
 	bot, Front, creeps = setup({ x = 5000, y = -1000 })
 	T.eq(select(2, Front.Get(bot, LANE_BOT, creeps)), false)
 	T.eq(printed("front-pinned"), nil)
+	-- No enemy creep near ours (a fresh wave walking out behind a real front far up the lane): not a pin.
+	local enemies
+	bot, Front, creeps, enemies = setup({ x = 5000, y = -3000 }, true)
+	T.eq(select(2, Front.Get(bot, LANE_BOT, creeps, enemies)), false)
+	T.eq(printed("front-pinned"), nil)
+	bot, Front, creeps = setup({ x = 5000, y = -3000 })
+	T.eq(select(2, Front.Get(bot, LANE_BOT, creeps, nil)), false, "no enemy list: not a pin")
 	-- No creep list: the engine's front, no look.
 	bot, Front = setup({ x = 5000, y = -3000 })
 	T.eq(select(2, Front.Get(bot, LANE_BOT, nil)), false)
