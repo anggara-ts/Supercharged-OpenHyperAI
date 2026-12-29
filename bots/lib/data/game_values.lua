@@ -3106,8 +3106,8 @@ function GameValues.ItemCastRange(itemName, level)
 	return atLevel(GameValues.ItemRange[itemName], level)
 end
 
--- AbilityValue[name][key]: scripts/npc/npc_abilities.txt and heroes/*.txt AbilityValues of the abilities in the
--- tool's MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield; #629: sniper_shrapnel).
+-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's
+-- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).
 GameValues.AbilityValue = {
 	miniboss_unyielding_shield = {
 		absorb_bonus_per_interval = 50,
