@@ -920,6 +920,10 @@ local function RoshanPower(human, tickBot, via, tier, quiet, goers)
 			if not joins and orderRuns and pit ~= nil and ally:GetActiveMode() == BOT_MODE_ROSHAN then
 				joins = GetUnitToLocationDistance(ally, pit) <= ROSH_TAKE_RANGE
 			end
+			-- A bot on a short errand still counts as coming (round 9, maintainer 2026-12-28).
+			if not joins then
+				joins = Rules.IsErrand(BUSY_MODE_NAMES[ally:GetActiveMode()])
+			end
 		end
 		if joins and Orders.IsHumanUnit(ally) then
 			joins = RoshanRules.HumanCounts(

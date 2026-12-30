@@ -949,7 +949,7 @@ T.test("human orders: the Roshan power read counts only the bots that go (game 8
 	human.IsBot = function()
 		return false
 	end
-	-- Bots 3 and 4 are busy far away and do not answer a single ping.
+	-- Bots 3 and 4 push far away and do not answer a single ping.
 	for slot = 3, 4 do
 		GetTeamMember(slot)._loc = Vector(6000, -6000, 0)
 		GetTeamMember(slot).GetActiveMode = function()
@@ -959,6 +959,10 @@ T.test("human orders: the Roshan power read counts only the bots that go (game 8
 			return 0.9
 		end
 	end
+	-- Bot 4 takes a rune instead: a short errand still counts as coming (round 9, maintainer 2026-12-28).
+	GetTeamMember(4).GetActiveMode = function()
+		return BOT_MODE_RUNE
+	end
 	Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
 	local line = ""
 	for _, printed in ipairs(T.stub.printed) do
@@ -967,7 +971,8 @@ T.test("human orders: the Roshan power read counts only the bots that go (game 8
 		end
 	end
 	T.ok(line ~= "", "[SHy-ROSH] human-order-power printed")
-	T.ok(string.find(line, " n=3 ", 1, true) ~= nil, "bots 1 and 2 and the human, not the busy two: " .. line)
+	T.ok(string.find(line, " n=4 ", 1, true) ~= nil, "bots 1, 2, the rune bot and the human, not the pusher: " .. line)
+	T.ok(string.find(line, ":rune", 1, true) ~= nil, "errand= names the rune bot: " .. line)
 	T.ok(string.find(line, " group=goers ", 1, true) ~= nil, "group=goers: " .. line)
 end)
 
