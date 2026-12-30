@@ -280,6 +280,12 @@ T.test("duel Q35: game 335 t=585 primal_beast, one leave and one line across a t
 	T.eq(verdict, "leave", "the gap read keeps it")
 	T.ok(target == theirs[2], "on Magnus")
 	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "the support's held leave is still there")
+	-- t=586.0: hit by Magnus alone: the 1-v-1 read (game 335 t=586 duel-leave why=lane-dying on Magnus) keeps the
+	-- support's held leave instead of writing a plain one.
+	hit = true
+	at(586, 360, 3.7, { 2 })
+	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "the 1-v-1 read kept the support's leave")
+	T.near(bot._duelHeld.since, 585, 1e-6, "the same leave")
 	-- t=586.2: hit again by Magnus and the third hero on a leave read: the same leave, no second line (game 335 printed
 	-- one here, sinceLast=1.3).
 	hit = true
