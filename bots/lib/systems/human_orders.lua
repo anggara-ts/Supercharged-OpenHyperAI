@@ -868,12 +868,30 @@ end
 -- wherever they are (a forced order brings them all), a human when he made the order or stands at the pit. Their
 -- damage: Fu.HasEnoughDPSForRoshan; their tanking: RoshanRules.GroupFit with the inputs mode_roshan_generic.lua's
 -- GroupFitAt gives it (Roshan's last seen damage on a hero, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS; his
--- HP 6000 + 130 per minute, times his ratio seen now or within 10 s). Not checked while a Roshan order runs or Roshan
--- is being hit. Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per Roshan order (not when `quiet`: the bots' own
+-- HP 6000 + 130 per minute, times his ratio seen now or within 10 s). Not checked while Roshan is being hit (and, for
+-- the bots' own question, while a Roshan order runs). Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per
+-- Roshan order (not when `quiet`: the bots' own
 -- Roshan question reads it before asking, Orders.RoshanPower); its errand= names the bots counted while on a short
 -- errand (Rules.IsErrand, #306 round 9). Returns true / false / nil (Rules.RoshanPower), its why
 -- and the numbers { dps =, need =, tank =, half =, n = }.
-local function RoshanPower(human, tickBot, via, tier, quiet)
+-- `goers` (an order's check; nil: the whole team, the bots' own question): the player IDs of the bots that go, its
+-- responders and queued bots (live game 86ce16f, 25:54: the check counted all five, the ping went with two of them,
+-- and the pit's fit dropped the take 9 s later, tank-short n=2). While a Roshan order runs (a second ping) the take's
+-- real group counts too: the running order's bots and the bots in the Roshan mode within ROSH_TAKE_RANGE of the pit
+-- (the group the timeout carry reads, maintainer 2026-12-29). Only a take that hits Roshan already is not checked here
+-- (a fighting group is hurt by him; the pit's own fit decides). group= on the log line: goers | take | team.
+local ROSH_TAKE_RANGE = 2500
+-- The goers of an order (Orders.Start): the responders and the queued bots, as a set of player IDs.
+local function GoerSet(obey, queue)
+	local set = {}
+	for _, list in ipairs({ obey or {}, queue or {} }) do
+		for _, id in ipairs(list) do
+			set[id] = true
+		end
+	end
+	return set
+end
+local function RoshanPower(human, tickBot, via, tier, quiet, goers)
 	local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 	local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 	local states = Fu.Utils.GameStates or {}
@@ -884,6 +902,9 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 	-- errand: the bots counted while on a short errand (Rules.IsErrand: rune, ward, item, shop), "<hero>:<mode>".
 	local errands = {}
 	local groupDps, spellDps = 0, 0
+	-- A Roshan order runs already (the human pings again while the team walks or hits him).
+	local current = state.order
+	local orderRuns = current ~= nil and current.kind == "rosh"
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
 		local ally = GetTeamMember(slot)
 		local joins = ally ~= nil and ally:IsAlive() and ally:IsHero() and not ally:IsIllusion()
@@ -892,6 +913,13 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 		end
 		if joins and ancientHeld and GetUnitToUnitDistance(ally, ancient) < 2500 then
 			joins = false
+		end
+		if joins and goers ~= nil and not Orders.IsHumanUnit(ally) and not goers[ally:GetPlayerID()] then
+			local entry = orderRuns and current.bots[ally:GetPlayerID()] or nil
+			joins = entry ~= nil and (entry.state == "obey" or entry.state == "queue")
+			if not joins and orderRuns and pit ~= nil and ally:GetActiveMode() == BOT_MODE_ROSHAN then
+				joins = GetUnitToLocationDistance(ally, pit) <= ROSH_TAKE_RANGE
+			end
 		end
 		if joins and Orders.IsHumanUnit(ally) then
 			joins = RoshanRules.HumanCounts(
@@ -939,14 +967,12 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 		roshMax = roshMax,
 	})
 	numbers = numbers or {}
-	-- A Roshan order runs already (the human pings again while the team walks or hits him): it passed this check when
-	-- it started, and the pit's own fit decides from there.
-	local current = state.order
-	local orderRuns = current ~= nil and current.kind == "rosh"
+	-- Not checked while Roshan is being hit; the bots' own question (no goers) also not while a Roshan order runs.
+	local beingHit = ratio ~= nil and ratio < Rules.RUNNING_ROSHAN_HP
 	local ok, why = Rules.RoshanPower({
 		-- Nobody can join is a real answer (too weak); joiners whose damage reads 0 are not (the API gave nothing).
 		known = #members == 0 or groupDps > 0,
-		running = orderRuns or (ratio ~= nil and ratio < Rules.RUNNING_ROSHAN_HP),
+		running = beingHit or (goers == nil and orderRuns),
 		dpsOk = dpsOk,
 		fitOk = fitOk,
 	})
@@ -958,7 +984,7 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f tank=%.0f half=%.0f avg=%.2f n=%d order=%s fit=%s roshHp=%s members=%s errand=%s",
+			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f tank=%.0f half=%.0f avg=%.2f n=%d order=%s group=%s fit=%s roshHp=%s members=%s errand=%s",
 			DotaTime(),
 			Short(tickBot),
 			ok == nil and "skip" or (ok and "yes" or "no"),
@@ -972,6 +998,7 @@ local function RoshanPower(human, tickBot, via, tier, quiet)
 			numbers.avg or 0,
 			#members,
 			orderRuns and "rosh" or "-",
+			goers == nil and "team" or (orderRuns and "take" or "goers"),
 			tostring(fitWhy),
 			ratio ~= nil and string.format("%.2f", ratio) or "-",
 			#names > 0 and table.concat(names, ",") or "-",
@@ -1006,7 +1033,9 @@ end
 -- runs or one of ours hits the Tormentor. Logs `[SHy-TORMENTOR] t= <hero> human-order-power ok=` once per Tormentor
 -- order (not when `quiet`: Orders.TormentorPower). Returns true / false / nil, its why and { damage =, need =, n =,
 -- cores = }.
-local function TormentorPower(human, tickBot, loc, via, tier, quiet)
+-- `recheck` (Orders.RecheckPower): the running order's own bot is back after low HP, so the running order does not
+-- skip the read (only a take that hits the Tormentor does).
+local function TormentorPower(human, tickBot, loc, via, tier, quiet, recheck)
 	local ancient = GetAncient(GetTeam())
 	local ancientHeld = ancient ~= nil and Fu.Utils.CountEnemyHeroesNear(ancient:GetLocation(), 2500) >= 1
 	local n, cores, damage, firstTake, hitting = 0, 0, 0, true, false
@@ -1051,7 +1080,7 @@ local function TormentorPower(human, tickBot, loc, via, tier, quiet)
 	local ok, why = Rules.TormentorPower({
 		-- No core comes is a real answer (too weak); cores whose damage reads 0 are not (the API gave nothing).
 		known = cores == 0 or damage > 0,
-		running = orderRuns or hitting,
+		running = (orderRuns and not recheck) or hitting,
 		damage = damage,
 		n = n,
 		cores = cores,
@@ -1089,6 +1118,33 @@ end
 -- to call before it asks. human: a living human of the team (he counts as a joiner); loc: the Tormentor's spot.
 function Orders.TormentorPower(human, tickBot, loc)
 	return TormentorPower(human, tickBot, loc, "invite", "ask", true)
+end
+
+-- The power read again for a running order whose bot is back after low HP or a retreat, as for a new order (#576 item:
+-- live game 86ce16f, 33:24, the bots walked back toward the Tormentor from the fountain; human_orders.lua KeepTormentor
+-- in #576 calls it, nil-guarded). Logs the usual human-order-power line with via=rejoin. A Tormentor order only; any
+-- other kind: nil (not checked). Returns true / false / nil and its why.
+function Orders.RecheckPower(order, tickBot)
+	if order == nil or order.kind ~= "tormentor" then
+		return nil, "kind"
+	end
+	return TormentorPower(order.from, tickBot, order.loc, "rejoin", order.tier, false, true)
+end
+
+-- A Roshan take dropped (mode_roshan_generic.lua: too weak at the gather, a failed commit fit): the team's "Going
+-- Roshan" lines not said yet are dropped, so the human does not read "Too weak" and "Going Roshan" together (live game
+-- 86ce16f, 26:03: a second ping queued "Going Roshan" in the tick the take dropped, and both were said). Logs
+-- [SHy-PING] - drop id= reply=going-roshan why=<why> per line.
+function Orders.DropGoingRoshan(why)
+	local kept = {}
+	for _, reply in ipairs(state.replies) do
+		if reply.key == "going-roshan" then
+			Log("- drop id=%d reply=going-roshan why=%s", reply.orderId or 0, tostring(why))
+		else
+			kept[#kept + 1] = reply
+		end
+	end
+	state.replies = kept
 end
 
 -- Starts an order. `found`: what Orders.ReadSpot found (target, buildings, camp), or the chat command's target.
@@ -1148,9 +1204,10 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	local obey, queue, ignore, decisions =
 		Rules.PickResponders(kind, cands, need, { lane = lane, now = DotaTime(), tier = tier })
 	facts.available = Rules.Available(decisions)
-	-- Every Roshan order (asked or forced, the invite's yes too) is checked against the living team's power (#306).
-	if kind == "rosh" and facts.roshanAlive ~= false and facts.available > 0 then
-		local okPower, power = pcall(RoshanPower, human, tickBot, via, tier)
+	-- Every Roshan order (asked or forced, the invite's yes too) is checked against the power of the bots that go
+	-- (#306): a ping no bot goes for stays a nobody-free refusal with its busy line.
+	if kind == "rosh" and facts.roshanAlive ~= false and facts.available > 0 and #obey + #queue > 0 then
+		local okPower, power = pcall(RoshanPower, human, tickBot, via, tier, false, GoerSet(obey, queue))
 		if okPower then
 			facts.roshPower = power
 		else

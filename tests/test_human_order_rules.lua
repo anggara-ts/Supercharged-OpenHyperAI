@@ -847,26 +847,128 @@ T.test("human orders: Orders.Start refuses a forced Roshan order the living team
 		end
 	end
 	T.eq(power, 1, "[SHy-ROSH] human-order-power ok=no, once")
-	-- A Roshan order that runs already (the team walks or hits him, hurt): a new ping on it is not refused as too weak.
-	Orders.state.order = {
-		id = 41,
-		kind = "rosh",
-		tier = "force-near",
-		loc = Vector(-2984, 2349, 0),
-		bots = {},
-		acked = {},
-		untilAt = 99999,
-		startedAt = 1500,
-	}
+	local function printed(text)
+		local count = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, text, 1, true) then
+				count = count + 1
+			end
+		end
+		return count
+	end
+	-- A Roshan order that runs already, the team on its way (live game 86ce16f, 26:03): a new ping checks the take's
+	-- real group instead of skipping (`ok=skip why=take-running` said "Going Roshan" for a take that was failing).
+	local function running()
+		Orders.state.order = {
+			id = 41,
+			kind = "rosh",
+			tier = "force-near",
+			loc = Vector(-2984, 2349, 0),
+			bots = {},
+			acked = {},
+			untilAt = 99999,
+			startedAt = 1500,
+		}
+	end
+	running()
 	_, verdict, why = Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
-	T.ok(why ~= "too-weak-roshan", "a running take: not refused as too weak")
-	local skipped = 0
+	T.eq(why, "too-weak-roshan", "the take's group is too weak: refused at the ping")
+	T.eq(printed("human-order-power ok=no why=dps via=ping tier=ask"), 1, "checked, not skipped")
+	T.eq(printed(" order=rosh group=take "), 1, "the running take's group")
+	-- Roshan is being hit already: the pit's own fit decides, the ping is not checked.
+	running()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.Utils.GameStates.roshHandle = T.stub.newUnit({
+		name = "npc_dota_roshan",
+		team = TEAM_NEUTRAL,
+		loc = Vector(-2984, 2349, 0),
+		hero = false,
+		maxHp = 10000,
+		hp = 6000,
+	})
+	T.stub.time = 1510
+	_, verdict, why = Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
+	T.ok(why ~= "too-weak-roshan", "a take that hits him: not refused as too weak")
+	T.eq(printed("human-order-power ok=skip why=take-running via=ping"), 1, "[SHy-ROSH] ok=skip why=take-running")
+end)
+
+-- Live game 86ce16f, 26:03: a second Roshan ping queued "Going Roshan" in the tick the pit's fit dropped the take, and
+-- the human read "Too weak for Roshan" and "Going Roshan" together.
+T.test("human orders: a dropped Roshan take drops the unsaid Going Roshan lines (game 86ce16f)", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 1563 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	Orders.state.replies = {
+		{ key = "going-roshan", orderId = 23, kind = "rosh", speakerId = 1, at = 1563 },
+		{ key = "busy-push", orderId = 24, kind = "push", speakerId = 2, at = 1563 },
+	}
+	Orders.DropGoingRoshan("take-dropped")
+	T.eq(#Orders.state.replies, 1, "one line left")
+	T.eq(Orders.state.replies[1].key, "busy-push", "another order's line stays")
+	local dropped = 0
 	for _, line in ipairs(T.stub.printed) do
-		if string.find(line, "human-order-power ok=skip why=take-running via=ping", 1, true) then
-			skipped = skipped + 1
+		if string.find(line, "- drop id=23 reply=going-roshan why=take-dropped", 1, true) then
+			dropped = dropped + 1
 		end
 	end
-	T.eq(skipped, 1, "[SHy-ROSH] human-order-power ok=skip why=take-running")
+	T.eq(dropped, 1, "[SHy-PING] - drop id=23 reply=going-roshan why=take-dropped")
+	-- The three drops of the Roshan mode call it (once per drop key).
+	local mode = T.read("bots/mode_roshan_generic.lua")
+	local _, calls = string.gsub(mode, 'pcall%(HumanOrders%.DropGoingRoshan, "take%-dropped"%)', "")
+	T.eq(calls, 3, "nobody-acked, weak-group and commit-fit")
+end)
+
+-- #576's KeepTormentor asks again when a bot is back after low HP (live game 86ce16f, 33:24): the running order does
+-- not skip that read.
+T.test("human orders: Orders.RecheckPower reads a running Tormentor order again (game 86ce16f)", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 2004 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	T.eq(Orders.RecheckPower({ kind = "rosh" }, GetTeamMember(1)), nil, "only a Tormentor order")
+	local order = { id = 36, kind = "tormentor", tier = "ask", from = human, loc = Vector(7090, -7220, 0), bots = {} }
+	Orders.state.order = order
+	local ok, why = Orders.RecheckPower(order, GetTeamMember(1))
+	T.ok(ok ~= nil, "checked although the order runs: " .. tostring(why))
+	local line = 0
+	for _, printed in ipairs(T.stub.printed) do
+		if string.find(printed, "human-order-power ok=", 1, true) and string.find(printed, "via=rejoin", 1, true) then
+			line = line + 1
+		end
+	end
+	T.eq(line, 1, "[SHy-TORMENTOR] human-order-power ... via=rejoin")
+end)
+
+-- Live game 86ce16f, 25:54: the ping's power read counted all five (n=5), two bots went, and the pit's fit dropped the
+-- take 9 s later (tank-short n=2). The read counts the bots that go and the human, not the whole team.
+T.test("human orders: the Roshan power read counts only the bots that go (game 86ce16f)", function()
+	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 1554 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	-- Bots 3 and 4 are busy far away and do not answer a single ping.
+	for slot = 3, 4 do
+		GetTeamMember(slot)._loc = Vector(6000, -6000, 0)
+		GetTeamMember(slot).GetActiveMode = function()
+			return BOT_MODE_PUSH_TOWER_BOT
+		end
+		GetTeamMember(slot).GetActiveModeDesire = function()
+			return 0.9
+		end
+	end
+	Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
+	local line = ""
+	for _, printed in ipairs(T.stub.printed) do
+		if string.find(printed, "human-order-power", 1, true) then
+			line = printed
+		end
+	end
+	T.ok(line ~= "", "[SHy-ROSH] human-order-power printed")
+	T.ok(string.find(line, " n=3 ", 1, true) ~= nil, "bots 1 and 2 and the human, not the busy two: " .. line)
+	T.ok(string.find(line, " group=goers ", 1, true) ~= nil, "group=goers: " .. line)
 end)
 
 -- #306 round 9 (maintainer, 2026-12-28: count a bot on a short errand as coming in the Roshan power read). Game 276

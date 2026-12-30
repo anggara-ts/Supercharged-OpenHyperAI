@@ -1684,6 +1684,8 @@ function Think()
 		if humanOrder and HumanOrders.RoshCalled(bot) and bot._roshTooWeakKey ~= noAckKey then
 			bot._roshTooWeakKey = noAckKey
 			pcall(HumanOrders.EndOrder, "too-weak")
+			-- Its "Going Roshan" lines not said yet go too (live game 86ce16f, 26:03).
+			pcall(HumanOrders.DropGoingRoshan, "take-dropped")
 			pcall(function()
 				bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
 			end)
@@ -1718,6 +1720,8 @@ function Think()
 		local weakKey = bot._roshGatherAt or now
 		if bot._roshDropKey ~= weakKey then
 			bot._roshDropKey = weakKey
+			-- The team's "Going Roshan" lines not said yet go with the take (live game 86ce16f, 26:03).
+			pcall(HumanOrders.DropGoingRoshan, "take-dropped")
 			RoshLog(
 				"drop why=weak-group coming=%d declined=%s",
 				#coming,
@@ -1810,6 +1814,9 @@ function Think()
 			if bot._roshDropKey ~= key then
 				bot._roshDropKey = key
 				RoshLog("drop why=%s atPit=%d grouped=%d/%d", dropWhy, atPit, grouped, required)
+				-- The team's "Going Roshan" lines not said yet go with the take (live game 86ce16f, 26:03: a second ping
+				-- queued it in the tick of this drop, and the human read "Too weak" and "Going Roshan" together).
+				pcall(HumanOrders.DropGoingRoshan, "take-dropped")
 				-- The bot that still has the human's order ends it and answers. The lowest player id
 				-- used to answer from across the map.
 				if humanOrder and HumanOrders.RoshCalled(bot) then
