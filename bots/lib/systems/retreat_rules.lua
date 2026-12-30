@@ -421,6 +421,22 @@ function RetreatRules.PreHitLeave(hp, hit, visible, allies, stronger)
 		and (visible or 0) >= (allies or 1) + RetreatRules.PRE_HIT_MORE
 end
 
+-- #317 diagnostic (game 096, 9:06-9:38): Zeus and Alchemist each stood alone in the top lane at full HP against Earth
+-- Spirit, Dawnbreaker and Lich and died (`before: mode=laning hp=1.00`). The pre-hit leave (PreHitLeave) is asked only
+-- for an attacking bot, and the healthy rule waits for a hero hit, so a laning bot at full HP is not walked out before
+-- it is hit. This names that case so a game shows how often it happens: in the laning mode before LANE_LONE_UNTIL, no
+-- ally near (allies counts the bot), not hit yet, and 3+ enemy heroes in sight or seen lately near it (pressure, the
+-- hard retreat's max of the two counts).
+RetreatRules.LANE_LONE_UNTIL = 600
+RetreatRules.LANE_LONE_ENEMIES = 3
+function RetreatRules.LaneLoneThree(laning, time, allies, pressure, hit)
+	return laning == true
+		and (time or math.huge) < RetreatRules.LANE_LONE_UNTIL
+		and (allies or 1) <= 1
+		and not hit
+		and (pressure or 0) >= RetreatRules.LANE_LONE_ENEMIES
+end
+
 -- Leave on the time to die (game 104 fix, PR #330 items 5 and 30): the healthy rule and the pre-hit rule both wait for
 -- two more enemy heroes than ours, and in game 104 the bot read toDie 0.8-2.2s by then (8 of 21 leave=true lines dead
 -- within 10s). An attacking bot at PRE_HIT_HP or more, hit or not, now also leaves when the visible enemy heroes
@@ -546,6 +562,35 @@ function RetreatRules.CreepAggroHold(now, holdUntil, start)
 		return true, now + RetreatRules.CREEP_AGGRO_HOLD, true
 	end
 	return false, nil, false
+end
+
+-- The Ancient stay (mode_retreat_generic.lua tags 243 / 246; from the first commit, unchanged): while enemy units are
+-- within 3200 of our Ancient and the bot within 4000 of it, retreat returns 0 (243: 2+ of us alive) or the low desire
+-- (246: 1), so the bot is left to the base defence, unless they have 2+ more heroes alive than we do. It ran down to
+-- 15% / 25% HP. Game 092, 37:45-37:58 (#140): Puck stood 10 s at 23% HP with every mode at 0, ~3500 from our Ancient
+-- with Dire creeps on our high ground, while defend had just said base-not-needed. Maintainer (2026-12-29): "why would
+-- they keep near ancient when low HP instead of healing in the fountain that is close?"; our default (not yet
+-- confirmed by the maintainer): the stay holds only for a bot that is not hurt. hurt: the last stand's hurt line
+-- (LastStandRules.Hurt: under 35%, held to 45%), so retreat and the last stand call the same bots hurt, and a healing
+-- bot does not turn back at the line.
+-- A hurt bot falls through to the other retreat rules (under 60% within 4000 of the fountain: 0.6, tag 350; the HP
+-- formula otherwise); the last stand's own hurt hold (0.9) still keeps it in a defence that needs it.
+-- Returns the tag that applies now (nil: none) and the tag the rule gave before #140 (for the log).
+RetreatRules.ANCIENT_STAY_HP_BEFORE = { [243] = 0.15, [246] = 0.25 }
+function RetreatRules.AncientStay(hp, hurt, aliveAllies, aliveEnemies)
+	if aliveEnemies > aliveAllies + 1 then
+		return nil, nil
+	end
+	local before = nil
+	if aliveAllies >= 2 and hp > RetreatRules.ANCIENT_STAY_HP_BEFORE[243] then
+		before = 243
+	elseif aliveAllies >= 1 and hp > RetreatRules.ANCIENT_STAY_HP_BEFORE[246] then
+		before = 246
+	end
+	if hurt then
+		return nil, before
+	end
+	return before, before
 end
 
 -- Huskar's HP rewrite (mode_retreat_generic.lua, Berserker's Blood level 3+): HP above 0.2 with HP regen above 30 reads

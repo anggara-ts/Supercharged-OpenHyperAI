@@ -284,15 +284,19 @@ MANIFEST.abilityValue = {
 		"regen_bonus_per_interval",
 	],
 };
+// heroes/npc_dota_hero_sniper.txt (#629): how long a Shrapnel area lasts and when it starts, for the one-at-a-time rule
+// at Roshan and the Tormentor (bots/lib/systems/sniper_lane_shrapnel_rules.lua).
+MANIFEST.abilityValue.sniper_shrapnel = ["duration", "damage_delay"];
 
 // AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
-// npc_abilities.txt here (as itemCastRanges reads items.txt), so generate() is not changed by this table.
+// npc_abilities.txt and the hero files here (loadGame, as itemCastRanges reads items.txt), so generate() is not changed
+// by this table.
 function abilityValueTables(folder) {
-	const abilities = readKv(path.join(npcDir(folder), "npc_abilities.txt")).DOTAAbilities || {};
+	const abilities = loadGame(folder).abilities;
 	const out = {};
 	for (const [name, keys] of Object.entries(MANIFEST.abilityValue)) {
 		const ability = abilities[name];
-		if (!ability) throw new Error("npc_abilities.txt has no " + name);
+		if (!ability) throw new Error("npc_abilities.txt and heroes/*.txt have no " + name);
 		const values = abilityValues(ability, new RegExp("^(?:" + keys.join("|") + ")$"));
 		for (const key of keys) {
 			if (values[key] === undefined) throw new Error(name + " has no number for " + key);
@@ -447,7 +451,7 @@ function render(folder, data, stats) {
 		"end",
 		"",
 		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
-		"-- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).",
+		"-- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).",
 		...luaAssign("AbilityValue", abilityValueTables(folder)),
 		"",
 		"-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.",
