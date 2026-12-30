@@ -134,16 +134,12 @@ function X.MinionThink(minionUnit)
 end
 local wildAxesAbility =
 	SafeAbility(bot:GetAbilityByName("beastmaster_wild_axes"), "beastmaster_wild_axes", "beastmaster")
-local summonRazorbackAbility = SafeAbility(
-	bot:GetAbilityByName("beastmaster_summon_razorback"),
-	"beastmaster_summon_razorback",
-	"beastmaster"
-) or sAbilityList[2] and SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "beastmaster")
-local summonRaptorAbility = SafeAbility(
-	bot:GetAbilityByName("beastmaster_summon_raptor"),
-	"beastmaster_summon_raptor",
-	"beastmaster"
-) or sAbilityList[3] and SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "beastmaster")
+-- Razorback and Raptor are Ability2 / Ability3 in 7.42 (npc_dota_hero_beastmaster.txt). SafeAbility never returns nil,
+-- so the old `or sAbilityList[n]` fallbacks after it never ran (#13).
+local summonRazorbackAbility =
+	SafeAbility(bot:GetAbilityByName("beastmaster_summon_razorback"), "beastmaster_summon_razorback", "beastmaster")
+local summonRaptorAbility =
+	SafeAbility(bot:GetAbilityByName("beastmaster_summon_raptor"), "beastmaster_summon_raptor", "beastmaster")
 local primalRoarAbility =
 	SafeAbility(bot:GetAbilityByName("beastmaster_primal_roar"), "beastmaster_primal_roar", "beastmaster")
 -- Scepter: Summon Ancient Thunderhide (#184). Datafeed 7.42 (hero_id 38): no target, cd 60, mana 100; a 2200 HP
@@ -182,16 +178,10 @@ function X.SkillsComplement()
 		return
 	end
 	wildAxesAbility = SafeAbility(bot:GetAbilityByName("beastmaster_wild_axes"), "beastmaster_wild_axes", "beastmaster")
-	summonRazorbackAbility = SafeAbility(
-		bot:GetAbilityByName("beastmaster_summon_razorback"),
-		"beastmaster_summon_razorback",
-		"beastmaster"
-	) or sAbilityList[2] and SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "beastmaster")
-	summonRaptorAbility = SafeAbility(
-		bot:GetAbilityByName("beastmaster_summon_raptor"),
-		"beastmaster_summon_raptor",
-		"beastmaster"
-	) or sAbilityList[3] and SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "beastmaster")
+	summonRazorbackAbility =
+		SafeAbility(bot:GetAbilityByName("beastmaster_summon_razorback"), "beastmaster_summon_razorback", "beastmaster")
+	summonRaptorAbility =
+		SafeAbility(bot:GetAbilityByName("beastmaster_summon_raptor"), "beastmaster_summon_raptor", "beastmaster")
 	primalRoarAbility =
 		SafeAbility(bot:GetAbilityByName("beastmaster_primal_roar"), "beastmaster_primal_roar", "beastmaster")
 	botTarget = context.target
