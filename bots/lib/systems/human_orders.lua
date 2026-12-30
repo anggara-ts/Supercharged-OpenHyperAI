@@ -1403,6 +1403,10 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	for _, id in ipairs(queue) do
 		Log("%s queue id=%d kind=%s tier=%s why=%s", Short(unitById[id]), order.id, kind, tier, queueWhy[id])
 	end
+	-- A Roshan ping refused as too weak ends a running human Roshan order too (EndRefusedAgain).
+	if kind == "rosh" and why == "too-weak-roshan" and state.order ~= nil and state.order.kind == "rosh" then
+		EndRefusedAgain(order.id, tickBot, human, why)
+	end
 	-- A danger ping runs beside the current order (only for the bots near it); a refused request leaves the current
 	-- order running; an accepted one replaces it.
 	if kind == "danger" then
@@ -1416,8 +1420,6 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif verdict ~= "refuse" then
 		EndOrder("replaced")
 		state.order = order
-	elseif kind == "rosh" and why == "too-weak-roshan" and state.order ~= nil and state.order.kind == "rosh" then
-		EndRefusedAgain(order.id, tickBot, human, why)
 	end
 	return order, verdict, why
 end
