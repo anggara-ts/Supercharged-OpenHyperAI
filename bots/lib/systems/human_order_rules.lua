@@ -729,6 +729,45 @@ function Rules.RoshanSurelyDead(killTime, now, turbo)
 	return now - killTime < wait
 end
 
+-- Returns "go" or "refuse", and the reason.
+function Rules.Check(kind, tier, f)
+	if kind == "rosh" and f.roshanAlive == false then
+		return "refuse", "roshan-dead"
+	end
+	if (f.available or 0) == 0 and kind ~= "danger" then
+		return "refuse", "nobody-free"
+	end
+	if tier ~= "ask" then
+		return "go", "forced"
+	end
+	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "farm" or kind == "tormentor" then
+		if f.baseUnderAttack then
+			return "refuse", "base-under-attack"
+		end
+	end
+	-- f.defendFirst: Rules.DefendFirst's push (nil: none).
+	if Rules.DEFEND_FIRST_KINDS[kind] and f.defendFirst ~= nil then
+		return "refuse", "defend-first"
+	end
+	if kind == "push" or kind == "rosh" or kind == "tormentor" then
+		if (f.now or 0) < Rules.EARLY_SECONDS then
+			return "refuse", "too-early"
+		end
+		if (f.aliveAllies or 0) < 3 then
+			return "refuse", "too-few-alive"
+		end
+	end
+	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "tormentor" then
+		if (f.enemiesNear or 0) > (f.available or 0) + (f.humanNear and 1 or 0) then
+			return "refuse", "outnumbered"
+		end
+	end
+	if Rules.IsLanePush(kind, tier, f) then
+		return "go", "lane-push"
+	end
+	return "go", "agree"
+end
+
 -- Defend first (maintainer, 2026-12-30, on live game 86ce16f 49:28: "yes bot may refuse to prioritize defending lane
 -- over roshan/tormentor. reply human with reason"). In that game a Tormentor ping at t=2968 was agreed while Dire's five
 -- pushed our bottom lane (`forecast-lane lane=bot tier=2 enemies=5 why=group-near` at t=2972), the bots met the five on
@@ -768,8 +807,8 @@ end
 -- The push that keeps the team home. `sites`: our buildings, { lane = "top" / "mid" / "bot" / nil (a T4, the Ancient),
 -- name =, foes = (Rules.FoesNear), need = (foes that make it a push; nil: DEFEND_FIRST_FOES) }; `forecast`: the
 -- team's defend forecast ({ lane =, tier =, enemies = } or nil). The building with the most foes (at least its need;
--- the first one on a tie) comes first, then the forecast with DEFEND_FIRST_FOES heroes. Returns { lane = <lane, "base" for none>, at = <building name or "forecast-t<tier>">,
--- foes =, src = "building" | "forecast" } or nil.
+-- the first one on a tie) comes first, then the forecast with DEFEND_FIRST_FOES heroes. Returns { lane = <lane,
+-- "base" for none>, at = <building name or "forecast-t<tier>">, foes =, src = "building" | "forecast" } or nil.
 function Rules.DefendFirst(sites, forecast)
 	local best = nil
 	for _, site in ipairs(sites or {}) do
@@ -789,45 +828,6 @@ function Rules.DefendFirst(sites, forecast)
 		}
 	end
 	return nil
-end
-
--- Returns "go" or "refuse", and the reason.
-function Rules.Check(kind, tier, f)
-	if kind == "rosh" and f.roshanAlive == false then
-		return "refuse", "roshan-dead"
-	end
-	if (f.available or 0) == 0 and kind ~= "danger" then
-		return "refuse", "nobody-free"
-	end
-	if tier ~= "ask" then
-		return "go", "forced"
-	end
-	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "farm" or kind == "tormentor" then
-		if f.baseUnderAttack then
-			return "refuse", "base-under-attack"
-		end
-	end
-	-- f.defendFirst: Rules.DefendFirst's push (nil: none).
-	if Rules.DEFEND_FIRST_KINDS[kind] and f.defendFirst ~= nil then
-		return "refuse", "defend-first"
-	end
-	if kind == "push" or kind == "rosh" or kind == "tormentor" then
-		if (f.now or 0) < Rules.EARLY_SECONDS then
-			return "refuse", "too-early"
-		end
-		if (f.aliveAllies or 0) < 3 then
-			return "refuse", "too-few-alive"
-		end
-	end
-	if kind == "push" or kind == "gank" or kind == "rosh" or kind == "tormentor" then
-		if (f.enemiesNear or 0) > (f.available or 0) + (f.humanNear and 1 or 0) then
-			return "refuse", "outnumbered"
-		end
-	end
-	if Rules.IsLanePush(kind, tier, f) then
-		return "go", "lane-push"
-	end
-	return "go", "agree"
 end
 
 -- A single ping on a tier 2+ building of theirs with none of our creeps near it reads as "push that lane" (the
