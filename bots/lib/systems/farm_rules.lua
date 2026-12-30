@@ -406,8 +406,10 @@ FarmRules.CAMP_LEVEL = { small = 3, medium = 5, large = 7, ancient = 10 }
 FarmRules.ANCIENT_ARMOR = 6
 -- A camp is started only at this share of max HP or more.
 FarmRules.CAMP_START_HP = 0.6
--- The laning phase: until 10:00 (8:00 in turbo) a camp is taken only between waves (no lane creep of either team
--- within LANE_CREEP_RADIUS), only a small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority.
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
+-- The laning phase: a camp is taken only between waves (no lane creep of either team within LANE_CREEP_RADIUS), only a
+-- small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority. The phase is the bot's own (c.lanePhase,
+-- #352: until a T1 of its lane falls, at most 15:00); without it, the clock as before #352: until 10:00 (8:00 in turbo).
 FarmRules.LANE_PHASE_END = 600
 FarmRules.LANE_PHASE_END_TURBO = 480
 FarmRules.LANE_CREEP_RADIUS = 1200
@@ -435,7 +437,8 @@ function FarmRules.CampType(campType)
 end
 
 -- c: { type, level, armor, hp (share of max), now (DotaTime), turbo, dist (bot to camp), laneCreeps (lane creeps of
--- either team within LANE_CREEP_RADIUS), laneDist (the laning-phase distance limit; nil: LANE_CAMP_DIST) }. Returns ok
+-- either team within LANE_CREEP_RADIUS), laneDist (the laning-phase distance limit; nil: LANE_CAMP_DIST), lanePhase (the
+-- bot's laning phase, #352; nil: the clock) }. Returns ok
 -- and why: "ok" | "level" | "armor" | "hp" | "lane-type" |
 -- "lane-far" | "lane-wave".
 function FarmRules.CampAllowed(c)
@@ -450,7 +453,7 @@ function FarmRules.CampAllowed(c)
 		return false, "hp"
 	end
 	local laneEnd = c.turbo and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
-	if (c.now or 0) < laneEnd then
+	if LanePhaseRules.Or(c.lanePhase, (c.now or 0) < laneEnd) then
 		if campType ~= "small" and campType ~= "medium" then
 			return false, "lane-type"
 		end

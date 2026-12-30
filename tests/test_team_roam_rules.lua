@@ -127,6 +127,27 @@ T.test("team roam rules: special units never above retreat when outnumbered", fu
 	T.eq(d, 0, "never negative")
 end)
 
+T.test("team roam rules: why the cap left a winning special unit uncut is named (#410 game 126)", function()
+	local R = rules()
+	-- Game 126 t=2015: Huskar, a land mine in reach (1), retreat 0.98. Outnumbered (2 v 3) the cap cuts it: nothing.
+	local d, cut = R.SpecialUnitCap(1, 2, 3, 0.98, false)
+	T.ok(cut, "outnumbered: cut")
+	T.eq(R.SpecialUnitUncutWhy(d, 2, 3, 0.98, false), nil, "cut to 0.93 under retreat: nothing to name")
+	-- A frame that counts as many of ours: no cut, the 1 beats 0.98.
+	d, cut = R.SpecialUnitCap(1, 3, 3, 0.98, false)
+	T.ok(not cut, "even: not cut")
+	T.eq(R.SpecialUnitUncutWhy(d, 3, 3, 0.98, false), "even", "even counts")
+	-- Game 265 t=3650: Naga Siren stood still under Rupture (hold_still), retreat published 0: no cut.
+	d, cut = R.SpecialUnitCap(1, 3, 4, 0, false)
+	T.ok(not cut, "retreat 0: not cut")
+	T.eq(R.SpecialUnitUncutWhy(d, 3, 4, 0, false), "retreat-zero", "retreat published 0")
+	T.eq(R.SpecialUnitUncutWhy(1, 3, 4, nil, false), "retreat-unknown", "retreat older than 1 s")
+	T.eq(R.SpecialUnitUncutWhy(1.2, 1, 3, 0.9, true), "exempt", "exempt (serpent ward escape)")
+	T.eq(R.SpecialUnitUncutWhy(0.72, 3, 3, nil, false), nil, "team roam's laning cut: under 0.9")
+	T.eq(R.SpecialUnitUncutWhy(1, 3, 0, nil, false), nil, "no enemy near")
+	T.eq(R.SpecialUnitUncutWhy(0.95, 3, 3, 0.98, false), nil, "even but under retreat")
+end)
+
 T.test("team roam rules: only a nearly dead priority Tombstone escapes the outnumbered cap", function()
 	local R = rules()
 	local function capFor(why, tomb, hp, hits, retreat, allies, enemies)

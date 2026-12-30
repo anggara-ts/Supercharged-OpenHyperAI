@@ -190,10 +190,10 @@ end
 Cache.CK = require(GetScriptDirectory() .. "/lib/systems/cache_keys")
 -- The game-state tables (here, and getGameState in push.lua and defend.lua) are shared by the team's five bots for
 -- 0.5s, but isLaningPhase is one bot's own flag: Fu.IsInLaningPhase() reads GetBot().isInLanePhase, which each bot's
--- laning mode sets (until 10:00 for most heroes, until 15:00 for the heroes on the override laning list such as
--- Marci). Stored once, every bot read the flag of the bot that filled the table (#165, game 085 13:37-13:54: Lina's
--- bottom push flipped between 0.99 and the "core off its lane in the laning phase" gate ten times in 17s, gated
--- whenever Marci, still in her laning phase, had filled it). Called on every read: puts the calling bot's own flag on
+-- laning mode sets (per bot since #352: until a T1 of its lane falls, at most 15:00). Stored once, every bot read the
+-- flag of the bot that filled the table (#165, game 085 13:37-13:54: Lina's bottom push flipped between 0.99 and the
+-- "core off its lane in the laning phase" gate ten times in 17s, gated whenever Marci, still in her laning phase, had
+-- filled it). Called on every read: puts the calling bot's own flag on
 -- the shared table and returns the table. Hot path: names are only built for the (throttled) log line.
 -- Log (at most every 30s per bot): [SHy-PHASE] laning-own own= cached= by=<hero> src= when the table held another
 -- bot's different flag; [SHy-PHASE] laning-self own= cached= src= when the bot's own flag changed between two reads.

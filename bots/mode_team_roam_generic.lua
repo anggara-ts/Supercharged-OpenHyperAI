@@ -750,6 +750,39 @@ function GetDesireHelper()
 					)
 				)
 			end
+		elseif capped >= RoamRules.SPECIAL_UNCUT_LOG_MIN and #enemiesNear > 0 then
+			-- #410 diagnostic (game 126 t=2015): a special unit that wins with an enemy near and no cut; why the cap stayed
+			-- off (RoamRules.SpecialUnitUncutWhy). Log only, 5 s per bot.
+			local final = adjustDesire(capped)
+			local uncutWhy =
+				RoamRules.SpecialUnitUncutWhy(final, #alliesNear, #enemiesNear, retreatDesire, exemptWhy ~= nil)
+			if uncutWhy ~= nil and DotaTime() >= (bot._specialUncutLogAt or -99) then
+				bot._specialUncutLogAt = DotaTime() + 5
+				local unit = bot.special_unit_target
+				local last = bot._retreatFinalDesire
+				local holdStill = bot._holdStill
+				pcall(
+					print,
+					string.format(
+						"[SHy-ROAM] t=%.0f %s special-unit-uncut why=%s special=%s desire=%.2f final=%.2f retreat=%.2f retreatAge=%.1f holdStill=%s allies=%d enemies=%d unit=%s dist=%.0f hp=%.2f",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						uncutWhy,
+						tostring(bot._specialUnitWhy or "-"),
+						capped,
+						final,
+						last ~= nil and last.d or -1,
+						last ~= nil and last.t ~= nil and (DotaTime() - last.t) or -1,
+						(holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt) and "yes"
+							or "no",
+						#alliesNear,
+						#enemiesNear,
+						Fu.IsValid(unit) and unit:GetUnitName() or "?",
+						Fu.IsValid(unit) and GetUnitToUnitDistance(bot, unit) or -1,
+						hpRatio
+					)
+				)
+			end
 		end
 		return capped
 	end
