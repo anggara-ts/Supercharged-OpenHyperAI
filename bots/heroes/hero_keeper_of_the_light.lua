@@ -394,7 +394,7 @@ function X.TrackIlluminate()
 	pcall(
 		print,
 		string.format(
-			"[SHy-KOTL] t=%.0f keeper_of_the_light illuminate-release secs=%.1f heroesPath=%d creepsPath=%d early=%s how=%s castWhy=%s spirit=%s",
+			"[SHy-KOTL] t=%.0f keeper_of_the_light illuminate-release secs=%.1f heroesPath=%d creepsPath=%d early=%s how=%s castWhy=%s spirit=%s switched=%s",
 			now,
 			secs,
 			X.CountInWave(X.EnemyHeroPoints(), state.origin, state.aim, length, radius),
@@ -402,7 +402,8 @@ function X.TrackIlluminate()
 			state.early and "yes" or "no",
 			how,
 			tostring(state.why),
-			state.spirit and "yes" or "no"
+			state.spirit and "yes" or "no",
+			state.switched and "yes" or "no"
 		)
 	)
 end
@@ -801,9 +802,16 @@ end
 -- spirit stays here), and whether it went out under the outpost hold (the illuminate-cut line).
 function X.CastIlluminate(why, location, held)
 	X.Evidence(X.LogIlluminateCast, why, location)
-	if bot.illuminate_status ~= nil then
-		bot.illuminate_status.origin = bot:GetLocation()
-		bot.illuminate_status.aim = location
+	local status = bot.illuminate_status
+	if status ~= nil then
+		status.origin = bot:GetLocation()
+		status.aim = location
+		-- A lane harass keeps the enemy lane creeps in its path, for the wave clear when the hero leaves (#378,
+		-- game 335: IlluminateRules.LaneHarassReleaseWhy). One creep query per cast order.
+		if status[1] == "lane-harass" then
+			status.units = X.LaneCreepsInWave(status.origin, location)
+			status.switched = nil
+		end
 	end
 	if bot._kotlIllum ~= nil then
 		bot._kotlIllum.held = held
@@ -1640,6 +1648,19 @@ function X.WaveClearAim(minCount, searchRange)
 	end
 	return aimPoint, inPath
 end
+-- The enemy lane creeps in the wave's path from origin to aim (range 1550, radius 400, datafeed hero 90), for a
+-- lane-harass cast's wave-clear switch (#378 game 335). 1600 is the nearby-unit query's limit.
+function X.LaneCreepsInWave(origin, aim)
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local units = {}
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, true)) do
+		if Fu.IsValid(creep) and IlluminateRules.InWave(creep:GetLocation(), origin, aim, length, radius) then
+			units[#units + 1] = creep
+		end
+	end
+	return units
+end
 -- A visible real enemy hero within IlluminateRules.DEFEND_WAVE_SAFE of Keeper or of the aim. Its own name (#378 game
 -- 136): it was also called X.EnemyHeroNear, which replaced the no-argument X.EnemyHeroNear above, so every danger
 -- check read "an enemy hero within 1600" (the distance to a nil aim reads 1000 in global_overrides.lua).
@@ -1689,12 +1710,39 @@ function X.ConsiderIlluminateEnd()
 	elseif kind == "lane-harass" and status.origin ~= nil and status.aim ~= nil then
 		-- Full channel while Keeper is safe (the damage grows with it; the wave only travels once released). Kill, or
 		-- after 1s the target out of the path when a wave released now arrives (EngageReleaseWhy); a hit on Keeper or
-		-- an enemy hero in reach releases in ChannelAbortWhy.
-		reason = IlluminateRules.LaneHarassReleaseWhy({
+		-- an enemy hero in reach releases in ChannelAbortWhy. With the cast's lane creeps still in the path when the
+		-- target leaves, it turns into a wave clear (#378 game 335; the safety releases stay, status[1] is kept).
+		local engageWhy = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+		local waveWhy, creepsInPath = nil, 0
+		if status.switched or engageWhy == "leaving" and status.units ~= nil and #status.units > 0 then
+			waveWhy, creepsInPath = X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+		end
+		local switchNow
+		reason, switchNow = IlluminateRules.LaneHarassReleaseWhy({
 			elapsed = elapsed,
 			maxChannel = maxChannelTime,
-			engageWhy = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage),
+			engageWhy = engageWhy,
+			switched = status.switched,
+			creepsInPath = creepsInPath,
+			waveWhy = waveWhy,
 		})
+		if switchNow then
+			status.switched = true
+			if state ~= nil then
+				state.switched = true
+			end
+			X.LogKotl(
+				string.format(
+					"illuminate-switch from=lane-harass to=wave creepsPath=%d secs=%.1f dmg=%d reason=%s",
+					creepsInPath,
+					elapsed,
+					math.floor(currentDamage),
+					tostring(reason)
+				),
+				"illuminate-switch",
+				1
+			)
+		end
 	end
 	if reason ~= nil then
 		return BOT_ACTION_DESIRE_HIGH, kind, reason
@@ -1702,7 +1750,8 @@ function X.ConsiderIlluminateEnd()
 	return BOT_ACTION_DESIRE_NONE, nil, nil
 end
 -- The wave's numbers now: creeps of the cast in the path, killed by the damage so far, about to leave it (out of the
--- path when a wave released now reaches them), and not in it yet but walking in before a full release.
+-- path when a wave released now reaches them), and not in it yet but walking in before a full release. Returns the
+-- release why and the count in the path.
 function X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 	local length = illuminateAbility:GetSpecialValueInt("range")
 	local radius = illuminateAbility:GetSpecialValueInt("radius")
@@ -1747,7 +1796,7 @@ function X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 		leavingSoon = leaving,
 		coming = coming,
 	})
-	return why
+	return why, inPath
 end
 -- The engage target now: killed by the damage so far, or where it will be when a wave released now reaches it
 -- (0.3s to react plus the travel at speed 900), off the side of the path or past its end.
@@ -1785,6 +1834,10 @@ end
 -- Illuminate End now, and [SHy-KOTL] illuminate-end why=<kind> reason= secs= dmg= kills= (both End paths).
 function X.ReleaseIlluminate(why, reason, extra)
 	local release = X.lastRelease or {}
+	-- A lane harass that turned into a wave clear (#378 game 335) says so.
+	if bot.illuminate_status ~= nil and bot.illuminate_status.switched then
+		extra = (extra ~= nil and extra .. " " or "") .. "switched=wave"
+	end
 	X.LogKotl(
 		string.format(
 			"illuminate-end why=%s castWhy=%s reason=%s secs=%.1f dmg=%d kills=%d mode=%s%s",

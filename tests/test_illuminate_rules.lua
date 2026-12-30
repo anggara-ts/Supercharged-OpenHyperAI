@@ -356,6 +356,38 @@ T.test("illuminate: lane harass charges the full channel unless the target leave
 	T.eq(R.LaneHarassReleaseWhy(s), nil, "the channel ends by itself")
 end)
 
+T.test("illuminate: a lane harass whose hero leaves turns into a wave clear on the creeps in its path", function()
+	local R = rules()
+	-- Game 335, 12:53: the hero leaves at 1.0s with 4 enemy creeps in the path; the wave rule says keep charging.
+	local s = { elapsed = 1.0, maxChannel = 3, engageWhy = "leaving", creepsInPath = 4, waveWhy = nil }
+	local why, switchNow = R.LaneHarassReleaseWhy(s)
+	T.eq(why, nil, "creeps still in the path: keep charging")
+	T.eq(switchNow, true, "it turns into a wave clear now")
+	s.waveWhy = "kills"
+	why, switchNow = R.LaneHarassReleaseWhy(s)
+	T.eq(why, "kills", "the wave rule may release at the switch")
+	T.eq(switchNow, true, "still named as the switch")
+	-- Once turned, the wave rule decides, whatever the hero does.
+	s.switched, s.waveWhy, s.engageWhy, s.elapsed = true, nil, nil, 2.0
+	why, switchNow = R.LaneHarassReleaseWhy(s)
+	T.eq(why, nil, "switched: the full charge")
+	T.eq(switchNow, nil, "no second switch")
+	s.waveWhy = "empty"
+	T.eq(R.LaneHarassReleaseWhy(s), "empty", "switched: the creeps are gone")
+	s.engageWhy, s.waveWhy = "kill", nil
+	T.eq(R.LaneHarassReleaseWhy(s), "kill", "the hero kill still releases at once")
+	s.elapsed = 2.95
+	T.eq(R.LaneHarassReleaseWhy(s), nil, "the channel ends by itself")
+	-- No creeps of the cast in the path: the old release.
+	s = { elapsed = 1.2, maxChannel = 3, engageWhy = "leaving", creepsInPath = 0, waveWhy = "empty" }
+	why, switchNow = R.LaneHarassReleaseWhy(s)
+	T.eq(why, "leaving", "no creeps: released when the hero leaves")
+	T.eq(switchNow, nil, "no switch")
+	-- A target that vanished does not switch (only leaving does).
+	s = { elapsed = 1.2, maxChannel = 3, engageWhy = "gone", creepsInPath = 3 }
+	T.eq(R.LaneHarassReleaseWhy(s), "gone", "gone: released as before")
+end)
+
 T.test("illuminate: a defend looks for the wave up to its reach, a push keeps 1200", function()
 	local R = rules()
 	T.eq(R.WaveSearchRange(false), 1200, "push, lane, farm")

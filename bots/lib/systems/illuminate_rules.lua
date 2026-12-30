@@ -284,9 +284,24 @@ end
 -- 185-500 over max_channel_time 3), so it charges the full channel while Keeper is safe. s: elapsed, maxChannel,
 -- engageWhy (EngageReleaseWhy: kill, or after 1s gone / leaving = the target is out of the 1550 x 400 path when a wave
 -- released now arrives). Keeper being hit or reachable is a release in the hero file (ChannelAbortWhy).
+-- A wave clear once the hero leaves (#378, maintainer game 335, 12:53 / 13:00: "he could have hold to clear wave
+-- instead"; both released at 1.0s for 166 of 500 with 3-4 enemy creeps in the path): when the target is leaving and
+-- creeps of the cast are still in the path, the wave turns into a wave clear and from then on releases by
+-- WaveReleaseWhy (kills / leaving / empty, else the full charge). switched (it turned already), creepsInPath (the
+-- cast's creeps in the path now) and waveWhy (WaveReleaseWhy on them) come from the hero file; left out, the rule is
+-- the old one. Returns why (nil: keep charging) and true when the wave turns now.
 function IlluminateRules.LaneHarassReleaseWhy(s)
 	if s.elapsed >= s.maxChannel - 0.1 then
 		return nil
+	end
+	if s.engageWhy == "kill" then
+		return "kill"
+	end
+	if s.switched then
+		return s.waveWhy
+	end
+	if s.engageWhy == "leaving" and (s.creepsInPath or 0) >= 1 then
+		return s.waveWhy, true
 	end
 	return s.engageWhy
 end
