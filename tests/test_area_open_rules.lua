@@ -353,3 +353,125 @@ T.test("area open: a board listing lasts the cast window, the board's own opener
 	AreaOpen.ExpireBoard(200)
 	T.ok(openers.puck_dream_coil == true, "the board's own opener is left as it is")
 end)
+
+-- The charge path (#515; maintainer, 2026-12-30: "go" on the plan): Primal Beast's Onslaught at heroes goes only with
+-- 50%+ HP, ours near the target against the enemies there in sight and in the fog, and 2+ allies who reach the landing
+-- within the charge time (wind-up + travel).
+T.test("area open rules: the charge time and the charge verdict (#515)", function()
+	local R = load()
+	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+	T.eq(R.CHARGE_HP, 0.5, "about 50% HP (the plan)")
+	T.eq(R.CHARGE_RADIUS, 1200, "the hero file's old count radius")
+	-- heroes/npc_dota_hero_primal_beast.txt (2026-12-11): max_distance 2000, charge_speed 1200, chargeup_time 2.2.
+	T.eq(GameValues.Get("primal_beast_onslaught", "max_distance"), 2000, "max_distance from the game files")
+	T.near(R.ChargeSeconds(0.8, 600, 1200), 1.3, 1e-9, "600 away: 0.8 s wind-up + 0.5 s travel")
+	T.near(R.ChargeSeconds(2.2, 2000, 1200), 2.2 + 2000 / 1200, 1e-9, "the longest charge")
+	T.eq(R.ChargeSeconds(1, 600, 0), 1, "no speed read: the wind-up only")
+	T.eq(R.ChargeSeconds(nil, nil, nil), 0, "nothing read")
+	local function verdict(fields)
+		local s = { hp = 0.8, allies = 3, seen = 2, fogged = 0, followers = 2 }
+		for key, value in pairs(fields or {}) do
+			s[key] = value
+		end
+		local ok, why = R.ChargeVerdict(s)
+		return why, ok
+	end
+	T.eq(verdict(), "ok", "every check passes")
+	T.eq(verdict({ hp = 0.5 }), "ok", "50% HP is enough")
+	T.eq(verdict({ hp = 0.43 }), "hp", "game 253: a charge at 43% HP is held")
+	T.eq(verdict({ hp = 0.3, allies = 0 }), "hp", "HP is the first reason")
+	T.eq(verdict({ allies = 1 }), "count", "the seen ones alone outnumber ours (the old rule)")
+	T.eq(verdict({ fogged = 2 }), "fog", "two in the fog tip the count")
+	T.eq(verdict({ fogged = 1 }), "ok", "one in the fog: still even")
+	T.eq(verdict({ followers = 1 }), "followers", "one ally in time is not enough")
+	T.eq(verdict({ hp = 0.51, allies = 1, seen = 1, followers = 0 }), "followers", "game 211 12:15: nobody in time")
+	T.eq(R.CountText(nil), "-", "a read not made")
+	T.eq(R.CountText(3), "3", "a count")
+end)
+
+-- Primal Beast 600 west of the landing at the origin; Lina 300 from it (1.0 s at the stub's 300 speed), Tidehunter 360
+-- (1.2 s), Rubick and Lion far away. One enemy hero in sight near the landing; foggy(n) puts n Dire heroes in the fog
+-- next to it (last seen 3 s ago, 200-400 away).
+local function chargeCase()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_primal_beast", time = 1604 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
+	bot._loc = Vector(-600, 0, 0)
+	GetTeamMember(2)._loc = Vector(-300, 0, 0)
+	GetTeamMember(3)._loc = Vector(0, -360, 0)
+	GetTeamMember(4)._loc = Vector(-6000, 0, 0)
+	GetTeamMember(5)._loc = Vector(-6000, 500, 0)
+	-- Only the count is read.
+	Fu.GetEnemiesNearLoc = function()
+		return { 1 }
+	end
+	local function foggy(n)
+		for i = 2, 1 + n do
+			local enemy = T.stub.teams[TEAM_DIRE][i]
+			enemy._seenAge = 3
+			enemy._seenLoc = Vector(100 + i * 100, 0, 0)
+		end
+	end
+	T.stub.printed = {}
+	return bot, AreaOpen, Vector(0, 0, 0), foggy
+end
+
+T.test("area open: the charge path reads the followers within the charge time (#515)", function()
+	local bot, AreaOpen, spot = chargeCase()
+	local ok, read = AreaOpen.Charge(bot, spot, 1.3, false)
+	T.ok(ok, "two allies in 1.3 s: " .. tostring(read.why))
+	T.eq(read.why, "ok", "the verdict")
+	T.eq(read.followers, 2, "Lina (1.0 s) and Tidehunter (1.2 s)")
+	T.near(read.eta, 1.0, 1e-9, "the nearest follower is Lina")
+	T.eq(read.allies, 3, "ours near the landing, the charger too")
+	T.eq(read.seen, 1, "one enemy hero in sight")
+	T.eq(read.fogged, 0, "nobody in the fog")
+	T.eq(read.limit, 1.3, "the charge time is the limit")
+	local short, held = AreaOpen.Charge(bot, spot, 1.1, false)
+	T.eq(short, false, "a shorter charge: Tidehunter is late")
+	T.eq(held.why, "followers", "held for the followers")
+	T.eq(held.followers, 1, "Lina only")
+end)
+
+T.test("area open: the charge path counts the fogged enemies and reads the cheap checks first (#515)", function()
+	local bot, AreaOpen, spot, foggy = chargeCase()
+	foggy(3)
+	local ok, read = AreaOpen.Charge(bot, spot, 1.3, false)
+	T.eq(ok, false, "1 seen + 3 in the fog against 3 of ours")
+	T.eq(read.why, "fog", "held for the fog")
+	T.eq(read.fogged, 3, "three last seen near the landing")
+	T.eq(read.followers, nil, "the followers are not read after a held count")
+	T.ok(string.find(tostring(read.fogHeroes), "lastseen", 1, true) ~= nil, tostring(read.fogHeroes))
+	local _, all = AreaOpen.Charge(bot, spot, 1.3, true)
+	T.eq(all.why, "fog", "readAll: the same verdict")
+	T.eq(all.followers, 2, "readAll: the followers are read for the line")
+	bot._hp = 450
+	local low, hp = AreaOpen.Charge(bot, spot, 1.3, false)
+	T.eq(low, false, "45% HP")
+	T.eq(hp.why, "hp", "held for HP")
+	T.eq(hp.allies, nil, "nothing else read")
+	T.eq(hp.fogged, nil, "the fog not read")
+end)
+
+T.test("area open: Primal Beast's charge lines (#515)", function()
+	local bot, AreaOpen, spot, foggy = chargeCase()
+	local okLoad, X = T.stub.load("bots/heroes/hero_primal_beast")
+	T.ok(okLoad, tostring(X))
+	local target = T.stub.teams[TEAM_DIRE][1]
+	local _, read = AreaOpen.Charge(bot, spot, 1.3, false)
+	X.LogOnslaughtEngage(read, target, 600)
+	local go = lineWith("onslaught why=engage")
+	T.ok(go ~= nil, "the engage line printed")
+	T.ok(string.find(go, "[SHy-PRIMAL_BEAST] t=1604 primal_beast onslaught why=engage target=", 1, true) == 1, go)
+	T.ok(
+		string.find(go, " followers=2 eta=1.0 limit=1.3 hp=1.00 enemies=1 fog=0 allies=3 dist=600 ", 1, true) ~= nil,
+		go
+	)
+	foggy(3)
+	local _, held = AreaOpen.Charge(bot, spot, 1.3, false)
+	X.LogOnslaughtEngageSkip(held, target, 600)
+	local skip = lineWith("onslaught-skip")
+	T.ok(skip ~= nil, "the skip line printed")
+	T.ok(string.find(skip, " onslaught-skip why=fog target=", 1, true) ~= nil, skip)
+	T.ok(string.find(skip, " followers=- eta=- limit=1.3 hp=1.00 enemies=4 fog=3 allies=3 ", 1, true) ~= nil, skip)
+end)

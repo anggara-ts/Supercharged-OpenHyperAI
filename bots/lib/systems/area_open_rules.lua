@@ -180,4 +180,56 @@ function AreaOpenRules.Verdict(s)
 	return true, "ok"
 end
 
+-- A charge path (#515): Primal Beast's Onslaught at heroes (bots/heroes/hero_primal_beast.lua X.ConsiderOnslaught,
+-- the engage branch). Maintainer, 2026-12-30: "go" on the plan: he charges at heroes only when MIN_FOLLOWERS+ allies
+-- can reach the landing within the charge time (wind-up + travel), he has CHARGE_HP HP or more, and the enemy count
+-- at the landing counts the fogged ones from last-seen info. Games 211, 212, 228, 253: 8 of 17 and 8 of 14 deaths came
+-- within 4 s of his own charge or Trample, and game 253 had charges at 38-43% HP with death 6-8 s later. The escape,
+-- teleport-interrupt and farm charges are not gated. Not SPELLS / Verdict: a charge catches one target (no
+-- MIN_CAUGHT) and keeps the hero file's own count (allies near the target against the enemies there, CHARGE_RADIUS).
+-- CHARGE_HP and CHARGE_RADIUS are choices (the plan's "about 50%", the hero file's old count radius), not game data.
+AreaOpenRules.CHARGE_HP = 0.5
+AreaOpenRules.CHARGE_RADIUS = 1200
+
+-- Seconds from the cast to the landing: the wind-up the release timer waits (the hero file's remap of the distance
+-- onto 0.3 .. chargeup_time) plus the travel at charge_speed (heroes/npc_dota_hero_primal_beast.txt, 2026-12-11:
+-- charge_speed 1200, chargeup_time 2.2, max_distance 2000). No speed read (nil or 0): the wind-up only.
+function AreaOpenRules.ChargeSeconds(windup, dist, chargeSpeed)
+	local seconds = math.max(0, windup or 0)
+	if chargeSpeed ~= nil and chargeSpeed > 0 and dist ~= nil and dist > 0 then
+		seconds = seconds + dist / chargeSpeed
+	end
+	return seconds
+end
+
+-- May the charge at heroes go? s: { hp (0-1), allies (ours within CHARGE_RADIUS of the landing, the charger too),
+-- seen (enemy heroes in sight within CHARGE_RADIUS of it), fogged (enemy heroes out of sight known near it),
+-- followers (allies who reach it within the charge time) }. Returns ok and why: "ok", or the first reason it may not,
+-- cheapest read first: "hp", "count" (the seen ones alone outnumber ours: the old rule), "fog" (the fogged ones tip
+-- it), "followers".
+function AreaOpenRules.ChargeVerdict(s)
+	if (s.hp or 0) < AreaOpenRules.CHARGE_HP then
+		return false, "hp"
+	end
+	local allies, seen = s.allies or 0, s.seen or 0
+	if allies < seen then
+		return false, "count"
+	end
+	if allies < seen + (s.fogged or 0) then
+		return false, "fog"
+	end
+	if (s.followers or 0) < AreaOpenRules.MIN_FOLLOWERS then
+		return false, "followers"
+	end
+	return true, "ok"
+end
+
+-- The charge lines' count text: a number, or "-" when that read was not made.
+function AreaOpenRules.CountText(n)
+	if type(n) ~= "number" then
+		return "-"
+	end
+	return string.format("%d", n)
+end
+
 return AreaOpenRules

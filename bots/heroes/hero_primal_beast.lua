@@ -5,6 +5,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local InterruptRules = require(GetScriptDirectory() .. "/lib/systems/interrupt_rules")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -265,13 +266,19 @@ function X.ConsiderOnslaught()
 			if #alliesNearEnemy >= #enemiesNearEnemy and enemyHero:HasModifier("modifier_teleporting") then
 				local distance = GetUnitToUnitDistance(bot, enemyHero)
 				onslaughtChargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
-				bot.onslaught_status = { "engage", botTarget }
+				-- The steer during the charge (mode_outpost_generic.lua) follows the teleporting hero, not botTarget.
+				bot.onslaught_status = { "engage", enemyHero }
 				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
 			end
 		end
 	end
-	-- Keep Onslaught for the escape when low (#48): game 044, none of his 4 deaths was saved by it.
-	if isGoingOnSomeone and hpRatio >= 0.35 then
+	-- The charge at heroes (#515; maintainer, 2026-12-30: "go" on the plan) goes through the area-open follower read
+	-- as a charge path (AreaOpen.Charge, area_open_rules.lua ChargeVerdict): HP 50%+ (it was 35%; game 253 charged at
+	-- 38-43% and died 6-8 s later; #48 keeps the low-HP charge for the escape), ours near the target against the
+	-- enemies there in sight and in the fog (last-seen info), and 2+ allies who reach the landing within the charge
+	-- time (wind-up + travel at charge_speed, heroes/npc_dota_hero_primal_beast.txt: 1200). Games 211 and 212: 8
+	-- deaths each within 4 s of his own charge or Trample. A held charge prints X.LogOnslaughtEngageSkip.
+	if isGoingOnSomeone then
 		if
 			Fu.IsValidHero(botTarget)
 			and Fu.CanBeAttacked(botTarget)
@@ -280,13 +287,20 @@ function X.ConsiderOnslaught()
 			and not Fu.IsEnemyChronosphereInLocation(botTarget:GetLocation())
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 		then
-			local alliesNearTarget = Fu.GetAlliesNearLoc(botTarget:GetLocation(), 1200)
-			local enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), 1200)
-			if #alliesNearTarget >= #enemiesNearTarget then
-				local distance = GetUnitToUnitDistance(bot, botTarget)
-				onslaughtChargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
+			local distance = GetUnitToUnitDistance(bot, botTarget)
+			local windup = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
+			local chargeSeconds =
+				AreaOpen.Rules.ChargeSeconds(windup, distance, onslaughtAbility:GetSpecialValueInt("charge_speed"))
+			local skipLogDue = DotaTime() >= (bot._onslaughtEngageSkipLogAt or -999)
+			local ok, read = AreaOpen.Charge(bot, botTarget:GetLocation(), chargeSeconds, skipLogDue)
+			if ok then
+				onslaughtChargeTime = windup
 				bot.onslaught_status = { "engage", botTarget }
+				X.LogOnslaughtEngage(read, botTarget, distance)
 				return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
+			end
+			if skipLogDue then
+				X.LogOnslaughtEngageSkip(read, botTarget, distance)
 			end
 		end
 	end
@@ -372,6 +386,58 @@ function X.ConsiderOnslaught()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- The fields of the charge-at-heroes lines (#515; read: AreaOpen.Charge's, a read not made prints "-"). enemies= the
+-- enemy heroes the verdict counts at the landing (in sight + fog), fog= the fogged ones, allies= ours near the landing
+-- (the charger too), followers= allies who reach it within limit= seconds (the charge time), eta= the nearest of them.
+function X.OnslaughtFields(read, target, distance)
+	local Rules = AreaOpen.Rules
+	local enemies = nil
+	if read.seen ~= nil then
+		enemies = read.seen + (read.fogged or 0)
+	end
+	return string.format(
+		"target=%s followers=%s eta=%s limit=%.1f hp=%.2f enemies=%s fog=%s allies=%s dist=%d fogBy=%s",
+		(string.gsub(target:GetUnitName() or "?", "npc_dota_hero_", "")),
+		Rules.CountText(read.followers),
+		Rules.EtaText(read.eta),
+		read.limit or 0,
+		read.hp or 0,
+		Rules.CountText(enemies),
+		Rules.CountText(read.fogged),
+		Rules.CountText(read.allies),
+		math.floor(distance or 0),
+		read.fogHeroes or "-"
+	)
+end
+-- [SHy-PRIMAL_BEAST] t= primal_beast onslaught why=engage ...: the charge at heroes goes (at most once per 3 s).
+function X.LogOnslaughtEngage(read, target, distance)
+	if DotaTime() < (bot._onslaughtEngageLogAt or -999) then
+		return
+	end
+	bot._onslaughtEngageLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught why=engage %s",
+			DotaTime(),
+			X.OnslaughtFields(read, target, distance)
+		)
+	)
+end
+-- [SHy-PRIMAL_BEAST] t= primal_beast onslaught-skip why=hp|count|fog|followers ...: the charge at heroes is held (at
+-- most once per 5 s; the caller makes every read when this line is due).
+function X.LogOnslaughtEngageSkip(read, target, distance)
+	bot._onslaughtEngageSkipLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught-skip why=%s %s",
+			DotaTime(),
+			read.why or "?",
+			X.OnslaughtFields(read, target, distance)
+		)
+	)
 end
 -- [SHy-PRIMAL_BEAST] retreat onslaught charge time, at most once per 5s.
 function X.LogOnslaughtRetreat(chargeTime, chasers)

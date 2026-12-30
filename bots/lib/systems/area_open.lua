@@ -11,8 +11,11 @@
 --     any other. eta= the seconds the nearest ally who may follow (above half HP, not retreating) needs to the
 --     landing point, whatever the limit; "-" when no ally may follow, and on a hold with fewer than MIN_CAUGHT caught
 --     (the followers are not read then, so followers=0 there is "not read" too).
+-- AreaOpen.Charge is the charge path (#515, Primal Beast's Onslaught at heroes): the same follower read with the
+-- charge time as the limit; its lines are the hero file's ([SHy-PRIMAL_BEAST] onslaught why=engage / onslaught-skip).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/area_open_rules")
+local FogFight = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
 
 local AreaOpen = {}
 AreaOpen.Rules = Rules
@@ -287,6 +290,39 @@ function AreaOpen.BlinkOpen(bot, castRange, target)
 		return BOT_ACTION_DESIRE_HIGH, spot
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
+end
+
+-- A charge path (#515, Rules.ChargeVerdict): may Primal Beast's Onslaught at heroes land at loc? chargeSeconds is the
+-- charge time (Rules.ChargeSeconds: wind-up + travel), the followers' limit. The reads go cheapest first and each one
+-- runs only while the verdict so far allows the charge: HP; ours and the enemy heroes in sight within
+-- Rules.CHARGE_RADIUS of the landing; the fogged ones (FogFight.Known: out of sight, last seen near the spot or placed
+-- there by a cast, fog_fight_rules.lua; its own radii); the followers (AreaOpen.Followers). readAll: make every read
+-- anyway, for a skip line about to print. Returns ok and the read { why, hp, allies, seen, fogged, fogHeroes,
+-- followers, eta, limit } (a read not made is nil).
+function AreaOpen.Charge(bot, loc, chargeSeconds, readAll)
+	local read = { hp = Fu.GetHP(bot), limit = chargeSeconds }
+	-- Each stage is read when the stages before it pass (the order of Rules.ChargeVerdict's reasons), or with readAll.
+	local pass = read.hp >= Rules.CHARGE_HP
+	if pass or readAll then
+		read.allies = #(Fu.GetAlliesNearLoc(loc, Rules.CHARGE_RADIUS) or {})
+		read.seen = #(Fu.GetEnemiesNearLoc(loc, Rules.CHARGE_RADIUS) or {})
+		pass = pass and read.allies >= read.seen
+	end
+	if pass or readAll then
+		read.fogged = 0
+		local okFog, known = pcall(FogFight.Known, loc, nil, bot:GetLocation())
+		if okFog and type(known) == "table" then
+			read.fogged = known.unseen or 0
+			read.fogHeroes = known.heroes
+		end
+		pass = pass and read.allies >= read.seen + read.fogged
+	end
+	if pass or readAll then
+		read.followers, read.eta = AreaOpen.Followers(bot, loc, chargeSeconds)
+	end
+	local ok, why = Rules.ChargeVerdict(read)
+	read.why = why
+	return ok, read
 end
 
 return AreaOpen
