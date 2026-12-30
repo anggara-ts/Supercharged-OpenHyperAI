@@ -393,6 +393,7 @@ local function updateHold(bot, now, ourT1, result, enemyUnits)
 		waveBack = result.why == "wave-back",
 		towerUp = towerUp,
 		time = now,
+		lanePhase = bot.isInLanePhase,
 	})
 	if act == "end" then
 		holdEnd(bot, now, why, fresh)

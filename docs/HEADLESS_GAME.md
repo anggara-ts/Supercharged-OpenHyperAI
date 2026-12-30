@@ -104,6 +104,29 @@ Yes, as far as the bots can tell (checked against the lobby game 257 of the same
 - Commonly repeated advice that does not apply here: `fps_max` and graphics settings (a dedicated server draws
   nothing), and "bots break above 2.5x" (no source found; with the forced frame time a tick is the same at any speed).
 
+## Metering a light server (idle heroes, Valve's bots)
+
+Found on 2026-12-29 (#543; the runs and their numbers are in `docs/sunrise_control_runs.html`, which also lists the
+stubs and the sampler):
+
+- **The speed-up tops out at 10.** `--timescale 40` ran at 10: 100 ms of wall time per game second, a 3.3 ms slot per
+  tick.
+- **Wall time is a meter only while the server is the limit.** Our bots need 9 to 12 ms a tick, so the server never
+  waits and wall time per game second is the cost of 30 ticks. Ten idle heroes or Valve's default bots need 2.7 to
+  5 ms: where a tick fits the slot the server sleeps out the rest (0.30 of a core in the pre-game), and wall time
+  reads a flat 3.3 ms. `tools/perf-seconds.js` assumes timescale 4 for its "clock's floor" line, so at another
+  timescale that line is wrong.
+- **CPU time of the server process works in both cases.** Read the process's total CPU time a few times a second
+  beside the run and cut it on the game clock. Where both meters work they agree (9.11 against 9.11 ms a tick).
+- **Idle heroes:** a `Think()` in `bot_generic.lua` takes a bot over completely (no mode, no item or ability use, no
+  purchase), so an empty one leaves every hero at its spawn point. The folder needs a `hero_selection.lua` too: the
+  tool refuses to start without one.
+- **Valve's default bots with a clock:** a `team_desires.lua` that defines only `TeamThink` is called every frame for
+  each team and leaves every decision to Valve's bots. It is where a game clock line can be printed when none of our
+  scripts are loaded.
+- Put such stubs only into Dota's `vscripts/bots` (move the export aside, put it back, check `build_info.lua`), and
+  move their `console.1<15 digits>.log` out of the Dota folder so `after-game.js` does not number them as games.
+
 ## Limits
 
 - **Sleep.** A laptop in Modern Standby freezes the servers: on 2026-12-27 both servers of a night run stopped at about

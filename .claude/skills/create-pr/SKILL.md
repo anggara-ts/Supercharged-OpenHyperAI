@@ -12,7 +12,7 @@ Rules: `AGENTS.md` (Branches and pull requests, Commits, Checks, Logging). Check
    from `origin/main`. Edit only in `git worktree add .worktree/oha-issue-<N> <branch>` (AGENTS.md step 3). Never
    in the main clone, and never on another issue's checkout. If `main` moved, `git merge origin/main` first (merge commits are allowed; never
    force-push). A branch from before the layout change of #221 (no `bots/` folder yet): `--migrate-branch` instead
-   (AGENTS.md, Branches and pull requests).
+   (AGENTS.md, Repo map).
 2. **Code rules.** Readable names, no new globals, team slots not player IDs, guard nil handles, Dota facts from
    game data. Every new or uncertain behaviour gets a throttled `[SHy-<TAG>] t=%.0f <hero> ...` log.
 3. **Do not run CI locally** (AGENTS.md, Checks). No `luajit`, no test run, no `luacheck`, no syntax compile, and

@@ -830,7 +830,9 @@ local function pickNextBotHero()
 			local roleIdx = TeamOrder.RoleIndex(rolePlayers, playerId, slot)
 			local heroName = chooseHeroForSlot(roleIdx, playerId)
 			SelectHero(playerId, heroName)
-			pickState.NextPickAt[slot] = math.huge
+			-- #619: picks now come a fraction of a second apart; when the engine did not take this one (the slot still
+			-- has no hero), it is tried again after a second instead of never.
+			pickState.NextPickAt[slot] = GameTime() + 1.0
 			print(
 				string.format(
 					"[SHy-PICK] t=%.0f %s pick team=%s id=%s slot=%d role-idx=%d pos=%s forced=%s",
@@ -1000,15 +1002,26 @@ local function initPickTimes()
 	then
 		return
 	end
-	local startTime = GameTime() + 3
-	local slotDelay = GetTeam() * 3
-	local minJitter, maxJitter = 1, 3
+	-- #619: no human is still picking, so the bots pick at once (bots/lib/systems/pick_timing.lua).
+	local PickTiming = require(GetScriptDirectory() .. "/lib/systems/pick_timing")
 	local teamPlayers = GetTeamPlayers(GetTeam(), true)
+	local times = PickTiming.Times(GameTime(), GetTeam() == TEAM_DIRE, #teamPlayers)
 	for slot = 1, #teamPlayers do
-		local jitter = RandomFloat(minJitter, maxJitter)
-		pickState.NextPickAt[slot] = startTime + (slot - 1) * slotDelay + jitter
+		pickState.NextPickAt[slot] = times[slot]
 	end
 	pickState.initialized = true
+	print(
+		string.format(
+			"[SHy-PICK] t=%.0f %s schedule players=%d first=%.1f last=%.1f gap=%.1f humans=%s",
+			DotaTime(),
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			#teamPlayers,
+			(times[1] or GameTime()) - GameTime(),
+			(times[#teamPlayers] or GameTime()) - GameTime(),
+			PickTiming.GAP,
+			Utils.IsHumanPlayerInAnyTeam() and "yes" or "no"
+		)
+	)
 end
 function Think()
 	MatchTrace.MatchMarker("start", "mode=" .. tostring(GetGameMode()))
@@ -1151,7 +1164,35 @@ function UpdateLaneAssignments()
 		chatCallbackInstalled = true
 	end
 	assignLanes()
-	return laneAssignments[teamKey]
+	-- [SHy-ROLE] t= lanes team= slots=<slot>:<player id>:<hero>:<lane>/<role>,... (#448): the lanes handed to the engine,
+	-- when they change (checked at most every 5 s). Io's GetAssignedLane read mid in most games since 195
+	-- (`[SHy-TP] ... posLane=bot engineLane=mid`, bot in some) while her role lanes her bottom; this line tells whether this
+	-- table or the engine gives her mid (lane 1 top, 2 mid, 3 bot).
+	local lanes = laneAssignments[teamKey]
+	if lanes ~= nil and DotaTime() >= (pickState.laneLogAt or -math.huge) then
+		pickState.laneLogAt = DotaTime() + 5
+		local players = GetTeamPlayers(GetTeam()) or {}
+		local roles = Role.RoleAssignment[teamKey] or {}
+		local parts = {}
+		for slot = 1, 5 do
+			local playerId = players[slot]
+			local hero = playerId ~= nil and GetSelectedHeroName(playerId) or ""
+			parts[slot] = string.format(
+				"%d:%s:%s:%s/%s",
+				slot,
+				tostring(playerId),
+				hero ~= "" and (string.gsub(hero, "npc_dota_hero_", "")) or "-",
+				tostring(lanes[slot]),
+				tostring(roles[slot])
+			)
+		end
+		local text = table.concat(parts, ",")
+		if pickState.laneLog ~= text then
+			pickState.laneLog = text
+			print(string.format("[SHy-ROLE] t=%.0f lanes team=%s slots=%s", DotaTime(), teamKey, text))
+		end
+	end
+	return lanes
 end
 function AlignLanesBasedOnRoles(teamKey)
 	for index, role in pairs(Role.RoleAssignment[teamKey]) do

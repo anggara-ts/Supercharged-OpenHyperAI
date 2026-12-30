@@ -282,6 +282,40 @@ function itemCastRanges(folder) {
 	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
 }
 
+// npc_abilities.txt: AbilityValues keys of non-hero abilities that the code reads, written as AbilityValue[name][key]
+// (#388: the Tormentor's shield, for the defend objective hold). Set here, next to its reader, so other branches'
+// MANIFEST entries merge cleanly.
+MANIFEST.abilityValue = {
+	miniboss_unyielding_shield: [
+		"damage_absorb",
+		"absorb_bonus_per_interval",
+		"regen_per_second",
+		"regen_bonus_per_interval",
+	],
+};
+// heroes/npc_dota_hero_sniper.txt (#629): how long a Shrapnel area lasts and when it starts, for the one-at-a-time rule
+// at Roshan and the Tormentor (bots/lib/systems/sniper_lane_shrapnel_rules.lua).
+MANIFEST.abilityValue.sniper_shrapnel = ["duration", "damage_delay"];
+
+// AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
+// npc_abilities.txt and the hero files here (loadGame, as itemCastRanges reads items.txt), so generate() is not changed
+// by this table.
+function abilityValueTables(folder) {
+	const abilities = loadGame(folder).abilities;
+	const out = {};
+	for (const [name, keys] of Object.entries(MANIFEST.abilityValue)) {
+		const ability = abilities[name];
+		if (!ability) throw new Error("npc_abilities.txt and heroes/*.txt have no " + name);
+		const values = abilityValues(ability, new RegExp("^(?:" + keys.join("|") + ")$"));
+		for (const key of keys) {
+			if (values[key] === undefined) throw new Error(name + " has no number for " + key);
+		}
+		delete values[MANIFEST.ability.castRangeKey];
+		out[name] = values;
+	}
+	return out;
+}
+
 function abilityNames(game) {
 	const names = new Set(MANIFEST.ability.extra);
 	for (const hero of Object.values(game.heroes)) {
@@ -443,6 +477,19 @@ function render(folder, data, stats) {
 		"-- Aether Lens and other cast range bonuses are not in it.",
 		"function GameValues.ItemCastRange(itemName, level)",
 		"\treturn atLevel(GameValues.ItemRange[itemName], level)",
+		"end",
+		"",
+		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
+		"-- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).",
+		...luaAssign("AbilityValue", abilityValueTables(folder)),
+		"",
+		"-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.",
+		"function GameValues.Value(abilityName, key, level)",
+		"\tlocal ability = GameValues.AbilityValue[abilityName]",
+		"\tif ability == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\treturn atLevel(ability[key], level)",
 		"end",
 		"",
 		"-- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose",
