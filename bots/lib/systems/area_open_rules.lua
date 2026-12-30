@@ -188,8 +188,11 @@ end
 -- teleport-interrupt and farm charges are not gated. Not SPELLS / Verdict: a charge catches one target (no
 -- MIN_CAUGHT) and keeps the hero file's own count (allies near the target against the enemies there, CHARGE_RADIUS).
 -- CHARGE_HP and CHARGE_RADIUS are choices (the plan's "about 50%", the hero file's old count radius), not game data.
+-- CHARGE_RECHECK: a held charge is read again after this many seconds (a choice: the fog and follower reads are not
+-- run on every think of a hold); a charge that goes always comes from a fresh read.
 AreaOpenRules.CHARGE_HP = 0.5
 AreaOpenRules.CHARGE_RADIUS = 1200
+AreaOpenRules.CHARGE_RECHECK = 0.25
 
 -- Seconds from the cast to the landing: the wind-up the release timer waits (the hero file's remap of the distance
 -- onto 0.3 .. chargeup_time) plus the travel at charge_speed (heroes/npc_dota_hero_primal_beast.txt, 2026-12-11:

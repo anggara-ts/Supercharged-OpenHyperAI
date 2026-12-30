@@ -276,8 +276,10 @@ function X.ConsiderOnslaught()
 	-- 38-43% and died 6-8 s later; #48 keeps the low-HP charge for the escape), ours near the target against the
 	-- enemies there in sight and in the fog (last-seen info), and 2+ allies who reach the landing within the charge
 	-- time (wind-up + travel at charge_speed, heroes/npc_dota_hero_primal_beast.txt: 1200). Games 211 and 212: 8
-	-- deaths each within 4 s of his own charge or Trample. A held charge prints X.LogOnslaughtEngageSkip.
-	if isGoingOnSomeone then
+	-- deaths each within 4 s of his own charge or Trample. A held charge prints X.LogOnslaughtEngageSkip and is read
+	-- again after AreaOpen.Rules.CHARGE_RECHECK (the fog and follower reads are not run on every think of a hold); a
+	-- charge that goes always comes from a fresh read.
+	if isGoingOnSomeone and DotaTime() >= (bot._onslaughtEngageRecheckAt or -999) then
 		if
 			Fu.IsValidHero(botTarget)
 			and Fu.CanBeAttacked(botTarget)
@@ -298,6 +300,7 @@ function X.ConsiderOnslaught()
 				X.LogOnslaughtEngage(read, botTarget, distance)
 				return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 			end
+			bot._onslaughtEngageRecheckAt = DotaTime() + AreaOpen.Rules.CHARGE_RECHECK
 			if skipLogDue then
 				X.LogOnslaughtEngageSkip(read, botTarget, distance)
 			end

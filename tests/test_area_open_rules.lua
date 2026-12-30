@@ -362,6 +362,7 @@ T.test("area open rules: the charge time and the charge verdict (#515)", functio
 	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 	T.eq(R.CHARGE_HP, 0.5, "about 50% HP (the plan)")
 	T.eq(R.CHARGE_RADIUS, 1200, "the hero file's old count radius")
+	T.eq(R.CHARGE_RECHECK, 0.25, "a held charge is read again after 0.25 s")
 	-- heroes/npc_dota_hero_primal_beast.txt (2026-12-11): max_distance 2000, charge_speed 1200, chargeup_time 2.2.
 	T.eq(GameValues.Get("primal_beast_onslaught", "max_distance"), 2000, "max_distance from the game files")
 	T.near(R.ChargeSeconds(0.8, 600, 1200), 1.3, 1e-9, "600 away: 0.8 s wind-up + 0.5 s travel")
