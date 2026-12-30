@@ -9,7 +9,8 @@
 -- ALL (every bot on the team goes, by TP when the walk is long). A chat command (`!push top`) is FORCE NEAR,
 -- `!push top all` FORCE ALL. A normal ping is read by what is near it. A non-normal ping is either a click on a unit or
 -- the X-ping on the ground (game 075: both arrive the same), so only the distance tells them apart: by an enemy hero,
--- or within DIRECT_CLICK_RADIUS of Roshan or a building, it is about that target; anywhere else, beside the pit, a
+-- or within DIRECT_CLICK_RADIUS of Roshan (BuildingClickRadius of a building), it is about that target; anywhere else,
+-- beside the pit, a
 -- building, a camp or an enemy wave too, it is the X-ping "danger, back off" (never forced).
 local Rules = {}
 
@@ -436,6 +437,16 @@ Rules.DIRECT_CLICK_RADIUS = 250
 -- own radius, the game's selection ring (npc_units.txt "RingRadius": npc_dota_goodguys_fort / npc_dota_badguys_fort 350,
 -- barracks 220, towers 120).
 Rules.ANCIENT_CLICK_RADIUS = 350
+-- A tower or a barracks: the model is tall, so a click on its upper part lands on the ground behind its base. Live game
+-- 86ce16f (2026-12-30) had five clicks on T2 towers 260-298 from the centre, all read as an X-ping ("Noted"), and every
+-- click read as push / defend there was within 53-244. 320 takes the five with a margin and stays under the Ancient's
+-- 350; Roshan and the Tormentor keep DIRECT_CLICK_RADIUS. A log estimate, not game data (the x-ping line's clickR= and
+-- buildingDist= are there to tune it).
+Rules.BUILDING_CLICK_RADIUS = 320
+-- The click radius of a lane building (Rules.ClickedOn): the Ancient's, else a tower's or a barracks'.
+function Rules.BuildingClickRadius(isAncient)
+	return isAncient and Rules.ANCIENT_CLICK_RADIUS or Rules.BUILDING_CLICK_RADIUS
+end
 -- A fog ping is a "chase here" when an enemy hero was seen this recently this close to it.
 Rules.CHASE_SEEN_SECONDS = 5
 Rules.CHASE_RADIUS = 1000
@@ -607,7 +618,8 @@ function Rules.NearestCamp(camps, x, y)
 end
 
 -- What a non-normal ping was clicked on: "rosh", "tormentor", "push" (an enemy building) or "defend" (ours), and how far
--- the ping is from it; nil when none of them is within DIRECT_CLICK_RADIUS (ANCIENT_CLICK_RADIUS for an Ancient): the X-ping on the ground.
+-- the ping is from it; nil when none of them is within its click radius (DIRECT_CLICK_RADIUS for Roshan,
+-- Rules.BuildingClickRadius for a building): the X-ping on the ground.
 -- Roshan counts only while we see him
 -- (an unseen Roshan can't be clicked). A camp is no unit, and an enemy wave does not count either (maintainer decision,
 -- 2026-12-23: "yes X-ping should win over creep fight"): a click on a creep reads as danger.
@@ -622,7 +634,7 @@ local function ClickedOn(f)
 	if (f.ourBuildingDist or math.huge) < dist then
 		dist, kind, isAncient = f.ourBuildingDist, "defend", f.ourIsAncient
 	end
-	if dist <= (isAncient and Rules.ANCIENT_CLICK_RADIUS or Rules.DIRECT_CLICK_RADIUS) then
+	if dist <= Rules.BuildingClickRadius(isAncient) then
 		return kind, dist
 	end
 	return nil
@@ -1274,6 +1286,35 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 	return plan
 end
 
+-- The reply key a refused order says (the refuse branch of Rules.ReplyPlan, before the burst and the limit): the check's
+-- reason, else the refuser's line (nil: no bot to say it), else "busy".
+function Rules.RefusalKey(why, refuser)
+	if why ~= "nobody-free" then
+		return why
+	end
+	if refuser ~= nil then
+		return refuser.key
+	end
+	return "busy"
+end
+
+-- A repeated ping forced an order while the ping before it still has its reason queued, not said yet (`heldKeys`: their
+-- reply keys). Keep that line (its time and its speaker) and queue nothing new when the forced order is refused again
+-- with the same reason (`verdict`, `newKey`: Rules.RefusalKey); else it is dropped as before (the bots go, or another
+-- reason replaces it). Live game 86ce16f, 20:03-20:13: four Roshan pings in 7 s, each refused too-weak-roshan, each
+-- dropped the line before it, so the human read nothing until 3 s after his last ping.
+function Rules.InsistKeeps(verdict, newKey, heldKeys)
+	if verdict ~= "refuse" or newKey == nil then
+		return false
+	end
+	for _, key in ipairs(heldKeys or {}) do
+		if key == newKey then
+			return true
+		end
+	end
+	return false
+end
+
 -- What one bot says when an order the team agreed to is over because every bot left it before one of them did anything
 -- for it (human_orders.lua SayLost). `left`: list of { id =, why = (its `done` reason), hp = }. The reason that tells the
 -- human most comes first, whichever bot had it. A bot that retreats while it is healthy (a big enemy group near it) says
@@ -1443,6 +1484,48 @@ function Rules.BusyKey(state)
 	return "busy"
 end
 
+-- A busy line that refuses a ping of another kind names that ping (live game 86ce16f, 23:52-24:57: three Roshan pings
+-- were answered "Pushing mid", and the human read it as the bots ignoring him): "Pushing mid, Roshan later". The word
+-- of each ping kind is a key in bots/lib/data/human_order_lines.lua (`ping-*`), filled into its "later" line. A busy
+-- line of the same kind (a push ping, "Pushing mid") stays as it is, and so does a ping with no word (danger, fog,
+-- move) and an attack ping without its hero's name.
+Rules.PING_WORDS = {
+	rosh = "ping-rosh",
+	tormentor = "ping-tormentor",
+	push = "ping-push",
+	defend = "ping-defend",
+	farm = "ping-farm",
+	gank = "ping-attack",
+	focus = "ping-attack",
+	chase = "ping-attack",
+	group = "ping-group",
+}
+-- The ping word a busy line already is.
+Rules.BUSY_PING_WORDS = {
+	["busy-roshan"] = "ping-rosh",
+	["busy-tormentor"] = "ping-tormentor",
+	["busy-push"] = "ping-push",
+	["busy-defend"] = "ping-defend",
+	["busy-farm"] = "ping-farm",
+	["busy-gank"] = "ping-attack",
+	["busy-group"] = "ping-group",
+}
+-- `kind`: the refused order's kind; `key`: the reply key said; `hasTarget`: the order names an enemy hero. Returns the
+-- ping word key, or nil (the line stays as it is).
+function Rules.LaterPing(kind, key, hasTarget)
+	if type(key) ~= "string" or key:sub(1, 5) ~= "busy-" then
+		return nil
+	end
+	local word = Rules.PING_WORDS[kind or ""]
+	if word == nil or word == Rules.BUSY_PING_WORDS[key] then
+		return nil
+	end
+	if word == "ping-attack" and not hasTarget then
+		return nil
+	end
+	return word
+end
+
 -- What a bot that goes says (maintainer, game 077: "instead of generic 'on my way', change to 'pushing bot', 'on my
 -- way' (when checking fog), 'attacking medusa'"): the reply key for an order of `kind` on `lane` ("top" / "mid" /
 -- "bot" or nil); `hasTarget`: the order is on an enemy hero. The lines are in bots/lib/data/human_order_lines.lua.
@@ -1558,6 +1641,21 @@ Rules.WALK_FOES_MIN = 3
 function Rules.WalkBlocked(foesAhead, alliesWithBot)
 	local foes = foesAhead or 0
 	return foes >= Rules.WALK_FOES_MIN and foes > (alliesWithBot or 1)
+end
+
+-- A bot that stopped its walk for enemy heroes on the way (Rules.WalkBlocked: more of them than of ours) and then
+-- retreats or drops to low HP met the enemy: the order ends for the team (human_orders.lua Orders.ForBot, `done
+-- why=met-enemy`), so no bot walks out of the fountain toward the same group again. Live game 86ce16f, 49:41-49:56: a
+-- Tormentor order's walk stopped at foes=3-4 allies=2, two bots queued retreat / low-hp, and Magnus still walked from the
+-- fountain toward the five of them. MET_ENEMY_SECONDS: how long after the last hold the retreat counts as caused by it
+-- (a walk-hold is read every think while it holds); a map estimate.
+Rules.MET_ENEMY_SECONDS = 8
+-- why: the bot's queue reason (Orders.ForBot); walkHoldAt: DotaTime() of its last walk-hold for this order, or nil.
+function Rules.MetEnemy(why, walkHoldAt, now)
+	if (why ~= "retreat" and why ~= "low-hp") or walkHoldAt == nil or now == nil then
+		return false
+	end
+	return now - walkHoldAt >= 0 and now - walkHoldAt <= Rules.MET_ENEMY_SECONDS
 end
 
 return Rules

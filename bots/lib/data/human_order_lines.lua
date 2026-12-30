@@ -10,7 +10,9 @@
 -- moves nobody: maintainer 2026-12-28, "yes please respond any ping"). {name} is the human's hero (the
 -- replies to a command), {s} the seconds until a dead bot respawns, {lane} the lane (lane_top / lane_mid / lane_bot of
 -- the same language), {target} the enemy hero's display name, {cmd} the command word the human typed (which_lane:
--- `!def` for a defend, `!push` when none is given).
+-- `!def` for a defend, `!push` when none is given). A busy line that refuses a ping of another kind names the ping
+-- (Rules.LaterPing, live game 86ce16f 23:52): `later` wraps the busy line ({busy}) and the ping's word ({ping}, a
+-- `ping-*` key, with {olane} the pinged lane and {target} the enemy hero): "Pushing mid, Roshan later".
 local Lines = {
 	en = {
 		which_lane = "{name}, which lane? {cmd} top / mid / bot",
@@ -61,6 +63,14 @@ local Lines = {
 		["busy-shop"] = "Shopping",
 		["busy-group"] = "Grouping up",
 		["busy-tormentor"] = "Going Tormentor",
+		later = "{busy}, {ping} later",
+		["ping-rosh"] = "Roshan",
+		["ping-tormentor"] = "Tormentor",
+		["ping-push"] = "push {olane}",
+		["ping-defend"] = "defend {olane}",
+		["ping-farm"] = "the camp",
+		["ping-attack"] = "{target}",
+		["ping-group"] = "grouping",
 		["too-weak-roshan"] = "Too weak for Roshan",
 	},
 	zh = {
@@ -112,6 +122,14 @@ local Lines = {
 		["busy-shop"] = "在买东西",
 		["busy-group"] = "在集合",
 		["busy-tormentor"] = "去打痛苦魔方",
+		later = "{busy}，等下再{ping}",
+		["ping-rosh"] = "打肉山",
+		["ping-tormentor"] = "打痛苦魔方",
+		["ping-push"] = "推{olane}",
+		["ping-defend"] = "守{olane}",
+		["ping-farm"] = "清野",
+		["ping-attack"] = "打{target}",
+		["ping-group"] = "集合",
 		["too-weak-roshan"] = "我们打不过肉山",
 	},
 	ru = {
@@ -163,6 +181,14 @@ local Lines = {
 		["busy-shop"] = "Закупаюсь",
 		["busy-group"] = "Собираемся",
 		["busy-tormentor"] = "Иду к Торментору",
+		later = "{busy}, {ping} потом",
+		["ping-rosh"] = "Рошан",
+		["ping-tormentor"] = "Торментор",
+		["ping-push"] = "пуш {olane}",
+		["ping-defend"] = "защита {olane}",
+		["ping-farm"] = "лагерь",
+		["ping-attack"] = "{target}",
+		["ping-group"] = "сбор",
 		["too-weak-roshan"] = "Слишком слабы для Рошана",
 	},
 	ja = {
@@ -214,6 +240,14 @@ local Lines = {
 		["busy-shop"] = "買い物中",
 		["busy-group"] = "集合中",
 		["busy-tormentor"] = "トーメンターに行く",
+		later = "{busy}、{ping}は後で",
+		["ping-rosh"] = "ロシャン",
+		["ping-tormentor"] = "トーメンター",
+		["ping-push"] = "{olane}プッシュ",
+		["ping-defend"] = "{olane}防衛",
+		["ping-farm"] = "キャンプ",
+		["ping-attack"] = "{target}",
+		["ping-group"] = "集合",
 		["too-weak-roshan"] = "ロシャンにはまだ弱い",
 	},
 	id = {
@@ -265,6 +299,14 @@ local Lines = {
 		["busy-shop"] = "Lagi belanja",
 		["busy-group"] = "Lagi kumpul",
 		["busy-tormentor"] = "Menuju Tormentor",
+		later = "{busy}, {ping} nanti",
+		["ping-rosh"] = "Roshan",
+		["ping-tormentor"] = "Tormentor",
+		["ping-push"] = "push {olane}",
+		["ping-defend"] = "def {olane}",
+		["ping-farm"] = "camp",
+		["ping-attack"] = "{target}",
+		["ping-group"] = "kumpul",
 		-- #87's Roshan refusal (mode_roshan_generic.lua); the en/zh/ru/ja lines come with #87.
 		["too-weak-roshan"] = "Belum kuat lawan Roshan",
 	},
@@ -277,7 +319,8 @@ end
 
 -- The line for `key` in `locale` (English when the locale or the key is missing), with {name}, {s}, {lane},
 -- {target} and {cmd} filled in. `extra`: { lane = "top" / "mid" / "bot", target = the enemy hero's display name,
--- cmd = the command word } or nil.
+-- cmd = the command word, ping = a `ping-*` key (the line is wrapped in `later` with that word), olane = the pinged
+-- lane for {olane} } or nil.
 function Lines.Get(locale, key, name, seconds, extra)
 	local set = type(Lines[locale]) == "table" and Lines[locale] or Lines.en
 	local line = set[key]
@@ -285,12 +328,24 @@ function Lines.Get(locale, key, name, seconds, extra)
 		line = Lines.en[key] or Lines.en.busy
 	end
 	extra = extra or {}
-	local laneWord = extra.lane ~= nil and (set["lane_" .. extra.lane] or Lines.en["lane_" .. extra.lane]) or ""
+	local function LaneWord(lane)
+		return lane ~= nil and (set["lane_" .. lane] or Lines.en["lane_" .. lane]) or ""
+	end
 	line = string.gsub(line, "{name}", Plain(name))
 	line = string.gsub(line, "{s}", tostring(math.floor(seconds or 0)))
-	line = string.gsub(line, "{lane}", Plain(laneWord))
+	line = string.gsub(line, "{lane}", Plain(LaneWord(extra.lane)))
 	line = string.gsub(line, "{target}", Plain(extra.target))
 	line = string.gsub(line, "{cmd}", Plain(extra.cmd or "!push"))
+	local word = extra.ping ~= nil and (set[extra.ping] or Lines.en[extra.ping]) or nil
+	if word ~= nil then
+		word = string.gsub(word, "{olane}", Plain(LaneWord(extra.olane)))
+		word = string.gsub(word, "{target}", Plain(extra.target))
+		-- No lane given: "push {olane}" reads "push".
+		word = string.gsub(word, "^%s+", "")
+		word = string.gsub(word, "%s+$", "")
+		local later = string.gsub(set.later or Lines.en.later, "{busy}", Plain(line))
+		line = string.gsub(later, "{ping}", Plain(word))
+	end
 	return line
 end
 

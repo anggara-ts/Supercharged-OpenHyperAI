@@ -284,9 +284,9 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	T.eq(R.Classify({ normal = false, visible = true, roshan = true }), "danger", "the pit seen, he is not")
 	-- A building of either team.
 	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 200 }), "push", "a click on their tower")
-	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 300 }), "danger", "300 from their tower")
+	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 321 }), "danger", "321 from their tower")
 	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 200 }), "defend", "a click on our tower")
-	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 300 }), "danger", "300 from our tower")
+	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 321 }), "danger", "321 from our tower")
 	T.eq(R.Classify({ normal = false, enemyBuildingDist = 600, ourBuildingDist = 100 }), "defend", "the nearer one")
 	-- The Ancient is bigger: four clicks on the enemy's in game 096 (t=2156-2160), 222 to 272 from its centre.
 	for _, dist in ipairs({ 222, 262, 272, 350 }) do
@@ -298,8 +298,8 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	local beside = { normal = false, visible = true, enemyBuildingDist = 351, enemyIsAncient = true }
 	T.eq(R.Classify(beside), "danger", "351 from their Ancient: beside it")
 	-- The nearer building decides, and with its own radius.
-	local ourTower = { normal = false, ourBuildingDist = 300, enemyBuildingDist = 340, enemyIsAncient = true }
-	T.eq(R.Classify(ourTower), "danger", "300 from a tower of ours, their Ancient farther off")
+	local ourTower = { normal = false, ourBuildingDist = 330, enemyBuildingDist = 340, enemyIsAncient = true }
+	T.eq(R.Classify(ourTower), "danger", "330 from a tower of ours, their Ancient farther off")
 	-- A camp is no unit: always danger, unless a building beside it was clicked.
 	T.eq(R.Classify({ normal = false, visible = true, campDist = 20 }), "danger", "on a camp")
 	T.eq(R.Classify({ normal = false, campDist = 100, ourBuildingDist = 200 }), "defend", "our tower by a camp")
@@ -315,12 +315,97 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	T.eq(near(462, { ourBuildingDist = 25 }), "defend", "on ours")
 	T.eq(near(300, { roshanDist = 80 }), "rosh", "on Roshan")
 	T.eq(near(90, { enemyBuildingDist = 200 }), "gank", "on him, beside the tower")
-	T.eq(near(462, { enemyBuildingDist = 300 }), "gank", "on neither: about him, as before")
+	T.eq(near(462, { enemyBuildingDist = 330 }), "gank", "on neither: about him, as before")
 	T.eq(near(462, { enemyBuildingDist = 25, normal = true }), "gank", "a normal ping: as before")
 	-- Normal pings at the same distances: as before.
 	T.eq(R.Classify({ normal = true, visible = true, roshan = true, roshanDist = 592 }), "rosh", "normal, at the pit")
 	T.eq(R.Classify({ normal = true, visible = true, enemyBuildingDist = 650 }), "push", "normal, 650 from their tower")
 	T.eq(R.Classify({ normal = true, visible = true, ourBuildingDist = 750 }), "defend", "normal, 750 from our tower")
+end)
+
+-- Live game 86ce16f (2026-12-30): five clicks on T2 towers 260-298 from the centre were read as X-pings ("Noted").
+T.test("human orders: a click on a tower or barracks counts up to 320, Roshan's stays 250 (game 86ce16f)", function()
+	local R = rules()
+	T.eq(R.BUILDING_CLICK_RADIUS, 320, "a tower's or a barracks' click radius")
+	T.eq(R.BuildingClickRadius(false), 320, "a tower")
+	T.eq(R.BuildingClickRadius(true), 350, "the Ancient keeps its own")
+	for _, dist in ipairs({ 260, 279, 288, 296, 298, 320 }) do
+		T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = dist }), "push", dist .. " from theirs")
+		T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = dist }), "defend", dist .. " from ours")
+	end
+	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 321 }), "danger", "321: beside it")
+	T.eq(R.DIRECT_CLICK_RADIUS, 250, "Roshan's radius does not move")
+	T.eq(R.Classify({ normal = false, visible = true, roshan = true, roshanDist = 290 }), "danger", "290 from Roshan")
+end)
+
+-- Live game 86ce16f, 20:03-20:13: four Roshan pings, each refused too-weak-roshan, each dropped the line before it.
+T.test("human orders: a forced ping refused for the same reason keeps the queued line (game 86ce16f)", function()
+	local R = rules()
+	T.eq(R.RefusalKey("too-weak-roshan", nil), "too-weak-roshan", "the check's reason")
+	T.eq(R.RefusalKey("nobody-free", { id = 3, key = "busy-push" }), "busy-push", "the refuser's line")
+	T.eq(R.RefusalKey("nobody-free", { id = 3 }), nil, "a refuser with no line")
+	T.eq(R.RefusalKey("nobody-free", nil), "busy", "nobody to name a reason")
+	T.eq(R.InsistKeeps("refuse", "too-weak-roshan", { "too-weak-roshan" }), true, "same reason: kept")
+	T.eq(R.InsistKeeps("refuse", "busy-push", { "too-weak-roshan" }), false, "another reason: dropped")
+	T.eq(R.InsistKeeps("go", nil, { "too-weak-roshan" }), false, "the bots go: dropped")
+	T.eq(R.InsistKeeps("queue", nil, { "too-weak-roshan" }), false, "queued: dropped")
+	T.eq(R.InsistKeeps("refuse", nil, { "busy" }), false, "no line now: dropped")
+	T.eq(R.InsistKeeps("refuse", "too-weak-roshan", {}), false, "nothing held")
+	-- The refuse branch of ReplyPlan says the same key RefusalKey names.
+	for _, case in ipairs({
+		{ why = "too-weak-roshan" },
+		{ why = "nobody-free", refuser = { id = 3, key = "busy-farm" } },
+		{ why = "nobody-free" },
+	}) do
+		local plan = R.ReplyPlan("rosh", "refuse", case.why, case.refuser, { now = 900 })
+		T.eq(plan[1].key, R.RefusalKey(case.why, case.refuser), "ReplyPlan and RefusalKey agree: " .. case.why)
+	end
+end)
+
+-- Live game 86ce16f, 23:52-24:57: three Roshan pings answered "Pushing mid" read as the bots ignoring the human.
+T.test("human orders: a busy line refusing another kind of ping names the ping (game 86ce16f)", function()
+	local R = rules()
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(R.LaterPing("rosh", "busy-push", false), "ping-rosh", "a Roshan ping, busy pushing")
+	T.eq(R.LaterPing("tormentor", "busy-fight", false), "ping-tormentor", "a fight is busy too")
+	T.eq(R.LaterPing("defend", "busy-farm", false), "ping-defend", "a defend ping, busy farming")
+	T.eq(R.LaterPing("push", "busy-push", false), nil, "a push ping, busy pushing: as it is")
+	T.eq(R.LaterPing("rosh", "busy-roshan", false), nil, "Going Roshan answers a Roshan ping")
+	T.eq(R.LaterPing("gank", "busy-gank", true), nil, "ganking answers a gank ping")
+	T.eq(R.LaterPing("gank", "busy-push", true), "ping-attack", "an attack ping with its hero")
+	T.eq(R.LaterPing("gank", "busy-push", false), nil, "an attack ping without a name")
+	T.eq(R.LaterPing("danger", "busy-defend", false), nil, "an X-ping has no word")
+	T.eq(R.LaterPing("rosh", "too-weak-roshan", false), nil, "not a busy line")
+	T.eq(R.LaterPing("rosh", "busy", false), nil, "Can't now stays")
+	local function said(locale, key, kind, extra)
+		extra = extra or {}
+		extra.ping = R.LaterPing(kind, key, extra.target ~= nil)
+		return Lines.Get(locale, key, "Leshrac", nil, extra)
+	end
+	T.eq(said("en", "busy-push", "rosh", { lane = "mid" }), "Pushing mid, Roshan later", "what the human reads")
+	T.eq(said("en", "busy-farm", "defend", { olane = "top" }), "Farming, defend top later", "the pinged lane")
+	T.eq(said("en", "busy-farm", "push"), "Farming, push later", "no lane")
+	T.eq(said("en", "busy-push", "gank", { lane = "bot", target = "Sniper" }), "Pushing bot, Sniper later", "a hero")
+	T.eq(said("id", "busy-push", "rosh", { lane = "mid" }), "Push tengah, Roshan nanti", "Indonesian")
+	T.eq(said("zh", "busy-push", "rosh", { lane = "mid" }), "去推中路，等下再打肉山", "Chinese")
+	T.eq(Lines.Get("en", "busy-push", "Leshrac", nil, { lane = "mid" }), "Pushing mid", "no ping: as before")
+	for _, locale in ipairs({ "en", "zh", "ru", "ja", "id" }) do
+		for _, word in pairs(R.PING_WORDS) do
+			T.ok(Lines[locale][word] ~= nil, locale .. " has " .. word)
+		end
+		local line = said(locale, "busy-push", "tormentor", { lane = "top" })
+		T.ok(line:find("{", 1, true) == nil, locale .. " fills every slot: " .. line)
+	end
+end)
+
+-- Live game 86ce16f, 49:41: the walk stopped for foes=3-4 allies=2, two bots backed off, Magnus walked out again.
+T.test("human orders: a retreat right after a walk-hold ends the order (game 86ce16f)", function()
+	local R = rules()
+	T.eq(R.MetEnemy("retreat", 2981, 2983), true, "Invoker: held, then retreat 2 s later")
+	T.eq(R.MetEnemy("low-hp", 2981, 2984), true, "Techies: held, then low HP")
+	T.eq(R.MetEnemy("low-hp", 2981, 2981 + R.MET_ENEMY_SECONDS + 1), false, "long after the hold")
+	T.eq(R.MetEnemy("dead", 2981, 2983), false, "a death queues, it rejoins on respawn")
+	T.eq(R.MetEnemy("retreat", nil, 2983), false, "no hold before")
 end)
 
 T.test("human orders: a danger ping whose radius reaches the pit or Roshan calls him off", function()
@@ -2076,6 +2161,45 @@ T.test("human orders: a refused Roshan ping does not start the bots' own Roshan 
 	T.eq(why(), "team-call", "the human hits him: the rest joins")
 end)
 
+-- Live game 86ce16f, 20:03-20:13: four Roshan pings, each forced order refused again for the same reason, and each
+-- dropped the line before it; the human read nothing until he stopped pinging.
+T.test("human orders: repeated pings refused for the same reason keep the first line (game 86ce16f)", function()
+	local Orders, ping = AtThePit(800)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.GetRoshanKillTime = function()
+		return 700
+	end
+	ping(-2984, 2349, true)
+	T.eq(Printed("verdict=refuse why=roshan-dead"), 1, "refused: he is surely dead")
+	T.eq(#Orders.state.replies, 1, "the reason waits for an insist")
+	local line = Orders.state.replies[1]
+	local at, speaker = line.at, line.speakerId
+	for i, time in ipairs({ 800.5, 801 }) do
+		T.stub.time = time
+		ping(-2984, 2349, true)
+		T.eq(Printed("verdict=refuse why=roshan-dead"), i + 1, "the forced order is refused again")
+	end
+	T.eq(Printed("- keep id="), 2, "kept twice")
+	T.eq(Printed("why=same-refusal was="), 2, "logged with the order it was queued for")
+	T.eq(Printed("why=forced"), 0, "nothing dropped")
+	T.eq(#Orders.state.replies, 1, "still one line")
+	T.eq(Orders.state.replies[1], line, "the first line")
+	T.eq(line.at, at, "said when it was due")
+	T.eq(line.speakerId, speaker, "by its bot")
+	T.eq(line.orderId, Orders.state.nextId, "it belongs to the newest order of the chain")
+	T.eq(Printed("quiet=same-refusal"), 2, "the order lines say why they queue nothing")
+	-- He may be up now: the next insist goes, and the reason is dropped.
+	Fu.GetRoshanKillTime = function()
+		return 0
+	end
+	T.stub.time = 801.5
+	ping(-2984, 2349, true)
+	T.eq(Printed("reply=roshan-dead why=forced"), 1, "dropped when the bots go")
+	for _, reply in ipairs(Orders.state.replies) do
+		T.ok(reply.key ~= "roshan-dead", "no reason left: " .. tostring(reply.key))
+	end
+end)
+
 T.test("human orders: another X-ping at the pit starts the 60 s again", function()
 	local Orders, ping, _, _, bots = AtThePit(800)
 	ping(-2482, 2662, false)
@@ -2932,6 +3056,28 @@ T.test("human orders: an empty Tormentor spot, !stop, and a bot that leaves for 
 	T.eq(bots[1].tormentor_retry_at, 1321 + 90, "the bots' own call waits as well")
 end)
 
+-- Live game 86ce16f, 33:20: the team's Tormentor call gave up (failed-take, retry-after=90s), and the human's order sent
+-- three healed bots from the fountain back toward the Tormentor.
+T.test("human orders: the team's give-up of the Tormentor call ends the human's order (game 86ce16f)", function()
+	local Orders, ping, _, bots = TormentorTeam(1300)
+	bots[3].tormentor_retry_at = 1100
+	ping(TORMENTOR.x, TORMENTOR.y, true)
+	local order = Orders.state.order
+	T.eq(order.kind, "tormentor", "the order")
+	T.stub.time = 1301
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, order, "an old retry time does not end it")
+	-- The Tormentor mode gives up for the team (TormentorRules.EndTeamCall writes every bot).
+	for _, bot in ipairs(bots) do
+		bot.tormentor_retry_at = 1302 + 90
+	end
+	T.stub.time = 1302
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, nil, "the order is over")
+	T.eq(Printed("tormentor-gave-up id=" .. order.id .. " retryIn=90"), 1, "logged")
+	T.ok(Printed("done id=" .. order.id .. " kind=tormentor why=gave-up") >= 1, "each bot's part ends")
+end)
+
 -- The Tormentor mode itself (mode_assemble_with_humans_generic.lua): a "go" ping starts the take, the X-ping ends it,
 -- and after the 60 s the team waits for a new "go".
 T.test("human orders: the Tormentor mode obeys the X-ping and forgets the go before it", function()
@@ -2986,7 +3132,7 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 	world.neutrals = { roshan }
 	ping(-2950, 2300, false)
 	T.eq(Printed("x-ping kind=danger roshDist=- roshSeen=no "), 1, "an unseen Roshan")
-	-- Their tower: 300 from it is danger, 200 a click on it.
+	-- Their tower: 350 from it is danger, 200 a click on it (its click radius: 320).
 	world.enemyBuildings = {
 		T.stub.newUnit({
 			name = "npc_dota_badguys_tower1_top",
@@ -2996,9 +3142,13 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 		}),
 	}
 	T.stub.time = 810
-	ping(-4700, 6000, false)
-	T.eq(Printed("x-ping kind=danger "), 2, "300 from the tower")
-	T.eq(Printed(" building=badguys_tower1_top buildingDist=300 campDist=- heroDist=-"), 1, "its name and distance")
+	ping(-4650, 6000, false)
+	T.eq(Printed("x-ping kind=danger "), 2, "350 from the tower")
+	T.eq(
+		Printed(" building=badguys_tower1_top buildingDist=350 clickR=320 campDist=- heroDist=-"),
+		1,
+		"its name, distance and click radius"
+	)
 	T.eq(Orders.state.order, nil, "no push order")
 	T.stub.time = 820
 	ping(-4800, 6000, false)

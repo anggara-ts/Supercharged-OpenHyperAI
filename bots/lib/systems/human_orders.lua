@@ -14,7 +14,8 @@
 --     gank elsewhere), an enemy building or wave near their tower (push), our building or a wave coming to ours
 --     (defend), a neutral camp (one bot, a core first, clears it), Roshan's pit, or fog (chase a hero seen there a
 --     moment ago, or scout). A non-normal ping is a click on a unit or the X-ping on the ground, told apart by the
---     distance (Rules.DIRECT_CLICK_RADIUS): by an enemy hero, on Roshan or on a building it is about that target;
+--     distance (Rules.DIRECT_CLICK_RADIUS, Rules.BuildingClickRadius): by an enemy hero, on Roshan or on a building
+--     it is about that target;
 --     anywhere else, beside the pit, a building, a camp or an enemy wave too, it is "danger": the bots near it back
 --     off for a few seconds, on top of the running order (it does not replace it).
 --   * A danger ping at the Roshan pit also calls the take off (maintainer, 2026-12-25): a running Roshan order ends
@@ -46,7 +47,8 @@
 -- A ping on the spot where the hero order's target just died (Rules.OnTargetDeathSpot): skip why=target-dead-spot
 -- target= age= dist= at= spot=seen|last-seen|order (where his last spot came from) id=<the order>, once per ping.
 -- Every non-normal ping that was read, with the distances it was read by: <human> x-ping kind= roshDist=<to Roshan, -:
--- not seen> roshSeen=yes|no pitDist= building=<the nearest one in range|-> buildingDist= campDist= heroDist=<the enemy
+-- not seen> roshSeen=yes|no pitDist= building=<the nearest one in range|-> buildingDist= clickR=<its click radius>
+-- campDist= heroDist=<the enemy
 -- hero in range|-> tormDist=<to the Tormentor's spot> tormSeen=yes|no (that spot is in sight). A danger ping at the
 -- pit: <hero> rosh-off secs= by=<human> id=<the danger ping> renewed=yes|no, a Roshan order it ends: done
 -- why=danger-ping, and <hero> rosh-off-end why=timeout|called by=<human> held=<s>. By the Tormentor the same:
@@ -64,7 +66,11 @@
 -- <hero> tormentor-corner id= to= in= (it moves, or moved); <hero> tormentor-renew id= tier= count= (another ping);
 -- <hero> tormentor-start id= why= here= cores= coming= after=<seconds since the ping>;
 -- <human> tormentor-end id= why=taken|not-there|timeout|... lane= most=<ours there at once> hit=<seconds from the first
--- hit to the last> after=.
+-- hit to the last> after=. The team's own call gave up meanwhile: <hero> tormentor-gave-up id= retryIn= (then done
+-- why=gave-up); a bot back after low HP or a retreat: <hero> rejoin-power id= kind= after= ok=yes|no|skip why= (no:
+-- done why=too-weak). A bot that held its walk for enemy heroes and then retreats: <hero> met-enemy id= kind= tier=
+-- why= held= (done why=met-enemy). A forced ping refused again for the reason still queued: - keep id= reply=
+-- why=same-refusal was= (the order line: quiet=same-refusal); a busy line that names another ping: said ... named=.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -831,6 +837,36 @@ local function DropRefusals(orderId)
 	state.replyNextAt = nextAt
 end
 
+-- A repeated ping forced order `newId` (Orders.Start; `prevId`: the order of the ping before it). When it is refused
+-- again with the reason the earlier ping still has queued (Rules.InsistKeeps), that line stays (its time and its
+-- speaker) and now belongs to `newId`, so the next ping of the chain finds it too; returns it (nothing new is queued
+-- then). Else the earlier reasons are dropped (DropRefusals) and nil is returned.
+-- Logs [SHy-PING] - keep id=<newId> reply= why=same-refusal was=<the order it was queued for>.
+local function KeepOrDropRefusals(prevId, newId, verdict, newKey)
+	local held, heldKeys = {}, {}
+	if prevId ~= nil then
+		for _, reply in ipairs(state.replies) do
+			if Rules.IsRefusalKey(reply.key) and reply.orderId == prevId then
+				held[#held + 1] = reply
+				heldKeys[#heldKeys + 1] = reply.key
+			end
+		end
+	end
+	if not Rules.InsistKeeps(verdict, newKey, heldKeys) then
+		DropRefusals(prevId)
+		return nil
+	end
+	local kept = nil
+	for _, reply in ipairs(held) do
+		Log("- keep id=%d reply=%s why=same-refusal was=%d", newId, reply.key, reply.orderId)
+		reply.orderId = newId
+		if reply.key == newKey then
+			kept = kept or reply
+		end
+	end
+	return kept
+end
+
 local function SayPendingReply(bot)
 	local now = GameTime()
 	if #state.replies == 0 or (now < state.replySaidAt + REPLY_GAP_SECONDS and now >= state.replySaidAt) then
@@ -846,12 +882,14 @@ local function SayPendingReply(bot)
 				bot:ActionImmediate_Ping(reply.ping.x, reply.ping.y, true)
 			end
 			Log(
-				"%s said id=%d kind=%s reply=%s%s",
+				"%s said id=%d kind=%s reply=%s%s%s",
 				Short(bot),
 				reply.orderId,
 				reply.kind,
 				reply.key,
-				botId ~= reply.speakerId and (" for=" .. Short(MemberById(reply.speakerId))) or ""
+				botId ~= reply.speakerId and (" for=" .. Short(MemberById(reply.speakerId))) or "",
+				-- named=: the ping a busy line names ("Pushing mid, Roshan later", Rules.LaterPing).
+				reply.named ~= nil and (" named=" .. reply.named) or ""
 			)
 			return
 		end
@@ -1388,12 +1426,59 @@ local function RenewTormentor(human, tier, count, tickBot)
 	return true
 end
 
+-- The latest tormentor_retry_at on our bots (0: none): the Tormentor mode writes it on every bot when the team's call
+-- gives up (a declined gather, a failed take: TormentorRules.EndTeamCall), EndTormentor when an order ends. Four field
+-- reads per order tick.
+local function TeamRetryAt()
+	local latest = 0
+	for _, member in ipairs(Members(true)) do
+		latest = math.max(latest, member.tormentor_retry_at or 0)
+	end
+	return latest
+end
+
+-- A bot of a Tormentor order is back after low HP or a retreat (`why`): is the team still strong enough, read like a
+-- new order (Orders.RecheckPower, the human-order-power read of #306/#587; in a build without it: yes)? The read skips
+-- while one of ours hits the Tormentor (the take runs). Logs [SHy-PING] <hero> rejoin-power id= kind= after= ok= why=.
+local function RejoinPower(order, tickBot, member, why)
+	local recheck = Orders.RecheckPower
+	if recheck == nil then
+		return true
+	end
+	local okCall, ok, powerWhy = pcall(recheck, order, tickBot)
+	if not okCall then
+		Log("%s rejoin-power-error id=%d err=%s", Short(member), order.id, tostring(ok))
+		return true
+	end
+	Log(
+		"%s rejoin-power id=%d kind=%s after=%s ok=%s why=%s",
+		Short(member),
+		order.id,
+		order.kind,
+		tostring(why),
+		ok == nil and "skip" or (ok and "yes" or "no"),
+		tostring(powerWhy)
+	)
+	return ok ~= false
+end
+
 -- Keeps a Tormentor order up to date, every order tick: which corner (TormentorRules.Aim), who is there, whether to
 -- start hitting it (Rules.TormentorStart), whether it is dead or not there (Rules.TormentorGone); a bot that could not
 -- go joins once it can, and one that left for a while comes back. A single ping's order also ends when our base is
 -- under siege or they outnumber us there.
 local function KeepTormentor(order, tickBot)
 	local now, torm = DotaTime(), order.tormentor
+	-- The team's Tormentor call gave up during this order (a failed take, a declined gather: the Tormentor mode writes
+	-- tormentor_retry_at on every bot, TeamRetryAt): the human's order ends with it. Live game 86ce16f, 33:20: the
+	-- call gave up (failed-take, retry-after=90s), and the order still sent three healed bots from the fountain back
+	-- toward the Tormentor while our top T2 fell. The first tick only reads where it stands (EndTormentor of an order
+	-- before it writes it too).
+	local retryAt = TeamRetryAt()
+	order.retryAtStart = order.retryAtStart or retryAt
+	if retryAt > order.retryAtStart then
+		Log("%s tormentor-gave-up id=%d retryIn=%.0f", Short(tickBot), order.id, retryAt - now)
+		return EndOrder("gave-up")
+	end
 	local half, left = TormentorRules.Half(now), TormentorRules.CornerLeft(now)
 	local read = ReadTormentor(torm)
 	torm.most = math.max(torm.most or 0, read.here)
@@ -1430,6 +1515,8 @@ local function KeepTormentor(order, tickBot)
 	end
 	-- Who comes, and who looks: the bot nearest its spot goes near it until somebody sees it.
 	local coming, scoutDist = 0, math.huge
+	-- The rejoin power check, read at most once per tick (nil: not read yet).
+	local powerOk = nil
 	torm.scout = nil
 	for _, member in ipairs(Members(true)) do
 		local id = member:GetPlayerID()
@@ -1445,6 +1532,20 @@ local function KeepTormentor(order, tickBot)
 			elseif entry.why ~= "retreat" or now - entry.leftAt >= Rules.TORMENTOR_RETREAT_GAP then
 				joins = Rules.Answer("tormentor", BotState(member)) == "obey"
 					and (entry.why ~= "low-hp" or Fu.GetHP(member) >= Rules.FORCE_REJOIN_HP)
+			end
+			-- Back after low HP or a retreat: the power check again, as for a new order (RejoinPower). Too weak: the
+			-- order ends.
+			if joins and (entry.why == "low-hp" or entry.why == "retreat") then
+				if powerOk == nil then
+					powerOk = RejoinPower(order, tickBot, member, entry.why)
+				end
+				if powerOk == false then
+					local key = "too-weak-tormentor"
+					if Rules.RefusalAllowed(now, state.refusalAt, key) then
+						QueueReply(order.id, order.kind, tickBot:GetPlayerID(), key, order.from)
+					end
+					return EndOrder("too-weak")
+				end
 			end
 			if joins then
 				entry.state, entry.logged, entry.after = "obey", false, entry.why
@@ -1761,16 +1862,24 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	-- followed up"): one line per ping burst (Rules.PingBurst), said on this tick: the first bot that goes says what it
 	-- does ("Pushing bot", Rules.AckKey; the others at their first obey, NoteObey), a queued bot why it waits ("Wait a
 	-- sec, after this fight"), or one bot why nobody goes. A danger ping answers later (DecideDangerReply).
+	local refuser = nil
+	if verdict == "refuse" and why == "nobody-free" and kind ~= "danger" then
+		refuser = NearestRefuser(decisions, unitById)
+	end
+	-- A repeated ping forced this order (StartPingOrder, found.insistOf): the earlier ping's reason, not said yet, stays
+	-- when this one is refused for the same reason, else it is dropped (KeepOrDropRefusals). Before the burst: a dropped
+	-- line opens its burst again.
+	local keptRefusal = nil
+	if found.insistOf ~= nil then
+		local newKey = verdict == "refuse" and Rules.RefusalKey(why, refuser) or nil
+		keptRefusal = KeepOrDropRefusals(found.insistOf.id, order.id, verdict, newKey)
+	end
 	local burst = nil
 	if via == "ping" or via == "insist" then
 		burst = Rules.PingBurst(state.burst, DotaTime())
 		state.burst = burst
 	end
 	order.burst = burst
-	local refuser = nil
-	if verdict == "refuse" and why == "nobody-free" and kind ~= "danger" then
-		refuser = NearestRefuser(decisions, unitById)
-	end
 	local replyKey, replies = "none", {}
 	local tickId = tickBot ~= nil and tickBot:GetPlayerID() or nil
 	local ackKey, ackFill = AckLine(order)
@@ -1784,18 +1893,35 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		local dead = queueWhy[id] == "dead" and unit ~= nil and not unit:IsNull()
 		queued[#queued + 1] = { id = id, why = queueWhy[id], seconds = dead and unit:GetRespawnTime() or nil }
 	end
-	local plan, quiet = Rules.ReplyPlan(kind, verdict, why, refuser, {
-		now = DotaTime(),
-		lastRefusalAt = state.refusalAt,
-		queued = queued,
-		ack = ack,
-		burstReplied = burst ~= nil and burst.replied,
-	})
+	local plan, quiet = {}, "same-refusal"
+	if keptRefusal ~= nil then
+		-- The kept line is this ping's answer: its burst has its line.
+		if burst ~= nil then
+			Rules.BurstSaid(burst, keptRefusal.at)
+			keptRefusal.burst = burst
+		end
+		replyKey = keptRefusal.key
+		replies[1] = Short(MemberById(keptRefusal.speakerId)) .. ":" .. keptRefusal.key .. "(kept)"
+	else
+		plan, quiet = Rules.ReplyPlan(kind, verdict, why, refuser, {
+			now = DotaTime(),
+			lastRefusalAt = state.refusalAt,
+			queued = queued,
+			ack = ack,
+			burstReplied = burst ~= nil and burst.replied,
+		})
+	end
 	for _, line in ipairs(plan) do
 		local speakerId = line.id or tickId
 		-- A busy bot's "Pushing <lane>" names its own lane, not the order's.
-		local fill = line.lane ~= nil and { lane = line.lane } or ackFill
+		local fill = line.lane ~= nil and { lane = line.lane, target = ackFill.target } or ackFill
+		-- A busy line that refuses another kind of ping names it: "Pushing mid, Roshan later" (Rules.LaterPing).
+		local named = Rules.LaterPing(kind, line.key, ackFill.target ~= nil)
+		if named ~= nil then
+			fill = { lane = fill.lane, target = fill.target, ping = named, olane = order.lane }
+		end
 		local reply = QueueReply(order.id, kind, speakerId, line.key, human, line.seconds, line.delay, fill)
+		reply.named = named
 		if ack ~= nil and line.id == ack.id and line.key == ack.key then
 			order.acked[ack.id] = true
 		end
@@ -2071,15 +2197,17 @@ local function LogXPing(human, kind, facts, found)
 		return dist ~= nil and string.format("%.0f", dist) or "-"
 	end
 	local building, buildingDist = found.enemyBuilding, facts.enemyBuildingDist
+	local isAncient = facts.enemyIsAncient
 	if found.ourBuilding ~= nil and (building == nil or facts.ourBuildingDist < buildingDist) then
-		building, buildingDist = found.ourBuilding, facts.ourBuildingDist
+		building, buildingDist, isAncient = found.ourBuilding, facts.ourBuildingDist, facts.ourIsAncient
 	end
 	local buildingName = "-"
 	if building ~= nil then
 		buildingName = string.gsub(building:GetUnitName(), "npc_dota_", "")
 	end
+	-- clickR=: the click radius of that building (Rules.BuildingClickRadius), "-" with no building near.
 	Log(
-		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s campDist=%s heroDist=%s tormDist=%s tormSeen=%s ancientDist=%s",
+		"%s x-ping kind=%s roshDist=%s roshSeen=%s pitDist=%s building=%s buildingDist=%s clickR=%s campDist=%s heroDist=%s tormDist=%s tormSeen=%s ancientDist=%s",
 		Short(human),
 		kind,
 		Num(facts.roshanDist),
@@ -2087,6 +2215,7 @@ local function LogXPing(human, kind, facts, found)
 		Num(facts.pitDist),
 		buildingName,
 		Num(buildingDist),
+		building ~= nil and tostring(Rules.BuildingClickRadius(isAncient)) or "-",
 		Num(facts.campDist),
 		Num(facts.heroDist),
 		Num(facts.tormentorDist),
@@ -2169,11 +2298,12 @@ local function StartPingOrder(human, ping, tickBot)
 	local tier = kind == "danger" and "ask" or Rules.Tier(current.count)
 	local acked = nil
 	if current.count >= 2 then
-		-- The order is forced now: a reason not said yet is dropped, and the bots that already said their line for
-		-- this chain don't say it again. A danger ping is never forced, so it drops nothing (a defender's busy line
-		-- stays the chain's one reply).
+		-- The order is forced now: a reason not said yet is dropped (Orders.Start, once it knows the verdict: the same
+		-- reason again keeps it, KeepOrDropRefusals), and the bots that already said their line for this chain don't say
+		-- it again. A danger ping is never forced, so it drops nothing (a defender's busy line stays the chain's one
+		-- reply).
 		if kind ~= "danger" then
-			DropRefusals(prev.orderId)
+			found.insistOf = { id = prev.orderId }
 		end
 		acked = prev.acked
 	end
@@ -2185,6 +2315,9 @@ local function StartPingOrder(human, ping, tickBot)
 		local why
 		order, verdict, why = Orders.Start(kind, via, human, orderLoc, found, tickBot, tier, current.count, acked)
 		Orders.NoteRefusal(ping, verdict, why, order ~= nil and order.id or nil)
+	elseif found.insistOf ~= nil then
+		-- The running Tormentor order goes on, forced: the earlier reason is dropped.
+		DropRefusals(found.insistOf.id)
 	end
 	if found.baseOff then
 		CallOff("base", order, tickBot)
@@ -2525,6 +2658,20 @@ function Orders.ForBot(bot)
 		if why ~= nil then
 			entry.state, entry.why, entry.leftAt = "queue", why, DotaTime()
 			Log("%s queue id=%d kind=%s tier=%s why=%s", Short(bot), order.id, order.kind, order.tier, why)
+			-- It stopped its walk for more enemy heroes than ours just before (TravelFar): it met them, and the order
+			-- ends for the team (Rules.MetEnemy), so nobody walks out of the fountain toward them again.
+			if Rules.MetEnemy(why, entry.walkHoldAt, DotaTime()) then
+				Log(
+					"%s met-enemy id=%d kind=%s tier=%s why=%s held=%.1f",
+					Short(bot),
+					order.id,
+					order.kind,
+					order.tier,
+					why,
+					DotaTime() - entry.walkHoldAt
+				)
+				EndOrder("met-enemy")
+			end
 			return nil
 		end
 		return order, entry
@@ -3129,6 +3276,10 @@ local function TravelFar(bot, order, loc)
 		local foesAhead = #(Fu.GetLastSeenEnemiesNearLoc(ahead, Rules.WALK_FOES_RADIUS) or {})
 		local alliesWithBot = #(Fu.GetAlliesNearLoc(here, 1200) or {})
 		if Rules.WalkBlocked(foesAhead, alliesWithBot) then
+			-- A retreat or low HP soon after this ends the order (Orders.ForBot, Rules.MetEnemy).
+			if entry ~= nil then
+				entry.walkHoldAt = DotaTime()
+			end
 			if DotaTime() >= (bot._orderWalkHoldLogAt or -999) then
 				bot._orderWalkHoldLogAt = DotaTime() + 5
 				Log(
