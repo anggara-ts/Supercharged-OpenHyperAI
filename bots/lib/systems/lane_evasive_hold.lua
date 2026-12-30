@@ -89,7 +89,9 @@ function X.Desire(bot, raw, ctx)
 		return raw
 	end
 	local now = DotaTime()
-	if now > Rules.LANE_END then
+	-- The bot's own laning phase (#352: until a T1 of its lane falls, at most 15:00; was 10:00).
+	local lanePhase = bot.isInLanePhase
+	if lanePhase == false or lanePhase == nil and now > Rules.LANE_END then
 		return raw
 	end
 	local inTower, tower = OurTower(bot)
@@ -107,6 +109,7 @@ function X.Desire(bot, raw, ctx)
 	local desire = Rules.Lift({
 		raw = raw,
 		time = now,
+		lanePhase = lanePhase,
 		hp = Fu.GetHP(bot),
 		heroes = heroes,
 		inHeroReach = inHeroReach,

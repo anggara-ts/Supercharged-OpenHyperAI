@@ -41,14 +41,15 @@ function Rules.Winning(ours, theirs)
 	return theirs <= 1 and ours >= 2
 end
 
--- Why not cast (nil: cast). s: { time (DotaTime), laning (laning mode), ours, theirs (lane creeps near him), dist (bot to
--- him), charges (ChargeTracker.Count, nil when unknown), manaAfter (mana ratio after the cast), targetHp (ratio),
--- castHere (a Shrapnel already there) }.
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
+-- Why not cast (nil: cast). s: { time (DotaTime), lanePhase (his laning phase, #352; nil: the clock, LANE_END),
+-- laning (laning mode), ours, theirs (lane creeps near him), dist (bot to him), charges (ChargeTracker.Count, nil when
+-- unknown), manaAfter (mana ratio after the cast), targetHp (ratio), castHere (a Shrapnel already there) }.
 function Rules.Block(s)
 	if not s.laning then
 		return "mode"
 	end
-	if (s.time or 0) >= Rules.LANE_END then
+	if not LanePhaseRules.Or(s.lanePhase, (s.time or 0) < Rules.LANE_END) then
 		return "time"
 	end
 	if not Rules.Winning(s.ours, s.theirs) then
