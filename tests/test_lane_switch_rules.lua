@@ -714,6 +714,88 @@ T.test("base-first: the window's T4 and a bot's own T4 pick follow the #615 T4 r
 	)
 end)
 
+-- Game 335 t=2889 and t=3323: after the mid melee barracks fell, four Dire bots `base-target-pick goodguys_tower4
+-- why=t4-only` and three `t4-direct-hit`, with no t4-take line (the second time one second after the window's own
+-- `t4-skip src=window`). The plain pick's cost never asked #615's T4 rule; now it does while a barracks stands.
+T.test("pick: a t4-only T4 follows the #615 T4 rule, the window's own T4 keeps its gate (game 335 t=2889)", function()
+	T.stub.reset({ hero = "npc_dota_hero_naga_siren", time = 2889 })
+	local R = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	-- The pure exemption: nil means "ask the rule".
+	T.eq(R.PickT4Exempt({ isT4 = false, raxStanding = true, ruleLoaded = true }), "-", "not a T4")
+	T.eq(R.PickT4Exempt({ isT4 = true, windowOwn = true, raxStanding = true, ruleLoaded = true }), "window")
+	T.eq(R.PickT4Exempt({ isT4 = true, raxStanding = false, ruleLoaded = true }), "no-rax", "no barracks: as before")
+	T.eq(R.PickT4Exempt({ isT4 = true, raxStanding = true, ruleLoaded = false }), "off", "no #615 in the build")
+	T.eq(R.PickT4Exempt({ isT4 = true, raxStanding = true, ruleLoaded = true }), nil, "t4-only: asks the rule")
+	local function building(name)
+		return {
+			GetUnitName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local t4, rax = building("npc_dota_goodguys_tower4"), building("npc_dota_goodguys_range_rax_mid")
+	local otherT4 = building("npc_dota_goodguys_tower4")
+	local savedLane, savedRax = P.OpenLane, P.EnemyRaxStanding
+	-- The stub has no barracks: none stands.
+	T.ok(not P.EnemyRaxStanding(), "stub: no barracks")
+	P.EnemyRaxStanding = function()
+		return true
+	end
+	P.OpenLane = nil
+	T.eq(select(2, P.PickT4Refused(t4, nil, nil)), "off", "without #615: as before")
+	T.ok(not P.PickT4Refused(t4, nil, nil))
+	local logged = {}
+	local allowed, why = false, "few-dead"
+	P.OpenLane = {
+		T4Allowed = function()
+			return allowed, why, { win = { dead = 2 } }
+		end,
+		LogT4 = function(src, ok, logWhy, _, target)
+			logged[#logged + 1] = { src = src, ok = ok, why = logWhy, target = target }
+		end,
+	}
+	-- Game 335 t=2889: 2 of theirs dead, a barracks stands, no T4 window: refused, logged src=pick.
+	local refused, t4rule = P.PickT4Refused(t4, nil, nil)
+	T.ok(refused, "few dead: refused")
+	T.eq(t4rule, "skip")
+	T.eq(logged[1].src, "pick")
+	T.eq(logged[1].ok, false)
+	T.ok(not P.PickT4Refused(rax, nil, nil), "a barracks is not asked")
+	T.eq(#logged, 1)
+	-- The window's own T4 is not asked again here (its gate decided); another T4 is.
+	T.eq(select(2, P.PickT4Refused(t4, nil, t4)), "window")
+	T.ok(P.PickT4Refused(otherT4, nil, t4), "another T4 than the window's: asked")
+	-- Four dead with the time: taken.
+	T.stub.time = 2889 + 1 / 30
+	allowed, why = true, "dead-window"
+	refused, t4rule = P.PickT4Refused(t4, nil, nil)
+	T.ok(not refused)
+	T.eq(t4rule, "take")
+	-- No barracks left: the pick is as before (an open question), the rule is not asked.
+	P.EnemyRaxStanding = function()
+		return false
+	end
+	local count = #logged
+	T.stub.time = 2889 + 2 / 30
+	allowed = false
+	T.eq(select(2, P.PickT4Refused(t4, nil, nil)), "no-rax")
+	T.eq(#logged, count)
+	P.OpenLane, P.EnemyRaxStanding = savedLane, savedRax
+	-- Wired into the pick, the lock and the direct hit; the pick line carries t4rule=.
+	local src = T.read("bots/lib/systems/push.lua")
+	T.ok(src:find("refused, t4Rule = Push.PickT4Refused(building, bot, windowT4)", 1, true) ~= nil, "the pick asks")
+	T.ok(
+		src:find("if lockedTarget ~= nil and Push.PickT4Refused(lockedTarget, bot, windowT4) then", 1, true) ~= nil,
+		"a lock on a refused T4 is dropped"
+	)
+	T.ok(src:find("or Push.PickT4Refused(t4, bot, windowT4)", 1, true) ~= nil, "the direct hit skips the lock's T4")
+	T.ok(src:find("cost=%.2f dist=%d t4rule=%s", 1, true) ~= nil, "the pick line")
+end)
+
 T.test("front walk hold: a bot far from the switch's T3 walks to it (headless game 299 t=2522-2528)", function()
 	T.stub.reset({ hero = "npc_dota_hero_sniper" })
 	local P = require(GetScriptDirectory() .. "/lib/systems/push_rules")

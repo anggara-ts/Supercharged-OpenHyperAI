@@ -8201,8 +8201,9 @@ end
 -- and Drow Ranger hit badguys_tower4 while badguys_range_rax_mid stood, from the "ranged" name match fixed above).
 -- Printed when a push picks between a T4 and a standing barracks: a barracks while a T4 is in reach (rax-first), a T4
 -- while a barracks stands out of reach (t4-only), or a T4 by base-first's cost (base-first). On a change per bot, else
--- at most every 10s.
-function Push.LogBaseTargetPick(bot, lane, building, cost)
+-- at most every 10s. t4rule: Push.PickT4Refused's answer for the pick (#327, game 335): take | window | no-rax | off for
+-- a picked T4, skip when the rule refused a T4 in reach, - otherwise.
+function Push.LogBaseTargetPick(bot, lane, building, cost, t4rule)
 	if building == nil or Fu.IsMeepoClone(bot) then
 		return
 	end
@@ -8232,7 +8233,8 @@ function Push.LogBaseTargetPick(bot, lane, building, cost)
 	if why == nil then
 		return
 	end
-	local key = tostring(building:GetUnitName()) .. ":" .. why
+	t4rule = t4rule or "-"
+	local key = tostring(building:GetUnitName()) .. ":" .. why .. ":" .. t4rule
 	local now = DotaTime()
 	if bot._baseTargetPickKey == key and now < (bot._baseTargetPickAt or -999) then
 		return
@@ -8241,14 +8243,15 @@ function Push.LogBaseTargetPick(bot, lane, building, cost)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s base-target-pick target=%s why=%s lane=%s cost=%.2f dist=%d",
+			"[SHy-PUSH] t=%.0f %s base-target-pick target=%s why=%s lane=%s cost=%.2f dist=%d t4rule=%s",
 			now,
 			ShortHeroName(bot),
 			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
 			why,
 			tostring(lane),
 			cost or -1,
-			GetUnitToUnitDistance(bot, building)
+			GetUnitToUnitDistance(bot, building),
+			t4rule
 		)
 	)
 end
@@ -8288,6 +8291,10 @@ local function pickPushTarget(bot, lane, targetLocation)
 	then
 		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
 	end
+	-- A lock on a T4 that #615's T4 rule now refuses is dropped too (Push.PickT4Refused; game 335 t=2889).
+	if lockedTarget ~= nil and Push.PickT4Refused(lockedTarget, bot, windowT4) then
+		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
+	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) and now < (lock.lockUntil or 0) then
 		return lockedTarget
 	end
@@ -8295,8 +8302,19 @@ local function pickPushTarget(bot, lane, targetLocation)
 	local unitState = getUnitState()
 	local bestBuilding = nil
 	local bestCost = math.huge
+	local bestT4Rule, refusedT4 = "-", nil
 	for _, building in ipairs(unitState.enemyBuildings) do
 		local cost = getBuildingCost(bot, building, targetLocation)
+		-- A T4 in reach that #615's T4 rule refuses while a barracks stands is not a pick (game 335 t=2889 and t=3323:
+		-- `base-target-pick goodguys_tower4 why=t4-only` with no t4-take line). The window's own T4 keeps its gate.
+		local t4Rule = "-"
+		if cost < math.huge then
+			local refused
+			refused, t4Rule = Push.PickT4Refused(building, bot, windowT4)
+			if refused then
+				refusedT4, cost = building, math.huge
+			end
+		end
 		if windowT4 ~= nil and cost < math.huge then
 			local t4Allowed, t4Why = Push.T4WindowAllowsUnit(building, baseFirstWindow)
 			if not t4Allowed then
@@ -8325,13 +8343,18 @@ local function pickPushTarget(bot, lane, targetLocation)
 			bestBuilding = building
 			bestCost = cost
 			fortPassWhy = fortWhy
+			bestT4Rule = t4Rule
 		end
 	end
 	if bestBuilding ~= nil and fortPassWhy ~= nil and fortPassWhy ~= "fort" then
 		Push.LogFortWindow(bot, fortPassWhy, bestBuilding, windowFort)
 	end
 	if bestBuilding ~= nil then
-		Push.LogBaseTargetPick(bot, lane, bestBuilding, bestCost)
+		-- t4rule=: the picked T4's answer (take / window / no-rax / off), or skip when a refused T4 lost the pick.
+		if bestT4Rule == "-" and refusedT4 ~= nil then
+			bestT4Rule = "skip"
+		end
+		Push.LogBaseTargetPick(bot, lane, bestBuilding, bestCost, bestT4Rule)
 	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) then
 		if bestBuilding and bestCost + switchTargetMargin < lockedCost then
@@ -10557,6 +10580,55 @@ end
 function Push.BaseFirstT4Refused(building, bot)
 	return Push.WindowT4Refused(building, bot, "base-first")
 end
+-- An enemy barracks stands; kept for the frame per team (one DotaTime() value), as the pick asks it per T4 candidate.
+Push.raxStandingFrame = {}
+function Push.EnemyRaxStanding()
+	local team, now = GetTeam(), DotaTime()
+	local frame = Push.raxStandingFrame[team]
+	if frame ~= nil and frame.at == now then
+		return frame.standing
+	end
+	local standing = false
+	local enemyTeam = GetOpposingTeam()
+	for barracksId = 0, 5 do
+		local barracks = GetBarracks(enemyTeam, barracksId)
+		if barracks ~= nil and barracks:IsAlive() then
+			standing = true
+			break
+		end
+	end
+	if frame == nil then
+		frame = {}
+		Push.raxStandingFrame[team] = frame
+	end
+	frame.at, frame.standing = now, standing
+	return standing
+end
+-- The plain push pick's T4 follows #615's T4 rule while a barracks stands (PushRules.PickT4Exempt; game 335 t=2889 and
+-- t=3323: `base-target-pick goodguys_tower4 why=t4-only` and `t4-direct-hit` with no t4-take line). pickPushTarget
+-- prices such a T4 out (and drops a lock on it), and Push.T4DirectHitThink does not hit it from the lock. windowT4:
+-- this lane's T4 window target (Push.WindowT4), whose own gate decided it. Only for a T4: one name check otherwise.
+-- Returns refused, t4rule (the pick line's t4rule=: take | skip | window | no-rax | off | -). The rule's answer is
+-- kept for the frame per team (Push.WindowT4Refused), its line: [SHy-PUSH] t4-skip / t4-take src=pick.
+function Push.PickT4Refused(building, bot, windowT4)
+	if building == nil or building:IsNull() or not PushRules.IsT4Name(building:GetUnitName()) then
+		return false, "-"
+	end
+	local openLane = Push.OpenLane
+	local exempt = PushRules.PickT4Exempt({
+		isT4 = true,
+		windowOwn = windowT4 ~= nil and windowT4 == building,
+		raxStanding = Push.EnemyRaxStanding(),
+		ruleLoaded = openLane ~= nil and openLane.T4Allowed ~= nil,
+	})
+	if exempt ~= nil then
+		return false, exempt
+	end
+	if Push.WindowT4Refused(building, bot, "pick") then
+		return true, "skip"
+	end
+	return false, "take"
+end
 -- The dead2 / dead3 window's gate (Push.DeadHgTarget, defined above) refuses such a T4 too: the window takes another
 -- lane's building that goes (Push.DeadHgWindowCheck's swap, window-lane why=hg-gate), or it ends (advantage.deadHgEnd,
 -- the back-off), or does not start (Push.DeadHgRead). The gate's lines say why=t4-rule (advantage-skip), a skip like
@@ -11677,8 +11749,14 @@ end
 function Push.T4DirectHitThink(bot, lane)
 	local lock = (targetLocks[bot:GetPlayerID()] or {})[lane]
 	local t4 = lock ~= nil and lock.target or nil
-	if not (Push.IsBuildingStanding(t4) and PushRules.IsT4Name(t4:GetUnitName())) then
-		t4 = Push.WindowT4(lane)
+	-- Not the lock's T4 when #615's T4 rule refuses it (Push.PickT4Refused; game 335 t=2891: three t4-direct-hit
+	-- why=target from a t4-only pick); the window's own T4 keeps its gate.
+	local windowT4 = Push.WindowT4(lane)
+	if
+		not (Push.IsBuildingStanding(t4) and PushRules.IsT4Name(t4:GetUnitName()))
+		or Push.PickT4Refused(t4, bot, windowT4)
+	then
+		t4 = windowT4
 	end
 	-- A low T4 in reach (PushRules.LowInReach, game 106 fix A.2: Dire's T4 at 409 HP stood 34:00-37:21 with Sniper 346
 	-- from it): the lock's or window's T4, else the nearest enemy tower when it is a T4; then no window or ally needed.

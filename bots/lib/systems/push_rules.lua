@@ -4014,4 +4014,32 @@ function PushRules.WindowHoldReread(h, group, target, now)
 	return now - h.pendingSince >= PushRules.WINDOW_HOLD_SETTLE, h.pendingSince
 end
 
+-- The plain push pick's T4 and #615's T4 rule ("we can go t4 if 4 enemies down and death timer is enough to bring
+-- towers down", maintainer 2026-12-28; #327, game 335 t=2889 and t=3323: four Dire bots `base-target-pick
+-- goodguys_tower4 why=t4-only` after the mid melee barracks fell, then `t4-direct-hit`, with no t4-take line; the
+-- second time one second after the window's own `t4-skip src=window`). The pick's cost never asked the rule there:
+-- only the base-first fit and the window's T4 did. s:
+--   isT4         the candidate is an enemy T4
+--   windowOwn    it is this lane's T4 window target (Push.WindowT4): the window's own gate decided it
+--   raxStanding  an enemy barracks stands (the pick line's t4-only / base-first case; with no barracks left the pick
+--                is as before: an open question for the maintainer)
+--   ruleLoaded   #615's rule is in the build (bots/lib/systems/open_lane.lua)
+-- Returns nil when the pick asks the rule, else the pick line's t4rule= text: "-" (not a T4), "window", "no-rax" or
+-- "off" (no rule in the build).
+function PushRules.PickT4Exempt(s)
+	if not s.isT4 then
+		return "-"
+	end
+	if s.windowOwn then
+		return "window"
+	end
+	if not s.raxStanding then
+		return "no-rax"
+	end
+	if not s.ruleLoaded then
+		return "off"
+	end
+	return nil
+end
+
 return PushRules
