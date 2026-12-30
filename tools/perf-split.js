@@ -12,7 +12,10 @@
 //
 // A log from before [SHy-PERFALL] has only the six biggest entry points and ten biggest helpers of each bot's line:
 // the tool then says which share of the script time has a name. With [SHy-PERFALL] it is all of it.
-// ms per tick = ms / (game seconds x 30). calls/s is per bot.
+// ms per tick = ms / (game seconds x 30). calls/s is per script instance (the seconds of every line added up): 30 for
+// a call made on every tick.
+// The first window of a game also holds the frames of the hero pick, when the game clock stands still (about 390 s of
+// calls in a window that says 300 s), so a whole game reads about 3% high: --from 0 leaves that window out.
 "use strict";
 const fs = require("fs");
 
@@ -51,8 +54,23 @@ function eat(text, map, calls) {
 	return sum;
 }
 
+// Game seconds the windows cover, each second once. Not the windows of one name added up: a second script instance
+// under the hero's name prints its own lines and would count its seconds twice (games 326 to 331: Dazzle's Nothl
+// Projection, `[SHy-INSTANCE] dazzle second-instance`, read as a game 1.4 to 1.7 times its length).
+function covered(windows) {
+	windows.sort((a, b) => a[0] - b[0]);
+	let seconds = 0;
+	let end = -Infinity;
+	for (const [start, stop] of windows) {
+		if (stop <= end) continue;
+		seconds += stop - Math.max(start, end);
+		end = stop;
+	}
+	return seconds;
+}
+
 function readGame(file) {
-	const game = { file, total: 0, seconds: {}, hero: {}, parts: {}, lines: 0 };
+	const game = { file, total: 0, windows: [], unitSeconds: 0, hero: {}, parts: {}, lines: 0 };
 	const sum = { fn: {}, calls: {}, detail: {}, named: 0 };
 	const all = { fn: {}, calls: {}, detail: {}, named: 0, lines: 0 };
 	for (const line of fs.readFileSync(file, "latin1").split(/\r?\n/)) {
@@ -65,7 +83,8 @@ function readGame(file) {
 			game.total += ms;
 			game.lines++;
 			add(game.hero, m[2], ms);
-			add(game.seconds, m[2], window);
+			game.windows.push([t - window, t]);
+			game.unitSeconds += window;
 			sum.named += eat(m[6], sum.fn, sum.calls);
 			eat(m[7], game.parts);
 			eat(m[8], sum.detail);
@@ -87,7 +106,7 @@ function readGame(file) {
 	game.calls = source.calls;
 	game.detail = full ? all.detail : sum.detail;
 	game.named = source.named;
-	game.gameSeconds = Math.max(0, ...Object.values(game.seconds));
+	game.gameSeconds = covered(game.windows);
 	game.ticks = game.gameSeconds * 30;
 	game.bots = Object.keys(game.hero).length;
 	return game;
@@ -145,7 +164,7 @@ table("By entry point", "fn", (name) => {
 	for (const game of games) {
 		const calls = game.calls[name];
 		if (!calls) continue;
-		perSecond.push(calls / game.gameSeconds / game.bots);
+		perSecond.push(calls / game.unitSeconds);
 		each.push((1000 * game.fn[name]) / calls);
 	}
 	return perSecond.length > 0
