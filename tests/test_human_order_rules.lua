@@ -902,6 +902,25 @@ T.test("human orders: Orders.Start refuses a forced Roshan order the living team
 	_, verdict, why = Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
 	T.ok(why ~= "too-weak-roshan", "a take that hits him: not refused as too weak")
 	T.eq(printed("human-order-power ok=skip why=take-running via=ping"), 1, "[SHy-ROSH] ok=skip why=take-running")
+	-- His order ran out and the take carries on (the Roshan mode's timeout carry, or a commit made under the order):
+	-- a refusal drops that take too (maintainer, 2026-12-30, agreed default).
+	Fu.Utils.GameStates.roshHandle = nil
+	Orders.state.order = nil
+	T.stub.time = 1540
+	local carrier = GetTeamMember(3)
+	carrier._roshCarryUntil = 1542
+	GetTeamMember(4)._roshOrderCommit, GetTeamMember(4)._roshCommitUntil = true, 1550
+	_, verdict, why = Orders.Start("rosh", "chat", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "force-near", 1)
+	T.eq(why, "too-weak-roshan", "refused")
+	T.eq(printed("refused-again id=- by="), 1, "[SHy-PING] refused-again id=- ... carry=yes")
+	T.eq(printed("carry=yes who=" .. string.gsub(carrier:GetUnitName(), "npc_dota_hero_", "")), 1, "names the carriers")
+	T.eq(RoshanWindow.TeamDropLeft(GetTeam()), 30, "the team holds its Roshan calls again for 30 s")
+	T.eq(printed("team-drop-hold why=refused-again"), 2, "a new hold line")
+	-- Nothing carries: a refusal is only a refusal.
+	carrier._roshCarryUntil, GetTeamMember(4)._roshOrderCommit = nil, nil
+	T.stub.time = 1580
+	Orders.Start("rosh", "chat", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "force-near", 1)
+	T.eq(printed("refused-again id=- by="), 1, "no take, no drop")
 end)
 
 -- Live game 86ce16f, 26:03: a second Roshan ping queued "Going Roshan" in the tick the pit's fit dropped the take, and

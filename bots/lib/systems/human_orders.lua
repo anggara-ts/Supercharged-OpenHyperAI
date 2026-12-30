@@ -1158,10 +1158,36 @@ end
 -- unless two of ours hit Roshan already (then the power read skipped, so no too-weak refusal reaches here). A new human
 -- order still goes (the Roshan mode answers it before the hold). Logs [SHy-PING] <hero> refused-again id=<running>
 -- by=<the refused order> why=.
-local function EndRefusedAgain(newId, tickBot, human, why)
+-- The same for a take that carries on after the human's order ran out (maintainer, 2026-12-30, agreed default: "a
+-- too-weak refusal also drops a take that carries on after the order timed out"): no order runs then, so the take is
+-- read from the Roshan mode's own marks on the bots (mode_roshan_generic.lua: _roshCarryUntil while the timeout carry
+-- holds, _roshOrderCommit with _roshCommitUntil for a commit made under the order). Logs refused-again id=- by=
+-- why= carry=yes who=<the carrying bots>.
+local function CarryingBots()
+	local now, names = DotaTime(), {}
+	for _, member in ipairs(Members(true)) do
+		local carry = (member._roshCarryUntil or -999) > now
+		local orderCommit = member._roshOrderCommit == true and (member._roshCommitUntil or -999) > now
+		if member:IsAlive() and (carry or orderCommit) then
+			names[#names + 1] = Short(member)
+		end
+	end
+	return names
+end
+local function EndRefusedAgain(newId, tickBot, human, why, carriers)
 	local running = state.order
-	Log("%s refused-again id=%d by=%d why=%s", Short(tickBot), running.id, newId, tostring(why))
-	EndOrder("refused-again")
+	if running ~= nil and running.kind == "rosh" then
+		Log("%s refused-again id=%d by=%d why=%s", Short(tickBot), running.id, newId, tostring(why))
+		EndOrder("refused-again")
+	else
+		Log(
+			"%s refused-again id=- by=%d why=%s carry=yes who=%s",
+			Short(tickBot),
+			newId,
+			tostring(why),
+			table.concat(carriers or {}, ",")
+		)
+	end
 	Orders.DropGoingRoshan("refused-again")
 	local ok, err = pcall(function()
 		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
@@ -1403,9 +1429,17 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	for _, id in ipairs(queue) do
 		Log("%s queue id=%d kind=%s tier=%s why=%s", Short(unitById[id]), order.id, kind, tier, queueWhy[id])
 	end
-	-- A Roshan ping refused as too weak ends a running human Roshan order too (EndRefusedAgain).
-	if kind == "rosh" and why == "too-weak-roshan" and state.order ~= nil and state.order.kind == "rosh" then
-		EndRefusedAgain(order.id, tickBot, human, why)
+	-- A Roshan ping refused as too weak ends a running human Roshan order too, or the take that carries on after one ran
+	-- out (EndRefusedAgain).
+	if kind == "rosh" and why == "too-weak-roshan" then
+		if state.order ~= nil and state.order.kind == "rosh" then
+			EndRefusedAgain(order.id, tickBot, human, why)
+		else
+			local carriers = CarryingBots()
+			if #carriers > 0 then
+				EndRefusedAgain(order.id, tickBot, human, why, carriers)
+			end
+		end
 	end
 	-- A danger ping runs beside the current order (only for the bots near it); a refused request leaves the current
 	-- order running; an accepted one replaces it.
