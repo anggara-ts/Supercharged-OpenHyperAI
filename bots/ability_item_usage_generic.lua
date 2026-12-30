@@ -99,11 +99,16 @@ local function ShouldThrottleHeavyThink()
 		and tgt:IsAlive()
 		and not tgt:IsInvulnerable()
 		and GetUnitToUnitDistance(bot, tgt) <= 1600
-	local urgent = not locked
-		or bot:GetHealth() / math.max(1, bot:GetMaxHealth()) < 0.45
+	-- Calm frames (#543): a bot that is not in danger and sees no enemy hero within 1600 waits like a locked one, also
+	-- with no attack target or with a creep hitting it (Usage.HeavyThinkCalm). The state is read on every tick, so
+	-- the heavy part runs on the tick a hero comes near, a hero or tower hits, or the health drops below 45%.
+	local danger = bot:GetHealth() / math.max(1, bot:GetMaxHealth()) < 0.45
 		or bot:WasRecentlyDamagedByAnyHero(1.2)
 		or bot:WasRecentlyDamagedByTower(1.2)
-		or bot:WasRecentlyDamagedByCreep(1.0)
+	local unlocked = not locked or bot:WasRecentlyDamagedByCreep(1.0)
+	local calm = not danger and unlocked and Usage.HeavyThinkCalm(bot)
+	bot._heavyThinkCalm = calm
+	local urgent = danger or (unlocked and not calm)
 	-- Urgent / no target: every tick. Locked & safe: every ~3 ticks * ThinkLess.
 	local interval = urgent and 0 or (0.033 * 3 * math.max(1, thinkLess))
 	local last = bot._ohaHeavyThinkAt or -100
@@ -2226,6 +2231,70 @@ function Usage.FarmTpWindowSkip(unit, reason)
 		)
 	end
 	return true
+end
+-- Calm frames of the item think (#543). In four headless games of 2026-12-30, 64 to 70% of a bot's item thinks had
+-- no attack target, no enemy hero within 1600 and no hero or tower damage, and they held three quarters of the heavy
+-- part's time (item rules, hero spells, last stand, dispel). ShouldThrottleHeavyThink runs the heavy part on every
+-- third tick in those frames, as it does behind a locked target. True when the unit sees no enemy hero within 1600;
+-- the caller has already ruled out danger (low health, a hero or tower hit).
+function Usage.HeavyThinkCalm(unit)
+	local foes = unit:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
+	return foes == nil or #foes == 0
+end
+-- Counts the item thinks at the heavy part's gate and passes `waits` through (#543). One line when a bot's first
+-- item think reaches the gate, then one per five game minutes:
+--   [SHy-THINK] t= <hero> heavy-think calm-rule=on|off thinkless=<Customize.ThinkLess>
+--   [SHy-THINK] t= <hero> heavy-think frames= ran= calm= calm-wait= locked-wait= secs=
+-- frames: thinks at the gate; ran: the heavy part ran; calm: calm frames (ran or waited); calm-wait / locked-wait:
+-- frames that waited as calm / behind a locked target.
+function Usage.NoteHeavyThink(unit, waits)
+	local now = DotaTime()
+	local stat = unit._heavyThinkStat
+	if stat == nil then
+		local thinkLess = tonumber(CustomLoader.ThinkLess) or 1
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think calm-rule=%s thinkless=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				thinkLess > 0 and "on" or "off",
+				tostring(thinkLess)
+			)
+		)
+	end
+	-- The clock steps back when the pre-game starts: the window starts again.
+	if stat == nil or now < stat.at then
+		stat = { at = now, frames = 0, ran = 0, calm = 0, calmWait = 0, lockedWait = 0 }
+		unit._heavyThinkStat = stat
+	end
+	stat.frames = stat.frames + 1
+	if unit._heavyThinkCalm then
+		stat.calm = stat.calm + 1
+	end
+	if not waits then
+		stat.ran = stat.ran + 1
+	elseif unit._heavyThinkCalm then
+		stat.calmWait = stat.calmWait + 1
+	else
+		stat.lockedWait = stat.lockedWait + 1
+	end
+	if now - stat.at >= 300 then
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think frames=%d ran=%d calm=%d calm-wait=%d locked-wait=%d secs=%.0f",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				stat.frames,
+				stat.ran,
+				stat.calm,
+				stat.calmWait,
+				stat.lockedWait,
+				now - stat.at
+			)
+		)
+		unit._heavyThinkStat = { at = now, frames = 0, ran = 0, calm = 0, calmWait = 0, lockedWait = 0 }
+	end
+	return waits
 end
 -- The hp<0.2 heal-state TP home (`回复状态`) waits like the retreat TPs (#12, game 121 t=1755: Viper, the Aegis holder,
 -- at 0.14 HP in a dead3+aegis window, `tp-skip why=window reason=boots-lane` then `tpscroll why=回复状态` to the top
@@ -16122,7 +16191,7 @@ function ItemUsageThink()
 		end
 	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
-	if ShouldThrottleHeavyThink() then
+	if Usage.NoteHeavyThink(bot, ShouldThrottleHeavyThink()) then
 		_perfDone()
 		return
 	end
