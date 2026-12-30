@@ -76,3 +76,136 @@ T.test("tp cut: every bot runs it from the item think, after the last will; Keep
 	T.ok(string.find(kotl, "ConsiderTpAbort", 1, true) == nil, "Keeper's own TP cut is removed")
 	T.ok(string.find(kotl, "tp-abort", 1, true) == nil, "Keeper prints no tp-abort lines")
 end)
+
+-- TpCut.Tick on the stub bot (moved from Keeper's own tests, #378 game 240). mods: modifier name -> seconds left (the
+-- TP's modifier_teleporting read, a Shallow Grave's).
+local function botInTp(mods)
+	Stub.reset({ hero = "npc_dota_hero_sniper" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/tp_cut"] = nil
+	local TpCut = require(GetScriptDirectory() .. "/lib/systems/tp_cut")
+	local bot = GetBot()
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, location)
+		moves[#moves + 1] = location
+	end
+	-- Game 243: a move alone did not end the TP; the stop before it is counted in moves as "clear".
+	bot.Action_ClearActions = function(_, stop)
+		moves[#moves + 1] = stop and "clear" or "clear-queue"
+	end
+	bot.IsChanneling = function()
+		return true
+	end
+	local names = {}
+	for name in pairs(mods) do
+		names[#names + 1] = name
+	end
+	bot.HasModifier = function(_, name)
+		return mods[name] ~= nil
+	end
+	bot.NumModifiers = function()
+		return #names
+	end
+	bot.GetModifierName = function(_, index)
+		return names[index + 1] or ""
+	end
+	bot.GetModifierByName = function(_, name)
+		for index, each in ipairs(names) do
+			if each == name then
+				return index - 1
+			end
+		end
+		return -1
+	end
+	bot.GetModifierRemainingDuration = function(_, index)
+		return mods[names[index + 1]] or 0
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	-- Game 240 t=2782: 0.95 -> 0.56 over the last second in two drops (390 HP a second: dead in about 1.4s).
+	Stub.time = 10
+	bot._maxHp, bot._hp = 1000, 560
+	bot._lastWillHp = { { t = 9.0, hp = 950 }, { t = 9.5, hp = 700 } }
+	return TpCut, bot, moves
+end
+
+local function printedWith(text)
+	for _, line in ipairs(Stub.printed) do
+		if string.find(tostring(line), text, 1, true) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test("tp cut: a TP he would die in is cut by a stop and a move home (game 240)", function()
+	local TpCut, bot, moves = botInTp({ modifier_teleporting = 2.5 })
+	T.eq(TpCut.Tick(bot), true, "dies in about 1.4s, the TP needs 2.5s more: cut")
+	T.eq(#moves, 2, "a stop and one move")
+	T.eq(moves[1], "clear", "the stop comes first (game 243: a bare move left the TP on)")
+	T.eq(bot._outpostHoldUntil, nil, "not under the outpost mode: its hold flag is left alone")
+	T.ok(printedWith("[SHy-TP] t=10 sniper tp-cut why=ttd ttd=1.4 tpLeft=2.5 diesEarly=1.1"), "the cut line")
+	Stub.time = 10.5
+	T.eq(TpCut.Tick(bot), false, "no second move while the first is fresh")
+	T.eq(#moves, 2, "still one move")
+	bot.IsChanneling = function()
+		return false
+	end
+	bot.HasModifier = function()
+		return false
+	end
+	Stub.time = 11.6
+	T.eq(TpCut.Tick(bot), false, "the follow-up gives no order")
+	T.ok(printedWith("tp-cut-after channel=no tp=no"), "the effect line 1.5s after the move")
+	T.eq(bot._tpCut, nil, "cleared")
+	T.eq(printedWith("tp-cut-error"), nil, "no hook error")
+end)
+
+T.test("tp cut: under the outpost mode its hold keeps the move (Keeper's hold)", function()
+	local TpCut, bot = botInTp({ modifier_teleporting = 2.5 })
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	T.eq(TpCut.Tick(bot), true, "cut")
+	T.near(bot._outpostHoldUntil, 10.5, 1e-6, "the outpost Think gives no order over the move")
+end)
+
+T.test("tp cut: a TP that lands before he would die is kept (game 240)", function()
+	local TpCut, bot, moves = botInTp({ modifier_teleporting = 1.0 })
+	T.eq(TpCut.Tick(bot), false, "the TP lands in 1.0s, he dies in about 1.4s: keep")
+	T.eq(#moves, 0, "no move")
+	TpCut, bot, moves = botInTp({ modifier_teleporting = -2 })
+	T.eq(TpCut.Tick(bot), false, "a negative read is unknown: keep")
+	T.eq(#moves, 0, "no move on an unknown read")
+	-- Game 136 t=1400: Keeper's TP home at 0.11 HP under Shallow Grave. He lives as long as the grave.
+	TpCut, bot, moves = botInTp({ modifier_teleporting = 2.5, modifier_dazzle_shallow_grave = 3.0 })
+	T.eq(TpCut.Tick(bot), false, "under Shallow Grave he outlives the TP: keep")
+	T.eq(#moves, 0, "no move under the grave")
+	-- Game 243 t=3817: a TP out of Rupture (hold_still.lua's bot._holdStill is on): a walk costs HP, keep it.
+	TpCut, bot, moves = botInTp({ modifier_teleporting = 2.5 })
+	bot._holdStill = { why = "rupture" }
+	T.eq(TpCut.Tick(bot), false, "under Rupture the TP is the stand: keep")
+	T.eq(#moves, 0, "no order under Rupture")
+	T.ok(printedWith("tp-cut-skip why=move-costs hold=rupture"), "the skip line")
+	-- The retreat-TP cancel already stopped it and waits for its result: no second stop.
+	TpCut, bot, moves = botInTp({ modifier_teleporting = 2.5 })
+	bot._retreatTpCancelAt = 9.9
+	T.eq(TpCut.Tick(bot), false, "another cancel is on it: keep out")
+	T.eq(#moves, 0, "no second stop")
+	T.ok(printedWith("tp-cut-skip why=other-cancel hold=-"), "the skip line")
+end)
+
+T.test("tp cut: a bot that is not channelling costs one check", function()
+	local TpCut, bot, moves = botInTp({})
+	bot.IsChanneling = function()
+		return false
+	end
+	local asked = 0
+	bot.HasModifier = function()
+		asked = asked + 1
+		return false
+	end
+	T.eq(TpCut.Tick(bot), false, "nothing to cut")
+	T.eq(asked, 0, "no modifier read")
+	T.eq(#moves, 0, "no order")
+end)
