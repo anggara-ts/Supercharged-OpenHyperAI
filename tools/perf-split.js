@@ -3,12 +3,16 @@
 // by hero, in ms per server tick with all bots added up. Reads the 5-minute lines of bots/lib/systems/perf.lua:
 // [SHy-PERFALL] (every entry point and every helper) and [SHy-PERFSUM] (the parts, and the totals).
 //
-//   node tools/perf-split.js <log> [<log> ...] [--from <game s>] [--to <game s>] [--rows 20]
+//   node tools/perf-split.js <log> [<log> ...] [--from <game s>] [--to <game s>] [--rows 20] [--windows]
 //
 // <log>    A split match log (local/match-logs/game-NNN_*.log) or a console log with one game in it. With several
 //          logs every name gets its mean over the games and its lowest and highest game.
 // --from, --to  Only the 5-minute windows inside these game seconds.
 // --rows   Rows per table (20 by default).
+// --windows  Instead of the tables over the whole game: one table per game with a column for every 5 game minutes
+//          (the minute the window ends at), for the entry points and for the parts of ItemUsageThink. It shows
+//          whether a name's time grows as the game goes on. A last window shorter than 5 minutes is added to the
+//          column before it.
 //
 // A log from before [SHy-PERFALL] has only the six biggest entry points and ten biggest helpers of each bot's line:
 // the tool then says which share of the script time has a name. With [SHy-PERFALL] it is all of it.
@@ -20,6 +24,12 @@
 const fs = require("fs");
 
 const args = process.argv.slice(2);
+function flag(name) {
+	const i = args.indexOf(name);
+	if (i < 0) return false;
+	args.splice(i, 1);
+	return true;
+}
 function option(name, fallback) {
 	const i = args.indexOf(name);
 	if (i < 0) return fallback;
@@ -30,8 +40,11 @@ function option(name, fallback) {
 const from = option("--from", -Infinity);
 const to = option("--to", Infinity);
 const rows = option("--rows", 20);
+const byWindow = flag("--windows");
 if (args.length === 0) {
-	console.error("Usage: node tools/perf-split.js <log> [<log> ...] [--from <game s>] [--to <game s>] [--rows 20]");
+	console.error(
+		"Usage: node tools/perf-split.js <log> [<log> ...] [--from <game s>] [--to <game s>] [--rows 20] [--windows]"
+	);
 	process.exit(1);
 }
 
@@ -73,6 +86,15 @@ function readGame(file) {
 	const game = { file, total: 0, windows: [], unitSeconds: 0, hero: {}, parts: {}, lines: 0 };
 	const sum = { fn: {}, calls: {}, detail: {}, named: 0 };
 	const all = { fn: {}, calls: {}, detail: {}, named: 0, lines: 0 };
+	// --windows: the same sums per 5-minute column. The teams' windows end a second or two apart, and a game's last
+	// window is short: both land in the column of the nearest 5-minute mark.
+	const columns = {};
+	const column = (t) => {
+		const key = Math.max(1, Math.round(t / 300));
+		columns[key] = columns[key] || { total: 0, spans: [], parts: {}, sumFn: {}, allFn: {}, end: t };
+		columns[key].end = Math.max(columns[key].end, t);
+		return columns[key];
+	};
 	for (const line of fs.readFileSync(file, "latin1").split(/\r?\n/)) {
 		let m = SUM.exec(line);
 		if (m) {
@@ -87,6 +109,11 @@ function readGame(file) {
 			game.unitSeconds += window;
 			sum.named += eat(m[6], sum.fn, sum.calls);
 			eat(m[7], game.parts);
+			const col = column(t);
+			col.total += ms;
+			col.spans.push([t - window, t]);
+			eat(m[6], col.sumFn);
+			eat(m[7], col.parts);
 			eat(m[8], sum.detail);
 			continue;
 		}
@@ -95,8 +122,10 @@ function readGame(file) {
 			const t = Number(m[1]);
 			if (t - Number(m[4]) < from || t > to) continue;
 			all.lines++;
-			if (m[3] === "fn") all.named += eat(m[5], all.fn, all.calls);
-			else if (m[3] === "detail") eat(m[5], all.detail);
+			if (m[3] === "fn") {
+				all.named += eat(m[5], all.fn, all.calls);
+				eat(m[5], column(t).allFn);
+			} else if (m[3] === "detail") eat(m[5], all.detail);
 		}
 	}
 	const full = all.lines > 0;
@@ -109,6 +138,13 @@ function readGame(file) {
 	game.gameSeconds = covered(game.windows);
 	game.ticks = game.gameSeconds * 30;
 	game.bots = Object.keys(game.hero).length;
+	game.columns = Object.keys(columns)
+		.map(Number)
+		.sort((a, b) => a - b)
+		.map((key) => {
+			const col = columns[key];
+			return { end: col.end, total: col.total, ticks: covered(col.spans) * 30, fn: full ? col.allFn : col.sumFn, parts: col.parts };
+		});
 	return game;
 }
 
@@ -134,6 +170,31 @@ console.log(
 			? " ([SHy-PERFALL]: every entry point)"
 			: " (a log without [SHy-PERFALL] names only the six biggest of each bot's 5 minutes)")
 );
+
+// --windows: one row per name, one column per 5 game minutes, ms per tick with all bots added up.
+function windowTable(game, title, key) {
+	const sums = {};
+	for (const col of game.columns) for (const [name, ms] of Object.entries(col[key])) add(sums, name, ms);
+	const names = Object.keys(sums).sort((a, b) => sums[b] - sums[a]);
+	const cell = (ms, col) => (ms / col.ticks).toFixed(2).padStart(6);
+	const line = (label, value) => `  ${label.padEnd(28)}${game.columns.map((col) => cell(value(col), col)).join("")}`;
+	console.log(`\n${title} (${names.length} names; ms per tick; column = the game minute its 5 minutes end at)`);
+	console.log(`  ${"".padEnd(28)}${game.columns.map((col) => String(Math.round(col.end / 60)).padStart(6)).join("")}`);
+	if (key === "fn") console.log(line("timed script", (col) => col.total));
+	for (const name of names.slice(0, rows)) console.log(line(name, (col) => col[key][name] || 0));
+	const rest = names.slice(rows);
+	if (rest.length > 0) {
+		console.log(line(`the other ${rest.length}`, (col) => rest.reduce((a, name) => a + (col[key][name] || 0), 0)));
+	}
+}
+if (byWindow) {
+	for (const game of games) {
+		if (games.length > 1) console.log(`\n${game.file}`);
+		windowTable(game, "By entry point", "fn");
+		windowTable(game, "Parts of ItemUsageThink", "parts");
+	}
+	process.exit(0);
+}
 
 function table(title, key, extra) {
 	const names = new Set();

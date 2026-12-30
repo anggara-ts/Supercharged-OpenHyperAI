@@ -133,6 +133,11 @@ Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/p
 share of the timed script, with calls per second and the time of one call for the entry points. With several logs
 it prints the mean and the lowest and highest game: one game's ranking moves with its heroes and its length.
 
+`node tools/perf-split.js <log> --windows` prints the same numbers with one column per 5 game minutes (the game
+minute the window ends at) for the entry points and for the parts of `ItemUsageThink`: the timed script as a
+timeline. A name whose row climbs grows with the game; in the lobby game of 2026-12-30 (nine bots, 60 minutes) the
+whole script stayed between 4.2 and 4.75 ms a tick while the tick frame grew from 15.5 to 21.8 ms.
+
 What the split looked like before any cut (eleven games of 2026-12-28 and 29, ten bots): `ItemUsageThink` is half
 of the timed script, because it runs on every frame (about 30 calls a second per bot, against about 3 for a mode's
 `GetDesire`); no named helper is above 2%; and the ten heroes of a game each take 9 to 13%. So the time is in the
