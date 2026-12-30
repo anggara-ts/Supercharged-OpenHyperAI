@@ -249,7 +249,8 @@ end
 -- ("Puck teleports to the target location"), Hookshot ("launches himself into the target"), Onslaught's release
 -- ("Begins the rush"), Nether Swap ("swaps positions"), Infest ("infests the body of a target unit"), Concussive
 -- Grenade ("knocking them and Sniper back"), Launch Snowball and Harpoon ("pulls you and the target closer").
--- Not listed (unverified that the caster moves): Kez's Echo Slash, Earthshaker's Enchant Totem leap (Scepter).
+-- Not listed (unverified that the caster moves): Kez's Echo Slash. Earthshaker's Enchant Totem leap (Scepter) is not
+-- listed either: the same name self-casts in place, so hero_earthshaker.lua holds the leap itself while he stands.
 Rules.MOVES_CASTER = {}
 for _, name in ipairs({
 	-- DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES

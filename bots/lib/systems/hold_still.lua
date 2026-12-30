@@ -510,6 +510,19 @@ local function flushJump(bot, now, hold, hpAfter, died)
 	)
 end
 
+-- The jump line when the Rupture ends: a think gap over a second means the bot was dead in between (no think runs
+-- then; the HP now is the respawn's), so it prints died=1 at the last think alive.
+local function endJump(bot, now, hold)
+	if hold.jump == nil then
+		return
+	end
+	if now - (hold.seenAt or now) > 1 then
+		flushJump(bot, hold.seenAt, hold, 0, true)
+	else
+		flushJump(bot, now, hold, bot:GetHealth(), false)
+	end
+end
+
 local function jumpProbe(bot, now, hold)
 	local location, health = bot:GetLocation(), bot:GetHealth()
 	if hold.jump ~= nil and now - hold.jump.at >= PROBE_WAIT then
@@ -595,7 +608,7 @@ local function tick(bot)
 	if why == nil then
 		if hold ~= nil then
 			endStand(bot, now, hold)
-			flushJump(bot, now, hold, bot:GetHealth(), false)
+			endJump(bot, now, hold)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 		end
@@ -604,7 +617,7 @@ local function tick(bot)
 	if hold == nil or hold.why ~= why then
 		if hold ~= nil then
 			endStand(bot, now, hold)
-			flushJump(bot, now, hold, bot:GetHealth(), false)
+			endJump(bot, now, hold)
 		end
 		hold = { why = why, startAt = now }
 		bot._holdStill = hold
