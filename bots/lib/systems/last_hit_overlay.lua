@@ -86,6 +86,10 @@ local function holdModeName(mode)
 			{ BOT_MODE_PUSH_TOWER_TOP, "push_tower_top" },
 			{ BOT_MODE_PUSH_TOWER_MID, "push_tower_mid" },
 			{ BOT_MODE_PUSH_TOWER_BOT, "push_tower_bot" },
+			-- #165: our defend Think (since #196), held by OhaCastGuard like the push modes.
+			{ BOT_MODE_DEFEND_TOWER_TOP, "defend_tower_top" },
+			{ BOT_MODE_DEFEND_TOWER_MID, "defend_tower_mid" },
+			{ BOT_MODE_DEFEND_TOWER_BOT, "defend_tower_bot" },
 			{ BOT_MODE_ASSEMBLE, "assemble" },
 			{ BOT_MODE_RUNE, "rune" },
 			{ BOT_MODE_SECRET_SHOP, "secret_shop" },
