@@ -266,8 +266,7 @@ function X.ConsiderOnslaught()
 			if #alliesNearEnemy >= #enemiesNearEnemy and enemyHero:HasModifier("modifier_teleporting") then
 				local distance = GetUnitToUnitDistance(bot, enemyHero)
 				onslaughtChargeTime = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
-				-- The steer during the charge (mode_outpost_generic.lua) follows the teleporting hero, not botTarget.
-				bot.onslaught_status = { "engage", enemyHero }
+				bot.onslaught_status = { "engage", botTarget }
 				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
 			end
 		end
