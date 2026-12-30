@@ -4,6 +4,8 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local HoldRules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -161,6 +163,10 @@ function X.SkillsComplement()
 		return
 	end
 	botTarget = context.target
+	-- Standing still under Rupture / in a minefield (#510, hold_still.lua): no leap. Blink already reads not castable
+	-- while he stands (the IsFullyCastable patch, hold_still_rules.lua MOVES_CASTER); a Scepter Totem leap is not in
+	-- that list (its leap needs a point target), so it is held here.
+	local standing = HoldRules.Standing(bot)
 	blinkSlamDesire, blinkSlamLocation = X.ConsiderBlinkSlam()
 	if blinkSlamDesire > 0 then
 		bot:Action_ClearActions(false)
@@ -169,7 +175,10 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbility(echoSlamAbility)
 		return
 	end
-	totemSlamDesire, totemSlamLocation = X.ConsiderTotemSlam()
+	totemSlamDesire, totemSlamLocation = 0, nil
+	if not standing then
+		totemSlamDesire, totemSlamLocation = X.ConsiderTotemSlam()
+	end
 	if totemSlamDesire > 0 then
 		local leapDuration = enchantTotemAbility:GetSpecialValueFloat("scepter_leap_duration")
 		bot:Action_ClearActions(false)
@@ -184,7 +193,7 @@ function X.SkillsComplement()
 		return
 	end
 	enchantTotemDesire, enchantTotemLocation, isTotemLeap = X.ConsiderEnchantTotem()
-	if enchantTotemDesire > 0 then
+	if enchantTotemDesire > 0 and not (standing and isTotemLeap) then
 		if bot:HasScepter() then
 			if isTotemLeap then
 				bot:Action_UseAbilityOnLocation(enchantTotemAbility, enchantTotemLocation)
@@ -203,9 +212,106 @@ function X.SkillsComplement()
 		return
 	end
 end
+-- #510 (live game 86ce16f at 11:53, maintainer: "i ruptured earthshaker. he hit creeps but not hitting me to fight
+-- back. not even using enchant totem"). While he stands still under Rupture / in a minefield (hold_still.lua; he acts
+-- as if rooted) with an enemy hero within Aftershock range, he casts Enchant Totem in place, then Fissure at the
+-- nearest enemy hero. Game data (local/game-data/2026-12-11, npc_dota_hero_earthshaker.txt): Enchant Totem is
+-- DOTA_ABILITY_BEHAVIOR_NO_TARGET, cast point 0.5, cast range 0 (no move); Aftershock (aftershock_range 350) goes off
+-- on every spell he casts. With Scepter the Totem becomes a ground-target leap, and "Self-casting the ability will
+-- behave in the original form, without jumping" (abilities_english.txt, enchant_totem_scepter_description): the stand
+-- self-casts it. Both keep Echo Slam's mana while Echo Slam is ready (HoldRules.AffordsWithReserve).
+-- [SHy-EARTHSHAKER] t= earthshaker totem|fissure why=hold-still enemy= dist= mana= cost= reserve= (once per cast order,
+-- STAND_LOG_GAP apart per spell); totem-skip|fissure-skip why=mana ... (once per stand per spell).
+local STAND_LOG_GAP = 1.0
+local standLog = { at = {}, skipStand = {} }
+local function aftershockRadius()
+	local radius = aftershockAbility ~= nil and aftershockAbility:GetSpecialValueInt("aftershock_range") or 0
+	if type(radius) ~= "number" or radius <= 0 then
+		radius = GameValues.Get("earthshaker_aftershock", "aftershock_range") or 0
+	end
+	return radius
+end
+-- The nearest enemy hero within Aftershock range while he stands, and its distance; nil when he is not standing.
+function X.StandTarget()
+	if not HoldRules.Standing(bot) then
+		return nil, nil
+	end
+	local radius = aftershockRadius()
+	local nearest, nearestDist = nil, nil
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+		then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if dist <= radius and (nearest == nil or dist < nearestDist) then
+				nearest, nearestDist = enemyHero, dist
+			end
+		end
+	end
+	return nearest, nearestDist
+end
+-- Echo Slam's mana cost when it is learned and off cooldown, else 0 (the reserve the stand keeps).
+local function echoReserve()
+	if echoSlamAbility == nil or not echoSlamAbility:IsTrained() or echoSlamAbility:GetCooldownTimeRemaining() > 0 then
+		return 0
+	end
+	return echoSlamAbility:GetManaCost() or 0
+end
+local function LogStand(spell, enemyHero, dist, cost, reserve, skipped)
+	local now = DotaTime()
+	local hold = bot._holdStill
+	if skipped then
+		local standAt = hold ~= nil and hold.standAt or -1
+		if standLog.skipStand[spell] == standAt then
+			return
+		end
+		standLog.skipStand[spell] = standAt
+	else
+		if now - (standLog.at[spell] or -999) < STAND_LOG_GAP then
+			return
+		end
+		standLog.at[spell] = now
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-EARTHSHAKER] t=%.0f earthshaker %s%s why=%s enemy=%s dist=%d mana=%d cost=%d reserve=%d",
+			now,
+			spell,
+			skipped and "-skip" or "",
+			skipped and "mana" or "hold-still",
+			string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""),
+			math.floor(dist or -1),
+			math.floor(bot:GetMana()),
+			math.floor(cost or 0),
+			math.floor(reserve or 0)
+		)
+	)
+end
+-- The stand's cast of ability (Totem or Fissure): yes when an enemy hero is within Aftershock range and the mana allows.
+local function StandCast(ability, spell)
+	local enemyHero, dist = X.StandTarget()
+	if enemyHero == nil then
+		return nil, nil
+	end
+	local cost, reserve = ability:GetManaCost() or 0, echoReserve()
+	if not HoldRules.AffordsWithReserve(bot:GetMana(), cost, reserve) then
+		LogStand(spell, enemyHero, dist, cost, reserve, true)
+		return nil, nil
+	end
+	LogStand(spell, enemyHero, dist, cost, reserve, false)
+	return enemyHero, dist
+end
 function X.ConsiderFissure()
 	if not fissureAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
+	end
+	-- #510: standing still with an enemy hero within Aftershock range (X.StandTarget).
+	local standEnemy = StandCast(fissureAbility, "fissure")
+	if standEnemy ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, standEnemy:GetExtrapolatedLocation(fissureAbility:GetCastPoint())
 	end
 	local castRange = Fu.GetProperCastRange(false, bot, fissureAbility:GetCastRange())
 	local tpTarget = Fu.GetTPTarget(bot, castRange)
@@ -381,6 +487,10 @@ end
 function X.ConsiderEnchantTotem()
 	if not enchantTotemAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0, false
+	end
+	-- #510: standing still with an enemy hero within Aftershock range: in place (Scepter: self-cast, no leap).
+	if StandCast(enchantTotemAbility, "totem") ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, 0, false
 	end
 	local leapDistance = bot:HasScepter() and enchantTotemAbility:GetSpecialValueInt("distance_scepter") or 0
 	local radius = aftershockAbility:GetSpecialValueInt("aftershock_range")

@@ -413,4 +413,29 @@ function Rules.AttackOutOfRange(dist, attackRange, ownRadius, targetRadius)
 	return dist > attackRange + (ownRadius or 0) + (targetRadius or 0) + 25
 end
 
+-- The stand's own attack (hold_still.lua attackTarget): a target within the attack range taken from the edges of both
+-- units, with no margin, so it is never looser than AttackOutOfRange (the guard the order passes). #510, live game
+-- 86ce16f at 11:53: a centre-to-centre check against GetAttackRange() (150 for a melee hero) read the Bloodseeker next to
+-- Earthshaker as out of range, and the stand hit a creep instead.
+function Rules.AttackInReach(dist, attackRange, ownRadius, targetRadius)
+	if type(dist) ~= "number" or type(attackRange) ~= "number" then
+		return false
+	end
+	return dist <= attackRange + (ownRadius or 0) + (targetRadius or 0)
+end
+
+-- A spell cast while standing (#510, Earthshaker's Totem and Fissure) keeps the mana of a ready ultimate: reserve is
+-- its mana cost when it is learned and off cooldown (0: not ready). A reserve the bot cannot pay now anyway keeps
+-- nothing back (holding mana for a spell it cannot cast helps no one while it is being hit).
+function Rules.AffordsWithReserve(mana, cost, reserve)
+	if type(mana) ~= "number" or type(cost) ~= "number" then
+		return false
+	end
+	reserve = type(reserve) == "number" and reserve or 0
+	if reserve > 0 and mana >= reserve then
+		return mana >= cost + reserve
+	end
+	return mana >= cost
+end
+
 return Rules

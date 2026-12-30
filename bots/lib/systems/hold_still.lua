@@ -16,12 +16,13 @@
 --   game's ROOT_DISABLES flag) or would walk into cast range does not go out; teleports do (Rules.TELEPORTS);
 --   Action_AttackUnit asks X.AttackBlocked: an attack that would walk into attack range does not go out;
 -- * this file stops the bot once (Action_ClearActions(true)), again only when it is seen moving, and attacks an enemy in
---   attack range (heroes first) on a target change. Nothing is ordered while the bot casts or channels (a TP home), nor
+--   attack reach (heroes first; the range from both hulls' edges, Rules.AttackInReach) on a target change. Nothing is ordered while the bot casts or channels (a TP home), nor
 --   CAST_GRACE seconds after a cast order (the turn before the cast point).
 -- Valve's evasive-maneuvers mode can still move the bot (no hold reaches it): the end line counts the re-stops.
 --
 -- Cost: without an enemy Bloodseeker / Rubick / Techies, a field read per think. With one, one HasModifier per debuff
--- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check).
+-- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check). While
+-- ruptured, also a position and an HP read per think (the jump probe).
 --
 -- Logs (on change only):
 -- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
@@ -38,6 +39,10 @@
 -- [SHy-HOLDSTILL] t= <hero> probe sign=<dist> heroMods=<names> signMods=<names> (an enemy Minefield Sign within 1100,
 --   or sign=-1 signMods=unseen: a "minefield" modifier on the hero and no sign found; at most PROBE_MAX lines per bot
 --   per game, when the names change)
+-- [SHy-HOLDSTILL] t= <hero> attack target=<name> hero=yes|no dist= range= reach= (the stand's attack order, on a change
+--   of target; range: GetAttackRange(), reach: range plus both hull radii, Rules.AttackInReach)
+-- [SHy-HOLDSTILL] t= <hero> jump-probe dist= hpBefore= hpJump= hpAfter= lost= ability= castAgo= act= secs= died=
+--   (diagnostic: a ruptured bot moved more than JUMP in one think; t= is the jump, the line prints PROBE_WAIT later)
 -- [SHy-HOLDSTILL] t= <hero> error=<message> (the first 3 tick errors)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
@@ -357,28 +362,71 @@ local function endStand(bot, at, hold, died, respawnedAt)
 	hold.untilAt = nil
 end
 
--- An enemy in attack range (heroes first), or nil. Strict range: an attack on a target at the edge would chase.
+-- Is unit within the bot's attack reach (Rules.AttackInReach: the range from both hulls' edges)? Also its distance and
+-- its hull radius.
+local function inReach(bot, unit, range, ownRadius)
+	local okB, radius = pcall(unit.GetBoundingRadius, unit)
+	radius = okB and type(radius) == "number" and radius or 0
+	local dist = GetUnitToUnitDistance(bot, unit)
+	return Rules.AttackInReach(dist, range, ownRadius, radius), dist, radius
+end
+
+-- An enemy in attack reach (heroes first), or nil; also its distance and the reach to it. The game's attack range
+-- counts both hulls (#510, live game 86ce16f at 11:53: Bloodseeker next to Earthshaker read out of a 150 centre-to-centre
+-- range, so the stand hit a creep). The scan reaches REACH_SCAN_PAD past range + the bot's hull, room for the target's
+-- hull; then each unit is checked with its own. Strict reach, no margin: an attack on a target at the edge would chase.
+local REACH_SCAN_PAD = 100
 local function attackTarget(bot)
-	local range = bot:GetAttackRange()
-	local best = nil
-	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, range, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) and GetUnitToUnitDistance(bot, enemy) <= range then
-			if best == nil or enemy:GetHealth() < best:GetHealth() then
-				best = enemy
+	local range = bot:GetAttackRange() or 0
+	local okO, ownRadius = pcall(bot.GetBoundingRadius, bot)
+	ownRadius = okO and type(ownRadius) == "number" and ownRadius or 0
+	local scan = math.min(1600, range + ownRadius + REACH_SCAN_PAD)
+	local best, bestDist, bestReach = nil, nil, nil
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, scan, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) then
+			local reach, dist, radius = inReach(bot, enemy, range, ownRadius)
+			if reach and (best == nil or enemy:GetHealth() < best:GetHealth()) then
+				best, bestDist, bestReach = enemy, dist, range + ownRadius + radius
 			end
 		end
 	end
 	if best ~= nil then
-		return best
+		return best, bestDist, bestReach
 	end
-	for _, creep in pairs(bot:GetNearbyCreeps(range, true) or {}) do
-		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and GetUnitToUnitDistance(bot, creep) <= range then
-			if best == nil or creep:GetHealth() < best:GetHealth() then
-				best = creep
+	for _, creep in pairs(bot:GetNearbyCreeps(scan, true) or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local reach, dist, radius = inReach(bot, creep, range, ownRadius)
+			if reach and (best == nil or creep:GetHealth() < best:GetHealth()) then
+				best, bestDist, bestReach = creep, dist, range + ownRadius + radius
 			end
 		end
 	end
-	return best
+	return best, bestDist, bestReach
+end
+
+-- The stand's attack line, on a change of target only (hold.loggedTarget: a re-stop clears hold.attackTarget, and game
+-- 335 had 15 re-stops in one 6.8 s stand).
+local function logAttack(bot, now, hold, target, dist, reach)
+	if target == hold.loggedTarget then
+		return
+	end
+	hold.loggedTarget = target
+	local okN, name = pcall(target.GetUnitName, target)
+	name = okN and type(name) == "string" and string.gsub(string.gsub(name, "npc_dota_hero_", ""), "npc_dota_", "")
+		or "?"
+	pcall(
+		print,
+		string.format(
+			"[SHy-HOLDSTILL] t=%.0f %s attack target=%s hero=%s dist=%d range=%d reach=%d",
+			now,
+			heroName(bot),
+			name,
+			target:IsHero() and "yes" or "no",
+			math.floor(dist or -1),
+			math.floor(bot:GetAttackRange() or 0),
+			math.floor(reach or 0)
+		)
+	)
 end
 
 -- The stand's orders for this think: stop once, stop again only when moving, attack in place on a target change.
@@ -415,7 +463,7 @@ local function standOrders(bot, now, hold)
 			return
 		end
 	end
-	local target = attackTarget(bot)
+	local target, dist, reach = attackTarget(bot)
 	if target == nil then
 		return
 	end
@@ -423,9 +471,74 @@ local function standOrders(bot, now, hold)
 		if bot:GetAttackTarget() ~= target then
 			hold.attackTarget = target
 			hold.attackAt = now
+			logAttack(bot, now, hold, target, dist, reach)
 			bot:Action_AttackUnit(target, true)
 		end
 	end
+end
+
+-- Diagnostic (#510, live game 86ce16f at 40:40: does Rupture damage an instant move, such as Puck's Ethereal Jaunt?).
+-- While the bot is ruptured, standing or not, its position and HP are kept every think; a step over JUMP in one think
+-- (a blink, a jaunt, a TP) is noted, and PROBE_WAIT seconds later (or when the Rupture ends or the bot dies) one line
+-- prints: hpBefore (the think before the jump), hpJump (the think that saw it) and hpAfter. A second jump inside the
+-- wait is left out. ability: the last cast order and its age (castAgo; "-": none in PROBE_CAST_AGE seconds).
+local PROBE_WAIT = 0.5
+local PROBE_CAST_AGE = 5
+local function flushJump(bot, now, hold, hpAfter, died)
+	local jump = hold.jump
+	if jump == nil then
+		return
+	end
+	hold.jump = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-HOLDSTILL] t=%.0f %s jump-probe dist=%d hpBefore=%d hpJump=%d hpAfter=%d lost=%d ability=%s castAgo=%.1f act=%s secs=%.1f died=%d",
+			jump.at,
+			heroName(bot),
+			math.floor(jump.dist),
+			math.floor(jump.hpBefore or -1),
+			math.floor(jump.hpJump or -1),
+			math.floor(hpAfter or -1),
+			math.floor((jump.hpBefore or 0) - (hpAfter or 0)),
+			jump.ability,
+			jump.castAgo,
+			jump.act or "-",
+			math.max(0, now - jump.at),
+			died and 1 or 0
+		)
+	)
+end
+
+local function jumpProbe(bot, now, hold)
+	local location, health = bot:GetLocation(), bot:GetHealth()
+	if hold.jump ~= nil and now - hold.jump.at >= PROBE_WAIT then
+		flushJump(bot, now, hold, health, false)
+	end
+	local last = hold.probeLoc
+	if last ~= nil and hold.jump == nil then
+		local dx, dy = location.x - last.x, location.y - last.y
+		local step = math.sqrt(dx * dx + dy * dy)
+		if step > JUMP then
+			local ability, castAgo = "-", -1
+			local cast, castAt = bot._lastCastAbility, bot._lastCastAt
+			if cast ~= nil and type(castAt) == "number" and now - castAt <= PROBE_CAST_AGE then
+				local okN, name = pcall(cast.GetName, cast)
+				ability = okN and type(name) == "string" and name or "?"
+				castAgo = now - castAt
+			end
+			hold.jump = {
+				at = now,
+				dist = step,
+				hpBefore = hold.probeHp,
+				hpJump = health,
+				ability = ability,
+				castAgo = castAgo,
+				act = hold.act,
+			}
+		end
+	end
+	hold.probeLoc, hold.probeHp = location, health
 end
 
 local function deathCount(bot)
@@ -448,6 +561,7 @@ local function tick(bot)
 		local deaths = deathCount(bot)
 		if deaths ~= nil and deaths > hold.deaths then
 			endStand(bot, hold.seenAt or hold.standAt, hold, true, DotaTime())
+			flushJump(bot, hold.seenAt or hold.standAt, hold, 0, true)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 			hold = nil
@@ -458,6 +572,7 @@ local function tick(bot)
 			if hold.standAt ~= nil then
 				endStand(bot, hold.seenAt or DotaTime(), hold, true)
 			end
+			flushJump(bot, hold.seenAt or DotaTime(), hold, 0, true)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 		end
@@ -480,6 +595,7 @@ local function tick(bot)
 	if why == nil then
 		if hold ~= nil then
 			endStand(bot, now, hold)
+			flushJump(bot, now, hold, bot:GetHealth(), false)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 		end
@@ -488,11 +604,17 @@ local function tick(bot)
 	if hold == nil or hold.why ~= why then
 		if hold ~= nil then
 			endStand(bot, now, hold)
+			flushJump(bot, now, hold, bot:GetHealth(), false)
 		end
 		hold = { why = why, startAt = now }
 		bot._holdStill = hold
 	end
 	hold.seenAt = now
+	-- The jump probe: every think while ruptured, standing or not, before the fact refresh gate (a position and an HP
+	-- read).
+	if why == "rupture" then
+		jumpProbe(bot, now, hold)
+	end
 	if now - (hold.factsAt or -999) >= FACTS_GAP then
 		hold.factsAt = now
 		local left
