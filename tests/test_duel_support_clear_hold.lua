@@ -177,6 +177,117 @@ T.test("duel Q35: game 328 t=262 Techies, one leave and one line across the 2x e
 	T.ok(last ~= nil and string.find(last, "sinceLast=4.3", 1, true) ~= nil, "sinceLast= " .. tostring(last))
 end)
 
+T.test("duel Q35: a support's held leave names every hero near at its leave read, pure (DuelRules.HeldFoe)", function()
+	local R = rules()
+	-- Game 335 t=585: primal_beast left Techies (target) and Magnus; 1 s later Techies was out of the read.
+	local held = {
+		verdict = "leave",
+		at = 585,
+		hp = 0.58,
+		target = "techies",
+		why = "lane-gang",
+		toKill = 13.4,
+		toDie = 4.5,
+		support = true,
+		foes = { "techies", "magnataur" },
+	}
+	T.ok(R.HeldFoe(held, "techies"), "the held hero")
+	T.ok(R.HeldFoe(held, "magnataur"), "another hero near at the leave read")
+	T.ok(not R.HeldFoe(held, "lion"), "a hero that was not there")
+	T.ok(not R.HeldFoe(held, nil), "no unit")
+	T.ok(not R.HeldFoe(nil, "techies"), "nothing held")
+	-- The 1-v-1 read (game 335 t=586 duel-leave why=lane-dying target=magnataur) keeps the support's leave.
+	local kept, wasHeld, revisit = R.Keep(held, 586, 0.62, "leave", "magnataur", "lane-dying", 22.8, 4.8)
+	T.eq(kept, "leave")
+	T.eq(wasHeld, true, "the support's held leave stays (no new duel-leave line)")
+	T.eq(revisit, nil)
+	T.eq(select(3, R.Keep(held, 586, 0.62, "leave", "lion", "lane-dying", 22.8, 4.8)), "target", "a new hero")
+	-- The gap read: Magnus alone near counts as the held hero.
+	T.eq((R.GapKeep(held, 586, 0.62, 1, R.HeldFoe(held, "magnataur"))), "leave", "kept with Magnus alone near")
+	-- Any other held verdict keeps its one hero.
+	held.support = nil
+	T.ok(not R.HeldFoe(held, "magnataur"), "a core's leave: only its target")
+	T.eq(select(3, R.Keep(held, 586, 0.62, "leave", "magnataur", "lane-dying", 22.8, 4.8)), "target", "as before")
+	held.support = true
+	held.foes = nil
+	T.ok(not R.HeldFoe(held, "magnataur"), "a support leave with no foes list: only its target")
+end)
+
+T.test("duel Q35: game 335 t=585 primal_beast, one leave and one line across a target switch", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 585 })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/duel_rules"] = nil
+	local R = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+	R.BotPosition = function()
+		return 5
+	end
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	for i = 1, 5 do
+		ours[i]._loc = Vector(-6000 + 100 * i, -6000, 0)
+		theirs[i]._loc = Vector(6000, 6000 + 100 * i, 0)
+	end
+	bot._loc, bot._maxHp = Vector(0, 0, 0), 600
+	local hit = true
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return hit
+	end
+	-- Our 256 per 3 s: 8.2 s on a 700 HP hero (theirs[1], "Techies"; theirs[3] the third hero), 16.4 s on the 1400 HP
+	-- theirs[2] ("Magnus").
+	bot.GetEstimatedDamageToTarget = function()
+		return 256
+	end
+	for i = 1, 3 do
+		theirs[i]._hp, theirs[i]._maxHp = i == 2 and 1400 or 700, i == 2 and 1400 or 700
+	end
+	local far = Vector(6000, 0, 0)
+	-- near: the heroes near (the others far), their damage set so the estimate (our HP over their summed rate) is
+	-- toDieEst.
+	local function at(time, health, toDieEst, near)
+		Stub.time, bot._hp = time, health
+		for i = 1, 3 do
+			theirs[i]._loc = far + Vector(0, 100 * i, 0)
+		end
+		for k, i in ipairs(near) do
+			theirs[i]._loc = Vector(150 + 100 * k, 0, 0)
+			theirs[i].GetEstimatedDamageToTarget = function()
+				return health / toDieEst / #near * 3
+			end
+		end
+		return R.Read(bot)
+	end
+	local function supportLines()
+		local n = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "lane-gang-support act=leave", 1, true) ~= nil then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	-- t=585.0: hp=0.60 against "Techies" and "Magnus", toDieEst=3.7: the leave starts, on Techies (the quicker kill).
+	T.eq((at(585, 360, 3.7, { 1, 2 })), "leave", "the support leave")
+	T.eq(supportLines(), 1, "its line")
+	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "the held leave is a support's")
+	T.ok(bot._duelHeld.target == theirs[1], "on Techies")
+	-- t=585.4: Techies out of the read, Magnus and a third hero near, a trade read (4.6 s): the leave stays.
+	local verdict, target = at(585.4, 360, 4.6, { 2, 3 })
+	T.eq(verdict, "leave", "a target switch no longer ends the leave (game 335: duel-gap why=target)")
+	T.ok(target ~= nil, "a target")
+	T.near(bot._duelHeld.at, 585, 1e-6, "a latched read does not renew the hold")
+	-- t=585.8: no hero hit, Magnus alone near: the gap read keeps the leave on him.
+	hit = false
+	verdict, target = at(585.8, 360, 4.6, { 2 })
+	T.eq(verdict, "leave", "the gap read keeps it")
+	T.ok(target == theirs[2], "on Magnus")
+	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "the support's held leave is still there")
+	-- t=586.2: hit again by Magnus and the third hero on a leave read: the same leave, no second line (game 335 printed
+	-- one here, sinceLast=1.3).
+	hit = true
+	T.eq((at(586.2, 360, 3.7, { 2, 3 })), "leave")
+	T.eq(supportLines(), 1, "one line per leave")
+	T.near(bot._duelHeld.since, 585, 1e-6, "the leave began at t=585")
+end)
+
 -- Q36 ---------------------------------------------------------------------------------------------------------------
 
 T.test("duel Q36: the fog count's hero names", function()

@@ -318,6 +318,31 @@ function DuelRules.LaneGangSupportHeld(held, now, enemyCount, heldNear)
 		and (enemyCount or 0) >= 2
 		and now - (held.at or -999) <= DuelRules.VERDICT_HOLD_SECONDS
 end
+-- The held leave names every enemy hero near at its leave read (#661 item 3, game 335 t=585-586): primal_beast left
+-- Techies and Magnus at t=585 (target techies), and 1 s later Techies was out of the read with Magnus and a third hero
+-- near. The read tied to Techies ended the leave three ways (the two-hero read's trade stay was not latched, the gap
+-- read cleared it as why=target, the 1-v-1 read replaced it with a plain leave on Magnus), and the next two-hero read
+-- printed a second lane-gang-support line 1.3 s after the first. Now a support's held leave keeps the heroes near at
+-- its last real leave read (held.foes), and any of them near counts as the held hero: for the latch above, the gap read
+-- (DuelRules.GapKeep's heldNear) and DuelRules.Keep's target check. Any other held verdict keeps its one hero.
+-- Pure: true when unit is the held hero or, for a support's held leave, one of held.foes.
+function DuelRules.HeldFoe(held, unit)
+	if held == nil or unit == nil then
+		return false
+	end
+	if DuelRules.SameHero(held.target, unit) then
+		return true
+	end
+	if held.support ~= true or held.foes == nil then
+		return false
+	end
+	for _, foe in ipairs(held.foes) do
+		if DuelRules.SameHero(foe, unit) then
+			return true
+		end
+	end
+	return false
+end
 function DuelRules.LaneGang(s)
 	local low = (s.hp or 1) < DuelRules.LANE_SECOND_HP
 	local toDie = low and s.toDie or nil
@@ -827,7 +852,8 @@ function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie, newF
 	if hp <= held.hp - DuelRules.REVISIT_DROP then
 		return verdict, false, "hp"
 	end
-	if target ~= nil and not DuelRules.SameHero(held.target, target) then
+	-- A support's held leave: any hero near at its leave read (DuelRules.HeldFoe).
+	if target ~= nil and not DuelRules.HeldFoe(held, target) then
 		return verdict, false, "target"
 	end
 	if verdict == held.verdict then
@@ -861,7 +887,8 @@ end
 --   outnumbered:  2+ enemy heroes near: a held leave is returned, a held take is not (the take read was 1-v-1; the
 --                 defend mode would attack into two): no verdict this frame, the hold stays (paused)
 --   kept:         one enemy hero, the held one, no hit in 2s: the held verdict is returned
--- held: as Keep. enemyCount: enemy heroes near (DuelRules.RADIUS); heldNear: the held hero is one of them.
+-- held: as Keep. enemyCount: enemy heroes near (DuelRules.RADIUS); heldNear: the held hero is one of them (for a
+-- support's held leave, any hero near at its leave read: DuelRules.HeldFoe).
 -- Returns the verdict for this frame (nil: none), whether to clear the hold, and the why.
 function DuelRules.GapKeep(held, now, hp, enemyCount, heldNear)
 	if held == nil or held.verdict == nil then
@@ -1260,12 +1287,12 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		return nil
 	end
 	local estimate = reach > 0 and bot:GetHealth() / math.max(1, theirDps) or nil
-	-- A support's held leave (DuelRules.LaneGangSupportHeld): the hero it names still near.
+	-- A support's held leave (DuelRules.LaneGangSupportHeld): a hero it names still near (DuelRules.HeldFoe).
 	local prevHeld = bot._duelHeld
 	local heldNear = false
 	if prevHeld ~= nil and prevHeld.support == true then
 		for _, enemy in ipairs(enemies) do
-			heldNear = heldNear or SameHero(prevHeld.target, enemy)
+			heldNear = heldNear or DuelRules.HeldFoe(prevHeld, enemy)
 		end
 	end
 	local supportHeld = DuelRules.LaneGangSupportHeld(prevHeld, now, #enemies, heldNear)
@@ -1351,6 +1378,8 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 			toKill = toKill,
 			toDie = toDie,
 			support = rule == "support" or supportHeld,
+			-- The heroes near at this leave read (DuelRules.HeldFoe; the list is this read's own).
+			foes = enemies,
 		}
 	end
 	return bot._laneGang.target
@@ -1425,6 +1454,14 @@ function DuelRules.Read(bot)
 		for _, enemy in ipairs(enemies) do
 			if held ~= nil and SameHero(held.target, enemy) then
 				heldHandle = enemy
+			end
+		end
+		-- A support's held leave: else another hero near at its leave read (DuelRules.HeldFoe).
+		if heldHandle == nil and held ~= nil and held.support == true then
+			for _, enemy in ipairs(enemies) do
+				if heldHandle == nil and DuelRules.HeldFoe(held, enemy) then
+					heldHandle = enemy
+				end
 			end
 		end
 		local heldNear = heldHandle ~= nil
