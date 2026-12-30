@@ -142,8 +142,6 @@ X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = {
 	"item_hurricane_pike",
 	"item_urn_of_shadows",
-	"item_mjollnir",
-	"item_magic_wand",
 	"item_hand_of_midas",
 	"item_urn_of_shadows",
 	"item_greater_crit",
