@@ -927,10 +927,13 @@ T.test("human orders: Orders.RecheckPower reads a running Tormentor order again 
 		return false
 	end
 	T.eq(Orders.RecheckPower({ kind = "rosh" }, GetTeamMember(1)), nil, "only a Tormentor order")
-	-- A damage the read can see (the stub's reads 0: "unknown").
+	-- A damage the read can see (the stub's reads 0: "unknown"): TormentorCoreDamage uses damage and attack speed.
 	for slot = 1, 5 do
 		GetTeamMember(slot).GetAttackDamage = function()
 			return 1
+		end
+		GetTeamMember(slot).GetAttackSpeed = function()
+			return 2
 		end
 	end
 	local order = { id = 36, kind = "tormentor", tier = "ask", from = human, loc = Vector(7090, -7220, 0), bots = {} }
