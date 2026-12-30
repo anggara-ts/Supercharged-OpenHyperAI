@@ -9799,9 +9799,16 @@ function Usage.TpReachInput(TpHoldRules, chan)
 			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 999) <= TpHoldRules.REACH_UNSEEN then
 				local dist = GetUnitToLocationDistance(bot, seen.location)
 				if dist <= scan then
-					local known = seenCache[pid] or {}
+					local known = seenCache[pid]
+					if known == nil or known.name == nil then
+						-- #317: a chaser never seen in sight gets his picked hero's name, read once per player.
+						local okName, selected = pcall(GetSelectedHeroName, pid)
+						known = known or {}
+						known.name = TpHoldRules.ChaserName(known.name, okName and selected or nil, pid)
+						seenCache[pid] = known
+					end
 					chasers[#chasers + 1] = {
-						name = known.name or ("pid" .. tostring(pid)),
+						name = known.name,
 						dist = dist,
 						speed = known.speed,
 						range = known.range,
@@ -9953,6 +9960,8 @@ do
 		-- channel (TpHoldRules.RetreatTpBurstDies).
 		local skipWhy = "dies"
 		local burstLine = ""
+		-- #317: what the burst and reach checks read, for the tp-after-skip line below.
+		local burstRead, reachInput = nil, nil
 		-- Game 184 fix: a dies / burst skip holds TpHoldRules.DIES_HOLD seconds (why=dies-hold), and a laning-stage TP
 		-- from one enemy hero walks to our tower (why=walk-tower, TpHoldRules.WalkTower).
 		if TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil) then
@@ -10020,6 +10029,7 @@ do
 			local regen = bot:GetHealthRegen() or 0
 			local burstDies, burstTtd =
 				TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)
+			burstRead = string.format("%d/%.0f", hitting, burst)
 			if burstDies then
 				dies, ttd, skipWhy = true, burstTtd, "burst"
 				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
@@ -10036,6 +10046,7 @@ do
 				reachChan = itemChan
 			end
 			local input = Usage.TpReachInput(TpHoldRules, reachChan)
+			reachInput = input
 			local plan = TpHoldRules.ReachPlan(input)
 			if plan ~= nil then
 				dies, skipWhy = true, "reach"
@@ -10061,6 +10072,32 @@ do
 			end
 		end
 		if not dies then
+			-- #317 diagnostic (games 300 and 308): a retreat TP let through within DIES_HOLD seconds of a skip (a reach
+			-- skip read again, or a dies hold that ran out) prints what the gate read now, so a death in the channel
+			-- after it names the input: burst= hitters/damage over the channel ("-": HP above BURST_HP, not read), and
+			-- the chaser who reaches the bot first with the rule that let him out (TpHoldRules.ReachSummary). Only after
+			-- a skip, at most every 2s.
+			local skipAgo = now - (bot._tpLastSkipAt or -999)
+			if skipAgo <= TpHoldRules.DIES_HOLD and now >= (bot._tpAfterSkipLogAt or -999) then
+				bot._tpAfterSkipLogAt = now + 2
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-after-skip last=%s ago=%.1f reason=%s why=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
+						now,
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						tostring(bot._tpLastSkipWhy),
+						skipAgo,
+						tostring(castReason),
+						TpHoldRules.ReasonWhy(castReason),
+						Fu.GetHP(bot),
+						rate or 0,
+						ttd or -1,
+						burstRead or "-",
+						TpHoldRules.ReachSummary(reachInput)
+					)
+				)
+			end
 			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
@@ -10085,6 +10122,8 @@ do
 				)
 			)
 		end
+		-- For the tp-after-skip diagnostic above (every skip, logged or not).
+		bot._tpLastSkipAt, bot._tpLastSkipWhy = now, skipWhy
 		return BOT_ACTION_DESIRE_NONE
 	end
 end
