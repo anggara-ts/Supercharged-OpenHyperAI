@@ -202,8 +202,10 @@ T.test("the item think still runs end to end with its item rules and gates timed
 	local Usage = dofile("bots/ability_item_usage_generic.lua")
 	local bot = GetBot()
 	T.ok(type(Usage.ConsiderItemDesire.item_tpscroll) == "function", "the TP rule is still a function")
-	-- The first think opens the timing window; the second one's helpers are recorded in it.
+	-- The first think opens the timing window; the second one's helpers are recorded in it. The stub's bot is in a
+	-- calm frame (no enemy hero near), so the second think comes after the heavy part's wait (#543).
 	ItemUsageThink()
+	T.stub.time = T.stub.time + 0.1
 	ItemUsageThink()
 	T.eq(bot._perf.count.ItemUsageThink, 2, "both thinks counted")
 	local detail = bot._perf.detail or {}

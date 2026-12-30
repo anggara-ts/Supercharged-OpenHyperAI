@@ -421,6 +421,22 @@ function RetreatRules.PreHitLeave(hp, hit, visible, allies, stronger)
 		and (visible or 0) >= (allies or 1) + RetreatRules.PRE_HIT_MORE
 end
 
+-- #317 diagnostic (game 096, 9:06-9:38): Zeus and Alchemist each stood alone in the top lane at full HP against Earth
+-- Spirit, Dawnbreaker and Lich and died (`before: mode=laning hp=1.00`). The pre-hit leave (PreHitLeave) is asked only
+-- for an attacking bot, and the healthy rule waits for a hero hit, so a laning bot at full HP is not walked out before
+-- it is hit. This names that case so a game shows how often it happens: in the laning mode before LANE_LONE_UNTIL, no
+-- ally near (allies counts the bot), not hit yet, and 3+ enemy heroes in sight or seen lately near it (pressure, the
+-- hard retreat's max of the two counts).
+RetreatRules.LANE_LONE_UNTIL = 600
+RetreatRules.LANE_LONE_ENEMIES = 3
+function RetreatRules.LaneLoneThree(laning, time, allies, pressure, hit)
+	return laning == true
+		and (time or math.huge) < RetreatRules.LANE_LONE_UNTIL
+		and (allies or 1) <= 1
+		and not hit
+		and (pressure or 0) >= RetreatRules.LANE_LONE_ENEMIES
+end
+
 -- Leave on the time to die (game 104 fix, PR #330 items 5 and 30): the healthy rule and the pre-hit rule both wait for
 -- two more enemy heroes than ours, and in game 104 the bot read toDie 0.8-2.2s by then (8 of 21 leave=true lines dead
 -- within 10s). An attacking bot at PRE_HIT_HP or more, hit or not, now also leaves when the visible enemy heroes
