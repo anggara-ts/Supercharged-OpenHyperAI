@@ -871,10 +871,22 @@ T.test("human orders: Orders.Start refuses a forced Roshan order the living team
 		}
 	end
 	running()
+	local goer = GetTeamMember(2)
+	Orders.state.order.bots[goer:GetPlayerID()] = { state = "obey", unit = goer }
+	Orders.state.replies = { { key = "going-roshan", orderId = 41, kind = "rosh", speakerId = 2, at = 1500 } }
+	local RoshanWindow = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	T.eq(RoshanWindow.TeamDropLeft(GetTeam()), 0, "no drop hold yet")
 	_, verdict, why = Orders.Start("rosh", "ping", human, Vector(-2984, 2349, 0), {}, GetTeamMember(1), "ask", 1)
 	T.eq(why, "too-weak-roshan", "the take's group is too weak: refused at the ping")
 	T.eq(printed("human-order-power ok=no why=dps via=ping tier=ask"), 1, "checked, not skipped")
 	T.eq(printed(" order=rosh group=take "), 1, "the running take's group")
+	-- The running order ends with it (maintainer, 2026-12-30: "yes reset running roshan order"), and its take drops.
+	T.eq(Orders.state.order, nil, "the running order is over: the reply and the bots agree")
+	T.eq(printed("refused-again id=41 by="), 1, "[SHy-PING] refused-again")
+	T.eq(printed("done id=41 kind=rosh why=refused-again"), 1, "its bot's part ends")
+	T.eq(printed("- drop id=41 reply=going-roshan why=refused-again"), 1, "its unsaid Going Roshan goes")
+	T.eq(RoshanWindow.TeamDropLeft(GetTeam()), 30, "the team holds its Roshan calls for 30 s (the take drops)")
+	T.eq(printed("team-drop-hold why=refused-again"), 1, "[SHy-ROSH] team-drop-hold why=refused-again")
 	-- Roshan is being hit already: the pit's own fit decides, the ping is not checked.
 	running()
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")

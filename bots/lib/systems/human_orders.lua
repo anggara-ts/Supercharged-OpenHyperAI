@@ -1151,6 +1151,31 @@ function Orders.DropGoingRoshan(why)
 	state.replies = kept
 end
 
+-- A Roshan ping refused as too weak while a human Roshan order runs (maintainer, 2026-12-30: "yes reset running roshan
+-- order"; live game 86ce16f, 26:03: the reply said "Too weak" and the bots went on): the running order ends too (done
+-- why=refused-again), its unsaid "Going Roshan" lines go (Orders.DropGoingRoshan), and the take drops like the Roshan
+-- mode's own drops: the team holds its Roshan calls for 30 s (roshan_window.lua NoteTeamDrop), which also ends a commit
+-- unless two of ours hit Roshan already (then the power read skipped, so no too-weak refusal reaches here). A new human
+-- order still goes (the Roshan mode answers it before the hold). Logs [SHy-PING] <hero> refused-again id=<running>
+-- by=<the refused order> why=.
+local function EndRefusedAgain(newId, tickBot, human, why)
+	local running = state.order
+	Log("%s refused-again id=%d by=%d why=%s", Short(tickBot), running.id, newId, tostring(why))
+	EndOrder("refused-again")
+	Orders.DropGoingRoshan("refused-again")
+	local ok, err = pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+			GetTeam(),
+			"refused-again",
+			Short(human),
+			30
+		)
+	end)
+	if not ok then
+		Log("%s refused-again-error err=%s", Short(tickBot), tostring(err))
+	end
+end
+
 -- Starts an order. `found`: what Orders.ReadSpot found (target, buildings, camp), or the chat command's target.
 -- `tier`: "ask" (default) / "force-near" / "force-all"; `count`: pings in a row (1 for a chat command); `acked`:
 -- bots that already said their line for this ping chain (they don't say it again; order.acked starts as a copy and
@@ -1391,6 +1416,8 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	elseif verdict ~= "refuse" then
 		EndOrder("replaced")
 		state.order = order
+	elseif kind == "rosh" and why == "too-weak-roshan" and state.order ~= nil and state.order.kind == "rosh" then
+		EndRefusedAgain(order.id, tickBot, human, why)
 	end
 	return order, verdict, why
 end
