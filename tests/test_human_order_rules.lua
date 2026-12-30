@@ -927,10 +927,17 @@ T.test("human orders: Orders.RecheckPower reads a running Tormentor order again 
 		return false
 	end
 	T.eq(Orders.RecheckPower({ kind = "rosh" }, GetTeamMember(1)), nil, "only a Tormentor order")
+	-- A damage the read can see (the stub's reads 0: "unknown").
+	for slot = 1, 5 do
+		GetTeamMember(slot).GetAttackDamage = function()
+			return 1
+		end
+	end
 	local order = { id = 36, kind = "tormentor", tier = "ask", from = human, loc = Vector(7090, -7220, 0), bots = {} }
 	Orders.state.order = order
 	local ok, why = Orders.RecheckPower(order, GetTeamMember(1))
-	T.ok(ok ~= nil, "checked although the order runs: " .. tostring(why))
+	T.eq(ok, false, "checked although the order runs: " .. tostring(why))
+	T.ok(why ~= "take-running", "not skipped as a running take")
 	local line = 0
 	for _, printed in ipairs(T.stub.printed) do
 		if string.find(printed, "human-order-power ok=", 1, true) and string.find(printed, "via=rejoin", 1, true) then
