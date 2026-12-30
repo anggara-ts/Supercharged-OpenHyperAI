@@ -71,6 +71,9 @@
 -- done why=too-weak). A bot that held its walk for enemy heroes and then retreats: <hero> met-enemy id= kind= tier=
 -- why= held= (done why=met-enemy). A forced ping refused again for the reason still queued: - keep id= reply=
 -- why=same-refusal was= (the order line: quiet=same-refusal); a busy line that names another ping: said ... named=.
+-- A Roshan or Tormentor request refused while our buildings are under a real push (Rules.DefendFirst): <hero> refuse
+-- id= kind= why=defend-first lane=<lane|base> at=<building|forecast-tN> foes= src=building|forecast when=ping|walk
+-- (walk: a running request that ends with it, done why=defend-first).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/human_order_rules")
 local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
@@ -138,6 +141,8 @@ local state = {
 	fountainLookAt = nil,
 	-- Pings whose order was refused as too weak (Rules.NoteRefusedPing): no "go" for the Tormentor mode's own call.
 	refusedPings = nil,
+	-- The last defend-first read (DefendFirstRead): { at = DotaTime(), push = Rules.DefendFirst's answer }.
+	defendFirst = nil,
 }
 Orders.state = state
 
@@ -230,6 +235,107 @@ local function BaseSiegeAwayFrom(loc)
 		return false
 	end
 	return loc == nil or Dist(siege.loc, loc) > 3000
+end
+
+-- Our buildings the defend-first read counts at (Rules.DefendFirst): towers, barracks, the T4s and the Ancient, with
+-- their lane (nil: the T4s and the Ancient).
+local DEFEND_FIRST_BUILDINGS = {
+	{ "tower", TOWER_TOP_1, "top" },
+	{ "tower", TOWER_TOP_2, "top" },
+	{ "tower", TOWER_TOP_3, "top" },
+	{ "tower", TOWER_MID_1, "mid" },
+	{ "tower", TOWER_MID_2, "mid" },
+	{ "tower", TOWER_MID_3, "mid" },
+	{ "tower", TOWER_BOT_1, "bot" },
+	{ "tower", TOWER_BOT_2, "bot" },
+	{ "tower", TOWER_BOT_3, "bot" },
+	{ "rax", BARRACKS_TOP_MELEE, "top" },
+	{ "rax", BARRACKS_TOP_RANGED, "top" },
+	{ "rax", BARRACKS_MID_MELEE, "mid" },
+	{ "rax", BARRACKS_MID_RANGED, "mid" },
+	{ "rax", BARRACKS_BOT_MELEE, "bot" },
+	{ "rax", BARRACKS_BOT_RANGED, "bot" },
+	{ "tower", TOWER_BASE_1, nil },
+	{ "tower", TOWER_BASE_2, nil },
+}
+-- The defend-first read is kept this long for the team (seconds of game time): a ping reads it once, a running order
+-- at most this often.
+local DEFEND_FIRST_READ_SECONDS = 1
+
+-- Our buildings under a real push (Rules.DefendFirst), read at most every DEFEND_FIRST_READ_SECONDS for the team: the
+-- enemy heroes' last-seen spots (Rules.DEFEND_FIRST_SEEN seconds) first, and the buildings only when enough of them are
+-- seen; the team's defend forecast (defend_forecast.lua DefendForecast.HeroPush) besides. nil: no push.
+local function DefendFirstRead()
+	local now = DotaTime()
+	local kept = state.defendFirst
+	if kept ~= nil and now >= kept.at and now - kept.at < DEFEND_FIRST_READ_SECONDS then
+		return kept.push
+	end
+	local spots = {}
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			if
+				seen ~= nil
+				and seen.location ~= nil
+				and (seen.time_since_seen or math.huge) < Rules.DEFEND_FIRST_SEEN
+			then
+				spots[#spots + 1] = seen.location
+			end
+		end
+	end
+	local sites = {}
+	if #spots >= math.min(Rules.DEFEND_FIRST_FOES, Rules.DEFEND_FIRST_ANCIENT_FOES) then
+		local team = GetTeam()
+		for _, entry in ipairs(DEFEND_FIRST_BUILDINGS) do
+			local building = nil
+			if entry[2] ~= nil and entry[1] == "tower" then
+				building = GetTower(team, entry[2])
+			elseif entry[2] ~= nil then
+				building = GetBarracks(team, entry[2])
+			end
+			if building ~= nil and not building:IsNull() and building:IsAlive() then
+				sites[#sites + 1] = {
+					lane = entry[3],
+					name = (string.gsub(building:GetUnitName() or "-", "npc_dota_", "")),
+					foes = Rules.FoesNear(spots, building:GetLocation(), Rules.DEFEND_FIRST_RADIUS),
+				}
+			end
+		end
+		local ancient = GetAncient(team)
+		if ancient ~= nil and not ancient:IsNull() and ancient:IsAlive() then
+			sites[#sites + 1] = {
+				name = "ancient",
+				foes = Rules.FoesNear(spots, ancient:GetLocation(), Rules.DEFEND_FIRST_ANCIENT_RADIUS),
+				need = Rules.DEFEND_FIRST_ANCIENT_FOES,
+			}
+		end
+	end
+	local forecast = nil
+	local okLoad, Forecast = pcall(require, GetScriptDirectory() .. "/lib/systems/defend_forecast")
+	if okLoad and type(Forecast) == "table" and Forecast.HeroPush ~= nil then
+		local okRead, read = pcall(Forecast.HeroPush)
+		forecast = okRead and read or nil
+	end
+	local push = Rules.DefendFirst(sites, forecast)
+	state.defendFirst = { at = now, push = push }
+	return push
+end
+
+-- The [SHy-PING] line of a defend-first refusal (`when`: ping, or walk for a running order it ends).
+local function LogDefendFirst(unit, id, kind, push, when)
+	Log(
+		"%s refuse id=%d kind=%s why=defend-first lane=%s at=%s foes=%d src=%s when=%s",
+		Short(unit),
+		id,
+		kind,
+		tostring(push.lane),
+		tostring(push.at),
+		push.foes or 0,
+		tostring(push.src),
+		when
+	)
 end
 
 -- From `loc` to the enemy Ancient (nil: we don't have it).
@@ -1563,15 +1669,25 @@ local function KeepTormentor(order, tickBot)
 		end
 	end
 	if order.tier == "ask" then
-		local why = nil
+		local why, push = nil, nil
 		if BaseSiegeAwayFrom(torm.wait) then
 			why = "base-under-attack"
-		elseif #(Fu.GetLastSeenEnemiesNearLoc(torm.spot, 1600) or {}) > read.here + coming then
+		elseif torm.hitSince == nil and torm.start == nil then
+			-- A real push on our buildings that starts during the walk (before anyone hits it) ends the request, with
+			-- the ping's reply ("Defend mid first", Rules.DefendFirst; maintainer, 2026-12-30).
+			push = DefendFirstRead()
+			why = push ~= nil and "defend-first" or nil
+		end
+		if why == nil and #(Fu.GetLastSeenEnemiesNearLoc(torm.spot, 1600) or {}) > read.here + coming then
 			why = "outnumbered"
 		end
 		if why ~= nil then
+			if push ~= nil then
+				LogDefendFirst(tickBot, order.id, order.kind, push, "walk")
+			end
 			if Rules.RefusalAllowed(now, state.refusalAt, why) then
-				QueueReply(order.id, order.kind, tickBot:GetPlayerID(), why, order.from)
+				local fill = push ~= nil and { lane = push.lane } or nil
+				QueueReply(order.id, order.kind, tickBot:GetPlayerID(), why, order.from, nil, nil, fill)
 			end
 			return EndOrder(why)
 		end
@@ -1712,6 +1828,10 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		tier = buildingTier,
 		ourCreepsNear = ourCreepsNear,
 	}
+	-- A single Roshan or Tormentor ping while our buildings are under a real push: "Defend mid first" (Rules.DefendFirst).
+	if tier == "ask" and Rules.DEFEND_FIRST_KINDS[kind] then
+		facts.defendFirst = DefendFirstRead()
+	end
 	if kind == "rosh" then
 		-- Refuse only while Roshan is surely dead: between 8 and 11 minutes he may be up (Rules.RoshanSurelyDead).
 		facts.roshanAlive = not Rules.RoshanSurelyDead(Fu.GetRoshanKillTime(), DotaTime(), Fu.IsModeTurbo())
@@ -1909,6 +2029,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			queued = queued,
 			ack = ack,
 			burstReplied = burst ~= nil and burst.replied,
+			whyLane = why == "defend-first" and facts.defendFirst ~= nil and facts.defendFirst.lane or nil,
 		})
 	end
 	for _, line in ipairs(plan) do
@@ -1983,6 +2104,9 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 			return Short(unitById[id])
 		end)
 	)
+	if why == "defend-first" and facts.defendFirst ~= nil then
+		LogDefendFirst(tickBot, order.id, kind, facts.defendFirst, "ping")
+	end
 	-- Every bot that does not go is logged with why (the chat stays quiet: maintainer, "no reply for 'cant do'").
 	for _, entry in ipairs(ignore) do
 		local unit = unitById[entry.id]
@@ -2405,6 +2529,29 @@ local function KeepOrder(tickBot)
 	end
 	if order.kind == "rosh" and Rules.RoshanSurelyDead(Fu.GetRoshanKillTime(), DotaTime(), Fu.IsModeTurbo()) then
 		return EndOrder("roshan-dead")
+	end
+	-- A Roshan request ends when a real push on our buildings starts during the walk, as the Tormentor's does
+	-- (KeepTormentor): once one of its bots has hit Roshan (read every tick, kept) the take runs and stays.
+	if order.kind == "rosh" and order.tier == "ask" and not order.roshHit then
+		for _, entry in pairs(order.bots) do
+			local unit = entry.unit
+			if entry.state == "obey" and unit ~= nil and not unit:IsNull() and unit:IsAlive() then
+				local target = unit:GetAttackTarget()
+				if target ~= nil and not target:IsNull() and target:GetUnitName() == "npc_dota_roshan" then
+					order.roshHit = true
+				end
+			end
+		end
+		local push = not order.roshHit and DefendFirstRead() or nil
+		if push ~= nil then
+			LogDefendFirst(tickBot, order.id, order.kind, push, "walk")
+			if Rules.RefusalAllowed(now, state.refusalAt, "defend-first") then
+				QueueReply(order.id, order.kind, tickBot:GetPlayerID(), "defend-first", order.from, nil, nil, {
+					lane = push.lane,
+				})
+			end
+			return EndOrder("defend-first")
+		end
 	end
 	if order.kind == "defend" and now - order.startedAt > 8 then
 		local enemies = #(Fu.GetLastSeenEnemiesNearLoc(order.loc, 1600) or {})

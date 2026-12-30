@@ -3291,3 +3291,186 @@ T.test("human orders: a push request on the lane a bot pushes keeps the bot's ow
 	desire, keepOwn = Orders.PushDesire(bot, LANE_MID)
 	T.eq(keepOwn, false, "not in the push mode yet: the order's desire as before")
 end)
+
+-- Live game 86ce16f, 49:28 (maintainer, 2026-12-30: "yes bot may refuse to prioritize defending lane over
+-- roshan/tormentor. reply human with reason"): a Tormentor ping was agreed while Dire's five pushed our bottom lane.
+T.test(
+	"human orders: the rule of defend first - a real push on our buildings refuses Roshan and the Tormentor",
+	function()
+		local R = rules()
+		local spots = { { x = 0, y = 0 }, { x = 1000, y = 0 }, { x = 0, y = 1500 }, { x = 3000, y = 0 } }
+		T.eq(R.FoesNear(spots, { x = 0, y = 0 }, R.DEFEND_FIRST_RADIUS), 3, "three within 1600")
+		T.eq(R.FoesNear(spots, nil, R.DEFEND_FIRST_RADIUS), 0, "no spot")
+		T.eq(R.DefendFirst({ { lane = "top", name = "goodguys_tower2_top", foes = 2 } }, nil), nil, "two: no real push")
+		local push = R.DefendFirst({
+			{ lane = "top", name = "goodguys_tower2_top", foes = 3 },
+			{ lane = "bot", name = "goodguys_tower1_bot", foes = 4 },
+			{ lane = "mid", name = "goodguys_tower1_mid", foes = 4 },
+		}, { lane = "top", tier = 2, enemies = 5 })
+		T.eq(push.lane, "bot", "the building with the most of them, the first on a tie")
+		T.eq(push.at, "goodguys_tower1_bot", "its name")
+		T.eq(push.foes, 4, "how many")
+		T.eq(push.src, "building", "a building before the forecast")
+		T.eq(R.DefendFirst({ { name = "ancient", foes = 3 } }, nil).lane, "base", "the Ancient has no lane")
+		-- The Ancient counts from two (the Tormentor mode's base_threatened).
+		T.eq(
+			R.DefendFirst({ { name = "ancient", foes = 2, need = R.DEFEND_FIRST_ANCIENT_FOES } }, nil).foes,
+			2,
+			"two at it"
+		)
+		T.eq(R.DefendFirst({ { name = "ancient", foes = 1, need = R.DEFEND_FIRST_ANCIENT_FOES } }, nil), nil, "one: no")
+		local forecast = R.DefendFirst({}, { lane = "bot", tier = 2, enemies = 5 })
+		T.eq(forecast.src, "forecast", "the team's own forecast of a hero group")
+		T.eq(forecast.at, "forecast-t2", "on our T2")
+		T.eq(forecast.lane, "bot", "its lane")
+		T.eq(R.DefendFirst({}, { lane = "bot", tier = 2, enemies = 2 }), nil, "two heroes at a wave: no")
+		local ask = { now = 2968, aliveAllies = 5, available = 4, enemiesNear = 0, defendFirst = forecast }
+		T.eq(select(2, R.Check("tormentor", "ask", ask)), "defend-first", "the Tormentor: defend first")
+		T.eq(select(2, R.Check("rosh", "ask", ask)), "defend-first", "Roshan too")
+		T.eq(R.Check("tormentor", "force-near", ask), "go", "a repeated ping forces it")
+		T.eq(R.Check("push", "ask", ask), "go", "a push ping is not held")
+		ask.baseUnderAttack = true
+		T.eq(select(2, R.Check("rosh", "ask", ask)), "base-under-attack", "a base siege says so first")
+		T.ok(R.RefusalBlocksGo("refuse", "defend-first"), "no go for the Tormentor mode's own call either")
+		T.ok(not R.RefusalBlocksGo("refuse", "busy"), "a busy refusal still is one")
+		local plan =
+			R.ReplyPlan("rosh", "refuse", "defend-first", nil, { now = 2968, lastRefusalAt = {}, whyLane = "bot" })
+		T.eq(plan[1].key, "defend-first", "the reason")
+		T.eq(plan[1].lane, "bot", "with its lane")
+		T.eq(plan[1].delay, R.INSIST_SECONDS, "it waits for an insist")
+		local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+		T.eq(Lines.Get("en", "defend-first", "", 0, { lane = "mid" }), "Defend mid first", "the line")
+		T.eq(Lines.Get("en", "defend-first", "", 0, { lane = "base" }), "Defend the base first", "at the base")
+		for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
+			local line = Lines[locale]["defend-first"]
+			T.ok(line ~= nil and string.find(line, "{lane}", 1, true) ~= nil, locale .. ": a line with its lane")
+			T.ok(Lines[locale].lane_base ~= nil, locale .. ": the base's word")
+			local text = Lines.Get(locale, "defend-first", "", 0, { lane = "mid" })
+			T.ok(string.find(text, Lines[locale].lane_mid, 1, true) ~= nil, locale .. ": " .. text)
+		end
+	end
+)
+
+T.test("human orders: Roshan pinged while three of them hit our tower - Defend mid first, an insist goes", function()
+	local Orders, ping, _, _, bots = AtThePit(1300)
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_2] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-1500, -1500, 0),
+		hero = false,
+	})
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	local away = {}
+	for i, enemy in ipairs(enemies) do
+		away[i] = enemy._loc
+	end
+	local function push(on)
+		for i = 1, 3 do
+			enemies[i]._loc = on and Vector(-1500 + i * 200, -1500, 0) or away[i]
+		end
+	end
+	push(true)
+	ping(-2984, 2349, true)
+	T.eq(Printed("verdict=refuse why=defend-first"), 1, "refused")
+	T.eq(
+		Printed("refuse id=1 kind=rosh why=defend-first lane=mid at=goodguys_tower2_mid foes=3 src=building when=ping"),
+		1,
+		"logged"
+	)
+	T.eq(Orders.state.order, nil, "no order")
+	T.eq(#Orders.state.replies, 1, "one line")
+	T.eq(Orders.state.replies[1].text, "Defend mid first", "the reason, with the lane")
+	-- The same ping again within 3 s forces it.
+	T.stub.time = 1300.5
+	ping(-2984, 2349, true)
+	T.eq(Orders.state.order.kind, "rosh", "an insist goes")
+	T.eq(Printed("reply=defend-first why=forced"), 1, "the reason is dropped")
+	-- A forced order is not ended by the push.
+	T.stub.time = 1302
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order.tier, "force-near", "still running")
+	T.eq(Printed("when=walk"), 0, "not ended")
+end)
+
+T.test("human orders: a push on our buildings during the walk ends a Roshan request, not a running take", function()
+	local Orders, ping, _, _, bots = AtThePit(1300)
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(4900, -6100, 0),
+		hero = false,
+	})
+	local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES)
+	local away = {}
+	for i, enemy in ipairs(enemies) do
+		away[i] = enemy._loc
+	end
+	local function push(on)
+		for i = 1, 3 do
+			enemies[i]._loc = on and Vector(4900 - i * 300, -6100, 0) or away[i]
+		end
+	end
+	ping(-2984, 2349, true)
+	local order = Orders.state.order
+	T.eq(order.kind, "rosh", "nothing pushes: they go")
+	push(true)
+	T.stub.time = 1300.5
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, order, "the read of the ping is kept for a second")
+	T.stub.time = 1301.5
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, nil, "the request is over")
+	T.eq(
+		Printed("refuse id=1 kind=rosh why=defend-first lane=bot at=goodguys_tower1_bot foes=3 src=building when=walk"),
+		1,
+		"logged"
+	)
+	T.ok(Printed("done id=1 kind=rosh why=defend-first") >= 1, "each bot's part ends")
+	T.eq(Orders.state.replies[#Orders.state.replies].text, "Defend bot first", "and one bot says why")
+	-- A take that runs (one of them hits Roshan) stays.
+	push(false)
+	T.stub.time = 1320
+	ping(-2984, 2349, true)
+	order = Orders.state.order
+	T.eq(order.kind, "rosh", "they go again")
+	local roshan = NewRoshan(-2950, 2300)
+	bots[1].GetAttackTarget = function()
+		return roshan
+	end
+	push(true)
+	T.stub.time = 1322
+	Orders.Tick(bots[1])
+	T.eq(Orders.state.order, order, "the take goes on")
+	T.eq(order.roshHit, true, "it is running")
+end)
+
+T.test(
+	"human orders: a push on our buildings during the walk ends a Tormentor request (game 86ce16f, 49:28)",
+	function()
+		local Orders, ping, _, bots = TormentorTeam(1300)
+		T.stub.towers[TEAM_RADIANT][TOWER_TOP_2] = T.stub.newUnit({
+			name = "npc_dota_goodguys_tower2_top",
+			team = TEAM_RADIANT,
+			loc = Vector(-6000, 0, 0),
+			hero = false,
+		})
+		ping(TORMENTOR.x, TORMENTOR.y, true)
+		local order = Orders.state.order
+		T.eq(order.kind, "tormentor", "nothing pushes: they go")
+		for i, enemy in ipairs(GetUnitList(UNIT_LIST_ENEMY_HEROES)) do
+			if i <= 4 then
+				enemy._loc = Vector(-6000 + i * 250, 300, 0)
+			end
+		end
+		T.stub.time = 1302
+		Orders.Tick(bots[1])
+		T.eq(Orders.state.order, nil, "the request is over")
+		T.eq(
+			Printed("kind=tormentor why=defend-first lane=top at=goodguys_tower2_top foes=4 src=building when=walk"),
+			1,
+			"logged"
+		)
+		T.ok(Printed("done id=" .. order.id .. " kind=tormentor why=defend-first") >= 1, "each bot's part ends")
+		T.eq(Orders.state.replies[#Orders.state.replies].text, "Defend top first", "and one bot says why")
+	end
+)

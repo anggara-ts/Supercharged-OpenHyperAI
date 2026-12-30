@@ -214,9 +214,13 @@ end
 -- `too-weak-tormentor` from #306) is no "go" for the Tormentor mode's own call (mode_assemble_with_humans_generic.lua
 -- X.DidHumanPingedOrAtLocation, through Orders.CallsTormentor): without this the team's own call could start right
 -- after the "Too weak for the Tormentor" reply (maintainer, 2026-12-27: "they may reject if too weak (excluding the dead
--- ones)"). Other refusals (busy, nobody-free) still count as the human's go, as before.
+-- ones)"). A "Defend mid first" refusal (Rules.DefendFirst) is no go either: the team defends first. Other refusals
+-- (busy, nobody-free) still count as the human's go, as before.
 function Rules.RefusalBlocksGo(verdict, why)
-	return verdict == "refuse" and type(why) == "string" and string.sub(why, 1, 8) == "too-weak"
+	if verdict ~= "refuse" or type(why) ~= "string" then
+		return false
+	end
+	return string.sub(why, 1, 8) == "too-weak" or why == "defend-first"
 end
 
 -- How long a refused ping is remembered: the Tormentor mode reads a ping as a "go" for 15 seconds after it.
@@ -725,6 +729,68 @@ function Rules.RoshanSurelyDead(killTime, now, turbo)
 	return now - killTime < wait
 end
 
+-- Defend first (maintainer, 2026-12-30, on live game 86ce16f 49:28: "yes bot may refuse to prioritize defending lane
+-- over roshan/tormentor. reply human with reason"). In that game a Tormentor ping at t=2968 was agreed while Dire's five
+-- pushed our bottom lane (`forecast-lane lane=bot tier=2 enemies=5 why=group-near` at t=2972), the bots met the five on
+-- the way (`order-walk-hold foes=3 allies=2` t=2981) and Magnus walked out again from the fountain. A single Roshan or
+-- Tormentor ping is refused ("Defend mid first") while our buildings are under a real push: DEFEND_FIRST_FOES enemy
+-- heroes seen (within DEFEND_FIRST_SEEN seconds) within DEFEND_FIRST_RADIUS of one of our towers, barracks or the
+-- Ancient, or DEFEND_FIRST_ANCIENT_FOES within DEFEND_FIRST_ANCIENT_RADIUS of the Ancient (the live half of the
+-- Tormentor mode's own base_threatened gate, mode_assemble_with_humans_generic.lua; its other half, a fallen T3, holds
+-- for the rest of the game and is left out), or the team's own defend forecast of a hero group on one of our outer
+-- towers (defend_forecast.lua, 3+ heroes within 2500 of the next standing T1 / T2). In game 86ce16f the five were out of
+-- sight at the ping and the forecast read them 4 s later: the walk check ends such a request then. A repeated ping
+-- still forces it (Rules.Check: a forced order goes before this), and a running request ends when such a push starts
+-- before the take does (human_orders.lua). The 1600 and the seconds are choices (the radius of the order's own enemy
+-- count), not game data.
+Rules.DEFEND_FIRST_FOES = 3
+Rules.DEFEND_FIRST_RADIUS = 1600
+Rules.DEFEND_FIRST_ANCIENT_FOES = 2
+Rules.DEFEND_FIRST_ANCIENT_RADIUS = 2000
+Rules.DEFEND_FIRST_SEEN = 5
+Rules.DEFEND_FIRST_KINDS = { rosh = true, tormentor = true }
+
+-- How many of `spots` (enemy heroes' last-seen locations, { x =, y = }) lie within `radius` of `loc`.
+function Rules.FoesNear(spots, loc, radius)
+	local count = 0
+	if loc == nil then
+		return 0
+	end
+	for _, spot in ipairs(spots or {}) do
+		local dx, dy = spot.x - loc.x, spot.y - loc.y
+		if dx * dx + dy * dy <= radius * radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- The push that keeps the team home. `sites`: our buildings, { lane = "top" / "mid" / "bot" / nil (a T4, the Ancient),
+-- name =, foes = (Rules.FoesNear), need = (foes that make it a push; nil: DEFEND_FIRST_FOES) }; `forecast`: the
+-- team's defend forecast ({ lane =, tier =, enemies = } or nil). The building with the most foes (at least its need;
+-- the first one on a tie) comes first, then the forecast with DEFEND_FIRST_FOES heroes. Returns { lane = <lane, "base" for none>, at = <building name or "forecast-t<tier>">,
+-- foes =, src = "building" | "forecast" } or nil.
+function Rules.DefendFirst(sites, forecast)
+	local best = nil
+	for _, site in ipairs(sites or {}) do
+		if (site.foes or 0) >= (site.need or Rules.DEFEND_FIRST_FOES) and (best == nil or site.foes > best.foes) then
+			best = site
+		end
+	end
+	if best ~= nil then
+		return { lane = best.lane or "base", at = best.name or "-", foes = best.foes, src = "building" }
+	end
+	if forecast ~= nil and forecast.lane ~= nil and (forecast.enemies or 0) >= Rules.DEFEND_FIRST_FOES then
+		return {
+			lane = forecast.lane,
+			at = "forecast-t" .. tostring(forecast.tier or "?"),
+			foes = forecast.enemies,
+			src = "forecast",
+		}
+	end
+	return nil
+end
+
 -- Returns "go" or "refuse", and the reason.
 function Rules.Check(kind, tier, f)
 	if kind == "rosh" and f.roshanAlive == false then
@@ -740,6 +806,10 @@ function Rules.Check(kind, tier, f)
 		if f.baseUnderAttack then
 			return "refuse", "base-under-attack"
 		end
+	end
+	-- f.defendFirst: Rules.DefendFirst's push (nil: none).
+	if Rules.DEFEND_FIRST_KINDS[kind] and f.defendFirst ~= nil then
+		return "refuse", "defend-first"
 	end
 	if kind == "push" or kind == "rosh" or kind == "tormentor" then
 		if (f.now or 0) < Rules.EARLY_SECONDS then
@@ -1224,9 +1294,9 @@ end
 --     waits INSIST_SECONDS (`delay`) so a repeated ping that forces the order drops it.
 -- A danger ping: nothing planned here; its one reply comes from Rules.DangerReply. `opts`: { now =, lastRefusalAt =
 -- (per reply key), queued = { { id =, why =, seconds = } } (the queued bots in pick order, why: in-fight / channel /
--- low-hp / dead, seconds: a dead bot's respawn), ack =, burstReplied = }. Returns a list of { id =, key =, seconds =,
--- lane =, delay = } (said REPLY_GAP_SECONDS apart; id nil: the bot that read the order says it), and why it is empty
--- ("burst" / "limit", nil).
+-- low-hp / dead, seconds: a dead bot's respawn), ack =, burstReplied =, whyLane = }. Returns a list of { id =,
+-- key =, seconds =, lane =, delay = } (said REPLY_GAP_SECONDS apart; id nil: the bot that read the order says it), and
+-- why it is empty ("burst" / "limit", nil).
 Rules.REPLY_GAP_SECONDS = 0.5
 Rules.QUEUED_FIGHT_KEY = "queued-fight"
 -- The queued bot that comes soonest speaks: why it waits -> its line.
@@ -1257,7 +1327,8 @@ function Rules.ReplyPlan(kind, verdict, why, refuser, opts)
 		end
 	elseif verdict == "refuse" then
 		if why ~= "nobody-free" then
-			line = { key = why, delay = Rules.INSIST_SECONDS }
+			-- opts.whyLane: the lane the reason names ("Defend mid first", Rules.DefendFirst), nil: none.
+			line = { key = why, lane = opts.whyLane, delay = Rules.INSIST_SECONDS }
 		elseif refuser ~= nil and refuser.key == nil then
 			-- No bot to say it (Rules.PickRefuser gives every refuser a line).
 			return plan
