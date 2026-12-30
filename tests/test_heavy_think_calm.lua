@@ -168,7 +168,7 @@ T.test("calm frames: the first line and the five-minute counts are printed", fun
 	local counts = printed("frames=")
 	T.ok(counts ~= nil, "the counts are printed after five minutes")
 	T.ok(
-		counts:find("heavy-think frames=3 ran=2 calm=3 calm-wait=1 locked-wait=0 secs=300", 1, true) ~= nil,
+		counts:find("heavy-think counts frames=3 ran=2 calm=3 calm-wait=1 locked-wait=0 secs=300", 1, true) ~= nil,
 		"line: " .. tostring(counts)
 	)
 	T.eq(bot._heavyThinkStat.frames, 0, "a new window starts")

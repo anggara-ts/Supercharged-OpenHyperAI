@@ -2244,7 +2244,7 @@ end
 -- Counts the item thinks at the heavy part's gate and passes `waits` through (#543). One line when a bot's first
 -- item think reaches the gate, then one per five game minutes:
 --   [SHy-THINK] t= <hero> heavy-think calm-rule=on|off thinkless=<Customize.ThinkLess>
---   [SHy-THINK] t= <hero> heavy-think frames= ran= calm= calm-wait= locked-wait= secs=
+--   [SHy-THINK] t= <hero> heavy-think counts frames= ran= calm= calm-wait= locked-wait= secs=
 -- frames: thinks at the gate; ran: the heavy part ran; calm: calm frames (ran or waited); calm-wait / locked-wait:
 -- frames that waited as calm / behind a locked target.
 function Usage.NoteHeavyThink(unit, waits)
@@ -2281,7 +2281,7 @@ function Usage.NoteHeavyThink(unit, waits)
 	if now - stat.at >= 300 then
 		print(
 			string.format(
-				"[SHy-THINK] t=%.0f %s heavy-think frames=%d ran=%d calm=%d calm-wait=%d locked-wait=%d secs=%.0f",
+				"[SHy-THINK] t=%.0f %s heavy-think counts frames=%d ran=%d calm=%d calm-wait=%d locked-wait=%d secs=%.0f",
 				now,
 				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
 				stat.frames,
