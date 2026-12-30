@@ -383,9 +383,23 @@ T.test("illuminate: a lane harass whose hero leaves turns into a wave clear on t
 	why, switchNow = R.LaneHarassReleaseWhy(s)
 	T.eq(why, "leaving", "no creeps: released when the hero leaves")
 	T.eq(switchNow, nil, "no switch")
-	-- A target that vanished does not switch (only leaving does).
-	s = { elapsed = 1.2, maxChannel = 3, engageWhy = "gone", creepsInPath = 3 }
-	T.eq(R.LaneHarassReleaseWhy(s), "gone", "gone: released as before")
+	-- A target that died or vanished switches too (maintainer 2026-12-30: a hero walking back in is still hit).
+	s = { elapsed = 1.2, maxChannel = 3, engageWhy = "gone", creepsInPath = 3, waveWhy = nil }
+	why, switchNow = R.LaneHarassReleaseWhy(s)
+	T.eq(why, nil, "gone with creeps in the path: keep charging for them")
+	T.eq(switchNow, true, "gone: it turns into a wave clear now")
+	s.creepsInPath = 0
+	why, switchNow = R.LaneHarassReleaseWhy(s)
+	T.eq(why, "gone", "gone and no creeps: released as before")
+	T.eq(switchNow, nil, "gone and no creeps: no switch")
+end)
+
+T.test("illuminate: the switch line names why the hero part ended", function()
+	local R = rules()
+	T.eq(R.SwitchCause("leaving", true), "leaving", "walked out of the path")
+	T.eq(R.SwitchCause("gone", false), "dead", "the target died")
+	T.eq(R.SwitchCause("gone", true), "unseen", "alive but out of sight")
+	T.eq(R.SwitchCause(nil, true), nil, "no switch cause")
 end)
 
 T.test("illuminate: a defend looks for the wave up to its reach, a push keeps 1200", function()

@@ -1711,10 +1711,15 @@ function X.ConsiderIlluminateEnd()
 		-- Full channel while Keeper is safe (the damage grows with it; the wave only travels once released). Kill, or
 		-- after 1s the target out of the path when a wave released now arrives (EngageReleaseWhy); a hit on Keeper or
 		-- an enemy hero in reach releases in ChannelAbortWhy. With the cast's lane creeps still in the path when the
-		-- target leaves, it turns into a wave clear (#378 game 335; the safety releases stay, status[1] is kept).
+		-- target leaves, dies or vanishes, it turns into a wave clear (#378 game 335; maintainer 2026-12-30 for a dead
+		-- or unseen target: "if the enemy hero walk back into the path then they will hit by illuminate"; the safety
+		-- releases stay, status[1] is kept).
 		local engageWhy = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 		local waveWhy, creepsInPath = nil, 0
-		if status.switched or engageWhy == "leaving" and status.units ~= nil and #status.units > 0 then
+		if
+			status.switched
+			or (engageWhy == "leaving" or engageWhy == "gone") and status.units ~= nil and #status.units > 0
+		then
 			waveWhy, creepsInPath = X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 		end
 		local switchNow
@@ -1731,9 +1736,13 @@ function X.ConsiderIlluminateEnd()
 			if state ~= nil then
 				state.switched = true
 			end
+			-- reason= why the hero part ended (leaving, dead, unseen); release= the wave rule's answer at the switch.
+			local target = status[2]
+			local alive = target ~= nil and not target:IsNull() and target:IsAlive()
 			X.LogKotl(
 				string.format(
-					"illuminate-switch from=lane-harass to=wave creepsPath=%d secs=%.1f dmg=%d reason=%s",
+					"illuminate-switch from=lane-harass to=wave reason=%s creepsPath=%d secs=%.1f dmg=%d release=%s",
+					tostring(IlluminateRules.SwitchCause(engageWhy, alive)),
 					creepsInPath,
 					elapsed,
 					math.floor(currentDamage),

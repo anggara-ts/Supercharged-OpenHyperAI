@@ -290,6 +290,9 @@ end
 -- WaveReleaseWhy (kills / leaving / empty, else the full charge). switched (it turned already), creepsInPath (the
 -- cast's creeps in the path now) and waveWhy (WaveReleaseWhy on them) come from the hero file; left out, the rule is
 -- the old one. Returns why (nil: keep charging) and true when the wave turns now.
+-- A target that died or vanished (engageWhy "gone") turns it too (maintainer 2026-12-30, PR #389: "why not? if the
+-- enemy hero walk back into the path then they will hit by illuminate"): the wave hits every enemy unit in its path,
+-- so a hero who comes back into it is still hit, and the creeps get the full charge instead of the 1s floor.
 function IlluminateRules.LaneHarassReleaseWhy(s)
 	if s.elapsed >= s.maxChannel - 0.1 then
 		return nil
@@ -300,10 +303,22 @@ function IlluminateRules.LaneHarassReleaseWhy(s)
 	if s.switched then
 		return s.waveWhy
 	end
-	if s.engageWhy == "leaving" and (s.creepsInPath or 0) >= 1 then
+	if (s.engageWhy == "leaving" or s.engageWhy == "gone") and (s.creepsInPath or 0) >= 1 then
 		return s.waveWhy, true
 	end
 	return s.engageWhy
+end
+
+-- The illuminate-switch line's reason: why the hero part of a lane harass ended. engageWhy "leaving" stays; "gone"
+-- is "dead" (the target is not alive) or "unseen" (alive, out of sight). nil for anything else.
+function IlluminateRules.SwitchCause(engageWhy, alive)
+	if engageWhy == "leaving" then
+		return "leaving"
+	end
+	if engageWhy == "gone" then
+		return alive and "unseen" or "dead"
+	end
+	return nil
 end
 
 -- Why a base-defend wave releases early: as a wave clear (WaveReleaseWhy on the heroes), but only "kills" before
