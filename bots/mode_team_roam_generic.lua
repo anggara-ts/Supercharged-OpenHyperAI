@@ -670,12 +670,28 @@ function GetDesireHelper()
 		end
 	end
 	local specialUnitDesire = SpecialUnits.GetDesire(bot)
+	-- An enemy ward: 0 while retreat wants it, else always scaled by HP (#165, game 276: 1.15 on a sentry pulled
+	-- Techies and Io out of retreat at 13% HP). A refused ward falls through to the rest of team roam.
+	local isWard = specialUnitDesire > 0 and bot._specialUnitWhy == "ward"
+	if isWard then
+		local wardDesire, wardWhy = RoamRules.WardDesire(specialUnitDesire, hpRatio, RetreatDesireNow())
+		if wardWhy ~= nil then
+			SpecialUnits.LogWardSkip(
+				bot,
+				bot.special_unit_target,
+				wardWhy,
+				string.format("%.2f", RetreatDesireNow() or -1),
+				hpRatio
+			)
+		end
+		specialUnitDesire = wardDesire
+	end
 	if specialUnitDesire > 0 then
 		hasSpecialUnitTarget = true
 		roamWhy = "special-unit"
-		-- Deward / serpent-escape / high-priority specials: keep desire even if HP isn't full.
+		-- Serpent-escape / high-priority specials: keep desire even if HP isn't full (a ward was scaled above).
 		local desire = specialUnitDesire
-		if specialUnitDesire < 0.95 then
+		if specialUnitDesire < 0.95 and not isWard then
 			desire = RemapValClamped(hpRatio, 0.1, 0.8, BOT_MODE_DESIRE_NONE, specialUnitDesire)
 		end
 		-- Outnumbered: never above retreat (game 063, 15:38: Zeus left a hard retreat for a special unit at 0.96).
@@ -724,6 +740,39 @@ function GetDesireHelper()
 						#alliesNear,
 						#enemiesNear,
 						Fu.IsValid(unit) and unit:GetUnitName() or "?",
+						hpRatio
+					)
+				)
+			end
+		elseif capped >= RoamRules.SPECIAL_UNCUT_LOG_MIN and #enemiesNear > 0 then
+			-- #410 diagnostic (game 126 t=2015): a special unit that wins with an enemy near and no cut; why the cap stayed
+			-- off (RoamRules.SpecialUnitUncutWhy). Log only, 5 s per bot.
+			local final = adjustDesire(capped)
+			local uncutWhy =
+				RoamRules.SpecialUnitUncutWhy(final, #alliesNear, #enemiesNear, retreatDesire, exemptWhy ~= nil)
+			if uncutWhy ~= nil and DotaTime() >= (bot._specialUncutLogAt or -99) then
+				bot._specialUncutLogAt = DotaTime() + 5
+				local unit = bot.special_unit_target
+				local last = bot._retreatFinalDesire
+				local holdStill = bot._holdStill
+				pcall(
+					print,
+					string.format(
+						"[SHy-ROAM] t=%.0f %s special-unit-uncut why=%s special=%s desire=%.2f final=%.2f retreat=%.2f retreatAge=%.1f holdStill=%s allies=%d enemies=%d unit=%s dist=%.0f hp=%.2f",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						uncutWhy,
+						tostring(bot._specialUnitWhy or "-"),
+						capped,
+						final,
+						last ~= nil and last.d or -1,
+						last ~= nil and last.t ~= nil and (DotaTime() - last.t) or -1,
+						(holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt) and "yes"
+							or "no",
+						#alliesNear,
+						#enemiesNear,
+						Fu.IsValid(unit) and unit:GetUnitName() or "?",
+						Fu.IsValid(unit) and GetUnitToUnitDistance(bot, unit) or -1,
 						hpRatio
 					)
 				)
@@ -828,8 +877,8 @@ function GetDesireHelper()
 				return clampedDesire
 			end
 			-- A creep, a deny, a tower: one hit next to the bot, by the last-hit overlay, without a mode change. The
-			-- snipe (checked above) goes first. Not in a Valve-run mode (defend, Valve's attack mode): the overlay cannot
-			-- hold its Think, and winning team roam for it was the old one-think flip.
+			-- snipe (checked above) goes first. Not in a Valve-run mode (Valve's attack mode, evasive, roam): the overlay
+			-- cannot hold its Think, and winning team roam for it was the old one-think flip. Defend is ours (#165).
 			if not LastHitOverlay.ModeHoldable(bot) then
 				roamWhy = "valve-mode-" .. HuntWhy(prefix, attackTarget)
 			else

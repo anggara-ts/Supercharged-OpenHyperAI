@@ -15,6 +15,7 @@
 -- Maintainer, 2026-12-13: "agree to throttle itempurchasethink, it can even be longer like 1 seconds".
 local PauseDiff = require(GetScriptDirectory() .. "/lib/systems/pause_diff")
 local PurchaseRules = require(GetScriptDirectory() .. "/lib/systems/purchase_rules")
+local PauseRebuy = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy")
 local PurchaseGate = {}
 
 -- True when the think would stop at its own gate on this frame: the same rule, on the bot's own fields (timer, first
@@ -45,6 +46,8 @@ function PurchaseGate.Wrap(think, getBot)
 		unit = getBot()
 		if unit ~= nil then
 			pcall(PauseDiff.Watch, unit)
+			-- #613: the buy list's state after the think, printed by the first think after a pause.
+			pcall(PauseRebuy.Record, unit)
 		end
 	end
 end

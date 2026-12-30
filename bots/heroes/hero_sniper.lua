@@ -323,6 +323,7 @@ function X.ConsiderQ()
 		and (botLevel < 25 or creepAoeCount >= 7)
 		and (botLevel < 20 or GetUnitToLocationDistance(bot, creepAoe.targetloc) >= 1100)
 		and not X.IsAbiltyQCastedHere(creepAoe.targetloc, radius)
+		and not X.CreepShrapnelReserved("wave")
 	then
 		X.LogFightShrapnel(nil, "creeps", creepAoe.targetloc)
 		return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
@@ -335,7 +336,7 @@ function X.ConsiderQ()
 			and not Fu.CanKillTarget(botTarget, bot:GetAttackDamage() * 3.88, DAMAGE_TYPE_PHYSICAL)
 		then
 			local neutralAoe = bot:FindAoELocation(true, false, botLocation, castRange, radius, 0.8, 0)
-			if neutralAoe.count >= 5 then
+			if neutralAoe.count >= 5 and not X.CreepShrapnelReserved("neutrals") then
 				X.LogFightShrapnel(nil, "creeps", neutralAoe.targetloc)
 				return BOT_ACTION_DESIRE_HIGH, neutralAoe.targetloc
 			end
@@ -349,18 +350,24 @@ function X.ConsiderQ()
 			and Fu.IsInRange(attackTarget, bot, castRange)
 			and Fu.GetManaAfter(shrapnelAbility:GetManaCost()) > 0.4
 			and not attackTarget:HasModifier("modifier_sniper_shrapnel_slow")
-			and not X.IsAbiltyQCastedHere(attackTarget:GetLocation(), radius)
+			and X.ObjectiveShrapnelAllowed("roshan", attackTarget, radius)
 		then
+			X.LogFightShrapnel(nil, "roshan", attackTarget:GetLocation())
 			return BOT_ACTION_DESIRE_HIGH, attackTarget:GetLocation()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
+		-- Reach and mana as at Roshan (#629, maintainer 2026-12-29). Before, Sniper had to stand within the Shrapnel
+		-- radius (400-475) of the Tormentor, and no match log had an aim=tormentor cast.
 		if
 			Fu.IsTormentor(botTarget)
-			and Fu.IsInRange(botTarget, bot, radius)
+			and Fu.IsInRange(botTarget, bot, castRange)
 			and Fu.IsAttacking(bot)
+			and Fu.GetManaAfter(shrapnelAbility:GetManaCost()) > 0.4
 			and not botTarget:HasModifier("modifier_sniper_shrapnel_slow")
+			and X.ObjectiveShrapnelAllowed("tormentor", botTarget, radius)
 		then
+			X.LogFightShrapnel(nil, "tormentor", botTarget:GetLocation())
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -368,7 +375,7 @@ function X.ConsiderQ()
 		Fu.IsFarming(bot)
 		and #nearbyEnemies == 0
 		and Fu.GetManaAfter(shrapnelAbility:GetManaCost()) > 0.4
-		and (ChargeTracker.Count(bot, shrapnelAbility) or 0) >= 2
+		and not LaneShrapnelRules.ReserveBlocked(ChargeTracker.Count(bot, shrapnelAbility))
 	then
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(castRange)
 		if #neutralCreeps >= 3 then
@@ -744,7 +751,8 @@ local function laneCreepsNear(list, target, radius)
 	return count
 end
 function X.ConsiderLaneQ(radius)
-	if bot:GetActiveMode() ~= BOT_MODE_LANING or DotaTime() >= LaneShrapnelRules.LANE_END then
+	-- His laning phase (#352: until a T1 of his lane falls, at most 15:00; was LANE_END, 10:00).
+	if bot:GetActiveMode() ~= BOT_MODE_LANING or not Fu.IsInLaningPhase() then
 		return 0
 	end
 	local target, targetDist = nil, nil
@@ -774,6 +782,7 @@ function X.ConsiderLaneQ(radius)
 	local manaAfter = Fu.GetManaAfter(shrapnelAbility:GetManaCost())
 	local why = LaneShrapnelRules.Block({
 		time = DotaTime(),
+		lanePhase = bot.isInLanePhase,
 		laning = true,
 		ours = ours,
 		theirs = theirs,
@@ -850,6 +859,79 @@ function X.LogFightShrapnel(target, aim, spot)
 			bot:GetActiveMode()
 		)
 	)
+end
+-- A creep or neutral Shrapnel keeps one charge for an escape (#629, LaneShrapnelRules.ReserveBlocked). Asked last in
+-- those branches, only when the cast would fire otherwise; true: skip it (ConsiderQ goes on to the branches below).
+-- [SHy-SNIPER] t= sniper creep-shrapnel-skip why=reserve kind=wave|neutrals charges=    at most every 10 s
+function X.CreepShrapnelReserved(kind)
+	local charges = ChargeTracker.Count(bot, shrapnelAbility)
+	if not LaneShrapnelRules.ReserveBlocked(charges) then
+		return false
+	end
+	if DotaTime() >= (bot._creepShrapnelSkipAt or -999) then
+		bot._creepShrapnelSkipAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper creep-shrapnel-skip why=reserve kind=%s charges=%s mode=%d",
+				DotaTime(),
+				kind,
+				tostring(charges),
+				bot:GetActiveMode()
+			)
+		)
+	end
+	return true
+end
+-- Roshan and Tormentor Shrapnel (#629, LaneShrapnelRules.ObjectiveBlock): keep one charge (an enemy can come into the
+-- pit or the Tormentor), and one at a time: none while the last one's area still covers the target. Asked last in those
+-- branches, only when the cast would fire otherwise; true: cast (the spot and time are kept for the next ask).
+-- Before, Roshan casts spent the last charge (charges=1 on 8 of 18 aim=roshan lines in games 317-322), and the old spot
+-- check had no time, so a second Shrapnel on a Roshan who stood still waited for a cast somewhere else.
+-- [SHy-SNIPER] t= sniper objective-shrapnel-cast kind=roshan|tormentor charges= sincePrev= prevDist= radius=   each cast
+--   (sincePrev 999 / prevDist -1: no earlier Roshan or Tormentor cast)
+-- [SHy-SNIPER] t= sniper objective-shrapnel-skip why=reserve|covered kind= charges= sincePrev= prevDist=   every 5 s
+function X.ObjectiveShrapnelAllowed(kind, target, radius)
+	local charges = ChargeTracker.Count(bot, shrapnelAbility)
+	local here = target:GetLocation()
+	local since, dist = nil, nil
+	if bot._objectiveShrapnelAt ~= nil and bot._objectiveShrapnelSpot ~= nil then
+		since = DotaTime() - bot._objectiveShrapnelAt
+		dist = Fu.GetLocationToLocationDistance(here, bot._objectiveShrapnelSpot)
+	end
+	local why = LaneShrapnelRules.ObjectiveBlock(charges, since, dist, radius)
+	if why == nil then
+		bot._objectiveShrapnelAt, bot._objectiveShrapnelSpot = DotaTime(), here
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper objective-shrapnel-cast kind=%s charges=%s sincePrev=%.1f prevDist=%d radius=%d",
+				DotaTime(),
+				kind,
+				tostring(charges),
+				since or 999,
+				math.floor(dist or -1),
+				math.floor(radius or 0)
+			)
+		)
+		return true
+	end
+	if DotaTime() >= (bot._objectiveShrapnelSkipAt or -999) then
+		bot._objectiveShrapnelSkipAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper objective-shrapnel-skip why=%s kind=%s charges=%s sincePrev=%.1f prevDist=%d",
+				DotaTime(),
+				why,
+				kind,
+				tostring(charges),
+				since or 999,
+				math.floor(dist or -1)
+			)
+		)
+	end
+	return false
 end
 -- One fight Shrapnel per target per LaneShrapnelRules.FIGHT_GAP s, unless he left the earlier circle toward his
 -- fountain (live game 184, 10:25: three casts in 3.2 s on one walking hero). Prints fight-shrapnel-skip why=recent.

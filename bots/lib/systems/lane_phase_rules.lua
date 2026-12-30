@@ -1,32 +1,44 @@
 -- The laning-phase flag and the laning desire's early returns (#352). Pure rules: callers pass plain numbers and
--- strings (and one function for a value that is costly to read), so tests/test_lane_phase_rules.lua can check them.
--- LanePhaseRules.LogZero is the one function that prints: it decides through ZeroLogDue.
+-- strings, so tests/test_lane_phase_rules.lua can check them. bots/lib/systems/lane_phase.lua reads the towers and keeps
+-- the answer per bot. LanePhaseRules.LogZero is the one function that prints: it decides through ZeroLogDue.
 local LanePhaseRules = {}
 
--- The laning phase ends at 10:00: the flag's old end (mode_laning_generic.lua set it only in its branches up to
--- 10:00; its 10:00-12:00 branch for level 11 or lower ran the desire at 0.2 with the flag off). It is a fact about the
--- game clock, not about which branch the laning desire took: game 107 (0:20-1:16) an early return (laning desire 0)
--- also cleared the flag for all five Dire bots, and the farm mode's idle fallback walked them away from their lanes.
--- Not extended to 12:00 at level 11 or lower: in game 106 all ten bots were level 4-8 at 10:00-11:00, so that would
--- keep every reader's laning rules (push, defend, farm, spells) two minutes longer for everyone. Before the horn it
--- stays false, as it always was (the laning desire returned before setting it).
-LanePhaseRules.PHASE_END = 10 * 60
-function LanePhaseRules.InLanePhase(time)
-	return time >= 0 and time <= LanePhaseRules.PHASE_END
+-- The laning phase, per bot (maintainer decision 2026-12-29 on #352, Q16): from the horn until a T1 of the bot's own
+-- lane falls, ours or theirs (the lane is broken, the waves stop meeting in the middle), and at most to BACKSTOP. No
+-- level rule and no net-worth rule, for every hero (the override laning list's 9:00 / 12:00 / 15:00 level rules are
+-- gone too). Evidence (games 306-313, the 7 finished or long ones): the first T1 fell at 11:03, 13:11, 13:39, 14:02,
+-- 14:51, 15:12 and 15:17, and every core (pos 1-3) reached level 12 (`[SHy-SKILL] ranks-12`) only after that game's
+-- first T1 fell (19:41 to 33:48), so a level rule would never decide. The 15:00 backstop is about the latest first-T1
+-- fall: in 5 of those 7 games one lane kept both T1s past 21:00. Before #352 the phase was the clock alone (to 10:00).
+-- Before the horn it stays false, as it always was.
+LanePhaseRules.BACKSTOP = 15 * 60
+-- The towers are read at most once per this many seconds per bot (lane_phase.lua); a phase that ended stays ended.
+LanePhaseRules.RECHECK = 1
+
+-- time: DotaTime(). ourT1Up / theirT1Up: our / their T1 of the bot's lane stands (true when the bot has no lane: then
+-- only the backstop ends it). Returns on and why ("pre-horn" | "on" | "t1-fell" | "backstop") and, for t1-fell,
+-- which T1 is down ("ours" | "theirs" | "both").
+function LanePhaseRules.Phase(time, ourT1Up, theirT1Up)
+	if (time or 0) < 0 then
+		return false, "pre-horn"
+	end
+	if not ourT1Up or not theirT1Up then
+		local side = (not ourT1Up and not theirT1Up) and "both" or (not ourT1Up and "ours" or "theirs")
+		return false, "t1-fell", side
+	end
+	if time > LanePhaseRules.BACKSTOP then
+		return false, "backstop"
+	end
+	return true, "on"
 end
 
--- The heroes on the override laning list (Utils.BuggyHeroesDueToValveTooLazy, override_generic/mode_laning_generic.lua)
--- keep that file's thresholds: to 12:00 at level 11 or lower, to 15:00 at level 15 or lower while the cores' average
--- net worth is under 12000. time is already scaled for turbo by the caller (x1.65, as that file does).
--- coresNetworth: a function, read only when the 15:00 rule needs it.
-function LanePhaseRules.InOverrideLanePhase(time, level, coresNetworth)
-	if time < 0 then
-		return false
+-- For a rule that took the clock's 10:00 before #352: the bot's own flag when the caller has it (true / false), else
+-- the old clock rule (callers without a bot, and the older tests). clockOn: that old rule's answer.
+function LanePhaseRules.Or(flag, clockOn)
+	if flag ~= nil then
+		return flag == true
 	end
-	if time <= 10 or time <= 9 * 60 and level <= 7 or time <= 12 * 60 and level <= 11 then
-		return true
-	end
-	return time <= 15 * 60 and level <= 15 and coresNetworth ~= nil and coresNetworth() < 12000
+	return clockOn == true
 end
 
 -- Enemy units that are no threat to our Ancient, left out of Fu.GetEnemiesAroundLoc's threat score. Earth Spirit's

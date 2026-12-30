@@ -2,6 +2,37 @@
 local function installHeroState(Fu)
 	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
 	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
+	-- #348: a leash (Dream Coil, Pounce, Dead in the Water) blocks the same casts as a root
+	-- (bots/lib/systems/leash_rules.lua).
+	local LeashRules = require(GetScriptDirectory() .. "/lib/systems/leash_rules")
+	-- The leash the unit is under ("coil", "pounce", "anchor"), or nil. Modifier reads once per frame per unit, and
+	-- none in a game without Puck, Slark or Tidehunter.
+	function Fu.LeashWhy(unit)
+		if unit == nil or unit:IsNull() then
+			return nil
+		end
+		return LeashRules.Why(unit)
+	end
+	-- Why a leap, blink or TP (a DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES spell or item) can't be cast now: "rooted", a
+	-- leash (Fu.LeashWhy), or nil. IsRooted() misses a leash (live game 3f2b3ab: Techies under Dream Coil read root=no
+	-- while the engine refused his Blast Off "while rooted").
+	function Fu.RootedOrLeashedWhy(unit)
+		if unit == nil or unit:IsNull() then
+			return nil
+		end
+		return LeashRules.BlockedWhy(unit:IsRooted(), LeashRules.Why(unit))
+	end
+	function Fu.IsRootedOrLeashed(unit)
+		return Fu.RootedOrLeashedWhy(unit) ~= nil
+	end
+	-- [SHy-LEASH] skip spell= why=: a hero file did not order spell (its name) because of why. At most once per 3 s per
+	-- bot and spell.
+	function Fu.LogLeashSkip(unit, spell, why)
+		if unit == nil or why == nil then
+			return
+		end
+		pcall(LeashRules.Log, unit, "skip", spell, why)
+	end
 	function Fu.HasQueuedAction(bot)
 		if bot ~= GetBot() then
 			return false
@@ -209,13 +240,33 @@ local function installHeroState(Fu)
 			or unit:HasModifier("modifier_tidehunter_ravage")
 			or unit:HasModifier("modifier_winter_wyvern_winters_curse_aura")
 	end
+	-- Modifier names (#13): the 7.42 game files (resource/localization/abilities_english.txt, 2026-12-11 extract) have
+	-- a DOTA_Tooltip_ key for each: modifier_ghost_state ("Ghost Form"), modifier_item_ethereal_blade_ethereal
+	-- ("Ether Blast"), modifier_necrolyte_ghost_shroud_active, modifier_pugna_decrepify, and Death Seeker's
+	-- modifier_necrophos_death_seeker_ethereal (the old modifier_necrolyte_death_seeker has no key: a Necrophos in
+	-- Death Seeker's ethereal form read as not ethereal).
+	local deathSeekerLogAt = {}
 	function Fu.IsInEtherealForm(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
+		if unit:HasModifier("modifier_necrophos_death_seeker_ethereal") then
+			local name = unit:GetUnitName()
+			if DotaTime() >= (deathSeekerLogAt[name] or -999) then
+				deathSeekerLogAt[name] = DotaTime() + 5
+				print(
+					string.format(
+						"[SHy-ETHEREAL] t=%.0f %s sees %s ethereal=death_seeker",
+						DotaTime(),
+						GetBot():GetUnitName(),
+						name
+					)
+				)
+			end
+			return true
+		end
 		return unit:HasModifier("modifier_ghost_state")
 			or unit:HasModifier("modifier_item_ethereal_blade_ethereal")
-			or unit:HasModifier("modifier_necrolyte_death_seeker")
 			or unit:HasModifier("modifier_necrolyte_ghost_shroud_active")
 			or unit:HasModifier("modifier_pugna_decrepify")
 	end

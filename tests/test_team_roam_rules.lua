@@ -67,6 +67,42 @@ T.test("team roam rules: the last-hit overlay holds back", function()
 	T.eq(R.OverlaySkipWhy({ modeDesire = 0.6 }), "mode", "no desire")
 end)
 
+T.test("team roam rules: an enemy ward never pulls a bot out of retreat (#165, game 276)", function()
+	local R = rules()
+	-- Game 276 t=1761: Techies hp 0.30, retreat 0.70, the ward fallback's 1.15 on a Dire sentry.
+	local d, why = R.WardDesire(1.15, 0.30, 0.70)
+	T.eq(d, 0, "retreat 0.70: no ward")
+	T.eq(why, "retreat", "why retreat")
+	d, why = R.WardDesire(1.15, 0.9, R.WARD_RETREAT_OFF)
+	T.eq(d, 0, "retreat at the threshold: no ward, even at full HP")
+	T.eq(why, "retreat", "why retreat at the threshold")
+	-- Game 276 t=1765: Io hp 0.11-0.13; retreat unknown here, the HP remap alone.
+	d = R.WardDesire(1.15, 0.13, nil)
+	T.ok(d < 0.1, "hp 0.13: almost nothing left: " .. tostring(d))
+	d, why = R.WardDesire(1.15, 0.1, 0.2)
+	T.eq(d, 0, "hp 0.1: 0")
+	T.eq(why, "low-hp", "why low-hp")
+	d, why = R.WardDesire(1.25, 1.0, 0.2)
+	T.eq(d, 1.25, "full HP, low retreat: the deward desire kept")
+	T.eq(why, nil, "taken")
+	T.near((R.WardDesire(1.25, 0.45, nil)), 0.625, 0.001, "half way: half the desire")
+	T.eq((R.WardDesire(0.95, 0.8, 0.49)), 0.95, "hp 0.8 and retreat under the threshold: full")
+end)
+
+T.test("special units: the ward fallback asks the deward rules (#165, game 276)", function()
+	local special = T.read("bots/lib/hero/special_units.lua")
+	local s = string.find(special, 'string.find(unitName, "sentry_wards") then', 1, true)
+	T.ok(s ~= nil, "ward fallback found")
+	local e = string.find(special, 'string.find(unitName, "phoenix_sun")', s, true)
+	local fallback = string.sub(special, s, e)
+	T.ok(string.find(fallback, "X.DewardJudge(", 1, true) ~= nil, "fallback uses DewardJudge")
+	T.eq(string.find(fallback, "return 1.15", 1, true), nil, "no fixed 1.15")
+	T.eq(string.find(fallback, "return 0.95", 1, true), nil, "no fixed 0.95")
+	T.ok(string.find(special, '_specialUnitWhy = "ward"', 1, true) ~= nil, "a ward is tagged for team roam")
+	local roam = T.read("bots/mode_team_roam_generic.lua")
+	T.ok(string.find(roam, "RoamRules.WardDesire(", 1, true) ~= nil, "team roam scales a ward")
+end)
+
 T.test("team roam rules: special units never above retreat when outnumbered", function()
 	local R = rules()
 	-- Game 063, 15:38: Zeus, full HP, hard retreat 0.70 (2 allies, 4 enemies); a special unit at 0.96.
@@ -89,6 +125,27 @@ T.test("team roam rules: special units never above retreat when outnumbered", fu
 	T.ok(not cut, "not cut")
 	d = R.SpecialUnitCap(0.9, 1, 3, 0.03, false)
 	T.eq(d, 0, "never negative")
+end)
+
+T.test("team roam rules: why the cap left a winning special unit uncut is named (#410 game 126)", function()
+	local R = rules()
+	-- Game 126 t=2015: Huskar, a land mine in reach (1), retreat 0.98. Outnumbered (2 v 3) the cap cuts it: nothing.
+	local d, cut = R.SpecialUnitCap(1, 2, 3, 0.98, false)
+	T.ok(cut, "outnumbered: cut")
+	T.eq(R.SpecialUnitUncutWhy(d, 2, 3, 0.98, false), nil, "cut to 0.93 under retreat: nothing to name")
+	-- A frame that counts as many of ours: no cut, the 1 beats 0.98.
+	d, cut = R.SpecialUnitCap(1, 3, 3, 0.98, false)
+	T.ok(not cut, "even: not cut")
+	T.eq(R.SpecialUnitUncutWhy(d, 3, 3, 0.98, false), "even", "even counts")
+	-- Game 265 t=3650: Naga Siren stood still under Rupture (hold_still), retreat published 0: no cut.
+	d, cut = R.SpecialUnitCap(1, 3, 4, 0, false)
+	T.ok(not cut, "retreat 0: not cut")
+	T.eq(R.SpecialUnitUncutWhy(d, 3, 4, 0, false), "retreat-zero", "retreat published 0")
+	T.eq(R.SpecialUnitUncutWhy(1, 3, 4, nil, false), "retreat-unknown", "retreat older than 1 s")
+	T.eq(R.SpecialUnitUncutWhy(1.2, 1, 3, 0.9, true), "exempt", "exempt (serpent ward escape)")
+	T.eq(R.SpecialUnitUncutWhy(0.72, 3, 3, nil, false), nil, "team roam's laning cut: under 0.9")
+	T.eq(R.SpecialUnitUncutWhy(1, 3, 0, nil, false), nil, "no enemy near")
+	T.eq(R.SpecialUnitUncutWhy(0.95, 3, 3, 0.98, false), nil, "even but under retreat")
 end)
 
 T.test("team roam rules: only a nearly dead priority Tombstone escapes the outnumbered cap", function()
@@ -118,7 +175,11 @@ T.test("team roam rules: which modes the overlay can hold, and the snipe's path"
 	for _, mode in ipairs({ "laning", "farm", "push_tower_mid", "assemble", "rune", "ward", "roshan", "team_roam" }) do
 		T.ok(R.ModeHoldable(mode, false), mode .. ": Lua Think")
 	end
-	for _, mode in ipairs({ "defend_tower_top", "item", "side_shop", "roam", "defend_ally", "evasive_maneuvers" }) do
+	-- #165 (games 306-318): defend has our Think since #196, so a snipe there goes through the overlay.
+	for _, mode in ipairs({ "defend_tower_top", "defend_tower_mid", "defend_tower_bot" }) do
+		T.ok(R.ModeHoldable(mode, false), mode .. ": our defend Think")
+	end
+	for _, mode in ipairs({ "item", "side_shop", "roam", "defend_ally", "evasive_maneuvers", "retreat" }) do
 		T.ok(not R.ModeHoldable(mode, false), mode .. ": Valve's Think")
 	end
 	T.ok(not R.ModeHoldable("attack", false), "Valve's attack mode")
@@ -126,10 +187,35 @@ T.test("team roam rules: which modes the overlay can hold, and the snipe's path"
 	T.ok(R.ModeHoldable("attack", true), "our attack override")
 	-- SnipePath(holdable, heroFight, hunting, modeWinRunning)
 	T.eq(R.SnipePath(true, false, false, false), "overlay", "farm: the overlay")
-	T.eq(R.SnipePath(false, false, false, false), "mode", "Valve's defend: win the mode as before")
+	T.eq(R.SnipePath(true, false, false, false), "overlay", "defend: the overlay (#165)")
+	T.eq(R.SnipePath(false, false, false, false), "mode", "Valve's attack mode: win the mode as before")
 	T.eq(R.SnipePath(true, false, false, true), "mode", "team roam won it with the snipe: keep the mode")
 	T.eq(R.SnipePath(false, true, false, false), "none", "attack on an enemy hero in range: no snipe")
 	T.eq(R.SnipePath(true, false, true, true), "none", "hunting spell trace open: no snipe")
+end)
+
+-- #165: a mode with our Think wrapped as *_Think (OhaCastGuard skips it) is one the overlay can hold. The defend modes
+-- got their Think in #196 and stayed off both lists, so a snipe in defend still flipped the mode for one hit.
+T.test("team roam rules: the defend modes' own Think is held by the guard and named by the overlay", function()
+	local R = rules()
+	local overlay = T.read("bots/lib/systems/last_hit_overlay.lua")
+	for _, lane in ipairs({ "top", "mid", "bot" }) do
+		local src = T.read("bots/mode_defend_tower_" .. lane .. "_generic.lua")
+		T.ok(src:find("function Think()", 1, true), lane .. ": defend mode has its own Think")
+		T.ok(
+			src:find('"DEFEND_TOWER_' .. string.upper(lane) .. '_Think"', 1, true),
+			lane .. ": Think wrapped as *_Think"
+		)
+		T.ok(R.ModeHoldable("defend_tower_" .. lane, false), lane .. ": holdable")
+		T.ok(
+			overlay:find(
+				"{ BOT_MODE_DEFEND_TOWER_" .. string.upper(lane) .. ', "defend_tower_' .. lane .. '" }',
+				1,
+				true
+			),
+			lane .. ": the overlay names the mode"
+		)
+	end
 end)
 
 T.test("team roam rules: the overlay's hold on a hit", function()
