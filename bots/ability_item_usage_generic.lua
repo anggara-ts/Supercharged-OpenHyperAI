@@ -85,6 +85,20 @@ local function LogHumanPing()
 		(string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
 	))
 end
+-- Does the heavy part of the item think wait this frame (#671)? `last` is the game time of its last run, nil before
+-- the first. The game clock is not monotonic: it runs up to 0 while the heroes are picked and steps back to -90 when
+-- the pre-game starts, so a stamp from the pick lies ahead of the clock until the horn. `now - last < interval` was
+-- then true on every frame, also with interval 0 (no attack target), and no bot used an item or a hero spell through
+-- the item think before the horn. A stamp ahead of the clock counts as no stamp. Returns waits, clockBack.
+function Usage.HeavyThinkWaits(now, last, interval)
+	if last == nil then
+		return false, false
+	end
+	if last > now then
+		return false, true
+	end
+	return now - last < interval, false
+end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
 local function ShouldThrottleHeavyThink()
@@ -106,9 +120,22 @@ local function ShouldThrottleHeavyThink()
 		or bot:WasRecentlyDamagedByCreep(1.0)
 	-- Urgent / no target: every tick. Locked & safe: every ~3 ticks * ThinkLess.
 	local interval = urgent and 0 or (0.033 * 3 * math.max(1, thinkLess))
-	local last = bot._ohaHeavyThinkAt or -100
-	if now - last < interval then
+	local last = bot._ohaHeavyThinkAt
+	local waits, clockBack = Usage.HeavyThinkWaits(now, last, interval)
+	if waits then
 		return true
+	end
+	if clockBack then
+		-- Once per clock step: the stamp is set to `now` below (#671).
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think clock-back stamp=%.1f now=%.1f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				last,
+				now
+			)
+		)
 	end
 	bot._ohaHeavyThinkAt = now
 	return false
