@@ -9,10 +9,12 @@
 //          logs every name gets its mean over the games and its lowest and highest game.
 // --from, --to  Only the 5-minute windows inside these game seconds.
 // --rows   Rows per table (20 by default).
-// --windows  Instead of the tables over the whole game: one table per game with a column for every 5 game minutes
-//          (the minute the window ends at), for the entry points and for the parts of ItemUsageThink. It shows
-//          whether a name's time grows as the game goes on. A last window shorter than 5 minutes is added to the
-//          column before it.
+// --windows  Instead of the tables over the whole game: tables with a column for every 5 game minutes (the minute
+//          the window ends at), per game. For the entry points: ms per tick, the total ms of the window, the calls
+//          in it and the time of one call (us), all bots added up. For the parts of ItemUsageThink: ms per tick
+//          (the parts have no call count). It shows whether a name's time grows as the game goes on, and whether
+//          that is more calls or slower calls. A last window shorter than 5 minutes is added to the column before
+//          it, so that column's totals and calls are for more than 5 minutes.
 //
 // A log from before [SHy-PERFALL] has only the six biggest entry points and ten biggest helpers of each bot's line:
 // the tool then says which share of the script time has a name. With [SHy-PERFALL] it is all of it.
@@ -91,7 +93,7 @@ function readGame(file) {
 	const columns = {};
 	const column = (t) => {
 		const key = Math.max(1, Math.round(t / 300));
-		columns[key] = columns[key] || { total: 0, spans: [], parts: {}, sumFn: {}, allFn: {}, end: t };
+		columns[key] = columns[key] || { total: 0, spans: [], parts: {}, sumFn: {}, sumCalls: {}, allFn: {}, allCalls: {}, end: t };
 		columns[key].end = Math.max(columns[key].end, t);
 		return columns[key];
 	};
@@ -112,7 +114,7 @@ function readGame(file) {
 			const col = column(t);
 			col.total += ms;
 			col.spans.push([t - window, t]);
-			eat(m[6], col.sumFn);
+			eat(m[6], col.sumFn, col.sumCalls);
 			eat(m[7], col.parts);
 			eat(m[8], sum.detail);
 			continue;
@@ -124,7 +126,8 @@ function readGame(file) {
 			all.lines++;
 			if (m[3] === "fn") {
 				all.named += eat(m[5], all.fn, all.calls);
-				eat(m[5], column(t).allFn);
+				const col = column(t);
+				eat(m[5], col.allFn, col.allCalls);
 			} else if (m[3] === "detail") eat(m[5], all.detail);
 		}
 	}
@@ -143,7 +146,14 @@ function readGame(file) {
 		.sort((a, b) => a - b)
 		.map((key) => {
 			const col = columns[key];
-			return { end: col.end, total: col.total, ticks: covered(col.spans) * 30, fn: full ? col.allFn : col.sumFn, parts: col.parts };
+			return {
+				end: col.end,
+				total: col.total,
+				ticks: covered(col.spans) * 30,
+				fn: full ? col.allFn : col.sumFn,
+				calls: full ? col.allCalls : col.sumCalls,
+				parts: col.parts,
+			};
 		});
 	return game;
 }
@@ -171,27 +181,39 @@ console.log(
 			: " (a log without [SHy-PERFALL] names only the six biggest of each bot's 5 minutes)")
 );
 
-// --windows: one row per name, one column per 5 game minutes, ms per tick with all bots added up.
-function windowTable(game, title, key) {
+// --windows: one row per name, one column per 5 game minutes, all bots added up. `measure` turns a name's ms and
+// calls in a column into the cell; a name the column does not have prints "-".
+const MEASURES = {
+	tick: { title: "ms per tick", cell: (ms, calls, col) => (ms / col.ticks).toFixed(2) },
+	total: { title: "total ms in the window", cell: (ms) => ms.toFixed(0) },
+	calls: { title: "calls in the window", cell: (ms, calls) => (calls > 0 ? String(calls) : "-") },
+	each: { title: "us per call", cell: (ms, calls) => (calls > 0 ? ((1000 * ms) / calls).toFixed(0) : "-") },
+};
+function windowTable(game, title, key, measureName) {
+	const measure = MEASURES[measureName];
 	const sums = {};
 	for (const col of game.columns) for (const [name, ms] of Object.entries(col[key])) add(sums, name, ms);
 	const names = Object.keys(sums).sort((a, b) => sums[b] - sums[a]);
-	const cell = (ms, col) => (ms / col.ticks).toFixed(2).padStart(6);
-	const line = (label, value) => `  ${label.padEnd(28)}${game.columns.map((col) => cell(value(col), col)).join("")}`;
-	console.log(`\n${title} (${names.length} names; ms per tick; column = the game minute its 5 minutes end at)`);
-	console.log(`  ${"".padEnd(28)}${game.columns.map((col) => String(Math.round(col.end / 60)).padStart(6)).join("")}`);
-	if (key === "fn") console.log(line("timed script", (col) => col.total));
-	for (const name of names.slice(0, rows)) console.log(line(name, (col) => col[key][name] || 0));
-	const rest = names.slice(rows);
-	if (rest.length > 0) {
-		console.log(line(`the other ${rest.length}`, (col) => rest.reduce((a, name) => a + (col[key][name] || 0), 0)));
+	const callsOf = (col, list) => (key === "fn" ? list.reduce((a, name) => a + (col.calls[name] || 0), 0) : 0);
+	const msOf = (col, list) => list.reduce((a, name) => a + (col[key][name] || 0), 0);
+	const line = (label, list) =>
+		`  ${label.padEnd(28)}${game.columns.map((col) => measure.cell(msOf(col, list), callsOf(col, list), col).padStart(7)).join("")}`;
+	console.log(`\n${title}: ${measure.title} (${names.length} names; column = the game minute its 5 minutes end at)`);
+	console.log(`  ${"".padEnd(28)}${game.columns.map((col) => String(Math.round(col.end / 60)).padStart(7)).join("")}`);
+	if (key === "fn" && (measureName === "tick" || measureName === "total")) {
+		console.log(
+			`  ${"timed script".padEnd(28)}${game.columns.map((col) => measure.cell(col.total, 0, col).padStart(7)).join("")}`
+		);
 	}
+	for (const name of names.slice(0, rows)) console.log(line(name, [name]));
+	const rest = names.slice(rows);
+	if (rest.length > 0 && measureName !== "each") console.log(line(`the other ${rest.length}`, rest));
 }
 if (byWindow) {
 	for (const game of games) {
 		if (games.length > 1) console.log(`\n${game.file}`);
-		windowTable(game, "By entry point", "fn");
-		windowTable(game, "Parts of ItemUsageThink", "parts");
+		for (const measureName of ["tick", "total", "calls", "each"]) windowTable(game, "By entry point", "fn", measureName);
+		windowTable(game, "Parts of ItemUsageThink", "parts", "tick");
 	}
 	process.exit(0);
 }
