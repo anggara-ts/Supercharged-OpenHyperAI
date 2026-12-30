@@ -2550,7 +2550,22 @@ local function KeepOrder(tickBot)
 					lane = push.lane,
 				})
 			end
-			return EndOrder("defend-first")
+			EndOrder("defend-first")
+			-- The take drops with it, like the Roshan mode's own drops: the team holds its Roshan calls for 30 s, which
+			-- also ends a commit made at the pit (nobody hits him yet), so the bots in the Roshan mode do not carry the
+			-- take on as the team's own call. A new human order still goes (the mode answers it before the hold).
+			local okDrop, dropErr = pcall(function()
+				require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+					GetTeam(),
+					"defend-first",
+					Short(order.from),
+					30
+				)
+			end)
+			if not okDrop then
+				Log("%s defend-first-drop-error err=%s", Short(tickBot), tostring(dropErr))
+			end
+			return
 		end
 	end
 	if order.kind == "defend" and now - order.startedAt > 8 then

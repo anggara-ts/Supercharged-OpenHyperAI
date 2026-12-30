@@ -3427,6 +3427,9 @@ T.test("human orders: a push on our buildings during the walk ends a Roshan requ
 	)
 	T.ok(Printed("done id=1 kind=rosh why=defend-first") >= 1, "each bot's part ends")
 	T.eq(Orders.state.replies[#Orders.state.replies].text, "Defend bot first", "and one bot says why")
+	local RoshanWindow = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	T.eq(RoshanWindow.TeamDropLeft(GetTeam()), 30, "the take drops: the team holds its Roshan calls for 30 s")
+	T.eq(Printed("team-drop-hold why=defend-first"), 1, "[SHy-ROSH] team-drop-hold why=defend-first")
 	-- A take that runs (one of them hits Roshan) stays.
 	push(false)
 	T.stub.time = 1320

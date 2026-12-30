@@ -777,11 +777,11 @@ end
 -- Ancient, or DEFEND_FIRST_ANCIENT_FOES within DEFEND_FIRST_ANCIENT_RADIUS of the Ancient (the live half of the
 -- Tormentor mode's own base_threatened gate, mode_assemble_with_humans_generic.lua; its other half, a fallen T3, holds
 -- for the rest of the game and is left out), or the team's own defend forecast of a hero group on one of our outer
--- towers (defend_forecast.lua, 3+ heroes within 2500 of the next standing T1 / T2). In game 86ce16f the five were out of
--- sight at the ping and the forecast read them 4 s later: the walk check ends such a request then. A repeated ping
--- still forces it (Rules.Check: a forced order goes before this), and a running request ends when such a push starts
--- before the take does (human_orders.lua). The 1600 and the seconds are choices (the radius of the order's own enemy
--- count), not game data.
+-- towers (defend_forecast.lua, 3+ heroes within 2500 of the next standing T1 / T2). In game 86ce16f the forecast read
+-- `enemies=2 why=wave` at t=2971 and the group (`enemies=5 why=group-near`) at t=2972, 4 s after the ping: the walk
+-- check ends such a request then. A repeated ping still forces it (Rules.Check: a forced order goes before this), and
+-- a running request ends when such a push starts before the take does (human_orders.lua). The 1600 and the seconds
+-- are choices (the radius of the order's own enemy count), not game data.
 Rules.DEFEND_FIRST_FOES = 3
 Rules.DEFEND_FIRST_RADIUS = 1600
 Rules.DEFEND_FIRST_ANCIENT_FOES = 2
