@@ -654,10 +654,8 @@ function X.SkillsComplement()
 			return
 		end
 	end
-	-- A TP he would die in is cut here, before the channel return below (#378 game 240).
-	if X.ConsiderTpAbort() then
-		return
-	end
+	-- A TP he would die in is cut for every bot in the item think (bots/lib/systems/tp_cut.lua, #676; it was here,
+	-- #378 game 240).
 	if Fu.CanNotUseAbility(bot) then
 		X.Evidence(X.LogGroupSkip, "busy")
 		return
@@ -1028,118 +1026,6 @@ function X.EnemyHeroNear()
 		end
 	end
 	return false
-end
--- #378 game 240 (t=2775-2783): he TP'd for Roshan from the Radiant base, the outpost hold kept him in the TP while
--- three heroes took him from 0.95 to 0.56, and he died at t=2783. A TP he dies in before it lands
--- (IlluminateRules.TpAbortWhy) is cut here by a stop and a move home. Dropping the hold alone would leave him in the
--- TP: none of our mode Thinks runs while he channels (OhaCastGuard), and Valve's retreat Think leaves a TP alone
--- (retreat_rules.lua, game 064). 1.5s later a tp-abort-after line shows whether the TP ended and he moved. Returns
--- true when it gave the move. last_will.lua breaks a TP on the same test (LastWillRules.TpBreak), but only for a save
--- cast when he dies within 1.5s under half HP; it runs earlier in the item think and keeps the frame for its cast.
-function X.ConsiderTpAbort()
-	local now = DotaTime()
-	local abort = bot._kotlTpAbort
-	if abort ~= nil then
-		if now - abort.at >= 1.5 then
-			bot._kotlTpAbort = nil
-			if now - abort.at < 5 then
-				X.LogKotl(
-					string.format(
-						"tp-abort-after channel=%s tp=%s moved=%.0f hp=%.2f mode=%s",
-						bot:IsChanneling() and "yes" or "no",
-						bot:HasModifier("modifier_teleporting") and "yes" or "no",
-						GetUnitToLocationDistance(bot, abort.from),
-						bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
-						X.ModeName()
-					),
-					"tp-abort-after",
-					0
-				)
-			end
-		end
-		return false
-	end
-	if not bot:IsChanneling() or not bot:HasModifier("modifier_teleporting") then
-		return false
-	end
-	local health = bot:GetHealth()
-	-- The TP's own time left: longer than the scroll's 3s when allies TP to the same spot first (abilities_english.txt,
-	-- item_tpscroll_Note0). Read as last_will.lua reads it on the bot itself; its tp-break lines show sane values
-	-- (tpLeft 1.57-2.40 in 4 lines of the kept match logs). The line prints it next to the item's channel time.
-	local tpLeft = nil
-	local tpIndex = bot:GetModifierByName("modifier_teleporting")
-	if tpIndex ~= nil and tpIndex >= 0 then
-		tpLeft = bot:GetModifierRemainingDuration(tpIndex)
-	end
-	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
-	-- Under Shallow Grave / False Promise he lives at least as long as the buff, as in last_will.lua's TP break (#375;
-	-- game 136 t=1400: his TP home at 0.11 HP under Shallow Grave).
-	if ttd ~= nil then
-		ttd = math.max(ttd, Fu.SaveBuffLeft(bot))
-	end
-	local drops = LastWillRules.Drops(bot._lastWillHp, now, health)
-	local why, skipWhy = IlluminateRules.TpAbortWhy({
-		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
-		ttd = ttd,
-		drops = drops,
-		tpLeft = tpLeft,
-		-- Rupture or a Minefield Sign on him (hold_still.lua keeps bot._holdStill while one is): a walk costs HP.
-		moveCosts = bot._holdStill ~= nil,
-	})
-	if why == nil then
-		if skipWhy ~= nil then
-			X.LogKotl(
-				string.format(
-					"tp-abort-skip why=%s hold=%s ttd=%.1f tpLeft=%.1f hp=%.2f drops=%d",
-					skipWhy,
-					tostring(bot._holdStill.why),
-					ttd,
-					tpLeft,
-					health / math.max(1, bot:GetMaxHealth()),
-					drops
-				),
-				"tp-abort-skip",
-				3
-			)
-		end
-		return false
-	end
-	bot._kotlTpAbort = { at = now, from = bot:GetLocation() }
-	-- Game 243: a move order alone did not end the TP (t=2410 and t=3817: tp-abort-after channel=yes, or the TP
-	-- landed). main's retreat-TP cancel (Usage.WatchRetreatTp) clears the actions first: 84 of its tp-cancel why=reach
-	-- lines with over 0.7s of the TP left read tp-cancel-result stopped=yes 0.5s later (kept match logs, 2026-12-28),
-	-- where a bare move (the fight-TP cancel) ended it in 8 of 16.
-	bot:Action_ClearActions(true)
-	bot:Action_MoveToLocation(Fu.GetTeamFountain())
-	-- The outpost mode is still the active one until its desire is read again (without the channel its hold ends):
-	-- its Think gives no order meanwhile, so the move stands (the Alchemist pattern).
-	bot._outpostHoldUntil = now + 0.5
-	local item, channel = "-", -1
-	local active = bot:GetCurrentActiveAbility()
-	if active ~= nil and not active:IsNull() then
-		item = active:GetName()
-		local okChannel, channelTime = pcall(active.GetChannelTime, active)
-		if okChannel and type(channelTime) == "number" then
-			channel = channelTime
-		end
-	end
-	X.LogKotl(
-		string.format(
-			"tp-abort why=%s ttd=%.1f tpLeft=%.1f diesEarly=%.1f channel=%.1f item=%s hp=%.2f drops=%d heroes=%d",
-			why,
-			ttd,
-			tpLeft,
-			tpLeft - ttd,
-			channel,
-			item,
-			health / math.max(1, bot:GetMaxHealth()),
-			drops,
-			#bot:GetNearbyHeroes(IlluminateRules.ENEMY_NEAR_RANGE, true, BOT_MODE_NONE)
-		),
-		"tp-abort",
-		0
-	)
-	return true
 end
 -- #378 game 130: would the release rules end a channel cast now at once? IlluminateRules.CastSkipWhy over
 -- IlluminateRules.CAST_HIT_WINDOW. Returns skip why ("danger", "hit" or nil), the danger why, ttd and the HP ratio.

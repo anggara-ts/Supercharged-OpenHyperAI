@@ -16067,6 +16067,19 @@ function ItemUsageThink()
 			return
 		end
 	end
+	-- TP cut (#676): a TP the enemy heroes would kill the bot in before it lands is stopped and he walks home
+	-- (bots/lib/systems/tp_cut.lua). After the last will (its save cast breaks a TP first) and hold_still (Rupture).
+	do
+		local okCut, cut = pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cut").Tick, bot)
+		if not okCut and not bot._tpCutErr then
+			-- Once per bot: a broken hook would silently drop every cut.
+			bot._tpCutErr = true
+			pcall(print, string.format("[SHy-TP] t=%.0f %s tp-cut-error error=%s", DotaTime(), botName, tostring(cut)))
+		elseif okCut and cut then
+			_perfDone()
+			return
+		end
+	end
 	PerfParts.Lap("holds")
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
 	do
