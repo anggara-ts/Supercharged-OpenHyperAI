@@ -4,11 +4,11 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
-local HoldRules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
-local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
+local HoldRules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local tTalentTreeList = { ["t25"] = { 0, 10 }, ["t20"] = { 0, 10 }, ["t15"] = { 10, 0 }, ["t10"] = { 10, 0 } }
 local tAllAbilityBuildList = { { 1, 2, 3, 1, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
@@ -163,10 +163,6 @@ function X.SkillsComplement()
 		return
 	end
 	botTarget = context.target
-	-- Standing still under Rupture / in a minefield (#510, hold_still.lua): no leap. Blink already reads not castable
-	-- while he stands (the IsFullyCastable patch, hold_still_rules.lua MOVES_CASTER); a Scepter Totem leap is not in
-	-- that list (its leap needs a point target), so it is held here.
-	local standing = HoldRules.Standing(bot)
 	blinkSlamDesire, blinkSlamLocation = X.ConsiderBlinkSlam()
 	if blinkSlamDesire > 0 then
 		bot:Action_ClearActions(false)
@@ -175,10 +171,7 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbility(echoSlamAbility)
 		return
 	end
-	totemSlamDesire, totemSlamLocation = 0, nil
-	if not standing then
-		totemSlamDesire, totemSlamLocation = X.ConsiderTotemSlam()
-	end
+	totemSlamDesire, totemSlamLocation = X.ConsiderTotemSlam()
 	if totemSlamDesire > 0 then
 		local leapDuration = enchantTotemAbility:GetSpecialValueFloat("scepter_leap_duration")
 		bot:Action_ClearActions(false)
@@ -193,7 +186,10 @@ function X.SkillsComplement()
 		return
 	end
 	enchantTotemDesire, enchantTotemLocation, isTotemLeap = X.ConsiderEnchantTotem()
-	if enchantTotemDesire > 0 and not (standing and isTotemLeap) then
+	-- Standing still under Rupture / in a minefield (#510, hold_still.lua): no leap. Blink already reads not castable
+	-- while he stands (the IsFullyCastable patch, hold_still_rules.lua MOVES_CASTER); a Scepter Totem leap is not in
+	-- that list (its leap needs a point target), so it is held here and in X.CanDoTotemSlam.
+	if enchantTotemDesire > 0 and not (isTotemLeap and HoldRules.Standing(bot)) then
 		if bot:HasScepter() then
 			if isTotemLeap then
 				bot:Action_UseAbilityOnLocation(enchantTotemAbility, enchantTotemLocation)
@@ -814,6 +810,10 @@ function X.ConsiderTotemSlam()
 	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.CanDoTotemSlam()
+	-- #510: the leap moves him; not while he stands still under Rupture / in a minefield.
+	if HoldRules.Standing(bot) then
+		return false
+	end
 	if bot:HasScepter() and enchantTotemAbility:IsFullyCastable() and echoSlamAbility:IsFullyCastable() then
 		local manaNeeded = enchantTotemAbility:GetManaCost() + echoSlamAbility:GetManaCost()
 		if bot:GetMana() >= manaNeeded then
