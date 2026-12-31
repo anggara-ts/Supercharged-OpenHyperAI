@@ -607,3 +607,45 @@ T.test("hold still: each walking step of the item think asks Rules.Standing firs
 		T.ok(found ~= nil and found < nextFunction, step[2] .. " checks the stand")
 	end
 end)
+
+-- #375 (maintainer, Q13): a ruptured hero under Shallow Grave walks when standing has no escape either; games 256
+-- t=3230 and 257 t=1302: Dazzle stood under his own grave (reason=no-escape) and died as it ended.
+T.test("hold still: under Shallow Grave a ruptured no-escape walks (reason grave)", function()
+	local R = rules()
+	-- Game 256 shape: 26% HP, 11 s of Rupture, a threat far over his HP: the walk kills him, so it was a stand.
+	local game256 = { health = 300, left = 11, threat = 4333, enemies = 2, speed = 310 }
+	local act, reason = R.Decide(facts(game256))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
+	game256.graveLeft = 4.5
+	local walk
+	act, reason, walk = R.Decide(facts(game256))
+	T.eq(act, "move")
+	T.eq(reason, "grave")
+	T.ok(walk ~= nil and walk > 0, "the blocked walk is reported")
+	-- A tower no-escape walks under the grave too.
+	act, reason = R.Decide(facts({ towerHit = true, towerDps = 150, towerOut = 200, health = 220, graveLeft = 3 }))
+	T.eq(act, "move")
+	T.eq(reason, "grave")
+end)
+
+T.test("hold still: the grave walk only replaces a ruptured no-escape, and stops before the grave ends", function()
+	local R = rules()
+	-- A cheaper stand stays a stand under the grave (standing costs nothing there).
+	local act, reason = R.Decide(facts({ graveLeft = 4 }))
+	T.eq(act, "stand")
+	T.eq(reason, "cheaper")
+	-- A minefield no-escape stands: the decision is for Rupture.
+	act, reason = R.Decide(facts({ why = "minefield", left = 9, health = 300, threat = 4000, graveLeft = 4 }))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
+	-- GRAVE_MIN_LEFT (0.5 s) or less of the grave: stand again before it ends.
+	act, reason = R.Decide(facts({ health = 300, left = 11, threat = 4333, enemies = 2, graveLeft = 0.5 }))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
+	-- No grave (False Promise is not read as one): the old stand.
+	act, reason = R.Decide(facts({ health = 300, left = 11, threat = 4333, enemies = 2, graveLeft = nil }))
+	T.eq(reason, "no-escape")
+	-- The stand after the grave walk is not held back by the move hysteresis.
+	T.eq(R.Settle("move", 10, "stand", 10.3, "grave", "no-escape"), "stand")
+end)

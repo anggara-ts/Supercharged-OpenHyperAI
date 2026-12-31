@@ -16624,10 +16624,11 @@ function Usage.SaveBuffLeft()
 	return Fu.SaveBuffLeft(bot)
 end
 -- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
--- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+-- retreating when the buff landed (Fu.SaveLandingLeaving: the note retreat's desire takes, or taken here on the landing
+-- think; game 320 t=2241 beastmaster printed `tp-skip why=grave-fight` there before the note existed).
 function Usage.GraveLeaving()
 	local selfCast = (bot._graveUntil or -999) > DotaTime()
-	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	local leaving = Fu.SaveLandingLeaving(bot)
 	return selfCast, leaving
 end
 function Usage.LeavesUnderSave()

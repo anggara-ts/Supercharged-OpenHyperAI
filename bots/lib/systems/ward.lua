@@ -920,6 +920,23 @@ end
 function Ward.GetAvailabeObserverWardSpots(bot)
 	return LaneWardRules.DropPushedLaneSpots(bot, AddRecordedSpots(bot, AvailableObserverSpots(bot)))
 end
+-- #375 (maintainer, Q15): an enemy-side contest spot (NeedsCover exempts them) is skipped while no ally is within 1800
+-- of it and 3+ enemies are unseen, or enemies were just seen at Roshan's pit (bots/lib/systems/ward_cover_rules.lua,
+-- [SHy-WARD] contest-skip). Observer and sentry lists and the objective spot. Wrappers at the end, as above.
+local WardCoverRules = require(GetScriptDirectory() .. "/lib/systems/ward_cover_rules")
+local ObserverSpotsBeforeCover = Ward.GetAvailabeObserverWardSpots
+function Ward.GetAvailabeObserverWardSpots(bot)
+	return WardCoverRules.Drop(bot, ObserverSpotsBeforeCover(bot), "observer")
+end
+local SentrySpotsBeforeCover = Ward.GetPossibleSentryWardSpots
+function Ward.GetPossibleSentryWardSpots(bot)
+	return WardCoverRules.Drop(bot, SentrySpotsBeforeCover(bot), "sentry")
+end
+local ObjectiveSpotBeforeCover = Ward.GetObjectiveWardSpot
+function Ward.GetObjectiveWardSpot(bot)
+	local spot, kind = ObjectiveSpotBeforeCover(bot)
+	return WardCoverRules.Keep(bot, spot, kind)
+end
 -- Every fixed spot of the tables above with a label (table name and index: uber2, radiantEarly4), for the
 -- `near=` field of a recorded ward spot (#523, bots/lib/systems/ward_record.lua): { label =, x =, y = } each.
 function Ward.KnownSpots()
