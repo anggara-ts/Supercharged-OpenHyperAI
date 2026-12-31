@@ -204,7 +204,7 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 - **One ms of tick frame is worth about 1.7 FPS** (per game second of one lobby game, 1,530 s: FPS = 51.0 - 1.74 x
   (tick frame - 17.4 ms), r = -0.96). 60 FPS sits at a tick frame of about 12.2 ms.
 
-### The two questions
+### The three questions
 
 **1. Why is the FPS lower than with Valve's bots from the first minute? Our bots cost more on every tick.**
 
@@ -226,6 +226,34 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
   the growth: orders given again on every think, the Lua heap, cast and chat callbacks, and units our bots leave on
   the map.
 
+**3. Why does the late game feel jagged? The frame that carries a tick outgrows its 33 ms slot.**
+
+Raw frames of game 335 (lobby, nine bots, 60 minutes; a frame with more than 13.5 ms of CPU time carries a tick):
+
+| | Minutes 0 to 10 | Minutes 50 to 67 |
+|---|---|---|
+| Frames with a server tick | 30.0 a second | 29.8 a second |
+| CPU time of such a frame (median) | 21.0 ms | 27.9 ms |
+| Short frames in between (6 to 8 ms each) | 21.0 a second | 8.5 a second |
+| Frames of 34 to 45 ms | 7.0% | 21.1% |
+| Frames of 45 ms or more | 0.1% | 1.3% |
+| FPS | 51 | 38 |
+
+- An even 60 FPS needs the tick frame under 16.7 ms. Ours is 21 ms from the first minute, so the picture moves at 30
+  long frames a second all game and the short frames only fill the gaps. Late, the short frames go and a fifth of
+  the long ones overflow.
+- The late tick frame of 28 ms, by part: drawing about 7.4 ms, our timed script 4.6, the server's engine work about
+  7 (the headless reading), client-side work per tick about 9. The last one and the drawing are not in any headless
+  game. Rough: the lobby and the headless games had different lineups.
+- The server's part grows without a client too: 5.0 ms a tick in the first ten minutes, 5.8, 6.4 and 6.9 in the next
+  three (four headless games of 2026-12-30), and ten idle heroes that give no orders grow by as much (2.7 to 4.7).
+  So the server-side growth is not our orders. Whether our orders cost anything on the client side is not measured.
+- The 5% of seconds with the lowest FPS are team fights: tick +4.3 ms against their own five minutes, of it engine
+  +3.5 and script +0.8, and the GPU +2.7 ms a frame.
+- What a script cut buys: about 1.7 FPS per ms. Two ms less late would move the frames of 34 ms or more only from
+  about 21% to about 19% (read off the table of the game's own ten-minute steps), so it helps the FPS number more
+  than the jaggedness.
+
 ### Events that move the tick
 
 | Event | What was measured | Is it our script time? |
@@ -237,7 +265,7 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 | The day / night change itself | Three or four frames of 28 to 45 ms within 0.2 s, at sunset and sunrise alike, with nobody playing | No |
 | An empty map | Nine idle bots held 60.0 FPS for 31 minutes; our bots the same evening 54.5 falling to 46.8 FPS | - |
 | The mode a bot is in | Headless, four games: all modes together about 0.3 ms a tick of the engine's share of 6 ms | Outside it, see below |
-| The Lua collector's long step | One timed call per collection cycle (every 7 to 12 game seconds per team): 4.3 to 5.9 ms in the first ten minutes, 8 to 10 ms after minute 40 | Inside it; about 0.06 ms a tick on the mean, see below |
+| The Lua collector's long step | One timed call per collection cycle (every 7 to 12 game seconds per team): 4.3 to 5.9 ms in the first ten minutes, 8 to 10 ms after minute 40. The growth is a leak in the bot API | Inside it; about 0.06 ms a tick on the mean, see below |
 
 **Does the engine work harder depending on the mode we return?** (maintainer's question, 2026-12-30)
 
@@ -274,10 +302,30 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
   team in an hour.
 - **Why the collector's work does not grow on the mean**: with that pacing the work per second follows how much we
   allocate (about 0.6 MB per bot per second in game 244), not how large the heap is.
-- **A leak in the bot API is reported** for `GetIncomingTrackingProjectiles()` (another user's issue,
-  ValveSoftware/Dota2-Gameplay#38539; `docs/BOT_API_RUNTIME.md`): about 320 bytes per projectile returned that no
-  collection frees. Not reproduced by us. Our growth is a tenth of that report's rate, and what share of it is this
-  leak is not known.
+- **The growth is a leak in the bot API**: `GetIncomingTrackingProjectiles()` keeps about 320 bytes per projectile
+  it returns, and no collection frees them (another user's issue, ValveSoftware/Dota2-Gameplay#38539;
+  `docs/BOT_API_RUNTIME.md`). Checked on 2026-12-31 in four headless games: a test-only override answered one team
+  with an empty list and counted the other team's calls, then the teams were swapped (that pair was cut at minute
+  20).
+
+  | Per team, the two full games | Empty answer | Real call |
+  |---|---|---|
+  | Projectiles returned in the game | 0 | 26,100 and 27,100, two thirds for creeps |
+  | Highest heap reading, to minute 10 | 36 and 38 MB | 43 and 44 MB |
+  | Highest heap reading, minutes 40 to 50 | 38 and 39 MB | 59 and 60 MB |
+  | Long step, to minute 10 | 3.9 and 4.0 ms | 5.5 and 5.6 ms |
+  | Long step, minutes 40 to 50 | 4.2 and 4.2 ms | 11.2 and 11.2 ms |
+  | Gap between cycles | 7 s all game | 8 s growing to 11 to 14 s |
+
+  - Swapped, by minute 20: long step 4.9 to 5.0 ms with the empty answer, 7.2 to 8.0 ms with the real call.
+  - About 27,000 projectiles at 320 bytes is about 8 MB, so most of the heap's growth over a game is this leak.
+  - The mean does not move: one call of up to 11 ms about every 10 s per team is about 0.04 ms a tick per team.
+  - In the rendered game (game 335, both teams with the leak): after minute 40 the seconds with the long step are
+    14.6% of the seconds and carry 219 of the 593 frames of 45 ms or more. At the rate of the other seconds they
+    would carry about 64, so about one such frame every 10 s goes with the long step. Frames of 34 ms or more are
+    not tied to it. A fix can remove part of those frames; it does not change the FPS number.
+  - The A/B harness cannot measure this: its arms share one Lua state and a leak adds up across frames. Use one
+    team per arm, as here.
 
 ### Where the timed script goes
 
@@ -375,6 +423,7 @@ A slow game is not always the scripts. Check these first:
 - A lobby game with Valve's default bots under the present video settings, console log kept.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
-- The collector: run the repro of the reported `GetIncomingTrackingProjectiles()` leak on the present game version,
-  count the projectiles our scripts get returned against the growth of the heap, and find what the memory from
-  before the horn is and whether the long step can be made shorter (waits for `vscripts/bots`).
+- The `GetIncomingTrackingProjectiles()` leak: count the returns by call site and the repeats for one unit on one
+  frame, then cut the projectiles returned (proposed, not decided). Also what the memory from before the horn is.
+- The client-side part of a tick frame (about 9 ms late in game 335) has no name yet: a CPU trace of a rendered
+  lobby game, early and late.
