@@ -215,3 +215,73 @@ T.test("pause rebuy: pause-bought Branches are kept while the build still makes 
 	T.eq(state2.sold, 1)
 	T.ok(printed("pause%-refund sold branches why=starting%-item slot=9 where=stash") ~= nil)
 end)
+
+T.test("pause rebuy: game 339 Dazzle, the courier waits and the Crown and Branches are sold from the stash", function()
+	local PauseRebuy = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy")
+	COST.item_crown = 450
+	COST.item_branches = 55
+	local unit, state = setup("npc_dota_hero_dazzle", { [0] = "item_holy_locket" }, 609)
+	unit.purchaseListInReverseOrder = { "item_force_staff", "item_glimmer_cape" }
+	local real = 3000
+	RealTime = function()
+		return real
+	end
+	-- The courier thinks before the pause (t=2008), then 17 s of real time pass with game time stopped.
+	Stub.time = 2008
+	T.eq(PauseRebuy.CourierWait(unit), false, "no pause yet")
+	-- t=2025: the resume. The pause bought a Crown and Branches (gold 609 -> 106); they are in the stash.
+	Stub.time = 2025
+	real = 3000 + 17 + 17
+	state.bag[9] = newItem("item_crown")
+	state.bag[10] = newItem("item_branches")
+	state.gold = 106
+	T.eq(PauseRebuy.CourierWait(unit), true, "the courier waits")
+	T.ok(printed("%[SHy%-COURIER%] t=2025 dazzle pause%-wait paused=17 secs=3 stash=2") ~= nil)
+	-- The purchase think: both refused, the Crown as not-in-plan, the Branches as a starting item.
+	pause(unit, { "holy_locket" }, 609)
+	PauseRebuy.Tick(unit)
+	T.ok(printed("pause%-rebuy crown verdict=sell why=not%-in%-plan cost=450 .* plan=0") ~= nil)
+	T.ok(printed("pause%-rebuy branches verdict=sell why=starting%-item .* plan=0") ~= nil)
+	-- One stash sale per think, each checked on the next think, while the courier still waits.
+	for _, t in ipairs({ 2026, 2027 }) do
+		Stub.time = t
+		real = real + 1
+		T.eq(PauseRebuy.CourierWait(unit), true, "still waiting at " .. t)
+		PauseRebuy.Tick(unit)
+	end
+	T.eq(state.sold, 2, "both sold from the stash, away from a shop")
+	T.ok(printed("pause%-refund sold crown why=not%-in%-plan slot=9 where=stash") ~= nil)
+	T.ok(printed("pause%-refund sold branches why=starting%-item slot=10 where=stash") ~= nil)
+	-- t=2028: the wait ends.
+	Stub.time = 2028
+	real = real + 1
+	T.eq(PauseRebuy.CourierWait(unit), false)
+	T.ok(printed("pause%-wait done stash=0") ~= nil)
+	Stub.time = 2028.5
+	real = real + 0.5
+	T.eq(PauseRebuy.CourierWait(unit), false, "no second done line")
+end)
+
+T.test("pause rebuy: game 339 Earthshaker, the pause's Belt of Strength goes with the second Boots", function()
+	local PauseRebuy = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy")
+	COST.item_belt_of_strength = 450
+	COST.item_arcane_boots = 1400
+	-- t=1729: gold 1071 -> 122 for Boots and a Belt of Strength, Arcane Boots owned, building Kaya.
+	local unit, state = setup(
+		"npc_dota_hero_earthshaker",
+		{ [0] = "item_arcane_boots", [9] = "item_boots", [10] = "item_belt_of_strength" },
+		122
+	)
+	unit.purchaseListInReverseOrder = { "item_kaya" }
+	pause(unit, { "arcane_boots" }, 1071)
+	Stub.time = 1729
+	PauseRebuy.Tick(unit)
+	T.ok(printed("pause%-rebuy belt_of_strength verdict=sell why=not%-in%-plan cost=450 .* plan=0") ~= nil)
+	T.ok(printed("pause%-rebuy boots verdict=sell why=boots%-owned") ~= nil)
+	for t = 1730, 1731 do
+		Stub.time = t
+		PauseRebuy.Tick(unit)
+	end
+	T.eq(state.sold, 2)
+	T.eq(state.bag[0]:GetName(), "item_arcane_boots", "the pair in use stays")
+end)
