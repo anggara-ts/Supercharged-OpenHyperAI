@@ -237,6 +237,7 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 | The day / night change itself | Three or four frames of 28 to 45 ms within 0.2 s, at sunset and sunrise alike, with nobody playing | No |
 | An empty map | Nine idle bots held 60.0 FPS for 31 minutes; our bots the same evening 54.5 falling to 46.8 FPS | - |
 | The mode a bot is in | Headless, four games: all modes together about 0.3 ms a tick of the engine's share of 6 ms | Outside it, see below |
+| The Lua collector's long step | One timed call per collection cycle (every 7 to 12 game seconds per team): 4.3 to 5.9 ms in the first ten minutes, 8 to 10 ms after minute 40 | Inside it; about 0.06 ms a tick on the mean, see below |
 
 **Does the engine work harder depending on the mode we return?** (maintainer's question, 2026-12-30)
 
@@ -252,6 +253,31 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
   outpost, Valve's own) in one bucket, +0.06 to +0.07 per bot.
 - Method: `[SHy-PERFSEC]` of four headless games (8,936 game seconds), blocks of 10 s with the five-minute level
   taken out of every column, one least-squares fit. A correlation, not an experiment.
+
+**The Lua collector** (five games of 2026-12-30: one lobby game and four headless games, both teams)
+
+- Each team has its own Lua state and its own collector. Our scripts never force a collection; the collector runs
+  in small steps inside our calls, whenever they allocate memory. Its time is part of the timed script.
+- One cycle takes 7 to 12 game seconds. For most of it no call ends with less memory than it started with
+  (marking). Then one call carries a long step, and for one or two seconds 80 to 210 calls a second free memory
+  (the sweep). The probe shows the cycle that way (`gc=` of `[SHy-PERFSEC]`).
+- **The long step grows over a game**: 4.3 to 5.9 ms in the first ten minutes, 5.9 to 8.5 by minute 20, 7.1 to 9.8
+  by minute 40, up to 10.3 at minute 65, in all ten team readings. It lands in whatever function is running; the
+  engine's "Script function ... took" warnings name `GetDesire`, `ItemUsageThink` and the mode thinks alike.
+- **It is one longer tick, not the level and not the fall.** One tick in about 4.5 s is 4 to 10 ms longer. In the
+  capture the worst frame of such a second is 2 ms longer than in other seconds early and 4 to 5 ms longer late (45
+  to 47 against 41 to 42 ms). On the mean it is about 0.06 ms a tick.
+- **The memory**: 8.5 to 9.8 MB per team when the scripts load. A minute later it is 28 to 29 MB in the lobby game,
+  30 s before the horn with no creep on the map (20 to 36 MB at the same age in the headless games). So most of it
+  is our own tables. During a game the readings swing between about 20 and 55 MB (the highest about twice the
+  lowest: Lua's stock pacing, a new cycle when the memory has doubled). The lowest reading rises by 8 to 9.5 MB per
+  team in an hour.
+- **Why the collector's work does not grow on the mean**: with that pacing the work per second follows how much we
+  allocate (about 0.6 MB per bot per second in game 244), not how large the heap is.
+- **A leak in the bot API is reported** for `GetIncomingTrackingProjectiles()` (another user's issue,
+  ValveSoftware/Dota2-Gameplay#38539; `docs/BOT_API_RUNTIME.md`): about 320 bytes per projectile returned that no
+  collection frees. Not reproduced by us. Our growth is a tenth of that report's rate, and what share of it is this
+  leak is not known.
 
 ### Where the timed script goes
 
@@ -349,3 +375,6 @@ A slow game is not always the scripts. Check these first:
 - A lobby game with Valve's default bots under the present video settings, console log kept.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
+- The collector: run the repro of the reported `GetIncomingTrackingProjectiles()` leak on the present game version,
+  count the projectiles our scripts get returned against the growth of the heap, and find what the memory from
+  before the horn is and whether the long step can be made shorter (waits for `vscripts/bots`).
