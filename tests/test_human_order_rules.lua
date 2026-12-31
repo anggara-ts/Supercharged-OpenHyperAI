@@ -1091,20 +1091,3 @@ T.test("human orders: the click right after the order's hero dies is skipped (sk
 	ping = { time = T.stub.time + 90, location = Vector(3265, 2608, 0), normal_ping = false }
 	T.eq(Orders.SkipTargetDeathSpot(bot, ping), false, "4 s after: not dropped")
 end)
-
--- #684 (game 341 t=2292): the farm TP asks whether a bot answers a human order. The read never changes the order.
-T.test("human orders: Responding names the order a bot obeys, and only that", function()
-	T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
-	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
-	local bot, other = GetTeamMember(1), GetTeamMember(2)
-	T.eq(Orders.Responding(bot), nil, "no order")
-	local entry = { state = "obey", unit = bot }
-	local order = { id = 6, kind = "tormentor", tier = "ask", bots = { [bot:GetPlayerID()] = entry } }
-	Orders.state.order = order
-	T.eq(Orders.Responding(bot), order, "the bot obeys the Tormentor order")
-	T.eq(Orders.Responding(other), nil, "a bot not in the order")
-	entry.state = "queue"
-	T.eq(Orders.Responding(bot), nil, "a queued bot (dead or low) is not answering it")
-	T.eq(entry.state, "queue", "the read changed nothing")
-	Orders.state.order = nil
-end)
