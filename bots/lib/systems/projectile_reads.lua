@@ -32,7 +32,8 @@
 --     returned again (the leak avoided); creep...: the part of each for a creep.
 --   [SHy-PROJ] t= <hero> sites window= sampled= list=<file:line>=<entries>,...
 --     where the returned entries were asked from: every SITE_EVERY-th engine answer with a projectile is looked up.
--- Install prints once: [SHy-PROJ] t= installed=yes|no team= (why= when no).
+-- Install prints nothing: a line printed while the scripts load does not reach the console (game 343: neither this
+-- module's install line nor unit_read_guard's was in the log). The first counts line shows the wrapper runs.
 local ProjectileReads = {}
 
 ProjectileReads.METHOD = "GetIncomingTrackingProjectiles"
@@ -283,18 +284,6 @@ function ProjectileReads.Install(class, opts)
 	if why == nil then
 		engineRead = method
 		class[ProjectileReads.METHOD] = ProjectileReads.Read
-	end
-	if logOn then
-		local okTime, now = pcall(DotaTime)
-		print(
-			string.format(
-				"[SHy-PROJ] t=%.0f installed=%s team=%d%s",
-				okTime and now or 0,
-				(why == nil or why == "already") and "yes" or "no",
-				OurTeam(),
-				why ~= nil and (" why=" .. why) or ""
-			)
-		)
 	end
 	return why == nil or why == "already"
 end

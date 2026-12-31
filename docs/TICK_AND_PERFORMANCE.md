@@ -391,8 +391,13 @@ stays flat. Each `GetDesire()` is called about 8,500 times a window all game.
   frame goes to the engine and the later asks of that frame get the same list. `[SHy-PROJ] counts` prints per team
   every five minutes what was asked, what the engine returned (`returned=`) and what a kept answer saved
   (`saved=`); `[SHy-PROJ] sites` names the call sites. A projectile in flight is still returned once on every
-  frame somebody asks about its target, so the size of the cut is whatever the first game's `saved=` against
-  `returned=` says. Not measured yet.
+  frame somebody asks about its target. Measured in lobby game 343 (2026-12-31, 76 minutes): a kept answer saved
+  9,242 of 24,915 entries for Radiant and 10,422 of 25,699 for Dire (37% and 41%), with no mismatch in 1,610 and
+  3,109 self-checks. The collector's long step in minutes 60 to 70 was 7.1 and 7.8 ms, against 8.8 and 10.3 ms in
+  game 335 (one game each, other lineups). What is still returned comes from two places: the creep-attack damage
+  read of the last hit (`Fu.GetCreepAttackProjectileWillRealDamage`, 46% of the sampled entries, 69% in the first
+  25 minutes) and the outpost mode's Chain Frost check, which asks about every allied hero near the bot on each
+  desire call (31%, 45% after minute 25; that game had no Lich).
 
 ### Looked at and not done
 
