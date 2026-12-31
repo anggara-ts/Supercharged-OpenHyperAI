@@ -1,8 +1,9 @@
 -- Human objective probe (#111, maintainer 2026-12-12: "sure", to watching what a human does when capturing an
 -- outpost). Since 7.42 no bot hero has ability_capture (docs/BOT_API_RUNTIME.md, "No map abilities on heroes"), and
--- ability_lamp_use shows up on a bot only during Valve's own watcher visit, ~200 from the watcher (game 118). Does a
--- HUMAN hero carry ability_capture / ability_lamp_use (always, only near the objective, only during the channel), and
--- what does its channel look like from the bot API? Log only, no decision reads it.
+-- a bot has ability_lamp_use only from its first Valve watcher visit on (games 306-314). Does a HUMAN hero carry
+-- ability_capture / ability_lamp_use (always, only near the objective, only during the channel), and what does its
+-- channel look like from the bot API? Games 215 and 314: a human reads nil until its first capture / lamp cast and
+-- hidden after it. Log only, no decision reads it.
 --
 -- Who is human: the player IDs of GetTeamPlayers(GetTeam()) whose IsPlayerBot reads false (role.lua's read, which the
 -- human's chat commands rely on), each matched to its hero by GetPlayerID (a team slot, else the allied hero list;
@@ -12,7 +13,7 @@
 -- NEAR of an outpost (unit list, name like outpost_native.lua's) or a watcher (a lantern unit, else
 -- watcher_rules.lua SPOTS) opens a window; it closes past EXIT, on death, or when another objective is nearer:
 --   [SHy-HUMAN] t= <human> objective kind=outpost|watcher at= edge=enter|change dist= active= channel= casting=
---               capture= lamp= by=<probing bot> botCapture= botDist= owner=
+--               capture= lamp= by=<probing bot> botCapture= botLamp= botDist= owner=
 --               on entry and whenever active / channel / casting / capture / lamp change (at most once per LOG_GAP
 --               per human; a held change prints at the next check). capture / lamp: nil | ok | hidden | ? (read
 --               failed); owner: the outpost's team (- for a watcher spot).
@@ -559,7 +560,7 @@ local function Sample(state, bot, human, now)
 	local botLoc = Try(bot, "GetLocation")
 	Print(
 		"[SHy-HUMAN] t=%.0f %s objective kind=%s at=%s edge=%s dist=%d active=%s channel=%s casting=%s capture=%s "
-			.. "lamp=%s by=%s botCapture=%s botDist=%s owner=%s",
+			.. "lamp=%s by=%s botCapture=%s botLamp=%s botDist=%s owner=%s",
 		now,
 		window.hero,
 		objective.kind,
@@ -573,6 +574,7 @@ local function Sample(state, bot, human, now)
 		lamp,
 		NameOf(bot),
 		AbilityState(bot, "ability_capture"),
+		AbilityState(bot, "ability_lamp_use"),
 		botLoc ~= nil and tostring(math.floor(Dist(botLoc.x, botLoc.y, objective.x, objective.y))) or "?",
 		OwnerText(objective)
 	)

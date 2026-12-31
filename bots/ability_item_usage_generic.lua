@@ -8134,12 +8134,15 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			)
 		end
+		-- Not while our base needs the bot (#294, game 245 t=2004: [SHy-TP] fountain-tp skip why=base-assigned|heroes-at-rim).
 		-- The fountain TPs back to a lane (tower, front, safe front) are farm TPs too (#684, game 343 t=4160: Invoker
 		-- obeyed a Tormentor order at the fountain, dist=14051, and in the same second `tpscroll why=fountain TP out`
-		-- took him to the top lane; the order then walked, dist=16114, scroll on cooldown).
+		-- took him to the top lane; the order then walked, dist=16114, scroll on cooldown). Asked last, so it logs only a
+		-- TP it stops.
 		if
 			fountainTpLocation ~= nil
 			and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500
+			and not require(GetScriptDirectory() .. "/lib/systems/defend").FountainTpHold(bot, fountainTpLocation)
 			and not Usage.FarmTpOrderSkip(bot, "fountain-out")
 		then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
