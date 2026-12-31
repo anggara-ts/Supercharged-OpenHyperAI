@@ -8,9 +8,10 @@ local DodgeRules = {}
 -- goes out. An estimate, not game data; the [SHy-DODGE] result lines (hit=) show whether it is enough.
 DodgeRules.LATENCY = 0.1
 -- The item think does not run every tick: ShouldThrottleHeavyThink (ability_item_usage_generic.lua) skips up to
--- 3 ticks * Customize ThinkLess while the bot is locked on a safe target, and an earlier item in the same think can
--- take the frame. A dodge fires when the projectile lands within this much time after the reaction time, so one
--- skipped think does not turn "too early" into "too late".
+-- 3 ticks * Customize ThinkLess while the bot is locked on a safe target or in a calm frame (no danger, no enemy hero
+-- within 1600: #543), and an earlier item in the same think can take the frame. A dodge fires when the projectile
+-- lands within this much time after the reaction time, so one skipped think does not turn "too early" into "too
+-- late".
 DodgeRules.SLACK = 0.35
 -- A tracking projectile seen for the first time has no measured speed; the spell's speed value is used when it
 -- has one, this otherwise (the tti= in the log then carries src=default).

@@ -54,7 +54,6 @@ function getDefendState(bot)
 		bot._defend = {
 			defendLoc = GetLaneFrontLocation(ourTeam, Lane.Mid, 0),
 			weAreStronger = false,
-			nInRangeAlly = {},
 			distanceToLane = { [Lane.Top] = 0, [Lane.Mid] = 0, [Lane.Bot] = 0 },
 		}
 	end
@@ -2098,7 +2097,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		end
 	end
 	defendState.distanceToLane[lane] = GetUnitToLocationDistance(bot, defendState.defendLoc)
-	defendState.nInRangeAlly = Fu.GetNearbyHeroes(bot, 1600, false, BotMode.None)
+	-- Read by nothing, but kept: Fu.WeAreStronger keeps one answer per bot for 0.5 s whatever the radius, so this call
+	-- decides what other callers read. Its own PR fixes that first (maintainer, 2026-12-25; #13).
 	defendState.weAreStronger = Fu.WeAreStronger(bot, 2500)
 	local position = Fu.GetPosition(bot)
 	local isAssignedLane = bot:GetAssignedLane() == lane

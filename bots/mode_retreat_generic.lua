@@ -752,6 +752,27 @@ local function HardRetreatDesire(lastStand)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
 		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, #lastSeen, hpRatio, hit, stronger)
+	-- #317 diagnostic: a laning bot alone against 3+ enemy heroes (in sight or seen lately) before it is hit
+	-- (RetreatRules.LaneLoneThree). [SHy-RETREAT] t= <hero> lane-lone-three visible= seen= hp= outnumbered=, every 5 s per
+	-- bot; the counts are the ones above, no new scan.
+	if
+		RetreatRules.LaneLoneThree(activeMode == BOT_MODE_LANING, now, alliesNearby, pressure, hit)
+		and now >= (bot._laneLoneThreeLogAt or -999)
+	then
+		bot._laneLoneThreeLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s lane-lone-three visible=%d seen=%d hp=%.2f outnumbered=%s",
+				now,
+				HeroName(),
+				enemiesNearby,
+				#lastSeen,
+				hpRatio,
+				tostring(outnumbered)
+			)
+		)
+	end
 	-- 2026-12-24 decision (#330 question 2): the rupture finish (FinishKillExempt) turned off an outnumbered leave or its
 	-- hold. [SHy-RETREAT] t= <hero> finish-keep why=rupture src=hard-retreat off=leave|hold hits= target= targetHp=
 	-- dist= hitTime= hitting= incoming= allies= visible= pressure= hp=, every 3 s per bot.
