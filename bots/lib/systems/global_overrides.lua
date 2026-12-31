@@ -10,8 +10,10 @@ local OHA_MUTED = {
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #532: the stand-still move line (313 [SHy-HOLDSTILL] lines in game 243; every PR item passed by game 243). The end
-	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it.
-	"^%[SHy%-HOLDSTILL%].-act=move",
+	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it. reason=grave (#375, the walk
+	-- under Shallow Grave) prints until its own item passes: the move reasons are ending, tower, zone, danger, fight
+	-- and grave (hold_still_rules.lua Rules.Decide), so [^g] keeps only grave.
+	"^%[SHy%-HOLDSTILL%].-act=move reason=[^g]",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
@@ -1814,6 +1816,10 @@ require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalH
 if DebugLogOn() then
 	pcall(function()
 		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
+	end)
+	-- #543: the tick's wall time, our script time and the team's state per game second ([SHy-PERFSEC]).
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/perf_second").Install()
 	end)
 end
 -- #348: a cooldown read on a spell or item that is not our team's is answered here (0, what the engine gave) instead of

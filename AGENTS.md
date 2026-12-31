@@ -160,6 +160,9 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   - **An experiment does not stay.** Its `PerfAb.Define`, its switch tests and the code path that lost come out
     before the PR merges; a build that still has them is not merged, and `tools/export-bots.js` refuses to make a
     Workshop copy of it.
+- **The order of a tick and where its time goes** are in `docs/TICK_AND_PERFORMANCE.md`: the order the engine calls our
+  functions in (`ItemUsageThink` before the active mode's `Think`), what each gives back, and the performance
+  findings of #543. Read it before moving a rule between a think function and a `GetDesire`.
 - Bot chat stays short (maintainer, 2026-11-23): a line that narrates a decision ("Going for X", "Pushing top",
   "Defend mid", lotus / shrine) goes through `ChatRules.SayDecision` (`bots/lib/systems/chat_rules.lua`), which says
   it only while the team's `!chatty` chat mode is on. There is no `!debug` command (maintainer, 2026-11-24: "we
