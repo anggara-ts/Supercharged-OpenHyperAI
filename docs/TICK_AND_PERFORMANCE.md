@@ -383,9 +383,16 @@ stays flat. Each `GetDesire()` is called about 8,500 times a window all game.
     53 with the calm rule. No loss of dodges that can be told; a small one cannot be ruled out.
 - **The heavy part before the horn** (PR #672, merged 2026-12-30): after the game clock steps back to -90 the heavy
   part was skipped for 90 s. Seen in headless games only, where heroes think during the pick.
-- **The probe** (PR #626, open): `[SHy-PERFSEC]` per game second and team, `[SHy-PERFALL]` with every timed entry
+- **The probe** (PR #626, merged 2026-12-31): `[SHy-PERFSEC]` per game second and team, `[SHy-PERFALL]` with every timed entry
   point per five minutes, `tools/perf-seconds.js` and `tools/perf-split.js` (`--windows` for ms a tick, total ms,
   calls and us a call per five game minutes).
+- **One projectile read per unit per frame** (`bots/lib/systems/projectile_reads.lua`, #543): the engine keeps
+  about 320 bytes for every projectile `GetIncomingTrackingProjectiles()` returns, so the first ask for a unit in a
+  frame goes to the engine and the later asks of that frame get the same list. `[SHy-PROJ] counts` prints per team
+  every five minutes what was asked, what the engine returned (`returned=`) and what a kept answer saved
+  (`saved=`); `[SHy-PROJ] sites` names the call sites. A projectile in flight is still returned once on every
+  frame somebody asks about its target, so the size of the cut is whatever the first game's `saved=` against
+  `returned=` says. Not measured yet.
 
 ### Looked at and not done
 
@@ -423,7 +430,9 @@ A slow game is not always the scripts. Check these first:
 - A lobby game with Valve's default bots under the present video settings, console log kept.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
-- The `GetIncomingTrackingProjectiles()` leak: count the returns by call site and the repeats for one unit on one
-  frame, then cut the projectiles returned (proposed, not decided). Also what the memory from before the horn is.
+- The `GetIncomingTrackingProjectiles()` leak: read `saved=` against `returned=` and the call sites of `[SHy-PROJ]`
+  in the first games with the per-frame read. If most of the returns are left, the lever is asking less often, which
+  changes last-hit and dodge timing and is a decision for the maintainer. Also what the memory from before the horn
+  is.
 - The client-side part of a tick frame (about 9 ms late in game 335) has no name yet: a CPU trace of a rendered
   lobby game, early and late.

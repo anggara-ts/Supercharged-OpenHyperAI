@@ -1,0 +1,302 @@
+-- #543: GetIncomingTrackingProjectiles leaks Lua memory in the engine (ValveSoftware/Dota2-Gameplay#38539, reproduced
+-- on game version 7052 in four headless games of 2026-12-31): every projectile entry the call returns stays in the
+-- team's Lua state, about 320 bytes, and no collection frees it. A call that returns nothing does not leak. With the
+-- real call a team's highest heap reading rose from 43 to 60 MB in 50 minutes and the collector's long step from 5.5
+-- to 11 ms; with an empty answer both stayed flat (docs/TICK_AND_PERFORMANCE.md, "The Lua collector").
+--
+-- Nothing frees that memory, so the only help is to have fewer projectiles returned. Install() wraps the method of
+-- the unit class (CDOTA_Bot_Script): the first ask for a unit in a game frame (one GameTime() value) goes to the
+-- engine, and every later ask for that unit in the same frame gets the same list back. The last-hit timing, the deny
+-- timing and the HP timeline all ask about the same creep on the same frame, and lane partners ask about the same
+-- creeps; each team's bots run in one Lua state, so the team shares the answers. Nothing in the game moves between two
+-- think calls of one frame, so the kept list is the one a new call would give: no decision changes. Nothing here
+-- outlives the frame.
+--
+-- The answer is passed on exactly as the engine gave it: nil stays nil (bots/lib/systems/dispel.lua tests for it), and
+-- an engine error is raised to the caller and not kept. No caller changes the list or its entries (checked
+-- 2026-12-31: every call site only reads it); a caller that did would change it for the frame's later readers.
+--
+-- A projectile in flight is still returned once on every frame somebody asks about its target. This file does not
+-- cut that; the count line says how much is left.
+--
+-- Self-check: every CHECK_EVERY-th kept answer is asked from the engine again and the number of projectiles compared.
+-- When MIN_MISMATCHES or more differ and they are 1 in MISMATCH_SHARE of a window's checks, the engine does not hold
+-- still within a frame: the reuse turns itself off for the rest of the game (on=false) and every call goes to the
+-- engine, as before.
+--
+-- While the [SHy-*] lines print (opts.log), each team prints every REPORT_WINDOW game seconds:
+--   [SHy-PROJ] t= <hero> counts window= team= calls= engine= kept= returned= creepReturned= saved= creepSaved=
+--              checked= mismatch= on=
+--     calls: asks from our scripts; engine: of them, sent to the engine; kept: answered from the frame's list;
+--     returned: projectile entries the engine returned (each one leaks); saved: entries a kept answer did not have
+--     returned again (the leak avoided); creep...: the part of each for a creep.
+--   [SHy-PROJ] t= <hero> sites window= sampled= list=<file:line>=<entries>,...
+--     where the returned entries were asked from: every SITE_EVERY-th engine answer with a projectile is looked up.
+-- Install prints once: [SHy-PROJ] t= installed=yes|no team= (why= when no).
+local ProjectileReads = {}
+
+ProjectileReads.METHOD = "GetIncomingTrackingProjectiles"
+ProjectileReads.CHECK_EVERY = 64
+ProjectileReads.MIN_MISMATCHES = 3
+ProjectileReads.MISMATCH_SHARE = 50
+ProjectileReads.REPORT_WINDOW = 300
+ProjectileReads.SITE_EVERY = 16
+ProjectileReads.SITES_LISTED = 8
+
+-- Stands for "the engine answered nil" in the frame's table (a nil value would read as "not asked yet").
+local NIL_ANSWER = {}
+
+local engineRead = nil -- the engine's method, set by Install
+local logOn = false
+local reuse = true -- false once the self-check turned the reuse off
+local frameAt = nil -- GameTime() of the frame the kept answers belong to
+local kept = {} -- unit handle -> the engine's list of this frame, or NIL_ANSWER
+local hitsSinceCheck = 0
+local windowStart = nil
+local sitesSinceSample = 0
+
+local function NewStats()
+	return {
+		calls = 0,
+		engine = 0,
+		kept = 0,
+		returned = 0,
+		creepReturned = 0,
+		saved = 0,
+		creepSaved = 0,
+		checked = 0,
+		mismatch = 0,
+		sampled = 0,
+		sites = {},
+	}
+end
+local stats = NewStats()
+
+local function HeroName()
+	local name = "-"
+	pcall(function()
+		name = string.gsub(GetBot():GetUnitName(), "npc_dota_hero_", "")
+	end)
+	return name
+end
+
+local function OurTeam()
+	local ok, team = pcall(GetTeam)
+	return ok and team or -1
+end
+
+local function IsCreepUnit(unit)
+	local ok, isCreep = pcall(unit.IsCreep, unit)
+	return ok and isCreep == true
+end
+
+-- The first calling line outside this file, as path:line below bots/. The game's bot VM has no debug library, so the
+-- line comes from the position error() adds to its message (as bots/lib/systems/unit_read_guard.lua does).
+function ProjectileReads.CallSite()
+	for level = 2, 12 do
+		local _, where = pcall(error, "", level)
+		if type(where) == "string" and where ~= "" and string.find(where, "projectile_reads", 1, true) == nil then
+			where = string.gsub(where, ":%s*$", "")
+			where = string.gsub(where, "^.*[/\\]bots[/\\]", "")
+			where = string.gsub(where, "^bots[/\\]", "")
+			return where
+		end
+	end
+	return "?"
+end
+
+-- The counts line. Pure: tests read it.
+function ProjectileReads.FormatCounts(now, heroName, span, team, counts, on)
+	return string.format(
+		"[SHy-PROJ] t=%.0f %s counts window=%.0fs team=%d calls=%d engine=%d kept=%d returned=%d creepReturned=%d"
+			.. " saved=%d creepSaved=%d checked=%d mismatch=%d on=%s",
+		now,
+		heroName,
+		span,
+		team,
+		counts.calls,
+		counts.engine,
+		counts.kept,
+		counts.returned,
+		counts.creepReturned,
+		counts.saved,
+		counts.creepSaved,
+		counts.checked,
+		counts.mismatch,
+		tostring(on)
+	)
+end
+
+-- The call-site line: the sites with the most returned entries first. Pure: tests read it.
+function ProjectileReads.FormatSites(now, heroName, span, sampled, sites, listed)
+	local names = {}
+	for site in pairs(sites) do
+		names[#names + 1] = site
+	end
+	table.sort(names, function(a, b)
+		if sites[a] ~= sites[b] then
+			return sites[a] > sites[b]
+		end
+		return a < b
+	end)
+	local parts = {}
+	for index = 1, math.min(#names, listed) do
+		parts[#parts + 1] = names[index] .. "=" .. sites[names[index]]
+	end
+	return string.format(
+		"[SHy-PROJ] t=%.0f %s sites window=%.0fs sampled=%d list=%s",
+		now,
+		heroName,
+		span,
+		sampled,
+		#parts > 0 and table.concat(parts, ",") or "-"
+	)
+end
+
+local function MaybeReport(now)
+	if windowStart == nil or now < windowStart then
+		windowStart = now
+		return
+	end
+	local span = now - windowStart
+	if span < ProjectileReads.REPORT_WINDOW then
+		return
+	end
+	if logOn and stats.calls > 0 then
+		local heroName = HeroName()
+		print(ProjectileReads.FormatCounts(DotaTime(), heroName, span, OurTeam(), stats, reuse))
+		if stats.sampled > 0 then
+			print(
+				ProjectileReads.FormatSites(
+					DotaTime(),
+					heroName,
+					span,
+					stats.sampled,
+					stats.sites,
+					ProjectileReads.SITES_LISTED
+				)
+			)
+		end
+	end
+	-- Off for the rest of the game when the checked answers of this window say the engine moves within a frame.
+	if
+		reuse
+		and stats.mismatch >= ProjectileReads.MIN_MISMATCHES
+		and stats.mismatch * ProjectileReads.MISMATCH_SHARE >= stats.checked
+	then
+		reuse = false
+	end
+	stats = NewStats()
+	windowStart = now
+end
+
+-- An engine answer: count it, and now and then note where it was asked from.
+local function CountEngineAnswer(unit, list)
+	stats.engine = stats.engine + 1
+	local count = type(list) == "table" and #list or 0
+	if count == 0 then
+		return count
+	end
+	stats.returned = stats.returned + count
+	if IsCreepUnit(unit) then
+		stats.creepReturned = stats.creepReturned + count
+	end
+	if logOn then
+		sitesSinceSample = sitesSinceSample + 1
+		if sitesSinceSample >= ProjectileReads.SITE_EVERY then
+			sitesSinceSample = 0
+			local site = ProjectileReads.CallSite()
+			stats.sampled = stats.sampled + 1
+			stats.sites[site] = (stats.sites[site] or 0) + count
+		end
+	end
+	return count
+end
+
+-- The method put on the class: unit:GetIncomingTrackingProjectiles().
+function ProjectileReads.Read(unit)
+	local now = GameTime()
+	if now ~= frameAt then
+		frameAt = now
+		for handle in pairs(kept) do
+			kept[handle] = nil
+		end
+		MaybeReport(now)
+	end
+	stats.calls = stats.calls + 1
+	local answer = reuse and kept[unit] or nil
+	if answer ~= nil then
+		local list = answer ~= NIL_ANSWER and answer or nil
+		local count = list ~= nil and #list or 0
+		hitsSinceCheck = hitsSinceCheck + 1
+		if hitsSinceCheck >= ProjectileReads.CHECK_EVERY then
+			-- Self-check: ask again, compare the number of projectiles, and go on with the new answer.
+			hitsSinceCheck = 0
+			local fresh = engineRead(unit)
+			stats.checked = stats.checked + 1
+			if CountEngineAnswer(unit, fresh) ~= count then
+				stats.mismatch = stats.mismatch + 1
+			end
+			kept[unit] = fresh == nil and NIL_ANSWER or fresh
+			return fresh
+		end
+		stats.kept = stats.kept + 1
+		if count > 0 then
+			stats.saved = stats.saved + count
+			if IsCreepUnit(unit) then
+				stats.creepSaved = stats.creepSaved + count
+			end
+		end
+		return list
+	end
+	local list = engineRead(unit)
+	CountEngineAnswer(unit, list)
+	if reuse then
+		kept[unit] = list == nil and NIL_ANSWER or list
+	end
+	return list
+end
+
+-- Off: every call goes to the engine, as before this file (the counts go on).
+function ProjectileReads.SetEnabled(on)
+	reuse = on and true or false
+end
+function ProjectileReads.IsEnabled()
+	return reuse
+end
+
+-- This window's counts so far. Tests read them.
+function ProjectileReads.Stats()
+	return stats
+end
+
+-- Wraps class.GetIncomingTrackingProjectiles. opts.log: print the [SHy-PROJ] lines. Returns true when installed.
+function ProjectileReads.Install(class, opts)
+	logOn = opts ~= nil and opts.log == true
+	local method = type(class) == "table" and class[ProjectileReads.METHOD] or nil
+	local why = nil
+	if type(method) ~= "function" then
+		why = "no-method"
+	elseif method == ProjectileReads.Read then
+		why = "already"
+	end
+	if why == nil then
+		engineRead = method
+		class[ProjectileReads.METHOD] = ProjectileReads.Read
+	end
+	if logOn then
+		local okTime, now = pcall(DotaTime)
+		print(
+			string.format(
+				"[SHy-PROJ] t=%.0f installed=%s team=%d%s",
+				okTime and now or 0,
+				(why == nil or why == "already") and "yes" or "no",
+				OurTeam(),
+				why ~= nil and (" why=" .. why) or ""
+			)
+		)
+	end
+	return why == nil or why == "already"
+end
+
+return ProjectileReads
