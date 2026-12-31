@@ -8134,7 +8134,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			)
 		end
-		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
+		-- The fountain TPs back to a lane (tower, front, safe front) are farm TPs too (#684, game 343 t=4160: Invoker
+		-- obeyed a Tormentor order at the fountain, dist=14051, and in the same second `tpscroll why=fountain TP out`
+		-- took him to the top lane; the order then walked, dist=16114, scroll on cooldown).
+		if
+			fountainTpLocation ~= nil
+			and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500
+			and not Usage.FarmTpOrderSkip(bot, "fountain-out")
+		then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 			-- #328, game 101 (Lina t=1145, a fountain TP out into 4): heroes last seen up to 10s ago count.
 			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE

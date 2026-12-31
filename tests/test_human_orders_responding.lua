@@ -16,3 +16,12 @@ T.test("human orders: Responding names the order a bot obeys, and only that", fu
 	T.eq(entry.state, "queue", "the read changed nothing")
 	Orders.state.order = nil
 end)
+
+-- #684 (game 343 t=4160): the fountain TP back to a lane spent the scroll of a bot that had just obeyed a Tormentor
+-- order. Every farm TP of the item think asks FarmTpOrderSkip, the fountain one too.
+T.test("human orders: every farm TP asks FarmTpOrderSkip", function()
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	for _, reason in ipairs({ "fountain-out", "fountain-farm", "boots-lane", "lane-farm" }) do
+		T.ok(src:find('Usage.FarmTpOrderSkip(bot, "' .. reason .. '")', 1, true) ~= nil, reason)
+	end
+end)
