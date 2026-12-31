@@ -30,6 +30,8 @@ local function arrayFind(self, callback, thisArg)
 	return nil
 end
 local Defend = {}
+-- Perf.Step (#543): names the steps of the defend desire in [SHy-PERFALL] kind=detail.
+Defend.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local getDefendState, getGameState, getLaneState, getUnitLists, locationKey, locationRadiusKey, countRecentlySeenEnemies, isAliveBuilding, isBaseDefenseActive, isDefendingOtherLane, getWeightedEnemyCount, getMostThreatenedLane, getClosestPosition, noOtherTravelBootsDefender, getHighGroundWaitPoint, pingForDefense, localizationLoaded, Localization, maxDefendDesire, ancientThreatRadius, baseDefenseSeconds, enemyCountCacheSeconds, lastSeenSeconds, ourTeam, threatLaneLock, baseDefenseUntil, travelBootsDefenderTime, enemyCountCache, stateCacheSeconds, gameStateCache, laneStateCache, unitListCache
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -2198,6 +2200,7 @@ function pingForDefense(bot, lane, desire, building, tier, alliesComing, enemyCo
 	end
 end
 function Defend.GetDefendDesireHelper(bot, lane)
+	Defend.Step("defend.start")
 	if bot.DefendLaneDesire == nil then
 		bot.DefendLaneDesire = {}
 	end
@@ -2213,6 +2216,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local ourAncient = gameState.ourAncient
 	local commitLane = bot._defendCommitLane
 	local commitUntil = bot._defendCommitUntil
+	Defend.Step("defend.candidates")
 	local candidates = {}
 	for _, candidateLane in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
 		local laneDesire = GetDefendLaneDesire(candidateLane)
@@ -2241,6 +2245,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		commitDesires[candidate.lane] = candidate.desire
 		commitDists[candidate.lane] = candidate.dist
 	end
+	Defend.Step("defend.assignment")
 	local rawRim = nil
 	local assignmentNow = BaseAssignment()
 	if assignmentNow.active then
@@ -2319,6 +2324,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		bot._defendCommitLane = nextCommit
 		bot._defendCommitUntil = DotaTime() + 5
 	end
+	Defend.Step("defend.early")
 	local defendState = getDefendState(bot)
 	defendState.defendLoc = laneState.laneFronts[lane]
 	local distanceToDefendLoc = GetUnitToLocationDistance(bot, defendState.defendLoc)
@@ -2366,6 +2372,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			end
 		end
 	end
+	Defend.Step("defend.threat")
 	local recentlyDamaged = bot:WasRecentlyDamagedByAnyHero(5) or bot:WasRecentlyDamagedByTower(5)
 	local threatLane = getMostThreatenedLane()
 	local enemiesOnHG = gameState.enemiesOnHG
@@ -2451,6 +2458,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	end
 	-- Group up before taking on a base siege (SiegeGroupUp). 0.7: above the 0.65 attack "follow ally"
 	-- that pulled heroes in from 2000-4000 away, and above farm's usual 0.6.
+	Defend.Step("defend.siege")
 	local siege = Defend.GetBaseSiege()
 	-- The base rim walks to the Ancient (ancient-heroes), not a lane's T3 group-up (#295). A group-up on another
 	-- lane must not zero the assigned base lane either: game 092 t=2626 had mid at 0.00(group-up-other-lane) while
@@ -2561,6 +2569,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	elseif bot._hgOutHold ~= nil and bot._hgOutHold.at ~= nil then
 		HgOutnumberedHoldEnd(bot, lane, lastStand and "last-stand" or "no-hg")
 	end
+	Defend.Step("defend.baseFloor")
 	local baseFloor = { active = false, floor = 0 }
 	-- Lane creeps hit the Ancient or the T4s with no hero nearby. Only the closest bot answers.
 	local ancientCreeps = baseThreat.creeps
@@ -2748,6 +2757,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			end
 		end
 	end
+	Defend.Step("defend.building")
 	defendState.distanceToLane[lane] = GetUnitToLocationDistance(bot, defendState.defendLoc)
 	-- Read by nothing, but kept: Fu.WeAreStronger keeps one answer per bot for 0.5 s whatever the radius, so this call
 	-- decides what other callers read. Its own PR fixes that first (maintainer, 2026-12-25; #13).
@@ -2870,6 +2880,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			return DefNone(bot, "no-threat")
 		end
 	end
+	Defend.Step("defend.counts")
 	local defendLocation = isAliveBuilding(building) and building:GetLocation()
 		or GetLaneFrontLocation(ourTeam, lane, 0)
 	local enemiesNearDefendLoc = Fu.GetLastSeenEnemiesNearLoc(defendLocation, 2500)
@@ -3020,6 +3031,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			return DefNone(bot, "laning-safe")
 		end
 	end
+	Defend.Step("defend.lane")
 	local defendDesire = RemapValClamped(GetDefendLaneDesire(lane), 0, 1, 0, 0.7)
 	local defendingOtherLane = isDefendingOtherLane(bot, lane)
 	if tier <= 1 then
@@ -3245,6 +3257,7 @@ function Defend.GetDefendDesire(bot, lane)
 	then
 		return BotModeDesire.None
 	end
+	Defend.Step("defend.entry")
 	bot._defendWhy = "?"
 	-- Refresh the base-siege latch every think (farm and the TP rules read it), also when the
 	-- helper returns early.
@@ -3259,6 +3272,7 @@ function Defend.GetDefendDesire(bot, lane)
 		return orderDesire
 	end
 	local desire = math.min(Defend.GetDefendDesireHelper(bot, lane), 1)
+	Defend.Step("defend.after")
 	local why = bot._defendWhy or "?"
 	local defendLoc = getDefendState(bot).defendLoc or GetLaneFrontLocation(ourTeam, lane, 0)
 	local alliesNearDefendLoc = Fu.GetAlliesNearLoc(defendLoc, 2000)
@@ -3766,6 +3780,7 @@ do
 	local DefendSplit = nil
 	Defend.GetDefendDesire = function(bot, lane)
 		local desire = getDefendDesire(bot, lane)
+		Defend.Step("defend.wrappers")
 		if bot == nil or not bot:IsAlive() then
 			return desire
 		end

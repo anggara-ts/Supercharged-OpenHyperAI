@@ -261,6 +261,8 @@ end
 local pendingParts, pendingDetail = {}, {}
 local pendingAny = false
 local lapName, lapAt = nil, 0
+-- Perf.Step: the running step of a timed call (a mode's GetDesire) and when it started.
+local stepName, stepAt = nil, 0
 
 local function AddPending(map, name, seconds)
 	map[name] = (map[name] or 0) + seconds
@@ -391,6 +393,11 @@ local function Finish(name, startedAt, kbBefore, ...)
 		AddPending(pendingParts, lapName, endedAt - lapAt)
 		lapName = nil
 	end
+	-- A step still running ends with the call too (every early return of a desire function).
+	if stepName ~= nil then
+		AddPending(pendingDetail, stepName, endedAt - stepAt)
+		stepName = nil
+	end
 	local kbAfter = kbBefore ~= nil and memoryKb() or nil
 	local kbDelta = kbAfter ~= nil and (kbAfter - kbBefore) or nil
 	lastEndKb = kbAfter
@@ -462,6 +469,23 @@ function Perf.DetailSince(name, startedAt)
 	return now
 end
 
+-- Back-to-back steps of one timed call, listed with the named helpers (detail=, [SHy-PERFALL] kind=detail): ends the
+-- running step and starts the step `name` (nil: none). One clock read per boundary, no GetBot(). A step running when
+-- the timed call returns ends there (Finish), so a function with many early returns needs a Perf.Step only where a
+-- step begins (#543: which rule of a mode's GetDesire costs the time). Steps must not overlap each other; a helper
+-- under Perf.WrapDetail that runs inside a step is counted in both. A step started outside a timed call is dropped
+-- when the next timed call starts.
+function Perf.Step(name)
+	if RealTime == nil then
+		return
+	end
+	local now = RealTime()
+	if stepName ~= nil then
+		AddPending(pendingDetail, stepName, now - stepAt)
+	end
+	stepName, stepAt = name, now
+end
+
 -- Time spent inside one named helper, wherever it is called from. Like the parts, apart from the totals.
 function Perf.Detail(name, seconds)
 	local bot = GetBot()
@@ -530,6 +554,8 @@ function Perf.Wrap(name, fn)
 		if kbBefore ~= nil and lastEndKb ~= nil then
 			PerfEngine.Between(kbBefore - lastEndKb)
 		end
+		-- A step started outside a timed call (nothing ended it) is dropped, not added to this call.
+		stepName = nil
 		return Finish(name, RealTime(), kbBefore, fn(...))
 	end
 end
