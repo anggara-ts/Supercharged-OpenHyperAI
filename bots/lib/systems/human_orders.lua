@@ -1907,7 +1907,8 @@ local function StepClearOf(bot, enemy)
 	return Vector(here.x + dx / dl * TP_CLEAR_STEP, here.y + dy / dl * TP_CLEAR_STEP, here.z or 0)
 end
 
--- "ready" / "cooldown" / "none": the bot's TP scroll or Boots of Travel (the items objective_travel.lua uses).
+-- "ready" / "cooldown" / "none": the bot's TP scroll or Boots of Travel (the items objective_travel.lua uses). Passive
+-- boots (7.42) are not a TP item (#684, game 341: they read castable and the order walk never said why=cooldown).
 local function TpState(bot)
 	local held = false
 	for _, slot in ipairs({ 15, 0, 1, 2, 3, 4, 5 }) do
@@ -1916,7 +1917,8 @@ local function TpState(bot)
 		end)
 		if ok and item ~= nil then
 			local name = item:GetName()
-			if name == "item_tpscroll" or name == "item_travel_boots" or name == "item_travel_boots_2" then
+			local tpItem = name == "item_tpscroll" or name == "item_travel_boots" or name == "item_travel_boots_2"
+			if tpItem and not item:IsPassive() then
 				if item:IsFullyCastable() then
 					return "ready"
 				end
