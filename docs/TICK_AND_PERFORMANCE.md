@@ -1,0 +1,341 @@
+# A server tick, the calls into our scripts, and what we know about FPS
+
+Two parts. Part 1 is a reference: the order in which the engine calls our functions on one tick, what each one gives
+back, and what happens after they return. Part 2 is the state of the performance work on issue #543 on 2026-12-31:
+what was measured, what was changed, what was ruled out and what is open.
+
+- The proof for part 1 is section 3 of `docs/frame_tick_report_game244.html` ("How the engine runs the bots every
+  tick"). This file repeats its result and keeps its marks: **inferred** means it follows from other facts and was
+  not seen directly.
+- The numbers of part 2 come from the task items and comments of issue #543. A number here names its game or run, so
+  it can be looked up there.
+- How to measure a change is in `docs/MEASURING_PERFORMANCE.md`, the headless server in `docs/HEADLESS_GAME.md`.
+
+## Part 1: one server tick
+
+### Short version
+
+- **The engine owns the loop.** The game runs 30 ticks a second. On each tick the engine takes the bots one after the
+  other and calls functions with fixed names in our files. It waits for each to return. Nothing runs side by side.
+- **`ItemUsageThink()` runs before the active mode's `Think()`**, not after it. The item think runs on every tick.
+  The mode's `Think()` runs on only 5 to 6 ticks a second, and on those ticks it comes after the item think.
+- **Only `GetDesire()` gives the engine a value**: a number that says how much this mode wants to run. The think
+  functions give back nothing. They act by giving orders (`bot:Action_...`) while they run.
+- **An order is stored in the engine and carried out after our function has returned**: the path, the turn, the
+  attack or cast animation. That work is the engine's and is in none of our script timers.
+
+### The order of one tick, for one bot
+
+| Step | Our function | Runs | While the bot is dead | Gives back |
+|---|---|---|---|---|
+| 1 | `ItemPurchaseThink()` | every tick | yes | nothing; it buys and sells at once |
+| 2 | `AbilityLevelUpThink()` | every tick | yes | nothing; it spends a skill point at once |
+| 3 | `GetDesire()` of every mode, in one go | about 3.2 times a second | yes | a number for each mode |
+| 4 | `OnEnd()` of the old mode, `OnStart()` of the new one | only when the winner changed | - | nothing |
+| 5 | `AbilityUsageThink()` | every tick | no | nothing |
+| 6 | `ItemUsageThink()` | every tick | no | nothing; it gives orders |
+| 7 | `Think()` of the active mode | 5 to 6 times a second | no | nothing; it gives orders |
+| 8 | `CourierUsageThink()` | every tick | yes (**inferred**) | nothing |
+| 9 | `BuybackUsageThink()` | every tick | yes (**inferred**) | nothing |
+| 10 | `MinionThink(unit)`, once for each illusion or summon | only with such a unit | - | nothing; orders for that unit |
+
+Then the next bot, from step 1. After the bots, the engine carries out the orders that stand.
+
+- Steps 5 and 6: in our code `AbilityUsageThink()` only wakes an idle bot. The hero's spells are cast from inside
+  `ItemUsageThink()` (the hero file's `SkillsComplement`), together with last hits, dodges, kiting and the items.
+- Step 7 is Valve's code when we have no `Think()` for the active mode (table below).
+- Files: steps 2, 5, 6, 8 and 9 are in `bots/ability_item_usage_generic.lua`, step 1 in
+  `bots/item_purchase_generic.lua`, steps 3, 4 and 7 in `bots/mode_<name>_generic.lua`, step 10 in
+  `bots/bot_generic.lua`.
+
+**How sure this is.**
+
+- The order of steps 1 to 7 comes from the engine's own warnings. It prints `Script function '...' on bot ... took
+  ...ms` when a call takes over 2 ms, and in a slow tick several calls of one bot are printed in a row. The report
+  counts each pair both ways round over the logs of 252 games, for example item think then mode think 88 against 24,
+  and 4 against 0 for calls of 15 ms or more.
+- Step 1 has a second proof: `ItemPurchaseThink` has exactly one call more than the other thinks in 1,571 of 1,616
+  ten-second windows, which happens only when it is the first call of a tick.
+- Whether step 2 comes before or after step 3 is not settled. The place of step 4 is **inferred**. Steps 8 to 10
+  were each seen in one very slow tick only.
+- Not yet done: a call trace that prints every call with its start and end. One game with such a trace gives the
+  exact order.
+
+### The three clocks
+
+| Clock | What runs on it | Calls a second per bot, game 244 | Game 335 (lobby, 2026-12-30) |
+|---|---|---|---|
+| Every tick | `ItemPurchaseThink`, `AbilityLevelUpThink`, `CourierUsageThink`, `BuybackUsageThink` | 30.0 | 30.0 |
+| Every tick, alive only | `ItemUsageThink`, `AbilityUsageThink` | 30.0 while alive | 26.7 over the game (dead time included) |
+| Desires | `GetDesire()` of every mode | 3.2 (2.9 to 3.5) | 3.2 |
+| Active mode | `Think()` of the one active mode | 5 to 6 (most 6.3) | not read again |
+
+- A change of mode can take up to a third of a second, because the modes are asked only about 3 times a second.
+- The same code costs about nine times more inside a think function than inside a `GetDesire()`.
+- The bots of a team are not all asked for their desires on the same tick (**inferred**: the tick frames in a
+  capture are even, there is no heavy tick three times a second). So an answer kept "for this frame" is almost never
+  reused by a teammate.
+- A dead bot is still asked for its desires and still runs steps 1, 2, 8 and 9. A `GetDesire()` that does not leave
+  early for a dead hero is paid for nothing.
+
+### What each call gives back, and what the engine does with it
+
+**`GetDesire()` returns a number.** The engine compares the numbers of all modes, ours and Valve's, and makes the
+highest one the active mode.
+
+| Name | Value in this project |
+|---|---|
+| `BOT_MODE_DESIRE_NONE` | 0 |
+| `BOT_MODE_DESIRE_VERYLOW` | 0.05 |
+| `BOT_MODE_DESIRE_LOW` | 0.175 |
+| `BOT_MODE_DESIRE_MODERATE` | 0.35 |
+| `BOT_MODE_DESIRE_HIGH` | 0.525 |
+| `BOT_MODE_DESIRE_VERYHIGH` | 0.6 |
+| `BOT_MODE_DESIRE_ABSOLUTE` | 0.7 |
+
+The values are set in `bots/lib/systems/global_overrides.lua`. Numbers above 1 are accepted (retreat returns up to
+1.10). Valve's own modes bid on their own scale: its item mode bids 0.90 for a rune and 1.00 for a Roshan drop.
+
+**The think functions return nothing.** They tell the bot what to do with orders:
+
+- `bot:Action_...` replaces what the bot is doing now (`Action_MoveToLocation`, `Action_AttackUnit`,
+  `Action_UseAbilityOnEntity`).
+- `bot:ActionPush_...` and `bot:ActionQueue_...` add an order in front of, or behind, what the bot is doing.
+- `bot:ActionImmediate_...` happens at once and interrupts nothing: buy an item, level a skill, glyph, chat, send the
+  courier.
+
+**Other calls.** In `hero_selection.lua`: `Think()` during the pick (it picks with `SelectHero`),
+`UpdateLaneAssignments()` returns the lane for each team slot, `GetBotNames()` returns the player names. A callback we
+install ourselves (`InstallChatCallback`, `InstallCastCallback`) runs when the event happens, not on a clock.
+
+### Whose order stands
+
+A plain order (`Action_...`) replaces the one before it. The last step that gives one decides what the bot does on
+that tick.
+
+- **A walk from the item think wins when it is ordered again on every tick.** The mode's order then lasts one tick,
+  about 33 ms (game 206: such a walk held against the push mode's moves).
+- **A single attack or cast from the item think can lose.** It needs several ticks to land, and the next mode
+  `Think()` replaces it (game 064: the attack was gone before the swing landed). Code that needs a few ticks asks our
+  own modes to hold still for that time (`OhaCastGuard`). A mode run by Valve cannot be asked.
+- An item used in step 6 is at risk on the same tick when step 7 follows it (follows from the order, not seen in a
+  log).
+
+### Which modes are Valve's
+
+A function we define replaces Valve's, and a function we leave out stays Valve's. We cannot call Valve's version from
+ours.
+
+| Mode | Who decides when it runs | Who moves the bot (step 7) |
+|---|---|---|
+| laning, farm, push (3 lanes), defend (3 lanes), Roshan, rune, ward, team roam, outpost, assemble, secret shop, lotus pool, wisdom shrine | ours | ours |
+| retreat | ours | **Valve**: our file has `GetDesire()` and no `Think()` |
+| attack | **Valve** for most heroes | **Valve** for most heroes: our file defines nothing except for a short list of heroes Valve's mode handles badly |
+| item, evasive maneuvers, watcher | Valve | Valve (no file, on purpose: `AGENTS.md`) |
+| roam, defend ally | Valve | Valve (no file) |
+
+Valve's `Think()` runs outside every script timer. The only way to steer a Valve mode is from outside: a higher desire
+from one of our modes, or an order from the item think (kiting during Valve's attack mode works that way).
+
+### After our functions return: before the next tick
+
+What is known:
+
+- **The orders that stand are carried out**: path finding, turning, the attack or cast animation. An order takes
+  effect a little later, not inside our call: Puck's Phase Shift was on the hero about 0.07 s (two ticks) after the
+  order (ten headless games, 2026-12-30).
+- **The rest of the game step is the engine's too**: units move, spells and projectiles land, vision is worked out.
+- **On a headless server** the tick then ends. The server waits out the rest of its time slot, or starts the next
+  tick at once when it is late.
+- **In a Local Host lobby the same process is also the client.** It draws the frames between ticks. At 60 FPS every
+  second frame carries a tick (a "tick frame"), and a longer tick frame means fewer frames a second.
+
+What is not known:
+
+- Whether the bots think before or after the rest of the game step inside one tick.
+- What the engine's share consists of, by name. The engine's own profiler switches and an operating-system trace are
+  open items on #543.
+
+Sizes, to place our share (headless server, CPU time per tick, 2026-12-29):
+
+| Game | ms a tick |
+|---|---|
+| Ten idle heroes in the fountain, no script | 2.7 early to 4.7 late |
+| Valve's default bots | 3.4 to 5.2 |
+| Our bots | 9.1 to 11.6, about 5 of it timed script |
+
+### From the engine's call to our code and back
+
+The engine does not call our function directly. When a root file loads, we put wrappers around it under the same
+name, and the engine finds the outermost one:
+
+```
+engine          starts its own clock
+  Perf.Wrap     reads the clock (and the Lua memory)
+    guard       catches an error, prints [SHy-ERROR]
+      our function   rules; Action_... stores an order in the engine
+    guard
+  Perf.Wrap     adds the time to [SHy-PERF], [SHy-PERFSUM]
+engine          prints "Script function ... took" if it was over 2 ms, then the next step
+```
+
+- Each call is made for one bot. Inside it, `GetBot()` gives that bot.
+- The engine loads every root file once per bot, so a local at the top of a mode file belongs to one bot.
+- The five bots of a team share one script state: every module loaded with `require` (all of `bots/lib`) is team
+  memory. The other team has its own copy.
+
+## Part 2: what we know about FPS (issue #543, on 2026-12-31)
+
+### Words and meters
+
+- **Tick frame**: a frame of the client that also carries a server tick. Its CPU time is the meter in a lobby.
+- **Timed script**: the time inside our functions, measured by `Perf.Wrap` around every entry point of part 1.
+- **Engine's share**: the tick less the timed script.
+- **Lobby meter**: a frame capture joined with the per-second probe line `[SHy-PERFSEC]`. It is the only one that
+  shows FPS.
+- **Headless meter**: the wall time of a game second on a headless server that runs flat out. No drawing, so it is
+  the cleaner meter for the tick itself.
+- **The two do not read the same.** For the same bots a lobby tick frame is 6.5 to 8.3 ms longer than a headless tick
+  (3.8 to 5.0 ms with idle bots), and the timed script reads 11 to 23% higher in the lobby for the same code and
+  heroes. Compare lobby with lobby and headless with headless.
+- **One ms of tick frame is worth about 1.7 FPS** (per game second of one lobby game, 1,530 s: FPS = 51.0 - 1.74 x
+  (tick frame - 17.4 ms), r = -0.96). 60 FPS sits at a tick frame of about 12.2 ms.
+
+### The two questions
+
+**1. Why is the FPS lower than with Valve's bots from the first minute? Our bots cost more on every tick.**
+
+- Lobby, same camera corner: a tick frame costs 6.2 to 7.0 ms more CPU with our bots than with Valve's, and 5.0 to
+  5.3 ms of that is timed script (game 245 against a control game with Valve's bots).
+- Headless: 3.4 to 5.2 ms a tick with Valve's bots against 9.1 to 11.6 with ours, so 5.6 to 7.3 ms more, 4.4 to 5.4
+  of it timed script (2026-12-29).
+- So most of the level is the time inside our own functions. This is the part we can cut.
+
+**2. Why does the FPS fall as a game goes on? Not because of our script time, which stays flat.**
+
+- Game 335 (lobby, 60 minutes): the timed script stayed between 4.2 and 4.75 ms a tick in every five-minute window,
+  while the tick frame grew from 15.5 to 21.8 ms. The engine's share grew from 10.9 to 17.2 ms, about 0.10 ms a game
+  minute. Game 314, before the calm rule, had the same slope.
+- A game with Valve's bots grows too: 0.086 ms a minute in the control game, against 0.034 in the matched game with
+  ours (#543, 2026-12-25). Valve's bots stay near 60 FPS for longer because they start with room under the 60 FPS
+  limit.
+- Four suspects for "our scripts make the engine work more over time" were checked on 2026-12-25 and none explains
+  the growth: orders given again on every think, the Lua heap, cast and chat callbacks, and units our bots leave on
+  the map.
+
+### Events that move the tick
+
+| Event | What was measured | Is it our script time? |
+|---|---|---|
+| Team fight | Seconds with four or more heroes hit: +2.20 ms a tick, -3.4 FPS (game 314, lobby) | No: +0.05 ms |
+| Enemy heroes in sight | +0.13 ± 0.03 ms a tick of script per enemy hero the bots see, about 0.5 ms with four in sight (game 314; one game, to be repeated) | Yes, the one event that moves it |
+| Heroes coming out of fog | No hitch in 101 cases (longest frame 41 to 43 ms) | - |
+| Sunrise | Lobby: +1.3 to +2.2 ms a tick, -2.7 to -4.2 FPS (game 314). Headless: no step with ten idle heroes, +0.4 with Valve's bots, +0.9 to +1.6 with ours | No: -0.15 ± 0.17 ms headless |
+| The day / night change itself | Three or four frames of 28 to 45 ms within 0.2 s, at sunset and sunrise alike, with nobody playing | No |
+| An empty map | Nine idle bots held 60.0 FPS for 31 minutes; our bots the same evening 54.5 falling to 46.8 FPS | - |
+| The mode a bot is in | Headless, four games: all modes together about 0.3 ms a tick of the engine's share of 6 ms | Outside it, see below |
+
+**Does the engine work harder depending on the mode we return?** (maintainer's question, 2026-12-30)
+
+- Yes for attack and retreat, the two modes where Valve's `Think()` moves the bot behind our desire: +0.13 to +0.17
+  ms a tick of engine time per bot in attack and +0.06 to +0.07 in retreat, against a bot that is laning.
+- For the modes we move ourselves (push, defend, farm) it is +0.01 to +0.03 per bot. One more bot alive is +0.10.
+- The fit cannot tell Valve's think from the fight itself (attacks, projectiles, spells).
+- `team_roam` is not split out: the probe counts six modes and puts every other mode (team roam, rune, Roshan, ward,
+  outpost, Valve's own) in one bucket, +0.06 to +0.07 per bot.
+- Method: `[SHy-PERFSEC]` of four headless games (8,936 game seconds), blocks of 10 s with the five-minute level
+  taken out of every column, one least-squares fit. A correlation, not an experiment.
+
+### Where the timed script goes
+
+Game 335 (lobby, nine bots, 60 minutes, with the calm rule), ms a tick for all bots together:
+
+| Part | ms a tick | Share |
+|---|---|---|
+| Whole timed script | 4.47 | 100% |
+| `ItemUsageThink` | 1.97 | 44% |
+| `GetDesire()` of all modes | 1.94 | 43% |
+| The five other every-tick thinks and `MinionThink` | 0.36 | 8% |
+| `Think()` of the modes | 0.20 | 4% |
+
+Before the calm rule, on headless games 326 to 332 with ten bots: 5.27 ms a tick, `ItemUsageThink` 2.68, the desires
+2.03, the other thinks 0.34, the mode thinks 0.21.
+
+Inside `ItemUsageThink` (game 335): the 184 item rules 0.35, the hero spells 0.39, and about 1.2 before the throttle
+(watchers 0.28, self-items 0.21, roam hits 0.19, trackers 0.15, logs 0.07, last will 0.07, the rest).
+
+The desires (game 335), each asked 3.2 times a second per bot:
+
+| `GetDesire()` | ms a tick | us a call |
+|---|---|---|
+| `team_roam` | 0.29 | 307 |
+| `retreat` | 0.25 | 265 |
+| `defend_tower` top / mid / bot | 0.17 / 0.10 / 0.09 | 181 / 102 / 96 |
+| `farm` | 0.15 | 160 |
+| `push_tower` top / mid / bot | 0.13 / 0.05 / 0.04 | 135 / 47 / 42 |
+| `rune`, `roshan`, `ward`, `outpost` | 0.11 to 0.12 each | 120 to 130 |
+
+- The top lane is probably not slower than mid and bot. The three files of each mode are the same wrapper around one
+  function, the lanes share cached work, and the engine asks top first. Unmeasured.
+- `team_roam` and `retreat` are rule chains of over 800 lines each with no inner timing. Reading them does not say
+  which rule costs the time.
+- `outpost` cannot be dropped although the mode cannot capture: the file also carries the hero holds, the Chain Frost
+  spread, Tinker's heal and the roaming.
+
+Over a game (game 335, five-minute windows): `ItemUsageThink` goes from 81,000 calls of 223 us to 66,000 to 70,000
+calls of 250 to 280 us. Dead bots do not think and a late-game bot has more to look at; the two cancel and the total
+stays flat. Each `GetDesire()` is called about 8,500 times a window all game.
+
+### What was changed
+
+- **The calm rule** (PR #673, merged 2026-12-30). The heavy part of the item think (item rules, hero spells, dispel,
+  last stand) runs on every third tick while the bot is unhurt and no enemy hero is within 1600, as it already did
+  while the bot attacks a target it has locked. In every other case it runs on every tick. `Customize.ThinkLess`
+  scales the wait.
+  - Measured with one team per rule and the teams swapped (four headless games): timed script 5.51 to 4.91 ms a tick
+    for ten bots, -0.60 ± 0.09 (-10.9%); the heavy part 1.49 to 0.92 (-38%); the rest of the script did not move.
+  - Lobby, the same nine heroes in games 324 and 335: 4.76 to 4.49 ms a tick (-5.8%). About 1 FPS by the fit above.
+  - Reflexes: 131 Sniper Assassinate shots at a bot Puck in ten headless games. Hit 12 of 52 with the old rule, 11 of
+    53 with the calm rule. No loss of dodges that can be told; a small one cannot be ruled out.
+- **The heavy part before the horn** (PR #672, merged 2026-12-30): after the game clock steps back to -90 the heavy
+  part was skipped for 90 s. Seen in headless games only, where heroes think during the pick.
+- **The probe** (PR #626, open): `[SHy-PERFSEC]` per game second and team, `[SHy-PERFALL]` with every timed entry
+  point per five minutes, `tools/perf-seconds.js` and `tools/perf-split.js` (`--windows` for ms a tick, total ms,
+  calls and us a call per five game minutes).
+
+### Looked at and not done
+
+- **`AbilityLevelUpThink` behind its once-a-second gate**: it costs 0.11 ms a tick, but an entry point that does
+  nothing still costs 3 to 5 us a call, so about 0.065 ms a tick (1.4%) can go. At the edge of what the A/B harness
+  can tell. Parked at low priority.
+- **The bookkeeping parts of the item think on every third frame**: dropped. Five of the six parts gate or give
+  orders, and the log-only helpers are 0.17 ms a tick together.
+- **Nearby-hero lists kept for a frame** (#251): measured slower in a game, dropped (`docs/MEASURING_PERFORMANCE.md`).
+- **An A/B switch against repeated move orders**: dropped with the four suspects above.
+- **`ItemUsageThink` by situation** (issue #677, design): one situation per tick and item rules tagged by the need
+  they serve. It reaches the 0.35 ms of item rules at most, so it is a readability change first. Decided 2026-12-30:
+  the situation is worked out at the top of the item think, and work starts after the open PRs that touch the file
+  have merged.
+
+### Before blaming the build
+
+A slow game is not always the scripts. Check these first:
+
+- **The laptop.** The game of 2026-12-30 that was "unplayable" ran at half the usual speed per thread and was fixed
+  by a reboot. The build was the same.
+- **Out of focus.** The client sleeps when its window is not in front: 16 to 20 FPS there is not load.
+- **Video settings.** They changed on 2026-12-25 (GPU 4.0 to 7.4 ms a frame before, 10.2 to 17.0 after). Frame time
+  and FPS compare only inside one group.
+- **Two games of one build** differ by 7 to 12% in script time. Compare the same heroes, or use the A/B harness.
+
+### Open
+
+- Split `team_roam` and Valve's own modes out of the "other" bucket (per-mode counts in headless games), and a
+  fountain game with forced modes and an empty `Think()` (waits for `vscripts/bots`).
+- Inner timing in the expensive desires (`team_roam`, `retreat`, defend, push), so their parts have names. Proposed,
+  not decided.
+- Name the engine's share: the engine's profiler switches on a headless server, an operating-system trace in a
+  lobby game.
+- A lobby game with Valve's default bots under the present video settings, console log kept.
+- Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
+- A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
