@@ -35,11 +35,12 @@ what was measured, what was changed, what was ruled out and what is open.
 | 5 | `AbilityUsageThink()` | every tick | no | nothing |
 | 6 | `ItemUsageThink()` | every tick | no | nothing; it gives orders |
 | 7 | `Think()` of the active mode | 5 to 6 times a second | no | nothing; it gives orders |
-| 8 | `CourierUsageThink()` | every tick | yes (**inferred**) | nothing |
-| 9 | `BuybackUsageThink()` | every tick | yes (**inferred**) | nothing |
+| 8 | `CourierUsageThink()` | every tick | yes | nothing |
+| 9 | `BuybackUsageThink()` | every tick | yes | nothing |
 | 10 | `MinionThink(unit)`, once for each illusion or summon | only with such a unit | - | nothing; orders for that unit |
 
-Then the next bot, from step 1. After the bots, the engine carries out the orders that stand.
+Then the next bot, from step 1. The orders that stand are carried out by the engine at some point after our function
+has returned (see "After our functions return").
 
 - Steps 5 and 6: in our code `AbilityUsageThink()` only wakes an idle bot. The hero's spells are cast from inside
   `ItemUsageThink()` (the hero file's `SkillsComplement`), together with last hits, dodges, kiting and the items.
@@ -56,8 +57,10 @@ Then the next bot, from step 1. After the bots, the engine carries out the order
   and 4 against 0 for calls of 15 ms or more.
 - Step 1 has a second proof: `ItemPurchaseThink` has exactly one call more than the other thinks in 1,571 of 1,616
   ten-second windows, which happens only when it is the first call of a tick.
-- Whether step 2 comes before or after step 3 is not settled. The place of step 4 is **inferred**. Steps 8 to 10
-  were each seen in one very slow tick only.
+- Whether step 2 comes before or after step 3 is not settled. The place of step 4 is **inferred**. The places of
+  steps 8 to 10 were each seen in one very slow tick only.
+- That steps 8 and 9 run while the bot is dead is measured: in game 335 `CourierUsageThink` and `BuybackUsageThink`
+  read 30.0 calls a second over the whole game, `ItemUsageThink` 26.7.
 - Not yet done: a call trace that prints every call with its start and end. One game with such a trace gives the
   exact order.
 
@@ -160,7 +163,7 @@ Sizes, to place our share (headless server, CPU time per tick, 2026-12-29):
 
 | Game | ms a tick |
 |---|---|
-| Ten idle heroes in the fountain, no script | 2.7 early to 4.7 late |
+| Ten idle heroes in the fountain (a stub script that gives no orders) | 2.7 early to 4.7 late |
 | Valve's default bots | 3.4 to 5.2 |
 | Our bots | 9.1 to 11.6, about 5 of it timed script |
 
@@ -237,10 +240,14 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 
 **Does the engine work harder depending on the mode we return?** (maintainer's question, 2026-12-30)
 
-- Yes for attack and retreat, the two modes where Valve's `Think()` moves the bot behind our desire: +0.13 to +0.17
-  ms a tick of engine time per bot in attack and +0.06 to +0.07 in retreat, against a bot that is laning.
+- Retreat is the mode where it holds as asked: we return the desire, and Valve's `Think()` then walks the bot home
+  outside our timer. It costs +0.06 to +0.07 ms a tick of engine time per bot, against a bot that is laning.
+- Attack costs the most, +0.13 to +0.17 per bot, but there Valve decides as well as moves for most heroes (the
+  probe counts defend ally with it, which has no file of ours). It is Valve's on both ends, not work behind our
+  desire.
 - For the modes we move ourselves (push, defend, farm) it is +0.01 to +0.03 per bot. One more bot alive is +0.10.
-- The fit cannot tell Valve's think from the fight itself (attacks, projectiles, spells).
+- The fit cannot tell Valve's think from what the bot does in the mode: the fight itself (attacks, projectiles,
+  spells) in attack, the walk home in retreat.
 - `team_roam` is not split out: the probe counts six modes and puts every other mode (team roam, rune, Roshan, ward,
   outpost, Valve's own) in one bucket, +0.06 to +0.07 per bot.
 - Method: `[SHy-PERFSEC]` of four headless games (8,936 game seconds), blocks of 10 s with the five-minute level
@@ -294,7 +301,10 @@ stays flat. Each `GetDesire()` is called about 8,500 times a window all game.
   scales the wait.
   - Measured with one team per rule and the teams swapped (four headless games): timed script 5.51 to 4.91 ms a tick
     for ten bots, -0.60 ± 0.09 (-10.9%); the heavy part 1.49 to 0.92 (-38%); the rest of the script did not move.
-  - Lobby, the same nine heroes in games 324 and 335: 4.76 to 4.49 ms a tick (-5.8%). About 1 FPS by the fit above.
+  - Lobby, the same nine heroes in games 324 and 335: 4.76 to 4.49 ms a tick (-5.8%).
+  - FPS: a forecast, not a measured gain. By the fit above the headless -0.60 ms is about 1 FPS and the lobby -0.27
+    ms about 0.5 FPS. The captures read 44.7 FPS in game 335 against 44.8 in game 314 over 50 minutes: no gain that
+    can be told.
   - Reflexes: 131 Sniper Assassinate shots at a bot Puck in ten headless games. Hit 12 of 52 with the old rule, 11 of
     53 with the calm rule. No loss of dodges that can be told; a small one cannot be ruled out.
 - **The heavy part before the horn** (PR #672, merged 2026-12-30): after the game clock steps back to -90 the heavy
