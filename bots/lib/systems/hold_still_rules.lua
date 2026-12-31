@@ -439,4 +439,55 @@ function Rules.AffordsWithReserve(mana, cost, reserve)
 	return mana >= cost
 end
 
+-- A Blink under Rupture or in a minefield (#510, live game a1bff8d at 45:14). Rupture damages the whole Blink distance:
+-- Puck's jump-probe read dist=1199 lost=661 (= 1199 x 0.55, level 3) within 0.5 s, with no enemy near, and she died. A
+-- TP under Rupture cost nothing (Keeper of the Light, dist=5654 lost=-78 and dist=9831 lost=-113), so teleports stay
+-- allowed (Rules.TELEPORTS). The minefield's cost for a Blink is not measured (unverified): the walk's rate is used.
+-- Rupture's share by its level: GameValues.AbilityValue.bloodseeker_rupture.movement_damage_pct (45 / 50 / 55); the
+-- highest when the caster's level is not seen (a fogged Bloodseeker, a Rubick).
+Rules.RUPTURE_SHARE_MAX = 0.55
+
+-- pct: movement_damage_pct of the caster's Rupture level (nil or 0: not known). Returns the share of the distance.
+function Rules.RuptureShare(pct)
+	if type(pct) == "number" and pct > 0 then
+		return pct / 100
+	end
+	return Rules.RUPTURE_SHARE_MAX
+end
+
+-- What a Blink of `dist` units costs under why: share (Rules.RuptureShare) for Rupture; the minefield's walk rate after
+-- magic resistance.
+function Rules.JumpCost(why, dist, share, magicResist)
+	dist = math.max(0, dist or 0)
+	if why == "rupture" then
+		return dist * (share or Rules.RUPTURE_SHARE_MAX)
+	end
+	return Rules.MoveCostDist(why, dist, magicResist)
+end
+
+-- Does the Blink stay in the bag? j: { cost (Rules.JumpCost), health, act (the hold's act: "stand" | "move" | nil),
+-- standCost (the threat the hold weighed for standing), walkCost (the walk it weighed for a move; nil: none) }.
+-- Returns nil (it goes), "hp" (it leaves the bot under WALK_MARGIN of its HP, as a walk would not be allowed) or
+-- "stand" / "walk" (it costs more than what the hold chose: standing's threat, or the walk it weighed for the move).
+-- The stand rule itself (Rules.Decide) is unchanged: this only compares the Blink with the option it already picked.
+function Rules.JumpSkip(j)
+	local cost = j.cost or 0
+	if cost <= 0 then
+		return nil
+	end
+	if not Rules.WalkSafe(cost, j.health) then
+		return "hp"
+	end
+	if j.act == "move" and type(j.walkCost) == "number" then
+		if cost > j.walkCost then
+			return "walk"
+		end
+		return nil
+	end
+	if cost > (j.standCost or 0) then
+		return "stand"
+	end
+	return nil
+end
+
 return Rules

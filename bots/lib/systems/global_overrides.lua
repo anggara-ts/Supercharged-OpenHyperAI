@@ -10,8 +10,10 @@ local OHA_MUTED = {
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #532: the stand-still move line (313 [SHy-HOLDSTILL] lines in game 243; every PR item passed by game 243). The end
-	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it.
-	"^%[SHy%-HOLDSTILL%].-act=move",
+	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it. #510 (live game a1bff8d,
+	-- 45:13): only the end-of-debuff move is muted now (138 of 338 move lines in games 230-249); a tower / zone /
+	-- danger / fight move says why a stand let go (Puck's Blink under Rupture came after an unlogged move).
+	"^%[SHy%-HOLDSTILL%].-act=move reason=ending",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",

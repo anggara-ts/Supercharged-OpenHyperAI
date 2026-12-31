@@ -3109,6 +3109,9 @@ end
 -- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's
 -- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).
 GameValues.AbilityValue = {
+	bloodseeker_rupture = {
+		movement_damage_pct = { 45, 50, 55 },
+	},
 	miniboss_unyielding_shield = {
 		absorb_bonus_per_interval = 50,
 		damage_absorb = 4000,

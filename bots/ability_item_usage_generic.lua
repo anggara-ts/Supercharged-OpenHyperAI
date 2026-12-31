@@ -3662,6 +3662,35 @@ function Usage.LogBlinkSkip(skip, escapeWhy, secs, s)
 		)
 	)
 end
+-- #510: a Blink to `point` under Rupture or in a minefield that costs more than the hold's own choice, or leaves the bot
+-- under its walk margin (bots/lib/systems/hold_still.lua X.JumpCheck), stays in the bag: true. One field read while the
+-- bot has no such debuff. forWhat: the escape reason, "travel" or "other" (the log's for=).
+function Usage.BlinkDebuffSkip(point, forWhat)
+	if bot._holdStill == nil then
+		return false
+	end
+	local okC, jump = pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").JumpCheck, bot, point)
+	if not okC or jump == nil then
+		return false
+	end
+	Usage.LogBlink(
+		"skip",
+		jump.why .. jump.rule .. forWhat,
+		string.format(
+			"blink-escape-skip why=%s for=%s cost=%d hp=%d dist=%d rule=%s alt=%d share=%.2f act=%s",
+			jump.why,
+			forWhat,
+			math.floor(jump.cost),
+			math.floor(jump.hp),
+			math.floor(jump.dist),
+			jump.rule,
+			math.floor(jump.alt),
+			jump.share,
+			jump.act
+		)
+	)
+	return true
+end
 -- A wanted escape Blink that can't go out (dispatcher: item not ready; the consider: rooted). Evaluated at most
 -- twice a second per bot.
 function Usage.BlinkSkipCheck(item, rooted)
@@ -3716,6 +3745,9 @@ function Usage.BlinkEscape(castRange)
 	end)
 	if x == nil then
 		Usage.LogBlinkSkip("not-safe-point", why, 0, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if Usage.BlinkDebuffSkip(Vector(x, y, z), why) then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	Usage.LogBlink(
@@ -3800,7 +3832,7 @@ function Usage.BlinkTravel(castRange)
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local point = Fu.GetLocationTowardDistanceLocation(bot, fountain, dist)
-	if not IsLocationPassable(point) then
+	if not IsLocationPassable(point) or Usage.BlinkDebuffSkip(point, "travel") then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	bot._blinkTravelAt = now
@@ -3820,7 +3852,8 @@ function Usage.BlinkTravel(castRange)
 	)
 	return BOT_ACTION_DESIRE_HIGH, point
 end
-Usage.ConsiderItemDesire["item_blink"] = function(item)
+-- The Blink Dagger's own uses; Usage.ConsiderItemDesire["item_blink"] below wraps it.
+Usage.ConsiderBlinkDagger = function(item)
 	-- detail=blink.* (#52, game 129: Bex 316 ms per 5 min, the dearest item rule): the time of each step, up to the
 	-- step that returns. Timing only.
 	local perfAt = PerfParts.Clock()
@@ -4049,6 +4082,16 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 	end
 	PerfParts.DetailSince("blink.initiate", perfAt)
 	return BOT_ACTION_DESIRE_NONE
+end
+-- #510: every Blink use (the escape and travel blinks check first and log their own reason; the stuck, old retreat,
+-- farm, dodge, initiate and Tormentor blinks are checked here) stays in the bag under Rupture or in a minefield when
+-- the jump costs more than the hold's choice or leaves the bot under its walk margin (Usage.BlinkDebuffSkip).
+Usage.ConsiderItemDesire["item_blink"] = function(item)
+	local desire, location, castType, castReason = Usage.ConsiderBlinkDagger(item)
+	if desire ~= nil and desire > 0 and location ~= nil and Usage.BlinkDebuffSkip(location, "other") then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	return desire, location, castType, castReason
 end
 Usage.ConsiderItemDesire["item_overwhelming_blink"] = function(item)
 	return Usage.ConsiderItemDesire["item_blink"](item)

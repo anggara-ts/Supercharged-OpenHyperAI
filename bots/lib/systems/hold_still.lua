@@ -19,10 +19,16 @@
 --   attack reach (heroes first; the range from both hulls' edges, Rules.AttackInReach) on a target change. Nothing is ordered while the bot casts or channels (a TP home), nor
 --   CAST_GRACE seconds after a cast order (the turn before the cast point).
 -- Valve's evasive-maneuvers mode can still move the bot (no hold reaches it): the end line counts the re-stops.
+-- A Blink Dagger while the hold is on, standing or moving, asks X.JumpCheck (ability_item_usage_generic.lua): it stays
+-- in the bag when its Rupture / minefield cost would leave the bot under the walk margin or is more than what the hold
+-- chose (standing's threat, or the walk of a move). Live game a1bff8d at 45:13: the hold had turned to a move for Puck
+-- (jump-probe act=move; most likely the walk out of a Blood Rite 388 away, reason not logged), the retreat Blink jumped
+-- 1199 instead of that short walk and Rupture took 661 HP.
 --
 -- Cost: without an enemy Bloodseeker / Rubick / Techies, a field read per think. With one, one HasModifier per debuff
 -- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check). While
--- ruptured, also a position and an HP read per think (the jump probe).
+-- ruptured, also a position and an HP read per think (the jump probe). X.JumpCheck: one field read without a debuff;
+-- with one, only when a Blink is about to go out, an enemy-hero list read at most once a second (the Rupture level).
 --
 -- Logs (on change only):
 -- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
@@ -46,6 +52,7 @@
 -- [SHy-HOLDSTILL] t= <hero> error=<message> (the first 3 tick errors)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local X = {}
 
@@ -658,6 +665,9 @@ local function tick(bot)
 				hold.act, hold.reason = act, reason
 				logDecision(bot, now, hold, s, walk)
 			end
+			-- What the hold weighed, for a Blink's cost (X.JumpCheck): standing's threat, and the walk of a move.
+			hold.standCost, hold.health = s.threat, s.health
+			hold.walkCost = act == "move" and walk or nil
 			if act == "stand" and hold.standAt == nil then
 				hold.standAt, hold.standHealth = now, bot:GetHealth()
 				hold.speed, hold.magicResist = s.speed, s.magicResist
@@ -804,6 +814,74 @@ function X.AttackBlocked(unit, target)
 		hold.lastHitTarget, hold.lastHitAt = target, now
 	end
 	return false
+end
+
+-- Rupture's share of the distance (Rules.RuptureShare) for the highest Rupture level among the visible enemy heroes that
+-- have one (Bloodseeker, a Rubick's steal), else the highest level's. Read again at most once a second per bot.
+local SHARE_GAP = 1.0
+local function ruptureShare(bot, now)
+	local cached = bot._holdStillShare
+	if cached ~= nil and now - cached.at < SHARE_GAP then
+		return cached.share
+	end
+	local level = 0
+	local okL, enemies = pcall(GetUnitList, UNIT_LIST_ENEMY_HEROES)
+	for _, enemy in pairs(okL and type(enemies) == "table" and enemies or {}) do
+		local okA, rupture = pcall(function()
+			local name = enemy:GetUnitName()
+			if name ~= "npc_dota_hero_bloodseeker" and name ~= "npc_dota_hero_rubick" then
+				return nil
+			end
+			return enemy:GetAbilityByName("bloodseeker_rupture")
+		end)
+		if okA and rupture ~= nil then
+			local okV, value = pcall(rupture.GetLevel, rupture)
+			if okV and type(value) == "number" and value > level then
+				level = value
+			end
+		end
+	end
+	local pct = level > 0 and GameValues.Value("bloodseeker_rupture", "movement_damage_pct", level) or nil
+	local share = Rules.RuptureShare(pct)
+	bot._holdStillShare = { at = now, share = share }
+	return share
+end
+
+-- A Blink (or another move skill the caller checks) to `point` while the bot is ruptured or in a minefield (#510). nil
+-- when nothing holds it: no debuff on the bot (one field read), or the jump costs less than what the hold chose.
+-- Else a table: why (rupture | minefield), rule (Rules.JumpSkip: hp | stand | walk), cost, hp, dist, alt (the cost of the
+-- hold's choice), share, act. The hold's own facts (threat, walk) are those of its last refresh (FACTS_GAP).
+function X.JumpCheck(bot, point)
+	local hold = bot ~= nil and bot._holdStill or nil
+	if hold == nil or point == nil or hold.why == nil then
+		return nil
+	end
+	local now = DotaTime()
+	local dist = GetUnitToLocationDistance(bot, point)
+	local share = hold.why == "rupture" and ruptureShare(bot, now) or nil
+	local cost = Rules.JumpCost(hold.why, dist, share, hold.magicResist or bot:GetMagicResist())
+	local health = bot:GetHealth()
+	local rule = Rules.JumpSkip({
+		cost = cost,
+		health = health,
+		act = hold.act,
+		standCost = hold.standCost,
+		walkCost = hold.walkCost,
+	})
+	if rule == nil then
+		return nil
+	end
+	local alt = (hold.act == "move" and type(hold.walkCost) == "number") and hold.walkCost or (hold.standCost or 0)
+	return {
+		why = hold.why,
+		rule = rule,
+		cost = cost,
+		hp = health,
+		dist = dist,
+		alt = alt,
+		share = share or 0,
+		act = hold.act or "-",
+	}
 end
 
 return X

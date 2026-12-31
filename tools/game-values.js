@@ -287,6 +287,9 @@ MANIFEST.abilityValue = {
 // heroes/npc_dota_hero_sniper.txt (#629): how long a Shrapnel area lasts and when it starts, for the one-at-a-time rule
 // at Roshan and the Tormentor (bots/lib/systems/sniper_lane_shrapnel_rules.lua).
 MANIFEST.abilityValue.sniper_shrapnel = ["duration", "damage_delay"];
+// heroes/npc_dota_hero_bloodseeker.txt (#510): Rupture's damage as a share of the distance moved, per level, for the
+// Blink cost under Rupture (bots/lib/systems/hold_still.lua X.JumpCheck).
+MANIFEST.abilityValue.bloodseeker_rupture = ["movement_damage_pct"];
 
 // AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
 // npc_abilities.txt and the hero files here (loadGame, as itemCastRanges reads items.txt), so generate() is not changed

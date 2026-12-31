@@ -557,3 +557,53 @@ T.test("hold still: each walking step of the item think asks Rules.Standing firs
 		T.ok(found ~= nil and found < nextFunction, step[2] .. " checks the stand")
 	end
 end)
+
+-- #510, live game a1bff8d at 45:13: Puck's jump-probe dist=1199 hpBefore=766 lost=661 (Rupture level 3, 55%).
+T.test("hold still: Rupture's share by level from the game values, the highest when not seen", function()
+	local R = rules()
+	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+	T.near(R.RuptureShare(GameValues.Value("bloodseeker_rupture", "movement_damage_pct", 1)), 0.45, 0.0001)
+	T.near(R.RuptureShare(GameValues.Value("bloodseeker_rupture", "movement_damage_pct", 3)), 0.55, 0.0001)
+	T.near(R.RuptureShare(nil), 0.55, 0.0001, "not seen")
+	T.near(R.RuptureShare(0), 0.55, 0.0001, "level 0")
+	T.near(R.JumpCost("rupture", 1199, 0.55), 659.45, 0.01, "the probe's 661")
+	-- The minefield: the walk's rate (unverified for a Blink), after magic resistance.
+	T.near(R.JumpCost("minefield", 200, nil, 0.25), 225, 0.01)
+end)
+
+T.test("hold still: a Blink that costs more than the hold's choice, or the walk margin, stays in the bag", function()
+	local R = rules()
+	local cost = R.JumpCost("rupture", 1199, 0.55)
+	-- Puck: 766 HP, the hold walking her out of a Blood Rite (a ~140 walk).
+	T.eq(R.JumpSkip({ cost = cost, health = 766, act = "move", walkCost = 143, standCost = 0 }), "hp")
+	-- With more HP the walk is still cheaper.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "move", walkCost = 143, standCost = 0 }), "walk")
+	-- Standing alone costs nothing: no Blink.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "stand", standCost = 0 }), "stand")
+	-- Standing kills (threat over HP) and the Blink leaves 1341 of 2000 HP: it goes.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "stand", standCost = 3000 }), nil)
+	-- A danger walk dearer than the Blink: it goes.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "move", walkCost = 900, standCost = 3000 }), nil)
+	-- A move with no walk weighed (cap, ending): standing's threat is the bar.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "move", standCost = 0 }), "stand")
+	T.eq(R.JumpSkip({ cost = 0, health = 100, act = "stand", standCost = 0 }), nil, "no cost")
+end)
+
+T.test("hold still: JumpCheck reads the enemy Bloodseeker's Rupture level and the hold's choice", function()
+	local bot, HoldStill = standingWarlock()
+	local blood = T.stub.teams[TEAM_DIRE][1]
+	T.eq(blood:GetUnitName(), "npc_dota_hero_bloodseeker")
+	blood:GetAbilityByName("bloodseeker_rupture").GetLevel = function()
+		return 2
+	end
+	local here = bot:GetLocation()
+	local jump = HoldStill.JumpCheck(bot, Vector(here.x + 1199, here.y, 0))
+	T.ok(jump ~= nil, "held")
+	T.near(jump.share, 0.5, 0.0001, "level 2")
+	T.near(jump.cost, 599.5, 0.01)
+	T.eq(jump.rule, "stand", "nobody near: standing costs nothing")
+	T.eq(jump.act, "stand")
+	-- No debuff: nothing to hold.
+	bot._holdStill = nil
+	T.eq(HoldStill.JumpCheck(bot, Vector(1199, 0, 0)), nil)
+end)
