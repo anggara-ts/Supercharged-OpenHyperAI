@@ -1063,11 +1063,22 @@ local function IdleFallback(rawDesire)
 	end
 	local activeMode = bot:GetActiveMode()
 	local activeDesire = bot:GetActiveModeDesire()
-	local fire, idleFor = FarmRules.IdleStep(idleState, now, activeDesire, IdleBusy())
+	-- #140 (game 092, Puck at 23% HP): a hurt bot with no heal running fires after 3s and walks to our fountain.
+	local hp = Fu.GetHP(bot)
+	local lowHp = FarmRules.IdleLowHp(hp, hp < FarmRules.IDLE_LOW_HP and FarmMode.IdleHealing())
+	local fire, idleFor = FarmRules.IdleStep(idleState, now, activeDesire, IdleBusy(), nil, FarmRules.IdleAfter(lowHp))
 	if not fire then
 		return nil
 	end
-	local to, kind, camp = IdleTarget()
+	local to, kind, camp = nil, nil, nil
+	if lowHp then
+		local fountain = Fu.GetTeamFountain()
+		if fountain ~= nil and GetUnitToLocationDistance(bot, fountain) > FarmRules.IDLE_ARRIVE then
+			to, kind = fountain, "fountain"
+		end
+	else
+		to, kind, camp = IdleTarget()
+	end
 	if to == nil then
 		-- Nowhere better to go: start the 10s over.
 		idleState.since = now
@@ -1081,7 +1092,7 @@ local function IdleFallback(rawDesire)
 	pcall(
 		print,
 		string.format(
-			"[SHy-IDLE] t=%.0f %s best=%s:%.2f second=%s for=%.0f then=%s to=%.0f,%.0f dist=%d",
+			"[SHy-IDLE] t=%.0f %s best=%s:%.2f second=%s for=%.0f then=%s to=%.0f,%.0f dist=%d hp=%.2f rt=%s",
 			now,
 			ShortName(bot),
 			ModeName(activeMode),
@@ -1091,10 +1102,22 @@ local function IdleFallback(rawDesire)
 			kind,
 			to.x,
 			to.y,
-			math.floor(GetUnitToLocationDistance(bot, to))
+			math.floor(GetUnitToLocationDistance(bot, to)),
+			hp,
+			tostring(bot._retreatLineNow or "-")
 		)
 	)
 	return IDLE_FALLBACK_DESIRE
+end
+-- A heal that is running (FarmRules.IdleLowHp: a hurt bot healing this way is not sent home). Asked only under
+-- FarmRules.IDLE_LOW_HP, once per farm think.
+function FarmMode.IdleHealing()
+	return bot:HasModifier("modifier_flask_healing")
+		or bot:HasModifier("modifier_tango_heal")
+		or bot:HasModifier("modifier_bottle_regeneration")
+		or bot:HasModifier("modifier_item_urn_heal")
+		or bot:HasModifier("modifier_item_spirit_vessel_heal")
+		or bot:HasModifier("modifier_fountain_aura_buff")
 end
 -- #165: [SHy-FARM] defend-ping-leave / defend-ping-stay, each at most every 10s per bot (own throttle, not FarmLog's).
 -- exit= is farm's own exit this think for another reason than the call (e.g. mode_not_suitable_17): a stay line with
@@ -2260,7 +2283,11 @@ function Think()
 		return
 	end
 	-- Idle fallback walk (IdleFallback) to a wave or the team; a camp target runs through the camp code below.
-	if idleHold ~= nil and idleHold.kind ~= "camp" and #bot:GetNearbyLaneCreeps(900, true) == 0 then
+	if
+		idleHold ~= nil
+		and idleHold.kind ~= "camp"
+		and (idleHold.kind == "fountain" or #bot:GetNearbyLaneCreeps(900, true) == 0)
+	then
 		bot:Action_MoveToLocation(idleHold.to)
 		return
 	end

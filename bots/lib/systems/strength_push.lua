@@ -412,6 +412,19 @@ local function EndWindow(state, team, now, why, i)
 		)
 	)
 end
+
+-- A running window on this lane ends now (push_dive.lua: the team gave up a dive into five unseen enemies, why=fog-dive;
+-- #12, game 314 13:22). Its strength-end line and the cooldown are the usual ones (StrengthRules.Cooldown). Returns true
+-- when a window ended.
+function StrengthPush.EndFor(team, lane, why, now)
+	local state = states[team or GetTeam()]
+	if state == nil or not state.active or state.lane ~= lane then
+		return false
+	end
+	EndWindow(state, team or GetTeam(), now or DotaTime(), why, {})
+	return true
+end
+
 -- The compare, once per SKIP_LOG_SECONDS per team whatever happens (maintainer 2026-11-23: "need more data"):
 -- strength-skip why= while no window runs (laning and cooldown included), strength-compare state=active in a window.
 -- Roshan first (StrengthRules.RoshanFirst): our alive bots' Roshan reasons (mode_roshan_generic.lua bot._roshWhy),
@@ -911,6 +924,11 @@ end
 -- it stands.
 local function Joins(bot, lane, everyone, roshanOk)
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
+		return false
+	end
+	-- Under 60% HP, no window whose lane tower has all five enemies alive and 3+ unaccounted (#12, game 314 13:22: Sniper
+	-- joined at hp=0.49 and died first; push_dive.lua PushDive.HurtSkip, its own dive-yield line).
+	if require(GetScriptDirectory() .. "/lib/systems/push_dive").HurtSkip(bot, lane, StrengthPush.FLOOR) then
 		return false
 	end
 	-- Push.GetPushDesire returns none for these; the floor must not override them: a bot at Roshan, or one that
