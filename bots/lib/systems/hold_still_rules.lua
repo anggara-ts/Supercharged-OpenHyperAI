@@ -509,4 +509,54 @@ function Rules.JumpSkip(j)
 	return nil
 end
 
+-- Maintainer, 2026-12-31 ("agree to all defaults", #674): a Blink Dagger may leave a no-escape stand when the jump costs
+-- less than standing's threat and leaves the bot 15% of its HP (Rules.JumpSkip). Every other caster-moving cast stays
+-- held while the bot stands.
+Rules.STAND_BLINKS = {
+	item_blink = true,
+	item_overwhelming_blink = true,
+	item_swift_blink = true,
+	item_arcane_blink = true,
+}
+function Rules.StandLetsOut(name, reason)
+	return reason == "no-escape" and Rules.STAND_BLINKS[name] == true
+end
+
+-- The distance a caster-moving cast takes the caster (#510, priced in the hold's move window with Rules.JumpCost).
+-- kind: the cast guard's "location" | "tree" | "entity" | "none". targetDist: to the target point or unit; castRange:
+-- the ability's (<= 0: none known); fixed: a distance from the game values (Rules.JUMP_KEYS, or an item's push length)
+-- for a no-target or self cast. nil: not known (the cast is let go).
+function Rules.CastJumpDist(kind, targetDist, castRange, fixed)
+	if kind == "location" or kind == "tree" then
+		if type(targetDist) ~= "number" then
+			return nil
+		end
+		if type(castRange) == "number" and castRange > 0 then
+			return math.min(targetDist, castRange)
+		end
+		return targetDist
+	end
+	if type(fixed) == "number" and fixed > 0 then
+		return fixed
+	end
+	if kind == "entity" and type(targetDist) == "number" then
+		return targetDist
+	end
+	return nil
+end
+
+-- Game-values keys that hold how far a no-target leap goes, first found wins (bots/lib/data/game_values.lua, from the
+-- hero files: mirana_leap leap_distance 650, slark_pounce pounce_distance 700, ursa_earthshock hop_distance 250,
+-- enchantress_bunny_hop hop_distance 500, pangolier_shield_crash jump_horizontal_distance 225, ...).
+Rules.JUMP_KEYS = {
+	"leap_distance",
+	"pounce_distance",
+	"hop_distance",
+	"jump_horizontal_distance",
+	"jump_distance",
+	"max_travel_distance",
+	"max_distance",
+	"dash_range",
+}
+
 return Rules

@@ -582,6 +582,67 @@ T.test("hold still: JumpCheck reads the enemy Bloodseeker's Rupture level and th
 	T.eq(HoldStill.JumpCheck(bot, Vector(1199, 0, 0)), nil)
 end)
 
+T.test("hold still: only a Blink Dagger may leave a no-escape stand; how far a moving cast goes", function()
+	local R = rules()
+	T.eq(R.StandLetsOut("item_blink", "no-escape"), true)
+	T.eq(R.StandLetsOut("item_arcane_blink", "no-escape"), true)
+	T.eq(R.StandLetsOut("item_blink", "cheaper"), false, "a cheaper stand stays")
+	T.eq(R.StandLetsOut("item_force_staff", "no-escape"), false, "only Blink")
+	T.eq(R.StandLetsOut("antimage_blink", "no-escape"), false, "a hero blink stays held")
+	T.eq(R.CastJumpDist("location", 1500, 1200, nil), 1200, "to the cast range")
+	T.eq(R.CastJumpDist("location", 800, 0, nil), 800, "no cast range known")
+	T.eq(R.CastJumpDist("entity", 700, 550, 600), 600, "Force Staff on self: its push")
+	T.eq(R.CastJumpDist("entity", 900, 700, nil), 900, "a leap onto a unit: its distance")
+	T.eq(R.CastJumpDist("none", nil, 0, 650), 650, "a no-target leap: the game value")
+	T.eq(R.CastJumpDist("none", nil, 0, nil), nil, "not known")
+end)
+
+-- Maintainer, 2026-12-31 ("agree to all defaults", #674): the cast guard lets a Blink out of a no-escape stand when it
+-- costs less than standing, and prices caster-moving casts in the hold's move window.
+T.test("hold still: the cast guard lets a cheap Blink out of a no-escape stand and prices move-window jumps", function()
+	local bot, HoldStill = standingWarlock()
+	local hold = bot._holdStill
+	local here = bot:GetLocation()
+	local point = Vector(here.x + 1000, here.y, 0)
+	-- A cheaper stand: Blink stays held.
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), point, "location"), true)
+	-- No-escape: 1000 x 0.55 = 550 against a 3000 threat and 1000 HP: it goes.
+	hold.reason, hold.standCost = "no-escape", 3000
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), point, "location"), false)
+	T.ok(printedLine("cast%-go why=rupture%-escape spell=item_blink") ~= nil, "the go line")
+	-- Standing costs less than the jump: held.
+	hold.standCost = 100
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), point, "location"), true)
+	T.ok(printedLine("cast%-skip why=jump%-cost spell=item_blink") ~= nil, "the skip line")
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), true, "Force Staff stays held")
+	-- The move window: Force Staff on self pushes 600 (items.txt), 330 against a 100 walk: held; against 400: goes.
+	hold.untilAt, hold.act, hold.reason, hold.walkCost = nil, "move", "zone", 100
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), true)
+	T.ok(printedLine("cast%-skip why=jump%-cost spell=item_force_staff") ~= nil, "the Force Staff line")
+	hold.walkCost = 400
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), false)
+	-- Mirana's Leap: leap_distance 650 from the game values, 357 against a 100 walk.
+	hold.walkCost = 100
+	T.eq(HoldStill.CastBlocked(bot, ability("mirana_leap", 0), nil, "none"), true)
+	-- A cast that does not move the caster, and a TP, go.
+	T.eq(HoldStill.CastBlocked(bot, ability("warlock_upheaval", 1200), point, "location"), false)
+	T.eq(HoldStill.CastBlocked(bot, ability("item_tpscroll", 0), nil, "none"), false)
+end)
+
+T.test("hold still: a Blink reads castable in a no-escape stand only", function()
+	local bot = standingWarlock(function()
+		CDOTABaseAbility_BotScript.IsFullyCastable = function()
+			return true
+		end
+	end)
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local blink = T.stub.newAbility("item_blink", bot)
+	T.eq(blink:IsFullyCastable(), false, "a cheaper stand")
+	bot._holdStill.reason = "no-escape"
+	T.eq(blink:IsFullyCastable(), true, "no-escape: the Consider prices it")
+	T.eq(T.stub.newAbility("antimage_blink", bot):IsFullyCastable(), false, "a hero blink stays held")
+end)
+
 -- Every walking step of the item think returns at once while the bot stands (the check sits inside each step, so
 -- ItemUsageThink itself stays as other branches edit it).
 T.test("hold still: each walking step of the item think asks Rules.Standing first", function()

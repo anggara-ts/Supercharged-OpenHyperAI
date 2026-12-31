@@ -35,7 +35,6 @@ local MUTED = {
 	"[SHy-RETREAT] t=7 meepo healthy-fight-kept hp=1.00 allies=1 visible=1 recent=2 hit=false",
 	"[SHy-FARM] t=541 obsidian_destroyer enemy-camp-uncovered lane=3 campToAncient=9903 waveToAncient=12591 at=3978,-5027",
 	"[SHy-DEFEND] t=642 rubick chat-skip why=already-held lane=3 allies=3 enemies=2",
-	"[SHy-HOLDSTILL] t=1210 dazzle why=rupture act=move reason=danger left=6.0 enemies=2 hp=0.40 cost=150 threat=500 walk=150 walkHp=0.10 mode=retreat grave=-1.0",
 	"[SHy-HOLDSTILL] t=1212 dazzle why=rupture act=move reason=ending left=0.2 enemies=2 hp=0.40 cost=0 threat=10 walk=0 walkHp=0.00 mode=retreat grave=-1.0",
 }
 local KEPT = {
@@ -54,7 +53,9 @@ local KEPT = {
 	"[SHy-MEEPO] t=240 poof-skip why=no-target",
 	"[SHy-BUYBACK] t=2326 meepo buyback why=enemies-at-base pos=2 anc=1.00 remaining=62 gold=1695",
 	"[SHy-ERROR] t=11.2 meepo Think: attempt to index a nil value",
-	-- #375 (PR #662 item 1): the walk under Shallow Grave is not proven yet, so it prints although act=move is muted.
+	-- #674 (maintainer, 2026-12-31): only reason=ending of the move line is muted; the other move reasons print.
+	"[SHy-HOLDSTILL] t=1210 dazzle why=rupture act=move reason=danger left=6.0 enemies=2 hp=0.40 cost=150 threat=500 walk=150 walkHp=0.10 mode=retreat grave=-1.0",
+	-- #375 (PR #662 item 1): the walk under Shallow Grave is not proven yet, so it prints (only reason=ending is muted).
 	"[SHy-HOLDSTILL] t=1210 dazzle why=rupture act=move reason=grave left=6.0 enemies=2 hp=0.30 cost=600 threat=900 walk=600 walkHp=0.80 mode=retreat grave=3.5",
 	"[SHy-HOLDSTILL] t=1214 dazzle why=rupture act=stand reason=no-escape left=2.0 enemies=2 hp=0.30 cost=600 threat=900 walk=600 walkHp=0.80 mode=retreat grave=0.4",
 }

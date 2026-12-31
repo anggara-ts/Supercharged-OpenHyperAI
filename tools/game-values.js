@@ -290,6 +290,11 @@ MANIFEST.abilityValue.sniper_shrapnel = ["duration", "damage_delay"];
 // heroes/npc_dota_hero_bloodseeker.txt (#510): Rupture's damage as a share of the distance moved, per level, for the
 // Blink cost under Rupture (bots/lib/systems/hold_still.lua X.JumpCheck).
 MANIFEST.abilityValue.bloodseeker_rupture = ["movement_damage_pct"];
+// items.txt (#510): how far Force Staff, Force Boots and Hurricane Pike push the caster (push_length on self; Pike's
+// enemy_length when cast on an enemy), for the jump cost under Rupture (bots/lib/systems/hold_still.lua CastBlocked).
+MANIFEST.item.item_force_staff = ["push_length"];
+MANIFEST.item.item_force_boots = ["push_length"];
+MANIFEST.item.item_hurricane_pike = ["push_length", "enemy_length"];
 
 // AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
 // npc_abilities.txt and the hero files here (loadGame, as itemCastRanges reads items.txt), so generate() is not changed

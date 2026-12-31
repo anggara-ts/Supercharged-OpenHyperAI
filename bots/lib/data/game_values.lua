@@ -3067,6 +3067,19 @@ GameValues.Ability = {
 }
 
 GameValues.Item = {
+	item_force_boots = {
+		AbilityCastRange = 750,
+		push_length = 750,
+	},
+	item_force_staff = {
+		AbilityCastRange = 550,
+		push_length = 600,
+	},
+	item_hurricane_pike = {
+		AbilityCastRange = 650,
+		enemy_length = 425,
+		push_length = 600,
+	},
 	item_madstone_bundle = {
 		AbilityCastRange = 100,
 		die_time = 20,

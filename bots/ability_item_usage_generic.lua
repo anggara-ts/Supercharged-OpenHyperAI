@@ -3691,6 +3691,75 @@ function Usage.BlinkDebuffSkip(point, forWhat)
 	)
 	return true
 end
+-- #510 (maintainer, 2026-12-31: "agree to all defaults"): a bot in a no-escape stand under Rupture or in a minefield
+-- (standing is expected to cost more than its HP and a walk would not survive) Blinks out toward home, away from the
+-- enemy heroes, when the jump costs less than standing and leaves it 15% of its HP (hold_still.lua JumpPrice). Lines:
+-- [SHy-ITEM] blink-escape cast=yes why=rupture-escape debuff= cost= threat= hp= dist= share= enemies=, or
+-- blink-escape-skip why=<debuff> for=no-escape ... rule=. Returns desire, location, cast type, reason.
+function Usage.BlinkStandEscape(castRange)
+	local hold = bot._holdStill
+	if hold == nil or hold.reason ~= "no-escape" then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local Rules = Usage.BlinkRules
+	local here = bot:GetLocation()
+	local points = {}
+	for _, enemy in pairs(bot:GetNearbyHeroes(Rules.ENEMY_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local loc = enemy:GetLocation()
+			points[#points + 1] = { x = loc.x, y = loc.y }
+		end
+	end
+	local home = Usage.BlinkHome()
+	local x, y = Rules.EscapePoint(here.x, here.y, home.x, home.y, castRange - 1, points, function(px, py)
+		return IsLocationPassable(Vector(px, py, here.z))
+	end)
+	if x == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local point = Vector(x, y, here.z)
+	local okP, price = pcall(
+		require(GetScriptDirectory() .. "/lib/systems/hold_still").JumpPrice,
+		bot,
+		GetUnitToLocationDistance(bot, point)
+	)
+	if not okP or price == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if price.rule ~= nil then
+		Usage.LogBlink(
+			"skip",
+			price.why .. price.rule .. "no-escape",
+			string.format(
+				"blink-escape-skip why=%s for=no-escape cost=%d hp=%d dist=%d rule=%s alt=%d share=%.2f act=%s",
+				price.why,
+				math.floor(price.cost),
+				math.floor(price.hp),
+				math.floor(price.dist),
+				price.rule,
+				math.floor(price.alt),
+				price.share,
+				price.act
+			)
+		)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	Usage.LogBlink(
+		"escape",
+		"rupture-escape",
+		string.format(
+			"blink-escape cast=yes why=rupture-escape debuff=%s cost=%d threat=%d hp=%d dist=%d share=%.2f enemies=%d",
+			price.why,
+			math.floor(price.cost),
+			math.floor(price.threat),
+			math.floor(price.hp),
+			math.floor(price.dist),
+			price.share,
+			#points
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, point, "ground", nil
+end
 -- A wanted escape Blink that can't go out (dispatcher: item not ready; the consider: rooted). Evaluated at most
 -- twice a second per bot.
 function Usage.BlinkSkipCheck(item, rooted)
@@ -3891,6 +3960,10 @@ Usage.ConsiderBlinkDagger = function(item)
 			Usage.BlinkSkipCheck(item, blockedWhy == "rooted")
 		end
 		return BOT_ACTION_DESIRE_NONE
+	end
+	-- #510: castable while standing only in a no-escape stand (global_overrides.lua): the escape Blink alone decides.
+	if require(GetScriptDirectory() .. "/lib/systems/hold_still_rules").Standing(bot) then
+		return Usage.BlinkStandEscape(castRange)
 	end
 	if Fu.IsStuck(bot) then
 		local retreatLocation =
