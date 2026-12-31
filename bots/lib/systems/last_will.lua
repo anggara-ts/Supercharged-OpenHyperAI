@@ -230,6 +230,12 @@ local function Cast(bot, option, target, enemies)
 	end
 end
 
+-- For the TP cut (bots/lib/systems/tp_cut.lua, #676): the enemy read and the cast of a save from this hero's list.
+LastWill.ReadEnemies = ReadEnemies
+function LastWill.CastSave(bot, ability, spec, enemies)
+	Cast(bot, { ability = ability, spec = spec }, nil, enemies)
+end
+
 -- state: { ttd, hp, drops, clickers, enemies } (counts; -1 when not read).
 local function LogNone(bot, now, why, state, list)
 	if now < (bot._lastWillNoneAt or -999) then

@@ -5473,8 +5473,30 @@ function Usage.TryConsumeEdda()
 	bot:Action_UseAbility(item)
 	return true
 end
+-- An ally running away: a bot in its retreat, an ally channelling a TP, or (a human, who has no bot mode) one moving
+-- away from the nearest enemy hero (its spot 0.5s ahead is farther from him). #676, maintainer 2026-12-31: "supports
+-- can also use glimmer to save running ally".
+function Usage.AllyRunningAway(ally, enemies)
+	if Fu.IsRetreating(ally) or ally:HasModifier("modifier_teleporting") then
+		return true
+	end
+	if ally:IsBot() then
+		return false
+	end
+	local nearest, nearestDist = nil, 99999
+	for _, enemy in pairs(enemies or {}) do
+		if Fu.IsValidHero(enemy) then
+			local dist = GetUnitToUnitDistance(ally, enemy)
+			if dist < nearestDist then
+				nearest, nearestDist = enemy, dist
+			end
+		end
+	end
+	return nearest ~= nil and GetUnitToLocationDistance(nearest, ally:GetExtrapolatedLocation(0.5)) > nearestDist + 50
+end
 Usage.ConsiderItemDesire["item_glimmer_cape"] = function(item)
-	local castRange = 800 + castRangeBonus
+	-- items.txt item_glimmer_cape AbilityCastRange 600 (read through the API; this read 800 before #676).
+	local castRange = (item:GetCastRange() or 600) + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -5518,11 +5540,28 @@ Usage.ConsiderItemDesire["item_glimmer_cape"] = function(item)
 			then
 				local allyNearbyEnemyTowers = ally:GetNearbyTowers(888, true)
 				if #allyNearbyEnemyTowers == 0 then
+					-- #676: a running ally includes one in a TP and a human running away (Usage.AllyRunningAway).
 					if
 						Fu.GetHP(ally) < 0.35 + 0.05 * #nearbyEnemies
-						and Fu.IsRetreating(ally)
 						and ally:WasRecentlyDamagedByAnyHero(4.0)
+						and Usage.AllyRunningAway(ally, nearbyEnemies)
 					then
+						if DotaTime() >= (bot._glimmerSaveLogAt or -999) then
+							bot._glimmerSaveLogAt = DotaTime() + 3
+							pcall(
+								print,
+								string.format(
+									"[SHy-ITEM] t=%.0f %s glimmer why=save-ally ally=%s tp=%s human=%s hp=%.2f dist=%.0f",
+									DotaTime(),
+									(string.gsub(botName, "npc_dota_hero_", "")),
+									(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+									ally:HasModifier("modifier_teleporting") and "yes" or "no",
+									ally:IsBot() and "no" or "yes",
+									Fu.GetHP(ally),
+									GetUnitToUnitDistance(bot, ally)
+								)
+							)
+						end
 						hEffectTarget = ally
 						castReason = "保护队友撤退:" .. Fu.Chat.GetNormName(hEffectTarget)
 						return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
