@@ -144,4 +144,6 @@ stubs and the sampler):
   match and stops its servers when one starts (see Beside an idle client).
 - The server warned "Version out of date (GC wants 7057, we are 7052)" and ran anyway (LAN, no matchmaking); check
   Steam for a Dota update before trusting a game's numbers against the live patch.
-- Whether a client on the same machine can join a server as a spectator is not tried yet.
+- A client does not join such a server (maintainer, 2026-12-28: "i never made to connect a client to separate server.
+  the dota still need the game coordinator even in a local host lobby"). So a headless game cannot be watched, and
+  the client's share of a lobby frame cannot be measured by pointing a client at one (#543).

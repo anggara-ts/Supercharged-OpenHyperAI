@@ -1817,6 +1817,10 @@ if DebugLogOn() then
 	pcall(function()
 		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
 	end)
+	-- #543: the tick's wall time, our script time and the team's state per game second ([SHy-PERFSEC]).
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/perf_second").Install()
+	end)
 end
 -- #348: a cooldown read on a spell or item that is not our team's is answered here (0, what the engine gave) instead of
 -- asking the engine, which refuses it with a console warning (bots/lib/systems/ability_guard.lua). It wraps ability
