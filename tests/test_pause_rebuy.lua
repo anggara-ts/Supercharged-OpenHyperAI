@@ -153,3 +153,65 @@ T.test("pause rebuy: a stash sale the courier interrupts is not counted as sold;
 	T.ok(printed("pause%-refund sold tango") ~= nil)
 	T.eq(state.bag[1]:GetName(), "item_clarity", "the script's Clarity stays")
 end)
+
+T.test(
+	"pause rebuy: live game a1bff8d Dazzle, a courier-late Grenade and Mango are judged on arrival and given up with a reason",
+	function()
+		local PauseRebuy = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy")
+		COST.item_blood_grenade = 50
+		COST.item_enchanted_mango = 65
+		local unit, state = setup("npc_dota_hero_dazzle", { [0] = "item_mekansm", [3] = "item_magic_wand" }, 912)
+		unit.purchaseListInReverseOrder = { "item_force_staff", "item_glimmer_cape" }
+		pause(unit, { "mekansm", "magic_wand" }, 1026)
+		-- t=1728: the resume; the courier took the Grenade and the Mango from the stash in the same think.
+		Stub.time = 1728
+		PauseRebuy.Tick(unit)
+		T.eq(printed("pause%-rebuy"), nil, "nothing in the slots yet")
+		-- t=1756: the courier delivers them, 28 s after the resume (inside WINDOW_MAX, the 114 spent still unmatched).
+		Stub.time = 1756
+		state.bag[5] = newItem("item_enchanted_mango")
+		state.bag[7] = newItem("item_blood_grenade")
+		state.fountain = 6000
+		PauseRebuy.Tick(unit)
+		T.ok(printed("pause%-rebuy blood_grenade verdict=sell why=starting%-item .* plan=0") ~= nil)
+		T.ok(printed("pause%-rebuy enchanted_mango verdict=sell why=starting%-item .* plan=0") ~= nil)
+		-- t=1757: the Grenade leaves the bag; the Mango stays, and no shop is visited in the next 180 s.
+		state.bag[7] = nil
+		for t = 1757, 1937 do
+			Stub.time = t
+			PauseRebuy.Tick(unit)
+		end
+		T.eq(state.sold, nil, "nothing sold away from a shop")
+		T.ok(printed("pause%-refund gave%-up blood_grenade why=starting%-item reason=gone held=0 of=1") ~= nil)
+		T.ok(
+			printed(
+				"pause%-refund gave%-up enchanted_mango why=starting%-item reason=no%-shop held=1 of=1 shopThinks=0 nearest=6000"
+			) ~= nil
+		)
+		T.eq(unit._pauseRebuy, nil, "done once both are given up")
+	end
+)
+
+T.test("pause rebuy: pause-bought Branches are kept while the build still makes a Magic Wand from them", function()
+	local PauseRebuy = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy")
+	COST.item_branches = 55
+	-- Live game a1bff8d t=2109 (gold 74 -> 21, Branches in the stash), but with a Magic Wand still in the plan.
+	local unit, state = setup("npc_dota_hero_dazzle", { [0] = "item_holy_locket", [9] = "item_branches" }, 21)
+	unit.purchaseListInReverseOrder = { "item_glimmer_cape", "item_magic_wand" }
+	pause(unit, { "holy_locket" }, 74)
+	Stub.time = 2109
+	PauseRebuy.Tick(unit)
+	T.ok(printed("pause%-rebuy branches verdict=keep why=build%-needs .* plan=2") ~= nil, "the wand needs two Branches")
+	T.eq(state.sold, nil)
+	-- Without the wand in the plan the same buy is sold from the stash.
+	local unit2, state2 = setup("npc_dota_hero_dazzle", { [0] = "item_holy_locket", [9] = "item_branches" }, 21)
+	unit2.purchaseListInReverseOrder = { "item_glimmer_cape" }
+	pause(unit2, { "holy_locket" }, 74)
+	Stub.time = 2109
+	PauseRebuy.Tick(unit2)
+	T.ok(printed("pause%-rebuy branches verdict=sell why=starting%-item .* plan=0") ~= nil)
+	Stub.time = 2110
+	PauseRebuy.Tick(unit2)
+	T.eq(state2.sold, 1)
+	T.ok(printed("pause%-refund sold branches why=starting%-item slot=9 where=stash") ~= nil)
+end)

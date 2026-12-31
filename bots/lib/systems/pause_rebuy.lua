@@ -18,10 +18,12 @@
 -- Logs ([SHy-BUY]):
 --   pause-state   the first purchase think after a pause: the buy list before -> now (list length, the item and the
 --                 part being bought, parts left), gold before -> now and the gold the pause spent.
---   pause-rebuy   each new item the pause paid for: verdict=keep|sell why= cost=; own-buy (a script buy, left alone).
+--   pause-rebuy   each new item the pause paid for: verdict=keep|sell why= cost= plan= (how many of it the rest of the
+--                 build is made from); own-buy (a script buy, left alone).
 --                 The pause's gold that no item is found for is #154's line (pause-spend unseen=), not printed here.
 --   pause-refund  each refused item: sold (gold before -> after) | failed (where, moved=yes when the courier took it,
---                 fountain distance) | gave-up.
+--                 fountain distance) | gave-up (reason=gone|no-shop|sale-failed, the thinks it waited at a shop, the
+--                 nearest it came to the fountain while it held the copy, the failed sales).
 local PauseDiff = require(GetScriptDirectory() .. "/lib/systems/pause_diff")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/pause_rebuy_rules")
 local PauseRebuy = {}
@@ -183,13 +185,14 @@ local function Judge(bot, state, now, gold)
 		})
 		Log(
 			bot,
-			"pause-rebuy %s verdict=%s why=%s cost=%d held=%d laning=%s",
+			"pause-rebuy %s verdict=%s why=%s cost=%d held=%d laning=%s plan=%d",
 			buy.name,
 			verdict,
 			why,
 			buy.cost,
 			state.held[name] or 0,
-			tostring(bot.isInLanePhase == true)
+			tostring(bot.isInLanePhase == true),
+			needs[name] or 0
 		)
 		if verdict == "sell" then
 			state.queue[#state.queue + 1] =
@@ -198,10 +201,12 @@ local function Judge(bot, state, now, gold)
 	end
 end
 
+-- Returns whether the bot is at a shop, and its fountain distance (for the gave-up line).
 local function AtShop(bot)
 	local fountain, secret, side = bot:DistanceFromFountain(), bot:DistanceFromSecretShop(), bot:DistanceFromSideShop()
 	-- A negative distance is "no such shop" (DistanceFromSideShop() is -2147483648 on this map; SellMarkedItems).
-	return (fountain >= 0 and fountain <= 500) or (secret >= 0 and secret <= 200) or (side >= 0 and side <= 200)
+	return (fountain >= 0 and fountain <= 500) or (secret >= 0 and secret <= 200) or (side >= 0 and side <= 200),
+		fountain
 end
 
 -- The slot to sell from: the stash (9-14) first, anywhere unless a stash sale failed before; then, only at a shop, the
@@ -228,7 +233,7 @@ local function SellSlot(bot, entry, atShop)
 end
 
 local function Sell(bot, state, now)
-	local atShop = nil
+	local atShop, fountain = nil, nil
 	for i = #state.queue, 1, -1 do
 		local entry = state.queue[i]
 		local count = CountItem(bot, entry.name)
@@ -252,6 +257,7 @@ local function Sell(bot, state, now)
 					table.remove(state.queue, i)
 				else
 					entry.retryAt = now + Rules.RETRY
+					entry.fails = (entry.fails or 0) + 1
 					if try.slot >= 9 then
 						entry.stashFailed = true
 					end
@@ -268,12 +274,31 @@ local function Sell(bot, state, now)
 				end
 			end
 		elseif now - entry.at > Rules.GIVE_UP then
-			Log(bot, "pause-refund gave-up %s why=%s held=%d of=%d", Short(entry.name), entry.why, count, entry.count)
+			-- Live game a1bff8d (t=1937): Dazzle's pause-bought Blood Grenade had left the bag (dropped at t=1757) and
+			-- his Mango sat in a main slot for 180 s with no shop visit (fountain 5000-7600 away); the reason says which.
+			Log(
+				bot,
+				"pause-refund gave-up %s why=%s reason=%s held=%d of=%d shopThinks=%d nearest=%s fails=%d",
+				Short(entry.name),
+				entry.why,
+				Rules.GiveUpReason(count, entry.count, entry.shopThinks),
+				count,
+				entry.count,
+				entry.shopThinks or 0,
+				entry.nearest ~= nil and tostring(math.floor(entry.nearest)) or "-",
+				entry.fails or 0
+			)
 			table.remove(state.queue, i)
 		elseif count >= entry.count and now >= (entry.retryAt or -999) then
 			-- Fewer copies than when it was judged: the copy is on the courier (or was used); wait for it.
 			if atShop == nil then
-				atShop = AtShop(bot)
+				atShop, fountain = AtShop(bot)
+			end
+			if atShop then
+				entry.shopThinks = (entry.shopThinks or 0) + 1
+			end
+			if fountain >= 0 and (entry.nearest == nil or fountain < entry.nearest) then
+				entry.nearest = fountain
 			end
 			local slot, item = SellSlot(bot, entry, atShop)
 			if slot ~= nil then

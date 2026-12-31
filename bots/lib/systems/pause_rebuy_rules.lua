@@ -85,6 +85,11 @@ function Rules.Verdict(name, c)
 		end
 		return "keep", keep == 2 and "tp-late" or "no-tp"
 	end
+	-- Live game a1bff8d (t=2030, t=2109): Dazzle's two Branches were sold as starting items. Both were pause buys (gold
+	-- 609 -> 106 for a Crown and Branches, 74 -> 21 for Branches, no script buy line), and the rest of his build
+	-- (Glimmer Cape, Headdress, Force Staff, Guardian Greaves, ...) has no Branches: his Magic Wand went into the Holy
+	-- Locket at t=1854. The Magic Stick (t=2134) and the wand recipe (t=2373) were pause buys too, not a script rebuild,
+	-- so the sale was right; `plan=` on the pause-rebuy line shows the count the rest of the build needs.
 	if Rules.STARTING[name] then
 		if c.laning then
 			return "keep", "laning"
@@ -123,6 +128,22 @@ end
 -- gold (the courier took it) is not sold.
 function Rules.Sold(countBefore, countNow, goldBefore, goldNow, cost)
 	return countNow < countBefore and goldNow - goldBefore >= Rules.SOLD_SHARE * (cost or 0)
+end
+
+-- Why a refused item is left alone after GIVE_UP, for the gave-up line. countNow / countJudged: the copies held now and
+-- when it was judged; shopThinks: the thinks the bot stood at a shop while it held the copy. "gone": fewer copies than
+-- judged (used, dropped, or still on the courier); "no-shop": never at a shop (a copy in the bag sells only at one);
+-- "sale-failed": at a shop, but no sale went through (the line's fails= counts them).
+-- Live game a1bff8d (t=1937): Dazzle's Blood Grenade left the bag a second after it arrived (gone), his Mango stayed in
+-- a main slot with the fountain 5000-7600 away for the 180 s (no-shop).
+function Rules.GiveUpReason(countNow, countJudged, shopThinks)
+	if (countNow or 0) < (countJudged or 0) then
+		return "gone"
+	end
+	if (shopThinks or 0) <= 0 then
+		return "no-shop"
+	end
+	return "sale-failed"
 end
 
 return Rules
