@@ -355,8 +355,9 @@ T.test("area open: a board listing lasts the cast window, the board's own opener
 end)
 
 -- The charge path (#515; maintainer, 2026-12-30: "go" on the plan): Primal Beast's Onslaught at heroes goes only with
--- 50%+ HP, ours near the target against the enemies there in sight and in the fog, and 2+ allies who reach the landing
--- within the charge time (wind-up + travel).
+-- 50%+ HP, ours near the target against the enemies there in sight and in the fog, and allies who reach the landing
+-- within the charge time (wind-up + travel): 1 with 1-2 enemy heroes at the landing, 2 with 3+ (maintainer,
+-- 2026-12-31).
 T.test("area open rules: the charge time and the charge verdict (#515)", function()
 	local R = load()
 	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
@@ -384,8 +385,17 @@ T.test("area open rules: the charge time and the charge verdict (#515)", functio
 	T.eq(verdict({ allies = 1 }), "count", "the seen ones alone outnumber ours (the old rule)")
 	T.eq(verdict({ fogged = 2 }), "fog", "two in the fog tip the count")
 	T.eq(verdict({ fogged = 1 }), "ok", "one in the fog: still even")
-	T.eq(verdict({ followers = 1 }), "followers", "one ally in time is not enough")
+	T.eq(verdict({ followers = 1 }), "ok", "two enemies at the landing: one ally in time is enough")
+	T.eq(verdict({ followers = 1, fogged = 1 }), "followers", "1 + 2 enemies with the fog: one ally is not enough")
+	T.eq(verdict({ followers = 1, seen = 3, allies = 4 }), "followers", "three in sight: two allies needed")
+	T.eq(verdict({ followers = 2, seen = 3, allies = 4 }), "ok", "three in sight, two allies in time")
+	T.eq(verdict({ allies = 2, seen = 1, followers = 1 }), "ok", "game 340 t=2129: a lone Io, one ally beside")
+	T.eq(verdict({ allies = 2, seen = 2, followers = 0 }), "followers", "game 340 t=108: lane 2v2, nobody in time")
 	T.eq(verdict({ hp = 0.51, allies = 1, seen = 1, followers = 0 }), "followers", "game 211 12:15: nobody in time")
+	T.eq(R.ChargeFollowersNeeded(1), 1, "a lone target: one follower")
+	T.eq(R.ChargeFollowersNeeded(2), 1, "two enemies: one follower")
+	T.eq(R.ChargeFollowersNeeded(3), 2, "three enemies: two followers")
+	T.eq(R.ChargeFollowersNeeded(nil), 1, "no enemy read: one")
 	T.eq(R.CountText(nil), "-", "a read not made")
 	T.eq(R.CountText(3), "3", "a count")
 end)
@@ -428,8 +438,15 @@ T.test("area open: the charge path reads the followers within the charge time (#
 	T.eq(read.seen, 1, "one enemy hero in sight")
 	T.eq(read.fogged, 0, "nobody in the fog")
 	T.eq(read.limit, 1.3, "the charge time is the limit")
+	local lone, one = AreaOpen.Charge(bot, spot, 1.1, false)
+	T.ok(lone, "a lone target: Lina alone in time is enough: " .. tostring(one.why))
+	T.eq(one.followers, 1, "Lina only")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.GetEnemiesNearLoc = function()
+		return { 1, 2, 3 }
+	end
 	local short, held = AreaOpen.Charge(bot, spot, 1.1, false)
-	T.eq(short, false, "a shorter charge: Tidehunter is late")
+	T.eq(short, false, "three enemies, a shorter charge: Tidehunter is late")
 	T.eq(held.why, "followers", "held for the followers")
 	T.eq(held.followers, 1, "Lina only")
 end)
@@ -468,6 +485,7 @@ T.test("area open: Primal Beast's charge lines (#515)", function()
 		string.find(go, " followers=2 eta=1.0 limit=1.3 hp=1.00 enemies=1 fog=0 allies=3 dist=600 ", 1, true) ~= nil,
 		go
 	)
+	T.ok(string.find(go, " need=1$") ~= nil, go)
 	foggy(3)
 	local _, held = AreaOpen.Charge(bot, spot, 1.3, false)
 	X.LogOnslaughtEngageSkip(held, target, 600)
@@ -475,4 +493,5 @@ T.test("area open: Primal Beast's charge lines (#515)", function()
 	T.ok(skip ~= nil, "the skip line printed")
 	T.ok(string.find(skip, " onslaught-skip why=fog target=", 1, true) ~= nil, skip)
 	T.ok(string.find(skip, " followers=- eta=- limit=1.3 hp=1.00 enemies=4 fog=3 allies=3 ", 1, true) ~= nil, skip)
+	T.ok(string.find(skip, " need=2$") ~= nil, skip)
 end)

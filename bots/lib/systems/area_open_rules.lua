@@ -193,6 +193,21 @@ end
 AreaOpenRules.CHARGE_HP = 0.5
 AreaOpenRules.CHARGE_RADIUS = 1200
 AreaOpenRules.CHARGE_RECHECK = 0.25
+-- The followers a charge needs (maintainer, 2026-12-31: "adjust the primal beast follower according to how many
+-- enemies in target landing"): CHARGE_SMALL_FOLLOWERS when the enemy heroes at the landing (in sight + fog) are
+-- CHARGE_SMALL_FIGHT or fewer (a lane 2v2, a lone target), MIN_FOLLOWERS for more. Game 340: with 2 needed, every lane
+-- charge was held (allies=2: one follower at most) and so were charges at a lone Io with an ally beside him (t=1610,
+-- t=2129 followers=1 eta=0.0). The deaths of games 211 and 212 came from charges into team fights. Choices, not data.
+AreaOpenRules.CHARGE_SMALL_FIGHT = 2
+AreaOpenRules.CHARGE_SMALL_FOLLOWERS = 1
+
+-- How many followers a charge at a landing with this many enemy heroes (in sight + fog) needs.
+function AreaOpenRules.ChargeFollowersNeeded(enemies)
+	if (enemies or 0) <= AreaOpenRules.CHARGE_SMALL_FIGHT then
+		return AreaOpenRules.CHARGE_SMALL_FOLLOWERS
+	end
+	return AreaOpenRules.MIN_FOLLOWERS
+end
 
 -- Seconds from the cast to the landing: the wind-up the release timer waits (the hero file's remap of the distance
 -- onto 0.3 .. chargeup_time) plus the travel at charge_speed (heroes/npc_dota_hero_primal_beast.txt, 2026-12-11:
@@ -221,7 +236,7 @@ function AreaOpenRules.ChargeVerdict(s)
 	if allies < seen + (s.fogged or 0) then
 		return false, "fog"
 	end
-	if (s.followers or 0) < AreaOpenRules.MIN_FOLLOWERS then
+	if (s.followers or 0) < AreaOpenRules.ChargeFollowersNeeded(seen + (s.fogged or 0)) then
 		return false, "followers"
 	end
 	return true, "ok"

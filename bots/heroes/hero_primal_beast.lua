@@ -743,7 +743,8 @@ function X.ConsiderPulverizeInTrample()
 end
 -- The fields of the charge-at-heroes lines (#515; read: AreaOpen.Charge's, a read not made prints "-"). enemies= the
 -- enemy heroes the verdict counts at the landing (in sight + fog), fog= the fogged ones, allies= ours near the landing
--- (the charger too), followers= allies who reach it within limit= seconds (the charge time), eta= the nearest of them.
+-- (the charger too), followers= allies who reach it within limit= seconds (the charge time), eta= the nearest of them,
+-- need= the followers the verdict asks for (Rules.ChargeFollowersNeeded of enemies=; "-" before the enemy read).
 function X.OnslaughtFields(read, target, distance)
 	local Rules = AreaOpen.Rules
 	local enemies = nil
@@ -751,7 +752,7 @@ function X.OnslaughtFields(read, target, distance)
 		enemies = read.seen + (read.fogged or 0)
 	end
 	return string.format(
-		"target=%s followers=%s eta=%s limit=%.1f hp=%.2f enemies=%s fog=%s allies=%s dist=%d fogBy=%s",
+		"target=%s followers=%s eta=%s limit=%.1f hp=%.2f enemies=%s fog=%s allies=%s dist=%d fogBy=%s need=%s",
 		(string.gsub(target:GetUnitName() or "?", "npc_dota_hero_", "")),
 		Rules.CountText(read.followers),
 		Rules.EtaText(read.eta),
@@ -761,7 +762,8 @@ function X.OnslaughtFields(read, target, distance)
 		Rules.CountText(read.fogged),
 		Rules.CountText(read.allies),
 		math.floor(distance or 0),
-		read.fogHeroes or "-"
+		read.fogHeroes or "-",
+		enemies ~= nil and Rules.CountText(Rules.ChargeFollowersNeeded(enemies)) or "-"
 	)
 end
 -- [SHy-PRIMAL_BEAST] t= primal_beast onslaught why=engage ...: the charge at heroes goes (at most once per 3 s).
@@ -795,8 +797,9 @@ function X.LogOnslaughtEngageSkip(read, target, distance)
 end
 -- The charge at heroes (#515; maintainer, 2026-12-30: "go" on the plan) goes through the area-open follower read as a
 -- charge path (AreaOpen.Charge, area_open_rules.lua ChargeVerdict): HP 50%+ (game 253 charged at 38-43% and died 6-8 s
--- later), ours near the target against the enemies there in sight and in the fog (last-seen info), and 2+ allies who
--- reach the landing within the charge time (wind-up + travel at charge_speed, heroes/npc_dota_hero_primal_beast.txt:
+-- later), ours near the target against the enemies there in sight and in the fog (last-seen info), and allies who
+-- reach the landing within the charge time (1 when 1-2 enemy heroes are at the landing, 2 for 3+; maintainer
+-- 2026-12-31) (wind-up + travel at charge_speed, heroes/npc_dota_hero_primal_beast.txt:
 -- 1200). Games 211 and 212: 8 deaths each within 4 s of his own charge or Trample. It wraps X.ConsiderOnslaught and
 -- reads only the engage branch's answer (status "engage" on botTarget, aimed at botTarget), so the teleport-interrupt,
 -- escape and farm charges pass as they are; the wrapper sits apart from that function's lines (PR #297 changes them).
