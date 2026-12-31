@@ -3477,3 +3477,11 @@ T.test(
 		T.eq(Orders.state.replies[#Orders.state.replies].text, "Defend top first", "and one bot says why")
 	end
 )
+
+-- Game 339 (a1bff8d), t=2495: three Dire heroes at our bottom T2 last seen 7 s before the Roshan ping
+-- (`forecast-lane ... enemies=3 seenAge=7`). The read keeps heroes seen within 10 s (maintainer, 2026-12-31).
+T.test("human orders: defend first counts a pushing group seen 7 s ago", function()
+	local R = rules()
+	T.ok(R.DEFEND_FIRST_SEEN > 7, "a group seen 7 s ago still counts")
+	T.ok(R.DEFEND_FIRST_SEEN <= 10, "not an old sighting")
+end)

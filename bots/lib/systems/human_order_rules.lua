@@ -782,11 +782,15 @@ end
 -- check ends such a request then. A repeated ping still forces it (Rules.Check: a forced order goes before this), and
 -- a running request ends when such a push starts before the take does (human_orders.lua). The 1600 and the seconds
 -- are choices (the radius of the order's own enemy count), not game data.
+-- DEFEND_FIRST_SEEN was 5 until game 339 (a1bff8d): at t=2495 a Roshan ping met three Dire heroes at our bottom T2 last
+-- seen 7 s before (`forecast-lane lane=bot tier=2 enemies=3 seenAge=7 why=group-near` at t=2496), so the read found no
+-- push and the bots answered "Defending bot, Roshan later" instead of "Defend bot first". A pushing group drops out of
+-- sight for a few seconds all the time; 10 s keeps it (maintainer, 2026-12-31: "agree to all defaults").
 Rules.DEFEND_FIRST_FOES = 3
 Rules.DEFEND_FIRST_RADIUS = 1600
 Rules.DEFEND_FIRST_ANCIENT_FOES = 2
 Rules.DEFEND_FIRST_ANCIENT_RADIUS = 2000
-Rules.DEFEND_FIRST_SEEN = 5
+Rules.DEFEND_FIRST_SEEN = 10
 Rules.DEFEND_FIRST_KINDS = { rosh = true, tormentor = true }
 
 -- How many of `spots` (enemy heroes' last-seen locations, { x =, y = }) lie within `radius` of `loc`.
