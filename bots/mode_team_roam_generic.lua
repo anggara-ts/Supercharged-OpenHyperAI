@@ -25,6 +25,8 @@ local HuntTrace = require(GetScriptDirectory() .. "/lib/systems/hunt_trace")
 local RoamRules = require(GetScriptDirectory() .. "/lib/systems/team_roam_rules")
 local LastHitOverlay = require(GetScriptDirectory() .. "/lib/systems/last_hit_overlay")
 local TeamRoam = {}
+-- Perf.Step (#543): names the steps of GetDesire in [SHy-PERFALL] kind=detail. On the table: no new top-level local.
+TeamRoam.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local team = GetTeam()
 local engageTarget = nil
 local isAttackingTowerCreep, towerCreepTarget = false, nil
@@ -189,6 +191,7 @@ local function RoamDone(raw, final)
 	return final
 end
 function GetDesire()
+	TeamRoam.Step("roam.entry")
 	-- Weaver's Swarm (#602): every think, before the early returns below: the beetles' end (act=gone), the 2 s unsafe
 	-- memory, the HP samples and the outbid line (swarm_beetle.lua).
 	require(GetScriptDirectory() .. "/lib/systems/swarm_beetle").Tick(bot)
@@ -258,6 +261,7 @@ function GetDesire()
 	if offerUnit ~= nil then
 		LastHitOverlay.Offer(bot, offerUnit, adjustDesire(offerDesire), offerWhy)
 	end
+	TeamRoam.Step("roam.done")
 	return RoamDone(desire, adjustDesire(desire))
 end
 -- [SHy-ROAM] hunt-end: a hero / courier hunt that ran as team roam stopped (RoamRules.HuntExitWhy, or the hunt found
@@ -293,6 +297,7 @@ local function RetreatDesireNow()
 	return last.d
 end
 function GetDesireHelper()
+	TeamRoam.Step("roam.start")
 	local hpRatio = Fu.GetHP(bot)
 	isAvoidingTower = false
 	hasSpecialUnitTarget = false
@@ -334,11 +339,14 @@ function GetDesireHelper()
 			end
 		end
 	end
+	TeamRoam.Step("roam.enemyPositions")
 	Utils.SetFrameProcessTime(bot)
 	EnemyRoleEstimation.UpdateEnemyHeroPositions()
 	shouldAvoidEffects = false
+	TeamRoam.Step("roam.laneDesires")
 	bot.laneToPush = Fu.GetMostPushLaneDesire()
 	bot.laneToDefend = Fu.GetMostDefendLaneDesire()
+	TeamRoam.Step("roam.idleRole")
 	if DotaTime() - lastIdleCheckTime >= 1 or isIdle then
 		isIdle = Fu.CheckBotIdleState()
 		lastIdleCheckTime = DotaTime()
@@ -349,7 +357,9 @@ function GetDesireHelper()
 		isCore = Fu.IsCore(bot)
 		isSupport = not isCore
 	end
+	TeamRoam.Step("roam.itemOps")
 	ItemOpsDesire()
+	TeamRoam.Step("roam.laneCover")
 	-- Laning phase: cover a nearby ally an enemy hero engages (#228, bots/lib/systems/lane_cover.lua; it returns 0 after
 	-- the laning phase and ends a running cover there). help-core and help-ally below run only after it.
 	do
@@ -380,6 +390,7 @@ function GetDesireHelper()
 			)
 		end
 	end
+	TeamRoam.Step("roam.help")
 	local helpTarget
 	if not Fu.IsInLaningPhase() then
 		helpTarget, isHelpingCore = TeamRoam.ConsiderHelpWhenCoreIsTargeted()
@@ -412,6 +423,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	TeamRoam.Step("roam.near")
 	alliesNear = Fu.GetAlliesNearLoc(bot:GetLocation(), 2200)
 	enemiesNear = Fu.GetEnemiesNearLoc(bot:GetLocation(), 2000)
 	if not Fu.IsInLaningPhase() then
@@ -423,6 +435,7 @@ function GetDesireHelper()
 			return RemapValClamped(hpRatio, 0.3, 0.7, BOT_MODE_DESIRE_NONE, 0.4)
 		end
 	end
+	TeamRoam.Step("roam.laningTower")
 	isEscapingTower = false
 	if Fu.IsLaning(bot) then
 		if DotaTime() < towerEscapeUntil and towerEscapeLocation ~= nil then
@@ -462,6 +475,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	TeamRoam.Step("roam.swarm")
 	-- Weaver's Swarm (#602, maintainer 2026-12-27: "kill the swarm when safe, prioritize below heroes but on top of
 	-- creeps"): a beetle on this bot or an ally in reach, when no enemy hero engages. After the hero rules above, before
 	-- the last-hit snipe and the other special units; not scaled by HP, only under the outnumbered cap
@@ -480,6 +494,7 @@ function GetDesireHelper()
 			return swarmDesire
 		end
 	end
+	TeamRoam.Step("roam.snipe")
 	-- The snipe no longer wins team roam as a mode (#165): it is offered to the last-hit overlay at its old desire
 	-- (1.50, cut like team roam's own), which hits only where that desire beats the active mode, and holds the mode's
 	-- Think until the hit. Team roam's other rules below still decide its own desire. A Valve-run mode (defend,
@@ -556,6 +571,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	TeamRoam.Step("roam.bear")
 	if not bot:IsAlive() or bot:GetCurrentActionType() == BOT_ACTION_TYPE_DELAY then
 		roamWhy = "action-delay"
 		return BOT_MODE_DESIRE_NONE
@@ -669,6 +685,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	TeamRoam.Step("roam.specialUnits")
 	local specialUnitDesire = SpecialUnits.GetDesire(bot)
 	-- An enemy ward: 0 while retreat wants it, else always scaled by HP (#165, game 276: 1.15 on a sentry pulled
 	-- Techies and Io out of retreat at 13% HP). A refused ward falls through to the rest of team roam.
@@ -780,6 +797,7 @@ function GetDesireHelper()
 		end
 		return capped
 	end
+	TeamRoam.Step("roam.avoid")
 	if Fu.IsInLaningPhase() and bot:HasModifier("modifier_warlock_upheaval") then
 		shouldAvoidEffects = true
 		roamWhy = "avoid-effects"
@@ -790,6 +808,7 @@ function GetDesireHelper()
 		roamWhy = "avoid-effects"
 		return RemapValClamped(hpRatio, 0.3, 1, BOT_ACTION_DESIRE_VERYHIGH, BOT_ACTION_DESIRE_NONE)
 	end
+	TeamRoam.Step("roam.hunt")
 	-- A hero / courier hunt that won team roam keeps running while team roam is the active mode, until an exit rule
 	-- (#165: the gate below does not list team roam, so it used to switch the hunt off on its first think).
 	local keepHunt = false

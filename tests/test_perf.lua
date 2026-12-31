@@ -320,6 +320,55 @@ T.test("Perf.DetailSince: steps of a helper go to detail=, nil without a clock r
 	T.eq(detail["blink.none"], nil, "no reading, no step")
 end)
 
+T.test("Perf.Step: back-to-back steps of a desire go to detail=, the last one ended by the timed call", function()
+	local Perf = perf()
+	steppingClock()
+	local bot = GetBot()
+	local early = true
+	local desire = Perf.Wrap("team_roam.GetDesire", function()
+		Perf.Step("roam.start")
+		Perf.Step("roam.help")
+		if early then
+			return 0.4 -- an early return inside a step: the timed call ends it
+		end
+		Perf.Step("roam.hunt")
+		return 0.9
+	end)
+	T.eq(desire(), 0.4, "the desire passes through")
+	local detail = bot._perf.detail or {}
+	T.ok((detail["roam.start"] or 0) > 0, "first step")
+	T.ok((detail["roam.help"] or 0) > 0, "the step open at the early return")
+	T.eq(detail["roam.hunt"], nil, "a step never reached is not listed")
+	early = false
+	T.eq(desire(), 0.9)
+	detail = bot._perf.detail or {}
+	T.ok((detail["roam.hunt"] or 0) > 0, "the last step, ended by the call")
+	local split = 0
+	for _, seconds in pairs(detail) do
+		split = split + seconds
+	end
+	T.ok(split <= bot._perf.sum["team_roam.GetDesire"] + 1e-9, "the steps fit inside the calls")
+	-- A call that starts no step adds none: the last step ended with the call before.
+	local other = Perf.Wrap("laning.GetDesire", function() end)
+	local before = detail["roam.hunt"]
+	other()
+	T.eq((bot._perf.detail or {})["roam.hunt"], before, "nothing added outside the desire")
+	-- Perf.Step(nil) ends the running step without starting one.
+	local stopped = Perf.Wrap("farm.GetDesire", function()
+		Perf.Step("farm.scan")
+		Perf.Step(nil)
+	end)
+	stopped()
+	local scan = (bot._perf.detail or {})["farm.scan"]
+	T.ok((scan or 0) > 0, "the ended step is kept")
+	other()
+	T.eq((bot._perf.detail or {})["farm.scan"], scan, "and does not grow afterwards")
+	-- A step started outside a timed call is dropped when the next timed call starts.
+	Perf.Step("stray.step")
+	other()
+	T.eq((bot._perf.detail or {})["stray.step"], nil, "not added to the next call")
+end)
+
 T.test("Perf.Format: unsplit stays on the line when the parts are cut to the top few", function()
 	local Perf = perf()
 	local window = {

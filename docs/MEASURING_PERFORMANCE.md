@@ -125,6 +125,10 @@ Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/p
 
 - `[SHy-PERFSUM]`: the total (`ms/s`), the six biggest entry points (`top=`), every part of `ItemUsageThink`
   (`parts=`, they add up to it) and the ten biggest named helpers (`detail=`).
+- `Perf.Step(name)` (#543): back-to-back steps of one timed call, listed with the named helpers. The desires of
+  team roam (`roam.*`), retreat (`retreat.*`), defend (`defend.*`, the three lanes together) and push (`push.*`)
+  are cut into 11 to 17 steps each, at the top-level blocks of the function; a step ends where the next begins or
+  where the call returns. They change no decision: one clock read per boundary.
 - `[SHy-PERFALL]` (#543): the same 5 minutes in full. `kind=fn` lists every timed entry point as
   `<name>=<ms>ms/<calls>`, `kind=detail` every named helper; a list is cut into lines (`line=1/2`) because the
   console cuts a line at about 1024 characters. `top=6` named only 74 to 75% of a bot's script time.
