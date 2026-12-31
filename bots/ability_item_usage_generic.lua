@@ -1740,8 +1740,13 @@ local function ConsiderBuyback()
 end
 bot.SShopUser = false
 -- Courier timing shares one chunk local (the 200-local limit).
-local Courier =
-	{ lastCourierActionTime = -90, courierState = -1, lastCourierReturnTime = -90, lastCourierBurstTime = -90 }
+local Courier = {
+	lastCourierActionTime = -90,
+	courierState = -1,
+	lastCourierReturnTime = -90,
+	lastCourierBurstTime = -90,
+	pauseWait = false,
+}
 local function ManageCourier()
 	if
 		DotaTime() < -56
@@ -1844,7 +1849,8 @@ local function ManageCourier()
 			)
 		then
 			local stashItemCount = Usage.GetNumStashItem(bot)
-			if stashItemCount > 0 and now >= 20 then
+			-- Courier.pauseWait: just after a game pause (#613, CourierUsageThink).
+			if stashItemCount > 0 and now >= 20 and not Courier.pauseWait then
 				if
 					bot.currBuyingBasicItemList ~= nil and #bot.currBuyingBasicItemList == 0
 					or bot.currBuyingBasicItem ~= nil
@@ -16502,6 +16508,10 @@ function CourierUsageThink()
 		return
 	end
 	bot.lastCourierFrameProcessTime = DotaTime()
+	-- #613: for COURIER_WAIT s after a game pause the stash stays put, so the pause guard can sell a refused pause buy
+	-- from the stash first ([SHy-COURIER] pause-wait; bots/lib/systems/pause_rebuy.lua).
+	local okWait, pauseWait = pcall(require(GetScriptDirectory() .. "/lib/systems/pause_rebuy").CourierWait, bot)
+	Courier.pauseWait = okWait and pauseWait == true
 	if not bot:IsIllusion() then
 		ManageCourier()
 	end

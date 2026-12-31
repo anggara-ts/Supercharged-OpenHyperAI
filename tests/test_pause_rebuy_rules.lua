@@ -106,3 +106,88 @@ T.test("pause rebuy: a sale counts only with the gold back (a courier take is no
 	T.eq(R.Sold(1, 0, 322, 322, 90), false, "the courier took the Tango")
 	T.eq(R.Sold(1, 1, 322, 367, 90), false, "still there")
 end)
+
+T.test(
+	"pause rebuy: live game a1bff8d Dazzle, pause-bought Branches are sold unless the rest of the build needs them",
+	function()
+		local R = load()
+		-- t=2030 / t=2109: his Magic Wand went into the Holy Locket at t=1854; the rest of the build (Glimmer Cape,
+		-- Headdress, Force Staff, ...) has no Branches, so the PlanNeeds count is 0 and the pause's Branches go.
+		local verdict, why =
+			R.Verdict("item_branches", { held = {}, laning = false, planNeeds = { item_glimmer_cape = 1 } })
+		T.eq(verdict, "sell")
+		T.eq(why, "starting-item")
+		-- The same pause buy while a Magic Wand is still to build (two Branches in it) is kept.
+		verdict, why = R.Verdict(
+			"item_branches",
+			{ held = { item_branches = 1 }, laning = false, planNeeds = { item_branches = 2 } }
+		)
+		T.eq(verdict, "keep")
+		T.eq(why, "build-needs")
+		-- With the plan unknown (no planNeeds) the Crown and the Magic Stick are not refused.
+		T.eq(R.Verdict("item_crown", { laning = false }), "keep")
+		T.eq(R.Verdict("item_magic_stick", { laning = false }), "keep")
+	end
+)
+
+T.test("pause rebuy: the gave-up line says why a refused item was left alone", function()
+	local R = load()
+	-- Live game a1bff8d, t=1937: Dazzle's Blood Grenade had left the bag (held=0 of=1), his Mango never saw a shop.
+	T.eq(R.GiveUpReason(0, 1, 0), "gone")
+	T.eq(R.GiveUpReason(1, 1, 0), "no-shop")
+	T.eq(R.GiveUpReason(1, 1, nil), "no-shop", "nothing counted yet")
+	-- At a shop, and the sale did not go through.
+	T.eq(R.GiveUpReason(1, 1, 3), "sale-failed")
+	-- Two copies when judged (one held before the pause), one left: gone, not no-shop.
+	T.eq(R.GiveUpReason(1, 2, 0), "gone")
+end)
+
+T.test("pause rebuy: a pause-bought part the rest of the build is not made from is sold (game 339)", function()
+	local R = load()
+	-- Maintainer, 2026-12-31 (#679): "agree to all defaults". Dazzle after his Holy Locket (t=1854): the plan is
+	-- Glimmer Cape (Shadow Amulet, Cloak, recipe) and on; the pauses bought a Crown (t=2025), a Magic Stick (t=2134)
+	-- and the wand recipe (t=2373).
+	local dazzlePlan = { item_shadow_amulet = 1, item_cloak = 1, item_recipe_glimmer_cape = 1, item_ring_of_regen = 1 }
+	for _, name in ipairs({ "item_crown", "item_magic_stick", "item_recipe_magic_wand" }) do
+		local verdict, why =
+			R.Verdict(name, { held = { item_holy_locket = 1 }, laning = false, planNeeds = dazzlePlan })
+		T.eq(verdict, "sell", name)
+		T.eq(why, "not-in-plan", name)
+	end
+	-- Earthshaker (t=1729, t=2109), building Kaya with Arcane Boots owned: the Belt of Strength and the Gloves.
+	local shakerPlan = { item_staff_of_wizardry = 1, item_recipe_kaya = 1 }
+	for _, name in ipairs({ "item_belt_of_strength", "item_gloves" }) do
+		local verdict, why =
+			R.Verdict(name, { held = { item_arcane_boots = 1 }, laning = false, planNeeds = shakerPlan })
+		T.eq(verdict, "sell", name)
+		T.eq(why, "not-in-plan", name)
+	end
+	-- A part the build is made from stays (the Shadow Amulet for the Glimmer Cape), in the laning stage too.
+	local verdict, why = R.Verdict("item_shadow_amulet", { laning = true, planNeeds = dazzlePlan })
+	T.eq(verdict, "keep")
+	T.eq(why, "build-needs")
+end)
+
+T.test("pause rebuy: not-in-plan spares finished items, our own non-build buys and an unknown plan", function()
+	local R = load()
+	local plan = { item_staff_of_wizardry = 1 }
+	T.eq(select(2, R.Verdict("item_magic_wand", { planNeeds = plan, composite = true })), "not-limited")
+	for _, name in ipairs({ "item_ward_observer", "item_ward_sentry", "item_dust", "item_smoke_of_deceit", "item_gem" }) do
+		T.eq(R.Verdict(name, { planNeeds = plan }), "keep", name)
+	end
+	T.eq(R.Verdict("item_aghanims_shard", { planNeeds = plan }), "keep")
+	-- planNeeds nil: the plan could not be read whole (pause_rebuy.lua PlanNeeds), so a part is kept.
+	T.eq(select(2, R.Verdict("item_crown", { laning = false })), "not-limited")
+	-- The earlier limits still decide their own items: a TP held, a starting item, Boots.
+	T.eq(select(2, R.Verdict("item_tpscroll", { held = {}, planNeeds = plan })), "no-tp")
+	T.eq(select(2, R.Verdict("item_tango", { laning = false, planNeeds = plan })), "starting-item")
+end)
+
+T.test("pause rebuy: the courier waits COURIER_WAIT s after a pause", function()
+	local R = load()
+	T.eq(R.COURIER_WAIT, 3)
+	T.eq(R.CourierWaits(2025, nil), false, "no pause")
+	T.eq(R.CourierWaits(2025, 2028), true)
+	T.eq(R.CourierWaits(2027.9, 2028), true)
+	T.eq(R.CourierWaits(2028, 2028), false, "the wait is over")
+end)

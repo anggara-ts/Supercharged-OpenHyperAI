@@ -8,7 +8,13 @@
 --   - no starting item rebought after the laning stage (Tango, Healing Salve, Clarity and the other starting
 --     consumables and Branches), unless the rest of the build is made from it;
 --   - no TP beyond the one kept (a TP bought while one is held).
--- Anything else a pause buys is kept and logged (verdict=keep why=not-limited).
+-- Maintainer, 2026-12-31 (#613/#679, "agree to all defaults"): also no part (a basic item or a recipe) that the rest
+-- of the build is not made from (why=not-in-plan). No script line buys during a pause, so a pause-bought part with
+-- plan=0 is never one our build asked for. Game 339 (live, a1bff8d): the pauses rebuilt whole items from parts, and
+-- the guard left them: Dazzle's Crown (450), Magic Stick (200) and wand recipe (150) after his Holy Locket was done;
+-- Earthshaker's Belt of Strength (450) and Gloves (450), Power Treads parts, with Arcane Boots owned.
+-- Anything else a pause buys (a finished item, wards, Dust, Smoke, Gem, Shard, or a part the build needs) is kept
+-- and logged (verdict=keep why=not-limited | build-needs).
 local Rules = {}
 
 -- Every boots item: the plain pair and what it is built into.
@@ -34,6 +40,31 @@ Rules.STARTING = {
 	item_blood_grenade = true,
 	item_branches = true,
 }
+
+-- Items our own buy rules get outside the item build (support wards and Dust, Smoke, the Gem, the Shard; the TP has its
+-- own rule above; item_purchase_generic.lua): a pause buy of one is kept even when the build list does not name it.
+Rules.PLAN_FREE = {
+	item_ward_observer = true,
+	item_ward_sentry = true,
+	item_ward_dispenser = true,
+	item_dust = true,
+	item_smoke_of_deceit = true,
+	item_gem = true,
+	item_aghanims_shard = true,
+	item_tpscroll = true,
+}
+
+-- After a pause the courier waits this many seconds of game time before it takes the stash, so a refused item is sold
+-- from the stash first (maintainer, 2026-12-31: "agree to all defaults", about 3 s). Game 339: a stash sale works away
+-- from a shop and gave the full cost back (t=1141, Dazzle and Earthshaker +92 / +91 for a 90-gold Tango at the bot
+-- T2; t=1730, Earthshaker +502 for 500-gold Boots), while the courier had taken Dazzle's Grenade and Mango at the
+-- resume (t=1728) and his Crown and Branches (t=2025) before the guard saw them.
+Rules.COURIER_WAIT = 3
+
+-- True while the courier waits after a pause. now: game time; waitUntil: the end of the wait, or nil.
+function Rules.CourierWaits(now, waitUntil)
+	return waitUntil ~= nil and now < waitUntil
+end
 
 -- A pause buy's gold drop may fall a little short of its cost (passive income between the last think before the pause
 -- and the first one after it). Small, so a courier delivery (no gold spent) is not read as a buy.
@@ -85,6 +116,11 @@ function Rules.Verdict(name, c)
 		end
 		return "keep", keep == 2 and "tp-late" or "no-tp"
 	end
+	-- Live game a1bff8d (t=2030, t=2109): Dazzle's two Branches were sold as starting items. Both were pause buys (gold
+	-- 609 -> 106 for a Crown and Branches, 74 -> 21 for Branches, no script buy line), and the rest of his build
+	-- (Glimmer Cape, Headdress, Force Staff, Guardian Greaves, ...) has no Branches: his Magic Wand went into the Holy
+	-- Locket at t=1854. The Magic Stick (t=2134) and the wand recipe (t=2373) were pause buys too, not a script rebuild,
+	-- so the sale was right; `plan=` on the pause-rebuy line shows the count the rest of the build needs.
 	if Rules.STARTING[name] then
 		if c.laning then
 			return "keep", "laning"
@@ -93,6 +129,14 @@ function Rules.Verdict(name, c)
 			return "keep", "build-needs"
 		end
 		return "sell", "starting-item"
+	end
+	-- c.planNeeds unset: the plan is not known, so nothing is refused for it. c.composite: the item is built from parts
+	-- (a finished item), which a pause buy does not refuse.
+	if c.planNeeds ~= nil and not c.composite and not Rules.PLAN_FREE[name] then
+		if (needs[name] or 0) > 0 then
+			return "keep", "build-needs"
+		end
+		return "sell", "not-in-plan"
 	end
 	return "keep", "not-limited"
 end
@@ -123,6 +167,22 @@ end
 -- gold (the courier took it) is not sold.
 function Rules.Sold(countBefore, countNow, goldBefore, goldNow, cost)
 	return countNow < countBefore and goldNow - goldBefore >= Rules.SOLD_SHARE * (cost or 0)
+end
+
+-- Why a refused item is left alone after GIVE_UP, for the gave-up line. countNow / countJudged: the copies held now and
+-- when it was judged; shopThinks: the thinks the bot stood at a shop while it held the copy. "gone": fewer copies than
+-- judged (used, dropped, or still on the courier); "no-shop": never at a shop (a copy in the bag sells only at one);
+-- "sale-failed": at a shop, but no sale went through (the line's fails= counts them).
+-- Live game a1bff8d (t=1937): Dazzle's Blood Grenade left the bag a second after it arrived (gone), his Mango stayed in
+-- a main slot with the fountain 5000-7600 away for the 180 s (no-shop).
+function Rules.GiveUpReason(countNow, countJudged, shopThinks)
+	if (countNow or 0) < (countJudged or 0) then
+		return "gone"
+	end
+	if (shopThinks or 0) <= 0 then
+		return "no-shop"
+	end
+	return "sale-failed"
 end
 
 return Rules
