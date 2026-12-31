@@ -367,6 +367,46 @@ Over a game (game 335, five-minute windows): `ItemUsageThink` goes from 81,000 c
 calls of 250 to 280 us. Dead bots do not think and a late-game bot has more to look at; the two cancel and the total
 stays flat. Each `GetDesire()` is called about 8,500 times a window all game.
 
+### What a CPU trace shows
+
+`tools/cpu-trace.bat plan` (an administrator terminal, started once at hero pick) records 60 seconds of CPU samples
+of the whole PC at 12, 32 and 50 minutes from then, with Windows' own kernel logger, so the game is never left while
+it records (an unfocused client runs at 16 to 20 FPS). `node tools/cpu-trace-read.js <file.etl>` gives each sample
+of `dota2.exe` its module and its thread. It has module names only: no function names and no call stacks.
+
+Lobby game 343 (2026-12-31, 76 minutes, 9 bots and the maintainer), recordings at game minutes 10, 30 and 48,
+288,688 samples of `dota2.exe`:
+
+- **The main thread is busy about 80% of every second** in all three (786, 807 and 799 ms a second). Less the
+  short frames that is 23 to 24 ms for each of the 30 tick frames a second, and the frame capture of the same game
+  says 21.4 ms (minutes 0 to 10) to 27.2 ms (after minute 50). An even 60 FPS needs 16.7 ms.
+
+  | main thread, ms a second | minute 10 | minute 30 | minute 48 | per tick |
+  |---|---|---|---|---|
+  | `server.dll` (the game server, the bot API's functions) | 222 | 234 | 246 | 7.4 to 8.2 ms |
+  | `client.dll` | 154 | 174 | 160 | about 5 ms |
+  | `vscript.dll` (the Lua VM: our script) | 125 | 88 | 113 | 2.9 to 4.2 ms |
+  | `tier0.dll` | 51 | 51 | 49 | 1.7 ms |
+  | `particles.dll` | 36 | 48 | 42 | 1.2 to 1.6 ms |
+  | `networksystem.dll` | 28 | 30 | 28 | 0.9 ms |
+  | `panorama.dll`, `engine2.dll`, `animationsystem.dll` | 69 | 74 | 68 | 2.3 ms |
+  | the rest (kernel, render system, physics, scene system, ...) | 102 | 107 | 93 | about 3 ms |
+
+  The per-tick column divides by 30; the client modules also run in the short frames, so for them it is the upper end.
+- **The timed script is the `vscript.dll` line.** In the same 60 seconds the probe timed 142.6, 96.7 and 128.5 ms a
+  second: 88% to 91% of the timed script is spent inside the Lua VM and its call glue, about a tenth in the engine
+  functions it calls. So fewer engine calls save little by themselves; less Lua work does.
+- **The game runs our Lua in the interpreter.** JIT-compiled code would lie outside every module, and none of the
+  288,688 samples does. A timing made with the tests' stub has to be the interpreted one (`luajit -joff`).
+- **Only the server part grew**: `server.dll` +24 ms a second from minute 10 to 48 (0.8 ms a tick), as the headless
+  games said. `client.dll`, particles and the rest moved within a few ms.
+- **Other threads**: the graphics driver's thread 123 to 177 ms a second, three worker threads about 135 each
+  (particles, `client.dll`, scene system). The whole process uses 1.5 to 1.7 cores. The maintainer's laptop has one
+  GPU, an integrated one; GPU time is 11 to 14 ms a frame.
+
+Three minutes of one game. What it settles: our Lua is 3 to 4 ms of a tick frame of 23 to 27 ms, the server and the
+client's own per-tick work are bigger, and the part that grows with game time is the server's.
+
 ### What was changed
 
 - **The calm rule** (PR #673, merged 2026-12-30). The heavy part of the item think (item rules, hero spells, dispel,
@@ -428,16 +468,17 @@ A slow game is not always the scripts. Check these first:
 
 - Split `team_roam` and Valve's own modes out of the "other" bucket (per-mode counts in headless games), and a
   fountain game with forced modes and an empty `Think()` (waits for `vscripts/bots`).
-- Inner timing in the expensive desires (`team_roam`, `retreat`, defend, push), so their parts have names. Proposed,
-  not decided.
-- Name the engine's share: the engine's profiler switches on a headless server, an operating-system trace in a
-  lobby game.
+- The expensive desires have named steps (`Perf.Step`, PR #683). Game 343: `roam.specialUnits`
+  (`SpecialUnits.GetDesire`) is 0.164 of team roam's 0.284 ms a tick; `retreat.read` 0.080 of 0.250;
+  `defend.building` and `defend.threat` 0.193 of 0.351; `push.start` and `push.after` 0.110 of 0.210. Open: cut
+  them, the first behind an A/B switch.
+- Name the engine's share by function: the engine's profiler switches on a headless server. The trace above has
+  module names only.
 - A lobby game with Valve's default bots under the present video settings, console log kept.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
-- The `GetIncomingTrackingProjectiles()` leak: read `saved=` against `returned=` and the call sites of `[SHy-PROJ]`
-  in the first games with the per-frame read. If most of the returns are left, the lever is asking less often, which
-  changes last-hit and dodge timing and is a decision for the maintainer. Also what the memory from before the horn
-  is.
-- The client-side part of a tick frame (about 9 ms late in game 335) has no name yet: a CPU trace of a rendered
-  lobby game, early and late.
+- The `GetIncomingTrackingProjectiles()` leak: the per-frame read saves 37% to 41% of the entries (game 343). Of
+  what is left, the outpost mode's Chain Frost check could run only when the enemy can cast Chain Frost (proposed,
+  not decided); the last-hit damage read could only ask less often, which changes last-hit timing and is a decision
+  for the maintainer. Also what the memory from before the horn is.
+- A second traced game, with a recording after minute 60, where the tick frame is longest.

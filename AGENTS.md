@@ -148,7 +148,8 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   changes is seen once `Stub.time` moves too (a frame is `1 / 30`).
 - **A performance change is measured in a game** (maintainer, 2026-11-25: "the lua may call fewer API but overall
   CPU usage (API engine vs Lua) should be measured"). Fewer engine calls are not proof. Neither is a timing with the
-  tests' stub (for #251 its interpreted and its compiled run gave opposite answers), and neither are two games, one
+  tests' stub (for #251 its interpreted and its compiled run gave opposite answers; the game runs the interpreter,
+  `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"), and neither are two games, one
   before and one after: two games of one build differ by 7% to 12% in script time (#153). Put the change behind a
   switch of the A/B harness (`PerfAb.Define` in `bots/dev/perf_ab.lua`; the steps are in
   `docs/MEASURING_PERFORMANCE.md`): it runs the change against the old code on neighbouring frames of one game, and
