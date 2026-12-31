@@ -25,8 +25,6 @@ local HuntTrace = require(GetScriptDirectory() .. "/lib/systems/hunt_trace")
 local RoamRules = require(GetScriptDirectory() .. "/lib/systems/team_roam_rules")
 local LastHitOverlay = require(GetScriptDirectory() .. "/lib/systems/last_hit_overlay")
 local TeamRoam = {}
--- Perf.Step (#543): names the steps of GetDesire in [SHy-PERFALL] kind=detail. On the table: no new top-level local.
-TeamRoam.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local team = GetTeam()
 local engageTarget = nil
 local isAttackingTowerCreep, towerCreepTarget = false, nil
@@ -38,6 +36,8 @@ local lastIdleCheckTime, isIdle = -1, false
 local isHelpingAlly, isHelpingCore = false, false
 local alliesNear, enemiesNear
 local isAvoidingTower = false
+-- Perf.Step (#543): names the steps of GetDesire in [SHy-PERFALL] kind=detail. On the table: no new top-level local.
+TeamRoam.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local towerAvoidLocation = nil
 local towerAvoidUntil = 0
 local towerAvoidDuration = 3
@@ -182,6 +182,7 @@ local function RoamTrace(raw, final)
 end
 -- Returns final unchanged; the diagnostics cannot change it (pcall).
 local function RoamDone(raw, final)
+	TeamRoam.Step("roam.done")
 	local okT, errT = pcall(RoamTrace, raw, final)
 	-- A broken trace prints once per bot instead of leaving no ROAMSTAT line and no clue.
 	if not okT and not bot._roamTraceErr then
@@ -261,7 +262,6 @@ function GetDesire()
 	if offerUnit ~= nil then
 		LastHitOverlay.Offer(bot, offerUnit, adjustDesire(offerDesire), offerWhy)
 	end
-	TeamRoam.Step("roam.done")
 	return RoamDone(desire, adjustDesire(desire))
 end
 -- [SHy-ROAM] hunt-end: a hero / courier hunt that ran as team roam stopped (RoamRules.HuntExitWhy, or the hunt found
@@ -808,9 +808,9 @@ function GetDesireHelper()
 		roamWhy = "avoid-effects"
 		return RemapValClamped(hpRatio, 0.3, 1, BOT_ACTION_DESIRE_VERYHIGH, BOT_ACTION_DESIRE_NONE)
 	end
-	TeamRoam.Step("roam.hunt")
 	-- A hero / courier hunt that won team roam keeps running while team roam is the active mode, until an exit rule
 	-- (#165: the gate below does not list team roam, so it used to switch the hunt off on its first think).
+	TeamRoam.Step("roam.hunt")
 	local keepHunt = false
 	-- Laning mode is not in the gate below: a courier the lane rule allows opens it (#165, game 067).
 	local laneCourier = nil

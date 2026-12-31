@@ -1,7 +1,5 @@
 -- Retreat mode. Also pulls a bot off a wisdom-shrine walk that has become dangerous.
 local Retreat = {}
--- Perf.Step (#543): names the steps of GetDesire in [SHy-PERFALL] kind=detail. On the table: no new top-level local.
-Retreat.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
@@ -9,6 +7,8 @@ local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
 -- The shared dive rule (#12): a healthy bot may finish a nearly dead lone hero under a T1 / T2. On the module table: this
 -- file gets no new top-level local.
 Retreat.TowerDive = require(GetScriptDirectory() .. "/lib/systems/tower_dive")
+-- Perf.Step (#543): names the steps of GetDesire in [SHy-PERFALL] kind=detail. On the table: no new top-level local.
+Retreat.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local bot = GetBot()
 local hpRatio, mpRatio, botName, botHealth, healthRegen, manaRegen, botLocation, botTarget
 local botLevel, activeMode
