@@ -1828,6 +1828,12 @@ end
 pcall(function()
 	require(GetScriptDirectory() .. "/lib/systems/ability_guard").Install(CDOTABaseAbility_BotScript)
 end)
+-- #348: GetCurrentActiveAbility on Roshan, a neutral creep or another team's non-hero answers nil here instead of
+-- asking the engine, which refuses it with a console warning ("isn't a bot"; lib/systems/active_ability_guard.lua).
+pcall(function()
+	local ActiveAbilityGuard = require(GetScriptDirectory() .. "/lib/systems/active_ability_guard")
+	ActiveAbilityGuard.Install(CDOTA_Bot_Script, { log = DebugLogOn() })
+end)
 local GlobalOverrides = {
 	orig_GetTeamPlayers = originalGetTeamPlayers,
 	GetTeamPlayers = GetTeamPlayers,
