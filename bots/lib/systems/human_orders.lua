@@ -1571,6 +1571,15 @@ local function DangerFor(bot)
 	return order, entry
 end
 
+-- Is this bot answering the current order (its entry obeys)? The order, else nil. A read only: unlike Orders.ForBot it
+-- never queues or ends the bot's part, so other systems (the farm TP, #684) may ask it.
+function Orders.Responding(bot)
+	if EntryOf(state.order, bot) ~= nil then
+		return state.order
+	end
+	return nil
+end
+
 -- This bot's part in the current order: the order and its entry, else nil. While the bot backs off from a danger
 -- ping (DangerFor) the order waits (the back-off, DangerBackoff, is at least a forced order's 0.97).
 function Orders.ForBot(bot)

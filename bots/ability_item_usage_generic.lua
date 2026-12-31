@@ -2233,6 +2233,32 @@ function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
 	end
 	return true
 end
+-- No farm TP while the bot answers a human order (#684; maintainer, 2026-12-31: "yes" to the default; game 341 t=2292:
+-- Invoker on the way to a Tormentor order, `tpscroll why=飞鞋带线 targetLane=bot` took him to the bottom T2 and the
+-- order gave up). Called last in each farm TP's condition, so it logs only a TP it stops. Line (once per 10s per bot):
+-- [SHy-TP] tp-skip why=order reason= id= kind=.
+function Usage.FarmTpOrderSkip(unit, reason)
+	local order = require(GetScriptDirectory() .. "/lib/systems/human_orders").Responding(unit)
+	if order == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._farmTpOrderLogAt or -999) then
+		unit._farmTpOrderLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=order reason=%s id=%s kind=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(reason),
+				tostring(order.id),
+				tostring(order.kind)
+			)
+		)
+	end
+	return true
+end
 -- No lane-farm TP while the team's advantage window runs (#12, game 106 fix A.4: 22:13 Sniper `tpscroll why=线上打钱`
 -- and 29:29 Viper `tpscroll why=飞鞋带线 hp=0.53` out of running windows). Called last in the farm TP's condition, so
 -- it logs only a TP it stops. Line (once per 10s per bot): [SHy-TP] tp-skip why=window reason= window= hp=.
@@ -8766,6 +8792,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if tpLocation ~= nil and Usage.TpTimed("tp:lane-danger", Usage.LaneTpBlocked, "farm") then
 			tpLocation = nil
 		end
+		if tpLocation ~= nil and Usage.FarmTpOrderSkip(bot, "fountain-farm") then
+			tpLocation = nil
+		end
 		if tpLocation ~= nil then
 			hEffectTarget = tpLocation
 			castReason = "出去发育"
@@ -8812,6 +8841,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 					GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500
 					and #alliesNearLane == 0
 					and not Usage.FarmTpWindowSkip(bot, "boots-lane")
+					and not Usage.FarmTpOrderSkip(bot, "boots-lane")
 				then
 					Fu.Role["lastFarmTpTime"] = DotaTime()
 					castReason = "飞鞋带线"
@@ -8835,6 +8865,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				and GetUnitToLocationDistance(bot, nearestTpSpot) > tpDistance - 800
 				and #alliesNearLane == 0
 				and not Usage.FarmTpWindowSkip(bot, "lane-farm")
+				and not Usage.FarmTpOrderSkip(bot, "lane-farm")
 			then
 				Fu.Role["lastFarmTpTime"] = DotaTime()
 				castReason = "线上打钱"
