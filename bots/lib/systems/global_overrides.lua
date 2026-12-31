@@ -646,6 +646,9 @@ end
 -- WasRecentlyDamagedByAnyHero: nil for a unit that is not a hero; false, without the engine, for a hero not on our team
 -- (#627: the engine refuses it with a console warning per call). bots/lib/systems/unit_read_guard.lua.
 require(GetScriptDirectory() .. "/lib/systems/unit_read_guard").Install(CDOTA_Bot_Script, { log = DebugLogOn() })
+-- GetIncomingTrackingProjectiles: one engine call per unit per frame (#543: every projectile the engine returns leaks
+-- Lua memory, and nothing frees it). bots/lib/systems/projectile_reads.lua.
+require(GetScriptDirectory() .. "/lib/systems/projectile_reads").Install(CDOTA_Bot_Script, { log = DebugLogOn() })
 local originalGetNearbyTowers = CDOTA_Bot_Script.GetNearbyTowers
 function CDOTA_Bot_Script:GetNearbyTowers(radius, isEnemy)
 	if not self:IsHero() then
