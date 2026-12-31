@@ -48,10 +48,10 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
 - **Evasive maneuvers (`mode_evasive_maneuvers_generic.lua`)** - Valve's projectile/AoE dodging. Overriding
   it would drop the dodging. Where it gets bots killed (low HP, outnumbered), `mode_retreat_generic.lua`
   returns a desire above it instead (`[SHy-RETREAT] over-evasive`).
-- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A script
-  finds `ability_lamp_use` only during Valve's own visit, close to the watcher (game 118: `lamp=nil` on
-  `native-enter` 600-900 away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200), so a
-  replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
+- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A bot has
+  no `ability_lamp_use` until Valve's mode has lit a watcher once (game 118: `lamp=nil` on `native-enter` 600-900
+  away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200; games 306-314: nil on each
+  bot's first `native-enter`, ok on every later one), so a replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
   (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
   lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
   ~35s). Do not add the file back.
