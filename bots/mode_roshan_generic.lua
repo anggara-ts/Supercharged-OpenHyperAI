@@ -31,11 +31,6 @@ local wasRoshanAlive = false
 local hasEnoughDps = false
 local roshan
 local hasHumanInTeam = nil
-local humanInviteStartTime = 0
-local humanInviteCooldownUntil = 0
-local humanInviteDuration = 15
-local humanInviteCooldown = 3 * 60
-local humanInviteCooldownTurbo = 2 * 60
 local dipUntil = 0
 local nextDipAllowedAt = 0
 local dipDuration = 1.5
@@ -240,21 +235,46 @@ local ACK_GRACE = 4
 -- ackSet: allies who acked inside the grace. A late joiner (decliner whose own mode ended) is
 -- welcome but not waited for: it is neither required nor counted as still walking, so the group
 -- that already gathered does not hold for it (it used to, up to the 40s cap).
-local function RoshanGather(pit, callAge, ackSet)
+-- humanSet: humans whose Roshan order ran during this gather (#306, game 273 t=3435-3501: the human who pinged Roshan,
+-- counted by the order's power read, went to `declined` after the grace and the take dropped `weak-group coming=4
+-- declined=weaver` three times). He stays acked for the gather when his order times out before the commit (an ask
+-- order lasts 25s). RoshanRules.GatherAcked, the same human rule as the power read (RoshanRules.HumanCounts).
+-- skip: ordered humans the gather goes without (roshan_human_away.lua Skip, #306 round 9): outside the ring they are
+-- neither waited for nor counted as coming.
+local function RoshanGather(pit, callAge, ackSet, humanSet, skip)
 	-- #404 (game 131 28:35): the grouped ring, shared with the team commit and the wait-camp limit.
 	local ring = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules").GROUP_RING
 	ackSet = ackSet or {}
+	humanSet = humanSet or {}
 	local grouped, pending, required = 0, 0, 0
 	local declined = {}
 	local coming = {}
 	local players = GetTeamPlayers(GetTeam())
+	local orderHuman = HumanOrders.TeamRoshHuman()
 	for wasRoshanAlive = 1, #players do
 		local ally = GetTeamMember(wasRoshanAlive)
 		if AllyShouldJoin(ally) then
 			local dist = GetUnitToLocationDistance(ally, pit)
-			local acked = ally == bot or (ally:IsBot() and AllyActiveMode(ally) == BOT_MODE_ROSHAN)
-			local inGrace = (callAge or 0) < ACK_GRACE
 			local pid = ally:GetPlayerID()
+			local human = HumanOrders.IsHumanUnit(ally)
+			if human and orderHuman ~= nil and ally == orderHuman and not humanSet[pid] then
+				humanSet[pid] = true
+				-- Once per gather: [SHy-ROSH] gather-human-ack hero=<human> dist= age=.
+				RoshLog(
+					"gather-human-ack hero=%s dist=%.0f age=%.0f",
+					(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+					dist,
+					callAge or 0
+				)
+			end
+			local acked = RoshanRules.GatherAcked({
+				self = ally == bot,
+				human = human,
+				ordered = humanSet[pid] == true,
+				atPit = dist <= RoshanRules.HUMAN_AT_PIT_RANGE,
+				roshMode = not human and AllyActiveMode(ally) == BOT_MODE_ROSHAN,
+			})
+			local inGrace = (callAge or 0) < ACK_GRACE
 			if inGrace and (acked or dist <= ring) then
 				ackSet[pid] = true
 			end
@@ -262,6 +282,8 @@ local function RoshanGather(pit, callAge, ackSet)
 				grouped = grouped + 1
 				required = required + 1
 				coming[#coming + 1] = ally
+			elseif skip ~= nil and skip[pid] then
+				-- The ordering human stayed away and the bots go without him.
 			elseif acked and (inGrace or ackSet[pid]) then
 				required = required + 1
 				coming[#coming + 1] = ally
@@ -419,7 +441,9 @@ local function LogFinishClear(src, allies, foes)
 	RoshLog("finish-clear src=%s allies=%d foes=%d roshHp=%.2f", src, allies or 0, foes or 0, roshRatioNow or -1)
 end
 -- Safe to start/continue Roshan: numbers + pit not contested. Returns ok, why.
-local function IsRoshanEngageSafe(roshanLocation, finishing)
+-- orderTake: a human's Roshan order runs for this bot, or its take was committed under one (RoshanOrderRules.OrderTake,
+-- #306 live game 314): the bots' own numbers rule does not drop it (why=order>even(4v5), logged order-numbers src=).
+local function IsRoshanEngageSafe(roshanLocation, finishing, orderTake, src)
 	if roshanLocation == nil then
 		return false, "no-pit"
 	end
@@ -476,7 +500,15 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 		return false, string.format("pit-held(%d)", remembered)
 	end
 	-- Fresh take: need a real numbers edge or missing enemies — never full 5v5.
-	return FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
+	local numbersOk, numbersWhy = FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
+	if not numbersOk and orderTake then
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		if OrderRules.OrderSkips(orderTake, numbersWhy) then
+			OrderRules.Log(bot, numbersWhy, src, orderTake)
+			return true, "order>" .. tostring(numbersWhy)
+		end
+	end
+	return numbersOk, numbersWhy
 end
 -- Roshan's damage per second on `ally`: his own estimate when he can be seen (learned for later), else the last
 -- learned value, else RoshanRules.FALLBACK_DPS (measured from the step-out lines).
@@ -604,8 +636,9 @@ end
 -- 092: within 1800 left out a fifth hero 2150-2240 away, so the tank read 15-16 against a half of 25-29), plus, when
 -- countArrivals, the ones farther out whose walk (distance / 320) + kill + 3 fits the kill window (the gather's own
 -- straggler budget). A windowTight or capped commit goes without the stragglers, so they do not count in its tank fit
--- (cursor review fix A.2; game 069). Returns ok, why, count.
-local function GroupFitAt(roshanLocation, countArrivals)
+-- (cursor review fix A.2; game 069). skip: player IDs left out (the ordering human who stayed away, #306 round 9).
+-- unitsOut: a table the heroes counted are added to (or nil). Returns ok, why, count.
+local function GroupFitAt(roshanLocation, countArrivals, skip, unitsOut)
 	local members, groupDps, names = {}, 0, {}
 	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
@@ -628,7 +661,11 @@ local function GroupFitAt(roshanLocation, countArrivals)
 		-- Already at the pit, or their walk (distance / 320, the gather's own speed) plus the kill fits the window.
 		-- A commit then tanks with the heroes who will arrive, not only the two already standing there.
 		local arrives = window ~= nil and RoshanRules.WalkFitsWindow(dist / 320, killTime, window)
-		if AllyShouldJoin(ally) and joined and (dist <= RoshanRules.COMMIT_RANGE or arrives) then
+		local skipped = skip ~= nil and ally ~= nil and skip[ally:GetPlayerID()] == true
+		if not skipped and AllyShouldJoin(ally) and joined and (dist <= RoshanRules.COMMIT_RANGE or arrives) then
+			if unitsOut ~= nil then
+				unitsOut[#unitsOut + 1] = ally
+			end
 			local secondsPerAttack = ally:GetSecondsPerAttack()
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
@@ -808,6 +845,9 @@ function GetDesireHelper()
 	then
 		return Ret(BOT_MODE_DESIRE_NONE, "invalid")
 	end
+	-- The human's answer to the team's Roshan question (#306, bots/lib/systems/roshan_invite.lua), read before this bot's
+	-- own checks so that it is seen whatever holds this bot. One table read when no question is open.
+	require(GetScriptDirectory() .. "/lib/systems/roshan_invite").Watch(bot)
 	local ourAncient = GetAncient(GetTeam())
 	if
 		Fu.Utils.CountEnemyHeroesOnHighGround(GetTeam()) >= 2
@@ -846,8 +886,11 @@ function GetDesireHelper()
 		return Ret(BOT_MODE_DESIRE_NONE, "base-threat")
 	end
 	-- The human's Roshan call (#222, bots/lib/systems/human_orders.lua). A Roshan ping the team agreed with (the request
-	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit, as
-	-- before; an insisted ping or `!rosh` goes anyway. Before the early-game and window checks below.
+	-- checks - too early, outnumbered, too few alive - ran when it was made) still needs the damage and a safe pit (no
+	-- enemies there now or lately; the bots' own numbers rule is not asked again, roshan_order_rules.lua), as
+	-- before; an insisted ping, `!rosh` or his yes to the bots' question is a forced order: it goes when the living
+	-- team's power passed when it started (human_orders.lua RoshanPower, refused `too-weak-roshan` at once otherwise),
+	-- and the commit fit at the pit still decides the take (#306). Before the early-game and window checks below.
 	-- Its desire is the order's (HumanOrders.RoshCalled: a request 0.75, a forced call 0.97, above the team's own gather
 	-- at 0.96; game 078), passed as the call so GetDesire does not clamp it to VERYHIGH (0.6), as it did to the 0.95
 	-- this returned before.
@@ -857,7 +900,12 @@ function GetDesireHelper()
 	if isRoshanAlive or HumanOrders.RoshanMaybeUp() then
 		roshCall, roshOrderDesire = HumanOrders.RoshCalled(bot)
 	end
-	if roshCall == "order" or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false) then
+	-- An agreed ping is held to its own checks and the power read, not to the bots' numbers rule (#306 live game 314
+	-- t=2495: committed 4/4, dropped even(4v5) in the same second; roshan_order_rules.lua).
+	if
+		roshCall == "order"
+		or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false, "ping", "desire")
+	then
 		-- A ping that joins the bots' own running gather (#306) does not lower it from the team call's 0.96 to the
 		-- request's 0.75, under a 0.80 push.
 		if roshCall == "ping" and type(roshOrderDesire) == "number" and bot:GetActiveMode() == BOT_MODE_ROSHAN then
@@ -1024,17 +1072,72 @@ function GetDesireHelper()
 		end
 	end
 	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
+	-- A take committed under a human's Roshan order whose order has since ended (an ask order lasts 25 s) keeps going
+	-- past the numbers rule (#306 live game 314, roshan_order_rules.lua): "commit", else false.
+	local orderCommit = committedNow and bot._roshOrderCommit == true and "commit" or false
+	-- Q19 (maintainer, 2026-12-29: "the bots can still continue to roshan when the gather timed out and 4 of them can
+	-- finish roshan"): his order ran out (25 s for an asked one) before this bot's gather, which counted him, committed.
+	-- The take goes on past the numbers rule and the kill-window fit when the bots there fit Roshan and have the damage
+	-- without him (roshan_order_rules.lua Carry; [SHy-ROSH] order-timeout-carry). A contested or held pit still stops it.
+	if
+		not orderCommit
+		and not committedNow
+		and roshCall == false
+		and bot._roshHumanSet ~= nil
+		and next(bot._roshHumanSet) ~= nil
+		and DotaTime() - (bot._roshThinkAt or -999) <= 3
+	then
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		local rec = require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules").humanOrders[GetTeam()]
+		local humanSkip = bot._roshHumanSet
+		-- His X-ping, or another order of his (a Roshan one would run for this bot, so roshCall is not false), stops it.
+		local blocked = HumanOrders.state.danger ~= nil and "danger"
+			or (HumanOrders.state.order ~= nil and "other-order" or nil)
+		local carry = OrderRules.Carry(rec, blocked, function()
+			-- The commit fit and the damage the weak-group drop reads, both without him (as roshan_human_away.lua).
+			local units = {}
+			local fitOk, fitWhy, n = GroupFitAt(roshanLocation, true, humanSkip, units)
+			local dpsOk, dps, need = Fu.HasEnoughDPSForRoshan(units)
+			local fitText = tostring(fitWhy)
+			return fitOk and dpsOk,
+				{
+					why = not fitOk and "no-fit" or (not dpsOk and "dps" or "fit"),
+					n = n,
+					tank = tonumber(string.match(fitText, "tank=(%d+)")),
+					half = tonumber(string.match(fitText, "half=(%d+)")),
+					dps = dps,
+					need = need,
+				}
+		end, RoshLog)
+		if carry then
+			orderCommit = "carry"
+			-- Think reads it (RoshanOrderRules.OrderTake): the gather and the commit skip the numbers too.
+			bot._roshCarryUntil = DotaTime() + 2
+		end
+	end
+	if not safeTake and orderCommit then
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		if OrderRules.OrderSkips(orderCommit, takeWhy) then
+			OrderRules.Log(bot, takeWhy, "take", orderCommit)
+			safeTake, takeWhy = true, "order>" .. tostring(takeWhy)
+		end
+	end
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
 	end
 	if alliesAlive < contestingEnemies then
-		return Ret(BOT_ACTION_DESIRE_NONE, "outnumbered")
+		local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+		if not OrderRules.OrderSkips(orderCommit, "outnumbered") then
+			return Ret(BOT_ACTION_DESIRE_NONE, "outnumbered")
+		end
+		OrderRules.Log(bot, string.format("outnumbered(%dv%d)", alliesAlive, contestingEnemies), "take", orderCommit)
 	end
 	-- A take that only works because of a kill has to fit in that kill's window. Once the
-	-- group has committed at the rally, finish the walk in.
+	-- group has committed at the rally, finish the walk in. A carried take (Q19) is not a kill-window take: its fit
+	-- was read above.
 	local committed = bot._roshCommitUntil ~= nil and DotaTime() < bot._roshCommitUntil
 	local teamCall = isRoshanAlive and hasEnoughDps and TeamRoshanCall(roshanLocation)
-	if not committed then
+	if not committed and orderCommit ~= "carry" then
 		local running = teamCall or (bot._roshFitOkAt ~= nil and DotaTime() - bot._roshFitOkAt < 20)
 		if running then
 			local fits, fitWhy = RunningCallFits(roshanLocation)
@@ -1076,6 +1179,16 @@ function GetDesireHelper()
 			bot._roshFitOkAt = DotaTime()
 		end
 	end
+	if hasHumanInTeam == nil then
+		hasHumanInTeam = Fu.Utils.IsHumanPlayerInTeam(GetTeam())
+	end
+	-- With a human on the team, a Roshan call the bots would make by themselves asks him first (#306 round 4,
+	-- maintainer 2026-12-27: "kill window for roshan should be like tormentor. wait for human answer, and while waiting,
+	-- push or farm"): the kill window too, which went at once before (below). His own call (RoshCalled: his ping,
+	-- `!rosh`, his yes to the question) was answered at the top. The team call below stays for a human team: with the
+	-- question's hold at 0 and no strength-push raise, an ally is in Roshan mode there only on a take he said yes to (or
+	-- finishing one), so it brings in a bot his order skipped or one whose order ended while the group hits Roshan.
+	local humanAsks = hasHumanInTeam and not HumanOrders.RoshCalled(bot)
 	if teamCall and not bot:WasRecentlyDamagedByAnyHero(2.0) then
 		local enemiesHere = bot:GetNearbyHeroes(1000, true, BOT_MODE_NONE) or {}
 		-- The team-call answers an ally already in Roshan mode; in a running advantage window it carried the
@@ -1108,41 +1221,42 @@ function GetDesireHelper()
 	elseif isRoshanAlive and hasEnoughDps and DotaTime() < (bot._roshKillLatchUntil or -999) then
 		killRosh = true
 	end
-	if hasHumanInTeam == nil then
-		hasHumanInTeam = Fu.Utils.IsHumanPlayerInTeam(GetTeam())
-	end
-	if hasHumanInTeam and not killRosh then
+	if humanAsks then
 		if Fu.IsEarlyGame() then
 			return Ret(BOT_ACTION_DESIRE_NONE, "early-game")
 		end
-		if DotaTime() < humanInviteCooldownUntil then
-			return Ret(BOT_ACTION_DESIRE_NONE, "human-cooldown")
+		-- The bots ask the human first (#306, maintainer 2026-12-27: "when doing roshan i think bots should invite
+		-- like tormentor, confirming to human first using ping"; bots/lib/systems/roshan_invite.lua). Where a team
+		-- without a human would call Roshan by itself (every check above passed, Roshan up, the damage, and past the
+		-- team's own Roshan time below, or a kill window), one bot pings the pit and
+		-- asks in team chat, if the living team is strong enough. While the question waits the Roshan desire is 0 (the
+		-- bots keep pushing or farming); his yes is a forced order; then a cooldown runs (3 min, turbo 2). Logs
+		-- [SHy-ROSH] invite-ask, invite-hold, invite-skip, human-go, invite-end.
+		-- A kill window is asked about on the same terms as its own call below: not with every enemy dead (the wipe
+		-- push stays above Roshan) and not while the team pushes the T2 / high ground away from the pit.
+		local killAsk = killRosh
+			and Fu.GetNumOfAliveHeroes(true) > 0
+			and not (Fu.Utils.IsTeamPushingSecondTierOrHighGround(bot) and alliesInPit < 3)
+		local askWhy = killAsk and "kill-window" or (aegisFirstNow and "aegis-first" or "timer")
+		local inviteDesire, inviteWhy = require(GetScriptDirectory() .. "/lib/systems/roshan_invite").Step(
+			bot,
+			Fu.IsRoshanAlive() and hasEnoughDps and (killAsk or DotaTime() >= (Fu.IsModeTurbo() and 15 * 60 or 20 * 60)),
+			askWhy,
+			Push.AdvantageActive(GetTeam())
+		)
+		if inviteDesire ~= nil then
+			return Ret(inviteDesire, inviteWhy)
 		end
-		-- A Roshan ping the team agreed with, an insisted one or `!rosh` (#222, bots/lib/systems/human_orders.lua).
-		local isPingAtRoshan = HumanOrders.RoshCalled(bot)
-		if not isPingAtRoshan then
-			-- Soft invite without shouting: quiet staging desire only while safe.
-			-- Old behavior announced then dropped after 15s — looked like false invites.
-			if Fu.IsRoshanAlive() and hasEnoughDps then
-				if humanInviteStartTime == 0 then
-					humanInviteStartTime = DotaTime()
-				end
-				local inviteAge = DotaTime() - humanInviteStartTime
-				if inviteAge < humanInviteDuration then
-					return Ret(BOT_MODE_DESIRE_LOW, "human-invite")
-				else
-					humanInviteStartTime = 0
-					humanInviteCooldownUntil = DotaTime()
-						+ (Fu.IsModeTurbo() and humanInviteCooldownTurbo or humanInviteCooldown)
-					return Ret(BOT_MODE_DESIRE_NONE, "human-invite-expired")
-				end
-			else
-				humanInviteStartTime = 0
-			end
-		else
-			humanInviteStartTime = 0
-			humanInviteCooldownUntil = 0
+		-- No question now: nothing goes without the human's yes. Before the team's own Roshan time it is
+		-- human-too-early, not too-early-no-kill: the strength push's Roshan first raises that one
+		-- (strength_rules.lua ROSH_BOOSTABLE), which would take Roshan without asking.
+		if killRosh then
+			return Ret(BOT_MODE_DESIRE_NONE, "human-ask-none")
 		end
+		if isRoshanAlive and hasEnoughDps then
+			return Ret(BOT_MODE_DESIRE_NONE, "human-too-early")
+		end
+		return Ret(BOT_ACTION_DESIRE_NONE, isRoshanAlive and "no-dps" or "rosh-dead")
 	end
 	if isRoshanAlive and hasEnoughDps then
 		if DotaTime() < (Fu.IsModeTurbo() and 15 * 60 or 20 * 60) and not killRosh then
@@ -1267,6 +1381,11 @@ function Think()
 		bot:Action_MoveToLocation(RoshanRotate.Spot(Fu, roshanLocation, roshan))
 		return
 	end
+	-- A human's forced Roshan order given in the enemy base (#306): out of the base together, spread, first
+	-- ([SHy-PING] order-regroup step=waypoint|wait|go).
+	if HumanOrders.RegroupThink(bot) then
+		return
+	end
 	if not Fu.Utils.IsValidUnit(roshan) then
 		FindRoshan()
 	end
@@ -1276,7 +1395,15 @@ function Think()
 	-- Roshan unseen after a low reading (all hitters stepped out, game 135 t=1990): still finishing, not a new take.
 	local keepTake = RoshanRotate.KeepTake(Fu, bot, roshan, roshanLocation)
 	finishing = finishing or keepTake
-	local safe = IsRoshanEngageSafe(roshanLocation, finishing)
+	-- A human's Roshan order for this bot, or the take it committed under one (#306 live game 314,
+	-- roshan_order_rules.lua): the numbers rule does not stop the gather or the commit. The commit's flag ends with it.
+	local OrderRules = require(GetScriptDirectory() .. "/lib/systems/roshan_order_rules")
+	if bot._roshCommitUntil == nil or DotaTime() >= bot._roshCommitUntil then
+		bot._roshOrderCommit = nil
+	end
+	local thinkOrder =
+		OrderRules.OrderTake(bot._roshWhy, bot._roshOrderCommit, bot._roshCommitUntil, DotaTime(), bot._roshCarryUntil)
+	local safe = IsRoshanEngageSafe(roshanLocation, finishing, thinkOrder, "think")
 	local function MoveToPit()
 		bot:Action_MoveToLocation(roshanLocation)
 	end
@@ -1510,13 +1637,40 @@ function Think()
 		bot._roshGatherAt = now
 		bot._roshCommitUntil = nil
 		bot._roshAckSet = {}
+		bot._roshHumanSet = {}
 		bot._roshArmorPending = false
 	end
 	bot._roshThinkAt = now
 	bot._roshAckSet = bot._roshAckSet or {}
+	bot._roshHumanSet = bot._roshHumanSet or {}
 	-- (A drop of this bot holds Think above: the think-hold guard.)
+	-- The ordering human who stayed away: the bots go without him when they fit Roshan and nothing else is urgent
+	-- (#306 round 9, roshan_human_away.lua; [SHy-ROSH] human-away go|wait|end).
+	local awaySkip = nil
+	if next(bot._roshHumanSet) ~= nil then
+		awaySkip = require(GetScriptDirectory() .. "/lib/systems/roshan_human_away").Skip(
+			roshanLocation,
+			bot._roshHumanSet,
+			function(skip)
+				-- The commit fit and the damage the weak-group drop below reads, both without him.
+				local units = {}
+				local fitOk, fitWhy = GroupFitAt(roshanLocation, true, skip, units)
+				if fitOk and not Fu.HasEnoughDPSForRoshan(units) then
+					return false, "dps " .. tostring(fitWhy)
+				end
+				return fitOk, fitWhy
+			end,
+			RoshLog,
+			bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
+		)
+	end
 	local grouped, pending, required, declined, coming =
-		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet)
+		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet, bot._roshHumanSet, awaySkip)
+	-- A gather that counts the ordering human: no Roshan question to him while it runs (#306 round 8, game 276 t=2764;
+	-- roshan_invite_rules.lua GatherRunning).
+	if next(bot._roshHumanSet) ~= nil then
+		require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules").humanGather[GetTeam()] = now
+	end
 	local elapsed = now - bot._roshGatherAt
 	-- Nobody else acked: drop the call (no solo Roshan) and do not re-call for 30s.
 	if elapsed >= ACK_GRACE and required < 2 and not keepTake then
@@ -1530,6 +1684,8 @@ function Think()
 		if humanOrder and HumanOrders.RoshCalled(bot) and bot._roshTooWeakKey ~= noAckKey then
 			bot._roshTooWeakKey = noAckKey
 			pcall(HumanOrders.EndOrder, "too-weak")
+			-- Its "Going Roshan" lines not said yet go too (live game 86ce16f, 26:03).
+			pcall(HumanOrders.DropGoingRoshan, "take-dropped")
 			pcall(function()
 				bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
 			end)
@@ -1547,6 +1703,8 @@ function Think()
 		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 		return
 	end
+	-- The human whose Roshan order runs counts among the acked allies (RoshanGather's humanSet), as in the
+	-- order's power read.
 	-- The allies who acked are not enough to kill Roshan (the desire check counts every living
 	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
 	if
@@ -1562,6 +1720,8 @@ function Think()
 		local weakKey = bot._roshGatherAt or now
 		if bot._roshDropKey ~= weakKey then
 			bot._roshDropKey = weakKey
+			-- The team's "Going Roshan" lines not said yet go with the take (live game 86ce16f, 26:03).
+			pcall(HumanOrders.DropGoingRoshan, "take-dropped")
 			RoshLog(
 				"drop why=weak-group coming=%d declined=%s",
 				#coming,
@@ -1610,6 +1770,12 @@ function Think()
 		RoshLog
 	)
 	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
+	-- A commit (its own or the team's) while a human's Roshan order runs for this bot, or carried after it ran out (Q19):
+	-- the take keeps the order's numbers after the order times out (roshan_order_rules.lua; cleared above when the
+	-- commit ends).
+	if committed and OrderRules.CommitUnderOrder(thinkOrder) then
+		bot._roshOrderCommit = true
+	end
 	-- A short wait lets allies switch into the call. After that, the minimum group goes
 	-- in as soon as nobody else is still walking. The old flat 22s wait was where kill
 	-- windows ran out and the whole group walked away again.
@@ -1629,7 +1795,7 @@ function Think()
 	local commitFit = finishing and "finishing" or "-"
 	if safe and not committed and not finishing and (full or arrived or windowTight or capped) then
 		-- Stragglers count only when the gather waits for them (not windowTight, not capped: cursor review fix A.2).
-		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped)
+		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped, awaySkip)
 		commitFit = fitWhy
 		local dropWhy, dropKind = "commit-fit " .. tostring(fitWhy), "commit-fit"
 		-- No commit whose kill would still run at the pit change (RoshanRules.PitSwitchBlocks, #12 game 105 fix A.1: the
@@ -1648,6 +1814,9 @@ function Think()
 			if bot._roshDropKey ~= key then
 				bot._roshDropKey = key
 				RoshLog("drop why=%s atPit=%d grouped=%d/%d", dropWhy, atPit, grouped, required)
+				-- The team's "Going Roshan" lines not said yet go with the take (live game 86ce16f, 26:03: a second ping
+				-- queued it in the tick of this drop, and the human read "Too weak" and "Going Roshan" together).
+				pcall(HumanOrders.DropGoingRoshan, "take-dropped")
 				-- The bot that still has the human's order ends it and answers. The lowest player id
 				-- used to answer from across the map.
 				if humanOrder and HumanOrders.RoshCalled(bot) then
@@ -1679,6 +1848,9 @@ function Think()
 		local fresh = not committed
 		bot._roshCommitUntil = now + 25
 		committed = true
+		if OrderRules.CommitUnderOrder(thinkOrder) then
+			bot._roshOrderCommit = true
+		end
 		if fresh then
 			-- The pit this commit was made at (RoshanWindow.TakeLocation, #12 game 105 fix A.1): the take keeps it while
 			-- Roshan is not seen, until the commit ends.
@@ -1710,7 +1882,7 @@ function Think()
 	local ready = safe and (committed or full or arrived or windowTight or capped)
 	if not ready and now >= (bot._roshGatherLogAt or -999) then
 		bot._roshGatherLogAt = now + 5
-		local _, safeWhy = IsRoshanEngageSafe(roshanLocation, finishing)
+		local _, safeWhy = IsRoshanEngageSafe(roshanLocation, finishing, thinkOrder, "think")
 		RoshLog(
 			"gather grouped=%d/%d min=%d pending=%d elapsed=%.0f safe=%s window=%s declined=%s",
 			grouped,

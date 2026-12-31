@@ -249,6 +249,66 @@ T.test("a human who has not pinged is not in the take, and the walk has to fit t
 	T.near(R.WalkSeconds(900, 0), 3, 1e-9, "missing speed uses 300")
 end)
 
+-- Game 273 t=3435-3501 (#306): Weaver pinged Roshan, the order's power read counted him (`human-order-power ok=yes
+-- n=5`), and the gather dropped the take as `weak-group coming=4 declined=weaver` three times.
+T.test("the human who ordered Roshan acks the gather, as the order's power read counts him (game 273)", function()
+	local R = rules()
+	-- The power read's rule (human_orders.lua RoshanPower).
+	T.ok(R.HumanCounts(true, false), "the ordering human, far from the pit")
+	T.ok(R.HumanCounts(false, true), "another human at the pit")
+	T.ok(not R.HumanCounts(false, false), "another human away from the pit")
+	-- The gather's member set (mode_roshan_generic.lua RoshanGather): the same human rule.
+	local far = { human = true, ordered = true, atPit = false }
+	T.ok(R.GatherAcked(far), "ordering human 9500 away: acked, waited for and counted")
+	T.ok(R.GatherAcked({ human = true, ordered = false, atPit = true }), "a human at the pit")
+	T.ok(not R.GatherAcked({ human = true, ordered = false, atPit = false }), "a human with no order, away: declined")
+	-- A human's active mode is no answer (cursor review fix A.6).
+	T.ok(not R.GatherAcked({ human = true, roshMode = true }), "a human's Roshan mode alone")
+	T.ok(R.GatherAcked({ self = true }), "the bot itself")
+	T.ok(R.GatherAcked({ human = false, roshMode = true }), "a bot in Roshan mode")
+	T.ok(not R.GatherAcked({ human = false, roshMode = false }), "a bot in another mode")
+	-- Same answers for the gather and the power read, whatever the inputs.
+	for _, ordered in ipairs({ true, false }) do
+		for _, atPit in ipairs({ true, false }) do
+			T.eq(
+				R.GatherAcked({ human = true, ordered = ordered, atPit = atPit }),
+				R.HumanCounts(ordered, atPit),
+				string.format("ordered=%s atPit=%s", tostring(ordered), tostring(atPit))
+			)
+		end
+	end
+end)
+
+T.test("the team's Roshan order names its human (RoshanGather reads him, game 273)", function()
+	T.stub.reset({ hero = "npc_dota_hero_puck", time = 3435 })
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local human = GetTeamMember(5)
+	human.IsBot = function()
+		return false
+	end
+	Orders.state.order = nil
+	T.eq(Orders.TeamRoshCall(), false, "no order")
+	T.eq(Orders.TeamRoshHuman(), nil, "no order: no human")
+	Orders.state.order = {
+		id = 14,
+		kind = "rosh",
+		tier = "force-near",
+		from = human,
+		bots = {},
+		acked = {},
+		untilAt = 99999,
+		startedAt = 3435,
+	}
+	local call, from = Orders.TeamRoshCall(), Orders.TeamRoshHuman()
+	T.eq(call, "order", "a forced Roshan order")
+	T.eq(from, human, "its human")
+	Orders.state.order.tier = "ask"
+	call, from = Orders.TeamRoshCall(), Orders.TeamRoshHuman()
+	T.eq(call, "ping", "an asked Roshan ping")
+	T.eq(from, human, "its human")
+	Orders.state.order = nil
+end)
+
 T.test("walk budget: walk + kill + 3 like the gather's straggler wait (cursor review A.2, A.3, A.5)", function()
 	local R = rules()
 	-- The gather's windowTight is window < walk + kill + 3: 15 + 16 + 3 = 34 still fits a window of 34, 35 does not.

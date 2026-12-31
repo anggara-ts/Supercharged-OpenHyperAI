@@ -832,7 +832,8 @@ local function installCombat(Fu)
 			totalDps = totalDps + dps
 		end
 		requiredDps = roshanHealth / killTime
-		return totalDps >= requiredDps
+		-- The two numbers too, for the logs (#306: `[SHy-ROSH] human-order-power dps= need=`).
+		return totalDps >= requiredDps, totalDps, requiredDps
 	end
 	function Fu.GetTotalEstimatedDamageToTarget(units, target)
 		local totalDamage = 0

@@ -862,12 +862,360 @@ local function EtaOf(unit, loc)
 	return ObjectiveTravel.Eta(unit, loc)
 end
 
+-- Is the living team strong enough for a Roshan order (Rules.RoshanPower, #306; maintainer, 2026-12-27)? The team's
+-- own reads on the allies that could join, as the Roshan mode's take (TakeTimeNeeded / AllyShouldJoin there): living
+-- heroes, not illusions, at 45% HP or more (Huskar at any HP), not held at our Ancient by an enemy hero there; bots
+-- wherever they are (a forced order brings them all), a human when he made the order or stands at the pit. Their
+-- damage: Fu.HasEnoughDPSForRoshan; their tanking: RoshanRules.GroupFit with the inputs mode_roshan_generic.lua's
+-- GroupFitAt gives it (Roshan's last seen damage on a hero, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS; his
+-- HP 6000 + 130 per minute, times his ratio seen now or within 10 s). Not checked while Roshan is being hit (and, for
+-- the bots' own question, while a Roshan order runs). Logs `[SHy-ROSH] t= <hero> human-order-power ok=` once per
+-- Roshan order (not when `quiet`: the bots' own
+-- Roshan question reads it before asking, Orders.RoshanPower); its errand= names the bots counted while on a short
+-- errand (Rules.IsErrand, #306 round 9). Returns true / false / nil (Rules.RoshanPower), its why
+-- and the numbers { dps =, need =, tank =, half =, n = }.
+-- `goers` (an order's check; nil: the whole team, the bots' own question): the player IDs of the bots that go, its
+-- responders and queued bots (live game 86ce16f, 25:54: the check counted all five, the ping went with two of them,
+-- and the pit's fit dropped the take 9 s later, tank-short n=2). While a Roshan order runs (a second ping) the take's
+-- real group counts too: the running order's bots and the bots in the Roshan mode within ROSH_TAKE_RANGE of the pit
+-- (the group the timeout carry reads, maintainer 2026-12-29). Only a take that hits Roshan already is not checked here
+-- (a fighting group is hurt by him; the pit's own fit decides). group= on the log line: goers | take | team.
+local ROSH_TAKE_RANGE = 2500
+-- The goers of an order (Orders.Start): the responders and the queued bots, as a set of player IDs.
+local function GoerSet(obey, queue)
+	local set = {}
+	for _, list in ipairs({ obey or {}, queue or {} }) do
+		for _, id in ipairs(list) do
+			set[id] = true
+		end
+	end
+	return set
+end
+local function RoshanPower(human, tickBot, via, tier, quiet, goers)
+	local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
+	local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
+	local states = Fu.Utils.GameStates or {}
+	local pit = Fu.GetCurrentRoshanLocation()
+	local ancient = GetAncient(GetTeam())
+	local ancientHeld = ancient ~= nil and Fu.Utils.CountEnemyHeroesNear(ancient:GetLocation(), 2500) >= 1
+	local heroes, members, names = {}, {}, {}
+	-- errand: the bots counted while on a short errand (Rules.IsErrand: rune, ward, item, shop), "<hero>:<mode>".
+	local errands = {}
+	local groupDps, spellDps = 0, 0
+	-- A Roshan order runs already (the human pings again while the team walks or hits him).
+	local current = state.order
+	local orderRuns = current ~= nil and current.kind == "rosh"
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		local joins = ally ~= nil and ally:IsAlive() and ally:IsHero() and not ally:IsIllusion()
+		if joins and ally:GetUnitName() ~= "npc_dota_hero_huskar" and Fu.GetHP(ally) < 0.45 then
+			joins = false
+		end
+		if joins and ancientHeld and GetUnitToUnitDistance(ally, ancient) < 2500 then
+			joins = false
+		end
+		if joins and goers ~= nil and not Orders.IsHumanUnit(ally) and not goers[ally:GetPlayerID()] then
+			local entry = orderRuns and current.bots[ally:GetPlayerID()] or nil
+			joins = entry ~= nil and (entry.state == "obey" or entry.state == "queue")
+			if not joins and orderRuns and pit ~= nil and ally:GetActiveMode() == BOT_MODE_ROSHAN then
+				joins = GetUnitToLocationDistance(ally, pit) <= ROSH_TAKE_RANGE
+			end
+			-- A bot on a short errand still counts as coming (round 9, maintainer 2026-12-28).
+			if not joins then
+				joins = Rules.IsErrand(BUSY_MODE_NAMES[ally:GetActiveMode()])
+			end
+		end
+		if joins and Orders.IsHumanUnit(ally) then
+			joins = RoshanRules.HumanCounts(
+				ally == human,
+				pit ~= nil and GetUnitToLocationDistance(ally, pit) <= RoshanRules.HUMAN_AT_PIT_RANGE
+			)
+		end
+		if joins then
+			heroes[#heroes + 1] = ally
+			local secondsPerAttack = ally:GetSecondsPerAttack()
+			if secondsPerAttack ~= nil and secondsPerAttack > 0 then
+				groupDps = groupDps + ally:GetAttackDamage() / secondsPerAttack
+			end
+			spellDps = spellDps + RoshanSpells.SpellDps(ally)
+			members[#members + 1] = {
+				hp = ally:GetHealth(),
+				maxHp = ally:GetMaxHealth(),
+				roshDps = states.roshDpsSeen or RoshanRules.FALLBACK_DPS,
+			}
+			names[#names + 1] = string.format("%s:%.2f", Short(ally), Fu.GetHP(ally))
+			local modeName = not Orders.IsHumanUnit(ally) and BUSY_MODE_NAMES[ally:GetActiveMode()] or nil
+			if Rules.IsErrand(modeName) then
+				errands[#errands + 1] = Short(ally) .. ":" .. modeName
+			end
+		end
+	end
+	local dpsOk, dps, needDps = Fu.HasEnoughDPSForRoshan(heroes)
+	local roshMax = 6000 + 130 * math.max(0, DotaTime() / 60)
+	-- Roshan's HP: seen now (the Roshan mode's handle, GameStates.roshHandle), else its memory of the last 10 s. Under a
+	-- human's order the mode returns before it refreshes that memory, so the handle comes first.
+	local ratio = nil
+	local roshan = states.roshHandle
+	if Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen() then
+		ratio = roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
+		roshMax = roshan:GetMaxHealth()
+	else
+		local seen = (states.roshSeenHp or {})[GetTeam()]
+		ratio = (seen ~= nil and DotaTime() - (seen.at or -999) <= 10) and seen.ratio or nil
+	end
+	local fitOk, fitWhy, numbers = RoshanRules.GroupFit({
+		members = members,
+		groupDps = groupDps,
+		spellDps = spellDps,
+		roshHp = roshMax * (ratio or 1),
+		roshMax = roshMax,
+	})
+	numbers = numbers or {}
+	-- Not checked while Roshan is being hit; the bots' own question (no goers) also not while a Roshan order runs.
+	local beingHit = ratio ~= nil and ratio < Rules.RUNNING_ROSHAN_HP
+	local ok, why = Rules.RoshanPower({
+		-- Nobody can join is a real answer (too weak); joiners whose damage reads 0 are not (the API gave nothing).
+		known = #members == 0 or groupDps > 0,
+		running = beingHit or (goers == nil and orderRuns),
+		dpsOk = dpsOk,
+		fitOk = fitOk,
+	})
+	local info =
+		{ dps = dps or 0, need = needDps or 0, tank = numbers.tank or 0, half = numbers.half or 0, n = #members }
+	if quiet then
+		return ok, why, info
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dps=%.0f need=%.0f tank=%.0f half=%.0f avg=%.2f n=%d order=%s group=%s fit=%s roshHp=%s members=%s errand=%s",
+			DotaTime(),
+			Short(tickBot),
+			ok == nil and "skip" or (ok and "yes" or "no"),
+			why,
+			tostring(via),
+			tostring(tier),
+			dps or 0,
+			needDps or 0,
+			numbers.tank or 0,
+			numbers.half or 0,
+			numbers.avg or 0,
+			#members,
+			orderRuns and "rosh" or "-",
+			goers == nil and "team" or (orderRuns and "take" or "goers"),
+			tostring(fitWhy),
+			ratio ~= nil and string.format("%.2f", ratio) or "-",
+			#names > 0 and table.concat(names, ",") or "-",
+			#errands > 0 and table.concat(errands, ",") or "-"
+		)
+	)
+	return ok, why, info
+end
+
+-- The same power read for the bots' own Roshan question (#306, roshan_invite.lua: no question when the living team is
+-- too weak), with no log line of its own. human: a living human of the team (he counts as a joiner, as when he answers).
+function Orders.RoshanPower(human, tickBot)
+	return RoshanPower(human, tickBot, "invite", "ask", true)
+end
+
+-- The human who made the team's Roshan order (Orders.TeamRoshCall), or nil: RoshanGather counts him as coming (#306
+-- game 273).
+function Orders.TeamRoshHuman()
+	if Orders.TeamRoshCall() == false then
+		return nil
+	end
+	return state.order.from
+end
+
+-- Is the living team strong enough for a Tormentor order at `loc` (Rules.TormentorPower, #306; maintainer, 2026-12-27:
+-- "they may reject if too weak (excluding the dead ones)")? The Tormentor mode's two gates on the allies that would
+-- come: living heroes, not illusions, not held at our Ancient by an enemy hero there; bots over
+-- Rules.TORMENTOR_JOIN_HP, the human who made the order, another human only within 1600 of `loc`. Their cores'
+-- right-click damage now, weighted by damage rank (Rules.TormentorCoreDamage, Rules.TormentorRankedDamage; game 273)
+-- and their count by the kill time (Rules.TormentorAlliesOk;
+-- the first take: no ally has a tormentor_kill_time or tormentor_taken_at yet). Not checked while a Tormentor order
+-- runs or one of ours hits the Tormentor. Logs `[SHy-TORMENTOR] t= <hero> human-order-power ok=` once per Tormentor
+-- order (not when `quiet`: Orders.TormentorPower). Returns true / false / nil, its why and { damage =, need =, n =,
+-- cores = }.
+-- `recheck` (Orders.RecheckPower): the running order's own bot is back after low HP, so the running order does not
+-- skip the read (only a take that hits the Tormentor does).
+local function TormentorPower(human, tickBot, loc, via, tier, quiet, recheck)
+	local ancient = GetAncient(GetTeam())
+	local ancientHeld = ancient ~= nil and Fu.Utils.CountEnemyHeroesNear(ancient:GetLocation(), 2500) >= 1
+	local n, cores, damage, firstTake, hitting = 0, 0, 0, true, false
+	-- names: members= (hero:hp:raw reading, 0 for a support); readings: the cores' raw readings, ranked below.
+	local names, readings = {}, {}
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		if ally ~= nil then
+			if (ally.tormentor_kill_time or 0) > 0 or (ally.tormentor_taken_at or 0) > 0 then
+				firstTake = false
+			end
+			local joins = ally:IsAlive() and ally:IsHero() and not ally:IsIllusion()
+			if joins and Fu.IsTormentor(ally:GetAttackTarget()) then
+				hitting = true
+			end
+			local isHuman = joins and Orders.IsHumanUnit(ally)
+			if joins and not isHuman and Fu.GetHP(ally) <= Rules.TORMENTOR_JOIN_HP then
+				joins = false
+			end
+			if joins and ancientHeld and GetUnitToUnitDistance(ally, ancient) < 2500 then
+				joins = false
+			end
+			if joins and isHuman and ally ~= human then
+				joins = loc ~= nil and GetUnitToLocationDistance(ally, loc) <= 1600
+			end
+			if joins then
+				n = n + 1
+				local part = 0
+				if Fu.IsCore(ally) then
+					cores = cores + 1
+					part = Rules.TormentorCoreDamage(ally:GetAttackDamage(), ally:GetAttackSpeed())
+					readings[#readings + 1] = { name = Short(ally), damage = part }
+				end
+				names[#names + 1] = string.format("%s:%.2f:%.0f", Short(ally), Fu.GetHP(ally), part)
+			end
+		end
+	end
+	local ranked
+	damage, ranked = Rules.TormentorRankedDamage(readings)
+	local current = state.order
+	local orderRuns = current ~= nil and current.kind == "tormentor"
+	local ok, why = Rules.TormentorPower({
+		-- No core comes is a real answer (too weak); cores whose damage reads 0 are not (the API gave nothing).
+		known = cores == 0 or damage > 0,
+		running = (orderRuns and not recheck) or hitting,
+		damage = damage,
+		n = n,
+		cores = cores,
+		firstTake = firstTake,
+	})
+	local info = { damage = damage, need = Rules.TORMENTOR_DAMAGE_BAR, n = n, cores = cores }
+	if quiet then
+		return ok, why, info
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s human-order-power ok=%s why=%s via=%s tier=%s dmg=%.0f need=%.0f n=%d cores=%d first=%s order=%s hitting=%s members=%s rank=%s",
+			DotaTime(),
+			Short(tickBot),
+			ok == nil and "skip" or (ok and "yes" or "no"),
+			why,
+			tostring(via),
+			tostring(tier),
+			damage,
+			Rules.TORMENTOR_DAMAGE_BAR,
+			n,
+			cores,
+			firstTake and "yes" or "no",
+			orderRuns and "tormentor" or "-",
+			hitting and "yes" or "no",
+			#names > 0 and table.concat(names, ",") or "-",
+			Rules.TormentorRankText(ranked)
+		)
+	)
+	return ok, why, info
+end
+
+-- The same read with no log line of its own, for the bots' own Tormentor question (the invite, #497: not on main yet)
+-- to call before it asks. human: a living human of the team (he counts as a joiner); loc: the Tormentor's spot.
+function Orders.TormentorPower(human, tickBot, loc)
+	return TormentorPower(human, tickBot, loc, "invite", "ask", true)
+end
+
+-- The power read again for a running order whose bot is back after low HP or a retreat, as for a new order (#576 item:
+-- live game 86ce16f, 33:24, the bots walked back toward the Tormentor from the fountain; human_orders.lua KeepTormentor
+-- in #576 calls it, nil-guarded). Logs the usual human-order-power line with via=rejoin. A Tormentor order only; any
+-- other kind: nil (not checked). Returns true / false / nil and its why.
+function Orders.RecheckPower(order, tickBot)
+	if order == nil or order.kind ~= "tormentor" then
+		return nil, "kind"
+	end
+	return TormentorPower(order.from, tickBot, order.loc, "rejoin", order.tier, false, true)
+end
+
+-- A Roshan take dropped (mode_roshan_generic.lua: too weak at the gather, a failed commit fit): the team's "Going
+-- Roshan" lines not said yet are dropped, so the human does not read "Too weak" and "Going Roshan" together (live game
+-- 86ce16f, 26:03: a second ping queued "Going Roshan" in the tick the take dropped, and both were said). Logs
+-- [SHy-PING] - drop id= reply=going-roshan why=<why> per line.
+function Orders.DropGoingRoshan(why)
+	local kept = {}
+	for _, reply in ipairs(state.replies) do
+		if reply.key == "going-roshan" then
+			Log("- drop id=%d reply=going-roshan why=%s", reply.orderId or 0, tostring(why))
+		else
+			kept[#kept + 1] = reply
+		end
+	end
+	state.replies = kept
+end
+
+-- A Roshan ping refused as too weak while a human Roshan order runs (maintainer, 2026-12-30: "yes reset running roshan
+-- order"; live game 86ce16f, 26:03: the reply said "Too weak" and the bots went on): the running order ends too (done
+-- why=refused-again), its unsaid "Going Roshan" lines go (Orders.DropGoingRoshan), and the take drops like the Roshan
+-- mode's own drops: the team holds its Roshan calls for 30 s (roshan_window.lua NoteTeamDrop), which also ends a commit
+-- unless two of ours hit Roshan already (then the power read skipped, so no too-weak refusal reaches here). A new human
+-- order still goes (the Roshan mode answers it before the hold). Logs [SHy-PING] <hero> refused-again id=<running>
+-- by=<the refused order> why=.
+-- The same for a take that carries on after the human's order ran out (maintainer, 2026-12-30, agreed default: "a
+-- too-weak refusal also drops a take that carries on after the order timed out"): no order runs then, so the take is
+-- read from the Roshan mode's own marks on the bots (mode_roshan_generic.lua: _roshCarryUntil while the timeout carry
+-- holds, _roshOrderCommit with _roshCommitUntil for a commit made under the order). Logs refused-again id=- by=
+-- why= carry=yes who=<the carrying bots>.
+local function CarryingBots()
+	local now, names = DotaTime(), {}
+	for _, member in ipairs(Members(true)) do
+		local carry = (member._roshCarryUntil or -999) > now
+		local orderCommit = member._roshOrderCommit == true and (member._roshCommitUntil or -999) > now
+		if member:IsAlive() and (carry or orderCommit) then
+			names[#names + 1] = Short(member)
+		end
+	end
+	return names
+end
+local function EndRefusedAgain(newId, tickBot, human, why, carriers)
+	local running = state.order
+	if running ~= nil and running.kind == "rosh" then
+		Log("%s refused-again id=%d by=%d why=%s", Short(tickBot), running.id, newId, tostring(why))
+		EndOrder("refused-again")
+	else
+		Log(
+			"%s refused-again id=- by=%d why=%s carry=yes who=%s",
+			Short(tickBot),
+			newId,
+			tostring(why),
+			table.concat(carriers or {}, ",")
+		)
+	end
+	Orders.DropGoingRoshan("refused-again")
+	local ok, err = pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+			GetTeam(),
+			"refused-again",
+			Short(human),
+			30
+		)
+	end)
+	if not ok then
+		Log("%s refused-again-error err=%s", Short(tickBot), tostring(err))
+	end
+end
+
 -- Starts an order. `found`: what Orders.ReadSpot found (target, buildings, camp), or the chat command's target.
 -- `tier`: "ask" (default) / "force-near" / "force-all"; `count`: pings in a row (1 for a chat command); `acked`:
 -- bots that already said their line for this ping chain (they don't say it again; order.acked starts as a copy and
 -- NoteObey adds each bot that says it).
 function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	tier = kind == "danger" and "ask" or (tier or "ask")
+	-- A Roshan order while the bots' own Roshan question is open is the human's yes to it (#306, roshan_invite.lua): the
+	-- team asked, so it goes like a forced order (the whole living team, busy bots too; maintainer, 2026-12-27: "kill
+	-- window for roshan should be like tormentor. wait for human answer, and while waiting, push or farm"). The power
+	-- check below still runs.
+	if kind == "rosh" then
+		local InviteRules = require(GetScriptDirectory() .. "/lib/systems/roshan_invite_rules")
+		tier = InviteRules.AnswerTier(InviteRules.invites[GetTeam()], DotaTime(), tier)
+	end
 	state.nextId = state.nextId + 1
 	local lane = found.lane
 	local building, buildingTier = found.building, found.tier
@@ -911,6 +1259,24 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	local obey, queue, ignore, decisions =
 		Rules.PickResponders(kind, cands, need, { lane = lane, now = DotaTime(), tier = tier })
 	facts.available = Rules.Available(decisions)
+	-- Every Roshan order (asked or forced, the invite's yes too) is checked against the power of the bots that go
+	-- (#306): a ping no bot goes for stays a nobody-free refusal with its busy line.
+	if kind == "rosh" and facts.roshanAlive ~= false and facts.available > 0 and #obey + #queue > 0 then
+		local okPower, power = pcall(RoshanPower, human, tickBot, via, tier, false, GoerSet(obey, queue))
+		if okPower then
+			facts.roshPower = power
+		else
+			Log("%s roshan-power-error err=%s", Short(tickBot), tostring(power))
+		end
+	elseif kind == "tormentor" and facts.available > 0 then
+		-- Every Tormentor order too, against the living joiners (#306, 2026-12-27).
+		local okPower, power = pcall(TormentorPower, human, tickBot, loc, via, tier)
+		if okPower then
+			facts.tormentorPower = power
+		else
+			Log("%s tormentor-power-error err=%s", Short(tickBot), tostring(power))
+		end
+	end
 	local checkVerdict, why = Rules.Check(kind, tier, facts)
 	if checkVerdict ~= "go" then
 		obey, queue = {}, {}
@@ -1062,6 +1428,18 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 	end
 	for _, id in ipairs(queue) do
 		Log("%s queue id=%d kind=%s tier=%s why=%s", Short(unitById[id]), order.id, kind, tier, queueWhy[id])
+	end
+	-- A Roshan ping refused as too weak ends a running human Roshan order too, or the take that carries on after one ran
+	-- out (EndRefusedAgain).
+	if kind == "rosh" and why == "too-weak-roshan" then
+		if state.order ~= nil and state.order.kind == "rosh" then
+			EndRefusedAgain(order.id, tickBot, human, why)
+		else
+			local carriers = CarryingBots()
+			if #carriers > 0 then
+				EndRefusedAgain(order.id, tickBot, human, why, carriers)
+			end
+		end
 	end
 	-- A danger ping runs beside the current order (only for the bots near it); a refused request leaves the current
 	-- order running; an accepted one replaces it.
@@ -1691,10 +2069,156 @@ local function YieldToDodge(bot, order, desire)
 	return cut
 end
 
+-- Seconds between two order-yield lines of one bot while it stays outnumbered.
+local ON_WAY_LOG_SECONDS = 3
+
+-- Does the on-way back-off take this bot (Rules.OnWayBackWanted: not in our own base)?
+local function OnWayBackWanted(bot)
+	local ancient = GetAncient(GetTeam())
+	return Rules.OnWayBackWanted(ancient ~= nil and GetUnitToUnitDistance(bot, ancient) or nil)
+end
+
+-- Is this bot's forced order giving way on the way, outnumbered (#306, Rules.OutnumberedOnWay with the hold of
+-- Rules.OnWayYield)? Then the order lets go of the bot and the on-way back-off (OnWayBackDesire / OnWayBackThink, in
+-- the assemble mode) walks it out, until it has left: ON_WAY_BACK_DIST from where it last counted outnumbered
+-- (entry.onWayAnchor). Counted once per frame per bot (BaseDesire runs for every push, defend and Roshan hook). The
+-- enemy heroes are the last-seen ones (one per player, so illusions do not count; seen in the last 5 s), ours are every
+-- living team member, humans included. Logs:
+-- [SHy-PING] t= <hero> order-yield why=outnumbered-on-way id= kind= tier= enemies= allies= dist= retreat= order= back=
+-- (at the start, then every 3 s; back=: the back-off's desire, or home: none in our base) and
+-- <hero> order-resume id= kind= why=arrived|left held= dist= moved= (moved=: from the anchor).
+local function OnWayYield(bot, order)
+	if order == nil or order.tier == "ask" or not Rules.ON_WAY_KINDS[order.kind or ""] or order.loc == nil then
+		return false
+	end
+	local entry = order.bots[bot:GetPlayerID()]
+	if entry == nil then
+		return false
+	end
+	local frame = GameTime()
+	if entry.onWayFrame == frame then
+		return entry.onWayYield == true
+	end
+	entry.onWayFrame = frame
+	local now = DotaTime()
+	local here = bot:GetLocation()
+	local dist = GetUnitToLocationDistance(bot, order.loc)
+	local arrived = dist <= Rules.ON_WAY_ARRIVE
+	local enemies, allies = 0, 1
+	if not arrived then
+		enemies = #(Fu.GetLastSeenEnemiesNearLoc(here, Rules.ON_WAY_RADIUS) or {})
+		if enemies >= 2 then
+			allies = #(Fu.GetAlliesNearLoc(here, Rules.ON_WAY_RADIUS) or {})
+		end
+	end
+	local outnumbered = Rules.OutnumberedOnWay(order.kind, order.tier, dist, enemies, allies)
+	if outnumbered then
+		entry.onWayAnchor = here
+	end
+	local movedBack = entry.onWayAnchor ~= nil and Dist(here, entry.onWayAnchor) or 0
+	local was = entry.onWayYield == true
+	local yield, heldUntil = Rules.OnWayYield(outnumbered, entry.onWayUntil, now, arrived, movedBack)
+	entry.onWayYield, entry.onWayUntil = yield, heldUntil
+	if yield then
+		if not was then
+			entry.onWaySince = now
+		end
+		if outnumbered and (not was or now >= (entry.onWayLogAt or -999)) then
+			entry.onWayLogAt = now + ON_WAY_LOG_SECONDS
+			local retreat = RetreatDesireNow(bot)
+			Log(
+				"%s order-yield why=outnumbered-on-way id=%d kind=%s tier=%s enemies=%d allies=%d dist=%.0f retreat=%s order=%.2f back=%s",
+				Short(bot),
+				order.id,
+				order.kind,
+				tostring(order.tier),
+				enemies,
+				allies,
+				dist,
+				retreat ~= nil and string.format("%.2f", retreat) or "-",
+				Rules.OrderDesire(order.tier, Fu.GetHP(bot), retreat, true),
+				OnWayBackWanted(bot) and string.format("%.2f", Rules.OnWayBackDesire(retreat, entry.onWayOutbid))
+					or "home"
+			)
+		end
+	elseif was then
+		Log(
+			"%s order-resume id=%d kind=%s why=%s held=%.1f dist=%.0f moved=%.0f",
+			Short(bot),
+			order.id,
+			order.kind,
+			arrived and "arrived" or "left",
+			now - (entry.onWaySince or now),
+			dist,
+			movedBack
+		)
+		entry.onWayAnchor, entry.onWayOutbid, entry.onWayOutbidMode, entry.onWayBackLogAt = nil, nil, nil, nil
+	end
+	return yield
+end
+
+-- The on-way back-off (#306): while this bot's forced order gives way (OnWayYield) out of our base (OnWayBackWanted),
+-- the assemble mode takes it at Rules.OnWayBackDesire (outbidding the mode seen holding it, Rules.DangerLatch, kept on
+-- the entry for this yield), under a strong retreat and a dodge.
+local function OnWayBackDesire(bot, order, entry)
+	local mode = bot:GetActiveMode()
+	local name = mode == BOT_MODE_ATTACK and "attack" or BUSY_MODE_NAMES[mode]
+	if name ~= nil and mode ~= BOT_MODE_ASSEMBLE then
+		entry.onWayOutbid = Rules.DangerLatch(entry.onWayOutbid, name, bot:GetActiveModeDesire())
+		entry.onWayOutbidMode = name
+	end
+	return YieldToDodge(bot, order, Rules.OnWayBackDesire(RetreatDesireNow(bot), entry.onWayOutbid))
+end
+
+-- The back-off's step (Rules.OnWayBackStep): away from the last-seen enemy heroes within ON_WAY_RADIUS, toward our
+-- fountain. Logs at the start of a yield's walk and every ON_WAY_LOG_SECONDS: [SHy-PING] <hero> order-back id= kind=
+-- enemies= dist= moved=<from the anchor> from=<the mode it was pulled out of> to=x,y.
+local function OnWayBackThink(bot, order, entry)
+	local here = bot:GetLocation()
+	local sumX, sumY, n = 0, 0, 0
+	for _, playerId in ipairs(Fu.GetLastSeenEnemiesNearLoc(here, Rules.ON_WAY_RADIUS) or {}) do
+		local info = GetHeroLastSeenInfo(playerId)
+		local seen = info ~= nil and info[1] or nil
+		if seen ~= nil and seen.location ~= nil then
+			sumX, sumY, n = sumX + seen.location.x, sumY + seen.location.y, n + 1
+		end
+	end
+	local home = Fu.GetTeamFountain()
+	local x, y =
+		Rules.OnWayBackStep(here.x, here.y, n > 0 and sumX / n or nil, n > 0 and sumY / n or nil, home.x, home.y)
+	local to = Vector(x, y, here.z or 0)
+	if not IsLocationPassable(to) then
+		to = Fu.AdjustLocationWithOffsetTowardsFountain(here, Rules.ON_WAY_STEP)
+	end
+	local now = DotaTime()
+	if now >= (entry.onWayBackLogAt or -999) then
+		entry.onWayBackLogAt = now + ON_WAY_LOG_SECONDS
+		Log(
+			"%s order-back id=%d kind=%s enemies=%d dist=%.0f moved=%.0f from=%s to=%.0f,%.0f",
+			Short(bot),
+			order.id,
+			order.kind,
+			n,
+			GetUnitToLocationDistance(bot, order.loc),
+			entry.onWayAnchor ~= nil and Dist(here, entry.onWayAnchor) or 0,
+			tostring(entry.onWayOutbidMode or "-"),
+			to.x,
+			to.y
+		)
+	end
+	bot:Action_MoveToLocation(to)
+end
+
 -- The order's desire for this bot before a dodge (Rules.OrderDesire): a request 0.75, a forced order 0.97, fading
--- with HP and kept under a strong retreat. A danger back-off: Rules.DangerDesire.
+-- with HP and kept under a strong retreat, and 0 while it gives way on the way (OnWayYield; the back-off,
+-- OnWayBackThink, walks it out). A danger back-off: Rules.DangerDesire.
 local function BaseDesire(bot, order)
-	return Rules.OrderDesire(order ~= nil and order.tier or "ask", Fu.GetHP(bot), RetreatDesireNow(bot))
+	return Rules.OrderDesire(
+		order ~= nil and order.tier or "ask",
+		Fu.GetHP(bot),
+		RetreatDesireNow(bot),
+		OnWayYield(bot, order)
+	)
 end
 
 -- The order's desire for this bot: BaseDesire, under a running dodge (YieldToDodge).
@@ -1866,6 +2390,225 @@ function Orders.FarmCamp(bot)
 		NoteObey(bot, order, entry)
 	end
 	return order.campObj, Desire(bot, order)
+end
+
+-- The waypoint of a regroup (Rules.REGROUP_OUT_DIST): walking home along `laneName` from `from`, the first lane point
+-- that far from the enemy ancient; else our front tower of that lane; else 3000 toward our fountain. Also the unit
+-- direction toward home there (for the walkers' slots) and where the waypoint came from.
+local function RegroupWaypoint(from, laneName)
+	local lane = LANE_OF[laneName]
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local home = Fu.GetTeamFountain()
+	local along = lane ~= nil and GetAmountAlongLane(lane, from) or nil
+	if along ~= nil and along.amount ~= nil and enemyAncient ~= nil then
+		local fwd = GetLocationAlongLane(lane, math.min(1, along.amount + 0.05))
+		local back = GetLocationAlongLane(lane, math.max(0, along.amount - 0.05))
+		local step = (fwd ~= nil and back ~= nil and Dist(fwd, home) < Dist(back, home)) and 0.02 or -0.02
+		local amount = along.amount
+		for _ = 1, 50 do
+			amount = amount + step
+			if amount < 0 or amount > 1 then
+				break
+			end
+			local point = GetLocationAlongLane(lane, amount)
+			if point == nil then
+				break
+			end
+			if GetUnitToLocationDistance(enemyAncient, point) >= Rules.REGROUP_OUT_DIST then
+				local ahead = GetLocationAlongLane(lane, math.max(0, math.min(1, amount + step)))
+				local dx, dy = home.x - point.x, home.y - point.y
+				if ahead ~= nil and Dist(ahead, point) > 1 then
+					dx, dy = ahead.x - point.x, ahead.y - point.y
+				end
+				local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+				return point, dx / len, dy / len, "lane"
+			end
+		end
+	end
+	local tower = FrontTower(GetTeam(), laneName or "mid")
+	local point, how = nil, "tower"
+	if tower ~= nil then
+		point = tower:GetLocation()
+	else
+		point, how = Fu.AdjustLocationWithOffsetTowardsFountain(from, 3000), "fountain"
+	end
+	local dx, dy = home.x - point.x, home.y - point.y
+	local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+	return point, dx / len, dy / len, how
+end
+
+-- A forced Roshan order's regroup (Rules.RegroupWanted), worked out once per order on the first think of one of its
+-- bots (`bot`, for the log): the bots on the order in the enemy base, one waypoint for all of them (from the lane they
+-- stand nearest to as a group) and a slot each (Rules.RegroupSlots; the one nearest the waypoint gets the slot nearest
+-- home). It needs `needSeconds` for the detour (ExtendForRegroup). False when there is no regroup.
+local function SetupRegroup(order, bot)
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	if enemyAncient == nil then
+		return false
+	end
+	local enemiesAlive = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			enemiesAlive = enemiesAlive + 1
+		end
+	end
+	local walkers, sumX, sumY = {}, 0, 0
+	for id, entry in pairs(order.bots) do
+		local unit = entry.unit
+		if entry.state == "obey" and unit ~= nil and not unit:IsNull() and unit:IsAlive() then
+			local inBase = GetUnitToUnitDistance(unit, enemyAncient) <= Rules.ENEMY_BASE_RADIUS
+			if Rules.RegroupWanted(order.kind, order.tier, inBase, enemiesAlive) then
+				local here = unit:GetLocation()
+				walkers[#walkers + 1] = { id = id, unit = unit }
+				sumX, sumY = sumX + here.x, sumY + here.y
+			end
+		end
+	end
+	if #walkers == 0 then
+		return false
+	end
+	local centre = Vector(sumX / #walkers, sumY / #walkers, 0)
+	local laneName = NearestLane(centre)
+	local waypoint, dirX, dirY, how = RegroupWaypoint(centre, laneName)
+	table.sort(walkers, function(a, b)
+		return GetUnitToLocationDistance(a.unit, waypoint) < GetUnitToLocationDistance(b.unit, waypoint)
+	end)
+	local offsets = Rules.RegroupSlots(#walkers, dirX, dirY)
+	local regroup = {
+		at = waypoint,
+		lane = laneName,
+		how = how,
+		startedAt = DotaTime(),
+		slots = {},
+		-- Per walker: { step = "waypoint"|"wait"|"go", arrivedAt = }; kept with the plan, so a repeated ping keeps it.
+		steps = {},
+		names = {},
+		needSeconds = 0,
+	}
+	local longest = 0
+	for k, walker in ipairs(walkers) do
+		local slot = Vector(waypoint.x + offsets[k].x, waypoint.y + offsets[k].y, waypoint.z or 0)
+		if not IsLocationPassable(slot) then
+			slot = waypoint
+		end
+		regroup.slots[walker.id] = slot
+		regroup.steps[walker.id] = {}
+		regroup.names[#regroup.names + 1] = Short(walker.unit)
+		local speed = math.max(200, walker.unit:GetCurrentMovementSpeed() or 300)
+		longest = math.max(longest, (GetUnitToLocationDistance(walker.unit, slot) + Dist(slot, order.loc)) / speed)
+	end
+	regroup.needSeconds = longest + Rules.REGROUP_WAIT_SECONDS + Rules.FORCE_SLACK_SECONDS
+	Log(
+		"%s regroup-plan id=%d kind=%s lane=%s at=%.0f,%.0f how=%s walkers=%s enemiesAlive=%d",
+		Short(bot),
+		order.id,
+		order.kind,
+		laneName,
+		waypoint.x,
+		waypoint.y,
+		how,
+		table.concat(regroup.names, ","),
+		enemiesAlive
+	)
+	return regroup
+end
+
+-- The order lasts long enough for the regroup's detour, up to Rules.FORCE_MAX_SECONDS from the order's start.
+local function ExtendForRegroup(order, regroup)
+	local untilAt = math.min(order.startedAt + Rules.FORCE_MAX_SECONDS, regroup.startedAt + regroup.needSeconds)
+	order.untilAt = math.max(order.untilAt, untilAt)
+end
+
+-- mode_roshan_generic.lua Think: a bot of a forced Roshan order that started in the enemy base walks to its slot at
+-- the regroup waypoint first, waits there for the other walkers (at most Rules.REGROUP_WAIT_SECONDS), then the
+-- Roshan Think takes it to the pit as usual. True when it gave the bot an action. A walker that died, dropped off the
+-- order or went on does not hold the others; one already out past the waypoint (after a retreat, a TP or a respawn,
+-- Rules.RegroupPassed) goes on. A forced Roshan order that replaces one (the human pings again) keeps the running
+-- plan while it is fresh (Rules.RegroupFresh), so the walkers keep their slots and their wait. Logs, when the step
+-- changes: [SHy-PING] t= <hero> order-regroup step=waypoint|wait|go id= kind= at=<its slot> waited= others=<walkers
+-- not there> dist= passed=; once per plan: <hero> regroup-plan id= kind= lane= at= how=lane|tower|fountain walkers=
+-- enemiesAlive=; and <hero> regroup-keep id= plan-age= until= when a new order keeps the plan.
+function Orders.RegroupThink(bot)
+	local order = Orders.ForBot(bot)
+	if order == nil or order.kind ~= "rosh" or order.tier == "ask" then
+		return false
+	end
+	local now = DotaTime()
+	if order.regroup == nil then
+		local kept = state.regroupPlan
+		if kept and Rules.RegroupFresh(now - kept.startedAt) then
+			order.regroup = kept
+			Log(
+				"%s regroup-keep id=%d plan-age=%.0f until=%.0f",
+				Short(bot),
+				order.id,
+				now - kept.startedAt,
+				order.untilAt - now
+			)
+		else
+			order.regroup = SetupRegroup(order, bot)
+		end
+		if order.regroup then
+			ExtendForRegroup(order, order.regroup)
+		end
+		state.regroupPlan = order.regroup or nil
+	end
+	local regroup = order.regroup
+	local id = bot:GetPlayerID()
+	local slot = regroup and regroup.slots[id] or nil
+	local mine = regroup and regroup.steps[id] or nil
+	if slot == nil or mine == nil or mine.step == "go" then
+		return false
+	end
+	if mine.arrivedAt == nil and GetUnitToLocationDistance(bot, slot) <= Rules.REGROUP_ARRIVE then
+		mine.arrivedAt = now
+	end
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local passed = mine.arrivedAt == nil
+		and enemyAncient ~= nil
+		and Rules.RegroupPassed(GetUnitToUnitDistance(bot, enemyAncient))
+	local othersOut = 0
+	for otherId, other in pairs(regroup.steps) do
+		local entry = order.bots[otherId]
+		if
+			otherId ~= id
+			and other.step ~= "go"
+			and entry ~= nil
+			and entry.state == "obey"
+			and entry.unit ~= nil
+			and not entry.unit:IsNull()
+			and entry.unit:IsAlive()
+			and GetUnitToLocationDistance(entry.unit, regroup.at) > Rules.REGROUP_JOIN
+		then
+			othersOut = othersOut + 1
+		end
+	end
+	local step = Rules.RegroupStep(mine.arrivedAt, now, now - regroup.startedAt, othersOut, passed)
+	if step ~= mine.step then
+		Log(
+			"%s order-regroup step=%s id=%d kind=%s at=%.0f,%.0f waited=%.1f others=%d dist=%.0f passed=%s",
+			Short(bot),
+			step,
+			order.id,
+			order.kind,
+			slot.x,
+			slot.y,
+			mine.arrivedAt ~= nil and now - mine.arrivedAt or 0,
+			othersOut,
+			GetUnitToLocationDistance(bot, slot),
+			passed and "yes" or "no"
+		)
+	end
+	mine.step = step
+	if step == "go" then
+		return false
+	end
+	if GetUnitToLocationDistance(bot, slot) > 60 then
+		bot:Action_MoveToLocation(slot)
+	else
+		bot:Action_ClearActions(false)
+	end
+	return true
 end
 
 -- A forced bot this far from the spot that walks logs why it did not TP (order-walk).
@@ -2145,6 +2888,10 @@ function Orders.AssembleDesire(bot)
 		return YieldToDodge(bot, nil, DangerBackoff(bot, danger, dangerEntry))
 	end
 	local order, entry = Orders.ForBot(bot)
+	-- Outnumbered on the way of a forced order (#306): out of their reach first, whatever the order's kind.
+	if order ~= nil and OnWayYield(bot, order) and OnWayBackWanted(bot) then
+		return OnWayBackDesire(bot, order, entry)
+	end
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return nil
 	end
@@ -2193,6 +2940,10 @@ function Orders.AssembleThink(bot)
 		return true
 	end
 	local order, entry = Orders.ForBot(bot)
+	if order ~= nil and OnWayYield(bot, order) and OnWayBackWanted(bot) then
+		OnWayBackThink(bot, order, entry)
+		return true
+	end
 	if order == nil or not ASSEMBLE_KINDS[order.kind] then
 		return false
 	end

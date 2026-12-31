@@ -552,9 +552,10 @@ StrengthRules.ROSH_PAST_SAFETY = {
 	["finishing"] = true,
 	["ping"] = true,
 	["too-early-no-kill"] = true,
-	["human-invite"] = true,
-	["human-invite-expired"] = true,
-	["human-cooldown"] = true,
+	-- A human team's Roshan reasons (human-invite-hold, human-cooldown, human-ask-*, human-too-early) are not here: with
+	-- a human on the team every Roshan call the bots would make asks him first (#306 round 4, maintainer 2026-12-27:
+	-- "wait for human answer, and while waiting, push or farm"; bots/lib/systems/roshan_invite.lua), so the strength
+	-- push neither waits for nor raises a take he has not said yes to.
 	-- The team's Roshan window call (#12, bots/lib/systems/roshan_window.lua): Roshan before a group push.
 	["rosh-window"] = true,
 }
@@ -563,9 +564,6 @@ StrengthRules.ROSH_PAST_SAFETY = {
 StrengthRules.ROSH_BOOSTABLE = {
 	["timer"] = true,
 	["too-early-no-kill"] = true,
-	["human-invite"] = true,
-	["human-invite-expired"] = true,
-	["human-cooldown"] = true,
 }
 -- The Roshan mode's reason without a "+..." suffix: #87 reports a timer take with creep pressure as "timer+pressure".
 function StrengthRules.RoshBase(why)

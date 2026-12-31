@@ -50,9 +50,13 @@ local function Remap(value, fromLow, fromHigh, toLow, toHigh)
 end
 
 -- The mode desire of an order of `tier` for a bot at `hp` (0-1); `retreatDesire`: the bot's own retreat desire from
--- its last think, or nil.
-function Rules.OrderDesire(tier, hp, retreatDesire)
+-- its last think, or nil. `outnumberedOnWay` (#306, Rules.OutnumberedOnWay / Rules.OnWayYield): a forced order then
+-- lets go of the bot (0): the on-way back-off (Rules.OnWayBackDesire, in the assemble mode) walks it out instead.
+function Rules.OrderDesire(tier, hp, retreatDesire, outnumberedOnWay)
 	local forced = tier ~= nil and tier ~= "ask"
+	if forced and outnumberedOnWay then
+		return 0
+	end
 	local base = forced and Rules.FORCED_DESIRE or Rules.ASK_DESIRE
 	local low = forced and Rules.FORCE_MIN_HP or Rules.LEAVE_HP
 	local desire = base * Remap(hp or 1, low, 0.6, 0.6, 1)
@@ -60,6 +64,178 @@ function Rules.OrderDesire(tier, hp, retreatDesire)
 		desire = math.min(desire, retreatDesire - 0.02)
 	end
 	return desire
+end
+
+-- A forced order gives way to retreat on the way when outnumbered (#306; maintainer decision 2026-12-26: "sure the
+-- bots can retreat than feed the enemies"). Game 254, t=2619-2626: under a force-all Roshan order Chaos Knight
+-- walked from Radiant's mid barracks toward the pit at 96% HP; his retreat read 0.70 (`enemies1200=2 allies1200=3`),
+-- the lane rule counted 3 of ours against 4 of theirs within 1200, the order held him at 0.97 and he was dead 3.5 s
+-- later (`SHy-CORNERED enemies=4 allies=1`). While the bot is farther than ON_WAY_ARRIVE from the order's spot and
+-- more enemy heroes than ours (the bot and humans included) are within ON_WAY_RADIUS of it, the order lets go of the
+-- bot and a back-off walks it out of their reach (Rules.OnWayYield, Rules.OnWayBackDesire; a strong retreat keeps its
+-- own mode). At the spot nothing changes (the game 078 rule: the human insisting outranks the team's calls).
+-- ON_WAY_ARRIVE is at least ON_WAY_RADIUS, so enemy heroes standing at the spot itself (a contested pit, a sieged
+-- tower) do not make a bot that is already there give way. Map estimates, not game data.
+Rules.ON_WAY_RADIUS = 1600
+Rules.ON_WAY_ARRIVE = 1600
+-- The yield holds this long after the bot last counted outnumbered, so it does not flip between retreat and the order
+-- every think (enemy heroes stay in the last-seen count 5 s after they were seen).
+Rules.ON_WAY_HOLD_SECONDS = 3
+-- ... and until the bot is this far from where it last counted outnumbered (the anchor): it has left the group's reach.
+-- Game 256, t=5828-5837: the old yield only dropped the order (retreat=0.00 order=0.00); the attack mode (0.95) and the
+-- farm mode kept the bots in the fight, and one read of fewer enemies at the same spot resumed the order (Life Stealer
+-- t=5836 held=7.8 dist=2878, yielded again t=5837 at the same dist). A map estimate, not game data.
+Rules.ON_WAY_BACK_DIST = 1200
+-- One back-off step: this far, away from the enemy heroes it counted and toward our fountain.
+Rules.ON_WAY_STEP = 800
+-- No back-off within this distance of our own Ancient: walking toward the fountain there leads nowhere, and the base's
+-- own modes (defend, last stand, retreat) decide once the order lets go. The enemy base's radius (ENEMY_BASE_RADIUS).
+Rules.ON_WAY_HOME_RADIUS = 4000
+
+-- Does a bot whose order gives way on the way back off (the assemble mode), `distToOurAncient` from our Ancient?
+function Rules.OnWayBackWanted(distToOurAncient)
+	return distToOurAncient == nil or distToOurAncient > Rules.ON_WAY_HOME_RADIUS
+end
+-- Orders to a fixed spot. A hero order (focus, gank, chase, fog) is about the fight with that hero, so being near
+-- enemy heroes is the order itself; a danger back-off moves the bot away anyway.
+Rules.ON_WAY_KINDS = { rosh = true, push = true, defend = true, farm = true, move = true, group = true }
+
+-- Is a bot under an order of `kind` / `tier`, `dist` from the order's spot, with `enemies` enemy heroes and `allies`
+-- of our heroes (itself included) within ON_WAY_RADIUS, outnumbered on its way?
+function Rules.OutnumberedOnWay(kind, tier, dist, enemies, allies)
+	if tier == nil or tier == "ask" or not Rules.ON_WAY_KINDS[kind or ""] then
+		return false
+	end
+	if dist == nil or dist <= Rules.ON_WAY_ARRIVE then
+		return false
+	end
+	return (enemies or 0) > math.max(1, allies or 1)
+end
+
+-- The yield with its hold: `outnumbered` now (Rules.OutnumberedOnWay), `heldUntil` (the last answer's hold end, or
+-- nil), `now`, `movedBack`: how far the bot is from where it last counted outnumbered (nil: unknown, 0). Returns
+-- whether the order yields, and the new hold end. It goes on after the hold only once the bot has left
+-- (ON_WAY_BACK_DIST), not on one read of fewer enemies (they drop out of the last-seen count in the fog). Arriving ends
+-- it at once (`arrived`).
+function Rules.OnWayYield(outnumbered, heldUntil, now, arrived, movedBack)
+	if arrived then
+		return false, nil
+	end
+	if outnumbered then
+		return true, now + Rules.ON_WAY_HOLD_SECONDS
+	end
+	if heldUntil == nil then
+		return false, nil
+	end
+	if now < heldUntil or (movedBack or 0) < Rules.ON_WAY_BACK_DIST then
+		return true, heldUntil
+	end
+	return false, nil
+end
+
+-- The on-way back-off's mode desire (the assemble mode, #306): the danger back-off's (Rules.DangerDesire: a forced
+-- order's 0.97, above the attack mode that held the bots in game 256 at 0.95, outbidding a chase, farm or Roshan mode
+-- seen holding the bot, `latch`, Rules.DangerLatch). A strong retreat (RETREAT_YIELD or more) keeps its mode: it moves
+-- the bot away anyway, with its escape items and spells.
+function Rules.OnWayBackDesire(retreatDesire, latch)
+	return Rules.DangerDesire(retreatDesire, latch)
+end
+
+-- One back-off step from (hx, hy): ON_WAY_STEP along the sum of the unit vector away from the enemy heroes' centre
+-- (ex, ey; nil: none known) and the unit vector toward our fountain (fx, fy). Returns the step's end x, y.
+function Rules.OnWayBackStep(hx, hy, ex, ey, fx, fy)
+	local dx, dy = 0, 0
+	if ex ~= nil and ey ~= nil then
+		local ax, ay = hx - ex, hy - ey
+		local al = math.sqrt(ax * ax + ay * ay)
+		if al > 0 then
+			dx, dy = ax / al, ay / al
+		end
+	end
+	local tx, ty = fx - hx, fy - hy
+	local tl = math.sqrt(tx * tx + ty * ty)
+	if tl > 0 then
+		dx, dy = dx + tx / tl, dy + ty / tl
+	end
+	local dl = math.sqrt(dx * dx + dy * dy)
+	if dl <= 0 then
+		return fx, fy
+	end
+	return hx + dx / dl * Rules.ON_WAY_STEP, hy + dy / dl * Rules.ON_WAY_STEP
+end
+
+-- Out of the enemy base the group walks back together, spread (#306; maintainer decision 2026-12-26: "be careful when
+-- walking together could caught by group damager"). Game 254, 43:39: a force-all Roshan order reached Dire at
+-- Radiant's mid barracks; Life Stealer went down the lane, Earthshaker stayed, Chaos Knight walked alone through
+-- Radiant's side and died. A forced Roshan order given while a bot stands within ENEMY_BASE_RADIUS of the enemy
+-- ancient, with REGROUP_MIN_ENEMIES or more enemy heroes alive, first sends those bots to one waypoint on their lane
+-- out of the enemy base; there they wait for each other at most REGROUP_WAIT_SECONDS, then go to the pit. Each walker
+-- has its own slot at the waypoint, REGROUP_SPACING apart along the way home and REGROUP_LATERAL to either side, so one
+-- area spell does not catch them all ("a few hundred units apart, not in one clump"). Map estimates, not game data:
+-- an ancient to its T3 towers is about 1800-3000, to its mid T2 about 4500.
+Rules.ENEMY_BASE_RADIUS = 4000
+Rules.REGROUP_MIN_ENEMIES = 3
+-- The waypoint: the first point of the bot's lane, walking home, this far from the enemy ancient.
+Rules.REGROUP_OUT_DIST = 5500
+Rules.REGROUP_WAIT_SECONDS = 8
+-- A walker that has not reached its slot after this long goes on (stuck, or held by fights on the way).
+Rules.REGROUP_WALK_SECONDS = 30
+-- At its slot within REGROUP_ARRIVE; the others count as there within REGROUP_JOIN of the waypoint.
+Rules.REGROUP_ARRIVE = 250
+Rules.REGROUP_JOIN = 900
+Rules.REGROUP_SPACING = 350
+Rules.REGROUP_LATERAL = 175
+
+-- Does a forced order of `kind` / `tier` start with a regroup for a bot in the enemy base (`inEnemyBase`), with
+-- `enemiesAlive` enemy heroes alive?
+function Rules.RegroupWanted(kind, tier, inEnemyBase, enemiesAlive)
+	return kind == "rosh"
+		and tier ~= nil
+		and tier ~= "ask"
+		and inEnemyBase == true
+		and (enemiesAlive or 0) >= Rules.REGROUP_MIN_ENEMIES
+end
+
+-- The offsets of `n` walkers' slots from the waypoint, as { x, y } lists, for the unit direction (dirX, dirY) toward
+-- home. Slot 1 is the waypoint's own spot, each next one REGROUP_SPACING farther back the way they come, alternately
+-- REGROUP_LATERAL to the left and to the right: neighbours are about 490 apart, every other one 700.
+function Rules.RegroupSlots(n, dirX, dirY)
+	local slots = {}
+	local perpX, perpY = -(dirY or 0), dirX or 0
+	for k = 1, n or 0 do
+		local along = -(k - 1) * Rules.REGROUP_SPACING
+		local side = (k % 2 == 0) and Rules.REGROUP_LATERAL or -Rules.REGROUP_LATERAL
+		slots[k] = { x = (dirX or 0) * along + perpX * side, y = (dirY or 0) * along + perpY * side }
+	end
+	return slots
+end
+
+-- A walker this far from the enemy ancient before it reached its slot is already out past the waypoint (it retreated,
+-- TP'd or respawned): it goes on instead of walking back toward the enemy base.
+function Rules.RegroupPassed(distToEnemyAncient)
+	return distToEnemyAncient ~= nil and distToEnemyAncient >= Rules.REGROUP_OUT_DIST + Rules.REGROUP_JOIN
+end
+
+-- A forced Roshan order that replaces another (the human pings again; game 254: orders 39 and 40 one second apart)
+-- keeps the running plan while it is this young (`planAge`, seconds), so the walkers keep their slots and their wait.
+function Rules.RegroupFresh(planAge)
+	return planAge ~= nil and planAge >= 0 and planAge < Rules.REGROUP_WALK_SECONDS + Rules.REGROUP_WAIT_SECONDS
+end
+
+-- A walker's step: "waypoint" (walking to its slot), "wait" (at its slot, others still coming) or "go" (on to the
+-- spot). `arrivedAt`: when it reached its slot (nil: not yet); `walkedFor`: seconds since the regroup began;
+-- `othersOut`: other walkers still on the order and not near the waypoint yet; `passed`: Rules.RegroupPassed.
+function Rules.RegroupStep(arrivedAt, now, walkedFor, othersOut, passed)
+	if arrivedAt == nil then
+		if passed or (walkedFor or 0) >= Rules.REGROUP_WALK_SECONDS then
+			return "go"
+		end
+		return "waypoint"
+	end
+	if (othersOut or 0) <= 0 or now - arrivedAt >= Rules.REGROUP_WAIT_SECONDS then
+		return "go"
+	end
+	return "wait"
 end
 
 -- A dodge always wins over an order (#225, the lead's proposal when the maintainer asked whether forced orders
@@ -410,6 +586,128 @@ function Rules.RoshanSurelyDead(killTime, now, turbo)
 	return now - killTime < wait
 end
 
+-- Is the living team strong enough for a human's Roshan order (#306; maintainer, 2026-12-27: "all roshan ping should
+-- not wait for dead bots. reject if current living power not enough")? Every Roshan order, a ping or `!rosh`, asked
+-- or forced, is checked once when it starts, with the team's own reads: the damage (Fu.HasEnoughDPSForRoshan) and the
+-- group fit (RoshanRules.GroupFit) of the living allies that could join (human_orders.lua RoshanPower). Before, a
+-- forced order skipped every check and only the commit fit at the pit could drop it, after the walk. `p`: { known =
+-- (we could read their damage), running = (Roshan is being hit: seen under RUNNING_ROSHAN_HP), dpsOk =, fitOk = }.
+-- Returns true (strong enough), false (too weak: `f.roshPower` for Rules.Check) or nil (not checked) and why.
+-- A take that runs is not stopped here: the fit checks the HP of a group that fights him (group-hurt), and the pit's own
+-- fit decides that.
+Rules.RUNNING_ROSHAN_HP = 0.95
+function Rules.RoshanPower(p)
+	if p == nil or not p.known then
+		return nil, "unknown"
+	end
+	if p.running then
+		return nil, "take-running"
+	end
+	if not p.dpsOk then
+		return false, "dps"
+	end
+	if not p.fitOk then
+		return false, "fit"
+	end
+	return true, "ok"
+end
+
+-- Is the living team strong enough for a human's Tormentor order (#306; maintainer, 2026-12-27: "is there any power
+-- calculation for tormentor like roshan? they may reject if too weak (excluding the dead ones)")? Game 272, 42:09: a
+-- Tormentor ping from the dead human (Weaver) went with a second core dead (Terrorblade), so the one living core read
+-- 70 damage (Primal Beast, `damage-parts` t=2525); four bots hit it 27 s, fell to 24-41%
+-- HP and the order timed out after 95 s. Every Tormentor order, a ping or a chat command, asked or forced, is checked
+-- once when it starts against the living allies that would come (human_orders.lua TormentorPower), with the two gates
+-- the Tormentor mode's own call has (mode_assemble_with_humans_generic.lua):
+--   * the right-click damage (X.IsGoodRighClickDamage): the cores' attack damage x attack speed, weighted by damage
+--     rank (TORMENTOR_DAMAGE_WEIGHT, Rules.TormentorRankedDamage), at TORMENTOR_DAMAGE_BAR or more. The mode keeps
+--     each core's best reading (a dead
+--     core's too) and drops the bar after the team's first take; here only the living joiners' damage now counts, and
+--     the bar holds for every take (in game 272 the team had taken one already: the mode's read would have let it go).
+--   * the group by the kill time (X.IsEnoughAllies): before the team's first take five, or four with two cores; after
+--     it three; a core among them either way.
+-- A joiner: a living hero, not an illusion, not held at our Ancient; a bot over TORMENTOR_JOIN_HP (X.IsTeamHealthy's
+-- bar), the human who made the order, another human only when he stands at the spot. `p`: { known = (their damage
+-- could be read), running = (a Tormentor order runs, or ours hit it), damage =, n = (joiners), cores =, firstTake = }.
+-- Returns true (strong enough), false (too weak: `f.tormentorPower` for Rules.Check) or nil (not checked) and why.
+Rules.TORMENTOR_DAMAGE_BAR = 500
+Rules.TORMENTOR_DAMAGE_WEIGHT = { [1] = 0.5, [2] = 0.25, [3] = 0.25 }
+Rules.TORMENTOR_JOIN_HP = 0.5
+Rules.TORMENTOR_FIRST_ALLIES = 5
+Rules.TORMENTOR_FIRST_WITH_CORES = 4
+Rules.TORMENTOR_FIRST_CORES = 2
+Rules.TORMENTOR_LATER_ALLIES = 3
+
+-- One core's reading: attack damage x attack speed (not weighted: Rules.TormentorRankedDamage weighs it by rank).
+function Rules.TormentorCoreDamage(attackDamage, attackSpeed)
+	return (attackDamage or 0) * (attackSpeed or 0)
+end
+
+-- The joiners' damage from the cores' readings, weighted by damage rank, not lobby position (game 273; maintainer,
+-- 2026-12-27: "sure by damage rank"). At 44:01 and 46:05 a full-HP Dire of five was refused at dmg=469 and 492 against
+-- 500: the human Weaver, its strongest core (raw 952-1044), counted a quarter as pos 2 and Necrophos (raw 248) a half as
+-- pos 1; by rank the same readings make 645 and 691. Who is a core is unchanged (pos 1-3, a human by his slot).
+-- readings: a list of { name =, damage = } (raw). Sorted high to low (a tie by name); rank i weighs
+-- TORMENTOR_DAMAGE_WEIGHT[i], a fourth or later 0. Ranking gives the biggest weight to the biggest reading, so the total
+-- is never lower than the position-weighted one. Returns the total and the ranked list { { name =, damage =, weight = } }.
+function Rules.TormentorRankedDamage(readings)
+	local ranked = {}
+	for _, reading in ipairs(readings or {}) do
+		ranked[#ranked + 1] = { name = tostring(reading.name), damage = reading.damage or 0 }
+	end
+	table.sort(ranked, function(a, b)
+		if a.damage ~= b.damage then
+			return a.damage > b.damage
+		end
+		return a.name < b.name
+	end)
+	local total = 0
+	for i, entry in ipairs(ranked) do
+		entry.weight = Rules.TORMENTOR_DAMAGE_WEIGHT[i] or 0
+		total = total + entry.damage * entry.weight
+	end
+	return total, ranked
+end
+
+-- The log field rank=<name>:<weight>,... ("-" with no core).
+function Rules.TormentorRankText(ranked)
+	local parts = {}
+	for _, entry in ipairs(ranked or {}) do
+		parts[#parts + 1] = string.format("%s:%.2f", entry.name, entry.weight or 0)
+	end
+	return #parts > 0 and table.concat(parts, ",") or "-"
+end
+
+-- The group bar by the kill time (X.IsEnoughAllies): `n` joiners with `cores` cores; `firstTake`: the team has not
+-- taken the Tormentor yet.
+function Rules.TormentorAlliesOk(n, cores, firstTake)
+	n, cores = n or 0, cores or 0
+	if cores < 1 then
+		return false
+	end
+	if firstTake then
+		return n >= Rules.TORMENTOR_FIRST_ALLIES
+			or (n >= Rules.TORMENTOR_FIRST_WITH_CORES and cores >= Rules.TORMENTOR_FIRST_CORES)
+	end
+	return n >= Rules.TORMENTOR_LATER_ALLIES
+end
+
+function Rules.TormentorPower(p)
+	if p == nil or not p.known then
+		return nil, "unknown"
+	end
+	if p.running then
+		return nil, "take-running"
+	end
+	if (p.damage or 0) < Rules.TORMENTOR_DAMAGE_BAR then
+		return false, "damage"
+	end
+	if not Rules.TormentorAlliesOk(p.n, p.cores, p.firstTake) then
+		return false, "allies"
+	end
+	return true, "ok"
+end
+
 -- Returns "go" or "refuse", and the reason.
 function Rules.Check(kind, tier, f)
 	if kind == "rosh" and f.roshanAlive == false then
@@ -417,6 +715,14 @@ function Rules.Check(kind, tier, f)
 	end
 	if (f.available or 0) == 0 and kind ~= "danger" then
 		return "refuse", "nobody-free"
+	end
+	-- The living team is too weak for Roshan (Rules.RoshanPower): forced orders too.
+	if kind == "rosh" and f.roshPower == false then
+		return "refuse", "too-weak-roshan"
+	end
+	-- ... and for the Tormentor (Rules.TormentorPower).
+	if kind == "tormentor" and f.tormentorPower == false then
+		return "refuse", "too-weak-tormentor"
 	end
 	if tier ~= "ask" then
 		return "go", "forced"
@@ -466,6 +772,14 @@ end
 local MAX_DISTANCE = { focus = 2000, chase = 1500, danger = Rules.DANGER_RADIUS, gank = 6000, move = 4000 }
 function Rules.MaxDistance(kind)
 	return MAX_DISTANCE[kind] or math.huge
+end
+
+-- A short errand (#306 round 9, maintainer 2026-12-28: count a bot on a short errand, rune, ward, item, shop, as coming
+-- in the Roshan power read): the short mode names (human_orders.lua BUSY_MODE_NAMES) of one. The power read counts
+-- every living bot wherever it is, so a bot on one is counted already; the read's line names them (errand=).
+Rules.ERRAND_MODES = { rune = true, ward = true, item = true, shop = true }
+function Rules.IsErrand(modeName)
+	return modeName ~= nil and Rules.ERRAND_MODES[modeName] == true
 end
 
 -- A bot's state for an order. `b`: alive, hp (0-1), retreating, inFight, losing, holdingBase, busy (the short name
@@ -591,8 +905,13 @@ function Rules.PickResponders(kind, cands, need, ctx)
 	local function atLane(c)
 		return laneOrder and ((laning and c.lane == ctx.lane) or c.dist <= Rules.LANE_NEAR)
 	end
+	-- A Roshan order counts as near for every living bot, so force near (`!rosh`, two pings on the pit) takes the
+	-- whole team like one ask ping on the pit does (live game 1207f6c, 67:10: `!rosh` while the team pushed mid ~6900
+	-- from the pit got `refuse why=nobody-free`, one ask ping 3 s later went with two bots; maintainer: "i typed !rosh
+	-- ... they did not respond. only when i pinged roshan they replied"). A dead bot is never asked nor waited for, under
+	-- force all neither (below).
 	local function nearRange(c)
-		return c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
+		return kind == "rosh" or c.dist <= Rules.FORCE_NEAR_RADIUS or atLane(c) or (laneOrder and c.onLane == true)
 	end
 	local function forcedIn(c)
 		return tier == "force-all" or nearRange(c)
@@ -624,7 +943,10 @@ function Rules.PickResponders(kind, cands, need, ctx)
 		local here = atLane(c)
 		local answer, why = nil, nil
 		if forced then
-			if c.state == "dead" and tier ~= "force-all" then
+			-- A Roshan order never waits for a dead bot, in any tier (maintainer, 2026-12-27: "all roshan ping should not
+			-- wait for dead bots"): the living team goes, or is refused as too weak (Rules.RoshanPower). A Tormentor order
+			-- neither ("excluding the dead ones", 2026-12-27; Rules.TormentorPower).
+			if c.state == "dead" and (tier ~= "force-all" or kind == "rosh" or kind == "tormentor") then
 				answer = "far"
 			elseif forcedIn(c) then
 				answer, why = Rules.ForceAnswer(c)
