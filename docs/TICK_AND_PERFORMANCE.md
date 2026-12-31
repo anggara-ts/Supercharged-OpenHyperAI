@@ -423,9 +423,21 @@ client's own per-tick work are bigger, and the part that grows with game time is
     53 with the calm rule. No loss of dodges that can be told; a small one cannot be ruled out.
 - **The heavy part before the horn** (PR #672, merged 2026-12-30): after the game clock steps back to -90 the heavy
   part was skipped for 90 s. Seen in headless games only, where heroes think during the pick.
-- **The probe** (PR #626, open): `[SHy-PERFSEC]` per game second and team, `[SHy-PERFALL]` with every timed entry
+- **The probe** (PR #626, merged 2026-12-31): `[SHy-PERFSEC]` per game second and team, `[SHy-PERFALL]` with every timed entry
   point per five minutes, `tools/perf-seconds.js` and `tools/perf-split.js` (`--windows` for ms a tick, total ms,
   calls and us a call per five game minutes).
+- **One projectile read per unit per frame** (`bots/lib/systems/projectile_reads.lua`, #543): the engine keeps
+  about 320 bytes for every projectile `GetIncomingTrackingProjectiles()` returns, so the first ask for a unit in a
+  frame goes to the engine and the later asks of that frame get the same list. `[SHy-PROJ] counts` prints per team
+  every five minutes what was asked, what the engine returned (`returned=`) and what a kept answer saved
+  (`saved=`); `[SHy-PROJ] sites` names the call sites. A projectile in flight is still returned once on every
+  frame somebody asks about its target. Measured in lobby game 343 (2026-12-31, 76 minutes): a kept answer saved
+  9,242 of 24,915 entries for Radiant and 10,422 of 25,699 for Dire (37% and 41%), with no mismatch in 1,610 and
+  3,109 self-checks. The collector's long step in minutes 60 to 70 was 7.1 and 7.8 ms, against 8.8 and 10.3 ms in
+  game 335 (one game each, other lineups). What is still returned comes from two places: the creep-attack damage
+  read of the last hit (`Fu.GetCreepAttackProjectileWillRealDamage`, 46% of the sampled entries, 69% in the first
+  25 minutes) and the outpost mode's Chain Frost check, which asks about every allied hero near the bot on each
+  desire call (31%, 45% after minute 25; that game had no Lich).
 
 ### Looked at and not done
 
@@ -465,6 +477,8 @@ A slow game is not always the scripts. Check these first:
 - A lobby game with Valve's default bots under the present video settings, console log kept.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
-- The `GetIncomingTrackingProjectiles()` leak: count the returns by call site and the repeats for one unit on one
-  frame, then cut the projectiles returned (proposed, not decided). Also what the memory from before the horn is.
+- The `GetIncomingTrackingProjectiles()` leak: the per-frame read saves 37% to 41% of the entries (game 343). Of
+  what is left, the outpost mode's Chain Frost check could run only when the enemy can cast Chain Frost (proposed,
+  not decided); the last-hit damage read could only ask less often, which changes last-hit timing and is a decision
+  for the maintainer. Also what the memory from before the horn is.
 - A second traced game, with a recording after minute 60, where the tick frame is longest.
