@@ -75,7 +75,7 @@ T.test(
 	"after-safe free: farm arms it on the safe stop and a freed reason falls through to the outnumbered read",
 	function()
 		local source = T.read("bots/mode_farm_generic.lua")
-		local arm = string.find(source, "bot._farmSafeFree = { at = DotaTime(), endAt = windowEnd.endAt }", 1, true)
+		local arm = string.find(source, "\tFarmMode.ArmAfterSafeFree(windowEnd)\n", 1, true)
 		T.ok(arm ~= nil, "armed by the safe stop")
 		local free =
 			string.find(source, "FarmRules.AfterSafeFreeSuppresses(why) and FarmMode.AfterSafeFreeTick()", 1, true)
@@ -93,3 +93,60 @@ T.test(
 		)
 	end
 )
+
+-- #87 D9 (goodnight 2027-01-02, amends D2): it also arms for a bot already safe at the window end (no walk), both arm
+-- sources only while the enemy-edge read is under 3, and once per bot per window end.
+local function arms(R, extra)
+	local s = { active = false, why = "safe", endAt = 1700, safeEnd = 1700, walking = false, armedEnd = nil, edge = 0 }
+	for k, v in pairs(extra or {}) do
+		s[k] = v
+	end
+	return R.AfterSafeFreeArms(s)
+end
+
+T.test("after-safe free arm: a safe answer kept for this window end arms, walk stop or no walk", function()
+	local R = rules()
+	T.ok(arms(R), "safe, no walk, edge 0")
+	T.ok(arms(R, { edge = 2 }), "edge 2")
+	T.ok(arms(R, { armedEnd = 1500 }), "armed in an older window end: this one may arm")
+end)
+
+T.test(
+	"after-safe free arm: not on an active walk, another answer, a safe spot not kept, or a running farm walk",
+	function()
+		local R = rules()
+		T.ok(not arms(R, { active = true }), "the walk is on")
+		T.ok(not arms(R, { why = "allies" }), "another stay")
+		T.ok(not arms(R, { why = nil }), "no answer")
+		T.ok(not arms(R, { safeEnd = 1500 }), "safe kept for an older window end")
+		T.ok(not arms(R, { safeEnd = nil }), "not kept (an edge drop)")
+		T.ok(not arms(R, { endAt = nil, safeEnd = nil }), "no window end")
+		T.ok(not arms(R, { walking = true }), "a farm window-end walk runs")
+	end
+)
+
+T.test("after-safe free arm: 3 or more of theirs at the edge holds it back; a later tick may arm", function()
+	local R = rules()
+	T.ok(not arms(R, { edge = 3 }), "edge 3")
+	T.ok(not arms(R, { edge = 5 }), "edge 5")
+	T.ok(not arms(R, { edge = nil }), "no edge read in this window end")
+	T.ok(arms(R, { edge = 1 }), "the same window end a tick later, edge 1")
+end)
+
+T.test("after-safe free arm: once per bot per window end, ended or not", function()
+	local R = rules()
+	T.ok(not arms(R, { armedEnd = 1700 }), "already armed for this endAt")
+	T.ok(not arms(R, { armedEnd = 1700, edge = 0 }), "still not after its end")
+end)
+
+T.test("after-safe free arm: farm marks a walk that ran (arm=stop) and the lines name arm and edge", function()
+	local source = T.read("bots/mode_farm_generic.lua")
+	T.ok(string.find(source, "bot._farmWalkRanEnd = windowEnd.endAt", 1, true) ~= nil, "walk ran marker")
+	T.ok(string.find(source, 'bot._farmWalkRanEnd == windowEnd.endAt and "stop" or "safe"', 1, true) ~= nil, "arm=")
+	T.ok(string.find(source, "since=%.1f lane=%s arm=%s edge=%d", 1, true) ~= nil, "free line")
+	T.ok(string.find(source, "alive=%d/%d arm=%s edge=%d", 1, true) ~= nil, "end line")
+	T.ok(
+		string.find(source, "bot._farmSafeFree = { at = DotaTime(), endAt = windowEnd.endAt }", 1, true) == nil,
+		"no arming outside FarmMode.ArmAfterSafeFree"
+	)
+end)

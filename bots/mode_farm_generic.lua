@@ -883,13 +883,15 @@ function FarmMode.LogAfterSafeWithdraw(why, to)
 	)
 end
 -- After a safe stop, `behind` and `fewer-alive` start no walk home while FarmRules.AfterSafeFreeStep holds (#87 D2,
--- goodnight 2027-01-02): armed by the safe stop in EnemyHalfWithdrawWhy (bot._farmSafeFree, its own state: the
--- diagnostic's bot._farmSafeStop lapses after 25 s, this one only when a read fails). Read at most once a second, from
+-- goodnight 2027-01-02): armed in EnemyHalfWithdrawWhy by FarmMode.ArmAfterSafeFree (bot._farmSafeFree, its own
+-- state: the diagnostic's bot._farmSafeStop lapses after 25 s, this one only when a read fails). Read at most once a
+-- second, from
 -- the top of GetDesireHelper so no early return there skips a failing read. The unaccounted count is the window-end
 -- tick's own while it is fresh (the same window end, read within 1 s), else this bot's five last-seen reads
 -- (Push.WindowEndUnaccounted), only while the state is on. The alive counts are the ones the withdraw reads
 -- (Fu.GetNumOfAliveHeroes). Line (once, when it ends): [SHy-FARM] after-safe-free-end why=unaccounted|deficit|new-window
--- since= unaccounted= alive=ours/theirs (since: seconds from the safe stop). Returns free.
+-- since= unaccounted= alive=ours/theirs arm=stop|safe edge= (since: seconds from the arming; arm / edge: as armed,
+-- FarmMode.ArmAfterSafeFree). Returns free.
 function FarmMode.AfterSafeFreeTick()
 	local free = bot._farmSafeFree
 	if free == nil or free.ended then
@@ -929,14 +931,16 @@ function FarmMode.AfterSafeFreeTick()
 			pcall(
 				print,
 				string.format(
-					"[SHy-FARM] t=%.0f %s after-safe-free-end why=%s since=%.1f unaccounted=%d alive=%d/%d",
+					"[SHy-FARM] t=%.0f %s after-safe-free-end why=%s since=%.1f unaccounted=%d alive=%d/%d arm=%s edge=%d",
 					now,
 					ShortName(bot),
 					tostring(endWhy),
 					now - free.at,
 					type(unaccounted) == "number" and unaccounted or -1,
 					ours,
-					theirs
+					theirs,
+					tostring(free.arm or "-"),
+					free.edge or -1
 				)
 			)
 		end
@@ -944,7 +948,8 @@ function FarmMode.AfterSafeFreeTick()
 	return on
 end
 -- A withdraw reason the after-safe free held off (#87 D2). Line (once per safe stop and reason): [SHy-FARM]
--- after-safe-free why=behind|fewer-alive unaccounted= alive=ours/theirs since= lane= (lane: the behind lane, -).
+-- after-safe-free why=behind|fewer-alive unaccounted= alive=ours/theirs since= lane= arm=stop|safe edge= (lane: the
+-- behind lane, -; arm / edge: FarmMode.ArmAfterSafeFree).
 function FarmMode.LogAfterSafeFree(why, lane)
 	local free = bot._farmSafeFree
 	if free == nil or Fu.IsMeepoClone(bot) then
@@ -958,7 +963,7 @@ function FarmMode.LogAfterSafeFree(why, lane)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s after-safe-free why=%s unaccounted=%d alive=%d/%d since=%.1f lane=%s",
+			"[SHy-FARM] t=%.0f %s after-safe-free why=%s unaccounted=%d alive=%d/%d since=%.1f lane=%s arm=%s edge=%d",
 			DotaTime(),
 			ShortName(bot),
 			tostring(why),
@@ -966,9 +971,45 @@ function FarmMode.LogAfterSafeFree(why, lane)
 			free.ours or -1,
 			free.theirs or -1,
 			DotaTime() - free.at,
-			tostring(lane or "-")
+			tostring(lane or "-"),
+			tostring(free.arm or "-"),
+			free.edge or -1
 		)
 	)
+end
+-- Arms the after-safe free (#87 D9, goodnight 2027-01-02, amends D2): on a fresh window-end tick (the caller's 1 s)
+-- whose answer is safe and kept for this window end (safeEnd == endAt), with no farm window-end walk running, for a bot
+-- whose walk just stopped there (arm=stop) or that was already safe with no walk (arm=safe). Only while the tick's
+-- enemy-edge read is under FarmRules.AFTER_SAFE_FREE_EDGE_MAX (a later tick of the same window end may arm), and once
+-- per bot per window end (FarmRules.AfterSafeFreeArms). arm=stop when a farm window-end walk ran for this bot in this
+-- window end (bot._farmWalkRanEnd), else safe; edge: the edge read at the arming. An arming with no safe stop in this
+-- window end also starts the diagnostic's bot._farmSafeStop (after-safe-withdraw), which the walk stop sets itself.
+function FarmMode.ArmAfterSafeFree(windowEnd)
+	if windowEnd.why ~= "safe" then
+		return
+	end
+	local armed = bot._farmSafeFree
+	local edge = windowEnd.unaccountedEnd == windowEnd.endAt and windowEnd.edgeEnemies or nil
+	if
+		not FarmRules.AfterSafeFreeArms({
+			active = windowEnd.active,
+			why = windowEnd.why,
+			endAt = windowEnd.endAt,
+			safeEnd = windowEnd.safeEnd,
+			walking = bot._farmWithdrawWhy == "window-end",
+			armedEnd = armed ~= nil and armed.endAt or nil,
+			edge = edge,
+		})
+	then
+		return
+	end
+	local now = DotaTime()
+	local arm = bot._farmWalkRanEnd == windowEnd.endAt and "stop" or "safe"
+	bot._farmSafeFree = { at = now, endAt = windowEnd.endAt, arm = arm, edge = edge }
+	if bot._farmSafeStop == nil or bot._farmSafeStop.endAt ~= windowEnd.endAt then
+		bot._farmSafeStop = { at = now, endAt = windowEnd.endAt }
+	end
+	FarmMode.AfterSafeFreeTick()
 end
 local function EnemyHalfWithdrawWhy()
 	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
@@ -978,6 +1019,8 @@ local function EnemyHalfWithdrawWhy()
 		if windowEnd.active then
 			-- The walk's own why (deep-base / enemy-half / tower / low-alone), for the stop line below.
 			bot._windowEndWalkWhy = windowEnd.why
+			-- A walk ran in this window end: the after-safe free's arm=stop (FarmMode.ArmAfterSafeFree, #87 D9).
+			bot._farmWalkRanEnd = windowEnd.endAt
 			return "window-end"
 		end
 		-- A fight it wins, a finish, allies, a group push it joins (game 186 fix), a new window, the strength push's
@@ -989,11 +1032,11 @@ local function EnemyHalfWithdrawWhy()
 			-- For FarmMode.LogAfterSafeWithdraw (#87 item 342 diagnostic).
 			if windowEnd.why == "safe" then
 				bot._farmSafeStop = { at = DotaTime(), endAt = windowEnd.endAt }
-				-- The after-safe free (#87 D2): armed and read on this think, before the reasons below.
-				bot._farmSafeFree = { at = DotaTime(), endAt = windowEnd.endAt }
-				FarmMode.AfterSafeFreeTick()
 			end
 		end
+		-- The after-safe free (#87 D2 / D9): armed on this think, before the reasons below, after a walk stop or with no
+		-- walk at all.
+		FarmMode.ArmAfterSafeFree(windowEnd)
 	end
 	-- The general withdraw's reads, for FarmMode.LogAfterSafeWithdraw (set below on the branch that answers).
 	bot._farmWithdrawRead = nil

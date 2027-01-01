@@ -549,6 +549,27 @@ FarmRules.AFTER_SAFE_FREE_MAX_DOWN = 1
 function FarmRules.AfterSafeFreeSuppresses(why)
 	return why ~= nil and FarmRules.AFTER_SAFE_FREE_WHY[why] == true
 end
+-- When it arms (#87 D9, goodnight 2027-01-02, amends D2; the maintainer delegated to Fable's verdict): on a window-end
+-- answer of safe kept for this window end (safeEnd == endAt, not active), with no farm window-end walk running, both
+-- after a walk stop and for a bot already safe with no walk (games 330-413: 631 of 2223 `window-end-safe` lines were
+-- walk=-). Only while the tick's enemy-edge read (their heroes last seen within 2500 in the last 5 s) is under
+-- AFTER_SAFE_FREE_EDGE_MAX: deaths within 10 s of the safe line were 17.5% (no walk) and 6.8% (walk stopped) with 3 or
+-- more of theirs near, 1.5% and 0.9% with fewer; 16 of the 20 no-walk deaths were end=losing-fight. Once per bot per
+-- window end (armedEnd: the endAt of the bot's last arming, ended or not): `why=safe` comes back every tick for 25 s, so
+-- without it D2's "no re-arming" breaks. A later tick of the same window end may arm when an earlier one was over the
+-- bound. Choices of that verdict, not game data.
+FarmRules.AFTER_SAFE_FREE_EDGE_MAX = 3
+-- s: active, why, endAt, safeEnd (the window-end tick's state), walking (a farm window-end walk runs), armedEnd, edge (nil:
+-- no read in this window end). Returns arm.
+function FarmRules.AfterSafeFreeArms(s)
+	if s.active or s.why ~= "safe" or s.endAt == nil or s.safeEnd ~= s.endAt or s.walking then
+		return false
+	end
+	if s.armedEnd ~= nil and s.armedEnd == s.endAt then
+		return false
+	end
+	return type(s.edge) == "number" and s.edge < FarmRules.AFTER_SAFE_FREE_EDGE_MAX
+end
 -- s: ended (the latch: an earlier read failed), newWindow, alliesAlive, enemiesAlive, unaccounted (nil: no read).
 -- Returns free, endWhy (new-window / deficit / unaccounted on the read that ends it; nil while free or already ended).
 function FarmRules.AfterSafeFreeStep(s)
